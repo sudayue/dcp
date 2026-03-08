@@ -1,0 +1,198 @@
+syntax = "proto3";
+
+package dcp.v1;
+
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+// ==================== 北向 HTTP API 消息 ====================
+
+message HttpSubmitJobRequest {
+    string input_payload = 1 [json_name = "inputPayload"];
+    string request_id = 2 [json_name = "requestId"];
+}
+
+message HttpSubmitJobData {
+    string job_id = 1 [json_name = "jobId"];
+    string status = 2;
+}
+
+message HttpSubmitJobResponse {
+    int32 code = 1;
+    string message = 2;
+    string request_id = 3 [json_name = "requestId"];
+    HttpSubmitJobData data = 4;
+}
+
+message HttpQueryJobData {
+    string job_id = 1 [json_name = "jobId"];
+    string status = 2;
+    double progress = 3;
+    int32 task_total = 4 [json_name = "taskTotal"];
+    int32 task_success = 5 [json_name = "taskSuccess"];
+    int32 task_failed = 6 [json_name = "taskFailed"];
+    string result_ref = 7 [json_name = "resultRef"];
+}
+
+message HttpQueryJobResponse {
+    int32 code = 1;
+    string message = 2;
+    string request_id = 3 [json_name = "requestId"];
+    HttpQueryJobData data = 4;
+}
+
+message HttpCancelJobRequest {
+    string job_id = 1 [json_name = "jobId"];
+    string reason = 2;
+    string request_id = 3 [json_name = "requestId"];
+}
+
+message HttpCancelJobData {
+    bool accepted = 1;
+    int32 canceled_task_count = 2 [json_name = "canceledTaskCount"];
+    int32 running_task_count = 3 [json_name = "runningTaskCount"];
+}
+
+message HttpCancelJobResponse {
+    int32 code = 1;
+    string message = 2;
+    string request_id = 3 [json_name = "requestId"];
+    HttpCancelJobData data = 4;
+}
+
+message CleanupRequest {
+    int32 retention_hours = 1 [json_name = "retention_hours"];
+}
+
+message CleanupResponse {
+    bool success = 1;
+    int32 deleted_count = 2;
+    uint64 total_size_bytes = 3;
+    int32 retention_hours = 4;
+    string request_id = 5;
+}
+
+// ==================== 内部 RPC 消息 ====================
+
+message SubmitJobRequest {
+    string input_payload = 1;
+}
+
+message SubmitJobResponse {
+    int32 code = 1;
+    string message = 2;
+    string job_id = 3;
+    string status = 4;
+}
+
+message QueryJobRequest {
+    string job_id = 1;
+}
+
+message QueryJobResponse {
+    int32 code = 1;
+    string message = 2;
+    bool found = 3;
+    string job_id = 4;
+    string status = 5;
+    int32 task_total = 6;
+    int32 task_success = 7;
+    int32 task_failed = 8;
+    double progress = 9;
+    repeated TaskInfo tasks = 10;
+    string result_ref = 11;
+}
+
+message TaskInfo {
+    string task_id = 1;
+    string status = 2;
+    string result_ref = 3;
+    string message = 4;
+}
+
+// ==================== Worker 相关 ====================
+
+message RegisterWorkerRequest {
+    string endpoint = 1;
+}
+
+message RegisterWorkerResponse {
+    int32 code = 1;
+    string message = 2;
+    string detected_endpoint = 3;
+}
+
+message HeartbeatRequest {
+    string endpoint = 1;
+}
+
+message HeartbeatResponse {
+    int32 code = 1;
+    string message = 2;
+}
+
+message UnregisterWorkerRequest {
+    string endpoint = 1;
+}
+
+message UnregisterWorkerResponse {
+    int32 code = 1;
+    string message = 2;
+}
+
+// ==================== 任务执行 ====================
+
+message ExecuteTaskRequest {
+    string task_id = 1;
+    string job_id = 2;
+    string payload_json = 3;
+}
+
+message ExecuteTaskResponse {
+    int32 code = 1;
+    string message = 2;
+}
+
+message ReportResultRequest {
+    string task_id = 1;
+    bool success = 2;
+    string result_ref = 3;
+    string message = 4;
+}
+
+message ReportResultResponse {
+    int32 code = 1;
+    string message = 2;
+}
+
+// ==================== 取消作业 ====================
+
+message CancelJobRequest {
+    string job_id = 1;
+    string reason = 2;
+}
+
+message CancelJobResponse {
+    int32 code = 1;
+    string message = 2;
+    bool accepted = 3;
+    int32 canceled_task_count = 4;
+    int32 running_task_count = 5;
+}
+
+// ==================== 服务定义 ====================
+
+service SchedulerService {
+    rpc SubmitJob(SubmitJobRequest) returns (SubmitJobResponse);
+    rpc QueryJob(QueryJobRequest) returns (QueryJobResponse);
+    rpc CancelJob(CancelJobRequest) returns (CancelJobResponse);
+
+    rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
+    rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+    rpc UnregisterWorker(UnregisterWorkerRequest) returns (UnregisterWorkerResponse);
+    rpc ReportResult(ReportResultRequest) returns (ReportResultResponse);
+}
+
+service WorkerService {
+    rpc ExecuteTask(ExecuteTaskRequest) returns (ExecuteTaskResponse);
+}

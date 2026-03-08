@@ -1,0 +1,31 @@
+# DCP Worker 配置文件
+# 格式: YAML
+
+# Worker服务配置
+worker:
+  # Worker ID（空则自动生成）
+  id: ""
+  # Worker监听地址
+  endpoint: "127.0.0.1:8720"
+  # Worker版本号
+  version: "v1"
+
+# Manager地址
+manager:
+  # Manager服务地址
+  address: "127.0.0.1:8710"
+
+# 执行配置
+execution:
+  # 最大并发任务数
+  max_concurrency: 4
+  # 无任务时休眠时间（毫秒）
+  idle_sleep_ms: 500
+  # 注意：poll_max_task_count 已移除，任务通过 Manager 主动推送（Push 模式）
+
+# Bellhop执行配置
+bellhop:
+  # Bellhop输出目录
+  output_dir: "./outputs"
+  # Bellhop线程数
+  num_threads: 1

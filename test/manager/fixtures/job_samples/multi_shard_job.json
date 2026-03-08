@@ -1,0 +1,58 @@
+{
+  "jobName": "multi-shard-job",
+  "priority": 5,
+  "mode": "C",
+  "inputType": "json",
+  "inputPayload": {
+    "jobName": "multi-shard-job",
+    "bellhop": {
+      "freq": 150.0,
+      "Box": {
+        "z": 400.0,
+        "r": 8.0
+      },
+      "RunType": "Coherent",
+      "BeamType": "B",
+      "SrcDepth": [100.0],
+      "RecvDepth": {
+        "Start": 0.0,
+        "End": 300.0,
+        "NRz": 31
+      },
+      "RecvRange": {
+        "Start": 0.0,
+        "End": 8000.0,
+        "NRr": 81
+      },
+      "SSP": {
+        "interpType": "cLinear",
+        "Dim1": {
+          "Depth": [0.0, 400.0],
+          "C": [1500.0, 1500.0],
+          "BetaR": [0.0, 0.0],
+          "AlphaI": [0.0, 0.0],
+          "BetaI": [0.0, 0.0],
+          "Density": [1.0, 1.0]
+        }
+      },
+      "Boundary": {
+        "Surface": {"type": "vacuum"},
+        "Bottom": {
+          "type": "halfspace",
+          "halfspace": {
+            "Depth": 3000.0,
+            "AlphaR": 1600.0,
+            "BetaR": 0.0,
+            "Density": 1.8
+          }
+        }
+      },
+      "Angles": {
+        "Start": -10.0,
+        "End": 10.0,
+        "NumRays": 40
+      }
+    }
+  },
+  "shardCount": 4
+}

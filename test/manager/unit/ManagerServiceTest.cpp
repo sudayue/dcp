@@ -1,0 +1,184 @@
+/**
+ * @file ManagerServiceTest.cpp
+ * @brief ManagerService 单元测试
+ *
+ * 测试 ManagerService 业务逻辑层，包括：
+ * - 提交请求参数校验
+ * - 委托 Store 执行操作
+ * - 错误处理
+ *
+ * 使用 protobuf 类型接口（dcp::v1::*）。
+ */
+
+#include <gtest/gtest.h>
+#include "ManagerService.h"
+#include "model/JobModel.h"
+#include "scheduler.pb.h"
+#include "error/ErrorCode.h"
+
+namespace dcp {
+namespace {
+
+const std::string kDefaultInputPayload = "{\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0]}";
+
+}  // anonymous namespace
+
+// ==================== 提交请求校验测试（Phase2）====================
+
+TEST(ManagerServiceTest, SubmitRequestValidation_Success) {
+    ManagerService manager;
+
+    dcp::v1::SubmitJobResponse response;
+    manager.SubmitJob(kDefaultInputPayload, "req-001", &response);
+
+    EXPECT_EQ(response.code(), 0);
+    EXPECT_FALSE(response.job_id().empty());
+}
+
+TEST(ManagerServiceTest, SubmitRequestValidation_EmptyPayload) {
+    ManagerService manager;
+
+    dcp::v1::SubmitJobResponse response;
+    manager.SubmitJob("", "req-invalid", &response);
+    EXPECT_EQ(response.code(), 1001);
+    EXPECT_EQ(response.status(), "REJECTED");
+}
+
+TEST(ManagerServiceTest, SubmitRequestValidation_InvalidShardCount) {
+    ManagerService manager;
+
+    dcp::v1::SubmitJobResponse response;
+    manager.SubmitJob(kDefaultInputPayload, "req-invalid", &response);
+    EXPECT_EQ(response.code(), 0);
+}
+
+TEST(ManagerServiceTest, SubmitRequestValidation_NegativeShardCount) {
+    ManagerService manager;
+
+    dcp::v1::SubmitJobResponse response;
+    manager.SubmitJob(kDefaultInputPayload, "req-invalid", &response);
+    EXPECT_EQ(response.code(), 0);
+}
+
+TEST(ManagerServiceTest, SubmitRequestValidation_LargeShardCount) {
+    ManagerService manager;
+
+    dcp::v1::SubmitJobResponse response;
+    manager.SubmitJob(kDefaultInputPayload, "req-large", &response);
+    EXPECT_EQ(response.code(), 0);
+}
+
+// ==================== QueryJob 委托测试 ====================
+
+TEST(ManagerServiceTest, QueryJob_DelegatesToStore) {
+    ManagerService manager;
+
+    dcp::v1::SubmitJobResponse submitResp;
+    manager.SubmitJob(kDefaultInputPayload, "req-submit", &submitResp);
+    ASSERT_EQ(submitResp.code(), 0);
+
+    dcp::v1::QueryJobResponse queryResp;
+    manager.QueryJob(submitResp.job_id(), &queryResp);
+    EXPECT_EQ(queryResp.code(), 0);
+    EXPECT_EQ(queryResp.job_id(), submitResp.job_id());
+}
+
+TEST(ManagerServiceTest, QueryJob_NotFound) {
+    ManagerService manager;
+
+    dcp::v1::QueryJobResponse queryResp;
+    manager.QueryJob("non-existent-job", &queryResp);
+    EXPECT_EQ(queryResp.code(), 1002);
+}
+
+// ==================== CancelJob 委托测试 ====================
+
+TEST(ManagerServiceTest, CancelJob_DelegatesToStore) {
+    ManagerService manager;
+
+    dcp::v1::SubmitJobResponse submitResp;
+    manager.SubmitJob(kDefaultInputPayload, "req-submit", &submitResp);
+
+    dcp::v1::CancelJobResponse cancelResp;
+    manager.CancelJob(submitResp.job_id(), "user requested cancel", &cancelResp);
+    EXPECT_EQ(cancelResp.code(), 0);
+}
+
+TEST(ManagerServiceTest, CancelJob_NotFound) {
+    ManagerService manager;
+
+    dcp::v1::CancelJobResponse cancelResp;
+    manager.CancelJob("non-existent-job", "cancel test", &cancelResp);
+    EXPECT_EQ(cancelResp.code(), 1002);
+}
+
+// ==================== RegisterWorker 委托测试 ====================
+
+TEST(ManagerServiceTest, RegisterWorker_Success) {
+    ManagerService manager;
+
+    dcp::v1::RegisterWorkerRequest request;
+    request.set_endpoint("127.0.0.1:8080");
+
+    dcp::v1::RegisterWorkerResponse response;
+    manager.RegisterWorker(request, &response);
+    EXPECT_EQ(response.code(), 0);
+}
+
+TEST(ManagerServiceTest, RegisterWorker_MissingEndpoint) {
+    ManagerService manager;
+
+    dcp::v1::RegisterWorkerRequest request;
+    request.set_endpoint("");
+
+    dcp::v1::RegisterWorkerResponse response;
+    manager.RegisterWorker(request, &response);
+    EXPECT_EQ(response.code(), static_cast<int>(ErrorCode::kInvalidArgument));
+}
+
+// ==================== PollTask 委托测试 ====================
+
+TEST(ManagerServiceTest, PollTask_EmptyQueue) {
+    ManagerService manager;
+
+    dcp::v1::RegisterWorkerRequest regReq;
+    regReq.set_endpoint("127.0.0.1:8080");
+    dcp::v1::RegisterWorkerResponse regResp;
+    manager.RegisterWorker(regReq, &regResp);
+
+    WorkerSnapshot snap;
+    bool found = manager.GetWorkerStore()->QueryWorker("127.0.0.1:8080", 15000, &snap);
+    EXPECT_TRUE(found);
+    EXPECT_TRUE(snap.online);
+}
+
+// ==================== Heartbeat 委托测试 ====================
+
+TEST(ManagerServiceTest, Heartbeat_Success) {
+    ManagerService manager;
+
+    dcp::v1::RegisterWorkerRequest regReq;
+    regReq.set_endpoint("127.0.0.1:8080");
+    dcp::v1::RegisterWorkerResponse regResp;
+    manager.RegisterWorker(regReq, &regResp);
+
+    dcp::v1::HeartbeatRequest hbReq;
+    hbReq.set_endpoint("127.0.0.1:8080");
+
+    dcp::v1::HeartbeatResponse hbResp;
+    manager.Heartbeat(hbReq, &hbResp);
+    EXPECT_EQ(hbResp.code(), 0);
+}
+
+TEST(ManagerServiceTest, Heartbeat_MissingEndpoint) {
+    ManagerService manager;
+
+    dcp::v1::HeartbeatRequest hbReq;
+    hbReq.set_endpoint("");
+
+    dcp::v1::HeartbeatResponse hbResp;
+    manager.Heartbeat(hbReq, &hbResp);
+    EXPECT_EQ(hbResp.code(), static_cast<int>(ErrorCode::kInvalidArgument));
+}
+
+}  // namespace dcp

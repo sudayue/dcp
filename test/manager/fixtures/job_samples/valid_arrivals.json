@@ -1,0 +1,58 @@
+{
+  "jobName": "arrivals-test",
+  "priority": 2,
+  "mode": "A",
+  "inputType": "json",
+  "inputPayload": {
+    "jobName": "arrivals-test",
+    "bellhop": {
+      "freq": 200.0,
+      "Box": {
+        "z": 300.0,
+        "r": 5.0
+      },
+      "RunType": "Arrivals",
+      "BeamType": "G",
+      "SrcDepth": [50.0],
+      "RecvDepth": {
+        "Start": 0.0,
+        "End": 200.0,
+        "NRz": 21
+      },
+      "RecvRange": {
+        "Start": 0.0,
+        "End": 5000.0,
+        "NRr": 51
+      },
+      "SSP": {
+        "interpType": "cLinear",
+        "Dim1": {
+          "Depth": [0.0, 300.0],
+          "C": [1480.0, 1520.0],
+          "BetaR": [0.0, 0.0],
+          "AlphaI": [0.0, 0.0],
+          "BetaI": [0.0, 0.0],
+          "Density": [1.0, 1.0]
+        }
+      },
+      "Boundary": {
+        "Surface": {"type": "vacuum"},
+        "Bottom": {
+          "type": "halfspace",
+          "halfspace": {
+            "Depth": 3000.0,
+            "AlphaR": 1800.0,
+            "BetaR": 0.0,
+            "Density": 2.0
+          }
+        }
+      },
+      "Angles": {
+        "Start": -15.0,
+        "End": 15.0,
+        "NumRays": 60
+      }
+    }
+  },
+  "shardCount": 1
+}

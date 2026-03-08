@@ -1,0 +1,51 @@
+{
+  "jobName": "complex-arrivals",
+  "bellhop": {
+    "freq": 200.0,
+    "Box": {
+      "z": 1000.0,
+      "r": 50.0
+    },
+    "RunType": "Arrivals",
+    "BeamType": "G",
+    "SrcDepth": [100.0, 200.0],
+    "RecvDepth": {
+      "Start": 0.0,
+      "End": 500.0,
+      "NRz": 51
+    },
+    "RecvRange": {
+      "Start": 0.0,
+      "End": 20000.0,
+      "NRr": 101
+    },
+    "SSP": {
+      "interpType": "cLinear",
+      "Dim1": {
+        "Depth": [0.0, 200.0, 500.0, 1000.0],
+        "C": [1500.0, 1510.0, 1505.0, 1495.0],
+        "BetaR": [0.0, 0.0, 0.0, 0.0],
+        "AlphaI": [0.0, 0.0, 0.0, 0.0],
+        "BetaI": [0.0, 0.0, 0.0, 0.0],
+        "Density": [1.0, 1.0, 1.0, 1.0]
+      }
+    },
+    "Boundary": {
+      "Surface": {"type": "vacuum"},
+      "Bottom": {
+        "type": "halfspace",
+        "halfspace": {
+          "Depth": 1500.0,
+          "AlphaR": 1650.0,
+          "BetaR": 0.0,
+          "Density": 1.8
+        }
+      }
+    },
+    "Angles": {
+      "Start": -30.0,
+      "End": 30.0,
+      "NumRays": 60
+    }
+  }
+}

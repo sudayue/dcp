@@ -1,0 +1,45 @@
+# Build directories
+build/
+Testing/
+
+# Output directories
+output/
+outputs/
+
+# Binary and object files
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+
+# IDE and editor files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# CMake generated
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+.ninja_deps
+.ninja_log
+build.ninja
+CPackConfig.cmake
+CPackSourceConfig.cmake
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+
+# Bellhop build files
+src/algorithm/bellhop-ly-main/cs/
+
+# Third party binaries
+third_party/lib/
+
+# RPC data
+rpc_data/

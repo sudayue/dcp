@@ -1,0 +1,17 @@
+{
+  "jobName": "invalid-missing-freq",
+  "priority": 1,
+  "mode": "C",
+  "inputType": "json",
+  "inputPayload": {
+    "jobName": "invalid-missing-freq",
+    "bellhop": {
+      "Box": {
+        "z": 500.0,
+        "r": 10.0
+      },
+      "RunType": "Coherent"
+    }
+  },
+  "shardCount": 1
+}

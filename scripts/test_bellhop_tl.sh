@@ -1,0 +1,282 @@
+#!/bin/bash
+#
+# bellhop 传播损失端到端测试脚本 (Bash 版本)
+# 使用方法: ./test_bellhop_tl.sh [选项]
+#
+# 选项:
+#   -h, --host HOST       Manager 服务地址 (默认: 127.0.0.1)
+#   -p, --port PORT       Manager 服务端口 (默认: 8080)
+#   -c, --config FILE     配置文件路径 (默认: config_example.json)
+#   -o, --output DIR      输出目录 (默认: ./output)
+#   -w, --wait SECONDS    轮询等待间隔 (默认: 2)
+#   -t, --timeout SECONDS 总超时时间 (默认: 120)
+#   --help                显示帮助信息
+#
+
+set -e
+
+# 默认配置
+HOST="127.0.0.1"
+PORT="8710"
+CONFIG_FILE=""
+OUTPUT_DIR="./output"
+WAIT_INTERVAL=2
+TIMEOUT=120
+
+# 颜色输出
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m' # No Color
+
+# 脚本目录
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# 显示帮助
+show_help() {
+    head -15 "$0" | tail -14 | sed 's/^# //'
+    exit 0
+}
+
+# 解析命令行参数
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        -h|--host)
+            HOST="$2"
+            shift 2
+            ;;
+        -p|--port)
+            PORT="$2"
+            shift 2
+            ;;
+        -c|--config)
+            CONFIG_FILE="$2"
+            shift 2
+            ;;
+        -o|--output)
+            OUTPUT_DIR="$2"
+            shift 2
+            ;;
+        -w|--wait)
+            WAIT_INTERVAL="$2"
+            shift 2
+            ;;
+        -t|--timeout)
+            TIMEOUT="$2"
+            shift 2
+            ;;
+        --help)
+            show_help
+            ;;
+        *)
+            echo -e "${RED}未知参数: $1${NC}"
+            exit 1
+            ;;
+    esac
+done
+
+# 检查依赖
+check_dependencies() {
+    local missing=()
+    
+    if ! command -v curl &> /dev/null; then
+        missing+=("curl")
+    fi
+    
+    if ! command -v jq &> /dev/null; then
+        missing+=("jq")
+    fi
+    
+    if [ ${#missing[@]} -gt 0 ]; then
+        echo -e "${RED}错误: 缺少依赖工具: ${missing[*]}${NC}"
+        echo "请安装后重试:"
+        echo "  Ubuntu/Debian: sudo apt install ${missing[*]}"
+        echo "  CentOS/RHEL:   sudo yum install ${missing[*]}"
+        exit 1
+    fi
+}
+
+# 检查服务是否可用
+check_service() {
+    local url="http://${HOST}:${PORT}/api/v1/jobs"
+    if ! curl -s --connect-timeout 5 "${url}" > /dev/null 2>&1; then
+        echo -e "${RED}错误: 无法连接到 Manager 服务: ${HOST}:${PORT}${NC}"
+        echo "请确保服务已启动:"
+        echo "  1. 启动 Manager: ./dcp_manager --port ${PORT}"
+        echo "  2. 启动 Worker:  ./dcp_worker --manager ${HOST}:${PORT}"
+        exit 1
+    fi
+}
+
+# 全局变量存储 jobId
+JOB_ID=""
+
+# 提交任务
+submit_job() {
+    local config_data="$1"
+    local url="http://${HOST}:${PORT}/api/v1/jobs/bellhop-tl"
+    
+    echo -e "${BLUE}正在提交任务...${NC}"
+    
+    local response
+    response=$(curl -s -w "\n%{http_code}" -X POST "${url}" \
+        -H "Content-Type: application/json" \
+        -d "${config_data}")
+    
+    local http_code=$(echo "$response" | tail -1)
+    local body=$(echo "$response" | sed '$d')
+    
+    if [ "$http_code" != "200" ]; then
+        echo -e "${RED}提交失败: HTTP ${http_code}${NC}"
+        echo "$body" | jq '.' 2>/dev/null || echo "$body"
+        exit 1
+    fi
+    
+    # 提取 jobId (支持 {data: {jobId: ...}} 和 {jobId: ...} 两种格式)
+    JOB_ID=$(echo "$body" | jq -r '.data.jobId // .jobId // empty')
+    
+    if [ -z "$JOB_ID" ] || [ "$JOB_ID" = "null" ]; then
+        echo -e "${RED}错误: 无法获取 jobId${NC}"
+        echo "$body" | jq '.'
+        exit 1
+    fi
+    
+    echo -e "${GREEN}任务已提交${NC}"
+    echo "  Job ID: ${JOB_ID}"
+}
+
+# 查询任务状态
+query_job() {
+    local job_id="$1"
+    local url="http://${HOST}:${PORT}/api/v1/jobs/${job_id}"
+    
+    curl -s "${url}"
+}
+
+# 等待任务完成
+wait_for_completion() {
+    local job_id="$1"
+    local start_time=$(date +%s)
+    
+    echo -e "${BLUE}等待任务完成...${NC}"
+    
+    while true; do
+        local current_time=$(date +%s)
+        local elapsed=$((current_time - start_time))
+        
+        if [ $elapsed -gt $TIMEOUT ]; then
+            echo -e "${RED}错误: 任务超时 (${TIMEOUT}秒)${NC}"
+            exit 1
+        fi
+        
+        local response=$(query_job "$job_id")
+        local status=$(echo "$response" | jq -r '.data.status // .status // "UNKNOWN"')
+        local progress=$(echo "$response" | jq -r '.data.progress // .progress // 0')
+        
+        echo -ne "\r${YELLOW}状态: ${status} | 进度: ${progress}% | 等待: ${elapsed}秒${NC}  "
+        
+        case $status in
+            SUCCESS)
+                echo ""
+                echo -e "${GREEN}任务完成!${NC}"
+                return 0
+                ;;
+            FAILED|REJECTED)
+                echo ""
+                echo -e "${RED}任务失败: ${status}${NC}"
+                echo "$response" | jq '.'
+                exit 1
+                ;;
+            *)
+                sleep $WAIT_INTERVAL
+                ;;
+        esac
+    done
+}
+
+# 获取结果
+get_result() {
+    local job_id="$1"
+    
+    local response=$(query_job "$job_id")
+    local result_ref=$(echo "$response" | jq -r '.data.resultRef // .resultRef // empty')
+    
+    if [ -z "$result_ref" ] || [ "$result_ref" = "null" ]; then
+        echo -e "${YELLOW}警告: 未找到结果文件路径${NC}"
+        return 1
+    fi
+    
+    echo -e "${GREEN}结果文件: ${result_ref}${NC}"
+    
+    # 创建输出目录
+    mkdir -p "$OUTPUT_DIR"
+    
+    # 复制结果文件
+    if [ -f "$result_ref" ]; then
+        local output_file="${OUTPUT_DIR}/result_${job_id}.json"
+        cp "$result_ref" "$output_file"
+        echo -e "${GREEN}结果已保存: ${output_file}${NC}"
+        
+        # 显示结果摘要
+        echo ""
+        echo -e "${BLUE}=== 结果摘要 ===${NC}"
+        jq '{
+            taskId: .taskId,
+            status: .status,
+            tl: {
+                source_count: (.tl.sz | length),
+                depth_count: (.tl.rz | length),
+                range_count: (.tl.rr | length)
+            }
+        }' "$output_file"
+    else
+        echo -e "${RED}错误: 结果文件不存在: ${result_ref}${NC}"
+        return 1
+    fi
+}
+
+# 主函数
+main() {
+    echo -e "${BLUE}======================================${NC}"
+    echo -e "${BLUE}  bellhop 传播损失端到端测试${NC}"
+    echo -e "${BLUE}======================================${NC}"
+    echo ""
+    
+    # 检查依赖
+    check_dependencies
+    
+    # 检查服务
+    check_service
+    
+    # 确定配置文件
+    if [ -z "$CONFIG_FILE" ]; then
+        CONFIG_FILE="${SCRIPT_DIR}/config_example.json"
+    fi
+    
+    if [ ! -f "$CONFIG_FILE" ]; then
+        echo -e "${RED}错误: 配置文件不存在: ${CONFIG_FILE}${NC}"
+        exit 1
+    fi
+    
+    echo -e "${BLUE}配置文件: ${CONFIG_FILE}${NC}"
+    echo -e "${BLUE}服务地址: ${HOST}:${PORT}${NC}"
+    echo ""
+    
+    # 读取配置
+    local config_data=$(cat "$CONFIG_FILE")
+    
+    # 提交任务
+    submit_job "$config_data"
+    
+    # 等待完成
+    wait_for_completion "$JOB_ID"
+    
+    # 获取结果
+    get_result "$JOB_ID"
+    
+    echo ""
+    echo -e "${GREEN}测试完成!${NC}"
+}
+
+main "$@"

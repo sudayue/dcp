@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package dcp.v1;
+
+import "scheduler.proto";
+
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+// Manager northbound HTTP service.
+// Uses brpc RESTful mapping to route URLs to RPC methods.
+// brpc json2pb automatically handles JSON <-> protobuf conversion.
+service ManagerHttpService {
+    rpc SubmitJob(HttpSubmitJobRequest) returns (HttpSubmitJobResponse);
+    rpc QueryJob(QueryJobRequest) returns (HttpQueryJobResponse);
+    rpc CancelJob(HttpCancelJobRequest) returns (HttpCancelJobResponse);
+    rpc CleanupResults(CleanupRequest) returns (CleanupResponse);
+}

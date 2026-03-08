@@ -1,0 +1,48 @@
+{
+  "jobName": "ray-trace-test",
+  "priority": 1,
+  "mode": "R",
+  "inputType": "json",
+  "inputPayload": {
+    "jobName": "ray-trace-test",
+    "bellhop": {
+      "freq": 50.0,
+      "Box": {
+        "z": 1000.0,
+        "r": 20.0
+      },
+      "RunType": "Ray",
+      "BeamType": "G",
+      "SrcDepth": [200.0],
+      "SSP": {
+        "interpType": "cLinear",
+        "Dim1": {
+          "Depth": [0.0, 1000.0],
+          "C": [1500.0, 1480.0],
+          "BetaR": [0.0, 0.0],
+          "AlphaI": [0.0, 0.0],
+          "BetaI": [0.0, 0.0],
+          "Density": [1.0, 1.0]
+        }
+      },
+      "Boundary": {
+        "Surface": {"type": "vacuum"},
+        "Bottom": {
+          "type": "halfspace",
+          "halfspace": {
+            "Depth": 5000.0,
+            "AlphaR": 1600.0,
+            "BetaR": 0.5,
+            "Density": 1.5
+          }
+        }
+      },
+      "Angles": {
+        "Start": -30.0,
+        "End": 30.0,
+        "NumRays": 50
+      }
+    }
+  },
+  "shardCount": 1
+}
