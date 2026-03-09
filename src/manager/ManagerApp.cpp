@@ -39,11 +39,8 @@ ManagerApp::ManagerApp(const std::string& listenAddress,
                        const std::string& outputDir,
                        int retentionHours)
     : m_listenAddress(ResolveListenAddress(listenAddress)),
-      m_managerService(),
-      m_managerServiceImpl(std::make_unique<ManagerServiceImpl>(nullptr, outputDir, retentionHours)),
+      m_managerServiceImpl(std::make_unique<ManagerServiceImpl>(outputDir, retentionHours)),
       m_server(std::make_unique<brpc::Server>()) {
-    m_managerService = std::make_unique<ManagerService>();
-    m_managerServiceImpl->SetManagerService(m_managerService.get());
 }
 
 /**

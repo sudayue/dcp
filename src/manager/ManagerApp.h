@@ -2,10 +2,8 @@
  * @file ManagerApp.h
  * @brief Manager 进程生命周期管理头文件
  *
- * 负责 Manager 进程的启动、运行和停止，持有 ManagerService、
- * ManagerServiceImpl（统一服务适配器）和 brpc::Server。
+ * 负责 Manager 进程的启动、运行和停止，持有 ManagerServiceImpl（统一服务适配器）和 brpc::Server。
  *
- * @see dcp::ManagerService
  * @see dcp::ManagerServiceImpl
  */
 
@@ -17,7 +15,6 @@
 #include "brpc/server.h"
 
 #include "ManagerServiceImpl.h"
-#include "ManagerService.h"
 
 namespace dcp {
 
@@ -26,7 +23,6 @@ namespace dcp {
  * @brief Manager 进程生命周期管理器
  *
  * 管理 Manager 进程的完整生命周期，包括：
- * - ManagerService 核心服务
  * - ManagerServiceImpl 统一服务适配器（同时支持北向 HTTP 和南向 RPC）
  * - brpc::Server 网络服务
  */
@@ -73,7 +69,7 @@ public:
      * @brief 获取 Manager 核心服务引用
      * @return ManagerService 引用
      */
-    ManagerService& GetManagerService() { return *m_managerService; }
+    ManagerService& GetManagerService() { return m_managerServiceImpl->GetManagerService(); }
 
 private:
     /**
@@ -85,7 +81,6 @@ private:
 
     bool m_started {false};                                             ///< 是否已启动
     std::string m_listenAddress {"0.0.0.0:8710"};                       ///< 监听地址
-    std::unique_ptr<ManagerService> m_managerService;                   ///< 核心服务
     std::unique_ptr<ManagerServiceImpl> m_managerServiceImpl;           ///< 统一服务适配器（HTTP + RPC）
     std::unique_ptr<brpc::Server> m_server;                             ///< brpc 服务器
 };

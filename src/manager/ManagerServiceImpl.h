@@ -13,13 +13,13 @@
 #define DCP_MANAGER_MANAGER_SERVICE_IMPL_H
 
 #include <string>
+#include <memory>
 
 #include "ManagerHttp.pb.h"
+#include "ManagerService.h"
 #include "cleanup/ResultCleanup.h"
 
 namespace dcp {
-
-class ManagerService;
 
 /**
  * @class ManagerServiceImpl
@@ -33,28 +33,12 @@ class ManagerServiceImpl : public dcp::v1::ManagerHttpService {
 public:
     /**
      * @brief 构造函数
-     * @param managerService Manager 核心服务指针（非拥有）
      * @param outputDir 结果文件输出目录
      * @param retentionHours 结果保留小时数
      */
     explicit ManagerServiceImpl(
-        ManagerService* managerService,
         const std::string& outputDir = "./outputs",
         int retentionHours = 24);
-
-    /**
-     * @brief 默认构造函数
-     * managerService 需后续通过 SetManagerService 设置
-     */
-    ManagerServiceImpl()
-        : m_managerService(nullptr),
-          m_resultCleanup("./outputs", 24) {}
-
-    /**
-     * @brief 设置 Manager 核心服务
-     * @param managerService Manager 核心服务指针
-     */
-    void SetManagerService(ManagerService* managerService) { m_managerService = managerService; }
 
     // ========== 作业管理（同时支持 HTTP 和 RPC）==========
 
@@ -148,8 +132,20 @@ public:
         dcp::v1::ReportResultResponse* response,
         google::protobuf::Closure* done) override;
 
+    /**
+     * @brief 获取 Manager 核心服务引用
+     * @return ManagerService 引用
+     */
+    ManagerService& GetManagerService() { return *m_managerService; }
+
+    /**
+     * @brief 获取 Manager 核心服务指针
+     * @return ManagerService 指针
+     */
+    ManagerService* GetManagerServicePtr() { return m_managerService.get(); }
+
 private:
-    ManagerService* m_managerService;  ///< Manager 核心服务（非拥有）
+    std::unique_ptr<ManagerService> m_managerService;  ///< Manager 核心服务（拥有）
     ResultCleanup m_resultCleanup;     ///< 结果文件清理器
 };
 

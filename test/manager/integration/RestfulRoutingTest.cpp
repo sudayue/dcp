@@ -27,14 +27,14 @@ TEST(RestfulRoutingTest, ManagerApp_IdempotentStart) {
 }
 
 TEST(RestfulRoutingTest, ManagerServiceImpl_Construction) {
-    ManagerService managerService;
-    ManagerServiceImpl httpService(&managerService);
+    ManagerServiceImpl httpService;
 }
 
-TEST(RestfulRoutingTest, ManagerServiceImpl_DefaultConstruction) {
+TEST(RestfulRoutingTest, ManagerServiceImpl_GetManagerService) {
     ManagerServiceImpl httpService;
-    ManagerService managerService;
-    httpService.SetManagerService(&managerService);
+    // 验证可以获取 ManagerService 引用
+    ManagerService& service = httpService.GetManagerService();
+    (void)service;  // 避免未使用警告
 }
 
 }  // namespace dcp

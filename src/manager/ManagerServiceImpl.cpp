@@ -48,10 +48,9 @@ int ErrorCodeToHttpStatus(int code) {
 }  // namespace
 
 ManagerServiceImpl::ManagerServiceImpl(
-    ManagerService* managerService,
     const std::string& outputDir,
     int retentionHours)
-    : m_managerService(managerService),
+    : m_managerService(std::make_unique<ManagerService>()),
       m_resultCleanup(outputDir, retentionHours) {}
 
 void ManagerServiceImpl::SubmitJob(
