@@ -31,9 +31,7 @@ namespace {
 const std::string kWorkerExecTestPayload = "{\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0]}";
 
 ManagerService CreateWorkerExecTestManager(std::function<uint64_t()> nowMsProvider) {
-    ManagerService::Options options;
-    options.storeType = "memory";
-    return ManagerService(options, nowMsProvider);
+    return ManagerService(nowMsProvider);
 }
 
 }  // anonymous namespace

@@ -41,38 +41,11 @@ namespace dcp {
 class ManagerService : public WorkerSchedulerApi {
 public:
     /**
-     * @brief Manager 服务配置选项
-     */
-    struct Options {
-        std::string storeType;           ///< 存储类型（如 "memory"）
-        std::string dbPath;              ///< 数据库路径（持久化存储时使用）
-        uint32_t heartbeatIntervalSec = 5;    ///< 心跳间隔（秒）
-        uint64_t heartbeatTimeoutMs = 15000;  ///< 心跳超时（毫秒）
-        uint64_t leaseTimeoutMs = 60000;      ///< 任务租约超时（毫秒）
-        uint32_t maxRetryAttempts = 5;        ///< 最大重试次数
-        std::vector<uint64_t> retryIntervalsMs; ///< 重试间隔序列（毫秒）
-        std::string workerRegistryFile;  ///< Worker 列表文件路径（workers.list）
-        std::string loadBalancer;        ///< 负载均衡策略（如 "rr"）
-
-        Options() : storeType("memory"), dbPath(""),
-                    workerRegistryFile("./config/workers.list"),
-                    loadBalancer("rr") {}
-    };
-
-    /**
      * @brief 构造函数
-     * @param options 服务配置选项
      * @param nowMsProvider 当前时间毫秒回调（用于测试注入）
      */
     explicit ManagerService(
-        const Options& options,
-        const std::function<uint64_t()>& nowMsProvider);
-
-    /**
-     * @brief 默认构造函数
-     * 使用默认配置和系统时钟
-     */
-    explicit ManagerService();
+        const std::function<uint64_t()>& nowMsProvider = {});
 
     /**
      * @brief 析构函数
@@ -175,7 +148,7 @@ private:
     /**
      * @brief 初始化存储
      */
-    void InitializeStore(const Options& options, const std::function<uint64_t()>& nowMsProvider);
+    void InitializeStore(const std::function<uint64_t()>& nowMsProvider);
 
     /**
      * @brief 清理定时器回调包装

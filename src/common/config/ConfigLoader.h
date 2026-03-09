@@ -2,7 +2,7 @@
  * @file ConfigLoader.h
  * @brief 配置文件加载器头文件
  *
- * 支持从YAML文件加载配置，并允许环境变量覆盖
+ * 支持从YAML文件加载配置，仅保留必要参数支持配置文件设置。
  */
 
 #ifndef DCP_COMMON_CONFIG_CONFIG_LOADER_H
@@ -24,8 +24,6 @@ namespace dcp {
 struct LoggingConfig {
     std::string level = "INFO";
     std::string dir = "./logs";
-    int bufsecs = 30;
-    int max_log_size = 100;
 };
 
 // ==================== Manager配置 ====================
@@ -34,36 +32,9 @@ struct ManagerConfig {
     // Manager服务配置
     struct ManagerServiceConfig {
         std::string listen = "0.0.0.0:8710";
+        std::string output_dir = "./outputs";
+        int retention_hours = 24;
     } manager;
-
-    // 存储配置
-    struct StoreConfig {
-        std::string type = "memory";
-        std::string db_path = "/var/lib/dcp/dcp.db";
-    } store;
-
-    // 心跳配置
-    struct HeartbeatConfig {
-        int interval_sec = 5;
-        int timeout_ms = 15000;
-    } heartbeat;
-
-    // 租约配置
-    struct LeaseConfig {
-        int timeout_ms = 60000;
-    } lease;
-
-    // 重试配置
-    struct RetryConfig {
-        int max_retry = 5;
-        std::vector<int> intervals_ms = {1000, 5000, 30000, 60000, 120000};
-    } retry;
-
-    // Worker 注册表配置
-    struct WorkerRegistryConfig {
-        std::string file = "./config/workers.list";
-        std::string load_balancer = "rr";
-    } worker_registry;
 
     // 日志配置
     LoggingConfig logging;
@@ -75,26 +46,12 @@ struct WorkerConfig {
     // Worker服务配置
     struct WorkerServiceConfig {
         std::string endpoint = "127.0.0.1:8720";
-        std::string version = "v1";
     } worker;
 
     // Manager地址配置
     struct ManagerAddressConfig {
         std::string address = "127.0.0.1:8710";
     } manager;
-
-    // 执行配置
-    struct ExecutionConfig {
-        int max_concurrency = 4;
-        int idle_sleep_ms = 500;
-        int stop_timeout_ms = 5000;
-    } execution;
-
-    // Bellhop执行配置
-    struct BellhopConfig {
-        std::string output_dir = "./outputs";
-        int num_threads = 1;
-    } bellhop;
 
     // 日志配置
     LoggingConfig logging;

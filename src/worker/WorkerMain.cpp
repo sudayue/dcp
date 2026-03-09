@@ -119,14 +119,14 @@ int main(int argc, char* argv[]) {
         config.worker.endpoint = workerEndpoint;
     }
 
-    // 4. 构建 WorkerApp::Options
+    // 4. 构建 WorkerApp::Options（非必要参数硬编码）
     dcp::WorkerApp::Options options;
     options.managerAddress = config.manager.address;
     options.workerEndpoint = config.worker.endpoint;
-    options.workerVersion = config.worker.version;
-    options.maxConcurrency = static_cast<uint32_t>(config.execution.max_concurrency);
-    options.idleSleepMs = static_cast<uint32_t>(config.execution.idle_sleep_ms);
-    options.outputDir = config.bellhop.output_dir;
+    options.workerVersion = "v1";
+    options.maxConcurrency = 4;
+    options.idleSleepMs = 500;
+    options.outputDir = "./outputs";
 
     // 5. 创建并启动 WorkerApp
     dcp::WorkerApp app(options);

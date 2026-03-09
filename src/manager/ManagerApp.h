@@ -36,34 +36,14 @@ namespace dcp {
 class ManagerApp {
 public:
     /**
-     * @brief Manager 应用配置选项
-     */
-    struct Options {
-        std::string listenAddress;  ///< 监听地址（如 "0.0.0.0:8710"）
-        std::string storeType;      ///< 存储类型
-        std::string dbPath;         ///< 数据库路径
-        std::string outputDir;      ///< 结果输出目录
-        int retentionHours;         ///< 结果保留小时数
-
-        Options()
-            : listenAddress(""),
-              storeType("memory"),
-              dbPath(""),
-              outputDir("./outputs"),
-              retentionHours(24) {}
-    };
-
-    /**
      * @brief 构造函数
-     * @param listenAddress 监听地址
+     * @param listenAddress 监听地址，默认为空（使用 0.0.0.0:8710）
+     * @param outputDir 结果输出目录，默认为 "./outputs"
+     * @param retentionHours 结果保留小时数，默认为 24
      */
-    explicit ManagerApp(const std::string& listenAddress = "");
-
-    /**
-     * @brief 构造函数
-     * @param options 完整配置选项
-     */
-    explicit ManagerApp(const Options& options);
+    explicit ManagerApp(const std::string& listenAddress = "",
+                        const std::string& outputDir = "./outputs",
+                        int retentionHours = 24);
 
     /**
      * @brief 析构函数
@@ -72,9 +52,9 @@ public:
 
     /**
      * @brief 启动 Manager 服务
-     * @return "OK" 表示成功，否则为错误信息
+     * @return true 表示成功，false 表示失败
      */
-    std::string Start();
+    bool Start();
 
     /**
      * @brief 运行直至收到退出信号
@@ -106,12 +86,12 @@ private:
      */
     std::string ResolveListenAddress(const std::string& listenAddress) const;
 
-    bool m_started;                              ///< 是否已启动
-    std::string m_listenAddress;                 ///< 监听地址
-    std::unique_ptr<ManagerService> m_managerService; ///< 核心服务
-    ManagerHttpServiceImpl m_managerHttpService; ///< HTTP 服务适配器
-    SchedulerServiceImpl m_schedulerService;     ///< 南向 RPC 服务适配器
-    brpc::Server m_server;                       ///< brpc 服务器
+    bool m_started {false};                                             ///< 是否已启动
+    std::string m_listenAddress {"0.0.0.0:8710"};                       ///< 监听地址
+    std::unique_ptr<ManagerService> m_managerService;                   ///< 核心服务
+    std::unique_ptr<ManagerHttpServiceImpl> m_managerHttpService;       ///< HTTP 服务适配器
+    std::unique_ptr<SchedulerServiceImpl> m_schedulerService;           ///< 南向 RPC 服务适配器
+    std::unique_ptr<brpc::Server> m_server;                             ///< brpc 服务器
 };
 
 }  // namespace dcp

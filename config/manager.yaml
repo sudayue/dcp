@@ -4,59 +4,15 @@
 # Manager配置
 manager:
   # 监听地址
-  address: "0.0.0.0:8710"
-  
-  # 存储类型: memory（当前版本仅支持内存存储）
-  store_type: "memory"
-  
+  listen: "0.0.0.0:8710"
   # 结果文件输出目录
   output_dir: "./outputs"
   # 结果文件保留时间（小时）
   retention_hours: 24
 
-# 心跳与租约配置
-heartbeat:
-  # Worker 心跳周期（秒）
-  # Manager 会将此值下发给 Worker
-  interval_sec: 5
-  # Worker 心跳超时阈值（毫秒）
-  # 超过此时间未收到心跳，判定 Worker 离线
-  timeout_ms: 15000
-
-# 租约配置
-lease:
-  # 任务租约有效期（毫秒）
-  # Worker 拉取任务后，在租约有效期内需上报结果
-  # 租约超时后，任务会被重新分配给其他 Worker
-  timeout_ms: 60000
-  # 租约扫描间隔（毫秒）
-  # LeaseManager 后台扫描周期
-  scan_interval_ms: 5000
-
-# 重试策略配置
-retry:
-  # 最大重试次数
-  max_attempts: 5
-  # 重试间隔序列（毫秒）
-  # 支持两种格式：
-  # 1. 固定间隔数组: [1000, 2000, 4000]
-  # 2. 指数退避: "exponential" (自动生成 2^n 序列)
-  intervals_ms: [1000, 2000, 4000, 8000, 16000]
-  # 是否启用指数退避（覆盖 intervals_ms）
-  exponential_backoff: false
-  # 指数退避基数（毫秒）
-  backoff_base_ms: 1000
-  # 指数退避最大值（毫秒）
-  backoff_max_ms: 60000
-
-# Redis 配置（继承 common.yaml，可在此覆盖）
-redis:
-  enabled: false
-  host: "127.0.0.1"
-  port: 6379
-  password: ""
-  channel: "dcp:tasks"
-
-# 包含公共配置
-# 继承 common.yaml 中的 redis 和 logging 配置
-# 如需覆盖，在本文件中重新定义即可
+# 日志配置
+logging:
+  # 日志级别: INFO, WARNING, ERROR, FATAL
+  level: "INFO"
+  # 日志目录
+  dir: "./logs"

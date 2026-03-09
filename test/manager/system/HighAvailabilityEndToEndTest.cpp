@@ -130,7 +130,7 @@ TEST(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
 
     std::string managerAddress = "127.0.0.1:" + std::to_string(managerPort);
     ManagerApp app(managerAddress);
-    ASSERT_EQ(app.Start(), "OK");
+    ASSERT_TRUE(app.Start());
 
     std::filesystem::path outputDir1 = std::filesystem::temp_directory_path() / "dcp_e2e_worker1";
     std::filesystem::path outputDir2 = std::filesystem::temp_directory_path() / "dcp_e2e_worker2";
@@ -196,7 +196,7 @@ TEST(HighAvailabilityEndToEndTest, ManagerFailover_Recovery) {
 
     {
         ManagerApp app(managerAddress);
-        ASSERT_EQ(app.Start(), "OK");
+        ASSERT_TRUE(app.Start());
 
         BrpcSchedulerClient client;
         ASSERT_TRUE(client.Init(managerAddress));
@@ -213,7 +213,7 @@ TEST(HighAvailabilityEndToEndTest, ManagerFailover_Recovery) {
 
     {
         ManagerApp app(managerAddress);
-        ASSERT_EQ(app.Start(), "OK");
+        ASSERT_TRUE(app.Start());
 
         BrpcSchedulerClient client;
         ASSERT_TRUE(client.Init(managerAddress));
@@ -242,7 +242,7 @@ TEST(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance) {
 
     std::string managerAddress = "127.0.0.1:" + std::to_string(managerPort);
     ManagerApp app(managerAddress);
-    ASSERT_EQ(app.Start(), "OK");
+    ASSERT_TRUE(app.Start());
 
     std::filesystem::path outputDir = std::filesystem::temp_directory_path() / "dcp_e2e_jitter";
     std::filesystem::create_directories(outputDir);
@@ -281,7 +281,7 @@ TEST(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd) {
 
     std::string managerAddress = "127.0.0.1:" + std::to_string(managerPort);
     ManagerApp app(managerAddress);
-    ASSERT_EQ(app.Start(), "OK");
+    ASSERT_TRUE(app.Start());
 
     std::filesystem::path outputDir = std::filesystem::temp_directory_path() / "dcp_e2e_health";
     std::filesystem::create_directories(outputDir);
@@ -326,7 +326,7 @@ TEST(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
 
     std::string managerAddress = "127.0.0.1:" + std::to_string(managerPort);
     ManagerApp app(managerAddress);
-    ASSERT_EQ(app.Start(), "OK");
+    ASSERT_TRUE(app.Start());
 
     std::filesystem::path outputDir1 = std::filesystem::temp_directory_path() / "dcp_e2e_multi1";
     std::filesystem::path outputDir2 = std::filesystem::temp_directory_path() / "dcp_e2e_multi2";
@@ -426,7 +426,7 @@ TEST(HighAvailabilityEndToEndTest, SchedulerClient_RealManagerInteraction) {
     std::string managerAddress = "127.0.0.1:" + std::to_string(managerPort);
 
     ManagerApp app(managerAddress);
-    ASSERT_EQ(app.Start(), "OK");
+    ASSERT_TRUE(app.Start());
 
     BrpcSchedulerClient client;
     ASSERT_TRUE(client.Init(managerAddress));
@@ -454,7 +454,7 @@ TEST(HighAvailabilityEndToEndTest, CircuitBreaker_IsolationAndRecovery) {
 
     std::string managerAddress = "127.0.0.1:" + std::to_string(managerPort);
     ManagerApp app(managerAddress);
-    ASSERT_EQ(app.Start(), "OK");
+    ASSERT_TRUE(app.Start());
 
     std::filesystem::path outputDir = std::filesystem::temp_directory_path() / "dcp_e2e_cb";
     std::filesystem::create_directories(outputDir);

@@ -26,9 +26,7 @@ namespace {
 const std::string kSchedulerTestPayload = "{\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0]}";
 
 ManagerService CreateSchedulerTestManager(std::function<uint64_t()> nowMsProvider) {
-    ManagerService::Options options;
-    options.storeType = "memory";
-    return ManagerService(options, nowMsProvider);
+    return ManagerService(nowMsProvider);
 }
 
 std::string GetFirstTaskIdFromService(ManagerService& manager, const std::string& jobId) {

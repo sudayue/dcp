@@ -23,8 +23,7 @@ namespace dcp {
 
 // ==================== Initialization ====================
 
-void ManagerService::InitializeStore(const Options& options, const std::function<uint64_t()>& nowMsProvider) {
-    (void)options;
+void ManagerService::InitializeStore(const std::function<uint64_t()>& nowMsProvider) {
     auto actualNowMsProvider = nowMsProvider
         ? nowMsProvider
         : std::function<uint64_t()>([]() { return ManagerService::DefaultNowMs(); });
@@ -32,12 +31,10 @@ void ManagerService::InitializeStore(const Options& options, const std::function
     m_workerStore = std::make_unique<WorkerStore>(actualNowMsProvider);
 }
 
-ManagerService::ManagerService(
-    const Options& options,
-    const std::function<uint64_t()>& nowMsProvider)
-    : m_heartbeatIntervalSec(options.heartbeatIntervalSec > 0 ? options.heartbeatIntervalSec : 5),
-      m_heartbeatTimeoutMs(options.heartbeatTimeoutMs > 0 ? options.heartbeatTimeoutMs : 15000),
-      m_leaseTimeoutMs(options.leaseTimeoutMs > 0 ? options.leaseTimeoutMs : 60000),
+ManagerService::ManagerService(const std::function<uint64_t()>& nowMsProvider)
+    : m_heartbeatIntervalSec(5),
+      m_heartbeatTimeoutMs(15000),
+      m_leaseTimeoutMs(60000),
       m_workerRegistry(std::make_unique<WorkerRegistry>()),
       m_taskDispatcher(std::make_unique<TaskDispatcher>()),
       m_running(true),
@@ -47,25 +44,21 @@ ManagerService::ManagerService(
         ? nowMsProvider
         : std::function<uint64_t()>([]() { return ManagerService::DefaultNowMs(); });
 
-    InitializeStore(options, nowMsProvider);
+    InitializeStore(nowMsProvider);
 
     m_leaseManager.reset(new LeaseManager(
         m_store.get(), m_leaseTimeoutMs, actualNowMsProvider));
     m_leaseManager->Start();
 
-    if (!m_workerRegistry->Init(options.workerRegistryFile)) {
-        LOG(ERROR) << "Failed to initialize WorkerRegistry: " << options.workerRegistryFile;
+    if (!m_workerRegistry->Init("./config/workers.list")) {
+        LOG(ERROR) << "Failed to initialize WorkerRegistry: ./config/workers.list";
     }
-    if (!m_taskDispatcher->Init(options.workerRegistryFile, options.loadBalancer)) {
-        LOG(ERROR) << "Failed to initialize TaskDispatcher with file: " << options.workerRegistryFile;
+    if (!m_taskDispatcher->Init("./config/workers.list", "rr")) {
+        LOG(ERROR) << "Failed to initialize TaskDispatcher with file: ./config/workers.list";
     }
 
     ScheduleNextCleanup();
     LOG(INFO) << "ManagerService started";
-}
-
-ManagerService::ManagerService()
-    : ManagerService(Options(), {}) {
 }
 
 ManagerService::~ManagerService() {

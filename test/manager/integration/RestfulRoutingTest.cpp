@@ -15,14 +15,14 @@ namespace dcp {
 
 TEST(RestfulRoutingTest, ManagerApp_StartsSuccessfully) {
     ManagerApp app("127.0.0.1:0");
-    EXPECT_EQ(app.Start(), "OK");
+    EXPECT_TRUE(app.Start());
     app.Stop();
 }
 
 TEST(RestfulRoutingTest, ManagerApp_IdempotentStart) {
     ManagerApp app("127.0.0.1:0");
-    EXPECT_EQ(app.Start(), "OK");
-    EXPECT_EQ(app.Start(), "OK");
+    EXPECT_TRUE(app.Start());
+    EXPECT_TRUE(app.Start());
     app.Stop();
 }
 

@@ -97,20 +97,15 @@ int main(int argc, char* argv[]) {
         config.manager.listen = listenAddress;
     }
     
-    // 4. 构建 ManagerApp::Options
-    dcp::ManagerApp::Options options;
-    options.listenAddress = config.manager.listen;
-    options.storeType = config.store.type;
-    options.dbPath = config.store.db_path;
-    
-    dcp::ManagerApp app(options);
-    const std::string status = app.Start();
-    std::cout << "[DCP] manager started. status=" << status
-              << ", listen=" << app.ListenAddress()
-              << ", store_type=" << options.storeType << std::endl;
-    if (status != "OK") {
+    // 4. 创建 ManagerApp
+    dcp::ManagerApp app(config.manager.listen,
+                        config.manager.output_dir,
+                        config.manager.retention_hours);
+    if (!app.Start()) {
+        std::cerr << "[DCP] manager failed to start" << std::endl;
         return 1;
     }
+    std::cout << "[DCP] manager started. listen=" << app.ListenAddress() << std::endl;
     
     // 5. 阻塞等待退出信号
     app.RunUntilAskedToQuit();
