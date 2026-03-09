@@ -2,12 +2,11 @@
  * @file ManagerApp.h
  * @brief Manager 进程生命周期管理头文件
  *
- * 负责 Manager 进程的启动、运行和停止，持有 ManagerService、HTTP 适配器、
- * 南向 RPC 适配器和 brpc::Server。
+ * 负责 Manager 进程的启动、运行和停止，持有 ManagerService、
+ * ManagerServiceImpl（统一服务适配器）和 brpc::Server。
  *
  * @see dcp::ManagerService
- * @see dcp::ManagerHttpServiceImpl
- * @see dcp::SchedulerServiceImpl
+ * @see dcp::ManagerServiceImpl
  */
 
 #ifndef DCP_MANAGER_MANAGER_APP_H
@@ -17,9 +16,8 @@
 
 #include "brpc/server.h"
 
-#include "ManagerHttpServiceImpl.h"
+#include "ManagerServiceImpl.h"
 #include "ManagerService.h"
-#include "SchedulerServiceImpl.h"
 
 namespace dcp {
 
@@ -29,8 +27,7 @@ namespace dcp {
  *
  * 管理 Manager 进程的完整生命周期，包括：
  * - ManagerService 核心服务
- * - ManagerHttpServiceImpl 北向 HTTP 适配
- * - SchedulerServiceImpl 南向 RPC 适配（Worker 注册、心跳、结果上报）
+ * - ManagerServiceImpl 统一服务适配器（同时支持北向 HTTP 和南向 RPC）
  * - brpc::Server 网络服务
  */
 class ManagerApp {
@@ -89,8 +86,7 @@ private:
     bool m_started {false};                                             ///< 是否已启动
     std::string m_listenAddress {"0.0.0.0:8710"};                       ///< 监听地址
     std::unique_ptr<ManagerService> m_managerService;                   ///< 核心服务
-    std::unique_ptr<ManagerHttpServiceImpl> m_managerHttpService;       ///< HTTP 服务适配器
-    std::unique_ptr<SchedulerServiceImpl> m_schedulerService;           ///< 南向 RPC 服务适配器
+    std::unique_ptr<ManagerServiceImpl> m_managerServiceImpl;           ///< 统一服务适配器（HTTP + RPC）
     std::unique_ptr<brpc::Server> m_server;                             ///< brpc 服务器
 };
 

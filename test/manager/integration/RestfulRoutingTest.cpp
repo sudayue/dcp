@@ -26,13 +26,13 @@ TEST(RestfulRoutingTest, ManagerApp_IdempotentStart) {
     app.Stop();
 }
 
-TEST(RestfulRoutingTest, ManagerHttpServiceImpl_Construction) {
+TEST(RestfulRoutingTest, ManagerServiceImpl_Construction) {
     ManagerService managerService;
-    ManagerHttpServiceImpl httpService(&managerService);
+    ManagerServiceImpl httpService(&managerService);
 }
 
-TEST(RestfulRoutingTest, ManagerHttpServiceImpl_DefaultConstruction) {
-    ManagerHttpServiceImpl httpService;
+TEST(RestfulRoutingTest, ManagerServiceImpl_DefaultConstruction) {
+    ManagerServiceImpl httpService;
     ManagerService managerService;
     httpService.SetManagerService(&managerService);
 }

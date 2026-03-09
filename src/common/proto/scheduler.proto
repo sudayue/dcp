@@ -76,6 +76,7 @@ message CleanupResponse {
 
 message SubmitJobRequest {
     string input_payload = 1;
+    optional string request_id = 2;  // 可选：业务请求追踪 ID
 }
 
 message SubmitJobResponse {
@@ -182,16 +183,7 @@ message CancelJobResponse {
 
 // ==================== 服务定义 ====================
 
-service SchedulerService {
-    rpc SubmitJob(SubmitJobRequest) returns (SubmitJobResponse);
-    rpc QueryJob(QueryJobRequest) returns (QueryJobResponse);
-    rpc CancelJob(CancelJobRequest) returns (CancelJobResponse);
-
-    rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
-    rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
-    rpc UnregisterWorker(UnregisterWorkerRequest) returns (UnregisterWorkerResponse);
-    rpc ReportResult(ReportResultRequest) returns (ReportResultResponse);
-}
+// SchedulerService 已合并到 ManagerHttpService，此处仅保留 WorkerService。
 
 service WorkerService {
     rpc ExecuteTask(ExecuteTaskRequest) returns (ExecuteTaskResponse);

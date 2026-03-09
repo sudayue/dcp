@@ -25,7 +25,7 @@
 
 #include "core/TaskDispatcher.h"
 #include "runtime/BrpcSchedulerClient.h"
-#include "scheduler.pb.h"
+#include "ManagerHttp.pb.h"
 
 namespace dcp {
 
@@ -143,7 +143,7 @@ private:
 /**
  * @brief 模拟 Manager 服务实现
  */
-class MockManagerServiceImpl : public dcp::v1::SchedulerService {
+class MockManagerServiceImpl : public dcp::v1::ManagerHttpService {
 public:
     MockManagerServiceImpl()
         : m_acceptRegistration(true)

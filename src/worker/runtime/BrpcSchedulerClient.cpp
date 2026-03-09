@@ -36,12 +36,10 @@ bool BrpcSchedulerClient::Init(const std::string& managerAddress) {
         return false;
     }
 
-    m_stub.reset(new dcp::v1::SchedulerService_Stub(&m_channel));
+    m_stub = std::make_unique<dcp::v1::ManagerHttpService_Stub>(&m_channel);
 
     LOG(INFO) << "BrpcSchedulerClient initialized: manager=" << managerAddress
-              << ", circuit_breaker=enabled"
-              << ", max_retry=3"
-              << ", health_check=/health";
+              << ", circuit_breaker=enabled, max_retry=3, health_check=/health";
     return true;
 }
 

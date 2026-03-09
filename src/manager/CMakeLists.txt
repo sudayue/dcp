@@ -10,9 +10,8 @@ protobuf_generate_cpp(DCP_MANAGER_HTTP_PROTO_SRCS DCP_MANAGER_HTTP_PROTO_HDRS
 
 add_library(dcp_manager_core STATIC
     ManagerApp.cpp
-    ManagerHttpServiceImpl.cpp
+    ManagerServiceImpl.cpp
     ManagerService.cpp
-    SchedulerServiceImpl.cpp
     store/ManagerStore.cpp
     store/WorkerStore.cpp
     store/ShardPolicy.cpp

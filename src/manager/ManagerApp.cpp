@@ -2,12 +2,11 @@
  * @file ManagerApp.cpp
  * @brief Manager 进程生命周期实现
  *
- * 负责 Manager 进程的启动、运行和停止，配置 HTTP/RPC 服务与 RESTful 路由映射。
+ * 负责 Manager 进程的启动、运行和停止，配置统一服务与 RESTful 路由映射。
  *
  * @see ManagerApp.h
  * @see dcp::ManagerService
  * @see dcp::ManagerHttpServiceImpl
- * @see dcp::SchedulerServiceImpl
  */
 
 #include "ManagerApp.h"
@@ -41,12 +40,10 @@ ManagerApp::ManagerApp(const std::string& listenAddress,
                        int retentionHours)
     : m_listenAddress(ResolveListenAddress(listenAddress)),
       m_managerService(),
-      m_managerHttpService(std::make_unique<ManagerHttpServiceImpl>(nullptr, outputDir, retentionHours)),
-      m_schedulerService(std::make_unique<SchedulerServiceImpl>(nullptr)),
+      m_managerServiceImpl(std::make_unique<ManagerServiceImpl>(nullptr, outputDir, retentionHours)),
       m_server(std::make_unique<brpc::Server>()) {
     m_managerService = std::make_unique<ManagerService>();
-    m_managerHttpService->SetManagerService(m_managerService.get());
-    m_schedulerService->SetManagerService(m_managerService.get());
+    m_managerServiceImpl->SetManagerService(m_managerService.get());
 }
 
 /**
@@ -63,7 +60,7 @@ ManagerApp::~ManagerApp() {
 /**
  * @brief 启动 Manager 服务
  *
- * 初始化并启动 brpc 服务器，注册 HTTP 和 RPC 服务。
+ * 初始化并启动 brpc 服务器，注册统一服务。
  *
  * @return true 表示启动成功，false 表示启动失败（服务已启动或初始化错误）
  * @note 如果服务已经启动，此方法会直接返回 true（幂等操作）
@@ -74,11 +71,8 @@ bool ManagerApp::Start() {
         return true;
     }
 
-    if (m_server->AddService(m_managerHttpService.get(), brpc::SERVER_DOESNT_OWN_SERVICE, kRestfulMapping, true) != 0) {
-        return false;
-    }
-
-    if (m_server->AddService(m_schedulerService.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    // 注册统一服务（同时支持 HTTP 和 RPC）
+    if (m_server->AddService(m_managerServiceImpl.get(), brpc::SERVER_DOESNT_OWN_SERVICE, kRestfulMapping, true) != 0) {
         return false;
     }
 

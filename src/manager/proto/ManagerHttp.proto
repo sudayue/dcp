@@ -7,12 +7,20 @@ import "scheduler.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
-// Manager northbound HTTP service.
-// Uses brpc RESTful mapping to route URLs to RPC methods.
-// brpc json2pb automatically handles JSON <-> protobuf conversion.
+// Manager 统一服务。
+// 同时支持北向 HTTP API 和南向 RPC API。
+// brpc RESTful mapping 路由 HTTP 请求到对应方法。
+// brpc json2pb 自动处理 JSON <-> protobuf 转换。
 service ManagerHttpService {
-    rpc SubmitJob(HttpSubmitJobRequest) returns (HttpSubmitJobResponse);
-    rpc QueryJob(QueryJobRequest) returns (HttpQueryJobResponse);
-    rpc CancelJob(HttpCancelJobRequest) returns (HttpCancelJobResponse);
+    // ========== 作业管理（同时支持 HTTP 和 RPC）==========
+    rpc SubmitJob(SubmitJobRequest) returns (SubmitJobResponse);
+    rpc QueryJob(QueryJobRequest) returns (QueryJobResponse);
+    rpc CancelJob(CancelJobRequest) returns (CancelJobResponse);
     rpc CleanupResults(CleanupRequest) returns (CleanupResponse);
+
+    // ========== Worker 管理（南向 RPC）==========
+    rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
+    rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+    rpc UnregisterWorker(UnregisterWorkerRequest) returns (UnregisterWorkerResponse);
+    rpc ReportResult(ReportResultRequest) returns (ReportResultResponse);
 }
