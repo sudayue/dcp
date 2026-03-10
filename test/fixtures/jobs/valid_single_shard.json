@@ -1,0 +1,15 @@
+{
+    "jobName": "valid-single-shard-job",
+    "description": "单分片作业测试数据",
+    "bellhop": {
+        "freq": 100.0,
+        "SrcDepth": 50.0,
+        "angle": 0.0,
+        "Box": {
+            "z": 500.0,
+            "r": 1.0
+        },
+        "RunType": "Coherent",
+        "BeamType": "G"
+    }
+}

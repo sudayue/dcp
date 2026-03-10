@@ -1,5 +1,10 @@
 # Manager 模块测试构建配置
-# 测试 Manager 模块：ManagerService, ManagerStore, RetryPolicy, LeaseManager
+# 测试 Manager 模块：ManagerService, JobRuntime, RetryPolicy, TaskDispatcher
+#
+# 架构说明：
+# - LeaseManager 和 InMemoryStore 已整合到 JobRuntime 类中
+# - JobRuntime 统一管理 Job/Task/Worker 的运行时状态
+# - TaskDispatcher 负责任务异步分发和重试
 
 # ==================== 单元测试 ====================
 
@@ -48,6 +53,52 @@ target_link_libraries(dcp_manager_service_test PRIVATE
 )
 
 add_test(NAME dcp_manager_service_test COMMAND dcp_manager_service_test)
+
+# JobRuntimeTest - 作业运行时单元测试
+add_executable(dcp_manager_job_runtime_test
+    unit/JobRuntimeTest.cpp
+)
+
+target_include_directories(dcp_manager_job_runtime_test PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/common
+    ${PROJECT_SOURCE_DIR}/src/manager
+)
+
+target_include_directories(dcp_manager_job_runtime_test SYSTEM PRIVATE
+    ${DCP_THIRD_PARTY_INCLUDE}
+)
+
+target_link_libraries(dcp_manager_job_runtime_test PRIVATE
+    dcp_common
+    dcp_manager_core
+    GTest::gtest
+    GTest::gtest_main
+)
+
+add_test(NAME dcp_manager_job_runtime_test COMMAND dcp_manager_job_runtime_test)
+
+# TaskDispatcherTest - 任务分发器单元测试
+add_executable(dcp_manager_task_dispatcher_test
+    unit/TaskDispatcherTest.cpp
+)
+
+target_include_directories(dcp_manager_task_dispatcher_test PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/common
+    ${PROJECT_SOURCE_DIR}/src/manager
+)
+
+target_include_directories(dcp_manager_task_dispatcher_test SYSTEM PRIVATE
+    ${DCP_THIRD_PARTY_INCLUDE}
+)
+
+target_link_libraries(dcp_manager_task_dispatcher_test PRIVATE
+    dcp_common
+    dcp_manager_core
+    GTest::gtest
+    GTest::gtest_main
+)
+
+add_test(NAME dcp_manager_task_dispatcher_test COMMAND dcp_manager_task_dispatcher_test)
 
 # ==================== 集成测试 ====================
 
@@ -268,6 +319,8 @@ add_test(NAME dcp_manager_ha_e2e_test COMMAND dcp_manager_ha_e2e_test)
 message(STATUS "Manager module tests configured:")
 message(STATUS "  - dcp_manager_retry_policy_test (unit)")
 message(STATUS "  - dcp_manager_service_test (unit)")
+message(STATUS "  - dcp_manager_job_runtime_test (unit)")
+message(STATUS "  - dcp_manager_task_dispatcher_test (unit)")
 message(STATUS "  - dcp_manager_ha_config_test (unit)")
 message(STATUS "  - dcp_manager_scheduler_workflow_test (integration)")
 message(STATUS "  - dcp_manager_cancel_flow_test (integration)")

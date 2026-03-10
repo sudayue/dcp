@@ -33,6 +33,9 @@ NC='\033[0m' # No Color
 # 脚本目录
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# 默认配置文件（可读性好的 bellhop 配置）
+DEFAULT_CONFIG="${SCRIPT_DIR}/bellhop_config.json"
+
 # 显示帮助
 show_help() {
     head -15 "$0" | tail -14 | sed 's/^# //'
@@ -119,10 +122,14 @@ submit_job() {
     
     echo -e "${BLUE}正在提交任务...${NC}"
     
+    # 构建 API 请求格式：input_payload 字段需要是 JSON 字符串
+    local request_body
+    request_body=$(echo "{}" | jq --arg payload "$config_data" '.input_payload = $payload')
+    
     local response
     response=$(curl -s -w "\n%{http_code}" -X POST "${url}" \
         -H "Content-Type: application/json" \
-        -d "${config_data}")
+        -d "${request_body}")
     
     local http_code=$(echo "$response" | tail -1)
     local body=$(echo "$response" | sed '$d')
@@ -133,8 +140,8 @@ submit_job() {
         exit 1
     fi
     
-    # 提取 jobId (支持 {data: {jobId: ...}} 和 {jobId: ...} 两种格式)
-    JOB_ID=$(echo "$body" | jq -r '.data.jobId // .jobId // empty')
+    # 提取 jobId (支持 job_id 和 jobId 两种格式)
+    JOB_ID=$(echo "$body" | jq -r '.job_id // .data.job_id // .jobId // .data.jobId // empty')
     
     if [ -z "$JOB_ID" ] || [ "$JOB_ID" = "null" ]; then
         echo -e "${RED}错误: 无法获取 jobId${NC}"
@@ -171,8 +178,8 @@ wait_for_completion() {
         fi
         
         local response=$(query_job "$job_id")
-        local status=$(echo "$response" | jq -r '.data.status // .status // "UNKNOWN"')
-        local progress=$(echo "$response" | jq -r '.data.progress // .progress // 0')
+        local status=$(echo "$response" | jq -r '.status // .data.status // "UNKNOWN"')
+        local progress=$(echo "$response" | jq -r '.progress // .data.progress // 0')
         
         echo -ne "\r${YELLOW}状态: ${status} | 进度: ${progress}% | 等待: ${elapsed}秒${NC}  "
         
@@ -200,7 +207,7 @@ get_result() {
     local job_id="$1"
     
     local response=$(query_job "$job_id")
-    local result_ref=$(echo "$response" | jq -r '.data.resultRef // .resultRef // empty')
+    local result_ref=$(echo "$response" | jq -r '.result_ref // .data.result_ref // .resultRef // .data.resultRef // empty')
     
     if [ -z "$result_ref" ] || [ "$result_ref" = "null" ]; then
         echo -e "${YELLOW}警告: 未找到结果文件路径${NC}"
@@ -251,11 +258,12 @@ main() {
     
     # 确定配置文件
     if [ -z "$CONFIG_FILE" ]; then
-        CONFIG_FILE="${SCRIPT_DIR}/config_example.json"
+        CONFIG_FILE="$DEFAULT_CONFIG"
     fi
     
     if [ ! -f "$CONFIG_FILE" ]; then
         echo -e "${RED}错误: 配置文件不存在: ${CONFIG_FILE}${NC}"
+        echo -e "${YELLOW}提示: 请使用 bellhop_config.json 或指定配置文件${NC}"
         exit 1
     fi
     
@@ -263,8 +271,8 @@ main() {
     echo -e "${BLUE}服务地址: ${HOST}:${PORT}${NC}"
     echo ""
     
-    # 读取配置
-    local config_data=$(cat "$CONFIG_FILE")
+    # 读取配置并压缩为单行 JSON
+    local config_data=$(cat "$CONFIG_FILE" | jq -c '.')
     
     # 提交任务
     submit_job "$config_data"

@@ -134,7 +134,7 @@ SMOKE_TESTS="dcp_smoke_test"
 COMMON_TESTS="dcp_common_id_generator_test dcp_common_model_validation_test dcp_common_config_loader_test dcp_common_shard_policy_test"
 
 # Manager 模块单元测试
-MANAGER_UNIT_TESTS="dcp_manager_retry_policy_test dcp_manager_service_test dcp_manager_ha_config_test"
+MANAGER_UNIT_TESTS="dcp_manager_retry_policy_test dcp_manager_service_test dcp_manager_ha_config_test dcp_manager_job_runtime_test dcp_manager_task_dispatcher_test"
 
 # Manager 模块集成测试
 MANAGER_INTEGRATION_TESTS="dcp_manager_scheduler_workflow_test dcp_manager_cancel_flow_test dcp_manager_http_service_test dcp_manager_restful_routing_test dcp_manager_circuit_breaker_test"
@@ -143,7 +143,7 @@ MANAGER_INTEGRATION_TESTS="dcp_manager_scheduler_workflow_test dcp_manager_cance
 MANAGER_SYSTEM_TESTS="dcp_manager_end_to_end_test dcp_manager_ha_e2e_test"
 
 # Worker 模块单元测试
-WORKER_UNIT_TESTS="dcp_worker_bellhop_adapter_test dcp_worker_runtime_test"
+WORKER_UNIT_TESTS="dcp_worker_bellhop_adapter_test dcp_worker_runtime_test dcp_worker_brpc_scheduler_client_test"
 
 # Worker 模块集成测试
 WORKER_INTEGRATION_TESTS="dcp_worker_execution_test"
@@ -400,7 +400,34 @@ fi
 if [ "$COVERAGE" = "true" ]; then
     echo ""
     echo -e "${YELLOW}生成覆盖率报告...${NC}"
-    # 这里可以添加覆盖率工具命令
+    
+    COVERAGE_DIR="${BUILD_DIR}/coverage"
+    mkdir -p "$COVERAGE_DIR"
+    
+    # 检查 lcov 是否可用
+    if command -v lcov &> /dev/null; then
+        # 收集覆盖率数据
+        lcov --capture --directory "${BUILD_DIR}" --output-file "${COVERAGE_DIR}/coverage.info" 2>/dev/null || true
+        
+        # 过滤掉系统头文件和测试代码
+        if [ -f "${COVERAGE_DIR}/coverage.info" ]; then
+            lcov --remove "${COVERAGE_DIR}/coverage.info" '/usr/*' '*/test/*' --output-file "${COVERAGE_DIR}/coverage.filtered.info" 2>/dev/null || true
+            
+            # 生成 HTML 报告
+            if command -v genhtml &> /dev/null; then
+                genhtml "${COVERAGE_DIR}/coverage.filtered.info" --output-directory "${COVERAGE_DIR}/html" 2>/dev/null || true
+                echo -e "${GREEN}覆盖率报告已生成: ${COVERAGE_DIR}/html/index.html${NC}"
+            else
+                echo -e "${YELLOW}genhtml 未安装，跳过 HTML 报告生成${NC}"
+                echo -e "覆盖率数据文件: ${COVERAGE_DIR}/coverage.filtered.info"
+            fi
+        else
+            echo -e "${YELLOW}未能生成覆盖率数据文件${NC}"
+        fi
+    else
+        echo -e "${YELLOW}lcov 未安装，无法生成覆盖率报告${NC}"
+        echo "安装方法: sudo apt-get install lcov"
+    fi
 fi
 
 echo "=========================================="

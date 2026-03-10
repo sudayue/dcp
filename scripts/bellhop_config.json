@@ -1,0 +1,79 @@
+{
+    "jobName": "bellhop-tl-example",
+    "bellhop": {
+        "NumThreads": 4,
+        "freq": 100.0,
+        "is_outpres": false,
+        "is_Velocity": false,
+        "deltas": 50.0,
+        "Box": { "z": 600.0, "r": 15000.0 },
+        "RunType": "Coherent",
+        "BeamType": "B",
+        "BeamWidth": "Fill",
+        "CurvatureType": "Zero",
+        "BeamShift": "None",
+        "GridType": "Rectangular",
+        "SourceType": "Point",
+        "SrcDepth": [100.0],
+        "RecvDepth": {
+            "Start": 0.0,
+            "End": 500.0,
+            "NRz": 21
+        },
+        "RecvRange": {
+            "Start": 0.0,
+            "End": 10000.0,
+            "NRr": 41
+        },
+        "SSP": {
+            "interpType": "cLinear",
+            "AttnUnit": "dB/lambda",
+            "Thorp": false,
+            "Dim1": {
+                "Depth": [0.0, 500.0],
+                "C": [1500.0, 1500.0],
+                "BetaR": [0.0, 0.0],
+                "AlphaI": [0.0, 0.0],
+                "BetaI": [0.0, 0.0],
+                "Density": [1.0, 1.0]
+            },
+            "Dim2": {
+                "C2D": [],
+                "Distance": []
+            }
+        },
+        "Boundary": {
+            "Surface": {
+                "type": "vacuum",
+                "InputType": "None",
+                "Shape": { "Distance": [], "Depth": [] }
+            },
+            "Bottom": {
+                "type": "halfspace",
+                "halfspace": {
+                    "Depth": 5000.0,
+                    "AlphaR": 1600.0,
+                    "AlphaI": 0.0,
+                    "BetaR": 0.8,
+                    "BetaI": 0.0,
+                    "Density": 1.8
+                },
+                "InputType": "None",
+                "Shape": { "Distance": [], "Depth": [] }
+            }
+        },
+        "ReflCoef": {
+            "Surface": { "R": [], "theta": [], "phi": [] },
+            "Bottom": { "R": [], "theta": [], "phi": [] }
+        },
+        "SBP": {
+            "theta": [0.0],
+            "pat": [1.0]
+        },
+        "Angles": {
+            "Start": -20.0,
+            "End": 20.0,
+            "NumRays": 50
+        }
+    }
+}

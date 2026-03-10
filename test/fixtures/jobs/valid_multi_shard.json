@@ -1,0 +1,15 @@
+{
+    "jobName": "valid-multi-shard-job",
+    "description": "多分片作业测试数据 - 2频率 * 2深度 = 4分片",
+    "bellhop": {
+        "freqs": [100.0, 200.0],
+        "srcDepths": [50.0, 100.0],
+        "angles": [0.0],
+        "Box": {
+            "z": 500.0,
+            "r": 1.0
+        },
+        "RunType": "Coherent",
+        "BeamType": "G"
+    }
+}

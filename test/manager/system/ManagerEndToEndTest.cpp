@@ -7,6 +7,16 @@
  * - 取消作业端到端验证
  * - 多策略分片系统测试
  *
+ * 【系统测试边界说明】
+ * 本测试专注于 HTTP API 端到端验证：
+ * - 启动完整的 Manager 服务（包括 HTTP 服务）
+ * - 通过 brpc HTTP Channel 发送真实 HTTP 请求
+ * - 验证从 HTTP 请求到响应的完整链路
+ *
+ * 与集成测试的区别：
+ * - 集成测试（SchedulerWorkflowTest）直接调用内部 API，不启动服务
+ * - 系统测试启动完整服务，通过 HTTP API 测试，模拟真实用户行为
+ *
  * @note 任务执行使用 Push 模式：Manager 主动推送任务给 Worker
  */
 

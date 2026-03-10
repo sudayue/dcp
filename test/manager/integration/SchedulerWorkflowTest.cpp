@@ -8,6 +8,16 @@
  * - Worker 失联后任务重新分配
  * - 心跳更新在线状态
  *
+ * 【集成测试边界说明】
+ * 本测试专注于 ManagerService + JobRuntime 多模块协作逻辑：
+ * - 使用真实组件（ManagerService, JobRuntime），不使用 Mock
+ * - 不启动网络服务（HTTP/RPC），不涉及网络通信
+ * - 直接调用 API 进行测试，验证模块间交互
+ *
+ * 与端到端测试的区别：
+ * - 端到端测试（ManagerEndToEndTest）启动完整服务，通过 HTTP API 测试
+ * - 集成测试直接调用内部 API，专注于业务逻辑协作
+ *
  * 使用 protobuf 类型接口（dcp::v1::*）。
  * 分发即 RUNNING 模式。
  */

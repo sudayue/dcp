@@ -1,34 +1,37 @@
 # DCP 测试体系说明
 
+## 架构说明
+
+**重要变更**: 
+- `LeaseManager` 和 `InMemoryStore` 已整合到 `JobRuntime` 类中
+- `JobRuntime` 统一管理 Job/Task/Worker 的运行时状态
+- 测试需针对新架构进行调整
+
 ## 目录结构
 
 ```
 dcp/test/
 ├── common/          # 通用模块测试
-│   ├── unit/        # ErrorResponse, IdGenerator, ModelValidation
+│   ├── unit/        # IdGenerator, ModelValidation, ShardPolicy, ConfigLoader
 │   ├── fixtures/    # 测试数据
 │   └── CMakeLists.txt
 ├── manager/         # Manager 模块测试
-│   ├── unit/        # RetryPolicy, LeaseManager, InMemoryStore, ManagerService
-│   ├── integration/ # 调度流程，取消流程（待补充）
-│   ├── system/      # 端到端测试（待补充）
+│   ├── unit/        # RetryPolicy, ManagerService, HighAvailabilityConfig, JobRuntime(待补充), TaskDispatcher(待补充)
+│   ├── integration/ # SchedulerWorkflow, CancelFlow, ManagerHttpService, RestfulRouting, CircuitBreaker, BroadcastFlow
+│   ├── system/      # ManagerEndToEnd, HighAvailabilityEndToEnd
 │   ├── fixtures/    # 测试数据
 │   └── CMakeLists.txt
-├── worker/          # Worker 模块测试（待补充）
-│   ├── unit/        # BellhopAdapter, WorkerRuntime
-│   ├── integration/ # Worker 执行流程
+├── worker/          # Worker 模块测试
+│   ├── unit/        # BellhopAdapter, WorkerRuntime, BrpcSchedulerClient(待补充)
+│   ├── integration/ # WorkerExecution
 │   └── fixtures/    # Bellhop 配置和预期输出
-├── http/            # HTTP 服务层测试（待补充）
-│   ├── integration/ # HTTP API 测试
-│   └── fixtures/    # HTTP 请求样例
-├── bellhop/         # BellhopLY 算法测试
-│   ├── unit/        # 接口和参数测试
-│   ├── integration/ # 计算流程测试
-│   ├── system/      # 端到端测试
-│   ├── fixtures/    # 测试配置文件
-│   └── scripts/     # 测试脚本
-├── phase2/          # Phase2 测试（待拆分移除）
-├── phase3/          # Phase3 测试（待拆分移除）
+├── algorithm/       # 算法模块测试
+│   └── bellhop/     # BellhopLY 算法测试
+│       ├── unit/    # 接口和参数测试
+│       ├── integration/ # 计算流程测试
+│       ├── system/  # 端到端测试
+│       ├── fixtures/    # 测试配置文件
+│       └── scripts/     # 测试脚本
 ├── smoke/           # 快速验证测试
 └── scripts/         # 通用测试脚本
     └── run_all_tests.sh
@@ -108,36 +111,48 @@ bash scripts/run_all_tests.sh --coverage
 
 ## 已实现的测试模块
 
-### ✅ Common 模块 (3个测试文件)
-- [x] `ErrorResponseTest.cpp` - 错误响应和工具函数测试
+### ✅ Common 模块 (4个测试文件)
 - [x] `IdGeneratorTest.cpp` - ID 生成器测试
 - [x] `ModelValidationTest.cpp` - 数据模型和状态枚举测试
+- [x] `ShardPolicyTest.cpp` - 分片策略测试
+- [x] `ConfigLoaderTest.cpp` - 配置加载器测试（需增强）
 
-### ✅ Manager 模块 (4个测试文件)
-- [x] `RetryPolicyTest.cpp` - 重试策略测试（从 Phase3 迁移）
-- [x] `LeaseManagerTest.cpp` - 租约管理器测试（从 Phase3 迁移）
-- [x] `InMemoryStoreTest.cpp` - 内存存储测试（合并 Phase2/3）
-- [x] `ManagerServiceTest.cpp` - Manager 服务测试（从 Phase2 迁移）
+### ✅ Manager 模块单元测试 (3个测试文件)
+- [x] `RetryPolicyTest.cpp` - 重试策略测试
+- [x] `ManagerServiceTest.cpp` - Manager 服务测试（需增强）
+- [x] `HighAvailabilityConfigTest.cpp` - 高可用配置测试
 
-### ✅ Bellhop 模块 (4个测试文件 - 已有)
+### ✅ Manager 模块集成测试 (6个测试文件)
+- [x] `SchedulerWorkflowTest.cpp` - 调度流程集成测试
+- [x] `CancelFlowTest.cpp` - 取消作业流程集成测试
+- [x] `ManagerHttpServiceTest.cpp` - HTTP API 集成测试
+- [x] `RestfulRoutingTest.cpp` - 路由配置测试
+- [x] `CircuitBreakerTest.cpp` - 熔断器集成测试
+- [x] `BroadcastFlowTest.cpp` - 广播流程集成测试
+
+### ✅ Manager 模块系统测试 (2个测试文件)
+- [x] `ManagerEndToEndTest.cpp` - Manager 端到端系统测试
+- [x] `HighAvailabilityEndToEndTest.cpp` - 高可用端到端测试
+
+### ✅ Worker 模块 (2个单元测试 + 1个集成测试)
+- [x] `BellhopAdapterTest.cpp` - Bellhop 适配器单元测试
+- [x] `WorkerRuntimeTest.cpp` - Worker 运行时单元测试（需增强）
+- [x] `WorkerExecutionTest.cpp` - Worker 执行流程集成测试
+
+### ✅ Bellhop 算法模块 (4个测试文件)
 - [x] `InterfaceTest.cpp` - bhc_interface API 单元测试
 - [x] `ParamsTest.cpp` - 参数验证单元测试
 - [x] `CalculationTest.cpp` - 完整计算流程集成测试
 - [x] `EndToEndTest.cpp` - 端到端系统测试
 
-### ⏳ Worker 模块 (待补充)
-- [ ] `BellhopAdapterTest.cpp` - Bellhop 适配器单元测试
-- [ ] `WorkerRuntimeTest.cpp` - Worker 运行时单元测试
-- [ ] `WorkerExecutionTest.cpp` - Worker 执行流程集成测试
+## 待补充的测试模块
 
-### ⏳ HTTP 服务层 (待补充)
-- [ ] `ManagerHttpServiceTest.cpp` - HTTP API 集成测试
-- [ ] `RestfulRoutingTest.cpp` - 路由配置测试
+### ⏳ Manager 核心组件测试 (待创建)
+- [ ] `JobRuntimeTest.cpp` - JobRuntime 单元测试（**P0 优先级**）
+- [ ] `TaskDispatcherTest.cpp` - TaskDispatcher 单元测试（**P0 优先级**）
 
-### ⏳ Manager 集成/系统测试 (待补充)
-- [ ] `SchedulerWorkflowTest.cpp` - 调度流程集成测试
-- [ ] `CancelFlowTest.cpp` - 取消作业流程集成测试
-- [ ] `ManagerEndToEndTest.cpp` - Manager 端到端系统测试
+### ⏳ Worker 核心组件测试 (待创建)
+- [ ] `BrpcSchedulerClientTest.cpp` - BrpcSchedulerClient 单元测试（**P1 优先级**）
 
 ## Fixtures 使用说明
 
@@ -201,14 +216,21 @@ TEST(ErrorResponseTest, BuildOkResponse_WithRequestId) {
 
 ## 后续工作计划
 
-1. ✅ **已完成** - Common 模块单元测试
-2. ✅ **已完成** - Manager 模块单元测试（RetryPolicy, LeaseManager, InMemoryStore, ManagerService）
-3. ⏳ **进行中** - Worker 模块测试补充
-4. ⏳ **进行中** - HTTP 服务层测试补充
-5. ⏳ **计划中** - Manager 集成和系统测试补充
-6. ⏳ **计划中** - Fixtures 样例数据准备
-7. ⏳ **计划中** - Phase2/Phase3 测试拆分和移除
-8. ⏳ **计划中** - 测试覆盖率统计和报告
+### P0 优先级（核心功能）
+1. ✅ Common 模块单元测试
+2. ⏳ **JobRuntime 单元测试** - 核心组件，需补充
+3. ⏳ **TaskDispatcher 单元测试** - 核心组件，需补充
+
+### P1 优先级（完整性）
+4. ⏳ BrpcSchedulerClient 单元测试
+5. ⏳ 增强 ConfigLoaderTest 测试用例
+6. ⏳ 增强 WorkerRuntimeTest 测试用例
+7. ⏳ 增强 ManagerServiceTest 测试用例
+
+### P2 优先级（优化完善）
+8. ⏳ 测试覆盖率报告配置
+9. ⏳ 测试 Fixtures 完善
+10. ⏳ 性能回归测试
 
 ## 贡献指南
 
@@ -230,4 +252,4 @@ TEST(ErrorResponseTest, BuildOkResponse_WithRequestId) {
 
 - [Google Test 文档](https://google.github.io/googletest/)
 - [测试金字塔原则](https://martinfowler.com/articles/practical-test-pyramid.html)
-- [BellhopLY 测试框架](bellhop/README.md)（参考示例）
+- [实施状态报告](IMPLEMENTATION_STATUS.md)

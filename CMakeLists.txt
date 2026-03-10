@@ -10,6 +10,29 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # 1) 默认开启常见告警
 # 2) 默认将告警升级为错误，防止问题在后续阶段累积
 option(DCP_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
+
+# GCC 13+ 兼容性处理
+# protobuf 3.21.12 与 GCC 13 存在兼容性问题，需要添加特定编译定义
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "13")
+    message(STATUS "GCC ${CMAKE_CXX_COMPILER_VERSION} detected, adding compatibility flags for protobuf/brpc")
+    # 禁用一些在 GCC 13 下与 protobuf 冲突的优化和检查
+    add_compile_definitions(_GLIBCXX_USE_CXX11_ABI=1)
+    # 移除 -Werror，使用 -Wno-error 替代
+    set(DCP_WARNINGS_AS_ERRORS OFF)
+endif()
+
+# 覆盖率配置选项
+# 启用后添加 --coverage 编译选项，配合 gcov/lcov 生成覆盖率报告
+option(ENABLE_COVERAGE "Enable code coverage reporting" OFF)
+if(ENABLE_COVERAGE)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        add_compile_options(--coverage -fprofile-arcs -ftest-coverage)
+        add_link_options(--coverage)
+        message(STATUS "Code coverage enabled")
+    else()
+        message(WARNING "Code coverage only supported with GCC/Clang")
+    endif()
+endif()
 if(MSVC)
     add_compile_options(/W4)
     if(DCP_WARNINGS_AS_ERRORS)

@@ -100,9 +100,15 @@ class BellhopTLTester:
         
         print(Colors.blue("正在提交任务..."))
         
+        # 构建 API 请求格式：input_payload 字段需要是 JSON 字符串
+        import json
+        request_body = {
+            "input_payload": json.dumps(config, ensure_ascii=False)
+        }
+        
         response = requests.post(
             url,
-            json=config,
+            json=request_body,
             headers={"Content-Type": "application/json"}
         )
         
@@ -112,9 +118,8 @@ class BellhopTLTester:
             sys.exit(1)
         
         result = response.json()
-        # 支持 {data: {jobId: ...}} 和 {jobId: ...} 两种格式
-        data = result.get("data", result)
-        job_id = data.get("jobId")
+        # 支持多种格式: {job_id: ...}, {data: {job_id: ...}}, {jobId: ...}
+        job_id = result.get("job_id") or result.get("data", {}).get("job_id") or result.get("jobId") or result.get("data", {}).get("jobId")
         
         if not job_id:
             print(Colors.red("错误: 无法获取 jobId"))
@@ -151,10 +156,9 @@ class BellhopTLTester:
                 return False
             
             result = self.query_job(job_id)
-            # 支持 {data: {status: ...}} 和 {status: ...} 两种格式
-            data = result.get("data", result)
-            status = data.get("status", "UNKNOWN")
-            progress = data.get("progress", 0)
+            # 支持多种格式
+            status = result.get("status") or result.get("data", {}).get("status", "UNKNOWN")
+            progress = result.get("progress") or result.get("data", {}).get("progress", 0)
             
             print(
                 f"\r{Colors.yellow(f'状态: {status} | 进度: {progress}% | 等待: {int(elapsed)}秒')}  ",
@@ -176,9 +180,8 @@ class BellhopTLTester:
     def get_result(self, job_id: str) -> Optional[Path]:
         """获取结果文件"""
         result = self.query_job(job_id)
-        # 支持 {data: {resultRef: ...}} 和 {resultRef: ...} 两种格式
-        data = result.get("data", result)
-        result_ref = data.get("resultRef")
+        # 支持多种格式
+        result_ref = result.get("result_ref") or result.get("data", {}).get("result_ref") or result.get("resultRef") or result.get("data", {}).get("resultRef")
         
         if not result_ref:
             print(Colors.yellow("警告: 未找到结果文件路径"))
@@ -250,7 +253,7 @@ def modify_config(
 ) -> Dict[str, Any]:
     """根据命令行参数修改配置"""
     
-    bellhop = config.setdefault("inputPayload", {}).setdefault("bellhop", {})
+    bellhop = config.setdefault("bellhop", {})
     
     if args.freq is not None:
         bellhop["freq"] = args.freq
@@ -338,10 +341,12 @@ def main():
     if args.config:
         config_file = Path(args.config)
     else:
-        config_file = script_dir / "config_example.json"
+        # 默认使用可读性好的 bellhop 配置文件
+        config_file = script_dir / "bellhop_config.json"
     
     if not config_file.exists():
         print(Colors.red(f"错误: 配置文件不存在: {config_file}"))
+        print(Colors.yellow("提示: 请使用 bellhop_config.json 或指定配置文件"))
         sys.exit(1)
     
     # 读取配置
