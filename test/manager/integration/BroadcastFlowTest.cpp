@@ -19,7 +19,7 @@
 
 #include "store/ManagerStore.h"
 #include "store/WorkerStore.h"
-#include "core/RetryPolicy.h"
+#include "policy/RetryPolicy.h"
 #include "model/JobModel.h"
 #include "scheduler.pb.h"
 

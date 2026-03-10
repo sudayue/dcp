@@ -12,13 +12,10 @@ add_library(dcp_manager_core STATIC
     ManagerApp.cpp
     ManagerServiceImpl.cpp
     ManagerService.cpp
-    store/ManagerStore.cpp
-    store/WorkerStore.cpp
-    store/ShardPolicy.cpp
-    core/LeaseManager.cpp
-    core/RetryPolicy.cpp
-    core/WorkerRegistry.cpp
-    core/TaskDispatcher.cpp
+    policy/ShardPolicy.cpp
+    policy/RetryPolicy.cpp
+    dispatcher/TaskDispatcher.cpp
+    runtime/JobRuntime.cpp
     ${DCP_MANAGER_HTTP_PROTO_SRCS}
 )
 

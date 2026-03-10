@@ -9,7 +9,7 @@
  */
 
 #include <gtest/gtest.h>
-#include "core/RetryPolicy.h"
+#include "policy/RetryPolicy.h"
 
 namespace dcp {
 

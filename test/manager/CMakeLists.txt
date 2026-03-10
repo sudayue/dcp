@@ -26,52 +26,6 @@ target_link_libraries(dcp_manager_retry_policy_test PRIVATE
 
 add_test(NAME dcp_manager_retry_policy_test COMMAND dcp_manager_retry_policy_test)
 
-# LeaseManagerTest - 租约管理器单元测试
-add_executable(dcp_manager_lease_manager_test
-    unit/LeaseManagerTest.cpp
-)
-
-target_include_directories(dcp_manager_lease_manager_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/src/common
-    ${PROJECT_SOURCE_DIR}/src/manager
-)
-
-target_include_directories(dcp_manager_lease_manager_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
-
-target_link_libraries(dcp_manager_lease_manager_test PRIVATE
-    dcp_common
-    dcp_manager_core
-    GTest::gtest
-    GTest::gtest_main
-)
-
-add_test(NAME dcp_manager_lease_manager_test COMMAND dcp_manager_lease_manager_test)
-
-# InMemoryStoreTest - 内存存储单元测试
-add_executable(dcp_manager_in_memory_store_test
-    unit/InMemoryStoreTest.cpp
-)
-
-target_include_directories(dcp_manager_in_memory_store_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/src/common
-    ${PROJECT_SOURCE_DIR}/src/manager
-)
-
-target_include_directories(dcp_manager_in_memory_store_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
-
-target_link_libraries(dcp_manager_in_memory_store_test PRIVATE
-    dcp_common
-    dcp_manager_core
-    GTest::gtest
-    GTest::gtest_main
-)
-
-add_test(NAME dcp_manager_in_memory_store_test COMMAND dcp_manager_in_memory_store_test)
-
 # ManagerServiceTest - Manager 服务单元测试
 add_executable(dcp_manager_service_test
     unit/ManagerServiceTest.cpp
@@ -94,29 +48,6 @@ target_link_libraries(dcp_manager_service_test PRIVATE
 )
 
 add_test(NAME dcp_manager_service_test COMMAND dcp_manager_service_test)
-
-# InMemoryStoreConcurrencyTest - 内存存储并发测试
-add_executable(dcp_manager_in_memory_store_concurrency_test
-    unit/InMemoryStoreConcurrencyTest.cpp
-)
-
-target_include_directories(dcp_manager_in_memory_store_concurrency_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/src/common
-    ${PROJECT_SOURCE_DIR}/src/manager
-)
-
-target_include_directories(dcp_manager_in_memory_store_concurrency_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
-
-target_link_libraries(dcp_manager_in_memory_store_concurrency_test PRIVATE
-    dcp_common
-    dcp_manager_core
-    GTest::gtest
-    GTest::gtest_main
-)
-
-add_test(NAME dcp_manager_in_memory_store_concurrency_test COMMAND dcp_manager_in_memory_store_concurrency_test)
 
 # ==================== 集成测试 ====================
 
@@ -336,8 +267,6 @@ add_test(NAME dcp_manager_ha_e2e_test COMMAND dcp_manager_ha_e2e_test)
 
 message(STATUS "Manager module tests configured:")
 message(STATUS "  - dcp_manager_retry_policy_test (unit)")
-message(STATUS "  - dcp_manager_lease_manager_test (unit)")
-message(STATUS "  - dcp_manager_in_memory_store_test (unit)")
 message(STATUS "  - dcp_manager_service_test (unit)")
 message(STATUS "  - dcp_manager_ha_config_test (unit)")
 message(STATUS "  - dcp_manager_scheduler_workflow_test (integration)")

@@ -17,15 +17,10 @@ namespace {
 
 const std::string kCancelTestPayload = "{\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0]}";
 
-ManagerService CreateCancelTestManager(std::function<uint64_t()> nowMsProvider) {
-    return ManagerService(nowMsProvider);
-}
-
 }  // anonymous namespace
 
 TEST(CancelFlowTest, CancelJob_AfterSubmit) {
-    uint64_t nowMs = 1000;
-    ManagerService manager = CreateCancelTestManager([&nowMs]() { return nowMs; });
+    ManagerService manager;
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kCancelTestPayload, "req-cancel-1", &submitResponse);
@@ -49,8 +44,7 @@ TEST(CancelFlowTest, CancelJob_AfterSubmit) {
 }
 
 TEST(CancelFlowTest, CancelRunningJob) {
-    uint64_t nowMs = 2000;
-    ManagerService manager = CreateCancelTestManager([&nowMs]() { return nowMs; });
+    ManagerService manager;
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kCancelTestPayload, "req-cancel-running", &submitResponse);
@@ -68,8 +62,7 @@ TEST(CancelFlowTest, CancelRunningJob) {
 }
 
 TEST(CancelFlowTest, CancelCompletedJob_Error) {
-    uint64_t nowMs = 3000;
-    ManagerService manager = CreateCancelTestManager([&nowMs]() { return nowMs; });
+    ManagerService manager;
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kCancelTestPayload, "req-cancel-completed", &submitResponse);
@@ -99,8 +92,7 @@ TEST(CancelFlowTest, CancelCompletedJob_Error) {
 }
 
 TEST(CancelFlowTest, CancelJob_Twice) {
-    uint64_t nowMs = 4000;
-    ManagerService manager = CreateCancelTestManager([&nowMs]() { return nowMs; });
+    ManagerService manager;
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kCancelTestPayload, "req-cancel-twice", &submitResponse);
@@ -120,8 +112,7 @@ TEST(CancelFlowTest, CancelJob_Twice) {
 }
 
 TEST(CancelFlowTest, CancelJob_NotFound) {
-    uint64_t nowMs = 5000;
-    ManagerService manager = CreateCancelTestManager([&nowMs]() { return nowMs; });
+    ManagerService manager;
 
     dcp::v1::CancelJobResponse cancelResponse;
     manager.CancelJob("nonexistentjobid123", "cancel non-existent", &cancelResponse);
@@ -130,8 +121,7 @@ TEST(CancelFlowTest, CancelJob_NotFound) {
 }
 
 TEST(CancelFlowTest, CancelJob_TaskStatusTransition) {
-    uint64_t nowMs = 6000;
-    ManagerService manager = CreateCancelTestManager([&nowMs]() { return nowMs; });
+    ManagerService manager;
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kCancelTestPayload, "req-cancel-status", &submitResponse);
@@ -150,8 +140,7 @@ TEST(CancelFlowTest, CancelJob_TaskStatusTransition) {
 }
 
 TEST(CancelFlowTest, CancelJob_NoMoreTaskCompetition) {
-    uint64_t nowMs = 7000;
-    ManagerService manager = CreateCancelTestManager([&nowMs]() { return nowMs; });
+    ManagerService manager;
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kCancelTestPayload, "req-cancel-nopoll", &submitResponse);
@@ -169,8 +158,7 @@ TEST(CancelFlowTest, CancelJob_NoMoreTaskCompetition) {
 }
 
 TEST(CancelFlowTest, CancelJob_Statistics) {
-    uint64_t nowMs = 8000;
-    ManagerService manager = CreateCancelTestManager([&nowMs]() { return nowMs; });
+    ManagerService manager;
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kCancelTestPayload, "req-cancel-stats", &submitResponse);

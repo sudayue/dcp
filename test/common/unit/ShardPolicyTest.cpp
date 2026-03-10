@@ -6,7 +6,7 @@
  */
 
 #include <gtest/gtest.h>
-#include "store/ShardPolicy.h"
+#include "policy/ShardPolicy.h"
 
 namespace dcp {
 

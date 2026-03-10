@@ -24,7 +24,7 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 
-#include "core/RetryPolicy.h"
+#include "policy/RetryPolicy.h"
 #include "scheduler.pb.h"
 
 namespace dcp {

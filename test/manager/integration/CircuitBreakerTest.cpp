@@ -23,7 +23,7 @@
 #include <brpc/controller.h>
 #include <butil/logging.h>
 
-#include "core/TaskDispatcher.h"
+#include "dispatcher/TaskDispatcher.h"
 #include "runtime/BrpcSchedulerClient.h"
 #include "ManagerHttp.pb.h"
 

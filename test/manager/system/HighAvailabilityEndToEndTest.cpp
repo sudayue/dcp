@@ -28,7 +28,7 @@
 #include <butil/logging.h>
 
 #include "ManagerApp.h"
-#include "core/TaskDispatcher.h"
+#include "dispatcher/TaskDispatcher.h"
 #include "runtime/WorkerRuntime.h"
 #include "runtime/BrpcSchedulerClient.h"
 #include "adapter/BellhopAdapter.h"
@@ -95,7 +95,7 @@ bool WaitForWorkerOnlineByService(ManagerService& managerService, const std::str
                                   int maxRetries = 10, int retryIntervalMs = 100) {
     for (int i = 0; i < maxRetries; i++) {
         WorkerSnapshot snap;
-        bool found = managerService.GetWorkerStore()->QueryWorker(endpoint, 15000, &snap);
+        bool found = managerService.GetJobRuntime()->QueryWorker(endpoint, &snap);
         if (found && snap.online) {
             return true;
         }

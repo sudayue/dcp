@@ -147,7 +147,7 @@ TEST(ManagerServiceTest, PollTask_EmptyQueue) {
     manager.RegisterWorker(regReq, &regResp);
 
     WorkerSnapshot snap;
-    bool found = manager.GetWorkerStore()->QueryWorker("127.0.0.1:8080", 15000, &snap);
+    bool found = manager.GetJobRuntime()->QueryWorker("127.0.0.1:8080", &snap);
     EXPECT_TRUE(found);
     EXPECT_TRUE(snap.online);
 }

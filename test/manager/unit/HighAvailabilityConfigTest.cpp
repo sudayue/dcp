@@ -21,7 +21,7 @@
 #include <brpc/channel.h>
 #include <brpc/server.h>
 
-#include "core/TaskDispatcher.h"
+#include "dispatcher/TaskDispatcher.h"
 #include "runtime/BrpcSchedulerClient.h"
 #include "scheduler.pb.h"
 #include "scheduler.pb.h"

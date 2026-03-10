@@ -3,74 +3,41 @@
  * @brief Manager 核心服务实现（protobuf 统一类型）
  *
  * 实现作业提交、查询、取消，Worker 注册/心跳，任务结果上报等核心编排逻辑。
- * 分片策略在此处理，Store 仅负责纯存储。
+ * 分片策略在此处理，JobRuntime 仅负责纯存储。
  */
 
 #include "ManagerService.h"
 
-#include <cstring>
-
 #include <butil/logging.h>
-#include <butil/time.h>
 
 #include "error/ErrorCode.h"
 #include "model/JobModel.h"
-#include "store/ManagerStore.h"
-#include "store/ShardPolicy.h"
+#include "policy/ShardPolicy.h"
 #include <nlohmann/json.hpp>
 
 namespace dcp {
 
-// ==================== Initialization ====================
+// ==================== 构造/析构 ====================
 
-void ManagerService::InitializeStore(const std::function<uint64_t()>& nowMsProvider) {
-    auto actualNowMsProvider = nowMsProvider
-        ? nowMsProvider
-        : std::function<uint64_t()>([]() { return ManagerService::DefaultNowMs(); });
-    m_store = std::make_unique<ManagerStore>(actualNowMsProvider);
-    m_workerStore = std::make_unique<WorkerStore>(actualNowMsProvider);
-}
+ManagerService::ManagerService()
+    : m_jobRuntime(std::make_unique<JobRuntime>()),
+      m_taskDispatcher(std::make_unique<TaskDispatcher>()) {
 
-ManagerService::ManagerService(const std::function<uint64_t()>& nowMsProvider)
-    : m_heartbeatIntervalSec(5),
-      m_heartbeatTimeoutMs(15000),
-      m_leaseTimeoutMs(60000),
-      m_workerRegistry(std::make_unique<WorkerRegistry>()),
-      m_taskDispatcher(std::make_unique<TaskDispatcher>()),
-      m_running(true),
-      m_cleanupTimerId(0) {
-
-    auto actualNowMsProvider = nowMsProvider
-        ? nowMsProvider
-        : std::function<uint64_t()>([]() { return ManagerService::DefaultNowMs(); });
-
-    InitializeStore(nowMsProvider);
-
-    m_leaseManager.reset(new LeaseManager(
-        m_store.get(), m_leaseTimeoutMs, actualNowMsProvider));
-    m_leaseManager->Start();
-
-    if (!m_workerRegistry->Init("./config/workers.list")) {
-        LOG(ERROR) << "Failed to initialize WorkerRegistry: ./config/workers.list";
+    if (!m_jobRuntime->Init("./config/workers.list")) {
+        LOG(ERROR) << "Failed to initialize JobRuntime: ./config/workers.list";
     }
     if (!m_taskDispatcher->Init("./config/workers.list", "rr")) {
-        LOG(ERROR) << "Failed to initialize TaskDispatcher with file: ./config/workers.list";
+        LOG(ERROR) << "Failed to initialize TaskDispatcher: ./config/workers.list";
     }
 
-    ScheduleNextCleanup();
     LOG(INFO) << "ManagerService started";
 }
 
 ManagerService::~ManagerService() {
-    m_running.store(false);
-    if (m_cleanupTimerId != 0) {
-        bthread_timer_del(m_cleanupTimerId);
-        m_cleanupTimerId = 0;
-    }
     LOG(INFO) << "ManagerService stopped";
 }
 
-// ==================== Northbound API ====================
+// ==================== 北向 API ====================
 
 void ManagerService::SubmitJob(
     const std::string& inputPayload,
@@ -85,7 +52,7 @@ void ManagerService::SubmitJob(
         return;
     }
 
-    // Phase 4：分片逻辑从 ManagerStore 移至此
+    // 分片逻辑
     std::vector<std::string> shardPayloads;
     try {
         auto baseConfig = nlohmann::json::parse(inputPayload);
@@ -160,21 +127,21 @@ void ManagerService::SubmitJob(
         shardPayloads.push_back(inputPayload);
     }
 
-    // 在存储中创建作业和任务
-    m_store->CreateJob(requestId, shardPayloads, response);
+    // 创建作业和任务
+    m_jobRuntime->CreateJob(requestId, shardPayloads, response);
 
-    // 向 Worker 分发任务
+    // 分发任务
     if (response->code() == 0) {
         dcp::v1::QueryJobResponse queryResp;
-        m_store->QueryJob(response->job_id(), &queryResp);
+        m_jobRuntime->QueryJob(response->job_id(), &queryResp);
 
         for (const auto& task : queryResp.tasks()) {
-            m_store->SetTaskRunning(task.task_id());
+            m_jobRuntime->SetTaskRunning(task.task_id());
             m_taskDispatcher->DispatchAsync(
                 task.task_id(),
                 queryResp.job_id(),
                 "bellhop-tl",
-                "",  // payload stored in store, not passed here
+                "",  // payload stored in JobRuntime
                 0);
         }
     }
@@ -189,7 +156,7 @@ void ManagerService::QueryJob(
         response->set_message("job_id is required");
         return;
     }
-    m_store->QueryJob(jobId, response);
+    m_jobRuntime->QueryJob(jobId, response);
 }
 
 void ManagerService::CancelJob(
@@ -204,63 +171,61 @@ void ManagerService::CancelJob(
         response->set_accepted(false);
         return;
     }
-    m_store->CancelJob(jobId, response);
+    m_jobRuntime->CancelJob(jobId, response);
 }
 
-// ==================== Southbound API ====================
+// ==================== 南向 API ====================
 
 void ManagerService::RegisterWorker(
     const dcp::v1::RegisterWorkerRequest& request,
     dcp::v1::RegisterWorkerResponse* response) {
+
     if (request.endpoint().empty()) {
         response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
         response->set_message("endpoint is required");
         return;
     }
-    m_workerStore->RegisterWorker(request, response, m_heartbeatIntervalSec);
-    if (response->code() == 0 && m_workerRegistry) {
-        m_workerRegistry->AddWorker(request.endpoint());
-    }
+    m_jobRuntime->RegisterWorker(request, response);
 }
 
 void ManagerService::Heartbeat(
     const dcp::v1::HeartbeatRequest& request,
     dcp::v1::HeartbeatResponse* response) {
+
     if (request.endpoint().empty()) {
         response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
         response->set_message("endpoint is required");
         return;
     }
-    m_workerStore->Heartbeat(request, response, m_heartbeatTimeoutMs);
+    m_jobRuntime->Heartbeat(request, response);
 }
 
 void ManagerService::UnregisterWorker(
     const dcp::v1::UnregisterWorkerRequest& request,
     dcp::v1::UnregisterWorkerResponse* response) {
+
     if (request.endpoint().empty()) {
         response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
         response->set_message("endpoint is required");
         return;
     }
-    m_workerStore->UnregisterWorker(request, response);
-    if (response->code() == 0 && m_workerRegistry) {
-        m_workerRegistry->RemoveWorker(request.endpoint());
-        LOG(INFO) << "Worker unregistered: endpoint=" << request.endpoint();
-    }
+    m_jobRuntime->UnregisterWorker(request, response);
+    LOG(INFO) << "Worker unregistered: endpoint=" << request.endpoint();
 }
 
 void ManagerService::ReportTaskResult(
     const dcp::v1::ReportResultRequest& request,
     dcp::v1::ReportResultResponse* response) {
+
     if (request.task_id().empty()) {
         response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
         response->set_message("task_id is required");
         return;
     }
-    m_store->ReportTaskResult(request, response);
+    m_jobRuntime->ReportTaskResult(request, response);
 }
 
-// ==================== Private ====================
+// ==================== 私有方法 ====================
 
 bool ManagerService::ValidateInputPayload(const std::string& payload, std::string* errorMsg) const {
     if (payload.empty()) {
@@ -272,39 +237,6 @@ bool ManagerService::ValidateInputPayload(const std::string& payload, std::strin
         return false;
     }
     return true;
-}
-
-uint64_t ManagerService::DefaultNowMs() {
-    const auto now = std::chrono::steady_clock::now();
-    return static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
-}
-
-void ManagerService::OnCleanupTimerWrapper(void* arg) {
-    auto* self = static_cast<ManagerService*>(arg);
-    if (!self->m_running.load()) return;
-    self->CleanupOfflineWorkers();
-    if (self->m_running.load()) {
-        self->ScheduleNextCleanup();
-    }
-}
-
-void ManagerService::ScheduleNextCleanup() {
-    timespec ts = butil::milliseconds_from_now(kWorkerCleanupIntervalMs);
-    int rc = bthread_timer_add(&m_cleanupTimerId, ts, &ManagerService::OnCleanupTimerWrapper, this);
-    if (rc != 0) {
-        LOG(ERROR) << "Failed to schedule worker cleanup timer: " << rc;
-    }
-}
-
-void ManagerService::CleanupOfflineWorkers() {
-    if (!m_store || !m_workerRegistry) return;
-    auto offlineEndpoints = m_workerStore->GetOfflineWorkerEndpoints(m_heartbeatTimeoutMs);
-    for (const auto& endpoint : offlineEndpoints) {
-        LOG(WARNING) << "Removing offline worker: " << endpoint;
-        m_workerRegistry->RemoveWorker(endpoint);
-        m_workerStore->RemoveWorkerByEndpoint(endpoint);
-    }
 }
 
 }  // namespace dcp

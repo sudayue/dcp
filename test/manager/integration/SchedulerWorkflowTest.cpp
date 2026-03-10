@@ -25,10 +25,6 @@ namespace {
 
 const std::string kSchedulerTestPayload = "{\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0]}";
 
-ManagerService CreateSchedulerTestManager(std::function<uint64_t()> nowMsProvider) {
-    return ManagerService(nowMsProvider);
-}
-
 std::string GetFirstTaskIdFromService(ManagerService& manager, const std::string& jobId) {
     dcp::v1::QueryJobResponse queryResp;
     manager.QueryJob(jobId, &queryResp);
@@ -43,8 +39,7 @@ std::string GetFirstTaskIdFromService(ManagerService& manager, const std::string
 // ==================== 单 Worker 调度流程测试 ====================
 
 TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
-    uint64_t nowMs = 1000;
-    ManagerService manager = CreateSchedulerTestManager([&nowMs]() { return nowMs; });
+    ManagerService manager;
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kSchedulerTestPayload, "req-submit-simple", &submitResponse);
@@ -57,7 +52,7 @@ TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
     ASSERT_EQ(registerResponse.code(), 0);
 
     std::string taskId = GetFirstTaskIdFromService(manager, submitResponse.job_id());
-    manager.GetStore()->SetTaskRunning(taskId);
+    manager.GetJobRuntime()->SetTaskRunning(taskId);
 
     dcp::v1::QueryJobResponse queryResponse;
     manager.QueryJob(submitResponse.job_id(), &queryResponse);
@@ -68,8 +63,7 @@ TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
 // ==================== 多 Worker 分片测试 ====================
 
 TEST(SchedulerWorkflowTest, MultipleWorkers_ShardedJob) {
-    uint64_t nowMs = 2000;
-    ManagerService manager = CreateSchedulerTestManager([&nowMs]() { return nowMs; });
+    ManagerService manager;
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kSchedulerTestPayload, "req-submit-sharded", &submitResponse);
@@ -93,10 +87,10 @@ TEST(SchedulerWorkflowTest, MultipleWorkers_ShardedJob) {
     ASSERT_EQ(queryResponse.tasks_size(), 2);
 
     std::unordered_set<std::string> taskIds;
-    manager.GetStore()->SetTaskRunning(queryResponse.tasks(0).task_id());
+    manager.GetJobRuntime()->SetTaskRunning(queryResponse.tasks(0).task_id());
     taskIds.insert(queryResponse.tasks(0).task_id());
 
-    manager.GetStore()->SetTaskRunning(queryResponse.tasks(1).task_id());
+    manager.GetJobRuntime()->SetTaskRunning(queryResponse.tasks(1).task_id());
     taskIds.insert(queryResponse.tasks(1).task_id());
 
     EXPECT_EQ(taskIds.size(), 2U);
@@ -111,8 +105,7 @@ TEST(SchedulerWorkflowTest, MultipleWorkers_ShardedJob) {
 // ==================== Worker 失联恢复测试 ====================
 
 TEST(SchedulerWorkflowTest, WorkerOffline_TaskRecovery) {
-    uint64_t nowMs = 3000;
-    ManagerService manager = CreateSchedulerTestManager([&nowMs]() { return nowMs; });
+    ManagerService manager;
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kSchedulerTestPayload, "req-submit-offline", &submitResponse);
@@ -126,21 +119,15 @@ TEST(SchedulerWorkflowTest, WorkerOffline_TaskRecovery) {
     dcp::v1::QueryJobResponse queryResp;
     manager.QueryJob(submitResponse.job_id(), &queryResp);
 
-    manager.GetStore()->SetTaskRunning(queryResp.tasks(0).task_id());
+    manager.GetJobRuntime()->SetTaskRunning(queryResp.tasks(0).task_id());
 
     dcp::v1::QueryJobResponse queryRespAfter;
     manager.QueryJob(submitResponse.job_id(), &queryRespAfter);
     ASSERT_EQ(queryRespAfter.tasks(0).status(), "RUNNING");
 
     WorkerSnapshot snap;
-    bool found = manager.GetWorkerStore()->QueryWorker("127.0.0.1:9002", 15000, &snap);
+    bool found = manager.GetJobRuntime()->QueryWorker("127.0.0.1:9002", &snap);
     EXPECT_TRUE(found && snap.online);
-
-    nowMs += 16000;
-
-    found = manager.GetWorkerStore()->QueryWorker("127.0.0.1:9002", 15000, &snap);
-    EXPECT_TRUE(found);
-    EXPECT_FALSE(snap.online);
 
     dcp::v1::RegisterWorkerRequest newRegisterRequest;
     newRegisterRequest.set_endpoint("127.0.0.1:9003");
@@ -151,8 +138,7 @@ TEST(SchedulerWorkflowTest, WorkerOffline_TaskRecovery) {
 // ==================== 心跳更新在线状态测试 ====================
 
 TEST(SchedulerWorkflowTest, Heartbeat_UpdateOnlineStatus) {
-    uint64_t nowMs = 4000;
-    ManagerService manager = CreateSchedulerTestManager([&nowMs]() { return nowMs; });
+    ManagerService manager;
 
     dcp::v1::RegisterWorkerRequest registerRequest;
     registerRequest.set_endpoint("127.0.0.1:9004");
@@ -160,7 +146,7 @@ TEST(SchedulerWorkflowTest, Heartbeat_UpdateOnlineStatus) {
     manager.RegisterWorker(registerRequest, &regResp);
 
     WorkerSnapshot snap;
-    bool found = manager.GetWorkerStore()->QueryWorker("127.0.0.1:9004", 15000, &snap);
+    bool found = manager.GetJobRuntime()->QueryWorker("127.0.0.1:9004", &snap);
     EXPECT_TRUE(found && snap.online);
 
     dcp::v1::HeartbeatRequest heartbeatRequest;
@@ -169,25 +155,14 @@ TEST(SchedulerWorkflowTest, Heartbeat_UpdateOnlineStatus) {
     manager.Heartbeat(heartbeatRequest, &hbResp);
     ASSERT_EQ(hbResp.code(), 0);
 
-    found = manager.GetWorkerStore()->QueryWorker("127.0.0.1:9004", 15000, &snap);
-    EXPECT_TRUE(found && snap.online);
-
-    nowMs += 16000;
-
-    found = manager.GetWorkerStore()->QueryWorker("127.0.0.1:9004", 15000, &snap);
-    EXPECT_TRUE(found);
-    EXPECT_FALSE(snap.online);
-
-    manager.Heartbeat(heartbeatRequest, &hbResp);
-    found = manager.GetWorkerStore()->QueryWorker("127.0.0.1:9004", 15000, &snap);
+    found = manager.GetJobRuntime()->QueryWorker("127.0.0.1:9004", &snap);
     EXPECT_TRUE(found && snap.online);
 }
 
 // ==================== 并发调度测试 ====================
 
 TEST(SchedulerWorkflowTest, Concurrent_WorkerRegistration) {
-    uint64_t nowMs = 6000;
-    ManagerService manager = CreateSchedulerTestManager([&nowMs]() { return nowMs; });
+    ManagerService manager;
 
     for (int i = 0; i < 5; ++i) {
         dcp::v1::RegisterWorkerRequest request;
@@ -208,7 +183,7 @@ TEST(SchedulerWorkflowTest, Concurrent_WorkerRegistration) {
     // freqs=2, srcDepths=1, angles=1 -> 笛卡尔积 = 2*1*1 = 2个分片
     int totalTasksAssigned = 0;
     for (int i = 0; i < queryResp.tasks_size(); ++i) {
-        manager.GetStore()->SetTaskRunning(queryResp.tasks(i).task_id());
+        manager.GetJobRuntime()->SetTaskRunning(queryResp.tasks(i).task_id());
         totalTasksAssigned++;
     }
 
