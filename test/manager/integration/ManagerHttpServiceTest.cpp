@@ -63,7 +63,7 @@ TEST(ManagerHttpServiceTest, SubmitJob_Post) {
     const int port = AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP() << "cannot allocate loopback port";
 
-    dcp::ManagerApp app("127.0.0.1:" + std::to_string(port));
+    dcp::ManagerApp app(port);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -94,7 +94,7 @@ TEST(ManagerHttpServiceTest, SubmitJob_InvalidJson) {
     const int port = AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
-    dcp::ManagerApp app("127.0.0.1:" + std::to_string(port));
+    dcp::ManagerApp app(port);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -117,7 +117,7 @@ TEST(ManagerHttpServiceTest, SubmitJob_EmptyPayload) {
     const int port = AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
-    dcp::ManagerApp app("127.0.0.1:" + std::to_string(port));
+    dcp::ManagerApp app(port);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -141,7 +141,7 @@ TEST(ManagerHttpServiceTest, QueryJob_Get) {
     const int port = AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
-    dcp::ManagerApp app("127.0.0.1:" + std::to_string(port));
+    dcp::ManagerApp app(port);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -181,7 +181,7 @@ TEST(ManagerHttpServiceTest, QueryJob_NotFound) {
     const int port = AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
-    dcp::ManagerApp app("127.0.0.1:" + std::to_string(port));
+    dcp::ManagerApp app(port);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -204,7 +204,7 @@ TEST(ManagerHttpServiceTest, CancelJob_Post) {
     const int port = AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
-    dcp::ManagerApp app("127.0.0.1:" + std::to_string(port));
+    dcp::ManagerApp app(port);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -244,7 +244,7 @@ TEST(ManagerHttpServiceTest, CancelJob_NotFound) {
     const int port = AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
-    dcp::ManagerApp app("127.0.0.1:" + std::to_string(port));
+    dcp::ManagerApp app(port);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -270,7 +270,7 @@ TEST(ManagerHttpServiceTest, RequestId_Propagation) {
     const int port = AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
-    dcp::ManagerApp app("127.0.0.1:" + std::to_string(port));
+    dcp::ManagerApp app(port);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -303,7 +303,7 @@ TEST(ManagerHttpServiceTest, HttpErrorCodes_InvalidMethod) {
     const int port = AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
-    dcp::ManagerApp app("127.0.0.1:" + std::to_string(port));
+    dcp::ManagerApp app(port);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -324,7 +324,7 @@ TEST(ManagerHttpServiceTest, HttpErrorCodes_InvalidPath) {
     const int port = AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
-    dcp::ManagerApp app("127.0.0.1:" + std::to_string(port));
+    dcp::ManagerApp app(port);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -346,7 +346,7 @@ TEST(ManagerHttpServiceTest, SubmitJob_MultiStrategyShard) {
     const int port = AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
-    dcp::ManagerApp app("127.0.0.1:" + std::to_string(port));
+    dcp::ManagerApp app(port);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -375,7 +375,7 @@ TEST(ManagerHttpServiceTest, SubmitJob_ManualStrategy) {
     const int port = AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
-    dcp::ManagerApp app("127.0.0.1:" + std::to_string(port));
+    dcp::ManagerApp app(port);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;

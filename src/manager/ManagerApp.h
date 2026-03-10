@@ -12,7 +12,7 @@
 
 #include <string>
 
-#include "brpc/server.h"
+#include <brpc/server.h>
 
 #include "ManagerServiceImpl.h"
 
@@ -30,13 +30,9 @@ class ManagerApp {
 public:
     /**
      * @brief 构造函数
-     * @param listenAddress 监听地址，默认为空（使用 0.0.0.0:8710）
-     * @param outputDir 结果输出目录，默认为 "./outputs"
-     * @param retentionHours 结果保留小时数，默认为 24
+     * @param port 监听端口，默认为空（使用8710）
      */
-    explicit ManagerApp(const std::string& listenAddress = "",
-                        const std::string& outputDir = "./outputs",
-                        int retentionHours = 24);
+    explicit ManagerApp(int port = 8710);
 
     /**
      * @brief 析构函数
@@ -60,12 +56,6 @@ public:
     void Stop();
 
     /**
-     * @brief 获取监听地址
-     * @return 监听地址字符串
-     */
-    std::string ListenAddress() const;
-
-    /**
      * @brief 获取 Manager 核心服务引用
      * @return ManagerService 引用
      */
@@ -79,10 +69,12 @@ private:
      */
     std::string ResolveListenAddress(const std::string& listenAddress) const;
 
-    bool m_started {false};                                             ///< 是否已启动
-    std::string m_listenAddress {"0.0.0.0:8710"};                       ///< 监听地址
-    std::unique_ptr<ManagerServiceImpl> m_managerServiceImpl;           ///< 统一服务适配器（HTTP + RPC）
-    std::unique_ptr<brpc::Server> m_server;                             ///< brpc 服务器
+    bool m_started {false};                                             ///< 是否已启动 TODO: 原子变量
+    int m_port {8710};                                                  ///< 监听端口
+    ///< 统一服务适配器(HTTP + RPC)
+    std::unique_ptr<ManagerServiceImpl> m_managerServiceImpl = std::make_unique<ManagerServiceImpl>();
+    ///< brpc 服务器
+    std::unique_ptr<brpc::Server> m_server = std::make_unique<brpc::Server>();
 };
 
 }  // namespace dcp

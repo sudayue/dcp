@@ -19,10 +19,10 @@
 #include <string>
 #include <vector>
 
-#include "bthread/bthread.h"
-#include "bthread/unstable.h"
-#include "brpc/channel.h"
-#include "brpc/controller.h"
+#include <bthread/bthread.h>
+#include <bthread/unstable.h>
+#include <brpc/channel.h>
+#include <brpc/controller.h>
 
 #include "core/RetryPolicy.h"
 #include "scheduler.pb.h"

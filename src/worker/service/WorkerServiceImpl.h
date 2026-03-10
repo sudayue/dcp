@@ -14,7 +14,7 @@
 
 #include <string>
 
-#include "brpc/server.h"
+#include <brpc/server.h>
 #include "scheduler.pb.h"
 
 namespace dcp {

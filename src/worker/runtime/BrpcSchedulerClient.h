@@ -15,7 +15,7 @@
 #include <memory>
 #include <string>
 
-#include "brpc/channel.h"
+#include <brpc/channel.h>
 #include "ManagerHttp.pb.h"
 #include "service/SchedulerServiceModel.h"
 

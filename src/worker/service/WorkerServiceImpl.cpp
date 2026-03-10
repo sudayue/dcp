@@ -10,9 +10,9 @@
 
 #include "service/WorkerServiceImpl.h"
 
-#include "brpc/controller.h"
-#include "brpc/closure_guard.h"
-#include "butil/logging.h"
+#include <brpc/controller.h>
+#include <brpc/closure_guard.h>
+#include <butil/logging.h>
 
 #include "runtime/WorkerRuntime.h"
 

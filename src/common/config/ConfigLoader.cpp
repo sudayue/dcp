@@ -37,13 +37,7 @@ ManagerConfig ConfigLoader::LoadManagerConfig(const std::string& configPath) {
         try {
             YAML::Node yaml = YAML::LoadFile(configPath);
 
-            if (yaml["manager"]) {
-                const auto& mgr = yaml["manager"];
-                LoadField(mgr, "listen", config.manager.listen);
-                LoadField(mgr, "output_dir", config.manager.output_dir);
-                LoadField(mgr, "retention_hours", config.manager.retention_hours);
-            }
-
+            LoadField(yaml, "port", config.port);
             LoadLoggingConfig(yaml, config.logging);
             LOG(INFO) << "Loaded manager config from: " << configPath;
 

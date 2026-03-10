@@ -30,18 +30,10 @@ static const char* kRestfulMapping =
  *
  * 使用指定配置创建 ManagerApp 实例。
  *
- * @param listenAddress 监听地址，默认为空（使用 0.0.0.0:8710）
- * @param outputDir 结果输出目录，默认为 "./outputs"
- * @param retentionHours 结果保留小时数，默认为 24
+ * @param listenAddress 监听地址，默认为空(使用 8710)
  * @note 存储类型固定为内存存储
  */
-ManagerApp::ManagerApp(const std::string& listenAddress,
-                       const std::string& outputDir,
-                       int retentionHours)
-    : m_listenAddress(ResolveListenAddress(listenAddress)),
-      m_managerServiceImpl(std::make_unique<ManagerServiceImpl>(outputDir, retentionHours)),
-      m_server(std::make_unique<brpc::Server>()) {
-}
+ManagerApp::ManagerApp(int port) : m_port(port) {}
 
 /**
  * @brief 析构函数
@@ -74,7 +66,8 @@ bool ManagerApp::Start() {
     }
 
     brpc::ServerOptions options;
-    if (m_server->Start(m_listenAddress.c_str(), &options) != 0) {
+    options.max_concurrency = 10;   // 设置最大并发请求数为 10; TODO 改为可配置
+    if (m_server->Start(m_port, &options) != 0) {
         return false;
     }
 
@@ -91,7 +84,9 @@ bool ManagerApp::Start() {
  * @see Stop()
  */
 void ManagerApp::RunUntilAskedToQuit() {
-    if (!m_started) return;
+    if (!m_started) {
+        return;
+    }
     m_server->RunUntilAskedToQuit();
 }
 
@@ -108,15 +103,6 @@ void ManagerApp::Stop() {
     m_server->Stop(0);
     m_server->Join();
     m_started = false;
-}
-
-/**
- * @brief 获取监听地址
- *
- * @return 当前配置的监听地址字符串
- */
-std::string ManagerApp::ListenAddress() const {
-    return m_listenAddress;
 }
 
 /**

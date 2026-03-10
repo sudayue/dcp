@@ -13,8 +13,8 @@
 #include <cstring>
 #include <limits>
 
-#include "bthread/bthread.h"
-#include "brpc/controller.h"
+#include <bthread/bthread.h>
+#include <brpc/controller.h>
 #include "id/IdGenerator.h"
 #include "config/ConfigLoader.h"
 

@@ -43,23 +43,6 @@ std::string GetConfigPath(int argc, char* argv[]) {
     return "";
 }
 
-/**
- * @brief 解析命令行参数获取监听地址
- * @param argc 参数个数
- * @param argv 参数数组
- * @return 监听地址（如 "0.0.0.0:8710"）
- * 
- * 优先级：命令行参数 > 默认值
- */
-std::string GetListenAddress(int argc, char* argv[]) {
-    for (int i = 1; i < argc; ++i) {
-        if (strncmp(argv[i], "--listen=", 9) == 0) {
-            return argv[i] + 9;
-        }
-    }
-    return "";
-}
-
 }  // namespace
 
 /**
@@ -91,21 +74,19 @@ int main(int argc, char* argv[]) {
                   << ", using default config. Error: " << e.what() << std::endl;
     }
     
-    // 3. 命令行参数覆盖
-    std::string listenAddress = GetListenAddress(argc, argv);
-    if (!listenAddress.empty()) {
-        config.manager.listen = listenAddress;
-    }
+    // 3. 命令行参数覆盖 TODO 解析命令行参数改为int port
+    // std::string listenAddress = GetListenAddress(argc, argv);
+    // if (!listenAddress.empty()) {
+    //     config.manager.listen = listenAddress;
+    // }
     
     // 4. 创建 ManagerApp
-    dcp::ManagerApp app(config.manager.listen,
-                        config.manager.output_dir,
-                        config.manager.retention_hours);
+    dcp::ManagerApp app(config.port);
     if (!app.Start()) {
         std::cerr << "[DCP] manager failed to start" << std::endl;
         return 1;
     }
-    std::cout << "[DCP] manager started. listen=" << app.ListenAddress() << std::endl;
+    std::cout << "[DCP] manager started. listen=0.0.0.0:" << config.port << std::endl;
     
     // 5. 阻塞等待退出信号
     app.RunUntilAskedToQuit();

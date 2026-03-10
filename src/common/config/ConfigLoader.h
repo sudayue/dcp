@@ -30,11 +30,7 @@ struct LoggingConfig {
 
 struct ManagerConfig {
     // Manager服务配置
-    struct ManagerServiceConfig {
-        std::string listen = "0.0.0.0:8710";
-        std::string output_dir = "./outputs";
-        int retention_hours = 24;
-    } manager;
+    int port = 8710;
 
     // 日志配置
     LoggingConfig logging;

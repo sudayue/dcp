@@ -106,7 +106,7 @@ TEST(ManagerEndToEndTest, Http_SubmitAndQuery_Job) {
     }
 
     const std::string listenAddress = "127.0.0.1:" + std::to_string(port);
-    dcp::ManagerApp app(listenAddress);
+    dcp::ManagerApp app(port);
     ASSERT_TRUE(app.Start());
 
     // HTTP 提交作业
@@ -153,7 +153,7 @@ TEST(ManagerEndToEndTest, CancelJob_EndToEnd) {
     }
 
     const std::string listenAddress = "127.0.0.1:" + std::to_string(port);
-    dcp::ManagerApp app(listenAddress);
+    dcp::ManagerApp app(port);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel httpChannel;
@@ -222,7 +222,7 @@ TEST(ManagerEndToEndTest, MultiStrategyShard_EndToEnd) {
     }
 
     const std::string listenAddress = "127.0.0.1:" + std::to_string(port);
-    dcp::ManagerApp app(listenAddress);
+    dcp::ManagerApp app(port);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel httpChannel;
@@ -282,7 +282,7 @@ TEST(ManagerEndToEndTest, ManualStrategy_EndToEnd) {
     }
 
     const std::string listenAddress = "127.0.0.1:" + std::to_string(port);
-    dcp::ManagerApp app(listenAddress);
+    dcp::ManagerApp app(port);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel httpChannel;

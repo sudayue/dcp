@@ -16,9 +16,7 @@ TEST(ConfigLoaderTest, ManagerConfig_DefaultValues) {
     ManagerConfig config = ConfigLoader::LoadManagerConfig("");
 
     // 默认值检查
-    EXPECT_EQ(config.manager.listen, "0.0.0.0:8710");
-    EXPECT_EQ(config.manager.output_dir, "./outputs");
-    EXPECT_EQ(config.manager.retention_hours, 24);
+    EXPECT_EQ(config.port, 8710);
     EXPECT_EQ(config.logging.level, "INFO");
     EXPECT_EQ(config.logging.dir, "./logs");
 }

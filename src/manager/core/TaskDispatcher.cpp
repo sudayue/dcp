@@ -10,11 +10,11 @@
 
 #include <memory>
 
-#include "brpc/channel.h"
-#include "brpc/closure_guard.h"
-#include "brpc/controller.h"
-#include "butil/logging.h"
-#include "butil/time.h"
+#include <brpc/channel.h>
+#include <brpc/closure_guard.h>
+#include <brpc/controller.h>
+#include <butil/logging.h>
+#include <butil/time.h>
 
 #include "scheduler.pb.h"
 
