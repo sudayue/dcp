@@ -161,7 +161,7 @@ class BellhopTLTester:
             progress = result.get("progress") or result.get("data", {}).get("progress", 0)
             
             print(
-                f"\r{Colors.yellow(f'状态: {status} | 进度: {progress}% | 等待: {int(elapsed)}秒')}  ",
+                f"\r{Colors.yellow(f'状态: {status} | 进度: {progress}% | 等待: {round(elapsed * 1000)}ms')}  ",
                 end=""
             )
             
@@ -311,8 +311,8 @@ def main():
                         help="配置文件路径 (默认: config_example.json)")
     parser.add_argument("-o", "--output", default="./output",
                         help="输出目录 (默认: ./output)")
-    parser.add_argument("-w", "--wait", type=float, default=0.5,
-                        help="轮询等待间隔 (默认: 0.5秒)")
+    parser.add_argument("-w", "--wait", type=float, default=0.01,
+                        help="轮询等待间隔 (默认: 0.01秒)")
     parser.add_argument("-t", "--timeout", type=float, default=120.0,
                         help="总超时时间 (默认: 120秒)")
     

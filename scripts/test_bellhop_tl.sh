@@ -20,7 +20,7 @@ HOST="127.0.0.1"
 PORT="8710"
 CONFIG_FILE=""
 OUTPUT_DIR="./output"
-WAIT_INTERVAL=0.5
+WAIT_INTERVAL=0.01
 TIMEOUT=120
 
 # 颜色输出
@@ -164,15 +164,15 @@ query_job() {
 # 等待任务完成
 wait_for_completion() {
     local job_id="$1"
-    local start_time=$(date +%s)
+    local start_time=$(date +%s%N)
     
     echo -e "${BLUE}等待任务完成...${NC}"
     
     while true; do
-        local current_time=$(date +%s)
-        local elapsed=$((current_time - start_time))
+        local current_time=$(date +%s%N)
+        local elapsed=$(( (current_time - start_time) / 1000000 ))
         
-        if [ $elapsed -gt $TIMEOUT ]; then
+        if [ $elapsed -gt $((TIMEOUT * 1000)) ]; then
             echo -e "${RED}错误: 任务超时 (${TIMEOUT}秒)${NC}"
             exit 1
         fi
@@ -181,7 +181,7 @@ wait_for_completion() {
         local status=$(echo "$response" | jq -r '.status // .data.status // "UNKNOWN"')
         local progress=$(echo "$response" | jq -r '.progress // .data.progress // 0')
         
-        echo -ne "\r${YELLOW}状态: ${status} | 进度: ${progress}% | 等待: ${elapsed}秒${NC}  "
+        echo -ne "\r${YELLOW}状态: ${status} | 进度: ${progress}% | 等待: ${elapsed}ms${NC}  "
         
         case $status in
             SUCCESS)
