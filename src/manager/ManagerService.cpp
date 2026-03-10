@@ -136,12 +136,13 @@ void ManagerService::SubmitJob(
         m_jobRuntime->QueryJob(response->job_id(), &queryResp);
 
         for (const auto& task : queryResp.tasks()) {
+            std::string payloadJson = m_jobRuntime->GetTaskPayload(task.task_id());
             m_jobRuntime->SetTaskRunning(task.task_id());
             m_taskDispatcher->DispatchAsync(
                 task.task_id(),
                 queryResp.job_id(),
                 "bellhop-tl",
-                "",  // payload stored in JobRuntime
+                payloadJson,  // 使用实际的 payload
                 0);
         }
     }

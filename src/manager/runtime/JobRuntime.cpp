@@ -312,6 +312,15 @@ void JobRuntime::SetTaskRunningLocked(const std::string& taskId) {
     LOG(INFO) << "Task set to RUNNING: " << taskId;
 }
 
+std::string JobRuntime::GetTaskPayload(const std::string& taskId) const {
+    std::shared_lock<std::shared_mutex> lock(m_jobRwMutex);
+    auto iter = m_taskMap.find(taskId);
+    if (iter == m_taskMap.end()) {
+        return "";
+    }
+    return iter->second.payloadJson;
+}
+
 void JobRuntime::ReportTaskResult(
     const dcp::v1::ReportResultRequest& request,
     dcp::v1::ReportResultResponse* response) {

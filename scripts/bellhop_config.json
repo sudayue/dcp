@@ -6,7 +6,7 @@
         "is_outpres": false,
         "is_Velocity": false,
         "deltas": 50.0,
-        "Box": { "z": 600.0, "r": 15000.0 },
+        "Box": { "z": 600.0, "r": 15.0 },
         "RunType": "Coherent",
         "BeamType": "B",
         "BeamWidth": "Fill",

@@ -84,6 +84,13 @@ public:
     void SetTaskRunning(const std::string& taskId);
 
     /**
+     * @brief 获取任务的 payload JSON
+     * @param taskId 任务 ID
+     * @return payload JSON 字符串，如果任务不存在返回空字符串
+     */
+    std::string GetTaskPayload(const std::string& taskId) const;
+
+    /**
      * @brief 上报任务执行结果
      */
     void ReportTaskResult(const dcp::v1::ReportResultRequest& request,

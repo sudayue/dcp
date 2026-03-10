@@ -89,8 +89,8 @@ class BellhopTLTester:
                 f"{self.base_url}/jobs",
                 timeout=5
             )
-            # 200, 404, 405 都表示服务正常
-            return response.status_code in (200, 404, 405)
+            # 只要能收到 HTTP 响应就表示服务可用
+            return True
         except requests.exceptions.RequestException:
             return False
 
@@ -306,13 +306,13 @@ def main():
     parser.add_argument("--host", default="127.0.0.1",
                         help="Manager 服务地址 (默认: 127.0.0.1)")
     parser.add_argument("-p", "--port", type=int, default=8710,
-                        help="Manager 服务端口 (默认: 8080)")
+                        help="Manager 服务端口 (默认: 8710)")
     parser.add_argument("-c", "--config", default=None,
                         help="配置文件路径 (默认: config_example.json)")
     parser.add_argument("-o", "--output", default="./output",
                         help="输出目录 (默认: ./output)")
-    parser.add_argument("-w", "--wait", type=float, default=2.0,
-                        help="轮询等待间隔 (默认: 2秒)")
+    parser.add_argument("-w", "--wait", type=float, default=0.5,
+                        help="轮询等待间隔 (默认: 0.5秒)")
     parser.add_argument("-t", "--timeout", type=float, default=120.0,
                         help="总超时时间 (默认: 120秒)")
     
