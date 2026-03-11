@@ -188,15 +188,6 @@ public:
         response->set_message("ok");
     }
 
-    void ReportResult(google::protobuf::RpcController* /*controller*/,
-                      const dcp::v1::ReportResultRequest* /*request*/,
-                      dcp::v1::ReportResultResponse* response,
-                      google::protobuf::Closure* done) override {
-        brpc::ClosureGuard doneGuard(done);
-        response->set_code(0);
-        response->set_message("ok");
-    }
-
     void SubmitJob(google::protobuf::RpcController* /*controller*/,
                    const dcp::v1::SubmitJobRequest* /*request*/,
                    dcp::v1::SubmitJobResponse* response,

@@ -38,6 +38,20 @@ ManagerConfig ConfigLoader::LoadManagerConfig(const std::string& configPath) {
             YAML::Node yaml = YAML::LoadFile(configPath);
 
             LoadField(yaml, "port", config.port);
+
+            // 加载治理配置
+            if (yaml["governance"]) {
+                const auto& g = yaml["governance"];
+                LoadField(g, "connect_timeout_ms", config.governance.connect_timeout_ms);
+                LoadField(g, "task_timeout_ms", config.governance.task_timeout_ms);
+                LoadField(g, "max_retry", config.governance.max_retry);
+                LoadField(g, "backup_request_ms", config.governance.backup_request_ms);
+                LoadField(g, "max_concurrency", config.governance.max_concurrency);
+                LoadField(g, "heartbeat_timeout_sec", config.governance.heartbeat_timeout_sec);
+                LoadField(g, "lease_timeout_sec", config.governance.lease_timeout_sec);
+                LoadField(g, "retry_interval_sec", config.governance.retry_interval_sec);
+            }
+
             LoadLoggingConfig(yaml, config.logging);
             LOG(INFO) << "Loaded manager config from: " << configPath;
 
@@ -64,6 +78,15 @@ WorkerConfig ConfigLoader::LoadWorkerConfig(const std::string& configPath) {
             }
             if (yaml["manager"]) {
                 LoadField(yaml["manager"], "address", config.manager.address);
+            }
+
+            // 加载治理配置
+            if (yaml["governance"]) {
+                const auto& g = yaml["governance"];
+                LoadField(g, "heartbeat_interval_sec", config.governance.heartbeat_interval_sec);
+                LoadField(g, "connect_timeout_ms", config.governance.connect_timeout_ms);
+                LoadField(g, "task_timeout_ms", config.governance.task_timeout_ms);
+                LoadField(g, "max_concurrency", config.governance.max_concurrency);
             }
 
             LoadLoggingConfig(yaml, config.logging);

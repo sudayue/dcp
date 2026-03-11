@@ -4,11 +4,10 @@
  *
  * 测试 TaskDispatcher 核心功能，包括：
  * - 初始化配置
- * - 异步任务分发
- * - 重试策略
+ * - 同步/异步任务分发
  * - 失败回调
  *
- * TaskDispatcher 负责通过 brpc file:// 命名服务将任务异步推送给 Worker。
+ * TaskDispatcher 负责通过 brpc file:// 命名服务将任务推送给 Worker。
  */
 
 #include <gtest/gtest.h>
@@ -22,7 +21,6 @@
 #include <chrono>
 
 #include "dispatcher/TaskDispatcher.h"
-#include "policy/RetryPolicy.h"
 
 namespace dcp {
 
@@ -114,24 +112,6 @@ TEST_F(TaskDispatcherTest, Init_DifferentLoadBalancers) {
     }
 }
 
-// ==================== SetRetryPolicy 测试 ====================
-
-TEST_F(TaskDispatcherTest, SetRetryPolicy_CustomPolicy) {
-    CreateWorkerListFile(workerListPath, {"127.0.0.1:19004"});
-
-    TaskDispatcher dispatcher;
-    ASSERT_TRUE(dispatcher.Init(workerListPath, "rr"));
-
-    RetryPolicy policy;
-    policy.SetMaxRetry(5);
-    std::vector<uint64_t> intervals = {1000, 2000, 5000, 10000, 30000};
-    policy.SetIntervals(intervals);
-
-    // 设置重试策略（不应该崩溃）
-    dispatcher.SetRetryPolicy(policy);
-    EXPECT_TRUE(true);
-}
-
 // ==================== SetTaskFailedCallback 测试 ====================
 
 TEST_F(TaskDispatcherTest, SetTaskFailedCallback_Success) {
@@ -154,10 +134,29 @@ TEST_F(TaskDispatcherTest, SetTaskFailedCallback_Success) {
     EXPECT_TRUE(true);
 }
 
+// ==================== DispatchSync 测试 ====================
+
+TEST_F(TaskDispatcherTest, DispatchSync_NoWorker) {
+    CreateWorkerListFile(workerListPath, {"127.0.0.1:19006"});
+
+    TaskDispatcher dispatcher;
+    ASSERT_TRUE(dispatcher.Init(workerListPath, "rr"));
+
+    // 同步分发任务（Worker 不存在，会失败但不应崩溃）
+    auto result = dispatcher.DispatchSync(
+        "test-task-sync",
+        "test-job-sync",
+        R"({"freq":100.0})"
+    );
+
+    // 预期失败（没有真正的 Worker）
+    EXPECT_FALSE(result.success);
+}
+
 // ==================== DispatchAsync 测试 ====================
 
 TEST_F(TaskDispatcherTest, DispatchAsync_SingleTask) {
-    CreateWorkerListFile(workerListPath, {"127.0.0.1:19006"});
+    CreateWorkerListFile(workerListPath, {"127.0.0.1:19007"});
 
     TaskDispatcher dispatcher;
     ASSERT_TRUE(dispatcher.Init(workerListPath, "rr"));
@@ -179,7 +178,7 @@ TEST_F(TaskDispatcherTest, DispatchAsync_SingleTask) {
 }
 
 TEST_F(TaskDispatcherTest, DispatchAsync_MultipleTasks) {
-    CreateWorkerListFile(workerListPath, {"127.0.0.1:19007", "127.0.0.1:19008"});
+    CreateWorkerListFile(workerListPath, {"127.0.0.1:19008", "127.0.0.1:19009"});
 
     TaskDispatcher dispatcher;
     ASSERT_TRUE(dispatcher.Init(workerListPath, "rr"));
@@ -201,33 +200,9 @@ TEST_F(TaskDispatcherTest, DispatchAsync_MultipleTasks) {
     EXPECT_TRUE(true);
 }
 
-TEST_F(TaskDispatcherTest, DispatchAsync_WithRetry) {
-    CreateWorkerListFile(workerListPath, {"127.0.0.1:19009"});
-
-    TaskDispatcher dispatcher;
-    ASSERT_TRUE(dispatcher.Init(workerListPath, "rr"));
-
-    RetryPolicy policy;
-    policy.SetMaxRetry(3);
-    dispatcher.SetRetryPolicy(policy);
-
-    // 分发任务（指定为重试尝试）
-    dispatcher.DispatchAsync(
-        "test-task-retry",
-        "test-job-retry",
-        "bellhop",
-        R"({"freq":100.0})",
-        2  // 第 3 次尝试
-    );
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-    EXPECT_TRUE(true);
-}
-
 // ==================== 析构测试 ====================
 
-TEST_F(TaskDispatcherTest, Destructor_CancelsPendingTimers) {
+TEST_F(TaskDispatcherTest, Destructor_StopsDispatcher) {
     CreateWorkerListFile(workerListPath, {"127.0.0.1:19010"});
 
     {

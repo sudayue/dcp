@@ -16,7 +16,6 @@
 
 #include <atomic>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <mutex>
 #include <set>
@@ -27,7 +26,6 @@
 
 #include "bthread/bthread.h"
 #include "bthread/unstable.h"
-#include "policy/RetryPolicy.h"
 #include "model/JobModel.h"
 #include "scheduler.pb.h"
 
@@ -91,10 +89,12 @@ public:
     std::string GetTaskPayload(const std::string& taskId) const;
 
     /**
-     * @brief 上报任务执行结果
+     * @brief 完成任务并推进状态机
      */
-    void ReportTaskResult(const dcp::v1::ReportResultRequest& request,
-                          dcp::v1::ReportResultResponse* response);
+    void CompleteTask(const std::string& taskId,
+                      bool success,
+                      const std::string& resultRef,
+                      const std::string& message);
 
     // ==================== Worker 操作 ====================
 
@@ -127,11 +127,6 @@ public:
     std::vector<WorkerSnapshot> GetOnlineWorkerSnapshots();
 
     // ==================== 配置 ====================
-
-    /**
-     * @brief 设置重试策略
-     */
-    void SetRetryPolicy(const RetryPolicy& policy);
 
     /**
      * @brief 获取心跳超时（秒）
@@ -197,8 +192,6 @@ private:
     std::string GenerateJobIdLocked();
     std::string GenerateTaskIdLocked();
     void RecalculateJobLocked(const std::string& jobId);
-    void RemovePendingTasksByJobIdLocked(const std::string& jobId);
-    void RecoverExpiredTasksLocked();
     void SetTaskRunningLocked(const std::string& taskId);
 
     // Worker 内部方法
@@ -226,8 +219,6 @@ private:
     mutable std::shared_mutex m_jobRwMutex;
     std::unordered_map<std::string, JobRecord> m_jobMap;
     std::unordered_map<std::string, TaskRecord> m_taskMap;
-    std::deque<std::string> m_pendingTaskQueue;
-    RetryPolicy m_retryPolicy;
 
     // Worker 存储
     mutable std::shared_mutex m_workerRwMutex;

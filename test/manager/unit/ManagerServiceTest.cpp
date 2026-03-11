@@ -187,49 +187,6 @@ TEST(ManagerServiceTest, Heartbeat_MissingEndpoint) {
     EXPECT_EQ(hbResp.code(), static_cast<int>(ErrorCode::kInvalidArgument));
 }
 
-// ==================== ReportTaskResult 测试 ====================
-
-TEST(ManagerServiceTest, ReportTaskResult_Success) {
-    ManagerService manager;
-
-    // 创建作业
-    dcp::v1::SubmitJobResponse submitResp;
-    manager.SubmitJob(kDefaultInputPayload, "req-report", &submitResp);
-    ASSERT_EQ(submitResp.code(), 0);
-
-    // 查询获取 taskId
-    dcp::v1::QueryJobResponse queryResp;
-    manager.QueryJob(submitResp.job_id(), &queryResp);
-    ASSERT_GT(queryResp.tasks_size(), 0);
-
-    std::string taskId = queryResp.tasks(0).task_id();
-
-    // 设置任务为 RUNNING
-    manager.GetJobRuntime()->SetTaskRunning(taskId);
-
-    // 上报成功结果
-    dcp::v1::ReportResultRequest reportReq;
-    reportReq.set_task_id(taskId);
-    reportReq.set_success(true);
-    reportReq.set_result_ref("/path/to/result.json");
-
-    dcp::v1::ReportResultResponse reportResp;
-    manager.ReportTaskResult(reportReq, &reportResp);
-    EXPECT_EQ(reportResp.code(), 0);
-}
-
-TEST(ManagerServiceTest, ReportTaskResult_TaskNotFound) {
-    ManagerService manager;
-
-    dcp::v1::ReportResultRequest reportReq;
-    reportReq.set_task_id("non-existent-task");
-    reportReq.set_success(true);
-
-    dcp::v1::ReportResultResponse reportResp;
-    manager.ReportTaskResult(reportReq, &reportResp);
-    EXPECT_EQ(reportResp.code(), static_cast<int>(ErrorCode::kNotFound));
-}
-
 // ==================== 并发测试 ====================
 
 TEST(ManagerServiceTest, ConcurrentSubmitAndQuery) {

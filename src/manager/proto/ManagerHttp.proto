@@ -22,5 +22,4 @@ service ManagerHttpService {
     rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
     rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
     rpc UnregisterWorker(UnregisterWorkerRequest) returns (UnregisterWorkerResponse);
-    rpc ReportResult(ReportResultRequest) returns (ReportResultResponse);
 }

@@ -57,9 +57,6 @@ public:
     void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
                           dcp::v1::UnregisterWorkerResponse* response) override;
 
-    void ReportTaskResult(const dcp::v1::ReportResultRequest& request,
-                          dcp::v1::ReportResultResponse* response) override;
-
 private:
     brpc::Channel m_channel;                            ///< brpc 通道
     std::unique_ptr<dcp::v1::ManagerHttpService_Stub> m_stub;  ///< RPC Stub

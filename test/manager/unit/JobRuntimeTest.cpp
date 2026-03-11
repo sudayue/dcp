@@ -21,7 +21,6 @@
 #include <vector>
 
 #include "runtime/JobRuntime.h"
-#include "policy/RetryPolicy.h"
 #include "scheduler.pb.h"
 #include "error/ErrorCode.h"
 
@@ -351,9 +350,9 @@ TEST_F(JobRuntimeTest, SetTaskRunning_NotPending) {
     EXPECT_EQ(queryResp2.tasks(0).status(), "CANCELED");
 }
 
-// ==================== ReportTaskResult 测试 ====================
+// ==================== CompleteTask 测试 ====================
 
-TEST_F(JobRuntimeTest, ReportTaskResult_Success) {
+TEST_F(JobRuntimeTest, CompleteTask_Success) {
     // 创建作业并设置为 RUNNING
     std::vector<std::string> payloads = {R"({"freq":100.0})"};
     dcp::v1::SubmitJobResponse submitResp;
@@ -365,16 +364,8 @@ TEST_F(JobRuntimeTest, ReportTaskResult_Success) {
     std::string taskId = queryResp.tasks(0).task_id();
     runtime->SetTaskRunning(taskId);
 
-    // 上报成功结果
-    dcp::v1::ReportResultRequest reportRequest;
-    reportRequest.set_task_id(taskId);
-    reportRequest.set_success(true);
-    reportRequest.set_result_ref("/path/to/result.json");
-
-    dcp::v1::ReportResultResponse reportResponse;
-    runtime->ReportTaskResult(reportRequest, &reportResponse);
-
-    EXPECT_EQ(reportResponse.code(), 0);
+    // 完成任务成功
+    runtime->CompleteTask(taskId, true, "/path/to/result.json", "ok");
 
     // 验证作业状态
     dcp::v1::QueryJobResponse queryResp2;
@@ -383,8 +374,14 @@ TEST_F(JobRuntimeTest, ReportTaskResult_Success) {
     EXPECT_EQ(queryResp2.task_success(), 1);
 }
 
-TEST_F(JobRuntimeTest, ReportTaskResult_FailureWithRetry) {
-    // 创建作业并设置为 RUNNING
+TEST_F(JobRuntimeTest, CompleteTask_TaskNotFound) {
+    // 完成不存在的任务
+    runtime->CompleteTask("non-existent-task", true, "", "ok");
+    // 应该无崩溃，仅打印警告日志
+}
+
+TEST_F(JobRuntimeTest, CompleteTask_AlreadyTerminal) {
+    // 创建作业并完成
     std::vector<std::string> payloads = {R"({"freq":100.0})"};
     dcp::v1::SubmitJobResponse submitResp;
     runtime->CreateJob("req-010", payloads, &submitResp);
@@ -394,55 +391,15 @@ TEST_F(JobRuntimeTest, ReportTaskResult_FailureWithRetry) {
     runtime->QueryJob(submitResp.job_id(), &queryResp);
     std::string taskId = queryResp.tasks(0).task_id();
     runtime->SetTaskRunning(taskId);
+    runtime->CompleteTask(taskId, true, "result", "ok");
 
-    // 上报失败结果
-    dcp::v1::ReportResultRequest reportRequest;
-    reportRequest.set_task_id(taskId);
-    reportRequest.set_success(false);
-    reportRequest.set_message("execution failed");
+    // 再次完成（应该被忽略）
+    runtime->CompleteTask(taskId, false, "", "should be ignored");
 
-    dcp::v1::ReportResultResponse reportResponse;
-    runtime->ReportTaskResult(reportRequest, &reportResponse);
-
-    EXPECT_EQ(reportResponse.code(), 0);
-
-    // 验证任务回到 PENDING 状态（等待重试）
+    // 验证状态不变
     dcp::v1::QueryJobResponse queryResp2;
     runtime->QueryJob(submitResp.job_id(), &queryResp2);
-    EXPECT_EQ(queryResp2.status(), "PENDING");
-}
-
-TEST_F(JobRuntimeTest, ReportTaskResult_TaskNotFound) {
-    dcp::v1::ReportResultRequest request;
-    request.set_task_id("non-existent-task");
-    request.set_success(true);
-
-    dcp::v1::ReportResultResponse response;
-    runtime->ReportTaskResult(request, &response);
-
-    EXPECT_EQ(response.code(), static_cast<int>(ErrorCode::kNotFound));
-}
-
-TEST_F(JobRuntimeTest, ReportTaskResult_WrongStatus) {
-    // 创建作业（任务处于 PENDING 状态）
-    std::vector<std::string> payloads = {R"({"freq":100.0})"};
-    dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob("req-011", payloads, &submitResp);
-    ASSERT_EQ(submitResp.code(), 0);
-
-    dcp::v1::QueryJobResponse queryResp;
-    runtime->QueryJob(submitResp.job_id(), &queryResp);
-    std::string taskId = queryResp.tasks(0).task_id();
-
-    // 尝试上报 PENDING 状态的任务
-    dcp::v1::ReportResultRequest reportRequest;
-    reportRequest.set_task_id(taskId);
-    reportRequest.set_success(true);
-
-    dcp::v1::ReportResultResponse reportResponse;
-    runtime->ReportTaskResult(reportRequest, &reportResponse);
-
-    EXPECT_EQ(reportResponse.code(), static_cast<int>(ErrorCode::kConflict));
+    EXPECT_EQ(queryResp2.status(), "SUCCESS");
 }
 
 // ==================== QueryWorker 测试 ====================
@@ -509,47 +466,6 @@ TEST_F(JobRuntimeTest, GetOnlineWorkerSnapshots_WithWorkers) {
 
     auto snapshots = runtime->GetOnlineWorkerSnapshots();
     EXPECT_EQ(snapshots.size(), 3);
-}
-
-// ==================== SetRetryPolicy 测试 ====================
-
-TEST_F(JobRuntimeTest, SetRetryPolicy_CustomPolicy) {
-    RetryPolicy policy;
-    policy.SetMaxRetry(2);
-    runtime->SetRetryPolicy(policy);
-
-    // 创建作业并设置为 RUNNING
-    std::vector<std::string> payloads = {R"({"freq":100.0})"};
-    dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob("req-012", payloads, &submitResp);
-    ASSERT_EQ(submitResp.code(), 0);
-
-    dcp::v1::QueryJobResponse queryResp;
-    runtime->QueryJob(submitResp.job_id(), &queryResp);
-    std::string taskId = queryResp.tasks(0).task_id();
-    runtime->SetTaskRunning(taskId);
-
-    // 连续上报失败，直到达到最大重试次数
-    for (int i = 0; i < 3; ++i) {
-        dcp::v1::ReportResultRequest reportRequest;
-        reportRequest.set_task_id(taskId);
-        reportRequest.set_success(false);
-        reportRequest.set_message("attempt " + std::to_string(i));
-
-        dcp::v1::ReportResultResponse reportResponse;
-        runtime->ReportTaskResult(reportRequest, &reportResponse);
-
-        if (i < 2) {
-            // 前两次应该重试
-            EXPECT_EQ(reportResponse.code(), 0);
-            runtime->SetTaskRunning(taskId);  // 重新设置为 RUNNING
-        }
-    }
-
-    // 验证最终状态为 FAILED
-    dcp::v1::QueryJobResponse queryResp2;
-    runtime->QueryJob(submitResp.job_id(), &queryResp2);
-    EXPECT_EQ(queryResp2.status(), "FAILED");
 }
 
 }  // namespace dcp

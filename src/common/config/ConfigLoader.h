@@ -28,15 +28,42 @@ struct LoggingConfig {
 
 // ==================== Manager配置 ====================
 
+/**
+ * @brief Manager 治理配置
+ */
+struct ManagerGovernanceConfig {
+    int connect_timeout_ms = 3000;      // RPC 连接超时
+    int task_timeout_ms = 120000;       // 任务执行超时
+    int max_retry = 3;                  // RPC 最大重试次数
+    int backup_request_ms = 60000;      // 备份请求延迟
+    int max_concurrency = 10;           // 最大并发任务数
+    int heartbeat_timeout_sec = 15;     // 心跳超时
+    int lease_timeout_sec = 60;         // 租约超时
+    int retry_interval_sec = 30;        // 业务重试间隔
+};
+
 struct ManagerConfig {
     // Manager服务配置
     int port = 8710;
+
+    // 治理配置
+    ManagerGovernanceConfig governance;
 
     // 日志配置
     LoggingConfig logging;
 };
 
 // ==================== Worker配置 ====================
+
+/**
+ * @brief Worker 治理配置
+ */
+struct WorkerGovernanceConfig {
+    int heartbeat_interval_sec = 5;     // 心跳间隔
+    int connect_timeout_ms = 3000;      // RPC 连接超时
+    int task_timeout_ms = 120000;       // 任务执行超时
+    int max_concurrency = 4;            // 最大并发任务数
+};
 
 struct WorkerConfig {
     // Worker服务配置
@@ -48,6 +75,9 @@ struct WorkerConfig {
     struct ManagerAddressConfig {
         std::string address = "127.0.0.1:8710";
     } manager;
+
+    // 治理配置
+    WorkerGovernanceConfig governance;
 
     // 日志配置
     LoggingConfig logging;

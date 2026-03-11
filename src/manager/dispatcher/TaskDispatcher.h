@@ -2,10 +2,9 @@
  * @file TaskDispatcher.h
  * @brief 任务分发器头文件
  *
- * 异步将任务分发给 Worker，使用 brpc file:// 命名服务实现负载均衡。
- * 分发失败时通过 RetryPolicy 配置的重试间隔进行延迟重试。
+ * 将任务分发给 Worker，使用 brpc file:// 命名服务实现负载均衡。
+ * 支持同步和异步两种调用方式。
  *
- * @see dcp::RetryPolicy
  * @see dcp::v1::WorkerService
  */
 
@@ -15,26 +14,31 @@
 #include <atomic>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <string>
-#include <vector>
 
-#include <bthread/bthread.h>
-#include <bthread/unstable.h>
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 
-#include "policy/RetryPolicy.h"
 #include "scheduler.pb.h"
 
 namespace dcp {
 
 /**
+ * @brief 同步调用结果
+ */
+struct DispatchResult {
+    bool success = false;
+    std::string resultRef;
+    std::string message;
+    int errorCode = 0;
+};
+
+/**
  * @class TaskDispatcher
- * @brief 异步任务分发器（含重试）
+ * @brief 任务分发器
  *
- * 通过 brpc file:// 命名服务（workers.list）将任务异步推送给 Worker。
- * 失败时按 RetryPolicy 进行延迟重试，析构时取消所有待处理定时器。
+ * 通过 brpc file:// 命名服务（workers.list）将任务推送给 Worker。
+ * 支持同步和异步两种调用方式。
  */
 class TaskDispatcher {
 public:
@@ -52,7 +56,6 @@ public:
 
     /**
      * @brief 析构函数
-     * 取消所有待处理重试定时器
      */
     ~TaskDispatcher();
 
@@ -65,14 +68,21 @@ public:
     bool Init(const std::string& workerFile, const std::string& loadBalancer = "rr");
 
     /**
-     * @brief 设置重试策略
-     */
-    void SetRetryPolicy(const RetryPolicy& policy) { m_retryPolicy = policy; }
-
-    /**
      * @brief 设置任务失败回调
      */
     void SetTaskFailedCallback(TaskFailedCallback cb) { m_onTaskFailed = std::move(cb); }
+
+    /**
+     * @brief 同步分发任务
+     * @param taskId 任务 ID
+     * @param jobId 作业 ID
+     * @param payloadJson 负载 JSON
+     * @return 分发结果
+     */
+    DispatchResult DispatchSync(
+        const std::string& taskId,
+        const std::string& jobId,
+        const std::string& payloadJson);
 
     /**
      * @brief 异步分发任务
@@ -106,16 +116,11 @@ private:
 
     static void OnTaskDoneStatic(DispatchContext* ctx);  ///< 完成回调静态包装
     void OnTaskDone(DispatchContext* ctx);               ///< 完成回调实现
-    void ScheduleRetry(DispatchContext* ctx, uint64_t delayMs);  ///< 调度延迟重试
-    static void OnRetryTimer(void* arg);                 ///< 重试定时器回调
 
     std::unique_ptr<brpc::Channel> m_channel;  ///< brpc 通道
     std::string m_loadBalancer;                 ///< 负载均衡策略
-    RetryPolicy m_retryPolicy;                  ///< 重试策略
     TaskFailedCallback m_onTaskFailed;          ///< 任务失败回调
     std::atomic<bool> m_stopped{false};         ///< 停止标志（析构时置位）
-    std::mutex m_timerMutex;                    ///< 定时器列表互斥锁
-    std::vector<bthread_timer_t> m_pendingTimers;  ///< 待处理重试定时器
 };
 
 }  // namespace dcp

@@ -73,12 +73,8 @@ TEST(CancelFlowTest, CancelCompletedJob_Error) {
     ASSERT_EQ(queryResp.tasks_size(), 2);
 
     for (int i = 0; i < queryResp.tasks_size(); ++i) {
-        dcp::v1::ReportResultRequest reportRequest;
-        reportRequest.set_task_id(queryResp.tasks(i).task_id());
-        reportRequest.set_success(true);
-        reportRequest.set_result_ref("/tmp/result.json");
-        dcp::v1::ReportResultResponse reportResp;
-        manager.ReportTaskResult(reportRequest, &reportResp);
+        manager.GetJobRuntime()->CompleteTask(
+            queryResp.tasks(i).task_id(), true, "/tmp/result.json", "ok");
     }
 
     dcp::v1::QueryJobResponse queryCompleted;

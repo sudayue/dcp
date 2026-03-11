@@ -109,13 +109,7 @@ void JobRuntime::ScheduleNextScan() {
 }
 
 void JobRuntime::DoBackgroundScan() {
-    // 1. 回收过期任务
-    {
-        std::unique_lock<std::shared_mutex> lock(m_jobRwMutex);
-        RecoverExpiredTasksLocked();
-    }
-
-    // 2. 清理离线 Worker
+    // 清理离线 Worker
     auto offlineEndpoints = GetOfflineWorkerEndpointsLocked();
     for (const auto& endpoint : offlineEndpoints) {
         LOG(WARNING) << "Removing offline worker: " << endpoint;
@@ -164,7 +158,6 @@ void JobRuntime::CreateJob(
         task.message = "";
 
         m_taskMap[taskId] = task;
-        m_pendingTaskQueue.push_back(taskId);
     }
 
     m_jobMap[jobId] = job;
@@ -266,7 +259,6 @@ void JobRuntime::CancelJob(
         }
     }
 
-    RemovePendingTasksByJobIdLocked(jobId);
     if (runningCount == 0) {
         job.status = JobStatus::kCanceled;
     }
@@ -299,11 +291,6 @@ void JobRuntime::SetTaskRunningLocked(const std::string& taskId) {
     task.status = TaskStatus::kRunning;
     task.leaseDeadlineSec = m_nowSecProvider() + m_leaseTimeoutSec;
 
-    auto queueIt = std::find(m_pendingTaskQueue.begin(), m_pendingTaskQueue.end(), taskId);
-    if (queueIt != m_pendingTaskQueue.end()) {
-        m_pendingTaskQueue.erase(queueIt);
-    }
-
     auto jobIter = m_jobMap.find(task.jobId);
     if (jobIter != m_jobMap.end() && jobIter->second.status == JobStatus::kPending) {
         jobIter->second.status = JobStatus::kRunning;
@@ -321,66 +308,38 @@ std::string JobRuntime::GetTaskPayload(const std::string& taskId) const {
     return iter->second.payloadJson;
 }
 
-void JobRuntime::ReportTaskResult(
-    const dcp::v1::ReportResultRequest& request,
-    dcp::v1::ReportResultResponse* response) {
-
+void JobRuntime::CompleteTask(const std::string& taskId,
+                              bool success,
+                              const std::string& resultRef,
+                              const std::string& message) {
     std::unique_lock<std::shared_mutex> lock(m_jobRwMutex);
 
-    auto taskIter = m_taskMap.find(request.task_id());
+    auto taskIter = m_taskMap.find(taskId);
     if (taskIter == m_taskMap.end()) {
-        response->set_code(static_cast<int>(ErrorCode::kNotFound));
-        response->set_message("task_id not found");
+        LOG(WARNING) << "CompleteTask: task not found: " << taskId;
         return;
     }
 
     TaskRecord& task = taskIter->second;
-
-    if (task.status == TaskStatus::kCanceling) {
-        task.status = TaskStatus::kCanceled;
-        task.reportedAttempts.clear();
-        RecalculateJobLocked(task.jobId);
-        response->set_code(0);
-        response->set_message("ok");
-        return;
-    }
-
     if (task.status == TaskStatus::kSuccess || task.status == TaskStatus::kFailed ||
         task.status == TaskStatus::kCanceled) {
-        response->set_code(0);
-        response->set_message("ok (already terminal)");
         return;
     }
 
-    if (task.status != TaskStatus::kRunning) {
-        response->set_code(static_cast<int>(ErrorCode::kConflict));
-        response->set_message("task is not in RUNNING state");
-        return;
-    }
-
-    if (request.success()) {
+    if (success) {
         task.status = TaskStatus::kSuccess;
-        task.resultRef = request.result_ref();
-        task.reportedAttempts.clear();
+        task.resultRef = resultRef;
+        task.message = message;
     } else {
-        if (m_retryPolicy.CanRetry(task.attempt) && task.attempt < task.maxRetry) {
-            task.status = TaskStatus::kPending;
-            task.attempt++;
-            task.nextRetryTimeSec = m_nowSecProvider() + m_retryPolicy.NextRetryDelayMs(task.attempt) / 1000;
-            task.leasedWorkerId = "";
-            task.leaseDeadlineSec = 0;
-            m_pendingTaskQueue.push_back(task.taskId);
-        } else {
-            task.status = TaskStatus::kFailed;
-            task.reportedAttempts.clear();
-        }
-        task.errorCode = 0;
-        task.message = request.message();
+        task.status = TaskStatus::kFailed;
+        task.errorCode = static_cast<int>(ErrorCode::kInternal);
+        task.message = message;
     }
 
+    task.reportedAttempts.clear();
+    task.leasedWorkerId.clear();
+    task.leaseDeadlineSec = 0;
     RecalculateJobLocked(task.jobId);
-    response->set_code(0);
-    response->set_message("ok");
 }
 
 // ==================== Worker 操作 ====================
@@ -437,6 +396,8 @@ void JobRuntime::Heartbeat(
 
     iter->second.lastHeartbeatSec = m_nowSecProvider();
     iter->second.online = true;
+    iter->second.runningTaskCount = request.running_task_count();
+    iter->second.idleSlotCount = request.idle_slot_count();
     response->set_code(0);
     response->set_message("ok");
 }
@@ -491,12 +452,6 @@ std::vector<WorkerSnapshot> JobRuntime::GetOnlineWorkerSnapshots() {
         }
     }
     return snapshots;
-}
-
-// ==================== 配置 ====================
-
-void JobRuntime::SetRetryPolicy(const RetryPolicy& policy) {
-    m_retryPolicy = policy;
 }
 
 // ==================== 内部方法 ====================
@@ -561,46 +516,6 @@ void JobRuntime::RecalculateJobLocked(const std::string& jobId) {
     }
 
     job.status = (runningCount > 0) ? JobStatus::kRunning : JobStatus::kPending;
-}
-
-void JobRuntime::RemovePendingTasksByJobIdLocked(const std::string& jobId) {
-    std::deque<std::string> newQueue;
-    for (const auto& tid : m_pendingTaskQueue) {
-        auto it = m_taskMap.find(tid);
-        if (it != m_taskMap.end() && it->second.jobId != jobId) {
-            newQueue.push_back(tid);
-        }
-    }
-    m_pendingTaskQueue = std::move(newQueue);
-}
-
-void JobRuntime::RecoverExpiredTasksLocked() {
-    uint64_t nowSec = m_nowSecProvider();
-
-    for (auto& [id, task] : m_taskMap) {
-        if (task.status == TaskStatus::kCanceling &&
-            task.leaseDeadlineSec > 0 && nowSec > task.leaseDeadlineSec) {
-            task.status = TaskStatus::kCanceled;
-            task.reportedAttempts.clear();
-            RecalculateJobLocked(task.jobId);
-            continue;
-        }
-
-        if (task.status == TaskStatus::kRunning &&
-            task.leaseDeadlineSec > 0 && nowSec > task.leaseDeadlineSec) {
-            if (m_retryPolicy.CanRetry(task.attempt) && task.attempt < task.maxRetry) {
-                task.status = TaskStatus::kPending;
-                task.attempt++;
-                task.leasedWorkerId = "";
-                task.leaseDeadlineSec = 0;
-                m_pendingTaskQueue.push_back(task.taskId);
-            } else {
-                task.status = TaskStatus::kFailed;
-                task.message = "lease expired and max retry reached";
-            }
-            RecalculateJobLocked(task.jobId);
-        }
-    }
 }
 
 // ==================== Worker 文件管理 ====================

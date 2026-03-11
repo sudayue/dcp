@@ -19,7 +19,7 @@ namespace dcp {
  * @class WorkerSchedulerApi
  * @brief Worker 调度服务接口（protobuf 类型）
  *
- * 定义 Worker 与 Manager 交互的南向 API，包括注册、心跳、注销、结果上报。
+ * 定义 Worker 与 Manager 交互的南向 API，包括注册、心跳、注销。
  * 生产环境由 BrpcSchedulerClient 实现，测试环境可替换为内存实现。
  */
 class WorkerSchedulerApi {
@@ -50,13 +50,6 @@ public:
     virtual void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
                                   dcp::v1::UnregisterWorkerResponse* response) = 0;
 
-    /**
-     * @brief 上报任务执行结果
-     * @param request 结果上报请求
-     * @param response 结果上报响应
-     */
-    virtual void ReportTaskResult(const dcp::v1::ReportResultRequest& request,
-                                  dcp::v1::ReportResultResponse* response) = 0;
 };
 
 }  // namespace dcp

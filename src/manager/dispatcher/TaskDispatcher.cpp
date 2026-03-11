@@ -1,9 +1,8 @@
 /**
  * @file TaskDispatcher.cpp
- * @brief 异步任务分发器实现（通过 bthread_timer_add 支持重试）
+ * @brief 任务分发器实现
  *
- * 将任务异步推送给 Worker，失败时按 RetryPolicy 延迟重试。
- * 析构时取消所有待处理定时器，避免 use-after-free。
+ * 将任务推送给 Worker，支持同步和异步两种调用方式。
  */
 
 #include "dispatcher/TaskDispatcher.h"
@@ -14,7 +13,6 @@
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 #include <butil/logging.h>
-#include <butil/time.h>
 
 #include "scheduler.pb.h"
 
@@ -24,11 +22,6 @@ TaskDispatcher::TaskDispatcher() : m_channel(), m_loadBalancer("rr") {}
 
 TaskDispatcher::~TaskDispatcher() {
     m_stopped.store(true, std::memory_order_release);
-    std::lock_guard<std::mutex> lock(m_timerMutex);
-    for (auto& timerId : m_pendingTimers) {
-        bthread_timer_del(timerId);
-    }
-    m_pendingTimers.clear();
 }
 
 bool TaskDispatcher::Init(const std::string& workerFile, const std::string& loadBalancer) {
@@ -39,7 +32,7 @@ bool TaskDispatcher::Init(const std::string& workerFile, const std::string& load
     options.protocol = "baidu_std";
     options.connection_type = "pooled";
     options.connect_timeout_ms = 3000;
-    options.timeout_ms = 10000;
+    options.timeout_ms = 120000;  // 2分钟超时
     options.enable_circuit_breaker = true;
     options.max_retry = 3;
     options.hc_option.health_check_path = "/health";
@@ -54,6 +47,54 @@ bool TaskDispatcher::Init(const std::string& workerFile, const std::string& load
     LOG(INFO) << "TaskDispatcher initialized: naming_service=" << namingService
               << ", load_balancer=" << m_loadBalancer;
     return true;
+}
+
+DispatchResult TaskDispatcher::DispatchSync(
+    const std::string& taskId,
+    const std::string& jobId,
+    const std::string& payloadJson) {
+
+    DispatchResult result;
+
+    if (m_stopped.load(std::memory_order_acquire)) {
+        result.success = false;
+        result.message = "dispatcher stopped";
+        return result;
+    }
+
+    if (!m_channel) {
+        LOG(ERROR) << "TaskDispatcher not initialized, cannot dispatch: " << taskId;
+        result.success = false;
+        result.message = "dispatcher not initialized";
+        return result;
+    }
+
+    LOG(INFO) << "Dispatching task (sync): " << taskId;
+
+    dcp::v1::ExecuteTaskRequest request;
+    request.set_task_id(taskId);
+    request.set_job_id(jobId);
+    request.set_payload_json(payloadJson);
+
+    brpc::Controller cntl;
+    dcp::v1::ExecuteTaskResponse response;
+    dcp::v1::WorkerService_Stub stub(m_channel.get());
+    stub.ExecuteTask(&cntl, &request, &response, nullptr);
+
+    if (cntl.Failed()) {
+        result.success = false;
+        result.errorCode = cntl.ErrorCode();
+        result.message = cntl.ErrorText();
+        LOG(WARNING) << "Task dispatch failed: " << taskId << " error=" << cntl.ErrorText();
+    } else {
+        result.success = response.success();
+        result.resultRef = response.result_ref();
+        result.message = response.result_message();
+        result.errorCode = response.code();
+        LOG(INFO) << "Task dispatched: " << taskId << " success=" << result.success;
+    }
+
+    return result;
 }
 
 void TaskDispatcher::DispatchAsync(
@@ -71,7 +112,7 @@ void TaskDispatcher::DispatchAsync(
         return;
     }
 
-    LOG(INFO) << "Dispatching task: " << taskId << " attempt=" << attempt;
+    LOG(INFO) << "Dispatching task (async): " << taskId << " attempt=" << attempt;
 
     dcp::v1::ExecuteTaskRequest request;
     request.set_task_id(taskId);
@@ -103,10 +144,10 @@ void TaskDispatcher::OnTaskDone(DispatchContext* ctx) {
     auto* cntl = ctx->cntl;
     auto* response = ctx->response;
 
-    bool failed = cntl->Failed() || response->code() != 0;
+    bool failed = cntl->Failed() || response->code() != 0 || !response->success();
 
     if (!failed) {
-        LOG(INFO) << "Task dispatched: " << ctx->taskId
+        LOG(INFO) << "Task dispatched successfully: " << ctx->taskId
                   << " (remote=" << cntl->remote_side() << ")";
         delete ctx;
         return;
@@ -120,49 +161,10 @@ void TaskDispatcher::OnTaskDone(DispatchContext* ctx) {
                  << " attempt=" << ctx->attempt
                  << " error=" << errorText;
 
-    ctx->attempt++;
-    if (m_retryPolicy.CanRetry(ctx->attempt)) {
-        uint64_t delayMs = m_retryPolicy.NextRetryDelayMs(ctx->attempt);
-        LOG(INFO) << "Scheduling retry for task " << ctx->taskId
-                  << " in " << delayMs << "ms (attempt=" << ctx->attempt << ")";
-        ScheduleRetry(ctx, delayMs);
-    } else {
-        LOG(ERROR) << "Task " << ctx->taskId << " exhausted retries";
-        if (m_onTaskFailed) {
-            m_onTaskFailed(ctx->taskId, errorText);
-        }
-        delete ctx;
+    // 不再内部重试，直接回调失败
+    if (m_onTaskFailed) {
+        m_onTaskFailed(ctx->taskId, errorText);
     }
-}
-
-void TaskDispatcher::ScheduleRetry(DispatchContext* ctx, uint64_t delayMs) {
-    if (m_stopped.load(std::memory_order_acquire)) {
-        delete ctx;
-        return;
-    }
-    timespec ts = butil::milliseconds_from_now(delayMs);
-    bthread_timer_t timerId;
-    int rc = bthread_timer_add(&timerId, ts, &TaskDispatcher::OnRetryTimer, ctx);
-    if (rc != 0) {
-        LOG(ERROR) << "Failed to schedule retry timer for task " << ctx->taskId;
-        if (m_onTaskFailed) {
-            m_onTaskFailed(ctx->taskId, "failed to schedule retry timer");
-        }
-        delete ctx;
-    } else {
-        std::lock_guard<std::mutex> lock(m_timerMutex);
-        m_pendingTimers.push_back(timerId);
-    }
-}
-
-void TaskDispatcher::OnRetryTimer(void* arg) {
-    auto* ctx = static_cast<DispatchContext*>(arg);
-    if (ctx->dispatcher->m_stopped.load(std::memory_order_acquire)) {
-        delete ctx;
-        return;
-    }
-    ctx->dispatcher->DispatchAsync(
-        ctx->taskId, ctx->jobId, ctx->algorithm, ctx->payloadJson, ctx->attempt);
     delete ctx;
 }
 

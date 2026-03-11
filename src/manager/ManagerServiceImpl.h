@@ -124,15 +124,6 @@ public:
         google::protobuf::Closure* done) override;
 
     /**
-     * @brief 上报任务结果
-     */
-    void ReportResult(
-        google::protobuf::RpcController* controller,
-        const dcp::v1::ReportResultRequest* request,
-        dcp::v1::ReportResultResponse* response,
-        google::protobuf::Closure* done) override;
-
-    /**
      * @brief 获取 Manager 核心服务引用
      * @return ManagerService 引用
      */

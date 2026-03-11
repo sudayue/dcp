@@ -232,21 +232,5 @@ void ManagerServiceImpl::UnregisterWorker(
     m_managerService->UnregisterWorker(*request, response);
 }
 
-void ManagerServiceImpl::ReportResult(
-    google::protobuf::RpcController* controller,
-    const dcp::v1::ReportResultRequest* request,
-    dcp::v1::ReportResultResponse* response,
-    google::protobuf::Closure* done) {
-
-    (void)controller;
-    brpc::ClosureGuard doneGuard(done);
-
-    if (!m_managerService) {
-        response->set_code(500);
-        response->set_message("Manager service not initialized");
-        return;
-    }
-    m_managerService->ReportTaskResult(*request, response);
-}
 
 }  // namespace dcp

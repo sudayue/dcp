@@ -208,29 +208,50 @@ Push 模式下状态直接从 PENDING 转换为 RUNNING，无需 LEASED 中间�
 
 ## 6. 任务分发架构
 
-### 6.1 Push 模式
+### 6.1 同步调度模式
 
-Manager 主动调用 Worker 的 ExecuteTask RPC 推送任务，而非 Worker 拉取。
+Manager 使用同步 bthread RPC 调用 Worker 的 ExecuteTask，利用 brpc 内置的超时/重试/备份请求机制。
 
 ```
 Manager
     │
-    ├── TaskDispatcher（brpc Channel + file:// 命名服务）
+    ├── SubmitJob
     │       │
-    │       ├── Round Robin 选择 Worker
+    │       ├── 设置任务状态为 RUNNING
     │       │
-    │       └── ExecuteTask（异步 RPC）
+    │       └── 启动 bthread 执行 TaskRoutine
     │               │
-    │               ▼
-    │           Worker 执行（bthread 协程）
-    │               │
-    │               ▼
-    │           ReportResult（上报结果）
+    │               └── TaskDispatcher::DispatchSync（同步 RPC）
+    │                       │
+    │                       ├── brpc Channel 内置重试（max_retry=3）
+    │                       │
+    │                       ├── brpc 备份请求（backup_request_ms）
+    │                       │
+    │                       └── Worker 执行任务
+    │                               │
+    │                               └── 返回结果
     │
-    └── Manager 更新状态
+    └── CompleteTask 更新状态
 ```
 
-### 6.2 关键组件
+### 6.2 重试分层
+
+| 层级 | 职责 | 机制 |
+|------|------|------|
+| brpc Channel | 网络层重试 | max_retry=3，处理连接失败、超时 |
+| JobRuntime 状态机 | 业务层重试 | maxRetry=5，处理业务失败 |
+
+**网络重试**（brpc 内置）：
+- 连接失败自动重试
+- 超时自动重试
+- 可配置 backup_request_ms 实现对冲请求
+
+**业务重试**（状态机驱动）：
+- 任务失败后状态回到 PENDING
+- 设置 nextRetryTimeSec 延迟重试
+- 后台扫描线程定期检查可重试任务
+
+### 6.3 关键组件
 
 **TaskDispatcher**：
 - 使用 brpc Channel + `file://` 命名服务初始化
@@ -239,20 +260,20 @@ Manager
 - 支持配置负载均衡策略（round_robin、la、random 等）
 - 启用熔断器自动隔离故障节点
 - 启用应用层健康检查（brpc 内置 `/health` 接口）
+- 提供 DispatchSync 同步调用接口
 
-**WorkerRegistry**：
-- 管理 `config/workers.list` 文件
-- Worker 注册时追加 endpoint 到文件（幂等）
-- Worker 注销时从文件移除 endpoint
-- 原子写入：先写临时文件再 rename
-- 文件格式：每行一个 Worker 地址（`ip:port`）
+**JobRuntime**：
+- 管理 Job/Task 状态机
+- 业务重试由状态机驱动
+- 后台扫描线程检查可重试任务
 
-### 6.3 容错机制
+### 6.4 容错机制
 
-- **租约管理**：LeaseManager 定期扫描超时任务，回收并重新分发
-- **指数退避重试**：最大重试 5 次，间隔序列可配置（默认 1s/2s/4s/8s/16s）
+- **brpc 内置重试**：max_retry=3，处理网络层失败
+- **业务状态机重试**：maxRetry=5，指数退避
 - **Worker 离线检测**：心跳超时后标记离线，brpc 自动隔离故障节点
 - **任务取消**：支持 Job 级别取消，CANCELING 状态等待 Worker 确认
+- **熔断器**：brpc 内置熔断器自动隔离故障节点
 
 ---
 
@@ -334,17 +355,29 @@ BellhopAdapter 负责将 DCP 任务负载转换为 Bellhop 输入并执行计算
 
 配置文件：`config/worker.yaml`
 
-### 8.3 默认参数
+### 8.3 治理参数配置
+
+**Manager 治理参数**（governance）：
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
-| Manager 地址 | 0.0.0.0:8710 | HTTP + RPC 共用端口 |
-| Worker 端点 | 127.0.0.1:8720 | Worker 监听地址 |
-| heartbeat.interval_sec | 5 | 心跳周期（秒） |
-| heartbeat.timeout_ms | 15000 | 心跳超时（毫秒） |
-| lease.timeout_ms | 60000 | 租约有效期（毫秒） |
-| retry.max_attempts | 5 | 最大重试次数 |
-| execution.max_concurrency | 4 | Worker 最大并发任务数 |
+| connect_timeout_ms | 3000 | RPC 连接超时（毫秒） |
+| task_timeout_ms | 120000 | 任务执行超时（毫秒） |
+| max_retry | 3 | RPC 最大重试次数 |
+| backup_request_ms | 60000 | 备份请求延迟（毫秒） |
+| max_concurrency | 10 | 最大并发任务数 |
+| heartbeat_timeout_sec | 15 | 心跳超时（秒） |
+| lease_timeout_sec | 60 | 租约超时（秒） |
+| retry_interval_sec | 30 | 业务重试间隔（秒） |
+
+**Worker 治理参数**（governance）：
+
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| heartbeat_interval_sec | 5 | 心跳间隔（秒） |
+| connect_timeout_ms | 3000 | RPC 连接超时（毫秒） |
+| task_timeout_ms | 120000 | 任务执行超时（毫秒） |
+| max_concurrency | 4 | 最大并发任务数 |
 
 ---
 

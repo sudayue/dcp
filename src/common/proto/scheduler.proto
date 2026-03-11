@@ -5,60 +5,6 @@ package dcp.v1;
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
-// ==================== 北向 HTTP API 消息 ====================
-
-message HttpSubmitJobRequest {
-    string input_payload = 1 [json_name = "inputPayload"];
-    string request_id = 2 [json_name = "requestId"];
-}
-
-message HttpSubmitJobData {
-    string job_id = 1 [json_name = "jobId"];
-    string status = 2;
-}
-
-message HttpSubmitJobResponse {
-    int32 code = 1;
-    string message = 2;
-    string request_id = 3 [json_name = "requestId"];
-    HttpSubmitJobData data = 4;
-}
-
-message HttpQueryJobData {
-    string job_id = 1 [json_name = "jobId"];
-    string status = 2;
-    double progress = 3;
-    int32 task_total = 4 [json_name = "taskTotal"];
-    int32 task_success = 5 [json_name = "taskSuccess"];
-    int32 task_failed = 6 [json_name = "taskFailed"];
-    string result_ref = 7 [json_name = "resultRef"];
-}
-
-message HttpQueryJobResponse {
-    int32 code = 1;
-    string message = 2;
-    string request_id = 3 [json_name = "requestId"];
-    HttpQueryJobData data = 4;
-}
-
-message HttpCancelJobRequest {
-    string job_id = 1 [json_name = "jobId"];
-    string reason = 2;
-    string request_id = 3 [json_name = "requestId"];
-}
-
-message HttpCancelJobData {
-    bool accepted = 1;
-    int32 canceled_task_count = 2 [json_name = "canceledTaskCount"];
-    int32 running_task_count = 3 [json_name = "runningTaskCount"];
-}
-
-message HttpCancelJobResponse {
-    int32 code = 1;
-    string message = 2;
-    string request_id = 3 [json_name = "requestId"];
-    HttpCancelJobData data = 4;
-}
 
 message CleanupRequest {
     int32 retention_hours = 1 [json_name = "retention_hours"];
@@ -125,6 +71,8 @@ message RegisterWorkerResponse {
 
 message HeartbeatRequest {
     string endpoint = 1;
+    uint32 running_task_count = 2;  // 运行中任务数
+    uint32 idle_slot_count = 3;      // 空闲槽位数
 }
 
 message HeartbeatResponse {
@@ -152,18 +100,9 @@ message ExecuteTaskRequest {
 message ExecuteTaskResponse {
     int32 code = 1;
     string message = 2;
-}
-
-message ReportResultRequest {
-    string task_id = 1;
-    bool success = 2;
-    string result_ref = 3;
-    string message = 4;
-}
-
-message ReportResultResponse {
-    int32 code = 1;
-    string message = 2;
+    bool success = 3;
+    string result_ref = 4;
+    string result_message = 5;
 }
 
 // ==================== 取消作业 ====================

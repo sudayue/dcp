@@ -135,49 +135,6 @@ TEST(BrpcSchedulerClientTest, UnregisterWorker_ValidRequest) {
     EXPECT_TRUE(true);
 }
 
-// ==================== ReportTaskResult 测试 ====================
-
-TEST(BrpcSchedulerClientTest, ReportTaskResult_Success) {
-    BrpcSchedulerClient client;
-    client.Init("127.0.0.1:8710");
-
-    dcp::v1::ReportResultRequest request;
-    request.set_task_id("test-task-001");
-    request.set_success(true);
-    request.set_result_ref("/path/to/result.json");
-
-    dcp::v1::ReportResultResponse response;
-    client.ReportTaskResult(request, &response);
-    EXPECT_TRUE(true);
-}
-
-TEST(BrpcSchedulerClientTest, ReportTaskResult_Failure) {
-    BrpcSchedulerClient client;
-    client.Init("127.0.0.1:8710");
-
-    dcp::v1::ReportResultRequest request;
-    request.set_task_id("test-task-002");
-    request.set_success(false);
-    request.set_message("execution failed");
-
-    dcp::v1::ReportResultResponse response;
-    client.ReportTaskResult(request, &response);
-    EXPECT_TRUE(true);
-}
-
-TEST(BrpcSchedulerClientTest, ReportTaskResult_EmptyTaskId) {
-    BrpcSchedulerClient client;
-    client.Init("127.0.0.1:8710");
-
-    dcp::v1::ReportResultRequest request;
-    request.set_task_id("");
-    request.set_success(true);
-
-    dcp::v1::ReportResultResponse response;
-    client.ReportTaskResult(request, &response);
-    EXPECT_TRUE(true);
-}
-
 // ==================== 多客户端测试 ====================
 
 TEST(BrpcSchedulerClientTest, MultipleClients_Independent) {

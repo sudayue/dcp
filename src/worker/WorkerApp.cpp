@@ -123,7 +123,7 @@ std::string WorkerApp::Start() {
 
     // 第五步：启动 RPC Server，用于接收 Manager 的任务调用
     m_rpcServer.reset(new brpc::Server());
-    m_workerService.reset(new WorkerServiceImpl(m_workerRuntime.get()));
+    m_workerService.reset(new WorkerServiceImpl(&m_bellhopAdapter, m_workerRuntime.get()));
 
     if (m_rpcServer->AddService(m_workerService.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         LOG(ERROR) << "Failed to add service to RPC server";

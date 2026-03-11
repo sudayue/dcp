@@ -11,6 +11,17 @@ manager:
   # Manager服务地址
   address: "127.0.0.1:8710"
 
+# 治理配置
+governance:
+  # 心跳间隔（秒）
+  heartbeat_interval_sec: 5
+  # RPC 连接超时（毫秒）
+  connect_timeout_ms: 3000
+  # 任务执行超时（毫秒）
+  task_timeout_ms: 120000
+  # 最大并发任务数
+  max_concurrency: 4
+
 # 日志配置
 logging:
   # 日志级别: INFO, WARNING, ERROR, FATAL

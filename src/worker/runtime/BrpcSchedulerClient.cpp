@@ -104,23 +104,5 @@ void BrpcSchedulerClient::UnregisterWorker(
     }
 }
 
-void BrpcSchedulerClient::ReportTaskResult(
-    const dcp::v1::ReportResultRequest& request,
-    dcp::v1::ReportResultResponse* response) {
-
-    if (!m_stub) {
-        response->set_code(static_cast<int>(ErrorCode::kUnavailable));
-        response->set_message("scheduler client not initialized");
-        return;
-    }
-
-    brpc::Controller cntl;
-    m_stub->ReportResult(&cntl, &request, response, nullptr);
-
-    if (cntl.Failed()) {
-        response->set_code(static_cast<int>(ErrorCode::kUnavailable));
-        response->set_message(cntl.ErrorText());
-    }
-}
 
 }  // namespace dcp
