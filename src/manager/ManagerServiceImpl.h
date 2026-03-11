@@ -35,10 +35,12 @@ public:
      * @brief 构造函数
      * @param outputDir 结果文件输出目录
      * @param retentionHours 结果保留小时数
+     * @param channelOpts 分发 Channel 配置，nullptr 使用生产默认
      */
     explicit ManagerServiceImpl(
         const std::string& outputDir = "./outputs",
-        int retentionHours = 24);
+        int retentionHours = 24,
+        const DispatchChannelOptions* channelOpts = nullptr);
 
     // ========== 作业管理（同时支持 HTTP 和 RPC）==========
 

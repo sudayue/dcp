@@ -16,11 +16,12 @@ namespace dcp {
 namespace {
 
 const std::string kCancelTestPayload = "{\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0]}";
+static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 
 }  // anonymous namespace
 
 TEST(CancelFlowTest, CancelJob_AfterSubmit) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kCancelTestPayload, "req-cancel-1", &submitResponse);
@@ -44,7 +45,7 @@ TEST(CancelFlowTest, CancelJob_AfterSubmit) {
 }
 
 TEST(CancelFlowTest, CancelRunningJob) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kCancelTestPayload, "req-cancel-running", &submitResponse);
@@ -62,7 +63,7 @@ TEST(CancelFlowTest, CancelRunningJob) {
 }
 
 TEST(CancelFlowTest, CancelCompletedJob_Error) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kCancelTestPayload, "req-cancel-completed", &submitResponse);
@@ -88,7 +89,7 @@ TEST(CancelFlowTest, CancelCompletedJob_Error) {
 }
 
 TEST(CancelFlowTest, CancelJob_Twice) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kCancelTestPayload, "req-cancel-twice", &submitResponse);
@@ -108,7 +109,7 @@ TEST(CancelFlowTest, CancelJob_Twice) {
 }
 
 TEST(CancelFlowTest, CancelJob_NotFound) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::CancelJobResponse cancelResponse;
     manager.CancelJob("nonexistentjobid123", "cancel non-existent", &cancelResponse);
@@ -117,7 +118,7 @@ TEST(CancelFlowTest, CancelJob_NotFound) {
 }
 
 TEST(CancelFlowTest, CancelJob_TaskStatusTransition) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kCancelTestPayload, "req-cancel-status", &submitResponse);
@@ -136,7 +137,7 @@ TEST(CancelFlowTest, CancelJob_TaskStatusTransition) {
 }
 
 TEST(CancelFlowTest, CancelJob_NoMoreTaskCompetition) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kCancelTestPayload, "req-cancel-nopoll", &submitResponse);
@@ -154,7 +155,7 @@ TEST(CancelFlowTest, CancelJob_NoMoreTaskCompetition) {
 }
 
 TEST(CancelFlowTest, CancelJob_Statistics) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kCancelTestPayload, "req-cancel-stats", &submitResponse);

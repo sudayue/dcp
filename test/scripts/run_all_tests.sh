@@ -236,7 +236,7 @@ run_test() {
     fi
     
     mkdir -p "${BUILD_DIR}/test_results"
-    
+
     if "$test_binary" $output_filter; then
         echo -e "${GREEN}✓ 测试通过: ${test_name}${NC}"
         return 0

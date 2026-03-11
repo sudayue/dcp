@@ -27,12 +27,14 @@ namespace {
 
 const std::string kDefaultInputPayload = "{\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0]}";
 
+static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
+
 }  // anonymous namespace
 
 // ==================== 提交请求校验测试 ====================
 
 TEST(ManagerServiceTest, SubmitRequestValidation_Success) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse response;
     manager.SubmitJob(kDefaultInputPayload, "req-001", &response);
@@ -42,7 +44,7 @@ TEST(ManagerServiceTest, SubmitRequestValidation_Success) {
 }
 
 TEST(ManagerServiceTest, SubmitRequestValidation_EmptyPayload) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse response;
     manager.SubmitJob("", "req-invalid", &response);
@@ -51,7 +53,7 @@ TEST(ManagerServiceTest, SubmitRequestValidation_EmptyPayload) {
 }
 
 TEST(ManagerServiceTest, SubmitRequestValidation_InvalidShardCount) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse response;
     manager.SubmitJob(kDefaultInputPayload, "req-invalid", &response);
@@ -59,7 +61,7 @@ TEST(ManagerServiceTest, SubmitRequestValidation_InvalidShardCount) {
 }
 
 TEST(ManagerServiceTest, SubmitRequestValidation_NegativeShardCount) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse response;
     manager.SubmitJob(kDefaultInputPayload, "req-invalid", &response);
@@ -67,7 +69,7 @@ TEST(ManagerServiceTest, SubmitRequestValidation_NegativeShardCount) {
 }
 
 TEST(ManagerServiceTest, SubmitRequestValidation_LargeShardCount) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse response;
     manager.SubmitJob(kDefaultInputPayload, "req-large", &response);
@@ -77,7 +79,7 @@ TEST(ManagerServiceTest, SubmitRequestValidation_LargeShardCount) {
 // ==================== QueryJob 委托测试 ====================
 
 TEST(ManagerServiceTest, QueryJob_DelegatesToStore) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResp;
     manager.SubmitJob(kDefaultInputPayload, "req-submit", &submitResp);
@@ -90,7 +92,7 @@ TEST(ManagerServiceTest, QueryJob_DelegatesToStore) {
 }
 
 TEST(ManagerServiceTest, QueryJob_NotFound) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::QueryJobResponse queryResp;
     manager.QueryJob("non-existent-job", &queryResp);
@@ -100,7 +102,7 @@ TEST(ManagerServiceTest, QueryJob_NotFound) {
 // ==================== CancelJob 委托测试 ====================
 
 TEST(ManagerServiceTest, CancelJob_DelegatesToStore) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResp;
     manager.SubmitJob(kDefaultInputPayload, "req-submit", &submitResp);
@@ -111,7 +113,7 @@ TEST(ManagerServiceTest, CancelJob_DelegatesToStore) {
 }
 
 TEST(ManagerServiceTest, CancelJob_NotFound) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::CancelJobResponse cancelResp;
     manager.CancelJob("non-existent-job", "cancel test", &cancelResp);
@@ -121,7 +123,7 @@ TEST(ManagerServiceTest, CancelJob_NotFound) {
 // ==================== RegisterWorker 委托测试 ====================
 
 TEST(ManagerServiceTest, RegisterWorker_Success) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint("127.0.0.1:8080");
@@ -132,7 +134,7 @@ TEST(ManagerServiceTest, RegisterWorker_Success) {
 }
 
 TEST(ManagerServiceTest, RegisterWorker_MissingEndpoint) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint("");
@@ -145,7 +147,7 @@ TEST(ManagerServiceTest, RegisterWorker_MissingEndpoint) {
 // ==================== PollTask 委托测试 ====================
 
 TEST(ManagerServiceTest, PollTask_EmptyQueue) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:8080");
@@ -161,7 +163,7 @@ TEST(ManagerServiceTest, PollTask_EmptyQueue) {
 // ==================== Heartbeat 委托测试 ====================
 
 TEST(ManagerServiceTest, Heartbeat_Success) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:8080");
@@ -177,7 +179,7 @@ TEST(ManagerServiceTest, Heartbeat_Success) {
 }
 
 TEST(ManagerServiceTest, Heartbeat_MissingEndpoint) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::HeartbeatRequest hbReq;
     hbReq.set_endpoint("");
@@ -190,7 +192,7 @@ TEST(ManagerServiceTest, Heartbeat_MissingEndpoint) {
 // ==================== 并发测试 ====================
 
 TEST(ManagerServiceTest, ConcurrentSubmitAndQuery) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     // 并发提交多个作业
     std::vector<std::string> jobIds;
@@ -211,7 +213,7 @@ TEST(ManagerServiceTest, ConcurrentSubmitAndQuery) {
 }
 
 TEST(ManagerServiceTest, MultipleWorkers) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     // 注册多个 Worker
     for (int i = 0; i < 5; ++i) {

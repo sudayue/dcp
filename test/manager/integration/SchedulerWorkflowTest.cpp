@@ -34,6 +34,7 @@ namespace dcp {
 namespace {
 
 const std::string kSchedulerTestPayload = "{\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0]}";
+static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 
 std::string GetFirstTaskIdFromService(ManagerService& manager, const std::string& jobId) {
     dcp::v1::QueryJobResponse queryResp;
@@ -49,7 +50,7 @@ std::string GetFirstTaskIdFromService(ManagerService& manager, const std::string
 // ==================== 单 Worker 调度流程测试 ====================
 
 TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kSchedulerTestPayload, "req-submit-simple", &submitResponse);
@@ -73,7 +74,7 @@ TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
 // ==================== 多 Worker 分片测试 ====================
 
 TEST(SchedulerWorkflowTest, MultipleWorkers_ShardedJob) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kSchedulerTestPayload, "req-submit-sharded", &submitResponse);
@@ -115,7 +116,7 @@ TEST(SchedulerWorkflowTest, MultipleWorkers_ShardedJob) {
 // ==================== Worker 失联恢复测试 ====================
 
 TEST(SchedulerWorkflowTest, WorkerOffline_TaskRecovery) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kSchedulerTestPayload, "req-submit-offline", &submitResponse);
@@ -148,7 +149,7 @@ TEST(SchedulerWorkflowTest, WorkerOffline_TaskRecovery) {
 // ==================== 心跳更新在线状态测试 ====================
 
 TEST(SchedulerWorkflowTest, Heartbeat_UpdateOnlineStatus) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::RegisterWorkerRequest registerRequest;
     registerRequest.set_endpoint("127.0.0.1:9004");
@@ -172,7 +173,7 @@ TEST(SchedulerWorkflowTest, Heartbeat_UpdateOnlineStatus) {
 // ==================== 并发调度测试 ====================
 
 TEST(SchedulerWorkflowTest, Concurrent_WorkerRegistration) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     for (int i = 0; i < 5; ++i) {
         dcp::v1::RegisterWorkerRequest request;

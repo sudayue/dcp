@@ -29,13 +29,14 @@ namespace dcp {
 namespace {
 
 const std::string kWorkerExecTestPayload = "{\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0]}";
+static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 
 }  // anonymous namespace
 
 // ==================== Worker 心跳和状态测试 ====================
 
 TEST(WorkerExecutionTest, WorkerCanRegisterAndHeartbeat) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_execution_test";
@@ -55,7 +56,7 @@ TEST(WorkerExecutionTest, WorkerCanRegisterAndHeartbeat) {
 }
 
 TEST(WorkerExecutionTest, WorkerHeartbeatUpdatesOnlineStatus) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_heartbeat_test";
@@ -80,7 +81,7 @@ TEST(WorkerExecutionTest, WorkerHeartbeatUpdatesOnlineStatus) {
 }
 
 TEST(WorkerExecutionTest, WorkerOfflineAfterTimeout) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_timeout_test";
@@ -105,7 +106,7 @@ TEST(WorkerExecutionTest, WorkerOfflineAfterTimeout) {
 // ==================== 作业创建测试 ====================
 
 TEST(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kWorkerExecTestPayload, "req-export", &submitResponse);
@@ -121,7 +122,7 @@ TEST(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
 }
 
 TEST(WorkerExecutionTest, MultiTaskJobCanBeCreated) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     manager.SubmitJob(kWorkerExecTestPayload, "req-multi-tasks", &submitResponse);
@@ -138,7 +139,7 @@ TEST(WorkerExecutionTest, MultiTaskJobCanBeCreated) {
 // ==================== 错误处理测试 ====================
 
 TEST(WorkerExecutionTest, WorkerRegisterTwice) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_register_twice";
@@ -158,7 +159,7 @@ TEST(WorkerExecutionTest, WorkerRegisterTwice) {
 }
 
 TEST(WorkerExecutionTest, WorkerConcurrencyTracking) {
-    ManagerService manager;
+    ManagerService manager(&kTestChannelOpts);
 
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_concurrency";

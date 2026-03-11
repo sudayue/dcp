@@ -49,8 +49,9 @@ int ErrorCodeToHttpStatus(int code) {
 
 ManagerServiceImpl::ManagerServiceImpl(
     const std::string& outputDir,
-    int retentionHours)
-    : m_managerService(std::make_unique<ManagerService>()),
+    int retentionHours,
+    const DispatchChannelOptions* channelOpts)
+    : m_managerService(std::make_unique<ManagerService>(channelOpts)),
       m_resultCleanup(outputDir, retentionHours) {}
 
 void ManagerServiceImpl::SubmitJob(

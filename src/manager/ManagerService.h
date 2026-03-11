@@ -22,9 +22,17 @@
 
 namespace dcp {
 
+/** 任务分发 Channel 的可选配置，nullptr 表示使用生产默认值。 */
+struct DispatchChannelOptions {
+    int connectTimeoutMs = 3000;
+    int timeoutMs = 120000;
+    int maxRetry = 3;
+};
+
 class ManagerService : public WorkerSchedulerApi {
 public:
-    ManagerService();
+    /** 构造；channelOpts==nullptr 时使用生产默认超时。 */
+    explicit ManagerService(const DispatchChannelOptions* channelOpts = nullptr);
     ~ManagerService();
 
     void SubmitJob(const std::string& inputPayload,
@@ -54,7 +62,8 @@ private:
         ManagerService* self;
     };
 
-    bool InitChannel(const std::string& workerFile, const std::string& loadBalancer);
+    bool InitChannel(const std::string& workerFile, const std::string& loadBalancer,
+                     int connectTimeoutMs, int timeoutMs, int maxRetry);
     static void* TaskRoutine(void* arg);
     bool ValidateInputPayload(const std::string& payload, std::string* errorMsg) const;
 

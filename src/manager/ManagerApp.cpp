@@ -33,7 +33,9 @@ static const char* kRestfulMapping =
  * @param listenAddress 监听地址，默认为空(使用 8710)
  * @note 存储类型固定为内存存储
  */
-ManagerApp::ManagerApp(int port) : m_port(port) {}
+ManagerApp::ManagerApp(int port, const DispatchChannelOptions* channelOpts)
+    : m_port(port)
+    , m_managerServiceImpl(std::make_unique<ManagerServiceImpl>("./outputs", 24, channelOpts)) {}
 
 /**
  * @brief 析构函数

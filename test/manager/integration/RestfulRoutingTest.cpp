@@ -13,14 +13,16 @@
 
 namespace dcp {
 
+static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
+
 TEST(RestfulRoutingTest, ManagerApp_StartsSuccessfully) {
-    ManagerApp app(8170);
+    ManagerApp app(8170, &kTestChannelOpts);
     EXPECT_TRUE(app.Start());
     app.Stop();
 }
 
 TEST(RestfulRoutingTest, ManagerApp_IdempotentStart) {
-    ManagerApp app(8170);
+    ManagerApp app(8170, &kTestChannelOpts);
     EXPECT_TRUE(app.Start());
     EXPECT_TRUE(app.Start());
     app.Stop();

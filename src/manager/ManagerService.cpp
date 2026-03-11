@@ -22,15 +22,16 @@
 
 namespace dcp {
 
-bool ManagerService::InitChannel(const std::string& workerFile, const std::string& loadBalancer) {
+bool ManagerService::InitChannel(const std::string& workerFile, const std::string& loadBalancer,
+                                 int connectTimeoutMs, int timeoutMs, int maxRetry) {
     m_channel = std::make_unique<brpc::Channel>();
     brpc::ChannelOptions options;
     options.protocol = "baidu_std";
     options.connection_type = "pooled";
-    options.connect_timeout_ms = 3000;
-    options.timeout_ms = 120000;
+    options.connect_timeout_ms = connectTimeoutMs;
+    options.timeout_ms = timeoutMs;
     options.enable_circuit_breaker = true;
-    options.max_retry = 3;
+    options.max_retry = maxRetry;
     options.hc_option.health_check_path = "/health";
     options.hc_option.health_check_timeout_ms = 500;
 
@@ -44,16 +45,20 @@ bool ManagerService::InitChannel(const std::string& workerFile, const std::strin
     return true;
 }
 
-ManagerService::ManagerService()
+ManagerService::ManagerService(const DispatchChannelOptions* channelOpts)
     : m_jobRuntime(std::make_unique<JobRuntime>()) {
     if (!m_jobRuntime->Init("./config/workers.list")) {
         LOG(ERROR) << "Failed to initialize JobRuntime: ./config/workers.list";
     }
 
-    if (!InitChannel("./config/workers.list", "rr")) {
+    DispatchChannelOptions opts;
+    if (channelOpts != nullptr) {
+        opts = *channelOpts;
+    }
+    if (!InitChannel("./config/workers.list", "rr",
+                    opts.connectTimeoutMs, opts.timeoutMs, opts.maxRetry)) {
         LOG(ERROR) << "Failed to initialize dispatch channel";
     }
-
     LOG(INFO) << "ManagerService started";
 }
 

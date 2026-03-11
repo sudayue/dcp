@@ -32,8 +32,9 @@ public:
     /**
      * @brief 构造函数
      * @param port 监听端口，默认为空（使用8710）
+     * @param channelOpts 分发 Channel 配置，nullptr 使用生产默认
      */
-    explicit ManagerApp(int port = 8710);
+    explicit ManagerApp(int port = 8710, const DispatchChannelOptions* channelOpts = nullptr);
 
     /**
      * @brief 析构函数
@@ -72,8 +73,7 @@ private:
 
     std::atomic<bool> m_started{false};
     int m_port {8710};                                                  ///< 监听端口
-    ///< 统一服务适配器(HTTP + RPC)
-    std::unique_ptr<ManagerServiceImpl> m_managerServiceImpl = std::make_unique<ManagerServiceImpl>();
+    std::unique_ptr<ManagerServiceImpl> m_managerServiceImpl;            ///< 统一服务适配器(HTTP + RPC)
     ///< brpc 服务器
     std::unique_ptr<brpc::Server> m_server = std::make_unique<brpc::Server>();
 };
