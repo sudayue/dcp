@@ -23,11 +23,39 @@
 #include <brpc/controller.h>
 #include <butil/logging.h>
 
-#include "dispatcher/TaskDispatcher.h"
 #include "runtime/BrpcSchedulerClient.h"
 #include "ManagerHttp.pb.h"
 
 namespace dcp {
+
+// Test helper that replaces the deleted TaskDispatcher class for integration tests
+class TaskDispatcher {
+public:
+    bool Init(const std::string& workerFile, const std::string& lb) {
+        brpc::ChannelOptions opts;
+        opts.protocol = "baidu_std";
+        opts.timeout_ms = 5000;
+        opts.max_retry = 3;
+        opts.enable_circuit_breaker = true;
+        opts.hc_option.health_check_path = "/health";
+        opts.hc_option.health_check_timeout_ms = 500;
+        std::string ns = "file://" + workerFile;
+        return m_channel.Init(ns.c_str(), lb.c_str(), &opts) == 0;
+    }
+    void DispatchAsync(const std::string& taskId, const std::string& jobId,
+                       const std::string&, const std::string& payload, uint32_t) {
+        brpc::Controller cntl;
+        dcp::v1::ExecuteTaskRequest req;
+        dcp::v1::ExecuteTaskResponse resp;
+        req.set_task_id(taskId);
+        req.set_job_id(jobId);
+        req.set_payload_json(payload);
+        dcp::v1::WorkerService_Stub stub(&m_channel);
+        stub.ExecuteTask(&cntl, &req, &resp, nullptr);
+    }
+private:
+    brpc::Channel m_channel;
+};
 
 // ==================== 测试辅助工具 ====================
 
@@ -244,12 +272,22 @@ TEST(CircuitBreakerTest, HealthyNode_WorksNormally) {
     std::string workerFile = GetCircuitBreakerTestWorkerListPath();
     CreateWorkerListFile(workerFile, {"127.0.0.1:" + std::to_string(port)});
 
-    // 初始化TaskDispatcher
-    TaskDispatcher dispatcher;
-    ASSERT_TRUE(dispatcher.Init(workerFile, "rr"));
+    brpc::Channel channel;
+    brpc::ChannelOptions chOpts;
+    chOpts.protocol = "baidu_std";
+    chOpts.timeout_ms = 5000;
+    chOpts.max_retry = 3;
+    chOpts.enable_circuit_breaker = true;
+    ASSERT_EQ(0, channel.Init(("file://" + workerFile).c_str(), "rr", &chOpts));
 
-    // 分发任务
-    dispatcher.DispatchAsync("test-task-001", "test-job-001", "bellhop", "{}", 1);
+    brpc::Controller cntl;
+    dcp::v1::ExecuteTaskRequest req;
+    dcp::v1::ExecuteTaskResponse resp;
+    req.set_task_id("test-task-001");
+    req.set_job_id("test-job-001");
+    req.set_payload_json("{}");
+    dcp::v1::WorkerService_Stub stub(&channel);
+    stub.ExecuteTask(&cntl, &req, &resp, nullptr);
 
     // 等待请求被处理
     std::this_thread::sleep_for(std::chrono::milliseconds(500));

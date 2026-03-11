@@ -5,7 +5,7 @@
 #
 # 选项:
 #   -h, --host HOST       Manager 服务地址 (默认: 127.0.0.1)
-#   -p, --port PORT       Manager 服务端口 (默认: 8080)
+#   -p, --port PORT       Manager 服务端口 (默认: 8710)
 #   -c, --config FILE     配置文件路径 (默认: config_example.json)
 #   -o, --output DIR      输出目录 (默认: ./output)
 #   -w, --wait SECONDS    轮询等待间隔 (默认: 2)

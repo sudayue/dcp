@@ -11,15 +11,15 @@
 #include <sstream>
 #include <cstdlib>
 #include <cstring>
-#include <sys/stat.h>
 
+#include <butil/files/file_path.h>
+#include <butil/file_util.h>
 #include <butil/logging.h>
 
 namespace dcp {
 
 bool ConfigLoader::FileExists(const std::string& path) {
-    struct stat buffer;
-    return (stat(path.c_str(), &buffer) == 0);
+    return butil::PathExists(butil::FilePath(path));
 }
 
 void ConfigLoader::LoadLoggingConfig(const YAML::Node& yaml, LoggingConfig& config) {

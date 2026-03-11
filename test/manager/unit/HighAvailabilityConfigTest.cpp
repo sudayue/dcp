@@ -1,6 +1,6 @@
 /**
  * @file HighAvailabilityConfigTest.cpp
- * @brief brpc高可用配置单元测试
+ * @brief brpc 高可用配置单元测试
  *
  * 测试以下配置是否正确生效：
  * 1. 熔断器（Circuit Breaker）
@@ -8,8 +8,8 @@
  * 3. 健康检查（Health Check）
  *
  * 测试范围：
- * - TaskDispatcher: Manager -> Worker 方向的RPC配置
- * - BrpcSchedulerClient: Worker -> Manager 方向的RPC配置
+ * - brpc::Channel (Manager -> Worker): 分发通道配置
+ * - BrpcSchedulerClient (Worker -> Manager): 调度客户端配置
  */
 
 #include <gtest/gtest.h>
@@ -21,9 +21,7 @@
 #include <brpc/channel.h>
 #include <brpc/server.h>
 
-#include "dispatcher/TaskDispatcher.h"
 #include "runtime/BrpcSchedulerClient.h"
-#include "scheduler.pb.h"
 #include "scheduler.pb.h"
 
 namespace dcp {
@@ -50,87 +48,55 @@ std::string GetTempWorkerListPath() {
     return std::filesystem::temp_directory_path() / "dcp_ha_test_workers.list";
 }
 
-// ==================== TaskDispatcher 配置验证测试 ====================
+// ==================== Dispatch Channel 配置验证测试 ====================
 
-/**
- * @brief 测试TaskDispatcher初始化成功
- *
- * 验证：启用了高可用配置后，Channel初始化应成功
- */
-TEST(HighAvailabilityConfigTest, TaskDispatcher_InitSuccess_WithHAConfig) {
-    // 准备：创建临时Worker列表文件
+TEST(HighAvailabilityConfigTest, DispatchChannel_InitSuccess_WithHAConfig) {
     std::string workerFile = GetTempWorkerListPath();
     CreateWorkerListFile(workerFile, {"127.0.0.1:19001", "127.0.0.1:19002"});
 
-    // 执行：初始化TaskDispatcher
-    TaskDispatcher dispatcher;
-    bool initResult = dispatcher.Init(workerFile, "rr");
+    brpc::Channel channel;
+    brpc::ChannelOptions options;
+    options.protocol = "baidu_std";
+    options.connection_type = "pooled";
+    options.connect_timeout_ms = 3000;
+    options.timeout_ms = 120000;
+    options.enable_circuit_breaker = true;
+    options.max_retry = 3;
 
-    // 验证：初始化成功（说明配置参数正确）
-    EXPECT_TRUE(initResult);
+    std::string ns = "file://" + workerFile;
+    EXPECT_EQ(0, channel.Init(ns.c_str(), "rr", &options));
 
-    // 清理
     std::filesystem::remove(workerFile);
 }
 
-/**
- * @brief 测试TaskDispatcher使用不同负载均衡策略
- *
- * 验证：高可用配置与不同负载均衡策略兼容
- */
-TEST(HighAvailabilityConfigTest, TaskDispatcher_InitSuccess_DifferentLoadBalancers) {
+TEST(HighAvailabilityConfigTest, DispatchChannel_DifferentLoadBalancers) {
     std::string workerFile = GetTempWorkerListPath();
     CreateWorkerListFile(workerFile, {"127.0.0.1:19003"});
 
-    // 测试 round_robin
-    {
-        TaskDispatcher dispatcher;
-        EXPECT_TRUE(dispatcher.Init(workerFile, "rr"));
-    }
+    auto tryInit = [&](const char* lb) {
+        brpc::Channel channel;
+        brpc::ChannelOptions options;
+        options.protocol = "baidu_std";
+        options.timeout_ms = 120000;
+        options.enable_circuit_breaker = true;
+        options.max_retry = 3;
+        std::string ns = "file://" + workerFile;
+        return channel.Init(ns.c_str(), lb, &options) == 0;
+    };
 
-    // 测试 least_active (la)
-    {
-        TaskDispatcher dispatcher;
-        EXPECT_TRUE(dispatcher.Init(workerFile, "la"));
-    }
-
-    // 测试 random
-    {
-        TaskDispatcher dispatcher;
-        EXPECT_TRUE(dispatcher.Init(workerFile, "random"));
-    }
+    EXPECT_TRUE(tryInit("rr"));
+    EXPECT_TRUE(tryInit("la"));
+    EXPECT_TRUE(tryInit("random"));
 
     std::filesystem::remove(workerFile);
 }
 
-/**
- * @brief 测试TaskDispatcher初始化失败场景
- *
- * 验证：无效的Worker文件导致初始化失败
- */
-TEST(HighAvailabilityConfigTest, TaskDispatcher_InitFail_InvalidFile) {
-    TaskDispatcher dispatcher;
-    // 使用不存在的文件
-    bool initResult = dispatcher.Init("/nonexistent/path/workers.list", "rr");
-    EXPECT_FALSE(initResult);
-}
-
-/**
- * @brief 测试TaskDispatcher空Worker列表
- *
- * 验证：空Worker列表场景的处理
- * 注意：brpc file://命名服务对空文件的处理可能返回成功
- */
-TEST(HighAvailabilityConfigTest, TaskDispatcher_EmptyWorkerList) {
-    std::string workerFile = GetTempWorkerListPath();
-    CreateWorkerListFile(workerFile, {});  // 空列表
-
-    TaskDispatcher dispatcher;
-    // brpc可能允许空列表，此测试记录实际行为
-    (void)dispatcher.Init(workerFile, "rr");
-    // 不强制要求成功或失败，记录实际行为
-
-    std::filesystem::remove(workerFile);
+TEST(HighAvailabilityConfigTest, DispatchChannel_InitFail_InvalidFile) {
+    brpc::Channel channel;
+    brpc::ChannelOptions options;
+    options.protocol = "baidu_std";
+    options.timeout_ms = 120000;
+    EXPECT_NE(0, channel.Init("file:///nonexistent/path/workers.list", "rr", &options));
 }
 
 // ==================== BrpcSchedulerClient 配置验证测试 ====================

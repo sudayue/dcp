@@ -13,8 +13,6 @@ add_library(dcp_manager_core STATIC
     ManagerServiceImpl.cpp
     ManagerService.cpp
     policy/ShardPolicy.cpp
-    policy/RetryPolicy.cpp
-    dispatcher/TaskDispatcher.cpp
     runtime/JobRuntime.cpp
     ${DCP_MANAGER_HTTP_PROTO_SRCS}
 )
@@ -44,4 +42,4 @@ target_include_directories(dcp_manager
         ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-target_link_libraries(dcp_manager PRIVATE dcp_manager_core)
+target_link_libraries(dcp_manager PRIVATE dcp_manager_core gflags)

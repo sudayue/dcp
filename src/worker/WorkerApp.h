@@ -13,9 +13,13 @@
 #ifndef DCP_WORKER_WORKER_APP_H
 #define DCP_WORKER_WORKER_APP_H
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
+
+#include "bthread/bthread.h"
+#include "bthread/unstable.h"
 
 #include "adapter/BellhopAdapter.h"
 #include "runtime/BrpcSchedulerClient.h"
@@ -42,19 +46,17 @@ public:
      * @brief 应用配置选项
      */
     struct Options {
-        std::string managerAddress;     ///< Manager 地址
-        std::string workerEndpoint;     ///< Worker endpoint（唯一标识，格式：IP:PORT）
-        std::string workerVersion;      ///< Worker 版本
-        uint32_t idleSleepMs;          ///< 空轮询休眠毫秒
-        uint32_t maxConcurrency;       ///< 最大并发任务数
-        std::string outputDir;         ///< Bellhop 输出目录
-        uint32_t stopTimeoutMs;        ///< 停止时等待任务完成的超时时间（毫秒）
+        std::string managerAddress;
+        std::string workerEndpoint;
+        std::string workerVersion;
+        uint32_t maxConcurrency;
+        std::string outputDir;
+        uint32_t stopTimeoutMs;
         
         Options()
             : managerAddress("127.0.0.1:8710"),
               workerEndpoint("127.0.0.1:8720"),
               workerVersion("v1"),
-              idleSleepMs(500),
               maxConcurrency(4),
               outputDir("./outputs"),
               stopTimeoutMs(5000) {}
@@ -102,20 +104,24 @@ public:
     void Stop();
 
 private:
-    bool m_started;                      ///< worker 是否已启动
-    std::string m_managerAddress;        ///< manager southbound 地址
-    std::string m_workerEndpoint;        ///< worker 自身 endpoint（唯一标识）
-    std::string m_workerVersion;         ///< worker 版本号
-    uint32_t m_idleSleepMs;              ///< 空轮询休眠毫秒，避免忙等
-    uint32_t m_heartbeatIntervalSec;     ///< 心跳周期（注册返回）
-    uint32_t m_maxConcurrency;           ///< 最大并发任务数
-    uint32_t m_stopTimeoutMs;            ///< 停止时等待任务完成的超时时间
+    void ScheduleHeartbeat();
+    static void OnHeartbeatTimer(void* arg);
+    void DoHeartbeat();
 
-    BellhopAdapter m_bellhopAdapter;                         ///< Bellhop 执行适配层
-    BrpcSchedulerClient m_schedulerClient;                   ///< southbound RPC 客户端
-    std::unique_ptr<WorkerRuntime> m_workerRuntime;          ///< worker 执行运行时
-    std::unique_ptr<brpc::Server> m_rpcServer;               ///< RPC Server（用于接收Manager调用）
-    std::unique_ptr<WorkerServiceImpl> m_workerService;      ///< RPC 服务实现
+    std::atomic<bool> m_started{false};
+    std::string m_managerAddress;
+    std::string m_workerEndpoint;
+    std::string m_workerVersion;
+    uint32_t m_heartbeatIntervalSec;
+    uint32_t m_maxConcurrency;
+    uint32_t m_stopTimeoutMs;
+
+    BellhopAdapter m_bellhopAdapter;
+    BrpcSchedulerClient m_schedulerClient;
+    std::unique_ptr<WorkerRuntime> m_workerRuntime;
+    std::unique_ptr<brpc::Server> m_rpcServer;
+    std::unique_ptr<WorkerServiceImpl> m_workerService;
+    bthread_timer_t m_heartbeatTimerId{0};
 };
 
 }  // namespace dcp

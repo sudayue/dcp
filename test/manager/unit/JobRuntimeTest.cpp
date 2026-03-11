@@ -77,7 +77,6 @@ protected:
 
 TEST_F(JobRuntimeTest, Init_Success) {
     EXPECT_TRUE(runtime->GetHeartbeatTimeoutSec() > 0);
-    EXPECT_TRUE(runtime->GetLeaseTimeoutSec() > 0);
 }
 
 TEST_F(JobRuntimeTest, Init_InvalidPath) {

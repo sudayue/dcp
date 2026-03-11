@@ -6,7 +6,6 @@
  * - Job/Task 存储与状态转换
  * - Worker 注册、心跳、在线状态
  * - workers.list 文件管理（供 brpc file:// 命名服务使用）
- * - 过期任务扫描与回收
  *
  * 时间单位统一为秒。
  */
@@ -17,9 +16,6 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
-#include <mutex>
-#include <set>
-#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -133,11 +129,6 @@ public:
      */
     uint32_t GetHeartbeatTimeoutSec() const { return m_heartbeatTimeoutSec; }
 
-    /**
-     * @brief 获取租约超时（秒）
-     */
-    uint32_t GetLeaseTimeoutSec() const { return m_leaseTimeoutSec; }
-
 private:
     // ==================== 内部类型 ====================
 
@@ -147,16 +138,10 @@ private:
         std::string algorithm;
         std::string payloadRef;
         std::string payloadJson;
-        std::string leasedWorkerId;
         TaskStatus status = TaskStatus::kPending;
-        uint32_t attempt = 0;
         int errorCode = 0;
         std::string resultRef;
         std::string message;
-        uint64_t leaseDeadlineSec = 0;
-        uint32_t maxRetry = 5;
-        uint64_t nextRetryTimeSec = 0;
-        std::set<std::pair<std::string, uint32_t>> reportedAttempts;
     };
 
     struct JobRecord {
@@ -212,21 +197,19 @@ private:
 
     // 配置（时间单位：秒）
     uint32_t m_heartbeatTimeoutSec = 15;
-    uint32_t m_leaseTimeoutSec = 60;
-    uint32_t m_cleanupIntervalSec = 5;
 
     // Job/Task 存储
-    mutable std::shared_mutex m_jobRwMutex;
+    mutable bthread_rwlock_t m_jobRwMutex;
     std::unordered_map<std::string, JobRecord> m_jobMap;
     std::unordered_map<std::string, TaskRecord> m_taskMap;
 
     // Worker 存储
-    mutable std::shared_mutex m_workerRwMutex;
+    mutable bthread_rwlock_t m_workerRwMutex;
     std::unordered_map<std::string, WorkerRecord> m_workerMap;
 
     // Worker 列表文件
     std::string m_workerListPath;
-    std::mutex m_workerFileMutex;
+    bthread_mutex_t m_workerFileMutex;
 
     // 后台扫描
     std::atomic<bool> m_running{false};

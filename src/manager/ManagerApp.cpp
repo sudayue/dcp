@@ -66,7 +66,7 @@ bool ManagerApp::Start() {
     }
 
     brpc::ServerOptions options;
-    options.max_concurrency = 10;   // 设置最大并发请求数为 10; TODO 改为可配置
+    options.idle_timeout_sec = 60;
     if (m_server->Start(m_port, &options) != 0) {
         return false;
     }

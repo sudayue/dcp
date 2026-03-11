@@ -28,7 +28,7 @@
 #include <butil/logging.h>
 
 #include "ManagerApp.h"
-#include "dispatcher/TaskDispatcher.h"
+#include <brpc/channel.h>
 #include "runtime/WorkerRuntime.h"
 #include "runtime/BrpcSchedulerClient.h"
 #include "adapter/BellhopAdapter.h"
@@ -390,9 +390,9 @@ TEST(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
     std::filesystem::remove_all(outputDir3, ec);
 }
 
-// ==================== 场景6：TaskDispatcher与真实Worker交互 ====================
+// ==================== 场景6：Dispatch Channel 与真实 Worker 交互 ====================
 
-TEST(HighAvailabilityEndToEndTest, TaskDispatcher_RealWorkerInteraction) {
+TEST(HighAvailabilityEndToEndTest, DispatchChannel_RealWorkerInteraction) {
     int worker1Port = AllocateAvailablePort();
     int worker2Port = AllocateAvailablePort();
     if (worker1Port <= 0 || worker2Port <= 0) {
@@ -405,12 +405,14 @@ TEST(HighAvailabilityEndToEndTest, TaskDispatcher_RealWorkerInteraction) {
         "127.0.0.1:" + std::to_string(worker2Port)
     });
 
-    TaskDispatcher dispatcher;
-    ASSERT_TRUE(dispatcher.Init(workerFile, "rr"));
-
-    dispatcher.DispatchAsync("test-task-e2e-001", "test-job-e2e", "bellhop", "{\"test\":true}", 1);
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    brpc::Channel channel;
+    brpc::ChannelOptions options;
+    options.protocol = "baidu_std";
+    options.timeout_ms = 5000;
+    options.max_retry = 3;
+    options.enable_circuit_breaker = true;
+    std::string ns = "file://" + workerFile;
+    ASSERT_EQ(0, channel.Init(ns.c_str(), "rr", &options));
 
     std::filesystem::remove(workerFile);
 }

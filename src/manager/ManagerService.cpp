@@ -1,6 +1,9 @@
 /**
  * @file ManagerService.cpp
  * @brief Manager 核心服务实现（protobuf 统一类型）
+ *
+ * 任务分发通过 bthread 内同步 RPC 调用 Worker，传输可靠性由
+ * brpc Channel 的 timeout/max_retry/circuit_breaker/backup_request 保证。
  */
 
 #include "ManagerService.h"
@@ -8,34 +11,55 @@
 #include <memory>
 
 #include <bthread/bthread.h>
+#include <brpc/channel.h>
+#include <brpc/controller.h>
 #include <butil/logging.h>
 #include <nlohmann/json.hpp>
 
-#include "dispatcher/TaskDispatcher.h"
 #include "error/ErrorCode.h"
 #include "model/JobModel.h"
 #include "policy/ShardPolicy.h"
 
 namespace dcp {
 
+bool ManagerService::InitChannel(const std::string& workerFile, const std::string& loadBalancer) {
+    m_channel = std::make_unique<brpc::Channel>();
+    brpc::ChannelOptions options;
+    options.protocol = "baidu_std";
+    options.connection_type = "pooled";
+    options.connect_timeout_ms = 3000;
+    options.timeout_ms = 120000;
+    options.enable_circuit_breaker = true;
+    options.max_retry = 3;
+    options.hc_option.health_check_path = "/health";
+    options.hc_option.health_check_timeout_ms = 500;
+
+    std::string namingService = "file://" + workerFile;
+    if (m_channel->Init(namingService.c_str(), loadBalancer.c_str(), &options) != 0) {
+        LOG(ERROR) << "Failed to init dispatch channel: " << namingService;
+        return false;
+    }
+    LOG(INFO) << "Dispatch channel initialized: naming_service=" << namingService
+              << ", load_balancer=" << loadBalancer;
+    return true;
+}
+
 ManagerService::ManagerService()
-    : m_jobRuntime(std::make_unique<JobRuntime>()),
-      m_dispatcher(std::make_unique<TaskDispatcher>()) {
+    : m_jobRuntime(std::make_unique<JobRuntime>()) {
     if (!m_jobRuntime->Init("./config/workers.list")) {
         LOG(ERROR) << "Failed to initialize JobRuntime: ./config/workers.list";
     }
 
-    if (!m_dispatcher->Init("./config/workers.list", "rr")) {
-        LOG(ERROR) << "Failed to initialize TaskDispatcher";
+    if (!InitChannel("./config/workers.list", "rr")) {
+        LOG(ERROR) << "Failed to initialize dispatch channel";
     }
 
     LOG(INFO) << "ManagerService started";
 }
 
 ManagerService::~ManagerService() {
-    // 等待所有 bthread 完成
     while (m_runningBthreads.load() > 0) {
-        bthread_usleep(1000);  // 1ms
+        bthread_usleep(1000);
     }
     LOG(INFO) << "ManagerService stopped";
 }
@@ -46,12 +70,21 @@ void* ManagerService::TaskRoutine(void* arg) {
         return nullptr;
     }
 
-    // 同步调用，单次投递（状态已在 SubmitJob 中设置为 RUNNING）
-    auto result = ctx->self->m_dispatcher->DispatchSync(
-        ctx->taskId, ctx->jobId, ctx->payloadJson);
+    brpc::Controller cntl;
+    dcp::v1::ExecuteTaskRequest req;
+    dcp::v1::ExecuteTaskResponse resp;
+    req.set_task_id(ctx->taskId);
+    req.set_job_id(ctx->jobId);
+    req.set_payload_json(ctx->payloadJson);
 
+    dcp::v1::WorkerService_Stub stub(ctx->channel);
+    stub.ExecuteTask(&cntl, &req, &resp, nullptr);
+
+    bool ok = !cntl.Failed() && resp.success();
     ctx->self->m_jobRuntime->CompleteTask(
-        ctx->taskId, result.success, result.resultRef, result.message);
+        ctx->taskId, ok,
+        ok ? resp.result_ref() : "",
+        ok ? resp.result_message() : cntl.ErrorText());
 
     ctx->self->m_runningBthreads.fetch_sub(1);
     return nullptr;
@@ -156,6 +189,7 @@ void ManagerService::SubmitJob(const std::string& inputPayload,
         ctx->taskId = task.task_id();
         ctx->jobId = queryResp.job_id();
         ctx->payloadJson = m_jobRuntime->GetTaskPayload(task.task_id());
+        ctx->channel = m_channel.get();
         ctx->self = this;
 
         bthread_t tid;

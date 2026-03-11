@@ -13,8 +13,9 @@
 #include <cstring>
 #include <limits>
 
-#include <bthread/bthread.h>
 #include <brpc/controller.h>
+#include <brpc/server.h>
+#include <butil/time.h>
 #include "id/IdGenerator.h"
 #include "config/ConfigLoader.h"
 
@@ -29,11 +30,9 @@ namespace dcp {
  * @param options 配置选项
  */
 WorkerApp::WorkerApp(const Options& options)
-    : m_started(false),
-      m_managerAddress(options.managerAddress),
+    : m_managerAddress(options.managerAddress),
       m_workerEndpoint(options.workerEndpoint),
       m_workerVersion(options.workerVersion),
-      m_idleSleepMs(options.idleSleepMs),
       m_heartbeatIntervalSec(5),
       m_maxConcurrency(options.maxConcurrency),
       m_stopTimeoutMs(options.stopTimeoutMs),
@@ -58,11 +57,9 @@ WorkerApp::WorkerApp(
     const std::string& managerAddress,
     const std::string& workerEndpoint,
     const std::string& workerVersion)
-    : m_started(false),
-      m_managerAddress(managerAddress.empty() ? "127.0.0.1:8710" : managerAddress),
+    : m_managerAddress(managerAddress.empty() ? "127.0.0.1:8710" : managerAddress),
       m_workerEndpoint(workerEndpoint.empty() ? "127.0.0.1:8720" : workerEndpoint),
       m_workerVersion(workerVersion.empty() ? "v1" : workerVersion),
-      m_idleSleepMs(500),
       m_heartbeatIntervalSec(5),
       m_maxConcurrency(4),
       m_stopTimeoutMs(5000),
@@ -148,52 +145,47 @@ std::string WorkerApp::Start() {
     return "OK";
 }
 
-/**
- * @brief 主循环
- *
- * 周期性执行心跳，直到收到退出信号。
- * 任务执行由 WorkerServiceImpl 通过 ExecuteTask RPC 接收（Push 模式）。
- *
- * @note 未启动或 runtime 未就绪时直接返回，避免空指针访问
- * @note 心跳失败不立即退出进程，由后续循环继续重试，提升短抖动容忍度
- * @note Pull 模式（RunOnce）已移除，避免与 Push 模式冲突导致任务重复执行
- */
+void WorkerApp::ScheduleHeartbeat() {
+    timespec ts = butil::seconds_from_now(m_heartbeatIntervalSec);
+    if (bthread_timer_add(&m_heartbeatTimerId, ts, &WorkerApp::OnHeartbeatTimer, this) != 0) {
+        LOG(ERROR) << "Failed to schedule heartbeat timer";
+    }
+}
+
+void WorkerApp::OnHeartbeatTimer(void* arg) {
+    auto* self = static_cast<WorkerApp*>(arg);
+    if (!self->m_started.load() || brpc::IsAskedToQuit()) {
+        return;
+    }
+    self->DoHeartbeat();
+    self->ScheduleHeartbeat();
+}
+
+void WorkerApp::DoHeartbeat() {
+    if (!m_workerRuntime) return;
+
+    uint32_t runningCount = m_workerRuntime->GetRunningTaskCount();
+    uint32_t idleCount = m_workerRuntime->GetIdleSlotCount();
+    const SimpleError err = m_workerRuntime->SendHeartbeat(runningCount, idleCount);
+
+    if (err.code == 1002) {
+        LOG(WARNING) << "Worker not found in Manager, re-registering...";
+        const SimpleError regErr = m_workerRuntime->Register();
+        if (regErr.code == 0) {
+            LOG(INFO) << "Re-registration successful";
+        } else {
+            LOG(ERROR) << "Re-registration failed: " << regErr.message;
+        }
+    }
+}
+
 void WorkerApp::RunUntilAskedToQuit() {
-    // 未启动或 runtime 未就绪时直接返回，避免空指针访问。
-    if (!m_started || !m_workerRuntime) {
+    if (!m_started || !m_workerRuntime || !m_rpcServer) {
         return;
     }
 
-    // Push 模式：任务由 Manager 主动推送，Worker 仅需心跳保活
-    int64_t lastHeartbeatMs = 0;
-    const int64_t heartbeatIntervalMs = m_heartbeatIntervalSec * 1000;
-
-    while (!brpc::IsAskedToQuit()) {
-        int64_t nowMs = butil::gettimeofday_ms();
-        if (nowMs - lastHeartbeatMs >= heartbeatIntervalMs) {
-            // 心跳失败不立即退出进程，由后续循环继续重试，提升短抖动容忍度。
-            uint32_t runningCount = m_workerRuntime->GetRunningTaskCount();
-            uint32_t idleCount = m_workerRuntime->GetIdleSlotCount();
-            const SimpleError heartbeatError = m_workerRuntime->SendHeartbeat(runningCount, idleCount);
-            if (heartbeatError.code == 0) {
-                lastHeartbeatMs = nowMs;
-            } else if (heartbeatError.code == 1002) {  // kNotFound = 1002
-                // Worker 不在 Manager 记录中（可能被清理），主动重新注册
-                LOG(WARNING) << "Worker not found in Manager, re-registering...";
-                const SimpleError regError = m_workerRuntime->Register();
-                if (regError.code == 0) {
-                    LOG(INFO) << "Re-registration successful";
-                    lastHeartbeatMs = nowMs;
-                } else {
-                    LOG(ERROR) << "Re-registration failed: " << regError.message;
-                }
-            }
-        }
-
-        // 任务通过 WorkerServiceImpl.ExecuteTask() 由 Manager 主动推送
-        // 使用 bthread_usleep 休眠，避免忙等
-        bthread_usleep(m_idleSleepMs * 1000);
-    }
+    ScheduleHeartbeat();
+    m_rpcServer->RunUntilAskedToQuit();
 }
 
 /**
@@ -207,7 +199,11 @@ void WorkerApp::RunUntilAskedToQuit() {
 void WorkerApp::Stop() {
     LOG(INFO) << "Stopping WorkerApp...";
 
-    // 第一步：主动注销（优雅下线）
+    if (m_heartbeatTimerId != 0) {
+        bthread_timer_del(m_heartbeatTimerId);
+        m_heartbeatTimerId = 0;
+    }
+
     if (m_workerRuntime && m_started) {
         const SimpleError unregError = m_workerRuntime->Unregister();
         if (unregError.code == 0) {

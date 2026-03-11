@@ -39,4 +39,4 @@ target_include_directories(dcp_worker
         ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-target_link_libraries(dcp_worker PRIVATE dcp_worker_core)
+target_link_libraries(dcp_worker PRIVATE dcp_worker_core gflags)

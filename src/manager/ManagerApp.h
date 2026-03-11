@@ -10,6 +10,7 @@
 #ifndef DCP_MANAGER_MANAGER_APP_H
 #define DCP_MANAGER_MANAGER_APP_H
 
+#include <atomic>
 #include <string>
 
 #include <brpc/server.h>
@@ -69,7 +70,7 @@ private:
      */
     std::string ResolveListenAddress(const std::string& listenAddress) const;
 
-    bool m_started {false};                                             ///< 是否已启动 TODO: 原子变量
+    std::atomic<bool> m_started{false};
     int m_port {8710};                                                  ///< 监听端口
     ///< 统一服务适配器(HTTP + RPC)
     std::unique_ptr<ManagerServiceImpl> m_managerServiceImpl = std::make_unique<ManagerServiceImpl>();

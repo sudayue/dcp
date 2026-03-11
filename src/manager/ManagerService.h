@@ -1,6 +1,10 @@
 /**
  * @file ManagerService.h
  * @brief Manager 核心服务头文件
+ *
+ * 负责作业提交、查询、取消，Worker 注册/心跳等核心编排逻辑。
+ * 任务分发通过 bthread 同步 RPC 直接调用 Worker，由 brpc Channel
+ * 内置的 timeout/retry/circuit_breaker/backup_request 处理传输可靠性。
  */
 
 #ifndef DCP_MANAGER_MANAGER_SERVICE_H
@@ -10,13 +14,13 @@
 #include <memory>
 #include <string>
 
+#include <brpc/channel.h>
+
 #include "runtime/JobRuntime.h"
 #include "scheduler.pb.h"
 #include "service/SchedulerServiceModel.h"
 
 namespace dcp {
-
-class TaskDispatcher;  // 前向声明
 
 class ManagerService : public WorkerSchedulerApi {
 public:
@@ -46,14 +50,16 @@ private:
         std::string taskId;
         std::string jobId;
         std::string payloadJson;
+        brpc::Channel* channel;
         ManagerService* self;
     };
 
+    bool InitChannel(const std::string& workerFile, const std::string& loadBalancer);
     static void* TaskRoutine(void* arg);
     bool ValidateInputPayload(const std::string& payload, std::string* errorMsg) const;
 
     std::unique_ptr<JobRuntime> m_jobRuntime;
-    std::unique_ptr<TaskDispatcher> m_dispatcher;
+    std::unique_ptr<brpc::Channel> m_channel;
     std::atomic<int> m_runningBthreads{0};
 };
 
