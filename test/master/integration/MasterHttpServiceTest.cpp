@@ -1,0 +1,403 @@
+/**
+ * @file MasterHttpServiceTest.cpp
+ * @brief Master HTTP 服务集成测试
+ *
+ * Tests the HTTP API with brpc json2pb automatic serialization.
+ * Request/response JSON fields match protobuf message definitions.
+ */
+
+#include <gtest/gtest.h>
+#include "MasterApp.h"
+
+#include <cstring>
+#include <string>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <brpc/channel.h>
+#include <brpc/controller.h>
+
+namespace {
+
+bool ExtractJsonStringValue(const std::string& json, const std::string& key, std::string* out) {
+    const std::string token = "\"" + key + "\":\"";
+    const std::size_t begin = json.find(token);
+    if (begin == std::string::npos) return false;
+    const std::size_t valueBegin = begin + token.size();
+    const std::size_t valueEnd = json.find('\"', valueBegin);
+    if (valueEnd == std::string::npos || valueEnd <= valueBegin) return false;
+    *out = json.substr(valueBegin, valueEnd - valueBegin);
+    return true;
+}
+
+bool IsValidRandomId16(const std::string& id) {
+    if (id.size() != 16) return false;
+    for (auto c : id) {
+        if (!std::isalnum(static_cast<unsigned char>(c))) return false;
+    }
+    return true;
+}
+
+int AllocateLoopbackPort() {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) { ::close(fd); return -1; }
+    socklen_t len = sizeof(addr);
+    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) != 0) { ::close(fd); return -1; }
+    int port = ntohs(addr.sin_port);
+    ::close(fd);
+    return port;
+}
+
+static constexpr dcp::DispatchChannelOptions kTestChannelOpts{200, 500, 0};
+
+}  // namespace
+
+// ==================== Submit tests ====================
+
+TEST(MasterHttpServiceTest, SubmitJob_Post) {
+    const int port = AllocateLoopbackPort();
+    if (port <= 0) GTEST_SKIP() << "cannot allocate loopback port";
+
+    dcp::MasterApp app(port, &kTestChannelOpts);
+    ASSERT_TRUE(app.Start());
+
+    brpc::Channel ch;
+    brpc::ChannelOptions opts;
+    opts.protocol = "http";
+    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
+
+    brpc::Controller cntl;
+    cntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
+    cntl.http_request().set_content_type("application/json");
+    cntl.request_attachment().append(
+        R"({"input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
+
+    ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
+
+    const std::string body = cntl.response_attachment().to_string();
+    std::string jobId;
+    ASSERT_TRUE(ExtractJsonStringValue(body, "job_id", &jobId));
+    ASSERT_FALSE(jobId.empty());
+    ASSERT_TRUE(IsValidRandomId16(jobId));
+
+    app.Stop();
+}
+
+TEST(MasterHttpServiceTest, SubmitJob_InvalidJson) {
+    const int port = AllocateLoopbackPort();
+    if (port <= 0) GTEST_SKIP();
+
+    dcp::MasterApp app(port, &kTestChannelOpts);
+    ASSERT_TRUE(app.Start());
+
+    brpc::Channel ch;
+    brpc::ChannelOptions opts;
+    opts.protocol = "http";
+    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
+
+    brpc::Controller cntl;
+    cntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
+    cntl.http_request().set_content_type("application/json");
+    cntl.request_attachment().append("not a valid json");
+
+    ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
+    // brpc json2pb will reject invalid JSON
+    app.Stop();
+}
+
+TEST(MasterHttpServiceTest, SubmitJob_EmptyPayload) {
+    const int port = AllocateLoopbackPort();
+    if (port <= 0) GTEST_SKIP();
+
+    dcp::MasterApp app(port, &kTestChannelOpts);
+    ASSERT_TRUE(app.Start());
+
+    brpc::Channel ch;
+    brpc::ChannelOptions opts;
+    opts.protocol = "http";
+    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
+
+    brpc::Controller cntl;
+    cntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
+    cntl.http_request().set_content_type("application/json");
+    cntl.request_attachment().append("{}");
+
+    ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
+    app.Stop();
+}
+
+// ==================== Query tests ====================
+
+TEST(MasterHttpServiceTest, QueryJob_Get) {
+    const int port = AllocateLoopbackPort();
+    if (port <= 0) GTEST_SKIP();
+
+    dcp::MasterApp app(port, &kTestChannelOpts);
+    ASSERT_TRUE(app.Start());
+
+    brpc::Channel ch;
+    brpc::ChannelOptions opts;
+    opts.protocol = "http";
+    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
+
+    // 先提交作业
+    brpc::Controller submitCntl;
+    submitCntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
+    submitCntl.http_request().set_content_type("application/json");
+    submitCntl.request_attachment().append(
+        R"({"input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
+
+    ch.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
+
+    std::string jobId;
+    const std::string submitBody = submitCntl.response_attachment().to_string();
+    ASSERT_TRUE(ExtractJsonStringValue(submitBody, "job_id", &jobId));
+
+    // 查询作业
+    brpc::Controller queryCntl;
+    queryCntl.http_request().uri() = "/api/v1/jobs/" + jobId;
+    queryCntl.http_request().set_method(brpc::HTTP_METHOD_GET);
+    ch.CallMethod(nullptr, &queryCntl, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(queryCntl.Failed()) << queryCntl.ErrorText();
+
+    const std::string queryBody = queryCntl.response_attachment().to_string();
+    EXPECT_NE(queryBody.find(jobId), std::string::npos);
+
+    app.Stop();
+}
+
+TEST(MasterHttpServiceTest, QueryJob_NotFound) {
+    const int port = AllocateLoopbackPort();
+    if (port <= 0) GTEST_SKIP();
+
+    dcp::MasterApp app(port, &kTestChannelOpts);
+    ASSERT_TRUE(app.Start());
+
+    brpc::Channel ch;
+    brpc::ChannelOptions opts;
+    opts.protocol = "http";
+    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
+
+    brpc::Controller cntl;
+    cntl.http_request().uri() = "/api/v1/jobs/nonexistentjobid123";
+    cntl.http_request().set_method(brpc::HTTP_METHOD_GET);
+    ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
+
+    // 查询不存在的作业：brpc 返回 HTTP 错误
+    app.Stop();
+}
+
+// ==================== Cancel tests ====================
+
+TEST(MasterHttpServiceTest, CancelJob_Post) {
+    const int port = AllocateLoopbackPort();
+    if (port <= 0) GTEST_SKIP();
+
+    dcp::MasterApp app(port, &kTestChannelOpts);
+    ASSERT_TRUE(app.Start());
+
+    brpc::Channel ch;
+    brpc::ChannelOptions opts;
+    opts.protocol = "http";
+    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
+
+    // 先提交
+    brpc::Controller submitCntl;
+    submitCntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
+    submitCntl.http_request().set_content_type("application/json");
+    submitCntl.request_attachment().append(
+        R"({"input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
+    ch.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
+
+    std::string jobId;
+    ASSERT_TRUE(ExtractJsonStringValue(submitCntl.response_attachment().to_string(), "job_id", &jobId));
+
+    // 取消
+    brpc::Controller cancelCntl;
+    cancelCntl.http_request().uri() = "/api/v1/jobs/cancel";
+    cancelCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
+    cancelCntl.http_request().set_content_type("application/json");
+    cancelCntl.request_attachment().append(
+        R"({"job_id":")" + jobId + R"(","reason":"user requested"})");
+    ch.CallMethod(nullptr, &cancelCntl, nullptr, nullptr, nullptr);
+
+    const std::string cancelBody = cancelCntl.response_attachment().to_string();
+    EXPECT_NE(cancelBody.find("accepted"), std::string::npos);
+
+    app.Stop();
+}
+
+TEST(MasterHttpServiceTest, CancelJob_NotFound) {
+    const int port = AllocateLoopbackPort();
+    if (port <= 0) GTEST_SKIP();
+
+    dcp::MasterApp app(port, &kTestChannelOpts);
+    ASSERT_TRUE(app.Start());
+
+    brpc::Channel ch;
+    brpc::ChannelOptions opts;
+    opts.protocol = "http";
+    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
+
+    brpc::Controller cntl;
+    cntl.http_request().uri() = "/api/v1/jobs/cancel";
+    cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
+    cntl.http_request().set_content_type("application/json");
+    cntl.request_attachment().append(
+        R"({"job_id":"nonexistentjobid123","reason":"test"})");
+    ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
+
+    // 取消不存在的作业返回错误
+    app.Stop();
+}
+
+// ==================== RequestId propagation ====================
+
+TEST(MasterHttpServiceTest, RequestId_Propagation) {
+    const int port = AllocateLoopbackPort();
+    if (port <= 0) GTEST_SKIP();
+
+    dcp::MasterApp app(port, &kTestChannelOpts);
+    ASSERT_TRUE(app.Start());
+
+    brpc::Channel ch;
+    brpc::ChannelOptions opts;
+    opts.protocol = "http";
+    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
+
+    brpc::Controller cntl;
+    cntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
+    cntl.http_request().set_content_type("application/json");
+    cntl.http_request().SetHeader("X-Request-Id", "custom-request-id-12345");
+    cntl.request_attachment().append(
+        R"({"input_payload":"{\"freqs\":[100]}"})");
+    ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
+
+    const std::string body = cntl.response_attachment().to_string();
+    std::string requestId;
+    if (ExtractJsonStringValue(body, "request_id", &requestId)) {
+        EXPECT_EQ(requestId, "custom-request-id-12345");
+    }
+
+    app.Stop();
+}
+
+// ==================== HTTP error mapping ====================
+
+TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidMethod) {
+    const int port = AllocateLoopbackPort();
+    if (port <= 0) GTEST_SKIP();
+
+    dcp::MasterApp app(port, &kTestChannelOpts);
+    ASSERT_TRUE(app.Start());
+
+    brpc::Channel ch;
+    brpc::ChannelOptions opts;
+    opts.protocol = "http";
+    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
+
+    brpc::Controller cntl;
+    cntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    cntl.http_request().set_method(brpc::HTTP_METHOD_DELETE);
+    cntl.request_attachment().append("{}");
+    ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
+
+    app.Stop();
+}
+
+TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidPath) {
+    const int port = AllocateLoopbackPort();
+    if (port <= 0) GTEST_SKIP();
+
+    dcp::MasterApp app(port, &kTestChannelOpts);
+    ASSERT_TRUE(app.Start());
+
+    brpc::Channel ch;
+    brpc::ChannelOptions opts;
+    opts.protocol = "http";
+    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
+
+    brpc::Controller cntl;
+    cntl.http_request().uri() = "/api/v1/nonexistent";
+    cntl.http_request().set_method(brpc::HTTP_METHOD_GET);
+    ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
+
+    app.Stop();
+}
+
+// ==================== Shard tests ====================
+
+TEST(MasterHttpServiceTest, SubmitJob_MultiStrategyShard) {
+    const int port = AllocateLoopbackPort();
+    if (port <= 0) GTEST_SKIP();
+
+    dcp::MasterApp app(port, &kTestChannelOpts);
+    ASSERT_TRUE(app.Start());
+
+    brpc::Channel ch;
+    brpc::ChannelOptions opts;
+    opts.protocol = "http";
+    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
+
+    brpc::Controller cntl;
+    cntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
+    cntl.http_request().set_content_type("application/json");
+    cntl.request_attachment().append(
+        R"({"input_payload":"{\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0,45]}"})");
+    ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
+
+    std::string jobId;
+    const std::string body = cntl.response_attachment().to_string();
+    ASSERT_TRUE(ExtractJsonStringValue(body, "job_id", &jobId));
+    ASSERT_FALSE(jobId.empty());
+
+    app.Stop();
+}
+
+TEST(MasterHttpServiceTest, SubmitJob_ManualStrategy) {
+    const int port = AllocateLoopbackPort();
+    if (port <= 0) GTEST_SKIP();
+
+    dcp::MasterApp app(port, &kTestChannelOpts);
+    ASSERT_TRUE(app.Start());
+
+    brpc::Channel ch;
+    brpc::ChannelOptions opts;
+    opts.protocol = "http";
+    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
+
+    brpc::Controller cntl;
+    cntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
+    cntl.http_request().set_content_type("application/json");
+    cntl.request_attachment().append(
+        R"({"input_payload":"{\"freq\":100.0,\"SrcDepth\":50.0,\"angle\":45.0}"})");
+    ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
+
+    std::string jobId;
+    const std::string body = cntl.response_attachment().to_string();
+    ASSERT_TRUE(ExtractJsonStringValue(body, "job_id", &jobId));
+    ASSERT_FALSE(jobId.empty());
+
+    app.Stop();
+}

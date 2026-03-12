@@ -83,7 +83,7 @@ footer（可选）
 ### 2.3 提交示例
 
 ```text
-feat(manager): add HTTP endpoint for bellhop tl job submission
+feat(master): add HTTP endpoint for bellhop tl job submission
 
 Add POST /api/v1/jobs/bellhop-tl and basic request validation.
 Return jobId and accepted status for async scheduling.
@@ -140,7 +140,7 @@ TODO -> IN_PROGRESS -> BLOCKED -> REVIEW -> DONE
 dcp/test/
 ├── common/           # 公共模块测试
 │   └── unit/
-├── manager/          # Manager 测试
+├── master/          # Master 测试
 │   ├── unit/
 │   ├── integration/
 │   └── system/
@@ -171,9 +171,9 @@ cd build/debug && ctest --output-on-failure
 ```
 dcp/
 ├── src/
-│   ├── manager/          # Manager 服务
-│   │   ├── core/         # 核心组件（TaskDispatcher, WorkerRegistry, LeaseManager）
-│   │   ├── store/        # 存储层（ManagerStore, WorkerStore）
+│   ├── master/          # Master 服务
+│   │   ├── core/         # 核心组件（TaskDispatcher, WorkerRegistry, LeaseMaster）
+│   │   ├── store/        # 存储层（MasterStore, WorkerStore）
 │   │   └── proto/        # HTTP 服务 proto 定义
 │   ├── worker/           # Worker 服务
 │   │   ├── runtime/      # 运行时（WorkerRuntime, BrpcSchedulerClient）

@@ -27,8 +27,8 @@ if(GTest_FOUND)
     # Common 模块测试
     add_subdirectory(common)
     
-    # Manager 模块测试（包含 HTTP 服务测试）
-    add_subdirectory(manager)
+    # Master 模块测试（包含 HTTP 服务测试）
+    add_subdirectory(master)
     
     # Worker 模块测试
     add_subdirectory(worker)

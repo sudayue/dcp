@@ -42,7 +42,7 @@ add_executable(dcp_worker_runtime_test
 target_include_directories(dcp_worker_runtime_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/common
     ${PROJECT_SOURCE_DIR}/src/worker
-    ${PROJECT_SOURCE_DIR}/src/manager
+    ${PROJECT_SOURCE_DIR}/src/master
 )
 
 target_include_directories(dcp_worker_runtime_test SYSTEM PRIVATE
@@ -52,7 +52,7 @@ target_include_directories(dcp_worker_runtime_test SYSTEM PRIVATE
 target_link_libraries(dcp_worker_runtime_test PRIVATE
     dcp_common
     dcp_worker_core
-    dcp_manager_core
+    dcp_master_core
     bellhop_core
     GTest::gtest
     GTest::gtest_main
@@ -75,7 +75,7 @@ add_executable(dcp_worker_brpc_scheduler_client_test
 target_include_directories(dcp_worker_brpc_scheduler_client_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/common
     ${PROJECT_SOURCE_DIR}/src/worker
-    ${PROJECT_SOURCE_DIR}/src/manager
+    ${PROJECT_SOURCE_DIR}/src/master
 )
 
 target_include_directories(dcp_worker_brpc_scheduler_client_test SYSTEM PRIVATE
@@ -85,7 +85,7 @@ target_include_directories(dcp_worker_brpc_scheduler_client_test SYSTEM PRIVATE
 target_link_libraries(dcp_worker_brpc_scheduler_client_test PRIVATE
     dcp_common
     dcp_worker_core
-    dcp_manager_core
+    dcp_master_core
     GTest::gtest
     GTest::gtest_main
 )
@@ -102,7 +102,7 @@ add_executable(dcp_worker_execution_test
 target_include_directories(dcp_worker_execution_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/common
     ${PROJECT_SOURCE_DIR}/src/worker
-    ${PROJECT_SOURCE_DIR}/src/manager
+    ${PROJECT_SOURCE_DIR}/src/master
 )
 
 target_include_directories(dcp_worker_execution_test SYSTEM PRIVATE
@@ -112,7 +112,7 @@ target_include_directories(dcp_worker_execution_test SYSTEM PRIVATE
 target_link_libraries(dcp_worker_execution_test PRIVATE
     dcp_common
     dcp_worker_core
-    dcp_manager_core
+    dcp_master_core
     bellhop_core
     GTest::gtest
     GTest::gtest_main

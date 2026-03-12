@@ -35,7 +35,7 @@
 
 **工程骨架**
 - `CMakeLists.txt`: 项目主构建文件，C++17，架构自动检测
-- `src/manager/ManagerMain.cpp`: Manager 最小启动程序
+- `src/master/MasterMain.cpp`: Master 最小启动程序
 - `src/worker/WorkerMain.cpp`: Worker 最小启动程序
 - `src/common/error/*`: 统一错误码与响应模型
 
@@ -48,17 +48,17 @@
 ## Phase2: 最小可用闭环
 
 ### 目标
-- Manager 提供提交/查询能力
+- Master 提供提交/查询能力
 - 内存态 Job/Task Store
 - Worker 支持注册、心跳、拉取任务、执行、上报
 - Bellhop 适配器雏形
 
 ### 交付内容
 
-**Manager 核心服务**
-- `ManagerService.h/cpp`: 业务逻辑（参数校验、状态机驱动）
-- `ManagerApp.h/cpp`: 应用启动（brpc Server、路由注册）
-- `ManagerHttpServiceImpl.h/cpp`: HTTP 服务（JSON 解析、统一响应）
+**Master 核心服务**
+- `MasterService.h/cpp`: 业务逻辑（参数校验、状态机驱动）
+- `MasterApp.h/cpp`: 应用启动（brpc Server、路由注册）
+- `MasterHttpServiceImpl.h/cpp`: HTTP 服务（JSON 解析、统一响应）
 - `SchedulerServiceImpl.h/cpp`: RPC 服务
 - `store/InMemoryStore.h/cpp`: 内存存储
 
@@ -81,7 +81,7 @@
 - 取消任务链路
 
 ### 实现内容
-- **LeaseManager**: 后台周期扫描超时任务，回收并重新分发
+- **LeaseMaster**: 后台周期扫描超时任务，回收并重新分发
 - **RetryPolicy**: 指数退避重试，最大重试 5 次，间隔序列可配置
 - **取消任务**: Job 级别取消，CANCELING 状态等待 Worker 确认
 - Task 状态机：新增 CANCELING/CANCELED 状态
@@ -99,7 +99,7 @@
 ### 实现内容
 - SQLite 存储接入（IStore 抽象层）
 - append-only 事件日志
-- Manager 启动恢复
+- Master 启动恢复
 - 状态对账工具
 
 ---
@@ -125,7 +125,7 @@
 - 发布打包脚本
 
 ### 实现内容
-- Manager 热点锁优化
+- Master 热点锁优化
 - Worker 并发模型调优（bthread 协程）
 - 发布打包脚本（scripts/release/）
 
@@ -139,12 +139,12 @@
 - **R1**: 消除 protobuf <-> C++ struct 双重模型转换
 - **R2**: 使用 bthread 替代 std::thread，实现轻量级高并发
 - **R3**: 简化辅助模块，优化 YAML 配置，清理废弃代码
-- **R4**: ManagerStore 拆分出 WorkerStore
-- **R5**: ManagerHttpServiceImpl 精简
+- **R4**: MasterStore 拆分出 WorkerStore
+- **R5**: MasterHttpServiceImpl 精简
 
 ### 任务分发架构改造
 - 移除 Stream 推送模式和 Worker 主动拉取（Pull）模式
-- 改用 Manager 通过 TaskDispatcher 主动调用 Worker 的 ExecuteTask RPC（Push 模式）
+- 改用 Master 通过 TaskDispatcher 主动调用 Worker 的 ExecuteTask RPC（Push 模式）
 - 使用 brpc `file://` 命名服务实现自动负载均衡（Round Robin）
 - WorkerRegistry 管理 `workers.list` 文件
 
@@ -159,14 +159,14 @@
 ### 接口精简
 - 移除 PollTask（Worker 拉取任务）
 - 移除 AckTaskStart（任务开始确认）
-- 新增 ExecuteTask（Manager 推送任务）
+- 新增 ExecuteTask（Master 推送任务）
 - 新增 UnregisterWorker（Worker 主动注销）
 - 新增 CleanupResults（结果文件清理）
 
 ### 配置方式迁移
 - 从环境变量配置迁移到 YAML 配置文件
 - 引入 yaml-cpp 作为配置解析依赖
-- 配置文件：`config/manager.yaml`、`config/worker.yaml`
+- 配置文件：`config/master.yaml`、`config/worker.yaml`
 
 ### Redis 通知机制（实验性）
 - 设计了 Redis 信号键通知机制以降低任务延迟

@@ -20,8 +20,8 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台文�
 # 编译项目
 cd dcp && ./bin/build.sh debug
 
-# 启动 Manager
-./build/debug/src/manager/dcp_manager
+# 启动 Master
+./build/debug/src/master/dcp_master
 
 # 启动 Worker
 ./build/debug/src/worker/dcp_worker
@@ -32,7 +32,7 @@ cd dcp && ./bin/build.sh debug
 ```
 dcp/
 ├── src/
-│   ├── manager/     # Manager 服务
+│   ├── master/     # Master 服务
 │   ├── worker/      # Worker 服务
 │   ├── common/      # 公共模块
 │   └── algorithm/   # Bellhop 算法

@@ -54,7 +54,7 @@ add_executable(dcp_common_shard_policy_test
 
 target_include_directories(dcp_common_shard_policy_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/common
-    ${PROJECT_SOURCE_DIR}/src/manager
+    ${PROJECT_SOURCE_DIR}/src/master
 )
 
 target_include_directories(dcp_common_shard_policy_test SYSTEM PRIVATE
@@ -63,7 +63,7 @@ target_include_directories(dcp_common_shard_policy_test SYSTEM PRIVATE
 
 target_link_libraries(dcp_common_shard_policy_test PRIVATE
     dcp_common
-    dcp_manager_core
+    dcp_master_core
     GTest::gtest
     GTest::gtest_main
 )

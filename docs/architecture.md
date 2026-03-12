@@ -2,19 +2,19 @@
 
 ## 1. 概述
 
-DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，采用单 Manager 多 Worker 架构，支持跨机器部署和水平扩展。当前计算任务为 Bellhop 高斯束传播损失（TL）计算。
+DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，采用单 Master 多 Worker 架构，支持跨机器部署和水平扩展。当前计算任务为 Bellhop 高斯束传播损失（TL）计算。
 
 ### 1.1 设计目标
 
-- 单 Manager 进程、多 Worker 进程的分布式计算框架
+- 单 Master 进程、多 Worker 进程的分布式计算框架
 - Worker 支持跨机器部署（多节点水平扩展）
 - 作业可拆分为多个任务并发执行，支持失败重试与进度查询
-- Client 通过 HTTP + JSON 向 Manager 提交计算请求
+- Client 通过 HTTP + JSON 向 Master 提交计算请求
 
 ### 1.2 设计原则
 
-- Manager 主动推送任务（Push），通过 brpc `file://` 命名服务实现自动负载均衡
-- 南北向协议分离：Client 到 Manager 使用 HTTP+JSON，Manager 到 Worker 使用 brpc RPC
+- Master 主动推送任务（Push），通过 brpc `file://` 命名服务实现自动负载均衡
+- 南北向协议分离：Client 到 Master 使用 HTTP+JSON，Master 到 Worker 使用 brpc RPC
 - 控制面与数据面解耦：调度控制走 RPC/HTTP，任务数据走共享存储引用
 
 ---
@@ -23,11 +23,11 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 
 ```
 +--------------------------+          +-----------------------------+
-|      Job Client/API      | --HTTP-> |           Manager           |
+|      Job Client/API      | --HTTP-> |           Master           |
 |   (HTTP + JSON Request)  |          | - HTTP Gateway (8710)       |
 +--------------------------+          | - TaskDispatcher            |
                                       | - WorkerRegistry            |
-                                      | - ManagerStore (Memory)     |
+                                      | - MasterStore (Memory)     |
                                       +-------------+----------------+
                                                     ^
                                                     | brpc RPC
@@ -42,30 +42,30 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 
 ### 核心流程
 
-1. Client 使用 HTTP+JSON 向 Manager 提交 Job
-2. Worker 启动后向 Manager 注册并周期心跳
-3. Manager 通过 TaskDispatcher 使用 Round Robin 策略分发任务给 Worker（Push 模式）
+1. Client 使用 HTTP+JSON 向 Master 提交 Job
+2. Worker 启动后向 Master 注册并周期心跳
+3. Master 通过 TaskDispatcher 使用 Round Robin 策略分发任务给 Worker（Push 模式）
 4. Worker 执行 Bellhop 计算后通过 ReportResult 上报结果
-5. Manager 更新任务/作业状态，直至 Job 结束
+5. Master 更新任务/作业状态，直至 Job 结束
 6. Client 可随时通过 HTTP 查询作业状态与结果
 
 ---
 
 ## 3. 角色职责
 
-### 3.1 Manager
+### 3.1 Master
 
 | 组件 | 文件 | 职责 |
 |------|------|------|
-| ManagerApp | `ManagerApp.h/cpp` | 应用生命周期管理，启动 brpc Server，注册 RESTful 路由 |
-| ManagerService | `ManagerService.h/cpp` | 核心业务编排：参数校验、状态机驱动、调度触发 |
-| ManagerHttpServiceImpl | `ManagerHttpServiceImpl.h/cpp` | HTTP 传输层适配：JSON 解析、统一响应输出 |
+| MasterApp | `MasterApp.h/cpp` | 应用生命周期管理，启动 brpc Server，注册 RESTful 路由 |
+| MasterService | `MasterService.h/cpp` | 核心业务编排：参数校验、状态机驱动、调度触发 |
+| MasterHttpServiceImpl | `MasterHttpServiceImpl.h/cpp` | HTTP 传输层适配：JSON 解析、统一响应输出 |
 | SchedulerServiceImpl | `SchedulerServiceImpl.h/cpp` | 南向 RPC 服务：Worker 注册、心跳、结果上报 |
 | TaskDispatcher | `core/TaskDispatcher.h/cpp` | 任务分发：通过 brpc Channel 异步调用 Worker 的 ExecuteTask |
 | WorkerRegistry | `core/WorkerRegistry.h/cpp` | Worker 注册表：管理 `workers.list` 文件供 brpc `file://` 命名服务使用 |
-| LeaseManager | `core/LeaseManager.h/cpp` | 租约管理：超时扫描与任务回收 |
+| LeaseMaster | `core/LeaseMaster.h/cpp` | 租约管理：超时扫描与任务回收 |
 | RetryPolicy | `core/RetryPolicy.h/cpp` | 重试策略：指数退避 |
-| ManagerStore | `store/ManagerStore.h/cpp` | Job/Task 内存态存储与状态机迁移 |
+| MasterStore | `store/MasterStore.h/cpp` | Job/Task 内存态存储与状态机迁移 |
 | WorkerStore | `store/WorkerStore.h/cpp` | Worker 注册信息与心跳状态存储 |
 
 ### 3.2 Worker
@@ -74,8 +74,8 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 |------|------|------|
 | WorkerApp | `WorkerApp.h/cpp` | 应用生命周期：注册、心跳循环、RPC Server 启动 |
 | WorkerRuntime | `runtime/WorkerRuntime.h/cpp` | 运行时核心：bthread 协程执行任务、并发控制 |
-| WorkerServiceImpl | `service/WorkerServiceImpl.h/cpp` | RPC 服务：接收 Manager 推送的 ExecuteTask 请求 |
-| BrpcSchedulerClient | `runtime/BrpcSchedulerClient.h/cpp` | 与 Manager 通信的 brpc 客户端 |
+| WorkerServiceImpl | `service/WorkerServiceImpl.h/cpp` | RPC 服务：接收 Master 推送的 ExecuteTask 请求 |
+| BrpcSchedulerClient | `runtime/BrpcSchedulerClient.h/cpp` | 与 Master 通信的 brpc 客户端 |
 | BellhopAdapter | `adapter/BellhopAdapter.h/cpp` | Bellhop 算法适配：JSON 解析、执行、TL 结果导出 |
 
 ---
@@ -84,7 +84,7 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 
 ### 4.1 北向接口（HTTP API）
 
-基于 `ManagerHttp.proto` 定义，通过 brpc RESTful 映射：
+基于 `MasterHttp.proto` 定义，通过 brpc RESTful 映射：
 
 | 接口 | 方法 | 说明 |
 |------|------|------|
@@ -108,20 +108,20 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 
 基于 `scheduler.proto` 定义，包含两个服务：
 
-**SchedulerService**（Worker -> Manager）：
+**SchedulerService**（Worker -> Master）：
 
 | 接口 | 说明 |
 |------|------|
-| RegisterWorker | Worker 注册，Manager 将 endpoint 写入 `workers.list` |
+| RegisterWorker | Worker 注册，Master 将 endpoint 写入 `workers.list` |
 | Heartbeat | 心跳上报，维持在线状态 |
 | UnregisterWorker | Worker 主动注销 |
 | ReportResult | 上报任务执行结果 |
 
-**WorkerService**（Manager -> Worker）：
+**WorkerService**（Master -> Worker）：
 
 | 接口 | 说明 |
 |------|------|
-| ExecuteTask | Manager 主动推送任务给 Worker 执行 |
+| ExecuteTask | Master 主动推送任务给 Worker 执行 |
 
 ### 4.3 错误码
 
@@ -210,10 +210,10 @@ Push 模式下状态直接从 PENDING 转换为 RUNNING，无需 LEASED 中间�
 
 ### 6.1 同步调度模式
 
-Manager 使用同步 bthread RPC 调用 Worker 的 ExecuteTask，利用 brpc 内置的超时/重试/备份请求机制。
+Master 使用同步 bthread RPC 调用 Worker 的 ExecuteTask，利用 brpc 内置的超时/重试/备份请求机制。
 
 ```
-Manager
+Master
     │
     ├── SubmitJob
     │       │
@@ -339,13 +339,13 @@ BellhopAdapter 负责将 DCP 任务负载转换为 Bellhop 输入并执行计算
 
 ## 8. 部署配置
 
-### 8.1 Manager 启动
+### 8.1 Master 启动
 
 ```bash
-./build/debug/src/manager/dcp_manager
+./build/debug/src/master/dcp_master
 ```
 
-配置文件：`config/manager.yaml`
+配置文件：`config/master.yaml`
 
 ### 8.2 Worker 启动
 
@@ -357,7 +357,7 @@ BellhopAdapter 负责将 DCP 任务负载转换为 Bellhop 输入并执行计算
 
 ### 8.3 治理参数配置
 
-**Manager 治理参数**（governance）：
+**Master 治理参数**（governance）：
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
@@ -386,9 +386,9 @@ BellhopAdapter 负责将 DCP 任务负载转换为 Bellhop 输入并执行计算
 ```
 dcp/
 ├── src/
-│   ├── manager/              # Manager 服务
-│   │   ├── core/             # 核心组件（TaskDispatcher, WorkerRegistry, LeaseManager）
-│   │   ├── store/            # 存储层（ManagerStore, WorkerStore, ShardPolicy）
+│   ├── master/              # Master 服务
+│   │   ├── core/             # 核心组件（TaskDispatcher, WorkerRegistry, LeaseMaster）
+│   │   ├── store/            # 存储层（MasterStore, WorkerStore, ShardPolicy）
 │   │   └── proto/            # HTTP 服务 proto 定义
 │   ├── worker/               # Worker 服务
 │   │   ├── runtime/          # 运行时（WorkerRuntime, BrpcSchedulerClient）

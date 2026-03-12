@@ -9,7 +9,7 @@
 #### 1. 测试目录结构 ✅
 创建了完整的模块化测试目录结构，符合测试金字塔原则：
 - Common 模块测试目录
-- Manager 模块测试目录（unit/integration/system）
+- Master 模块测试目录（unit/integration/system）
 - Worker 模块测试目录（unit/integration）
 - HTTP 服务层测试目录
 - 测试脚本和 Fixtures 目录
@@ -35,7 +35,7 @@
 
 **测试结果**: ✅ 全部通过 (3/3)
 
-#### 3. Manager 模块单元测试 ✅ (100%)
+#### 3. Master 模块单元测试 ✅ (100%)
 **4个测试文件，约70个测试用例**
 
 - `RetryPolicyTest.cpp` (13个测试用例) - 从 Phase3 迁移
@@ -44,7 +44,7 @@
   - 自定义重试间隔
   - 边界条件测试
   
-- `LeaseManagerTest.cpp` (11个测试用例) - 从 Phase3 迁移
+- `LeaseMasterTest.cpp` (11个测试用例) - 从 Phase3 迁移
   - 租约截止时间计算
   - 生命周期管理
   - 后台线程验证
@@ -57,7 +57,7 @@
   - 取消作业功能
   - 在线/离线状态判定
   
-- `ManagerServiceTest.cpp` (23个测试用例) - 从 Phase2 迁移
+- `MasterServiceTest.cpp` (23个测试用例) - 从 Phase2 迁移
   - 提交请求参数校验
   - 各接口委托 Store 测试
   - 错误处理验证
@@ -85,15 +85,15 @@
 
 - **构建配置**
   - `common/CMakeLists.txt` - 3个单元测试
-  - `manager/CMakeLists.txt` - 4个单元测试
+  - `master/CMakeLists.txt` - 4个单元测试
   - `test/CMakeLists.txt` - 注册新模块
 
 ### ⏳ 待完成工作（约48%）
 
-#### 5. Manager 集成/系统测试
+#### 5. Master 集成/系统测试
 - [ ] SchedulerWorkflowTest.cpp（调度流程）
 - [ ] CancelFlowTest.cpp（取消流程）
-- [ ] ManagerEndToEndTest.cpp（端到端）
+- [ ] MasterEndToEndTest.cpp（端到端）
 
 **预计**: 约600行代码，15-20个测试用例
 
@@ -105,13 +105,13 @@
 **预计**: 约500行代码，20-25个测试用例
 
 #### 7. HTTP 服务层测试
-- [ ] ManagerHttpServiceTest.cpp（HTTP API 测试）
+- [ ] MasterHttpServiceTest.cpp（HTTP API 测试）
 - [ ] RestfulRoutingTest.cpp（路由测试）
 
 **预计**: 约400行代码，15-20个测试用例
 
 #### 8. Fixtures 样例数据
-- [ ] manager/fixtures/job_samples/ (6个文件)
+- [ ] master/fixtures/job_samples/ (6个文件)
 - [ ] worker/fixtures/bellhop_configs/ (4个文件)
 - [ ] worker/fixtures/expected_outputs/ (3个文件)
 - [ ] http/fixtures/http_requests/ (4个文件)
@@ -135,8 +135,8 @@
 - **代码完成度**: 52% (1646/3146 预估行数)
 - **模块完成度**:
   - ✅ Common: 100%
-  - ✅ Manager 单元测试: 100%
-  - ⏳ Manager 集成/系统: 0%
+  - ✅ Master 单元测试: 100%
+  - ⏳ Master 集成/系统: 0%
   - ⏳ Worker: 0%
   - ⏳ HTTP: 0%
   - ⏳ Fixtures: 0%
@@ -147,7 +147,7 @@
 参考 BellhopLY 测试框架，创建了清晰的三层测试结构（单元/集成/系统），为后续测试补充提供了标准模板。
 
 ### 2. 完成了基础模块测试
-Common 和 Manager 核心模块的单元测试已完整实现，覆盖了：
+Common 和 Master 核心模块的单元测试已完整实现，覆盖了：
 - 错误处理机制
 - ID 生成器
 - 数据模型验证
@@ -174,9 +174,9 @@ make dcp_common_error_response_test      # ✅ 编译成功
 make dcp_common_id_generator_test        # ✅ 编译成功
 make dcp_common_model_validation_test    # ✅ 编译成功
 
-# Manager 模块
-make dcp_manager_retry_policy_test       # ✅ 编译成功
-make dcp_manager_lease_manager_test      # ✅ 编译成功
+# Master 模块
+make dcp_master_retry_policy_test       # ✅ 编译成功
+make dcp_master_lease_master_test      # ✅ 编译成功
 ```
 
 ### 测试执行 ✅
@@ -185,8 +185,8 @@ make dcp_manager_lease_manager_test      # ✅ 编译成功
 bash scripts/run_all_tests.sh --module common
 # 结果: 3/3 测试通过 ✅
 
-# Manager RetryPolicy 测试
-./test/manager/dcp_manager_retry_policy_test
+# Master RetryPolicy 测试
+./test/master/dcp_master_retry_policy_test
 # 结果: 13/13 测试通过 ✅
 ```
 
@@ -196,14 +196,14 @@ bash scripts/run_all_tests.sh --module common
 ```bash
 cd /home/ss/workplace/brpc/apache-brpc-1.16.0-src/dcp/test
 bash scripts/run_all_tests.sh --module common
-bash scripts/run_all_tests.sh --module manager
+bash scripts/run_all_tests.sh --module master
 ```
 
 ### 2. 运行单个测试
 ```bash
 cd /home/ss/workplace/brpc/apache-brpc-1.16.0-src/dcp/build
 ./test/common/dcp_common_error_response_test
-./test/manager/dcp_manager_retry_policy_test
+./test/master/dcp_master_retry_policy_test
 ```
 
 ### 3. 查看详细输出
@@ -214,26 +214,26 @@ bash scripts/run_all_tests.sh --module common --verbose
 ## 后续工作建议
 
 ### 优先级 P0（推荐立即完成）
-1. 验证所有 Manager 模块单元测试
-   - 编译 `dcp_manager_in_memory_store_test`
-   - 编译 `dcp_manager_service_test`
+1. 验证所有 Master 模块单元测试
+   - 编译 `dcp_master_in_memory_store_test`
+   - 编译 `dcp_master_service_test`
    - 运行并修复失败的测试用例
 
 2. 补充 Worker 模块单元测试
-   - 参考 Manager 模块的测试结构
+   - 参考 Master 模块的测试结构
    - 从 Phase2Test 提取相关测试用例
    - 创建 BellhopAdapterTest 和 WorkerRuntimeTest
 
 ### 优先级 P1（核心功能完善）
 3. 补充 HTTP 服务层测试
    - 从 Phase2Test 迁移 HTTP 相关测试用例
-   - 创建 ManagerHttpServiceTest
+   - 创建 MasterHttpServiceTest
    - 验证 HTTP 错误码映射
 
-4. Manager 集成/系统测试
+4. Master 集成/系统测试
    - 从 Phase2Test 迁移端到端测试用例
    - 创建 SchedulerWorkflowTest
-   - 创建 ManagerEndToEndTest
+   - 创建 MasterEndToEndTest
 
 ### 优先级 P2（完整性补充）
 5. 准备 Fixtures 样例数据
@@ -257,11 +257,11 @@ bash scripts/run_all_tests.sh --module common --verbose
 - [test/common/unit/IdGeneratorTest.cpp](file:///home/ss/workplace/brpc/apache-brpc-1.16.0-src/dcp/test/common/unit/IdGeneratorTest.cpp)
 - [test/common/unit/ModelValidationTest.cpp](file:///home/ss/workplace/brpc/apache-brpc-1.16.0-src/dcp/test/common/unit/ModelValidationTest.cpp)
 
-### Manager 模块测试
-- [test/manager/unit/RetryPolicyTest.cpp](file:///home/ss/workplace/brpc/apache-brpc-1.16.0-src/dcp/test/manager/unit/RetryPolicyTest.cpp)
-- [test/manager/unit/LeaseManagerTest.cpp](file:///home/ss/workplace/brpc/apache-brpc-1.16.0-src/dcp/test/manager/unit/LeaseManagerTest.cpp)
-- [test/manager/unit/InMemoryStoreTest.cpp](file:///home/ss/workplace/brpc/apache-brpc-1.16.0-src/dcp/test/manager/unit/InMemoryStoreTest.cpp)
-- [test/manager/unit/ManagerServiceTest.cpp](file:///home/ss/workplace/brpc/apache-brpc-1.16.0-src/dcp/test/manager/unit/ManagerServiceTest.cpp)
+### Master 模块测试
+- [test/master/unit/RetryPolicyTest.cpp](file:///home/ss/workplace/brpc/apache-brpc-1.16.0-src/dcp/test/master/unit/RetryPolicyTest.cpp)
+- [test/master/unit/LeaseMasterTest.cpp](file:///home/ss/workplace/brpc/apache-brpc-1.16.0-src/dcp/test/master/unit/LeaseMasterTest.cpp)
+- [test/master/unit/InMemoryStoreTest.cpp](file:///home/ss/workplace/brpc/apache-brpc-1.16.0-src/dcp/test/master/unit/InMemoryStoreTest.cpp)
+- [test/master/unit/MasterServiceTest.cpp](file:///home/ss/workplace/brpc/apache-brpc-1.16.0-src/dcp/test/master/unit/MasterServiceTest.cpp)
 
 ### 参考资料
 - [原始计划](file:///home/ss/.config/Qoder/SharedClientCache/cache/plans/DCP_测试体系完善计划_7f3ca4a7.md)
@@ -281,11 +281,11 @@ bash scripts/run_all_tests.sh --module common --verbose
 
 **核心价值**:
 1. 建立了规范的模块化测试架构
-2. 完成了 Common 和 Manager 核心模块的完整测试
+2. 完成了 Common 和 Master 核心模块的完整测试
 3. 提供了可复用的测试模板和基础设施
 4. 为后续测试补充奠定了坚实基础
 
-**后续工作**: 参考已完成的测试文件模式，继续补充 Worker、HTTP、Manager 集成测试和 Fixtures 数据。
+**后续工作**: 参考已完成的测试文件模式，继续补充 Worker、HTTP、Master 集成测试和 Fixtures 数据。
 
 ---
 

@@ -29,10 +29,10 @@
 
 ### 2. 重构文件
 
-#### 2.1 ManagerHttpServiceImpl (Manager HTTP服务层)
+#### 2.1 MasterHttpServiceImpl (Master HTTP服务层)
 - **文件**: 
-  - `dcp/src/manager/ManagerHttpServiceImpl.h`
-  - `dcp/src/manager/ManagerHttpServiceImpl.cpp`
+  - `dcp/src/master/MasterHttpServiceImpl.h`
+  - `dcp/src/master/MasterHttpServiceImpl.cpp`
   
 **删除内容** (~200行):
 - `LocateValue()` - 手写JSON key定位
@@ -80,7 +80,7 @@
 #### 3.1 编译验证
 ```bash
 ✓ dcp_common编译成功
-✓ dcp_manager编译成功
+✓ dcp_master编译成功
 ✓ dcp_worker编译成功
 ```
 
@@ -100,7 +100,7 @@
 ## 技术方案
 
 ### json2pb使用场景
-**Manager HTTP服务层** - 强类型约束场景
+**Master HTTP服务层** - 强类型约束场景
 - HTTP请求解析: JSON → SubmitJobHttpRequest
 - HTTP响应序列化: SubmitJobHttpResponse → JSON
 - 优势: 自动类型校验、完整错误信息、schema约束
@@ -142,7 +142,7 @@
 - json2pb经过brpc项目充分优化
 
 ### 渐进迁移 ✓
-- 先完成Manager层,验证通过后再完成Worker层
+- 先完成Master层,验证通过后再完成Worker层
 - 保留git历史,可快速回滚
 
 ## 后续优化建议

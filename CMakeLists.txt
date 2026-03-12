@@ -134,7 +134,7 @@ message(STATUS "DCP_TARGET_ARCH=${DCP_TARGET_ARCH}")
 message(STATUS "DCP_THIRD_PARTY_ROOT=${DCP_THIRD_PARTY_ROOT}")
 message(STATUS "DCP_THIRD_PARTY_LIB=${DCP_THIRD_PARTY_LIB}")
 
-# gflags 用于 ManagerMain/WorkerMain 命令行参数解析
+# gflags 用于 MasterMain/WorkerMain 命令行参数解析
 find_package(gflags REQUIRED)
 
 # 业务代码按模块拆分在 src 子目录下管理。

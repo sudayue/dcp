@@ -59,8 +59,8 @@ check_build_artifacts() {
         bin_dir="$PROJECT_ROOT/build/bin"
     fi
     
-    if [ ! -f "$bin_dir/dcp_manager" ]; then
-        echo -e "${RED}找不到 dcp_manager，请先编译项目${NC}"
+    if [ ! -f "$bin_dir/dcp_master" ]; then
+        echo -e "${RED}找不到 dcp_master，请先编译项目${NC}"
         echo "执行: cd $PROJECT_ROOT && cmake --build build"
         exit 1
     fi
@@ -90,7 +90,7 @@ copy_binaries() {
     
     echo -e "${BLUE}复制二进制文件...${NC}"
     
-    cp "$BIN_DIR/dcp_manager" "$pkg_dir/bin/"
+    cp "$BIN_DIR/dcp_master" "$pkg_dir/bin/"
     
     if [ -f "$BIN_DIR/dcp_worker" ]; then
         cp "$BIN_DIR/dcp_worker" "$pkg_dir/bin/"
@@ -115,13 +115,13 @@ copy_configs() {
     cp "$PROJECT_ROOT/dcp/scripts/deploy/cluster.conf" "$pkg_dir/config/cluster.conf.example"
     
     # 创建示例配置
-    cat > "$pkg_dir/config/manager.conf.example" << 'EOF'
-# DCP Manager 配置示例
-[manager]
+    cat > "$pkg_dir/config/master.conf.example" << 'EOF'
+# DCP Master 配置示例
+[master]
 host = 0.0.0.0
 http_port = 8710
 rpc_port = 50051
-data_dir = /var/lib/dcp/manager
+data_dir = /var/lib/dcp/master
 store_type = sqlite
 log_level = INFO
 EOF
@@ -132,7 +132,7 @@ EOF
 worker_id = worker-1
 http_port = 8711
 rpc_port = 50052
-manager_rpc_addr = 127.0.0.1:50051
+master_rpc_addr = 127.0.0.1:50051
 slots = 4
 heartbeat_interval = 5
 labels = 
@@ -187,12 +187,12 @@ generate_readme() {
 
 \`\`\`
 ├── bin/                    # 可执行文件
-│   ├── dcp_manager         # Manager 进程
+│   ├── dcp_master         # Master 进程
 │   └── dcp_worker          # Worker 进程
 ├── lib/                    # 依赖库
 ├── config/                 # 配置文件
 │   ├── cluster.conf.example
-│   ├── manager.conf.example
+│   ├── master.conf.example
 │   └── worker.conf.example
 ├── scripts/                # 运维脚本
 │   ├── deploy/             # 部署脚本
@@ -221,8 +221,8 @@ generate_readme() {
 
 ## API 端点
 
-- Manager HTTP: http://localhost:8710
-- Manager RPC: localhost:50051
+- Master HTTP: http://localhost:8710
+- Master RPC: localhost:50051
 
 ## 更多文档
 

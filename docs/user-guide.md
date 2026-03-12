@@ -71,17 +71,17 @@ cmake --version # >= 3.16
 
 ### 1.3 单机部署
 
-单机部署适合开发测试，Manager 和 Worker 运行在同一台机器。
+单机部署适合开发测试，Master 和 Worker 运行在同一台机器。
 
 ```bash
-# 终端 1：启动 Manager
-./build/debug/src/manager/dcp_manager
+# 终端 1：启动 Master
+./build/debug/src/master/dcp_master
 
 # 终端 2：启动 Worker
 ./build/debug/src/worker/dcp_worker
 ```
 
-Manager 默认监听地址：`0.0.0.0:8710`（HTTP + RPC 共用端口）
+Master 默认监听地址：`0.0.0.0:8710`（HTTP + RPC 共用端口）
 
 ### 1.4 集群部署
 
@@ -92,9 +92,9 @@ Manager 默认监听地址：`0.0.0.0:8710`（HTTP + RPC 共用端口）
 编辑 `scripts/deploy/cluster.conf`：
 
 ```ini
-# Manager 节点
-MANAGER_HOST=192.168.1.100
-MANAGER_PORT=8710
+# Master 节点
+MASTER_HOST=192.168.1.100
+MASTER_PORT=8710
 
 # Worker 节点列表
 WORKER_HOSTS=(192.168.1.101 192.168.1.102 192.168.1.103)
@@ -122,8 +122,8 @@ SSH_PORT=22
 #### 手动启动
 
 ```bash
-# 后台启动 Manager
-nohup ./build/release/src/manager/dcp_manager > logs/manager.log 2>&1 &
+# 后台启动 Master
+nohup ./build/release/src/master/dcp_master > logs/master.log 2>&1 &
 
 # 后台启动 Worker
 nohup ./build/release/src/worker/dcp_worker > logs/worker.log 2>&1 &
@@ -132,8 +132,8 @@ nohup ./build/release/src/worker/dcp_worker > logs/worker.log 2>&1 &
 #### 进程检查
 
 ```bash
-# 检查 Manager 进程
-ps aux | grep dcp_manager
+# 检查 Master 进程
+ps aux | grep dcp_master
 
 # 检查端口监听
 netstat -tlnp | grep 8710
@@ -145,10 +145,10 @@ netstat -tlnp | grep 8710
 
 DCP 使用 YAML 配置文件，位于 `config/` 目录下。
 
-### 2.1 Manager 配置（config/manager.yaml）
+### 2.1 Master 配置（config/master.yaml）
 
 ```yaml
-manager:
+master:
   address: "0.0.0.0:8710"     # 监听地址
   store_type: "memory"         # 存储类型（当前仅支持 memory）
   output_dir: "./outputs"      # 结果文件输出目录
@@ -183,8 +183,8 @@ worker:
   endpoint: "127.0.0.1:8720"   # Worker 监听地址（唯一标识）
   version: "v1"                # Worker 版本号
 
-manager:
-  address: "127.0.0.1:8710"   # Manager 服务地址
+master:
+  address: "127.0.0.1:8710"   # Master 服务地址
 
 execution:
   max_concurrency: 4           # 最大并发任务数
@@ -476,12 +476,12 @@ undefined reference to `brpc::Server::Start...'
 ls third_party/lib/$(uname -m)/brpc/
 
 # 检查动态库加载
-ldd build/debug/src/manager/dcp_manager
+ldd build/debug/src/master/dcp_master
 ```
 
 ### 4.2 Worker 注册失败
 
-#### 问题：Worker 无法连接 Manager
+#### 问题：Worker 无法连接 Master
 
 ```
 [ERROR] Failed to register worker: Connection refused
@@ -489,13 +489,13 @@ ldd build/debug/src/manager/dcp_manager
 
 **解决方案**：
 ```bash
-# 检查 Manager 是否运行
-ps aux | grep dcp_manager
+# 检查 Master 是否运行
+ps aux | grep dcp_master
 
 # 检查端口监听
 netstat -tlnp | grep 8710
 
-# 检查 worker.yaml 中 manager.address 配置
+# 检查 worker.yaml 中 master.address 配置
 # 检查防火墙
 sudo ufw status
 ```
@@ -508,7 +508,7 @@ sudo ufw status
 
 **解决方案**：
 - 检查网络延迟
-- 在 `config/manager.yaml` 中增大 `heartbeat.timeout_ms`
+- 在 `config/master.yaml` 中增大 `heartbeat.timeout_ms`
 - 检查 Worker 负载是否过高
 
 ### 4.3 任务执行问题
@@ -536,20 +536,20 @@ Task timeout after 60 seconds
 ```
 
 **解决方案**：
-- 在 `config/manager.yaml` 中增大 `lease.timeout_ms`
+- 在 `config/master.yaml` 中增大 `lease.timeout_ms`
 - 检查 Bellhop 计算复杂度是否过高
 - 查看 Worker 日志排查计算异常
 
 ### 4.4 日志查看
 
-#### Manager 日志
+#### Master 日志
 
 ```bash
 # 前台运行时直接查看输出
-./build/debug/src/manager/dcp_manager
+./build/debug/src/master/dcp_master
 
 # 后台运行时查看日志文件
-tail -f logs/manager.log
+tail -f logs/master.log
 ```
 
 #### Worker 日志

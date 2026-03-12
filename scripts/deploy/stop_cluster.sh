@@ -18,7 +18,7 @@
 # under the License.
 #
 # DCP 集群停止脚本
-# 停止所有 Manager 和 Worker 进程
+# 停止所有 Master 和 Worker 进程
 
 set -e
 
@@ -88,9 +88,9 @@ stop_all() {
         fi
     done
     
-    # 停止 Manager
-    if [ -f "$PID_DIR/manager.pid" ]; then
-        stop_process "manager"
+    # 停止 Master
+    if [ -f "$PID_DIR/master.pid" ]; then
+        stop_process "master"
     fi
     
     echo ""
@@ -103,20 +103,20 @@ usage() {
     echo ""
     echo "选项:"
     echo "  -a, --all       停止所有进程（默认）"
-    echo "  -m, --manager   仅停止 Manager"
+    echo "  -m, --master   仅停止 Master"
     echo "  -w, --worker N  仅停止指定 Worker (如: worker-1)"
     echo "  -h, --help      显示帮助信息"
     echo ""
     echo "示例:"
     echo "  $0              # 停止所有进程"
-    echo "  $0 -m           # 仅停止 Manager"
+    echo "  $0 -m           # 仅停止 Master"
     echo "  $0 -w worker-1  # 仅停止 worker-1"
 }
 
 # 主函数
 main() {
     local stop_all_flag=true
-    local stop_manager_only=false
+    local stop_master_only=false
     local stop_worker_name=""
     
     while [[ $# -gt 0 ]]; do
@@ -125,9 +125,9 @@ main() {
                 stop_all_flag=true
                 shift
                 ;;
-            -m|--manager)
+            -m|--master)
                 stop_all_flag=false
-                stop_manager_only=true
+                stop_master_only=true
                 shift
                 ;;
             -w|--worker)
@@ -147,8 +147,8 @@ main() {
         esac
     done
     
-    if [ "$stop_manager_only" = true ]; then
-        stop_process "manager"
+    if [ "$stop_master_only" = true ]; then
+        stop_process "master"
     elif [ -n "$stop_worker_name" ]; then
         stop_process "$stop_worker_name"
     else

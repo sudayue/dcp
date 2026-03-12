@@ -66,7 +66,7 @@ deploy_package() {
     
     # 创建目录
     mkdir -p "$DEPLOY_ROOT"
-    mkdir -p "$DATA_ROOT/manager"
+    mkdir -p "$DATA_ROOT/master"
     mkdir -p "$BACKUP_ROOT"
     
     # 备份当前版本
@@ -89,7 +89,7 @@ deploy_package() {
     
     # 创建数据目录软链接
     mkdir -p "$target_dir/data"
-    ln -sfn "$DATA_ROOT/manager" "$target_dir/data/manager"
+    ln -sfn "$DATA_ROOT/master" "$target_dir/data/master"
     
     # 设置权限
     chmod +x "$target_dir/bin"/*

@@ -103,15 +103,15 @@ show_overview() {
     echo -e "${BLUE}=== 集群概览 ===${NC}"
     echo ""
     
-    local manager_running=false
+    local master_running=false
     local worker_count=0
     local worker_running=0
     
-    # 检查 Manager
-    if [ -f "$PID_DIR/manager.pid" ]; then
-        local pid=$(cat "$PID_DIR/manager.pid")
+    # 检查 Master
+    if [ -f "$PID_DIR/master.pid" ]; then
+        local pid=$(cat "$PID_DIR/master.pid")
         if kill -0 $pid 2>/dev/null; then
-            manager_running=true
+            master_running=true
         fi
     fi
     
@@ -126,22 +126,22 @@ show_overview() {
         fi
     done
     
-    echo -e "Manager: $([ "$manager_running" = true ] && echo -e "${GREEN}运行中${NC}" || echo -e "${RED}未运行${NC}")"
+    echo -e "Master: $([ "$master_running" = true ] && echo -e "${GREEN}运行中${NC}" || echo -e "${RED}未运行${NC}")"
     echo -e "Worker:  ${worker_running}/${worker_count} 运行中"
     echo ""
 }
 
-# 显示 Manager API 状态
+# 显示 Master API 状态
 show_api_status() {
-    local manager_host=${DCP_MANAGER_HOST:-127.0.0.1}
-    local manager_port=${DCP_MANAGER_HTTP_PORT:-8710}
+    local master_host=${DCP_MASTER_HOST:-127.0.0.1}
+    local master_port=${DCP_MASTER_HTTP_PORT:-8710}
     
     echo -e "${BLUE}=== API 状态 ===${NC}"
     echo ""
     
     # 检查健康检查接口
     if command -v curl &> /dev/null; then
-        local response=$(curl -s -o /dev/null -w "%{http_code}" "http://$manager_host:$manager_port/api/v1/health" 2>/dev/null || echo "000")
+        local response=$(curl -s -o /dev/null -w "%{http_code}" "http://$master_host:$master_port/api/v1/health" 2>/dev/null || echo "000")
         
         if [ "$response" = "200" ]; then
             echo -e "健康检查: ${GREEN}OK (HTTP $response)${NC}"
@@ -183,7 +183,7 @@ usage() {
     echo ""
     echo "示例:"
     echo "  $0               # 显示集群状态"
-    echo "  $0 -l manager    # 查看 Manager 日志"
+    echo "  $0 -l master    # 查看 Master 日志"
     echo "  $0 -l worker-1   # 查看 worker-1 日志"
 }
 
@@ -226,7 +226,7 @@ main() {
         show_recent_logs "$show_logs_name" "$log_lines"
     else
         show_overview
-        show_status "manager"
+        show_status "master"
         
         for pid_file in "$PID_DIR"/worker-*.pid 2>/dev/null; do
             if [ -f "$pid_file" ]; then

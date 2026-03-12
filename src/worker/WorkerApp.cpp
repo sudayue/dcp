@@ -30,7 +30,7 @@ namespace dcp {
  * @param options 配置选项
  */
 WorkerApp::WorkerApp(const Options& options)
-    : m_managerAddress(options.managerAddress),
+    : m_masterAddress(options.masterAddress),
       m_workerEndpoint(options.workerEndpoint),
       m_workerVersion(options.workerVersion),
       m_heartbeatIntervalSec(5),
@@ -49,15 +49,15 @@ WorkerApp::WorkerApp(const Options& options)
  * 构造阶段仅做配置解析，不触发网络请求。
  * 这样单测可按需控制 Start()/RunUntilAskedToQuit() 调用时机。
  *
- * @param managerAddress Manager 地址
+ * @param masterAddress Master 地址
  * @param workerEndpoint Worker endpoint
  * @param workerVersion Worker 版本
  */
 WorkerApp::WorkerApp(
-    const std::string& managerAddress,
+    const std::string& masterAddress,
     const std::string& workerEndpoint,
     const std::string& workerVersion)
-    : m_managerAddress(managerAddress.empty() ? "127.0.0.1:8710" : managerAddress),
+    : m_masterAddress(masterAddress.empty() ? "127.0.0.1:8710" : masterAddress),
       m_workerEndpoint(workerEndpoint.empty() ? "127.0.0.1:8720" : workerEndpoint),
       m_workerVersion(workerVersion.empty() ? "v1" : workerVersion),
       m_heartbeatIntervalSec(5),
@@ -76,11 +76,11 @@ WorkerApp::WorkerApp(
  *
  * 执行流程：
  * 1. 幂等检查：避免重复初始化 channel 与 runtime
- * 2. 建立到 manager 的 southbound RPC 连接
+ * 2. 建立到 master 的 southbound RPC 连接
  * 3. 组装 worker 执行运行时
  * 4. 注册 worker
  * 5. 发送首次心跳
- * 6. 启动 RPC Server，用于接收 Manager 的任务调用
+ * 6. 启动 RPC Server，用于接收 Master 的任务调用
  */
 std::string WorkerApp::Start() {
     // 幂等启动：避免重复初始化 channel 与 runtime。
@@ -88,8 +88,8 @@ std::string WorkerApp::Start() {
         return "OK";
     }
 
-    // 第一步：建立到 manager 的 southbound RPC 连接。
-    if (!m_schedulerClient.Init(m_managerAddress)) {
+    // 第一步：建立到 master 的 southbound RPC 连接。
+    if (!m_schedulerClient.Init(m_masterAddress)) {
         return "INIT_SCHEDULER_CLIENT_FAILED";
     }
 
@@ -102,7 +102,7 @@ std::string WorkerApp::Start() {
             m_bellhopAdapter,
             m_maxConcurrency));
 
-    // 第三步：注册 worker，拿到 manager 分配的心跳周期建议。
+    // 第三步：注册 worker，拿到 master 分配的心跳周期建议。
     const SimpleError registerError = m_workerRuntime->Register();
     if (registerError.code != 0) {
         return "REGISTER_FAILED";
@@ -118,7 +118,7 @@ std::string WorkerApp::Start() {
         return "HEARTBEAT_FAILED";
     }
 
-    // 第五步：启动 RPC Server，用于接收 Manager 的任务调用
+    // 第五步：启动 RPC Server，用于接收 Master 的任务调用
     m_rpcServer.reset(new brpc::Server());
     m_workerService.reset(new WorkerServiceImpl(&m_bellhopAdapter, m_workerRuntime.get()));
 
@@ -138,7 +138,7 @@ std::string WorkerApp::Start() {
     m_workerEndpoint = butil::endpoint2str(endpoint).c_str();
     LOG(INFO) << "RPC server started on: " << m_workerEndpoint;
 
-    // 第六步：更新注册信息，告知 Manager 新的 endpoint
+    // 第六步：更新注册信息，告知 Master 新的 endpoint
     // TODO: 可以选择再次调用 Register 或通过其他方式更新
 
     m_started = true;
@@ -169,7 +169,7 @@ void WorkerApp::DoHeartbeat() {
     const SimpleError err = m_workerRuntime->SendHeartbeat(runningCount, idleCount);
 
     if (err.code == 1002) {
-        LOG(WARNING) << "Worker not found in Manager, re-registering...";
+        LOG(WARNING) << "Worker not found in Master, re-registering...";
         const SimpleError regErr = m_workerRuntime->Register();
         if (regErr.code == 0) {
             LOG(INFO) << "Re-registration successful";

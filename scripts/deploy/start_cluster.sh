@@ -18,7 +18,7 @@
 # under the License.
 #
 # DCP 集群启动脚本
-# 启动 1 个 Manager + N 个 Worker
+# 启动 1 个 Master + N 个 Worker
 
 set -e
 
@@ -42,12 +42,12 @@ LOG_DIR="$DEPLOY_DIR/logs"
 
 # 解析配置文件
 parse_config() {
-    # Manager 配置
-    MANAGER_HOST=$(grep -E "^host\s*=" "$CONFIG_FILE" | head -1 | cut -d'=' -f2 | tr -d ' ')
-    MANAGER_HTTP_PORT=$(grep -E "^http_port\s*=" "$CONFIG_FILE" | head -1 | cut -d'=' -f2 | tr -d ' ')
-    MANAGER_RPC_PORT=$(grep -E "^rpc_port\s*=" "$CONFIG_FILE" | head -1 | cut -d'=' -f2 | tr -d ' ')
-    MANAGER_DATA_DIR=$(grep -E "^data_dir\s*=" "$CONFIG_FILE" | head -1 | cut -d'=' -f2 | tr -d ' ')
-    MANAGER_STORE_TYPE=$(grep -E "^store_type\s*=" "$CONFIG_FILE" | head -1 | cut -d'=' -f2 | tr -d ' ')
+    # Master 配置
+    MASTER_HOST=$(grep -E "^host\s*=" "$CONFIG_FILE" | head -1 | cut -d'=' -f2 | tr -d ' ')
+    MASTER_HTTP_PORT=$(grep -E "^http_port\s*=" "$CONFIG_FILE" | head -1 | cut -d'=' -f2 | tr -d ' ')
+    MASTER_RPC_PORT=$(grep -E "^rpc_port\s*=" "$CONFIG_FILE" | head -1 | cut -d'=' -f2 | tr -d ' ')
+    MASTER_DATA_DIR=$(grep -E "^data_dir\s*=" "$CONFIG_FILE" | head -1 | cut -d'=' -f2 | tr -d ' ')
+    MASTER_STORE_TYPE=$(grep -E "^store_type\s*=" "$CONFIG_FILE" | head -1 | cut -d'=' -f2 | tr -d ' ')
     
     # Worker 默认配置
     WORKER_COUNT=$(grep -E "^count\s*=" "$CONFIG_FILE" | head -1 | cut -d'=' -f2 | tr -d ' ')
@@ -57,11 +57,11 @@ parse_config() {
     HEARTBEAT_INTERVAL=$(grep -E "^heartbeat_interval\s*=" "$CONFIG_FILE" | head -1 | cut -d'=' -f2 | tr -d ' ')
     
     # 默认值
-    MANAGER_HOST=${MANAGER_HOST:-127.0.0.1}
-    MANAGER_HTTP_PORT=${MANAGER_HTTP_PORT:-8710}
-    MANAGER_RPC_PORT=${MANAGER_RPC_PORT:-50051}
-    MANAGER_DATA_DIR=${MANAGER_DATA_DIR:-/var/lib/dcp/manager}
-    MANAGER_STORE_TYPE=${MANAGER_STORE_TYPE:-memory}
+    MASTER_HOST=${MASTER_HOST:-127.0.0.1}
+    MASTER_HTTP_PORT=${MASTER_HTTP_PORT:-8710}
+    MASTER_RPC_PORT=${MASTER_RPC_PORT:-50051}
+    MASTER_DATA_DIR=${MASTER_DATA_DIR:-/var/lib/dcp/master}
+    MASTER_STORE_TYPE=${MASTER_STORE_TYPE:-memory}
     WORKER_COUNT=${WORKER_COUNT:-3}
     BASE_HTTP_PORT=${BASE_HTTP_PORT:-8711}
     BASE_RPC_PORT=${BASE_RPC_PORT:-50052}
@@ -73,7 +73,7 @@ parse_config() {
 setup_dirs() {
     mkdir -p "$PID_DIR"
     mkdir -p "$LOG_DIR"
-    mkdir -p "$MANAGER_DATA_DIR"
+    mkdir -p "$MASTER_DATA_DIR"
 }
 
 # 检查端口是否被占用
@@ -85,49 +85,49 @@ check_port() {
     return 0
 }
 
-# 启动 Manager
-start_manager() {
-    echo -e "${GREEN}[Manager] 正在启动...${NC}"
+# 启动 Master
+start_master() {
+    echo -e "${GREEN}[Master] 正在启动...${NC}"
     
     # 检查端口
-    if ! check_port $MANAGER_HTTP_PORT; then
-        echo -e "${RED}[Manager] 端口 $MANAGER_HTTP_PORT 已被占用${NC}"
+    if ! check_port $MASTER_HTTP_PORT; then
+        echo -e "${RED}[Master] 端口 $MASTER_HTTP_PORT 已被占用${NC}"
         exit 1
     fi
     
     # 查找可执行文件
-    local manager_bin="$PROJECT_ROOT/output/bin/dcp_manager"
-    if [ ! -f "$manager_bin" ]; then
-        manager_bin="$PROJECT_ROOT/build/bin/dcp_manager"
+    local master_bin="$PROJECT_ROOT/output/bin/dcp_master"
+    if [ ! -f "$master_bin" ]; then
+        master_bin="$PROJECT_ROOT/build/bin/dcp_master"
     fi
-    if [ ! -f "$manager_bin" ]; then
-        echo -e "${RED}[Manager] 找不到可执行文件 dcp_manager${NC}"
+    if [ ! -f "$master_bin" ]; then
+        echo -e "${RED}[Master] 找不到可执行文件 dcp_master${NC}"
         echo "请先编译项目: cd $PROJECT_ROOT && cmake --build build"
         exit 1
     fi
     
     # 设置环境变量
-    export DCP_MANAGER_HTTP_ADDR="$MANAGER_HOST:$MANAGER_HTTP_PORT"
-    export DCP_MANAGER_RPC_ADDR="$MANAGER_HOST:$MANAGER_RPC_PORT"
-    export DCP_MANAGER_DATA_DIR="$MANAGER_DATA_DIR"
-    export DCP_MANAGER_STORE_TYPE="$MANAGER_STORE_TYPE"
-    export DCP_DB_PATH="$MANAGER_DATA_DIR/dcp.db"
+    export DCP_MASTER_HTTP_ADDR="$MASTER_HOST:$MASTER_HTTP_PORT"
+    export DCP_MASTER_RPC_ADDR="$MASTER_HOST:$MASTER_RPC_PORT"
+    export DCP_MASTER_DATA_DIR="$MASTER_DATA_DIR"
+    export DCP_MASTER_STORE_TYPE="$MASTER_STORE_TYPE"
+    export DCP_DB_PATH="$MASTER_DATA_DIR/dcp.db"
     
-    # 启动 Manager
-    nohup "$manager_bin" > "$LOG_DIR/manager.log" 2>&1 &
+    # 启动 Master
+    nohup "$master_bin" > "$LOG_DIR/master.log" 2>&1 &
     local pid=$!
-    echo $pid > "$PID_DIR/manager.pid"
+    echo $pid > "$PID_DIR/master.pid"
     
     sleep 2
     
     # 检查是否启动成功
     if kill -0 $pid 2>/dev/null; then
-        echo -e "${GREEN}[Manager] 启动成功 (PID: $pid)${NC}"
-        echo "  HTTP: http://$MANAGER_HOST:$MANAGER_HTTP_PORT"
-        echo "  RPC: $MANAGER_HOST:$MANAGER_RPC_PORT"
-        echo "  日志: $LOG_DIR/manager.log"
+        echo -e "${GREEN}[Master] 启动成功 (PID: $pid)${NC}"
+        echo "  HTTP: http://$MASTER_HOST:$MASTER_HTTP_PORT"
+        echo "  RPC: $MASTER_HOST:$MASTER_RPC_PORT"
+        echo "  日志: $LOG_DIR/master.log"
     else
-        echo -e "${RED}[Manager] 启动失败，请检查日志: $LOG_DIR/manager.log${NC}"
+        echo -e "${RED}[Master] 启动失败，请检查日志: $LOG_DIR/master.log${NC}"
         exit 1
     fi
 }
@@ -172,7 +172,7 @@ start_workers() {
         export DCP_WORKER_ID="$worker_id"
         export DCP_WORKER_HTTP_ADDR="127.0.0.1:$http_port"
         export DCP_WORKER_RPC_ADDR="127.0.0.1:$rpc_port"
-        export DCP_MANAGER_RPC_ADDR="$MANAGER_HOST:$MANAGER_RPC_PORT"
+        export DCP_MASTER_RPC_ADDR="$MASTER_HOST:$MASTER_RPC_PORT"
         export DCP_WORKER_SLOTS="$slots"
         export DCP_WORKER_LABELS="$labels"
         export DCP_HEARTBEAT_INTERVAL="$HEARTBEAT_INTERVAL"
@@ -198,19 +198,19 @@ usage() {
     echo ""
     echo "选项:"
     echo "  -c, --config FILE  配置文件路径 (默认: scripts/deploy/cluster.conf)"
-    echo "  -m, --manager      仅启动 Manager"
+    echo "  -m, --master      仅启动 Master"
     echo "  -w, --workers      仅启动 Worker"
     echo "  -h, --help         显示帮助信息"
     echo ""
     echo "示例:"
     echo "  $0                          # 启动完整集群"
-    echo "  $0 -m                       # 仅启动 Manager"
+    echo "  $0 -m                       # 仅启动 Master"
     echo "  $0 -c /path/to/cluster.conf # 使用自定义配置"
 }
 
 # 主函数
 main() {
-    local start_manager_only=false
+    local start_master_only=false
     local start_workers_only=false
     
     while [[ $# -gt 0 ]]; do
@@ -219,8 +219,8 @@ main() {
                 CONFIG_FILE="$2"
                 shift 2
                 ;;
-            -m|--manager)
-                start_manager_only=true
+            -m|--master)
+                start_master_only=true
                 shift
                 ;;
             -w|--workers)
@@ -253,10 +253,10 @@ main() {
     
     if [ "$start_workers_only" = true ]; then
         start_workers
-    elif [ "$start_manager_only" = true ]; then
-        start_manager
+    elif [ "$start_master_only" = true ]; then
+        start_master
     else
-        start_manager
+        start_master
         start_workers
     fi
     

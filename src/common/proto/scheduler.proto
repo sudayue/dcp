@@ -122,7 +122,7 @@ message CancelJobResponse {
 
 // ==================== 服务定义 ====================
 
-// SchedulerService 已合并到 ManagerHttpService，此处仅保留 WorkerService。
+// SchedulerService 已合并到 MasterHttpService，此处仅保留 WorkerService。
 
 service WorkerService {
     rpc ExecuteTask(ExecuteTaskRequest) returns (ExecuteTaskResponse);

@@ -1,8 +1,8 @@
-# common 负责沉淀跨模块共享能力，输出静态库供 manager/worker 复用。
+# common 负责沉淀跨模块共享能力，输出静态库供 master/worker 复用。
 # 所有 proto 文件在本层统一编译，避免重复链接符号。
 find_package(Protobuf REQUIRED)
 
-# scheduler.proto: 统一调度服务定义（合并原 common.proto, manager_rpc.proto, worker_rpc.proto）
+# scheduler.proto: 统一调度服务定义（合并原 common.proto, master_rpc.proto, worker_rpc.proto）
 set(DCP_SCHEDULER_PROTO "${CMAKE_CURRENT_SOURCE_DIR}/proto/scheduler.proto")
 protobuf_generate_cpp(DCP_SCHEDULER_PROTO_SRCS DCP_SCHEDULER_PROTO_HDRS ${DCP_SCHEDULER_PROTO})
 

@@ -2,7 +2,7 @@
  * @file ConfigLoader.cpp
  * @brief 配置文件加载器实现
  *
- * 从 YAML 文件加载 Manager/Worker 配置，仅加载必要参数。
+ * 从 YAML 文件加载 Master/Worker 配置，仅加载必要参数。
  */
 
 #include "config/ConfigLoader.h"
@@ -30,8 +30,8 @@ void ConfigLoader::LoadLoggingConfig(const YAML::Node& yaml, LoggingConfig& conf
     LoadField(log, "dir", config.dir);
 }
 
-ManagerConfig ConfigLoader::LoadManagerConfig(const std::string& configPath) {
-    ManagerConfig config;
+MasterConfig ConfigLoader::LoadMasterConfig(const std::string& configPath) {
+    MasterConfig config;
 
     if (!configPath.empty() && FileExists(configPath)) {
         try {
@@ -53,7 +53,7 @@ ManagerConfig ConfigLoader::LoadManagerConfig(const std::string& configPath) {
             }
 
             LoadLoggingConfig(yaml, config.logging);
-            LOG(INFO) << "Loaded manager config from: " << configPath;
+            LOG(INFO) << "Loaded master config from: " << configPath;
 
         } catch (const std::exception& e) {
             LOG(ERROR) << "Failed to parse YAML config: " << e.what();
@@ -76,8 +76,8 @@ WorkerConfig ConfigLoader::LoadWorkerConfig(const std::string& configPath) {
             if (yaml["worker"]) {
                 LoadField(yaml["worker"], "endpoint", config.worker.endpoint);
             }
-            if (yaml["manager"]) {
-                LoadField(yaml["manager"], "address", config.manager.address);
+            if (yaml["master"]) {
+                LoadField(yaml["master"], "address", config.master.address);
             }
 
             // 加载治理配置

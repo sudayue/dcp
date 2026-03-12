@@ -1,10 +1,10 @@
 # src 目录是项目业务代码入口：
-# common 先构建静态库，manager/worker 再依赖 common 进行链接。
+# common 先构建静态库，master/worker 再依赖 common 进行链接。
 
 # 设置 protobuf import 搜索路径，让 proto 文件可以跨目录 import
 set(PROTOBUF_IMPORT_DIRS "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/common/proto")
 
 add_subdirectory(common)
-add_subdirectory(manager)
+add_subdirectory(master)
 add_subdirectory(worker)
 add_subdirectory(algorithm)

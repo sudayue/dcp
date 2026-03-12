@@ -8,7 +8,7 @@
  * - API 接口调用
  *
  * BrpcSchedulerClient 实现 WorkerSchedulerApi 接口，
- * 通过 baidu_std RPC 与 Manager 的 ManagerHttpService 通信。
+ * 通过 baidu_std RPC 与 Master 的 MasterHttpService 通信。
  */
 
 #include <gtest/gtest.h>

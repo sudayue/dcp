@@ -14,7 +14,7 @@ namespace dcp {
 
 BrpcSchedulerClient::BrpcSchedulerClient() : m_lastHeartbeatIntervalSec(5) {}
 
-bool BrpcSchedulerClient::Init(const std::string& managerAddress) {
+bool BrpcSchedulerClient::Init(const std::string& masterAddress) {
     brpc::ChannelOptions options;
     options.protocol = "baidu_std";
     options.timeout_ms = 3000;
@@ -22,7 +22,7 @@ bool BrpcSchedulerClient::Init(const std::string& managerAddress) {
 
     // ==================== 高可用配置 ====================
 
-    // 启用熔断器：Manager 故障时自动隔离
+    // 启用熔断器：Master 故障时自动隔离
     options.enable_circuit_breaker = true;
 
     // 增加重试次数：提升注册/心跳成功率
@@ -32,13 +32,13 @@ bool BrpcSchedulerClient::Init(const std::string& managerAddress) {
     options.hc_option.health_check_path = "/health";
     options.hc_option.health_check_timeout_ms = 500;
 
-    if (m_channel.Init(managerAddress.c_str(), &options) != 0) {
+    if (m_channel.Init(masterAddress.c_str(), &options) != 0) {
         return false;
     }
 
-    m_stub = std::make_unique<dcp::v1::ManagerHttpService_Stub>(&m_channel);
+    m_stub = std::make_unique<dcp::v1::MasterHttpService_Stub>(&m_channel);
 
-    LOG(INFO) << "BrpcSchedulerClient initialized: manager=" << managerAddress
+    LOG(INFO) << "BrpcSchedulerClient initialized: master=" << masterAddress
               << ", circuit_breaker=enabled, max_retry=3, health_check=/health";
     return true;
 }

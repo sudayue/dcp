@@ -38,10 +38,10 @@ void CleanupTempFile(const std::string& path) {
 
 }  // anonymous namespace
 
-// ==================== ManagerConfig 默认值测试 ====================
+// ==================== MasterConfig 默认值测试 ====================
 
-TEST(ConfigLoaderTest, ManagerConfig_DefaultValues) {
-    ManagerConfig config = ConfigLoader::LoadManagerConfig("");
+TEST(ConfigLoaderTest, MasterConfig_DefaultValues) {
+    MasterConfig config = ConfigLoader::LoadMasterConfig("");
 
     // 默认值检查
     EXPECT_EQ(config.port, 8710);
@@ -49,15 +49,15 @@ TEST(ConfigLoaderTest, ManagerConfig_DefaultValues) {
     EXPECT_EQ(config.logging.dir, "./logs");
 }
 
-TEST(ConfigLoaderTest, ManagerConfig_MissingFile) {
+TEST(ConfigLoaderTest, MasterConfig_MissingFile) {
     // 加载不存在的文件应返回默认配置
-    ManagerConfig config = ConfigLoader::LoadManagerConfig("/nonexistent/path/config.yaml");
+    MasterConfig config = ConfigLoader::LoadMasterConfig("/nonexistent/path/config.yaml");
 
     EXPECT_EQ(config.port, 8710);
     EXPECT_EQ(config.logging.level, "INFO");
 }
 
-TEST(ConfigLoaderTest, ManagerConfig_ValidFile) {
+TEST(ConfigLoaderTest, MasterConfig_ValidFile) {
     std::string yamlContent = R"(
 port: 9000
 logging:
@@ -66,7 +66,7 @@ logging:
 )";
     std::string configPath = CreateTempConfigFile(yamlContent);
 
-    ManagerConfig config = ConfigLoader::LoadManagerConfig(configPath);
+    MasterConfig config = ConfigLoader::LoadMasterConfig(configPath);
 
     EXPECT_EQ(config.port, 9000);
     EXPECT_EQ(config.logging.level, "DEBUG");
@@ -75,13 +75,13 @@ logging:
     CleanupTempFile(configPath);
 }
 
-TEST(ConfigLoaderTest, ManagerConfig_PartialFields) {
+TEST(ConfigLoaderTest, MasterConfig_PartialFields) {
     std::string yamlContent = R"(
 port: 9100
 )";
     std::string configPath = CreateTempConfigFile(yamlContent);
 
-    ManagerConfig config = ConfigLoader::LoadManagerConfig(configPath);
+    MasterConfig config = ConfigLoader::LoadMasterConfig(configPath);
 
     EXPECT_EQ(config.port, 9100);
     // 日志配置应使用默认值
@@ -91,7 +91,7 @@ port: 9100
     CleanupTempFile(configPath);
 }
 
-TEST(ConfigLoaderTest, ManagerConfig_InvalidYaml) {
+TEST(ConfigLoaderTest, MasterConfig_InvalidYaml) {
     std::string yamlContent = R"(
 port: [invalid
   broken yaml
@@ -99,7 +99,7 @@ port: [invalid
     std::string configPath = CreateTempConfigFile(yamlContent);
 
     // 无效 YAML 应返回默认配置或不崩溃
-    ManagerConfig config = ConfigLoader::LoadManagerConfig(configPath);
+    MasterConfig config = ConfigLoader::LoadMasterConfig(configPath);
 
     // 验证不会崩溃，使用默认值
     EXPECT_TRUE(config.port == 8710 || config.port != 0);
@@ -114,7 +114,7 @@ TEST(ConfigLoaderTest, WorkerConfig_DefaultValues) {
 
     // 默认值检查
     EXPECT_EQ(config.worker.endpoint, "127.0.0.1:8720");
-    EXPECT_EQ(config.manager.address, "127.0.0.1:8710");
+    EXPECT_EQ(config.master.address, "127.0.0.1:8710");
     EXPECT_EQ(config.logging.level, "INFO");
     EXPECT_EQ(config.logging.dir, "./logs");
 }
@@ -123,14 +123,14 @@ TEST(ConfigLoaderTest, WorkerConfig_MissingFile) {
     WorkerConfig config = ConfigLoader::LoadWorkerConfig("/nonexistent/path/config.yaml");
 
     EXPECT_EQ(config.worker.endpoint, "127.0.0.1:8720");
-    EXPECT_EQ(config.manager.address, "127.0.0.1:8710");
+    EXPECT_EQ(config.master.address, "127.0.0.1:8710");
 }
 
 TEST(ConfigLoaderTest, WorkerConfig_ValidFile) {
     std::string yamlContent = R"(
 worker:
   endpoint: "192.168.1.100:9000"
-manager:
+master:
   address: "192.168.1.1:8710"
 logging:
   level: WARNING
@@ -141,7 +141,7 @@ logging:
     WorkerConfig config = ConfigLoader::LoadWorkerConfig(configPath);
 
     EXPECT_EQ(config.worker.endpoint, "192.168.1.100:9000");
-    EXPECT_EQ(config.manager.address, "192.168.1.1:8710");
+    EXPECT_EQ(config.master.address, "192.168.1.1:8710");
     EXPECT_EQ(config.logging.level, "WARNING");
     EXPECT_EQ(config.logging.dir, "/var/log/worker");
 
@@ -159,7 +159,7 @@ worker:
 
     EXPECT_EQ(config.worker.endpoint, "10.0.0.1:8080");
     // 其他字段应使用默认值
-    EXPECT_EQ(config.manager.address, "127.0.0.1:8710");
+    EXPECT_EQ(config.master.address, "127.0.0.1:8710");
     EXPECT_EQ(config.logging.level, "INFO");
 
     CleanupTempFile(configPath);
@@ -183,10 +183,10 @@ worker:
 
 // ==================== 边界条件测试 ====================
 
-TEST(ConfigLoaderTest, ManagerConfig_EmptyFile) {
+TEST(ConfigLoaderTest, MasterConfig_EmptyFile) {
     std::string configPath = CreateTempConfigFile("");
 
-    ManagerConfig config = ConfigLoader::LoadManagerConfig(configPath);
+    MasterConfig config = ConfigLoader::LoadMasterConfig(configPath);
 
     // 空文件应返回默认配置
     EXPECT_EQ(config.port, 8710);
@@ -201,12 +201,12 @@ TEST(ConfigLoaderTest, WorkerConfig_EmptyFile) {
     WorkerConfig config = ConfigLoader::LoadWorkerConfig(configPath);
 
     EXPECT_EQ(config.worker.endpoint, "127.0.0.1:8720");
-    EXPECT_EQ(config.manager.address, "127.0.0.1:8710");
+    EXPECT_EQ(config.master.address, "127.0.0.1:8710");
 
     CleanupTempFile(configPath);
 }
 
-TEST(ConfigLoaderTest, ManagerConfig_ExtraFields) {
+TEST(ConfigLoaderTest, MasterConfig_ExtraFields) {
     std::string yamlContent = R"(
 port: 8711
 unknown_field: "should be ignored"
@@ -217,7 +217,7 @@ logging:
     std::string configPath = CreateTempConfigFile(yamlContent);
 
     // 额外字段应被忽略
-    ManagerConfig config = ConfigLoader::LoadManagerConfig(configPath);
+    MasterConfig config = ConfigLoader::LoadMasterConfig(configPath);
 
     EXPECT_EQ(config.port, 8711);
     EXPECT_EQ(config.logging.level, "INFO");

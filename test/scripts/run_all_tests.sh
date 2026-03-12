@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # DCP 完整测试运行脚本
-# 用于编译和运行所有 DCP 测试（Common, Manager, Worker, HTTP, Bellhop）
+# 用于编译和运行所有 DCP 测试（Common, Master, Worker, HTTP, Bellhop）
 #
 
 set -e
@@ -75,7 +75,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --unit-only         仅运行单元测试"
             echo "  --integration-only  仅运行集成测试"
             echo "  --system-only       仅运行系统测试"
-            echo "  --module <name>     仅运行指定模块（common/manager/worker/http/bellhop）"
+            echo "  --module <name>     仅运行指定模块（common/master/worker/http/bellhop）"
             echo "  --verbose, -v       显示详细输出"
             echo "  --coverage          生成覆盖率报告"
             echo "  --help, -h          显示此帮助信息"
@@ -133,14 +133,14 @@ SMOKE_TESTS="dcp_smoke_test"
 # Common 模块单元测试
 COMMON_TESTS="dcp_common_id_generator_test dcp_common_model_validation_test dcp_common_config_loader_test dcp_common_shard_policy_test"
 
-# Manager 模块单元测试
-MANAGER_UNIT_TESTS="dcp_manager_service_test dcp_manager_ha_config_test dcp_manager_job_runtime_test"
+# Master 模块单元测试
+MASTER_UNIT_TESTS="dcp_master_service_test dcp_master_ha_config_test dcp_master_job_runtime_test"
 
-# Manager 模块集成测试
-MANAGER_INTEGRATION_TESTS="dcp_manager_scheduler_workflow_test dcp_manager_cancel_flow_test dcp_manager_http_service_test dcp_manager_restful_routing_test dcp_manager_circuit_breaker_test"
+# Master 模块集成测试
+MASTER_INTEGRATION_TESTS="dcp_master_scheduler_workflow_test dcp_master_cancel_flow_test dcp_master_http_service_test dcp_master_restful_routing_test dcp_master_circuit_breaker_test"
 
-# Manager 模块系统测试
-MANAGER_SYSTEM_TESTS="dcp_manager_end_to_end_test dcp_manager_ha_e2e_test"
+# Master 模块系统测试
+MASTER_SYSTEM_TESTS="dcp_master_end_to_end_test dcp_master_ha_e2e_test"
 
 # Worker 模块单元测试
 WORKER_UNIT_TESTS="dcp_worker_bellhop_adapter_test dcp_worker_runtime_test dcp_worker_brpc_scheduler_client_test"
@@ -151,14 +151,14 @@ WORKER_INTEGRATION_TESTS="dcp_worker_execution_test"
 # Bellhop 算法测试
 BELLHOP_TESTS="dcp_bellhop_interface_test dcp_bellhop_params_test dcp_bellhop_calculation_test dcp_bellhop_e2e_test"
 
-# 合并所有 Manager 测试
-MANAGER_TESTS="$MANAGER_UNIT_TESTS $MANAGER_INTEGRATION_TESTS $MANAGER_SYSTEM_TESTS"
+# 合并所有 Master 测试
+MASTER_TESTS="$MASTER_UNIT_TESTS $MASTER_INTEGRATION_TESTS $MASTER_SYSTEM_TESTS"
 
 # 合并所有 Worker 测试
 WORKER_TESTS="$WORKER_UNIT_TESTS $WORKER_INTEGRATION_TESTS"
 
 # 所有测试
-ALL_TESTS="$SMOKE_TESTS $COMMON_TESTS $MANAGER_TESTS $WORKER_TESTS $BELLHOP_TESTS"
+ALL_TESTS="$SMOKE_TESTS $COMMON_TESTS $MASTER_TESTS $WORKER_TESTS $BELLHOP_TESTS"
 
 # 根据 module 参数筛选
 if [ ! -z "$RUN_MODULE" ]; then
@@ -166,8 +166,8 @@ if [ ! -z "$RUN_MODULE" ]; then
         common)
             ALL_TESTS="$COMMON_TESTS"
             ;;
-        manager)
-            ALL_TESTS="$MANAGER_TESTS"
+        master)
+            ALL_TESTS="$MASTER_TESTS"
             ;;
         worker)
             ALL_TESTS="$WORKER_TESTS"
@@ -227,8 +227,8 @@ run_test() {
     # 根据测试名称确定路径
     if [[ $test_name == dcp_common_* ]]; then
         test_binary="${BUILD_DIR}/test/common/${test_name}"
-    elif [[ $test_name == dcp_manager_* ]]; then
-        test_binary="${BUILD_DIR}/test/manager/${test_name}"
+    elif [[ $test_name == dcp_master_* ]]; then
+        test_binary="${BUILD_DIR}/test/master/${test_name}"
     elif [[ $test_name == dcp_worker_* ]]; then
         test_binary="${BUILD_DIR}/test/worker/${test_name}"
     elif [[ $test_name == dcp_bellhop_* ]]; then
@@ -280,17 +280,17 @@ if [ -z "$RUN_MODULE" ] || [ "$RUN_MODULE" = "common" ]; then
     done
 fi
 
-# 运行 Manager 模块测试
-if [ -z "$RUN_MODULE" ] || [ "$RUN_MODULE" = "manager" ]; then
+# 运行 Master 模块测试
+if [ -z "$RUN_MODULE" ] || [ "$RUN_MODULE" = "master" ]; then
     echo ""
     echo "=========================================="
-    echo "Manager 模块测试"
+    echo "Master 模块测试"
     echo "=========================================="
     reset_workers_list
 
     # 单元测试
     if [ "$RUN_UNIT" = "true" ]; then
-        for test in $MANAGER_UNIT_TESTS; do
+        for test in $MASTER_UNIT_TESTS; do
             TOTAL_TESTS=$((TOTAL_TESTS + 1))
             if run_test "$test" "unit"; then
                 PASSED_TESTS=$((PASSED_TESTS + 1))
@@ -302,7 +302,7 @@ if [ -z "$RUN_MODULE" ] || [ "$RUN_MODULE" = "manager" ]; then
     
     # 集成测试
     if [ "$RUN_INTEGRATION" = "true" ]; then
-        for test in $MANAGER_INTEGRATION_TESTS; do
+        for test in $MASTER_INTEGRATION_TESTS; do
             TOTAL_TESTS=$((TOTAL_TESTS + 1))
             if run_test "$test" "integration"; then
                 PASSED_TESTS=$((PASSED_TESTS + 1))
@@ -314,7 +314,7 @@ if [ -z "$RUN_MODULE" ] || [ "$RUN_MODULE" = "manager" ]; then
     
     # 系统测试
     if [ "$RUN_SYSTEM" = "true" ]; then
-        for test in $MANAGER_SYSTEM_TESTS; do
+        for test in $MASTER_SYSTEM_TESTS; do
             TOTAL_TESTS=$((TOTAL_TESTS + 1))
             if run_test "$test" "system"; then
                 PASSED_TESTS=$((PASSED_TESTS + 1))

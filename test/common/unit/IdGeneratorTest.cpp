@@ -106,7 +106,7 @@ TEST(IdGeneratorTest, GenerateRequestId_Uniqueness) {
     const int count = 500;
     
     for (int i = 0; i < count; ++i) {
-        std::string requestId = GenerateRequestId("manager");
+        std::string requestId = GenerateRequestId("master");
         requestIds.insert(requestId);
     }
     
@@ -117,11 +117,11 @@ TEST(IdGeneratorTest, GenerateRequestId_Uniqueness) {
 
 TEST(IdGeneratorTest, GenerateRequestId_DifferentSources) {
     // 测试不同源生成的 ID 应该包含对应的源名
-    std::string req1 = GenerateRequestId("manager");
+    std::string req1 = GenerateRequestId("master");
     std::string req2 = GenerateRequestId("worker");
     std::string req3 = GenerateRequestId("http");
     
-    EXPECT_NE(req1.find("req-manager-"), std::string::npos);
+    EXPECT_NE(req1.find("req-master-"), std::string::npos);
     EXPECT_NE(req2.find("req-worker-"), std::string::npos);
     EXPECT_NE(req3.find("req-http-"), std::string::npos);
     

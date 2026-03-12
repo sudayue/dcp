@@ -12,7 +12,7 @@
  */
 
 #include <gtest/gtest.h>
-#include "ManagerService.h"
+#include "MasterService.h"
 #include "runtime/WorkerRuntime.h"
 #include "runtime/BrpcSchedulerClient.h"
 #include "adapter/BellhopAdapter.h"
@@ -36,7 +36,7 @@ static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 // ==================== Worker 心跳和状态测试 ====================
 
 TEST(WorkerExecutionTest, WorkerCanRegisterAndHeartbeat) {
-    ManagerService manager(&kTestChannelOpts);
+    MasterService master(&kTestChannelOpts);
 
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_execution_test";
@@ -44,7 +44,7 @@ TEST(WorkerExecutionTest, WorkerCanRegisterAndHeartbeat) {
     std::filesystem::remove_all(outputDir, ec);
 
     const BellhopAdapter adapter(outputDir.string());
-    WorkerRuntime workerRuntime("127.0.0.1:9101", "v1", &manager, adapter);
+    WorkerRuntime workerRuntime("127.0.0.1:9101", "v1", &master, adapter);
 
     const auto registerError = workerRuntime.Register();
     ASSERT_EQ(registerError.code, 0);
@@ -56,7 +56,7 @@ TEST(WorkerExecutionTest, WorkerCanRegisterAndHeartbeat) {
 }
 
 TEST(WorkerExecutionTest, WorkerHeartbeatUpdatesOnlineStatus) {
-    ManagerService manager(&kTestChannelOpts);
+    MasterService master(&kTestChannelOpts);
 
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_heartbeat_test";
@@ -64,24 +64,24 @@ TEST(WorkerExecutionTest, WorkerHeartbeatUpdatesOnlineStatus) {
     std::filesystem::remove_all(outputDir, ec);
 
     const BellhopAdapter adapter(outputDir.string());
-    WorkerRuntime workerRuntime("127.0.0.1:9103", "v1", &manager, adapter);
+    WorkerRuntime workerRuntime("127.0.0.1:9103", "v1", &master, adapter);
 
     workerRuntime.Register();
 
     WorkerSnapshot snap;
-    bool found = manager.GetJobRuntime()->QueryWorker("127.0.0.1:9103", &snap);
+    bool found = master.GetJobRuntime()->QueryWorker("127.0.0.1:9103", &snap);
     EXPECT_TRUE(found && snap.online);
 
     workerRuntime.SendHeartbeat(0, 1);
 
-    found = manager.GetJobRuntime()->QueryWorker("127.0.0.1:9103", &snap);
+    found = master.GetJobRuntime()->QueryWorker("127.0.0.1:9103", &snap);
     EXPECT_TRUE(found && snap.online);
 
     std::filesystem::remove_all(outputDir, ec);
 }
 
 TEST(WorkerExecutionTest, WorkerOfflineAfterTimeout) {
-    ManagerService manager(&kTestChannelOpts);
+    MasterService master(&kTestChannelOpts);
 
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_timeout_test";
@@ -89,12 +89,12 @@ TEST(WorkerExecutionTest, WorkerOfflineAfterTimeout) {
     std::filesystem::remove_all(outputDir, ec);
 
     const BellhopAdapter adapter(outputDir.string());
-    WorkerRuntime workerRuntime("127.0.0.1:9104", "v1", &manager, adapter);
+    WorkerRuntime workerRuntime("127.0.0.1:9104", "v1", &master, adapter);
 
     workerRuntime.Register();
 
     WorkerSnapshot snap;
-    bool found = manager.GetJobRuntime()->QueryWorker("127.0.0.1:9104", &snap);
+    bool found = master.GetJobRuntime()->QueryWorker("127.0.0.1:9104", &snap);
     EXPECT_TRUE(found && snap.online);
 
     // Note: Time-based offline detection now handled internally by JobRuntime
@@ -106,14 +106,14 @@ TEST(WorkerExecutionTest, WorkerOfflineAfterTimeout) {
 // ==================== 作业创建测试 ====================
 
 TEST(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
-    ManagerService manager(&kTestChannelOpts);
+    MasterService master(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
-    manager.SubmitJob(kWorkerExecTestPayload, "req-export", &submitResponse);
+    master.SubmitJob(kWorkerExecTestPayload, "req-export", &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::QueryJobResponse queryResponse;
-    manager.QueryJob(submitResponse.job_id(), &queryResponse);
+    master.QueryJob(submitResponse.job_id(), &queryResponse);
 
     ASSERT_EQ(queryResponse.code(), 0);
     EXPECT_TRUE(queryResponse.status() == "RUNNING" || queryResponse.status() == "PENDING");
@@ -122,14 +122,14 @@ TEST(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
 }
 
 TEST(WorkerExecutionTest, MultiTaskJobCanBeCreated) {
-    ManagerService manager(&kTestChannelOpts);
+    MasterService master(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
-    manager.SubmitJob(kWorkerExecTestPayload, "req-multi-tasks", &submitResponse);
+    master.SubmitJob(kWorkerExecTestPayload, "req-multi-tasks", &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::QueryJobResponse queryResponse;
-    manager.QueryJob(submitResponse.job_id(), &queryResponse);
+    master.QueryJob(submitResponse.job_id(), &queryResponse);
 
     ASSERT_EQ(queryResponse.code(), 0);
     // freqs=2, srcDepths=1, angles=1 -> 笛卡尔积 = 2*1*1 = 2个分片
@@ -139,7 +139,7 @@ TEST(WorkerExecutionTest, MultiTaskJobCanBeCreated) {
 // ==================== 错误处理测试 ====================
 
 TEST(WorkerExecutionTest, WorkerRegisterTwice) {
-    ManagerService manager(&kTestChannelOpts);
+    MasterService master(&kTestChannelOpts);
 
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_register_twice";
@@ -147,7 +147,7 @@ TEST(WorkerExecutionTest, WorkerRegisterTwice) {
     std::filesystem::remove_all(outputDir, ec);
 
     const BellhopAdapter adapter(outputDir.string());
-    WorkerRuntime workerRuntime("127.0.0.1:9106", "v1", &manager, adapter);
+    WorkerRuntime workerRuntime("127.0.0.1:9106", "v1", &master, adapter);
 
     auto response1 = workerRuntime.Register();
     EXPECT_EQ(response1.code, 0);
@@ -159,7 +159,7 @@ TEST(WorkerExecutionTest, WorkerRegisterTwice) {
 }
 
 TEST(WorkerExecutionTest, WorkerConcurrencyTracking) {
-    ManagerService manager(&kTestChannelOpts);
+    MasterService master(&kTestChannelOpts);
 
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_concurrency";
@@ -167,7 +167,7 @@ TEST(WorkerExecutionTest, WorkerConcurrencyTracking) {
     std::filesystem::remove_all(outputDir, ec);
 
     const BellhopAdapter adapter(outputDir.string());
-    WorkerRuntime workerRuntime("127.0.0.1:9107", "v1", &manager, adapter, 4);
+    WorkerRuntime workerRuntime("127.0.0.1:9107", "v1", &master, adapter, 4);
 
     EXPECT_EQ(workerRuntime.GetRunningTaskCount(), 0);
     EXPECT_EQ(workerRuntime.GetIdleSlotCount(), 4);

@@ -6,8 +6,8 @@ bellhop 传播损失端到端测试脚本 (Python 版本)
     python test_bellhop_tl.py [选项]
 
 选项:
-    -h, --host HOST       Manager 服务地址 (默认: 127.0.0.1)
-    -p, --port PORT       Manager 服务端口 (默认: 8080)
+    -h, --host HOST       Master 服务地址 (默认: 127.0.0.1)
+    -p, --port PORT       Master 服务端口 (默认: 8080)
     -c, --config FILE     配置文件路径 (默认: config_example.json)
     -o, --output DIR      输出目录 (默认: ./output)
     -w, --wait SECONDS    轮询等待间隔 (默认: 2)
@@ -304,9 +304,9 @@ def main():
     
     # 连接参数
     parser.add_argument("--host", default="127.0.0.1",
-                        help="Manager 服务地址 (默认: 127.0.0.1)")
+                        help="Master 服务地址 (默认: 127.0.0.1)")
     parser.add_argument("-p", "--port", type=int, default=8710,
-                        help="Manager 服务端口 (默认: 8710)")
+                        help="Master 服务端口 (默认: 8710)")
     parser.add_argument("-c", "--config", default=None,
                         help="配置文件路径 (默认: config_example.json)")
     parser.add_argument("-o", "--output", default="./output",
@@ -371,10 +371,10 @@ def main():
     
     # 检查服务
     if not tester.check_service():
-        print(Colors.red(f"错误: 无法连接到 Manager 服务: {args.host}:{args.port}"))
+        print(Colors.red(f"错误: 无法连接到 Master 服务: {args.host}:{args.port}"))
         print("请确保服务已启动:")
-        print(f"  1. 启动 Manager: ./dcp_manager --port {args.port}")
-        print(f"  2. 启动 Worker:  ./dcp_worker --manager {args.host}:{args.port}")
+        print(f"  1. 启动 Master: ./dcp_master --port {args.port}")
+        print(f"  2. 启动 Worker:  ./dcp_worker --master {args.host}:{args.port}")
         sys.exit(1)
     
     # 提交任务

@@ -14,7 +14,7 @@ target_include_directories(dcp_worker_core
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${PROJECT_SOURCE_DIR}/src/common
-        ${PROJECT_BINARY_DIR}/src/manager
+        ${PROJECT_BINARY_DIR}/src/master
 )
 
 # third_party 头文件作为 SYSTEM include，避免三方告警被提升为错误。
@@ -25,7 +25,7 @@ target_include_directories(dcp_worker_core
         ${Protobuf_INCLUDE_DIRS}
 )
 
-target_link_libraries(dcp_worker_core PUBLIC dcp_common dcp_manager_core bellhop_core ${DCP_BRPC_LIB} ${Protobuf_LIBRARIES})
+target_link_libraries(dcp_worker_core PUBLIC dcp_common dcp_master_core bellhop_core ${DCP_BRPC_LIB} ${Protobuf_LIBRARIES})
 
 target_compile_options(dcp_worker_core PRIVATE -Wno-error)
 

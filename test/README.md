@@ -3,7 +3,7 @@
 ## 架构说明
 
 **重要变更**: 
-- `LeaseManager` 和 `InMemoryStore` 已整合到 `JobRuntime` 类中
+- `LeaseMaster` 和 `InMemoryStore` 已整合到 `JobRuntime` 类中
 - `JobRuntime` 统一管理 Job/Task/Worker 的运行时状态
 - 测试需针对新架构进行调整
 
@@ -15,10 +15,10 @@ dcp/test/
 │   ├── unit/        # IdGenerator, ModelValidation, ShardPolicy, ConfigLoader
 │   ├── fixtures/    # 测试数据
 │   └── CMakeLists.txt
-├── manager/         # Manager 模块测试
-│   ├── unit/        # RetryPolicy, ManagerService, HighAvailabilityConfig, JobRuntime(待补充), TaskDispatcher(待补充)
-│   ├── integration/ # SchedulerWorkflow, CancelFlow, ManagerHttpService, RestfulRouting, CircuitBreaker, BroadcastFlow
-│   ├── system/      # ManagerEndToEnd, HighAvailabilityEndToEnd
+├── master/         # Master 模块测试
+│   ├── unit/        # RetryPolicy, MasterService, HighAvailabilityConfig, JobRuntime(待补充), TaskDispatcher(待补充)
+│   ├── integration/ # SchedulerWorkflow, CancelFlow, MasterHttpService, RestfulRouting, CircuitBreaker, BroadcastFlow
+│   ├── system/      # MasterEndToEnd, HighAvailabilityEndToEnd
 │   ├── fixtures/    # 测试数据
 │   └── CMakeLists.txt
 ├── worker/          # Worker 模块测试
@@ -52,8 +52,8 @@ bash scripts/run_all_tests.sh
 # 仅运行 Common 模块测试
 bash scripts/run_all_tests.sh --module common
 
-# 仅运行 Manager 模块测试
-bash scripts/run_all_tests.sh --module manager
+# 仅运行 Master 模块测试
+bash scripts/run_all_tests.sh --module master
 
 # 仅运行 Bellhop 模块测试
 bash scripts/run_all_tests.sh --module bellhop
@@ -99,7 +99,7 @@ bash scripts/run_all_tests.sh --coverage
 - **场景**：完整的业务流程
 - **示例**：
   - `CalculationTest`: 测试 BellhopLY 完整计算流程
-  - `SchedulerWorkflowTest`: 测试 Manager 调度多 Worker 场景
+  - `SchedulerWorkflowTest`: 测试 Master 调度多 Worker 场景
 
 ### 系统测试 (System Tests)
 - **目的**：端到端验证整个系统
@@ -107,7 +107,7 @@ bash scripts/run_all_tests.sh --coverage
 - **覆盖**：从 HTTP 请求到最终结果输出
 - **示例**：
   - `EndToEndTest`: 测试 HTTP + RPC + Worker + Bellhop 完整链路
-  - `ManagerEndToEndTest`: 测试作业提交、调度、执行、结果导出
+  - `MasterEndToEndTest`: 测试作业提交、调度、执行、结果导出
 
 ## 已实现的测试模块
 
@@ -117,21 +117,21 @@ bash scripts/run_all_tests.sh --coverage
 - [x] `ShardPolicyTest.cpp` - 分片策略测试
 - [x] `ConfigLoaderTest.cpp` - 配置加载器测试（需增强）
 
-### ✅ Manager 模块单元测试 (3个测试文件)
+### ✅ Master 模块单元测试 (3个测试文件)
 - [x] `RetryPolicyTest.cpp` - 重试策略测试
-- [x] `ManagerServiceTest.cpp` - Manager 服务测试（需增强）
+- [x] `MasterServiceTest.cpp` - Master 服务测试（需增强）
 - [x] `HighAvailabilityConfigTest.cpp` - 高可用配置测试
 
-### ✅ Manager 模块集成测试 (6个测试文件)
+### ✅ Master 模块集成测试 (6个测试文件)
 - [x] `SchedulerWorkflowTest.cpp` - 调度流程集成测试
 - [x] `CancelFlowTest.cpp` - 取消作业流程集成测试
-- [x] `ManagerHttpServiceTest.cpp` - HTTP API 集成测试
+- [x] `MasterHttpServiceTest.cpp` - HTTP API 集成测试
 - [x] `RestfulRoutingTest.cpp` - 路由配置测试
 - [x] `CircuitBreakerTest.cpp` - 熔断器集成测试
 - [x] `BroadcastFlowTest.cpp` - 广播流程集成测试
 
-### ✅ Manager 模块系统测试 (2个测试文件)
-- [x] `ManagerEndToEndTest.cpp` - Manager 端到端系统测试
+### ✅ Master 模块系统测试 (2个测试文件)
+- [x] `MasterEndToEndTest.cpp` - Master 端到端系统测试
 - [x] `HighAvailabilityEndToEndTest.cpp` - 高可用端到端测试
 
 ### ✅ Worker 模块 (2个单元测试 + 1个集成测试)
@@ -147,7 +147,7 @@ bash scripts/run_all_tests.sh --coverage
 
 ## 待补充的测试模块
 
-### ⏳ Manager 核心组件测试 (待创建)
+### ⏳ Master 核心组件测试 (待创建)
 - [ ] `JobRuntimeTest.cpp` - JobRuntime 单元测试（**P0 优先级**）
 - [ ] `TaskDispatcherTest.cpp` - TaskDispatcher 单元测试（**P0 优先级**）
 
@@ -179,7 +179,7 @@ bash scripts/run_all_tests.sh --coverage
 | 模块 | 单元测试覆盖率 | 集成测试覆盖率 | 系统测试覆盖率 |
 |------|---------------|---------------|---------------|
 | Common | ≥ 80% | N/A | N/A |
-| Manager | ≥ 80% | ≥ 60% | ≥ 90% |
+| Master | ≥ 80% | ≥ 60% | ≥ 90% |
 | Worker | ≥ 80% | ≥ 60% | N/A |
 | HTTP | N/A | ≥ 70% | ≥ 90% |
 | Bellhop | ≥ 80% | ≥ 70% | ≥ 90% |
@@ -225,7 +225,7 @@ TEST(ErrorResponseTest, BuildOkResponse_WithRequestId) {
 4. ⏳ BrpcSchedulerClient 单元测试
 5. ⏳ 增强 ConfigLoaderTest 测试用例
 6. ⏳ 增强 WorkerRuntimeTest 测试用例
-7. ⏳ 增强 ManagerServiceTest 测试用例
+7. ⏳ 增强 MasterServiceTest 测试用例
 
 ### P2 优先级（优化完善）
 8. ⏳ 测试覆盖率报告配置

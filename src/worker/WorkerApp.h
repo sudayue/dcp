@@ -46,7 +46,7 @@ public:
      * @brief 应用配置选项
      */
     struct Options {
-        std::string managerAddress;
+        std::string masterAddress;
         std::string workerEndpoint;
         std::string workerVersion;
         uint32_t maxConcurrency;
@@ -54,7 +54,7 @@ public:
         uint32_t stopTimeoutMs;
         
         Options()
-            : managerAddress("127.0.0.1:8710"),
+            : masterAddress("127.0.0.1:8710"),
               workerEndpoint("127.0.0.1:8720"),
               workerVersion("v1"),
               maxConcurrency(4),
@@ -70,12 +70,12 @@ public:
     
     /**
      * @brief 构造函数（简化版）
-     * @param managerAddress Manager southbound 地址，如 "127.0.0.1:8710"
+     * @param masterAddress Master southbound 地址，如 "127.0.0.1:8710"
      * @param workerEndpoint Worker 自身 endpoint（唯一标识，格式：IP:PORT）
      * @param workerVersion Worker 版本号
      */
     WorkerApp(
-        const std::string& managerAddress = "",
+        const std::string& masterAddress = "",
         const std::string& workerEndpoint = "",
         const std::string& workerVersion = "");
 
@@ -109,7 +109,7 @@ private:
     void DoHeartbeat();
 
     std::atomic<bool> m_started{false};
-    std::string m_managerAddress;
+    std::string m_masterAddress;
     std::string m_workerEndpoint;
     std::string m_workerVersion;
     uint32_t m_heartbeatIntervalSec;

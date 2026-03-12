@@ -4,8 +4,8 @@
 # 使用方法: ./test_bellhop_tl.sh [选项]
 #
 # 选项:
-#   -h, --host HOST       Manager 服务地址 (默认: 127.0.0.1)
-#   -p, --port PORT       Manager 服务端口 (默认: 8710)
+#   -h, --host HOST       Master 服务地址 (默认: 127.0.0.1)
+#   -p, --port PORT       Master 服务端口 (默认: 8710)
 #   -c, --config FILE     配置文件路径 (默认: config_example.json)
 #   -o, --output DIR      输出目录 (默认: ./output)
 #   -w, --wait SECONDS    轮询等待间隔 (默认: 2)
@@ -104,10 +104,10 @@ check_dependencies() {
 check_service() {
     local url="http://${HOST}:${PORT}/api/v1/jobs"
     if ! curl -s --connect-timeout 5 "${url}" > /dev/null 2>&1; then
-        echo -e "${RED}错误: 无法连接到 Manager 服务: ${HOST}:${PORT}${NC}"
+        echo -e "${RED}错误: 无法连接到 Master 服务: ${HOST}:${PORT}${NC}"
         echo "请确保服务已启动:"
-        echo "  1. 启动 Manager: ./dcp_manager --port ${PORT}"
-        echo "  2. 启动 Worker:  ./dcp_worker --manager ${HOST}:${PORT}"
+        echo "  1. 启动 Master: ./dcp_master --port ${PORT}"
+        echo "  2. 启动 Worker:  ./dcp_worker --master ${HOST}:${PORT}"
         exit 1
     fi
 }

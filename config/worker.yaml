@@ -6,9 +6,9 @@ worker:
   # Worker监听地址
   endpoint: "127.0.0.1:8720"
 
-# Manager地址
-manager:
-  # Manager服务地址
+# Master地址
+master:
+  # Master服务地址
   address: "127.0.0.1:8710"
 
 # 治理配置

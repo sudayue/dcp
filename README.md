@@ -4,7 +4,7 @@
 
 ## 项目概述
 
-DCP（Distributed Compute Platform）是一个单 Manager、多 Worker 架构的分布式计算框架，专注于水声传播损失（Transmission Loss, TL）计算。核心算法采用 Bellhop 高斯束追踪方法，支持大规模声场仿真任务。
+DCP（Distributed Compute Platform）是一个单 Master、多 Worker 架构的分布式计算框架，专注于水声传播损失（Transmission Loss, TL）计算。核心算法采用 Bellhop 高斯束追踪方法，支持大规模声场仿真任务。
 
 ### 核心功能
 
@@ -28,11 +28,11 @@ DCP（Distributed Compute Platform）是一个单 Manager、多 Worker 架构的
 
 ```
 +------------------+          +-----------------------------+
-|   Job Client     | --HTTP-> |           Manager           |
+|   Job Client     | --HTTP-> |           Master           |
 | (HTTP + JSON)    |          | - HTTP Gateway (8710)       |
 +------------------+          | - TaskDispatcher            |
                               | - WorkerRegistry            |
-                              | - ManagerStore (Memory)     |
+                              | - MasterStore (Memory)     |
                               +-------------+---------------+
                                             ^
                                             | brpc RPC
@@ -46,7 +46,7 @@ DCP（Distributed Compute Platform）是一个单 Manager、多 Worker 架构的
 
 ### 角色职责
 
-- **Manager**：作业接收、任务分发（Push 模式）、状态管理、HTTP 网关
+- **Master**：作业接收、任务分发（Push 模式）、状态管理、HTTP 网关
 - **Worker**：接收任务、Bellhop 执行、结果上报
 - **协议**：北向 HTTP+JSON，南向 brpc RPC
 
@@ -81,8 +81,8 @@ cd dcp
 ### 启动服务
 
 ```bash
-# 终端 1：启动 Manager（默认端口 8710）
-./build/debug/src/manager/dcp_manager
+# 终端 1：启动 Master（默认端口 8710）
+./build/debug/src/master/dcp_master
 
 # 终端 2：启动 Worker
 ./build/debug/src/worker/dcp_worker
@@ -173,9 +173,9 @@ dcp/
 │   ├── run_tests.sh
 │   └── http_smoke.sh
 ├── src/
-│   ├── manager/            # Manager 服务
+│   ├── master/            # Master 服务
 │   │   ├── core/           # 核心组件（TaskDispatcher, WorkerRegistry）
-│   │   ├── store/          # 存储层（ManagerStore, WorkerStore）
+│   │   ├── store/          # 存储层（MasterStore, WorkerStore）
 │   │   └── proto/          # HTTP 服务 proto
 │   ├── worker/             # Worker 服务
 │   │   ├── adapter/        # Bellhop 适配器
@@ -195,7 +195,7 @@ dcp/
 │   └── history/            # 开发历史归档
 ├── test/                   # 测试用例
 ├── config/                 # 配置文件
-│   ├── manager.yaml
+│   ├── master.yaml
 │   └── worker.yaml
 ├── scripts/                # 工具脚本
 │   ├── deploy/             # 集群部署脚本

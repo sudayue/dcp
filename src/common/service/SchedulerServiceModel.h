@@ -2,10 +2,10 @@
  * @file SchedulerServiceModel.h
  * @brief Worker 调度服务接口定义
  *
- * Worker 进程通过此接口与 Manager 交互。使用抽象接口便于测试时替换为 Mock。
+ * Worker 进程通过此接口与 Master 交互。使用抽象接口便于测试时替换为 Mock。
  *
  * @see dcp::BrpcSchedulerClient
- * @see dcp::ManagerService
+ * @see dcp::MasterService
  */
 
 #ifndef DCP_COMMON_SERVICE_SCHEDULER_SERVICE_MODEL_H
@@ -19,7 +19,7 @@ namespace dcp {
  * @class WorkerSchedulerApi
  * @brief Worker 调度服务接口（protobuf 类型）
  *
- * 定义 Worker 与 Manager 交互的南向 API，包括注册、心跳、注销。
+ * 定义 Worker 与 Master 交互的南向 API，包括注册、心跳、注销。
  * 生产环境由 BrpcSchedulerClient 实现，测试环境可替换为内存实现。
  */
 class WorkerSchedulerApi {

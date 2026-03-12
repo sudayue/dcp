@@ -9,7 +9,7 @@
  *
  * 使用方式：
  * @code
- * dcp_worker --config=./config/worker.yaml --manager=127.0.0.1:8710
+ * dcp_worker --config=./config/worker.yaml --master=127.0.0.1:8710
  * @endcode
  *
  * @see dcp::WorkerApp
@@ -23,7 +23,7 @@
 #include "config/ConfigLoader.h"
 
 DEFINE_string(config, "./config/worker.yaml", "YAML config file path");
-DEFINE_string(manager, "", "Manager address (overrides config)");
+DEFINE_string(master, "", "Master address (overrides config)");
 DEFINE_string(endpoint, "", "Worker endpoint (overrides config)");
 DEFINE_int32(max_concurrency, 0, "Max concurrent tasks (0=use config value)");
 
@@ -38,15 +38,15 @@ int main(int argc, char* argv[]) {
                   << ", using defaults. Error: " << e.what() << std::endl;
     }
 
-    if (!FLAGS_manager.empty()) {
-        config.manager.address = FLAGS_manager;
+    if (!FLAGS_master.empty()) {
+        config.master.address = FLAGS_master;
     }
     if (!FLAGS_endpoint.empty()) {
         config.worker.endpoint = FLAGS_endpoint;
     }
 
     dcp::WorkerApp::Options options;
-    options.managerAddress = config.manager.address;
+    options.masterAddress = config.master.address;
     options.workerEndpoint = config.worker.endpoint;
     options.workerVersion = "v1";
     options.maxConcurrency = (FLAGS_max_concurrency > 0)
@@ -57,7 +57,7 @@ int main(int argc, char* argv[]) {
     dcp::WorkerApp app(options);
     const std::string status = app.Start();
     std::cout << "[DCP] worker started. status=" << status
-              << ", manager=" << options.managerAddress
+              << ", master=" << options.masterAddress
               << ", endpoint=" << options.workerEndpoint << std::endl;
     if (status != "OK") {
         return 1;

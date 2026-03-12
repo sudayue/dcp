@@ -19,19 +19,19 @@ namespace dcp {
 // ==================== 公共配置 ====================
 
 /**
- * @brief 日志配置（Manager 和 Worker 共用）
+ * @brief 日志配置（Master 和 Worker 共用）
  */
 struct LoggingConfig {
     std::string level = "INFO";
     std::string dir = "./logs";
 };
 
-// ==================== Manager配置 ====================
+// ==================== Master配置 ====================
 
 /**
- * @brief Manager 治理配置
+ * @brief Master 治理配置
  */
-struct ManagerGovernanceConfig {
+struct MasterGovernanceConfig {
     int connect_timeout_ms = 3000;      // RPC 连接超时
     int task_timeout_ms = 120000;       // 任务执行超时
     int max_retry = 3;                  // RPC 最大重试次数
@@ -42,12 +42,12 @@ struct ManagerGovernanceConfig {
     int retry_interval_sec = 30;        // 业务重试间隔
 };
 
-struct ManagerConfig {
-    // Manager服务配置
+struct MasterConfig {
+    // Master服务配置
     int port = 8710;
 
     // 治理配置
-    ManagerGovernanceConfig governance;
+    MasterGovernanceConfig governance;
 
     // 日志配置
     LoggingConfig logging;
@@ -71,10 +71,10 @@ struct WorkerConfig {
         std::string endpoint = "127.0.0.1:8720";
     } worker;
 
-    // Manager地址配置
-    struct ManagerAddressConfig {
+    // Master地址配置
+    struct MasterAddressConfig {
         std::string address = "127.0.0.1:8710";
-    } manager;
+    } master;
 
     // 治理配置
     WorkerGovernanceConfig governance;
@@ -88,11 +88,11 @@ struct WorkerConfig {
 class ConfigLoader {
 public:
     /**
-     * @brief 加载Manager配置
+     * @brief 加载Master配置
      * @param configPath 配置文件路径
-     * @return ManagerConfig 配置对象
+     * @return MasterConfig 配置对象
      */
-    static ManagerConfig LoadManagerConfig(const std::string& configPath);
+    static MasterConfig LoadMasterConfig(const std::string& configPath);
 
     /**
      * @brief 加载Worker配置

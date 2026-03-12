@@ -5,7 +5,7 @@
  * 定义任务状态、作业状态、Worker 快照等通用枚举和结构体。
  * 与 protobuf 定义互补，部分结构体用于内部传递（不通过 RPC 暴露）。
  *
- * @see dcp::ManagerStore
+ * @see dcp::MasterStore
  * @see dcp::WorkerStore
  */
 
