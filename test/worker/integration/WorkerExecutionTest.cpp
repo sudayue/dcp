@@ -12,7 +12,7 @@
  */
 
 #include <gtest/gtest.h>
-#include "MasterService.h"
+#include "service/MasterService.h"
 #include "runtime/WorkerRuntime.h"
 #include "runtime/BrpcSchedulerClient.h"
 #include "adapter/BellhopAdapter.h"

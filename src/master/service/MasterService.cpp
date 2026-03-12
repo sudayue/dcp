@@ -1,12 +1,12 @@
 /**
- * @file MasterService.cpp
+ * @file service/MasterService.cpp
  * @brief Master 核心服务实现（protobuf 统一类型）
  *
  * 任务分发通过 bthread 内同步 RPC 调用 Worker，传输可靠性由
  * brpc Channel 的 timeout/max_retry/circuit_breaker/backup_request 保证。
  */
 
-#include "MasterService.h"
+#include "service/MasterService.h"
 
 #include <memory>
 

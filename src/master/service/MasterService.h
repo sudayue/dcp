@@ -1,5 +1,5 @@
 /**
- * @file MasterService.h
+ * @file service/MasterService.h
  * @brief Master 核心服务头文件
  *
  * 负责作业提交、查询、取消，Worker 注册/心跳等核心编排逻辑。

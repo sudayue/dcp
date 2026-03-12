@@ -15,7 +15,7 @@
 
 #include <brpc/server.h>
 
-#include "MasterServiceImpl.h"
+#include "service/MasterServiceImpl.h"
 
 namespace dcp {
 

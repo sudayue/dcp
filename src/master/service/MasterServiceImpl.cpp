@@ -1,18 +1,18 @@
 /**
- * @file MasterServiceImpl.cpp
+ * @file service/MasterServiceImpl.cpp
  * @brief Master 统一服务实现
  *
  * 同时支持北向 HTTP API 和南向 RPC API。
  * brpc json2pb 自动完成 JSON 与 protobuf 的双向转换。
  */
 
-#include "MasterServiceImpl.h"
+#include "service/MasterServiceImpl.h"
 
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 #include <brpc/http_status_code.h>
 
-#include "MasterService.h"
+#include "service/MasterService.h"
 #include "error/ErrorCode.h"
 #include "id/IdGenerator.h"
 

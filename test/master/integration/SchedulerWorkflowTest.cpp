@@ -23,7 +23,7 @@
  */
 
 #include <gtest/gtest.h>
-#include "MasterService.h"
+#include "service/MasterService.h"
 #include "model/JobModel.h"
 #include "scheduler.pb.h"
 #include "error/ErrorCode.h"

@@ -1,5 +1,5 @@
 /**
- * @file MasterServiceImpl.h
+ * @file service/MasterServiceImpl.h
  * @brief Master 统一服务实现头文件
  *
  * 同时支持北向 HTTP API 和南向 RPC API。
@@ -16,7 +16,7 @@
 #include <memory>
 
 #include "MasterHttp.pb.h"
-#include "MasterService.h"
+#include "service/MasterService.h"
 #include "cleanup/ResultCleanup.h"
 
 namespace dcp {
