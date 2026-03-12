@@ -4,6 +4,23 @@
  *
  * 同时支持北向 HTTP API 和南向 RPC API。
  * brpc json2pb 自动完成 JSON 与 protobuf 的双向转换。
+ *
+ * @section master_service_impl_http_rpc HTTP/RPC 请求区分
+ *
+ * 通过 cntl->has_http_request() 判断请求来源：
+ * - HTTP 请求：从 URI 路径或 Header 提取参数
+ * - RPC 请求：从 protobuf 字段提取参数
+ *
+ * @section master_service_impl_error_mapping 错误码映射
+ *
+ * ErrorCodeToHttpStatus 函数将业务错误码映射到 HTTP 状态码：
+ * - kOk -> 200 OK
+ * - kInvalidArgument -> 400 Bad Request
+ * - kNotFound -> 404 Not Found
+ * - kConflict -> 409 Conflict
+ * - kInternal -> 500 Internal Server Error
+ * - kUnavailable -> 503 Service Unavailable
+ * - kTimeout -> 408 Request Timeout
  */
 
 #include "service/MasterServiceImpl.h"
@@ -20,10 +37,23 @@ namespace dcp {
 
 namespace {
 
+/**
+ * @brief 检查字符串是否以指定前缀开头
+ *
+ * @param text 待检查字符串
+ * @param prefix 前缀
+ * @return true 以指定前缀开头，false 否
+ */
 bool StartsWith(const std::string& text, const std::string& prefix) {
     return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
 }
 
+/**
+ * @brief 去除字符串首尾的斜杠
+ *
+ * @param text 待处理字符串
+ * @return 处理后的字符串
+ */
 std::string TrimSlash(const std::string& text) {
     std::size_t begin = 0;
     while (begin < text.size() && text[begin] == '/') ++begin;
@@ -32,21 +62,38 @@ std::string TrimSlash(const std::string& text) {
     return text.substr(begin, end - begin);
 }
 
+/**
+ * @brief 将业务错误码映射到 HTTP 状态码
+ *
+ * 用于 HTTP 响应时设置正确的 HTTP 状态码。
+ *
+ * @param code 业务错误码
+ * @return HTTP 状态码
+ */
 int ErrorCodeToHttpStatus(int code) {
     switch (static_cast<ErrorCode>(code)) {
-        case ErrorCode::kOk:            return brpc::HTTP_STATUS_OK;
-        case ErrorCode::kInvalidArgument: return brpc::HTTP_STATUS_BAD_REQUEST;
-        case ErrorCode::kNotFound:      return brpc::HTTP_STATUS_NOT_FOUND;
-        case ErrorCode::kConflict:      return brpc::HTTP_STATUS_CONFLICT;
-        case ErrorCode::kUnavailable:   return brpc::HTTP_STATUS_SERVICE_UNAVAILABLE;
-        case ErrorCode::kTimeout:       return brpc::HTTP_STATUS_REQUEST_TIMEOUT;
+        case ErrorCode::kOk:            return brpc::HTTP_STATUS_OK;              // 200
+        case ErrorCode::kInvalidArgument: return brpc::HTTP_STATUS_BAD_REQUEST;  // 400
+        case ErrorCode::kNotFound:      return brpc::HTTP_STATUS_NOT_FOUND;       // 404
+        case ErrorCode::kConflict:      return brpc::HTTP_STATUS_CONFLICT;        // 409
+        case ErrorCode::kUnavailable:   return brpc::HTTP_STATUS_SERVICE_UNAVAILABLE; // 503
+        case ErrorCode::kTimeout:       return brpc::HTTP_STATUS_REQUEST_TIMEOUT; // 408
         case ErrorCode::kInternal:
-        default:                        return brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR;
+        default:                        return brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR; // 500
     }
 }
 
 }  // namespace
 
+/**
+ * @brief 构造函数
+ *
+ * 初始化 Master 核心服务和结果清理器。
+ *
+ * @param outputDir 结果文件输出目录
+ * @param retentionHours 结果保留小时数
+ * @param channelOpts 分发 Channel 配置
+ */
 MasterServiceImpl::MasterServiceImpl(
     const std::string& outputDir,
     int retentionHours,
@@ -54,6 +101,20 @@ MasterServiceImpl::MasterServiceImpl(
     : m_masterService(std::make_unique<MasterService>(channelOpts)),
       m_resultCleanup(outputDir, retentionHours) {}
 
+/**
+ * @brief 提交作业
+ *
+ * 同时支持 HTTP POST 和 RPC 调用。
+ *
+ * 请求 ID 获取优先级：
+ * 1. protobuf 字段 request_id（RPC 调用）
+ * 2. HTTP Header X-Request-Id（HTTP 调用）
+ *
+ * @param controller RPC 控制器
+ * @param request 提交作业请求
+ * @param response 提交作业响应
+ * @param done 完成回调
+ */
 void MasterServiceImpl::SubmitJob(
     google::protobuf::RpcController* controller,
     const dcp::v1::SubmitJobRequest* request,
@@ -83,6 +144,7 @@ void MasterServiceImpl::SubmitJob(
     }
     // requestId 为空时由 MasterService 内部生成
 
+    // 调用核心服务
     m_masterService->SubmitJob(request->input_payload(), requestId, response);
 
     // HTTP 请求时设置响应状态码
@@ -91,6 +153,19 @@ void MasterServiceImpl::SubmitJob(
     }
 }
 
+/**
+ * @brief 查询作业
+ *
+ * 同时支持 HTTP GET 和 RPC 调用。
+ *
+ * HTTP GET 请求时，从 URI 路径提取 jobId：
+ * GET /api/v1/jobs/{jobId}
+ *
+ * @param controller RPC 控制器
+ * @param request 查询请求
+ * @param response 查询响应
+ * @param done 完成回调
+ */
 void MasterServiceImpl::QueryJob(
     google::protobuf::RpcController* controller,
     const dcp::v1::QueryJobRequest* request,
@@ -124,6 +199,14 @@ void MasterServiceImpl::QueryJob(
     }
 }
 
+/**
+ * @brief 取消作业
+ *
+ * @param controller RPC 控制器
+ * @param request 取消请求
+ * @param response 取消响应
+ * @param done 完成回调
+ */
 void MasterServiceImpl::CancelJob(
     google::protobuf::RpcController* controller,
     const dcp::v1::CancelJobRequest* request,
@@ -147,6 +230,16 @@ void MasterServiceImpl::CancelJob(
     }
 }
 
+/**
+ * @brief 清理过期结果文件
+ *
+ * 根据保留时间删除过期的结果文件。
+ *
+ * @param controller RPC 控制器
+ * @param request 清理请求
+ * @param response 清理响应
+ * @param done 完成回调
+ */
 void MasterServiceImpl::CleanupResults(
     google::protobuf::RpcController* controller,
     const dcp::v1::CleanupRequest* request,
@@ -156,16 +249,19 @@ void MasterServiceImpl::CleanupResults(
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
+    // 获取保留时间，如果请求中指定了则更新配置
     int retentionHours = request->retention_hours();
     if (retentionHours > 0) {
         m_resultCleanup.SetRetentionHours(retentionHours);
     } else {
-        retentionHours = 24;
+        retentionHours = 24;  // 默认 24 小时
     }
 
+    // 执行清理
     const int deletedCount = m_resultCleanup.Cleanup();
     const uint64_t totalSize = m_resultCleanup.GetTotalSize();
 
+    // 填充响应
     response->set_success(true);
     response->set_deleted_count(deletedCount);
     response->set_total_size_bytes(totalSize);
@@ -182,6 +278,16 @@ void MasterServiceImpl::CleanupResults(
 
 // ========== Worker 管理（南向 RPC）==========
 
+/**
+ * @brief 注册 Worker
+ *
+ * 南向 RPC 接口，由 Worker 进程调用。
+ *
+ * @param controller RPC 控制器
+ * @param request 注册请求
+ * @param response 注册响应
+ * @param done 完成回调
+ */
 void MasterServiceImpl::RegisterWorker(
     google::protobuf::RpcController* controller,
     const dcp::v1::RegisterWorkerRequest* request,
@@ -199,6 +305,16 @@ void MasterServiceImpl::RegisterWorker(
     m_masterService->RegisterWorker(*request, response);
 }
 
+/**
+ * @brief Worker 心跳
+ *
+ * 南向 RPC 接口，由 Worker 进程定期调用。
+ *
+ * @param controller RPC 控制器
+ * @param request 心跳请求
+ * @param response 心跳响应
+ * @param done 完成回调
+ */
 void MasterServiceImpl::Heartbeat(
     google::protobuf::RpcController* controller,
     const dcp::v1::HeartbeatRequest* request,
@@ -216,6 +332,16 @@ void MasterServiceImpl::Heartbeat(
     m_masterService->Heartbeat(*request, response);
 }
 
+/**
+ * @brief 注销 Worker
+ *
+ * 南向 RPC 接口，由 Worker 进程在退出时调用。
+ *
+ * @param controller RPC 控制器
+ * @param request 注销请求
+ * @param response 注销响应
+ * @param done 完成回调
+ */
 void MasterServiceImpl::UnregisterWorker(
     google::protobuf::RpcController* controller,
     const dcp::v1::UnregisterWorkerRequest* request,

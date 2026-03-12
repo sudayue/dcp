@@ -4,6 +4,13 @@
  *
  * 负责 Master 进程的启动、运行和停止，配置统一服务与 RESTful 路由映射。
  *
+ * @section master_app_impl_flow 启动流程
+ *
+ * 1. 构造 MasterApp：创建 MasterServiceImpl 和 brpc::Server
+ * 2. Start()：注册服务，设置 RESTful 路由，启动服务器
+ * 3. RunUntilAskedToQuit()：阻塞等待退出信号
+ * 4. Stop()：优雅停止服务器
+ *
  * @see MasterApp.h
  * @see dcp::MasterService
  * @see dcp::MasterHttpServiceImpl
@@ -18,6 +25,12 @@ namespace dcp {
  *
  * 定义 HTTP 路径到内部服务方法的映射关系。
  * 格式："URL路径 => 服务方法"
+ *
+ * 路由规则：
+ * - /api/v1/jobs/bellhop-tl => SubmitJob（提交 Bellhop-TL 作业）
+ * - /api/v1/jobs/cancel => CancelJob（取消作业）
+ * - /api/v1/jobs/* => QueryJob（查询作业，* 为 jobId 通配符）
+ * - /api/v1/maintenance/cleanup => CleanupResults（清理过期结果）
  */
 static const char* kRestfulMapping =
     "/api/v1/jobs/bellhop-tl => SubmitJob, "
@@ -30,7 +43,9 @@ static const char* kRestfulMapping =
  *
  * 使用指定配置创建 MasterApp 实例。
  *
- * @param listenAddress 监听地址，默认为空(使用 8710)
+ * @param port 监听端口
+ * @param channelOpts 分发 Channel 配置
+ *
  * @note 存储类型固定为内存存储
  */
 MasterApp::MasterApp(int port, const DispatchChannelOptions* channelOpts)
@@ -53,22 +68,33 @@ MasterApp::~MasterApp() {
  *
  * 初始化并启动 brpc 服务器，注册统一服务。
  *
+ * 执行流程：
+ * 1. 检查是否已启动（幂等）
+ * 2. 注册 MasterServiceImpl 服务
+ * 3. 配置服务器选项（空闲超时等）
+ * 4. 启动服务器监听
+ *
  * @return true 表示启动成功，false 表示启动失败（服务已启动或初始化错误）
  * @note 如果服务已经启动，此方法会直接返回 true（幂等操作）
  * @note 失败可能原因：端口被占用、服务注册失败等
  */
 bool MasterApp::Start() {
+    // 幂等检查：如果已启动，直接返回成功
     if (m_started) {
         return true;
     }
 
     // 注册统一服务（同时支持 HTTP 和 RPC）
+    // brpc 会根据 kRestfulMapping 自动路由 HTTP 请求
     if (m_server->AddService(m_masterServiceImpl.get(), brpc::SERVER_DOESNT_OWN_SERVICE, kRestfulMapping, true) != 0) {
         return false;
     }
 
+    // 配置服务器选项
     brpc::ServerOptions options;
-    options.idle_timeout_sec = 60;
+    options.idle_timeout_sec = 60;  // 空闲连接超时 60 秒
+
+    // 启动服务器
     if (m_server->Start(m_port, &options) != 0) {
         return false;
     }
@@ -97,13 +123,18 @@ void MasterApp::RunUntilAskedToQuit() {
  *
  * 优雅停止 brpc 服务器，等待所有进行中的请求处理完成。
  *
+ * 执行流程：
+ * 1. 检查是否已启动
+ * 2. 调用 Stop(0) 开始停止
+ * 3. 调用 Join() 等待所有请求完成
+ *
  * @note 多次调用是安全的
  * @see RunUntilAskedToQuit()
  */
 void MasterApp::Stop() {
     if (!m_started) return;
-    m_server->Stop(0);
-    m_server->Join();
+    m_server->Stop(0);   // 开始停止，不设置超时
+    m_server->Join();    // 等待所有请求完成
     m_started = false;
 }
 
@@ -114,6 +145,8 @@ void MasterApp::Stop() {
  *
  * @param listenAddress 用户指定的监听地址
  * @return 规范化后的地址，如果输入为空则返回默认地址
+ *
+ * @note 当前实现直接返回输入，保留用于未来扩展（如支持域名解析）
  */
 std::string MasterApp::ResolveListenAddress(const std::string& listenAddress) const {
     if (!listenAddress.empty()) {
