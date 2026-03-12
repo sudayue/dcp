@@ -20,7 +20,7 @@
 
 #include "id/IdGenerator.h"
 
-DECLARE_int32(max_concurrency);
+DEFINE_int32(max_concurrency, 4, "Max concurrent tasks");
 
 namespace dcp {
 
