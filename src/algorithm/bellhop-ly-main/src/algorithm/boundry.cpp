@@ -1,5 +1,5 @@
 #include "boundry.h"
-
+#include <algorithm>
 
 void ComputeBdryTangentNormal(parameters& params)
 {   
@@ -131,8 +131,13 @@ void GetTopSeg(const parameters& params, double r, int& i, Vector2d& rTopSeg)
         rTopSeg(1) = params.Top(i+1).x(0);
     }
     else {
-        //报错
+        // Ray outside defined boundary: clamp to valid segment to avoid index OOB crash
         std::cout<<"Top altimetry undefined above the ray"<<std::endl;
+        i = (i < 0) ? 0 : std::max(0, params.NatiPts - 2);
+        if (i >= 0 && i < params.NatiPts - 1) {
+            rTopSeg(0) = params.Top(i).x(0);
+            rTopSeg(1) = params.Top(i + 1).x(0);
+        }
     }
 }
 
@@ -153,8 +158,13 @@ void GetBotSeg(const parameters& params, double r, int& i, Vector2d& rBotSeg)
         
     }
     else {
-        //报错
+        // Ray outside defined boundary: clamp to valid segment to avoid index OOB crash
         std::cout<<"bottom altimetry undefined above the ray"<<std::endl;
+        i = (i < 0) ? 0 : std::max(0, params.NbtyPts - 2);
+        if (i >= 0 && i < params.NbtyPts - 1) {
+            rBotSeg(0) = params.Bot(i).x(0);
+            rBotSeg(1) = params.Bot(i + 1).x(0);
+        }
     }
 }
 
