@@ -21,30 +21,20 @@ public:
     WorkerRuntime(const std::string& endpoint,
                   const std::string& version,
                   WorkerSchedulerApi* schedulerApi,
-                  const BellhopAdapter& bellhopAdapter,
-                  uint32_t maxConcurrency = 4);
+                  const BellhopAdapter& bellhopAdapter);
 
     ~WorkerRuntime();
 
     SimpleError Register();
-    SimpleError SendHeartbeat(uint32_t runningTaskCount, uint32_t idleSlotCount);
+    SimpleError SendHeartbeat();
     SimpleError Unregister();
-
-    uint32_t GetRunningTaskCount() const;
-    uint32_t GetIdleSlotCount() const;
-    uint32_t GetMaxConcurrency() const { return m_maxConcurrency; }
-
-    void IncrementRunningCount();
-    void DecrementRunningCount();
 
     void Stop();
 
 private:
     std::string m_endpoint;
     WorkerSchedulerApi* m_schedulerApi;
-    uint32_t m_maxConcurrency;
     std::atomic<bool> m_stopped;
-    std::atomic<uint32_t> m_runningTaskCount{0};
 };
 
 }  // namespace dcp

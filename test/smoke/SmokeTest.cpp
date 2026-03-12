@@ -31,8 +31,6 @@ TEST(SmokeTest, WorkerSnapshotWorks) {
     dcp::WorkerSnapshot snap;
     snap.endpoint = "127.0.0.1:8080";
     snap.online = true;
-    snap.runningTaskCount = 0;
-    snap.idleSlotCount = 4;
     snap.lastHeartbeatMs = 0;
 
     EXPECT_EQ(snap.endpoint, "127.0.0.1:8080");

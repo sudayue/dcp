@@ -76,12 +76,10 @@
 ## Phase3: 调度与容错
 
 ### 目标
-- Lease 机制与超时扫描
 - 指数退避重试与幂等去重
 - 取消任务链路
 
 ### 实现内容
-- **LeaseMaster**: 后台周期扫描超时任务，回收并重新分发
 - **RetryPolicy**: 指数退避重试，最大重试 5 次，间隔序列可配置
 - **取消任务**: Job 级别取消，CANCELING 状态等待 Worker 确认
 - Task 状态机：新增 CANCELING/CANCELED 状态

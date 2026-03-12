@@ -152,8 +152,8 @@ TEST(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
     WorkerRuntime worker2("127.0.0.1:" + std::to_string(worker2Port), "v1", &client2, adapter2);
     ASSERT_EQ(worker2.Register().code, 0);
 
-    worker1.SendHeartbeat(0, 4);
-    worker2.SendHeartbeat(0, 4);
+    worker1.SendHeartbeat();
+    worker2.SendHeartbeat();
 
     brpc::Channel httpChannel;
     ASSERT_TRUE(InitHttpChannel(httpChannel, "127.0.0.1", masterPort));
@@ -173,7 +173,7 @@ TEST(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
     ASSERT_TRUE(ExtractJsonStringValue(submitCntl.response_attachment().to_string(), "job_id", &jobId));
 
     for (int i = 0; i < 3; i++) {
-        worker2.SendHeartbeat(0, 4);
+        worker2.SendHeartbeat();
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
 
@@ -206,7 +206,7 @@ TEST(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
         WorkerRuntime worker("127.0.0.1:" + std::to_string(workerPort), "v1", &client, adapter);
 
         ASSERT_EQ(worker.Register().code, 0);
-        worker.SendHeartbeat(0, 4);
+        worker.SendHeartbeat();
 
         app.Stop();
     }
@@ -225,7 +225,7 @@ TEST(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
         auto regResult = worker.Register();
         (void)regResult;
 
-        worker.SendHeartbeat(0, 4);
+        worker.SendHeartbeat();
 
         app.Stop();
     }
@@ -259,7 +259,7 @@ TEST(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance) {
 
     int successCount = 0;
     for (int i = 0; i < 10; i++) {
-        auto result = worker.SendHeartbeat(0, 4);
+        auto result = worker.SendHeartbeat();
         if (result.code == 0) {
             successCount++;
         }
@@ -307,7 +307,7 @@ TEST(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd) {
     EXPECT_FALSE(healthCntl.Failed());
     EXPECT_EQ(healthCntl.http_response().status_code(), brpc::HTTP_STATUS_OK);
 
-    worker.SendHeartbeat(0, 4);
+    worker.SendHeartbeat();
 
     EXPECT_TRUE(WaitForWorkerOnlineByService(app.GetMasterService(), "127.0.0.1:" + std::to_string(workerPort)));
 
@@ -352,9 +352,9 @@ TEST(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
     ASSERT_EQ(worker2.Register().code, 0);
     ASSERT_EQ(worker3.Register().code, 0);
 
-    worker1.SendHeartbeat(0, 4);
-    worker2.SendHeartbeat(0, 4);
-    worker3.SendHeartbeat(0, 4);
+    worker1.SendHeartbeat();
+    worker2.SendHeartbeat();
+    worker3.SendHeartbeat();
 
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
@@ -378,8 +378,8 @@ TEST(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
     ASSERT_TRUE(ExtractJsonStringValue(submitCntl.response_attachment().to_string(), "job_id", &jobId));
 
     for (int i = 0; i < 5; i++) {
-        worker2.SendHeartbeat(0, 4);
-        worker3.SendHeartbeat(0, 4);
+        worker2.SendHeartbeat();
+        worker3.SendHeartbeat();
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
 
@@ -470,10 +470,10 @@ TEST(HighAvailabilityEndToEndTest, CircuitBreaker_IsolationAndRecovery) {
     WorkerRuntime worker("127.0.0.1:" + std::to_string(workerPort), "v1", &client, adapter);
 
     ASSERT_EQ(worker.Register().code, 0);
-    worker.SendHeartbeat(0, 4);
+    worker.SendHeartbeat();
 
     for (int i = 0; i < 5; i++) {
-        worker.SendHeartbeat(0, 4);
+        worker.SendHeartbeat();
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
 

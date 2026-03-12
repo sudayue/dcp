@@ -21,8 +21,8 @@ namespace dcp {
  */
 static const char* kRestfulMapping =
     "/api/v1/jobs/bellhop-tl => SubmitJob, "
-    "/api/v1/jobs/* => QueryJob, "
     "/api/v1/jobs/cancel => CancelJob, "
+    "/api/v1/jobs/* => QueryJob, "
     "/api/v1/maintenance/cleanup => CleanupResults";
 
 /**

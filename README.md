@@ -10,7 +10,7 @@ DCP（Distributed Compute Platform）是一个单 Master、多 Worker 架构的�
 
 - **分布式计算**：支持多节点 Worker 水平扩展
 - **作业分片**：大型计算任务可拆分为多个分片并发执行
-- **容错机制**：支持任务重试、租约管理、自动故障隔离
+- **容错机制**：支持任务重试、Worker 心跳超时下线、自动故障隔离
 - **HTTP API**：RESTful 接口便于系统集成
 
 ### 技术栈

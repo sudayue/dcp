@@ -6,10 +6,8 @@
  * - 作业创建、查询、取消
  * - Worker 注册、心跳、注销
  * - 任务状态迁移
- * - 租约过期回收
  *
  * JobRuntime 统一管理 Job/Task/Worker 的运行时状态。
- * 原 LeaseMaster 和 InMemoryStore 功能已整合到此类中。
  */
 
 #include <gtest/gtest.h>

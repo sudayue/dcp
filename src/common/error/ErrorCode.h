@@ -27,7 +27,7 @@ enum class ErrorCode {
     kConflict = 1003,     ///< 资源状态冲突（如任务已终态、任务被其他 Worker 租用）
     kInternal = 2001,     ///< 服务内部错误（如数据库异常、未预期的状态）
     kUnavailable = 2002,  ///< 服务不可用（如 Worker 离线、服务正在关闭）
-    kTimeout = 2003,      ///< 操作超时（如 RPC 调用超时、租约过期）
+    kTimeout = 2003,      ///< 操作超时（如 RPC 调用超时）
 };
 
 }  // namespace dcp

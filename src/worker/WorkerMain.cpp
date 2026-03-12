@@ -24,7 +24,6 @@
 
 DEFINE_string(master_endpoint, "127.0.0.1:8710", "Master address");
 DEFINE_string(worker_endpoint, "127.0.0.1:8720", "Worker listen endpoint");
-DEFINE_int32(max_concurrency, 4, "Max concurrent tasks");
 DEFINE_string(output_dir, "./outputs", "Output directory");
 
 DEFINE_string(logging_level, "INFO", "Log level: INFO, WARNING, ERROR, FATAL");
@@ -38,7 +37,6 @@ int main(int argc, char* argv[]) {
     options.masterAddress = FLAGS_master_endpoint;
     options.workerEndpoint = FLAGS_worker_endpoint;
     options.workerVersion = "v1";
-    options.maxConcurrency = static_cast<uint32_t>(FLAGS_max_concurrency > 0 ? FLAGS_max_concurrency : 4);
     options.outputDir = FLAGS_output_dir;
     options.loggingLevel = FLAGS_logging_level;
     options.loggingDir = FLAGS_logging_dir;

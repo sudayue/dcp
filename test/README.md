@@ -3,7 +3,6 @@
 ## 架构说明
 
 **重要变更**: 
-- `LeaseMaster` 和 `InMemoryStore` 已整合到 `JobRuntime` 类中
 - `JobRuntime` 统一管理 Job/Task/Worker 的运行时状态
 - 测试需针对新架构进行调整
 

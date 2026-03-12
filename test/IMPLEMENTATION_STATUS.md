@@ -7,9 +7,8 @@
 **项目目标**: 参考 BellhopLY 测试框架，为 DCP 项目补充完整的单元、集成和系统测试，将 Phase2/3 测试按功能域拆分到各模块测试中。
 
 **架构变更说明**: 
-- `LeaseMaster` 和 `InMemoryStore` 已整合到 `JobRuntime` 类中
 - `JobRuntime` 现在统一管理 Job/Task/Worker 的运行时状态
-- 测试用例需相应调整，不再有独立的 LeaseMaster 和 InMemoryStore 测试
+- 测试用例需相应调整
 
 **实施时间**: 2026-02-28
 **最后更新**: 2026-03-10
@@ -115,7 +114,6 @@ dcp/test/
    - CancelJob 取消作业测试
    - RegisterWorker/Heartbeat/UnregisterWorker Worker 生命周期测试
    - ReportTaskResult 任务结果上报测试
-   - RecoverExpiredTasks 租约过期回收测试
    - SetTaskRunning 任务状态迁移测试
 
 2. `master/unit/TaskDispatcherTest.cpp` (**待创建**)
@@ -128,7 +126,6 @@ dcp/test/
    - RegisterWorker/Heartbeat/ReportTaskResult 测试
 
 **说明**: 
-- `LeaseMaster` 和 `InMemoryStore` 已整合到 `JobRuntime` 类
 - 原 Phase2/Phase3 中的相关测试需迁移到 `JobRuntimeTest.cpp`
 
 ### ✅ Step 8: 编写测试脚本

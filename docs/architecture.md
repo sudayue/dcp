@@ -63,7 +63,6 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 | SchedulerServiceImpl | `SchedulerServiceImpl.h/cpp` | 南向 RPC 服务：Worker 注册、心跳、结果上报 |
 | TaskDispatcher | `core/TaskDispatcher.h/cpp` | 任务分发：通过 brpc Channel 异步调用 Worker 的 ExecuteTask |
 | WorkerRegistry | `core/WorkerRegistry.h/cpp` | Worker 注册表：管理 `workers.list` 文件供 brpc `file://` 命名服务使用 |
-| LeaseMaster | `core/LeaseMaster.h/cpp` | 租约管理：超时扫描与任务回收 |
 | RetryPolicy | `core/RetryPolicy.h/cpp` | 重试策略：指数退避 |
 | MasterStore | `store/MasterStore.h/cpp` | Job/Task 内存态存储与状态机迁移 |
 | WorkerStore | `store/WorkerStore.h/cpp` | Worker 注册信息与心跳状态存储 |
@@ -171,8 +170,6 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 |------|------|------|
 | endpoint | string | Worker 端点地址（唯一标识） |
 | online | bool | 是否在线 |
-| runningTaskCount | uint32 | 正在运行的任务数 |
-| idleSlotCount | uint32 | 空闲槽位数 |
 | lastHeartbeatMs | uint64 | 最后心跳时间戳 |
 
 ### 5.2 Task 状态机
@@ -367,7 +364,6 @@ BellhopAdapter 负责将 DCP 任务负载转换为 Bellhop 输入并执行计算
 | backup_request_ms | 60000 | 备份请求延迟（毫秒） |
 | max_concurrency | 10 | 最大并发任务数 |
 | heartbeat_timeout_sec | 15 | 心跳超时（秒） |
-| lease_timeout_sec | 60 | 租约超时（秒） |
 | retry_interval_sec | 30 | 业务重试间隔（秒） |
 
 **Worker 治理参数**（governance）：
@@ -387,7 +383,7 @@ BellhopAdapter 负责将 DCP 任务负载转换为 Bellhop 输入并执行计算
 dcp/
 ├── src/
 │   ├── master/              # Master 服务
-│   │   ├── core/             # 核心组件（TaskDispatcher, WorkerRegistry, LeaseMaster）
+│   │   ├── core/             # 核心组件（TaskDispatcher, WorkerRegistry）
 │   │   ├── store/            # 存储层（MasterStore, WorkerStore, ShardPolicy）
 │   │   └── proto/            # HTTP 服务 proto 定义
 │   ├── worker/               # Worker 服务

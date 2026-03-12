@@ -367,8 +367,6 @@ void JobRuntime::RegisterWorker(
         WorkerRecord worker;
         worker.endpoint = endpoint;
         worker.online = true;
-        worker.runningTaskCount = 0;
-        worker.idleSlotCount = 0;
         worker.lastHeartbeatSec = m_nowSecProvider();
         m_workerMap[endpoint] = worker;
     }
@@ -396,8 +394,6 @@ void JobRuntime::Heartbeat(
 
     iter->second.lastHeartbeatSec = m_nowSecProvider();
     iter->second.online = true;
-    iter->second.runningTaskCount = request.running_task_count();
-    iter->second.idleSlotCount = request.idle_slot_count();
     response->set_code(0);
     response->set_message("ok");
 }
@@ -435,8 +431,6 @@ bool JobRuntime::QueryWorker(const std::string& endpoint, WorkerSnapshot* out) {
     uint64_t nowSec = m_nowSecProvider();
     out->endpoint = w.endpoint;
     out->online = w.online && (nowSec - w.lastHeartbeatSec < m_heartbeatTimeoutSec);
-    out->runningTaskCount = w.runningTaskCount;
-    out->idleSlotCount = w.idleSlotCount;
     out->lastHeartbeatMs = w.lastHeartbeatSec * 1000;
     return true;
 }
@@ -631,8 +625,6 @@ WorkerSnapshot JobRuntime::ToWorkerSnapshotLocked(const WorkerRecord& worker) co
     WorkerSnapshot snapshot;
     snapshot.endpoint = worker.endpoint;
     snapshot.online = worker.online;
-    snapshot.runningTaskCount = worker.runningTaskCount;
-    snapshot.idleSlotCount = worker.idleSlotCount;
     snapshot.lastHeartbeatMs = worker.lastHeartbeatSec * 1000;
     return snapshot;
 }

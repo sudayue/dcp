@@ -12,16 +12,13 @@ namespace dcp {
 WorkerRuntime::WorkerRuntime(const std::string& endpoint,
                              const std::string& version,
                              WorkerSchedulerApi* schedulerApi,
-                             const BellhopAdapter& bellhopAdapter,
-                             uint32_t maxConcurrency)
+                             const BellhopAdapter& bellhopAdapter)
     : m_endpoint(endpoint),
       m_schedulerApi(schedulerApi),
-      m_maxConcurrency(maxConcurrency),
       m_stopped(false) {
     (void)version;
     (void)bellhopAdapter;
-    LOG(INFO) << "WorkerRuntime created: endpoint=" << endpoint
-              << ", maxConcurrency=" << m_maxConcurrency;
+    LOG(INFO) << "WorkerRuntime created: endpoint=" << endpoint;
 }
 
 WorkerRuntime::~WorkerRuntime() {
@@ -46,11 +43,9 @@ SimpleError WorkerRuntime::Register() {
     return error;
 }
 
-SimpleError WorkerRuntime::SendHeartbeat(uint32_t runningTaskCount, uint32_t idleSlotCount) {
+SimpleError WorkerRuntime::SendHeartbeat() {
     dcp::v1::HeartbeatRequest request;
     request.set_endpoint(m_endpoint);
-    request.set_running_task_count(runningTaskCount);
-    request.set_idle_slot_count(idleSlotCount);
 
     dcp::v1::HeartbeatResponse response;
     m_schedulerApi->Heartbeat(request, &response);
@@ -72,23 +67,6 @@ SimpleError WorkerRuntime::Unregister() {
     error.code = response.code();
     error.message = response.message();
     return error;
-}
-
-uint32_t WorkerRuntime::GetRunningTaskCount() const {
-    return m_runningTaskCount.load(std::memory_order_relaxed);
-}
-
-uint32_t WorkerRuntime::GetIdleSlotCount() const {
-    uint32_t running = m_runningTaskCount.load(std::memory_order_relaxed);
-    return (running < m_maxConcurrency) ? (m_maxConcurrency - running) : 0;
-}
-
-void WorkerRuntime::IncrementRunningCount() {
-    m_runningTaskCount.fetch_add(1, std::memory_order_relaxed);
-}
-
-void WorkerRuntime::DecrementRunningCount() {
-    m_runningTaskCount.fetch_sub(1, std::memory_order_relaxed);
 }
 
 }  // namespace dcp

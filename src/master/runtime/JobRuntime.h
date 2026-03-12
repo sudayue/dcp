@@ -159,8 +159,6 @@ private:
     struct WorkerRecord {
         std::string endpoint;
         bool online = false;
-        uint32_t runningTaskCount = 0;
-        uint32_t idleSlotCount = 0;
         uint64_t lastHeartbeatSec = 0;
     };
 

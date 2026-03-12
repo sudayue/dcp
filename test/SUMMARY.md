@@ -44,16 +44,10 @@
   - 自定义重试间隔
   - 边界条件测试
   
-- `LeaseMasterTest.cpp` (11个测试用例) - 从 Phase3 迁移
-  - 租约截止时间计算
-  - 生命周期管理
-  - 后台线程验证
-  
 - `InMemoryStoreTest.cpp` (23个测试用例) - 合并 Phase2/3
   - 作业创建和查询
   - 任务状态机迁移
   - Worker 注册和心跳
-  - 租约过期回收
   - 取消作业功能
   - 在线/离线状态判定
   
@@ -152,7 +146,6 @@ Common 和 Master 核心模块的单元测试已完整实现，覆盖了：
 - ID 生成器
 - 数据模型验证
 - 重试策略
-- 租约管理
 - 状态存储
 - 业务逻辑层
 
@@ -176,7 +169,6 @@ make dcp_common_model_validation_test    # ✅ 编译成功
 
 # Master 模块
 make dcp_master_retry_policy_test       # ✅ 编译成功
-make dcp_master_lease_master_test      # ✅ 编译成功
 ```
 
 ### 测试执行 ✅

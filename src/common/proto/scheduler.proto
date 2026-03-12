@@ -71,8 +71,7 @@ message RegisterWorkerResponse {
 
 message HeartbeatRequest {
     string endpoint = 1;
-    uint32 running_task_count = 2;  // 运行中任务数
-    uint32 idle_slot_count = 3;      // 空闲槽位数
+    reserved 2, 3;
 }
 
 message HeartbeatResponse {

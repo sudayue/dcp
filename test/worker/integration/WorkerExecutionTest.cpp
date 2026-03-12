@@ -49,7 +49,7 @@ TEST(WorkerExecutionTest, WorkerCanRegisterAndHeartbeat) {
     const auto registerError = workerRuntime.Register();
     ASSERT_EQ(registerError.code, 0);
 
-    const auto heartbeatError = workerRuntime.SendHeartbeat(0, 1);
+    const auto heartbeatError = workerRuntime.SendHeartbeat();
     ASSERT_EQ(heartbeatError.code, 0);
 
     std::filesystem::remove_all(outputDir, ec);
@@ -72,7 +72,7 @@ TEST(WorkerExecutionTest, WorkerHeartbeatUpdatesOnlineStatus) {
     bool found = master.GetJobRuntime()->QueryWorker("127.0.0.1:9103", &snap);
     EXPECT_TRUE(found && snap.online);
 
-    workerRuntime.SendHeartbeat(0, 1);
+    workerRuntime.SendHeartbeat();
 
     found = master.GetJobRuntime()->QueryWorker("127.0.0.1:9103", &snap);
     EXPECT_TRUE(found && snap.online);
@@ -159,6 +159,7 @@ TEST(WorkerExecutionTest, WorkerRegisterTwice) {
 }
 
 TEST(WorkerExecutionTest, WorkerConcurrencyTracking) {
+    // 并发控制已由 brpc ServerOptions.max_concurrency 实现，WorkerRuntime 仅负责心跳上报
     MasterService master(&kTestChannelOpts);
 
     const std::filesystem::path outputDir =
@@ -167,10 +168,13 @@ TEST(WorkerExecutionTest, WorkerConcurrencyTracking) {
     std::filesystem::remove_all(outputDir, ec);
 
     const BellhopAdapter adapter(outputDir.string());
-    WorkerRuntime workerRuntime("127.0.0.1:9107", "v1", &master, adapter, 4);
+    WorkerRuntime workerRuntime("127.0.0.1:9107", "v1", &master, adapter);
 
-    EXPECT_EQ(workerRuntime.GetRunningTaskCount(), 0);
-    EXPECT_EQ(workerRuntime.GetIdleSlotCount(), 4);
+    const auto registerError = workerRuntime.Register();
+    ASSERT_EQ(registerError.code, 0) << "Register failed: " << registerError.message;
+
+    const auto heartbeatError = workerRuntime.SendHeartbeat();
+    EXPECT_EQ(heartbeatError.code, 0) << "Heartbeat failed: " << heartbeatError.message;
 
     std::filesystem::remove_all(outputDir, ec);
 }

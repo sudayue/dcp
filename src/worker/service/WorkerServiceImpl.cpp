@@ -8,8 +8,6 @@
 #include <brpc/closure_guard.h>
 #include <butil/logging.h>
 
-#include "runtime/WorkerRuntime.h"
-
 namespace dcp {
 
 WorkerServiceImpl::WorkerServiceImpl(BellhopAdapter* bellhopAdapter, WorkerRuntime* runtime)
@@ -35,17 +33,7 @@ void WorkerServiceImpl::ExecuteTask(google::protobuf::RpcController* controller,
         return;
     }
 
-    // 增加运行任务计数
-    if (m_runtime) {
-        m_runtime->IncrementRunningCount();
-    }
-
     BellhopRunResult runResult = m_bellhopAdapter->RunTask(request->task_id(), request->payload_json());
-
-    // 减少运行任务计数
-    if (m_runtime) {
-        m_runtime->DecrementRunningCount();
-    }
 
     response->set_code(runResult.success ? 0 : 1);
     response->set_message(runResult.success ? "ok" : "task failed");

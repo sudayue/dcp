@@ -172,7 +172,7 @@ cd build/debug && ctest --output-on-failure
 dcp/
 ├── src/
 │   ├── master/          # Master 服务
-│   │   ├── core/         # 核心组件（TaskDispatcher, WorkerRegistry, LeaseMaster）
+│   │   ├── core/         # 核心组件（TaskDispatcher, WorkerRegistry）
 │   │   ├── store/        # 存储层（MasterStore, WorkerStore）
 │   │   └── proto/        # HTTP 服务 proto 定义
 │   ├── worker/           # Worker 服务

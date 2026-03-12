@@ -49,7 +49,6 @@ public:
         std::string masterAddress;
         std::string workerEndpoint;
         std::string workerVersion;
-        uint32_t maxConcurrency;
         std::string outputDir;
         std::string loggingLevel;
         std::string loggingDir;
@@ -59,7 +58,6 @@ public:
             : masterAddress("127.0.0.1:8710"),
               workerEndpoint("127.0.0.1:8720"),
               workerVersion("v1"),
-              maxConcurrency(4),
               outputDir("./outputs"),
               loggingLevel("INFO"),
               loggingDir("./logs"),
@@ -117,7 +115,6 @@ private:
     std::string m_workerEndpoint;
     std::string m_workerVersion;
     uint32_t m_heartbeatIntervalSec;
-    uint32_t m_maxConcurrency;
     uint32_t m_stopTimeoutMs;
 
     BellhopAdapter m_bellhopAdapter;

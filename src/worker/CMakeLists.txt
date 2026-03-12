@@ -3,6 +3,7 @@ find_package(Protobuf REQUIRED)
 
 # worker 核心逻辑沉淀为静态库，便于单测复用任务执行链路。
 add_library(dcp_worker_core STATIC
+    worker_gflags.cpp
     WorkerApp.cpp
     adapter/BellhopAdapter.cpp
     runtime/BrpcSchedulerClient.cpp
@@ -25,7 +26,7 @@ target_include_directories(dcp_worker_core
         ${Protobuf_INCLUDE_DIRS}
 )
 
-target_link_libraries(dcp_worker_core PUBLIC dcp_common dcp_master_core bellhop_core ${DCP_BRPC_LIB} ${Protobuf_LIBRARIES})
+target_link_libraries(dcp_worker_core PUBLIC dcp_common dcp_master_core bellhop_core gflags ${DCP_BRPC_LIB} ${Protobuf_LIBRARIES})
 
 target_compile_options(dcp_worker_core PRIVATE -Wno-error)
 

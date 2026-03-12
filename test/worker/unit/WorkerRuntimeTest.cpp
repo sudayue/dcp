@@ -6,7 +6,6 @@
  * - 构造和初始化
  * - Worker 注册/心跳/注销
  * - 任务提交和执行
- * - 并发控制
  */
 
 #include <gtest/gtest.h>
@@ -63,24 +62,8 @@ TEST(WorkerRuntimeTest, Constructor_Success) {
     auto mockApi = std::make_unique<MockSchedulerApi>();
     auto adapter = CreateTestAdapter();
 
-    WorkerRuntime runtime("127.0.0.1:9000", "v1", mockApi.get(), adapter, 2);
+    WorkerRuntime runtime("127.0.0.1:9000", "v1", mockApi.get(), adapter);
     EXPECT_TRUE(true);
-}
-
-TEST(WorkerRuntimeTest, Constructor_MaxConcurrency) {
-    auto mockApi = std::make_unique<MockSchedulerApi>();
-    auto adapter = CreateTestAdapter();
-
-    WorkerRuntime runtime("127.0.0.1:9001", "v1", mockApi.get(), adapter, 8);
-    EXPECT_EQ(runtime.GetMaxConcurrency(), 8u);
-}
-
-TEST(WorkerRuntimeTest, Constructor_DefaultConcurrency) {
-    auto mockApi = std::make_unique<MockSchedulerApi>();
-    auto adapter = CreateTestAdapter();
-
-    WorkerRuntime runtime("127.0.0.1:9002", "v1", mockApi.get(), adapter);
-    EXPECT_EQ(runtime.GetMaxConcurrency(), 4u);  // 默认并发数为 4
 }
 
 // ==================== 注册测试 ====================
@@ -90,7 +73,7 @@ TEST(WorkerRuntimeTest, Register_Success) {
     mockApi->registerSuccess = true;
     auto adapter = CreateTestAdapter();
 
-    WorkerRuntime runtime("127.0.0.1:9000", "v1", mockApi.get(), adapter, 1);
+    WorkerRuntime runtime("127.0.0.1:9000", "v1", mockApi.get(), adapter);
     auto error = runtime.Register();
     EXPECT_EQ(error.code, 0);
 }
@@ -100,7 +83,7 @@ TEST(WorkerRuntimeTest, Register_Failure) {
     mockApi->registerSuccess = false;
     auto adapter = CreateTestAdapter();
 
-    WorkerRuntime runtime("127.0.0.1:9000", "v1", mockApi.get(), adapter, 1);
+    WorkerRuntime runtime("127.0.0.1:9000", "v1", mockApi.get(), adapter);
     auto error = runtime.Register();
     EXPECT_NE(error.code, 0);
 }
@@ -112,8 +95,8 @@ TEST(WorkerRuntimeTest, Heartbeat_Success) {
     mockApi->heartbeatSuccess = true;
     auto adapter = CreateTestAdapter();
 
-    WorkerRuntime runtime("127.0.0.1:9000", "v1", mockApi.get(), adapter, 1);
-    auto error = runtime.SendHeartbeat(0, 1);
+    WorkerRuntime runtime("127.0.0.1:9000", "v1", mockApi.get(), adapter);
+    auto error = runtime.SendHeartbeat();
     EXPECT_EQ(error.code, 0);
 }
 
@@ -121,8 +104,8 @@ TEST(WorkerRuntimeTest, Heartbeat_WithRunningTasks) {
     auto mockApi = std::make_unique<MockSchedulerApi>();
     auto adapter = CreateTestAdapter();
 
-    WorkerRuntime runtime("127.0.0.1:9000", "v1", mockApi.get(), adapter, 4);
-    auto error = runtime.SendHeartbeat(2, 2);  // 2 个运行任务，2 个空闲槽位
+    WorkerRuntime runtime("127.0.0.1:9000", "v1", mockApi.get(), adapter);
+    auto error = runtime.SendHeartbeat();
     EXPECT_EQ(error.code, 0);
 }
 
@@ -132,27 +115,9 @@ TEST(WorkerRuntimeTest, Unregister_Success) {
     auto mockApi = std::make_unique<MockSchedulerApi>();
     auto adapter = CreateTestAdapter();
 
-    WorkerRuntime runtime("127.0.0.1:9000", "v1", mockApi.get(), adapter, 1);
+    WorkerRuntime runtime("127.0.0.1:9000", "v1", mockApi.get(), adapter);
     auto error = runtime.Unregister();
     EXPECT_EQ(error.code, 0);
-}
-
-// ==================== 任务计数测试 ====================
-
-TEST(WorkerRuntimeTest, GetRunningTaskCount_Initial) {
-    auto mockApi = std::make_unique<MockSchedulerApi>();
-    auto adapter = CreateTestAdapter();
-
-    WorkerRuntime runtime("127.0.0.1:9000", "v1", mockApi.get(), adapter, 4);
-    EXPECT_EQ(runtime.GetRunningTaskCount(), 0u);
-}
-
-TEST(WorkerRuntimeTest, GetIdleSlotCount_Initial) {
-    auto mockApi = std::make_unique<MockSchedulerApi>();
-    auto adapter = CreateTestAdapter();
-
-    WorkerRuntime runtime("127.0.0.1:9000", "v1", mockApi.get(), adapter, 4);
-    EXPECT_EQ(runtime.GetIdleSlotCount(), 4u);
 }
 
 // ==================== 停止测试 ====================
@@ -161,12 +126,9 @@ TEST(WorkerRuntimeTest, Stop_Success) {
     auto mockApi = std::make_unique<MockSchedulerApi>();
     auto adapter = CreateTestAdapter();
 
-    WorkerRuntime runtime("127.0.0.1:9000", "v1", mockApi.get(), adapter, 2);
+    WorkerRuntime runtime("127.0.0.1:9000", "v1", mockApi.get(), adapter);
 
-    // 停止运行时
     runtime.Stop();
-
-    // 验证停止后状态
     EXPECT_TRUE(true);
 }
 

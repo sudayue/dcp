@@ -19,6 +19,5 @@
       "tags": ["compute", "high-mem"]
     }
   ],
-  "heartbeat_interval_sec": 30,
-  "lease_timeout_sec": 120
+  "heartbeat_interval_sec": 30
 }

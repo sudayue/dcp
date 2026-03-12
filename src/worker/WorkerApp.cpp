@@ -13,10 +13,14 @@
 #include <cstring>
 #include <limits>
 
+#include <gflags/gflags.h>
 #include <brpc/controller.h>
 #include <brpc/server.h>
 #include <butil/time.h>
+
 #include "id/IdGenerator.h"
+
+DECLARE_int32(max_concurrency);
 
 namespace dcp {
 
@@ -33,7 +37,6 @@ WorkerApp::WorkerApp(const Options& options)
       m_workerEndpoint(options.workerEndpoint),
       m_workerVersion(options.workerVersion),
       m_heartbeatIntervalSec(5),
-      m_maxConcurrency(options.maxConcurrency),
       m_stopTimeoutMs(options.stopTimeoutMs),
       m_bellhopAdapter(options.outputDir),
       m_schedulerClient(),
@@ -60,7 +63,6 @@ WorkerApp::WorkerApp(
       m_workerEndpoint(workerEndpoint.empty() ? "127.0.0.1:8720" : workerEndpoint),
       m_workerVersion(workerVersion.empty() ? "v1" : workerVersion),
       m_heartbeatIntervalSec(5),
-      m_maxConcurrency(4),
       m_stopTimeoutMs(5000),
       m_bellhopAdapter("./outputs"),
       m_schedulerClient(),
@@ -98,8 +100,7 @@ std::string WorkerApp::Start() {
             m_workerEndpoint,
             m_workerVersion,
             &m_schedulerClient,
-            m_bellhopAdapter,
-            m_maxConcurrency));
+            m_bellhopAdapter));
 
     // 第三步：注册 worker，拿到 master 分配的心跳周期建议。
     const SimpleError registerError = m_workerRuntime->Register();
@@ -109,15 +110,15 @@ std::string WorkerApp::Start() {
 
     m_heartbeatIntervalSec = m_schedulerClient.LastHeartbeatIntervalSec();
 
+    const int maxConcurrency = FLAGS_max_concurrency > 0 ? FLAGS_max_concurrency : 4;
+
     // 第四步：立即发送一次心跳，尽快把 worker 状态置为在线。
-    uint32_t runningCount = m_workerRuntime->GetRunningTaskCount();
-    uint32_t idleCount = m_workerRuntime->GetIdleSlotCount();
-    const SimpleError heartbeatError = m_workerRuntime->SendHeartbeat(runningCount, idleCount);
+    const SimpleError heartbeatError = m_workerRuntime->SendHeartbeat();
     if (heartbeatError.code != 0) {
         return "HEARTBEAT_FAILED";
     }
 
-    // 第五步：启动 RPC Server，用于接收 Master 的任务调用
+    // 第五步：启动 RPC Server，使用 brpc max_concurrency 做并发限流
     m_rpcServer.reset(new brpc::Server());
     m_workerService.reset(new WorkerServiceImpl(&m_bellhopAdapter, m_workerRuntime.get()));
 
@@ -126,8 +127,9 @@ std::string WorkerApp::Start() {
         return "ADD_SERVICE_FAILED";
     }
 
-    // 启动 RPC Server，监听在 workerEndpoint（端口为 0 时由系统分配）
-    if (m_rpcServer->Start(m_workerEndpoint.c_str(), nullptr) != 0) {
+    brpc::ServerOptions serverOpts;
+    serverOpts.max_concurrency = maxConcurrency;
+    if (m_rpcServer->Start(m_workerEndpoint.c_str(), &serverOpts) != 0) {
         LOG(ERROR) << "Failed to start RPC server on: " << m_workerEndpoint;
         return "START_RPC_SERVER_FAILED";
     }
@@ -161,11 +163,9 @@ void WorkerApp::OnHeartbeatTimer(void* arg) {
 }
 
 void WorkerApp::DoHeartbeat() {
-    if (!m_workerRuntime) return;
+    if (!m_workerRuntime || !m_rpcServer) return;
 
-    uint32_t runningCount = m_workerRuntime->GetRunningTaskCount();
-    uint32_t idleCount = m_workerRuntime->GetIdleSlotCount();
-    const SimpleError err = m_workerRuntime->SendHeartbeat(runningCount, idleCount);
+    const SimpleError err = m_workerRuntime->SendHeartbeat();
 
     if (err.code == 1002) {
         LOG(WARNING) << "Worker not found in Master, re-registering...";
@@ -225,8 +225,6 @@ void WorkerApp::Stop() {
     // 第四步：停止 WorkerRuntime，等待任务完成
     if (m_workerRuntime) {
         m_workerRuntime->Stop();
-        LOG(INFO) << "WorkerRuntime stopped, running tasks: "
-                  << m_workerRuntime->GetRunningTaskCount();
         m_workerRuntime.reset();
     }
 

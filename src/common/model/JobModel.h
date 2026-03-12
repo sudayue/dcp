@@ -63,8 +63,6 @@ struct SimpleError {
 struct WorkerSnapshot {
     std::string endpoint;          ///< Worker 地址
     bool online;                   ///< 是否在线
-    uint32_t runningTaskCount;     ///< 运行中任务数
-    uint32_t idleSlotCount;        ///< 空闲槽位数
     uint64_t lastHeartbeatMs;      ///< 最后心跳时间
 };
 

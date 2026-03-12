@@ -4,7 +4,7 @@
  *
  * After SubmitJob, tasks are immediately dispatched and set to RUNNING.
  * Cancelling a RUNNING job sets tasks to CANCELING and the job to CANCELING.
- * Tasks transition to CANCELED when Worker confirms or lease expires.
+ * Tasks transition to CANCELED when Worker confirms.
  */
 
 #include <gtest/gtest.h>

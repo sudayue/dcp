@@ -89,14 +89,10 @@ TEST(ModelValidationTest, WorkerSnapshot_FieldsComplete) {
     WorkerSnapshot worker;
     worker.endpoint = "127.0.0.1:8080";
     worker.online = true;
-    worker.runningTaskCount = 2;
-    worker.idleSlotCount = 3;
     worker.lastHeartbeatMs = 1000000;
 
     EXPECT_EQ(worker.endpoint, "127.0.0.1:8080");
     EXPECT_TRUE(worker.online);
-    EXPECT_EQ(worker.runningTaskCount, 2);
-    EXPECT_EQ(worker.idleSlotCount, 3);
     EXPECT_EQ(worker.lastHeartbeatMs, 1000000);
 }
 

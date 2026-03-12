@@ -519,7 +519,7 @@ Task timeout after 60 seconds
 ```
 
 **解决方案**：
-- 在 `config/master.conf` 中调整租约相关参数
+- 在 `config/master.conf` 中调整心跳超时参数
 - 检查 Bellhop 计算复杂度是否过高
 - 查看 Worker 日志排查计算异常
 
