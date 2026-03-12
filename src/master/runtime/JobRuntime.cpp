@@ -17,9 +17,10 @@
 #include <butil/logging.h>
 #include <butil/time.h>
 
+#include "bthread/rwlock.h"
+
 #include "error/ErrorCode.h"
 #include "id/IdGenerator.h"
-#include "sync/BthreadLockGuard.h"
 
 namespace dcp {
 
@@ -121,7 +122,7 @@ void JobRuntime::DoBackgroundScan() {
     for (const auto& endpoint : offlineEndpoints) {
         LOG(WARNING) << "Removing offline worker: " << endpoint;
         RemoveWorkerFromFile(endpoint);
-        BthreadRwlockWriteGuard lock(&m_workerRwMutex);
+        bthread::RWLockWrGuard lock(m_workerRwMutex);
         m_workerMap.erase(endpoint);
     }
 }
@@ -133,7 +134,7 @@ void JobRuntime::CreateJob(
     const std::vector<std::string>& shardPayloads,
     dcp::v1::SubmitJobResponse* response) {
 
-    BthreadRwlockWriteGuard lock(&m_jobRwMutex);
+    bthread::RWLockWrGuard lock(m_jobRwMutex);
 
     const std::string jobId = GenerateJobIdLocked();
 
@@ -176,7 +177,7 @@ void JobRuntime::QueryJob(
     const std::string& jobId,
     dcp::v1::QueryJobResponse* response) {
 
-    BthreadRwlockReadGuard lock(&m_jobRwMutex);
+    bthread::RWLockRdGuard lock(m_jobRwMutex);
 
     auto iter = m_jobMap.find(jobId);
     if (iter == m_jobMap.end()) {
@@ -221,7 +222,7 @@ void JobRuntime::CancelJob(
     const std::string& jobId,
     dcp::v1::CancelJobResponse* response) {
 
-    BthreadRwlockWriteGuard lock(&m_jobRwMutex);
+    bthread::RWLockWrGuard lock(m_jobRwMutex);
 
     auto jobIter = m_jobMap.find(jobId);
     if (jobIter == m_jobMap.end()) {
@@ -275,7 +276,7 @@ void JobRuntime::CancelJob(
 }
 
 void JobRuntime::SetTaskRunning(const std::string& taskId) {
-    BthreadRwlockWriteGuard lock(&m_jobRwMutex);
+    bthread::RWLockWrGuard lock(m_jobRwMutex);
     SetTaskRunningLocked(taskId);
 }
 
@@ -303,7 +304,7 @@ void JobRuntime::SetTaskRunningLocked(const std::string& taskId) {
 }
 
 std::string JobRuntime::GetTaskPayload(const std::string& taskId) const {
-    BthreadRwlockReadGuard lock(&m_jobRwMutex);
+    bthread::RWLockRdGuard lock(m_jobRwMutex);
     auto iter = m_taskMap.find(taskId);
     if (iter == m_taskMap.end()) {
         return "";
@@ -315,7 +316,7 @@ void JobRuntime::CompleteTask(const std::string& taskId,
                               bool success,
                               const std::string& resultRef,
                               const std::string& message) {
-    BthreadRwlockWriteGuard lock(&m_jobRwMutex);
+    bthread::RWLockWrGuard lock(m_jobRwMutex);
 
     auto taskIter = m_taskMap.find(taskId);
     if (taskIter == m_taskMap.end()) {
@@ -351,7 +352,7 @@ void JobRuntime::RegisterWorker(
     const std::string& endpoint = request.endpoint();
 
     {
-        BthreadRwlockWriteGuard lock(&m_workerRwMutex);
+        bthread::RWLockWrGuard lock(m_workerRwMutex);
 
         auto iter = m_workerMap.find(endpoint);
         if (iter != m_workerMap.end()) {
@@ -383,7 +384,7 @@ void JobRuntime::Heartbeat(
     const dcp::v1::HeartbeatRequest& request,
     dcp::v1::HeartbeatResponse* response) {
 
-    BthreadRwlockWriteGuard lock(&m_workerRwMutex);
+    bthread::RWLockWrGuard lock(m_workerRwMutex);
 
     auto iter = m_workerMap.find(request.endpoint());
     if (iter == m_workerMap.end()) {
@@ -403,7 +404,7 @@ void JobRuntime::UnregisterWorker(
     dcp::v1::UnregisterWorkerResponse* response) {
 
     {
-        BthreadRwlockWriteGuard lock(&m_workerRwMutex);
+        bthread::RWLockWrGuard lock(m_workerRwMutex);
 
         auto iter = m_workerMap.find(request.endpoint());
         if (iter == m_workerMap.end()) {
@@ -422,7 +423,7 @@ void JobRuntime::UnregisterWorker(
 }
 
 bool JobRuntime::QueryWorker(const std::string& endpoint, WorkerSnapshot* out) {
-    BthreadRwlockReadGuard lock(&m_workerRwMutex);
+    bthread::RWLockRdGuard lock(m_workerRwMutex);
 
     auto iter = m_workerMap.find(endpoint);
     if (iter == m_workerMap.end()) return false;
@@ -436,7 +437,7 @@ bool JobRuntime::QueryWorker(const std::string& endpoint, WorkerSnapshot* out) {
 }
 
 std::vector<WorkerSnapshot> JobRuntime::GetOnlineWorkerSnapshots() {
-    BthreadRwlockReadGuard lock(&m_workerRwMutex);
+    bthread::RWLockRdGuard lock(m_workerRwMutex);
     std::vector<WorkerSnapshot> snapshots;
     uint64_t nowSec = m_nowSecProvider();
     for (const auto& [ep, w] : m_workerMap) {
@@ -515,7 +516,7 @@ void JobRuntime::RecalculateJobLocked(const std::string& jobId) {
 // ==================== Worker 文件管理 ====================
 
 void JobRuntime::AddWorkerToFile(const std::string& endpoint) {
-    BthreadMutexGuard lock(&m_workerFileMutex);
+    std::lock_guard<bthread_mutex_t> lock(m_workerFileMutex);
 
     if (m_workerListPath.empty()) {
         LOG(ERROR) << "Worker list file not initialized";
@@ -540,7 +541,7 @@ void JobRuntime::AddWorkerToFile(const std::string& endpoint) {
 }
 
 void JobRuntime::RemoveWorkerFromFile(const std::string& endpoint) {
-    BthreadMutexGuard lock(&m_workerFileMutex);
+    std::lock_guard<bthread_mutex_t> lock(m_workerFileMutex);
 
     if (m_workerListPath.empty()) {
         LOG(ERROR) << "Worker list file not initialized";
@@ -603,7 +604,7 @@ void JobRuntime::RewriteWorkerFile(const std::vector<std::string>& endpoints) {
 }
 
 std::vector<std::string> JobRuntime::GetOfflineWorkerEndpointsLocked() {
-    BthreadRwlockReadGuard lock(&m_workerRwMutex);
+    bthread::RWLockRdGuard lock(m_workerRwMutex);
     std::vector<std::string> endpoints;
     uint64_t nowSec = m_nowSecProvider();
     for (const auto& [ep, w] : m_workerMap) {
