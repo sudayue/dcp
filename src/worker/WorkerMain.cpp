@@ -4,12 +4,13 @@
  *
  * 配置优先级（从高到低）：
  * 1. 命令行 GFlags
- * 2. YAML 配置文件
+ * 2. flagfile (config/worker.conf)
  * 3. 代码默认值
  *
  * 使用方式：
  * @code
- * dcp_worker --config=./config/worker.yaml --master=127.0.0.1:8710
+ * dcp_worker
+ * dcp_worker --flagfile=config/worker.conf --master=127.0.0.1:8710
  * @endcode
  *
  * @see dcp::WorkerApp
@@ -20,39 +21,27 @@
 #include <gflags/gflags.h>
 
 #include "WorkerApp.h"
-#include "config/ConfigLoader.h"
 
-DEFINE_string(config, "./config/worker.yaml", "YAML config file path");
-DEFINE_string(master, "", "Master address (overrides config)");
-DEFINE_string(endpoint, "", "Worker endpoint (overrides config)");
-DEFINE_int32(max_concurrency, 0, "Max concurrent tasks (0=use config value)");
+DEFINE_string(master_endpoint, "127.0.0.1:8710", "Master address");
+DEFINE_string(worker_endpoint, "127.0.0.1:8720", "Worker listen endpoint");
+DEFINE_int32(max_concurrency, 4, "Max concurrent tasks");
+DEFINE_string(output_dir, "./outputs", "Output directory");
+
+DEFINE_string(logging_level, "INFO", "Log level: INFO, WARNING, ERROR, FATAL");
+DEFINE_string(logging_dir, "./logs", "Log directory");
 
 int main(int argc, char* argv[]) {
+    google::SetCommandLineOption("flagfile", "config/worker.conf");
     gflags::ParseCommandLineFlags(&argc, &argv, true);
 
-    dcp::WorkerConfig config;
-    try {
-        config = dcp::ConfigLoader::LoadWorkerConfig(FLAGS_config);
-    } catch (const std::exception& e) {
-        std::cerr << "[WARN] Failed to load config from " << FLAGS_config
-                  << ", using defaults. Error: " << e.what() << std::endl;
-    }
-
-    if (!FLAGS_master.empty()) {
-        config.master.address = FLAGS_master;
-    }
-    if (!FLAGS_endpoint.empty()) {
-        config.worker.endpoint = FLAGS_endpoint;
-    }
-
     dcp::WorkerApp::Options options;
-    options.masterAddress = config.master.address;
-    options.workerEndpoint = config.worker.endpoint;
+    options.masterAddress = FLAGS_master_endpoint;
+    options.workerEndpoint = FLAGS_worker_endpoint;
     options.workerVersion = "v1";
-    options.maxConcurrency = (FLAGS_max_concurrency > 0)
-        ? static_cast<uint32_t>(FLAGS_max_concurrency)
-        : config.governance.max_concurrency;
-    options.outputDir = "./outputs";
+    options.maxConcurrency = static_cast<uint32_t>(FLAGS_max_concurrency > 0 ? FLAGS_max_concurrency : 4);
+    options.outputDir = FLAGS_output_dir;
+    options.loggingLevel = FLAGS_logging_level;
+    options.loggingDir = FLAGS_logging_dir;
 
     dcp::WorkerApp app(options);
     const std::string status = app.Start();

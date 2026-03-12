@@ -9,7 +9,6 @@ protobuf_generate_cpp(DCP_SCHEDULER_PROTO_SRCS DCP_SCHEDULER_PROTO_HDRS ${DCP_SC
 add_library(dcp_common STATIC
     id/IdGenerator.cpp
     model/JobModel.cpp
-    config/ConfigLoader.cpp
     cleanup/ResultCleanup.cpp
     ${DCP_SCHEDULER_PROTO_SRCS}
 )
@@ -33,4 +32,4 @@ target_include_directories(dcp_common
 
 # protobuf 运行时符号由 dcp_common 统一提供，调用方仅需链接 dcp_common。
 # brpc 用于 Stream 通信
-target_link_libraries(dcp_common PUBLIC ${Protobuf_LIBRARIES} ${DCP_BRPC_LIB} "${DCP_YAMLCPP_LIB}")
+target_link_libraries(dcp_common PUBLIC ${Protobuf_LIBRARIES} ${DCP_BRPC_LIB})

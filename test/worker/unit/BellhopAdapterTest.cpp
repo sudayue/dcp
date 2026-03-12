@@ -20,10 +20,35 @@ namespace dcp {
 class BellhopAdapterTest : public ::testing::Test {
 protected:
     void SetUp() override {
-        // 使用临时目录作为输出目录
-        outputDir = std::filesystem::temp_directory_path() / "dcp_bellhop_adapter_test";
+        // 使用临时目录，创建 config/bellhop_default.json 供 LoadDefaultConfig 使用
+        baseDir = std::filesystem::temp_directory_path() / "dcp_bellhop_adapter_test";
+        outputDir = baseDir / "outputs";
         std::error_code ec;
         std::filesystem::create_directories(outputDir, ec);
+        auto configDir = baseDir / "config";
+        std::filesystem::create_directories(configDir, ec);
+        // 写入默认配置 JSON，供无 bellhop 配置的 payload 使用
+        const char* defaultJson = R"({
+            "freq": 100.0, "NumThreads": 1, "RunType": "Coherent", "BeamType": "B",
+            "SrcDepth": [50.0],
+            "RecvDepth": {"Start": 0.0, "End": 100.0, "NRz": 11},
+            "RecvRange": {"Start": 0.0, "End": 1000.0, "NRr": 11},
+            "SSP": {"interpType": "cLinear", "Dim1": {
+                "Depth": [0.0, 100.0], "C": [1500.0, 1500.0],
+                "BetaR": [0.0, 0.0], "AlphaI": [0.0, 0.0], "BetaI": [0.0, 0.0], "Density": [1.0, 1.0]
+            }},
+            "Boundary": {
+                "Surface": {"type": "vacuum", "InputType": "None", "Shape": {"Distance": [], "Depth": []}},
+                "Bottom": {"type": "halfspace", "InputType": "None", "Shape": {"Distance": [], "Depth": []},
+                    "halfspace": {"Depth": 200.0, "AlphaR": 1600.0, "AlphaI": 0.0, "BetaR": 0.0, "BetaI": 0.0, "Density": 1.8}
+                }
+            },
+            "ReflCoef": {"Surface": {"R": [], "theta": [], "phi": []}, "Bottom": {"R": [], "theta": [], "phi": []}},
+            "SBP": {"theta": [0.0], "pat": [1.0]},
+            "Angles": {"Start": -5.0, "End": 5.0, "NumRays": 10}
+        })";
+        std::ofstream configFile(configDir / "bellhop_default.json");
+        configFile << defaultJson;
         adapter = std::make_unique<BellhopAdapter>(outputDir.string());
     }
     
@@ -31,9 +56,10 @@ protected:
         adapter.reset();
         // 清理测试输出
         std::error_code ec;
-        std::filesystem::remove_all(outputDir, ec);
+        std::filesystem::remove_all(baseDir, ec);
     }
     
+    std::filesystem::path baseDir;
     std::filesystem::path outputDir;
     std::unique_ptr<BellhopAdapter> adapter;
 };
@@ -203,6 +229,17 @@ TEST_F(BellhopAdapterTest, RunTask_TaskIdInResult) {
     
     // 验证 taskId 被正确传递
     // 具体验证取决于实现
+}
+
+TEST_F(BellhopAdapterTest, LoadDefaultConfig_JsonFileUsed) {
+    // 无 bellhop/bellhopCases 时使用 config/bellhop_default.json
+    std::string payload = R"({"jobName": "default-config-test"})";
+    BellhopRunResult result = adapter->RunTask("default-config-task", payload);
+    // 应能加载默认 JSON 配置，而非报 "config file not found"
+    EXPECT_FALSE(result.message.find("config file not found") != std::string::npos)
+        << "LoadDefaultConfig failed: " << result.message;
+    EXPECT_FALSE(result.message.find("Failed to load default config") != std::string::npos)
+        << "LoadDefaultConfig failed: " << result.message;
 }
 
 // ==================== 边界条件测试 ====================

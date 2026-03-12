@@ -73,8 +73,8 @@ struct BellhopRunContext {
  * 包含执行状态、错误信息和结果文件路径。
  */
 struct BellhopRunResult {
-    bool success;            ///< 是否成功
-    int errorCode;           ///< 错误码（0 表示无错误）
+    bool success = false;    ///< 是否成功
+    int errorCode = 0;       ///< 错误码（0 表示无错误）
     std::string message;     ///< 错误消息或状态描述
     std::string resultRef;   ///< 结果文件路径
 };

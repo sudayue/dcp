@@ -17,7 +17,6 @@
 #include <brpc/server.h>
 #include <butil/time.h>
 #include "id/IdGenerator.h"
-#include "config/ConfigLoader.h"
 
 namespace dcp {
 

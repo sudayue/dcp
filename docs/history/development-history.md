@@ -165,8 +165,9 @@
 
 ### 配置方式迁移
 - 从环境变量配置迁移到 YAML 配置文件
-- 引入 yaml-cpp 作为配置解析依赖
-- 配置文件：`config/master.yaml`、`config/worker.yaml`
+- 使用 gflags 管理配置
+- 配置文件：`config/master.conf`、`config/worker.conf`（gflags 格式）
+- Bellhop 默认配置：`config/bellhop_default.json`
 
 ### Redis 通知机制（实验性）
 - 设计了 Redis 信号键通知机制以降低任务延迟

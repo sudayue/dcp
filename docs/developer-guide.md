@@ -183,7 +183,6 @@ dcp/
 │   │   ├── proto/        # Protobuf 定义（scheduler.proto）
 │   │   ├── model/        # 数据模型（JobModel）
 │   │   ├── error/        # 错误处理（ErrorCode）
-│   │   ├── config/       # 配置加载（ConfigLoader）
 │   │   └── cleanup/      # 结果清理（ResultCleanup）
 │   └── algorithm/        # Bellhop 算法
 │       └── bellhop-ly-main/
@@ -194,7 +193,7 @@ dcp/
 ├── scripts/              # 工具脚本
 │   ├── deploy/           # 集群部署
 │   └── release/          # 发布打包
-└── third_party/          # 三方依赖（brpc, yaml-cpp）
+└── third_party/          # 三方依赖（brpc）
 ```
 
 ---

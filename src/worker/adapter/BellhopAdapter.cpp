@@ -7,7 +7,7 @@
  * - Bellhop 执行和 TL 结果加载
  * - 结果导出为 JSON 文件
  *
- * 默认配置文件：config/bellhop_default.yaml
+ * 默认配置文件：config/bellhop_default.json
  *
  * @see dcp::BellhopAdapter
  */
@@ -21,7 +21,6 @@
 #include <fstream>
 #include <sstream>
 
-#include <yaml-cpp/yaml.h>
 #include <nlohmann/json.hpp>
 
 #include "bhc_interface.h"
@@ -164,76 +163,6 @@ bool BellhopAdapter::FromJson(
 }
 
 /**
- * @brief 递归将 YAML 节点转换为 JSON（优化版）
- * @param yamlNode YAML 节点
- * @return 转换后的 JSON 对象
- */
-static nlohmann::json yamlToJson(const YAML::Node& yamlNode) {
-    // 处理空节点和 Null 类型
-    if (!yamlNode || yamlNode.IsNull()) {
-        return nullptr;
-    }
-
-    switch (yamlNode.Type()) {
-        case YAML::NodeType::Scalar: {
-            const std::string& scalar = yamlNode.Scalar();
-
-            // 优先尝试解析为数值（整数或浮点数）
-            // 使用 strtod 进行高性能解析，避免异常开销
-            char* endPtr = nullptr;
-            errno = 0;
-            double doubleVal = std::strtod(scalar.c_str(), &endPtr);
-
-            // 检查是否成功解析为数值（且没有发生域错误）
-            if (endPtr != scalar.c_str() && *endPtr == '\0' && errno != ERANGE) {
-                // 检查是否为整数
-                if (doubleVal == std::floor(doubleVal) &&
-                    doubleVal >= std::numeric_limits<int>::min() &&
-                    doubleVal <= std::numeric_limits<int>::max()) {
-                    return static_cast<int>(doubleVal);
-                }
-                return doubleVal;
-            }
-
-            // 检查布尔值（严格匹配）
-            if (scalar == "true" || scalar == "false" ||
-                scalar == "True" || scalar == "False" ||
-                scalar == "TRUE" || scalar == "FALSE") {
-                return scalar == "true" || scalar == "True" || scalar == "TRUE";
-            }
-
-            // 默认作为字符串返回
-            return scalar;
-        }
-
-        case YAML::NodeType::Sequence: {
-            nlohmann::json j = nlohmann::json::array();
-            for (std::size_t i = 0; i < yamlNode.size(); ++i) {
-                j.push_back(yamlToJson(yamlNode[i]));
-            }
-            return j;
-        }
-
-        case YAML::NodeType::Map: {
-            nlohmann::json j = nlohmann::json::object();
-            for (auto it = yamlNode.begin(); it != yamlNode.end(); ++it) {
-                std::string key;
-                try {
-                    key = it->first.Scalar();
-                } catch (...) {
-                    continue;
-                }
-                j[key] = yamlToJson(it->second);
-            }
-            return j;
-        }
-
-        default:
-            return nullptr;
-    }
-}
-
-/**
  * @brief 加载默认 Bellhop 配置
  * @param errorDetail 错误详情
  * @return 默认配置 JSON 字符串
@@ -241,24 +170,22 @@ static nlohmann::json yamlToJson(const YAML::Node& yamlNode) {
  *
  * 加载策略：
  * 1. 按以下顺序搜索配置文件：
- *    - ./config/bellhop_default.yaml
- *    - {m_defaultOutputDir}/../config/bellhop_default.yaml
- *    - {m_defaultOutputDir}/../../config/bellhop_default.yaml
- *    - /etc/dcp/bellhop_default.yaml
- *    - /usr/local/etc/dcp/bellhop_default.yaml
+ *    - ./config/bellhop_default.json
+ *    - {m_defaultOutputDir}/../config/bellhop_default.json
+ *    - {m_defaultOutputDir}/../../config/bellhop_default.json
+ *    - /etc/dcp/bellhop_default.json
+ *    - /usr/local/etc/dcp/bellhop_default.json
  * 2. 找到第一个存在的文件后，解析为 JSON
  * 3. 解析失败或文件不存在则抛出异常
  */
 std::string BellhopAdapter::LoadDefaultConfig(std::string& errorDetail) const {
     // 候选路径列表
     std::vector<std::filesystem::path> candidatePaths;
-    candidatePaths.push_back("./config/bellhop_default.yaml");
-    candidatePaths.push_back(std::filesystem::path(m_defaultOutputDir).parent_path() / "config" / "bellhop_default.yaml");
-    candidatePaths.push_back(std::filesystem::path(m_defaultOutputDir).parent_path().parent_path() / "config" / "bellhop_default.yaml");
-    candidatePaths.push_back("/etc/dcp/bellhop_default.yaml");
-    candidatePaths.push_back("/usr/local/etc/dcp/bellhop_default.yaml");
-    // 添加 DCP 项目根目录下的配置路径（用于测试环境）
-    candidatePaths.push_back("/home/supengpeng/workspace/apache-brpc-1.16.0-src/dcp/config/bellhop_default.yaml");
+    candidatePaths.push_back("./config/bellhop_default.json");
+    candidatePaths.push_back(std::filesystem::path(m_defaultOutputDir).parent_path() / "config" / "bellhop_default.json");
+    candidatePaths.push_back(std::filesystem::path(m_defaultOutputDir).parent_path().parent_path() / "config" / "bellhop_default.json");
+    candidatePaths.push_back("/etc/dcp/bellhop_default.json");
+    candidatePaths.push_back("/usr/local/etc/dcp/bellhop_default.json");
 
     // 查找第一个存在的配置文件
     std::filesystem::path configPath;
@@ -278,11 +205,18 @@ std::string BellhopAdapter::LoadDefaultConfig(std::string& errorDetail) const {
     }
 
     try {
-        YAML::Node yaml = YAML::LoadFile(configPath.string());
-        nlohmann::json j = yamlToJson(yaml);
+        std::ifstream file(configPath);
+        if (!file.is_open()) {
+            errorDetail = "Failed to open: " + configPath.string();
+            throw std::runtime_error(errorDetail);
+        }
+        std::stringstream buffer;
+        buffer << file.rdbuf();
+        std::string content = buffer.str();
+        nlohmann::json j = nlohmann::json::parse(content);
         return j.dump();
-    } catch (const YAML::Exception& e) {
-        errorDetail = std::string("YAML parse error: ") + e.what();
+    } catch (const nlohmann::json::exception& e) {
+        errorDetail = std::string("JSON parse error: ") + e.what();
         throw std::runtime_error("Failed to parse Bellhop default config: " + errorDetail);
     } catch (const std::exception& e) {
         errorDetail = std::string("Error: ") + e.what();

@@ -333,7 +333,7 @@ BellhopAdapter 负责将 DCP 任务负载转换为 Bellhop 输入并执行计算
 支持的输入格式：
 - `bellhopCases` 数组：多 case 批量执行
 - `bellhop` 对象：单个 case 执行
-- 无配置时使用 `config/bellhop_default.yaml` 默认配置
+- 无配置时使用 `config/bellhop_default.json` 默认配置
 
 ---
 
@@ -345,7 +345,7 @@ BellhopAdapter 负责将 DCP 任务负载转换为 Bellhop 输入并执行计算
 ./build/debug/src/master/dcp_master
 ```
 
-配置文件：`config/master.yaml`
+配置文件：`config/master.conf`（gflags 格式）
 
 ### 8.2 Worker 启动
 
@@ -353,7 +353,7 @@ BellhopAdapter 负责将 DCP 任务负载转换为 Bellhop 输入并执行计算
 ./build/debug/src/worker/dcp_worker
 ```
 
-配置文件：`config/worker.yaml`
+配置文件：`config/worker.conf`（gflags 格式）
 
 ### 8.3 治理参数配置
 
@@ -398,7 +398,6 @@ dcp/
 │   │   ├── proto/            # Protobuf 定义（scheduler.proto）
 │   │   ├── model/            # 数据模型（JobModel）
 │   │   ├── error/            # 错误处理（ErrorCode）
-│   │   ├── config/           # 配置加载（ConfigLoader）
 │   │   └── cleanup/          # 结果清理（ResultCleanup）
 │   └── algorithm/            # Bellhop 算法
 │       └── bellhop-ly-main/  # Bellhop 高斯束计算库
@@ -409,5 +408,5 @@ dcp/
 ├── scripts/                  # 工具脚本
 │   ├── deploy/               # 集群部署脚本
 │   └── release/              # 发布打包脚本
-└── third_party/              # 三方依赖（brpc, yaml-cpp）
+└── third_party/              # 三方依赖（brpc）
 ```

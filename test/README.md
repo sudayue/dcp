@@ -12,7 +12,7 @@
 ```
 dcp/test/
 ├── common/          # 通用模块测试
-│   ├── unit/        # IdGenerator, ModelValidation, ShardPolicy, ConfigLoader
+│   ├── unit/        # IdGenerator, ModelValidation, ShardPolicy
 │   ├── fixtures/    # 测试数据
 │   └── CMakeLists.txt
 ├── master/         # Master 模块测试
@@ -115,7 +115,7 @@ bash scripts/run_all_tests.sh --coverage
 - [x] `IdGeneratorTest.cpp` - ID 生成器测试
 - [x] `ModelValidationTest.cpp` - 数据模型和状态枚举测试
 - [x] `ShardPolicyTest.cpp` - 分片策略测试
-- [x] `ConfigLoaderTest.cpp` - 配置加载器测试（需增强）
+- ConfigLoader 已移除，配置改由 gflags 管理（MasterMain/WorkerMain 内联定义）
 
 ### ✅ Master 模块单元测试 (3个测试文件)
 - [x] `RetryPolicyTest.cpp` - 重试策略测试
@@ -223,7 +223,7 @@ TEST(ErrorResponseTest, BuildOkResponse_WithRequestId) {
 
 ### P1 优先级（完整性）
 4. ⏳ BrpcSchedulerClient 单元测试
-5. ⏳ 增强 ConfigLoaderTest 测试用例
+5. ConfigLoader 已移除，配置由 gflags 管理
 6. ⏳ 增强 WorkerRuntimeTest 测试用例
 7. ⏳ 增强 MasterServiceTest 测试用例
 

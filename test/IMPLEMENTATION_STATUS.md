@@ -333,7 +333,7 @@ dcp/test/
 
 ### 优先级 P2（补充完善） - 待完成
 7. ✅ Fixtures 样例数据准备
-8. ⏳ 增强现有测试（ConfigLoader、WorkerRuntime、MasterService）
+8. ConfigLoader 已移除，配置由 gflags 管理
 9. ⏳ 测试覆盖率报告配置
 
 ## 如何继续
@@ -359,7 +359,7 @@ bash test/scripts/run_all_tests.sh --module bellhop
 
 ### 后续优化建议
 1. 补充 JobRuntime、TaskDispatcher、BrpcSchedulerClient 单元测试
-2. 增强 ConfigLoader、WorkerRuntime、MasterService 测试用例
+2. 增强 WorkerRuntime、MasterService 测试用例
 3. 添加测试覆盖率报告生成
 4. 添加性能回归测试
 

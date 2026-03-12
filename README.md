@@ -20,7 +20,7 @@ DCP（Distributed Compute Platform）是一个单 Master、多 Worker 架构的�
 | RPC 框架 | brpc |
 | 编程语言 | C++17 |
 | 构建系统 | CMake >= 3.16 |
-| 配置管理 | yaml-cpp |
+| 配置管理 | gflags |
 | 单元测试 | gtest |
 | 算法核心 | BellhopLY |
 
@@ -184,8 +184,7 @@ dcp/
 │   ├── common/             # 公共模块
 │   │   ├── proto/          # protobuf 定义
 │   │   ├── model/          # 数据模型
-│   │   ├── error/          # 错误处理
-│   │   └── config/         # 配置加载
+│   │   └── error/          # 错误处理
 │   └── algorithm/          # Bellhop 算法库
 │       └── bellhop-ly-main/
 ├── docs/                   # 文档
@@ -195,8 +194,9 @@ dcp/
 │   └── history/            # 开发历史归档
 ├── test/                   # 测试用例
 ├── config/                 # 配置文件
-│   ├── master.yaml
-│   └── worker.yaml
+│   ├── master.conf         # Master gflags 配置
+│   ├── worker.conf         # Worker gflags 配置
+│   └── bellhop_default.json  # Bellhop 默认参数
 ├── scripts/                # 工具脚本
 │   ├── deploy/             # 集群部署脚本
 │   └── release/            # 发布打包脚本

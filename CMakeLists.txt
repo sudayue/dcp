@@ -113,23 +113,6 @@ else()
     set(DCP_BRPC_LIB "${DCP_BRPC_STATIC_LIB}")
 endif()
 
-# yaml-cpp 配置（必需）
-set(DCP_YAMLCPP_HEADER "${DCP_THIRD_PARTY_INCLUDE}/yaml-cpp/yaml.h")
-set(DCP_YAMLCPP_STATIC_LIB "${DCP_THIRD_PARTY_LIB_ARCH}/yaml-cpp/libyaml-cpp.a")
-set(DCP_YAMLCPP_SHARED_LIB "${DCP_THIRD_PARTY_LIB_ARCH}/yaml-cpp/libyaml-cpp.so")
-
-if(NOT EXISTS "${DCP_YAMLCPP_HEADER}")
-    message(FATAL_ERROR "yaml-cpp not found at ${DCP_YAMLCPP_HEADER}, YAML config loading is required")
-endif()
-
-# 优先使用动态库
-if(EXISTS "${DCP_YAMLCPP_SHARED_LIB}")
-    set(DCP_YAMLCPP_LIB "${DCP_YAMLCPP_SHARED_LIB}")
-else()
-    set(DCP_YAMLCPP_LIB "${DCP_YAMLCPP_STATIC_LIB}")
-endif()
-message(STATUS "yaml-cpp found at ${DCP_YAMLCPP_HEADER}")
-
 message(STATUS "DCP_TARGET_ARCH=${DCP_TARGET_ARCH}")
 message(STATUS "DCP_THIRD_PARTY_ROOT=${DCP_THIRD_PARTY_ROOT}")
 message(STATUS "DCP_THIRD_PARTY_LIB=${DCP_THIRD_PARTY_LIB}")

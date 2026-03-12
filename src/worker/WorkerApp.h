@@ -36,8 +36,8 @@ namespace dcp {
  *
  * 配置参数优先级（从高到低）：
  * 1. 显式入参
- * 2. 命令行参数 / 环境变量
- * 3. YAML 配置文件
+ * 2. 命令行 GFlags
+ * 3. flagfile (config/worker.conf)
  * 4. 默认值
  */
 class WorkerApp {
@@ -51,14 +51,18 @@ public:
         std::string workerVersion;
         uint32_t maxConcurrency;
         std::string outputDir;
+        std::string loggingLevel;
+        std::string loggingDir;
         uint32_t stopTimeoutMs;
-        
+
         Options()
             : masterAddress("127.0.0.1:8710"),
               workerEndpoint("127.0.0.1:8720"),
               workerVersion("v1"),
               maxConcurrency(4),
               outputDir("./outputs"),
+              loggingLevel("INFO"),
+              loggingDir("./logs"),
               stopTimeoutMs(5000) {}
     };
     

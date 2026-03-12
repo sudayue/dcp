@@ -143,56 +143,39 @@ netstat -tlnp | grep 8710
 
 ## 2. 配置参数详解
 
-DCP 使用 YAML 配置文件，位于 `config/` 目录下。
+DCP 使用 gflags 管理配置，支持命令行和 flagfile 两种方式。默认从 `config/master.conf` 或 `config/worker.conf` 加载。
 
-### 2.1 Master 配置（config/master.yaml）
+### 2.1 Master 配置（config/master.conf）
 
-```yaml
-master:
-  address: "0.0.0.0:8710"     # 监听地址
-  store_type: "memory"         # 存储类型（当前仅支持 memory）
-  output_dir: "./outputs"      # 结果文件输出目录
-  retention_hours: 24          # 结果文件保留时间（小时）
-
-heartbeat:
-  interval_sec: 5              # Worker 心跳周期（秒）
-  timeout_ms: 15000            # Worker 心跳超时阈值（毫秒）
-
-lease:
-  timeout_ms: 60000            # 任务租约有效期（毫秒）
-  scan_interval_ms: 5000       # 租约扫描间隔（毫秒）
-
-retry:
-  max_attempts: 5              # 最大重试次数
-  intervals_ms: [1000, 2000, 4000, 8000, 16000]  # 重试间隔序列
-  exponential_backoff: false   # 是否启用指数退避
-  backoff_base_ms: 1000        # 指数退避基数
-  backoff_max_ms: 60000        # 指数退避最大值
-
-redis:
-  enabled: false               # Redis 通知（实验性）
-  host: "127.0.0.1"
-  port: 6379
+```bash
+# DCP Master gflags 配置
+-port=8710
+-logging_level=INFO
+-logging_dir=./logs
 ```
 
-### 2.2 Worker 配置（config/worker.yaml）
+启动方式：
+```bash
+dcp_master                                    # 默认加载 config/master.conf
+dcp_master --flagfile=config/master.conf      # 显式指定
+dcp_master --flagfile=config/master.conf --port=9000  # 命令行覆盖
+```
 
-```yaml
-worker:
-  id: ""                       # Worker ID（空则自动生成）
-  endpoint: "127.0.0.1:8720"   # Worker 监听地址（唯一标识）
-  version: "v1"                # Worker 版本号
+### 2.2 Worker 配置（config/worker.conf）
 
-master:
-  address: "127.0.0.1:8710"   # Master 服务地址
+```bash
+# DCP Worker gflags 配置
+-master=127.0.0.1:8710
+-endpoint=127.0.0.1:8720
+-max_concurrency=4
+-output_dir=./outputs
+```
 
-execution:
-  max_concurrency: 4           # 最大并发任务数
-  idle_sleep_ms: 500           # 无任务时休眠时间（毫秒）
-
-bellhop:
-  output_dir: "./outputs"      # Bellhop 输出目录
-  num_threads: 1               # Bellhop 计算线程数
+启动方式：
+```bash
+dcp_worker
+dcp_worker --flagfile=config/worker.conf
+dcp_worker --flagfile=config/worker.conf --master=192.168.1.1:8710
 ```
 
 ### 2.3 Bellhop 计算参数
@@ -495,7 +478,7 @@ ps aux | grep dcp_master
 # 检查端口监听
 netstat -tlnp | grep 8710
 
-# 检查 worker.yaml 中 master.address 配置
+# 检查 config/worker.conf 中 master 配置
 # 检查防火墙
 sudo ufw status
 ```
@@ -508,7 +491,7 @@ sudo ufw status
 
 **解决方案**：
 - 检查网络延迟
-- 在 `config/master.yaml` 中增大 `heartbeat.timeout_ms`
+- 在 `config/master.conf` 中调整心跳相关参数
 - 检查 Worker 负载是否过高
 
 ### 4.3 任务执行问题
@@ -536,7 +519,7 @@ Task timeout after 60 seconds
 ```
 
 **解决方案**：
-- 在 `config/master.yaml` 中增大 `lease.timeout_ms`
+- 在 `config/master.conf` 中调整租约相关参数
 - 检查 Bellhop 计算复杂度是否过高
 - 查看 Worker 日志排查计算异常
 
