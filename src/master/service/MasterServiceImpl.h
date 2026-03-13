@@ -21,7 +21,7 @@
 #include "MasterHttp.pb.h"
 #include "runtime/JobRuntime.h"
 #include "scheduler.pb.h"
-#include "service/SchedulerServiceModel.h"
+#include "service/WorkerSchedulerApi.h"
 #include "cleanup/ResultCleanup.h"
 
 namespace dcp {

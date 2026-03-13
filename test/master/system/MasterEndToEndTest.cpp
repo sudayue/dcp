@@ -22,7 +22,7 @@
 
 #include <gtest/gtest.h>
 #include "MasterApp.h"
-#include "runtime/BrpcSchedulerClient.h"
+#include "runtime/WorkerSchedulerClient.h"
 #include "adapter/BellhopAdapter.h"
 #include "scheduler.pb.h"
 
@@ -174,7 +174,7 @@ TEST(MasterEndToEndTest, CancelJob_EndToEnd) {
     ASSERT_EQ(httpChannel.Init("127.0.0.1", port, &httpOptions), 0);
 
     // 先注册 Worker，确保 Submit 后任务能分发到 RUNNING 状态（否则短超时下 RPC 立即失败）
-    dcp::BrpcSchedulerClient schedulerClient;
+    dcp::WorkerSchedulerClient schedulerClient;
     ASSERT_TRUE(schedulerClient.Init(listenAddress));
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_e2e_cancel";
@@ -249,7 +249,7 @@ TEST(MasterEndToEndTest, MultiStrategyShard_EndToEnd) {
     std::error_code ec;
 
     // 启动 Worker（用于心跳保活）
-    dcp::BrpcSchedulerClient schedulerClient;
+    dcp::WorkerSchedulerClient schedulerClient;
     ASSERT_TRUE(schedulerClient.Init(listenAddress));
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:9204");
@@ -309,7 +309,7 @@ TEST(MasterEndToEndTest, ManualStrategy_EndToEnd) {
     std::error_code ec;
 
     // 启动 Worker（用于心跳保活）
-    dcp::BrpcSchedulerClient schedulerClient;
+    dcp::WorkerSchedulerClient schedulerClient;
     ASSERT_TRUE(schedulerClient.Init(listenAddress));
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:9205");

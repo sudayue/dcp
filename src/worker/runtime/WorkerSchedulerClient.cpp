@@ -1,6 +1,6 @@
 /**
- * @file BrpcSchedulerClient.cpp
- * @brief 基于 brpc 的调度客户端实现文件
+ * @file WorkerSchedulerClient.cpp
+ * @brief Worker 调度客户端实现文件
  *
  * R1.2: 直接使用 protobuf 类型，消除双重模型转换
  *
@@ -11,14 +11,14 @@
  * - 所有 RPC 方法均为同步调用，阻塞当前线程
  */
 
-#include "runtime/BrpcSchedulerClient.h"
+#include "runtime/WorkerSchedulerClient.h"
 
 #include <brpc/controller.h>
-#include "error/ErrorCode.h"
+#include "model/JobModel.h"
 
 namespace dcp {
 
-BrpcSchedulerClient::BrpcSchedulerClient() {}
+WorkerSchedulerClient::WorkerSchedulerClient() {}
 
 /**
  * @brief 初始化客户端
@@ -32,7 +32,7 @@ BrpcSchedulerClient::BrpcSchedulerClient() {}
  * @return true 初始化成功
  * @return false 初始化失败（地址解析错误、连接失败等）
  */
-bool BrpcSchedulerClient::Init(const std::string& masterAddress) {
+bool WorkerSchedulerClient::Init(const std::string& masterAddress) {
     // ==================== 基础配置 ====================
     brpc::ChannelOptions options;
     options.protocol = "baidu_std";       // 使用百度标准协议
@@ -63,7 +63,7 @@ bool BrpcSchedulerClient::Init(const std::string& masterAddress) {
     // 创建 RPC Stub，用于调用 Master 的服务
     m_stub = std::make_unique<dcp::v1::MasterHttpService_Stub>(&m_channel);
 
-    LOG(INFO) << "BrpcSchedulerClient initialized: master=" << masterAddress
+    LOG(INFO) << "WorkerSchedulerClient initialized: master=" << masterAddress
               << ", circuit_breaker=enabled, max_retry=3, health_check=/health";
     return true;
 }
@@ -82,7 +82,7 @@ bool BrpcSchedulerClient::Init(const std::string& masterAddress) {
  *
  * @note 该方法为同步阻塞调用
  */
-void BrpcSchedulerClient::RegisterWorker(
+void WorkerSchedulerClient::RegisterWorker(
     const dcp::v1::RegisterWorkerRequest& request,
     dcp::v1::RegisterWorkerResponse* response) {
 
@@ -120,7 +120,7 @@ void BrpcSchedulerClient::RegisterWorker(
  *
  * @note 该方法为同步阻塞调用
  */
-void BrpcSchedulerClient::UnregisterWorker(
+void WorkerSchedulerClient::UnregisterWorker(
     const dcp::v1::UnregisterWorkerRequest& request,
     dcp::v1::UnregisterWorkerResponse* response) {
 

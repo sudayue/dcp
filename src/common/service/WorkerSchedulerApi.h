@@ -1,15 +1,15 @@
 /**
- * @file SchedulerServiceModel.h
+ * @file WorkerSchedulerApi.h
  * @brief Worker 调度服务接口定义
  *
  * Worker 进程通过此接口与 Master 交互。使用抽象接口便于测试时替换为 Mock。
  *
- * @see dcp::BrpcSchedulerClient
+ * @see dcp::WorkerSchedulerClient
  * @see dcp::MasterService
  */
 
-#ifndef DCP_COMMON_SERVICE_SCHEDULER_SERVICE_MODEL_H
-#define DCP_COMMON_SERVICE_SCHEDULER_SERVICE_MODEL_H
+#ifndef DCP_COMMON_SERVICE_WORKER_SCHEDULER_API_H
+#define DCP_COMMON_SERVICE_WORKER_SCHEDULER_API_H
 
 #include "scheduler.pb.h"
 
@@ -20,7 +20,7 @@ namespace dcp {
  * @brief Worker 调度服务接口（protobuf 类型）
  *
  * 定义 Worker 与 Master 交互的南向 API，包括注册、注销。
- * 生产环境由 BrpcSchedulerClient 实现，测试环境可替换为内存实现。
+ * 生产环境由 WorkerSchedulerClient 实现，测试环境可替换为内存实现。
  */
 class WorkerSchedulerApi {
 public:
@@ -46,4 +46,4 @@ public:
 
 }  // namespace dcp
 
-#endif  // DCP_COMMON_SERVICE_SCHEDULER_SERVICE_MODEL_H
+#endif  // DCP_COMMON_SERVICE_WORKER_SCHEDULER_API_H

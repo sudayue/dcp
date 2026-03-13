@@ -16,12 +16,12 @@
  *
  * @section worker_app_lifecycle 生命周期
  *
- * 1. 构造：初始化配置，创建 BellhopAdapter、BrpcSchedulerClient
+ * 1. 构造：初始化配置，创建 BellhopAdapter、WorkerSchedulerClient
  * 2. Start()：连接 Master，注册 Worker，启动 RPC Server
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
  * 4. Stop()：注销 Worker，停止 RPC Server
  *
- * @see dcp::BrpcSchedulerClient
+ * @see dcp::WorkerSchedulerClient
  * @see dcp::BellhopAdapter
  */
 
@@ -34,7 +34,7 @@
 #include <string>
 
 #include "adapter/BellhopAdapter.h"
-#include "runtime/BrpcSchedulerClient.h"
+#include "runtime/WorkerSchedulerClient.h"
 #include "service/WorkerServiceImpl.h"
 
 namespace dcp {
@@ -120,14 +120,9 @@ public:
      * 3. 注册 Worker
      * 4. 启动 RPC Server
      *
-     * @return 状态字符串
-     *   - "OK": 启动成功或重复启动
-     *   - "INIT_SCHEDULER_CLIENT_FAILED": 初始化调度客户端失败
-     *   - "REGISTER_FAILED": 注册 Worker 失败
-     *   - "ADD_SERVICE_FAILED": 添加服务失败
-     *   - "START_RPC_SERVER_FAILED": 启动 RPC Server 失败
+     * @return true 启动成功或重复启动，false 启动失败
      */
-    std::string Start();
+    bool Start();
 
     /**
      * @brief 主循环
@@ -159,7 +154,7 @@ private:
     uint32_t m_stopTimeoutMs;                         ///< 停止超时（毫秒）
 
     BellhopAdapter m_bellhopAdapter;                  ///< Bellhop 算法适配器（内联创建）
-    BrpcSchedulerClient m_schedulerClient;            ///< 调度客户端（内联创建）
+    WorkerSchedulerClient m_schedulerClient;            ///< 调度客户端（内联创建）
     std::unique_ptr<brpc::Server> m_rpcServer;        ///< RPC 服务器（拥有）
     std::unique_ptr<WorkerServiceImpl> m_workerService; ///< RPC 服务实现（拥有）
 };

@@ -64,7 +64,7 @@
 
 **Worker 执行链路**
 - `runtime/WorkerRuntime.h/cpp`: 运行时核心
-- `runtime/BrpcSchedulerClient.h/cpp`: RPC 客户端
+- `runtime/WorkerSchedulerClient.h/cpp`: RPC 客户端
 - `adapter/BellhopAdapter.h/cpp`: Bellhop 适配器
 
 **HTTP 接口**

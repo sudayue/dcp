@@ -176,7 +176,7 @@ dcp/
 │   │   ├── store/        # 存储层（MasterStore, WorkerStore）
 │   │   └── proto/        # HTTP 服务 proto 定义
 │   ├── worker/           # Worker 服务
-│   │   ├── runtime/      # 运行时（WorkerRuntime, BrpcSchedulerClient）
+│   │   ├── runtime/      # 运行时（WorkerRuntime, WorkerSchedulerClient）
 │   │   ├── service/      # RPC 服务（WorkerServiceImpl）
 │   │   └── adapter/      # 算法适配（BellhopAdapter）
 │   ├── common/           # 公共模块

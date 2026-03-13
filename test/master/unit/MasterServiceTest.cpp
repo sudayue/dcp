@@ -20,7 +20,6 @@
 #include "service/MasterServiceImpl.h"
 #include "model/JobModel.h"
 #include "scheduler.pb.h"
-#include "error/ErrorCode.h"
 
 namespace dcp {
 namespace {

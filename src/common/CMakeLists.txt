@@ -14,7 +14,7 @@ add_library(dcp_common STATIC
 )
 
 # include 路径说明：
-# - 当前目录用于支持 #include "error/ErrorCode.h" 这种相对 common 的写法。
+# - 当前目录用于支持 #include "model/JobModel.h" 等相对 common 的写法。
 # - third_party include 统一透传给依赖方，避免重复配置。
 target_include_directories(dcp_common
     PUBLIC

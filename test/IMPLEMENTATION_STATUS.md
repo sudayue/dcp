@@ -92,7 +92,7 @@ dcp/test/
 
 3. `master/unit/HighAvailabilityConfigTest.cpp` (338行)
    - TaskDispatcher 高可用配置测试
-   - BrpcSchedulerClient 配置测试
+   - WorkerSchedulerClient 配置测试
    - brpc ChannelOptions 验证
 
 **配置文件**:
@@ -121,7 +121,7 @@ dcp/test/
    - DispatchAsync 异步分发测试
    - 重试策略测试
 
-3. `worker/unit/BrpcSchedulerClientTest.cpp` (**待创建**)
+3. `worker/unit/WorkerSchedulerClientTest.cpp` (**待创建**)
    - Init 初始化测试
    - RegisterWorker/ReportTaskResult 测试
 
@@ -308,7 +308,7 @@ dcp/test/
 |------|----------|------|
 | Master | JobRuntimeTest.cpp | 待创建 |
 | Master | TaskDispatcherTest.cpp | 待创建 |
-| Worker | BrpcSchedulerClientTest.cpp | 待创建 |
+| Worker | WorkerSchedulerClientTest.cpp | 待创建 |
 
 ### 总体进度
 
@@ -324,7 +324,7 @@ dcp/test/
 3. ⏳ 编译并运行已有测试，验证通过率
 
 ### 优先级 P1（完整性） - 部分完成
-4. ✅ Worker 模块单元测试（需补充 BrpcSchedulerClient）
+4. ✅ Worker 模块单元测试（需补充 WorkerSchedulerClient）
 5. ✅ HTTP 服务层集成测试（合并到Master）
 6. ✅ Master 集成/系统测试
 
@@ -355,7 +355,7 @@ bash test/scripts/run_all_tests.sh --module bellhop
 ```
 
 ### 后续优化建议
-1. 补充 JobRuntime、TaskDispatcher、BrpcSchedulerClient 单元测试
+1. 补充 JobRuntime、TaskDispatcher、WorkerSchedulerClient 单元测试
 2. 增强 WorkerRuntime、MasterService 测试用例
 3. 添加测试覆盖率报告生成
 4. 添加性能回归测试

@@ -13,7 +13,7 @@
 
 #include <gtest/gtest.h>
 #include "service/MasterServiceImpl.h"
-#include "runtime/BrpcSchedulerClient.h"
+#include "runtime/WorkerSchedulerClient.h"
 #include "adapter/BellhopAdapter.h"
 #include "model/JobModel.h"
 #include "scheduler.pb.h"

@@ -17,7 +17,6 @@
 #include <butil/logging.h>
 #include <nlohmann/json.hpp>
 
-#include "error/ErrorCode.h"
 #include "model/JobModel.h"
 #include "policy/ShardPolicy.h"
 

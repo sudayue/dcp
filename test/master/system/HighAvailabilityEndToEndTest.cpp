@@ -29,7 +29,7 @@
 
 #include "MasterApp.h"
 #include <brpc/channel.h>
-#include "runtime/BrpcSchedulerClient.h"
+#include "runtime/WorkerSchedulerClient.h"
 #include "adapter/BellhopAdapter.h"
 #include "scheduler.pb.h"
 
@@ -135,7 +135,7 @@ TEST(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
     std::filesystem::create_directories(outputDir2);
     std::error_code ec;
 
-    BrpcSchedulerClient client1;
+    WorkerSchedulerClient client1;
     ASSERT_TRUE(client1.Init(masterAddress));
     dcp::v1::RegisterWorkerRequest regReq1;
     regReq1.set_endpoint("127.0.0.1:" + std::to_string(worker1Port));
@@ -143,7 +143,7 @@ TEST(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
     client1.RegisterWorker(regReq1, &regResp1);
     ASSERT_EQ(regResp1.code(), 0);
 
-    BrpcSchedulerClient client2;
+    WorkerSchedulerClient client2;
     ASSERT_TRUE(client2.Init(masterAddress));
     dcp::v1::RegisterWorkerRequest regReq2;
     regReq2.set_endpoint("127.0.0.1:" + std::to_string(worker2Port));
@@ -193,7 +193,7 @@ TEST(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
         MasterApp app(masterPort, &kTestChannelOpts);
         ASSERT_TRUE(app.Start());
 
-        BrpcSchedulerClient client;
+        WorkerSchedulerClient client;
         ASSERT_TRUE(client.Init(masterAddress));
         dcp::v1::RegisterWorkerRequest regReq;
         regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
@@ -210,7 +210,7 @@ TEST(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
         MasterApp app(masterPort, &kTestChannelOpts);
         ASSERT_TRUE(app.Start());
 
-        BrpcSchedulerClient client;
+        WorkerSchedulerClient client;
         ASSERT_TRUE(client.Init(masterAddress));
         dcp::v1::RegisterWorkerRequest regReq;
         regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
@@ -241,7 +241,7 @@ TEST(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance) {
     std::filesystem::create_directories(outputDir);
     std::error_code ec;
 
-    BrpcSchedulerClient client;
+    WorkerSchedulerClient client;
     ASSERT_TRUE(client.Init(masterAddress));
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
@@ -274,7 +274,7 @@ TEST(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd) {
     std::filesystem::create_directories(outputDir);
     std::error_code ec;
 
-    BrpcSchedulerClient client;
+    WorkerSchedulerClient client;
     ASSERT_TRUE(client.Init(masterAddress));
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
@@ -323,7 +323,7 @@ TEST(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
     std::filesystem::create_directories(outputDir3);
     std::error_code ec;
 
-    BrpcSchedulerClient client1, client2, client3;
+    WorkerSchedulerClient client1, client2, client3;
     ASSERT_TRUE(client1.Init(masterAddress));
     ASSERT_TRUE(client2.Init(masterAddress));
     ASSERT_TRUE(client3.Init(masterAddress));
@@ -399,7 +399,7 @@ TEST(HighAvailabilityEndToEndTest, DispatchChannel_RealWorkerInteraction) {
     std::filesystem::remove(workerFile);
 }
 
-// ==================== 场景7：BrpcSchedulerClient与真实Master交互 ====================
+// ==================== 场景7：WorkerSchedulerClient与真实Master交互 ====================
 
 TEST(HighAvailabilityEndToEndTest, SchedulerClient_RealMasterInteraction) {
     int masterPort = AllocateAvailablePort();
@@ -412,7 +412,7 @@ TEST(HighAvailabilityEndToEndTest, SchedulerClient_RealMasterInteraction) {
     MasterApp app(masterPort, &kTestChannelOpts);
     ASSERT_TRUE(app.Start());
 
-    BrpcSchedulerClient client;
+    WorkerSchedulerClient client;
     ASSERT_TRUE(client.Init(masterAddress));
 
     dcp::v1::RegisterWorkerRequest request;
@@ -444,7 +444,7 @@ TEST(HighAvailabilityEndToEndTest, CircuitBreaker_IsolationAndRecovery) {
     std::filesystem::create_directories(outputDir);
     std::error_code ec;
 
-    BrpcSchedulerClient client;
+    WorkerSchedulerClient client;
     ASSERT_TRUE(client.Init(masterAddress));
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));

@@ -5,7 +5,7 @@ find_package(Protobuf REQUIRED)
 add_library(dcp_worker_core STATIC
     WorkerApp.cpp
     adapter/BellhopAdapter.cpp
-    runtime/BrpcSchedulerClient.cpp
+    runtime/WorkerSchedulerClient.cpp
     service/WorkerServiceImpl.cpp
 )
 

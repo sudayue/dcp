@@ -23,7 +23,7 @@
 #include <brpc/controller.h>
 #include <butil/logging.h>
 
-#include "runtime/BrpcSchedulerClient.h"
+#include "runtime/WorkerSchedulerClient.h"
 #include "MasterHttp.pb.h"
 
 namespace dcp {
@@ -525,7 +525,7 @@ TEST(CircuitBreakerTest, HealthCheck_FailWhenServiceDown) {
 /**
  * @brief 测试Worker到Master的熔断器配置
  *
- * 验证：BrpcSchedulerClient启用了熔断器配置
+ * 验证：WorkerSchedulerClient启用了熔断器配置
  */
 TEST(CircuitBreakerTest, SchedulerClient_ConnectionWithHAConfig) {
     // 分配端口
@@ -542,8 +542,8 @@ TEST(CircuitBreakerTest, SchedulerClient_ConnectionWithHAConfig) {
     brpc::ServerOptions serverOptions;
     ASSERT_EQ(server.Start(port, &serverOptions), 0);
 
-    // 初始化BrpcSchedulerClient
-    BrpcSchedulerClient client;
+    // 初始化WorkerSchedulerClient
+    WorkerSchedulerClient client;
     ASSERT_TRUE(client.Init("127.0.0.1:" + std::to_string(port)));
 
     // 注册Worker

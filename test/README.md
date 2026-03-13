@@ -21,7 +21,7 @@ dcp/test/
 │   ├── fixtures/    # 测试数据
 │   └── CMakeLists.txt
 ├── worker/          # Worker 模块测试
-│   ├── unit/        # BellhopAdapter, WorkerRuntime, BrpcSchedulerClient(待补充)
+│   ├── unit/        # BellhopAdapter, WorkerRuntime, WorkerSchedulerClient
 │   ├── integration/ # WorkerExecution
 │   └── fixtures/    # Bellhop 配置和预期输出
 ├── algorithm/       # 算法模块测试
@@ -151,7 +151,7 @@ bash scripts/run_all_tests.sh --coverage
 - [ ] `TaskDispatcherTest.cpp` - TaskDispatcher 单元测试（**P0 优先级**）
 
 ### ⏳ Worker 核心组件测试 (待创建)
-- [ ] `BrpcSchedulerClientTest.cpp` - BrpcSchedulerClient 单元测试（**P1 优先级**）
+- [x] `WorkerSchedulerClientTest.cpp` - WorkerSchedulerClient 单元测试
 
 ## Fixtures 使用说明
 
@@ -221,7 +221,7 @@ TEST(ErrorResponseTest, BuildOkResponse_WithRequestId) {
 3. ⏳ **TaskDispatcher 单元测试** - 核心组件，需补充
 
 ### P1 优先级（完整性）
-4. ⏳ BrpcSchedulerClient 单元测试
+4. ✅ WorkerSchedulerClient 单元测试
 5. ConfigLoader 已移除，配置由 gflags 管理
 6. ⏳ 增强 WorkerRuntimeTest 测试用例
 7. ⏳ 增强 MasterServiceTest 测试用例

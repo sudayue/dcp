@@ -89,13 +89,13 @@ int main(int argc, char* argv[]) {
 
     // 步骤 4：创建并启动 WorkerApp
     dcp::WorkerApp app(options);
-    const std::string status = app.Start();
-    std::cout << "[DCP] worker started. status=" << status
-              << ", master=" << options.masterAddress
-              << ", endpoint=" << options.workerEndpoint << std::endl;
-    if (status != "OK") {
+    if (!app.Start()) {
+        std::cerr << "[DCP] worker start failed. master=" << options.masterAddress
+                  << ", endpoint=" << options.workerEndpoint << std::endl;
         return 1;
     }
+    std::cout << "[DCP] worker started. master=" << options.masterAddress
+              << ", endpoint=" << options.workerEndpoint << std::endl;
 
     // 步骤 5：阻塞等待退出信号（SIGINT/SIGTERM）
     app.RunUntilAskedToQuit();

@@ -24,9 +24,8 @@
 
 #include <gtest/gtest.h>
 #include "service/MasterServiceImpl.h"
-#include "model/JobModel.h"
 #include "scheduler.pb.h"
-#include "error/ErrorCode.h"
+#include "model/JobModel.h"
 
 #include <unordered_set>
 

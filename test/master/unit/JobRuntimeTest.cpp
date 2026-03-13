@@ -19,7 +19,7 @@
 
 #include "runtime/JobRuntime.h"
 #include "scheduler.pb.h"
-#include "error/ErrorCode.h"
+#include "model/JobModel.h"
 
 namespace dcp {
 

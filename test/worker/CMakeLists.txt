@@ -1,5 +1,5 @@
 # Worker 模块测试构建配置
-# 测试 Worker 模块：BellhopAdapter, BrpcSchedulerClient
+# 测试 Worker 模块：BellhopAdapter, WorkerSchedulerClient
 
 # ==================== 单元测试 ====================
 
@@ -34,22 +34,22 @@ add_custom_command(TARGET dcp_worker_bellhop_adapter_test POST_BUILD
 
 add_test(NAME dcp_worker_bellhop_adapter_test COMMAND dcp_worker_bellhop_adapter_test)
 
-# BrpcSchedulerClientTest - brpc 调度客户端单元测试
-add_executable(dcp_worker_brpc_scheduler_client_test
-    unit/BrpcSchedulerClientTest.cpp
+# WorkerSchedulerClientTest - Worker 调度客户端单元测试
+add_executable(dcp_worker_scheduler_client_test
+    unit/WorkerSchedulerClientTest.cpp
 )
 
-target_include_directories(dcp_worker_brpc_scheduler_client_test PRIVATE
+target_include_directories(dcp_worker_scheduler_client_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/common
     ${PROJECT_SOURCE_DIR}/src/worker
     ${PROJECT_SOURCE_DIR}/src/master
 )
 
-target_include_directories(dcp_worker_brpc_scheduler_client_test SYSTEM PRIVATE
+target_include_directories(dcp_worker_scheduler_client_test SYSTEM PRIVATE
     ${DCP_THIRD_PARTY_INCLUDE}
 )
 
-target_link_libraries(dcp_worker_brpc_scheduler_client_test PRIVATE
+target_link_libraries(dcp_worker_scheduler_client_test PRIVATE
     dcp_common
     dcp_worker_core
     dcp_master_core
@@ -57,7 +57,7 @@ target_link_libraries(dcp_worker_brpc_scheduler_client_test PRIVATE
     GTest::gtest_main
 )
 
-add_test(NAME dcp_worker_brpc_scheduler_client_test COMMAND dcp_worker_brpc_scheduler_client_test)
+add_test(NAME dcp_worker_scheduler_client_test COMMAND dcp_worker_scheduler_client_test)
 
 # ==================== 集成测试 ====================
 
@@ -98,5 +98,5 @@ add_test(NAME dcp_worker_execution_test COMMAND dcp_worker_execution_test)
 
 message(STATUS "Worker module tests configured:")
 message(STATUS "  - dcp_worker_bellhop_adapter_test (unit)")
-message(STATUS "  - dcp_worker_brpc_scheduler_client_test (unit)")
+message(STATUS "  - dcp_worker_scheduler_client_test (unit)")
 message(STATUS "  - dcp_worker_execution_test (integration)")

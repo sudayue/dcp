@@ -1,12 +1,12 @@
 /**
- * @file BrpcSchedulerClientTest.cpp
- * @brief BrpcSchedulerClient 单元测试
+ * @file WorkerSchedulerClientTest.cpp
+ * @brief WorkerSchedulerClient 单元测试
  *
- * 测试 BrpcSchedulerClient 核心功能，包括：
+ * 测试 WorkerSchedulerClient 核心功能，包括：
  * - 初始化配置
  * - API 接口调用
  *
- * BrpcSchedulerClient 实现 WorkerSchedulerApi 接口，
+ * WorkerSchedulerClient 实现 WorkerSchedulerApi 接口，
  * 通过 baidu_std RPC 与 Master 的 MasterHttpService 通信。
  */
 
@@ -14,37 +14,37 @@
 
 #include <string>
 
-#include "runtime/BrpcSchedulerClient.h"
+#include "runtime/WorkerSchedulerClient.h"
 #include "scheduler.pb.h"
 
 namespace dcp {
 
 // ==================== 构造函数测试 ====================
 
-TEST(BrpcSchedulerClientTest, Constructor_Success) {
-    BrpcSchedulerClient client;
+TEST(WorkerSchedulerClientTest, Constructor_Success) {
+    WorkerSchedulerClient client;
     EXPECT_TRUE(true);  // 构造成功
 }
 
 // ==================== Init 测试 ====================
 
-TEST(BrpcSchedulerClientTest, Init_ValidAddress) {
-    BrpcSchedulerClient client;
+TEST(WorkerSchedulerClientTest, Init_ValidAddress) {
+    WorkerSchedulerClient client;
     // 初始化可能成功（brpc 延迟连接）
     bool result = client.Init("127.0.0.1:8710");
     // 不强制要求成功，因为服务可能不存在
     (void)result;
 }
 
-TEST(BrpcSchedulerClientTest, Init_EmptyAddress) {
-    BrpcSchedulerClient client;
+TEST(WorkerSchedulerClientTest, Init_EmptyAddress) {
+    WorkerSchedulerClient client;
     // 空地址应该失败
     bool result = client.Init("");
     EXPECT_FALSE(result);
 }
 
-TEST(BrpcSchedulerClientTest, Init_InvalidAddressFormat) {
-    BrpcSchedulerClient client;
+TEST(WorkerSchedulerClientTest, Init_InvalidAddressFormat) {
+    WorkerSchedulerClient client;
     // 无效地址格式
     bool result = client.Init("invalid-address");
     // brpc 可能接受某些格式，这里只验证不会崩溃
@@ -53,8 +53,8 @@ TEST(BrpcSchedulerClientTest, Init_InvalidAddressFormat) {
 
 // ==================== RegisterWorker 测试 ====================
 
-TEST(BrpcSchedulerClientTest, RegisterWorker_ValidRequest) {
-    BrpcSchedulerClient client;
+TEST(WorkerSchedulerClientTest, RegisterWorker_ValidRequest) {
+    WorkerSchedulerClient client;
     // 不初始化，调用应该安全但可能失败
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint("127.0.0.1:9000");
@@ -66,8 +66,8 @@ TEST(BrpcSchedulerClientTest, RegisterWorker_ValidRequest) {
     EXPECT_TRUE(true);  // 只验证不会崩溃
 }
 
-TEST(BrpcSchedulerClientTest, RegisterWorker_EmptyEndpoint) {
-    BrpcSchedulerClient client;
+TEST(WorkerSchedulerClientTest, RegisterWorker_EmptyEndpoint) {
+    WorkerSchedulerClient client;
     client.Init("127.0.0.1:8710");
 
     dcp::v1::RegisterWorkerRequest request;
@@ -81,8 +81,8 @@ TEST(BrpcSchedulerClientTest, RegisterWorker_EmptyEndpoint) {
 
 // ==================== UnregisterWorker 测试 ====================
 
-TEST(BrpcSchedulerClientTest, UnregisterWorker_ValidRequest) {
-    BrpcSchedulerClient client;
+TEST(WorkerSchedulerClientTest, UnregisterWorker_ValidRequest) {
+    WorkerSchedulerClient client;
     client.Init("127.0.0.1:8710");
 
     dcp::v1::UnregisterWorkerRequest request;
@@ -95,9 +95,9 @@ TEST(BrpcSchedulerClientTest, UnregisterWorker_ValidRequest) {
 
 // ==================== 多客户端测试 ====================
 
-TEST(BrpcSchedulerClientTest, MultipleClients_Independent) {
-    BrpcSchedulerClient client1;
-    BrpcSchedulerClient client2;
+TEST(WorkerSchedulerClientTest, MultipleClients_Independent) {
+    WorkerSchedulerClient client1;
+    WorkerSchedulerClient client2;
 
     client1.Init("127.0.0.1:8711");
     client2.Init("127.0.0.1:8712");
@@ -108,8 +108,8 @@ TEST(BrpcSchedulerClientTest, MultipleClients_Independent) {
 
 // ==================== 边界条件测试 ====================
 
-TEST(BrpcSchedulerClientTest, Init_MultipleTimes) {
-    BrpcSchedulerClient client;
+TEST(WorkerSchedulerClientTest, Init_MultipleTimes) {
+    WorkerSchedulerClient client;
 
     // 多次初始化
     client.Init("127.0.0.1:8710");
@@ -120,8 +120,8 @@ TEST(BrpcSchedulerClientTest, Init_MultipleTimes) {
     EXPECT_TRUE(true);
 }
 
-TEST(BrpcSchedulerClientTest, CallWithoutInit) {
-    BrpcSchedulerClient client;
+TEST(WorkerSchedulerClientTest, CallWithoutInit) {
+    WorkerSchedulerClient client;
     // 不调用 Init 直接使用
 
     dcp::v1::RegisterWorkerRequest request;

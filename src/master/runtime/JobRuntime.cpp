@@ -23,7 +23,7 @@
 #include "bthread/mutex.h"
 #include "bthread/rwlock.h"
 
-#include "error/ErrorCode.h"
+#include "model/JobModel.h"
 #include "id/IdGenerator.h"
 
 namespace dcp {

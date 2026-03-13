@@ -6,7 +6,7 @@
  *
  * @section worker_app_impl_flow 启动流程
  *
- * 1. 构造 WorkerApp：创建 BellhopAdapter、BrpcSchedulerClient
+ * 1. 构造 WorkerApp：创建 BellhopAdapter、WorkerSchedulerClient
  * 2. Start()：连接 Master，注册 Worker，启动 RPC Server
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
  * 4. Stop()：注销 Worker，停止 RPC Server
@@ -85,22 +85,17 @@ WorkerApp::WorkerApp(
  * 4. 注册 Worker
  * 5. 启动 RPC Server，用于接收 Master 的任务调用
  *
- * @return 状态字符串
- *   - "OK": 启动成功或重复启动
- *   - "INIT_SCHEDULER_CLIENT_FAILED": 初始化调度客户端失败
- *   - "REGISTER_FAILED": 注册 Worker 失败
- *   - "ADD_SERVICE_FAILED": 添加服务失败
- *   - "START_RPC_SERVER_FAILED": 启动 RPC Server 失败
+ * @return true 启动成功或重复启动，false 启动失败
  */
-std::string WorkerApp::Start() {
+bool WorkerApp::Start() {
     // 步骤 1：幂等启动检查，避免重复初始化 channel 与 runtime
     if (m_started) {
-        return "OK";
+        return true;
     }
 
     // 步骤 2：建立到 Master 的南向 RPC 连接
     if (!m_schedulerClient.Init(m_masterAddress)) {
-        return "INIT_SCHEDULER_CLIENT_FAILED";
+        return false;
     }
 
     // 步骤 3：注册 Worker
@@ -109,7 +104,7 @@ std::string WorkerApp::Start() {
     dcp::v1::RegisterWorkerResponse regResp;
     m_schedulerClient.RegisterWorker(regReq, &regResp);
     if (regResp.code() != 0) {
-        return "REGISTER_FAILED";
+        return false;
     }
 
     const int maxConcurrency = FLAGS_max_concurrency > 0 ? FLAGS_max_concurrency : 4;
@@ -120,14 +115,14 @@ std::string WorkerApp::Start() {
 
     if (m_rpcServer->AddService(m_workerService.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         LOG(ERROR) << "Failed to add service to RPC server";
-        return "ADD_SERVICE_FAILED";
+        return false;
     }
 
     brpc::ServerOptions serverOpts;
     serverOpts.max_concurrency = maxConcurrency;
     if (m_rpcServer->Start(m_workerEndpoint.c_str(), &serverOpts) != 0) {
         LOG(ERROR) << "Failed to start RPC server on: " << m_workerEndpoint;
-        return "START_RPC_SERVER_FAILED";
+        return false;
     }
 
     // 获取实际监听的地址（处理端口 0 的情况）
@@ -138,7 +133,7 @@ std::string WorkerApp::Start() {
     // TODO: 更新注册信息，告知 Master 新的 endpoint
 
     m_started = true;
-    return "OK";
+    return true;
 }
 
 /**

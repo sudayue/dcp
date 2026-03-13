@@ -1,12 +1,12 @@
 /**
- * @file BrpcSchedulerClient.h
- * @brief 基于 brpc 的调度客户端头文件
+ * @file WorkerSchedulerClient.h
+ * @brief Worker 调度客户端头文件
  *
  * Worker 通过本客户端与 Master 进行 RPC 通信，直接使用 protobuf 类型。
  *
  * @section design 设计概述
  *
- * BrpcSchedulerClient 实现 WorkerSchedulerApi 接口，通过 brpc 框架与 Master 的
+ * WorkerSchedulerClient 实现 WorkerSchedulerApi 接口，通过 brpc 框架与 Master 的
  * MasterHttpService 进行 RPC 通信。采用 baidu_std 协议，支持高可用特性。
  *
  * @section ha 高可用配置
@@ -21,8 +21,8 @@
  * @see dcp::v1::MasterHttpService
  */
 
-#ifndef DCP_WORKER_RUNTIME_BRPC_SCHEDULER_CLIENT_H
-#define DCP_WORKER_RUNTIME_BRPC_SCHEDULER_CLIENT_H
+#ifndef DCP_WORKER_RUNTIME_WORKER_SCHEDULER_CLIENT_H
+#define DCP_WORKER_RUNTIME_WORKER_SCHEDULER_CLIENT_H
 
 #include <cstdint>
 #include <memory>
@@ -30,13 +30,13 @@
 
 #include <brpc/channel.h>
 #include "MasterHttp.pb.h"
-#include "service/SchedulerServiceModel.h"
+#include "service/WorkerSchedulerApi.h"
 
 namespace dcp {
 
 /**
- * @class BrpcSchedulerClient
- * @brief 基于 brpc 的调度客户端
+ * @class WorkerSchedulerClient
+ * @brief Worker 调度客户端
  *
  * 实现 WorkerSchedulerApi 接口，通过 baidu_std RPC 与 Master 的 MasterHttpService 通信。
  *
@@ -47,7 +47,7 @@ namespace dcp {
  * @section usage 使用示例
  *
  * @code
- * BrpcSchedulerClient client;
+ * WorkerSchedulerClient client;
  * if (client.Init("127.0.0.1:8710")) {
  *     RegisterWorkerRequest request;
  *     RegisterWorkerResponse response;
@@ -55,12 +55,12 @@ namespace dcp {
  * }
  * @endcode
  */
-class BrpcSchedulerClient : public WorkerSchedulerApi {
+class WorkerSchedulerClient : public WorkerSchedulerApi {
 public:
     /**
      * @brief 构造函数
      */
-    BrpcSchedulerClient();
+    WorkerSchedulerClient();
 
     /**
      * @brief 初始化客户端
@@ -110,4 +110,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_WORKER_RUNTIME_BRPC_SCHEDULER_CLIENT_H
+#endif  // DCP_WORKER_RUNTIME_WORKER_SCHEDULER_CLIENT_H

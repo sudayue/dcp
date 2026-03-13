@@ -9,7 +9,7 @@
  *
  * 测试范围：
  * - brpc::Channel (Master -> Worker): 分发通道配置
- * - BrpcSchedulerClient (Worker -> Master): 调度客户端配置
+ * - WorkerSchedulerClient (Worker -> Master): 调度客户端配置
  */
 
 #include <gtest/gtest.h>
@@ -21,7 +21,7 @@
 #include <brpc/channel.h>
 #include <brpc/server.h>
 
-#include "runtime/BrpcSchedulerClient.h"
+#include "runtime/WorkerSchedulerClient.h"
 #include "scheduler.pb.h"
 
 namespace dcp {
@@ -99,10 +99,10 @@ TEST(HighAvailabilityConfigTest, DispatchChannel_InitFail_InvalidFile) {
     EXPECT_NE(0, channel.Init("file:///nonexistent/path/workers.list", "rr", &options));
 }
 
-// ==================== BrpcSchedulerClient 配置验证测试 ====================
+// ==================== WorkerSchedulerClient 配置验证测试 ====================
 
 /**
- * @brief 测试BrpcSchedulerClient初始化成功
+ * @brief 测试WorkerSchedulerClient初始化成功
  *
  * 验证：启用了高可用配置后，Channel初始化应成功
  */
@@ -114,7 +114,7 @@ TEST(HighAvailabilityConfigTest, SchedulerClient_InitSuccess_WithHAConfig) {
     // 由于没有实际启动Master服务，这里预期失败
     // 但可以验证配置参数不会导致初始化错误
 
-    BrpcSchedulerClient client;
+    WorkerSchedulerClient client;
     // 尝试连接到一个不存在的地址
     (void)client.Init("127.0.0.1:19999");  // 使用一个不太可能被占用的端口
 
@@ -123,13 +123,13 @@ TEST(HighAvailabilityConfigTest, SchedulerClient_InitSuccess_WithHAConfig) {
 }
 
 /**
- * @brief 测试BrpcSchedulerClient多次初始化
+ * @brief 测试WorkerSchedulerClient多次初始化
  *
  * 验证：重复初始化的行为
  */
 TEST(HighAvailabilityConfigTest, SchedulerClient_MultipleInit) {
-    BrpcSchedulerClient client1;
-    BrpcSchedulerClient client2;
+    WorkerSchedulerClient client1;
+    WorkerSchedulerClient client2;
 
     // 两个客户端可以独立初始化
     client1.Init("127.0.0.1:19991");

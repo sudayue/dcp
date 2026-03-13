@@ -6,7 +6,6 @@
  * SimpleError 已移除，改用 ErrorCode 和 protobuf 错误模式。
  */
 
-#include "error/ErrorCode.h"
 #include "model/JobModel.h"
 
 #include <gtest/gtest.h>

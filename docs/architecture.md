@@ -73,7 +73,7 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 | WorkerApp | `WorkerApp.h/cpp` | 应用生命周期：注册、RPC Server 启动 |
 | WorkerRuntime | `runtime/WorkerRuntime.h/cpp` | 运行时核心：bthread 协程执行任务、并发控制 |
 | WorkerServiceImpl | `service/WorkerServiceImpl.h/cpp` | RPC 服务：接收 Master 推送的 ExecuteTask 请求 |
-| BrpcSchedulerClient | `runtime/BrpcSchedulerClient.h/cpp` | 与 Master 通信的 brpc 客户端 |
+| WorkerSchedulerClient | `runtime/WorkerSchedulerClient.h/cpp` | 与 Master 通信的调度客户端 |
 | BellhopAdapter | `adapter/BellhopAdapter.h/cpp` | Bellhop 算法适配：JSON 解析、执行、TL 结果导出 |
 
 ---
@@ -383,7 +383,7 @@ dcp/
 │   │   ├── store/            # 存储层（MasterStore, WorkerStore, ShardPolicy）
 │   │   └── proto/            # HTTP 服务 proto 定义
 │   ├── worker/               # Worker 服务
-│   │   ├── runtime/          # 运行时（WorkerRuntime, BrpcSchedulerClient）
+│   │   ├── runtime/          # 运行时（WorkerRuntime, WorkerSchedulerClient）
 │   │   ├── service/          # RPC 服务（WorkerServiceImpl）
 │   │   └── adapter/          # 算法适配（BellhopAdapter）
 │   ├── common/               # 公共模块
