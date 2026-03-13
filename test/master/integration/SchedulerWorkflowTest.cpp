@@ -52,7 +52,7 @@ TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
     MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
-    master.SubmitJob(kSchedulerTestPayload, "req-submit-simple", &submitResponse);
+    master.SubmitJob(kSchedulerTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::RegisterWorkerRequest registerRequest;
@@ -76,7 +76,7 @@ TEST(SchedulerWorkflowTest, MultipleWorkers_ShardedJob) {
     MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
-    master.SubmitJob(kSchedulerTestPayload, "req-submit-sharded", &submitResponse);
+    master.SubmitJob(kSchedulerTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::RegisterWorkerRequest registerA;
@@ -118,7 +118,7 @@ TEST(SchedulerWorkflowTest, WorkerOffline_TaskRecovery) {
     MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
-    master.SubmitJob(kSchedulerTestPayload, "req-submit-offline", &submitResponse);
+    master.SubmitJob(kSchedulerTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::RegisterWorkerRequest registerRequest;
@@ -156,7 +156,7 @@ TEST(SchedulerWorkflowTest, Concurrent_WorkerRegistration) {
     }
 
     dcp::v1::SubmitJobResponse submitResp;
-    master.SubmitJob(kSchedulerTestPayload, "req-concurrent", &submitResp);
+    master.SubmitJob(kSchedulerTestPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::v1::QueryJobResponse queryResp;

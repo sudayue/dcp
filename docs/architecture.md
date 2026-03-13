@@ -97,8 +97,8 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 {
   "code": 0,
   "message": "OK",
-  "requestId": "req-xxx",
-  "data": { ... }
+  "job_id": "550e8400-e29b-41d4-a716-446655440000",
+  "status": "ACCEPTED"
 }
 ```
 
@@ -142,7 +142,7 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| jobId | string | 作业唯一标识 |
+| jobId | string | 作业唯一标识（UUID） |
 | status | JobStatus | 作业状态 |
 | taskTotal | int | 总任务数 |
 | taskSuccess | int | 成功任务数 |
@@ -154,8 +154,8 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| taskId | string | 任务唯一标识 |
-| jobId | string | 所属作业 ID |
+| taskId | string | 任务唯一标识（UUID） |
+| jobId | string | 所属作业 ID（UUID） |
 | algorithm | string | 算法类型（如 "bellhop-tl"） |
 | payloadJson | string | 输入数据 JSON |
 | status | TaskStatus | 任务状态 |

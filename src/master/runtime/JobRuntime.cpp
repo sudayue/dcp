@@ -23,15 +23,23 @@
 #include "bthread/mutex.h"
 #include "bthread/rwlock.h"
 
+#include <uuid/uuid.h>
+
 #include "model/JobModel.h"
-#include "id/IdGenerator.h"
 
 namespace dcp {
 
 namespace {
-/// Job ID 长度
-constexpr std::size_t kJobIdLength = 16;
+
+std::string GenerateUuid() {
+    uuid_t uuid;
+    uuid_generate_random(uuid);
+    char buf[37];
+    uuid_unparse_lower(uuid, buf);
+    return std::string(buf);
 }
+
+}  // namespace
 
 // ==================== 构造/析构 ====================
 
@@ -79,29 +87,26 @@ bool JobRuntime::Init(const std::string& workerListPath) {
  * @brief 创建作业及关联任务
  *
  * 流程：
- * 1. 生成唯一的 jobId
- * 2. 为每个分片生成 taskId 和 TaskRecord
+ * 1. 生成唯一的 jobId（UUID）
+ * 2. 为每个分片生成 taskId（UUID）和 TaskRecord
  * 3. 创建 JobRecord 并关联任务
  * 4. 填充响应
  *
- * @param requestId 请求追踪 ID
  * @param shardPayloads 分片后的 payload 列表
  * @param[out] response 响应对象
  */
 void JobRuntime::CreateJob(
-    const std::string& requestId,
     const std::vector<std::string>& shardPayloads,
     dcp::v1::SubmitJobResponse* response) {
 
     bthread::RWLockWrGuard lock(m_jobRwMutex);
 
-    // 步骤 1：生成唯一的作业 ID
-    const std::string jobId = GenerateJobIdLocked();
+    // 步骤 1：生成唯一的作业 ID（UUID）
+    const std::string jobId = GenerateUuid();
 
     // 步骤 2：创建作业记录
     JobRecord job;
     job.jobId = jobId;
-    job.requestId = requestId;
     job.status = JobStatus::kPending;
     job.taskSuccess = 0;
     job.taskFailed = 0;
@@ -111,7 +116,7 @@ void JobRuntime::CreateJob(
 
     // 步骤 3：为每个分片创建任务记录
     for (size_t i = 0; i < shardPayloads.size(); ++i) {
-        const std::string taskId = GenerateTaskIdLocked();
+        const std::string taskId = GenerateUuid();
         job.taskIds.push_back(taskId);
 
         TaskRecord task;
@@ -419,34 +424,6 @@ void JobRuntime::UnregisterWorker(
 }
 
 // ==================== 内部方法 ====================
-
-/**
- * @brief 生成唯一的作业 ID
- *
- * 循环生成直到找到未使用的 ID。
- *
- * @return 唯一的作业 ID
- */
-std::string JobRuntime::GenerateJobIdLocked() {
-    for (;;) {
-        const std::string jobId = GenerateRandomAlphaNumericId(kJobIdLength);
-        if (m_jobMap.find(jobId) == m_jobMap.end()) return jobId;
-    }
-}
-
-/**
- * @brief 生成唯一的任务 ID
- *
- * 循环生成直到找到未使用的 ID。
- *
- * @return 唯一的任务 ID
- */
-std::string JobRuntime::GenerateTaskIdLocked() {
-    for (;;) {
-        const std::string taskId = GenerateRandomAlphaNumericId(kJobIdLength);
-        if (m_taskMap.find(taskId) == m_taskMap.end()) return taskId;
-    }
-}
 
 /**
  * @brief 重新计算作业状态

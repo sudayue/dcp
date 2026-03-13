@@ -34,10 +34,14 @@ bool ExtractJsonStringValue(const std::string& json, const std::string& key, std
     return true;
 }
 
-bool IsValidRandomId16(const std::string& id) {
-    if (id.size() != 16) return false;
-    for (auto c : id) {
-        if (!std::isalnum(static_cast<unsigned char>(c))) return false;
+bool IsValidUuid(const std::string& id) {
+    if (id.size() != 36) return false;
+    for (size_t i = 0; i < 36; ++i) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (id[i] != '-') return false;
+        } else {
+            if (!std::isxdigit(static_cast<unsigned char>(id[i]))) return false;
+        }
     }
     return true;
 }
@@ -89,7 +93,7 @@ TEST(MasterHttpServiceTest, SubmitJob_Post) {
     std::string jobId;
     ASSERT_TRUE(ExtractJsonStringValue(body, "job_id", &jobId));
     ASSERT_FALSE(jobId.empty());
-    ASSERT_TRUE(IsValidRandomId16(jobId));
+    ASSERT_TRUE(IsValidUuid(jobId));
 
     app.Stop();
 }
@@ -265,39 +269,6 @@ TEST(MasterHttpServiceTest, CancelJob_NotFound) {
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
 
     // 取消不存在的作业返回错误
-    app.Stop();
-}
-
-// ==================== RequestId propagation ====================
-
-TEST(MasterHttpServiceTest, RequestId_Propagation) {
-    const int port = AllocateLoopbackPort();
-    if (port <= 0) GTEST_SKIP();
-
-    dcp::MasterApp app(port, &kTestChannelOpts);
-    ASSERT_TRUE(app.Start());
-
-    brpc::Channel ch;
-    brpc::ChannelOptions opts;
-    opts.protocol = "http";
-    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
-
-    brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
-    cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
-    cntl.http_request().set_content_type("application/json");
-    cntl.http_request().SetHeader("X-Request-Id", "custom-request-id-12345");
-    cntl.request_attachment().append(
-        R"({"input_payload":"{\"freqs\":[100]}"})");
-    ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
-    ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
-
-    const std::string body = cntl.response_attachment().to_string();
-    std::string requestId;
-    if (ExtractJsonStringValue(body, "request_id", &requestId)) {
-        EXPECT_EQ(requestId, "custom-request-id-12345");
-    }
-
     app.Stop();
 }
 

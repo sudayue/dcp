@@ -61,16 +61,14 @@ bool ExtractJsonStringValue(const std::string& json, const std::string& key, std
     return true;
 }
 
-// 校验 ID 是否符合当前规范：16 位字母数字随机串
-bool IsValidRandomId16(const std::string& id) {
-    if (id.size() != 16) {
-        return false;
-    }
-
-    for (std::string::const_iterator iter = id.begin(); iter != id.end(); ++iter) {
-        const unsigned char value = static_cast<unsigned char>(*iter);
-        if (!std::isalnum(value)) {
-            return false;
+// 校验 ID 是否符合 UUID 格式：xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (36 字符)
+bool IsValidUuid(const std::string& id) {
+    if (id.size() != 36) return false;
+    for (size_t i = 0; i < 36; ++i) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (id[i] != '-') return false;
+        } else {
+            if (!std::isxdigit(static_cast<unsigned char>(id[i]))) return false;
         }
     }
     return true;
@@ -139,7 +137,7 @@ TEST(MasterEndToEndTest, Http_SubmitAndQuery_Job) {
     std::string jobId;
     ASSERT_TRUE(ExtractJsonStringValue(submitCntl.response_attachment().to_string(), "job_id", &jobId));
     ASSERT_FALSE(jobId.empty());
-    ASSERT_TRUE(IsValidRandomId16(jobId));
+    ASSERT_TRUE(IsValidUuid(jobId));
 
     // HTTP 查询作业状态
     brpc::Controller queryCntl;

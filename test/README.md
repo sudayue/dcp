@@ -11,7 +11,7 @@
 ```
 dcp/test/
 ├── common/          # 通用模块测试
-│   ├── unit/        # IdGenerator, ModelValidation, ShardPolicy
+│   ├── unit/        # ModelValidation, ShardPolicy
 │   ├── fixtures/    # 测试数据
 │   └── CMakeLists.txt
 ├── master/         # Master 模块测试
@@ -89,7 +89,6 @@ bash scripts/run_all_tests.sh --coverage
 - **速度**：快速执行，通常毫秒级
 - **示例**：
   - `ErrorResponseTest`: 测试错误响应构造和工具函数
-  - `IdGeneratorTest`: 测试 ID 生成的长度、唯一性、字符集
   - `RetryPolicyTest`: 测试重试策略配置和延迟计算
 
 ### 集成测试 (Integration Tests)
@@ -111,7 +110,6 @@ bash scripts/run_all_tests.sh --coverage
 ## 已实现的测试模块
 
 ### ✅ Common 模块 (4个测试文件)
-- [x] `IdGeneratorTest.cpp` - ID 生成器测试
 - [x] `ModelValidationTest.cpp` - 数据模型和状态枚举测试
 - [x] `ShardPolicyTest.cpp` - 分片策略测试
 - ConfigLoader 已移除，配置改由 gflags 管理（MasterMain/WorkerMain 内联定义）

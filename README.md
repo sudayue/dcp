@@ -121,11 +121,8 @@ Content-Type: application/json
 {
   "code": 0,
   "message": "OK",
-  "requestId": "req-xxx",
-  "data": {
-    "jobId": "a8F3k1P0x9Q2m7Rt",
-    "status": "ACCEPTED"
-  }
+  "job_id": "550e8400-e29b-41d4-a716-446655440000",
+  "status": "ACCEPTED"
 }
 ```
 
@@ -141,7 +138,7 @@ GET /api/v1/jobs/{jobId}
   "code": 0,
   "message": "OK",
   "data": {
-    "jobId": "a8F3k1P0x9Q2m7Rt",
+    "job_id": "550e8400-e29b-41d4-a716-446655440000",
     "status": "RUNNING",
     "progress": 42,
     "taskTotal": 100,

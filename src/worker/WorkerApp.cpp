@@ -24,7 +24,6 @@
 #include <brpc/controller.h>
 #include <brpc/server.h>
 
-#include "id/IdGenerator.h"
 #include "scheduler.pb.h"
 
 /// 最大并发任务数，默认 4

@@ -111,7 +111,6 @@ public:
      * @brief 提交作业（供测试和直接调用）
      */
     void SubmitJob(const std::string& inputPayload,
-                   const std::string& requestId,
                    dcp::v1::SubmitJobResponse* response);
 
     /**

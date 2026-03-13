@@ -22,7 +22,6 @@ message CleanupResponse {
 
 message SubmitJobRequest {
     string input_payload = 1;
-    optional string request_id = 2;  // 可选：业务请求追踪 ID
 }
 
 message SubmitJobResponse {

@@ -52,12 +52,7 @@ dcp/test/
    - IsOkResponse 判断测试
    - 边界条件测试
 
-2. `common/unit/IdGeneratorTest.cpp` (192行)
-   - GenerateRandomAlphaNumericId 长度、字符集、唯一性测试
-   - GenerateRequestId 格式和唯一性测试
-   - 批量生成测试（1000个ID唯一性验证）
-
-3. `common/unit/ModelValidationTest.cpp` (293行)
+2. `common/unit/ModelValidationTest.cpp` (293行)
    - TaskStatus 所有状态枚举测试（包括 Phase3 的 CANCELING/CANCELED）
    - JobStatus 所有状态枚举测试
    - TaskSnapshot 和 JobSnapshot 字段完整性测试
@@ -65,12 +60,12 @@ dcp/test/
    - 状态机转换序列验证
 
 **配置文件**:
-- `common/CMakeLists.txt` - 配置3个单元测试目标
+- `common/CMakeLists.txt` - 配置2个单元测试目标
 
 **测试覆盖**:
-- 3个测试套件
-- 约45个测试用例
-- 覆盖 ErrorResponse, IdGenerator, JobModel 核心功能
+- 2个测试套件
+- 约30个测试用例
+- 覆盖 ErrorResponse, JobModel 核心功能
 
 ### ✅ Step 3: Master 模块单元测试
 

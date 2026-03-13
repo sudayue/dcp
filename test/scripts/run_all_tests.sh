@@ -131,7 +131,7 @@ echo -e "${YELLOW}编译测试...${NC}"
 SMOKE_TESTS="dcp_smoke_test"
 
 # Common 模块单元测试
-COMMON_TESTS="dcp_common_id_generator_test dcp_common_model_validation_test dcp_common_shard_policy_test"
+COMMON_TESTS="dcp_common_model_validation_test dcp_common_shard_policy_test"
 
 # Master 模块单元测试
 MASTER_UNIT_TESTS="dcp_master_service_test dcp_master_ha_config_test dcp_master_job_runtime_test"

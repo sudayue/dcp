@@ -7,7 +7,6 @@ set(DCP_SCHEDULER_PROTO "${CMAKE_CURRENT_SOURCE_DIR}/proto/scheduler.proto")
 protobuf_generate_cpp(DCP_SCHEDULER_PROTO_SRCS DCP_SCHEDULER_PROTO_HDRS ${DCP_SCHEDULER_PROTO})
 
 add_library(dcp_common STATIC
-    id/IdGenerator.cpp
     model/JobModel.cpp
     cleanup/ResultCleanup.cpp
     ${DCP_SCHEDULER_PROTO_SRCS}

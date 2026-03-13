@@ -30,7 +30,7 @@ target_include_directories(dcp_master_core
         ${Protobuf_INCLUDE_DIRS}
 )
 
-target_link_libraries(dcp_master_core PUBLIC dcp_common ${DCP_BRPC_LIB} ${Protobuf_LIBRARIES})
+target_link_libraries(dcp_master_core PUBLIC dcp_common ${DCP_BRPC_LIB} ${Protobuf_LIBRARIES} uuid)
 
 add_executable(dcp_master
     MasterMain.cpp

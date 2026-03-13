@@ -152,7 +152,6 @@ bool MasterServiceImpl::ValidateInputPayload(const std::string& payload, std::st
 // ==================== 核心业务逻辑 ====================
 
 void MasterServiceImpl::SubmitJob(const std::string& inputPayload,
-                                      const std::string& requestId,
                                       dcp::v1::SubmitJobResponse* response) {
     std::string errorMsg;
     if (!ValidateInputPayload(inputPayload, &errorMsg)) {
@@ -235,7 +234,7 @@ void MasterServiceImpl::SubmitJob(const std::string& inputPayload,
         shardPayloads.push_back(inputPayload);
     }
 
-    m_jobRuntime->CreateJob(requestId, shardPayloads, response);
+    m_jobRuntime->CreateJob(shardPayloads, response);
     if (response->code() != 0) {
         return;
     }
@@ -323,17 +322,7 @@ void MasterServiceImpl::SubmitJob(
         return;
     }
 
-    std::string requestId;
-    if (request->has_request_id() && !request->request_id().empty()) {
-        requestId = request->request_id();
-    } else if (cntl->has_http_request()) {
-        const std::string* header = cntl->http_request().GetHeader("X-Request-Id");
-        if (header != nullptr && !header->empty()) {
-            requestId = *header;
-        }
-    }
-
-    SubmitJob(request->input_payload(), requestId, response);
+    SubmitJob(request->input_payload(), response);
 
     if (cntl->has_http_request() && response->code() != 0) {
         cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));

@@ -77,15 +77,13 @@ public:
     /**
      * @brief 创建作业及关联任务
      *
-     * 生成唯一的 jobId 和 taskId，创建 JobRecord 和 TaskRecord，
+     * 生成唯一的 jobId 和 taskId（UUID），创建 JobRecord 和 TaskRecord，
      * 将任务状态初始化为 PENDING。
      *
-     * @param requestId 请求追踪 ID
      * @param shardPayloads 分片后的 payload 列表，每个元素对应一个任务
      * @param[out] response 响应对象，包含 jobId 和状态
      */
-    void CreateJob(const std::string& requestId,
-                   const std::vector<std::string>& shardPayloads,
+    void CreateJob(const std::vector<std::string>& shardPayloads,
                    dcp::v1::SubmitJobResponse* response);
 
     /**
@@ -203,8 +201,7 @@ private:
      * 存储作业的运行时信息，包括任务列表和聚合状态。
      */
     struct JobRecord {
-        std::string jobId;       ///< 作业唯一标识
-        std::string requestId;   ///< 请求追踪 ID
+        std::string jobId;       ///< 作业唯一标识（UUID）
         JobStatus status = JobStatus::kPending;  ///< 作业状态
         int taskTotal = 0;       ///< 任务总数
         int taskSuccess = 0;     ///< 成功任务数
@@ -217,8 +214,6 @@ private:
     // ==================== 内部方法 ====================
 
     // Job/Task 内部方法
-    std::string GenerateJobIdLocked();   ///< 生成唯一的作业 ID
-    std::string GenerateTaskIdLocked();  ///< 唯一的任务 ID
     void RecalculateJobLocked(const std::string& jobId);  ///< 重新计算作业状态
     void SetTaskRunningLocked(const std::string& taskId); ///< 加锁版本的任务状态更新
 

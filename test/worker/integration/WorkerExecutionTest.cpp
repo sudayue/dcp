@@ -57,7 +57,7 @@ TEST(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
     MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
-    master.SubmitJob(kWorkerExecTestPayload, "req-export", &submitResponse);
+    master.SubmitJob(kWorkerExecTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::QueryJobResponse queryResponse;
@@ -73,7 +73,7 @@ TEST(WorkerExecutionTest, MultiTaskJobCanBeCreated) {
     MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
-    master.SubmitJob(kWorkerExecTestPayload, "req-multi-tasks", &submitResponse);
+    master.SubmitJob(kWorkerExecTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::QueryJobResponse queryResponse;

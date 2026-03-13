@@ -23,17 +23,12 @@
   - 工具函数测试
   - 边界条件测试
   
-- `IdGeneratorTest.cpp` (14个测试用例)
-  - ID 长度和字符集验证
-  - 批量唯一性测试（1000个ID）
-  - RequestId 格式验证
-  
 - `ModelValidationTest.cpp` (19个测试用例)
   - TaskStatus/JobStatus 枚举测试（包含 Phase3 CANCELING/CANCELED）
   - 数据结构字段完整性
   - 状态机转换序列验证
 
-**测试结果**: ✅ 全部通过 (3/3)
+**测试结果**: ✅ 全部通过 (2/2)
 
 #### 3. Master 模块单元测试 ✅ (100%)
 **4个测试文件，约70个测试用例**
@@ -164,7 +159,6 @@ Common 和 Master 核心模块的单元测试已完整实现，覆盖了：
 ```bash
 # Common 模块
 make dcp_common_error_response_test      # ✅ 编译成功
-make dcp_common_id_generator_test        # ✅ 编译成功
 make dcp_common_model_validation_test    # ✅ 编译成功
 
 # Master 模块
@@ -246,7 +240,6 @@ bash scripts/run_all_tests.sh --module common --verbose
 
 ### Common 模块测试
 - [test/common/unit/ErrorResponseTest.cpp](file:///home/ss/workplace/brpc/apache-brpc-1.16.0-src/dcp/test/common/unit/ErrorResponseTest.cpp)
-- [test/common/unit/IdGeneratorTest.cpp](file:///home/ss/workplace/brpc/apache-brpc-1.16.0-src/dcp/test/common/unit/IdGeneratorTest.cpp)
 - [test/common/unit/ModelValidationTest.cpp](file:///home/ss/workplace/brpc/apache-brpc-1.16.0-src/dcp/test/common/unit/ModelValidationTest.cpp)
 
 ### Master 模块测试

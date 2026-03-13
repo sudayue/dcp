@@ -325,18 +325,15 @@ curl -X POST http://localhost:8710/api/v1/jobs/bellhop-tl \
 {
   "code": 0,
   "message": "OK",
-  "requestId": "req-abc123",
-  "data": {
-    "jobId": "Xy7mNpQrStUvWxYz",
-    "status": "ACCEPTED"
-  }
+  "job_id": "550e8400-e29b-41d4-a716-446655440000",
+  "status": "ACCEPTED"
 }
 ```
 
 #### 查询状态
 
 ```bash
-curl http://localhost:8710/api/v1/jobs/Xy7mNpQrStUvWxYz
+curl http://localhost:8710/api/v1/jobs/550e8400-e29b-41d4-a716-446655440000
 ```
 
 响应示例：
@@ -345,13 +342,13 @@ curl http://localhost:8710/api/v1/jobs/Xy7mNpQrStUvWxYz
   "code": 0,
   "message": "OK",
   "data": {
-    "jobId": "Xy7mNpQrStUvWxYz",
+    "job_id": "550e8400-e29b-41d4-a716-446655440000",
     "status": "SUCCESS",
     "progress": 100,
     "taskTotal": 1,
     "taskSuccess": 1,
     "taskFailed": 0,
-    "resultRef": "outputs/result_Xy7mNpQrStUvWxYz.json"
+    "result_ref": "outputs/result_550e8400-e29b-41d4-a716-446655440000.json"
   }
 }
 ```
@@ -361,7 +358,7 @@ curl http://localhost:8710/api/v1/jobs/Xy7mNpQrStUvWxYz
 ```bash
 curl -X POST http://localhost:8710/api/v1/jobs/cancel \
   -H "Content-Type: application/json" \
-  -d '{"jobId": "Xy7mNpQrStUvWxYz"}'
+  -d '{"job_id": "550e8400-e29b-41d4-a716-446655440000"}'
 ```
 
 #### 清理过期结果
@@ -407,7 +404,7 @@ curl -X POST http://localhost:8710/api/v1/jobs/bellhop-tl \
 
 ```json
 {
-  "jobId": "Xy7mNpQrStUvWxYz",
+  "job_id": "550e8400-e29b-41d4-a716-446655440000",
   "status": "SUCCESS",
   "result": {
     "tl": [
@@ -509,7 +506,7 @@ sudo ufw status
 cat config/workers.list
 
 # 查看任务详情
-curl http://localhost:8710/api/v1/jobs/{jobId}
+curl http://localhost:8710/api/v1/jobs/{job_id}
 ```
 
 #### 问题：任务超时失败
