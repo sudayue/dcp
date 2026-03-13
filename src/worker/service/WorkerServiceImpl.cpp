@@ -17,9 +17,8 @@ namespace dcp {
  *
  * 初始化成员变量，记录创建日志。
  */
-WorkerServiceImpl::WorkerServiceImpl(BellhopAdapter* bellhopAdapter, WorkerRuntime* runtime)
-    : m_bellhopAdapter(bellhopAdapter),
-      m_runtime(runtime) {
+WorkerServiceImpl::WorkerServiceImpl(BellhopAdapter* bellhopAdapter)
+    : m_bellhopAdapter(bellhopAdapter) {
     LOG(INFO) << "WorkerServiceImpl created";
 }
 

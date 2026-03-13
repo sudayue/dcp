@@ -2,58 +2,33 @@
  * @file service/MasterServiceImpl.cpp
  * @brief Master 统一服务实现
  *
- * 同时支持北向 HTTP API 和南向 RPC API。
- * brpc json2pb 自动完成 JSON 与 protobuf 的双向转换。
- *
- * @section master_service_impl_http_rpc HTTP/RPC 请求区分
- *
- * 通过 cntl->has_http_request() 判断请求来源：
- * - HTTP 请求：从 URI 路径或 Header 提取参数
- * - RPC 请求：从 protobuf 字段提取参数
- *
- * @section master_service_impl_error_mapping 错误码映射
- *
- * ErrorCodeToHttpStatus 函数将业务错误码映射到 HTTP 状态码：
- * - kOk -> 200 OK
- * - kInvalidArgument -> 400 Bad Request
- * - kNotFound -> 404 Not Found
- * - kConflict -> 409 Conflict
- * - kInternal -> 500 Internal Server Error
- * - kUnavailable -> 503 Service Unavailable
- * - kTimeout -> 408 Request Timeout
+ * 同时支持北向 HTTP API 和南向 RPC API，整合作业管理、任务分发、Worker 注册等核心逻辑。
  */
 
 #include "service/MasterServiceImpl.h"
 
+#include <memory>
+
+#include <bthread/bthread.h>
+#include <brpc/channel.h>
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 #include <brpc/http_status_code.h>
+#include <butil/logging.h>
+#include <nlohmann/json.hpp>
 
-#include "service/MasterService.h"
 #include "error/ErrorCode.h"
-#include "id/IdGenerator.h"
+#include "model/JobModel.h"
+#include "policy/ShardPolicy.h"
 
 namespace dcp {
 
 namespace {
 
-/**
- * @brief 检查字符串是否以指定前缀开头
- *
- * @param text 待检查字符串
- * @param prefix 前缀
- * @return true 以指定前缀开头，false 否
- */
 bool StartsWith(const std::string& text, const std::string& prefix) {
     return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
 }
 
-/**
- * @brief 去除字符串首尾的斜杠
- *
- * @param text 待处理字符串
- * @return 处理后的字符串
- */
 std::string TrimSlash(const std::string& text) {
     std::size_t begin = 0;
     while (begin < text.size() && text[begin] == '/') ++begin;
@@ -62,59 +37,278 @@ std::string TrimSlash(const std::string& text) {
     return text.substr(begin, end - begin);
 }
 
-/**
- * @brief 将业务错误码映射到 HTTP 状态码
- *
- * 用于 HTTP 响应时设置正确的 HTTP 状态码。
- *
- * @param code 业务错误码
- * @return HTTP 状态码
- */
 int ErrorCodeToHttpStatus(int code) {
     switch (static_cast<ErrorCode>(code)) {
-        case ErrorCode::kOk:            return brpc::HTTP_STATUS_OK;              // 200
-        case ErrorCode::kInvalidArgument: return brpc::HTTP_STATUS_BAD_REQUEST;  // 400
-        case ErrorCode::kNotFound:      return brpc::HTTP_STATUS_NOT_FOUND;       // 404
-        case ErrorCode::kConflict:      return brpc::HTTP_STATUS_CONFLICT;        // 409
-        case ErrorCode::kUnavailable:   return brpc::HTTP_STATUS_SERVICE_UNAVAILABLE; // 503
-        case ErrorCode::kTimeout:       return brpc::HTTP_STATUS_REQUEST_TIMEOUT; // 408
+        case ErrorCode::kOk:            return brpc::HTTP_STATUS_OK;
+        case ErrorCode::kInvalidArgument: return brpc::HTTP_STATUS_BAD_REQUEST;
+        case ErrorCode::kNotFound:      return brpc::HTTP_STATUS_NOT_FOUND;
+        case ErrorCode::kConflict:      return brpc::HTTP_STATUS_CONFLICT;
+        case ErrorCode::kUnavailable:   return brpc::HTTP_STATUS_SERVICE_UNAVAILABLE;
+        case ErrorCode::kTimeout:       return brpc::HTTP_STATUS_REQUEST_TIMEOUT;
         case ErrorCode::kInternal:
-        default:                        return brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR; // 500
+        default:                        return brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR;
     }
 }
 
 }  // namespace
 
-/**
- * @brief 构造函数
- *
- * 初始化 Master 核心服务和结果清理器。
- *
- * @param outputDir 结果文件输出目录
- * @param retentionHours 结果保留小时数
- * @param channelOpts 分发 Channel 配置
- */
+// ==================== 构造/析构 ====================
+
 MasterServiceImpl::MasterServiceImpl(
     const std::string& outputDir,
     int retentionHours,
     const DispatchChannelOptions* channelOpts)
-    : m_masterService(std::make_unique<MasterService>(channelOpts)),
-      m_resultCleanup(outputDir, retentionHours) {}
+    : m_jobRuntime(std::make_unique<JobRuntime>()),
+      m_resultCleanup(outputDir, retentionHours) {
+    if (!m_jobRuntime->Init("./config/workers.list")) {
+        LOG(ERROR) << "Failed to initialize JobRuntime: ./config/workers.list";
+    }
 
-/**
- * @brief 提交作业
- *
- * 同时支持 HTTP POST 和 RPC 调用。
- *
- * 请求 ID 获取优先级：
- * 1. protobuf 字段 request_id（RPC 调用）
- * 2. HTTP Header X-Request-Id（HTTP 调用）
- *
- * @param controller RPC 控制器
- * @param request 提交作业请求
- * @param response 提交作业响应
- * @param done 完成回调
- */
+    DispatchChannelOptions opts;
+    if (channelOpts != nullptr) {
+        opts = *channelOpts;
+    }
+    if (!InitChannel("./config/workers.list", "rr",
+                    opts.connectTimeoutMs, opts.timeoutMs, opts.maxRetry)) {
+        LOG(ERROR) << "Failed to initialize dispatch channel";
+    }
+    LOG(INFO) << "MasterServiceImpl started";
+}
+
+MasterServiceImpl::MasterServiceImpl(const DispatchChannelOptions* channelOpts)
+    : MasterServiceImpl("./outputs", 24, channelOpts) {}
+
+MasterServiceImpl::~MasterServiceImpl() {
+    while (m_runningBthreads.load() > 0) {
+        bthread_usleep(1000);
+    }
+    LOG(INFO) << "MasterServiceImpl stopped";
+}
+
+// ==================== Channel 初始化 ====================
+
+bool MasterServiceImpl::InitChannel(const std::string& workerFile, const std::string& loadBalancer,
+                                    int connectTimeoutMs, int timeoutMs, int maxRetry) {
+    m_channel = std::make_unique<brpc::Channel>();
+    brpc::ChannelOptions options;
+    options.protocol = "baidu_std";
+    options.connection_type = "pooled";
+    options.connect_timeout_ms = connectTimeoutMs;
+    options.timeout_ms = timeoutMs;
+    options.enable_circuit_breaker = true;
+    options.max_retry = maxRetry;
+    options.hc_option.health_check_path = "/health";
+    options.hc_option.health_check_timeout_ms = 500;
+
+    std::string namingService = "file://" + workerFile;
+    if (m_channel->Init(namingService.c_str(), loadBalancer.c_str(), &options) != 0) {
+        LOG(ERROR) << "Failed to init dispatch channel: " << namingService;
+        return false;
+    }
+    LOG(INFO) << "Dispatch channel initialized: naming_service=" << namingService
+              << ", load_balancer=" << loadBalancer;
+    return true;
+}
+
+// ==================== 任务分发 ====================
+
+void* MasterServiceImpl::TaskRoutine(void* arg) {
+    std::unique_ptr<TaskDispatchCtx> ctx(static_cast<TaskDispatchCtx*>(arg));
+    if (ctx == nullptr || ctx->self == nullptr) {
+        return nullptr;
+    }
+
+    brpc::Controller cntl;
+    dcp::v1::ExecuteTaskRequest req;
+    dcp::v1::ExecuteTaskResponse resp;
+    req.set_task_id(ctx->taskId);
+    req.set_job_id(ctx->jobId);
+    req.set_payload_json(ctx->payloadJson);
+
+    dcp::v1::WorkerService_Stub stub(ctx->channel);
+    stub.ExecuteTask(&cntl, &req, &resp, nullptr);
+
+    bool ok = !cntl.Failed() && resp.success();
+    ctx->self->m_jobRuntime->CompleteTask(
+        ctx->taskId, ok,
+        ok ? resp.result_ref() : "",
+        ok ? resp.result_message() : cntl.ErrorText());
+
+    ctx->self->m_runningBthreads.fetch_sub(1);
+    return nullptr;
+}
+
+bool MasterServiceImpl::ValidateInputPayload(const std::string& payload, std::string* errorMsg) const {
+    if (payload.empty()) {
+        *errorMsg = "inputPayload is required";
+        return false;
+    }
+    if (payload.front() != '{' || payload.back() != '}') {
+        *errorMsg = "inputPayload must be JSON object string";
+        return false;
+    }
+    return true;
+}
+
+// ==================== 核心业务逻辑 ====================
+
+void MasterServiceImpl::SubmitJob(const std::string& inputPayload,
+                                      const std::string& requestId,
+                                      dcp::v1::SubmitJobResponse* response) {
+    std::string errorMsg;
+    if (!ValidateInputPayload(inputPayload, &errorMsg)) {
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message(errorMsg);
+        response->set_status("REJECTED");
+        return;
+    }
+
+    std::vector<std::string> shardPayloads;
+    try {
+        auto baseConfig = nlohmann::json::parse(inputPayload);
+
+        std::vector<double> freqs, srcDepths, angles;
+        std::vector<std::string> strategyTypes;
+        std::vector<std::string> rangeStrs;
+
+        if (baseConfig.contains("freqs") && baseConfig["freqs"].is_array()) {
+            for (const auto& v : baseConfig["freqs"]) {
+                if (v.is_number()) freqs.push_back(v.get<double>());
+            }
+            if (!freqs.empty()) {
+                strategyTypes.push_back("frequency");
+                std::string rangeStr;
+                for (size_t i = 0; i < freqs.size(); ++i) {
+                    if (i > 0) rangeStr += ",";
+                    rangeStr += std::to_string(freqs[i]);
+                }
+                rangeStrs.push_back(rangeStr);
+            }
+        }
+
+        if (baseConfig.contains("srcDepths") && baseConfig["srcDepths"].is_array()) {
+            for (const auto& v : baseConfig["srcDepths"]) {
+                if (v.is_number()) srcDepths.push_back(v.get<double>());
+            }
+            if (!srcDepths.empty()) {
+                strategyTypes.push_back("sourceDepth");
+                std::string rangeStr;
+                for (size_t i = 0; i < srcDepths.size(); ++i) {
+                    if (i > 0) rangeStr += ",";
+                    rangeStr += std::to_string(srcDepths[i]);
+                }
+                rangeStrs.push_back(rangeStr);
+            }
+        }
+
+        if (baseConfig.contains("angles") && baseConfig["angles"].is_array()) {
+            for (const auto& v : baseConfig["angles"]) {
+                if (v.is_number()) angles.push_back(v.get<double>());
+            }
+            if (!angles.empty()) {
+                strategyTypes.push_back("angle");
+                std::string rangeStr;
+                for (size_t i = 0; i < angles.size(); ++i) {
+                    if (i > 0) rangeStr += ",";
+                    rangeStr += std::to_string(angles[i]);
+                }
+                rangeStrs.push_back(rangeStr);
+            }
+        }
+
+        ShardStrategy shardStrategy;
+        if (strategyTypes.size() > 1) {
+            shardStrategy = ShardStrategyProcessor::ParseStrategies(strategyTypes, rangeStrs, 1);
+        } else if (strategyTypes.size() == 1) {
+            shardStrategy = ShardStrategyProcessor::ParseStrategy(strategyTypes[0], rangeStrs[0], 1);
+        }
+
+        if (!shardStrategy.strategies.empty()) {
+            auto shardConfigs = ShardStrategyProcessor::GenerateShards(shardStrategy, baseConfig, 1);
+            for (auto& shard : shardConfigs) {
+                shardPayloads.push_back(shard.dump());
+            }
+        }
+    } catch (const std::exception&) {
+    }
+
+    if (shardPayloads.empty()) {
+        shardPayloads.push_back(inputPayload);
+    }
+
+    m_jobRuntime->CreateJob(requestId, shardPayloads, response);
+    if (response->code() != 0) {
+        return;
+    }
+
+    dcp::v1::QueryJobResponse queryResp;
+    m_jobRuntime->QueryJob(response->job_id(), &queryResp);
+    for (const auto& task : queryResp.tasks()) {
+        m_jobRuntime->SetTaskRunning(task.task_id());
+
+        auto* ctx = new TaskDispatchCtx;
+        ctx->taskId = task.task_id();
+        ctx->jobId = queryResp.job_id();
+        ctx->payloadJson = m_jobRuntime->GetTaskPayload(task.task_id());
+        ctx->channel = m_channel.get();
+        ctx->self = this;
+
+        bthread_t tid;
+        m_runningBthreads.fetch_add(1);
+        if (bthread_start_background(&tid, nullptr, &MasterServiceImpl::TaskRoutine, ctx) != 0) {
+            m_runningBthreads.fetch_sub(1);
+            delete ctx;
+            m_jobRuntime->CompleteTask(task.task_id(), false, "", "failed to start dispatch bthread");
+        }
+    }
+}
+
+void MasterServiceImpl::QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response) {
+    if (jobId.empty()) {
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message("job_id is required");
+        return;
+    }
+    m_jobRuntime->QueryJob(jobId, response);
+}
+
+void MasterServiceImpl::CancelJob(const std::string& jobId, const std::string& reason,
+                                      dcp::v1::CancelJobResponse* response) {
+    (void)reason;
+    if (jobId.empty()) {
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message("job_id is required");
+        response->set_accepted(false);
+        return;
+    }
+    m_jobRuntime->CancelJob(jobId, response);
+}
+
+// ==================== WorkerSchedulerApi 实现 ====================
+
+void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
+                                       dcp::v1::RegisterWorkerResponse* response) {
+    if (request.endpoint().empty()) {
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message("endpoint is required");
+        return;
+    }
+    m_jobRuntime->RegisterWorker(request, response);
+}
+
+void MasterServiceImpl::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
+                                         dcp::v1::UnregisterWorkerResponse* response) {
+    if (request.endpoint().empty()) {
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message("endpoint is required");
+        return;
+    }
+    m_jobRuntime->UnregisterWorker(request, response);
+    LOG(INFO) << "Worker unregistered: endpoint=" << request.endpoint();
+}
+
+// ==================== RPC 接口实现 ====================
+
 void MasterServiceImpl::SubmitJob(
     google::protobuf::RpcController* controller,
     const dcp::v1::SubmitJobRequest* request,
@@ -124,48 +318,29 @@ void MasterServiceImpl::SubmitJob(
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
-    if (!m_masterService) {
+    if (!m_jobRuntime) {
         response->set_code(500);
         response->set_message("Master service not initialized");
         return;
     }
 
-    // 获取请求追踪 ID（优先级：proto 字段 > HTTP Header）
     std::string requestId;
     if (request->has_request_id() && !request->request_id().empty()) {
-        // RPC 调用：从 proto 字段获取
         requestId = request->request_id();
     } else if (cntl->has_http_request()) {
-        // HTTP 调用：从 Header 获取
         const std::string* header = cntl->http_request().GetHeader("X-Request-Id");
         if (header != nullptr && !header->empty()) {
             requestId = *header;
         }
     }
-    // requestId 为空时由 MasterService 内部生成
 
-    // 调用核心服务
-    m_masterService->SubmitJob(request->input_payload(), requestId, response);
+    SubmitJob(request->input_payload(), requestId, response);
 
-    // HTTP 请求时设置响应状态码
     if (cntl->has_http_request() && response->code() != 0) {
         cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
     }
 }
 
-/**
- * @brief 查询作业
- *
- * 同时支持 HTTP GET 和 RPC 调用。
- *
- * HTTP GET 请求时，从 URI 路径提取 jobId：
- * GET /api/v1/jobs/{jobId}
- *
- * @param controller RPC 控制器
- * @param request 查询请求
- * @param response 查询响应
- * @param done 完成回调
- */
 void MasterServiceImpl::QueryJob(
     google::protobuf::RpcController* controller,
     const dcp::v1::QueryJobRequest* request,
@@ -175,13 +350,12 @@ void MasterServiceImpl::QueryJob(
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
-    if (!m_masterService) {
+    if (!m_jobRuntime) {
         response->set_code(500);
         response->set_message("Master service not initialized");
         return;
     }
 
-    // 从 RESTful GET /api/v1/jobs/{jobId} 的 URI 路径提取 jobId（仅 HTTP）
     std::string jobId = request->job_id();
     if (cntl->has_http_request() && jobId.empty()) {
         const std::string path = cntl->http_request().uri().path();
@@ -191,22 +365,13 @@ void MasterServiceImpl::QueryJob(
         }
     }
 
-    m_masterService->QueryJob(jobId, response);
+    QueryJob(jobId, response);
 
-    // HTTP 请求时设置响应状态码
     if (cntl->has_http_request() && response->code() != 0) {
         cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
     }
 }
 
-/**
- * @brief 取消作业
- *
- * @param controller RPC 控制器
- * @param request 取消请求
- * @param response 取消响应
- * @param done 完成回调
- */
 void MasterServiceImpl::CancelJob(
     google::protobuf::RpcController* controller,
     const dcp::v1::CancelJobRequest* request,
@@ -216,30 +381,19 @@ void MasterServiceImpl::CancelJob(
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
-    if (!m_masterService) {
+    if (!m_jobRuntime) {
         response->set_code(500);
         response->set_message("Master service not initialized");
         return;
     }
 
-    m_masterService->CancelJob(request->job_id(), request->reason(), response);
+    CancelJob(request->job_id(), request->reason(), response);
 
-    // HTTP 请求时设置响应状态码
     if (cntl->has_http_request() && response->code() != 0) {
         cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
     }
 }
 
-/**
- * @brief 清理过期结果文件
- *
- * 根据保留时间删除过期的结果文件。
- *
- * @param controller RPC 控制器
- * @param request 清理请求
- * @param response 清理响应
- * @param done 完成回调
- */
 void MasterServiceImpl::CleanupResults(
     google::protobuf::RpcController* controller,
     const dcp::v1::CleanupRequest* request,
@@ -249,25 +403,21 @@ void MasterServiceImpl::CleanupResults(
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
-    // 获取保留时间，如果请求中指定了则更新配置
     int retentionHours = request->retention_hours();
     if (retentionHours > 0) {
         m_resultCleanup.SetRetentionHours(retentionHours);
     } else {
-        retentionHours = 24;  // 默认 24 小时
+        retentionHours = 24;
     }
 
-    // 执行清理
     const int deletedCount = m_resultCleanup.Cleanup();
     const uint64_t totalSize = m_resultCleanup.GetTotalSize();
 
-    // 填充响应
     response->set_success(true);
     response->set_deleted_count(deletedCount);
     response->set_total_size_bytes(totalSize);
     response->set_retention_hours(retentionHours);
 
-    // HTTP 请求时添加 request_id
     if (cntl->has_http_request()) {
         const std::string* header = cntl->http_request().GetHeader("X-Request-Id");
         if (header != nullptr && !header->empty()) {
@@ -276,18 +426,6 @@ void MasterServiceImpl::CleanupResults(
     }
 }
 
-// ========== Worker 管理（南向 RPC）==========
-
-/**
- * @brief 注册 Worker
- *
- * 南向 RPC 接口，由 Worker 进程调用。
- *
- * @param controller RPC 控制器
- * @param request 注册请求
- * @param response 注册响应
- * @param done 完成回调
- */
 void MasterServiceImpl::RegisterWorker(
     google::protobuf::RpcController* controller,
     const dcp::v1::RegisterWorkerRequest* request,
@@ -297,24 +435,14 @@ void MasterServiceImpl::RegisterWorker(
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
 
-    if (!m_masterService) {
+    if (!m_jobRuntime) {
         response->set_code(500);
         response->set_message("Master service not initialized");
         return;
     }
-    m_masterService->RegisterWorker(*request, response);
+    RegisterWorker(*request, response);
 }
 
-/**
- * @brief 注销 Worker
- *
- * 南向 RPC 接口，由 Worker 进程在退出时调用。
- *
- * @param controller RPC 控制器
- * @param request 注销请求
- * @param response 注销响应
- * @param done 完成回调
- */
 void MasterServiceImpl::UnregisterWorker(
     google::protobuf::RpcController* controller,
     const dcp::v1::UnregisterWorkerRequest* request,
@@ -324,13 +452,12 @@ void MasterServiceImpl::UnregisterWorker(
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
 
-    if (!m_masterService) {
+    if (!m_jobRuntime) {
         response->set_code(500);
         response->set_message("Master service not initialized");
         return;
     }
-    m_masterService->UnregisterWorker(*request, response);
+    UnregisterWorker(*request, response);
 }
-
 
 }  // namespace dcp

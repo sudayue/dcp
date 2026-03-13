@@ -32,11 +32,11 @@ TEST(RestfulRoutingTest, MasterServiceImpl_Construction) {
     MasterServiceImpl httpService;
 }
 
-TEST(RestfulRoutingTest, MasterServiceImpl_GetMasterService) {
+TEST(RestfulRoutingTest, MasterServiceImpl_GetJobRuntime) {
     MasterServiceImpl httpService;
-    // 验证可以获取 MasterService 引用
-    MasterService& service = httpService.GetMasterService();
-    (void)service;  // 避免未使用警告
+    // 验证可以获取 JobRuntime
+    JobRuntime* runtime = httpService.GetJobRuntime();
+    (void)runtime;  // 避免未使用警告
 }
 
 }  // namespace dcp

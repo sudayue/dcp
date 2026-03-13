@@ -6,7 +6,6 @@ add_library(dcp_worker_core STATIC
     WorkerApp.cpp
     adapter/BellhopAdapter.cpp
     runtime/BrpcSchedulerClient.cpp
-    runtime/WorkerRuntime.cpp
     service/WorkerServiceImpl.cpp
 )
 

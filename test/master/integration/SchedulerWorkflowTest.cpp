@@ -23,7 +23,7 @@
  */
 
 #include <gtest/gtest.h>
-#include "service/MasterService.h"
+#include "service/MasterServiceImpl.h"
 #include "model/JobModel.h"
 #include "scheduler.pb.h"
 #include "error/ErrorCode.h"
@@ -36,7 +36,7 @@ namespace {
 const std::string kSchedulerTestPayload = "{\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0]}";
 static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 
-std::string GetFirstTaskIdFromService(MasterService& master, const std::string& jobId) {
+std::string GetFirstTaskIdFromService(MasterServiceImpl& master, const std::string& jobId) {
     dcp::v1::QueryJobResponse queryResp;
     master.QueryJob(jobId, &queryResp);
     if (queryResp.tasks_size() > 0) {
@@ -50,7 +50,7 @@ std::string GetFirstTaskIdFromService(MasterService& master, const std::string& 
 // ==================== 单 Worker 调度流程测试 ====================
 
 TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob(kSchedulerTestPayload, "req-submit-simple", &submitResponse);
@@ -74,7 +74,7 @@ TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
 // ==================== 多 Worker 分片测试 ====================
 
 TEST(SchedulerWorkflowTest, MultipleWorkers_ShardedJob) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob(kSchedulerTestPayload, "req-submit-sharded", &submitResponse);
@@ -116,7 +116,7 @@ TEST(SchedulerWorkflowTest, MultipleWorkers_ShardedJob) {
 // ==================== Worker 失联恢复测试 ====================
 
 TEST(SchedulerWorkflowTest, WorkerOffline_TaskRecovery) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob(kSchedulerTestPayload, "req-submit-offline", &submitResponse);
@@ -145,7 +145,7 @@ TEST(SchedulerWorkflowTest, WorkerOffline_TaskRecovery) {
 // ==================== 并发调度测试 ====================
 
 TEST(SchedulerWorkflowTest, Concurrent_WorkerRegistration) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     for (int i = 0; i < 5; ++i) {
         dcp::v1::RegisterWorkerRequest request;

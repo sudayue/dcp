@@ -17,7 +17,7 @@
 #include <thread>
 #include <vector>
 
-#include "service/MasterService.h"
+#include "service/MasterServiceImpl.h"
 #include "model/JobModel.h"
 #include "scheduler.pb.h"
 #include "error/ErrorCode.h"
@@ -34,7 +34,7 @@ static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 // ==================== 提交请求校验测试 ====================
 
 TEST(MasterServiceTest, SubmitRequestValidation_Success) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse response;
     master.SubmitJob(kDefaultInputPayload, "req-001", &response);
@@ -44,7 +44,7 @@ TEST(MasterServiceTest, SubmitRequestValidation_Success) {
 }
 
 TEST(MasterServiceTest, SubmitRequestValidation_EmptyPayload) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse response;
     master.SubmitJob("", "req-invalid", &response);
@@ -53,7 +53,7 @@ TEST(MasterServiceTest, SubmitRequestValidation_EmptyPayload) {
 }
 
 TEST(MasterServiceTest, SubmitRequestValidation_InvalidShardCount) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse response;
     master.SubmitJob(kDefaultInputPayload, "req-invalid", &response);
@@ -61,7 +61,7 @@ TEST(MasterServiceTest, SubmitRequestValidation_InvalidShardCount) {
 }
 
 TEST(MasterServiceTest, SubmitRequestValidation_NegativeShardCount) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse response;
     master.SubmitJob(kDefaultInputPayload, "req-invalid", &response);
@@ -69,7 +69,7 @@ TEST(MasterServiceTest, SubmitRequestValidation_NegativeShardCount) {
 }
 
 TEST(MasterServiceTest, SubmitRequestValidation_LargeShardCount) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse response;
     master.SubmitJob(kDefaultInputPayload, "req-large", &response);
@@ -79,7 +79,7 @@ TEST(MasterServiceTest, SubmitRequestValidation_LargeShardCount) {
 // ==================== QueryJob 委托测试 ====================
 
 TEST(MasterServiceTest, QueryJob_DelegatesToStore) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResp;
     master.SubmitJob(kDefaultInputPayload, "req-submit", &submitResp);
@@ -92,7 +92,7 @@ TEST(MasterServiceTest, QueryJob_DelegatesToStore) {
 }
 
 TEST(MasterServiceTest, QueryJob_NotFound) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::QueryJobResponse queryResp;
     master.QueryJob("non-existent-job", &queryResp);
@@ -102,7 +102,7 @@ TEST(MasterServiceTest, QueryJob_NotFound) {
 // ==================== CancelJob 委托测试 ====================
 
 TEST(MasterServiceTest, CancelJob_DelegatesToStore) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResp;
     master.SubmitJob(kDefaultInputPayload, "req-submit", &submitResp);
@@ -113,7 +113,7 @@ TEST(MasterServiceTest, CancelJob_DelegatesToStore) {
 }
 
 TEST(MasterServiceTest, CancelJob_NotFound) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::CancelJobResponse cancelResp;
     master.CancelJob("non-existent-job", "cancel test", &cancelResp);
@@ -123,7 +123,7 @@ TEST(MasterServiceTest, CancelJob_NotFound) {
 // ==================== RegisterWorker 委托测试 ====================
 
 TEST(MasterServiceTest, RegisterWorker_Success) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint("127.0.0.1:8080");
@@ -134,7 +134,7 @@ TEST(MasterServiceTest, RegisterWorker_Success) {
 }
 
 TEST(MasterServiceTest, RegisterWorker_MissingEndpoint) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint("");
@@ -147,7 +147,7 @@ TEST(MasterServiceTest, RegisterWorker_MissingEndpoint) {
 // ==================== PollTask 委托测试 ====================
 
 TEST(MasterServiceTest, PollTask_EmptyQueue) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:8080");
@@ -160,7 +160,7 @@ TEST(MasterServiceTest, PollTask_EmptyQueue) {
 // ==================== 并发测试 ====================
 
 TEST(MasterServiceTest, ConcurrentSubmitAndQuery) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     // 并发提交多个作业
     std::vector<std::string> jobIds;
@@ -181,7 +181,7 @@ TEST(MasterServiceTest, ConcurrentSubmitAndQuery) {
 }
 
 TEST(MasterServiceTest, MultipleWorkers) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     // 注册多个 Worker
     for (int i = 0; i < 5; ++i) {

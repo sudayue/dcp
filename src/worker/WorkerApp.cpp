@@ -25,6 +25,7 @@
 #include <brpc/server.h>
 
 #include "id/IdGenerator.h"
+#include "scheduler.pb.h"
 
 /// 最大并发任务数，默认 4
 DEFINE_int32(max_concurrency, 4, "Max concurrent tasks");
@@ -46,7 +47,6 @@ WorkerApp::WorkerApp(const Options& options)
       m_stopTimeoutMs(options.stopTimeoutMs),
       m_bellhopAdapter(options.outputDir),
       m_schedulerClient(),
-      m_workerRuntime(),
       m_rpcServer(),
       m_workerService() {
 }
@@ -71,7 +71,6 @@ WorkerApp::WorkerApp(
       m_stopTimeoutMs(5000),
       m_bellhopAdapter("./outputs"),
       m_schedulerClient(),
-      m_workerRuntime(),
       m_rpcServer(),
       m_workerService() {
 }
@@ -104,25 +103,20 @@ std::string WorkerApp::Start() {
         return "INIT_SCHEDULER_CLIENT_FAILED";
     }
 
-    // 步骤 3：组装 Worker 执行运行时，注入客户端与算法适配器
-    m_workerRuntime.reset(
-        new WorkerRuntime(
-            m_workerEndpoint,
-            m_workerVersion,
-            &m_schedulerClient,
-            m_bellhopAdapter));
-
-    // 步骤 4：注册 Worker
-    const SimpleError registerError = m_workerRuntime->Register();
-    if (registerError.code != 0) {
+    // 步骤 3：注册 Worker
+    dcp::v1::RegisterWorkerRequest regReq;
+    regReq.set_endpoint(m_workerEndpoint);
+    dcp::v1::RegisterWorkerResponse regResp;
+    m_schedulerClient.RegisterWorker(regReq, &regResp);
+    if (regResp.code() != 0) {
         return "REGISTER_FAILED";
     }
 
     const int maxConcurrency = FLAGS_max_concurrency > 0 ? FLAGS_max_concurrency : 4;
 
-    // 步骤 5：启动 RPC Server，使用 brpc max_concurrency 做并发限流
+    // 步骤 4：启动 RPC Server，使用 brpc max_concurrency 做并发限流
     m_rpcServer.reset(new brpc::Server());
-    m_workerService.reset(new WorkerServiceImpl(&m_bellhopAdapter, m_workerRuntime.get()));
+    m_workerService.reset(new WorkerServiceImpl(&m_bellhopAdapter));
 
     if (m_rpcServer->AddService(m_workerService.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         LOG(ERROR) << "Failed to add service to RPC server";
@@ -153,7 +147,7 @@ std::string WorkerApp::Start() {
  * 阻塞运行直到收到退出信号。
  */
 void WorkerApp::RunUntilAskedToQuit() {
-    if (!m_started || !m_workerRuntime || !m_rpcServer) {
+    if (!m_started || !m_rpcServer) {
         return;
     }
 
@@ -167,18 +161,20 @@ void WorkerApp::RunUntilAskedToQuit() {
  * 1. 向 Master 注销 Worker
  * 2. 停止 RPC Server，不再接收新请求
  * 3. 销毁 WorkerServiceImpl
- * 4. 停止 WorkerRuntime
  */
 void WorkerApp::Stop() {
     LOG(INFO) << "Stopping WorkerApp...";
 
     // 步骤 1：向 Master 注销 Worker
-    if (m_workerRuntime && m_started) {
-        const SimpleError unregError = m_workerRuntime->Unregister();
-        if (unregError.code == 0) {
+    if (m_started) {
+        dcp::v1::UnregisterWorkerRequest unregReq;
+        unregReq.set_endpoint(m_workerEndpoint);
+        dcp::v1::UnregisterWorkerResponse unregResp;
+        m_schedulerClient.UnregisterWorker(unregReq, &unregResp);
+        if (unregResp.code() == 0) {
             LOG(INFO) << "Worker unregistered successfully";
         } else {
-            LOG(WARNING) << "Failed to unregister worker: " << unregError.message;
+            LOG(WARNING) << "Failed to unregister worker: " << unregResp.message();
         }
     }
 
@@ -191,12 +187,6 @@ void WorkerApp::Stop() {
 
     // 步骤 3：销毁 WorkerServiceImpl（薄适配层，无需等待）
     m_workerService.reset();
-
-    // 步骤 4：停止 WorkerRuntime，等待任务完成
-    if (m_workerRuntime) {
-        m_workerRuntime->Stop();
-        m_workerRuntime.reset();
-    }
 
     m_started = false;
     LOG(INFO) << "WorkerApp stopped successfully";

@@ -12,8 +12,7 @@
  */
 
 #include <gtest/gtest.h>
-#include "service/MasterService.h"
-#include "runtime/WorkerRuntime.h"
+#include "service/MasterServiceImpl.h"
 #include "runtime/BrpcSchedulerClient.h"
 #include "adapter/BellhopAdapter.h"
 #include "model/JobModel.h"
@@ -36,18 +35,18 @@ static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 // ==================== Worker 注册测试 ====================
 
 TEST(WorkerExecutionTest, WorkerCanRegister) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_execution_test";
     std::error_code ec;
     std::filesystem::remove_all(outputDir, ec);
 
-    const BellhopAdapter adapter(outputDir.string());
-    WorkerRuntime workerRuntime("127.0.0.1:9101", "v1", &master, adapter);
-
-    const auto registerError = workerRuntime.Register();
-    ASSERT_EQ(registerError.code, 0);
+    dcp::v1::RegisterWorkerRequest request;
+    request.set_endpoint("127.0.0.1:9101");
+    dcp::v1::RegisterWorkerResponse response;
+    master.RegisterWorker(request, &response);
+    ASSERT_EQ(response.code(), 0);
 
     std::filesystem::remove_all(outputDir, ec);
 }
@@ -55,7 +54,7 @@ TEST(WorkerExecutionTest, WorkerCanRegister) {
 // ==================== 作业创建测试 ====================
 
 TEST(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob(kWorkerExecTestPayload, "req-export", &submitResponse);
@@ -71,7 +70,7 @@ TEST(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
 }
 
 TEST(WorkerExecutionTest, MultiTaskJobCanBeCreated) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob(kWorkerExecTestPayload, "req-multi-tasks", &submitResponse);
@@ -88,20 +87,21 @@ TEST(WorkerExecutionTest, MultiTaskJobCanBeCreated) {
 // ==================== 错误处理测试 ====================
 
 TEST(WorkerExecutionTest, WorkerRegisterTwice) {
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_register_twice";
     std::error_code ec;
     std::filesystem::remove_all(outputDir, ec);
 
-    const BellhopAdapter adapter(outputDir.string());
-    WorkerRuntime workerRuntime("127.0.0.1:9106", "v1", &master, adapter);
+    dcp::v1::RegisterWorkerRequest request;
+    request.set_endpoint("127.0.0.1:9106");
+    dcp::v1::RegisterWorkerResponse response1;
+    master.RegisterWorker(request, &response1);
+    EXPECT_EQ(response1.code(), 0);
 
-    auto response1 = workerRuntime.Register();
-    EXPECT_EQ(response1.code, 0);
-
-    auto response2 = workerRuntime.Register();
+    dcp::v1::RegisterWorkerResponse response2;
+    master.RegisterWorker(request, &response2);
     (void)response2;
 
     std::filesystem::remove_all(outputDir, ec);
@@ -109,18 +109,18 @@ TEST(WorkerExecutionTest, WorkerRegisterTwice) {
 
 TEST(WorkerExecutionTest, WorkerConcurrencyTracking) {
     // 并发控制已由 brpc ServerOptions.max_concurrency 实现
-    MasterService master(&kTestChannelOpts);
+    MasterServiceImpl master(&kTestChannelOpts);
 
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_concurrency";
     std::error_code ec;
     std::filesystem::remove_all(outputDir, ec);
 
-    const BellhopAdapter adapter(outputDir.string());
-    WorkerRuntime workerRuntime("127.0.0.1:9107", "v1", &master, adapter);
-
-    const auto registerError = workerRuntime.Register();
-    ASSERT_EQ(registerError.code, 0) << "Register failed: " << registerError.message;
+    dcp::v1::RegisterWorkerRequest request;
+    request.set_endpoint("127.0.0.1:9107");
+    dcp::v1::RegisterWorkerResponse response;
+    master.RegisterWorker(request, &response);
+    ASSERT_EQ(response.code(), 0) << "Register failed: " << response.message();
 
     std::filesystem::remove_all(outputDir, ec);
 }

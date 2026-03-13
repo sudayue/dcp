@@ -21,7 +21,6 @@
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
  * 4. Stop()：注销 Worker，停止 RPC Server
  *
- * @see dcp::WorkerRuntime
  * @see dcp::BrpcSchedulerClient
  * @see dcp::BellhopAdapter
  */
@@ -36,7 +35,6 @@
 
 #include "adapter/BellhopAdapter.h"
 #include "runtime/BrpcSchedulerClient.h"
-#include "runtime/WorkerRuntime.h"
 #include "service/WorkerServiceImpl.h"
 
 namespace dcp {
@@ -119,9 +117,8 @@ public:
      * 执行流程：
      * 1. 幂等检查：避免重复初始化
      * 2. 建立到 Master 的 RPC 连接
-     * 3. 创建 WorkerRuntime
-     * 4. 注册 Worker
-     * 5. 启动 RPC Server
+     * 3. 注册 Worker
+     * 4. 启动 RPC Server
      *
      * @return 状态字符串
      *   - "OK": 启动成功或重复启动
@@ -148,7 +145,6 @@ public:
      * 按顺序停止各组件：
      * 1. 向 Master 注销 Worker
      * 2. 停止 RPC Server
-     * 3. 销毁 WorkerRuntime
      *
      * @note 可重复调用（幂等操作）
      * @see RunUntilAskedToQuit()
@@ -164,7 +160,6 @@ private:
 
     BellhopAdapter m_bellhopAdapter;                  ///< Bellhop 算法适配器（内联创建）
     BrpcSchedulerClient m_schedulerClient;            ///< 调度客户端（内联创建）
-    std::unique_ptr<WorkerRuntime> m_workerRuntime;   ///< Worker 运行时（拥有）
     std::unique_ptr<brpc::Server> m_rpcServer;        ///< RPC 服务器（拥有）
     std::unique_ptr<WorkerServiceImpl> m_workerService; ///< RPC 服务实现（拥有）
 };

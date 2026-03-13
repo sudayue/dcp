@@ -18,7 +18,6 @@
  * 因此实现必须是线程安全的。
  *
  * @see dcp::BellhopAdapter
- * @see dcp::WorkerRuntime
  */
 
 #ifndef DCP_WORKER_SERVICE_WORKER_SERVICE_IMPL_H
@@ -33,8 +32,6 @@
 
 namespace dcp {
 
-class WorkerRuntime;  ///< 前向声明，Worker 运行时核心
-
 /**
  * @class WorkerServiceImpl
  * @brief Worker 端 RPC 服务实现
@@ -48,9 +45,8 @@ public:
      * @brief 构造函数
      *
      * @param bellhopAdapter Bellhop 适配器，用于执行任务，非拥有指针
-     * @param runtime Worker 运行时（预留，用于状态查询），非拥有指针
      */
-    explicit WorkerServiceImpl(BellhopAdapter* bellhopAdapter, WorkerRuntime* runtime = nullptr);
+    explicit WorkerServiceImpl(BellhopAdapter* bellhopAdapter);
 
     /**
      * @brief 析构函数
@@ -77,7 +73,6 @@ public:
 
 private:
     BellhopAdapter* m_bellhopAdapter;  ///< Bellhop 适配器，非拥有指针，用于执行任务
-    WorkerRuntime* m_runtime;          ///< Worker 运行时，非拥有指针，预留扩展
 };
 
 }  // namespace dcp

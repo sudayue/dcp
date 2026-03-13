@@ -108,13 +108,13 @@ public:
     void Stop();
 
     /**
-     * @brief 获取 Master 核心服务引用
+     * @brief 获取 Master 服务引用
      *
      * 用于测试和高级配置。
      *
-     * @return MasterService 引用
+     * @return MasterServiceImpl 引用
      */
-    MasterService& GetMasterService() { return m_masterServiceImpl->GetMasterService(); }
+    MasterServiceImpl& GetMasterServiceImpl() { return *m_masterServiceImpl; }
 
 private:
     /**

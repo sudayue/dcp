@@ -22,9 +22,9 @@
 
 #include <gtest/gtest.h>
 #include "MasterApp.h"
-#include "runtime/WorkerRuntime.h"
 #include "runtime/BrpcSchedulerClient.h"
 #include "adapter/BellhopAdapter.h"
+#include "scheduler.pb.h"
 
 #include <cstring>
 #include <filesystem>
@@ -180,9 +180,10 @@ TEST(MasterEndToEndTest, CancelJob_EndToEnd) {
         std::filesystem::temp_directory_path() / "dcp_e2e_cancel";
     std::error_code ec;
     std::filesystem::remove_all(outputDir, ec);
-    const dcp::BellhopAdapter adapter(outputDir.string());
-    dcp::WorkerRuntime workerRuntime("127.0.0.1:9203", "v1", &schedulerClient, adapter);
-    workerRuntime.Register();
+    dcp::v1::RegisterWorkerRequest regReq;
+    regReq.set_endpoint("127.0.0.1:9203");
+    dcp::v1::RegisterWorkerResponse regResp;
+    schedulerClient.RegisterWorker(regReq, &regResp);
 
     // 提交作业
     brpc::Controller submitCntl;
@@ -250,9 +251,10 @@ TEST(MasterEndToEndTest, MultiStrategyShard_EndToEnd) {
     // 启动 Worker（用于心跳保活）
     dcp::BrpcSchedulerClient schedulerClient;
     ASSERT_TRUE(schedulerClient.Init(listenAddress));
-    const dcp::BellhopAdapter adapter(outputDir.string());
-    dcp::WorkerRuntime workerRuntime("127.0.0.1:9204", "v1", &schedulerClient, adapter);
-    workerRuntime.Register();
+    dcp::v1::RegisterWorkerRequest regReq;
+    regReq.set_endpoint("127.0.0.1:9204");
+    dcp::v1::RegisterWorkerResponse regResp;
+    schedulerClient.RegisterWorker(regReq, &regResp);
 
     // 提交多策略分片作业
     brpc::Controller submitCntl;
@@ -309,9 +311,10 @@ TEST(MasterEndToEndTest, ManualStrategy_EndToEnd) {
     // 启动 Worker（用于心跳保活）
     dcp::BrpcSchedulerClient schedulerClient;
     ASSERT_TRUE(schedulerClient.Init(listenAddress));
-    const dcp::BellhopAdapter adapter(outputDir.string());
-    dcp::WorkerRuntime workerRuntime("127.0.0.1:9205", "v1", &schedulerClient, adapter);
-    workerRuntime.Register();
+    dcp::v1::RegisterWorkerRequest regReq;
+    regReq.set_endpoint("127.0.0.1:9205");
+    dcp::v1::RegisterWorkerResponse regResp;
+    schedulerClient.RegisterWorker(regReq, &regResp);
 
     // 提交手动策略作业（不分片）
     brpc::Controller submitCntl;

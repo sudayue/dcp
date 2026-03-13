@@ -143,7 +143,7 @@ MASTER_INTEGRATION_TESTS="dcp_master_scheduler_workflow_test dcp_master_cancel_f
 MASTER_SYSTEM_TESTS="dcp_master_end_to_end_test dcp_master_ha_e2e_test"
 
 # Worker 模块单元测试
-WORKER_UNIT_TESTS="dcp_worker_bellhop_adapter_test dcp_worker_runtime_test dcp_worker_brpc_scheduler_client_test"
+WORKER_UNIT_TESTS="dcp_worker_bellhop_adapter_test dcp_worker_brpc_scheduler_client_test"
 
 # Worker 模块集成测试
 WORKER_INTEGRATION_TESTS="dcp_worker_execution_test"

@@ -29,7 +29,6 @@
 
 #include "MasterApp.h"
 #include <brpc/channel.h>
-#include "runtime/WorkerRuntime.h"
 #include "runtime/BrpcSchedulerClient.h"
 #include "adapter/BellhopAdapter.h"
 #include "scheduler.pb.h"
@@ -94,7 +93,7 @@ bool ExtractJsonStringValue(const std::string& json, const std::string& key, std
 
 // 健康检查已迁移至 BRPC /health，不再依赖 QueryWorker。
 // 注册后短暂等待，确保 Master 已处理 workers.list 更新。
-bool WaitForWorkerRegistered(MasterService& /*masterService*/, const std::string& /*endpoint*/,
+bool WaitForWorkerRegistered(MasterServiceImpl& /*masterService*/, const std::string& /*endpoint*/,
                               int maxRetries = 10, int retryIntervalMs = 100) {
     for (int i = 0; i < maxRetries; i++) {
         std::this_thread::sleep_for(std::chrono::milliseconds(retryIntervalMs));
@@ -138,15 +137,19 @@ TEST(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
 
     BrpcSchedulerClient client1;
     ASSERT_TRUE(client1.Init(masterAddress));
-    BellhopAdapter adapter1(outputDir1.string());
-    WorkerRuntime worker1("127.0.0.1:" + std::to_string(worker1Port), "v1", &client1, adapter1);
-    ASSERT_EQ(worker1.Register().code, 0);
+    dcp::v1::RegisterWorkerRequest regReq1;
+    regReq1.set_endpoint("127.0.0.1:" + std::to_string(worker1Port));
+    dcp::v1::RegisterWorkerResponse regResp1;
+    client1.RegisterWorker(regReq1, &regResp1);
+    ASSERT_EQ(regResp1.code(), 0);
 
     BrpcSchedulerClient client2;
     ASSERT_TRUE(client2.Init(masterAddress));
-    BellhopAdapter adapter2(outputDir2.string());
-    WorkerRuntime worker2("127.0.0.1:" + std::to_string(worker2Port), "v1", &client2, adapter2);
-    ASSERT_EQ(worker2.Register().code, 0);
+    dcp::v1::RegisterWorkerRequest regReq2;
+    regReq2.set_endpoint("127.0.0.1:" + std::to_string(worker2Port));
+    dcp::v1::RegisterWorkerResponse regResp2;
+    client2.RegisterWorker(regReq2, &regResp2);
+    ASSERT_EQ(regResp2.code(), 0);
 
     brpc::Channel httpChannel;
     ASSERT_TRUE(InitHttpChannel(httpChannel, "127.0.0.1", masterPort));
@@ -192,10 +195,11 @@ TEST(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
 
         BrpcSchedulerClient client;
         ASSERT_TRUE(client.Init(masterAddress));
-        BellhopAdapter adapter(outputDir.string());
-        WorkerRuntime worker("127.0.0.1:" + std::to_string(workerPort), "v1", &client, adapter);
-
-        ASSERT_EQ(worker.Register().code, 0);
+        dcp::v1::RegisterWorkerRequest regReq;
+        regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
+        dcp::v1::RegisterWorkerResponse regResp;
+        client.RegisterWorker(regReq, &regResp);
+        ASSERT_EQ(regResp.code(), 0);
 
         app.Stop();
     }
@@ -208,11 +212,11 @@ TEST(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
 
         BrpcSchedulerClient client;
         ASSERT_TRUE(client.Init(masterAddress));
-        BellhopAdapter adapter(outputDir.string());
-        WorkerRuntime worker("127.0.0.1:" + std::to_string(workerPort), "v1", &client, adapter);
-
-        auto regResult = worker.Register();
-        (void)regResult;
+        dcp::v1::RegisterWorkerRequest regReq;
+        regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
+        dcp::v1::RegisterWorkerResponse regResp;
+        client.RegisterWorker(regReq, &regResp);
+        (void)regResp;
 
         app.Stop();
     }
@@ -239,10 +243,11 @@ TEST(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance) {
 
     BrpcSchedulerClient client;
     ASSERT_TRUE(client.Init(masterAddress));
-    BellhopAdapter adapter(outputDir.string());
-    WorkerRuntime worker("127.0.0.1:" + std::to_string(workerPort), "v1", &client, adapter);
-
-    ASSERT_EQ(worker.Register().code, 0);
+    dcp::v1::RegisterWorkerRequest regReq;
+    regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
+    dcp::v1::RegisterWorkerResponse regResp;
+    client.RegisterWorker(regReq, &regResp);
+    ASSERT_EQ(regResp.code(), 0);
 
     // 健康检查已迁移至 BRPC /health，不再需要 SendHeartbeat。
     // 验证 Worker 注册后 Master 可正常处理请求。
@@ -271,10 +276,11 @@ TEST(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd) {
 
     BrpcSchedulerClient client;
     ASSERT_TRUE(client.Init(masterAddress));
-    BellhopAdapter adapter(outputDir.string());
-    WorkerRuntime worker("127.0.0.1:" + std::to_string(workerPort), "v1", &client, adapter);
-
-    ASSERT_EQ(worker.Register().code, 0);
+    dcp::v1::RegisterWorkerRequest regReq;
+    regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
+    dcp::v1::RegisterWorkerResponse regResp;
+    client.RegisterWorker(regReq, &regResp);
+    ASSERT_EQ(regResp.code(), 0);
 
     brpc::Channel httpChannel;
     ASSERT_TRUE(InitHttpChannel(httpChannel, "127.0.0.1", masterPort));
@@ -288,7 +294,7 @@ TEST(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd) {
     EXPECT_EQ(healthCntl.http_response().status_code(), brpc::HTTP_STATUS_OK);
 
     // 健康检查已迁移至 BRPC /health，Worker 注册后即可参与调度
-    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterService(), "127.0.0.1:" + std::to_string(workerPort)));
+    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(workerPort)));
 
     app.Stop();
     std::filesystem::remove_all(outputDir, ec);
@@ -322,20 +328,23 @@ TEST(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
     ASSERT_TRUE(client2.Init(masterAddress));
     ASSERT_TRUE(client3.Init(masterAddress));
 
-    BellhopAdapter adapter1(outputDir1.string()), adapter2(outputDir2.string()), adapter3(outputDir3.string());
-    WorkerRuntime worker1("127.0.0.1:" + std::to_string(worker1Port), "v1", &client1, adapter1);
-    WorkerRuntime worker2("127.0.0.1:" + std::to_string(worker2Port), "v1", &client2, adapter2);
-    WorkerRuntime worker3("127.0.0.1:" + std::to_string(worker3Port), "v1", &client3, adapter3);
-
-    ASSERT_EQ(worker1.Register().code, 0);
-    ASSERT_EQ(worker2.Register().code, 0);
-    ASSERT_EQ(worker3.Register().code, 0);
+    dcp::v1::RegisterWorkerRequest regReq1, regReq2, regReq3;
+    regReq1.set_endpoint("127.0.0.1:" + std::to_string(worker1Port));
+    regReq2.set_endpoint("127.0.0.1:" + std::to_string(worker2Port));
+    regReq3.set_endpoint("127.0.0.1:" + std::to_string(worker3Port));
+    dcp::v1::RegisterWorkerResponse regResp1, regResp2, regResp3;
+    client1.RegisterWorker(regReq1, &regResp1);
+    client2.RegisterWorker(regReq2, &regResp2);
+    client3.RegisterWorker(regReq3, &regResp3);
+    ASSERT_EQ(regResp1.code(), 0);
+    ASSERT_EQ(regResp2.code(), 0);
+    ASSERT_EQ(regResp3.code(), 0);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
-    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterService(), "127.0.0.1:" + std::to_string(worker1Port)));
-    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterService(), "127.0.0.1:" + std::to_string(worker2Port)));
-    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterService(), "127.0.0.1:" + std::to_string(worker3Port)));
+    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(worker1Port)));
+    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(worker2Port)));
+    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(worker3Port)));
 
     brpc::Channel httpChannel;
     ASSERT_TRUE(InitHttpChannel(httpChannel, "127.0.0.1", masterPort));
@@ -354,8 +363,8 @@ TEST(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
 
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
 
-    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterService(), "127.0.0.1:" + std::to_string(worker2Port)));
-    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterService(), "127.0.0.1:" + std::to_string(worker3Port)));
+    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(worker2Port)));
+    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(worker3Port)));
 
     app.Stop();
     std::filesystem::remove_all(outputDir1, ec);
@@ -437,14 +446,15 @@ TEST(HighAvailabilityEndToEndTest, CircuitBreaker_IsolationAndRecovery) {
 
     BrpcSchedulerClient client;
     ASSERT_TRUE(client.Init(masterAddress));
-    BellhopAdapter adapter(outputDir.string());
-    WorkerRuntime worker("127.0.0.1:" + std::to_string(workerPort), "v1", &client, adapter);
-
-    ASSERT_EQ(worker.Register().code, 0);
+    dcp::v1::RegisterWorkerRequest regReq;
+    regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
+    dcp::v1::RegisterWorkerResponse regResp;
+    client.RegisterWorker(regReq, &regResp);
+    ASSERT_EQ(regResp.code(), 0);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
-    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterService(), "127.0.0.1:" + std::to_string(workerPort)));
+    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(workerPort)));
 
     app.Stop();
     std::filesystem::remove_all(outputDir, ec);
