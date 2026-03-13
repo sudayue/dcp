@@ -24,7 +24,7 @@ namespace dcp {
 
 class MockSchedulerApi : public WorkerSchedulerApi {
 public:
-    MockSchedulerApi() : registerSuccess(true), heartbeatSuccess(true) {}
+    MockSchedulerApi() : registerSuccess(true) {}
 
     void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
                         dcp::v1::RegisterWorkerResponse* response) override {
@@ -33,20 +33,14 @@ public:
         response->set_detected_endpoint(request.endpoint());
     }
 
-    void Heartbeat(const dcp::v1::HeartbeatRequest& request,
-                   dcp::v1::HeartbeatResponse* response) override {
-        response->set_code(heartbeatSuccess ? 0 : 2001);
-        response->set_message(heartbeatSuccess ? "ok" : "internal error");
-    }
-
     void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
                           dcp::v1::UnregisterWorkerResponse* response) override {
+        (void)request;
         response->set_code(0);
         response->set_message("ok");
     }
 
     bool registerSuccess;
-    bool heartbeatSuccess;
 };
 
 // ==================== 测试辅助函数 ====================
@@ -86,27 +80,6 @@ TEST(WorkerRuntimeTest, Register_Failure) {
     WorkerRuntime runtime("127.0.0.1:9000", "v1", mockApi.get(), adapter);
     auto error = runtime.Register();
     EXPECT_NE(error.code, 0);
-}
-
-// ==================== 心跳测试 ====================
-
-TEST(WorkerRuntimeTest, Heartbeat_Success) {
-    auto mockApi = std::make_unique<MockSchedulerApi>();
-    mockApi->heartbeatSuccess = true;
-    auto adapter = CreateTestAdapter();
-
-    WorkerRuntime runtime("127.0.0.1:9000", "v1", mockApi.get(), adapter);
-    auto error = runtime.SendHeartbeat();
-    EXPECT_EQ(error.code, 0);
-}
-
-TEST(WorkerRuntimeTest, Heartbeat_WithRunningTasks) {
-    auto mockApi = std::make_unique<MockSchedulerApi>();
-    auto adapter = CreateTestAdapter();
-
-    WorkerRuntime runtime("127.0.0.1:9000", "v1", mockApi.get(), adapter);
-    auto error = runtime.SendHeartbeat();
-    EXPECT_EQ(error.code, 0);
 }
 
 // ==================== 注销测试 ====================

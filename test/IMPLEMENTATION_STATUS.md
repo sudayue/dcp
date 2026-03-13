@@ -61,7 +61,7 @@ dcp/test/
    - TaskStatus 所有状态枚举测试（包括 Phase3 的 CANCELING/CANCELED）
    - JobStatus 所有状态枚举测试
    - TaskSnapshot 和 JobSnapshot 字段完整性测试
-   - WorkerSnapshot 字段测试
+   - WorkerSnapshot 字段测试（已移除 QueryWorker/GetOnlineWorkerSnapshots，健康检查由 BRPC /health 负责）
    - 状态机转换序列验证
 
 **配置文件**:
@@ -88,7 +88,7 @@ dcp/test/
    - QueryJob 委托测试
    - CancelJob 委托测试
    - RegisterWorker 委托测试
-   - Heartbeat 委托测试
+   - RegisterWorker/UnregisterWorker 委托测试
 
 3. `master/unit/HighAvailabilityConfigTest.cpp` (338行)
    - TaskDispatcher 高可用配置测试
@@ -112,7 +112,7 @@ dcp/test/
    - CreateJob 作业创建和分片测试
    - QueryJob 作业查询测试
    - CancelJob 取消作业测试
-   - RegisterWorker/Heartbeat/UnregisterWorker Worker 生命周期测试
+   - RegisterWorker/UnregisterWorker Worker 生命周期测试
    - ReportTaskResult 任务结果上报测试
    - SetTaskRunning 任务状态迁移测试
 
@@ -123,7 +123,7 @@ dcp/test/
 
 3. `worker/unit/BrpcSchedulerClientTest.cpp` (**待创建**)
    - Init 初始化测试
-   - RegisterWorker/Heartbeat/ReportTaskResult 测试
+   - RegisterWorker/ReportTaskResult 测试
 
 **说明**: 
 - 原 Phase2/Phase3 中的相关测试需迁移到 `JobRuntimeTest.cpp`
@@ -211,7 +211,7 @@ dcp/test/
 
 - `worker/unit/WorkerRuntimeTest.cpp` (11.5KB)
   - Register 注册测试
-  - SendHeartbeat 心跳测试
+   - Register 注册测试（健康检查由 BRPC /health 负责，已移除 SendHeartbeat）
   - RunOnce 任务拉取和执行测试
   - 错误处理和重试测试
 

@@ -3,7 +3,7 @@
  * @brief Worker 进程应用层封装头文件
  *
  * 本文件定义了 WorkerApp 类，负责管理 Worker 生命周期，
- * 驱动注册、心跳、拉取、执行、上报循环。
+ * 驱动注册、拉取、执行、上报循环。
  *
  * @section worker_app_design 设计原理
  *
@@ -18,7 +18,7 @@
  *
  * 1. 构造：初始化配置，创建 BellhopAdapter、BrpcSchedulerClient
  * 2. Start()：连接 Master，注册 Worker，启动 RPC Server
- * 3. RunUntilAskedToQuit()：周期性发送心跳
+ * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
  * 4. Stop()：注销 Worker，停止 RPC Server
  *
  * @see dcp::WorkerRuntime
@@ -34,9 +34,6 @@
 #include <memory>
 #include <string>
 
-#include "bthread/bthread.h"
-#include "bthread/unstable.h"
-
 #include "adapter/BellhopAdapter.h"
 #include "runtime/BrpcSchedulerClient.h"
 #include "runtime/WorkerRuntime.h"
@@ -48,7 +45,7 @@ namespace dcp {
  * @class WorkerApp
  * @brief Worker 进程应用层封装
  *
- * 管理 Worker 生命周期，驱动注册、心跳、拉取、执行、上报循环。
+ * 管理 Worker 生命周期，驱动注册、拉取、执行、上报循环。
  * 是 Worker 进程的顶层管理类。
  *
  * @section worker_app_config 配置优先级
@@ -117,31 +114,28 @@ public:
         const std::string& workerVersion = "");
 
     /**
-     * @brief 启动 Worker 并完成首次注册/心跳
+     * @brief 启动 Worker 并完成注册
      *
      * 执行流程：
      * 1. 幂等检查：避免重复初始化
      * 2. 建立到 Master 的 RPC 连接
      * 3. 创建 WorkerRuntime
      * 4. 注册 Worker
-     * 5. 发送首次心跳
-     * 6. 启动 RPC Server
+     * 5. 启动 RPC Server
      *
      * @return 状态字符串
      *   - "OK": 启动成功或重复启动
      *   - "INIT_SCHEDULER_CLIENT_FAILED": 初始化调度客户端失败
      *   - "REGISTER_FAILED": 注册 Worker 失败
-     *   - "HEARTBEAT_FAILED": 首次心跳失败
      *   - "ADD_SERVICE_FAILED": 添加服务失败
      *   - "START_RPC_SERVER_FAILED": 启动 RPC Server 失败
      */
     std::string Start();
 
     /**
-     * @brief 主循环：周期心跳
+     * @brief 主循环
      *
      * 阻塞运行直到收到退出信号（通过 brpc::IsAskedToQuit() 检测）。
-     * 内部启动心跳定时器，周期性向 Master 发送心跳。
      *
      * @note 必须先调用 Start() 成功后才可调用此方法
      * @see Stop()
@@ -152,10 +146,9 @@ public:
      * @brief 停止 Worker 并释放资源
      *
      * 按顺序停止各组件：
-     * 1. 停止心跳定时器
-     * 2. 向 Master 注销 Worker
-     * 3. 停止 RPC Server
-     * 4. 销毁 WorkerRuntime
+     * 1. 向 Master 注销 Worker
+     * 2. 停止 RPC Server
+     * 3. 销毁 WorkerRuntime
      *
      * @note 可重复调用（幂等操作）
      * @see RunUntilAskedToQuit()
@@ -163,34 +156,10 @@ public:
     void Stop();
 
 private:
-    /**
-     * @brief 调度下一次心跳
-     *
-     * 使用 bthread_timer_add 设置心跳定时器。
-     */
-    void ScheduleHeartbeat();
-
-    /**
-     * @brief 心跳定时器回调包装函数
-     *
-     * 静态函数，用于 bthread_timer_add 回调。
-     *
-     * @param arg WorkerApp 实例指针
-     */
-    static void OnHeartbeatTimer(void* arg);
-
-    /**
-     * @brief 执行心跳发送
-     *
-     * 向 Master 发送心跳，如果收到 kNotFound 错误则自动重新注册。
-     */
-    void DoHeartbeat();
-
     std::atomic<bool> m_started{false};              ///< 启动状态标志
     std::string m_masterAddress;                      ///< Master 地址
     std::string m_workerEndpoint;                     ///< Worker endpoint
     std::string m_workerVersion;                      ///< Worker 版本号
-    uint32_t m_heartbeatIntervalSec;                  ///< 心跳间隔（秒）
     uint32_t m_stopTimeoutMs;                         ///< 停止超时（毫秒）
 
     BellhopAdapter m_bellhopAdapter;                  ///< Bellhop 算法适配器（内联创建）
@@ -198,7 +167,6 @@ private:
     std::unique_ptr<WorkerRuntime> m_workerRuntime;   ///< Worker 运行时（拥有）
     std::unique_ptr<brpc::Server> m_rpcServer;        ///< RPC 服务器（拥有）
     std::unique_ptr<WorkerServiceImpl> m_workerService; ///< RPC 服务实现（拥有）
-    bthread_timer_t m_heartbeatTimerId{0};            ///< 心跳定时器 ID
 };
 
 }  // namespace dcp

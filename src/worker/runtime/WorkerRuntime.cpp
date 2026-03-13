@@ -2,7 +2,7 @@
  * @file WorkerRuntime.cpp
  * @brief Worker 运行时核心实现文件
  *
- * 实现 Worker 节点与 Master 的通信协调逻辑，包括注册、心跳、注销三大核心功能。
+ * 实现 Worker 节点与 Master 的通信协调逻辑，包括注册、注销核心功能。
  */
 
 #include "runtime/WorkerRuntime.h"
@@ -68,32 +68,6 @@ SimpleError WorkerRuntime::Register() {
     // 发送注册 RPC 请求
     dcp::v1::RegisterWorkerResponse response;
     m_schedulerApi->RegisterWorker(request, &response);
-
-    // 提取响应结果
-    SimpleError error;
-    error.code = response.code();
-    error.message = response.message();
-    return error;
-}
-
-/**
- * @brief 发送心跳到 Master
- *
- * 心跳流程：
- * 1. 构造 HeartbeatRequest，设置 Worker 端点地址
- * 2. 调用 schedulerApi 发送 RPC 请求
- * 3. 从响应中提取错误码和消息返回
- *
- * @note 返回 kNotFound (1002) 表示 Worker 在 Master 侧已不存在，需要重新注册
- */
-SimpleError WorkerRuntime::SendHeartbeat() {
-    // 构造心跳请求，设置 Worker 的监听地址
-    dcp::v1::HeartbeatRequest request;
-    request.set_endpoint(m_endpoint);
-
-    // 发送心跳 RPC 请求
-    dcp::v1::HeartbeatResponse response;
-    m_schedulerApi->Heartbeat(request, &response);
 
     // 提取响应结果
     SimpleError error;

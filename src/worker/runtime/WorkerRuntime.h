@@ -3,21 +3,19 @@
  * @brief Worker 运行时核心头文件
  *
  * WorkerRuntime 是 Worker 节点的运行时核心，负责与 Master 的通信协调，
- * 包括注册、心跳维持和注销等生命周期管理。
+ * 包括注册和注销等生命周期管理。
  *
  * @section design 设计概述
  *
  * WorkerRuntime 作为 Worker 与 Master 通信的桥梁，主要职责包括：
  * - 向 Master 注册 Worker 节点
- * - 定期发送心跳维持存活状态
  * - 优雅注销 Worker 节点
  *
  * @section lifecycle 生命周期
  *
  * 1. 构造：接收配置参数和调度器 API 接口
  * 2. 注册：调用 Register() 向 Master 注册
- * 3. 运行：定期调用 SendHeartbeat() 维持心跳
- * 4. 注销：调用 Unregister() 或析构时自动注销
+ * 3. 注销：调用 Unregister() 或析构时自动注销
  *
  * @see dcp::WorkerSchedulerApi
  * @see dcp::WorkerApp
@@ -40,7 +38,7 @@ namespace dcp {
  * @class WorkerRuntime
  * @brief Worker 运行时核心类
  *
- * 管理 Worker 节点与 Master 的通信生命周期，提供注册、心跳、注销三大核心功能。
+ * 管理 Worker 节点与 Master 的通信生命周期，提供注册、注销核心功能。
  * 该类不负责任务执行，仅处理节点级别的协调通信。
  */
 class WorkerRuntime {
@@ -76,19 +74,6 @@ public:
      *         - code != 0 表示失败，message 包含错误详情
      */
     SimpleError Register();
-
-    /**
-     * @brief 发送心跳到 Master
-     *
-     * 向 Master 发送心跳请求，维持 Worker 的存活状态。
-     * 心跳失败可能导致 Master 将 Worker 标记为不可用。
-     *
-     * @return SimpleError 错误码和消息
-     *         - code = 0 表示成功
-     *         - code = kNotFound (1002) 表示 Worker 在 Master 侧不存在，需重新注册
-     *         - 其他错误码表示通信失败
-     */
-    SimpleError SendHeartbeat();
 
     /**
      * @brief 从 Master 注销 Worker

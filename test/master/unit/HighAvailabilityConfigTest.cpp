@@ -136,19 +136,6 @@ TEST(HighAvailabilityConfigTest, SchedulerClient_MultipleInit) {
     client2.Init("127.0.0.1:19992");
 }
 
-/**
- * @brief 测试BrpcSchedulerClient心跳间隔
- *
- * 验证：初始化后心跳间隔默认值
- */
-TEST(HighAvailabilityConfigTest, SchedulerClient_DefaultHeartbeatInterval) {
-    BrpcSchedulerClient client;
-    client.Init("127.0.0.1:19993");
-
-    // 默认心跳间隔应为5秒
-    EXPECT_EQ(client.LastHeartbeatIntervalSec(), 5u);
-}
-
 // ==================== 配置参数验证测试 ====================
 
 /**

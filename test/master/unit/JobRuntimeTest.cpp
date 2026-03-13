@@ -4,7 +4,7 @@
  *
  * 测试 JobRuntime 核心功能，包括：
  * - 作业创建、查询、取消
- * - Worker 注册、心跳、注销
+ * - Worker 注册、注销
  * - 任务状态迁移
  *
  * JobRuntime 统一管理 Job/Task/Worker 的运行时状态。
@@ -14,7 +14,6 @@
 
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <string>
 #include <vector>
 
@@ -55,9 +54,7 @@ protected:
         CleanupTestFiles(workerListPath);
         CreateWorkerListFile(workerListPath);
 
-        // 使用可注入时间的构造函数
-        nowSec = 1000;  // 初始时间
-        runtime = std::make_unique<JobRuntime>([this]() { return nowSec; });
+        runtime = std::make_unique<JobRuntime>();
         ASSERT_TRUE(runtime->Init(workerListPath));
     }
 
@@ -67,14 +64,13 @@ protected:
     }
 
     std::string workerListPath;
-    uint64_t nowSec;
     std::unique_ptr<JobRuntime> runtime;
 };
 
 // ==================== Init 测试 ====================
 
 TEST_F(JobRuntimeTest, Init_Success) {
-    EXPECT_TRUE(runtime->GetHeartbeatTimeoutSec() > 0);
+    EXPECT_TRUE(runtime != nullptr);
 }
 
 TEST_F(JobRuntimeTest, Init_InvalidPath) {
@@ -229,38 +225,7 @@ TEST_F(JobRuntimeTest, RegisterWorker_EmptyEndpoint) {
     dcp::v1::RegisterWorkerResponse response;
     runtime->RegisterWorker(request, &response);
 
-    // 空端点应该被接受（由调用方校验）
-    EXPECT_EQ(response.code(), 0);
-}
-
-// ==================== Heartbeat 测试 ====================
-
-TEST_F(JobRuntimeTest, Heartbeat_Success) {
-    // 先注册
-    dcp::v1::RegisterWorkerRequest regRequest;
-    regRequest.set_endpoint("127.0.0.1:9003");
-    dcp::v1::RegisterWorkerResponse regResponse;
-    runtime->RegisterWorker(regRequest, &regResponse);
-    ASSERT_EQ(regResponse.code(), 0);
-
-    // 发送心跳
-    dcp::v1::HeartbeatRequest hbRequest;
-    hbRequest.set_endpoint("127.0.0.1:9003");
-
-    dcp::v1::HeartbeatResponse hbResponse;
-    runtime->Heartbeat(hbRequest, &hbResponse);
-
-    EXPECT_EQ(hbResponse.code(), 0);
-}
-
-TEST_F(JobRuntimeTest, Heartbeat_WorkerNotFound) {
-    dcp::v1::HeartbeatRequest request;
-    request.set_endpoint("127.0.0.1:9999");
-
-    dcp::v1::HeartbeatResponse response;
-    runtime->Heartbeat(request, &response);
-
-    EXPECT_EQ(response.code(), static_cast<int>(ErrorCode::kNotFound));
+    EXPECT_EQ(response.code(), static_cast<int>(ErrorCode::kInvalidArgument));
 }
 
 // ==================== UnregisterWorker 测试 ====================
@@ -397,72 +362,6 @@ TEST_F(JobRuntimeTest, CompleteTask_AlreadyTerminal) {
     dcp::v1::QueryJobResponse queryResp2;
     runtime->QueryJob(submitResp.job_id(), &queryResp2);
     EXPECT_EQ(queryResp2.status(), "SUCCESS");
-}
-
-// ==================== QueryWorker 测试 ====================
-
-TEST_F(JobRuntimeTest, QueryWorker_Found) {
-    // 注册 Worker
-    dcp::v1::RegisterWorkerRequest request;
-    request.set_endpoint("127.0.0.1:9005");
-    dcp::v1::RegisterWorkerResponse response;
-    runtime->RegisterWorker(request, &response);
-    ASSERT_EQ(response.code(), 0);
-
-    // 查询 Worker
-    WorkerSnapshot snapshot;
-    bool found = runtime->QueryWorker("127.0.0.1:9005", &snapshot);
-
-    EXPECT_TRUE(found);
-    EXPECT_TRUE(snapshot.online);
-    EXPECT_EQ(snapshot.endpoint, "127.0.0.1:9005");
-}
-
-TEST_F(JobRuntimeTest, QueryWorker_NotFound) {
-    WorkerSnapshot snapshot;
-    bool found = runtime->QueryWorker("127.0.0.1:9999", &snapshot);
-
-    EXPECT_FALSE(found);
-}
-
-TEST_F(JobRuntimeTest, QueryWorker_Offline) {
-    // 注册 Worker
-    dcp::v1::RegisterWorkerRequest request;
-    request.set_endpoint("127.0.0.1:9006");
-    dcp::v1::RegisterWorkerResponse response;
-    runtime->RegisterWorker(request, &response);
-    ASSERT_EQ(response.code(), 0);
-
-    // 模拟时间流逝（超过心跳超时）
-    nowSec += 100;  // 超过默认的 15 秒心跳超时
-
-    // 查询 Worker
-    WorkerSnapshot snapshot;
-    bool found = runtime->QueryWorker("127.0.0.1:9006", &snapshot);
-
-    EXPECT_TRUE(found);
-    EXPECT_FALSE(snapshot.online);  // 应该离线
-}
-
-// ==================== GetOnlineWorkerSnapshots 测试 ====================
-
-TEST_F(JobRuntimeTest, GetOnlineWorkerSnapshots_Empty) {
-    auto snapshots = runtime->GetOnlineWorkerSnapshots();
-    EXPECT_TRUE(snapshots.empty());
-}
-
-TEST_F(JobRuntimeTest, GetOnlineWorkerSnapshots_WithWorkers) {
-    // 注册多个 Worker
-    for (int i = 0; i < 3; ++i) {
-        dcp::v1::RegisterWorkerRequest request;
-        request.set_endpoint("127.0.0.1:" + std::to_string(9100 + i));
-        dcp::v1::RegisterWorkerResponse response;
-        runtime->RegisterWorker(request, &response);
-        ASSERT_EQ(response.code(), 0);
-    }
-
-    auto snapshots = runtime->GetOnlineWorkerSnapshots();
-    EXPECT_EQ(snapshots.size(), 3);
 }
 
 }  // namespace dcp

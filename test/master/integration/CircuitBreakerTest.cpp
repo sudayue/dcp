@@ -175,7 +175,6 @@ class MockMasterServiceImpl : public dcp::v1::MasterHttpService {
 public:
     MockMasterServiceImpl()
         : m_acceptRegistration(true)
-        , m_heartbeatIntervalSec(5)
         , m_requestCount(0) {}
 
     void RegisterWorker(google::protobuf::RpcController* /*controller*/,
@@ -194,17 +193,6 @@ public:
         response->set_code(0);
         response->set_message("ok");
         response->set_detected_endpoint("127.0.0.1:9000");
-    }
-
-    void Heartbeat(google::protobuf::RpcController* /*controller*/,
-                   const dcp::v1::HeartbeatRequest* /*request*/,
-                   dcp::v1::HeartbeatResponse* response,
-                   google::protobuf::Closure* done) override {
-        brpc::ClosureGuard doneGuard(done);
-        m_requestCount++;
-
-        response->set_code(0);
-        response->set_message("heartbeat ok");
     }
 
     void UnregisterWorker(google::protobuf::RpcController* /*controller*/,
@@ -237,12 +225,10 @@ public:
 
     // 控制方法
     void SetAcceptRegistration(bool accept) { m_acceptRegistration = accept; }
-    void SetHeartbeatIntervalSec(uint32_t interval) { m_heartbeatIntervalSec = interval; }
     int GetRequestCount() const { return m_requestCount; }
 
 private:
     std::atomic<bool> m_acceptRegistration;
-    std::atomic<uint32_t> m_heartbeatIntervalSec;
     std::atomic<int> m_requestCount;
 };
 
@@ -568,45 +554,6 @@ TEST(CircuitBreakerTest, SchedulerClient_ConnectionWithHAConfig) {
     client.RegisterWorker(request, &response);
 
     // 验证：注册成功
-    EXPECT_TRUE(response.code() == 0);
-
-    // 清理
-    server.Stop(0);
-    server.Join();
-}
-
-/**
- * @brief 测试Worker心跳重试
- *
- * 验证：Master不可用时，心跳请求会重试
- */
-TEST(CircuitBreakerTest, SchedulerClient_HeartbeatRetry) {
-    // 分配端口
-    int port = AllocateAvailablePort();
-    if (port <= 0) {
-        GTEST_SKIP() << "Cannot allocate available port";
-    }
-
-    // 启动Mock Master服务
-    brpc::Server server;
-    MockMasterServiceImpl masterService;
-    ASSERT_EQ(server.AddService(&masterService, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
-
-    brpc::ServerOptions serverOptions;
-    ASSERT_EQ(server.Start(port, &serverOptions), 0);
-
-    // 初始化BrpcSchedulerClient
-    BrpcSchedulerClient client;
-    ASSERT_TRUE(client.Init("127.0.0.1:" + std::to_string(port)));
-
-    // 发送心跳
-    dcp::v1::HeartbeatRequest request;
-    request.set_endpoint("127.0.0.1:9000");
-
-    dcp::v1::HeartbeatResponse response;
-    client.Heartbeat(request, &response);
-
-    // 验证：心跳成功
     EXPECT_TRUE(response.code() == 0);
 
     // 清理

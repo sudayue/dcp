@@ -8,25 +8,19 @@
  *
  * - 存储模型：内存存储，使用 unordered_map 快速查找
  * - 并发控制：bthread_rwlock_t 读写锁，支持高并发读
- * - 后台任务：bthread_timer 定时扫描离线 Worker
- * - 文件同步：workers.list 文件供 brpc 命名服务使用
- *
- * @section job_runtime_impl_time 时间单位
- *
- * 所有时间相关参数统一使用秒作为单位。
+ * - 文件同步：workers.list 文件供 brpc 命名服务使用，健康检查由 BRPC /health 负责
  */
 
 #include "runtime/JobRuntime.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 
 #include <butil/logging.h>
-#include <butil/time.h>
 
+#include "bthread/mutex.h"
 #include "bthread/rwlock.h"
 
 #include "error/ErrorCode.h"
@@ -37,47 +31,24 @@ namespace dcp {
 namespace {
 /// Job ID 长度
 constexpr std::size_t kJobIdLength = 16;
-/// 后台扫描间隔（秒）
-constexpr uint32_t kScanIntervalSec = 1;
 }
 
 // ==================== 构造/析构 ====================
 
-/**
- * @brief 构造函数
- *
- * 初始化时间回调和同步原语。
- *
- * @param nowSecProvider 时间回调函数，为空时使用默认实现
- */
-JobRuntime::JobRuntime(const std::function<uint64_t()>& nowSecProvider) {
-    // 设置时间回调：优先使用传入的回调，否则使用默认实现
-    m_nowSecProvider = nowSecProvider
-        ? nowSecProvider
-        : std::function<uint64_t()>([]() { return JobRuntime::DefaultNowSec(); });
-    // 初始化读写锁
+JobRuntime::JobRuntime() {
     bthread_rwlock_init(&m_jobRwMutex, nullptr);
-    bthread_rwlock_init(&m_workerRwMutex, nullptr);
-    // 初始化互斥锁（用于文件操作）
     bthread_mutex_init(&m_workerFileMutex, nullptr);
 }
 
-/**
- * @brief 析构函数
- *
- * 停止后台扫描，销毁同步原语。
- */
 JobRuntime::~JobRuntime() {
-    StopBackgroundScan();
     bthread_rwlock_destroy(&m_jobRwMutex);
-    bthread_rwlock_destroy(&m_workerRwMutex);
     bthread_mutex_destroy(&m_workerFileMutex);
 }
 
 /**
  * @brief 初始化
  *
- * 创建 Worker 列表文件和目录，启动后台扫描定时器。
+ * 创建 Worker 列表文件和目录。
  *
  * @param workerListPath Worker 列表文件路径
  * @return true 成功，false 失败
@@ -85,13 +56,11 @@ JobRuntime::~JobRuntime() {
 bool JobRuntime::Init(const std::string& workerListPath) {
     m_workerListPath = workerListPath;
 
-    // 步骤 1：确保目录存在
     if (!EnsureDirectoryExists(workerListPath)) {
         LOG(ERROR) << "Failed to create directory for worker list: " << workerListPath;
         return false;
     }
 
-    // 步骤 2：创建空文件（如果不存在）
     {
         std::ofstream file(workerListPath, std::ios::app);
         if (!file.is_open()) {
@@ -100,106 +69,8 @@ bool JobRuntime::Init(const std::string& workerListPath) {
         }
     }
 
-    // 步骤 3：启动后台扫描
-    StartBackgroundScan();
     LOG(INFO) << "JobRuntime initialized: worker_list=" << workerListPath;
     return true;
-}
-
-// ==================== 时间回调 ====================
-
-/**
- * @brief 默认时间回调
- *
- * 使用 steady_clock 获取单调递增的时间戳。
- *
- * @return 当前时间戳（秒）
- */
-uint64_t JobRuntime::DefaultNowSec() {
-    const auto now = std::chrono::steady_clock::now();
-    return static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count());
-}
-
-// ==================== 后台扫描 ====================
-
-/**
- * @brief 启动后台扫描
- *
- * 使用原子标志确保只启动一次。
- */
-void JobRuntime::StartBackgroundScan() {
-    // exchange 返回旧值，如果旧值为 true 表示已经启动
-    if (m_running.exchange(true)) {
-        return;
-    }
-    ScheduleNextScan();
-}
-
-/**
- * @brief 停止后台扫描
- *
- * 设置停止标志并取消定时器。
- */
-void JobRuntime::StopBackgroundScan() {
-    if (!m_running.exchange(false)) {
-        return;  // 已经停止
-    }
-    if (m_scanTimerId != 0) {
-        bthread_timer_del(m_scanTimerId);
-        m_scanTimerId = 0;
-    }
-}
-
-/**
- * @brief 扫描定时器回调包装函数
- *
- * 静态函数，用于 bthread_timer_add 回调。
- *
- * @param arg JobRuntime 实例指针
- */
-void JobRuntime::OnScanTimerWrapper(void* arg) {
-    auto* self = static_cast<JobRuntime*>(arg);
-    if (!self->m_running.load()) return;
-
-    // 执行扫描
-    self->DoBackgroundScan();
-
-    // 调度下一次扫描
-    if (self->m_running.load()) {
-        self->ScheduleNextScan();
-    }
-}
-
-/**
- * @brief 调度下一次扫描
- *
- * 使用 bthread_timer_add 设置定时器。
- */
-void JobRuntime::ScheduleNextScan() {
-    timespec ts = butil::seconds_from_now(kScanIntervalSec);
-    int rc = bthread_timer_add(&m_scanTimerId, ts, &JobRuntime::OnScanTimerWrapper, this);
-    if (rc != 0) {
-        LOG(ERROR) << "Failed to schedule background scan timer: " << rc;
-    }
-}
-
-/**
- * @brief 执行后台扫描
- *
- * 清理超时的离线 Worker。
- */
-void JobRuntime::DoBackgroundScan() {
-    // 获取离线 Worker 列表
-    auto offlineEndpoints = GetOfflineWorkerEndpointsLocked();
-    for (const auto& endpoint : offlineEndpoints) {
-        LOG(WARNING) << "Removing offline worker: " << endpoint;
-        // 从文件中移除
-        RemoveWorkerFromFile(endpoint);
-        // 从内存中移除
-        bthread::RWLockWrGuard lock(m_workerRwMutex);
-        m_workerMap.erase(endpoint);
-    }
 }
 
 // ==================== Job/Task 操作 ====================
@@ -504,45 +375,18 @@ void JobRuntime::CompleteTask(const std::string& taskId,
 
 // ==================== Worker 操作 ====================
 
-/**
- * @brief 注册 Worker
- *
- * 如果 Worker 已存在，更新心跳时间；否则创建新记录。
- *
- * @param request 注册请求
- * @param[out] response 响应对象
- */
 void JobRuntime::RegisterWorker(
     const dcp::v1::RegisterWorkerRequest& request,
     dcp::v1::RegisterWorkerResponse* response) {
 
     const std::string& endpoint = request.endpoint();
 
-    {
-        bthread::RWLockWrGuard lock(m_workerRwMutex);
-
-        // 检查 Worker 是否已存在
-        auto iter = m_workerMap.find(endpoint);
-        if (iter != m_workerMap.end()) {
-            // Worker 已存在，更新心跳时间
-            iter->second.online = true;
-            iter->second.lastHeartbeatSec = m_nowSecProvider();
-            response->set_code(0);
-            response->set_message("ok");
-            response->set_detected_endpoint(endpoint);
-            LOG(INFO) << "Worker re-registered: endpoint=" << endpoint;
-            return;
-        }
-
-        // 创建新 Worker 记录
-        WorkerRecord worker;
-        worker.endpoint = endpoint;
-        worker.online = true;
-        worker.lastHeartbeatSec = m_nowSecProvider();
-        m_workerMap[endpoint] = worker;
+    if (endpoint.empty()) {
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message("endpoint required");
+        return;
     }
 
-    // 添加到 Worker 列表文件
     AddWorkerToFile(endpoint);
 
     response->set_code(0);
@@ -551,105 +395,27 @@ void JobRuntime::RegisterWorker(
     LOG(INFO) << "Worker registered: endpoint=" << endpoint;
 }
 
-/**
- * @brief 处理 Worker 心跳
- *
- * 更新 Worker 的最后心跳时间。
- *
- * @param request 心跳请求
- * @param[out] response 响应对象
- */
-void JobRuntime::Heartbeat(
-    const dcp::v1::HeartbeatRequest& request,
-    dcp::v1::HeartbeatResponse* response) {
+void JobRuntime::UnregisterWorker(
+    const dcp::v1::UnregisterWorkerRequest& request,
+    dcp::v1::UnregisterWorkerResponse* response) {
 
-    bthread::RWLockWrGuard lock(m_workerRwMutex);
+    const std::string& endpoint = request.endpoint();
 
-    auto iter = m_workerMap.find(request.endpoint());
-    if (iter == m_workerMap.end()) {
+    if (endpoint.empty()) {
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message("endpoint required");
+        return;
+    }
+
+    if (!RemoveWorkerFromFile(endpoint)) {
         response->set_code(static_cast<int>(ErrorCode::kNotFound));
         response->set_message("worker not found");
         return;
     }
 
-    // 更新心跳时间和在线状态
-    iter->second.lastHeartbeatSec = m_nowSecProvider();
-    iter->second.online = true;
     response->set_code(0);
     response->set_message("ok");
-}
-
-/**
- * @brief 注销 Worker
- *
- * 从内存和文件中移除 Worker。
- *
- * @param request 注销请求
- * @param[out] response 响应对象
- */
-void JobRuntime::UnregisterWorker(
-    const dcp::v1::UnregisterWorkerRequest& request,
-    dcp::v1::UnregisterWorkerResponse* response) {
-
-    {
-        bthread::RWLockWrGuard lock(m_workerRwMutex);
-
-        auto iter = m_workerMap.find(request.endpoint());
-        if (iter == m_workerMap.end()) {
-            response->set_code(static_cast<int>(ErrorCode::kNotFound));
-            response->set_message("worker not found");
-            return;
-        }
-        m_workerMap.erase(iter);
-    }
-
-    // 从文件中移除
-    RemoveWorkerFromFile(request.endpoint());
-
-    response->set_code(0);
-    response->set_message("ok");
-    LOG(INFO) << "Worker unregistered: endpoint=" << request.endpoint();
-}
-
-/**
- * @brief 查询 Worker 快照
- *
- * @param endpoint Worker 地址
- * @param[out] out Worker 快照
- * @return true 找到 Worker，false Worker 不存在
- */
-bool JobRuntime::QueryWorker(const std::string& endpoint, WorkerSnapshot* out) {
-    bthread::RWLockRdGuard lock(m_workerRwMutex);
-
-    auto iter = m_workerMap.find(endpoint);
-    if (iter == m_workerMap.end()) return false;
-
-    const WorkerRecord& w = iter->second;
-    uint64_t nowSec = m_nowSecProvider();
-    out->endpoint = w.endpoint;
-    // 检查心跳是否超时
-    out->online = w.online && (nowSec - w.lastHeartbeatSec < m_heartbeatTimeoutSec);
-    out->lastHeartbeatMs = w.lastHeartbeatSec * 1000;
-    return true;
-}
-
-/**
- * @brief 获取在线 Worker 快照列表
- *
- * @return 在线 Worker 的快照列表
- */
-std::vector<WorkerSnapshot> JobRuntime::GetOnlineWorkerSnapshots() {
-    bthread::RWLockRdGuard lock(m_workerRwMutex);
-    std::vector<WorkerSnapshot> snapshots;
-    uint64_t nowSec = m_nowSecProvider();
-    for (const auto& [ep, w] : m_workerMap) {
-        // 检查心跳是否超时
-        bool isOnline = w.online && (nowSec - w.lastHeartbeatSec < m_heartbeatTimeoutSec);
-        if (isOnline) {
-            snapshots.push_back(ToWorkerSnapshotLocked(w));
-        }
-    }
-    return snapshots;
+    LOG(INFO) << "Worker unregistered: endpoint=" << endpoint;
 }
 
 // ==================== 内部方法 ====================
@@ -793,28 +559,28 @@ void JobRuntime::AddWorkerToFile(const std::string& endpoint) {
  * 重写 workers.list 文件，排除指定的 endpoint。
  *
  * @param endpoint Worker 地址
+ * @return true 找到并移除，false 未找到
  */
-void JobRuntime::RemoveWorkerFromFile(const std::string& endpoint) {
+bool JobRuntime::RemoveWorkerFromFile(const std::string& endpoint) {
     std::lock_guard<bthread_mutex_t> lock(m_workerFileMutex);
 
     if (m_workerListPath.empty()) {
         LOG(ERROR) << "Worker list file not initialized";
-        return;
+        return false;
     }
 
-    // 读取现有列表
     auto endpoints = ReadWorkerEndpoints();
 
-    // 移除指定 endpoint
-    auto it = std::remove(endpoints.begin(), endpoints.end(), endpoint);
+    auto it = std::find(endpoints.begin(), endpoints.end(), endpoint);
     if (it == endpoints.end()) {
         LOG(WARNING) << "Worker not found for removal: " << endpoint;
-        return;
+        return false;
     }
 
-    endpoints.erase(it, endpoints.end());
+    endpoints.erase(it);
     RewriteWorkerFile(endpoints);
     LOG(INFO) << "Worker removed from list: " << endpoint;
+    return true;
 }
 
 /**
@@ -876,53 +642,6 @@ void JobRuntime::RewriteWorkerFile(const std::vector<std::string>& endpoints) {
     if (std::rename(tempPath.c_str(), m_workerListPath.c_str()) != 0) {
         LOG(ERROR) << "Failed to rename worker list file: " << tempPath << " -> " << m_workerListPath;
     }
-}
-
-/**
- * @brief 获取离线 Worker endpoint 列表
- *
- * 检查心跳超时的 Worker。
- *
- * @return 离线 Worker 的 endpoint 列表
- */
-std::vector<std::string> JobRuntime::GetOfflineWorkerEndpointsLocked() {
-    bthread::RWLockRdGuard lock(m_workerRwMutex);
-    std::vector<std::string> endpoints;
-    uint64_t nowSec = m_nowSecProvider();
-    for (const auto& [ep, w] : m_workerMap) {
-        // 检查心跳是否超时
-        if (!w.online || (nowSec - w.lastHeartbeatSec >= m_heartbeatTimeoutSec)) {
-            endpoints.push_back(w.endpoint);
-        }
-    }
-    return endpoints;
-}
-
-/**
- * @brief 检查 Worker 是否在线
- *
- * @param endpoint Worker 地址
- * @return true 在线，false 离线或不存在
- */
-bool JobRuntime::IsWorkerOnlineLocked(const std::string& endpoint) {
-    auto iter = m_workerMap.find(endpoint);
-    if (iter == m_workerMap.end()) return false;
-    uint64_t nowSec = m_nowSecProvider();
-    return iter->second.online && (nowSec - iter->second.lastHeartbeatSec < m_heartbeatTimeoutSec);
-}
-
-/**
- * @brief 转换 WorkerRecord 为 WorkerSnapshot
- *
- * @param worker Worker 记录
- * @return Worker 快照
- */
-WorkerSnapshot JobRuntime::ToWorkerSnapshotLocked(const WorkerRecord& worker) const {
-    WorkerSnapshot snapshot;
-    snapshot.endpoint = worker.endpoint;
-    snapshot.online = worker.online;
-    snapshot.lastHeartbeatMs = worker.lastHeartbeatSec * 1000;
-    return snapshot;
 }
 
 /**

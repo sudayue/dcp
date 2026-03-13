@@ -33,9 +33,9 @@ static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 
 }  // anonymous namespace
 
-// ==================== Worker 心跳和状态测试 ====================
+// ==================== Worker 注册测试 ====================
 
-TEST(WorkerExecutionTest, WorkerCanRegisterAndHeartbeat) {
+TEST(WorkerExecutionTest, WorkerCanRegister) {
     MasterService master(&kTestChannelOpts);
 
     const std::filesystem::path outputDir =
@@ -48,57 +48,6 @@ TEST(WorkerExecutionTest, WorkerCanRegisterAndHeartbeat) {
 
     const auto registerError = workerRuntime.Register();
     ASSERT_EQ(registerError.code, 0);
-
-    const auto heartbeatError = workerRuntime.SendHeartbeat();
-    ASSERT_EQ(heartbeatError.code, 0);
-
-    std::filesystem::remove_all(outputDir, ec);
-}
-
-TEST(WorkerExecutionTest, WorkerHeartbeatUpdatesOnlineStatus) {
-    MasterService master(&kTestChannelOpts);
-
-    const std::filesystem::path outputDir =
-        std::filesystem::temp_directory_path() / "dcp_worker_heartbeat_test";
-    std::error_code ec;
-    std::filesystem::remove_all(outputDir, ec);
-
-    const BellhopAdapter adapter(outputDir.string());
-    WorkerRuntime workerRuntime("127.0.0.1:9103", "v1", &master, adapter);
-
-    workerRuntime.Register();
-
-    WorkerSnapshot snap;
-    bool found = master.GetJobRuntime()->QueryWorker("127.0.0.1:9103", &snap);
-    EXPECT_TRUE(found && snap.online);
-
-    workerRuntime.SendHeartbeat();
-
-    found = master.GetJobRuntime()->QueryWorker("127.0.0.1:9103", &snap);
-    EXPECT_TRUE(found && snap.online);
-
-    std::filesystem::remove_all(outputDir, ec);
-}
-
-TEST(WorkerExecutionTest, WorkerOfflineAfterTimeout) {
-    MasterService master(&kTestChannelOpts);
-
-    const std::filesystem::path outputDir =
-        std::filesystem::temp_directory_path() / "dcp_worker_timeout_test";
-    std::error_code ec;
-    std::filesystem::remove_all(outputDir, ec);
-
-    const BellhopAdapter adapter(outputDir.string());
-    WorkerRuntime workerRuntime("127.0.0.1:9104", "v1", &master, adapter);
-
-    workerRuntime.Register();
-
-    WorkerSnapshot snap;
-    bool found = master.GetJobRuntime()->QueryWorker("127.0.0.1:9104", &snap);
-    EXPECT_TRUE(found && snap.online);
-
-    // Note: Time-based offline detection now handled internally by JobRuntime
-    // The worker will be marked offline after heartbeat timeout (15 seconds)
 
     std::filesystem::remove_all(outputDir, ec);
 }
@@ -159,7 +108,7 @@ TEST(WorkerExecutionTest, WorkerRegisterTwice) {
 }
 
 TEST(WorkerExecutionTest, WorkerConcurrencyTracking) {
-    // 并发控制已由 brpc ServerOptions.max_concurrency 实现，WorkerRuntime 仅负责心跳上报
+    // 并发控制已由 brpc ServerOptions.max_concurrency 实现
     MasterService master(&kTestChannelOpts);
 
     const std::filesystem::path outputDir =
@@ -172,9 +121,6 @@ TEST(WorkerExecutionTest, WorkerConcurrencyTracking) {
 
     const auto registerError = workerRuntime.Register();
     ASSERT_EQ(registerError.code, 0) << "Register failed: " << registerError.message;
-
-    const auto heartbeatError = workerRuntime.SendHeartbeat();
-    EXPECT_EQ(heartbeatError.code, 0) << "Heartbeat failed: " << heartbeatError.message;
 
     std::filesystem::remove_all(outputDir, ec);
 }

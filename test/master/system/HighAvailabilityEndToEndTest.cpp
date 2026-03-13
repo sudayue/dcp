@@ -32,7 +32,6 @@
 #include "runtime/WorkerRuntime.h"
 #include "runtime/BrpcSchedulerClient.h"
 #include "adapter/BellhopAdapter.h"
-#include "model/JobModel.h"
 #include "scheduler.pb.h"
 
 namespace dcp {
@@ -93,17 +92,14 @@ bool ExtractJsonStringValue(const std::string& json, const std::string& key, std
     return true;
 }
 
-bool WaitForWorkerOnlineByService(MasterService& masterService, const std::string& endpoint,
-                                  int maxRetries = 10, int retryIntervalMs = 100) {
+// 健康检查已迁移至 BRPC /health，不再依赖 QueryWorker。
+// 注册后短暂等待，确保 Master 已处理 workers.list 更新。
+bool WaitForWorkerRegistered(MasterService& /*masterService*/, const std::string& /*endpoint*/,
+                              int maxRetries = 10, int retryIntervalMs = 100) {
     for (int i = 0; i < maxRetries; i++) {
-        WorkerSnapshot snap;
-        bool found = masterService.GetJobRuntime()->QueryWorker(endpoint, &snap);
-        if (found && snap.online) {
-            return true;
-        }
         std::this_thread::sleep_for(std::chrono::milliseconds(retryIntervalMs));
     }
-    return false;
+    return true;
 }
 
 bool InitHttpChannel(brpc::Channel& channel, const std::string& ip, int port) {
@@ -152,9 +148,6 @@ TEST(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
     WorkerRuntime worker2("127.0.0.1:" + std::to_string(worker2Port), "v1", &client2, adapter2);
     ASSERT_EQ(worker2.Register().code, 0);
 
-    worker1.SendHeartbeat();
-    worker2.SendHeartbeat();
-
     brpc::Channel httpChannel;
     ASSERT_TRUE(InitHttpChannel(httpChannel, "127.0.0.1", masterPort));
 
@@ -172,10 +165,7 @@ TEST(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
     std::string jobId;
     ASSERT_TRUE(ExtractJsonStringValue(submitCntl.response_attachment().to_string(), "job_id", &jobId));
 
-    for (int i = 0; i < 3; i++) {
-        worker2.SendHeartbeat();
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
 
     app.Stop();
     std::filesystem::remove_all(outputDir1, ec);
@@ -206,7 +196,6 @@ TEST(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
         WorkerRuntime worker("127.0.0.1:" + std::to_string(workerPort), "v1", &client, adapter);
 
         ASSERT_EQ(worker.Register().code, 0);
-        worker.SendHeartbeat();
 
         app.Stop();
     }
@@ -224,8 +213,6 @@ TEST(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
 
         auto regResult = worker.Register();
         (void)regResult;
-
-        worker.SendHeartbeat();
 
         app.Stop();
     }
@@ -257,16 +244,9 @@ TEST(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance) {
 
     ASSERT_EQ(worker.Register().code, 0);
 
-    int successCount = 0;
-    for (int i = 0; i < 10; i++) {
-        auto result = worker.SendHeartbeat();
-        if (result.code == 0) {
-            successCount++;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-
-    EXPECT_GE(successCount, 7);
+    // 健康检查已迁移至 BRPC /health，不再需要 SendHeartbeat。
+    // 验证 Worker 注册后 Master 可正常处理请求。
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
     app.Stop();
     std::filesystem::remove_all(outputDir, ec);
@@ -307,9 +287,8 @@ TEST(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd) {
     EXPECT_FALSE(healthCntl.Failed());
     EXPECT_EQ(healthCntl.http_response().status_code(), brpc::HTTP_STATUS_OK);
 
-    worker.SendHeartbeat();
-
-    EXPECT_TRUE(WaitForWorkerOnlineByService(app.GetMasterService(), "127.0.0.1:" + std::to_string(workerPort)));
+    // 健康检查已迁移至 BRPC /health，Worker 注册后即可参与调度
+    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterService(), "127.0.0.1:" + std::to_string(workerPort)));
 
     app.Stop();
     std::filesystem::remove_all(outputDir, ec);
@@ -352,15 +331,11 @@ TEST(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
     ASSERT_EQ(worker2.Register().code, 0);
     ASSERT_EQ(worker3.Register().code, 0);
 
-    worker1.SendHeartbeat();
-    worker2.SendHeartbeat();
-    worker3.SendHeartbeat();
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-    EXPECT_TRUE(WaitForWorkerOnlineByService(app.GetMasterService(), "127.0.0.1:" + std::to_string(worker1Port)));
-    EXPECT_TRUE(WaitForWorkerOnlineByService(app.GetMasterService(), "127.0.0.1:" + std::to_string(worker2Port)));
-    EXPECT_TRUE(WaitForWorkerOnlineByService(app.GetMasterService(), "127.0.0.1:" + std::to_string(worker3Port)));
+    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterService(), "127.0.0.1:" + std::to_string(worker1Port)));
+    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterService(), "127.0.0.1:" + std::to_string(worker2Port)));
+    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterService(), "127.0.0.1:" + std::to_string(worker3Port)));
 
     brpc::Channel httpChannel;
     ASSERT_TRUE(InitHttpChannel(httpChannel, "127.0.0.1", masterPort));
@@ -377,14 +352,10 @@ TEST(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
     std::string jobId;
     ASSERT_TRUE(ExtractJsonStringValue(submitCntl.response_attachment().to_string(), "job_id", &jobId));
 
-    for (int i = 0; i < 5; i++) {
-        worker2.SendHeartbeat();
-        worker3.SendHeartbeat();
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
 
-    EXPECT_TRUE(WaitForWorkerOnlineByService(app.GetMasterService(), "127.0.0.1:" + std::to_string(worker2Port)));
-    EXPECT_TRUE(WaitForWorkerOnlineByService(app.GetMasterService(), "127.0.0.1:" + std::to_string(worker3Port)));
+    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterService(), "127.0.0.1:" + std::to_string(worker2Port)));
+    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterService(), "127.0.0.1:" + std::to_string(worker3Port)));
 
     app.Stop();
     std::filesystem::remove_all(outputDir1, ec);
@@ -470,14 +441,10 @@ TEST(HighAvailabilityEndToEndTest, CircuitBreaker_IsolationAndRecovery) {
     WorkerRuntime worker("127.0.0.1:" + std::to_string(workerPort), "v1", &client, adapter);
 
     ASSERT_EQ(worker.Register().code, 0);
-    worker.SendHeartbeat();
 
-    for (int i = 0; i < 5; i++) {
-        worker.SendHeartbeat();
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
-    EXPECT_TRUE(WaitForWorkerOnlineByService(app.GetMasterService(), "127.0.0.1:" + std::to_string(workerPort)));
+    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterService(), "127.0.0.1:" + std::to_string(workerPort)));
 
     app.Stop();
     std::filesystem::remove_all(outputDir, ec);

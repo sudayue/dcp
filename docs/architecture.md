@@ -35,7 +35,6 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
                      +----------------+   +----------------+   +----------------+
                      |    Worker-1    |   |    Worker-2    |   |    Worker-N    |
                      | - Register     |   | - Register     |   | - Register     |
-                     | - Heartbeat    |   | - Heartbeat    |   | - Heartbeat    |
                      | - ExecuteTask  |   | - ExecuteTask  |   | - ExecuteTask  |
                      +----------------+   +----------------+   +----------------+
 ```
@@ -43,7 +42,7 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 ### 核心流程
 
 1. Client 使用 HTTP+JSON 向 Master 提交 Job
-2. Worker 启动后向 Master 注册并周期心跳
+2. Worker 启动后向 Master 注册，健康检查由 BRPC /health 负责
 3. Master 通过 TaskDispatcher 使用 Round Robin 策略分发任务给 Worker（Push 模式）
 4. Worker 执行 Bellhop 计算后通过 ReportResult 上报结果
 5. Master 更新任务/作业状态，直至 Job 结束
@@ -60,18 +59,18 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 | MasterApp | `MasterApp.h/cpp` | 应用生命周期管理，启动 brpc Server，注册 RESTful 路由 |
 | MasterService | `MasterService.h/cpp` | 核心业务编排：参数校验、状态机驱动、调度触发 |
 | MasterHttpServiceImpl | `MasterHttpServiceImpl.h/cpp` | HTTP 传输层适配：JSON 解析、统一响应输出 |
-| SchedulerServiceImpl | `SchedulerServiceImpl.h/cpp` | 南向 RPC 服务：Worker 注册、心跳、结果上报 |
+| SchedulerServiceImpl | `SchedulerServiceImpl.h/cpp` | 南向 RPC 服务：Worker 注册、结果上报 |
 | TaskDispatcher | `core/TaskDispatcher.h/cpp` | 任务分发：通过 brpc Channel 异步调用 Worker 的 ExecuteTask |
 | WorkerRegistry | `core/WorkerRegistry.h/cpp` | Worker 注册表：管理 `workers.list` 文件供 brpc `file://` 命名服务使用 |
 | RetryPolicy | `core/RetryPolicy.h/cpp` | 重试策略：指数退避 |
 | MasterStore | `store/MasterStore.h/cpp` | Job/Task 内存态存储与状态机迁移 |
-| WorkerStore | `store/WorkerStore.h/cpp` | Worker 注册信息与心跳状态存储 |
+| WorkerStore | `store/WorkerStore.h/cpp` | Worker 注册信息存储 |
 
 ### 3.2 Worker
 
 | 组件 | 文件 | 职责 |
 |------|------|------|
-| WorkerApp | `WorkerApp.h/cpp` | 应用生命周期：注册、心跳循环、RPC Server 启动 |
+| WorkerApp | `WorkerApp.h/cpp` | 应用生命周期：注册、RPC Server 启动 |
 | WorkerRuntime | `runtime/WorkerRuntime.h/cpp` | 运行时核心：bthread 协程执行任务、并发控制 |
 | WorkerServiceImpl | `service/WorkerServiceImpl.h/cpp` | RPC 服务：接收 Master 推送的 ExecuteTask 请求 |
 | BrpcSchedulerClient | `runtime/BrpcSchedulerClient.h/cpp` | 与 Master 通信的 brpc 客户端 |
@@ -112,7 +111,6 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 | 接口 | 说明 |
 |------|------|
 | RegisterWorker | Worker 注册，Master 将 endpoint 写入 `workers.list` |
-| Heartbeat | 心跳上报，维持在线状态 |
 | UnregisterWorker | Worker 主动注销 |
 | ReportResult | 上报任务执行结果 |
 
@@ -169,8 +167,8 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | endpoint | string | Worker 端点地址（唯一标识） |
-| online | bool | 是否在线 |
-| lastHeartbeatMs | uint64 | 最后心跳时间戳 |
+
+健康检查由 BRPC 内置 `/health` 接口负责，`workers.list` 仅在 Register/Unregister 时更新。
 
 ### 5.2 Task 状态机
 
@@ -268,7 +266,7 @@ Master
 
 - **brpc 内置重试**：max_retry=3，处理网络层失败
 - **业务状态机重试**：maxRetry=5，指数退避
-- **Worker 离线检测**：心跳超时后标记离线，brpc 自动隔离故障节点
+- **Worker 离线检测**：BRPC /health 健康检查 + 熔断器自动隔离故障节点
 - **任务取消**：支持 Job 级别取消，CANCELING 状态等待 Worker 确认
 - **熔断器**：brpc 内置熔断器自动隔离故障节点
 
@@ -363,14 +361,12 @@ BellhopAdapter 负责将 DCP 任务负载转换为 Bellhop 输入并执行计算
 | max_retry | 3 | RPC 最大重试次数 |
 | backup_request_ms | 60000 | 备份请求延迟（毫秒） |
 | max_concurrency | 10 | 最大并发任务数 |
-| heartbeat_timeout_sec | 15 | 心跳超时（秒） |
 | retry_interval_sec | 30 | 业务重试间隔（秒） |
 
 **Worker 治理参数**（governance）：
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
-| heartbeat_interval_sec | 5 | 心跳间隔（秒） |
 | connect_timeout_ms | 3000 | RPC 连接超时（毫秒） |
 | task_timeout_ms | 120000 | 任务执行超时（毫秒） |
 | max_concurrency | 4 | 最大并发任务数 |

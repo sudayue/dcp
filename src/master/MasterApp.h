@@ -19,7 +19,7 @@
  * HTTP 请求路径到服务方法的映射：
  * - POST /api/v1/jobs/bellhop-tl -> SubmitJob
  * - POST /api/v1/jobs/cancel -> CancelJob
- * - GET /api/v1/jobs/* -> QueryJob
+ * - GET /api/v1/jobs/{jobId} -> QueryJob
  * - POST /api/v1/maintenance/cleanup -> CleanupResults
  *
  * @see dcp::MasterServiceImpl

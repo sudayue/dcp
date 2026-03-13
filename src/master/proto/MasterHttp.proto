@@ -20,6 +20,5 @@ service MasterHttpService {
 
     // ========== Worker 管理（南向 RPC）==========
     rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
-    rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
     rpc UnregisterWorker(UnregisterWorkerRequest) returns (UnregisterWorkerResponse);
 }

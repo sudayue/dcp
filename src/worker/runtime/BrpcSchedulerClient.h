@@ -59,8 +59,6 @@ class BrpcSchedulerClient : public WorkerSchedulerApi {
 public:
     /**
      * @brief 构造函数
-     *
-     * 初始化心跳间隔为默认值 5 秒。
      */
     BrpcSchedulerClient();
 
@@ -81,15 +79,6 @@ public:
      */
     bool Init(const std::string& masterAddress);
 
-    /**
-     * @brief 获取最后注册时的心跳间隔（秒）
-     *
-     * 返回 Master 在注册响应中指定的心跳间隔，用于指导心跳定时器周期。
-     *
-     * @return uint32_t 心跳间隔（秒），默认 5 秒
-     */
-    uint32_t LastHeartbeatIntervalSec() const;
-
     // ==================== WorkerSchedulerApi 接口实现 ====================
 
     /**
@@ -102,17 +91,6 @@ public:
      */
     void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
                         dcp::v1::RegisterWorkerResponse* response) override;
-
-    /**
-     * @brief 发送心跳到 Master
-     *
-     * @param request 心跳请求，包含 Worker 端点地址
-     * @param response 心跳响应，包含错误码和消息
-     *
-     * @note 如果 Stub 未初始化，响应将设置 kUnavailable 错误码
-     */
-    void Heartbeat(const dcp::v1::HeartbeatRequest& request,
-                   dcp::v1::HeartbeatResponse* response) override;
 
     /**
      * @brief 从 Master 注销 Worker
@@ -128,7 +106,6 @@ public:
 private:
     brpc::Channel m_channel;                                   ///< brpc 通道，线程安全
     std::unique_ptr<dcp::v1::MasterHttpService_Stub> m_stub;   ///< RPC Stub，由 Channel 创建
-    uint32_t m_lastHeartbeatIntervalSec;                       ///< 最后心跳间隔（秒），默认 5 秒
 };
 
 }  // namespace dcp

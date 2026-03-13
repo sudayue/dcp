@@ -6,7 +6,7 @@
  * - 作业提交与分片策略应用
  * - 任务分发到 Worker
  * - 作业查询与取消
- * - Worker 注册、心跳、注销
+ * - Worker 注册、注销
  *
  * @section master_service_impl_dispatch 任务分发机制
  *
@@ -353,22 +353,6 @@ void MasterService::RegisterWorker(const dcp::v1::RegisterWorkerRequest& request
         return;
     }
     m_jobRuntime->RegisterWorker(request, response);
-}
-
-/**
- * @brief 处理 Worker 心跳
- *
- * @param request 心跳请求
- * @param[out] response 响应对象
- */
-void MasterService::Heartbeat(const dcp::v1::HeartbeatRequest& request,
-                               dcp::v1::HeartbeatResponse* response) {
-    if (request.endpoint().empty()) {
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message("endpoint is required");
-        return;
-    }
-    m_jobRuntime->Heartbeat(request, response);
 }
 
 /**

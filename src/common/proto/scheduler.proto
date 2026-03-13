@@ -69,16 +69,6 @@ message RegisterWorkerResponse {
     string detected_endpoint = 3;
 }
 
-message HeartbeatRequest {
-    string endpoint = 1;
-    reserved 2, 3;
-}
-
-message HeartbeatResponse {
-    int32 code = 1;
-    string message = 2;
-}
-
 message UnregisterWorkerRequest {
     string endpoint = 1;
 }

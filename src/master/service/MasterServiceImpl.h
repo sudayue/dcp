@@ -108,15 +108,6 @@ public:
         google::protobuf::Closure* done) override;
 
     /**
-     * @brief Worker 心跳
-     */
-    void Heartbeat(
-        google::protobuf::RpcController* controller,
-        const dcp::v1::HeartbeatRequest* request,
-        dcp::v1::HeartbeatResponse* response,
-        google::protobuf::Closure* done) override;
-
-    /**
      * @brief 注销 Worker
      */
     void UnregisterWorker(

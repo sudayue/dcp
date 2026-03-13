@@ -17,9 +17,9 @@
 │  ┌─────────────────┐    ┌──────────────────────────┐   │
 │  │ WorkerRuntime   │───▶│    BellhopAdapter        │   │
 │  │ - Register      │    │ - RunTask()              │   │
-│  │ - Heartbeat     │    │ - FromJson()             │   │
-│  │ - PollTask      │    │ - RunBellhopAndLoadTl()  │   │
-│  │ - ReportResult  │    │ - ExportResult()         │   │
+│  │ - PollTask      │    │ - FromJson()             │   │
+│  │ - ReportResult  │    │ - RunBellhopAndLoadTl()  │   │
+│  │                 │    │ - ExportResult()         │   │
 │  └─────────────────┘    └────────────┬─────────────┘   │
 │                                      │                  │
 │                         ┌────────────▼─────────────┐   │
@@ -164,12 +164,7 @@ Worker 启动
     │
     ▼
 ┌─────────────────┐
-│ Register()      │ ◄─── 向 Manager 注册
-└────────┬────────┘
-         │
-         ▼
-┌─────────────────┐
-│ SendHeartbeat() │ ◄─── 周期性心跳
+│ Register()      │ ◄─── 向 Manager 注册（健康检查由 BRPC /health 负责）
 └────────┬────────┘
          │
          ▼

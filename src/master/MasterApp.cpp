@@ -29,7 +29,7 @@ namespace dcp {
  * 路由规则：
  * - /api/v1/jobs/bellhop-tl => SubmitJob（提交 Bellhop-TL 作业）
  * - /api/v1/jobs/cancel => CancelJob（取消作业）
- * - /api/v1/jobs/* => QueryJob（查询作业，* 为 jobId 通配符）
+ * - /api/v1/jobs/{jobId} => QueryJob（查询作业，{jobId} 为作业 ID 占位符）
  * - /api/v1/maintenance/cleanup => CleanupResults（清理过期结果）
  */
 static const char* kRestfulMapping =

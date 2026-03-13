@@ -306,33 +306,6 @@ void MasterServiceImpl::RegisterWorker(
 }
 
 /**
- * @brief Worker 心跳
- *
- * 南向 RPC 接口，由 Worker 进程定期调用。
- *
- * @param controller RPC 控制器
- * @param request 心跳请求
- * @param response 心跳响应
- * @param done 完成回调
- */
-void MasterServiceImpl::Heartbeat(
-    google::protobuf::RpcController* controller,
-    const dcp::v1::HeartbeatRequest* request,
-    dcp::v1::HeartbeatResponse* response,
-    google::protobuf::Closure* done) {
-
-    (void)controller;
-    brpc::ClosureGuard doneGuard(done);
-
-    if (!m_masterService) {
-        response->set_code(500);
-        response->set_message("Master service not initialized");
-        return;
-    }
-    m_masterService->Heartbeat(*request, response);
-}
-
-/**
  * @brief 注销 Worker
  *
  * 南向 RPC 接口，由 Worker 进程在退出时调用。

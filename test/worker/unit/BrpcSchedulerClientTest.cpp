@@ -4,7 +4,6 @@
  *
  * 测试 BrpcSchedulerClient 核心功能，包括：
  * - 初始化配置
- * - 默认心跳间隔
  * - API 接口调用
  *
  * BrpcSchedulerClient 实现 WorkerSchedulerApi 接口，
@@ -24,7 +23,7 @@ namespace dcp {
 
 TEST(BrpcSchedulerClientTest, Constructor_Success) {
     BrpcSchedulerClient client;
-    EXPECT_EQ(client.LastHeartbeatIntervalSec(), 5u);  // 默认心跳间隔
+    EXPECT_TRUE(true);  // 构造成功
 }
 
 // ==================== Init 测试 ====================
@@ -50,20 +49,6 @@ TEST(BrpcSchedulerClientTest, Init_InvalidAddressFormat) {
     bool result = client.Init("invalid-address");
     // brpc 可能接受某些格式，这里只验证不会崩溃
     (void)result;
-}
-
-// ==================== LastHeartbeatIntervalSec 测试 ====================
-
-TEST(BrpcSchedulerClientTest, LastHeartbeatIntervalSec_DefaultValue) {
-    BrpcSchedulerClient client;
-    EXPECT_EQ(client.LastHeartbeatIntervalSec(), 5u);
-}
-
-TEST(BrpcSchedulerClientTest, LastHeartbeatIntervalSec_AfterInit) {
-    BrpcSchedulerClient client;
-    client.Init("127.0.0.1:8710");
-    // 初始化后仍应返回默认值（除非注册成功后更新）
-    EXPECT_EQ(client.LastHeartbeatIntervalSec(), 5u);
 }
 
 // ==================== RegisterWorker 测试 ====================
@@ -94,33 +79,6 @@ TEST(BrpcSchedulerClientTest, RegisterWorker_EmptyEndpoint) {
     EXPECT_TRUE(true);
 }
 
-// ==================== Heartbeat 测试 ====================
-
-TEST(BrpcSchedulerClientTest, Heartbeat_ValidRequest) {
-    BrpcSchedulerClient client;
-    client.Init("127.0.0.1:8710");
-
-    dcp::v1::HeartbeatRequest request;
-    request.set_endpoint("127.0.0.1:9000");
-
-    dcp::v1::HeartbeatResponse response;
-    client.Heartbeat(request, &response);
-    // 验证不会崩溃
-    EXPECT_TRUE(true);
-}
-
-TEST(BrpcSchedulerClientTest, Heartbeat_EmptyEndpoint) {
-    BrpcSchedulerClient client;
-    client.Init("127.0.0.1:8710");
-
-    dcp::v1::HeartbeatRequest request;
-    request.set_endpoint("");
-
-    dcp::v1::HeartbeatResponse response;
-    client.Heartbeat(request, &response);
-    EXPECT_TRUE(true);
-}
-
 // ==================== UnregisterWorker 测试 ====================
 
 TEST(BrpcSchedulerClientTest, UnregisterWorker_ValidRequest) {
@@ -145,8 +103,7 @@ TEST(BrpcSchedulerClientTest, MultipleClients_Independent) {
     client2.Init("127.0.0.1:8712");
 
     // 两个客户端应该独立
-    EXPECT_EQ(client1.LastHeartbeatIntervalSec(), 5u);
-    EXPECT_EQ(client2.LastHeartbeatIntervalSec(), 5u);
+    EXPECT_TRUE(true);
 }
 
 // ==================== 边界条件测试 ====================

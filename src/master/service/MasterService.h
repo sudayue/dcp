@@ -2,7 +2,7 @@
  * @file service/MasterService.h
  * @brief Master 核心服务头文件
  *
- * 负责作业提交、查询、取消，Worker 注册/心跳等核心编排逻辑。
+ * 负责作业提交、查询、取消，Worker 注册/注销等核心编排逻辑。
  * 是 Master 模块的核心业务逻辑实现。
  *
  * @section master_service_design 设计原理
@@ -11,7 +11,7 @@
  * - 接收北向 HTTP/RPC 请求（通过 MasterServiceImpl 适配）
  * - 管理作业和任务的完整生命周期
  * - 分发任务到 Worker（通过 brpc Channel）
- * - 管理 Worker 注册和心跳
+ * - 管理 Worker 注册和注销
  *
  * @section master_service_dispatch 任务分发机制
  *
@@ -56,7 +56,7 @@ struct DispatchChannelOptions {
  * @brief Master 核心服务
  *
  * 实现 Master 的核心业务逻辑，继承 WorkerSchedulerApi 接口
- * 以支持 Worker 注册、心跳、注销操作。
+ * 以支持 Worker 注册、注销操作。
  *
  * @section master_service_lifecycle 生命周期
  *
@@ -124,17 +124,6 @@ public:
      */
     void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
                         dcp::v1::RegisterWorkerResponse* response) override;
-
-    /**
-     * @brief 处理 Worker 心跳
-     *
-     * 实现 WorkerSchedulerApi 接口。
-     *
-     * @param request 心跳请求
-     * @param[out] response 响应对象
-     */
-    void Heartbeat(const dcp::v1::HeartbeatRequest& request,
-                   dcp::v1::HeartbeatResponse* response) override;
 
     /**
      * @brief 注销 Worker

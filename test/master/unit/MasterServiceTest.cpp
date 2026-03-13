@@ -154,39 +154,7 @@ TEST(MasterServiceTest, PollTask_EmptyQueue) {
     dcp::v1::RegisterWorkerResponse regResp;
     master.RegisterWorker(regReq, &regResp);
 
-    WorkerSnapshot snap;
-    bool found = master.GetJobRuntime()->QueryWorker("127.0.0.1:8080", &snap);
-    EXPECT_TRUE(found);
-    EXPECT_TRUE(snap.online);
-}
-
-// ==================== Heartbeat 委托测试 ====================
-
-TEST(MasterServiceTest, Heartbeat_Success) {
-    MasterService master(&kTestChannelOpts);
-
-    dcp::v1::RegisterWorkerRequest regReq;
-    regReq.set_endpoint("127.0.0.1:8080");
-    dcp::v1::RegisterWorkerResponse regResp;
-    master.RegisterWorker(regReq, &regResp);
-
-    dcp::v1::HeartbeatRequest hbReq;
-    hbReq.set_endpoint("127.0.0.1:8080");
-
-    dcp::v1::HeartbeatResponse hbResp;
-    master.Heartbeat(hbReq, &hbResp);
-    EXPECT_EQ(hbResp.code(), 0);
-}
-
-TEST(MasterServiceTest, Heartbeat_MissingEndpoint) {
-    MasterService master(&kTestChannelOpts);
-
-    dcp::v1::HeartbeatRequest hbReq;
-    hbReq.set_endpoint("");
-
-    dcp::v1::HeartbeatResponse hbResp;
-    master.Heartbeat(hbReq, &hbResp);
-    EXPECT_EQ(hbResp.code(), static_cast<int>(ErrorCode::kInvalidArgument));
+    EXPECT_EQ(regResp.code(), 0);
 }
 
 // ==================== 并发测试 ====================
@@ -224,10 +192,6 @@ TEST(MasterServiceTest, MultipleWorkers) {
         master.RegisterWorker(request, &response);
         EXPECT_EQ(response.code(), 0);
     }
-
-    // 验证 Worker 数量
-    auto snapshots = master.GetJobRuntime()->GetOnlineWorkerSnapshots();
-    EXPECT_EQ(snapshots.size(), 5);
 }
 
 }  // namespace dcp

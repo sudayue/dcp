@@ -183,7 +183,6 @@ TEST(MasterEndToEndTest, CancelJob_EndToEnd) {
     const dcp::BellhopAdapter adapter(outputDir.string());
     dcp::WorkerRuntime workerRuntime("127.0.0.1:9203", "v1", &schedulerClient, adapter);
     workerRuntime.Register();
-    workerRuntime.SendHeartbeat();
 
     // 提交作业
     brpc::Controller submitCntl;
@@ -254,7 +253,6 @@ TEST(MasterEndToEndTest, MultiStrategyShard_EndToEnd) {
     const dcp::BellhopAdapter adapter(outputDir.string());
     dcp::WorkerRuntime workerRuntime("127.0.0.1:9204", "v1", &schedulerClient, adapter);
     workerRuntime.Register();
-    workerRuntime.SendHeartbeat();
 
     // 提交多策略分片作业
     brpc::Controller submitCntl;
@@ -314,7 +312,6 @@ TEST(MasterEndToEndTest, ManualStrategy_EndToEnd) {
     const dcp::BellhopAdapter adapter(outputDir.string());
     dcp::WorkerRuntime workerRuntime("127.0.0.1:9205", "v1", &schedulerClient, adapter);
     workerRuntime.Register();
-    workerRuntime.SendHeartbeat();
 
     // 提交手动策略作业（不分片）
     brpc::Controller submitCntl;

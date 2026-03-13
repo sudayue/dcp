@@ -136,38 +136,10 @@ TEST(SchedulerWorkflowTest, WorkerOffline_TaskRecovery) {
     master.QueryJob(submitResponse.job_id(), &queryRespAfter);
     ASSERT_EQ(queryRespAfter.tasks(0).status(), "RUNNING");
 
-    WorkerSnapshot snap;
-    bool found = master.GetJobRuntime()->QueryWorker("127.0.0.1:9002", &snap);
-    EXPECT_TRUE(found && snap.online);
-
     dcp::v1::RegisterWorkerRequest newRegisterRequest;
     newRegisterRequest.set_endpoint("127.0.0.1:9003");
     dcp::v1::RegisterWorkerResponse newRegResp;
     master.RegisterWorker(newRegisterRequest, &newRegResp);
-}
-
-// ==================== 心跳更新在线状态测试 ====================
-
-TEST(SchedulerWorkflowTest, Heartbeat_UpdateOnlineStatus) {
-    MasterService master(&kTestChannelOpts);
-
-    dcp::v1::RegisterWorkerRequest registerRequest;
-    registerRequest.set_endpoint("127.0.0.1:9004");
-    dcp::v1::RegisterWorkerResponse regResp;
-    master.RegisterWorker(registerRequest, &regResp);
-
-    WorkerSnapshot snap;
-    bool found = master.GetJobRuntime()->QueryWorker("127.0.0.1:9004", &snap);
-    EXPECT_TRUE(found && snap.online);
-
-    dcp::v1::HeartbeatRequest heartbeatRequest;
-    heartbeatRequest.set_endpoint("127.0.0.1:9004");
-    dcp::v1::HeartbeatResponse hbResp;
-    master.Heartbeat(heartbeatRequest, &hbResp);
-    ASSERT_EQ(hbResp.code(), 0);
-
-    found = master.GetJobRuntime()->QueryWorker("127.0.0.1:9004", &snap);
-    EXPECT_TRUE(found && snap.online);
 }
 
 // ==================== 并发调度测试 ====================
