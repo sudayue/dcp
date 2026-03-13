@@ -333,7 +333,7 @@ curl -X POST http://localhost:8710/api/v1/jobs/bellhop-tl \
 #### 查询状态
 
 ```bash
-curl http://localhost:8710/api/v1/jobs/550e8400-e29b-41d4-a716-446655440000
+curl "http://localhost:8710/api/v1/jobs/status?job_id=550e8400-e29b-41d4-a716-446655440000"
 ```
 
 响应示例：
@@ -506,7 +506,7 @@ sudo ufw status
 cat config/workers.list
 
 # 查看任务详情
-curl http://localhost:8710/api/v1/jobs/{job_id}
+curl "http://localhost:8710/api/v1/jobs/status?job_id={job_id}"
 ```
 
 #### 问题：任务超时失败

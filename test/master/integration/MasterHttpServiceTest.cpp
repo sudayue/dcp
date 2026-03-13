@@ -174,7 +174,7 @@ TEST(MasterHttpServiceTest, QueryJob_Get) {
 
     // 查询作业
     brpc::Controller queryCntl;
-    queryCntl.http_request().uri() = "/api/v1/jobs/" + jobId;
+    queryCntl.http_request().uri() = "/api/v1/jobs/status?job_id=" + jobId;
     queryCntl.http_request().set_method(brpc::HTTP_METHOD_GET);
     ch.CallMethod(nullptr, &queryCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(queryCntl.Failed()) << queryCntl.ErrorText();
@@ -198,7 +198,7 @@ TEST(MasterHttpServiceTest, QueryJob_NotFound) {
     ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
 
     brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/v1/jobs/nonexistentjobid123";
+    cntl.http_request().uri() = "/api/v1/jobs/status?job_id=nonexistentjobid123";
     cntl.http_request().set_method(brpc::HTTP_METHOD_GET);
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
 

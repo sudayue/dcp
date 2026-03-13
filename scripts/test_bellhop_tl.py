@@ -133,7 +133,7 @@ class BellhopTLTester:
 
     def query_job(self, job_id: str) -> Dict[str, Any]:
         """查询任务状态"""
-        url = f"{self.base_url}/jobs/{job_id}"
+        url = f"{self.base_url}/jobs/status?job_id={job_id}"
         response = requests.get(url)
         
         if response.status_code != 200:

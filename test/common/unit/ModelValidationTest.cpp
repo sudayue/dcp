@@ -1,9 +1,9 @@
 /**
  * @file ModelValidationTest.cpp
- * @brief JobModel 状态枚举和数据结构单元测试
+ * @brief JobModel 状态枚举单元测试
  *
- * 测试 TaskStatus、JobStatus 枚举以及 WorkerSnapshot 数据结构的完整性。
- * TaskSnapshot 和 JobSnapshot 已移除，查询结果通过 protobuf 类型返回。
+ * 测试 TaskStatus、JobStatus 枚举的完整性。
+ * 查询结果通过 protobuf 类型返回。
  */
 
 #include <gtest/gtest.h>
@@ -81,29 +81,6 @@ TEST(ModelValidationTest, JobStatus_CancelingStateExists) {
 TEST(ModelValidationTest, JobStatus_CanceledStateExists) {
     JobStatus canceled = JobStatus::kCanceled;
     EXPECT_EQ(JobStatusToString(canceled), "CANCELED");
-}
-
-// ==================== WorkerSnapshot 结构测试 ====================
-
-TEST(ModelValidationTest, WorkerSnapshot_FieldsComplete) {
-    WorkerSnapshot worker;
-    worker.endpoint = "127.0.0.1:8080";
-    worker.online = true;
-    worker.lastHeartbeatMs = 1000000;
-
-    EXPECT_EQ(worker.endpoint, "127.0.0.1:8080");
-    EXPECT_TRUE(worker.online);
-    EXPECT_EQ(worker.lastHeartbeatMs, 1000000);
-}
-
-TEST(ModelValidationTest, WorkerSnapshot_OnlineOfflineState) {
-    WorkerSnapshot worker1;
-    worker1.online = true;
-    EXPECT_TRUE(worker1.online);
-
-    WorkerSnapshot worker2;
-    worker2.online = false;
-    EXPECT_FALSE(worker2.online);
 }
 
 // ==================== 状态机转换合法性验证 ====================

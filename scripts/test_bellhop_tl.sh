@@ -156,7 +156,7 @@ submit_job() {
 # 查询任务状态
 query_job() {
     local job_id="$1"
-    local url="http://${HOST}:${PORT}/api/v1/jobs/${job_id}"
+    local url="http://${HOST}:${PORT}/api/v1/jobs/status?job_id=${job_id}"
     
     curl -s "${url}"
 }

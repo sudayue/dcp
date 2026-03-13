@@ -129,7 +129,7 @@ Content-Type: application/json
 ### 查询任务状态
 
 ```bash
-GET /api/v1/jobs/{jobId}
+GET /api/v1/jobs/status?job_id={jobId}
 ```
 
 **响应**：

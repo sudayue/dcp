@@ -3,7 +3,6 @@
  * @brief 冒烟测试
  *
  * 验证核心组件可正常工作。
- * SimpleError 已移除，改用 ErrorCode 和 protobuf 错误模式。
  */
 
 #include "model/JobModel.h"
@@ -24,14 +23,4 @@ TEST(SmokeTest, JobStatusToStringWorks) {
     EXPECT_EQ(dcp::JobStatusToString(dcp::JobStatus::kPending), "PENDING");
     EXPECT_EQ(dcp::JobStatusToString(dcp::JobStatus::kRunning), "RUNNING");
     EXPECT_EQ(dcp::JobStatusToString(dcp::JobStatus::kSuccess), "SUCCESS");
-}
-
-TEST(SmokeTest, WorkerSnapshotWorks) {
-    dcp::WorkerSnapshot snap;
-    snap.endpoint = "127.0.0.1:8080";
-    snap.online = true;
-    snap.lastHeartbeatMs = 0;
-
-    EXPECT_EQ(snap.endpoint, "127.0.0.1:8080");
-    EXPECT_TRUE(snap.online);
 }

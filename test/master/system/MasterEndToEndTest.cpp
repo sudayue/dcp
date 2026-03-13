@@ -141,7 +141,7 @@ TEST(MasterEndToEndTest, Http_SubmitAndQuery_Job) {
 
     // HTTP 查询作业状态
     brpc::Controller queryCntl;
-    queryCntl.http_request().uri() = "/api/v1/jobs/" + jobId;
+    queryCntl.http_request().uri() = "/api/v1/jobs/status?job_id=" + jobId;
     queryCntl.http_request().set_method(brpc::HTTP_METHOD_GET);
     httpChannel.CallMethod(nullptr, &queryCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(queryCntl.Failed()) << queryCntl.ErrorText();
@@ -207,7 +207,7 @@ TEST(MasterEndToEndTest, CancelJob_EndToEnd) {
 
     // 验证作业状态：取消成功则为 CANCELED/CANCELING；Worker 过快完成则可能已 SUCCESS
     brpc::Controller queryCntl;
-    queryCntl.http_request().uri() = "/api/v1/jobs/" + jobId;
+    queryCntl.http_request().uri() = "/api/v1/jobs/status?job_id=" + jobId;
     queryCntl.http_request().set_method(brpc::HTTP_METHOD_GET);
     httpChannel.CallMethod(nullptr, &queryCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(queryCntl.Failed()) << queryCntl.ErrorText();
@@ -272,7 +272,7 @@ TEST(MasterEndToEndTest, MultiStrategyShard_EndToEnd) {
 
     // 验证作业已创建
     brpc::Controller queryCntl;
-    queryCntl.http_request().uri() = "/api/v1/jobs/" + jobId;
+    queryCntl.http_request().uri() = "/api/v1/jobs/status?job_id=" + jobId;
     queryCntl.http_request().set_method(brpc::HTTP_METHOD_GET);
     httpChannel.CallMethod(nullptr, &queryCntl, nullptr, nullptr, nullptr);
     
@@ -332,7 +332,7 @@ TEST(MasterEndToEndTest, ManualStrategy_EndToEnd) {
 
     // 验证作业已创建
     brpc::Controller queryCntl;
-    queryCntl.http_request().uri() = "/api/v1/jobs/" + jobId;
+    queryCntl.http_request().uri() = "/api/v1/jobs/status?job_id=" + jobId;
     queryCntl.http_request().set_method(brpc::HTTP_METHOD_GET);
     httpChannel.CallMethod(nullptr, &queryCntl, nullptr, nullptr, nullptr);
     

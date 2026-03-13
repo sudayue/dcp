@@ -29,17 +29,17 @@ TEST(CancelFlowTest, CancelJob_AfterSubmit) {
 
     // 任务立即分发，故作业为 RUNNING
     dcp::v1::QueryJobResponse queryResponse;
-    master.QueryJob(submitResponse.job_id(), &queryResponse);
+    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryResponse);
     EXPECT_EQ(queryResponse.status(), "RUNNING");
 
     dcp::v1::CancelJobResponse cancelResponse;
-    master.CancelJob(submitResponse.job_id(), "user cancel", &cancelResponse);
+    master.GetJobRuntime()->CancelJob(submitResponse.job_id(), &cancelResponse);
     EXPECT_EQ(cancelResponse.code(), 0);
     EXPECT_TRUE(cancelResponse.accepted());
 
     // RUNNING tasks become CANCELING, job becomes CANCELING
     dcp::v1::QueryJobResponse queryAfterCancel;
-    master.QueryJob(submitResponse.job_id(), &queryAfterCancel);
+    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryAfterCancel);
     EXPECT_TRUE(queryAfterCancel.status() == "CANCELING" ||
                 queryAfterCancel.status() == "CANCELED");
 }
@@ -52,12 +52,12 @@ TEST(CancelFlowTest, CancelRunningJob) {
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::CancelJobResponse cancelResponse;
-    master.CancelJob(submitResponse.job_id(), "cancel running", &cancelResponse);
+    master.GetJobRuntime()->CancelJob(submitResponse.job_id(), &cancelResponse);
     EXPECT_EQ(cancelResponse.code(), 0);
     EXPECT_TRUE(cancelResponse.accepted());
 
     dcp::v1::QueryJobResponse queryAfterCancel;
-    master.QueryJob(submitResponse.job_id(), &queryAfterCancel);
+    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryAfterCancel);
     EXPECT_TRUE(queryAfterCancel.status() == "CANCELING" ||
                 queryAfterCancel.status() == "CANCELED");
 }
@@ -70,7 +70,7 @@ TEST(CancelFlowTest, CancelCompletedJob_Error) {
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::QueryJobResponse queryResp;
-    master.QueryJob(submitResponse.job_id(), &queryResp);
+    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryResp);
     ASSERT_EQ(queryResp.tasks_size(), 2);
 
     for (int i = 0; i < queryResp.tasks_size(); ++i) {
@@ -79,11 +79,11 @@ TEST(CancelFlowTest, CancelCompletedJob_Error) {
     }
 
     dcp::v1::QueryJobResponse queryCompleted;
-    master.QueryJob(submitResponse.job_id(), &queryCompleted);
+    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryCompleted);
     EXPECT_EQ(queryCompleted.status(), "SUCCESS");
 
     dcp::v1::CancelJobResponse cancelResponse;
-    master.CancelJob(submitResponse.job_id(), "cancel completed", &cancelResponse);
+    master.GetJobRuntime()->CancelJob(submitResponse.job_id(), &cancelResponse);
     EXPECT_NE(cancelResponse.code(), 0);
     EXPECT_FALSE(cancelResponse.accepted());
 }
@@ -96,14 +96,14 @@ TEST(CancelFlowTest, CancelJob_Twice) {
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::CancelJobResponse cancel1;
-    master.CancelJob(submitResponse.job_id(), "first", &cancel1);
+    master.GetJobRuntime()->CancelJob(submitResponse.job_id(), &cancel1);
     EXPECT_EQ(cancel1.code(), 0);
     EXPECT_TRUE(cancel1.accepted());
 
     // 第二次取消：作业为 CANCELING。剩余 CANCELING 任务不再匹配可取消状态（非 PENDING/RUNNING），
     // 故 canceled_task_count 与 running_task_count 均为 0。取消仍"成功"因为作业尚未进入终态
     dcp::v1::CancelJobResponse cancel2;
-    master.CancelJob(submitResponse.job_id(), "second", &cancel2);
+    master.GetJobRuntime()->CancelJob(submitResponse.job_id(), &cancel2);
     // 第二次取消仍应被接受（作业为 CANCELING，非终态）
     EXPECT_EQ(cancel2.code(), 0);
 }
@@ -112,7 +112,7 @@ TEST(CancelFlowTest, CancelJob_NotFound) {
     MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::CancelJobResponse cancelResponse;
-    master.CancelJob("nonexistentjobid123", "cancel non-existent", &cancelResponse);
+    master.GetJobRuntime()->CancelJob("nonexistentjobid123", &cancelResponse);
     EXPECT_EQ(cancelResponse.code(), 1002);
     EXPECT_FALSE(cancelResponse.accepted());
 }
@@ -125,10 +125,10 @@ TEST(CancelFlowTest, CancelJob_TaskStatusTransition) {
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::CancelJobResponse cancelResp;
-    master.CancelJob(submitResponse.job_id(), "cancel for status test", &cancelResp);
+    master.GetJobRuntime()->CancelJob(submitResponse.job_id(), &cancelResp);
 
     dcp::v1::QueryJobResponse queryAfterCancel;
-    master.QueryJob(submitResponse.job_id(), &queryAfterCancel);
+    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryAfterCancel);
 
     for (int i = 0; i < queryAfterCancel.tasks_size(); ++i) {
         const auto& taskStatus = queryAfterCancel.tasks(i).status();
@@ -144,10 +144,10 @@ TEST(CancelFlowTest, CancelJob_NoMoreTaskCompetition) {
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::CancelJobResponse cancelResp;
-    master.CancelJob(submitResponse.job_id(), "cancel to stop dispatching", &cancelResp);
+    master.GetJobRuntime()->CancelJob(submitResponse.job_id(), &cancelResp);
 
     dcp::v1::QueryJobResponse verifyResp;
-    master.QueryJob(submitResponse.job_id(), &verifyResp);
+    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &verifyResp);
     for (int i = 0; i < verifyResp.tasks_size(); ++i) {
         const auto& taskStatus = verifyResp.tasks(i).status();
         EXPECT_TRUE(taskStatus == "CANCELED" || taskStatus == "CANCELING");
@@ -162,10 +162,10 @@ TEST(CancelFlowTest, CancelJob_Statistics) {
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::CancelJobResponse cancelResp;
-    master.CancelJob(submitResponse.job_id(), "cancel for stats", &cancelResp);
+    master.GetJobRuntime()->CancelJob(submitResponse.job_id(), &cancelResp);
 
     dcp::v1::QueryJobResponse queryResponse;
-    master.QueryJob(submitResponse.job_id(), &queryResponse);
+    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryResponse);
 
     EXPECT_EQ(queryResponse.task_total(), 2);
     // 提交后任务为 RUNNING，取消使其变为 CANCELING

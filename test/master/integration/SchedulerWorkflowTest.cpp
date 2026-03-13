@@ -37,7 +37,7 @@ static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 
 std::string GetFirstTaskIdFromService(MasterServiceImpl& master, const std::string& jobId) {
     dcp::v1::QueryJobResponse queryResp;
-    master.QueryJob(jobId, &queryResp);
+    master.GetJobRuntime()->QueryJob(jobId, &queryResp);
     if (queryResp.tasks_size() > 0) {
         return queryResp.tasks(0).task_id();
     }
@@ -65,7 +65,7 @@ TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
     master.GetJobRuntime()->SetTaskRunning(taskId);
 
     dcp::v1::QueryJobResponse queryResponse;
-    master.QueryJob(submitResponse.job_id(), &queryResponse);
+    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryResponse);
     ASSERT_EQ(queryResponse.code(), 0);
     EXPECT_EQ(queryResponse.status(), "RUNNING");
 }
@@ -92,7 +92,7 @@ TEST(SchedulerWorkflowTest, MultipleWorkers_ShardedJob) {
     ASSERT_EQ(respB.code(), 0);
 
     dcp::v1::QueryJobResponse queryResponse;
-    master.QueryJob(submitResponse.job_id(), &queryResponse);
+    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryResponse);
     // freqs=2, srcDepths=1, angles=1 -> 笛卡尔积 = 2*1*1 = 2个分片
     ASSERT_EQ(queryResponse.tasks_size(), 2);
 
@@ -106,7 +106,7 @@ TEST(SchedulerWorkflowTest, MultipleWorkers_ShardedJob) {
     EXPECT_EQ(taskIds.size(), 2U);
 
     dcp::v1::QueryJobResponse finalQueryResponse;
-    master.QueryJob(submitResponse.job_id(), &finalQueryResponse);
+    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &finalQueryResponse);
     ASSERT_EQ(finalQueryResponse.code(), 0);
     EXPECT_EQ(finalQueryResponse.task_total(), 2);
     EXPECT_EQ(finalQueryResponse.status(), "RUNNING");
@@ -127,12 +127,12 @@ TEST(SchedulerWorkflowTest, WorkerOffline_TaskRecovery) {
     master.RegisterWorker(registerRequest, &regResp);
 
     dcp::v1::QueryJobResponse queryResp;
-    master.QueryJob(submitResponse.job_id(), &queryResp);
+    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryResp);
 
     master.GetJobRuntime()->SetTaskRunning(queryResp.tasks(0).task_id());
 
     dcp::v1::QueryJobResponse queryRespAfter;
-    master.QueryJob(submitResponse.job_id(), &queryRespAfter);
+    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryRespAfter);
     ASSERT_EQ(queryRespAfter.tasks(0).status(), "RUNNING");
 
     dcp::v1::RegisterWorkerRequest newRegisterRequest;
@@ -160,7 +160,7 @@ TEST(SchedulerWorkflowTest, Concurrent_WorkerRegistration) {
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::v1::QueryJobResponse queryResp;
-    master.QueryJob(submitResp.job_id(), &queryResp);
+    master.GetJobRuntime()->QueryJob(submitResp.job_id(), &queryResp);
 
     // freqs=2, srcDepths=1, angles=1 -> 笛卡尔积 = 2*1*1 = 2个分片
     int totalTasksAssigned = 0;

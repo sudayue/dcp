@@ -85,7 +85,7 @@ TEST(MasterServiceTest, QueryJob_DelegatesToStore) {
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::v1::QueryJobResponse queryResp;
-    master.QueryJob(submitResp.job_id(), &queryResp);
+    master.GetJobRuntime()->QueryJob(submitResp.job_id(), &queryResp);
     EXPECT_EQ(queryResp.code(), 0);
     EXPECT_EQ(queryResp.job_id(), submitResp.job_id());
 }
@@ -94,7 +94,7 @@ TEST(MasterServiceTest, QueryJob_NotFound) {
     MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::QueryJobResponse queryResp;
-    master.QueryJob("non-existent-job", &queryResp);
+    master.GetJobRuntime()->QueryJob("non-existent-job", &queryResp);
     EXPECT_EQ(queryResp.code(), 1002);
 }
 
@@ -107,7 +107,7 @@ TEST(MasterServiceTest, CancelJob_DelegatesToStore) {
     master.SubmitJob(kDefaultInputPayload, &submitResp);
 
     dcp::v1::CancelJobResponse cancelResp;
-    master.CancelJob(submitResp.job_id(), "user requested cancel", &cancelResp);
+    master.GetJobRuntime()->CancelJob(submitResp.job_id(), &cancelResp);
     EXPECT_EQ(cancelResp.code(), 0);
 }
 
@@ -115,7 +115,7 @@ TEST(MasterServiceTest, CancelJob_NotFound) {
     MasterServiceImpl master(&kTestChannelOpts);
 
     dcp::v1::CancelJobResponse cancelResp;
-    master.CancelJob("non-existent-job", "cancel test", &cancelResp);
+    master.GetJobRuntime()->CancelJob("non-existent-job", &cancelResp);
     EXPECT_EQ(cancelResp.code(), 1002);
 }
 
@@ -173,7 +173,7 @@ TEST(MasterServiceTest, ConcurrentSubmitAndQuery) {
     // 验证所有作业都可以查询
     for (const auto& jobId : jobIds) {
         dcp::v1::QueryJobResponse queryResp;
-        master.QueryJob(jobId, &queryResp);
+        master.GetJobRuntime()->QueryJob(jobId, &queryResp);
         EXPECT_EQ(queryResp.code(), 0);
         EXPECT_EQ(queryResp.job_id(), jobId);
     }

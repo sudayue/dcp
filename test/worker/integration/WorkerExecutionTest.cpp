@@ -61,7 +61,7 @@ TEST(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::QueryJobResponse queryResponse;
-    master.QueryJob(submitResponse.job_id(), &queryResponse);
+    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryResponse);
 
     ASSERT_EQ(queryResponse.code(), 0);
     EXPECT_TRUE(queryResponse.status() == "RUNNING" || queryResponse.status() == "PENDING");
@@ -77,7 +77,7 @@ TEST(WorkerExecutionTest, MultiTaskJobCanBeCreated) {
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::QueryJobResponse queryResponse;
-    master.QueryJob(submitResponse.job_id(), &queryResponse);
+    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryResponse);
 
     ASSERT_EQ(queryResponse.code(), 0);
     // freqs=2, srcDepths=1, angles=1 -> 笛卡尔积 = 2*1*1 = 2个分片

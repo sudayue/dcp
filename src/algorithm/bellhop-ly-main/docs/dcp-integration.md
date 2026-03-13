@@ -8,7 +8,7 @@
 ┌─────────────────────────────────────────────────────────┐
 │                     DCP Manager                          │
 │  HTTP API: POST /api/v1/jobs/bellhop-tl                 │
-│            GET /api/v1/jobs/{jobId}                     │
+│            GET /api/v1/jobs/status?job_id={jobId}       │
 └───────────────────────┬─────────────────────────────────┘
                         │ brpc RPC (southbound)
                         ▼

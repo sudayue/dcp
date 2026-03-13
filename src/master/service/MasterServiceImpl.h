@@ -44,13 +44,8 @@ struct DispatchChannelOptions {
  */
 class MasterServiceImpl : public dcp::v1::MasterHttpService, public WorkerSchedulerApi {
 public:
-    explicit MasterServiceImpl(
-        const std::string& outputDir = "./outputs",
-        int retentionHours = 24,
-        const DispatchChannelOptions* channelOpts = nullptr);
-
-    /** @brief 简化构造，仅指定 Channel 配置（供测试使用） */
-    explicit MasterServiceImpl(const DispatchChannelOptions* channelOpts);
+    /** @brief 构造函数，配置从 gflags 读取，channelOpts 可覆盖 Channel 相关配置 */
+    explicit MasterServiceImpl(const DispatchChannelOptions* channelOpts = nullptr);
 
     ~MasterServiceImpl();
 
@@ -112,17 +107,6 @@ public:
      */
     void SubmitJob(const std::string& inputPayload,
                    dcp::v1::SubmitJobResponse* response);
-
-    /**
-     * @brief 查询作业（供测试和直接调用）
-     */
-    void QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response);
-
-    /**
-     * @brief 取消作业（供测试和直接调用）
-     */
-    void CancelJob(const std::string& jobId, const std::string& reason,
-                   dcp::v1::CancelJobResponse* response);
 
 private:
     struct TaskDispatchCtx {

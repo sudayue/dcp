@@ -52,7 +52,6 @@ BellhopAdapter::BellhopAdapter(const std::string& defaultOutputDir)
  *
  * 错误码说明：
  * - 1001: JSON 解析失败
- * - 2001: 强制失败（测试用）
  * - 2002: Bellhop 运行或 TL 加载失败
  * - 2003: 结果导出失败
  */
@@ -63,16 +62,6 @@ BellhopRunResult BellhopAdapter::RunTask(const std::string& taskId, const std::s
     // 步骤1: 解析 JSON 负载
     if (!FromJson(taskId, payloadJson, context, errorDetail)) {
         return BellhopRunResult{false, 1001, errorDetail, ""};
-    }
-
-    // 预留一个可控失败注入点，便于单测覆盖失败链路。
-    try {
-        auto j = nlohmann::json::parse(payloadJson);
-        if (j.value("force_fail", false)) {
-            return BellhopRunResult{false, 2001, "bellhop mock failed by force_fail", ""};
-        }
-    } catch (...) {
-        // 忽略解析错误，继续执行
     }
 
     // 步骤2: 执行 Bellhop 并加载 TL 结果

@@ -9,6 +9,7 @@
 
 #include <memory>
 
+#include <gflags/gflags.h>
 #include <bthread/bthread.h>
 #include <brpc/channel.h>
 #include <brpc/closure_guard.h>
@@ -23,18 +24,6 @@
 namespace dcp {
 
 namespace {
-
-bool StartsWith(const std::string& text, const std::string& prefix) {
-    return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
-}
-
-std::string TrimSlash(const std::string& text) {
-    std::size_t begin = 0;
-    while (begin < text.size() && text[begin] == '/') ++begin;
-    std::size_t end = text.size();
-    while (end > begin && text[end - 1] == '/') --end;
-    return text.substr(begin, end - begin);
-}
 
 int ErrorCodeToHttpStatus(int code) {
     switch (static_cast<ErrorCode>(code)) {
@@ -51,31 +40,37 @@ int ErrorCodeToHttpStatus(int code) {
 
 }  // namespace
 
+// ==================== gflags ====================
+
+DEFINE_string(master_output_dir, "./outputs", "Output directory for job results");
+DEFINE_int32(master_retention_hours, 24, "Result retention hours for cleanup");
+DEFINE_string(workers_list, "./config/workers.list", "Path to workers list file");
+DEFINE_int32(channel_connect_timeout_ms, 3000, "Dispatch channel connect timeout (ms)");
+DEFINE_int32(channel_timeout_ms, 120000, "Dispatch channel RPC timeout (ms)");
+DEFINE_int32(channel_max_retry, 3, "Dispatch channel max retry count");
+
 // ==================== 构造/析构 ====================
 
-MasterServiceImpl::MasterServiceImpl(
-    const std::string& outputDir,
-    int retentionHours,
-    const DispatchChannelOptions* channelOpts)
+MasterServiceImpl::MasterServiceImpl(const DispatchChannelOptions* channelOpts)
     : m_jobRuntime(std::make_unique<JobRuntime>()),
-      m_resultCleanup(outputDir, retentionHours) {
-    if (!m_jobRuntime->Init("./config/workers.list")) {
-        LOG(ERROR) << "Failed to initialize JobRuntime: ./config/workers.list";
+      m_resultCleanup(FLAGS_master_output_dir, FLAGS_master_retention_hours) {
+    if (!m_jobRuntime->Init(FLAGS_workers_list)) {
+        LOG(ERROR) << "Failed to initialize JobRuntime: " << FLAGS_workers_list;
     }
 
     DispatchChannelOptions opts;
+    opts.connectTimeoutMs = FLAGS_channel_connect_timeout_ms;
+    opts.timeoutMs = FLAGS_channel_timeout_ms;
+    opts.maxRetry = FLAGS_channel_max_retry;
     if (channelOpts != nullptr) {
         opts = *channelOpts;
     }
-    if (!InitChannel("./config/workers.list", "rr",
+    if (!InitChannel(FLAGS_workers_list, "rr",
                     opts.connectTimeoutMs, opts.timeoutMs, opts.maxRetry)) {
         LOG(ERROR) << "Failed to initialize dispatch channel";
     }
     LOG(INFO) << "MasterServiceImpl started";
 }
-
-MasterServiceImpl::MasterServiceImpl(const DispatchChannelOptions* channelOpts)
-    : MasterServiceImpl("./outputs", 24, channelOpts) {}
 
 MasterServiceImpl::~MasterServiceImpl() {
     while (m_runningBthreads.load() > 0) {
@@ -261,27 +256,6 @@ void MasterServiceImpl::SubmitJob(const std::string& inputPayload,
     }
 }
 
-void MasterServiceImpl::QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response) {
-    if (jobId.empty()) {
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message("job_id is required");
-        return;
-    }
-    m_jobRuntime->QueryJob(jobId, response);
-}
-
-void MasterServiceImpl::CancelJob(const std::string& jobId, const std::string& reason,
-                                      dcp::v1::CancelJobResponse* response) {
-    (void)reason;
-    if (jobId.empty()) {
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message("job_id is required");
-        response->set_accepted(false);
-        return;
-    }
-    m_jobRuntime->CancelJob(jobId, response);
-}
-
 // ==================== WorkerSchedulerApi 实现 ====================
 
 void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
@@ -345,15 +319,19 @@ void MasterServiceImpl::QueryJob(
     }
 
     std::string jobId = request->job_id();
-    if (cntl->has_http_request() && jobId.empty()) {
-        const std::string path = cntl->http_request().uri().path();
-        const std::string prefix = "/api/v1/jobs/";
-        if (StartsWith(path, prefix)) {
-            jobId = TrimSlash(path.substr(prefix.size()));
+    if (jobId.empty() && cntl->has_http_request()) {
+        const std::string* q = cntl->http_request().uri().GetQuery("job_id");
+        if (q != nullptr && !q->empty()) {
+            jobId = *q;
         }
     }
 
-    QueryJob(jobId, response);
+    if (jobId.empty()) {
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message("job_id is required");
+    } else {
+        m_jobRuntime->QueryJob(jobId, response);
+    }
 
     if (cntl->has_http_request() && response->code() != 0) {
         cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
@@ -375,7 +353,14 @@ void MasterServiceImpl::CancelJob(
         return;
     }
 
-    CancelJob(request->job_id(), request->reason(), response);
+    std::string jobId = request->job_id();
+    if (jobId.empty()) {
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message("job_id is required");
+        response->set_accepted(false);
+    } else {
+        m_jobRuntime->CancelJob(jobId, response);
+    }
 
     if (cntl->has_http_request() && response->code() != 0) {
         cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));

@@ -3,6 +3,7 @@
   "NumThreads": 1,
   "RunType": "Coherent",
   "BeamType": "B",
+  "Box": { "r": 15.0, "z": 600.0 },
   "SrcDepth": [50.0],
   "RecvDepth": {
     "Start": 0.0,

@@ -85,19 +85,8 @@ if [[ "${READY}" != "1" ]]; then
 fi
 
 echo "[2/5] Submit bellhop-tl job"
-SUBMIT_BODY="$(cat <<'JSON'
-{
-  "jobName": "http-smoke-case",
-  "priority": 1,
-  "mode": "C",
-  "inputType": "json",
-  "inputPayload": {
-    "jobName": "http-smoke-case"
-  },
-  "shardCount": 1
-}
-JSON
-)"
+# input_payload 必须为 JSON 字符串（与 test_bellhop_tl.sh 一致）
+SUBMIT_BODY='{"input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"}'
 SUBMIT_RESP="$(curl -sS -X POST "${BASE_URL}/api/v1/jobs/bellhop-tl" \
     -H 'Content-Type: application/json' \
     -H 'X-Request-Id: req-http-smoke-submit' \
@@ -105,7 +94,10 @@ SUBMIT_RESP="$(curl -sS -X POST "${BASE_URL}/api/v1/jobs/bellhop-tl" \
 
 echo "submit response: ${SUBMIT_RESP}"
 
-JOB_ID="$(echo "${SUBMIT_RESP}" | sed -n 's/.*"jobId":"\([^"]*\)".*/\1/p')"
+JOB_ID="$(echo "${SUBMIT_RESP}" | sed -n 's/.*"job_id":"\([^"]*\)".*/\1/p')"
+if [[ -z "${JOB_ID}" ]]; then
+    JOB_ID="$(echo "${SUBMIT_RESP}" | sed -n 's/.*"jobId":"\([^"]*\)".*/\1/p')"
+fi
 if [[ -z "${JOB_ID}" ]]; then
     echo "failed to parse jobId from submit response" >&2
     exit 1
@@ -114,12 +106,12 @@ fi
 echo "[3/5] Parsed jobId=${JOB_ID}"
 
 echo "[4/5] Query job"
-QUERY_RESP="$(curl -sS -X GET "${BASE_URL}/api/v1/jobs/${JOB_ID}" \
+QUERY_RESP="$(curl -sS -X GET "${BASE_URL}/api/v1/jobs/status?job_id=${JOB_ID}" \
     -H 'X-Request-Id: req-http-smoke-query')"
 
 echo "query response: ${QUERY_RESP}"
 
-if ! echo "${QUERY_RESP}" | grep -q '"jobId":"'"${JOB_ID}"'"'; then
+if ! echo "${QUERY_RESP}" | grep -qE '"job_id":"'"${JOB_ID}"'"|"jobId":"'"${JOB_ID}"'"'; then
     echo "query response does not contain expected jobId" >&2
     exit 1
 fi

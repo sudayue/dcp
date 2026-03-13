@@ -29,13 +29,13 @@ namespace dcp {
  * 路由规则：
  * - /api/v1/jobs/bellhop-tl => SubmitJob（提交 Bellhop-TL 作业）
  * - /api/v1/jobs/cancel => CancelJob（取消作业）
- * - /api/v1/jobs/{jobId} => QueryJob（查询作业，{jobId} 为作业 ID 占位符）
+ * - /api/v1/jobs/status => QueryJob（查询作业，job_id 通过 Query 参数或 Body 传递）
  * - /api/v1/maintenance/cleanup => CleanupResults（清理过期结果）
  */
 static const char* kRestfulMapping =
     "/api/v1/jobs/bellhop-tl => SubmitJob, "
     "/api/v1/jobs/cancel => CancelJob, "
-    "/api/v1/jobs/* => QueryJob, "
+    "/api/v1/jobs/status => QueryJob, "
     "/api/v1/maintenance/cleanup => CleanupResults";
 
 /**
@@ -50,7 +50,7 @@ static const char* kRestfulMapping =
  */
 MasterApp::MasterApp(int port, const DispatchChannelOptions* channelOpts)
     : m_port(port)
-    , m_masterServiceImpl(std::make_unique<MasterServiceImpl>("./outputs", 24, channelOpts)) {}
+    , m_masterServiceImpl(std::make_unique<MasterServiceImpl>(channelOpts)) {}
 
 /**
  * @brief 析构函数

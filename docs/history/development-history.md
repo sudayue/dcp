@@ -69,7 +69,7 @@
 
 **HTTP 接口**
 - `POST /api/v1/jobs/bellhop-tl`: 提交作业
-- `GET /api/v1/jobs/{jobId}`: 查询状态
+- `GET /api/v1/jobs/status?job_id={jobId}`: 查询状态
 
 ---
 
