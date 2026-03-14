@@ -49,7 +49,7 @@ std::string GetFirstTaskIdFromService(MasterServiceImpl& master, const std::stri
 // ==================== 单 Worker 调度流程测试 ====================
 
 TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
-    MasterServiceImpl master(&kTestChannelOpts);
+    MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob(kSchedulerTestPayload, &submitResponse);
@@ -73,7 +73,7 @@ TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
 // ==================== 多 Worker 分片测试 ====================
 
 TEST(SchedulerWorkflowTest, MultipleWorkers_ShardedJob) {
-    MasterServiceImpl master(&kTestChannelOpts);
+    MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob(kSchedulerTestPayload, &submitResponse);
@@ -115,7 +115,7 @@ TEST(SchedulerWorkflowTest, MultipleWorkers_ShardedJob) {
 // ==================== Worker 失联恢复测试 ====================
 
 TEST(SchedulerWorkflowTest, WorkerOffline_TaskRecovery) {
-    MasterServiceImpl master(&kTestChannelOpts);
+    MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob(kSchedulerTestPayload, &submitResponse);
@@ -144,7 +144,7 @@ TEST(SchedulerWorkflowTest, WorkerOffline_TaskRecovery) {
 // ==================== 并发调度测试 ====================
 
 TEST(SchedulerWorkflowTest, Concurrent_WorkerRegistration) {
-    MasterServiceImpl master(&kTestChannelOpts);
+    MasterServiceImpl master(kTestChannelOpts);
 
     for (int i = 0; i < 5; ++i) {
         dcp::v1::RegisterWorkerRequest request;

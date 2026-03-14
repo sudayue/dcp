@@ -59,14 +59,18 @@ namespace dcp {
 class MasterApp {
 public:
     /**
-     * @brief 构造函数
-     *
-     * 创建 MasterServiceImpl 和 brpc::Server。
+     * @brief 构造函数，使用 gflags 默认 Channel 配置
      *
      * @param port 监听端口，默认为 8710
-     * @param channelOpts 分发 Channel 配置，nullptr 使用生产默认
      */
-    explicit MasterApp(int port = 8710, const DispatchChannelOptions* channelOpts = nullptr);
+    explicit MasterApp(int port = 8710);
+    /**
+     * @brief 构造函数，使用指定 Channel 配置
+     *
+     * @param port 监听端口
+     * @param channelOpts 分发 Channel 配置
+     */
+    explicit MasterApp(int port, const DispatchChannelOptions& channelOpts);
 
     /**
      * @brief 析构函数
@@ -127,10 +131,10 @@ private:
      */
     std::string ResolveListenAddress(const std::string& listenAddress) const;
 
-    std::atomic<bool> m_started{false};                              ///< 启动状态标志
-    int m_port {8710};                                                ///< 监听端口
-    std::unique_ptr<MasterServiceImpl> m_masterServiceImpl;          ///< 统一服务适配器(HTTP + RPC)
-    std::unique_ptr<brpc::Server> m_server = std::make_unique<brpc::Server>();  ///< brpc 服务器
+    int m_port {8710};                                                                              ///< 监听端口
+    std::atomic<bool> m_started{false};                                                             ///< 启动状态标志
+    std::unique_ptr<brpc::Server> m_server = std::make_unique<brpc::Server>();                      ///< brpc 服务器
+    std::unique_ptr<MasterServiceImpl> m_masterServiceImpl = std::make_unique<MasterServiceImpl>(); ///< 统一服务适配器(HTTP + RPC)
 };
 
 }  // namespace dcp

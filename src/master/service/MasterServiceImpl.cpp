@@ -15,11 +15,11 @@
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 #include <brpc/http_status_code.h>
-#include <butil/logging.h>
 #include <nlohmann/json.hpp>
 
 #include "model/JobModel.h"
 #include "policy/ShardPolicy.h"
+#include "utils/log.h"
 
 namespace dcp {
 
@@ -27,14 +27,14 @@ namespace {
 
 int ErrorCodeToHttpStatus(int code) {
     switch (static_cast<ErrorCode>(code)) {
-        case ErrorCode::kOk:            return brpc::HTTP_STATUS_OK;
-        case ErrorCode::kInvalidArgument: return brpc::HTTP_STATUS_BAD_REQUEST;
-        case ErrorCode::kNotFound:      return brpc::HTTP_STATUS_NOT_FOUND;
-        case ErrorCode::kConflict:      return brpc::HTTP_STATUS_CONFLICT;
-        case ErrorCode::kUnavailable:   return brpc::HTTP_STATUS_SERVICE_UNAVAILABLE;
-        case ErrorCode::kTimeout:       return brpc::HTTP_STATUS_REQUEST_TIMEOUT;
+        case ErrorCode::kOk:                return brpc::HTTP_STATUS_OK;
+        case ErrorCode::kInvalidArgument:   return brpc::HTTP_STATUS_BAD_REQUEST;
+        case ErrorCode::kNotFound:          return brpc::HTTP_STATUS_NOT_FOUND;
+        case ErrorCode::kConflict:          return brpc::HTTP_STATUS_CONFLICT;
+        case ErrorCode::kUnavailable:       return brpc::HTTP_STATUS_SERVICE_UNAVAILABLE;
+        case ErrorCode::kTimeout:           return brpc::HTTP_STATUS_GATEWAY_TIMEOUT;
         case ErrorCode::kInternal:
-        default:                        return brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR;
+        default:                            return brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR;
     }
 }
 
@@ -51,56 +51,52 @@ DEFINE_int32(channel_max_retry, 3, "Dispatch channel max retry count");
 
 // ==================== 构造/析构 ====================
 
-MasterServiceImpl::MasterServiceImpl(const DispatchChannelOptions* channelOpts)
+MasterServiceImpl::MasterServiceImpl()
+    : MasterServiceImpl(DispatchChannelOptions{
+          FLAGS_channel_connect_timeout_ms,
+          FLAGS_channel_timeout_ms,
+          FLAGS_channel_max_retry
+      }) {}
+
+MasterServiceImpl::MasterServiceImpl(const DispatchChannelOptions& channelOpts)
     : m_jobRuntime(std::make_unique<JobRuntime>()),
       m_resultCleanup(FLAGS_master_output_dir, FLAGS_master_retention_hours) {
     if (!m_jobRuntime->Init(FLAGS_workers_list)) {
-        LOG(ERROR) << "Failed to initialize JobRuntime: " << FLAGS_workers_list;
+        ERRLOG("Failed to initialize JobRuntime: %s", FLAGS_workers_list.c_str());
     }
-
-    DispatchChannelOptions opts;
-    opts.connectTimeoutMs = FLAGS_channel_connect_timeout_ms;
-    opts.timeoutMs = FLAGS_channel_timeout_ms;
-    opts.maxRetry = FLAGS_channel_max_retry;
-    if (channelOpts != nullptr) {
-        opts = *channelOpts;
+    if (!InitChannel(FLAGS_workers_list, "rr", channelOpts)) {
+        ERRLOG("Failed to initialize dispatch channel");
     }
-    if (!InitChannel(FLAGS_workers_list, "rr",
-                    opts.connectTimeoutMs, opts.timeoutMs, opts.maxRetry)) {
-        LOG(ERROR) << "Failed to initialize dispatch channel";
-    }
-    LOG(INFO) << "MasterServiceImpl started";
+    INFOLOG("MasterServiceImpl started");
 }
 
 MasterServiceImpl::~MasterServiceImpl() {
     while (m_runningBthreads.load() > 0) {
         bthread_usleep(1000);
     }
-    LOG(INFO) << "MasterServiceImpl stopped";
+    INFOLOG("MasterServiceImpl stopped");
 }
 
 // ==================== Channel 初始化 ====================
 
 bool MasterServiceImpl::InitChannel(const std::string& workerFile, const std::string& loadBalancer,
-                                    int connectTimeoutMs, int timeoutMs, int maxRetry) {
+                                    const DispatchChannelOptions& opts) {
     m_channel = std::make_unique<brpc::Channel>();
     brpc::ChannelOptions options;
-    options.protocol = "baidu_std";
-    options.connection_type = "pooled";
-    options.connect_timeout_ms = connectTimeoutMs;
-    options.timeout_ms = timeoutMs;
-    options.enable_circuit_breaker = true;
-    options.max_retry = maxRetry;
+    options.connection_type = brpc::CONNECTION_TYPE_POOLED;
     options.hc_option.health_check_path = "/health";
-    options.hc_option.health_check_timeout_ms = 500;
+    options.enable_circuit_breaker = true;
+    options.connect_timeout_ms = opts.connectTimeoutMs;
+    options.timeout_ms = opts.timeoutMs;
+    options.max_retry = opts.maxRetry;
 
     std::string namingService = "file://" + workerFile;
     if (m_channel->Init(namingService.c_str(), loadBalancer.c_str(), &options) != 0) {
-        LOG(ERROR) << "Failed to init dispatch channel: " << namingService;
+        ERRLOG("Failed to init dispatch channel: %s", namingService.c_str());
         return false;
     }
-    LOG(INFO) << "Dispatch channel initialized: naming_service=" << namingService
-              << ", load_balancer=" << loadBalancer;
+    INFOLOG("Dispatch channel initialized: naming_service=%s, load_balancer=%s",
+            namingService.c_str(), loadBalancer.c_str());
     return true;
 }
 
@@ -276,7 +272,7 @@ void MasterServiceImpl::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest&
         return;
     }
     m_jobRuntime->UnregisterWorker(request, response);
-    LOG(INFO) << "Worker unregistered: endpoint=" << request.endpoint();
+    INFOLOG("Worker unregistered: endpoint=%s", request.endpoint().c_str());
 }
 
 // ==================== RPC 接口实现 ====================
@@ -373,16 +369,16 @@ void MasterServiceImpl::CleanupResults(
     dcp::v1::CleanupResponse* response,
     google::protobuf::Closure* done) {
 
+    // ClosureGuard 确保 done 被正确调用
     brpc::ClosureGuard doneGuard(done);
-    brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
+    // Set retention hours from request, default to 24 if not specified
     int retentionHours = request->retention_hours();
-    if (retentionHours > 0) {
-        m_resultCleanup.SetRetentionHours(retentionHours);
-    } else {
+    if (retentionHours <= 0)
         retentionHours = 24;
-    }
+    m_resultCleanup.SetRetentionHours(retentionHours);
 
+    // Perform result cleanup
     const int deletedCount = m_resultCleanup.Cleanup();
     const uint64_t totalSize = m_resultCleanup.GetTotalSize();
 
@@ -391,6 +387,8 @@ void MasterServiceImpl::CleanupResults(
     response->set_total_size_bytes(totalSize);
     response->set_retention_hours(retentionHours);
 
+    // Controller 用于获取 HTTP 请求信息
+    brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
     if (cntl->has_http_request()) {
         const std::string* header = cntl->http_request().GetHeader("X-Request-Id");
         if (header != nullptr && !header->empty()) {
@@ -406,6 +404,7 @@ void MasterServiceImpl::RegisterWorker(
     google::protobuf::Closure* done) {
 
     (void)controller;
+    // ClosureGuard 确保 done 被正确调用
     brpc::ClosureGuard doneGuard(done);
 
     if (!m_jobRuntime) {

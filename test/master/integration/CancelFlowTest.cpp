@@ -21,7 +21,7 @@ static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 }  // anonymous namespace
 
 TEST(CancelFlowTest, CancelJob_AfterSubmit) {
-    MasterServiceImpl master(&kTestChannelOpts);
+    MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob(kCancelTestPayload, &submitResponse);
@@ -45,7 +45,7 @@ TEST(CancelFlowTest, CancelJob_AfterSubmit) {
 }
 
 TEST(CancelFlowTest, CancelRunningJob) {
-    MasterServiceImpl master(&kTestChannelOpts);
+    MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob(kCancelTestPayload, &submitResponse);
@@ -63,7 +63,7 @@ TEST(CancelFlowTest, CancelRunningJob) {
 }
 
 TEST(CancelFlowTest, CancelCompletedJob_Error) {
-    MasterServiceImpl master(&kTestChannelOpts);
+    MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob(kCancelTestPayload, &submitResponse);
@@ -89,7 +89,7 @@ TEST(CancelFlowTest, CancelCompletedJob_Error) {
 }
 
 TEST(CancelFlowTest, CancelJob_Twice) {
-    MasterServiceImpl master(&kTestChannelOpts);
+    MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob(kCancelTestPayload, &submitResponse);
@@ -109,7 +109,7 @@ TEST(CancelFlowTest, CancelJob_Twice) {
 }
 
 TEST(CancelFlowTest, CancelJob_NotFound) {
-    MasterServiceImpl master(&kTestChannelOpts);
+    MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::CancelJobResponse cancelResponse;
     master.GetJobRuntime()->CancelJob("nonexistentjobid123", &cancelResponse);
@@ -118,7 +118,7 @@ TEST(CancelFlowTest, CancelJob_NotFound) {
 }
 
 TEST(CancelFlowTest, CancelJob_TaskStatusTransition) {
-    MasterServiceImpl master(&kTestChannelOpts);
+    MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob(kCancelTestPayload, &submitResponse);
@@ -137,7 +137,7 @@ TEST(CancelFlowTest, CancelJob_TaskStatusTransition) {
 }
 
 TEST(CancelFlowTest, CancelJob_NoMoreTaskCompetition) {
-    MasterServiceImpl master(&kTestChannelOpts);
+    MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob(kCancelTestPayload, &submitResponse);
@@ -155,7 +155,7 @@ TEST(CancelFlowTest, CancelJob_NoMoreTaskCompetition) {
 }
 
 TEST(CancelFlowTest, CancelJob_Statistics) {
-    MasterServiceImpl master(&kTestChannelOpts);
+    MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob(kCancelTestPayload, &submitResponse);

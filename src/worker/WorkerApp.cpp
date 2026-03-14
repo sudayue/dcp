@@ -25,6 +25,7 @@
 #include <brpc/server.h>
 
 #include "scheduler.pb.h"
+#include "utils/log.h"
 
 /// 最大并发任务数，默认 4
 DEFINE_int32(max_concurrency, 4, "Max concurrent tasks");
@@ -113,21 +114,21 @@ bool WorkerApp::Start() {
     m_workerService.reset(new WorkerServiceImpl(&m_bellhopAdapter));
 
     if (m_rpcServer->AddService(m_workerService.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        LOG(ERROR) << "Failed to add service to RPC server";
+        ERRLOG("Failed to add service to RPC server");
         return false;
     }
 
     brpc::ServerOptions serverOpts;
     serverOpts.max_concurrency = maxConcurrency;
     if (m_rpcServer->Start(m_workerEndpoint.c_str(), &serverOpts) != 0) {
-        LOG(ERROR) << "Failed to start RPC server on: " << m_workerEndpoint;
+        ERRLOG("Failed to start RPC server on: %s", m_workerEndpoint.c_str());
         return false;
     }
 
     // 获取实际监听的地址（处理端口 0 的情况）
     butil::EndPoint endpoint = m_rpcServer->listen_address();
     m_workerEndpoint = butil::endpoint2str(endpoint).c_str();
-    LOG(INFO) << "RPC server started on: " << m_workerEndpoint;
+    INFOLOG("RPC server started on: %s", m_workerEndpoint.c_str());
 
     // TODO: 更新注册信息，告知 Master 新的 endpoint
 
@@ -157,7 +158,7 @@ void WorkerApp::RunUntilAskedToQuit() {
  * 3. 销毁 WorkerServiceImpl
  */
 void WorkerApp::Stop() {
-    LOG(INFO) << "Stopping WorkerApp...";
+    INFOLOG("Stopping WorkerApp...");
 
     // 步骤 1：向 Master 注销 Worker
     if (m_started) {
@@ -166,9 +167,9 @@ void WorkerApp::Stop() {
         dcp::v1::UnregisterWorkerResponse unregResp;
         m_schedulerClient.UnregisterWorker(unregReq, &unregResp);
         if (unregResp.code() == 0) {
-            LOG(INFO) << "Worker unregistered successfully";
+            INFOLOG("Worker unregistered successfully");
         } else {
-            LOG(WARNING) << "Failed to unregister worker: " << unregResp.message();
+            WARNLOG("Failed to unregister worker: %s", unregResp.message().c_str());
         }
     }
 
@@ -176,14 +177,14 @@ void WorkerApp::Stop() {
     if (m_rpcServer) {
         m_rpcServer->Stop(0);  // 0 表示不等待，后续统一等待
         m_rpcServer.reset();
-        LOG(INFO) << "RPC server stopped";
+        INFOLOG("RPC server stopped");
     }
 
     // 步骤 3：销毁 WorkerServiceImpl（薄适配层，无需等待）
     m_workerService.reset();
 
     m_started = false;
-    LOG(INFO) << "WorkerApp stopped successfully";
+    INFOLOG("WorkerApp stopped successfully");
 }
 
 }  // namespace dcp

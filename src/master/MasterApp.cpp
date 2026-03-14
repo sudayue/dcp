@@ -39,16 +39,16 @@ static const char* kRestfulMapping =
     "/api/v1/maintenance/cleanup => CleanupResults";
 
 /**
- * @brief 构造函数
- *
- * 使用指定配置创建 MasterApp 实例。
- *
- * @param port 监听端口
- * @param channelOpts 分发 Channel 配置
- *
- * @note 存储类型固定为内存存储
+ * @brief 构造函数，使用 gflags 默认 Channel 配置
  */
-MasterApp::MasterApp(int port, const DispatchChannelOptions* channelOpts)
+MasterApp::MasterApp(int port)
+    : m_port(port)
+    , m_masterServiceImpl(std::make_unique<MasterServiceImpl>()) {}
+
+/**
+ * @brief 构造函数，使用指定 Channel 配置
+ */
+MasterApp::MasterApp(int port, const DispatchChannelOptions& channelOpts)
     : m_port(port)
     , m_masterServiceImpl(std::make_unique<MasterServiceImpl>(channelOpts)) {}
 

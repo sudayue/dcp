@@ -35,7 +35,7 @@ static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 // ==================== Worker 注册测试 ====================
 
 TEST(WorkerExecutionTest, WorkerCanRegister) {
-    MasterServiceImpl master(&kTestChannelOpts);
+    MasterServiceImpl master(kTestChannelOpts);
 
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_execution_test";
@@ -54,7 +54,7 @@ TEST(WorkerExecutionTest, WorkerCanRegister) {
 // ==================== 作业创建测试 ====================
 
 TEST(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
-    MasterServiceImpl master(&kTestChannelOpts);
+    MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob(kWorkerExecTestPayload, &submitResponse);
@@ -70,7 +70,7 @@ TEST(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
 }
 
 TEST(WorkerExecutionTest, MultiTaskJobCanBeCreated) {
-    MasterServiceImpl master(&kTestChannelOpts);
+    MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob(kWorkerExecTestPayload, &submitResponse);
@@ -87,7 +87,7 @@ TEST(WorkerExecutionTest, MultiTaskJobCanBeCreated) {
 // ==================== 错误处理测试 ====================
 
 TEST(WorkerExecutionTest, WorkerRegisterTwice) {
-    MasterServiceImpl master(&kTestChannelOpts);
+    MasterServiceImpl master(kTestChannelOpts);
 
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_register_twice";
@@ -109,7 +109,7 @@ TEST(WorkerExecutionTest, WorkerRegisterTwice) {
 
 TEST(WorkerExecutionTest, WorkerConcurrencyTracking) {
     // 并发控制已由 brpc ServerOptions.max_concurrency 实现
-    MasterServiceImpl master(&kTestChannelOpts);
+    MasterServiceImpl master(kTestChannelOpts);
 
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_concurrency";

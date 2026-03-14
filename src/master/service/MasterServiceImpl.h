@@ -44,8 +44,10 @@ struct DispatchChannelOptions {
  */
 class MasterServiceImpl : public dcp::v1::MasterHttpService, public WorkerSchedulerApi {
 public:
-    /** @brief 构造函数，配置从 gflags 读取，channelOpts 可覆盖 Channel 相关配置 */
-    explicit MasterServiceImpl(const DispatchChannelOptions* channelOpts = nullptr);
+    /** @brief 构造函数，使用 gflags 默认配置 */
+    explicit MasterServiceImpl();
+    /** @brief 构造函数，使用指定 Channel 配置 */
+    explicit MasterServiceImpl(const DispatchChannelOptions& channelOpts);
 
     ~MasterServiceImpl();
 
@@ -118,7 +120,7 @@ private:
     };
 
     bool InitChannel(const std::string& workerFile, const std::string& loadBalancer,
-                     int connectTimeoutMs, int timeoutMs, int maxRetry);
+                     const DispatchChannelOptions& opts);
     static void* TaskRoutine(void* arg);
     bool ValidateInputPayload(const std::string& payload, std::string* errorMsg) const;
 

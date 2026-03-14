@@ -16,13 +16,13 @@ namespace dcp {
 static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 
 TEST(RestfulRoutingTest, MasterApp_StartsSuccessfully) {
-    MasterApp app(8170, &kTestChannelOpts);
+    MasterApp app(8170, kTestChannelOpts);
     EXPECT_TRUE(app.Start());
     app.Stop();
 }
 
 TEST(RestfulRoutingTest, MasterApp_IdempotentStart) {
-    MasterApp app(8170, &kTestChannelOpts);
+    MasterApp app(8170, kTestChannelOpts);
     EXPECT_TRUE(app.Start());
     EXPECT_TRUE(app.Start());
     app.Stop();

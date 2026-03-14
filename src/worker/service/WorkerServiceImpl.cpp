@@ -8,7 +8,8 @@
 #include "service/WorkerServiceImpl.h"
 
 #include <brpc/closure_guard.h>
-#include <butil/logging.h>
+
+#include "utils/log.h"
 
 namespace dcp {
 
@@ -19,7 +20,7 @@ namespace dcp {
  */
 WorkerServiceImpl::WorkerServiceImpl(BellhopAdapter* bellhopAdapter)
     : m_bellhopAdapter(bellhopAdapter) {
-    LOG(INFO) << "WorkerServiceImpl created";
+    INFOLOG("WorkerServiceImpl created");
 }
 
 /**
@@ -57,7 +58,7 @@ void WorkerServiceImpl::ExecuteTask(google::protobuf::RpcController* controller,
 
     // 检查 BellhopAdapter 是否已初始化
     if (m_bellhopAdapter == nullptr) {
-        LOG(ERROR) << "BellhopAdapter not initialized";
+        ERRLOG("BellhopAdapter not initialized");
         response->set_code(500);
         response->set_message("bellhop adapter not initialized");
         response->set_success(false);

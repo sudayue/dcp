@@ -18,9 +18,8 @@
 #include <filesystem>
 #include <fstream>
 
-#include <butil/logging.h>
-
 #include "bthread/mutex.h"
+#include "utils/log.h"
 #include "bthread/rwlock.h"
 
 #include <uuid/uuid.h>
@@ -65,19 +64,19 @@ bool JobRuntime::Init(const std::string& workerListPath) {
     m_workerListPath = workerListPath;
 
     if (!EnsureDirectoryExists(workerListPath)) {
-        LOG(ERROR) << "Failed to create directory for worker list: " << workerListPath;
+        ERRLOG("Failed to create directory for worker list: %s", workerListPath.c_str());
         return false;
     }
 
     {
         std::ofstream file(workerListPath, std::ios::app);
         if (!file.is_open()) {
-            LOG(ERROR) << "Failed to create worker list file: " << workerListPath;
+            ERRLOG("Failed to create worker list file: %s", workerListPath.c_str());
             return false;
         }
     }
 
-    LOG(INFO) << "JobRuntime initialized: worker_list=" << workerListPath;
+    INFOLOG("JobRuntime initialized: worker_list=%s", workerListPath.c_str());
     return true;
 }
 
@@ -297,13 +296,13 @@ void JobRuntime::SetTaskRunning(const std::string& taskId) {
 void JobRuntime::SetTaskRunningLocked(const std::string& taskId) {
     auto taskIter = m_taskMap.find(taskId);
     if (taskIter == m_taskMap.end()) {
-        LOG(WARNING) << "SetTaskRunning: task not found: " << taskId;
+        WARNLOG("SetTaskRunning: task not found: %s", taskId.c_str());
         return;
     }
 
     TaskRecord& task = taskIter->second;
     if (task.status != TaskStatus::kPending) {
-        LOG(WARNING) << "SetTaskRunning: task is not PENDING: " << taskId;
+        WARNLOG("SetTaskRunning: task is not PENDING: %s", taskId.c_str());
         return;
     }
 
@@ -316,7 +315,7 @@ void JobRuntime::SetTaskRunningLocked(const std::string& taskId) {
         jobIter->second.status = JobStatus::kRunning;
     }
 
-    LOG(INFO) << "Task set to RUNNING: " << taskId;
+    INFOLOG("Task set to RUNNING: %s", taskId.c_str());
 }
 
 /**
@@ -352,7 +351,7 @@ void JobRuntime::CompleteTask(const std::string& taskId,
 
     auto taskIter = m_taskMap.find(taskId);
     if (taskIter == m_taskMap.end()) {
-        LOG(WARNING) << "CompleteTask: task not found: " << taskId;
+        WARNLOG("CompleteTask: task not found: %s", taskId.c_str());
         return;
     }
 
@@ -397,7 +396,7 @@ void JobRuntime::RegisterWorker(
     response->set_code(0);
     response->set_message("ok");
     response->set_detected_endpoint(endpoint);
-    LOG(INFO) << "Worker registered: endpoint=" << endpoint;
+    INFOLOG("Worker registered: endpoint=%s", endpoint.c_str());
 }
 
 void JobRuntime::UnregisterWorker(
@@ -420,7 +419,7 @@ void JobRuntime::UnregisterWorker(
 
     response->set_code(0);
     response->set_message("ok");
-    LOG(INFO) << "Worker unregistered: endpoint=" << endpoint;
+    INFOLOG("Worker unregistered: endpoint=%s", endpoint.c_str());
 }
 
 // ==================== 内部方法 ====================
@@ -506,7 +505,7 @@ void JobRuntime::AddWorkerToFile(const std::string& endpoint) {
     std::lock_guard<bthread_mutex_t> lock(m_workerFileMutex);
 
     if (m_workerListPath.empty()) {
-        LOG(ERROR) << "Worker list file not initialized";
+        ERRLOG("Worker list file not initialized");
         return;
     }
 
@@ -515,7 +514,7 @@ void JobRuntime::AddWorkerToFile(const std::string& endpoint) {
 
     // 检查是否已存在
     if (std::find(endpoints.begin(), endpoints.end(), endpoint) != endpoints.end()) {
-        LOG(INFO) << "Worker already in list: " << endpoint;
+        INFOLOG("Worker already in list: %s", endpoint.c_str());
         return;
     }
 
@@ -524,9 +523,9 @@ void JobRuntime::AddWorkerToFile(const std::string& endpoint) {
     if (file.is_open()) {
         file << endpoint << "\n";
         file.close();
-        LOG(INFO) << "Worker added to list: " << endpoint;
+        INFOLOG("Worker added to list: %s", endpoint.c_str());
     } else {
-        LOG(ERROR) << "Failed to append worker to file: " << m_workerListPath;
+        ERRLOG("Failed to append worker to file: %s", m_workerListPath.c_str());
     }
 }
 
@@ -542,7 +541,7 @@ bool JobRuntime::RemoveWorkerFromFile(const std::string& endpoint) {
     std::lock_guard<bthread_mutex_t> lock(m_workerFileMutex);
 
     if (m_workerListPath.empty()) {
-        LOG(ERROR) << "Worker list file not initialized";
+        ERRLOG("Worker list file not initialized");
         return false;
     }
 
@@ -550,13 +549,13 @@ bool JobRuntime::RemoveWorkerFromFile(const std::string& endpoint) {
 
     auto it = std::find(endpoints.begin(), endpoints.end(), endpoint);
     if (it == endpoints.end()) {
-        LOG(WARNING) << "Worker not found for removal: " << endpoint;
+        WARNLOG("Worker not found for removal: %s", endpoint.c_str());
         return false;
     }
 
     endpoints.erase(it);
     RewriteWorkerFile(endpoints);
-    LOG(INFO) << "Worker removed from list: " << endpoint;
+    INFOLOG("Worker removed from list: %s", endpoint.c_str());
     return true;
 }
 
@@ -599,7 +598,7 @@ void JobRuntime::RewriteWorkerFile(const std::vector<std::string>& endpoints) {
     std::string tempPath = m_workerListPath + ".tmp";
     std::ofstream file(tempPath, std::ios::trunc);
     if (!file.is_open()) {
-        LOG(ERROR) << "Failed to open worker list temp file: " << tempPath;
+        ERRLOG("Failed to open worker list temp file: %s", tempPath.c_str());
         return;
     }
 
@@ -617,7 +616,7 @@ void JobRuntime::RewriteWorkerFile(const std::vector<std::string>& endpoints) {
 
     // 原子重命名
     if (std::rename(tempPath.c_str(), m_workerListPath.c_str()) != 0) {
-        LOG(ERROR) << "Failed to rename worker list file: " << tempPath << " -> " << m_workerListPath;
+        ERRLOG("Failed to rename worker list file: %s -> %s", tempPath.c_str(), m_workerListPath.c_str());
     }
 }
 
@@ -641,7 +640,7 @@ bool JobRuntime::EnsureDirectoryExists(const std::string& filePath) {
         std::filesystem::create_directories(dirPath);
         return true;
     } catch (const std::exception& e) {
-        LOG(ERROR) << "Failed to create directory " << dirPath << ": " << e.what();
+        ERRLOG("Failed to create directory %s: %s", dirPath.c_str(), e.what());
         return false;
     }
 }

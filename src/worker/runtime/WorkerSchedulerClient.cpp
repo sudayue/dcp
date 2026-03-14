@@ -15,6 +15,7 @@
 
 #include <brpc/controller.h>
 #include "model/JobModel.h"
+#include "utils/log.h"
 
 namespace dcp {
 
@@ -56,15 +57,14 @@ bool WorkerSchedulerClient::Init(const std::string& masterAddress) {
 
     // 初始化 Channel，连接到 Master
     if (m_channel.Init(masterAddress.c_str(), &options) != 0) {
-        LOG(ERROR) << "Failed to init brpc channel to " << masterAddress;
+        ERRLOG("Failed to init brpc channel to %s", masterAddress.c_str());
         return false;
     }
 
     // 创建 RPC Stub，用于调用 Master 的服务
     m_stub = std::make_unique<dcp::v1::MasterHttpService_Stub>(&m_channel);
 
-    LOG(INFO) << "WorkerSchedulerClient initialized: master=" << masterAddress
-              << ", circuit_breaker=enabled, max_retry=3, health_check=/health";
+    INFOLOG("WorkerSchedulerClient initialized: master=%s", masterAddress.c_str());
     return true;
 }
 
