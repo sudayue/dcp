@@ -21,6 +21,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "adapter/AlgorithmAdapter.h"
+
 namespace dcp {
 
 /**
@@ -84,6 +86,7 @@ struct BellhopRunResult {
  * @brief Bellhop 执行适配器
  *
  * 负责将任务负载转换为 Bellhop 输入，执行 Bellhop 计算，并导出结果。
+ * 实现 AlgorithmAdapter 接口，通过 AlgorithmRegistry 注册。
  *
  * 执行流程：
  * 1. 解析 JSON 负载，提取 Bellhop 配置
@@ -91,26 +94,12 @@ struct BellhopRunResult {
  * 3. 解析 TL 结果文件
  * 4. 导出结果到 JSON 文件
  */
-class BellhopAdapter {
+class BellhopAdapter : public AlgorithmAdapter {
 public:
-    /**
-     * @brief 构造函数
-     * @param defaultOutputDir 默认输出目录
-     */
-    explicit BellhopAdapter(const std::string& defaultOutputDir = "./outputs");
+    BellhopAdapter() = default;
 
-    /**
-     * @brief 执行 Bellhop 任务
-     * @param taskId 任务 ID
-     * @param payloadJson 负载 JSON 字符串
-     * @return BellhopRunResult 执行结果
-     *
-     * 执行流程：
-     * 1. 解析 JSON 负载
-     * 2. 执行 Bellhop 计算
-     * 3. 导出结果文件
-     */
-    BellhopRunResult RunTask(const std::string& taskId, const std::string& payloadJson) const;
+    AlgorithmRunResult Execute(const TaskContext& ctx) override;
+    std::string GetAlgorithmName() const override { return "bellhop-tl"; }
 
 private:
     // ==================== 配置解析 ====================
@@ -136,12 +125,13 @@ private:
 
     /**
      * @brief 加载默认 Bellhop 配置
+     * @param outputDir 输出目录，用于解析配置文件路径
      * @param errorDetail 错误详情
      * @return 默认配置 JSON 字符串，失败返回空字符串
      *
      * 优先从配置文件加载，失败时使用内嵌硬编码默认配置。
      */
-    std::string LoadDefaultConfig(std::string& errorDetail) const;
+    std::string LoadDefaultConfig(const std::string& outputDir, std::string& errorDetail) const;
 
     /**
      * @brief 解析 bellhopCases 数组配置
@@ -226,8 +216,6 @@ private:
      * @return JSON 格式的网格数据
      */
     nlohmann::json ExportTlGridToJson(const TlGrid& grid) const;
-
-    std::string m_defaultOutputDir;  ///< 默认输出目录
 };
 
 }  // namespace dcp

@@ -21,4 +21,7 @@ service MasterHttpService {
     // ========== Worker 管理（南向 RPC）==========
     rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
     rpc UnregisterWorker(UnregisterWorkerRequest) returns (UnregisterWorkerResponse);
+
+    // ========== 算法查询 ==========
+    rpc ListAlgorithms(ListAlgorithmsRequest) returns (ListAlgorithmsResponse);
 }

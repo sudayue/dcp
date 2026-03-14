@@ -27,50 +27,43 @@
 
 namespace dcp {
 
-// ==================== 构造函数 ====================
-
-/**
- * @brief 构造函数
- * @param defaultOutputDir 默认输出目录
- */
-BellhopAdapter::BellhopAdapter(const std::string& defaultOutputDir)
-    : m_defaultOutputDir(defaultOutputDir) {}
-
 // ==================== 公共接口 ====================
 
 /**
  * @brief 执行 Bellhop 任务
- * @param taskId 任务 ID
- * @param payloadJson 负载 JSON 字符串
- * @return BellhopRunResult 执行结果
+ * @param ctx 任务上下文，由框架构建
+ * @return AlgorithmRunResult 执行结果
  *
  * 执行流程：
  * 1. 解析 JSON 负载，提取 Bellhop 配置
- * 2. 创建 ThreadPool 并执行 Bellhop 计算
- * 3. 解析 TL 结果文件
- * 4. 导出结果到 JSON 文件
+ * 2. 执行 Bellhop 计算
+ * 3. 导出结果到 JSON 文件
  *
  * 错误码说明：
  * - 1001: JSON 解析失败
  * - 2002: Bellhop 运行或 TL 加载失败
  * - 2003: 结果导出失败
  */
-BellhopRunResult BellhopAdapter::RunTask(const std::string& taskId, const std::string& payloadJson) const {
+AlgorithmRunResult BellhopAdapter::Execute(const TaskContext& ctx) {
     BellhopRunContext context;
     std::string errorDetail;
 
+    context.outputDir = ctx.outputDir;
+
     // 步骤1: 解析 JSON 负载
-    if (!FromJson(taskId, payloadJson, context, errorDetail)) {
-        return BellhopRunResult{false, 1001, errorDetail, ""};
+    if (!FromJson(ctx.taskId, ctx.payloadJson, context, errorDetail)) {
+        return {false, 1001, errorDetail, ""};
     }
 
     // 步骤2: 执行 Bellhop 并加载 TL 结果
     if (!RunBellhopAndLoadTl(context, errorDetail)) {
-        return BellhopRunResult{false, 2002, errorDetail, ""};
+        return {false, 2002, errorDetail, ""};
     }
 
     // 步骤3: 导出结果到 JSON 文件
-    return ExportResult(context);
+    BellhopRunResult bellhopResult = ExportResult(context);
+    return {bellhopResult.success, bellhopResult.errorCode,
+            bellhopResult.message, bellhopResult.resultRef};
 }
 
 // ==================== 配置解析 ====================
@@ -107,10 +100,9 @@ bool BellhopAdapter::FromJson(
         return false;
     }
 
-    // 初始化上下文基础信息
+    // 初始化上下文基础信息（outputDir 由 Execute 在调用前设置）
     context.taskId = taskId;
     context.payloadJson = payloadJson;
-    context.outputDir = m_defaultOutputDir;
     context.caseName = "default-case";
 
     context.bellhopConfigs.clear();
@@ -133,7 +125,7 @@ bool BellhopAdapter::FromJson(
         // 无配置时使用默认配置
         else {
             try {
-                std::string defaultConfig = LoadDefaultConfig(errorDetail);
+                std::string defaultConfig = LoadDefaultConfig(context.outputDir, errorDetail);
                 auto defaultJson = nlohmann::json::parse(defaultConfig);
                 context.bellhopConfigs.push_back(defaultJson.dump());
                 double freq = defaultJson.value("freq", 100.0);
@@ -153,6 +145,7 @@ bool BellhopAdapter::FromJson(
 
 /**
  * @brief 加载默认 Bellhop 配置
+ * @param outputDir 输出目录，用于解析配置文件路径
  * @param errorDetail 错误详情
  * @return 默认配置 JSON 字符串
  * @throws std::runtime_error 配置文件加载失败时抛出
@@ -160,19 +153,19 @@ bool BellhopAdapter::FromJson(
  * 加载策略：
  * 1. 按以下顺序搜索配置文件：
  *    - ./config/bellhop_default.json
- *    - {m_defaultOutputDir}/../config/bellhop_default.json
- *    - {m_defaultOutputDir}/../../config/bellhop_default.json
+ *    - {outputDir}/../config/bellhop_default.json
+ *    - {outputDir}/../../config/bellhop_default.json
  *    - /etc/dcp/bellhop_default.json
  *    - /usr/local/etc/dcp/bellhop_default.json
  * 2. 找到第一个存在的文件后，解析为 JSON
  * 3. 解析失败或文件不存在则抛出异常
  */
-std::string BellhopAdapter::LoadDefaultConfig(std::string& errorDetail) const {
+std::string BellhopAdapter::LoadDefaultConfig(const std::string& outputDir, std::string& errorDetail) const {
     // 候选路径列表
     std::vector<std::filesystem::path> candidatePaths;
     candidatePaths.push_back("./config/bellhop_default.json");
-    candidatePaths.push_back(std::filesystem::path(m_defaultOutputDir).parent_path() / "config" / "bellhop_default.json");
-    candidatePaths.push_back(std::filesystem::path(m_defaultOutputDir).parent_path().parent_path() / "config" / "bellhop_default.json");
+    candidatePaths.push_back(std::filesystem::path(outputDir).parent_path() / "config" / "bellhop_default.json");
+    candidatePaths.push_back(std::filesystem::path(outputDir).parent_path().parent_path() / "config" / "bellhop_default.json");
     candidatePaths.push_back("/etc/dcp/bellhop_default.json");
     candidatePaths.push_back("/usr/local/etc/dcp/bellhop_default.json");
 

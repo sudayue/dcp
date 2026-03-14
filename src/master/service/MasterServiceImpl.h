@@ -91,6 +91,12 @@ public:
         dcp::v1::UnregisterWorkerResponse* response,
         google::protobuf::Closure* done) override;
 
+    void ListAlgorithms(
+        google::protobuf::RpcController* controller,
+        const dcp::v1::ListAlgorithmsRequest* request,
+        dcp::v1::ListAlgorithmsResponse* response,
+        google::protobuf::Closure* done) override;
+
     // ========== WorkerSchedulerApi 接口 ==========
 
     void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
@@ -106,8 +112,12 @@ public:
 
     /**
      * @brief 提交作业（供测试和直接调用）
+     * @param algorithm 算法名称，必填
+     * @param inputPayload 作业输入 JSON
+     * @param response 响应对象
      */
-    void SubmitJob(const std::string& inputPayload,
+    void SubmitJob(const std::string& algorithm,
+                   const std::string& inputPayload,
                    dcp::v1::SubmitJobResponse* response);
 
 private:
@@ -115,6 +125,7 @@ private:
         std::string taskId;
         std::string jobId;
         std::string payloadJson;
+        std::string algorithm;
         brpc::Channel* channel;
         MasterServiceImpl* self;
     };

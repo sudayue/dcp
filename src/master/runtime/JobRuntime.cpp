@@ -91,10 +91,12 @@ bool JobRuntime::Init(const std::string& workerListPath) {
  * 3. 创建 JobRecord 并关联任务
  * 4. 填充响应
  *
+ * @param algorithm 算法名称
  * @param shardPayloads 分片后的 payload 列表
  * @param[out] response 响应对象
  */
 void JobRuntime::CreateJob(
+    const std::string& algorithm,
     const std::vector<std::string>& shardPayloads,
     dcp::v1::SubmitJobResponse* response) {
 
@@ -121,7 +123,7 @@ void JobRuntime::CreateJob(
         TaskRecord task;
         task.taskId = taskId;
         task.jobId = jobId;
-        task.algorithm = "bellhop-tl";  // 算法名称
+        task.algorithm = algorithm;
         task.payloadRef = "inline://" + taskId;  // 内联 payload 引用
         task.payloadJson = shardPayloads[i];
         task.status = TaskStatus::kPending;
@@ -139,6 +141,31 @@ void JobRuntime::CreateJob(
     response->set_code(0);
     response->set_job_id(jobId);
     response->set_status("ACCEPTED");
+}
+
+std::string JobRuntime::GetTaskAlgorithm(const std::string& taskId) const {
+    bthread::RWLockRdGuard lock(m_jobRwMutex);
+    auto iter = m_taskMap.find(taskId);
+    if (iter == m_taskMap.end()) {
+        return "";
+    }
+    return iter->second.algorithm;
+}
+
+std::vector<std::pair<std::string, int>> JobRuntime::ListAlgorithms() const {
+    std::lock_guard<bthread_mutex_t> lock(m_workerFileMutex);
+    std::unordered_map<std::string, int> algoCounts;
+    for (const auto& pair : m_workerAlgorithms) {
+        for (const auto& algo : pair.second) {
+            algoCounts[algo]++;
+        }
+    }
+    std::vector<std::pair<std::string, int>> result;
+    result.reserve(algoCounts.size());
+    for (const auto& pair : algoCounts) {
+        result.emplace_back(pair.first, pair.second);
+    }
+    return result;
 }
 
 /**
@@ -391,6 +418,15 @@ void JobRuntime::RegisterWorker(
         return;
     }
 
+    {
+        std::lock_guard<bthread_mutex_t> lock(m_workerFileMutex);
+        std::vector<std::string> algorithms;
+        for (int i = 0; i < request.supported_algorithms_size(); ++i) {
+            algorithms.push_back(request.supported_algorithms(i));
+        }
+        m_workerAlgorithms[endpoint] = std::move(algorithms);
+    }
+
     AddWorkerToFile(endpoint);
 
     response->set_code(0);
@@ -415,6 +451,11 @@ void JobRuntime::UnregisterWorker(
         response->set_code(static_cast<int>(ErrorCode::kNotFound));
         response->set_message("worker not found");
         return;
+    }
+
+    {
+        std::lock_guard<bthread_mutex_t> lock(m_workerFileMutex);
+        m_workerAlgorithms.erase(endpoint);
     }
 
     response->set_code(0);

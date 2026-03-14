@@ -3,13 +3,15 @@
  * @brief Worker 端 RPC 服务实现头文件
  *
  * WorkerServiceImpl 是 Worker 节点暴露给 Master 的 RPC 服务实现，
- * 接收 Master 下发的任务执行请求并调用 Bellhop 执行任务。
+ * 接收 Master 下发的任务执行请求，根据 algorithm 字段通过 AlgorithmRegistry
+ * 动态选择适配器执行任务。
  *
  * @section design 设计概述
  *
  * WorkerServiceImpl 作为薄适配层，主要职责：
  * - 接收 Master 通过 RPC 下发的任务执行请求
- * - 委托 BellhopAdapter 执行具体任务
+ * - 按 algorithm 字段从 AlgorithmRegistry 查找适配器
+ * - 委托对应 AlgorithmAdapter 执行任务
  * - 返回执行结果给 Master
  *
  * @section threading 线程模型
@@ -17,7 +19,8 @@
  * 该服务由 brpc Server 托管，每个请求在独立的 bthread 中处理，
  * 因此实现必须是线程安全的。
  *
- * @see dcp::BellhopAdapter
+ * @see dcp::AlgorithmRegistry
+ * @see dcp::AlgorithmAdapter
  */
 
 #ifndef DCP_WORKER_SERVICE_WORKER_SERVICE_IMPL_H
@@ -27,7 +30,8 @@
 
 #include <brpc/server.h>
 
-#include "adapter/BellhopAdapter.h"
+#include "adapter/AlgorithmAdapter.h"
+#include "adapter/AlgorithmRegistry.h"
 #include "scheduler.pb.h"
 
 namespace dcp {
@@ -37,16 +41,17 @@ namespace dcp {
  * @brief Worker 端 RPC 服务实现
  *
  * 实现 WorkerService 接口，处理 Master 下发的任务执行请求。
- * 作为薄适配层，将请求委托给 BellhopAdapter 处理。
+ * 根据 algorithm 字段动态选择 AlgorithmAdapter 执行。
  */
 class WorkerServiceImpl : public dcp::v1::WorkerService {
 public:
     /**
      * @brief 构造函数
      *
-     * @param bellhopAdapter Bellhop 适配器，用于执行任务，非拥有指针
+     * @param registry 算法适配器注册表，非拥有指针
+     * @param outputDir 框架分配的输出目录，用于任务执行
      */
-    explicit WorkerServiceImpl(BellhopAdapter* bellhopAdapter);
+    WorkerServiceImpl(AlgorithmRegistry* registry, const std::string& outputDir);
 
     /**
      * @brief 析构函数
@@ -56,10 +61,10 @@ public:
     /**
      * @brief 执行任务
      *
-     * 接收 Master 下发的任务执行请求，委托 BellhopAdapter 执行任务。
+     * 根据 request->algorithm() 查找适配器，组装 TaskContext 并执行。
      *
      * @param controller RPC 控制器（未使用）
-     * @param request 任务执行请求，包含 task_id 和 payload_json
+     * @param request 任务执行请求，包含 task_id、job_id、payload_json、algorithm
      * @param response 任务执行响应，包含执行结果
      * @param done 异步回调，必须在方法结束时调用
      *
@@ -72,7 +77,8 @@ public:
                      google::protobuf::Closure* done) override;
 
 private:
-    BellhopAdapter* m_bellhopAdapter;  ///< Bellhop 适配器，非拥有指针，用于执行任务
+    AlgorithmRegistry* m_registry;  ///< 算法适配器注册表，非拥有指针
+    std::string m_outputDir;        ///< 框架分配的输出目录
 };
 
 }  // namespace dcp

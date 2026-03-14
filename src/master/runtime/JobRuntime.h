@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "bthread/bthread.h"
@@ -80,11 +81,26 @@ public:
      * 生成唯一的 jobId 和 taskId（UUID），创建 JobRecord 和 TaskRecord，
      * 将任务状态初始化为 PENDING。
      *
+     * @param algorithm 算法名称
      * @param shardPayloads 分片后的 payload 列表，每个元素对应一个任务
      * @param[out] response 响应对象，包含 jobId 和状态
      */
-    void CreateJob(const std::vector<std::string>& shardPayloads,
+    void CreateJob(const std::string& algorithm,
+                   const std::vector<std::string>& shardPayloads,
                    dcp::v1::SubmitJobResponse* response);
+
+    /**
+     * @brief 获取任务的算法名称
+     * @param taskId 任务 ID
+     * @return 算法名称，任务不存在时返回空字符串
+     */
+    std::string GetTaskAlgorithm(const std::string& taskId) const;
+
+    /**
+     * @brief 汇总所有 Worker 支持的算法及对应的 Worker 数量
+     * @return (算法名称, Worker 数量) 列表
+     */
+    std::vector<std::pair<std::string, int>> ListAlgorithms() const;
 
     /**
      * @brief 查询作业状态
@@ -239,7 +255,10 @@ private:
 
     // Worker 列表文件
     std::string m_workerListPath;   ///< Worker 列表文件路径
-    bthread_mutex_t m_workerFileMutex;  ///< Worker 文件操作互斥锁
+    mutable bthread_mutex_t m_workerFileMutex;  ///< Worker 文件操作互斥锁
+
+    // Worker 算法能力：endpoint -> supported algorithms
+    std::unordered_map<std::string, std::vector<std::string>> m_workerAlgorithms;
 };
 
 }  // namespace dcp

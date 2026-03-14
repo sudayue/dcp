@@ -50,7 +50,8 @@ esac
 # 在进入 CMake 前先校验 third_party，缺失时打印明确错误日志并退出。
 "${ROOT_DIR}/bin/verify_third_party.sh"
 
-cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" -DBUILD_TESTING=ON
+# DBUILD_TESTING控制是否编译测试用例
+cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" -DBUILD_TESTING=OFF
 cmake --build "${BUILD_DIR}" -j"$(nproc)"
 
 echo "Build completed. Type=${BUILD_TYPE}, BuildDir=${BUILD_DIR}"

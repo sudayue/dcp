@@ -18,8 +18,8 @@ namespace dcp {
  *
  * 初始化成员变量，记录创建日志。
  */
-WorkerServiceImpl::WorkerServiceImpl(BellhopAdapter* bellhopAdapter)
-    : m_bellhopAdapter(bellhopAdapter) {
+WorkerServiceImpl::WorkerServiceImpl(AlgorithmRegistry* registry, const std::string& outputDir)
+    : m_registry(registry), m_outputDir(outputDir) {
     INFOLOG("WorkerServiceImpl created");
 }
 
@@ -35,9 +35,10 @@ WorkerServiceImpl::~WorkerServiceImpl() = default;
  *
  * 任务执行流程：
  * 1. 使用 ClosureGuard 确保 done 回调在方法返回时被调用
- * 2. 检查 BellhopAdapter 是否已初始化
- * 3. 调用 BellhopAdapter::RunTask 执行任务
- * 4. 将执行结果填充到响应中
+ * 2. 检查 AlgorithmRegistry 是否已初始化
+ * 3. 按 algorithm 查找适配器，未找到返回 404
+ * 4. 组装 TaskContext，调用 adapter->Execute
+ * 5. 将执行结果填充到响应中
  *
  * @param controller RPC 控制器（未使用）
  * @param request 任务执行请求
@@ -56,31 +57,43 @@ void WorkerServiceImpl::ExecuteTask(google::protobuf::RpcController* controller,
     // ClosureGuard 确保 done 在方法返回时被调用，即使发生异常
     brpc::ClosureGuard guard(done);
 
-    // 检查 BellhopAdapter 是否已初始化
-    if (m_bellhopAdapter == nullptr) {
-        ERRLOG("BellhopAdapter not initialized");
+    // 检查 AlgorithmRegistry 是否已初始化
+    if (m_registry == nullptr) {
+        ERRLOG("AlgorithmRegistry not initialized");
         response->set_code(500);
-        response->set_message("bellhop adapter not initialized");
+        response->set_message("algorithm registry not initialized");
         response->set_success(false);
-        response->set_result_message("adapter not initialized");
+        response->set_result_message("registry not initialized");
         return;
     }
 
-    // 调用 BellhopAdapter 执行任务
-    // task_id: 任务唯一标识，用于日志追踪
-    // payload_json: 任务参数，JSON 格式
-    BellhopRunResult runResult = m_bellhopAdapter->RunTask(request->task_id(), request->payload_json());
+    // 按 algorithm 查找适配器
+    AlgorithmAdapter* adapter = m_registry->Get(request->algorithm());
+    if (adapter == nullptr) {
+        ERRLOG("Unknown algorithm: %s", request->algorithm().c_str());
+        response->set_code(404);
+        response->set_message("unknown algorithm: " + request->algorithm());
+        response->set_success(false);
+        response->set_result_message("algorithm not found");
+        return;
+    }
+
+    // 组装 TaskContext 并执行
+    TaskContext ctx;
+    ctx.taskId = request->task_id();
+    ctx.jobId = request->job_id();
+    ctx.algorithm = request->algorithm();
+    ctx.payloadJson = request->payload_json();
+    ctx.outputDir = m_outputDir;
+
+    AlgorithmRunResult result = adapter->Execute(ctx);
 
     // 填充响应结果
-    // code: 0 表示成功，非 0 表示失败
-    // success: 布尔值表示任务是否执行成功
-    // result_ref: 执行结果引用（如文件路径等）
-    // result_message: 执行结果消息或错误详情
-    response->set_code(runResult.success ? 0 : 1);
-    response->set_message(runResult.success ? "ok" : "task failed");
-    response->set_success(runResult.success);
-    response->set_result_ref(runResult.resultRef);
-    response->set_result_message(runResult.message);
+    response->set_code(result.success ? 0 : 1);
+    response->set_message(result.success ? "ok" : "task failed");
+    response->set_success(result.success);
+    response->set_result_ref(result.resultRef);
+    response->set_result_message(result.message);
 }
 
 }  // namespace dcp

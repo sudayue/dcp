@@ -114,6 +114,7 @@ void* MasterServiceImpl::TaskRoutine(void* arg) {
     req.set_task_id(ctx->taskId);
     req.set_job_id(ctx->jobId);
     req.set_payload_json(ctx->payloadJson);
+    req.set_algorithm(ctx->algorithm);
 
     dcp::v1::WorkerService_Stub stub(ctx->channel);
     stub.ExecuteTask(&cntl, &req, &resp, nullptr);
@@ -142,8 +143,16 @@ bool MasterServiceImpl::ValidateInputPayload(const std::string& payload, std::st
 
 // ==================== 核心业务逻辑 ====================
 
-void MasterServiceImpl::SubmitJob(const std::string& inputPayload,
-                                      dcp::v1::SubmitJobResponse* response) {
+void MasterServiceImpl::SubmitJob(const std::string& algorithm,
+                                  const std::string& inputPayload,
+                                  dcp::v1::SubmitJobResponse* response) {
+    if (algorithm.empty()) {
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message("algorithm is required");
+        response->set_status("REJECTED");
+        return;
+    }
+
     std::string errorMsg;
     if (!ValidateInputPayload(inputPayload, &errorMsg)) {
         response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
@@ -225,7 +234,7 @@ void MasterServiceImpl::SubmitJob(const std::string& inputPayload,
         shardPayloads.push_back(inputPayload);
     }
 
-    m_jobRuntime->CreateJob(shardPayloads, response);
+    m_jobRuntime->CreateJob(algorithm, shardPayloads, response);
     if (response->code() != 0) {
         return;
     }
@@ -239,6 +248,7 @@ void MasterServiceImpl::SubmitJob(const std::string& inputPayload,
         ctx->taskId = task.task_id();
         ctx->jobId = queryResp.job_id();
         ctx->payloadJson = m_jobRuntime->GetTaskPayload(task.task_id());
+        ctx->algorithm = m_jobRuntime->GetTaskAlgorithm(task.task_id());
         ctx->channel = m_channel.get();
         ctx->self = this;
 
@@ -292,7 +302,7 @@ void MasterServiceImpl::SubmitJob(
         return;
     }
 
-    SubmitJob(request->input_payload(), response);
+    SubmitJob(request->algorithm(), request->input_payload(), response);
 
     if (cntl->has_http_request() && response->code() != 0) {
         cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
@@ -430,6 +440,31 @@ void MasterServiceImpl::UnregisterWorker(
         return;
     }
     UnregisterWorker(*request, response);
+}
+
+void MasterServiceImpl::ListAlgorithms(
+    google::protobuf::RpcController* controller,
+    const dcp::v1::ListAlgorithmsRequest* /*request*/,
+    dcp::v1::ListAlgorithmsResponse* response,
+    google::protobuf::Closure* done) {
+
+    (void)controller;
+    brpc::ClosureGuard doneGuard(done);
+
+    if (!m_jobRuntime) {
+        response->set_code(500);
+        response->set_message("Master service not initialized");
+        return;
+    }
+
+    auto algorithms = m_jobRuntime->ListAlgorithms();
+    response->set_code(0);
+    response->set_message("ok");
+    for (const auto& pair : algorithms) {
+        auto* info = response->add_algorithms();
+        info->set_name(pair.first);
+        info->set_worker_count(pair.second);
+    }
 }
 
 }  // namespace dcp

@@ -44,11 +44,13 @@ WorkerApp::WorkerApp(const Options& options)
     : m_masterAddress(options.masterAddress),
       m_workerEndpoint(options.workerEndpoint),
       m_workerVersion(options.workerVersion),
+      m_outputDir(options.outputDir),
       m_stopTimeoutMs(options.stopTimeoutMs),
-      m_bellhopAdapter(options.outputDir),
+      m_bellhopAdapter(),
       m_schedulerClient(),
       m_rpcServer(),
       m_workerService() {
+    m_algorithmRegistry.Register(m_bellhopAdapter.GetAlgorithmName(), &m_bellhopAdapter);
 }
 
 /**
@@ -68,11 +70,13 @@ WorkerApp::WorkerApp(
     : m_masterAddress(masterAddress.empty() ? "127.0.0.1:8710" : masterAddress),
       m_workerEndpoint(workerEndpoint.empty() ? "127.0.0.1:8720" : workerEndpoint),
       m_workerVersion(workerVersion.empty() ? "v1" : workerVersion),
+      m_outputDir("./outputs"),
       m_stopTimeoutMs(5000),
-      m_bellhopAdapter("./outputs"),
+      m_bellhopAdapter(),
       m_schedulerClient(),
       m_rpcServer(),
       m_workerService() {
+    m_algorithmRegistry.Register(m_bellhopAdapter.GetAlgorithmName(), &m_bellhopAdapter);
 }
 
 /**
@@ -98,9 +102,12 @@ bool WorkerApp::Start() {
         return false;
     }
 
-    // 步骤 3：注册 Worker
+    // 步骤 3：注册 Worker，上报支持的算法列表
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint(m_workerEndpoint);
+    for (const auto& algo : m_algorithmRegistry.ListAlgorithms()) {
+        regReq.add_supported_algorithms(algo);
+    }
     dcp::v1::RegisterWorkerResponse regResp;
     m_schedulerClient.RegisterWorker(regReq, &regResp);
     if (regResp.code() != 0) {
@@ -111,7 +118,7 @@ bool WorkerApp::Start() {
 
     // 步骤 4：启动 RPC Server，使用 brpc max_concurrency 做并发限流
     m_rpcServer.reset(new brpc::Server());
-    m_workerService.reset(new WorkerServiceImpl(&m_bellhopAdapter));
+    m_workerService.reset(new WorkerServiceImpl(&m_algorithmRegistry, m_outputDir));
 
     if (m_rpcServer->AddService(m_workerService.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("Failed to add service to RPC server");

@@ -4,6 +4,7 @@ find_package(Protobuf REQUIRED)
 # worker 核心逻辑沉淀为静态库，便于单测复用任务执行链路。
 add_library(dcp_worker_core STATIC
     WorkerApp.cpp
+    adapter/AlgorithmRegistry.cpp
     adapter/BellhopAdapter.cpp
     runtime/WorkerSchedulerClient.cpp
     service/WorkerServiceImpl.cpp

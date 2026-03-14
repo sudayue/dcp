@@ -22,6 +22,7 @@ message CleanupResponse {
 
 message SubmitJobRequest {
     string input_payload = 1;
+    string algorithm = 2;
 }
 
 message SubmitJobResponse {
@@ -60,6 +61,7 @@ message TaskInfo {
 
 message RegisterWorkerRequest {
     string endpoint = 1;
+    repeated string supported_algorithms = 2;
 }
 
 message RegisterWorkerResponse {
@@ -83,6 +85,7 @@ message ExecuteTaskRequest {
     string task_id = 1;
     string job_id = 2;
     string payload_json = 3;
+    string algorithm = 4;
 }
 
 message ExecuteTaskResponse {
@@ -106,6 +109,21 @@ message CancelJobResponse {
     bool accepted = 3;
     int32 canceled_task_count = 4;
     int32 running_task_count = 5;
+}
+
+// ==================== 算法查询 ====================
+
+message ListAlgorithmsRequest {}
+
+message AlgorithmInfo {
+    string name = 1;
+    int32 worker_count = 2;
+}
+
+message ListAlgorithmsResponse {
+    int32 code = 1;
+    string message = 2;
+    repeated AlgorithmInfo algorithms = 3;
 }
 
 // ==================== 服务定义 ====================

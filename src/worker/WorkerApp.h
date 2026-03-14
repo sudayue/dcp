@@ -33,6 +33,7 @@
 #include <memory>
 #include <string>
 
+#include "adapter/AlgorithmRegistry.h"
 #include "adapter/BellhopAdapter.h"
 #include "runtime/WorkerSchedulerClient.h"
 #include "service/WorkerServiceImpl.h"
@@ -148,13 +149,15 @@ public:
 
 private:
     std::atomic<bool> m_started{false};              ///< 启动状态标志
-    std::string m_masterAddress;                      ///< Master 地址
-    std::string m_workerEndpoint;                     ///< Worker endpoint
-    std::string m_workerVersion;                      ///< Worker 版本号
-    uint32_t m_stopTimeoutMs;                         ///< 停止超时（毫秒）
+    std::string m_masterAddress;                     ///< Master 地址
+    std::string m_workerEndpoint;                    ///< Worker endpoint
+    std::string m_workerVersion;                     ///< Worker 版本号
+    std::string m_outputDir;                         ///< 结果输出目录，传递给算法适配器
+    uint32_t m_stopTimeoutMs;                       ///< 停止超时（毫秒）
 
-    BellhopAdapter m_bellhopAdapter;                  ///< Bellhop 算法适配器（内联创建）
-    WorkerSchedulerClient m_schedulerClient;            ///< 调度客户端（内联创建）
+    BellhopAdapter m_bellhopAdapter;                 ///< Bellhop 算法适配器（内联创建）
+    AlgorithmRegistry m_algorithmRegistry;           ///< 算法适配器注册表
+    WorkerSchedulerClient m_schedulerClient;         ///< 调度客户端（内联创建）
     std::unique_ptr<brpc::Server> m_rpcServer;        ///< RPC 服务器（拥有）
     std::unique_ptr<WorkerServiceImpl> m_workerService; ///< RPC 服务实现（拥有）
 };
