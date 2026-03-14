@@ -24,7 +24,7 @@ TEST(CancelFlowTest, CancelJob_AfterSubmit) {
     MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
-    master.SubmitJob(kCancelTestPayload, &submitResponse);
+    master.SubmitJob("bellhop-tl", kCancelTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     // 任务立即分发，故作业为 RUNNING
@@ -48,7 +48,7 @@ TEST(CancelFlowTest, CancelRunningJob) {
     MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
-    master.SubmitJob(kCancelTestPayload, &submitResponse);
+    master.SubmitJob("bellhop-tl", kCancelTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::CancelJobResponse cancelResponse;
@@ -66,7 +66,7 @@ TEST(CancelFlowTest, CancelCompletedJob_Error) {
     MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
-    master.SubmitJob(kCancelTestPayload, &submitResponse);
+    master.SubmitJob("bellhop-tl", kCancelTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::QueryJobResponse queryResp;
@@ -92,7 +92,7 @@ TEST(CancelFlowTest, CancelJob_Twice) {
     MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
-    master.SubmitJob(kCancelTestPayload, &submitResponse);
+    master.SubmitJob("bellhop-tl", kCancelTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::CancelJobResponse cancel1;
@@ -121,7 +121,7 @@ TEST(CancelFlowTest, CancelJob_TaskStatusTransition) {
     MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
-    master.SubmitJob(kCancelTestPayload, &submitResponse);
+    master.SubmitJob("bellhop-tl", kCancelTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::CancelJobResponse cancelResp;
@@ -140,7 +140,7 @@ TEST(CancelFlowTest, CancelJob_NoMoreTaskCompetition) {
     MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
-    master.SubmitJob(kCancelTestPayload, &submitResponse);
+    master.SubmitJob("bellhop-tl", kCancelTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::CancelJobResponse cancelResp;
@@ -158,7 +158,7 @@ TEST(CancelFlowTest, CancelJob_Statistics) {
     MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResponse;
-    master.SubmitJob(kCancelTestPayload, &submitResponse);
+    master.SubmitJob("bellhop-tl", kCancelTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::CancelJobResponse cancelResp;

@@ -15,8 +15,8 @@ dcp/test/
 │   ├── fixtures/    # 测试数据
 │   └── CMakeLists.txt
 ├── master/         # Master 模块测试
-│   ├── unit/        # RetryPolicy, MasterService, HighAvailabilityConfig, JobRuntime(待补充), TaskDispatcher(待补充)
-│   ├── integration/ # SchedulerWorkflow, CancelFlow, MasterHttpService, RestfulRouting, CircuitBreaker, BroadcastFlow
+│   ├── unit/        # MasterService, HighAvailabilityConfig, JobRuntime, TaskDispatcher(待补充)
+│   ├── integration/ # SchedulerWorkflow, CancelFlow, MasterHttpService, RestfulRouting, CircuitBreaker
 │   ├── system/      # MasterEndToEnd, HighAvailabilityEndToEnd
 │   ├── fixtures/    # 测试数据
 │   └── CMakeLists.txt
@@ -69,6 +69,13 @@ bash scripts/run_all_tests.sh --integration-only
 
 # 仅运行系统测试
 bash scripts/run_all_tests.sh --system-only
+```
+
+### HTTP 端到端冒烟测试
+
+```bash
+# 运行全部测试并包含 HTTP 端到端冒烟（覆盖全部 5 个 HTTP 接口）
+bash scripts/run_all_tests.sh --http-e2e
 ```
 
 ### 详细输出和覆盖率
@@ -125,8 +132,6 @@ bash scripts/run_all_tests.sh --coverage
 - [x] `MasterHttpServiceTest.cpp` - HTTP API 集成测试
 - [x] `RestfulRoutingTest.cpp` - 路由配置测试
 - [x] `CircuitBreakerTest.cpp` - 熔断器集成测试
-- [x] `BroadcastFlowTest.cpp` - 广播流程集成测试
-
 ### ✅ Master 模块系统测试 (2个测试文件)
 - [x] `MasterEndToEndTest.cpp` - Master 端到端系统测试
 - [x] `HighAvailabilityEndToEndTest.cpp` - 高可用端到端测试

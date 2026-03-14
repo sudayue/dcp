@@ -352,7 +352,8 @@ void MasterServiceImpl::SubmitJob(
         return;
     }
 
-    SubmitJob(request->algorithm(), request->input_payload(), response);
+    std::string algorithm = request->algorithm();
+    SubmitJob(algorithm, request->input_payload(), response);
 
     if (cntl->has_http_request() && response->code() != 0) {
         cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));

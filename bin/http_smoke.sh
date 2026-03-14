@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Master HTTP 联调脚本。
-# 功能：
+# Master HTTP 端到端冒烟脚本。
+# 覆盖全部 DCP HTTP 接口：
 # 1) 启动本地 master
-# 2) 调用 submit 接口提交任务
-# 3) 从响应中提取 jobId
-# 4) 调用 query 接口查询任务
-# 5) 打印结果并清理 master 进程
+# 2) 就绪检查（/status 或 /health）
+# 3) ListAlgorithms - GET /api/v1/algorithms
+# 4) SubmitJob - POST /api/v1/jobs/submit
+# 5) QueryJob - GET /api/v1/jobs/status?job_id=xxx
+# 6) CancelJob - POST /api/v1/jobs/cancel（提交第二作业后取消）
+# 7) CleanupResults - POST /api/v1/maintenance/cleanup
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -63,14 +65,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "[1/5] Starting master: ${MASTER_BIN}"
+echo "[1/8] Starting master: ${MASTER_BIN}"
 DCP_MASTER_HTTP_ADDR="${LISTEN_ADDR}" "${MASTER_BIN}" >/tmp/dcp_master_http_smoke.log 2>&1 &
 MASTER_PID="$!"
 
-# 最多等待 5 秒直到 HTTP 端口可访问。
+# 最多等待 5 秒直到 HTTP 端口可访问。优先 /status，回退到 /health 或 /api/v1/algorithms
 READY="0"
 for _ in $(seq 1 50); do
-    if curl -s -o /dev/null "${BASE_URL}/status"; then
+    if curl -s -o /dev/null "${BASE_URL}/status" 2>/dev/null || \
+       curl -s -o /dev/null "${BASE_URL}/health" 2>/dev/null || \
+       curl -s -o /dev/null "${BASE_URL}/api/v1/algorithms" 2>/dev/null; then
         READY="1"
         break
     fi
@@ -84,10 +88,19 @@ if [[ "${READY}" != "1" ]]; then
     exit 1
 fi
 
-echo "[2/5] Submit bellhop-tl job"
-# input_payload 必须为 JSON 字符串（与 test_bellhop_tl.sh 一致）
-SUBMIT_BODY='{"input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"}'
-SUBMIT_RESP="$(curl -sS -X POST "${BASE_URL}/api/v1/jobs/bellhop-tl" \
+echo "[2/8] ListAlgorithms"
+ALG_RESP="$(curl -sS -X GET "${BASE_URL}/api/v1/algorithms" -H 'X-Request-Id: req-http-smoke-algorithms')"
+echo "algorithms response: ${ALG_RESP}"
+# 有 Worker 时含 algorithms/bellhop-tl；无 Worker 或空列表时为 {"message":"ok"}
+if ! echo "${ALG_RESP}" | grep -qE 'bellhop-tl|algorithms|"message"'; then
+    echo "ListAlgorithms response unexpected" >&2
+    exit 1
+fi
+
+echo "[3/8] Submit bellhop-tl job"
+# algorithm 与 input_payload 必填（与 test_bellhop_tl.sh 一致）
+SUBMIT_BODY='{"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"}'
+SUBMIT_RESP="$(curl -sS -X POST "${BASE_URL}/api/v1/jobs/submit" \
     -H 'Content-Type: application/json' \
     -H 'X-Request-Id: req-http-smoke-submit' \
     -d "${SUBMIT_BODY}")"
@@ -103,9 +116,9 @@ if [[ -z "${JOB_ID}" ]]; then
     exit 1
 fi
 
-echo "[3/5] Parsed jobId=${JOB_ID}"
+echo "[4/8] Parsed jobId=${JOB_ID}"
 
-echo "[4/5] Query job"
+echo "[5/8] Query job"
 QUERY_RESP="$(curl -sS -X GET "${BASE_URL}/api/v1/jobs/status?job_id=${JOB_ID}" \
     -H 'X-Request-Id: req-http-smoke-query')"
 
@@ -116,4 +129,24 @@ if ! echo "${QUERY_RESP}" | grep -qE '"job_id":"'"${JOB_ID}"'"|"jobId":"'"${JOB_
     exit 1
 fi
 
-echo "[5/5] HTTP smoke passed"
+echo "[6/8] CancelJob (submit second job then cancel)"
+SUBMIT2_BODY='{"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[200],\"srcDepths\":[30]}"}'
+SUBMIT2_RESP="$(curl -sS -X POST "${BASE_URL}/api/v1/jobs/submit" \
+    -H 'Content-Type: application/json' -d "${SUBMIT2_BODY}")"
+JOB2_ID="$(echo "${SUBMIT2_RESP}" | sed -n 's/.*"job_id":"\([^"]*\)".*/\1/p')"
+if [[ -z "${JOB2_ID}" ]]; then
+    JOB2_ID="$(echo "${SUBMIT2_RESP}" | sed -n 's/.*"jobId":"\([^"]*\)".*/\1/p')"
+fi
+if [[ -n "${JOB2_ID}" ]]; then
+    CANCEL_RESP="$(curl -sS -X POST "${BASE_URL}/api/v1/jobs/cancel" \
+        -H 'Content-Type: application/json' \
+        -d "{\"job_id\":\"${JOB2_ID}\"}")"
+    echo "cancel response: ${CANCEL_RESP}"
+fi
+
+echo "[7/8] CleanupResults"
+CLEANUP_RESP="$(curl -sS -X POST "${BASE_URL}/api/v1/maintenance/cleanup" \
+    -H 'Content-Type: application/json' -d '{}')"
+echo "cleanup response: ${CLEANUP_RESP}"
+
+echo "[8/8] HTTP smoke passed (all APIs covered)"

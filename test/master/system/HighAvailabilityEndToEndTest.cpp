@@ -157,11 +157,11 @@ TEST(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    submitCntl.http_request().uri() = "/api/v1/jobs/submit";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
-        R"({"input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
     httpChannel.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
 
@@ -350,11 +350,11 @@ TEST(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
     ASSERT_TRUE(InitHttpChannel(httpChannel, "127.0.0.1", masterPort));
 
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    submitCntl.http_request().uri() = "/api/v1/jobs/submit";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
-        R"({"input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
     httpChannel.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
 

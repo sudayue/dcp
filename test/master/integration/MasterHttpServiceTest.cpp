@@ -80,11 +80,11 @@ TEST(MasterHttpServiceTest, SubmitJob_Post) {
     ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
 
     brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    cntl.http_request().uri() = "/api/v1/jobs/submit";
     cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     cntl.http_request().set_content_type("application/json");
     cntl.request_attachment().append(
-        R"({"input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
 
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
@@ -111,7 +111,7 @@ TEST(MasterHttpServiceTest, SubmitJob_InvalidJson) {
     ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
 
     brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    cntl.http_request().uri() = "/api/v1/jobs/submit";
     cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     cntl.http_request().set_content_type("application/json");
     cntl.request_attachment().append("not a valid json");
@@ -134,10 +134,10 @@ TEST(MasterHttpServiceTest, SubmitJob_EmptyPayload) {
     ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
 
     brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    cntl.http_request().uri() = "/api/v1/jobs/submit";
     cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     cntl.http_request().set_content_type("application/json");
-    cntl.request_attachment().append("{}");
+    cntl.request_attachment().append(R"({"algorithm":"bellhop-tl"})");
 
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
     app.Stop();
@@ -159,11 +159,11 @@ TEST(MasterHttpServiceTest, QueryJob_Get) {
 
     // 先提交作业
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    submitCntl.http_request().uri() = "/api/v1/jobs/submit";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
-        R"({"input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
 
     ch.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
@@ -222,11 +222,11 @@ TEST(MasterHttpServiceTest, CancelJob_Post) {
 
     // 先提交
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    submitCntl.http_request().uri() = "/api/v1/jobs/submit";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
-        R"({"input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
     ch.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
 
@@ -272,6 +272,63 @@ TEST(MasterHttpServiceTest, CancelJob_NotFound) {
     app.Stop();
 }
 
+// ==================== ListAlgorithms tests ====================
+
+TEST(MasterHttpServiceTest, ListAlgorithms_Get) {
+    const int port = AllocateLoopbackPort();
+    if (port <= 0) GTEST_SKIP();
+
+    dcp::MasterApp app(port, kTestChannelOpts);
+    ASSERT_TRUE(app.Start());
+
+    brpc::Channel ch;
+    brpc::ChannelOptions opts;
+    opts.protocol = "http";
+    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
+
+    brpc::Controller cntl;
+    cntl.http_request().uri() = "/api/v1/algorithms";
+    cntl.http_request().set_method(brpc::HTTP_METHOD_GET);
+    cntl.http_request().SetHeader("Accept", "application/json");
+    ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
+
+    const std::string body = cntl.response_attachment().to_string();
+    // ListAlgorithmsResponse: code, message, algorithms (repeated，空时可能被省略)
+    EXPECT_TRUE(body.find("algorithms") != std::string::npos || body.find("message") != std::string::npos)
+        << "ListAlgorithms response: " << body;
+
+    app.Stop();
+}
+
+// ==================== CleanupResults tests ====================
+
+TEST(MasterHttpServiceTest, CleanupResults_Post) {
+    const int port = AllocateLoopbackPort();
+    if (port <= 0) GTEST_SKIP();
+
+    dcp::MasterApp app(port, kTestChannelOpts);
+    ASSERT_TRUE(app.Start());
+
+    brpc::Channel ch;
+    brpc::ChannelOptions opts;
+    opts.protocol = "http";
+    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
+
+    brpc::Controller cntl;
+    cntl.http_request().uri() = "/api/v1/maintenance/cleanup";
+    cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
+    cntl.http_request().set_content_type("application/json");
+    cntl.request_attachment().append("{}");
+    ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
+
+    const std::string body = cntl.response_attachment().to_string();
+    EXPECT_NE(body.find("success"), std::string::npos);
+
+    app.Stop();
+}
+
 // ==================== HTTP error mapping ====================
 
 TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidMethod) {
@@ -287,7 +344,7 @@ TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidMethod) {
     ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
 
     brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    cntl.http_request().uri() = "/api/v1/jobs/submit";
     cntl.http_request().set_method(brpc::HTTP_METHOD_DELETE);
     cntl.request_attachment().append("{}");
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
@@ -330,11 +387,11 @@ TEST(MasterHttpServiceTest, SubmitJob_MultiStrategyShard) {
     ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
 
     brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    cntl.http_request().uri() = "/api/v1/jobs/submit";
     cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     cntl.http_request().set_content_type("application/json");
     cntl.request_attachment().append(
-        R"({"input_payload":"{\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0,45]}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0,45]}"})");
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
 
@@ -359,11 +416,11 @@ TEST(MasterHttpServiceTest, SubmitJob_ManualStrategy) {
     ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
 
     brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    cntl.http_request().uri() = "/api/v1/jobs/submit";
     cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     cntl.http_request().set_content_type("application/json");
     cntl.request_attachment().append(
-        R"({"input_payload":"{\"freq\":100.0,\"SrcDepth\":50.0,\"angle\":45.0}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"freq\":100.0,\"SrcDepth\":50.0,\"angle\":45.0}"})");
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
 

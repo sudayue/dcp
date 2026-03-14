@@ -86,7 +86,7 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 
 | 接口 | 方法 | 说明 |
 |------|------|------|
-| `/api/v1/jobs/bellhop-tl` | POST | 提交 Bellhop TL 作业 |
+| `/api/v1/jobs/submit` | POST | 提交作业（algorithm 在 Body 中指定） |
 | `/api/v1/jobs/status` | GET | 查询作业状态（job_id 通过 query 或 body） |
 | `/api/v1/jobs/cancel` | POST | 取消作业（jobId in body） |
 | `/api/v1/cleanup` | POST | 清理过期结果文件 |

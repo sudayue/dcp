@@ -126,11 +126,11 @@ TEST(MasterEndToEndTest, Http_SubmitAndQuery_Job) {
     ASSERT_EQ(httpChannel.Init("127.0.0.1", port, &httpOptions), 0);
 
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    submitCntl.http_request().uri() = "/api/v1/jobs/submit";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
-        R"({"input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
     httpChannel.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
 
@@ -185,11 +185,11 @@ TEST(MasterEndToEndTest, CancelJob_EndToEnd) {
 
     // 提交作业
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    submitCntl.http_request().uri() = "/api/v1/jobs/submit";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
-        R"({"input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
     httpChannel.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
 
@@ -256,11 +256,11 @@ TEST(MasterEndToEndTest, MultiStrategyShard_EndToEnd) {
 
     // 提交多策略分片作业
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    submitCntl.http_request().uri() = "/api/v1/jobs/submit";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
-        R"({"input_payload":"{\"freqs\":[50,150],\"srcDepths\":[50],\"angles\":[-90,0,90]}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[50,150],\"srcDepths\":[50],\"angles\":[-90,0,90]}"})");
 
     httpChannel.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
@@ -316,11 +316,11 @@ TEST(MasterEndToEndTest, ManualStrategy_EndToEnd) {
 
     // 提交手动策略作业（不分片）
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/v1/jobs/bellhop-tl";
+    submitCntl.http_request().uri() = "/api/v1/jobs/submit";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
-        R"({"input_payload":"{\"freq\":100.0,\"SrcDepth\":50.0,\"angle\":45.0}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"freq\":100.0,\"SrcDepth\":50.0,\"angle\":45.0}"})");
 
     httpChannel.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();

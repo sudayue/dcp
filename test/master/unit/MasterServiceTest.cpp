@@ -36,7 +36,7 @@ TEST(MasterServiceTest, SubmitRequestValidation_Success) {
     MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse response;
-    master.SubmitJob(kDefaultInputPayload, &response);
+    master.SubmitJob("bellhop-tl", kDefaultInputPayload, &response);
 
     EXPECT_EQ(response.code(), 0);
     EXPECT_FALSE(response.job_id().empty());
@@ -46,7 +46,7 @@ TEST(MasterServiceTest, SubmitRequestValidation_EmptyPayload) {
     MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse response;
-    master.SubmitJob("", &response);
+    master.SubmitJob("bellhop-tl", "", &response);
     EXPECT_EQ(response.code(), 1001);
     EXPECT_EQ(response.status(), "REJECTED");
 }
@@ -55,7 +55,7 @@ TEST(MasterServiceTest, SubmitRequestValidation_InvalidShardCount) {
     MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse response;
-    master.SubmitJob(kDefaultInputPayload, &response);
+    master.SubmitJob("bellhop-tl", kDefaultInputPayload, &response);
     EXPECT_EQ(response.code(), 0);
 }
 
@@ -63,7 +63,7 @@ TEST(MasterServiceTest, SubmitRequestValidation_NegativeShardCount) {
     MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse response;
-    master.SubmitJob(kDefaultInputPayload, &response);
+    master.SubmitJob("bellhop-tl", kDefaultInputPayload, &response);
     EXPECT_EQ(response.code(), 0);
 }
 
@@ -71,7 +71,7 @@ TEST(MasterServiceTest, SubmitRequestValidation_LargeShardCount) {
     MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse response;
-    master.SubmitJob(kDefaultInputPayload, &response);
+    master.SubmitJob("bellhop-tl", kDefaultInputPayload, &response);
     EXPECT_EQ(response.code(), 0);
 }
 
@@ -81,7 +81,7 @@ TEST(MasterServiceTest, QueryJob_DelegatesToStore) {
     MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResp;
-    master.SubmitJob(kDefaultInputPayload, &submitResp);
+    master.SubmitJob("bellhop-tl", kDefaultInputPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::v1::QueryJobResponse queryResp;
@@ -104,7 +104,7 @@ TEST(MasterServiceTest, CancelJob_DelegatesToStore) {
     MasterServiceImpl master(kTestChannelOpts);
 
     dcp::v1::SubmitJobResponse submitResp;
-    master.SubmitJob(kDefaultInputPayload, &submitResp);
+    master.SubmitJob("bellhop-tl", kDefaultInputPayload, &submitResp);
 
     dcp::v1::CancelJobResponse cancelResp;
     master.GetJobRuntime()->CancelJob(submitResp.job_id(), &cancelResp);
@@ -165,7 +165,7 @@ TEST(MasterServiceTest, ConcurrentSubmitAndQuery) {
     std::vector<std::string> jobIds;
     for (int i = 0; i < 10; ++i) {
         dcp::v1::SubmitJobResponse response;
-        master.SubmitJob(kDefaultInputPayload, &response);
+        master.SubmitJob("bellhop-tl", kDefaultInputPayload, &response);
         ASSERT_EQ(response.code(), 0);
         jobIds.push_back(response.job_id());
     }

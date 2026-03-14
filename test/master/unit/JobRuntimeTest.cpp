@@ -82,9 +82,10 @@ TEST_F(JobRuntimeTest, Init_InvalidPath) {
 
 TEST_F(JobRuntimeTest, CreateJob_SingleShard) {
     std::vector<std::string> payloads = {R"({"freq":100.0})"};
+    std::vector<std::string> shardKeys = {""};
 
     dcp::v1::SubmitJobResponse response;
-    runtime->CreateJob(payloads, &response);
+    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &response);
 
     EXPECT_EQ(response.code(), 0);
     EXPECT_FALSE(response.job_id().empty());
@@ -97,9 +98,10 @@ TEST_F(JobRuntimeTest, CreateJob_MultipleShards) {
         R"({"freq":200.0})",
         R"({"freq":300.0})"
     };
+    std::vector<std::string> shardKeys = {"freq100", "freq200", "freq300"};
 
     dcp::v1::SubmitJobResponse response;
-    runtime->CreateJob(payloads, &response);
+    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &response);
 
     EXPECT_EQ(response.code(), 0);
     EXPECT_FALSE(response.job_id().empty());
@@ -107,11 +109,12 @@ TEST_F(JobRuntimeTest, CreateJob_MultipleShards) {
 
 TEST_F(JobRuntimeTest, CreateJob_EmptyPayloads) {
     std::vector<std::string> payloads;
+    std::vector<std::string> shardKeys;
 
     dcp::v1::SubmitJobResponse response;
-    runtime->CreateJob(payloads, &response);
+    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &response);
 
-    // 空payload创建作业成功，状态为ACCEPTED
+    // 空payload创建作业成功，状态为ACCEPTED，0个任务
     EXPECT_EQ(response.code(), 0);
     EXPECT_FALSE(response.job_id().empty());
     EXPECT_EQ(response.status(), "ACCEPTED");
@@ -121,9 +124,10 @@ TEST_F(JobRuntimeTest, CreateJob_EmptyPayloads) {
 
 TEST_F(JobRuntimeTest, QueryJob_Found) {
     std::vector<std::string> payloads = {R"({"freq":100.0})"};
+    std::vector<std::string> shardKeys = {""};
 
     dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob(payloads, &submitResp);
+    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::v1::QueryJobResponse queryResp;
@@ -148,9 +152,10 @@ TEST_F(JobRuntimeTest, QueryJob_NotFound) {
 
 TEST_F(JobRuntimeTest, CancelJob_PendingJob) {
     std::vector<std::string> payloads = {R"({"freq":100.0})"};
+    std::vector<std::string> shardKeys = {""};
 
     dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob(payloads, &submitResp);
+    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::v1::CancelJobResponse cancelResp;
@@ -171,9 +176,10 @@ TEST_F(JobRuntimeTest, CancelJob_NotFound) {
 
 TEST_F(JobRuntimeTest, CancelJob_AlreadyTerminal) {
     std::vector<std::string> payloads = {R"({"freq":100.0})"};
+    std::vector<std::string> shardKeys = {""};
 
     dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob(payloads, &submitResp);
+    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     // 第一次取消
@@ -263,8 +269,9 @@ TEST_F(JobRuntimeTest, UnregisterWorker_NotFound) {
 TEST_F(JobRuntimeTest, SetTaskRunning_Success) {
     // 创建作业
     std::vector<std::string> payloads = {R"({"freq":100.0})"};
+    std::vector<std::string> shardKeys = {""};
     dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob(payloads, &submitResp);
+    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     // 查询获取 taskId
@@ -288,8 +295,9 @@ TEST_F(JobRuntimeTest, SetTaskRunning_Success) {
 TEST_F(JobRuntimeTest, SetTaskRunning_NotPending) {
     // 创建作业并取消
     std::vector<std::string> payloads = {R"({"freq":100.0})"};
+    std::vector<std::string> shardKeys = {""};
     dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob(payloads, &submitResp);
+    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::v1::CancelJobResponse cancelResp;
@@ -317,8 +325,9 @@ TEST_F(JobRuntimeTest, SetTaskRunning_NotPending) {
 TEST_F(JobRuntimeTest, CompleteTask_Success) {
     // 创建作业并设置为 RUNNING
     std::vector<std::string> payloads = {R"({"freq":100.0})"};
+    std::vector<std::string> shardKeys = {""};
     dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob(payloads, &submitResp);
+    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::v1::QueryJobResponse queryResp;
@@ -345,8 +354,9 @@ TEST_F(JobRuntimeTest, CompleteTask_TaskNotFound) {
 TEST_F(JobRuntimeTest, CompleteTask_AlreadyTerminal) {
     // 创建作业并完成
     std::vector<std::string> payloads = {R"({"freq":100.0})"};
+    std::vector<std::string> shardKeys = {""};
     dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob(payloads, &submitResp);
+    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::v1::QueryJobResponse queryResp;

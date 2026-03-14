@@ -10,10 +10,24 @@
 
 #include <gtest/gtest.h>
 #include "adapter/BellhopAdapter.h"
+#include "adapter/AlgorithmAdapter.h"
 #include <filesystem>
 #include <fstream>
 
 namespace dcp {
+
+namespace {
+AlgorithmRunResult RunExecute(BellhopAdapter* adapter, const std::string& taskId,
+                             const std::string& payload, const std::string& outDir) {
+    TaskContext ctx;
+    ctx.taskId = taskId;
+    ctx.jobId = "test-job";
+    ctx.algorithm = "bellhop-tl";
+    ctx.payloadJson = payload;
+    ctx.outputDir = outDir;
+    return adapter->Execute(ctx);
+}
+}  // namespace
 
 // ==================== 测试夹具 ====================
 
@@ -49,7 +63,7 @@ protected:
         })";
         std::ofstream configFile(configDir / "bellhop_default.json");
         configFile << defaultJson;
-        adapter = std::make_unique<BellhopAdapter>(outputDir.string());
+        adapter = std::make_unique<BellhopAdapter>();
     }
     
     void TearDown() override {
@@ -142,12 +156,11 @@ TEST_F(BellhopAdapterTest, OutputDirectory_Created) {
 
 TEST_F(BellhopAdapterTest, OutputDirectory_CustomPath) {
     std::filesystem::path customDir = std::filesystem::temp_directory_path() / "dcp_custom_output";
-    BellhopAdapter customAdapter(customDir.string());
-    
-    // 验证自定义目录路径被接受
-    EXPECT_TRUE(std::filesystem::exists(customDir) || true);  // 目录可能在执行任务时创建
-    
-    // 清理
+    std::filesystem::create_directories(customDir);
+    BellhopAdapter customAdapter;
+    // 使用自定义 outputDir 调用 Execute
+    AlgorithmRunResult result = RunExecute(&customAdapter, "custom-task", "{}", customDir.string());
+    EXPECT_TRUE(std::filesystem::exists(customDir));
     std::error_code ec;
     std::filesystem::remove_all(customDir, ec);
 }
@@ -155,17 +168,13 @@ TEST_F(BellhopAdapterTest, OutputDirectory_CustomPath) {
 // ==================== RunTask 测试 ====================
 
 TEST_F(BellhopAdapterTest, RunTask_EmptyPayload) {
-    BellhopRunResult result = adapter->RunTask("test-task-001", "");
-    
-    // 空 payload 应该失败
+    AlgorithmRunResult result = RunExecute(adapter.get(), "test-task-001", "", outputDir.string());
     EXPECT_FALSE(result.success);
     EXPECT_NE(result.errorCode, 0);
 }
 
 TEST_F(BellhopAdapterTest, RunTask_InvalidJson) {
-    BellhopRunResult result = adapter->RunTask("test-task-002", "not a valid json");
-    
-    // 无效 JSON 应该失败
+    AlgorithmRunResult result = RunExecute(adapter.get(), "test-task-002", "not a valid json", outputDir.string());
     EXPECT_FALSE(result.success);
     EXPECT_NE(result.errorCode, 0);
 }
@@ -211,10 +220,7 @@ TEST_F(BellhopAdapterTest, RunTask_MinimalValidPayload) {
         }
     })";
     
-    BellhopRunResult result = adapter->RunTask("test-task-003", minimalPayload);
-    
-    // 验证执行结果
-    // 注意：实际执行可能因缺少 bellhop_core 而失败，这里主要测试接口
+    AlgorithmRunResult result = RunExecute(adapter.get(), "test-task-003", minimalPayload, outputDir.string());
     if (result.success) {
         EXPECT_TRUE(result.success);
         EXPECT_EQ(result.errorCode, 0);
@@ -224,17 +230,15 @@ TEST_F(BellhopAdapterTest, RunTask_MinimalValidPayload) {
 
 TEST_F(BellhopAdapterTest, RunTask_TaskIdInResult) {
     std::string payload = R"({"jobName": "test"})";
-    
-    BellhopRunResult result = adapter->RunTask("unique-task-id-12345", payload);
+    AlgorithmRunResult result = RunExecute(adapter.get(), "unique-task-id-12345", payload, outputDir.string());
     
     // 验证 taskId 被正确传递
     // 具体验证取决于实现
 }
 
 TEST_F(BellhopAdapterTest, LoadDefaultConfig_JsonFileUsed) {
-    // 无 bellhop/bellhopCases 时使用 config/bellhop_default.json
     std::string payload = R"({"jobName": "default-config-test"})";
-    BellhopRunResult result = adapter->RunTask("default-config-task", payload);
+    AlgorithmRunResult result = RunExecute(adapter.get(), "default-config-task", payload, outputDir.string());
     // 应能加载默认 JSON 配置，而非报 "config file not found"
     EXPECT_FALSE(result.message.find("config file not found") != std::string::npos)
         << "LoadDefaultConfig failed: " << result.message;
@@ -253,7 +257,7 @@ TEST_F(BellhopAdapterTest, RunTask_MissingRequiredField) {
         }
     })";
     
-    BellhopRunResult result = adapter->RunTask("test-task-missing", missingFreq);
+    AlgorithmRunResult result = RunExecute(adapter.get(), "test-task-missing", missingFreq, outputDir.string());
     
     // 应该报告错误
     EXPECT_FALSE(result.success);
@@ -268,7 +272,7 @@ TEST_F(BellhopAdapterTest, RunTask_WrongFieldType) {
         }
     })";
     
-    BellhopRunResult result = adapter->RunTask("test-task-wrong-type", wrongType);
+    AlgorithmRunResult result = RunExecute(adapter.get(), "test-task-wrong-type", wrongType, outputDir.string());
     
     // 应该报告错误
     EXPECT_FALSE(result.success);
@@ -292,7 +296,7 @@ TEST_F(BellhopAdapterTest, MultiCase_ArrayInput) {
         ]
     })";
     
-    BellhopRunResult result = adapter->RunTask("test-multi-case", multiCasePayload);
+    AlgorithmRunResult result = RunExecute(adapter.get(), "test-multi-case", multiCasePayload, outputDir.string());
     
     // 多 case 执行结果验证
 }
@@ -308,7 +312,7 @@ TEST_F(BellhopAdapterTest, ResultExport_JsonFormat) {
         }
     })";
     
-    BellhopRunResult result = adapter->RunTask("test-export", payload);
+    AlgorithmRunResult result = RunExecute(adapter.get(), "test-export", payload, outputDir.string());
     
     if (result.success && !result.resultRef.empty()) {
         // 验证结果文件存在

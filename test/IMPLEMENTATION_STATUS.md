@@ -11,7 +11,7 @@
 - 测试用例需相应调整
 
 **实施时间**: 2026-02-28
-**最后更新**: 2026-03-10
+**最后更新**: 2026-03-15
 
 ## 已完成工作
 
@@ -98,20 +98,18 @@ dcp/test/
 - 约25个测试用例
 - 覆盖 RetryPolicy, MasterService, 高可用配置
 
-### ⏳ Step 3.1: 待补充的核心单元测试
+### ✅ Step 3.1: JobRuntimeTest 已与 CreateJob 新 API 对齐
+
+**状态**: 已完成（2026-03-15）
+
+**JobRuntimeTest.cpp** 已更新以匹配 `JobRuntime::CreateJob(algorithm, shardPayloads, shardKeys, response)` 新签名。
+
+### ⏳ Step 3.2: 待补充的单元测试
 
 **状态**: 待实现
 
 **需要新增的测试文件**:
-1. `master/unit/JobRuntimeTest.cpp` (**待创建**)
-   - CreateJob 作业创建和分片测试
-   - QueryJob 作业查询测试
-   - CancelJob 取消作业测试
-   - RegisterWorker/UnregisterWorker Worker 生命周期测试
-   - ReportTaskResult 任务结果上报测试
-   - SetTaskRunning 任务状态迁移测试
-
-2. `master/unit/TaskDispatcherTest.cpp` (**待创建**)
+1. `master/unit/TaskDispatcherTest.cpp` (**待创建**)
    - Init 初始化测试
    - DispatchAsync 异步分发测试
    - 重试策略测试
@@ -301,9 +299,14 @@ dcp/test/
 
 | 模块 | 测试文件 | 状态 |
 |------|----------|------|
-| Master | JobRuntimeTest.cpp | 待创建 |
 | Master | TaskDispatcherTest.cpp | 待创建 |
 | Worker | WorkerSchedulerClientTest.cpp | 待创建 |
+
+### 已废弃/删除
+
+| 文件 | 说明 |
+|------|------|
+| BroadcastFlowTest.cpp | 已删除，依赖已移除的 MasterStore/WorkerStore |
 
 ### 总体进度
 
@@ -342,12 +345,26 @@ ctest --output-on-failure
 # 或使用测试脚本
 bash test/scripts/run_all_tests.sh
 
+# 包含 HTTP 端到端冒烟测试
+bash test/scripts/run_all_tests.sh --http-e2e
+
 # 按模块运行
 bash test/scripts/run_all_tests.sh --module common
 bash test/scripts/run_all_tests.sh --module master
 bash test/scripts/run_all_tests.sh --module worker
 bash test/scripts/run_all_tests.sh --module bellhop
 ```
+
+### 近期更新（2026-03-15）
+
+- **JobRuntimeTest**: CreateJob 调用已更新为新 API（algorithm, shardPayloads, shardKeys）
+- **BroadcastFlowTest**: 已删除（依赖已移除的 MasterStore/WorkerStore）
+- **bin/build.sh**: BUILD_TESTING=ON，默认编译测试
+- **bin/run_tests.sh**: 移除不存在的 dcp_phase2_test
+- **bin/http_smoke.sh**: 扩展覆盖全部 5 个 HTTP 接口（ListAlgorithms、SubmitJob、QueryJob、CancelJob、CleanupResults）
+- **test_bellhop_tl.py/sh**: check_service 改为使用 /api/v1/algorithms
+- **MasterHttpServiceTest**: 新增 ListAlgorithms、CleanupResults 用例
+- **run_all_tests.sh**: 新增 --http-e2e 参数，测试二进制路径回退逻辑，BUILD_TESTING=ON
 
 ### 后续优化建议
 1. 补充 JobRuntime、TaskDispatcher、WorkerSchedulerClient 单元测试
@@ -362,5 +379,5 @@ bash test/scripts/run_all_tests.sh --module bellhop
 
 ---
 
-**最后更新**: 2026-03-10
-**状态**: 测试体系整改进行中，核心组件测试待补充
+**最后更新**: 2026-03-15
+**状态**: 测试与主代码已同步，JobRuntimeTest 已更新，BroadcastFlowTest 已删除，HTTP 接口测试已完善

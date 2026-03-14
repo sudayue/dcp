@@ -16,7 +16,10 @@ NC='\033[0m' # No Color
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEST_DIR="$(dirname "$SCRIPT_DIR")"
 PROJECT_ROOT="$(cd "$TEST_DIR/../.." && pwd)"
-BUILD_DIR="${PROJECT_ROOT}/build"
+BUILD_DIR="${PROJECT_ROOT}/build/debug"
+if [ ! -d "$BUILD_DIR" ]; then
+    BUILD_DIR="${PROJECT_ROOT}/build"
+fi
 
 echo "=========================================="
 echo "BellhopLY 测试框架"
@@ -79,7 +82,7 @@ fi
 # 配置 CMake
 echo -e "${YELLOW}配置 CMake...${NC}"
 cd "$BUILD_DIR"
-cmake .. -DCMAKE_BUILD_TYPE=Debug
+cmake .. -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
 
 # 编译测试
 echo ""
@@ -89,7 +92,10 @@ make dcp_bellhop_interface_test dcp_bellhop_params_test dcp_bellhop_calculation_
 # 运行测试函数
 run_test() {
     local test_name=$1
-    local test_binary="${BUILD_DIR}/test/bellhop/${test_name}"
+    local test_binary="${BUILD_DIR}/${test_name}"
+    if [ ! -f "$test_binary" ]; then
+        test_binary="${BUILD_DIR}/test/algorithm/bellhop/${test_name}"
+    fi
     
     echo ""
     echo "------------------------------------------"
@@ -97,7 +103,7 @@ run_test() {
     echo "------------------------------------------"
     
     if [ ! -f "$test_binary" ]; then
-        echo -e "${RED}错误: 测试可执行文件不存在: ${test_binary}${NC}"
+        echo -e "${RED}错误: 测试可执行文件不存在: ${test_name}${NC}"
         return 1
     fi
     

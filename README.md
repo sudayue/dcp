@@ -103,16 +103,12 @@ python3 scripts/test_bellhop_tl.py
 ### 提交计算任务
 
 ```bash
-POST /api/v1/jobs/bellhop-tl
+POST /api/v1/jobs/submit
 Content-Type: application/json
 
 {
-  "jobName": "tl-example",
-  "priority": 0,
-  "mode": "C",
-  "inputType": "json",
-  "inputPayload": { ... },
-  "shardCount": 1
+  "algorithm": "bellhop-tl",
+  "input_payload": "{ ... }"
 }
 ```
 

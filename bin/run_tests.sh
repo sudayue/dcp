@@ -3,7 +3,7 @@
 # 参数：debug/release，分别对应不同构建目录。
 # 输出：
 # 1) ctest 控制台结果
-# 2) gtest XML 报告（test_reports/dcp_smoke_test.xml、dcp_phase2_test.xml）
+# 2) gtest XML 报告（test_reports/dcp_smoke_test.xml 等）
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -54,4 +54,3 @@ run_gtest_xml() {
 }
 
 run_gtest_xml "dcp_smoke_test"
-run_gtest_xml "dcp_phase2_test"

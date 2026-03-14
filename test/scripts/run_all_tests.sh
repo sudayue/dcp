@@ -38,6 +38,7 @@ RUN_SYSTEM=true
 RUN_MODULE=""
 VERBOSE=false
 COVERAGE=false
+RUN_HTTP_E2E=false
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -68,6 +69,10 @@ while [[ $# -gt 0 ]]; do
             COVERAGE=true
             shift
             ;;
+        --http-e2e)
+            RUN_HTTP_E2E=true
+            shift
+            ;;
         --help|-h)
             echo "用法: $0 [选项]"
             echo ""
@@ -78,6 +83,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --module <name>     仅运行指定模块（common/master/worker/http/bellhop）"
             echo "  --verbose, -v       显示详细输出"
             echo "  --coverage          生成覆盖率报告"
+            echo "  --http-e2e          运行 HTTP 端到端冒烟测试（bin/http_smoke.sh）"
             echo "  --help, -h          显示此帮助信息"
             exit 0
             ;;
@@ -111,13 +117,13 @@ elif [ -f "Makefile" ] && [ -f "CMakeCache.txt" ]; then
 elif command -v ninja &> /dev/null; then
     # 使用 Ninja 构建
     rm -rf CMakeCache.txt CMakeFiles build.ninja 2>/dev/null || true
-    cmake .. -DCMAKE_BUILD_TYPE=Debug -G Ninja
+    cmake .. -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -G Ninja
     BUILD_CMD="ninja"
     echo -e "${GREEN}使用 Ninja 构建${NC}"
 else
     # 使用 Make 构建
     rm -rf CMakeCache.txt CMakeFiles Makefile 2>/dev/null || true
-    cmake .. -DCMAKE_BUILD_TYPE=Debug
+    cmake .. -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
     BUILD_CMD="make"
     echo -e "${GREEN}使用 Make 构建${NC}"
 fi
@@ -234,7 +240,7 @@ run_test() {
     
     local test_binary
     
-    # 根据测试名称确定路径
+    # CMake 默认将可执行文件输出到 build 根目录，优先尝试子目录路径，不存在则回退到根目录
     if [[ $test_name == dcp_common_* ]]; then
         test_binary="${BUILD_DIR}/test/common/${test_name}"
     elif [[ $test_name == dcp_master_* ]]; then
@@ -245,6 +251,9 @@ run_test() {
         test_binary="${BUILD_DIR}/test/algorithm/bellhop/${test_name}"
     else
         test_binary="${BUILD_DIR}/test/${test_name}"
+    fi
+    if [ ! -f "$test_binary" ]; then
+        test_binary="${BUILD_DIR}/${test_name}"
     fi
     
     if [ ! -f "$test_binary" ]; then
@@ -451,6 +460,27 @@ if [ "$COVERAGE" = "true" ]; then
     else
         echo -e "${YELLOW}lcov 未安装，无法生成覆盖率报告${NC}"
         echo "安装方法: sudo apt-get install lcov"
+    fi
+fi
+
+# HTTP 端到端冒烟测试（可选）
+if [ "$RUN_HTTP_E2E" = "true" ]; then
+    echo ""
+    echo "=========================================="
+    echo "HTTP 端到端冒烟测试"
+    echo "=========================================="
+    HTTP_SMOKE_SCRIPT="${PROJECT_ROOT}/bin/http_smoke.sh"
+    if [ -x "$HTTP_SMOKE_SCRIPT" ]; then
+        TOTAL_TESTS=$((TOTAL_TESTS + 1))
+        if "$HTTP_SMOKE_SCRIPT" debug; then
+            PASSED_TESTS=$((PASSED_TESTS + 1))
+            echo -e "${GREEN}✓ HTTP smoke 通过${NC}"
+        else
+            FAILED_TESTS=$((FAILED_TESTS + 1))
+            echo -e "${RED}✗ HTTP smoke 失败${NC}"
+        fi
+    else
+        echo -e "${YELLOW}跳过: ${HTTP_SMOKE_SCRIPT} 不存在或不可执行${NC}"
     fi
 fi
 

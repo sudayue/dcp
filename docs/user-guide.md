@@ -315,9 +315,9 @@ python3 scripts/test_bellhop_tl.py --angles="-30,30,100"
 #### 提交任务
 
 ```bash
-curl -X POST http://localhost:8710/api/v1/jobs/bellhop-tl \
+curl -X POST http://localhost:8710/api/v1/jobs/submit \
   -H "Content-Type: application/json" \
-  -d @scripts/config_example.json
+  -d '{"algorithm":"bellhop-tl","input_payload":"..."}'
 ```
 
 响应示例：
@@ -391,11 +391,11 @@ curl -X POST http://localhost:8710/api/v1/cleanup \
 }
 ```
 
-提交任务：
+提交任务（input_payload 为 JSON 字符串，algorithm 必填）：
 ```bash
-curl -X POST http://localhost:8710/api/v1/jobs/bellhop-tl \
+curl -X POST http://localhost:8710/api/v1/jobs/submit \
   -H "Content-Type: application/json" \
-  -d @my_job.json
+  -d '{"algorithm":"bellhop-tl","input_payload":"{\"bellhop\":{\"freq\":200.0,\"SrcDepth\":[50.0],\"RecvDepth\":{\"Start\":0,\"End\":200,\"NRz\":21},\"RecvRange\":{\"Start\":0,\"End\":5000,\"NRr\":51}}}"}'
 ```
 
 ### 3.5 结果文件格式

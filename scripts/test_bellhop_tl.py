@@ -85,24 +85,25 @@ class BellhopTLTester:
     def check_service(self) -> bool:
         """检查服务是否可用"""
         try:
+            # 使用 /api/v1/algorithms 或 /health 作为就绪检查（/jobs 路径不存在）
             response = requests.get(
-                f"{self.base_url}/jobs",
+                f"{self.base_url}/algorithms",
                 timeout=5
             )
-            # 只要能收到 HTTP 响应就表示服务可用
-            return True
+            return response.status_code < 500
         except requests.exceptions.RequestException:
             return False
 
     def submit_job(self, config: Dict[str, Any]) -> str:
         """提交任务并返回 jobId"""
-        url = f"{self.base_url}/jobs/bellhop-tl"
+        url = f"{self.base_url}/jobs/submit"
         
         print(Colors.blue("正在提交任务..."))
         
-        # 构建 API 请求格式：input_payload 字段需要是 JSON 字符串
+        # 构建 API 请求格式：algorithm 与 input_payload 必填
         import json
         request_body = {
+            "algorithm": "bellhop-tl",
             "input_payload": json.dumps(config, ensure_ascii=False)
         }
         
@@ -215,26 +216,33 @@ class BellhopTLTester:
         print()
         print(Colors.blue("=== 结果摘要 ==="))
         
-        tl = data.get("tl", {})
-        summary = {
-            "taskId": data.get("taskId"),
-            "status": data.get("status"),
-            "tl": {
+        tl_list = data.get("tlList", [])
+        summary_tl_list = []
+        for entry in tl_list:
+            tl = entry.get("tl", {})
+            summary_tl_list.append({
+                "freq": entry.get("freq"),
                 "source_count": len(tl.get("sz", [])),
                 "depth_count": len(tl.get("rz", [])),
                 "range_count": len(tl.get("rr", [])),
-            }
+            })
+        summary = {
+            "taskId": data.get("taskId"),
+            "status": data.get("status"),
+            "tlList": summary_tl_list,
         }
         
         print(json.dumps(summary, indent=2, ensure_ascii=False))
         
-        # 显示部分 TL 值
-        values = tl.get("values", [])
-        if values and values[0]:
-            print()
-            print(Colors.blue("=== 传播损失示例 (前5个距离点) ==="))
-            first_row = values[0][0][:5] if values[0] else []
-            print(f"深度 {tl['rz'][0] if tl.get('rz') else 0}m 处: {first_row}")
+        # 显示部分 TL 值（取第一个 tlList 项）
+        if tl_list:
+            tl = tl_list[0].get("tl", {})
+            values = tl.get("values", [])
+            if values and values[0]:
+                print()
+                print(Colors.blue("=== 传播损失示例 (前5个距离点) ==="))
+                first_row = values[0][0][:5] if values[0] else []
+                print(f"深度 {tl['rz'][0] if tl.get('rz') else 0}m 处: {first_row}")
 
 
 def parse_range(value: str) -> Tuple[float, float, int]:

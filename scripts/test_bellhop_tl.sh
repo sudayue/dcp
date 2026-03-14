@@ -100,9 +100,9 @@ check_dependencies() {
     fi
 }
 
-# 检查服务是否可用
+# 检查服务是否可用（使用 /api/v1/algorithms，/jobs 路径不存在）
 check_service() {
-    local url="http://${HOST}:${PORT}/api/v1/jobs"
+    local url="http://${HOST}:${PORT}/api/v1/algorithms"
     if ! curl -s --connect-timeout 5 "${url}" > /dev/null 2>&1; then
         echo -e "${RED}错误: 无法连接到 Master 服务: ${HOST}:${PORT}${NC}"
         echo "请确保服务已启动:"
@@ -118,13 +118,13 @@ JOB_ID=""
 # 提交任务
 submit_job() {
     local config_data="$1"
-    local url="http://${HOST}:${PORT}/api/v1/jobs/bellhop-tl"
+    local url="http://${HOST}:${PORT}/api/v1/jobs/submit"
     
     echo -e "${BLUE}正在提交任务...${NC}"
     
-    # 构建 API 请求格式：input_payload 字段需要是 JSON 字符串
+    # 构建 API 请求格式：algorithm 与 input_payload 必填
     local request_body
-    request_body=$(echo "{}" | jq --arg payload "$config_data" '.input_payload = $payload')
+    request_body=$(echo "{}" | jq --arg payload "$config_data" '.algorithm = "bellhop-tl" | .input_payload = $payload')
     
     local response
     response=$(curl -s -w "\n%{http_code}" -X POST "${url}" \
@@ -225,17 +225,18 @@ get_result() {
         cp "$result_ref" "$output_file"
         echo -e "${GREEN}结果已保存: ${output_file}${NC}"
         
-        # 显示结果摘要
+        # 显示结果摘要（使用 tlList，顶层 tl 已废弃）
         echo ""
         echo -e "${BLUE}=== 结果摘要 ===${NC}"
         jq '{
             taskId: .taskId,
             status: .status,
-            tl: {
-                source_count: (.tl.sz | length),
-                depth_count: (.tl.rz | length),
-                range_count: (.tl.rr | length)
-            }
+            tlList: [.tlList[]? | {
+                freq: .freq,
+                source_count: (((.tl // {}).sz // []) | length),
+                depth_count: (((.tl // {}).rz // []) | length),
+                range_count: (((.tl // {}).rr // []) | length)
+            }]
         }' "$output_file"
     else
         echo -e "${RED}错误: 结果文件不存在: ${result_ref}${NC}"
