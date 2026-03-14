@@ -92,8 +92,7 @@ message ExecuteTaskResponse {
     int32 code = 1;
     string message = 2;
     bool success = 3;
-    string result_ref = 4;
-    string result_message = 5;
+    bytes result_data = 6;
 }
 
 // ==================== 取消作业 ====================

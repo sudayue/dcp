@@ -566,11 +566,6 @@ BellhopRunResult BellhopAdapter::ExportResult(const BellhopRunContext& context) 
             tlList.push_back(entry);
         }
         result["tlList"] = tlList;
-
-        // 单 case 时同时输出顶层 tl 字段（兼容旧结构）
-        if (context.tlList.size() == 1) {
-            result["tl"] = result["tlList"][0]["tl"];
-        }
     } else {
         return BellhopRunResult{false, 2003, "no TL data to export", ""};
     }

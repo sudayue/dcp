@@ -7,6 +7,8 @@
 
 #include "service/MasterServiceImpl.h"
 
+#include <filesystem>
+#include <fstream>
 #include <memory>
 
 #include <gflags/gflags.h>
@@ -36,6 +38,34 @@ int ErrorCodeToHttpStatus(int code) {
         case ErrorCode::kInternal:
         default:                            return brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR;
     }
+}
+
+std::string BuildShardKey(const nlohmann::json& payload) {
+    std::string key;
+    auto append = [&](const std::string& field, const std::string& prefix,
+                      const std::string& bhField) {
+        double val = 0;
+        bool found = false;
+        if (payload.contains(field) && payload[field].is_number()) {
+            val = payload[field].get<double>();
+            found = true;
+        } else if (payload.contains("bellhop") &&
+                   payload["bellhop"].contains(bhField) &&
+                   payload["bellhop"][bhField].is_number()) {
+            val = payload["bellhop"][bhField].get<double>();
+            found = true;
+        }
+        if (!found) return;
+        if (!key.empty()) key += "_";
+        if (val == static_cast<double>(static_cast<int64_t>(val)))
+            key += prefix + std::to_string(static_cast<int64_t>(val));
+        else
+            key += prefix + std::to_string(val);
+    };
+    append("freq", "freq", "freq");
+    append("SrcDepth", "depth", "SrcDepth");
+    append("angle", "angle", "angle");
+    return key;
 }
 
 }  // namespace
@@ -104,7 +134,7 @@ bool MasterServiceImpl::InitChannel(const std::string& workerFile, const std::st
 
 void* MasterServiceImpl::TaskRoutine(void* arg) {
     std::unique_ptr<TaskDispatchCtx> ctx(static_cast<TaskDispatchCtx*>(arg));
-    if (ctx == nullptr || ctx->self == nullptr) {
+    if (!ctx || !ctx->self) {
         return nullptr;
     }
 
@@ -120,10 +150,26 @@ void* MasterServiceImpl::TaskRoutine(void* arg) {
     stub.ExecuteTask(&cntl, &req, &resp, nullptr);
 
     bool ok = !cntl.Failed() && resp.success();
+    std::string resultRef;
+
+    if (ok && !resp.result_data().empty()) {
+        std::string dir = FLAGS_master_output_dir + "/" + ctx->jobId;
+        std::filesystem::create_directories(dir);
+
+        if (ctx->shardKey.empty()) {
+            resultRef = dir + "/result.json";
+        } else {
+            resultRef = dir + "/" + ctx->shardKey + ".json";
+        }
+
+        std::ofstream ofs(resultRef, std::ios::binary);
+        ofs.write(resp.result_data().data(),
+                  static_cast<std::streamsize>(resp.result_data().size()));
+    }
+
     ctx->self->m_jobRuntime->CompleteTask(
-        ctx->taskId, ok,
-        ok ? resp.result_ref() : "",
-        ok ? resp.result_message() : cntl.ErrorText());
+        ctx->taskId, ok, resultRef,
+        ok ? resp.message() : cntl.ErrorText());
 
     ctx->self->m_runningBthreads.fetch_sub(1);
     return nullptr;
@@ -162,6 +208,7 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
     }
 
     std::vector<std::string> shardPayloads;
+    std::vector<std::string> shardKeys;
     try {
         auto baseConfig = nlohmann::json::parse(inputPayload);
 
@@ -225,6 +272,7 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
             auto shardConfigs = ShardStrategyProcessor::GenerateShards(shardStrategy, baseConfig, 1);
             for (auto& shard : shardConfigs) {
                 shardPayloads.push_back(shard.dump());
+                shardKeys.push_back(BuildShardKey(shard));
             }
         }
     } catch (const std::exception&) {
@@ -232,9 +280,10 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
 
     if (shardPayloads.empty()) {
         shardPayloads.push_back(inputPayload);
+        shardKeys.push_back("");
     }
 
-    m_jobRuntime->CreateJob(algorithm, shardPayloads, response);
+    m_jobRuntime->CreateJob(algorithm, shardPayloads, shardKeys, response);
     if (response->code() != 0) {
         return;
     }
@@ -249,6 +298,7 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
         ctx->jobId = queryResp.job_id();
         ctx->payloadJson = m_jobRuntime->GetTaskPayload(task.task_id());
         ctx->algorithm = m_jobRuntime->GetTaskAlgorithm(task.task_id());
+        ctx->shardKey = m_jobRuntime->GetTaskShardKey(task.task_id());
         ctx->channel = m_channel.get();
         ctx->self = this;
 

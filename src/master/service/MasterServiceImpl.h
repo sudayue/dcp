@@ -126,6 +126,7 @@ private:
         std::string jobId;
         std::string payloadJson;
         std::string algorithm;
+        std::string shardKey;
         brpc::Channel* channel;
         MasterServiceImpl* self;
     };

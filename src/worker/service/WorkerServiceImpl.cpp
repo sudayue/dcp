@@ -7,6 +7,9 @@
 
 #include "service/WorkerServiceImpl.h"
 
+#include <fstream>
+#include <iterator>
+
 #include <brpc/closure_guard.h>
 
 #include "utils/log.h"
@@ -63,7 +66,6 @@ void WorkerServiceImpl::ExecuteTask(google::protobuf::RpcController* controller,
         response->set_code(500);
         response->set_message("algorithm registry not initialized");
         response->set_success(false);
-        response->set_result_message("registry not initialized");
         return;
     }
 
@@ -74,7 +76,6 @@ void WorkerServiceImpl::ExecuteTask(google::protobuf::RpcController* controller,
         response->set_code(404);
         response->set_message("unknown algorithm: " + request->algorithm());
         response->set_success(false);
-        response->set_result_message("algorithm not found");
         return;
     }
 
@@ -88,12 +89,18 @@ void WorkerServiceImpl::ExecuteTask(google::protobuf::RpcController* controller,
 
     AlgorithmRunResult result = adapter->Execute(ctx);
 
-    // 填充响应结果
     response->set_code(result.success ? 0 : 1);
     response->set_message(result.success ? "ok" : "task failed");
     response->set_success(result.success);
-    response->set_result_ref(result.resultRef);
-    response->set_result_message(result.message);
+
+    if (result.success && !result.resultRef.empty()) {
+        std::ifstream ifs(result.resultRef, std::ios::binary);
+        if (ifs.is_open()) {
+            std::string content((std::istreambuf_iterator<char>(ifs)),
+                                 std::istreambuf_iterator<char>());
+            response->set_result_data(std::move(content));
+        }
+    }
 }
 
 }  // namespace dcp

@@ -18,13 +18,13 @@
 #include <filesystem>
 #include <fstream>
 
-#include "bthread/mutex.h"
-#include "utils/log.h"
-#include "bthread/rwlock.h"
-
+#include <nlohmann/json.hpp>
 #include <uuid/uuid.h>
 
+#include "bthread/mutex.h"
+#include "bthread/rwlock.h"
 #include "model/JobModel.h"
+#include "utils/log.h"
 
 namespace dcp {
 
@@ -93,19 +93,26 @@ bool JobRuntime::Init(const std::string& workerListPath) {
  *
  * @param algorithm 算法名称
  * @param shardPayloads 分片后的 payload 列表
+ * @param shardKeys 各分片的参数标识列表
  * @param[out] response 响应对象
  */
 void JobRuntime::CreateJob(
     const std::string& algorithm,
     const std::vector<std::string>& shardPayloads,
+    const std::vector<std::string>& shardKeys,
     dcp::v1::SubmitJobResponse* response) {
+
+    if (shardPayloads.size() != shardKeys.size()) {
+        ERRLOG("CreateJob: shardPayloads.size(%zu) != shardKeys.size(%zu)", shardPayloads.size(), shardKeys.size());
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message("shardPayloads and shardKeys size mismatch");
+        return;
+    }
 
     bthread::RWLockWrGuard lock(m_jobRwMutex);
 
-    // 步骤 1：生成唯一的作业 ID（UUID）
     const std::string jobId = GenerateUuid();
 
-    // 步骤 2：创建作业记录
     JobRecord job;
     job.jobId = jobId;
     job.status = JobStatus::kPending;
@@ -115,7 +122,6 @@ void JobRuntime::CreateJob(
     job.resultRef = "";
     job.taskTotal = static_cast<int>(shardPayloads.size());
 
-    // 步骤 3：为每个分片创建任务记录
     for (size_t i = 0; i < shardPayloads.size(); ++i) {
         const std::string taskId = GenerateUuid();
         job.taskIds.push_back(taskId);
@@ -124,8 +130,9 @@ void JobRuntime::CreateJob(
         task.taskId = taskId;
         task.jobId = jobId;
         task.algorithm = algorithm;
-        task.payloadRef = "inline://" + taskId;  // 内联 payload 引用
-        task.payloadJson = shardPayloads[i];
+        task.payloadRef = "inline://" + taskId; // payload 内联存储，通过 GetTaskPayload 读取 payloadJson
+        task.payloadJson = shardPayloads[i];    // 该分片的完整 JSON 配置
+        task.shardKey = shardKeys[i];           // 分片参数标识（如 "freq100_depth10"），不分片时为空字符串
         task.status = TaskStatus::kPending;
         task.errorCode = 0;
         task.resultRef = "";
@@ -134,10 +141,8 @@ void JobRuntime::CreateJob(
         m_taskMap[taskId] = task;
     }
 
-    // 步骤 4：保存作业记录
     m_jobMap[jobId] = job;
 
-    // 步骤 5：填充响应
     response->set_code(0);
     response->set_job_id(jobId);
     response->set_status("ACCEPTED");
@@ -150,6 +155,15 @@ std::string JobRuntime::GetTaskAlgorithm(const std::string& taskId) const {
         return "";
     }
     return iter->second.algorithm;
+}
+
+std::string JobRuntime::GetTaskShardKey(const std::string& taskId) const {
+    bthread::RWLockRdGuard lock(m_jobRwMutex);
+    auto iter = m_taskMap.find(taskId);
+    if (iter == m_taskMap.end()) {
+        return "";
+    }
+    return iter->second.shardKey;
 }
 
 std::vector<std::pair<std::string, int>> JobRuntime::ListAlgorithms() const {
@@ -485,9 +499,8 @@ void JobRuntime::RecalculateJobLocked(const std::string& jobId) {
     JobRecord& job = jobIter->second;
     int successCount = 0, failedCount = 0, canceledCount = 0;
     int runningCount = 0, cancelingCount = 0;
-    std::string firstResultRef;
+    std::vector<std::string> allResultRefs;
 
-    // 统计各状态任务数量
     for (const auto& tid : job.taskIds) {
         auto taskIter = m_taskMap.find(tid);
         if (taskIter == m_taskMap.end()) continue;
@@ -495,42 +508,87 @@ void JobRuntime::RecalculateJobLocked(const std::string& jobId) {
         switch (task.status) {
             case TaskStatus::kSuccess:
                 ++successCount;
-                // 记录第一个成功任务的结果引用
-                if (firstResultRef.empty()) firstResultRef = task.resultRef;
+                if (!task.resultRef.empty()) {
+                    allResultRefs.push_back(task.resultRef);
+                }
                 break;
-            case TaskStatus::kFailed:   ++failedCount; break;
-            case TaskStatus::kCanceled: ++canceledCount; break;
-            case TaskStatus::kRunning:  ++runningCount; break;
+            case TaskStatus::kFailed:    ++failedCount; break;
+            case TaskStatus::kCanceled:  ++canceledCount; break;
+            case TaskStatus::kRunning:   ++runningCount; break;
             case TaskStatus::kCanceling: ++cancelingCount; break;
             default: break;
         }
     }
 
-    // 更新作业统计
     job.taskTotal = static_cast<int>(job.taskIds.size());
     job.taskSuccess = successCount;
     job.taskFailed = failedCount;
     job.taskCanceled = canceledCount;
-    job.resultRef = firstResultRef;
+    job.resultRefs = std::move(allResultRefs);
 
-    // 计算作业最终状态
     int terminalCount = successCount + failedCount + canceledCount;
     if (job.taskTotal > 0 && terminalCount == job.taskTotal) {
-        // 所有任务都已完成，确定终态
         if (canceledCount > 0)     job.status = JobStatus::kCanceled;
         else if (failedCount > 0)  job.status = JobStatus::kFailed;
         else                       job.status = JobStatus::kSuccess;
+
+        if (job.status == JobStatus::kSuccess) {
+            if (job.taskTotal == 1) {
+                job.resultRef = job.resultRefs.empty() ? "" : job.resultRefs.front();
+            } else {
+                AggregateResults(job);
+            }
+        }
         return;
     }
 
-    // 有取消中的任务，保持取消中状态
     if (cancelingCount > 0 || job.status == JobStatus::kCanceling) {
         job.status = JobStatus::kCanceling;
         return;
     }
 
-    // 根据运行中任务数量确定状态
     job.status = (runningCount > 0) ? JobStatus::kRunning : JobStatus::kPending;
+}
+
+/**
+ * @brief 聚合多分片结果到 result.json
+ *
+ * 遍历所有分片结果文件，提取每个文件的 tlList 数组元素，
+ * 合并到一个统一的 result.json 中。
+ *
+ * @param job 作业记录（会更新 resultRef）
+ */
+void JobRuntime::AggregateResults(JobRecord& job) {
+    if (job.resultRefs.empty()) return;
+
+    nlohmann::json merged;
+    merged["jobId"] = job.jobId;
+    merged["status"] = "SUCCESS";
+    merged["tlList"] = nlohmann::json::array();
+
+    for (const auto& ref : job.resultRefs) {
+        std::ifstream ifs(ref);
+        if (!ifs.is_open()) continue;
+        auto shardResult = nlohmann::json::parse(ifs, nullptr, false);
+        if (shardResult.is_discarded()) continue;
+        if (shardResult.contains("tlList") && shardResult["tlList"].is_array()) {
+            for (auto& entry : shardResult["tlList"]) {
+                merged["tlList"].push_back(std::move(entry));
+            }
+        }
+    }
+
+    std::filesystem::path dir = std::filesystem::path(job.resultRefs.front()).parent_path();
+    std::string mergedPath = (dir / "result.json").string();
+
+    std::ofstream ofs(mergedPath);
+    if (ofs.is_open()) {
+        ofs << merged.dump(2);
+        job.resultRef = mergedPath;
+        INFOLOG("Aggregated %zu shards to %s", job.resultRefs.size(), mergedPath.c_str());
+    } else {
+        ERRLOG("Failed to write aggregated result: %s", mergedPath.c_str());
+    }
 }
 
 // ==================== Worker 文件管理 ====================
