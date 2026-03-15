@@ -6,8 +6,8 @@
  *
  * @section worker_app_impl_flow 启动流程
  *
- * 1. 构造 WorkerApp：创建 BellhopAdapter、WorkerSchedulerClient
- * 2. Start()：连接 Master，注册 Worker，启动 RPC Server
+ * 1. 构造 WorkerApp：创建 PluginLoader、WorkerSchedulerClient
+ * 2. Start()：加载插件，连接 Master，注册 Worker，启动 RPC Server
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
  * 4. Stop()：注销 Worker，停止 RPC Server
  *
@@ -45,12 +45,12 @@ WorkerApp::WorkerApp(const Options& options)
       m_workerEndpoint(options.workerEndpoint),
       m_workerVersion(options.workerVersion),
       m_outputDir(options.outputDir),
+      m_pluginDir(options.pluginDir),
       m_stopTimeoutMs(options.stopTimeoutMs),
-      m_bellhopAdapter(),
+      m_pluginLoader(),
       m_schedulerClient(),
       m_rpcServer(),
       m_workerService() {
-    m_algorithmRegistry.Register(m_bellhopAdapter.GetAlgorithmName(), &m_bellhopAdapter);
 }
 
 /**
@@ -71,12 +71,12 @@ WorkerApp::WorkerApp(
       m_workerEndpoint(workerEndpoint.empty() ? "127.0.0.1:8720" : workerEndpoint),
       m_workerVersion(workerVersion.empty() ? "v1" : workerVersion),
       m_outputDir("./outputs"),
+      m_pluginDir("./plugins"),
       m_stopTimeoutMs(5000),
-      m_bellhopAdapter(),
+      m_pluginLoader(),
       m_schedulerClient(),
       m_rpcServer(),
       m_workerService() {
-    m_algorithmRegistry.Register(m_bellhopAdapter.GetAlgorithmName(), &m_bellhopAdapter);
 }
 
 /**
@@ -97,15 +97,21 @@ bool WorkerApp::Start() {
         return true;
     }
 
-    // 步骤 2：建立到 Master 的南向 RPC 连接
+    // 步骤 2：加载插件目录（进程启动时一次性加载，必须在注册前完成）
+    if (!m_pluginLoader.LoadFromDirectory(m_pluginDir)) {
+        ERRLOG("Failed to load plugins from: %s", m_pluginDir.c_str());
+        return false;
+    }
+
+    // 步骤 3：建立到 Master 的南向 RPC 连接
     if (!m_schedulerClient.Init(m_masterAddress)) {
         return false;
     }
 
-    // 步骤 3：注册 Worker，上报支持的算法列表
+    // 步骤 4：注册 Worker，上报已加载的算法列表
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint(m_workerEndpoint);
-    for (const auto& algo : m_algorithmRegistry.ListAlgorithms()) {
+    for (const auto& algo : m_pluginLoader.ListAlgorithms()) {
         regReq.add_supported_algorithms(algo);
     }
     dcp::v1::RegisterWorkerResponse regResp;
@@ -116,9 +122,9 @@ bool WorkerApp::Start() {
 
     const int maxConcurrency = FLAGS_max_concurrency > 0 ? FLAGS_max_concurrency : 4;
 
-    // 步骤 4：启动 RPC Server，使用 brpc max_concurrency 做并发限流
+    // 步骤 5：启动 RPC Server，使用 brpc max_concurrency 做并发限流
     m_rpcServer.reset(new brpc::Server());
-    m_workerService.reset(new WorkerServiceImpl(&m_algorithmRegistry, m_outputDir));
+    m_workerService.reset(new WorkerServiceImpl(&m_pluginLoader, m_outputDir));
 
     if (m_rpcServer->AddService(m_workerService.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("Failed to add service to RPC server");

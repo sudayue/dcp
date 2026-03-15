@@ -31,6 +31,7 @@
 
 #include "bthread/bthread.h"
 #include "model/JobModel.h"
+#include "plugin/PluginLoader.h"
 #include "scheduler.pb.h"
 
 namespace dcp {
@@ -71,6 +72,12 @@ public:
      */
     bool Init(const std::string& workerListPath);
 
+    /**
+     * @brief 设置插件加载器（用于 merge 调用）
+     * @param loader 插件加载器指针，生命周期由调用方管理
+     */
+    void SetPluginLoader(PluginLoader* loader) { m_pluginLoader = loader; }
+
     // ==================== Job/Task 操作 ====================
     /// @name Job/Task 操作
     /// @{
@@ -110,6 +117,13 @@ public:
      * @return (算法名称, Worker 数量) 列表
      */
     std::vector<std::pair<std::string, int>> ListAlgorithms() const;
+
+    /**
+     * @brief 获取某算法的 Worker 列表文件路径（供 MasterServiceImpl 初始化 Channel）
+     * @param algorithm 算法名称
+     * @return 列表文件路径，如 config/workers.bellhop-tl.list
+     */
+    std::string GetAlgorithmListPath(const std::string& algorithm) const;
 
     /**
      * @brief 查询作业状态
@@ -228,6 +242,7 @@ private:
      */
     struct JobRecord {
         std::string jobId;       ///< 作业唯一标识（UUID）
+        std::string algorithm;   ///< 算法名称
         JobStatus status = JobStatus::kPending;  ///< 作业状态
         int taskTotal = 0;       ///< 任务总数
         int taskSuccess = 0;     ///< 成功任务数
@@ -246,10 +261,14 @@ private:
     void SetTaskRunningLocked(const std::string& taskId);  ///< 加锁版本的任务状态更新
 
     // Worker 内部方法
-    void AddWorkerToFile(const std::string& endpoint);    ///< 添加 Worker 到文件
-    bool RemoveWorkerFromFile(const std::string& endpoint); ///< 从文件移除 Worker，返回是否找到
+    void AddWorkerToFile(const std::string& endpoint);    ///< 添加 Worker 到默认 workers.list
+    bool RemoveWorkerFromFile(const std::string& endpoint); ///< 从默认 workers.list 移除
     std::vector<std::string> ReadWorkerEndpoints();       ///< 读取 Worker 列表
     void RewriteWorkerFile(const std::vector<std::string>& endpoints);  ///< 重写 Worker 文件
+
+    // 按算法分文件路由
+    void AddWorkerToAlgorithmFile(const std::string& algorithm, const std::string& endpoint);
+    void RemoveWorkerFromAlgorithmFiles(const std::string& endpoint);
 
     /**
      * @brief 确保文件所在目录存在
@@ -271,6 +290,8 @@ private:
 
     // Worker 算法能力：endpoint -> supported algorithms
     std::unordered_map<std::string, std::vector<std::string>> m_workerAlgorithms;
+
+    PluginLoader* m_pluginLoader = nullptr;  ///< 插件加载器（用于 merge），非拥有
 };
 
 }  // namespace dcp

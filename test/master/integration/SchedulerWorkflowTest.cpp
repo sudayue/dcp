@@ -32,7 +32,7 @@
 namespace dcp {
 namespace {
 
-const std::string kSchedulerTestPayload = "{\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0]}";
+const std::string kSchedulerTestPayload = "{\"shardBy\":[\"freqs\"],\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0]}";
 static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 
 std::string GetFirstTaskIdFromService(MasterServiceImpl& master, const std::string& jobId) {

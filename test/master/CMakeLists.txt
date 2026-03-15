@@ -169,7 +169,6 @@ target_link_libraries(dcp_master_end_to_end_test PRIVATE
     dcp_common
     dcp_master_core
     dcp_worker_core
-    bellhop_core
     GTest::gtest
     GTest::gtest_main
 )
@@ -229,7 +228,6 @@ target_link_libraries(dcp_master_circuit_breaker_test PRIVATE
     dcp_common
     dcp_master_core
     dcp_worker_core
-    bellhop_core
     GTest::gtest
     GTest::gtest_main
 )
@@ -255,7 +253,6 @@ target_link_libraries(dcp_master_ha_e2e_test PRIVATE
     dcp_common
     dcp_master_core
     dcp_worker_core
-    bellhop_core
     GTest::gtest
     GTest::gtest_main
 )

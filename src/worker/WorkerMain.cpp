@@ -56,6 +56,9 @@ DEFINE_string(logging_level, "INFO", "Log level: INFO, WARNING, ERROR, FATAL");
 /// 日志输出目录
 DEFINE_string(logging_dir, "./logs", "Log directory");
 
+/// 算法插件目录
+DEFINE_string(plugin_dir, "./plugins", "Algorithm plugin directory");
+
 /**
  * @brief 主函数
  *
@@ -84,6 +87,7 @@ int main(int argc, char* argv[]) {
     options.workerEndpoint = FLAGS_worker_endpoint;
     options.workerVersion = "v1";
     options.outputDir = FLAGS_output_dir;
+    options.pluginDir = FLAGS_plugin_dir;
     options.loggingLevel = FLAGS_logging_level;
     options.loggingDir = FLAGS_logging_dir;
 

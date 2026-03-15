@@ -15,7 +15,7 @@
 namespace dcp {
 namespace {
 
-const std::string kCancelTestPayload = "{\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0]}";
+const std::string kCancelTestPayload = "{\"shardBy\":[\"freqs\"],\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0]}";
 static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 
 }  // anonymous namespace

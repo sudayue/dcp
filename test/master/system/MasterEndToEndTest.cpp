@@ -23,7 +23,6 @@
 #include <gtest/gtest.h>
 #include "MasterApp.h"
 #include "runtime/WorkerSchedulerClient.h"
-#include "adapter/BellhopAdapter.h"
 #include "scheduler.pb.h"
 
 #include <cstring>
@@ -130,7 +129,7 @@ TEST(MasterEndToEndTest, Http_SubmitAndQuery_Job) {
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
-        R"({"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"shardBy\":[\"freqs\"],\"freqs\":[100],\"srcDepths\":[50]}"})");
     httpChannel.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
 
@@ -189,7 +188,7 @@ TEST(MasterEndToEndTest, CancelJob_EndToEnd) {
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
-        R"({"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"shardBy\":[\"freqs\"],\"freqs\":[100],\"srcDepths\":[50]}"})");
     httpChannel.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
 
@@ -260,7 +259,7 @@ TEST(MasterEndToEndTest, MultiStrategyShard_EndToEnd) {
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
-        R"({"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[50,150],\"srcDepths\":[50],\"angles\":[-90,0,90]}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"shardBy\":[\"freqs\",\"angles\"],\"freqs\":[50,150],\"srcDepths\":[50],\"angles\":[-90,0,90]}"})");
 
     httpChannel.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();

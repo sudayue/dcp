@@ -30,7 +30,6 @@
 #include "MasterApp.h"
 #include <brpc/channel.h>
 #include "runtime/WorkerSchedulerClient.h"
-#include "adapter/BellhopAdapter.h"
 #include "scheduler.pb.h"
 
 namespace dcp {
@@ -161,7 +160,7 @@ TEST(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
-        R"({"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"shardBy\":[\"freqs\"],\"freqs\":[100],\"srcDepths\":[50]}"})");
     httpChannel.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
 
@@ -354,7 +353,7 @@ TEST(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
-        R"({"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"shardBy\":[\"freqs\"],\"freqs\":[100],\"srcDepths\":[50]}"})");
     httpChannel.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
 

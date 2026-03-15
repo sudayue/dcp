@@ -84,7 +84,7 @@ TEST(MasterHttpServiceTest, SubmitJob_Post) {
     cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     cntl.http_request().set_content_type("application/json");
     cntl.request_attachment().append(
-        R"({"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"shardBy\":[\"freqs\"],\"freqs\":[100],\"srcDepths\":[50]}"})");
 
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
@@ -163,7 +163,7 @@ TEST(MasterHttpServiceTest, QueryJob_Get) {
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
-        R"({"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"shardBy\":[\"freqs\"],\"freqs\":[100],\"srcDepths\":[50]}"})");
 
     ch.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
@@ -226,7 +226,7 @@ TEST(MasterHttpServiceTest, CancelJob_Post) {
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
-        R"({"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"shardBy\":[\"freqs\"],\"freqs\":[100],\"srcDepths\":[50]}"})");
     ch.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
 
@@ -391,7 +391,7 @@ TEST(MasterHttpServiceTest, SubmitJob_MultiStrategyShard) {
     cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     cntl.http_request().set_content_type("application/json");
     cntl.request_attachment().append(
-        R"({"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0,45]}"})");
+        R"({"algorithm":"bellhop-tl","input_payload":"{\"shardBy\":[\"freqs\",\"angles\"],\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0,45]}"})");
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
 

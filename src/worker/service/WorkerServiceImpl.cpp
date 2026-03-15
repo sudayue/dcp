@@ -7,9 +7,6 @@
 
 #include "service/WorkerServiceImpl.h"
 
-#include <fstream>
-#include <iterator>
-
 #include <brpc/closure_guard.h>
 
 #include "utils/log.h"
@@ -21,8 +18,8 @@ namespace dcp {
  *
  * 初始化成员变量，记录创建日志。
  */
-WorkerServiceImpl::WorkerServiceImpl(AlgorithmRegistry* registry, const std::string& outputDir)
-    : m_registry(registry), m_outputDir(outputDir) {
+WorkerServiceImpl::WorkerServiceImpl(PluginLoader* pluginLoader, const std::string& outputDir)
+    : m_pluginLoader(pluginLoader), m_outputDir(outputDir) {
     INFOLOG("WorkerServiceImpl created");
 }
 
@@ -54,52 +51,39 @@ void WorkerServiceImpl::ExecuteTask(google::protobuf::RpcController* controller,
                                     const dcp::v1::ExecuteTaskRequest* request,
                                     dcp::v1::ExecuteTaskResponse* response,
                                     google::protobuf::Closure* done) {
-    // controller 未使用，避免编译警告
     (void)controller;
-
-    // ClosureGuard 确保 done 在方法返回时被调用，即使发生异常
     brpc::ClosureGuard guard(done);
 
-    // 检查 AlgorithmRegistry 是否已初始化
-    if (m_registry == nullptr) {
-        ERRLOG("AlgorithmRegistry not initialized");
+    if (m_pluginLoader == nullptr) {
+        ERRLOG("PluginLoader not initialized");
         response->set_code(500);
-        response->set_message("algorithm registry not initialized");
+        response->set_message("plugin loader not initialized");
         response->set_success(false);
         return;
     }
 
-    // 按 algorithm 查找适配器
-    AlgorithmAdapter* adapter = m_registry->Get(request->algorithm());
-    if (adapter == nullptr) {
-        ERRLOG("Unknown algorithm: %s", request->algorithm().c_str());
+    const std::string& algorithm = request->algorithm();
+    if (!m_pluginLoader->HasPlugin(algorithm)) {
+        ERRLOG("Unknown algorithm: %s", algorithm.c_str());
         response->set_code(404);
-        response->set_message("unknown algorithm: " + request->algorithm());
+        response->set_message("unknown algorithm: " + algorithm);
         response->set_success(false);
         return;
     }
 
-    // 组装 TaskContext 并执行
-    TaskContext ctx;
-    ctx.taskId = request->task_id();
-    ctx.jobId = request->job_id();
-    ctx.algorithm = request->algorithm();
-    ctx.payloadJson = request->payload_json();
-    ctx.outputDir = m_outputDir;
+    std::string outputJson;
+    int rc = m_pluginLoader->Compute(algorithm, request->payload_json(), outputJson);
 
-    AlgorithmRunResult result = adapter->Execute(ctx);
-
-    response->set_code(result.success ? 0 : 1);
-    response->set_message(result.success ? "ok" : "task failed");
-    response->set_success(result.success);
-
-    if (result.success && !result.resultRef.empty()) {
-        std::ifstream ifs(result.resultRef, std::ios::binary);
-        if (ifs.is_open()) {
-            std::string content((std::istreambuf_iterator<char>(ifs)),
-                                 std::istreambuf_iterator<char>());
-            response->set_result_data(std::move(content));
-        }
+    if (rc == 0) {
+        response->set_code(0);
+        response->set_message("ok");
+        response->set_success(true);
+        response->set_result_data(std::move(outputJson));
+    } else {
+        ERRLOG("Plugin compute failed: algorithm=%s, rc=%d", algorithm.c_str(), rc);
+        response->set_code(1);
+        response->set_message("plugin compute failed with code " + std::to_string(rc));
+        response->set_success(false);
     }
 }
 

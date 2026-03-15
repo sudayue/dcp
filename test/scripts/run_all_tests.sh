@@ -137,7 +137,7 @@ echo -e "${YELLOW}编译测试...${NC}"
 SMOKE_TESTS="dcp_smoke_test"
 
 # Common 模块单元测试
-COMMON_TESTS="dcp_common_model_validation_test dcp_common_shard_policy_test"
+COMMON_TESTS="dcp_common_model_validation_test dcp_common_generic_shard_processor_test dcp_common_plugin_loader_test"
 
 # Master 模块单元测试
 MASTER_UNIT_TESTS="dcp_master_service_test dcp_master_ha_config_test dcp_master_job_runtime_test"
@@ -148,8 +148,8 @@ MASTER_INTEGRATION_TESTS="dcp_master_scheduler_workflow_test dcp_master_cancel_f
 # Master 模块系统测试
 MASTER_SYSTEM_TESTS="dcp_master_end_to_end_test dcp_master_ha_e2e_test"
 
-# Worker 模块单元测试
-WORKER_UNIT_TESTS="dcp_worker_bellhop_adapter_test dcp_worker_scheduler_client_test"
+# Worker 模块单元测试（BellhopAdapter 已迁移为插件，见 dcp_common_plugin_loader_test）
+WORKER_UNIT_TESTS="dcp_worker_scheduler_client_test"
 
 # Worker 模块集成测试
 WORKER_INTEGRATION_TESTS="dcp_worker_execution_test"

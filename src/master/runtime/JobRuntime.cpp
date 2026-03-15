@@ -115,6 +115,7 @@ void JobRuntime::CreateJob(
 
     JobRecord job;
     job.jobId = jobId;
+    job.algorithm = algorithm;
     job.status = JobStatus::kPending;
     job.taskSuccess = 0;
     job.taskFailed = 0;
@@ -432,21 +433,28 @@ void JobRuntime::RegisterWorker(
         return;
     }
 
+    std::vector<std::string> algorithms;
     {
         std::lock_guard<bthread_mutex_t> lock(m_workerFileMutex);
-        std::vector<std::string> algorithms;
         for (int i = 0; i < request.supported_algorithms_size(); ++i) {
             algorithms.push_back(request.supported_algorithms(i));
         }
-        m_workerAlgorithms[endpoint] = std::move(algorithms);
+        m_workerAlgorithms[endpoint] = algorithms;
     }
 
+    // Write to default workers.list for backward compatibility
     AddWorkerToFile(endpoint);
+
+    // Write to per-algorithm list files
+    for (const auto& algo : algorithms) {
+        AddWorkerToAlgorithmFile(algo, endpoint);
+    }
 
     response->set_code(0);
     response->set_message("ok");
     response->set_detected_endpoint(endpoint);
-    INFOLOG("Worker registered: endpoint=%s", endpoint.c_str());
+    INFOLOG("Worker registered: endpoint=%s, algorithms=%d", endpoint.c_str(),
+            static_cast<int>(algorithms.size()));
 }
 
 void JobRuntime::UnregisterWorker(
@@ -466,6 +474,9 @@ void JobRuntime::UnregisterWorker(
         response->set_message("worker not found");
         return;
     }
+
+    // Remove from per-algorithm list files
+    RemoveWorkerFromAlgorithmFiles(endpoint);
 
     {
         std::lock_guard<bthread_mutex_t> lock(m_workerFileMutex);
@@ -561,21 +572,43 @@ void JobRuntime::RecalculateJobLocked(const std::string& jobId) {
 void JobRuntime::AggregateResults(JobRecord& job) {
     if (job.resultRefs.empty()) return;
 
-    nlohmann::json merged;
-    merged["jobId"] = job.jobId;
-    merged["status"] = "SUCCESS";
-    merged["tlList"] = nlohmann::json::array();
-
+    // Read all shard result contents
+    std::vector<std::string> shardContents;
+    shardContents.reserve(job.resultRefs.size());
     for (const auto& ref : job.resultRefs) {
         std::ifstream ifs(ref);
         if (!ifs.is_open()) continue;
-        auto shardResult = nlohmann::json::parse(ifs, nullptr, false);
-        if (shardResult.is_discarded()) continue;
-        if (shardResult.contains("tlList") && shardResult["tlList"].is_array()) {
-            for (auto& entry : shardResult["tlList"]) {
-                merged["tlList"].push_back(std::move(entry));
+        std::string content((std::istreambuf_iterator<char>(ifs)),
+                             std::istreambuf_iterator<char>());
+        if (!content.empty()) {
+            shardContents.push_back(std::move(content));
+        }
+    }
+
+    if (shardContents.empty()) return;
+
+    std::string mergedContent;
+    bool merged = false;
+
+    // Try plugin merge first
+    if (m_pluginLoader && !job.algorithm.empty()) {
+        merged = m_pluginLoader->Merge(job.algorithm, shardContents, mergedContent);
+    }
+
+    // Fallback: wrap all shard results in a JSON array
+    if (!merged) {
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& content : shardContents) {
+            auto parsed = nlohmann::json::parse(content, nullptr, false);
+            if (!parsed.is_discarded()) {
+                arr.push_back(std::move(parsed));
             }
         }
+        nlohmann::json wrapper;
+        wrapper["jobId"] = job.jobId;
+        wrapper["status"] = "SUCCESS";
+        wrapper["shards"] = std::move(arr);
+        mergedContent = wrapper.dump(2);
     }
 
     std::filesystem::path dir = std::filesystem::path(job.resultRefs.front()).parent_path();
@@ -583,7 +616,7 @@ void JobRuntime::AggregateResults(JobRecord& job) {
 
     std::ofstream ofs(mergedPath);
     if (ofs.is_open()) {
-        ofs << merged.dump(2);
+        ofs << mergedContent;
         job.resultRef = mergedPath;
         INFOLOG("Aggregated %zu shards to %s", job.resultRefs.size(), mergedPath.c_str());
     } else {
@@ -730,7 +763,7 @@ void JobRuntime::RewriteWorkerFile(const std::vector<std::string>& endpoints) {
 bool JobRuntime::EnsureDirectoryExists(const std::string& filePath) {
     size_t pos = filePath.find_last_of("/\\");
     if (pos == std::string::npos) {
-        return true;  // 没有目录部分
+        return true;
     }
 
     std::string dirPath = filePath.substr(0, pos);
@@ -741,6 +774,77 @@ bool JobRuntime::EnsureDirectoryExists(const std::string& filePath) {
     } catch (const std::exception& e) {
         ERRLOG("Failed to create directory %s: %s", dirPath.c_str(), e.what());
         return false;
+    }
+}
+
+// ==================== 按算法分文件路由 ====================
+
+std::string JobRuntime::GetAlgorithmListPath(const std::string& algorithm) const {
+    std::filesystem::path dir = std::filesystem::path(m_workerListPath).parent_path();
+    return (dir / ("workers." + algorithm + ".list")).string();
+}
+
+void JobRuntime::AddWorkerToAlgorithmFile(const std::string& algorithm,
+                                          const std::string& endpoint) {
+    std::lock_guard<bthread_mutex_t> lock(m_workerFileMutex);
+
+    std::string listPath = GetAlgorithmListPath(algorithm);
+    EnsureDirectoryExists(listPath);
+
+    // Read existing entries
+    std::vector<std::string> endpoints;
+    {
+        std::ifstream ifs(listPath);
+        std::string line;
+        while (std::getline(ifs, line)) {
+            if (!line.empty() && line[0] != '#') {
+                endpoints.push_back(line);
+            }
+        }
+    }
+
+    if (std::find(endpoints.begin(), endpoints.end(), endpoint) != endpoints.end()) {
+        return;
+    }
+
+    std::ofstream ofs(listPath, std::ios::app);
+    if (ofs.is_open()) {
+        ofs << endpoint << "\n";
+        INFOLOG("Worker added to algorithm list: algo=%s, endpoint=%s",
+                algorithm.c_str(), endpoint.c_str());
+    }
+}
+
+void JobRuntime::RemoveWorkerFromAlgorithmFiles(const std::string& endpoint) {
+    std::lock_guard<bthread_mutex_t> lock(m_workerFileMutex);
+
+    // Get all algorithms this worker supports
+    auto it = m_workerAlgorithms.find(endpoint);
+    if (it == m_workerAlgorithms.end()) return;
+
+    for (const auto& algo : it->second) {
+        std::string listPath = GetAlgorithmListPath(algo);
+        if (!std::filesystem::exists(listPath)) continue;
+
+        std::vector<std::string> endpoints;
+        {
+            std::ifstream ifs(listPath);
+            std::string line;
+            while (std::getline(ifs, line)) {
+                if (!line.empty() && line[0] != '#' && line != endpoint) {
+                    endpoints.push_back(line);
+                }
+            }
+        }
+
+        std::ofstream ofs(listPath, std::ios::trunc);
+        if (ofs.is_open()) {
+            for (const auto& ep : endpoints) {
+                ofs << ep << "\n";
+            }
+        }
+        INFOLOG("Worker removed from algorithm list: algo=%s, endpoint=%s",
+                algo.c_str(), endpoint.c_str());
     }
 }
 

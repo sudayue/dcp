@@ -20,7 +20,7 @@
 #include <nlohmann/json.hpp>
 
 #include "model/JobModel.h"
-#include "policy/ShardPolicy.h"
+#include "policy/GenericShardProcessor.h"
 #include "utils/log.h"
 
 namespace dcp {
@@ -41,30 +41,23 @@ int ErrorCodeToHttpStatus(int code) {
 }
 
 std::string BuildShardKey(const nlohmann::json& payload) {
+    // Generic shard key: concatenate all scalar (non-object, non-array) top-level values
+    // to form a unique identifier for this shard configuration.
     std::string key;
-    auto append = [&](const std::string& field, const std::string& prefix,
-                      const std::string& bhField) {
-        double val = 0;
-        bool found = false;
-        if (payload.contains(field) && payload[field].is_number()) {
-            val = payload[field].get<double>();
-            found = true;
-        } else if (payload.contains("bellhop") &&
-                   payload["bellhop"].contains(bhField) &&
-                   payload["bellhop"][bhField].is_number()) {
-            val = payload["bellhop"][bhField].get<double>();
-            found = true;
+    for (auto& [k, v] : payload.items()) {
+        if (k == "algorithm" || k == "jobName" || k == "outputDir" || k == "taskId") continue;
+        if (v.is_number()) {
+            if (!key.empty()) key += "_";
+            double d = v.get<double>();
+            if (d == static_cast<double>(static_cast<int64_t>(d)))
+                key += k + std::to_string(static_cast<int64_t>(d));
+            else
+                key += k + std::to_string(d);
+        } else if (v.is_string()) {
+            if (!key.empty()) key += "_";
+            key += k + v.get<std::string>();
         }
-        if (!found) return;
-        if (!key.empty()) key += "_";
-        if (val == static_cast<double>(static_cast<int64_t>(val)))
-            key += prefix + std::to_string(static_cast<int64_t>(val));
-        else
-            key += prefix + std::to_string(val);
-    };
-    append("freq", "freq", "freq");
-    append("SrcDepth", "depth", "SrcDepth");
-    append("angle", "angle", "angle");
+    }
     return key;
 }
 
@@ -90,6 +83,7 @@ MasterServiceImpl::MasterServiceImpl()
 
 MasterServiceImpl::MasterServiceImpl(const DispatchChannelOptions& channelOpts)
     : m_jobRuntime(std::make_unique<JobRuntime>()),
+      m_channelOpts(channelOpts),
       m_resultCleanup(FLAGS_master_output_dir, FLAGS_master_retention_hours) {
     if (!m_jobRuntime->Init(FLAGS_workers_list)) {
         ERRLOG("Failed to initialize JobRuntime: %s", FLAGS_workers_list.c_str());
@@ -111,7 +105,7 @@ MasterServiceImpl::~MasterServiceImpl() {
 
 bool MasterServiceImpl::InitChannel(const std::string& workerFile, const std::string& loadBalancer,
                                     const DispatchChannelOptions& opts) {
-    m_channel = std::make_unique<brpc::Channel>();
+    m_defaultChannel = std::make_unique<brpc::Channel>();
     brpc::ChannelOptions options;
     options.connection_type = brpc::CONNECTION_TYPE_POOLED;
     options.hc_option.health_check_path = "/health";
@@ -121,13 +115,50 @@ bool MasterServiceImpl::InitChannel(const std::string& workerFile, const std::st
     options.max_retry = opts.maxRetry;
 
     std::string namingService = "file://" + workerFile;
-    if (m_channel->Init(namingService.c_str(), loadBalancer.c_str(), &options) != 0) {
+    if (m_defaultChannel->Init(namingService.c_str(), loadBalancer.c_str(), &options) != 0) {
         ERRLOG("Failed to init dispatch channel: %s", namingService.c_str());
         return false;
     }
     INFOLOG("Dispatch channel initialized: naming_service=%s, load_balancer=%s",
             namingService.c_str(), loadBalancer.c_str());
     return true;
+}
+
+bool MasterServiceImpl::EnsureAlgorithmChannel(const std::string& algorithm) {
+    if (m_algorithmChannels.count(algorithm)) return true;
+
+    std::string listPath = m_jobRuntime->GetAlgorithmListPath(algorithm);
+    if (!std::filesystem::exists(listPath)) return false;
+
+    auto channel = std::make_unique<brpc::Channel>();
+    brpc::ChannelOptions options;
+    options.connection_type = brpc::CONNECTION_TYPE_POOLED;
+    options.hc_option.health_check_path = "/health";
+    options.enable_circuit_breaker = true;
+    options.connect_timeout_ms = m_channelOpts.connectTimeoutMs;
+    options.timeout_ms = m_channelOpts.timeoutMs;
+    options.max_retry = m_channelOpts.maxRetry;
+
+    std::string namingService = "file://" + listPath;
+    if (channel->Init(namingService.c_str(), "rr", &options) != 0) {
+        ERRLOG("Failed to init algorithm channel: %s", namingService.c_str());
+        return false;
+    }
+    INFOLOG("Algorithm channel initialized: algorithm=%s, naming_service=%s",
+            algorithm.c_str(), namingService.c_str());
+    m_algorithmChannels[algorithm] = std::move(channel);
+    return true;
+}
+
+brpc::Channel* MasterServiceImpl::GetChannelForAlgorithm(const std::string& algorithm) {
+    auto it = m_algorithmChannels.find(algorithm);
+    if (it != m_algorithmChannels.end()) {
+        return it->second.get();
+    }
+    if (EnsureAlgorithmChannel(algorithm)) {
+        return m_algorithmChannels[algorithm].get();
+    }
+    return m_defaultChannel.get();
 }
 
 // ==================== 任务分发 ====================
@@ -211,71 +242,13 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
     std::vector<std::string> shardKeys;
     try {
         auto baseConfig = nlohmann::json::parse(inputPayload);
-
-        std::vector<double> freqs, srcDepths, angles;
-        std::vector<std::string> strategyTypes;
-        std::vector<std::string> rangeStrs;
-
-        if (baseConfig.contains("freqs") && baseConfig["freqs"].is_array()) {
-            for (const auto& v : baseConfig["freqs"]) {
-                if (v.is_number()) freqs.push_back(v.get<double>());
-            }
-            if (!freqs.empty()) {
-                strategyTypes.push_back("frequency");
-                std::string rangeStr;
-                for (size_t i = 0; i < freqs.size(); ++i) {
-                    if (i > 0) rangeStr += ",";
-                    rangeStr += std::to_string(freqs[i]);
-                }
-                rangeStrs.push_back(rangeStr);
-            }
+        auto shardConfigs = GenericShardProcessor::GenerateShards(baseConfig);
+        for (auto& shard : shardConfigs) {
+            shardPayloads.push_back(shard.dump());
+            shardKeys.push_back(BuildShardKey(shard));
         }
-
-        if (baseConfig.contains("srcDepths") && baseConfig["srcDepths"].is_array()) {
-            for (const auto& v : baseConfig["srcDepths"]) {
-                if (v.is_number()) srcDepths.push_back(v.get<double>());
-            }
-            if (!srcDepths.empty()) {
-                strategyTypes.push_back("sourceDepth");
-                std::string rangeStr;
-                for (size_t i = 0; i < srcDepths.size(); ++i) {
-                    if (i > 0) rangeStr += ",";
-                    rangeStr += std::to_string(srcDepths[i]);
-                }
-                rangeStrs.push_back(rangeStr);
-            }
-        }
-
-        if (baseConfig.contains("angles") && baseConfig["angles"].is_array()) {
-            for (const auto& v : baseConfig["angles"]) {
-                if (v.is_number()) angles.push_back(v.get<double>());
-            }
-            if (!angles.empty()) {
-                strategyTypes.push_back("angle");
-                std::string rangeStr;
-                for (size_t i = 0; i < angles.size(); ++i) {
-                    if (i > 0) rangeStr += ",";
-                    rangeStr += std::to_string(angles[i]);
-                }
-                rangeStrs.push_back(rangeStr);
-            }
-        }
-
-        ShardStrategy shardStrategy;
-        if (strategyTypes.size() > 1) {
-            shardStrategy = ShardStrategyProcessor::ParseStrategies(strategyTypes, rangeStrs, 1);
-        } else if (strategyTypes.size() == 1) {
-            shardStrategy = ShardStrategyProcessor::ParseStrategy(strategyTypes[0], rangeStrs[0], 1);
-        }
-
-        if (!shardStrategy.strategies.empty()) {
-            auto shardConfigs = ShardStrategyProcessor::GenerateShards(shardStrategy, baseConfig, 1);
-            for (auto& shard : shardConfigs) {
-                shardPayloads.push_back(shard.dump());
-                shardKeys.push_back(BuildShardKey(shard));
-            }
-        }
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
+        ERRLOG("Failed to parse/shard input payload: %s", e.what());
     }
 
     if (shardPayloads.empty()) {
@@ -299,7 +272,7 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
         ctx->payloadJson = m_jobRuntime->GetTaskPayload(task.task_id());
         ctx->algorithm = m_jobRuntime->GetTaskAlgorithm(task.task_id());
         ctx->shardKey = m_jobRuntime->GetTaskShardKey(task.task_id());
-        ctx->channel = m_channel.get();
+        ctx->channel = GetChannelForAlgorithm(ctx->algorithm);
         ctx->self = this;
 
         bthread_t tid;
@@ -322,6 +295,13 @@ void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& req
         return;
     }
     m_jobRuntime->RegisterWorker(request, response);
+
+    // Create per-algorithm channels for newly registered algorithms
+    if (response->code() == 0) {
+        for (int i = 0; i < request.supported_algorithms_size(); ++i) {
+            EnsureAlgorithmChannel(request.supported_algorithms(i));
+        }
+    }
 }
 
 void MasterServiceImpl::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,

@@ -15,6 +15,7 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <unordered_map>
 
 #include <brpc/channel.h>
 
@@ -136,8 +137,13 @@ private:
     static void* TaskRoutine(void* arg);
     bool ValidateInputPayload(const std::string& payload, std::string* errorMsg) const;
 
+    bool EnsureAlgorithmChannel(const std::string& algorithm);
+    brpc::Channel* GetChannelForAlgorithm(const std::string& algorithm);
+
     std::unique_ptr<JobRuntime> m_jobRuntime;
-    std::unique_ptr<brpc::Channel> m_channel;
+    std::unique_ptr<brpc::Channel> m_defaultChannel;
+    std::unordered_map<std::string, std::unique_ptr<brpc::Channel>> m_algorithmChannels;
+    DispatchChannelOptions m_channelOpts;
     std::atomic<int> m_runningBthreads{0};
     ResultCleanup m_resultCleanup;
 };

@@ -18,6 +18,12 @@
 
 #include "MasterApp.h"
 
+#include <gflags/gflags.h>
+
+#include "utils/log.h"
+
+DEFINE_string(master_plugin_dir, "./plugins", "Algorithm plugin directory for merge");
+
 namespace dcp {
 
 /**
@@ -81,9 +87,22 @@ MasterApp::~MasterApp() {
  * @note 失败可能原因：端口被占用、服务注册失败等
  */
 bool MasterApp::Start() {
-    // 幂等检查：如果已启动，直接返回成功
     if (m_started) {
         return true;
+    }
+
+    // Load plugins for merge support (non-fatal if no plugins found)
+    m_pluginDir = FLAGS_master_plugin_dir;
+    if (m_pluginLoader.LoadFromDirectory(m_pluginDir)) {
+        INFOLOG("Master loaded %zu plugin(s) for merge support",
+                m_pluginLoader.ListAlgorithms().size());
+    } else {
+        WARNLOG("No plugins loaded from %s (merge will use fallback)", m_pluginDir.c_str());
+    }
+
+    // Inject PluginLoader into JobRuntime for merge calls
+    if (m_masterServiceImpl && m_masterServiceImpl->GetJobRuntime()) {
+        m_masterServiceImpl->GetJobRuntime()->SetPluginLoader(&m_pluginLoader);
     }
 
     // 注册统一服务（同时支持 HTTP 和 RPC）

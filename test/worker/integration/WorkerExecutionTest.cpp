@@ -14,7 +14,6 @@
 #include <gtest/gtest.h>
 #include "service/MasterServiceImpl.h"
 #include "runtime/WorkerSchedulerClient.h"
-#include "adapter/BellhopAdapter.h"
 #include "model/JobModel.h"
 #include "scheduler.pb.h"
 
@@ -27,7 +26,7 @@
 namespace dcp {
 namespace {
 
-const std::string kWorkerExecTestPayload = "{\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0]}";
+const std::string kWorkerExecTestPayload = "{\"shardBy\":[\"freqs\"],\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0]}";
 static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 
 }  // anonymous namespace

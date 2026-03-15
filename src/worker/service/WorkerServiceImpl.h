@@ -3,15 +3,14 @@
  * @brief Worker 端 RPC 服务实现头文件
  *
  * WorkerServiceImpl 是 Worker 节点暴露给 Master 的 RPC 服务实现，
- * 接收 Master 下发的任务执行请求，根据 algorithm 字段通过 AlgorithmRegistry
- * 动态选择适配器执行任务。
+ * 接收 Master 下发的任务执行请求，根据 algorithm 字段通过 PluginLoader
+ * 调用对应插件的 compute 函数。
  *
  * @section design 设计概述
  *
  * WorkerServiceImpl 作为薄适配层，主要职责：
  * - 接收 Master 通过 RPC 下发的任务执行请求
- * - 按 algorithm 字段从 AlgorithmRegistry 查找适配器
- * - 委托对应 AlgorithmAdapter 执行任务
+ * - 将 payloadJson 透传给 PluginLoader::Compute
  * - 返回执行结果给 Master
  *
  * @section threading 线程模型
@@ -19,8 +18,7 @@
  * 该服务由 brpc Server 托管，每个请求在独立的 bthread 中处理，
  * 因此实现必须是线程安全的。
  *
- * @see dcp::AlgorithmRegistry
- * @see dcp::AlgorithmAdapter
+ * @see dcp::PluginLoader
  */
 
 #ifndef DCP_WORKER_SERVICE_WORKER_SERVICE_IMPL_H
@@ -30,8 +28,7 @@
 
 #include <brpc/server.h>
 
-#include "adapter/AlgorithmAdapter.h"
-#include "adapter/AlgorithmRegistry.h"
+#include "plugin/PluginLoader.h"
 #include "scheduler.pb.h"
 
 namespace dcp {
@@ -41,17 +38,17 @@ namespace dcp {
  * @brief Worker 端 RPC 服务实现
  *
  * 实现 WorkerService 接口，处理 Master 下发的任务执行请求。
- * 根据 algorithm 字段动态选择 AlgorithmAdapter 执行。
+ * 根据 algorithm 字段通过 PluginLoader 调用对应插件。
  */
 class WorkerServiceImpl : public dcp::v1::WorkerService {
 public:
     /**
      * @brief 构造函数
      *
-     * @param registry 算法适配器注册表，非拥有指针
+     * @param pluginLoader 算法插件加载器，非拥有指针
      * @param outputDir 框架分配的输出目录，用于任务执行
      */
-    WorkerServiceImpl(AlgorithmRegistry* registry, const std::string& outputDir);
+    WorkerServiceImpl(PluginLoader* pluginLoader, const std::string& outputDir);
 
     /**
      * @brief 析构函数
@@ -77,7 +74,7 @@ public:
                      google::protobuf::Closure* done) override;
 
 private:
-    AlgorithmRegistry* m_registry;  ///< 算法适配器注册表，非拥有指针
+    PluginLoader* m_pluginLoader;   ///< 算法插件加载器，非拥有指针
     std::string m_outputDir;        ///< 框架分配的输出目录
 };
 

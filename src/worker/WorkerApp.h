@@ -16,13 +16,13 @@
  *
  * @section worker_app_lifecycle 生命周期
  *
- * 1. 构造：初始化配置，创建 BellhopAdapter、WorkerSchedulerClient
- * 2. Start()：连接 Master，注册 Worker，启动 RPC Server
+ * 1. 构造：初始化配置，创建 PluginLoader、WorkerSchedulerClient
+ * 2. Start()：加载插件目录，连接 Master，注册 Worker，启动 RPC Server
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
  * 4. Stop()：注销 Worker，停止 RPC Server
  *
  * @see dcp::WorkerSchedulerClient
- * @see dcp::BellhopAdapter
+ * @see dcp::PluginLoader
  */
 
 #ifndef DCP_WORKER_WORKER_APP_H
@@ -33,8 +33,7 @@
 #include <memory>
 #include <string>
 
-#include "adapter/AlgorithmRegistry.h"
-#include "adapter/BellhopAdapter.h"
+#include "plugin/PluginLoader.h"
 #include "runtime/WorkerSchedulerClient.h"
 #include "service/WorkerServiceImpl.h"
 
@@ -68,6 +67,7 @@ public:
         std::string workerEndpoint;   ///< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
         std::string workerVersion;    ///< Worker 版本号，默认 "v1"
         std::string outputDir;        ///< 结果文件输出目录，默认 "./outputs"
+        std::string pluginDir;        ///< 算法插件目录，默认 "./plugins"
         std::string loggingLevel;     ///< 日志级别，默认 "INFO"
         std::string loggingDir;       ///< 日志输出目录，默认 "./logs"
         uint32_t stopTimeoutMs;       ///< 停止超时时间（毫秒），默认 5000
@@ -82,6 +82,7 @@ public:
               workerEndpoint("127.0.0.1:8720"),
               workerVersion("v1"),
               outputDir("./outputs"),
+              pluginDir("./plugins"),
               loggingLevel("INFO"),
               loggingDir("./logs"),
               stopTimeoutMs(5000) {}
@@ -153,10 +154,10 @@ private:
     std::string m_workerEndpoint;                    ///< Worker endpoint
     std::string m_workerVersion;                     ///< Worker 版本号
     std::string m_outputDir;                         ///< 结果输出目录，传递给算法适配器
+    std::string m_pluginDir;                         ///< 算法插件目录
     uint32_t m_stopTimeoutMs;                       ///< 停止超时（毫秒）
 
-    BellhopAdapter m_bellhopAdapter;                 ///< Bellhop 算法适配器（内联创建）
-    AlgorithmRegistry m_algorithmRegistry;           ///< 算法适配器注册表
+    PluginLoader m_pluginLoader;                     ///< 算法插件加载器
     WorkerSchedulerClient m_schedulerClient;         ///< 调度客户端（内联创建）
     std::unique_ptr<brpc::Server> m_rpcServer;        ///< RPC 服务器（拥有）
     std::unique_ptr<WorkerServiceImpl> m_workerService; ///< RPC 服务实现（拥有）

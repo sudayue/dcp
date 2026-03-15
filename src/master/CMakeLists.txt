@@ -11,7 +11,7 @@ protobuf_generate_cpp(DCP_MASTER_HTTP_PROTO_SRCS DCP_MASTER_HTTP_PROTO_HDRS
 add_library(dcp_master_core STATIC
     MasterApp.cpp
     service/MasterServiceImpl.cpp
-    policy/ShardPolicy.cpp
+    policy/GenericShardProcessor.cpp
     runtime/JobRuntime.cpp
     ${DCP_MASTER_HTTP_PROTO_SRCS}
 )

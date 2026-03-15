@@ -8,8 +8,6 @@ outputs/
 
 # Binary and object files
 *.o
-*.a
-*.so
 *.dylib
 *.dll
 *.exe

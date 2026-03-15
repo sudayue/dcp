@@ -46,6 +46,8 @@ DEFINE_string(logging_level, "INFO", "Log level: INFO, WARNING, ERROR, FATAL");
 /// 日志输出目录
 DEFINE_string(logging_dir, "./logs", "Log directory");
 
+/// master_plugin_dir 在 MasterApp.cpp 中定义，供库与测试共用
+
 /**
  * @brief 主函数
  *
