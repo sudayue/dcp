@@ -95,8 +95,15 @@ MasterServiceImpl::MasterServiceImpl(const DispatchChannelOptions& channelOpts)
 }
 
 MasterServiceImpl::~MasterServiceImpl() {
-    while (m_runningBthreads.load() > 0) {
+    const int64_t maxWaitMs = static_cast<int64_t>(FLAGS_channel_timeout_ms) * 2;
+    int64_t waitedMs = 0;
+    while (m_runningBthreads.load() > 0 && waitedMs < maxWaitMs) {
         bthread_usleep(1000);
+        waitedMs += 1;
+    }
+    if (m_runningBthreads.load() > 0) {
+        WARNLOG("MasterServiceImpl destructor timed out after %ld ms, %ld bthread(s) still running",
+                static_cast<long>(maxWaitMs), static_cast<long>(m_runningBthreads.load()));
     }
     INFOLOG("MasterServiceImpl stopped");
 }
@@ -240,6 +247,7 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
 
     std::vector<std::string> shardPayloads;
     std::vector<std::string> shardKeys;
+    bool shardingFailed = false;
     try {
         auto baseConfig = nlohmann::json::parse(inputPayload);
         auto shardConfigs = GenericShardProcessor::GenerateShards(baseConfig);
@@ -249,6 +257,7 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
         }
     } catch (const std::exception& e) {
         ERRLOG("Failed to parse/shard input payload: %s", e.what());
+        shardingFailed = true;
     }
 
     if (shardPayloads.empty()) {
@@ -257,6 +266,10 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
     }
 
     m_jobRuntime->CreateJob(algorithm, shardPayloads, shardKeys, response);
+    if (shardingFailed && response->code() == 0) {
+        response->set_message(
+            "Sharding failed (parse/shard exception), job submitted as single task.");
+    }
     if (response->code() != 0) {
         return;
     }

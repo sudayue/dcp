@@ -13,6 +13,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -166,12 +167,11 @@ int DoCompute(const std::string& inputJson, std::string& outputJson) {
         int numThreads = iface.getNumThreads();
         if (numThreads <= 0) numThreads = 1;
 
-        ThreadPool* pool = nullptr;
+        std::unique_ptr<ThreadPool> pool;
         try {
-            pool = new ThreadPool(static_cast<size_t>(numThreads));
+            pool = std::make_unique<ThreadPool>(static_cast<size_t>(numThreads));
             iface.setThreadPool(*pool);
         } catch (...) {
-            delete pool;
             return -4;
         }
 
@@ -181,7 +181,7 @@ int DoCompute(const std::string& inputJson, std::string& outputJson) {
             runOk = true;
         } catch (...) {}
 
-        delete pool;
+        pool.reset();
         if (!runOk) return -5;
 
         std::filesystem::path basePath =

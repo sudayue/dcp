@@ -122,6 +122,10 @@ public:
                    dcp::v1::SubmitJobResponse* response);
 
 private:
+    /** Context for TaskRoutine bthread. Only used inside TaskRoutine; destructor
+     *  waits for all bthreads (with timeout), so channel and self are valid for
+     *  the lifetime of the bthread. Do not use ctx from other threads or after
+     *  MasterServiceImpl destruction. */
     struct TaskDispatchCtx {
         std::string taskId;
         std::string jobId;

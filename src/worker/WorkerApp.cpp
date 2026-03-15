@@ -138,12 +138,22 @@ bool WorkerApp::Start() {
         return false;
     }
 
-    // 获取实际监听的地址（处理端口 0 的情况）
+    // 获取实际监听的地址（处理端口 0 由 OS 分配的情况）
     butil::EndPoint endpoint = m_rpcServer->listen_address();
     m_workerEndpoint = butil::endpoint2str(endpoint).c_str();
     INFOLOG("RPC server started on: %s", m_workerEndpoint.c_str());
 
-    // TODO: 更新注册信息，告知 Master 新的 endpoint
+    // 端口 0 时实际监听地址与初次注册不同，需再次注册使 Master 获知真实 endpoint
+    dcp::v1::RegisterWorkerRequest reRegReq;
+    reRegReq.set_endpoint(m_workerEndpoint);
+    for (const auto& algo : m_pluginLoader.ListAlgorithms()) {
+        reRegReq.add_supported_algorithms(algo);
+    }
+    dcp::v1::RegisterWorkerResponse reRegResp;
+    m_schedulerClient.RegisterWorker(reRegReq, &reRegResp);
+    if (reRegResp.code() != 0) {
+        WARNLOG("Re-register worker with actual endpoint failed: %s", reRegResp.message().c_str());
+    }
 
     m_started = true;
     return true;
@@ -186,9 +196,10 @@ void WorkerApp::Stop() {
         }
     }
 
-    // 步骤 2：停止 RPC Server，不再接收新请求
+    // 步骤 2：停止 RPC Server，等待进行中请求完成后销毁
     if (m_rpcServer) {
-        m_rpcServer->Stop(0);  // 0 表示不等待，后续统一等待
+        m_rpcServer->Stop(0);   // 开始停止，不再接收新请求
+        m_rpcServer->Join();    // 等待所有进行中请求完成，避免悬空指针
         m_rpcServer.reset();
         INFOLOG("RPC server stopped");
     }
