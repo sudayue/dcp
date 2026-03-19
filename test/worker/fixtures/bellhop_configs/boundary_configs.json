@@ -1,5 +1,4 @@
 {
-  "jobName": "boundary-configs",
   "bellhop": {
     "freq": 300.0,
     "Box": {

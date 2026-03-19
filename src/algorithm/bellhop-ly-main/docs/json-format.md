@@ -365,12 +365,10 @@
 
 ```json
 {
-  "jobName": "my-tl-job",
   "priority": 1,
   "mode": "C",
   "inputType": "json",
   "inputPayload": {
-    "jobName": "my-tl-job",
     "bellhop": {
       "NumThreads": 4,
       "freq": 100.0,
@@ -392,7 +390,6 @@
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| jobName | string | 任务名称 |
 | priority | integer | 优先级（0-9） |
 | mode | string | 计算模式（C/I/S） |
 | inputType | string | 输入类型（json/env） |

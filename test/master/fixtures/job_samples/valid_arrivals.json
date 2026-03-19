@@ -1,10 +1,8 @@
 {
-  "jobName": "arrivals-test",
   "priority": 2,
   "mode": "A",
   "inputType": "json",
   "inputPayload": {
-    "jobName": "arrivals-test",
     "bellhop": {
       "freq": 200.0,
       "Box": {

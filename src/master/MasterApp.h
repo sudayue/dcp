@@ -33,7 +33,7 @@
 
 #include <brpc/server.h>
 
-#include "plugin/PluginLoader.h"
+#include "policy/AlgorithmRegistry.h"
 #include "service/MasterServiceImpl.h"
 
 namespace dcp {
@@ -136,8 +136,7 @@ private:
     std::atomic<bool> m_started{false};                                                             ///< 启动状态标志
     std::unique_ptr<brpc::Server> m_server = std::make_unique<brpc::Server>();                      ///< brpc 服务器
     std::unique_ptr<MasterServiceImpl> m_masterServiceImpl = std::make_unique<MasterServiceImpl>(); ///< 统一服务适配器(HTTP + RPC)
-    PluginLoader m_pluginLoader;                                                                    ///< 算法插件加载器（用于 merge）
-    std::string m_pluginDir;                                                                        ///< 算法插件目录
+    AlgorithmRegistry m_algorithmRegistry;                                                          ///< 算法元数据注册表（Worker 注册时填充）
 };
 
 }  // namespace dcp

@@ -20,6 +20,7 @@
 #include <brpc/channel.h>
 
 #include "MasterHttp.pb.h"
+#include "policy/AlgorithmRegistry.h"
 #include "runtime/JobRuntime.h"
 #include "scheduler.pb.h"
 #include "service/WorkerSchedulerApi.h"
@@ -133,6 +134,12 @@ public:
     JobRuntime* GetJobRuntime() { return m_jobRuntime.get(); }
 
     /**
+     * @brief 设置算法元数据注册表（由 MasterApp 注入，RegisterWorker 时填充）
+     * @param registry 注册表指针，生命周期由 MasterApp 管理
+     */
+    void SetAlgorithmRegistry(AlgorithmRegistry* registry) { m_algorithmRegistry = registry; }
+
+    /**
      * @brief 提交作业（供测试和直接调用）
      * @param algorithm 算法名称，必填
      * @param inputPayload 作业输入 JSON
@@ -142,24 +149,16 @@ public:
                    const std::string& inputPayload,
                    dcp::v1::SubmitJobResponse* response);
 
-    /**
-     * @brief Single-shard fast path: sync call Worker, no Job creation
-     * @param[out] outCode 0 on success
-     * @param[out] outMessage
-     * @param[out] outStatus "SUCCESS" or "REJECTED"
-     * @param[out] outResultRef file path on success
-     * @param[out] outJobId "sync-{uuid}" on success
-     * @return true if handled, false if should proceed with CreateJob
-     */
-    bool TrySingleShardFastPath(const std::string& algorithm,
-                               const std::string& payload,
-                               int* outCode,
-                               std::string* outMessage,
-                               std::string* outStatus,
-                               std::string* outResultRef,
-                               std::string* outJobId);
-
 private:
+    /** 单分片快速路径的调用结果 */
+    struct SingleShardResult {
+        int         code      = 0;
+        std::string message;
+        std::string status;
+        std::string resultRef;
+        std::string jobId;
+    };
+
     /** Context for TaskRoutine bthread. Only used inside TaskRoutine; destructor
      *  waits for all bthreads (with timeout), so channel and self are valid for
      *  the lifetime of the bthread. Do not use ctx from other threads or after
@@ -179,6 +178,28 @@ private:
     static void* TaskRoutine(void* arg);
     bool ValidateInputPayload(const std::string& payload, std::string* errorMsg) const;
 
+    /**
+     * @brief 解析输入 JSON 并生成分片列表（SubmitJob/Calculate 共用）
+     *
+     * @param inputPayload  原始输入 JSON 字符串
+     * @param shardPayloads [out] 各分片的 payload 字符串列表
+     * @param shardKeys     [out] 各分片的唯一键列表
+     * @param errorMsg      [out] 失败时的错误信息
+     * @return true 解析成功（即使无分片也返回单元素列表），false 解析失败
+     */
+    bool ParseAndShard(const std::string& inputPayload,
+                       std::vector<std::string>& shardPayloads,
+                       std::vector<std::string>& shardKeys,
+                       std::string& errorMsg);
+
+    /**
+     * @brief Single-shard fast path: sync call Worker, no Job creation
+     * @param[out] result 调用结果，含 code/message/status/resultRef/jobId
+     */
+    void SingleShardFastPath(const std::string& algorithm,
+                             const std::string& payload,
+                             SingleShardResult& result);
+
     bool EnsureAlgorithmChannel(const std::string& algorithm);
     brpc::Channel* GetChannelForAlgorithm(const std::string& algorithm);
 
@@ -188,6 +209,7 @@ private:
     DispatchChannelOptions m_channelOpts;
     std::atomic<int> m_runningBthreads{0};
     ResultCleanup m_resultCleanup;
+    AlgorithmRegistry* m_algorithmRegistry = nullptr;  ///< 算法元数据注册表（非拥有）
 };
 
 }  // namespace dcp

@@ -108,11 +108,18 @@ bool WorkerApp::Start() {
         return false;
     }
 
-    // 步骤 4：注册 Worker，上报已加载的算法列表
+    // 步骤 4：注册 Worker，上报已加载的算法列表及各算法的聚合元数据
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint(m_workerEndpoint);
     for (const auto& algo : m_pluginLoader.ListAlgorithms()) {
         regReq.add_supported_algorithms(algo);
+
+        // 上报算法元数据：聚合策略和结果文件扩展名
+        // Master 据此在 AggregateResults 时选择正确策略，无需加载插件
+        auto* meta = regReq.add_algorithm_meta();
+        meta->set_name(algo);
+        meta->set_merge_policy(m_pluginLoader.GetMergePolicy(algo));
+        meta->set_result_extension(m_pluginLoader.GetResultExtension(algo));
     }
     dcp::v1::RegisterWorkerResponse regResp;
     m_schedulerClient.RegisterWorker(regReq, &regResp);

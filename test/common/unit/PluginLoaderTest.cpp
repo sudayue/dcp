@@ -83,4 +83,22 @@ TEST(PluginLoaderTest, Merge_EmptyShardResults_PluginNotFound) {
     EXPECT_FALSE(loader.Merge("unknown", empty, merged));
 }
 
+// ==================== GetMergePolicy / GetResultExtension 默认值测试 ====================
+
+TEST(PluginLoaderTest, GetMergePolicy_PluginNotFound_ReturnsDefault) {
+    PluginLoader loader;
+    // 未加载任何插件时，返回框架默认策略
+    EXPECT_EQ(loader.GetMergePolicy("bellhop-tl"), "JSON_ARRAY");
+    EXPECT_EQ(loader.GetMergePolicy("unknown"), "JSON_ARRAY");
+    EXPECT_EQ(loader.GetMergePolicy(""), "JSON_ARRAY");
+}
+
+TEST(PluginLoaderTest, GetResultExtension_PluginNotFound_ReturnsDefault) {
+    PluginLoader loader;
+    // 未加载任何插件时，返回框架默认扩展名
+    EXPECT_EQ(loader.GetResultExtension("bellhop-tl"), ".json");
+    EXPECT_EQ(loader.GetResultExtension("unknown"), ".json");
+    EXPECT_EQ(loader.GetResultExtension(""), ".json");
+}
+
 }  // namespace dcp

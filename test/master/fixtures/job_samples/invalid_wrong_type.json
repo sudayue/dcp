@@ -1,10 +1,8 @@
 {
-  "jobName": "invalid-wrong-type",
   "priority": "high",
   "mode": "C",
   "inputType": "json",
   "inputPayload": {
-    "jobName": "invalid-wrong-type",
     "bellhop": {
       "freq": "one hundred",
       "Box": {

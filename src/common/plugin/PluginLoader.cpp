@@ -77,16 +77,22 @@ bool PluginLoader::LoadFromDirectory(const std::string& pluginDir) {
             continue;
         }
 
-        // Optional merge symbol
+        // Optional symbols
         auto mergeFn = reinterpret_cast<int(*)(const char**, int, char**, int*)>(
             dlsym(handle, "dcp_plugin_merge"));
+        auto mergePolicyFn = reinterpret_cast<const char*(*)()>(
+            dlsym(handle, "dcp_plugin_merge_policy"));
+        auto resultExtensionFn = reinterpret_cast<const char*(*)()>(
+            dlsym(handle, "dcp_plugin_result_extension"));
 
         PluginHandle ph;
-        ph.handle    = handle;
-        ph.name      = nameStr;
-        ph.computeFn = computeFn;
-        ph.freeFn    = freeFn;
-        ph.mergeFn   = mergeFn;
+        ph.handle            = handle;
+        ph.name              = nameStr;
+        ph.computeFn         = computeFn;
+        ph.freeFn            = freeFn;
+        ph.mergeFn           = mergeFn;
+        ph.mergePolicyFn     = mergePolicyFn;
+        ph.resultExtensionFn = resultExtensionFn;
 
         m_plugins[nameStr] = ph;
         ++loaded;
@@ -160,6 +166,28 @@ std::vector<std::string> PluginLoader::ListAlgorithms() const {
         result.push_back(name);
     }
     return result;
+}
+
+std::string PluginLoader::GetMergePolicy(const std::string& name) const {
+    auto it = m_plugins.find(name);
+    if (it == m_plugins.end()) return "JSON_ARRAY";
+    const PluginHandle& ph = it->second;
+    if (ph.mergePolicyFn) {
+        const char* policy = ph.mergePolicyFn();
+        if (policy && policy[0] != '\0') return std::string(policy);
+    }
+    return "JSON_ARRAY";
+}
+
+std::string PluginLoader::GetResultExtension(const std::string& name) const {
+    auto it = m_plugins.find(name);
+    if (it == m_plugins.end()) return ".json";
+    const PluginHandle& ph = it->second;
+    if (ph.resultExtensionFn) {
+        const char* ext = ph.resultExtensionFn();
+        if (ext && ext[0] != '\0') return std::string(ext);
+    }
+    return ".json";
 }
 
 }  // namespace dcp

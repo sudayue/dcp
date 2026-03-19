@@ -21,7 +21,9 @@
 #include <nlohmann/json.hpp>
 
 #include "model/JobModel.h"
+#include "policy/AlgorithmRegistry.h"
 #include "policy/GenericShardProcessor.h"
+#include "policy/MergePolicy.h"
 #include "utils/log.h"
 
 namespace dcp {
@@ -49,16 +51,12 @@ std::string GenerateUuid() {
     return std::string(buf);
 }
 
-std::string GetResultFileExtension(const std::string& algorithm) {
-    return (algorithm == "bellhop-tl") ? "_tlt.txt" : ".json";
-}
-
 std::string BuildShardKey(const nlohmann::json& payload) {
     // Generic shard key: concatenate all scalar (non-object, non-array) top-level values
     // to form a unique identifier for this shard configuration.
     std::string key;
     for (auto& [k, v] : payload.items()) {
-        if (k == "algorithm" || k == "jobName" || k == "outputDir" || k == "taskId") continue;
+        if (k == "algorithm" || k == "outputDir" || k == "taskId") continue;
         if (v.is_number()) {
             if (!key.empty()) key += "_";
             double d = v.get<double>();
@@ -217,7 +215,8 @@ void* MasterServiceImpl::TaskRoutine(void* arg) {
         std::string dir = FLAGS_master_output_dir + "/" + ctx->jobId;
         std::filesystem::create_directories(dir);
 
-        std::string ext = GetResultFileExtension(ctx->algorithm);
+        auto* reg = ctx->self->m_algorithmRegistry;
+        std::string ext = reg ? reg->Get(ctx->algorithm).resultExtension : ".json";
         if (ctx->shardKey.empty()) {
             resultRef = dir + "/result" + ext;
         } else {
@@ -237,13 +236,9 @@ void* MasterServiceImpl::TaskRoutine(void* arg) {
     return nullptr;
 }
 
-bool MasterServiceImpl::TrySingleShardFastPath(const std::string& algorithm,
-                                               const std::string& payload,
-                                               int* outCode,
-                                               std::string* outMessage,
-                                               std::string* outStatus,
-                                               std::string* outResultRef,
-                                               std::string* outJobId) {
+void MasterServiceImpl::SingleShardFastPath(const std::string& algorithm,
+                                            const std::string& payload,
+                                            SingleShardResult& result) {
     brpc::Controller cntl;
     dcp::v1::ExecuteTaskRequest req;
     dcp::v1::ExecuteTaskResponse resp;
@@ -257,7 +252,9 @@ bool MasterServiceImpl::TrySingleShardFastPath(const std::string& algorithm,
     stub.ExecuteTask(&cntl, &req, &resp, nullptr);
 
     if (!cntl.Failed() && resp.success() && !resp.result_data().empty()) {
-        std::string ext = GetResultFileExtension(algorithm);
+        std::string ext = m_algorithmRegistry
+            ? m_algorithmRegistry->Get(algorithm).resultExtension
+            : ".json";
         std::string syncDir = FLAGS_master_output_dir + "/sync";
         std::filesystem::create_directories(syncDir);
         std::string syncId = GenerateUuid();
@@ -267,24 +264,23 @@ bool MasterServiceImpl::TrySingleShardFastPath(const std::string& algorithm,
         if (ofs.is_open()) {
             ofs.write(resp.result_data().data(),
                       static_cast<std::streamsize>(resp.result_data().size()));
-            *outCode = 0;
-            *outMessage = "ok";
-            *outStatus = "SUCCESS";
-            *outResultRef = path;
-            *outJobId = "sync-" + syncId;
-            return true;
+            result.code      = 0;
+            result.message   = "ok";
+            result.status    = "SUCCESS";
+            result.resultRef = path;
+            result.jobId     = "sync-" + syncId;
+            return;
         }
     }
     if (!cntl.Failed() && resp.success()) {
-        *outCode = static_cast<int>(ErrorCode::kInternal);
-        *outMessage = "empty result from worker";
-        *outStatus = "REJECTED";
-        return true;
+        result.code    = static_cast<int>(ErrorCode::kInternal);
+        result.message = "empty result from worker";
+        result.status  = "REJECTED";
+        return;
     }
-    *outCode = static_cast<int>(ErrorCode::kInternal);
-    *outMessage = cntl.Failed() ? cntl.ErrorText() : resp.message();
-    *outStatus = "REJECTED";
-    return true;
+    result.code    = static_cast<int>(ErrorCode::kInternal);
+    result.message = cntl.Failed() ? cntl.ErrorText() : resp.message();
+    result.status  = "REJECTED";
 }
 
 bool MasterServiceImpl::ValidateInputPayload(const std::string& payload, std::string* errorMsg) const {
@@ -300,6 +296,28 @@ bool MasterServiceImpl::ValidateInputPayload(const std::string& payload, std::st
 }
 
 // ==================== 核心业务逻辑 ====================
+
+bool MasterServiceImpl::ParseAndShard(const std::string& inputPayload,
+                                      std::vector<std::string>& shardPayloads,
+                                      std::vector<std::string>& shardKeys,
+                                      std::string& errorMsg) {
+    try {
+        auto baseConfig = nlohmann::json::parse(inputPayload);
+        auto shardConfigs = GenericShardProcessor::GenerateShards(baseConfig);
+        for (auto& shard : shardConfigs) {
+            shardPayloads.push_back(shard.dump());
+            shardKeys.push_back(BuildShardKey(shard));
+        }
+    } catch (const std::exception& e) {
+        errorMsg = e.what();
+        return false;
+    }
+    if (shardPayloads.empty()) {
+        shardPayloads.push_back(inputPayload);
+        shardKeys.push_back("");
+    }
+    return true;
+}
 
 void MasterServiceImpl::SubmitJob(const std::string& algorithm,
                                   const std::string& inputPayload,
@@ -321,36 +339,21 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
 
     std::vector<std::string> shardPayloads;
     std::vector<std::string> shardKeys;
-    bool shardingFailed = false;
-    try {
-        auto baseConfig = nlohmann::json::parse(inputPayload);
-        auto shardConfigs = GenericShardProcessor::GenerateShards(baseConfig);
-        for (auto& shard : shardConfigs) {
-            shardPayloads.push_back(shard.dump());
-            shardKeys.push_back(BuildShardKey(shard));
-        }
-    } catch (const std::exception& e) {
-        ERRLOG("Failed to parse/shard input payload: %s", e.what());
-        shardingFailed = true;
-    }
-
-    if (shardPayloads.empty()) {
-        shardPayloads.push_back(inputPayload);
-        shardKeys.push_back("");
+    bool shardingFailed = !ParseAndShard(inputPayload, shardPayloads, shardKeys, errorMsg);
+    if (shardingFailed) {
+        ERRLOG("Failed to parse/shard input payload: %s", errorMsg.c_str());
     }
 
     // Single-shard fast path: sync call Worker, no Job creation
     if (shardPayloads.size() == 1) {
-        int code;
-        std::string msg, status, resultRef, jobId;
-        if (TrySingleShardFastPath(algorithm, shardPayloads[0], &code, &msg, &status, &resultRef, &jobId)) {
-            response->set_code(code);
-            response->set_message(msg);
-            response->set_status(status);
-            if (!resultRef.empty()) response->set_result_ref(resultRef);
-            if (!jobId.empty()) response->set_job_id(jobId);
-            return;
-        }
+        SingleShardResult result;
+        SingleShardFastPath(algorithm, shardPayloads[0], result);
+        response->set_code(result.code);
+        response->set_message(result.message);
+        response->set_status(result.status);
+        if (!result.resultRef.empty()) response->set_result_ref(result.resultRef);
+        if (!result.jobId.empty())     response->set_job_id(result.jobId);
+        return;
     }
 
     m_jobRuntime->CreateJob(algorithm, shardPayloads, shardKeys, response);
@@ -397,8 +400,24 @@ void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& req
     }
     m_jobRuntime->RegisterWorker(request, response);
 
-    // Create per-algorithm channels for newly registered algorithms
     if (response->code() == 0) {
+        // 填充 AlgorithmRegistry：从 algorithm_meta 字段提取聚合策略和结果扩展名
+        if (m_algorithmRegistry) {
+            for (const auto& meta : request.algorithm_meta()) {
+                AlgorithmMeta regMeta;
+                regMeta.name = meta.name();
+                regMeta.mergePolicy = MergePolicyFromString(meta.merge_policy());
+                regMeta.resultExtension = meta.result_extension().empty()
+                    ? ".json" : meta.result_extension();
+                m_algorithmRegistry->Register(regMeta);
+                INFOLOG("Registered algorithm meta: %s (policy=%s, ext=%s)",
+                        regMeta.name.c_str(),
+                        MergePolicyToString(regMeta.mergePolicy).c_str(),
+                        regMeta.resultExtension.c_str());
+            }
+        }
+
+        // Create per-algorithm channels for newly registered algorithms
         for (int i = 0; i < request.supported_algorithms_size(); ++i) {
             EnsureAlgorithmChannel(request.supported_algorithms(i));
         }
@@ -507,40 +526,27 @@ void MasterServiceImpl::Calculate(
 
     std::vector<std::string> shardPayloads;
     std::vector<std::string> shardKeys;
-    try {
-        auto baseConfig = nlohmann::json::parse(request->input_payload());
-        auto shardConfigs = GenericShardProcessor::GenerateShards(baseConfig);
-        for (auto& shard : shardConfigs) {
-            shardPayloads.push_back(shard.dump());
-            shardKeys.push_back(BuildShardKey(shard));
-        }
-    } catch (const std::exception& e) {
-        ERRLOG("Calculate: failed to parse/shard: %s", e.what());
+    std::string shardError;
+    if (!ParseAndShard(request->input_payload(), shardPayloads, shardKeys, shardError)) {
+        ERRLOG("Calculate: failed to parse/shard: %s", shardError.c_str());
         response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
         response->set_message("invalid input_payload");
         return;
     }
 
-    if (shardPayloads.empty()) {
-        shardPayloads.push_back(request->input_payload());
-        shardKeys.push_back("");
-    }
-
     // Single-shard fast path
     if (shardPayloads.size() == 1) {
-        int code;
-        std::string msg, status, resultRef, jobId;
-        if (TrySingleShardFastPath(algorithm, shardPayloads[0], &code, &msg, &status, &resultRef, &jobId)) {
-            response->set_code(code);
-            response->set_message(msg);
-            response->set_status(status);
-            response->set_result_ref(resultRef);
-            response->set_job_id(jobId);
-            if (cntl->has_http_request() && code != 0) {
-                cntl->http_response().set_status_code(ErrorCodeToHttpStatus(code));
-            }
-            return;
+        SingleShardResult result;
+        SingleShardFastPath(algorithm, shardPayloads[0], result);
+        response->set_code(result.code);
+        response->set_message(result.message);
+        response->set_status(result.status);
+        response->set_result_ref(result.resultRef);
+        response->set_job_id(result.jobId);
+        if (cntl->has_http_request() && result.code != 0) {
+            cntl->http_response().set_status_code(ErrorCodeToHttpStatus(result.code));
         }
+        return;
     }
 
     // Multi-shard: CreateJob + dispatch + poll until done

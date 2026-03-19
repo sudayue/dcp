@@ -20,6 +20,8 @@
 #include "runtime/JobRuntime.h"
 #include "scheduler.pb.h"
 #include "model/JobModel.h"
+#include "policy/AlgorithmRegistry.h"
+#include "policy/MergePolicy.h"
 
 namespace dcp {
 
@@ -375,6 +377,24 @@ TEST_F(JobRuntimeTest, CompleteTask_AlreadyTerminal) {
     dcp::v1::QueryJobResponse queryResp2;
     runtime->QueryJob(submitResp.job_id(), &queryResp2);
     EXPECT_EQ(queryResp2.status(), "SUCCESS");
+}
+
+// ==================== AlgorithmRegistry 注入测试 ====================
+
+TEST_F(JobRuntimeTest, SetAlgorithmRegistry_AcceptsNullptr) {
+    // SetAlgorithmRegistry(nullptr) 不应崩溃
+    EXPECT_NO_THROW(runtime->SetAlgorithmRegistry(nullptr));
+}
+
+TEST_F(JobRuntimeTest, SetAlgorithmRegistry_AcceptsRegistry) {
+    AlgorithmRegistry registry;
+    AlgorithmMeta meta;
+    meta.name = "bellhop-tl";
+    meta.mergePolicy = MergePolicy::CONCAT;
+    meta.resultExtension = "_tlt.txt";
+    registry.Register(meta);
+
+    EXPECT_NO_THROW(runtime->SetAlgorithmRegistry(&registry));
 }
 
 }  // namespace dcp

@@ -57,7 +57,6 @@
 - **文件**: `dcp/src/worker/adapter/BellhopAdapter.cpp`
 
 **删除内容**:
-- 简单字符串查找: `find("\"jobName\":\"")`
 - 手动拼接JSON输出
 
 **新增内容**:

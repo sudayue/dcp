@@ -1,5 +1,4 @@
 {
-    "jobName": "valid-multi-shard-job",
     "description": "多分片作业测试数据 - 2频率 * 2深度 = 4分片",
     "bellhop": {
         "freqs": [100.0, 200.0],

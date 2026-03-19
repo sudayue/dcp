@@ -65,7 +65,11 @@ std::vector<nlohmann::json> GenericShardProcessor::GenerateShards(
         shard.erase("shardBy");
 
         for (size_t d = 0; d < dimensions.size(); ++d) {
-            shard[dimensions[d].field] = dimensions[d].values[indices[d]];
+            // 将拆分出的单个值包装为单元素数组，保持与原始字段类型一致。
+            // bellhop 等算法解析器期望数组格式（如 SrcDepth: [50]），
+            // 而非裸标量（SrcDepth: 50）。
+            shard[dimensions[d].field] =
+                nlohmann::json::array({dimensions[d].values[indices[d]]});
         }
 
         results.push_back(std::move(shard));

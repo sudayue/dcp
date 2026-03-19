@@ -31,7 +31,8 @@
 
 #include "bthread/bthread.h"
 #include "model/JobModel.h"
-#include "plugin/PluginLoader.h"
+#include "policy/AlgorithmRegistry.h"
+#include "policy/MergePolicy.h"
 #include "scheduler.pb.h"
 
 namespace dcp {
@@ -73,10 +74,10 @@ public:
     bool Init(const std::string& workerListPath);
 
     /**
-     * @brief 设置插件加载器（用于 merge 调用）
-     * @param loader 插件加载器指针，生命周期由调用方管理
+     * @brief 设置算法元数据注册表（用于 merge 策略查询）
+     * @param registry 注册表指针，生命周期由调用方（MasterApp）管理
      */
-    void SetPluginLoader(PluginLoader* loader) { m_pluginLoader = loader; }
+    void SetAlgorithmRegistry(AlgorithmRegistry* registry) { m_algorithmRegistry = registry; }
 
     // ==================== Job/Task 操作 ====================
     /// @name Job/Task 操作
@@ -291,7 +292,7 @@ private:
     // Worker 算法能力：endpoint -> supported algorithms
     std::unordered_map<std::string, std::vector<std::string>> m_workerAlgorithms;
 
-    PluginLoader* m_pluginLoader = nullptr;  ///< 插件加载器（用于 merge），非拥有
+    AlgorithmRegistry* m_algorithmRegistry = nullptr;  ///< 算法元数据注册表（用于 merge 策略），非拥有
 };
 
 }  // namespace dcp

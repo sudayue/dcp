@@ -1,5 +1,4 @@
 {
-    "jobName": "valid-single-shard-job",
     "description": "单分片作业测试数据",
     "bellhop": {
         "freq": 100.0,

@@ -1,10 +1,8 @@
 {
-  "jobName": "ray-trace-test",
   "priority": 1,
   "mode": "R",
   "inputType": "json",
   "inputPayload": {
-    "jobName": "ray-trace-test",
     "bellhop": {
       "freq": 50.0,
       "Box": {

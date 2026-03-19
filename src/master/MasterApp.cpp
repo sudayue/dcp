@@ -18,12 +18,9 @@
 
 #include "MasterApp.h"
 
-#include <filesystem>
 #include <gflags/gflags.h>
 
 #include "utils/log.h"
-
-DEFINE_string(master_plugin_dir, "./plugins", "Algorithm plugin directory for merge");
 
 namespace dcp {
 
@@ -41,8 +38,8 @@ namespace dcp {
  * - /api/v1/maintenance/cleanup => CleanupResults（清理过期结果）
  */
 static const char* kRestfulMapping =
-    "/api/v1/jobs/submit => SubmitJob, "
     "/api/v1/jobs/calculate => Calculate, "
+    "/api/v1/jobs/submit => SubmitJob, "
     "/api/v1/jobs/cancel => CancelJob, "
     "/api/v1/jobs/status => QueryJob, "
     "/api/v1/algorithms => ListAlgorithms, "
@@ -99,23 +96,12 @@ bool MasterApp::Start() {
         return false;
     }
 
-    // Load plugins for merge support (non-fatal if no plugins found)
-    m_pluginDir = FLAGS_master_plugin_dir;
-    if (!std::filesystem::is_directory(m_pluginDir)) {
-        std::error_code ec;
-        std::filesystem::create_directories(m_pluginDir, ec);
-        (void)ec;  // 创建失败时 LoadFromDirectory 会返回 false，仅产生 WARNLOG
-    }
-    if (m_pluginLoader.LoadFromDirectory(m_pluginDir)) {
-        INFOLOG("Master loaded %zu plugin(s) for merge support",
-                m_pluginLoader.ListAlgorithms().size());
-    } else {
-        WARNLOG("No plugins loaded from %s (merge will use fallback)", m_pluginDir.c_str());
-    }
-
-    // Inject PluginLoader into JobRuntime for merge calls
-    if (m_masterServiceImpl && m_masterServiceImpl->GetJobRuntime()) {
-        m_masterServiceImpl->GetJobRuntime()->SetPluginLoader(&m_pluginLoader);
+    // 注入 AlgorithmRegistry：
+    // - MasterServiceImpl::RegisterWorker 调用时填充算法元数据
+    // - JobRuntime::AggregateResults 调用时查询聚合策略
+    m_masterServiceImpl->SetAlgorithmRegistry(&m_algorithmRegistry);
+    if (m_masterServiceImpl->GetJobRuntime()) {
+        m_masterServiceImpl->GetJobRuntime()->SetAlgorithmRegistry(&m_algorithmRegistry);
     }
 
     // 注册统一服务（同时支持 HTTP 和 RPC）

@@ -1,10 +1,8 @@
 {
-  "jobName": "test-submit-job",
   "priority": 1,
   "mode": "C",
   "inputType": "json",
   "inputPayload": {
-    "jobName": "test-submit-job",
     "bellhop": {
       "freq": 100.0,
       "Box": {

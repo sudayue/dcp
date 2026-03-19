@@ -101,7 +101,6 @@ int main() {
     // 执行任务
     std::string taskId = "task-123";
     std::string payloadJson = R"({
-        "jobName": "test-job",
         "bellhop": {
             "NumThreads": 4,
             "freq": 100.0,

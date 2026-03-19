@@ -375,7 +375,6 @@ curl -X POST http://localhost:8710/api/v1/cleanup \
 
 ```json
 {
-  "jobName": "custom-tl-job",
   "priority": 1,
   "mode": "C",
   "inputType": "json",

@@ -72,6 +72,26 @@ DCP_PLUGIN_EXPORT int dcp_plugin_merge(
  */
 DCP_PLUGIN_EXPORT const char* dcp_plugin_description();
 
+/**
+ * @brief （可选）返回算法的分片聚合策略
+ *
+ * Worker 启动时读取，随 RegisterWorkerRequest 上报给 Master。
+ * Master 据此在 AggregateResults 时选择正确的聚合策略，无需加载插件。
+ *
+ * @return "CONCAT" / "JSON_ARRAY" / "JSON_MERGE" / "NONE"，未实现时框架默认 "JSON_ARRAY"
+ */
+DCP_PLUGIN_EXPORT const char* dcp_plugin_merge_policy();
+
+/**
+ * @brief （可选）返回算法结果文件扩展名
+ *
+ * Worker 启动时读取，随 RegisterWorkerRequest 上报给 Master。
+ * Master 据此为聚合结果文件命名，无需硬编码算法名称判断。
+ *
+ * @return 文件扩展名字符串，如 "_tlt.txt" 或 ".json"，未实现时框架默认 ".json"
+ */
+DCP_PLUGIN_EXPORT const char* dcp_plugin_result_extension();
+
 #ifdef __cplusplus
 }
 #endif

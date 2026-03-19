@@ -24,6 +24,8 @@
 #include "bthread/mutex.h"
 #include "bthread/rwlock.h"
 #include "model/JobModel.h"
+#include "policy/AlgorithmRegistry.h"
+#include "policy/MergePolicy.h"
 #include "utils/log.h"
 
 namespace dcp {
@@ -562,17 +564,17 @@ void JobRuntime::RecalculateJobLocked(const std::string& jobId) {
 }
 
 /**
- * @brief 聚合多分片结果到 result.json
+ * @brief 聚合多分片结果
  *
- * 遍历所有分片结果文件，提取每个文件的 tlList 数组元素，
- * 合并到一个统一的 result.json 中。
+ * 从 AlgorithmRegistry 查询算法的聚合策略和结果文件扩展名，
+ * 调用框架内置的 ResultMerger 完成本地聚合。Master 零算法插件依赖。
  *
  * @param job 作业记录（会更新 resultRef）
  */
 void JobRuntime::AggregateResults(JobRecord& job) {
     if (job.resultRefs.empty()) return;
 
-    // Read all shard result contents
+    // 读取所有分片结果文件内容
     std::vector<std::string> shardContents;
     shardContents.reserve(job.resultRefs.size());
     for (const auto& ref : job.resultRefs) {
@@ -587,39 +589,33 @@ void JobRuntime::AggregateResults(JobRecord& job) {
 
     if (shardContents.empty()) return;
 
-    std::string mergedContent;
-    bool merged = false;
-
-    // Try plugin merge first
-    if (m_pluginLoader && !job.algorithm.empty()) {
-        merged = m_pluginLoader->Merge(job.algorithm, shardContents, mergedContent);
+    // 从 AlgorithmRegistry 查询聚合策略和文件扩展名
+    MergePolicy policy = MergePolicy::JSON_ARRAY;
+    std::string ext = ".json";
+    if (m_algorithmRegistry && !job.algorithm.empty() &&
+        m_algorithmRegistry->Has(job.algorithm)) {
+        auto meta = m_algorithmRegistry->Get(job.algorithm);
+        policy = meta.mergePolicy;
+        ext = meta.resultExtension;
     }
 
-    // Fallback: wrap all shard results in a JSON array
-    if (!merged) {
-        nlohmann::json arr = nlohmann::json::array();
-        for (const auto& content : shardContents) {
-            auto parsed = nlohmann::json::parse(content, nullptr, false);
-            if (!parsed.is_discarded()) {
-                arr.push_back(std::move(parsed));
-            }
-        }
-        nlohmann::json wrapper;
-        wrapper["jobId"] = job.jobId;
-        wrapper["status"] = "SUCCESS";
-        wrapper["shards"] = std::move(arr);
-        mergedContent = wrapper.dump(2);
+    std::string mergedContent;
+    if (!ResultMerger::Merge(policy, shardContents, mergedContent)) {
+        WARNLOG("AggregateResults: merge policy %s returned false for job %s",
+                MergePolicyToString(policy).c_str(), job.jobId.c_str());
+        return;
     }
 
     std::filesystem::path dir = std::filesystem::path(job.resultRefs.front()).parent_path();
-    std::string ext = (job.algorithm == "bellhop-tl") ? "_tlt.txt" : ".json";
     std::string mergedPath = (dir / ("result" + ext)).string();
 
     std::ofstream ofs(mergedPath);
     if (ofs.is_open()) {
         ofs << mergedContent;
         job.resultRef = mergedPath;
-        INFOLOG("Aggregated %zu shards to %s", job.resultRefs.size(), mergedPath.c_str());
+        INFOLOG("Aggregated %zu shards to %s (policy=%s)",
+                job.resultRefs.size(), mergedPath.c_str(),
+                MergePolicyToString(policy).c_str());
     } else {
         ERRLOG("Failed to write aggregated result: %s", mergedPath.c_str());
     }

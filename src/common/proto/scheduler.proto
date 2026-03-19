@@ -76,6 +76,7 @@ message TaskInfo {
 message RegisterWorkerRequest {
     string endpoint = 1;
     repeated string supported_algorithms = 2;
+    repeated AlgorithmInfo algorithm_meta = 3;  // 算法元数据（merge 策略、文件扩展名等）
 }
 
 message RegisterWorkerResponse {
@@ -131,6 +132,8 @@ message ListAlgorithmsRequest {}
 message AlgorithmInfo {
     string name = 1;
     int32 worker_count = 2;
+    string merge_policy = 3;      // "CONCAT" / "JSON_ARRAY" / "JSON_MERGE" / "NONE"
+    string result_extension = 4;  // "_tlt.txt" / ".json"
 }
 
 message ListAlgorithmsResponse {

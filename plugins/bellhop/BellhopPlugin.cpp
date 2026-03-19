@@ -112,6 +112,14 @@ DCP_PLUGIN_EXPORT const char* dcp_plugin_description() {
     return "Bellhop Gaussian beam TL (Transmission Loss) calculator";
 }
 
+DCP_PLUGIN_EXPORT const char* dcp_plugin_merge_policy() {
+    return "CONCAT";
+}
+
+DCP_PLUGIN_EXPORT const char* dcp_plugin_result_extension() {
+    return "_tlt.txt";
+}
+
 DCP_PLUGIN_EXPORT int dcp_plugin_compute(
     const char* inputJson, int inputJsonLen,
     char** outputJson, int* outputJsonLen) {

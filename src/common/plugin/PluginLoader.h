@@ -52,6 +52,20 @@ public:
 
     std::vector<std::string> ListAlgorithms() const;
 
+    /**
+     * @brief 获取插件声明的聚合策略（可选接口）
+     * @param name 算法名称
+     * @return "CONCAT" / "JSON_ARRAY" / "JSON_MERGE" / "NONE"，插件未实现时返回 "JSON_ARRAY"
+     */
+    std::string GetMergePolicy(const std::string& name) const;
+
+    /**
+     * @brief 获取插件声明的结果文件扩展名（可选接口）
+     * @param name 算法名称
+     * @return 文件扩展名，如 "_tlt.txt"，插件未实现时返回 ".json"
+     */
+    std::string GetResultExtension(const std::string& name) const;
+
 private:
     struct PluginHandle {
         void* handle = nullptr;
@@ -59,6 +73,8 @@ private:
         int  (*computeFn)(const char*, int, char**, int*) = nullptr;
         void (*freeFn)(char*) = nullptr;
         int  (*mergeFn)(const char**, int, char**, int*) = nullptr;
+        const char* (*mergePolicyFn)() = nullptr;       ///< 可选：返回聚合策略字符串
+        const char* (*resultExtensionFn)() = nullptr;   ///< 可选：返回结果文件扩展名
     };
 
     std::unordered_map<std::string, PluginHandle> m_plugins;

@@ -80,7 +80,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --unit-only         仅运行单元测试"
             echo "  --integration-only  仅运行集成测试"
             echo "  --system-only       仅运行系统测试"
-            echo "  --module <name>     仅运行指定模块（common/master/worker/http/bellhop）"
+            echo "  --module <name>     仅运行指定模块（common/master/worker/bellhop）"
             echo "  --verbose, -v       显示详细输出"
             echo "  --coverage          生成覆盖率报告"
             echo "  --http-e2e          运行 HTTP 端到端冒烟测试（bin/http_smoke.sh）"
@@ -137,7 +137,7 @@ echo -e "${YELLOW}编译测试...${NC}"
 SMOKE_TESTS="dcp_smoke_test"
 
 # Common 模块单元测试
-COMMON_TESTS="dcp_common_model_validation_test dcp_common_generic_shard_processor_test dcp_common_plugin_loader_test"
+COMMON_TESTS="dcp_common_model_validation_test dcp_common_generic_shard_processor_test dcp_common_plugin_loader_test dcp_common_result_merger_test dcp_common_algorithm_registry_test"
 
 # Master 模块单元测试
 MASTER_UNIT_TESTS="dcp_master_service_test dcp_master_ha_config_test dcp_master_job_runtime_test"
@@ -155,7 +155,7 @@ WORKER_UNIT_TESTS="dcp_worker_scheduler_client_test"
 WORKER_INTEGRATION_TESTS="dcp_worker_execution_test"
 
 # Bellhop 算法测试
-BELLHOP_TESTS="dcp_bellhop_interface_test dcp_bellhop_params_test dcp_bellhop_calculation_test dcp_bellhop_e2e_test"
+BELLHOP_TESTS="dcp_bellhop_interface_test dcp_bellhop_params_test dcp_bellhop_calculation_test dcp_bellhop_shard_merge_equiv_test dcp_bellhop_e2e_test"
 
 # 合并所有 Master 测试
 MASTER_TESTS="$MASTER_UNIT_TESTS $MASTER_INTEGRATION_TESTS $MASTER_SYSTEM_TESTS"
@@ -398,12 +398,14 @@ if [ -z "$RUN_MODULE" ] || [ "$RUN_MODULE" = "bellhop" ]; then
     
     # Bellhop 集成测试
     if [ "$RUN_INTEGRATION" = "true" ]; then
-        TOTAL_TESTS=$((TOTAL_TESTS + 1))
-        if run_test "dcp_bellhop_calculation_test" "integration"; then
-            PASSED_TESTS=$((PASSED_TESTS + 1))
-        else
-            FAILED_TESTS=$((FAILED_TESTS + 1))
-        fi
+        for test in dcp_bellhop_calculation_test dcp_bellhop_shard_merge_equiv_test; do
+            TOTAL_TESTS=$((TOTAL_TESTS + 1))
+            if run_test "$test" "integration"; then
+                PASSED_TESTS=$((PASSED_TESTS + 1))
+            else
+                FAILED_TESTS=$((FAILED_TESTS + 1))
+            fi
+        done
     fi
     
     # Bellhop 系统测试
