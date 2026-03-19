@@ -12,6 +12,7 @@
 #include <memory>
 
 #include <gflags/gflags.h>
+#include <uuid/uuid.h>
 #include <bthread/bthread.h>
 #include <brpc/channel.h>
 #include <brpc/closure_guard.h>
@@ -38,6 +39,18 @@ int ErrorCodeToHttpStatus(int code) {
         case ErrorCode::kInternal:
         default:                            return brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR;
     }
+}
+
+std::string GenerateUuid() {
+    uuid_t uuid;
+    uuid_generate_random(uuid);
+    char buf[37];
+    uuid_unparse_lower(uuid, buf);
+    return std::string(buf);
+}
+
+std::string GetResultFileExtension(const std::string& algorithm) {
+    return (algorithm == "bellhop-tl") ? "_tlt.txt" : ".json";
 }
 
 std::string BuildShardKey(const nlohmann::json& payload) {
@@ -71,6 +84,7 @@ DEFINE_string(workers_list, "./config/workers.list", "Path to workers list file"
 DEFINE_int32(channel_connect_timeout_ms, 3000, "Dispatch channel connect timeout (ms)");
 DEFINE_int32(channel_timeout_ms, 120000, "Dispatch channel RPC timeout (ms)");
 DEFINE_int32(channel_max_retry, 3, "Dispatch channel max retry count");
+DEFINE_int32(calculate_timeout_ms, 120000, "Calculate sync wait timeout (ms)");
 
 // ==================== 构造/析构 ====================
 
@@ -84,14 +98,23 @@ MasterServiceImpl::MasterServiceImpl()
 MasterServiceImpl::MasterServiceImpl(const DispatchChannelOptions& channelOpts)
     : m_jobRuntime(std::make_unique<JobRuntime>()),
       m_channelOpts(channelOpts),
-      m_resultCleanup(FLAGS_master_output_dir, FLAGS_master_retention_hours) {
-    if (!m_jobRuntime->Init(FLAGS_workers_list)) {
-        ERRLOG("Failed to initialize JobRuntime: %s", FLAGS_workers_list.c_str());
+      m_resultCleanup(FLAGS_master_output_dir, FLAGS_master_retention_hours) {}
+
+bool MasterServiceImpl::Init() {
+    return Init(FLAGS_workers_list);
+}
+
+bool MasterServiceImpl::Init(const std::string& workerListPath) {
+    if (!m_jobRuntime->Init(workerListPath)) {
+        ERRLOG("Failed to initialize JobRuntime: %s", workerListPath.c_str());
+        return false;
     }
-    if (!InitChannel(FLAGS_workers_list, "rr", channelOpts)) {
+    if (!InitChannel(workerListPath, "rr", m_channelOpts)) {
         ERRLOG("Failed to initialize dispatch channel");
+        return false;
     }
     INFOLOG("MasterServiceImpl started");
+    return true;
 }
 
 MasterServiceImpl::~MasterServiceImpl() {
@@ -194,10 +217,11 @@ void* MasterServiceImpl::TaskRoutine(void* arg) {
         std::string dir = FLAGS_master_output_dir + "/" + ctx->jobId;
         std::filesystem::create_directories(dir);
 
+        std::string ext = GetResultFileExtension(ctx->algorithm);
         if (ctx->shardKey.empty()) {
-            resultRef = dir + "/result.json";
+            resultRef = dir + "/result" + ext;
         } else {
-            resultRef = dir + "/" + ctx->shardKey + ".json";
+            resultRef = dir + "/" + ctx->shardKey + ext;
         }
 
         std::ofstream ofs(resultRef, std::ios::binary);
@@ -211,6 +235,56 @@ void* MasterServiceImpl::TaskRoutine(void* arg) {
 
     ctx->self->m_runningBthreads.fetch_sub(1);
     return nullptr;
+}
+
+bool MasterServiceImpl::TrySingleShardFastPath(const std::string& algorithm,
+                                               const std::string& payload,
+                                               int* outCode,
+                                               std::string* outMessage,
+                                               std::string* outStatus,
+                                               std::string* outResultRef,
+                                               std::string* outJobId) {
+    brpc::Controller cntl;
+    dcp::v1::ExecuteTaskRequest req;
+    dcp::v1::ExecuteTaskResponse resp;
+    req.set_task_id("sync-" + GenerateUuid());
+    req.set_job_id("");
+    req.set_payload_json(payload);
+    req.set_algorithm(algorithm);
+
+    auto* channel = GetChannelForAlgorithm(algorithm);
+    dcp::v1::WorkerService_Stub stub(channel);
+    stub.ExecuteTask(&cntl, &req, &resp, nullptr);
+
+    if (!cntl.Failed() && resp.success() && !resp.result_data().empty()) {
+        std::string ext = GetResultFileExtension(algorithm);
+        std::string syncDir = FLAGS_master_output_dir + "/sync";
+        std::filesystem::create_directories(syncDir);
+        std::string syncId = GenerateUuid();
+        std::string path = syncDir + "/" + syncId + ext;
+
+        std::ofstream ofs(path, std::ios::binary);
+        if (ofs.is_open()) {
+            ofs.write(resp.result_data().data(),
+                      static_cast<std::streamsize>(resp.result_data().size()));
+            *outCode = 0;
+            *outMessage = "ok";
+            *outStatus = "SUCCESS";
+            *outResultRef = path;
+            *outJobId = "sync-" + syncId;
+            return true;
+        }
+    }
+    if (!cntl.Failed() && resp.success()) {
+        *outCode = static_cast<int>(ErrorCode::kInternal);
+        *outMessage = "empty result from worker";
+        *outStatus = "REJECTED";
+        return true;
+    }
+    *outCode = static_cast<int>(ErrorCode::kInternal);
+    *outMessage = cntl.Failed() ? cntl.ErrorText() : resp.message();
+    *outStatus = "REJECTED";
+    return true;
 }
 
 bool MasterServiceImpl::ValidateInputPayload(const std::string& payload, std::string* errorMsg) const {
@@ -263,6 +337,20 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
     if (shardPayloads.empty()) {
         shardPayloads.push_back(inputPayload);
         shardKeys.push_back("");
+    }
+
+    // Single-shard fast path: sync call Worker, no Job creation
+    if (shardPayloads.size() == 1) {
+        int code;
+        std::string msg, status, resultRef, jobId;
+        if (TrySingleShardFastPath(algorithm, shardPayloads[0], &code, &msg, &status, &resultRef, &jobId)) {
+            response->set_code(code);
+            response->set_message(msg);
+            response->set_status(status);
+            if (!resultRef.empty()) response->set_result_ref(resultRef);
+            if (!jobId.empty()) response->set_job_id(jobId);
+            return;
+        }
     }
 
     m_jobRuntime->CreateJob(algorithm, shardPayloads, shardKeys, response);
@@ -381,6 +469,141 @@ void MasterServiceImpl::QueryJob(
         response->set_message("job_id is required");
     } else {
         m_jobRuntime->QueryJob(jobId, response);
+    }
+
+    if (cntl->has_http_request() && response->code() != 0) {
+        cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
+    }
+}
+
+void MasterServiceImpl::Calculate(
+    google::protobuf::RpcController* controller,
+    const dcp::v1::CalculateRequest* request,
+    dcp::v1::CalculateResponse* response,
+    google::protobuf::Closure* done) {
+
+    brpc::ClosureGuard doneGuard(done);
+    brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+
+    if (!m_jobRuntime) {
+        response->set_code(500);
+        response->set_message("Master service not initialized");
+        return;
+    }
+
+    std::string algorithm = request->algorithm();
+    if (algorithm.empty()) {
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message("algorithm is required");
+        return;
+    }
+
+    std::string errorMsg;
+    if (!ValidateInputPayload(request->input_payload(), &errorMsg)) {
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message(errorMsg);
+        return;
+    }
+
+    std::vector<std::string> shardPayloads;
+    std::vector<std::string> shardKeys;
+    try {
+        auto baseConfig = nlohmann::json::parse(request->input_payload());
+        auto shardConfigs = GenericShardProcessor::GenerateShards(baseConfig);
+        for (auto& shard : shardConfigs) {
+            shardPayloads.push_back(shard.dump());
+            shardKeys.push_back(BuildShardKey(shard));
+        }
+    } catch (const std::exception& e) {
+        ERRLOG("Calculate: failed to parse/shard: %s", e.what());
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message("invalid input_payload");
+        return;
+    }
+
+    if (shardPayloads.empty()) {
+        shardPayloads.push_back(request->input_payload());
+        shardKeys.push_back("");
+    }
+
+    // Single-shard fast path
+    if (shardPayloads.size() == 1) {
+        int code;
+        std::string msg, status, resultRef, jobId;
+        if (TrySingleShardFastPath(algorithm, shardPayloads[0], &code, &msg, &status, &resultRef, &jobId)) {
+            response->set_code(code);
+            response->set_message(msg);
+            response->set_status(status);
+            response->set_result_ref(resultRef);
+            response->set_job_id(jobId);
+            if (cntl->has_http_request() && code != 0) {
+                cntl->http_response().set_status_code(ErrorCodeToHttpStatus(code));
+            }
+            return;
+        }
+    }
+
+    // Multi-shard: CreateJob + dispatch + poll until done
+    dcp::v1::SubmitJobResponse submitResp;
+    m_jobRuntime->CreateJob(algorithm, shardPayloads, shardKeys, &submitResp);
+    if (submitResp.code() != 0) {
+        response->set_code(submitResp.code());
+        response->set_message(submitResp.message());
+        if (cntl->has_http_request()) {
+            cntl->http_response().set_status_code(ErrorCodeToHttpStatus(submitResp.code()));
+        }
+        return;
+    }
+
+    std::string jobId = submitResp.job_id();
+    dcp::v1::QueryJobResponse queryResp;
+    m_jobRuntime->QueryJob(jobId, &queryResp);
+    for (const auto& taskInfo : queryResp.tasks()) {
+        const std::string& taskId = taskInfo.task_id();
+        m_jobRuntime->SetTaskRunning(taskId);
+        auto* ctx = new TaskDispatchCtx;
+        ctx->taskId = taskId;
+        ctx->jobId = jobId;
+        ctx->payloadJson = m_jobRuntime->GetTaskPayload(taskId);
+        ctx->algorithm = m_jobRuntime->GetTaskAlgorithm(taskId);
+        ctx->shardKey = m_jobRuntime->GetTaskShardKey(taskId);
+        ctx->channel = GetChannelForAlgorithm(algorithm);
+        ctx->self = this;
+
+        bthread_t tid;
+        m_runningBthreads.fetch_add(1);
+        if (bthread_start_background(&tid, nullptr, &MasterServiceImpl::TaskRoutine, ctx) != 0) {
+            m_runningBthreads.fetch_sub(1);
+            delete ctx;
+            m_jobRuntime->CompleteTask(taskId, false, "", "failed to start dispatch bthread");
+        }
+    }
+
+    int64_t deadlineMs = FLAGS_calculate_timeout_ms;
+    int64_t elapsedMs = 0;
+    const int64_t pollIntervalMs = 50;
+
+    while (elapsedMs < deadlineMs) {
+        m_jobRuntime->QueryJob(jobId, &queryResp);
+        std::string st = queryResp.status();
+        if (st == "SUCCESS" || st == "FAILED" || st == "CANCELED") {
+            break;
+        }
+        bthread_usleep(pollIntervalMs * 1000);
+        elapsedMs += pollIntervalMs;
+    }
+
+    if (elapsedMs >= deadlineMs) {
+        response->set_code(static_cast<int>(ErrorCode::kTimeout));
+        response->set_message("calculate timeout");
+        response->set_job_id(jobId);
+        response->set_status("TIMEOUT");
+    } else {
+        response->set_code(queryResp.code());
+        response->set_message(queryResp.message());
+        response->set_job_id(jobId);
+        response->set_status(queryResp.status());
+        response->set_result_ref(queryResp.result_ref());
     }
 
     if (cntl->has_http_request() && response->code() != 0) {

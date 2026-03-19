@@ -391,12 +391,13 @@ curl -X POST http://localhost:8710/api/v1/cleanup \
 }
 ```
 
-提交任务（input_payload 为 JSON 字符串，algorithm 必填）：
+提交任务（input_payload 为完整 bhc JSON 字符串，与 bhc_interface.from_json_string 格式一致，algorithm 必填）：
 ```bash
 curl -X POST http://localhost:8710/api/v1/jobs/submit \
   -H "Content-Type: application/json" \
-  -d '{"algorithm":"bellhop-tl","input_payload":"{\"bellhop\":{\"freq\":200.0,\"SrcDepth\":[50.0],\"RecvDepth\":{\"Start\":0,\"End\":200,\"NRz\":21},\"RecvRange\":{\"Start\":0,\"End\":5000,\"NRr\":51}}}"}'
+  -d '{"algorithm":"bellhop-tl","input_payload":"{\"freq\":200.0,\"NumThreads\":4,\"SrcDepth\":[50.0],\"RecvDepth\":{\"Start\":0,\"End\":200,\"NRz\":21},\"RecvRange\":{\"Start\":0,\"End\":5000,\"NRr\":51},\"SSP\":{...},\"Boundary\":{...},\"Angles\":{...}}"}'
 ```
+详见 `scripts/bellhop_config.json` 和 `dcp/src/algorithm/bellhop-ly-main/docs/json-format.md`。
 
 ### 3.5 结果文件格式
 

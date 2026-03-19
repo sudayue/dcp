@@ -449,6 +449,75 @@ TEST_F(ModeSettingTest, GetOutputCopy) {
     });
 }
 
+// ==================== from_json_string 测试 ====================
+
+class FromJsonStringTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        pool = std::make_unique<ThreadPool>(4);
+    }
+    void TearDown() override {
+        pool.reset();
+    }
+    std::unique_ptr<ThreadPool> pool;
+
+    // 最小合法 bhc JSON（与 fixtures/coherent_tl.json 格式一致）
+    static const char* kMinimalValidBhcJson;
+};
+
+const char* FromJsonStringTest::kMinimalValidBhcJson = R"({
+    "NumThreads": 2,
+    "freq": 100.0,
+    "is_Velocity": false,
+    "Box": {"r": 5.0, "z": 500.0},
+    "deltas": 0.0,
+    "BeamType": "B",
+    "BeamWidth": "Fill",
+    "CurvatureType": "Zero",
+    "BeamShift": "None",
+    "GridType": "Rectangular",
+    "SourceType": "Point",
+    "RunType": "Coherent",
+    "Angles": {"Start": -15.0, "End": 15.0, "NumRays": 21},
+    "RecvRange": {"Start": 0.0, "End": 1000.0, "NRr": 11},
+    "RecvDepth": {"Start": 0.0, "End": 200.0, "NRz": 11},
+    "SrcDepth": [100.0],
+    "SSP": {
+        "Dim1": {
+            "Depth": [0.0, 250.0, 500.0],
+            "C": [1500.0, 1500.0, 1500.0],
+            "AlphaI": [0.0, 0.0, 0.0],
+            "BetaR": [0.0, 0.0, 0.0],
+            "BetaI": [0.0, 0.0, 0.0],
+            "Density": [1.0, 1.0, 1.0]
+        }
+    },
+    "Boundary": {
+        "Surface": {"type": "vacuum", "InputType": "None", "Shape": {"Distance": [], "Depth": []}},
+        "Bottom": {
+            "type": "halfspace",
+            "InputType": "None",
+            "halfspace": {"Depth": 500.0, "AlphaR": 1600.0, "AlphaI": 0.2, "BetaR": 0.0, "BetaI": 0.0, "Density": 1.8},
+            "Shape": {"Distance": [], "Depth": []}
+        }
+    },
+    "ReflCoef": {"Surface": {"R": [], "theta": [], "phi": []}, "Bottom": {"R": [], "theta": [], "phi": []}},
+    "SBP": {"theta": [0.0], "pat": [1.0]}
+})";
+
+TEST_F(FromJsonStringTest, ParsesValidConfig) {
+    bhc_interface iface;
+    EXPECT_NO_THROW(iface.from_json_string(kMinimalValidBhcJson));
+    EXPECT_EQ(iface.getNumThreads(), 2);
+    EXPECT_DOUBLE_EQ(iface.get_freq(), 100.0);
+}
+
+TEST_F(FromJsonStringTest, ThrowsOnInvalidJson) {
+    bhc_interface iface;
+    EXPECT_THROW(iface.from_json_string("{invalid json"), std::exception);
+    EXPECT_THROW(iface.from_json_string(""), std::exception);
+}
+
 // ==================== 主函数 ====================
 
 int main(int argc, char **argv) {

@@ -1,6 +1,3 @@
-#ifndef BELLHOPLY_JSON_IN_OUT_HPP
-#define BELLHOPLY_JSON_IN_OUT_HPP
-
 //关于json的脚本，外挂到这里，避免耦合度过高
 #include "bhc_params.h"
 #include "bhc_interface.h"
@@ -1029,12 +1026,5 @@ void bhc_interface::json_to_SBP(const bhc_json& in)
 
 
 
-
-
-
-
-
-
-#endif //BELLHOPLY_JSON_IN_OUT_HPP
 
 

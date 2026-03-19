@@ -1438,19 +1438,8 @@ const bhc_output &bhc_interface::getOutput_const() const
     return *output;
 } // 获取输出
 
-void bhc_interface::from_json(const std::string &jsonPath) // 从json读取参数
+void bhc_interface::parse_json_to_params(const bhc_json& in)
 {
-    // 按照setXX来定义json
-    std::ifstream file(jsonPath); // 打开文件流
-    bhc_json j;                   // 创建json结构
-    if (!file.is_open())
-    {
-        throw std::runtime_error("无法打开文件: " + jsonPath);
-    }
-    bhc_json in;
-    file >> in; // 读取 JSON 数据
-    file.close();
-
     // 解析线程数
     if (in.contains("NumThreads"))
     {
@@ -1462,7 +1451,7 @@ void bhc_interface::from_json(const std::string &jsonPath) // 从json读取参�
     {
         this->set_Freq(in["freq"].get<double>());
     }
-    
+
     // 解析是否输出声压
     if (in.contains("is_outpres"))
     {
@@ -1499,6 +1488,25 @@ void bhc_interface::from_json(const std::string &jsonPath) // 从json读取参�
     // {
     //     std::cout << "Bot(i" << "):" << params->Bot[i].x.transpose() << std::endl;
     // }
+}
+
+void bhc_interface::from_json(const std::string& jsonPath) // 从json读取参数
+{
+    std::ifstream file(jsonPath);
+    if (!file.is_open())
+    {
+        throw std::runtime_error("无法打开文件: " + jsonPath);
+    }
+    bhc_json in;
+    file >> in;
+    file.close();
+    parse_json_to_params(in);
+}
+
+void bhc_interface::from_json_string(const std::string& jsonString) // 从JSON字符串加载参数
+{
+    bhc_json in = bhc_json::parse(jsonString);
+    parse_json_to_params(in);
 }
 
 void bhc_interface::from_env(const std::string &envPath) // 从.env读取参数并转换为json
@@ -2092,47 +2100,7 @@ void bhc_interface::from_env(const std::string &envPath) // 从.env读取参数�
 
     envFile.close();
 
-    // 解析线程数
-    if (in.contains("NumThreads"))
-    {
-        this->setNumThreads(in["NumThreads"].get<int>());
-    }
-
-    // 解析频率点
-    if (in.contains("freq"))
-    {
-        this->set_Freq(in["freq"].get<double>());
-    }
-
-    // 解析是否计算振速
-    if (in.contains("is_Velocity"))
-    {
-        this->set_Velocity_enable(in["is_Velocity"].get<bool>());
-    }
-    if (in.contains("Box"))
-    {
-        double r = in["Box"]["r"].get<double>();
-        double z = in["Box"]["z"].get<double>();
-        this->set_Box(r, z);
-    }
-    if (in.contains("deltas"))
-    {
-        this->set_Deltas(in["deltas"].get<double>());
-    }
-
-    // 调用各个模块的逆向解析函数
-    json_to_BeamType(in);
-    json_to_positions(in);
-    json_to_ssp(in);
-    json_to_boundary(in);
-    json_to_angles(in);
-    json_to_refl(in);
-    json_to_SBP(in);
-
-    // for (int i = 0; i < params->Bot.size(); i++)
-    // {
-    //     std::cout << "Bot(i" << "):" << params->Bot[i].x.transpose() << std::endl;
-    // }
+    parse_json_to_params(in);
 
     // 将JSON写入文件
     std::ofstream jsonFile(envPath + ".json");

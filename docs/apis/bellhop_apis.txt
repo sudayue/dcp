@@ -308,13 +308,11 @@ void CalTLByFastModel_Param(AcousticModelParam &param2, std::string BathyFilePat
 }
 
 
-size_t FastAcoustic(const char *argv, double *TLout, int &L_DEP, int &L_DIS,std::string baseFilename, std::string cnt_str,int mode)
+size_t FastAcoustic(const char *jsonString, double *TLout, int &L_DEP, int &L_DIS,std::string baseFilename, std::string cnt_str,int mode)
 {
-    // 获取输入的文件名
-    std::string filename = argv;
-    // 初始化接口并运行
+    // 初始化接口并运行（jsonString 为完整 bhc JSON 字符串）
     bhc_interface interface;
-    interface.from_json(filename);              // 读取 JSON 文件
+    interface.from_json_string(jsonString);     // 从 JSON 字符串加载参数
     int numThreads = interface.getNumThreads(); // 获取线程数
     ThreadPool threadPool(numThreads);          // 实例化线程池
     interface.setThreadPool(threadPool);        // 设置线程池

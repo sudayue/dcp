@@ -23,6 +23,8 @@
  */
 
 #include <gtest/gtest.h>
+#include <filesystem>
+
 #include "service/MasterServiceImpl.h"
 #include "scheduler.pb.h"
 #include "model/JobModel.h"
@@ -32,8 +34,12 @@
 namespace dcp {
 namespace {
 
-const std::string kSchedulerTestPayload = "{\"shardBy\":[\"freqs\"],\"freqs\":[100,200],\"srcDepths\":[50],\"angles\":[0]}";
+const std::string kSchedulerTestPayload = R"({"shardBy":["freq"],"freq":[100,200],"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[100.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]}})";
 static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
+
+std::string GetTestWorkersListPath() {
+    return (std::filesystem::temp_directory_path() / "dcp_scheduler_workflow_test_workers.list").string();
+}
 
 std::string GetFirstTaskIdFromService(MasterServiceImpl& master, const std::string& jobId) {
     dcp::v1::QueryJobResponse queryResp;
@@ -50,6 +56,7 @@ std::string GetFirstTaskIdFromService(MasterServiceImpl& master, const std::stri
 
 TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
     MasterServiceImpl master(kTestChannelOpts);
+    ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResponse);
@@ -74,6 +81,7 @@ TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
 
 TEST(SchedulerWorkflowTest, MultipleWorkers_ShardedJob) {
     MasterServiceImpl master(kTestChannelOpts);
+    ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResponse);
@@ -116,6 +124,7 @@ TEST(SchedulerWorkflowTest, MultipleWorkers_ShardedJob) {
 
 TEST(SchedulerWorkflowTest, WorkerOffline_TaskRecovery) {
     MasterServiceImpl master(kTestChannelOpts);
+    ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
 
     dcp::v1::SubmitJobResponse submitResponse;
     master.SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResponse);
@@ -145,6 +154,7 @@ TEST(SchedulerWorkflowTest, WorkerOffline_TaskRecovery) {
 
 TEST(SchedulerWorkflowTest, Concurrent_WorkerRegistration) {
     MasterServiceImpl master(kTestChannelOpts);
+    ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
 
     for (int i = 0; i < 5; ++i) {
         dcp::v1::RegisterWorkerRequest request;

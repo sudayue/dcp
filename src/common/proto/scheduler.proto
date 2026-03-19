@@ -30,6 +30,20 @@ message SubmitJobResponse {
     string message = 2;
     string job_id = 3;
     string status = 4;
+    string result_ref = 5;  // Set for single-shard fast path
+}
+
+message CalculateRequest {
+    string input_payload = 1;
+    string algorithm = 2;
+}
+
+message CalculateResponse {
+    int32 code = 1;
+    string message = 2;
+    string job_id = 3;
+    string status = 4;
+    string result_ref = 5;
 }
 
 message QueryJobRequest {

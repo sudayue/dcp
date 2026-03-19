@@ -31,10 +31,27 @@
 #include <brpc/channel.h>
 #include "runtime/WorkerSchedulerClient.h"
 #include "scheduler.pb.h"
+#include <sstream>
 
 namespace dcp {
 
 static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
+
+// 使用 shardBy+多freq 产生多分片，走 CreateJob 异步路径，避免单分片快路径（需同步 RPC 到 Worker）
+const char* kMinimalBhcPayload =
+    R"({"shardBy":["freq"],"freq":[100,200],"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[50.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]}})";
+
+std::string BuildSubmitRequest(const std::string& payload) {
+    std::ostringstream oss;
+    oss << "{\"algorithm\":\"bellhop-tl\",\"input_payload\":\"";
+    for (char c : payload) {
+        if (c == '\\') oss << "\\\\";
+        else if (c == '"') oss << "\\\"";
+        else oss << c;
+    }
+    oss << "\"}";
+    return oss.str();
+}
 
 // ==================== 测试辅助工具 ====================
 
@@ -160,7 +177,7 @@ TEST(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
-        R"({"algorithm":"bellhop-tl","input_payload":"{\"shardBy\":[\"freqs\"],\"freqs\":[100],\"srcDepths\":[50]}"})");
+        BuildSubmitRequest(kMinimalBhcPayload));
     httpChannel.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
 
@@ -353,7 +370,7 @@ TEST(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
-        R"({"algorithm":"bellhop-tl","input_payload":"{\"shardBy\":[\"freqs\"],\"freqs\":[100],\"srcDepths\":[50]}"})");
+        BuildSubmitRequest(kMinimalBhcPayload));
     httpChannel.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
 

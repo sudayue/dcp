@@ -43,6 +43,9 @@ void CleanupTestFiles(const std::string& path) {
     std::filesystem::remove(path, ec);
 }
 
+// 完整 bhc JSON（用于 CreateJob 等测试，与 from_json_string 兼容）
+const std::string kMinimalBhcPayload = R"({"freq":100,"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[100.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]}})";
+
 }  // anonymous namespace
 
 // ==================== 测试夹具 ====================
@@ -81,7 +84,7 @@ TEST_F(JobRuntimeTest, Init_InvalidPath) {
 // ==================== CreateJob 测试 ====================
 
 TEST_F(JobRuntimeTest, CreateJob_SingleShard) {
-    std::vector<std::string> payloads = {R"({"freq":100.0})"};
+    std::vector<std::string> payloads = {kMinimalBhcPayload};
     std::vector<std::string> shardKeys = {""};
 
     dcp::v1::SubmitJobResponse response;
@@ -94,9 +97,9 @@ TEST_F(JobRuntimeTest, CreateJob_SingleShard) {
 
 TEST_F(JobRuntimeTest, CreateJob_MultipleShards) {
     std::vector<std::string> payloads = {
-        R"({"freq":100.0})",
-        R"({"freq":200.0})",
-        R"({"freq":300.0})"
+        kMinimalBhcPayload,
+        kMinimalBhcPayload,
+        kMinimalBhcPayload
     };
     std::vector<std::string> shardKeys = {"freq100", "freq200", "freq300"};
 
@@ -123,7 +126,7 @@ TEST_F(JobRuntimeTest, CreateJob_EmptyPayloads) {
 // ==================== QueryJob 测试 ====================
 
 TEST_F(JobRuntimeTest, QueryJob_Found) {
-    std::vector<std::string> payloads = {R"({"freq":100.0})"};
+    std::vector<std::string> payloads = {kMinimalBhcPayload};
     std::vector<std::string> shardKeys = {""};
 
     dcp::v1::SubmitJobResponse submitResp;
@@ -151,7 +154,7 @@ TEST_F(JobRuntimeTest, QueryJob_NotFound) {
 // ==================== CancelJob 测试 ====================
 
 TEST_F(JobRuntimeTest, CancelJob_PendingJob) {
-    std::vector<std::string> payloads = {R"({"freq":100.0})"};
+    std::vector<std::string> payloads = {kMinimalBhcPayload};
     std::vector<std::string> shardKeys = {""};
 
     dcp::v1::SubmitJobResponse submitResp;
@@ -175,7 +178,7 @@ TEST_F(JobRuntimeTest, CancelJob_NotFound) {
 }
 
 TEST_F(JobRuntimeTest, CancelJob_AlreadyTerminal) {
-    std::vector<std::string> payloads = {R"({"freq":100.0})"};
+    std::vector<std::string> payloads = {kMinimalBhcPayload};
     std::vector<std::string> shardKeys = {""};
 
     dcp::v1::SubmitJobResponse submitResp;
@@ -268,7 +271,7 @@ TEST_F(JobRuntimeTest, UnregisterWorker_NotFound) {
 
 TEST_F(JobRuntimeTest, SetTaskRunning_Success) {
     // 创建作业
-    std::vector<std::string> payloads = {R"({"freq":100.0})"};
+    std::vector<std::string> payloads = {kMinimalBhcPayload};
     std::vector<std::string> shardKeys = {""};
     dcp::v1::SubmitJobResponse submitResp;
     runtime->CreateJob("bellhop-tl", payloads, shardKeys, &submitResp);
@@ -294,7 +297,7 @@ TEST_F(JobRuntimeTest, SetTaskRunning_Success) {
 
 TEST_F(JobRuntimeTest, SetTaskRunning_NotPending) {
     // 创建作业并取消
-    std::vector<std::string> payloads = {R"({"freq":100.0})"};
+    std::vector<std::string> payloads = {kMinimalBhcPayload};
     std::vector<std::string> shardKeys = {""};
     dcp::v1::SubmitJobResponse submitResp;
     runtime->CreateJob("bellhop-tl", payloads, shardKeys, &submitResp);
@@ -324,7 +327,7 @@ TEST_F(JobRuntimeTest, SetTaskRunning_NotPending) {
 
 TEST_F(JobRuntimeTest, CompleteTask_Success) {
     // 创建作业并设置为 RUNNING
-    std::vector<std::string> payloads = {R"({"freq":100.0})"};
+    std::vector<std::string> payloads = {kMinimalBhcPayload};
     std::vector<std::string> shardKeys = {""};
     dcp::v1::SubmitJobResponse submitResp;
     runtime->CreateJob("bellhop-tl", payloads, shardKeys, &submitResp);
@@ -353,7 +356,7 @@ TEST_F(JobRuntimeTest, CompleteTask_TaskNotFound) {
 
 TEST_F(JobRuntimeTest, CompleteTask_AlreadyTerminal) {
     // 创建作业并完成
-    std::vector<std::string> payloads = {R"({"freq":100.0})"};
+    std::vector<std::string> payloads = {kMinimalBhcPayload};
     std::vector<std::string> shardKeys = {""};
     dcp::v1::SubmitJobResponse submitResp;
     runtime->CreateJob("bellhop-tl", payloads, shardKeys, &submitResp);

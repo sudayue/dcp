@@ -25,6 +25,7 @@ class bhc_interface {
 
         //json相关
         void from_json(const std::string& jsonPath); //从json读取参数
+        void from_json_string(const std::string& jsonString); //从JSON字符串加载参数
         void from_env(const std::string& envPath); //从env读取参数
         void to_json(const std::string& jsonPath) const; //将参数写入json
 
@@ -180,6 +181,8 @@ class bhc_interface {
         void json_to_refl(const bhc_json& in);
         void json_to_SBP(const bhc_json& in);
 
+        // 公共解析逻辑，供 from_json 和 from_json_string 共用
+        void parse_json_to_params(const bhc_json& in);
 
 
 

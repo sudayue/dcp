@@ -14,6 +14,7 @@ option cc_generic_services = true;
 service MasterHttpService {
     // ========== 作业管理（同时支持 HTTP 和 RPC）==========
     rpc SubmitJob(SubmitJobRequest) returns (SubmitJobResponse);
+    rpc Calculate(CalculateRequest) returns (CalculateResponse);
     rpc QueryJob(QueryJobRequest) returns (QueryJobResponse);
     rpc CancelJob(CancelJobRequest) returns (CancelJobResponse);
     rpc CleanupResults(CleanupRequest) returns (CleanupResponse);

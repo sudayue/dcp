@@ -18,6 +18,7 @@
 
 #include "MasterApp.h"
 
+#include <filesystem>
 #include <gflags/gflags.h>
 
 #include "utils/log.h"
@@ -41,6 +42,7 @@ namespace dcp {
  */
 static const char* kRestfulMapping =
     "/api/v1/jobs/submit => SubmitJob, "
+    "/api/v1/jobs/calculate => Calculate, "
     "/api/v1/jobs/cancel => CancelJob, "
     "/api/v1/jobs/status => QueryJob, "
     "/api/v1/algorithms => ListAlgorithms, "
@@ -91,8 +93,19 @@ bool MasterApp::Start() {
         return true;
     }
 
+    // 初始化 MasterServiceImpl（JobRuntime + dispatch Channel），失败则中止启动
+    if (!m_masterServiceImpl->Init()) {
+        ERRLOG("MasterServiceImpl init failed (check workers_list and config dir)");
+        return false;
+    }
+
     // Load plugins for merge support (non-fatal if no plugins found)
     m_pluginDir = FLAGS_master_plugin_dir;
+    if (!std::filesystem::is_directory(m_pluginDir)) {
+        std::error_code ec;
+        std::filesystem::create_directories(m_pluginDir, ec);
+        (void)ec;  // 创建失败时 LoadFromDirectory 会返回 false，仅产生 WARNLOG
+    }
     if (m_pluginLoader.LoadFromDirectory(m_pluginDir)) {
         INFOLOG("Master loaded %zu plugin(s) for merge support",
                 m_pluginLoader.ListAlgorithms().size());
@@ -108,6 +121,7 @@ bool MasterApp::Start() {
     // 注册统一服务（同时支持 HTTP 和 RPC）
     // brpc 会根据 kRestfulMapping 自动路由 HTTP 请求
     if (m_server->AddService(m_masterServiceImpl.get(), brpc::SERVER_DOESNT_OWN_SERVICE, kRestfulMapping, true) != 0) {
+        ERRLOG("AddService failed");
         return false;
     }
 
@@ -117,6 +131,7 @@ bool MasterApp::Start() {
 
     // 启动服务器
     if (m_server->Start(m_port, &options) != 0) {
+        ERRLOG("Server start failed (port %d may be in use)", static_cast<int>(m_port));
         return false;
     }
 

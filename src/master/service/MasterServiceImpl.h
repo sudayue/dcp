@@ -52,12 +52,33 @@ public:
 
     ~MasterServiceImpl();
 
+    /**
+     * @brief 初始化 JobRuntime 和 dispatch Channel
+     *
+     * 必须成功调用后服务才能处理请求。由 MasterApp::Start() 调用。
+     *
+     * @return true 成功，false 失败（如 workers.list 无法创建、Channel 初始化失败）
+     */
+    bool Init();
+    /**
+     * @brief 使用指定 worker 列表路径初始化（供测试使用）
+     * @param workerListPath workers.list 文件路径
+     * @return true 成功，false 失败
+     */
+    bool Init(const std::string& workerListPath);
+
     // ========== 作业管理（同时支持 HTTP 和 RPC）==========
 
     void SubmitJob(
         google::protobuf::RpcController* controller,
         const dcp::v1::SubmitJobRequest* request,
         dcp::v1::SubmitJobResponse* response,
+        google::protobuf::Closure* done) override;
+
+    void Calculate(
+        google::protobuf::RpcController* controller,
+        const dcp::v1::CalculateRequest* request,
+        dcp::v1::CalculateResponse* response,
         google::protobuf::Closure* done) override;
 
     void QueryJob(
@@ -120,6 +141,23 @@ public:
     void SubmitJob(const std::string& algorithm,
                    const std::string& inputPayload,
                    dcp::v1::SubmitJobResponse* response);
+
+    /**
+     * @brief Single-shard fast path: sync call Worker, no Job creation
+     * @param[out] outCode 0 on success
+     * @param[out] outMessage
+     * @param[out] outStatus "SUCCESS" or "REJECTED"
+     * @param[out] outResultRef file path on success
+     * @param[out] outJobId "sync-{uuid}" on success
+     * @return true if handled, false if should proceed with CreateJob
+     */
+    bool TrySingleShardFastPath(const std::string& algorithm,
+                               const std::string& payload,
+                               int* outCode,
+                               std::string* outMessage,
+                               std::string* outStatus,
+                               std::string* outResultRef,
+                               std::string* outJobId);
 
 private:
     /** Context for TaskRoutine bthread. Only used inside TaskRoutine; destructor

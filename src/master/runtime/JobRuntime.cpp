@@ -612,7 +612,8 @@ void JobRuntime::AggregateResults(JobRecord& job) {
     }
 
     std::filesystem::path dir = std::filesystem::path(job.resultRefs.front()).parent_path();
-    std::string mergedPath = (dir / "result.json").string();
+    std::string ext = (job.algorithm == "bellhop-tl") ? "_tlt.txt" : ".json";
+    std::string mergedPath = (dir / ("result" + ext)).string();
 
     std::ofstream ofs(mergedPath);
     if (ofs.is_open()) {

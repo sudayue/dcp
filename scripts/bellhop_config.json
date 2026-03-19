@@ -1,6 +1,4 @@
 {
-    "jobName": "bellhop-tl-example",
-    "bellhop": {
         "NumThreads": 4,
         "freq": 100.0,
         "is_outpres": false,
@@ -75,5 +73,4 @@
             "End": 20.0,
             "NumRays": 50
         }
-    }
 }

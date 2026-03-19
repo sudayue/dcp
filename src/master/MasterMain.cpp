@@ -73,7 +73,9 @@ int main(int argc, char* argv[]) {
 
     // 步骤 4：启动服务
     if (!app.Start()) {
-        std::cerr << "[DCP] master failed to start" << std::endl;
+        std::cerr << "[DCP] master failed to start (check log above for details: "
+                     "MasterServiceImpl init, AddService, or port in use)"
+                  << std::endl;
         return 1;
     }
     std::cout << "[DCP] master started. listen=0.0.0.0:" << FLAGS_port << std::endl;

@@ -259,9 +259,9 @@ def modify_config(
     config: Dict[str, Any],
     args: argparse.Namespace
 ) -> Dict[str, Any]:
-    """根据命令行参数修改配置"""
+    """根据命令行参数修改配置（config 为完整 bhc JSON）"""
     
-    bellhop = config.setdefault("bellhop", {})
+    bellhop = config
     
     if args.freq is not None:
         bellhop["freq"] = args.freq

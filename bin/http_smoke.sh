@@ -99,7 +99,7 @@ fi
 
 echo "[3/8] Submit bellhop-tl job"
 # algorithm 与 input_payload 必填（与 test_bellhop_tl.sh 一致）
-SUBMIT_BODY='{"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[100],\"srcDepths\":[50]}"}'
+SUBMIT_BODY='{"algorithm":"bellhop-tl","input_payload":"{\"freq\":100,\"NumThreads\":2,\"is_Velocity\":false,\"Box\":{\"r\":5.0,\"z\":500.0},\"deltas\":0.0,\"BeamType\":\"B\",\"BeamWidth\":\"Fill\",\"CurvatureType\":\"Zero\",\"BeamShift\":\"None\",\"GridType\":\"Rectangular\",\"SourceType\":\"Point\",\"RunType\":\"Coherent\",\"Angles\":{\"Start\":-15.0,\"End\":15.0,\"NumRays\":21},\"RecvRange\":{\"Start\":0.0,\"End\":1000.0,\"NRr\":11},\"RecvDepth\":{\"Start\":0.0,\"End\":200.0,\"NRz\":11},\"SrcDepth\":[50.0],\"SSP\":{\"Dim1\":{\"Depth\":[0.0,250.0,500.0],\"C\":[1500.0,1500.0,1500.0],\"AlphaI\":[0.0,0.0,0.0],\"BetaR\":[0.0,0.0,0.0],\"BetaI\":[0.0,0.0,0.0],\"Density\":[1.0,1.0,1.0]}},\"Boundary\":{\"Surface\":{\"type\":\"vacuum\",\"InputType\":\"None\",\"Shape\":{\"Distance\":[],\"Depth\":[]}},\"Bottom\":{\"type\":\"halfspace\",\"InputType\":\"None\",\"halfspace\":{\"Depth\":500.0,\"AlphaR\":1600.0,\"AlphaI\":0.2,\"BetaR\":0.0,\"BetaI\":0.0,\"Density\":1.8},\"Shape\":{\"Distance\":[],\"Depth\":[]}}},\"ReflCoef\":{\"Surface\":{\"R\":[],\"theta\":[],\"phi\":[]},\"Bottom\":{\"R\":[],\"theta\":[],\"phi\":[]}},\"SBP\":{\"theta\":[0.0],\"pat\":[1.0]}}"}'
 SUBMIT_RESP="$(curl -sS -X POST "${BASE_URL}/api/v1/jobs/submit" \
     -H 'Content-Type: application/json' \
     -H 'X-Request-Id: req-http-smoke-submit' \
@@ -130,7 +130,7 @@ if ! echo "${QUERY_RESP}" | grep -qE '"job_id":"'"${JOB_ID}"'"|"jobId":"'"${JOB_
 fi
 
 echo "[6/8] CancelJob (submit second job then cancel)"
-SUBMIT2_BODY='{"algorithm":"bellhop-tl","input_payload":"{\"freqs\":[200],\"srcDepths\":[30]}"}'
+SUBMIT2_BODY='{"algorithm":"bellhop-tl","input_payload":"{\"freq\":200,\"NumThreads\":2,\"is_Velocity\":false,\"Box\":{\"r\":5.0,\"z\":500.0},\"deltas\":0.0,\"BeamType\":\"B\",\"BeamWidth\":\"Fill\",\"CurvatureType\":\"Zero\",\"BeamShift\":\"None\",\"GridType\":\"Rectangular\",\"SourceType\":\"Point\",\"RunType\":\"Coherent\",\"Angles\":{\"Start\":-15.0,\"End\":15.0,\"NumRays\":21},\"RecvRange\":{\"Start\":0.0,\"End\":1000.0,\"NRr\":11},\"RecvDepth\":{\"Start\":0.0,\"End\":200.0,\"NRz\":11},\"SrcDepth\":[30.0],\"SSP\":{\"Dim1\":{\"Depth\":[0.0,250.0,500.0],\"C\":[1500.0,1500.0,1500.0],\"AlphaI\":[0.0,0.0,0.0],\"BetaR\":[0.0,0.0,0.0],\"BetaI\":[0.0,0.0,0.0],\"Density\":[1.0,1.0,1.0]}},\"Boundary\":{\"Surface\":{\"type\":\"vacuum\",\"InputType\":\"None\",\"Shape\":{\"Distance\":[],\"Depth\":[]}},\"Bottom\":{\"type\":\"halfspace\",\"InputType\":\"None\",\"halfspace\":{\"Depth\":500.0,\"AlphaR\":1600.0,\"AlphaI\":0.2,\"BetaR\":0.0,\"BetaI\":0.0,\"Density\":1.8},\"Shape\":{\"Distance\":[],\"Depth\":[]}}},\"ReflCoef\":{\"Surface\":{\"R\":[],\"theta\":[],\"phi\":[]},\"Bottom\":{\"R\":[],\"theta\":[],\"phi\":[]}},\"SBP\":{\"theta\":[0.0],\"pat\":[1.0]}}"}'
 SUBMIT2_RESP="$(curl -sS -X POST "${BASE_URL}/api/v1/jobs/submit" \
     -H 'Content-Type: application/json' -d "${SUBMIT2_BODY}")"
 JOB2_ID="$(echo "${SUBMIT2_RESP}" | sed -n 's/.*"job_id":"\([^"]*\)".*/\1/p')"
