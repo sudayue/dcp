@@ -1,0 +1,260 @@
+{
+	"info": {
+		"_postman_id": "dcp-calculate-api-collection",
+		"name": "DCP Calculate API",
+		"description": "DCP Calculate API 端到端测试集合\n\n- 自动启动 Master 和 Worker 服务\n- 调用 Calculate API 进行 Bellhop 计算\n- 验证计算结果\n\n前置条件：\n1. Master 服务运行在 {{master_host}}:{{master_port}}\n2. Worker 已注册并加载 bellhop-tl 插件",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"variable": [
+		{
+			"key": "master_host",
+			"value": "127.0.0.1",
+			"type": "string"
+		},
+		{
+			"key": "master_port",
+			"value": "8710",
+			"type": "string"
+		},
+		{
+			"key": "job_id",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "result_ref",
+			"value": "",
+			"type": "string"
+		}
+	],
+	"item": [
+		{
+			"name": "1. List Algorithms",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 200', function () {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"pm.test('Response contains bellhop-tl algorithm', function () {",
+							"    var jsonData = pm.response.json();",
+							"    pm.expect(jsonData.algorithms).to.be.an('array');",
+							"    var hasBellhop = jsonData.algorithms.some(function(alg) {",
+							"        return alg.name === 'bellhop-tl';",
+							"    });",
+							"    pm.expect(hasBellhop).to.be.true;",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "GET",
+				"header": [],
+				"url": {
+					"raw": "http://{{master_host}}:{{master_port}}/api/v1/algorithms",
+					"protocol": "http",
+					"host": ["{{master_host}}"],
+					"port": "{{master_port}}",
+					"path": ["api", "v1", "algorithms"]
+				},
+				"description": "查询可用算法列表，验证 Worker 已注册并加载 bellhop-tl 插件"
+			}
+		},
+		{
+			"name": "2. Calculate - Bellhop TL (Sync)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 200', function () {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"pm.test('Response has valid structure', function () {",
+							"    var jsonData = pm.response.json();",
+							"    pm.expect(jsonData).to.have.property('code');",
+							"    pm.expect(jsonData).to.have.property('status');",
+							"});",
+							"",
+							"pm.test('Calculate succeeded', function () {",
+							"    var jsonData = pm.response.json();",
+							"    pm.expect(jsonData.code).to.eql(0);",
+							"    pm.expect(jsonData.status).to.eql('SUCCESS');",
+							"});",
+							"",
+							"pm.test('Result reference exists', function () {",
+							"    var jsonData = pm.response.json();",
+							"    pm.expect(jsonData.result_ref).to.exist;",
+							"    pm.expect(jsonData.result_ref).to.not.be.empty;",
+							"    pm.collectionVariables.set('result_ref', jsonData.result_ref);",
+							"});",
+							"",
+							"pm.test('Job ID exists', function () {",
+							"    var jsonData = pm.response.json();",
+							"    pm.expect(jsonData.job_id).to.exist;",
+							"    pm.expect(jsonData.job_id).to.not.be.empty;",
+							"    pm.collectionVariables.set('job_id', jsonData.job_id);",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"algorithm\": \"bellhop-tl\",\n    \"input_payload\": \"{\\\"freq\\\":100,\\\"NumThreads\\\":2,\\\"is_Velocity\\\":false,\\\"Box\\\":{\\\"r\\\":5.0,\\\"z\\\":500.0},\\\"deltas\\\":0.0,\\\"BeamType\\\":\\\"B\\\",\\\"BeamWidth\\\":\\\"Fill\\\",\\\"CurvatureType\\\":\\\"Zero\\\",\\\"BeamShift\\\":\\\"None\\\",\\\"GridType\\\":\\\"Rectangular\\\",\\\"SourceType\\\":\\\"Point\\\",\\\"RunType\\\":\\\"Coherent\\\",\\\"Angles\\\":{\\\"Start\\\":-15.0,\\\"End\\\":15.0,\\\"NumRays\\\":21},\\\"RecvRange\\\":{\\\"Start\\\":0.0,\\\"End\\\":1000.0,\\\"NRr\\\":11},\\\"RecvDepth\\\":{\\\"Start\\\":0.0,\\\"End\\\":200.0,\\\"NRz\\\":11},\\\"SrcDepth\\\":[50.0],\\\"SSP\\\":{\\\"Dim1\\\":{\\\"Depth\\\":[0.0,250.0,500.0],\\\"C\\\":[1500.0,1500.0,1500.0],\\\"AlphaI\\\":[0.0,0.0,0.0],\\\"BetaR\\\":[0.0,0.0,0.0],\\\"BetaI\\\":[0.0,0.0,0.0],\\\"Density\\\":[1.0,1.0,1.0]},\\\"interpType\\\":\\\"cLinear\\\",\\\"AttnUnit\\\":\\\"dB/lambda\\\",\\\"Thorp\\\":false,\\\"Dim2\\\":{\\\"C2D\\\":[],\\\"Distance\\\":[]}},\\\"Boundary\\\":{\\\"Surface\\\":{\\\"type\\\":\\\"vacuum\\\",\\\"InputType\\\":\\\"None\\\",\\\"Shape\\\":{\\\"Distance\\\":[],\\\"Depth\\\":[]}},\\\"Bottom\\\":{\\\"type\\\":\\\"halfspace\\\",\\\"InputType\\\":\\\"None\\\",\\\"halfspace\\\":{\\\"Depth\\\":500.0,\\\"AlphaR\\\":1600.0,\\\"AlphaI\\\":0.2,\\\"BetaR\\\":0.0,\\\"BetaI\\\":0.0,\\\"Density\\\":1.8},\\\"Shape\\\":{\\\"Distance\\\":[],\\\"Depth\\\":[]}}},\\\"ReflCoef\\\":{\\\"Surface\\\":{\\\"R\\\":[],\\\"theta\\\":[],\\\"phi\\\":[]},\\\"Bottom\\\":{\\\"R\\\":[],\\\"theta\\\":[],\\\"phi\\\":[]}},\\\"SBP\\\":{\\\"theta\\\":[0.0],\\\"pat\\\":[1.0]},\\\"is_outpres\\\":false}\"\n}"
+				},
+				"url": {
+					"raw": "http://{{master_host}}:{{master_port}}/api/v1/jobs/calculate",
+					"protocol": "http",
+					"host": ["{{master_host}}"],
+					"port": "{{master_port}}",
+					"path": ["api", "v1", "jobs", "calculate"]
+				},
+				"description": "调用 Calculate API 进行 Bellhop 传播损失计算（单分片同步模式）"
+			}
+		},
+		{
+			"name": "3. Query Job Status",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 200', function () {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"pm.test('Job exists', function () {",
+							"    var jsonData = pm.response.json();",
+							"    pm.expect(jsonData.found).to.be.true;",
+							"});",
+							"",
+							"pm.test('Job status is SUCCESS', function () {",
+							"    var jsonData = pm.response.json();",
+							"    pm.expect(jsonData.status).to.eql('SUCCESS');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "GET",
+				"header": [],
+				"url": {
+					"raw": "http://{{master_host}}:{{master_port}}/api/v1/jobs/status?job_id={{job_id}}",
+					"protocol": "http",
+					"host": ["{{master_host}}"],
+					"port": "{{master_port}}",
+					"path": ["api", "v1", "jobs", "status"],
+					"query": [
+						{
+							"key": "job_id",
+							"value": "{{job_id}}"
+						}
+					]
+				},
+				"description": "查询任务状态（使用上一个 Calculate 请求返回的 job_id）"
+			}
+		},
+		{
+			"name": "4. Calculate - Missing Algorithm",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 400', function () {",
+							"    pm.response.to.have.status(400);",
+							"});",
+							"",
+							"pm.test('Error message indicates missing algorithm', function () {",
+							"    var jsonData = pm.response.json();",
+							"    pm.expect(jsonData.message).to.include('algorithm');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"input_payload\": \"{\\\"freq\\\":100}\"\n}"
+				},
+				"url": {
+					"raw": "http://{{master_host}}:{{master_port}}/api/v1/jobs/calculate",
+					"protocol": "http",
+					"host": ["{{master_host}}"],
+					"port": "{{master_port}}",
+					"path": ["api", "v1", "jobs", "calculate"]
+				},
+				"description": "测试缺少 algorithm 参数时的错误处理"
+			}
+		},
+		{
+			"name": "5. Calculate - Unknown Algorithm",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 400 or 404', function () {",
+							"    pm.expect(pm.response.code).to.be.oneOf([400, 404]);",
+							"});",
+							"",
+							"pm.test('Error message indicates unknown algorithm', function () {",
+							"    var jsonData = pm.response.json();",
+							"    pm.expect(jsonData.code).to.not.eql(0);",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"algorithm\": \"unknown-algorithm\",\n    \"input_payload\": \"{\\\"freq\\\":100}\"\n}"
+				},
+				"url": {
+					"raw": "http://{{master_host}}:{{master_port}}/api/v1/jobs/calculate",
+					"protocol": "http",
+					"host": ["{{master_host}}"],
+					"port": "{{master_port}}",
+					"path": ["api", "v1", "jobs", "calculate"]
+				},
+				"description": "测试未知算法时的错误处理"
+			}
+		}
+	]
+}

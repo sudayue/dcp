@@ -41,3 +41,6 @@ third_party/lib/
 
 # RPC data
 rpc_data/
+
+# package dir
+/package/

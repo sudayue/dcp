@@ -612,9 +612,10 @@ void JobRuntime::AggregateResults(JobRecord& job) {
     std::ofstream ofs(mergedPath);
     if (ofs.is_open()) {
         ofs << mergedContent;
-        job.resultRef = mergedPath;
+        // 转换为绝对路径（规范化，去掉 ./ 和 ../）
+        job.resultRef = std::filesystem::weakly_canonical(mergedPath).string();
         INFOLOG("Aggregated %zu shards to %s (policy=%s)",
-                job.resultRefs.size(), mergedPath.c_str(),
+                job.resultRefs.size(), job.resultRef.c_str(),
                 MergePolicyToString(policy).c_str());
     } else {
         ERRLOG("Failed to write aggregated result: %s", mergedPath.c_str());

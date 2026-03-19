@@ -226,6 +226,9 @@ void* MasterServiceImpl::TaskRoutine(void* arg) {
         std::ofstream ofs(resultRef, std::ios::binary);
         ofs.write(resp.result_data().data(),
                   static_cast<std::streamsize>(resp.result_data().size()));
+        
+        // 转换为绝对路径（规范化，去掉 ./ 和 ../）
+        resultRef = std::filesystem::weakly_canonical(resultRef).string();
     }
 
     ctx->self->m_jobRuntime->CompleteTask(
@@ -267,7 +270,8 @@ void MasterServiceImpl::SingleShardFastPath(const std::string& algorithm,
             result.code      = 0;
             result.message   = "ok";
             result.status    = "SUCCESS";
-            result.resultRef = path;
+            // 转换为绝对路径（规范化，去掉 ./ 和 ../）
+            result.resultRef = std::filesystem::weakly_canonical(path).string();
             result.jobId     = "sync-" + syncId;
             return;
         }
