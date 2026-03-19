@@ -11,7 +11,7 @@
  * - 所有 RPC 方法均为同步调用，阻塞当前线程
  */
 
-#include "runtime/WorkerSchedulerClient.h"
+#include "WorkerSchedulerClient.h"
 
 #include <brpc/controller.h>
 #include "model/JobModel.h"

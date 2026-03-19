@@ -11,7 +11,7 @@
  * - 文件同步：workers.list 文件供 brpc 命名服务使用，健康检查由 BRPC /health 负责
  */
 
-#include "runtime/JobRuntime.h"
+#include "JobRuntime.h"
 
 #include <algorithm>
 #include <cstring>

@@ -5,7 +5,7 @@
  * 同时支持北向 HTTP API 和南向 RPC API，整合作业管理、任务分发、Worker 注册等核心逻辑。
  */
 
-#include "service/MasterServiceImpl.h"
+#include "MasterServiceImpl.h"
 
 #include <filesystem>
 #include <fstream>

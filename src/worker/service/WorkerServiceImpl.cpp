@@ -5,7 +5,7 @@
  * 实现 WorkerService 接口，处理 Master 下发的任务执行请求。
  */
 
-#include "service/WorkerServiceImpl.h"
+#include "WorkerServiceImpl.h"
 
 #include <brpc/closure_guard.h>
 

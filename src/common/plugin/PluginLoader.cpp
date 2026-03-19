@@ -3,12 +3,12 @@
  * @brief 算法插件动态加载器实现
  */
 
-#include "plugin/PluginLoader.h"
+#include "PluginLoader.h"
 
 #include <dlfcn.h>
 #include <filesystem>
 
-#include "plugin/DcpPluginApi.h"
+#include "DcpPluginApi.h"
 #include "utils/log.h"
 
 namespace dcp {

@@ -3,7 +3,7 @@
  * @brief 通用声明式分片处理器实现
  */
 
-#include "shard/GenericShardProcessor.h"
+#include "GenericShardProcessor.h"
 
 namespace dcp {
 

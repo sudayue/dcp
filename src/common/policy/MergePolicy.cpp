@@ -3,7 +3,7 @@
  * @brief 框架内置分片聚合策略实现
  */
 
-#include "policy/MergePolicy.h"
+#include "MergePolicy.h"
 
 #include <nlohmann/json.hpp>
 
