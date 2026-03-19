@@ -20,7 +20,7 @@
 #include "runtime/JobRuntime.h"
 #include "scheduler.pb.h"
 #include "model/JobModel.h"
-#include "policy/AlgorithmRegistry.h"
+#include "registry/AlgorithmRegistry.h"
 #include "policy/MergePolicy.h"
 
 namespace dcp {

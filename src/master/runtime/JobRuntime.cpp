@@ -24,7 +24,7 @@
 #include "bthread/mutex.h"
 #include "bthread/rwlock.h"
 #include "model/JobModel.h"
-#include "policy/AlgorithmRegistry.h"
+#include "registry/AlgorithmRegistry.h"
 #include "policy/MergePolicy.h"
 #include "utils/log.h"
 

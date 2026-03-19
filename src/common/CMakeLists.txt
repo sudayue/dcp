@@ -11,7 +11,6 @@ add_library(dcp_common STATIC
     cleanup/ResultCleanup.cpp
     plugin/PluginLoader.cpp
     policy/MergePolicy.cpp
-    policy/AlgorithmRegistry.cpp
     ${DCP_SCHEDULER_PROTO_SRCS}
 )
 

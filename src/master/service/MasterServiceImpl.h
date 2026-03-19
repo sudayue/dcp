@@ -20,7 +20,7 @@
 #include <brpc/channel.h>
 
 #include "MasterHttp.pb.h"
-#include "policy/AlgorithmRegistry.h"
+#include "registry/AlgorithmRegistry.h"
 #include "runtime/JobRuntime.h"
 #include "scheduler.pb.h"
 #include "service/WorkerSchedulerApi.h"

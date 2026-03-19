@@ -21,8 +21,8 @@
 #include <nlohmann/json.hpp>
 
 #include "model/JobModel.h"
-#include "policy/AlgorithmRegistry.h"
-#include "policy/GenericShardProcessor.h"
+#include "registry/AlgorithmRegistry.h"
+#include "shard/GenericShardProcessor.h"
 #include "policy/MergePolicy.h"
 #include "utils/log.h"
 

@@ -9,7 +9,7 @@
  */
 
 #include <gtest/gtest.h>
-#include "policy/GenericShardProcessor.h"
+#include "shard/GenericShardProcessor.h"
 #include <nlohmann/json.hpp>
 
 namespace dcp {

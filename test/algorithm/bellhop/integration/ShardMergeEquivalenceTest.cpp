@@ -31,7 +31,7 @@
 
 // 也测试 ResultMerger 和 GenericShardProcessor
 #include "policy/MergePolicy.h"
-#include "policy/GenericShardProcessor.h"
+#include "shard/GenericShardProcessor.h"
 
 namespace {
 

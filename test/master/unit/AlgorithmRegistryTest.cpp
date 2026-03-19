@@ -7,7 +7,7 @@
 
 #include <gtest/gtest.h>
 
-#include "policy/AlgorithmRegistry.h"
+#include "registry/AlgorithmRegistry.h"
 #include "policy/MergePolicy.h"
 
 namespace dcp {

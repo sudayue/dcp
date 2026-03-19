@@ -10,8 +10,8 @@
  * Worker 注册时由 MasterServiceImpl::RegisterWorker 填充。
  */
 
-#ifndef DCP_COMMON_POLICY_ALGORITHM_REGISTRY_H
-#define DCP_COMMON_POLICY_ALGORITHM_REGISTRY_H
+#ifndef DCP_MASTER_REGISTRY_ALGORITHM_REGISTRY_H
+#define DCP_MASTER_REGISTRY_ALGORITHM_REGISTRY_H
 
 #include <string>
 #include <unordered_map>
@@ -73,4 +73,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_COMMON_POLICY_ALGORITHM_REGISTRY_H
+#endif  // DCP_MASTER_REGISTRY_ALGORITHM_REGISTRY_H

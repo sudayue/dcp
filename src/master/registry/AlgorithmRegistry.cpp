@@ -3,7 +3,7 @@
  * @brief 算法元数据注册表实现
  */
 
-#include "policy/AlgorithmRegistry.h"
+#include "registry/AlgorithmRegistry.h"
 
 namespace dcp {
 

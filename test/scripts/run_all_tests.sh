@@ -137,10 +137,10 @@ echo -e "${YELLOW}编译测试...${NC}"
 SMOKE_TESTS="dcp_smoke_test"
 
 # Common 模块单元测试
-COMMON_TESTS="dcp_common_model_validation_test dcp_common_generic_shard_processor_test dcp_common_plugin_loader_test dcp_common_result_merger_test dcp_common_algorithm_registry_test"
+COMMON_TESTS="dcp_common_model_validation_test dcp_common_generic_shard_processor_test dcp_common_plugin_loader_test dcp_common_result_merger_test"
 
 # Master 模块单元测试
-MASTER_UNIT_TESTS="dcp_master_service_test dcp_master_ha_config_test dcp_master_job_runtime_test"
+MASTER_UNIT_TESTS="dcp_master_service_test dcp_master_ha_config_test dcp_master_job_runtime_test dcp_master_algorithm_registry_test"
 
 # Master 模块集成测试
 MASTER_INTEGRATION_TESTS="dcp_master_scheduler_workflow_test dcp_master_cancel_flow_test dcp_master_http_service_test dcp_master_restful_routing_test dcp_master_circuit_breaker_test"

@@ -6,8 +6,8 @@
  * 框架不感知字段的业务语义，只做通用拆分。
  */
 
-#ifndef DCP_MASTER_POLICY_GENERIC_SHARD_PROCESSOR_H
-#define DCP_MASTER_POLICY_GENERIC_SHARD_PROCESSOR_H
+#ifndef DCP_MASTER_SHARD_GENERIC_SHARD_PROCESSOR_H
+#define DCP_MASTER_SHARD_GENERIC_SHARD_PROCESSOR_H
 
 #include <string>
 #include <vector>
@@ -34,4 +34,4 @@ public:
 
 }  // namespace dcp
 
-#endif  // DCP_MASTER_POLICY_GENERIC_SHARD_PROCESSOR_H
+#endif  // DCP_MASTER_SHARD_GENERIC_SHARD_PROCESSOR_H

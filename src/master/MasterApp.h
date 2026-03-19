@@ -33,7 +33,7 @@
 
 #include <brpc/server.h>
 
-#include "policy/AlgorithmRegistry.h"
+#include "registry/AlgorithmRegistry.h"
 #include "service/MasterServiceImpl.h"
 
 namespace dcp {

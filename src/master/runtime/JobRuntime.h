@@ -31,7 +31,7 @@
 
 #include "bthread/bthread.h"
 #include "model/JobModel.h"
-#include "policy/AlgorithmRegistry.h"
+#include "registry/AlgorithmRegistry.h"
 #include "policy/MergePolicy.h"
 #include "scheduler.pb.h"
 
