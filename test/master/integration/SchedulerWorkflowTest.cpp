@@ -77,9 +77,9 @@ TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
     EXPECT_EQ(queryResponse.status(), "RUNNING");
 }
 
-// ==================== 多 Worker 分片测试 ====================
+// ==================== 多 Worker 调度测试 ====================
 
-TEST(SchedulerWorkflowTest, MultipleWorkers_ShardedJob) {
+TEST(SchedulerWorkflowTest, MultipleWorkers_JobDispatch) {
     MasterServiceImpl master(kTestChannelOpts);
     ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
 
@@ -101,22 +101,15 @@ TEST(SchedulerWorkflowTest, MultipleWorkers_ShardedJob) {
 
     dcp::v1::QueryJobResponse queryResponse;
     master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryResponse);
-    // freqs=2, srcDepths=1, angles=1 -> 笛卡尔积 = 2*1*1 = 2个分片
-    ASSERT_EQ(queryResponse.tasks_size(), 2);
+    // 单任务模式：每个 job 创建一个 task
+    ASSERT_EQ(queryResponse.tasks_size(), 1);
 
-    std::unordered_set<std::string> taskIds;
     master.GetJobRuntime()->SetTaskRunning(queryResponse.tasks(0).task_id());
-    taskIds.insert(queryResponse.tasks(0).task_id());
-
-    master.GetJobRuntime()->SetTaskRunning(queryResponse.tasks(1).task_id());
-    taskIds.insert(queryResponse.tasks(1).task_id());
-
-    EXPECT_EQ(taskIds.size(), 2U);
 
     dcp::v1::QueryJobResponse finalQueryResponse;
     master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &finalQueryResponse);
     ASSERT_EQ(finalQueryResponse.code(), 0);
-    EXPECT_EQ(finalQueryResponse.task_total(), 2);
+    EXPECT_EQ(finalQueryResponse.task_total(), 1);
     EXPECT_EQ(finalQueryResponse.status(), "RUNNING");
 }
 
@@ -172,14 +165,14 @@ TEST(SchedulerWorkflowTest, Concurrent_WorkerRegistration) {
     dcp::v1::QueryJobResponse queryResp;
     master.GetJobRuntime()->QueryJob(submitResp.job_id(), &queryResp);
 
-    // freqs=2, srcDepths=1, angles=1 -> 笛卡尔积 = 2*1*1 = 2个分片
+    // 单任务模式：每个 job 创建一个 task
     int totalTasksAssigned = 0;
     for (int i = 0; i < queryResp.tasks_size(); ++i) {
         master.GetJobRuntime()->SetTaskRunning(queryResp.tasks(i).task_id());
         totalTasksAssigned++;
     }
 
-    EXPECT_EQ(totalTasksAssigned, 2);
+    EXPECT_EQ(totalTasksAssigned, 1);
 }
 
 }  // namespace dcp

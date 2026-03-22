@@ -32,7 +32,7 @@
 #include "bthread/bthread.h"
 #include "model/JobModel.h"
 #include "registry/AlgorithmRegistry.h"
-#include "policy/MergePolicy.h"
+
 #include "scheduler.pb.h"
 
 namespace dcp {
@@ -90,13 +90,11 @@ public:
      * 将任务状态初始化为 PENDING。
      *
      * @param algorithm 算法名称
-     * @param shardPayloads 分片后的 payload 列表，每个元素对应一个任务
-     * @param shardKeys 各分片的参数标识列表（如 "freq100_depth10"），与 shardPayloads 一一对应
+     * @param payload 作业输入 JSON
      * @param[out] response 响应对象，包含 jobId 和状态
      */
     void CreateJob(const std::string& algorithm,
-                   const std::vector<std::string>& shardPayloads,
-                   const std::vector<std::string>& shardKeys,
+                   const std::string& payload,
                    dcp::v1::SubmitJobResponse* response);
 
     /**
@@ -105,13 +103,6 @@ public:
      * @return 算法名称，任务不存在时返回空字符串
      */
     std::string GetTaskAlgorithm(const std::string& taskId) const;
-
-    /**
-     * @brief 获取任务的分片参数标识
-     * @param taskId 任务 ID
-     * @return 分片标识字符串，任务不存在时返回空字符串
-     */
-    std::string GetTaskShardKey(const std::string& taskId) const;
 
     /**
      * @brief 汇总所有 Worker 支持的算法及对应的 Worker 数量
@@ -228,7 +219,6 @@ private:
         std::string algorithm;    ///< 算法名称（如 "bellhop-tl"）
         std::string payloadRef;   ///< Payload 引用路径（如 "inline://taskId"）
         std::string payloadJson;  ///< Payload JSON 内容
-        std::string shardKey;     ///< 分片参数标识（如 "freq100_depth10"）
         TaskStatus status = TaskStatus::kPending;  ///< 任务状态
         int errorCode = 0;        ///< 错误码，0 表示无错误
         std::string resultRef;    ///< 结果文件引用路径（Master 本地）
@@ -249,16 +239,14 @@ private:
         int taskSuccess = 0;     ///< 成功任务数
         int taskFailed = 0;      ///< 失败任务数
         int taskCanceled = 0;    ///< 已取消任务数
-        std::string resultRef;                    ///< 最终结果路径: outputs/{jobId}/result.json
-        std::vector<std::string> resultRefs;      ///< 所有成功分片的结果文件路径
-        std::vector<std::string> taskIds;         ///< 关联的任务 ID 列表
+        std::string resultRef;   ///< 结果文件路径
+        std::vector<std::string> taskIds;  ///< 关联的任务 ID 列表
     };
 
     // ==================== 内部方法 ====================
 
     // Job/Task 内部方法
     void RecalculateJobLocked(const std::string& jobId);  ///< 重新计算作业状态
-    void AggregateResults(JobRecord& job);                 ///< 聚合多分片结果到 result.json
     void SetTaskRunningLocked(const std::string& taskId);  ///< 加锁版本的任务状态更新
 
     // Worker 内部方法

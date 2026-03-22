@@ -118,7 +118,6 @@ bool WorkerApp::Start() {
         // Master 据此在 AggregateResults 时选择正确策略，无需加载插件
         auto* meta = regReq.add_algorithm_meta();
         meta->set_name(algo);
-        meta->set_merge_policy(m_pluginLoader.GetMergePolicy(algo));
         meta->set_result_extension(m_pluginLoader.GetResultExtension(algo));
     }
     dcp::v1::RegisterWorkerResponse regResp;

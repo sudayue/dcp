@@ -8,7 +8,6 @@
 #include <gtest/gtest.h>
 
 #include "registry/AlgorithmRegistry.h"
-#include "policy/MergePolicy.h"
 
 namespace dcp {
 
@@ -22,7 +21,6 @@ TEST(AlgorithmRegistryTest, Register_ThenHas) {
     AlgorithmRegistry reg;
     AlgorithmMeta meta;
     meta.name = "bellhop-tl";
-    meta.mergePolicy = MergePolicy::CONCAT;
     meta.resultExtension = "_tlt.txt";
     reg.Register(meta);
     EXPECT_TRUE(reg.Has("bellhop-tl"));
@@ -32,13 +30,11 @@ TEST(AlgorithmRegistryTest, Get_RegisteredAlgorithm) {
     AlgorithmRegistry reg;
     AlgorithmMeta meta;
     meta.name = "bellhop-tl";
-    meta.mergePolicy = MergePolicy::CONCAT;
     meta.resultExtension = "_tlt.txt";
     reg.Register(meta);
 
     auto result = reg.Get("bellhop-tl");
     EXPECT_EQ(result.name, "bellhop-tl");
-    EXPECT_EQ(result.mergePolicy, MergePolicy::CONCAT);
     EXPECT_EQ(result.resultExtension, "_tlt.txt");
 }
 
@@ -46,7 +42,6 @@ TEST(AlgorithmRegistryTest, Get_UnregisteredAlgorithm_ReturnsDefaults) {
     AlgorithmRegistry reg;
     auto result = reg.Get("unknown-algo");
     EXPECT_EQ(result.name, "unknown-algo");
-    EXPECT_EQ(result.mergePolicy, MergePolicy::JSON_ARRAY);
     EXPECT_EQ(result.resultExtension, ".json");
 }
 
@@ -55,18 +50,15 @@ TEST(AlgorithmRegistryTest, Register_Duplicate_OverwritesWithLatest) {
 
     AlgorithmMeta meta1;
     meta1.name = "my-algo";
-    meta1.mergePolicy = MergePolicy::CONCAT;
     meta1.resultExtension = "_tlt.txt";
     reg.Register(meta1);
 
     AlgorithmMeta meta2;
     meta2.name = "my-algo";
-    meta2.mergePolicy = MergePolicy::JSON_ARRAY;
     meta2.resultExtension = ".json";
     reg.Register(meta2);
 
     auto result = reg.Get("my-algo");
-    EXPECT_EQ(result.mergePolicy, MergePolicy::JSON_ARRAY);
     EXPECT_EQ(result.resultExtension, ".json");
 }
 
@@ -75,13 +67,11 @@ TEST(AlgorithmRegistryTest, Register_MultipleAlgorithms) {
 
     AlgorithmMeta meta1;
     meta1.name = "bellhop-tl";
-    meta1.mergePolicy = MergePolicy::CONCAT;
     meta1.resultExtension = "_tlt.txt";
     reg.Register(meta1);
 
     AlgorithmMeta meta2;
     meta2.name = "other-algo";
-    meta2.mergePolicy = MergePolicy::JSON_MERGE;
     meta2.resultExtension = ".json";
     reg.Register(meta2);
 
@@ -89,13 +79,12 @@ TEST(AlgorithmRegistryTest, Register_MultipleAlgorithms) {
     EXPECT_TRUE(reg.Has("other-algo"));
     EXPECT_FALSE(reg.Has("nonexistent"));
 
-    EXPECT_EQ(reg.Get("bellhop-tl").mergePolicy, MergePolicy::CONCAT);
-    EXPECT_EQ(reg.Get("other-algo").mergePolicy, MergePolicy::JSON_MERGE);
+    EXPECT_EQ(reg.Get("bellhop-tl").resultExtension, "_tlt.txt");
+    EXPECT_EQ(reg.Get("other-algo").resultExtension, ".json");
 }
 
-TEST(AlgorithmRegistryTest, DefaultMeta_HasJsonArrayPolicy) {
+TEST(AlgorithmRegistryTest, DefaultMeta_HasDefaultExtension) {
     AlgorithmMeta defaultMeta;
-    EXPECT_EQ(defaultMeta.mergePolicy, MergePolicy::JSON_ARRAY);
     EXPECT_EQ(defaultMeta.resultExtension, ".json");
 }
 

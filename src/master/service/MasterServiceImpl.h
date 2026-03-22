@@ -150,15 +150,6 @@ public:
                    dcp::v1::SubmitJobResponse* response);
 
 private:
-    /** 单分片快速路径的调用结果 */
-    struct SingleShardResult {
-        int         code      = 0;
-        std::string message;
-        std::string status;
-        std::string resultRef;
-        std::string jobId;
-    };
-
     /** Context for TaskRoutine bthread. Only used inside TaskRoutine; destructor
      *  waits for all bthreads (with timeout), so channel and self are valid for
      *  the lifetime of the bthread. Do not use ctx from other threads or after
@@ -168,7 +159,6 @@ private:
         std::string jobId;
         std::string payloadJson;
         std::string algorithm;
-        std::string shardKey;
         brpc::Channel* channel;
         MasterServiceImpl* self;
     };
@@ -177,28 +167,6 @@ private:
                      const DispatchChannelOptions& opts);
     static void* TaskRoutine(void* arg);
     bool ValidateInputPayload(const std::string& payload, std::string* errorMsg) const;
-
-    /**
-     * @brief 解析输入 JSON 并生成分片列表（SubmitJob/Calculate 共用）
-     *
-     * @param inputPayload  原始输入 JSON 字符串
-     * @param shardPayloads [out] 各分片的 payload 字符串列表
-     * @param shardKeys     [out] 各分片的唯一键列表
-     * @param errorMsg      [out] 失败时的错误信息
-     * @return true 解析成功（即使无分片也返回单元素列表），false 解析失败
-     */
-    bool ParseAndShard(const std::string& inputPayload,
-                       std::vector<std::string>& shardPayloads,
-                       std::vector<std::string>& shardKeys,
-                       std::string& errorMsg);
-
-    /**
-     * @brief Single-shard fast path: sync call Worker, no Job creation
-     * @param[out] result 调用结果，含 code/message/status/resultRef/jobId
-     */
-    void SingleShardFastPath(const std::string& algorithm,
-                             const std::string& payload,
-                             SingleShardResult& result);
 
     bool EnsureAlgorithmChannel(const std::string& algorithm);
     brpc::Channel* GetChannelForAlgorithm(const std::string& algorithm);

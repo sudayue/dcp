@@ -77,31 +77,6 @@ target_link_libraries(dcp_bellhop_calculation_test PRIVATE
 
 add_test(NAME dcp_bellhop_calculation_test COMMAND dcp_bellhop_calculation_test)
 
-# ShardMergeEquivalenceTest - 分片聚合等价性集成测试
-add_executable(dcp_bellhop_shard_merge_equiv_test
-    integration/ShardMergeEquivalenceTest.cpp
-)
-
-target_include_directories(dcp_bellhop_shard_merge_equiv_test PRIVATE
-    ${BELLHOPLY_INCLUDE_DIRS}
-    ${PROJECT_SOURCE_DIR}/src/common
-    ${PROJECT_SOURCE_DIR}/src/master
-)
-
-target_include_directories(dcp_bellhop_shard_merge_equiv_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
-
-target_link_libraries(dcp_bellhop_shard_merge_equiv_test PRIVATE
-    bellhop_core
-    dcp_common
-    dcp_master_core
-    GTest::gtest
-    GTest::gtest_main
-)
-
-add_test(NAME dcp_bellhop_shard_merge_equiv_test COMMAND dcp_bellhop_shard_merge_equiv_test)
-
 # ==================== 系统测试 ====================
 
 # EndToEndTest - 端到端测试
@@ -131,5 +106,4 @@ message(STATUS "BellhopLY tests configured:")
 message(STATUS "  - dcp_bellhop_interface_test (unit)")
 message(STATUS "  - dcp_bellhop_params_test (unit)")
 message(STATUS "  - dcp_bellhop_calculation_test (integration)")
-message(STATUS "  - dcp_bellhop_shard_merge_equiv_test (integration)")
 message(STATUS "  - dcp_bellhop_e2e_test (system)")

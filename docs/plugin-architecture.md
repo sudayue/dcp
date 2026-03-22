@@ -207,9 +207,6 @@ public:
     int  Compute(const std::string& name,
                  const std::string& inputJson,
                  std::string& outputJson) const;
-    bool Merge(const std::string& name,
-               const std::vector<std::string>& shardResults,
-               std::string& mergedJson) const;
     std::vector<std::string> ListAlgorithms() const;
     ~PluginLoader();
 };
@@ -217,49 +214,16 @@ public:
 
 ---
 
-## 6. 通用分片机制
-
-文件：`src/master/policy/GenericShardProcessor.h/.cpp`
-
-### 6.1 设计原则
-
-- 用户在 JSON 中通过 `shardBy` 字段声明需要拆分的字段名
-- 框架不感知字段的语义（不知道是频率还是深度），只做通用的"数组拆单值"
-- 无 `shardBy` 或 `shardBy` 为空时不分片，整个 JSON 作为单任务
-
-### 6.2 使用示例
-
-```json
-{
-    "algorithm": "bellhop-tl",
-    "shardBy": ["freq", "src_depth"],
-    "freq": [100, 200, 500],
-    "src_depth": [10, 50],
-    "range": 100,
-    "src_lon": 115.988
-}
-```
-
-生成 3 x 2 = 6 个分片，每个分片中 `freq` 和 `src_depth` 变为单值，
-`shardBy` 字段被移除。
-
-### 6.3 算法
-
-1. 读取 `inputConfig["shardBy"]` 数组
-2. 对每个字段名，检查对应值是否为数组且 `size > 1`
-3. 笛卡尔积展开
-4. 从每个分片配置中删除 `shardBy` 字段
-
 ---
 
-## 7. Master 按算法路由
+## 6. Master 按算法路由
 
-### 7.1 问题
+### 6.1 问题
 
 当前所有 Worker 共用一个 `brpc::Channel`（`file://config/workers.list`），
 任务可能被分发到不支持该算法的 Worker。
 
-### 7.2 方案
+### 6.2 方案
 
 按算法名维护独立 Channel，每个算法一个 list 文件：
 
@@ -270,7 +234,7 @@ config/
 └── workers.kraken-nm.list        # 支持 kraken 的 Worker 列表
 ```
 
-### 7.3 Channel 管理
+### 6.3 Channel 管理
 
 ```cpp
 // MasterServiceImpl 成员
@@ -302,9 +266,9 @@ std::string GetAlgorithmListPath(const std::string& algorithm) const {
 
 ---
 
-## 8. 插件驱动的结果合并
+## 7. 插件驱动的结果合并
 
-### 8.1 合并场景
+### 7.1 合并场景
 
 | 用户请求 | 框架行为 | 调用的插件函数 |
 |---------|---------|-------------|
@@ -312,7 +276,7 @@ std::string GetAlgorithmListPath(const std::string& algorithm) const {
 | 带 `shardBy` + 插件有 `merge` | 分片 → 并行计算 → 插件合并 | `compute` + `merge` |
 | 带 `shardBy` + 插件无 `merge` | 分片 → 并行计算 → 框架包装为数组返回 | `compute` |
 
-### 8.2 框架侧处理
+### 7.2 框架侧处理
 
 `JobRuntime::AggregateResults` 改为：
 

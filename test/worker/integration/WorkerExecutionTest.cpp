@@ -70,8 +70,8 @@ TEST(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
 
     ASSERT_EQ(queryResponse.code(), 0);
     EXPECT_TRUE(queryResponse.status() == "RUNNING" || queryResponse.status() == "PENDING");
-    // freqs=2, srcDepths=1, angles=1 -> 笛卡尔积 = 2*1*1 = 2个分片
-    EXPECT_EQ(queryResponse.task_total(), 2);
+    // 单任务模式：每个 job 创建一个 task
+    EXPECT_EQ(queryResponse.task_total(), 1);
 }
 
 TEST(WorkerExecutionTest, MultiTaskJobCanBeCreated) {
@@ -86,8 +86,8 @@ TEST(WorkerExecutionTest, MultiTaskJobCanBeCreated) {
     master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryResponse);
 
     ASSERT_EQ(queryResponse.code(), 0);
-    // freqs=2, srcDepths=1, angles=1 -> 笛卡尔积 = 2*1*1 = 2个分片
-    EXPECT_EQ(queryResponse.task_total(), 2);
+    // 单任务模式：每个 job 创建一个 task
+    EXPECT_EQ(queryResponse.task_total(), 1);
 }
 
 // ==================== 错误处理测试 ====================

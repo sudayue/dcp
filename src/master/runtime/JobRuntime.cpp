@@ -25,7 +25,6 @@
 #include "bthread/rwlock.h"
 #include "model/JobModel.h"
 #include "registry/AlgorithmRegistry.h"
-#include "policy/MergePolicy.h"
 #include "utils/log.h"
 
 namespace dcp {
@@ -84,36 +83,15 @@ bool JobRuntime::Init(const std::string& workerListPath) {
 
 // ==================== Job/Task 操作 ====================
 
-/**
- * @brief 创建作业及关联任务
- *
- * 流程：
- * 1. 生成唯一的 jobId（UUID）
- * 2. 为每个分片生成 taskId（UUID）和 TaskRecord
- * 3. 创建 JobRecord 并关联任务
- * 4. 填充响应
- *
- * @param algorithm 算法名称
- * @param shardPayloads 分片后的 payload 列表
- * @param shardKeys 各分片的参数标识列表
- * @param[out] response 响应对象
- */
 void JobRuntime::CreateJob(
     const std::string& algorithm,
-    const std::vector<std::string>& shardPayloads,
-    const std::vector<std::string>& shardKeys,
+    const std::string& payload,
     dcp::v1::SubmitJobResponse* response) {
-
-    if (shardPayloads.size() != shardKeys.size()) {
-        ERRLOG("CreateJob: shardPayloads.size(%zu) != shardKeys.size(%zu)", shardPayloads.size(), shardKeys.size());
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message("shardPayloads and shardKeys size mismatch");
-        return;
-    }
 
     bthread::RWLockWrGuard lock(m_jobRwMutex);
 
     const std::string jobId = GenerateUuid();
+    const std::string taskId = GenerateUuid();
 
     JobRecord job;
     job.jobId = jobId;
@@ -123,27 +101,21 @@ void JobRuntime::CreateJob(
     job.taskFailed = 0;
     job.taskCanceled = 0;
     job.resultRef = "";
-    job.taskTotal = static_cast<int>(shardPayloads.size());
+    job.taskTotal = 1;
+    job.taskIds.push_back(taskId);
 
-    for (size_t i = 0; i < shardPayloads.size(); ++i) {
-        const std::string taskId = GenerateUuid();
-        job.taskIds.push_back(taskId);
+    TaskRecord task;
+    task.taskId = taskId;
+    task.jobId = jobId;
+    task.algorithm = algorithm;
+    task.payloadRef = "inline://" + taskId;
+    task.payloadJson = payload;
+    task.status = TaskStatus::kPending;
+    task.errorCode = 0;
+    task.resultRef = "";
+    task.message = "";
 
-        TaskRecord task;
-        task.taskId = taskId;
-        task.jobId = jobId;
-        task.algorithm = algorithm;
-        task.payloadRef = "inline://" + taskId; // payload 内联存储，通过 GetTaskPayload 读取 payloadJson
-        task.payloadJson = shardPayloads[i];    // 该分片的完整 JSON 配置
-        task.shardKey = shardKeys[i];           // 分片参数标识（如 "freq100_depth10"），不分片时为空字符串
-        task.status = TaskStatus::kPending;
-        task.errorCode = 0;
-        task.resultRef = "";
-        task.message = "";
-
-        m_taskMap[taskId] = task;
-    }
-
+    m_taskMap[taskId] = task;
     m_jobMap[jobId] = job;
 
     response->set_code(0);
@@ -158,15 +130,6 @@ std::string JobRuntime::GetTaskAlgorithm(const std::string& taskId) const {
         return "";
     }
     return iter->second.algorithm;
-}
-
-std::string JobRuntime::GetTaskShardKey(const std::string& taskId) const {
-    bthread::RWLockRdGuard lock(m_jobRwMutex);
-    auto iter = m_taskMap.find(taskId);
-    if (iter == m_taskMap.end()) {
-        return "";
-    }
-    return iter->second.shardKey;
 }
 
 std::vector<std::pair<std::string, int>> JobRuntime::ListAlgorithms() const {
@@ -537,7 +500,7 @@ void JobRuntime::RecalculateJobLocked(const std::string& jobId) {
     job.taskSuccess = successCount;
     job.taskFailed = failedCount;
     job.taskCanceled = canceledCount;
-    job.resultRefs = std::move(allResultRefs);
+    
 
     int terminalCount = successCount + failedCount + canceledCount;
     if (job.taskTotal > 0 && terminalCount == job.taskTotal) {
@@ -546,11 +509,7 @@ void JobRuntime::RecalculateJobLocked(const std::string& jobId) {
         else                       job.status = JobStatus::kSuccess;
 
         if (job.status == JobStatus::kSuccess) {
-            if (job.taskTotal == 1) {
-                job.resultRef = job.resultRefs.empty() ? "" : job.resultRefs.front();
-            } else {
-                AggregateResults(job);
-            }
+            job.resultRef = allResultRefs.empty() ? "" : allResultRefs.front();
         }
         return;
     }
@@ -563,64 +522,6 @@ void JobRuntime::RecalculateJobLocked(const std::string& jobId) {
     job.status = (runningCount > 0) ? JobStatus::kRunning : JobStatus::kPending;
 }
 
-/**
- * @brief 聚合多分片结果
- *
- * 从 AlgorithmRegistry 查询算法的聚合策略和结果文件扩展名，
- * 调用框架内置的 ResultMerger 完成本地聚合。Master 零算法插件依赖。
- *
- * @param job 作业记录（会更新 resultRef）
- */
-void JobRuntime::AggregateResults(JobRecord& job) {
-    if (job.resultRefs.empty()) return;
-
-    // 读取所有分片结果文件内容
-    std::vector<std::string> shardContents;
-    shardContents.reserve(job.resultRefs.size());
-    for (const auto& ref : job.resultRefs) {
-        std::ifstream ifs(ref);
-        if (!ifs.is_open()) continue;
-        std::string content((std::istreambuf_iterator<char>(ifs)),
-                             std::istreambuf_iterator<char>());
-        if (!content.empty()) {
-            shardContents.push_back(std::move(content));
-        }
-    }
-
-    if (shardContents.empty()) return;
-
-    // 从 AlgorithmRegistry 查询聚合策略和文件扩展名
-    MergePolicy policy = MergePolicy::JSON_ARRAY;
-    std::string ext = ".json";
-    if (m_algorithmRegistry && !job.algorithm.empty() &&
-        m_algorithmRegistry->Has(job.algorithm)) {
-        auto meta = m_algorithmRegistry->Get(job.algorithm);
-        policy = meta.mergePolicy;
-        ext = meta.resultExtension;
-    }
-
-    std::string mergedContent;
-    if (!ResultMerger::Merge(policy, shardContents, mergedContent)) {
-        WARNLOG("AggregateResults: merge policy %s returned false for job %s",
-                MergePolicyToString(policy).c_str(), job.jobId.c_str());
-        return;
-    }
-
-    std::filesystem::path dir = std::filesystem::path(job.resultRefs.front()).parent_path();
-    std::string mergedPath = (dir / ("result" + ext)).string();
-
-    std::ofstream ofs(mergedPath);
-    if (ofs.is_open()) {
-        ofs << mergedContent;
-        // 转换为绝对路径（规范化，去掉 ./ 和 ../）
-        job.resultRef = std::filesystem::weakly_canonical(mergedPath).string();
-        INFOLOG("Aggregated %zu shards to %s (policy=%s)",
-                job.resultRefs.size(), job.resultRef.c_str(),
-                MergePolicyToString(policy).c_str());
-    } else {
-        ERRLOG("Failed to write aggregated result: %s", mergedPath.c_str());
-    }
-}
 
 // ==================== Worker 文件管理 ====================
 

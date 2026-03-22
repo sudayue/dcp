@@ -16,7 +16,6 @@
 #include <string>
 #include <unordered_map>
 
-#include "policy/MergePolicy.h"
 
 namespace dcp {
 
@@ -24,13 +23,11 @@ namespace dcp {
  * @struct AlgorithmMeta
  * @brief 算法元数据
  *
- * Worker 注册时通过 RegisterWorkerRequest.algorithm_meta 上报，
- * 也可通过插件的可选 C ABI 接口（dcp_plugin_merge_policy / dcp_plugin_result_extension）读取。
+ * Worker 注册时通过 RegisterWorkerRequest.algorithm_meta 上报。
  */
 struct AlgorithmMeta {
     std::string name;
-    MergePolicy mergePolicy = MergePolicy::JSON_ARRAY;  ///< 聚合策略，默认 JSON_ARRAY
-    std::string resultExtension = ".json";              ///< 结果文件扩展名，默认 .json
+    std::string resultExtension = ".json";  ///< 结果文件扩展名
 };
 
 /**

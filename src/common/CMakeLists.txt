@@ -10,7 +10,6 @@ add_library(dcp_common STATIC
     model/JobModel.cpp
     cleanup/ResultCleanup.cpp
     plugin/PluginLoader.cpp
-    policy/MergePolicy.cpp
     ${DCP_SCHEDULER_PROTO_SRCS}
 )
 

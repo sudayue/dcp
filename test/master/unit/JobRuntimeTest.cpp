@@ -21,7 +21,6 @@
 #include "scheduler.pb.h"
 #include "model/JobModel.h"
 #include "registry/AlgorithmRegistry.h"
-#include "policy/MergePolicy.h"
 
 namespace dcp {
 
@@ -86,40 +85,19 @@ TEST_F(JobRuntimeTest, Init_InvalidPath) {
 // ==================== CreateJob 测试 ====================
 
 TEST_F(JobRuntimeTest, CreateJob_SingleShard) {
-    std::vector<std::string> payloads = {kMinimalBhcPayload};
-    std::vector<std::string> shardKeys = {""};
-
     dcp::v1::SubmitJobResponse response;
-    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &response);
+    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &response);
 
     EXPECT_EQ(response.code(), 0);
     EXPECT_FALSE(response.job_id().empty());
     EXPECT_EQ(response.status(), "ACCEPTED");
 }
 
-TEST_F(JobRuntimeTest, CreateJob_MultipleShards) {
-    std::vector<std::string> payloads = {
-        kMinimalBhcPayload,
-        kMinimalBhcPayload,
-        kMinimalBhcPayload
-    };
-    std::vector<std::string> shardKeys = {"freq100", "freq200", "freq300"};
-
+TEST_F(JobRuntimeTest, CreateJob_EmptyPayload) {
     dcp::v1::SubmitJobResponse response;
-    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &response);
+    runtime->CreateJob("bellhop-tl", "", &response);
 
-    EXPECT_EQ(response.code(), 0);
-    EXPECT_FALSE(response.job_id().empty());
-}
-
-TEST_F(JobRuntimeTest, CreateJob_EmptyPayloads) {
-    std::vector<std::string> payloads;
-    std::vector<std::string> shardKeys;
-
-    dcp::v1::SubmitJobResponse response;
-    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &response);
-
-    // 空payload创建作业成功，状态为ACCEPTED，0个任务
+    // 空payload创建作业成功，状态为ACCEPTED
     EXPECT_EQ(response.code(), 0);
     EXPECT_FALSE(response.job_id().empty());
     EXPECT_EQ(response.status(), "ACCEPTED");
@@ -128,11 +106,8 @@ TEST_F(JobRuntimeTest, CreateJob_EmptyPayloads) {
 // ==================== QueryJob 测试 ====================
 
 TEST_F(JobRuntimeTest, QueryJob_Found) {
-    std::vector<std::string> payloads = {kMinimalBhcPayload};
-    std::vector<std::string> shardKeys = {""};
-
     dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &submitResp);
+    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::v1::QueryJobResponse queryResp;
@@ -156,11 +131,8 @@ TEST_F(JobRuntimeTest, QueryJob_NotFound) {
 // ==================== CancelJob 测试 ====================
 
 TEST_F(JobRuntimeTest, CancelJob_PendingJob) {
-    std::vector<std::string> payloads = {kMinimalBhcPayload};
-    std::vector<std::string> shardKeys = {""};
-
     dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &submitResp);
+    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::v1::CancelJobResponse cancelResp;
@@ -180,11 +152,8 @@ TEST_F(JobRuntimeTest, CancelJob_NotFound) {
 }
 
 TEST_F(JobRuntimeTest, CancelJob_AlreadyTerminal) {
-    std::vector<std::string> payloads = {kMinimalBhcPayload};
-    std::vector<std::string> shardKeys = {""};
-
     dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &submitResp);
+    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     // 第一次取消
@@ -273,10 +242,8 @@ TEST_F(JobRuntimeTest, UnregisterWorker_NotFound) {
 
 TEST_F(JobRuntimeTest, SetTaskRunning_Success) {
     // 创建作业
-    std::vector<std::string> payloads = {kMinimalBhcPayload};
-    std::vector<std::string> shardKeys = {""};
     dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &submitResp);
+    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     // 查询获取 taskId
@@ -299,10 +266,8 @@ TEST_F(JobRuntimeTest, SetTaskRunning_Success) {
 
 TEST_F(JobRuntimeTest, SetTaskRunning_NotPending) {
     // 创建作业并取消
-    std::vector<std::string> payloads = {kMinimalBhcPayload};
-    std::vector<std::string> shardKeys = {""};
     dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &submitResp);
+    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::v1::CancelJobResponse cancelResp;
@@ -329,10 +294,8 @@ TEST_F(JobRuntimeTest, SetTaskRunning_NotPending) {
 
 TEST_F(JobRuntimeTest, CompleteTask_Success) {
     // 创建作业并设置为 RUNNING
-    std::vector<std::string> payloads = {kMinimalBhcPayload};
-    std::vector<std::string> shardKeys = {""};
     dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &submitResp);
+    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::v1::QueryJobResponse queryResp;
@@ -358,10 +321,8 @@ TEST_F(JobRuntimeTest, CompleteTask_TaskNotFound) {
 
 TEST_F(JobRuntimeTest, CompleteTask_AlreadyTerminal) {
     // 创建作业并完成
-    std::vector<std::string> payloads = {kMinimalBhcPayload};
-    std::vector<std::string> shardKeys = {""};
     dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob("bellhop-tl", payloads, shardKeys, &submitResp);
+    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::v1::QueryJobResponse queryResp;
@@ -390,7 +351,6 @@ TEST_F(JobRuntimeTest, SetAlgorithmRegistry_AcceptsRegistry) {
     AlgorithmRegistry registry;
     AlgorithmMeta meta;
     meta.name = "bellhop-tl";
-    meta.mergePolicy = MergePolicy::CONCAT;
     meta.resultExtension = "_tlt.txt";
     registry.Register(meta);
 
