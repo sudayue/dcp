@@ -398,14 +398,12 @@ if [ -z "$RUN_MODULE" ] || [ "$RUN_MODULE" = "bellhop" ]; then
     
     # Bellhop 集成测试
     if [ "$RUN_INTEGRATION" = "true" ]; then
-        for test in dcp_bellhop_calculation_test dcp_bellhop_shard_merge_equiv_test; do
-            TOTAL_TESTS=$((TOTAL_TESTS + 1))
-            if run_test "$test" "integration"; then
-                PASSED_TESTS=$((PASSED_TESTS + 1))
-            else
-                FAILED_TESTS=$((FAILED_TESTS + 1))
-            fi
-        done
+        TOTAL_TESTS=$((TOTAL_TESTS + 1))
+        if run_test "dcp_bellhop_calculation_test" "integration"; then
+            PASSED_TESTS=$((PASSED_TESTS + 1))
+        else
+            FAILED_TESTS=$((FAILED_TESTS + 1))
+        fi
     fi
     
     # Bellhop 系统测试

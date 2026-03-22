@@ -9,8 +9,7 @@
 ### 1.1 设计目标
 
 - 框架不解析任何算法参数（输入 JSON 透传）
-- 框架不感知输出结构（结果 JSON 透传，合并由插件实现）
-- 分片由用户通过 `shardBy` 字段声明，框架做通用拆分；分片和合并均为可选
+- 框架不感知输出结构（结果 JSON 透传）
 - 插件通过纯 C ABI 接口交互，无 C++ ABI 风险
 - 插件在进程启动时一次性加载（dlopen），非任务运行时加载
 - 代码支持多算法（PluginLoader 加载目录下所有 .so），部署推荐单 Worker 单算法（进程隔离）
@@ -30,9 +29,7 @@
 ```
 +-----------+                    +----------------------------+
 |  Client   | --HTTP+JSON------> |         Master             |
-+-----------+                    |  - GenericShardProcessor    |
-                                 |  - 按算法名路由 Channel     |
-                                 |  - PluginLoader (merge)     |
++-----------+                    |  - 按算法名路由 Channel     |
                                  +--------+---+---+------------+
                                           |   |   |
                           按算法选 Channel  |   |   |
@@ -51,11 +48,8 @@
 ### 2.1 数据流
 
 ```
-用户请求 JSON（含 algorithm、可选 shardBy）
+用户请求 JSON（含 algorithm）
     |
-    v
-Master: GenericShardProcessor 按 shardBy 声明拆分
-    |  每个分片的 payloadJson = 子 JSON 字符串
     v
 Master: GetChannelForAlgorithm(algorithm) 选路由
     |
@@ -65,9 +59,6 @@ Worker: PluginLoader.Compute(algorithm, payloadJson) → dcp_plugin_compute
     v
 Worker: 返回 outputJson 字符串 → Master
     |
-    v
-Master: 所有分片完成后 → PluginLoader.Merge(algorithm, shardResults)
-    |  若插件未实现 merge → 框架包装为数组返回
     v
 Master: 返回结果给用户
 ```
@@ -110,7 +101,6 @@ worker-all/plugins/libkraken_plugin.so
 
 | 函数 | 说明 |
 |------|------|
-| `dcp_plugin_merge(shardResults, shardCount, &mergedJson, &mergedJsonLen)` | 多分片结果合并 |
 | `dcp_plugin_description()` | 算法描述（用于日志/管理界面） |
 
 ### 4.3 接口定义
@@ -129,9 +119,6 @@ DCP_PLUGIN_EXPORT int  dcp_plugin_compute(
     char** outputJson,     int* outputJsonLen);
 DCP_PLUGIN_EXPORT void dcp_plugin_free(char* ptr);
 
-DCP_PLUGIN_EXPORT int  dcp_plugin_merge(
-    const char** shardResults, int shardCount,
-    char** mergedJson,         int* mergedJsonLen);
 DCP_PLUGIN_EXPORT const char* dcp_plugin_description();
 
 #endif
@@ -263,26 +250,6 @@ std::string GetAlgorithmListPath(const std::string& algorithm) const {
     return (dir / ("workers." + algorithm + ".list")).string();
 }
 ```
-
----
-
-## 7. 插件驱动的结果合并
-
-### 7.1 合并场景
-
-| 用户请求 | 框架行为 | 调用的插件函数 |
-|---------|---------|-------------|
-| 不带 `shardBy` | 不分片，单任务直发 | `compute` |
-| 带 `shardBy` + 插件有 `merge` | 分片 → 并行计算 → 插件合并 | `compute` + `merge` |
-| 带 `shardBy` + 插件无 `merge` | 分片 → 并行计算 → 框架包装为数组返回 | `compute` |
-
-### 7.2 框架侧处理
-
-`JobRuntime::AggregateResults` 改为：
-
-1. 尝试调用 `m_pluginLoader->Merge(job.algorithm, shardResults, mergedJson)`
-2. 如果插件提供了 `merge`，直接写入 `result.json`
-3. 如果插件没有 `merge`，将所有分片结果包装为 JSON 数组返回
 
 ---
 

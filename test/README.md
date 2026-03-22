@@ -11,7 +11,7 @@
 ```
 dcp/test/
 ├── common/          # 通用模块测试
-│   ├── unit/        # ModelValidation, ShardPolicy
+│   ├── unit/        # ModelValidation
 │   ├── fixtures/    # 测试数据
 │   └── CMakeLists.txt
 ├── master/         # Master 模块测试
@@ -118,7 +118,6 @@ bash scripts/run_all_tests.sh --coverage
 
 ### ✅ Common 模块 (4个测试文件)
 - [x] `ModelValidationTest.cpp` - 数据模型和状态枚举测试
-- [x] `ShardPolicyTest.cpp` - 分片策略测试
 - ConfigLoader 已移除，配置改由 gflags 管理（MasterMain/WorkerMain 内联定义）
 
 ### ✅ Master 模块单元测试 (3个测试文件)

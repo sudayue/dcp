@@ -5,7 +5,7 @@
  * 测试插件加载器的核心功能，包括：
  * - 目录扫描与加载（空目录、不存在目录）
  * - HasPlugin / ListAlgorithms
- * - Compute / Merge 在无插件时的行为
+ * - Compute 在无插件时的行为
  */
 
 #include <gtest/gtest.h>
@@ -68,30 +68,7 @@ TEST(PluginLoaderTest, Compute_PluginNotFound) {
     EXPECT_TRUE(output.empty());
 }
 
-TEST(PluginLoaderTest, Merge_PluginNotFound) {
-    PluginLoader loader;
-    std::vector<std::string> shardResults = {R"({"freq":100})", R"({"freq":200})"};
-    std::string merged;
-    EXPECT_FALSE(loader.Merge("bellhop-tl", shardResults, merged));
-    EXPECT_TRUE(merged.empty());
-}
-
-TEST(PluginLoaderTest, Merge_EmptyShardResults_PluginNotFound) {
-    PluginLoader loader;
-    std::vector<std::string> empty;
-    std::string merged;
-    EXPECT_FALSE(loader.Merge("unknown", empty, merged));
-}
-
-// ==================== GetMergePolicy / GetResultExtension 默认值测试 ====================
-
-TEST(PluginLoaderTest, GetMergePolicy_PluginNotFound_ReturnsDefault) {
-    PluginLoader loader;
-    // 未加载任何插件时，返回框架默认策略
-    EXPECT_EQ(loader.GetMergePolicy("bellhop-tl"), "JSON_ARRAY");
-    EXPECT_EQ(loader.GetMergePolicy("unknown"), "JSON_ARRAY");
-    EXPECT_EQ(loader.GetMergePolicy(""), "JSON_ARRAY");
-}
+// ==================== GetResultExtension 默认值测试 ====================
 
 TEST(PluginLoaderTest, GetResultExtension_PluginNotFound_ReturnsDefault) {
     PluginLoader loader;

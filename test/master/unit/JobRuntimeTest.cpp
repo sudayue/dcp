@@ -84,7 +84,7 @@ TEST_F(JobRuntimeTest, Init_InvalidPath) {
 
 // ==================== CreateJob 测试 ====================
 
-TEST_F(JobRuntimeTest, CreateJob_SingleShard) {
+TEST_F(JobRuntimeTest, CreateJob_Success) {
     dcp::v1::SubmitJobResponse response;
     runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &response);
 

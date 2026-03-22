@@ -102,7 +102,7 @@ dcp/test/
 
 **状态**: 已完成（2026-03-15）
 
-**JobRuntimeTest.cpp** 已更新以匹配 `JobRuntime::CreateJob(algorithm, shardPayloads, shardKeys, response)` 新签名。
+**JobRuntimeTest.cpp** 已更新以匹配 `JobRuntime::CreateJob(algorithm, payload, response)` 新签名。
 
 ### ⏳ Step 3.2: 待补充的单元测试
 
@@ -229,13 +229,12 @@ dcp/test/
 **状态**: 已完成
 
 **已创建的 Fixtures**:
-- `master/fixtures/job_samples/` (6个文件)
+- `master/fixtures/job_samples/` (5个文件)
   - valid_coherent_tl.json
   - valid_arrivals.json
   - valid_ray.json
   - invalid_missing_freq.json
   - invalid_wrong_type.json
-  - multi_shard_job.json
 
 - `master/fixtures/http_requests/` (4个文件)
   - submit_valid.json
@@ -357,7 +356,7 @@ bash test/scripts/run_all_tests.sh --module bellhop
 
 ### 近期更新（2026-03-15）
 
-- **JobRuntimeTest**: CreateJob 调用已更新为新 API（algorithm, shardPayloads, shardKeys）
+- **JobRuntimeTest**: CreateJob 调用已更新为新 API（algorithm, payload）
 - **BroadcastFlowTest**: 已删除（依赖已移除的 MasterStore/WorkerStore）
 - **bin/build.sh**: BUILD_TESTING=ON，默认编译测试
 - **bin/run_tests.sh**: 移除不存在的 dcp_phase2_test

@@ -88,6 +88,5 @@
         "NumRays": 100
       }
     }
-  },
-  "shardCount": 1
+  }
 }
