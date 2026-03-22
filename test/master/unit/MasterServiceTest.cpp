@@ -80,23 +80,6 @@ TEST_F(MasterServiceTestFixture, QueryJob_NotFound) {
     EXPECT_EQ(queryResp.code(), 1002);
 }
 
-// ==================== CancelJob 委托测试 ====================
-
-TEST_F(MasterServiceTestFixture, CancelJob_DelegatesToStore) {
-    dcp::v1::SubmitJobResponse submitResp;
-    master_.SubmitJob("bellhop-tl", kDefaultInputPayload, &submitResp);
-
-    dcp::v1::CancelJobResponse cancelResp;
-    master_.GetJobRuntime()->CancelJob(submitResp.job_id(), &cancelResp);
-    EXPECT_EQ(cancelResp.code(), 0);
-}
-
-TEST_F(MasterServiceTestFixture, CancelJob_NotFound) {
-    dcp::v1::CancelJobResponse cancelResp;
-    master_.GetJobRuntime()->CancelJob("non-existent-job", &cancelResp);
-    EXPECT_EQ(cancelResp.code(), 1002);
-}
-
 // ==================== RegisterWorker 委托测试 ====================
 
 TEST_F(MasterServiceTestFixture, RegisterWorker_Success) {

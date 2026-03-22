@@ -2,7 +2,7 @@
  * @file WorkerServiceImpl.cpp
  * @brief Worker 端 RPC 服务实现文件
  *
- * 实现 WorkerService 接口，处理 Master 下发的任务执行请求。
+ * 实现 WorkerService 接口，处理 Master 下发的作业执行请求。
  */
 
 #include "WorkerServiceImpl.h"
@@ -31,9 +31,9 @@ WorkerServiceImpl::WorkerServiceImpl(PluginLoader* pluginLoader, const std::stri
 WorkerServiceImpl::~WorkerServiceImpl() = default;
 
 /**
- * @brief 执行任务
+ * @brief 执行作业
  *
- * 任务执行流程：
+ * 作业执行流程：
  * 1. 使用 ClosureGuard 确保 done 回调在方法返回时被调用
  * 2. 检查 AlgorithmRegistry 是否已初始化
  * 3. 按 algorithm 查找适配器，未找到返回 404
@@ -41,16 +41,16 @@ WorkerServiceImpl::~WorkerServiceImpl() = default;
  * 5. 将执行结果填充到响应中
  *
  * @param controller RPC 控制器（未使用）
- * @param request 任务执行请求
- * @param response 任务执行响应
+ * @param request 作业执行请求
+ * @param response 作业执行响应
  * @param done 异步回调
  *
  * @note ClosureGuard 在析构时自动调用 done，确保 RPC 完成
  */
-void WorkerServiceImpl::ExecuteTask(google::protobuf::RpcController* controller,
-                                    const dcp::v1::ExecuteTaskRequest* request,
-                                    dcp::v1::ExecuteTaskResponse* response,
-                                    google::protobuf::Closure* done) {
+void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
+                                   const dcp::v1::ExecuteJobRequest* request,
+                                   dcp::v1::ExecuteJobResponse* response,
+                                   google::protobuf::Closure* done) {
     (void)controller;
     brpc::ClosureGuard guard(done);
 

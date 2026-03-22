@@ -6,7 +6,7 @@
  * 使用纯 C ABI 避免 C++ ABI 兼容性问题。
  *
  * 必须实现：dcp_plugin_api_version, dcp_plugin_name, dcp_plugin_compute, dcp_plugin_free
- * 可选实现：dcp_plugin_merge, dcp_plugin_description
+ * 可选实现：dcp_plugin_description, dcp_plugin_result_extension
  */
 
 #ifndef DCP_PLUGIN_API_H
@@ -50,21 +50,9 @@ DCP_PLUGIN_EXPORT int dcp_plugin_compute(
 
 /**
  * @brief 释放插件内部 malloc 的内存
- * @param ptr 由 dcp_plugin_compute 或 dcp_plugin_merge 分配的指针
+ * @param ptr 由 dcp_plugin_compute 分配的指针
  */
 DCP_PLUGIN_EXPORT void dcp_plugin_free(char* ptr);
-
-/**
- * @brief （可选）合并多个分片结果
- * @param shardResults 各分片结果 JSON 字符串数组
- * @param shardCount   分片数量
- * @param mergedJson   [out] 合并后的 JSON 字符串
- * @param mergedJsonLen [out] 合并后长度
- * @return 0 成功，非 0 失败
- */
-DCP_PLUGIN_EXPORT int dcp_plugin_merge(
-    const char** shardResults, int shardCount,
-    char** mergedJson, int* mergedJsonLen);
 
 /**
  * @brief （可选）返回算法描述信息
@@ -73,20 +61,10 @@ DCP_PLUGIN_EXPORT int dcp_plugin_merge(
 DCP_PLUGIN_EXPORT const char* dcp_plugin_description();
 
 /**
- * @brief （可选）返回算法的分片聚合策略
- *
- * Worker 启动时读取，随 RegisterWorkerRequest 上报给 Master。
- * Master 据此在 AggregateResults 时选择正确的聚合策略，无需加载插件。
- *
- * @return "CONCAT" / "JSON_ARRAY" / "JSON_MERGE" / "NONE"，未实现时框架默认 "JSON_ARRAY"
- */
-DCP_PLUGIN_EXPORT const char* dcp_plugin_merge_policy();
-
-/**
  * @brief （可选）返回算法结果文件扩展名
  *
  * Worker 启动时读取，随 RegisterWorkerRequest 上报给 Master。
- * Master 据此为聚合结果文件命名，无需硬编码算法名称判断。
+ * Master 据此为结果文件命名，无需硬编码算法名称判断。
  *
  * @return 文件扩展名字符串，如 "_tlt.txt" 或 ".json"，未实现时框架默认 ".json"
  */

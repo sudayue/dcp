@@ -3,7 +3,7 @@
  * @brief Worker 端 RPC 服务实现头文件
  *
  * WorkerServiceImpl 是 Worker 节点暴露给 Master 的 RPC 服务实现，
- * 接收 Master 下发的任务执行请求，根据 algorithm 字段通过 PluginLoader
+ * 接收 Master 下发的作业执行请求，根据 algorithm 字段通过 PluginLoader
  * 调用对应插件的 compute 函数。
  *
  * @section design 设计概述
@@ -37,7 +37,7 @@ namespace dcp {
  * @class WorkerServiceImpl
  * @brief Worker 端 RPC 服务实现
  *
- * 实现 WorkerService 接口，处理 Master 下发的任务执行请求。
+ * 实现 WorkerService 接口，处理 Master 下发的作业执行请求。
  * 根据 algorithm 字段通过 PluginLoader 调用对应插件。
  */
 class WorkerServiceImpl : public dcp::v1::WorkerService {
@@ -56,21 +56,21 @@ public:
     ~WorkerServiceImpl() override;
 
     /**
-     * @brief 执行任务
+     * @brief 执行作业
      *
-     * 根据 request->algorithm() 查找适配器，组装 TaskContext 并执行。
+     * 根据 request->algorithm() 查找插件并执行。
      *
      * @param controller RPC 控制器（未使用）
-     * @param request 任务执行请求，包含 task_id、job_id、payload_json、algorithm
-     * @param response 任务执行响应，包含执行结果
+     * @param request 作业执行请求，包含 job_id、payload_json、algorithm
+     * @param response 作业执行响应，包含执行结果
      * @param done 异步回调，必须在方法结束时调用
      *
      * @note 该方法在 bthread 中执行，必须线程安全
      * @note 使用 ClosureGuard 确保回调被调用
      */
-    void ExecuteTask(google::protobuf::RpcController* controller,
-                     const dcp::v1::ExecuteTaskRequest* request,
-                     dcp::v1::ExecuteTaskResponse* response,
+    void ExecuteJob(google::protobuf::RpcController* controller,
+                    const dcp::v1::ExecuteJobRequest* request,
+                    dcp::v1::ExecuteJobResponse* response,
                      google::protobuf::Closure* done) override;
 
 private:

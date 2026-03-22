@@ -77,11 +77,6 @@ bool PluginLoader::LoadFromDirectory(const std::string& pluginDir) {
             continue;
         }
 
-        // Optional symbols
-        auto mergeFn = reinterpret_cast<int(*)(const char**, int, char**, int*)>(
-            dlsym(handle, "dcp_plugin_merge"));
-        auto mergePolicyFn = reinterpret_cast<const char*(*)()>(
-            dlsym(handle, "dcp_plugin_merge_policy"));
         auto resultExtensionFn = reinterpret_cast<const char*(*)()>(
             dlsym(handle, "dcp_plugin_result_extension"));
 
@@ -90,14 +85,12 @@ bool PluginLoader::LoadFromDirectory(const std::string& pluginDir) {
         ph.name              = nameStr;
         ph.computeFn         = computeFn;
         ph.freeFn            = freeFn;
-        ph.mergeFn           = mergeFn;
-        ph.mergePolicyFn     = mergePolicyFn;
         ph.resultExtensionFn = resultExtensionFn;
 
         m_plugins[nameStr] = ph;
         ++loaded;
-        INFOLOG("Loaded plugin: name=%s, path=%s, merge=%s",
-                nameStr.c_str(), soPath.c_str(), mergeFn ? "yes" : "no");
+        INFOLOG("Loaded plugin: name=%s, path=%s",
+                nameStr.c_str(), soPath.c_str());
     }
 
     INFOLOG("PluginLoader: loaded %d plugin(s) from %s", loaded, pluginDir.c_str());
@@ -132,33 +125,6 @@ int PluginLoader::Compute(const std::string& name,
     return rc;
 }
 
-bool PluginLoader::Merge(const std::string& name,
-                         const std::vector<std::string>& shardResults,
-                         std::string& mergedJson) const {
-    auto it = m_plugins.find(name);
-    if (it == m_plugins.end()) return false;
-
-    const PluginHandle& ph = it->second;
-    if (!ph.mergeFn) return false;
-
-    std::vector<const char*> ptrs;
-    ptrs.reserve(shardResults.size());
-    for (const auto& s : shardResults) {
-        ptrs.push_back(s.c_str());
-    }
-
-    char* outBuf = nullptr;
-    int outLen = 0;
-    int rc = ph.mergeFn(ptrs.data(), static_cast<int>(ptrs.size()), &outBuf, &outLen);
-    if (rc == 0 && outBuf && outLen > 0) {
-        mergedJson.assign(outBuf, static_cast<size_t>(outLen));
-    }
-    if (outBuf) {
-        ph.freeFn(outBuf);
-    }
-    return rc == 0;
-}
-
 std::vector<std::string> PluginLoader::ListAlgorithms() const {
     std::vector<std::string> result;
     result.reserve(m_plugins.size());
@@ -166,17 +132,6 @@ std::vector<std::string> PluginLoader::ListAlgorithms() const {
         result.push_back(name);
     }
     return result;
-}
-
-std::string PluginLoader::GetMergePolicy(const std::string& name) const {
-    auto it = m_plugins.find(name);
-    if (it == m_plugins.end()) return "JSON_ARRAY";
-    const PluginHandle& ph = it->second;
-    if (ph.mergePolicyFn) {
-        const char* policy = ph.mergePolicyFn();
-        if (policy && policy[0] != '\0') return std::string(policy);
-    }
-    return "JSON_ARRAY";
 }
 
 std::string PluginLoader::GetResultExtension(const std::string& name) const {

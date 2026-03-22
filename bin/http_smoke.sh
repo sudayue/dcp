@@ -6,8 +6,7 @@
 # 3) ListAlgorithms - GET /api/v1/algorithms
 # 4) SubmitJob - POST /api/v1/jobs/submit
 # 5) QueryJob - GET /api/v1/jobs/status?job_id=xxx
-# 6) CancelJob - POST /api/v1/jobs/cancel（提交第二作业后取消）
-# 7) CleanupResults - POST /api/v1/maintenance/cleanup
+# 6) CleanupResults - POST /api/v1/maintenance/cleanup
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -65,8 +64,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "[1/8] Starting master: ${MASTER_BIN}"
-DCP_MASTER_HTTP_ADDR="${LISTEN_ADDR}" "${MASTER_BIN}" >/tmp/dcp_master_http_smoke.log 2>&1 &
+echo "[1/6] Starting master: ${MASTER_BIN}"
+(
+    cd "${ROOT_DIR}"
+    DCP_MASTER_HTTP_ADDR="${LISTEN_ADDR}" "${MASTER_BIN}"
+) >/tmp/dcp_master_http_smoke.log 2>&1 &
 MASTER_PID="$!"
 
 # 最多等待 5 秒直到 HTTP 端口可访问。优先 /status，回退到 /health 或 /api/v1/algorithms
@@ -88,7 +90,7 @@ if [[ "${READY}" != "1" ]]; then
     exit 1
 fi
 
-echo "[2/8] ListAlgorithms"
+echo "[2/6] ListAlgorithms"
 ALG_RESP="$(curl -sS -X GET "${BASE_URL}/api/v1/algorithms" -H 'X-Request-Id: req-http-smoke-algorithms')"
 echo "algorithms response: ${ALG_RESP}"
 # 有 Worker 时含 algorithms/bellhop-tl；无 Worker 或空列表时为 {"message":"ok"}
@@ -97,7 +99,7 @@ if ! echo "${ALG_RESP}" | grep -qE 'bellhop-tl|algorithms|"message"'; then
     exit 1
 fi
 
-echo "[3/8] Submit bellhop-tl job"
+echo "[3/6] Submit bellhop-tl job"
 # algorithm 与 input_payload 必填（与 test_bellhop_tl.sh 一致）
 SUBMIT_BODY='{"algorithm":"bellhop-tl","input_payload":"{\"freq\":100,\"NumThreads\":2,\"is_Velocity\":false,\"Box\":{\"r\":5.0,\"z\":500.0},\"deltas\":0.0,\"BeamType\":\"B\",\"BeamWidth\":\"Fill\",\"CurvatureType\":\"Zero\",\"BeamShift\":\"None\",\"GridType\":\"Rectangular\",\"SourceType\":\"Point\",\"RunType\":\"Coherent\",\"Angles\":{\"Start\":-15.0,\"End\":15.0,\"NumRays\":21},\"RecvRange\":{\"Start\":0.0,\"End\":1000.0,\"NRr\":11},\"RecvDepth\":{\"Start\":0.0,\"End\":200.0,\"NRz\":11},\"SrcDepth\":[50.0],\"SSP\":{\"Dim1\":{\"Depth\":[0.0,250.0,500.0],\"C\":[1500.0,1500.0,1500.0],\"AlphaI\":[0.0,0.0,0.0],\"BetaR\":[0.0,0.0,0.0],\"BetaI\":[0.0,0.0,0.0],\"Density\":[1.0,1.0,1.0]}},\"Boundary\":{\"Surface\":{\"type\":\"vacuum\",\"InputType\":\"None\",\"Shape\":{\"Distance\":[],\"Depth\":[]}},\"Bottom\":{\"type\":\"halfspace\",\"InputType\":\"None\",\"halfspace\":{\"Depth\":500.0,\"AlphaR\":1600.0,\"AlphaI\":0.2,\"BetaR\":0.0,\"BetaI\":0.0,\"Density\":1.8},\"Shape\":{\"Distance\":[],\"Depth\":[]}}},\"ReflCoef\":{\"Surface\":{\"R\":[],\"theta\":[],\"phi\":[]},\"Bottom\":{\"R\":[],\"theta\":[],\"phi\":[]}},\"SBP\":{\"theta\":[0.0],\"pat\":[1.0]}}"}'
 SUBMIT_RESP="$(curl -sS -X POST "${BASE_URL}/api/v1/jobs/submit" \
@@ -116,9 +118,9 @@ if [[ -z "${JOB_ID}" ]]; then
     exit 1
 fi
 
-echo "[4/8] Parsed jobId=${JOB_ID}"
+echo "[4/6] Parsed jobId=${JOB_ID}"
 
-echo "[5/8] Query job"
+echo "[5/6] Query job"
 QUERY_RESP="$(curl -sS -X GET "${BASE_URL}/api/v1/jobs/status?job_id=${JOB_ID}" \
     -H 'X-Request-Id: req-http-smoke-query')"
 
@@ -129,24 +131,8 @@ if ! echo "${QUERY_RESP}" | grep -qE '"job_id":"'"${JOB_ID}"'"|"jobId":"'"${JOB_
     exit 1
 fi
 
-echo "[6/8] CancelJob (submit second job then cancel)"
-SUBMIT2_BODY='{"algorithm":"bellhop-tl","input_payload":"{\"freq\":200,\"NumThreads\":2,\"is_Velocity\":false,\"Box\":{\"r\":5.0,\"z\":500.0},\"deltas\":0.0,\"BeamType\":\"B\",\"BeamWidth\":\"Fill\",\"CurvatureType\":\"Zero\",\"BeamShift\":\"None\",\"GridType\":\"Rectangular\",\"SourceType\":\"Point\",\"RunType\":\"Coherent\",\"Angles\":{\"Start\":-15.0,\"End\":15.0,\"NumRays\":21},\"RecvRange\":{\"Start\":0.0,\"End\":1000.0,\"NRr\":11},\"RecvDepth\":{\"Start\":0.0,\"End\":200.0,\"NRz\":11},\"SrcDepth\":[30.0],\"SSP\":{\"Dim1\":{\"Depth\":[0.0,250.0,500.0],\"C\":[1500.0,1500.0,1500.0],\"AlphaI\":[0.0,0.0,0.0],\"BetaR\":[0.0,0.0,0.0],\"BetaI\":[0.0,0.0,0.0],\"Density\":[1.0,1.0,1.0]}},\"Boundary\":{\"Surface\":{\"type\":\"vacuum\",\"InputType\":\"None\",\"Shape\":{\"Distance\":[],\"Depth\":[]}},\"Bottom\":{\"type\":\"halfspace\",\"InputType\":\"None\",\"halfspace\":{\"Depth\":500.0,\"AlphaR\":1600.0,\"AlphaI\":0.2,\"BetaR\":0.0,\"BetaI\":0.0,\"Density\":1.8},\"Shape\":{\"Distance\":[],\"Depth\":[]}}},\"ReflCoef\":{\"Surface\":{\"R\":[],\"theta\":[],\"phi\":[]},\"Bottom\":{\"R\":[],\"theta\":[],\"phi\":[]}},\"SBP\":{\"theta\":[0.0],\"pat\":[1.0]}}"}'
-SUBMIT2_RESP="$(curl -sS -X POST "${BASE_URL}/api/v1/jobs/submit" \
-    -H 'Content-Type: application/json' -d "${SUBMIT2_BODY}")"
-JOB2_ID="$(echo "${SUBMIT2_RESP}" | sed -n 's/.*"job_id":"\([^"]*\)".*/\1/p')"
-if [[ -z "${JOB2_ID}" ]]; then
-    JOB2_ID="$(echo "${SUBMIT2_RESP}" | sed -n 's/.*"jobId":"\([^"]*\)".*/\1/p')"
-fi
-if [[ -n "${JOB2_ID}" ]]; then
-    CANCEL_RESP="$(curl -sS -X POST "${BASE_URL}/api/v1/jobs/cancel" \
-        -H 'Content-Type: application/json' \
-        -d "{\"job_id\":\"${JOB2_ID}\"}")"
-    echo "cancel response: ${CANCEL_RESP}"
-fi
-
-echo "[7/8] CleanupResults"
+echo "[6/6] CleanupResults"
 CLEANUP_RESP="$(curl -sS -X POST "${BASE_URL}/api/v1/maintenance/cleanup" \
     -H 'Content-Type: application/json' -d '{}')"
 echo "cleanup response: ${CLEANUP_RESP}"
-
-echo "[8/8] HTTP smoke passed (all APIs covered)"
+echo "HTTP smoke passed (all APIs covered)"

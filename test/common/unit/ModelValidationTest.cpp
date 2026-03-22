@@ -2,7 +2,7 @@
  * @file ModelValidationTest.cpp
  * @brief JobModel 状态枚举单元测试
  *
- * 测试 TaskStatus、JobStatus 枚举的完整性。
+ * 测试 JobStatus、ErrorCode 枚举的完整性。
  * 查询结果通过 protobuf 类型返回。
  */
 
@@ -11,114 +11,40 @@
 
 namespace dcp {
 
-// ==================== TaskStatus 枚举测试 ====================
-
-TEST(ModelValidationTest, TaskStatus_AllStatesExist) {
-    TaskStatus pending = TaskStatus::kPending;
-    TaskStatus running = TaskStatus::kRunning;
-    TaskStatus success = TaskStatus::kSuccess;
-    TaskStatus failed = TaskStatus::kFailed;
-    TaskStatus canceling = TaskStatus::kCanceling;
-    TaskStatus canceled = TaskStatus::kCanceled;
-
-    EXPECT_NE(static_cast<int>(pending), static_cast<int>(running));
-    EXPECT_NE(static_cast<int>(running), static_cast<int>(success));
-    EXPECT_NE(static_cast<int>(success), static_cast<int>(failed));
-    EXPECT_NE(static_cast<int>(failed), static_cast<int>(canceling));
-    EXPECT_NE(static_cast<int>(canceling), static_cast<int>(canceled));
-}
-
-TEST(ModelValidationTest, TaskStatusToString_AllStates) {
-    EXPECT_EQ(TaskStatusToString(TaskStatus::kPending), "PENDING");
-    EXPECT_EQ(TaskStatusToString(TaskStatus::kRunning), "RUNNING");
-    EXPECT_EQ(TaskStatusToString(TaskStatus::kSuccess), "SUCCESS");
-    EXPECT_EQ(TaskStatusToString(TaskStatus::kFailed), "FAILED");
-    EXPECT_EQ(TaskStatusToString(TaskStatus::kCanceling), "CANCELING");
-    EXPECT_EQ(TaskStatusToString(TaskStatus::kCanceled), "CANCELED");
-}
-
-TEST(ModelValidationTest, TaskStatus_CancelingStateExists) {
-    TaskStatus canceling = TaskStatus::kCanceling;
-    EXPECT_EQ(TaskStatusToString(canceling), "CANCELING");
-}
-
-TEST(ModelValidationTest, TaskStatus_CanceledStateExists) {
-    TaskStatus canceled = TaskStatus::kCanceled;
-    EXPECT_EQ(TaskStatusToString(canceled), "CANCELED");
-}
-
 // ==================== JobStatus 枚举测试 ====================
 
 TEST(ModelValidationTest, JobStatus_AllStatesExist) {
-    JobStatus pending = JobStatus::kPending;
     JobStatus running = JobStatus::kRunning;
     JobStatus success = JobStatus::kSuccess;
     JobStatus failed = JobStatus::kFailed;
-    JobStatus canceling = JobStatus::kCanceling;
-    JobStatus canceled = JobStatus::kCanceled;
 
-    EXPECT_NE(static_cast<int>(pending), static_cast<int>(running));
     EXPECT_NE(static_cast<int>(running), static_cast<int>(success));
     EXPECT_NE(static_cast<int>(success), static_cast<int>(failed));
-    EXPECT_NE(static_cast<int>(failed), static_cast<int>(canceling));
-    EXPECT_NE(static_cast<int>(canceling), static_cast<int>(canceled));
 }
 
 TEST(ModelValidationTest, JobStatusToString_AllStates) {
-    EXPECT_EQ(JobStatusToString(JobStatus::kPending), "PENDING");
     EXPECT_EQ(JobStatusToString(JobStatus::kRunning), "RUNNING");
     EXPECT_EQ(JobStatusToString(JobStatus::kSuccess), "SUCCESS");
     EXPECT_EQ(JobStatusToString(JobStatus::kFailed), "FAILED");
-    EXPECT_EQ(JobStatusToString(JobStatus::kCanceling), "CANCELING");
-    EXPECT_EQ(JobStatusToString(JobStatus::kCanceled), "CANCELED");
-}
-
-TEST(ModelValidationTest, JobStatus_CancelingStateExists) {
-    JobStatus canceling = JobStatus::kCanceling;
-    EXPECT_EQ(JobStatusToString(canceling), "CANCELING");
-}
-
-TEST(ModelValidationTest, JobStatus_CanceledStateExists) {
-    JobStatus canceled = JobStatus::kCanceled;
-    EXPECT_EQ(JobStatusToString(canceled), "CANCELED");
 }
 
 // ==================== 状态机转换合法性验证 ====================
 
-TEST(ModelValidationTest, TaskStatus_TransitionSequence) {
-    TaskStatus s1 = TaskStatus::kPending;
-    TaskStatus s2 = TaskStatus::kRunning;
-    TaskStatus s3 = TaskStatus::kSuccess;
-
-    EXPECT_NE(s1, s2);
-    EXPECT_NE(s2, s3);
-}
-
-TEST(ModelValidationTest, TaskStatus_CancelSequence) {
-    TaskStatus running = TaskStatus::kRunning;
-    TaskStatus canceling = TaskStatus::kCanceling;
-    TaskStatus canceled = TaskStatus::kCanceled;
-
-    EXPECT_NE(running, canceling);
-    EXPECT_NE(canceling, canceled);
-}
-
 TEST(ModelValidationTest, JobStatus_SuccessSequence) {
-    JobStatus s1 = JobStatus::kPending;
-    JobStatus s2 = JobStatus::kRunning;
-    JobStatus s3 = JobStatus::kSuccess;
+    JobStatus s1 = JobStatus::kRunning;
+    JobStatus s2 = JobStatus::kSuccess;
+    JobStatus s3 = JobStatus::kFailed;
 
     EXPECT_NE(s1, s2);
     EXPECT_NE(s2, s3);
 }
 
-TEST(ModelValidationTest, JobStatus_CancelSequence) {
-    JobStatus running = JobStatus::kRunning;
-    JobStatus canceling = JobStatus::kCanceling;
-    JobStatus canceled = JobStatus::kCanceled;
-
-    EXPECT_NE(running, canceling);
-    EXPECT_NE(canceling, canceled);
+TEST(ModelValidationTest, ErrorCode_ContractIsStable) {
+    EXPECT_EQ(static_cast<int>(ErrorCode::kOk), 0);
+    EXPECT_EQ(static_cast<int>(ErrorCode::kInvalidArgument), 1001);
+    EXPECT_EQ(static_cast<int>(ErrorCode::kNotFound), 1002);
+    EXPECT_EQ(static_cast<int>(ErrorCode::kConflict), 1003);
+    EXPECT_EQ(static_cast<int>(ErrorCode::kInternal), 2001);
 }
 
 }  // namespace dcp

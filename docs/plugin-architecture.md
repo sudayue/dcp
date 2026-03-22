@@ -158,8 +158,7 @@ DCP_PLUGIN_EXPORT void dcp_plugin_free(char* ptr) { free(ptr); }
 
 文件：`src/common/plugin/PluginLoader.h/.cpp`
 
-放在 `src/common/` 而非 `src/worker/`，因为 Master 和 Worker 都需要使用
-（Master 需调用 merge 函数）。
+放在 `src/common/` 而非 `src/worker/`，因为 Worker 执行和测试代码都会复用。
 
 ### 5.1 核心职责
 
@@ -342,13 +341,13 @@ dcp-plugin-sdk/
 | `src/worker/WorkerApp.cpp` | Start() 中注册前加载插件，删除硬编码注册 |
 | `src/worker/WorkerMain.cpp` | 新增 --plugin_dir GFlag |
 | `src/worker/service/WorkerServiceImpl.h` | 构造参数改为 PluginLoader* |
-| `src/worker/service/WorkerServiceImpl.cpp` | ExecuteTask 改为调用 PluginLoader::Compute |
+| `src/worker/service/WorkerServiceImpl.cpp` | ExecuteJob 改为调用 PluginLoader::Compute |
 | `src/worker/CMakeLists.txt` | 删除 adapter 文件和 bellhop_core 链接 |
 | `src/common/CMakeLists.txt` | 新增 PluginLoader.cpp 和 -ldl |
 | `src/master/service/MasterServiceImpl.h` | m_channel 改为 m_defaultChannel + m_algorithmChannels |
 | `src/master/service/MasterServiceImpl.cpp` | 分片替换为 GenericShardProcessor；按算法选 Channel |
-| `src/master/runtime/JobRuntime.h` | JobRecord 增加 algorithm；新增 PluginLoader* 和 GetAlgorithmListPath |
-| `src/master/runtime/JobRuntime.cpp` | AggregateResults 调用插件 merge；AddWorkerToFile 按算法分文件 |
+| `src/master/runtime/JobRuntime.h` | JobRecord 持有 algorithm/payload；新增 GetAlgorithmListPath |
+| `src/master/runtime/JobRuntime.cpp` | 维护单 Job 状态机；AddWorkerToFile 按算法分文件 |
 | `src/master/MasterApp.h/.cpp` | 新增 PluginLoader + pluginDir |
 | `src/algorithm/CMakeLists.txt` | 源码编译改为 imported target |
 

@@ -16,7 +16,7 @@ dcp/test/
 │   └── CMakeLists.txt
 ├── master/         # Master 模块测试
 │   ├── unit/        # MasterService, HighAvailabilityConfig, JobRuntime, TaskDispatcher(待补充)
-│   ├── integration/ # SchedulerWorkflow, CancelFlow, MasterHttpService, RestfulRouting, CircuitBreaker
+│   ├── integration/ # SchedulerWorkflow, MasterHttpService, RestfulRouting, CircuitBreaker
 │   ├── system/      # MasterEndToEnd, HighAvailabilityEndToEnd
 │   ├── fixtures/    # 测试数据
 │   └── CMakeLists.txt
@@ -125,9 +125,8 @@ bash scripts/run_all_tests.sh --coverage
 - [x] `MasterServiceTest.cpp` - Master 服务测试（需增强）
 - [x] `HighAvailabilityConfigTest.cpp` - 高可用配置测试
 
-### ✅ Master 模块集成测试 (6个测试文件)
+### ✅ Master 模块集成测试 (5个测试文件)
 - [x] `SchedulerWorkflowTest.cpp` - 调度流程集成测试
-- [x] `CancelFlowTest.cpp` - 取消作业流程集成测试
 - [x] `MasterHttpServiceTest.cpp` - HTTP API 集成测试
 - [x] `RestfulRoutingTest.cpp` - 路由配置测试
 - [x] `CircuitBreakerTest.cpp` - 熔断器集成测试

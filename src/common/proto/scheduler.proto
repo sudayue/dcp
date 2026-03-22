@@ -56,19 +56,8 @@ message QueryJobResponse {
     bool found = 3;
     string job_id = 4;
     string status = 5;
-    int32 task_total = 6;
-    int32 task_success = 7;
-    int32 task_failed = 8;
-    double progress = 9;
-    repeated TaskInfo tasks = 10;
-    string result_ref = 11;
-}
-
-message TaskInfo {
-    string task_id = 1;
-    string status = 2;
-    string result_ref = 3;
-    string message = 4;
+    double progress = 6;
+    string result_ref = 7;
 }
 
 // ==================== Worker 相关 ====================
@@ -94,35 +83,19 @@ message UnregisterWorkerResponse {
     string message = 2;
 }
 
-// ==================== 任务执行 ====================
+// ==================== 作业执行 ====================
 
-message ExecuteTaskRequest {
-    string task_id = 1;
+message ExecuteJobRequest {
     string job_id = 2;
     string payload_json = 3;
     string algorithm = 4;
 }
 
-message ExecuteTaskResponse {
+message ExecuteJobResponse {
     int32 code = 1;
     string message = 2;
     bool success = 3;
     bytes result_data = 6;
-}
-
-// ==================== 取消作业 ====================
-
-message CancelJobRequest {
-    string job_id = 1;
-    string reason = 2;
-}
-
-message CancelJobResponse {
-    int32 code = 1;
-    string message = 2;
-    bool accepted = 3;
-    int32 canceled_task_count = 4;
-    int32 running_task_count = 5;
 }
 
 // ==================== 算法查询 ====================
@@ -146,5 +119,5 @@ message ListAlgorithmsResponse {
 // SchedulerService 已合并到 MasterHttpService，此处仅保留 WorkerService。
 
 service WorkerService {
-    rpc ExecuteTask(ExecuteTaskRequest) returns (ExecuteTaskResponse);
+    rpc ExecuteJob(ExecuteJobRequest) returns (ExecuteJobResponse);
 }

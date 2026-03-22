@@ -32,7 +32,6 @@ namespace dcp {
  *
  * 路由规则：
  * - /api/v1/jobs/submit => SubmitJob（提交作业，algorithm 在 Body 中指定）
- * - /api/v1/jobs/cancel => CancelJob（取消作业）
  * - /api/v1/jobs/status => QueryJob（查询作业，job_id 通过 Query 参数或 Body 传递）
  * - /api/v1/algorithms => ListAlgorithms（查询支持的算法列表）
  * - /api/v1/maintenance/cleanup => CleanupResults（清理过期结果）
@@ -40,7 +39,6 @@ namespace dcp {
 static const char* kRestfulMapping =
     "/api/v1/jobs/calculate => Calculate, "
     "/api/v1/jobs/submit => SubmitJob, "
-    "/api/v1/jobs/cancel => CancelJob, "
     "/api/v1/jobs/status => QueryJob, "
     "/api/v1/algorithms => ListAlgorithms, "
     "/api/v1/maintenance/cleanup => CleanupResults";
@@ -98,11 +96,8 @@ bool MasterApp::Start() {
 
     // 注入 AlgorithmRegistry：
     // - MasterServiceImpl::RegisterWorker 调用时填充算法元数据
-    // - JobRuntime::AggregateResults 调用时查询聚合策略
+    // - JobRoutine 落盘结果时查询结果文件扩展名
     m_masterServiceImpl->SetAlgorithmRegistry(&m_algorithmRegistry);
-    if (m_masterServiceImpl->GetJobRuntime()) {
-        m_masterServiceImpl->GetJobRuntime()->SetAlgorithmRegistry(&m_algorithmRegistry);
-    }
 
     // 注册统一服务（同时支持 HTTP 和 RPC）
     // brpc 会根据 kRestfulMapping 自动路由 HTTP 请求

@@ -2,7 +2,7 @@
  * @file service/MasterServiceImpl.cpp
  * @brief Master 统一服务实现
  *
- * 同时支持北向 HTTP API 和南向 RPC API，整合作业管理、任务分发、Worker 注册等核心逻辑。
+ * 同时支持北向 HTTP API 和南向 RPC API，整合作业管理、作业分发、Worker 注册等核心逻辑。
  */
 
 #include "MasterServiceImpl.h"
@@ -12,7 +12,6 @@
 #include <memory>
 
 #include <gflags/gflags.h>
-#include <uuid/uuid.h>
 #include <bthread/bthread.h>
 #include <brpc/channel.h>
 #include <brpc/closure_guard.h>
@@ -39,14 +38,6 @@ int ErrorCodeToHttpStatus(int code) {
         case ErrorCode::kInternal:
         default:                            return brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR;
     }
-}
-
-std::string GenerateUuid() {
-    uuid_t uuid;
-    uuid_generate_random(uuid);
-    char buf[37];
-    uuid_unparse_lower(uuid, buf);
-    return std::string(buf);
 }
 
 }  // namespace
@@ -166,24 +157,23 @@ brpc::Channel* MasterServiceImpl::GetChannelForAlgorithm(const std::string& algo
     return m_defaultChannel.get();
 }
 
-// ==================== 任务分发 ====================
+// ==================== 作业分发 ====================
 
-void* MasterServiceImpl::TaskRoutine(void* arg) {
-    std::unique_ptr<TaskDispatchCtx> ctx(static_cast<TaskDispatchCtx*>(arg));
+void* MasterServiceImpl::JobRoutine(void* arg) {
+    std::unique_ptr<JobDispatchCtx> ctx(static_cast<JobDispatchCtx*>(arg));
     if (!ctx || !ctx->self) {
         return nullptr;
     }
 
     brpc::Controller cntl;
-    dcp::v1::ExecuteTaskRequest req;
-    dcp::v1::ExecuteTaskResponse resp;
-    req.set_task_id(ctx->taskId);
+    dcp::v1::ExecuteJobRequest req;
+    dcp::v1::ExecuteJobResponse resp;
     req.set_job_id(ctx->jobId);
     req.set_payload_json(ctx->payloadJson);
     req.set_algorithm(ctx->algorithm);
 
     dcp::v1::WorkerService_Stub stub(ctx->channel);
-    stub.ExecuteTask(&cntl, &req, &resp, nullptr);
+    stub.ExecuteJob(&cntl, &req, &resp, nullptr);
 
     bool ok = !cntl.Failed() && resp.success();
     std::string resultRef;
@@ -204,8 +194,8 @@ void* MasterServiceImpl::TaskRoutine(void* arg) {
         resultRef = std::filesystem::weakly_canonical(resultRef).string();
     }
 
-    ctx->self->m_jobRuntime->CompleteTask(
-        ctx->taskId, ok, resultRef,
+    ctx->self->m_jobRuntime->CompleteJob(
+        ctx->jobId, ok, resultRef,
         ok ? resp.message() : cntl.ErrorText());
 
     ctx->self->m_runningBthreads.fetch_sub(1);
@@ -250,27 +240,20 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
         return;
     }
 
-    // 分发任务
-    dcp::v1::QueryJobResponse queryResp;
-    m_jobRuntime->QueryJob(response->job_id(), &queryResp);
-    for (const auto& task : queryResp.tasks()) {
-        m_jobRuntime->SetTaskRunning(task.task_id());
+    const std::string& jobId = response->job_id();
+    auto* ctx = new JobDispatchCtx;
+    ctx->jobId = jobId;
+    ctx->payloadJson = m_jobRuntime->GetJobPayload(jobId);
+    ctx->algorithm = m_jobRuntime->GetJobAlgorithm(jobId);
+    ctx->channel = GetChannelForAlgorithm(ctx->algorithm);
+    ctx->self = this;
 
-        auto* ctx = new TaskDispatchCtx;
-        ctx->taskId = task.task_id();
-        ctx->jobId = queryResp.job_id();
-        ctx->payloadJson = m_jobRuntime->GetTaskPayload(task.task_id());
-        ctx->algorithm = m_jobRuntime->GetTaskAlgorithm(task.task_id());
-        ctx->channel = GetChannelForAlgorithm(ctx->algorithm);
-        ctx->self = this;
-
-        bthread_t tid;
-        m_runningBthreads.fetch_add(1);
-        if (bthread_start_background(&tid, nullptr, &MasterServiceImpl::TaskRoutine, ctx) != 0) {
-            m_runningBthreads.fetch_sub(1);
-            delete ctx;
-            m_jobRuntime->CompleteTask(task.task_id(), false, "", "failed to start dispatch bthread");
-        }
+    bthread_t tid;
+    m_runningBthreads.fetch_add(1);
+    if (bthread_start_background(&tid, nullptr, &MasterServiceImpl::JobRoutine, ctx) != 0) {
+        m_runningBthreads.fetch_sub(1);
+        delete ctx;
+        m_jobRuntime->CompleteJob(jobId, false, "", "failed to start dispatch bthread");
     }
 }
 
@@ -419,39 +402,32 @@ void MasterServiceImpl::Calculate(
         return;
     }
 
-    // 分发任务
     std::string jobId = submitResp.job_id();
-    dcp::v1::QueryJobResponse queryResp;
-    m_jobRuntime->QueryJob(jobId, &queryResp);
-    for (const auto& taskInfo : queryResp.tasks()) {
-        const std::string& taskId = taskInfo.task_id();
-        m_jobRuntime->SetTaskRunning(taskId);
-        auto* ctx = new TaskDispatchCtx;
-        ctx->taskId = taskId;
-        ctx->jobId = jobId;
-        ctx->payloadJson = m_jobRuntime->GetTaskPayload(taskId);
-        ctx->algorithm = m_jobRuntime->GetTaskAlgorithm(taskId);
-        ctx->channel = GetChannelForAlgorithm(algorithm);
-        ctx->self = this;
+    auto* ctx = new JobDispatchCtx;
+    ctx->jobId = jobId;
+    ctx->payloadJson = m_jobRuntime->GetJobPayload(jobId);
+    ctx->algorithm = m_jobRuntime->GetJobAlgorithm(jobId);
+    ctx->channel = GetChannelForAlgorithm(ctx->algorithm);
+    ctx->self = this;
 
-        bthread_t tid;
-        m_runningBthreads.fetch_add(1);
-        if (bthread_start_background(&tid, nullptr, &MasterServiceImpl::TaskRoutine, ctx) != 0) {
-            m_runningBthreads.fetch_sub(1);
-            delete ctx;
-            m_jobRuntime->CompleteTask(taskId, false, "", "failed to start dispatch bthread");
-        }
+    bthread_t tid;
+    m_runningBthreads.fetch_add(1);
+    if (bthread_start_background(&tid, nullptr, &MasterServiceImpl::JobRoutine, ctx) != 0) {
+        m_runningBthreads.fetch_sub(1);
+        delete ctx;
+        m_jobRuntime->CompleteJob(jobId, false, "", "failed to start dispatch bthread");
     }
 
     // 等待完成
     int64_t deadlineMs = FLAGS_calculate_timeout_ms;
     int64_t elapsedMs = 0;
     const int64_t pollIntervalMs = 50;
+    dcp::v1::QueryJobResponse queryResp;
 
     while (elapsedMs < deadlineMs) {
         m_jobRuntime->QueryJob(jobId, &queryResp);
         std::string st = queryResp.status();
-        if (st == "SUCCESS" || st == "FAILED" || st == "CANCELED") {
+        if (st == "SUCCESS" || st == "FAILED") {
             break;
         }
         bthread_usleep(pollIntervalMs * 1000);
@@ -469,35 +445,6 @@ void MasterServiceImpl::Calculate(
         response->set_job_id(jobId);
         response->set_status(queryResp.status());
         response->set_result_ref(queryResp.result_ref());
-    }
-
-    if (cntl->has_http_request() && response->code() != 0) {
-        cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
-    }
-}
-
-void MasterServiceImpl::CancelJob(
-    google::protobuf::RpcController* controller,
-    const dcp::v1::CancelJobRequest* request,
-    dcp::v1::CancelJobResponse* response,
-    google::protobuf::Closure* done) {
-
-    brpc::ClosureGuard doneGuard(done);
-    brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
-
-    if (!m_jobRuntime) {
-        response->set_code(500);
-        response->set_message("Master service not initialized");
-        return;
-    }
-
-    std::string jobId = request->job_id();
-    if (jobId.empty()) {
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message("job_id is required");
-        response->set_accepted(false);
-    } else {
-        m_jobRuntime->CancelJob(jobId, response);
     }
 
     if (cntl->has_http_request() && response->code() != 0) {

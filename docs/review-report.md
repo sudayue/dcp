@@ -63,6 +63,8 @@ public:
 
 ### 问题 2：无任务取消通知机制（中等）
 
+注：当前版本已切换为单 Job 三态模型，`CancelJob` 与相关取消状态已移除，本节仅保留为历史评审记录。
+
 `CancelJob`（`JobRuntime.cpp:212-277`）将 RUNNING 任务状态标记为 `CANCELING`，但**没有实际通知 Worker 停止执行**。
 
 `WorkerService` proto 中只有 `ExecuteTask` 一个 RPC，没有 `CancelTask`。RUNNING 的任务只能等它自然完成，无法提前终止。

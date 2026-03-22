@@ -28,8 +28,8 @@
 
 namespace dcp {
 
-// Test helper that replaces the deleted TaskDispatcher class for integration tests
-class TaskDispatcher {
+// Test helper that replaces the deleted dispatcher class for integration tests
+class JobDispatcher {
 public:
     bool Init(const std::string& workerFile, const std::string& lb) {
         brpc::ChannelOptions opts;
@@ -42,16 +42,15 @@ public:
         std::string ns = "file://" + workerFile;
         return m_channel.Init(ns.c_str(), lb.c_str(), &opts) == 0;
     }
-    void DispatchAsync(const std::string& taskId, const std::string& jobId,
+    void DispatchAsync(const std::string& jobId,
                        const std::string&, const std::string& payload, uint32_t) {
         brpc::Controller cntl;
-        dcp::v1::ExecuteTaskRequest req;
-        dcp::v1::ExecuteTaskResponse resp;
-        req.set_task_id(taskId);
+        dcp::v1::ExecuteJobRequest req;
+        dcp::v1::ExecuteJobResponse resp;
         req.set_job_id(jobId);
         req.set_payload_json(payload);
         dcp::v1::WorkerService_Stub stub(&m_channel);
-        stub.ExecuteTask(&cntl, &req, &resp, nullptr);
+        stub.ExecuteJob(&cntl, &req, &resp, nullptr);
     }
 private:
     brpc::Channel m_channel;
@@ -116,14 +115,14 @@ int AllocateAvailablePort() {
 class MockWorkerServiceImpl : public dcp::v1::WorkerService {
 public:
     MockWorkerServiceImpl()
-        : m_acceptTasks(true)
+        : m_acceptJobs(true)
         , m_executeDelayMs(0)
         , m_executeFailRate(0.0)
         , m_requestCount(0) {}
 
-    void ExecuteTask(google::protobuf::RpcController* /*controller*/,
-                     const dcp::v1::ExecuteTaskRequest* /*request*/,
-                     dcp::v1::ExecuteTaskResponse* response,
+    void ExecuteJob(google::protobuf::RpcController* /*controller*/,
+                    const dcp::v1::ExecuteJobRequest* /*request*/,
+                    dcp::v1::ExecuteJobResponse* response,
                      google::protobuf::Closure* done) override {
         brpc::ClosureGuard doneGuard(done);
         m_requestCount++;
@@ -132,9 +131,9 @@ public:
             std::this_thread::sleep_for(std::chrono::milliseconds(m_executeDelayMs));
         }
 
-        if (!m_acceptTasks) {
+        if (!m_acceptJobs) {
             response->set_code(1);
-            response->set_message("worker not accepting tasks");
+            response->set_message("worker not accepting jobs");
             return;
         }
 
@@ -149,18 +148,18 @@ public:
         }
 
         response->set_code(0);
-        response->set_message("task accepted");
+        response->set_message("job accepted");
     }
 
     // 控制方法
-    void SetAcceptTasks(bool accept) { m_acceptTasks = accept; }
+    void SetAcceptJobs(bool accept) { m_acceptJobs = accept; }
     void SetExecuteDelayMs(int delayMs) { m_executeDelayMs = delayMs; }
     void SetExecuteFailRate(double rate) { m_executeFailRate = rate; }
     int GetRequestCount() const { return m_requestCount; }
     void ResetRequestCount() { m_requestCount = 0; }
 
 private:
-    std::atomic<bool> m_acceptTasks;
+    std::atomic<bool> m_acceptJobs;
     std::atomic<int> m_executeDelayMs;
     std::atomic<double> m_executeFailRate;
     std::atomic<int> m_requestCount;
@@ -267,13 +266,12 @@ TEST(CircuitBreakerTest, HealthyNode_WorksNormally) {
     ASSERT_EQ(0, channel.Init(("file://" + workerFile).c_str(), "rr", &chOpts));
 
     brpc::Controller cntl;
-    dcp::v1::ExecuteTaskRequest req;
-    dcp::v1::ExecuteTaskResponse resp;
-    req.set_task_id("test-task-001");
+    dcp::v1::ExecuteJobRequest req;
+    dcp::v1::ExecuteJobResponse resp;
     req.set_job_id("test-job-001");
     req.set_payload_json("{}");
     dcp::v1::WorkerService_Stub stub(&channel);
-    stub.ExecuteTask(&cntl, &req, &resp, nullptr);
+    stub.ExecuteJob(&cntl, &req, &resp, nullptr);
 
     // 等待请求被处理
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -315,14 +313,13 @@ TEST(CircuitBreakerTest, UnreachableNode_IsolatedByCircuitBreaker) {
         "127.0.0.1:" + std::to_string(port2)   // 可达
     });
 
-    // 初始化TaskDispatcher
-    TaskDispatcher dispatcher;
+    // 初始化 JobDispatcher
+    JobDispatcher dispatcher;
     ASSERT_TRUE(dispatcher.Init(workerFile, "rr"));
 
     // 多次分发任务，验证重试和熔断
     for (int i = 0; i < 5; i++) {
         dispatcher.DispatchAsync(
-            "test-task-" + std::to_string(i),
             "test-job-isolation",
             "bellhop",
             "{}",
@@ -371,12 +368,12 @@ TEST(CircuitBreakerTest, RetryOnConnectionFailure) {
         "127.0.0.1:" + std::to_string(port2)   // 可达
     });
 
-    // 初始化TaskDispatcher
-    TaskDispatcher dispatcher;
+    // 初始化 JobDispatcher
+    JobDispatcher dispatcher;
     ASSERT_TRUE(dispatcher.Init(workerFile, "rr"));
 
     // 分发任务
-    dispatcher.DispatchAsync("test-task-retry", "test-job-retry", "bellhop", "{}", 1);
+    dispatcher.DispatchAsync("test-job-retry", "bellhop", "{}", 1);
 
     // 等待请求被处理
     std::this_thread::sleep_for(std::chrono::seconds(1));
@@ -406,7 +403,7 @@ TEST(CircuitBreakerTest, NoRetryOnBusinessError) {
     // 启动Mock Worker服务（拒绝任务）
     brpc::Server server;
     MockWorkerServiceImpl workerService;
-    workerService.SetAcceptTasks(false);  // 拒绝所有任务
+    workerService.SetAcceptJobs(false);  // 拒绝所有作业
     ASSERT_EQ(server.AddService(&workerService, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
 
     brpc::ServerOptions serverOptions;
@@ -416,13 +413,13 @@ TEST(CircuitBreakerTest, NoRetryOnBusinessError) {
     std::string workerFile = GetCircuitBreakerTestWorkerListPath();
     CreateWorkerListFile(workerFile, {"127.0.0.1:" + std::to_string(port)});
 
-    // 初始化TaskDispatcher
-    TaskDispatcher dispatcher;
+    // 初始化 JobDispatcher
+    JobDispatcher dispatcher;
     ASSERT_TRUE(dispatcher.Init(workerFile, "rr"));
 
     // 分发任务
     workerService.ResetRequestCount();
-    dispatcher.DispatchAsync("test-task-biz-error", "test-job-biz-error", "bellhop", "{}", 1);
+    dispatcher.DispatchAsync("test-job-biz-error", "bellhop", "{}", 1);
 
     // 等待请求被处理
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -598,13 +595,13 @@ TEST(CircuitBreakerTest, MultiWorker_Failover) {
         "127.0.0.1:" + std::to_string(port2)
     });
 
-    // 初始化TaskDispatcher
-    TaskDispatcher dispatcher;
+    // 初始化 JobDispatcher
+    JobDispatcher dispatcher;
     ASSERT_TRUE(dispatcher.Init(workerFile, "rr"));
 
     // 分发第一批任务
     for (int i = 0; i < 3; i++) {
-        dispatcher.DispatchAsync("task-batch1-" + std::to_string(i), "job-failover", "bellhop", "{}", 1);
+        dispatcher.DispatchAsync("job-failover-batch1-" + std::to_string(i), "bellhop", "{}", 1);
     }
 
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -615,7 +612,7 @@ TEST(CircuitBreakerTest, MultiWorker_Failover) {
 
     // 分发第二批任务
     for (int i = 0; i < 3; i++) {
-        dispatcher.DispatchAsync("task-batch2-" + std::to_string(i), "job-failover", "bellhop", "{}", 1);
+        dispatcher.DispatchAsync("job-failover-batch2-" + std::to_string(i), "bellhop", "{}", 1);
     }
 
     std::this_thread::sleep_for(std::chrono::seconds(1));

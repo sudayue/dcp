@@ -27,8 +27,8 @@
 #include "scheduler.pb.h"
 #include "utils/log.h"
 
-/// 最大并发任务数，默认 4
-DEFINE_int32(max_concurrency, 4, "Max concurrent tasks");
+/// 最大并发作业数，默认 4
+DEFINE_int32(max_concurrency, 4, "Max concurrent jobs");
 
 namespace dcp {
 
@@ -108,14 +108,13 @@ bool WorkerApp::Start() {
         return false;
     }
 
-    // 步骤 4：注册 Worker，上报已加载的算法列表及各算法的聚合元数据
+    // 步骤 4：注册 Worker，上报已加载的算法列表及结果文件元数据
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint(m_workerEndpoint);
     for (const auto& algo : m_pluginLoader.ListAlgorithms()) {
         regReq.add_supported_algorithms(algo);
 
-        // 上报算法元数据：聚合策略和结果文件扩展名
-        // Master 据此在 AggregateResults 时选择正确策略，无需加载插件
+        // 上报算法元数据：当前仅使用结果文件扩展名
         auto* meta = regReq.add_algorithm_meta();
         meta->set_name(algo);
         meta->set_result_extension(m_pluginLoader.GetResultExtension(algo));

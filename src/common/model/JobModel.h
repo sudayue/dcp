@@ -1,11 +1,11 @@
 /**
  * @file JobModel.h
- * @brief 作业/任务/错误码等通用数据模型
+ * @brief 作业/错误码等通用数据模型
  *
- * 定义 TaskStatus、JobStatus、ErrorCode 等枚举。
+ * 定义 JobStatus、ErrorCode 等枚举。
  * 用于 Master 与 Worker 之间的数据交换。
  *
- * 状态流转：PENDING->RUNNING->SUCCESS/FAILED；取消：PENDING->CANCELED，RUNNING->CANCELING->CANCELED。
+ * 状态流转：RUNNING->SUCCESS/FAILED。
  */
 
 #ifndef DCP_COMMON_MODEL_JOB_MODEL_H
@@ -16,24 +16,11 @@
 
 namespace dcp {
 
-/** 任务状态。由 Master 管理，Worker 上报推进。 */
-enum class TaskStatus {
-    kPending = 0,   ///< 待分发
-    kRunning = 1,   ///< 执行中
-    kSuccess = 2,   ///< 成功
-    kFailed = 3,    ///< 失败
-    kCanceling = 4, ///< 取消中
-    kCanceled = 5,  ///< 已取消
-};
-
-/** 作业状态。由其下任务状态聚合得出。 */
+/** 作业状态。由 Master 直接管理。 */
 enum class JobStatus {
-    kPending = 0,   ///< 待处理
-    kRunning = 1,   ///< 运行中
-    kSuccess = 2,   ///< 成功
-    kFailed = 3,    ///< 失败
-    kCanceling = 4, ///< 取消中
-    kCanceled = 5,  ///< 已取消
+    kRunning = 0,   ///< 运行中
+    kSuccess = 1,   ///< 成功
+    kFailed = 2,    ///< 失败
 };
 
 /** 统一业务错误码。0=成功；1xxx=请求侧；2xxx=服务侧。 */
@@ -47,7 +34,6 @@ enum class ErrorCode {
     kTimeout = 2003,         ///< 超时
 };
 
-std::string TaskStatusToString(TaskStatus status);
 std::string JobStatusToString(JobStatus status);
 
 }  // namespace dcp

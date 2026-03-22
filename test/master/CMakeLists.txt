@@ -102,29 +102,6 @@ target_link_libraries(dcp_master_scheduler_workflow_test PRIVATE
 
 add_test(NAME dcp_master_scheduler_workflow_test COMMAND dcp_master_scheduler_workflow_test)
 
-# CancelFlowTest - 取消作业流程集成测试
-add_executable(dcp_master_cancel_flow_test
-    integration/CancelFlowTest.cpp
-)
-
-target_include_directories(dcp_master_cancel_flow_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/src/common
-    ${PROJECT_SOURCE_DIR}/src/master
-)
-
-target_include_directories(dcp_master_cancel_flow_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
-
-target_link_libraries(dcp_master_cancel_flow_test PRIVATE
-    dcp_common
-    dcp_master_core
-    GTest::gtest
-    GTest::gtest_main
-)
-
-add_test(NAME dcp_master_cancel_flow_test COMMAND dcp_master_cancel_flow_test)
-
 # MasterHttpServiceTest - HTTP 服务集成测试（从 http 模块合并）
 add_executable(dcp_master_http_service_test
     integration/MasterHttpServiceTest.cpp
@@ -296,7 +273,6 @@ message(STATUS "  - dcp_master_job_runtime_test (unit)")
 message(STATUS "  - dcp_master_algorithm_registry_test (unit)")
 message(STATUS "  - dcp_master_ha_config_test (unit)")
 message(STATUS "  - dcp_master_scheduler_workflow_test (integration)")
-message(STATUS "  - dcp_master_cancel_flow_test (integration)")
 message(STATUS "  - dcp_master_http_service_test (integration)")
 message(STATUS "  - dcp_master_restful_routing_test (integration)")
 message(STATUS "  - dcp_master_circuit_breaker_test (integration)")

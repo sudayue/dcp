@@ -2,8 +2,7 @@
  * @file BellhopPlugin.cpp
  * @brief Bellhop 算法 DCP 插件实现
  *
- * 封装原 BellhopAdapter 的 Execute 逻辑为 C ABI 插件接口，
- * 同时实现 merge 函数用于合并多分片的 TL 结果。
+ * 封装原 BellhopAdapter 的 Execute 逻辑为 C ABI 插件接口。
  */
 
 #include "plugin/DcpPluginApi.h"
@@ -40,7 +39,7 @@ char* AllocResult(const std::string& s, int* outLen) {
     return buf;
 }
 
-std::string GenerateTaskId() {
+std::string GenerateRunId() {
     auto ns = std::chrono::steady_clock::now().time_since_epoch().count();
     std::ostringstream oss;
     oss << "bellhop-" << ns;
@@ -48,7 +47,7 @@ std::string GenerateTaskId() {
 }
 
 int DoCompute(const std::string& inputJson, std::string& outputJson) {
-    std::string taskId = GenerateTaskId();
+    std::string runId = GenerateRunId();
     std::string outputDir = "/tmp/bellhop_output";
 
     std::error_code ec;
@@ -81,7 +80,7 @@ int DoCompute(const std::string& inputJson, std::string& outputJson) {
     pool.reset();
     if (!runOk) return -5;
 
-    std::filesystem::path basePath = std::filesystem::path(outputDir) / taskId;
+    std::filesystem::path basePath = std::filesystem::path(outputDir) / runId;
     try {
         iface.export_result(basePath.string());
     } catch (...) {
@@ -112,10 +111,6 @@ DCP_PLUGIN_EXPORT const char* dcp_plugin_description() {
     return "Bellhop Gaussian beam TL (Transmission Loss) calculator";
 }
 
-DCP_PLUGIN_EXPORT const char* dcp_plugin_merge_policy() {
-    return "CONCAT";
-}
-
 DCP_PLUGIN_EXPORT const char* dcp_plugin_result_extension() {
     return "_tlt.txt";
 }
@@ -141,24 +136,4 @@ DCP_PLUGIN_EXPORT int dcp_plugin_compute(
 
 DCP_PLUGIN_EXPORT void dcp_plugin_free(char* ptr) {
     free(ptr);
-}
-
-DCP_PLUGIN_EXPORT int dcp_plugin_merge(
-    const char** shardResults, int shardCount,
-    char** mergedJson, int* mergedJsonLen) {
-
-    if (!shardResults || shardCount <= 0 || !mergedJson || !mergedJsonLen) return -1;
-
-    try {
-        std::string merged;
-        for (int i = 0; i < shardCount; ++i) {
-            if (shardResults[i]) {
-                merged += shardResults[i];
-            }
-        }
-        *mergedJson = AllocResult(merged, mergedJsonLen);
-        return *mergedJson ? 0 : -100;
-    } catch (const std::exception&) {
-        return -99;
-    }
 }

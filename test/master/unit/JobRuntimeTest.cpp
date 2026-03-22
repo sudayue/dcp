@@ -3,11 +3,9 @@
  * @brief JobRuntime 单元测试
  *
  * 测试 JobRuntime 核心功能，包括：
- * - 作业创建、查询、取消
+ * - 作业创建、查询
  * - Worker 注册、注销
- * - 任务状态迁移
- *
- * JobRuntime 统一管理 Job/Task/Worker 的运行时状态。
+ * - 作业状态迁移
  */
 
 #include <gtest/gtest.h>
@@ -20,8 +18,6 @@
 #include "runtime/JobRuntime.h"
 #include "scheduler.pb.h"
 #include "model/JobModel.h"
-#include "registry/AlgorithmRegistry.h"
-
 namespace dcp {
 
 namespace {
@@ -90,17 +86,17 @@ TEST_F(JobRuntimeTest, CreateJob_Success) {
 
     EXPECT_EQ(response.code(), 0);
     EXPECT_FALSE(response.job_id().empty());
-    EXPECT_EQ(response.status(), "ACCEPTED");
+    EXPECT_EQ(response.status(), "RUNNING");
 }
 
 TEST_F(JobRuntimeTest, CreateJob_EmptyPayload) {
     dcp::v1::SubmitJobResponse response;
     runtime->CreateJob("bellhop-tl", "", &response);
 
-    // 空payload创建作业成功，状态为ACCEPTED
+    // 空payload创建作业成功，状态直接为 RUNNING
     EXPECT_EQ(response.code(), 0);
     EXPECT_FALSE(response.job_id().empty());
-    EXPECT_EQ(response.status(), "ACCEPTED");
+    EXPECT_EQ(response.status(), "RUNNING");
 }
 
 // ==================== QueryJob 测试 ====================
@@ -116,8 +112,8 @@ TEST_F(JobRuntimeTest, QueryJob_Found) {
     EXPECT_EQ(queryResp.code(), 0);
     EXPECT_TRUE(queryResp.found());
     EXPECT_EQ(queryResp.job_id(), submitResp.job_id());
-    EXPECT_EQ(queryResp.status(), "PENDING");
-    EXPECT_EQ(queryResp.task_total(), 1);
+    EXPECT_EQ(queryResp.status(), "RUNNING");
+    EXPECT_EQ(queryResp.progress(), 50.0);
 }
 
 TEST_F(JobRuntimeTest, QueryJob_NotFound) {
@@ -126,47 +122,6 @@ TEST_F(JobRuntimeTest, QueryJob_NotFound) {
 
     EXPECT_EQ(response.code(), static_cast<int>(ErrorCode::kNotFound));
     EXPECT_FALSE(response.found());
-}
-
-// ==================== CancelJob 测试 ====================
-
-TEST_F(JobRuntimeTest, CancelJob_PendingJob) {
-    dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
-    ASSERT_EQ(submitResp.code(), 0);
-
-    dcp::v1::CancelJobResponse cancelResp;
-    runtime->CancelJob(submitResp.job_id(), &cancelResp);
-
-    EXPECT_EQ(cancelResp.code(), 0);
-    EXPECT_TRUE(cancelResp.accepted());
-    EXPECT_EQ(cancelResp.canceled_task_count(), 1);
-    EXPECT_EQ(cancelResp.running_task_count(), 0);
-}
-
-TEST_F(JobRuntimeTest, CancelJob_NotFound) {
-    dcp::v1::CancelJobResponse response;
-    runtime->CancelJob("non-existent-job", &response);
-
-    EXPECT_EQ(response.code(), static_cast<int>(ErrorCode::kNotFound));
-}
-
-TEST_F(JobRuntimeTest, CancelJob_AlreadyTerminal) {
-    dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
-    ASSERT_EQ(submitResp.code(), 0);
-
-    // 第一次取消
-    dcp::v1::CancelJobResponse cancelResp1;
-    runtime->CancelJob(submitResp.job_id(), &cancelResp1);
-    ASSERT_EQ(cancelResp1.code(), 0);
-
-    // 再次取消（已处于终态）
-    dcp::v1::CancelJobResponse cancelResp2;
-    runtime->CancelJob(submitResp.job_id(), &cancelResp2);
-
-    EXPECT_EQ(cancelResp2.code(), static_cast<int>(ErrorCode::kConflict));
-    EXPECT_FALSE(cancelResp2.accepted());
 }
 
 // ==================== RegisterWorker 测试 ====================
@@ -238,123 +193,38 @@ TEST_F(JobRuntimeTest, UnregisterWorker_NotFound) {
     EXPECT_EQ(response.code(), static_cast<int>(ErrorCode::kNotFound));
 }
 
-// ==================== SetTaskRunning 测试 ====================
+// ==================== Job 生命周期测试 ====================
 
-TEST_F(JobRuntimeTest, SetTaskRunning_Success) {
-    // 创建作业
+TEST_F(JobRuntimeTest, CompleteJob_Success) {
     dcp::v1::SubmitJobResponse submitResp;
     runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
-    // 查询获取 taskId
+    runtime->CompleteJob(submitResp.job_id(), true, "/path/to/result.json", "ok");
+
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
-    ASSERT_EQ(queryResp.tasks_size(), 1);
-
-    std::string taskId = queryResp.tasks(0).task_id();
-    EXPECT_EQ(queryResp.tasks(0).status(), "PENDING");
-
-    // 设置为 RUNNING
-    runtime->SetTaskRunning(taskId);
-
-    // 验证状态变更
-    dcp::v1::QueryJobResponse queryResp2;
-    runtime->QueryJob(submitResp.job_id(), &queryResp2);
-    EXPECT_EQ(queryResp2.tasks(0).status(), "RUNNING");
-    EXPECT_EQ(queryResp2.status(), "RUNNING");
+    EXPECT_EQ(queryResp.status(), "SUCCESS");
+    EXPECT_EQ(queryResp.result_ref(), "/path/to/result.json");
+    EXPECT_EQ(queryResp.progress(), 100.0);
 }
 
-TEST_F(JobRuntimeTest, SetTaskRunning_NotPending) {
-    // 创建作业并取消
+TEST_F(JobRuntimeTest, CompleteJob_JobNotFound) {
+    runtime->CompleteJob("non-existent-job", true, "", "ok");
+}
+
+TEST_F(JobRuntimeTest, CompleteJob_AlreadyTerminal) {
     dcp::v1::SubmitJobResponse submitResp;
     runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
-    dcp::v1::CancelJobResponse cancelResp;
-    runtime->CancelJob(submitResp.job_id(), &cancelResp);
-    ASSERT_EQ(cancelResp.code(), 0);
-
-    // 查询获取 taskId
-    dcp::v1::QueryJobResponse queryResp;
-    runtime->QueryJob(submitResp.job_id(), &queryResp);
-    ASSERT_EQ(queryResp.tasks_size(), 1);
-
-    std::string taskId = queryResp.tasks(0).task_id();
-
-    // 尝试设置已取消的任务为 RUNNING（应该无效果）
-    runtime->SetTaskRunning(taskId);
-
-    // 验证状态仍然是 CANCELED
-    dcp::v1::QueryJobResponse queryResp2;
-    runtime->QueryJob(submitResp.job_id(), &queryResp2);
-    EXPECT_EQ(queryResp2.tasks(0).status(), "CANCELED");
-}
-
-// ==================== CompleteTask 测试 ====================
-
-TEST_F(JobRuntimeTest, CompleteTask_Success) {
-    // 创建作业并设置为 RUNNING
-    dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
-    ASSERT_EQ(submitResp.code(), 0);
+    runtime->CompleteJob(submitResp.job_id(), true, "result", "ok");
+    runtime->CompleteJob(submitResp.job_id(), false, "", "should be ignored");
 
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
-    std::string taskId = queryResp.tasks(0).task_id();
-    runtime->SetTaskRunning(taskId);
-
-    // 完成任务成功
-    runtime->CompleteTask(taskId, true, "/path/to/result.json", "ok");
-
-    // 验证作业状态
-    dcp::v1::QueryJobResponse queryResp2;
-    runtime->QueryJob(submitResp.job_id(), &queryResp2);
-    EXPECT_EQ(queryResp2.status(), "SUCCESS");
-    EXPECT_EQ(queryResp2.task_success(), 1);
-}
-
-TEST_F(JobRuntimeTest, CompleteTask_TaskNotFound) {
-    // 完成不存在的任务
-    runtime->CompleteTask("non-existent-task", true, "", "ok");
-    // 应该无崩溃，仅打印警告日志
-}
-
-TEST_F(JobRuntimeTest, CompleteTask_AlreadyTerminal) {
-    // 创建作业并完成
-    dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
-    ASSERT_EQ(submitResp.code(), 0);
-
-    dcp::v1::QueryJobResponse queryResp;
-    runtime->QueryJob(submitResp.job_id(), &queryResp);
-    std::string taskId = queryResp.tasks(0).task_id();
-    runtime->SetTaskRunning(taskId);
-    runtime->CompleteTask(taskId, true, "result", "ok");
-
-    // 再次完成（应该被忽略）
-    runtime->CompleteTask(taskId, false, "", "should be ignored");
-
-    // 验证状态不变
-    dcp::v1::QueryJobResponse queryResp2;
-    runtime->QueryJob(submitResp.job_id(), &queryResp2);
-    EXPECT_EQ(queryResp2.status(), "SUCCESS");
-}
-
-// ==================== AlgorithmRegistry 注入测试 ====================
-
-TEST_F(JobRuntimeTest, SetAlgorithmRegistry_AcceptsNullptr) {
-    // SetAlgorithmRegistry(nullptr) 不应崩溃
-    EXPECT_NO_THROW(runtime->SetAlgorithmRegistry(nullptr));
-}
-
-TEST_F(JobRuntimeTest, SetAlgorithmRegistry_AcceptsRegistry) {
-    AlgorithmRegistry registry;
-    AlgorithmMeta meta;
-    meta.name = "bellhop-tl";
-    meta.resultExtension = "_tlt.txt";
-    registry.Register(meta);
-
-    EXPECT_NO_THROW(runtime->SetAlgorithmRegistry(&registry));
+    EXPECT_EQ(queryResp.status(), "SUCCESS");
+    EXPECT_EQ(queryResp.result_ref(), "result");
 }
 
 }  // namespace dcp

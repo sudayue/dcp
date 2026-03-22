@@ -2,29 +2,21 @@
  * @file JobRuntime.cpp
  * @brief 作业运行时管理实现
  *
- * 统一管理 Job/Task/Worker 的运行时状态。
- *
- * @section job_runtime_impl_design 实现设计
- *
- * - 存储模型：内存存储，使用 unordered_map 快速查找
- * - 并发控制：bthread_rwlock_t 读写锁，支持高并发读
- * - 文件同步：workers.list 文件供 brpc 命名服务使用，健康检查由 BRPC /health 负责
+ * 统一管理 Job/Worker 的运行时状态。
  */
 
 #include "JobRuntime.h"
 
 #include <algorithm>
-#include <cstring>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 
-#include <nlohmann/json.hpp>
 #include <uuid/uuid.h>
 
 #include "bthread/mutex.h"
 #include "bthread/rwlock.h"
 #include "model/JobModel.h"
-#include "registry/AlgorithmRegistry.h"
 #include "utils/log.h"
 
 namespace dcp {
@@ -39,9 +31,18 @@ std::string GenerateUuid() {
     return std::string(buf);
 }
 
-}  // namespace
+double ProgressForStatus(JobStatus status) {
+    switch (status) {
+        case JobStatus::kSuccess:
+        case JobStatus::kFailed:
+            return 100.0;
+        case JobStatus::kRunning:
+        default:
+            return 50.0;
+    }
+}
 
-// ==================== 构造/析构 ====================
+}  // namespace
 
 JobRuntime::JobRuntime() {
     bthread_rwlock_init(&m_jobRwMutex, nullptr);
@@ -53,14 +54,6 @@ JobRuntime::~JobRuntime() {
     bthread_mutex_destroy(&m_workerFileMutex);
 }
 
-/**
- * @brief 初始化
- *
- * 创建 Worker 列表文件和目录。
- *
- * @param workerListPath Worker 列表文件路径
- * @return true 成功，false 失败
- */
 bool JobRuntime::Init(const std::string& workerListPath) {
     m_workerListPath = workerListPath;
 
@@ -69,64 +62,42 @@ bool JobRuntime::Init(const std::string& workerListPath) {
         return false;
     }
 
-    {
-        std::ofstream file(workerListPath, std::ios::app);
-        if (!file.is_open()) {
-            ERRLOG("Failed to create worker list file: %s", workerListPath.c_str());
-            return false;
-        }
+    std::ofstream file(workerListPath, std::ios::app);
+    if (!file.is_open()) {
+        ERRLOG("Failed to create worker list file: %s", workerListPath.c_str());
+        return false;
     }
 
     INFOLOG("JobRuntime initialized: worker_list=%s", workerListPath.c_str());
     return true;
 }
 
-// ==================== Job/Task 操作 ====================
-
-void JobRuntime::CreateJob(
-    const std::string& algorithm,
-    const std::string& payload,
-    dcp::v1::SubmitJobResponse* response) {
-
+void JobRuntime::CreateJob(const std::string& algorithm,
+                           const std::string& payload,
+                           dcp::v1::SubmitJobResponse* response) {
     bthread::RWLockWrGuard lock(m_jobRwMutex);
 
-    const std::string jobId = GenerateUuid();
-    const std::string taskId = GenerateUuid();
-
     JobRecord job;
-    job.jobId = jobId;
+    job.jobId = GenerateUuid();
     job.algorithm = algorithm;
-    job.status = JobStatus::kPending;
-    job.taskSuccess = 0;
-    job.taskFailed = 0;
-    job.taskCanceled = 0;
-    job.resultRef = "";
-    job.taskTotal = 1;
-    job.taskIds.push_back(taskId);
+    job.payloadJson = payload;
+    job.status = JobStatus::kRunning;
+    job.errorCode = 0;
+    job.resultRef.clear();
+    job.message.clear();
 
-    TaskRecord task;
-    task.taskId = taskId;
-    task.jobId = jobId;
-    task.algorithm = algorithm;
-    task.payloadRef = "inline://" + taskId;
-    task.payloadJson = payload;
-    task.status = TaskStatus::kPending;
-    task.errorCode = 0;
-    task.resultRef = "";
-    task.message = "";
-
-    m_taskMap[taskId] = task;
-    m_jobMap[jobId] = job;
+    m_jobMap[job.jobId] = job;
 
     response->set_code(0);
-    response->set_job_id(jobId);
-    response->set_status("ACCEPTED");
+    response->set_message("ok");
+    response->set_job_id(job.jobId);
+    response->set_status(JobStatusToString(job.status));
 }
 
-std::string JobRuntime::GetTaskAlgorithm(const std::string& taskId) const {
+std::string JobRuntime::GetJobAlgorithm(const std::string& jobId) const {
     bthread::RWLockRdGuard lock(m_jobRwMutex);
-    auto iter = m_taskMap.find(taskId);
-    if (iter == m_taskMap.end()) {
+    auto iter = m_jobMap.find(jobId);
+    if (iter == m_jobMap.end()) {
         return "";
     }
     return iter->second.algorithm;
@@ -140,6 +111,7 @@ std::vector<std::pair<std::string, int>> JobRuntime::ListAlgorithms() const {
             algoCounts[algo]++;
         }
     }
+
     std::vector<std::pair<std::string, int>> result;
     result.reserve(algoCounts.size());
     for (const auto& pair : algoCounts) {
@@ -148,240 +120,66 @@ std::vector<std::pair<std::string, int>> JobRuntime::ListAlgorithms() const {
     return result;
 }
 
-/**
- * @brief 查询作业状态
- *
- * 返回作业的详细状态信息，包括任务列表和进度百分比。
- *
- * @param jobId 作业 ID
- * @param[out] response 响应对象
- */
-void JobRuntime::QueryJob(
-    const std::string& jobId,
-    dcp::v1::QueryJobResponse* response) {
-
+void JobRuntime::QueryJob(const std::string& jobId,
+                          dcp::v1::QueryJobResponse* response) {
     bthread::RWLockRdGuard lock(m_jobRwMutex);
 
-    // 查找作业
     auto iter = m_jobMap.find(jobId);
     if (iter == m_jobMap.end()) {
         response->set_code(static_cast<int>(ErrorCode::kNotFound));
         response->set_message("job_id not found");
+        response->set_found(false);
         return;
     }
 
     const JobRecord& job = iter->second;
-
-    // 填充作业基本信息
     response->set_code(0);
+    response->set_message(job.message);
     response->set_found(true);
     response->set_job_id(job.jobId);
     response->set_status(JobStatusToString(job.status));
-    response->set_task_total(job.taskTotal);
-    response->set_task_success(job.taskSuccess);
-    response->set_task_failed(job.taskFailed);
+    response->set_progress(ProgressForStatus(job.status));
     response->set_result_ref(job.resultRef);
-
-    // 计算进度百分比
-    if (job.taskTotal > 0) {
-        response->set_progress(
-            static_cast<double>(job.taskSuccess + job.taskFailed + job.taskCanceled)
-            * 100.0 / static_cast<double>(job.taskTotal));
-    } else {
-        response->set_progress(0.0);
-    }
-
-    // 填充任务列表
-    for (const auto& taskId : job.taskIds) {
-        auto taskIter = m_taskMap.find(taskId);
-        if (taskIter == m_taskMap.end()) continue;
-
-        const TaskRecord& task = taskIter->second;
-        auto* info = response->add_tasks();
-        info->set_task_id(task.taskId);
-        info->set_status(TaskStatusToString(task.status));
-        info->set_result_ref(task.resultRef);
-        info->set_message(task.message);
-    }
 }
 
-/**
- * @brief 取消作业
- *
- * 状态流转：
- * - PENDING 任务 -> CANCELED
- * - RUNNING 任务 -> CANCELING（等待 Worker 确认）
- * - 如果没有 RUNNING 任务，作业直接进入 CANCELED 状态
- *
- * @param jobId 作业 ID
- * @param[out] response 响应对象
- */
-void JobRuntime::CancelJob(
-    const std::string& jobId,
-    dcp::v1::CancelJobResponse* response) {
-
-    bthread::RWLockWrGuard lock(m_jobRwMutex);
-
-    // 查找作业
-    auto jobIter = m_jobMap.find(jobId);
-    if (jobIter == m_jobMap.end()) {
-        response->set_code(static_cast<int>(ErrorCode::kNotFound));
-        response->set_message("job not found");
-        return;
-    }
-
-    JobRecord& job = jobIter->second;
-
-    // 检查作业是否已处于终态
-    if (job.status == JobStatus::kSuccess ||
-        job.status == JobStatus::kFailed ||
-        job.status == JobStatus::kCanceled) {
-        response->set_code(static_cast<int>(ErrorCode::kConflict));
-        response->set_message("job is already in terminal state");
-        response->set_accepted(false);
-        return;
-    }
-
-    // 设置作业状态为取消中
-    job.status = JobStatus::kCanceling;
-    int canceledCount = 0;
-    int runningCount = 0;
-
-    // 遍历任务，更新状态
-    for (const auto& tid : job.taskIds) {
-        auto taskIter = m_taskMap.find(tid);
-        if (taskIter == m_taskMap.end()) continue;
-        TaskRecord& task = taskIter->second;
-        switch (task.status) {
-            case TaskStatus::kPending:
-                // PENDING 任务直接取消
-                task.status = TaskStatus::kCanceled;
-                canceledCount++;
-                break;
-            case TaskStatus::kRunning:
-                // RUNNING 任务需要等待 Worker 确认
-                task.status = TaskStatus::kCanceling;
-                runningCount++;
-                break;
-            default:
-                break;
-        }
-    }
-
-    // 如果没有 RUNNING 任务，作业直接取消
-    if (runningCount == 0) {
-        job.status = JobStatus::kCanceled;
-    }
-
-    // 重新计算作业状态
-    RecalculateJobLocked(jobId);
-
-    // 填充响应
-    response->set_code(0);
-    response->set_accepted(true);
-    response->set_canceled_task_count(canceledCount);
-    response->set_running_task_count(runningCount);
-}
-
-/**
- * @brief 将任务设为 RUNNING 状态
- *
- * 同时将作业状态设为 RUNNING（如果当前是 PENDING）。
- *
- * @param taskId 任务 ID
- */
-void JobRuntime::SetTaskRunning(const std::string& taskId) {
-    bthread::RWLockWrGuard lock(m_jobRwMutex);
-    SetTaskRunningLocked(taskId);
-}
-
-/**
- * @brief SetTaskRunning 的加锁版本
- *
- * @param taskId 任务 ID
- */
-void JobRuntime::SetTaskRunningLocked(const std::string& taskId) {
-    auto taskIter = m_taskMap.find(taskId);
-    if (taskIter == m_taskMap.end()) {
-        WARNLOG("SetTaskRunning: task not found: %s", taskId.c_str());
-        return;
-    }
-
-    TaskRecord& task = taskIter->second;
-    if (task.status != TaskStatus::kPending) {
-        WARNLOG("SetTaskRunning: task is not PENDING: %s", taskId.c_str());
-        return;
-    }
-
-    // 更新任务状态
-    task.status = TaskStatus::kRunning;
-
-    // 如果作业是 PENDING，更新为 RUNNING
-    auto jobIter = m_jobMap.find(task.jobId);
-    if (jobIter != m_jobMap.end() && jobIter->second.status == JobStatus::kPending) {
-        jobIter->second.status = JobStatus::kRunning;
-    }
-
-    INFOLOG("Task set to RUNNING: %s", taskId.c_str());
-}
-
-/**
- * @brief 获取任务的 payload JSON
- *
- * @param taskId 任务 ID
- * @return payload JSON 字符串，任务不存在时返回空字符串
- */
-std::string JobRuntime::GetTaskPayload(const std::string& taskId) const {
+std::string JobRuntime::GetJobPayload(const std::string& jobId) const {
     bthread::RWLockRdGuard lock(m_jobRwMutex);
-    auto iter = m_taskMap.find(taskId);
-    if (iter == m_taskMap.end()) {
+    auto iter = m_jobMap.find(jobId);
+    if (iter == m_jobMap.end()) {
         return "";
     }
     return iter->second.payloadJson;
 }
 
-/**
- * @brief 完成任务并推进状态机
- *
- * 更新任务状态，并重新计算作业状态。
- *
- * @param taskId 任务 ID
- * @param success 是否成功
- * @param resultRef 结果文件引用路径
- * @param message 结果消息或错误信息
- */
-void JobRuntime::CompleteTask(const std::string& taskId,
-                              bool success,
-                              const std::string& resultRef,
-                              const std::string& message) {
+void JobRuntime::CompleteJob(const std::string& jobId,
+                             bool success,
+                             const std::string& resultRef,
+                             const std::string& message) {
     bthread::RWLockWrGuard lock(m_jobRwMutex);
 
-    auto taskIter = m_taskMap.find(taskId);
-    if (taskIter == m_taskMap.end()) {
-        WARNLOG("CompleteTask: task not found: %s", taskId.c_str());
+    auto jobIter = m_jobMap.find(jobId);
+    if (jobIter == m_jobMap.end()) {
+        WARNLOG("CompleteJob: job not found: %s", jobId.c_str());
         return;
     }
 
-    TaskRecord& task = taskIter->second;
-    // 检查任务是否已处于终态
-    if (task.status == TaskStatus::kSuccess || task.status == TaskStatus::kFailed ||
-        task.status == TaskStatus::kCanceled) {
-        return;  // 幂等操作，忽略重复完成
+    JobRecord& job = jobIter->second;
+    if (job.status == JobStatus::kSuccess ||
+        job.status == JobStatus::kFailed) {
+        return;
     }
 
-    // 更新任务状态
     if (success) {
-        task.status = TaskStatus::kSuccess;
-        task.resultRef = resultRef;
-        task.message = message;
+        job.status = JobStatus::kSuccess;
+        job.errorCode = 0;
+        job.resultRef = resultRef;
+        job.message = message;
     } else {
-        task.status = TaskStatus::kFailed;
-        task.errorCode = static_cast<int>(ErrorCode::kInternal);
-        task.message = message;
+        job.status = JobStatus::kFailed;
+        job.errorCode = static_cast<int>(ErrorCode::kInternal);
+        job.resultRef.clear();
+        job.message = message;
     }
-
-    // 重新计算作业状态
-    RecalculateJobLocked(task.jobId);
 }
 
 // ==================== Worker 操作 ====================
@@ -452,76 +250,6 @@ void JobRuntime::UnregisterWorker(
     response->set_message("ok");
     INFOLOG("Worker unregistered: endpoint=%s", endpoint.c_str());
 }
-
-// ==================== 内部方法 ====================
-
-/**
- * @brief 重新计算作业状态
- *
- * 聚合所有任务状态，计算作业的最终状态。
- *
- * 状态计算规则：
- * - 所有任务都完成（SUCCESS/FAILED/CANCELED）-> 作业进入终态
- * - 有 CANCELING 任务或作业状态为 CANCELING -> 作业保持 CANCELING
- * - 有 RUNNING 任务 -> 作业 RUNNING
- * - 否则 -> 作业 PENDING
- *
- * @param jobId 作业 ID
- */
-void JobRuntime::RecalculateJobLocked(const std::string& jobId) {
-    auto jobIter = m_jobMap.find(jobId);
-    if (jobIter == m_jobMap.end()) return;
-
-    JobRecord& job = jobIter->second;
-    int successCount = 0, failedCount = 0, canceledCount = 0;
-    int runningCount = 0, cancelingCount = 0;
-    std::vector<std::string> allResultRefs;
-
-    for (const auto& tid : job.taskIds) {
-        auto taskIter = m_taskMap.find(tid);
-        if (taskIter == m_taskMap.end()) continue;
-        const TaskRecord& task = taskIter->second;
-        switch (task.status) {
-            case TaskStatus::kSuccess:
-                ++successCount;
-                if (!task.resultRef.empty()) {
-                    allResultRefs.push_back(task.resultRef);
-                }
-                break;
-            case TaskStatus::kFailed:    ++failedCount; break;
-            case TaskStatus::kCanceled:  ++canceledCount; break;
-            case TaskStatus::kRunning:   ++runningCount; break;
-            case TaskStatus::kCanceling: ++cancelingCount; break;
-            default: break;
-        }
-    }
-
-    job.taskTotal = static_cast<int>(job.taskIds.size());
-    job.taskSuccess = successCount;
-    job.taskFailed = failedCount;
-    job.taskCanceled = canceledCount;
-    
-
-    int terminalCount = successCount + failedCount + canceledCount;
-    if (job.taskTotal > 0 && terminalCount == job.taskTotal) {
-        if (canceledCount > 0)     job.status = JobStatus::kCanceled;
-        else if (failedCount > 0)  job.status = JobStatus::kFailed;
-        else                       job.status = JobStatus::kSuccess;
-
-        if (job.status == JobStatus::kSuccess) {
-            job.resultRef = allResultRefs.empty() ? "" : allResultRefs.front();
-        }
-        return;
-    }
-
-    if (cancelingCount > 0 || job.status == JobStatus::kCanceling) {
-        job.status = JobStatus::kCanceling;
-        return;
-    }
-
-    job.status = (runningCount > 0) ? JobStatus::kRunning : JobStatus::kPending;
-}
-
 
 // ==================== Worker 文件管理 ====================
 

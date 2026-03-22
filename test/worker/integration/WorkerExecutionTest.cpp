@@ -8,7 +8,7 @@
  * - 作业创建和查询
  *
  * 使用 protobuf 类型接口（dcp::v1::*）。
- * @note 任务执行使用 Push 模式（WorkerServiceImpl.ExecuteTask）
+ * @note 作业执行使用 Push 模式（WorkerServiceImpl.ExecuteJob）
  */
 
 #include <gtest/gtest.h>
@@ -69,12 +69,11 @@ TEST(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
     master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryResponse);
 
     ASSERT_EQ(queryResponse.code(), 0);
-    EXPECT_TRUE(queryResponse.status() == "RUNNING" || queryResponse.status() == "PENDING");
-    // 单任务模式：每个 job 创建一个 task
-    EXPECT_EQ(queryResponse.task_total(), 1);
+    EXPECT_EQ(queryResponse.status(), "RUNNING");
+    EXPECT_EQ(queryResponse.progress(), 50.0);
 }
 
-TEST(WorkerExecutionTest, MultiTaskJobCanBeCreated) {
+TEST(WorkerExecutionTest, JobStartsWithRunningStatus) {
     MasterServiceImpl master(kTestChannelOpts);
     ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
 
@@ -86,8 +85,7 @@ TEST(WorkerExecutionTest, MultiTaskJobCanBeCreated) {
     master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryResponse);
 
     ASSERT_EQ(queryResponse.code(), 0);
-    // 单任务模式：每个 job 创建一个 task
-    EXPECT_EQ(queryResponse.task_total(), 1);
+    EXPECT_EQ(queryResponse.status(), "RUNNING");
 }
 
 // ==================== 错误处理测试 ====================

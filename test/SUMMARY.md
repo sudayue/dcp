@@ -23,9 +23,9 @@
   - 工具函数测试
   - 边界条件测试
   
-- `ModelValidationTest.cpp` (19个测试用例)
-  - TaskStatus/JobStatus 枚举测试（包含 Phase3 CANCELING/CANCELED）
-  - 数据结构字段完整性
+- `ModelValidationTest.cpp`
+  - JobStatus 枚举测试
+  - ErrorCode 合约测试
   - 状态机转换序列验证
 
 **测试结果**: ✅ 全部通过 (2/2)
@@ -81,7 +81,6 @@
 
 #### 5. Master 集成/系统测试
 - [ ] SchedulerWorkflowTest.cpp（调度流程）
-- [ ] CancelFlowTest.cpp（取消流程）
 - [ ] MasterEndToEndTest.cpp（端到端）
 
 **预计**: 约600行代码，15-20个测试用例

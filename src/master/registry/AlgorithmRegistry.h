@@ -3,7 +3,7 @@
  * @brief 算法元数据注册表
  *
  * Master 端维护的轻量级注册表，存储 Worker 注册时上报的算法元数据。
- * JobRuntime::AggregateResults 通过此注册表查询聚合策略和结果文件扩展名，
+ * MasterServiceImpl 在结果落盘时通过此注册表查询结果文件扩展名，
  * 从而完全消除对 PluginLoader 的依赖。
  *
  * 生命周期：由 MasterApp 持有，通过 SetAlgorithmRegistry 注入 JobRuntime。

@@ -2,7 +2,7 @@
  * @file service/MasterServiceImpl.h
  * @brief Master 统一服务实现头文件
  *
- * 同时支持北向 HTTP API 和南向 RPC API，整合作业管理、任务分发、Worker 注册等核心逻辑。
+ * 同时支持北向 HTTP API 和南向 RPC API，整合作业管理、作业分发、Worker 注册等核心逻辑。
  * brpc 的 json2pb 自动完成 JSON 与 protobuf 的双向转换。
  *
  * @see dcp::v1::MasterHttpService
@@ -30,7 +30,7 @@ namespace dcp {
 
 /**
  * @struct DispatchChannelOptions
- * @brief 任务分发 Channel 的配置选项
+ * @brief 作业分发 Channel 的配置选项
  */
 struct DispatchChannelOptions {
     int connectTimeoutMs = 3000;
@@ -86,12 +86,6 @@ public:
         google::protobuf::RpcController* controller,
         const dcp::v1::QueryJobRequest* request,
         dcp::v1::QueryJobResponse* response,
-        google::protobuf::Closure* done) override;
-
-    void CancelJob(
-        google::protobuf::RpcController* controller,
-        const dcp::v1::CancelJobRequest* request,
-        dcp::v1::CancelJobResponse* response,
         google::protobuf::Closure* done) override;
 
     void CleanupResults(
@@ -150,12 +144,11 @@ public:
                    dcp::v1::SubmitJobResponse* response);
 
 private:
-    /** Context for TaskRoutine bthread. Only used inside TaskRoutine; destructor
+    /** Context for JobRoutine bthread. Only used inside JobRoutine; destructor
      *  waits for all bthreads (with timeout), so channel and self are valid for
      *  the lifetime of the bthread. Do not use ctx from other threads or after
      *  MasterServiceImpl destruction. */
-    struct TaskDispatchCtx {
-        std::string taskId;
+    struct JobDispatchCtx {
         std::string jobId;
         std::string payloadJson;
         std::string algorithm;
@@ -165,7 +158,7 @@ private:
 
     bool InitChannel(const std::string& workerFile, const std::string& loadBalancer,
                      const DispatchChannelOptions& opts);
-    static void* TaskRoutine(void* arg);
+    static void* JobRoutine(void* arg);
     bool ValidateInputPayload(const std::string& payload, std::string* errorMsg) const;
 
     bool EnsureAlgorithmChannel(const std::string& algorithm);

@@ -9,7 +9,7 @@ DCP（Distributed Compute Platform）是一个单 Master、多 Worker 架构的�
 ### 核心功能
 
 - **分布式计算**：支持多节点 Worker 水平扩展
-- **容错机制**：支持任务重试、Worker 心跳超时下线、自动故障隔离
+- **容错机制**：支持作业级状态跟踪、Worker 心跳超时下线、自动故障隔离
 - **HTTP API**：RESTful 接口便于系统集成
 
 ### 技术栈
@@ -29,9 +29,9 @@ DCP（Distributed Compute Platform）是一个单 Master、多 Worker 架构的�
 +------------------+          +-----------------------------+
 |   Job Client     | --HTTP-> |           Master           |
 | (HTTP + JSON)    |          | - HTTP Gateway (8710)       |
-+------------------+          | - TaskDispatcher            |
++------------------+          | - JobRuntime                |
                               | - WorkerRegistry            |
-                              | - MasterStore (Memory)     |
+                              | - ResultCleanup             |
                               +-------------+---------------+
                                             ^
                                             | brpc RPC
@@ -39,14 +39,14 @@ DCP（Distributed Compute Platform）是一个单 Master、多 Worker 架构的�
                +---------------+  +---------------+  +---------------+
                |   Worker-1    |  |   Worker-2    |  |   Worker-N    |
                | - Bellhop     |  | - Bellhop     |  | - Bellhop     |
-               | - ExecuteTask |  | - ExecuteTask |  | - ExecuteTask |
+| - ExecuteJob  |  | - ExecuteJob  |  | - ExecuteJob  |
                +---------------+  +---------------+  +---------------+
 ```
 
 ### 角色职责
 
-- **Master**：作业接收、任务分发（Push 模式）、状态管理、HTTP 网关
-- **Worker**：接收任务、Bellhop 执行、结果上报
+- **Master**：作业接收、作业分发（Push 模式）、状态管理、HTTP 网关
+- **Worker**：接收作业、Bellhop 执行、结果返回
 - **协议**：北向 HTTP+JSON，南向 brpc RPC
 
 ## 快速入门
@@ -117,11 +117,11 @@ Content-Type: application/json
   "code": 0,
   "message": "OK",
   "job_id": "550e8400-e29b-41d4-a716-446655440000",
-  "status": "ACCEPTED"
+  "status": "RUNNING"
 }
 ```
 
-### 查询任务状态
+### 查询作业状态
 
 ```bash
 GET /api/v1/jobs/status?job_id={jobId}
@@ -132,14 +132,10 @@ GET /api/v1/jobs/status?job_id={jobId}
 {
   "code": 0,
   "message": "OK",
-  "data": {
-    "job_id": "550e8400-e29b-41d4-a716-446655440000",
-    "status": "RUNNING",
-    "progress": 42,
-    "taskTotal": 100,
-    "taskSuccess": 42,
-    "taskFailed": 0
-  }
+  "job_id": "550e8400-e29b-41d4-a716-446655440000",
+  "status": "RUNNING",
+  "progress": 50,
+  "result_ref": ""
 }
 ```
 
@@ -166,8 +162,8 @@ dcp/
 │   └── http_smoke.sh
 ├── src/
 │   ├── master/            # Master 服务
-│   │   ├── core/           # 核心组件（TaskDispatcher, WorkerRegistry）
-│   │   ├── store/          # 存储层（MasterStore, WorkerStore）
+│   │   ├── runtime/        # JobRuntime、算法注册表、清理逻辑
+│   │   ├── service/        # Master 统一服务实现
 │   │   └── proto/          # HTTP 服务 proto
 │   ├── worker/             # Worker 服务
 │   │   ├── adapter/        # Bellhop 适配器
@@ -202,8 +198,8 @@ dcp/
 
 | 文档 | 说明 |
 |------|------|
-| [系统架构设计](docs/architecture.md) | 架构、接口、数据模型、任务分发 |
-| [用户使用指南](docs/user-guide.md) | 部署、配置、任务提交、排错 |
+| [系统架构设计](docs/architecture.md) | 架构、接口、数据模型、作业分发 |
+| [用户使用指南](docs/user-guide.md) | 部署、配置、作业提交、排错 |
 | [开发者指南](docs/developer-guide.md) | 代码规范、提交规范、测试、构建 |
 | [开发历史归档](docs/history/development-history.md) | Phase 开发历程与重构记录 |
 | [测试体系说明](test/README.md) | 测试目录、运行方式、覆盖率 |

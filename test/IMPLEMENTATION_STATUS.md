@@ -52,12 +52,10 @@ dcp/test/
    - IsOkResponse 判断测试
    - 边界条件测试
 
-2. `common/unit/ModelValidationTest.cpp` (293行)
-   - TaskStatus 所有状态枚举测试（包括 Phase3 的 CANCELING/CANCELED）
+2. `common/unit/ModelValidationTest.cpp`
    - JobStatus 所有状态枚举测试
-   - TaskSnapshot 和 JobSnapshot 字段完整性测试
-   - WorkerSnapshot 字段测试（已移除 QueryWorker/GetOnlineWorkerSnapshots，健康检查由 BRPC /health 负责）
-   - 状态机转换序列验证
+   - ErrorCode 合约测试
+   - 作业状态机转换序列验证
 
 **配置文件**:
 - `common/CMakeLists.txt` - 配置2个单元测试目标
@@ -81,7 +79,6 @@ dcp/test/
 2. `master/unit/MasterServiceTest.cpp` (185行)
    - SubmitJob 参数校验测试
    - QueryJob 委托测试
-   - CancelJob 委托测试
    - RegisterWorker 委托测试
    - RegisterWorker/UnregisterWorker 委托测试
 
@@ -170,12 +167,6 @@ dcp/test/
   - Worker 失联后任务重新分配
   - 优先级队列调度测试
 
-- `master/integration/CancelFlowTest.cpp` (11.0KB)
-  - 取消 PENDING 作业
-  - 取消 RUNNING 作业
-  - 取消已完成作业（验证错误）
-  - 取消后任务状态迁移
-
 - `master/integration/MasterHttpServiceTest.cpp` (15.7KB)
   - HTTP 服务集成测试
   - RESTful API 测试
@@ -187,7 +178,6 @@ dcp/test/
 - `master/system/MasterEndToEndTest.cpp` (14.9KB)
   - HTTP 提交 + RPC 调度 + Worker 执行
   - Bellhop TL 完整计算链路
-  - 取消作业端到端验证
 
 ### ✅ Step 5: Worker 模块测试
 
@@ -360,7 +350,7 @@ bash test/scripts/run_all_tests.sh --module bellhop
 - **BroadcastFlowTest**: 已删除（依赖已移除的 MasterStore/WorkerStore）
 - **bin/build.sh**: BUILD_TESTING=ON，默认编译测试
 - **bin/run_tests.sh**: 移除不存在的 dcp_phase2_test
-- **bin/http_smoke.sh**: 扩展覆盖全部 5 个 HTTP 接口（ListAlgorithms、SubmitJob、QueryJob、CancelJob、CleanupResults）
+- **bin/http_smoke.sh**: 覆盖当前 4 个 HTTP 接口（ListAlgorithms、SubmitJob、QueryJob、CleanupResults）
 - **test_bellhop_tl.py/sh**: check_service 改为使用 /api/v1/algorithms
 - **MasterHttpServiceTest**: 新增 ListAlgorithms、CleanupResults 用例
 - **run_all_tests.sh**: 新增 --http-e2e 参数，测试二进制路径回退逻辑，BUILD_TESTING=ON

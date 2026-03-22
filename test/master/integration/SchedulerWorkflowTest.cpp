@@ -4,9 +4,9 @@
  *
  * 测试 Master 调度流程，包括：
  * - 单 Worker 完整调度流程
- * - 多 Worker 分片任务分配
- * - Worker 失联后任务重新分配
- * - 心跳更新在线状态
+ * - 多 Worker 下的作业调度
+ * - Worker 失联后的状态保持
+ * - Worker 注册并发
  *
  * 【集成测试边界说明】
  * 本测试专注于 MasterService + JobRuntime 多模块协作逻辑：
@@ -29,8 +29,6 @@
 #include "scheduler.pb.h"
 #include "model/JobModel.h"
 
-#include <unordered_set>
-
 namespace dcp {
 namespace {
 
@@ -39,15 +37,6 @@ static constexpr DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 
 std::string GetTestWorkersListPath() {
     return (std::filesystem::temp_directory_path() / "dcp_scheduler_workflow_test_workers.list").string();
-}
-
-std::string GetFirstTaskIdFromService(MasterServiceImpl& master, const std::string& jobId) {
-    dcp::v1::QueryJobResponse queryResp;
-    master.GetJobRuntime()->QueryJob(jobId, &queryResp);
-    if (queryResp.tasks_size() > 0) {
-        return queryResp.tasks(0).task_id();
-    }
-    return "";
 }
 
 }  // anonymous namespace
@@ -68,13 +57,11 @@ TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
     master.RegisterWorker(registerRequest, &registerResponse);
     ASSERT_EQ(registerResponse.code(), 0);
 
-    std::string taskId = GetFirstTaskIdFromService(master, submitResponse.job_id());
-    master.GetJobRuntime()->SetTaskRunning(taskId);
-
     dcp::v1::QueryJobResponse queryResponse;
     master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryResponse);
     ASSERT_EQ(queryResponse.code(), 0);
     EXPECT_EQ(queryResponse.status(), "RUNNING");
+    EXPECT_EQ(queryResponse.progress(), 50.0);
 }
 
 // ==================== 多 Worker 调度测试 ====================
@@ -101,21 +88,15 @@ TEST(SchedulerWorkflowTest, MultipleWorkers_JobDispatch) {
 
     dcp::v1::QueryJobResponse queryResponse;
     master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryResponse);
-    // 单任务模式：每个 job 创建一个 task
-    ASSERT_EQ(queryResponse.tasks_size(), 1);
-
-    master.GetJobRuntime()->SetTaskRunning(queryResponse.tasks(0).task_id());
-
     dcp::v1::QueryJobResponse finalQueryResponse;
     master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &finalQueryResponse);
     ASSERT_EQ(finalQueryResponse.code(), 0);
-    EXPECT_EQ(finalQueryResponse.task_total(), 1);
     EXPECT_EQ(finalQueryResponse.status(), "RUNNING");
 }
 
 // ==================== Worker 失联恢复测试 ====================
 
-TEST(SchedulerWorkflowTest, WorkerOffline_TaskRecovery) {
+TEST(SchedulerWorkflowTest, WorkerOffline_JobRemainsRunning) {
     MasterServiceImpl master(kTestChannelOpts);
     ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
 
@@ -128,14 +109,9 @@ TEST(SchedulerWorkflowTest, WorkerOffline_TaskRecovery) {
     dcp::v1::RegisterWorkerResponse regResp;
     master.RegisterWorker(registerRequest, &regResp);
 
-    dcp::v1::QueryJobResponse queryResp;
-    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryResp);
-
-    master.GetJobRuntime()->SetTaskRunning(queryResp.tasks(0).task_id());
-
     dcp::v1::QueryJobResponse queryRespAfter;
     master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryRespAfter);
-    ASSERT_EQ(queryRespAfter.tasks(0).status(), "RUNNING");
+    ASSERT_EQ(queryRespAfter.status(), "RUNNING");
 
     dcp::v1::RegisterWorkerRequest newRegisterRequest;
     newRegisterRequest.set_endpoint("127.0.0.1:9003");
@@ -165,14 +141,7 @@ TEST(SchedulerWorkflowTest, Concurrent_WorkerRegistration) {
     dcp::v1::QueryJobResponse queryResp;
     master.GetJobRuntime()->QueryJob(submitResp.job_id(), &queryResp);
 
-    // 单任务模式：每个 job 创建一个 task
-    int totalTasksAssigned = 0;
-    for (int i = 0; i < queryResp.tasks_size(); ++i) {
-        master.GetJobRuntime()->SetTaskRunning(queryResp.tasks(i).task_id());
-        totalTasksAssigned++;
-    }
-
-    EXPECT_EQ(totalTasksAssigned, 1);
+    EXPECT_EQ(queryResp.status(), "RUNNING");
 }
 
 }  // namespace dcp

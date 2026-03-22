@@ -326,7 +326,7 @@ curl -X POST http://localhost:8710/api/v1/jobs/submit \
   "code": 0,
   "message": "OK",
   "job_id": "550e8400-e29b-41d4-a716-446655440000",
-  "status": "ACCEPTED"
+  "status": "RUNNING"
 }
 ```
 
@@ -345,26 +345,15 @@ curl "http://localhost:8710/api/v1/jobs/status?job_id=550e8400-e29b-41d4-a716-44
     "job_id": "550e8400-e29b-41d4-a716-446655440000",
     "status": "SUCCESS",
     "progress": 100,
-    "taskTotal": 1,
-    "taskSuccess": 1,
-    "taskFailed": 0,
     "result_ref": "outputs/result_550e8400-e29b-41d4-a716-446655440000.json"
   }
 }
 ```
 
-#### 取消作业
-
-```bash
-curl -X POST http://localhost:8710/api/v1/jobs/cancel \
-  -H "Content-Type: application/json" \
-  -d '{"job_id": "550e8400-e29b-41d4-a716-446655440000"}'
-```
-
 #### 清理过期结果
 
 ```bash
-curl -X POST http://localhost:8710/api/v1/cleanup \
+curl -X POST http://localhost:8710/api/v1/maintenance/cleanup \
   -H "Content-Type: application/json" \
   -d '{"retention_hours": 24}'
 ```
@@ -493,7 +482,7 @@ sudo ufw status
 
 ### 4.3 任务执行问题
 
-#### 问题：任务一直处于 PENDING 状态
+#### 问题：任务一直处于 RUNNING 状态
 
 **可能原因**：
 1. 没有 Worker 在线
