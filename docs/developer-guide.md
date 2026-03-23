@@ -115,8 +115,8 @@ Phase1 -> Phase2 -> Phase3 -> Phase4 -> Phase5 -> Phase6
 | Phase2 | 最小可用闭环 | 已完成 |
 | Phase3 | 调度与容错 | 已完成 |
 | Phase4 | 持久化与恢复 | 已完成 |
-| Phase5 | 多节点稳定与可观测 | 进行中 |
-| Phase6 | 性能优化与发布 | 进行中 |
+| Phase5 | 多节点稳定与可观测 | 已完成 |
+| Phase6 | 性能优化与发布 | 已完成 |
 
 ### 3.2 状态流转
 
@@ -172,20 +172,22 @@ cd build/debug && ctest --output-on-failure
 dcp/
 ├── src/
 │   ├── master/          # Master 服务
-│   │   ├── core/         # 核心组件（TaskDispatcher, WorkerRegistry）
-│   │   ├── store/        # 存储层（MasterStore, WorkerStore）
-│   │   └── proto/        # HTTP 服务 proto 定义
+│   │   ├── runtime/     # JobRuntime（统一管理Job/Worker状态）
+│   │   ├── service/     # MasterServiceImpl（统一HTTP+RPC服务）
+│   │   └── proto/       # HTTP 服务 proto 定义
 │   ├── worker/           # Worker 服务
-│   │   ├── runtime/      # 运行时（WorkerRuntime, WorkerSchedulerClient）
-│   │   ├── service/      # RPC 服务（WorkerServiceImpl）
-│   │   └── adapter/      # 算法适配（BellhopAdapter）
+│   │   ├── runtime/     # WorkerSchedulerClient
+│   │   ├── service/     # WorkerServiceImpl
+│   │   └── WorkerApp.h/cpp  # 应用入口
 │   ├── common/           # 公共模块
-│   │   ├── proto/        # Protobuf 定义（scheduler.proto）
-│   │   ├── model/        # 数据模型（JobModel）
-│   │   ├── error/        # 错误处理（ErrorCode）
-│   │   └── cleanup/      # 结果清理（ResultCleanup）
+│   │   ├── proto/       # Protobuf 定义（scheduler.proto）
+│   │   ├── model/       # 数据模型（JobModel）
+│   │   ├── plugin/      # 插件系统（DcpPluginApi.h, PluginLoader）
+│   │   └── cleanup/     # 结果清理（ResultCleanup）
 │   └── algorithm/        # Bellhop 算法
 │       └── bellhop-ly-main/
+├── plugins/              # 算法插件目录
+│   └── bellhop/          # Bellhop 插件实现
 ├── test/                 # 测试代码
 ├── docs/                 # 文档
 ├── bin/                  # 构建脚本
@@ -193,12 +195,97 @@ dcp/
 ├── scripts/              # 工具脚本
 │   ├── deploy/           # 集群部署
 │   └── release/          # 发布打包
-└── third_party/          # 三方依赖（brpc）
+└── third_party/          # 三方依赖
 ```
 
 ---
 
-## 6. 构建指南
+## 6. 插件开发指南
+
+### 6.1 插件接口
+
+第三方算法插件需实现 `DcpPluginApi.h` 中定义的 C ABI 接口：
+
+```cpp
+// DcpPluginApi.h
+#define DCP_PLUGIN_API_VERSION 1
+
+// 必须实现
+DCP_PLUGIN_EXPORT int dcp_plugin_api_version();        // 返回 API 版本
+DCP_PLUGIN_EXPORT const char* dcp_plugin_name();        // 返回算法名称
+DCP_PLUGIN_EXPORT int dcp_plugin_compute(               // 执行计算
+    const char* inputJson, int inputJsonLen,
+    char** outputJson, int* outputJsonLen);
+DCP_PLUGIN_EXPORT void dcp_plugin_free(char* ptr);      // 释放内存
+
+// 可选实现
+DCP_PLUGIN_EXPORT const char* dcp_plugin_description();      // 算法描述
+DCP_PLUGIN_EXPORT const char* dcp_plugin_result_extension(); // 结果文件扩展名
+```
+
+### 6.2 插件开发示例
+
+```cpp
+#include "DcpPluginApi.h"
+#include <cstdlib>
+#include <cstring>
+
+DCP_PLUGIN_EXPORT int dcp_plugin_api_version() {
+    return DCP_PLUGIN_API_VERSION;
+}
+
+DCP_PLUGIN_EXPORT const char* dcp_plugin_name() {
+    return "my-algorithm";
+}
+
+DCP_PLUGIN_EXPORT int dcp_plugin_compute(
+    const char* inputJson, int inputJsonLen,
+    char** outputJson, int* outputJsonLen) {
+    
+    // 1. 解析输入 JSON
+    // 2. 执行算法计算
+    // 3. 生成输出 JSON
+    
+    std::string result = R"({"status": "success", "data": [...]})";
+    
+    *outputJson = (char*)malloc(result.size() + 1);
+    memcpy(*outputJson, result.c_str(), result.size() + 1);
+    *outputJsonLen = (int)result.size();
+    
+    return 0;  // 0 表示成功
+}
+
+DCP_PLUGIN_EXPORT void dcp_plugin_free(char* ptr) {
+    free(ptr);
+}
+```
+
+### 6.3 插件编译
+
+```cmake
+# CMakeLists.txt
+add_library(my_plugin SHARED MyPlugin.cpp)
+target_include_directories(my_plugin PRIVATE ${DCP_PLUGIN_SDK}/include)
+set_target_properties(my_plugin PROPERTIES
+    PREFIX "lib"
+    OUTPUT_NAME "my_plugin"
+    CXX_VISIBILITY_PRESET hidden
+)
+```
+
+### 6.4 插件部署
+
+```bash
+# 将编译好的 .so 文件放入 Worker 的 plugin_dir 目录
+cp libmy_plugin.so /path/to/worker/plugins/
+
+# Worker 启动时自动加载
+./dcp_worker --plugin_dir=/path/to/worker/plugins
+```
+
+---
+
+## 7. 构建指南
 
 ```bash
 # Debug 构建
@@ -220,4 +307,5 @@ cd build/debug && ctest --output-on-failure
 
 - [系统架构设计](architecture.md)
 - [用户使用指南](user-guide.md)
+- [插件架构设计](plugin-architecture.md)
 - [开发历史归档](history/development-history.md)

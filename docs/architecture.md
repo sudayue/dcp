@@ -26,8 +26,8 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 |      Job Client/API      | --HTTP-> |           Master           |
 |   (HTTP + JSON Request)  |          | - HTTP Gateway (8710)       |
 +--------------------------+          | - JobRuntime                |
-                                      | - WorkerRegistry            |
-                                      | - MasterStore (Memory)     |
+                                      | - MasterServiceImpl         |
+                                      | - PluginLoader              |
                                       +-------------+----------------+
                                                     ^
                                                     | brpc RPC
@@ -36,17 +36,19 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
                      |    Worker-1    |   |    Worker-2    |   |    Worker-N    |
                      | - Register     |   | - Register     |   | - Register     |
                      | - ExecuteJob   |   | - ExecuteJob   |   | - ExecuteJob   |
+                     | - PluginLoader |   | - PluginLoader |   | - PluginLoader |
                      +----------------+   +----------------+   +----------------+
 ```
 
 ### 核心流程
 
-1. Client 使用 HTTP+JSON 向 Master 提交 Job
-2. Worker 启动后向 Master 注册，健康检查由 BRPC /health 负责
-3. Master 通过分发协程使用 Round Robin 策略分发作业给 Worker（Push 模式）
-4. Worker 执行 Bellhop 计算后通过 ReportResult 上报结果
-5. Master 更新任务/作业状态，直至 Job 结束
-6. Client 可随时通过 HTTP 查询作业状态与结果
+1. Client 使用 HTTP+JSON 向 Master 提交 Job（指定 algorithm）
+2. Worker 启动后加载插件，向 Master 注册并上报支持的算法列表
+3. Master 按算法名选择对应的 Channel，通过 brpc RPC 调用 Worker 的 ExecuteJob（Push 模式）
+4. Worker 通过 PluginLoader 调用算法插件执行计算
+5. Worker 执行完成后返回结果给 Master
+6. Master 更新作业状态，存储结果
+7. Client 可随时通过 HTTP 查询作业状态与结果
 
 ---
 
@@ -56,25 +58,26 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 
 | 组件 | 文件 | 职责 |
 |------|------|------|
-| MasterApp | `MasterApp.h/cpp` | 应用生命周期管理，启动 brpc Server，注册 RESTful 路由 |
-| MasterService | `MasterService.h/cpp` | 核心业务编排：参数校验、状态机驱动、调度触发 |
-| MasterHttpServiceImpl | `MasterHttpServiceImpl.h/cpp` | HTTP 传输层适配：JSON 解析、统一响应输出 |
-| SchedulerServiceImpl | `SchedulerServiceImpl.h/cpp` | 南向 RPC 服务：Worker 注册、结果上报 |
-| JobDispatch | `service/MasterServiceImpl.h/cpp` | 作业分发：启动 bthread 并通过 brpc Channel 调用 Worker 的 ExecuteJob |
-| WorkerRegistry | `core/WorkerRegistry.h/cpp` | Worker 注册表：管理 `workers.list` 文件供 brpc `file://` 命名服务使用 |
-| RetryPolicy | `core/RetryPolicy.h/cpp` | 重试策略：指数退避 |
-| MasterStore | `store/MasterStore.h/cpp` | Job/Task 内存态存储与状态机迁移 |
-| WorkerStore | `store/WorkerStore.h/cpp` | Worker 注册信息存储 |
+| MasterApp | `MasterApp.h/cpp` | 应用生命周期管理，启动 brpc Server，初始化 JobRuntime |
+| MasterServiceImpl | `service/MasterServiceImpl.h/cpp` | 统一服务实现：HTTP RESTful 路由 + RPC 服务（Worker 注册、作业分发） |
+| JobRuntime | `runtime/JobRuntime.h/cpp` | 核心：统一管理 Job/Worker 运行时状态，Worker 列表文件维护，算法路由 |
 
 ### 3.2 Worker
 
 | 组件 | 文件 | 职责 |
 |------|------|------|
-| WorkerApp | `WorkerApp.h/cpp` | 应用生命周期：注册、RPC Server 启动 |
-| WorkerRuntime | `runtime/WorkerRuntime.h/cpp` | 运行时核心：bthread 协程执行任务、并发控制 |
-| WorkerServiceImpl | `service/WorkerServiceImpl.h/cpp` | RPC 服务：接收 Master 推送的 ExecuteJob 请求 |
-| WorkerSchedulerClient | `runtime/WorkerSchedulerClient.h/cpp` | 与 Master 通信的调度客户端 |
-| BellhopAdapter | `adapter/BellhopAdapter.h/cpp` | Bellhop 算法适配：JSON 解析、执行、TL 结果导出 |
+| WorkerApp | `WorkerApp.h/cpp` | 应用生命周期：插件加载、注册、RPC Server 启动 |
+| WorkerServiceImpl | `service/WorkerServiceImpl.h/cpp` | RPC 服务：接收 Master 推送的 ExecuteJob 请求，调用插件执行 |
+| WorkerSchedulerClient | `runtime/WorkerSchedulerClient.h/cpp` | 与 Master 通信的调度客户端（注册/注销） |
+| PluginLoader | `common/plugin/PluginLoader.h/cpp` | 算法插件加载器：扫描 .so 文件，dlopen 加载，调用插件计算 |
+
+### 3.3 公共模块
+
+| 组件 | 文件 | 职责 |
+|------|------|------|
+| DcpPluginApi | `common/plugin/DcpPluginApi.h` | 插件 C ABI 接口定义，第三方算法需实现此接口 |
+| ResultCleanup | `common/cleanup/ResultCleanup.h/cpp` | 结果文件清理：按保留时间清理过期结果 |
+| JobModel | `common/model/JobModel.h` | Job 数据模型定义 |
 
 ---
 
@@ -82,22 +85,81 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 
 ### 4.1 北向接口（HTTP API）
 
-基于 `MasterHttp.proto` 定义，通过 brpc RESTful 映射：
-
 | 接口 | 方法 | 说明 |
 |------|------|------|
 | `/api/v1/jobs/submit` | POST | 提交作业（algorithm 在 Body 中指定） |
-| `/api/v1/jobs/status` | GET | 查询作业状态（job_id 通过 query 或 body） |
+| `/api/v1/jobs/status` | GET | 查询作业状态（job_id 通过 query 参数指定） |
+| `/api/v1/algorithms` | GET | 查询可用算法列表及对应的 Worker 数量 |
 | `/api/v1/maintenance/cleanup` | POST | 清理过期结果文件 |
 
-通用响应格式：
+#### 4.1.1 提交作业
 
+**请求**：
+```bash
+POST /api/v1/jobs/submit
+Content-Type: application/json
+
+{
+  "algorithm": "bellhop-tl",
+  "input_payload": "{ ... }"  // 算法输入 JSON 字符串
+}
+```
+
+**响应**：
 ```json
 {
   "code": 0,
   "message": "OK",
   "job_id": "550e8400-e29b-41d4-a716-446655440000",
   "status": "RUNNING"
+}
+```
+
+#### 4.1.2 查询作业状态
+
+**请求**：
+```bash
+GET /api/v1/jobs/status?job_id=550e8400-e29b-41d4-a716-446655440000
+```
+
+**响应**（成功 - 结果存文件）：
+```json
+{
+  "code": 0,
+  "message": "OK",
+  "job_id": "550e8400-e29b-41d4-a716-446655440000",
+  "status": "SUCCESS",
+  "result_ref": "outputs/result_550e8400...json"
+}
+```
+
+**响应**（成功 - 结果存原始数据）：
+```json
+{
+  "code": 0,
+  "message": "OK",
+  "job_id": "550e8400-e29b-41d4-a716-446655440000",
+  "status": "SUCCESS",
+  "result_data": { ... }
+}
+```
+
+#### 4.1.3 查询算法列表
+
+**请求**：
+```bash
+GET /api/v1/algorithms
+```
+
+**响应**：
+```json
+{
+  "code": 0,
+  "message": "OK",
+  "algorithms": [
+    {"name": "bellhop-tl", "worker_count": 3},
+    {"name": "kraken-nm", "worker_count": 2}
+  ]
 }
 ```
 
@@ -109,15 +171,14 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 
 | 接口 | 说明 |
 |------|------|
-| RegisterWorker | Worker 注册，Master 将 endpoint 写入 `workers.list` |
+| RegisterWorker | Worker 注册，Master 将 endpoint 写入 `workers.{algorithm}.list`，上报 `supported_algorithms` |
 | UnregisterWorker | Worker 主动注销 |
-| ReportResult | 上报任务执行结果 |
 
 **WorkerService**（Master -> Worker）：
 
 | 接口 | 说明 |
 |------|------|
-| ExecuteJob | Master 主动推送作业给 Worker 执行 |
+| ExecuteJob | Master 主动推送作业给 Worker 执行，Worker 调用插件计算并返回结果 |
 
 ### 4.3 错误码
 
@@ -142,38 +203,45 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台，�
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | jobId | string | 作业唯一标识（UUID） |
-| status | JobStatus | 作业状态 |
-| progress | double | 进度百分比 [0, 100] |
-| resultRef | string | 结果数据引用 |
+| algorithm | string | 算法名称（如 "bellhop-tl"） |
+| state | JobState | 作业状态（kRunning/kFailed/kRef/kData） |
+| payloadJson | string | 输入 JSON |
+| result | string | 结果（文件路径或原始数据） |
+| message | string | 结果消息或错误信息 |
 
 **Worker**：
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | endpoint | string | Worker 端点地址（唯一标识） |
+| supported_algorithms | [string] | 支持的算法列表 |
 
-健康检查由 BRPC 内置 `/health` 接口负责，`workers.list` 仅在 Register/Unregister 时更新。
+健康检查由 BRPC 内置 `/health` 接口负责，`workers.{algorithm}.list` 仅在 Register/Unregister 时更新。
 
 ### 5.2 Job 状态机
 
 ```
-RUNNING ──→ SUCCESS
-        └──→ FAILED
+RUNNING ──→ kFailed (失败)
+         ├──→ kRef (成功，结果存文件路径)
+         └──→ kData (成功，结果存原始数据)
 ```
 
 状态说明：
 
-| 状态 | 含义 |
-|------|------|
-| RUNNING | 执行中：作业已创建并等待/正在 Worker 上执行 |
-| SUCCESS | 成功：作业执行成功 |
-| FAILED | 失败：作业执行失败 |
+| 内部状态 | 对外显示 | 含义 |
+|----------|----------|------|
+| kRunning | RUNNING | 执行中：作业已创建并正在 Worker 上执行 |
+| kFailed | FAILED | 失败：作业执行失败 |
+| kRef | SUCCESS | 成功：结果存储在文件中，返回文件路径 |
+| kData | SUCCESS | 成功：结果直接返回原始数据 |
 
 ### 5.3 Job 状态转移规则
 
-- 创建后立即为 `RUNNING`
-- 执行成功后转为 `SUCCESS`
-- 执行失败后转为 `FAILED`
+- 创建后立即为 `kRunning`（对外显示 RUNNING）
+- 执行失败后转为 `kFailed`（对外显示 FAILED）
+- 执行成功后根据插件返回：
+  - 转为 `kRef`：结果存储在文件中，`result` 字段为文件路径
+  - 转为 `kData`：结果直接返回，`result` 字段为原始 JSON 数据
 
 ---
 
@@ -350,26 +418,87 @@ BellhopAdapter 负责将 DCP 任务负载转换为 Bellhop 输入并执行计算
 dcp/
 ├── src/
 │   ├── master/              # Master 服务
-│   │   ├── runtime/          # JobRuntime、算法路由、状态机
-│   │   ├── store/            # 存储层（MasterStore, WorkerStore, ShardPolicy）
+│   │   ├── runtime/          # JobRuntime（统一管理Job/Worker状态）
+│   │   ├── service/          # MasterServiceImpl（统一HTTP+RPC服务）
 │   │   └── proto/            # HTTP 服务 proto 定义
 │   ├── worker/               # Worker 服务
-│   │   ├── runtime/          # 运行时（WorkerRuntime, WorkerSchedulerClient）
-│   │   ├── service/          # RPC 服务（WorkerServiceImpl）
-│   │   └── adapter/          # 算法适配（BellhopAdapter）
+│   │   ├── runtime/          # WorkerSchedulerClient
+│   │   ├── service/          # WorkerServiceImpl
+│   │   └── WorkerApp.h/cpp   # 应用入口
 │   ├── common/               # 公共模块
 │   │   ├── proto/            # Protobuf 定义（scheduler.proto）
 │   │   ├── model/            # 数据模型（JobModel）
-│   │   ├── error/            # 错误处理（ErrorCode）
-│   │   └── cleanup/          # 结果清理（ResultCleanup）
+│   │   ├── plugin/           # 插件系统（DcpPluginApi.h, PluginLoader）
+│   │   ├── cleanup/          # 结果清理（ResultCleanup）
+│   │   └── service/          # 公共服务
 │   └── algorithm/            # Bellhop 算法
 │       └── bellhop-ly-main/  # Bellhop 高斯束计算库
+├── plugins/                  # 算法插件目录
+│   └── bellhop/              # Bellhop 插件实现
+│       ├── BellhopPlugin.cpp
+│       └── CMakeLists.txt
 ├── test/                     # 测试代码
 ├── docs/                     # 文档
 ├── bin/                      # 构建脚本
 ├── config/                   # 配置文件
+│   ├── master.conf           # Master gflags 配置
+│   ├── worker.conf           # Worker gflags 配置
+│   ├── workers.list          # 兜底 Worker 列表
+│   └── workers.{algorithm}.list  # 按算法分组的 Worker 列表
 ├── scripts/                  # 工具脚本
 │   ├── deploy/               # 集群部署脚本
 │   └── release/              # 发布打包脚本
-└── third_party/              # 三方依赖（brpc）
+└── third_party/              # 三方依赖
 ```
+
+---
+
+## 10. 插件化架构
+
+### 10.1 设计目标
+
+- 框架不解析任何算法参数（输入 JSON 透传给插件）
+- 框架不感知输出结构（结果 JSON 由插件生成）
+- 插件通过纯 C ABI 接口交互，无 C++ ABI 风险
+- Master 按算法名维护独立 Channel，精确路由到支持目标算法的 Worker
+
+### 10.2 插件接口
+
+第三方算法需实现 `DcpPluginApi.h` 定义的接口：
+
+| 函数 | 必须/可选 | 说明 |
+|------|----------|------|
+| `dcp_plugin_api_version()` | 必须 | 返回 API 版本号，版本不匹配时框架拒绝加载 |
+| `dcp_plugin_name()` | 必须 | 返回算法名称（如 "bellhop-tl"），作为注册 key |
+| `dcp_plugin_compute(input, output)` | 必须 | 核心计算：接收 JSON，返回 JSON |
+| `dcp_plugin_free(ptr)` | 必须 | 释放插件分配的内存 |
+| `dcp_plugin_description()` | 可选 | 返回算法描述 |
+| `dcp_plugin_result_extension()` | 可选 | 返回结果文件扩展名，为空则结果不落盘 |
+
+### 10.3 插件加载流程
+
+1. Worker 启动时扫描 `plugin_dir` 下所有 `.so` 文件
+2. `dlopen` 加载，`dlsym` 获取函数指针
+3. 校验 `dcp_plugin_api_version()` 返回值
+4. 按 `dcp_plugin_name()` 注册到 PluginLoader 内部 map
+5. Worker 注册时上报 `supported_algorithms` 列表给 Master
+
+### 10.4 算法路由机制
+
+```
+Client 请求 (algorithm="bellhop-tl")
+    │
+    v
+Master: GetChannelForAlgorithm("bellhop-tl")
+    │
+    v
+选择 workers.bellhop-tl.list 对应的 Channel
+    │
+    v
+brpc file:// 命名服务自动选择 Worker
+    │
+    v
+Worker: PluginLoader.Compute("bellhop-tl", inputJson)
+```
+
+每个算法维护独立的 `workers.{algorithm}.list` 文件，brpc `file://` 命名服务自动监控文件变化，实现动态负载均衡。

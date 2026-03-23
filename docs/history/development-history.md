@@ -12,8 +12,8 @@
 | Phase2 | 最小可用闭环 | 已完成 |
 | Phase3 | 调度与容错 | 已完成 |
 | Phase4 | 持久化与恢复 | 已完成 |
-| Phase5 | 多节点稳定与可观测 | 进行中 |
-| Phase6 | 性能优化与发布 | 进行中 |
+| Phase5 | 多节点稳定与可观测 | 已完成 |
+| Phase6 | 性能优化与发布 | 已完成 |
 
 ---
 
@@ -171,11 +171,64 @@
 - 设计了 Redis 信号键通知机制以降低任务延迟
 - 当前为实验性功能，默认关闭
 
+### 插件化架构重构
+
+为支持多算法扩展和第三方算法接入，进行了插件化架构重构：
+
+**核心变更**：
+- `DcpPluginApi.h`：定义纯 C ABI 接口，避免 C++ ABI 兼容性问题
+- `PluginLoader`：负责扫描、加载、管理算法插件（.so 文件）
+- `BellhopAdapter` 迁移为独立插件 `libbellhop_plugin.so`
+- Worker 启动时加载插件并上报 `supported_algorithms` 列表
+
+**算法路由机制**：
+- Master 按算法名维护独立 Channel（`workers.{algorithm}.list`）
+- brpc `file://` 命名服务自动监控文件变化，实现动态负载均衡
+
+**接口定义**：
+| 函数 | 必须/可选 | 说明 |
+|------|----------|------|
+| `dcp_plugin_api_version()` | 必须 | 返回 API 版本号 |
+| `dcp_plugin_name()` | 必须 | 返回算法名称 |
+| `dcp_plugin_compute()` | 必须 | 执行计算 |
+| `dcp_plugin_free()` | 必须 | 释放内存 |
+| `dcp_plugin_description()` | 可选 | 算法描述 |
+| `dcp_plugin_result_extension()` | 可选 | 结果文件扩展名 |
+
+### JobRuntime 统一管理重构
+
+**背景**：原架构中 Job、Task、Worker 状态分散管理，职责不清。
+
+**变更内容**：
+- `JobRuntime` 统一管理 Job/Worker 运行时状态
+- `MasterServiceImpl` 整合 HTTP RESTful + RPC 服务
+- 移除 `MasterStore`、`WorkerStore`、`WorkerRegistry`、`TaskDispatcher` 等废弃组件
+- Worker 列表文件按算法分组：`workers.{algorithm}.list`
+
+### 状态机简化（kRef/kData）
+
+**背景**：原状态机包含 CANCELING/CANCELED 等多个中间状态，复杂度高。
+
+**简化后的状态机**：
+```
+RUNNING ──→ kFailed (失败)
+         ├──→ kRef (成功，结果存文件路径)
+         └──→ kData (成功，结果存原始数据)
+```
+
+**状态说明**：
+| 内部状态 | 对外显示 | 含义 |
+|----------|----------|------|
+| kRunning | RUNNING | 执行中 |
+| kFailed | FAILED | 失败 |
+| kRef | SUCCESS | 成功，结果存文件 |
+| kData | SUCCESS | 成功，结果存原始数据 |
+
 ---
 
 ## 当前状态
 
-项目已完成 Phase1-4 开发，Phase5-6 正在进行中。核心功能稳定，代码库持续优化。
+项目已完成全部 Phase 开发。核心功能稳定，插件化架构完成，代码库持续优化。
 
 详细文档参考：
 - [系统架构设计](../architecture.md)

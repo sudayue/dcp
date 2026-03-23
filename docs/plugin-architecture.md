@@ -102,6 +102,7 @@ worker-all/plugins/libkraken_plugin.so
 | 函数 | 说明 |
 |------|------|
 | `dcp_plugin_description()` | 算法描述（用于日志/管理界面） |
+| `dcp_plugin_result_extension()` | 结果文件扩展名（如 "_tlt.txt"），返回非空则结果落盘，返回 NULL 或空则结果不落盘 |
 
 ### 4.3 接口定义
 
@@ -120,6 +121,7 @@ DCP_PLUGIN_EXPORT int  dcp_plugin_compute(
 DCP_PLUGIN_EXPORT void dcp_plugin_free(char* ptr);
 
 DCP_PLUGIN_EXPORT const char* dcp_plugin_description();
+DCP_PLUGIN_EXPORT const char* dcp_plugin_result_extension();
 
 #endif
 ```
@@ -320,6 +322,8 @@ dcp-plugin-sdk/
 
 ## 11. 文件变更汇总
 
+**状态**: 已完成
+
 ### 新增文件
 
 | 文件 | 说明 |
@@ -364,24 +368,26 @@ dcp-plugin-sdk/
 
 ## 12. 实施阶段
 
+**状态**: 全部完成
+
 ```
-阶段 0: 设计文档（本文档）
+阶段 0: 设计文档（本文档）     ✅ 已完成
     |
     v
-阶段 1: DcpPluginApi.h + PluginLoader
+阶段 1: DcpPluginApi.h + PluginLoader  ✅ 已完成
     |         \
     v          v
 阶段 2       阶段 5
-WorkerApp     Bellhop 插件 .so
+WorkerApp     Bellhop 插件 .so          ✅ 已完成
 解耦           |
   |   \        v
   v    v    阶段 6
-阶段3  阶段4  bellhop_core 转 third_party
+阶段3  阶段4  bellhop_core 转 third_party  ✅ 已完成
 通用   合并+     |
 分片   算法路由   |
   |    |        |
   v    v        v
-    阶段 7: 清理废弃代码
+阶段 7: 清理废弃代码              ✅ 已完成
 ```
 
-阶段 1/2/5 可并行推进，阶段 3/4 依赖阶段 2 完成，阶段 7 最后收尾。
+所有阶段均已实施完成。

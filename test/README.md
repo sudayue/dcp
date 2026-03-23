@@ -15,7 +15,7 @@ dcp/test/
 │   ├── fixtures/    # 测试数据
 │   └── CMakeLists.txt
 ├── master/         # Master 模块测试
-│   ├── unit/        # MasterService, HighAvailabilityConfig, JobRuntime, TaskDispatcher(待补充)
+│   ├── unit/        # MasterService, HighAvailabilityConfig, JobRuntime(待补充)
 │   ├── integration/ # SchedulerWorkflow, MasterHttpService, RestfulRouting, CircuitBreaker
 │   ├── system/      # MasterEndToEnd, HighAvailabilityEndToEnd
 │   ├── fixtures/    # 测试数据
@@ -149,7 +149,6 @@ bash scripts/run_all_tests.sh --coverage
 
 ### ⏳ Master 核心组件测试 (待创建)
 - [ ] `JobRuntimeTest.cpp` - JobRuntime 单元测试（**P0 优先级**）
-- [ ] `TaskDispatcherTest.cpp` - TaskDispatcher 单元测试（**P0 优先级**）
 
 ### ⏳ Worker 核心组件测试 (待创建)
 - [x] `WorkerSchedulerClientTest.cpp` - WorkerSchedulerClient 单元测试

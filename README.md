@@ -30,16 +30,16 @@ DCP（Distributed Compute Platform）是一个单 Master、多 Worker 架构的�
 |   Job Client     | --HTTP-> |           Master           |
 | (HTTP + JSON)    |          | - HTTP Gateway (8710)       |
 +------------------+          | - JobRuntime                |
-                              | - WorkerRegistry            |
-                              | - ResultCleanup             |
+                              | - MasterServiceImpl         |
+                              | - PluginLoader              |
                               +-------------+---------------+
                                             ^
                                             | brpc RPC
                                             v
                +---------------+  +---------------+  +---------------+
                |   Worker-1    |  |   Worker-2    |  |   Worker-N    |
-               | - Bellhop     |  | - Bellhop     |  | - Bellhop     |
-| - ExecuteJob  |  | - ExecuteJob  |  | - ExecuteJob  |
+               | - PluginLoader|  | - PluginLoader|  | - PluginLoader|
+               | - ExecuteJob  |  | - ExecuteJob  |  | - ExecuteJob  |
                +---------------+  +---------------+  +---------------+
 ```
 
@@ -162,19 +162,22 @@ dcp/
 │   └── http_smoke.sh
 ├── src/
 │   ├── master/            # Master 服务
-│   │   ├── runtime/        # JobRuntime、算法注册表、清理逻辑
-│   │   ├── service/        # Master 统一服务实现
+│   │   ├── runtime/        # JobRuntime（统一管理Job/Worker状态）
+│   │   ├── service/        # MasterServiceImpl（统一HTTP+RPC服务）
 │   │   └── proto/          # HTTP 服务 proto
 │   ├── worker/             # Worker 服务
-│   │   ├── adapter/        # Bellhop 适配器
-│   │   ├── runtime/        # Worker 运行时
-│   │   └── service/        # RPC 服务
+│   │   ├── runtime/        # WorkerSchedulerClient
+│   │   ├── service/        # WorkerServiceImpl
+│   │   └── WorkerApp.h/cpp  # 应用入口
 │   ├── common/             # 公共模块
 │   │   ├── proto/          # protobuf 定义
 │   │   ├── model/          # 数据模型
-│   │   └── error/          # 错误处理
+│   │   ├── plugin/         # 插件系统（DcpPluginApi.h, PluginLoader）
+│   │   └── cleanup/        # 结果清理
 │   └── algorithm/          # Bellhop 算法库
 │       └── bellhop-ly-main/
+├── plugins/                # 算法插件目录
+│   └── bellhop/            # Bellhop 插件实现
 ├── docs/                   # 文档
 │   ├── architecture.md     # 系统架构设计
 │   ├── user-guide.md       # 用户使用指南
@@ -212,8 +215,8 @@ dcp/
 | Phase2 | 最小可用闭环 | 已完成 |
 | Phase3 | 调度与容错 | 已完成 |
 | Phase4 | 持久化与恢复 | 已完成 |
-| Phase5 | 多节点稳定与可观测 | 进行中 |
-| Phase6 | 性能优化与发布 | 进行中 |
+| Phase5 | 多节点稳定与可观测 | 已完成 |
+| Phase6 | 性能优化与发布 | 已完成 |
 
 ## 许可证
 
