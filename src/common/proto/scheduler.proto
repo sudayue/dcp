@@ -57,7 +57,10 @@ message QueryJobResponse {
     string job_id = 4;
     string status = 5;
     double progress = 6;
-    string result_ref = 7;
+    oneof result {
+        string result_ref = 7;   // 落盘时返回文件路径
+        bytes result_data = 8;   // 不落盘时返回原始数据
+    }
 }
 
 // ==================== Worker 相关 ====================
@@ -65,7 +68,6 @@ message QueryJobResponse {
 message RegisterWorkerRequest {
     string endpoint = 1;
     repeated string supported_algorithms = 2;
-    repeated AlgorithmInfo algorithm_meta = 3;  // 算法元数据（文件扩展名等）
 }
 
 message RegisterWorkerResponse {
@@ -96,6 +98,7 @@ message ExecuteJobResponse {
     string message = 2;
     bool success = 3;
     bytes result_data = 6;
+    optional string result_filename = 7;  // 设置时表示需要落盘
 }
 
 // ==================== 算法查询 ====================
@@ -105,7 +108,6 @@ message ListAlgorithmsRequest {}
 message AlgorithmInfo {
     string name = 1;
     int32 worker_count = 2;
-    string result_extension = 3;  // "_tlt.txt" / ".json"
 }
 
 message ListAlgorithmsResponse {

@@ -94,11 +94,6 @@ bool MasterApp::Start() {
         return false;
     }
 
-    // 注入 AlgorithmRegistry：
-    // - MasterServiceImpl::RegisterWorker 调用时填充算法元数据
-    // - JobRoutine 落盘结果时查询结果文件扩展名
-    m_masterServiceImpl->SetAlgorithmRegistry(&m_algorithmRegistry);
-
     // 注册统一服务（同时支持 HTTP 和 RPC）
     // brpc 会根据 kRestfulMapping 自动路由 HTTP 请求
     if (m_server->AddService(m_masterServiceImpl.get(), brpc::SERVER_DOESNT_OWN_SERVICE, kRestfulMapping, true) != 0) {

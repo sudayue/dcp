@@ -20,7 +20,6 @@
 #include <brpc/channel.h>
 
 #include "MasterHttp.pb.h"
-#include "registry/AlgorithmRegistry.h"
 #include "runtime/JobRuntime.h"
 #include "scheduler.pb.h"
 #include "service/WorkerSchedulerApi.h"
@@ -128,12 +127,6 @@ public:
     JobRuntime* GetJobRuntime() { return m_jobRuntime.get(); }
 
     /**
-     * @brief 设置算法元数据注册表（由 MasterApp 注入，RegisterWorker 时填充）
-     * @param registry 注册表指针，生命周期由 MasterApp 管理
-     */
-    void SetAlgorithmRegistry(AlgorithmRegistry* registry) { m_algorithmRegistry = registry; }
-
-    /**
      * @brief 提交作业（供测试和直接调用）
      * @param algorithm 算法名称，必填
      * @param inputPayload 作业输入 JSON
@@ -170,7 +163,6 @@ private:
     DispatchChannelOptions m_channelOpts;
     std::atomic<int> m_runningBthreads{0};
     ResultCleanup m_resultCleanup;
-    AlgorithmRegistry* m_algorithmRegistry = nullptr;  ///< 算法元数据注册表（非拥有）
 };
 
 }  // namespace dcp

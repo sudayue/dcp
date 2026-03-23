@@ -31,12 +31,13 @@ std::string GenerateUuid() {
     return std::string(buf);
 }
 
-double ProgressForStatus(JobStatus status) {
-    switch (status) {
-        case JobStatus::kSuccess:
-        case JobStatus::kFailed:
+double ProgressForState(JobState state) {
+    switch (state) {
+        case JobState::kRef:
+        case JobState::kData:
+        case JobState::kFailed:
             return 100.0;
-        case JobStatus::kRunning:
+        case JobState::kRunning:
         default:
             return 50.0;
     }
@@ -81,17 +82,16 @@ void JobRuntime::CreateJob(const std::string& algorithm,
     job.jobId = GenerateUuid();
     job.algorithm = algorithm;
     job.payloadJson = payload;
-    job.status = JobStatus::kRunning;
-    job.errorCode = 0;
-    job.resultRef.clear();
+    job.state = JobState::kRunning;
     job.message.clear();
+    job.result.clear();
 
     m_jobMap[job.jobId] = job;
 
     response->set_code(0);
     response->set_message("ok");
     response->set_job_id(job.jobId);
-    response->set_status(JobStatusToString(job.status));
+    response->set_status(JobStateToString(job.state));
 }
 
 std::string JobRuntime::GetJobAlgorithm(const std::string& jobId) const {
@@ -137,9 +137,21 @@ void JobRuntime::QueryJob(const std::string& jobId,
     response->set_message(job.message);
     response->set_found(true);
     response->set_job_id(job.jobId);
-    response->set_status(JobStatusToString(job.status));
-    response->set_progress(ProgressForStatus(job.status));
-    response->set_result_ref(job.resultRef);
+    response->set_status(JobStateToString(job.state));
+    response->set_progress(ProgressForState(job.state));
+
+    // 根据 JobState 设置 oneof result
+    switch (job.state) {
+        case JobState::kRef:
+            response->set_result_ref(job.result);
+            break;
+        case JobState::kData:
+            response->set_result_data(job.result);
+            break;
+        default:
+            // kRunning/kFailed 无结果
+            break;
+    }
 }
 
 std::string JobRuntime::GetJobPayload(const std::string& jobId) const {
@@ -151,35 +163,36 @@ std::string JobRuntime::GetJobPayload(const std::string& jobId) const {
     return iter->second.payloadJson;
 }
 
-void JobRuntime::CompleteJob(const std::string& jobId,
-                             bool success,
-                             const std::string& resultRef,
-                             const std::string& message) {
+void JobRuntime::SetJobResult(const std::string& jobId,
+                               JobState state,
+                               const std::string& result,
+                               const std::string& message) {
     bthread::RWLockWrGuard lock(m_jobRwMutex);
 
     auto jobIter = m_jobMap.find(jobId);
     if (jobIter == m_jobMap.end()) {
-        WARNLOG("CompleteJob: job not found: %s", jobId.c_str());
+        WARNLOG("SetJobResult: job not found: %s", jobId.c_str());
         return;
     }
 
     JobRecord& job = jobIter->second;
-    if (job.status == JobStatus::kSuccess ||
-        job.status == JobStatus::kFailed) {
+    // 只允许从 kRunning 转换到终态
+    if (job.state != JobState::kRunning) {
+        WARNLOG("SetJobResult: job already completed: %s", jobId.c_str());
         return;
     }
 
-    if (success) {
-        job.status = JobStatus::kSuccess;
-        job.errorCode = 0;
-        job.resultRef = resultRef;
-        job.message = message;
-    } else {
-        job.status = JobStatus::kFailed;
-        job.errorCode = static_cast<int>(ErrorCode::kInternal);
-        job.resultRef.clear();
-        job.message = message;
+    // 验证状态只能是终态
+    if (state == JobState::kRunning) {
+        WARNLOG("SetJobResult: cannot set to kRunning: %s", jobId.c_str());
+        return;
     }
+
+    job.state = state;
+    job.result = result;
+    job.message = message;
+
+    INFOLOG("Job completed: id=%s, state=%s", jobId.c_str(), JobStateToString(state));
 }
 
 // ==================== Worker 操作 ====================

@@ -20,7 +20,6 @@
 #include <nlohmann/json.hpp>
 
 #include "model/JobModel.h"
-#include "registry/AlgorithmRegistry.h"
 #include "utils/log.h"
 
 namespace dcp {
@@ -176,27 +175,28 @@ void* MasterServiceImpl::JobRoutine(void* arg) {
     stub.ExecuteJob(&cntl, &req, &resp, nullptr);
 
     bool ok = !cntl.Failed() && resp.success();
-    std::string resultRef;
 
     if (ok && !resp.result_data().empty()) {
-        std::string dir = FLAGS_master_output_dir + "/" + ctx->jobId;
-        std::filesystem::create_directories(dir);
-
-        auto* reg = ctx->self->m_algorithmRegistry;
-        std::string ext = reg ? reg->Get(ctx->algorithm).resultExtension : ".json";
-        resultRef = dir + "/result" + ext;
-
-        std::ofstream ofs(resultRef, std::ios::binary);
-        ofs.write(resp.result_data().data(),
-                  static_cast<std::streamsize>(resp.result_data().size()));
-        
-        // 转换为绝对路径（规范化，去掉 ./ 和 ../）
-        resultRef = std::filesystem::weakly_canonical(resultRef).string();
+        if (resp.has_result_filename()) {
+            // 落盘
+            std::string dir = FLAGS_master_output_dir + "/" + ctx->jobId;
+            std::filesystem::create_directories(dir);
+            std::string resultRef = dir + "/" + resp.result_filename();
+            
+            std::ofstream ofs(resultRef, std::ios::binary);
+            ofs.write(resp.result_data().data(),
+                      static_cast<std::streamsize>(resp.result_data().size()));
+            
+            resultRef = std::filesystem::weakly_canonical(resultRef).string();
+            ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kRef, resultRef, "ok");
+        } else {
+            // 不落盘
+            ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kData, resp.result_data(), "ok");
+        }
+    } else if (!ok) {
+        std::string errorMsg = cntl.Failed() ? cntl.ErrorText() : resp.message();
+        ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed, "", errorMsg);
     }
-
-    ctx->self->m_jobRuntime->CompleteJob(
-        ctx->jobId, ok, resultRef,
-        ok ? resp.message() : cntl.ErrorText());
 
     ctx->self->m_runningBthreads.fetch_sub(1);
     return nullptr;
@@ -253,7 +253,7 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
     if (bthread_start_background(&tid, nullptr, &MasterServiceImpl::JobRoutine, ctx) != 0) {
         m_runningBthreads.fetch_sub(1);
         delete ctx;
-        m_jobRuntime->CompleteJob(jobId, false, "", "failed to start dispatch bthread");
+        m_jobRuntime->SetJobResult(jobId, JobState::kFailed, "", "failed to start dispatch bthread");
     }
 }
 
@@ -269,20 +269,6 @@ void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& req
     m_jobRuntime->RegisterWorker(request, response);
 
     if (response->code() == 0) {
-        // 填充 AlgorithmRegistry：从 algorithm_meta 字段提取结果扩展名
-        if (m_algorithmRegistry) {
-            for (const auto& meta : request.algorithm_meta()) {
-                AlgorithmMeta regMeta;
-                regMeta.name = meta.name();
-                regMeta.resultExtension = meta.result_extension().empty()
-                    ? ".json" : meta.result_extension();
-                m_algorithmRegistry->Register(regMeta);
-                INFOLOG("Registered algorithm meta: %s (ext=%s)",
-                        regMeta.name.c_str(),
-                        regMeta.resultExtension.c_str());
-            }
-        }
-
         // Create per-algorithm channels for newly registered algorithms
         for (int i = 0; i < request.supported_algorithms_size(); ++i) {
             EnsureAlgorithmChannel(request.supported_algorithms(i));
@@ -415,7 +401,7 @@ void MasterServiceImpl::Calculate(
     if (bthread_start_background(&tid, nullptr, &MasterServiceImpl::JobRoutine, ctx) != 0) {
         m_runningBthreads.fetch_sub(1);
         delete ctx;
-        m_jobRuntime->CompleteJob(jobId, false, "", "failed to start dispatch bthread");
+        m_jobRuntime->SetJobResult(jobId, JobState::kFailed, "", "failed to start dispatch bthread");
     }
 
     // 等待完成

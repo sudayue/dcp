@@ -195,12 +195,12 @@ TEST_F(JobRuntimeTest, UnregisterWorker_NotFound) {
 
 // ==================== Job 生命周期测试 ====================
 
-TEST_F(JobRuntimeTest, CompleteJob_Success) {
+TEST_F(JobRuntimeTest, SetJobResult_Success_Ref) {
     dcp::v1::SubmitJobResponse submitResp;
     runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
-    runtime->CompleteJob(submitResp.job_id(), true, "/path/to/result.json", "ok");
+    runtime->SetJobResult(submitResp.job_id(), JobState::kRef, "/path/to/result.json", "ok");
 
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
@@ -209,17 +209,44 @@ TEST_F(JobRuntimeTest, CompleteJob_Success) {
     EXPECT_EQ(queryResp.progress(), 100.0);
 }
 
-TEST_F(JobRuntimeTest, CompleteJob_JobNotFound) {
-    runtime->CompleteJob("non-existent-job", true, "", "ok");
-}
-
-TEST_F(JobRuntimeTest, CompleteJob_AlreadyTerminal) {
+TEST_F(JobRuntimeTest, SetJobResult_Success_Data) {
     dcp::v1::SubmitJobResponse submitResp;
     runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
-    runtime->CompleteJob(submitResp.job_id(), true, "result", "ok");
-    runtime->CompleteJob(submitResp.job_id(), false, "", "should be ignored");
+    runtime->SetJobResult(submitResp.job_id(), JobState::kData, R"({"key":"value"})", "ok");
+
+    dcp::v1::QueryJobResponse queryResp;
+    runtime->QueryJob(submitResp.job_id(), &queryResp);
+    EXPECT_EQ(queryResp.status(), "SUCCESS");
+    EXPECT_EQ(queryResp.result_data(), R"({"key":"value"})");
+    EXPECT_EQ(queryResp.progress(), 100.0);
+}
+
+TEST_F(JobRuntimeTest, SetJobResult_Failed) {
+    dcp::v1::SubmitJobResponse submitResp;
+    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
+    ASSERT_EQ(submitResp.code(), 0);
+
+    runtime->SetJobResult(submitResp.job_id(), JobState::kFailed, "", "error message");
+
+    dcp::v1::QueryJobResponse queryResp;
+    runtime->QueryJob(submitResp.job_id(), &queryResp);
+    EXPECT_EQ(queryResp.status(), "FAILED");
+    EXPECT_EQ(queryResp.progress(), 100.0);
+}
+
+TEST_F(JobRuntimeTest, SetJobResult_JobNotFound) {
+    runtime->SetJobResult("non-existent-job", JobState::kFailed, "", "ok");
+}
+
+TEST_F(JobRuntimeTest, SetJobResult_AlreadyTerminal) {
+    dcp::v1::SubmitJobResponse submitResp;
+    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
+    ASSERT_EQ(submitResp.code(), 0);
+
+    runtime->SetJobResult(submitResp.job_id(), JobState::kRef, "result", "ok");
+    runtime->SetJobResult(submitResp.job_id(), JobState::kFailed, "", "should be ignored");
 
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);

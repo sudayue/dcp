@@ -140,7 +140,8 @@ SMOKE_TESTS="dcp_smoke_test"
 COMMON_TESTS="dcp_common_model_validation_test dcp_common_plugin_loader_test"
 
 # Master 模块单元测试
-MASTER_UNIT_TESTS="dcp_master_service_test dcp_master_ha_config_test dcp_master_job_runtime_test dcp_master_algorithm_registry_test"
+# 注：AlgorithmRegistryTest 在 common 模块中作为 dcp_common_plugin_loader_test 的一部分测试
+MASTER_UNIT_TESTS="dcp_master_service_test dcp_master_ha_config_test dcp_master_job_runtime_test"
 
 # Master 模块集成测试
 MASTER_INTEGRATION_TESTS="dcp_master_scheduler_workflow_test dcp_master_http_service_test dcp_master_restful_routing_test dcp_master_circuit_breaker_test"

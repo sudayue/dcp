@@ -79,6 +79,13 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
         response->set_message("ok");
         response->set_success(true);
         response->set_result_data(std::move(outputJson));
+        
+        // 根据算法决定是否落盘
+        std::string ext = m_pluginLoader->GetResultExtension(algorithm);
+        if (!ext.empty()) {
+            // 构造文件名：result + 扩展名
+            response->set_result_filename("result" + ext);
+        }
     } else {
         ERRLOG("Plugin compute failed: algorithm=%s, rc=%d", algorithm.c_str(), rc);
         response->set_code(1);

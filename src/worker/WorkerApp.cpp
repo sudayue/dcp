@@ -108,16 +108,11 @@ bool WorkerApp::Start() {
         return false;
     }
 
-    // 步骤 4：注册 Worker，上报已加载的算法列表及结果文件元数据
+    // 步骤 4：注册 Worker，上报已加载的算法列表
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint(m_workerEndpoint);
     for (const auto& algo : m_pluginLoader.ListAlgorithms()) {
         regReq.add_supported_algorithms(algo);
-
-        // 上报算法元数据：当前仅使用结果文件扩展名
-        auto* meta = regReq.add_algorithm_meta();
-        meta->set_name(algo);
-        meta->set_result_extension(m_pluginLoader.GetResultExtension(algo));
     }
     dcp::v1::RegisterWorkerResponse regResp;
     m_schedulerClient.RegisterWorker(regReq, &regResp);

@@ -36,6 +36,39 @@
 namespace dcp {
 
 /**
+ * @enum JobState
+ * @brief 作业状态枚举
+ *
+ * 统一表达作业全生命周期状态。
+ */
+enum class JobState {
+    kRunning,   ///< 运行中
+    kFailed,    ///< 失败
+    kRef,       ///< 成功，result存文件路径
+    kData       ///< 成功，result存原始数据
+};
+
+/**
+ * @brief JobState 转字符串
+ */
+inline const char* JobStateToString(JobState state) {
+    switch (state) {
+        case JobState::kRunning: return "RUNNING";
+        case JobState::kFailed: return "FAILED";
+        case JobState::kRef: return "SUCCESS";
+        case JobState::kData: return "SUCCESS";
+        default: return "UNKNOWN";
+    }
+}
+
+/**
+ * @brief JobState 是否为成功状态
+ */
+inline bool IsJobSuccess(JobState state) {
+    return state == JobState::kRef || state == JobState::kData;
+}
+
+/**
  * @class JobRuntime
  * @brief 作业运行时管理器
  *
@@ -116,19 +149,19 @@ public:
     std::string GetJobPayload(const std::string& jobId) const;
 
     /**
-     * @brief 完成作业并推进状态机
+     * @brief 设置作业结果
      *
-     * 由 MasterService 在收到 Worker 响应后调用，更新作业状态。
+     * 由 MasterService 在收到 Worker 响应后调用，更新作业状态和结果。
      *
      * @param jobId 作业 ID
-     * @param success 是否成功
-     * @param resultRef 结果文件引用路径
+     * @param state 作业终态（kFailed/kRef/kData）
+     * @param result 结果数据或文件路径
      * @param message 结果消息或错误信息
      */
-    void CompleteJob(const std::string& jobId,
-                     bool success,
-                     const std::string& resultRef,
-                     const std::string& message);
+    void SetJobResult(const std::string& jobId,
+                      JobState state,
+                      const std::string& result,
+                      const std::string& message);
 
     /// @}
 
@@ -169,13 +202,12 @@ private:
      * 存储作业的运行时信息。
      */
     struct JobRecord {
-        std::string jobId;       ///< 作业唯一标识（UUID）
-        std::string algorithm;   ///< 算法名称
-        std::string payloadJson; ///< 输入 JSON
-        JobStatus status = JobStatus::kRunning;  ///< 作业状态
-        int errorCode = 0;       ///< 错误码，0 表示无错误
-        std::string resultRef;   ///< 结果文件路径
-        std::string message;     ///< 结果消息或错误信息
+        std::string jobId;                      ///< 作业唯一标识（UUID）
+        std::string algorithm;                  ///< 算法名称
+        std::string payloadJson;                ///< 输入 JSON
+        JobState state = JobState::kRunning;    ///< 作业状态
+        std::string message;                    ///< 结果消息或错误信息
+        std::string result;                     ///< 结果（路径或数据）
     };
 
     // ==================== 内部方法 ====================
