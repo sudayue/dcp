@@ -136,13 +136,13 @@ std::vector<std::string> PluginLoader::ListAlgorithms() const {
 
 std::string PluginLoader::GetResultExtension(const std::string& name) const {
     auto it = m_plugins.find(name);
-    if (it == m_plugins.end()) return ".json";
+    if (it == m_plugins.end()) return "";
     const PluginHandle& ph = it->second;
     if (ph.resultExtensionFn) {
         const char* ext = ph.resultExtensionFn();
         if (ext && ext[0] != '\0') return std::string(ext);
     }
-    return ".json";
+    return "";
 }
 
 }  // namespace dcp

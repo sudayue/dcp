@@ -64,9 +64,10 @@ DCP_PLUGIN_EXPORT const char* dcp_plugin_description();
  * @brief （可选）返回算法结果文件扩展名
  *
  * Worker 在 ExecuteJob 时读取，通过 result_filename 字段返回给 Master。
- * Master 据此决定结果是否落盘及文件命名。
+ * - 返回非空字符串（如 "_tlt.txt"）：结果落盘，文件名为 result + 扩展名
+ * - 返回 NULL 或空字符串：结果不落盘，直接返回原始数据
  *
- * @return 文件扩展名字符串，如 "_tlt.txt" 或 ".json"，未实现时框架默认 ".json"
+ * @return 文件扩展名字符串，未实现时框架默认返回空（不落盘）
  */
 DCP_PLUGIN_EXPORT const char* dcp_plugin_result_extension();
 

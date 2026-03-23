@@ -72,10 +72,10 @@ TEST(PluginLoaderTest, Compute_PluginNotFound) {
 
 TEST(PluginLoaderTest, GetResultExtension_PluginNotFound_ReturnsDefault) {
     PluginLoader loader;
-    // 未加载任何插件时，返回框架默认扩展名
-    EXPECT_EQ(loader.GetResultExtension("bellhop-tl"), ".json");
-    EXPECT_EQ(loader.GetResultExtension("unknown"), ".json");
-    EXPECT_EQ(loader.GetResultExtension(""), ".json");
+    // 未加载任何插件时，返回空字符串（表示不落盘）
+    EXPECT_EQ(loader.GetResultExtension("bellhop-tl"), "");
+    EXPECT_EQ(loader.GetResultExtension("unknown"), "");
+    EXPECT_EQ(loader.GetResultExtension(""), "");
 }
 
 }  // namespace dcp
