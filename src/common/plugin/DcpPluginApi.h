@@ -63,8 +63,8 @@ DCP_PLUGIN_EXPORT const char* dcp_plugin_description();
 /**
  * @brief （可选）返回算法结果文件扩展名
  *
- * Worker 启动时读取，随 RegisterWorkerRequest 上报给 Master。
- * Master 据此为结果文件命名，无需硬编码算法名称判断。
+ * Worker 在 ExecuteJob 时读取，通过 result_filename 字段返回给 Master。
+ * Master 据此决定结果是否落盘及文件命名。
  *
  * @return 文件扩展名字符串，如 "_tlt.txt" 或 ".json"，未实现时框架默认 ".json"
  */
