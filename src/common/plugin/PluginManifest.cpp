@@ -1,0 +1,133 @@
+/**
+ * @file PluginManifest.cpp
+ * @brief 插件包 manifest 解析实现
+ */
+
+#include "PluginManifest.h"
+
+#include <filesystem>
+
+#include <yaml-cpp/yaml.h>
+
+namespace dcp {
+namespace {
+
+bool ParseManifest(const std::filesystem::path& manifestPath,
+                   PluginManifest* manifest,
+                   std::string* error) {
+    YAML::Node root;
+    try {
+        root = YAML::LoadFile(manifestPath.string());
+    } catch (const std::exception& ex) {
+        *error = ex.what();
+        return false;
+    }
+
+    auto requireString = [&](const char* key, std::string* out) -> bool {
+        if (!root[key] || !root[key].IsScalar()) {
+            *error = std::string("missing or invalid field: ") + key;
+            return false;
+        }
+        *out = root[key].as<std::string>();
+        return !out->empty();
+    };
+
+    if (!requireString("plugin_id", &manifest->pluginId) ||
+        !requireString("plugin_version", &manifest->pluginVersion) ||
+        !requireString("display_name", &manifest->displayName) ||
+        !requireString("entry", &manifest->entry)) {
+        if (error->empty()) {
+            *error = "required manifest field is empty";
+        }
+        return false;
+    }
+
+    if (!root["protocol_version"] || !root["protocol_version"].IsScalar()) {
+        *error = "missing or invalid field: protocol_version";
+        return false;
+    }
+    manifest->protocolVersion = root["protocol_version"].as<int>();
+
+    if (!root["algorithms"] || !root["algorithms"].IsSequence() || root["algorithms"].size() == 0) {
+        *error = "missing or invalid field: algorithms";
+        return false;
+    }
+    manifest->algorithms.clear();
+    for (const auto& node : root["algorithms"]) {
+        manifest->algorithms.push_back(node.as<std::string>());
+    }
+
+    if (root["default_timeout_ms"]) {
+        manifest->defaultTimeoutMs = root["default_timeout_ms"].as<int>();
+    }
+    if (root["enabled"]) {
+        manifest->enabled = root["enabled"].as<bool>();
+    }
+    return true;
+}
+
+}  // namespace
+
+bool LoadPluginManifest(const std::string& packageDir, PluginManifest* manifest, std::string* error) {
+    if (manifest == nullptr || error == nullptr) return false;
+
+    const std::filesystem::path dir(packageDir);
+    const std::filesystem::path manifestPath = dir / "plugin.yaml";
+    if (!std::filesystem::exists(manifestPath)) {
+        *error = "plugin.yaml not found";
+        return false;
+    }
+
+    PluginManifest parsed;
+    if (!ParseManifest(manifestPath, &parsed, error)) {
+        return false;
+    }
+
+    parsed.packageDir = std::filesystem::weakly_canonical(dir).string();
+    parsed.entryPath = (dir / parsed.entry).string();
+    if (!std::filesystem::exists(parsed.entryPath)) {
+        *error = "plugin entry not found: " + parsed.entryPath;
+        return false;
+    }
+
+    *manifest = parsed;
+    return true;
+}
+
+std::vector<PluginManifest> DiscoverPluginManifests(const std::string& pluginRootDir,
+                                                    std::vector<std::string>* errors) {
+    std::vector<PluginManifest> manifests;
+    const std::filesystem::path root(pluginRootDir);
+    if (!std::filesystem::exists(root)) {
+        if (errors != nullptr) {
+            errors->push_back("plugin root dir not found: " + pluginRootDir);
+        }
+        return manifests;
+    }
+
+    std::vector<std::filesystem::path> candidates;
+    if (std::filesystem::exists(root / "plugin.yaml")) {
+        candidates.push_back(root);
+    } else {
+        for (const auto& entry : std::filesystem::directory_iterator(root)) {
+            if (entry.is_directory() && std::filesystem::exists(entry.path() / "plugin.yaml")) {
+                candidates.push_back(entry.path());
+            }
+        }
+    }
+
+    for (const auto& candidate : candidates) {
+        PluginManifest manifest;
+        std::string error;
+        if (LoadPluginManifest(candidate.string(), &manifest, &error)) {
+            if (manifest.enabled) {
+                manifests.push_back(manifest);
+            }
+        } else if (errors != nullptr) {
+            errors->push_back(candidate.string() + ": " + error);
+        }
+    }
+    return manifests;
+}
+
+}  // namespace dcp

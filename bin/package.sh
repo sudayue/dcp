@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # DCP 打包脚本
-# 生成可独立部署的 package 目录，包含 Master、Worker 及所有依赖
+# 生成可独立部署的 package 目录，包含 Master、Worker、插件包及依赖
 #
 # 使用方法: ./bin/package.sh [debug|release]
 #
@@ -42,7 +42,7 @@ usage() {
 Usage:
   bin/package.sh [debug|release]
 
-生成可独立部署的 package 目录，包含所有依赖库和配置文件。
+生成可独立部署的 package 目录，包含所有依赖库、配置文件和插件包。
 
 输出目录:
   package/
@@ -54,7 +54,7 @@ Usage:
   └── worker/
       ├── bin/dcp_worker          # Worker 可执行文件
       ├── lib/                    # 依赖库
-      ├── plugins/                # 算法插件
+      ├── plugins/                # 插件包目录
       ├── config/                 # 配置文件
       └── run.sh                  # 启动脚本
 USAGE
@@ -85,8 +85,12 @@ check_binaries() {
         missing+=("dcp_worker")
     fi
     
-    if [[ ! -f "${BUILD_DIR}/plugins/bellhop/libbellhop_plugin.so" ]]; then
-        missing+=("libbellhop_plugin.so")
+    if [[ ! -x "${BUILD_DIR}/plugins/bellhop/bin/dcp_plugin_bellhop" ]]; then
+        missing+=("dcp_plugin_bellhop")
+    fi
+
+    if [[ ! -f "${BUILD_DIR}/plugins/bellhop/plugin.yaml" ]]; then
+        missing+=("plugins/bellhop/plugin.yaml")
     fi
     
     if [[ ! -f "${BUILD_DIR}/src/algorithm/libbellhop_core.so" ]]; then
@@ -215,11 +219,12 @@ package_worker() {
     fi
     
     # 复制插件
-    mkdir -p "${dest_dir}/plugins/bellhop"
-    cp "${BUILD_DIR}/plugins/bellhop/libbellhop_plugin.so" "${dest_dir}/plugins/bellhop/"
+    mkdir -p "${dest_dir}/plugins/bellhop/bin"
+    cp "${BUILD_DIR}/plugins/bellhop/plugin.yaml" "${dest_dir}/plugins/bellhop/"
+    cp "${BUILD_DIR}/plugins/bellhop/bin/dcp_plugin_bellhop" "${dest_dir}/plugins/bellhop/bin/"
     
     # 复制插件依赖
-    copy_dependencies "${BUILD_DIR}/plugins/bellhop/libbellhop_plugin.so" "${dest_dir}/lib"
+    copy_dependencies "${BUILD_DIR}/plugins/bellhop/bin/dcp_plugin_bellhop" "${dest_dir}/lib"
     
     # 复制配置文件
     cp "${ROOT_DIR}/config/worker.conf" "${dest_dir}/config/"
@@ -234,7 +239,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # 设置库路径（包含插件目录）
-export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib:${SCRIPT_DIR}/plugins/bellhop:${LD_LIBRARY_PATH:-}"
+export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib:${SCRIPT_DIR}/plugins/bellhop/bin:${LD_LIBRARY_PATH:-}"
 
 # 默认参数
 MASTER_ENDPOINT="${DCP_MASTER_ENDPOINT:-127.0.0.1:8710}"

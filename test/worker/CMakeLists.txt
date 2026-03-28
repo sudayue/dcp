@@ -2,7 +2,7 @@
 # 测试 Worker 模块：BellhopAdapter, WorkerSchedulerClient
 
 # ==================== 单元测试 ====================
-# 注：BellhopAdapter 已迁移为插件，相关测试见 dcp_common_plugin_loader_test
+# 注：Worker 执行逻辑通过 PluginRuntime 抽象进行单测
 
 # WorkerSchedulerClientTest - Worker 调度客户端单元测试
 add_executable(dcp_worker_scheduler_client_test
@@ -28,6 +28,31 @@ target_link_libraries(dcp_worker_scheduler_client_test PRIVATE
 )
 
 add_test(NAME dcp_worker_scheduler_client_test COMMAND dcp_worker_scheduler_client_test)
+
+# WorkerServiceImplTest - Worker 插件运行时调用单元测试
+add_executable(dcp_worker_service_impl_test
+    unit/WorkerServiceImplTest.cpp
+)
+
+target_include_directories(dcp_worker_service_impl_test PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/common
+    ${PROJECT_SOURCE_DIR}/src/worker
+    ${PROJECT_SOURCE_DIR}/src/master
+)
+
+target_include_directories(dcp_worker_service_impl_test SYSTEM PRIVATE
+    ${DCP_THIRD_PARTY_INCLUDE}
+)
+
+target_link_libraries(dcp_worker_service_impl_test PRIVATE
+    dcp_common
+    dcp_worker_core
+    dcp_master_core
+    GTest::gtest
+    GTest::gtest_main
+)
+
+add_test(NAME dcp_worker_service_impl_test COMMAND dcp_worker_service_impl_test)
 
 # ==================== 集成测试 ====================
 
@@ -67,4 +92,5 @@ add_test(NAME dcp_worker_execution_test COMMAND dcp_worker_execution_test)
 
 message(STATUS "Worker module tests configured:")
 message(STATUS "  - dcp_worker_scheduler_client_test (unit)")
+message(STATUS "  - dcp_worker_service_impl_test (unit)")
 message(STATUS "  - dcp_worker_execution_test (integration)")

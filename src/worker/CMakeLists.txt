@@ -1,5 +1,5 @@
 # worker 使用 dcp_common 编译的 RPC 桩代码，并通过 brpc 发起/接收 RPC 调用。
-# 算法通过 PluginLoader 动态加载 .so 插件，不再直接链接 bellhop_core。
+# 算法通过 brpc 插件进程执行，worker 维护插件运行时与路由映射。
 find_package(Protobuf REQUIRED)
 
 # worker 核心逻辑沉淀为静态库，便于单测复用任务执行链路。
@@ -24,9 +24,8 @@ target_include_directories(dcp_worker_core
         ${Protobuf_INCLUDE_DIRS}
 )
 
-# bellhop_core 不再直接链接（通过插件 .so 间接依赖）
-# dl 用于 PluginLoader 的 dlopen/dlsym
-target_link_libraries(dcp_worker_core PUBLIC dcp_common dcp_master_core gflags ${DCP_BRPC_LIB} ${Protobuf_LIBRARIES} dl)
+# bellhop_core 不直接链接到 worker，算法执行通过独立插件进程完成。
+target_link_libraries(dcp_worker_core PUBLIC dcp_common dcp_master_core gflags ${DCP_BRPC_LIB} ${Protobuf_LIBRARIES})
 
 target_compile_options(dcp_worker_core PRIVATE -Wno-error)
 

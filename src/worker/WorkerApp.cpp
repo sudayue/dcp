@@ -6,7 +6,7 @@
  *
  * @section worker_app_impl_flow 启动流程
  *
- * 1. 构造 WorkerApp：创建 PluginLoader、WorkerSchedulerClient
+ * 1. 构造 WorkerApp：创建 PluginRuntimeManager、WorkerSchedulerClient
  * 2. Start()：加载插件，连接 Master，注册 Worker，启动 RPC Server
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
  * 4. Stop()：注销 Worker，停止 RPC Server
@@ -47,7 +47,7 @@ WorkerApp::WorkerApp(const Options& options)
       m_outputDir(options.outputDir),
       m_pluginDir(options.pluginDir),
       m_stopTimeoutMs(options.stopTimeoutMs),
-      m_pluginLoader(),
+      m_pluginRuntime(),
       m_schedulerClient(),
       m_rpcServer(),
       m_workerService() {
@@ -73,7 +73,7 @@ WorkerApp::WorkerApp(
       m_outputDir("./outputs"),
       m_pluginDir("./plugins"),
       m_stopTimeoutMs(5000),
-      m_pluginLoader(),
+      m_pluginRuntime(),
       m_schedulerClient(),
       m_rpcServer(),
       m_workerService() {
@@ -98,7 +98,7 @@ bool WorkerApp::Start() {
     }
 
     // 步骤 2：加载插件目录（进程启动时一次性加载，必须在注册前完成）
-    if (!m_pluginLoader.LoadFromDirectory(m_pluginDir)) {
+    if (!m_pluginRuntime.LoadFromDirectory(m_pluginDir)) {
         ERRLOG("Failed to load plugins from: %s", m_pluginDir.c_str());
         return false;
     }
@@ -111,7 +111,7 @@ bool WorkerApp::Start() {
     // 步骤 4：注册 Worker，上报已加载的算法列表
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint(m_workerEndpoint);
-    for (const auto& algo : m_pluginLoader.ListAlgorithms()) {
+    for (const auto& algo : m_pluginRuntime.ListAlgorithms()) {
         regReq.add_supported_algorithms(algo);
     }
     dcp::v1::RegisterWorkerResponse regResp;
@@ -124,7 +124,7 @@ bool WorkerApp::Start() {
 
     // 步骤 5：启动 RPC Server，使用 brpc max_concurrency 做并发限流
     m_rpcServer.reset(new brpc::Server());
-    m_workerService.reset(new WorkerServiceImpl(&m_pluginLoader, m_outputDir));
+    m_workerService.reset(new WorkerServiceImpl(&m_pluginRuntime, m_outputDir));
 
     if (m_rpcServer->AddService(m_workerService.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("Failed to add service to RPC server");
@@ -146,7 +146,7 @@ bool WorkerApp::Start() {
     // 端口 0 时实际监听地址与初次注册不同，需再次注册使 Master 获知真实 endpoint
     dcp::v1::RegisterWorkerRequest reRegReq;
     reRegReq.set_endpoint(m_workerEndpoint);
-    for (const auto& algo : m_pluginLoader.ListAlgorithms()) {
+    for (const auto& algo : m_pluginRuntime.ListAlgorithms()) {
         reRegReq.add_supported_algorithms(algo);
     }
     dcp::v1::RegisterWorkerResponse reRegResp;
@@ -206,6 +206,7 @@ void WorkerApp::Stop() {
 
     // 步骤 3：销毁 WorkerServiceImpl（薄适配层，无需等待）
     m_workerService.reset();
+    m_pluginRuntime.StopAll();
 
     m_started = false;
     INFOLOG("WorkerApp stopped successfully");

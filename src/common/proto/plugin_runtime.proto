@@ -1,0 +1,54 @@
+syntax = "proto3";
+
+package dcp.plugin.v1;
+
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+enum PluginResultType {
+    PLUGIN_RESULT_TYPE_UNSPECIFIED = 0;
+    PLUGIN_RESULT_TYPE_JSON = 1;
+    PLUGIN_RESULT_TYPE_TEXT = 2;
+    PLUGIN_RESULT_TYPE_FILE_REF = 3;
+}
+
+message PluginHandshakeRequest {
+    int32 protocol_version = 1;
+}
+
+message PluginHandshakeResponse {
+    int32 code = 1;
+    string message = 2;
+    int32 protocol_version = 3;
+    string plugin_id = 4;
+    string plugin_version = 5;
+    repeated string algorithms = 6;
+}
+
+message PluginExecuteRequest {
+    string request_id = 1;
+    string algorithm = 2;
+    string payload_json = 3;
+    int32 timeout_ms = 4;
+}
+
+message PluginExecuteResponse {
+    int32 code = 1;
+    string message = 2;
+    PluginResultType result_type = 3;
+    bytes result_data = 4;
+    string result_extension = 5;
+}
+
+message PluginHealthCheckRequest {}
+
+message PluginHealthCheckResponse {
+    int32 code = 1;
+    string message = 2;
+}
+
+service PluginRuntimeService {
+    rpc Handshake(PluginHandshakeRequest) returns (PluginHandshakeResponse);
+    rpc Execute(PluginExecuteRequest) returns (PluginExecuteResponse);
+    rpc HealthCheck(PluginHealthCheckRequest) returns (PluginHealthCheckResponse);
+}

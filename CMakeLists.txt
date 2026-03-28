@@ -123,9 +123,6 @@ find_package(gflags REQUIRED)
 # 业务代码按模块拆分在 src 子目录下管理。
 add_subdirectory(src)
 
-# 算法插件（编译为独立 .so，部署到 plugins/ 目录）
-add_subdirectory(plugins/bellhop)
-
 # 包含 CTest 模块，用于支持 CTest 测试
 include(CTest)
 # 检查是否启用了测试构建选项

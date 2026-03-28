@@ -8,7 +8,6 @@
 #include "WorkerServiceImpl.h"
 
 #include <brpc/closure_guard.h>
-
 #include "utils/log.h"
 
 namespace dcp {
@@ -18,8 +17,8 @@ namespace dcp {
  *
  * 初始化成员变量，记录创建日志。
  */
-WorkerServiceImpl::WorkerServiceImpl(PluginLoader* pluginLoader, const std::string& outputDir)
-    : m_pluginLoader(pluginLoader), m_outputDir(outputDir) {
+WorkerServiceImpl::WorkerServiceImpl(PluginRuntime* pluginRuntime, const std::string& outputDir)
+    : m_pluginRuntime(pluginRuntime), m_outputDir(outputDir) {
     INFOLOG("WorkerServiceImpl created");
 }
 
@@ -54,16 +53,16 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
     (void)controller;
     brpc::ClosureGuard guard(done);
 
-    if (m_pluginLoader == nullptr) {
-        ERRLOG("PluginLoader not initialized");
+    if (m_pluginRuntime == nullptr) {
+        ERRLOG("PluginRuntime not initialized");
         response->set_code(500);
-        response->set_message("plugin loader not initialized");
+        response->set_message("plugin runtime not initialized");
         response->set_success(false);
         return;
     }
 
     const std::string& algorithm = request->algorithm();
-    if (!m_pluginLoader->HasPlugin(algorithm)) {
+    if (!m_pluginRuntime->HasAlgorithm(algorithm)) {
         ERRLOG("Unknown algorithm: %s", algorithm.c_str());
         response->set_code(404);
         response->set_message("unknown algorithm: " + algorithm);
@@ -71,26 +70,40 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
         return;
     }
 
-    std::string outputJson;
-    int rc = m_pluginLoader->Compute(algorithm, request->payload_json(), outputJson);
-
-    if (rc == 0) {
-        response->set_code(0);
-        response->set_message("ok");
-        response->set_success(true);
-        response->set_result_data(std::move(outputJson));
-        
-        // 根据算法决定是否落盘
-        std::string ext = m_pluginLoader->GetResultExtension(algorithm);
-        if (!ext.empty()) {
-            // 构造文件名：result + 扩展名
-            response->set_result_filename("result" + ext);
-        }
-    } else {
-        ERRLOG("Plugin compute failed: algorithm=%s, rc=%d", algorithm.c_str(), rc);
-        response->set_code(1);
-        response->set_message("plugin compute failed with code " + std::to_string(rc));
+    PluginExecutionResult result;
+    if (!m_pluginRuntime->Execute(algorithm, request->job_id(), request->payload_json(), &result)) {
+        ERRLOG("Plugin transport failed: algorithm=%s, msg=%s",
+               algorithm.c_str(), result.message.c_str());
+        response->set_code(result.code == 0 ? 500 : result.code);
+        response->set_message(result.message.empty() ? "plugin runtime unavailable" : result.message);
         response->set_success(false);
+        return;
+    }
+
+    if (result.code != 0) {
+        ERRLOG("Plugin returned business error: algorithm=%s, code=%d, msg=%s",
+               algorithm.c_str(), result.code, result.message.c_str());
+        response->set_code(result.code);
+        response->set_message(result.message);
+        response->set_success(false);
+        return;
+    }
+
+    if (result.resultType != dcp::plugin::v1::PLUGIN_RESULT_TYPE_JSON &&
+        result.resultType != dcp::plugin::v1::PLUGIN_RESULT_TYPE_TEXT &&
+        result.resultType != dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF) {
+        response->set_code(500);
+        response->set_message("unsupported plugin result_type");
+        response->set_success(false);
+        return;
+    }
+
+    response->set_code(0);
+    response->set_message(result.message.empty() ? "ok" : result.message);
+    response->set_success(true);
+    response->set_result_data(result.resultData);
+    if (!result.resultExtension.empty()) {
+        response->set_result_filename("result" + result.resultExtension);
     }
 }
 

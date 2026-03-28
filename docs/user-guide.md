@@ -1,543 +1,204 @@
-# DCP 用户使用指南
+# DCP 当前项目使用手册
 
-本文档详细介绍 DCP 分布式计算平台的部署、配置和使用方法。
+本文档对应当前代码状态：`Master + Worker + brpc Plugin Process`。
 
-## 目录
+## 1. 系统组成
 
-- [1. 部署运行指南](#1-部署运行指南)
-- [2. 配置参数详解](#2-配置参数详解)
-- [3. 任务提交与结果获取](#3-任务提交与结果获取)
-- [4. 常见问题](#4-常见问题)
+- `dcp_master`
+  - 暴露 HTTP API
+  - 管理作业状态
+  - 选择目标 Worker
+- `dcp_worker`
+  - 启动并管理本地插件进程
+  - 将算法请求转发给插件
+  - 向 Master 返回结果
+- `dcp_plugin_bellhop`
+  - Bellhop 算法插件进程
+  - 通过 brpc 暴露 `Handshake / Execute / HealthCheck`
 
----
+## 2. 构建
 
-## 1. 部署运行指南
-
-### 1.1 环境准备
-
-#### 系统要求
-
-| 项目 | 要求 |
-|------|------|
-| 操作系统 | Linux（推荐 Ubuntu 20.04+） |
-| 架构 | x86_64 / aarch64 |
-| 编译器 | GCC 8+ 或 Clang 7+ |
-| CMake | >= 3.16 |
-
-#### 依赖检查
+### 2.1 检查依赖
 
 ```bash
-# 检查编译器版本
-g++ --version   # GCC >= 8.0
-cmake --version # >= 3.16
-
-# 检查三方依赖
 ./bin/verify_third_party.sh
 ```
 
-输出示例：
-```
-[OK] third_party/include exists
-[OK] third_party/lib/x86_64/brpc exists
-[OK] brpc header: third_party/include/brpc/server.h
-[OK] brpc library: third_party/lib/x86_64/brpc/libbrpc.so
-```
+要求：
 
-### 1.2 构建步骤
+- Linux
+- CMake >= 3.16
+- GCC / Clang 支持 C++17
+- `third_party/` 中已有 brpc、protobuf、yaml-cpp 等依赖
 
-#### Debug 构建（开发调试）
+### 2.2 Debug 构建
 
 ```bash
 ./bin/build.sh debug
 ```
 
-构建产物位于 `build/debug/`，包含调试符号，便于 GDB 调试。
-
-#### Release 构建（生产部署）
+### 2.3 Release 构建
 
 ```bash
 ./bin/build.sh release
 ```
 
-构建产物位于 `build/release/`，开启优化，适合生产环境。
-
-#### 清理构建
+### 2.4 清理
 
 ```bash
 ./bin/build.sh clean
 ```
 
-清理 `build/` 和 `test_reports/` 目录。
+## 3. 运行
 
-### 1.3 单机部署
-
-单机部署适合开发测试，Master 和 Worker 运行在同一台机器。
+### 3.1 启动 Master
 
 ```bash
-# 终端 1：启动 Master
 ./build/debug/src/master/dcp_master
-
-# 终端 2：启动 Worker
-./build/debug/src/worker/dcp_worker
 ```
 
-Master 默认监听地址：`0.0.0.0:8710`（HTTP + RPC 共用端口）
+默认读取：
 
-### 1.4 集群部署
+- `config/master.conf`
 
-集群部署支持多节点 Worker，使用 `scripts/deploy/` 目录下的脚本管理。
+常用参数：
 
-#### 集群配置
+- `--port`
+- `--master_output_dir`
+- `--workers_list`
 
-编辑 `scripts/deploy/cluster.conf`：
-
-```ini
-# Master 节点
-MASTER_HOST=192.168.1.100
-MASTER_PORT=8710
-
-# Worker 节点列表
-WORKER_HOSTS=(192.168.1.101 192.168.1.102 192.168.1.103)
-
-# SSH 配置
-SSH_USER=dcp
-SSH_PORT=22
-```
-
-#### 启动集群
+### 3.2 启动 Worker
 
 ```bash
-# 启动所有节点
-./scripts/deploy/start_cluster.sh
-
-# 查看集群状态
-./scripts/deploy/status.sh
-
-# 停止所有节点
-./scripts/deploy/stop_cluster.sh
+./build/debug/src/worker/dcp_worker \
+  --master_endpoint=127.0.0.1:8710 \
+  --worker_endpoint=127.0.0.1:8720 \
+  --plugin_dir=./build/debug/plugins \
+  --output_dir=./outputs
 ```
 
-### 1.5 服务管理
+默认读取：
 
-#### 手动启动
+- `config/worker.conf`
+
+常用参数：
+
+- `--master_endpoint`
+- `--worker_endpoint`
+- `--plugin_dir`
+- `--output_dir`
+- `--max_concurrency`
+
+### 3.3 插件目录要求
+
+`plugin_dir` 必须指向插件包根目录。  
+当前 Bellhop 插件包结构如下：
+
+```text
+build/debug/plugins/
+└── bellhop/
+    ├── plugin.yaml
+    └── bin/
+        └── dcp_plugin_bellhop
+```
+
+Worker 会扫描 `plugin_dir` 下的每个子目录，读取 `plugin.yaml`，再拉起插件进程。
+
+## 4. 提交任务
+
+### 4.1 Calculate API
 
 ```bash
-# 后台启动 Master
-nohup ./build/release/src/master/dcp_master > logs/master.log 2>&1 &
-
-# 后台启动 Worker
-nohup ./build/release/src/worker/dcp_worker > logs/worker.log 2>&1 &
-```
-
-#### 进程检查
-
-```bash
-# 检查 Master 进程
-ps aux | grep dcp_master
-
-# 检查端口监听
-netstat -tlnp | grep 8710
-```
-
----
-
-## 2. 配置参数详解
-
-DCP 使用 gflags 管理配置，支持命令行和 flagfile 两种方式。默认从 `config/master.conf` 或 `config/worker.conf` 加载。
-
-### 2.1 Master 配置（config/master.conf）
-
-```bash
-# DCP Master gflags 配置
--port=8710
--logging_level=INFO
--logging_dir=./logs
-```
-
-启动方式：
-```bash
-dcp_master                                    # 默认加载 config/master.conf
-dcp_master --flagfile=config/master.conf      # 显式指定
-dcp_master --flagfile=config/master.conf --port=9000  # 命令行覆盖
-```
-
-### 2.2 Worker 配置（config/worker.conf）
-
-```bash
-# DCP Worker gflags 配置
--master=127.0.0.1:8710
--endpoint=127.0.0.1:8720
--max_concurrency=4
--output_dir=./outputs
-```
-
-启动方式：
-```bash
-dcp_worker
-dcp_worker --flagfile=config/worker.conf
-dcp_worker --flagfile=config/worker.conf --master=192.168.1.1:8710
-```
-
-### 2.3 Bellhop 计算参数
-
-Bellhop 计算参数通过 JSON 配置，参考 `scripts/config_example.json`。
-
-#### 基本参数
-
-```json
-{
-  "NumThreads": 4,
-  "freq": 100.0,
-  "deltas": 50.0,
-  "Box": {
-    "z": 600.0,
-    "r": 15000.0
-  }
-}
-```
-
-#### 计算模式
-
-```json
-{
-  "RunType": "Coherent",
-  "BeamType": "B",
-  "BeamWidth": "Fill",
-  "CurvatureType": "Zero",
-  "GridType": "Rectangular"
-}
-```
-
-#### 声源参数
-
-```json
-{
-  "SrcDepth": [100.0],
-  "Angles": {
-    "Start": -20.0,
-    "End": 20.0,
-    "NumRays": 50
-  }
-}
-```
-
-#### 接收参数
-
-```json
-{
-  "RecvDepth": {
-    "Start": 0.0,
-    "End": 500.0,
-    "NRz": 21
-  },
-  "RecvRange": {
-    "Start": 0.0,
-    "End": 10000.0,
-    "NRr": 41
-  }
-}
-```
-
-#### 声速剖面（SSP）
-
-```json
-{
-  "SSP": {
-    "interpType": "cLinear",
-    "AttnUnit": "dB/lambda",
-    "Thorp": false,
-    "Dim1": {
-      "Depth":   [0.0, 500.0],
-      "C":       [1500.0, 1500.0],
-      "AlphaR":  [0.0, 0.0],
-      "Density": [1.0, 1.0]
-    }
-  }
-}
-```
-
-#### 边界条件
-
-```json
-{
-  "Boundary": {
-    "Surface": {
-      "type": "vacuum"
-    },
-    "Bottom": {
-      "type": "halfspace",
-      "halfspace": {
-        "Depth": 5000.0,
-        "AlphaR": 1600.0,
-        "BetaR": 0.8,
-        "Density": 1.8
-      }
-    }
-  }
-}
-```
-
----
-
-## 3. 任务提交与结果获取
-
-### 3.1 使用 Bash 脚本
-
-```bash
-# 使用默认配置
-./scripts/test_bellhop_tl.sh
-
-# 指定配置文件
-./scripts/test_bellhop_tl.sh -c my_config.json
-
-# 指定服务地址
-./scripts/test_bellhop_tl.sh -h 192.168.1.100 -p 8710
-```
-
-### 3.2 使用 Python 脚本
-
-```bash
-# 使用默认配置
-python3 scripts/test_bellhop_tl.py
-
-# 修改频率和声源深度
-python3 scripts/test_bellhop_tl.py --freq 200 --src-depth 50
-
-# 修改接收范围
-python3 scripts/test_bellhop_tl.py --recv-depth="0,500,101" --recv-range="0,10,501"
-
-# 修改角度范围
-python3 scripts/test_bellhop_tl.py --angles="-30,30,100"
-```
-
-### 3.3 使用 curl 直接调用
-
-#### 提交任务
-
-```bash
-curl -X POST http://localhost:8710/api/v1/jobs/submit \
+curl -X POST http://127.0.0.1:8710/api/v1/jobs/calculate \
   -H "Content-Type: application/json" \
-  -d '{"algorithm":"bellhop-tl","input_payload":"..."}'
+  -d '{
+        "algorithm": "bellhop-tl",
+        "input_payload": "{\"freq\":100,\"NumThreads\":2}"
+      }'
 ```
 
-响应示例：
-```json
-{
-  "code": 0,
-  "message": "OK",
-  "job_id": "550e8400-e29b-41d4-a716-446655440000",
-  "status": "RUNNING"
-}
-```
-
-#### 查询状态
+### 4.2 查询算法列表
 
 ```bash
-curl "http://localhost:8710/api/v1/jobs/status?job_id=550e8400-e29b-41d4-a716-446655440000"
+curl http://127.0.0.1:8710/api/v1/algorithms
 ```
 
-响应示例：
-```json
-{
-  "code": 0,
-  "message": "OK",
-  "data": {
-    "job_id": "550e8400-e29b-41d4-a716-446655440000",
-    "status": "SUCCESS",
-    "progress": 100,
-    "result_ref": "outputs/result_550e8400-e29b-41d4-a716-446655440000.json"
-  }
-}
-```
-
-#### 清理过期结果
+### 4.3 查询作业状态
 
 ```bash
-curl -X POST http://localhost:8710/api/v1/maintenance/cleanup \
-  -H "Content-Type: application/json" \
-  -d '{"retention_hours": 24}'
+curl "http://127.0.0.1:8710/api/v1/jobs/status?job_id=<job_id>"
 ```
 
-### 3.4 自定义配置文件
+## 5. 测试
 
-创建自定义配置文件 `my_job.json`：
-
-```json
-{
-  "priority": 1,
-  "mode": "C",
-  "inputType": "json",
-  "inputPayload": {
-    "bellhop": {
-      "freq": 200.0,
-      "SrcDepth": [50.0],
-      "RecvDepth": { "Start": 0.0, "End": 200.0, "NRz": 21 },
-      "RecvRange": { "Start": 0.0, "End": 5000.0, "NRr": 51 }
-    }
-  },
-  "shardCount": 1
-}
-```
-
-提交任务（input_payload 为完整 bhc JSON 字符串，与 bhc_interface.from_json_string 格式一致，algorithm 必填）：
-```bash
-curl -X POST http://localhost:8710/api/v1/jobs/submit \
-  -H "Content-Type: application/json" \
-  -d '{"algorithm":"bellhop-tl","input_payload":"{\"freq\":200.0,\"NumThreads\":4,\"SrcDepth\":[50.0],\"RecvDepth\":{\"Start\":0,\"End\":200,\"NRz\":21},\"RecvRange\":{\"Start\":0,\"End\":5000,\"NRr\":51},\"SSP\":{...},\"Boundary\":{...},\"Angles\":{...}}"}'
-```
-详见 `scripts/bellhop_config.json` 和 `dcp/src/algorithm/bellhop-ly-main/docs/json-format.md`。
-
-### 3.5 结果文件格式
-
-计算结果保存在 `outputs/` 目录，格式为 JSON：
-
-```json
-{
-  "job_id": "550e8400-e29b-41d4-a716-446655440000",
-  "status": "SUCCESS",
-  "result": {
-    "tl": [
-      [120.5, 119.8, 118.3, "..."],
-      [121.2, 120.1, 119.0, "..."]
-    ],
-    "frequencies": [100.0],
-    "sourceDepths": [100.0],
-    "receiverDepths": [0.0, 25.0, 50.0, "..."],
-    "receiverRanges": [0.0, 250.0, 500.0, "..."]
-  },
-  "statistics": {
-    "computeTimeMs": 1523,
-    "rayCount": 50
-  }
-}
-```
-
----
-
-## 4. 常见问题
-
-### 4.1 构建失败
-
-#### 问题：找不到 brpc 头文件
-
-```
-fatal error: brpc/server.h: No such file or directory
-```
-
-**解决方案**：
-```bash
-# 检查三方依赖
-./bin/verify_third_party.sh
-
-# 确认架构正确
-uname -m  # 应输出 x86_64 或 aarch64
-```
-
-#### 问题：链接错误 undefined reference
-
-```
-undefined reference to `brpc::Server::Start...'
-```
-
-**解决方案**：
-```bash
-# 确认 brpc 库文件存在
-ls third_party/lib/$(uname -m)/brpc/
-
-# 检查动态库加载
-ldd build/debug/src/master/dcp_master
-```
-
-### 4.2 Worker 注册失败
-
-#### 问题：Worker 无法连接 Master
-
-```
-[ERROR] Failed to register worker: Connection refused
-```
-
-**解决方案**：
-```bash
-# 检查 Master 是否运行
-ps aux | grep dcp_master
-
-# 检查端口监听
-netstat -tlnp | grep 8710
-
-# 检查 config/worker.conf 中 master 配置
-# 检查防火墙
-sudo ufw status
-```
-
-#### 问题：Worker 心跳超时
-
-```
-[WARN] Worker heartbeat timeout, marking as offline
-```
-
-**解决方案**：
-- 检查网络延迟
-- 在 `config/master.conf` 中调整心跳相关参数
-- 检查 Worker 负载是否过高
-
-### 4.3 任务执行问题
-
-#### 问题：任务一直处于 RUNNING 状态
-
-**可能原因**：
-1. 没有 Worker 在线
-2. Worker 并发槽位已满
-3. `config/workers.list` 文件为空或不存在
-
-**排查步骤**：
-```bash
-# 查看 workers.list 内容
-cat config/workers.list
-
-# 查看任务详情
-curl "http://localhost:8710/api/v1/jobs/status?job_id={job_id}"
-```
-
-#### 问题：任务超时失败
-
-```
-Task timeout after 60 seconds
-```
-
-**解决方案**：
-- 在 `config/master.conf` 中调整心跳超时参数
-- 检查 Bellhop 计算复杂度是否过高
-- 查看 Worker 日志排查计算异常
-
-### 4.4 日志查看
-
-#### Master 日志
+### 5.1 全量测试
 
 ```bash
-# 前台运行时直接查看输出
-./build/debug/src/master/dcp_master
-
-# 后台运行时查看日志文件
-tail -f logs/master.log
+./bin/run_tests.sh debug
 ```
 
-#### Worker 日志
+### 5.2 Worker 端到端测试
 
 ```bash
-tail -f logs/worker.log
+./test/scripts/test_calculate_e2e.sh --mode debug
 ```
 
-#### 调整日志级别
+### 5.3 HTTP 冒烟测试
 
-通过环境变量设置：
 ```bash
-export GLOG_v=2  # 详细日志
-export GLOG_v=0  # 基本日志
+./bin/http_smoke.sh debug
 ```
 
----
+## 6. 打包
 
-## 参考资料
+```bash
+./bin/package.sh debug
+```
 
-- [系统架构设计](architecture.md)
-- [开发者指南](developer-guide.md)
+输出目录：
+
+```text
+package/
+├── master/
+└── worker/
+```
+
+其中 Worker 包会包含：
+
+- `bin/dcp_worker`
+- `plugins/bellhop/plugin.yaml`
+- `plugins/bellhop/bin/dcp_plugin_bellhop`
+- Bellhop 运行所需依赖库
+
+## 7. 排障
+
+### 7.1 Worker 启动失败
+
+优先检查：
+
+- `plugin_dir` 是否正确
+- `plugin.yaml` 是否存在
+- `bin/dcp_plugin_bellhop` 是否可执行
+
+### 7.2 Master 看不到算法
+
+检查：
+
+- Worker 是否已成功注册
+- Worker 日志中插件 `Handshake` 是否成功
+- `GET /api/v1/algorithms` 是否返回 `bellhop-tl`
+
+### 7.3 插件执行失败
+
+检查：
+
+- Worker 日志中的插件调用错误
+- 插件进程是否被拉起
+- Bellhop 输入 JSON 是否有效
+
+## 8. 当前约束
+
+- 当前插件模型固定为独立 brpc 进程
+- Worker 与插件之间使用本地 brpc TCP 通信
+- 当前仅内置 Bellhop 插件包
+- 旧 `.so + dlopen` 插件模型已废弃

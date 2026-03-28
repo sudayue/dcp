@@ -56,8 +56,8 @@ DEFINE_string(logging_level, "INFO", "Log level: INFO, WARNING, ERROR, FATAL");
 /// 日志输出目录
 DEFINE_string(logging_dir, "./logs", "Log directory");
 
-/// 算法插件目录
-DEFINE_string(plugin_dir, "./plugins", "Algorithm plugin directory");
+/// 算法插件包根目录，每个子目录包含 plugin.yaml 和插件可执行文件
+DEFINE_string(plugin_dir, "./plugins", "Plugin package root directory");
 
 /**
  * @brief 主函数

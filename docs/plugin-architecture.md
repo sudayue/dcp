@@ -1,393 +1,70 @@
-# DCP 算法插件化架构设计文档
+# DCP 插件架构说明
 
-## 1. 背景与目标
+## 1. 当前插件模型
 
-当前 DCP 框架将 Bellhop 算法硬编码在 Worker 中（`BellhopAdapter` 作为 `WorkerApp` 的成员变量），
-导致新增算法必须修改框架代码。随着后续需要接入多个第三方团队提供的声学算法库（以动态库 + 头文件形式交付），
-需要将框架重构为插件化架构，实现算法与框架的彻底解耦。
+当前插件采用独立 brpc 进程模型，不再使用动态库。
 
-### 1.1 设计目标
+Worker 与 Plugin 的关系：
 
-- 框架不解析任何算法参数（输入 JSON 透传）
-- 框架不感知输出结构（结果 JSON 透传）
-- 插件通过纯 C ABI 接口交互，无 C++ ABI 风险
-- 插件在进程启动时一次性加载（dlopen），非任务运行时加载
-- 代码支持多算法（PluginLoader 加载目录下所有 .so），部署推荐单 Worker 单算法（进程隔离）
-- Master 按算法名维护独立 Channel，精确路由到支持目标算法的 Worker
+- Worker 负责扫描插件包
+- Worker 负责拉起插件进程
+- Worker 通过 brpc 调用插件服务
+- Plugin 只处理算法逻辑
 
-### 1.2 约束条件
+## 2. 插件包结构
 
-- 算法由第三方团队提供动态库（.so）和头文件
-- 不同算法的输入参数完全不同，无法统一
-- 输出格式由 DCP 定义 Schema 文档，插件按规范返回
-- 运行时热插拔不是必须，进程重启即可生效
-
----
-
-## 2. 目标架构
-
-```
-+-----------+                    +----------------------------+
-|  Client   | --HTTP+JSON------> |         Master             |
-+-----------+                    |  - 按算法名路由 Channel     |
-                                 +--------+---+---+------------+
-                                          |   |   |
-                          按算法选 Channel  |   |   |
-                         +----------------+   |   +----------------+
-                         |                    |                    |
-                         v                    v                    v
-                  +-----------+        +-----------+        +-----------+
-                  | Worker    |        | Worker    |        | Worker    |
-                  | bellhop   |        | kraken    |        | future    |
-                  +-----------+        +-----------+        +-----------+
-                  | PluginLoader       | PluginLoader       | PluginLoader
-                  |  └ bellhop.so      |  └ kraken.so       |  └ future.so
-                  +-----------+        +-----------+        +-----------+
+```text
+plugins/<name>/
+├── plugin.yaml
+└── bin/
+    └── dcp_plugin_<name>
 ```
 
-### 2.1 数据流
-
-```
-用户请求 JSON（含 algorithm）
-    |
-    v
-Master: GetChannelForAlgorithm(algorithm) 选路由
-    |
-    v
-Worker: PluginLoader.Compute(algorithm, payloadJson) → dcp_plugin_compute
-    |  插件内部：解析自己的输入 → 调用算法库 → 按 Schema 组装输出
-    v
-Worker: 返回 outputJson 字符串 → Master
-    |
-    v
-Master: 返回结果给用户
-```
+## 3. 插件协议
 
----
+定义文件：
 
-## 3. 部署模型
+- `src/common/proto/plugin_runtime.proto`
 
-**代码层面一律支持多算法**，**部署层面推荐单 Worker 单算法（进程隔离）**。
+服务：
 
-```
-# 推荐部署方式：每个 Worker 实例的 plugins/ 下只放一个 .so
-worker-bellhop-01/plugins/libbellhop_plugin.so   # 监听 :8720
-worker-bellhop-02/plugins/libbellhop_plugin.so   # 监听 :8721
-worker-kraken-01/plugins/libkraken_plugin.so     # 监听 :8730
+- `PluginRuntimeService.Handshake`
+- `PluginRuntimeService.Execute`
+- `PluginRuntimeService.HealthCheck`
 
-# 简单场景可合并部署（只需多放 .so，代码零修改）
-worker-all/plugins/libbellhop_plugin.so
-worker-all/plugins/libkraken_plugin.so
-```
+## 4. Bellhop 参考实现
 
-进程隔离的价值：第三方算法质量不可控，一个算法崩溃/泄漏不影响其他算法的 Worker。
+源码位置：
 
----
-
-## 4. 插件 C ABI 接口
+- `src/plugins/bellhop/BellhopPluginService.cpp`
+- `src/plugins/bellhop/BellhopPluginMain.cpp`
+- `src/plugins/bellhop/plugin.yaml`
 
-文件：`src/common/plugin/DcpPluginApi.h`
+## 5. Worker 侧接入
 
-### 4.1 必须实现
+Worker 使用：
 
-| 函数 | 说明 |
-|------|------|
-| `dcp_plugin_api_version()` | 返回 API 版本号，框架启动时校验 |
-| `dcp_plugin_name()` | 返回算法名称（如 `"bellhop-tl"`），作为注册 key |
-| `dcp_plugin_compute(inputJson, inputJsonLen, &outputJson, &outputJsonLen)` | 核心计算：接收 JSON 字符串，返回 JSON 字符串 |
-| `dcp_plugin_free(ptr)` | 释放插件内部 malloc 的内存 |
-
-### 4.2 可选实现
-
-| 函数 | 说明 |
-|------|------|
-| `dcp_plugin_description()` | 算法描述（用于日志/管理界面） |
-| `dcp_plugin_result_extension()` | 结果文件扩展名（如 "_tlt.txt"），返回非空则结果落盘，返回 NULL 或空则结果不落盘 |
-
-### 4.3 接口定义
-
-```c
-#ifndef DCP_PLUGIN_API_H
-#define DCP_PLUGIN_API_H
+- `PluginManifest`
+- `PluginRuntimeManager`
+- `PluginRuntime`
 
-#define DCP_PLUGIN_API_VERSION 1
-#define DCP_PLUGIN_EXPORT extern "C" __attribute__((visibility("default")))
+运行流程：
 
-DCP_PLUGIN_EXPORT int         dcp_plugin_api_version();
-DCP_PLUGIN_EXPORT const char* dcp_plugin_name();
-DCP_PLUGIN_EXPORT int  dcp_plugin_compute(
-    const char* inputJson, int inputJsonLen,
-    char** outputJson,     int* outputJsonLen);
-DCP_PLUGIN_EXPORT void dcp_plugin_free(char* ptr);
+1. `LoadFromDirectory`
+2. 解析 manifest
+3. fork/exec 启动插件进程
+4. 建立 brpc Channel
+5. `Handshake`
+6. 注册算法
+7. `Execute`
 
-DCP_PLUGIN_EXPORT const char* dcp_plugin_description();
-DCP_PLUGIN_EXPORT const char* dcp_plugin_result_extension();
+## 6. 为什么废弃旧 `.so` 模型
 
-#endif
-```
+旧模型的问题：
 
-### 4.4 第三方开发示例
+- 插件崩溃会直接影响 Worker
+- `dlopen/dlsym` 可维护性差
+- 多语言支持差
+- 生命周期和治理能力弱
 
-```cpp
-#include "DcpPluginApi.h"
-#include "my_algorithm_lib.h"
-#include <cstdlib>
-#include <cstring>
-
-DCP_PLUGIN_EXPORT int         dcp_plugin_api_version() { return DCP_PLUGIN_API_VERSION; }
-DCP_PLUGIN_EXPORT const char* dcp_plugin_name()        { return "my-algo"; }
-
-DCP_PLUGIN_EXPORT int dcp_plugin_compute(
-    const char* inputJson, int inputJsonLen,
-    char** outputJson, int* outputJsonLen) {
-    // 1. 按自己的方式解析输入
-    // 2. 调用自己的算法库计算
-    // 3. 按 DCP 输出 Schema 组装结果 JSON
-    // 4. malloc 并返回
-    std::string result = /* ... */;
-    *outputJson = (char*)malloc(result.size() + 1);
-    memcpy(*outputJson, result.c_str(), result.size() + 1);
-    *outputJsonLen = (int)result.size();
-    return 0;
-}
-
-DCP_PLUGIN_EXPORT void dcp_plugin_free(char* ptr) { free(ptr); }
-```
-
----
-
-## 5. PluginLoader
-
-文件：`src/common/plugin/PluginLoader.h/.cpp`
-
-放在 `src/common/` 而非 `src/worker/`，因为 Worker 执行和测试代码都会复用。
-
-### 5.1 核心职责
-
-1. 扫描 `pluginDir` 下所有 `.so` 文件
-2. `dlopen` 加载，`dlsym` 获取函数指针
-3. 校验 `dcp_plugin_api_version()` 返回值，版本不匹配则 `dlclose` 并跳过
-4. 按 `dcp_plugin_name()` 注册到内部 map
-5. 析构时 `dlclose`
-
-### 5.2 加载时机
-
-**在 `WorkerApp::Start()` 中，注册 Worker 之前一次性加载**。
-插件必须在注册前加载完成，因为注册时需上报算法列表。
-
-```
-WorkerApp::Start() {
-    1. 幂等检查
-    2. PluginLoader.LoadFromDirectory(pluginDir)   ← 进程启动时
-    3. 建立到 Master 的 RPC 连接
-    4. RegisterWorker(pluginLoader.ListAlgorithms())
-    5. 启动 RPC Server
-}
-```
-
-### 5.3 接口
-
-```cpp
-class PluginLoader {
-public:
-    bool LoadFromDirectory(const std::string& pluginDir);
-    bool HasPlugin(const std::string& name) const;
-    int  Compute(const std::string& name,
-                 const std::string& inputJson,
-                 std::string& outputJson) const;
-    std::vector<std::string> ListAlgorithms() const;
-    ~PluginLoader();
-};
-```
-
----
-
----
-
-## 6. Master 按算法路由
-
-### 6.1 问题
-
-当前所有 Worker 共用一个 `brpc::Channel`（`file://config/workers.list`），
-任务可能被分发到不支持该算法的 Worker。
-
-### 6.2 方案
-
-按算法名维护独立 Channel，每个算法一个 list 文件：
-
-```
-config/
-├── workers.list                  # 保留为兜底（向后兼容）
-├── workers.bellhop-tl.list       # 支持 bellhop 的 Worker 列表
-└── workers.kraken-nm.list        # 支持 kraken 的 Worker 列表
-```
-
-### 6.3 Channel 管理
-
-```cpp
-// MasterServiceImpl 成员
-std::unique_ptr<brpc::Channel> m_defaultChannel;  // 旧 workers.list 兜底
-std::unordered_map<std::string, std::unique_ptr<brpc::Channel>> m_algorithmChannels;
-```
-
-- `EnsureAlgorithmChannel(algorithm)` — Worker 注册时按需创建
-- `GetChannelForAlgorithm(algorithm)` — 分发时选择，fallback 到 `m_defaultChannel`
-
-### 7.4 Worker 注册流程
-
-1. Worker 启动 → `PluginLoader.LoadFromDirectory()` 加载 `.so`
-2. Worker 向 Master 发送 `RegisterWorker`，上报 `supported_algorithms`
-3. Master 收到注册请求：
-   - 保存 `m_workerAlgorithms[endpoint] = algorithms`
-   - 按算法写入 `config/workers.{algorithm}.list`
-   - `EnsureAlgorithmChannel(algorithm)` 创建对应 Channel
-   - brpc `file://` 命名服务自动监控文件变化，Channel 后端列表实时更新
-
-### 7.5 文件命名约定
-
-```cpp
-std::string GetAlgorithmListPath(const std::string& algorithm) const {
-    std::filesystem::path dir(m_workerListPath).parent_path();
-    return (dir / ("workers." + algorithm + ".list")).string();
-}
-```
-
----
-
-## 9. Bellhop 迁移
-
-### 9.1 当前状态
-
-```
-src/algorithm/bellhop-ly-main/  →  源码编译为 bellhop_core.so
-src/worker/adapter/BellhopAdapter.cpp  →  编译进 dcp_worker_core.a
-```
-
-### 9.2 目标状态
-
-**Bellhop 算法库改为 third_party 格式：**
-
-```
-third_party/bellhop/
-├── include/
-│   ├── bhc_interface.h
-│   ├── bhc_params.h
-│   └── ThreadPool.h
-└── lib/
-    ├── x86_64/
-    │   └── libbellhop_1.0.0.so
-    └── aarch64/
-        └── libbellhop_1.0.0.so
-```
-
-**BellhopAdapter 改为独立插件 .so：**
-
-```
-plugins/bellhop/
-├── BellhopPlugin.cpp       # 封装 BellhopAdapter 逻辑，导出 C API
-└── CMakeLists.txt           # 编译为 libbellhop_plugin.so，链接 bellhop_core
-```
-
----
-
-## 10. ABI 稳定性控制
-
-### 10.1 版本校验
-
-```c
-DCP_PLUGIN_EXPORT int dcp_plugin_api_version() { return DCP_PLUGIN_API_VERSION; }
-```
-
-框架加载时检查版本号，不匹配则拒绝加载。
-
-### 10.2 接口冻结规则
-
-- `DcpPluginApi.h` 中的函数签名一旦发布，只能新增函数，不能修改或删除已有函数
-- API 版本号在不兼容变更时递增
-
-### 10.3 第三方 SDK 包
-
-```
-dcp-plugin-sdk/
-├── include/
-│   └── DcpPluginApi.h            # 插件 C 接口定义
-├── schema/
-│   └── output_schema.json        # 输出 JSON Schema 文档
-├── examples/
-│   └── example_plugin.cpp        # 示例插件实现
-└── README.md                     # 开发指南
-```
-
----
-
-## 11. 文件变更汇总
-
-**状态**: 已完成
-
-### 新增文件
-
-| 文件 | 说明 |
-|------|------|
-| `src/common/plugin/DcpPluginApi.h` | 插件 C ABI 接口定义 |
-| `src/common/plugin/PluginLoader.h` | 插件加载器头文件（Master/Worker 共用） |
-| `src/common/plugin/PluginLoader.cpp` | 插件加载器实现 |
-| `src/master/policy/GenericShardProcessor.h` | 通用分片处理器头文件 |
-| `src/master/policy/GenericShardProcessor.cpp` | 通用分片处理器实现 |
-| `plugins/bellhop/BellhopPlugin.cpp` | Bellhop 插件实现 |
-| `plugins/bellhop/CMakeLists.txt` | Bellhop 插件构建 |
-| `docs/plugin-architecture.md` | 本设计文档 |
-
-### 修改文件
-
-| 文件 | 变更内容 |
-|------|---------|
-| `src/worker/WorkerApp.h` | 删除 BellhopAdapter/AlgorithmRegistry 成员，新增 PluginLoader |
-| `src/worker/WorkerApp.cpp` | Start() 中注册前加载插件，删除硬编码注册 |
-| `src/worker/WorkerMain.cpp` | 新增 --plugin_dir GFlag |
-| `src/worker/service/WorkerServiceImpl.h` | 构造参数改为 PluginLoader* |
-| `src/worker/service/WorkerServiceImpl.cpp` | ExecuteJob 改为调用 PluginLoader::Compute |
-| `src/worker/CMakeLists.txt` | 删除 adapter 文件和 bellhop_core 链接 |
-| `src/common/CMakeLists.txt` | 新增 PluginLoader.cpp 和 -ldl |
-| `src/master/service/MasterServiceImpl.h` | m_channel 改为 m_defaultChannel + m_algorithmChannels |
-| `src/master/service/MasterServiceImpl.cpp` | 分片替换为 GenericShardProcessor；按算法选 Channel |
-| `src/master/runtime/JobRuntime.h` | JobRecord 持有 algorithm/payload；新增 GetAlgorithmListPath |
-| `src/master/runtime/JobRuntime.cpp` | 维护单 Job 状态机；AddWorkerToFile 按算法分文件 |
-| `src/master/MasterApp.h/.cpp` | 新增 PluginLoader + pluginDir |
-| `src/algorithm/CMakeLists.txt` | 源码编译改为 imported target |
-
-### 删除文件
-
-| 文件 | 原因 |
-|------|------|
-| `src/worker/adapter/AlgorithmAdapter.h` | 被 DcpPluginApi.h 替代 |
-| `src/worker/adapter/AlgorithmRegistry.h/.cpp` | 被 PluginLoader 替代 |
-| `src/worker/adapter/BellhopAdapter.h/.cpp` | 移入 plugins/bellhop/ |
-| `src/master/policy/ShardPolicy.h/.cpp` | 被 GenericShardProcessor 替代 |
-
----
-
-## 12. 实施阶段
-
-**状态**: 全部完成
-
-```
-阶段 0: 设计文档（本文档）     ✅ 已完成
-    |
-    v
-阶段 1: DcpPluginApi.h + PluginLoader  ✅ 已完成
-    |         \
-    v          v
-阶段 2       阶段 5
-WorkerApp     Bellhop 插件 .so          ✅ 已完成
-解耦           |
-  |   \        v
-  v    v    阶段 6
-阶段3  阶段4  bellhop_core 转 third_party  ✅ 已完成
-通用   合并+     |
-分片   算法路由   |
-  |    |        |
-  v    v        v
-阶段 7: 清理废弃代码              ✅ 已完成
-```
-
-所有阶段均已实施完成。
+当前 brpc 插件进程模型更适合长期演进。

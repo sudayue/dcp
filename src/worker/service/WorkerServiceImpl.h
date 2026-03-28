@@ -3,14 +3,14 @@
  * @brief Worker 端 RPC 服务实现头文件
  *
  * WorkerServiceImpl 是 Worker 节点暴露给 Master 的 RPC 服务实现，
- * 接收 Master 下发的作业执行请求，根据 algorithm 字段通过 PluginLoader
- * 调用对应插件的 compute 函数。
+ * 接收 Master 下发的作业执行请求，根据 algorithm 字段通过 PluginRuntime
+ * 调用对应插件进程。
  *
  * @section design 设计概述
  *
  * WorkerServiceImpl 作为薄适配层，主要职责：
  * - 接收 Master 通过 RPC 下发的任务执行请求
- * - 将 payloadJson 透传给 PluginLoader::Compute
+ * - 将 payloadJson 透传给 PluginRuntime::Execute
  * - 返回执行结果给 Master
  *
  * @section threading 线程模型
@@ -18,7 +18,7 @@
  * 该服务由 brpc Server 托管，每个请求在独立的 bthread 中处理，
  * 因此实现必须是线程安全的。
  *
- * @see dcp::PluginLoader
+ * @see dcp::PluginRuntime
  */
 
 #ifndef DCP_WORKER_SERVICE_WORKER_SERVICE_IMPL_H
@@ -28,7 +28,7 @@
 
 #include <brpc/server.h>
 
-#include "plugin/PluginLoader.h"
+#include "plugin/PluginRuntime.h"
 #include "scheduler.pb.h"
 
 namespace dcp {
@@ -38,17 +38,17 @@ namespace dcp {
  * @brief Worker 端 RPC 服务实现
  *
  * 实现 WorkerService 接口，处理 Master 下发的作业执行请求。
- * 根据 algorithm 字段通过 PluginLoader 调用对应插件。
+ * 根据 algorithm 字段通过 PluginRuntime 调用对应插件。
  */
 class WorkerServiceImpl : public dcp::v1::WorkerService {
 public:
     /**
      * @brief 构造函数
      *
-     * @param pluginLoader 算法插件加载器，非拥有指针
+     * @param pluginRuntime 算法插件运行时，非拥有指针
      * @param outputDir 框架分配的输出目录，用于任务执行
      */
-    WorkerServiceImpl(PluginLoader* pluginLoader, const std::string& outputDir);
+    WorkerServiceImpl(PluginRuntime* pluginRuntime, const std::string& outputDir);
 
     /**
      * @brief 析构函数
@@ -74,7 +74,7 @@ public:
                      google::protobuf::Closure* done) override;
 
 private:
-    PluginLoader* m_pluginLoader;   ///< 算法插件加载器，非拥有指针
+    PluginRuntime* m_pluginRuntime; ///< 算法插件运行时，非拥有指针
     std::string m_outputDir;        ///< 框架分配的输出目录
 };
 

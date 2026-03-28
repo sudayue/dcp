@@ -118,8 +118,14 @@ check_binaries() {
         exit 1
     fi
     
-    if [[ ! -f "${BUILD_DIR}/plugins/bellhop/libbellhop_plugin.so" ]]; then
-        echo -e "${RED}错误: Bellhop 插件不存在: ${BUILD_DIR}/plugins/bellhop/libbellhop_plugin.so${NC}"
+    if [[ ! -x "${BUILD_DIR}/plugins/bellhop/bin/dcp_plugin_bellhop" ]]; then
+        echo -e "${RED}错误: Bellhop 插件不存在: ${BUILD_DIR}/plugins/bellhop/bin/dcp_plugin_bellhop${NC}"
+        echo "请先运行: bin/build.sh ${MODE}"
+        exit 1
+    fi
+
+    if [[ ! -f "${BUILD_DIR}/plugins/bellhop/plugin.yaml" ]]; then
+        echo -e "${RED}错误: Bellhop 插件 manifest 不存在: ${BUILD_DIR}/plugins/bellhop/plugin.yaml${NC}"
         echo "请先运行: bin/build.sh ${MODE}"
         exit 1
     fi

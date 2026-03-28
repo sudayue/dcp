@@ -1,28 +1,33 @@
 #!/usr/bin/env bash
 # 测试执行脚本。
-# 参数：debug/release，分别对应不同构建目录。
-# 输出：
-# 1) ctest 控制台结果
-# 2) gtest XML 报告（test_reports/dcp_smoke_test.xml 等）
+# 第一个参数可选：debug/release。
+# 其余参数原样透传给 ctest。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODE="${1:-debug}"
 MODE="$(echo "${MODE}" | tr '[:upper:]' '[:lower:]')"
 REPORT_DIR="${ROOT_DIR}/test_reports"
+CTEST_ARGS=()
 
 case "${MODE}" in
     debug)
         BUILD_DIR="${ROOT_DIR}/build/debug"
+        shift || true
         ;;
     release)
         BUILD_DIR="${ROOT_DIR}/build/release"
+        shift || true
         ;;
     *)
-        echo "Usage: bin/run_tests.sh [debug|release]" >&2
-        exit 1
+        BUILD_DIR="${ROOT_DIR}/build/debug"
         ;;
 esac
+
+if [[ "${MODE}" != "debug" && "${MODE}" != "release" ]]; then
+    CTEST_ARGS+=("$MODE")
+fi
+CTEST_ARGS+=("$@")
 
 # 测试执行前必须已有对应模式的构建产物。
 if [[ ! -d "${BUILD_DIR}" ]]; then
@@ -32,7 +37,7 @@ if [[ ! -d "${BUILD_DIR}" ]]; then
 fi
 
 # 先走 ctest，便于后续扩展多测试目标。
-ctest --test-dir "${BUILD_DIR}" --output-on-failure
+ctest --test-dir "${BUILD_DIR}" --output-on-failure "${CTEST_ARGS[@]}"
 
 # 再单独生成 gtest XML，满足自动化报告需求。
 mkdir -p "${REPORT_DIR}"
@@ -54,3 +59,6 @@ run_gtest_xml() {
 }
 
 run_gtest_xml "dcp_smoke_test"
+run_gtest_xml "dcp_common_plugin_runtime_manager_test"
+run_gtest_xml "dcp_worker_service_impl_test"
+run_gtest_xml "dcp_worker_execution_test"

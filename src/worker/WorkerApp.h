@@ -16,13 +16,13 @@
  *
  * @section worker_app_lifecycle 生命周期
  *
- * 1. 构造：初始化配置，创建 PluginLoader、WorkerSchedulerClient
- * 2. Start()：加载插件目录，连接 Master，注册 Worker，启动 RPC Server
+ * 1. 构造：初始化配置，创建 PluginRuntimeManager、WorkerSchedulerClient
+ * 2. Start()：加载插件目录，拉起插件进程，连接 Master，注册 Worker，启动 RPC Server
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
  * 4. Stop()：注销 Worker，停止 RPC Server
  *
  * @see dcp::WorkerSchedulerClient
- * @see dcp::PluginLoader
+ * @see dcp::PluginRuntime
  */
 
 #ifndef DCP_WORKER_WORKER_APP_H
@@ -33,7 +33,7 @@
 #include <memory>
 #include <string>
 
-#include "plugin/PluginLoader.h"
+#include "plugin/PluginRuntimeManager.h"
 #include "runtime/WorkerSchedulerClient.h"
 #include "service/WorkerServiceImpl.h"
 
@@ -157,7 +157,7 @@ private:
     std::string m_pluginDir;                         ///< 算法插件目录
     uint32_t m_stopTimeoutMs;                       ///< 停止超时（毫秒）
 
-    PluginLoader m_pluginLoader;                     ///< 算法插件加载器
+    PluginRuntimeManager m_pluginRuntime;            ///< 算法插件运行时管理器
     WorkerSchedulerClient m_schedulerClient;         ///< 调度客户端（内联创建）
     std::unique_ptr<brpc::Server> m_rpcServer;        ///< RPC 服务器（拥有）
     std::unique_ptr<WorkerServiceImpl> m_workerService; ///< RPC 服务实现（拥有）
