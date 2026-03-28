@@ -44,3 +44,6 @@ rpc_data/
 
 # package dir
 /package/
+/dist/
+/test_reports/
+/.runtime/

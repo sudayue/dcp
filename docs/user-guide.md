@@ -137,16 +137,10 @@ curl "http://127.0.0.1:8710/api/v1/jobs/status?job_id=<job_id>"
 ./bin/run_tests.sh debug
 ```
 
-### 5.2 Worker 端到端测试
+### 5.2 HTTP 端到端测试
 
 ```bash
-./test/scripts/test_calculate_e2e.sh --mode debug
-```
-
-### 5.3 HTTP 冒烟测试
-
-```bash
-./bin/http_smoke.sh debug
+./bin/run_tests.sh debug --suite http-e2e
 ```
 
 ## 6. 打包
@@ -158,19 +152,20 @@ curl "http://127.0.0.1:8710/api/v1/jobs/status?job_id=<job_id>"
 输出目录：
 
 ```text
-package/
-├── master/
-└── worker/
+dist/
+└── dcp-<version>-debug-<arch>.tar.gz
 ```
 
-其中 Worker 包会包含：
+## 7. 安装与部署
 
-- `bin/dcp_worker`
-- `plugins/bellhop/plugin.yaml`
-- `plugins/bellhop/bin/dcp_plugin_bellhop`
-- Bellhop 运行所需依赖库
+```bash
+./scripts/release/deploy.sh ./dist/dcp-<version>-debug-<arch>.tar.gz
+./.runtime/deploy/current/scripts/deploy/start_cluster.sh
+./.runtime/deploy/current/scripts/deploy/status.sh
+./.runtime/deploy/current/scripts/deploy/stop_cluster.sh
+```
 
-## 7. 排障
+## 8. 排障
 
 ### 7.1 Worker 启动失败
 
@@ -196,7 +191,7 @@ package/
 - 插件进程是否被拉起
 - Bellhop 输入 JSON 是否有效
 
-## 8. 当前约束
+## 9. 当前约束
 
 - 当前插件模型固定为独立 brpc 进程
 - Worker 与插件之间使用本地 brpc TCP 通信

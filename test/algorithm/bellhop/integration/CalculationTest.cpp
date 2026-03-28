@@ -14,6 +14,29 @@
 #include "ThreadPool.h"
 #include <memory>
 #include <cmath>
+#include <filesystem>
+#include <string>
+
+namespace fs = std::filesystem;
+
+namespace {
+
+fs::path project_root() {
+    fs::path source = fs::path(__FILE__).parent_path();
+    return source.parent_path().parent_path().parent_path().parent_path();
+}
+
+fs::path test_runtime_dir() {
+    fs::path dir = project_root() / ".runtime" / "bellhop-tests" / "integration";
+    fs::create_directories(dir);
+    return dir;
+}
+
+std::string output_base(const std::string& name) {
+    return (test_runtime_dir() / name).string();
+}
+
+}  // namespace
 
 // ==================== 测试夹具基类 ====================
 
@@ -101,7 +124,7 @@ TEST_F(RayCalculationTest, RayExport) {
     // 射线导出测试
     interface->run();
     
-    EXPECT_NO_THROW(interface->export_ray("/tmp/test_ray_output"));
+    EXPECT_NO_THROW(interface->export_ray(output_base("test_ray_output")));
 }
 
 TEST_F(RayCalculationTest, RayWithReflection) {
@@ -161,7 +184,7 @@ TEST_F(TransmissionLossTest, TLExport) {
     interface->set_BeamType(Beam_Mode::Beam_Type::MODE_B_Gaussian_Cartesian);
     interface->run();
     
-    EXPECT_NO_THROW(interface->export_tlt("/tmp/test_tl_output"));
+    EXPECT_NO_THROW(interface->export_tlt(output_base("test_tl_output")));
 }
 
 TEST_F(TransmissionLossTest, TLFieldOutput) {
@@ -213,7 +236,7 @@ TEST_F(ArrivalsCalculationTest, ArrivalsExport) {
     // 到达结构导出测试
     interface->run();
     
-    EXPECT_NO_THROW(interface->export_Arrivals("/tmp/test.arr"));
+    EXPECT_NO_THROW(interface->export_Arrivals(output_base("test.arr")));
 }
 
 // ==================== 特征声线计算测试 ====================
@@ -236,7 +259,7 @@ TEST_F(EigenRayCalculationTest, EigenRayExport) {
     // 特征声线导出测试
     interface->run();
     
-    EXPECT_NO_THROW(interface->export_eigenray("/tmp/test_eigenray"));
+    EXPECT_NO_THROW(interface->export_eigenray(output_base("test_eigenray")));
 }
 
 // ==================== 波束类型对比测试 ====================

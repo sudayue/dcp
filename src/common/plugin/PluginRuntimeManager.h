@@ -6,7 +6,9 @@
 #ifndef DCP_COMMON_PLUGIN_PLUGIN_RUNTIME_MANAGER_H
 #define DCP_COMMON_PLUGIN_PLUGIN_RUNTIME_MANAGER_H
 
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -33,27 +35,40 @@ public:
     bool Execute(const std::string& algorithm,
                  const std::string& requestId,
                  const std::string& payloadJson,
+                 const std::string& outputDir,
                  PluginExecutionResult* result) override;
 
 private:
-    struct RuntimeEntry {
-        PluginManifest manifest;
-        pid_t pid = -1;
+    struct RuntimeClient {
         std::string endpoint;
         brpc::Channel channel;
         std::unique_ptr<dcp::plugin::v1::PluginRuntimeService_Stub> stub;
     };
 
-    int AllocatePort() const;
-    bool StartRuntime(RuntimeEntry* runtime);
-    bool InitChannel(RuntimeEntry* runtime) const;
-    bool Handshake(RuntimeEntry* runtime) const;
-    bool RestartRuntime(RuntimeEntry* runtime);
-    bool EnsureRuntimeHealthy(RuntimeEntry* runtime);
-    void StopRuntime(RuntimeEntry* runtime);
+    struct RuntimeState {
+        PluginManifest manifest;
+        pid_t pid = -1;
+        bool restarting = false;
+        bool stopping = false;
+        uint64_t generation = 0;
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::shared_ptr<RuntimeClient> client;
+    };
 
-    std::vector<std::unique_ptr<RuntimeEntry>> m_runtimes;
-    std::unordered_map<std::string, RuntimeEntry*> m_algorithmIndex;
+    bool StartRuntimeLocked(RuntimeState* runtime);
+    std::shared_ptr<RuntimeClient> BuildClient(const std::string& endpoint) const;
+    bool Handshake(RuntimeState* runtime, const std::shared_ptr<RuntimeClient>& client) const;
+    bool EnsureRuntimeHealthy(RuntimeState* runtime);
+    bool RestartRuntime(RuntimeState* runtime);
+    void StopRuntimeLocked(RuntimeState* runtime);
+    bool ValidateHandshakeAlgorithms(const RuntimeState* runtime,
+                                     const dcp::plugin::v1::PluginHandshakeResponse& response) const;
+
+    mutable std::mutex m_managerMutex;
+    bool m_stopping = false;
+    std::vector<std::shared_ptr<RuntimeState>> m_runtimes;
+    std::unordered_map<std::string, std::shared_ptr<RuntimeState>> m_algorithmIndex;
 };
 
 }  // namespace dcp

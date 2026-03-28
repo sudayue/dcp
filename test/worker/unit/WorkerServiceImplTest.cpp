@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,7 @@ public:
     bool Execute(const std::string& algorithm,
                  const std::string& requestId,
                  const std::string& payloadJson,
+                 const std::string& outputDir,
                  PluginExecutionResult* result) override {
         (void)requestId;
         if (algorithm != "test-runtime") {
@@ -47,11 +49,21 @@ public:
             result->message = "business error";
             return true;
         }
+        if (payloadJson == R"({"mode":"file_ref"})") {
+            const auto resultPath = std::filesystem::path(outputDir) / "plugin-result.txt";
+            std::ofstream(resultPath) << "hello file runtime";
+            result->code = 0;
+            result->message = "ok";
+            result->resultType = dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF;
+            result->resultPath = resultPath.string();
+            result->resultFilename = "plugin-result.txt";
+            return true;
+        }
         result->code = 0;
         result->message = "ok";
         result->resultType = dcp::plugin::v1::PLUGIN_RESULT_TYPE_TEXT;
         result->resultData = "hello runtime";
-        result->resultExtension = ".txt";
+        result->resultFilename = "result.txt";
         return true;
     }
 };
@@ -110,6 +122,25 @@ TEST(WorkerServiceImplTest, TransportErrorBecomesWorkerFailure) {
     EXPECT_FALSE(response.success());
     EXPECT_EQ(response.code(), 7001);
     EXPECT_EQ(response.message(), "plugin runtime unavailable");
+}
+
+TEST(WorkerServiceImplTest, FileRefResultIsMaterializedToCaller) {
+    FakePluginRuntime runtime;
+    WorkerServiceImpl service(&runtime, std::filesystem::temp_directory_path().string());
+
+    dcp::v1::ExecuteJobRequest request;
+    request.set_job_id("job-file-ref");
+    request.set_algorithm("test-runtime");
+    request.set_payload_json(R"({"mode":"file_ref"})");
+
+    dcp::v1::ExecuteJobResponse response;
+    service.ExecuteJob(nullptr, &request, &response, nullptr);
+
+    EXPECT_TRUE(response.success());
+    EXPECT_EQ(response.code(), 0);
+    EXPECT_EQ(response.result_data(), "hello file runtime");
+    ASSERT_TRUE(response.has_result_filename());
+    EXPECT_EQ(response.result_filename(), "plugin-result.txt");
 }
 
 }  // namespace dcp

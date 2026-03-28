@@ -19,6 +19,21 @@
 
 namespace fs = std::filesystem;
 
+namespace {
+
+fs::path project_root() {
+    fs::path source = fs::path(__FILE__).parent_path();
+    return source.parent_path().parent_path().parent_path().parent_path();
+}
+
+fs::path test_runtime_dir(const std::string& suite_name) {
+    fs::path dir = project_root() / ".runtime" / "bellhop-tests" / suite_name;
+    fs::create_directories(dir);
+    return dir;
+}
+
+}  // namespace
+
 // ==================== 测试夹具 ====================
 
 class EndToEndTest : public ::testing::Test {
@@ -33,16 +48,14 @@ protected:
         fixturesDir += "/../fixtures";
         
         // 输出目录
-        outputDir = "/tmp/bellhop_test_output";
-        fs::create_directories(outputDir);
+        outputDir = test_runtime_dir("system-e2e").string();
     }
     
     void TearDown() override {
         interface.reset();
         pool.reset();
         
-        // 清理输出文件（可选）
-        // fs::remove_all(outputDir);
+        fs::remove_all(outputDir);
     }
     
     // 读取文件内容

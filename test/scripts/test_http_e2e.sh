@@ -1,0 +1,270 @@
+#!/usr/bin/env bash
+#
+# 真实 HTTP 端到端测试：
+# 1. 启动 master
+# 2. 启动 worker 并加载插件
+# 3. 校验 algorithms / calculate / status / cleanup
+#
+
+set -euo pipefail
+
+MODE="debug"
+BUILD_DIR=""
+MASTER_PORT="8710"
+WORKER_PORT="8720"
+TIMEOUT=120
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+
+MASTER_PID=""
+WORKER_PID=""
+RUNTIME_ROOT=""
+JOB_ID=""
+RUNTIME_BASE_DIR="${ROOT_DIR}/.runtime/test-http-e2e"
+
+usage() {
+    cat <<'EOF'
+用法:
+  ./test/scripts/test_http_e2e.sh --mode debug
+  ./test/scripts/test_http_e2e.sh --build-dir /abs/path/to/build/debug
+
+选项:
+  --mode <debug|release>     构建模式，默认 debug
+  --build-dir <dir>          直接指定构建目录，优先级高于 --mode
+  --master-port <port>       Master 端口，默认 8710
+  --worker-port <port>       Worker 端口，默认 8720
+  --timeout <seconds>        总超时，默认 120
+  --help                     显示帮助
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --mode)
+            MODE="$2"
+            shift 2
+            ;;
+        --build-dir)
+            BUILD_DIR="$2"
+            shift 2
+            ;;
+        --master-port)
+            MASTER_PORT="$2"
+            shift 2
+            ;;
+        --worker-port)
+            WORKER_PORT="$2"
+            shift 2
+            ;;
+        --timeout)
+            TIMEOUT="$2"
+            shift 2
+            ;;
+        --help|-h)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "未知参数: $1" >&2
+            exit 1
+            ;;
+    esac
+done
+
+if [[ -z "${BUILD_DIR}" ]]; then
+    BUILD_DIR="${ROOT_DIR}/build/${MODE}"
+fi
+
+MASTER_BIN="${BUILD_DIR}/src/master/dcp_master"
+WORKER_BIN="${BUILD_DIR}/src/worker/dcp_worker"
+PLUGIN_DIR="${BUILD_DIR}/plugins"
+
+require_tool() {
+    if ! command -v "$1" >/dev/null 2>&1; then
+        echo "缺少依赖工具: $1" >&2
+        exit 1
+    fi
+}
+
+require_file() {
+    if [[ ! -e "$1" ]]; then
+        echo "缺少文件: $1" >&2
+        exit 1
+    fi
+}
+
+cleanup() {
+    local exit_code=$?
+    if [[ -n "${WORKER_PID}" ]] && kill -0 "${WORKER_PID}" >/dev/null 2>&1; then
+        kill "${WORKER_PID}" >/dev/null 2>&1 || true
+        wait "${WORKER_PID}" >/dev/null 2>&1 || true
+    fi
+    if [[ -n "${MASTER_PID}" ]] && kill -0 "${MASTER_PID}" >/dev/null 2>&1; then
+        kill "${MASTER_PID}" >/dev/null 2>&1 || true
+        wait "${MASTER_PID}" >/dev/null 2>&1 || true
+    fi
+    if [[ -n "${RUNTIME_ROOT}" ]] && [[ -d "${RUNTIME_ROOT}" ]]; then
+        rm -rf "${RUNTIME_ROOT}"
+    fi
+    exit "${exit_code}"
+}
+trap cleanup EXIT
+
+allocate_runtime_root() {
+    mkdir -p "${RUNTIME_BASE_DIR}"
+    RUNTIME_ROOT="${RUNTIME_BASE_DIR}/run-${MASTER_PORT}-${WORKER_PORT}-$$"
+    rm -rf "${RUNTIME_ROOT}"
+    mkdir -p "${RUNTIME_ROOT}/logs"
+}
+
+wait_http_ready() {
+    local url="$1"
+    local retries="$2"
+    for _ in $(seq 1 "${retries}"); do
+        if curl -s -o /dev/null "${url}" 2>/dev/null; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    return 1
+}
+
+start_master() {
+    local master_log="${RUNTIME_ROOT}/master.log"
+    local master_output_dir="${RUNTIME_ROOT}/master-output"
+    local workers_list="${RUNTIME_ROOT}/workers.list"
+    mkdir -p "${master_output_dir}"
+    : > "${workers_list}"
+
+    (
+        cd "${ROOT_DIR}"
+        "${MASTER_BIN}" \
+            --flagfile="${ROOT_DIR}/config/master.conf" \
+            --port="${MASTER_PORT}" \
+            --master_output_dir="${master_output_dir}" \
+            --workers_list="${workers_list}" \
+            --logging_dir="${RUNTIME_ROOT}/logs"
+    ) > "${master_log}" 2>&1 &
+    MASTER_PID=$!
+
+    if ! wait_http_ready "http://127.0.0.1:${MASTER_PORT}/api/v1/algorithms" 100; then
+        echo "Master 启动超时" >&2
+        sed -n '1,120p' "${master_log}" >&2 || true
+        exit 1
+    fi
+}
+
+start_worker() {
+    local worker_log="${RUNTIME_ROOT}/worker.log"
+    local worker_output_dir="${RUNTIME_ROOT}/worker-output"
+    mkdir -p "${worker_output_dir}"
+
+    (
+        cd "${ROOT_DIR}"
+        "${WORKER_BIN}" \
+            --flagfile="${ROOT_DIR}/config/worker.conf" \
+            --master_endpoint="127.0.0.1:${MASTER_PORT}" \
+            --worker_endpoint="127.0.0.1:${WORKER_PORT}" \
+            --plugin_dir="${PLUGIN_DIR}" \
+            --output_dir="${worker_output_dir}" \
+            --logging_dir="${RUNTIME_ROOT}/logs"
+    ) > "${worker_log}" 2>&1 &
+    WORKER_PID=$!
+
+    for _ in $(seq 1 100); do
+        local resp
+        resp="$(curl -s "http://127.0.0.1:${MASTER_PORT}/api/v1/algorithms" 2>/dev/null || true)"
+        if echo "${resp}" | grep -q '"bellhop-tl"'; then
+            return 0
+        fi
+        sleep 0.1
+    done
+
+    echo "Worker 注册插件超时" >&2
+    sed -n '1,160p' "${worker_log}" >&2 || true
+    exit 1
+}
+
+assert_http_ok() {
+    local response="$1"
+    local http_code
+    http_code="$(echo "${response}" | tail -1)"
+    if [[ "${http_code}" != "200" ]]; then
+        echo "HTTP 请求失败: ${http_code}" >&2
+        echo "${response}" | sed '$d' >&2
+        exit 1
+    fi
+}
+
+run_http_checks() {
+    local algorithms_resp
+    algorithms_resp="$(curl -s -w '\n%{http_code}' "http://127.0.0.1:${MASTER_PORT}/api/v1/algorithms")"
+    assert_http_ok "${algorithms_resp}"
+    echo "${algorithms_resp}" | sed '$d' | jq -e '.algorithms // [] | tostring | test("bellhop-tl")' >/dev/null
+
+    local payload='{"freq":100,"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[50.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]},"interpType":"cLinear","AttnUnit":"dB/lambda","Thorp":false,"Dim2":{"C2D":[],"Distance":[]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]},"is_outpres":false}'
+    local request_body
+    request_body="$(jq -n --arg payload "${payload}" '{algorithm:"bellhop-tl", input_payload:$payload}')"
+
+    local calculate_resp
+    calculate_resp="$(curl -s -w '\n%{http_code}' \
+        -X POST "http://127.0.0.1:${MASTER_PORT}/api/v1/jobs/calculate" \
+        -H 'Content-Type: application/json' \
+        -d "${request_body}")"
+    assert_http_ok "${calculate_resp}"
+
+    local calculate_body
+    calculate_body="$(echo "${calculate_resp}" | sed '$d')"
+    JOB_ID="$(echo "${calculate_body}" | jq -r '.job_id // empty')"
+    if [[ -z "${JOB_ID}" ]]; then
+        echo "无法从 calculate 响应解析 job_id" >&2
+        echo "${calculate_body}" >&2
+        exit 1
+    fi
+
+    local deadline=$((SECONDS + TIMEOUT))
+    while (( SECONDS < deadline )); do
+        local status_resp
+        status_resp="$(curl -s -w '\n%{http_code}' "http://127.0.0.1:${MASTER_PORT}/api/v1/jobs/status?job_id=${JOB_ID}")"
+        assert_http_ok "${status_resp}"
+        local status_body
+        status_body="$(echo "${status_resp}" | sed '$d')"
+        local status
+        status="$(echo "${status_body}" | jq -r '.status // "UNKNOWN"')"
+        if [[ "${status}" == "SUCCESS" ]]; then
+            echo "${status_body}" | jq -e '.result_ref or .result_data' >/dev/null
+            break
+        fi
+        if [[ "${status}" == "FAILED" || "${status}" == "REJECTED" ]]; then
+            echo "作业失败" >&2
+            echo "${status_body}" >&2
+            exit 1
+        fi
+        sleep 0.2
+    done
+
+    local cleanup_resp
+    cleanup_resp="$(curl -s -w '\n%{http_code}' \
+        -X POST "http://127.0.0.1:${MASTER_PORT}/api/v1/maintenance/cleanup" \
+        -H 'Content-Type: application/json' \
+        -d '{}')"
+    assert_http_ok "${cleanup_resp}"
+}
+
+main() {
+    require_tool curl
+    require_tool jq
+    require_file "${MASTER_BIN}"
+    require_file "${WORKER_BIN}"
+    require_file "${PLUGIN_DIR}/bellhop/plugin.yaml"
+    require_file "${PLUGIN_DIR}/bellhop/bin/dcp_plugin_bellhop"
+
+    allocate_runtime_root
+
+    start_master
+    start_worker
+    run_http_checks
+}
+
+main "$@"

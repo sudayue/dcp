@@ -229,7 +229,7 @@ usage() {
     echo "  DCP_HEARTBEAT_TIMEOUT_MS  Worker 心跳超时(ms)"
     echo "示例:"
     echo "  $0 -d /var/lib/dcp/dcp.db"
-    echo "  DCP_DB_PATH=/tmp/test.db $0"
+    echo "  DCP_DB_PATH=./.runtime/check-consistency/test.db $0"
 }
 
 # 解析参数

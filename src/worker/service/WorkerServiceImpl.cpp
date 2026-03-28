@@ -7,10 +7,37 @@
 
 #include "WorkerServiceImpl.h"
 
+#include <filesystem>
+#include <fstream>
+
 #include <brpc/closure_guard.h>
 #include "utils/log.h"
 
 namespace dcp {
+namespace {
+
+bool ReadResultFile(const std::filesystem::path& path, std::string* data) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input.is_open()) {
+        return false;
+    }
+    *data = std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    return true;
+}
+
+bool IsPathWithinDirectory(const std::filesystem::path& file,
+                           const std::filesystem::path& directory) {
+    auto fileIt = file.begin();
+    auto dirIt = directory.begin();
+    for (; dirIt != directory.end(); ++dirIt, ++fileIt) {
+        if (fileIt == file.end() || *fileIt != *dirIt) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
 
 /**
  * @brief 构造函数实现
@@ -70,8 +97,22 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
         return;
     }
 
+    const std::filesystem::path jobOutputDir = std::filesystem::path(m_outputDir) / request->job_id();
+    std::error_code ec;
+    std::filesystem::create_directories(jobOutputDir, ec);
+    if (ec) {
+        response->set_code(500);
+        response->set_message("failed to create output dir");
+        response->set_success(false);
+        return;
+    }
+
     PluginExecutionResult result;
-    if (!m_pluginRuntime->Execute(algorithm, request->job_id(), request->payload_json(), &result)) {
+    if (!m_pluginRuntime->Execute(algorithm,
+                                  request->job_id(),
+                                  request->payload_json(),
+                                  jobOutputDir.string(),
+                                  &result)) {
         ERRLOG("Plugin transport failed: algorithm=%s, msg=%s",
                algorithm.c_str(), result.message.c_str());
         response->set_code(result.code == 0 ? 500 : result.code);
@@ -98,12 +139,43 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
         return;
     }
 
+    std::string responseData;
+    std::string responseFilename;
+    if (result.resultType == dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF) {
+        if (result.resultPath.empty() || result.resultFilename.empty()) {
+            response->set_code(500);
+            response->set_message("plugin file result missing path or filename");
+            response->set_success(false);
+            return;
+        }
+
+        const auto canonicalOutputDir = std::filesystem::weakly_canonical(jobOutputDir);
+        const auto canonicalResultPath = std::filesystem::weakly_canonical(result.resultPath);
+        if (!IsPathWithinDirectory(canonicalResultPath, canonicalOutputDir) ||
+            !std::filesystem::is_regular_file(canonicalResultPath)) {
+            response->set_code(500);
+            response->set_message("plugin file result is outside allowed output dir");
+            response->set_success(false);
+            return;
+        }
+        if (!ReadResultFile(canonicalResultPath, &responseData)) {
+            response->set_code(500);
+            response->set_message("failed to read plugin file result");
+            response->set_success(false);
+            return;
+        }
+        responseFilename = result.resultFilename;
+    } else {
+        responseData = result.resultData;
+        responseFilename = result.resultFilename;
+    }
+
     response->set_code(0);
     response->set_message(result.message.empty() ? "ok" : result.message);
     response->set_success(true);
-    response->set_result_data(result.resultData);
-    if (!result.resultExtension.empty()) {
-        response->set_result_filename("result" + result.resultExtension);
+    response->set_result_data(responseData);
+    if (!responseFilename.empty()) {
+        response->set_result_filename(responseFilename);
     }
 }
 

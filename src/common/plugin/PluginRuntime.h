@@ -19,7 +19,8 @@ struct PluginExecutionResult {
     dcp::plugin::v1::PluginResultType resultType =
         dcp::plugin::v1::PLUGIN_RESULT_TYPE_UNSPECIFIED;
     std::string resultData;
-    std::string resultExtension;
+    std::string resultPath;
+    std::string resultFilename;
 };
 
 class PluginRuntime {
@@ -33,6 +34,7 @@ public:
     virtual bool Execute(const std::string& algorithm,
                          const std::string& requestId,
                          const std::string& payloadJson,
+                         const std::string& outputDir,
                          PluginExecutionResult* result) = 0;
 };
 

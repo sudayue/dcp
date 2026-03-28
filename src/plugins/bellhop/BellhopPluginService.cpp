@@ -7,7 +7,6 @@
 
 #include <chrono>
 #include <filesystem>
-#include <fstream>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -21,12 +20,6 @@ namespace {
 constexpr int kPluginProtocolVersion = 1;
 constexpr int kBellhopBusinessError = 2001;
 
-std::string ReadFileContent(const std::filesystem::path& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f.is_open()) return {};
-    return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-}
-
 std::string GenerateRunId() {
     auto ns = std::chrono::steady_clock::now().time_since_epoch().count();
     std::ostringstream oss;
@@ -34,12 +27,17 @@ std::string GenerateRunId() {
     return oss.str();
 }
 
-int DoCompute(const std::string& inputJson, std::string* output) {
+int DoCompute(const std::string& inputJson,
+              const std::string& outputDir,
+              std::string* outputPath,
+              std::string* outputFilename) {
     std::string runId = GenerateRunId();
-    std::string outputDir = "/tmp/bellhop_output";
 
     std::error_code ec;
     std::filesystem::create_directories(outputDir, ec);
+    if (ec) {
+        return -2;
+    }
 
     bhc_interface iface;
     try {
@@ -77,8 +75,12 @@ int DoCompute(const std::string& inputJson, std::string* output) {
     }
 
     std::filesystem::path tlPath(basePath.string() + "_tlt.txt");
-    *output = ReadFileContent(tlPath);
-    return output->empty() ? -9 : 0;
+    if (!std::filesystem::is_regular_file(tlPath)) {
+        return -9;
+    }
+    *outputPath = tlPath.string();
+    *outputFilename = tlPath.filename().string();
+    return 0;
 }
 
 }  // namespace
@@ -117,8 +119,18 @@ void BellhopPluginServiceImpl::Execute(google::protobuf::RpcController* controll
         return;
     }
 
-    std::string resultText;
-    const int rc = DoCompute(request->payload_json(), &resultText);
+    if (request->output_dir().empty()) {
+        response->set_code(4005);
+        response->set_message("output_dir is required");
+        return;
+    }
+
+    std::string resultPath;
+    std::string resultFilename;
+    const int rc = DoCompute(request->payload_json(),
+                             request->output_dir(),
+                             &resultPath,
+                             &resultFilename);
     if (rc != 0) {
         response->set_code(kBellhopBusinessError);
         response->set_message("bellhop compute failed with code " + std::to_string(rc));
@@ -127,9 +139,9 @@ void BellhopPluginServiceImpl::Execute(google::protobuf::RpcController* controll
 
     response->set_code(0);
     response->set_message("ok");
-    response->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_TEXT);
-    response->set_result_data(resultText);
-    response->set_result_extension("_tlt.txt");
+    response->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
+    response->set_result_path(resultPath);
+    response->set_result_filename(resultFilename);
 }
 
 void BellhopPluginServiceImpl::HealthCheck(google::protobuf::RpcController* controller,

@@ -46,7 +46,7 @@ public:
      * @brief 构造函数
      *
      * @param pluginRuntime 算法插件运行时，非拥有指针
-     * @param outputDir 框架分配的输出目录，用于任务执行
+     * @param outputDir 框架分配的输出目录，用于任务执行和插件结果文件落盘
      */
     WorkerServiceImpl(PluginRuntime* pluginRuntime, const std::string& outputDir);
 

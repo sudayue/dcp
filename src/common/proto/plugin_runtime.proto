@@ -30,6 +30,7 @@ message PluginExecuteRequest {
     string algorithm = 2;
     string payload_json = 3;
     int32 timeout_ms = 4;
+    string output_dir = 5;
 }
 
 message PluginExecuteResponse {
@@ -37,7 +38,8 @@ message PluginExecuteResponse {
     string message = 2;
     PluginResultType result_type = 3;
     bytes result_data = 4;
-    string result_extension = 5;
+    string result_path = 5;
+    string result_filename = 6;
 }
 
 message PluginHealthCheckRequest {}

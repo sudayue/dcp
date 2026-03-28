@@ -42,10 +42,18 @@ Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
 - `plugin_dir` 指向插件包根目录
 - 当前 Bellhop 插件包会生成到 `build/debug/plugins/bellhop/`
 
-### 4. 运行端到端测试
+### 4. 运行真实 HTTP 端到端测试
 
 ```bash
-./test/scripts/test_calculate_e2e.sh --mode debug
+./bin/run_tests.sh debug --suite http-e2e
+```
+
+### 5. 打包与本地安装
+
+```bash
+./bin/package.sh debug
+./scripts/release/deploy.sh ./dist/dcp-1.0.0-debug-$(uname -m).tar.gz
+./.runtime/deploy/current/scripts/deploy/start_cluster.sh
 ```
 
 ## 目录结构

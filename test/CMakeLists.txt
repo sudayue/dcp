@@ -3,6 +3,11 @@
 # ------------------------
 find_package(GTest QUIET)
 if(GTest_FOUND)
+    add_test(
+        NAME dcp_http_e2e_test
+        COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_http_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
+    )
+
     add_executable(dcp_smoke_test
         smoke/SmokeTest.cpp
     )

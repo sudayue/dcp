@@ -53,13 +53,14 @@ test/             # 测试
 ```bash
 ./bin/build.sh debug
 ./bin/build.sh release
+./bin/package.sh debug
 ```
 
 ## 6. 测试
 
 ```bash
 ./bin/run_tests.sh debug
-./test/scripts/test_calculate_e2e.sh --mode debug
+./bin/run_tests.sh debug --suite http-e2e
 ```
 
 当前与插件相关的关键测试：
@@ -81,4 +82,4 @@ test/             # 测试
 2. 确认 `build/<mode>/plugins/<name>/plugin.yaml` 生成
 3. 启动 Worker，观察插件握手日志
 4. 调用 `GET /api/v1/algorithms` 检查算法是否可见
-5. 跑 `test_calculate_e2e.sh`
+5. 跑 `bin/run_tests.sh debug --suite http-e2e`

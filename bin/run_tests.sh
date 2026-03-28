@@ -1,64 +1,188 @@
 #!/usr/bin/env bash
-# 测试执行脚本。
-# 第一个参数可选：debug/release。
-# 其余参数原样透传给 ctest。
+# 统一测试入口。
+# 默认运行对应构建目录下的全部 CTest。
+# 支持按 suite / regex 选择测试，按需导出 gtest XML。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MODE="${1:-debug}"
-MODE="$(echo "${MODE}" | tr '[:upper:]' '[:lower:]')"
-REPORT_DIR="${ROOT_DIR}/test_reports"
-CTEST_ARGS=()
+MODE="debug"
+GENERATE_XML=false
+LIST_ONLY=false
+CUSTOM_REGEX=""
+declare -a SUITES=()
+declare -a CTEST_ARGS=()
 
+usage() {
+    cat <<'EOF'
+用法:
+  ./bin/run_tests.sh [debug|release]
+  ./bin/run_tests.sh --mode debug --suite plugin
+  ./bin/run_tests.sh debug --regex '^dcp_bellhop_.*' --xml
+  ./bin/run_tests.sh debug --list --suite unit
+  ./bin/run_tests.sh debug -- --repeat until-fail:3
+
+选项:
+  --mode <debug|release>  指定构建模式，默认 debug
+  --suite <name>          选择预定义测试集合，可重复
+  --regex <pattern>       额外追加 CTest 正则过滤
+  --xml                   为选中的 gtest 生成 XML 到 test_reports/<mode>/
+  --list                  仅列出命中的测试，不执行
+  --help                  显示帮助
+
+内置 suites:
+  all
+  smoke
+  common
+  master
+  worker
+  bellhop
+  plugin
+  http-e2e
+  unit
+  integration
+  system
+
+其余参数会原样透传给 ctest; 如需避免歧义, 使用 -- 分隔。
+EOF
+}
+
+append_regex() {
+    local pattern="$1"
+    if [[ -z "${pattern}" ]]; then
+        return
+    fi
+    if [[ -z "${CUSTOM_REGEX}" ]]; then
+        CUSTOM_REGEX="${pattern}"
+    else
+        CUSTOM_REGEX="(${CUSTOM_REGEX})|(${pattern})"
+    fi
+}
+
+suite_regex() {
+    case "$1" in
+        all) echo "" ;;
+        smoke) echo '^dcp_smoke_test$' ;;
+        common) echo '^dcp_common_.*' ;;
+        master) echo '^dcp_master_.*' ;;
+        worker) echo '^dcp_worker_.*' ;;
+        bellhop) echo '^dcp_bellhop_.*' ;;
+        plugin) echo '^(dcp_common_plugin_runtime_manager_test|dcp_worker_plugin_integration_test)$' ;;
+        http-e2e) echo '^dcp_http_e2e_test$' ;;
+        unit) echo '^(dcp_smoke_test|dcp_common_model_validation_test|dcp_common_plugin_runtime_manager_test|dcp_master_service_test|dcp_master_job_runtime_test|dcp_master_ha_config_test|dcp_worker_scheduler_client_test|dcp_worker_service_impl_test|dcp_bellhop_interface_test|dcp_bellhop_params_test)$' ;;
+        integration) echo '^(dcp_master_scheduler_workflow_test|dcp_master_http_service_test|dcp_master_restful_routing_test|dcp_master_circuit_breaker_test|dcp_worker_execution_test|dcp_worker_plugin_integration_test|dcp_bellhop_calculation_test)$' ;;
+        system) echo '^(dcp_master_end_to_end_test|dcp_master_ha_e2e_test|dcp_bellhop_e2e_test|dcp_http_e2e_test)$' ;;
+        *)
+            echo "Unknown suite: $1" >&2
+            exit 1
+            ;;
+    esac
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        debug|release)
+            MODE="$1"
+            shift
+            ;;
+        --mode)
+            MODE="$2"
+            shift 2
+            ;;
+        --suite)
+            SUITES+=("$2")
+            shift 2
+            ;;
+        --regex)
+            append_regex "$2"
+            shift 2
+            ;;
+        --xml)
+            GENERATE_XML=true
+            shift
+            ;;
+        --list)
+            LIST_ONLY=true
+            shift
+            ;;
+        --help|-h)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            CTEST_ARGS+=("$@")
+            break
+            ;;
+        *)
+            CTEST_ARGS+=("$1")
+            shift
+            ;;
+    esac
+done
+
+MODE="$(echo "${MODE}" | tr '[:upper:]' '[:lower:]')"
 case "${MODE}" in
-    debug)
-        BUILD_DIR="${ROOT_DIR}/build/debug"
-        shift || true
-        ;;
-    release)
-        BUILD_DIR="${ROOT_DIR}/build/release"
-        shift || true
-        ;;
+    debug|release) ;;
     *)
-        BUILD_DIR="${ROOT_DIR}/build/debug"
+        echo "Invalid mode: ${MODE}" >&2
+        exit 1
         ;;
 esac
 
-if [[ "${MODE}" != "debug" && "${MODE}" != "release" ]]; then
-    CTEST_ARGS+=("$MODE")
-fi
-CTEST_ARGS+=("$@")
+BUILD_DIR="${ROOT_DIR}/build/${MODE}"
+REPORT_DIR="${ROOT_DIR}/test_reports/${MODE}"
 
-# 测试执行前必须已有对应模式的构建产物。
 if [[ ! -d "${BUILD_DIR}" ]]; then
     echo "Build directory not found: ${BUILD_DIR}" >&2
     echo "Run bin/build.sh ${MODE} first." >&2
     exit 1
 fi
 
-# 先走 ctest，便于后续扩展多测试目标。
-ctest --test-dir "${BUILD_DIR}" --output-on-failure "${CTEST_ARGS[@]}"
+if [[ ${#SUITES[@]} -gt 0 ]]; then
+    for suite in "${SUITES[@]}"; do
+        append_regex "$(suite_regex "${suite}")"
+    done
+fi
 
-# 再单独生成 gtest XML，满足自动化报告需求。
+declare -a QUERY_ARGS=()
+QUERY_ARGS+=("--test-dir" "${BUILD_DIR}" "-N")
+if [[ -n "${CUSTOM_REGEX}" ]]; then
+    QUERY_ARGS+=("-R" "${CUSTOM_REGEX}")
+fi
+QUERY_ARGS+=("${CTEST_ARGS[@]}")
+
+mapfile -t SELECTED_TESTS < <(ctest "${QUERY_ARGS[@]}" | sed -n 's/.*Test *#[0-9]\+: //p')
+
+if [[ ${#SELECTED_TESTS[@]} -eq 0 ]]; then
+    echo "No tests matched the current selection." >&2
+    exit 1
+fi
+
+if [[ "${LIST_ONLY}" == "true" ]]; then
+    printf '%s\n' "${SELECTED_TESTS[@]}"
+    exit 0
+fi
+
+declare -a RUN_ARGS=()
+RUN_ARGS+=("--test-dir" "${BUILD_DIR}" "--output-on-failure")
+if [[ -n "${CUSTOM_REGEX}" ]]; then
+    RUN_ARGS+=("-R" "${CUSTOM_REGEX}")
+fi
+RUN_ARGS+=("${CTEST_ARGS[@]}")
+
+ctest "${RUN_ARGS[@]}"
+
+if [[ "${GENERATE_XML}" != "true" ]]; then
+    exit 0
+fi
+
 mkdir -p "${REPORT_DIR}"
-
-run_gtest_xml() {
-    local target="$1"
-    local report_path="${REPORT_DIR}/${target}.xml"
-    local binary_path="${BUILD_DIR}/${target}"
-    if [[ ! -x "${binary_path}" && -x "${BUILD_DIR}/test/${target}" ]]; then
-        binary_path="${BUILD_DIR}/test/${target}"
+for test_name in "${SELECTED_TESTS[@]}"; do
+    binary_path="$(find "${BUILD_DIR}" -type f -perm -u+x -name "${test_name}" | head -n 1 || true)"
+    if [[ -z "${binary_path}" ]]; then
+        echo "skip xml: ${test_name} binary not found"
+        continue
     fi
-
-    if [[ -x "${binary_path}" ]]; then
-        "${binary_path}" --gtest_output="xml:${report_path}"
-        echo "gtest report: ${report_path}"
-    else
-        echo "${target} not found. GTest may be unavailable in current environment."
-    fi
-}
-
-run_gtest_xml "dcp_smoke_test"
-run_gtest_xml "dcp_common_plugin_runtime_manager_test"
-run_gtest_xml "dcp_worker_service_impl_test"
-run_gtest_xml "dcp_worker_execution_test"
+    "${binary_path}" --gtest_output="xml:${REPORT_DIR}/${test_name}.xml"
+    echo "gtest report: ${REPORT_DIR}/${test_name}.xml"
+done

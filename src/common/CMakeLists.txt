@@ -12,6 +12,7 @@ add_library(dcp_common STATIC
     model/JobModel.cpp
     cleanup/ResultCleanup.cpp
     plugin/PluginManifest.cpp
+    plugin/PluginProcessLauncher.cpp
     plugin/PluginRuntimeManager.cpp
     ${DCP_SCHEDULER_PROTO_SRCS}
     ${DCP_PLUGIN_RUNTIME_PROTO_SRCS}
