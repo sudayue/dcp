@@ -1,0 +1,32 @@
+version: '3.8'
+
+services:
+  master:
+    image: dcp:latest
+    container_name: dcp-master
+    ports:
+      - "8080:8710"
+    volumes:
+      - ./config:/app/config
+      - ./outputs:/app/outputs
+      - ./logs:/app/logs
+    networks:
+      - dcp-net
+    command: /app/master/run.sh
+    restart: unless-stopped
+
+  worker:
+    image: dcp:latest
+    container_name: dcp-worker
+    volumes:
+      - ./config:/app/config
+      - ./outputs:/app/outputs
+      - ./logs:/app/logs
+    networks:
+      - dcp-net
+    command: /app/worker/run.sh
+    restart: unless-stopped
+
+networks:
+  dcp-net:
+    driver: bridge

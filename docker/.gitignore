@@ -1,0 +1,10 @@
+# Docker build outputs (created by build-image.sh)
+output/
+
+# Container data
+outputs/
+logs/
+
+# Temporary files
+*.tmp
+*.log

@@ -61,6 +61,11 @@ add_executable(dcp_bellhop_calculation_test
     integration/CalculationTest.cpp
 )
 
+# Workaround for GCC 13 internal compiler error with complex templates
+target_compile_options(dcp_bellhop_calculation_test PRIVATE
+    -fno-tree-ter
+)
+
 target_include_directories(dcp_bellhop_calculation_test PRIVATE
     ${BELLHOPLY_INCLUDE_DIRS}
 )

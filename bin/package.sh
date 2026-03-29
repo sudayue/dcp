@@ -57,6 +57,38 @@ require_file() {
     fi
 }
 
+# 复制二进制文件和算法库到 stage 目录
+copy_binaries() {
+    cp "${MASTER_BIN}" "${STAGE_DIR}/master/bin/"
+    cp "${WORKER_BIN}" "${STAGE_DIR}/worker/bin/"
+    cp "${PLUGIN_BIN}" "${STAGE_DIR}/worker/plugins/bellhop/bin/"
+    cp "${PLUGIN_MANIFEST}" "${STAGE_DIR}/worker/plugins/bellhop/"
+    cp "${ALGO_LIB}" "${STAGE_DIR}/worker/lib/"
+}
+
+# 复制配置文件（使用 brace expansion 合并多个文件）
+copy_configs() {
+    cp "${ROOT_DIR}"/config/{master.conf,worker.conf,workers*.list} "${STAGE_DIR}/config/"
+}
+
+# 复制部署脚本（使用 brace expansion 合并多个文件）
+copy_deploy_scripts() {
+    cp "${ROOT_DIR}"/scripts/deploy/{start_cluster.sh,stop_cluster.sh,status.sh,cluster.conf} "${STAGE_DIR}/scripts/deploy/"
+}
+
+# 复制运行时辅助脚本（run.sh 和 README.txt）
+# 这些文件在代码库中单独托管，不在内联生成
+copy_runtime_helpers() {
+    cp "${ROOT_DIR}/src/master/run.sh" "${STAGE_DIR}/master/"
+    cp "${ROOT_DIR}/src/worker/run.sh" "${STAGE_DIR}/worker/"
+
+    # 替换 README.txt 中的占位符
+    sed "s/\${PACKAGE_NAME}/${PACKAGE_NAME}/g" "${ROOT_DIR}/config/README.txt" > "${STAGE_DIR}/README.txt"
+
+    chmod +x "${STAGE_DIR}/master/run.sh" "${STAGE_DIR}/worker/run.sh"
+}
+
+# 复制二进制依赖的动态链接库
 copy_dependencies() {
     local binary="$1"
     local dest_dir="$2"
@@ -69,50 +101,7 @@ copy_dependencies() {
     done
 }
 
-write_runtime_helpers() {
-    cat > "${STAGE_DIR}/master/run.sh" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib:${LD_LIBRARY_PATH:-}"
-exec "${SCRIPT_DIR}/bin/dcp_master" \
-  --flagfile="${SCRIPT_DIR}/../config/master.conf" \
-  --port="${DCP_MASTER_PORT:-8710}" \
-  "$@"
-EOF
-
-    cat > "${STAGE_DIR}/worker/run.sh" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib:${LD_LIBRARY_PATH:-}"
-exec "${SCRIPT_DIR}/bin/dcp_worker" \
-  --flagfile="${SCRIPT_DIR}/../config/worker.conf" \
-  --master_endpoint="${DCP_MASTER_ENDPOINT:-127.0.0.1:8710}" \
-  --worker_endpoint="${DCP_WORKER_ENDPOINT:-127.0.0.1:8720}" \
-  --plugin_dir="${SCRIPT_DIR}/plugins" \
-  --output_dir="${DCP_OUTPUT_DIR:-${SCRIPT_DIR}/../var/worker-output}" \
-  "$@"
-EOF
-
-    chmod +x "${STAGE_DIR}/master/run.sh" "${STAGE_DIR}/worker/run.sh"
-}
-
-write_package_readme() {
-    cat > "${STAGE_DIR}/README.txt" <<EOF
-DCP release package: ${PACKAGE_NAME}
-
-Contents:
-- master/: dcp_master and runtime libraries
-- worker/: dcp_worker, plugin package, runtime libraries
-- config/: default gflags config
-- scripts/deploy/: local install/start/stop/status scripts
-
-Quick start after deploy:
-  ./scripts/deploy/start_cluster.sh
-EOF
-}
-
+# 检查构建产物是否就绪
 require_file "${MASTER_BIN}"
 require_file "${WORKER_BIN}"
 require_file "${PLUGIN_BIN}"
@@ -121,6 +110,9 @@ require_file "${ALGO_LIB}"
 require_file "${ROOT_DIR}/config/master.conf"
 require_file "${ROOT_DIR}/config/worker.conf"
 require_file "${ROOT_DIR}/config/workers.list"
+require_file "${ROOT_DIR}/src/master/run.sh"
+require_file "${ROOT_DIR}/src/worker/run.sh"
+require_file "${ROOT_DIR}/config/README.txt"
 
 rm -rf "${STAGE_DIR}" "${TARBALL_PATH}"
 mkdir -p \
@@ -132,31 +124,23 @@ mkdir -p \
     "${STAGE_DIR}/config" \
     "${STAGE_DIR}/scripts/deploy"
 
-cp "${MASTER_BIN}" "${STAGE_DIR}/master/bin/"
-cp "${WORKER_BIN}" "${STAGE_DIR}/worker/bin/"
-cp "${PLUGIN_BIN}" "${STAGE_DIR}/worker/plugins/bellhop/bin/"
-cp "${PLUGIN_MANIFEST}" "${STAGE_DIR}/worker/plugins/bellhop/"
-cp "${ALGO_LIB}" "${STAGE_DIR}/worker/lib/"
+# 复制二进制文件、配置、部署脚本和运行时辅助文件
+copy_binaries
+copy_configs
+copy_deploy_scripts
+copy_runtime_helpers
 
-cp "${ROOT_DIR}/config/master.conf" "${STAGE_DIR}/config/"
-cp "${ROOT_DIR}/config/worker.conf" "${STAGE_DIR}/config/"
-cp "${ROOT_DIR}/config/workers.list" "${STAGE_DIR}/config/"
-cp "${ROOT_DIR}/scripts/deploy/start_cluster.sh" "${STAGE_DIR}/scripts/deploy/"
-cp "${ROOT_DIR}/scripts/deploy/stop_cluster.sh" "${STAGE_DIR}/scripts/deploy/"
-cp "${ROOT_DIR}/scripts/deploy/status.sh" "${STAGE_DIR}/scripts/deploy/"
-cp "${ROOT_DIR}/scripts/deploy/cluster.conf" "${STAGE_DIR}/scripts/deploy/"
-
+# 复制动态链接库依赖
 copy_dependencies "${MASTER_BIN}" "${STAGE_DIR}/master/lib"
 copy_dependencies "${WORKER_BIN}" "${STAGE_DIR}/worker/lib"
 copy_dependencies "${PLUGIN_BIN}" "${STAGE_DIR}/worker/lib"
 
+# 复制 brpc 库（如果存在）
 if [[ -f "${ROOT_DIR}/third_party/lib/${ARCH}/brpc/libbrpc.so" ]]; then
     cp -L "${ROOT_DIR}/third_party/lib/${ARCH}/brpc/libbrpc.so" "${STAGE_DIR}/master/lib/" || true
     cp -L "${ROOT_DIR}/third_party/lib/${ARCH}/brpc/libbrpc.so" "${STAGE_DIR}/worker/lib/" || true
 fi
 
-write_runtime_helpers
-write_package_readme
 chmod +x "${STAGE_DIR}/scripts/deploy/"*.sh
 
 mkdir -p "${DIST_ROOT}" "${STAGE_ROOT}"

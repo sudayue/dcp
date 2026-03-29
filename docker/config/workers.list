@@ -1,0 +1,4 @@
+# Worker list for brpc file:// naming service (Docker environment)
+# Use Docker network DNS for container-to-container communication
+dcp-worker:8720
+172.18.0.3:8720
