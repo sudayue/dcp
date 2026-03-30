@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package dcp.v1;
 
-import "scheduler.proto";
+import "proto/scheduler.proto";
 
 option cc_enable_arenas = true;
 option cc_generic_services = true;

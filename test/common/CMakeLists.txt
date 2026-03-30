@@ -12,9 +12,6 @@ target_include_directories(dcp_common_model_validation_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/common
 )
 
-target_include_directories(dcp_common_model_validation_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
 
 target_link_libraries(dcp_common_model_validation_test PRIVATE
     dcp_common
@@ -32,9 +29,6 @@ target_include_directories(dcp_common_plugin_runtime_manager_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/common
 )
 
-target_include_directories(dcp_common_plugin_runtime_manager_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
 
 target_link_libraries(dcp_common_plugin_runtime_manager_test PRIVATE
     dcp_common

@@ -1,5 +1,6 @@
 # Build directories
 build/
+build_x86_64/
 Testing/
 
 # Output directories
@@ -36,8 +37,8 @@ CPackSourceConfig.cmake
 # Bellhop build files
 src/algorithm/bellhop-ly-main/cs/
 
-# Third party binaries
-third_party/lib/
+# Optional Bellhop prebuilt drops (DCP_BELLHOP_USE_PREBUILT=ON); do not commit
+plugins/bellhop/prebuilt/
 
 # RPC data
 rpc_data/

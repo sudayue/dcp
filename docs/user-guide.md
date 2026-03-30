@@ -18,18 +18,16 @@
 
 ## 2. 构建
 
-### 2.1 检查依赖
+### 2.1 依赖环境
 
-```bash
-./bin/verify_third_party.sh
-```
+推荐在 **dcp-dev 容器**内开发（见仓库根目录 `README.md` 与 `docker/Dockerfile.build` 的 `dcp-dev` 目标）：已包含 brpc（安装至 `/usr/local`）、CMake、Ninja 与系统库。
 
-要求：
+本机构建时要求：
 
 - Linux
 - CMake >= 3.16
 - GCC / Clang 支持 C++17
-- `third_party/` 中已有 brpc、protobuf、yaml-cpp 等依赖
+- 已安装 protobuf、gflags、yaml-cpp、openssl、uuid 等开发包，且 **brpc** 可被 `find_package(brpc)` 找到（通常 `CMAKE_PREFIX_PATH=/usr/local`）
 
 ### 2.2 Debug 构建
 

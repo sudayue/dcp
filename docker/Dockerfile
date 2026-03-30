@@ -1,23 +1,29 @@
-# DCP (Distributed Compute Platform) runtime image
-# Uses separate build approach: build on host, copy artifacts to this image
+# DCP runtime image (legacy workflow: host build + docker/output from build-image.sh legacy)
+# For reproducible builds use: docker/scripts/build-image.sh container
 FROM ubuntu:24.04
 LABEL maintainer="dcp-team"
-LABEL description="DCP (Distributed Compute Platform) runtime image"
+LABEL description="DCP runtime image (pre-built artifacts in docker/output)"
 
-# Install minimal runtime dependencies only
-# Note: All DCP-specific libraries (libbrpc, libprotobuf, libgflags, etc.) are bundled in the lib/ directories
-RUN apt-get update && apt-get install -y \
-    libgflags-dev libprotobuf-dev libyaml-cpp-dev \
-    libsqlite3-dev uuid libeigen3-dev && \
-    rm -rf /var/lib/apt/lists/*
+ENV DEBIAN_FRONTEND=noninteractive
 
-# Create application directories
+# Runtime libraries only (avoid *-dev in production image).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    libsqlite3-0 \
+    libyaml-cpp0.8 \
+    libuuid1 \
+    libgflags2.2 \
+    libprotobuf32t64 \
+    libssl3t64 \
+    zlib1g \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN mkdir -p /app/master/bin /app/master/lib \
     /app/worker/bin /app/worker/lib \
     /app/worker/plugins/bellhop/bin \
     /app/plugins /app/outputs /app/logs /app/config
 
-# Copy pre-built artifacts (from docker/output/ after build-image.sh extracts the package)
 COPY output/master/bin/* /app/master/bin/
 COPY output/master/lib/* /app/master/lib/
 COPY output/master/run.sh /app/master/run.sh
@@ -27,14 +33,12 @@ COPY output/worker/run.sh /app/worker/run.sh
 COPY output/worker/plugins/bellhop/bin/* /app/worker/plugins/bellhop/bin/
 COPY output/worker/plugins/bellhop/plugin.yaml /app/worker/plugins/bellhop/
 
-# Copy configuration (can be overridden via volumes)
 COPY config/ /app/config/
+COPY scripts/ /app/scripts/
 
-# Remove bundled libc.so.6 - use system glibc instead (avoids symbol conflicts)
-RUN rm -f /app/master/lib/libc.so.6 /app/worker/lib/libc.so.6
+RUN rm -f /app/master/lib/libc.so.6 /app/worker/lib/libc.so.6 2>/dev/null || true \
+    && chmod +x /app/scripts/*.sh 2>/dev/null || true
 
-# Set working directory
 WORKDIR /app
 
-# Default CMD
 CMD ["/app/scripts/start.sh"]

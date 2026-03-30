@@ -15,9 +15,6 @@ target_include_directories(dcp_worker_scheduler_client_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/master
 )
 
-target_include_directories(dcp_worker_scheduler_client_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
 
 target_link_libraries(dcp_worker_scheduler_client_test PRIVATE
     dcp_common
@@ -40,9 +37,6 @@ target_include_directories(dcp_worker_service_impl_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/master
 )
 
-target_include_directories(dcp_worker_service_impl_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
 
 target_link_libraries(dcp_worker_service_impl_test PRIVATE
     dcp_common
@@ -67,9 +61,6 @@ target_include_directories(dcp_worker_execution_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/master
 )
 
-target_include_directories(dcp_worker_execution_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
 
 target_link_libraries(dcp_worker_execution_test PRIVATE
     dcp_common
@@ -98,9 +89,6 @@ target_include_directories(dcp_worker_plugin_integration_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/master
 )
 
-target_include_directories(dcp_worker_plugin_integration_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
 
 target_link_libraries(dcp_worker_plugin_integration_test PRIVATE
     dcp_common

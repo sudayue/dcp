@@ -1,93 +1,201 @@
-#!/bin/bash
+#!/usr/bin/env bash
 #
-# DCP Docker镜像构建脚本
-# 分离构建：宿主机编译 -> 打包产物 -> Docker镜像
+# DCP 多架构镜像构建（纯净路径，无 legacy）
+# - build-dev              开发镜像（含工具链 + brpc@/usr/local）
+# - build-runtime          最小运行镜像
+# - build-runtime-debug    运行镜像 + gdb/strace 等
+# - export-offline         分别对 amd64/arm64 --load 后 docker save 出离线 tar
+# - push-multiarch         可选：多架构推送至仓库（需登录 registry）
 #
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DCP_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-ARCH="$(uname -m)"
 
 usage() {
     cat <<'EOF'
 用法:
-  ./build-image.sh [release|debug]
+  ./build-image.sh <command> [参数...]
+
+命令:
+  build-dev [release|debug] [image_tag] [platform]
+      默认: release dcp-dev:latest linux/amd64
+  build-runtime [release|debug] [image_tag] [platform]
+      默认: release dcp-runtime:latest linux/amd64
+  build-runtime-debug [release|debug] [image_tag] [platform]
+      默认: release dcp-runtime-debug:latest linux/amd64
+  export-offline [out_dir] [version_label]
+      默认: ./dist/docker-images latest
+      生成 6 个 tar: dcp-{dev,runtime,runtime-debug}-{version}-{amd64,arm64}.tar
+  push-multiarch <target> [release|debug] [image_tag] [platforms]
+      target: dcp-dev | dcp-runtime | dcp-runtime-debug
+      默认 platforms: linux/amd64,linux/arm64
 
 示例:
-  ./build-image.sh release
+  ./build-image.sh build-dev release dcp-dev:latest linux/amd64
+  ./build-image.sh export-offline ./dist/docker-images v1.0.0
+  ./build-image.sh push-multiarch dcp-runtime release registry.example.com/dcp/runtime:latest
 EOF
 }
 
-MODE="${1:-release}"
-MODE="$(echo "${MODE}" | tr '[:upper:]' '[:lower:]')"
+ensure_buildx_builder() {
+    if ! docker buildx inspect dcp-multiarch >/dev/null 2>&1; then
+        echo "=== Creating buildx builder: dcp-multiarch ==="
+        docker buildx create --name dcp-multiarch --use >/dev/null
+    else
+        docker buildx use dcp-multiarch
+    fi
+    docker buildx inspect --bootstrap >/dev/null
+}
 
-case "${MODE}" in
-    debug|release) ;;
+dockerfile_target_for() {
+    case "$1" in
+        dev) echo "dcp-dev" ;;
+        runtime) echo "dcp-runtime" ;;
+        runtime-debug) echo "dcp-runtime-debug" ;;
+        *)
+            echo "unknown image kind: $1" >&2
+            exit 1
+            ;;
+    esac
+}
+
+build_one() {
+    local kind="$1"
+    local build_variant="$2"
+    local image_tag="$3"
+    local platform="$4"
+    local target
+    target="$(dockerfile_target_for "${kind}")"
+    cd "${DCP_ROOT}"
+    ensure_buildx_builder
+    echo "=== buildx --load: target=${target} platform=${platform} tag=${image_tag} ==="
+    docker buildx build \
+        -f docker/Dockerfile.build \
+        --target "${target}" \
+        --platform "${platform}" \
+        --build-arg "BUILD_MODE=${build_variant}" \
+        -t "${image_tag}" \
+        --load \
+        .
+}
+
+cmd_build_dev() {
+    local bv="${1:-release}"
+    local tag="${2:-dcp-dev:latest}"
+    local plat="${3:-linux/amd64}"
+    bv="$(echo "${bv}" | tr '[:upper:]' '[:lower:]')"
+    build_one "dev" "${bv}" "${tag}" "${plat}"
+}
+
+cmd_build_runtime() {
+    local bv="${1:-release}"
+    local tag="${2:-dcp-runtime:latest}"
+    local plat="${3:-linux/amd64}"
+    bv="$(echo "${bv}" | tr '[:upper:]' '[:lower:]')"
+    build_one "runtime" "${bv}" "${tag}" "${plat}"
+}
+
+cmd_build_runtime_debug() {
+    local bv="${1:-release}"
+    local tag="${2:-dcp-runtime-debug:latest}"
+    local plat="${3:-linux/amd64}"
+    bv="$(echo "${bv}" | tr '[:upper:]' '[:lower:]')"
+    build_one "runtime-debug" "${bv}" "${tag}" "${plat}"
+}
+
+cmd_export_offline() {
+    local out_dir="${1:-${DCP_ROOT}/dist/docker-images}"
+    local ver="${2:-latest}"
+    mkdir -p "${out_dir}"
+    cd "${DCP_ROOT}"
+    ensure_buildx_builder
+
+    for arch in amd64 arm64; do
+        local plat="linux/${arch}"
+        for kind in dev runtime runtime-debug; do
+            local target
+            target="$(dockerfile_target_for "${kind}")"
+            local tag="dcp-${kind}:export-${ver}-${arch}"
+            echo "=== export-offline: ${target} ${plat} -> ${tag} ==="
+            docker buildx build \
+                -f docker/Dockerfile.build \
+                --target "${target}" \
+                --platform "${plat}" \
+                --build-arg BUILD_MODE=release \
+                -t "${tag}" \
+                --load \
+                .
+            local tar_name="dcp-${kind}-${ver}-${arch}.tar"
+            echo "=== docker save -> ${out_dir}/${tar_name} ==="
+            docker save "${tag}" -o "${out_dir}/${tar_name}"
+        done
+    done
+    echo "=== Done. Load with: docker load -i <file>.tar ==="
+}
+
+cmd_push_multiarch() {
+    local kind="${1:?need target: dev|runtime|runtime-debug}"
+    local bv="${2:-release}"
+    local tag="${3:?need image tag e.g. registry/namespace/dcp-runtime:latest}"
+    local platforms="${4:-linux/amd64,linux/arm64}"
+    bv="$(echo "${bv}" | tr '[:upper:]' '[:lower:]')"
+    local target
+    case "${kind}" in
+        dev) target="dcp-dev" ;;
+        runtime) target="dcp-runtime" ;;
+        runtime-debug) target="dcp-runtime-debug" ;;
+        *)
+            echo "target must be dev, runtime, or runtime-debug" >&2
+            exit 1
+            ;;
+    esac
+    cd "${DCP_ROOT}"
+    ensure_buildx_builder
+    echo "=== buildx --push: target=${target} platforms=${platforms} tag=${tag} ==="
+    docker buildx build \
+        -f docker/Dockerfile.build \
+        --target "${target}" \
+        --platform "${platforms}" \
+        --build-arg "BUILD_MODE=${bv}" \
+        -t "${tag}" \
+        --push \
+        .
+}
+
+COMMAND="${1:-}"
+if [[ -z "${COMMAND}" ]]; then
+    usage
+    exit 1
+fi
+COMMAND="$(echo "${COMMAND}" | tr '[:upper:]' '[:lower:]')"
+shift || true
+
+case "${COMMAND}" in
+    build-dev)
+        cmd_build_dev "$@"
+        ;;
+    build-runtime)
+        cmd_build_runtime "$@"
+        ;;
+    build-runtime-debug)
+        cmd_build_runtime_debug "$@"
+        ;;
+    export-offline)
+        cmd_export_offline "$@"
+        ;;
+    push-multiarch)
+        cmd_push_multiarch "$@"
+        ;;
+    -h|--help|help)
+        usage
+        ;;
     *)
+        echo "Unknown command: ${COMMAND}" >&2
         usage
         exit 1
         ;;
 esac
 
-cd "${DCP_ROOT}"
-
-# Step 1: Build on host
-echo "=== Building DCP (${MODE}) ==="
-if [[ ! -f "bin/build.sh" ]]; then
-    echo "错误: bin/build.sh 不存在" >&2
-    exit 1
-fi
-./bin/build.sh "${MODE}"
-
-# Step 2: Package the build
-echo "=== Packaging DCP (${MODE}) ==="
-./bin/package.sh "${MODE}"
-
-# Step 3: Extract package for Docker
-echo "=== Extracting package for Docker ==="
-DIST_DIR="${DCP_ROOT}/dist"
-PACKAGE_VERSION="dev"
-VERSION_FILE="${DCP_ROOT}/scripts/release/VERSION"
-if [[ -f "${VERSION_FILE}" ]]; then
-    PACKAGE_VERSION="$(sed -n 's/^VERSION=//p' "${VERSION_FILE}" | head -n 1)"
-fi
-
-PACKAGE_NAME="dcp-${PACKAGE_VERSION}-${MODE}-${ARCH}"
-TARBALL_PATH="${DIST_DIR}/${PACKAGE_NAME}.tar.gz"
-
-if [[ ! -f "${TARBALL_PATH}" ]]; then
-    echo "错误: 打包文件不存在: ${TARBALL_PATH}" >&2
-    exit 1
-fi
-
-# Create docker stage directory
-DOCKER_STAGE="/tmp/dcp-docker-stage"
-rm -rf "${DOCKER_STAGE}"
-mkdir -p "${DOCKER_STAGE}"
-tar -xzf "${TARBALL_PATH}" -C "${DOCKER_STAGE}"
-
-# Step 4: Copy artifacts to docker directory
-echo "=== Copying artifacts to docker directory ==="
-rm -rf "${DCP_ROOT}/docker/output"
-mkdir -p "${DCP_ROOT}/docker/output"
-
-cp -r "${DOCKER_STAGE}/${PACKAGE_NAME}/." "${DCP_ROOT}/docker/output/"
-
-# Step 5: Build Docker image
-echo "=== Building Docker image ==="
-cd "${DCP_ROOT}/docker"
-docker build -f Dockerfile -t dcp:latest .
-
-# Cleanup
-echo "=== Cleanup ==="
-rm -rf "${DOCKER_STAGE}"
-rm -rf "${DCP_ROOT}/docker/output"
-
 echo ""
-echo "=== Docker image built successfully ==="
-echo "Image: dcp:latest"
-echo ""
-echo "Next steps:"
-echo "  1. Run: cd docker && ./scripts/start.sh"
-echo "  2. Or use: cd docker && docker-compose up"
+echo "OK: ${COMMAND} completed."

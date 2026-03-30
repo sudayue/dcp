@@ -1,0 +1,10 @@
+# Build context for `docker build -f docker/Dockerfile.build` (repository root)
+.git
+build/
+dist/
+output/
+outputs/
+**/.git
+
+*.log
+*.tmp

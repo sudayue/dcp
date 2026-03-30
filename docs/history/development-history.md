@@ -31,7 +31,7 @@
 
 **构建与脚本**
 - `bin/build.sh`: 构建入口，支持 debug/release
-- `bin/verify_third_party.sh`: 校验三方依赖完整性
+- （历史）曾使用 `bin/verify_third_party.sh` 校验 vendored 依赖；现已移除，统一为容器内 `find_package`。
 
 **工程骨架**
 - `CMakeLists.txt`: 项目主构建文件，C++17，架构自动检测

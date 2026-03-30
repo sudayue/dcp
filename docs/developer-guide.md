@@ -20,8 +20,8 @@
 src/common/       # 公共 proto、模型、插件运行时
 src/master/       # Master 代码
 src/worker/       # Worker 代码
-src/plugins/      # 插件源码
-src/algorithm/    # 算法核心库
+src/algorithm/    # 算法核心库（含 bellhop_core）
+plugins/          # 插件源码与清单（如 plugins/bellhop）
 test/             # 测试
 ```
 
@@ -29,7 +29,7 @@ test/             # 测试
 
 新增插件时，按 Bellhop 模式实现：
 
-1. 在 `src/plugins/<plugin_name>/` 下创建插件目录
+1. 在 `plugins/<plugin_name>/` 下创建插件目录（根 `CMakeLists.txt` 中 `add_subdirectory`）
 2. 提供 `plugin.yaml`
 3. 实现一个 brpc 服务进程
 4. 暴露 `Handshake / Execute / HealthCheck`
@@ -83,3 +83,9 @@ test/             # 测试
 3. 启动 Worker，观察插件握手日志
 4. 调用 `GET /api/v1/algorithms` 检查算法是否可见
 5. 跑 `bin/run_tests.sh debug --suite http-e2e`
+
+## 9. 新增系统库 / 第三方库
+
+新增依赖时：在 `docker/Dockerfile.build` 的 `dcp-dev` 中安装或从源码装到 `/usr/local`；在 `cmake/DcpDependencies.cmake` 中 `find_package` 并统一为 `dcp::` 风格别名后在各目标上 `target_link_libraries`。离线场景用镜像 `export-offline` 保证环境一致。
+
+完整步骤、与 `dcp_external_includes` 的关系及多架构注意点见 **[新增依赖说明](adding-dependencies.md)**。

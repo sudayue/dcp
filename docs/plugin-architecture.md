@@ -36,9 +36,9 @@ plugins/<name>/
 
 源码位置：
 
-- `src/plugins/bellhop/BellhopPluginService.cpp`
-- `src/plugins/bellhop/BellhopPluginMain.cpp`
-- `src/plugins/bellhop/plugin.yaml`
+- `plugins/bellhop/src/BellhopPluginService.cpp`
+- `plugins/bellhop/src/BellhopPluginMain.cpp`
+- `plugins/bellhop/plugin.yaml`
 
 ## 5. Worker 侧接入
 

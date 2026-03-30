@@ -18,9 +18,6 @@ target_include_directories(dcp_master_service_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/master
 )
 
-target_include_directories(dcp_master_service_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
 
 target_link_libraries(dcp_master_service_test PRIVATE
     dcp_common
@@ -41,9 +38,6 @@ target_include_directories(dcp_master_job_runtime_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/master
 )
 
-target_include_directories(dcp_master_job_runtime_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
 
 target_link_libraries(dcp_master_job_runtime_test PRIVATE
     dcp_common
@@ -66,9 +60,6 @@ target_include_directories(dcp_master_scheduler_workflow_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/master
 )
 
-target_include_directories(dcp_master_scheduler_workflow_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
 
 target_link_libraries(dcp_master_scheduler_workflow_test PRIVATE
     dcp_common
@@ -89,9 +80,6 @@ target_include_directories(dcp_master_http_service_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/master
 )
 
-target_include_directories(dcp_master_http_service_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
 
 target_link_libraries(dcp_master_http_service_test PRIVATE
     dcp_common
@@ -112,9 +100,6 @@ target_include_directories(dcp_master_restful_routing_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/master
 )
 
-target_include_directories(dcp_master_restful_routing_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
 
 target_link_libraries(dcp_master_restful_routing_test PRIVATE
     dcp_common
@@ -138,9 +123,6 @@ target_include_directories(dcp_master_end_to_end_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/worker
 )
 
-target_include_directories(dcp_master_end_to_end_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
 
 target_link_libraries(dcp_master_end_to_end_test PRIVATE
     dcp_common
@@ -172,9 +154,6 @@ target_include_directories(dcp_master_ha_config_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/worker
 )
 
-target_include_directories(dcp_master_ha_config_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
 
 target_link_libraries(dcp_master_ha_config_test PRIVATE
     dcp_common
@@ -197,9 +176,6 @@ target_include_directories(dcp_master_circuit_breaker_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/worker
 )
 
-target_include_directories(dcp_master_circuit_breaker_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
 
 target_link_libraries(dcp_master_circuit_breaker_test PRIVATE
     dcp_common
@@ -222,9 +198,6 @@ target_include_directories(dcp_master_ha_e2e_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/worker
 )
 
-target_include_directories(dcp_master_ha_e2e_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
 
 target_link_libraries(dcp_master_ha_e2e_test PRIVATE
     dcp_common

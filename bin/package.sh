@@ -88,13 +88,23 @@ copy_runtime_helpers() {
     chmod +x "${STAGE_DIR}/master/run.sh" "${STAGE_DIR}/worker/run.sh"
 }
 
-# 复制二进制依赖的动态链接库
+# 复制二进制依赖的动态链接库（排除系统库）
 copy_dependencies() {
     local binary="$1"
     local dest_dir="$2"
     local deps
     deps="$(ldd "${binary}" 2>/dev/null | awk '/=>/ {print $3}' | grep -v '^$' | sort -u || true)"
     for dep in ${deps}; do
+        # 跳过系统库路径（/usr/lib、/lib、/lib64、/usr/local/lib 等）
+        case "${dep}" in
+            /usr/lib/*|/lib/*|/lib64/*|linux-vdso.so*|ld-linux*)
+                continue
+                ;;
+        esac
+        # 跳过通配符匹配动态链接器
+        if [[ "${dep}" == *ld-linux* ]]; then
+            continue
+        fi
         if [[ -f "${dep}" ]]; then
             cp -L "${dep}" "${dest_dir}/"
         fi
@@ -134,12 +144,6 @@ copy_runtime_helpers
 copy_dependencies "${MASTER_BIN}" "${STAGE_DIR}/master/lib"
 copy_dependencies "${WORKER_BIN}" "${STAGE_DIR}/worker/lib"
 copy_dependencies "${PLUGIN_BIN}" "${STAGE_DIR}/worker/lib"
-
-# 复制 brpc 库（如果存在）
-if [[ -f "${ROOT_DIR}/third_party/lib/${ARCH}/brpc/libbrpc.so" ]]; then
-    cp -L "${ROOT_DIR}/third_party/lib/${ARCH}/brpc/libbrpc.so" "${STAGE_DIR}/master/lib/" || true
-    cp -L "${ROOT_DIR}/third_party/lib/${ARCH}/brpc/libbrpc.so" "${STAGE_DIR}/worker/lib/" || true
-fi
 
 chmod +x "${STAGE_DIR}/scripts/deploy/"*.sh
 

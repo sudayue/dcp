@@ -3,6 +3,7 @@
 
 # Bellhop 测试公共配置
 set(BELLHOPLY_INCLUDE_DIRS
+    ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main
     ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main/include
     ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main/src/algorithm
     ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main/src/module
@@ -21,9 +22,6 @@ target_include_directories(dcp_bellhop_interface_test PRIVATE
     ${BELLHOPLY_INCLUDE_DIRS}
 )
 
-target_include_directories(dcp_bellhop_interface_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
 
 target_link_libraries(dcp_bellhop_interface_test PRIVATE
     bellhop_core
@@ -42,9 +40,6 @@ target_include_directories(dcp_bellhop_params_test PRIVATE
     ${BELLHOPLY_INCLUDE_DIRS}
 )
 
-target_include_directories(dcp_bellhop_params_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
 
 target_link_libraries(dcp_bellhop_params_test PRIVATE
     bellhop_core
@@ -70,9 +65,6 @@ target_include_directories(dcp_bellhop_calculation_test PRIVATE
     ${BELLHOPLY_INCLUDE_DIRS}
 )
 
-target_include_directories(dcp_bellhop_calculation_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
 
 target_link_libraries(dcp_bellhop_calculation_test PRIVATE
     bellhop_core
@@ -93,9 +85,6 @@ target_include_directories(dcp_bellhop_e2e_test PRIVATE
     ${BELLHOPLY_INCLUDE_DIRS}
 )
 
-target_include_directories(dcp_bellhop_e2e_test SYSTEM PRIVATE
-    ${DCP_THIRD_PARTY_INCLUDE}
-)
 
 target_link_libraries(dcp_bellhop_e2e_test PRIVATE
     bellhop_core

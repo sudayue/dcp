@@ -13,22 +13,87 @@ Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
 - Worker: 插件包发现、插件进程管理、任务转发
 - Plugin Process: 独立算法进程，当前提供 Bellhop 插件
 
-## 快速开始
+## 构建方式（唯一推荐路径）
 
-### 1. 构建
+依赖由 **Ubuntu 22.04 多阶段镜像** 提供：在 `dcp-dev` 阶段从源码编译 **brpc 1.16.0** 并安装到 **`/usr/local`**，工程通过 **`find_package`** 解析依赖。
+
+更完整的「镜像 → 编译 → 打包 → 测试」顺序说明见 **[docs/container-workflow.md](docs/container-workflow.md)**。
+
+### 1) 开发镜像 `dcp-dev`（本地单架构加载）
 
 ```bash
-./bin/verify_third_party.sh
+./docker/scripts/build-image.sh build-dev release dcp-dev:latest linux/amd64
+# ARM64 宿主或需 arm64 镜像时：
+./docker/scripts/build-image.sh build-dev release dcp-dev:latest linux/arm64
+```
+
+进入容器后在挂载的工作区编译：
+
+```bash
+docker run --rm -it -v "$(pwd)":/workspace -w /workspace dcp-dev:latest bash
+export CMAKE_PREFIX_PATH=/usr/local
 ./bin/build.sh debug
 ```
 
-### 2. 启动 Master
+或使用 **Dev Container**：打开仓库后选择 “Reopen in Container”（[.devcontainer/devcontainer.json](.devcontainer/devcontainer.json)，目标 `dcp-dev`）。
+
+### 2) 运行镜像 `dcp-runtime`（最小）
+
+```bash
+./docker/scripts/build-image.sh build-runtime release dcp-runtime:latest linux/amd64
+```
+
+### 3) 运行镜像 `dcp-runtime-debug`（含 gdb / strace 等排障工具）
+
+```bash
+./docker/scripts/build-image.sh build-runtime-debug release dcp-runtime-debug:latest linux/amd64
+```
+
+### 4) 离线分发（`docker save` / `docker load`）
+
+在可联网环境导出每架构 tar（共 6 个文件：dev / runtime / runtime-debug × amd64 / arm64）：
+
+```bash
+./docker/scripts/build-image.sh export-offline ./dist/docker-images v1.0.0
+```
+
+离线机器导入：
+
+```bash
+docker load -i dcp-dev-v1.0.0-amd64.tar
+```
+
+### 5) 多架构推送到镜像仓库（可选）
+
+```bash
+./docker/scripts/build-image.sh push-multiarch dev release your-registry/dcp-dev:latest
+./docker/scripts/build-image.sh push-multiarch runtime release your-registry/dcp/runtime:latest
+```
+
+验证 manifest：
+
+```bash
+docker buildx imagetools inspect your-registry/dcp-dev:latest
+```
+
+### 6) 本机构建（需自行安装 brpc 等到 `/usr/local` 或设置 `CMAKE_PREFIX_PATH`）
+
+```bash
+cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_PREFIX_PATH=/usr/local -DBUILD_TESTING=ON
+cmake --build build/debug -j"$(nproc)"
+```
+
+或使用 `./bin/build.sh debug`（等价于上述 configure + build）。
+
+## 快速运行（开发产物路径）
+
+### 启动 Master
 
 ```bash
 ./build/debug/src/master/dcp_master
 ```
 
-### 3. 启动 Worker
+### 启动 Worker
 
 ```bash
 ./build/debug/src/worker/dcp_worker \
@@ -37,40 +102,51 @@ Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
   --plugin_dir=./build/debug/plugins
 ```
 
-说明：
+说明：`plugin_dir` 指向插件包根目录；Bellhop 插件生成到 `build/debug/plugins/bellhop/`。
 
-- `plugin_dir` 指向插件包根目录
-- 当前 Bellhop 插件包会生成到 `build/debug/plugins/bellhop/`
-
-### 4. 运行真实 HTTP 端到端测试
+### HTTP 端到端测试
 
 ```bash
 ./bin/run_tests.sh debug --suite http-e2e
 ```
 
-### 5. 打包与本地安装
+### 打包
 
 ```bash
 ./bin/package.sh debug
-./scripts/release/deploy.sh ./dist/dcp-1.0.0-debug-$(uname -m).tar.gz
-./.runtime/deploy/current/scripts/deploy/start_cluster.sh
+```
+
+## CI 示例（同一多架构 tag）
+
+```yaml
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: your-registry/dcp-dev:latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build/release -G Ninja -DCMAKE_PREFIX_PATH=/usr/local -DBUILD_TESTING=ON
+      - run: cmake --build build/release -j"$(nproc)"
+      - run: ctest --test-dir build/release --output-on-failure
 ```
 
 ## 目录结构
 
 ```text
 dcp/
-├── bin/                    # 构建、打包、测试脚本
+├── bin/                    # 构建、打包、测试脚本（见 bin/README.md）
+├── cmake/                  # Find 模块与 DcpDependencies.cmake（见 cmake/README.md）
 ├── config/                 # Master / Worker 配置
+├── docker/                 # Dockerfile.build、镜像与运行脚本（见 docker/README.md）
 ├── docs/                   # 架构、开发、使用文档
+├── plugins/                # 算法插件源码（如 plugins/bellhop）
 ├── src/
-│   ├── common/             # 公共 proto、插件运行时、模型
-│   ├── master/             # Master 服务
-│   ├── worker/             # Worker 服务
-│   ├── plugins/            # 插件源码
-│   └── algorithm/          # Bellhop 核心算法库
-├── test/                   # 单元、集成、系统测试
-└── third_party/            # 三方依赖
+│   ├── common/             # 公共库 dcp_common（见各目录 README.md）
+│   ├── master/
+│   ├── worker/
+│   └── algorithm/
+└── test/
 ```
 
 ## 核心文档
@@ -79,4 +155,7 @@ dcp/
 - [当前系统架构](docs/architecture.md)
 - [插件开发说明](docs/plugin-architecture.md)
 - [开发者指南](docs/developer-guide.md)
+- [新增依赖说明（Docker + CMake）](docs/adding-dependencies.md)
+- [容器工作流：镜像、编译、打包、测试](docs/container-workflow.md)
 - [测试说明](test/README.md)
+- [离线镜像验证步骤](docs/docker-offline-validation.md)

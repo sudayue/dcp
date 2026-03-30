@@ -69,59 +69,15 @@ else()
     message(FATAL_ERROR "Unsupported arch from uname -m: ${DCP_UNAME_ARCH}")
 endif()
 
-# third_party 新目录布局：
-# - 头文件统一放在 third_party/include
-# - 库文件放在 third_party/lib/<arch>/brpc
-set(DCP_THIRD_PARTY_ROOT "${CMAKE_SOURCE_DIR}/third_party")
-set(DCP_THIRD_PARTY_INCLUDE "${DCP_THIRD_PARTY_ROOT}/include")
-set(DCP_THIRD_PARTY_LIB_ARCH "${DCP_THIRD_PARTY_ROOT}/lib/${DCP_TARGET_ARCH}")
-set(DCP_THIRD_PARTY_LIB "${DCP_THIRD_PARTY_LIB_ARCH}/brpc")
-
-set(DCP_BRPC_HEADER "${DCP_THIRD_PARTY_INCLUDE}/brpc/server.h")
-set(DCP_BRPC_STATIC_LIB "${DCP_THIRD_PARTY_LIB}/libbrpc.a")
-set(DCP_BRPC_SHARED_LIB "${DCP_THIRD_PARTY_LIB}/libbrpc.so")
-
-# 在配置阶段尽早失败，避免编译阶段才暴露路径问题。
-if(NOT EXISTS "${DCP_THIRD_PARTY_INCLUDE}")
-    message(FATAL_ERROR "[Task2] Missing include dir: ${DCP_THIRD_PARTY_INCLUDE}")
-endif()
-
-if(NOT EXISTS "${DCP_THIRD_PARTY_LIB_ARCH}")
-    message(FATAL_ERROR "[Task2] Missing arch lib dir: ${DCP_THIRD_PARTY_LIB_ARCH}")
-endif()
-
-if(NOT EXISTS "${DCP_THIRD_PARTY_LIB}")
-    message(FATAL_ERROR "[Task2] Missing brpc lib dir: ${DCP_THIRD_PARTY_LIB}")
-endif()
-
-# 除目录存在外，还要校验关键头文件与库文件是否齐备。
-if(NOT EXISTS "${DCP_BRPC_HEADER}")
-    message(FATAL_ERROR
-        "[Task2] Missing brpc header for arch=${DCP_TARGET_ARCH}: ${DCP_BRPC_HEADER}")
-endif()
-
-if(NOT EXISTS "${DCP_BRPC_STATIC_LIB}" AND NOT EXISTS "${DCP_BRPC_SHARED_LIB}")
-    message(FATAL_ERROR
-        "[Task2] Missing libbrpc for arch=${DCP_TARGET_ARCH}: "
-        "expect one of ${DCP_BRPC_STATIC_LIB} or ${DCP_BRPC_SHARED_LIB}")
-endif()
-
-# 优先使用动态库，减少静态链接时的三方符号依赖复杂度。
-if(EXISTS "${DCP_BRPC_SHARED_LIB}")
-    set(DCP_BRPC_LIB "${DCP_BRPC_SHARED_LIB}")
-else()
-    set(DCP_BRPC_LIB "${DCP_BRPC_STATIC_LIB}")
-endif()
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
+include(DcpDependencies)
 
 message(STATUS "DCP_TARGET_ARCH=${DCP_TARGET_ARCH}")
-message(STATUS "DCP_THIRD_PARTY_ROOT=${DCP_THIRD_PARTY_ROOT}")
-message(STATUS "DCP_THIRD_PARTY_LIB=${DCP_THIRD_PARTY_LIB}")
-
-# gflags 用于 MasterMain/WorkerMain 命令行参数解析
-find_package(gflags REQUIRED)
 
 # 业务代码按模块拆分在 src 子目录下管理。
 add_subdirectory(src)
+# Bellhop 插件源码在 plugins/bellhop；依赖 src/algorithm 中的 bellhop_core，故在 src 之后加入。
+add_subdirectory(plugins/bellhop)
 
 # 包含 CTest 模块，用于支持 CTest 测试
 include(CTest)

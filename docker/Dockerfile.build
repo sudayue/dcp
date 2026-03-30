@@ -1,0 +1,140 @@
+# syntax=docker/dockerfile:1
+# Multi-stage: dcp-dev (toolchain + brpc) -> dcp-builder -> dcp-runtime -> dcp-runtime-debug
+# Build from repository root examples:
+#   docker buildx build -f docker/Dockerfile.build --target dcp-dev --load -t dcp-dev:latest .
+#   docker buildx build -f docker/Dockerfile.build --target dcp-runtime --load -t dcp-runtime:latest .
+
+ARG TARGETPLATFORM
+ARG TARGETARCH
+
+FROM --platform=$TARGETPLATFORM ubuntu:22.04 AS dcp-dev
+
+ENV DEBIAN_FRONTEND=noninteractive
+ARG TARGETPLATFORM
+ARG TARGETARCH
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    git \
+    build-essential \
+    cmake \
+    ninja-build \
+    pkg-config \
+    libprotobuf-dev \
+    protobuf-compiler \
+    libprotoc-dev \
+    libgflags-dev \
+    libssl-dev \
+    zlib1g-dev \
+    libgoogle-glog-dev \
+    libsnappy-dev \
+    libleveldb-dev \
+    libyaml-cpp-dev \
+    libgtest-dev \
+    libgmock-dev \
+    uuid-dev \
+    gdb \
+    less \
+    vim-tiny \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Pin brpc; bump to rebuild the dcp-dev layer / CI cache.
+ARG BRPC_REF=1.16.0
+RUN echo "dcp-dev: TARGETPLATFORM=${TARGETPLATFORM} TARGETARCH=${TARGETARCH} BRPC_REF=${BRPC_REF}"
+RUN git clone --depth 1 --branch "${BRPC_REF}" https://github.com/apache/brpc.git /tmp/brpc \
+    && cmake -S /tmp/brpc -B /tmp/brpc/build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr/local \
+        -DBUILD_SHARED_LIBS=ON \
+        -DBUILD_UNIT_TESTS=OFF \
+        -DDOWNLOAD_GTEST=OFF \
+        -DBUILD_BRPC_TOOLS=OFF \
+        -DWITH_SNAPPY=ON \
+    && cmake --build /tmp/brpc/build -j"$(nproc)" \
+    && cmake --install /tmp/brpc/build \
+    && rm -rf /tmp/brpc \
+    && ldconfig
+
+WORKDIR /workspace
+
+FROM dcp-dev AS dcp-builder
+
+COPY . /src
+WORKDIR /src
+
+ARG BUILD_MODE=release
+ARG TARGETPLATFORM
+ARG TARGETARCH
+ENV CMAKE_PREFIX_PATH=/usr/local
+
+RUN set -eux; \
+    echo "dcp-builder: TARGETPLATFORM=${TARGETPLATFORM} TARGETARCH=${TARGETARCH}"; \
+    ba="$(echo "${BUILD_MODE}" | tr '[:upper:]' '[:lower:]')"; \
+    if [ "${ba}" = "debug" ]; then BT=Debug; else BT=Release; fi; \
+    cmake -S . -B "build/${ba}" -G Ninja \
+        "-DCMAKE_BUILD_TYPE=${BT}" \
+        -DCMAKE_PREFIX_PATH=/usr/local \
+        -DBUILD_TESTING=OFF; \
+    cmake --build "build/${ba}" -j"$(nproc)"; \
+    "./bin/package.sh" "${ba}"
+
+RUN set -eux; \
+    ba="$(echo "${BUILD_MODE}" | tr '[:upper:]' '[:lower:]')"; \
+    tgt="$(ls dist/dcp-*-"${ba}"-*.tar.gz | head -1)"; \
+    mkdir -p /opt/dcp-extract; \
+    tar -xzf "${tgt}" -C /opt/dcp-extract; \
+    bundle="$(find /opt/dcp-extract -mindepth 1 -maxdepth 1 -type d | head -1)"; \
+    mv "${bundle}" /opt/dcp-bundle
+
+FROM --platform=$TARGETPLATFORM ubuntu:22.04 AS dcp-runtime
+
+LABEL maintainer="dcp-team"
+LABEL description="DCP runtime (minimal; artifacts from in-container build)"
+
+ENV DEBIAN_FRONTEND=noninteractive
+ARG TARGETPLATFORM
+ARG TARGETARCH
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    libsqlite3-0 \
+    libyaml-cpp0.7 \
+    libuuid1 \
+    libgflags2.2 \
+    libprotobuf23 \
+    libssl3 \
+    zlib1g \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=dcp-builder /opt/dcp-bundle/ /app/
+COPY docker/scripts/ /app/scripts/
+
+RUN chmod +x /app/scripts/*.sh 2>/dev/null || true \
+    && rm -f /app/master/lib/libc.so.6 /app/worker/lib/libc.so.6 2>/dev/null || true
+
+WORKDIR /app
+
+CMD ["/app/scripts/start.sh"]
+
+# Runtime + debug/diagnostic tools (gdb, strace, etc.) — not for minimal production deploy.
+FROM dcp-runtime AS dcp-runtime-debug
+
+LABEL description="DCP runtime with gdb/strace and basic diagnostics"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gdb \
+    strace \
+    ltrace \
+    procps \
+    iproute2 \
+    lsof \
+    less \
+    vim-tiny \
+    net-tools \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+CMD ["/app/scripts/start.sh"]

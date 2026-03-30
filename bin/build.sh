@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 构建入口脚本。
+# 构建入口脚本（依赖由系统或 CMAKE_PREFIX_PATH 提供，推荐 dcp-dev 容器内构建）。
 # 支持三种模式：
 # 1) debug   - 生成 Debug 构建
 # 2) release - 生成 Release 构建
@@ -18,6 +18,8 @@ Commands:
   debug    Configure and build Debug (default)
   release  Configure and build Release
   clean    Remove build/ and test_reports/
+
+Optional: set CMAKE_PREFIX_PATH if brpc is not on default search paths (e.g. /usr/local).
 USAGE
 }
 
@@ -27,7 +29,6 @@ MODE="$(echo "${MODE}" | tr '[:upper:]' '[:lower:]')"
 
 case "${MODE}" in
     clean)
-        # clean 模式只做清理，不触发 CMake 配置。
         rm -rf "${BUILD_ROOT}" "${ROOT_DIR}/test_reports"
         echo "Cleaned build and test_reports"
         exit 0
@@ -46,12 +47,8 @@ case "${MODE}" in
         ;;
 esac
 
-# 架构由 CMake 内部通过 uname -m 自动识别。
-# 在进入 CMake 前先校验 third_party，缺失时打印明确错误日志并退出。
-"${ROOT_DIR}/bin/verify_third_party.sh"
-
-# BUILD_TESTING 控制是否编译测试用例，debug 模式默认开启
-cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" -DBUILD_TESTING=ON
+# 使用 Ninja 生成器以避免 protobuf::protoc 导入目标在 Makefile 中的问题
+cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" -DBUILD_TESTING=ON -G Ninja
 cmake --build "${BUILD_DIR}" -j"$(nproc)"
 
 echo "Build completed. Type=${BUILD_TYPE}, BuildDir=${BUILD_DIR}"

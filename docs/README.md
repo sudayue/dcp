@@ -9,6 +9,9 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台文�
 | [architecture.md](architecture.md) | 系统架构设计文档 |
 | [user-guide.md](user-guide.md) | 用户使用指南 |
 | [developer-guide.md](developer-guide.md) | 开发者指南 |
+| [adding-dependencies.md](adding-dependencies.md) | 新增系统库 / 第三方库（Docker + CMake） |
+| [container-workflow.md](container-workflow.md) | 容器镜像、编译、打包、测试推荐流程 |
+| [docker-offline-validation.md](docker-offline-validation.md) | 多架构与离线镜像验收清单 |
 
 ## 历史记录
 
@@ -29,16 +32,20 @@ cd dcp && ./bin/build.sh debug
 
 ## 项目结构
 
-```
+```text
 dcp/
+├── bin/             # 构建、打包、测试脚本
+├── cmake/           # CMake 模块与依赖
+├── config/          # Master / Worker 配置
+├── docker/          # 镜像与运行脚本
+├── docs/            # 文档（本目录）
+├── plugins/         # 算法插件（如 bellhop）
 ├── src/
-│   ├── master/     # Master 服务
+│   ├── common/      # 公共模块 dcp_common
+│   ├── master/      # Master 服务
 │   ├── worker/      # Worker 服务
-│   ├── common/      # 公共模块
-│   └── algorithm/   # Bellhop 算法
-├── test/            # 测试代码
-├── config/          # 配置文件
-├── docs/            # 文档
-├── scripts/         # 工具脚本
-└── bin/             # 构建脚本
+│   └── algorithm/   # 算法库 bellhop_core 等
+└── test/            # 测试（见 test/README.md）
 ```
+
+各 `src/*`、`plugins/`、`docker/`、`cmake/`、`bin/` 目录下另有简短 **README.md** 说明模块职责。
