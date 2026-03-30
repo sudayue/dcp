@@ -1,6 +1,9 @@
 /**
  * @file PluginProcessLauncher.cpp
  * @brief 插件进程拉起与回收辅助实现
+ *
+ * 子进程收到 --startup_notify_fd 后应将一行「ip:port」写入该 fd（参见各插件 main）；
+ * 本侧 ReadPipeLine 读首行作为 brpc endpoint。
  */
 
 #include "PluginProcessLauncher.h"
@@ -94,6 +97,7 @@ bool PluginProcessLauncher::Launch(const std::string& entryPath,
     const int writeFd = pipefd[1];
     fcntl(readFd, F_SETFD, FD_CLOEXEC);
 
+    // 子进程继承 writeFd，启动后写入实际监听地址；父进程仅保留 readFd 等待首行。
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_addclose(&actions, readFd);

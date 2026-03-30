@@ -1,5 +1,13 @@
 syntax = "proto3";
 
+// dcp.v1 — Master 与 Worker 共用的作业、清理、Worker 与算法列表消息。
+//
+// 使用关系：
+// - MasterHttp.proto 中的 MasterHttpService 通过 import 本文件使用下列 message；
+// - WorkerService 仅含 ExecuteJob，供 Master 向已注册的 Worker 下发任务；
+// - 历史上独立的 Scheduler 服务已合并进 MasterHttpService，本文件保留消息定义与 WorkerService。
+// 文中分段注释（内部 RPC / Worker / 作业执行 / 算法查询）与实现侧职责一致。
+
 package dcp.v1;
 
 option cc_enable_arenas = true;

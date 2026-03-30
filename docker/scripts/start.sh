@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # DCP 容器启动脚本 - 统一入口
-# 启动 Master 和 Worker 容器
+# 与 docker-compose 二选一：本脚本用 docker run 起名为 dcp-master / dcp-worker 的容器（见 start-master.sh / start-worker.sh）。
 #
 set -euo pipefail
 
@@ -31,7 +31,8 @@ case "${SERVICE}" in
     all)
         "${SCRIPT_DIR}/start-master.sh"
 
-        # Wait for master to be ready (with timeout)
+        # Worker 依赖 Master 已就绪：轮询 HTTP API，避免 worker 启动时连不上 master。
+        # 使用宿主机 8080（与 start-master.sh -p 8080:8710 一致）；容器内 master 监听 8710。
         echo "Waiting for master to be ready..."
         MAX_WAIT=30
         WAITED=0

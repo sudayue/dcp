@@ -1,26 +1,26 @@
 #!/bin/bash
 #
-# DCP Master 容器启动脚本
+# DCP Master 容器启动（docker run）
+# 镜像默认标签 dcp:latest；与 compose 中 master 服务等价（网络名 dcp-net、端口与卷一致）。
 #
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DOCKER_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-# Create Docker network if not exists
+# 与 docker-compose.yml 中 networks.dcp-net 同名，worker 可通过服务名 dcp-master 解析。
 docker network create dcp-net 2>/dev/null || true
 
-# Check if container already running
 if docker ps --format '{{.Names}}' | grep -q '^dcp-master$'; then
     echo "dcp-master container is already running"
     exit 0
 fi
 
-# Remove old container if exists
 docker rm dcp-master 2>/dev/null || true
 
-# Start Master container
 echo "Starting dcp-master container..."
+# 仅 master 对外暴露 HTTP：宿主机 8080 -> 容器内 8710（与 config/master.conf --port 一致）。
+# 卷与 compose 一致：config / outputs / logs 映射到仓库 docker/ 下目录。
 docker run -d \
     --name dcp-master \
     --network dcp-net \

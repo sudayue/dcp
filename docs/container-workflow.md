@@ -21,6 +21,8 @@ ARM64 宿主或目标为 `linux/arm64` 时，将最后一参改为 `linux/arm64`
 
 也可使用 **Dev Container**：[`.devcontainer/devcontainer.json`](../.devcontainer/devcontainer.json)，等价于在 `dcp-dev` 环境中开发。
 
+用编辑器从 **`build`** 拉起容器时，VS Code / Cursor 仍会为缓存生成形如 **`vsc-dcp-<长哈希>`** 的镜像名，可读性差属正常现象。本仓库在 `build.options` 中为同一镜像增加了额外标签 **`dcp-dev:devcontainer`**，在 `docker images` 里优先看这个即可；旧的无用 `vsc-*` 镜像可用 `docker image prune` 按需清理。
+
 ## 2. 容器内编译
 
 挂载当前仓库，在容器内配置 `CMAKE_PREFIX_PATH` 后使用项目脚本：
@@ -77,6 +79,8 @@ export CMAKE_PREFIX_PATH=/usr/local
 
 细节与双架构验收见 [docker-offline-validation.md](docker-offline-validation.md)。
 
+在 **Docker 可用但无外网** 的机器上用 VS Code / Cursor **Dev Container** 时，请使用 [.devcontainer/offline/devcontainer.json](../.devcontainer/offline/devcontainer.json)，说明见 [devcontainer-offline.md](devcontainer-offline.md)。
+
 ## 6. 相关脚本与文件
 
 | 路径 | 说明 |
@@ -86,3 +90,4 @@ export CMAKE_PREFIX_PATH=/usr/local
 | [`bin/build.sh`](../bin/build.sh) | CMake 配置 + Ninja 构建 |
 | [`bin/package.sh`](../bin/package.sh) | 打 tar.gz 发布包 |
 | [`bin/run_tests.sh`](../bin/run_tests.sh) | CTest / 套件封装 |
+| [`.devcontainer/offline/devcontainer.json`](../.devcontainer/offline/devcontainer.json) | 无外网时用已 `load` 的 `dcp-dev` 镜像（`image`），见 [devcontainer-offline.md](devcontainer-offline.md) |

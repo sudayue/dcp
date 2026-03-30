@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# DCP 容器重启脚本
+# 先 stop 再 start，等价于完整重建容器进程（保留匿名卷以外的行为以 docker 为准）。
 #
 set -euo pipefail
 

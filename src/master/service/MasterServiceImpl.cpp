@@ -3,6 +3,20 @@
  * @brief Master 统一服务实现
  *
  * 同时支持北向 HTTP API 和南向 RPC API，整合作业管理、作业分发、Worker 注册等核心逻辑。
+ *
+ * @section master_service_impl_layout 实现分段（与源内 // === 标记对应）
+ *
+ * - gflags / 构造与析构：输出目录、Channel 选项、析构时等待进行中的 bthread。
+ * - Channel 初始化：对 workers.list 使用 file:// 命名服务与连接池、熔断、健康检查。
+ * - 作业分发：从 JobRuntime 取 Worker，经 brpc 调用 Worker 上 WorkerService::ExecuteJob。
+ * - 核心业务逻辑：Submit/Calculate/Query 等与 JobRuntime、落盘路径协作。
+ * - WorkerSchedulerApi：RegisterWorker / UnregisterWorker 委托 JobRuntime 更新注册表与列表文件。
+ * - RPC 接口实现：与 HTTP 共用同一套 protobuf 消息时，经 json2pb 或原生 RPC 进入上述逻辑。
+ *
+ * @section master_service_impl_entry 入口区分
+ *
+ * 北向 HTTP 经 brpc RESTful 映射到同名 RPC；南向 Worker 相关调用亦走 MasterHttpService。
+ * 对 Worker 的下发使用独立 Channel（InitChannel），与 HTTP 监听共存于同一进程。
  */
 
 #include "MasterServiceImpl.h"

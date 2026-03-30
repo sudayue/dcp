@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# DCP 容器日志查看脚本
+# 查看容器标准输出/标准错误日志（docker logs）。业务写入文件的日志见挂载的 docker/logs/。
 #
 set -euo pipefail
 

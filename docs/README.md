@@ -7,6 +7,7 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台文�
 | 文档 | 说明 |
 |------|------|
 | [architecture.md](architecture.md) | 系统架构设计文档 |
+| [source-modules.md](source-modules.md) | `src` 源码模块与关键类（不含 algorithm） |
 | [user-guide.md](user-guide.md) | 用户使用指南 |
 | [developer-guide.md](developer-guide.md) | 开发者指南 |
 | [adding-dependencies.md](adding-dependencies.md) | 新增系统库 / 第三方库（Docker + CMake） |

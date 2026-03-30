@@ -1,4 +1,7 @@
-# Worker list for brpc file:// naming service (Docker environment)
-# Use Docker network DNS for container-to-container communication
+# brpc file:// 命名服务：每行一个 worker 地址 host:port。
+# 由 master.conf 中 --workers_list 指向本文件；修改后请重启 master。
+#
+# 建议保留 Docker DNS 形式（dcp-worker:8720），与 compose/脚本中的容器名一致。
+# 若同时保留 172.x.x.x 等固定 IP，适用于不依赖 DNS 或调试网段固定场景；IP 随 docker 网络可能变化，需与实际 bridge 分配一致。
 dcp-worker:8720
 172.18.0.3:8720

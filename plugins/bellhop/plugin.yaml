@@ -1,9 +1,20 @@
+# DCP 插件包清单：与 Worker 侧 PluginManifest 解析字段一一对应。
+# 构建后与本文件同级的目录即「插件包根目录」；entry 为相对该根目录的路径。
+
+# 逻辑标识，须与 PluginHandshakeResponse.plugin_id 及 PluginManifest 校验一致。
 plugin_id: bellhop
+# 展示用版本字符串，须与 Handshake 返回的 plugin_version 一致。
 plugin_version: "2.0.0"
+# 与 Worker、插件进程内 kPluginProtocolVersion 一致；变更需双方同步。
 protocol_version: 1
+# 人类可读名称，仅 manifest / 展示用。
 display_name: Bellhop Plugin
+# 可执行文件相对插件包根的路径；CMake 将二进制输出到 build/plugins/bellhop/bin/ 与此对应。
 entry: bin/dcp_plugin_bellhop
+# Worker 调度与 Execute 请求使用的算法名；须与 Handshake 返回列表及插件内校验一致。
 algorithms:
   - bellhop-tl
+# Execute / brpc Controller 默认超时（毫秒）。
 default_timeout_ms: 120000
+# 为 false 时 DiscoverPluginManifests 跳过该包（仍解析失败会记入 errors）。
 enabled: true

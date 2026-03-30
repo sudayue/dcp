@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 #
 # Licensed to the Apache Software Foundation (ASF) under one
 # or more contributor license agreements.  See the NOTICE file
@@ -17,227 +17,169 @@
 # specific language governing permissions and limitations
 # under the License.
 #
-# DCP 状态对账工具
-# 检查 SQLite 数据库中 Job/Worker 状态一致性（单 Job 模型）
+# DCP 运行状态检查（对账）
+#
+# 当前 Master 使用内存态 Job/Worker 元数据，无 SQLite 持久化；本脚本通过
+# Master HTTP API 做可达性与算法列表校验（算法列表反映已注册 Worker 侧能力）。
+#
 
-set -e
+set -euo pipefail
 
-# 默认数据库路径
-DB_PATH="${DCP_DB_PATH:-/var/lib/dcp/dcp.db}"
-NOW_MS=$(date +%s)000
-HEARTBEAT_TIMEOUT_MS="${DCP_HEARTBEAT_TIMEOUT_MS:-180000}"
+MASTER_URL="${DCP_MASTER_URL:-http://127.0.0.1:8710}"
+MASTER_URL="${MASTER_URL%/}"
+# 逗号分隔的期望算法名；留空则仅检查 Master 返回 code=0，不校验算法名。
+# 例: DCP_EXPECT_ALGORITHMS=bellhop-tl 或 DCP_EXPECT_ALGORITHMS=
+EXPECT_ALGORITHMS="${DCP_EXPECT_ALGORITHMS-bellhop-tl}"
+# 为 1 时：期望算法未全部出现时退出码为 1（默认仅告警，退出 0）
+STRICT="${DCP_STRICT:-0}"
 
-# 颜色定义
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
+NC='\033[0m'
 
-# 错误计数
 ERRORS=0
 WARNINGS=0
 
-# 打印标题
-print_header() {
-    echo ""
-    echo "=== DCP 状态对账报告 ==="
-    echo "时间: $(date '+%Y-%m-%d %H:%M:%S')"
-    echo "数据库: $DB_PATH"
-    echo ""
-}
-
-# 检查数据库是否存在
-check_db() {
-    if [ ! -f "$DB_PATH" ]; then
-        echo -e "${RED}错误: 数据库文件不存在: $DB_PATH${NC}"
-        echo "提示: 请设置环境变量 DCP_DB_PATH 或使用 -d 参数指定数据库路径"
-        exit 1
-    fi
-    
-    if ! command -v sqlite3 &> /dev/null; then
-        echo -e "${RED}错误: 未找到 sqlite3 命令${NC}"
-        exit 1
-    fi
-}
-
-# 执行SQL查询
-query_db() {
-    sqlite3 "$DB_PATH" "$1"
-}
-
-# 检查项1: Job状态一致性
-check_job_status() {
-    echo "[检查项1] Job状态一致性"
-    
-    local total_jobs=$(query_db "SELECT COUNT(*) FROM jobs;")
-    echo "  总Job数: $total_jobs"
-    
-    if [ "$total_jobs" -eq 0 ]; then
-        echo "  无Job记录，跳过检查"
-        echo ""
-        return
-    fi
-    
-    local inconsistent=$(query_db "
-        SELECT j.job_id, j.status,
-               CASE
-                   WHEN j.status IN ('SUCCESS', 'FAILED') THEN j.status
-                   WHEN COALESCE(j.result_ref, '') != '' THEN 'SUCCESS'
-                   WHEN j.status = 'RUNNING' THEN 'RUNNING'
-                   ELSE 'UNKNOWN'
-               END as computed_status
-        FROM jobs j
-        WHERE j.status != computed_status
-        LIMIT 20;
-    ")
-    
-    if [ -z "$inconsistent" ]; then
-        echo -e "  一致: ${GREEN}$total_jobs${NC}"
-        echo "  不一致: 0"
-    else
-        local count=$(echo "$inconsistent" | wc -l)
-        echo -e "  一致: ${GREEN}$((total_jobs - count))${NC}"
-        echo -e "  不一致: ${RED}$count${NC}"
-        echo "  不一致的Job:"
-        echo "$inconsistent" | while read line; do
-            echo "    $line"
-        done
-        ERRORS=$((ERRORS + count))
-    fi
-    echo ""
-}
-
-# 检查项2: Worker状态
-check_worker_status() {
-    echo "[检查项2] Worker状态"
-    
-    local total_workers=$(query_db "SELECT COUNT(*) FROM workers;")
-    echo "  总Worker数: $total_workers"
-    
-    if [ "$total_workers" -eq 0 ]; then
-        echo "  无Worker记录，跳过检查"
-        echo ""
-        return
-    fi
-    
-    # 按状态统计
-    local online=$(query_db "SELECT COUNT(*) FROM workers WHERE online = 1;")
-    local offline=$(query_db "SELECT COUNT(*) FROM workers WHERE online = 0;")
-    
-    echo -e "  在线: ${GREEN}$online${NC}"
-    echo -e "  离线: ${YELLOW}$offline${NC}"
-    
-    # 检查心跳超时但状态仍为ONLINE的Worker
-    local zombie_workers=$(query_db "
-        SELECT worker_id, endpoint, ($NOW_MS - last_heartbeat_ms) as silent_ms
-        FROM workers
-        WHERE status = 'ONLINE'
-        AND last_heartbeat_ms > 0
-        AND last_heartbeat_ms < ($NOW_MS - $HEARTBEAT_TIMEOUT_MS)
-        LIMIT 20;
-    ")
-    
-    if [ -n "$zombie_workers" ]; then
-        local count=$(echo "$zombie_workers" | wc -l)
-        echo -e "  僵尸Worker(心跳超时但状态为ONLINE): ${RED}$count${NC}"
-        echo "  Worker列表:"
-        echo "$zombie_workers" | while read line; do
-            echo "    $line"
-        done
-        ERRORS=$((ERRORS + count))
-    else
-        echo "  僵尸Worker: 0"
-    fi
-    
-    echo ""
-}
-
-# 检查项3: 数据完整性
-check_data_integrity() {
-    echo "[检查项3] 数据完整性"
-
-    local missing_result_ref=$(query_db "
-        SELECT job_id, status
-        FROM jobs
-        WHERE status = 'SUCCESS'
-        AND COALESCE(result_ref, '') = ''
-        LIMIT 20;
-    ")
-
-    if [ -n "$missing_result_ref" ]; then
-        local count=$(echo "$missing_result_ref" | wc -l)
-        echo -e "  SUCCESS 但缺少 result_ref 的 Job: ${RED}$count${NC}"
-        echo "$missing_result_ref" | while read line; do
-            echo "    $line"
-        done
-        ERRORS=$((ERRORS + count))
-    else
-        echo "  SUCCESS 但缺少 result_ref 的 Job: 0"
-    fi
-
-    local invalid_running_result=$(query_db "
-        SELECT job_id, status, result_ref
-        FROM jobs
-        WHERE status = 'RUNNING'
-        AND COALESCE(result_ref, '') != ''
-        LIMIT 20;
-    ")
-
-    if [ -n "$invalid_running_result" ]; then
-        local count=$(echo "$invalid_running_result" | wc -l)
-        echo -e "  非终态却提前落结果的 Job: ${YELLOW}$count${NC}"
-        echo "$invalid_running_result" | while read line; do
-            echo "    $line"
-        done
-        WARNINGS=$((WARNINGS + count))
-    else
-        echo "  非终态却提前落结果的 Job: 0"
-    fi
-
-    echo ""
-}
-
-# 打印总结
-print_summary() {
-    echo "=== 总结 ==="
-    echo -e "错误: ${RED}$ERRORS${NC}"
-    echo -e "警告: ${YELLOW}$WARNINGS${NC}"
-    echo ""
-    
-    if [ $ERRORS -gt 0 ]; then
-        echo -e "${RED}结论: 发现 $ERRORS 个错误，建议修复${NC}"
-        exit 1
-    elif [ $WARNINGS -gt 0 ]; then
-        echo -e "${YELLOW}结论: 发现 $WARNINGS 个警告，建议检查${NC}"
-        exit 0
-    else
-        echo -e "${GREEN}结论: 一致性检查通过${NC}"
-        exit 0
-    fi
-}
-
-# 使用帮助
 usage() {
     echo "用法: $0 [选项]"
     echo ""
     echo "选项:"
-    echo "  -d, --db PATH      数据库路径 (默认: /var/lib/dcp/dcp.db)"
-    echo "  -h, --help         显示帮助信息"
+    echo "  -u, --url URL      Master 基址 (默认: http://127.0.0.1:8710)"
+    echo "  -h, --help         显示帮助"
     echo ""
     echo "环境变量:"
-    echo "  DCP_DB_PATH        数据库路径"
-    echo "  DCP_HEARTBEAT_TIMEOUT_MS  Worker 心跳超时(ms)"
+    echo "  DCP_MASTER_URL          同 --url"
+    echo "  DCP_EXPECT_ALGORITHMS   期望出现的算法名，逗号分隔；设为空字符串则跳过"
+    echo "  DCP_STRICT              设为 1 时，缺少期望算法则非零退出"
+    echo ""
     echo "示例:"
-    echo "  $0 -d /var/lib/dcp/dcp.db"
-    echo "  DCP_DB_PATH=./.runtime/check-consistency/test.db $0"
+    echo "  $0"
+    echo "  DCP_MASTER_URL=http://127.0.0.1:8080 $0"
+    echo "  DCP_EXPECT_ALGORITHMS=bellhop-tl DCP_STRICT=1 $0"
 }
 
-# 解析参数
+response_code_ok() {
+    local body="$1"
+    if command -v python3 &>/dev/null; then
+        echo "${body}" | python3 -c "import json,sys
+try:
+    d=json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+sys.exit(0 if d.get('code')==0 else 1)"
+        return $?
+    fi
+    echo "${body}" | grep -qE '"code"[[:space:]]*:[[:space:]]*0'
+}
+
+print_header() {
+    echo ""
+    echo "=== DCP 运行状态检查（HTTP） ==="
+    echo "时间: $(date '+%Y-%m-%d %H:%M:%S')"
+    echo "Master: ${MASTER_URL}"
+    echo ""
+}
+
+check_curl() {
+    if ! command -v curl &>/dev/null; then
+        echo -e "${RED}错误: 未找到 curl${NC}" >&2
+        exit 1
+    fi
+}
+
+check_master_api() {
+    echo "[检查项] Master /api/v1/algorithms"
+    local url="${MASTER_URL}/api/v1/algorithms"
+    local body
+    local http_code
+    local tmp
+    tmp="$(mktemp)"
+    http_code="$(curl -sS -o "${tmp}" -w '%{http_code}' \
+        --connect-timeout 5 --max-time 30 "${url}" 2>/dev/null || echo "000")"
+    body="$(cat "${tmp}" 2>/dev/null || true)"
+    rm -f "${tmp}"
+
+    if [[ "${http_code}" != "200" ]]; then
+        echo -e "  HTTP: ${RED}${http_code}${NC} (期望 200)"
+        echo -e "  ${RED}无法从 Master 获取算法列表${NC}"
+        ERRORS=$((ERRORS + 1))
+        echo ""
+        return
+    fi
+
+    if [[ -z "${body}" ]]; then
+        echo -e "  ${RED}响应体为空${NC}"
+        ERRORS=$((ERRORS + 1))
+        echo ""
+        return
+    fi
+
+    if ! response_code_ok "${body}"; then
+        echo -e "  ${RED}业务 code 非 0 或 JSON 无效${NC}"
+        echo "  响应片段: $(echo "${body}" | head -c 200)"
+        ERRORS=$((ERRORS + 1))
+        echo ""
+        return
+    fi
+
+    echo -e "  Master API: ${GREEN}ok${NC}"
+    echo "  响应: $(echo "${body}" | tr -d '\n' | head -c 200)$([ ${#body} -gt 200 ] && echo ...)"
+    echo ""
+
+    if [[ -z "${EXPECT_ALGORITHMS}" ]]; then
+        echo "  未设置期望算法 (DCP_EXPECT_ALGORITHMS 为空)，跳过算法名检查"
+        echo ""
+        return
+    fi
+
+    local missing=0
+    IFS=',' read -ra _algos <<< "${EXPECT_ALGORITHMS}"
+    for raw in "${_algos[@]}"; do
+        local name
+        name="$(echo "${raw}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        [[ -z "${name}" ]] && continue
+        if ! echo "${body}" | grep -qF "${name}"; then
+            echo -e "  期望算法未出现在列表中: ${YELLOW}${name}${NC}"
+            missing=$((missing + 1))
+        fi
+    done
+
+    if [[ "${missing}" -gt 0 ]]; then
+        WARNINGS=$((WARNINGS + missing))
+        echo -e "  ${YELLOW}提示: Worker 未注册或尚未就绪时，算法列表可能为空；集群脚本就绪前属正常现象。${NC}"
+        if [[ "${STRICT}" == "1" ]]; then
+            ERRORS=$((ERRORS + missing))
+        fi
+    else
+        echo -e "  期望算法: ${GREEN}均已出现${NC}"
+    fi
+    echo ""
+}
+
+print_summary() {
+    echo "=== 总结 ==="
+    echo -e "错误: ${RED}${ERRORS}${NC}"
+    echo -e "警告: ${YELLOW}${WARNINGS}${NC}"
+    echo ""
+    if [[ ${ERRORS} -gt 0 ]]; then
+        echo -e "${RED}结论: 检查失败${NC}"
+        exit 1
+    fi
+    if [[ ${WARNINGS} -gt 0 ]]; then
+        echo -e "${YELLOW}结论: 有告警，请确认 Worker/Master 是否已按预期启动${NC}"
+        exit 0
+    fi
+    echo -e "${GREEN}结论: 检查通过${NC}"
+    exit 0
+}
+
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case $1 in
-            -d|--db)
-                DB_PATH="$2"
+            -u|--url)
+                MASTER_URL="$2"
+                MASTER_URL="${MASTER_URL%/}"
                 shift 2
                 ;;
             -h|--help)
@@ -245,7 +187,7 @@ parse_args() {
                 exit 0
                 ;;
             *)
-                echo "未知参数: $1"
+                echo "未知参数: $1" >&2
                 usage
                 exit 1
                 ;;
@@ -253,14 +195,11 @@ parse_args() {
     done
 }
 
-# 主函数
 main() {
     parse_args "$@"
     print_header
-    check_db
-    check_job_status
-    check_worker_status
-    check_data_integrity
+    check_curl
+    check_master_api
     print_summary
 }
 

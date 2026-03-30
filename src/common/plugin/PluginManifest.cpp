@@ -1,6 +1,8 @@
 /**
  * @file PluginManifest.cpp
  * @brief 插件包 manifest 解析实现
+ *
+ * ParseManifest 负责 YAML 必填项与类型；LoadPluginManifest 额外解析绝对路径并校验 entry 存在。
  */
 
 #include "PluginManifest.h"
@@ -105,6 +107,7 @@ std::vector<PluginManifest> DiscoverPluginManifests(const std::string& pluginRoo
         return manifests;
     }
 
+    // 两种布局：pluginRootDir 自身即包根（含 plugin.yaml）；或根下每个子目录一个包。
     std::vector<std::filesystem::path> candidates;
     if (std::filesystem::exists(root / "plugin.yaml")) {
         candidates.push_back(root);

@@ -1,6 +1,7 @@
 #!/bin/bash
 #
-# DCP 容器状态查看脚本
+# 检查 dcp-master / dcp-worker 是否处于 running。
+# 退出码：两者均 running 为 0；否则为 1（便于脚本链式判断）。
 #
 set -euo pipefail
 

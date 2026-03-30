@@ -1,6 +1,10 @@
 /**
  * @file BellhopPluginMain.cpp
  * @brief Bellhop 插件进程入口
+ *
+ * PluginProcessLauncher 以固定参数拉起本进程：--listen_endpoint=localhost:0、
+ * --startup_notify_fd=<管道写端>。动态端口时先选空闲回环端口再 Start；随后将
+ * 「127.0.0.1:<port>\n」写入 startup_notify_fd，父进程读该行作为 brpc endpoint。
  */
 
 #include <iostream>
@@ -21,6 +25,7 @@ DEFINE_int32(startup_notify_fd, -1, "FD used to report the actual listen endpoin
 
 namespace {
 
+/** 绑定随机回环端口后仅用于解析端口号，再释放；与 brpc 实际监听端口一致策略。 */
 int AllocateLoopbackPort() {
     const int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {

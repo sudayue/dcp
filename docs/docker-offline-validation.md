@@ -7,7 +7,7 @@
 ## 1. 前提
 
 - 已安装 Docker 与 `docker buildx`
-- `export-offline` 在单机上对 **amd64** 与 **arm64** 分别构建时，非本机架构可能走 QEMU（较慢属正常）
+- `export-offline` 在单机上对 **amd64** 与 **arm64** 分别构建时，非本机架构可能走 QEMU（较慢属正常）；跨架构时镜像会默认限制 `cmake --build` 并行度。若 QEMU 下编译仍偶发失败，可在 `docker buildx build` 中附加 `--build-arg DCP_CMAKE_JOBS=1`，或改在对应架构原生环境构建。
 
 ## 2. 构建并导出离线包
 
@@ -30,6 +30,8 @@ docker load -i dcp-runtime-debug-v1.0.0-amd64.tar
 ```
 
 导入后镜像 tag 形如 `dcp-dev:export-v1.0.0-amd64`（以 `export-offline` 脚本实际打 tag 为准）。
+
+使用 **VS Code / Cursor Dev Container** 且本机**无外网**时，请改用 `image` 方式的配置，见 [devcontainer-offline.md](devcontainer-offline.md)。
 
 ## 4. 在 dev 镜像内编译 DCP
 

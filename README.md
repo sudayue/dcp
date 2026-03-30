@@ -27,6 +27,8 @@ Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
 ./docker/scripts/build-image.sh build-dev release dcp-dev:latest linux/arm64
 ```
 
+在 **x86 宿主机**上构建 `linux/arm64` 时，Docker 往往通过 **QEMU 模拟**执行容器内的编译器；镜像在「构建平台与目标平台不一致」时会自动降低 `cmake --build` 并行度，以减少模拟环境下 GCC 崩溃风险。若仍失败，可显式串行编译：在 `docker buildx build` 中增加 `--build-arg DCP_CMAKE_JOBS=1`（使用 [`docker/scripts/build-image.sh`](docker/scripts/build-image.sh) 时，在该脚本里调用 `docker buildx build` 的位置追加同一参数即可），或升级 Docker/QEMU、提高 Docker 可用内存，或在 **原生 ARM64** 机器或 CI Runner 上构建该架构镜像。
+
 进入容器后在挂载的工作区编译：
 
 ```bash
@@ -62,6 +64,8 @@ export CMAKE_PREFIX_PATH=/usr/local
 ```bash
 docker load -i dcp-dev-v1.0.0-amd64.tar
 ```
+
+导入后可在本机用 **`docker run`** 或 **VS Code / Cursor Dev Container** 开发。若环境 **无外网**，请使用离线专用配置 **[`.devcontainer/offline/devcontainer.json`](.devcontainer/offline/devcontainer.json)**（`image` 指向已加载的 `dcp-dev:export-…`，避免再次 `docker build`），步骤见 **[docs/devcontainer-offline.md](docs/devcontainer-offline.md)**。
 
 ### 5) 多架构推送到镜像仓库（可选）
 
@@ -159,3 +163,4 @@ dcp/
 - [容器工作流：镜像、编译、打包、测试](docs/container-workflow.md)
 - [测试说明](test/README.md)
 - [离线镜像验证步骤](docs/docker-offline-validation.md)
+- [无外网环境使用 Dev Container](docs/devcontainer-offline.md)

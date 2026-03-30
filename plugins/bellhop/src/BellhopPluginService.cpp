@@ -1,6 +1,9 @@
 /**
  * @file BellhopPluginService.cpp
  * @brief Bellhop brpc 插件服务实现
+ *
+ * DoCompute 负返回码：-2 创建目录失败，-3 JSON 解析，-4 线程池，-5 run()，
+ * -6 导出结果，-9 缺少期望的 tlt 输出文件；非零时 Execute 映射为 kBellhopBusinessError。
  */
 
 #include <brpc/closure_guard.h>
@@ -17,6 +20,7 @@
 namespace dcp {
 namespace {
 
+// 须与 plugin.yaml protocol_version 及 Worker 侧 kPluginProtocolVersion 一致。
 constexpr int kPluginProtocolVersion = 1;
 constexpr int kBellhopBusinessError = 2001;
 
@@ -27,6 +31,9 @@ std::string GenerateRunId() {
     return oss.str();
 }
 
+/**
+ * 解析 payload、运行 bellhop、导出 *_tlt.txt；成功返回 0 并填充输出路径。
+ */
 int DoCompute(const std::string& inputJson,
               const std::string& outputDir,
               std::string* outputPath,

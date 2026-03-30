@@ -22,7 +22,7 @@
 
 ## 4. 离线环境
 
-- 在可联网环境构建并执行 `export-offline`，将镜像 tar 带到离线机 `docker load`，保证开发/运行环境与线上一致。详见 [容器工作流](container-workflow.md) 与 [离线镜像验证](docker-offline-validation.md)。
+- 在可联网环境构建并执行 `export-offline`，将镜像 tar 带到离线机 `docker load`，保证开发/运行环境与线上一致。详见 [容器工作流](container-workflow.md) 与 [离线镜像验证](docker-offline-validation.md)。使用 **Dev Container** 且无外网时另见 [devcontainer-offline.md](devcontainer-offline.md)。
 
 ## 5. 参考文件
 

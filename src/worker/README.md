@@ -15,11 +15,23 @@ Worker **不直接链接**算法实现库；算法仅在独立插件进程中运
 - **`runtime/`**：与 Master 的调度客户端、任务执行链相关。
 - **`WorkerMain.cpp` / `WorkerApp.cpp`**：入口与装配。
 
+## 关键源文件
+
+| 文件 | 职责 |
+|------|------|
+| `WorkerMain.cpp` | GFlags 与 `WorkerApp` 启动 |
+| `WorkerApp.{h,cpp}` | 加载插件目录、`WorkerSchedulerClient`、注册 Master、启动 `WorkerServiceImpl` |
+| `service/WorkerServiceImpl.{h,cpp}` | 实现 `WorkerService::ExecuteJob`，转调 `PluginRuntime::Execute` |
+| `runtime/WorkerSchedulerClient.{h,cpp}` | 实现 `WorkerSchedulerApi`，向 Master 注册/注销 |
+
+更完整的模块对照见 [docs/source-modules.md](../../docs/source-modules.md)。
+
 ## CMake
 
 - `dcp_worker_core` + `dcp_worker`，见 [`CMakeLists.txt`](CMakeLists.txt)。
 
 ## 文档
 
+- [docs/source-modules.md](../../docs/source-modules.md)
 - [docs/architecture.md](../../docs/architecture.md)
 - [docs/plugin-architecture.md](../../docs/plugin-architecture.md)

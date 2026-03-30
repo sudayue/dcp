@@ -1,26 +1,24 @@
 #!/bin/bash
 #
-# DCP Worker 容器启动脚本
+# DCP Worker 容器启动（docker run）
+# 不映射宿主机端口：worker 仅在 dcp-net 上被 master 访问（config 中 worker_endpoint / workers.list）。
 #
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DOCKER_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-# Create Docker network if not exists
 docker network create dcp-net 2>/dev/null || true
 
-# Check if container already running
 if docker ps --format '{{.Names}}' | grep -q '^dcp-worker$'; then
     echo "dcp-worker container is already running"
     exit 0
 fi
 
-# Remove old container if exists
 docker rm dcp-worker 2>/dev/null || true
 
-# Start Worker container
 echo "Starting dcp-worker container..."
+# 卷与 compose 中 worker 一致；无 -p，集群内通过 dcp-worker:8720 访问。
 docker run -d \
     --name dcp-worker \
     --network dcp-net \

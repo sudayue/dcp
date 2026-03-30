@@ -1,6 +1,11 @@
 /**
  * @file PluginRuntimeManager.h
  * @brief brpc 插件进程管理器
+ *
+ * 每个插件包对应一个 RuntimeState：子进程 + brpc Channel + Stub。
+ * 并发：全局算法表与 runtimes 受 m_managerMutex 保护；单个插件的启动/重启/停止
+ * 与 client 替换受该插件的 runtime->mutex 保护。restarting/stopping 与 cv
+ * 用于在重启或 StopAll 时避免与 Execute 竞态。
  */
 
 #ifndef DCP_COMMON_PLUGIN_PLUGIN_RUNTIME_MANAGER_H
@@ -32,6 +37,9 @@ public:
     void StopAll() override;
     bool HasAlgorithm(const std::string& algorithm) const override;
     std::vector<std::string> ListAlgorithms() const override;
+    /**
+     * 先 EnsureRuntimeHealthy；brpc Execute 失败时尝试 RestartRuntime 后重试一次 Invoke。
+     */
     bool Execute(const std::string& algorithm,
                  const std::string& requestId,
                  const std::string& payloadJson,
@@ -45,11 +53,15 @@ private:
         std::unique_ptr<dcp::plugin::v1::PluginRuntimeService_Stub> stub;
     };
 
+    /** 单个插件实例的运行时状态（须在 runtime->mutex 下修改 pid/client/restarting 等） */
     struct RuntimeState {
         PluginManifest manifest;
         pid_t pid = -1;
+        /** 为 true 时其他线程应在 cv 上等待，避免与重启逻辑交错 */
         bool restarting = false;
+        /** StopAll 等场景下阻止再次拉起 */
         bool stopping = false;
+        /** StartRuntimeLocked 成功次数，可用于观测重启 */
         uint64_t generation = 0;
         std::mutex mutex;
         std::condition_variable cv;
@@ -58,7 +70,9 @@ private:
 
     bool StartRuntimeLocked(RuntimeState* runtime);
     std::shared_ptr<RuntimeClient> BuildClient(const std::string& endpoint) const;
+    /** 轮询直至超时，校验 protocol/id/version 及 algorithms 与 manifest 一致 */
     bool Handshake(RuntimeState* runtime, const std::shared_ptr<RuntimeClient>& client) const;
+    /** 进程存活且 client 有效则 true；否则在锁内触发 RestartRuntime */
     bool EnsureRuntimeHealthy(RuntimeState* runtime);
     bool RestartRuntime(RuntimeState* runtime);
     void StopRuntimeLocked(RuntimeState* runtime);
@@ -68,6 +82,7 @@ private:
     mutable std::mutex m_managerMutex;
     bool m_stopping = false;
     std::vector<std::shared_ptr<RuntimeState>> m_runtimes;
+    /** 算法名 -> 拥有该算法的 RuntimeState */
     std::unordered_map<std::string, std::shared_ptr<RuntimeState>> m_algorithmIndex;
 };
 

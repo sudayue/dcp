@@ -1,6 +1,13 @@
 /**
  * @file PluginManifest.h
- * @brief 插件包 manifest 解析
+ * @brief 插件包 manifest（plugin.yaml）解析与发现
+ *
+ * @section plugin_manifest_discovery 发现与校验
+ *
+ * DiscoverPluginManifests 扫描插件根目录下子目录，对每个含 plugin.yaml 的包调用
+ * LoadPluginManifest；同一 algorithm 不得在多个插件中重复声明（由调用方
+ * PluginRuntimeManager::LoadFromDirectory 在去重失败时拒绝加载）。
+ * entry 解析为绝对路径后供 PluginProcessLauncher::Launch 使用。
  */
 
 #ifndef DCP_COMMON_PLUGIN_PLUGIN_MANIFEST_H
@@ -11,20 +18,47 @@
 
 namespace dcp {
 
+/**
+ * 内存中的插件清单，字段与 plugin.yaml 对应。
+ * packageDir / entryPath 不由 YAML 填写，仅由 LoadPluginManifest 在成功解析后填充。
+ */
 struct PluginManifest {
+    /** 与 Handshake 返回的 plugin_id 一致，用于运行时校验 */
     std::string pluginId;
+    /** 与 Handshake 返回的 plugin_version 一致 */
     std::string pluginVersion;
+    /** 与 Worker、插件双方约定的协议版本号 */
     int protocolVersion = 0;
+    /** 展示用名称 */
     std::string displayName;
+    /** 可执行文件相对插件包根的路径（YAML 中 entry） */
     std::string entry;
+    /** 该插件提供的算法名，用于调度与 Execute 路由；全局不可重复 */
     std::vector<std::string> algorithms;
+    /** Execute 等 RPC 的默认超时（毫秒） */
     int defaultTimeoutMs = 30000;
+    /** false 时 DiscoverPluginManifests 不加载该包 */
     bool enabled = true;
+    /** 规范化后的插件包根目录绝对路径 */
     std::string packageDir;
+    /** entry 解析后的绝对路径，用于 posix_spawn */
     std::string entryPath;
 };
 
+/**
+ * 从 packageDir/plugin.yaml 加载清单并校验 entry 文件存在。
+ * @param packageDir 插件包根目录
+ * @param manifest 成功时写入解析结果（含 packageDir、entryPath）
+ * @param error 失败时人类可读原因
+ * @return manifest/error 非空指针且文件合法时返回 true
+ */
 bool LoadPluginManifest(const std::string& packageDir, PluginManifest* manifest, std::string* error);
+
+/**
+ * 在 pluginRootDir 下发现所有插件包并加载其 plugin.yaml。
+ * 布局两种：根目录直接放 plugin.yaml；或根下每个子目录一个包且含 plugin.yaml。
+ * enabled==false 的包不加入结果；解析失败的包可将错误追加到 errors（若非空）。
+ */
 std::vector<PluginManifest> DiscoverPluginManifests(const std::string& pluginRootDir,
                                                     std::vector<std::string>* errors);
 

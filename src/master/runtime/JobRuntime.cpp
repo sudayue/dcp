@@ -3,6 +3,20 @@
  * @brief 作业运行时管理实现
  *
  * 统一管理 Job/Worker 的运行时状态。
+ *
+ * @section job_runtime_impl_jobs 作业存储
+ *
+ * CreateJob、CompleteJob、QueryJob 等在 bthread_rwlock 下维护内存中的 Job 记录与状态机。
+ *
+ * @section job_runtime_impl_workers Worker 注册与列表
+ *
+ * RegisterWorker/UnregisterWorker 更新内存表，并同步写入 m_workerListPath（供 Master 侧
+ * brpc file:// 命名服务发现 Worker endpoint）。相关实现见「Worker 操作」「Worker 文件管理」分段。
+ *
+ * @section job_runtime_impl_algorithm_routing 按算法路由
+ *
+ * 支持按算法维护独立 Worker 列表文件（workers.<algorithm>.list），与 Master 配置及
+ * 调度策略配合；见源文件后部「按算法分文件路由」分段。
  */
 
 #include "JobRuntime.h"

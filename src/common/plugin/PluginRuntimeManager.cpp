@@ -1,6 +1,9 @@
 /**
  * @file PluginRuntimeManager.cpp
  * @brief brpc 插件进程管理器实现
+ *
+ * LoadFromDirectory：发现 manifest、按算法去重、逐插件 StartRuntimeLocked（Launch + Handshake）。
+ * Execute：EnsureRuntimeHealthy 后 RPC；失败则 RestartRuntime 并重试一次 Invoke。
  */
 
 #include "PluginRuntimeManager.h"
@@ -19,6 +22,7 @@
 namespace dcp {
 namespace {
 
+// 与 plugin.yaml protocol_version 及插件侧 Handshake 常量保持一致。
 constexpr int kPluginProtocolVersion = 1;
 constexpr int kPluginHandshakeTimeoutMs = 3000;
 constexpr int kPluginTransportErrorCode = 7001;
@@ -80,6 +84,7 @@ bool PluginRuntimeManager::LoadFromDirectory(const std::string& pluginRootDir) {
             }
         }
 
+        // 全局算法名唯一：与已有索引冲突则放弃该插件并停止已拉起的进程。
         bool duplicated = false;
         for (const auto& algorithm : runtime->manifest.algorithms) {
             if (algorithmIndex.count(algorithm) > 0) {
@@ -214,6 +219,7 @@ bool PluginRuntimeManager::Execute(const std::string& algorithm,
         return true;
     }
 
+    // 传输或 stub 失败：尝试重启子进程后重试一次 Execute。
     WARNLOG("Plugin Execute failed: plugin=%s, err=%s",
             runtime->manifest.pluginId.c_str(), result->message.c_str());
     if (!RestartRuntime(runtime.get())) {
@@ -290,6 +296,7 @@ bool PluginRuntimeManager::StartRuntimeLocked(RuntimeState* runtime) {
 
 bool PluginRuntimeManager::Handshake(RuntimeState* runtime,
                                      const std::shared_ptr<RuntimeClient>& client) const {
+    // 插件可能稍晚就绪：在窗口内轮询 Handshake，校验 id/version/protocol 及 algorithms 集合。
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::milliseconds(kPluginHandshakeTimeoutMs);
     while (std::chrono::steady_clock::now() < deadline) {

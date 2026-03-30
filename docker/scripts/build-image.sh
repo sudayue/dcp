@@ -38,6 +38,7 @@ usage() {
 EOF
 }
 
+# 确保存在名为 dcp-multiarch 的 buildx 构建器并设为当前使用；多架构/交叉构建依赖此实例。
 ensure_buildx_builder() {
     if ! docker buildx inspect dcp-multiarch >/dev/null 2>&1; then
         echo "=== Creating buildx builder: dcp-multiarch ==="
@@ -48,6 +49,7 @@ ensure_buildx_builder() {
     docker buildx inspect --bootstrap >/dev/null
 }
 
+# 将脚本中的镜像种类（dev|runtime|runtime-debug）映射为 Dockerfile.build 的 --target 名称。
 dockerfile_target_for() {
     case "$1" in
         dev) echo "dcp-dev" ;;
@@ -60,6 +62,7 @@ dockerfile_target_for() {
     esac
 }
 
+# 在指定单平台上构建并 --load 到本机 Docker（一次一个 platform）；用于 build-dev / build-runtime / build-runtime-debug。
 build_one() {
     local kind="$1"
     local build_variant="$2"
@@ -79,6 +82,8 @@ build_one() {
         --load \
         .
 }
+
+# 以下为各子命令入口：解析默认参数后调用 build_one 或专用逻辑。
 
 cmd_build_dev() {
     local bv="${1:-release}"
@@ -104,6 +109,8 @@ cmd_build_runtime_debug() {
     build_one "runtime-debug" "${bv}" "${tag}" "${plat}"
 }
 
+# 离线交付：对 amd64/arm64 各构建三种镜像（dev/runtime/runtime-debug），共 6 个 tar。
+# 每轮 build --load 后 docker save；BUILD_MODE 固定 release。
 cmd_export_offline() {
     local out_dir="${1:-${DCP_ROOT}/dist/docker-images}"
     local ver="${2:-latest}"
@@ -134,6 +141,7 @@ cmd_export_offline() {
     echo "=== Done. Load with: docker load -i <file>.tar ==="
 }
 
+# 构建并推送多架构 manifest 到 registry（需 docker login）；使用 --push，不在本机加载镜像。
 cmd_push_multiarch() {
     local kind="${1:?need target: dev|runtime|runtime-debug}"
     local bv="${2:-release}"
@@ -163,6 +171,7 @@ cmd_push_multiarch() {
         .
 }
 
+# 主流程：子命令名大小写不敏感，第一个参数为 COMMAND，其余透传给对应 cmd_*。
 COMMAND="${1:-}"
 if [[ -z "${COMMAND}" ]]; then
     usage

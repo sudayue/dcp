@@ -1,18 +1,26 @@
 # syntax=docker/dockerfile:1
-# Multi-stage: dcp-dev (toolchain + brpc) -> dcp-builder -> dcp-runtime -> dcp-runtime-debug
-# Build from repository root examples:
+# -----------------------------------------------------------------------------
+# 多阶段构建说明（与 docker/Dockerfile 的「宿主机 output + ubuntu:24.04」为另一条线，基础镜像与依赖版本不同，请勿混谈。）
+# 阶段：dcp-dev（工具链 + brpc）→ dcp-builder（编 DCP + 打 tar）→ dcp-runtime（最小运行）→ dcp-runtime-debug（加 gdb/strace 等）
+# 构建示例（仓库根目录）：
 #   docker buildx build -f docker/Dockerfile.build --target dcp-dev --load -t dcp-dev:latest .
 #   docker buildx build -f docker/Dockerfile.build --target dcp-runtime --load -t dcp-runtime:latest .
+# -----------------------------------------------------------------------------
 
-ARG TARGETPLATFORM
-ARG TARGETARCH
-
-FROM --platform=$TARGETPLATFORM ubuntu:22.04 AS dcp-dev
+# =============================================================================
+# dcp-dev：开发/构建基底。输出：已安装 brpc 至 /usr/local，供后续 CMake 查找。
+# =============================================================================
+FROM ubuntu:22.04 AS dcp-dev
 
 ENV DEBIAN_FRONTEND=noninteractive
+ARG BUILDPLATFORM
 ARG TARGETPLATFORM
 ARG TARGETARCH
+# 可选：覆盖 brpc/DCP 并行编译任务数（例如 QEMU 交叉编译不稳定时可设为 1）。
+# Optional: override parallel jobs for brpc/DCP cmake --build (e.g. 1 when QEMU still crashes).
+ARG DCP_CMAKE_JOBS=
 
+# 编译依赖：工具链、protobuf、gflags、yaml-cpp、测试库等；gdb/vim 等便于在 dev 镜像内调试。
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     git \
@@ -39,10 +47,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
+# 固定 brpc 版本；变更会失效本层及后续缓存。
 # Pin brpc; bump to rebuild the dcp-dev layer / CI cache.
 ARG BRPC_REF=1.16.0
 RUN echo "dcp-dev: TARGETPLATFORM=${TARGETPLATFORM} TARGETARCH=${TARGETARCH} BRPC_REF=${BRPC_REF}"
-RUN git clone --depth 1 --branch "${BRPC_REF}" https://github.com/apache/brpc.git /tmp/brpc \
+# 并行度：显式 DCP_CMAKE_JOBS > 跨平台默认 2 > 本机 nproc。减轻 qemu 构建时资源打满或不稳定。
+RUN set -eux; \
+    if [ -n "${DCP_CMAKE_JOBS}" ]; then JOBS="${DCP_CMAKE_JOBS}"; \
+    elif [ "${BUILDPLATFORM}" != "${TARGETPLATFORM}" ]; then JOBS=2; \
+    else JOBS="$(nproc)"; fi; \
+    echo "brpc build: BUILDPLATFORM=${BUILDPLATFORM} TARGETPLATFORM=${TARGETPLATFORM} JOBS=${JOBS}"; \
+    git clone --depth 1 --branch "${BRPC_REF}" https://github.com/apache/brpc.git /tmp/brpc \
     && cmake -S /tmp/brpc -B /tmp/brpc/build \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/usr/local \
@@ -51,34 +66,44 @@ RUN git clone --depth 1 --branch "${BRPC_REF}" https://github.com/apache/brpc.gi
         -DDOWNLOAD_GTEST=OFF \
         -DBUILD_BRPC_TOOLS=OFF \
         -DWITH_SNAPPY=ON \
-    && cmake --build /tmp/brpc/build -j"$(nproc)" \
+    && cmake --build /tmp/brpc/build -j"${JOBS}" \
     && cmake --install /tmp/brpc/build \
     && rm -rf /tmp/brpc \
     && ldconfig
 
 WORKDIR /workspace
 
+# =============================================================================
+# dcp-builder：复制源码，CMake+Ninja 编译，再执行 bin/package.sh 生成 dist 下 tar.gz。
+# 随后解压 tar，整理为单一目录 /opt/dcp-bundle，供 runtime 阶段 COPY。
+# =============================================================================
 FROM dcp-dev AS dcp-builder
 
 COPY . /src
 WORKDIR /src
 
 ARG BUILD_MODE=release
+ARG BUILDPLATFORM
 ARG TARGETPLATFORM
 ARG TARGETARCH
+ARG DCP_CMAKE_JOBS=
 ENV CMAKE_PREFIX_PATH=/usr/local
 
 RUN set -eux; \
-    echo "dcp-builder: TARGETPLATFORM=${TARGETPLATFORM} TARGETARCH=${TARGETARCH}"; \
+    if [ -n "${DCP_CMAKE_JOBS}" ]; then JOBS="${DCP_CMAKE_JOBS}"; \
+    elif [ "${BUILDPLATFORM}" != "${TARGETPLATFORM}" ]; then JOBS=2; \
+    else JOBS="$(nproc)"; fi; \
+    echo "dcp-builder: BUILDPLATFORM=${BUILDPLATFORM} TARGETPLATFORM=${TARGETPLATFORM} JOBS=${JOBS}"; \
     ba="$(echo "${BUILD_MODE}" | tr '[:upper:]' '[:lower:]')"; \
     if [ "${ba}" = "debug" ]; then BT=Debug; else BT=Release; fi; \
     cmake -S . -B "build/${ba}" -G Ninja \
         "-DCMAKE_BUILD_TYPE=${BT}" \
         -DCMAKE_PREFIX_PATH=/usr/local \
         -DBUILD_TESTING=OFF; \
-    cmake --build "build/${ba}" -j"$(nproc)"; \
+    cmake --build "build/${ba}" -j"${JOBS}"; \
     "./bin/package.sh" "${ba}"
 
+# 取 package.sh 产出的唯一 tar.gz，解压后重命名为固定路径，便于 COPY --from。
 RUN set -eux; \
     ba="$(echo "${BUILD_MODE}" | tr '[:upper:]' '[:lower:]')"; \
     tgt="$(ls dist/dcp-*-"${ba}"-*.tar.gz | head -1)"; \
@@ -87,7 +112,10 @@ RUN set -eux; \
     bundle="$(find /opt/dcp-extract -mindepth 1 -maxdepth 1 -type d | head -1)"; \
     mv "${bundle}" /opt/dcp-bundle
 
-FROM --platform=$TARGETPLATFORM ubuntu:22.04 AS dcp-runtime
+# =============================================================================
+# dcp-runtime：最小运行镜像（ubuntu:22.04 与 builder 运行时库一致）。仅 COPY 打包结果与脚本。
+# =============================================================================
+FROM ubuntu:22.04 AS dcp-runtime
 
 LABEL maintainer="dcp-team"
 LABEL description="DCP runtime (minimal; artifacts from in-container build)"
@@ -118,7 +146,10 @@ WORKDIR /app
 
 CMD ["/app/scripts/start.sh"]
 
+# =============================================================================
+# dcp-runtime-debug：在 dcp-runtime 上增加 gdb/strace 等，用于现场排障；非最小生产部署。
 # Runtime + debug/diagnostic tools (gdb, strace, etc.) — not for minimal production deploy.
+# =============================================================================
 FROM dcp-runtime AS dcp-runtime-debug
 
 LABEL description="DCP runtime with gdb/strace and basic diagnostics"

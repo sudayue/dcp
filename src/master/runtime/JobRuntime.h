@@ -17,7 +17,7 @@
  * - 读操作（QueryJob、GetJobPayload）：使用读锁
  * - 写操作（CreateJob、CompleteJob）：使用写锁
  *
- * @see dcp::MasterService
+ * @see dcp::MasterServiceImpl
  */
 
 #ifndef DCP_MASTER_RUNTIME_JOB_RUNTIME_H
