@@ -10,7 +10,7 @@
 ./docker/scripts/build-image.sh export-offline ./dist/docker-images latest
 ```
 
-将对应架构的 `dcp-dev-*.tar`（如 `dcp-dev-latest-amd64.tar`）拷贝到离线机。
+**仓库内约定目录**：可将对应架构的 `dcp-dev-*.tar`（如 `dcp-dev-latest-amd64.tar`）放在 **[docker/offline-images](../docker/offline-images)**（与 `dist/docker-images` 二选一即可；详见该目录 README）。将 tar 拷贝到离线机任意路径均可。
 
 ## 2. 离线机导入镜像
 

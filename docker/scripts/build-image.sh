@@ -5,6 +5,7 @@
 # - build-runtime          最小运行镜像
 # - build-runtime-debug    运行镜像 + gdb/strace 等
 # - export-offline         分别对 amd64/arm64 --load 后 docker save 出离线 tar
+# - export-runtime-deps    导出 runtime 构建依赖的基础镜像（ubuntu:22.04、Dockerfile 语法镜像）
 # - push-multiarch         可选：多架构推送至仓库（需登录 registry）
 #
 set -euo pipefail
@@ -27,6 +28,10 @@ usage() {
   export-offline [out_dir] [version_label]
       默认: ./dist/docker-images latest
       生成 6 个 tar: dcp-{dev,runtime,runtime-debug}-{version}-{amd64,arm64}.tar
+  export-runtime-deps [out_dir]
+      默认: ./docker/offline-images
+      导出 Dockerfile.build 中 dcp-runtime/dcp-dev 基底 ubuntu:22.04（amd64/arm64 各一）
+      及 BuildKit 语法镜像 docker/dockerfile:1（与 # syntax= 行一致）
   push-multiarch <target> [release|debug] [image_tag] [platforms]
       target: dcp-dev | dcp-runtime | dcp-runtime-debug
       默认 platforms: linux/amd64,linux/arm64
@@ -34,8 +39,32 @@ usage() {
 示例:
   ./build-image.sh build-dev release dcp-dev:latest linux/amd64
   ./build-image.sh export-offline ./dist/docker-images v1.0.0
+  ./build-image.sh export-runtime-deps ./docker/offline-images
   ./build-image.sh push-multiarch dcp-runtime release registry.example.com/dcp/runtime:latest
 EOF
+}
+
+# 离线「重新构建」runtime/dev 镜像时所需的基础层：与 Dockerfile.build 中 FROM ubuntu:22.04 及 # syntax= 一致。
+# 仅运行已 docker save 的 dcp-runtime 成品 tar 时一般不需要单独导入 base（成品已含完整层）。
+cmd_export_runtime_deps() {
+    local out_dir="${1:-${DCP_ROOT}/docker/offline-images}"
+    mkdir -p "${out_dir}"
+
+    echo "=== export-runtime-deps: ubuntu:22.04 (linux/amd64, linux/arm64) -> ${out_dir} ==="
+    for arch in amd64 arm64; do
+        echo "=== pull ubuntu:22.04 platform=linux/${arch} ==="
+        docker pull --platform "linux/${arch}" ubuntu:22.04
+        echo "=== docker save -> ${out_dir}/base-ubuntu-22.04-${arch}.tar ==="
+        docker save ubuntu:22.04 -o "${out_dir}/base-ubuntu-22.04-${arch}.tar"
+        docker rmi -f ubuntu:22.04 2>/dev/null || true
+    done
+
+    echo "=== export-runtime-deps: docker/dockerfile:1 (BuildKit Dockerfile frontend) ==="
+    docker pull docker/dockerfile:1
+    echo "=== docker save -> ${out_dir}/base-dockerfile-frontend-1.tar ==="
+    docker save docker/dockerfile:1 -o "${out_dir}/base-dockerfile-frontend-1.tar"
+
+    echo "=== Done. Load order on offline build host: base-*.tar first, then build. ==="
 }
 
 # 确保存在名为 dcp-multiarch 的 buildx 构建器并设为当前使用；多架构/交叉构建依赖此实例。
@@ -192,6 +221,9 @@ case "${COMMAND}" in
         ;;
     export-offline)
         cmd_export_offline "$@"
+        ;;
+    export-runtime-deps)
+        cmd_export_runtime_deps "$@"
         ;;
     push-multiarch)
         cmd_push_multiarch "$@"

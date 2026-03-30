@@ -15,11 +15,15 @@
 ./docker/scripts/build-image.sh export-offline ./dist/docker-images v1.0.0
 ```
 
+也可将输出目录直接设为 `docker/offline-images/`，与仓库内 [docker/offline-images/README.md](../docker/offline-images/README.md) 的托管约定一致。
+
 应生成 6 个文件：
 
 - `dcp-dev-v1.0.0-{amd64,arm64}.tar`
 - `dcp-runtime-v1.0.0-{amd64,arm64}.tar`
 - `dcp-runtime-debug-v1.0.0-{amd64,arm64}.tar`
+
+若需在**完全无外网**环境下**重新构建**镜像（而非仅 `docker load` 成品），另需基础层包：`./docker/scripts/build-image.sh export-runtime-deps ./docker/offline-images`（`ubuntu:22.04` 与 `docker/dockerfile:1`），详见 [docker/offline-images/README.md](../docker/offline-images/README.md) 中「Runtime 构建依赖的基础镜像」。
 
 ## 3. 离线导入
 
