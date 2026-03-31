@@ -6,7 +6,7 @@
 
 1. **优先在开发镜像中安装**：在 [`docker/Dockerfile.build`](../docker/Dockerfile.build) 的 `dcp-dev` 阶段使用 `apt-get install` 安装 `-dev` 包（与当前 Ubuntu 22.04 基线一致）。
 2. **发行版无包时**：在同一 Dockerfile 内从源码安装到 **`/usr/local`**，执行 `ldconfig`，并固定 **tag / commit**。
-3. **不在仓库内托管**预编译 `third_party/lib` 或大量头文件；版本以 Dockerfile 与 CMake 为准。
+3. **默认仍不强制在仓库内托管**大量预编译库；版本以 Dockerfile 与 CMake 为准。若团队需要在**本地**固定一组与容器一致的二进制，可使用可选目录 [`third_party/`](../third_party/README.md)，并通过 `DCP_USE_THIRD_PARTY` 接入（与系统/容器安装二选一）。
 
 ## 2. CMake 接入
 

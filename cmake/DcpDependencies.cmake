@@ -1,4 +1,4 @@
-# Resolves external dependencies via find_package (container: brpc@/usr/local).
+# Resolves external dependencies via find_package（容器内 /usr/local，或 DCP_USE_THIRD_PARTY 时仓库 third_party）。
 # Sets DCP_PROTOC_EXECUTABLE and interface target dcp_external_includes (SYSTEM headers for dependents).
 
 cmake_minimum_required(VERSION 3.16)

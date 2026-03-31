@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 构建入口脚本（依赖由系统或 CMAKE_PREFIX_PATH 提供，推荐 dcp-dev 容器内构建）。
+# 构建入口脚本（依赖由系统、CMAKE_PREFIX_PATH 或 third_party 提供，推荐 dcp-dev 容器内构建）。
 # 支持三种模式：
 # 1) debug   - 生成 Debug 构建
 # 2) release - 生成 Release 构建
@@ -19,7 +19,8 @@ Commands:
   release  Configure and build Release
   clean    Remove build/ and test_reports/
 
-Optional: set CMAKE_PREFIX_PATH if brpc is not on default search paths (e.g. /usr/local).
+Optional: CMAKE_PREFIX_PATH（如 /usr/local）；或使用 third_party 见 third_party/README.md。
+  强制不用 third_party：cmake 增加 -DDCP_USE_THIRD_PARTY=OFF。
 USAGE
 }
 
@@ -48,7 +49,9 @@ case "${MODE}" in
 esac
 
 # 使用 Ninja 生成器以避免 protobuf::protoc 导入目标在 Makefile 中的问题
-cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" -DBUILD_TESTING=ON -G Ninja
+# DCP_USE_THIRD_PARTY 默认 ON；无 third_party/libs/<arch> 时 CMake 会自动关闭，见 cmake/DcpThirdParty.cmake
+cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" -DBUILD_TESTING=ON \
+    -DDCP_USE_THIRD_PARTY=ON -G Ninja
 cmake --build "${BUILD_DIR}" -j"$(nproc)"
 
 echo "Build completed. Type=${BUILD_TYPE}, BuildDir=${BUILD_DIR}"
