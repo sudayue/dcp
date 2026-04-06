@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# 构建入口脚本（依赖由系统、CMAKE_PREFIX_PATH 或 third_party 提供，推荐 dcp-dev 容器内构建）。
-# 支持三种模式：
-# 1) debug   - 生成 Debug 构建
-# 2) release - 生成 Release 构建
-# 3) clean   - 清理 build 与 test_reports
+# DCP 构建入口脚本
+# 依赖由 third_party 目录提供，使用 third_party 编译模式
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,16 +8,17 @@ BUILD_ROOT="${ROOT_DIR}/build"
 
 usage() {
     cat <<'USAGE'
-Usage:
+用法:
   bin/build.sh [debug|release|clean]
 
-Commands:
-  debug    Configure and build Debug (default)
+命令:
+  debug    Configure and build Debug (默认)
   release  Configure and build Release
   clean    Remove build/ and test_reports/
 
-Optional: CMAKE_PREFIX_PATH（如 /usr/local）；或使用 third_party 见 third_party/README.md。
-  强制不用 third_party：cmake 增加 -DDCP_USE_THIRD_PARTY=OFF。
+说明:
+  使用 third_party 目录下的预编译依赖进行构建。
+  详见 third_party/README.md。
 USAGE
 }
 
@@ -49,7 +47,7 @@ case "${MODE}" in
 esac
 
 # 使用 Ninja 生成器以避免 protobuf::protoc 导入目标在 Makefile 中的问题
-# DCP_USE_THIRD_PARTY 默认 ON；无 third_party/libs/<arch> 时 CMake 会自动关闭，见 cmake/DcpThirdParty.cmake
+# DCP_USE_THIRD_PARTY 默认 ON；无 third_party/libs/<arch> 时 CMake 会自动关闭
 cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" -DBUILD_TESTING=ON \
     -DDCP_USE_THIRD_PARTY=ON -G Ninja
 cmake --build "${BUILD_DIR}" -j"$(nproc)"

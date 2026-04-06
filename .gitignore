@@ -46,7 +46,5 @@ rpc_data/
 # package dir
 /package/
 /dist/
-# Large docker save tarballs; see docker/offline-images/README.md (use Git LFS or artifacts if needed)
-docker/offline-images/*.tar
 /test_reports/
 /.runtime/

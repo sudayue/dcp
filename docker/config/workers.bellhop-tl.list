@@ -1,4 +1,0 @@
-# 与 workers.list 格式相同（每行 host:port）；用于 Bellhop 等场景下单独一份 worker 列表时按需选用。
-# 若 master 未配置使用本文件，可仅作示例或与自定义 --workers_list 路径配合。
-dcp-worker:8720
-172.18.0.3:8720

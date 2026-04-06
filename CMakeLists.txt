@@ -46,7 +46,6 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 # 优先通过 uname -m 获取当前机器架构。
-# 这样在脚本未显式传参时，CMake 也能独立完成架构判断。
 execute_process(
     COMMAND uname -m
     OUTPUT_VARIABLE DCP_UNAME_ARCH
@@ -84,7 +83,5 @@ add_subdirectory(plugins/bellhop)
 include(CTest)
 # 检查是否启用了测试构建选项
 if(BUILD_TESTING)
-    # 如果启用了测试构建，则添加 test 子目录
-    # 这通常意味着会包含测试相关的源文件和测试用例
     add_subdirectory(test)
 endif()
