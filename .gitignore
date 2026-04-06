@@ -7,6 +7,13 @@ Testing/
 output/
 outputs/
 
+# Vcpkg
+vcpkg/
+vcpkg-overlays/
+vcpkg-sdk-*/
+.vcpkg-cache/
+!vcpkg.json
+
 # Binary and object files
 *.o
 *.dylib

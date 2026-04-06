@@ -1,7 +1,15 @@
 # 本地构建时优先使用仓库内 third_party/include 与 third_party/libs/<arch>。
 # 在根 CMakeLists.txt 中于 include(DcpDependencies) 之前 include 本文件（需已定义 DCP_TARGET_ARCH）。
+# 注意：当使用 vcpkg 工具链时，此文件自动跳过，由 vcpkg 管理依赖。
 
 cmake_minimum_required(VERSION 3.16)
+
+# 检测是否使用 vcpkg 工具链
+if(DEFINED CMAKE_TOOLCHAIN_FILE AND CMAKE_TOOLCHAIN_FILE MATCHES "vcpkg")
+    message(STATUS "Using vcpkg toolchain, skipping third_party configuration")
+    set(DCP_USE_THIRD_PARTY OFF)
+    return()
+endif()
 
 set(DCP_THIRD_PARTY_ROOT "${CMAKE_SOURCE_DIR}/third_party")
 set(DCP_THIRD_PARTY_LIBDIR "${DCP_THIRD_PARTY_ROOT}/libs/${DCP_TARGET_ARCH}")

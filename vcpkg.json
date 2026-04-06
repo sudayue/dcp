@@ -1,0 +1,17 @@
+{
+  "name": "dcp",
+  "version": "1.0.0",
+  "description": "Distributed Computing Platform - Master/Worker architecture with plugin support",
+  "homepage": "https://github.com/dcp-project",
+  "dependencies": [
+    "brpc",
+    "gflags",
+    "protobuf",
+    "leveldb",
+    "nlohmann-json",
+    "openssl",
+    "zlib",
+    "yaml-cpp"
+  ],
+  "builtin-baseline": "77df67cfff9c12ccfdb52284e07c87c75092f723"
+}
