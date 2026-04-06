@@ -16,8 +16,6 @@ find_package(OpenSSL REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(yaml-cpp REQUIRED)
 find_package(brpc REQUIRED)
-find_library(DCP_UUID_LIBRARY NAMES uuid REQUIRED)
-find_path(DCP_UUID_INCLUDE_DIR NAMES uuid/uuid.h REQUIRED)
 find_path(DCP_YAML_CPP_INCLUDE_DIR NAMES yaml-cpp/yaml.h REQUIRED)
 
 set(DCP_PROTOC_EXECUTABLE "${Protobuf_PROTOC_EXECUTABLE}")
@@ -43,12 +41,6 @@ elseif(DEFINED BRPC_LIBRARIES)
 else()
     message(FATAL_ERROR "find_package(brpc) succeeded but no usable target found (expected brpc::brpc or brpc)")
 endif()
-
-add_library(dcp::uuid SHARED IMPORTED GLOBAL)
-set_target_properties(dcp::uuid PROPERTIES
-    IMPORTED_LOCATION "${DCP_UUID_LIBRARY}"
-    INTERFACE_INCLUDE_DIRECTORIES "${DCP_UUID_INCLUDE_DIR}"
-)
 
 add_library(dcp_external_includes INTERFACE)
 target_include_directories(dcp_external_includes SYSTEM INTERFACE

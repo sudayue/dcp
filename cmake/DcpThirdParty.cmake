@@ -43,6 +43,11 @@ if(DCP_USE_THIRD_PARTY)
 
     if(EXISTS "${DCP_THIRD_PARTY_LIBDIR}/openssl")
         set(OPENSSL_ROOT_DIR "${DCP_THIRD_PARTY_LIBDIR}/openssl" CACHE PATH "OpenSSL root (third_party)" FORCE)
+        if(EXISTS "${DCP_THIRD_PARTY_ROOT}/include/openssl")
+            set(OPENSSL_INCLUDE_DIR "${DCP_THIRD_PARTY_ROOT}/include" CACHE PATH "OpenSSL include (third_party)" FORCE)
+        endif()
+        find_library(OPENSSL_SSL_LIBRARY NAMES ssl PATHS "${DCP_THIRD_PARTY_LIBDIR}/openssl" NO_DEFAULT_PATH)
+        find_library(OPENSSL_CRYPTO_LIBRARY NAMES crypto PATHS "${DCP_THIRD_PARTY_LIBDIR}/openssl" NO_DEFAULT_PATH)
     endif()
 
     if(EXISTS "${DCP_THIRD_PARTY_ROOT}/bin/protoc")

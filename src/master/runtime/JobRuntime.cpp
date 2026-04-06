@@ -26,7 +26,7 @@
 #include <filesystem>
 #include <fstream>
 
-#include <uuid/uuid.h>
+#include "utils/uuid.h"
 
 #include "bthread/mutex.h"
 #include "bthread/rwlock.h"
@@ -38,11 +38,7 @@ namespace dcp {
 namespace {
 
 std::string GenerateUuid() {
-    uuid_t uuid;
-    uuid_generate_random(uuid);
-    char buf[37];
-    uuid_unparse_lower(uuid, buf);
-    return std::string(buf);
+    return dcp::generate_uuid_v4();
 }
 
 double ProgressForState(JobState state) {
