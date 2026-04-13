@@ -68,6 +68,12 @@ JobRuntime::~JobRuntime() {
 bool JobRuntime::Init(const std::string& workerListPath) {
     m_workerListPath = workerListPath;
 
+    // 本地模式（空路径）不需要创建 workers.list 文件
+    if (workerListPath.empty()) {
+        INFOLOG("JobRuntime initialized in local mode (no worker list)");
+        return true;
+    }
+
     if (!EnsureDirectoryExists(workerListPath)) {
         ERRLOG("Failed to create directory for worker list: %s", workerListPath.c_str());
         return false;

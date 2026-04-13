@@ -35,6 +35,7 @@
 
 #include "model/JobModel.h"
 #include "utils/log.h"
+#include "executor/LocalJobExecutor.h"
 
 namespace dcp {
 
@@ -72,12 +73,22 @@ MasterServiceImpl::MasterServiceImpl()
           FLAGS_channel_connect_timeout_ms,
           FLAGS_channel_timeout_ms,
           FLAGS_channel_max_retry
-      }) {}
+      }) {
+    m_outputDir = FLAGS_master_output_dir;
+}
 
 MasterServiceImpl::MasterServiceImpl(const DispatchChannelOptions& channelOpts)
     : m_jobRuntime(std::make_unique<JobRuntime>()),
       m_channelOpts(channelOpts),
       m_resultCleanup(FLAGS_master_output_dir, FLAGS_master_retention_hours) {}
+
+void MasterServiceImpl::SetExecutor(std::unique_ptr<JobExecutor> executor) {
+    m_executor = std::move(executor);
+}
+
+void MasterServiceImpl::SetOutputDir(const std::string& outputDir) {
+    m_outputDir = outputDir;
+}
 
 bool MasterServiceImpl::Init() {
     return Init(FLAGS_workers_list);
@@ -88,6 +99,13 @@ bool MasterServiceImpl::Init(const std::string& workerListPath) {
         ERRLOG("Failed to initialize JobRuntime: %s", workerListPath.c_str());
         return false;
     }
+
+    // 本地模式下不需要初始化 RPC Channel
+    if (m_executor) {
+        INFOLOG("MasterServiceImpl started in local mode");
+        return true;
+    }
+
     if (!InitChannel(workerListPath, "rr", m_channelOpts)) {
         ERRLOG("Failed to initialize dispatch channel");
         return false;
@@ -178,37 +196,72 @@ void* MasterServiceImpl::JobRoutine(void* arg) {
         return nullptr;
     }
 
-    brpc::Controller cntl;
-    dcp::v1::ExecuteJobRequest req;
-    dcp::v1::ExecuteJobResponse resp;
-    req.set_job_id(ctx->jobId);
-    req.set_payload_json(ctx->payloadJson);
-    req.set_algorithm(ctx->algorithm);
+    bool ok = false;
+    std::string resultData;
+    std::string resultFilename;
+    bool hasFilename = false;
+    std::string errorMsg;
 
-    dcp::v1::WorkerService_Stub stub(ctx->channel);
-    stub.ExecuteJob(&cntl, &req, &resp, nullptr);
+    // 检查是否使用本地执行器
+    if (ctx->self->m_executor) {
+        // 本地执行模式
+        JobExecutionResult execResult;
+        std::string outputDir = ctx->self->m_outputDir.empty() 
+            ? FLAGS_master_output_dir : ctx->self->m_outputDir;
+        ok = ctx->self->m_executor->Execute(
+            ctx->jobId, ctx->algorithm, ctx->payloadJson,
+            outputDir, &execResult);
 
-    bool ok = !cntl.Failed() && resp.success();
-
-    if (ok && !resp.result_data().empty()) {
-        if (resp.has_result_filename()) {
-            // 落盘
-            std::string dir = FLAGS_master_output_dir + "/" + ctx->jobId;
-            std::filesystem::create_directories(dir);
-            std::string resultRef = dir + "/" + resp.result_filename();
-            
-            std::ofstream ofs(resultRef, std::ios::binary);
-            ofs.write(resp.result_data().data(),
-                      static_cast<std::streamsize>(resp.result_data().size()));
-            
-            resultRef = std::filesystem::weakly_canonical(resultRef).string();
-            ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kRef, resultRef, "ok");
+        if (ok && execResult.success) {
+            resultData = execResult.resultData;
+            resultFilename = execResult.resultFilename;
+            hasFilename = execResult.hasFilename;
         } else {
-            // 不落盘
-            ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kData, resp.result_data(), "ok");
+            errorMsg = execResult.message;
         }
+    } else {
+        // RPC 分布式模式
+        brpc::Controller cntl;
+        dcp::v1::ExecuteJobRequest req;
+        dcp::v1::ExecuteJobResponse resp;
+        req.set_job_id(ctx->jobId);
+        req.set_payload_json(ctx->payloadJson);
+        req.set_algorithm(ctx->algorithm);
+
+        dcp::v1::WorkerService_Stub stub(ctx->channel);
+        stub.ExecuteJob(&cntl, &req, &resp, nullptr);
+
+        ok = !cntl.Failed() && resp.success();
+        if (ok && !resp.result_data().empty()) {
+            resultData = resp.result_data();
+            if (resp.has_result_filename()) {
+                resultFilename = resp.result_filename();
+                hasFilename = true;
+            }
+        } else if (!ok) {
+            errorMsg = cntl.Failed() ? cntl.ErrorText() : resp.message();
+        }
+    }
+
+    // 处理结果
+    std::string outputDir = ctx->self->m_outputDir.empty() 
+        ? FLAGS_master_output_dir : ctx->self->m_outputDir;
+    if (ok && hasFilename) {
+        // 落盘
+        std::string dir = outputDir + "/" + ctx->jobId;
+        std::filesystem::create_directories(dir);
+        std::string resultRef = dir + "/" + resultFilename;
+
+        std::ofstream ofs(resultRef, std::ios::binary);
+        ofs.write(resultData.data(),
+                  static_cast<std::streamsize>(resultData.size()));
+
+        resultRef = std::filesystem::weakly_canonical(resultRef).string();
+        ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kRef, resultRef, "ok");
+    } else if (ok && !resultData.empty()) {
+        // 不落盘
+        ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kData, resultData, "ok");
     } else if (!ok) {
-        std::string errorMsg = cntl.Failed() ? cntl.ErrorText() : resp.message();
         ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed, "", errorMsg);
     }
 
@@ -259,7 +312,7 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
     ctx->jobId = jobId;
     ctx->payloadJson = m_jobRuntime->GetJobPayload(jobId);
     ctx->algorithm = m_jobRuntime->GetJobAlgorithm(jobId);
-    ctx->channel = GetChannelForAlgorithm(ctx->algorithm);
+    ctx->channel = m_executor ? nullptr : GetChannelForAlgorithm(ctx->algorithm);
     ctx->self = this;
 
     bthread_t tid;
@@ -407,7 +460,7 @@ void MasterServiceImpl::Calculate(
     ctx->jobId = jobId;
     ctx->payloadJson = m_jobRuntime->GetJobPayload(jobId);
     ctx->algorithm = m_jobRuntime->GetJobAlgorithm(jobId);
-    ctx->channel = GetChannelForAlgorithm(ctx->algorithm);
+    ctx->channel = m_executor ? nullptr : GetChannelForAlgorithm(ctx->algorithm);
     ctx->self = this;
 
     bthread_t tid;
@@ -536,13 +589,25 @@ void MasterServiceImpl::ListAlgorithms(
         return;
     }
 
-    auto algorithms = m_jobRuntime->ListAlgorithms();
     response->set_code(0);
     response->set_message("ok");
-    for (const auto& pair : algorithms) {
-        auto* info = response->add_algorithms();
-        info->set_name(pair.first);
-        info->set_worker_count(pair.second);
+
+    // 本地模式使用 executor 返回算法列表
+    if (m_executor) {
+        auto algorithms = m_executor->ListAlgorithms();
+        for (const auto& name : algorithms) {
+            auto* info = response->add_algorithms();
+            info->set_name(name);
+            info->set_worker_count(1);
+        }
+    } else {
+        // 分布式模式使用 JobRuntime 返回
+        auto algorithms = m_jobRuntime->ListAlgorithms();
+        for (const auto& pair : algorithms) {
+            auto* info = response->add_algorithms();
+            info->set_name(pair.first);
+            info->set_worker_count(pair.second);
+        }
     }
 }
 

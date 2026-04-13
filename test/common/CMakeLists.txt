@@ -1,5 +1,5 @@
 # Common 模块测试构建配置
-# 测试通用模块：JobModel
+# 测试通用模块：JobModel、AlgorithmRegistry、LocalJobExecutor
 
 # ==================== 单元测试 ====================
 
@@ -44,8 +44,44 @@ set_tests_properties(dcp_common_plugin_runtime_manager_test PROPERTIES
     ENVIRONMENT "DCP_TEST_PLUGIN_PACKAGE_DIR=${PROJECT_BINARY_DIR}/plugins/bellhop"
 )
 
+# AlgorithmRegistryTest - 算法注册表单元测试
+add_executable(dcp_common_algorithm_registry_test
+    unit/AlgorithmRegistryTest.cpp
+)
+
+target_include_directories(dcp_common_algorithm_registry_test PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/common
+)
+
+target_link_libraries(dcp_common_algorithm_registry_test PRIVATE
+    dcp_common
+    GTest::gtest
+    GTest::gtest_main
+)
+
+add_test(NAME dcp_common_algorithm_registry_test COMMAND dcp_common_algorithm_registry_test)
+
+# LocalJobExecutorTest - 本地执行器单元测试
+add_executable(dcp_common_local_executor_test
+    unit/LocalJobExecutorTest.cpp
+)
+
+target_include_directories(dcp_common_local_executor_test PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/common
+)
+
+target_link_libraries(dcp_common_local_executor_test PRIVATE
+    dcp_common
+    GTest::gtest
+    GTest::gtest_main
+)
+
+add_test(NAME dcp_common_local_executor_test COMMAND dcp_common_local_executor_test)
+
 # ==================== 测试输出信息 ====================
 
 message(STATUS "Common module tests configured:")
 message(STATUS "  - dcp_common_model_validation_test (unit)")
 message(STATUS "  - dcp_common_plugin_runtime_manager_test (unit)")
+message(STATUS "  - dcp_common_algorithm_registry_test (unit)")
+message(STATUS "  - dcp_common_local_executor_test (unit)")

@@ -31,6 +31,9 @@ if(GTest_FOUND)
     
     # Worker 模块测试
     add_subdirectory(worker)
+
+    # Standalone 模块测试（单机模式）
+    add_subdirectory(standalone)
 else()
     message(WARNING "GTest not found. Smoke test target will not be built.")
 endif()

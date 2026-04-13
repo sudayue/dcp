@@ -1,0 +1,46 @@
+/**
+ * @file AlgorithmRegistry.cpp
+ * @brief 算法注册表实现
+ */
+
+#include "algorithm/AlgorithmRegistry.h"
+
+namespace dcp {
+
+AlgorithmRegistry& AlgorithmRegistry::Instance() {
+    static AlgorithmRegistry instance;
+    return instance;
+}
+
+void AlgorithmRegistry::Register(const std::string& name, const AlgorithmInfo& info) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_algorithms[name] = info;
+}
+
+bool AlgorithmRegistry::HasAlgorithm(const std::string& name) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_algorithms.find(name) != m_algorithms.end();
+}
+
+const AlgorithmInfo* AlgorithmRegistry::GetAlgorithm(const std::string& name) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_algorithms.find(name);
+    return it != m_algorithms.end() ? &it->second : nullptr;
+}
+
+std::vector<std::string> AlgorithmRegistry::ListAlgorithms() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<std::string> result;
+    result.reserve(m_algorithms.size());
+    for (const auto& [name, _] : m_algorithms) {
+        result.push_back(name);
+    }
+    return result;
+}
+
+void AlgorithmRegistry::Clear() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_algorithms.clear();
+}
+
+}  // namespace dcp

@@ -30,6 +30,9 @@ add_library(dcp_common STATIC
     plugin/PluginManifest.cpp
     plugin/PluginProcessLauncher.cpp
     plugin/PluginRuntimeManager.cpp
+    plugin/PluginRuntimeInProcess.cpp
+    algorithm/AlgorithmRegistry.cpp
+    executor/LocalJobExecutor.cpp
     ${DCP_SCHEDULER_PROTO_SRCS}
     ${DCP_PLUGIN_RUNTIME_PROTO_SRCS}
 )

@@ -24,6 +24,7 @@
 #include "scheduler.pb.h"
 #include "service/WorkerSchedulerApi.h"
 #include "cleanup/ResultCleanup.h"
+#include "executor/JobExecutor.h"
 
 namespace dcp {
 
@@ -51,6 +52,28 @@ public:
     explicit MasterServiceImpl(const DispatchChannelOptions& channelOpts);
 
     ~MasterServiceImpl();
+
+    /**
+     * @brief 设置作业执行器（单机模式）
+     *
+     * 设置后将使用本地执行器替代 RPC 调用。
+     * 必须在 Init() 之前调用。
+     *
+     * @param executor 作业执行器，所有权转移
+     */
+    void SetExecutor(std::unique_ptr<JobExecutor> executor);
+
+    /**
+     * @brief 设置输出目录
+     *
+     * @param outputDir 输出目录路径
+     */
+    void SetOutputDir(const std::string& outputDir);
+
+    /**
+     * @brief 检查是否使用本地执行模式
+     */
+    bool IsLocalMode() const { return m_executor != nullptr; }
 
     /**
      * @brief 初始化 JobRuntime 和 dispatch Channel
@@ -158,9 +181,11 @@ private:
     brpc::Channel* GetChannelForAlgorithm(const std::string& algorithm);
 
     std::unique_ptr<JobRuntime> m_jobRuntime;
+    std::unique_ptr<JobExecutor> m_executor;  ///< 本地执行器（单机模式）
     std::unique_ptr<brpc::Channel> m_defaultChannel;
     std::unordered_map<std::string, std::unique_ptr<brpc::Channel>> m_algorithmChannels;
     DispatchChannelOptions m_channelOpts;
+    std::string m_outputDir;  ///< 输出目录（可覆盖 gflags）
     std::atomic<int> m_runningBthreads{0};
     ResultCleanup m_resultCleanup;
 };
