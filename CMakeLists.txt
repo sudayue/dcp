@@ -69,7 +69,6 @@ else()
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
-include(DcpThirdParty)
 include(DcpDependencies)
 
 message(STATUS "DCP_TARGET_ARCH=${DCP_TARGET_ARCH}")
