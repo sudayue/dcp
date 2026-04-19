@@ -10,17 +10,36 @@
 
 ## 2. CMake 接入
 
-1. 在 [`cmake/DcpThirdParty.cmake`](../cmake/DcpThirdParty.cmake) 中增加依赖路径配置。
-2. 在 [`cmake/DcpDependencies.cmake`](../cmake/DcpDependencies.cmake) 中增加 `find_package` / `find_library` + `find_path`。
-3. 将上游目标规范为 **`dcp::`** 别名或 `IMPORTED` 全局目标（如现有 `dcp::brpc`、`dcp::yaml_cpp`、`dcp::gflags`），避免各子目录直接依赖不同名字的目标。
-4. 在具体 `CMakeLists.txt` 里对业务目标执行 `target_link_libraries(... PRIVATE|PUBLIC <目标>)`。
-5. **`dcp_external_includes`**：仅当多个模块需要**同一组 SYSTEM 头路径**时，向该 `INTERFACE` 目标追加 `target_include_directories`。
+DCP 使用 `find_library` + `find_path` + `IMPORTED` 目标模式管理依赖，不使用 `find_package`。
+所有依赖查找和目标创建集中在 [`cmake/DcpDependencies.cmake`](../cmake/DcpDependencies.cmake) 中。
+
+### 新增依赖步骤
+
+1. **放置文件**：将预编译 `.so` 放到 `third_party/libs/<arch>/<dep_name>/`，头文件放到 `third_party/include/`。
+2. **在 `cmake/DcpDependencies.cmake` 中添加查找逻辑**：
+   - 在 `_dcp_tp_subdirs` 列表中添加 `<dep_name>`（用于自动添加 CMAKE_PREFIX_PATH 和 RPATH）。
+   - 添加 `find_library` 查找 `.so` 文件，添加 `find_path` 查找头文件目录（如果需要）。
+3. **创建 IMPORTED 目标**：在 `cmake/DcpDependencies.cmake` 的 "创建导入目标" 区域添加：
+   ```cmake
+   if(NOT TARGET <dep_name>)
+       add_library(<dep_name> SHARED IMPORTED GLOBAL)
+       set_target_properties(<dep_name> PROPERTIES
+           IMPORTED_LOCATION "${<DEP>_LIBRARY}"
+           INTERFACE_INCLUDE_DIRECTORIES "${<DEP>_INCLUDE_DIR}"
+       )
+   endif()
+   ```
+4. **创建 dcp:: 别名**：在 "dcp:: 别名目标" 区域添加 `add_library(dcp::<name> ALIAS <dep_name>)`。
+5. **使用依赖**：在具体 `CMakeLists.txt` 里执行 `target_link_libraries(... PRIVATE|PUBLIC dcp::<name>)`。
+
+### dcp_external_includes
+
+仅当多个模块需要**同一组 SYSTEM 头路径**时，向 `dcp_external_includes` INTERFACE 目标追加 `target_include_directories`。
 
 ## 3. 参考文件
 
 | 文件 | 作用 |
 |------|------|
-| [`cmake/DcpDependencies.cmake`](../cmake/DcpDependencies.cmake) | 集中 `find_package` 与 `dcp::` 别名 |
-| [`cmake/DcpThirdParty.cmake`](../cmake/DcpThirdParty.cmake) | third_party 路径配置 |
+| [`cmake/DcpDependencies.cmake`](../cmake/DcpDependencies.cmake) | 集中路径探测、`find_library`/`find_path`、IMPORTED 目标与 `dcp::` 别名 |
 | [`cmake/Findbrpc.cmake`](../cmake/Findbrpc.cmake) | 自定义 Find 模块示例 |
 | [`third_party/README.md`](../third_party/README.md) | 依赖版本说明 |

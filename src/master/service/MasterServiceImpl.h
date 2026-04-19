@@ -29,6 +29,25 @@
 namespace dcp {
 
 /**
+ * @brief RESTful 路由映射表
+ *
+ * 定义 HTTP 路径到 MasterHttpService 方法的映射关系。
+ * StandaloneApp 和 MasterApp 共用此映射，确保两种模式 API 一致。
+ */
+extern const char* kRestfulMapping;
+
+/**
+ * @enum RunMode
+ * @brief 服务运行模式
+ *
+ * 显式区分单机模式和分布式模式，便于日志输出和调试。
+ */
+enum class RunMode {
+    kStandalone,   ///< 单机模式：算法在进程内执行
+    kDistributed   ///< 分布式模式：通过 RPC 分发到 Worker 执行
+};
+
+/**
  * @struct DispatchChannelOptions
  * @brief 作业分发 Channel 的配置选项
  */
@@ -73,7 +92,12 @@ public:
     /**
      * @brief 检查是否使用本地执行模式
      */
-    bool IsLocalMode() const { return m_executor != nullptr; }
+    bool IsLocalMode() const { return m_runMode == RunMode::kStandalone; }
+
+    /**
+     * @brief 获取当前运行模式
+     */
+    RunMode GetRunMode() const { return m_runMode; }
 
     /**
      * @brief 初始化 JobRuntime 和 dispatch Channel
@@ -182,6 +206,7 @@ private:
 
     std::unique_ptr<JobRuntime> m_jobRuntime;
     std::unique_ptr<JobExecutor> m_executor;  ///< 本地执行器（单机模式）
+    RunMode m_runMode = RunMode::kDistributed;  ///< 运行模式（SetExecutor 时切换为 Standalone）
     std::unique_ptr<brpc::Channel> m_defaultChannel;
     std::unordered_map<std::string, std::unique_ptr<brpc::Channel>> m_algorithmChannels;
     DispatchChannelOptions m_channelOpts;

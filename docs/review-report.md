@@ -1,6 +1,7 @@
 # DCP 分布式计算框架审查报告
 
 > 审查日期：2026-03-15
+> 更新日期：2026-04-20（标注已修复/已过时问题）
 > 审查范围：dcp/src 全部核心源码（common、master、worker、algorithm 适配层）
 
 ---
@@ -61,9 +62,9 @@ public:
 };
 ```
 
-### 问题 2：无任务取消通知机制（中等）
+### 问题 2：无任务取消通知机制（中等） — ⚠️ 已过时
 
-注：当前版本已切换为单 Job 三态模型，`CancelJob` 与相关取消状态已移除，本节仅保留为历史评审记录。
+> **2026-04-20 更新**：当前版本已切换为单 Job 三态模型（kRunning/kFailed/kSuccess），`CancelJob` 及 `CANCELING` 状态已移除，分片功能也已删除。本节仅保留为历史评审记录。
 
 `CancelJob`（`JobRuntime.cpp:212-277`）将 RUNNING 任务状态标记为 `CANCELING`，但**没有实际通知 Worker 停止执行**。
 
@@ -81,9 +82,11 @@ public:
 
 **建议：** 根据项目需要，至少考虑使用 SQLite 做简单持久化，或提供可选的持久化存储后端。
 
-### 问题 4：分片结果无聚合机制（中等）
+### 问题 4：分片结果无聚合机制（中等） — ⚠️ 已过时
 
-一个 Job 被分片为多个 Task 分发到 Worker 执行后，每个 Task 独立产出结果文件。但框架**没有提供结果聚合/合并逻辑**，`JobRecord.resultRef` 仅记录第一个成功 Task 的结果（`JobRuntime.cpp:458`）。
+> **2026-04-20 更新**：分片功能已完全删除。当前版本一个 Job 只有一个 Task，不存在多分片结果聚合问题。本节仅保留为历史评审记录。
+
+~~一个 Job 被分片为多个 Task 分发到 Worker 执行后，每个 Task 独立产出结果文件。但框架**没有提供结果聚合/合并逻辑**，`JobRecord.resultRef` 仅记录第一个成功 Task 的结果（`JobRuntime.cpp:458`）。~~
 
 **影响：** 客户端需要自行关联多个分片结果，分片对客户端不透明。
 
@@ -93,7 +96,9 @@ public:
 
 ## 三、实现层面问题
 
-### 问题 5：SubmitJob 异常被静默吞掉（严重）
+### 问题 5：SubmitJob 异常被静默吞掉（严重） — ✅ 已修复
+
+> **2026-04-20 更新**：当前代码中已无空 catch 块，分片逻辑也已删除。SubmitJob 的错误路径现在会正确返回错误响应（kInvalidArgument / REJECTED）。
 
 **文件：** `MasterServiceImpl.cpp:221-222`
 
@@ -110,7 +115,9 @@ JSON 解析和分片过程中如果抛异常，异常被完全忽略，`shardPay
 
 **建议：** 至少记录日志告知分片失败原因，或在异常时将错误信息反馈给调用方。
 
-### 问题 6：WorkerApp::Stop() 缺少 Join 调用（严重）
+### 问题 6：WorkerApp::Stop() 缺少 Join 调用（严重） — ✅ 已修复
+
+> **2026-04-20 更新**：WorkerApp::Stop() 和 StandaloneApp::Stop() 均已添加 `Join()` 调用，等待所有进行中请求完成后再销毁 Server。
 
 **文件：** `WorkerApp.cpp:176-181`
 
@@ -134,7 +141,9 @@ m_started = false;
 
 **建议：** 在 `m_rpcServer.reset()` 前必须加 `m_rpcServer->Join()`。
 
-### 问题 7：MasterServiceImpl 析构函数可能无限等待（中等）
+### 问题 7：MasterServiceImpl 析构函数可能无限等待（中等） — ✅ 已修复
+
+> **2026-04-20 更新**：析构函数已增加超时机制（`channel_timeout_ms * 2`），超时后打印警告日志并退出，不再无限等待。
 
 **文件：** `MasterServiceImpl.cpp:73-78`
 
@@ -186,7 +195,9 @@ struct TaskDispatchCtx {
 
 **建议：** 使用 `std::shared_ptr<brpc::Channel>` 管理 Channel 生命周期。
 
-### 问题 10：Worker endpoint 动态端口注册 TODO 未完成（低）
+### 问题 10：Worker endpoint 动态端口注册 TODO 未完成（低） — ✅ 已修复
+
+> **2026-04-20 更新**：WorkerApp::Start() 已实现端口 0 场景的二次注册逻辑，启动后获取实际监听地址并重新注册到 Master。
 
 **文件：** `WorkerApp.cpp:129-133`
 

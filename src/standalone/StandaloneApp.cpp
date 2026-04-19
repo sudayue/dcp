@@ -16,18 +16,7 @@
 
 namespace dcp {
 
-/**
- * @brief RESTful 路由映射表
- *
- * 定义 HTTP 路径到内部服务方法的映射关系。
- * 与 MasterApp 保持一致的路由规则。
- */
-static const char* kRestfulMapping =
-    "/api/v1/jobs/calculate => Calculate, "
-    "/api/v1/jobs/submit => SubmitJob, "
-    "/api/v1/jobs/status => QueryJob, "
-    "/api/v1/algorithms => ListAlgorithms, "
-    "/api/v1/maintenance/cleanup => CleanupResults";
+// kRestfulMapping 定义在 MasterServiceImpl.cpp 中，通过 MasterServiceImpl.h 共享
 
 StandaloneApp::StandaloneApp(const Options& options)
     : m_options(options) {}
@@ -110,6 +99,7 @@ void StandaloneApp::Stop() {
     }
     if (m_server) {
         m_server->Stop(0);
+        m_server->Join();    // 等待所有进行中请求完成，避免悬空指针
         m_server.reset();
     }
     m_started = false;

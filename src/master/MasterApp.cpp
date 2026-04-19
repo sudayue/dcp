@@ -24,24 +24,7 @@
 
 namespace dcp {
 
-/**
- * @brief RESTful 路由映射表
- *
- * 定义 HTTP 路径到内部服务方法的映射关系。
- * 格式："URL路径 => 服务方法"
- *
- * 路由规则：
- * - /api/v1/jobs/submit => SubmitJob（提交作业，algorithm 在 Body 中指定）
- * - /api/v1/jobs/status => QueryJob（查询作业，job_id 通过 Query 参数或 Body 传递）
- * - /api/v1/algorithms => ListAlgorithms（查询支持的算法列表）
- * - /api/v1/maintenance/cleanup => CleanupResults（清理过期结果）
- */
-static const char* kRestfulMapping =
-    "/api/v1/jobs/calculate => Calculate, "
-    "/api/v1/jobs/submit => SubmitJob, "
-    "/api/v1/jobs/status => QueryJob, "
-    "/api/v1/algorithms => ListAlgorithms, "
-    "/api/v1/maintenance/cleanup => CleanupResults";
+// kRestfulMapping 定义已移至 MasterServiceImpl.cpp，通过 MasterServiceImpl.h 共享
 
 /**
  * @brief 构造函数，使用 gflags 默认 Channel 配置

@@ -4,8 +4,7 @@
  * 
  * 测试完整端到端流程，包括：
  * - HTTP 提交 + 作业调度
- * - 取消作业端到端验证
- * - 多策略分片系统测试
+ * - Manual 策略系统测试
  *
  * 【系统测试边界说明】
  * 本测试专注于 HTTP API 端到端验证：
@@ -199,7 +198,7 @@ TEST(MasterEndToEndTest, MultiStrategy_EndToEnd) {
     dcp::v1::RegisterWorkerResponse regResp;
     schedulerClient.RegisterWorker(regReq, &regResp);
 
-    // 提交多策略分片作业
+    // 提交作业
     brpc::Controller submitCntl;
     submitCntl.http_request().uri() = "/api/v1/jobs/submit";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
@@ -229,7 +228,7 @@ TEST(MasterEndToEndTest, MultiStrategy_EndToEnd) {
     std::filesystem::remove_all(outputDir, ec);
 }
 
-// ==================== Manual 策略系统测试（不分片）====================
+// ==================== Manual 策略系统测试 ====================
 
 TEST(MasterEndToEndTest, ManualStrategy_EndToEnd) {
     const int port = AllocateLoopbackPort();
@@ -259,7 +258,7 @@ TEST(MasterEndToEndTest, ManualStrategy_EndToEnd) {
     dcp::v1::RegisterWorkerResponse regResp;
     schedulerClient.RegisterWorker(regReq, &regResp);
 
-    // 提交手动策略作业（不分片）
+    // 提交手动策略作业
     brpc::Controller submitCntl;
     submitCntl.http_request().uri() = "/api/v1/jobs/submit";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);

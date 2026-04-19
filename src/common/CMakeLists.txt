@@ -24,6 +24,18 @@ add_custom_command(
     COMMENT "Generating plugin_runtime.pb from plugin_runtime.proto"
 )
 
+# MasterHttp.proto: Master HTTP/RPC 服务定义，Master 和 Worker 共用
+set(DCP_MASTER_HTTP_PROTO "${CMAKE_CURRENT_SOURCE_DIR}/proto/MasterHttp.proto")
+set(DCP_MASTER_HTTP_PROTO_SRCS "${CMAKE_CURRENT_BINARY_DIR}/proto/MasterHttp.pb.cc")
+set(DCP_MASTER_HTTP_PROTO_HDRS "${CMAKE_CURRENT_BINARY_DIR}/proto/MasterHttp.pb.h")
+add_custom_command(
+    OUTPUT "${DCP_MASTER_HTTP_PROTO_SRCS}" "${DCP_MASTER_HTTP_PROTO_HDRS}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/proto"
+    COMMAND "${DCP_PROTOC_EXECUTABLE}" ${DCP_PROTOC_EXTRA_ARGS} --cpp_out "${CMAKE_CURRENT_BINARY_DIR}" -I"${CMAKE_CURRENT_SOURCE_DIR}" -I"${CMAKE_SOURCE_DIR}/src" "${DCP_MASTER_HTTP_PROTO}"
+    DEPENDS "${DCP_MASTER_HTTP_PROTO}"
+    COMMENT "Generating MasterHttp.pb from MasterHttp.proto"
+)
+
 add_library(dcp_common STATIC
     model/JobModel.cpp
     cleanup/ResultCleanup.cpp
@@ -35,6 +47,7 @@ add_library(dcp_common STATIC
     executor/LocalJobExecutor.cpp
     ${DCP_SCHEDULER_PROTO_SRCS}
     ${DCP_PLUGIN_RUNTIME_PROTO_SRCS}
+    ${DCP_MASTER_HTTP_PROTO_SRCS}
 )
 
 # include 路径说明：

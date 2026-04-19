@@ -1,5 +1,7 @@
 # Worker 模块测试构建配置
 # 测试 Worker 模块：BellhopAdapter, WorkerSchedulerClient
+# Worker 产品代码（dcp_worker_core）不再依赖 dcp_master_core。
+# 仅跨模块集成测试（WorkerExecutionTest）因直接使用 MasterServiceImpl 而需要 dcp_master_core。
 
 # ==================== 单元测试 ====================
 # 注：Worker 执行逻辑通过 PluginRuntime 抽象进行单测
@@ -12,14 +14,12 @@ add_executable(dcp_worker_scheduler_client_test
 target_include_directories(dcp_worker_scheduler_client_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/common
     ${PROJECT_SOURCE_DIR}/src/worker
-    ${PROJECT_SOURCE_DIR}/src/master
 )
 
 
 target_link_libraries(dcp_worker_scheduler_client_test PRIVATE
     dcp_common
     dcp_worker_core
-    dcp_master_core
     GTest::gtest
     GTest::gtest_main
 )
@@ -34,14 +34,12 @@ add_executable(dcp_worker_service_impl_test
 target_include_directories(dcp_worker_service_impl_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/common
     ${PROJECT_SOURCE_DIR}/src/worker
-    ${PROJECT_SOURCE_DIR}/src/master
 )
 
 
 target_link_libraries(dcp_worker_service_impl_test PRIVATE
     dcp_common
     dcp_worker_core
-    dcp_master_core
     GTest::gtest
     GTest::gtest_main
 )
@@ -51,6 +49,7 @@ add_test(NAME dcp_worker_service_impl_test COMMAND dcp_worker_service_impl_test)
 # ==================== 集成测试 ====================
 
 # WorkerExecutionTest - Worker 执行流程集成测试
+# 注：此测试直接使用 MasterServiceImpl，需要 dcp_master_core
 add_executable(dcp_worker_execution_test
     integration/WorkerExecutionTest.cpp
 )
@@ -86,14 +85,12 @@ add_executable(dcp_worker_plugin_integration_test
 target_include_directories(dcp_worker_plugin_integration_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/common
     ${PROJECT_SOURCE_DIR}/src/worker
-    ${PROJECT_SOURCE_DIR}/src/master
 )
 
 
 target_link_libraries(dcp_worker_plugin_integration_test PRIVATE
     dcp_common
     dcp_worker_core
-    dcp_master_core
     GTest::gtest
     GTest::gtest_main
 )

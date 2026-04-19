@@ -1,5 +1,6 @@
 # Standalone 模块测试构建配置
 # 测试单机模式的完整功能：集成测试、端到端测试、系统测试
+# MasterHttp.pb.h 由 dcp_common 提供，不再需要 ${PROJECT_BINARY_DIR}/src/master/proto。
 
 # ==================== 集成测试 ====================
 
@@ -12,8 +13,6 @@ target_include_directories(dcp_standalone_integration_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/standalone
     ${PROJECT_SOURCE_DIR}/src/common
     ${PROJECT_SOURCE_DIR}/src/master
-    ${PROJECT_BINARY_DIR}/src/master
-    ${PROJECT_BINARY_DIR}/src/master/proto
     ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main
     ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main/include
 )
@@ -46,8 +45,6 @@ target_include_directories(dcp_standalone_e2e_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/standalone
     ${PROJECT_SOURCE_DIR}/src/common
     ${PROJECT_SOURCE_DIR}/src/master
-    ${PROJECT_BINARY_DIR}/src/master
-    ${PROJECT_BINARY_DIR}/src/master/proto
     ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main
     ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main/include
 )
@@ -81,8 +78,6 @@ target_include_directories(dcp_standalone_system_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/standalone
     ${PROJECT_SOURCE_DIR}/src/common
     ${PROJECT_SOURCE_DIR}/src/master
-    ${PROJECT_BINARY_DIR}/src/master
-    ${PROJECT_BINARY_DIR}/src/master/proto
     ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main
     ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main/include
 )

@@ -80,6 +80,8 @@ MASTER_BIN="${BUILD_DIR}/src/master/dcp_master"
 WORKER_BIN="${BUILD_DIR}/src/worker/dcp_worker"
 PLUGIN_DIR="${BUILD_DIR}/plugins"
 
+# ==================== 辅助函数 ====================
+
 require_tool() {
     if ! command -v "$1" >/dev/null 2>&1; then
         echo "缺少依赖工具: $1" >&2
@@ -92,6 +94,73 @@ require_file() {
         echo "缺少文件: $1" >&2
         exit 1
     fi
+}
+
+# JSON 解析辅助函数（使用 python3，无需 jq）
+json_value() {
+    # 用法: echo "$json" | json_value "field" [default]
+    local _default="${2:-}"
+    python3 -c "
+import json, sys
+obj = json.load(sys.stdin)
+keys = '$1'.split('.')
+v = obj
+for k in keys:
+    if isinstance(v, dict) and k in v:
+        v = v[k]
+    else:
+        v = None
+        break
+if v is None:
+    sys.stdout.write('$_default')
+elif isinstance(v, (dict, list)):
+    sys.stdout.write(json.dumps(v))
+else:
+    sys.stdout.write(str(v))
+" "$@"
+}
+
+json_has_field() {
+    # 用法: echo "$json" | json_has_field "field"
+    python3 -c "
+import json, sys
+obj = json.load(sys.stdin)
+keys = '$1'.split('.')
+v = obj
+for k in keys:
+    if isinstance(v, dict) and k in v:
+        v = v[k]
+    else:
+        sys.exit(1)
+sys.exit(0 if v else 1)
+"
+}
+
+json_contains_value() {
+    # 用法: echo "$json" | json_contains_value "field" "target"
+    # 支持字符串列表和对象列表（检查 name 字段）
+    python3 -c "
+import json, sys
+obj = json.load(sys.stdin)
+keys = '$1'.split('.')
+v = obj
+for k in keys:
+    if isinstance(v, dict) and k in v:
+        v = v[k]
+    else:
+        sys.exit(1)
+if isinstance(v, list):
+    for item in v:
+        if isinstance(item, dict):
+            if item.get('name') == '$2':
+                sys.exit(0)
+        elif isinstance(item, str) and item == '$2':
+            sys.exit(0)
+    sys.exit(1)
+elif isinstance(v, str):
+    sys.exit(0 if '$2' in v else 1)
+sys.exit(1)
+"
 }
 
 cleanup() {
@@ -198,14 +267,25 @@ assert_http_ok() {
 }
 
 run_http_checks() {
+    # 1. 校验 algorithms 列表包含 bellhop-tl
     local algorithms_resp
     algorithms_resp="$(curl -s -w '\n%{http_code}' "http://127.0.0.1:${MASTER_PORT}/api/v1/algorithms")"
     assert_http_ok "${algorithms_resp}"
-    echo "${algorithms_resp}" | sed '$d' | jq -e '.algorithms // [] | tostring | test("bellhop-tl")' >/dev/null
+    local algorithms_body
+    algorithms_body="$(echo "${algorithms_resp}" | sed '$d')"
+    if ! echo "${algorithms_body}" | json_contains_value "algorithms" "bellhop-tl"; then
+        echo "algorithms 列表中未找到 bellhop-tl" >&2
+        echo "${algorithms_body}" >&2
+        exit 1
+    fi
 
+    # 2. 提交计算作业
     local payload='{"freq":100,"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[50.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]},"interpType":"cLinear","AttnUnit":"dB/lambda","Thorp":false,"Dim2":{"C2D":[],"Distance":[]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]},"is_outpres":false}'
     local request_body
-    request_body="$(jq -n --arg payload "${payload}" '{algorithm:"bellhop-tl", input_payload:$payload}')"
+    request_body="$(python3 -c "
+import json, sys
+print(json.dumps({'algorithm': 'bellhop-tl', 'input_payload': sys.argv[1]}))
+" "${payload}")"
 
     local calculate_resp
     calculate_resp="$(curl -s -w '\n%{http_code}' \
@@ -214,15 +294,17 @@ run_http_checks() {
         -d "${request_body}")"
     assert_http_ok "${calculate_resp}"
 
+    # 3. 解析 job_id
     local calculate_body
     calculate_body="$(echo "${calculate_resp}" | sed '$d')"
-    JOB_ID="$(echo "${calculate_body}" | jq -r '.job_id // empty')"
+    JOB_ID="$(echo "${calculate_body}" | json_value "job_id")"
     if [[ -z "${JOB_ID}" ]]; then
         echo "无法从 calculate 响应解析 job_id" >&2
         echo "${calculate_body}" >&2
         exit 1
     fi
 
+    # 4. 轮询作业状态
     local deadline=$((SECONDS + TIMEOUT))
     while (( SECONDS < deadline )); do
         local status_resp
@@ -231,9 +313,13 @@ run_http_checks() {
         local status_body
         status_body="$(echo "${status_resp}" | sed '$d')"
         local status
-        status="$(echo "${status_body}" | jq -r '.status // "UNKNOWN"')"
+        status="$(echo "${status_body}" | json_value "status" "UNKNOWN")"
         if [[ "${status}" == "SUCCESS" ]]; then
-            echo "${status_body}" | jq -e '.result_ref or .result_data' >/dev/null
+            if ! echo "${status_body}" | json_has_field "result_ref" && ! echo "${status_body}" | json_has_field "result_data"; then
+                echo "作业成功但缺少 result_ref/result_data" >&2
+                echo "${status_body}" >&2
+                exit 1
+            fi
             break
         fi
         if [[ "${status}" == "FAILED" || "${status}" == "REJECTED" ]]; then
@@ -244,6 +330,7 @@ run_http_checks() {
         sleep 0.2
     done
 
+    # 5. 清理
     local cleanup_resp
     cleanup_resp="$(curl -s -w '\n%{http_code}' \
         -X POST "http://127.0.0.1:${MASTER_PORT}/api/v1/maintenance/cleanup" \
@@ -254,7 +341,7 @@ run_http_checks() {
 
 main() {
     require_tool curl
-    require_tool jq
+    require_tool python3
     require_file "${MASTER_BIN}"
     require_file "${WORKER_BIN}"
     require_file "${PLUGIN_DIR}/bellhop/plugin.yaml"

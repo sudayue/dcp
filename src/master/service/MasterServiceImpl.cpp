@@ -39,6 +39,19 @@
 
 namespace dcp {
 
+/**
+ * @brief RESTful 路由映射表（共享定义）
+ *
+ * StandaloneApp 和 MasterApp 共用此映射，确保两种模式 API 一致。
+ * 声明在 MasterServiceImpl.h 中。
+ */
+const char* kRestfulMapping =
+    "/api/v1/jobs/calculate => Calculate, "
+    "/api/v1/jobs/submit => SubmitJob, "
+    "/api/v1/jobs/status => QueryJob, "
+    "/api/v1/algorithms => ListAlgorithms, "
+    "/api/v1/maintenance/cleanup => CleanupResults";
+
 namespace {
 
 int ErrorCodeToHttpStatus(int code) {
@@ -84,6 +97,9 @@ MasterServiceImpl::MasterServiceImpl(const DispatchChannelOptions& channelOpts)
 
 void MasterServiceImpl::SetExecutor(std::unique_ptr<JobExecutor> executor) {
     m_executor = std::move(executor);
+    if (m_executor) {
+        m_runMode = RunMode::kStandalone;
+    }
 }
 
 void MasterServiceImpl::SetOutputDir(const std::string& outputDir) {
@@ -101,8 +117,8 @@ bool MasterServiceImpl::Init(const std::string& workerListPath) {
     }
 
     // 本地模式下不需要初始化 RPC Channel
-    if (m_executor) {
-        INFOLOG("MasterServiceImpl started in local mode");
+    if (m_runMode == RunMode::kStandalone) {
+        INFOLOG("MasterServiceImpl started in STANDALONE mode (local execution, no RPC)");
         return true;
     }
 
@@ -110,7 +126,7 @@ bool MasterServiceImpl::Init(const std::string& workerListPath) {
         ERRLOG("Failed to initialize dispatch channel");
         return false;
     }
-    INFOLOG("MasterServiceImpl started");
+    INFOLOG("MasterServiceImpl started in DISTRIBUTED mode (RPC dispatch to Workers)");
     return true;
 }
 

@@ -15,8 +15,6 @@ target_include_directories(dcp_standalone_core
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${PROJECT_SOURCE_DIR}/src/common
         ${PROJECT_SOURCE_DIR}/src/master
-        ${PROJECT_BINARY_DIR}/src/master
-        ${PROJECT_BINARY_DIR}/src/master/proto
         ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main
         ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main/include
 )
