@@ -16,13 +16,26 @@
 namespace dcp {
 namespace {
 
+// 单个结果文件大小上限（32MB），防止 OOM
+constexpr size_t kMaxResultFileSize = 32 * 1024 * 1024;
+
 bool ReadResultFile(const std::filesystem::path& path, std::string* data) {
+    std::error_code ec;
+    auto fileSize = std::filesystem::file_size(path, ec);
+    if (ec || fileSize > kMaxResultFileSize) {
+        return false;
+    }
     std::ifstream input(path, std::ios::binary);
     if (!input.is_open()) {
         return false;
     }
-    *data = std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
-    return true;
+    try {
+        data->resize(static_cast<size_t>(fileSize));
+        input.read(data->data(), static_cast<std::streamsize>(fileSize));
+    } catch (...) {
+        return false;
+    }
+    return input || input.eof();
 }
 
 bool IsPathWithinDirectory(const std::filesystem::path& file,
@@ -35,6 +48,20 @@ bool IsPathWithinDirectory(const std::filesystem::path& file,
         }
     }
     return true;
+}
+
+/**
+ * @brief 异常安全地获取规范路径
+ *
+ * weakly_canonical 在路径不存在时可能抛异常，用 error_code 版本替代。
+ */
+std::filesystem::path SafeCanonical(const std::filesystem::path& p) {
+    std::error_code ec;
+    auto result = std::filesystem::weakly_canonical(p, ec);
+    if (ec) {
+        return p;
+    }
+    return result;
 }
 
 }  // namespace
@@ -149,10 +176,11 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
             return;
         }
 
-        const auto canonicalOutputDir = std::filesystem::weakly_canonical(jobOutputDir);
-        const auto canonicalResultPath = std::filesystem::weakly_canonical(result.resultPath);
+        const auto canonicalOutputDir = SafeCanonical(jobOutputDir);
+        const auto canonicalResultPath = SafeCanonical(result.resultPath);
+        std::error_code fileEc;
         if (!IsPathWithinDirectory(canonicalResultPath, canonicalOutputDir) ||
-            !std::filesystem::is_regular_file(canonicalResultPath)) {
+            !std::filesystem::is_regular_file(canonicalResultPath, fileEc) || fileEc) {
             response->set_code(500);
             response->set_message("plugin file result is outside allowed output dir");
             response->set_success(false);

@@ -5,6 +5,10 @@
  * 同时支持北向 HTTP API 和南向 RPC API，整合作业管理、作业分发、Worker 注册等核心逻辑。
  * brpc 的 json2pb 自动完成 JSON 与 protobuf 的双向转换。
  *
+ * 两种运行模式（单机/分布式）均通过 JobExecutor 抽象统一执行路径：
+ * - 单机模式：SetExecutor 注入 LocalJobExecutor
+ * - 分布式模式：Init 时自动创建 RpcJobExecutor
+ *
  * @see dcp::v1::MasterHttpService
  * @see dcp::JobRuntime
  */
@@ -15,14 +19,12 @@
 #include <atomic>
 #include <memory>
 #include <string>
-#include <unordered_map>
-
-#include <brpc/channel.h>
 
 #include "MasterHttp.pb.h"
 #include "runtime/JobRuntime.h"
 #include "scheduler.pb.h"
 #include "service/WorkerSchedulerApi.h"
+#include "service/DispatchChannelManager.h"
 #include "cleanup/ResultCleanup.h"
 #include "executor/JobExecutor.h"
 
@@ -48,20 +50,11 @@ enum class RunMode {
 };
 
 /**
- * @struct DispatchChannelOptions
- * @brief 作业分发 Channel 的配置选项
- */
-struct DispatchChannelOptions {
-    int connectTimeoutMs = 3000;
-    int timeoutMs = 120000;
-    int maxRetry = 3;
-};
-
-/**
  * @class MasterServiceImpl
  * @brief Master 统一服务实现
  *
  * 同时处理北向 HTTP 请求和南向 RPC 请求，整合核心业务逻辑。
+ * 两种运行模式通过 JobExecutor 抽象统一，不再有 if/else 分支。
  */
 class MasterServiceImpl : public dcp::v1::MasterHttpService, public WorkerSchedulerApi {
 public:
@@ -73,9 +66,9 @@ public:
     ~MasterServiceImpl();
 
     /**
-     * @brief 设置作业执行器（单机模式）
+     * @brief 设置作业执行器
      *
-     * 设置后将使用本地执行器替代 RPC 调用。
+     * 设置后使用指定执行器替代默认行为。
      * 必须在 Init() 之前调用。
      *
      * @param executor 作业执行器，所有权转移
@@ -103,6 +96,7 @@ public:
      * @brief 初始化 JobRuntime 和 dispatch Channel
      *
      * 必须成功调用后服务才能处理请求。由 MasterApp::Start() 调用。
+     * 分布式模式下自动创建 RpcJobExecutor。
      *
      * @return true 成功，false 失败（如 workers.list 无法创建、Channel 初始化失败）
      */
@@ -185,31 +179,25 @@ public:
 
 private:
     /** Context for JobRoutine bthread. Only used inside JobRoutine; destructor
-     *  waits for all bthreads (with timeout), so channel and self are valid for
-     *  the lifetime of the bthread. Do not use ctx from other threads or after
+     *  waits for all bthreads (with timeout), so self is valid for the lifetime
+     *  of the bthread. Do not use ctx from other threads or after
      *  MasterServiceImpl destruction. */
     struct JobDispatchCtx {
         std::string jobId;
         std::string payloadJson;
         std::string algorithm;
-        brpc::Channel* channel;
+        std::string outputDir;     ///< 输出目录（创建时确定，避免重复计算）
         MasterServiceImpl* self;
     };
 
-    bool InitChannel(const std::string& workerFile, const std::string& loadBalancer,
-                     const DispatchChannelOptions& opts);
     static void* JobRoutine(void* arg);
     bool ValidateInputPayload(const std::string& payload, std::string* errorMsg) const;
-
-    bool EnsureAlgorithmChannel(const std::string& algorithm);
-    brpc::Channel* GetChannelForAlgorithm(const std::string& algorithm);
+    void DispatchJobAsync(const std::string& jobId);
 
     std::unique_ptr<JobRuntime> m_jobRuntime;
-    std::unique_ptr<JobExecutor> m_executor;  ///< 本地执行器（单机模式）
+    std::unique_ptr<JobExecutor> m_executor;  ///< 作业执行器（单机/分布式统一）
+    std::unique_ptr<DispatchChannelManager> m_channelManager;  ///< Channel 管理
     RunMode m_runMode = RunMode::kDistributed;  ///< 运行模式（SetExecutor 时切换为 Standalone）
-    std::unique_ptr<brpc::Channel> m_defaultChannel;
-    std::unordered_map<std::string, std::unique_ptr<brpc::Channel>> m_algorithmChannels;
-    DispatchChannelOptions m_channelOpts;
     std::string m_outputDir;  ///< 输出目录（可覆盖 gflags）
     std::atomic<int> m_runningBthreads{0};
     ResultCleanup m_resultCleanup;

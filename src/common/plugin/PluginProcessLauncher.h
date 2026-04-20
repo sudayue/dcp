@@ -39,6 +39,20 @@ public:
 
     /** 先 SIGTERM，短时轮询 waitpid；仍存活则 SIGKILL 并阻塞 waitpid */
     static void Terminate(pid_t pid);
+
+    /**
+     * @brief 检测子进程是否存活
+     *
+     * 使用 waitpid(pid, WNOHANG) 检测，比 kill(pid, 0) 更可靠：
+     * - 能正确检测僵尸进程（已退出但未回收）
+     * - 能回收僵尸进程避免 pid 泄漏
+     * - 返回 false 时 status 指针（非空）写入退出状态
+     *
+     * @param pid 子进程 PID
+     * @param status 退出状态输出（可选），仅在返回 false 时有效
+     * @return true 进程仍在运行，false 进程已退出（status 被设置）
+     */
+    static bool IsAlive(pid_t pid, int* status = nullptr);
 };
 
 }  // namespace dcp

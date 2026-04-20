@@ -7,7 +7,6 @@
  * 「127.0.0.1:<port>\n」写入 startup_notify_fd，父进程读该行作为 brpc endpoint。
  */
 
-#include <iostream>
 #include <string_view>
 #include <string>
 #include <unistd.h>
@@ -18,6 +17,7 @@
 #include <brpc/server.h>
 #include <gflags/gflags.h>
 
+#include "utils/log.h"
 #include "BellhopPluginService.h"
 
 DEFINE_string(listen_endpoint, "localhost:0", "Plugin service listen endpoint");
@@ -65,7 +65,7 @@ int main(int argc, char* argv[]) {
     brpc::Server server;
     dcp::BellhopPluginServiceImpl service;
     if (server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        std::cerr << "[DCP] failed to add bellhop plugin service" << std::endl;
+        ERRLOG("[DCP] failed to add bellhop plugin service");
         return 1;
     }
 
@@ -89,8 +89,8 @@ int main(int argc, char* argv[]) {
         startRc = server.Start(FLAGS_listen_endpoint.c_str(), &options);
     }
     if (startRc != 0) {
-        std::cerr << "[DCP] failed to start bellhop plugin server on "
-                  << FLAGS_listen_endpoint << std::endl;
+        ERRLOG("[DCP] failed to start bellhop plugin server on %s",
+               FLAGS_listen_endpoint.c_str());
         return 1;
     }
 
@@ -99,7 +99,7 @@ int main(int argc, char* argv[]) {
         const std::string endpoint = "127.0.0.1:" + std::to_string(listenAddress.port);
         const std::string message = endpoint + "\n";
         if (write(FLAGS_startup_notify_fd, message.data(), message.size()) < 0) {
-            std::cerr << "[DCP] failed to report bellhop plugin endpoint" << std::endl;
+            ERRLOG("[DCP] failed to report bellhop plugin endpoint");
             return 1;
         }
         close(FLAGS_startup_notify_fd);

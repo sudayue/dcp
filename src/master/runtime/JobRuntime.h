@@ -6,7 +6,7 @@
  *
  * @section job_runtime_responsibilities 职责范围
  *
- * - Job 存储：内存存储，支持并发读写
+ * - Job 存储：内存存储，支持并发读写，支持已完成作业淘汰
  * - 状态转换：管理作业生命周期状态流转
  * - Worker 管理：注册、注销，workers.list 供 brpc file:// 命名服务使用
  * - 健康检查：完全由 BRPC /health 负责
@@ -23,9 +23,12 @@
 #ifndef DCP_MASTER_RUNTIME_JOB_RUNTIME_H
 #define DCP_MASTER_RUNTIME_JOB_RUNTIME_H
 
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -69,6 +72,13 @@ inline bool IsJobSuccess(JobState state) {
 }
 
 /**
+ * @brief JobState 是否为终态
+ */
+inline bool IsJobTerminal(JobState state) {
+    return state == JobState::kFailed || state == JobState::kRef || state == JobState::kData;
+}
+
+/**
  * @class JobRuntime
  * @brief 作业运行时管理器
  *
@@ -81,6 +91,12 @@ inline bool IsJobSuccess(JobState state) {
  * 2. Init()：初始化 Worker 列表文件
  * 3. 运行：处理 Job/Worker 操作请求
  * 4. 析构：销毁锁
+ *
+ * @section job_runtime_eviction 作业淘汰
+ *
+ * 已完成作业（kFailed/kRef/kData）会记录到 FIFO 队列中。
+ * 当队列长度超过 m_maxCompletedJobs 时，最早的已完成作业从内存中移除。
+ * 被淘汰的作业通过 QueryJob 查询时返回 job_id not found。
  */
 class JobRuntime {
 public:
@@ -165,6 +181,57 @@ public:
 
     /// @}
 
+    // ==================== 作业淘汰 ====================
+    /// @name 作业淘汰
+    /// @{
+
+    /**
+     * @brief 设置已完成作业保留上限
+     *
+     * 当已完成作业数量超过此上限时，最早的已完成作业将被淘汰。
+     *
+     * @param maxJobs 保留上限，0 表示不限制
+     */
+    void SetMaxCompletedJobs(size_t maxJobs);
+
+    /**
+     * @brief 获取已完成作业数量
+     */
+    size_t GetCompletedJobCount() const;
+
+    /**
+     * @brief 获取总作业数量
+     */
+    size_t GetJobCount() const;
+
+    /**
+     * @brief 手动触发已完成作业淘汰
+     *
+     * 清理超出 m_maxCompletedJobs 上限的最早已完成作业。
+     * 在 SetJobResult 和 CleanupResults 时自动调用。
+     */
+    void EvictCompletedJobs();
+
+    /// @}
+
+    // ==================== 作业等待 ====================
+    /// @name 作业等待
+    /// @{
+
+    /**
+     * @brief 等待作业完成
+     *
+     * 阻塞当前 bthread 直到指定作业进入终态或超时。
+     * 使用 bthread_cond_t 替代轮询，减少 CPU 开销。
+     *
+     * @param jobId 作业 ID
+     * @param timeoutMs 超时时间（毫秒），0 表示立即返回
+     * @return true 作业已完成，false 超时
+     */
+    bool WaitForJobCompletion(const std::string& jobId, int64_t timeoutMs);
+
+    /// @}
+
     // ==================== Worker 操作 ====================
     /// @name Worker 操作
     /// @{
@@ -192,6 +259,11 @@ public:
     void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
                           dcp::v1::UnregisterWorkerResponse* response);
 
+    /**
+     * @brief 获取注册的 Worker 数量
+     */
+    size_t GetWorkerCount() const;
+
     /// @}
 
 private:
@@ -208,6 +280,7 @@ private:
         JobState state = JobState::kRunning;    ///< 作业状态
         std::string message;                    ///< 结果消息或错误信息
         std::string result;                     ///< 结果（路径或数据）
+        int64_t completedAtMs = 0;              ///< 完成时间戳（毫秒），0 表示未完成
     };
 
     // ==================== 内部方法 ====================
@@ -229,11 +302,23 @@ private:
      */
     static bool EnsureDirectoryExists(const std::string& filePath);
 
+    /** @brief 内部淘汰实现，须在 m_jobRwMutex 写锁下调用 */
+    void EvictCompletedJobsInternal();
+
     // ==================== 成员变量 ====================
 
     // Job 存储
     mutable bthread_rwlock_t m_jobRwMutex;  ///< Job 读写锁
     std::unordered_map<std::string, JobRecord> m_jobMap;   ///< Job ID -> JobRecord
+
+    // 已完成作业淘汰
+    size_t m_maxCompletedJobs = 1000;       ///< 已完成作业保留上限，0 表示不限制
+    std::deque<std::string> m_completedJobIds;  ///< 已完成作业 ID 的 FIFO 队列
+
+    // 作业完成通知
+    bthread_mutex_t m_waitMutex;            ///< 等待互斥锁
+    bthread_cond_t m_waitCond;              ///< 等待条件变量
+    std::unordered_set<std::string> m_completedJobSet;  ///< 已完成作业 ID 集合（快速查找）
 
     // Worker 列表文件
     std::string m_workerListPath;   ///< Worker 列表文件路径

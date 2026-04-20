@@ -45,3 +45,28 @@ else()
 
     target_link_libraries(bellhop_core PUBLIC dcp_external_includes)
 endif()
+
+# ==================== 算法静态注册聚合 ====================
+#
+# 将所有算法的静态注册源文件聚合到一个库中，供 Standalone 模式链接。
+# 新增算法时，只需在此列表添加对应的注册源文件，无需修改 Standalone 的 CMakeLists.txt。
+
+set(DCP_ALGORITHM_REGISTRATION_SOURCES
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopAlgorithm.cpp
+    # 新增算法注册源文件在此添加，例如：
+    # ${PROJECT_SOURCE_DIR}/plugins/newalgo/src/NewAlgoAlgorithm.cpp
+)
+
+add_library(dcp_algorithm_registrations STATIC ${DCP_ALGORITHM_REGISTRATION_SOURCES})
+
+target_include_directories(dcp_algorithm_registrations
+    PUBLIC
+        ${PROJECT_SOURCE_DIR}/src/common
+)
+
+target_link_libraries(dcp_algorithm_registrations
+    PUBLIC
+        bellhop_core
+)
+
+target_compile_options(dcp_algorithm_registrations PRIVATE -Wno-error)

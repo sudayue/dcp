@@ -1,40 +1,38 @@
 # common 负责沉淀跨模块共享能力，输出静态库供 master/worker 复用。
 # 所有 proto 文件在本层统一编译，避免重复链接符号。
 
-# scheduler.proto: 统一调度服务定义（合并原 common.proto, master_rpc.proto, worker_rpc.proto）
-set(DCP_SCHEDULER_PROTO "${CMAKE_CURRENT_SOURCE_DIR}/proto/scheduler.proto")
-set(DCP_SCHEDULER_PROTO_SRCS "${CMAKE_CURRENT_BINARY_DIR}/proto/scheduler.pb.cc")
-set(DCP_SCHEDULER_PROTO_HDRS "${CMAKE_CURRENT_BINARY_DIR}/proto/scheduler.pb.h")
-add_custom_command(
-    OUTPUT "${DCP_SCHEDULER_PROTO_SRCS}" "${DCP_SCHEDULER_PROTO_HDRS}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/proto"
-    COMMAND "${DCP_PROTOC_EXECUTABLE}" ${DCP_PROTOC_EXTRA_ARGS} --cpp_out "${CMAKE_CURRENT_BINARY_DIR}" -I"${CMAKE_CURRENT_SOURCE_DIR}" -I"${CMAKE_SOURCE_DIR}/src" "${DCP_SCHEDULER_PROTO}"
-    DEPENDS "${DCP_SCHEDULER_PROTO}"
-    COMMENT "Generating scheduler.pb from scheduler.proto"
-)
+# ========== Proto 编译模板 ==========
+#
+# dcp_compile_proto: 为单个 .proto 文件生成 .pb.cc/.pb.h 并设置变量供后续引用。
+#
+# 用法: dcp_compile_proto(<name> <proto_file>)
+#   生成变量: DCP_<name>_PROTO_SRCS, DCP_<name>_PROTO_HDRS
+#
+macro(dcp_compile_proto _name _proto_file)
+    set(_srcs "${CMAKE_CURRENT_BINARY_DIR}/proto/${_name}.pb.cc")
+    set(_hdrs "${CMAKE_CURRENT_BINARY_DIR}/proto/${_name}.pb.h")
+    set(DCP_${_name}_PROTO_SRCS "${_srcs}")
+    set(DCP_${_name}_PROTO_HDRS "${_hdrs}")
+    add_custom_command(
+        OUTPUT "${_srcs}" "${_hdrs}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/proto"
+        COMMAND "${DCP_PROTOC_EXECUTABLE}" ${DCP_PROTOC_EXTRA_ARGS}
+                --cpp_out "${CMAKE_CURRENT_BINARY_DIR}"
+                -I"${CMAKE_CURRENT_SOURCE_DIR}"
+                -I"${CMAKE_SOURCE_DIR}/src"
+                "${_proto_file}"
+        DEPENDS "${_proto_file}"
+        COMMENT "Generating ${_name}.pb from ${_name}.proto"
+    )
+endmacro()
 
-set(DCP_PLUGIN_RUNTIME_PROTO "${CMAKE_CURRENT_SOURCE_DIR}/proto/plugin_runtime.proto")
-set(DCP_PLUGIN_RUNTIME_PROTO_SRCS "${CMAKE_CURRENT_BINARY_DIR}/proto/plugin_runtime.pb.cc")
-set(DCP_PLUGIN_RUNTIME_PROTO_HDRS "${CMAKE_CURRENT_BINARY_DIR}/proto/plugin_runtime.pb.h")
-add_custom_command(
-    OUTPUT "${DCP_PLUGIN_RUNTIME_PROTO_SRCS}" "${DCP_PLUGIN_RUNTIME_PROTO_HDRS}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/proto"
-    COMMAND "${DCP_PROTOC_EXECUTABLE}" ${DCP_PROTOC_EXTRA_ARGS} --cpp_out "${CMAKE_CURRENT_BINARY_DIR}" -I"${CMAKE_CURRENT_SOURCE_DIR}" -I"${CMAKE_SOURCE_DIR}/src" "${DCP_PLUGIN_RUNTIME_PROTO}"
-    DEPENDS "${DCP_PLUGIN_RUNTIME_PROTO}"
-    COMMENT "Generating plugin_runtime.pb from plugin_runtime.proto"
-)
+# ========== 编译所有 proto 文件 ==========
 
-# MasterHttp.proto: Master HTTP/RPC 服务定义，Master 和 Worker 共用
-set(DCP_MASTER_HTTP_PROTO "${CMAKE_CURRENT_SOURCE_DIR}/proto/MasterHttp.proto")
-set(DCP_MASTER_HTTP_PROTO_SRCS "${CMAKE_CURRENT_BINARY_DIR}/proto/MasterHttp.pb.cc")
-set(DCP_MASTER_HTTP_PROTO_HDRS "${CMAKE_CURRENT_BINARY_DIR}/proto/MasterHttp.pb.h")
-add_custom_command(
-    OUTPUT "${DCP_MASTER_HTTP_PROTO_SRCS}" "${DCP_MASTER_HTTP_PROTO_HDRS}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/proto"
-    COMMAND "${DCP_PROTOC_EXECUTABLE}" ${DCP_PROTOC_EXTRA_ARGS} --cpp_out "${CMAKE_CURRENT_BINARY_DIR}" -I"${CMAKE_CURRENT_SOURCE_DIR}" -I"${CMAKE_SOURCE_DIR}/src" "${DCP_MASTER_HTTP_PROTO}"
-    DEPENDS "${DCP_MASTER_HTTP_PROTO}"
-    COMMENT "Generating MasterHttp.pb from MasterHttp.proto"
-)
+dcp_compile_proto(scheduler "${CMAKE_CURRENT_SOURCE_DIR}/proto/scheduler.proto")
+dcp_compile_proto(plugin_runtime "${CMAKE_CURRENT_SOURCE_DIR}/proto/plugin_runtime.proto")
+dcp_compile_proto(MasterHttp "${CMAKE_CURRENT_SOURCE_DIR}/proto/MasterHttp.proto")
+
+# ========== 构建静态库 ==========
 
 add_library(dcp_common STATIC
     model/JobModel.cpp
@@ -45,9 +43,11 @@ add_library(dcp_common STATIC
     plugin/PluginRuntimeInProcess.cpp
     algorithm/AlgorithmRegistry.cpp
     executor/LocalJobExecutor.cpp
-    ${DCP_SCHEDULER_PROTO_SRCS}
-    ${DCP_PLUGIN_RUNTIME_PROTO_SRCS}
-    ${DCP_MASTER_HTTP_PROTO_SRCS}
+    executor/RpcJobExecutor.cpp
+    metrics/Metrics.cpp
+    ${DCP_scheduler_PROTO_SRCS}
+    ${DCP_plugin_runtime_PROTO_SRCS}
+    ${DCP_MasterHttp_PROTO_SRCS}
 )
 
 # include 路径说明：

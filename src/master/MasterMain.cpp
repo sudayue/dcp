@@ -31,10 +31,9 @@
  * --logging_dir：日志目录，默认 ./logs
  */
 
-#include <iostream>
-
 #include <gflags/gflags.h>
 
+#include "utils/log.h"
 #include "MasterApp.h"
 
 /// Master 监听端口，默认 8710
@@ -71,15 +70,14 @@ int main(int argc, char* argv[]) {
 
     // 步骤 4：启动服务
     if (!app.Start()) {
-        std::cerr << "[DCP] master failed to start (check log above for details: "
-                     "MasterServiceImpl init, AddService, or port in use)"
-                  << std::endl;
+        ERRLOG("[DCP] master failed to start (check log above for details: "
+               "MasterServiceImpl init, AddService, or port in use)");
         return 1;
     }
-    std::cout << "[DCP] master started. listen=0.0.0.0:" << FLAGS_port << std::endl;
+    INFOLOG("[DCP] master started. listen=0.0.0.0:%d", FLAGS_port);
 
     // 步骤 5：阻塞等待退出信号（SIGINT/SIGTERM）
     app.RunUntilAskedToQuit();
-    std::cout << "[DCP] master stopped." << std::endl;
+    INFOLOG("[DCP] master stopped.");
     return 0;
 }

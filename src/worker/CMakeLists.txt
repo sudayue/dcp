@@ -12,7 +12,6 @@ add_library(dcp_worker_core STATIC
 target_include_directories(dcp_worker_core
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}
-        ${PROJECT_SOURCE_DIR}/src/common
 )
 
 # bellhop_core 不直接链接到 worker，算法执行通过独立插件进程完成。

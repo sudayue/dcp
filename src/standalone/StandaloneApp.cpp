@@ -7,12 +7,14 @@
 
 #include "StandaloneApp.h"
 
+#include <sstream>
+
+#include <brpc/server.h>
+
 #include "plugin/PluginRuntimeInProcess.h"
 #include "executor/LocalJobExecutor.h"
 #include "service/MasterServiceImpl.h"
-
-#include <brpc/server.h>
-#include <iostream>
+#include "utils/log.h"
 
 namespace dcp {
 
@@ -33,7 +35,7 @@ bool StandaloneApp::Start() {
     // 创建进程内算法运行时
     m_runtime = std::make_unique<PluginRuntimeInProcess>();
     if (!m_runtime->LoadFromDirectory("")) {
-        std::cerr << "[DCP] Standalone: no algorithms registered" << std::endl;
+        ERRLOG("Standalone: no algorithms registered");
         return false;
     }
 
@@ -49,7 +51,7 @@ bool StandaloneApp::Start() {
 
     // 初始化（本地模式下传空路径，不需要 workers.list）
     if (!m_masterService->Init("")) {
-        std::cerr << "[DCP] Standalone: failed to initialize master service" << std::endl;
+        ERRLOG("Standalone: failed to initialize master service");
         return false;
     }
 
@@ -58,7 +60,7 @@ bool StandaloneApp::Start() {
 
     if (m_server->AddService(m_masterService.get(), brpc::SERVER_DOESNT_OWN_SERVICE,
                              kRestfulMapping, true) != 0) {
-        std::cerr << "[DCP] Standalone: failed to add service" << std::endl;
+        ERRLOG("Standalone: failed to add service");
         return false;
     }
 
@@ -66,19 +68,17 @@ bool StandaloneApp::Start() {
     opts.idle_timeout_sec = -1;
 
     if (m_server->Start(m_options.port, &opts) != 0) {
-        std::cerr << "[DCP] Standalone: failed to start server on port "
-                  << m_options.port << std::endl;
+        ERRLOG("Standalone: failed to start server on port %d", m_options.port);
         return false;
     }
 
     m_started = true;
 
-    std::cout << "[DCP] Standalone started on port " << m_options.port << std::endl;
-    std::cout << "[DCP] Algorithms: ";
+    std::ostringstream algStream;
     for (const auto& alg : m_runtime->ListAlgorithms()) {
-        std::cout << alg << " ";
+        algStream << alg << " ";
     }
-    std::cout << std::endl;
+    INFOLOG("Standalone started on port %d, Algorithms: %s", m_options.port, algStream.str().c_str());
 
     return true;
 }
@@ -103,7 +103,7 @@ void StandaloneApp::Stop() {
         m_server.reset();
     }
     m_started = false;
-    std::cout << "[DCP] Standalone stopped" << std::endl;
+    INFOLOG("Standalone stopped");
 }
 
 MasterServiceImpl* StandaloneApp::GetMasterService() {

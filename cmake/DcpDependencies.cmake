@@ -30,59 +30,35 @@ if(DCP_USE_THIRD_PARTY)
 
     # ========== 查找各依赖库 ==========
 
-    # OpenSSL
-    if(EXISTS "${DCP_THIRD_PARTY_LIBDIR}/openssl")
-        set(OPENSSL_ROOT_DIR "${DCP_THIRD_PARTY_LIBDIR}/openssl" CACHE PATH "OpenSSL root (third_party)" FORCE)
-        if(EXISTS "${DCP_THIRD_PARTY_ROOT}/include/openssl")
-            set(OPENSSL_INCLUDE_DIR "${DCP_THIRD_PARTY_ROOT}/include" CACHE PATH "OpenSSL include (third_party)" FORCE)
+    # 宏：模板化第三方库查找
+    # _name: 库名（用于变量名前缀，如 Protobuf）
+    # _libdir: third_party/libs/<arch> 下的子目录名
+    # _libnames: find_library 搜索的库文件名列表
+    # _include_hint: third_party/include 下检测存在的子目录名（可选）
+    macro(dcp_find_third_party _name _libdir) # ARGN: library names, then _include_hint
+        # 解析可变参数：前 N-1 个是库名，最后一个是 include_hint
+        set(_names "${ARGN}")
+        list(POP_BACK _names _include_hint)
+        if(EXISTS "${DCP_THIRD_PARTY_LIBDIR}/${_libdir}")
+            if(NOT "${_include_hint}" STREQUAL "" AND EXISTS "${DCP_THIRD_PARTY_ROOT}/include/${_include_hint}")
+                set(${_name}_INCLUDE_DIR "${DCP_THIRD_PARTY_ROOT}/include" CACHE PATH "${_name} include (third_party)" FORCE)
+            endif()
+            find_library(${_name}_LIBRARY NAMES ${_names} PATHS "${DCP_THIRD_PARTY_LIBDIR}/${_libdir}" NO_DEFAULT_PATH REQUIRED)
+            set(${_name}_LIBRARIES "${${_name}_LIBRARY}" CACHE STRING "${_name} libraries (third_party)" FORCE)
+            message(STATUS "${_name} found: ${${_name}_LIBRARY}")
         endif()
-        find_library(OPENSSL_SSL_LIBRARY NAMES ssl libssl.so PATHS "${DCP_THIRD_PARTY_LIBDIR}/openssl" NO_DEFAULT_PATH REQUIRED)
-        find_library(OPENSSL_CRYPTO_LIBRARY NAMES crypto libcrypto.so PATHS "${DCP_THIRD_PARTY_LIBDIR}/openssl" NO_DEFAULT_PATH REQUIRED)
-        set(OPENSSL_LIBRARIES "${OPENSSL_SSL_LIBRARY}" "${OPENSSL_CRYPTO_LIBRARY}" CACHE STRING "OpenSSL libraries (third_party)" FORCE)
-        message(STATUS "OpenSSL found: ${OPENSSL_SSL_LIBRARY}")
-    endif()
+    endmacro()
 
-    # Protobuf
-    if(EXISTS "${DCP_THIRD_PARTY_LIBDIR}/protobuf")
-        if(EXISTS "${DCP_THIRD_PARTY_ROOT}/include/google/protobuf")
-            set(Protobuf_INCLUDE_DIR "${DCP_THIRD_PARTY_ROOT}/include" CACHE PATH "Protobuf include (third_party)" FORCE)
-        endif()
-        find_library(Protobuf_LIBRARY NAMES protobuf libprotobuf.so PATHS "${DCP_THIRD_PARTY_LIBDIR}/protobuf" NO_DEFAULT_PATH REQUIRED)
-        set(Protobuf_LIBRARIES "${Protobuf_LIBRARY}" CACHE STRING "Protobuf libraries (third_party)" FORCE)
-        message(STATUS "Protobuf found: ${Protobuf_LIBRARY}")
-    endif()
+    dcp_find_third_party(OpenSSL_SSL  openssl ssl libssl.so openssl)
+    dcp_find_third_party(OpenSSL_Crypto openssl crypto libcrypto.so "")
+    set(OPENSSL_LIBRARIES "${OPENSSL_SSL_LIBRARY}" "${OPENSSL_CRYPTO_LIBRARY}" CACHE STRING "OpenSSL libraries (third_party)" FORCE)
 
-    # gflags
-    if(EXISTS "${DCP_THIRD_PARTY_LIBDIR}/gflag")
-        if(EXISTS "${DCP_THIRD_PARTY_ROOT}/include/gflag")
-            set(GFLAGS_INCLUDE_DIR "${DCP_THIRD_PARTY_ROOT}/include" CACHE PATH "gflags include (third_party)" FORCE)
-        endif()
-        find_library(GFLAGS_LIBRARY NAMES gflags libgflags.so PATHS "${DCP_THIRD_PARTY_LIBDIR}/gflag" NO_DEFAULT_PATH REQUIRED)
-        set(GFLAGS_LIBRARIES "${GFLAGS_LIBRARY}" CACHE STRING "gflags libraries (third_party)" FORCE)
-        message(STATUS "gflags found: ${GFLAGS_LIBRARY}")
-    endif()
+    dcp_find_third_party(Protobuf protobuf protobuf libprotobuf.so "google/protobuf")
+    dcp_find_third_party(GFLAGS gflag gflags libgflags.so gflag)
+    dcp_find_third_party(ZLIB zlib z libz.so zlib)
+    dcp_find_third_party(LEVELDB leveldb leveldb libleveldb.so leveldb)
 
-    # zlib
-    if(EXISTS "${DCP_THIRD_PARTY_LIBDIR}/zlib")
-        if(EXISTS "${DCP_THIRD_PARTY_ROOT}/include/zlib")
-            set(ZLIB_INCLUDE_DIR "${DCP_THIRD_PARTY_ROOT}/include" CACHE PATH "zlib include (third_party)" FORCE)
-        endif()
-        find_library(ZLIB_LIBRARY NAMES z libz.so PATHS "${DCP_THIRD_PARTY_LIBDIR}/zlib" NO_DEFAULT_PATH REQUIRED)
-        set(ZLIB_LIBRARIES "${ZLIB_LIBRARY}" CACHE STRING "zlib libraries (third_party)" FORCE)
-        message(STATUS "zlib found: ${ZLIB_LIBRARY}")
-    endif()
-
-    # LevelDB
-    if(EXISTS "${DCP_THIRD_PARTY_LIBDIR}/leveldb")
-        if(EXISTS "${DCP_THIRD_PARTY_ROOT}/include/leveldb")
-            set(LEVELDB_INCLUDE_DIR "${DCP_THIRD_PARTY_ROOT}/include" CACHE PATH "LevelDB include (third_party)" FORCE)
-        endif()
-        find_library(LEVELDB_LIBRARY NAMES leveldb libleveldb.so PATHS "${DCP_THIRD_PARTY_LIBDIR}/leveldb" NO_DEFAULT_PATH REQUIRED)
-        set(LEVELDB_LIBRARIES "${LEVELDB_LIBRARY}" CACHE STRING "LevelDB libraries (third_party)" FORCE)
-        message(STATUS "LevelDB found: ${LEVELDB_LIBRARY}")
-    endif()
-
-    # brpc
+    # brpc: 特殊 include 路径
     if(EXISTS "${DCP_THIRD_PARTY_LIBDIR}/brpc")
         if(EXISTS "${DCP_THIRD_PARTY_ROOT}/include/brpc/brpc/server.h")
             set(BRPC_INCLUDE_DIR "${DCP_THIRD_PARTY_ROOT}/include/brpc" CACHE PATH "brpc headers (third_party)" FORCE)
@@ -92,15 +68,7 @@ if(DCP_USE_THIRD_PARTY)
         message(STATUS "brpc found: ${BRPC_LIBRARY}")
     endif()
 
-    # yaml-cpp
-    if(EXISTS "${DCP_THIRD_PARTY_LIBDIR}/yaml-cpp")
-        if(EXISTS "${DCP_THIRD_PARTY_ROOT}/include/yaml-cpp")
-            set(YAML_CPP_INCLUDE_DIR "${DCP_THIRD_PARTY_ROOT}/include" CACHE PATH "yaml-cpp include (third_party)" FORCE)
-        endif()
-        find_library(YAML_CPP_LIBRARY NAMES yaml-cpp libyaml-cpp.so PATHS "${DCP_THIRD_PARTY_LIBDIR}/yaml-cpp" NO_DEFAULT_PATH REQUIRED)
-        set(YAML_CPP_LIBRARIES "${YAML_CPP_LIBRARY}" CACHE STRING "yaml-cpp libraries (third_party)" FORCE)
-        message(STATUS "yaml-cpp found: ${YAML_CPP_LIBRARY}")
-    endif()
+    dcp_find_third_party(YAML_CPP yaml-cpp yaml-cpp libyaml-cpp.so yaml-cpp)
 endif()
 
 # ========== protoc 托管 ==========

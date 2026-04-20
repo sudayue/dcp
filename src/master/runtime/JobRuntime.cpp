@@ -22,12 +22,15 @@
 #include "JobRuntime.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 
 #include "utils/uuid.h"
 
+#include <butil/time.h>
 #include "bthread/mutex.h"
 #include "bthread/rwlock.h"
 #include "model/JobModel.h"
@@ -58,11 +61,15 @@ double ProgressForState(JobState state) {
 JobRuntime::JobRuntime() {
     bthread_rwlock_init(&m_jobRwMutex, nullptr);
     bthread_mutex_init(&m_workerFileMutex, nullptr);
+    bthread_mutex_init(&m_waitMutex, nullptr);
+    bthread_cond_init(&m_waitCond, nullptr);
 }
 
 JobRuntime::~JobRuntime() {
     bthread_rwlock_destroy(&m_jobRwMutex);
     bthread_mutex_destroy(&m_workerFileMutex);
+    bthread_cond_destroy(&m_waitCond);
+    bthread_mutex_destroy(&m_waitMutex);
 }
 
 bool JobRuntime::Init(const std::string& workerListPath) {
@@ -183,32 +190,48 @@ void JobRuntime::SetJobResult(const std::string& jobId,
                                JobState state,
                                const std::string& result,
                                const std::string& message) {
-    bthread::RWLockWrGuard lock(m_jobRwMutex);
+    {
+        bthread::RWLockWrGuard lock(m_jobRwMutex);
 
-    auto jobIter = m_jobMap.find(jobId);
-    if (jobIter == m_jobMap.end()) {
-        WARNLOG("SetJobResult: job not found: %s", jobId.c_str());
-        return;
+        auto jobIter = m_jobMap.find(jobId);
+        if (jobIter == m_jobMap.end()) {
+            WARNLOG("SetJobResult: job not found: %s", jobId.c_str());
+            return;
+        }
+
+        JobRecord& job = jobIter->second;
+        // 只允许从 kRunning 转换到终态
+        if (job.state != JobState::kRunning) {
+            WARNLOG("SetJobResult: job already completed: %s", jobId.c_str());
+            return;
+        }
+
+        // 验证状态只能是终态
+        if (state == JobState::kRunning) {
+            WARNLOG("SetJobResult: cannot set to kRunning: %s", jobId.c_str());
+            return;
+        }
+
+        job.state = state;
+        job.result = result;
+        job.message = message;
+        job.completedAtMs = butil::gettimeofday_ms();
+
+        // 记录到已完成队列
+        m_completedJobIds.push_back(jobId);
+
+        INFOLOG("Job completed: id=%s, state=%s", jobId.c_str(), JobStateToString(state));
+
+        // 触发淘汰
+        EvictCompletedJobsInternal();
     }
-
-    JobRecord& job = jobIter->second;
-    // 只允许从 kRunning 转换到终态
-    if (job.state != JobState::kRunning) {
-        WARNLOG("SetJobResult: job already completed: %s", jobId.c_str());
-        return;
+    // 写锁释放后，通知等待者
+    {
+        bthread_mutex_lock(&m_waitMutex);
+        m_completedJobSet.insert(jobId);
+        bthread_mutex_unlock(&m_waitMutex);
     }
-
-    // 验证状态只能是终态
-    if (state == JobState::kRunning) {
-        WARNLOG("SetJobResult: cannot set to kRunning: %s", jobId.c_str());
-        return;
-    }
-
-    job.state = state;
-    job.result = result;
-    job.message = message;
-
-    INFOLOG("Job completed: id=%s, state=%s", jobId.c_str(), JobStateToString(state));
+    bthread_cond_broadcast(&m_waitCond);
 }
 
 // ==================== Worker 操作 ====================
@@ -278,6 +301,11 @@ void JobRuntime::UnregisterWorker(
     response->set_code(0);
     response->set_message("ok");
     INFOLOG("Worker unregistered: endpoint=%s", endpoint.c_str());
+}
+
+size_t JobRuntime::GetWorkerCount() const {
+    std::lock_guard<bthread_mutex_t> lock(m_workerFileMutex);
+    return m_workerAlgorithms.size();
 }
 
 // ==================== Worker 文件管理 ====================
@@ -502,6 +530,92 @@ void JobRuntime::RemoveWorkerFromAlgorithmFiles(const std::string& endpoint) {
         INFOLOG("Worker removed from algorithm list: algo=%s, endpoint=%s",
                 algo.c_str(), endpoint.c_str());
     }
+}
+
+// ==================== 作业淘汰 ====================
+
+void JobRuntime::SetMaxCompletedJobs(size_t maxJobs) {
+    bthread::RWLockWrGuard lock(m_jobRwMutex);
+    m_maxCompletedJobs = maxJobs;
+    EvictCompletedJobsInternal();
+}
+
+size_t JobRuntime::GetCompletedJobCount() const {
+    bthread::RWLockRdGuard lock(m_jobRwMutex);
+    return m_completedJobIds.size();
+}
+
+size_t JobRuntime::GetJobCount() const {
+    bthread::RWLockRdGuard lock(m_jobRwMutex);
+    return m_jobMap.size();
+}
+
+void JobRuntime::EvictCompletedJobs() {
+    bthread::RWLockWrGuard lock(m_jobRwMutex);
+    EvictCompletedJobsInternal();
+}
+
+void JobRuntime::EvictCompletedJobsInternal() {
+    // m_maxCompletedJobs == 0 表示不限制
+    if (m_maxCompletedJobs == 0) {
+        return;
+    }
+
+    while (m_completedJobIds.size() > m_maxCompletedJobs) {
+        std::string evictId = m_completedJobIds.front();
+        m_completedJobIds.pop_front();
+
+        auto it = m_jobMap.find(evictId);
+        if (it != m_jobMap.end()) {
+            // 仅淘汰已完成的作业，跳过仍在运行的
+            if (IsJobTerminal(it->second.state)) {
+                m_jobMap.erase(it);
+                DBGLOG("Evicted completed job: id=%s", evictId.c_str());
+            }
+        }
+
+        // 同步清理等待通知集合
+        m_completedJobSet.erase(evictId);
+    }
+}
+
+// ==================== 作业等待 ====================
+
+bool JobRuntime::WaitForJobCompletion(const std::string& jobId, int64_t timeoutMs) {
+    // 先快速检查：作业是否已完成
+    {
+        bthread_mutex_lock(&m_waitMutex);
+        if (m_completedJobSet.count(jobId)) {
+            bthread_mutex_unlock(&m_waitMutex);
+            return true;
+        }
+        bthread_mutex_unlock(&m_waitMutex);
+    }
+
+    if (timeoutMs <= 0) {
+        return false;
+    }
+
+    // 计算绝对超时时间
+    struct timespec abstime;
+    clock_gettime(CLOCK_REALTIME, &abstime);
+    abstime.tv_sec += timeoutMs / 1000;
+    abstime.tv_nsec += (timeoutMs % 1000) * 1000000;
+    if (abstime.tv_nsec >= 1000000000L) {
+        abstime.tv_sec += 1;
+        abstime.tv_nsec -= 1000000000L;
+    }
+
+    bthread_mutex_lock(&m_waitMutex);
+    while (!m_completedJobSet.count(jobId)) {
+        int rc = bthread_cond_timedwait(&m_waitCond, &m_waitMutex, &abstime);
+        if (rc == ETIMEDOUT) {
+            bthread_mutex_unlock(&m_waitMutex);
+            return false;
+        }
+    }
+    bthread_mutex_unlock(&m_waitMutex);
+    return true;
 }
 
 }  // namespace dcp

@@ -7,16 +7,17 @@
  * @section master_service_impl_layout 实现分段（与源内 // === 标记对应）
  *
  * - gflags / 构造与析构：输出目录、Channel 选项、析构时等待进行中的 bthread。
- * - Channel 初始化：对 workers.list 使用 file:// 命名服务与连接池、熔断、健康检查。
  * - 作业分发：从 JobRuntime 取 Worker，经 brpc 调用 Worker 上 WorkerService::ExecuteJob。
  * - 核心业务逻辑：Submit/Calculate/Query 等与 JobRuntime、落盘路径协作。
  * - WorkerSchedulerApi：RegisterWorker / UnregisterWorker 委托 JobRuntime 更新注册表与列表文件。
  * - RPC 接口实现：与 HTTP 共用同一套 protobuf 消息时，经 json2pb 或原生 RPC 进入上述逻辑。
  *
- * @section master_service_impl_entry 入口区分
+ * @section master_service_impl_unified 统一执行路径
  *
- * 北向 HTTP 经 brpc RESTful 映射到同名 RPC；南向 Worker 相关调用亦走 MasterHttpService。
- * 对 Worker 的下发使用独立 Channel（InitChannel），与 HTTP 监听共存于同一进程。
+ * 两种运行模式（单机/分布式）均通过 JobExecutor 抽象统一执行路径：
+ * - 单机模式：StandaloneApp 注入 LocalJobExecutor
+ * - 分布式模式：Init 时自动创建 RpcJobExecutor
+ * JobRoutine 中不再有 if/else 分支，统一调用 m_executor->Execute()。
  */
 
 #include "MasterServiceImpl.h"
@@ -27,7 +28,7 @@
 
 #include <gflags/gflags.h>
 #include <bthread/bthread.h>
-#include <brpc/channel.h>
+#include <butil/time.h>
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 #include <brpc/http_status_code.h>
@@ -36,6 +37,8 @@
 #include "model/JobModel.h"
 #include "utils/log.h"
 #include "executor/LocalJobExecutor.h"
+#include "executor/RpcJobExecutor.h"
+#include "metrics/Metrics.h"
 
 namespace dcp {
 
@@ -78,6 +81,7 @@ DEFINE_int32(channel_connect_timeout_ms, 3000, "Dispatch channel connect timeout
 DEFINE_int32(channel_timeout_ms, 120000, "Dispatch channel RPC timeout (ms)");
 DEFINE_int32(channel_max_retry, 3, "Dispatch channel max retry count");
 DEFINE_int32(calculate_timeout_ms, 120000, "Calculate sync wait timeout (ms)");
+DEFINE_int32(max_completed_jobs, 1000, "Maximum completed jobs to keep in memory (0=unlimited)");
 
 // ==================== 构造/析构 ====================
 
@@ -92,7 +96,7 @@ MasterServiceImpl::MasterServiceImpl()
 
 MasterServiceImpl::MasterServiceImpl(const DispatchChannelOptions& channelOpts)
     : m_jobRuntime(std::make_unique<JobRuntime>()),
-      m_channelOpts(channelOpts),
+      m_channelManager(std::make_unique<DispatchChannelManager>(channelOpts, m_jobRuntime.get())),
       m_resultCleanup(FLAGS_master_output_dir, FLAGS_master_retention_hours) {}
 
 void MasterServiceImpl::SetExecutor(std::unique_ptr<JobExecutor> executor) {
@@ -116,16 +120,28 @@ bool MasterServiceImpl::Init(const std::string& workerListPath) {
         return false;
     }
 
-    // 本地模式下不需要初始化 RPC Channel
+    // 设置已完成作业淘汰上限
+    m_jobRuntime->SetMaxCompletedJobs(static_cast<size_t>(FLAGS_max_completed_jobs));
+
+    // 单机模式（已通过 SetExecutor 注入 LocalJobExecutor）：不需要初始化 RPC Channel
     if (m_runMode == RunMode::kStandalone) {
         INFOLOG("MasterServiceImpl started in STANDALONE mode (local execution, no RPC)");
         return true;
     }
 
-    if (!InitChannel(workerListPath, "rr", m_channelOpts)) {
+    // 分布式模式：初始化 Channel 并创建 RpcJobExecutor
+    if (!m_channelManager->InitDefaultChannel(workerListPath, "rr")) {
         ERRLOG("Failed to initialize dispatch channel");
         return false;
     }
+
+    // 创建 RpcJobExecutor，通过 ChannelProvider 回调获取 Channel
+    auto rpcExecutor = std::make_unique<RpcJobExecutor>(
+        [this](const std::string& algo) -> brpc::Channel* {
+            return m_channelManager->GetChannelForAlgorithm(algo);
+        });
+    SetExecutor(std::move(rpcExecutor));
+
     INFOLOG("MasterServiceImpl started in DISTRIBUTED mode (RPC dispatch to Workers)");
     return true;
 }
@@ -144,67 +160,24 @@ MasterServiceImpl::~MasterServiceImpl() {
     INFOLOG("MasterServiceImpl stopped");
 }
 
-// ==================== Channel 初始化 ====================
-
-bool MasterServiceImpl::InitChannel(const std::string& workerFile, const std::string& loadBalancer,
-                                    const DispatchChannelOptions& opts) {
-    m_defaultChannel = std::make_unique<brpc::Channel>();
-    brpc::ChannelOptions options;
-    options.connection_type = brpc::CONNECTION_TYPE_POOLED;
-    options.hc_option.health_check_path = "/health";
-    options.enable_circuit_breaker = true;
-    options.connect_timeout_ms = opts.connectTimeoutMs;
-    options.timeout_ms = opts.timeoutMs;
-    options.max_retry = opts.maxRetry;
-
-    std::string namingService = "file://" + workerFile;
-    if (m_defaultChannel->Init(namingService.c_str(), loadBalancer.c_str(), &options) != 0) {
-        ERRLOG("Failed to init dispatch channel: %s", namingService.c_str());
-        return false;
-    }
-    INFOLOG("Dispatch channel initialized: naming_service=%s, load_balancer=%s",
-            namingService.c_str(), loadBalancer.c_str());
-    return true;
-}
-
-bool MasterServiceImpl::EnsureAlgorithmChannel(const std::string& algorithm) {
-    if (m_algorithmChannels.count(algorithm)) return true;
-
-    std::string listPath = m_jobRuntime->GetAlgorithmListPath(algorithm);
-    if (!std::filesystem::exists(listPath)) return false;
-
-    auto channel = std::make_unique<brpc::Channel>();
-    brpc::ChannelOptions options;
-    options.connection_type = brpc::CONNECTION_TYPE_POOLED;
-    options.hc_option.health_check_path = "/health";
-    options.enable_circuit_breaker = true;
-    options.connect_timeout_ms = m_channelOpts.connectTimeoutMs;
-    options.timeout_ms = m_channelOpts.timeoutMs;
-    options.max_retry = m_channelOpts.maxRetry;
-
-    std::string namingService = "file://" + listPath;
-    if (channel->Init(namingService.c_str(), "rr", &options) != 0) {
-        ERRLOG("Failed to init algorithm channel: %s", namingService.c_str());
-        return false;
-    }
-    INFOLOG("Algorithm channel initialized: algorithm=%s, naming_service=%s",
-            algorithm.c_str(), namingService.c_str());
-    m_algorithmChannels[algorithm] = std::move(channel);
-    return true;
-}
-
-brpc::Channel* MasterServiceImpl::GetChannelForAlgorithm(const std::string& algorithm) {
-    auto it = m_algorithmChannels.find(algorithm);
-    if (it != m_algorithmChannels.end()) {
-        return it->second.get();
-    }
-    if (EnsureAlgorithmChannel(algorithm)) {
-        return m_algorithmChannels[algorithm].get();
-    }
-    return m_defaultChannel.get();
-}
-
 // ==================== 作业分发 ====================
+
+void MasterServiceImpl::DispatchJobAsync(const std::string& jobId) {
+    auto* ctx = new JobDispatchCtx;
+    ctx->jobId = jobId;
+    ctx->payloadJson = m_jobRuntime->GetJobPayload(jobId);
+    ctx->algorithm = m_jobRuntime->GetJobAlgorithm(jobId);
+    ctx->outputDir = m_outputDir.empty() ? FLAGS_master_output_dir : m_outputDir;
+    ctx->self = this;
+
+    bthread_t tid;
+    m_runningBthreads.fetch_add(1);
+    if (bthread_start_background(&tid, nullptr, &MasterServiceImpl::JobRoutine, ctx) != 0) {
+        m_runningBthreads.fetch_sub(1);
+        delete ctx;
+        m_jobRuntime->SetJobResult(jobId, JobState::kFailed, "", "failed to start dispatch bthread");
+    }
+}
 
 void* MasterServiceImpl::JobRoutine(void* arg) {
     std::unique_ptr<JobDispatchCtx> ctx(static_cast<JobDispatchCtx*>(arg));
@@ -212,59 +185,32 @@ void* MasterServiceImpl::JobRoutine(void* arg) {
         return nullptr;
     }
 
+    int64_t startTimeMs = butil::gettimeofday_ms();
+
+    // 统一执行路径：通过 JobExecutor 抽象调用（单机/分布式无分支）
     bool ok = false;
     std::string resultData;
     std::string resultFilename;
     bool hasFilename = false;
     std::string errorMsg;
 
-    // 检查是否使用本地执行器
-    if (ctx->self->m_executor) {
-        // 本地执行模式
-        JobExecutionResult execResult;
-        std::string outputDir = ctx->self->m_outputDir.empty() 
-            ? FLAGS_master_output_dir : ctx->self->m_outputDir;
-        ok = ctx->self->m_executor->Execute(
-            ctx->jobId, ctx->algorithm, ctx->payloadJson,
-            outputDir, &execResult);
+    JobExecutionResult execResult;
+    ok = ctx->self->m_executor->Execute(
+        ctx->jobId, ctx->algorithm, ctx->payloadJson,
+        ctx->outputDir, &execResult);
 
-        if (ok && execResult.success) {
-            resultData = execResult.resultData;
-            resultFilename = execResult.resultFilename;
-            hasFilename = execResult.hasFilename;
-        } else {
-            errorMsg = execResult.message;
-        }
+    if (ok && execResult.success) {
+        resultData = execResult.resultData;
+        resultFilename = execResult.resultFilename;
+        hasFilename = execResult.hasFilename;
     } else {
-        // RPC 分布式模式
-        brpc::Controller cntl;
-        dcp::v1::ExecuteJobRequest req;
-        dcp::v1::ExecuteJobResponse resp;
-        req.set_job_id(ctx->jobId);
-        req.set_payload_json(ctx->payloadJson);
-        req.set_algorithm(ctx->algorithm);
-
-        dcp::v1::WorkerService_Stub stub(ctx->channel);
-        stub.ExecuteJob(&cntl, &req, &resp, nullptr);
-
-        ok = !cntl.Failed() && resp.success();
-        if (ok && !resp.result_data().empty()) {
-            resultData = resp.result_data();
-            if (resp.has_result_filename()) {
-                resultFilename = resp.result_filename();
-                hasFilename = true;
-            }
-        } else if (!ok) {
-            errorMsg = cntl.Failed() ? cntl.ErrorText() : resp.message();
-        }
+        errorMsg = execResult.message;
     }
 
     // 处理结果
-    std::string outputDir = ctx->self->m_outputDir.empty() 
-        ? FLAGS_master_output_dir : ctx->self->m_outputDir;
     if (ok && hasFilename) {
         // 落盘
-        std::string dir = outputDir + "/" + ctx->jobId;
+        std::string dir = ctx->outputDir + "/" + ctx->jobId;
         std::filesystem::create_directories(dir);
         std::string resultRef = dir + "/" + resultFilename;
 
@@ -279,7 +225,26 @@ void* MasterServiceImpl::JobRoutine(void* arg) {
         ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kData, resultData, "ok");
     } else if (!ok) {
         ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed, "", errorMsg);
+    } else {
+        // ok=true 但 success=false：业务层失败
+        ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed, "", errorMsg);
     }
+
+    // 记录指标
+    int64_t elapsedMs = butil::gettimeofday_ms() - startTimeMs;
+    metrics::jobLatency << elapsedMs;
+    bool isSuccess = (ok && execResult.success);
+    if (isSuccess) {
+        metrics::jobSucceeded << 1;
+    } else {
+        metrics::jobFailed << 1;
+        if (!ok) {
+            metrics::dispatchRpcFailed << 1;
+        }
+    }
+    metrics::jobRunningCount.set_value(
+        static_cast<int64_t>(ctx->self->m_jobRuntime->GetJobCount()) -
+        static_cast<int64_t>(ctx->self->m_jobRuntime->GetCompletedJobCount()));
 
     ctx->self->m_runningBthreads.fetch_sub(1);
     return nullptr;
@@ -323,21 +288,14 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
         return;
     }
 
-    const std::string& jobId = response->job_id();
-    auto* ctx = new JobDispatchCtx;
-    ctx->jobId = jobId;
-    ctx->payloadJson = m_jobRuntime->GetJobPayload(jobId);
-    ctx->algorithm = m_jobRuntime->GetJobAlgorithm(jobId);
-    ctx->channel = m_executor ? nullptr : GetChannelForAlgorithm(ctx->algorithm);
-    ctx->self = this;
+    // 异步分发
+    DispatchJobAsync(response->job_id());
 
-    bthread_t tid;
-    m_runningBthreads.fetch_add(1);
-    if (bthread_start_background(&tid, nullptr, &MasterServiceImpl::JobRoutine, ctx) != 0) {
-        m_runningBthreads.fetch_sub(1);
-        delete ctx;
-        m_jobRuntime->SetJobResult(jobId, JobState::kFailed, "", "failed to start dispatch bthread");
-    }
+    // 记录指标
+    metrics::jobSubmitted << 1;
+    metrics::jobRunningCount.set_value(
+        static_cast<int64_t>(m_jobRuntime->GetJobCount()) -
+        static_cast<int64_t>(m_jobRuntime->GetCompletedJobCount()));
 }
 
 // ==================== WorkerSchedulerApi 实现 ====================
@@ -354,8 +312,9 @@ void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& req
     if (response->code() == 0) {
         // Create per-algorithm channels for newly registered algorithms
         for (int i = 0; i < request.supported_algorithms_size(); ++i) {
-            EnsureAlgorithmChannel(request.supported_algorithms(i));
+            m_channelManager->EnsureAlgorithmChannel(request.supported_algorithms(i));
         }
+        metrics::workerCount.set_value(static_cast<int64_t>(m_jobRuntime->GetWorkerCount()));
     }
 }
 
@@ -367,6 +326,9 @@ void MasterServiceImpl::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest&
         return;
     }
     m_jobRuntime->UnregisterWorker(request, response);
+    if (response->code() == 0) {
+        metrics::workerCount.set_value(static_cast<int64_t>(m_jobRuntime->GetWorkerCount()));
+    }
     INFOLOG("Worker unregistered: endpoint=%s", request.endpoint().c_str());
 }
 
@@ -472,43 +434,21 @@ void MasterServiceImpl::Calculate(
     }
 
     std::string jobId = submitResp.job_id();
-    auto* ctx = new JobDispatchCtx;
-    ctx->jobId = jobId;
-    ctx->payloadJson = m_jobRuntime->GetJobPayload(jobId);
-    ctx->algorithm = m_jobRuntime->GetJobAlgorithm(jobId);
-    ctx->channel = m_executor ? nullptr : GetChannelForAlgorithm(ctx->algorithm);
-    ctx->self = this;
 
-    bthread_t tid;
-    m_runningBthreads.fetch_add(1);
-    if (bthread_start_background(&tid, nullptr, &MasterServiceImpl::JobRoutine, ctx) != 0) {
-        m_runningBthreads.fetch_sub(1);
-        delete ctx;
-        m_jobRuntime->SetJobResult(jobId, JobState::kFailed, "", "failed to start dispatch bthread");
-    }
+    // 异步分发
+    DispatchJobAsync(jobId);
 
-    // 等待完成
-    int64_t deadlineMs = FLAGS_calculate_timeout_ms;
-    int64_t elapsedMs = 0;
-    const int64_t pollIntervalMs = 50;
-    dcp::v1::QueryJobResponse queryResp;
+    // 等待完成（条件变量替代轮询）
+    bool completed = m_jobRuntime->WaitForJobCompletion(jobId, FLAGS_calculate_timeout_ms);
 
-    while (elapsedMs < deadlineMs) {
-        m_jobRuntime->QueryJob(jobId, &queryResp);
-        std::string st = queryResp.status();
-        if (st == "SUCCESS" || st == "FAILED") {
-            break;
-        }
-        bthread_usleep(pollIntervalMs * 1000);
-        elapsedMs += pollIntervalMs;
-    }
-
-    if (elapsedMs >= deadlineMs) {
+    if (!completed) {
         response->set_code(static_cast<int>(ErrorCode::kTimeout));
         response->set_message("calculate timeout");
         response->set_job_id(jobId);
         response->set_status("TIMEOUT");
     } else {
+        dcp::v1::QueryJobResponse queryResp;
+        m_jobRuntime->QueryJob(jobId, &queryResp);
         response->set_code(queryResp.code());
         response->set_message(queryResp.message());
         response->set_job_id(jobId);
@@ -539,6 +479,9 @@ void MasterServiceImpl::CleanupResults(
     // Perform result cleanup
     const int deletedCount = m_resultCleanup.Cleanup();
     const uint64_t totalSize = m_resultCleanup.GetTotalSize();
+
+    // 同时淘汰内存中超出上限的已完成作业
+    m_jobRuntime->EvictCompletedJobs();
 
     response->set_success(true);
     response->set_deleted_count(deletedCount);
@@ -608,16 +551,16 @@ void MasterServiceImpl::ListAlgorithms(
     response->set_code(0);
     response->set_message("ok");
 
-    // 本地模式使用 executor 返回算法列表
-    if (m_executor) {
-        auto algorithms = m_executor->ListAlgorithms();
-        for (const auto& name : algorithms) {
+    // 优先从 executor 获取算法列表（单机模式）
+    auto executorAlgorithms = m_executor ? m_executor->ListAlgorithms() : std::vector<std::string>{};
+    if (!executorAlgorithms.empty()) {
+        for (const auto& name : executorAlgorithms) {
             auto* info = response->add_algorithms();
             info->set_name(name);
             info->set_worker_count(1);
         }
     } else {
-        // 分布式模式使用 JobRuntime 返回
+        // 分布式模式从 JobRuntime 获取
         auto algorithms = m_jobRuntime->ListAlgorithms();
         for (const auto& pair : algorithms) {
             auto* info = response->add_algorithms();

@@ -35,10 +35,9 @@
  * @see dcp::WorkerApp
  */
 
-#include <iostream>
-
 #include <gflags/gflags.h>
 
+#include "utils/log.h"
 #include "WorkerApp.h"
 
 /// Master 地址，格式 "ip:port"，默认 "127.0.0.1:8710"
@@ -94,18 +93,18 @@ int main(int argc, char* argv[]) {
     // 步骤 4：创建并启动 WorkerApp
     dcp::WorkerApp app(options);
     if (!app.Start()) {
-        std::cerr << "[DCP] worker start failed. master=" << options.masterAddress
-                  << ", endpoint=" << options.workerEndpoint << std::endl;
+        ERRLOG("[DCP] worker start failed. master=%s, endpoint=%s",
+               options.masterAddress.c_str(), options.workerEndpoint.c_str());
         return 1;
     }
-    std::cout << "[DCP] worker started. master=" << options.masterAddress
-              << ", endpoint=" << options.workerEndpoint << std::endl;
+    INFOLOG("[DCP] worker started. master=%s, endpoint=%s",
+            options.masterAddress.c_str(), options.workerEndpoint.c_str());
 
     // 步骤 5：阻塞等待退出信号（SIGINT/SIGTERM）
     app.RunUntilAskedToQuit();
 
     // 步骤 6：停止 Worker 服务
     app.Stop();
-    std::cout << "[DCP] worker stopped." << std::endl;
+    INFOLOG("[DCP] worker stopped.");
     return 0;
 }

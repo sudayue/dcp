@@ -8,8 +8,6 @@
 
 #include "PluginRuntimeManager.h"
 
-#include <signal.h>
-
 #include <algorithm>
 #include <chrono>
 #include <thread>
@@ -29,13 +27,6 @@ constexpr int kPluginTransportErrorCode = 7001;
 constexpr int kPluginConnectTimeoutMs = 500;
 constexpr int kPluginRpcTimeoutMs = 1000;
 constexpr int kPluginRestartWaitMs = 100;
-
-bool IsProcessAlive(pid_t pid) {
-    if (pid <= 0) {
-        return false;
-    }
-    return kill(pid, 0) == 0;
-}
 
 std::vector<std::string> NormalizeAlgorithms(const std::vector<std::string>& algorithms) {
     std::vector<std::string> normalized;
@@ -334,7 +325,7 @@ bool PluginRuntimeManager::EnsureRuntimeHealthy(RuntimeState* runtime) {
     if (runtime->stopping) {
         return false;
     }
-    if (runtime->client != nullptr && IsProcessAlive(runtime->pid)) {
+    if (runtime->client != nullptr && PluginProcessLauncher::IsAlive(runtime->pid)) {
         return true;
     }
     lock.unlock();
@@ -349,7 +340,7 @@ bool PluginRuntimeManager::RestartRuntime(RuntimeState* runtime) {
     if (runtime->stopping) {
         return false;
     }
-    if (runtime->client != nullptr && IsProcessAlive(runtime->pid)) {
+    if (runtime->client != nullptr && PluginProcessLauncher::IsAlive(runtime->pid)) {
         return true;
     }
 

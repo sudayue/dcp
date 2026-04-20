@@ -155,4 +155,24 @@ void PluginProcessLauncher::Terminate(pid_t pid) {
     waitpid(pid, nullptr, 0);
 }
 
+bool PluginProcessLauncher::IsAlive(pid_t pid, int* status) {
+    if (pid <= 0) {
+        return false;
+    }
+    int ws = 0;
+    const pid_t rc = waitpid(pid, &ws, WNOHANG);
+    if (rc == pid) {
+        // 进程已退出，ws 包含退出状态
+        if (status) *status = ws;
+        return false;
+    }
+    if (rc == 0) {
+        // 进程仍在运行
+        return true;
+    }
+    // rc == -1: ECHILD (不是当前进程的子进程，或已回收)
+    if (status) *status = 0;
+    return false;
+}
+
 }  // namespace dcp
