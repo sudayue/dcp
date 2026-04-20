@@ -7,6 +7,7 @@
 
 #include "PluginManifest.h"
 
+#include <algorithm>
 #include <filesystem>
 
 #include <yaml-cpp/yaml.h>
@@ -70,6 +71,19 @@ bool ParseManifest(const std::filesystem::path& manifestPath,
 
 }  // namespace
 
+std::vector<std::string> NormalizeAlgorithms(const std::vector<std::string>& algorithms) {
+    std::vector<std::string> normalized;
+    normalized.reserve(algorithms.size());
+    for (const auto& algorithm : algorithms) {
+        if (!algorithm.empty()) {
+            normalized.push_back(algorithm);
+        }
+    }
+    std::sort(normalized.begin(), normalized.end());
+    normalized.erase(std::unique(normalized.begin(), normalized.end()), normalized.end());
+    return normalized;
+}
+
 bool LoadPluginManifest(const std::string& packageDir, PluginManifest* manifest, std::string* error) {
     if (manifest == nullptr || error == nullptr) return false;
 
@@ -91,6 +105,9 @@ bool LoadPluginManifest(const std::string& packageDir, PluginManifest* manifest,
         *error = "plugin entry not found: " + parsed.entryPath;
         return false;
     }
+
+    // 预规范化 algorithms，加载后即为有序去重状态，Handshake 对比时无需重复排序。
+    parsed.algorithms = NormalizeAlgorithms(parsed.algorithms);
 
     *manifest = parsed;
     return true;

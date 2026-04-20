@@ -28,11 +28,13 @@ public:
     /**
      * 启动插件可执行文件并等待其通过管道上报 endpoint。
      * @param entryPath 可执行文件绝对路径
+     * @param packageDir 插件包根目录（传递 --manifest_path 给子进程）
      * @param startupTimeoutMs 等待首行 endpoint 的超时
      * @param result 成功时写入 pid 与 endpoint
      * @param error 失败原因
      */
     static bool Launch(const std::string& entryPath,
+                       const std::string& packageDir,
                        int startupTimeoutMs,
                        LaunchResult* result,
                        std::string* error);

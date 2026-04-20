@@ -14,32 +14,18 @@
 
 #include <brpc/controller.h>
 
+#include "PluginConstants.h"
 #include "PluginProcessLauncher.h"
 #include "utils/log.h"
 
 namespace dcp {
 namespace {
 
-// 与 plugin.yaml protocol_version 及插件侧 Handshake 常量保持一致。
-constexpr int kPluginProtocolVersion = 1;
+// 超时与等待常量（协议版本与错误码见 PluginConstants.h）
 constexpr int kPluginHandshakeTimeoutMs = 3000;
-constexpr int kPluginTransportErrorCode = 7001;
 constexpr int kPluginConnectTimeoutMs = 500;
 constexpr int kPluginRpcTimeoutMs = 1000;
 constexpr int kPluginRestartWaitMs = 100;
-
-std::vector<std::string> NormalizeAlgorithms(const std::vector<std::string>& algorithms) {
-    std::vector<std::string> normalized;
-    normalized.reserve(algorithms.size());
-    for (const auto& algorithm : algorithms) {
-        if (!algorithm.empty()) {
-            normalized.push_back(algorithm);
-        }
-    }
-    std::sort(normalized.begin(), normalized.end());
-    normalized.erase(std::unique(normalized.begin(), normalized.end()), normalized.end());
-    return normalized;
-}
 
 }  // namespace
 
@@ -102,6 +88,12 @@ bool PluginRuntimeManager::LoadFromDirectory(const std::string& pluginRootDir) {
     m_stopping = false;
     m_runtimes = std::move(runtimes);
     m_algorithmIndex = std::move(algorithmIndex);
+    // 同步构建缓存列表，避免 ListAlgorithms 每次遍历 map
+    m_cachedAlgorithmList.clear();
+    m_cachedAlgorithmList.reserve(m_algorithmIndex.size());
+    for (const auto& [algorithm, _] : m_algorithmIndex) {
+        m_cachedAlgorithmList.push_back(algorithm);
+    }
     return !m_algorithmIndex.empty();
 }
 
@@ -113,6 +105,7 @@ void PluginRuntimeManager::StopAll() {
         runtimes = m_runtimes;
         m_runtimes.clear();
         m_algorithmIndex.clear();
+        m_cachedAlgorithmList.clear();
     }
 
     for (auto& runtime : runtimes) {
@@ -133,12 +126,7 @@ bool PluginRuntimeManager::HasAlgorithm(const std::string& algorithm) const {
 
 std::vector<std::string> PluginRuntimeManager::ListAlgorithms() const {
     std::lock_guard<std::mutex> lock(m_managerMutex);
-    std::vector<std::string> algorithms;
-    algorithms.reserve(m_algorithmIndex.size());
-    for (const auto& [algorithm, _] : m_algorithmIndex) {
-        algorithms.push_back(algorithm);
-    }
-    return algorithms;
+    return m_cachedAlgorithmList;
 }
 
 bool PluginRuntimeManager::Execute(const std::string& algorithm,
@@ -155,7 +143,7 @@ bool PluginRuntimeManager::Execute(const std::string& algorithm,
         std::lock_guard<std::mutex> lock(m_managerMutex);
         auto it = m_algorithmIndex.find(algorithm);
         if (it == m_algorithmIndex.end()) {
-            result->code = 404;
+            result->code = kPluginErrorUnknownAlgorithm;
             result->message = "unknown algorithm: " + algorithm;
             return false;
         }
@@ -163,7 +151,7 @@ bool PluginRuntimeManager::Execute(const std::string& algorithm,
     }
 
     if (!EnsureRuntimeHealthy(runtime.get())) {
-        result->code = kPluginTransportErrorCode;
+        result->code = kPluginErrorTransportError;
         result->message = "plugin runtime unavailable";
         return false;
     }
@@ -181,7 +169,7 @@ bool PluginRuntimeManager::Execute(const std::string& algorithm,
         cntl.set_timeout_ms(runtime->manifest.defaultTimeoutMs);
         client->stub->Execute(&cntl, &request, &response, nullptr);
         if (cntl.Failed()) {
-            result->code = kPluginTransportErrorCode;
+            result->code = kPluginErrorTransportError;
             result->message = cntl.ErrorText();
             return false;
         }
@@ -201,7 +189,7 @@ bool PluginRuntimeManager::Execute(const std::string& algorithm,
         client = runtime->client;
     }
     if (client == nullptr) {
-        result->code = kPluginTransportErrorCode;
+        result->code = kPluginErrorTransportError;
         result->message = "plugin runtime unavailable";
         return false;
     }
@@ -214,7 +202,7 @@ bool PluginRuntimeManager::Execute(const std::string& algorithm,
     WARNLOG("Plugin Execute failed: plugin=%s, err=%s",
             runtime->manifest.pluginId.c_str(), result->message.c_str());
     if (!RestartRuntime(runtime.get())) {
-        result->code = kPluginTransportErrorCode;
+        result->code = kPluginErrorTransportError;
         if (result->message.empty()) {
             result->message = "plugin runtime unavailable";
         }
@@ -226,14 +214,14 @@ bool PluginRuntimeManager::Execute(const std::string& algorithm,
         client = runtime->client;
     }
     if (client == nullptr) {
-        result->code = kPluginTransportErrorCode;
+        result->code = kPluginErrorTransportError;
         result->message = "plugin runtime unavailable";
         return false;
     }
     if (!invoke(client)) {
         WARNLOG("Plugin Execute failed after restart: plugin=%s, err=%s",
                 runtime->manifest.pluginId.c_str(), result->message.c_str());
-        result->code = kPluginTransportErrorCode;
+        result->code = kPluginErrorTransportError;
         return false;
     }
     return true;
@@ -261,6 +249,7 @@ bool PluginRuntimeManager::StartRuntimeLocked(RuntimeState* runtime) {
     PluginProcessLauncher::LaunchResult launchResult;
     std::string error;
     if (!PluginProcessLauncher::Launch(runtime->manifest.entryPath,
+                                       runtime->manifest.packageDir,
                                        kPluginHandshakeTimeoutMs,
                                        &launchResult,
                                        &error)) {
@@ -371,9 +360,9 @@ bool PluginRuntimeManager::ValidateHandshakeAlgorithms(
         responseAlgorithms.push_back(algorithm);
     }
 
-    const auto manifestAlgorithms = NormalizeAlgorithms(runtime->manifest.algorithms);
+    // manifest.algorithms 已在 LoadPluginManifest 时预规范化，仅对 handshake 响应侧做规范化。
     const auto handshakeAlgorithms = NormalizeAlgorithms(responseAlgorithms);
-    return manifestAlgorithms == handshakeAlgorithms;
+    return runtime->manifest.algorithms == handshakeAlgorithms;
 }
 
 }  // namespace dcp

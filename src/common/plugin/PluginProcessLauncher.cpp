@@ -3,7 +3,7 @@
  * @brief 插件进程拉起与回收辅助实现
  *
  * 子进程收到 --startup_notify_fd 后应将一行「ip:port」写入该 fd（参见各插件 main）；
- * 本侧 ReadPipeLine 读首行作为 brpc endpoint。
+ * 本侧 ReadFirstLine 读首行（遇到换行即停止）作为 brpc endpoint。
  */
 
 #include "PluginProcessLauncher.h"
@@ -25,23 +25,32 @@ extern char** environ;
 namespace dcp {
 namespace {
 
-std::string ReadPipeLine(int fd) {
-    std::string data;
-    char buf[256];
+/**
+ * 从管道读取第一行：遇到 '\n' 即停止，忽略后续数据。
+ * 协议约定子进程仅写入一行 endpoint，严格只读首行可防止意外多行输出干扰解析。
+ */
+std::string ReadFirstLine(int fd) {
+    std::string line;
+    char c = 0;
     while (true) {
-        const ssize_t n = read(fd, buf, sizeof(buf));
+        const ssize_t n = read(fd, &c, 1);
         if (n > 0) {
-            data.append(buf, static_cast<size_t>(n));
+            if (c == '\n') {
+                break;
+            }
+            line += c;
             continue;
         }
         if (n == 0 || (n < 0 && errno != EINTR)) {
             break;
         }
+        // n < 0 && errno == EINTR: 被信号中断，继续读
     }
-    while (!data.empty() && (data.back() == '\n' || data.back() == '\r' || data.back() == '\0')) {
-        data.pop_back();
+    // trim 尾部 \r 或 \0
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\0')) {
+        line.pop_back();
     }
-    return data;
+    return line;
 }
 
 bool WaitForStartupMessage(int fd,
@@ -62,7 +71,7 @@ bool WaitForStartupMessage(int fd,
         return false;
     }
 
-    *endpoint = ReadPipeLine(fd);
+    *endpoint = ReadFirstLine(fd);
     if (!endpoint->empty()) {
         return true;
     }
@@ -80,6 +89,7 @@ bool WaitForStartupMessage(int fd,
 }  // namespace
 
 bool PluginProcessLauncher::Launch(const std::string& entryPath,
+                                   const std::string& packageDir,
                                    int startupTimeoutMs,
                                    LaunchResult* result,
                                    std::string* error) {
@@ -106,6 +116,9 @@ bool PluginProcessLauncher::Launch(const std::string& entryPath,
     argsStorage.push_back(entryPath);
     argsStorage.push_back("--listen_endpoint=localhost:0");
     argsStorage.push_back("--startup_notify_fd=" + std::to_string(writeFd));
+    if (!packageDir.empty()) {
+        argsStorage.push_back("--manifest_path=" + packageDir);
+    }
 
     std::vector<char*> argv;
     argv.reserve(argsStorage.size() + 1);

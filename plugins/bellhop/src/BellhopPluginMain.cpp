@@ -16,12 +16,14 @@
 
 #include <brpc/server.h>
 #include <gflags/gflags.h>
+#include <yaml-cpp/yaml.h>
 
 #include "utils/log.h"
 #include "BellhopPluginService.h"
 
 DEFINE_string(listen_endpoint, "localhost:0", "Plugin service listen endpoint");
 DEFINE_int32(startup_notify_fd, -1, "FD used to report the actual listen endpoint");
+DEFINE_string(manifest_path, "", "Path to plugin.yaml directory");
 
 namespace {
 
@@ -62,8 +64,38 @@ bool IsDynamicEndpoint(std::string_view endpoint) {
 int main(int argc, char* argv[]) {
     gflags::ParseCommandLineFlags(&argc, &argv, true);
 
+    // 从 plugin.yaml 读取 manifest 数据，供 Handshake 返回
+    std::string pluginId;
+    std::string pluginVersion;
+    int protocolVersion = 1;
+    std::vector<std::string> algorithms;
+
+    if (!FLAGS_manifest_path.empty()) {
+        const std::string manifestFile = FLAGS_manifest_path + "/plugin.yaml";
+        try {
+            YAML::Node root = YAML::LoadFile(manifestFile);
+            if (root["plugin_id"]) pluginId = root["plugin_id"].as<std::string>();
+            if (root["plugin_version"]) pluginVersion = root["plugin_version"].as<std::string>();
+            if (root["protocol_version"]) protocolVersion = root["protocol_version"].as<int>();
+            if (root["algorithms"] && root["algorithms"].IsSequence()) {
+                for (const auto& node : root["algorithms"]) {
+                    algorithms.push_back(node.as<std::string>());
+                }
+            }
+        } catch (const std::exception& ex) {
+            ERRLOG("[DCP] failed to load plugin manifest %s: %s", manifestFile.c_str(), ex.what());
+            return 1;
+        }
+    }
+
+    if (pluginId.empty() || pluginVersion.empty() || algorithms.empty()) {
+        ERRLOG("[DCP] incomplete plugin manifest: id=%s version=%s algorithms=%zu",
+               pluginId.c_str(), pluginVersion.c_str(), algorithms.size());
+        return 1;
+    }
+
     brpc::Server server;
-    dcp::BellhopPluginServiceImpl service;
+    dcp::BellhopPluginServiceImpl service(pluginId, pluginVersion, protocolVersion, algorithms);
     if (server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("[DCP] failed to add bellhop plugin service");
         return 1;

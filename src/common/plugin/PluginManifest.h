@@ -55,6 +55,13 @@ struct PluginManifest {
 bool LoadPluginManifest(const std::string& packageDir, PluginManifest* manifest, std::string* error);
 
 /**
+ * 对算法名列表做规范化：去空、排序、去重。
+ * LoadPluginManifest 在解析成功后自动调用此函数对 algorithms 做规范化，
+ * 因此 manifest.algorithms 在加载后即为规范化状态，Handshake 对比时无需重复排序。
+ */
+std::vector<std::string> NormalizeAlgorithms(const std::vector<std::string>& algorithms);
+
+/**
  * 在 pluginRootDir 下发现所有插件包并加载其 plugin.yaml。
  * 布局两种：根目录直接放 plugin.yaml；或根下每个子目录一个包且含 plugin.yaml。
  * enabled==false 的包不加入结果；解析失败的包可将错误追加到 errors（若非空）。

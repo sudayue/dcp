@@ -14,8 +14,8 @@ target_include_directories(dcp_plugin_bellhop
         ${PROJECT_SOURCE_DIR}/src/common/plugin
 )
 
-# dcp_common：日志、plugin 运行时与生成的 plugin_runtime 桩；bellhop_core：算法库；gflags：入口参数。
-target_link_libraries(dcp_plugin_bellhop PRIVATE dcp_common bellhop_core dcp::gflags)
+# dcp_common：日志、plugin 运行时与生成的 plugin_runtime 桩；bellhop_core：算法库；gflags：入口参数；yaml-cpp：读取 plugin.yaml。
+target_link_libraries(dcp_plugin_bellhop PRIVATE dcp_common bellhop_core dcp::gflags dcp::yaml_cpp)
 
 # 与 plugin.yaml 中 entry: bin/dcp_plugin_bellhop 一致，使「包根/bin/可执行文件」路径成立。
 set_target_properties(dcp_plugin_bellhop PROPERTIES

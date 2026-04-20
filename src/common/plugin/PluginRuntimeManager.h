@@ -84,6 +84,8 @@ private:
     std::vector<std::shared_ptr<RuntimeState>> m_runtimes;
     /** 算法名 -> 拥有该算法的 RuntimeState */
     std::unordered_map<std::string, std::shared_ptr<RuntimeState>> m_algorithmIndex;
+    /** 缓存的算法名列表，在 LoadFromDirectory/StopAll 时更新，ListAlgorithms 直接返回副本 */
+    std::vector<std::string> m_cachedAlgorithmList;
 };
 
 }  // namespace dcp

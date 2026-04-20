@@ -4,6 +4,7 @@
  */
 
 #include "PluginRuntimeInProcess.h"
+#include "PluginConstants.h"
 #include "algorithm/AlgorithmRegistry.h"
 
 namespace dcp {
@@ -44,7 +45,7 @@ bool PluginRuntimeInProcess::Execute(const std::string& algorithm,
 
     const auto* info = AlgorithmRegistry::Instance().GetAlgorithm(algorithm);
     if (!info) {
-        result->code = 4004;
+        result->code = kPluginErrorUnknownAlgorithm;
         result->message = "unknown algorithm: " + algorithm;
         return false;
     }
@@ -55,7 +56,7 @@ bool PluginRuntimeInProcess::Execute(const std::string& algorithm,
     int rc = info->execute(payloadJson, outputDir, &outputPath, &outputFilename);
 
     if (rc != 0) {
-        result->code = 2001;
+        result->code = kPluginErrorBusinessError;
         result->message = "algorithm execute failed with code " + std::to_string(rc);
         return false;
     }
