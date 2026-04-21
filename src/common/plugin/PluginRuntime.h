@@ -9,24 +9,10 @@
 #include <string>
 #include <vector>
 
+#include <google/protobuf/message.h>
 #include "plugin_runtime.pb.h"
 
 namespace dcp {
-
-/**
- * Execute 调用的结果载体，与 PluginExecuteResponse 字段对齐。
- * code/message 为业务或传输层状态；resultType 与 resultData/resultPath/resultFilename
- * 的组合含义见 plugin_runtime.proto 中 PluginExecuteResponse。
- */
-struct PluginExecutionResult {
-    int code = 0;
-    std::string message;
-    dcp::plugin::v1::PluginResultType resultType =
-        dcp::plugin::v1::PLUGIN_RESULT_TYPE_UNSPECIFIED;
-    std::string resultData;
-    std::string resultPath;
-    std::string resultFilename;
-};
 
 /**
  * 插件运行时抽象：典型生命周期为
@@ -44,14 +30,15 @@ public:
     virtual bool HasAlgorithm(const std::string& algorithm) const = 0;
     virtual std::vector<std::string> ListAlgorithms() const = 0;
     /**
-     * 对指定算法执行一次计算；result 不可为 nullptr。
-     * 成功返回 true 时仍应检查 result->code 是否为业务成功。
+     * 对指定算法执行一次计算；response 不可为 nullptr。
+     * 成功返回 true 时仍应检查 response 中的 code 是否为业务成功。
+     *
+     * @param request 算法执行请求（实际类型 PluginExecuteRequest）
+     * @param response 算法执行响应（实际类型 PluginExecuteResponse）
+     * @return true RPC 传输完成（需检查 response），false 传输层失败
      */
-    virtual bool Execute(const std::string& algorithm,
-                         const std::string& requestId,
-                         const std::string& payloadJson,
-                         const std::string& outputDir,
-                         PluginExecutionResult* result) = 0;
+    virtual bool Execute(const google::protobuf::Message& request,
+                         google::protobuf::Message* response) = 0;
 };
 
 }  // namespace dcp

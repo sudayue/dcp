@@ -134,32 +134,35 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
         return;
     }
 
-    PluginExecutionResult result;
-    if (!m_pluginRuntime->Execute(algorithm,
-                                  request->job_id(),
-                                  request->payload_json(),
-                                  jobOutputDir.string(),
-                                  &result)) {
+    // 构造 PluginExecuteRequest（所有上下文参数内化到 Message）
+    dcp::plugin::v1::PluginExecuteRequest execRequest;
+    execRequest.set_request_id(request->job_id());
+    execRequest.set_algorithm(algorithm);
+    execRequest.set_payload_json(request->payload_json());
+    execRequest.set_output_dir(jobOutputDir.string());
+
+    dcp::plugin::v1::PluginExecuteResponse execResponse;
+    if (!m_pluginRuntime->Execute(execRequest, &execResponse)) {
         ERRLOG("Plugin transport failed: algorithm=%s, msg=%s",
-               algorithm.c_str(), result.message.c_str());
-        response->set_code(result.code == 0 ? 500 : result.code);
-        response->set_message(result.message.empty() ? "plugin runtime unavailable" : result.message);
+               algorithm.c_str(), execResponse.message().c_str());
+        response->set_code(execResponse.code() == 0 ? 500 : execResponse.code());
+        response->set_message(execResponse.message().empty() ? "plugin runtime unavailable" : execResponse.message());
         response->set_success(false);
         return;
     }
 
-    if (result.code != 0) {
+    if (execResponse.code() != 0) {
         ERRLOG("Plugin returned business error: algorithm=%s, code=%d, msg=%s",
-               algorithm.c_str(), result.code, result.message.c_str());
-        response->set_code(result.code);
-        response->set_message(result.message);
+               algorithm.c_str(), execResponse.code(), execResponse.message().c_str());
+        response->set_code(execResponse.code());
+        response->set_message(execResponse.message());
         response->set_success(false);
         return;
     }
 
-    if (result.resultType != dcp::plugin::v1::PLUGIN_RESULT_TYPE_JSON &&
-        result.resultType != dcp::plugin::v1::PLUGIN_RESULT_TYPE_TEXT &&
-        result.resultType != dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF) {
+    if (execResponse.result_type() != dcp::plugin::v1::PLUGIN_RESULT_TYPE_JSON &&
+        execResponse.result_type() != dcp::plugin::v1::PLUGIN_RESULT_TYPE_TEXT &&
+        execResponse.result_type() != dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF) {
         response->set_code(500);
         response->set_message("unsupported plugin result_type");
         response->set_success(false);
@@ -168,8 +171,8 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
 
     std::string responseData;
     std::string responseFilename;
-    if (result.resultType == dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF) {
-        if (result.resultPath.empty() || result.resultFilename.empty()) {
+    if (execResponse.result_type() == dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF) {
+        if (execResponse.result_path().empty() || execResponse.result_filename().empty()) {
             response->set_code(500);
             response->set_message("plugin file result missing path or filename");
             response->set_success(false);
@@ -177,7 +180,7 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
         }
 
         const auto canonicalOutputDir = SafeCanonical(jobOutputDir);
-        const auto canonicalResultPath = SafeCanonical(result.resultPath);
+        const auto canonicalResultPath = SafeCanonical(execResponse.result_path());
         std::error_code fileEc;
         if (!IsPathWithinDirectory(canonicalResultPath, canonicalOutputDir) ||
             !std::filesystem::is_regular_file(canonicalResultPath, fileEc) || fileEc) {
@@ -192,14 +195,14 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
             response->set_success(false);
             return;
         }
-        responseFilename = result.resultFilename;
+        responseFilename = execResponse.result_filename();
     } else {
-        responseData = result.resultData;
-        responseFilename = result.resultFilename;
+        responseData = execResponse.result_data();
+        responseFilename = execResponse.result_filename();
     }
 
     response->set_code(0);
-    response->set_message(result.message.empty() ? "ok" : result.message);
+    response->set_message(execResponse.message().empty() ? "ok" : execResponse.message());
     response->set_success(true);
     response->set_result_data(responseData);
     if (!responseFilename.empty()) {

@@ -66,18 +66,12 @@ public:
      *
      * 从 AlgorithmRegistry 查找算法并直接调用执行函数。
      *
-     * @param algorithm 算法名称
-     * @param requestId 请求 ID
-     * @param payloadJson 输入 JSON
-     * @param outputDir 输出目录
-     * @param result [out] 执行结果
-     * @return true 执行完成（需检查 result->code），false 找不到算法
+     * @param request 算法执行请求（实际类型 PluginExecuteRequest）
+     * @param response 算法执行响应（实际类型 PluginExecuteResponse）
+     * @return true 执行完成（需检查 response 中 code），false 找不到算法
      */
-    bool Execute(const std::string& algorithm,
-                 const std::string& requestId,
-                 const std::string& payloadJson,
-                 const std::string& outputDir,
-                 PluginExecutionResult* result) override;
+    bool Execute(const google::protobuf::Message& request,
+                 google::protobuf::Message* response) override;
 
 private:
     bool m_loaded = false;

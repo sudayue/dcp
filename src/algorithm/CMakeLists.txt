@@ -62,11 +62,13 @@ add_library(dcp_algorithm_registrations STATIC ${DCP_ALGORITHM_REGISTRATION_SOUR
 target_include_directories(dcp_algorithm_registrations
     PUBLIC
         ${PROJECT_SOURCE_DIR}/src/common
+        ${CMAKE_BINARY_DIR}/src/common  # protobuf 生成文件
 )
 
 target_link_libraries(dcp_algorithm_registrations
     PUBLIC
         bellhop_core
+        dcp_common
 )
 
 target_compile_options(dcp_algorithm_registrations PRIVATE -Wno-error)

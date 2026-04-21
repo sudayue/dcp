@@ -16,20 +16,10 @@
 #include <string>
 #include <vector>
 
-namespace dcp {
+#include <google/protobuf/message.h>
+#include "plugin_runtime.pb.h"
 
-/**
- * @struct JobExecutionResult
- * @brief 作业执行结果
- */
-struct JobExecutionResult {
-    int code = 0;               ///< 错误码，0 成功
-    std::string message;        ///< 错误消息或状态描述
-    bool success = false;       ///< 是否成功
-    std::string resultData;     ///< 结果数据（不落盘时）
-    std::string resultFilename; ///< 结果文件名（落盘时）
-    bool hasFilename = false;   ///< 是否有文件名（需要落盘）
-};
+namespace dcp {
 
 /**
  * @class JobExecutor
@@ -47,31 +37,20 @@ public:
     /**
      * @brief 执行作业
      *
-     * @param jobId 作业 ID
-     * @param algorithm 算法名称
-     * @param payloadJson 输入参数 JSON
-     * @param outputDir 输出目录
-     * @param result [out] 执行结果
-     * @return true 执行完成（需检查 result.code），false 执行失败
+     * @param request 算法执行请求（实际类型 PluginExecuteRequest）
+     * @param response 算法执行响应（实际类型 PluginExecuteResponse）
+     * @return true 执行完成（需检查 response），false 执行失败
      */
-    virtual bool Execute(const std::string& jobId,
-                         const std::string& algorithm,
-                         const std::string& payloadJson,
-                         const std::string& outputDir,
-                         JobExecutionResult* result) = 0;
+    virtual bool Execute(const google::protobuf::Message& request,
+                         google::protobuf::Message& response) = 0;
 
     /**
      * @brief 检查算法是否可用
-     *
-     * @param algorithm 算法名称
-     * @return true 算法可用
      */
     virtual bool HasAlgorithm(const std::string& algorithm) const = 0;
 
     /**
      * @brief 获取支持的算法列表
-     *
-     * @return 算法名称列表
      */
     virtual std::vector<std::string> ListAlgorithms() const = 0;
 };

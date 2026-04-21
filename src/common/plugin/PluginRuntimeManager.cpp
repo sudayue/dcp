@@ -129,57 +129,44 @@ std::vector<std::string> PluginRuntimeManager::ListAlgorithms() const {
     return m_cachedAlgorithmList;
 }
 
-bool PluginRuntimeManager::Execute(const std::string& algorithm,
-                                   const std::string& requestId,
-                                   const std::string& payloadJson,
-                                   const std::string& outputDir,
-                                   PluginExecutionResult* result) {
-    if (result == nullptr) {
+bool PluginRuntimeManager::Execute(const google::protobuf::Message& request,
+                                   google::protobuf::Message* response) {
+    if (response == nullptr) {
         return false;
     }
+
+    auto& req = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(request);
+    auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+
+    const std::string& algorithm = req.algorithm();
 
     std::shared_ptr<RuntimeState> runtime;
     {
         std::lock_guard<std::mutex> lock(m_managerMutex);
         auto it = m_algorithmIndex.find(algorithm);
         if (it == m_algorithmIndex.end()) {
-            result->code = kPluginErrorUnknownAlgorithm;
-            result->message = "unknown algorithm: " + algorithm;
+            resp->set_code(kPluginErrorUnknownAlgorithm);
+            resp->set_message("unknown algorithm: " + algorithm);
             return false;
         }
         runtime = it->second;
     }
 
     if (!EnsureRuntimeHealthy(runtime.get())) {
-        result->code = kPluginErrorTransportError;
-        result->message = "plugin runtime unavailable";
+        resp->set_code(kPluginErrorTransportError);
+        resp->set_message("plugin runtime unavailable");
         return false;
     }
 
     auto invoke = [&](const std::shared_ptr<RuntimeClient>& client) -> bool {
-        dcp::plugin::v1::PluginExecuteRequest request;
-        request.set_request_id(requestId);
-        request.set_algorithm(algorithm);
-        request.set_payload_json(payloadJson);
-        request.set_timeout_ms(runtime->manifest.defaultTimeoutMs);
-        request.set_output_dir(outputDir);
-
-        dcp::plugin::v1::PluginExecuteResponse response;
         brpc::Controller cntl;
         cntl.set_timeout_ms(runtime->manifest.defaultTimeoutMs);
-        client->stub->Execute(&cntl, &request, &response, nullptr);
+        client->stub->Execute(&cntl, &req, resp, nullptr);
         if (cntl.Failed()) {
-            result->code = kPluginErrorTransportError;
-            result->message = cntl.ErrorText();
+            resp->set_code(kPluginErrorTransportError);
+            resp->set_message(cntl.ErrorText());
             return false;
         }
-
-        result->code = response.code();
-        result->message = response.message();
-        result->resultType = response.result_type();
-        result->resultData = response.result_data();
-        result->resultPath = response.result_path();
-        result->resultFilename = response.result_filename();
         return true;
     };
 
@@ -189,8 +176,8 @@ bool PluginRuntimeManager::Execute(const std::string& algorithm,
         client = runtime->client;
     }
     if (client == nullptr) {
-        result->code = kPluginErrorTransportError;
-        result->message = "plugin runtime unavailable";
+        resp->set_code(kPluginErrorTransportError);
+        resp->set_message("plugin runtime unavailable");
         return false;
     }
 
@@ -200,11 +187,11 @@ bool PluginRuntimeManager::Execute(const std::string& algorithm,
 
     // 传输或 stub 失败：尝试重启子进程后重试一次 Execute。
     WARNLOG("Plugin Execute failed: plugin=%s, err=%s",
-            runtime->manifest.pluginId.c_str(), result->message.c_str());
+            runtime->manifest.pluginId.c_str(), resp->message().c_str());
     if (!RestartRuntime(runtime.get())) {
-        result->code = kPluginErrorTransportError;
-        if (result->message.empty()) {
-            result->message = "plugin runtime unavailable";
+        resp->set_code(kPluginErrorTransportError);
+        if (resp->message().empty()) {
+            resp->set_message("plugin runtime unavailable");
         }
         return false;
     }
@@ -214,14 +201,14 @@ bool PluginRuntimeManager::Execute(const std::string& algorithm,
         client = runtime->client;
     }
     if (client == nullptr) {
-        result->code = kPluginErrorTransportError;
-        result->message = "plugin runtime unavailable";
+        resp->set_code(kPluginErrorTransportError);
+        resp->set_message("plugin runtime unavailable");
         return false;
     }
     if (!invoke(client)) {
         WARNLOG("Plugin Execute failed after restart: plugin=%s, err=%s",
-                runtime->manifest.pluginId.c_str(), result->message.c_str());
-        result->code = kPluginErrorTransportError;
+                runtime->manifest.pluginId.c_str(), resp->message().c_str());
+        resp->set_code(kPluginErrorTransportError);
         return false;
     }
     return true;

@@ -32,11 +32,8 @@ public:
 
     ~LocalJobExecutor() override = default;
 
-    bool Execute(const std::string& jobId,
-                 const std::string& algorithm,
-                 const std::string& payloadJson,
-                 const std::string& outputDir,
-                 JobExecutionResult* result) override;
+    bool Execute(const google::protobuf::Message& request,
+                 google::protobuf::Message& response) override;
 
     bool HasAlgorithm(const std::string& algorithm) const override;
 

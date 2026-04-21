@@ -187,54 +187,53 @@ void* MasterServiceImpl::JobRoutine(void* arg) {
 
     int64_t startTimeMs = butil::gettimeofday_ms();
 
+    // 构造 PluginExecuteRequest（所有上下文参数内化到 Message）
+    dcp::plugin::v1::PluginExecuteRequest execRequest;
+    execRequest.set_request_id(ctx->jobId);
+    execRequest.set_algorithm(ctx->algorithm);
+    execRequest.set_payload_json(ctx->payloadJson);
+    execRequest.set_output_dir(ctx->outputDir);
+
     // 统一执行路径：通过 JobExecutor 抽象调用（单机/分布式无分支）
-    bool ok = false;
-    std::string resultData;
-    std::string resultFilename;
-    bool hasFilename = false;
-    std::string errorMsg;
+    dcp::plugin::v1::PluginExecuteResponse execResponse;
+    bool ok = ctx->self->m_executor->Execute(execRequest, execResponse);
 
-    JobExecutionResult execResult;
-    ok = ctx->self->m_executor->Execute(
-        ctx->jobId, ctx->algorithm, ctx->payloadJson,
-        ctx->outputDir, &execResult);
-
-    if (ok && execResult.success) {
-        resultData = execResult.resultData;
-        resultFilename = execResult.resultFilename;
-        hasFilename = execResult.hasFilename;
-    } else {
-        errorMsg = execResult.message;
-    }
+    bool isBusinessSuccess = ok && execResponse.code() == 0;
+    std::string errorMsg = execResponse.message();
 
     // 处理结果
-    if (ok && hasFilename) {
-        // 落盘
-        std::string dir = ctx->outputDir + "/" + ctx->jobId;
-        std::filesystem::create_directories(dir);
-        std::string resultRef = dir + "/" + resultFilename;
+    if (ok && isBusinessSuccess) {
+        if (execResponse.result_type() == dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF) {
+            // 落盘
+            const std::string& resultFilename = execResponse.result_filename();
+            const std::string& resultData = execResponse.result_data();
+            std::string dir = ctx->outputDir + "/" + ctx->jobId;
+            std::filesystem::create_directories(dir);
+            std::string resultRef = dir + "/" + resultFilename;
 
-        std::ofstream ofs(resultRef, std::ios::binary);
-        ofs.write(resultData.data(),
-                  static_cast<std::streamsize>(resultData.size()));
+            std::ofstream ofs(resultRef, std::ios::binary);
+            ofs.write(resultData.data(),
+                      static_cast<std::streamsize>(resultData.size()));
 
-        resultRef = std::filesystem::weakly_canonical(resultRef).string();
-        ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kRef, resultRef, "ok");
-    } else if (ok && !resultData.empty()) {
-        // 不落盘
-        ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kData, resultData, "ok");
+            resultRef = std::filesystem::weakly_canonical(resultRef).string();
+            ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kRef, resultRef, "ok");
+        } else if (!execResponse.result_data().empty()) {
+            // 不落盘（JSON/TEXT）
+            ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kData, execResponse.result_data(), "ok");
+        } else {
+            ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kData, "", "ok");
+        }
     } else if (!ok) {
         ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed, "", errorMsg);
     } else {
-        // ok=true 但 success=false：业务层失败
+        // ok=true 但 code!=0：业务层失败
         ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed, "", errorMsg);
     }
 
     // 记录指标
     int64_t elapsedMs = butil::gettimeofday_ms() - startTimeMs;
     metrics::jobLatency << elapsedMs;
-    bool isSuccess = (ok && execResult.success);
-    if (isSuccess) {
+    if (isBusinessSuccess) {
         metrics::jobSucceeded << 1;
     } else {
         metrics::jobFailed << 1;

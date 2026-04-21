@@ -15,22 +15,25 @@
 #include <unordered_map>
 #include <vector>
 
+#include <google/protobuf/message.h>
+#include "plugin_runtime.pb.h"
+
 namespace dcp {
 
 /**
  * @brief 算法执行函数签名
  *
- * @param payloadJson 输入参数 JSON 字符串
- * @param outputDir 输出目录
- * @param outputPath [out] 输出文件路径
- * @param outputFilename [out] 输出文件名
+ * 统一使用 protobuf Message 作为入参和出参，所有上下文参数（如 outputDir、
+ * jobId）内化到 PluginExecuteRequest，所有结果（如 result_path、result_filename）
+ * 内化到 PluginExecuteResponse。实现内通过 downcast 读写具体字段。
+ *
+ * @param request 算法执行请求（实际类型 PluginExecuteRequest）
+ * @param response 算法执行响应（实际类型 PluginExecuteResponse）
  * @return 0 成功，非零失败
  */
 using AlgorithmExecuteFunc = std::function<int(
-    const std::string& payloadJson,
-    const std::string& outputDir,
-    std::string* outputPath,
-    std::string* outputFilename
+    const google::protobuf::Message& request,
+    google::protobuf::Message* response
 )>;
 
 /**

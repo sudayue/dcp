@@ -28,42 +28,41 @@ public:
         return {"test-runtime"};
     }
 
-    bool Execute(const std::string& algorithm,
-                 const std::string& requestId,
-                 const std::string& payloadJson,
-                 const std::string& outputDir,
-                 PluginExecutionResult* result) override {
-        (void)requestId;
-        if (algorithm != "test-runtime") {
-            result->code = 404;
-            result->message = "unknown algorithm";
+    bool Execute(const google::protobuf::Message& request,
+                 google::protobuf::Message* response) override {
+        auto& req = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(request);
+        auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+
+        if (req.algorithm() != "test-runtime") {
+            resp->set_code(404);
+            resp->set_message("unknown algorithm");
             return false;
         }
-        if (payloadJson == R"({"mode":"transport_error"})") {
-            result->code = 7001;
-            result->message = "plugin runtime unavailable";
+        if (req.payload_json() == R"({"mode":"transport_error"})") {
+            resp->set_code(7001);
+            resp->set_message("plugin runtime unavailable");
             return false;
         }
-        if (payloadJson == R"({"mode":"business_error"})") {
-            result->code = 5001;
-            result->message = "business error";
+        if (req.payload_json() == R"({"mode":"business_error"})") {
+            resp->set_code(5001);
+            resp->set_message("business error");
             return true;
         }
-        if (payloadJson == R"({"mode":"file_ref"})") {
-            const auto resultPath = std::filesystem::path(outputDir) / "plugin-result.txt";
+        if (req.payload_json() == R"({"mode":"file_ref"})") {
+            const auto resultPath = std::filesystem::path(req.output_dir()) / "plugin-result.txt";
             std::ofstream(resultPath) << "hello file runtime";
-            result->code = 0;
-            result->message = "ok";
-            result->resultType = dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF;
-            result->resultPath = resultPath.string();
-            result->resultFilename = "plugin-result.txt";
+            resp->set_code(0);
+            resp->set_message("ok");
+            resp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
+            resp->set_result_path(resultPath.string());
+            resp->set_result_filename("plugin-result.txt");
             return true;
         }
-        result->code = 0;
-        result->message = "ok";
-        result->resultType = dcp::plugin::v1::PLUGIN_RESULT_TYPE_TEXT;
-        result->resultData = "hello runtime";
-        result->resultFilename = "result.txt";
+        resp->set_code(0);
+        resp->set_message("ok");
+        resp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_TEXT);
+        resp->set_result_data("hello runtime");
+        resp->set_result_filename("result.txt");
         return true;
     }
 };

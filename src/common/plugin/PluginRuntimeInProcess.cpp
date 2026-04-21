@@ -35,37 +35,28 @@ std::vector<std::string> PluginRuntimeInProcess::ListAlgorithms() const {
     return AlgorithmRegistry::Instance().ListAlgorithms();
 }
 
-bool PluginRuntimeInProcess::Execute(const std::string& algorithm,
-                                      const std::string& requestId,
-                                      const std::string& payloadJson,
-                                      const std::string& outputDir,
-                                      PluginExecutionResult* result) {
-    // requestId 在进程内模式下暂不使用，但保留参数以便日志追踪
-    (void)requestId;
+bool PluginRuntimeInProcess::Execute(const google::protobuf::Message& request,
+                                      google::protobuf::Message* response) {
+    auto& req = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(request);
+    auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+
+    const std::string& algorithm = req.algorithm();
 
     const auto* info = AlgorithmRegistry::Instance().GetAlgorithm(algorithm);
     if (!info) {
-        result->code = kPluginErrorUnknownAlgorithm;
-        result->message = "unknown algorithm: " + algorithm;
+        resp->set_code(kPluginErrorUnknownAlgorithm);
+        resp->set_message("unknown algorithm: " + algorithm);
         return false;
     }
 
-    std::string outputPath;
-    std::string outputFilename;
-
-    int rc = info->execute(payloadJson, outputDir, &outputPath, &outputFilename);
+    int rc = info->execute(request, response);
 
     if (rc != 0) {
-        result->code = kPluginErrorBusinessError;
-        result->message = "algorithm execute failed with code " + std::to_string(rc);
+        resp->set_code(kPluginErrorBusinessError);
+        resp->set_message("algorithm execute failed with code " + std::to_string(rc));
         return false;
     }
 
-    result->code = 0;
-    result->message = "ok";
-    result->resultType = dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF;
-    result->resultPath = outputPath;
-    result->resultFilename = outputFilename;
     return true;
 }
 

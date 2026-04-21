@@ -25,10 +25,14 @@ std::string GenerateRunId() {
     return oss.str();
 }
 
-int ExecuteBellhop(const std::string& payloadJson,
-                   const std::string& outputDir,
-                   std::string* outputPath,
-                   std::string* outputFilename) {
+int ExecuteBellhop(const google::protobuf::Message& request,
+                   google::protobuf::Message* response) {
+    auto& req = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(request);
+    auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+
+    const std::string& payloadJson = req.payload_json();
+    const std::string& outputDir = req.output_dir();
+
     std::string runId = GenerateRunId();
 
     // 创建输出目录
@@ -86,8 +90,11 @@ int ExecuteBellhop(const std::string& payloadJson,
         return -9;  // 缺少期望的输出文件
     }
 
-    *outputPath = tlPath.string();
-    *outputFilename = tlPath.filename().string();
+    resp->set_code(0);
+    resp->set_message("ok");
+    resp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
+    resp->set_result_path(tlPath.string());
+    resp->set_result_filename(tlPath.filename().string());
     return 0;
 }
 

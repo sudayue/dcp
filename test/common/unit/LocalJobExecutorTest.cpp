@@ -20,20 +20,21 @@ namespace dcp {
 namespace {
 
 // 成功执行的算法
-int SuccessExecute(const std::string& /*payloadJson*/,
-                    const std::string& outputDir,
-                    std::string* outputPath,
-                    std::string* outputFilename) {
-    *outputPath = outputDir + "/success.txt";
-    *outputFilename = "success.txt";
+int SuccessExecute(const google::protobuf::Message& request,
+                    google::protobuf::Message* response) {
+    auto& req = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(request);
+    auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+    resp->set_code(0);
+    resp->set_message("ok");
+    resp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
+    resp->set_result_path(req.output_dir() + "/success.txt");
+    resp->set_result_filename("success.txt");
     return 0;
 }
 
 // 失败执行的算法
-int FailExecute(const std::string& /*payloadJson*/,
-                 const std::string& /*outputDir*/,
-                 std::string* /*outputPath*/,
-                 std::string* /*outputFilename*/) {
+int FailExecute(const google::protobuf::Message& /*request*/,
+                 google::protobuf::Message* /*response*/) {
     return -1;
 }
 
@@ -99,49 +100,65 @@ TEST_F(LocalJobExecutorTest, ListAlgorithms_ReturnsRegistered) {
 // ==================== 执行测试 ====================
 
 TEST_F(LocalJobExecutorTest, Execute_Success) {
-    JobExecutionResult result;
-    bool executed = executor_->Execute(
-        "job-1", "success-algo", "{}", "/tmp", &result);
-    
+    dcp::plugin::v1::PluginExecuteRequest req;
+    req.set_request_id("job-1");
+    req.set_algorithm("success-algo");
+    req.set_payload_json("{}");
+    req.set_output_dir("/tmp");
+
+    dcp::plugin::v1::PluginExecuteResponse resp;
+    bool executed = executor_->Execute(req, resp);
+
     EXPECT_TRUE(executed);
-    EXPECT_TRUE(result.success);
-    EXPECT_EQ(result.code, 0);
-    EXPECT_TRUE(result.hasFilename);
-    EXPECT_EQ(result.resultFilename, "success.txt");
+    EXPECT_EQ(resp.code(), 0);
+    EXPECT_EQ(resp.result_filename(), "success.txt");
 }
 
 TEST_F(LocalJobExecutorTest, Execute_AlgorithmFailure) {
-    JobExecutionResult result;
-    bool executed = executor_->Execute(
-        "job-2", "fail-algo", "{}", "/tmp", &result);
+    dcp::plugin::v1::PluginExecuteRequest req;
+    req.set_request_id("job-2");
+    req.set_algorithm("fail-algo");
+    req.set_payload_json("{}");
+    req.set_output_dir("/tmp");
+
+    dcp::plugin::v1::PluginExecuteResponse resp;
+    bool executed = executor_->Execute(req, resp);
 
     EXPECT_FALSE(executed);  // 执行返回 false（算法执行失败）
-    EXPECT_FALSE(result.success);  // 业务也失败
-    EXPECT_NE(result.code, 0);
+    EXPECT_NE(resp.code(), 0);
 }
 
 TEST_F(LocalJobExecutorTest, Execute_UnknownAlgorithm) {
-    JobExecutionResult result;
-    bool executed = executor_->Execute(
-        "job-3", "unknown-algo", "{}", "/tmp", &result);
-    
+    dcp::plugin::v1::PluginExecuteRequest req;
+    req.set_request_id("job-3");
+    req.set_algorithm("unknown-algo");
+    req.set_payload_json("{}");
+    req.set_output_dir("/tmp");
+
+    dcp::plugin::v1::PluginExecuteResponse resp;
+    bool executed = executor_->Execute(req, resp);
+
     EXPECT_FALSE(executed);
-    EXPECT_FALSE(result.success);
-    EXPECT_EQ(result.code, 4004);
-    EXPECT_TRUE(result.message.find("unknown algorithm") != std::string::npos);
+    EXPECT_EQ(resp.code(), 4004);
+    EXPECT_TRUE(resp.message().find("unknown algorithm") != std::string::npos);
 }
 
 // ==================== 空指针测试 ====================
 
 TEST_F(LocalJobExecutorTest, Execute_NullRuntime) {
     LocalJobExecutor nullExecutor(nullptr);
-    
-    JobExecutionResult result;
-    bool executed = nullExecutor.Execute(
-        "job-4", "success-algo", "{}", "/tmp", &result);
-    
+
+    dcp::plugin::v1::PluginExecuteRequest req;
+    req.set_request_id("job-4");
+    req.set_algorithm("success-algo");
+    req.set_payload_json("{}");
+    req.set_output_dir("/tmp");
+
+    dcp::plugin::v1::PluginExecuteResponse resp;
+    bool executed = nullExecutor.Execute(req, resp);
+
     EXPECT_FALSE(executed);
-    EXPECT_EQ(result.code, 500);
+    EXPECT_EQ(resp.code(), 500);
 }
 
 TEST_F(LocalJobExecutorTest, HasAlgorithm_NullRuntime) {
@@ -160,18 +177,24 @@ TEST_F(LocalJobExecutorTest, ListAlgorithms_NullRuntime) {
 TEST_F(LocalJobExecutorTest, InterfaceContract) {
     // 验证 LocalJobExecutor 实现了 JobExecutor 接口
     JobExecutor* executor = executor_.get();
-    
+
     // HasAlgorithm 不抛异常
     EXPECT_NO_THROW(executor->HasAlgorithm("success-algo"));
-    
+
     // ListAlgorithms 返回有效结果
     auto algorithms = executor->ListAlgorithms();
     EXPECT_EQ(algorithms.size(), 2u);
-    
-    // Execute 填充 result 结构
-    JobExecutionResult result;
-    EXPECT_NO_THROW(executor->Execute("job-5", "success-algo", "{}", "/tmp", &result));
-    EXPECT_EQ(result.code, 0);
+
+    // Execute 填充 response
+    dcp::plugin::v1::PluginExecuteRequest req;
+    req.set_request_id("job-5");
+    req.set_algorithm("success-algo");
+    req.set_payload_json("{}");
+    req.set_output_dir("/tmp");
+
+    dcp::plugin::v1::PluginExecuteResponse resp;
+    EXPECT_NO_THROW(executor->Execute(req, resp));
+    EXPECT_EQ(resp.code(), 0);
 }
 
 }  // namespace

@@ -39,12 +39,13 @@ public:
     std::vector<std::string> ListAlgorithms() const override;
     /**
      * 先 EnsureRuntimeHealthy；brpc Execute 失败时尝试 RestartRuntime 后重试一次 Invoke。
+     *
+     * @param request 算法执行请求（实际类型 PluginExecuteRequest）
+     * @param response 算法执行响应（实际类型 PluginExecuteResponse）
+     * @return true RPC 传输完成（需检查 response），false 传输层失败
      */
-    bool Execute(const std::string& algorithm,
-                 const std::string& requestId,
-                 const std::string& payloadJson,
-                 const std::string& outputDir,
-                 PluginExecutionResult* result) override;
+    bool Execute(const google::protobuf::Message& request,
+                 google::protobuf::Message* response) override;
 
 private:
     struct RuntimeClient {

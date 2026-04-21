@@ -10,39 +10,25 @@ namespace dcp {
 LocalJobExecutor::LocalJobExecutor(PluginRuntime* runtime)
     : m_runtime(runtime) {}
 
-bool LocalJobExecutor::Execute(const std::string& jobId,
-                                const std::string& algorithm,
-                                const std::string& payloadJson,
-                                const std::string& outputDir,
-                                JobExecutionResult* result) {
+bool LocalJobExecutor::Execute(const google::protobuf::Message& request,
+                                google::protobuf::Message& response) {
+    auto& req = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(request);
+
     if (!m_runtime) {
-        result->code = 500;
-        result->message = "plugin runtime not initialized";
-        result->success = false;
+        auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(&response);
+        resp->set_code(500);
+        resp->set_message("plugin runtime not initialized");
         return false;
     }
 
-    if (!m_runtime->HasAlgorithm(algorithm)) {
-        result->code = 4004;
-        result->message = "unknown algorithm: " + algorithm;
-        result->success = false;
+    if (!m_runtime->HasAlgorithm(req.algorithm())) {
+        auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(&response);
+        resp->set_code(4004);
+        resp->set_message("unknown algorithm: " + req.algorithm());
         return false;
     }
 
-    PluginExecutionResult pluginResult;
-    bool executed = m_runtime->Execute(algorithm, jobId, payloadJson, outputDir, &pluginResult);
-
-    result->code = pluginResult.code;
-    result->message = pluginResult.message;
-    result->success = executed && pluginResult.code == 0;
-
-    if (result->success) {
-        result->resultFilename = pluginResult.resultFilename;
-        result->resultData = pluginResult.resultData;
-        result->hasFilename = !pluginResult.resultFilename.empty();
-    }
-
-    return executed;
+    return m_runtime->Execute(request, &response);
 }
 
 bool LocalJobExecutor::HasAlgorithm(const std::string& algorithm) const {

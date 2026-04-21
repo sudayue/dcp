@@ -30,37 +30,46 @@ namespace dcp {
 namespace {
 
 // 模拟不同负载的算法
-int QuickExecute(const std::string& /*payloadJson*/,
-                  const std::string& outputDir,
-                  std::string* outputPath,
-                  std::string* outputFilename) {
-    *outputPath = outputDir + "/quick.txt";
-    *outputFilename = "quick.txt";
+int QuickExecute(const google::protobuf::Message& request,
+                  google::protobuf::Message* response) {
+    auto& req = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(request);
+    auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+    resp->set_code(0);
+    resp->set_message("ok");
+    resp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
+    resp->set_result_path(req.output_dir() + "/quick.txt");
+    resp->set_result_filename("quick.txt");
     return 0;
 }
 
-int MediumExecute(const std::string& /*payloadJson*/,
-                   const std::string& outputDir,
-                   std::string* outputPath,
-                   std::string* outputFilename) {
+int MediumExecute(const google::protobuf::Message& request,
+                   google::protobuf::Message* response) {
+    auto& req = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(request);
+    auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    *outputPath = outputDir + "/medium.txt";
-    *outputFilename = "medium.txt";
+    resp->set_code(0);
+    resp->set_message("ok");
+    resp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
+    resp->set_result_path(req.output_dir() + "/medium.txt");
+    resp->set_result_filename("medium.txt");
     return 0;
 }
 
-int HeavyExecute(const std::string& /*payloadJson*/,
-                  const std::string& outputDir,
-                  std::string* outputPath,
-                  std::string* outputFilename) {
+int HeavyExecute(const google::protobuf::Message& request,
+                  google::protobuf::Message* response) {
+    auto& req = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(request);
+    auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
     // 分配一些内存来模拟真实工作负载
     std::vector<char> buffer(1024 * 1024);  // 1MB
     std::fill(buffer.begin(), buffer.end(), 'x');
 
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-    *outputPath = outputDir + "/heavy.txt";
-    *outputFilename = "heavy.txt";
+    resp->set_code(0);
+    resp->set_message("ok");
+    resp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
+    resp->set_result_path(req.output_dir() + "/heavy.txt");
+    resp->set_result_filename("heavy.txt");
     return 0;
 }
 
