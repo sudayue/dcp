@@ -28,41 +28,41 @@ public:
         return {"test-runtime"};
     }
 
-    bool Execute(const google::protobuf::Message& request,
+    bool Execute(const google::protobuf::Message* request,
                  google::protobuf::Message* response) override {
-        auto& req = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(request);
-        auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+        auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+        auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
 
-        if (req.algorithm() != "test-runtime") {
-            resp->set_code(404);
-            resp->set_message("unknown algorithm");
+        if (pluginReq.algorithm() != "test-runtime") {
+            pluginResp->set_code(404);
+            pluginResp->set_message("unknown algorithm");
             return false;
         }
-        if (req.payload_json() == R"({"mode":"transport_error"})") {
-            resp->set_code(7001);
-            resp->set_message("plugin runtime unavailable");
+        if (pluginReq.payload_json() == R"({"mode":"transport_error"})") {
+            pluginResp->set_code(7001);
+            pluginResp->set_message("plugin runtime unavailable");
             return false;
         }
-        if (req.payload_json() == R"({"mode":"business_error"})") {
-            resp->set_code(5001);
-            resp->set_message("business error");
+        if (pluginReq.payload_json() == R"({"mode":"business_error"})") {
+            pluginResp->set_code(5001);
+            pluginResp->set_message("business error");
             return true;
         }
-        if (req.payload_json() == R"({"mode":"file_ref"})") {
-            const auto resultPath = std::filesystem::path(req.output_dir()) / "plugin-result.txt";
+        if (pluginReq.payload_json() == R"({"mode":"file_ref"})") {
+            const auto resultPath = std::filesystem::path(pluginReq.output_dir()) / "plugin-result.txt";
             std::ofstream(resultPath) << "hello file runtime";
-            resp->set_code(0);
-            resp->set_message("ok");
-            resp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
-            resp->set_result_path(resultPath.string());
-            resp->set_result_filename("plugin-result.txt");
+            pluginResp->set_code(0);
+            pluginResp->set_message("ok");
+            pluginResp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
+            pluginResp->set_result_path(resultPath.string());
+            pluginResp->set_result_filename("plugin-result.txt");
             return true;
         }
-        resp->set_code(0);
-        resp->set_message("ok");
-        resp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_TEXT);
-        resp->set_result_data("hello runtime");
-        resp->set_result_filename("result.txt");
+        pluginResp->set_code(0);
+        pluginResp->set_message("ok");
+        pluginResp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_TEXT);
+        pluginResp->set_result_data("hello runtime");
+        pluginResp->set_result_filename("result.txt");
         return true;
     }
 };

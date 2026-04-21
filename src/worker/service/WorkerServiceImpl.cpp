@@ -142,7 +142,7 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
     execRequest.set_output_dir(jobOutputDir.string());
 
     dcp::plugin::v1::PluginExecuteResponse execResponse;
-    if (!m_pluginRuntime->Execute(execRequest, &execResponse)) {
+    if (!m_pluginRuntime->Execute(&execRequest, &execResponse)) {
         ERRLOG("Plugin transport failed: algorithm=%s, msg=%s",
                algorithm.c_str(), execResponse.message().c_str());
         response->set_code(execResponse.code() == 0 ? 500 : execResponse.code());

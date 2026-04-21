@@ -36,7 +36,7 @@ TEST(PluginRuntimeManagerTest, ExecuteReturnsBusinessErrorOnInvalidPayload) {
     req.set_output_dir(outputDir);
 
     dcp::plugin::v1::PluginExecuteResponse resp;
-    ASSERT_TRUE(manager.Execute(req, &resp));
+    ASSERT_TRUE(manager.Execute(&req, &resp));
     EXPECT_NE(resp.code(), 0);
     EXPECT_FALSE(resp.message().empty());
 
@@ -59,7 +59,7 @@ TEST(PluginRuntimeManagerTest, ExecuteReturnsFileReferenceOnSuccess) {
     req.set_output_dir(outputDir.string());
 
     dcp::plugin::v1::PluginExecuteResponse resp;
-    ASSERT_TRUE(manager.Execute(req, &resp));
+    ASSERT_TRUE(manager.Execute(&req, &resp));
     EXPECT_EQ(resp.code(), 0);
     EXPECT_EQ(resp.result_type(), dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
     EXPECT_FALSE(resp.result_path().empty());

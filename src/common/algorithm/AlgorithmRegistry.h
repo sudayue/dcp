@@ -10,12 +10,14 @@
 #define DCP_COMMON_ALGORITHM_ALGORITHM_REGISTRY_H
 
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include <google/protobuf/message.h>
+
 #include "plugin_runtime.pb.h"
 
 namespace dcp {
@@ -23,16 +25,17 @@ namespace dcp {
 /**
  * @brief 算法执行函数签名
  *
- * 统一使用 protobuf Message 作为入参和出参，所有上下文参数（如 outputDir、
+ * 统一使用 protobuf Message 指针作为入参和出参。所有上下文参数（如 outputDir、
  * jobId）内化到 PluginExecuteRequest，所有结果（如 result_path、result_filename）
  * 内化到 PluginExecuteResponse。实现内通过 downcast 读写具体字段。
+ * 若算法注册了自定义 CreateRequest/CreateResponse 工厂，可使用算法特定的 Message 子类。
  *
- * @param request 算法执行请求（实际类型 PluginExecuteRequest）
- * @param response 算法执行响应（实际类型 PluginExecuteResponse）
+ * @param request 算法执行请求（实际类型由 CreateRequest 工厂决定，默认 PluginExecuteRequest）
+ * @param response 算法执行响应（实际类型由 CreateResponse 工厂决定，默认 PluginExecuteResponse）
  * @return 0 成功，非零失败
  */
 using AlgorithmExecuteFunc = std::function<int(
-    const google::protobuf::Message& request,
+    const google::protobuf::Message* request,
     google::protobuf::Message* response
 )>;
 
@@ -43,6 +46,22 @@ struct AlgorithmInfo {
     std::string name;           ///< 算法名称，如 "bellhop-tl"
     std::string version;        ///< 算法版本
     AlgorithmExecuteFunc execute; ///< 执行函数
+
+    /**
+     * @brief 请求 Message 工厂，默认创建 PluginExecuteRequest
+     *
+     * 算法可注册自定义工厂以使用特定的 Message 子类，
+     * 如携带额外字段的自定义请求类型。
+     */
+    std::function<std::unique_ptr<google::protobuf::Message>()> CreateRequest;
+
+    /**
+     * @brief 响应 Message 工厂，默认创建 PluginExecuteResponse
+     *
+     * 算法可注册自定义工厂以使用特定的 Message 子类，
+     * 如携带额外字段的自定义响应类型。
+     */
+    std::function<std::unique_ptr<google::protobuf::Message>()> CreateResponse;
 };
 
 /**

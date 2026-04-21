@@ -20,20 +20,20 @@ namespace dcp {
 namespace {
 
 // 成功执行的算法
-int SuccessExecute(const google::protobuf::Message& request,
+int SuccessExecute(const google::protobuf::Message* request,
                     google::protobuf::Message* response) {
-    auto& req = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(request);
-    auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
-    resp->set_code(0);
-    resp->set_message("ok");
-    resp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
-    resp->set_result_path(req.output_dir() + "/success.txt");
-    resp->set_result_filename("success.txt");
+    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+    auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+    pluginResp->set_code(0);
+    pluginResp->set_message("ok");
+    pluginResp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
+    pluginResp->set_result_path(pluginReq.output_dir() + "/success.txt");
+    pluginResp->set_result_filename("success.txt");
     return 0;
 }
 
 // 失败执行的算法
-int FailExecute(const google::protobuf::Message& /*request*/,
+int FailExecute(const google::protobuf::Message* /*request*/,
                  google::protobuf::Message* /*response*/) {
     return -1;
 }
@@ -107,7 +107,7 @@ TEST_F(LocalJobExecutorTest, Execute_Success) {
     req.set_output_dir("/tmp");
 
     dcp::plugin::v1::PluginExecuteResponse resp;
-    bool executed = executor_->Execute(req, resp);
+    bool executed = executor_->Execute(&req, &resp);
 
     EXPECT_TRUE(executed);
     EXPECT_EQ(resp.code(), 0);
@@ -122,7 +122,7 @@ TEST_F(LocalJobExecutorTest, Execute_AlgorithmFailure) {
     req.set_output_dir("/tmp");
 
     dcp::plugin::v1::PluginExecuteResponse resp;
-    bool executed = executor_->Execute(req, resp);
+    bool executed = executor_->Execute(&req, &resp);
 
     EXPECT_FALSE(executed);  // 执行返回 false（算法执行失败）
     EXPECT_NE(resp.code(), 0);
@@ -136,7 +136,7 @@ TEST_F(LocalJobExecutorTest, Execute_UnknownAlgorithm) {
     req.set_output_dir("/tmp");
 
     dcp::plugin::v1::PluginExecuteResponse resp;
-    bool executed = executor_->Execute(req, resp);
+    bool executed = executor_->Execute(&req, &resp);
 
     EXPECT_FALSE(executed);
     EXPECT_EQ(resp.code(), 4004);
@@ -155,7 +155,7 @@ TEST_F(LocalJobExecutorTest, Execute_NullRuntime) {
     req.set_output_dir("/tmp");
 
     dcp::plugin::v1::PluginExecuteResponse resp;
-    bool executed = nullExecutor.Execute(req, resp);
+    bool executed = nullExecutor.Execute(&req, &resp);
 
     EXPECT_FALSE(executed);
     EXPECT_EQ(resp.code(), 500);
@@ -193,7 +193,7 @@ TEST_F(LocalJobExecutorTest, InterfaceContract) {
     req.set_output_dir("/tmp");
 
     dcp::plugin::v1::PluginExecuteResponse resp;
-    EXPECT_NO_THROW(executor->Execute(req, resp));
+    EXPECT_NO_THROW(executor->Execute(&req, &resp));
     EXPECT_EQ(resp.code(), 0);
 }
 

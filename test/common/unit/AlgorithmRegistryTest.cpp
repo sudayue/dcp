@@ -19,15 +19,15 @@ namespace dcp {
 namespace {
 
 // 测试用的算法执行函数
-int TestExecuteFunc(const google::protobuf::Message& request,
+int TestExecuteFunc(const google::protobuf::Message* request,
                      google::protobuf::Message* response) {
-    auto& req = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(request);
-    auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
-    resp->set_code(0);
-    resp->set_message("ok");
-    resp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
-    resp->set_result_path(req.output_dir() + "/test_result.txt");
-    resp->set_result_filename("test_result.txt");
+    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+    auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+    pluginResp->set_code(0);
+    pluginResp->set_message("ok");
+    pluginResp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
+    pluginResp->set_result_path(pluginReq.output_dir() + "/test_result.txt");
+    pluginResp->set_result_filename("test_result.txt");
     return 0;
 }
 
@@ -130,7 +130,7 @@ TEST_F(AlgorithmRegistryTest, ExecuteFunction_Works) {
     req.set_payload_json("{}");
     req.set_output_dir("/tmp");
     dcp::plugin::v1::PluginExecuteResponse resp;
-    int result = retrieved->execute(req, &resp);
+    int result = retrieved->execute(&req, &resp);
     EXPECT_EQ(result, 0);
     EXPECT_EQ(resp.result_path(), "/tmp/test_result.txt");
     EXPECT_EQ(resp.result_filename(), "test_result.txt");

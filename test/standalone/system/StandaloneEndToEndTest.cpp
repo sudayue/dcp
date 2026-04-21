@@ -26,22 +26,22 @@ namespace dcp {
 namespace {
 
 // 测试算法执行
-int E2ETestExecute(const google::protobuf::Message& request,
+int E2ETestExecute(const google::protobuf::Message* request,
                     google::protobuf::Message* response) {
-    auto& req = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(request);
-    auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
-    const std::string& outputDir = req.output_dir();
+    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+    auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+    const std::string& outputDir = pluginReq.output_dir();
     std::filesystem::create_directories(outputDir);
     std::string resultPath = outputDir + "/e2e_result.txt";
     std::ofstream ofs(resultPath);
-    ofs << "E2E test result: " << req.payload_json();
+    ofs << "E2E test result: " << pluginReq.payload_json();
     ofs.close();
 
-    resp->set_code(0);
-    resp->set_message("ok");
-    resp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
-    resp->set_result_path(resultPath);
-    resp->set_result_filename("e2e_result.txt");
+    pluginResp->set_code(0);
+    pluginResp->set_message("ok");
+    pluginResp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
+    pluginResp->set_result_path(resultPath);
+    pluginResp->set_result_filename("e2e_result.txt");
     return 0;
 }
 

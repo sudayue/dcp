@@ -38,13 +38,13 @@ public:
     bool HasAlgorithm(const std::string& algorithm) const override;
     std::vector<std::string> ListAlgorithms() const override;
     /**
-     * 先 EnsureRuntimeHealthy；brpc Execute 失败时尝试 RestartRuntime 后重试一次 Invoke。
+     * @brief 执行算法计算，先 EnsureRuntimeHealthy；brpc Execute 失败时尝试 RestartRuntime 后重试
      *
-     * @param request 算法执行请求（实际类型 PluginExecuteRequest）
-     * @param response 算法执行响应（实际类型 PluginExecuteResponse）
+     * @param request 算法执行请求（实际类型由算法工厂决定，默认 PluginExecuteRequest）
+     * @param response 算法执行响应（实际类型由算法工厂决定，默认 PluginExecuteResponse）
      * @return true RPC 传输完成（需检查 response），false 传输层失败
      */
-    bool Execute(const google::protobuf::Message& request,
+    bool Execute(const google::protobuf::Message* request,
                  google::protobuf::Message* response) override;
 
 private:
@@ -54,15 +54,23 @@ private:
         std::unique_ptr<dcp::plugin::v1::PluginRuntimeService_Stub> stub;
     };
 
-    /** 单个插件实例的运行时状态（须在 runtime->mutex 下修改 pid/client/restarting 等） */
+    /**
+     * @brief 单个插件实例的运行时状态（须在 runtime->mutex 下修改 pid/client/restarting 等）
+     */
     struct RuntimeState {
         PluginManifest manifest;
         pid_t pid = -1;
-        /** 为 true 时其他线程应在 cv 上等待，避免与重启逻辑交错 */
+        /**
+         * @brief 为 true 时其他线程应在 cv 上等待，避免与重启逻辑交错
+         */
         bool restarting = false;
-        /** StopAll 等场景下阻止再次拉起 */
+        /**
+         * @brief StopAll 等场景下阻止再次拉起
+         */
         bool stopping = false;
-        /** StartRuntimeLocked 成功次数，可用于观测重启 */
+        /**
+         * @brief StartRuntimeLocked 成功次数，可用于观测重启
+         */
         uint64_t generation = 0;
         std::mutex mutex;
         std::condition_variable cv;
@@ -71,9 +79,13 @@ private:
 
     bool StartRuntimeLocked(RuntimeState* runtime);
     std::shared_ptr<RuntimeClient> BuildClient(const std::string& endpoint) const;
-    /** 轮询直至超时，校验 protocol/id/version 及 algorithms 与 manifest 一致 */
+    /**
+     * @brief 轮询直至超时，校验 protocol/id/version 及 algorithms 与 manifest 一致
+     */
     bool Handshake(RuntimeState* runtime, const std::shared_ptr<RuntimeClient>& client) const;
-    /** 进程存活且 client 有效则 true；否则在锁内触发 RestartRuntime */
+    /**
+     * @brief 进程存活且 client 有效则 true；否则在锁内触发 RestartRuntime
+     */
     bool EnsureRuntimeHealthy(RuntimeState* runtime);
     bool RestartRuntime(RuntimeState* runtime);
     void StopRuntimeLocked(RuntimeState* runtime);
@@ -83,9 +95,13 @@ private:
     mutable std::mutex m_managerMutex;
     bool m_stopping = false;
     std::vector<std::shared_ptr<RuntimeState>> m_runtimes;
-    /** 算法名 -> 拥有该算法的 RuntimeState */
+    /**
+     * @brief 算法名 -> 拥有该算法的 RuntimeState
+     */
     std::unordered_map<std::string, std::shared_ptr<RuntimeState>> m_algorithmIndex;
-    /** 缓存的算法名列表，在 LoadFromDirectory/StopAll 时更新，ListAlgorithms 直接返回副本 */
+    /**
+     * @brief 缓存的算法名列表，在 LoadFromDirectory/StopAll 时更新，ListAlgorithms 直接返回副本
+     */
     std::vector<std::string> m_cachedAlgorithmList;
 };
 

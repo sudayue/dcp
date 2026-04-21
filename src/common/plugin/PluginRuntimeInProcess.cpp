@@ -4,7 +4,9 @@
  */
 
 #include "PluginRuntimeInProcess.h"
+
 #include "PluginConstants.h"
+
 #include "algorithm/AlgorithmRegistry.h"
 
 namespace dcp {
@@ -35,25 +37,28 @@ std::vector<std::string> PluginRuntimeInProcess::ListAlgorithms() const {
     return AlgorithmRegistry::Instance().ListAlgorithms();
 }
 
-bool PluginRuntimeInProcess::Execute(const google::protobuf::Message& request,
+bool PluginRuntimeInProcess::Execute(const google::protobuf::Message* request,
                                       google::protobuf::Message* response) {
-    auto& req = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(request);
-    auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+    if (!request || !response) {
+        return false;
+    }
+    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+    auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
 
-    const std::string& algorithm = req.algorithm();
+    const std::string& algorithm = pluginReq.algorithm();
 
     const auto* info = AlgorithmRegistry::Instance().GetAlgorithm(algorithm);
     if (!info) {
-        resp->set_code(kPluginErrorUnknownAlgorithm);
-        resp->set_message("unknown algorithm: " + algorithm);
+        pluginResp->set_code(kPluginErrorUnknownAlgorithm);
+        pluginResp->set_message("unknown algorithm: " + algorithm);
         return false;
     }
 
     int rc = info->execute(request, response);
 
     if (rc != 0) {
-        resp->set_code(kPluginErrorBusinessError);
-        resp->set_message("algorithm execute failed with code " + std::to_string(rc));
+        pluginResp->set_code(kPluginErrorBusinessError);
+        pluginResp->set_message("algorithm execute failed with code " + std::to_string(rc));
         return false;
     }
 

@@ -9,9 +9,10 @@
 #define DCP_COMMON_EXECUTOR_LOCAL_JOB_EXECUTOR_H
 
 #include "JobExecutor.h"
-#include "plugin/PluginRuntime.h"
 
 #include <memory>
+
+#include "plugin/PluginRuntime.h"
 
 namespace dcp {
 
@@ -32,8 +33,8 @@ public:
 
     ~LocalJobExecutor() override = default;
 
-    bool Execute(const google::protobuf::Message& request,
-                 google::protobuf::Message& response) override;
+    bool Execute(const google::protobuf::Message* request,
+                 google::protobuf::Message* response) override;
 
     bool HasAlgorithm(const std::string& algorithm) const override;
 

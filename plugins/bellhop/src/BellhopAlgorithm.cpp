@@ -25,13 +25,13 @@ std::string GenerateRunId() {
     return oss.str();
 }
 
-int ExecuteBellhop(const google::protobuf::Message& request,
+int ExecuteBellhop(const google::protobuf::Message* request,
                    google::protobuf::Message* response) {
-    auto& req = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(request);
-    auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+    auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
 
-    const std::string& payloadJson = req.payload_json();
-    const std::string& outputDir = req.output_dir();
+    const std::string& payloadJson = pluginReq.payload_json();
+    const std::string& outputDir = pluginReq.output_dir();
 
     std::string runId = GenerateRunId();
 
@@ -90,11 +90,11 @@ int ExecuteBellhop(const google::protobuf::Message& request,
         return -9;  // 缺少期望的输出文件
     }
 
-    resp->set_code(0);
-    resp->set_message("ok");
-    resp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
-    resp->set_result_path(tlPath.string());
-    resp->set_result_filename(tlPath.filename().string());
+    pluginResp->set_code(0);
+    pluginResp->set_message("ok");
+    pluginResp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
+    pluginResp->set_result_path(tlPath.string());
+    pluginResp->set_result_filename(tlPath.filename().string());
     return 0;
 }
 

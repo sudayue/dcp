@@ -66,11 +66,11 @@ public:
      *
      * 从 AlgorithmRegistry 查找算法并直接调用执行函数。
      *
-     * @param request 算法执行请求（实际类型 PluginExecuteRequest）
-     * @param response 算法执行响应（实际类型 PluginExecuteResponse）
+     * @param request 算法执行请求（实际类型由算法工厂决定，默认 PluginExecuteRequest）
+     * @param response 算法执行响应（实际类型由算法工厂决定，默认 PluginExecuteResponse）
      * @return true 执行完成（需检查 response 中 code），false 找不到算法
      */
-    bool Execute(const google::protobuf::Message& request,
+    bool Execute(const google::protobuf::Message* request,
                  google::protobuf::Message* response) override;
 
 private:

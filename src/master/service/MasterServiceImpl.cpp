@@ -196,7 +196,7 @@ void* MasterServiceImpl::JobRoutine(void* arg) {
 
     // 统一执行路径：通过 JobExecutor 抽象调用（单机/分布式无分支）
     dcp::plugin::v1::PluginExecuteResponse execResponse;
-    bool ok = ctx->self->m_executor->Execute(execRequest, execResponse);
+    bool ok = ctx->self->m_executor->Execute(&execRequest, &execResponse);
 
     bool isBusinessSuccess = ok && execResponse.code() == 0;
     std::string errorMsg = execResponse.message();

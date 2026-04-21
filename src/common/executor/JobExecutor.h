@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <google/protobuf/message.h>
+
 #include "plugin_runtime.pb.h"
 
 namespace dcp {
@@ -37,12 +38,12 @@ public:
     /**
      * @brief 执行作业
      *
-     * @param request 算法执行请求（实际类型 PluginExecuteRequest）
-     * @param response 算法执行响应（实际类型 PluginExecuteResponse）
+     * @param request 算法执行请求（实际类型由算法工厂决定，默认 PluginExecuteRequest）
+     * @param response 算法执行响应（实际类型由算法工厂决定，默认 PluginExecuteResponse）
      * @return true 执行完成（需检查 response），false 执行失败
      */
-    virtual bool Execute(const google::protobuf::Message& request,
-                         google::protobuf::Message& response) = 0;
+    virtual bool Execute(const google::protobuf::Message* request,
+                         google::protobuf::Message* response) = 0;
 
     /**
      * @brief 检查算法是否可用

@@ -91,8 +91,8 @@ bool PluginRuntimeManager::LoadFromDirectory(const std::string& pluginRootDir) {
     // 同步构建缓存列表，避免 ListAlgorithms 每次遍历 map
     m_cachedAlgorithmList.clear();
     m_cachedAlgorithmList.reserve(m_algorithmIndex.size());
-    for (const auto& [algorithm, _] : m_algorithmIndex) {
-        m_cachedAlgorithmList.push_back(algorithm);
+    for (const auto& [algorithmName, algorithmState] : m_algorithmIndex) {
+        m_cachedAlgorithmList.push_back(algorithmName);
     }
     return !m_algorithmIndex.empty();
 }
@@ -129,42 +129,42 @@ std::vector<std::string> PluginRuntimeManager::ListAlgorithms() const {
     return m_cachedAlgorithmList;
 }
 
-bool PluginRuntimeManager::Execute(const google::protobuf::Message& request,
+bool PluginRuntimeManager::Execute(const google::protobuf::Message* request,
                                    google::protobuf::Message* response) {
-    if (response == nullptr) {
+    if (!request || !response) {
         return false;
     }
 
-    auto& req = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(request);
-    auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+    auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
 
-    const std::string& algorithm = req.algorithm();
+    const std::string& algorithm = pluginReq.algorithm();
 
     std::shared_ptr<RuntimeState> runtime;
     {
         std::lock_guard<std::mutex> lock(m_managerMutex);
         auto it = m_algorithmIndex.find(algorithm);
         if (it == m_algorithmIndex.end()) {
-            resp->set_code(kPluginErrorUnknownAlgorithm);
-            resp->set_message("unknown algorithm: " + algorithm);
+            pluginResp->set_code(kPluginErrorUnknownAlgorithm);
+            pluginResp->set_message("unknown algorithm: " + algorithm);
             return false;
         }
         runtime = it->second;
     }
 
     if (!EnsureRuntimeHealthy(runtime.get())) {
-        resp->set_code(kPluginErrorTransportError);
-        resp->set_message("plugin runtime unavailable");
+        pluginResp->set_code(kPluginErrorTransportError);
+        pluginResp->set_message("plugin runtime unavailable");
         return false;
     }
 
     auto invoke = [&](const std::shared_ptr<RuntimeClient>& client) -> bool {
         brpc::Controller cntl;
         cntl.set_timeout_ms(runtime->manifest.defaultTimeoutMs);
-        client->stub->Execute(&cntl, &req, resp, nullptr);
+        client->stub->Execute(&cntl, &pluginReq, pluginResp, nullptr);
         if (cntl.Failed()) {
-            resp->set_code(kPluginErrorTransportError);
-            resp->set_message(cntl.ErrorText());
+            pluginResp->set_code(kPluginErrorTransportError);
+            pluginResp->set_message(cntl.ErrorText());
             return false;
         }
         return true;
@@ -176,8 +176,8 @@ bool PluginRuntimeManager::Execute(const google::protobuf::Message& request,
         client = runtime->client;
     }
     if (client == nullptr) {
-        resp->set_code(kPluginErrorTransportError);
-        resp->set_message("plugin runtime unavailable");
+        pluginResp->set_code(kPluginErrorTransportError);
+        pluginResp->set_message("plugin runtime unavailable");
         return false;
     }
 
@@ -187,11 +187,11 @@ bool PluginRuntimeManager::Execute(const google::protobuf::Message& request,
 
     // 传输或 stub 失败：尝试重启子进程后重试一次 Execute。
     WARNLOG("Plugin Execute failed: plugin=%s, err=%s",
-            runtime->manifest.pluginId.c_str(), resp->message().c_str());
+            runtime->manifest.pluginId.c_str(), pluginResp->message().c_str());
     if (!RestartRuntime(runtime.get())) {
-        resp->set_code(kPluginErrorTransportError);
-        if (resp->message().empty()) {
-            resp->set_message("plugin runtime unavailable");
+        pluginResp->set_code(kPluginErrorTransportError);
+        if (pluginResp->message().empty()) {
+            pluginResp->set_message("plugin runtime unavailable");
         }
         return false;
     }
@@ -201,14 +201,14 @@ bool PluginRuntimeManager::Execute(const google::protobuf::Message& request,
         client = runtime->client;
     }
     if (client == nullptr) {
-        resp->set_code(kPluginErrorTransportError);
-        resp->set_message("plugin runtime unavailable");
+        pluginResp->set_code(kPluginErrorTransportError);
+        pluginResp->set_message("plugin runtime unavailable");
         return false;
     }
     if (!invoke(client)) {
         WARNLOG("Plugin Execute failed after restart: plugin=%s, err=%s",
-                runtime->manifest.pluginId.c_str(), resp->message().c_str());
-        resp->set_code(kPluginErrorTransportError);
+                runtime->manifest.pluginId.c_str(), pluginResp->message().c_str());
+        pluginResp->set_code(kPluginErrorTransportError);
         return false;
     }
     return true;

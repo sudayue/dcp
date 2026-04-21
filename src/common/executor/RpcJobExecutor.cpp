@@ -20,29 +20,32 @@ RpcJobExecutor::RpcJobExecutor(ChannelProvider channelProvider, int maxRetries)
     : m_channelProvider(std::move(channelProvider)),
       m_maxRetries(maxRetries) {}
 
-bool RpcJobExecutor::Execute(const google::protobuf::Message& request,
-                              google::protobuf::Message& response) {
-    auto& req = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(request);
-    auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(&response);
+bool RpcJobExecutor::Execute(const google::protobuf::Message* request,
+                              google::protobuf::Message* response) {
+    if (!request || !response) {
+        return false;
+    }
+    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+    auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
 
     if (!m_channelProvider) {
-        resp->set_code(500);
-        resp->set_message("channel provider not initialized");
+        pluginResp->set_code(500);
+        pluginResp->set_message("channel provider not initialized");
         return false;
     }
 
-    brpc::Channel* channel = m_channelProvider(req.algorithm());
+    brpc::Channel* channel = m_channelProvider(pluginReq.algorithm());
     if (channel == nullptr) {
-        resp->set_code(503);
-        resp->set_message("no available worker channel for algorithm: " + req.algorithm());
+        pluginResp->set_code(503);
+        pluginResp->set_message("no available worker channel for algorithm: " + pluginReq.algorithm());
         return false;
     }
 
     // 构造 Worker 线协议请求（薄转换层）
     dcp::v1::ExecuteJobRequest rpcReq;
-    rpcReq.set_job_id(req.request_id());
-    rpcReq.set_payload_json(req.payload_json());
-    rpcReq.set_algorithm(req.algorithm());
+    rpcReq.set_job_id(pluginReq.request_id());
+    rpcReq.set_payload_json(pluginReq.payload_json());
+    rpcReq.set_algorithm(pluginReq.algorithm());
 
     dcp::v1::WorkerService_Stub stub(channel);
 
@@ -58,34 +61,34 @@ bool RpcJobExecutor::Execute(const google::protobuf::Message& request,
             if (attempt < m_maxRetries) {
                 WARNLOG("RpcJobExecutor RPC failed (attempt %d/%d): job=%s, algorithm=%s, error=%s, retrying...",
                         attempt + 1, m_maxRetries + 1,
-                        req.request_id().c_str(), req.algorithm().c_str(), cntl.ErrorText().c_str());
+                        pluginReq.request_id().c_str(), pluginReq.algorithm().c_str(), cntl.ErrorText().c_str());
                 bthread_usleep(1000 * 1000);  // 1s backoff
                 continue;
             }
             // 重试耗尽
-            resp->set_code(5001);
-            resp->set_message(cntl.ErrorText());
+            pluginResp->set_code(5001);
+            pluginResp->set_message(cntl.ErrorText());
             WARNLOG("RpcJobExecutor RPC failed after %d attempts: job=%s, algorithm=%s, error=%s",
-                    m_maxRetries + 1, req.request_id().c_str(), req.algorithm().c_str(), cntl.ErrorText().c_str());
+                    m_maxRetries + 1, pluginReq.request_id().c_str(), pluginReq.algorithm().c_str(), cntl.ErrorText().c_str());
             return false;
         }
 
         // Worker 端业务失败（不重试，业务错误无法通过重试修复）
         if (!rpcResp.success()) {
-            resp->set_code(rpcResp.code());
-            resp->set_message(rpcResp.message());
+            pluginResp->set_code(rpcResp.code());
+            pluginResp->set_message(rpcResp.message());
             return true;
         }
 
         // 执行成功，转换结果到 PluginExecuteResponse
-        resp->set_code(rpcResp.code());
-        resp->set_message(rpcResp.message());
+        pluginResp->set_code(rpcResp.code());
+        pluginResp->set_message(rpcResp.message());
 
         if (!rpcResp.result_data().empty()) {
-            resp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
-            resp->set_result_data(rpcResp.result_data());
+            pluginResp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
+            pluginResp->set_result_data(rpcResp.result_data());
             if (rpcResp.has_result_filename() && !rpcResp.result_filename().empty()) {
-                resp->set_result_filename(rpcResp.result_filename());
+                pluginResp->set_result_filename(rpcResp.result_filename());
             }
         }
 
@@ -93,8 +96,8 @@ bool RpcJobExecutor::Execute(const google::protobuf::Message& request,
     }
 
     // 不应到达此处，但作为安全保障
-    resp->set_code(5001);
-    resp->set_message("retry loop exhausted unexpectedly");
+    pluginResp->set_code(5001);
+    pluginResp->set_message("retry loop exhausted unexpectedly");
     return false;
 }
 

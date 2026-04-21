@@ -10,25 +10,28 @@ namespace dcp {
 LocalJobExecutor::LocalJobExecutor(PluginRuntime* runtime)
     : m_runtime(runtime) {}
 
-bool LocalJobExecutor::Execute(const google::protobuf::Message& request,
-                                google::protobuf::Message& response) {
-    auto& req = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(request);
+bool LocalJobExecutor::Execute(const google::protobuf::Message* request,
+                                google::protobuf::Message* response) {
+    if (!request || !response) {
+        return false;
+    }
+    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
 
     if (!m_runtime) {
-        auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(&response);
-        resp->set_code(500);
-        resp->set_message("plugin runtime not initialized");
+        auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+        pluginResp->set_code(500);
+        pluginResp->set_message("plugin runtime not initialized");
         return false;
     }
 
-    if (!m_runtime->HasAlgorithm(req.algorithm())) {
-        auto* resp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(&response);
-        resp->set_code(4004);
-        resp->set_message("unknown algorithm: " + req.algorithm());
+    if (!m_runtime->HasAlgorithm(pluginReq.algorithm())) {
+        auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+        pluginResp->set_code(4004);
+        pluginResp->set_message("unknown algorithm: " + pluginReq.algorithm());
         return false;
     }
 
-    return m_runtime->Execute(request, &response);
+    return m_runtime->Execute(request, response);
 }
 
 bool LocalJobExecutor::HasAlgorithm(const std::string& algorithm) const {
