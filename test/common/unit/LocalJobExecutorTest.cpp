@@ -22,13 +22,17 @@ namespace {
 // 成功执行的算法
 int SuccessExecute(const google::protobuf::Message* request,
                     google::protobuf::Message* response) {
-    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+    auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+
+    dcp::plugin::v1::AlgorithmResult algoResult;
+    algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
+    algoResult.set_result_path(pluginReq->output_dir() + "/success.txt");
+    algoResult.set_result_filename("success.txt");
+    pluginResp->mutable_result()->PackFrom(algoResult);
+
     pluginResp->set_code(0);
     pluginResp->set_message("ok");
-    pluginResp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
-    pluginResp->set_result_path(pluginReq.output_dir() + "/success.txt");
-    pluginResp->set_result_filename("success.txt");
     return 0;
 }
 
@@ -103,7 +107,9 @@ TEST_F(LocalJobExecutorTest, Execute_Success) {
     dcp::plugin::v1::PluginExecuteRequest req;
     req.set_request_id("job-1");
     req.set_algorithm("success-algo");
-    req.set_payload_json("{}");
+    dcp::plugin::v1::JsonPayload jsonPayload;
+    jsonPayload.set_json("{}");
+    req.mutable_payload()->PackFrom(jsonPayload);
     req.set_output_dir("/tmp");
 
     dcp::plugin::v1::PluginExecuteResponse resp;
@@ -111,14 +117,19 @@ TEST_F(LocalJobExecutorTest, Execute_Success) {
 
     EXPECT_TRUE(executed);
     EXPECT_EQ(resp.code(), 0);
-    EXPECT_EQ(resp.result_filename(), "success.txt");
+    ASSERT_TRUE(resp.result().Is<dcp::plugin::v1::AlgorithmResult>());
+    dcp::plugin::v1::AlgorithmResult algoResult;
+    resp.result().UnpackTo(&algoResult);
+    EXPECT_EQ(algoResult.result_filename(), "success.txt");
 }
 
 TEST_F(LocalJobExecutorTest, Execute_AlgorithmFailure) {
     dcp::plugin::v1::PluginExecuteRequest req;
     req.set_request_id("job-2");
     req.set_algorithm("fail-algo");
-    req.set_payload_json("{}");
+    dcp::plugin::v1::JsonPayload jsonPayload;
+    jsonPayload.set_json("{}");
+    req.mutable_payload()->PackFrom(jsonPayload);
     req.set_output_dir("/tmp");
 
     dcp::plugin::v1::PluginExecuteResponse resp;
@@ -132,7 +143,9 @@ TEST_F(LocalJobExecutorTest, Execute_UnknownAlgorithm) {
     dcp::plugin::v1::PluginExecuteRequest req;
     req.set_request_id("job-3");
     req.set_algorithm("unknown-algo");
-    req.set_payload_json("{}");
+    dcp::plugin::v1::JsonPayload jsonPayload;
+    jsonPayload.set_json("{}");
+    req.mutable_payload()->PackFrom(jsonPayload);
     req.set_output_dir("/tmp");
 
     dcp::plugin::v1::PluginExecuteResponse resp;
@@ -151,7 +164,9 @@ TEST_F(LocalJobExecutorTest, Execute_NullRuntime) {
     dcp::plugin::v1::PluginExecuteRequest req;
     req.set_request_id("job-4");
     req.set_algorithm("success-algo");
-    req.set_payload_json("{}");
+    dcp::plugin::v1::JsonPayload jsonPayload;
+    jsonPayload.set_json("{}");
+    req.mutable_payload()->PackFrom(jsonPayload);
     req.set_output_dir("/tmp");
 
     dcp::plugin::v1::PluginExecuteResponse resp;
@@ -189,7 +204,9 @@ TEST_F(LocalJobExecutorTest, InterfaceContract) {
     dcp::plugin::v1::PluginExecuteRequest req;
     req.set_request_id("job-5");
     req.set_algorithm("success-algo");
-    req.set_payload_json("{}");
+    dcp::plugin::v1::JsonPayload jsonPayload;
+    jsonPayload.set_json("{}");
+    req.mutable_payload()->PackFrom(jsonPayload);
     req.set_output_dir("/tmp");
 
     dcp::plugin::v1::PluginExecuteResponse resp;

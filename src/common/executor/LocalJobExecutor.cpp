@@ -5,6 +5,9 @@
 
 #include "LocalJobExecutor.h"
 
+#include "algorithm/AlgorithmRegistry.h"
+#include "plugin/PluginConstants.h"
+
 namespace dcp {
 
 LocalJobExecutor::LocalJobExecutor(PluginRuntime* runtime)
@@ -15,23 +18,41 @@ bool LocalJobExecutor::Execute(const google::protobuf::Message* request,
     if (!request || !response) {
         return false;
     }
-    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+    auto* execReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
+    auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
 
     if (!m_runtime) {
-        auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
         pluginResp->set_code(500);
         pluginResp->set_message("plugin runtime not initialized");
         return false;
     }
 
-    if (!m_runtime->HasAlgorithm(pluginReq.algorithm())) {
-        auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+    if (!m_runtime->HasAlgorithm(execReq->algorithm())) {
         pluginResp->set_code(4004);
-        pluginResp->set_message("unknown algorithm: " + pluginReq.algorithm());
+        pluginResp->set_message("unknown algorithm: " + execReq->algorithm());
         return false;
     }
 
-    return m_runtime->Execute(request, response);
+    // 如果 payload 是 JsonPayload，尝试转换为算法特定 Any
+    std::unique_ptr<dcp::plugin::v1::PluginExecuteRequest> convertedReq;
+    const dcp::plugin::v1::PluginExecuteRequest* actualReq = execReq;
+
+    if (execReq->payload().Is<dcp::plugin::v1::JsonPayload>()) {
+        auto* algoInfo = AlgorithmRegistry::Instance().GetAlgorithm(execReq->algorithm());
+        if (algoInfo && algoInfo->ParsePayload) {
+            dcp::plugin::v1::JsonPayload jsonPayload;
+            execReq->payload().UnpackTo(&jsonPayload);
+            convertedReq = std::make_unique<dcp::plugin::v1::PluginExecuteRequest>(*execReq);
+            if (!algoInfo->ParsePayload(jsonPayload.json(), convertedReq->mutable_payload())) {
+                pluginResp->set_code(kPluginErrorBusinessError);
+                pluginResp->set_message("failed to parse payload");
+                return false;
+            }
+            actualReq = convertedReq.get();
+        }
+    }
+
+    return m_runtime->Execute(actualReq, pluginResp);
 }
 
 bool LocalJobExecutor::HasAlgorithm(const std::string& algorithm) const {

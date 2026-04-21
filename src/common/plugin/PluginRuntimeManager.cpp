@@ -135,10 +135,10 @@ bool PluginRuntimeManager::Execute(const google::protobuf::Message* request,
         return false;
     }
 
-    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+    auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
 
-    const std::string& algorithm = pluginReq.algorithm();
+    const std::string& algorithm = pluginReq->algorithm();
 
     std::shared_ptr<RuntimeState> runtime;
     {
@@ -161,7 +161,7 @@ bool PluginRuntimeManager::Execute(const google::protobuf::Message* request,
     auto invoke = [&](const std::shared_ptr<RuntimeClient>& client) -> bool {
         brpc::Controller cntl;
         cntl.set_timeout_ms(runtime->manifest.defaultTimeoutMs);
-        client->stub->Execute(&cntl, &pluginReq, pluginResp, nullptr);
+        client->stub->Execute(&cntl, pluginReq, pluginResp, nullptr);
         if (cntl.Failed()) {
             pluginResp->set_code(kPluginErrorTransportError);
             pluginResp->set_message(cntl.ErrorText());

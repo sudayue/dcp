@@ -28,20 +28,32 @@ namespace {
 // 测试算法执行
 int E2ETestExecute(const google::protobuf::Message* request,
                     google::protobuf::Message* response) {
-    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+    auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
-    const std::string& outputDir = pluginReq.output_dir();
+    const std::string& outputDir = pluginReq->output_dir();
     std::filesystem::create_directories(outputDir);
+
+    // 从 payload(Any) 解包 JsonPayload 获取 JSON
+    std::string payloadJson;
+    if (pluginReq->payload().Is<dcp::plugin::v1::JsonPayload>()) {
+        dcp::plugin::v1::JsonPayload jsonPayload;
+        pluginReq->payload().UnpackTo(&jsonPayload);
+        payloadJson = jsonPayload.json();
+    }
+
     std::string resultPath = outputDir + "/e2e_result.txt";
     std::ofstream ofs(resultPath);
-    ofs << "E2E test result: " << pluginReq.payload_json();
+    ofs << "E2E test result: " << payloadJson;
     ofs.close();
+
+    dcp::plugin::v1::AlgorithmResult algoResult;
+    algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
+    algoResult.set_result_path(resultPath);
+    algoResult.set_result_filename("e2e_result.txt");
+    pluginResp->mutable_result()->PackFrom(algoResult);
 
     pluginResp->set_code(0);
     pluginResp->set_message("ok");
-    pluginResp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
-    pluginResp->set_result_path(resultPath);
-    pluginResp->set_result_filename("e2e_result.txt");
     return 0;
 }
 

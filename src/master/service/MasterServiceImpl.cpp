@@ -39,6 +39,7 @@
 #include "executor/LocalJobExecutor.h"
 #include "executor/RpcJobExecutor.h"
 #include "metrics/Metrics.h"
+#include "plugin_runtime.pb.h"
 
 namespace dcp {
 
@@ -71,6 +72,41 @@ int ErrorCodeToHttpStatus(int code) {
 }
 
 }  // namespace
+
+// ==================== 自由函数 ====================
+
+bool ResolvePayload(const google::protobuf::Any& requestAny,
+                    const std::string& inputPayload,
+                    int oneofCase,
+                    google::protobuf::Any* resolvedAny,
+                    std::string* errorMsg) {
+    switch (oneofCase) {
+        case dcp::v1::SubmitJobRequest::kPayload:
+            // RPC Any 直接透传
+            resolvedAny->CopyFrom(requestAny);
+            return true;
+        case dcp::v1::SubmitJobRequest::kInputPayload:
+            // HTTP JSON 打包为 JsonPayload → Any
+            {
+                dcp::plugin::v1::JsonPayload jsonPayload;
+                jsonPayload.set_json(inputPayload);
+                resolvedAny->PackFrom(jsonPayload);
+            }
+            return true;
+        default:
+            // PAYLOAD_ONEOF_NOT_SET
+            *errorMsg = "payload or input_payload is required";
+            return false;
+    }
+}
+
+google::protobuf::Any PackJsonPayload(const std::string& jsonStr) {
+    google::protobuf::Any any;
+    dcp::plugin::v1::JsonPayload jsonPayload;
+    jsonPayload.set_json(jsonStr);
+    any.PackFrom(jsonPayload);
+    return any;
+}
 
 // ==================== gflags ====================
 
@@ -165,7 +201,10 @@ MasterServiceImpl::~MasterServiceImpl() {
 void MasterServiceImpl::DispatchJobAsync(const std::string& jobId) {
     auto* ctx = new JobDispatchCtx;
     ctx->jobId = jobId;
-    ctx->payloadJson = m_jobRuntime->GetJobPayload(jobId);
+    const auto* payloadAny = m_jobRuntime->GetJobPayloadAny(jobId);
+    if (payloadAny) {
+        ctx->payloadAny = *payloadAny;
+    }
     ctx->algorithm = m_jobRuntime->GetJobAlgorithm(jobId);
     ctx->outputDir = m_outputDir.empty() ? FLAGS_master_output_dir : m_outputDir;
     ctx->self = this;
@@ -175,7 +214,8 @@ void MasterServiceImpl::DispatchJobAsync(const std::string& jobId) {
     if (bthread_start_background(&tid, nullptr, &MasterServiceImpl::JobRoutine, ctx) != 0) {
         m_runningBthreads.fetch_sub(1);
         delete ctx;
-        m_jobRuntime->SetJobResult(jobId, JobState::kFailed, "", "failed to start dispatch bthread");
+        google::protobuf::Any emptyAny;
+        m_jobRuntime->SetJobResult(jobId, JobState::kFailed, emptyAny, "failed to start dispatch bthread");
     }
 }
 
@@ -191,8 +231,10 @@ void* MasterServiceImpl::JobRoutine(void* arg) {
     dcp::plugin::v1::PluginExecuteRequest execRequest;
     execRequest.set_request_id(ctx->jobId);
     execRequest.set_algorithm(ctx->algorithm);
-    execRequest.set_payload_json(ctx->payloadJson);
     execRequest.set_output_dir(ctx->outputDir);
+
+    // 直接透传 Any payload，无需 JSON→JsonPayload→Any 转换
+    execRequest.mutable_payload()->CopyFrom(ctx->payloadAny);
 
     // 统一执行路径：通过 JobExecutor 抽象调用（单机/分布式无分支）
     dcp::plugin::v1::PluginExecuteResponse execResponse;
@@ -203,31 +245,59 @@ void* MasterServiceImpl::JobRoutine(void* arg) {
 
     // 处理结果
     if (ok && isBusinessSuccess) {
-        if (execResponse.result_type() == dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF) {
-            // 落盘
-            const std::string& resultFilename = execResponse.result_filename();
-            const std::string& resultData = execResponse.result_data();
-            std::string dir = ctx->outputDir + "/" + ctx->jobId;
-            std::filesystem::create_directories(dir);
-            std::string resultRef = dir + "/" + resultFilename;
+        dcp::plugin::v1::AlgorithmResult algoResult;
+        if (execResponse.result().Is<dcp::plugin::v1::AlgorithmResult>()) {
+            execResponse.result().UnpackTo(&algoResult);
+        }
 
-            std::ofstream ofs(resultRef, std::ios::binary);
-            ofs.write(resultData.data(),
-                      static_cast<std::streamsize>(resultData.size()));
+        switch (algoResult.result_type()) {
+            case dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF: {
+                // 落盘
+                const std::string& resultFilename = algoResult.result_filename();
+                const std::string& resultData = algoResult.result_data();
+                std::string dir = ctx->outputDir + "/" + ctx->jobId;
+                std::filesystem::create_directories(dir);
+                std::string resultRef = dir + "/" + resultFilename;
 
-            resultRef = std::filesystem::weakly_canonical(resultRef).string();
-            ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kRef, resultRef, "ok");
-        } else if (!execResponse.result_data().empty()) {
-            // 不落盘（JSON/TEXT）
-            ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kData, execResponse.result_data(), "ok");
-        } else {
-            ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kData, "", "ok");
+                std::ofstream ofs(resultRef, std::ios::binary);
+                ofs.write(resultData.data(),
+                          static_cast<std::streamsize>(resultData.size()));
+
+                resultRef = std::filesystem::weakly_canonical(resultRef).string();
+                // 构造只含路径的 AlgorithmResult 用于存储
+                dcp::plugin::v1::AlgorithmResult storageResult;
+                storageResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
+                storageResult.set_result_filename(resultFilename);
+                // 存储时不含 result_data（文件已落盘）
+                google::protobuf::Any storageAny;
+                storageAny.PackFrom(storageResult);
+                ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kRef, storageAny, "ok");
+                break;
+            }
+            case dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_JSON:
+            case dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_TEXT: {
+                // 不落盘
+                google::protobuf::Any resultAny;
+                resultAny.PackFrom(algoResult);
+                ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kData, resultAny, "ok");
+                break;
+            }
+            default: {
+                // 无结果数据
+                dcp::plugin::v1::AlgorithmResult emptyResult;
+                google::protobuf::Any emptyAny;
+                emptyAny.PackFrom(emptyResult);
+                ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kData, emptyAny, "ok");
+                break;
+            }
         }
     } else if (!ok) {
-        ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed, "", errorMsg);
+        google::protobuf::Any emptyAny;
+        ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed, emptyAny, errorMsg);
     } else {
         // ok=true 但 code!=0：业务层失败
-        ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed, "", errorMsg);
+        google::protobuf::Any emptyAny;
+        ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed, emptyAny, errorMsg);
     }
 
     // 记录指标
@@ -249,17 +319,7 @@ void* MasterServiceImpl::JobRoutine(void* arg) {
     return nullptr;
 }
 
-bool MasterServiceImpl::ValidateInputPayload(const std::string& payload, std::string* errorMsg) const {
-    if (payload.empty()) {
-        *errorMsg = "inputPayload is required";
-        return false;
-    }
-    if (payload.front() != '{' || payload.back() != '}') {
-        *errorMsg = "inputPayload must be JSON object string";
-        return false;
-    }
-    return true;
-}
+
 
 // ==================== 核心业务逻辑 ====================
 
@@ -273,16 +333,18 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
         return;
     }
 
-    std::string errorMsg;
-    if (!ValidateInputPayload(inputPayload, &errorMsg)) {
+    if (inputPayload.empty()) {
         response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message(errorMsg);
+        response->set_message("inputPayload is required");
         response->set_status("REJECTED");
         return;
     }
 
+    // 将 HTTP JSON 字符串打包为 JsonPayload → Any
+    google::protobuf::Any payloadAny = PackJsonPayload(inputPayload);
+
     // 创建作业
-    m_jobRuntime->CreateJob(algorithm, inputPayload, response);
+    m_jobRuntime->CreateJob(algorithm, payloadAny, response);
     if (response->code() != 0) {
         return;
     }
@@ -349,7 +411,22 @@ void MasterServiceImpl::SubmitJob(
     }
 
     std::string algorithm = request->algorithm();
-    SubmitJob(algorithm, request->input_payload(), response);
+
+    // 使用 ResolvePayload 解析 oneof payload_oneof
+    google::protobuf::Any payloadAny;
+    std::string errorMsg;
+    if (!ResolvePayload(request->payload(), request->input_payload(),
+                        request->payload_oneof_case(),
+                        &payloadAny, &errorMsg)) {
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message(errorMsg);
+        if (cntl->has_http_request()) {
+            cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
+        }
+        return;
+    }
+
+    m_jobRuntime->CreateJob(algorithm, payloadAny, response);
 
     if (cntl->has_http_request() && response->code() != 0) {
         cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
@@ -413,16 +490,23 @@ void MasterServiceImpl::Calculate(
         return;
     }
 
+    // 使用 ResolvePayload 解析 oneof payload_oneof
+    google::protobuf::Any payloadAny;
     std::string errorMsg;
-    if (!ValidateInputPayload(request->input_payload(), &errorMsg)) {
+    if (!ResolvePayload(request->payload(), request->input_payload(),
+                        request->payload_oneof_case(),
+                        &payloadAny, &errorMsg)) {
         response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
         response->set_message(errorMsg);
+        if (cntl->has_http_request()) {
+            cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
+        }
         return;
     }
 
-    // 创建作业
+    // 创建作业（直接透传 Any payload）
     dcp::v1::SubmitJobResponse submitResp;
-    m_jobRuntime->CreateJob(algorithm, request->input_payload(), &submitResp);
+    m_jobRuntime->CreateJob(algorithm, payloadAny, &submitResp);
     if (submitResp.code() != 0) {
         response->set_code(submitResp.code());
         response->set_message(submitResp.message());
@@ -452,7 +536,8 @@ void MasterServiceImpl::Calculate(
         response->set_message(queryResp.message());
         response->set_job_id(jobId);
         response->set_status(queryResp.status());
-        response->set_result_ref(queryResp.result_ref());
+        // 直接透传 QueryJobResponse.result (Any) 到 CalculateResponse.result (Any)
+        response->mutable_result()->CopyFrom(queryResp.result());
     }
 
     if (cntl->has_http_request() && response->code() != 0) {

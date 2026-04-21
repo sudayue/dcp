@@ -27,9 +27,9 @@ namespace {
 // 成功执行的算法
 int IntegrationTestExecute(const google::protobuf::Message* request,
                             google::protobuf::Message* response) {
-    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+    auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
-    const std::string& outputDir = pluginReq.output_dir();
+    const std::string& outputDir = pluginReq->output_dir();
     // 创建输出文件
     std::filesystem::create_directories(outputDir);
     std::string resultPath = outputDir + "/integration_result.txt";
@@ -37,25 +37,32 @@ int IntegrationTestExecute(const google::protobuf::Message* request,
     ofs << "Integration test result";
     ofs.close();
 
+    dcp::plugin::v1::AlgorithmResult algoResult;
+    algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
+    algoResult.set_result_path(resultPath);
+    algoResult.set_result_filename("integration_result.txt");
+    pluginResp->mutable_result()->PackFrom(algoResult);
+
     pluginResp->set_code(0);
     pluginResp->set_message("ok");
-    pluginResp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
-    pluginResp->set_result_path(resultPath);
-    pluginResp->set_result_filename("integration_result.txt");
     return 0;
 }
 
 // 慢速执行的算法（用于超时测试）
 int SlowExecute(const google::protobuf::Message* request,
                  google::protobuf::Message* response) {
-    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+    auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    dcp::plugin::v1::AlgorithmResult algoResult;
+    algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
+    algoResult.set_result_path(pluginReq->output_dir() + "/slow_result.txt");
+    algoResult.set_result_filename("slow_result.txt");
+    pluginResp->mutable_result()->PackFrom(algoResult);
+
     pluginResp->set_code(0);
     pluginResp->set_message("ok");
-    pluginResp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
-    pluginResp->set_result_path(pluginReq.output_dir() + "/slow_result.txt");
-    pluginResp->set_result_filename("slow_result.txt");
     return 0;
 }
 

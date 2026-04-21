@@ -31,16 +31,22 @@ TEST(WorkerPluginIntegrationTest, WorkerServiceExecutesBellhopPluginSuccessfully
     dcp::v1::ExecuteJobRequest request;
     request.set_job_id("worker-plugin-success");
     request.set_algorithm("bellhop-tl");
-    request.set_payload_json(kBellhopPayload);
+
+    // 构造 JsonPayload 并打包到 Any
+    dcp::plugin::v1::JsonPayload jsonPayload;
+    jsonPayload.set_json(kBellhopPayload);
+    request.mutable_payload()->PackFrom(jsonPayload);
 
     dcp::v1::ExecuteJobResponse response;
     service.ExecuteJob(nullptr, &request, &response, nullptr);
 
-    EXPECT_TRUE(response.success());
     EXPECT_EQ(response.code(), 0);
-    EXPECT_FALSE(response.result_data().empty());
-    ASSERT_TRUE(response.has_result_filename());
-    EXPECT_NE(response.result_filename().find("_tlt.txt"), std::string::npos);
+    ASSERT_TRUE(response.result().Is<dcp::plugin::v1::AlgorithmResult>());
+    dcp::plugin::v1::AlgorithmResult algoResult;
+    response.result().UnpackTo(&algoResult);
+    EXPECT_EQ(algoResult.result_type(), dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
+    EXPECT_FALSE(algoResult.result_data().empty());
+    EXPECT_NE(algoResult.result_filename().find("_tlt.txt"), std::string::npos);
 }
 
 }  // namespace dcp

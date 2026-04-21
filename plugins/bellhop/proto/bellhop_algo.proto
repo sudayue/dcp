@@ -1,0 +1,168 @@
+/*
+DCP 分布式计算平台
+基于 brpc 和 protobuf 构建
+
+本程序为自由软件，遵循 GPL-3.0 许可证
+*/
+
+syntax = "proto3";
+
+// dcp.algo.v1 — Bellhop 算法强类型请求与结果定义。
+//
+// BellhopRequest 字段名与 bhc_interface 的 JSON 输入 key 保持一致，
+// 但由于 JSON key 混合 PascalCase 与 camelCase，protobuf 的 json_util 无法直接映射，
+// ParsePayload 中使用 nlohmann::json 手动转换。
+// 未来若有新算法，按同样模式在 plugins/<algo>/proto/ 下新增 proto。
+
+package dcp.algo.v1;
+
+option cc_enable_arenas = true;
+option cc_generic_services = false;
+
+// ==================== Bellhop 算法请求 ====================
+
+// Bellhop 算法强类型请求 — 对应 bhc_interface 的 JSON 输入结构。
+// 字段使用 proto 惯例的 snake_case，由 ParsePayload 负责从 JSON key 映射。
+message BellhopRequest {
+    double freq = 1;                    // 频率（Hz）
+    int32 num_threads = 2;              // 线程数
+    bool is_velocity = 3;              // 是否计算振速
+    BellhopBox box = 4;                 // 计算箱体范围
+    double deltas = 5;                  // 声线步长
+    string beam_type = 6;               // 波束类型：G/g/B/b/S/C/R
+    string beam_width = 7;              // 波束宽度：F/M/W/C/None
+    string curvature_type = 8;          // 曲率类型：D/S/Z
+    string beam_shift = 9;              // 位移类型：S/N
+    string grid_type = 10;              // 网格类型：Rectangular/Irregular
+    string source_type = 11;            // 声源类型：Point/Line
+    string run_type = 12;               // 运行模式：Ray/EigenRay/Arrivals/Coherent/Incoherent/SemiCoherent
+    BellhopAngles angles = 13;          // 角度范围
+    BellhopRecvRange recv_range = 14;   // 水平接收范围
+    BellhopRecvDepth recv_depth = 15;   // 垂直接收范围
+    repeated double src_depth = 16;     // 声源深度列表
+    BellhopSSP ssp = 17;                // 声速剖面
+    BellhopBoundary boundary = 18;      // 边界条件
+    BellhopReflCoef refl_coef = 19;     // 反射系数
+    BellhopSBP sbp = 20;               // 指向性
+    bool is_outpres = 21;               // 是否输出声压
+    string title = 22;                  // 标题
+    int32 n_media = 23;                 // 介质层数
+}
+
+// 计算箱体范围
+message BellhopBox {
+    double r = 1;   // 水平最大距离（m）
+    double z = 2;   // 垂直最大深度（m）
+}
+
+// 角度范围
+message BellhopAngles {
+    double start = 1;      // 起始角度（度）
+    double end = 2;        // 终止角度（度）
+    int32 num_rays = 3;    // 射线数
+}
+
+// 水平接收范围
+message BellhopRecvRange {
+    double start = 1;   // 起始距离（m）
+    double end = 2;     // 终止距离（m）
+    int32 num_rr = 3;   // 接收点数
+}
+
+// 垂直接收深度
+message BellhopRecvDepth {
+    double start = 1;   // 起始深度（m）
+    double end = 2;     // 终止深度（m）
+    int32 num_rz = 3;   // 接收点数
+}
+
+// 声速剖面
+message BellhopSSP {
+    string interp_type = 1;     // 插值类型：cLinear/n2Linear/cPCHIP/cCubic/Analytic/Quad
+    string attn_unit = 2;       // 衰减单位：dB_per_lambda 等
+    bool thorp = 3;             // 是否启用 Thorp 体积衰减
+    BellhopSSPDim1 dim1 = 4;   // 一维 SSP 数据
+    BellhopSSPDim2 dim2 = 5;   // 二维 SSP 数据
+}
+
+// 一维声速剖面数据
+message BellhopSSPDim1 {
+    repeated double depth = 1;      // 深度序列
+    repeated double c = 2;          // 声速序列
+    repeated double alpha_i = 3;    // 衰减虚部
+    repeated double beta_r = 4;     // 剪切波速度实部
+    repeated double beta_i = 5;     // 剪切波速度虚部
+    repeated double density = 6;    // 密度序列
+}
+
+// 二维声速剖面数据
+message BellhopSSPDim2 {
+    repeated double c2d = 1;        // 二维声速矩阵（行优先展开）
+    repeated double distance = 2;   // 距离轴
+}
+
+// 边界条件
+message BellhopBoundary {
+    BellhopBdrySurface surface = 1; // 表面边界
+    BellhopBdryBottom bottom = 2;   // 底部边界
+}
+
+// 表面边界
+message BellhopBdrySurface {
+    string type = 1;                    // 类型：vacuum/rigid/halfspace/file/grain
+    string input_type = 2;              // 输入类型：None/CS/CL/LS/LL
+    BellhopHalfspace halfspace = 3;     // 半空间参数（type=halfspace 时）
+    BellhopBdryShape shape = 4;         // 边界形状
+}
+
+// 底部边界
+message BellhopBdryBottom {
+    string type = 1;                    // 类型：vacuum/rigid/halfspace/file/grain
+    string input_type = 2;              // 输入类型：None/CS/CL/LS/LL
+    BellhopHalfspace halfspace = 3;     // 半空间参数（type=halfspace 时）
+    BellhopBdryShape shape = 4;         // 边界形状
+}
+
+// 半空间参数
+message BellhopHalfspace {
+    double depth = 1;       // 深度（m）
+    double alpha_r = 2;     // 纵波速度实部
+    double beta_r = 3;      // 剪切波速度实部
+    double density = 4;     // 密度
+    double alpha_i = 5;     // 纵波速度虚部
+    double beta_i = 6;      // 剪切波速度虚部
+}
+
+// 边界形状
+message BellhopBdryShape {
+    repeated double distance = 1;   // 距离序列
+    repeated double depth = 2;      // 深度序列
+}
+
+// 反射系数
+message BellhopReflCoef {
+    BellhopReflCoefEntry surface = 1;   // 表面反射系数
+    BellhopReflCoefEntry bottom = 2;    // 底部反射系数
+}
+
+// 反射系数条目
+message BellhopReflCoefEntry {
+    repeated double r = 1;          // 反射系数模
+    repeated double theta = 2;      // 角度序列
+    repeated double phi = 3;        // 相位序列
+}
+
+// 指向性
+message BellhopSBP {
+    repeated double theta = 1;  // 角度序列
+    repeated double pat = 2;    // 指向性模式
+}
+
+// ==================== Bellhop 算法结果 ====================
+
+// Bellhop 算法强类型结果
+message BellhopResult {
+    string result_filename = 1;     // 结果文件名
+    bytes result_data = 2;          // 结果文件内容（二进制）
+    string result_path = 3;         // 结果文件绝对路径
+}

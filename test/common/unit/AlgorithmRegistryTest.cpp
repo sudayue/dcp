@@ -21,13 +21,17 @@ namespace {
 // 测试用的算法执行函数
 int TestExecuteFunc(const google::protobuf::Message* request,
                      google::protobuf::Message* response) {
-    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+    auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+
+    dcp::plugin::v1::AlgorithmResult algoResult;
+    algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
+    algoResult.set_result_path(pluginReq->output_dir() + "/test_result.txt");
+    algoResult.set_result_filename("test_result.txt");
+    pluginResp->mutable_result()->PackFrom(algoResult);
+
     pluginResp->set_code(0);
     pluginResp->set_message("ok");
-    pluginResp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
-    pluginResp->set_result_path(pluginReq.output_dir() + "/test_result.txt");
-    pluginResp->set_result_filename("test_result.txt");
     return 0;
 }
 
@@ -127,13 +131,18 @@ TEST_F(AlgorithmRegistryTest, ExecuteFunction_Works) {
     ASSERT_NE(retrieved, nullptr);
 
     dcp::plugin::v1::PluginExecuteRequest req;
-    req.set_payload_json("{}");
+    dcp::plugin::v1::JsonPayload jsonPayload;
+    jsonPayload.set_json("{}");
+    req.mutable_payload()->PackFrom(jsonPayload);
     req.set_output_dir("/tmp");
     dcp::plugin::v1::PluginExecuteResponse resp;
     int result = retrieved->execute(&req, &resp);
     EXPECT_EQ(result, 0);
-    EXPECT_EQ(resp.result_path(), "/tmp/test_result.txt");
-    EXPECT_EQ(resp.result_filename(), "test_result.txt");
+    ASSERT_TRUE(resp.result().Is<dcp::plugin::v1::AlgorithmResult>());
+    dcp::plugin::v1::AlgorithmResult algoResult;
+    resp.result().UnpackTo(&algoResult);
+    EXPECT_EQ(algoResult.result_path(), "/tmp/test_result.txt");
+    EXPECT_EQ(algoResult.result_filename(), "test_result.txt");
 }
 
 // ==================== 线程安全测试 ====================

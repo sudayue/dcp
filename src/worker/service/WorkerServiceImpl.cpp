@@ -3,6 +3,9 @@
  * @brief Worker 端 RPC 服务实现文件
  *
  * 实现 WorkerService 接口，处理 Master 下发的作业执行请求。
+ * ExecuteJob 将 ExecuteJobRequest.payload(Any) 透传到 PluginExecuteRequest.payload(Any)，
+ * 调用 PluginRuntime::Execute 后将 PluginExecuteResponse.result(Any) 中的 AlgorithmResult
+ * 转换并打包到 ExecuteJobResponse.result(Any)。
  */
 
 #include "WorkerServiceImpl.h"
@@ -88,10 +91,13 @@ WorkerServiceImpl::~WorkerServiceImpl() = default;
  *
  * 作业执行流程：
  * 1. 使用 ClosureGuard 确保 done 回调在方法返回时被调用
- * 2. 检查 AlgorithmRegistry 是否已初始化
- * 3. 按 algorithm 查找适配器，未找到返回 404
- * 4. 组装 TaskContext，调用 adapter->Execute
- * 5. 将执行结果填充到响应中
+ * 2. 检查 PluginRuntime 是否已初始化
+ * 3. 按 algorithm 查找插件，未找到返回 404
+ * 4. 将 ExecuteJobRequest.payload(Any) 透传到 PluginExecuteRequest.payload(Any)
+ * 5. 调用 PluginRuntime::Execute 获取 PluginExecuteResponse
+ * 6. 从 PluginExecuteResponse.result(Any) 解包 AlgorithmResult
+ * 7. 对 FILE_REF 类型读取文件内容，构造完整的 AlgorithmResult
+ * 8. 将 AlgorithmResult 打包到 ExecuteJobResponse.result(Any)
  *
  * @param controller RPC 控制器（未使用）
  * @param request 作业执行请求
@@ -111,7 +117,6 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
         ERRLOG("PluginRuntime not initialized");
         response->set_code(500);
         response->set_message("plugin runtime not initialized");
-        response->set_success(false);
         return;
     }
 
@@ -120,7 +125,6 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
         ERRLOG("Unknown algorithm: %s", algorithm.c_str());
         response->set_code(404);
         response->set_message("unknown algorithm: " + algorithm);
-        response->set_success(false);
         return;
     }
 
@@ -130,15 +134,14 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
     if (ec) {
         response->set_code(500);
         response->set_message("failed to create output dir");
-        response->set_success(false);
         return;
     }
 
-    // 构造 PluginExecuteRequest（所有上下文参数内化到 Message）
+    // 构造 PluginExecuteRequest：透传 payload(Any) 和上下文参数
     dcp::plugin::v1::PluginExecuteRequest execRequest;
     execRequest.set_request_id(request->job_id());
     execRequest.set_algorithm(algorithm);
-    execRequest.set_payload_json(request->payload_json());
+    execRequest.mutable_payload()->CopyFrom(request->payload());
     execRequest.set_output_dir(jobOutputDir.string());
 
     dcp::plugin::v1::PluginExecuteResponse execResponse;
@@ -147,7 +150,6 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
                algorithm.c_str(), execResponse.message().c_str());
         response->set_code(execResponse.code() == 0 ? 500 : execResponse.code());
         response->set_message(execResponse.message().empty() ? "plugin runtime unavailable" : execResponse.message());
-        response->set_success(false);
         return;
     }
 
@@ -156,58 +158,66 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
                algorithm.c_str(), execResponse.code(), execResponse.message().c_str());
         response->set_code(execResponse.code());
         response->set_message(execResponse.message());
-        response->set_success(false);
         return;
     }
 
-    if (execResponse.result_type() != dcp::plugin::v1::PLUGIN_RESULT_TYPE_JSON &&
-        execResponse.result_type() != dcp::plugin::v1::PLUGIN_RESULT_TYPE_TEXT &&
-        execResponse.result_type() != dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF) {
+    // 从 PluginExecuteResponse.result(Any) 解包 AlgorithmResult
+    dcp::plugin::v1::AlgorithmResult algoResult;
+    if (!execResponse.result().Is<dcp::plugin::v1::AlgorithmResult>()) {
         response->set_code(500);
-        response->set_message("unsupported plugin result_type");
-        response->set_success(false);
+        response->set_message("plugin result is not AlgorithmResult");
         return;
     }
+    execResponse.result().UnpackTo(&algoResult);
 
-    std::string responseData;
-    std::string responseFilename;
-    if (execResponse.result_type() == dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF) {
-        if (execResponse.result_path().empty() || execResponse.result_filename().empty()) {
-            response->set_code(500);
-            response->set_message("plugin file result missing path or filename");
-            response->set_success(false);
-            return;
-        }
+    // 根据结果类型处理
+    switch (algoResult.result_type()) {
+        case dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF: {
+            if (algoResult.result_path().empty() || algoResult.result_filename().empty()) {
+                response->set_code(500);
+                response->set_message("plugin file result missing path or filename");
+                return;
+            }
 
-        const auto canonicalOutputDir = SafeCanonical(jobOutputDir);
-        const auto canonicalResultPath = SafeCanonical(execResponse.result_path());
-        std::error_code fileEc;
-        if (!IsPathWithinDirectory(canonicalResultPath, canonicalOutputDir) ||
-            !std::filesystem::is_regular_file(canonicalResultPath, fileEc) || fileEc) {
+            const auto canonicalOutputDir = SafeCanonical(jobOutputDir);
+            const auto canonicalResultPath = SafeCanonical(algoResult.result_path());
+            std::error_code fileEc;
+            if (!IsPathWithinDirectory(canonicalResultPath, canonicalOutputDir) ||
+                !std::filesystem::is_regular_file(canonicalResultPath, fileEc) || fileEc) {
+                response->set_code(500);
+                response->set_message("plugin file result is outside allowed output dir");
+                return;
+            }
+            // 读取文件内容到 result_data
+            std::string fileData;
+            if (!ReadResultFile(canonicalResultPath, &fileData)) {
+                response->set_code(500);
+                response->set_message("failed to read plugin file result");
+                return;
+            }
+            // 构造含文件内容的 AlgorithmResult 打包到响应
+            dcp::plugin::v1::AlgorithmResult responseResult;
+            responseResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
+            responseResult.set_result_filename(algoResult.result_filename());
+            responseResult.set_result_data(fileData);
+            response->mutable_result()->PackFrom(responseResult);
+            break;
+        }
+        case dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_JSON:
+        case dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_TEXT: {
+            // JSON/TEXT 结果直接透传
+            response->mutable_result()->PackFrom(algoResult);
+            break;
+        }
+        default: {
             response->set_code(500);
-            response->set_message("plugin file result is outside allowed output dir");
-            response->set_success(false);
+            response->set_message("unsupported plugin result_type");
             return;
         }
-        if (!ReadResultFile(canonicalResultPath, &responseData)) {
-            response->set_code(500);
-            response->set_message("failed to read plugin file result");
-            response->set_success(false);
-            return;
-        }
-        responseFilename = execResponse.result_filename();
-    } else {
-        responseData = execResponse.result_data();
-        responseFilename = execResponse.result_filename();
     }
 
     response->set_code(0);
     response->set_message(execResponse.message().empty() ? "ok" : execResponse.message());
-    response->set_success(true);
-    response->set_result_data(responseData);
-    if (!responseFilename.empty()) {
-        response->set_result_filename(responseFilename);
-    }
 }
 
 }  // namespace dcp

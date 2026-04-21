@@ -20,6 +20,8 @@ macro(dcp_compile_proto _name _proto_file)
                 --cpp_out "${CMAKE_CURRENT_BINARY_DIR}"
                 -I"${CMAKE_CURRENT_SOURCE_DIR}"
                 -I"${CMAKE_SOURCE_DIR}/src"
+                -I"${CMAKE_SOURCE_DIR}/third_party/include"
+                -I"${CMAKE_SOURCE_DIR}/plugins/bellhop/proto"
                 "${_proto_file}"
         DEPENDS "${_proto_file}"
         COMMENT "Generating ${_name}.pb from ${_name}.proto"
@@ -31,6 +33,20 @@ endmacro()
 dcp_compile_proto(scheduler "${CMAKE_CURRENT_SOURCE_DIR}/proto/scheduler.proto")
 dcp_compile_proto(plugin_runtime "${CMAKE_CURRENT_SOURCE_DIR}/proto/plugin_runtime.proto")
 dcp_compile_proto(MasterHttp "${CMAKE_CURRENT_SOURCE_DIR}/proto/MasterHttp.proto")
+set(DCP_bellhop_algo_PROTO_SRCS "${CMAKE_CURRENT_BINARY_DIR}/bellhop_algo.pb.cc")
+set(DCP_bellhop_algo_PROTO_HDRS "${CMAKE_CURRENT_BINARY_DIR}/bellhop_algo.pb.h")
+add_custom_command(
+    OUTPUT "${DCP_bellhop_algo_PROTO_SRCS}" "${DCP_bellhop_algo_PROTO_HDRS}"
+    COMMAND "${DCP_PROTOC_EXECUTABLE}" ${DCP_PROTOC_EXTRA_ARGS}
+            --cpp_out "${CMAKE_CURRENT_BINARY_DIR}"
+            -I"${CMAKE_CURRENT_SOURCE_DIR}"
+            -I"${CMAKE_SOURCE_DIR}/src"
+            -I"${CMAKE_SOURCE_DIR}/third_party/include"
+            -I"${CMAKE_SOURCE_DIR}/plugins/bellhop/proto"
+            "${CMAKE_SOURCE_DIR}/plugins/bellhop/proto/bellhop_algo.proto"
+    DEPENDS "${CMAKE_SOURCE_DIR}/plugins/bellhop/proto/bellhop_algo.proto"
+    COMMENT "Generating bellhop_algo.pb from bellhop_algo.proto"
+)
 
 # ========== 构建静态库 ==========
 
@@ -48,6 +64,7 @@ add_library(dcp_common STATIC
     ${DCP_scheduler_PROTO_SRCS}
     ${DCP_plugin_runtime_PROTO_SRCS}
     ${DCP_MasterHttp_PROTO_SRCS}
+    ${DCP_bellhop_algo_PROTO_SRCS}
 )
 
 # include 路径说明：

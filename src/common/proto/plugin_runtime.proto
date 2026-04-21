@@ -4,19 +4,43 @@ syntax = "proto3";
 //
 // Worker 侧由 PluginRuntimeManager 建立 Channel；插件可执行文件实现 PluginRuntimeService。
 // Handshake 返回的 plugin_id、algorithms 须与插件包 plugin.yaml 及 manifest 解析结果一致；
-// Execute 的 payload_json、algorithm、output_dir 由 Worker 从 Master 任务透传。
+// Execute 的 payload（Any 类型）、algorithm、output_dir 由 Worker 从 Master 任务透传。
+// JsonPayload 用于 Master 不知算法类型时将原始 JSON 字符串包装到 Any 中；
+// AlgorithmResult 是所有组件共知的通用结果类型，替代原零散的 result_type/result_data 等字段。
 
 package dcp.plugin.v1;
 
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
-enum PluginResultType {
-    PLUGIN_RESULT_TYPE_UNSPECIFIED = 0;
-    PLUGIN_RESULT_TYPE_JSON = 1;
-    PLUGIN_RESULT_TYPE_TEXT = 2;
-    PLUGIN_RESULT_TYPE_FILE_REF = 3;
+import "google/protobuf/any.proto";
+
+// ==================== 通用消息 ====================
+
+// JSON 载荷包装，用于 Master 不知算法类型时将原始 JSON 字符串放入 Any。
+// 分布式模式下 Master 将 HTTP 输入的 JSON 打包为 JsonPayload；
+// Plugin Process 解包后转换为算法特定的强类型 Request（如 BellhopRequest）。
+message JsonPayload {
+    string json = 1;  ///< 原始 JSON 字符串
 }
+
+// 通用算法结果，所有组件（Master/Worker/Plugin）共知。
+// 替代原 PluginExecuteResponse 中零散的 result_type/result_data/result_path/result_filename。
+// 同时解决了 ExecuteJobResponse 缺失 result_type 的问题：所有响应统一使用 AlgorithmResult。
+message AlgorithmResult {
+    enum ResultType {
+        RESULT_TYPE_UNSPECIFIED = 0;
+        RESULT_TYPE_JSON = 1;       ///< JSON 格式结果
+        RESULT_TYPE_TEXT = 2;      ///< 纯文本结果
+        RESULT_TYPE_FILE_REF = 3;  ///< 文件引用结果
+    }
+    ResultType result_type = 1;    ///< 结果类型
+    bytes result_data = 2;          ///< 结果数据（JSON/TEXT 内容，或文件二进制内容）
+    string result_filename = 3;     ///< 结果文件名（FILE_REF 时必填）
+    string result_path = 4;        ///< 结果文件绝对路径（仅 Plugin→Worker 间使用，不出现在 Master→Client 响应中）
+}
+
+// ==================== Handshake ====================
 
 message PluginHandshakeRequest {
     int32 protocol_version = 1;
@@ -31,10 +55,12 @@ message PluginHandshakeResponse {
     repeated string algorithms = 6;
 }
 
+// ==================== Execute ====================
+
 message PluginExecuteRequest {
     string request_id = 1;
     string algorithm = 2;
-    string payload_json = 3;
+    google.protobuf.Any payload = 3;   ///< 算法载荷（JsonPayload 或算法特定 Request）
     int32 timeout_ms = 4;
     string output_dir = 5;
 }
@@ -42,11 +68,10 @@ message PluginExecuteRequest {
 message PluginExecuteResponse {
     int32 code = 1;
     string message = 2;
-    PluginResultType result_type = 3;
-    bytes result_data = 4;
-    string result_path = 5;
-    string result_filename = 6;
+    google.protobuf.Any result = 3;    ///< 算法结果（AlgorithmResult）
 }
+
+// ==================== HealthCheck ====================
 
 message PluginHealthCheckRequest {}
 
@@ -54,6 +79,8 @@ message PluginHealthCheckResponse {
     int32 code = 1;
     string message = 2;
 }
+
+// ==================== 服务定义 ====================
 
 service PluginRuntimeService {
     rpc Handshake(PluginHandshakeRequest) returns (PluginHandshakeResponse);

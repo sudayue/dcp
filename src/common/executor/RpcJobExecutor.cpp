@@ -25,7 +25,7 @@ bool RpcJobExecutor::Execute(const google::protobuf::Message* request,
     if (!request || !response) {
         return false;
     }
-    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+    auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
 
     if (!m_channelProvider) {
@@ -34,18 +34,19 @@ bool RpcJobExecutor::Execute(const google::protobuf::Message* request,
         return false;
     }
 
-    brpc::Channel* channel = m_channelProvider(pluginReq.algorithm());
+    brpc::Channel* channel = m_channelProvider(pluginReq->algorithm());
     if (channel == nullptr) {
         pluginResp->set_code(503);
-        pluginResp->set_message("no available worker channel for algorithm: " + pluginReq.algorithm());
+        pluginResp->set_message("no available worker channel for algorithm: " + pluginReq->algorithm());
         return false;
     }
 
     // 构造 Worker 线协议请求（薄转换层）
     dcp::v1::ExecuteJobRequest rpcReq;
-    rpcReq.set_job_id(pluginReq.request_id());
-    rpcReq.set_payload_json(pluginReq.payload_json());
-    rpcReq.set_algorithm(pluginReq.algorithm());
+    rpcReq.set_job_id(pluginReq->request_id());
+    rpcReq.set_algorithm(pluginReq->algorithm());
+    // 透传 Any payload
+    rpcReq.mutable_payload()->CopyFrom(pluginReq->payload());
 
     dcp::v1::WorkerService_Stub stub(channel);
 
@@ -61,7 +62,7 @@ bool RpcJobExecutor::Execute(const google::protobuf::Message* request,
             if (attempt < m_maxRetries) {
                 WARNLOG("RpcJobExecutor RPC failed (attempt %d/%d): job=%s, algorithm=%s, error=%s, retrying...",
                         attempt + 1, m_maxRetries + 1,
-                        pluginReq.request_id().c_str(), pluginReq.algorithm().c_str(), cntl.ErrorText().c_str());
+                        pluginReq->request_id().c_str(), pluginReq->algorithm().c_str(), cntl.ErrorText().c_str());
                 bthread_usleep(1000 * 1000);  // 1s backoff
                 continue;
             }
@@ -69,28 +70,30 @@ bool RpcJobExecutor::Execute(const google::protobuf::Message* request,
             pluginResp->set_code(5001);
             pluginResp->set_message(cntl.ErrorText());
             WARNLOG("RpcJobExecutor RPC failed after %d attempts: job=%s, algorithm=%s, error=%s",
-                    m_maxRetries + 1, pluginReq.request_id().c_str(), pluginReq.algorithm().c_str(), cntl.ErrorText().c_str());
+                    m_maxRetries + 1, pluginReq->request_id().c_str(), pluginReq->algorithm().c_str(), cntl.ErrorText().c_str());
             return false;
         }
 
         // Worker 端业务失败（不重试，业务错误无法通过重试修复）
-        if (!rpcResp.success()) {
+        // 从 ExecuteJobResponse.result (Any) 判断是否有业务结果
+        // 如果 Any 为空或不含 AlgorithmResult，视为失败
+        dcp::plugin::v1::AlgorithmResult algoResult;
+        bool hasResult = rpcResp.result().Is<dcp::plugin::v1::AlgorithmResult>();
+        if (hasResult) {
+            rpcResp.result().UnpackTo(&algoResult);
+        }
+
+        if (rpcResp.code() != 0 || !hasResult) {
+            // 业务失败或无结果
             pluginResp->set_code(rpcResp.code());
             pluginResp->set_message(rpcResp.message());
             return true;
         }
 
-        // 执行成功，转换结果到 PluginExecuteResponse
+        // 执行成功，透传 AlgorithmResult 到 PluginExecuteResponse
         pluginResp->set_code(rpcResp.code());
         pluginResp->set_message(rpcResp.message());
-
-        if (!rpcResp.result_data().empty()) {
-            pluginResp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
-            pluginResp->set_result_data(rpcResp.result_data());
-            if (rpcResp.has_result_filename() && !rpcResp.result_filename().empty()) {
-                pluginResp->set_result_filename(rpcResp.result_filename());
-            }
-        }
+        pluginResp->mutable_result()->CopyFrom(rpcResp.result());
 
         return true;
     }

@@ -42,10 +42,10 @@ bool PluginRuntimeInProcess::Execute(const google::protobuf::Message* request,
     if (!request || !response) {
         return false;
     }
-    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+    auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
 
-    const std::string& algorithm = pluginReq.algorithm();
+    const std::string& algorithm = pluginReq->algorithm();
 
     const auto* info = AlgorithmRegistry::Instance().GetAlgorithm(algorithm);
     if (!info) {

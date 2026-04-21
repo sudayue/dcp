@@ -13,6 +13,8 @@ package dcp.v1;
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
+import "google/protobuf/any.proto";
+
 
 message CleanupRequest {
     int32 retention_hours = 1 [json_name = "retention_hours"];
@@ -29,7 +31,13 @@ message CleanupResponse {
 // ==================== 内部 RPC 消息 ====================
 
 message SubmitJobRequest {
-    string input_payload = 1;
+    // input_payload 与 payload 二选一（oneof 保证互斥）：
+    // - HTTP 客户端使用 input_payload (string) 传入 JSON
+    // - RPC 调用方使用 payload (Any) 直接透传强类型载荷
+    oneof payload_oneof {
+        string input_payload = 1 [json_name = "input_payload"];  // HTTP JSON 入口
+        google.protobuf.Any payload = 5;                          // RPC Any 透传
+    }
     string algorithm = 2;
 }
 
@@ -38,11 +46,17 @@ message SubmitJobResponse {
     string message = 2;
     string job_id = 3;
     string status = 4;
-    string result_ref = 5;  // 结果文件路径
+    google.protobuf.Any result = 6;          // 查询结果（AlgorithmResult）
 }
 
 message CalculateRequest {
-    string input_payload = 1;
+    // input_payload 与 payload 二选一（oneof 保证互斥）：
+    // - HTTP 客户端使用 input_payload (string) 传入 JSON
+    // - RPC 调用方使用 payload (Any) 直接透传强类型载荷
+    oneof payload_oneof {
+        string input_payload = 1 [json_name = "input_payload"];  // HTTP JSON 入口
+        google.protobuf.Any payload = 5;                          // RPC Any 透传
+    }
     string algorithm = 2;
 }
 
@@ -51,7 +65,7 @@ message CalculateResponse {
     string message = 2;
     string job_id = 3;
     string status = 4;
-    string result_ref = 5;
+    google.protobuf.Any result = 6;          // 算法结果（AlgorithmResult）
 }
 
 message QueryJobRequest {
@@ -65,10 +79,7 @@ message QueryJobResponse {
     string job_id = 4;
     string status = 5;
     double progress = 6;
-    oneof result {
-        string result_ref = 7;   // 落盘时返回文件路径
-        bytes result_data = 8;   // 不落盘时返回原始数据
-    }
+    google.protobuf.Any result = 7;      // 查询结果（AlgorithmResult）
 }
 
 // ==================== Worker 相关 ====================
@@ -97,16 +108,15 @@ message UnregisterWorkerResponse {
 
 message ExecuteJobRequest {
     string job_id = 2;
-    string payload_json = 3;
+    google.protobuf.Any payload = 3;     // 算法载荷（JsonPayload 或算法特定 Request）
     string algorithm = 4;
 }
 
 message ExecuteJobResponse {
     int32 code = 1;
     string message = 2;
-    bool success = 3;
-    bytes result_data = 6;
-    optional string result_filename = 7;  // 设置时表示需要落盘
+    google.protobuf.Any result = 3;      // 算法结果（AlgorithmResult）
+    reserved 4, 5, 6, 7;                // 旧字段编号保留（success=3 已移至 result, result_data=6, result_filename=7）
 }
 
 // ==================== 算法查询 ====================

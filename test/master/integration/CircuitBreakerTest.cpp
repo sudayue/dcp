@@ -25,6 +25,7 @@
 
 #include "runtime/WorkerSchedulerClient.h"
 #include "MasterHttp.pb.h"
+#include "plugin_runtime.pb.h"
 
 namespace dcp {
 
@@ -48,7 +49,10 @@ public:
         dcp::v1::ExecuteJobRequest req;
         dcp::v1::ExecuteJobResponse resp;
         req.set_job_id(jobId);
-        req.set_payload_json(payload);
+        // 将 JSON 字符串打包为 JsonPayload → Any
+        dcp::plugin::v1::JsonPayload jsonPayload;
+        jsonPayload.set_json(payload);
+        req.mutable_payload()->PackFrom(jsonPayload);
         dcp::v1::WorkerService_Stub stub(&m_channel);
         stub.ExecuteJob(&cntl, &req, &resp, nullptr);
     }
@@ -269,7 +273,10 @@ TEST(CircuitBreakerTest, HealthyNode_WorksNormally) {
     dcp::v1::ExecuteJobRequest req;
     dcp::v1::ExecuteJobResponse resp;
     req.set_job_id("test-job-001");
-    req.set_payload_json("{}");
+    // 将 JSON 字符串打包为 JsonPayload → Any
+    dcp::plugin::v1::JsonPayload jsonPayload;
+    jsonPayload.set_json("{}");
+    req.mutable_payload()->PackFrom(jsonPayload);
     dcp::v1::WorkerService_Stub stub(&channel);
     stub.ExecuteJob(&cntl, &req, &resp, nullptr);
 

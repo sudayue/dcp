@@ -14,7 +14,7 @@
  * @section job_runtime_thread_safety 线程安全
  *
  * 使用 bthread_rwlock_t 实现读写锁，支持多读单写：
- * - 读操作（QueryJob、GetJobPayload）：使用读锁
+ * - 读操作（QueryJob、GetJobPayloadAny）：使用读锁
  * - 写操作（CreateJob、CompleteJob）：使用写锁
  *
  * @see dcp::MasterServiceImpl
@@ -130,11 +130,11 @@ public:
      * 生成唯一的 jobId（UUID），创建 JobRecord 并立即置为 RUNNING。
      *
      * @param algorithm 算法名称
-     * @param payload 作业输入 JSON
+     * @param payload 算法载荷（JsonPayload 或算法特定 Request 打包在 Any 中）
      * @param[out] response 响应对象，包含 jobId 和状态
      */
     void CreateJob(const std::string& algorithm,
-                   const std::string& payload,
+                   const google::protobuf::Any& payload,
                    dcp::v1::SubmitJobResponse* response);
 
     std::string GetJobAlgorithm(const std::string& jobId) const;
@@ -162,7 +162,13 @@ public:
      */
     void QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response);
 
-    std::string GetJobPayload(const std::string& jobId) const;
+    /**
+     * @brief 获取作业载荷
+     *
+     * @param jobId 作业 ID
+     * @return 载荷 Any 的指针，不存在返回 nullptr
+     */
+    const google::protobuf::Any* GetJobPayloadAny(const std::string& jobId) const;
 
     /**
      * @brief 设置作业结果
@@ -171,12 +177,12 @@ public:
      *
      * @param jobId 作业 ID
      * @param state 作业终态（kFailed/kRef/kData）
-     * @param result 结果数据或文件路径
+     * @param result 算法结果（AlgorithmResult 打包在 Any 中）
      * @param message 结果消息或错误信息
      */
     void SetJobResult(const std::string& jobId,
                       JobState state,
-                      const std::string& result,
+                      const google::protobuf::Any& result,
                       const std::string& message);
 
     /// @}
@@ -276,10 +282,10 @@ private:
     struct JobRecord {
         std::string jobId;                      ///< 作业唯一标识（UUID）
         std::string algorithm;                  ///< 算法名称
-        std::string payloadJson;                ///< 输入 JSON
+        google::protobuf::Any payloadAny;       ///< 算法载荷（JsonPayload 或算法特定 Request 打包在 Any 中）
         JobState state = JobState::kRunning;    ///< 作业状态
         std::string message;                    ///< 结果消息或错误信息
-        std::string result;                     ///< 结果（路径或数据）
+        google::protobuf::Any resultAny;        ///< 算法结果（AlgorithmResult 打包在 Any 中）
         int64_t completedAtMs = 0;              ///< 完成时间戳（毫秒），0 表示未完成
     };
 

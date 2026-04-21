@@ -10,7 +10,7 @@
  *
  * WorkerServiceImpl 作为薄适配层，主要职责：
  * - 接收 Master 通过 RPC 下发的任务执行请求
- * - 将 payloadJson 透传给 PluginRuntime::Execute
+ * - 将 payload(Any) 透传给 PluginRuntime::Execute
  * - 返回执行结果给 Master
  *
  * @section threading 线程模型
@@ -29,6 +29,7 @@
 #include <brpc/server.h>
 
 #include "plugin/PluginRuntime.h"
+#include "plugin_runtime.pb.h"
 #include "scheduler.pb.h"
 
 namespace dcp {
@@ -61,8 +62,8 @@ public:
      * 根据 request->algorithm() 查找插件并执行。
      *
      * @param controller RPC 控制器（未使用）
-     * @param request 作业执行请求，包含 job_id、payload_json、algorithm
-     * @param response 作业执行响应，包含执行结果
+     * @param request 作业执行请求，包含 job_id、payload(Any)、algorithm
+     * @param response 作业执行响应，包含执行结果(Any)
      * @param done 异步回调，必须在方法结束时调用
      *
      * @note 该方法在 bthread 中执行，必须线程安全

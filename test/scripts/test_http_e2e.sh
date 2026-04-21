@@ -315,8 +315,8 @@ print(json.dumps({'algorithm': 'bellhop-tl', 'input_payload': sys.argv[1]}))
         local status
         status="$(echo "${status_body}" | json_value "status" "UNKNOWN")"
         if [[ "${status}" == "SUCCESS" ]]; then
-            if ! echo "${status_body}" | json_has_field "result_ref" && ! echo "${status_body}" | json_has_field "result_data"; then
-                echo "作业成功但缺少 result_ref/result_data" >&2
+            if ! echo "${status_body}" | json_has_field "result"; then
+                echo "作业成功但缺少 result" >&2
                 echo "${status_body}" >&2
                 exit 1
             fi

@@ -32,32 +32,40 @@ namespace {
 // 模拟不同负载的算法
 int QuickExecute(const google::protobuf::Message* request,
                   google::protobuf::Message* response) {
-    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+    auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+
+    dcp::plugin::v1::AlgorithmResult algoResult;
+    algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
+    algoResult.set_result_path(pluginReq->output_dir() + "/quick.txt");
+    algoResult.set_result_filename("quick.txt");
+    pluginResp->mutable_result()->PackFrom(algoResult);
+
     pluginResp->set_code(0);
     pluginResp->set_message("ok");
-    pluginResp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
-    pluginResp->set_result_path(pluginReq.output_dir() + "/quick.txt");
-    pluginResp->set_result_filename("quick.txt");
     return 0;
 }
 
 int MediumExecute(const google::protobuf::Message* request,
                    google::protobuf::Message* response) {
-    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+    auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
+
+    dcp::plugin::v1::AlgorithmResult algoResult;
+    algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
+    algoResult.set_result_path(pluginReq->output_dir() + "/medium.txt");
+    algoResult.set_result_filename("medium.txt");
+    pluginResp->mutable_result()->PackFrom(algoResult);
+
     pluginResp->set_code(0);
     pluginResp->set_message("ok");
-    pluginResp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
-    pluginResp->set_result_path(pluginReq.output_dir() + "/medium.txt");
-    pluginResp->set_result_filename("medium.txt");
     return 0;
 }
 
 int HeavyExecute(const google::protobuf::Message* request,
                   google::protobuf::Message* response) {
-    auto& pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest&>(*request);
+    auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
     // 分配一些内存来模拟真实工作负载
     std::vector<char> buffer(1024 * 1024);  // 1MB
@@ -65,11 +73,14 @@ int HeavyExecute(const google::protobuf::Message* request,
 
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
+    dcp::plugin::v1::AlgorithmResult algoResult;
+    algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
+    algoResult.set_result_path(pluginReq->output_dir() + "/heavy.txt");
+    algoResult.set_result_filename("heavy.txt");
+    pluginResp->mutable_result()->PackFrom(algoResult);
+
     pluginResp->set_code(0);
     pluginResp->set_message("ok");
-    pluginResp->set_result_type(dcp::plugin::v1::PLUGIN_RESULT_TYPE_FILE_REF);
-    pluginResp->set_result_path(pluginReq.output_dir() + "/heavy.txt");
-    pluginResp->set_result_filename("heavy.txt");
     return 0;
 }
 
