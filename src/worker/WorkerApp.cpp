@@ -30,6 +30,9 @@
 /// 最大并发作业数，默认 4
 DEFINE_int32(max_concurrency, 4, "Max concurrent jobs");
 
+DECLARE_string(output_dir);
+DECLARE_string(plugin_dir);
+
 namespace dcp {
 
 /**
@@ -70,8 +73,8 @@ WorkerApp::WorkerApp(
     : m_masterAddress(masterAddress.empty() ? "127.0.0.1:8710" : masterAddress),
       m_workerEndpoint(workerEndpoint.empty() ? "127.0.0.1:8720" : workerEndpoint),
       m_workerVersion(workerVersion.empty() ? "v1" : workerVersion),
-      m_outputDir("./outputs"),
-      m_pluginDir("./plugins"),
+      m_outputDir(FLAGS_output_dir.empty() ? "./outputs" : FLAGS_output_dir),
+      m_pluginDir(FLAGS_plugin_dir.empty() ? "./plugins" : FLAGS_plugin_dir),
       m_stopTimeoutMs(5000),
       m_pluginRuntime(),
       m_schedulerClient(),

@@ -150,20 +150,27 @@ bool PluginProcessLauncher::Launch(const std::string& entryPath,
     return true;
 }
 
-void PluginProcessLauncher::Terminate(pid_t pid) {
+void PluginProcessLauncher::Terminate(pid_t pid, int graceTimeoutMs) {
     if (pid <= 0) {
         return;
     }
 
     kill(pid, SIGTERM);
-    for (int i = 0; i < 20; ++i) {
+
+    constexpr int kPollIntervalMs = 50;
+    const int maxIterations = graceTimeoutMs / kPollIntervalMs;
+    for (int i = 0; i < maxIterations; ++i) {
         int status = 0;
         const pid_t rc = waitpid(pid, &status, WNOHANG);
         if (rc == pid) {
-            return;
+            return;  // 子进程已正常退出
         }
-        usleep(50 * 1000);
+        if (rc < 0 && errno == ECHILD) {
+            return;  // 子进程已被其他路径回收
+        }
+        usleep(kPollIntervalMs * 1000);
     }
+    // 超时后强制杀死
     kill(pid, SIGKILL);
     waitpid(pid, nullptr, 0);
 }

@@ -9,6 +9,7 @@
 #include "PluginRuntimeManager.h"
 
 #include <algorithm>
+#include <cassert>
 #include <chrono>
 #include <thread>
 
@@ -137,6 +138,8 @@ bool PluginRuntimeManager::Execute(const google::protobuf::Message* request,
 
     auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+    assert(request->GetDescriptor() == dcp::plugin::v1::PluginExecuteRequest::descriptor());
+    assert(response->GetDescriptor() == dcp::plugin::v1::PluginExecuteResponse::descriptor());
 
     const std::string& algorithm = pluginReq->algorithm();
 

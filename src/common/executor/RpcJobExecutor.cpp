@@ -11,6 +11,8 @@
 #include <brpc/controller.h>
 #include <bthread/bthread.h>
 
+#include <cassert>
+
 #include "scheduler.pb.h"
 #include "utils/log.h"
 
@@ -27,6 +29,8 @@ bool RpcJobExecutor::Execute(const google::protobuf::Message* request,
     }
     auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+    assert(request->GetDescriptor() == dcp::plugin::v1::PluginExecuteRequest::descriptor());
+    assert(response->GetDescriptor() == dcp::plugin::v1::PluginExecuteResponse::descriptor());
 
     if (!m_channelProvider) {
         pluginResp->set_code(500);

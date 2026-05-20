@@ -146,6 +146,13 @@ public:
     std::vector<std::pair<std::string, int>> ListAlgorithms() const;
 
     /**
+     * @brief 检查是否有 Worker 支持指定算法
+     * @param algorithm 算法名称
+     * @return true 表示至少有一个 Worker 支持该算法
+     */
+    bool HasAlgorithm(const std::string& algorithm) const;
+
+    /**
      * @brief 获取某算法的 Worker 列表文件路径（供 MasterServiceImpl 初始化 Channel）
      * @param algorithm 算法名称
      * @return 列表文件路径，如 config/workers.bellhop-tl.list

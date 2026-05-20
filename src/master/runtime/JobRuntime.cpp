@@ -143,6 +143,18 @@ std::vector<std::pair<std::string, int>> JobRuntime::ListAlgorithms() const {
     return result;
 }
 
+bool JobRuntime::HasAlgorithm(const std::string& algorithm) const {
+    std::lock_guard<bthread_mutex_t> lock(m_workerFileMutex);
+    for (const auto& pair : m_workerAlgorithms) {
+        for (const auto& algo : pair.second) {
+            if (algo == algorithm) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void JobRuntime::QueryJob(const std::string& jobId,
                           dcp::v1::QueryJobResponse* response) {
     bthread::RWLockRdGuard lock(m_jobRwMutex);
@@ -572,8 +584,12 @@ void JobRuntime::EvictCompletedJobsInternal() {
             }
         }
 
-        // 同步清理等待通知集合
-        m_completedJobSet.erase(evictId);
+        // 同步清理等待通知集合（m_waitMutex 保护，与 WaitForJobCompletion 一致）
+        {
+            bthread_mutex_lock(&m_waitMutex);
+            m_completedJobSet.erase(evictId);
+            bthread_mutex_unlock(&m_waitMutex);
+        }
     }
 }
 

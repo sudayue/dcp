@@ -262,7 +262,7 @@ TEST_F(StandaloneSystemTest, Memory_ManyJobs) {
 
     MasterServiceImpl* service = app.GetMasterService();
 
-    // 提交大量 Job，测试内存增长
+    // 提交大量 Job，测试内存压力下系统不崩溃
     constexpr int kNumJobs = 10000;
     std::vector<std::string> jobIds;
     jobIds.reserve(kNumJobs);
@@ -276,7 +276,7 @@ TEST_F(StandaloneSystemTest, Memory_ManyJobs) {
     // 等待执行
     std::this_thread::sleep_for(std::chrono::seconds(2));
 
-    // 验证所有 Job 都可以查询
+    // 验证淘汰机制：max_completed_jobs=1000 时，只保留最近完成的作业
     int querySuccess = 0;
     for (const auto& jobId : jobIds) {
         dcp::v1::QueryJobResponse resp;
@@ -289,8 +289,8 @@ TEST_F(StandaloneSystemTest, Memory_ManyJobs) {
     std::cout << "[MEMORY] " << kNumJobs << " jobs stored, "
               << querySuccess << " queries successful" << std::endl;
 
-    // 所有查询应该成功
-    EXPECT_EQ(querySuccess, kNumJobs);
+    // 淘汰机制确保至少保留 1000（max_completed_jobs 默认值）个最近完成的作业
+    EXPECT_GE(querySuccess, 1000);
 
     app.Stop();
 }

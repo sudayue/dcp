@@ -199,7 +199,7 @@ MasterServiceImpl::~MasterServiceImpl() {
 // ==================== 作业分发 ====================
 
 void MasterServiceImpl::DispatchJobAsync(const std::string& jobId) {
-    auto* ctx = new JobDispatchCtx;
+    auto ctx = std::make_unique<JobDispatchCtx>();
     ctx->jobId = jobId;
     const auto* payloadAny = m_jobRuntime->GetJobPayloadAny(jobId);
     if (payloadAny) {
@@ -211,12 +211,17 @@ void MasterServiceImpl::DispatchJobAsync(const std::string& jobId) {
 
     bthread_t tid;
     m_runningBthreads.fetch_add(1);
-    if (bthread_start_background(&tid, nullptr, &MasterServiceImpl::JobRoutine, ctx) != 0) {
+    if (bthread_start_background(&tid, nullptr, &MasterServiceImpl::JobRoutine,
+                                  static_cast<void*>(ctx.get())) != 0) {
         m_runningBthreads.fetch_sub(1);
-        delete ctx;
+        // ctx 由 unique_ptr 析构自动释放
         google::protobuf::Any emptyAny;
-        m_jobRuntime->SetJobResult(jobId, JobState::kFailed, emptyAny, "failed to start dispatch bthread");
+        m_jobRuntime->SetJobResult(jobId, JobState::kFailed, emptyAny,
+                                   "failed to start dispatch bthread");
+        return;
     }
+    // 所有权转移给 bthread；JobRoutine 内部用 unique_ptr 接管
+    ctx.release();
 }
 
 void* MasterServiceImpl::JobRoutine(void* arg) {
@@ -340,6 +345,14 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
         return;
     }
 
+    // 分布式模式下：检查是否有 Worker 支持该算法
+    if (m_runMode == RunMode::kDistributed && !m_jobRuntime->HasAlgorithm(algorithm)) {
+        response->set_code(static_cast<int>(ErrorCode::kNotFound));
+        response->set_message("no worker supports algorithm: " + algorithm);
+        response->set_status("REJECTED");
+        return;
+    }
+
     // 将 HTTP JSON 字符串打包为 JsonPayload → Any
     google::protobuf::Any payloadAny = PackJsonPayload(inputPayload);
 
@@ -412,6 +425,37 @@ void MasterServiceImpl::SubmitJob(
 
     std::string algorithm = request->algorithm();
 
+    // 参数校验
+    if (algorithm.empty()) {
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message("algorithm is required");
+        if (cntl->has_http_request()) {
+            cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
+        }
+        return;
+    }
+
+    // 分布式模式下：检查是否有 Worker 支持该算法
+    if (m_runMode == RunMode::kDistributed && !m_jobRuntime->HasAlgorithm(algorithm)) {
+        response->set_code(static_cast<int>(ErrorCode::kNotFound));
+        response->set_message("no worker supports algorithm: " + algorithm);
+        if (cntl->has_http_request()) {
+            cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
+        }
+        return;
+    }
+
+    // HTTP JSON 路径：空 input_payload 直接拒绝
+    if (request->payload_oneof_case() == dcp::v1::SubmitJobRequest::kInputPayload &&
+        request->input_payload().empty()) {
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message("input_payload is required");
+        if (cntl->has_http_request()) {
+            cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
+        }
+        return;
+    }
+
     // 使用 ResolvePayload 解析 oneof payload_oneof
     google::protobuf::Any payloadAny;
     std::string errorMsg;
@@ -427,10 +471,15 @@ void MasterServiceImpl::SubmitJob(
     }
 
     m_jobRuntime->CreateJob(algorithm, payloadAny, response);
-
-    if (cntl->has_http_request() && response->code() != 0) {
-        cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
+    if (response->code() != 0) {
+        if (cntl->has_http_request()) {
+            cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
+        }
+        return;
     }
+
+    // 异步分发作业
+    DispatchJobAsync(response->job_id());
 }
 
 void MasterServiceImpl::QueryJob(
@@ -487,6 +536,16 @@ void MasterServiceImpl::Calculate(
     if (algorithm.empty()) {
         response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
         response->set_message("algorithm is required");
+        return;
+    }
+
+    // 分布式模式下：检查是否有 Worker 支持该算法
+    if (m_runMode == RunMode::kDistributed && !m_jobRuntime->HasAlgorithm(algorithm)) {
+        response->set_code(static_cast<int>(ErrorCode::kNotFound));
+        response->set_message("no worker supports algorithm: " + algorithm);
+        if (cntl->has_http_request()) {
+            cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
+        }
         return;
     }
 

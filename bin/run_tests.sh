@@ -138,6 +138,25 @@ if [[ ! -d "${BUILD_DIR}" ]]; then
     exit 1
 fi
 
+# 设置 third_party 共享库搜索路径，确保间接依赖（如 libleveldb.so.1）可被找到
+setup_library_path() {
+    local tp_arch
+    tp_arch="$(uname -m)"
+    local tp_libs="${ROOT_DIR}/third_party/libs/${tp_arch}"
+    local lib_dirs=()
+    if [[ -d "${tp_libs}" ]]; then
+        for d in "${tp_libs}"/*/; do
+            [[ -d "${d}" ]] && lib_dirs+=("${d%/}")
+        done
+    fi
+    if [[ ${#lib_dirs[@]} -gt 0 ]]; then
+        local joined
+        joined="$(IFS=:; echo "${lib_dirs[*]}")"
+        export LD_LIBRARY_PATH="${joined}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    fi
+}
+setup_library_path
+
 if [[ ${#SUITES[@]} -gt 0 ]]; then
     for suite in "${SUITES[@]}"; do
         append_regex "$(suite_regex "${suite}")"

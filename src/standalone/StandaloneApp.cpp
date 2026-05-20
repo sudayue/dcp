@@ -90,17 +90,23 @@ void StandaloneApp::RunUntilAskedToQuit() {
 }
 
 void StandaloneApp::Stop() {
-    if (m_runtime) {
-        m_runtime->StopAll();
-        m_runtime.reset();
+    if (!m_started) {
+        return;
     }
+    // 步骤 1：先停 RPC Server，不再接收新请求
+    if (m_server) {
+        m_server->Stop(0);
+        m_server->Join();
+        m_server.reset();
+    }
+    // 步骤 2：销毁 MasterServiceImpl，等待所有进行中 bthread 结束
     if (m_masterService) {
         m_masterService.reset();
     }
-    if (m_server) {
-        m_server->Stop(0);
-        m_server->Join();    // 等待所有进行中请求完成，避免悬空指针
-        m_server.reset();
+    // 步骤 3：最后销毁 PluginRuntime（此时 bthread 已全部结束，无 use-after-free 风险）
+    if (m_runtime) {
+        m_runtime->StopAll();
+        m_runtime.reset();
     }
     m_started = false;
     INFOLOG("Standalone stopped");

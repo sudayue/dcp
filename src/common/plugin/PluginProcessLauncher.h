@@ -39,8 +39,15 @@ public:
                        LaunchResult* result,
                        std::string* error);
 
-    /** 先 SIGTERM，短时轮询 waitpid；仍存活则 SIGKILL 并阻塞 waitpid */
-    static void Terminate(pid_t pid);
+    /**
+     * @brief 终止子进程
+     *
+     * 先 SIGTERM，轮询 waitpid；超时后 SIGKILL 并阻塞 waitpid。
+     *
+     * @param pid 子进程 PID
+     * @param graceTimeoutMs SIGTERM 优雅等待超时（毫秒），默认 1000ms
+     */
+    static void Terminate(pid_t pid, int graceTimeoutMs = 1000);
 
     /**
      * @brief 检测子进程是否存活

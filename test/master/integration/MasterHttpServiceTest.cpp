@@ -22,6 +22,8 @@
 #include <sstream>
 #include <thread>
 
+#include <nlohmann/json.hpp>
+
 namespace {
 
 // 完整 bhc JSON
@@ -29,15 +31,7 @@ const char* kMinimalBhcPayload =
     R"({"freq":[100,200],"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[50.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]}})";
 
 std::string BuildSubmitRequest(const std::string& payload) {
-    std::ostringstream oss;
-    oss << "{\"algorithm\":\"bellhop-tl\",\"input_payload\":\"";
-    for (char c : payload) {
-        if (c == '\\') oss << "\\\\";
-        else if (c == '"') oss << "\\\"";
-        else oss << c;
-    }
-    oss << "\"}";
-    return oss.str();
+    return nlohmann::json{{"algorithm", "bellhop-tl"}, {"input_payload", payload}}.dump();
 }
 
 bool ExtractJsonStringValue(const std::string& json, const std::string& key, std::string* out) {
@@ -133,7 +127,8 @@ TEST(MasterHttpServiceTest, SubmitJob_InvalidJson) {
     cntl.request_attachment().append("not a valid json");
 
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
-    // brpc json2pb will reject invalid JSON
+    ASSERT_TRUE(cntl.Failed()) << "expected invalid JSON to be rejected";
+    ASSERT_GE(cntl.http_response().status_code(), 400);
     app.Stop();
 }
 
@@ -156,6 +151,8 @@ TEST(MasterHttpServiceTest, SubmitJob_EmptyPayload) {
     cntl.request_attachment().append(R"({"algorithm":"bellhop-tl"})");
 
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
+    ASSERT_TRUE(cntl.Failed()) << "expected empty payload to be rejected";
+    ASSERT_GE(cntl.http_response().status_code(), 400);
     app.Stop();
 }
 
@@ -217,7 +214,9 @@ TEST(MasterHttpServiceTest, QueryJob_NotFound) {
     cntl.http_request().set_method(brpc::HTTP_METHOD_GET);
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
 
-    // 查询不存在的作业：brpc 返回 HTTP 错误
+    ASSERT_TRUE(cntl.Failed()) << "expected nonexistent job to return error";
+    ASSERT_EQ(cntl.http_response().status_code(), 404);
+
     app.Stop();
 }
 
@@ -298,6 +297,9 @@ TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidMethod) {
     cntl.request_attachment().append("{}");
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
 
+    ASSERT_TRUE(cntl.Failed()) << "expected DELETE to be rejected";
+    ASSERT_GE(cntl.http_response().status_code(), 400);
+
     app.Stop();
 }
 
@@ -318,63 +320,8 @@ TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidPath) {
     cntl.http_request().set_method(brpc::HTTP_METHOD_GET);
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
 
-    app.Stop();
-}
-
-// ==================== 提交测试 ====================
-
-TEST(MasterHttpServiceTest, SubmitJob_MultiStrategy) {
-    const int port = AllocateLoopbackPort();
-    if (port <= 0) GTEST_SKIP();
-
-    dcp::MasterApp app(port, kTestChannelOpts);
-    ASSERT_TRUE(app.Start());
-
-    brpc::Channel ch;
-    brpc::ChannelOptions opts;
-    opts.protocol = "http";
-    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
-
-    brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/v1/jobs/submit";
-    cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
-    cntl.http_request().set_content_type("application/json");
-    cntl.request_attachment().append(BuildSubmitRequest(kMinimalBhcPayload));
-    ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
-    ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
-
-    std::string jobId;
-    const std::string body = cntl.response_attachment().to_string();
-    ASSERT_TRUE(ExtractJsonStringValue(body, "job_id", &jobId));
-    ASSERT_FALSE(jobId.empty());
-
-    app.Stop();
-}
-
-TEST(MasterHttpServiceTest, SubmitJob_ManualStrategy) {
-    const int port = AllocateLoopbackPort();
-    if (port <= 0) GTEST_SKIP();
-
-    dcp::MasterApp app(port, kTestChannelOpts);
-    ASSERT_TRUE(app.Start());
-
-    brpc::Channel ch;
-    brpc::ChannelOptions opts;
-    opts.protocol = "http";
-    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
-
-    brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/v1/jobs/submit";
-    cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
-    cntl.http_request().set_content_type("application/json");
-    cntl.request_attachment().append(BuildSubmitRequest(kMinimalBhcPayload));
-    ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
-    ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
-
-    std::string jobId;
-    const std::string body = cntl.response_attachment().to_string();
-    ASSERT_TRUE(ExtractJsonStringValue(body, "job_id", &jobId));
-    ASSERT_FALSE(jobId.empty());
+    ASSERT_TRUE(cntl.Failed()) << "expected nonexistent path to return error";
+    ASSERT_EQ(cntl.http_response().status_code(), 404);
 
     app.Stop();
 }

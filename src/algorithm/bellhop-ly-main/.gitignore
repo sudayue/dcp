@@ -1,0 +1,60 @@
+# Ignore Visual Studio and VS Code files
+.vs/
+.vscode/
+
+*/
+
+# Build directories
+build/
+build_x86_64/
+Testing/
+
+# Output directories
+output/
+outputs/
+
+# Binary and object files
+*.o
+*.dylib
+*.dll
+*.exe
+
+# IDE and editor files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# CMake generated
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+.ninja_deps
+.ninja_log
+build.ninja
+CPackConfig.cmake
+CPackSourceConfig.cmake
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+
+# Bellhop build files
+src/algorithm/bellhop-ly-main/cs/
+
+# Optional Bellhop prebuilt drops (DCP_BELLHOP_USE_PREBUILT=ON); do not commit
+plugins/bellhop/prebuilt/
+
+# RPC data
+rpc_data/
+
+# package dir
+/package/
+/dist/
+/test_reports/
+/.runtime/
+/build
+
+
+/eigen/
