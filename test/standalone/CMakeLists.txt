@@ -1,6 +1,5 @@
 # Standalone 模块测试构建配置
 # 测试单机模式的完整功能：集成测试、端到端测试、系统测试
-# MasterHttp.pb.h 由 dcp_common 提供，不再需要 ${PROJECT_BINARY_DIR}/src/master/proto。
 
 # ==================== 集成测试 ====================
 
@@ -29,9 +28,9 @@ target_link_libraries(dcp_standalone_integration_test PRIVATE
 
 add_test(NAME dcp_standalone_integration_test COMMAND dcp_standalone_integration_test)
 
-# 链接 Bellhop 算法注册代码
 target_sources(dcp_standalone_integration_test PRIVATE
     ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopAlgorithm.cpp
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopCompute.cpp
 )
 
 # ==================== 端到端测试 ====================
@@ -62,9 +61,9 @@ target_link_libraries(dcp_standalone_e2e_test PRIVATE
 
 add_test(NAME dcp_standalone_e2e_test COMMAND dcp_standalone_e2e_test)
 
-# 链接 Bellhop 算法注册代码
 target_sources(dcp_standalone_e2e_test PRIVATE
     ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopAlgorithm.cpp
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopCompute.cpp
 )
 
 # ==================== 系统测试 ====================
@@ -94,9 +93,9 @@ target_link_libraries(dcp_standalone_system_test PRIVATE
 
 add_test(NAME dcp_standalone_system_test COMMAND dcp_standalone_system_test)
 
-# 链接 Bellhop 算法注册代码
 target_sources(dcp_standalone_system_test PRIVATE
     ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopAlgorithm.cpp
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopCompute.cpp
 )
 
 # ==================== 测试输出信息 ====================

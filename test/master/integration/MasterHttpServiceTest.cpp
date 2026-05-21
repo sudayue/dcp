@@ -12,10 +12,6 @@
 #include <cstring>
 #include <string>
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <chrono>
@@ -23,6 +19,8 @@
 #include <thread>
 
 #include <nlohmann/json.hpp>
+
+#include "plugin/PluginMainHelper.h"
 
 namespace {
 
@@ -57,20 +55,6 @@ bool IsValidUuid(const std::string& id) {
     return true;
 }
 
-int AllocateLoopbackPort() {
-    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return -1;
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;
-    if (::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) { ::close(fd); return -1; }
-    socklen_t len = sizeof(addr);
-    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) != 0) { ::close(fd); return -1; }
-    int port = ntohs(addr.sin_port);
-    ::close(fd);
-    return port;
-}
 
 static constexpr dcp::DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 
@@ -79,7 +63,7 @@ static constexpr dcp::DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 // ==================== Submit tests ====================
 
 TEST(MasterHttpServiceTest, SubmitJob_Post) {
-    const int port = AllocateLoopbackPort();
+    const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP() << "cannot allocate loopback port";
 
     dcp::MasterApp app(port, kTestChannelOpts);
@@ -109,7 +93,7 @@ TEST(MasterHttpServiceTest, SubmitJob_Post) {
 }
 
 TEST(MasterHttpServiceTest, SubmitJob_InvalidJson) {
-    const int port = AllocateLoopbackPort();
+    const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
     dcp::MasterApp app(port, kTestChannelOpts);
@@ -133,7 +117,7 @@ TEST(MasterHttpServiceTest, SubmitJob_InvalidJson) {
 }
 
 TEST(MasterHttpServiceTest, SubmitJob_EmptyPayload) {
-    const int port = AllocateLoopbackPort();
+    const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
     dcp::MasterApp app(port, kTestChannelOpts);
@@ -159,7 +143,7 @@ TEST(MasterHttpServiceTest, SubmitJob_EmptyPayload) {
 // ==================== Query tests ====================
 
 TEST(MasterHttpServiceTest, QueryJob_Get) {
-    const int port = AllocateLoopbackPort();
+    const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
     dcp::MasterApp app(port, kTestChannelOpts);
@@ -198,7 +182,7 @@ TEST(MasterHttpServiceTest, QueryJob_Get) {
 }
 
 TEST(MasterHttpServiceTest, QueryJob_NotFound) {
-    const int port = AllocateLoopbackPort();
+    const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
     dcp::MasterApp app(port, kTestChannelOpts);
@@ -223,7 +207,7 @@ TEST(MasterHttpServiceTest, QueryJob_NotFound) {
 // ==================== ListAlgorithms tests ====================
 
 TEST(MasterHttpServiceTest, ListAlgorithms_Get) {
-    const int port = AllocateLoopbackPort();
+    const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
     dcp::MasterApp app(port, kTestChannelOpts);
@@ -252,7 +236,7 @@ TEST(MasterHttpServiceTest, ListAlgorithms_Get) {
 // ==================== CleanupResults tests ====================
 
 TEST(MasterHttpServiceTest, CleanupResults_Post) {
-    const int port = AllocateLoopbackPort();
+    const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
     dcp::MasterApp app(port, kTestChannelOpts);
@@ -280,7 +264,7 @@ TEST(MasterHttpServiceTest, CleanupResults_Post) {
 // ==================== HTTP error mapping ====================
 
 TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidMethod) {
-    const int port = AllocateLoopbackPort();
+    const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
     dcp::MasterApp app(port, kTestChannelOpts);
@@ -304,7 +288,7 @@ TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidMethod) {
 }
 
 TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidPath) {
-    const int port = AllocateLoopbackPort();
+    const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
     dcp::MasterApp app(port, kTestChannelOpts);

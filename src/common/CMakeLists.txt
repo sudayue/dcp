@@ -39,6 +39,8 @@ add_library(dcp_common STATIC
     cleanup/ResultCleanup.cpp
     plugin/PluginManifest.cpp
     plugin/PluginProcessLauncher.cpp
+    plugin/PluginServiceBase.cpp
+    plugin/PluginMainHelper.cpp
     plugin/PluginRuntimeManager.cpp
     plugin/PluginRuntimeInProcess.cpp
     algorithm/AlgorithmRegistry.cpp
@@ -65,5 +67,6 @@ target_link_libraries(dcp_common
         dcp_external_includes
         protobuf::libprotobuf
         dcp::brpc
+        dcp::gflags
         dcp::yaml_cpp
 )

@@ -31,13 +31,11 @@
 #include <future>
 #include <chrono>
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <nlohmann/json.hpp>
+
+#include "plugin/PluginMainHelper.h"
 #include <sstream>
 
 namespace {
@@ -89,34 +87,6 @@ bool IsValidUuid(const std::string& id) {
     return true;
 }
 
-// 申请一个临时可用端口
-int AllocateLoopbackPort() {
-    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) {
-        return -1;
-    }
-
-    sockaddr_in address;
-    std::memset(&address, 0, sizeof(address));
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    address.sin_port = 0;
-
-    if (::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
-        ::close(fd);
-        return -1;
-    }
-
-    socklen_t length = sizeof(address);
-    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
-        ::close(fd);
-        return -1;
-    }
-
-    const int port = ntohs(address.sin_port);
-    ::close(fd);
-    return port;
-}
 
 static constexpr dcp::DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 
@@ -125,7 +95,7 @@ static constexpr dcp::DispatchChannelOptions kTestChannelOpts{200, 500, 0};
 // ==================== HTTP 提交 + 查询流程测试 ====================
 
 TEST(MasterEndToEndTest, Http_SubmitAndQuery_Job) {
-    const int port = AllocateLoopbackPort();
+    const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) {
         GTEST_SKIP() << "cannot allocate loopback port in current environment";
     }
@@ -171,7 +141,7 @@ TEST(MasterEndToEndTest, Http_SubmitAndQuery_Job) {
 // ==================== 系统测试 ====================
 
 TEST(MasterEndToEndTest, MultiStrategy_EndToEnd) {
-    const int port = AllocateLoopbackPort();
+    const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) {
         GTEST_SKIP() << "cannot allocate loopback port in current environment";
     }
@@ -231,7 +201,7 @@ TEST(MasterEndToEndTest, MultiStrategy_EndToEnd) {
 // ==================== Manual 策略系统测试 ====================
 
 TEST(MasterEndToEndTest, ManualStrategy_EndToEnd) {
-    const int port = AllocateLoopbackPort();
+    const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) {
         GTEST_SKIP() << "cannot allocate loopback port in current environment";
     }

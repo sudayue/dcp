@@ -53,6 +53,7 @@ endif()
 
 set(DCP_ALGORITHM_REGISTRATION_SOURCES
     ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopAlgorithm.cpp
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopCompute.cpp
     # 新增算法注册源文件在此添加，例如：
     # ${PROJECT_SOURCE_DIR}/plugins/newalgo/src/NewAlgoAlgorithm.cpp
 )
