@@ -33,13 +33,7 @@ int ExecuteBellhop(const google::protobuf::Message* request,
     auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
 
-    // 从 payload(Any) 解包 JsonPayload 获取 JSON 字符串
-    std::string payloadJson;
-    if (pluginReq->payload().Is<dcp::plugin::v1::JsonPayload>()) {
-        dcp::plugin::v1::JsonPayload jsonPayload;
-        pluginReq->payload().UnpackTo(&jsonPayload);
-        payloadJson = jsonPayload.json();
-    }
+    const std::string& payloadJson = pluginReq->payload_json();
 
     const std::string& outputDir = pluginReq->output_dir();
 
@@ -105,7 +99,7 @@ int ExecuteBellhop(const google::protobuf::Message* request,
     algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
     algoResult.set_result_path(tlPath.string());
     algoResult.set_result_filename(tlPath.filename().string());
-    pluginResp->mutable_result()->PackFrom(algoResult);
+    pluginResp->mutable_result()->CopyFrom(algoResult);
 
     pluginResp->set_code(0);
     pluginResp->set_message("ok");

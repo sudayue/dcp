@@ -49,8 +49,7 @@ bool RpcJobExecutor::Execute(const google::protobuf::Message* request,
     dcp::v1::ExecuteJobRequest rpcReq;
     rpcReq.set_job_id(pluginReq->request_id());
     rpcReq.set_algorithm(pluginReq->algorithm());
-    // 透传 Any payload
-    rpcReq.mutable_payload()->CopyFrom(pluginReq->payload());
+    rpcReq.set_payload_json(pluginReq->payload_json());
 
     dcp::v1::WorkerService_Stub stub(channel);
 
@@ -79,14 +78,7 @@ bool RpcJobExecutor::Execute(const google::protobuf::Message* request,
         }
 
         // Worker 端业务失败（不重试，业务错误无法通过重试修复）
-        // 从 ExecuteJobResponse.result (Any) 判断是否有业务结果
-        // 如果 Any 为空或不含 AlgorithmResult，视为失败
-        dcp::plugin::v1::AlgorithmResult algoResult;
-        bool hasResult = rpcResp.result().Is<dcp::plugin::v1::AlgorithmResult>();
-        if (hasResult) {
-            rpcResp.result().UnpackTo(&algoResult);
-        }
-
+        bool hasResult = rpcResp.has_result();
         if (rpcResp.code() != 0 || !hasResult) {
             // 业务失败或无结果
             pluginResp->set_code(rpcResp.code());

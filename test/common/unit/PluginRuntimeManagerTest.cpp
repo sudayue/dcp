@@ -15,15 +15,6 @@ std::string GetPluginPackageDir() {
     return dir != nullptr ? dir : "";
 }
 
-// 将 JSON 字符串打包为 JsonPayload → Any（测试辅助函数）
-google::protobuf::Any PackJsonPayload(const std::string& jsonStr) {
-    google::protobuf::Any any;
-    dcp::plugin::v1::JsonPayload jsonPayload;
-    jsonPayload.set_json(jsonStr);
-    any.PackFrom(jsonPayload);
-    return any;
-}
-
 }  // namespace
 
 TEST(PluginRuntimeManagerTest, CanLoadBellhopPluginPackage) {
@@ -41,7 +32,7 @@ TEST(PluginRuntimeManagerTest, ExecuteReturnsBusinessErrorOnInvalidPayload) {
     dcp::plugin::v1::PluginExecuteRequest req;
     req.set_request_id("job-invalid");
     req.set_algorithm("bellhop-tl");
-    req.mutable_payload()->CopyFrom(PackJsonPayload("{}"));
+    req.set_payload_json("{}");
     const auto outputDir = (std::filesystem::temp_directory_path() / "dcp-plugin-runtime-invalid").string();
     req.set_output_dir(outputDir);
 
@@ -63,7 +54,7 @@ TEST(PluginRuntimeManagerTest, ExecuteReturnsFileReferenceOnSuccess) {
     dcp::plugin::v1::PluginExecuteRequest req;
     req.set_request_id("job-success");
     req.set_algorithm("bellhop-tl");
-    req.mutable_payload()->CopyFrom(PackJsonPayload(payload));
+    req.set_payload_json(payload);
     const auto outputDir = std::filesystem::temp_directory_path() / "dcp-plugin-runtime-success";
     std::filesystem::create_directories(outputDir);
     req.set_output_dir(outputDir.string());
@@ -71,14 +62,11 @@ TEST(PluginRuntimeManagerTest, ExecuteReturnsFileReferenceOnSuccess) {
     dcp::plugin::v1::PluginExecuteResponse resp;
     ASSERT_TRUE(manager.Execute(&req, &resp));
     EXPECT_EQ(resp.code(), 0);
-    // 验证 result (Any) 中包含 AlgorithmResult
-    ASSERT_TRUE(resp.result().Is<dcp::plugin::v1::AlgorithmResult>());
-    dcp::plugin::v1::AlgorithmResult algoResult;
-    resp.result().UnpackTo(&algoResult);
-    EXPECT_EQ(algoResult.result_type(), dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
-    EXPECT_FALSE(algoResult.result_path().empty());
-    EXPECT_FALSE(algoResult.result_filename().empty());
-    EXPECT_TRUE(std::filesystem::is_regular_file(algoResult.result_path()));
+    ASSERT_TRUE(resp.has_result());
+    EXPECT_EQ(resp.result().result_type(), dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
+    EXPECT_FALSE(resp.result().result_path().empty());
+    EXPECT_FALSE(resp.result().result_filename().empty());
+    EXPECT_TRUE(std::filesystem::is_regular_file(resp.result().result_path()));
 
     manager.StopAll();
 }

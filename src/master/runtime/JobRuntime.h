@@ -14,7 +14,7 @@
  * @section job_runtime_thread_safety 线程安全
  *
  * 使用 bthread_rwlock_t 实现读写锁，支持多读单写：
- * - 读操作（QueryJob、GetJobPayloadAny）：使用读锁
+ * - 读操作（QueryJob、GetJobPayloadJson）：使用读锁
  * - 写操作（CreateJob、CompleteJob）：使用写锁
  *
  * @see dcp::MasterServiceImpl
@@ -134,7 +134,7 @@ public:
      * @param[out] response 响应对象，包含 jobId 和状态
      */
     void CreateJob(const std::string& algorithm,
-                   const google::protobuf::Any& payload,
+                   const std::string& payloadJson,
                    dcp::v1::SubmitJobResponse* response);
 
     std::string GetJobAlgorithm(const std::string& jobId) const;
@@ -175,7 +175,7 @@ public:
      * @param jobId 作业 ID
      * @return 载荷 Any 的指针，不存在返回 nullptr
      */
-    const google::protobuf::Any* GetJobPayloadAny(const std::string& jobId) const;
+    const std::string* GetJobPayloadJson(const std::string& jobId) const;
 
     /**
      * @brief 设置作业结果
@@ -189,7 +189,7 @@ public:
      */
     void SetJobResult(const std::string& jobId,
                       JobState state,
-                      const google::protobuf::Any& result,
+                      const dcp::plugin::v1::AlgorithmResult& result,
                       const std::string& message);
 
     /// @}
@@ -287,13 +287,13 @@ private:
      * 存储作业的运行时信息。
      */
     struct JobRecord {
-        std::string jobId;                      ///< 作业唯一标识（UUID）
-        std::string algorithm;                  ///< 算法名称
-        google::protobuf::Any payloadAny;       ///< 算法载荷（JsonPayload 或算法特定 Request 打包在 Any 中）
-        JobState state = JobState::kRunning;    ///< 作业状态
-        std::string message;                    ///< 结果消息或错误信息
-        google::protobuf::Any resultAny;        ///< 算法结果（AlgorithmResult 打包在 Any 中）
-        int64_t completedAtMs = 0;              ///< 完成时间戳（毫秒），0 表示未完成
+        std::string jobId;                                   ///< 作业唯一标识（UUID）
+        std::string algorithm;                               ///< 算法名称
+        std::string payloadJson;                             ///< 算法载荷（JSON 原文）
+        JobState state = JobState::kRunning;                 ///< 作业状态
+        std::string message;                                 ///< 结果消息或错误信息
+        dcp::plugin::v1::AlgorithmResult result;             ///< 算法结果
+        int64_t completedAtMs = 0;                           ///< 完成时间戳（毫秒），0 表示未完成
     };
 
     // ==================== 内部方法 ====================

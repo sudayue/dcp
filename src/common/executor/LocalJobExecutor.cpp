@@ -33,23 +33,21 @@ bool LocalJobExecutor::Execute(const google::protobuf::Message* request,
         return false;
     }
 
-    // 如果 payload 是 JsonPayload，尝试转换为算法特定 Any
+    // 如果算法注册了 ParsePayload，对 JSON 字符串做预转换
     std::unique_ptr<dcp::plugin::v1::PluginExecuteRequest> convertedReq;
     const dcp::plugin::v1::PluginExecuteRequest* actualReq = execReq;
 
-    if (execReq->payload().Is<dcp::plugin::v1::JsonPayload>()) {
-        auto* algoInfo = AlgorithmRegistry::Instance().GetAlgorithm(execReq->algorithm());
-        if (algoInfo && algoInfo->ParsePayload) {
-            dcp::plugin::v1::JsonPayload jsonPayload;
-            execReq->payload().UnpackTo(&jsonPayload);
-            convertedReq = std::make_unique<dcp::plugin::v1::PluginExecuteRequest>(*execReq);
-            if (!algoInfo->ParsePayload(jsonPayload.json(), convertedReq->mutable_payload())) {
-                pluginResp->set_code(kPluginErrorBusinessError);
-                pluginResp->set_message("failed to parse payload");
-                return false;
-            }
-            actualReq = convertedReq.get();
+    auto* algoInfo = AlgorithmRegistry::Instance().GetAlgorithm(execReq->algorithm());
+    if (algoInfo && algoInfo->ParsePayload) {
+        convertedReq = std::make_unique<dcp::plugin::v1::PluginExecuteRequest>(*execReq);
+        std::string transformedJson;
+        if (!algoInfo->ParsePayload(execReq->payload_json(), &transformedJson)) {
+            pluginResp->set_code(kPluginErrorBusinessError);
+            pluginResp->set_message("failed to parse payload");
+            return false;
         }
+        convertedReq->set_payload_json(transformedJson);
+        actualReq = convertedReq.get();
     }
 
     return m_runtime->Execute(actualReq, pluginResp);

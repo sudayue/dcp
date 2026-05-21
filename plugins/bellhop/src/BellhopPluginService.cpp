@@ -142,15 +142,10 @@ void BellhopPluginServiceImpl::Execute(google::protobuf::RpcController* controll
         return;
     }
 
-    // 从 payload(Any) 解包 JsonPayload 获取 JSON 字符串
-    std::string inputJson;
-    if (request->payload().Is<dcp::plugin::v1::JsonPayload>()) {
-        dcp::plugin::v1::JsonPayload jsonPayload;
-        request->payload().UnpackTo(&jsonPayload);
-        inputJson = jsonPayload.json();
-    } else {
+    const std::string& inputJson = request->payload_json();
+    if (inputJson.empty()) {
         response->set_code(4005);
-        response->set_message("payload is not JsonPayload");
+        response->set_message("payload_json is required");
         return;
     }
 
@@ -166,12 +161,11 @@ void BellhopPluginServiceImpl::Execute(google::protobuf::RpcController* controll
         return;
     }
 
-    // 构造 AlgorithmResult（FILE_REF 类型）并打包到 response.result(Any)
-    dcp::plugin::v1::AlgorithmResult algoResult;
-    algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
-    algoResult.set_result_path(resultPath);
-    algoResult.set_result_filename(resultFilename);
-    response->mutable_result()->PackFrom(algoResult);
+    // 构造 AlgorithmResult（FILE_REF 类型）
+    auto* result = response->mutable_result();
+    result->set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
+    result->set_result_path(resultPath);
+    result->set_result_filename(resultFilename);
 
     response->set_code(0);
     response->set_message("ok");

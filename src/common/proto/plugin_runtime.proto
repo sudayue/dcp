@@ -4,29 +4,17 @@ syntax = "proto3";
 //
 // Worker 侧由 PluginRuntimeManager 建立 Channel；插件可执行文件实现 PluginRuntimeService。
 // Handshake 返回的 plugin_id、algorithms 须与插件包 plugin.yaml 及 manifest 解析结果一致；
-// Execute 的 payload（Any 类型）、algorithm、output_dir 由 Worker 从 Master 任务透传。
-// JsonPayload 用于 Master 不知算法类型时将原始 JSON 字符串包装到 Any 中；
-// AlgorithmResult 是所有组件共知的通用结果类型，替代原零散的 result_type/result_data 等字段。
+// Execute 的 payload_json、algorithm、output_dir 由 Worker 从 Master 任务透传。
+// 请求载荷统一使用 string（JSON 原文），响应统一使用 AlgorithmResult，消除 Any 包裹开销。
 
 package dcp.plugin.v1;
 
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
-import "google/protobuf/any.proto";
-
 // ==================== 通用消息 ====================
 
-// JSON 载荷包装，用于 Master 不知算法类型时将原始 JSON 字符串放入 Any。
-// 分布式模式下 Master 将 HTTP 输入的 JSON 打包为 JsonPayload；
-// Plugin Process 解包后转换为算法特定的强类型 Request（如 BellhopRequest）。
-message JsonPayload {
-    string json = 1;  ///< 原始 JSON 字符串
-}
-
 // 通用算法结果，所有组件（Master/Worker/Plugin）共知。
-// 替代原 PluginExecuteResponse 中零散的 result_type/result_data/result_path/result_filename。
-// 同时解决了 ExecuteJobResponse 缺失 result_type 的问题：所有响应统一使用 AlgorithmResult。
 message AlgorithmResult {
     enum ResultType {
         RESULT_TYPE_UNSPECIFIED = 0;
@@ -60,7 +48,7 @@ message PluginHandshakeResponse {
 message PluginExecuteRequest {
     string request_id = 1;
     string algorithm = 2;
-    google.protobuf.Any payload = 3;   ///< 算法载荷（JsonPayload 或算法特定 Request）
+    string payload_json = 3;   ///< 算法载荷（JSON 原文）
     int32 timeout_ms = 4;
     string output_dir = 5;
 }
@@ -68,7 +56,7 @@ message PluginExecuteRequest {
 message PluginExecuteResponse {
     int32 code = 1;
     string message = 2;
-    google.protobuf.Any result = 3;    ///< 算法结果（AlgorithmResult）
+    AlgorithmResult result = 3;    ///< 算法结果
 }
 
 // ==================== HealthCheck ====================

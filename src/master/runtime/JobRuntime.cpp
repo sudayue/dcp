@@ -97,17 +97,17 @@ bool JobRuntime::Init(const std::string& workerListPath) {
 }
 
 void JobRuntime::CreateJob(const std::string& algorithm,
-                           const google::protobuf::Any& payload,
+                           const std::string& payloadJson,
                            dcp::v1::SubmitJobResponse* response) {
     bthread::RWLockWrGuard lock(m_jobRwMutex);
 
     JobRecord job;
     job.jobId = GenerateUuid();
     job.algorithm = algorithm;
-    job.payloadAny = payload;
+    job.payloadJson = payloadJson;
     job.state = JobState::kRunning;
     job.message.clear();
-    job.resultAny.Clear();
+    job.result.Clear();
 
     m_jobMap[job.jobId] = job;
 
@@ -175,11 +175,11 @@ void JobRuntime::QueryJob(const std::string& jobId,
     response->set_status(JobStateToString(job.state));
     response->set_progress(ProgressForState(job.state));
 
-    // 根据 JobState 设置 result Any
+    // 根据 JobState 设置 result
     switch (job.state) {
         case JobState::kRef:
         case JobState::kData:
-            response->mutable_result()->CopyFrom(job.resultAny);
+            response->mutable_result()->CopyFrom(job.result);
             break;
         default:
             // kRunning/kFailed 无结果
@@ -187,18 +187,18 @@ void JobRuntime::QueryJob(const std::string& jobId,
     }
 }
 
-const google::protobuf::Any* JobRuntime::GetJobPayloadAny(const std::string& jobId) const {
+const std::string* JobRuntime::GetJobPayloadJson(const std::string& jobId) const {
     bthread::RWLockRdGuard lock(m_jobRwMutex);
     auto iter = m_jobMap.find(jobId);
     if (iter == m_jobMap.end()) {
         return nullptr;
     }
-    return &iter->second.payloadAny;
+    return &iter->second.payloadJson;
 }
 
 void JobRuntime::SetJobResult(const std::string& jobId,
                                JobState state,
-                               const google::protobuf::Any& result,
+                               const dcp::plugin::v1::AlgorithmResult& result,
                                const std::string& message) {
     {
         bthread::RWLockWrGuard lock(m_jobRwMutex);
@@ -223,7 +223,7 @@ void JobRuntime::SetJobResult(const std::string& jobId,
         }
 
         job.state = state;
-        job.resultAny = result;
+        job.result.CopyFrom(result);
         job.message = message;
         job.completedAtMs = butil::gettimeofday_ms();
 

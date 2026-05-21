@@ -49,10 +49,7 @@ public:
         dcp::v1::ExecuteJobRequest req;
         dcp::v1::ExecuteJobResponse resp;
         req.set_job_id(jobId);
-        // 将 JSON 字符串打包为 JsonPayload → Any
-        dcp::plugin::v1::JsonPayload jsonPayload;
-        jsonPayload.set_json(payload);
-        req.mutable_payload()->PackFrom(jsonPayload);
+        req.set_payload_json(payload);
         dcp::v1::WorkerService_Stub stub(&m_channel);
         stub.ExecuteJob(&cntl, &req, &resp, nullptr);
     }
@@ -273,10 +270,7 @@ TEST(CircuitBreakerTest, HealthyNode_WorksNormally) {
     dcp::v1::ExecuteJobRequest req;
     dcp::v1::ExecuteJobResponse resp;
     req.set_job_id("test-job-001");
-    // 将 JSON 字符串打包为 JsonPayload → Any
-    dcp::plugin::v1::JsonPayload jsonPayload;
-    jsonPayload.set_json("{}");
-    req.mutable_payload()->PackFrom(jsonPayload);
+    req.set_payload_json("{}");
     dcp::v1::WorkerService_Stub stub(&channel);
     stub.ExecuteJob(&cntl, &req, &resp, nullptr);
 

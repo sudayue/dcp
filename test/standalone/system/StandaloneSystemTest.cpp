@@ -39,7 +39,7 @@ int QuickExecute(const google::protobuf::Message* request,
     algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
     algoResult.set_result_path(pluginReq->output_dir() + "/quick.txt");
     algoResult.set_result_filename("quick.txt");
-    pluginResp->mutable_result()->PackFrom(algoResult);
+    pluginResp->mutable_result()->CopyFrom(algoResult);
 
     pluginResp->set_code(0);
     pluginResp->set_message("ok");
@@ -56,7 +56,7 @@ int MediumExecute(const google::protobuf::Message* request,
     algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
     algoResult.set_result_path(pluginReq->output_dir() + "/medium.txt");
     algoResult.set_result_filename("medium.txt");
-    pluginResp->mutable_result()->PackFrom(algoResult);
+    pluginResp->mutable_result()->CopyFrom(algoResult);
 
     pluginResp->set_code(0);
     pluginResp->set_message("ok");
@@ -77,7 +77,7 @@ int HeavyExecute(const google::protobuf::Message* request,
     algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
     algoResult.set_result_path(pluginReq->output_dir() + "/heavy.txt");
     algoResult.set_result_filename("heavy.txt");
-    pluginResp->mutable_result()->PackFrom(algoResult);
+    pluginResp->mutable_result()->CopyFrom(algoResult);
 
     pluginResp->set_code(0);
     pluginResp->set_message("ok");

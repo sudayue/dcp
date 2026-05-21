@@ -137,11 +137,11 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
         return;
     }
 
-    // 构造 PluginExecuteRequest：透传 payload(Any) 和上下文参数
+    // 构造 PluginExecuteRequest：透传 payload_json 和上下文参数
     dcp::plugin::v1::PluginExecuteRequest execRequest;
     execRequest.set_request_id(request->job_id());
     execRequest.set_algorithm(algorithm);
-    execRequest.mutable_payload()->CopyFrom(request->payload());
+    execRequest.set_payload_json(request->payload_json());
     execRequest.set_output_dir(jobOutputDir.string());
 
     dcp::plugin::v1::PluginExecuteResponse execResponse;
@@ -161,16 +161,8 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
         return;
     }
 
-    // 从 PluginExecuteResponse.result(Any) 解包 AlgorithmResult
-    dcp::plugin::v1::AlgorithmResult algoResult;
-    if (!execResponse.result().Is<dcp::plugin::v1::AlgorithmResult>()) {
-        response->set_code(500);
-        response->set_message("plugin result is not AlgorithmResult");
-        return;
-    }
-    execResponse.result().UnpackTo(&algoResult);
-
     // 根据结果类型处理
+    const auto& algoResult = execResponse.result();
     switch (algoResult.result_type()) {
         case dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF: {
             if (algoResult.result_path().empty() || algoResult.result_filename().empty()) {
@@ -195,18 +187,17 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
                 response->set_message("failed to read plugin file result");
                 return;
             }
-            // 构造含文件内容的 AlgorithmResult 打包到响应
-            dcp::plugin::v1::AlgorithmResult responseResult;
-            responseResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
-            responseResult.set_result_filename(algoResult.result_filename());
-            responseResult.set_result_data(fileData);
-            response->mutable_result()->PackFrom(responseResult);
+            // 构造含文件内容的 AlgorithmResult
+            auto* responseResult = response->mutable_result();
+            responseResult->set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
+            responseResult->set_result_filename(algoResult.result_filename());
+            responseResult->set_result_data(fileData);
             break;
         }
         case dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_JSON:
         case dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_TEXT: {
             // JSON/TEXT 结果直接透传
-            response->mutable_result()->PackFrom(algoResult);
+            response->mutable_result()->CopyFrom(algoResult);
             break;
         }
         default: {

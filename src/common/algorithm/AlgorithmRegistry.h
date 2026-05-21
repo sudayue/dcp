@@ -64,17 +64,16 @@ struct AlgorithmInfo {
     std::function<std::unique_ptr<google::protobuf::Message>()> CreateResponse;
 
     /**
-     * @brief JSON → Any 转换（供 Standalone 模式使用）
+     * @brief JSON → JSON 转换（供 Standalone 模式使用）
      *
-     * 将 HTTP 传入的 JSON 字符串解析为算法特定 Request（如 BellhopRequest），
-     * 打包到 Any 中。Standalone 模式下 LocalJobExecutor 在检测到 JsonPayload 时调用此函数；
-     * 分布式模式下 Master 不拥有算法 proto，JsonPayload 直接透传到 Plugin Process 解析。
+     * 对 HTTP 传入的原始 JSON 字符串做预转换（如字段重命名、默认值填充），
+     * 然后作为 payload_json 传给算法。如无注册则原样透传。
      *
      * @param json 原始 JSON 字符串
-     * @param any 输出 Any 对象，内含算法特定 Request
+     * @param output 转换后的 JSON 字符串
      * @return true 转换成功，false JSON 格式错误或解析失败
      */
-    std::function<bool(const std::string& json, google::protobuf::Any* any)> ParsePayload;
+    std::function<bool(const std::string& json, std::string* output)> ParsePayload;
 };
 
 /**

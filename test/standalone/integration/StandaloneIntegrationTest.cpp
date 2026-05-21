@@ -41,7 +41,7 @@ int IntegrationTestExecute(const google::protobuf::Message* request,
     algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
     algoResult.set_result_path(resultPath);
     algoResult.set_result_filename("integration_result.txt");
-    pluginResp->mutable_result()->PackFrom(algoResult);
+    pluginResp->mutable_result()->CopyFrom(algoResult);
 
     pluginResp->set_code(0);
     pluginResp->set_message("ok");
@@ -59,7 +59,7 @@ int SlowExecute(const google::protobuf::Message* request,
     algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
     algoResult.set_result_path(pluginReq->output_dir() + "/slow_result.txt");
     algoResult.set_result_filename("slow_result.txt");
-    pluginResp->mutable_result()->PackFrom(algoResult);
+    pluginResp->mutable_result()->CopyFrom(algoResult);
 
     pluginResp->set_code(0);
     pluginResp->set_message("ok");

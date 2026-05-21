@@ -33,13 +33,7 @@ int E2ETestExecute(const google::protobuf::Message* request,
     const std::string& outputDir = pluginReq->output_dir();
     std::filesystem::create_directories(outputDir);
 
-    // 从 payload(Any) 解包 JsonPayload 获取 JSON
-    std::string payloadJson;
-    if (pluginReq->payload().Is<dcp::plugin::v1::JsonPayload>()) {
-        dcp::plugin::v1::JsonPayload jsonPayload;
-        pluginReq->payload().UnpackTo(&jsonPayload);
-        payloadJson = jsonPayload.json();
-    }
+    const std::string& payloadJson = pluginReq->payload_json();
 
     std::string resultPath = outputDir + "/e2e_result.txt";
     std::ofstream ofs(resultPath);
@@ -50,7 +44,7 @@ int E2ETestExecute(const google::protobuf::Message* request,
     algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
     algoResult.set_result_path(resultPath);
     algoResult.set_result_filename("e2e_result.txt");
-    pluginResp->mutable_result()->PackFrom(algoResult);
+    pluginResp->mutable_result()->CopyFrom(algoResult);
 
     pluginResp->set_code(0);
     pluginResp->set_message("ok");

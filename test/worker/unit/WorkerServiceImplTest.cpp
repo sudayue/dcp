@@ -11,24 +11,6 @@
 namespace dcp {
 namespace {
 
-/**
- * @brief 构造包含 JsonPayload 的 Any
- */
-void PackJsonPayload(const std::string& json, google::protobuf::Any* any) {
-    dcp::plugin::v1::JsonPayload payload;
-    payload.set_json(json);
-    any->PackFrom(payload);
-}
-
-/**
- * @brief 从 Any 中解包 AlgorithmResult
- */
-dcp::plugin::v1::AlgorithmResult UnpackAlgorithmResult(const google::protobuf::Any& any) {
-    dcp::plugin::v1::AlgorithmResult result;
-    any.UnpackTo(&result);
-    return result;
-}
-
 class FakePluginRuntime final : public PluginRuntime {
 public:
     bool LoadFromDirectory(const std::string& pluginRootDir) override {
@@ -57,13 +39,7 @@ public:
             return false;
         }
 
-        // 从 payload(Any) 解包 JsonPayload
-        std::string mode;
-        if (pluginReq->payload().Is<dcp::plugin::v1::JsonPayload>()) {
-            dcp::plugin::v1::JsonPayload jsonPayload;
-            pluginReq->payload().UnpackTo(&jsonPayload);
-            mode = jsonPayload.json();
-        }
+        const std::string& mode = pluginReq->payload_json();
 
         if (mode == R"({"mode":"transport_error"})") {
             pluginResp->set_code(7001);
@@ -83,7 +59,7 @@ public:
             algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
             algoResult.set_result_path(resultPath.string());
             algoResult.set_result_filename("plugin-result.txt");
-            pluginResp->mutable_result()->PackFrom(algoResult);
+            pluginResp->mutable_result()->CopyFrom(algoResult);
 
             pluginResp->set_code(0);
             pluginResp->set_message("ok");
@@ -95,7 +71,7 @@ public:
         algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_TEXT);
         algoResult.set_result_data("hello runtime");
         algoResult.set_result_filename("result.txt");
-        pluginResp->mutable_result()->PackFrom(algoResult);
+        pluginResp->mutable_result()->CopyFrom(algoResult);
 
         pluginResp->set_code(0);
         pluginResp->set_message("ok");
@@ -112,18 +88,17 @@ TEST(WorkerServiceImplTest, TextResultIsReturnedToCaller) {
     dcp::v1::ExecuteJobRequest request;
     request.set_job_id("job-text");
     request.set_algorithm("test-runtime");
-    PackJsonPayload(R"({"mode":"text"})", request.mutable_payload());
+    request.set_payload_json(R"({"mode":"text"})");
 
     dcp::v1::ExecuteJobResponse response;
     service.ExecuteJob(nullptr, &request, &response, nullptr);
 
     EXPECT_EQ(response.code(), 0);
     EXPECT_EQ(response.message(), "ok");
-    ASSERT_TRUE(response.result().Is<dcp::plugin::v1::AlgorithmResult>());
-    auto algoResult = UnpackAlgorithmResult(response.result());
-    EXPECT_EQ(algoResult.result_type(), dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_TEXT);
-    EXPECT_EQ(algoResult.result_data(), "hello runtime");
-    EXPECT_EQ(algoResult.result_filename(), "result.txt");
+    ASSERT_TRUE(response.has_result());
+    EXPECT_EQ(response.result().result_type(), dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_TEXT);
+    EXPECT_EQ(response.result().result_data(), "hello runtime");
+    EXPECT_EQ(response.result().result_filename(), "result.txt");
 }
 
 TEST(WorkerServiceImplTest, BusinessErrorBecomesWorkerFailure) {
@@ -133,7 +108,7 @@ TEST(WorkerServiceImplTest, BusinessErrorBecomesWorkerFailure) {
     dcp::v1::ExecuteJobRequest request;
     request.set_job_id("job-error");
     request.set_algorithm("test-runtime");
-    PackJsonPayload(R"({"mode":"business_error"})", request.mutable_payload());
+    request.set_payload_json(R"({"mode":"business_error"})");
 
     dcp::v1::ExecuteJobResponse response;
     service.ExecuteJob(nullptr, &request, &response, nullptr);
@@ -149,7 +124,7 @@ TEST(WorkerServiceImplTest, TransportErrorBecomesWorkerFailure) {
     dcp::v1::ExecuteJobRequest request;
     request.set_job_id("job-transport");
     request.set_algorithm("test-runtime");
-    PackJsonPayload(R"({"mode":"transport_error"})", request.mutable_payload());
+    request.set_payload_json(R"({"mode":"transport_error"})");
 
     dcp::v1::ExecuteJobResponse response;
     service.ExecuteJob(nullptr, &request, &response, nullptr);
@@ -165,17 +140,16 @@ TEST(WorkerServiceImplTest, FileRefResultIsMaterializedToCaller) {
     dcp::v1::ExecuteJobRequest request;
     request.set_job_id("job-file-ref");
     request.set_algorithm("test-runtime");
-    PackJsonPayload(R"({"mode":"file_ref"})", request.mutable_payload());
+    request.set_payload_json(R"({"mode":"file_ref"})");
 
     dcp::v1::ExecuteJobResponse response;
     service.ExecuteJob(nullptr, &request, &response, nullptr);
 
     EXPECT_EQ(response.code(), 0);
-    ASSERT_TRUE(response.result().Is<dcp::plugin::v1::AlgorithmResult>());
-    auto algoResult = UnpackAlgorithmResult(response.result());
-    EXPECT_EQ(algoResult.result_type(), dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
-    EXPECT_EQ(algoResult.result_data(), "hello file runtime");
-    EXPECT_EQ(algoResult.result_filename(), "plugin-result.txt");
+    ASSERT_TRUE(response.has_result());
+    EXPECT_EQ(response.result().result_type(), dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
+    EXPECT_EQ(response.result().result_data(), "hello file runtime");
+    EXPECT_EQ(response.result().result_filename(), "plugin-result.txt");
 }
 
 }  // namespace dcp

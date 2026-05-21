@@ -41,15 +41,6 @@ void CleanupTestFiles(const std::string& path) {
     std::filesystem::remove(path, ec);
 }
 
-// 将 JSON 字符串打包为 JsonPayload → Any（测试辅助函数）
-google::protobuf::Any PackJsonPayload(const std::string& jsonStr) {
-    google::protobuf::Any any;
-    dcp::plugin::v1::JsonPayload jsonPayload;
-    jsonPayload.set_json(jsonStr);
-    any.PackFrom(jsonPayload);
-    return any;
-}
-
 // 完整 bhc JSON（用于 CreateJob 等测试，与 from_json_string 兼容）
 const std::string kMinimalBhcPayload = R"({"freq":100,"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[100.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]}})";
 
@@ -92,7 +83,7 @@ TEST_F(JobRuntimeTest, Init_InvalidPath) {
 
 TEST_F(JobRuntimeTest, CreateJob_Success) {
     dcp::v1::SubmitJobResponse response;
-    runtime->CreateJob("bellhop-tl", PackJsonPayload(kMinimalBhcPayload), &response);
+    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &response);
 
     EXPECT_EQ(response.code(), 0);
     EXPECT_FALSE(response.job_id().empty());
@@ -101,8 +92,7 @@ TEST_F(JobRuntimeTest, CreateJob_Success) {
 
 TEST_F(JobRuntimeTest, CreateJob_EmptyPayload) {
     dcp::v1::SubmitJobResponse response;
-    // 空字符串打包为 Any 也是合法载荷
-    runtime->CreateJob("bellhop-tl", PackJsonPayload(""), &response);
+    runtime->CreateJob("bellhop-tl", "", &response);
 
     // 空payload创建作业成功，状态直接为 RUNNING
     EXPECT_EQ(response.code(), 0);
@@ -114,7 +104,7 @@ TEST_F(JobRuntimeTest, CreateJob_EmptyPayload) {
 
 TEST_F(JobRuntimeTest, QueryJob_Found) {
     dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob("bellhop-tl", PackJsonPayload(kMinimalBhcPayload), &submitResp);
+    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::v1::QueryJobResponse queryResp;
@@ -208,57 +198,47 @@ TEST_F(JobRuntimeTest, UnregisterWorker_NotFound) {
 
 TEST_F(JobRuntimeTest, SetJobResult_Success_Ref) {
     dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob("bellhop-tl", PackJsonPayload(kMinimalBhcPayload), &submitResp);
+    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
-    // 构造 AlgorithmResult（FILE_REF）打包到 Any
     dcp::plugin::v1::AlgorithmResult algoResult;
     algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
     algoResult.set_result_filename("result.json");
-    google::protobuf::Any resultAny;
-    resultAny.PackFrom(algoResult);
-    runtime->SetJobResult(submitResp.job_id(), JobState::kRef, resultAny, "ok");
+    runtime->SetJobResult(submitResp.job_id(), JobState::kRef, algoResult, "ok");
 
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
     EXPECT_EQ(queryResp.status(), "SUCCESS");
-    ASSERT_TRUE(queryResp.result().Is<dcp::plugin::v1::AlgorithmResult>());
-    dcp::plugin::v1::AlgorithmResult queryResult;
-    queryResp.result().UnpackTo(&queryResult);
-    EXPECT_EQ(queryResult.result_filename(), "result.json");
+    ASSERT_TRUE(queryResp.has_result());
+    EXPECT_EQ(queryResp.result().result_filename(), "result.json");
     EXPECT_EQ(queryResp.progress(), 100.0);
 }
 
 TEST_F(JobRuntimeTest, SetJobResult_Success_Data) {
     dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob("bellhop-tl", PackJsonPayload(kMinimalBhcPayload), &submitResp);
+    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
-    // 构造 AlgorithmResult（JSON）打包到 Any
     dcp::plugin::v1::AlgorithmResult algoResult;
     algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_JSON);
     algoResult.set_result_data(R"({"key":"value"})");
-    google::protobuf::Any resultAny;
-    resultAny.PackFrom(algoResult);
-    runtime->SetJobResult(submitResp.job_id(), JobState::kData, resultAny, "ok");
+    runtime->SetJobResult(submitResp.job_id(), JobState::kData, algoResult, "ok");
 
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
     EXPECT_EQ(queryResp.status(), "SUCCESS");
-    ASSERT_TRUE(queryResp.result().Is<dcp::plugin::v1::AlgorithmResult>());
-    dcp::plugin::v1::AlgorithmResult queryResult;
-    queryResp.result().UnpackTo(&queryResult);
-    EXPECT_EQ(queryResult.result_data(), R"({"key":"value"})");
+    ASSERT_TRUE(queryResp.has_result());
+    EXPECT_EQ(queryResp.result().result_data(), R"({"key":"value"})");
     EXPECT_EQ(queryResp.progress(), 100.0);
 }
 
 TEST_F(JobRuntimeTest, SetJobResult_Failed) {
     dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob("bellhop-tl", PackJsonPayload(kMinimalBhcPayload), &submitResp);
+    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
-    google::protobuf::Any emptyAny;
-    runtime->SetJobResult(submitResp.job_id(), JobState::kFailed, emptyAny, "error message");
+    dcp::plugin::v1::AlgorithmResult emptyResult;
+    runtime->SetJobResult(submitResp.job_id(), JobState::kFailed, emptyResult, "error message");
 
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
@@ -267,32 +247,28 @@ TEST_F(JobRuntimeTest, SetJobResult_Failed) {
 }
 
 TEST_F(JobRuntimeTest, SetJobResult_JobNotFound) {
-    google::protobuf::Any emptyAny;
-    runtime->SetJobResult("non-existent-job", JobState::kFailed, emptyAny, "ok");
+    dcp::plugin::v1::AlgorithmResult emptyResult;
+    runtime->SetJobResult("non-existent-job", JobState::kFailed, emptyResult, "ok");
 }
 
 TEST_F(JobRuntimeTest, SetJobResult_AlreadyTerminal) {
     dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob("bellhop-tl", PackJsonPayload(kMinimalBhcPayload), &submitResp);
+    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::plugin::v1::AlgorithmResult algoResult;
     algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
     algoResult.set_result_filename("result");
-    google::protobuf::Any resultAny;
-    resultAny.PackFrom(algoResult);
-    runtime->SetJobResult(submitResp.job_id(), JobState::kRef, resultAny, "ok");
+    runtime->SetJobResult(submitResp.job_id(), JobState::kRef, algoResult, "ok");
 
-    google::protobuf::Any emptyAny;
-    runtime->SetJobResult(submitResp.job_id(), JobState::kFailed, emptyAny, "should be ignored");
+    dcp::plugin::v1::AlgorithmResult emptyResult;
+    runtime->SetJobResult(submitResp.job_id(), JobState::kFailed, emptyResult, "should be ignored");
 
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
     EXPECT_EQ(queryResp.status(), "SUCCESS");
-    ASSERT_TRUE(queryResp.result().Is<dcp::plugin::v1::AlgorithmResult>());
-    dcp::plugin::v1::AlgorithmResult queryResult;
-    queryResp.result().UnpackTo(&queryResult);
-    EXPECT_EQ(queryResult.result_filename(), "result");
+    ASSERT_TRUE(queryResp.has_result());
+    EXPECT_EQ(queryResp.result().result_filename(), "result");
 }
 
 }  // namespace dcp

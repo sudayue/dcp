@@ -184,7 +184,7 @@ private:
      *  MasterServiceImpl destruction. */
     struct JobDispatchCtx {
         std::string jobId;
-        google::protobuf::Any payloadAny;  ///< 算法载荷（JsonPayload 或算法特定 Request）
+        std::string payloadJson;  ///< 算法载荷（JSON 原文）
         std::string algorithm;
         std::string outputDir;     ///< 输出目录（创建时确定，避免重复计算）
         MasterServiceImpl* self;
@@ -201,35 +201,6 @@ private:
     std::atomic<int> m_runningBthreads{0};
     ResultCleanup m_resultCleanup;
 };
-
-/**
- * @brief 解析 oneof payload_oneof 为统一的 Any
- *
- * 根据 protobuf oneof case 判断使用 input_payload 还是 payload：
- * - kPayload: 直接透传 Any
- * - kInputPayload: 打包为 JsonPayload → Any
- * - PAYLOAD_ONEOF_NOT_SET: 报错
- *
- * @param requestAny  request 中的 payload 字段（Any）
- * @param inputPayload request 中的 input_payload 字段（string）
- * @param oneofCase   oneof case 值
- * @param[out] resolvedAny 解析后的 Any
- * @param[out] errorMsg 错误信息
- * @return true 解析成功，false 失败
- */
-bool ResolvePayload(const google::protobuf::Any& requestAny,
-                    const std::string& inputPayload,
-                    int oneofCase,
-                    google::protobuf::Any* resolvedAny,
-                    std::string* errorMsg);
-
-/**
- * @brief 将 JSON 字符串打包为 JsonPayload → Any
- *
- * @param jsonStr 原始 JSON 字符串
- * @return 打包后的 Any
- */
-google::protobuf::Any PackJsonPayload(const std::string& jsonStr);
 
 }  // namespace dcp
 
