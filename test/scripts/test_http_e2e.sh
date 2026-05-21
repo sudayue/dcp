@@ -180,6 +180,23 @@ cleanup() {
 }
 trap cleanup EXIT
 
+setup_library_path() {
+    local tp_arch
+    tp_arch="$(uname -m)"
+    local tp_libs="${ROOT_DIR}/third_party/libs/${tp_arch}"
+    local lib_dirs=()
+    if [[ -d "${tp_libs}" ]]; then
+        for d in "${tp_libs}"/*/; do
+            [[ -d "${d}" ]] && lib_dirs+=("${d%/}")
+        done
+    fi
+    if [[ ${#lib_dirs[@]} -gt 0 ]]; then
+        local joined
+        joined="$(IFS=:; echo "${lib_dirs[*]}")"
+        export LD_LIBRARY_PATH="${joined}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    fi
+}
+
 allocate_runtime_root() {
     mkdir -p "${RUNTIME_BASE_DIR}"
     RUNTIME_ROOT="${RUNTIME_BASE_DIR}/run-${MASTER_PORT}-${WORKER_PORT}-$$"
@@ -347,6 +364,7 @@ main() {
     require_file "${PLUGIN_DIR}/bellhop/plugin.yaml"
     require_file "${PLUGIN_DIR}/bellhop/bin/dcp_plugin_bellhop"
 
+    setup_library_path
     allocate_runtime_root
 
     start_master

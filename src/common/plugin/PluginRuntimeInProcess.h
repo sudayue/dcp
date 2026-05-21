@@ -37,11 +37,12 @@ public:
     /**
      * @brief 加载算法
      *
-     * 单机模式下算法已通过静态注册，此方法仅检查注册表是否非空。
+     * 检查 AlgorithmRegistry 中是否已有静态注册的算法。
      *
-     * @param pluginRootDir 忽略，保留参数兼容性
      * @return true 存在已注册算法，false 无算法
      */
+    bool Load();
+
     bool LoadFromDirectory(const std::string& pluginRootDir) override;
 
     /**

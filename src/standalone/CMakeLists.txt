@@ -18,12 +18,10 @@ target_include_directories(dcp_standalone_core
         ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-# 链接依赖（bellhop_core 通过 dcp_algorithm_registrations 传递链接）
 target_link_libraries(dcp_standalone_core
     PUBLIC
         dcp_common
         dcp_master_core
-        dcp_algorithm_registrations
         dcp::gflags
 )
 
@@ -42,5 +40,6 @@ target_include_directories(dcp_standalone
 target_link_libraries(dcp_standalone
     PRIVATE
         dcp_standalone_core
+        "-Wl,--whole-archive" dcp_algorithm_registrations "-Wl,--no-whole-archive"
         dcp::gflags
 )

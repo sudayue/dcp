@@ -86,14 +86,17 @@ struct AlgorithmInfo {
  * @section usage 使用方式
  *
  * @code
- * // 方式1：静态注册（推荐）
- * static AlgorithmRegistrar registrar("bellhop-tl", info);
+ * // 方式1：通过 AlgorithmRegistrar 静态注册（名称含特殊字符时使用）
+ * static AlgorithmRegistrar g_myRegistrar("my-algo", info);
  *
- * // 方式2：手动注册
- * AlgorithmRegistry::Instance().Register("bellhop-tl", info);
+ * // 方式2：通过宏静态注册（名称不含特殊字符时更简洁）
+ * DCP_REGISTER_ALGORITHM(my_algo, info);  // 展开为 AlgorithmRegistrar("my_algo", info)
+ *
+ * // 方式3：手动注册（仅用于测试）
+ * AlgorithmRegistry::Instance().Register("my-algo", info);
  *
  * // 查询算法
- * auto* info = AlgorithmRegistry::Instance().GetAlgorithm("bellhop-tl");
+ * auto* info = AlgorithmRegistry::Instance().GetAlgorithm("my-algo");
  * @endcode
  */
 class AlgorithmRegistry {

@@ -64,7 +64,7 @@ protected:
     void SetUp() override {
         RegisterTestAlgorithms();
         runtime_ = std::make_unique<PluginRuntimeInProcess>();
-        runtime_->LoadFromDirectory("");
+        runtime_->Load();
         executor_ = std::make_unique<LocalJobExecutor>(runtime_.get());
     }
 

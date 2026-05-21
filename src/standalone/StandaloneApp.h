@@ -29,7 +29,7 @@ namespace dcp {
 
 // 前向声明
 class MasterServiceImpl;
-class PluginRuntime;
+class PluginRuntimeInProcess;
 
 /**
  * @class StandaloneApp
@@ -120,7 +120,7 @@ public:
 private:
     Options m_options;
     std::atomic<bool> m_started{false};
-    std::unique_ptr<PluginRuntime> m_runtime;
+    std::unique_ptr<PluginRuntimeInProcess> m_runtime;
     std::unique_ptr<MasterServiceImpl> m_masterService;
     std::unique_ptr<brpc::Server> m_server;
 };

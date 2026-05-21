@@ -34,7 +34,7 @@ bool StandaloneApp::Start() {
 
     // 创建进程内算法运行时
     m_runtime = std::make_unique<PluginRuntimeInProcess>();
-    if (!m_runtime->LoadFromDirectory("")) {
+    if (!m_runtime->Load()) {
         ERRLOG("Standalone: no algorithms registered");
         return false;
     }

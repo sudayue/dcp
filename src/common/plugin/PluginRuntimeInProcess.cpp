@@ -11,11 +11,7 @@
 
 namespace dcp {
 
-bool PluginRuntimeInProcess::LoadFromDirectory(const std::string& pluginRootDir) {
-    // 单机模式下，算法通过静态注册，忽略 pluginRootDir
-    (void)pluginRootDir;
-
-    // 检查是否有已注册的算法
+bool PluginRuntimeInProcess::Load() {
     auto algorithms = AlgorithmRegistry::Instance().ListAlgorithms();
     if (algorithms.empty()) {
         return false;
@@ -23,6 +19,11 @@ bool PluginRuntimeInProcess::LoadFromDirectory(const std::string& pluginRootDir)
 
     m_loaded = true;
     return true;
+}
+
+bool PluginRuntimeInProcess::LoadFromDirectory(const std::string& pluginRootDir) {
+    (void)pluginRootDir;
+    return Load();
 }
 
 void PluginRuntimeInProcess::StopAll() {
