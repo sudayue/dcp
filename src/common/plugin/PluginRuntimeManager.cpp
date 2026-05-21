@@ -166,7 +166,7 @@ bool PluginRuntimeManager::Execute(const google::protobuf::Message* request,
         return false;
     }
 
-    auto invoke = [&](const std::shared_ptr<RuntimeClient>& client) -> bool {
+    auto doRpc = [&](const std::shared_ptr<RuntimeClient>& client) -> bool {
         brpc::Controller cntl;
         cntl.set_timeout_ms(runtime->manifest.defaultTimeoutMs);
         client->stub->Execute(&cntl, pluginReq, pluginResp, nullptr);
@@ -178,48 +178,42 @@ bool PluginRuntimeManager::Execute(const google::protobuf::Message* request,
         return true;
     };
 
-    std::shared_ptr<RuntimeClient> client;
-    {
-        std::lock_guard<std::mutex> lock(runtime->mutex);
-        client = runtime->client;
-    }
-    if (client == nullptr) {
-        pluginResp->set_code(kPluginErrorTransportError);
-        pluginResp->set_message("plugin runtime unavailable");
-        return false;
-    }
-
-    if (invoke(client)) {
-        return true;
-    }
-
-    // 传输或 stub 失败：尝试重启子进程后重试一次 Execute。
-    WARNLOG("Plugin Execute failed: plugin=%s, err=%s",
-            runtime->manifest.pluginId.c_str(), pluginResp->message().c_str());
-    if (!RestartRuntime(runtime.get())) {
-        pluginResp->set_code(kPluginErrorTransportError);
-        if (pluginResp->message().empty()) {
-            pluginResp->set_message("plugin runtime unavailable");
+    // 最多尝试 2 次：首次直接执行，失败后重启重试一次
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        std::shared_ptr<RuntimeClient> client;
+        {
+            std::lock_guard<std::mutex> lock(runtime->mutex);
+            client = runtime->client;
         }
-        return false;
+        if (client == nullptr) {
+            pluginResp->set_code(kPluginErrorTransportError);
+            pluginResp->set_message("plugin runtime unavailable");
+            return false;
+        }
+
+        if (doRpc(client)) {
+            return true;
+        }
+
+        if (attempt == 1) {
+            break;
+        }
+
+        WARNLOG("Plugin Execute failed: plugin=%s, err=%s",
+                runtime->manifest.pluginId.c_str(), pluginResp->message().c_str());
+        if (!RestartRuntime(runtime.get())) {
+            pluginResp->set_code(kPluginErrorTransportError);
+            if (pluginResp->message().empty()) {
+                pluginResp->set_message("plugin runtime unavailable");
+            }
+            return false;
+        }
     }
 
-    {
-        std::lock_guard<std::mutex> lock(runtime->mutex);
-        client = runtime->client;
-    }
-    if (client == nullptr) {
-        pluginResp->set_code(kPluginErrorTransportError);
-        pluginResp->set_message("plugin runtime unavailable");
-        return false;
-    }
-    if (!invoke(client)) {
-        WARNLOG("Plugin Execute failed after restart: plugin=%s, err=%s",
-                runtime->manifest.pluginId.c_str(), pluginResp->message().c_str());
-        pluginResp->set_code(kPluginErrorTransportError);
-        return false;
-    }
-    return true;
+    WARNLOG("Plugin Execute failed after retry: plugin=%s, err=%s",
+            runtime->manifest.pluginId.c_str(), pluginResp->message().c_str());
+    pluginResp->set_code(kPluginErrorTransportError);
+    return false;
 }
 
 std::shared_ptr<PluginRuntimeManager::RuntimeClient>
@@ -240,7 +234,7 @@ PluginRuntimeManager::BuildClient(const std::string& endpoint) const {
     return client;
 }
 
-bool PluginRuntimeManager::StartRuntimeLocked(RuntimeState* runtime) {
+bool PluginRuntimeManager::DoLaunchAndHandshake(RuntimeState* runtime) {
     PluginProcessLauncher::LaunchResult launchResult;
     std::string error;
     if (!PluginProcessLauncher::Launch(runtime->manifest.entryPath,
@@ -259,14 +253,19 @@ bool PluginRuntimeManager::StartRuntimeLocked(RuntimeState* runtime) {
         return false;
     }
 
-    runtime->pid = launchResult.pid;
-    runtime->client = client;
     if (!Handshake(runtime, client)) {
-        StopRuntimeLocked(runtime);
+        PluginProcessLauncher::Terminate(launchResult.pid);
         return false;
     }
+
+    runtime->pid = launchResult.pid;
+    runtime->client = client;
     ++runtime->generation;
     return true;
+}
+
+bool PluginRuntimeManager::StartRuntimeLocked(RuntimeState* runtime) {
+    return DoLaunchAndHandshake(runtime);
 }
 
 bool PluginRuntimeManager::Handshake(RuntimeState* runtime,
@@ -317,7 +316,6 @@ bool PluginRuntimeManager::EnsureRuntimeHealthy(RuntimeState* runtime) {
 }
 
 bool PluginRuntimeManager::RestartRuntime(RuntimeState* runtime) {
-    // 标记 restarting 并停止旧进程（需持锁完成状态变更）
     {
         std::unique_lock<std::mutex> lock(runtime->mutex);
         while (runtime->restarting) {
@@ -329,51 +327,23 @@ bool PluginRuntimeManager::RestartRuntime(RuntimeState* runtime) {
         if (runtime->client != nullptr && PluginProcessLauncher::IsAlive(runtime->pid)) {
             return true;
         }
-
         runtime->restarting = true;
         StopRuntimeLocked(runtime);
     }
-    // 释放锁后执行耗时 I/O（Launch + Handshake），避免长时间阻塞其他线程
 
     std::this_thread::sleep_for(std::chrono::milliseconds(kPluginRestartWaitMs));
 
-    // 启动新进程（I/O 密集，不加锁）
-    PluginProcessLauncher::LaunchResult launchResult;
-    std::string error;
-    if (!PluginProcessLauncher::Launch(runtime->manifest.entryPath,
-                                       runtime->manifest.packageDir,
-                                       kPluginHandshakeTimeoutMs,
-                                       &launchResult,
-                                       &error)) {
-        ERRLOG("Failed to relaunch plugin=%s: %s",
-               runtime->manifest.pluginId.c_str(), error.c_str());
+    // 释放锁后执行耗时 I/O，避免长时间阻塞其他线程
+    if (!DoLaunchAndHandshake(runtime)) {
+        ERRLOG("Failed to relaunch plugin=%s", runtime->manifest.pluginId.c_str());
         std::unique_lock<std::mutex> lock(runtime->mutex);
         runtime->restarting = false;
         runtime->cv.notify_all();
         return false;
     }
 
-    auto client = BuildClient(launchResult.endpoint);
-    if (client == nullptr) {
-        PluginProcessLauncher::Terminate(launchResult.pid);
-        std::unique_lock<std::mutex> lock(runtime->mutex);
-        runtime->restarting = false;
-        runtime->cv.notify_all();
-        return false;
-    }
-
-    // 重新持锁，更新 runtime 状态
     {
         std::unique_lock<std::mutex> lock(runtime->mutex);
-        runtime->pid = launchResult.pid;
-        runtime->client = client;
-        if (!Handshake(runtime, client)) {
-            StopRuntimeLocked(runtime);
-            runtime->restarting = false;
-            runtime->cv.notify_all();
-            return false;
-        }
-        ++runtime->generation;
         runtime->restarting = false;
         runtime->cv.notify_all();
     }

@@ -24,19 +24,19 @@ bool LocalJobExecutor::Execute(const google::protobuf::Message* request,
     // 运行时类型校验（生产环境不依赖 assert）
     if (request->GetDescriptor() != dcp::plugin::v1::PluginExecuteRequest::descriptor() ||
         response->GetDescriptor() != dcp::plugin::v1::PluginExecuteResponse::descriptor()) {
-        pluginResp->set_code(500);
+        pluginResp->set_code(kPluginErrorTransportError);
         pluginResp->set_message("internal type mismatch");
         return false;
     }
 
     if (!m_runtime) {
-        pluginResp->set_code(500);
+        pluginResp->set_code(kPluginErrorTransportError);
         pluginResp->set_message("plugin runtime not initialized");
         return false;
     }
 
     if (!m_runtime->HasAlgorithm(execReq->algorithm())) {
-        pluginResp->set_code(4004);
+        pluginResp->set_code(kPluginErrorUnknownAlgorithm);
         pluginResp->set_message("unknown algorithm: " + execReq->algorithm());
         return false;
     }

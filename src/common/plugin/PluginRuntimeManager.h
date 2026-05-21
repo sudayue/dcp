@@ -78,6 +78,8 @@ private:
     };
 
     bool StartRuntimeLocked(RuntimeState* runtime);
+    /** Launch + BuildClient + Handshake 核心流程，供 StartRuntimeLocked 和 RestartRuntime 共用 */
+    bool DoLaunchAndHandshake(RuntimeState* runtime);
     std::shared_ptr<RuntimeClient> BuildClient(const std::string& endpoint) const;
     /**
      * @brief 轮询直至超时，校验 protocol/id/version 及 algorithms 与 manifest 一致

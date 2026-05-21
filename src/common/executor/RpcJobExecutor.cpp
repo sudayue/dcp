@@ -12,6 +12,7 @@
 #include <bthread/bthread.h>
 
 #include "scheduler.pb.h"
+#include "plugin/PluginConstants.h"
 #include "utils/log.h"
 
 namespace dcp {
@@ -31,20 +32,20 @@ bool RpcJobExecutor::Execute(const google::protobuf::Message* request,
     // 运行时类型校验（生产环境不依赖 assert）
     if (request->GetDescriptor() != dcp::plugin::v1::PluginExecuteRequest::descriptor() ||
         response->GetDescriptor() != dcp::plugin::v1::PluginExecuteResponse::descriptor()) {
-        pluginResp->set_code(500);
+        pluginResp->set_code(kPluginErrorTransportError);
         pluginResp->set_message("internal type mismatch");
         return false;
     }
 
     if (!m_channelProvider) {
-        pluginResp->set_code(500);
+        pluginResp->set_code(kPluginErrorTransportError);
         pluginResp->set_message("channel provider not initialized");
         return false;
     }
 
     brpc::Channel* channel = m_channelProvider(pluginReq->algorithm());
     if (channel == nullptr) {
-        pluginResp->set_code(503);
+        pluginResp->set_code(kPluginErrorTransportError);
         pluginResp->set_message("no available worker channel for algorithm: " + pluginReq->algorithm());
         return false;
     }
@@ -74,7 +75,7 @@ bool RpcJobExecutor::Execute(const google::protobuf::Message* request,
                 continue;
             }
             // 重试耗尽
-            pluginResp->set_code(5001);
+            pluginResp->set_code(kPluginErrorTransportError);
             pluginResp->set_message(cntl.ErrorText());
             WARNLOG("RpcJobExecutor RPC failed after %d attempts: job=%s, algorithm=%s, error=%s",
                     m_maxRetries + 1, pluginReq->request_id().c_str(), pluginReq->algorithm().c_str(), cntl.ErrorText().c_str());
@@ -99,7 +100,7 @@ bool RpcJobExecutor::Execute(const google::protobuf::Message* request,
     }
 
     // 不应到达此处，但作为安全保障
-    pluginResp->set_code(5001);
+    pluginResp->set_code(kPluginErrorTransportError);
     pluginResp->set_message("retry loop exhausted unexpectedly");
     return false;
 }

@@ -13,6 +13,7 @@
 #include <filesystem>
 
 #include "executor/LocalJobExecutor.h"
+#include "plugin/PluginConstants.h"
 #include "plugin/PluginRuntimeInProcess.h"
 #include "algorithm/AlgorithmRegistry.h"
 
@@ -163,7 +164,7 @@ TEST_F(LocalJobExecutorTest, Execute_NullRuntime) {
     bool executed = nullExecutor.Execute(&req, &resp);
 
     EXPECT_FALSE(executed);
-    EXPECT_EQ(resp.code(), 500);
+    EXPECT_EQ(resp.code(), kPluginErrorTransportError);
 }
 
 TEST_F(LocalJobExecutorTest, HasAlgorithm_NullRuntime) {
