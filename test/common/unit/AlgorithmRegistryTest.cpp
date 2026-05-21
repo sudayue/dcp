@@ -54,9 +54,9 @@ TEST_F(AlgorithmRegistryTest, RegisterAndRetrieve) {
     AlgorithmRegistry::Instance().Register("test-algorithm", info);
 
     EXPECT_TRUE(AlgorithmRegistry::Instance().HasAlgorithm("test-algorithm"));
-    
-    const auto* retrieved = AlgorithmRegistry::Instance().GetAlgorithm("test-algorithm");
-    ASSERT_NE(retrieved, nullptr);
+
+    auto retrieved = AlgorithmRegistry::Instance().GetAlgorithm("test-algorithm");
+    ASSERT_TRUE(retrieved.has_value());
     EXPECT_EQ(retrieved->name, "test-algorithm");
     EXPECT_EQ(retrieved->version, "1.0.0");
 }
@@ -65,9 +65,9 @@ TEST_F(AlgorithmRegistryTest, HasAlgorithm_ReturnsFalseForUnknown) {
     EXPECT_FALSE(AlgorithmRegistry::Instance().HasAlgorithm("unknown-algorithm"));
 }
 
-TEST_F(AlgorithmRegistryTest, GetAlgorithm_ReturnsNullptrForUnknown) {
-    const auto* retrieved = AlgorithmRegistry::Instance().GetAlgorithm("unknown-algorithm");
-    EXPECT_EQ(retrieved, nullptr);
+TEST_F(AlgorithmRegistryTest, GetAlgorithm_ReturnsEmptyForUnknown) {
+    auto retrieved = AlgorithmRegistry::Instance().GetAlgorithm("unknown-algorithm");
+    EXPECT_FALSE(retrieved.has_value());
 }
 
 TEST_F(AlgorithmRegistryTest, ListAlgorithms_Empty) {
@@ -114,8 +114,8 @@ TEST_F(AlgorithmRegistryTest, RegisterOverwrites) {
     info2.execute = TestExecuteFunc;
     AlgorithmRegistry::Instance().Register("test-algo", info2);
 
-    const auto* retrieved = AlgorithmRegistry::Instance().GetAlgorithm("test-algo");
-    ASSERT_NE(retrieved, nullptr);
+    auto retrieved = AlgorithmRegistry::Instance().GetAlgorithm("test-algo");
+    ASSERT_TRUE(retrieved.has_value());
     EXPECT_EQ(retrieved->version, "2.0.0");
 }
 
@@ -127,8 +127,8 @@ TEST_F(AlgorithmRegistryTest, ExecuteFunction_Works) {
     info.execute = TestExecuteFunc;
     AlgorithmRegistry::Instance().Register("exec-test", info);
 
-    const auto* retrieved = AlgorithmRegistry::Instance().GetAlgorithm("exec-test");
-    ASSERT_NE(retrieved, nullptr);
+    auto retrieved = AlgorithmRegistry::Instance().GetAlgorithm("exec-test");
+    ASSERT_TRUE(retrieved.has_value());
 
     dcp::plugin::v1::PluginExecuteRequest req;
     req.set_payload_json("{}");

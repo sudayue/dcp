@@ -9,7 +9,6 @@
 #include "PluginRuntimeManager.h"
 
 #include <algorithm>
-#include <cassert>
 #include <chrono>
 #include <thread>
 
@@ -138,8 +137,14 @@ bool PluginRuntimeManager::Execute(const google::protobuf::Message* request,
 
     auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
-    assert(request->GetDescriptor() == dcp::plugin::v1::PluginExecuteRequest::descriptor());
-    assert(response->GetDescriptor() == dcp::plugin::v1::PluginExecuteResponse::descriptor());
+
+    // 运行时类型校验（生产环境不依赖 assert）
+    if (request->GetDescriptor() != dcp::plugin::v1::PluginExecuteRequest::descriptor() ||
+        response->GetDescriptor() != dcp::plugin::v1::PluginExecuteResponse::descriptor()) {
+        pluginResp->set_code(kPluginErrorTransportError);
+        pluginResp->set_message("internal type mismatch");
+        return false;
+    }
 
     const std::string& algorithm = pluginReq->algorithm();
 
@@ -312,24 +317,67 @@ bool PluginRuntimeManager::EnsureRuntimeHealthy(RuntimeState* runtime) {
 }
 
 bool PluginRuntimeManager::RestartRuntime(RuntimeState* runtime) {
-    std::unique_lock<std::mutex> lock(runtime->mutex);
-    while (runtime->restarting) {
-        runtime->cv.wait(lock);
+    // 标记 restarting 并停止旧进程（需持锁完成状态变更）
+    {
+        std::unique_lock<std::mutex> lock(runtime->mutex);
+        while (runtime->restarting) {
+            runtime->cv.wait(lock);
+        }
+        if (runtime->stopping) {
+            return false;
+        }
+        if (runtime->client != nullptr && PluginProcessLauncher::IsAlive(runtime->pid)) {
+            return true;
+        }
+
+        runtime->restarting = true;
+        StopRuntimeLocked(runtime);
     }
-    if (runtime->stopping) {
+    // 释放锁后执行耗时 I/O（Launch + Handshake），避免长时间阻塞其他线程
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(kPluginRestartWaitMs));
+
+    // 启动新进程（I/O 密集，不加锁）
+    PluginProcessLauncher::LaunchResult launchResult;
+    std::string error;
+    if (!PluginProcessLauncher::Launch(runtime->manifest.entryPath,
+                                       runtime->manifest.packageDir,
+                                       kPluginHandshakeTimeoutMs,
+                                       &launchResult,
+                                       &error)) {
+        ERRLOG("Failed to relaunch plugin=%s: %s",
+               runtime->manifest.pluginId.c_str(), error.c_str());
+        std::unique_lock<std::mutex> lock(runtime->mutex);
+        runtime->restarting = false;
+        runtime->cv.notify_all();
         return false;
     }
-    if (runtime->client != nullptr && PluginProcessLauncher::IsAlive(runtime->pid)) {
-        return true;
+
+    auto client = BuildClient(launchResult.endpoint);
+    if (client == nullptr) {
+        PluginProcessLauncher::Terminate(launchResult.pid);
+        std::unique_lock<std::mutex> lock(runtime->mutex);
+        runtime->restarting = false;
+        runtime->cv.notify_all();
+        return false;
     }
 
-    runtime->restarting = true;
-    StopRuntimeLocked(runtime);
-    std::this_thread::sleep_for(std::chrono::milliseconds(kPluginRestartWaitMs));
-    const bool ok = StartRuntimeLocked(runtime);
-    runtime->restarting = false;
-    runtime->cv.notify_all();
-    return ok;
+    // 重新持锁，更新 runtime 状态
+    {
+        std::unique_lock<std::mutex> lock(runtime->mutex);
+        runtime->pid = launchResult.pid;
+        runtime->client = client;
+        if (!Handshake(runtime, client)) {
+            StopRuntimeLocked(runtime);
+            runtime->restarting = false;
+            runtime->cv.notify_all();
+            return false;
+        }
+        ++runtime->generation;
+        runtime->restarting = false;
+        runtime->cv.notify_all();
+    }
+    return true;
 }
 
 void PluginRuntimeManager::StopRuntimeLocked(RuntimeState* runtime) {

@@ -21,6 +21,14 @@ bool LocalJobExecutor::Execute(const google::protobuf::Message* request,
     auto* execReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
 
+    // 运行时类型校验（生产环境不依赖 assert）
+    if (request->GetDescriptor() != dcp::plugin::v1::PluginExecuteRequest::descriptor() ||
+        response->GetDescriptor() != dcp::plugin::v1::PluginExecuteResponse::descriptor()) {
+        pluginResp->set_code(500);
+        pluginResp->set_message("internal type mismatch");
+        return false;
+    }
+
     if (!m_runtime) {
         pluginResp->set_code(500);
         pluginResp->set_message("plugin runtime not initialized");
@@ -37,8 +45,8 @@ bool LocalJobExecutor::Execute(const google::protobuf::Message* request,
     std::unique_ptr<dcp::plugin::v1::PluginExecuteRequest> convertedReq;
     const dcp::plugin::v1::PluginExecuteRequest* actualReq = execReq;
 
-    auto* algoInfo = AlgorithmRegistry::Instance().GetAlgorithm(execReq->algorithm());
-    if (algoInfo && algoInfo->ParsePayload) {
+    auto algoInfo = AlgorithmRegistry::Instance().GetAlgorithm(execReq->algorithm());
+    if (algoInfo.has_value() && algoInfo->ParsePayload) {
         convertedReq = std::make_unique<dcp::plugin::v1::PluginExecuteRequest>(*execReq);
         std::string transformedJson;
         if (!algoInfo->ParsePayload(execReq->payload_json(), &transformedJson)) {

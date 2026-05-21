@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -95,7 +96,8 @@ struct AlgorithmInfo {
  * AlgorithmRegistry::Instance().Register("my-algo", info);
  *
  * // 查询算法
- * auto* info = AlgorithmRegistry::Instance().GetAlgorithm("my-algo");
+ * auto info = AlgorithmRegistry::Instance().GetAlgorithm("my-algo");
+ * if (info.has_value()) { ... }
  * @endcode
  */
 class AlgorithmRegistry {
@@ -119,11 +121,11 @@ public:
     bool HasAlgorithm(const std::string& name) const;
 
     /**
-     * @brief 获取算法信息
+     * @brief 获取算法信息（线程安全的值拷贝）
      *
-     * @return 算法信息指针，不存在返回 nullptr
+     * @return 算法信息（optional），不存在返回 std::nullopt
      */
-    const AlgorithmInfo* GetAlgorithm(const std::string& name) const;
+    std::optional<AlgorithmInfo> GetAlgorithm(const std::string& name) const;
 
     /**
      * @brief 列出所有已注册算法

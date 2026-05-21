@@ -25,14 +25,19 @@ extern char** environ;
 namespace dcp {
 namespace {
 
+/// 启动通知最大读取字节数（防止恶意/异常子进程导致 OOM）
+constexpr size_t kMaxStartupLineBytes = 256;
+
 /**
  * 从管道读取第一行：遇到 '\n' 即停止，忽略后续数据。
  * 协议约定子进程仅写入一行 endpoint，严格只读首行可防止意外多行输出干扰解析。
+ * 有最大长度限制，防止恶意/异常子进程导致无界内存分配。
  */
 std::string ReadFirstLine(int fd) {
     std::string line;
+    line.reserve(kMaxStartupLineBytes);
     char c = 0;
-    while (true) {
+    while (line.size() < kMaxStartupLineBytes) {
         const ssize_t n = read(fd, &c, 1);
         if (n > 0) {
             if (c == '\n') {
@@ -44,7 +49,6 @@ std::string ReadFirstLine(int fd) {
         if (n == 0 || (n < 0 && errno != EINTR)) {
             break;
         }
-        // n < 0 && errno == EINTR: 被信号中断，继续读
     }
     // trim 尾部 \r 或 \0
     while (!line.empty() && (line.back() == '\r' || line.back() == '\0')) {

@@ -49,22 +49,42 @@ bool ParseManifest(const std::filesystem::path& manifestPath,
         *error = "missing or invalid field: protocol_version";
         return false;
     }
-    manifest->protocolVersion = root["protocol_version"].as<int>();
+    try {
+        manifest->protocolVersion = root["protocol_version"].as<int>();
+    } catch (const YAML::Exception& ex) {
+        *error = std::string("protocol_version conversion failed: ") + ex.what();
+        return false;
+    }
 
     if (!root["algorithms"] || !root["algorithms"].IsSequence() || root["algorithms"].size() == 0) {
         *error = "missing or invalid field: algorithms";
         return false;
     }
     manifest->algorithms.clear();
-    for (const auto& node : root["algorithms"]) {
-        manifest->algorithms.push_back(node.as<std::string>());
+    try {
+        for (const auto& node : root["algorithms"]) {
+            manifest->algorithms.push_back(node.as<std::string>());
+        }
+    } catch (const YAML::Exception& ex) {
+        *error = std::string("algorithms entry conversion failed: ") + ex.what();
+        return false;
     }
 
     if (root["default_timeout_ms"]) {
-        manifest->defaultTimeoutMs = root["default_timeout_ms"].as<int>();
+        try {
+            manifest->defaultTimeoutMs = root["default_timeout_ms"].as<int>();
+        } catch (const YAML::Exception& ex) {
+            *error = std::string("default_timeout_ms conversion failed: ") + ex.what();
+            return false;
+        }
     }
     if (root["enabled"]) {
-        manifest->enabled = root["enabled"].as<bool>();
+        try {
+            manifest->enabled = root["enabled"].as<bool>();
+        } catch (const YAML::Exception& ex) {
+            *error = std::string("enabled conversion failed: ") + ex.what();
+            return false;
+        }
     }
     return true;
 }

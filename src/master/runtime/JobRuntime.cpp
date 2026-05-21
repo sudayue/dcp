@@ -22,6 +22,7 @@
 #include "JobRuntime.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cstdio>
 #include <ctime>
@@ -42,6 +43,22 @@ namespace {
 
 std::string GenerateUuid() {
     return dcp::generate_uuid_v4();
+}
+
+/**
+ * @brief 校验算法名仅含安全字符
+ *
+ * 算法名用于构建文件名 workers.<algorithm>.list，必须限制字符集防止路径穿越。
+ * 允许：字母、数字、连字符、下划线、点号。
+ */
+bool IsSafeAlgorithmName(const std::string& name) {
+    if (name.empty()) return false;
+    for (char c : name) {
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_' && c != '.') {
+            return false;
+        }
+    }
+    return true;
 }
 
 double ProgressForState(JobState state) {
@@ -262,7 +279,13 @@ void JobRuntime::RegisterWorker(
     {
         std::lock_guard<bthread_mutex_t> lock(m_workerFileMutex);
         for (int i = 0; i < request.supported_algorithms_size(); ++i) {
-            algorithms.push_back(request.supported_algorithms(i));
+            const std::string& algo = request.supported_algorithms(i);
+            if (!IsSafeAlgorithmName(algo)) {
+                response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+                response->set_message("unsafe algorithm name: " + algo);
+                return;
+            }
+            algorithms.push_back(algo);
         }
         m_workerAlgorithms[endpoint] = algorithms;
     }
@@ -474,6 +497,11 @@ bool JobRuntime::EnsureDirectoryExists(const std::string& filePath) {
 // ==================== 按算法分文件路由 ====================
 
 std::string JobRuntime::GetAlgorithmListPath(const std::string& algorithm) const {
+    // 算法名已在 Worker 注册时校验，此处为纵深防御
+    if (!IsSafeAlgorithmName(algorithm)) {
+        ERRLOG("Unsafe algorithm name rejected: %s", algorithm.c_str());
+        return "";
+    }
     std::filesystem::path dir = std::filesystem::path(m_workerListPath).parent_path();
     return (dir / ("workers." + algorithm + ".list")).string();
 }
@@ -611,6 +639,8 @@ bool JobRuntime::WaitForJobCompletion(const std::string& jobId, int64_t timeoutM
     }
 
     // 计算绝对超时时间
+    // 注意：bthread_cond_timedwait 底层使用 pthread_cond_timedwait，仅支持 CLOCK_REALTIME。
+    // NTP 时钟大幅跳变时可能导致等待时间异常（提前唤醒或长时间阻塞）。
     struct timespec abstime;
     clock_gettime(CLOCK_REALTIME, &abstime);
     abstime.tv_sec += timeoutMs / 1000;

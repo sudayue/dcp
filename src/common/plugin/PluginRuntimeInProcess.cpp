@@ -48,8 +48,8 @@ bool PluginRuntimeInProcess::Execute(const google::protobuf::Message* request,
 
     const std::string& algorithm = pluginReq->algorithm();
 
-    const auto* info = AlgorithmRegistry::Instance().GetAlgorithm(algorithm);
-    if (!info) {
+    auto info = AlgorithmRegistry::Instance().GetAlgorithm(algorithm);
+    if (!info.has_value()) {
         pluginResp->set_code(kPluginErrorUnknownAlgorithm);
         pluginResp->set_message("unknown algorithm: " + algorithm);
         return false;

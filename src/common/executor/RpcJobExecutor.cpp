@@ -11,8 +11,6 @@
 #include <brpc/controller.h>
 #include <bthread/bthread.h>
 
-#include <cassert>
-
 #include "scheduler.pb.h"
 #include "utils/log.h"
 
@@ -29,8 +27,14 @@ bool RpcJobExecutor::Execute(const google::protobuf::Message* request,
     }
     auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
-    assert(request->GetDescriptor() == dcp::plugin::v1::PluginExecuteRequest::descriptor());
-    assert(response->GetDescriptor() == dcp::plugin::v1::PluginExecuteResponse::descriptor());
+
+    // 运行时类型校验（生产环境不依赖 assert）
+    if (request->GetDescriptor() != dcp::plugin::v1::PluginExecuteRequest::descriptor() ||
+        response->GetDescriptor() != dcp::plugin::v1::PluginExecuteResponse::descriptor()) {
+        pluginResp->set_code(500);
+        pluginResp->set_message("internal type mismatch");
+        return false;
+    }
 
     if (!m_channelProvider) {
         pluginResp->set_code(500);

@@ -38,10 +38,14 @@ bool DispatchChannelManager::InitDefaultChannel(const std::string& workerFile,
 }
 
 bool DispatchChannelManager::EnsureAlgorithmChannel(const std::string& algorithm) {
-    if (m_algorithmChannels.count(algorithm)) return true;
+    // 快速路径：已存在则直接返回
+    {
+        std::lock_guard<std::mutex> lock(m_channelMutex);
+        if (m_algorithmChannels.count(algorithm)) return true;
+    }
 
     std::string listPath = m_jobRuntime->GetAlgorithmListPath(algorithm);
-    if (!std::filesystem::exists(listPath)) return false;
+    if (listPath.empty() || !std::filesystem::exists(listPath)) return false;
 
     auto channel = std::make_unique<brpc::Channel>();
     brpc::ChannelOptions options;
@@ -59,17 +63,31 @@ bool DispatchChannelManager::EnsureAlgorithmChannel(const std::string& algorithm
     }
     INFOLOG("Algorithm channel initialized: algorithm=%s, naming_service=%s",
             algorithm.c_str(), namingService.c_str());
-    m_algorithmChannels[algorithm] = std::move(channel);
+
+    // 写路径：双重检查后插入
+    {
+        std::lock_guard<std::mutex> lock(m_channelMutex);
+        if (m_algorithmChannels.count(algorithm)) return true;  // 已由其他线程创建
+        m_algorithmChannels[algorithm] = std::move(channel);
+    }
     return true;
 }
 
 brpc::Channel* DispatchChannelManager::GetChannelForAlgorithm(const std::string& algorithm) {
-    auto it = m_algorithmChannels.find(algorithm);
-    if (it != m_algorithmChannels.end()) {
-        return it->second.get();
+    {
+        std::lock_guard<std::mutex> lock(m_channelMutex);
+        auto it = m_algorithmChannels.find(algorithm);
+        if (it != m_algorithmChannels.end()) {
+            return it->second.get();
+        }
     }
+    // 不在锁内调用 EnsureAlgorithmChannel，避免长时间持锁
     if (EnsureAlgorithmChannel(algorithm)) {
-        return m_algorithmChannels[algorithm].get();
+        std::lock_guard<std::mutex> lock(m_channelMutex);
+        auto it = m_algorithmChannels.find(algorithm);
+        if (it != m_algorithmChannels.end()) {
+            return it->second.get();
+        }
     }
     return m_defaultChannel.get();
 }

@@ -17,6 +17,7 @@
 #define DCP_MASTER_SERVICE_DISPATCH_CHANNEL_MANAGER_H
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 
@@ -97,6 +98,7 @@ private:
     JobRuntime* m_jobRuntime;
     std::unique_ptr<brpc::Channel> m_defaultChannel;
     std::unordered_map<std::string, std::unique_ptr<brpc::Channel>> m_algorithmChannels;
+    mutable std::mutex m_channelMutex;  ///< 保护 m_algorithmChannels 的并发访问
 };
 
 }  // namespace dcp

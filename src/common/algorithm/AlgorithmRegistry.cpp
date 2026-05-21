@@ -22,10 +22,13 @@ bool AlgorithmRegistry::HasAlgorithm(const std::string& name) const {
     return m_algorithms.find(name) != m_algorithms.end();
 }
 
-const AlgorithmInfo* AlgorithmRegistry::GetAlgorithm(const std::string& name) const {
+std::optional<AlgorithmInfo> AlgorithmRegistry::GetAlgorithm(const std::string& name) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_algorithms.find(name);
-    return it != m_algorithms.end() ? &it->second : nullptr;
+    if (it != m_algorithms.end()) {
+        return it->second;  // 返回值的拷贝，锁释放后仍然安全
+    }
+    return std::nullopt;
 }
 
 std::vector<std::string> AlgorithmRegistry::ListAlgorithms() const {

@@ -58,6 +58,20 @@ const char* kRestfulMapping =
 
 namespace {
 
+/**
+ * @brief 校验文件名是否为安全的单级组件（不含路径分隔符和穿越序列）
+ *
+ * 拒绝含 '/', '\', '\0' 或 ".." 的字符串，防止路径穿越。
+ */
+bool IsSafeFilenameComponent(const std::string& name) {
+    if (name.empty() || name.find('/') != std::string::npos ||
+        name.find('\\') != std::string::npos || name.find('\0') != std::string::npos ||
+        name == "." || name == ".." || name.find("../") != std::string::npos) {
+        return false;
+    }
+    return true;
+}
+
 int ErrorCodeToHttpStatus(int code) {
     switch (static_cast<ErrorCode>(code)) {
         case ErrorCode::kOk:                return brpc::HTTP_STATUS_OK;
@@ -207,6 +221,16 @@ void* MasterServiceImpl::JobRoutine(void* arg) {
 
     // 统一执行路径：通过 JobExecutor 抽象调用（单机/分布式无分支）
     dcp::plugin::v1::PluginExecuteResponse execResponse;
+
+    if (!ctx->self->m_executor) {
+        ERRLOG("JobRoutine: executor not initialized for job=%s", ctx->jobId.c_str());
+        dcp::plugin::v1::AlgorithmResult emptyResult;
+        ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed, emptyResult,
+                                               "executor not initialized");
+        ctx->self->m_runningBthreads.fetch_sub(1);
+        return nullptr;
+    }
+
     bool ok = ctx->self->m_executor->Execute(&execRequest, &execResponse);
 
     bool isBusinessSuccess = ok && execResponse.code() == 0;
@@ -221,13 +245,37 @@ void* MasterServiceImpl::JobRoutine(void* arg) {
                 // 落盘
                 const std::string& resultFilename = algoResult.result_filename();
                 const std::string& resultData = algoResult.result_data();
+
+                // 校验文件名安全性，拒绝路径穿越
+                if (!IsSafeFilenameComponent(resultFilename)) {
+                    ERRLOG("Rejected unsafe result filename: %s", resultFilename.c_str());
+                    ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed,
+                                                           dcp::plugin::v1::AlgorithmResult(),
+                                                           "unsafe result filename rejected");
+                    break;
+                }
+
                 std::string dir = ctx->outputDir + "/" + ctx->jobId;
                 std::filesystem::create_directories(dir);
                 std::string resultRef = dir + "/" + resultFilename;
 
                 std::ofstream ofs(resultRef, std::ios::binary);
+                if (!ofs.is_open()) {
+                    ERRLOG("Failed to open result file: %s", resultRef.c_str());
+                    ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed,
+                                                           dcp::plugin::v1::AlgorithmResult(),
+                                                           "failed to open result file");
+                    break;
+                }
                 ofs.write(resultData.data(),
                           static_cast<std::streamsize>(resultData.size()));
+                if (!ofs.good()) {
+                    ERRLOG("Failed to write result file: %s", resultRef.c_str());
+                    ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed,
+                                                           dcp::plugin::v1::AlgorithmResult(),
+                                                           "failed to write result file");
+                    break;
+                }
 
                 resultRef = std::filesystem::weakly_canonical(resultRef).string();
                 // 构造只含路径的 AlgorithmResult 用于存储
@@ -514,12 +562,20 @@ void MasterServiceImpl::Calculate(
     } else {
         dcp::v1::QueryJobResponse queryResp;
         m_jobRuntime->QueryJob(jobId, &queryResp);
-        response->set_code(queryResp.code());
-        response->set_message(queryResp.message());
-        response->set_job_id(jobId);
-        response->set_status(queryResp.status());
-        // 直接透传 QueryJobResponse.result (Any) 到 CalculateResponse.result (Any)
-        response->mutable_result()->CopyFrom(queryResp.result());
+        if (queryResp.code() != 0) {
+            // 作业已完成但被淘汰（WaitForJobCompletion 确认完成，但 QueryJob 时已不存在）
+            // 返回成功但注明作业已被清理
+            response->set_code(0);
+            response->set_message("job completed but evicted from memory");
+            response->set_job_id(jobId);
+            response->set_status("COMPLETED_EVICTED");
+        } else {
+            response->set_code(queryResp.code());
+            response->set_message(queryResp.message());
+            response->set_job_id(jobId);
+            response->set_status(queryResp.status());
+            response->mutable_result()->CopyFrom(queryResp.result());
+        }
     }
 
     if (cntl->has_http_request() && response->code() != 0) {
