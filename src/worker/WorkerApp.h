@@ -33,7 +33,7 @@
 #include <memory>
 #include <string>
 
-#include "plugin/PluginRuntimeManager.h"
+#include "PluginRuntimeManager.h"
 #include "runtime/WorkerSchedulerClient.h"
 #include "service/WorkerServiceImpl.h"
 

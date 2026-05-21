@@ -20,8 +20,8 @@
 
 #include <brpc/channel.h>
 
-#include "PluginManifest.h"
-#include "PluginRuntime.h"
+#include "plugin/PluginManifest.h"
+#include "plugin/PluginRuntime.h"
 
 namespace dcp {
 

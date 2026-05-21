@@ -27,11 +27,13 @@ add_executable(dcp_common_plugin_runtime_manager_test
 
 target_include_directories(dcp_common_plugin_runtime_manager_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/common
+    ${PROJECT_SOURCE_DIR}/src/worker
 )
 
 
 target_link_libraries(dcp_common_plugin_runtime_manager_test PRIVATE
     dcp_common
+    dcp_worker_core
     GTest::gtest
     GTest::gtest_main
 )

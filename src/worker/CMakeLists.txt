@@ -5,6 +5,8 @@
 # worker 核心逻辑沉淀为静态库，便于单测复用任务执行链路。
 add_library(dcp_worker_core STATIC
     WorkerApp.cpp
+    PluginRuntimeManager.cpp
+    PluginProcessLauncher.cpp
     runtime/WorkerSchedulerClient.cpp
     service/WorkerServiceImpl.cpp
 )

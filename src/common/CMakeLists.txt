@@ -37,10 +37,8 @@ dcp_compile_proto(MasterHttp "${CMAKE_CURRENT_SOURCE_DIR}/proto/MasterHttp.proto
 add_library(dcp_common STATIC
     model/JobModel.cpp
     plugin/PluginManifest.cpp
-    plugin/PluginProcessLauncher.cpp
     plugin/PluginServiceBase.cpp
     plugin/PluginMainHelper.cpp
-    plugin/PluginRuntimeManager.cpp
     algorithm/AlgorithmRegistry.cpp
     executor/LocalJobExecutor.cpp
     executor/RpcJobExecutor.cpp

@@ -4,7 +4,7 @@
 #include <filesystem>
 #include <string>
 
-#include "plugin/PluginRuntimeManager.h"
+#include "PluginRuntimeManager.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {

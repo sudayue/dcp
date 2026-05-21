@@ -14,7 +14,7 @@
 
 #include <brpc/controller.h>
 
-#include "PluginConstants.h"
+#include "plugin/PluginConstants.h"
 #include "PluginProcessLauncher.h"
 #include "utils/log.h"
 
