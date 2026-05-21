@@ -6,10 +6,10 @@
  * 复用 PluginRuntime 接口，与 PluginRuntimeManager 实现可互换。
  */
 
-#ifndef DCP_COMMON_PLUGIN_PLUGIN_RUNTIME_IN_PROCESS_H
-#define DCP_COMMON_PLUGIN_PLUGIN_RUNTIME_IN_PROCESS_H
+#ifndef DCP_STANDALONE_PLUGIN_RUNTIME_IN_PROCESS_H
+#define DCP_STANDALONE_PLUGIN_RUNTIME_IN_PROCESS_H
 
-#include "PluginRuntime.h"
+#include "plugin/PluginRuntime.h"
 
 namespace dcp {
 

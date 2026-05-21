@@ -5,7 +5,7 @@
 
 #include "PluginRuntimeInProcess.h"
 
-#include "PluginConstants.h"
+#include "plugin/PluginConstants.h"
 
 #include "algorithm/AlgorithmRegistry.h"
 

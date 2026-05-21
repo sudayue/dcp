@@ -25,7 +25,7 @@
 #include "scheduler.pb.h"
 #include "service/WorkerSchedulerApi.h"
 #include "service/DispatchChannelManager.h"
-#include "cleanup/ResultCleanup.h"
+#include "ResultCleanup.h"
 #include "executor/JobExecutor.h"
 
 namespace dcp {

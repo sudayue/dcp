@@ -38,7 +38,7 @@
 #include "utils/log.h"
 #include "executor/LocalJobExecutor.h"
 #include "executor/RpcJobExecutor.h"
-#include "metrics/Metrics.h"
+#include "Metrics.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {

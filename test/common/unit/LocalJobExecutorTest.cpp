@@ -14,7 +14,7 @@
 
 #include "executor/LocalJobExecutor.h"
 #include "plugin/PluginConstants.h"
-#include "plugin/PluginRuntimeInProcess.h"
+#include "PluginRuntimeInProcess.h"
 #include "algorithm/AlgorithmRegistry.h"
 
 namespace dcp {

@@ -68,10 +68,12 @@ add_executable(dcp_common_local_executor_test
 
 target_include_directories(dcp_common_local_executor_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/common
+    ${PROJECT_SOURCE_DIR}/src/standalone
 )
 
 target_link_libraries(dcp_common_local_executor_test PRIVATE
     dcp_common
+    dcp_standalone_core
     GTest::gtest
     GTest::gtest_main
 )

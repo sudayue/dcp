@@ -11,7 +11,7 @@
 
 #include <brpc/server.h>
 
-#include "plugin/PluginRuntimeInProcess.h"
+#include "PluginRuntimeInProcess.h"
 #include "executor/LocalJobExecutor.h"
 #include "service/MasterServiceImpl.h"
 #include "utils/log.h"

@@ -36,17 +36,14 @@ dcp_compile_proto(MasterHttp "${CMAKE_CURRENT_SOURCE_DIR}/proto/MasterHttp.proto
 
 add_library(dcp_common STATIC
     model/JobModel.cpp
-    cleanup/ResultCleanup.cpp
     plugin/PluginManifest.cpp
     plugin/PluginProcessLauncher.cpp
     plugin/PluginServiceBase.cpp
     plugin/PluginMainHelper.cpp
     plugin/PluginRuntimeManager.cpp
-    plugin/PluginRuntimeInProcess.cpp
     algorithm/AlgorithmRegistry.cpp
     executor/LocalJobExecutor.cpp
     executor/RpcJobExecutor.cpp
-    metrics/Metrics.cpp
     ${DCP_scheduler_PROTO_SRCS}
     ${DCP_plugin_runtime_PROTO_SRCS}
     ${DCP_MasterHttp_PROTO_SRCS}
