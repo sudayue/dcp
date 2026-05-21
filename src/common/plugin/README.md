@@ -43,6 +43,10 @@
 | `PluginRuntimeManager.cpp` | 368 | 进程管理、Handshake、Execute、自动重启 |
 | `PluginProcessLauncher.h` | 62 | 进程拉起/终止/存活检测接口 |
 | `PluginProcessLauncher.cpp` | 192 | `posix_spawn` + `ReadFirstLine` 管道协议 + 优雅终止 |
+| `PluginServiceBase.h` | 45 | **NEW** 插件服务基类：内置 Handshake/HealthCheck，子类仅实现 Execute() |
+| `PluginServiceBase.cpp` | 40 | Handshake 校验协议版本、返回 manifest 元信息；HealthCheck 返回 ok |
+| `PluginMainHelper.h` | 100 | **NEW** `RunPluginMain<ServiceT>()` 模板 + `AllocateLoopbackPort` 等工具 |
+| `PluginMainHelper.cpp` | 50 | gflags DEFINE + `AllocateLoopbackPort`/`IsDynamicEndpoint` 实现 |
 
 ## 核心类与关系
 
@@ -124,6 +128,42 @@ PluginRuntimeManager
 | `Launch()` | `posix_spawn` 拉起子进程 + 传递 `--manifest_path` + 管道等待 endpoint |
 | `Terminate()` | SIGTERM → 轮询 waitpid → SIGKILL |
 | `IsAlive()` | `waitpid(WNOHANG)` 检测存活，可回收僵尸进程 |
+
+### PluginServiceBase（服务基类） — NEW
+
+重构后新增。为插件服务提供 **Handshake / HealthCheck 的通用实现**，子类仅需重写 `Execute()`。
+
+```
+PluginRuntimeService（proto 生成的虚基类）
+  └── PluginServiceBase          ← 内置 Handshake + HealthCheck
+        └── BellhopPluginServiceImpl  ← 仅实现 Execute()
+```
+
+- 构造函数接受 `const PluginManifest&`，内部保存副本
+- `Handshake()`：校验 `protocol_version`，返回 manifest 中的 `plugin_id` / `plugin_version` / `algorithms`
+- `HealthCheck()`：直接返回 `kPluginErrorOk`
+- 错误码统一使用 `PluginConstants.h` 常量
+- `GetManifest()` 可由子类调用获取 manifest 信息
+
+### PluginMainHelper（进程入口辅助） — NEW
+
+重构后新增。将插件进程 `main()` 的 ~140 行样板封装为模板函数 `RunPluginMain<ServiceT>()`。
+
+同时提供公共工具：
+- `AllocateLoopbackPort()` — 分配空闲回环端口（原在 BellhopPluginMain 和 3 个测试文件中各一份）
+- `IsDynamicEndpoint()` — 判断是否为 `localhost:0` 等动态端口标记
+
+`RunPluginMain` 流程：
+```
+gflags::ParseCommandLineFlags
+  → LoadPluginManifest(manifest_path)
+  → ServiceT service(manifest)
+  → server.AddService(&service)
+  → 动态端口循环探测（AllocateLoopbackPort, 最多 32 次）
+  → server.Start()
+  → write(startup_notify_fd, "127.0.0.1:port\n")
+  → server.RunUntilAskedToQuit()
+```
 
 ## 详细流程
 
@@ -361,21 +401,26 @@ service PluginRuntimeService {
 
 ## 插件开发指南
 
-### 新增插件的步骤
+### 新增插件的简化步骤（使用框架基类）
 
 1. **创建插件目录**：`plugins/<name>/`
 2. **编写 `plugin.yaml`**：声明 `plugin_id`、`entry`、`algorithms` 等
-3. **实现 `PluginRuntimeService`**：
-   - `Handshake`：返回从 `plugin.yaml` 自读取的 id/version/algorithms（通过 `--manifest_path` 参数获取路径）
-   - `Execute`：根据 `algorithm` 字段路由到具体计算逻辑
-   - `HealthCheck`：返回存活状态
-4. **编写 Main 入口**：
-   - 解析 `--listen_endpoint`、`--startup_notify_fd` 和 `--manifest_path` 参数
-   - 从 `--manifest_path` 指向的目录读取 `plugin.yaml`，提取 Handshake 数据
-   - 动态端口时使用 `AllocateLoopbackPort()` 策略
-   - 就绪后将 endpoint 写入 `startup_notify_fd`（仅一行）
-   - 调用 `server.RunUntilAskedToQuit()`
-5. **配置 CMake**：将可执行文件输出到与 `plugin.yaml` 中 `entry` 对应的路径
+3. **继承 `PluginServiceBase` 实现 Execute()**：
+   - Handshake / HealthCheck 由基类提供，无需手写
+   - Execute() 中校验参数 → 执行算法 → 构造 AlgorithmResult
+4. **编写 Main 入口**（5 行）：
+   ```cpp
+   #include "MyPluginService.h"
+   #include "plugin/PluginMainHelper.h"
+   int main(int argc, char* argv[]) {
+       return dcp::RunPluginMain<dcp::MyPluginServiceImpl>(argc, argv);
+   }
+   ```
+   `RunPluginMain` 自动完成 gflags 解析、manifest 加载、brpc 注册、动态端口、通知父进程。
+5. **配置 CMake**：链接 `dcp_common`，输出到 `plugins/<name>/bin/`
+
+完整示例见 Bellhop：[plugins/bellhop/README.md](../../../plugins/bellhop/README.md)，
+开发者指南见 [docs/developer-guide.md](../../../docs/developer-guide.md) §3。
 
 ### plugin.yaml 必填字段
 

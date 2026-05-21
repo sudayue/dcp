@@ -11,6 +11,7 @@
 | `src/common` | `dcp_common` | 共享模型、Proto 生成代码依赖、插件 manifest/进程、`WorkerSchedulerApi` 接口、日志宏等 |
 | `src/master` | `dcp_master_core` + `dcp_master` | HTTP 北向 API、`JobRuntime` 作业与 Worker 列表、向 Worker 下发 `ExecuteJob` |
 | `src/worker` | `dcp_worker_core` + `dcp_worker` | 加载插件、`PluginRuntimeManager`、对 Master 注册、实现 `WorkerService` |
+| `src/standalone` | `dcp_standalone` | 单机模式入口，复用 `MasterServiceImpl` + `LocalJobExecutor`，链接 `dcp_algorithm_registrations` |
 
 依赖关系：`master` / `worker` 均链接 `common`；**不**在 `src` 内直接链接 `src/algorithm`。
 
@@ -31,7 +32,10 @@
 | `WorkerSchedulerClient` | `worker/runtime/WorkerSchedulerClient.{h,cpp}` | 实现 `WorkerSchedulerApi`：向 Master 的 `MasterHttpService` 发注册/注销等 RPC |
 | `WorkerServiceImpl` | `worker/service/WorkerServiceImpl.{h,cpp}` | 接收 Master 的 `ExecuteJob`，转 `PluginRuntime::Execute` |
 | `WorkerSchedulerApi` | `common/service/WorkerSchedulerApi.h` | Worker 侧访问 Master 的抽象接口（便于测试替换） |
+| `PluginServiceBase` | `common/plugin/PluginServiceBase.{h,cpp}` | **插件服务基类**：内置 Handshake/HealthCheck，子类仅实现 Execute() |
+| `PluginMainHelper` | `common/plugin/PluginMainHelper.{h,cpp}` | **插件进程入口辅助**：`RunPluginMain<T>()` 模板封装 gflags 解析→manifest 加载→brpc 注册→动态端口→通知父进程全流程 |
 | `PluginRuntime` / `PluginRuntimeManager` | `common/plugin/PluginRuntime.{h,cpp}`、`PluginRuntimeManager.{h,cpp}` | 插件进程生命周期、按 algorithm 路由 Execute、重试与健康恢复 |
+| `PluginRuntimeInProcess` | `common/plugin/PluginRuntimeInProcess.{h,cpp}` | 进程内插件运行时，通过 AlgorithmRegistry 查找并执行算法（供单机模式使用） |
 | `PluginManifest` / `PluginProcessLauncher` | `common/plugin/PluginManifest.{h,cpp}`、`PluginProcessLauncher.{h,cpp}` | 解析 `plugin.yaml`；`posix_spawn`/`WaitForStartupMessage` 拉起插件 |
 | `JobModel` | `common/model/JobModel.{h,cpp}` | `JobStatus`、`ErrorCode` 等与 Master/Worker 一致的错误与状态语义 |
 | `ResultCleanup` | `common/cleanup/ResultCleanup.{h,cpp}` | Master 侧维护接口相关的结果目录清理策略（与实现中的文件模式匹配） |

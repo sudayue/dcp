@@ -58,13 +58,9 @@ Worker 内部插件子系统由以下组件组成：
 - `payload_json`
 - `timeout_ms`
 
-执行响应字段：
+执行请求字段：`request_id`、`algorithm`、`payload_json`（JSON 原文）、`timeout_ms`、`output_dir`
 
-- `code`
-- `message`
-- `result_type`
-- `result_data`
-- `result_extension`
+执行响应字段：`code`、`message`、`result`（AlgorithmResult：`result_type`、`result_data`、`result_filename`、`result_path`）
 
 ## 4. 运行流程
 
@@ -95,6 +91,7 @@ src/
 ├── common/
 ├── master/
 ├── worker/
+├── standalone/
 ├── plugins/
 └── algorithm/
 ```
