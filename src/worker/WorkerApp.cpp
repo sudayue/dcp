@@ -143,19 +143,22 @@ bool WorkerApp::Start() {
 
     // 获取实际监听的地址（处理端口 0 由 OS 分配的情况）
     butil::EndPoint endpoint = m_rpcServer->listen_address();
-    m_workerEndpoint = butil::endpoint2str(endpoint).c_str();
-    INFOLOG("RPC server started on: %s", m_workerEndpoint.c_str());
+    std::string actualEndpoint = butil::endpoint2str(endpoint).c_str();
+    INFOLOG("RPC server started on: %s", actualEndpoint.c_str());
 
-    // 端口 0 时实际监听地址与初次注册不同，需再次注册使 Master 获知真实 endpoint
-    dcp::v1::RegisterWorkerRequest reRegReq;
-    reRegReq.set_endpoint(m_workerEndpoint);
-    for (const auto& algo : m_pluginRuntime.ListAlgorithms()) {
-        reRegReq.add_supported_algorithms(algo);
-    }
-    dcp::v1::RegisterWorkerResponse reRegResp;
-    m_schedulerClient.RegisterWorker(reRegReq, &reRegResp);
-    if (reRegResp.code() != 0) {
-        WARNLOG("Re-register worker with actual endpoint failed: %s", reRegResp.message().c_str());
+    // 仅端口 0 时实际监听地址与初次注册不同，需再次注册使 Master 获知真实 endpoint
+    if (m_workerEndpoint != actualEndpoint) {
+        dcp::v1::RegisterWorkerRequest reRegReq;
+        reRegReq.set_endpoint(actualEndpoint);
+        for (const auto& algo : m_pluginRuntime.ListAlgorithms()) {
+            reRegReq.add_supported_algorithms(algo);
+        }
+        dcp::v1::RegisterWorkerResponse reRegResp;
+        m_schedulerClient.RegisterWorker(reRegReq, &reRegResp);
+        if (reRegResp.code() != 0) {
+            WARNLOG("Re-register worker with actual endpoint failed: %s", reRegResp.message().c_str());
+        }
+        m_workerEndpoint = actualEndpoint;
     }
 
     m_started = true;

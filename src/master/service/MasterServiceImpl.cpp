@@ -417,12 +417,6 @@ void MasterServiceImpl::SubmitJob(
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
-    if (!m_jobRuntime) {
-        response->set_code(500);
-        response->set_message("Master service not initialized");
-        return;
-    }
-
     std::string algorithm = request->algorithm();
 
     // 参数校验
@@ -476,11 +470,6 @@ void MasterServiceImpl::QueryJob(
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
-    if (!m_jobRuntime) {
-        response->set_code(500);
-        response->set_message("Master service not initialized");
-        return;
-    }
 
     std::string jobId = request->job_id();
     if (jobId.empty() && cntl->has_http_request()) {
@@ -511,11 +500,6 @@ void MasterServiceImpl::Calculate(
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
-    if (!m_jobRuntime) {
-        response->set_code(500);
-        response->set_message("Master service not initialized");
-        return;
-    }
 
     std::string algorithm = request->algorithm();
     if (algorithm.empty()) {
@@ -630,11 +614,6 @@ void MasterServiceImpl::RegisterWorker(
     // ClosureGuard 确保 done 被正确调用
     brpc::ClosureGuard doneGuard(done);
 
-    if (!m_jobRuntime) {
-        response->set_code(500);
-        response->set_message("Master service not initialized");
-        return;
-    }
     RegisterWorker(*request, response);
 }
 
@@ -647,11 +626,6 @@ void MasterServiceImpl::UnregisterWorker(
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
 
-    if (!m_jobRuntime) {
-        response->set_code(500);
-        response->set_message("Master service not initialized");
-        return;
-    }
     UnregisterWorker(*request, response);
 }
 
@@ -664,11 +638,6 @@ void MasterServiceImpl::ListAlgorithms(
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
 
-    if (!m_jobRuntime) {
-        response->set_code(500);
-        response->set_message("Master service not initialized");
-        return;
-    }
 
     response->set_code(0);
     response->set_message("ok");

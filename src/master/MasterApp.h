@@ -120,16 +120,6 @@ public:
     MasterServiceImpl& GetMasterServiceImpl() { return *m_masterServiceImpl; }
 
 private:
-    /**
-     * @brief 解析并规范化监听地址
-     *
-     * @param listenAddress 用户指定的监听地址
-     * @return 规范化后的地址
-     *
-     * @note 当前实现直接返回输入，保留用于未来扩展
-     */
-    std::string ResolveListenAddress(const std::string& listenAddress) const;
-
     int m_port {8710};                                                                              ///< 监听端口
     std::atomic<bool> m_started{false};                                                             ///< 启动状态标志
     std::unique_ptr<brpc::Server> m_server = std::make_unique<brpc::Server>();                      ///< brpc 服务器

@@ -10,6 +10,7 @@
 #ifndef DCP_WORKER_ADAPTER_RESULT_CLEANUP_H
 #define DCP_WORKER_ADAPTER_RESULT_CLEANUP_H
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -38,13 +39,13 @@ public:
      * @brief 设置保留时间
      * @param hours 保留时间（小时）
      */
-    void SetRetentionHours(int hours) { m_retentionHours = hours; }
+    void SetRetentionHours(int hours) { m_retentionHours.store(hours, std::memory_order_relaxed); }
 
     /**
      * @brief 获取保留时间
      * @return 保留时间（小时）
      */
-    int GetRetentionHours() const { return m_retentionHours; }
+    int GetRetentionHours() const { return m_retentionHours.load(std::memory_order_relaxed); }
 
     /**
      * @brief 清理过期结果文件
@@ -79,8 +80,8 @@ public:
     static int GetFileAgeHours(const std::filesystem::path& path);
 
 private:
-    std::string m_outputDir;  ///< 输出目录
-    int m_retentionHours;     ///< 保留时间（小时）
+    std::string m_outputDir;                ///< 输出目录
+    std::atomic<int> m_retentionHours{24};  ///< 保留时间（小时），原子访问确保线程安全
 };
 
 }  // namespace dcp

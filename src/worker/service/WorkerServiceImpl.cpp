@@ -10,6 +10,7 @@
 
 #include "WorkerServiceImpl.h"
 
+#include <exception>
 #include <filesystem>
 #include <fstream>
 
@@ -35,10 +36,18 @@ bool ReadResultFile(const std::filesystem::path& path, std::string* data) {
     try {
         data->resize(static_cast<size_t>(fileSize));
         input.read(data->data(), static_cast<std::streamsize>(fileSize));
-    } catch (...) {
+    } catch (const std::exception& ex) {
         return false;
     }
-    return input || input.eof();
+    // 用 gcount 确认实际读取量，防止文件读取不完整
+    if (!input) {
+        return false;
+    }
+    const auto actualRead = static_cast<size_t>(input.gcount());
+    if (actualRead != static_cast<size_t>(fileSize)) {
+        data->resize(actualRead);
+    }
+    return true;
 }
 
 bool IsPathWithinDirectory(const std::filesystem::path& file,

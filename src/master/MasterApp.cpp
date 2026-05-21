@@ -143,11 +143,4 @@ void MasterApp::Stop() {
  *
  * @note 当前实现直接返回输入，保留用于未来扩展（如支持域名解析）
  */
-std::string MasterApp::ResolveListenAddress(const std::string& listenAddress) const {
-    if (!listenAddress.empty()) {
-        return listenAddress;
-    }
-    return "";
-}
-
 }  // namespace dcp

@@ -93,7 +93,7 @@ int ResultCleanup::Cleanup() {
 
         // 检查文件年龄，删除过期文件
         const int ageHours = GetFileAgeHours(entry.path());
-        if (ageHours >= m_retentionHours) {
+        if (ageHours >= m_retentionHours.load(std::memory_order_relaxed)) {
             std::filesystem::remove(entry.path(), ec);
             if (!ec) {
                 ++deletedCount;

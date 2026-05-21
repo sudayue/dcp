@@ -16,8 +16,10 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 extern char** environ;
@@ -172,7 +174,7 @@ void PluginProcessLauncher::Terminate(pid_t pid, int graceTimeoutMs) {
         if (rc < 0 && errno == ECHILD) {
             return;  // 子进程已被其他路径回收
         }
-        usleep(kPollIntervalMs * 1000);
+        std::this_thread::sleep_for(std::chrono::milliseconds(kPollIntervalMs));
     }
     // 超时后强制杀死
     kill(pid, SIGKILL);
