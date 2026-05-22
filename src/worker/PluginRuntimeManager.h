@@ -33,6 +33,14 @@ public:
     PluginRuntimeManager(const PluginRuntimeManager&) = delete;
     PluginRuntimeManager& operator=(const PluginRuntimeManager&) = delete;
 
+    /**
+     * @brief 设置 PluginHost 可执行文件路径
+     *
+     * 当插件 manifest 包含 library 字段时，框架启动 PluginHost 而非直接启动 entry。
+     * 应在 LoadFromDirectory 之前调用。
+     */
+    void SetPluginHostPath(const std::string& path);
+
     bool LoadFromDirectory(const std::string& pluginRootDir) override;
     void StopAll() override;
     bool HasAlgorithm(const std::string& algorithm) const override;
@@ -94,6 +102,7 @@ private:
     bool ValidateHandshakeAlgorithms(const RuntimeState* runtime,
                                      const dcp::plugin::v1::PluginHandshakeResponse& response) const;
 
+    std::string m_pluginHostPath;
     mutable std::mutex m_managerMutex;
     bool m_stopping = false;
     std::vector<std::shared_ptr<RuntimeState>> m_runtimes;

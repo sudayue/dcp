@@ -37,12 +37,25 @@ bool ParseManifest(const std::filesystem::path& manifestPath,
 
     if (!requireString("plugin_id", &manifest->pluginId) ||
         !requireString("plugin_version", &manifest->pluginVersion) ||
-        !requireString("display_name", &manifest->displayName) ||
-        !requireString("entry", &manifest->entry)) {
+        !requireString("display_name", &manifest->displayName)) {
         if (error->empty()) {
             *error = "required manifest field is empty";
         }
         return false;
+    }
+
+    // entry 和 library 至少提供一个
+    bool hasEntry = root["entry"] && root["entry"].IsScalar();
+    bool hasLibrary = root["library"] && root["library"].IsScalar();
+    if (!hasEntry && !hasLibrary) {
+        *error = "at least one of 'entry' or 'library' is required";
+        return false;
+    }
+    if (hasEntry) {
+        manifest->entry = root["entry"].as<std::string>();
+    }
+    if (hasLibrary) {
+        manifest->library = root["library"].as<std::string>();
     }
 
     if (!root["protocol_version"] || !root["protocol_version"].IsScalar()) {
@@ -134,10 +147,24 @@ bool LoadPluginManifest(const std::string& packageDir, PluginManifest* manifest,
     }
 
     parsed.packageDir = std::filesystem::weakly_canonical(dir).string();
-    parsed.entryPath = (dir / parsed.entry).string();
-    if (!std::filesystem::exists(parsed.entryPath)) {
-        *error = "plugin entry not found: " + parsed.entryPath;
-        return false;
+
+    // 校验 entry（若提供）
+    if (!parsed.entry.empty()) {
+        parsed.entryPath = (dir / parsed.entry).string();
+        if (!std::filesystem::exists(parsed.entryPath)) {
+            *error = "plugin entry not found: " + parsed.entryPath;
+            return false;
+        }
+    }
+
+    // 校验 library（若提供）
+    if (!parsed.library.empty()) {
+        parsed.libraryPath = (dir / parsed.library).string();
+        if (!std::filesystem::exists(parsed.libraryPath)) {
+            *error = "plugin library not found: " + parsed.libraryPath;
+            return false;
+        }
+        parsed.hasLibrary = true;
     }
 
     // 预规范化 algorithms，加载后即为有序去重状态，Handshake 对比时无需重复排序。

@@ -2,7 +2,7 @@
  * @file PluginConstants.h
  * @brief 插件子系统共享常量定义
  *
- * 集中管理 Worker、PluginRuntimeManager、PluginRuntimeInProcess 与插件进程之间
+ * 集中管理 Worker、PluginRuntimeManager、PluginRuntimeDylib 与插件进程之间
  * 使用的协议版本号与错误码常量，消除硬编码魔数与三方不一致风险。
  *
  * 错误码分段：
@@ -20,7 +20,7 @@
 namespace dcp {
 
 /** Worker 与插件进程约定的协议版本号，变更需双方同步 */
-constexpr int kPluginProtocolVersion = 1;
+constexpr int kPluginProtocolVersion = 2;
 
 // ===== 错误码 =====
 

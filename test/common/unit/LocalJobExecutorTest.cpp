@@ -14,7 +14,7 @@
 
 #include "executor/LocalJobExecutor.h"
 #include "plugin/PluginConstants.h"
-#include "PluginRuntimeInProcess.h"
+#include "plugin/PluginRuntime.h"
 #include "algorithm/AlgorithmRegistry.h"
 
 namespace dcp {
@@ -46,7 +46,7 @@ int FailExecute(const google::protobuf::Message* /*request*/,
 // 注册测试算法
 void RegisterTestAlgorithms() {
     AlgorithmRegistry::Instance().Clear();
-    
+
     AlgorithmInfo successInfo;
     successInfo.name = "success-algo";
     successInfo.version = "1.0.0";
@@ -60,12 +60,47 @@ void RegisterTestAlgorithms() {
     AlgorithmRegistry::Instance().Register("fail-algo", failInfo);
 }
 
+// 测试用轻量 PluginRuntime 实现，直接委托给 AlgorithmRegistry
+class TestPluginRuntime : public PluginRuntime {
+public:
+    bool LoadFromDirectory(const std::string&) override {
+        auto algorithms = AlgorithmRegistry::Instance().ListAlgorithms();
+        m_loaded = !algorithms.empty();
+        return m_loaded;
+    }
+    void StopAll() override { m_loaded = false; }
+    bool HasAlgorithm(const std::string& algorithm) const override {
+        return AlgorithmRegistry::Instance().HasAlgorithm(algorithm);
+    }
+    std::vector<std::string> ListAlgorithms() const override {
+        return AlgorithmRegistry::Instance().ListAlgorithms();
+    }
+    bool Execute(const google::protobuf::Message* request,
+                 google::protobuf::Message* response) override {
+        auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
+        auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+        auto info = AlgorithmRegistry::Instance().GetAlgorithm(pluginReq->algorithm());
+        if (!info.has_value()) {
+            pluginResp->set_code(kPluginErrorUnknownAlgorithm);
+            pluginResp->set_message("unknown algorithm: " + pluginReq->algorithm());
+            return false;
+        }
+        const int rc = info->execute(request, response);
+        if (rc != 0 && pluginResp->code() == 0) {
+            pluginResp->set_code(kPluginErrorBusinessError);
+        }
+        return rc == 0;
+    }
+private:
+    bool m_loaded = false;
+};
+
 class LocalJobExecutorTest : public ::testing::Test {
 protected:
     void SetUp() override {
         RegisterTestAlgorithms();
-        runtime_ = std::make_unique<PluginRuntimeInProcess>();
-        runtime_->Load();
+        runtime_ = std::make_unique<TestPluginRuntime>();
+        runtime_->LoadFromDirectory("");
         executor_ = std::make_unique<LocalJobExecutor>(runtime_.get());
     }
 
@@ -74,7 +109,7 @@ protected:
         runtime_.reset();
     }
 
-    std::unique_ptr<PluginRuntimeInProcess> runtime_;
+    std::unique_ptr<TestPluginRuntime> runtime_;
     std::unique_ptr<LocalJobExecutor> executor_;
 };
 

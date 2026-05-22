@@ -14,6 +14,7 @@
 #include <sys/types.h>
 
 #include <string>
+#include <vector>
 
 namespace dcp {
 
@@ -32,12 +33,14 @@ public:
      * @param startupTimeoutMs 等待首行 endpoint 的超时
      * @param result 成功时写入 pid 与 endpoint
      * @param error 失败原因
+     * @param extraArgs 额外命令行参数（如 --library=xxx），追加在 manifest_path 之后
      */
     static bool Launch(const std::string& entryPath,
                        const std::string& packageDir,
                        int startupTimeoutMs,
                        LaunchResult* result,
-                       std::string* error);
+                       std::string* error,
+                       const std::vector<std::string>& extraArgs = {});
 
     /**
      * @brief 终止子进程

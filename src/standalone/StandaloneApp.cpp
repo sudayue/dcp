@@ -11,7 +11,7 @@
 
 #include <brpc/server.h>
 
-#include "PluginRuntimeInProcess.h"
+#include "plugin/runtime/PluginRuntimeDylib.h"
 #include "executor/LocalJobExecutor.h"
 #include "service/MasterServiceImpl.h"
 #include "utils/log.h"
@@ -32,10 +32,10 @@ bool StandaloneApp::Start() {
         return true;  // 幂等
     }
 
-    // 创建进程内算法运行时
-    m_runtime = std::make_unique<PluginRuntimeInProcess>();
-    if (!m_runtime->Load()) {
-        ERRLOG("Standalone: no algorithms registered");
+    // 创建 dlopen 插件运行时
+    m_runtime = std::make_unique<PluginRuntimeDylib>();
+    if (!m_runtime->LoadFromDirectory(m_options.pluginDir)) {
+        ERRLOG("Standalone: no plugin libraries loaded from %s", m_options.pluginDir.c_str());
         return false;
     }
 

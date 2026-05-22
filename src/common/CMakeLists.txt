@@ -39,6 +39,7 @@ add_library(dcp_common STATIC
     plugin/PluginManifest.cpp
     plugin/PluginServiceBase.cpp
     plugin/PluginMainHelper.cpp
+    plugin/runtime/PluginRuntimeDylib.cpp
     algorithm/AlgorithmRegistry.cpp
     executor/LocalJobExecutor.cpp
     executor/RpcJobExecutor.cpp
@@ -65,4 +66,5 @@ target_link_libraries(dcp_common
         dcp::brpc
         dcp::gflags
         dcp::yaml_cpp
+        ${CMAKE_DL_LIBS}
 )

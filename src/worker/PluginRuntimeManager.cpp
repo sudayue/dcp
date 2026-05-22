@@ -35,6 +35,10 @@ PluginRuntimeManager::~PluginRuntimeManager() {
     StopAll();
 }
 
+void PluginRuntimeManager::SetPluginHostPath(const std::string& path) {
+    m_pluginHostPath = path;
+}
+
 bool PluginRuntimeManager::LoadFromDirectory(const std::string& pluginRootDir) {
     StopAll();
 
@@ -237,11 +241,30 @@ PluginRuntimeManager::BuildClient(const std::string& endpoint) const {
 bool PluginRuntimeManager::DoLaunchAndHandshake(RuntimeState* runtime) {
     PluginProcessLauncher::LaunchResult launchResult;
     std::string error;
-    if (!PluginProcessLauncher::Launch(runtime->manifest.entryPath,
+
+    // 选择启动路径：
+    // 1. library + PluginHost → 通用宿主进程 + .so
+    // 2. library 但无 PluginHost → 回退到 entry（向后兼容）
+    // 3. 无 library → 直接启动 entry（旧行为）
+    std::string launchPath;
+    std::vector<std::string> extraArgs;
+    if (runtime->manifest.hasLibrary && !m_pluginHostPath.empty()) {
+        launchPath = m_pluginHostPath;
+        extraArgs.push_back("--library=" + runtime->manifest.libraryPath);
+    } else if (!runtime->manifest.entryPath.empty()) {
+        launchPath = runtime->manifest.entryPath;
+    } else {
+        ERRLOG("No launch path available for plugin=%s (no PluginHost and no entry)",
+               runtime->manifest.pluginId.c_str());
+        return false;
+    }
+
+    if (!PluginProcessLauncher::Launch(launchPath,
                                        runtime->manifest.packageDir,
                                        kPluginHandshakeTimeoutMs,
                                        &launchResult,
-                                       &error)) {
+                                       &error,
+                                       extraArgs)) {
         ERRLOG("Failed to launch plugin=%s: %s",
                runtime->manifest.pluginId.c_str(), error.c_str());
         return false;

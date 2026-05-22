@@ -81,7 +81,7 @@ struct AlgorithmInfo {
  * @brief 算法注册表（单例）
  *
  * 管理所有已注册算法的元信息和执行函数。
- * 单机模式下，PluginRuntimeInProcess 通过此注册表查找算法。
+ * 单机模式下，PluginRuntimeDylib 通过此注册表查找算法。
  *
  * @section usage 使用方式
  *

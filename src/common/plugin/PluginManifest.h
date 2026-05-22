@@ -33,6 +33,8 @@ struct PluginManifest {
     std::string displayName;
     /** 可执行文件相对插件包根的路径（YAML 中 entry） */
     std::string entry;
+    /** 动态库文件相对插件包根的路径（YAML 中 library），新插件推荐使用 */
+    std::string library;
     /** 该插件提供的算法名，用于调度与 Execute 路由；全局不可重复 */
     std::vector<std::string> algorithms;
     /** Execute 等 RPC 的默认超时（毫秒） */
@@ -45,6 +47,10 @@ struct PluginManifest {
     std::string packageDir;
     /** entry 解析后的绝对路径，用于 posix_spawn */
     std::string entryPath;
+    /** library 解析后的绝对路径，用于 dlopen */
+    std::string libraryPath;
+    /** library 字段是否有效（YAML 中存在且文件可访问） */
+    bool hasLibrary = false;
 
     // 资源限制（可选）
     int maxMemoryMb = 0;   ///< 最大内存限制（MB），0 表示不限制

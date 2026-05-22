@@ -29,7 +29,7 @@ namespace dcp {
 
 // 前向声明
 class MasterServiceImpl;
-class PluginRuntimeInProcess;
+class PluginRuntimeDylib;
 
 /**
  * @class StandaloneApp
@@ -47,12 +47,14 @@ public:
     struct Options {
         int port;               ///< HTTP 服务端口
         std::string outputDir;  ///< 结果输出目录
+        std::string pluginDir;  ///< 插件包目录（含 plugin.yaml 和 .so 的包根）
         std::string loggingLevel;    ///< 日志级别
         std::string loggingDir;    ///< 日志目录
 
         Options()
             : port(8710)
             , outputDir("./outputs")
+            , pluginDir("./plugins")
             , loggingLevel("INFO")
             , loggingDir("./logs") {}
     };
@@ -82,7 +84,7 @@ public:
      *
      * 执行流程：
      * 1. 幂等检查：避免重复启动
-     * 2. 创建 PluginRuntimeInProcess
+     * 2. 创建 PluginRuntimeDylib
      * 3. 创建 MasterServiceImpl 并注入 LocalJobExecutor
      * 4. 启动 HTTP Server
      *
@@ -120,7 +122,7 @@ public:
 private:
     Options m_options;
     std::atomic<bool> m_started{false};
-    std::unique_ptr<PluginRuntimeInProcess> m_runtime;
+    std::unique_ptr<PluginRuntimeDylib> m_runtime;
     std::unique_ptr<MasterServiceImpl> m_masterService;
     std::unique_ptr<brpc::Server> m_server;
 };

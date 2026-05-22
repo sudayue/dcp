@@ -98,7 +98,8 @@ bool PluginProcessLauncher::Launch(const std::string& entryPath,
                                    const std::string& packageDir,
                                    int startupTimeoutMs,
                                    LaunchResult* result,
-                                   std::string* error) {
+                                   std::string* error,
+                                   const std::vector<std::string>& extraArgs) {
     if (result == nullptr || error == nullptr) {
         return false;
     }
@@ -124,6 +125,9 @@ bool PluginProcessLauncher::Launch(const std::string& entryPath,
     argsStorage.push_back("--startup_notify_fd=" + std::to_string(writeFd));
     if (!packageDir.empty()) {
         argsStorage.push_back("--manifest_path=" + packageDir);
+    }
+    for (const auto& arg : extraArgs) {
+        argsStorage.push_back(arg);
     }
 
     std::vector<char*> argv;
