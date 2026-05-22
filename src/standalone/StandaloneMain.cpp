@@ -25,6 +25,9 @@ DEFINE_int32(port, 8710, "Standalone server port");
 /// 结果输出目录
 DEFINE_string(output_dir, "./outputs", "Output directory");
 
+/// 插件包目录（含 plugin.yaml 和 .so 的包根）
+DEFINE_string(plugin_dir, "./plugins", "Plugin package directory");
+
 /// 日志级别
 DEFINE_string(logging_level, "INFO", "Log level: INFO, WARNING, ERROR, FATAL");
 
@@ -49,6 +52,7 @@ int main(int argc, char* argv[]) {
     dcp::StandaloneApp::Options options;
     options.port = appConfig.standalone.port;
     options.outputDir = appConfig.standalone.outputDir;
+    options.pluginDir = FLAGS_plugin_dir;
     options.loggingLevel = FLAGS_logging_level;
     options.loggingDir = FLAGS_logging_dir;
 

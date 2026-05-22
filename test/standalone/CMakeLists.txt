@@ -29,7 +29,6 @@ target_link_libraries(dcp_standalone_integration_test PRIVATE
 add_test(NAME dcp_standalone_integration_test COMMAND dcp_standalone_integration_test)
 
 target_sources(dcp_standalone_integration_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopAlgorithm.cpp
     ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopCompute.cpp
 )
 
@@ -62,7 +61,6 @@ target_link_libraries(dcp_standalone_e2e_test PRIVATE
 add_test(NAME dcp_standalone_e2e_test COMMAND dcp_standalone_e2e_test)
 
 target_sources(dcp_standalone_e2e_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopAlgorithm.cpp
     ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopCompute.cpp
 )
 
@@ -94,7 +92,6 @@ target_link_libraries(dcp_standalone_system_test PRIVATE
 add_test(NAME dcp_standalone_system_test COMMAND dcp_standalone_system_test)
 
 target_sources(dcp_standalone_system_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopAlgorithm.cpp
     ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopCompute.cpp
 )
 
