@@ -15,10 +15,19 @@ std::string GetPluginPackageDir() {
     return dir != nullptr ? dir : "";
 }
 
+std::string GetPluginHostPath() {
+    const char* path = std::getenv("DCP_TEST_PLUGIN_HOST_PATH");
+    return path != nullptr ? path : "";
+}
+
 }  // namespace
 
 TEST(PluginRuntimeManagerTest, CanLoadBellhopPluginPackage) {
     PluginRuntimeManager manager;
+    const auto hostPath = GetPluginHostPath();
+    if (!hostPath.empty()) {
+        manager.SetPluginHostPath(hostPath);
+    }
     ASSERT_TRUE(manager.LoadFromDirectory(GetPluginPackageDir()));
     EXPECT_TRUE(manager.HasAlgorithm("bellhop-tl"));
     EXPECT_FALSE(manager.ListAlgorithms().empty());
@@ -27,6 +36,10 @@ TEST(PluginRuntimeManagerTest, CanLoadBellhopPluginPackage) {
 
 TEST(PluginRuntimeManagerTest, ExecuteReturnsBusinessErrorOnInvalidPayload) {
     PluginRuntimeManager manager;
+    const auto hostPath = GetPluginHostPath();
+    if (!hostPath.empty()) {
+        manager.SetPluginHostPath(hostPath);
+    }
     ASSERT_TRUE(manager.LoadFromDirectory(GetPluginPackageDir()));
 
     dcp::plugin::v1::PluginExecuteRequest req;
@@ -46,6 +59,10 @@ TEST(PluginRuntimeManagerTest, ExecuteReturnsBusinessErrorOnInvalidPayload) {
 
 TEST(PluginRuntimeManagerTest, ExecuteReturnsFileReferenceOnSuccess) {
     PluginRuntimeManager manager;
+    const auto hostPath = GetPluginHostPath();
+    if (!hostPath.empty()) {
+        manager.SetPluginHostPath(hostPath);
+    }
     ASSERT_TRUE(manager.LoadFromDirectory(GetPluginPackageDir()));
 
     const std::string payload =

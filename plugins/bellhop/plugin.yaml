@@ -9,9 +9,7 @@ plugin_version: "2.0.0"
 protocol_version: 2
 # 人类可读名称，仅 manifest / 展示用。
 display_name: Bellhop Plugin
-# 可执行文件相对插件包根的路径；CMake 将二进制输出到 build/plugins/bellhop/bin/ 与此对应。
-entry: bin/dcp_plugin_bellhop
-# 动态库相对路径（新接口）；PluginRuntimeDylib / PluginHost 优先使用此路径。
+# 动态库相对路径（IPlugin 接口）；PluginRuntimeDylib / PluginHost 通过此路径加载。
 library: lib/libdcp_bellhop_plugin.so
 # Worker 调度与 Execute 请求使用的算法名；须与 Handshake 返回列表及插件内校验一致。
 algorithms:

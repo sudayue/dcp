@@ -38,12 +38,12 @@ target_link_libraries(dcp_common_plugin_runtime_manager_test PRIVATE
     GTest::gtest_main
 )
 
-add_dependencies(dcp_common_plugin_runtime_manager_test dcp_plugin_bellhop)
+add_dependencies(dcp_common_plugin_runtime_manager_test dcp_bellhop_plugin dcp_PluginHost)
 
 add_test(NAME dcp_common_plugin_runtime_manager_test COMMAND dcp_common_plugin_runtime_manager_test)
 
 set_tests_properties(dcp_common_plugin_runtime_manager_test PROPERTIES
-    ENVIRONMENT "DCP_TEST_PLUGIN_PACKAGE_DIR=${PROJECT_BINARY_DIR}/plugins/bellhop"
+    ENVIRONMENT "DCP_TEST_PLUGIN_PACKAGE_DIR=${PROJECT_BINARY_DIR}/plugins/bellhop;DCP_TEST_PLUGIN_HOST_PATH=${PROJECT_BINARY_DIR}/bin/dcp_PluginHost"
 )
 
 # AlgorithmRegistryTest - 算法注册表单元测试
