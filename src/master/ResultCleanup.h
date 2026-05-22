@@ -1,89 +1,57 @@
 /**
  * @file ResultCleanup.h
- * @brief 结果文件清理头文件
+ * @brief 结果文件清理
  *
- * 根据保留策略自动清理过期的 Bellhop 结果文件。
- *
- * @see dcp::BellhopAdapter
+ * 根据保留策略清理过期结果文件。文件匹配模式可通过 AddPattern 注册，
+ * 不再硬编码特定算法文件名。
  */
 
-#ifndef DCP_WORKER_ADAPTER_RESULT_CLEANUP_H
-#define DCP_WORKER_ADAPTER_RESULT_CLEANUP_H
+#ifndef DCP_MASTER_RESULT_CLEANUP_H
+#define DCP_MASTER_RESULT_CLEANUP_H
 
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <string>
+#include <vector>
 
 namespace dcp {
 
-/**
- * @class ResultCleanup
- * @brief 结果文件清理管理器
- *
- * 管理基于保留策略的结果文件自动清理，删除超过保留时间的文件。
- */
 class ResultCleanup {
 public:
-    /**
-     * @brief 构造函数
-     * @param outputDir 输出目录
-     * @param retentionHours 保留时间（小时），默认 24
-     */
-    explicit ResultCleanup(
-        const std::string& outputDir,
-        int retentionHours = 24);
+    explicit ResultCleanup(const std::string& outputDir, int retentionHours = 24);
 
-    /**
-     * @brief 设置保留时间
-     * @param hours 保留时间（小时）
-     */
     void SetRetentionHours(int hours) { m_retentionHours.store(hours, std::memory_order_relaxed); }
-
-    /**
-     * @brief 获取保留时间
-     * @return 保留时间（小时）
-     */
     int GetRetentionHours() const { return m_retentionHours.load(std::memory_order_relaxed); }
 
     /**
-     * @brief 清理过期结果文件
-     * @return 删除的文件数量
+     * @brief 注册结果文件匹配模式
+     *
+     * 支持简单通配符：前缀匹配（"bellhop_tl_"）和后缀匹配（"_tlt.txt"）。
+     * 调用方可在启动时注册插件声明的结果文件模式。
      */
+    static void AddPattern(const std::string& pattern);
+
     int Cleanup();
-
-    /**
-     * @brief 获取结果文件总大小
-     * @return 总字节数
-     */
     uint64_t GetTotalSize() const;
-
-    /**
-     * @brief 获取结果文件数量
-     * @return 文件数量
-     */
     int GetFileCount() const;
 
     /**
-     * @brief 判断是否为结果文件
-     * @param path 文件路径
-     * @return 是否为结果文件
+     * @brief 判断是否为结果文件（检查所有已注册模式）
      */
     static bool IsResultFile(const std::filesystem::path& path);
 
-    /**
-     * @brief 获取文件年龄（小时）
-     * @param path 文件路径
-     * @return 年龄（小时）
-     */
     static int GetFileAgeHours(const std::filesystem::path& path);
 
 private:
-    std::string m_outputDir;                ///< 输出目录
-    std::atomic<int> m_retentionHours{24};  ///< 保留时间（小时），原子访问确保线程安全
+    std::string m_outputDir;
+    std::atomic<int> m_retentionHours{24};
+
+    static std::mutex s_patternMutex;
+    static std::vector<std::string> s_patterns;
 };
 
 }  // namespace dcp
 
-#endif  // DCP_WORKER_ADAPTER_RESULT_CLEANUP_H
+#endif  // DCP_MASTER_RESULT_CLEANUP_H

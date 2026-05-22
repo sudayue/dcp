@@ -2,53 +2,30 @@
  * @file service/MasterServiceImpl.cpp
  * @brief Master 统一服务实现
  *
- * 同时支持北向 HTTP API 和南向 RPC API，整合作业管理、作业分发、Worker 注册等核心逻辑。
- *
- * @section master_service_impl_layout 实现分段（与源内 // === 标记对应）
- *
- * - gflags / 构造与析构：输出目录、Channel 选项、析构时等待进行中的 bthread。
- * - 作业分发：从 JobRuntime 取 Worker，经 brpc 调用 Worker 上 WorkerService::ExecuteJob。
- * - 核心业务逻辑：Submit/Calculate/Query 等与 JobRuntime、落盘路径协作。
- * - WorkerSchedulerApi：RegisterWorker / UnregisterWorker 委托 JobRuntime 更新注册表与列表文件。
- * - RPC 接口实现：与 HTTP 共用同一套 protobuf 消息时，经 json2pb 或原生 RPC 进入上述逻辑。
- *
- * @section master_service_impl_unified 统一执行路径
- *
- * 两种运行模式（单机/分布式）均通过 JobExecutor 抽象统一执行路径：
- * - 单机模式：StandaloneApp 注入 LocalJobExecutor
- * - 分布式模式：Init 时自动创建 RpcJobExecutor
- * JobRoutine 中不再有 if/else 分支，统一调用 m_executor->Execute()。
+ * HTTP/RPC 适配层，核心业务委托：
+ * - 作业分发 → JobDispatcher
+ * - 结果持久化 → ResultPersister
+ * - 作业/Worker 状态 → JobRuntime
  */
 
 #include "MasterServiceImpl.h"
 
-#include <filesystem>
-#include <fstream>
 #include <memory>
 
 #include <gflags/gflags.h>
 #include <bthread/bthread.h>
-#include <butil/time.h>
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 #include <brpc/http_status_code.h>
-#include <nlohmann/json.hpp>
 
+#include "executor/RpcJobExecutor.h"
 #include "model/JobModel.h"
 #include "utils/log.h"
-#include "executor/LocalJobExecutor.h"
-#include "executor/RpcJobExecutor.h"
 #include "Metrics.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {
 
-/**
- * @brief RESTful 路由映射表（共享定义）
- *
- * StandaloneApp 和 MasterApp 共用此映射，确保两种模式 API 一致。
- * 声明在 MasterServiceImpl.h 中。
- */
 const char* kRestfulMapping =
     "/api/v1/jobs/calculate => Calculate, "
     "/api/v1/jobs/submit => SubmitJob, "
@@ -57,20 +34,6 @@ const char* kRestfulMapping =
     "/api/v1/maintenance/cleanup => CleanupResults";
 
 namespace {
-
-/**
- * @brief 校验文件名是否为安全的单级组件（不含路径分隔符和穿越序列）
- *
- * 拒绝含 '/', '\', '\0' 或 ".." 的字符串，防止路径穿越。
- */
-bool IsSafeFilenameComponent(const std::string& name) {
-    if (name.empty() || name.find('/') != std::string::npos ||
-        name.find('\\') != std::string::npos || name.find('\0') != std::string::npos ||
-        name == "." || name == ".." || name.find("../") != std::string::npos) {
-        return false;
-    }
-    return true;
-}
 
 int ErrorCodeToHttpStatus(int code) {
     switch (static_cast<ErrorCode>(code)) {
@@ -111,18 +74,23 @@ MasterServiceImpl::MasterServiceImpl()
 
 MasterServiceImpl::MasterServiceImpl(const DispatchChannelOptions& channelOpts)
     : m_jobRuntime(std::make_unique<JobRuntime>()),
-      m_channelManager(std::make_unique<DispatchChannelManager>(channelOpts, m_jobRuntime.get())),
-      m_resultCleanup(FLAGS_master_output_dir, FLAGS_master_retention_hours) {}
+      m_workerRegistry(std::make_unique<FileWorkerRegistry>("")),
+      m_jobDispatcher(std::make_unique<JobDispatcher>(m_jobRuntime.get())),
+      m_channelManager(std::make_unique<DispatchChannelManager>(channelOpts, m_workerRegistry.get())),
+      m_resultCleanup(FLAGS_master_output_dir, FLAGS_master_retention_hours) {
+    m_jobRuntime->SetWorkerRegistry(m_workerRegistry.get());
+}
 
 void MasterServiceImpl::SetExecutor(std::unique_ptr<JobExecutor> executor) {
-    m_executor = std::move(executor);
-    if (m_executor) {
+    m_jobDispatcher->SetExecutor(std::move(executor));
+    if (m_jobDispatcher->GetExecutor()) {
         m_runMode = RunMode::kStandalone;
     }
 }
 
 void MasterServiceImpl::SetOutputDir(const std::string& outputDir) {
     m_outputDir = outputDir;
+    m_jobDispatcher->SetOutputDir(outputDir);
 }
 
 bool MasterServiceImpl::Init() {
@@ -135,199 +103,44 @@ bool MasterServiceImpl::Init(const std::string& workerListPath) {
         return false;
     }
 
-    // 设置已完成作业淘汰上限
+    // 重新创建 FileWorkerRegistry（使用正确的路径）
+    m_workerRegistry = std::make_unique<FileWorkerRegistry>(workerListPath);
+    m_jobRuntime->SetWorkerRegistry(m_workerRegistry.get());
+    m_channelManager = std::make_unique<DispatchChannelManager>(
+        DispatchChannelOptions{
+            FLAGS_channel_connect_timeout_ms,
+            FLAGS_channel_timeout_ms,
+            FLAGS_channel_max_retry
+        }, m_workerRegistry.get());
+
     m_jobRuntime->SetMaxCompletedJobs(static_cast<size_t>(FLAGS_max_completed_jobs));
 
-    // 单机模式（已通过 SetExecutor 注入 LocalJobExecutor）：不需要初始化 RPC Channel
     if (m_runMode == RunMode::kStandalone) {
         INFOLOG("MasterServiceImpl started in STANDALONE mode (local execution, no RPC)");
         return true;
     }
 
-    // 分布式模式：初始化 Channel 并创建 RpcJobExecutor
     if (!m_channelManager->InitDefaultChannel(workerListPath, "rr")) {
         ERRLOG("Failed to initialize dispatch channel");
         return false;
     }
 
-    // 创建 RpcJobExecutor，通过 ChannelProvider 回调获取 Channel
     auto rpcExecutor = std::make_unique<RpcJobExecutor>(
         [this](const std::string& algo) -> brpc::Channel* {
             return m_channelManager->GetChannelForAlgorithm(algo);
         });
-    SetExecutor(std::move(rpcExecutor));
+    m_jobDispatcher->SetExecutor(std::move(rpcExecutor));
+    // 分布式模式设置 executor 后会覆盖 runMode，修正回来
+    m_runMode = RunMode::kDistributed;
 
     INFOLOG("MasterServiceImpl started in DISTRIBUTED mode (RPC dispatch to Workers)");
     return true;
 }
 
 MasterServiceImpl::~MasterServiceImpl() {
-    const int64_t maxWaitMs = static_cast<int64_t>(FLAGS_channel_timeout_ms) * 2;
-    int64_t waitedMs = 0;
-    while (m_runningBthreads.load() > 0 && waitedMs < maxWaitMs) {
-        bthread_usleep(1000);
-        waitedMs += 1;
-    }
-    if (m_runningBthreads.load() > 0) {
-        WARNLOG("MasterServiceImpl destructor timed out after %ld ms, %ld bthread(s) still running",
-                static_cast<long>(maxWaitMs), static_cast<long>(m_runningBthreads.load()));
-    }
+    m_jobDispatcher.reset();
     INFOLOG("MasterServiceImpl stopped");
 }
-
-// ==================== 作业分发 ====================
-
-void MasterServiceImpl::DispatchJobAsync(const std::string& jobId) {
-    auto ctx = std::make_unique<JobDispatchCtx>();
-    ctx->jobId = jobId;
-    const auto* payloadJson = m_jobRuntime->GetJobPayloadJson(jobId);
-    if (payloadJson) {
-        ctx->payloadJson = *payloadJson;
-    }
-    ctx->algorithm = m_jobRuntime->GetJobAlgorithm(jobId);
-    ctx->outputDir = m_outputDir.empty() ? FLAGS_master_output_dir : m_outputDir;
-    ctx->self = this;
-
-    bthread_t tid;
-    m_runningBthreads.fetch_add(1);
-    if (bthread_start_background(&tid, nullptr, &MasterServiceImpl::JobRoutine,
-                                  static_cast<void*>(ctx.get())) != 0) {
-        m_runningBthreads.fetch_sub(1);
-        // ctx 由 unique_ptr 析构自动释放
-        dcp::plugin::v1::AlgorithmResult emptyResult;
-        m_jobRuntime->SetJobResult(jobId, JobState::kFailed, emptyResult,
-                                   "failed to start dispatch bthread");
-        return;
-    }
-    // 所有权转移给 bthread；JobRoutine 内部用 unique_ptr 接管
-    ctx.release();
-}
-
-void* MasterServiceImpl::JobRoutine(void* arg) {
-    std::unique_ptr<JobDispatchCtx> ctx(static_cast<JobDispatchCtx*>(arg));
-    if (!ctx || !ctx->self) {
-        return nullptr;
-    }
-
-    int64_t startTimeMs = butil::gettimeofday_ms();
-
-    // 构造 PluginExecuteRequest（所有上下文参数内化到 Message）
-    dcp::plugin::v1::PluginExecuteRequest execRequest;
-    execRequest.set_request_id(ctx->jobId);
-    execRequest.set_algorithm(ctx->algorithm);
-    execRequest.set_output_dir(ctx->outputDir);
-
-    execRequest.set_payload_json(ctx->payloadJson);
-
-    // 统一执行路径：通过 JobExecutor 抽象调用（单机/分布式无分支）
-    dcp::plugin::v1::PluginExecuteResponse execResponse;
-
-    if (!ctx->self->m_executor) {
-        ERRLOG("JobRoutine: executor not initialized for job=%s", ctx->jobId.c_str());
-        dcp::plugin::v1::AlgorithmResult emptyResult;
-        ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed, emptyResult,
-                                               "executor not initialized");
-        ctx->self->m_runningBthreads.fetch_sub(1);
-        return nullptr;
-    }
-
-    bool ok = ctx->self->m_executor->Execute(&execRequest, &execResponse);
-
-    bool isBusinessSuccess = ok && execResponse.code() == 0;
-    std::string errorMsg = execResponse.message();
-
-    // 处理结果
-    if (ok && isBusinessSuccess) {
-        const auto& algoResult = execResponse.result();
-
-        switch (algoResult.result_type()) {
-            case dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF: {
-                // 落盘
-                const std::string& resultFilename = algoResult.result_filename();
-                const std::string& resultData = algoResult.result_data();
-
-                // 校验文件名安全性，拒绝路径穿越
-                if (!IsSafeFilenameComponent(resultFilename)) {
-                    ERRLOG("Rejected unsafe result filename: %s", resultFilename.c_str());
-                    ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed,
-                                                           dcp::plugin::v1::AlgorithmResult(),
-                                                           "unsafe result filename rejected");
-                    break;
-                }
-
-                std::string dir = ctx->outputDir + "/" + ctx->jobId;
-                std::filesystem::create_directories(dir);
-                std::string resultRef = dir + "/" + resultFilename;
-
-                std::ofstream ofs(resultRef, std::ios::binary);
-                if (!ofs.is_open()) {
-                    ERRLOG("Failed to open result file: %s", resultRef.c_str());
-                    ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed,
-                                                           dcp::plugin::v1::AlgorithmResult(),
-                                                           "failed to open result file");
-                    break;
-                }
-                ofs.write(resultData.data(),
-                          static_cast<std::streamsize>(resultData.size()));
-                if (!ofs.good()) {
-                    ERRLOG("Failed to write result file: %s", resultRef.c_str());
-                    ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed,
-                                                           dcp::plugin::v1::AlgorithmResult(),
-                                                           "failed to write result file");
-                    break;
-                }
-
-                resultRef = std::filesystem::weakly_canonical(resultRef).string();
-                // 构造只含路径的 AlgorithmResult 用于存储
-                dcp::plugin::v1::AlgorithmResult storageResult;
-                storageResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
-                storageResult.set_result_filename(resultFilename);
-                // 存储时不含 result_data（文件已落盘）
-                ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kRef, storageResult, "ok");
-                break;
-            }
-            case dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_JSON:
-            case dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_TEXT: {
-                // 不落盘
-                ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kData, algoResult, "ok");
-                break;
-            }
-            default: {
-                // 无结果数据
-                dcp::plugin::v1::AlgorithmResult emptyResult;
-                ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kData, emptyResult, "ok");
-                break;
-            }
-        }
-    } else if (!ok) {
-        dcp::plugin::v1::AlgorithmResult emptyResult;
-        ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed, emptyResult, errorMsg);
-    } else {
-        // ok=true 但 code!=0：业务层失败
-        dcp::plugin::v1::AlgorithmResult emptyResult;
-        ctx->self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed, emptyResult, errorMsg);
-    }
-
-    // 记录指标
-    int64_t elapsedMs = butil::gettimeofday_ms() - startTimeMs;
-    metrics::jobLatency << elapsedMs;
-    if (isBusinessSuccess) {
-        metrics::jobSucceeded << 1;
-    } else {
-        metrics::jobFailed << 1;
-        if (!ok) {
-            metrics::dispatchRpcFailed << 1;
-        }
-    }
-    metrics::jobRunningCount.set_value(
-        static_cast<int64_t>(ctx->self->m_jobRuntime->GetJobCount()) -
-        static_cast<int64_t>(ctx->self->m_jobRuntime->GetCompletedJobCount()));
-
-    ctx->self->m_runningBthreads.fetch_sub(1);
-    return nullptr;
-}
-
-
 
 // ==================== 核心业务逻辑 ====================
 
@@ -348,24 +161,22 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
         return;
     }
 
-    // 分布式模式下：检查是否有 Worker 支持该算法
-    if (m_runMode == RunMode::kDistributed && !m_jobRuntime->HasAlgorithm(algorithm)) {
+    // 分布式模式下快速拒绝无 Worker 支持的算法（节省 bthread）
+    auto* executor = m_jobDispatcher->GetExecutor();
+    if (executor && !executor->HasAlgorithm(algorithm)) {
         response->set_code(static_cast<int>(ErrorCode::kNotFound));
         response->set_message("no worker supports algorithm: " + algorithm);
         response->set_status("REJECTED");
         return;
     }
 
-    // 创建作业
     m_jobRuntime->CreateJob(algorithm, inputPayload, response);
     if (response->code() != 0) {
         return;
     }
 
-    // 异步分发
-    DispatchJobAsync(response->job_id());
+    m_jobDispatcher->DispatchAsync(response->job_id(), algorithm, inputPayload);
 
-    // 记录指标
     metrics::jobSubmitted << 1;
     metrics::jobRunningCount.set_value(
         static_cast<int64_t>(m_jobRuntime->GetJobCount()) -
@@ -384,7 +195,6 @@ void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& req
     m_jobRuntime->RegisterWorker(request, response);
 
     if (response->code() == 0) {
-        // Create per-algorithm channels for newly registered algorithms
         for (int i = 0; i < request.supported_algorithms_size(); ++i) {
             m_channelManager->EnsureAlgorithmChannel(request.supported_algorithms(i));
         }
@@ -419,7 +229,6 @@ void MasterServiceImpl::SubmitJob(
 
     std::string algorithm = request->algorithm();
 
-    // 参数校验
     if (algorithm.empty()) {
         response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
         response->set_message("algorithm is required");
@@ -429,8 +238,8 @@ void MasterServiceImpl::SubmitJob(
         return;
     }
 
-    // 分布式模式下：检查是否有 Worker 支持该算法
-    if (m_runMode == RunMode::kDistributed && !m_jobRuntime->HasAlgorithm(algorithm)) {
+    auto* executor = m_jobDispatcher->GetExecutor();
+    if (executor && !executor->HasAlgorithm(algorithm)) {
         response->set_code(static_cast<int>(ErrorCode::kNotFound));
         response->set_message("no worker supports algorithm: " + algorithm);
         if (cntl->has_http_request()) {
@@ -439,7 +248,6 @@ void MasterServiceImpl::SubmitJob(
         return;
     }
 
-    // 空 input_payload 直接拒绝
     if (request->input_payload().empty()) {
         response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
         response->set_message("input_payload is required");
@@ -457,8 +265,7 @@ void MasterServiceImpl::SubmitJob(
         return;
     }
 
-    // 异步分发作业
-    DispatchJobAsync(response->job_id());
+    m_jobDispatcher->DispatchAsync(response->job_id(), algorithm, request->input_payload());
 }
 
 void MasterServiceImpl::QueryJob(
@@ -469,7 +276,6 @@ void MasterServiceImpl::QueryJob(
 
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
-
 
     std::string jobId = request->job_id();
     if (jobId.empty() && cntl->has_http_request()) {
@@ -500,7 +306,6 @@ void MasterServiceImpl::Calculate(
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
-
     std::string algorithm = request->algorithm();
     if (algorithm.empty()) {
         response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
@@ -508,8 +313,8 @@ void MasterServiceImpl::Calculate(
         return;
     }
 
-    // 分布式模式下：检查是否有 Worker 支持该算法
-    if (m_runMode == RunMode::kDistributed && !m_jobRuntime->HasAlgorithm(algorithm)) {
+    auto* executor = m_jobDispatcher->GetExecutor();
+    if (executor && !executor->HasAlgorithm(algorithm)) {
         response->set_code(static_cast<int>(ErrorCode::kNotFound));
         response->set_message("no worker supports algorithm: " + algorithm);
         if (cntl->has_http_request()) {
@@ -518,7 +323,6 @@ void MasterServiceImpl::Calculate(
         return;
     }
 
-    // 创建作业
     dcp::v1::SubmitJobResponse submitResp;
     m_jobRuntime->CreateJob(algorithm, request->input_payload(), &submitResp);
     if (submitResp.code() != 0) {
@@ -532,10 +336,8 @@ void MasterServiceImpl::Calculate(
 
     std::string jobId = submitResp.job_id();
 
-    // 异步分发
-    DispatchJobAsync(jobId);
+    m_jobDispatcher->DispatchAsync(jobId, algorithm, request->input_payload());
 
-    // 等待完成（条件变量替代轮询）
     bool completed = m_jobRuntime->WaitForJobCompletion(jobId, FLAGS_calculate_timeout_ms);
 
     if (!completed) {
@@ -547,8 +349,6 @@ void MasterServiceImpl::Calculate(
         dcp::v1::QueryJobResponse queryResp;
         m_jobRuntime->QueryJob(jobId, &queryResp);
         if (queryResp.code() != 0) {
-            // 作业已完成但被淘汰（WaitForJobCompletion 确认完成，但 QueryJob 时已不存在）
-            // 返回成功但注明作业已被清理
             response->set_code(0);
             response->set_message("job completed but evicted from memory");
             response->set_job_id(jobId);
@@ -573,20 +373,16 @@ void MasterServiceImpl::CleanupResults(
     dcp::v1::CleanupResponse* response,
     google::protobuf::Closure* done) {
 
-    // ClosureGuard 确保 done 被正确调用
     brpc::ClosureGuard doneGuard(done);
 
-    // Set retention hours from request, default to 24 if not specified
     int retentionHours = request->retention_hours();
     if (retentionHours <= 0)
         retentionHours = 24;
     m_resultCleanup.SetRetentionHours(retentionHours);
 
-    // Perform result cleanup
     const int deletedCount = m_resultCleanup.Cleanup();
     const uint64_t totalSize = m_resultCleanup.GetTotalSize();
 
-    // 同时淘汰内存中超出上限的已完成作业
     m_jobRuntime->EvictCompletedJobs();
 
     response->set_success(true);
@@ -594,7 +390,6 @@ void MasterServiceImpl::CleanupResults(
     response->set_total_size_bytes(totalSize);
     response->set_retention_hours(retentionHours);
 
-    // Controller 用于获取 HTTP 请求信息
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
     if (cntl->has_http_request()) {
         const std::string* header = cntl->http_request().GetHeader("X-Request-Id");
@@ -611,9 +406,7 @@ void MasterServiceImpl::RegisterWorker(
     google::protobuf::Closure* done) {
 
     (void)controller;
-    // ClosureGuard 确保 done 被正确调用
     brpc::ClosureGuard doneGuard(done);
-
     RegisterWorker(*request, response);
 }
 
@@ -625,7 +418,6 @@ void MasterServiceImpl::UnregisterWorker(
 
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
-
     UnregisterWorker(*request, response);
 }
 
@@ -638,12 +430,11 @@ void MasterServiceImpl::ListAlgorithms(
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
 
-
     response->set_code(0);
     response->set_message("ok");
 
-    // 优先从 executor 获取算法列表（单机模式）
-    auto executorAlgorithms = m_executor ? m_executor->ListAlgorithms() : std::vector<std::string>{};
+    auto* executor = m_jobDispatcher->GetExecutor();
+    auto executorAlgorithms = executor ? executor->ListAlgorithms() : std::vector<std::string>{};
     if (!executorAlgorithms.empty()) {
         for (const auto& name : executorAlgorithms) {
             auto* info = response->add_algorithms();
@@ -651,7 +442,6 @@ void MasterServiceImpl::ListAlgorithms(
             info->set_worker_count(1);
         }
     } else {
-        // 分布式模式从 JobRuntime 获取
         auto algorithms = m_jobRuntime->ListAlgorithms();
         for (const auto& pair : algorithms) {
             auto* info = response->add_algorithms();

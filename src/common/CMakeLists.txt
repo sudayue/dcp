@@ -42,6 +42,7 @@ add_library(dcp_common STATIC
     algorithm/AlgorithmRegistry.cpp
     executor/LocalJobExecutor.cpp
     executor/RpcJobExecutor.cpp
+    config/ConfigLoader.cpp
     ${DCP_scheduler_PROTO_SRCS}
     ${DCP_plugin_runtime_PROTO_SRCS}
     ${DCP_MasterHttp_PROTO_SRCS}

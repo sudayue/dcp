@@ -84,8 +84,45 @@ add_test(NAME dcp_common_local_executor_test COMMAND dcp_common_local_executor_t
 
 # ==================== 测试输出信息 ====================
 
+# RpcJobExecutorTest - RPC 执行器单元测试
+add_executable(dcp_common_rpc_executor_test
+    unit/RpcJobExecutorTest.cpp
+)
+
+target_include_directories(dcp_common_rpc_executor_test PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/common
+)
+
+target_link_libraries(dcp_common_rpc_executor_test PRIVATE
+    dcp_common
+    GTest::gtest
+    GTest::gtest_main
+)
+
+add_test(NAME dcp_common_rpc_executor_test COMMAND dcp_common_rpc_executor_test)
+
+# ConfigLoaderTest - 配置加载器单元测试
+add_executable(dcp_common_config_loader_test
+    unit/ConfigLoaderTest.cpp
+)
+
+target_include_directories(dcp_common_config_loader_test PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/common
+)
+
+target_link_libraries(dcp_common_config_loader_test PRIVATE
+    dcp_common
+    GTest::gtest
+    GTest::gtest_main
+)
+
+add_test(NAME dcp_common_config_loader_test COMMAND dcp_common_config_loader_test)
+
+# ==================== 测试输出信息 ====================
+
 message(STATUS "Common module tests configured:")
 message(STATUS "  - dcp_common_model_validation_test (unit)")
 message(STATUS "  - dcp_common_plugin_runtime_manager_test (unit)")
 message(STATUS "  - dcp_common_algorithm_registry_test (unit)")
 message(STATUS "  - dcp_common_local_executor_test (unit)")
+message(STATUS "  - dcp_common_config_loader_test (unit)")

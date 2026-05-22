@@ -1,23 +1,12 @@
 /**
  * @file Metrics.h
  * @brief DCP 核心业务指标
- *
- * 基于 brpc bvar 提供内置的 /vars 端点暴露指标。
- * 所有指标以 "dcp_" 为前缀，便于在监控面板筛选。
- *
- * @section metrics_usage 使用方式
- *
- * 在业务代码中引用指标即可，bvar 会自动聚合：
- * @code
- *   dcp::metrics::jobSubmitted << 1;       // 递增提交计数
- *   dcp::metrics::jobLatency << latencyMs; // 记录延迟
- * @endcode
- *
- * 指标可通过 http://\<host\>:\<port\>/vars 查看。
  */
 
-#ifndef DCP_COMMON_METRICS_METRICS_H
-#define DCP_COMMON_METRICS_METRICS_H
+#ifndef DCP_MASTER_METRICS_H
+#define DCP_MASTER_METRICS_H
+
+#include <string>
 
 #include <bvar/bvar.h>
 #include <bvar/latency_recorder.h>
@@ -29,30 +18,35 @@ namespace metrics {
 
 // ==================== 作业指标 ====================
 
-/// 作业提交总数
 extern bvar::Adder<int64_t> jobSubmitted;
-
-/// 作业成功总数
 extern bvar::Adder<int64_t> jobSucceeded;
-
-/// 作业失败总数
 extern bvar::Adder<int64_t> jobFailed;
-
-/// 当前运行中作业数
 extern bvar::Status<int64_t> jobRunningCount;
-
-/// 作业执行延迟（从提交到完成的毫秒数）
 extern bvar::LatencyRecorder jobLatency;
+
+// ==================== 分发指标 ====================
+
+/// 作业从提交到开始分发的等待延迟
+extern bvar::LatencyRecorder queueWaitLatency;
+
+/// 分发 RPC 失败总数
+extern bvar::Adder<int64_t> dispatchRpcFailed;
 
 // ==================== Worker 指标 ====================
 
-/// 注册的 Worker 总数
 extern bvar::Status<int64_t> workerCount;
 
-/// 作业分发 RPC 失败总数
-extern bvar::Adder<int64_t> dispatchRpcFailed;
+// ==================== 按算法维度指标 ====================
+
+/**
+ * @brief 记录按算法维度的指标
+ *
+ * 使用时传入算法名，内部自动创建或查找对应的 bvar。
+ */
+void RecordJobSubmitted(const std::string& algorithm);
+void RecordJobCompleted(const std::string& algorithm, bool success, int64_t latencyMs);
 
 }  // namespace metrics
 }  // namespace dcp
 
-#endif  // DCP_COMMON_METRICS_METRICS_H
+#endif  // DCP_MASTER_METRICS_H

@@ -48,6 +48,25 @@ target_link_libraries(dcp_master_job_runtime_test PRIVATE
 
 add_test(NAME dcp_master_job_runtime_test COMMAND dcp_master_job_runtime_test)
 
+# DispatchChannelManagerTest - Channel 管理器单元测试
+add_executable(dcp_master_channel_manager_test
+    unit/DispatchChannelManagerTest.cpp
+)
+
+target_include_directories(dcp_master_channel_manager_test PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/common
+    ${PROJECT_SOURCE_DIR}/src/master
+)
+
+target_link_libraries(dcp_master_channel_manager_test PRIVATE
+    dcp_common
+    dcp_master_core
+    GTest::gtest
+    GTest::gtest_main
+)
+
+add_test(NAME dcp_master_channel_manager_test COMMAND dcp_master_channel_manager_test)
+
 # ==================== 集成测试 ====================
 
 # SchedulerWorkflowTest - 调度流程集成测试

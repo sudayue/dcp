@@ -86,6 +86,20 @@ bool ParseManifest(const std::filesystem::path& manifestPath,
             return false;
         }
     }
+    if (root["result_patterns"] && root["result_patterns"].IsSequence()) {
+        for (const auto& node : root["result_patterns"]) {
+            manifest->resultPatterns.push_back(node.as<std::string>());
+        }
+    }
+    if (root["resources"]) {
+        auto res = root["resources"];
+        if (res["max_memory_mb"] && res["max_memory_mb"].IsScalar()) {
+            manifest->maxMemoryMb = res["max_memory_mb"].as<int>();
+        }
+        if (res["cpu_shares"] && res["cpu_shares"].IsScalar()) {
+            manifest->cpuShares = res["cpu_shares"].as<int>();
+        }
+    }
     return true;
 }
 

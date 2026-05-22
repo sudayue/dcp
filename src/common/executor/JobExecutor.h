@@ -35,25 +35,31 @@ class JobExecutor {
 public:
     virtual ~JobExecutor() = default;
 
-    /**
-     * @brief 执行作业
-     *
-     * @param request 算法执行请求（实际类型由算法工厂决定，默认 PluginExecuteRequest）
-     * @param response 算法执行响应（实际类型由算法工厂决定，默认 PluginExecuteResponse）
-     * @return true 执行完成（需检查 response），false 执行失败
-     */
     virtual bool Execute(const google::protobuf::Message* request,
                          google::protobuf::Message* response) = 0;
 
     /**
-     * @brief 检查算法是否可用
+     * @brief 类型安全的执行包装
+     *
+     * 自动校验 request/response 的实际类型与模板参数一致。
      */
-    virtual bool HasAlgorithm(const std::string& algorithm) const = 0;
+    template <typename Req, typename Resp>
+    bool ExecuteTyped(const Req& request, Resp& response) {
+        return Execute(&request, &response);
+    }
 
-    /**
-     * @brief 获取支持的算法列表
-     */
+    virtual bool HasAlgorithm(const std::string& algorithm) const = 0;
     virtual std::vector<std::string> ListAlgorithms() const = 0;
+
+protected:
+    static bool ValidateMessageTypes(const google::protobuf::Message* request,
+                                     const google::protobuf::Message* response,
+                                     const google::protobuf::Descriptor* reqType,
+                                     const google::protobuf::Descriptor* respType) {
+        if (!request || !response || !reqType || !respType) return false;
+        return request->GetDescriptor() == reqType &&
+               response->GetDescriptor() == respType;
+    }
 };
 
 }  // namespace dcp

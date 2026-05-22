@@ -37,12 +37,18 @@ struct PluginManifest {
     std::vector<std::string> algorithms;
     /** Execute 等 RPC 的默认超时（毫秒） */
     int defaultTimeoutMs = 30000;
+    /** 结果文件匹配模式（如 "bellhop_tl_*.json"、"*_tlt.txt"），供 ResultCleanup 使用 */
+    std::vector<std::string> resultPatterns;
     /** false 时 DiscoverPluginManifests 不加载该包 */
     bool enabled = true;
     /** 规范化后的插件包根目录绝对路径 */
     std::string packageDir;
     /** entry 解析后的绝对路径，用于 posix_spawn */
     std::string entryPath;
+
+    // 资源限制（可选）
+    int maxMemoryMb = 0;   ///< 最大内存限制（MB），0 表示不限制
+    int cpuShares = 0;     ///< CPU 份额（cgroup cpu.shares），0 表示默认
 };
 
 /**
