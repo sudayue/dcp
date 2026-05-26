@@ -52,6 +52,9 @@ struct PluginManifest {
     /** library 字段是否有效（YAML 中存在且文件可访问） */
     bool hasLibrary = false;
 
+    /** 输出基础目录（来自 plugin.yaml 的 output_dir），空字符串表示使用 ctx.outputDir */
+    std::string outputDir;
+
     // 资源限制（可选）
     int maxMemoryMb = 0;   ///< 最大内存限制（MB），0 表示不限制
     int cpuShares = 0;     ///< CPU 份额（cgroup cpu.shares），0 表示默认

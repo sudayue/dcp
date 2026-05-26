@@ -7,7 +7,7 @@
  *
  * 错误码分段：
  *   0        — 成功
- *   2001     — 业务层错误（算法执行失败）
+ *   2001~2004 — 业务层错误（算法执行失败，按阶段细分）
  *   4001     — Handshake 协议版本不匹配
  *   4004     — 未知算法 / 算法未注册
  *   4005     — 缺少必要参数
@@ -27,8 +27,17 @@ constexpr int kPluginProtocolVersion = 2;
 /** 成功 */
 constexpr int kPluginErrorOk = 0;
 
-/** 业务层错误（算法执行返回非零） */
+/** 业务层错误（算法执行返回非零，通用兜底） */
 constexpr int kPluginErrorBusinessError = 2001;
+
+/** 算法输入错误（JSON 解析失败、参数不合法等，通常不可重试） */
+constexpr int kPluginErrorAlgorithmInput = 2002;
+
+/** 算法运行时错误（执行异常、线程池创建失败等） */
+constexpr int kPluginErrorAlgorithmRuntime = 2003;
+
+/** 算法输出错误（导出失败、输出文件缺失等） */
+constexpr int kPluginErrorAlgorithmOutput = 2004;
 
 /** Handshake 协议版本不匹配 */
 constexpr int kPluginErrorProtocolMismatch = 4001;

@@ -118,6 +118,14 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    int initRc = pluginPtr->Initialize();
+    if (initRc != 0) {
+        std::cerr << "[PluginHost] plugin Initialize failed: rc=" << initRc << std::endl;
+        destroyFn(pluginPtr);
+        dlclose(handle);
+        return 1;
+    }
+
     std::unique_ptr<dcp::IPlugin, dcp::DestroyPluginFunc> plugin(pluginPtr, destroyFn);
 
     // 校验 IPlugin 返回的 manifest 与 plugin.yaml 的一致性

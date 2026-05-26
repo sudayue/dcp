@@ -104,6 +104,9 @@ bool ParseManifest(const std::filesystem::path& manifestPath,
             manifest->resultPatterns.push_back(node.as<std::string>());
         }
     }
+    if (root["output_dir"]) {
+        manifest->outputDir = root["output_dir"].as<std::string>();
+    }
     if (root["resources"]) {
         auto res = root["resources"];
         if (res["max_memory_mb"] && res["max_memory_mb"].IsScalar()) {

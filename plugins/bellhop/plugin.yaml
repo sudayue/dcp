@@ -16,5 +16,8 @@ algorithms:
   - bellhop-tl
 # Execute / brpc Controller 默认超时（毫秒）。
 default_timeout_ms: 120000
+# 输出基础目录；为空时使用 Execute 上下文的 output_dir（向后兼容）。
+# 若设置，Initialize 阶段创建该目录，所有计算输出均写入其中。
+output_dir: ""
 # 为 false 时 DiscoverPluginManifests 跳过该包（仍解析失败会记入 errors）。
 enabled: true

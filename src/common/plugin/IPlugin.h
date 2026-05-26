@@ -92,6 +92,15 @@ public:
      * @return true 插件正常，false 插件异常需要重启
      */
     virtual bool IsHealthy() const = 0;
+
+    /**
+     * @brief 一次性初始化，在 DCPCreatePlugin 之后、首次 Execute 之前调用一次
+     *
+     * 用于创建输出目录、预分配资源等只需执行一次的准备操作。
+     *
+     * @return 0 成功，非零表示初始化失败，框架将拒绝加载该插件
+     */
+    virtual int Initialize() = 0;
 };
 
 // ===== C ABI 工厂函数类型 =====

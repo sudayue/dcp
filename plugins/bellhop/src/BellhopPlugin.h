@@ -9,21 +9,30 @@
 #ifndef DCP_PLUGINS_BELLHOP_BELLHOP_PLUGIN_H
 #define DCP_PLUGINS_BELLHOP_BELLHOP_PLUGIN_H
 
+#include <memory>
+#include <string>
+
 #include "plugin/IPlugin.h"
 #include "plugin/PluginManifest.h"
+
+class ThreadPool;
 
 namespace dcp {
 
 class BellhopPlugin : public IPlugin {
 public:
     explicit BellhopPlugin(const PluginManifest& manifest);
+    ~BellhopPlugin();
 
     const PluginManifest& GetManifest() const override;
+    int Initialize() override;
     int Execute(const ExecutionContext& ctx, ExecutionResult* result) override;
     bool IsHealthy() const override;
 
 private:
     PluginManifest m_manifest;
+    std::string m_baseOutputDir;
+    std::unique_ptr<ThreadPool> m_threadPool;
 };
 
 }  // namespace dcp

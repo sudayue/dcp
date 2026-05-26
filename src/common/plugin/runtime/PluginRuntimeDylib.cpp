@@ -219,6 +219,14 @@ bool PluginRuntimeDylib::LoadSinglePlugin(const PluginManifest& manifest, Loaded
         return false;
     }
 
+    int initRc = pluginPtr->Initialize();
+    if (initRc != 0) {
+        WARNLOG("plugin Initialize failed for %s: rc=%d", manifest.libraryPath.c_str(), initRc);
+        destroyFn(pluginPtr);
+        dlclose(handle);
+        return false;
+    }
+
     out->manifest = manifest;
     out->dlHandle = handle;
     out->plugin = std::unique_ptr<IPlugin, DestroyPluginFunc>(pluginPtr, destroyFn);
