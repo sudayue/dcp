@@ -97,12 +97,32 @@ public:
 // ===== C ABI 工厂函数类型 =====
 // 每个插件 .so 须导出这两个符号，框架通过 dlsym 获取后构造/析构 IPlugin 实例。
 
-/** 创建插件实例，返回 nullptr 表示构造失败 */
-using CreatePluginFunc = IPlugin* (*)();
+/**
+ * @brief 创建插件实例
+ * @param manifest 从 plugin.yaml 加载的清单，插件据此初始化自身元信息
+ * @return 插件实例，nullptr 表示构造失败
+ */
+using CreatePluginFunc = IPlugin* (*)(const PluginManifest* manifest);
 
 /** 销毁插件实例 */
 using DestroyPluginFunc = void (*)(IPlugin* plugin);
 
 }  // namespace dcp
+
+/**
+ * @brief 在插件 .cpp 中展开为 DCPCreatePlugin / DCPDestroyPlugin 的 C ABI 导出。
+ *
+ * 用法：DCP_EXPORT_PLUGIN(MyPlugin)   // MyPlugin 须实现 IPlugin 且接受 const PluginManifest& 构造
+ */
+#define DCP_EXPORT_PLUGIN(PluginClass)                              \
+    extern "C" {                                                    \
+    dcp::IPlugin* DCPCreatePlugin(const dcp::PluginManifest* manifest) { \
+        if (!manifest) return nullptr;                              \
+        return new dcp::PluginClass(*manifest);                     \
+    }                                                               \
+    void DCPDestroyPlugin(dcp::IPlugin* plugin) {                   \
+        delete plugin;                                              \
+    }                                                               \
+    }
 
 #endif  // DCP_COMMON_PLUGIN_IPLUGIN_H

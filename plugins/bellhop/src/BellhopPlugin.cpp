@@ -144,24 +144,4 @@ bool BellhopPlugin::IsHealthy() const {
 
 }  // namespace dcp
 
-// ===== C ABI 工厂函数 =====
-
-extern "C" {
-
-dcp::IPlugin* DCPCreatePlugin() {
-    dcp::PluginManifest manifest;
-    manifest.pluginId = "bellhop";
-    manifest.pluginVersion = "2.0.0";
-    manifest.protocolVersion = 2;
-    manifest.displayName = "Bellhop Plugin";
-    manifest.algorithms = {"bellhop-tl"};
-    manifest.defaultTimeoutMs = 120000;
-
-    return new dcp::BellhopPlugin(manifest);
-}
-
-void DCPDestroyPlugin(dcp::IPlugin* plugin) {
-    delete plugin;
-}
-
-}  // extern "C"
+DCP_EXPORT_PLUGIN(BellhopPlugin)

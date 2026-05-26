@@ -212,14 +212,14 @@ bool PluginRuntimeDylib::LoadSinglePlugin(const PluginManifest& manifest, Loaded
         return false;
     }
 
-    IPlugin* pluginPtr = createFn();
+    IPlugin* pluginPtr = createFn(&manifest);
     if (!pluginPtr) {
         WARNLOG("DCPCreatePlugin returned nullptr for %s", manifest.libraryPath.c_str());
         dlclose(handle);
         return false;
     }
 
-    out->manifest = pluginPtr->GetManifest();
+    out->manifest = manifest;
     out->dlHandle = handle;
     out->plugin = std::unique_ptr<IPlugin, DestroyPluginFunc>(pluginPtr, destroyFn);
     return true;

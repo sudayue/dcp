@@ -111,7 +111,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    dcp::IPlugin* pluginPtr = createFn();
+    dcp::IPlugin* pluginPtr = createFn(&manifest);
     if (!pluginPtr) {
         std::cerr << "[PluginHost] DCPCreatePlugin returned nullptr" << std::endl;
         dlclose(handle);
