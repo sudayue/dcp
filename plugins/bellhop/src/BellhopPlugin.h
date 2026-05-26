@@ -30,10 +30,8 @@ public:
     bool IsHealthy() const override;
 
 private:
-    int RunBellhopCompute(const std::string& payloadJson,
-                          const std::string& outputDir,
-                          std::string* outputPath,
-                          std::string* outputFilename);
+    // outputPath: [in] 输出基础目录 → [out] 结果文件完整路径
+    int RunBellhopCompute(const std::string& payloadJson, std::string& outputPath);
 
     PluginManifest m_manifest;
     std::string m_baseOutputDir;

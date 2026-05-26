@@ -38,10 +38,10 @@ static int TryCall(const char* tag, int errCode, F&& fn) {
 }
 
 int BellhopPlugin::RunBellhopCompute(const std::string& payloadJson,
-                                     const std::string& outputDir,
-                                     std::string* outputPath,
-                                     std::string* outputFilename) {
+                                     std::string& outputPath) {
     const std::string runId = generate_uuid_v4();
+    const std::filesystem::path basePath =
+        std::filesystem::path(outputPath) / runId;  // outputPath 此时为输出基础目录
 
     bhc_interface iface;
 
@@ -57,7 +57,6 @@ int BellhopPlugin::RunBellhopCompute(const std::string& payloadJson,
     if (int rc = TryCall("run", kPluginErrorAlgorithmRuntime, [&] { iface.run(); }))
         return rc;
 
-    const std::filesystem::path basePath = std::filesystem::path(outputDir) / runId;
     if (int rc = TryCall("export result", kPluginErrorAlgorithmOutput,
                          [&] { iface.export_result(basePath.string()); }))
         return rc;
@@ -68,8 +67,7 @@ int BellhopPlugin::RunBellhopCompute(const std::string& payloadJson,
         return kPluginErrorAlgorithmOutput;
     }
 
-    *outputPath = tlPath.string();
-    *outputFilename = tlPath.filename().string();
+    outputPath = tlPath.string();  // 替换为结果文件完整路径
     return kPluginErrorOk;
 }
 
@@ -132,10 +130,9 @@ int BellhopPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* result)
     // ctx.outputDir（Worker 下发）优先；为空时回退到 Initialize 设置的目录（Standalone 模式）
     const std::string& outputDir = ctx.outputDir.empty() ? m_baseOutputDir : ctx.outputDir;
 
-    std::string outputPath;
-    std::string outputFilename;
-    const int rc = RunBellhopCompute(ctx.payloadJson, outputDir,
-                                     &outputPath, &outputFilename);
+    std::string outputPath = outputDir;  // 输入：输出基础目录
+    const int rc = RunBellhopCompute(ctx.payloadJson, outputPath);
+    // outputPath 现在为结果文件完整路径
     if (rc != kPluginErrorOk) {
         result->code = rc;
         result->message = "bellhop compute failed with code " + std::to_string(rc);
@@ -146,7 +143,7 @@ int BellhopPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* result)
     result->message = "ok";
     result->resultType = "file_ref";
     result->resultPath = outputPath;
-    result->resultFilename = outputFilename;
+    result->resultFilename = std::filesystem::path(outputPath).filename().string();
     return kPluginErrorOk;
 }
 
