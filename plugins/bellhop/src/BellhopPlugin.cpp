@@ -59,7 +59,30 @@ int BellhopPlugin::RunBellhopCompute(const std::string& payloadJson,
                          [&] { iface.export_result(prefix.string()); }))
         return rc;
 
-    outputPath = prefix.string() + "_tlt.txt";
+    // 根据入参中的运行模式确定输出文件后缀，不猜测、不回退
+    std::string suffix;
+    try {
+        auto j = bhc_json::parse(payloadJson);
+        const std::string runType = j.value("RunType", "Coherent");
+        if (runType == "Ray") {
+            suffix = "_ray.txt";
+        } else if (runType == "EigenRay") {
+            suffix = "_eigenray.txt";
+        } else if (runType == "Arrivals") {
+            suffix = ".arr";
+        } else if (runType == "Coherent" || runType == "Incoherent" || runType == "SemiCoherent") {
+            bool outpres = j.value("is_outpres", false);
+            suffix = outpres ? "_PRe.txt" : "_tlt.txt";
+        } else {
+            std::cerr << "[BellhopPlugin] unknown RunType: " << runType << std::endl;
+            return kPluginErrorAlgorithmInput;
+        }
+    } catch (...) {
+        std::cerr << "[BellhopPlugin] failed to parse RunType from payload" << std::endl;
+        return kPluginErrorAlgorithmInput;
+    }
+
+    outputPath = prefix.string() + suffix;
     if (!std::filesystem::is_regular_file(outputPath)) {
         std::cerr << "[BellhopPlugin] output file not found: " << outputPath << std::endl;
         return kPluginErrorAlgorithmOutput;
