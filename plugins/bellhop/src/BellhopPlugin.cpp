@@ -144,4 +144,24 @@ bool BellhopPlugin::IsHealthy() const {
 
 }  // namespace dcp
 
+// ===================================================================
+//  C ABI 工厂导出
+// ===================================================================
+//
+// DCP_EXPORT_PLUGIN 在 IPlugin.h 中定义，展开为：
+//
+//   extern "C" {
+//     IPlugin* DCPCreatePlugin(const PluginManifest* m) { return new BellhopPlugin(*m); }
+//     void    DCPDestroyPlugin(IPlugin* p)              { delete p; }
+//   }
+//
+// 框架加载流程：
+//   1. Worker/Standalone 从 plugin.yaml 解析 PluginManifest
+//   2. dlopen("libbellhop_plugin.so") → dlsym("DCPCreatePlugin")
+//   3. 调用 DCPCreatePlugin(&manifest) 创建实例，manifest 即 yaml 中声明的元信息
+//   4. 框架通过 IPlugin::GetManifest() 校验运行时与声明一致
+//   5. Execute() 执行算法 → 析构时调用 DCPDestroyPlugin
+//
+// 新增插件时只需将类名替换为新的 IPlugin 实现类即可。
+
 DCP_EXPORT_PLUGIN(BellhopPlugin)
