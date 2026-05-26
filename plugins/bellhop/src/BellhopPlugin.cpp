@@ -7,7 +7,6 @@
  */
 
 #include "BellhopPlugin.h"
-#include "BellhopCompute.h"
 
 #include <filesystem>
 #include <memory>
