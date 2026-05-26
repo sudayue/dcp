@@ -30,6 +30,11 @@ public:
     bool IsHealthy() const override;
 
 private:
+    int RunBellhopCompute(const std::string& payloadJson,
+                          const std::string& outputDir,
+                          std::string* outputPath,
+                          std::string* outputFilename);
+
     PluginManifest m_manifest;
     std::string m_baseOutputDir;
     std::unique_ptr<ThreadPool> m_threadPool;

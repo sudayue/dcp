@@ -37,36 +37,27 @@ static int TryCall(const char* tag, int errCode, F&& fn) {
     return errCode;
 }
 
-// 线程池插件级复用，由 Initialize() 创建。注意 bhc_interface::run() 内部调用
-// threadPool->wait_completion()，该调用等待池中所有任务完成。若多路并发 Execute，
-// A 请求的 wait_completion 会等至 B 请求的任务也完成后才返回，造成请求间相互等
-// 待。对于批量离线计算（单作业串行）场景无影响；若要支持高并发实时计算，需改动
-// 算法库改用 future-based 等待。
-static int RunBellhopCompute(const std::string& payloadJson,
-                             const std::string& outputDir,
-                             ThreadPool& threadPool,
-                             std::string* outputPath,
-                             std::string* outputFilename) {
+int BellhopPlugin::RunBellhopCompute(const std::string& payloadJson,
+                                     const std::string& outputDir,
+                                     std::string* outputPath,
+                                     std::string* outputFilename) {
     const std::string runId = generate_uuid_v4();
 
     bhc_interface iface;
 
-    if (int rc = TryCall("JSON parse", kPluginErrorAlgorithmInput,
-                         [&] { iface.from_json_string(payloadJson); }))
+    if (int rc = TryCall("JSON parse", kPluginErrorAlgorithmInput, [&] { iface.from_json_string(payloadJson); }))
         return rc;
 
     int numThreads = iface.getNumThreads();
     if (numThreads <= 0) {
         numThreads = 1;
     }
-    iface.setThreadPool(threadPool);
+    iface.setThreadPool(*m_threadPool);
 
-    if (int rc = TryCall("run", kPluginErrorAlgorithmRuntime,
-                         [&] { iface.run(); }))
+    if (int rc = TryCall("run", kPluginErrorAlgorithmRuntime, [&] { iface.run(); }))
         return rc;
 
-    const std::filesystem::path basePath =
-        std::filesystem::path(outputDir) / runId;
+    const std::filesystem::path basePath = std::filesystem::path(outputDir) / runId;
     if (int rc = TryCall("export result", kPluginErrorAlgorithmOutput,
                          [&] { iface.export_result(basePath.string()); }))
         return rc;
@@ -106,6 +97,9 @@ int BellhopPlugin::Initialize() {
         return kPluginErrorAlgorithmRuntime;
     }
 
+    // 线程池插件级复用，避免每次计算创建/销毁线程的开销。
+    // 注意 bhc_interface::run() 调用 wait_completion() 等待池中所有任务完成，
+    // 多路并发 Execute 时会互相等待。批量离线场景无影响，高并发需算法库配合改造。
     const size_t poolSize = static_cast<size_t>(std::thread::hardware_concurrency());
     m_threadPool = std::make_unique<ThreadPool>(poolSize > 0 ? poolSize : 1);
     return kPluginErrorOk;
@@ -140,7 +134,7 @@ int BellhopPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* result)
 
     std::string outputPath;
     std::string outputFilename;
-    const int rc = RunBellhopCompute(ctx.payloadJson, outputDir, *m_threadPool,
+    const int rc = RunBellhopCompute(ctx.payloadJson, outputDir,
                                      &outputPath, &outputFilename);
     if (rc != kPluginErrorOk) {
         result->code = rc;
