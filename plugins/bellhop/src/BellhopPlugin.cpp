@@ -16,7 +16,6 @@
 #include "bhc_interface.h"
 #include "ThreadPool.h"
 #include "plugin/PluginConstants.h"
-#include "utils/uuid.h"
 
 namespace dcp {
 
@@ -39,10 +38,7 @@ static int TryCall(const char* tag, int errCode, F&& fn) {
 
 int BellhopPlugin::RunBellhopCompute(const std::string& payloadJson,
                                      std::string& outputPath) {
-    const std::string runId = generate_uuid_v4();
-    const std::filesystem::path basePath =
-        std::filesystem::path(outputPath) / runId;  // outputPath 此时为输出基础目录
-
+    // outputPath 此时为输出目录，在其下生成固定文件名，确保结果在目录内（Worker 校验需要）
     bhc_interface iface;
 
     if (int rc = TryCall("JSON parse", kPluginErrorAlgorithmInput, [&] { iface.from_json_string(payloadJson); }))
@@ -57,17 +53,18 @@ int BellhopPlugin::RunBellhopCompute(const std::string& payloadJson,
     if (int rc = TryCall("run", kPluginErrorAlgorithmRuntime, [&] { iface.run(); }))
         return rc;
 
+    const std::filesystem::path prefix =
+        std::filesystem::path(outputPath) / "result";
     if (int rc = TryCall("export result", kPluginErrorAlgorithmOutput,
-                         [&] { iface.export_result(basePath.string()); }))
+                         [&] { iface.export_result(prefix.string()); }))
         return rc;
 
-    const std::filesystem::path tlPath(basePath.string() + "_tlt.txt");
-    if (!std::filesystem::is_regular_file(tlPath)) {
-        std::cerr << "[BellhopPlugin] output file not found: " << tlPath << std::endl;
+    outputPath = prefix.string() + "_tlt.txt";
+    if (!std::filesystem::is_regular_file(outputPath)) {
+        std::cerr << "[BellhopPlugin] output file not found: " << outputPath << std::endl;
         return kPluginErrorAlgorithmOutput;
     }
 
-    outputPath = tlPath.string();  // 替换为结果文件完整路径
     return kPluginErrorOk;
 }
 
