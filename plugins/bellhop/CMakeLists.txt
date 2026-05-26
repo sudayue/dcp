@@ -6,7 +6,6 @@
 
 add_library(dcp_bellhop_plugin SHARED
     src/BellhopPlugin.cpp
-    src/BellhopCompute.cpp
 )
 
 target_include_directories(dcp_bellhop_plugin

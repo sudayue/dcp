@@ -29,7 +29,7 @@ target_link_libraries(dcp_standalone_integration_test PRIVATE
 add_test(NAME dcp_standalone_integration_test COMMAND dcp_standalone_integration_test)
 
 target_sources(dcp_standalone_integration_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopCompute.cpp
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopPlugin.cpp
 )
 
 # ==================== 端到端测试 ====================
@@ -61,7 +61,7 @@ target_link_libraries(dcp_standalone_e2e_test PRIVATE
 add_test(NAME dcp_standalone_e2e_test COMMAND dcp_standalone_e2e_test)
 
 target_sources(dcp_standalone_e2e_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopCompute.cpp
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopPlugin.cpp
 )
 
 # ==================== 系统测试 ====================
@@ -92,7 +92,7 @@ target_link_libraries(dcp_standalone_system_test PRIVATE
 add_test(NAME dcp_standalone_system_test COMMAND dcp_standalone_system_test)
 
 target_sources(dcp_standalone_system_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopCompute.cpp
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/src/BellhopPlugin.cpp
 )
 
 # ==================== 测试输出信息 ====================

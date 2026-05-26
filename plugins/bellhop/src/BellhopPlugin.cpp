@@ -2,15 +2,88 @@
  * @file BellhopPlugin.cpp
  * @brief Bellhop 插件 IPlugin 实现
  *
- * Execute 内部复用 RunBellhopCompute 算法内核，与原有 BellhopPluginService 逻辑一致。
+ * 包含 RunBellhopCompute 算法内核和 IPlugin 接口实现。
+ * 统一封装 bhc_interface 完整调用链：JSON 解析 → 线程池配置 → run() → export_result → 验证输出。
  */
 
 #include "BellhopPlugin.h"
 #include "BellhopCompute.h"
 
+#include <filesystem>
+#include <memory>
+
+#include "bhc_interface.h"
+#include "ThreadPool.h"
 #include "plugin/PluginConstants.h"
+#include "utils/uuid.h"
 
 namespace dcp {
+
+// ===== 算法内核 =====
+
+int RunBellhopCompute(const std::string& payloadJson,
+                      const std::string& outputDir,
+                      std::string* outputPath,
+                      std::string* outputFilename) {
+    const std::string runId = generate_uuid_v4();
+
+    std::error_code ec;
+    std::filesystem::create_directories(outputDir, ec);
+    if (ec) {
+        return -2;
+    }
+
+    bhc_interface iface;
+    try {
+        iface.from_json_string(payloadJson);
+    } catch (...) {
+        return -3;
+    }
+
+    int numThreads = iface.getNumThreads();
+    if (numThreads <= 0) {
+        numThreads = 1;
+    }
+
+    std::unique_ptr<ThreadPool> pool;
+    try {
+        pool = std::make_unique<ThreadPool>(static_cast<size_t>(numThreads));
+        iface.setThreadPool(*pool);
+    } catch (...) {
+        return -4;
+    }
+
+    bool runOk = false;
+    try {
+        iface.run();
+        runOk = true;
+    } catch (...) {
+    }
+
+    pool.reset();
+    if (!runOk) {
+        return -5;
+    }
+
+    const std::filesystem::path basePath =
+        std::filesystem::path(outputDir) / runId;
+    try {
+        iface.export_result(basePath.string());
+    } catch (...) {
+        return -6;
+    }
+
+    const std::filesystem::path tlPath(basePath.string() + "_tlt.txt");
+    if (!std::filesystem::is_regular_file(tlPath)) {
+        return -9;
+    }
+
+    *outputPath = tlPath.string();
+    *outputFilename = tlPath.filename().string();
+    return 0;
+}
+
+// ===== IPlugin 实现 =====
 
 BellhopPlugin::BellhopPlugin(const PluginManifest& manifest)
     : m_manifest(manifest) {}
@@ -24,7 +97,6 @@ int BellhopPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* result)
         return kPluginErrorBusinessError;
     }
 
-    // 校验算法名
     bool algoValid = false;
     for (const auto& algo : m_manifest.algorithms) {
         if (algo == ctx.algorithm) {
@@ -78,13 +150,6 @@ bool BellhopPlugin::IsHealthy() const {
 extern "C" {
 
 dcp::IPlugin* DCPCreatePlugin() {
-    // 从环境变量或默认路径加载 manifest
-    // PluginHost 通过 --manifest_path 传入，但这里我们需要另一种方式
-    // 实际上 manifest 信息由框架通过 GetManifest() 获取并在 Handshake 中使用
-    // 这里先返回一个带有空 manifest 的实例，框架会通过 GetManifest() 检查
-    //
-    // 注：对于 dlopen 模式，PluginRuntimeDylib 会通过 GetManifest() 获取插件信息
-    // 对于 PluginHost 模式，manifest 由 PluginHostService 统一管理
     dcp::PluginManifest manifest;
     manifest.pluginId = "bellhop";
     manifest.pluginVersion = "2.0.0";
