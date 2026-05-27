@@ -58,6 +58,7 @@ struct PluginManifest {
     // 资源限制（可选）
     int maxMemoryMb = 0;   ///< 最大内存限制（MB），0 表示不限制
     int cpuShares = 0;     ///< CPU 份额（cgroup cpu.shares），0 表示默认
+    int numThreads = 1;    ///< 默认计算线程数，入参未指定时使用
 };
 
 /**

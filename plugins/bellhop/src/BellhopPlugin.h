@@ -35,7 +35,6 @@ private:
 
     PluginManifest m_manifest;
     std::string m_baseOutputDir;
-    std::unique_ptr<ThreadPool> m_threadPool;
 };
 
 }  // namespace dcp

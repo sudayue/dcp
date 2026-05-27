@@ -116,6 +116,14 @@ bool ParseManifest(const std::filesystem::path& manifestPath,
             manifest->cpuShares = res["cpu_shares"].as<int>();
         }
     }
+    if (root["num_threads"]) {
+        try {
+            manifest->numThreads = root["num_threads"].as<int>();
+        } catch (const YAML::Exception& ex) {
+            *error = std::string("num_threads conversion failed: ") + ex.what();
+            return false;
+        }
+    }
     return true;
 }
 

@@ -10,8 +10,6 @@
 
 #include <filesystem>
 #include <iostream>
-#include <memory>
-#include <thread>
 
 #include "bhc_interface.h"
 #include "ThreadPool.h"
@@ -44,11 +42,10 @@ int BellhopPlugin::RunBellhopCompute(const std::string& payloadJson,
     if (int rc = TryCall("JSON parse", kPluginErrorAlgorithmInput, [&] { iface.from_json_string(payloadJson); }))
         return rc;
 
-    int numThreads = iface.getNumThreads();
-    if (numThreads <= 0) {
-        numThreads = 1;
-    }
-    iface.setThreadPool(*m_threadPool);
+    // 每次计算创建独立线程池，避免 wait_completion() 跨请求互相等待
+    const size_t poolSize = static_cast<size_t>(m_manifest.numThreads > 0 ? m_manifest.numThreads : 1);
+    ThreadPool threadPool(poolSize);
+    iface.setThreadPool(threadPool);
 
     if (int rc = TryCall("run", kPluginErrorAlgorithmRuntime, [&] { iface.run(); }))
         return rc;
@@ -115,11 +112,6 @@ int BellhopPlugin::Initialize() {
         return kPluginErrorAlgorithmRuntime;
     }
 
-    // 线程池插件级复用，避免每次计算创建/销毁线程的开销。
-    // 注意 bhc_interface::run() 调用 wait_completion() 等待池中所有任务完成，
-    // 多路并发 Execute 时会互相等待。批量离线场景无影响，高并发需算法库配合改造。
-    const size_t poolSize = static_cast<size_t>(std::thread::hardware_concurrency());
-    m_threadPool = std::make_unique<ThreadPool>(poolSize > 0 ? poolSize : 1);
     return kPluginErrorOk;
 }
 
