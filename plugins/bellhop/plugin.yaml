@@ -20,6 +20,8 @@ default_timeout_ms: 120000
 # 若设置，Initialize 阶段创建该目录，所有计算输出均写入其中。
 # 默认计算线程数，入参未指定时使用
 num_threads: 1
+# 结果大小上限（MB），超过则拒绝返回，0 表示不限制
+max_result_size_mb: 32
 output_dir: ""
 # 为 false 时 DiscoverPluginManifests 跳过该包（仍解析失败会记入 errors）。
 enabled: true

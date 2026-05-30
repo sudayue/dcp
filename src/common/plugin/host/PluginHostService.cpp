@@ -84,17 +84,7 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
     response->set_code(execResult.code);
     response->set_message(execResult.message);
 
-    auto* result = response->mutable_result();
-    if (execResult.resultType == "file_ref") {
-        result->set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
-    } else if (execResult.resultType == "text") {
-        result->set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_TEXT);
-    } else {
-        result->set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_JSON);
-    }
-    result->set_result_data(execResult.resultData);
-    result->set_result_filename(execResult.resultFilename);
-    result->set_result_path(execResult.resultPath);
+    response->mutable_result()->set_result(execResult.result);
 }
 
 void PluginHostService::HealthCheck(google::protobuf::RpcController* controller,

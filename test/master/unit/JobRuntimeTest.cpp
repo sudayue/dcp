@@ -196,39 +196,37 @@ TEST_F(JobRuntimeTest, UnregisterWorker_NotFound) {
 
 // ==================== Job 生命周期测试 ====================
 
-TEST_F(JobRuntimeTest, SetJobResult_Success_Ref) {
+TEST_F(JobRuntimeTest, SetJobResult_Success) {
     dcp::v1::SubmitJobResponse submitResp;
     runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::plugin::v1::AlgorithmResult algoResult;
-    algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
-    algoResult.set_result_filename("result.json");
-    runtime->SetJobResult(submitResp.job_id(), JobState::kRef, algoResult, "ok");
-
-    dcp::v1::QueryJobResponse queryResp;
-    runtime->QueryJob(submitResp.job_id(), &queryResp);
-    EXPECT_EQ(queryResp.status(), "SUCCESS");
-    ASSERT_TRUE(queryResp.has_result());
-    EXPECT_EQ(queryResp.result().result_filename(), "result.json");
-    EXPECT_EQ(queryResp.progress(), 100.0);
-}
-
-TEST_F(JobRuntimeTest, SetJobResult_Success_Data) {
-    dcp::v1::SubmitJobResponse submitResp;
-    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
-    ASSERT_EQ(submitResp.code(), 0);
-
-    dcp::plugin::v1::AlgorithmResult algoResult;
-    algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_JSON);
-    algoResult.set_result_data(R"({"key":"value"})");
+    algoResult.set_result("result data");
     runtime->SetJobResult(submitResp.job_id(), JobState::kData, algoResult, "ok");
 
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
     EXPECT_EQ(queryResp.status(), "SUCCESS");
     ASSERT_TRUE(queryResp.has_result());
-    EXPECT_EQ(queryResp.result().result_data(), R"({"key":"value"})");
+    EXPECT_EQ(queryResp.result().result(), "result data");
+    EXPECT_EQ(queryResp.progress(), 100.0);
+}
+
+TEST_F(JobRuntimeTest, SetJobResult_Success_Json) {
+    dcp::v1::SubmitJobResponse submitResp;
+    runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
+    ASSERT_EQ(submitResp.code(), 0);
+
+    dcp::plugin::v1::AlgorithmResult algoResult;
+    algoResult.set_result(R"({"key":"value"})");
+    runtime->SetJobResult(submitResp.job_id(), JobState::kData, algoResult, "ok");
+
+    dcp::v1::QueryJobResponse queryResp;
+    runtime->QueryJob(submitResp.job_id(), &queryResp);
+    EXPECT_EQ(queryResp.status(), "SUCCESS");
+    ASSERT_TRUE(queryResp.has_result());
+    EXPECT_EQ(queryResp.result().result(), R"({"key":"value"})");
     EXPECT_EQ(queryResp.progress(), 100.0);
 }
 
@@ -257,9 +255,8 @@ TEST_F(JobRuntimeTest, SetJobResult_AlreadyTerminal) {
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::plugin::v1::AlgorithmResult algoResult;
-    algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
-    algoResult.set_result_filename("result");
-    runtime->SetJobResult(submitResp.job_id(), JobState::kRef, algoResult, "ok");
+    algoResult.set_result("first result");
+    runtime->SetJobResult(submitResp.job_id(), JobState::kData, algoResult, "ok");
 
     dcp::plugin::v1::AlgorithmResult emptyResult;
     runtime->SetJobResult(submitResp.job_id(), JobState::kFailed, emptyResult, "should be ignored");
@@ -268,7 +265,7 @@ TEST_F(JobRuntimeTest, SetJobResult_AlreadyTerminal) {
     runtime->QueryJob(submitResp.job_id(), &queryResp);
     EXPECT_EQ(queryResp.status(), "SUCCESS");
     ASSERT_TRUE(queryResp.has_result());
-    EXPECT_EQ(queryResp.result().result_filename(), "result");
+    EXPECT_EQ(queryResp.result().result(), "first result");
 }
 
 }  // namespace dcp

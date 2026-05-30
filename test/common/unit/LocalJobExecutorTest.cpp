@@ -23,13 +23,11 @@ namespace {
 // 成功执行的算法
 int SuccessExecute(const google::protobuf::Message* request,
                     google::protobuf::Message* response) {
-    auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
+    (void)request;
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
 
     dcp::plugin::v1::AlgorithmResult algoResult;
-    algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
-    algoResult.set_result_path(pluginReq->output_dir() + "/success.txt");
-    algoResult.set_result_filename("success.txt");
+    algoResult.set_result("success result");
     pluginResp->mutable_result()->CopyFrom(algoResult);
 
     pluginResp->set_code(0);
@@ -152,7 +150,7 @@ TEST_F(LocalJobExecutorTest, Execute_Success) {
     EXPECT_TRUE(executed);
     EXPECT_EQ(resp.code(), 0);
     ASSERT_TRUE(resp.has_result());
-    EXPECT_EQ(resp.result().result_filename(), "success.txt");
+    EXPECT_EQ(resp.result().result(), "success result");
 }
 
 TEST_F(LocalJobExecutorTest, Execute_AlgorithmFailure) {

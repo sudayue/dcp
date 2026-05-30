@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
-#include <fstream>
 #include <string>
 #include <vector>
 
@@ -51,26 +50,10 @@ public:
             pluginResp->set_message("business error");
             return true;
         }
-        if (mode == R"({"mode":"file_ref"})") {
-            const auto resultPath = std::filesystem::path(pluginReq->output_dir()) / "plugin-result.txt";
-            std::ofstream(resultPath) << "hello file runtime";
 
-            dcp::plugin::v1::AlgorithmResult algoResult;
-            algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
-            algoResult.set_result_path(resultPath.string());
-            algoResult.set_result_filename("plugin-result.txt");
-            pluginResp->mutable_result()->CopyFrom(algoResult);
-
-            pluginResp->set_code(0);
-            pluginResp->set_message("ok");
-            return true;
-        }
-
-        // 默认返回 TEXT 结果
+        // 默认返回结果
         dcp::plugin::v1::AlgorithmResult algoResult;
-        algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_TEXT);
-        algoResult.set_result_data("hello runtime");
-        algoResult.set_result_filename("result.txt");
+        algoResult.set_result("hello runtime");
         pluginResp->mutable_result()->CopyFrom(algoResult);
 
         pluginResp->set_code(0);
@@ -81,7 +64,7 @@ public:
 
 }  // namespace
 
-TEST(WorkerServiceImplTest, TextResultIsReturnedToCaller) {
+TEST(WorkerServiceImplTest, ResultIsReturnedToCaller) {
     FakePluginRuntime runtime;
     WorkerServiceImpl service(&runtime, std::filesystem::temp_directory_path().string());
 
@@ -96,9 +79,7 @@ TEST(WorkerServiceImplTest, TextResultIsReturnedToCaller) {
     EXPECT_EQ(response.code(), 0);
     EXPECT_EQ(response.message(), "ok");
     ASSERT_TRUE(response.has_result());
-    EXPECT_EQ(response.result().result_type(), dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_TEXT);
-    EXPECT_EQ(response.result().result_data(), "hello runtime");
-    EXPECT_EQ(response.result().result_filename(), "result.txt");
+    EXPECT_EQ(response.result().result(), "hello runtime");
 }
 
 TEST(WorkerServiceImplTest, BusinessErrorBecomesWorkerFailure) {
@@ -131,25 +112,6 @@ TEST(WorkerServiceImplTest, TransportErrorBecomesWorkerFailure) {
 
     EXPECT_EQ(response.code(), 7001);
     EXPECT_EQ(response.message(), "plugin runtime unavailable");
-}
-
-TEST(WorkerServiceImplTest, FileRefResultIsMaterializedToCaller) {
-    FakePluginRuntime runtime;
-    WorkerServiceImpl service(&runtime, std::filesystem::temp_directory_path().string());
-
-    dcp::v1::ExecuteJobRequest request;
-    request.set_job_id("job-file-ref");
-    request.set_algorithm("test-runtime");
-    request.set_payload_json(R"({"mode":"file_ref"})");
-
-    dcp::v1::ExecuteJobResponse response;
-    service.ExecuteJob(nullptr, &request, &response, nullptr);
-
-    EXPECT_EQ(response.code(), 0);
-    ASSERT_TRUE(response.has_result());
-    EXPECT_EQ(response.result().result_type(), dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
-    EXPECT_EQ(response.result().result_data(), "hello file runtime");
-    EXPECT_EQ(response.result().result_filename(), "plugin-result.txt");
 }
 
 }  // namespace dcp

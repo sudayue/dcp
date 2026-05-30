@@ -93,7 +93,7 @@ void* JobDispatcher::JobRoutine(void* arg) {
     std::string errorMsg = execResponse.message();
 
     if (ok && isBusinessSuccess) {
-        ResultPersister::Persist(ctx->jobId, ctx->outputDir, execResponse.result(),
+        ResultPersister::Persist(ctx->jobId, execResponse.result(),
                                  self->m_jobRuntime);
     } else if (!ok) {
         dcp::plugin::v1::AlgorithmResult emptyResult;

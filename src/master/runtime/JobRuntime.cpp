@@ -31,7 +31,6 @@ std::string GenerateUuid() {
 
 double ProgressForState(JobState state) {
     switch (state) {
-        case JobState::kRef:
         case JobState::kData:
         case JobState::kFailed:
             return 100.0;
@@ -151,7 +150,6 @@ void JobRuntime::QueryJob(const std::string& jobId,
     response->set_progress(ProgressForState(job.state));
 
     switch (job.state) {
-        case JobState::kRef:
         case JobState::kData:
             response->mutable_result()->CopyFrom(job.result);
             break;

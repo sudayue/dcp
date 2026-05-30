@@ -29,7 +29,6 @@ class WorkerRegistry;
 enum class JobState {
     kRunning,
     kFailed,
-    kRef,
     kData
 };
 
@@ -37,18 +36,17 @@ inline const char* JobStateToString(JobState state) {
     switch (state) {
         case JobState::kRunning: return "RUNNING";
         case JobState::kFailed: return "FAILED";
-        case JobState::kRef: return "SUCCESS";
         case JobState::kData: return "SUCCESS";
         default: return "UNKNOWN";
     }
 }
 
 inline bool IsJobSuccess(JobState state) {
-    return state == JobState::kRef || state == JobState::kData;
+    return state == JobState::kData;
 }
 
 inline bool IsJobTerminal(JobState state) {
-    return state == JobState::kFailed || state == JobState::kRef || state == JobState::kData;
+    return state == JobState::kFailed || state == JobState::kData;
 }
 
 class JobRuntime {

@@ -16,16 +16,7 @@ option cc_generic_services = true;
 
 // 通用算法结果，所有组件（Master/Worker/Plugin）共知。
 message AlgorithmResult {
-    enum ResultType {
-        RESULT_TYPE_UNSPECIFIED = 0;
-        RESULT_TYPE_JSON = 1;       ///< JSON 格式结果
-        RESULT_TYPE_TEXT = 2;      ///< 纯文本结果
-        RESULT_TYPE_FILE_REF = 3;  ///< 文件引用结果
-    }
-    ResultType result_type = 1;    ///< 结果类型
-    bytes result_data = 2;          ///< 结果数据（JSON/TEXT 内容，或文件二进制内容）
-    string result_filename = 3;     ///< 结果文件名（FILE_REF 时必填）
-    string result_path = 4;        ///< 结果文件绝对路径（仅 Plugin→Worker 间使用，不出现在 Master→Client 响应中）
+    bytes result = 1;              ///< 算法结果内容
 }
 
 // ==================== Handshake ====================

@@ -44,14 +44,8 @@ struct ExecutionResult {
     int code = 0;
     /** 人类可读的描述信息 */
     std::string message;
-    /** 结果类型："json" / "text" / "file_ref" */
-    std::string resultType;
-    /** 结果数据（JSON/TEXT 时为实际内容，FILE_REF 时可为空） */
-    std::string resultData;
-    /** 结果文件名（FILE_REF 时有效） */
-    std::string resultFilename;
-    /** 结果文件绝对路径（FILE_REF 时有效） */
-    std::string resultPath;
+    /** 算法结果内容（JSON/文本） */
+    std::string result;
 };
 
 /**

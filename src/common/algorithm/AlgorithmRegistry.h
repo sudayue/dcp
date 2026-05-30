@@ -27,7 +27,7 @@ namespace dcp {
  * @brief 算法执行函数签名
  *
  * 统一使用 protobuf Message 指针作为入参和出参。所有上下文参数（如 outputDir、
- * jobId）内化到 PluginExecuteRequest，所有结果（如 result_path、result_filename）
+ * jobId）内化到 PluginExecuteRequest，所有结果（如 result）
  * 内化到 PluginExecuteResponse。实现内通过 downcast 读写具体字段。
  * 若算法注册了自定义 CreateRequest/CreateResponse 工厂，可使用算法特定的 Message 子类。
  *

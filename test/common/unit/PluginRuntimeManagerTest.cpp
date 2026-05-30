@@ -57,7 +57,7 @@ TEST(PluginRuntimeManagerTest, ExecuteReturnsBusinessErrorOnInvalidPayload) {
     manager.StopAll();
 }
 
-TEST(PluginRuntimeManagerTest, ExecuteReturnsFileReferenceOnSuccess) {
+TEST(PluginRuntimeManagerTest, ExecuteReturnsResultDataOnSuccess) {
     PluginRuntimeManager manager;
     const auto hostPath = GetPluginHostPath();
     if (!hostPath.empty()) {
@@ -80,10 +80,7 @@ TEST(PluginRuntimeManagerTest, ExecuteReturnsFileReferenceOnSuccess) {
     ASSERT_TRUE(manager.Execute(&req, &resp));
     EXPECT_EQ(resp.code(), 0);
     ASSERT_TRUE(resp.has_result());
-    EXPECT_EQ(resp.result().result_type(), dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
-    EXPECT_FALSE(resp.result().result_path().empty());
-    EXPECT_FALSE(resp.result().result_filename().empty());
-    EXPECT_TRUE(std::filesystem::is_regular_file(resp.result().result_path()));
+    EXPECT_FALSE(resp.result().result().empty());
 
     manager.StopAll();
 }

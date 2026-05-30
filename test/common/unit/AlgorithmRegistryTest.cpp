@@ -21,13 +21,11 @@ namespace {
 // 测试用的算法执行函数
 int TestExecuteFunc(const google::protobuf::Message* request,
                      google::protobuf::Message* response) {
-    auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
+    (void)request;
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
 
     dcp::plugin::v1::AlgorithmResult algoResult;
-    algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
-    algoResult.set_result_path(pluginReq->output_dir() + "/test_result.txt");
-    algoResult.set_result_filename("test_result.txt");
+    algoResult.set_result("test result data");
     pluginResp->mutable_result()->CopyFrom(algoResult);
 
     pluginResp->set_code(0);
@@ -137,8 +135,7 @@ TEST_F(AlgorithmRegistryTest, ExecuteFunction_Works) {
     int result = retrieved->execute(&req, &resp);
     EXPECT_EQ(result, 0);
     ASSERT_TRUE(resp.has_result());
-    EXPECT_EQ(resp.result().result_path(), "/tmp/test_result.txt");
-    EXPECT_EQ(resp.result().result_filename(), "test_result.txt");
+    EXPECT_EQ(resp.result().result(), "test result data");
 }
 
 // ==================== 线程安全测试 ====================

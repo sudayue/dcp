@@ -48,9 +48,7 @@ TEST(WorkerPluginIntegrationTest, WorkerServiceExecutesBellhopPluginSuccessfully
 
     EXPECT_EQ(response.code(), 0);
     ASSERT_TRUE(response.has_result());
-    EXPECT_EQ(response.result().result_type(), dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
-    EXPECT_FALSE(response.result().result_data().empty());
-    EXPECT_NE(response.result().result_filename().find("_tlt.txt"), std::string::npos);
+    EXPECT_FALSE(response.result().result().empty());
 }
 
 }  // namespace dcp

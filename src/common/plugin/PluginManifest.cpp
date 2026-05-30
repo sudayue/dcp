@@ -124,6 +124,14 @@ bool ParseManifest(const std::filesystem::path& manifestPath,
             return false;
         }
     }
+    if (root["max_result_size_mb"]) {
+        try {
+            manifest->maxResultSizeMb = root["max_result_size_mb"].as<int>();
+        } catch (const YAML::Exception& ex) {
+            *error = std::string("max_result_size_mb conversion failed: ") + ex.what();
+            return false;
+        }
+    }
     return true;
 }
 

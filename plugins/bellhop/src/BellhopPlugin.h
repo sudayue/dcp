@@ -4,6 +4,7 @@
  *
  * 将 Bellhop 声学计算算法封装为标准 IPlugin 接口，供框架通过
  * PluginRuntimeDylib（dlopen）或 PluginHost（独立进程）加载。
+ * 序列化逻辑由 bellhop_core 的 export_result 负责，插件仅调用并读取结果。
  */
 
 #ifndef DCP_PLUGINS_BELLHOP_BELLHOP_PLUGIN_H
@@ -30,11 +31,17 @@ public:
     bool IsHealthy() const override;
 
 private:
-    // outputPath: [in] 输出基础目录 → [out] 结果文件完整路径
-    int RunBellhopCompute(const std::string& payloadJson, std::string& outputPath);
+    /**
+     * @brief 执行 Bellhop 计算并读取结果
+     * @param payloadJson  JSON 格式的计算参数
+     * @param outputDir  输出目录
+     * @param[out] resultContent  结果文件内容
+     * @return 错误码，0 表示成功
+     */
+    int RunBellhopCompute(const std::string& payloadJson, const std::string& outputDir,
+                          std::string& resultContent);
 
     PluginManifest m_manifest;
-    std::string m_baseOutputDir;
 };
 
 }  // namespace dcp

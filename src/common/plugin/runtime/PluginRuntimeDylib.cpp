@@ -162,16 +162,7 @@ bool PluginRuntimeDylib::Execute(const google::protobuf::Message* request,
         pluginResp->set_message(execResult.message);
 
         auto* algoResult = pluginResp->mutable_result();
-        if (execResult.resultType == "file_ref") {
-            algoResult->set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
-        } else if (execResult.resultType == "text") {
-            algoResult->set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_TEXT);
-        } else {
-            algoResult->set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_JSON);
-        }
-        algoResult->set_result_data(execResult.resultData);
-        algoResult->set_result_filename(execResult.resultFilename);
-        algoResult->set_result_path(execResult.resultPath);
+        algoResult->set_result(execResult.result);
         return true;
     }
 

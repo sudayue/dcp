@@ -30,20 +30,9 @@ int E2ETestExecute(const google::protobuf::Message* request,
                     google::protobuf::Message* response) {
     auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
     auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
-    const std::string& outputDir = pluginReq->output_dir();
-    std::filesystem::create_directories(outputDir);
-
-    const std::string& payloadJson = pluginReq->payload_json();
-
-    std::string resultPath = outputDir + "/e2e_result.txt";
-    std::ofstream ofs(resultPath);
-    ofs << "E2E test result: " << payloadJson;
-    ofs.close();
 
     dcp::plugin::v1::AlgorithmResult algoResult;
-    algoResult.set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
-    algoResult.set_result_path(resultPath);
-    algoResult.set_result_filename("e2e_result.txt");
+    algoResult.set_result("E2E test result: " + pluginReq->payload_json());
     pluginResp->mutable_result()->CopyFrom(algoResult);
 
     pluginResp->set_code(0);

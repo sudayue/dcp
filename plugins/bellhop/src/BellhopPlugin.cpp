@@ -3,12 +3,17 @@
  * @brief Bellhop 插件 IPlugin 实现
  *
  * 包含 RunBellhopCompute 算法内核和 IPlugin 接口实现。
- * 统一封装 bhc_interface 完整调用链：JSON 解析 → 线程池配置 → run() → export_result → 验证输出。
+ * 统一封装 bhc_interface 完整调用链：JSON 解析 → 线程池配置 → run() → export_result → 读取结果。
+ * 序列化逻辑由 bellhop_core 的 export_result 负责，插件仅调用并读取结果文件。
+ *
+ * 注意：export_result 不返回文件路径，插件需根据 RunType 推断主结果文件名。
+ * 这是 export_result 接口的约束，不是插件的业务逻辑。
  */
 
 #include "BellhopPlugin.h"
 
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 
 #include "bhc_interface.h"
@@ -17,10 +22,9 @@
 
 namespace dcp {
 
-// ===== 算法内核 =====
+// ===== 辅助函数 =====
 
 // 执行操作并捕获异常，打印错误日志后返回错误码。
-// 用于替代重复的 try-catch 样板，同时确保异常信息不丢失。
 template <typename F>
 static int TryCall(const char* tag, int errCode, F&& fn) {
     try {
@@ -34,9 +38,30 @@ static int TryCall(const char* tag, int errCode, F&& fn) {
     return errCode;
 }
 
+// 读取文件内容，限制大小防止 OOM
+static int ReadFileContent(const std::string& path, size_t maxSize, std::string* out) {
+    std::error_code ec;
+    const auto fileSize = std::filesystem::file_size(path, ec);
+    if (ec || fileSize > maxSize) {
+        std::cerr << "[BellhopPlugin] file too large or unreadable: " << path << std::endl;
+        return kPluginErrorAlgorithmOutput;
+    }
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs.is_open()) {
+        std::cerr << "[BellhopPlugin] failed to open file: " << path << std::endl;
+        return kPluginErrorAlgorithmOutput;
+    }
+    out->resize(static_cast<size_t>(fileSize));
+    ifs.read(out->data(), static_cast<std::streamsize>(fileSize));
+    ifs.close();
+    return kPluginErrorOk;
+}
+
+// ===== 算法内核 =====
+
 int BellhopPlugin::RunBellhopCompute(const std::string& payloadJson,
-                                     std::string& outputPath) {
-    // outputPath 此时为输出目录，在其下生成固定文件名，确保结果在目录内（Worker 校验需要）
+                                     const std::string& outputDir,
+                                     std::string& resultContent) {
     bhc_interface iface;
 
     if (int rc = TryCall("JSON parse", kPluginErrorAlgorithmInput, [&] { iface.from_json_string(payloadJson); }))
@@ -50,26 +75,27 @@ int BellhopPlugin::RunBellhopCompute(const std::string& payloadJson,
     if (int rc = TryCall("run", kPluginErrorAlgorithmRuntime, [&] { iface.run(); }))
         return rc;
 
-    const std::filesystem::path prefix =
-        std::filesystem::path(outputPath) / "result";
+    // export_result 写文件到输出目录（序列化逻辑由 bellhop_core 负责）
+    const std::filesystem::path prefix = std::filesystem::path(outputDir) / "result";
     if (int rc = TryCall("export result", kPluginErrorAlgorithmOutput,
                          [&] { iface.export_result(prefix.string()); }))
         return rc;
 
-    // 根据入参中的运行模式确定输出文件后缀，不猜测、不回退
-    std::string suffix;
+    // 确定主结果文件路径
+    // export_result 不返回路径，需根据 RunType 推断——这是接口约束，不是业务逻辑
+    std::string resultPath;
     try {
         auto j = bhc_json::parse(payloadJson);
         const std::string runType = j.value("RunType", "Coherent");
         if (runType == "Ray") {
-            suffix = "_ray.txt";
+            resultPath = prefix.string() + "_ray.txt";
         } else if (runType == "EigenRay") {
-            suffix = "_eigenray.txt";
+            resultPath = prefix.string() + "_eigenray.txt";
         } else if (runType == "Arrivals") {
-            suffix = ".arr";
+            resultPath = prefix.string() + ".arr";
         } else if (runType == "Coherent" || runType == "Incoherent" || runType == "SemiCoherent") {
             bool outpres = j.value("is_outpres", false);
-            suffix = outpres ? "_PRe.txt" : "_tlt.txt";
+            resultPath = outpres ? prefix.string() + "_PRe.txt" : prefix.string() + "_tlt.txt";
         } else {
             std::cerr << "[BellhopPlugin] unknown RunType: " << runType << std::endl;
             return kPluginErrorAlgorithmInput;
@@ -79,10 +105,22 @@ int BellhopPlugin::RunBellhopCompute(const std::string& payloadJson,
         return kPluginErrorAlgorithmInput;
     }
 
-    outputPath = prefix.string() + suffix;
-    if (!std::filesystem::is_regular_file(outputPath)) {
-        std::cerr << "[BellhopPlugin] output file not found: " << outputPath << std::endl;
+    if (!std::filesystem::is_regular_file(resultPath)) {
+        std::cerr << "[BellhopPlugin] result file not found: " << resultPath << std::endl;
         return kPluginErrorAlgorithmOutput;
+    }
+
+    // 读取主结果文件
+    const size_t maxResultSize = static_cast<size_t>(m_manifest.maxResultSizeMb) * 1024 * 1024;
+    if (int rc = ReadFileContent(resultPath, maxResultSize, &resultContent))
+        return rc;
+
+    // 清理 export_result 生成的所有文件
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(outputDir, ec)) {
+        if (entry.is_regular_file(ec) && !ec) {
+            std::filesystem::remove(entry.path(), ec);
+        }
     }
 
     return kPluginErrorOk;
@@ -100,18 +138,6 @@ const PluginManifest& BellhopPlugin::GetManifest() const {
 }
 
 int BellhopPlugin::Initialize() {
-    m_baseOutputDir = m_manifest.outputDir.empty()
-                          ? (std::filesystem::path(m_manifest.packageDir) / "output").string()
-                          : m_manifest.outputDir;
-
-    std::error_code ec;
-    std::filesystem::create_directories(m_baseOutputDir, ec);
-    if (ec) {
-        std::cerr << "[BellhopPlugin] Initialize: failed to create output dir: "
-                  << m_baseOutputDir << " - " << ec.message() << std::endl;
-        return kPluginErrorAlgorithmRuntime;
-    }
-
     return kPluginErrorOk;
 }
 
@@ -139,12 +165,14 @@ int BellhopPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* result)
         return kPluginErrorMissingParam;
     }
 
-    // ctx.outputDir（Worker 下发）优先；为空时回退到 Initialize 设置的目录（Standalone 模式）
-    const std::string& outputDir = ctx.outputDir.empty() ? m_baseOutputDir : ctx.outputDir;
+    // ctx.outputDir（Worker 下发）优先；为空时使用临时目录
+    const std::string outputDir = ctx.outputDir.empty()
+        ? (std::filesystem::temp_directory_path() / "dcp_bellhop").string()
+        : ctx.outputDir;
+    std::filesystem::create_directories(outputDir);
 
-    std::string outputPath = outputDir;  // 输入：输出基础目录
-    const int rc = RunBellhopCompute(ctx.payloadJson, outputPath);
-    // outputPath 现在为结果文件完整路径
+    std::string resultContent;
+    const int rc = RunBellhopCompute(ctx.payloadJson, outputDir, resultContent);
     if (rc != kPluginErrorOk) {
         result->code = rc;
         result->message = "bellhop compute failed with code " + std::to_string(rc);
@@ -153,9 +181,7 @@ int BellhopPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* result)
 
     result->code = kPluginErrorOk;
     result->message = "ok";
-    result->resultType = "file_ref";
-    result->resultPath = outputPath;
-    result->resultFilename = std::filesystem::path(outputPath).filename().string();
+    result->result = std::move(resultContent);
     return kPluginErrorOk;
 }
 
@@ -164,25 +190,5 @@ bool BellhopPlugin::IsHealthy() const {
 }
 
 }  // namespace dcp
-
-// ===================================================================
-//  C ABI 工厂导出
-// ===================================================================
-//
-// DCP_EXPORT_PLUGIN 在 IPlugin.h 中定义，展开为：
-//
-//   extern "C" {
-//     IPlugin* DCPCreatePlugin(const PluginManifest* m) { return new BellhopPlugin(*m); }
-//     void    DCPDestroyPlugin(IPlugin* p)              { delete p; }
-//   }
-//
-// 框架加载流程：
-//   1. Worker/Standalone 从 plugin.yaml 解析 PluginManifest
-//   2. dlopen("libbellhop_plugin.so") → dlsym("DCPCreatePlugin")
-//   3. 调用 DCPCreatePlugin(&manifest) 创建实例，manifest 即 yaml 中声明的元信息
-//   4. 框架通过 IPlugin::GetManifest() 校验运行时与声明一致
-//   5. Execute() 执行算法 → 析构时调用 DCPDestroyPlugin
-//
-// 新增插件时只需将类名替换为新的 IPlugin 实现类即可。
 
 DCP_EXPORT_PLUGIN(BellhopPlugin)

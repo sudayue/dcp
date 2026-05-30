@@ -10,73 +10,12 @@
 
 #include "WorkerServiceImpl.h"
 
-#include <exception>
 #include <filesystem>
-#include <fstream>
 
 #include <brpc/closure_guard.h>
 #include "utils/log.h"
 
 namespace dcp {
-namespace {
-
-// 单个结果文件大小上限（32MB），防止 OOM
-constexpr size_t kMaxResultFileSize = 32 * 1024 * 1024;
-
-bool ReadResultFile(const std::filesystem::path& path, std::string* data) {
-    std::error_code ec;
-    auto fileSize = std::filesystem::file_size(path, ec);
-    if (ec || fileSize > kMaxResultFileSize) {
-        return false;
-    }
-    std::ifstream input(path, std::ios::binary);
-    if (!input.is_open()) {
-        return false;
-    }
-    try {
-        data->resize(static_cast<size_t>(fileSize));
-        input.read(data->data(), static_cast<std::streamsize>(fileSize));
-    } catch (const std::exception& ex) {
-        return false;
-    }
-    // 用 gcount 确认实际读取量，防止文件读取不完整
-    if (!input) {
-        return false;
-    }
-    const auto actualRead = static_cast<size_t>(input.gcount());
-    if (actualRead != static_cast<size_t>(fileSize)) {
-        data->resize(actualRead);
-    }
-    return true;
-}
-
-bool IsPathWithinDirectory(const std::filesystem::path& file,
-                           const std::filesystem::path& directory) {
-    auto fileIt = file.begin();
-    auto dirIt = directory.begin();
-    for (; dirIt != directory.end(); ++dirIt, ++fileIt) {
-        if (fileIt == file.end() || *fileIt != *dirIt) {
-            return false;
-        }
-    }
-    return true;
-}
-
-/**
- * @brief 异常安全地获取规范路径
- *
- * weakly_canonical 在路径不存在时可能抛异常，用 error_code 版本替代。
- */
-std::filesystem::path SafeCanonical(const std::filesystem::path& p) {
-    std::error_code ec;
-    auto result = std::filesystem::weakly_canonical(p, ec);
-    if (ec) {
-        return p;
-    }
-    return result;
-}
-
-}  // namespace
 
 /**
  * @brief 构造函数实现
@@ -102,11 +41,9 @@ WorkerServiceImpl::~WorkerServiceImpl() = default;
  * 1. 使用 ClosureGuard 确保 done 回调在方法返回时被调用
  * 2. 检查 PluginRuntime 是否已初始化
  * 3. 按 algorithm 查找插件，未找到返回 404
- * 4. 将 ExecuteJobRequest.payload(Any) 透传到 PluginExecuteRequest.payload(Any)
+ * 4. 将 ExecuteJobRequest.payload 透传到 PluginExecuteRequest
  * 5. 调用 PluginRuntime::Execute 获取 PluginExecuteResponse
- * 6. 从 PluginExecuteResponse.result(Any) 解包 AlgorithmResult
- * 7. 对 FILE_REF 类型读取文件内容，构造完整的 AlgorithmResult
- * 8. 将 AlgorithmResult 打包到 ExecuteJobResponse.result(Any)
+ * 6. 将 AlgorithmResult 透传到 ExecuteJobResponse
  *
  * @param controller RPC 控制器（未使用）
  * @param request 作业执行请求
@@ -170,51 +107,8 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
         return;
     }
 
-    // 根据结果类型处理
-    const auto& algoResult = execResponse.result();
-    switch (algoResult.result_type()) {
-        case dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF: {
-            if (algoResult.result_path().empty() || algoResult.result_filename().empty()) {
-                response->set_code(500);
-                response->set_message("plugin file result missing path or filename");
-                return;
-            }
-
-            const auto canonicalOutputDir = SafeCanonical(jobOutputDir);
-            const auto canonicalResultPath = SafeCanonical(algoResult.result_path());
-            std::error_code fileEc;
-            if (!IsPathWithinDirectory(canonicalResultPath, canonicalOutputDir) ||
-                !std::filesystem::is_regular_file(canonicalResultPath, fileEc) || fileEc) {
-                response->set_code(500);
-                response->set_message("plugin file result is outside allowed output dir");
-                return;
-            }
-            // 读取文件内容到 result_data
-            std::string fileData;
-            if (!ReadResultFile(canonicalResultPath, &fileData)) {
-                response->set_code(500);
-                response->set_message("failed to read plugin file result");
-                return;
-            }
-            // 构造含文件内容的 AlgorithmResult
-            auto* responseResult = response->mutable_result();
-            responseResult->set_result_type(dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_FILE_REF);
-            responseResult->set_result_filename(algoResult.result_filename());
-            responseResult->set_result_data(fileData);
-            break;
-        }
-        case dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_JSON:
-        case dcp::plugin::v1::AlgorithmResult::RESULT_TYPE_TEXT: {
-            // JSON/TEXT 结果直接透传
-            response->mutable_result()->CopyFrom(algoResult);
-            break;
-        }
-        default: {
-            response->set_code(500);
-            response->set_message("unsupported plugin result_type");
-            return;
-        }
-    }
+    // 结果直接透传
+    response->mutable_result()->CopyFrom(execResponse.result());
 
     response->set_code(0);
     response->set_message(execResponse.message().empty() ? "ok" : execResponse.message());
