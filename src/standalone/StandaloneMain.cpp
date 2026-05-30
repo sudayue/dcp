@@ -49,6 +49,7 @@ int main(int argc, char* argv[]) {
     dcp::StandaloneApp::Options options;
     options.port = appConfig.standalone.port;
     options.pluginDir = FLAGS_plugin_dir;
+    options.maxCompletedJobs = appConfig.standalone.maxCompletedJobs;
     options.loggingLevel = FLAGS_logging_level;
     options.loggingDir = FLAGS_logging_dir;
 

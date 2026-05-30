@@ -56,10 +56,12 @@ DEFINE_int32(channel_connect_timeout_ms, 3000, "Dispatch channel connect timeout
 DEFINE_int32(channel_timeout_ms, 120000, "Dispatch channel RPC timeout (ms)");
 DEFINE_int32(channel_max_retry, 3, "Dispatch channel max retry count");
 DEFINE_int32(calculate_timeout_ms, 120000, "Calculate sync wait timeout (ms)");
+// 默认值 100 须与 AppConfig.h::MasterConfig::maxCompletedJobs 保持一致
 DEFINE_int32(max_completed_jobs, 100, "Maximum completed jobs to keep in memory (0=unlimited)");
 
 // ==================== 构造/析构 ====================
 
+// 委托构造：使用 gflag 默认值构建 ChannelOptions
 MasterServiceImpl::MasterServiceImpl()
     : MasterServiceImpl(DispatchChannelOptions{
           FLAGS_channel_connect_timeout_ms,
@@ -81,6 +83,10 @@ void MasterServiceImpl::SetExecutor(std::unique_ptr<JobExecutor> executor) {
     if (m_jobDispatcher->GetExecutor()) {
         m_runMode = RunMode::kStandalone;
     }
+}
+
+void MasterServiceImpl::SetMaxCompletedJobs(size_t maxJobs) {
+    m_jobRuntime->SetMaxCompletedJobs(maxJobs);
 }
 
 bool MasterServiceImpl::Init() {

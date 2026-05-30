@@ -42,6 +42,16 @@ public:
 
     void SetExecutor(std::unique_ptr<JobExecutor> executor);
 
+    /**
+     * @brief 设置已完成作业最大缓存数
+     *
+     * 超出时自动淘汰最老的已完成作业。0 表示不限制。
+     * 必须在 Init() 之后调用（Init 会从 gflag 设置默认值）。
+     *
+     * @param maxJobs 最大缓存数
+     */
+    void SetMaxCompletedJobs(size_t maxJobs);
+
     bool IsLocalMode() const { return m_runMode == RunMode::kStandalone; }
     RunMode GetRunMode() const { return m_runMode; }
 

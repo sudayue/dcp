@@ -52,6 +52,9 @@ bool StandaloneApp::Start() {
         return false;
     }
 
+    // 应用 maxCompletedJobs 配置（覆盖 Init 从 gflag 设置的默认值）
+    m_masterService->SetMaxCompletedJobs(static_cast<size_t>(m_options.maxCompletedJobs));
+
     // 创建并启动 HTTP Server
     m_server = std::make_unique<brpc::Server>();
 

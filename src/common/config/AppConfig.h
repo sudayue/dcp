@@ -35,6 +35,7 @@ struct MasterConfig {
     std::string workersList = "./config/workers.list";
     ChannelConfig channel;
     int calculateTimeoutMs = 120000;
+    // 默认值 100 须与 MasterServiceImpl.cpp::FLAGS_max_completed_jobs 保持一致
     int maxCompletedJobs = 100;
 };
 
@@ -54,6 +55,7 @@ struct WorkerConfig {
  */
 struct StandaloneConfig {
     int port = 8710;
+    int maxCompletedJobs = 100;  ///< 已完成作业最大缓存数（0=不限）
 };
 
 /**

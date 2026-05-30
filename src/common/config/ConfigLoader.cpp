@@ -103,6 +103,8 @@ bool LoadAppConfig(const std::string& path, AppConfig* config, std::string* erro
     if (root["standalone"]) {
         auto s = root["standalone"];
         config->standalone.port = SafeGetInt(s, "port", config->standalone.port);
+        config->standalone.maxCompletedJobs = SafeGetInt(s, "max_completed_jobs",
+                                                         config->standalone.maxCompletedJobs);
     }
 
     // ========== 日志配置 ==========
