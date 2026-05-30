@@ -22,9 +22,6 @@
 /// 服务端口，默认 8710
 DEFINE_int32(port, 8710, "Standalone server port");
 
-/// 结果输出目录
-DEFINE_string(output_dir, "./outputs", "Output directory");
-
 /// 插件包目录（含 plugin.yaml 和 .so 的包根）
 DEFINE_string(plugin_dir, "./plugins", "Plugin package directory");
 
@@ -51,7 +48,6 @@ int main(int argc, char* argv[]) {
     // 步骤 3：构建 Options，YAML 提供默认值，gflags 覆盖
     dcp::StandaloneApp::Options options;
     options.port = appConfig.standalone.port;
-    options.outputDir = appConfig.standalone.outputDir;
     options.pluginDir = FLAGS_plugin_dir;
     options.loggingLevel = FLAGS_logging_level;
     options.loggingDir = FLAGS_logging_dir;
@@ -61,12 +57,6 @@ int main(int argc, char* argv[]) {
         google::CommandLineFlagInfo info = google::GetCommandLineFlagInfoOrDie("port");
         if (!info.is_default || info.default_value != "8710") {
             options.port = FLAGS_port;
-        }
-    }
-    {
-        google::CommandLineFlagInfo info = google::GetCommandLineFlagInfoOrDie("output_dir");
-        if (!info.is_default || info.default_value != "./outputs") {
-            options.outputDir = FLAGS_output_dir;
         }
     }
 

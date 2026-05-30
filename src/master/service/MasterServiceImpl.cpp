@@ -30,8 +30,7 @@ const char* kRestfulMapping =
     "/api/v1/jobs/calculate => Calculate, "
     "/api/v1/jobs/submit => SubmitJob, "
     "/api/v1/jobs/status => QueryJob, "
-    "/api/v1/algorithms => ListAlgorithms, "
-    "/api/v1/maintenance/cleanup => CleanupResults";
+    "/api/v1/algorithms => ListAlgorithms";
 
 namespace {
 
@@ -52,14 +51,12 @@ int ErrorCodeToHttpStatus(int code) {
 
 // ==================== gflags ====================
 
-DEFINE_string(master_output_dir, "./outputs", "Output directory for job results");
-DEFINE_int32(master_retention_hours, 24, "Result retention hours for cleanup");
 DEFINE_string(workers_list, "./config/workers.list", "Path to workers list file");
 DEFINE_int32(channel_connect_timeout_ms, 3000, "Dispatch channel connect timeout (ms)");
 DEFINE_int32(channel_timeout_ms, 120000, "Dispatch channel RPC timeout (ms)");
 DEFINE_int32(channel_max_retry, 3, "Dispatch channel max retry count");
 DEFINE_int32(calculate_timeout_ms, 120000, "Calculate sync wait timeout (ms)");
-DEFINE_int32(max_completed_jobs, 1000, "Maximum completed jobs to keep in memory (0=unlimited)");
+DEFINE_int32(max_completed_jobs, 100, "Maximum completed jobs to keep in memory (0=unlimited)");
 
 // ==================== 构造/析构 ====================
 
@@ -69,15 +66,13 @@ MasterServiceImpl::MasterServiceImpl()
           FLAGS_channel_timeout_ms,
           FLAGS_channel_max_retry
       }) {
-    m_outputDir = FLAGS_master_output_dir;
 }
 
 MasterServiceImpl::MasterServiceImpl(const DispatchChannelOptions& channelOpts)
     : m_jobRuntime(std::make_unique<JobRuntime>()),
       m_workerRegistry(std::make_unique<FileWorkerRegistry>("")),
       m_jobDispatcher(std::make_unique<JobDispatcher>(m_jobRuntime.get())),
-      m_channelManager(std::make_unique<DispatchChannelManager>(channelOpts, m_workerRegistry.get())),
-      m_resultCleanup(FLAGS_master_output_dir, FLAGS_master_retention_hours) {
+      m_channelManager(std::make_unique<DispatchChannelManager>(channelOpts, m_workerRegistry.get())) {
     m_jobRuntime->SetWorkerRegistry(m_workerRegistry.get());
 }
 
@@ -86,11 +81,6 @@ void MasterServiceImpl::SetExecutor(std::unique_ptr<JobExecutor> executor) {
     if (m_jobDispatcher->GetExecutor()) {
         m_runMode = RunMode::kStandalone;
     }
-}
-
-void MasterServiceImpl::SetOutputDir(const std::string& outputDir) {
-    m_outputDir = outputDir;
-    m_jobDispatcher->SetOutputDir(outputDir);
 }
 
 bool MasterServiceImpl::Init() {
@@ -364,38 +354,6 @@ void MasterServiceImpl::Calculate(
 
     if (cntl->has_http_request() && response->code() != 0) {
         cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
-    }
-}
-
-void MasterServiceImpl::CleanupResults(
-    google::protobuf::RpcController* controller,
-    const dcp::v1::CleanupRequest* request,
-    dcp::v1::CleanupResponse* response,
-    google::protobuf::Closure* done) {
-
-    brpc::ClosureGuard doneGuard(done);
-
-    int retentionHours = request->retention_hours();
-    if (retentionHours <= 0)
-        retentionHours = 24;
-    m_resultCleanup.SetRetentionHours(retentionHours);
-
-    const int deletedCount = m_resultCleanup.Cleanup();
-    const uint64_t totalSize = m_resultCleanup.GetTotalSize();
-
-    m_jobRuntime->EvictCompletedJobs();
-
-    response->set_success(true);
-    response->set_deleted_count(deletedCount);
-    response->set_total_size_bytes(totalSize);
-    response->set_retention_hours(retentionHours);
-
-    brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
-    if (cntl->has_http_request()) {
-        const std::string* header = cntl->http_request().GetHeader("X-Request-Id");
-        if (header != nullptr && !header->empty()) {
-            response->set_request_id(*header);
-        }
     }
 }
 

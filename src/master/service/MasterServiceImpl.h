@@ -21,7 +21,6 @@
 #include "service/WorkerSchedulerApi.h"
 #include "service/DispatchChannelManager.h"
 #include "service/JobDispatcher.h"
-#include "ResultCleanup.h"
 #include "executor/JobExecutor.h"
 #include "service/FileWorkerRegistry.h"
 
@@ -42,7 +41,6 @@ public:
     ~MasterServiceImpl();
 
     void SetExecutor(std::unique_ptr<JobExecutor> executor);
-    void SetOutputDir(const std::string& outputDir);
 
     bool IsLocalMode() const { return m_runMode == RunMode::kStandalone; }
     RunMode GetRunMode() const { return m_runMode; }
@@ -68,12 +66,6 @@ public:
         google::protobuf::RpcController* controller,
         const dcp::v1::QueryJobRequest* request,
         dcp::v1::QueryJobResponse* response,
-        google::protobuf::Closure* done) override;
-
-    void CleanupResults(
-        google::protobuf::RpcController* controller,
-        const dcp::v1::CleanupRequest* request,
-        dcp::v1::CleanupResponse* response,
         google::protobuf::Closure* done) override;
 
     // ========== Worker 管理（南向 RPC）==========
@@ -116,8 +108,6 @@ private:
     std::unique_ptr<JobDispatcher> m_jobDispatcher;
     std::unique_ptr<DispatchChannelManager> m_channelManager;
     RunMode m_runMode = RunMode::kDistributed;
-    std::string m_outputDir;
-    ResultCleanup m_resultCleanup;
 };
 
 }  // namespace dcp

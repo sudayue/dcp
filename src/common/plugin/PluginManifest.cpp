@@ -99,11 +99,6 @@ bool ParseManifest(const std::filesystem::path& manifestPath,
             return false;
         }
     }
-    if (root["result_patterns"] && root["result_patterns"].IsSequence()) {
-        for (const auto& node : root["result_patterns"]) {
-            manifest->resultPatterns.push_back(node.as<std::string>());
-        }
-    }
     if (root["output_dir"]) {
         manifest->outputDir = root["output_dir"].as<std::string>();
     }

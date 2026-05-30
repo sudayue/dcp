@@ -142,7 +142,6 @@ TEST_F(LocalJobExecutorTest, Execute_Success) {
     req.set_request_id("job-1");
     req.set_algorithm("success-algo");
     req.set_payload_json("{}");
-    req.set_output_dir("/tmp");
 
     dcp::plugin::v1::PluginExecuteResponse resp;
     bool executed = executor_->Execute(&req, &resp);
@@ -158,7 +157,6 @@ TEST_F(LocalJobExecutorTest, Execute_AlgorithmFailure) {
     req.set_request_id("job-2");
     req.set_algorithm("fail-algo");
     req.set_payload_json("{}");
-    req.set_output_dir("/tmp");
 
     dcp::plugin::v1::PluginExecuteResponse resp;
     bool executed = executor_->Execute(&req, &resp);
@@ -172,7 +170,6 @@ TEST_F(LocalJobExecutorTest, Execute_UnknownAlgorithm) {
     req.set_request_id("job-3");
     req.set_algorithm("unknown-algo");
     req.set_payload_json("{}");
-    req.set_output_dir("/tmp");
 
     dcp::plugin::v1::PluginExecuteResponse resp;
     bool executed = executor_->Execute(&req, &resp);
@@ -191,7 +188,6 @@ TEST_F(LocalJobExecutorTest, Execute_NullRuntime) {
     req.set_request_id("job-4");
     req.set_algorithm("success-algo");
     req.set_payload_json("{}");
-    req.set_output_dir("/tmp");
 
     dcp::plugin::v1::PluginExecuteResponse resp;
     bool executed = nullExecutor.Execute(&req, &resp);
@@ -229,7 +225,6 @@ TEST_F(LocalJobExecutorTest, InterfaceContract) {
     req.set_request_id("job-5");
     req.set_algorithm("success-algo");
     req.set_payload_json("{}");
-    req.set_output_dir("/tmp");
 
     dcp::plugin::v1::PluginExecuteResponse resp;
     EXPECT_NO_THROW(executor->Execute(&req, &resp));

@@ -117,7 +117,7 @@ private:
     // Job 存储
     mutable bthread_rwlock_t m_jobRwMutex;
     std::unordered_map<std::string, JobRecord> m_jobMap;
-    size_t m_maxCompletedJobs = 1000;
+    size_t m_maxCompletedJobs = 100;
     std::deque<std::string> m_completedJobIds;
 
     // 作业完成通知

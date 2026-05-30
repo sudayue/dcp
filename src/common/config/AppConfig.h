@@ -32,12 +32,10 @@ struct ChannelConfig {
  */
 struct MasterConfig {
     int port = 8710;
-    std::string outputDir = "./outputs";
-    int retentionHours = 24;
     std::string workersList = "./config/workers.list";
     ChannelConfig channel;
     int calculateTimeoutMs = 120000;
-    int maxCompletedJobs = 1000;
+    int maxCompletedJobs = 100;
 };
 
 /**
@@ -46,8 +44,8 @@ struct MasterConfig {
 struct WorkerConfig {
     std::string masterAddress = "127.0.0.1:8710";
     std::string endpoint = "127.0.0.1:8720";
-    std::string outputDir = "./outputs";
     std::string pluginDir = "./plugins";
+    std::string pluginHostPath;  ///< PluginHost 可执行文件路径（library 模式插件需要）
     int maxConcurrency = 4;
 };
 
@@ -56,7 +54,6 @@ struct WorkerConfig {
  */
 struct StandaloneConfig {
     int port = 8710;
-    std::string outputDir = "./outputs";
 };
 
 /**

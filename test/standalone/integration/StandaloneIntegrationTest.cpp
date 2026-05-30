@@ -74,17 +74,6 @@ protected:
         AlgorithmRegistry::Instance().Register("slow-test", slowInfo);
     }
 
-    void SetUp() override {
-        outputDir_ = (std::filesystem::temp_directory_path() / "dcp_standalone_test").string();
-        std::filesystem::create_directories(outputDir_);
-    }
-
-    void TearDown() override {
-        std::error_code ec;
-        std::filesystem::remove_all(outputDir_, ec);
-    }
-
-    std::string outputDir_;
 };
 
 // ==================== 初始化测试 ====================
@@ -92,7 +81,6 @@ protected:
 TEST_F(StandaloneIntegrationTest, CreateApp_WithDefaultOptions) {
     StandaloneApp::Options options;
     options.port = 18800;
-    options.outputDir = outputDir_;
 
     StandaloneApp app(options);
     EXPECT_NO_THROW(app.Start());
@@ -102,7 +90,6 @@ TEST_F(StandaloneIntegrationTest, CreateApp_WithDefaultOptions) {
 TEST_F(StandaloneIntegrationTest, CreateApp_MultipleStartStop) {
     StandaloneApp::Options options;
     options.port = 18801;
-    options.outputDir = outputDir_;
 
     StandaloneApp app(options);
 
@@ -119,7 +106,6 @@ TEST_F(StandaloneIntegrationTest, CreateApp_MultipleStartStop) {
 TEST_F(StandaloneIntegrationTest, GetMasterService_NotNull) {
     StandaloneApp::Options options;
     options.port = 18802;
-    options.outputDir = outputDir_;
 
     StandaloneApp app(options);
     ASSERT_TRUE(app.Start());
@@ -134,7 +120,6 @@ TEST_F(StandaloneIntegrationTest, GetMasterService_NotNull) {
 TEST_F(StandaloneIntegrationTest, ListAlgorithms_ReturnsRegistered) {
     StandaloneApp::Options options;
     options.port = 18803;
-    options.outputDir = outputDir_;
 
     StandaloneApp app(options);
     ASSERT_TRUE(app.Start());
@@ -154,7 +139,6 @@ TEST_F(StandaloneIntegrationTest, ListAlgorithms_ReturnsRegistered) {
 TEST_F(StandaloneIntegrationTest, SubmitAndQueryJob) {
     StandaloneApp::Options options;
     options.port = 18804;
-    options.outputDir = outputDir_;
 
     StandaloneApp app(options);
     ASSERT_TRUE(app.Start());
@@ -187,7 +171,6 @@ TEST_F(StandaloneIntegrationTest, SubmitAndQueryJob) {
 TEST_F(StandaloneIntegrationTest, QueryJob_NotFound) {
     StandaloneApp::Options options;
     options.port = 18805;
-    options.outputDir = outputDir_;
 
     StandaloneApp app(options);
     ASSERT_TRUE(app.Start());
@@ -208,7 +191,6 @@ TEST_F(StandaloneIntegrationTest, QueryJob_NotFound) {
 TEST_F(StandaloneIntegrationTest, ConcurrentJobSubmission) {
     StandaloneApp::Options options;
     options.port = 18806;
-    options.outputDir = outputDir_;
 
     StandaloneApp app(options);
     ASSERT_TRUE(app.Start());
@@ -258,7 +240,6 @@ TEST_F(StandaloneIntegrationTest, ConcurrentJobSubmission) {
 TEST_F(StandaloneIntegrationTest, LocalMode_VerifyMode) {
     StandaloneApp::Options options;
     options.port = 18807;
-    options.outputDir = outputDir_;
 
     StandaloneApp app(options);
     ASSERT_TRUE(app.Start());
@@ -276,7 +257,6 @@ TEST_F(StandaloneIntegrationTest, LocalMode_VerifyMode) {
 TEST_F(StandaloneIntegrationTest, MemoryLeak_MultipleStartStop) {
     StandaloneApp::Options options;
     options.port = 18808;
-    options.outputDir = outputDir_;
 
     // 多次启动停止，检测内存泄漏
     for (int i = 0; i < 5; ++i) {
@@ -303,7 +283,6 @@ TEST_F(StandaloneIntegrationTest, MemoryLeak_MultipleStartStop) {
 TEST_F(StandaloneIntegrationTest, InvalidAlgorithm_CreatesJob) {
     StandaloneApp::Options options;
     options.port = 18809;
-    options.outputDir = outputDir_;
 
     StandaloneApp app(options);
     ASSERT_TRUE(app.Start());

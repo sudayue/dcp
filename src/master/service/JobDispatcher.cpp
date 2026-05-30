@@ -45,7 +45,6 @@ void JobDispatcher::DispatchAsync(const std::string& jobId,
     ctx->jobId = jobId;
     ctx->payloadJson = payloadJson;
     ctx->algorithm = algorithm;
-    ctx->outputDir = m_outputDir;
     ctx->self = this;
 
     bthread_t tid;
@@ -74,7 +73,6 @@ void* JobDispatcher::JobRoutine(void* arg) {
     dcp::plugin::v1::PluginExecuteRequest execRequest;
     execRequest.set_request_id(ctx->jobId);
     execRequest.set_algorithm(ctx->algorithm);
-    execRequest.set_output_dir(ctx->outputDir);
     execRequest.set_payload_json(ctx->payloadJson);
 
     dcp::plugin::v1::PluginExecuteResponse execResponse;

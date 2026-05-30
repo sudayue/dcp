@@ -10,8 +10,6 @@
 
 #include "WorkerServiceImpl.h"
 
-#include <filesystem>
-
 #include <brpc/closure_guard.h>
 #include "utils/log.h"
 
@@ -22,8 +20,8 @@ namespace dcp {
  *
  * 初始化成员变量，记录创建日志。
  */
-WorkerServiceImpl::WorkerServiceImpl(PluginRuntime* pluginRuntime, const std::string& outputDir)
-    : m_pluginRuntime(pluginRuntime), m_outputDir(outputDir) {
+WorkerServiceImpl::WorkerServiceImpl(PluginRuntime* pluginRuntime)
+    : m_pluginRuntime(pluginRuntime) {
     INFOLOG("WorkerServiceImpl created");
 }
 
@@ -74,21 +72,11 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
         return;
     }
 
-    const std::filesystem::path jobOutputDir = std::filesystem::path(m_outputDir) / request->job_id();
-    std::error_code ec;
-    std::filesystem::create_directories(jobOutputDir, ec);
-    if (ec) {
-        response->set_code(500);
-        response->set_message("failed to create output dir");
-        return;
-    }
-
     // 构造 PluginExecuteRequest：透传 payload_json 和上下文参数
     dcp::plugin::v1::PluginExecuteRequest execRequest;
     execRequest.set_request_id(request->job_id());
     execRequest.set_algorithm(algorithm);
     execRequest.set_payload_json(request->payload_json());
-    execRequest.set_output_dir(jobOutputDir.string());
 
     dcp::plugin::v1::PluginExecuteResponse execResponse;
     if (!m_pluginRuntime->Execute(&execRequest, &execResponse)) {

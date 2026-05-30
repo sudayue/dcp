@@ -28,9 +28,6 @@
 /// 最大并发作业数，默认 4
 DEFINE_int32(max_concurrency, 4, "Max concurrent jobs");
 
-DECLARE_string(output_dir);
-DECLARE_string(plugin_dir);
-
 namespace dcp {
 
 /**
@@ -40,28 +37,9 @@ WorkerApp::WorkerApp(const Options& options)
     : m_masterAddress(options.masterAddress),
       m_workerEndpoint(options.workerEndpoint),
       m_workerVersion(options.workerVersion),
-      m_outputDir(options.outputDir),
       m_pluginDir(options.pluginDir),
+      m_pluginHostPath(options.pluginHostPath),
       m_stopTimeoutMs(options.stopTimeoutMs),
-      m_pluginRuntime(),
-      m_schedulerClient(),
-      m_rpcServer(),
-      m_workerService() {
-}
-
-/**
- * @brief 构造函数（简化版）
- */
-WorkerApp::WorkerApp(
-    const std::string& masterAddress,
-    const std::string& workerEndpoint,
-    const std::string& workerVersion)
-    : m_masterAddress(masterAddress.empty() ? "127.0.0.1:8710" : masterAddress),
-      m_workerEndpoint(workerEndpoint.empty() ? "127.0.0.1:8720" : workerEndpoint),
-      m_workerVersion(workerVersion.empty() ? "v1" : workerVersion),
-      m_outputDir(FLAGS_output_dir.empty() ? "./outputs" : FLAGS_output_dir),
-      m_pluginDir(FLAGS_plugin_dir.empty() ? "./plugins" : FLAGS_plugin_dir),
-      m_stopTimeoutMs(5000),
       m_pluginRuntime(),
       m_schedulerClient(),
       m_rpcServer(),
@@ -71,6 +49,10 @@ WorkerApp::WorkerApp(
 bool WorkerApp::Start() {
     if (m_started) {
         return true;
+    }
+
+    if (!m_pluginHostPath.empty()) {
+        m_pluginRuntime.SetPluginHostPath(m_pluginHostPath);
     }
 
     if (!m_pluginRuntime.LoadFromDirectory(m_pluginDir)) {
@@ -96,7 +78,7 @@ bool WorkerApp::Start() {
     const int maxConcurrency = FLAGS_max_concurrency > 0 ? FLAGS_max_concurrency : 4;
 
     m_rpcServer.reset(new brpc::Server());
-    m_workerService.reset(new WorkerServiceImpl(&m_pluginRuntime, m_outputDir));
+    m_workerService.reset(new WorkerServiceImpl(&m_pluginRuntime));
 
     if (m_rpcServer->AddService(m_workerService.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("Failed to add service to RPC server");

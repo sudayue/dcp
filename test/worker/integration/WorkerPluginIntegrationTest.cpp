@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
 #include <string>
 
 #include "PluginRuntimeManager.h"
@@ -33,9 +32,7 @@ TEST(WorkerPluginIntegrationTest, WorkerServiceExecutesBellhopPluginSuccessfully
     }
     ASSERT_TRUE(runtime.LoadFromDirectory(GetPluginPackageDir()));
 
-    const auto outputDir = std::filesystem::temp_directory_path() / "dcp-worker-plugin-it";
-    std::filesystem::create_directories(outputDir);
-    WorkerServiceImpl service(&runtime, outputDir.string());
+    WorkerServiceImpl service(&runtime);
 
     dcp::v1::ExecuteJobRequest request;
     request.set_job_id("worker-plugin-success");

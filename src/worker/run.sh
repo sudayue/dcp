@@ -13,5 +13,4 @@ exec "${SCRIPT_DIR}/bin/dcp_worker" \
   "${DCP_MASTER_ENDPOINT:+--master_endpoint=${DCP_MASTER_ENDPOINT}}" \
   "${DCP_WORKER_ENDPOINT:+--worker_endpoint=${DCP_WORKER_ENDPOINT}}" \
   --plugin_dir="${SCRIPT_DIR}/plugins" \
-  --output_dir="${DCP_OUTPUT_DIR:-${SCRIPT_DIR}/../var/worker-output}" \
   "$@"

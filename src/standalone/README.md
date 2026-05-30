@@ -31,7 +31,7 @@ StandaloneApp
 dcp_standalone
 
 # 指定端口
-dcp_standalone --port=9000 --output_dir=/data/outputs
+dcp_standalone --port=9000
 ```
 
 ## 新增算法（单机模式）

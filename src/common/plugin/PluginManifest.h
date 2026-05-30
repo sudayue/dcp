@@ -39,8 +39,6 @@ struct PluginManifest {
     std::vector<std::string> algorithms;
     /** Execute 等 RPC 的默认超时（毫秒） */
     int defaultTimeoutMs = 30000;
-    /** 结果文件匹配模式（如 "bellhop_tl_*.json"、"*_tlt.txt"），供 ResultCleanup 使用 */
-    std::vector<std::string> resultPatterns;
     /** false 时 DiscoverPluginManifests 不加载该包 */
     bool enabled = true;
     /** 规范化后的插件包根目录绝对路径 */

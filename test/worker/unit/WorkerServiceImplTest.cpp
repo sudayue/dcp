@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 
-#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -66,7 +65,7 @@ public:
 
 TEST(WorkerServiceImplTest, ResultIsReturnedToCaller) {
     FakePluginRuntime runtime;
-    WorkerServiceImpl service(&runtime, std::filesystem::temp_directory_path().string());
+    WorkerServiceImpl service(&runtime);
 
     dcp::v1::ExecuteJobRequest request;
     request.set_job_id("job-text");
@@ -84,7 +83,7 @@ TEST(WorkerServiceImplTest, ResultIsReturnedToCaller) {
 
 TEST(WorkerServiceImplTest, BusinessErrorBecomesWorkerFailure) {
     FakePluginRuntime runtime;
-    WorkerServiceImpl service(&runtime, std::filesystem::temp_directory_path().string());
+    WorkerServiceImpl service(&runtime);
 
     dcp::v1::ExecuteJobRequest request;
     request.set_job_id("job-error");
@@ -100,7 +99,7 @@ TEST(WorkerServiceImplTest, BusinessErrorBecomesWorkerFailure) {
 
 TEST(WorkerServiceImplTest, TransportErrorBecomesWorkerFailure) {
     FakePluginRuntime runtime;
-    WorkerServiceImpl service(&runtime, std::filesystem::temp_directory_path().string());
+    WorkerServiceImpl service(&runtime);
 
     dcp::v1::ExecuteJobRequest request;
     request.set_job_id("job-transport");

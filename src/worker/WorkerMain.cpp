@@ -24,9 +24,6 @@ DEFINE_string(master_endpoint, "127.0.0.1:8710", "Master address");
 /// Worker 监听地址
 DEFINE_string(worker_endpoint, "127.0.0.1:8720", "Worker listen endpoint");
 
-/// 结果输出目录
-DEFINE_string(output_dir, "./outputs", "Output directory");
-
 /// 日志级别
 DEFINE_string(logging_level, "INFO", "Log level: INFO, WARNING, ERROR, FATAL");
 
@@ -35,6 +32,9 @@ DEFINE_string(logging_dir, "./logs", "Log directory");
 
 /// 算法插件包根目录
 DEFINE_string(plugin_dir, "./plugins", "Plugin package root directory");
+
+/// PluginHost 可执行文件路径（library 模式插件需要）
+DEFINE_string(plugin_host_path, "", "Path to dcp_PluginHost binary (required for library-mode plugins)");
 
 /// YAML 配置文件路径
 DEFINE_string(config, "config/dcp.yaml", "Path to YAML config file");
@@ -65,8 +65,8 @@ int main(int argc, char* argv[]) {
     options.masterAddress = appConfig.worker.masterAddress;
     options.workerEndpoint = appConfig.worker.endpoint;
     options.workerVersion = "v1";
-    options.outputDir = appConfig.worker.outputDir;
     options.pluginDir = appConfig.worker.pluginDir;
+    options.pluginHostPath = appConfig.worker.pluginHostPath;
 
     // gflags 覆盖（命令行 > flagfile > YAML）
     if (IsFlagUserSet("master_endpoint", "127.0.0.1:8710")) {
@@ -75,11 +75,11 @@ int main(int argc, char* argv[]) {
     if (IsFlagUserSet("worker_endpoint", "127.0.0.1:8720")) {
         options.workerEndpoint = FLAGS_worker_endpoint;
     }
-    if (IsFlagUserSet("output_dir", "./outputs")) {
-        options.outputDir = FLAGS_output_dir;
-    }
     if (IsFlagUserSet("plugin_dir", "./plugins")) {
         options.pluginDir = FLAGS_plugin_dir;
+    }
+    if (IsFlagUserSet("plugin_host_path", "")) {
+        options.pluginHostPath = FLAGS_plugin_host_path;
     }
 
     options.loggingLevel = FLAGS_logging_level;

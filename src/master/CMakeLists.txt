@@ -3,7 +3,6 @@
 
 add_library(dcp_master_core STATIC
     MasterApp.cpp
-    ResultCleanup.cpp
     Metrics.cpp
     service/MasterServiceImpl.cpp
     service/JobDispatcher.cpp

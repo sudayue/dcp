@@ -4,7 +4,7 @@ syntax = "proto3";
 //
 // Worker 侧由 PluginRuntimeManager 建立 Channel；插件可执行文件实现 PluginRuntimeService。
 // Handshake 返回的 plugin_id、algorithms 须与插件包 plugin.yaml 及 manifest 解析结果一致；
-// Execute 的 payload_json、algorithm、output_dir 由 Worker 从 Master 任务透传。
+// Execute 的 payload_json、algorithm 由 Worker 从 Master 任务透传。
 // 请求载荷统一使用 string（JSON 原文），响应统一使用 AlgorithmResult，消除 Any 包裹开销。
 
 package dcp.plugin.v1;
@@ -41,7 +41,6 @@ message PluginExecuteRequest {
     string algorithm = 2;
     string payload_json = 3;   ///< 算法载荷（JSON 原文）
     int32 timeout_ms = 4;
-    string output_dir = 5;
 }
 
 message PluginExecuteResponse {

@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
 #include <string>
 
 #include "PluginRuntimeManager.h"
@@ -46,8 +45,6 @@ TEST(PluginRuntimeManagerTest, ExecuteReturnsBusinessErrorOnInvalidPayload) {
     req.set_request_id("job-invalid");
     req.set_algorithm("bellhop-tl");
     req.set_payload_json("{}");
-    const auto outputDir = (std::filesystem::temp_directory_path() / "dcp-plugin-runtime-invalid").string();
-    req.set_output_dir(outputDir);
 
     dcp::plugin::v1::PluginExecuteResponse resp;
     ASSERT_TRUE(manager.Execute(&req, &resp));
@@ -72,9 +69,6 @@ TEST(PluginRuntimeManagerTest, ExecuteReturnsResultDataOnSuccess) {
     req.set_request_id("job-success");
     req.set_algorithm("bellhop-tl");
     req.set_payload_json(payload);
-    const auto outputDir = std::filesystem::temp_directory_path() / "dcp-plugin-runtime-success";
-    std::filesystem::create_directories(outputDir);
-    req.set_output_dir(outputDir.string());
 
     dcp::plugin::v1::PluginExecuteResponse resp;
     ASSERT_TRUE(manager.Execute(&req, &resp));

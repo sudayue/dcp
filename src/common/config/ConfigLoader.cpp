@@ -72,8 +72,6 @@ bool LoadAppConfig(const std::string& path, AppConfig* config, std::string* erro
     if (root["master"]) {
         auto m = root["master"];
         config->master.port = SafeGetInt(m, "port", config->master.port);
-        config->master.outputDir = SafeGetString(m, "output_dir", config->master.outputDir);
-        config->master.retentionHours = SafeGetInt(m, "retention_hours", config->master.retentionHours);
         config->master.workersList = SafeGetString(m, "workers_list", config->master.workersList);
         config->master.calculateTimeoutMs = SafeGetInt(m, "calculate_timeout_ms",
                                                        config->master.calculateTimeoutMs);
@@ -96,8 +94,8 @@ bool LoadAppConfig(const std::string& path, AppConfig* config, std::string* erro
         auto w = root["worker"];
         config->worker.masterAddress = SafeGetString(w, "master_address", config->worker.masterAddress);
         config->worker.endpoint = SafeGetString(w, "endpoint", config->worker.endpoint);
-        config->worker.outputDir = SafeGetString(w, "output_dir", config->worker.outputDir);
         config->worker.pluginDir = SafeGetString(w, "plugin_dir", config->worker.pluginDir);
+        config->worker.pluginHostPath = SafeGetString(w, "plugin_host_path", config->worker.pluginHostPath);
         config->worker.maxConcurrency = SafeGetInt(w, "max_concurrency", config->worker.maxConcurrency);
     }
 
@@ -105,7 +103,6 @@ bool LoadAppConfig(const std::string& path, AppConfig* config, std::string* erro
     if (root["standalone"]) {
         auto s = root["standalone"];
         config->standalone.port = SafeGetInt(s, "port", config->standalone.port);
-        config->standalone.outputDir = SafeGetString(s, "output_dir", config->standalone.outputDir);
     }
 
     // ========== 日志配置 ==========

@@ -79,6 +79,7 @@ fi
 MASTER_BIN="${BUILD_DIR}/src/master/dcp_master"
 WORKER_BIN="${BUILD_DIR}/src/worker/dcp_worker"
 PLUGIN_DIR="${BUILD_DIR}/plugins"
+PLUGIN_HOST="${BUILD_DIR}/bin/dcp_PluginHost"
 
 # ==================== 辅助函数 ====================
 
@@ -218,9 +219,7 @@ wait_http_ready() {
 
 start_master() {
     local master_log="${RUNTIME_ROOT}/master.log"
-    local master_output_dir="${RUNTIME_ROOT}/master-output"
     local workers_list="${RUNTIME_ROOT}/workers.list"
-    mkdir -p "${master_output_dir}"
     : > "${workers_list}"
 
     (
@@ -228,7 +227,6 @@ start_master() {
         "${MASTER_BIN}" \
             --flagfile="${ROOT_DIR}/config/master.conf" \
             --port="${MASTER_PORT}" \
-            --master_output_dir="${master_output_dir}" \
             --workers_list="${workers_list}" \
             --logging_dir="${RUNTIME_ROOT}/logs"
     ) > "${master_log}" 2>&1 &
@@ -243,8 +241,6 @@ start_master() {
 
 start_worker() {
     local worker_log="${RUNTIME_ROOT}/worker.log"
-    local worker_output_dir="${RUNTIME_ROOT}/worker-output"
-    mkdir -p "${worker_output_dir}"
 
     (
         cd "${ROOT_DIR}"
@@ -253,7 +249,7 @@ start_worker() {
             --master_endpoint="127.0.0.1:${MASTER_PORT}" \
             --worker_endpoint="127.0.0.1:${WORKER_PORT}" \
             --plugin_dir="${PLUGIN_DIR}" \
-            --output_dir="${worker_output_dir}" \
+            --plugin_host_path="${PLUGIN_HOST}" \
             --logging_dir="${RUNTIME_ROOT}/logs"
     ) > "${worker_log}" 2>&1 &
     WORKER_PID=$!
@@ -346,14 +342,6 @@ print(json.dumps({'algorithm': 'bellhop-tl', 'input_payload': sys.argv[1]}))
         fi
         sleep 0.2
     done
-
-    # 5. 清理
-    local cleanup_resp
-    cleanup_resp="$(curl -s -w '\n%{http_code}' \
-        -X POST "http://127.0.0.1:${MASTER_PORT}/api/v1/maintenance/cleanup" \
-        -H 'Content-Type: application/json' \
-        -d '{}')"
-    assert_http_ok "${cleanup_resp}"
 }
 
 main() {
@@ -362,7 +350,7 @@ main() {
     require_file "${MASTER_BIN}"
     require_file "${WORKER_BIN}"
     require_file "${PLUGIN_DIR}/bellhop/plugin.yaml"
-    require_file "${PLUGIN_DIR}/bellhop/bin/dcp_plugin_bellhop"
+    require_file "${PLUGIN_HOST}"
 
     setup_library_path
     allocate_runtime_root

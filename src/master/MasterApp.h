@@ -19,7 +19,6 @@
  * HTTP 请求路径到服务方法的映射：
  * - POST /api/v1/jobs/submit -> SubmitJob（algorithm 在 Body 中指定）
  * - GET/POST /api/v1/jobs/status -> QueryJob (job_id via query or body)
- * - POST /api/v1/maintenance/cleanup -> CleanupResults
  *
  * @see dcp::MasterServiceImpl
  */

@@ -16,18 +16,6 @@ option cc_generic_services = true;
 import "proto/plugin_runtime.proto";
 
 
-message CleanupRequest {
-    int32 retention_hours = 1 [json_name = "retention_hours"];
-}
-
-message CleanupResponse {
-    bool success = 1;
-    int32 deleted_count = 2;
-    uint64 total_size_bytes = 3;
-    int32 retention_hours = 4;
-    string request_id = 5;
-}
-
 // ==================== 内部 RPC 消息 ====================
 
 message SubmitJobRequest {

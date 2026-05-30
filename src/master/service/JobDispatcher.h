@@ -37,8 +37,6 @@ public:
     void SetExecutor(std::unique_ptr<JobExecutor> executor);
     JobExecutor* GetExecutor() const { return m_executor.get(); }
 
-    void SetOutputDir(const std::string& outputDir) { m_outputDir = outputDir; }
-
     /**
      * @brief 异步分发作业
      *
@@ -57,7 +55,6 @@ private:
         std::string jobId;
         std::string payloadJson;
         std::string algorithm;
-        std::string outputDir;
         JobDispatcher* self;
     };
 
@@ -65,7 +62,6 @@ private:
 
     std::unique_ptr<JobExecutor> m_executor;
     JobRuntime* m_jobRuntime;
-    std::string m_outputDir;
     std::atomic<int> m_runningBthreads{0};
 };
 

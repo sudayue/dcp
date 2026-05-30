@@ -72,7 +72,6 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
     ctx.algorithm = request->algorithm();
     ctx.payloadJson = request->payload_json();
     ctx.timeoutMs = request->timeout_ms();
-    ctx.outputDir = request->output_dir();
 
     ExecutionResult execResult;
     const int rc = m_plugin->Execute(ctx, &execResult);

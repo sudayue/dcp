@@ -46,14 +46,12 @@ public:
      */
     struct Options {
         int port;               ///< HTTP 服务端口
-        std::string outputDir;  ///< 结果输出目录
         std::string pluginDir;  ///< 插件包目录（含 plugin.yaml 和 .so 的包根）
         std::string loggingLevel;    ///< 日志级别
         std::string loggingDir;    ///< 日志目录
 
         Options()
             : port(8710)
-            , outputDir("./outputs")
             , pluginDir("./plugins")
             , loggingLevel("INFO")
             , loggingDir("./logs") {}

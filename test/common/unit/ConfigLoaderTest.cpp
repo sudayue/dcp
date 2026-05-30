@@ -39,8 +39,6 @@ TEST_F(ConfigLoaderTest, LoadFullConfig) {
     std::string yaml = R"(
 master:
   port: 9000
-  output_dir: "/tmp/outputs"
-  retention_hours: 48
   workers_list: "/etc/dcp/workers.list"
   channel:
     connect_timeout_ms: 5000
@@ -51,12 +49,11 @@ master:
 worker:
   master_address: "10.0.0.1:8710"
   endpoint: "10.0.0.2:8720"
-  output_dir: "/data/outputs"
   plugin_dir: "/opt/dcp/plugins"
+  plugin_host_path: "/usr/local/bin/dcp_PluginHost"
   max_concurrency: 8
 standalone:
   port: 8080
-  output_dir: "/var/dcp/standalone"
 logging:
   level: "WARNING"
   dir: "/var/log/dcp"
@@ -69,8 +66,6 @@ logging:
 
     // Master
     EXPECT_EQ(config.master.port, 9000);
-    EXPECT_EQ(config.master.outputDir, "/tmp/outputs");
-    EXPECT_EQ(config.master.retentionHours, 48);
     EXPECT_EQ(config.master.workersList, "/etc/dcp/workers.list");
     EXPECT_EQ(config.master.channel.connectTimeoutMs, 5000);
     EXPECT_EQ(config.master.channel.timeoutMs, 60000);
@@ -81,13 +76,12 @@ logging:
     // Worker
     EXPECT_EQ(config.worker.masterAddress, "10.0.0.1:8710");
     EXPECT_EQ(config.worker.endpoint, "10.0.0.2:8720");
-    EXPECT_EQ(config.worker.outputDir, "/data/outputs");
     EXPECT_EQ(config.worker.pluginDir, "/opt/dcp/plugins");
+    EXPECT_EQ(config.worker.pluginHostPath, "/usr/local/bin/dcp_PluginHost");
     EXPECT_EQ(config.worker.maxConcurrency, 8);
 
     // Standalone
     EXPECT_EQ(config.standalone.port, 8080);
-    EXPECT_EQ(config.standalone.outputDir, "/var/dcp/standalone");
 
     // Logging
     EXPECT_EQ(config.logging.level, "WARNING");
@@ -109,8 +103,6 @@ master:
     EXPECT_EQ(config.master.port, 9999);
 
     // Defaults
-    EXPECT_EQ(config.master.outputDir, "./outputs");
-    EXPECT_EQ(config.master.retentionHours, 24);
     EXPECT_EQ(config.master.channel.connectTimeoutMs, 3000);
     EXPECT_EQ(config.worker.masterAddress, "127.0.0.1:8710");
     EXPECT_EQ(config.standalone.port, 8710);

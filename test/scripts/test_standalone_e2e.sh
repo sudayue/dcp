@@ -209,7 +209,6 @@ start_standalone() {
         "${STANDALONE_BIN}" \
             --flagfile="${ROOT_DIR}/config/standalone.conf" \
             --port="${STANDALONE_PORT}" \
-            --output_dir="${RUNTIME_ROOT}/outputs" \
             --logging_dir="${RUNTIME_ROOT}/logs"
     ) > "${standalone_log}" 2>&1 &
     STANDALONE_PID=$!
@@ -304,15 +303,6 @@ print(json.dumps({'algorithm': 'bellhop-tl', 'input_payload': sys.argv[1]}))
         exit 1
     fi
     echo "[OK] 作业执行成功: ${JOB_ID}"
-
-    # 5. 清理
-    local cleanup_resp
-    cleanup_resp="$(curl -s -w '\n%{http_code}' \
-        -X POST "${base_url}/api/v1/maintenance/cleanup" \
-        -H 'Content-Type: application/json' \
-        -d '{}')"
-    assert_http_ok "${cleanup_resp}"
-    echo "[OK] 清理完成"
 }
 
 main() {

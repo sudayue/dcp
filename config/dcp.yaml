@@ -9,15 +9,13 @@
 # ---------------------------------------------------------------------------
 master:
   port: 8710
-  output_dir: "./outputs"
-  retention_hours: 24
   workers_list: "./config/workers.list"
   channel:
     connect_timeout_ms: 3000
     timeout_ms: 120000
     max_retry: 3
   calculate_timeout_ms: 120000
-  max_completed_jobs: 1000
+  max_completed_jobs: 100
 
 # ---------------------------------------------------------------------------
 # Worker 进程配置
@@ -25,8 +23,8 @@ master:
 worker:
   master_address: "127.0.0.1:8710"
   endpoint: "127.0.0.1:8720"
-  output_dir: "./outputs"
   plugin_dir: "./plugins"
+  # plugin_host_path: ""  # PluginHost 可执行文件路径（library 模式插件需要）
   max_concurrency: 4
 
 # ---------------------------------------------------------------------------
@@ -34,7 +32,6 @@ worker:
 # ---------------------------------------------------------------------------
 standalone:
   port: 8710
-  output_dir: "./outputs"
 
 # ---------------------------------------------------------------------------
 # 日志配置（所有进程共用）

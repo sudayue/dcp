@@ -110,11 +110,7 @@ protected:
     }
 
     void SetUp() override {
-        outputDir_ = (std::filesystem::temp_directory_path() / "dcp_e2e_test").string();
-        std::filesystem::create_directories(outputDir_);
-
         options_.port = 18900;
-        options_.outputDir = outputDir_;
 
         app_ = std::make_unique<StandaloneApp>(options_);
         ASSERT_TRUE(app_->Start());
@@ -128,12 +124,8 @@ protected:
     void TearDown() override {
         app_->Stop();
         app_.reset();
-
-        std::error_code ec;
-        std::filesystem::remove_all(outputDir_, ec);
     }
 
-    std::string outputDir_;
     StandaloneApp::Options options_;
     std::unique_ptr<StandaloneApp> app_;
     std::string baseUrl_;

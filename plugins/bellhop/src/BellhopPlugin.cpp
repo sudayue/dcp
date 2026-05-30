@@ -12,6 +12,7 @@
 
 #include "BellhopPlugin.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -165,10 +166,21 @@ int BellhopPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* result)
         return kPluginErrorMissingParam;
     }
 
-    // ctx.outputDir（Worker 下发）优先；为空时使用临时目录
-    const std::string outputDir = ctx.outputDir.empty()
+    // 校验 requestId 合法性，防止路径穿越
+    if (ctx.requestId.empty() ||
+        ctx.requestId.find("..") != std::string::npos ||
+        !std::all_of(ctx.requestId.begin(), ctx.requestId.end(),
+                     [](char c) { return std::isalnum(c) || c == '-' || c == '_'; })) {
+        result->code = kPluginErrorMissingParam;
+        result->message = "invalid request_id: must be alphanumeric with - or _";
+        return kPluginErrorMissingParam;
+    }
+
+    // 使用插件配置的输出目录 + requestId 隔离每任务目录
+    const std::string baseDir = m_manifest.outputDir.empty()
         ? (std::filesystem::temp_directory_path() / "dcp_bellhop").string()
-        : ctx.outputDir;
+        : m_manifest.outputDir;
+    const std::string outputDir = (std::filesystem::path(baseDir) / ctx.requestId).string();
     std::filesystem::create_directories(outputDir);
 
     std::string resultContent;

@@ -66,8 +66,8 @@ public:
         std::string masterAddress;    ///< Master 南向地址，格式 "ip:port"，默认 "127.0.0.1:8710"
         std::string workerEndpoint;   ///< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
         std::string workerVersion;    ///< Worker 版本号，默认 "v1"
-        std::string outputDir;        ///< 结果文件输出目录，默认 "./outputs"
         std::string pluginDir;        ///< 算法插件目录，默认 "./plugins"
+        std::string pluginHostPath;   ///< PluginHost 可执行文件路径（library 模式插件需要）
         std::string loggingLevel;     ///< 日志级别，默认 "INFO"
         std::string loggingDir;       ///< 日志输出目录，默认 "./logs"
         uint32_t stopTimeoutMs;       ///< 停止超时时间（毫秒），默认 5000
@@ -81,7 +81,6 @@ public:
             : masterAddress("127.0.0.1:8710"),
               workerEndpoint("127.0.0.1:8720"),
               workerVersion("v1"),
-              outputDir("./outputs"),
               pluginDir("./plugins"),
               loggingLevel("INFO"),
               loggingDir("./logs"),
@@ -97,21 +96,6 @@ public:
      * @param options 配置选项
      */
     explicit WorkerApp(const Options& options);
-
-    /**
-     * @brief 构造函数（简化版）
-     *
-     * 使用简化的参数列表创建 WorkerApp 实例。
-     * 其他参数使用默认值。
-     *
-     * @param masterAddress Master 南向地址，如 "127.0.0.1:8710"
-     * @param workerEndpoint Worker 自身 endpoint（唯一标识，格式：IP:PORT）
-     * @param workerVersion Worker 版本号
-     */
-    WorkerApp(
-        const std::string& masterAddress = "",
-        const std::string& workerEndpoint = "",
-        const std::string& workerVersion = "");
 
     /**
      * @brief 启动 Worker 并完成注册
@@ -153,8 +137,8 @@ private:
     std::string m_masterAddress;                     ///< Master 地址
     std::string m_workerEndpoint;                    ///< Worker endpoint
     std::string m_workerVersion;                     ///< Worker 版本号
-    std::string m_outputDir;                         ///< 结果输出目录，传递给算法适配器
     std::string m_pluginDir;                         ///< 算法插件目录
+    std::string m_pluginHostPath;                    ///< PluginHost 可执行文件路径
     uint32_t m_stopTimeoutMs;                       ///< 停止超时（毫秒）
 
     PluginRuntimeManager m_pluginRuntime;            ///< 算法插件运行时管理器

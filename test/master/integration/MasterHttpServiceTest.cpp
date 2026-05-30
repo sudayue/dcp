@@ -233,34 +233,6 @@ TEST(MasterHttpServiceTest, ListAlgorithms_Get) {
     app.Stop();
 }
 
-// ==================== CleanupResults tests ====================
-
-TEST(MasterHttpServiceTest, CleanupResults_Post) {
-    const int port = dcp::AllocateLoopbackPort();
-    if (port <= 0) GTEST_SKIP();
-
-    dcp::MasterApp app(port, kTestChannelOpts);
-    ASSERT_TRUE(app.Start());
-
-    brpc::Channel ch;
-    brpc::ChannelOptions opts;
-    opts.protocol = "http";
-    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
-
-    brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/v1/maintenance/cleanup";
-    cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
-    cntl.http_request().set_content_type("application/json");
-    cntl.request_attachment().append("{}");
-    ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
-    ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
-
-    const std::string body = cntl.response_attachment().to_string();
-    EXPECT_NE(body.find("success"), std::string::npos);
-
-    app.Stop();
-}
-
 // ==================== HTTP error mapping ====================
 
 TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidMethod) {

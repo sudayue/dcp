@@ -42,9 +42,6 @@ bool StandaloneApp::Start() {
     // 创建 MasterServiceImpl
     m_masterService = std::make_unique<MasterServiceImpl>();
 
-    // 设置输出目录
-    m_masterService->SetOutputDir(m_options.outputDir);
-
     // 创建并注入本地执行器
     auto executor = std::make_unique<LocalJobExecutor>(m_runtime.get());
     m_masterService->SetExecutor(std::move(executor));

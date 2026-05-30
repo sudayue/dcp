@@ -16,7 +16,6 @@ service MasterHttpService {
     rpc SubmitJob(SubmitJobRequest) returns (SubmitJobResponse);
     rpc Calculate(CalculateRequest) returns (CalculateResponse);
     rpc QueryJob(QueryJobRequest) returns (QueryJobResponse);
-    rpc CleanupResults(CleanupRequest) returns (CleanupResponse);
 
     // ========== Worker 管理（南向 RPC）==========
     rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);

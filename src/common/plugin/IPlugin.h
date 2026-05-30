@@ -32,8 +32,6 @@ struct ExecutionContext {
     std::string payloadJson;
     /** 超时时间（毫秒），0 表示使用默认值 */
     int timeoutMs = 0;
-    /** 输出目录绝对路径 */
-    std::string outputDir;
 };
 
 /**

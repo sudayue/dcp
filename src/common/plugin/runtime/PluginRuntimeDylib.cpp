@@ -149,7 +149,6 @@ bool PluginRuntimeDylib::Execute(const google::protobuf::Message* request,
         ctx.algorithm = pluginReq->algorithm();
         ctx.payloadJson = pluginReq->payload_json();
         ctx.timeoutMs = pluginReq->timeout_ms();
-        ctx.outputDir = pluginReq->output_dir();
 
         ExecutionResult execResult;
         const int rc = loaded->plugin->Execute(ctx, &execResult);

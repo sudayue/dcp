@@ -99,17 +99,6 @@ protected:
         AlgorithmRegistry::Instance().Register("heavy-test", heavyInfo);
     }
 
-    void SetUp() override {
-        outputDir_ = (std::filesystem::temp_directory_path() / "dcp_system_test").string();
-        std::filesystem::create_directories(outputDir_);
-    }
-
-    void TearDown() override {
-        std::error_code ec;
-        std::filesystem::remove_all(outputDir_, ec);
-    }
-
-    std::string outputDir_;
 };
 
 // ==================== 性能基准测试 ====================
@@ -117,7 +106,6 @@ protected:
 TEST_F(StandaloneSystemTest, Performance_Latency) {
     StandaloneApp::Options options;
     options.port = 19010;
-    options.outputDir = outputDir_;
 
     StandaloneApp app(options);
     ASSERT_TRUE(app.Start());
@@ -161,7 +149,6 @@ TEST_F(StandaloneSystemTest, Performance_Latency) {
 TEST_F(StandaloneSystemTest, Performance_Throughput) {
     StandaloneApp::Options options;
     options.port = 19011;
-    options.outputDir = outputDir_;
 
     StandaloneApp app(options);
     ASSERT_TRUE(app.Start());
@@ -194,7 +181,6 @@ TEST_F(StandaloneSystemTest, Performance_Throughput) {
 TEST_F(StandaloneSystemTest, Stress_HighConcurrency) {
     StandaloneApp::Options options;
     options.port = 19012;
-    options.outputDir = outputDir_;
 
     StandaloneApp app(options);
     ASSERT_TRUE(app.Start());
@@ -249,7 +235,6 @@ TEST_F(StandaloneSystemTest, Stress_HighConcurrency) {
 TEST_F(StandaloneSystemTest, Memory_ManyJobs) {
     StandaloneApp::Options options;
     options.port = 19013;
-    options.outputDir = outputDir_;
 
     StandaloneApp app(options);
     ASSERT_TRUE(app.Start());
@@ -270,7 +255,7 @@ TEST_F(StandaloneSystemTest, Memory_ManyJobs) {
     // 等待执行
     std::this_thread::sleep_for(std::chrono::seconds(2));
 
-    // 验证淘汰机制：max_completed_jobs=1000 时，只保留最近完成的作业
+    // 验证淘汰机制：max_completed_jobs=100（默认值）时，只保留最近完成的作业
     int querySuccess = 0;
     for (const auto& jobId : jobIds) {
         dcp::v1::QueryJobResponse resp;
@@ -283,8 +268,8 @@ TEST_F(StandaloneSystemTest, Memory_ManyJobs) {
     std::cout << "[MEMORY] " << kNumJobs << " jobs stored, "
               << querySuccess << " queries successful" << std::endl;
 
-    // 淘汰机制确保至少保留 1000（max_completed_jobs 默认值）个最近完成的作业
-    EXPECT_GE(querySuccess, 1000);
+    // 淘汰机制确保至少保留 max_completed_jobs（默认 100）个最近完成的作业
+    EXPECT_GE(querySuccess, 100);
 
     app.Stop();
 }
@@ -294,7 +279,6 @@ TEST_F(StandaloneSystemTest, Memory_ManyJobs) {
 TEST_F(StandaloneSystemTest, Stability_LongRunning) {
     StandaloneApp::Options options;
     options.port = 19014;
-    options.outputDir = outputDir_;
 
     StandaloneApp app(options);
     ASSERT_TRUE(app.Start());
@@ -337,7 +321,6 @@ TEST_F(StandaloneSystemTest, ResourceCleanup_AfterStop) {
     {
         StandaloneApp::Options options;
         options.port = 19015;
-        options.outputDir = outputDir_;
 
         StandaloneApp app(options);
         ASSERT_TRUE(app.Start());
@@ -367,7 +350,6 @@ TEST_F(StandaloneSystemTest, ResourceCleanup_AfterStop) {
 TEST_F(StandaloneSystemTest, MixedLoad_DifferentAlgorithms) {
     StandaloneApp::Options options;
     options.port = 19016;
-    options.outputDir = outputDir_;
 
     StandaloneApp app(options);
     ASSERT_TRUE(app.Start());
@@ -431,7 +413,6 @@ TEST_F(StandaloneSystemTest, MixedLoad_DifferentAlgorithms) {
 TEST_F(StandaloneSystemTest, JobRuntime_MemoryEfficiency) {
     StandaloneApp::Options options;
     options.port = 19017;
-    options.outputDir = outputDir_;
 
     StandaloneApp app(options);
     ASSERT_TRUE(app.Start());

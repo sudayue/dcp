@@ -130,7 +130,6 @@ TEST_F(AlgorithmRegistryTest, ExecuteFunction_Works) {
 
     dcp::plugin::v1::PluginExecuteRequest req;
     req.set_payload_json("{}");
-    req.set_output_dir("/tmp");
     dcp::plugin::v1::PluginExecuteResponse resp;
     int result = retrieved->execute(&req, &resp);
     EXPECT_EQ(result, 0);
