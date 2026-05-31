@@ -66,24 +66,31 @@ void WriteValidationError(dcp::v1::JobResponse* response,
     }
 }
 
-// SyncResult：同步作业结果容器，shared_ptr 管理生命周期，回调与等待方可跨线程安全访问
+// SyncResult：同步作业结果容器。shared_ptr 管理生命周期，回调与等待方可跨线程安全访问。
 struct SyncResult {
-    bthread_mutex_t mutex;
-    bthread_cond_t cond;
-    bool ready = false;
-    JobState state = JobState::kRunning;
-    dcp::plugin::v1::AlgorithmResult result;
-    std::string message;
-
     SyncResult() {
-        bthread_mutex_init(&mutex, nullptr);
-        bthread_cond_init(&cond, nullptr);
+        bthread_mutex_init(&m_mutex, nullptr);
+        bthread_cond_init(&m_cond, nullptr);
     }
     ~SyncResult() {
-        bthread_mutex_destroy(&mutex);
-        bthread_cond_destroy(&cond);
+        bthread_mutex_destroy(&m_mutex);
+        bthread_cond_destroy(&m_cond);
     }
 
+    // 由回调线程调用：写入结果并唤醒等待方
+    void SetResult(JobState state,
+                   const dcp::plugin::v1::AlgorithmResult& result,
+                   const std::string& message) {
+        bthread_mutex_lock(&m_mutex);
+        m_state = state;
+        m_result.CopyFrom(result);
+        m_message = message;
+        m_ready = true;
+        bthread_mutex_unlock(&m_mutex);
+        bthread_cond_broadcast(&m_cond);
+    }
+
+    // 由等待线程调用：阻塞等待 SetResult，超时返回 false
     bool Wait(int64_t timeoutMs) {
         struct timespec abstime;
         clock_gettime(CLOCK_REALTIME, &abstime);
@@ -94,16 +101,29 @@ struct SyncResult {
             abstime.tv_nsec -= 1000000000L;
         }
 
-        bthread_mutex_lock(&mutex);
-        while (!ready) {
-            if (bthread_cond_timedwait(&cond, &mutex, &abstime) == ETIMEDOUT) {
-                bthread_mutex_unlock(&mutex);
+        bthread_mutex_lock(&m_mutex);
+        while (!m_ready) {
+            if (bthread_cond_timedwait(&m_cond, &m_mutex, &abstime) == ETIMEDOUT) {
+                bthread_mutex_unlock(&m_mutex);
                 return false;
             }
         }
-        bthread_mutex_unlock(&mutex);
+        bthread_mutex_unlock(&m_mutex);
         return true;
     }
+
+    // Wait 返回 true 后安全读取
+    JobState GetState() const { return m_state; }
+    const dcp::plugin::v1::AlgorithmResult& GetResult() const { return m_result; }
+    const std::string& GetMessage() const { return m_message; }
+
+private:
+    bthread_mutex_t m_mutex;
+    bthread_cond_t m_cond;
+    bool m_ready = false;
+    JobState m_state = JobState::kRunning;
+    dcp::plugin::v1::AlgorithmResult m_result;
+    std::string m_message;
 };
 
 }  // namespace
@@ -385,16 +405,8 @@ void MasterServiceImpl::Calculate(
     auto syncResult = std::make_shared<SyncResult>();
 
     m_jobRuntime->CreateJobSync(request->algorithm(), request->input_payload(), &jobId,
-        [syncResult](JobState state,
-                     const dcp::plugin::v1::AlgorithmResult& result,
-                     const std::string& message) {
-            bthread_mutex_lock(&syncResult->mutex);
-            syncResult->state = state;
-            syncResult->result.CopyFrom(result);
-            syncResult->message = message;
-            syncResult->ready = true;
-            bthread_mutex_unlock(&syncResult->mutex);
-            bthread_cond_broadcast(&syncResult->cond);
+        [syncResult](JobState state, const dcp::plugin::v1::AlgorithmResult& result, const std::string& message) {
+            syncResult->SetResult(state, result, message);
         });
 
     m_jobDispatcher->DispatchAsync(jobId, request->algorithm(), request->input_payload());
@@ -413,11 +425,11 @@ void MasterServiceImpl::Calculate(
         response->set_status("TIMEOUT");
     } else {
         response->set_code(0);
-        response->set_message(syncResult->message);
+        response->set_message(syncResult->GetMessage());
         response->set_job_id(jobId);
-        response->set_status(JobStateToString(syncResult->state));
-        if (syncResult->state == JobState::kSuccess) {
-            response->mutable_result()->CopyFrom(syncResult->result);
+        response->set_status(JobStateToString(syncResult->GetState()));
+        if (syncResult->GetState() == JobState::kSuccess) {
+            response->mutable_result()->CopyFrom(syncResult->GetResult());
         }
     }
 
