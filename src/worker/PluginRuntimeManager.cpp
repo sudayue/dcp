@@ -27,6 +27,11 @@ constexpr int kPluginConnectTimeoutMs = 500;
 constexpr int kPluginRpcTimeoutMs = 1000;
 constexpr int kPluginRestartWaitMs = 100;
 
+// 等待其他线程完成重启/停止的最大时间。
+// 需覆盖：进程终止 + 重启等待(kPluginRestartWaitMs) + 进程启动 + Handshake(最长 kPluginHandshakeTimeoutMs)，
+// 10s 给足余量，避免在网络延迟高或系统负载大时误判超时。
+constexpr int kPluginThreadCoordTimeoutMs = 10000;
+
 }  // namespace
 
 PluginRuntimeManager::PluginRuntimeManager() = default;
@@ -117,7 +122,8 @@ void PluginRuntimeManager::StopAll() {
         std::unique_lock<std::mutex> lock(runtime->mutex);
         runtime->stopping = true;
         while (runtime->restarting) {
-            if (runtime->cv.wait_for(lock, std::chrono::seconds(10)) == std::cv_status::timeout) {
+            if (runtime->cv.wait_for(lock, std::chrono::milliseconds(kPluginThreadCoordTimeoutMs))
+                    == std::cv_status::timeout) {
                 WARNLOG("StopAll: timeout waiting for restart flag, forcing");
                 runtime->restarting = false;
                 break;
@@ -310,7 +316,8 @@ bool PluginRuntimeManager::Handshake(RuntimeState* runtime,
 bool PluginRuntimeManager::EnsureRuntimeHealthy(RuntimeState* runtime) {
     std::unique_lock<std::mutex> lock(runtime->mutex);
     while (runtime->restarting) {
-        if (runtime->cv.wait_for(lock, std::chrono::seconds(10)) == std::cv_status::timeout) {
+        if (runtime->cv.wait_for(lock, std::chrono::milliseconds(kPluginThreadCoordTimeoutMs))
+                == std::cv_status::timeout) {
             WARNLOG("EnsureRuntimeHealthy: timeout waiting for restart, forcing");
             runtime->restarting = false;
             break;
@@ -330,7 +337,8 @@ bool PluginRuntimeManager::RestartRuntime(RuntimeState* runtime) {
     {
         std::unique_lock<std::mutex> lock(runtime->mutex);
         while (runtime->restarting) {
-            if (runtime->cv.wait_for(lock, std::chrono::seconds(10)) == std::cv_status::timeout) {
+            if (runtime->cv.wait_for(lock, std::chrono::milliseconds(kPluginThreadCoordTimeoutMs))
+                    == std::cv_status::timeout) {
                 WARNLOG("RestartRuntime: timeout waiting for restart flag, forcing");
                 runtime->restarting = false;
                 break;
