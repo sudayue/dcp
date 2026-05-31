@@ -18,10 +18,10 @@ algorithms:
 default_timeout_ms: 120000
 # 输出基础目录；为空时使用系统临时目录 + requestId 隔离每任务目录。
 # 若设置，所有计算输出均写入该目录下的 requestId 子目录中。
-# 默认计算线程数，入参未指定时使用
-num_threads: 1
-# 结果大小上限（MB），超过则拒绝返回，0 表示不限制
-max_result_size_mb: 32
 output_dir: ""
+# 默认计算线程数，入参未指定时使用。
+num_threads: 1
+# 结果大小上限（MB），超过则拒绝返回，0 表示不限制。
+max_result_size_mb: 32
 # 为 false 时 DiscoverPluginManifests 跳过该包（仍解析失败会记入 errors）。
 enabled: true
