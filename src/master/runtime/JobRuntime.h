@@ -18,7 +18,7 @@
 #include <unordered_set>
 
 #include "bthread/bthread.h"
-#include "model/JobModel.h"
+#include "JobModel.h"
 #include "plugin_runtime.pb.h"
 #include "scheduler.pb.h"
 

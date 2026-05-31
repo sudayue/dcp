@@ -2,7 +2,7 @@
  * @file PluginHostService.h
  * @brief PluginHost 的 brpc 服务实现，将 RPC 调用桥接到 IPlugin
  *
- * 直接实现 PluginRuntimeService（不继承 PluginServiceBase），
+ * 直接实现 PluginRuntimeService，桥接 brpc RPC 到 IPlugin。
  * Handshake 使用 PluginManifest 信息，Execute 桥接 protobuf ↔ IPlugin::Execute。
  */
 

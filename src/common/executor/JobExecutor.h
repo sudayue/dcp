@@ -27,9 +27,10 @@ namespace dcp {
  * @brief 作业执行器抽象接口
  *
  * 定义作业执行的统一接口，由具体实现决定执行方式：
- * - RPC 调用远程 Worker
- * - 本地直接调用算法库
- * - 其他方式（如容器、进程池等）
+ * - RpcJobExecutor：通过 brpc 调用远程 Worker（分布式模式）
+ * - LocalJobExecutor：直接调用本地算法库（单机模式）
+ *
+ * @note 调用方始终使用 PluginExecuteRequest/PluginExecuteResponse 作为实际类型。
  */
 class JobExecutor {
 public:
@@ -39,27 +40,18 @@ public:
                          google::protobuf::Message* response) = 0;
 
     /**
-     * @brief 类型安全的执行包装
+     * @brief 检查是否支持指定算法
      *
-     * 自动校验 request/response 的实际类型与模板参数一致。
+     * @note LocalJobExecutor 委托给 PluginRuntime；RpcJobExecutor 始终返回 true（由远端判断）。
      */
-    template <typename Req, typename Resp>
-    bool ExecuteTyped(const Req& request, Resp& response) {
-        return Execute(&request, &response);
-    }
-
     virtual bool HasAlgorithm(const std::string& algorithm) const = 0;
-    virtual std::vector<std::string> ListAlgorithms() const = 0;
 
-protected:
-    static bool ValidateMessageTypes(const google::protobuf::Message* request,
-                                     const google::protobuf::Message* response,
-                                     const google::protobuf::Descriptor* reqType,
-                                     const google::protobuf::Descriptor* respType) {
-        if (!request || !response || !reqType || !respType) return false;
-        return request->GetDescriptor() == reqType &&
-               response->GetDescriptor() == respType;
-    }
+    /**
+     * @brief 列出所有支持的算法
+     *
+     * @note LocalJobExecutor 委托给 PluginRuntime；RpcJobExecutor 返回空列表（由其他接口查询）。
+     */
+    virtual std::vector<std::string> ListAlgorithms() const = 0;
 };
 
 }  // namespace dcp

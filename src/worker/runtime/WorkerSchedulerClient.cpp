@@ -14,7 +14,7 @@
 #include "WorkerSchedulerClient.h"
 
 #include <brpc/controller.h>
-#include "model/JobModel.h"
+#include "JobModel.h"
 #include "utils/log.h"
 
 namespace dcp {

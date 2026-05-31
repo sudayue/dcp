@@ -27,7 +27,7 @@
 
 #include "service/MasterServiceImpl.h"
 #include "scheduler.pb.h"
-#include "model/JobModel.h"
+#include "JobModel.h"
 
 namespace dcp {
 namespace {

@@ -8,8 +8,8 @@
  * 状态流转：RUNNING->SUCCESS/FAILED。
  */
 
-#ifndef DCP_COMMON_MODEL_JOB_MODEL_H
-#define DCP_COMMON_MODEL_JOB_MODEL_H
+#ifndef DCP_COMMON_JOB_MODEL_H
+#define DCP_COMMON_JOB_MODEL_H
 
 #include <cstdint>
 #include <string>
@@ -53,4 +53,4 @@ inline bool IsJobTerminal(JobState state) {
 
 }  // namespace dcp
 
-#endif  // DCP_COMMON_MODEL_JOB_MODEL_H
+#endif  // DCP_COMMON_JOB_MODEL_H

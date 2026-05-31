@@ -19,7 +19,7 @@
 #include <vector>
 
 #include "service/MasterServiceImpl.h"
-#include "model/JobModel.h"
+#include "JobModel.h"
 #include "scheduler.pb.h"
 
 namespace dcp {

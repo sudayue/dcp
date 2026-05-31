@@ -13,7 +13,7 @@
 
 #include "runtime/JobRuntime.h"
 #include "scheduler.pb.h"
-#include "model/JobModel.h"
+#include "JobModel.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {

@@ -44,17 +44,16 @@ std::string SafeGetString(const YAML::Node& parent, const char* key,
 }  // namespace
 
 bool AppConfig::LoadFromFile(const std::string& path) {
-    return LoadAppConfig(path, this, nullptr);
+    return LoadAppConfig(path, this);
 }
 
-bool LoadAppConfig(const std::string& path, AppConfig* config, std::string* error) {
+bool LoadAppConfig(const std::string& path, AppConfig* config) {
     if (!config) return false;
 
     YAML::Node root;
     try {
         root = YAML::LoadFile(path);
-    } catch (const std::exception& ex) {
-        if (error) *error = ex.what();
+    } catch (const std::exception&) {
         return false;
     }
 
@@ -64,7 +63,6 @@ bool LoadAppConfig(const std::string& path, AppConfig* config, std::string* erro
     }
 
     if (!root.IsMap()) {
-        if (error) *error = "config root must be a map";
         return false;
     }
 

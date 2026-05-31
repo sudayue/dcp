@@ -61,8 +61,7 @@ logging:
     std::string path = WriteYaml("full.yaml", yaml);
 
     AppConfig config;
-    std::string error;
-    ASSERT_TRUE(LoadAppConfig(path, &config, &error)) << error;
+    ASSERT_TRUE(LoadAppConfig(path, &config));
 
     // Master
     EXPECT_EQ(config.master.port, 9000);
@@ -96,8 +95,7 @@ master:
     std::string path = WriteYaml("partial.yaml", yaml);
 
     AppConfig config;
-    std::string error;
-    ASSERT_TRUE(LoadAppConfig(path, &config, &error)) << error;
+    ASSERT_TRUE(LoadAppConfig(path, &config));
 
     // Specified
     EXPECT_EQ(config.master.port, 9999);
@@ -113,8 +111,7 @@ TEST_F(ConfigLoaderTest, EmptyFileIsValid) {
     std::string path = WriteYaml("empty.yaml", "# just a comment\n");
 
     AppConfig config;
-    std::string error;
-    ASSERT_TRUE(LoadAppConfig(path, &config, &error));
+    ASSERT_TRUE(LoadAppConfig(path, &config));
 
     // 所有字段应为默认值
     EXPECT_EQ(config.master.port, 8710);
@@ -123,14 +120,11 @@ TEST_F(ConfigLoaderTest, EmptyFileIsValid) {
 
 TEST_F(ConfigLoaderTest, MissingFileReturnsFalse) {
     AppConfig config;
-    std::string error;
-    EXPECT_FALSE(LoadAppConfig("/nonexistent/path/dcp.yaml", &config, &error));
-    EXPECT_FALSE(error.empty());
+    EXPECT_FALSE(LoadAppConfig("/nonexistent/path/dcp.yaml", &config));
 }
 
 TEST_F(ConfigLoaderTest, NullConfigReturnsFalse) {
-    std::string error;
-    EXPECT_FALSE(LoadAppConfig("any.yaml", nullptr, &error));
+    EXPECT_FALSE(LoadAppConfig("any.yaml", nullptr));
 }
 
 TEST_F(ConfigLoaderTest, AppConfigLoadFromFileMethod) {

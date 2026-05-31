@@ -20,7 +20,7 @@
 #include <brpc/http_status_code.h>
 
 #include "executor/RpcJobExecutor.h"
-#include "model/JobModel.h"
+#include "JobModel.h"
 #include "utils/log.h"
 #include "Metrics.h"
 #include "plugin_runtime.pb.h"

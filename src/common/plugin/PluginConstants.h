@@ -7,10 +7,11 @@
  *
  * 错误码分段：
  *   0        — 成功
- *   2001~2004 — 业务层错误（算法执行失败，按阶段细分）
+ *   2001     — 业务层错误（通用兜底）
+ *   2002~2004 — 业务层错误细分（保留给插件侧使用）
  *   4001     — Handshake 协议版本不匹配
  *   4004     — 未知算法 / 算法未注册
- *   4005     — 缺少必要参数
+ *   4005     — 缺少必要参数（保留给插件侧使用）
  *   7001     — 传输层错误（brpc 失败 / 进程不可用）
  */
 
@@ -30,12 +31,11 @@ constexpr int kPluginErrorOk = 0;
 /** 业务层错误（算法执行返回非零，通用兜底） */
 constexpr int kPluginErrorBusinessError = 2001;
 
+// 以下错误码保留给插件侧使用，框架内部不直接引用：
 /** 算法输入错误（JSON 解析失败、参数不合法等，通常不可重试） */
 constexpr int kPluginErrorAlgorithmInput = 2002;
-
 /** 算法运行时错误（执行异常、线程池创建失败等） */
 constexpr int kPluginErrorAlgorithmRuntime = 2003;
-
 /** 算法输出错误（导出失败、输出文件缺失等） */
 constexpr int kPluginErrorAlgorithmOutput = 2004;
 
@@ -45,6 +45,7 @@ constexpr int kPluginErrorProtocolMismatch = 4001;
 /** 未知算法 / 算法未注册（统一使用 4004，与插件侧 proto 响应一致） */
 constexpr int kPluginErrorUnknownAlgorithm = 4004;
 
+// 以下错误码保留给插件侧使用，框架内部不直接引用：
 /** 缺少必要参数 */
 constexpr int kPluginErrorMissingParam = 4005;
 

@@ -25,10 +25,9 @@ namespace dcp {
  *
  * @param path YAML 文件路径
  * @param config 输出配置
- * @param error 失败时写入人类可读原因
  * @return true 成功
  */
-bool LoadAppConfig(const std::string& path, AppConfig* config, std::string* error);
+bool LoadAppConfig(const std::string& path, AppConfig* config);
 
 }  // namespace dcp
 
