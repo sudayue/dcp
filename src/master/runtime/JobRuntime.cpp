@@ -35,14 +35,12 @@ double ProgressForState(JobState state) {
 
 JobRuntime::JobRuntime() {
     bthread_rwlock_init(&m_jobRwMutex, nullptr);
-    bthread_mutex_init(&m_waitMutex, nullptr);
-    bthread_cond_init(&m_waitCond, nullptr);
+    bthread_mutex_init(&m_callbackMutex, nullptr);
 }
 
 JobRuntime::~JobRuntime() {
     bthread_rwlock_destroy(&m_jobRwMutex);
-    bthread_mutex_destroy(&m_waitMutex);
-    bthread_cond_destroy(&m_waitCond);
+    bthread_mutex_destroy(&m_callbackMutex);
 }
 
 bool JobRuntime::Init() {
@@ -67,6 +65,31 @@ void JobRuntime::CreateJob(const std::string& algorithm,
     response->set_message("ok");
     response->set_job_id(job.jobId);
     response->set_status(JobStateToString(job.state));
+}
+
+void JobRuntime::CreateJobSync(const std::string& algorithm,
+                                const std::string& payloadJson,
+                                std::string* jobId,
+                                JobCompletionCallback callback) {
+    std::string newJobId = GenerateUuid();
+
+    {
+        bthread::RWLockWrGuard lock(m_jobRwMutex);
+        JobRecord job;
+        job.jobId = newJobId;
+        job.algorithm = algorithm;
+        job.payloadJson = payloadJson;
+        job.state = JobState::kRunning;
+        m_jobMap[newJobId] = job;
+    }
+
+    {
+        bthread_mutex_lock(&m_callbackMutex);
+        m_completionCallbacks.emplace(newJobId, std::move(callback));
+        bthread_mutex_unlock(&m_callbackMutex);
+    }
+
+    *jobId = newJobId;
 }
 
 std::string JobRuntime::GetJobAlgorithm(const std::string& jobId) const {
@@ -112,48 +135,70 @@ const std::string* JobRuntime::GetJobPayloadJson(const std::string& jobId) const
     return &iter->second.payloadJson;
 }
 
-void JobRuntime::SetJobResult(const std::string& jobId,
-                               JobState state,
-                               const dcp::plugin::v1::AlgorithmResult& result,
-                               const std::string& message) {
+void JobRuntime::CompleteJob(const std::string& jobId,
+                              const dcp::plugin::v1::AlgorithmResult& result,
+                              const std::string& message,
+                              bool success) {
+    JobState state = success ? JobState::kSuccess : JobState::kFailed;
+
+    // 统一防重入检查：sync 和 async 路径共享，保证 CompleteJob 对任意 job 最多生效一次
     {
+        bthread::RWLockRdGuard lock(m_jobRwMutex);
+        auto it = m_jobMap.find(jobId);
+        if (it == m_jobMap.end()) {
+            WARNLOG("CompleteJob: job not found: %s", jobId.c_str());
+            return;
+        }
+        if (it->second.state != JobState::kRunning) {
+            WARNLOG("CompleteJob: job already completed: %s", jobId.c_str());
+            return;
+        }
+    }
+
+    // 查找回调（sync job）：erase 保证 move 后回调只调用一次
+    JobCompletionCallback callback;
+    {
+        bthread_mutex_lock(&m_callbackMutex);
+        auto it = m_completionCallbacks.find(jobId);
+        if (it != m_completionCallbacks.end()) {
+            callback = std::move(it->second);
+            m_completionCallbacks.erase(it);
+        }
+        bthread_mutex_unlock(&m_callbackMutex);
+    }
+
+    if (callback) {
+        // sync job 路径：回调直达，结果不写入 m_jobMap 缓存
+        callback(state, result, message);
+
+        // 回调完成后清理 m_jobMap 中的 job 记录
+        // sync job 不入 m_completedJobIds，不参与驱逐
         bthread::RWLockWrGuard lock(m_jobRwMutex);
-
-        auto jobIter = m_jobMap.find(jobId);
-        if (jobIter == m_jobMap.end()) {
-            WARNLOG("SetJobResult: job not found: %s", jobId.c_str());
-            return;
-        }
-
-        JobRecord& job = jobIter->second;
-        if (job.state != JobState::kRunning) {
-            WARNLOG("SetJobResult: job already completed: %s", jobId.c_str());
-            return;
-        }
-
-        if (state == JobState::kRunning) {
-            WARNLOG("SetJobResult: cannot set to kRunning: %s", jobId.c_str());
-            return;
-        }
-
-        job.state = state;
-        job.result.CopyFrom(result);
-        job.message = message;
-        job.completedAtMs = butil::gettimeofday_ms();
-
-        m_completedJobIds.push_back(jobId);
-
-        INFOLOG("Job completed: id=%s, state=%s", jobId.c_str(), JobStateToString(state));
-
-        EvictCompletedJobsInternal();
+        m_jobMap.erase(jobId);
+        return;
     }
 
-    {
-        bthread_mutex_lock(&m_waitMutex);
-        m_completedJobSet.insert(jobId);
-        bthread_mutex_unlock(&m_waitMutex);
+    // async job 路径：写入 m_jobMap 缓存
+    bthread::RWLockWrGuard lock(m_jobRwMutex);
+
+    auto jobIter = m_jobMap.find(jobId);
+    if (jobIter == m_jobMap.end()) {
+        // 防御路径：sync job 首次 CompleteJob 回调后已 erase，二次进入时落此分支
+        WARNLOG("CompleteJob: job disappeared before write lock: %s", jobId.c_str());
+        return;
     }
-    bthread_cond_broadcast(&m_waitCond);
+
+    JobRecord& job = jobIter->second;
+    job.state = state;
+    job.result.CopyFrom(result);
+    job.message = message;
+    job.completedAtMs = butil::gettimeofday_ms();
+
+    m_completedJobIds.push_back(jobId);
+
+    INFOLOG("Job completed: id=%s, state=%s", jobId.c_str(), JobStateToString(state));
+
+    EvictCompletedJobsInternal();
 }
 
 // ==================== 作业淘汰 ====================
@@ -193,46 +238,7 @@ void JobRuntime::EvictCompletedJobsInternal() {
                 DBGLOG("Evicted completed job: id=%s", evictId.c_str());
             }
         }
-
-        {
-            bthread_mutex_lock(&m_waitMutex);
-            m_completedJobSet.erase(evictId);
-            bthread_mutex_unlock(&m_waitMutex);
-        }
     }
-}
-
-bool JobRuntime::WaitForJobCompletion(const std::string& jobId, int64_t timeoutMs) {
-    {
-        bthread_mutex_lock(&m_waitMutex);
-        if (m_completedJobSet.count(jobId)) {
-            bthread_mutex_unlock(&m_waitMutex);
-            return true;
-        }
-        bthread_mutex_unlock(&m_waitMutex);
-    }
-
-    if (timeoutMs <= 0) return false;
-
-    struct timespec abstime;
-    clock_gettime(CLOCK_REALTIME, &abstime);
-    abstime.tv_sec += timeoutMs / 1000;
-    abstime.tv_nsec += (timeoutMs % 1000) * 1000000;
-    if (abstime.tv_nsec >= 1000000000L) {
-        abstime.tv_sec += 1;
-        abstime.tv_nsec -= 1000000000L;
-    }
-
-    bthread_mutex_lock(&m_waitMutex);
-    while (!m_completedJobSet.count(jobId)) {
-        int rc = bthread_cond_timedwait(&m_waitCond, &m_waitMutex, &abstime);
-        if (rc == ETIMEDOUT) {
-            bthread_mutex_unlock(&m_waitMutex);
-            return false;
-        }
-    }
-    bthread_mutex_unlock(&m_waitMutex);
-    return true;
 }
 
 }  // namespace dcp

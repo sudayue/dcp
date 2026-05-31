@@ -111,7 +111,17 @@ public:
 
 private:
     /**
-     * @brief 验证并分发作业（内部公共方法）
+     * @brief 验证作业请求参数
+     *
+     * @param algorithm 算法名称
+     * @param inputPayload 输入数据
+     * @return ErrorCode::kOk(0) 表示通过，其他表示错误码
+     */
+    ErrorCode ValidateJobRequest(const std::string& algorithm,
+                                  const std::string& inputPayload);
+
+    /**
+     * @brief 验证并分发作业
      *
      * @param algorithm 算法名称
      * @param inputPayload 输入数据

@@ -12,10 +12,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 
 #include "bthread/bthread.h"
 #include "JobModel.h"
@@ -24,6 +24,9 @@
 
 namespace dcp {
 
+using JobCompletionCallback = std::function<void(
+    JobState, const dcp::plugin::v1::AlgorithmResult&, const std::string&)>;
+
 class JobRuntime {
 public:
     JobRuntime();
@@ -31,21 +34,30 @@ public:
 
     bool Init();
 
-    // ==================== Job 操作 ====================
+    // ==================== Job 创建 ====================
 
     void CreateJob(const std::string& algorithm,
                    const std::string& payloadJson,
                    dcp::v1::JobResponse* response);
+
+    void CreateJobSync(const std::string& algorithm,
+                       const std::string& payloadJson,
+                       std::string* jobId,
+                       JobCompletionCallback callback);
+
+    // ==================== Job 查询 ====================
 
     std::string GetJobAlgorithm(const std::string& jobId) const;
 
     void QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response);
     const std::string* GetJobPayloadJson(const std::string& jobId) const;
 
-    void SetJobResult(const std::string& jobId,
-                      JobState state,
-                      const dcp::plugin::v1::AlgorithmResult& result,
-                      const std::string& message);
+    // ==================== Job 完成 ====================
+
+    void CompleteJob(const std::string& jobId,
+                     const dcp::plugin::v1::AlgorithmResult& result,
+                     const std::string& message,
+                     bool success);
 
     // ==================== 作业淘汰 ====================
 
@@ -53,10 +65,6 @@ public:
     size_t GetCompletedJobCount() const;
     size_t GetJobCount() const;
     void EvictCompletedJobs();
-
-    // ==================== 作业等待 ====================
-
-    bool WaitForJobCompletion(const std::string& jobId, int64_t timeoutMs);
 
 private:
     struct JobRecord {
@@ -77,10 +85,9 @@ private:
     size_t m_maxCompletedJobs = 100;
     std::deque<std::string> m_completedJobIds;
 
-    // 作业完成通知
-    bthread_mutex_t m_waitMutex;
-    bthread_cond_t m_waitCond;
-    std::unordered_set<std::string> m_completedJobSet;
+    // 同步作业完成回调
+    bthread_mutex_t m_callbackMutex;
+    std::unordered_map<std::string, JobCompletionCallback> m_completionCallbacks;
 };
 
 }  // namespace dcp

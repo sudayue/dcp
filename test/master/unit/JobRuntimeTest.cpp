@@ -89,16 +89,16 @@ TEST_F(JobRuntimeTest, QueryJob_NotFound) {
     EXPECT_FALSE(response.found());
 }
 
-// ==================== Job 生命周期测试 ====================
+// ==================== CompleteJob 测试（async 路径）====================
 
-TEST_F(JobRuntimeTest, SetJobResult_Success) {
+TEST_F(JobRuntimeTest, CompleteJob_Success) {
     dcp::v1::JobResponse submitResp;
     runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::plugin::v1::AlgorithmResult algoResult;
     algoResult.set_result("result data");
-    runtime->SetJobResult(submitResp.job_id(), JobState::kSuccess, algoResult, "ok");
+    runtime->CompleteJob(submitResp.job_id(), algoResult, "ok", true);
 
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
@@ -108,14 +108,14 @@ TEST_F(JobRuntimeTest, SetJobResult_Success) {
     EXPECT_EQ(queryResp.progress(), 100.0);
 }
 
-TEST_F(JobRuntimeTest, SetJobResult_Success_Json) {
+TEST_F(JobRuntimeTest, CompleteJob_Success_Json) {
     dcp::v1::JobResponse submitResp;
     runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::plugin::v1::AlgorithmResult algoResult;
     algoResult.set_result(R"({"key":"value"})");
-    runtime->SetJobResult(submitResp.job_id(), JobState::kSuccess, algoResult, "ok");
+    runtime->CompleteJob(submitResp.job_id(), algoResult, "ok", true);
 
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
@@ -125,13 +125,13 @@ TEST_F(JobRuntimeTest, SetJobResult_Success_Json) {
     EXPECT_EQ(queryResp.progress(), 100.0);
 }
 
-TEST_F(JobRuntimeTest, SetJobResult_Failed) {
+TEST_F(JobRuntimeTest, CompleteJob_Failed) {
     dcp::v1::JobResponse submitResp;
     runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::plugin::v1::AlgorithmResult emptyResult;
-    runtime->SetJobResult(submitResp.job_id(), JobState::kFailed, emptyResult, "error message");
+    runtime->CompleteJob(submitResp.job_id(), emptyResult, "error message", false);
 
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
@@ -139,28 +139,89 @@ TEST_F(JobRuntimeTest, SetJobResult_Failed) {
     EXPECT_EQ(queryResp.progress(), 100.0);
 }
 
-TEST_F(JobRuntimeTest, SetJobResult_JobNotFound) {
+TEST_F(JobRuntimeTest, CompleteJob_JobNotFound) {
     dcp::plugin::v1::AlgorithmResult emptyResult;
-    runtime->SetJobResult("non-existent-job", JobState::kFailed, emptyResult, "ok");
+    runtime->CompleteJob("non-existent-job", emptyResult, "ok", false);
+    // 不应崩溃
 }
 
-TEST_F(JobRuntimeTest, SetJobResult_AlreadyTerminal) {
+TEST_F(JobRuntimeTest, CompleteJob_AlreadyTerminal) {
     dcp::v1::JobResponse submitResp;
     runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::plugin::v1::AlgorithmResult algoResult;
     algoResult.set_result("first result");
-    runtime->SetJobResult(submitResp.job_id(), JobState::kSuccess, algoResult, "ok");
+    runtime->CompleteJob(submitResp.job_id(), algoResult, "ok", true);
 
     dcp::plugin::v1::AlgorithmResult emptyResult;
-    runtime->SetJobResult(submitResp.job_id(), JobState::kFailed, emptyResult, "should be ignored");
+    runtime->CompleteJob(submitResp.job_id(), emptyResult, "should be ignored", false);
 
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
     EXPECT_EQ(queryResp.status(), "SUCCESS");
     ASSERT_TRUE(queryResp.has_result());
     EXPECT_EQ(queryResp.result().result(), "first result");
+}
+
+// ==================== CompleteJob 测试（sync 回调路径）====================
+
+TEST_F(JobRuntimeTest, CompleteJob_CallbackSuccess) {
+    std::string jobId;
+    bool called = false;
+    JobState cbState = JobState::kRunning;
+    std::string cbResult;
+
+    runtime->CreateJobSync("bellhop-tl", kMinimalBhcPayload, &jobId,
+        [&](JobState state, const dcp::plugin::v1::AlgorithmResult& result, const std::string&) {
+            called = true;
+            cbState = state;
+            cbResult = result.result();
+        });
+
+    EXPECT_FALSE(jobId.empty());
+
+    dcp::plugin::v1::AlgorithmResult algoResult;
+    algoResult.set_result("sync result");
+    runtime->CompleteJob(jobId, algoResult, "ok", true);
+
+    EXPECT_TRUE(called);
+    EXPECT_EQ(cbState, JobState::kSuccess);
+    EXPECT_EQ(cbResult, "sync result");
+
+    // sync job 完成后从 m_jobMap 清理
+    dcp::v1::QueryJobResponse queryResp;
+    runtime->QueryJob(jobId, &queryResp);
+    EXPECT_EQ(queryResp.code(), static_cast<int>(ErrorCode::kNotFound));
+}
+
+TEST_F(JobRuntimeTest, CompleteJob_CallbackFailed) {
+    std::string jobId;
+    JobState cbState = JobState::kRunning;
+    std::string cbMsg;
+
+    runtime->CreateJobSync("bellhop-tl", kMinimalBhcPayload, &jobId,
+        [&](JobState state, const dcp::plugin::v1::AlgorithmResult&, const std::string& message) {
+            cbState = state;
+            cbMsg = message;
+        });
+
+    dcp::plugin::v1::AlgorithmResult emptyResult;
+    runtime->CompleteJob(jobId, emptyResult, "execution error", false);
+
+    EXPECT_EQ(cbState, JobState::kFailed);
+    EXPECT_EQ(cbMsg, "execution error");
+}
+
+TEST_F(JobRuntimeTest, CreateJobSync_JobExistsBeforeCompletion) {
+    std::string jobId;
+    runtime->CreateJobSync("bellhop-tl", kMinimalBhcPayload, &jobId,
+        [](JobState, const dcp::plugin::v1::AlgorithmResult&, const std::string&) {});
+
+    // 完成前 job 应在 m_jobMap 中（RUNNING 状态）
+    dcp::v1::QueryJobResponse queryResp;
+    runtime->QueryJob(jobId, &queryResp);
+    EXPECT_EQ(queryResp.status(), "RUNNING");
 }
 
 }  // namespace dcp

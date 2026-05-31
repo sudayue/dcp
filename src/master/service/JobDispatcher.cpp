@@ -52,8 +52,8 @@ void JobDispatcher::DispatchAsync(const std::string& jobId,
                                   static_cast<void*>(ctx.get())) != 0) {
         m_runningBthreads.fetch_sub(1);
         dcp::plugin::v1::AlgorithmResult emptyResult;
-        m_jobRuntime->SetJobResult(jobId, JobState::kFailed, emptyResult,
-                                   "failed to start dispatch bthread");
+        m_jobRuntime->CompleteJob(jobId, emptyResult,
+                                   "failed to start dispatch bthread", false);
         return;
     }
     ctx.release();
@@ -79,8 +79,8 @@ void* JobDispatcher::JobRoutine(void* arg) {
     if (!self->m_executor) {
         ERRLOG("JobRoutine: executor not initialized for job=%s", ctx->jobId.c_str());
         dcp::plugin::v1::AlgorithmResult emptyResult;
-        self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed, emptyResult,
-                                         "executor not initialized");
+        self->m_jobRuntime->CompleteJob(ctx->jobId, emptyResult,
+                                         "executor not initialized", false);
         self->m_runningBthreads.fetch_sub(1);
         return nullptr;
     }
@@ -90,15 +90,15 @@ void* JobDispatcher::JobRoutine(void* arg) {
     std::string errorMsg = execResponse.message();
 
     if (ok && isBusinessSuccess) {
-        self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kSuccess,
-                                         execResponse.result(), "ok");
+        self->m_jobRuntime->CompleteJob(ctx->jobId,
+                                         execResponse.result(), "ok", true);
     } else if (!ok) {
         dcp::plugin::v1::AlgorithmResult emptyResult;
-        self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed, emptyResult, errorMsg);
+        self->m_jobRuntime->CompleteJob(ctx->jobId, emptyResult, errorMsg, false);
     } else {
         // ok=true 但 code!=0：业务层失败
         dcp::plugin::v1::AlgorithmResult emptyResult;
-        self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed, emptyResult, errorMsg);
+        self->m_jobRuntime->CompleteJob(ctx->jobId, emptyResult, errorMsg, false);
     }
 
     // 记录指标

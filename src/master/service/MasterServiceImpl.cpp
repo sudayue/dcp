@@ -11,6 +11,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <ctime>
 #include <memory>
 
 #include <gflags/gflags.h>
@@ -47,6 +48,63 @@ int ErrorCodeToHttpStatus(int code) {
         default:                            return brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR;
     }
 }
+
+void WriteValidationError(dcp::v1::JobResponse* response,
+                          brpc::Controller* cntl,
+                          ErrorCode err,
+                          const std::string& algorithm) {
+    response->set_code(static_cast<int>(err));
+    if (err == ErrorCode::kNotFound) {
+        response->set_message("no worker supports algorithm: " + algorithm);
+    } else if (algorithm.empty()) {
+        response->set_message("algorithm is required");
+    } else {
+        response->set_message("input_payload is required");
+    }
+    if (cntl && cntl->has_http_request()) {
+        cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
+    }
+}
+
+// SyncResult：同步作业结果容器，shared_ptr 管理生命周期，回调与等待方可跨线程安全访问
+struct SyncResult {
+    bthread_mutex_t mutex;
+    bthread_cond_t cond;
+    bool ready = false;
+    JobState state = JobState::kRunning;
+    dcp::plugin::v1::AlgorithmResult result;
+    std::string message;
+
+    SyncResult() {
+        bthread_mutex_init(&mutex, nullptr);
+        bthread_cond_init(&cond, nullptr);
+    }
+    ~SyncResult() {
+        bthread_mutex_destroy(&mutex);
+        bthread_cond_destroy(&cond);
+    }
+
+    bool Wait(int64_t timeoutMs) {
+        struct timespec abstime;
+        clock_gettime(CLOCK_REALTIME, &abstime);
+        abstime.tv_sec += timeoutMs / 1000;
+        abstime.tv_nsec += (timeoutMs % 1000) * 1000000;
+        if (abstime.tv_nsec >= 1000000000L) {
+            abstime.tv_sec += 1;
+            abstime.tv_nsec -= 1000000000L;
+        }
+
+        bthread_mutex_lock(&mutex);
+        while (!ready) {
+            if (bthread_cond_timedwait(&cond, &mutex, &abstime) == ETIMEDOUT) {
+                bthread_mutex_unlock(&mutex);
+                return false;
+            }
+        }
+        bthread_mutex_unlock(&mutex);
+        return true;
+    }
+};
 
 }  // namespace
 
@@ -152,22 +210,22 @@ MasterServiceImpl::~MasterServiceImpl() {
 
 // ==================== 核心业务逻辑 ====================
 
+ErrorCode MasterServiceImpl::ValidateJobRequest(const std::string& algorithm,
+                                                 const std::string& inputPayload) {
+    if (algorithm.empty()) return ErrorCode::kInvalidArgument;
+    if (inputPayload.empty()) return ErrorCode::kInvalidArgument;
+
+    auto* executor = m_jobDispatcher->GetExecutor();
+    if (executor && !executor->HasAlgorithm(algorithm)) return ErrorCode::kNotFound;
+
+    return ErrorCode::kOk;
+}
+
 ErrorCode MasterServiceImpl::DispatchJob(const std::string& algorithm,
                                          const std::string& inputPayload,
                                          std::string* jobId) {
-    if (algorithm.empty()) {
-        return ErrorCode::kInvalidArgument;
-    }
-
-    if (inputPayload.empty()) {
-        return ErrorCode::kInvalidArgument;
-    }
-
-    // 分布式模式下快速拒绝无 Worker 支持的算法（节省 bthread）
-    auto* executor = m_jobDispatcher->GetExecutor();
-    if (executor && !executor->HasAlgorithm(algorithm)) {
-        return ErrorCode::kNotFound;
-    }
+    ErrorCode err = ValidateJobRequest(algorithm, inputPayload);
+    if (err != ErrorCode::kOk) return err;
 
     dcp::v1::JobResponse submitResp;
     m_jobRuntime->CreateJob(algorithm, inputPayload, &submitResp);
@@ -193,14 +251,7 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
     std::string jobId;
     ErrorCode err = DispatchJob(algorithm, inputPayload, &jobId);
     if (err != ErrorCode::kOk) {
-        response->set_code(static_cast<int>(err));
-        if (err == ErrorCode::kNotFound) {
-            response->set_message("no worker supports algorithm: " + algorithm);
-        } else if (algorithm.empty()) {
-            response->set_message("algorithm is required");
-        } else {
-            response->set_message("inputPayload is required");
-        }
+        WriteValidationError(response, nullptr, err, algorithm);
         response->set_status("REJECTED");
         return;
     }
@@ -276,17 +327,7 @@ void MasterServiceImpl::SubmitJob(
     std::string jobId;
     ErrorCode err = DispatchJob(request->algorithm(), request->input_payload(), &jobId);
     if (err != ErrorCode::kOk) {
-        response->set_code(static_cast<int>(err));
-        if (err == ErrorCode::kNotFound) {
-            response->set_message("no worker supports algorithm: " + request->algorithm());
-        } else if (request->algorithm().empty()) {
-            response->set_message("algorithm is required");
-        } else {
-            response->set_message("input_payload is required");
-        }
-        if (cntl->has_http_request()) {
-            cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
-        }
+        WriteValidationError(response, cntl, err, request->algorithm());
         return;
     }
 
@@ -334,24 +375,36 @@ void MasterServiceImpl::Calculate(
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
-    std::string jobId;
-    ErrorCode err = DispatchJob(request->algorithm(), request->input_payload(), &jobId);
-    if (err != ErrorCode::kOk) {
-        response->set_code(static_cast<int>(err));
-        if (err == ErrorCode::kNotFound) {
-            response->set_message("no worker supports algorithm: " + request->algorithm());
-        } else if (request->algorithm().empty()) {
-            response->set_message("algorithm is required");
-        } else {
-            response->set_message("input_payload is required");
-        }
-        if (cntl->has_http_request()) {
-            cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
-        }
+    ErrorCode validationErr = ValidateJobRequest(request->algorithm(), request->input_payload());
+    if (validationErr != ErrorCode::kOk) {
+        WriteValidationError(response, cntl, validationErr, request->algorithm());
         return;
     }
 
-    bool completed = m_jobRuntime->WaitForJobCompletion(jobId, FLAGS_calculate_timeout_ms);
+    std::string jobId;
+    auto syncResult = std::make_shared<SyncResult>();
+
+    m_jobRuntime->CreateJobSync(request->algorithm(), request->input_payload(), &jobId,
+        [syncResult](JobState state,
+                     const dcp::plugin::v1::AlgorithmResult& result,
+                     const std::string& message) {
+            bthread_mutex_lock(&syncResult->mutex);
+            syncResult->state = state;
+            syncResult->result.CopyFrom(result);
+            syncResult->message = message;
+            syncResult->ready = true;
+            bthread_mutex_unlock(&syncResult->mutex);
+            bthread_cond_broadcast(&syncResult->cond);
+        });
+
+    m_jobDispatcher->DispatchAsync(jobId, request->algorithm(), request->input_payload());
+
+    metrics::jobSubmitted << 1;
+    metrics::jobRunningCount.set_value(
+        static_cast<int64_t>(m_jobRuntime->GetJobCount()) -
+        static_cast<int64_t>(m_jobRuntime->GetCompletedJobCount()));
+
+    bool completed = syncResult->Wait(FLAGS_calculate_timeout_ms);
 
     if (!completed) {
         response->set_code(static_cast<int>(ErrorCode::kTimeout));
@@ -359,19 +412,12 @@ void MasterServiceImpl::Calculate(
         response->set_job_id(jobId);
         response->set_status("TIMEOUT");
     } else {
-        dcp::v1::QueryJobResponse queryResp;
-        m_jobRuntime->QueryJob(jobId, &queryResp);
-        if (queryResp.code() != 0) {
-            response->set_code(0);
-            response->set_message("job completed but evicted from memory");
-            response->set_job_id(jobId);
-            response->set_status("COMPLETED_EVICTED");
-        } else {
-            response->set_code(queryResp.code());
-            response->set_message(queryResp.message());
-            response->set_job_id(jobId);
-            response->set_status(queryResp.status());
-            response->mutable_result()->CopyFrom(queryResp.result());
+        response->set_code(0);
+        response->set_message(syncResult->message);
+        response->set_job_id(jobId);
+        response->set_status(JobStateToString(syncResult->state));
+        if (syncResult->state == JobState::kSuccess) {
+            response->mutable_result()->CopyFrom(syncResult->result);
         }
     }
 
