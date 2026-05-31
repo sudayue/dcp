@@ -35,7 +35,6 @@ dcp_compile_proto(MasterHttp "${CMAKE_CURRENT_SOURCE_DIR}/proto/MasterHttp.proto
 # ========== 构建静态库 ==========
 
 add_library(dcp_common STATIC
-    model/JobModel.cpp
     plugin/PluginManifest.cpp
     plugin/PluginServiceBase.cpp
     plugin/PluginMainHelper.cpp

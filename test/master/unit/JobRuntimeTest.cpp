@@ -4,42 +4,21 @@
  *
  * 测试 JobRuntime 核心功能，包括：
  * - 作业创建、查询
- * - Worker 注册、注销
  * - 作业状态迁移
  */
 
 #include <gtest/gtest.h>
 
-#include <filesystem>
-#include <fstream>
 #include <string>
-#include <vector>
 
 #include "runtime/JobRuntime.h"
 #include "scheduler.pb.h"
 #include "model/JobModel.h"
 #include "plugin_runtime.pb.h"
+
 namespace dcp {
 
 namespace {
-
-// 测试用临时目录
-std::string GetTestWorkerListPath() {
-    return std::filesystem::temp_directory_path() / "dcp_job_runtime_test_workers.list";
-}
-
-// 创建临时 Worker 列表文件
-void CreateWorkerListFile(const std::string& path) {
-    std::ofstream file(path);
-    file << "# Test worker list\n";
-    file.close();
-}
-
-// 清理临时文件
-void CleanupTestFiles(const std::string& path) {
-    std::error_code ec;
-    std::filesystem::remove(path, ec);
-}
 
 // 完整 bhc JSON（用于 CreateJob 等测试，与 from_json_string 兼容）
 const std::string kMinimalBhcPayload = R"({"freq":100,"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[100.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]}})";
@@ -51,20 +30,10 @@ const std::string kMinimalBhcPayload = R"({"freq":100,"NumThreads":2,"is_Velocit
 class JobRuntimeTest : public ::testing::Test {
 protected:
     void SetUp() override {
-        workerListPath = GetTestWorkerListPath();
-        CleanupTestFiles(workerListPath);
-        CreateWorkerListFile(workerListPath);
-
         runtime = std::make_unique<JobRuntime>();
-        ASSERT_TRUE(runtime->Init(workerListPath));
+        ASSERT_TRUE(runtime->Init());
     }
 
-    void TearDown() override {
-        runtime.reset();
-        CleanupTestFiles(workerListPath);
-    }
-
-    std::string workerListPath;
     std::unique_ptr<JobRuntime> runtime;
 };
 
@@ -72,11 +41,6 @@ protected:
 
 TEST_F(JobRuntimeTest, Init_Success) {
     EXPECT_TRUE(runtime != nullptr);
-}
-
-TEST_F(JobRuntimeTest, Init_InvalidPath) {
-    JobRuntime invalidRuntime;
-    EXPECT_FALSE(invalidRuntime.Init("/nonexistent/path/workers.list"));
 }
 
 // ==================== CreateJob 测试 ====================
@@ -125,75 +89,6 @@ TEST_F(JobRuntimeTest, QueryJob_NotFound) {
     EXPECT_FALSE(response.found());
 }
 
-// ==================== RegisterWorker 测试 ====================
-
-TEST_F(JobRuntimeTest, RegisterWorker_NewWorker) {
-    dcp::v1::RegisterWorkerRequest request;
-    request.set_endpoint("127.0.0.1:9001");
-
-    dcp::v1::RegisterWorkerResponse response;
-    runtime->RegisterWorker(request, &response);
-
-    EXPECT_EQ(response.code(), 0);
-    EXPECT_EQ(response.detected_endpoint(), "127.0.0.1:9001");
-}
-
-TEST_F(JobRuntimeTest, RegisterWorker_ReRegister) {
-    dcp::v1::RegisterWorkerRequest request;
-    request.set_endpoint("127.0.0.1:9002");
-
-    // 第一次注册
-    dcp::v1::RegisterWorkerResponse response1;
-    runtime->RegisterWorker(request, &response1);
-    ASSERT_EQ(response1.code(), 0);
-
-    // 重新注册
-    dcp::v1::RegisterWorkerResponse response2;
-    runtime->RegisterWorker(request, &response2);
-
-    EXPECT_EQ(response2.code(), 0);
-}
-
-TEST_F(JobRuntimeTest, RegisterWorker_EmptyEndpoint) {
-    dcp::v1::RegisterWorkerRequest request;
-    request.set_endpoint("");
-
-    dcp::v1::RegisterWorkerResponse response;
-    runtime->RegisterWorker(request, &response);
-
-    EXPECT_EQ(response.code(), static_cast<int>(ErrorCode::kInvalidArgument));
-}
-
-// ==================== UnregisterWorker 测试 ====================
-
-TEST_F(JobRuntimeTest, UnregisterWorker_Success) {
-    // 先注册
-    dcp::v1::RegisterWorkerRequest regRequest;
-    regRequest.set_endpoint("127.0.0.1:9004");
-    dcp::v1::RegisterWorkerResponse regResponse;
-    runtime->RegisterWorker(regRequest, &regResponse);
-    ASSERT_EQ(regResponse.code(), 0);
-
-    // 注销
-    dcp::v1::UnregisterWorkerRequest unregRequest;
-    unregRequest.set_endpoint("127.0.0.1:9004");
-
-    dcp::v1::UnregisterWorkerResponse unregResponse;
-    runtime->UnregisterWorker(unregRequest, &unregResponse);
-
-    EXPECT_EQ(unregResponse.code(), 0);
-}
-
-TEST_F(JobRuntimeTest, UnregisterWorker_NotFound) {
-    dcp::v1::UnregisterWorkerRequest request;
-    request.set_endpoint("127.0.0.1:9999");
-
-    dcp::v1::UnregisterWorkerResponse response;
-    runtime->UnregisterWorker(request, &response);
-
-    EXPECT_EQ(response.code(), static_cast<int>(ErrorCode::kNotFound));
-}
-
 // ==================== Job 生命周期测试 ====================
 
 TEST_F(JobRuntimeTest, SetJobResult_Success) {
@@ -203,7 +98,7 @@ TEST_F(JobRuntimeTest, SetJobResult_Success) {
 
     dcp::plugin::v1::AlgorithmResult algoResult;
     algoResult.set_result("result data");
-    runtime->SetJobResult(submitResp.job_id(), JobState::kData, algoResult, "ok");
+    runtime->SetJobResult(submitResp.job_id(), JobState::kSuccess, algoResult, "ok");
 
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
@@ -220,7 +115,7 @@ TEST_F(JobRuntimeTest, SetJobResult_Success_Json) {
 
     dcp::plugin::v1::AlgorithmResult algoResult;
     algoResult.set_result(R"({"key":"value"})");
-    runtime->SetJobResult(submitResp.job_id(), JobState::kData, algoResult, "ok");
+    runtime->SetJobResult(submitResp.job_id(), JobState::kSuccess, algoResult, "ok");
 
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
@@ -256,7 +151,7 @@ TEST_F(JobRuntimeTest, SetJobResult_AlreadyTerminal) {
 
     dcp::plugin::v1::AlgorithmResult algoResult;
     algoResult.set_result("first result");
-    runtime->SetJobResult(submitResp.job_id(), JobState::kData, algoResult, "ok");
+    runtime->SetJobResult(submitResp.job_id(), JobState::kSuccess, algoResult, "ok");
 
     dcp::plugin::v1::AlgorithmResult emptyResult;
     runtime->SetJobResult(submitResp.job_id(), JobState::kFailed, emptyResult, "should be ignored");

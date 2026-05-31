@@ -13,8 +13,8 @@ TEST(SmokeTest, ErrorCodeValues) {
     EXPECT_EQ(static_cast<int32_t>(dcp::ErrorCode::kInvalidArgument), 1001);
 }
 
-TEST(SmokeTest, JobStatusToStringWorks) {
-    EXPECT_EQ(dcp::JobStatusToString(dcp::JobStatus::kRunning), "RUNNING");
-    EXPECT_EQ(dcp::JobStatusToString(dcp::JobStatus::kSuccess), "SUCCESS");
-    EXPECT_EQ(dcp::JobStatusToString(dcp::JobStatus::kFailed), "FAILED");
+TEST(SmokeTest, JobStateToStringWorks) {
+    EXPECT_EQ(dcp::JobStateToString(dcp::JobState::kRunning), "RUNNING");
+    EXPECT_EQ(dcp::JobStateToString(dcp::JobState::kSuccess), "SUCCESS");
+    EXPECT_EQ(dcp::JobStateToString(dcp::JobState::kFailed), "FAILED");
 }

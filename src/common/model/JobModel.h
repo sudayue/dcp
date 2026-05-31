@@ -2,7 +2,7 @@
  * @file JobModel.h
  * @brief 作业/错误码等通用数据模型
  *
- * 定义 JobStatus、ErrorCode 等枚举。
+ * 定义 JobState、ErrorCode 等枚举。
  * 用于 Master 与 Worker 之间的数据交换。
  *
  * 状态流转：RUNNING->SUCCESS/FAILED。
@@ -17,7 +17,7 @@
 namespace dcp {
 
 /** 作业状态。由 Master 直接管理。 */
-enum class JobStatus {
+enum class JobState {
     kRunning = 0,   ///< 运行中
     kSuccess = 1,   ///< 成功
     kFailed = 2,    ///< 失败
@@ -34,7 +34,22 @@ enum class ErrorCode {
     kTimeout = 2003,         ///< 超时
 };
 
-std::string JobStatusToString(JobStatus status);
+inline const char* JobStateToString(JobState state) {
+    switch (state) {
+        case JobState::kRunning: return "RUNNING";
+        case JobState::kSuccess: return "SUCCESS";
+        case JobState::kFailed: return "FAILED";
+        default: return "UNKNOWN";
+    }
+}
+
+inline bool IsJobSuccess(JobState state) {
+    return state == JobState::kSuccess;
+}
+
+inline bool IsJobTerminal(JobState state) {
+    return state == JobState::kFailed || state == JobState::kSuccess;
+}
 
 }  // namespace dcp
 

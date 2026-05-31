@@ -15,7 +15,7 @@
 | `proto/scheduler.proto` | `dcp.v1` 作业、Worker 注册、`WorkerService` |
 | `proto/plugin_runtime.proto` | `dcp.plugin.v1` Worker 与插件进程之间的 RPC |
 | `service/WorkerSchedulerApi.h` | Worker 访问 Master 的抽象接口 |
-| `model/JobModel.{h,cpp}` | `JobStatus`、`ErrorCode` 等 |
+| `model/JobModel.{h,cpp}` | `JobState`、`ErrorCode` 等 |
 | `cleanup/ResultCleanup.{h,cpp}` | 结果目录清理 |
 | `plugin/PluginManifest.{h,cpp}`、`PluginProcessLauncher.{h,cpp}`、`PluginRuntime*.{h,cpp}` | 插件清单与进程、`PluginRuntimeManager` |
 | `utils/log.h` | 日志宏 |

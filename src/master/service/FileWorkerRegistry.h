@@ -9,11 +9,11 @@
 #ifndef DCP_MASTER_FILE_WORKER_REGISTRY_H
 #define DCP_MASTER_FILE_WORKER_REGISTRY_H
 
-#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "bthread/mutex.h"
 #include "WorkerRegistry.h"
 
 namespace dcp {
@@ -24,6 +24,7 @@ public:
      * @param workerListPath 默认 workers.list 文件路径，空路径表示本地模式
      */
     explicit FileWorkerRegistry(const std::string& workerListPath);
+    ~FileWorkerRegistry() override;
 
     bool Register(const std::string& endpoint,
                   const std::vector<std::string>& algorithms) override;
@@ -51,7 +52,7 @@ private:
     bool EnsureDirectoryExists(const std::string& filePath);
 
     std::string m_workerListPath;
-    mutable std::mutex m_mutex;
+    mutable bthread_mutex_t m_mutex;
     std::unordered_map<std::string, std::vector<std::string>> m_workerAlgorithms;
 };
 

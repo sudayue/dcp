@@ -4,12 +4,13 @@
  *
  * HTTP/RPC 适配层，核心业务委托：
  * - 作业分发 → JobDispatcher
- * - 结果持久化 → ResultPersister
  * - 作业/Worker 状态 → JobRuntime
  */
 
 #include "MasterServiceImpl.h"
 
+#include <filesystem>
+#include <fstream>
 #include <memory>
 
 #include <gflags/gflags.h>
@@ -61,21 +62,9 @@ DEFINE_int32(max_completed_jobs, 100, "Maximum completed jobs to keep in memory 
 
 // ==================== 构造/析构 ====================
 
-// 委托构造：使用 gflag 默认值构建 ChannelOptions
 MasterServiceImpl::MasterServiceImpl()
-    : MasterServiceImpl(DispatchChannelOptions{
-          FLAGS_channel_connect_timeout_ms,
-          FLAGS_channel_timeout_ms,
-          FLAGS_channel_max_retry
-      }) {
-}
-
-MasterServiceImpl::MasterServiceImpl(const DispatchChannelOptions& channelOpts)
     : m_jobRuntime(std::make_unique<JobRuntime>()),
-      m_workerRegistry(std::make_unique<FileWorkerRegistry>("")),
-      m_jobDispatcher(std::make_unique<JobDispatcher>(m_jobRuntime.get())),
-      m_channelManager(std::make_unique<DispatchChannelManager>(channelOpts, m_workerRegistry.get())) {
-    m_jobRuntime->SetWorkerRegistry(m_workerRegistry.get());
+      m_jobDispatcher(std::make_unique<JobDispatcher>(m_jobRuntime.get())) {
 }
 
 void MasterServiceImpl::SetExecutor(std::unique_ptr<JobExecutor> executor) {
@@ -93,15 +82,38 @@ bool MasterServiceImpl::Init() {
     return Init(FLAGS_workers_list);
 }
 
+bool MasterServiceImpl::EnsureWorkerListFile(const std::string& workerListPath) {
+    if (workerListPath.empty()) {
+        return true;
+    }
+    size_t pos = workerListPath.find_last_of("/\\");
+    if (pos != std::string::npos) {
+        try {
+            std::filesystem::create_directories(workerListPath.substr(0, pos));
+        } catch (const std::exception& e) {
+            ERRLOG("Failed to create directory for worker list: %s", workerListPath.c_str());
+            return false;
+        }
+    }
+    std::ofstream file(workerListPath, std::ios::app);
+    if (!file.is_open()) {
+        ERRLOG("Failed to create worker list file: %s", workerListPath.c_str());
+        return false;
+    }
+    return true;
+}
+
 bool MasterServiceImpl::Init(const std::string& workerListPath) {
-    if (!m_jobRuntime->Init(workerListPath)) {
-        ERRLOG("Failed to initialize JobRuntime: %s", workerListPath.c_str());
+    if (!m_jobRuntime->Init()) {
+        ERRLOG("Failed to initialize JobRuntime");
         return false;
     }
 
-    // 重新创建 FileWorkerRegistry（使用正确的路径）
+    if (!EnsureWorkerListFile(workerListPath)) {
+        return false;
+    }
+
     m_workerRegistry = std::make_unique<FileWorkerRegistry>(workerListPath);
-    m_jobRuntime->SetWorkerRegistry(m_workerRegistry.get());
     m_channelManager = std::make_unique<DispatchChannelManager>(
         DispatchChannelOptions{
             FLAGS_channel_connect_timeout_ms,
@@ -140,43 +152,62 @@ MasterServiceImpl::~MasterServiceImpl() {
 
 // ==================== 核心业务逻辑 ====================
 
-void MasterServiceImpl::SubmitJob(const std::string& algorithm,
-                                  const std::string& inputPayload,
-                                  dcp::v1::SubmitJobResponse* response) {
+ErrorCode MasterServiceImpl::DispatchJob(const std::string& algorithm,
+                                         const std::string& inputPayload,
+                                         std::string* jobId) {
     if (algorithm.empty()) {
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message("algorithm is required");
-        response->set_status("REJECTED");
-        return;
+        return ErrorCode::kInvalidArgument;
     }
 
     if (inputPayload.empty()) {
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message("inputPayload is required");
-        response->set_status("REJECTED");
-        return;
+        return ErrorCode::kInvalidArgument;
     }
 
     // 分布式模式下快速拒绝无 Worker 支持的算法（节省 bthread）
     auto* executor = m_jobDispatcher->GetExecutor();
     if (executor && !executor->HasAlgorithm(algorithm)) {
-        response->set_code(static_cast<int>(ErrorCode::kNotFound));
-        response->set_message("no worker supports algorithm: " + algorithm);
-        response->set_status("REJECTED");
-        return;
+        return ErrorCode::kNotFound;
     }
 
-    m_jobRuntime->CreateJob(algorithm, inputPayload, response);
-    if (response->code() != 0) {
-        return;
+    dcp::v1::SubmitJobResponse submitResp;
+    m_jobRuntime->CreateJob(algorithm, inputPayload, &submitResp);
+    if (submitResp.code() != 0) {
+        // CreateJob 目前只返回 0（成功），此分支为防御性代码
+        return ErrorCode::kInternal;
     }
 
-    m_jobDispatcher->DispatchAsync(response->job_id(), algorithm, inputPayload);
+    *jobId = submitResp.job_id();
+    m_jobDispatcher->DispatchAsync(*jobId, algorithm, inputPayload);
 
     metrics::jobSubmitted << 1;
     metrics::jobRunningCount.set_value(
         static_cast<int64_t>(m_jobRuntime->GetJobCount()) -
         static_cast<int64_t>(m_jobRuntime->GetCompletedJobCount()));
+
+    return ErrorCode::kOk;
+}
+
+void MasterServiceImpl::SubmitJob(const std::string& algorithm,
+                                  const std::string& inputPayload,
+                                  dcp::v1::SubmitJobResponse* response) {
+    std::string jobId;
+    ErrorCode err = DispatchJob(algorithm, inputPayload, &jobId);
+    if (err != ErrorCode::kOk) {
+        response->set_code(static_cast<int>(err));
+        if (err == ErrorCode::kNotFound) {
+            response->set_message("no worker supports algorithm: " + algorithm);
+        } else if (algorithm.empty()) {
+            response->set_message("algorithm is required");
+        } else {
+            response->set_message("inputPayload is required");
+        }
+        response->set_status("REJECTED");
+        return;
+    }
+    response->set_code(0);
+    response->set_message("ok");
+    response->set_job_id(jobId);
+    response->set_status("RUNNING");
 }
 
 // ==================== WorkerSchedulerApi 实现 ====================
@@ -188,14 +219,27 @@ void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& req
         response->set_message("endpoint is required");
         return;
     }
-    m_jobRuntime->RegisterWorker(request, response);
 
-    if (response->code() == 0) {
-        for (int i = 0; i < request.supported_algorithms_size(); ++i) {
-            m_channelManager->EnsureAlgorithmChannel(request.supported_algorithms(i));
-        }
-        metrics::workerCount.set_value(static_cast<int64_t>(m_jobRuntime->GetWorkerCount()));
+    std::vector<std::string> algorithms;
+    algorithms.reserve(request.supported_algorithms_size());
+    for (int i = 0; i < request.supported_algorithms_size(); ++i) {
+        algorithms.push_back(request.supported_algorithms(i));
     }
+
+    if (!m_workerRegistry->Register(request.endpoint(), algorithms)) {
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message("registration failed (check algorithm names)");
+        return;
+    }
+
+    response->set_code(0);
+    response->set_message("ok");
+    response->set_detected_endpoint(request.endpoint());
+
+    for (int i = 0; i < request.supported_algorithms_size(); ++i) {
+        m_channelManager->EnsureAlgorithmChannel(request.supported_algorithms(i));
+    }
+    metrics::workerCount.set_value(static_cast<int64_t>(m_workerRegistry->GetWorkerCount()));
 }
 
 void MasterServiceImpl::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
@@ -205,10 +249,16 @@ void MasterServiceImpl::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest&
         response->set_message("endpoint is required");
         return;
     }
-    m_jobRuntime->UnregisterWorker(request, response);
-    if (response->code() == 0) {
-        metrics::workerCount.set_value(static_cast<int64_t>(m_jobRuntime->GetWorkerCount()));
+
+    if (!m_workerRegistry->Unregister(request.endpoint())) {
+        response->set_code(static_cast<int>(ErrorCode::kNotFound));
+        response->set_message("worker not found");
+        return;
     }
+
+    response->set_code(0);
+    response->set_message("ok");
+    metrics::workerCount.set_value(static_cast<int64_t>(m_workerRegistry->GetWorkerCount()));
     INFOLOG("Worker unregistered: endpoint=%s", request.endpoint().c_str());
 }
 
@@ -223,45 +273,27 @@ void MasterServiceImpl::SubmitJob(
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
-    std::string algorithm = request->algorithm();
-
-    if (algorithm.empty()) {
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message("algorithm is required");
+    std::string jobId;
+    ErrorCode err = DispatchJob(request->algorithm(), request->input_payload(), &jobId);
+    if (err != ErrorCode::kOk) {
+        response->set_code(static_cast<int>(err));
+        if (err == ErrorCode::kNotFound) {
+            response->set_message("no worker supports algorithm: " + request->algorithm());
+        } else if (request->algorithm().empty()) {
+            response->set_message("algorithm is required");
+        } else {
+            response->set_message("input_payload is required");
+        }
         if (cntl->has_http_request()) {
             cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
         }
         return;
     }
 
-    auto* executor = m_jobDispatcher->GetExecutor();
-    if (executor && !executor->HasAlgorithm(algorithm)) {
-        response->set_code(static_cast<int>(ErrorCode::kNotFound));
-        response->set_message("no worker supports algorithm: " + algorithm);
-        if (cntl->has_http_request()) {
-            cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
-        }
-        return;
-    }
-
-    if (request->input_payload().empty()) {
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message("input_payload is required");
-        if (cntl->has_http_request()) {
-            cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
-        }
-        return;
-    }
-
-    m_jobRuntime->CreateJob(algorithm, request->input_payload(), response);
-    if (response->code() != 0) {
-        if (cntl->has_http_request()) {
-            cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
-        }
-        return;
-    }
-
-    m_jobDispatcher->DispatchAsync(response->job_id(), algorithm, request->input_payload());
+    response->set_code(0);
+    response->set_message("ok");
+    response->set_job_id(jobId);
+    response->set_status("RUNNING");
 }
 
 void MasterServiceImpl::QueryJob(
@@ -302,37 +334,22 @@ void MasterServiceImpl::Calculate(
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
-    std::string algorithm = request->algorithm();
-    if (algorithm.empty()) {
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message("algorithm is required");
-        return;
-    }
-
-    auto* executor = m_jobDispatcher->GetExecutor();
-    if (executor && !executor->HasAlgorithm(algorithm)) {
-        response->set_code(static_cast<int>(ErrorCode::kNotFound));
-        response->set_message("no worker supports algorithm: " + algorithm);
+    std::string jobId;
+    ErrorCode err = DispatchJob(request->algorithm(), request->input_payload(), &jobId);
+    if (err != ErrorCode::kOk) {
+        response->set_code(static_cast<int>(err));
+        if (err == ErrorCode::kNotFound) {
+            response->set_message("no worker supports algorithm: " + request->algorithm());
+        } else if (request->algorithm().empty()) {
+            response->set_message("algorithm is required");
+        } else {
+            response->set_message("input_payload is required");
+        }
         if (cntl->has_http_request()) {
             cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
         }
         return;
     }
-
-    dcp::v1::SubmitJobResponse submitResp;
-    m_jobRuntime->CreateJob(algorithm, request->input_payload(), &submitResp);
-    if (submitResp.code() != 0) {
-        response->set_code(submitResp.code());
-        response->set_message(submitResp.message());
-        if (cntl->has_http_request()) {
-            cntl->http_response().set_status_code(ErrorCodeToHttpStatus(submitResp.code()));
-        }
-        return;
-    }
-
-    std::string jobId = submitResp.job_id();
-
-    m_jobDispatcher->DispatchAsync(jobId, algorithm, request->input_payload());
 
     bool completed = m_jobRuntime->WaitForJobCompletion(jobId, FLAGS_calculate_timeout_ms);
 
@@ -406,7 +423,7 @@ void MasterServiceImpl::ListAlgorithms(
             info->set_worker_count(1);
         }
     } else {
-        auto algorithms = m_jobRuntime->ListAlgorithms();
+        auto algorithms = m_workerRegistry->ListAlgorithms();
         for (const auto& pair : algorithms) {
             auto* info = response->add_algorithms();
             info->set_name(pair.first);

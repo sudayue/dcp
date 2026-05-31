@@ -1,25 +1,16 @@
 /**
  * @file JobRuntime.cpp
  * @brief 作业运行时管理实现
- *
- * Worker 注册操作委托给 WorkerRegistry。
  */
 
 #include "JobRuntime.h"
 
-#include <algorithm>
 #include <ctime>
-#include <filesystem>
-#include <fstream>
-
-#include "utils/uuid.h"
 
 #include <butil/time.h>
 #include "bthread/mutex.h"
 #include "bthread/rwlock.h"
-#include "model/JobModel.h"
-#include "service/FileWorkerRegistry.h"
-#include "service/WorkerRegistry.h"
+#include "utils/uuid.h"
 #include "utils/log.h"
 
 namespace dcp {
@@ -31,7 +22,7 @@ std::string GenerateUuid() {
 
 double ProgressForState(JobState state) {
     switch (state) {
-        case JobState::kData:
+        case JobState::kSuccess:
         case JobState::kFailed:
             return 100.0;
         case JobState::kRunning:
@@ -54,38 +45,8 @@ JobRuntime::~JobRuntime() {
     bthread_cond_destroy(&m_waitCond);
 }
 
-bool JobRuntime::Init(const std::string& workerListPath) {
-    m_workerListPath = workerListPath;
-
-    if (workerListPath.empty()) {
-        INFOLOG("JobRuntime initialized in local mode (no worker list)");
-        return true;
-    }
-
-    // 确保目录和文件存在
-    size_t pos = workerListPath.find_last_of("/\\");
-    if (pos != std::string::npos) {
-        try {
-            std::filesystem::create_directories(workerListPath.substr(0, pos));
-        } catch (const std::exception& e) {
-            ERRLOG("Failed to create directory for worker list: %s", workerListPath.c_str());
-            return false;
-        }
-    }
-
-    std::ofstream file(workerListPath, std::ios::app);
-    if (!file.is_open()) {
-        ERRLOG("Failed to create worker list file: %s", workerListPath.c_str());
-        return false;
-    }
-
-    // 若调用方未通过 SetWorkerRegistry 注入，则自动创建默认的 FileWorkerRegistry
-    if (!m_workerRegistry) {
-        m_defaultRegistry = std::make_unique<FileWorkerRegistry>(workerListPath);
-        m_workerRegistry = m_defaultRegistry.get();
-    }
-
-    INFOLOG("JobRuntime initialized: worker_list=%s", workerListPath.c_str());
+bool JobRuntime::Init() {
+    INFOLOG("JobRuntime initialized");
     return true;
 }
 
@@ -115,20 +76,6 @@ std::string JobRuntime::GetJobAlgorithm(const std::string& jobId) const {
     return iter->second.algorithm;
 }
 
-std::vector<std::pair<std::string, int>> JobRuntime::ListAlgorithms() const {
-    if (m_workerRegistry) {
-        return m_workerRegistry->ListAlgorithms();
-    }
-    return {};
-}
-
-bool JobRuntime::HasAlgorithm(const std::string& algorithm) const {
-    if (m_workerRegistry) {
-        return m_workerRegistry->HasAlgorithm(algorithm);
-    }
-    return false;
-}
-
 void JobRuntime::QueryJob(const std::string& jobId,
                           dcp::v1::QueryJobResponse* response) {
     bthread::RWLockRdGuard lock(m_jobRwMutex);
@@ -150,7 +97,7 @@ void JobRuntime::QueryJob(const std::string& jobId,
     response->set_progress(ProgressForState(job.state));
 
     switch (job.state) {
-        case JobState::kData:
+        case JobState::kSuccess:
             response->mutable_result()->CopyFrom(job.result);
             break;
         default:
@@ -207,78 +154,6 @@ void JobRuntime::SetJobResult(const std::string& jobId,
         bthread_mutex_unlock(&m_waitMutex);
     }
     bthread_cond_broadcast(&m_waitCond);
-}
-
-// ==================== Worker 操作（委托给 WorkerRegistry）====================
-
-void JobRuntime::RegisterWorker(
-    const dcp::v1::RegisterWorkerRequest& request,
-    dcp::v1::RegisterWorkerResponse* response) {
-
-    const std::string& endpoint = request.endpoint();
-
-    if (endpoint.empty()) {
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message("endpoint required");
-        return;
-    }
-
-    if (!m_workerRegistry) {
-        response->set_code(static_cast<int>(ErrorCode::kUnavailable));
-        response->set_message("worker registry not configured");
-        return;
-    }
-
-    std::vector<std::string> algorithms;
-    algorithms.reserve(request.supported_algorithms_size());
-    for (int i = 0; i < request.supported_algorithms_size(); ++i) {
-        algorithms.push_back(request.supported_algorithms(i));
-    }
-
-    if (!m_workerRegistry->Register(endpoint, algorithms)) {
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message("registration failed (check algorithm names)");
-        return;
-    }
-
-    response->set_code(0);
-    response->set_message("ok");
-    response->set_detected_endpoint(endpoint);
-}
-
-void JobRuntime::UnregisterWorker(
-    const dcp::v1::UnregisterWorkerRequest& request,
-    dcp::v1::UnregisterWorkerResponse* response) {
-
-    const std::string& endpoint = request.endpoint();
-
-    if (endpoint.empty()) {
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message("endpoint required");
-        return;
-    }
-
-    if (!m_workerRegistry) {
-        response->set_code(static_cast<int>(ErrorCode::kUnavailable));
-        response->set_message("worker registry not configured");
-        return;
-    }
-
-    if (!m_workerRegistry->Unregister(endpoint)) {
-        response->set_code(static_cast<int>(ErrorCode::kNotFound));
-        response->set_message("worker not found");
-        return;
-    }
-
-    response->set_code(0);
-    response->set_message("ok");
-}
-
-size_t JobRuntime::GetWorkerCount() const {
-    if (m_workerRegistry) {
-        return m_workerRegistry->GetWorkerCount();
-    }
-    return 0;
 }
 
 // ==================== 作业淘汰 ====================

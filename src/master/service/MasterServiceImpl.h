@@ -2,8 +2,7 @@
  * @file service/MasterServiceImpl.h
  * @brief Master 统一服务实现头文件
  *
- * 同时支持北向 HTTP API 和南向 RPC API。作业分发委托给 JobDispatcher，
- * 结果持久化委托给 ResultPersister。
+ * 同时支持北向 HTTP API 和南向 RPC API。作业分发委托给 JobDispatcher。
  *
  * @see dcp::v1::MasterHttpService
  * @see dcp::JobDispatcher
@@ -35,9 +34,7 @@ enum class RunMode {
 
 class MasterServiceImpl : public dcp::v1::MasterHttpService, public WorkerSchedulerApi {
 public:
-    explicit MasterServiceImpl();
-    explicit MasterServiceImpl(const DispatchChannelOptions& channelOpts);
-
+    MasterServiceImpl();
     ~MasterServiceImpl();
 
     void SetExecutor(std::unique_ptr<JobExecutor> executor);
@@ -113,6 +110,26 @@ public:
                    dcp::v1::SubmitJobResponse* response);
 
 private:
+    /**
+     * @brief 验证并分发作业（内部公共方法）
+     *
+     * @param algorithm 算法名称
+     * @param inputPayload 输入数据
+     * @param[out] jobId 成功时返回作业 ID
+     * @return ErrorCode::kOk(0) 表示成功，其他表示错误码
+     */
+    ErrorCode DispatchJob(const std::string& algorithm,
+                          const std::string& inputPayload,
+                          std::string* jobId);
+
+    /**
+     * @brief 确保 Worker 列表文件所在目录和文件存在
+     *
+     * @param workerListPath 文件路径
+     * @return true 成功，false 失败
+     */
+    bool EnsureWorkerListFile(const std::string& workerListPath);
+
     std::unique_ptr<JobRuntime> m_jobRuntime;
     std::unique_ptr<FileWorkerRegistry> m_workerRegistry;
     std::unique_ptr<JobDispatcher> m_jobDispatcher;

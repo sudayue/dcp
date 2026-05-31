@@ -27,18 +27,11 @@ namespace dcp {
 // kRestfulMapping 定义已移至 MasterServiceImpl.cpp，通过 MasterServiceImpl.h 共享
 
 /**
- * @brief 构造函数，使用 gflags 默认 Channel 配置
+ * @brief 构造函数
  */
 MasterApp::MasterApp(int port)
     : m_port(port)
     , m_masterServiceImpl(std::make_unique<MasterServiceImpl>()) {}
-
-/**
- * @brief 构造函数，使用指定 Channel 配置
- */
-MasterApp::MasterApp(int port, const DispatchChannelOptions& channelOpts)
-    : m_port(port)
-    , m_masterServiceImpl(std::make_unique<MasterServiceImpl>(channelOpts)) {}
 
 /**
  * @brief 析构函数

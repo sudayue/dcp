@@ -30,11 +30,17 @@ bool FileWorkerRegistry::IsSafeAlgorithmName(const std::string& name) {
 }
 
 FileWorkerRegistry::FileWorkerRegistry(const std::string& workerListPath)
-    : m_workerListPath(workerListPath) {}
+    : m_workerListPath(workerListPath) {
+    bthread_mutex_init(&m_mutex, nullptr);
+}
+
+FileWorkerRegistry::~FileWorkerRegistry() {
+    bthread_mutex_destroy(&m_mutex);
+}
 
 bool FileWorkerRegistry::Register(const std::string& endpoint,
                                    const std::vector<std::string>& algorithms) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<bthread_mutex_t> lock(m_mutex);
 
     // 验证算法名
     for (const auto& algo : algorithms) {
@@ -60,7 +66,7 @@ bool FileWorkerRegistry::Register(const std::string& endpoint,
 }
 
 bool FileWorkerRegistry::Unregister(const std::string& endpoint) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<bthread_mutex_t> lock(m_mutex);
 
     if (!RemoveWorkerFromFile(endpoint)) {
         return false;
@@ -74,7 +80,7 @@ bool FileWorkerRegistry::Unregister(const std::string& endpoint) {
 }
 
 bool FileWorkerRegistry::HasAlgorithm(const std::string& algorithm) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<bthread_mutex_t> lock(m_mutex);
     for (const auto& pair : m_workerAlgorithms) {
         for (const auto& algo : pair.second) {
             if (algo == algorithm) return true;
@@ -84,7 +90,7 @@ bool FileWorkerRegistry::HasAlgorithm(const std::string& algorithm) const {
 }
 
 std::vector<std::pair<std::string, int>> FileWorkerRegistry::ListAlgorithms() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<bthread_mutex_t> lock(m_mutex);
     std::unordered_map<std::string, int> algoCounts;
     for (const auto& pair : m_workerAlgorithms) {
         for (const auto& algo : pair.second) {
@@ -100,7 +106,7 @@ std::vector<std::pair<std::string, int>> FileWorkerRegistry::ListAlgorithms() co
 }
 
 size_t FileWorkerRegistry::GetWorkerCount() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<bthread_mutex_t> lock(m_mutex);
     return m_workerAlgorithms.size();
 }
 

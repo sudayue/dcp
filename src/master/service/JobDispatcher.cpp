@@ -11,7 +11,6 @@
 #include <butil/time.h>
 
 #include "Metrics.h"
-#include "ResultPersister.h"
 #include "plugin_runtime.pb.h"
 #include "utils/log.h"
 
@@ -91,8 +90,8 @@ void* JobDispatcher::JobRoutine(void* arg) {
     std::string errorMsg = execResponse.message();
 
     if (ok && isBusinessSuccess) {
-        ResultPersister::Persist(ctx->jobId, execResponse.result(),
-                                 self->m_jobRuntime);
+        self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kSuccess,
+                                         execResponse.result(), "ok");
     } else if (!ok) {
         dcp::plugin::v1::AlgorithmResult emptyResult;
         self->m_jobRuntime->SetJobResult(ctx->jobId, JobState::kFailed, emptyResult, errorMsg);

@@ -57,18 +57,13 @@ namespace dcp {
 class MasterApp {
 public:
     /**
-     * @brief 构造函数，使用 gflags 默认 Channel 配置
+     * @brief 构造函数
+     *
+     * Channel 配置从 gflags 读取，Init() 时构建。
      *
      * @param port 监听端口，默认为 8710
      */
     explicit MasterApp(int port = 8710);
-    /**
-     * @brief 构造函数，使用指定 Channel 配置
-     *
-     * @param port 监听端口
-     * @param channelOpts 分发 Channel 配置
-     */
-    explicit MasterApp(int port, const DispatchChannelOptions& channelOpts);
 
     /**
      * @brief 析构函数

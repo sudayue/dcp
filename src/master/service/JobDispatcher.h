@@ -5,7 +5,7 @@
  * 从 MasterServiceImpl 中提取的作业分发逻辑，负责：
  * - 异步作业分发（bthread 管理）
  * - 统一执行路径（通过 JobExecutor 抽象）
- * - 执行结果持久化（委托 ResultPersister）
+ * - 执行结果持久化（直接写入 JobRuntime）
  */
 
 #ifndef DCP_MASTER_JOB_DISPATCHER_H
