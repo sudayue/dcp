@@ -7,7 +7,7 @@
  * DiscoverPluginManifests 扫描插件根目录下子目录，对每个含 plugin.yaml 的包调用
  * LoadPluginManifest；同一 algorithm 不得在多个插件中重复声明（由调用方
  * PluginRuntimeManager::LoadFromDirectory 在去重失败时拒绝加载）。
- * entry 解析为绝对路径后供 PluginProcessLauncher::Launch 使用。
+ * entry / library 解析为绝对路径后供 PluginProcessLauncher / PluginRuntimeDylib 使用。
  */
 
 #ifndef DCP_COMMON_PLUGIN_PLUGIN_MANIFEST_H
@@ -20,7 +20,7 @@ namespace dcp {
 
 /**
  * 内存中的插件清单，字段与 plugin.yaml 对应。
- * packageDir / entryPath 不由 YAML 填写，仅由 LoadPluginManifest 在成功解析后填充。
+ * pluginBaseDir / entryPath 不由 YAML 填写，仅由 LoadPluginManifest 在成功解析后填充。
  */
 struct PluginManifest {
     /** 与 Handshake 返回的 plugin_id 一致，用于运行时校验 */
@@ -41,17 +41,14 @@ struct PluginManifest {
     int defaultTimeoutMs = 30000;
     /** false 时 DiscoverPluginManifests 不加载该包 */
     bool enabled = true;
-    /** 规范化后的插件包根目录绝对路径 */
-    std::string packageDir;
+    /** 规范化后的插件包根目录绝对路径（plugin.yaml 所在目录） */
+    std::string pluginBaseDir;
     /** entry 解析后的绝对路径，用于 posix_spawn */
     std::string entryPath;
     /** library 解析后的绝对路径，用于 dlopen */
     std::string libraryPath;
     /** library 字段是否有效（YAML 中存在且文件可访问） */
     bool hasLibrary = false;
-
-    /** 输出基础目录（来自 plugin.yaml 的 output_dir），空字符串表示使用 ctx.outputDir */
-    std::string outputDir;
 
     // 资源限制（可选）
     int maxMemoryMb = 0;   ///< 最大内存限制（MB），0 表示不限制
@@ -61,13 +58,13 @@ struct PluginManifest {
 };
 
 /**
- * 从 packageDir/plugin.yaml 加载清单并校验 entry 文件存在。
- * @param packageDir 插件包根目录
- * @param manifest 成功时写入解析结果（含 packageDir、entryPath）
+ * 从 pluginBaseDir/plugin.yaml 加载清单并校验 entry 文件存在。
+ * @param pluginBaseDir 插件包根目录（plugin.yaml 所在目录）
+ * @param manifest 成功时写入解析结果（含 pluginBaseDir、entryPath）
  * @param error 失败时人类可读原因
  * @return manifest/error 非空指针且文件合法时返回 true
  */
-bool LoadPluginManifest(const std::string& packageDir, PluginManifest* manifest, std::string* error);
+bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manifest, std::string* error);
 
 /**
  * 对算法名列表做规范化：去空、排序、去重。

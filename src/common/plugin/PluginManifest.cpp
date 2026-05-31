@@ -99,9 +99,6 @@ bool ParseManifest(const std::filesystem::path& manifestPath,
             return false;
         }
     }
-    if (root["output_dir"]) {
-        manifest->outputDir = root["output_dir"].as<std::string>();
-    }
     if (root["resources"]) {
         auto res = root["resources"];
         if (res["max_memory_mb"] && res["max_memory_mb"].IsScalar()) {
@@ -145,10 +142,10 @@ std::vector<std::string> NormalizeAlgorithms(const std::vector<std::string>& alg
     return normalized;
 }
 
-bool LoadPluginManifest(const std::string& packageDir, PluginManifest* manifest, std::string* error) {
+bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manifest, std::string* error) {
     if (manifest == nullptr || error == nullptr) return false;
 
-    const std::filesystem::path dir(packageDir);
+    const std::filesystem::path dir(pluginBaseDir);
     const std::filesystem::path manifestPath = dir / "plugin.yaml";
     if (!std::filesystem::exists(manifestPath)) {
         *error = "plugin.yaml not found";
@@ -160,7 +157,7 @@ bool LoadPluginManifest(const std::string& packageDir, PluginManifest* manifest,
         return false;
     }
 
-    parsed.packageDir = std::filesystem::weakly_canonical(dir).string();
+    parsed.pluginBaseDir = std::filesystem::weakly_canonical(dir).string();
 
     // 校验 entry（若提供）
     if (!parsed.entry.empty()) {

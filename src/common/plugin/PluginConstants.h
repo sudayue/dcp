@@ -45,7 +45,7 @@ constexpr int kPluginErrorProtocolMismatch = 4001;
 /** 未知算法 / 算法未注册（统一使用 4004，与插件侧 proto 响应一致） */
 constexpr int kPluginErrorUnknownAlgorithm = 4004;
 
-/** 缺少必要参数（如 output_dir） */
+/** 缺少必要参数 */
 constexpr int kPluginErrorMissingParam = 4005;
 
 /** 传输层错误（brpc 失败 / 插件进程不可用） */

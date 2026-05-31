@@ -260,7 +260,7 @@ bool PluginRuntimeManager::DoLaunchAndHandshake(RuntimeState* runtime) {
     }
 
     if (!PluginProcessLauncher::Launch(launchPath,
-                                       runtime->manifest.packageDir,
+                                       runtime->manifest.pluginBaseDir,
                                        kPluginHandshakeTimeoutMs,
                                        &launchResult,
                                        &error,

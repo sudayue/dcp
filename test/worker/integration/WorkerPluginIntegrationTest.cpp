@@ -9,8 +9,8 @@
 namespace dcp {
 namespace {
 
-std::string GetPluginPackageDir() {
-    const char* dir = std::getenv("DCP_TEST_PLUGIN_PACKAGE_DIR");
+std::string GetPluginBaseDir() {
+    const char* dir = std::getenv("DCP_TEST_PLUGIN_BASE_DIR");
     return dir != nullptr ? dir : "";
 }
 
@@ -30,7 +30,7 @@ TEST(WorkerPluginIntegrationTest, WorkerServiceExecutesBellhopPluginSuccessfully
     if (!hostPath.empty()) {
         runtime.SetPluginHostPath(hostPath);
     }
-    ASSERT_TRUE(runtime.LoadFromDirectory(GetPluginPackageDir()));
+    ASSERT_TRUE(runtime.LoadFromDirectory(GetPluginBaseDir()));
 
     WorkerServiceImpl service(&runtime);
 

@@ -149,7 +149,11 @@ const PluginManifest& BellhopPlugin::GetManifest() const {
 }
 
 int BellhopPlugin::Initialize() {
-    return kPluginErrorOk;
+    // 预创建 result 基目录，Execute 中只需创建 requestId 子目录
+    const auto resultBase = std::filesystem::path(m_manifest.pluginBaseDir) / "result";
+    std::error_code ec;
+    std::filesystem::create_directories(resultBase, ec);
+    return ec ? kPluginErrorAlgorithmRuntime : kPluginErrorOk;
 }
 
 int BellhopPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* result) {
@@ -186,11 +190,8 @@ int BellhopPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* result)
         return kPluginErrorMissingParam;
     }
 
-    // 使用插件配置的输出目录 + requestId 隔离每任务目录
-    const std::string baseDir = m_manifest.outputDir.empty()
-        ? (std::filesystem::temp_directory_path() / "dcp_bellhop").string()
-        : m_manifest.outputDir;
-    const std::string outputDir = (std::filesystem::path(baseDir) / ctx.requestId).string();
+    // 基于插件根目录确定输出目录：<pluginBaseDir>/result/<requestId>/
+    const std::string outputDir = (std::filesystem::path(m_manifest.pluginBaseDir) / "result" / ctx.requestId).string();
     std::error_code mkdirEc;
     std::filesystem::create_directories(outputDir, mkdirEc);
     if (mkdirEc) {

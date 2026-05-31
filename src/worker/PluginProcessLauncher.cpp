@@ -95,7 +95,7 @@ bool WaitForStartupMessage(int fd,
 }  // namespace
 
 bool PluginProcessLauncher::Launch(const std::string& entryPath,
-                                   const std::string& packageDir,
+                                   const std::string& pluginBaseDir,
                                    int startupTimeoutMs,
                                    LaunchResult* result,
                                    std::string* error,
@@ -123,8 +123,8 @@ bool PluginProcessLauncher::Launch(const std::string& entryPath,
     argsStorage.push_back(entryPath);
     argsStorage.push_back("--listen_endpoint=localhost:0");
     argsStorage.push_back("--startup_notify_fd=" + std::to_string(writeFd));
-    if (!packageDir.empty()) {
-        argsStorage.push_back("--manifest_path=" + packageDir);
+    if (!pluginBaseDir.empty()) {
+        argsStorage.push_back("--manifest_path=" + pluginBaseDir);
     }
     for (const auto& arg : extraArgs) {
         argsStorage.push_back(arg);

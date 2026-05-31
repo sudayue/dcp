@@ -100,7 +100,7 @@ add_dependencies(dcp_worker_plugin_integration_test dcp_bellhop_plugin dcp_Plugi
 add_test(NAME dcp_worker_plugin_integration_test COMMAND dcp_worker_plugin_integration_test)
 
 set_tests_properties(dcp_worker_plugin_integration_test PROPERTIES
-    ENVIRONMENT "DCP_TEST_PLUGIN_PACKAGE_DIR=${PROJECT_BINARY_DIR}/plugins/bellhop;DCP_TEST_PLUGIN_HOST_PATH=${PROJECT_BINARY_DIR}/bin/dcp_PluginHost"
+    ENVIRONMENT "DCP_TEST_PLUGIN_BASE_DIR=${PROJECT_BINARY_DIR}/plugins/bellhop;DCP_TEST_PLUGIN_HOST_PATH=${PROJECT_BINARY_DIR}/bin/dcp_PluginHost"
 )
 
 # ==================== 测试输出信息 ====================
