@@ -36,10 +36,11 @@ private:
      * @param payloadJson  JSON 格式的计算参数
      * @param outputDir  输出目录
      * @param[out] resultContent  结果文件内容
+     * @param[out] errorMessage  失败时的详细错误描述
      * @return 错误码，0 表示成功
      */
     int RunBellhopCompute(const std::string& payloadJson, const std::string& outputDir,
-                          std::string& resultContent);
+                          std::string& resultContent, std::string* errorMessage);
 
     PluginManifest m_manifest;
 };

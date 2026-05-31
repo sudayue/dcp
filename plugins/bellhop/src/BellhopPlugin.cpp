@@ -62,32 +62,40 @@ static int ReadFileContent(const std::string& path, size_t maxSize, std::string*
 
 int BellhopPlugin::RunBellhopCompute(const std::string& payloadJson,
                                      const std::string& outputDir,
-                                     std::string& resultContent) {
+                                     std::string& resultContent,
+                                     std::string* errorMessage) {
     bhc_interface iface;
 
-    if (int rc = TryCall("JSON parse", kPluginErrorAlgorithmInput, [&] { iface.from_json_string(payloadJson); }))
+    if (int rc = TryCall("JSON parse", kPluginErrorAlgorithmInput, [&] { iface.from_json_string(payloadJson); })) {
+        if (errorMessage) *errorMessage = "JSON parse failed";
         return rc;
+    }
 
     // 每次计算创建独立线程池，避免 wait_completion() 跨请求互相等待
     const size_t poolSize = static_cast<size_t>(m_manifest.numThreads > 0 ? m_manifest.numThreads : 1);
     ThreadPool threadPool(poolSize);
     iface.setThreadPool(threadPool);
 
-    if (int rc = TryCall("run", kPluginErrorAlgorithmRuntime, [&] { iface.run(); }))
+    if (int rc = TryCall("run", kPluginErrorAlgorithmRuntime, [&] { iface.run(); })) {
+        if (errorMessage) *errorMessage = "bellhop run() failed";
         return rc;
+    }
 
     // export_result 写文件到输出目录（序列化逻辑由 bellhop_core 负责）
     const std::filesystem::path prefix = std::filesystem::path(outputDir) / "result";
     if (int rc = TryCall("export result", kPluginErrorAlgorithmOutput,
-                         [&] { iface.export_result(prefix.string()); }))
+                         [&] { iface.export_result(prefix.string()); })) {
+        if (errorMessage) *errorMessage = "export_result failed";
         return rc;
+    }
 
     // 确定主结果文件路径
     // export_result 不返回路径，需根据 RunType 推断——这是接口约束，不是业务逻辑
     std::string resultPath;
+    std::string runType;
     try {
         auto j = bhc_json::parse(payloadJson);
-        const std::string runType = j.value("RunType", "Coherent");
+        runType = j.value("RunType", "Coherent");
         if (runType == "Ray") {
             resultPath = prefix.string() + "_ray.txt";
         } else if (runType == "EigenRay") {
@@ -98,23 +106,25 @@ int BellhopPlugin::RunBellhopCompute(const std::string& payloadJson,
             bool outpres = j.value("is_outpres", false);
             resultPath = outpres ? prefix.string() + "_PRe.txt" : prefix.string() + "_tlt.txt";
         } else {
-            std::cerr << "[BellhopPlugin] unknown RunType: " << runType << std::endl;
+            if (errorMessage) *errorMessage = "unknown RunType: " + runType;
             return kPluginErrorAlgorithmInput;
         }
     } catch (...) {
-        std::cerr << "[BellhopPlugin] failed to parse RunType from payload" << std::endl;
+        if (errorMessage) *errorMessage = "failed to parse RunType from payload";
         return kPluginErrorAlgorithmInput;
     }
 
     if (!std::filesystem::is_regular_file(resultPath)) {
-        std::cerr << "[BellhopPlugin] result file not found: " << resultPath << std::endl;
+        if (errorMessage) *errorMessage = "result file not found: " + resultPath;
         return kPluginErrorAlgorithmOutput;
     }
 
     // 读取主结果文件
     const size_t maxResultSize = static_cast<size_t>(m_manifest.maxResultSizeMb) * 1024 * 1024;
-    if (int rc = ReadFileContent(resultPath, maxResultSize, &resultContent))
+    if (int rc = ReadFileContent(resultPath, maxResultSize, &resultContent)) {
+        if (errorMessage) *errorMessage = "failed to read result file: " + resultPath;
         return rc;
+    }
 
     // 清理 export_result 生成的所有文件
     std::error_code ec;
@@ -181,13 +191,22 @@ int BellhopPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* result)
         ? (std::filesystem::temp_directory_path() / "dcp_bellhop").string()
         : m_manifest.outputDir;
     const std::string outputDir = (std::filesystem::path(baseDir) / ctx.requestId).string();
-    std::filesystem::create_directories(outputDir);
+    std::error_code mkdirEc;
+    std::filesystem::create_directories(outputDir, mkdirEc);
+    if (mkdirEc) {
+        result->code = kPluginErrorAlgorithmRuntime;
+        result->message = "failed to create output dir: " + outputDir + " (" + mkdirEc.message() + ")";
+        return kPluginErrorAlgorithmRuntime;
+    }
 
     std::string resultContent;
-    const int rc = RunBellhopCompute(ctx.payloadJson, outputDir, resultContent);
+    std::string computeError;
+    const int rc = RunBellhopCompute(ctx.payloadJson, outputDir, resultContent, &computeError);
     if (rc != kPluginErrorOk) {
         result->code = rc;
-        result->message = "bellhop compute failed with code " + std::to_string(rc);
+        result->message = computeError.empty()
+            ? "bellhop compute failed with code " + std::to_string(rc)
+            : computeError;
         return rc;
     }
 
