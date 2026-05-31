@@ -13,19 +13,9 @@ namespace dcp {
 LocalJobExecutor::LocalJobExecutor(PluginRuntime* runtime)
     : m_runtime(runtime) {}
 
-bool LocalJobExecutor::Execute(const google::protobuf::Message* request,
-                                google::protobuf::Message* response) {
-    if (!request || !response) {
-        return false;
-    }
-    auto* execReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
-    auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
-
-    // 运行时类型校验（生产环境不依赖 assert）
-    if (request->GetDescriptor() != dcp::plugin::v1::PluginExecuteRequest::descriptor() ||
-        response->GetDescriptor() != dcp::plugin::v1::PluginExecuteResponse::descriptor()) {
-        pluginResp->set_code(kPluginErrorTransportError);
-        pluginResp->set_message("internal type mismatch");
+bool LocalJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* execReq,
+                                dcp::plugin::v1::PluginExecuteResponse* pluginResp) {
+    if (!execReq || !pluginResp) {
         return false;
     }
 

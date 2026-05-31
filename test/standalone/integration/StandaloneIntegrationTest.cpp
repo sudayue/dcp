@@ -25,33 +25,28 @@ namespace dcp {
 namespace {
 
 // 成功执行的算法
-int IntegrationTestExecute(const google::protobuf::Message* request,
-                            google::protobuf::Message* response) {
-    (void)request;
-    auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
-
+int IntegrationTestExecute(const dcp::plugin::v1::PluginExecuteRequest* /*request*/,
+                            dcp::plugin::v1::PluginExecuteResponse* response) {
     dcp::plugin::v1::AlgorithmResult algoResult;
     algoResult.set_result("Integration test result");
-    pluginResp->mutable_result()->CopyFrom(algoResult);
+    response->mutable_result()->CopyFrom(algoResult);
 
-    pluginResp->set_code(0);
-    pluginResp->set_message("ok");
+    response->set_code(0);
+    response->set_message("ok");
     return 0;
 }
 
 // 慢速执行的算法（用于超时测试）
-int SlowExecute(const google::protobuf::Message* request,
-                 google::protobuf::Message* response) {
-    (void)request;
-    auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+int SlowExecute(const dcp::plugin::v1::PluginExecuteRequest* /*request*/,
+                 dcp::plugin::v1::PluginExecuteResponse* response) {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     dcp::plugin::v1::AlgorithmResult algoResult;
     algoResult.set_result("slow result");
-    pluginResp->mutable_result()->CopyFrom(algoResult);
+    response->mutable_result()->CopyFrom(algoResult);
 
-    pluginResp->set_code(0);
-    pluginResp->set_message("ok");
+    response->set_code(0);
+    response->set_message("ok");
     return 0;
 }
 
@@ -146,7 +141,7 @@ TEST_F(StandaloneIntegrationTest, SubmitAndQueryJob) {
     MasterServiceImpl* service = app.GetMasterService();
 
     // 提交 Job
-    dcp::v1::SubmitJobResponse submitResp;
+    dcp::v1::JobResponse submitResp;
     service->SubmitJob("integration-test", "{}", &submitResp);
 
     EXPECT_EQ(submitResp.code(), 0);
@@ -206,7 +201,7 @@ TEST_F(StandaloneIntegrationTest, ConcurrentJobSubmission) {
 
     for (int i = 0; i < kNumJobs; ++i) {
         threads.emplace_back([&service, &mutex, &jobIds]() {
-            dcp::v1::SubmitJobResponse submitResp;
+            dcp::v1::JobResponse submitResp;
             service->SubmitJob("integration-test", "{}", &submitResp);
 
             std::lock_guard<std::mutex> lock(mutex);
@@ -266,7 +261,7 @@ TEST_F(StandaloneIntegrationTest, MemoryLeak_MultipleStartStop) {
         // 提交一些 Job
         MasterServiceImpl* service = app.GetMasterService();
         for (int j = 0; j < 5; ++j) {
-            dcp::v1::SubmitJobResponse submitResp;
+            dcp::v1::JobResponse submitResp;
             service->SubmitJob("integration-test", "{}", &submitResp);
         }
 

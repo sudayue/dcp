@@ -46,7 +46,7 @@ TEST_F(JobRuntimeTest, Init_Success) {
 // ==================== CreateJob 测试 ====================
 
 TEST_F(JobRuntimeTest, CreateJob_Success) {
-    dcp::v1::SubmitJobResponse response;
+    dcp::v1::JobResponse response;
     runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &response);
 
     EXPECT_EQ(response.code(), 0);
@@ -55,7 +55,7 @@ TEST_F(JobRuntimeTest, CreateJob_Success) {
 }
 
 TEST_F(JobRuntimeTest, CreateJob_EmptyPayload) {
-    dcp::v1::SubmitJobResponse response;
+    dcp::v1::JobResponse response;
     runtime->CreateJob("bellhop-tl", "", &response);
 
     // 空payload创建作业成功，状态直接为 RUNNING
@@ -67,7 +67,7 @@ TEST_F(JobRuntimeTest, CreateJob_EmptyPayload) {
 // ==================== QueryJob 测试 ====================
 
 TEST_F(JobRuntimeTest, QueryJob_Found) {
-    dcp::v1::SubmitJobResponse submitResp;
+    dcp::v1::JobResponse submitResp;
     runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
@@ -92,7 +92,7 @@ TEST_F(JobRuntimeTest, QueryJob_NotFound) {
 // ==================== Job 生命周期测试 ====================
 
 TEST_F(JobRuntimeTest, SetJobResult_Success) {
-    dcp::v1::SubmitJobResponse submitResp;
+    dcp::v1::JobResponse submitResp;
     runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
@@ -109,7 +109,7 @@ TEST_F(JobRuntimeTest, SetJobResult_Success) {
 }
 
 TEST_F(JobRuntimeTest, SetJobResult_Success_Json) {
-    dcp::v1::SubmitJobResponse submitResp;
+    dcp::v1::JobResponse submitResp;
     runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
@@ -126,7 +126,7 @@ TEST_F(JobRuntimeTest, SetJobResult_Success_Json) {
 }
 
 TEST_F(JobRuntimeTest, SetJobResult_Failed) {
-    dcp::v1::SubmitJobResponse submitResp;
+    dcp::v1::JobResponse submitResp;
     runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
@@ -145,7 +145,7 @@ TEST_F(JobRuntimeTest, SetJobResult_JobNotFound) {
 }
 
 TEST_F(JobRuntimeTest, SetJobResult_AlreadyTerminal) {
-    dcp::v1::SubmitJobResponse submitResp;
+    dcp::v1::JobResponse submitResp;
     runtime->CreateJob("bellhop-tl", kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 

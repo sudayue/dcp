@@ -169,7 +169,7 @@ ErrorCode MasterServiceImpl::DispatchJob(const std::string& algorithm,
         return ErrorCode::kNotFound;
     }
 
-    dcp::v1::SubmitJobResponse submitResp;
+    dcp::v1::JobResponse submitResp;
     m_jobRuntime->CreateJob(algorithm, inputPayload, &submitResp);
     if (submitResp.code() != 0) {
         // CreateJob 目前只返回 0（成功），此分支为防御性代码
@@ -189,7 +189,7 @@ ErrorCode MasterServiceImpl::DispatchJob(const std::string& algorithm,
 
 void MasterServiceImpl::SubmitJob(const std::string& algorithm,
                                   const std::string& inputPayload,
-                                  dcp::v1::SubmitJobResponse* response) {
+                                  dcp::v1::JobResponse* response) {
     std::string jobId;
     ErrorCode err = DispatchJob(algorithm, inputPayload, &jobId);
     if (err != ErrorCode::kOk) {
@@ -266,8 +266,8 @@ void MasterServiceImpl::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest&
 
 void MasterServiceImpl::SubmitJob(
     google::protobuf::RpcController* controller,
-    const dcp::v1::SubmitJobRequest* request,
-    dcp::v1::SubmitJobResponse* response,
+    const dcp::v1::JobRequest* request,
+    dcp::v1::JobResponse* response,
     google::protobuf::Closure* done) {
 
     brpc::ClosureGuard doneGuard(done);
@@ -327,8 +327,8 @@ void MasterServiceImpl::QueryJob(
 
 void MasterServiceImpl::Calculate(
     google::protobuf::RpcController* controller,
-    const dcp::v1::CalculateRequest* request,
-    dcp::v1::CalculateResponse* response,
+    const dcp::v1::JobRequest* request,
+    dcp::v1::JobResponse* response,
     google::protobuf::Closure* done) {
 
     brpc::ClosureGuard doneGuard(done);

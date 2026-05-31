@@ -26,11 +26,8 @@ public:
         return {"test-runtime"};
     }
 
-    bool Execute(const google::protobuf::Message* request,
-                 google::protobuf::Message* response) override {
-        auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
-        auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
-
+    bool Execute(const dcp::plugin::v1::PluginExecuteRequest* pluginReq,
+                 dcp::plugin::v1::PluginExecuteResponse* pluginResp) override {
         if (pluginReq->algorithm() != "test-runtime") {
             pluginResp->set_code(404);
             pluginResp->set_message("unknown algorithm");

@@ -52,7 +52,7 @@ bool JobRuntime::Init() {
 
 void JobRuntime::CreateJob(const std::string& algorithm,
                            const std::string& payloadJson,
-                           dcp::v1::SubmitJobResponse* response) {
+                           dcp::v1::JobResponse* response) {
     bthread::RWLockWrGuard lock(m_jobRwMutex);
 
     JobRecord job;

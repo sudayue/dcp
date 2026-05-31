@@ -116,14 +116,11 @@ std::vector<std::string> PluginRuntimeDylib::ListAlgorithms() const {
     return AlgorithmRegistry::Instance().ListAlgorithms();
 }
 
-bool PluginRuntimeDylib::Execute(const google::protobuf::Message* request,
-                                 google::protobuf::Message* response) {
-    if (!request || !response) {
+bool PluginRuntimeDylib::Execute(const dcp::plugin::v1::PluginExecuteRequest* pluginReq,
+                                 dcp::plugin::v1::PluginExecuteResponse* pluginResp) {
+    if (!pluginReq || !pluginResp) {
         return false;
     }
-
-    auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
-    auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
 
     const std::string& algorithm = pluginReq->algorithm();
 
@@ -172,7 +169,7 @@ bool PluginRuntimeDylib::Execute(const google::protobuf::Message* request,
         pluginResp->set_message("unknown algorithm: " + algorithm);
         return false;
     }
-    return info->execute(request, response) == 0;
+    return info->execute(pluginReq, pluginResp) == 0;
 }
 
 bool PluginRuntimeDylib::LoadSinglePlugin(const PluginManifest& manifest, LoadedPlugin* out) {

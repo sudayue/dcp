@@ -13,8 +13,8 @@ option cc_generic_services = true;
 // brpc json2pb 自动处理 JSON <-> protobuf 转换。
 service MasterHttpService {
     // ========== 作业管理（同时支持 HTTP 和 RPC）==========
-    rpc SubmitJob(SubmitJobRequest) returns (SubmitJobResponse);
-    rpc Calculate(CalculateRequest) returns (CalculateResponse);
+    rpc SubmitJob(JobRequest) returns (JobResponse);
+    rpc Calculate(JobRequest) returns (JobResponse);
     rpc QueryJob(QueryJobRequest) returns (QueryJobResponse);
 
     // ========== Worker 管理（南向 RPC）==========

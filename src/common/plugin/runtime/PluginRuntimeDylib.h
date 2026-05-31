@@ -44,8 +44,8 @@ public:
     void StopAll() override;
     bool HasAlgorithm(const std::string& algorithm) const override;
     std::vector<std::string> ListAlgorithms() const override;
-    bool Execute(const google::protobuf::Message* request,
-                 google::protobuf::Message* response) override;
+    bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
+                 dcp::plugin::v1::PluginExecuteResponse* response) override;
 
 private:
     /** 单个已加载的插件实例 */

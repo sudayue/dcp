@@ -16,8 +16,6 @@
 #include <string>
 #include <vector>
 
-#include <google/protobuf/message.h>
-
 #include "plugin_runtime.pb.h"
 
 namespace dcp {
@@ -36,8 +34,8 @@ class JobExecutor {
 public:
     virtual ~JobExecutor() = default;
 
-    virtual bool Execute(const google::protobuf::Message* request,
-                         google::protobuf::Message* response) = 0;
+    virtual bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
+                         dcp::plugin::v1::PluginExecuteResponse* response) = 0;
 
     /**
      * @brief 检查是否支持指定算法

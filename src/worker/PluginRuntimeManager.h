@@ -48,12 +48,12 @@ public:
     /**
      * @brief 执行算法计算，先 EnsureRuntimeHealthy；brpc Execute 失败时尝试 RestartRuntime 后重试
      *
-     * @param request 算法执行请求（实际类型由算法工厂决定，默认 PluginExecuteRequest）
-     * @param response 算法执行响应（实际类型由算法工厂决定，默认 PluginExecuteResponse）
+     * @param request 算法执行请求
+     * @param response 算法执行响应
      * @return true RPC 传输完成（需检查 response），false 传输层失败
      */
-    bool Execute(const google::protobuf::Message* request,
-                 google::protobuf::Message* response) override;
+    bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
+                 dcp::plugin::v1::PluginExecuteResponse* response) override;
 
 private:
     struct RuntimeClient {

@@ -46,7 +46,7 @@ protected:
 // ==================== 提交请求校验测试 ====================
 
 TEST_F(MasterServiceTestFixture, SubmitRequestValidation_Success) {
-    dcp::v1::SubmitJobResponse response;
+    dcp::v1::JobResponse response;
     master_.SubmitJob("bellhop-tl", kDefaultInputPayload, &response);
 
     EXPECT_EQ(response.code(), 0);
@@ -54,7 +54,7 @@ TEST_F(MasterServiceTestFixture, SubmitRequestValidation_Success) {
 }
 
 TEST_F(MasterServiceTestFixture, SubmitRequestValidation_EmptyPayload) {
-    dcp::v1::SubmitJobResponse response;
+    dcp::v1::JobResponse response;
     master_.SubmitJob("bellhop-tl", "", &response);
     EXPECT_EQ(response.code(), 1001);
     EXPECT_EQ(response.status(), "REJECTED");
@@ -63,7 +63,7 @@ TEST_F(MasterServiceTestFixture, SubmitRequestValidation_EmptyPayload) {
 // ==================== QueryJob 委托测试 ====================
 
 TEST_F(MasterServiceTestFixture, QueryJob_DelegatesToStore) {
-    dcp::v1::SubmitJobResponse submitResp;
+    dcp::v1::JobResponse submitResp;
     master_.SubmitJob("bellhop-tl", kDefaultInputPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
@@ -116,7 +116,7 @@ TEST_F(MasterServiceTestFixture, ConcurrentSubmitAndQuery) {
     // 并发提交多个作业
     std::vector<std::string> jobIds;
     for (int i = 0; i < 10; ++i) {
-        dcp::v1::SubmitJobResponse response;
+        dcp::v1::JobResponse response;
         master_.SubmitJob("bellhop-tl", kDefaultInputPayload, &response);
         ASSERT_EQ(response.code(), 0);
         jobIds.push_back(response.job_id());

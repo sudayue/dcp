@@ -46,7 +46,7 @@ TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
     MasterServiceImpl master;
     ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
 
-    dcp::v1::SubmitJobResponse submitResponse;
+    dcp::v1::JobResponse submitResponse;
     master.SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
@@ -69,7 +69,7 @@ TEST(SchedulerWorkflowTest, MultipleWorkers_JobDispatch) {
     MasterServiceImpl master;
     ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
 
-    dcp::v1::SubmitJobResponse submitResponse;
+    dcp::v1::JobResponse submitResponse;
     master.SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
@@ -99,7 +99,7 @@ TEST(SchedulerWorkflowTest, WorkerOffline_JobRemainsRunning) {
     MasterServiceImpl master;
     ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
 
-    dcp::v1::SubmitJobResponse submitResponse;
+    dcp::v1::JobResponse submitResponse;
     master.SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
@@ -133,7 +133,7 @@ TEST(SchedulerWorkflowTest, Concurrent_WorkerRegistration) {
         EXPECT_EQ(response.code(), 0);
     }
 
-    dcp::v1::SubmitJobResponse submitResp;
+    dcp::v1::JobResponse submitResp;
     master.SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 

@@ -59,14 +59,14 @@ public:
 
     void SubmitJob(
         google::protobuf::RpcController* controller,
-        const dcp::v1::SubmitJobRequest* request,
-        dcp::v1::SubmitJobResponse* response,
+        const dcp::v1::JobRequest* request,
+        dcp::v1::JobResponse* response,
         google::protobuf::Closure* done) override;
 
     void Calculate(
         google::protobuf::RpcController* controller,
-        const dcp::v1::CalculateRequest* request,
-        dcp::v1::CalculateResponse* response,
+        const dcp::v1::JobRequest* request,
+        dcp::v1::JobResponse* response,
         google::protobuf::Closure* done) override;
 
     void QueryJob(
@@ -107,7 +107,7 @@ public:
 
     void SubmitJob(const std::string& algorithm,
                    const std::string& inputPayload,
-                   dcp::v1::SubmitJobResponse* response);
+                   dcp::v1::JobResponse* response);
 
 private:
     /**

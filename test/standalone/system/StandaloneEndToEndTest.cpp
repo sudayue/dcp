@@ -26,17 +26,14 @@ namespace dcp {
 namespace {
 
 // 测试算法执行
-int E2ETestExecute(const google::protobuf::Message* request,
-                    google::protobuf::Message* response) {
-    auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
-    auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
-
+int E2ETestExecute(const dcp::plugin::v1::PluginExecuteRequest* request,
+                    dcp::plugin::v1::PluginExecuteResponse* response) {
     dcp::plugin::v1::AlgorithmResult algoResult;
-    algoResult.set_result("E2E test result: " + pluginReq->payload_json());
-    pluginResp->mutable_result()->CopyFrom(algoResult);
+    algoResult.set_result("E2E test result: " + request->payload_json());
+    response->mutable_result()->CopyFrom(algoResult);
 
-    pluginResp->set_code(0);
-    pluginResp->set_message("ok");
+    response->set_code(0);
+    response->set_message("ok");
     return 0;
 }
 

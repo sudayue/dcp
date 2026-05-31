@@ -35,7 +35,7 @@ public:
 
     void CreateJob(const std::string& algorithm,
                    const std::string& payloadJson,
-                   dcp::v1::SubmitJobResponse* response);
+                   dcp::v1::JobResponse* response);
 
     std::string GetJobAlgorithm(const std::string& jobId) const;
 

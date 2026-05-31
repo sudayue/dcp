@@ -21,23 +21,20 @@ namespace dcp {
 namespace {
 
 // 成功执行的算法
-int SuccessExecute(const google::protobuf::Message* request,
-                    google::protobuf::Message* response) {
-    (void)request;
-    auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
-
+int SuccessExecute(const dcp::plugin::v1::PluginExecuteRequest* /*request*/,
+                    dcp::plugin::v1::PluginExecuteResponse* response) {
     dcp::plugin::v1::AlgorithmResult algoResult;
     algoResult.set_result("success result");
-    pluginResp->mutable_result()->CopyFrom(algoResult);
+    response->mutable_result()->CopyFrom(algoResult);
 
-    pluginResp->set_code(0);
-    pluginResp->set_message("ok");
+    response->set_code(0);
+    response->set_message("ok");
     return 0;
 }
 
 // 失败执行的算法
-int FailExecute(const google::protobuf::Message* /*request*/,
-                 google::protobuf::Message* /*response*/) {
+int FailExecute(const dcp::plugin::v1::PluginExecuteRequest* /*request*/,
+                 dcp::plugin::v1::PluginExecuteResponse* /*response*/) {
     return -1;
 }
 
@@ -73,19 +70,17 @@ public:
     std::vector<std::string> ListAlgorithms() const override {
         return AlgorithmRegistry::Instance().ListAlgorithms();
     }
-    bool Execute(const google::protobuf::Message* request,
-                 google::protobuf::Message* response) override {
-        auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
-        auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
-        auto info = AlgorithmRegistry::Instance().GetAlgorithm(pluginReq->algorithm());
+    bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
+                 dcp::plugin::v1::PluginExecuteResponse* response) override {
+        auto info = AlgorithmRegistry::Instance().GetAlgorithm(request->algorithm());
         if (!info.has_value()) {
-            pluginResp->set_code(kPluginErrorUnknownAlgorithm);
-            pluginResp->set_message("unknown algorithm: " + pluginReq->algorithm());
+            response->set_code(kPluginErrorUnknownAlgorithm);
+            response->set_message("unknown algorithm: " + request->algorithm());
             return false;
         }
         const int rc = info->execute(request, response);
-        if (rc != 0 && pluginResp->code() == 0) {
-            pluginResp->set_code(kPluginErrorBusinessError);
+        if (rc != 0 && response->code() == 0) {
+            response->set_code(kPluginErrorBusinessError);
         }
         return rc == 0;
     }

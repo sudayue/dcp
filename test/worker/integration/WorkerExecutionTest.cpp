@@ -60,7 +60,7 @@ TEST(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
     MasterServiceImpl master;
     ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
 
-    dcp::v1::SubmitJobResponse submitResponse;
+    dcp::v1::JobResponse submitResponse;
     master.SubmitJob("bellhop-tl", kWorkerExecTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
@@ -76,7 +76,7 @@ TEST(WorkerExecutionTest, JobStartsWithRunningStatus) {
     MasterServiceImpl master;
     ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
 
-    dcp::v1::SubmitJobResponse submitResponse;
+    dcp::v1::JobResponse submitResponse;
     master.SubmitJob("bellhop-tl", kWorkerExecTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 

@@ -21,19 +21,9 @@ RpcJobExecutor::RpcJobExecutor(ChannelProvider channelProvider, int maxRetries)
     : m_channelProvider(std::move(channelProvider)),
       m_maxRetries(maxRetries) {}
 
-bool RpcJobExecutor::Execute(const google::protobuf::Message* request,
-                              google::protobuf::Message* response) {
-    if (!request || !response) {
-        return false;
-    }
-    auto* pluginReq = static_cast<const dcp::plugin::v1::PluginExecuteRequest*>(request);
-    auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
-
-    // 运行时类型校验（生产环境不依赖 assert）
-    if (request->GetDescriptor() != dcp::plugin::v1::PluginExecuteRequest::descriptor() ||
-        response->GetDescriptor() != dcp::plugin::v1::PluginExecuteResponse::descriptor()) {
-        pluginResp->set_code(kPluginErrorTransportError);
-        pluginResp->set_message("internal type mismatch");
+bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* pluginReq,
+                              dcp::plugin::v1::PluginExecuteResponse* pluginResp) {
+    if (!pluginReq || !pluginResp) {
         return false;
     }
 

@@ -33,16 +33,6 @@ TEST(RpcJobExecutorTest, ExecuteWithNullChannelReturnsFalse) {
     EXPECT_FALSE(executor.Execute(&req, &resp));
 }
 
-TEST(RpcJobExecutorTest, ExecuteWithTypeMismatchReturnsFalse) {
-    RpcJobExecutor executor([](const std::string&) -> brpc::Channel* { return nullptr; });
-
-    // 使用非 PluginExecuteRequest 类型
-    dcp::plugin::v1::PluginHandshakeRequest wrongReq;
-    dcp::plugin::v1::PluginExecuteResponse resp;
-
-    EXPECT_FALSE(executor.Execute(&wrongReq, &resp));
-}
-
 TEST(RpcJobExecutorTest, CustomMaxRetriesStored) {
     RpcJobExecutor executor1([](const std::string&) -> brpc::Channel* { return nullptr; }, 5);
     // Verify construction with custom retries doesn't crash

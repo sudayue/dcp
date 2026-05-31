@@ -18,25 +18,12 @@ import "proto/plugin_runtime.proto";
 
 // ==================== 内部 RPC 消息 ====================
 
-message SubmitJobRequest {
+message JobRequest {
     string input_payload = 1 [json_name = "input_payload"];  // 算法输入 JSON
     string algorithm = 2;
 }
 
-message SubmitJobResponse {
-    int32 code = 1;
-    string message = 2;
-    string job_id = 3;
-    string status = 4;
-    dcp.plugin.v1.AlgorithmResult result = 6;          // 查询结果
-}
-
-message CalculateRequest {
-    string input_payload = 1 [json_name = "input_payload"];  // 算法输入 JSON
-    string algorithm = 2;
-}
-
-message CalculateResponse {
+message JobResponse {
     int32 code = 1;
     string message = 2;
     string job_id = 3;

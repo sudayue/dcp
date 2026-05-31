@@ -9,6 +9,8 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include "utils/log.h"
+
 namespace dcp {
 namespace {
 
@@ -53,7 +55,8 @@ bool LoadAppConfig(const std::string& path, AppConfig* config) {
     YAML::Node root;
     try {
         root = YAML::LoadFile(path);
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
+        LOG(ERROR) << "Failed to load config file: " << path << ", error: " << e.what();
         return false;
     }
 
@@ -63,6 +66,7 @@ bool LoadAppConfig(const std::string& path, AppConfig* config) {
     }
 
     if (!root.IsMap()) {
+        LOG(ERROR) << "Config file root must be a map: " << path;
         return false;
     }
 

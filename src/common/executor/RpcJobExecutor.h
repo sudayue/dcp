@@ -45,8 +45,8 @@ public:
 
     ~RpcJobExecutor() override = default;
 
-    bool Execute(const google::protobuf::Message* request,
-                 google::protobuf::Message* response) override;
+    bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
+                 dcp::plugin::v1::PluginExecuteResponse* response) override;
 
     bool HasAlgorithm(const std::string& algorithm) const override;
 

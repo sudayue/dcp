@@ -30,39 +30,32 @@ namespace dcp {
 namespace {
 
 // 模拟不同负载的算法
-int QuickExecute(const google::protobuf::Message* request,
-                  google::protobuf::Message* response) {
-    (void)request;
-    auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
-
+int QuickExecute(const dcp::plugin::v1::PluginExecuteRequest* /*request*/,
+                  dcp::plugin::v1::PluginExecuteResponse* response) {
     dcp::plugin::v1::AlgorithmResult algoResult;
     algoResult.set_result("quick result");
-    pluginResp->mutable_result()->CopyFrom(algoResult);
+    response->mutable_result()->CopyFrom(algoResult);
 
-    pluginResp->set_code(0);
-    pluginResp->set_message("ok");
+    response->set_code(0);
+    response->set_message("ok");
     return 0;
 }
 
-int MediumExecute(const google::protobuf::Message* request,
-                   google::protobuf::Message* response) {
-    (void)request;
-    auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+int MediumExecute(const dcp::plugin::v1::PluginExecuteRequest* /*request*/,
+                   dcp::plugin::v1::PluginExecuteResponse* response) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
 
     dcp::plugin::v1::AlgorithmResult algoResult;
     algoResult.set_result("medium result");
-    pluginResp->mutable_result()->CopyFrom(algoResult);
+    response->mutable_result()->CopyFrom(algoResult);
 
-    pluginResp->set_code(0);
-    pluginResp->set_message("ok");
+    response->set_code(0);
+    response->set_message("ok");
     return 0;
 }
 
-int HeavyExecute(const google::protobuf::Message* request,
-                  google::protobuf::Message* response) {
-    (void)request;
-    auto* pluginResp = static_cast<dcp::plugin::v1::PluginExecuteResponse*>(response);
+int HeavyExecute(const dcp::plugin::v1::PluginExecuteRequest* /*request*/,
+                  dcp::plugin::v1::PluginExecuteResponse* response) {
     // 分配一些内存来模拟真实工作负载
     std::vector<char> buffer(1024 * 1024);  // 1MB
     std::fill(buffer.begin(), buffer.end(), 'x');
@@ -71,10 +64,10 @@ int HeavyExecute(const google::protobuf::Message* request,
 
     dcp::plugin::v1::AlgorithmResult algoResult;
     algoResult.set_result("heavy result");
-    pluginResp->mutable_result()->CopyFrom(algoResult);
+    response->mutable_result()->CopyFrom(algoResult);
 
-    pluginResp->set_code(0);
-    pluginResp->set_message("ok");
+    response->set_code(0);
+    response->set_message("ok");
     return 0;
 }
 
@@ -113,7 +106,7 @@ TEST_F(StandaloneSystemTest, Performance_Latency) {
     MasterServiceImpl* service = app.GetMasterService();
 
     // 预热
-    dcp::v1::SubmitJobResponse warmupResp;
+    dcp::v1::JobResponse warmupResp;
     service->SubmitJob("quick-test", "{}", &warmupResp);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
@@ -124,7 +117,7 @@ TEST_F(StandaloneSystemTest, Performance_Latency) {
     for (int i = 0; i < kIterations; ++i) {
         auto start = std::chrono::high_resolution_clock::now();
 
-        dcp::v1::SubmitJobResponse resp;
+        dcp::v1::JobResponse resp;
         service->SubmitJob("quick-test", "{}", &resp);
 
         auto end = std::chrono::high_resolution_clock::now();
@@ -159,7 +152,7 @@ TEST_F(StandaloneSystemTest, Performance_Throughput) {
     auto start = std::chrono::high_resolution_clock::now();
 
     for (int i = 0; i < kTotalJobs; ++i) {
-        dcp::v1::SubmitJobResponse resp;
+        dcp::v1::JobResponse resp;
         service->SubmitJob("quick-test", "{}", &resp);
     }
 
@@ -198,7 +191,7 @@ TEST_F(StandaloneSystemTest, Stress_HighConcurrency) {
     for (int t = 0; t < kNumThreads; ++t) {
         threads.emplace_back([&service, &successCount, &failCount]() {
             for (int i = 0; i < kJobsPerThread; ++i) {
-                dcp::v1::SubmitJobResponse resp;
+                dcp::v1::JobResponse resp;
                 service->SubmitJob("quick-test", "{}", &resp);
 
                 if (resp.code() == 0) {
@@ -247,7 +240,7 @@ TEST_F(StandaloneSystemTest, Memory_ManyJobs) {
     jobIds.reserve(kNumJobs);
 
     for (int i = 0; i < kNumJobs; ++i) {
-        dcp::v1::SubmitJobResponse resp;
+        dcp::v1::JobResponse resp;
         service->SubmitJob("quick-test", "{}", &resp);
         jobIds.push_back(resp.job_id());
     }
@@ -293,7 +286,7 @@ TEST_F(StandaloneSystemTest, Stability_LongRunning) {
     int errorCount = 0;
 
     while (std::chrono::steady_clock::now() - startTime < kDuration) {
-        dcp::v1::SubmitJobResponse resp;
+        dcp::v1::JobResponse resp;
         service->SubmitJob("quick-test", "{}", &resp);
 
         if (resp.code() == 0) {
@@ -329,7 +322,7 @@ TEST_F(StandaloneSystemTest, ResourceCleanup_AfterStop) {
 
         // 提交一些 Job
         for (int i = 0; i < 100; ++i) {
-            dcp::v1::SubmitJobResponse resp;
+            dcp::v1::JobResponse resp;
             service->SubmitJob("quick-test", "{}", &resp);
         }
 
@@ -365,7 +358,7 @@ TEST_F(StandaloneSystemTest, MixedLoad_DifferentAlgorithms) {
     // 快速任务线程
     threads.emplace_back([&]() {
         for (int i = 0; i < 100; ++i) {
-            dcp::v1::SubmitJobResponse resp;
+            dcp::v1::JobResponse resp;
             service->SubmitJob("quick-test", "{}", &resp);
             if (resp.code() == 0) quickCount++;
         }
@@ -374,7 +367,7 @@ TEST_F(StandaloneSystemTest, MixedLoad_DifferentAlgorithms) {
     // 中等任务线程
     threads.emplace_back([&]() {
         for (int i = 0; i < 50; ++i) {
-            dcp::v1::SubmitJobResponse resp;
+            dcp::v1::JobResponse resp;
             service->SubmitJob("medium-test", "{}", &resp);
             if (resp.code() == 0) mediumCount++;
         }
@@ -383,7 +376,7 @@ TEST_F(StandaloneSystemTest, MixedLoad_DifferentAlgorithms) {
     // 重任务线程
     threads.emplace_back([&]() {
         for (int i = 0; i < 20; ++i) {
-            dcp::v1::SubmitJobResponse resp;
+            dcp::v1::JobResponse resp;
             service->SubmitJob("heavy-test", "{}", &resp);
             if (resp.code() == 0) heavyCount++;
         }
@@ -422,7 +415,7 @@ TEST_F(StandaloneSystemTest, JobRuntime_MemoryEfficiency) {
     // 提交大量 Job
     constexpr int kNumJobs = 5000;
     for (int i = 0; i < kNumJobs; ++i) {
-        dcp::v1::SubmitJobResponse resp;
+        dcp::v1::JobResponse resp;
         service->SubmitJob("quick-test", "{}", &resp);
     }
 

@@ -9,8 +9,6 @@
 #include <string>
 #include <vector>
 
-#include <google/protobuf/message.h>
-
 #include "plugin_runtime.pb.h"
 
 namespace dcp {
@@ -38,12 +36,12 @@ public:
      * 对指定算法执行一次计算；request/response 不可为 nullptr。
      * 成功返回 true 时仍应检查 response 中的 code 是否为业务成功。
      *
-     * @param request 算法执行请求（实际类型由算法工厂决定，默认 PluginExecuteRequest）
-     * @param response 算法执行响应（实际类型由算法工厂决定，默认 PluginExecuteResponse）
+     * @param request 算法执行请求
+     * @param response 算法执行响应
      * @return true RPC 传输完成（需检查 response），false 传输层失败
      */
-    virtual bool Execute(const google::protobuf::Message* request,
-                         google::protobuf::Message* response) = 0;
+    virtual bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
+                         dcp::plugin::v1::PluginExecuteResponse* response) = 0;
 };
 
 }  // namespace dcp
