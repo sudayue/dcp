@@ -7,13 +7,15 @@ Bellhop 声学传播计算插件，是 DCP 框架的**参考实现**和**最简�
 ```
 plugins/bellhop/
 ├── plugin.yaml                    # 插件清单
-├── CMakeLists.txt                 # 构建配置
+├── CMakeLists.txt                 # 构建配置（bellhop_core + dcp_bellhop_plugin）
 ├── README.md
+├── bellhop-ly-main/               # Bellhop 算法源码（bellhop_core）
+│   ├── include/                   # bhc_interface.h / ThreadPool.h
+│   ├── src/                       # 算法实现
+│   └── eigen/                     # Eigen 库
 └── src/
-    ├── BellhopCompute.h/cpp       # 共享计算核心（分布式 + 单机共用）
-    ├── BellhopPluginService.h/cpp # RPC 服务：继承 PluginServiceBase，仅实现 Execute()
-    ├── BellhopPluginMain.cpp      # 进程入口：调用 RunPluginMain<>()（8 行）
-    └── BellhopAlgorithm.cpp       # 单机模式：AlgorithmRegistry 静态注册
+    ├── BellhopPlugin.h            # IPlugin 接口实现
+    └── BellhopPlugin.cpp
 ```
 
 ## 依赖
@@ -21,7 +23,7 @@ plugins/bellhop/
 | 库 | 说明 |
 |----|------|
 | `dcp_common` | 提供 `PluginServiceBase`、`PluginMainHelper`、`PluginConstants` 等框架能力 |
-| `bellhop_core` | 算法核心库（`bhc_interface` / `ThreadPool`），源码在 `src/algorithm/bellhop-ly-main/` |
+| `bellhop_core` | 算法核心库（`bhc_interface` / `ThreadPool`），源码在 `bellhop-ly-main/` |
 
 ## 设计要点
 

@@ -75,7 +75,7 @@ message(STATUS "DCP_TARGET_ARCH=${DCP_TARGET_ARCH}")
 
 # 业务代码按模块拆分在 src 子目录下管理。
 add_subdirectory(src)
-# Bellhop 插件源码在 plugins/bellhop；依赖 src/algorithm 中的 bellhop_core，故在 src 之后加入。
+# Bellhop 插件（含算法源码）在 plugins/bellhop，故在 src 之后加入。
 add_subdirectory(plugins/bellhop)
 
 # 包含 CTest 模块，用于支持 CTest 测试

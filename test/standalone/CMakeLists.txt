@@ -12,8 +12,8 @@ target_include_directories(dcp_standalone_integration_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/standalone
     ${PROJECT_SOURCE_DIR}/src/common
     ${PROJECT_SOURCE_DIR}/src/master
-    ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main
-    ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main/include
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/bellhop-ly-main
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/bellhop-ly-main/include
 )
 
 target_link_libraries(dcp_standalone_integration_test PRIVATE
@@ -43,8 +43,8 @@ target_include_directories(dcp_standalone_e2e_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/standalone
     ${PROJECT_SOURCE_DIR}/src/common
     ${PROJECT_SOURCE_DIR}/src/master
-    ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main
-    ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main/include
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/bellhop-ly-main
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/bellhop-ly-main/include
 )
 
 target_link_libraries(dcp_standalone_e2e_test PRIVATE
@@ -75,8 +75,8 @@ target_include_directories(dcp_standalone_system_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/standalone
     ${PROJECT_SOURCE_DIR}/src/common
     ${PROJECT_SOURCE_DIR}/src/master
-    ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main
-    ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main/include
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/bellhop-ly-main
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/bellhop-ly-main/include
 )
 
 target_link_libraries(dcp_standalone_system_test PRIVATE

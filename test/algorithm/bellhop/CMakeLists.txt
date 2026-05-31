@@ -3,12 +3,12 @@
 
 # Bellhop 测试公共配置
 set(BELLHOPLY_INCLUDE_DIRS
-    ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main
-    ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main/include
-    ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main/src/algorithm
-    ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main/src/module
-    ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main/src/util
-    ${PROJECT_SOURCE_DIR}/src/algorithm/bellhop-ly-main/eigen
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/bellhop-ly-main
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/bellhop-ly-main/include
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/bellhop-ly-main/src/algorithm
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/bellhop-ly-main/src/module
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/bellhop-ly-main/src/util
+    ${PROJECT_SOURCE_DIR}/plugins/bellhop/bellhop-ly-main/eigen
 )
 
 # ==================== 单元测试 ====================

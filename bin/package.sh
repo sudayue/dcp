@@ -47,7 +47,7 @@ WORKER_BIN="${BUILD_DIR}/src/worker/dcp_worker"
 PLUGIN_DIR="${BUILD_DIR}/plugins/bellhop"
 PLUGIN_BIN="${PLUGIN_DIR}/bin/dcp_plugin_bellhop"
 PLUGIN_MANIFEST="${PLUGIN_DIR}/plugin.yaml"
-ALGO_LIB="${BUILD_DIR}/src/algorithm/libbellhop_core.so"
+ALGO_LIB="${BUILD_DIR}/plugins/bellhop/libbellhop_core.so"
 
 require_file() {
     if [[ ! -e "$1" ]]; then

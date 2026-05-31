@@ -7,6 +7,5 @@ set(PROTOBUF_IMPORT_DIRS "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_D
 add_subdirectory(common)
 add_subdirectory(master)
 add_subdirectory(worker)
-add_subdirectory(algorithm)
 add_subdirectory(standalone)
 add_subdirectory(common/plugin/host)
