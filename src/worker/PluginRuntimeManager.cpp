@@ -2,8 +2,8 @@
  * @file PluginRuntimeManager.cpp
  * @brief brpc 插件进程管理器实现
  *
- * LoadFromDirectory：发现 manifest、按算法去重、逐插件 StartRuntimeLocked（Launch + Handshake）。
- * Execute：EnsureRuntimeHealthy 后 RPC；失败则 RestartRuntime 并重试一次 Invoke。
+ * LoadFromDirectory：发现 manifest、按算法去重、逐插件 DoLaunchAndHandshake（Launch + Handshake）。
+ * Execute：EnsureRuntimeHealthy 后 RPC；失败则 RestartRuntime 并重试一次。
  */
 
 #include "PluginRuntimeManager.h"
@@ -52,33 +52,39 @@ bool PluginRuntimeManager::LoadFromDirectory(const std::string& pluginRootDir) {
         return false;
     }
 
+    // 第一遍：仅在 manifest 之间检测算法重复，避免先启动后杀进程的浪费。
+    // 首个声明某算法的 manifest 获胜，后续重复声明该算法的 manifest 被跳过。
+    std::unordered_map<std::string, size_t> firstWithAlgorithm;
+    std::vector<bool> skip(manifests.size(), false);
+    for (size_t i = 0; i < manifests.size(); ++i) {
+        for (const auto& algo : manifests[i].algorithms) {
+            auto [it, inserted] = firstWithAlgorithm.try_emplace(algo, i);
+            if (!inserted && it->second != i) {
+                skip[i] = true;
+                WARNLOG("Duplicate algorithm '%s', skipping plugin %s (already in %s)",
+                        algo.c_str(), manifests[i].pluginId.c_str(),
+                        manifests[it->second].pluginId.c_str());
+                break;  // 找到一个重复算法即跳过该 manifest
+            }
+        }
+    }
+
+    // 第二遍：仅启动非重复的 manifest
     std::vector<std::shared_ptr<RuntimeState>> runtimes;
     std::unordered_map<std::string, std::shared_ptr<RuntimeState>> algorithmIndex;
-    for (const auto& manifest : manifests) {
+    for (size_t i = 0; i < manifests.size(); ++i) {
+        if (skip[i]) {
+            continue;
+        }
+        const auto& manifest = manifests[i];
         auto runtime = std::make_shared<RuntimeState>();
         runtime->manifest = manifest;
         {
             std::unique_lock<std::mutex> lock(runtime->mutex);
-            if (!StartRuntimeLocked(runtime.get())) {
+            if (!DoLaunchAndHandshake(runtime.get())) {
                 WARNLOG("Failed to start plugin runtime: plugin=%s", manifest.pluginId.c_str());
                 continue;
             }
-        }
-
-        // 全局算法名唯一：与已有索引冲突则放弃该插件并停止已拉起的进程。
-        bool duplicated = false;
-        for (const auto& algorithm : runtime->manifest.algorithms) {
-            if (algorithmIndex.count(algorithm) > 0) {
-                duplicated = true;
-                WARNLOG("Duplicate algorithm '%s', skipping plugin %s",
-                        algorithm.c_str(), runtime->manifest.pluginId.c_str());
-                break;
-            }
-        }
-        if (duplicated) {
-            std::unique_lock<std::mutex> lock(runtime->mutex);
-            StopRuntimeLocked(runtime.get());
-            continue;
         }
 
         runtimes.push_back(runtime);
@@ -159,20 +165,7 @@ bool PluginRuntimeManager::Execute(const dcp::plugin::v1::PluginExecuteRequest* 
         return false;
     }
 
-    auto doRpc = [&](const std::shared_ptr<RuntimeClient>& client) -> bool {
-        brpc::Controller cntl;
-        cntl.set_timeout_ms(runtime->manifest.defaultTimeoutMs);
-        client->stub->Execute(&cntl, pluginReq, pluginResp, nullptr);
-        if (cntl.Failed()) {
-            pluginResp->set_code(kPluginErrorTransportError);
-            pluginResp->set_message(cntl.ErrorText());
-            return false;
-        }
-        return true;
-    };
-
-    // 最多尝试 2 次：首次直接执行，失败后重启重试一次
-    for (int attempt = 0; attempt < 2; ++attempt) {
+    auto doAttempt = [&]() -> bool {
         std::shared_ptr<RuntimeClient> client;
         {
             std::lock_guard<std::mutex> lock(runtime->mutex);
@@ -184,25 +177,37 @@ bool PluginRuntimeManager::Execute(const dcp::plugin::v1::PluginExecuteRequest* 
             return false;
         }
 
-        if (doRpc(client)) {
-            return true;
-        }
-
-        if (attempt == 1) {
-            break;
-        }
-
-        WARNLOG("Plugin Execute failed: plugin=%s, err=%s",
-                runtime->manifest.pluginId.c_str(), pluginResp->message().c_str());
-        if (!RestartRuntime(runtime.get())) {
+        brpc::Controller cntl;
+        cntl.set_timeout_ms(runtime->manifest.defaultTimeoutMs);
+        client->stub->Execute(&cntl, pluginReq, pluginResp, nullptr);
+        if (cntl.Failed()) {
             pluginResp->set_code(kPluginErrorTransportError);
-            if (pluginResp->message().empty()) {
-                pluginResp->set_message("plugin runtime unavailable");
-            }
+            pluginResp->set_message(cntl.ErrorText());
             return false;
         }
+        return true;
+    };
+
+    // 首次尝试
+    if (doAttempt()) {
+        return true;
     }
 
+    // 重启后重试一次
+    WARNLOG("Plugin Execute failed: plugin=%s, err=%s",
+            runtime->manifest.pluginId.c_str(), pluginResp->message().c_str());
+    if (!RestartRuntime(runtime.get())) {
+        if (pluginResp->message().empty()) {
+            pluginResp->set_code(kPluginErrorTransportError);
+            pluginResp->set_message("plugin runtime unavailable");
+        }
+        return false;
+    }
+    if (doAttempt()) {
+        return true;
+    }
+
+    // 两次均失败
     WARNLOG("Plugin Execute failed after retry: plugin=%s, err=%s",
             runtime->manifest.pluginId.c_str(), pluginResp->message().c_str());
     pluginResp->set_code(kPluginErrorTransportError);
@@ -274,10 +279,6 @@ bool PluginRuntimeManager::DoLaunchAndHandshake(RuntimeState* runtime) {
     runtime->client = client;
     ++runtime->generation;
     return true;
-}
-
-bool PluginRuntimeManager::StartRuntimeLocked(RuntimeState* runtime) {
-    return DoLaunchAndHandshake(runtime);
 }
 
 bool PluginRuntimeManager::Handshake(RuntimeState* runtime,

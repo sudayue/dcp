@@ -136,10 +136,7 @@ private:
     std::atomic<bool> m_started{false};              ///< 启动状态标志
     std::string m_masterAddress;                     ///< Master 地址
     std::string m_workerEndpoint;                    ///< Worker endpoint
-    std::string m_workerVersion;                     ///< Worker 版本号
     std::string m_pluginDir;                         ///< 算法插件目录
-    std::string m_pluginHostPath;                    ///< PluginHost 可执行文件路径
-    uint32_t m_stopTimeoutMs;                       ///< 停止超时（毫秒）
 
     PluginRuntimeManager m_pluginRuntime;            ///< 算法插件运行时管理器
     WorkerSchedulerClient m_schedulerClient;         ///< 调度客户端（内联创建）

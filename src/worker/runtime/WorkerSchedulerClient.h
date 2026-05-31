@@ -29,6 +29,8 @@
 #include <string>
 
 #include <brpc/channel.h>
+#include <brpc/controller.h>
+#include "JobModel.h"
 #include "MasterHttp.pb.h"
 #include "service/WorkerSchedulerApi.h"
 
@@ -104,9 +106,40 @@ public:
                           dcp::v1::UnregisterWorkerResponse* response) override;
 
 private:
+    /**
+     * @brief RPC 调用通用模板
+     *
+     * 封装 stub 检查 → Controller 创建 → RPC 调用 → 失败处理流程，
+     * 消除 RegisterWorker / UnregisterWorker 的结构重复。
+     */
+    template<typename Req, typename Resp>
+    void CallRpc(void (dcp::v1::MasterHttpService_Stub::*method)(google::protobuf::RpcController*,
+                 const Req*, Resp*, google::protobuf::Closure*),
+                 const Req& request, Resp* response);
+
     brpc::Channel m_channel;                                   ///< brpc 通道，线程安全
     std::unique_ptr<dcp::v1::MasterHttpService_Stub> m_stub;   ///< RPC Stub，由 Channel 创建
 };
+
+// ==================== 模板实现（头文件内，支持跨翻译单元调用） ====================
+
+template<typename Req, typename Resp>
+void WorkerSchedulerClient::CallRpc(
+    void (dcp::v1::MasterHttpService_Stub::*method)(google::protobuf::RpcController*,
+        const Req*, Resp*, google::protobuf::Closure*),
+    const Req& request, Resp* response) {
+    if (!m_stub) {
+        response->set_code(static_cast<int>(ErrorCode::kUnavailable));
+        response->set_message("scheduler client not initialized");
+        return;
+    }
+    brpc::Controller cntl;
+    ((*m_stub).*method)(&cntl, &request, response, nullptr);
+    if (cntl.Failed()) {
+        response->set_code(static_cast<int>(ErrorCode::kUnavailable));
+        response->set_message(cntl.ErrorText());
+    }
+}
 
 }  // namespace dcp
 

@@ -25,6 +25,7 @@
 extern char** environ;
 
 namespace dcp {
+namespace PluginProcessLauncher {
 namespace {
 
 /// 启动通知最大读取字节数（防止恶意/异常子进程导致 OOM）
@@ -94,12 +95,12 @@ bool WaitForStartupMessage(int fd,
 
 }  // namespace
 
-bool PluginProcessLauncher::Launch(const std::string& entryPath,
-                                   const std::string& pluginBaseDir,
-                                   int startupTimeoutMs,
-                                   LaunchResult* result,
-                                   std::string* error,
-                                   const std::vector<std::string>& extraArgs) {
+bool Launch(const std::string& entryPath,
+            const std::string& pluginBaseDir,
+            int startupTimeoutMs,
+            LaunchResult* result,
+            std::string* error,
+            const std::vector<std::string>& extraArgs) {
     if (result == nullptr || error == nullptr) {
         return false;
     }
@@ -160,7 +161,7 @@ bool PluginProcessLauncher::Launch(const std::string& entryPath,
     return true;
 }
 
-void PluginProcessLauncher::Terminate(pid_t pid, int graceTimeoutMs) {
+void Terminate(pid_t pid, int graceTimeoutMs) {
     if (pid <= 0) {
         return;
     }
@@ -185,7 +186,7 @@ void PluginProcessLauncher::Terminate(pid_t pid, int graceTimeoutMs) {
     waitpid(pid, nullptr, 0);
 }
 
-bool PluginProcessLauncher::IsAlive(pid_t pid, int* status) {
+bool IsAlive(pid_t pid, int* status) {
     if (pid <= 0) {
         return false;
     }
@@ -205,4 +206,5 @@ bool PluginProcessLauncher::IsAlive(pid_t pid, int* status) {
     return false;
 }
 
+}  // namespace PluginProcessLauncher
 }  // namespace dcp

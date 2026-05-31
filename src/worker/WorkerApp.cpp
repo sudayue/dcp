@@ -36,23 +36,19 @@ namespace dcp {
 WorkerApp::WorkerApp(const Options& options)
     : m_masterAddress(options.masterAddress),
       m_workerEndpoint(options.workerEndpoint),
-      m_workerVersion(options.workerVersion),
       m_pluginDir(options.pluginDir),
-      m_pluginHostPath(options.pluginHostPath),
-      m_stopTimeoutMs(options.stopTimeoutMs),
       m_pluginRuntime(),
       m_schedulerClient(),
       m_rpcServer(),
       m_workerService() {
+    if (!options.pluginHostPath.empty()) {
+        m_pluginRuntime.SetPluginHostPath(options.pluginHostPath);
+    }
 }
 
 bool WorkerApp::Start() {
     if (m_started) {
         return true;
-    }
-
-    if (!m_pluginHostPath.empty()) {
-        m_pluginRuntime.SetPluginHostPath(m_pluginHostPath);
     }
 
     if (!m_pluginRuntime.LoadFromDirectory(m_pluginDir)) {
@@ -64,13 +60,17 @@ bool WorkerApp::Start() {
         return false;
     }
 
-    dcp::v1::RegisterWorkerRequest regReq;
-    regReq.set_endpoint(m_workerEndpoint);
-    for (const auto& algo : m_pluginRuntime.ListAlgorithms()) {
-        regReq.add_supported_algorithms(algo);
-    }
+    auto makeRegisterRequest = [&](const std::string& endpoint) {
+        dcp::v1::RegisterWorkerRequest req;
+        req.set_endpoint(endpoint);
+        for (const auto& algo : m_pluginRuntime.ListAlgorithms()) {
+            req.add_supported_algorithms(algo);
+        }
+        return req;
+    };
+
     dcp::v1::RegisterWorkerResponse regResp;
-    m_schedulerClient.RegisterWorker(regReq, &regResp);
+    m_schedulerClient.RegisterWorker(makeRegisterRequest(m_workerEndpoint), &regResp);
     if (regResp.code() != 0) {
         return false;
     }
@@ -97,13 +97,8 @@ bool WorkerApp::Start() {
     INFOLOG("RPC server started on: %s", actualEndpoint.c_str());
 
     if (m_workerEndpoint != actualEndpoint) {
-        dcp::v1::RegisterWorkerRequest reRegReq;
-        reRegReq.set_endpoint(actualEndpoint);
-        for (const auto& algo : m_pluginRuntime.ListAlgorithms()) {
-            reRegReq.add_supported_algorithms(algo);
-        }
         dcp::v1::RegisterWorkerResponse reRegResp;
-        m_schedulerClient.RegisterWorker(reRegReq, &reRegResp);
+        m_schedulerClient.RegisterWorker(makeRegisterRequest(actualEndpoint), &reRegResp);
         if (reRegResp.code() != 0) {
             WARNLOG("Re-register worker with actual endpoint failed: %s", reRegResp.message().c_str());
         }
