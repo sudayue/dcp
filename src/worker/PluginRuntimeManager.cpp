@@ -233,34 +233,31 @@ PluginRuntimeManager::BuildClient(const std::string& endpoint) const {
 }
 
 bool PluginRuntimeManager::DoLaunchAndHandshake(RuntimeState* runtime) {
-    PluginProcessLauncher::LaunchResult launchResult;
-    std::string error;
-
     // 选择启动路径：
     // 1. library + PluginHost → 通用宿主进程 + .so
     // 2. library 但无 PluginHost → 回退到 entry（向后兼容）
     // 3. 无 library → 直接启动 entry（旧行为）
-    std::string launchPath;
-    std::vector<std::string> extraArgs;
+    PluginProcessLauncher::LaunchOptions launchOpts;
+
     if (runtime->manifest.hasLibrary && !m_pluginHostPath.empty()) {
-        launchPath = m_pluginHostPath;
-        extraArgs.push_back("--library=" + runtime->manifest.libraryPath);
+        launchOpts = PluginProcessLauncher::LaunchOptions::ForEntry(
+            m_pluginHostPath, runtime->manifest.pluginBaseDir);
+        launchOpts.extraArgs.push_back("--library=" + runtime->manifest.libraryPath);
     } else if (!runtime->manifest.entryPath.empty()) {
-        launchPath = runtime->manifest.entryPath;
+        launchOpts = PluginProcessLauncher::LaunchOptions::ForEntry(
+            runtime->manifest.entryPath, runtime->manifest.pluginBaseDir);
     } else {
         ERRLOG("No launch path available for plugin=%s (no PluginHost and no entry)",
                runtime->manifest.pluginId.c_str());
         return false;
     }
 
-    if (!PluginProcessLauncher::Launch(launchPath,
-                                       runtime->manifest.pluginBaseDir,
-                                       kPluginHandshakeTimeoutMs,
-                                       &launchResult,
-                                       &error,
-                                       extraArgs)) {
+    launchOpts.startupTimeoutMs = kPluginHandshakeTimeoutMs;
+
+    auto launchResult = PluginProcessLauncher::Launch(launchOpts);
+    if (!launchResult.ok()) {
         ERRLOG("Failed to launch plugin=%s: %s",
-               runtime->manifest.pluginId.c_str(), error.c_str());
+               runtime->manifest.pluginId.c_str(), launchResult.error.c_str());
         return false;
     }
 

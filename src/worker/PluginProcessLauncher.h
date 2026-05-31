@@ -19,27 +19,42 @@
 namespace dcp {
 namespace PluginProcessLauncher {
 
-/** 子进程 pid 与 Handshake 所用的 brpc endpoint（如 127.0.0.1:12345） */
+/// 启动参数（一次性聚合，避免参数列表膨胀）
+struct LaunchOptions {
+    std::string entryPath;               ///< 可执行文件绝对路径
+    std::string pluginBaseDir;           ///< 插件包根目录（传递 --manifest_path 给子进程）
+    int startupTimeoutMs = 3000;         ///< 等待首行 endpoint 的超时（毫秒）
+    std::vector<std::string> extraArgs;  ///< 额外命令行参数（如 --library=xxx）
+
+    /// 便捷工厂：设置 entryPath 和 pluginBaseDir，其余字段使用默认值
+    static LaunchOptions ForEntry(std::string entry, std::string baseDir) {
+        LaunchOptions opts;
+        opts.entryPath = std::move(entry);
+        opts.pluginBaseDir = std::move(baseDir);
+        return opts;
+    }
+};
+
+/// 启动结果：pid > 0 表示成功，此时 endpoint 有效；失败时 error 包含原因
 struct LaunchResult {
     pid_t pid = -1;
     std::string endpoint;
+    std::string error;
+
+    /// 启动是否成功（pid > 0 即成功，避免空 error 的语义歧义）
+    bool ok() const { return pid > 0; }
 };
 
 /**
  * 启动插件可执行文件并等待其通过管道上报 endpoint。
- * @param entryPath 可执行文件绝对路径
- * @param pluginBaseDir 插件包根目录（传递 --manifest_path 给子进程）
- * @param startupTimeoutMs 等待首行 endpoint 的超时
- * @param result 成功时写入 pid 与 endpoint
- * @param error 失败原因
- * @param extraArgs 额外命令行参数（如 --library=xxx），追加在 manifest_path 之后
+ *
+ * 使用 posix_spawn 启动 options.entryPath，固定传入
+ * --listen_endpoint=localhost:0、--startup_notify_fd=<管道写端>。
+ * 插件进程须在就绪后将实际监听地址加换行写入该 fd。
+ *
+ * @return 启动结果：ok() 返回 true 表示成功（pid > 0），失败时 error 包含原因
  */
-bool Launch(const std::string& entryPath,
-            const std::string& pluginBaseDir,
-            int startupTimeoutMs,
-            LaunchResult* result,
-            std::string* error,
-            const std::vector<std::string>& extraArgs = {});
+LaunchResult Launch(const LaunchOptions& options);
 
 /**
  * @brief 终止子进程

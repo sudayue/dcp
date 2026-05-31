@@ -95,20 +95,13 @@ bool WaitForStartupMessage(int fd,
 
 }  // namespace
 
-bool Launch(const std::string& entryPath,
-            const std::string& pluginBaseDir,
-            int startupTimeoutMs,
-            LaunchResult* result,
-            std::string* error,
-            const std::vector<std::string>& extraArgs) {
-    if (result == nullptr || error == nullptr) {
-        return false;
-    }
+LaunchResult Launch(const LaunchOptions& options) {
+    LaunchResult result;
 
     int pipefd[2] = {-1, -1};
     if (pipe(pipefd) != 0) {
-        *error = "pipe failed: " + std::string(strerror(errno));
-        return false;
+        result.error = "pipe failed: " + std::string(strerror(errno));
+        return result;
     }
 
     const int readFd = pipefd[0];
@@ -121,13 +114,13 @@ bool Launch(const std::string& entryPath,
     posix_spawn_file_actions_addclose(&actions, readFd);
 
     std::vector<std::string> argsStorage;
-    argsStorage.push_back(entryPath);
+    argsStorage.push_back(options.entryPath);
     argsStorage.push_back("--listen_endpoint=localhost:0");
     argsStorage.push_back("--startup_notify_fd=" + std::to_string(writeFd));
-    if (!pluginBaseDir.empty()) {
-        argsStorage.push_back("--manifest_path=" + pluginBaseDir);
+    if (!options.pluginBaseDir.empty()) {
+        argsStorage.push_back("--manifest_path=" + options.pluginBaseDir);
     }
-    for (const auto& arg : extraArgs) {
+    for (const auto& arg : options.extraArgs) {
         argsStorage.push_back(arg);
     }
 
@@ -139,26 +132,28 @@ bool Launch(const std::string& entryPath,
     argv.push_back(nullptr);
 
     pid_t pid = -1;
-    const int spawnRc = posix_spawn(&pid, entryPath.c_str(), &actions, nullptr, argv.data(), environ);
+    const int spawnRc = posix_spawn(&pid, options.entryPath.c_str(), &actions, nullptr, argv.data(), environ);
     posix_spawn_file_actions_destroy(&actions);
     close(writeFd);
     if (spawnRc != 0) {
         close(readFd);
-        *error = "posix_spawn failed: " + std::string(strerror(spawnRc));
-        return false;
+        result.error = "posix_spawn failed: " + std::string(strerror(spawnRc));
+        return result;
     }
 
     std::string endpoint;
-    const bool ok = WaitForStartupMessage(readFd, pid, startupTimeoutMs, &endpoint, error);
+    std::string error;
+    const bool ok = WaitForStartupMessage(readFd, pid, options.startupTimeoutMs, &endpoint, &error);
     close(readFd);
     if (!ok) {
         Terminate(pid);
-        return false;
+        result.error = error;
+        return result;
     }
 
-    result->pid = pid;
-    result->endpoint = endpoint;
-    return true;
+    result.pid = pid;
+    result.endpoint = endpoint;
+    return result;
 }
 
 void Terminate(pid_t pid, int graceTimeoutMs) {
