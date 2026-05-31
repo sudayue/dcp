@@ -14,6 +14,7 @@
 
 #include <gtest/gtest.h>
 
+#include <brpc/callback.h>
 #include <filesystem>
 #include <thread>
 #include <vector>
@@ -67,15 +68,19 @@ TEST_F(MasterServiceTestFixture, QueryJob_DelegatesToStore) {
     master_.SubmitJob("bellhop-tl", kDefaultInputPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
+    dcp::v1::QueryJobRequest queryReq;
     dcp::v1::QueryJobResponse queryResp;
-    master_.GetJobRuntime()->QueryJob(submitResp.job_id(), &queryResp);
+    queryReq.set_job_id(submitResp.job_id());
+    master_.QueryJob(nullptr, &queryReq, &queryResp, brpc::DoNothing());
     EXPECT_EQ(queryResp.code(), 0);
     EXPECT_EQ(queryResp.job_id(), submitResp.job_id());
 }
 
 TEST_F(MasterServiceTestFixture, QueryJob_NotFound) {
+    dcp::v1::QueryJobRequest queryReq;
     dcp::v1::QueryJobResponse queryResp;
-    master_.GetJobRuntime()->QueryJob("non-existent-job", &queryResp);
+    queryReq.set_job_id("non-existent-job");
+    master_.QueryJob(nullptr, &queryReq, &queryResp, brpc::DoNothing());
     EXPECT_EQ(queryResp.code(), 1002);
 }
 
@@ -124,8 +129,10 @@ TEST_F(MasterServiceTestFixture, ConcurrentSubmitAndQuery) {
 
     // 验证所有作业都可以查询
     for (const auto& jobId : jobIds) {
+        dcp::v1::QueryJobRequest queryReq;
         dcp::v1::QueryJobResponse queryResp;
-        master_.GetJobRuntime()->QueryJob(jobId, &queryResp);
+        queryReq.set_job_id(jobId);
+        master_.QueryJob(nullptr, &queryReq, &queryResp, brpc::DoNothing());
         EXPECT_EQ(queryResp.code(), 0);
         EXPECT_EQ(queryResp.job_id(), jobId);
     }

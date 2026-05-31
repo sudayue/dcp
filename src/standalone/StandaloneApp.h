@@ -25,6 +25,8 @@
 
 #include <brpc/server.h>
 
+#include "scheduler.pb.h"
+
 namespace dcp {
 
 // 前向声明
@@ -111,11 +113,13 @@ public:
     void Stop();
 
     /**
-     * @brief 获取 MasterServiceImpl
-     *
-     * 用于测试和高级配置。
-     *
-     * @return MasterServiceImpl 指针
+     * @brief 查询作业状态
+     */
+    void QueryJob(const std::string& jobId,
+                  dcp::v1::QueryJobResponse* response);
+
+    /**
+     * @brief 获取内部服务实例（供 StandaloneApp 的子组件或内省使用）
      */
     MasterServiceImpl* GetMasterService();
 

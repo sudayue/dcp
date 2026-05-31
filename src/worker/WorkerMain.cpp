@@ -15,6 +15,8 @@
 #include <gflags/gflags.h>
 
 #include "config/AppConfig.h"
+#include "config/ConfigLoader.h"
+#include "config/FlagUtils.h"
 #include "utils/log.h"
 #include "WorkerApp.h"
 
@@ -39,16 +41,6 @@ DEFINE_string(plugin_host_path, "", "Path to dcp_PluginHost binary (required for
 /// YAML 配置文件路径
 DEFINE_string(config, "config/dcp.yaml", "Path to YAML config file");
 
-/**
- * @brief 检查 gflags 是否被用户显式设置
- */
-namespace {
-bool IsFlagUserSet(const char* name, const std::string& defaultValue) {
-    google::CommandLineFlagInfo info = google::GetCommandLineFlagInfoOrDie(name);
-    return !info.is_default || info.default_value != defaultValue;
-}
-}  // namespace
-
 int main(int argc, char* argv[]) {
     // 步骤 1：解析 gflags（获取 --config 路径和覆盖参数）
     google::SetCommandLineOption("flagfile", "config/worker.conf");
@@ -64,26 +56,22 @@ int main(int argc, char* argv[]) {
     dcp::WorkerApp::Options options;
     options.masterAddress = appConfig.worker.masterAddress;
     options.workerEndpoint = appConfig.worker.endpoint;
-    options.workerVersion = "v1";
     options.pluginDir = appConfig.worker.pluginDir;
     options.pluginHostPath = appConfig.worker.pluginHostPath;
 
     // gflags 覆盖（命令行 > flagfile > YAML）
-    if (IsFlagUserSet("master_endpoint", "127.0.0.1:8710")) {
+    if (dcp::IsFlagUserSet("master_endpoint", "127.0.0.1:8710")) {
         options.masterAddress = FLAGS_master_endpoint;
     }
-    if (IsFlagUserSet("worker_endpoint", "127.0.0.1:8720")) {
+    if (dcp::IsFlagUserSet("worker_endpoint", "127.0.0.1:8720")) {
         options.workerEndpoint = FLAGS_worker_endpoint;
     }
-    if (IsFlagUserSet("plugin_dir", "./plugins")) {
+    if (dcp::IsFlagUserSet("plugin_dir", "./plugins")) {
         options.pluginDir = FLAGS_plugin_dir;
     }
-    if (IsFlagUserSet("plugin_host_path", "")) {
+    if (dcp::IsFlagUserSet("plugin_host_path", "")) {
         options.pluginHostPath = FLAGS_plugin_host_path;
     }
-
-    options.loggingLevel = FLAGS_logging_level;
-    options.loggingDir = FLAGS_logging_dir;
 
     // 步骤 4：创建并启动 WorkerApp
     dcp::WorkerApp app(options);

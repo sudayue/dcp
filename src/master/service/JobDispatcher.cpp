@@ -20,14 +20,11 @@ JobDispatcher::JobDispatcher(JobRuntime* jobRuntime)
     : m_jobRuntime(jobRuntime) {}
 
 JobDispatcher::~JobDispatcher() {
-    // 等待所有进行中的 bthread 结束
+    // 等待所有进行中的 bthread 结束（条件变量替代忙等轮询）
     const int64_t maxWaitMs = 240000;
-    int64_t waitedMs = 0;
-    while (m_runningBthreads.load() > 0 && waitedMs < maxWaitMs) {
-        bthread_usleep(1000);
-        waitedMs += 1;
-    }
-    if (m_runningBthreads.load() > 0) {
+    std::unique_lock<std::mutex> lock(m_doneMutex);
+    if (!m_allDoneCv.wait_for(lock, std::chrono::milliseconds(maxWaitMs),
+                               [this] { return m_runningBthreads.load() == 0; })) {
         WARNLOG("JobDispatcher destructor timed out after %ld ms, %d bthread(s) still running",
                 static_cast<long>(maxWaitMs), m_runningBthreads.load());
     }
@@ -82,6 +79,7 @@ void* JobDispatcher::JobRoutine(void* arg) {
         self->m_jobRuntime->CompleteJob(ctx->jobId, emptyResult,
                                          "executor not initialized", false);
         self->m_runningBthreads.fetch_sub(1);
+        self->m_allDoneCv.notify_one();
         return nullptr;
     }
 
@@ -118,6 +116,7 @@ void* JobDispatcher::JobRoutine(void* arg) {
         static_cast<int64_t>(self->m_jobRuntime->GetCompletedJobCount()));
 
     self->m_runningBthreads.fetch_sub(1);
+    self->m_allDoneCv.notify_one();
     return nullptr;
 }
 

@@ -112,6 +112,13 @@ void StandaloneApp::Stop() {
     INFOLOG("Standalone stopped");
 }
 
+void StandaloneApp::QueryJob(const std::string& jobId,
+                             dcp::v1::QueryJobResponse* response) {
+    if (m_masterService) {
+        m_masterService->QueryJob(jobId, response);
+    }
+}
+
 MasterServiceImpl* StandaloneApp::GetMasterService() {
     return m_masterService.get();
 }

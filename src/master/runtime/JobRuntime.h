@@ -32,8 +32,6 @@ public:
     JobRuntime();
     ~JobRuntime();
 
-    bool Init();
-
     // ==================== Job 创建 ====================
 
     void CreateJob(const std::string& algorithm,
@@ -47,10 +45,7 @@ public:
 
     // ==================== Job 查询 ====================
 
-    std::string GetJobAlgorithm(const std::string& jobId) const;
-
     void QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response);
-    const std::string* GetJobPayloadJson(const std::string& jobId) const;
 
     // ==================== Job 完成 ====================
 

@@ -92,17 +92,17 @@ struct SyncResult {
 
     // 由等待线程调用：阻塞等待 SetResult，超时返回 false
     bool Wait(int64_t timeoutMs) {
-        struct timespec abstime;
-        clock_gettime(CLOCK_REALTIME, &abstime);
-        abstime.tv_sec += timeoutMs / 1000;
-        abstime.tv_nsec += (timeoutMs % 1000) * 1000000;
-        if (abstime.tv_nsec >= 1000000000L) {
-            abstime.tv_sec += 1;
-            abstime.tv_nsec -= 1000000000L;
-        }
-
         bthread_mutex_lock(&m_mutex);
         while (!m_ready) {
+            // 使用 CLOCK_MONOTONIC 避免系统时钟跳变导致超时时间错误
+            struct timespec abstime;
+            clock_gettime(CLOCK_MONOTONIC, &abstime);
+            abstime.tv_sec += timeoutMs / 1000;
+            abstime.tv_nsec += (timeoutMs % 1000) * 1000000;
+            if (abstime.tv_nsec >= 1000000000L) {
+                abstime.tv_sec += 1;
+                abstime.tv_nsec -= 1000000000L;
+            }
             if (bthread_cond_timedwait(&m_cond, &m_mutex, &abstime) == ETIMEDOUT) {
                 bthread_mutex_unlock(&m_mutex);
                 return false;
@@ -147,9 +147,6 @@ MasterServiceImpl::MasterServiceImpl()
 
 void MasterServiceImpl::SetExecutor(std::unique_ptr<JobExecutor> executor) {
     m_jobDispatcher->SetExecutor(std::move(executor));
-    if (m_jobDispatcher->GetExecutor()) {
-        m_runMode = RunMode::kStandalone;
-    }
 }
 
 void MasterServiceImpl::SetMaxCompletedJobs(size_t maxJobs) {
@@ -182,16 +179,11 @@ bool MasterServiceImpl::EnsureWorkerListFile(const std::string& workerListPath) 
 }
 
 bool MasterServiceImpl::Init(const std::string& workerListPath) {
-    if (!m_jobRuntime->Init()) {
-        ERRLOG("Failed to initialize JobRuntime");
-        return false;
-    }
-
     if (!EnsureWorkerListFile(workerListPath)) {
         return false;
     }
 
-    m_workerRegistry = std::make_unique<FileWorkerRegistry>(workerListPath);
+    m_workerRegistry = std::make_unique<WorkerRegistry>(workerListPath);
     m_channelManager = std::make_unique<DispatchChannelManager>(
         DispatchChannelOptions{
             FLAGS_channel_connect_timeout_ms,
@@ -201,7 +193,10 @@ bool MasterServiceImpl::Init(const std::string& workerListPath) {
 
     m_jobRuntime->SetMaxCompletedJobs(static_cast<size_t>(FLAGS_max_completed_jobs));
 
-    if (m_runMode == RunMode::kStandalone) {
+    // 根据是否已注入 executor 判断运行模式。
+    // Standalone 模式必须在 Init() 之前调用 SetExecutor()，分布式模式在 Init() 内部创建 executor。
+    if (m_jobDispatcher->GetExecutor() != nullptr) {
+        m_runMode = RunMode::kStandalone;
         INFOLOG("MasterServiceImpl started in STANDALONE mode (local execution, no RPC)");
         return true;
     }
@@ -216,7 +211,6 @@ bool MasterServiceImpl::Init(const std::string& workerListPath) {
             return m_channelManager->GetChannelForAlgorithm(algo);
         });
     m_jobDispatcher->SetExecutor(std::move(rpcExecutor));
-    // 分布式模式设置 executor 后会覆盖 runMode，修正回来
     m_runMode = RunMode::kDistributed;
 
     INFOLOG("MasterServiceImpl started in DISTRIBUTED mode (RPC dispatch to Workers)");
@@ -281,7 +275,7 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
     response->set_status("RUNNING");
 }
 
-// ==================== WorkerSchedulerApi 实现 ====================
+// ==================== Worker 注册/注销 ====================
 
 void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
                                        dcp::v1::RegisterWorkerResponse* response) {

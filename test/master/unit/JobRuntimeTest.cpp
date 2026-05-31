@@ -31,17 +31,10 @@ class JobRuntimeTest : public ::testing::Test {
 protected:
     void SetUp() override {
         runtime = std::make_unique<JobRuntime>();
-        ASSERT_TRUE(runtime->Init());
     }
 
     std::unique_ptr<JobRuntime> runtime;
 };
-
-// ==================== Init 测试 ====================
-
-TEST_F(JobRuntimeTest, Init_Success) {
-    EXPECT_TRUE(runtime != nullptr);
-}
 
 // ==================== CreateJob 测试 ====================
 

@@ -43,6 +43,38 @@ int AllocateLoopbackPort();
 bool IsDynamicEndpoint(std::string_view endpoint);
 
 /**
+ * @brief 启动 brpc Server，动态端口时最多重试 maxRetries 次
+ *
+ * @param server brpc Server 实例
+ * @param listenEndpoint 监听地址（如 localhost:0 表示动态端口）
+ * @param options ServerOptions
+ * @param outEndpoint [out] 实际监听地址
+ * @param maxRetries 动态端口时的最大重试次数
+ * @return true 启动成功，false 所有重试均失败
+ */
+inline bool StartServerWithRetry(brpc::Server* server,
+                                  const std::string& listenEndpoint,
+                                  const brpc::ServerOptions& options,
+                                  std::string* outEndpoint,
+                                  int maxRetries = 32) {
+    if (IsDynamicEndpoint(listenEndpoint)) {
+        for (int i = 0; i < maxRetries; ++i) {
+            const int port = AllocateLoopbackPort();
+            if (port <= 0) {
+                continue;
+            }
+            *outEndpoint = "127.0.0.1:" + std::to_string(port);
+            if (server->Start(outEndpoint->c_str(), &options) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+    *outEndpoint = listenEndpoint;
+    return server->Start(listenEndpoint.c_str(), &options) == 0;
+}
+
+/**
  * @brief 标准插件进程入口
  *
  * @tparam ServiceT 插件服务类型，须继承 PluginRuntimeService 且可从 const PluginManifest& 构造
@@ -97,24 +129,8 @@ int RunPluginMain(int argc, char* argv[]) {
     options.idle_timeout_sec = -1;
 
     int startRc = -1;
-    std::string actualEndpoint = FLAGS_listen_endpoint;
-    if (IsDynamicEndpoint(FLAGS_listen_endpoint)) {
-        for (int i = 0; i < 32; ++i) {
-            const int port = AllocateLoopbackPort();
-            if (port <= 0) {
-                continue;
-            }
-            actualEndpoint = "127.0.0.1:" + std::to_string(port);
-            startRc = server.Start(actualEndpoint.c_str(), &options);
-            if (startRc == 0) {
-                break;
-            }
-        }
-    } else {
-        startRc = server.Start(FLAGS_listen_endpoint.c_str(), &options);
-    }
-
-    if (startRc != 0) {
+    std::string actualEndpoint;
+    if (!StartServerWithRetry(&server, FLAGS_listen_endpoint, options, &actualEndpoint)) {
         LOG(ERROR) << "[DCP] Failed to start plugin server on "
                    << FLAGS_listen_endpoint;
         return 1;

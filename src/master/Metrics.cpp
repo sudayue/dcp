@@ -21,7 +21,6 @@ bvar::LatencyRecorder jobLatency("dcp_job_latency_ms");
 
 // ==================== 分发指标 ====================
 
-bvar::LatencyRecorder queueWaitLatency("dcp_queue_wait_latency_ms");
 bvar::Adder<int64_t> dispatchRpcFailed("dcp_dispatch_rpc_failed");
 
 // ==================== Worker 指标 ====================
@@ -57,22 +56,22 @@ T* GetOrCreateMetric(const std::string& algorithm,
 void RecordJobSubmitted(const std::string& algorithm) {
     auto* adder = GetOrCreateMetric<bvar::Adder<int64_t>>(
         algorithm, g_algoSubmittedMap, "submitted");
-    if (adder) *adder << 1;
+    *adder << 1;
 }
 
 void RecordJobCompleted(const std::string& algorithm, bool success, int64_t latencyMs) {
     if (success) {
         auto* adder = GetOrCreateMetric<bvar::Adder<int64_t>>(
             algorithm, g_algoSucceededMap, "succeeded");
-        if (adder) *adder << 1;
+        *adder << 1;
     } else {
         auto* adder = GetOrCreateMetric<bvar::Adder<int64_t>>(
             algorithm, g_algoFailedMap, "failed");
-        if (adder) *adder << 1;
+        *adder << 1;
     }
     auto* recorder = GetOrCreateMetric<bvar::LatencyRecorder>(
         algorithm, g_algoLatencyMap, "latency_ms");
-    if (recorder) *recorder << latencyMs;
+    *recorder << latencyMs;
 }
 
 }  // namespace metrics

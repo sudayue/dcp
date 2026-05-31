@@ -6,7 +6,7 @@ add_library(dcp_master_core STATIC
     Metrics.cpp
     service/MasterServiceImpl.cpp
     service/JobDispatcher.cpp
-    service/FileWorkerRegistry.cpp
+    service/WorkerRegistry.cpp
     service/DispatchChannelManager.cpp
     runtime/JobRuntime.cpp
 )

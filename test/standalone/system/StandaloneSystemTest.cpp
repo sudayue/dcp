@@ -252,7 +252,7 @@ TEST_F(StandaloneSystemTest, Memory_ManyJobs) {
     int querySuccess = 0;
     for (const auto& jobId : jobIds) {
         dcp::v1::QueryJobResponse resp;
-        service->GetJobRuntime()->QueryJob(jobId, &resp);
+        app.QueryJob(jobId, &resp);
         if (resp.code() == 0) {
             querySuccess++;
         }
@@ -425,7 +425,7 @@ TEST_F(StandaloneSystemTest, JobRuntime_MemoryEfficiency) {
 
     // 查询随机 Job
     dcp::v1::QueryJobResponse resp;
-    service->GetJobRuntime()->QueryJob("non-existent", &resp);
+    app.QueryJob("non-existent", &resp);
     EXPECT_NE(resp.code(), 0);
 
     app.Stop();

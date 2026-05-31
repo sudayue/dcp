@@ -24,8 +24,6 @@
 
 namespace dcp {
 
-// kRestfulMapping 定义已移至 MasterServiceImpl.cpp，通过 MasterServiceImpl.h 共享
-
 /**
  * @brief 构造函数
  */

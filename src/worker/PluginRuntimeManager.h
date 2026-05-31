@@ -57,7 +57,6 @@ public:
 
 private:
     struct RuntimeClient {
-        std::string endpoint;
         brpc::Channel channel;
         std::unique_ptr<dcp::plugin::v1::PluginRuntimeService_Stub> stub;
     };
@@ -76,10 +75,6 @@ private:
          * @brief StopAll 等场景下阻止再次拉起
          */
         bool stopping = false;
-        /**
-         * @brief StartRuntimeLocked 成功次数，可用于观测重启
-         */
-        uint64_t generation = 0;
         std::mutex mutex;
         std::condition_variable cv;
         std::shared_ptr<RuntimeClient> client;

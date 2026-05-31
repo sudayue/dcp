@@ -7,11 +7,26 @@
 #define DCP_COMMON_PLUGIN_PLUGIN_RUNTIME_H
 
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "plugin_runtime.pb.h"
 
 namespace dcp {
+
+/**
+ * @brief 从算法索引 map 重建算法名列表（供 PluginRuntime 子类缓存用）
+ */
+template <typename ValueType>
+inline std::vector<std::string> BuildAlgorithmList(
+    const std::unordered_map<std::string, ValueType>& index) {
+    std::vector<std::string> list;
+    list.reserve(index.size());
+    for (const auto& [name, value] : index) {
+        list.push_back(name);
+    }
+    return list;
+}
 
 /**
  * 插件运行时抽象：典型生命周期为

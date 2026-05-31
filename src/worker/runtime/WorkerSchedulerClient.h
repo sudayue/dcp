@@ -32,7 +32,6 @@
 #include <brpc/controller.h>
 #include "JobModel.h"
 #include "MasterHttp.pb.h"
-#include "service/WorkerSchedulerApi.h"
 
 namespace dcp {
 
@@ -40,7 +39,7 @@ namespace dcp {
  * @class WorkerSchedulerClient
  * @brief Worker 调度客户端
  *
- * 实现 WorkerSchedulerApi 接口，通过 baidu_std RPC 与 Master 的 MasterHttpService 通信。
+ * 通过 baidu_std RPC 与 Master 的 MasterHttpService 通信。
  *
  * @section thread_safety 线程安全
  *
@@ -57,7 +56,7 @@ namespace dcp {
  * }
  * @endcode
  */
-class WorkerSchedulerClient : public WorkerSchedulerApi {
+class WorkerSchedulerClient {
 public:
     /**
      * @brief 构造函数
@@ -92,7 +91,7 @@ public:
      * @note 如果 Stub 未初始化，响应将设置 kUnavailable 错误码
      */
     void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
-                        dcp::v1::RegisterWorkerResponse* response) override;
+                        dcp::v1::RegisterWorkerResponse* response);
 
     /**
      * @brief 从 Master 注销 Worker
@@ -103,7 +102,7 @@ public:
      * @note 如果 Stub 未初始化，响应将设置 kUnavailable 错误码
      */
     void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
-                          dcp::v1::UnregisterWorkerResponse* response) override;
+                          dcp::v1::UnregisterWorkerResponse* response);
 
 private:
     /**

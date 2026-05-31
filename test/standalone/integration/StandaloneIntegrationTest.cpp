@@ -154,7 +154,7 @@ TEST_F(StandaloneIntegrationTest, SubmitAndQueryJob) {
     dcp::v1::QueryJobResponse queryResp;
     dcp::v1::QueryJobRequest queryReq;
     queryReq.set_job_id(submitResp.job_id());
-    service->GetJobRuntime()->QueryJob(submitResp.job_id(), &queryResp);
+    app.QueryJob(submitResp.job_id(), &queryResp);
 
     EXPECT_EQ(queryResp.code(), 0);
     EXPECT_EQ(queryResp.job_id(), submitResp.job_id());
@@ -173,7 +173,7 @@ TEST_F(StandaloneIntegrationTest, QueryJob_NotFound) {
     MasterServiceImpl* service = app.GetMasterService();
 
     dcp::v1::QueryJobResponse queryResp;
-    service->GetJobRuntime()->QueryJob("non-existent-job-id", &queryResp);
+    app.QueryJob("non-existent-job-id", &queryResp);
 
     EXPECT_NE(queryResp.code(), 0);
     EXPECT_FALSE(queryResp.found());
@@ -222,7 +222,7 @@ TEST_F(StandaloneIntegrationTest, ConcurrentJobSubmission) {
     // 验证所有 Job 都可以查询
     for (const auto& jobId : jobIds) {
         dcp::v1::QueryJobResponse queryResp;
-        service->GetJobRuntime()->QueryJob(jobId, &queryResp);
+        app.QueryJob(jobId, &queryResp);
         EXPECT_EQ(queryResp.code(), 0);
         EXPECT_TRUE(queryResp.found());
     }

@@ -25,47 +25,13 @@
 #include "PluginHostService.h"
 #include "plugin/IPlugin.h"
 #include "plugin/PluginConstants.h"
+#include "plugin/PluginMainHelper.h"
 #include "plugin/PluginManifest.h"
 #include "utils/log.h"
 
 DEFINE_string(library, "", "Path to the plugin shared library (.so)");
-DEFINE_string(listen_endpoint, "localhost:0", "brpc listen endpoint");
-DEFINE_int32(startup_notify_fd, -1, "FD to report actual listen endpoint");
-DEFINE_string(manifest_path, "", "Path to plugin package directory containing plugin.yaml");
-
-namespace {
-
-/**
- * @brief 分配一个空闲的回环端口
- */
-int AllocateLoopbackPort() {
-    const int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) {
-        return -1;
-    }
-
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;
-
-    if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
-        close(fd);
-        return -1;
-    }
-
-    socklen_t len = sizeof(addr);
-    if (getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) != 0) {
-        close(fd);
-        return -1;
-    }
-
-    const int port = ntohs(addr.sin_port);
-    close(fd);
-    return port;
-}
-
-}  // namespace
+// listen_endpoint / startup_notify_fd / manifest_path 已在 PluginMainHelper.cpp 中定义，
+// 通过 PluginMainHelper.h 的 DECLARE_* 声明引用
 
 int main(int argc, char* argv[]) {
     gflags::SetUsageMessage("DCP Plugin Host - Generic plugin process host");
@@ -149,27 +115,8 @@ int main(int argc, char* argv[]) {
     options.idle_timeout_sec = -1;
 
     int startRc = -1;
-    std::string actualEndpoint = FLAGS_listen_endpoint;
-    bool isDynamic = (FLAGS_listen_endpoint == "localhost:0" ||
-                      FLAGS_listen_endpoint == "127.0.0.1:0");
-
-    if (isDynamic) {
-        for (int i = 0; i < 32; ++i) {
-            const int port = AllocateLoopbackPort();
-            if (port <= 0) {
-                continue;
-            }
-            actualEndpoint = "127.0.0.1:" + std::to_string(port);
-            startRc = server.Start(actualEndpoint.c_str(), &options);
-            if (startRc == 0) {
-                break;
-            }
-        }
-    } else {
-        startRc = server.Start(FLAGS_listen_endpoint.c_str(), &options);
-    }
-
-    if (startRc != 0) {
+    std::string actualEndpoint;
+    if (!dcp::StartServerWithRetry(&server, FLAGS_listen_endpoint, options, &actualEndpoint)) {
         std::cerr << "[PluginHost] Failed to start server on " << FLAGS_listen_endpoint << std::endl;
         return 1;
     }

@@ -57,7 +57,7 @@ TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
     ASSERT_EQ(registerResponse.code(), 0);
 
     dcp::v1::QueryJobResponse queryResponse;
-    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryResponse);
+    master.QueryJob(submitResponse.job_id(), &queryResponse);
     ASSERT_EQ(queryResponse.code(), 0);
     EXPECT_EQ(queryResponse.status(), "RUNNING");
     EXPECT_EQ(queryResponse.progress(), 50.0);
@@ -86,9 +86,9 @@ TEST(SchedulerWorkflowTest, MultipleWorkers_JobDispatch) {
     ASSERT_EQ(respB.code(), 0);
 
     dcp::v1::QueryJobResponse queryResponse;
-    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryResponse);
+    master.QueryJob(submitResponse.job_id(), &queryResponse);
     dcp::v1::QueryJobResponse finalQueryResponse;
-    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &finalQueryResponse);
+    master.QueryJob(submitResponse.job_id(), &finalQueryResponse);
     ASSERT_EQ(finalQueryResponse.code(), 0);
     EXPECT_EQ(finalQueryResponse.status(), "RUNNING");
 }
@@ -109,7 +109,7 @@ TEST(SchedulerWorkflowTest, WorkerOffline_JobRemainsRunning) {
     master.RegisterWorker(registerRequest, &regResp);
 
     dcp::v1::QueryJobResponse queryRespAfter;
-    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryRespAfter);
+    master.QueryJob(submitResponse.job_id(), &queryRespAfter);
     ASSERT_EQ(queryRespAfter.status(), "RUNNING");
 
     dcp::v1::RegisterWorkerRequest newRegisterRequest;
@@ -138,7 +138,7 @@ TEST(SchedulerWorkflowTest, Concurrent_WorkerRegistration) {
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::v1::QueryJobResponse queryResp;
-    master.GetJobRuntime()->QueryJob(submitResp.job_id(), &queryResp);
+    master.QueryJob(submitResp.job_id(), &queryResp);
 
     EXPECT_EQ(queryResp.status(), "RUNNING");
 }

@@ -98,12 +98,7 @@ bool PluginRuntimeManager::LoadFromDirectory(const std::string& pluginRootDir) {
     m_stopping = false;
     m_runtimes = std::move(runtimes);
     m_algorithmIndex = std::move(algorithmIndex);
-    // 同步构建缓存列表，避免 ListAlgorithms 每次遍历 map
-    m_cachedAlgorithmList.clear();
-    m_cachedAlgorithmList.reserve(m_algorithmIndex.size());
-    for (const auto& [algorithmName, algorithmState] : m_algorithmIndex) {
-        m_cachedAlgorithmList.push_back(algorithmName);
-    }
+    m_cachedAlgorithmList = BuildAlgorithmList(m_algorithmIndex);
     return !m_algorithmIndex.empty();
 }
 
@@ -122,7 +117,11 @@ void PluginRuntimeManager::StopAll() {
         std::unique_lock<std::mutex> lock(runtime->mutex);
         runtime->stopping = true;
         while (runtime->restarting) {
-            runtime->cv.wait(lock);
+            if (runtime->cv.wait_for(lock, std::chrono::seconds(10)) == std::cv_status::timeout) {
+                WARNLOG("StopAll: timeout waiting for restart flag, forcing");
+                runtime->restarting = false;
+                break;
+            }
         }
         StopRuntimeLocked(runtime.get());
         runtime->stopping = false;
@@ -217,7 +216,6 @@ bool PluginRuntimeManager::Execute(const dcp::plugin::v1::PluginExecuteRequest* 
 std::shared_ptr<PluginRuntimeManager::RuntimeClient>
 PluginRuntimeManager::BuildClient(const std::string& endpoint) const {
     auto client = std::make_shared<RuntimeClient>();
-    client->endpoint = endpoint;
 
     brpc::ChannelOptions options;
     options.protocol = "baidu_std";
@@ -274,7 +272,6 @@ bool PluginRuntimeManager::DoLaunchAndHandshake(RuntimeState* runtime) {
 
     runtime->pid = launchResult.pid;
     runtime->client = client;
-    ++runtime->generation;
     return true;
 }
 
@@ -313,7 +310,11 @@ bool PluginRuntimeManager::Handshake(RuntimeState* runtime,
 bool PluginRuntimeManager::EnsureRuntimeHealthy(RuntimeState* runtime) {
     std::unique_lock<std::mutex> lock(runtime->mutex);
     while (runtime->restarting) {
-        runtime->cv.wait(lock);
+        if (runtime->cv.wait_for(lock, std::chrono::seconds(10)) == std::cv_status::timeout) {
+            WARNLOG("EnsureRuntimeHealthy: timeout waiting for restart, forcing");
+            runtime->restarting = false;
+            break;
+        }
     }
     if (runtime->stopping) {
         return false;
@@ -329,7 +330,11 @@ bool PluginRuntimeManager::RestartRuntime(RuntimeState* runtime) {
     {
         std::unique_lock<std::mutex> lock(runtime->mutex);
         while (runtime->restarting) {
-            runtime->cv.wait(lock);
+            if (runtime->cv.wait_for(lock, std::chrono::seconds(10)) == std::cv_status::timeout) {
+                WARNLOG("RestartRuntime: timeout waiting for restart flag, forcing");
+                runtime->restarting = false;
+                break;
+            }
         }
         if (runtime->stopping) {
             return false;

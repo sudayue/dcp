@@ -10,7 +10,7 @@
 #include <gtest/gtest.h>
 
 #include "service/DispatchChannelManager.h"
-#include "service/FileWorkerRegistry.h"
+#include "service/WorkerRegistry.h"
 
 namespace dcp {
 namespace {
@@ -35,7 +35,7 @@ protected:
 };
 
 TEST_F(DispatchChannelManagerTest, InitDefaultChannelSuccess) {
-    FileWorkerRegistry registry(m_workerListPath);
+    WorkerRegistry registry(m_workerListPath);
     DispatchChannelOptions opts;
     DispatchChannelManager mgr(opts, &registry);
 
@@ -43,7 +43,7 @@ TEST_F(DispatchChannelManagerTest, InitDefaultChannelSuccess) {
 }
 
 TEST_F(DispatchChannelManagerTest, GetChannelForAlgorithmFallsBackToDefault) {
-    FileWorkerRegistry registry(m_workerListPath);
+    WorkerRegistry registry(m_workerListPath);
     DispatchChannelOptions opts;
     DispatchChannelManager mgr(opts, &registry);
 
@@ -55,18 +55,18 @@ TEST_F(DispatchChannelManagerTest, GetChannelForAlgorithmFallsBackToDefault) {
 }
 
 TEST_F(DispatchChannelManagerTest, GetNamingServiceUrlForDefault) {
-    FileWorkerRegistry registry(m_workerListPath);
+    WorkerRegistry registry(m_workerListPath);
     EXPECT_EQ("file://" + m_workerListPath, registry.GetNamingServiceUrl(""));
 }
 
 TEST_F(DispatchChannelManagerTest, GetNamingServiceUrlForAlgorithm) {
-    FileWorkerRegistry registry(m_workerListPath);
+    WorkerRegistry registry(m_workerListPath);
     std::string expected = "file://" + m_tempDir.string() + "/workers.test-algo.list";
     EXPECT_EQ(expected, registry.GetNamingServiceUrl("test-algo"));
 }
 
 TEST_F(DispatchChannelManagerTest, WorkerRegistryRegisterUnregister) {
-    FileWorkerRegistry registry(m_workerListPath);
+    WorkerRegistry registry(m_workerListPath);
 
     std::vector<std::string> algos = {"algo-a", "algo-b"};
     EXPECT_TRUE(registry.Register("127.0.0.1:9001", algos));

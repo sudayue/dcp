@@ -43,11 +43,6 @@ JobRuntime::~JobRuntime() {
     bthread_mutex_destroy(&m_callbackMutex);
 }
 
-bool JobRuntime::Init() {
-    INFOLOG("JobRuntime initialized");
-    return true;
-}
-
 void JobRuntime::CreateJob(const std::string& algorithm,
                            const std::string& payloadJson,
                            dcp::v1::JobResponse* response) {
@@ -92,13 +87,6 @@ void JobRuntime::CreateJobSync(const std::string& algorithm,
     *jobId = newJobId;
 }
 
-std::string JobRuntime::GetJobAlgorithm(const std::string& jobId) const {
-    bthread::RWLockRdGuard lock(m_jobRwMutex);
-    auto iter = m_jobMap.find(jobId);
-    if (iter == m_jobMap.end()) return "";
-    return iter->second.algorithm;
-}
-
 void JobRuntime::QueryJob(const std::string& jobId,
                           dcp::v1::QueryJobResponse* response) {
     bthread::RWLockRdGuard lock(m_jobRwMutex);
@@ -128,34 +116,23 @@ void JobRuntime::QueryJob(const std::string& jobId,
     }
 }
 
-const std::string* JobRuntime::GetJobPayloadJson(const std::string& jobId) const {
-    bthread::RWLockRdGuard lock(m_jobRwMutex);
-    auto iter = m_jobMap.find(jobId);
-    if (iter == m_jobMap.end()) return nullptr;
-    return &iter->second.payloadJson;
-}
-
 void JobRuntime::CompleteJob(const std::string& jobId,
                               const dcp::plugin::v1::AlgorithmResult& result,
                               const std::string& message,
                               bool success) {
     JobState state = success ? JobState::kSuccess : JobState::kFailed;
 
-    // 统一防重入检查：sync 和 async 路径共享，保证 CompleteJob 对任意 job 最多生效一次
+    // 读锁快速检查 job 是否存在（无竞态：最坏情况是漏过已删除的 job，
+    // 后续写锁内会再次校准；但 state 检查必须留给写锁，避免 TOCTOU）
     {
         bthread::RWLockRdGuard lock(m_jobRwMutex);
-        auto it = m_jobMap.find(jobId);
-        if (it == m_jobMap.end()) {
+        if (m_jobMap.find(jobId) == m_jobMap.end()) {
             WARNLOG("CompleteJob: job not found: %s", jobId.c_str());
-            return;
-        }
-        if (it->second.state != JobState::kRunning) {
-            WARNLOG("CompleteJob: job already completed: %s", jobId.c_str());
             return;
         }
     }
 
-    // 查找回调（sync job）：erase 保证 move 后回调只调用一次
+    // 查找回调（sync job）：erase 保证 move 后 move-from 为空，从而只调用一次
     JobCompletionCallback callback;
     {
         bthread_mutex_lock(&m_callbackMutex);
@@ -189,6 +166,12 @@ void JobRuntime::CompleteJob(const std::string& jobId,
     }
 
     JobRecord& job = jobIter->second;
+    if (job.state != JobState::kRunning) {
+        // 防止并发 CompleteJob 重复入队 m_completedJobIds
+        WARNLOG("CompleteJob: job already completed: %s", jobId.c_str());
+        return;
+    }
+
     job.state = state;
     job.result.CopyFrom(result);
     job.message = message;

@@ -15,6 +15,8 @@
 #include <gflags/gflags.h>
 
 #include "config/AppConfig.h"
+#include "config/ConfigLoader.h"
+#include "config/FlagUtils.h"
 #include "utils/log.h"
 #include "MasterApp.h"
 
@@ -31,31 +33,24 @@ DEFINE_string(logging_dir, "./logs", "Log directory");
 DEFINE_string(config, "config/dcp.yaml", "Path to YAML config file");
 
 int main(int argc, char* argv[]) {
-    // 步骤 1：先解析 gflags（获取 --config 路径和其他覆盖参数）
+    // 步骤 1：解析 gflags（flagfile + 命令行覆盖）
     google::SetCommandLineOption("flagfile", "config/master.conf");
     gflags::ParseCommandLineFlags(&argc, &argv, true);
 
-    // 步骤 2：加载 YAML 配置文件作为默认值
+    // 步骤 2：加载 YAML 配置作为默认值
     dcp::AppConfig appConfig;
     if (!FLAGS_config.empty() && std::filesystem::exists(FLAGS_config)) {
         appConfig.LoadFromFile(FLAGS_config);
     }
 
-    // 步骤 3：确定最终端口（命令行 > flagfile > YAML > 默认值）
-    //         gflags 已解析，若用户未显式设置 port 则使用 YAML 值
-    int port = FLAGS_port;
-    {
-        // 检查 port 是否被用户显式设置（通过命令行或 flagfile）
-        // 简单策略：若 YAML 有值且 gflags 为默认值 8710，使用 YAML 值
-        google::CommandLineFlagInfo info = google::GetCommandLineFlagInfoOrDie("port");
-        if (info.is_default && appConfig.master.port != 8710) {
-            port = appConfig.master.port;
-        }
+    // 步骤 3：合并配置（YAML 默认值 → gflags 覆盖）
+    int port = appConfig.master.port;
+    if (dcp::IsFlagUserSet("port", "8710")) {
+        port = FLAGS_port;
     }
 
-    // 步骤 4：创建并启动 MasterApp
+    // 步骤 4：启动 Master
     dcp::MasterApp app(port);
-
     if (!app.Start()) {
         ERRLOG("[DCP] master failed to start (check log above for details: "
                "MasterServiceImpl init, AddService, or port in use)");

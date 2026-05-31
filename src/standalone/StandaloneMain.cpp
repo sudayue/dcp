@@ -17,6 +17,8 @@
 #include <gflags/gflags.h>
 
 #include "config/AppConfig.h"
+#include "config/ConfigLoader.h"
+#include "config/FlagUtils.h"
 #include "StandaloneApp.h"
 
 /// 服务端口，默认 8710
@@ -35,33 +37,35 @@ DEFINE_string(logging_dir, "./logs", "Log directory");
 DEFINE_string(config, "config/dcp.yaml", "Path to YAML config file");
 
 int main(int argc, char* argv[]) {
-    // 步骤 1：解析 gflags（获取 --config 路径和覆盖参数）
+    // 步骤 1：解析 gflags（flagfile + 命令行覆盖）
     google::SetCommandLineOption("flagfile", "config/standalone.conf");
     gflags::ParseCommandLineFlags(&argc, &argv, true);
 
-    // 步骤 2：加载 YAML 配置文件
+    // 步骤 2：加载 YAML 配置作为默认值
     dcp::AppConfig appConfig;
     if (!FLAGS_config.empty() && std::filesystem::exists(FLAGS_config)) {
         appConfig.LoadFromFile(FLAGS_config);
     }
 
-    // 步骤 3：构建 Options，YAML 提供默认值，gflags 覆盖
+    // 步骤 3：合并配置（YAML 默认值 → gflags 覆盖）
     dcp::StandaloneApp::Options options;
     options.port = appConfig.standalone.port;
     options.pluginDir = FLAGS_plugin_dir;
     options.maxCompletedJobs = appConfig.standalone.maxCompletedJobs;
-    options.loggingLevel = FLAGS_logging_level;
-    options.loggingDir = FLAGS_logging_dir;
+    options.loggingLevel = appConfig.logging.level;
+    options.loggingDir = appConfig.logging.dir;
 
-    // gflags 覆盖（命令行 > flagfile > YAML）
-    {
-        google::CommandLineFlagInfo info = google::GetCommandLineFlagInfoOrDie("port");
-        if (!info.is_default || info.default_value != "8710") {
-            options.port = FLAGS_port;
-        }
+    if (dcp::IsFlagUserSet("port", "8710")) {
+        options.port = FLAGS_port;
+    }
+    if (dcp::IsFlagUserSet("logging_level", "INFO")) {
+        options.loggingLevel = FLAGS_logging_level;
+    }
+    if (dcp::IsFlagUserSet("logging_dir", "./logs")) {
+        options.loggingDir = FLAGS_logging_dir;
     }
 
-    // 步骤 4：创建并启动应用
+    // 步骤 4：启动应用
     dcp::StandaloneApp app(options);
     if (!app.Start()) {
         std::cerr << "[DCP] Standalone failed to start" << std::endl;

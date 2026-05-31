@@ -17,11 +17,10 @@
 #include "MasterHttp.pb.h"
 #include "runtime/JobRuntime.h"
 #include "scheduler.pb.h"
-#include "service/WorkerSchedulerApi.h"
 #include "service/DispatchChannelManager.h"
 #include "service/JobDispatcher.h"
 #include "executor/JobExecutor.h"
-#include "service/FileWorkerRegistry.h"
+#include "service/WorkerRegistry.h"
 
 namespace dcp {
 
@@ -32,7 +31,7 @@ enum class RunMode {
     kDistributed
 };
 
-class MasterServiceImpl : public dcp::v1::MasterHttpService, public WorkerSchedulerApi {
+class MasterServiceImpl : public dcp::v1::MasterHttpService {
 public:
     MasterServiceImpl();
     ~MasterServiceImpl();
@@ -95,19 +94,24 @@ public:
         dcp::v1::ListAlgorithmsResponse* response,
         google::protobuf::Closure* done) override;
 
-    // ========== WorkerSchedulerApi 接口 ==========
+    // ========== Worker 注册/注销（供 RPC 处理器调用） ==========
 
     void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
-                        dcp::v1::RegisterWorkerResponse* response) override;
+                        dcp::v1::RegisterWorkerResponse* response);
 
     void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
-                          dcp::v1::UnregisterWorkerResponse* response) override;
-
-    JobRuntime* GetJobRuntime() { return m_jobRuntime.get(); }
+                          dcp::v1::UnregisterWorkerResponse* response);
 
     void SubmitJob(const std::string& algorithm,
                    const std::string& inputPayload,
                    dcp::v1::JobResponse* response);
+
+    /**
+     * @brief 查询作业状态（非 RPC 版本，直接委托 JobRuntime）
+     */
+    void QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response) {
+        m_jobRuntime->QueryJob(jobId, response);
+    }
 
 private:
     /**
@@ -141,7 +145,7 @@ private:
     bool EnsureWorkerListFile(const std::string& workerListPath);
 
     std::unique_ptr<JobRuntime> m_jobRuntime;
-    std::unique_ptr<FileWorkerRegistry> m_workerRegistry;
+    std::unique_ptr<WorkerRegistry> m_workerRegistry;
     std::unique_ptr<JobDispatcher> m_jobDispatcher;
     std::unique_ptr<DispatchChannelManager> m_channelManager;
     RunMode m_runMode = RunMode::kDistributed;

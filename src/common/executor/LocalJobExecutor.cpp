@@ -25,12 +25,6 @@ bool LocalJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* exec
         return false;
     }
 
-    if (!m_runtime->HasAlgorithm(execReq->algorithm())) {
-        pluginResp->set_code(kPluginErrorUnknownAlgorithm);
-        pluginResp->set_message("unknown algorithm: " + execReq->algorithm());
-        return false;
-    }
-
     // 如果算法注册了 ParsePayload，对 JSON 字符串做预转换
     std::unique_ptr<dcp::plugin::v1::PluginExecuteRequest> convertedReq;
     const dcp::plugin::v1::PluginExecuteRequest* actualReq = execReq;

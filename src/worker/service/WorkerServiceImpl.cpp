@@ -65,12 +65,6 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
     }
 
     const std::string& algorithm = request->algorithm();
-    if (!m_pluginRuntime->HasAlgorithm(algorithm)) {
-        ERRLOG("Unknown algorithm: %s", algorithm.c_str());
-        response->set_code(404);
-        response->set_message("unknown algorithm: " + algorithm);
-        return;
-    }
 
     // 构造 PluginExecuteRequest：透传 payload_json 和上下文参数
     dcp::plugin::v1::PluginExecuteRequest execRequest;

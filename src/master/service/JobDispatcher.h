@@ -12,7 +12,9 @@
 #define DCP_MASTER_JOB_DISPATCHER_H
 
 #include <atomic>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include "executor/JobExecutor.h"
@@ -45,11 +47,6 @@ public:
     void DispatchAsync(const std::string& jobId, const std::string& algorithm,
                        const std::string& payloadJson);
 
-    /**
-     * @brief 当前运行中的 bthread 数量
-     */
-    int RunningBthreadCount() const { return m_runningBthreads.load(); }
-
 private:
     struct DispatchCtx {
         std::string jobId;
@@ -63,6 +60,8 @@ private:
     std::unique_ptr<JobExecutor> m_executor;
     JobRuntime* m_jobRuntime;
     std::atomic<int> m_runningBthreads{0};
+    std::mutex m_doneMutex;
+    std::condition_variable m_allDoneCv;
 };
 
 }  // namespace dcp

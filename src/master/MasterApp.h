@@ -105,11 +105,7 @@ public:
     void Stop();
 
     /**
-     * @brief 获取 Master 服务引用
-     *
-     * 用于测试和高级配置。
-     *
-     * @return MasterServiceImpl 引用
+     * @brief 获取内部服务实例（供测试和内省使用）
      */
     MasterServiceImpl& GetMasterServiceImpl() { return *m_masterServiceImpl; }
 

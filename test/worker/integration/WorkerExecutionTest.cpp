@@ -65,7 +65,7 @@ TEST(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::QueryJobResponse queryResponse;
-    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryResponse);
+    master.QueryJob(submitResponse.job_id(), &queryResponse);
 
     ASSERT_EQ(queryResponse.code(), 0);
     EXPECT_EQ(queryResponse.status(), "RUNNING");
@@ -81,7 +81,7 @@ TEST(WorkerExecutionTest, JobStartsWithRunningStatus) {
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::QueryJobResponse queryResponse;
-    master.GetJobRuntime()->QueryJob(submitResponse.job_id(), &queryResponse);
+    master.QueryJob(submitResponse.job_id(), &queryResponse);
 
     ASSERT_EQ(queryResponse.code(), 0);
     EXPECT_EQ(queryResponse.status(), "RUNNING");

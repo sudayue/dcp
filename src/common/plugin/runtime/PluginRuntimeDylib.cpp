@@ -76,11 +76,7 @@ bool PluginRuntimeDylib::LoadFromDirectory(const std::string& pluginRootDir) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_plugins = std::move(plugins);
     m_algorithmIndex = std::move(algorithmIndex);
-    m_cachedAlgorithmList.clear();
-    m_cachedAlgorithmList.reserve(m_algorithmIndex.size());
-    for (const auto& [name, plugin] : m_algorithmIndex) {
-        m_cachedAlgorithmList.push_back(name);
-    }
+    m_cachedAlgorithmList = BuildAlgorithmList(m_algorithmIndex);
     return true;
 }
 

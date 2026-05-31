@@ -65,12 +65,8 @@ public:
     struct Options {
         std::string masterAddress;    ///< Master 南向地址，格式 "ip:port"，默认 "127.0.0.1:8710"
         std::string workerEndpoint;   ///< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
-        std::string workerVersion;    ///< Worker 版本号，默认 "v1"
         std::string pluginDir;        ///< 算法插件目录，默认 "./plugins"
         std::string pluginHostPath;   ///< PluginHost 可执行文件路径（library 模式插件需要）
-        std::string loggingLevel;     ///< 日志级别，默认 "INFO"
-        std::string loggingDir;       ///< 日志输出目录，默认 "./logs"
-        uint32_t stopTimeoutMs;       ///< 停止超时时间（毫秒），默认 5000
 
         /**
          * @brief 默认构造函数
@@ -80,11 +76,7 @@ public:
         Options()
             : masterAddress("127.0.0.1:8710"),
               workerEndpoint("127.0.0.1:8720"),
-              workerVersion("v1"),
-              pluginDir("./plugins"),
-              loggingLevel("INFO"),
-              loggingDir("./logs"),
-              stopTimeoutMs(5000) {}
+              pluginDir("./plugins") {}
     };
     
     /**

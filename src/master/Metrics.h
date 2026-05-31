@@ -26,9 +26,6 @@ extern bvar::LatencyRecorder jobLatency;
 
 // ==================== 分发指标 ====================
 
-/// 作业从提交到开始分发的等待延迟
-extern bvar::LatencyRecorder queueWaitLatency;
-
 /// 分发 RPC 失败总数
 extern bvar::Adder<int64_t> dispatchRpcFailed;
 
