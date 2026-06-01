@@ -7,6 +7,7 @@
 
 #include "StandaloneApp.h"
 
+#include <filesystem>
 #include <sstream>
 
 #include <brpc/server.h>
@@ -34,9 +35,14 @@ bool StandaloneApp::Start() {
 
     // 创建 dlopen 插件运行时
     m_runtime = std::make_unique<PluginRuntimeDylib>();
-    if (!m_runtime->LoadFromDirectory(m_options.pluginDir)) {
-        ERRLOG("Standalone: no plugin libraries loaded from %s", m_options.pluginDir.c_str());
-        return false;
+
+    // 加载插件目录（非致命：目录不存在或为空时进程仍启动）
+    // 构建时配置的插件和运行时加载的插件统一在此目录下管理
+    if (std::filesystem::exists(m_options.pluginDir)) {
+        m_runtime->LoadFromDirectory(m_options.pluginDir);
+    } else {
+        INFOLOG("Standalone: plugin directory '%s' not found, starting with zero plugins",
+                m_options.pluginDir.c_str());
     }
 
     // 创建 MasterServiceImpl
@@ -45,6 +51,11 @@ bool StandaloneApp::Start() {
     // 创建并注入本地执行器
     auto executor = std::make_unique<LocalJobExecutor>(m_runtime.get());
     m_masterService->SetExecutor(std::move(executor));
+
+    // 设置插件管理相关（运行时加载的 zip 解压到 pluginDir 下）
+    m_masterService->SetPluginRuntime(m_runtime.get());
+    m_masterService->SetPluginPaths(m_options.genericPluginPath,
+                                     m_options.pluginDir);
 
     // 初始化（本地模式下传空路径，不需要 workers.list）
     if (!m_masterService->Init("")) {
@@ -74,11 +85,17 @@ bool StandaloneApp::Start() {
 
     m_started = true;
 
-    std::ostringstream algStream;
-    for (const auto& alg : m_runtime->ListAlgorithms()) {
-        algStream << alg << " ";
+    auto algorithms = m_runtime->ListAlgorithms();
+    if (algorithms.empty()) {
+        INFOLOG("Standalone started on port %d, no plugins loaded (ready for runtime loading)",
+                m_options.port);
+    } else {
+        std::ostringstream algStream;
+        for (const auto& alg : algorithms) {
+            algStream << alg << " ";
+        }
+        INFOLOG("Standalone started on port %d, Algorithms: %s", m_options.port, algStream.str().c_str());
     }
-    INFOLOG("Standalone started on port %d, Algorithms: %s", m_options.port, algStream.str().c_str());
 
     return true;
 }

@@ -152,6 +152,32 @@ public:
         response->set_message("job accepted");
     }
 
+    // 插件管理 RPC 桩实现
+    void LoadPlugin(google::protobuf::RpcController*,
+                    const dcp::v1::LoadPluginRequest*,
+                    dcp::v1::LoadPluginResponse* response,
+                    google::protobuf::Closure* done) override {
+        brpc::ClosureGuard doneGuard(done);
+        response->set_code(0);
+        response->set_message("ok");
+    }
+    void UnloadPlugin(google::protobuf::RpcController*,
+                      const dcp::v1::UnloadPluginRequest*,
+                      dcp::v1::UnloadPluginResponse* response,
+                      google::protobuf::Closure* done) override {
+        brpc::ClosureGuard doneGuard(done);
+        response->set_code(0);
+        response->set_message("ok");
+    }
+    void ListPlugins(google::protobuf::RpcController*,
+                     const dcp::v1::ListPluginsRequest*,
+                     dcp::v1::ListPluginsResponse* response,
+                     google::protobuf::Closure* done) override {
+        brpc::ClosureGuard doneGuard(done);
+        response->set_code(0);
+        response->set_message("ok");
+    }
+
     // 控制方法
     void SetAcceptJobs(bool accept) { m_acceptJobs = accept; }
     void SetExecuteDelayMs(int delayMs) { m_executeDelayMs = delayMs; }

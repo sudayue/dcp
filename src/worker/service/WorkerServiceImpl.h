@@ -24,6 +24,7 @@
 #ifndef DCP_WORKER_SERVICE_WORKER_SERVICE_IMPL_H
 #define DCP_WORKER_SERVICE_WORKER_SERVICE_IMPL_H
 
+#include <functional>
 #include <string>
 
 #include <brpc/server.h>
@@ -73,8 +74,31 @@ public:
                     dcp::v1::ExecuteJobResponse* response,
                      google::protobuf::Closure* done) override;
 
+    // ========== 插件管理 ==========
+
+    void LoadPlugin(google::protobuf::RpcController* controller,
+                    const dcp::v1::LoadPluginRequest* request,
+                    dcp::v1::LoadPluginResponse* response,
+                    google::protobuf::Closure* done) override;
+
+    void UnloadPlugin(google::protobuf::RpcController* controller,
+                      const dcp::v1::UnloadPluginRequest* request,
+                      dcp::v1::UnloadPluginResponse* response,
+                      google::protobuf::Closure* done) override;
+
+    void ListPlugins(google::protobuf::RpcController* controller,
+                     const dcp::v1::ListPluginsRequest* request,
+                     dcp::v1::ListPluginsResponse* response,
+                     google::protobuf::Closure* done) override;
+
+    /// 设置插件变更回调（Worker 重注册用）
+    void SetOnPluginsChanged(std::function<void()> callback) {
+        m_onPluginsChanged = std::move(callback);
+    }
+
 private:
     PluginRuntime* m_pluginRuntime; ///< 算法插件运行时，非拥有指针
+    std::function<void()> m_onPluginsChanged;
 };
 
 }  // namespace dcp

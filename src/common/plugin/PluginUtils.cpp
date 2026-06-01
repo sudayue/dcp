@@ -1,0 +1,310 @@
+/**
+ * @file PluginUtils.cpp
+ * @brief 插件运行时工具 — zip 解压、plugin.yaml 自动生成
+ */
+
+#include "PluginUtils.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+#include <nlohmann/json.hpp>
+
+#include "plugin/PluginConstants.h"
+#include "utils/log.h"
+
+namespace dcp {
+
+std::string DerivePluginId(const std::string& name) {
+    if (name.empty()) {
+        return name;
+    }
+
+    std::string result;
+    result.reserve(name.size() + 4);
+
+    // 第一遍：在 CamelCase 边界插入 _
+    // 规则 1: ([a-z])([A-Z]) → \1_\2
+    // 规则 2: ([A-Z]+)([A-Z][a-z]) → 最后两个大写字母之间插 _
+    for (size_t i = 0; i < name.size(); ++i) {
+        if (i > 0) {
+            // 小写后接大写
+            if (std::islower(static_cast<unsigned char>(name[i - 1])) &&
+                std::isupper(static_cast<unsigned char>(name[i]))) {
+                result += '_';
+            }
+            // 连续大写后接大写+小写: e.g. "RAML" → "RAM_L"
+            else if (i > 1 &&
+                     std::isupper(static_cast<unsigned char>(name[i - 2])) &&
+                     std::isupper(static_cast<unsigned char>(name[i - 1])) &&
+                     std::islower(static_cast<unsigned char>(name[i]))) {
+                result.insert(result.size() - 1, 1, '_');
+            }
+        }
+        result += static_cast<char>(std::tolower(static_cast<unsigned char>(name[i])));
+    }
+
+    // 非字母数字替换为 _
+    for (auto& c : result) {
+        if (!std::isalnum(static_cast<unsigned char>(c))) {
+            c = '_';
+        }
+    }
+
+    // 合并连续 _
+    std::string deduped;
+    deduped.reserve(result.size());
+    for (size_t i = 0; i < result.size(); ++i) {
+        if (result[i] == '_' && !deduped.empty() && deduped.back() == '_') {
+            continue;
+        }
+        deduped += result[i];
+    }
+
+    // 修剪首尾 _
+    size_t start = 0;
+    while (start < deduped.size() && deduped[start] == '_') {
+        ++start;
+    }
+    size_t end = deduped.size();
+    while (end > start && deduped[end - 1] == '_') {
+        --end;
+    }
+
+    return deduped.substr(start, end - start);
+}
+
+namespace {
+
+/// 转义 shell 双引号（防止命令注入）
+std::string ShellEscape(const std::string& s) {
+    std::string r;
+    r.reserve(s.size() + 2);
+    for (char c : s) {
+        if (c == '"') r += '\\';
+        r += c;
+    }
+    return r;
+}
+
+/// 从 zip 中读取 model_info.json 内容（通过 unzip -p）
+std::string ReadModelJsonFromZip(const std::string& zipPath) {
+    std::string cmd = "unzip -p \"" + ShellEscape(zipPath) + "\" '*/model_info.json' 'model_info.json' 2>/dev/null";
+    FILE* pipe = popen(cmd.c_str(), "r");
+    if (!pipe) {
+        return {};
+    }
+    std::ostringstream oss;
+    char buf[4096];
+    while (std::fgets(buf, sizeof(buf), pipe) != nullptr) {
+        oss << buf;
+    }
+    pclose(pipe);
+    return oss.str();
+}
+
+/// 检测 zip 是否有顶层目录（直接查询 model_info.json 在 zip 中的路径）
+/// 如 model_info.json 在 Ram_linux_lib_ZHC/model_info.json → 返回 "Ram_linux_lib_ZHC"
+/// 如 model_info.json 在根目录 → 返回空字符串（平铺结构）
+std::string DetectZipTopDir(const std::string& zipPath) {
+    std::string cmd = "unzip -Z1 \"" + ShellEscape(zipPath) + "\" 2>/dev/null | grep model_info.json | head -1";
+    FILE* pipe = popen(cmd.c_str(), "r");
+    if (!pipe) return {};
+    char buf[4096];
+    std::string top;
+    if (std::fgets(buf, sizeof(buf), pipe) != nullptr) {
+        std::string line(buf);
+        while (!line.empty() && (line.back() == '\n' || line.back() == '\r'))
+            line.pop_back();
+        auto slash = line.find('/');
+        if (slash != std::string::npos)
+            top = line.substr(0, slash);
+    }
+    pclose(pipe);
+    return top;
+}
+
+/// 解压整个 zip 到指定目录
+bool UnzipToDir(const std::string& zipPath, const std::string& destDir, std::string* error) {
+    std::string cmd = "unzip -o \"" + ShellEscape(zipPath) + "\" -d \"" + ShellEscape(destDir) + "\" 2>&1";
+    FILE* pipe = popen(cmd.c_str(), "r");
+    if (!pipe) {
+        *error = "failed to execute unzip";
+        return false;
+    }
+    std::ostringstream oss;
+    char buf[4096];
+    while (std::fgets(buf, sizeof(buf), pipe) != nullptr) {
+        oss << buf;
+    }
+    int rc = pclose(pipe);
+    if (rc != 0) {
+        *error = "unzip returned " + std::to_string(rc) + ": " + oss.str();
+        return false;
+    }
+    return true;
+}
+
+/// 在目录中递归查找 model_info.json（处理 zip 内顶层目录嵌套）
+std::string FindModelJson(const std::string& dir) {
+    // 尝试直接路径
+    std::string direct = dir + "/model_info.json";
+    std::ifstream f(direct);
+    if (f.good()) {
+        return direct;
+    }
+
+    // 尝试一级子目录（如 Ram_linux_lib_ZHC/model_info.json）
+    std::string cmd = "find \"" + ShellEscape(dir) + "\" -maxdepth 2 -name model_info.json -print -quit 2>/dev/null";
+    FILE* pipe = popen(cmd.c_str(), "r");
+    if (!pipe) {
+        return {};
+    }
+    char buf[4096];
+    std::string found;
+    if (std::fgets(buf, sizeof(buf), pipe) != nullptr) {
+        found = buf;
+        // 去除末尾换行
+        while (!found.empty() && (found.back() == '\n' || found.back() == '\r')) {
+            found.pop_back();
+        }
+    }
+    pclose(pipe);
+    return found;
+}
+
+/// 从 model_info.json 解析 function 数组推导算法列表
+std::string DeriveAlgorithmFromFunction(const std::string& func, const std::string& pluginId) {
+    auto pos = func.rfind('_');
+    std::string suffix = (pos != std::string::npos) ? func.substr(pos + 1) : func;
+    for (auto& c : suffix) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return pluginId + "-" + suffix;
+}
+
+}  // namespace
+
+PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath,
+                                             const std::string& pluginDir,
+                                             const std::string& genericSoPath) {
+    PluginExtractResult result;
+
+    // 解析绝对路径
+    std::error_code ec;
+    std::string resolvedGenericSo = std::filesystem::exists(genericSoPath, ec)
+        ? std::filesystem::canonical(genericSoPath, ec).string() : genericSoPath;
+    std::string resolvedPluginDir = std::filesystem::exists(pluginDir, ec)
+        ? std::filesystem::canonical(pluginDir, ec).string()
+        : std::filesystem::absolute(pluginDir).string();
+
+    // 1. 验证 zip
+    if (!std::ifstream(zipPath).good()) {
+        result.error = "zip file not found: " + zipPath;
+        return result;
+    }
+
+    // 2. 读取 model_info.json
+    std::string jsonStr = ReadModelJsonFromZip(zipPath);
+    if (jsonStr.empty()) {
+        result.error = "model_info.json not found in zip: " + zipPath;
+        return result;
+    }
+
+    // 3. 解析全部字段
+    nlohmann::json j;
+    try {
+        j = nlohmann::json::parse(jsonStr);
+    } catch (const std::exception& e) {
+        result.error = std::string("invalid model_info.json: ") + e.what();
+        return result;
+    }
+    std::string pluginName = j.value("name", "");
+    if (pluginName.empty()) {
+        result.error = "model_info.json missing 'name' field";
+        return result;
+    }
+    std::string pluginId = DerivePluginId(pluginName);
+
+    std::string version = j.value("version", "1.0");
+    if (!version.empty() && (version[0] == 'V' || version[0] == 'v')) version = version.substr(1);
+
+    std::string institution = j.value("institution", pluginName);
+    std::vector<std::string> algorithms;
+    if (j.contains("function") && j["function"].is_array()) {
+        for (const auto& func : j["function"])
+            algorithms.push_back(DeriveAlgorithmFromFunction(func.get<std::string>(), pluginId));
+    }
+    if (algorithms.empty()) algorithms.push_back(pluginId);
+
+    // 4. 确定解压目标目录
+    std::string zipTopDir = DetectZipTopDir(zipPath);
+    std::string destDir = zipTopDir.empty()
+        ? resolvedPluginDir + "/" + pluginId
+        : resolvedPluginDir;
+    INFOLOG("Plugin zip %s, extracting to %s",
+            zipTopDir.empty() ? "is flat" : ("has top dir '" + zipTopDir + "'").c_str(),
+            destDir.c_str());
+    std::filesystem::create_directories(destDir, ec);
+    if (ec) {
+        result.error = "mkdir failed: " + destDir;
+        return result;
+    }
+    {
+        std::string unzipErr;
+        if (!UnzipToDir(zipPath, destDir, &unzipErr)) {
+            result.error = unzipErr;
+            return result;
+        }
+    }
+
+    // 5. 定位 model_info.json + pluginBaseDir
+    std::string jsonPath = zipTopDir.empty()
+        ? destDir + "/model_info.json"
+        : destDir + "/" + zipTopDir + "/model_info.json";
+    if (!std::ifstream(jsonPath).good())
+        jsonPath = FindModelJson(destDir);  // 回退扫描
+    if (jsonPath.empty()) {
+        result.error = "model_info.json not found after extraction";
+        return result;
+    }
+    std::string pluginBaseDir = jsonPath.substr(0, jsonPath.rfind('/'));
+
+    // 6. 生成 plugin.yaml（仅必要字段）
+    std::ofstream yaml(pluginBaseDir + "/plugin.yaml");
+    if (!yaml.good()) {
+        result.error = "failed to write plugin.yaml";
+        return result;
+    }
+    yaml << "# Auto-generated by ExtractAndPreparePlugin\n"
+         << "plugin_id: " << pluginId << "\n"
+         << "plugin_version: \"" << version << "\"\n"
+         << "protocol_version: " << kPluginProtocolVersion << "\n"
+         << "display_name: " << institution << "\n"
+         << "library: " << resolvedGenericSo << "\n"
+         << "algorithms:\n";
+    for (const auto& algo : algorithms)
+        yaml << "  - " << algo << "\n";
+    yaml << "default_timeout_ms: 120000\n";
+
+    // 7. 生成 plugin_info.txt
+    std::ofstream info(pluginBaseDir + "/plugin_info.txt");
+    if (info.good()) {
+        info << "plugin_id=" << pluginId << "\nalgorithms=";
+        for (size_t i = 0; i < algorithms.size(); ++i)
+            info << (i > 0 ? "," : "") << algorithms[i];
+        info << "\n";
+    }
+
+    result.ok = true;
+    result.extractedDir = pluginBaseDir;
+    INFOLOG("Plugin extracted: zip=%s plugin=%s dir=%s algorithms=%zu",
+            zipPath.c_str(), pluginId.c_str(), pluginBaseDir.c_str(), algorithms.size());
+    return result;
+}
+
+}  // namespace dcp

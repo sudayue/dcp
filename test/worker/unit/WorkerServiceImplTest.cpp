@@ -56,6 +56,9 @@ public:
         pluginResp->set_message("ok");
         return true;
     }
+    bool LoadPlugin(const std::string&, PluginInfo*) override { return false; }
+    bool UnloadPlugin(const std::string&) override { return false; }
+    std::vector<PluginInfo> ListLoadedPlugins() const override { return {}; }
 };
 
 }  // namespace

@@ -45,6 +45,9 @@ public:
     void StopAll() override;
     bool HasAlgorithm(const std::string& algorithm) const override;
     std::vector<std::string> ListAlgorithms() const override;
+    bool LoadPlugin(const std::string& pluginDir, PluginInfo* info = nullptr) override;
+    bool UnloadPlugin(const std::string& pluginId) override;
+    std::vector<PluginInfo> ListLoadedPlugins() const override;
     /**
      * @brief 执行算法计算，先 EnsureRuntimeHealthy；brpc Execute 失败时尝试 RestartRuntime 后重试
      *

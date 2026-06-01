@@ -96,4 +96,95 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
     response->set_message(execResponse.message().empty() ? "ok" : execResponse.message());
 }
 
+// ========== 插件管理 ==========
+
+void WorkerServiceImpl::LoadPlugin(
+    google::protobuf::RpcController* /*controller*/,
+    const dcp::v1::LoadPluginRequest* request,
+    dcp::v1::LoadPluginResponse* response,
+    google::protobuf::Closure* done) {
+
+    brpc::ClosureGuard guard(done);
+
+    if (!m_pluginRuntime) {
+        response->set_code(500);
+        response->set_message("plugin runtime not initialized");
+        return;
+    }
+
+    // Master 已完成 zip 解压和 plugin.yaml 生成，Worker 只需从目录加载
+    PluginInfo loadedInfo;
+    if (!m_pluginRuntime->LoadPlugin(request->plugin_zip_path(), &loadedInfo)) {
+        response->set_code(409);
+        response->set_message("failed to load plugin (already loaded or incompatible)");
+        return;
+    }
+
+    // 通知 WorkerApp 重注册
+    if (m_onPluginsChanged) {
+        m_onPluginsChanged();
+    }
+
+    response->set_code(0);
+    response->set_message("ok");
+    response->set_plugin_id(loadedInfo.pluginId);
+    for (const auto& algo : loadedInfo.algorithms) {
+        response->add_algorithms(algo);
+    }
+}
+
+void WorkerServiceImpl::UnloadPlugin(
+    google::protobuf::RpcController* /*controller*/,
+    const dcp::v1::UnloadPluginRequest* request,
+    dcp::v1::UnloadPluginResponse* response,
+    google::protobuf::Closure* done) {
+
+    brpc::ClosureGuard guard(done);
+
+    if (!m_pluginRuntime) {
+        response->set_code(500);
+        response->set_message("plugin runtime not initialized");
+        return;
+    }
+
+    if (!m_pluginRuntime->UnloadPlugin(request->plugin_id())) {
+        response->set_code(404);
+        response->set_message("plugin not found: " + request->plugin_id());
+        return;
+    }
+
+    // 通知 WorkerApp 重注册
+    if (m_onPluginsChanged) {
+        m_onPluginsChanged();
+    }
+
+    response->set_code(0);
+    response->set_message("ok");
+}
+
+void WorkerServiceImpl::ListPlugins(
+    google::protobuf::RpcController* /*controller*/,
+    const dcp::v1::ListPluginsRequest* /*request*/,
+    dcp::v1::ListPluginsResponse* response,
+    google::protobuf::Closure* done) {
+
+    brpc::ClosureGuard guard(done);
+
+    response->set_code(0);
+    response->set_message("ok");
+
+    if (m_pluginRuntime) {
+        auto pluginInfos = m_pluginRuntime->ListLoadedPlugins();
+        for (const auto& info : pluginInfos) {
+            auto* pbInfo = response->add_plugins();
+            pbInfo->set_plugin_id(info.pluginId);
+            pbInfo->set_plugin_version(info.pluginVersion);
+            pbInfo->set_display_name(info.displayName);
+            for (const auto& algo : info.algorithms) {
+                pbInfo->add_algorithms(algo);
+            }
+        }
+    }
+}
+
 }  // namespace dcp

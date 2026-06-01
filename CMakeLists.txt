@@ -76,6 +76,9 @@ message(STATUS "DCP_TARGET_ARCH=${DCP_TARGET_ARCH}")
 # Plugin SDK — header-only target (dcp::plugin_sdk), available before anything else.
 add_subdirectory(sdk/dcp_plugin_sdk)
 
+# 通用插件 wrapper .so — 所有运行时加载的插件共用
+add_subdirectory(plugins/common)
+
 # 业务代码按模块拆分在 src 子目录下管理。
 add_subdirectory(src)
 

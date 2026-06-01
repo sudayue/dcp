@@ -24,8 +24,12 @@
 /// 服务端口，默认 8710
 DEFINE_int32(port, 8710, "Standalone server port");
 
-/// 插件包目录（含 plugin.yaml 和 .so 的包根）
+/// 插件包目录（构建时 + 运行时加载的插件统一存放）
 DEFINE_string(plugin_dir, "./plugins", "Plugin package directory");
+
+/// 通用 wrapper .so 路径（libdcp_generic_plugin.so）
+DEFINE_string(generic_plugin_path, "./lib/libdcp_generic_plugin.so",
+              "Path to the generic plugin wrapper .so for runtime-loaded plugins");
 
 /// 日志级别
 DEFINE_string(logging_level, "INFO", "Log level: INFO, WARNING, ERROR, FATAL");
@@ -51,6 +55,7 @@ int main(int argc, char* argv[]) {
     dcp::StandaloneApp::Options options;
     options.port = appConfig.standalone.port;
     options.pluginDir = FLAGS_plugin_dir;
+    options.genericPluginPath = FLAGS_generic_plugin_path;
     options.maxCompletedJobs = appConfig.standalone.maxCompletedJobs;
     options.loggingLevel = appConfig.logging.level;
     options.loggingDir = appConfig.logging.dir;

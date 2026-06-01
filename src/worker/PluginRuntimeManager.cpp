@@ -236,6 +236,116 @@ PluginRuntimeManager::BuildClient(const std::string& endpoint) const {
     return client;
 }
 
+bool PluginRuntimeManager::LoadPlugin(const std::string& pluginDir, PluginInfo* info) {
+    PluginManifest manifest;
+    std::string error;
+    if (!LoadPluginManifest(pluginDir, &manifest, &error)) {
+        ERRLOG("LoadPlugin: failed to load manifest from %s: %s", pluginDir.c_str(), error.c_str());
+        return false;
+    }
+
+    auto runtime = std::make_shared<RuntimeState>();
+    runtime->manifest = manifest;
+    {
+        std::unique_lock<std::mutex> lock(runtime->mutex);
+        if (!DoLaunchAndHandshake(runtime.get())) {
+            ERRLOG("LoadPlugin: failed to start %s", manifest.pluginId.c_str());
+            return false;
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(m_managerMutex);
+
+    // 检查 plugin_id 重复
+    for (const auto& existing : m_runtimes) {
+        if (existing->manifest.pluginId == manifest.pluginId) {
+            ERRLOG("LoadPlugin: plugin_id '%s' already loaded", manifest.pluginId.c_str());
+            StopRuntimeLocked(runtime.get());
+            return false;
+        }
+    }
+    // 检查算法名重复
+    for (const auto& algorithm : manifest.algorithms) {
+        if (m_algorithmIndex.count(algorithm) > 0) {
+            ERRLOG("LoadPlugin: algorithm '%s' conflicts with plugin '%s'",
+                   algorithm.c_str(), m_algorithmIndex[algorithm]->manifest.pluginId.c_str());
+            StopRuntimeLocked(runtime.get());
+            return false;
+        }
+    }
+
+    m_runtimes.push_back(runtime);
+    for (const auto& algorithm : runtime->manifest.algorithms) {
+        m_algorithmIndex[algorithm] = runtime;
+    }
+    m_cachedAlgorithmList = BuildAlgorithmList(m_algorithmIndex);
+    INFOLOG("Plugin loaded at runtime (distributed): plugin=%s algorithms=%zu",
+            manifest.pluginId.c_str(), manifest.algorithms.size());
+
+    if (info) {
+        info->pluginId = manifest.pluginId;
+        info->pluginVersion = manifest.pluginVersion;
+        info->displayName = manifest.displayName;
+        info->algorithms = manifest.algorithms;
+    }
+    return true;
+}
+
+bool PluginRuntimeManager::UnloadPlugin(const std::string& pluginId) {
+    std::shared_ptr<RuntimeState> target;
+    {
+        std::lock_guard<std::mutex> lock(m_managerMutex);
+        for (auto it = m_runtimes.begin(); it != m_runtimes.end(); ++it) {
+            if ((*it)->manifest.pluginId == pluginId) {
+                target = *it;
+                // 从索引中移除
+                for (const auto& algorithm : target->manifest.algorithms) {
+                    m_algorithmIndex.erase(algorithm);
+                }
+                m_runtimes.erase(it);
+                m_cachedAlgorithmList = BuildAlgorithmList(m_algorithmIndex);
+                break;
+            }
+        }
+    }
+
+    if (!target) {
+        WARNLOG("UnloadPlugin: plugin_id '%s' not found", pluginId.c_str());
+        return false;
+    }
+
+    {
+        std::unique_lock<std::mutex> lock(target->mutex);
+        target->stopping = true;
+        while (target->restarting) {
+            if (target->cv.wait_for(lock, std::chrono::milliseconds(kPluginThreadCoordTimeoutMs))
+                    == std::cv_status::timeout) {
+                WARNLOG("UnloadPlugin: timeout waiting for restart, forcing");
+                target->restarting = false;
+                break;
+            }
+        }
+        StopRuntimeLocked(target.get());
+    }
+    INFOLOG("Plugin unloaded at runtime (distributed): plugin=%s", pluginId.c_str());
+    return true;
+}
+
+std::vector<PluginInfo> PluginRuntimeManager::ListLoadedPlugins() const {
+    std::lock_guard<std::mutex> lock(m_managerMutex);
+    std::vector<PluginInfo> result;
+    result.reserve(m_runtimes.size());
+    for (const auto& runtime : m_runtimes) {
+        PluginInfo info;
+        info.pluginId = runtime->manifest.pluginId;
+        info.pluginVersion = runtime->manifest.pluginVersion;
+        info.displayName = runtime->manifest.displayName;
+        info.algorithms = runtime->manifest.algorithms;
+        result.push_back(std::move(info));
+    }
+    return result;
+}
+
 bool PluginRuntimeManager::DoLaunchAndHandshake(RuntimeState* runtime) {
     // 选择启动路径：
     // 1. library + PluginHost → 通用宿主进程 + .so

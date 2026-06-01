@@ -84,6 +84,9 @@ public:
         }
         return rc == 0;
     }
+    bool LoadPlugin(const std::string&, PluginInfo*) override { return false; }
+    bool UnloadPlugin(const std::string&) override { return false; }
+    std::vector<PluginInfo> ListLoadedPlugins() const override { return {}; }
 private:
     bool m_loaded = false;
 };

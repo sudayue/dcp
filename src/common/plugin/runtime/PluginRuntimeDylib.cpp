@@ -27,15 +27,15 @@ bool PluginRuntimeDylib::LoadFromDirectory(const std::string& pluginRootDir) {
     }
 
     // 仅加载含 library 字段的插件包
-    std::vector<std::unique_ptr<LoadedPlugin>> plugins;
-    std::unordered_map<std::string, LoadedPlugin*> algorithmIndex;
+    std::vector<std::shared_ptr<LoadedPlugin>> plugins;
+    std::unordered_map<std::string, std::shared_ptr<LoadedPlugin>> algorithmIndex;
 
     for (const auto& manifest : manifests) {
         if (!manifest.hasLibrary) {
             continue;
         }
 
-        auto loaded = std::make_unique<LoadedPlugin>();
+        auto loaded = std::make_shared<LoadedPlugin>();
         if (!LoadSinglePlugin(manifest, loaded.get())) {
             WARNLOG("Failed to load plugin library: plugin=%s", manifest.pluginId.c_str());
             continue;
@@ -56,7 +56,7 @@ bool PluginRuntimeDylib::LoadFromDirectory(const std::string& pluginRootDir) {
         }
 
         for (const auto& algorithm : loaded->manifest.algorithms) {
-            algorithmIndex[algorithm] = loaded.get();
+            algorithmIndex[algorithm] = loaded;
         }
         INFOLOG("Plugin library loaded: plugin=%s", loaded->manifest.pluginId.c_str());
         plugins.push_back(std::move(loaded));
@@ -120,7 +120,8 @@ bool PluginRuntimeDylib::Execute(const dcp::plugin::v1::PluginExecuteRequest* pl
 
     const std::string& algorithm = pluginReq->algorithm();
 
-    LoadedPlugin* loaded = nullptr;
+    // 持有 shared_ptr 引用，防止 UnloadPlugin 并发销毁
+    std::shared_ptr<LoadedPlugin> loaded;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         auto it = m_algorithmIndex.find(algorithm);
@@ -214,6 +215,97 @@ bool PluginRuntimeDylib::LoadSinglePlugin(const PluginManifest& manifest, Loaded
     out->dlHandle = handle;
     out->plugin = std::unique_ptr<IPlugin, DestroyPluginFunc>(pluginPtr, destroyFn);
     return true;
+}
+
+bool PluginRuntimeDylib::LoadPlugin(const std::string& pluginDir, PluginInfo* info) {
+    PluginManifest manifest;
+    std::string error;
+    if (!LoadPluginManifest(pluginDir, &manifest, &error)) {
+        ERRLOG("LoadPlugin: failed to load manifest from %s: %s", pluginDir.c_str(), error.c_str());
+        return false;
+    }
+    if (!manifest.hasLibrary) {
+        ERRLOG("LoadPlugin: manifest has no library field: %s", pluginDir.c_str());
+        return false;
+    }
+
+    auto loaded = std::make_shared<LoadedPlugin>();
+    if (!LoadSinglePlugin(manifest, loaded.get())) {
+        ERRLOG("LoadPlugin: failed to load %s", manifest.libraryPath.c_str());
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    // 检查 plugin_id 重复
+    for (const auto& existing : m_plugins) {
+        if (existing->manifest.pluginId == manifest.pluginId) {
+            ERRLOG("LoadPlugin: plugin_id '%s' already loaded", manifest.pluginId.c_str());
+            return false;
+        }
+    }
+    // 检查算法名重复
+    for (const auto& algorithm : loaded->manifest.algorithms) {
+        if (m_algorithmIndex.count(algorithm) > 0) {
+            ERRLOG("LoadPlugin: algorithm '%s' conflicts with existing plugin '%s'",
+                   algorithm.c_str(), m_algorithmIndex[algorithm]->manifest.pluginId.c_str());
+            return false;
+        }
+    }
+
+    // 注册
+    for (const auto& algorithm : loaded->manifest.algorithms) {
+        m_algorithmIndex[algorithm] = loaded;
+    }
+    INFOLOG("Plugin loaded at runtime: plugin=%s algorithms=%zu",
+            manifest.pluginId.c_str(), manifest.algorithms.size());
+    m_plugins.push_back(loaded);
+    m_cachedAlgorithmList = BuildAlgorithmList(m_algorithmIndex);
+
+    // 填充输出信息（避免调用方二次查询，消除竞态）
+    if (info) {
+        info->pluginId = manifest.pluginId;
+        info->pluginVersion = manifest.pluginVersion;
+        info->displayName = manifest.displayName;
+        info->algorithms = manifest.algorithms;
+    }
+    return true;
+}
+
+bool PluginRuntimeDylib::UnloadPlugin(const std::string& pluginId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    for (auto it = m_plugins.begin(); it != m_plugins.end(); ++it) {
+        if ((*it)->manifest.pluginId == pluginId) {
+            // 从算法索引移除（新请求不再路由到此插件）
+            for (const auto& algorithm : (*it)->manifest.algorithms) {
+                m_algorithmIndex.erase(algorithm);
+            }
+            INFOLOG("Plugin unloaded at runtime: plugin=%s", pluginId.c_str());
+            // 从列表移除 → shared_ptr 引用计数减 1
+            // 若 Execute 正持有引用，LoadedPlugin 会等 Execute 返回后才析构
+            m_plugins.erase(it);
+            m_cachedAlgorithmList = BuildAlgorithmList(m_algorithmIndex);
+            return true;
+        }
+    }
+    WARNLOG("UnloadPlugin: plugin_id '%s' not found", pluginId.c_str());
+    return false;
+}
+
+std::vector<PluginInfo> PluginRuntimeDylib::ListLoadedPlugins() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<PluginInfo> result;
+    result.reserve(m_plugins.size());
+    for (const auto& loaded : m_plugins) {
+        PluginInfo info;
+        info.pluginId = loaded->manifest.pluginId;
+        info.pluginVersion = loaded->manifest.pluginVersion;
+        info.displayName = loaded->manifest.displayName;
+        info.algorithms = loaded->manifest.algorithms;
+        result.push_back(std::move(info));
+    }
+    return result;
 }
 
 }  // namespace dcp

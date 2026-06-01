@@ -22,6 +22,7 @@
 
 #include "executor/RpcJobExecutor.h"
 #include "JobModel.h"
+#include "plugin/PluginUtils.h"
 #include "utils/log.h"
 #include "Metrics.h"
 #include "plugin_runtime.pb.h"
@@ -32,7 +33,10 @@ const char* kRestfulMapping =
     "/api/v1/jobs/calculate => Calculate, "
     "/api/v1/jobs/submit => SubmitJob, "
     "/api/v1/jobs/status => QueryJob, "
-    "/api/v1/algorithms => ListAlgorithms";
+    "/api/v1/algorithms => ListAlgorithms, "
+    "/api/v1/plugins/load => LoadPlugin, "
+    "/api/v1/plugins/unload => UnloadPlugin, "
+    "/api/v1/plugins => ListPlugins";
 
 namespace {
 
@@ -477,6 +481,121 @@ void MasterServiceImpl::ListAlgorithms(
             info->set_worker_count(pair.second);
         }
     }
+}
+
+// ========== 插件管理 ==========
+
+void MasterServiceImpl::LoadPlugin(
+    google::protobuf::RpcController* controller,
+    const dcp::v1::LoadPluginRequest* request,
+    dcp::v1::LoadPluginResponse* response,
+    google::protobuf::Closure* done) {
+
+    brpc::ClosureGuard doneGuard(done);
+    brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+
+    const std::string& zipPath = request->plugin_zip_path();
+    if (zipPath.empty()) {
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message("plugin_zip_path is required");
+        cntl->http_response().set_status_code(brpc::HTTP_STATUS_BAD_REQUEST);
+        return;
+    }
+
+    // 解压并准备插件目录
+    auto extractResult = ExtractAndPreparePlugin(zipPath, m_pluginDir, m_genericPluginSoPath);
+    if (!extractResult.ok) {
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message(extractResult.error);
+        cntl->http_response().set_status_code(brpc::HTTP_STATUS_BAD_REQUEST);
+        return;
+    }
+
+    // 加载插件
+    if (m_runMode == RunMode::kStandalone && m_pluginRuntime != nullptr) {
+        PluginInfo loadedInfo;
+        if (!m_pluginRuntime->LoadPlugin(extractResult.extractedDir, &loadedInfo)) {
+            response->set_code(static_cast<int>(ErrorCode::kConflict));
+            response->set_message("failed to load plugin (already loaded or incompatible)");
+            cntl->http_response().set_status_code(brpc::HTTP_STATUS_CONFLICT);
+            return;
+        }
+        response->set_plugin_id(loadedInfo.pluginId);
+        for (const auto& algo : loadedInfo.algorithms) {
+            response->add_algorithms(algo);
+        }
+    } else {
+        // TODO: 分布式模式 — 广播 LoadPlugin 到所有 Worker
+        response->set_code(static_cast<int>(ErrorCode::kInternal));
+        response->set_message("distributed plugin loading not yet implemented");
+        cntl->http_response().set_status_code(brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR);
+        return;
+    }
+    response->set_code(0);
+    response->set_message("ok");
+}
+
+void MasterServiceImpl::UnloadPlugin(
+    google::protobuf::RpcController* controller,
+    const dcp::v1::UnloadPluginRequest* request,
+    dcp::v1::UnloadPluginResponse* response,
+    google::protobuf::Closure* done) {
+
+    brpc::ClosureGuard doneGuard(done);
+    brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+
+    const std::string& pluginId = request->plugin_id();
+    if (pluginId.empty()) {
+        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
+        response->set_message("plugin_id is required");
+        cntl->http_response().set_status_code(brpc::HTTP_STATUS_BAD_REQUEST);
+        return;
+    }
+
+    if (m_runMode == RunMode::kStandalone && m_pluginRuntime != nullptr) {
+        if (!m_pluginRuntime->UnloadPlugin(pluginId)) {
+            response->set_code(static_cast<int>(ErrorCode::kNotFound));
+            response->set_message("plugin not found: " + pluginId);
+            cntl->http_response().set_status_code(brpc::HTTP_STATUS_NOT_FOUND);
+            return;
+        }
+    } else {
+        // TODO: 分布式模式 — 广播 UnloadPlugin 到所有 Worker
+        response->set_code(static_cast<int>(ErrorCode::kInternal));
+        response->set_message("distributed plugin unloading not yet implemented");
+        cntl->http_response().set_status_code(brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR);
+        return;
+    }
+
+    response->set_code(0);
+    response->set_message("ok");
+}
+
+void MasterServiceImpl::ListPlugins(
+    google::protobuf::RpcController* controller,
+    const dcp::v1::ListPluginsRequest* /*request*/,
+    dcp::v1::ListPluginsResponse* response,
+    google::protobuf::Closure* done) {
+
+    (void)controller;
+    brpc::ClosureGuard doneGuard(done);
+
+    response->set_code(0);
+    response->set_message("ok");
+
+    if (m_runMode == RunMode::kStandalone && m_pluginRuntime != nullptr) {
+        auto pluginInfos = m_pluginRuntime->ListLoadedPlugins();
+        for (const auto& info : pluginInfos) {
+            auto* pbInfo = response->add_plugins();
+            pbInfo->set_plugin_id(info.pluginId);
+            pbInfo->set_plugin_version(info.pluginVersion);
+            pbInfo->set_display_name(info.displayName);
+            for (const auto& algo : info.algorithms) {
+                pbInfo->add_algorithms(algo);
+            }
+        }
+    }
+    // 分布式模式：通过 WorkerRegistry 已有算法列表，暂不额外查询
 }
 
 }  // namespace dcp

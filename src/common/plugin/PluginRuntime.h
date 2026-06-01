@@ -29,9 +29,22 @@ inline std::vector<std::string> BuildAlgorithmList(
 }
 
 /**
+ * @brief 已加载插件的基本信息
+ */
+struct PluginInfo {
+    std::string pluginId;
+    std::string pluginVersion;
+    std::string displayName;
+    std::vector<std::string> algorithms;
+};
+
+/**
  * 插件运行时抽象：典型生命周期为
  * LoadFromDirectory →（HasAlgorithm / ListAlgorithms / Execute）→ StopAll。
  * 具体实现由 PluginRuntimeManager 完成（子进程 + brpc）。
+ *
+ * 运行时插件管理（v2）：
+ *   LoadPlugin / UnloadPlugin 支持动态加载/卸载单个插件，无需重启进程。
  */
 class PluginRuntime {
 public:
@@ -57,6 +70,29 @@ public:
      */
     virtual bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
                          dcp::plugin::v1::PluginExecuteResponse* response) = 0;
+
+    // ========== 运行时插件管理（单插件加载/卸载）==========
+
+    /**
+     * @brief 加载单个插件目录（需包含 plugin.yaml）
+     *
+     * @param pluginDir 插件包根目录绝对路径
+     * @param[out] info  成功时写入插件基本信息（可选）
+     * @return true 加载成功
+     */
+    virtual bool LoadPlugin(const std::string& pluginDir, PluginInfo* info = nullptr) = 0;
+
+    /**
+     * @brief 卸载指定 plugin_id 的插件并释放资源
+     *
+     * @return true 找到并卸载，false plugin_id 未找到
+     */
+    virtual bool UnloadPlugin(const std::string& pluginId) = 0;
+
+    /**
+     * @brief 列出所有已加载的插件信息
+     */
+    virtual std::vector<PluginInfo> ListLoadedPlugins() const = 0;
 };
 
 }  // namespace dcp

@@ -47,6 +47,11 @@ public:
     bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
                  dcp::plugin::v1::PluginExecuteResponse* response) override;
 
+    // 运行时插件管理
+    bool LoadPlugin(const std::string& pluginDir, PluginInfo* info = nullptr) override;
+    bool UnloadPlugin(const std::string& pluginId) override;
+    std::vector<PluginInfo> ListLoadedPlugins() const override;
+
 private:
     /** 单个已加载的插件实例 */
     struct LoadedPlugin {
@@ -59,8 +64,8 @@ private:
     bool LoadSinglePlugin(const PluginManifest& manifest, LoadedPlugin* out);
 
     mutable std::mutex m_mutex;
-    std::vector<std::unique_ptr<LoadedPlugin>> m_plugins;
-    std::unordered_map<std::string, LoadedPlugin*> m_algorithmIndex;
+    std::vector<std::shared_ptr<LoadedPlugin>> m_plugins;
+    std::unordered_map<std::string, std::shared_ptr<LoadedPlugin>> m_algorithmIndex;
     std::vector<std::string> m_cachedAlgorithmList;
 };
 

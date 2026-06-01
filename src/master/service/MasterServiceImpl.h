@@ -15,6 +15,7 @@
 #include <string>
 
 #include "MasterHttp.pb.h"
+#include "plugin/PluginRuntime.h"
 #include "runtime/JobRuntime.h"
 #include "scheduler.pb.h"
 #include "service/DispatchChannelManager.h"
@@ -37,6 +38,16 @@ public:
     ~MasterServiceImpl();
 
     void SetExecutor(std::unique_ptr<JobExecutor> executor);
+
+    /// 设置插件运行时（用于运行时插件管理）
+    void SetPluginRuntime(PluginRuntime* runtime) { m_pluginRuntime = runtime; }
+
+    /// 设置插件管理相关路径
+    void SetPluginPaths(const std::string& genericPluginSoPath,
+                        const std::string& pluginDir) {
+        m_genericPluginSoPath = genericPluginSoPath;
+        m_pluginDir = pluginDir;
+    }
 
     /**
      * @brief 设置已完成作业最大缓存数
@@ -94,6 +105,26 @@ public:
         dcp::v1::ListAlgorithmsResponse* response,
         google::protobuf::Closure* done) override;
 
+    // ========== 插件管理（运行时动态加载/卸载）==========
+
+    void LoadPlugin(
+        google::protobuf::RpcController* controller,
+        const dcp::v1::LoadPluginRequest* request,
+        dcp::v1::LoadPluginResponse* response,
+        google::protobuf::Closure* done) override;
+
+    void UnloadPlugin(
+        google::protobuf::RpcController* controller,
+        const dcp::v1::UnloadPluginRequest* request,
+        dcp::v1::UnloadPluginResponse* response,
+        google::protobuf::Closure* done) override;
+
+    void ListPlugins(
+        google::protobuf::RpcController* controller,
+        const dcp::v1::ListPluginsRequest* request,
+        dcp::v1::ListPluginsResponse* response,
+        google::protobuf::Closure* done) override;
+
     // ========== Worker 注册/注销（供 RPC 处理器调用） ==========
 
     void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
@@ -149,6 +180,11 @@ private:
     std::unique_ptr<JobDispatcher> m_jobDispatcher;
     std::unique_ptr<DispatchChannelManager> m_channelManager;
     RunMode m_runMode = RunMode::kDistributed;
+
+    // 插件管理
+    PluginRuntime* m_pluginRuntime = nullptr;
+    std::string m_genericPluginSoPath;
+    std::string m_pluginDir;
 };
 
 }  // namespace dcp

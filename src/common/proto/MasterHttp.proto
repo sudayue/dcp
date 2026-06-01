@@ -23,4 +23,9 @@ service MasterHttpService {
 
     // ========== 算法查询 ==========
     rpc ListAlgorithms(ListAlgorithmsRequest) returns (ListAlgorithmsResponse);
+
+    // ========== 插件管理（运行时动态加载/卸载）==========
+    rpc LoadPlugin(LoadPluginRequest) returns (LoadPluginResponse);
+    rpc UnloadPlugin(UnloadPluginRequest) returns (UnloadPluginResponse);
+    rpc ListPlugins(ListPluginsRequest) returns (ListPluginsResponse);
 }

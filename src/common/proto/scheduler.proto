@@ -97,10 +97,52 @@ message ListAlgorithmsResponse {
     repeated AlgorithmInfo algorithms = 3;
 }
 
+// ==================== 插件管理 ====================
+
+message LoadPluginRequest {
+    string plugin_zip_path = 1;                     // zip 文件路径（服务端文件系统）
+}
+
+message LoadPluginResponse {
+    int32 code = 1;
+    string message = 2;
+    string plugin_id = 3;
+    repeated string algorithms = 4;
+}
+
+message UnloadPluginRequest {
+    string plugin_id = 1;
+}
+
+message UnloadPluginResponse {
+    int32 code = 1;
+    string message = 2;
+}
+
+message PluginInfo {
+    string plugin_id = 1;
+    string plugin_version = 2;
+    string display_name = 3;
+    repeated string algorithms = 4;
+}
+
+message ListPluginsRequest {}
+
+message ListPluginsResponse {
+    int32 code = 1;
+    string message = 2;
+    repeated PluginInfo plugins = 3;
+}
+
 // ==================== 服务定义 ====================
 
 // SchedulerService 已合并到 MasterHttpService，此处仅保留 WorkerService。
 
 service WorkerService {
     rpc ExecuteJob(ExecuteJobRequest) returns (ExecuteJobResponse);
+
+    // 插件管理（Master → Worker 广播）
+    rpc LoadPlugin(LoadPluginRequest) returns (LoadPluginResponse);
+    rpc UnloadPlugin(UnloadPluginRequest) returns (UnloadPluginResponse);
+    rpc ListPlugins(ListPluginsRequest) returns (ListPluginsResponse);
 }
