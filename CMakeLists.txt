@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
-project(dcp LANGUAGES CXX)
+
+# 从根目录 VERSION 文件读取版本号，作为项目唯一版本定义
+file(READ "${CMAKE_SOURCE_DIR}/VERSION" DCP_VERSION)
+string(STRIP "${DCP_VERSION}" DCP_VERSION)
+project(dcp VERSION ${DCP_VERSION} LANGUAGES CXX)
 
 # 项目统一使用 C++17。
 set(CMAKE_CXX_STANDARD 17)

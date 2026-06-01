@@ -1,10 +1,14 @@
-DCP release package: ${PACKAGE_NAME}
+安装:
+  ./scripts/install.sh --package <package>.tar.gz --prefix /opt/dcp
 
-Contents:
-- master/: dcp_master and runtime libraries
-- worker/: dcp_worker, plugin package, runtime libraries
-- config/: default gflags config
-- scripts/deploy/: local install/start/stop/status scripts
+启动:
+  /opt/dcp/bin/start.sh       # 本机 Master + Worker（默认）
+  /opt/dcp/bin/start.sh m     # 仅 Master
+  /opt/dcp/bin/start.sh w     # 仅 Worker
+  /opt/dcp/bin/start.sh s     # Standalone
 
-Quick start after deploy:
-  ./scripts/deploy/start_cluster.sh
+停止:
+  /opt/dcp/bin/stop.sh
+
+卸载:
+  ./scripts/uninstall.sh --prefix /opt/dcp

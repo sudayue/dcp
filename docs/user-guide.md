@@ -252,10 +252,18 @@ dist/
 ## 8. 安装与部署
 
 ```bash
-./scripts/release/deploy.sh ./dist/dcp-<version>-debug-<arch>.tar.gz
-./.runtime/deploy/current/scripts/deploy/start_cluster.sh
-./.runtime/deploy/current/scripts/deploy/status.sh
-./.runtime/deploy/current/scripts/deploy/stop_cluster.sh
+# 安装
+./scripts/install.sh --package ./dist/dcp-<version>-debug-<arch>.tar.gz --prefix /opt/dcp
+
+# 启动
+/opt/dcp/bin/start.sh       # 本机 Master + Worker（分布式）
+/opt/dcp/bin/start.sh s     # Standalone（单机）
+
+# 停止
+/opt/dcp/bin/stop.sh
+
+# 卸载
+./scripts/uninstall.sh --prefix /opt/dcp
 ```
 
 ## 9. 排障
