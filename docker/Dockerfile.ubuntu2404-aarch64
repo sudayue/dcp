@@ -1,0 +1,94 @@
+# DCP ARM64 构建环境 (Ubuntu 24.04) — 多阶段构建瘦身版
+#
+# 构建镜像（ARM64 机器上）：
+#   docker build -t dcp-build-ubuntu2404-aarch64:latest -f docker/Dockerfile.ubuntu2404-aarch64 .
+#
+# 编译 DCP：
+#   docker run --rm -v "$(pwd):/workspace" dcp-build-ubuntu2404-aarch64:latest
+#
+# 离线场景：先在有网机器上构建镜像，导出 → 传输 → 离线机器加载 → 编译：
+#   docker save dcp-build-ubuntu2404-aarch64:latest | gzip > dcp-build-ubuntu2404-aarch64.tar.gz
+
+# ============================================================
+# Stage 1: 编译 brpc（构建工具 + 中间产物在此阶段，最终丢弃）
+# ============================================================
+FROM ubuntu:24.04 AS brpc-builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    ninja-build \
+    libprotobuf-dev \
+    libprotoc-dev \
+    libgflags-dev \
+    libssl-dev \
+    zlib1g-dev \
+    libleveldb-dev \
+    libsnappy-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY docker/brpc-1.16.0.tar.gz /tmp/brpc.tar.gz
+
+RUN mkdir -p /tmp/brpc-build && cd /tmp/brpc-build && \
+    tar xzf /tmp/brpc.tar.gz --strip-components=1 && \
+    cmake -S . -B build -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DWITH_GLOG=OFF \
+      -DBUILD_UNIT_TESTS=OFF \
+      -DBUILD_SHARED_LIBS=ON \
+      -DCMAKE_POSITION_INDEPENDENT_CODE=ON && \
+    cmake --build build -j"$(nproc)" && \
+    cmake --install build && \
+    strip /usr/local/lib/libbrpc.so && \
+    rm -rf /tmp/brpc-build /tmp/brpc.tar.gz
+
+# ============================================================
+# Stage 2: 最终镜像（DCP 编译环境）
+# ============================================================
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    ninja-build \
+    git \
+    curl \
+    ca-certificates \
+    g++-14 \
+    libstdc++-14-dev \
+    libprotobuf-dev \
+    libprotoc-dev \
+    protobuf-compiler \
+    libgflags-dev \
+    libssl-dev \
+    zlib1g-dev \
+    libleveldb-dev \
+    libyaml-cpp-dev \
+    libsnappy-dev \
+    libgtest-dev \
+    libgmock-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# 从构建阶段复制 brpc
+COPY --from=brpc-builder /usr/local/lib/libbrpc.so* /usr/local/lib/
+COPY --from=brpc-builder /usr/local/include/brpc /usr/local/include/brpc
+COPY --from=brpc-builder /usr/local/include/bthread /usr/local/include/bthread
+COPY --from=brpc-builder /usr/local/include/butil /usr/local/include/butil
+COPY --from=brpc-builder /usr/local/include/bvar /usr/local/include/bvar
+COPY --from=brpc-builder /usr/local/include/mcpack2pb /usr/local/include/mcpack2pb
+COPY --from=brpc-builder /usr/local/include/idl_options.pb.h /usr/local/include/
+
+# 清理冗余
+RUN rm -rf /usr/share/doc /usr/share/man /usr/share/locale /usr/share/info
+
+# 辅助脚本
+COPY docker/setup_aarch64_deps.sh /usr/local/bin/setup_aarch64_deps.sh
+RUN chmod +x /usr/local/bin/setup_aarch64_deps.sh
+
+WORKDIR /workspace
+
+CMD ["/bin/bash", "-c", "setup_aarch64_deps.sh && cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/release -j$(nproc)"]
