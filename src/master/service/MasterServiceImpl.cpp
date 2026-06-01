@@ -11,7 +11,6 @@
 
 #include <filesystem>
 #include <fstream>
-#include <ctime>
 #include <memory>
 
 #include <gflags/gflags.h>
@@ -19,6 +18,7 @@
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 #include <brpc/http_status_code.h>
+#include <butil/time.h>
 
 #include "executor/RpcJobExecutor.h"
 #include "JobModel.h"
@@ -94,15 +94,10 @@ struct SyncResult {
     bool Wait(int64_t timeoutMs) {
         bthread_mutex_lock(&m_mutex);
         while (!m_ready) {
-            // 使用 CLOCK_MONOTONIC 避免系统时钟跳变导致超时时间错误
-            struct timespec abstime;
-            clock_gettime(CLOCK_MONOTONIC, &abstime);
-            abstime.tv_sec += timeoutMs / 1000;
-            abstime.tv_nsec += (timeoutMs % 1000) * 1000000;
-            if (abstime.tv_nsec >= 1000000000L) {
-                abstime.tv_sec += 1;
-                abstime.tv_nsec -= 1000000000L;
-            }
+            // bthread_cond_timedwait → butex_wait 内部使用 gettimeofday()
+            // 做时间对比，这里用同一时钟源计算 abstime 避免偏差。
+            int64_t deadline_us = butil::gettimeofday_us() + timeoutMs * 1000;
+            struct timespec abstime = butil::microseconds_to_timespec(deadline_us);
             if (bthread_cond_timedwait(&m_cond, &m_mutex, &abstime) == ETIMEDOUT) {
                 bthread_mutex_unlock(&m_mutex);
                 return false;
