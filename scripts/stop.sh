@@ -7,4 +7,6 @@
 #   DCP_HOME  安装前缀（默认 /usr/local/dcp）
 #
 PREFIX="${DCP_HOME:-/usr/local/dcp}"
-pkill -f "${PREFIX}/libexec/dcp/" && echo "dcp stopped"
+pkill -f "${PREFIX}/bin/dcp_" || true
+pkill -f "${PREFIX}/libexec/dcp_" || true
+echo "dcp stopped"

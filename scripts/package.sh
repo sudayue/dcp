@@ -123,7 +123,7 @@ package_distributed() {
     local STAGE_DIR="${DIST_ROOT}/stage/${PACKAGE_NAME}"
 
     rm -rf "${STAGE_DIR}"
-    mkdir -p "${STAGE_DIR}"/{bin,lib,config,plugins}
+    mkdir -p "${STAGE_DIR}"/{bin,libexec,lib,conf,plugins}
 
     # --- 二进制 ---
     echo "--- 二进制 ---"
@@ -132,11 +132,11 @@ package_distributed() {
     echo "  dcp_master"
     echo "  dcp_worker"
 
-    # PluginHost（可选，某些插件可能不需要）
+    # PluginHost（框架内部二进制，仅 Worker posix_spawn 调用）
     local PLUGIN_HOST="${BIN_DIR}/bin/dcp_PluginHost"
     if [[ -f "${PLUGIN_HOST}" ]]; then
-        cp "${PLUGIN_HOST}" "${STAGE_DIR}/bin/"
-        echo "  dcp_PluginHost"
+        cp "${PLUGIN_HOST}" "${STAGE_DIR}/libexec/"
+        echo "  dcp_PluginHost (libexec)"
     else
         echo "  注意: dcp_PluginHost 未构建，跳过"
     fi
@@ -185,7 +185,7 @@ package_distributed() {
     for cfg in "${dist_configs[@]}"; do
         local src="${ROOT_DIR}/config/${cfg}"
         if [[ -f "${src}" ]]; then
-            cp "${src}" "${STAGE_DIR}/config/"
+            cp "${src}" "${STAGE_DIR}/conf/"
             echo "  ${cfg}"
         else
             echo "  警告: 配置文件不存在: ${cfg}"
@@ -199,7 +199,7 @@ package_distributed() {
 
     # --- 打包 ---
     local bin_count
-    bin_count="$(ls "${STAGE_DIR}/bin/" 2>/dev/null | wc -l)"
+    bin_count="$(ls "${STAGE_DIR}/bin/" "${STAGE_DIR}/libexec/" 2>/dev/null | wc -l)"
 
     mkdir -p "${DIST_ROOT}"
     local TARBALL="${DIST_ROOT}/${PACKAGE_NAME}.tar.gz"
@@ -230,7 +230,7 @@ package_standalone() {
     local STAGE_DIR="${DIST_ROOT}/stage/${PACKAGE_NAME}"
 
     rm -rf "${STAGE_DIR}"
-    mkdir -p "${STAGE_DIR}"/{bin,lib,config,plugins}
+    mkdir -p "${STAGE_DIR}"/{bin,lib,conf,plugins}
 
     # --- 二进制 ---
     echo "--- 二进制 ---"
@@ -297,7 +297,7 @@ package_standalone() {
     for cfg in "${sa_configs[@]}"; do
         local src="${ROOT_DIR}/config/${cfg}"
         if [[ -f "${src}" ]]; then
-            cp "${src}" "${STAGE_DIR}/config/"
+            cp "${src}" "${STAGE_DIR}/conf/"
             echo "  ${cfg}"
         else
             echo "  警告: 配置文件不存在: ${cfg}"

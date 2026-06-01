@@ -197,60 +197,6 @@ check_prefix_writable() {
 }
 
 # ---------------------------------------------------------------------------
-# 包装脚本生成
-# ---------------------------------------------------------------------------
-
-generate_wrapper() {
-    local name="$1"
-    local wrapper_path="${PREFIX}/bin/${name}"
-
-    info "生成包装脚本: bin/${name}"
-
-    if [[ "${DRY_RUN}" == "true" ]]; then
-        MANIFEST_ENTRIES+=("${wrapper_path}")
-        return
-    fi
-
-    cat > "${wrapper_path}" <<WRAPPER_EOF
-#!/usr/bin/env bash
-#
-# DCP ${name} 启动包装脚本
-# 由 install.sh 自动生成，设置 LD_LIBRARY_PATH 并启动对应二进制。
-#
-# 安装前缀: ${PREFIX}
-# 生成时间: ${TIMESTAMP}
-#
-set -euo pipefail
-
-SCRIPT_DIR="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
-INSTALL_PREFIX="\$(cd "\${SCRIPT_DIR}/.." && pwd)"
-
-export LD_LIBRARY_PATH="\${INSTALL_PREFIX}/lib:\${LD_LIBRARY_PATH:-}"
-
-exec "\${INSTALL_PREFIX}/libexec/dcp/${name}" "\$@"
-WRAPPER_EOF
-
-    chmod +x "${wrapper_path}"
-    MANIFEST_ENTRIES+=("${wrapper_path}")
-}
-
-generate_wrappers() {
-    info "--- 包装脚本 ---"
-    case "${INSTALL_MODE}" in
-        distributed)
-            generate_wrapper "dcp_master"
-            generate_wrapper "dcp_worker"
-            if [[ -f "${PREFIX}/libexec/dcp/dcp_PluginHost" ]] || [[ "${DRY_RUN}" == "true" ]]; then
-                generate_wrapper "dcp_PluginHost"
-            fi
-            ;;
-        standalone)
-            generate_wrapper "dcp_standalone"
-            ;;
-    esac
-}
-
-# ---------------------------------------------------------------------------
 # 从构建树安装
 # ---------------------------------------------------------------------------
 
@@ -269,25 +215,25 @@ install_from_build_tree() {
 
     # --- 创建目录结构 ---
     make_dir "${PREFIX}/bin"
-    make_dir "${PREFIX}/libexec/dcp"
     make_dir "${PREFIX}/lib"
-    make_dir "${PREFIX}/etc/dcp"
-    make_dir "${PREFIX}/share/dcp/plugins"
+    make_dir "${PREFIX}/conf"
+    make_dir "${PREFIX}/plugins"
 
     # --- 二进制 ---
     info "--- 二进制 ---"
     case "${INSTALL_MODE}" in
         distributed)
-            install_file "${BUILD_DIR}/src/master/dcp_master"  "${PREFIX}/libexec/dcp/dcp_master"  "755"
-            install_file "${BUILD_DIR}/src/worker/dcp_worker"  "${PREFIX}/libexec/dcp/dcp_worker"  "755"
+            make_dir "${PREFIX}/libexec"
+            install_file "${BUILD_DIR}/src/master/dcp_master"  "${PREFIX}/bin/dcp_master"  "755"
+            install_file "${BUILD_DIR}/src/worker/dcp_worker"  "${PREFIX}/bin/dcp_worker"  "755"
             if [[ -f "${BUILD_DIR}/bin/dcp_PluginHost" ]]; then
-                install_file "${BUILD_DIR}/bin/dcp_PluginHost" "${PREFIX}/libexec/dcp/dcp_PluginHost" "755"
+                install_file "${BUILD_DIR}/bin/dcp_PluginHost" "${PREFIX}/libexec/dcp_PluginHost" "755"
             else
                 warn "dcp_PluginHost 未构建，跳过"
             fi
             ;;
         standalone)
-            install_file "${BUILD_DIR}/src/standalone/dcp_standalone" "${PREFIX}/libexec/dcp/dcp_standalone" "755"
+            install_file "${BUILD_DIR}/src/standalone/dcp_standalone" "${PREFIX}/bin/dcp_standalone" "755"
             # Generic plugin 库
             local generic_so="${BUILD_DIR}/lib/libdcp_generic_plugin.so"
             if [[ -f "${generic_so}" ]]; then
@@ -304,7 +250,7 @@ install_from_build_tree() {
         plugin_dir="$(dirname "${manifest}")"
         local plugin_id
         plugin_id="$(basename "${plugin_dir}")"
-        local plugin_target="${PREFIX}/share/dcp/plugins/${plugin_id}"
+        local plugin_target="${PREFIX}/plugins/${plugin_id}"
 
         make_dir "${plugin_target}"
 
@@ -400,7 +346,7 @@ install_from_build_tree() {
     for cfg in "${configs[@]}"; do
         local src="${ROOT_DIR}/config/${cfg}"
         if [[ -f "${src}" ]]; then
-            install_file "${src}" "${PREFIX}/etc/dcp/${cfg}"
+            install_file "${src}" "${PREFIX}/conf/${cfg}"
         else
             warn "配置文件不存在: ${cfg}"
         fi
@@ -415,9 +361,6 @@ install_from_build_tree() {
             info "  ${util}"
         fi
     done
-
-    # --- 包装脚本 ---
-    generate_wrappers
 
     # --- 清单 ---
     write_manifest
@@ -472,19 +415,26 @@ install_from_tarball() {
 
     # --- 创建目录结构 ---
     make_dir "${PREFIX}/bin"
-    make_dir "${PREFIX}/libexec/dcp"
     make_dir "${PREFIX}/lib"
-    make_dir "${PREFIX}/etc/dcp"
-    make_dir "${PREFIX}/share/dcp/plugins"
+    make_dir "${PREFIX}/conf"
+    make_dir "${PREFIX}/plugins"
 
-    # --- 映射安装：bin/ -> libexec/dcp/ ---
+    # --- 映射安装：bin/ + libexec/ → bin/ + libexec/ ---
     info "--- 二进制 ---"
     if [[ -d "${PKG_DIR}/bin" ]]; then
         while IFS= read -r bin; do
             local name
             name="$(basename "${bin}")"
-            install_file "${bin}" "${PREFIX}/libexec/dcp/${name}" "755"
+            install_file "${bin}" "${PREFIX}/bin/${name}" "755"
         done < <(find "${PKG_DIR}/bin" -maxdepth 1 -type f 2>/dev/null || true)
+    fi
+    if [[ -d "${PKG_DIR}/libexec" ]]; then
+        make_dir "${PREFIX}/libexec"
+        while IFS= read -r bin; do
+            local name
+            name="$(basename "${bin}")"
+            install_file "${bin}" "${PREFIX}/libexec/${name}" "755"
+        done < <(find "${PKG_DIR}/libexec" -maxdepth 1 -type f 2>/dev/null || true)
     fi
 
     # --- 映射安装：lib/ -> lib/ ---
@@ -496,14 +446,14 @@ install_from_tarball() {
     fi
     resolve_soname_symlinks "${PREFIX}/lib"
 
-    # --- 映射安装：plugins/ -> share/dcp/plugins/ ---
+    # --- 映射安装：plugins/ -> plugins/ ---
     info "--- 插件 ---"
     if [[ -d "${PKG_DIR}/plugins" ]]; then
         for plugin_dir in "${PKG_DIR}/plugins"/*/; do
             [[ -d "${plugin_dir}" ]] || continue
             local plugin_id
             plugin_id="$(basename "${plugin_dir}")"
-            local target="${PREFIX}/share/dcp/plugins/${plugin_id}"
+            local target="${PREFIX}/plugins/${plugin_id}"
             make_dir "${target}"
 
             while IFS= read -r f; do
@@ -522,12 +472,12 @@ install_from_tarball() {
         done
     fi
 
-    # --- 映射安装：config/ -> etc/dcp/ ---
+    # --- 映射安装：conf/ -> conf/ ---
     info "--- 配置文件 ---"
-    if [[ -d "${PKG_DIR}/config" ]]; then
+    if [[ -d "${PKG_DIR}/conf" ]]; then
         while IFS= read -r cfg; do
-            install_file "${cfg}" "${PREFIX}/etc/dcp/$(basename "${cfg}")"
-        done < <(find "${PKG_DIR}/config" -maxdepth 1 -type f 2>/dev/null || true)
+            install_file "${cfg}" "${PREFIX}/conf/$(basename "${cfg}")"
+        done < <(find "${PKG_DIR}/conf" -maxdepth 1 -type f 2>/dev/null || true)
     fi
 
     # --- 启停脚本（两种模式通用） ---
@@ -539,9 +489,6 @@ install_from_tarball() {
             info "  ${util}"
         fi
     done
-
-    # --- 包装脚本 ---
-    generate_wrappers
 
     # --- 清单 ---
     write_manifest
