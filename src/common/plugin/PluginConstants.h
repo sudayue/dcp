@@ -52,6 +52,12 @@ constexpr int kPluginErrorMissingParam = 4005;
 /** 传输层错误（brpc 失败 / 插件进程不可用） */
 constexpr int kPluginErrorTransportError = 7001;
 
+// ===== Plugin SDK 版本 =====
+// 接口不兼容变更时递增 Major，新增向后兼容功能时递增 Minor
+
+constexpr int kPluginSdkVersionMajor = 1;
+constexpr int kPluginSdkVersionMinor = 0;
+
 }  // namespace dcp
 
 #endif  // DCP_COMMON_PLUGIN_PLUGIN_CONSTANTS_H
