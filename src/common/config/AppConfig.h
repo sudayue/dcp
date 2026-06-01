@@ -46,7 +46,9 @@ struct WorkerConfig {
     std::string masterAddress = "127.0.0.1:8710";
     std::string endpoint = "127.0.0.1:8720";
     std::string pluginDir = "./plugins";
-    std::string pluginHostPath;  ///< PluginHost 可执行文件路径（library 模式插件需要）
+    std::string pluginZipDir = "./plugin_zips";          ///< ZIP 插件包存放目录
+    std::string pluginHostPath;                          ///< PluginHost 可执行文件路径（library 模式插件需要）
+    std::string genericPluginPath = "./lib/libdcp_generic_plugin.so";  ///< 通用 wrapper .so（ZIP 解压用）
     int maxConcurrency = 4;
 };
 

@@ -35,8 +35,15 @@ DEFINE_string(logging_dir, "./logs", "Log directory");
 /// 算法插件包根目录
 DEFINE_string(plugin_dir, "./plugins", "Plugin package root directory");
 
+/// ZIP 插件包存放目录（解压到 plugin_dir）
+DEFINE_string(plugin_zip_dir, "./plugin_zips", "ZIP plugin package directory");
+
 /// PluginHost 可执行文件路径（library 模式插件需要）
 DEFINE_string(plugin_host_path, "", "Path to dcp_PluginHost binary (required for library-mode plugins)");
+
+/// 通用 wrapper .so 路径（ZIP 解压后 plugin.yaml 的 library 字段）
+DEFINE_string(generic_plugin_so, "./lib/libdcp_generic_plugin.so",
+              "Path to generic wrapper .so (for ZIP plugin extraction)");
 
 /// YAML 配置文件路径
 DEFINE_string(config, "config/dcp.yaml", "Path to YAML config file");
@@ -57,7 +64,9 @@ int main(int argc, char* argv[]) {
     options.masterAddress = appConfig.worker.masterAddress;
     options.workerEndpoint = appConfig.worker.endpoint;
     options.pluginDir = appConfig.worker.pluginDir;
+    options.pluginZipDir = appConfig.worker.pluginZipDir;
     options.pluginHostPath = appConfig.worker.pluginHostPath;
+    options.genericPluginPath = appConfig.worker.genericPluginPath;
 
     // gflags 覆盖（命令行 > flagfile > YAML）
     if (dcp::IsFlagUserSet("master_endpoint", "127.0.0.1:8710")) {
@@ -69,8 +78,14 @@ int main(int argc, char* argv[]) {
     if (dcp::IsFlagUserSet("plugin_dir", "./plugins")) {
         options.pluginDir = FLAGS_plugin_dir;
     }
+    if (dcp::IsFlagUserSet("plugin_zip_dir", "./plugin_zips")) {
+        options.pluginZipDir = FLAGS_plugin_zip_dir;
+    }
     if (dcp::IsFlagUserSet("plugin_host_path", "")) {
         options.pluginHostPath = FLAGS_plugin_host_path;
+    }
+    if (dcp::IsFlagUserSet("generic_plugin_so", "./lib/libdcp_generic_plugin.so")) {
+        options.genericPluginPath = FLAGS_generic_plugin_so;
     }
 
     // 步骤 4：创建并启动 WorkerApp

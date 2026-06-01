@@ -307,4 +307,89 @@ PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath,
     return result;
 }
 
+std::vector<std::string> ExtractPluginZipsFromDirectory(
+    const std::string& zipDir,
+    const std::string& pluginDir,
+    const std::string& genericSoPath,
+    std::vector<std::string>* errors) {
+
+    std::vector<std::string> extracted;
+
+    std::error_code ec;
+    if (!std::filesystem::exists(zipDir, ec) || !std::filesystem::is_directory(zipDir, ec)) {
+        return extracted;  // zipDir 不存在，静默跳过
+    }
+
+    // 解析 pluginDir 为绝对路径（用于计算目标路径）
+    std::string resolvedPluginDir = std::filesystem::exists(pluginDir, ec)
+        ? std::filesystem::canonical(pluginDir, ec).string()
+        : std::filesystem::absolute(pluginDir).string();
+
+    for (const auto& entry : std::filesystem::directory_iterator(zipDir, ec)) {
+        if (ec) {
+            if (errors) errors->push_back("directory_iterator failed: " + ec.message());
+            break;
+        }
+        if (!entry.is_regular_file(ec)) continue;
+        ec.clear();  // 重置 ec，避免污染后续 directory_iterator 迭代
+
+        std::string zipPath = entry.path().string();
+        // 检查扩展名 .zip（大小写不敏感）
+        std::string ext = entry.path().extension().string();
+        for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (ext != ".zip") continue;
+
+        INFOLOG("Scanning plugin zip: %s", zipPath.c_str());
+
+        // 读取 model_info.json 推导 pluginId 和顶层目录
+        std::string jsonStr = ReadModelJsonFromZip(zipPath);
+        std::string pluginId;
+        std::string zipTopDir;
+        if (!jsonStr.empty()) {
+            try {
+                nlohmann::json j = nlohmann::json::parse(jsonStr);
+                std::string name = j.value("name", "");
+                if (!name.empty()) {
+                    pluginId = DerivePluginId(name);
+                }
+            } catch (const std::exception& /*e*/) {
+                // JSON 解析失败，继续使用文件名兜底
+            }
+            zipTopDir = DetectZipTopDir(zipPath);
+        }
+
+        // 推算解压目标目录
+        std::string targetDir;
+        if (!zipTopDir.empty()) {
+            targetDir = resolvedPluginDir + "/" + zipTopDir;
+        } else if (!pluginId.empty()) {
+            targetDir = resolvedPluginDir + "/" + pluginId;
+        } else {
+            // 兜底：使用 zip 文件名（去扩展名）
+            targetDir = resolvedPluginDir + "/" + entry.path().stem().string();
+        }
+
+        // 已解压过 → 跳过（幂等）
+        if (std::filesystem::exists(targetDir + "/plugin.yaml", ec)) {
+            INFOLOG("Plugin zip already extracted, skipping: %s (target=%s)",
+                    zipPath.c_str(), targetDir.c_str());
+            extracted.push_back(targetDir);  // 仍视为已就绪
+            continue;
+        }
+
+        // 执行解压
+        PluginExtractResult result = ExtractAndPreparePlugin(zipPath, resolvedPluginDir, genericSoPath);
+        if (!result.ok) {
+            WARNLOG("Failed to extract plugin zip: %s, error=%s", zipPath.c_str(), result.error.c_str());
+            if (errors) errors->push_back(zipPath + ": " + result.error);
+            continue;
+        }
+
+        INFOLOG("Plugin zip extracted successfully: %s -> %s", zipPath.c_str(), result.extractedDir.c_str());
+        extracted.push_back(result.extractedDir);
+    }
+
+    return extracted;
+}
+
 }  // namespace dcp

@@ -27,6 +27,9 @@ DEFINE_int32(port, 8710, "Standalone server port");
 /// 插件包目录（构建时 + 运行时加载的插件统一存放）
 DEFINE_string(plugin_dir, "./plugins", "Plugin package directory");
 
+/// ZIP 插件包存放目录（解压到 plugin_dir）
+DEFINE_string(plugin_zip_dir, "./plugin_zips", "ZIP plugin package directory");
+
 /// 通用 wrapper .so 路径（libdcp_generic_plugin.so）
 DEFINE_string(generic_plugin_path, "./lib/libdcp_generic_plugin.so",
               "Path to the generic plugin wrapper .so for runtime-loaded plugins");
@@ -55,6 +58,7 @@ int main(int argc, char* argv[]) {
     dcp::StandaloneApp::Options options;
     options.port = appConfig.standalone.port;
     options.pluginDir = FLAGS_plugin_dir;
+    options.pluginZipDir = FLAGS_plugin_zip_dir;
     options.genericPluginPath = FLAGS_generic_plugin_path;
     options.maxCompletedJobs = appConfig.standalone.maxCompletedJobs;
     options.loggingLevel = appConfig.logging.level;
@@ -62,6 +66,9 @@ int main(int argc, char* argv[]) {
 
     if (dcp::IsFlagUserSet("port", "8710")) {
         options.port = FLAGS_port;
+    }
+    if (dcp::IsFlagUserSet("plugin_zip_dir", "./plugin_zips")) {
+        options.pluginZipDir = FLAGS_plugin_zip_dir;
     }
     if (dcp::IsFlagUserSet("logging_level", "INFO")) {
         options.loggingLevel = FLAGS_logging_level;

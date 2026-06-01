@@ -16,6 +16,7 @@
 
 #include <brpc/callback.h>
 #include <filesystem>
+#include <gflags/gflags.h>
 #include <thread>
 #include <vector>
 
@@ -37,6 +38,10 @@ std::string GetTestWorkersListPath() {
 class MasterServiceTestFixture : public ::testing::Test {
 protected:
     void SetUp() override {
+        // 设置短超时：测试环境无真实 Worker，避免 RPC 重试挂死
+        google::SetCommandLineOption("channel_timeout_ms", "500");
+        google::SetCommandLineOption("channel_connect_timeout_ms", "200");
+        google::SetCommandLineOption("channel_max_retry", "0");
         ASSERT_TRUE(master_.Init(GetTestWorkersListPath()));
     }
     MasterServiceImpl master_;

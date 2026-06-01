@@ -98,6 +98,8 @@ bool LoadAppConfig(const std::string& path, AppConfig* config) {
         config->worker.endpoint = SafeGetString(w, "endpoint", config->worker.endpoint);
         config->worker.pluginDir = SafeGetString(w, "plugin_dir", config->worker.pluginDir);
         config->worker.pluginHostPath = SafeGetString(w, "plugin_host_path", config->worker.pluginHostPath);
+        config->worker.pluginZipDir = SafeGetString(w, "plugin_zip_dir", config->worker.pluginZipDir);
+        config->worker.genericPluginPath = SafeGetString(w, "generic_plugin_path", config->worker.genericPluginPath);
         config->worker.maxConcurrency = SafeGetInt(w, "max_concurrency", config->worker.maxConcurrency);
     }
 

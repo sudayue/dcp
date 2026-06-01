@@ -22,6 +22,7 @@
 #include <brpc/controller.h>
 #include <brpc/server.h>
 
+#include "plugin/PluginUtils.h"
 #include "scheduler.pb.h"
 #include "utils/log.h"
 
@@ -37,6 +38,8 @@ WorkerApp::WorkerApp(const Options& options)
     : m_masterAddress(options.masterAddress),
       m_workerEndpoint(options.workerEndpoint),
       m_pluginDir(options.pluginDir),
+      m_pluginZipDir(options.pluginZipDir),
+      m_genericPluginPath(options.genericPluginPath),
       m_pluginRuntime(),
       m_schedulerClient(),
       m_rpcServer(),
@@ -49,6 +52,20 @@ WorkerApp::WorkerApp(const Options& options)
 bool WorkerApp::Start() {
     if (m_started) {
         return true;
+    }
+
+    // 步骤 1：扫描 ZIP 插件包目录，解压到 pluginDir（幂等：已解压则跳过）
+    {
+        std::vector<std::string> zipErrors;
+        auto extracted = ExtractPluginZipsFromDirectory(
+            m_pluginZipDir, m_pluginDir, m_genericPluginPath, &zipErrors);
+        for (const auto& err : zipErrors) {
+            WARNLOG("Plugin zip extraction failed: %s", err.c_str());
+        }
+        if (!extracted.empty()) {
+            INFOLOG("Extracted %zu plugin zip(s) from %s to %s",
+                    extracted.size(), m_pluginZipDir.c_str(), m_pluginDir.c_str());
+        }
     }
 
     if (!m_pluginRuntime.LoadFromDirectory(m_pluginDir)) {

@@ -292,7 +292,7 @@ run_http_checks() {
         exit 1
     fi
 
-    # 2. 提交计算作业
+    # 2. 提交计算作业（Calculate 是同步接口，响应中直接包含结果）
     local payload='{"freq":100,"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[50.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]},"interpType":"cLinear","AttnUnit":"dB/lambda","Thorp":false,"Dim2":{"C2D":[],"Distance":[]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]},"is_outpres":false}'
     local request_body
     request_body="$(python3 -c "
@@ -307,17 +307,38 @@ print(json.dumps({'algorithm': 'bellhop-tl', 'input_payload': sys.argv[1]}))
         -d "${request_body}")"
     assert_http_ok "${calculate_resp}"
 
-    # 3. 解析 job_id
+    # 3. 校验 Calculate 同步响应：status 必须为 SUCCESS 且包含 result
     local calculate_body
     calculate_body="$(echo "${calculate_resp}" | sed '$d')"
-    JOB_ID="$(echo "${calculate_body}" | json_value "job_id")"
-    if [[ -z "${JOB_ID}" ]]; then
-        echo "无法从 calculate 响应解析 job_id" >&2
+    local calc_status
+    calc_status="$(echo "${calculate_body}" | json_value "status" "UNKNOWN")"
+    if [[ "${calc_status}" != "SUCCESS" ]]; then
+        echo "Calculate 返回失败: status=${calc_status}" >&2
+        echo "${calculate_body}" >&2
+        exit 1
+    fi
+    if ! echo "${calculate_body}" | json_has_field "result"; then
+        echo "Calculate 成功但缺少 result 字段" >&2
         echo "${calculate_body}" >&2
         exit 1
     fi
 
-    # 4. 轮询作业状态
+    # 4. 校验异步 SubmitJob 流程：提交 → 轮询状态
+    local submit_resp
+    submit_resp="$(curl -s -w '\n%{http_code}' \
+        -X POST "http://127.0.0.1:${MASTER_PORT}/api/v1/jobs/submit" \
+        -H 'Content-Type: application/json' \
+        -d "${request_body}")"
+    assert_http_ok "${submit_resp}"
+    local submit_body
+    submit_body="$(echo "${submit_resp}" | sed '$d')"
+    JOB_ID="$(echo "${submit_body}" | json_value "job_id")"
+    if [[ -z "${JOB_ID}" ]]; then
+        echo "无法从 SubmitJob 响应解析 job_id" >&2
+        echo "${submit_body}" >&2
+        exit 1
+    fi
+
     local deadline=$((SECONDS + TIMEOUT))
     while (( SECONDS < deadline )); do
         local status_resp

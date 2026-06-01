@@ -63,10 +63,12 @@ public:
      * 封装所有可配置参数，支持通过代码或配置文件设置。
      */
     struct Options {
-        std::string masterAddress;    ///< Master 南向地址，格式 "ip:port"，默认 "127.0.0.1:8710"
-        std::string workerEndpoint;   ///< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
-        std::string pluginDir;        ///< 算法插件目录，默认 "./plugins"
-        std::string pluginHostPath;   ///< PluginHost 可执行文件路径（library 模式插件需要）
+        std::string masterAddress;      ///< Master 南向地址，格式 "ip:port"，默认 "127.0.0.1:8710"
+        std::string workerEndpoint;     ///< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
+        std::string pluginDir;          ///< 算法插件目录，默认 "./plugins"
+        std::string pluginZipDir;       ///< ZIP 插件包存放目录，默认 "./plugin_zips"
+        std::string pluginHostPath;     ///< PluginHost 可执行文件路径（library 模式插件需要）
+        std::string genericPluginPath;  ///< 通用 wrapper .so 路径（ZIP 解压用），默认 "./lib/libdcp_generic_plugin.so"
 
         /**
          * @brief 默认构造函数
@@ -76,7 +78,9 @@ public:
         Options()
             : masterAddress("127.0.0.1:8710"),
               workerEndpoint("127.0.0.1:8720"),
-              pluginDir("./plugins") {}
+              pluginDir("./plugins"),
+              pluginZipDir("./plugin_zips"),
+              genericPluginPath("./lib/libdcp_generic_plugin.so") {}
     };
     
     /**
@@ -129,6 +133,8 @@ private:
     std::string m_masterAddress;                     ///< Master 地址
     std::string m_workerEndpoint;                    ///< Worker endpoint
     std::string m_pluginDir;                         ///< 算法插件目录
+    std::string m_pluginZipDir;                      ///< ZIP 插件包存放目录
+    std::string m_genericPluginPath;                 ///< 通用 wrapper .so 路径
 
     PluginRuntimeManager m_pluginRuntime;            ///< 算法插件运行时管理器
     WorkerSchedulerClient m_schedulerClient;         ///< 调度客户端（内联创建）

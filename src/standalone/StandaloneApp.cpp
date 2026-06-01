@@ -12,6 +12,8 @@
 
 #include <brpc/server.h>
 
+#include "plugin/PluginUtils.h"
+#include "plugin/PluginWatcher.h"
 #include "plugin/runtime/PluginRuntimeDylib.h"
 #include "executor/LocalJobExecutor.h"
 #include "service/MasterServiceImpl.h"
@@ -35,6 +37,22 @@ bool StandaloneApp::Start() {
 
     // 创建 dlopen 插件运行时
     m_runtime = std::make_unique<PluginRuntimeDylib>();
+
+    // 扫描 ZIP 插件包，解压到 pluginDir（幂等：已解压则跳过）
+    {
+        std::vector<std::string> zipErrors;
+        auto extracted = ExtractPluginZipsFromDirectory(
+            m_options.pluginZipDir, m_options.pluginDir,
+            m_options.genericPluginPath, &zipErrors);
+        for (const auto& err : zipErrors) {
+            WARNLOG("Standalone: plugin zip extraction failed: %s", err.c_str());
+        }
+        if (!extracted.empty()) {
+            INFOLOG("Standalone: extracted %zu plugin zip(s) from %s to %s",
+                    extracted.size(), m_options.pluginZipDir.c_str(),
+                    m_options.pluginDir.c_str());
+        }
+    }
 
     // 加载插件目录（非致命：目录不存在或为空时进程仍启动）
     // 构建时配置的插件和运行时加载的插件统一在此目录下管理
@@ -85,6 +103,34 @@ bool StandaloneApp::Start() {
 
     m_started = true;
 
+    // 启动插件目录热加载监控
+    m_pluginWatcher = std::make_unique<PluginWatcher>();
+    m_pluginWatcher->Start(
+        m_options.pluginZipDir,
+        m_options.pluginDir,
+        m_options.genericPluginPath,
+        /*onAdd*/ [this](const std::string& extractedDir) {
+            PluginInfo loadedInfo;
+            if (m_runtime->LoadPlugin(extractedDir, &loadedInfo)) {
+                INFOLOG("PluginWatcher: hot-add success, plugin=%s algos=%zu",
+                        loadedInfo.pluginId.c_str(), loadedInfo.algorithms.size());
+                // 缓存映射以备后续删除
+                std::string dirName = std::filesystem::path(extractedDir).filename().string();
+                if (m_pluginWatcher) {
+                    m_pluginWatcher->UpdatePluginId(dirName, loadedInfo.pluginId);
+                }
+            } else {
+                WARNLOG("PluginWatcher: hot-add failed for %s", extractedDir.c_str());
+            }
+        },
+        /*onRemove*/ [this](const std::string& name) {
+            if (m_runtime->UnloadPlugin(name)) {
+                INFOLOG("PluginWatcher: hot-remove success, plugin=%s", name.c_str());
+            } else {
+                WARNLOG("PluginWatcher: hot-remove failed for %s", name.c_str());
+            }
+        });
+
     auto algorithms = m_runtime->ListAlgorithms();
     if (algorithms.empty()) {
         INFOLOG("Standalone started on port %d, no plugins loaded (ready for runtime loading)",
@@ -116,11 +162,16 @@ void StandaloneApp::Stop() {
         m_server->Join();
         m_server.reset();
     }
-    // 步骤 2：销毁 MasterServiceImpl，等待所有进行中 bthread 结束
+    // 步骤 2：停止文件监控（先于 PluginRuntime 销毁，避免回调 use-after-free）
+    if (m_pluginWatcher) {
+        m_pluginWatcher->Stop();
+        m_pluginWatcher.reset();
+    }
+    // 步骤 3：销毁 MasterServiceImpl，等待所有进行中 bthread 结束
     if (m_masterService) {
         m_masterService.reset();
     }
-    // 步骤 3：最后销毁 PluginRuntime（此时 bthread 已全部结束，无 use-after-free 风险）
+    // 步骤 4：最后销毁 PluginRuntime（此时 bthread 已全部结束，无 use-after-free 风险）
     if (m_runtime) {
         m_runtime->StopAll();
         m_runtime.reset();

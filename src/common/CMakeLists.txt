@@ -38,6 +38,7 @@ add_library(dcp_common STATIC
     plugin/PluginManifest.cpp
     plugin/PluginMainHelper.cpp
     plugin/PluginUtils.cpp
+    plugin/PluginWatcher.cpp
     plugin/runtime/PluginRuntimeDylib.cpp
     algorithm/AlgorithmRegistry.cpp
     executor/LocalJobExecutor.cpp

@@ -32,6 +32,7 @@ namespace dcp {
 // 前向声明
 class MasterServiceImpl;
 class PluginRuntimeDylib;
+class PluginWatcher;
 
 /**
  * @class StandaloneApp
@@ -49,6 +50,7 @@ public:
     struct Options {
         int port;                    ///< HTTP 服务端口
         std::string pluginDir;       ///< 插件包目录（构建时 + 运行时加载的插件统一存放）
+        std::string pluginZipDir;    ///< ZIP 插件包存放目录，默认 "./plugin_zips"
         std::string genericPluginPath; ///< 通用 wrapper .so 路径
         int maxCompletedJobs;        ///< 已完成作业最大缓存数（0=不限）
         std::string loggingLevel;    ///< 日志级别
@@ -57,6 +59,7 @@ public:
         Options()
             : port(8710)
             , pluginDir("./plugins")
+            , pluginZipDir("./plugin_zips")
             , genericPluginPath("./lib/libdcp_generic_plugin.so")
             , maxCompletedJobs(100)
             , loggingLevel("INFO")
@@ -131,6 +134,7 @@ private:
     std::unique_ptr<PluginRuntimeDylib> m_runtime;
     std::unique_ptr<MasterServiceImpl> m_masterService;
     std::unique_ptr<brpc::Server> m_server;
+    std::unique_ptr<PluginWatcher> m_pluginWatcher;
 };
 
 }  // namespace dcp

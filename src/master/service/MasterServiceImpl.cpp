@@ -207,6 +207,7 @@ bool MasterServiceImpl::Init(const std::string& workerListPath) {
 
     auto rpcExecutor = std::make_unique<RpcJobExecutor>(
         [this](const std::string& algo) -> brpc::Channel* {
+            if (!m_channelManager) return nullptr;
             return m_channelManager->GetChannelForAlgorithm(algo);
         });
     m_jobDispatcher->SetExecutor(std::move(rpcExecutor));
@@ -217,7 +218,11 @@ bool MasterServiceImpl::Init(const std::string& workerListPath) {
 }
 
 MasterServiceImpl::~MasterServiceImpl() {
+    // 先等待 JobDispatcher 中的 bthread 全部结束，再销毁 Channel 管理器。
+    // 注意：bthread 持有来自 m_channelManager 的 raw Channel 指针，
+    // 必须在 bthread 退出后才能安全销毁 Channel。
     m_jobDispatcher.reset();
+    m_channelManager.reset();
     INFOLOG("MasterServiceImpl stopped");
 }
 
@@ -360,7 +365,7 @@ void MasterServiceImpl::QueryJob(
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
     std::string jobId = request->job_id();
-    if (jobId.empty() && cntl->has_http_request()) {
+    if (jobId.empty() && cntl != nullptr && cntl->has_http_request()) {
         const std::string* q = cntl->http_request().uri().GetQuery("job_id");
         if (q != nullptr && !q->empty()) {
             jobId = *q;
@@ -374,7 +379,7 @@ void MasterServiceImpl::QueryJob(
         m_jobRuntime->QueryJob(jobId, response);
     }
 
-    if (cntl->has_http_request() && response->code() != 0) {
+    if (cntl != nullptr && cntl->has_http_request() && response->code() != 0) {
         cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
     }
 }
@@ -426,7 +431,7 @@ void MasterServiceImpl::Calculate(
         }
     }
 
-    if (cntl->has_http_request() && response->code() != 0) {
+    if (cntl != nullptr && cntl->has_http_request() && response->code() != 0) {
         cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
     }
 }
@@ -527,18 +532,28 @@ void MasterServiceImpl::LoadPlugin(
     } else {
         // TODO(分布式插件加载):
         //   当前仅支持 Standalone 模式。分布式模式下 Master 与 Worker 不在同一台机器，
-        //   需要以下改动才能支持运行时插件分发：
+        //   需要以下改动才能支持运行时插件分发（后续迭代）：
         //
         //   1. scheduler.proto — LoadPluginRequest 新增 bytes plugin_zip_data 字段
         //      Master 接收客户端上传后，通过 RPC 广播 zip 原始字节到各 Worker
         //
-        //   2. Master — 把收到的 zip bytes 广播给全部在线 Worker（WorkerRegistry 已有列表）
+        //   2. Master — BroadcastLoadPluginToWorkers():
+        //      遍历 WorkerRegistry::GetWorkerEndpoints() 所有在线 Worker，
+        //      逐个发送 LoadPlugin RPC（超时 30s），携带 plugin_zip_data
         //
-        //   3. Worker — 收到 zip bytes 后写本地临时文件 → 解压到本地 plugin_dir →
+        //   3. Worker — WorkerServiceImpl::LoadPlugin() 扩展:
+        //      接收 plugin_zip_data → 写临时文件(mkstemp) →
+        //      ExtractAndPreparePlugin() 解压到本地 plugin_dir →
         //      PluginRuntimeManager::LoadPlugin() → posix_spawn + Handshake
+        //      成功后触发 m_onPluginsChanged → RegisterWorker 重注册
         //
-        //   4. 新增 Worker 加入时，Master 需检查其算法列表是否与已有插件一致，
+        //   4. UnloadPlugin 同理：Master 广播 UnloadPlugin RPC 到所有 Worker，
+        //      Worker 端 PluginRuntimeManager::UnloadPlugin() 停止进程并清理索引
+        //
+        //   5. 新增 Worker 加入时，Master 需检查其算法列表是否与已有插件一致，
         //      缺失则主动下发（后续迭代）
+        //
+        //   6. Worker 端同样支持 --plugin_zip_dir 启动扫描（与 Standalone 一致，已实现）
         response->set_code(static_cast<int>(ErrorCode::kInternal));
         response->set_message("distributed plugin loading not yet implemented");
         cntl->http_response().set_status_code(brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR);
@@ -573,7 +588,11 @@ void MasterServiceImpl::UnloadPlugin(
             return;
         }
     } else {
-        // TODO(分布式插件卸载): 与 LoadPlugin 同理，需要广播 UnloadPlugin RPC 到所有 Worker
+        // TODO(分布式插件卸载):
+        //   与 LoadPlugin 同理。Master 需 BroadcastUnloadPluginToWorkers():
+        //   遍历 WorkerRegistry::GetWorkerEndpoints() 所有在线 Worker，
+        //   逐个发送 UnloadPlugin RPC，Worker 端 PluginRuntimeManager::UnloadPlugin()
+        //   停止进程 → 清理 m_algorithmIndex → 触发 m_onPluginsChanged 重注册
         response->set_code(static_cast<int>(ErrorCode::kInternal));
         response->set_message("distributed plugin unloading not yet implemented");
         cntl->http_response().set_status_code(brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR);
