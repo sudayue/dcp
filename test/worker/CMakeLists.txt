@@ -78,6 +78,7 @@ add_custom_command(TARGET dcp_worker_execution_test POST_BUILD
 
 add_test(NAME dcp_worker_execution_test COMMAND dcp_worker_execution_test)
 
+if(TARGET dcp_bellhop_plugin AND TARGET dcp_PluginHost)
 add_executable(dcp_worker_plugin_integration_test
     integration/WorkerPluginIntegrationTest.cpp
 )
@@ -102,6 +103,7 @@ add_test(NAME dcp_worker_plugin_integration_test COMMAND dcp_worker_plugin_integ
 set_tests_properties(dcp_worker_plugin_integration_test PROPERTIES
     ENVIRONMENT "DCP_TEST_PLUGIN_BASE_DIR=${PROJECT_BINARY_DIR}/plugins/bellhop;DCP_TEST_PLUGIN_HOST_PATH=${PROJECT_BINARY_DIR}/bin/dcp_PluginHost"
 )
+endif()
 
 # ==================== 测试输出信息 ====================
 
@@ -109,4 +111,6 @@ message(STATUS "Worker module tests configured:")
 message(STATUS "  - dcp_worker_scheduler_client_test (unit)")
 message(STATUS "  - dcp_worker_service_impl_test (unit)")
 message(STATUS "  - dcp_worker_execution_test (integration)")
-message(STATUS "  - dcp_worker_plugin_integration_test (integration)")
+if(TARGET dcp_bellhop_plugin)
+  message(STATUS "  - dcp_worker_plugin_integration_test (integration)")
+endif()

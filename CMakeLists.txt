@@ -73,10 +73,24 @@ include(DcpDependencies)
 
 message(STATUS "DCP_TARGET_ARCH=${DCP_TARGET_ARCH}")
 
+# Plugin SDK — header-only target (dcp::plugin_sdk), available before anything else.
+add_subdirectory(sdk/dcp_plugin_sdk)
+
 # 业务代码按模块拆分在 src 子目录下管理。
 add_subdirectory(src)
-# Bellhop 插件（含算法源码）在 plugins/bellhop，故在 src 之后加入。
-add_subdirectory(plugins/bellhop)
+
+# 按需构建插件，默认不构建；通过 -DDCP_PLUGIN_DIRECTORIES 指定。
+# 示例: cmake -DDCP_PLUGIN_DIRECTORIES="plugins/bellhop;plugins/Ram_linux_lib_ZHC/dcp_plugin" ..
+set(DCP_PLUGIN_DIRECTORIES "" CACHE STRING
+    "Semicolon-separated plugin directories to build (e.g. plugins/bellhop)")
+foreach(plugin_dir IN LISTS DCP_PLUGIN_DIRECTORIES)
+    if(EXISTS "${CMAKE_SOURCE_DIR}/${plugin_dir}/CMakeLists.txt")
+        message(STATUS "Building plugin: ${plugin_dir}")
+        add_subdirectory(${plugin_dir})
+    else()
+        message(WARNING "Plugin CMakeLists.txt not found: ${plugin_dir}")
+    endif()
+endforeach()
 
 # 包含 CTest 模块，用于支持 CTest 测试
 include(CTest)

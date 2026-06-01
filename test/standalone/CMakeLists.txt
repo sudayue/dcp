@@ -1,5 +1,8 @@
 # Standalone 模块测试构建配置
 # 测试单机模式的完整功能：集成测试、端到端测试、系统测试
+# 依赖 bellhop 插件，仅在 bellhop_core 目标可用时构建
+
+if(TARGET bellhop_core)
 
 # ==================== 集成测试 ====================
 
@@ -98,6 +101,7 @@ target_sources(dcp_standalone_system_test PRIVATE
 # ==================== 测试输出信息 ====================
 
 message(STATUS "Standalone module tests configured:")
-message(STATUS "  - dcp_standalone_integration_test (integration)")
-message(STATUS "  - dcp_standalone_e2e_test (end-to-end)")
-message(STATUS "  - dcp_standalone_system_test (system)")
+  message(STATUS "  - dcp_standalone_integration_test (integration)")
+  message(STATUS "  - dcp_standalone_e2e_test (end-to-end)")
+  message(STATUS "  - dcp_standalone_system_test (system)")
+endif()

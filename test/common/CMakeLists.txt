@@ -21,7 +21,9 @@ target_link_libraries(dcp_common_model_validation_test PRIVATE
 
 add_test(NAME dcp_common_model_validation_test COMMAND dcp_common_model_validation_test)
 
-add_executable(dcp_common_plugin_runtime_manager_test
+# 此测试依赖 dcp_bellhop_plugin 和 dcp_PluginHost，仅在插件被构建时可用
+if(TARGET dcp_bellhop_plugin AND TARGET dcp_PluginHost)
+  add_executable(dcp_common_plugin_runtime_manager_test
     unit/PluginRuntimeManagerTest.cpp
 )
 
@@ -45,6 +47,7 @@ add_test(NAME dcp_common_plugin_runtime_manager_test COMMAND dcp_common_plugin_r
 set_tests_properties(dcp_common_plugin_runtime_manager_test PROPERTIES
     ENVIRONMENT "DCP_TEST_PLUGIN_BASE_DIR=${PROJECT_BINARY_DIR}/plugins/bellhop;DCP_TEST_PLUGIN_HOST_PATH=${PROJECT_BINARY_DIR}/bin/dcp_PluginHost"
 )
+endif()
 
 # AlgorithmRegistryTest - 算法注册表单元测试
 add_executable(dcp_common_algorithm_registry_test
@@ -122,7 +125,9 @@ add_test(NAME dcp_common_config_loader_test COMMAND dcp_common_config_loader_tes
 
 message(STATUS "Common module tests configured:")
 message(STATUS "  - dcp_common_model_validation_test (unit)")
-message(STATUS "  - dcp_common_plugin_runtime_manager_test (unit)")
+if(TARGET dcp_bellhop_plugin AND TARGET dcp_PluginHost)
+  message(STATUS "  - dcp_common_plugin_runtime_manager_test (unit)")
+endif()
 message(STATUS "  - dcp_common_algorithm_registry_test (unit)")
 message(STATUS "  - dcp_common_local_executor_test (unit)")
 message(STATUS "  - dcp_common_config_loader_test (unit)")

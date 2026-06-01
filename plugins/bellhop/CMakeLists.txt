@@ -58,11 +58,9 @@ add_library(dcp_bellhop_plugin SHARED
 target_include_directories(dcp_bellhop_plugin
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${PROJECT_SOURCE_DIR}/src/common
-        ${PROJECT_SOURCE_DIR}/src/common/plugin
 )
 
-target_link_libraries(dcp_bellhop_plugin PRIVATE dcp_common bellhop_core dl)
+target_link_libraries(dcp_bellhop_plugin PRIVATE dcp::plugin_sdk bellhop_core)
 
 set_target_properties(dcp_bellhop_plugin PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/plugins/bellhop/lib"

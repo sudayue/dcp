@@ -1,5 +1,8 @@
 # BellhopLY 测试构建配置
 # 依赖: bellhop_core, GTest, ThreadPool
+# 仅在 bellhop 插件被构建时可用
+
+if(TARGET bellhop_core)
 
 # Bellhop 测试公共配置
 set(BELLHOPLY_INCLUDE_DIRS
@@ -97,7 +100,8 @@ add_test(NAME dcp_bellhop_e2e_test COMMAND dcp_bellhop_e2e_test)
 # ==================== 测试输出信息 ====================
 
 message(STATUS "BellhopLY tests configured:")
-message(STATUS "  - dcp_bellhop_interface_test (unit)")
-message(STATUS "  - dcp_bellhop_params_test (unit)")
-message(STATUS "  - dcp_bellhop_calculation_test (integration)")
-message(STATUS "  - dcp_bellhop_e2e_test (system)")
+  message(STATUS "  - dcp_bellhop_interface_test (unit)")
+  message(STATUS "  - dcp_bellhop_params_test (unit)")
+  message(STATUS "  - dcp_bellhop_calculation_test (integration)")
+  message(STATUS "  - dcp_bellhop_e2e_test (system)")
+endif()
