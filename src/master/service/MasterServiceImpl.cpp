@@ -525,7 +525,20 @@ void MasterServiceImpl::LoadPlugin(
             response->add_algorithms(algo);
         }
     } else {
-        // TODO: 分布式模式 — 广播 LoadPlugin 到所有 Worker
+        // TODO(分布式插件加载):
+        //   当前仅支持 Standalone 模式。分布式模式下 Master 与 Worker 不在同一台机器，
+        //   需要以下改动才能支持运行时插件分发：
+        //
+        //   1. scheduler.proto — LoadPluginRequest 新增 bytes plugin_zip_data 字段
+        //      Master 接收客户端上传后，通过 RPC 广播 zip 原始字节到各 Worker
+        //
+        //   2. Master — 把收到的 zip bytes 广播给全部在线 Worker（WorkerRegistry 已有列表）
+        //
+        //   3. Worker — 收到 zip bytes 后写本地临时文件 → 解压到本地 plugin_dir →
+        //      PluginRuntimeManager::LoadPlugin() → posix_spawn + Handshake
+        //
+        //   4. 新增 Worker 加入时，Master 需检查其算法列表是否与已有插件一致，
+        //      缺失则主动下发（后续迭代）
         response->set_code(static_cast<int>(ErrorCode::kInternal));
         response->set_message("distributed plugin loading not yet implemented");
         cntl->http_response().set_status_code(brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR);
@@ -560,7 +573,7 @@ void MasterServiceImpl::UnloadPlugin(
             return;
         }
     } else {
-        // TODO: 分布式模式 — 广播 UnloadPlugin 到所有 Worker
+        // TODO(分布式插件卸载): 与 LoadPlugin 同理，需要广播 UnloadPlugin RPC 到所有 Worker
         response->set_code(static_cast<int>(ErrorCode::kInternal));
         response->set_message("distributed plugin unloading not yet implemented");
         cntl->http_response().set_status_code(brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR);
