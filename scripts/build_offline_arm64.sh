@@ -1,0 +1,253 @@
+#!/bin/bash
+# build_offline_arm64.sh — ARM64 离线环境全源码编译 DCP
+#
+# 前置条件（ARM64 Ubuntu 24.04）：
+#   sudo apt-get install -y build-essential cmake   # 只需 g++/make/cmake
+#
+# 用法：
+#   cd <dcp-project-root>
+#   ./scripts/build_offline_arm64.sh [release|debug] [-j<N>]
+#
+# 脚本会按顺序从源码编译：
+#   zlib → protobuf(含protoc) → gflags → openssl → leveldb → yaml-cpp → brpc → DCP
+# 全部产物安装在 third_party/build/aarch64/，不污染系统路径。
+
+set -euo pipefail
+
+BUILD_TYPE="${1:-release}"
+NPROC="${2:-$(nproc)}"
+
+DCP_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SRC_DIR="${DCP_ROOT}/third_party/src"
+PREFIX="${DCP_ROOT}/third_party/build/aarch64"
+OUTPUT="${DCP_ROOT}/third_party/libs/aarch64"
+TOOLS_DIR="${DCP_ROOT}/third_party/tools/aarch64"
+
+export PATH="${PREFIX}/bin:${PATH}"
+export PKG_CONFIG_PATH="${PREFIX}/lib/pkgconfig:${PREFIX}/lib64/pkgconfig:${PKG_CONFIG_PATH:-}"
+
+mkdir -p "${PREFIX}" "${OUTPUT}" "${TOOLS_DIR}"
+
+# 检查系统工具
+for cmd in cmake make g++; do
+    if ! command -v "$cmd" &>/dev/null; then
+        echo "错误：缺少系统工具 $cmd，请先安装 build-essential cmake"
+        exit 1
+    fi
+done
+
+echo "============================================"
+echo "DCP ARM64 离线全源码编译"
+echo "源码目录: ${SRC_DIR}"
+echo "安装前缀: ${PREFIX}"
+echo "构建类型: ${BUILD_TYPE}"
+echo "并行数:   ${NPROC}"
+echo "============================================"
+
+# ============================================================
+# 1. zlib 1.3
+# ============================================================
+echo ""
+echo "========== [1/7] zlib 1.3 =========="
+BUILD_DIR="/tmp/dcp-zlib-build"
+rm -rf "${BUILD_DIR}" && mkdir -p "${BUILD_DIR}" && cd "${BUILD_DIR}"
+tar xzf "${SRC_DIR}/zlib-1.3.tar.gz" --strip-components=1
+mkdir build && cd build
+cmake .. -G "Unix Makefiles" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="${PREFIX}"
+cmake --build . -j"${NPROC}"
+cmake --install .
+rm -rf "${BUILD_DIR}"
+
+# ============================================================
+# 2. protobuf 3.21.12（含 protoc）
+# ============================================================
+echo ""
+echo "========== [2/7] protobuf 3.21.12 =========="
+BUILD_DIR="/tmp/dcp-protobuf-build"
+rm -rf "${BUILD_DIR}" && mkdir -p "${BUILD_DIR}" && cd "${BUILD_DIR}"
+tar xzf "${SRC_DIR}/protobuf-3.21.12.tar.gz" --strip-components=1
+mkdir build && cd build
+cmake .. -G "Unix Makefiles" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -Dprotobuf_BUILD_TESTS=OFF \
+    -Dprotobuf_BUILD_SHARED_LIBS=ON
+cmake --build . -j"${NPROC}"
+cmake --install .
+rm -rf "${BUILD_DIR}"
+
+# ============================================================
+# 3. gflags 2.2.2
+# ============================================================
+echo ""
+echo "========== [3/7] gflags 2.2.2 =========="
+BUILD_DIR="/tmp/dcp-gflags-build"
+rm -rf "${BUILD_DIR}" && mkdir -p "${BUILD_DIR}" && cd "${BUILD_DIR}"
+tar xzf "${SRC_DIR}/gflags-2.2.2.tar.gz" --strip-components=1
+mkdir build && cd build
+cmake .. -G "Unix Makefiles" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DBUILD_SHARED_LIBS=ON \
+    -DBUILD_STATIC_LIBS=OFF \
+    -DBUILD_gflags_nothreads_LIB=OFF \
+    -DINSTALL_HEADERS=ON
+cmake --build . -j"${NPROC}"
+cmake --install .
+rm -rf "${BUILD_DIR}"
+
+# ============================================================
+# 4. OpenSSL 3.0.13
+# ============================================================
+echo ""
+echo "========== [4/7] openssl 3.0.13 =========="
+BUILD_DIR="/tmp/dcp-openssl-build"
+rm -rf "${BUILD_DIR}" && mkdir -p "${BUILD_DIR}" && cd "${BUILD_DIR}"
+tar xzf "${SRC_DIR}/openssl-3.0.13.tar.gz" --strip-components=1
+./Configure linux-aarch64 \
+    --prefix="${PREFIX}" \
+    --release \
+    --openssldir="${PREFIX}/ssl" \
+    no-tests \
+    shared
+make -j"${NPROC}"
+make install_sw
+rm -rf "${BUILD_DIR}"
+
+# ============================================================
+# 5. leveldb 1.23
+# ============================================================
+echo ""
+echo "========== [5/7] leveldb 1.23 =========="
+BUILD_DIR="/tmp/dcp-leveldb-build"
+rm -rf "${BUILD_DIR}" && mkdir -p "${BUILD_DIR}" && cd "${BUILD_DIR}"
+tar xzf "${SRC_DIR}/leveldb-1.23.tar.gz" --strip-components=1
+mkdir build && cd build
+cmake .. -G "Unix Makefiles" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DLEVELDB_BUILD_TESTS=OFF \
+    -DLEVELDB_BUILD_BENCHMARKS=OFF \
+    -DBUILD_SHARED_LIBS=ON
+cmake --build . -j"${NPROC}"
+cmake --install .
+rm -rf "${BUILD_DIR}"
+
+# ============================================================
+# 6. yaml-cpp 0.8.0
+# ============================================================
+echo ""
+echo "========== [6/7] yaml-cpp 0.8.0 =========="
+BUILD_DIR="/tmp/dcp-yamlcpp-build"
+rm -rf "${BUILD_DIR}" && mkdir -p "${BUILD_DIR}" && cd "${BUILD_DIR}"
+tar xzf "${SRC_DIR}/yaml-cpp-0.8.0.tar.gz" --strip-components=1
+mkdir build && cd build
+cmake .. -G "Unix Makefiles" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DYAML_BUILD_SHARED_LIBS=ON \
+    -DYAML_CPP_BUILD_TESTS=OFF
+cmake --build . -j"${NPROC}"
+cmake --install .
+rm -rf "${BUILD_DIR}"
+
+# ============================================================
+# 7. brpc 1.16.0
+# ============================================================
+echo ""
+echo "========== [7/7] brpc 1.16.0 =========="
+BUILD_DIR="/tmp/dcp-brpc-build"
+rm -rf "${BUILD_DIR}" && mkdir -p "${BUILD_DIR}" && cd "${BUILD_DIR}"
+
+# 优先用 docker/ 目录的本地 tarball，否则用 src/
+if [ -f "${DCP_ROOT}/docker/brpc-1.16.0.tar.gz" ]; then
+    tar xzf "${DCP_ROOT}/docker/brpc-1.16.0.tar.gz" --strip-components=1
+else
+    echo "错误：找不到 brpc 源码包 docker/brpc-1.16.0.tar.gz"
+    exit 1
+fi
+
+cmake -S . -B build -G "Unix Makefiles" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
+    -DCMAKE_PREFIX_PATH="${PREFIX}" \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DWITH_GLOG=OFF \
+    -DBUILD_UNIT_TESTS=OFF \
+    -DBUILD_SHARED_LIBS=ON
+cmake --build build -j"${NPROC}"
+cmake --install build
+rm -rf "${BUILD_DIR}"
+
+# ============================================================
+# 填充 third_party/libs/aarch64/
+# ============================================================
+echo ""
+echo "========== 填充 third_party 库目录 =========="
+cd "${DCP_ROOT}"
+
+copy_lib() {
+    local src="$1" dest_dir="$2"
+    shift 2
+    mkdir -p "${dest_dir}"
+    local bn; bn=$(basename "${src}")
+    cp -vL "${src}" "${dest_dir}/${bn}"
+    local cwd; cwd=$(pwd); cd "${dest_dir}"
+    for name in "$@"; do ln -sf "${bn}" "${name}"; done
+    cd "${cwd}"
+}
+
+# zlib
+copy_lib "${PREFIX}/lib/libz.so.1.3"     "${OUTPUT}/zlib"      libz.so libz.so.1
+
+# protobuf
+copy_lib "${PREFIX}/lib/libprotobuf.so.3.21.12.0" "${OUTPUT}/protobuf" libprotobuf.so libprotobuf.so.32
+
+# gflags
+copy_lib "${PREFIX}/lib/libgflags.so.2.2.2"  "${OUTPUT}/gflag"    libgflags.so libgflags.so.2.2
+
+# openssl
+copy_lib "${PREFIX}/lib64/libssl.so.3"    "${OUTPUT}/openssl"  libssl.so
+copy_lib "${PREFIX}/lib64/libcrypto.so.3" "${OUTPUT}/openssl"  libcrypto.so
+
+# leveldb
+copy_lib "${PREFIX}/lib/libleveldb.so.1.23.0" "${OUTPUT}/leveldb"  libleveldb.so libleveldb.so.1
+
+# yaml-cpp
+copy_lib "${PREFIX}/lib/libyaml-cpp.so.0.8.0" "${OUTPUT}/yaml-cpp" libyaml-cpp.so libyaml-cpp.so.0.8
+
+# brpc
+mkdir -p "${OUTPUT}/brpc"
+cp -vL "${PREFIX}/lib/libbrpc.so" "${OUTPUT}/brpc/"
+cp -vL "${PREFIX}/lib/libbrpc.a"  "${OUTPUT}/brpc/"
+
+# protoc
+cp -vL "${PREFIX}/bin/protoc" "${TOOLS_DIR}/protoc"
+chmod +x "${TOOLS_DIR}/protoc"
+
+# ============================================================
+# 编译 DCP
+# ============================================================
+echo ""
+echo "========== 编译 DCP =========="
+DCP_BUILD_DIR="${DCP_ROOT}/build/${BUILD_TYPE}"
+rm -rf "${DCP_BUILD_DIR}"
+cmake -S "${DCP_ROOT}" -B "${DCP_BUILD_DIR}" -G "Unix Makefiles" \
+    -DCMAKE_BUILD_TYPE="${BUILD_TYPE^}" \
+    -DBUILD_TESTING=ON
+cmake --build "${DCP_BUILD_DIR}" -j"${NPROC}"
+
+echo ""
+echo "============================================"
+echo "编译完成！"
+echo "DCP 构建目录: ${DCP_BUILD_DIR}"
+echo "依赖安装目录: ${PREFIX}"
+echo ""
+echo "可执行文件："
+find "${DCP_BUILD_DIR}" -type f -executable -name 'dcp_*' | sort
