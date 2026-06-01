@@ -6,7 +6,10 @@
 - Plugin Process 独立算法进程（brpc 通信）
 - Standalone 单机模式（进程内执行，复用 MasterServiceImpl）
 
-**禁止事项**：不要再新增 `dlopen`、`.so` 插件接口、`dcp_plugin_*` C ABI。
+**插件模型选择**：当前支持两种插件接入模型——根据场景选择：
+- **Model A（独立进程）**：插件编译为独立可执行文件，继承 `PluginServiceBase`，通过 `RunPluginMain<>()` 启动。推荐用于生产环境，提供完整进程隔离。
+- **Model B（.so 动态库）**：插件编译为 `.so`，实现 `IPlugin` 接口并通过 `DCP_EXPORT_PLUGIN` 宏导出。可通过 `PluginRuntimeDylib`（进程内）或 `PluginHost`（进程外 dlopen）加载。适合单机/低延迟场景。
+详见 [plugin-architecture.md §2](plugin-architecture.md#2-插件模型-bso-动态库插件)。
 
 ## 2. 关键目录
 
@@ -43,9 +46,10 @@ plugins/<name>/
 ```yaml
 plugin_id: <name>
 plugin_version: "1.0.0"
-protocol_version: 1
+protocol_version: 2
 display_name: <Name> Plugin
-entry: bin/dcp_plugin_<name>
+entry: bin/dcp_plugin_<name>            # Model A：独立可执行文件
+# library: lib/libdcp_<name>_plugin.so   # Model B：动态库（二选一）
 algorithms:
   - <algo-name>
 default_timeout_ms: 60000
@@ -153,20 +157,80 @@ add_subdirectory(plugins/<name>)
 
 如需在 Standalone 模式下运行，创建算法注册文件并在 `src/algorithm/CMakeLists.txt` 的
 `DCP_ALGORITHM_REGISTRATION_SOURCES` 中添加该源文件。详见
-[plugin-architecture.md §8.2](plugin-architecture.md#82-新增算法单机模式注册)。
+[plugin-architecture.md §9.2](plugin-architecture.md#92-新增算法单机模式注册)。
+
+### 3.8 新增 .so 动态库插件（零代码模式）
+
+如果已有预编译算法 .so 库，可通过 `GenericDylibPlugin` + `dcp_configure_plugin()` 实现**零 C++ 代码**适配，
+只需提供 `model_info.json`。
+
+#### 插件目录结构
+
+```text
+plugins/<name>/
+├── model_info.json          # 算法自描述文件（必须）
+├── include/<algo>.h         # 算法头文件
+├── lib/<algo>.so            # 预编译算法库（REAL 模式）
+└── src/<algo>_algo.cpp      # Mock 模式算法源码
+```
+
+#### model_info.json 格式
+
+```json
+{
+  "name": "Bellhop",
+  "version": "V2.0.0",
+  "institution": "Bellhop Acoustic Model",
+  "calc_function_name": "RunBellhop",
+  "dynamic_link_lib_name": "libbellhop_core.so",
+  "function": ["tl", "ray"]
+}
+```
+
+> 字段映射关系详见 [plugin-architecture.md §2.4](plugin-architecture.md#24-genericdylibplugin零代码适配)。
+
+#### CMake 集成
+
+```cmake
+include(${PROJECT_SOURCE_DIR}/cmake/dcp_plugin_helpers.cmake)
+
+# REAL 模式：使用预编译 .so（lib/<algo>.so 存在时自动选择）
+dcp_configure_plugin(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/plugins/<name>")
+
+# MOCK 模式：从 src/*_algo.cpp 编译（lib/<algo>.so 不存在时自动回退，或显式指定）
+dcp_configure_plugin(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/plugins/<name>" MOCK)
+```
+
+`dcp_configure_plugin()` 自动完成：
+- 解析 `model_info.json`
+- 生成 `plugin.yaml` + `plugin_info.txt`
+- 创建 `dcp_<plugin_id>_plugin` 构建目标（链接 `GenericDylibPlugin` + `dcp::plugin_sdk`）
+- 输出到 `build/<mode>/plugins/<plugin_id>/lib/`
+
+#### 参考示例
+
+| 插件 | 模式 | 说明 |
+|------|------|------|
+| `plugins/demo_model/` | MOCK | 端到端验证，`src/demo_algo.cpp` 模拟算法 |
+| `plugins/Ram_linux_lib_ZHC/` | REAL | 中海潮声场计算，ARM64 预编译库 |
+
+详细说明见 [plugin-architecture.md §2.4](plugin-architecture.md#24-genericdylibplugin零代码适配)。
 
 ## 4. 插件 manifest 字段
 
-| 字段 | 必填 | 说明 |
-|------|------|------|
-| `plugin_id` | ✓ | 插件逻辑标识，需与 Handshake 返回一致 |
-| `plugin_version` | ✓ | 版本字符串 |
-| `protocol_version` | ✓ | 协议版本号（当前为 1） |
-| `display_name` | ✓ | 展示名称 |
-| `entry` | ✓ | 可执行文件相对路径 |
-| `algorithms` | ✓ | 算法名列表 |
-| `default_timeout_ms` | | Execute 默认超时（毫秒），默认 30000 |
-| `enabled` | | 是否启用，默认 true |
+| 字段 | 必填 | 类型 | 说明 |
+|------|------|------|------|
+| `plugin_id` | ✓ | string | 插件逻辑标识，需与 Handshake 返回一致 |
+| `plugin_version` | ✓ | string | 版本字符串 |
+| `protocol_version` | ✓ | int | 协议版本号（当前为 2），须与 `PluginConstants.h` 一致 |
+| `display_name` | ✓ | string | 展示名称 |
+| `entry` | | string | 可执行文件相对路径（Model A 独立进程模式使用） |
+| `library` | | string | 动态库文件相对路径（Model B .so 模式使用，与 `entry` 二选一） |
+| `algorithms` | ✓ | string[] | 算法名列表，全局不可重复 |
+| `default_timeout_ms` | | int | Execute 默认超时（毫秒），默认 30000 |
+| `num_threads` | | int | 默认计算线程数，入参未指定时使用，默认 1 |
+| `max_result_size_mb` | | int | 结果大小上限（MB），超过则拒绝返回，0 表示不限制，默认 32 |
+| `enabled` | | bool | 是否启用，默认 true |
 
 ## 5. 协议与错误码
 

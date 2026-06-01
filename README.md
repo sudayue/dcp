@@ -13,6 +13,11 @@ Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
 - Worker: 插件包发现、插件进程管理、任务转发
 - Plugin Process: 独立算法进程，当前提供 Bellhop 插件
 
+### 架构支持
+
+- **x86_64**：完全支持
+- **aarch64 / ARM64**：支持（ZHC 插件预编译库为 ARM64 架构，详见 [docker/README.md](docker/README.md)）
+
 ## 构建方式
 
 项目使用 **third_party** 目录提供预编译依赖进行构建。

@@ -83,7 +83,7 @@ public:
 ```yaml
 plugin_id: bellhop          # → manifest.pluginId
 plugin_version: "2.0.0"     # → manifest.pluginVersion
-protocol_version: 1         # → manifest.protocolVersion
+protocol_version: 2         # → manifest.protocolVersion
 display_name: Bellhop Plugin # → manifest.displayName
 entry: bin/dcp_plugin_bellhop  # → manifest.entry → manifest.entryPath（绝对路径）
 algorithms:                  # → manifest.algorithms
@@ -234,7 +234,7 @@ LoadFromDirectory(pluginRootDir)
 Handshake(runtime, client)
   │
   ├─ 循环轮询（直到超时 kPluginHandshakeTimeoutMs=3000ms）
-  │    ├─ RPC: Handshake(protocol_version=1)
+  │    ├─ RPC: Handshake(protocol_version=2)
   │    │
   │    ├─ 成功时校验：
   │    │    ├─ protocol_version == manifest.protocolVersion
@@ -392,7 +392,7 @@ service PluginRuntimeService {
 
 | 常量 | 值 | 定义位置 | 用途 |
 |------|-----|----------|------|
-| `kPluginProtocolVersion` | 1 | `PluginConstants.h` | Worker 与插件的协议版本，变更需双方同步 |
+| `kPluginProtocolVersion` | 2 | `PluginConstants.h` | Worker 与插件的协议版本，变更需双方同步 |
 | `kPluginHandshakeTimeoutMs` | 3000 | `PluginRuntimeManager.cpp` | Handshake 轮询超时 |
 | `kPluginConnectTimeoutMs` | 500 | `PluginRuntimeManager.cpp` | brpc Channel 连接超时 |
 | `kPluginRpcTimeoutMs` | 1000 | `PluginRuntimeManager.cpp` | brpc RPC 默认超时 |
@@ -422,18 +422,21 @@ service PluginRuntimeService {
 完整示例见 Bellhop：[plugins/bellhop/README.md](../../../plugins/bellhop/README.md)，
 开发者指南见 [docs/developer-guide.md](../../../docs/developer-guide.md) §3。
 
-### plugin.yaml 必填字段
+### plugin.yaml 完整字段
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `plugin_id` | string | 全局唯一标识，须与 Handshake 返回一致 |
-| `plugin_version` | string | 版本号，须与 Handshake 返回一致 |
-| `protocol_version` | int | 协议版本，须与 Worker 侧 `kPluginProtocolVersion` 一致 |
-| `display_name` | string | 展示用名称 |
-| `entry` | string | 可执行文件相对路径 |
-| `algorithms` | string[] | 提供的算法名列表，全局不可重复 |
-| `default_timeout_ms` | int | Execute 默认超时（毫秒） |
-| `enabled` | bool | 是否加载（可选，默认 true） |
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `plugin_id` | string | ✓ | 全局唯一标识，须与 Handshake 返回一致 |
+| `plugin_version` | string | ✓ | 版本号，须与 Handshake 返回一致 |
+| `protocol_version` | int | ✓ | 协议版本（当前为 2），须与 Worker 侧 `kPluginProtocolVersion` 一致 |
+| `display_name` | string | ✓ | 展示用名称 |
+| `entry` | string | | 可执行文件相对路径（Model A 使用） |
+| `library` | string | | 动态库文件相对路径（Model B 使用，与 `entry` 二选一） |
+| `algorithms` | string[] | ✓ | 提供的算法名列表，全局不可重复 |
+| `default_timeout_ms` | int | | Execute 默认超时（毫秒），默认 30000 |
+| `num_threads` | int | | 默认计算线程数，入参未指定时使用，默认 1 |
+| `max_result_size_mb` | int | | 结果大小上限（MB），超过则拒绝返回，0 表示不限制，默认 32 |
+| `enabled` | bool | | 是否加载（可选，默认 true） |
 
 ## 依赖关系
 

@@ -10,9 +10,10 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台文�
 | [source-modules.md](source-modules.md) | `src` 源码模块与关键类（不含 algorithm） |
 | [user-guide.md](user-guide.md) | 用户使用指南 |
 | [developer-guide.md](developer-guide.md) | 开发者指南 |
+| [plugin-architecture.md](plugin-architecture.md) | 插件架构说明（两种插件模型） |
+| [plugin-dynamic-api.md](plugin-dynamic-api.md) | 插件动态加载/卸载 REST API |
+| [config-reference.md](config-reference.md) | Master / Worker 配置参考 |
 | [adding-dependencies.md](adding-dependencies.md) | 新增系统库 / 第三方库（Docker + CMake） |
-| [container-workflow.md](container-workflow.md) | 容器镜像、编译、打包、测试推荐流程 |
-| [docker-offline-validation.md](docker-offline-validation.md) | 多架构与离线镜像验收清单 |
 
 ## 历史记录
 
