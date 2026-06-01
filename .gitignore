@@ -40,6 +40,10 @@ src/algorithm/bellhop-ly-main/cs/
 # Optional Bellhop prebuilt drops (DCP_BELLHOP_USE_PREBUILT=ON); do not commit
 plugins/bellhop/prebuilt/
 
+# 外部算法插件（用户自行添加，不作为 DCP 仓库的一部分）
+plugins/Ram_linux_lib_ZHC/
+plugins/Ram_linux_lib_ZHC.zip
+
 # RPC data
 rpc_data/
 
