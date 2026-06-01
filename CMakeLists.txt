@@ -80,15 +80,35 @@ add_subdirectory(sdk/dcp_plugin_sdk)
 add_subdirectory(src)
 
 # 按需构建插件，默认不构建；通过 -DDCP_PLUGIN_DIRECTORIES 指定。
-# 示例: cmake -DDCP_PLUGIN_DIRECTORIES="plugins/bellhop;plugins/Ram_linux_lib_ZHC/dcp_plugin" ..
+#
+# 无需创建 dcp_plugin/CMakeLists.txt — 有 model_info.json 的目录会被自动配置。
+# 构建模式自动检测：有预编译 lib/<algo>.so → 真实模式，无 → 自动 mock。
+# 使用 -DDCP_PLUGIN_USE_MOCK=ON 强制 mock（如 ARM64 库在 x86_64 上开发时）。
+#
+# 示例:
+#   cmake -DDCP_PLUGIN_DIRECTORIES="plugins/demo_model" ..          # 自动 mock（无预编译库）
+#   cmake -DDCP_PLUGIN_DIRECTORIES="plugins/Ram_linux_lib_ZHC" ..   # 真实模式（ARM64）
+#   cmake -DDCP_PLUGIN_DIRECTORIES="plugins/Ram_linux_lib_ZHC" -DDCP_PLUGIN_USE_MOCK=ON ..  # 强制mock
+include(${PROJECT_SOURCE_DIR}/plugins/common/dcp_plugin_helpers.cmake)
+option(DCP_PLUGIN_USE_MOCK "Force mock mode even if prebuilt library exists (e.g. cross-arch dev)" OFF)
+
 set(DCP_PLUGIN_DIRECTORIES "" CACHE STRING
-    "Semicolon-separated plugin directories to build (e.g. plugins/bellhop)")
+    "Semicolon-separated plugin directories to build (e.g. plugins/bellhop;plugins/demo_model)")
 foreach(plugin_dir IN LISTS DCP_PLUGIN_DIRECTORIES)
-    if(EXISTS "${CMAKE_SOURCE_DIR}/${plugin_dir}/CMakeLists.txt")
-        message(STATUS "Building plugin: ${plugin_dir}")
-        add_subdirectory(${plugin_dir})
+    set(plugin_path "${CMAKE_SOURCE_DIR}/${plugin_dir}")
+    # 有 CMakeLists.txt → 传统模式（如 bellhop）
+    if(EXISTS "${plugin_path}/CMakeLists.txt")
+        message(STATUS "Building plugin (traditional): ${plugin_dir}")
+        add_subdirectory("${plugin_path}")
+    # 有 model_info.json → 自动配置（无感扩展，零 DCP 文件）
+    elseif(EXISTS "${plugin_path}/model_info.json")
+        if(DCP_PLUGIN_USE_MOCK)
+            dcp_configure_plugin(ROOT "${plugin_path}" MOCK)
+        else()
+            dcp_configure_plugin(ROOT "${plugin_path}")
+        endif()
     else()
-        message(WARNING "Plugin CMakeLists.txt not found: ${plugin_dir}")
+        message(WARNING "Skipping ${plugin_dir}: no CMakeLists.txt or model_info.json found")
     endif()
 endforeach()
 

@@ -2,28 +2,51 @@
 #
 # 根据 model_info.json 自动生成 plugin.yaml + plugin_info.txt + 构建目标。
 #
-# 用法：
+# 用法（顶层自动发现，推荐）：
 #   include(${PROJECT_SOURCE_DIR}/plugins/common/dcp_plugin_helpers.cmake)
-#   dcp_configure_plugin()           # 真实模式：使用 lib/<algo>.so
-#   dcp_configure_plugin(MOCK)       # mock 模式：从 ../src/<name>_algo.cpp 编译
+#   dcp_configure_plugin(ROOT "${path}" [MOCK])
 #
-# 插件目录结构：
-#   <plugin>/
-#     model_info.json         ← 自描述
+# 用法（传统 per-plugin CMakeLists.txt）：
+#   include(${PROJECT_SOURCE_DIR}/plugins/common/dcp_plugin_helpers.cmake)
+#   dcp_configure_plugin()           # ROOT 自动推导为 CMAKE_CURRENT_SOURCE_DIR/..
+#   dcp_configure_plugin(MOCK)
+#
+# 算法目录结构（无需任何 DCP 文件）：
+#   <name>/
+#     model_info.json         ← 自描述（算法作者提供）
 #     lib/<algo>.so           ← 算法预编译库（真实模式）
-#     src/<algo>.cpp          ← 算法源码（mock 模式，文件名 = name + _algo.cpp）
+#     src/<algo>.cpp          ← 算法源码（mock 模式）
 #     include/<algo>.h        ← 算法头文件
-#     dcp_plugin/             ← DCP 集成目录
 
 function(dcp_configure_plugin)
     set(OPT_USE_MOCK OFF)
-    foreach(arg ${ARGN})
-        if(arg STREQUAL "MOCK")
-            set(OPT_USE_MOCK ON)
-        endif()
-    endforeach()
+    set(OPT_ROOT "")
 
-    get_filename_component(PLUGIN_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+    # 解析命名参数 ROOT 和标志 MOCK
+    set(args "${ARGN}")
+    while(args)
+        list(GET args 0 head)
+        list(REMOVE_AT args 0)
+        if(head STREQUAL "MOCK")
+            set(OPT_USE_MOCK ON)
+        elseif(head STREQUAL "ROOT")
+            list(GET args 0 OPT_ROOT)
+            list(REMOVE_AT args 0)
+            if(OPT_ROOT STREQUAL "MOCK")
+                message(FATAL_ERROR "dcp_configure_plugin: ROOT requires a path argument, "
+                                    "got 'MOCK'. Did you mean: dcp_configure_plugin(MOCK)?")
+            endif()
+        else()
+            message(WARNING "dcp_configure_plugin: ignoring unknown argument '${head}'")
+        endif()
+    endwhile()
+
+    # ROOT 未指定时，兼容传统 per-plugin CMakeLists.txt 模式
+    if(OPT_ROOT STREQUAL "")
+        get_filename_component(OPT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+    endif()
+
+    set(PLUGIN_ROOT "${OPT_ROOT}")
     set(MODEL_JSON "${PLUGIN_ROOT}/model_info.json")
 
     if(NOT EXISTS "${MODEL_JSON}")
@@ -59,6 +82,19 @@ function(dcp_configure_plugin)
 
     # 算法库信息
     string(JSON LIB_NAME GET "${MODEL_JSON_CONTENT}" "dynamic_link_lib_name")
+    set(ALGO_LIB_PATH "${PLUGIN_ROOT}/lib/${LIB_NAME}")
+
+    # --- 确定构建模式 ---
+    # DCP_PLUGIN_USE_MOCK 强制 mock；否则自动检测：有预编译库→真实模式，无→mock
+    set(BUILD_MODE "REAL")
+    if(OPT_USE_MOCK)
+        set(BUILD_MODE "MOCK")
+        message(STATUS "Plugin ${PLUGIN_ID}: forcing MOCK mode (DCP_PLUGIN_USE_MOCK=ON)")
+    elseif(NOT EXISTS "${ALGO_LIB_PATH}")
+        set(BUILD_MODE "MOCK")
+        message(STATUS "Plugin ${PLUGIN_ID}: prebuilt lib not found at ${ALGO_LIB_PATH}, "
+                       "auto-fallback to MOCK mode")
+    endif()
 
     # --- 生成 plugin_info.txt（GenericDylibPlugin 运行时读取） ---
     string(JOIN "," ALGORITHMS_STR ${ALGORITHMS})
@@ -74,7 +110,7 @@ algorithms=${ALGORITHMS_STR}
 "# Auto-generated from model_info.json by dcp_configure_plugin().
 plugin_id: ${PLUGIN_ID}
 plugin_version: \"${PLUGIN_VERSION}\"
-protocol_version: 2
+protocol_version: 2  # 与 PluginConstants.h::kPluginProtocolVersion 保持同步
 display_name: ${DISPLAY_NAME}
 library: lib/libdcp_${PLUGIN_ID}_plugin.so
 algorithms:
@@ -90,25 +126,21 @@ enabled: true
 ")
     file(WRITE "${PROJECT_BINARY_DIR}/plugins/${PLUGIN_ID}/plugin.yaml" "${YAML_CONTENT}")
 
-    # --- IMPORTED 算法库目标 ---
+    # --- 算法库目标 ---
     set(ALGO_TARGET "${PLUGIN_ID}_core")
 
-    if(OPT_USE_MOCK)
-        # Mock 模式：从源码编译算法库
-        string(TOLOWER "${PLUGIN_NAME}" NAME_LOWER)
-        string(REGEX REPLACE "[^a-z0-9]+" "_" NAME_LOWER "${NAME_LOWER}")
-        set(MOCK_SRC "${PLUGIN_ROOT}/src/${NAME_LOWER}_algo.cpp")
-        if(NOT EXISTS "${MOCK_SRC}")
-            # 尝试其他命名：demo_algo.cpp 等
-            file(GLOB MOCK_CANDIDATES "${PLUGIN_ROOT}/src/*_algo.cpp")
-            list(LENGTH MOCK_CANDIDATES MOCK_COUNT)
-            if(MOCK_COUNT GREATER 0)
-                list(GET MOCK_CANDIDATES 0 MOCK_SRC)
-            endif()
+    if(BUILD_MODE STREQUAL "MOCK")
+        # Mock 模式：从 src/*_algo.cpp 编译算法库
+        file(GLOB MOCK_CANDIDATES "${PLUGIN_ROOT}/src/*_algo.cpp")
+        list(LENGTH MOCK_CANDIDATES MOCK_COUNT)
+        if(MOCK_COUNT EQUAL 0)
+            message(FATAL_ERROR "Mock source not found in ${PLUGIN_ROOT}/src/. "
+                                "Expected a file matching *_algo.cpp")
         endif()
-
-        if(NOT EXISTS "${MOCK_SRC}")
-            message(FATAL_ERROR "Mock source not found. Expected: ${MOCK_SRC}")
+        list(GET MOCK_CANDIDATES 0 MOCK_SRC)
+        if(MOCK_COUNT GREATER 1)
+            message(WARNING "Multiple mock sources found in ${PLUGIN_ROOT}/src/, "
+                            "using ${MOCK_SRC}")
         endif()
 
         add_library(${ALGO_TARGET} SHARED ${MOCK_SRC})
@@ -142,9 +174,8 @@ enabled: true
         message(STATUS "Plugin configured: ${PLUGIN_ID} (algorithms: ${ALGORITHMS}) [MOCK]")
     else()
         # 真实模式：IMPORTED 预编译 .so
-        set(ALGO_LIB_PATH "${PLUGIN_ROOT}/lib/${LIB_NAME}")
         if(NOT EXISTS "${ALGO_LIB_PATH}")
-            message(WARNING "Algorithm library not found: ${ALGO_LIB_PATH}")
+            message(FATAL_ERROR "Algorithm library not found: ${ALGO_LIB_PATH}")
         endif()
 
         add_library(${ALGO_TARGET} SHARED IMPORTED GLOBAL)
