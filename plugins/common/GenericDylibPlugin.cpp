@@ -1,0 +1,250 @@
+/**
+ * @file GenericDylibPlugin.cpp
+ * @brief 通用动态库插件 — 根据 model_info.json 自举，dlopen/dlsym 算法 .so
+ *
+ * 新插件接入：
+ *   1. 创建目录，放入 model_info.json + lib/<算法>.so + include/<算法>.h
+ *   2. dcp_plugin/CMakeLists.txt：
+ *        include(.../dcp_plugin_helpers.cmake)
+ *        dcp_configure_plugin()          # 真实模式
+ *        dcp_configure_plugin(MOCK)      # mock 模式（x86_64 开发测试）
+ *   3. cmake -DDCP_PLUGIN_DIRECTORIES="plugins/<name>/dcp_plugin" ..
+ *
+ * 运行时流程：
+ *   构造 → 读 plugin_info.txt → 填充 PluginManifest
+ *   Initialize → dlopen 算法 .so → dlsym 入口函数（函数名从 model_info.json 读取）
+ *   Execute → 调用入口函数(input_json) → output_json
+ *   析构 → dlclose
+ */
+
+#include "GenericDylibPlugin.h"
+
+#include <dlfcn.h>
+
+#include <fstream>
+#include <iostream>
+#include <sstream>
+
+#include <nlohmann/json.hpp>
+
+#include "plugin/PluginConstants.h"
+
+namespace dcp {
+namespace {
+
+// 读取文件内容
+std::string ReadFile(const std::string& path) {
+    std::ifstream ifs(path);
+    if (!ifs.is_open()) return {};
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    return oss.str();
+}
+
+// 解析 plugin_info.txt（CMake 生成的简单 key=value 文件）
+// 格式: plugin_id=demo_model
+//       algorithms=demo_model-tl
+void ParsePluginInfo(const std::string& text, PluginManifest& m) {
+    std::istringstream iss(text);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = line.substr(0, eq);
+        std::string value = line.substr(eq + 1);
+        if (key == "plugin_id") {
+            m.pluginId = value;
+        } else if (key == "algorithms") {
+            // 逗号分隔
+            size_t start = 0;
+            while (start < value.size()) {
+                auto comma = value.find(',', start);
+                m.algorithms.push_back(value.substr(start, comma - start));
+                start = (comma == std::string::npos) ? value.size() : comma + 1;
+            }
+        }
+    }
+}
+
+}  // namespace
+
+// ===== GenericDylibPlugin 实现 =====
+
+GenericDylibPlugin::GenericDylibPlugin(const std::string& pluginBaseDir)
+    : m_pluginBaseDir(pluginBaseDir) {
+    // 从 CMake 生成的 plugin_info.txt 读取 pluginId / algorithms
+    std::string infoText = ReadFile(pluginBaseDir + "/plugin_info.txt");
+    if (!infoText.empty()) {
+        ParsePluginInfo(infoText, m_manifest);
+    }
+
+    // 从 model_info.json 补充算法库信息
+    std::string json = ReadFile(pluginBaseDir + "/model_info.json");
+    if (!json.empty()) {
+        try {
+            auto j = nlohmann::json::parse(json);
+
+            // 基本字段
+            if (m_manifest.pluginId.empty()) {
+                m_manifest.pluginId = j.value("name", "unknown");
+            }
+            std::string version = j.value("version", "1.0");
+            if (!version.empty() && (version[0] == 'V' || version[0] == 'v')) {
+                version = version.substr(1);
+            }
+            m_manifest.pluginVersion = version;
+
+            m_manifest.displayName = j.value("institution", j.value("name", "unknown"));
+
+            // 算法库文件名
+            m_manifest.library = j.value("dynamic_link_lib_name", "");
+
+            // function 数组 → algorithms（仅在 plugin_info.txt 未设置时使用）
+            if (m_manifest.algorithms.empty() && j.contains("function") && j["function"].is_array()) {
+                for (const auto& func : j["function"]) {
+                    std::string f = func.get<std::string>();
+                    auto pos = f.rfind('_');
+                    std::string suffix = (pos != std::string::npos) ? f.substr(pos + 1) : f;
+                    for (auto& c : suffix) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                    m_manifest.algorithms.push_back(m_manifest.pluginId + "-" + suffix);
+                }
+            }
+            if (m_manifest.algorithms.empty()) {
+                m_manifest.algorithms.push_back(m_manifest.pluginId);
+            }
+        } catch (const std::exception& e) {
+            std::cerr << "[GenericDylibPlugin] JSON parse error: " << e.what() << std::endl;
+        }
+    }
+
+    m_manifest.pluginBaseDir = pluginBaseDir;
+    m_manifest.protocolVersion = kPluginProtocolVersion;
+    m_manifest.enabled = true;
+    m_manifest.defaultTimeoutMs = 120000;
+    m_manifest.numThreads = 4;
+    m_manifest.maxResultSizeMb = 0;
+}
+
+GenericDylibPlugin::~GenericDylibPlugin() {
+    if (m_dlHandle) {
+        dlclose(m_dlHandle);
+        m_dlHandle = nullptr;
+    }
+}
+
+const PluginManifest& GenericDylibPlugin::GetManifest() const {
+    return m_manifest;
+}
+
+int GenericDylibPlugin::Initialize() {
+    if (m_initialized) return kPluginErrorOk;
+
+    // dlopen 算法库
+    std::string libPath = m_pluginBaseDir + "/lib/" + m_manifest.library;
+    m_dlHandle = dlopen(libPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!m_dlHandle) {
+        std::cerr << "[GenericDylibPlugin] dlopen failed: " << libPath
+                  << " (" << dlerror() << ")" << std::endl;
+        return kPluginErrorAlgorithmRuntime;
+    }
+
+    // dlsym 算法入口函数
+    std::string funcName;
+    std::string json = ReadFile(m_pluginBaseDir + "/model_info.json");
+    if (!json.empty()) {
+        try {
+            funcName = nlohmann::json::parse(json).value("calc_function_name", "");
+        } catch (...) {}
+    }
+    if (funcName.empty()) {
+        std::cerr << "[GenericDylibPlugin] calc_function_name not found" << std::endl;
+        dlclose(m_dlHandle);
+        m_dlHandle = nullptr;
+        return kPluginErrorAlgorithmRuntime;
+    }
+
+    m_calcFunc = reinterpret_cast<CalcFunc>(dlsym(m_dlHandle, funcName.c_str()));
+    if (!m_calcFunc) {
+        std::cerr << "[GenericDylibPlugin] dlsym failed: " << funcName
+                  << " (" << dlerror() << ")" << std::endl;
+        dlclose(m_dlHandle);
+        m_dlHandle = nullptr;
+        return kPluginErrorAlgorithmRuntime;
+    }
+
+    m_initialized = true;
+    return kPluginErrorOk;
+}
+
+int GenericDylibPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* result) {
+    if (!result) return kPluginErrorBusinessError;
+    if (!m_initialized || !m_calcFunc) {
+        result->code = kPluginErrorAlgorithmRuntime;
+        result->message = "plugin not initialized";
+        return kPluginErrorAlgorithmRuntime;
+    }
+
+    // 校验算法名
+    bool algoValid = false;
+    for (const auto& algo : m_manifest.algorithms) {
+        if (algo == ctx.algorithm) { algoValid = true; break; }
+    }
+    if (!algoValid) {
+        result->code = kPluginErrorUnknownAlgorithm;
+        result->message = "unknown algorithm: " + ctx.algorithm;
+        return kPluginErrorUnknownAlgorithm;
+    }
+
+    if (ctx.payloadJson.empty()) {
+        result->code = kPluginErrorMissingParam;
+        result->message = "payload_json is required";
+        return kPluginErrorMissingParam;
+    }
+
+    std::string output;
+    try {
+        int rc = m_calcFunc(ctx.payloadJson, output);
+        if (rc != 0) {
+            result->code = kPluginErrorAlgorithmRuntime;
+            result->message = "algorithm returned error code " + std::to_string(rc);
+            return kPluginErrorAlgorithmRuntime;
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "[GenericDylibPlugin] computation failed: " << e.what() << std::endl;
+        result->code = kPluginErrorAlgorithmRuntime;
+        result->message = std::string("computation failed: ") + e.what();
+        return kPluginErrorAlgorithmRuntime;
+    } catch (...) {
+        std::cerr << "[GenericDylibPlugin] computation failed: unknown exception" << std::endl;
+        result->code = kPluginErrorAlgorithmRuntime;
+        result->message = "computation failed: unknown exception";
+        return kPluginErrorAlgorithmRuntime;
+    }
+
+    result->code = kPluginErrorOk;
+    result->message = "ok";
+    result->result = std::move(output);
+    return kPluginErrorOk;
+}
+
+bool GenericDylibPlugin::IsHealthy() const {
+    return m_initialized && m_calcFunc != nullptr;
+}
+
+}  // namespace dcp
+
+// ===== C ABI 工厂 =====
+
+extern "C" {
+
+dcp::IPlugin* DCPCreatePlugin(const dcp::PluginManifest* manifest) {
+    if (!manifest || manifest->pluginBaseDir.empty()) return nullptr;
+    return new dcp::GenericDylibPlugin(manifest->pluginBaseDir);
+}
+
+void DCPDestroyPlugin(dcp::IPlugin* plugin) {
+    delete plugin;
+}
+
+}  // extern "C"
