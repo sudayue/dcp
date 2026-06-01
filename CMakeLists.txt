@@ -76,9 +76,6 @@ message(STATUS "DCP_TARGET_ARCH=${DCP_TARGET_ARCH}")
 # Plugin SDK — header-only target (dcp::plugin_sdk), available before anything else.
 add_subdirectory(sdk/dcp_plugin_sdk)
 
-# 通用插件 wrapper .so — 所有运行时加载的插件共用
-add_subdirectory(plugins/common)
-
 # 业务代码按模块拆分在 src 子目录下管理。
 add_subdirectory(src)
 
@@ -92,7 +89,7 @@ add_subdirectory(src)
 #   cmake -DDCP_PLUGIN_DIRECTORIES="plugins/demo_model" ..          # 自动 mock（无预编译库）
 #   cmake -DDCP_PLUGIN_DIRECTORIES="plugins/Ram_linux_lib_ZHC" ..   # 真实模式（ARM64）
 #   cmake -DDCP_PLUGIN_DIRECTORIES="plugins/Ram_linux_lib_ZHC" -DDCP_PLUGIN_USE_MOCK=ON ..  # 强制mock
-include(${PROJECT_SOURCE_DIR}/plugins/common/dcp_plugin_helpers.cmake)
+include(${PROJECT_SOURCE_DIR}/cmake/dcp_plugin_helpers.cmake)
 option(DCP_PLUGIN_USE_MOCK "Force mock mode even if prebuilt library exists (e.g. cross-arch dev)" OFF)
 
 set(DCP_PLUGIN_DIRECTORIES "" CACHE STRING
