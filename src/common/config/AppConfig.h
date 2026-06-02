@@ -3,11 +3,11 @@
  * @brief 统一应用配置结构体
  *
  * 为 Master / Worker / Standalone 三种进程模式提供类型安全的配置结构体，
- * 支持从 YAML 文件反序列化，命令行 gflags 可覆盖。
+ * 支持从 YAML 文件反序列化。
  *
  * @section config_priority 配置优先级
  *
- * 命令行 gflags > YAML 配置文件 > 结构体默认值
+ * YAML 配置文件 > 结构体默认值
  */
 
 #ifndef DCP_COMMON_CONFIG_APP_CONFIG_H
@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace dcp {
 
@@ -35,7 +36,6 @@ struct MasterConfig {
     std::string workersList = "./config/workers.list";
     ChannelConfig channel;
     int calculateTimeoutMs = 120000;
-    // 默认值 100 须与 MasterServiceImpl.cpp::FLAGS_max_completed_jobs 保持一致
     int maxCompletedJobs = 100;
 };
 
@@ -57,7 +57,8 @@ struct WorkerConfig {
  */
 struct StandaloneConfig {
     int port = 8710;
-    int maxCompletedJobs = 100;  ///< 已完成作业最大缓存数（0=不限）
+    std::string pluginDir = "./plugins";  ///< 插件包目录
+    int maxCompletedJobs = 100;           ///< 已完成作业最大缓存数（0=不限）
 };
 
 /**
@@ -86,6 +87,26 @@ struct AppConfig {
      */
     bool LoadFromFile(const std::string& path);
 };
+
+/**
+ * @brief 从命令行参数中解析 --config=<path> 的值
+ *
+ * 用于替代 gflags 的 --config 标志解析。仅处理 --config=value 格式。
+ *
+ * @param argc 参数个数
+ * @param argv 参数数组
+ * @param defaultPath 未指定时的默认路径
+ * @return YAML 配置文件路径
+ */
+inline std::string ParseConfigPath(int argc, char* argv[],
+                                   const std::string& defaultPath = "config/dcp.yaml") {
+    for (int i = 1; i < argc; ++i) {
+        std::string_view arg(argv[i]);
+        if (arg.size() >= 9 && arg.compare(0, 9, "--config=") == 0)
+            return std::string(arg.substr(9));
+    }
+    return defaultPath;
+}
 
 }  // namespace dcp
 

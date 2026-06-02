@@ -18,8 +18,6 @@
 
 #include "MasterApp.h"
 
-#include <gflags/gflags.h>
-
 #include "utils/log.h"
 
 namespace dcp {
@@ -27,8 +25,8 @@ namespace dcp {
 /**
  * @brief 构造函数
  */
-MasterApp::MasterApp(int port)
-    : m_port(port)
+MasterApp::MasterApp(const MasterAppOptions& opts)
+    : m_opts(opts)
     , m_masterServiceImpl(std::make_unique<MasterServiceImpl>()) {}
 
 /**
@@ -63,7 +61,7 @@ bool MasterApp::Start() {
     }
 
     // 初始化 MasterServiceImpl（JobRuntime + dispatch Channel），失败则中止启动
-    if (!m_masterServiceImpl->Init()) {
+    if (!m_masterServiceImpl->Init(m_opts.masterConfig)) {
         ERRLOG("MasterServiceImpl init failed (check workers_list and config dir)");
         return false;
     }
@@ -80,8 +78,8 @@ bool MasterApp::Start() {
     options.idle_timeout_sec = 60;  // 空闲连接超时 60 秒
 
     // 启动服务器
-    if (m_server->Start(m_port, &options) != 0) {
-        ERRLOG("Server start failed (port %d may be in use)", static_cast<int>(m_port));
+    if (m_server->Start(m_opts.port, &options) != 0) {
+        ERRLOG("Server start failed (port %d may be in use)", static_cast<int>(m_opts.port));
         return false;
     }
 

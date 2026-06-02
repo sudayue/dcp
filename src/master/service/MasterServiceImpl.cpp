@@ -13,7 +13,6 @@
 #include <fstream>
 #include <memory>
 
-#include <gflags/gflags.h>
 #include <bthread/bthread.h>
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
@@ -127,16 +126,6 @@ private:
 
 }  // namespace
 
-// ==================== gflags ====================
-
-DEFINE_string(workers_list, "./config/workers.list", "Path to workers list file");
-DEFINE_int32(channel_connect_timeout_ms, 3000, "Dispatch channel connect timeout (ms)");
-DEFINE_int32(channel_timeout_ms, 120000, "Dispatch channel RPC timeout (ms)");
-DEFINE_int32(channel_max_retry, 3, "Dispatch channel max retry count");
-DEFINE_int32(calculate_timeout_ms, 120000, "Calculate sync wait timeout (ms)");
-// 默认值 100 须与 AppConfig.h::MasterConfig::maxCompletedJobs 保持一致
-DEFINE_int32(max_completed_jobs, 100, "Maximum completed jobs to keep in memory (0=unlimited)");
-
 // ==================== 构造/析构 ====================
 
 MasterServiceImpl::MasterServiceImpl()
@@ -150,10 +139,6 @@ void MasterServiceImpl::SetExecutor(std::unique_ptr<JobExecutor> executor) {
 
 void MasterServiceImpl::SetMaxCompletedJobs(size_t maxJobs) {
     m_jobRuntime->SetMaxCompletedJobs(maxJobs);
-}
-
-bool MasterServiceImpl::Init() {
-    return Init(FLAGS_workers_list);
 }
 
 bool MasterServiceImpl::EnsureWorkerListFile(const std::string& workerListPath) {
@@ -177,20 +162,22 @@ bool MasterServiceImpl::EnsureWorkerListFile(const std::string& workerListPath) 
     return true;
 }
 
-bool MasterServiceImpl::Init(const std::string& workerListPath) {
-    if (!EnsureWorkerListFile(workerListPath)) {
+bool MasterServiceImpl::Init(const MasterInitConfig& config) {
+    if (!EnsureWorkerListFile(config.workersList)) {
         return false;
     }
 
-    m_workerRegistry = std::make_unique<WorkerRegistry>(workerListPath);
+    m_calculateTimeoutMs = config.calculateTimeoutMs;
+
+    m_workerRegistry = std::make_unique<WorkerRegistry>(config.workersList);
     m_channelManager = std::make_unique<DispatchChannelManager>(
         DispatchChannelOptions{
-            FLAGS_channel_connect_timeout_ms,
-            FLAGS_channel_timeout_ms,
-            FLAGS_channel_max_retry
+            config.channel.connectTimeoutMs,
+            config.channel.timeoutMs,
+            config.channel.maxRetry
         }, m_workerRegistry.get());
 
-    m_jobRuntime->SetMaxCompletedJobs(static_cast<size_t>(FLAGS_max_completed_jobs));
+    m_jobRuntime->SetMaxCompletedJobs(static_cast<size_t>(config.maxCompletedJobs));
 
     // 根据是否已注入 executor 判断运行模式。
     // Standalone 模式必须在 Init() 之前调用 SetExecutor()，分布式模式在 Init() 内部创建 executor。
@@ -200,7 +187,7 @@ bool MasterServiceImpl::Init(const std::string& workerListPath) {
         return true;
     }
 
-    if (!m_channelManager->InitDefaultChannel(workerListPath, "rr")) {
+    if (!m_channelManager->InitDefaultChannel(config.workersList, "rr")) {
         ERRLOG("Failed to initialize dispatch channel");
         return false;
     }
@@ -414,7 +401,7 @@ void MasterServiceImpl::Calculate(
         static_cast<int64_t>(m_jobRuntime->GetJobCount()) -
         static_cast<int64_t>(m_jobRuntime->GetCompletedJobCount()));
 
-    bool completed = syncResult->Wait(FLAGS_calculate_timeout_ms);
+    bool completed = syncResult->Wait(m_calculateTimeoutMs);
 
     if (!completed) {
         response->set_code(static_cast<int>(ErrorCode::kTimeout));

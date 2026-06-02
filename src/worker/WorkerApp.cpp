@@ -14,15 +14,11 @@
 
 #include "WorkerApp.h"
 
-#include <gflags/gflags.h>
 #include <brpc/server.h>
 
 #include "plugin/PluginUtils.h"
 #include "scheduler.pb.h"
 #include "utils/log.h"
-
-/// 最大并发作业数，默认 4
-DEFINE_int32(max_concurrency, 4, "Max concurrent jobs");
 
 namespace dcp {
 
@@ -35,6 +31,7 @@ WorkerApp::WorkerApp(const Options& options)
       m_pluginDir(options.pluginDir),
       m_pluginZipDir(options.pluginZipDir),
       m_genericPluginPath(options.genericPluginPath),
+      m_maxConcurrency(options.maxConcurrency),
       m_pluginRuntime(),
       m_schedulerClient(),
       m_rpcServer(),
@@ -87,7 +84,7 @@ bool WorkerApp::Start() {
         return false;
     }
 
-    const int maxConcurrency = FLAGS_max_concurrency > 0 ? FLAGS_max_concurrency : 4;
+    const int maxConcurrency = m_maxConcurrency > 0 ? m_maxConcurrency : 4;
 
     m_rpcServer.reset(new brpc::Server());
     m_workerService.reset(new WorkerServiceImpl(&m_pluginRuntime));

@@ -19,7 +19,7 @@ target_link_libraries(dcp_standalone_core
     PUBLIC
         dcp_common
         dcp_master_core
-        dcp::gflags
+        
 )
 
 target_compile_options(dcp_standalone_core PRIVATE -Wno-error)
@@ -37,5 +37,5 @@ target_include_directories(dcp_standalone
 target_link_libraries(dcp_standalone
     PRIVATE
         dcp_standalone_core
-        dcp::gflags
+        
 )

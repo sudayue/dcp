@@ -38,7 +38,7 @@ std::string GetTestWorkersListPath() {
 
 TEST(WorkerExecutionTest, WorkerCanRegister) {
     MasterServiceImpl master;
-    ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
+    MasterInitConfig cfg; cfg.workersList = GetTestWorkersListPath(); ASSERT_TRUE(master.Init(cfg));
 
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_execution_test";
@@ -58,7 +58,7 @@ TEST(WorkerExecutionTest, WorkerCanRegister) {
 
 TEST(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
     MasterServiceImpl master;
-    ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
+    MasterInitConfig cfg; cfg.workersList = GetTestWorkersListPath(); ASSERT_TRUE(master.Init(cfg));
 
     dcp::v1::JobResponse submitResponse;
     master.SubmitJob("bellhop-tl", kWorkerExecTestPayload, &submitResponse);
@@ -74,7 +74,7 @@ TEST(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
 
 TEST(WorkerExecutionTest, JobStartsWithRunningStatus) {
     MasterServiceImpl master;
-    ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
+    MasterInitConfig cfg; cfg.workersList = GetTestWorkersListPath(); ASSERT_TRUE(master.Init(cfg));
 
     dcp::v1::JobResponse submitResponse;
     master.SubmitJob("bellhop-tl", kWorkerExecTestPayload, &submitResponse);
@@ -91,7 +91,7 @@ TEST(WorkerExecutionTest, JobStartsWithRunningStatus) {
 
 TEST(WorkerExecutionTest, WorkerRegisterTwice) {
     MasterServiceImpl master;
-    ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
+    MasterInitConfig cfg; cfg.workersList = GetTestWorkersListPath(); ASSERT_TRUE(master.Init(cfg));
 
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_register_twice";
@@ -114,7 +114,7 @@ TEST(WorkerExecutionTest, WorkerRegisterTwice) {
 TEST(WorkerExecutionTest, WorkerConcurrencyTracking) {
     // 并发控制已由 brpc ServerOptions.max_concurrency 实现
     MasterServiceImpl master;
-    ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
+    MasterInitConfig cfg; cfg.workersList = GetTestWorkersListPath(); ASSERT_TRUE(master.Init(cfg));
 
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_concurrency";

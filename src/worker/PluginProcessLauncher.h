@@ -2,8 +2,8 @@
  * @file PluginProcessLauncher.h
  * @brief 插件进程拉起与回收辅助
  *
- * Launch 使用 posix_spawn 启动 entryPath，并固定传入
- * --listen_endpoint=localhost:0、--startup_notify_fd=<管道写端>。
+ * Launch 使用 posix_spawn 启动 entryPath，并固定传入位置参数：
+ * argv[1]=listen_endpoint, argv[2]=startup_notify_fd, argv[3]=manifest_path, argv[4+]=extraArgs。
  * 插件进程须在就绪后将实际监听地址（如 127.0.0.1:port）加换行写入该 fd，
  * 与本端 WaitForStartupMessage 读协议一致。
  */
@@ -24,7 +24,7 @@ struct LaunchOptions {
     std::string entryPath;               ///< 可执行文件绝对路径
     std::string pluginBaseDir;           ///< 插件包根目录（传递 --manifest_path 给子进程）
     int startupTimeoutMs = 3000;         ///< 等待首行 endpoint 的超时（毫秒）
-    std::vector<std::string> extraArgs;  ///< 额外命令行参数（如 --library=xxx）
+    std::vector<std::string> extraArgs;  ///< 额外位置参数（如 library 路径）
 
     /// 便捷工厂：设置 entryPath 和 pluginBaseDir，其余字段使用默认值
     static LaunchOptions ForEntry(std::string entry, std::string baseDir) {

@@ -44,7 +44,7 @@ std::string GetTestWorkersListPath() {
 
 TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
     MasterServiceImpl master;
-    ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
+    MasterInitConfig cfg; cfg.workersList = GetTestWorkersListPath(); ASSERT_TRUE(master.Init(cfg));
 
     dcp::v1::JobResponse submitResponse;
     master.SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResponse);
@@ -67,7 +67,7 @@ TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
 
 TEST(SchedulerWorkflowTest, MultipleWorkers_JobDispatch) {
     MasterServiceImpl master;
-    ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
+    MasterInitConfig cfg; cfg.workersList = GetTestWorkersListPath(); ASSERT_TRUE(master.Init(cfg));
 
     dcp::v1::JobResponse submitResponse;
     master.SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResponse);
@@ -97,7 +97,7 @@ TEST(SchedulerWorkflowTest, MultipleWorkers_JobDispatch) {
 
 TEST(SchedulerWorkflowTest, WorkerOffline_JobRemainsRunning) {
     MasterServiceImpl master;
-    ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
+    MasterInitConfig cfg; cfg.workersList = GetTestWorkersListPath(); ASSERT_TRUE(master.Init(cfg));
 
     dcp::v1::JobResponse submitResponse;
     master.SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResponse);
@@ -122,7 +122,7 @@ TEST(SchedulerWorkflowTest, WorkerOffline_JobRemainsRunning) {
 
 TEST(SchedulerWorkflowTest, Concurrent_WorkerRegistration) {
     MasterServiceImpl master;
-    ASSERT_TRUE(master.Init(GetTestWorkersListPath()));
+    MasterInitConfig cfg; cfg.workersList = GetTestWorkersListPath(); ASSERT_TRUE(master.Init(cfg));
 
     for (int i = 0; i < 5; ++i) {
         dcp::v1::RegisterWorkerRequest request;

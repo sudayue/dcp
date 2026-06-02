@@ -17,7 +17,7 @@ target_include_directories(dcp_worker_core
 )
 
 # bellhop_core 不直接链接到 worker，算法执行通过独立插件进程完成。
-target_link_libraries(dcp_worker_core PUBLIC dcp_common dcp::gflags)
+target_link_libraries(dcp_worker_core PUBLIC dcp_common)
 
 target_compile_options(dcp_worker_core PRIVATE -Wno-error)
 
@@ -31,4 +31,4 @@ target_include_directories(dcp_worker
         ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-target_link_libraries(dcp_worker PRIVATE dcp_worker_core dcp::gflags)
+target_link_libraries(dcp_worker PRIVATE dcp_worker_core)

@@ -39,7 +39,6 @@ TEST_F(ConfigLoaderTest, LoadFullConfig) {
     std::string yaml = R"(
 master:
   port: 9000
-  workers_list: "/etc/dcp/workers.list"
   channel:
     connect_timeout_ms: 5000
     timeout_ms: 60000
@@ -63,9 +62,8 @@ logging:
     AppConfig config;
     ASSERT_TRUE(LoadAppConfig(path, &config));
 
-    // Master
+    // Master（workersList 由安装结构固定，使用默认值 "./config/workers.list"，不从 YAML 解析）
     EXPECT_EQ(config.master.port, 9000);
-    EXPECT_EQ(config.master.workersList, "/etc/dcp/workers.list");
     EXPECT_EQ(config.master.channel.connectTimeoutMs, 5000);
     EXPECT_EQ(config.master.channel.timeoutMs, 60000);
     EXPECT_EQ(config.master.channel.maxRetry, 5);

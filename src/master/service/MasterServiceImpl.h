@@ -14,6 +14,7 @@
 #include <memory>
 #include <string>
 
+#include "config/AppConfig.h"
 #include "MasterHttp.pb.h"
 #include "plugin/PluginRuntime.h"
 #include "runtime/JobRuntime.h"
@@ -30,6 +31,19 @@ extern const char* kRestfulMapping;
 enum class RunMode {
     kStandalone,
     kDistributed
+};
+
+/**
+ * @brief Master 服务初始化配置
+ *
+ * 替代原 gflags（--workers_list / --channel_* / --calculate_timeout_ms / --max_completed_jobs），
+ * 由 main() 从 YAML 加载后传入。
+ */
+struct MasterInitConfig {
+    std::string workersList = "./config/workers.list";
+    ChannelConfig channel;          // connectTimeoutMs=3000, timeoutMs=120000, maxRetry=3
+    int calculateTimeoutMs = 120000;
+    int maxCompletedJobs = 100;
 };
 
 class MasterServiceImpl : public dcp::v1::MasterHttpService {
@@ -53,7 +67,6 @@ public:
      * @brief 设置已完成作业最大缓存数
      *
      * 超出时自动淘汰最老的已完成作业。0 表示不限制。
-     * 必须在 Init() 之后调用（Init 会从 gflag 设置默认值）。
      *
      * @param maxJobs 最大缓存数
      */
@@ -62,8 +75,13 @@ public:
     bool IsLocalMode() const { return m_runMode == RunMode::kStandalone; }
     RunMode GetRunMode() const { return m_runMode; }
 
-    bool Init();
-    bool Init(const std::string& workerListPath);
+    /**
+     * @brief 初始化 Master 服务
+     *
+     * @param config 初始化配置（workersList、channel、超时等）
+     * @return true 初始化成功，false 失败
+     */
+    bool Init(const MasterInitConfig& config);
 
     // ========== 作业管理（同时支持 HTTP 和 RPC）==========
 
@@ -180,6 +198,7 @@ private:
     std::unique_ptr<JobDispatcher> m_jobDispatcher;
     std::unique_ptr<DispatchChannelManager> m_channelManager;
     RunMode m_runMode = RunMode::kDistributed;
+    int m_calculateTimeoutMs = 120000;  ///< 同步计算超时（毫秒）
 
     // 插件管理
     PluginRuntime* m_pluginRuntime = nullptr;

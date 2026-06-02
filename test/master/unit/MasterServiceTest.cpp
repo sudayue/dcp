@@ -16,7 +16,6 @@
 
 #include <brpc/callback.h>
 #include <filesystem>
-#include <gflags/gflags.h>
 #include <thread>
 #include <vector>
 
@@ -39,10 +38,12 @@ class MasterServiceTestFixture : public ::testing::Test {
 protected:
     void SetUp() override {
         // 设置短超时：测试环境无真实 Worker，避免 RPC 重试挂死
-        google::SetCommandLineOption("channel_timeout_ms", "500");
-        google::SetCommandLineOption("channel_connect_timeout_ms", "200");
-        google::SetCommandLineOption("channel_max_retry", "0");
-        ASSERT_TRUE(master_.Init(GetTestWorkersListPath()));
+        MasterInitConfig cfg;
+        cfg.workersList = GetTestWorkersListPath();
+        cfg.channel.connectTimeoutMs = 200;
+        cfg.channel.timeoutMs = 500;
+        cfg.channel.maxRetry = 0;
+        ASSERT_TRUE(master_.Init(cfg));
     }
     MasterServiceImpl master_;
 };
@@ -157,7 +158,9 @@ TEST_F(MasterServiceTestFixture, MultipleWorkers) {
 
 TEST(MasterServiceTest, Init_ReturnsFalseOnInvalidPath) {
     MasterServiceImpl master;
-    EXPECT_FALSE(master.Init("/nonexistent/path/workers.list"));
+    MasterInitConfig cfg;
+    cfg.workersList = "/nonexistent/path/workers.list";
+    EXPECT_FALSE(master.Init(cfg));
 }
 
 }  // namespace dcp

@@ -26,7 +26,7 @@ target_link_libraries(dcp_standalone_integration_test PRIVATE
     bellhop_core
     GTest::gtest
     GTest::gtest_main
-    dcp::gflags
+    
 )
 
 add_test(NAME dcp_standalone_integration_test COMMAND dcp_standalone_integration_test)
@@ -57,7 +57,7 @@ target_link_libraries(dcp_standalone_e2e_test PRIVATE
     bellhop_core
     GTest::gtest
     GTest::gtest_main
-    dcp::gflags
+    
     dcp::brpc
 )
 
@@ -89,7 +89,7 @@ target_link_libraries(dcp_standalone_system_test PRIVATE
     bellhop_core
     GTest::gtest
     GTest::gtest_main
-    dcp::gflags
+    
 )
 
 add_test(NAME dcp_standalone_system_test COMMAND dcp_standalone_system_test)

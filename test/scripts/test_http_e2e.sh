@@ -217,18 +217,45 @@ wait_http_ready() {
     return 1
 }
 
+generate_test_config() {
+    local config_file="${RUNTIME_ROOT}/dcp.yaml"
+
+    cat > "${config_file}" <<YAML
+# DCP 端到端测试配置（自动生成）
+# 路径类配置（workers_list、plugin_dir 等）由安装结构固定，不在此配置。
+master:
+  port: ${MASTER_PORT}
+  channel:
+    connect_timeout_ms: 3000
+    timeout_ms: 120000
+    max_retry: 3
+  calculate_timeout_ms: 120000
+  max_completed_jobs: 100
+
+worker:
+  master_address: "127.0.0.1:${MASTER_PORT}"
+  endpoint: "127.0.0.1:${WORKER_PORT}"
+  plugin_dir: "${PLUGIN_DIR}"
+  plugin_host_path: "${PLUGIN_HOST}"
+  max_concurrency: 4
+
+standalone:
+  port: ${MASTER_PORT}
+  max_completed_jobs: 100
+
+logging:
+  level: "INFO"
+  dir: "${RUNTIME_ROOT}/logs"
+YAML
+}
+
 start_master() {
     local master_log="${RUNTIME_ROOT}/master.log"
-    local workers_list="${RUNTIME_ROOT}/workers.list"
-    : > "${workers_list}"
 
     (
         cd "${ROOT_DIR}"
         "${MASTER_BIN}" \
-            --flagfile="${ROOT_DIR}/config/master.conf" \
-            --port="${MASTER_PORT}" \
-            --workers_list="${workers_list}" \
-            --logging_dir="${RUNTIME_ROOT}/logs"
+            --config="${RUNTIME_ROOT}/dcp.yaml"
     ) > "${master_log}" 2>&1 &
     MASTER_PID=$!
 
@@ -245,12 +272,7 @@ start_worker() {
     (
         cd "${ROOT_DIR}"
         "${WORKER_BIN}" \
-            --flagfile="${ROOT_DIR}/config/worker.conf" \
-            --master_endpoint="127.0.0.1:${MASTER_PORT}" \
-            --worker_endpoint="127.0.0.1:${WORKER_PORT}" \
-            --plugin_dir="${PLUGIN_DIR}" \
-            --plugin_host_path="${PLUGIN_HOST}" \
-            --logging_dir="${RUNTIME_ROOT}/logs"
+            --config="${RUNTIME_ROOT}/dcp.yaml"
     ) > "${worker_log}" 2>&1 &
     WORKER_PID=$!
 
@@ -375,6 +397,7 @@ main() {
 
     setup_library_path
     allocate_runtime_root
+    generate_test_config
 
     start_master
     start_worker

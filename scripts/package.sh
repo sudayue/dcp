@@ -181,7 +181,7 @@ package_distributed() {
 
     # --- 配置文件 ---
     echo "--- 配置文件 ---"
-    local -a dist_configs=("master.conf" "worker.conf" "workers.list" "dcp.yaml")
+    local -a dist_configs=("workers.list" "dcp.yaml")
     for cfg in "${dist_configs[@]}"; do
         local src="${ROOT_DIR}/config/${cfg}"
         if [[ -f "${src}" ]]; then
@@ -293,7 +293,7 @@ package_standalone() {
 
     # --- 配置文件 ---
     echo "--- 配置文件 ---"
-    local -a sa_configs=("standalone.conf" "dcp.yaml")
+    local -a sa_configs=("dcp.yaml")
     for cfg in "${sa_configs[@]}"; do
         local src="${ROOT_DIR}/config/${cfg}"
         if [[ -f "${src}" ]]; then

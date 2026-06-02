@@ -356,7 +356,7 @@ bool PluginRuntimeManager::DoLaunchAndHandshake(RuntimeState* runtime) {
     if (runtime->manifest.hasLibrary && !m_pluginHostPath.empty()) {
         launchOpts = PluginProcessLauncher::LaunchOptions::ForEntry(
             m_pluginHostPath, runtime->manifest.pluginBaseDir);
-        launchOpts.extraArgs.push_back("--library=" + runtime->manifest.libraryPath);
+        launchOpts.extraArgs.push_back(runtime->manifest.libraryPath);
     } else if (!runtime->manifest.entryPath.empty()) {
         launchOpts = PluginProcessLauncher::LaunchOptions::ForEntry(
             runtime->manifest.entryPath, runtime->manifest.pluginBaseDir);

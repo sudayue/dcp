@@ -64,7 +64,6 @@ target_link_libraries(dcp_common
         dcp_external_includes
         protobuf::libprotobuf
         dcp::brpc
-        dcp::gflags
         dcp::yaml_cpp
         ${CMAKE_DL_LIBS}
 )

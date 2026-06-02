@@ -49,10 +49,9 @@ namespace dcp {
  * @section worker_app_config 配置优先级
  *
  * 配置参数优先级（从高到低）：
- * 1. 显式入参（Options 结构体）
- * 2. 命令行 GFlags
- * 3. flagfile 配置文件 (config/worker.conf)
- * 4. 代码默认值
+ * 1. 显式入参（Options 结构体，由 main() 从 YAML 加载）
+ * 2. YAML 配置文件 (config/dcp.yaml)
+ * 3. 结构体代码默认值
  */
 class WorkerApp {
 public:
@@ -69,6 +68,7 @@ public:
         std::string pluginZipDir;       ///< ZIP 插件包存放目录，默认 "./plugin_zips"
         std::string pluginHostPath;     ///< PluginHost 可执行文件路径（library 模式插件需要）
         std::string genericPluginPath;  ///< 通用 wrapper .so 路径（ZIP 解压用），默认 "./lib/libdcp_generic_plugin.so"
+        int maxConcurrency = 4;         ///< 最大并发作业数，默认 4
 
         /**
          * @brief 默认构造函数
@@ -80,7 +80,8 @@ public:
               workerEndpoint("127.0.0.1:8720"),
               pluginDir("./plugins"),
               pluginZipDir("./plugin_zips"),
-              genericPluginPath("./lib/libdcp_generic_plugin.so") {}
+              genericPluginPath("./lib/libdcp_generic_plugin.so"),
+              maxConcurrency(4) {}
     };
     
     /**
@@ -135,6 +136,7 @@ private:
     std::string m_pluginDir;                         ///< 算法插件目录
     std::string m_pluginZipDir;                      ///< ZIP 插件包存放目录
     std::string m_genericPluginPath;                 ///< 通用 wrapper .so 路径
+    int m_maxConcurrency = 4;                        ///< 最大并发作业数
 
     PluginRuntimeManager m_pluginRuntime;            ///< 算法插件运行时管理器
     WorkerSchedulerClient m_schedulerClient;         ///< 调度客户端（内联创建）

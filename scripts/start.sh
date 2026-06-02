@@ -19,9 +19,9 @@ MODE="${1:-}"
 
 if [[ -z "${MODE}" ]]; then
     # 默认：本机同时启动 Master + Worker
-    "${PREFIX}/bin/dcp_master" --flagfile="${PREFIX}/conf/master.conf" &
+    "${PREFIX}/bin/dcp_master" &
     echo "master started (pid $!)"
-    "${PREFIX}/bin/dcp_worker" --flagfile="${PREFIX}/conf/worker.conf" &
+    "${PREFIX}/bin/dcp_worker" &
     echo "worker started (pid $!)"
     wait
     exit 0
@@ -29,15 +29,15 @@ fi
 
 case "${MODE}" in
     m|master)
-        "${PREFIX}/bin/dcp_master" --flagfile="${PREFIX}/conf/master.conf" &
+        "${PREFIX}/bin/dcp_master" &
         echo "master started (pid $!)"
         ;;
     w|worker)
-        "${PREFIX}/bin/dcp_worker" --flagfile="${PREFIX}/conf/worker.conf" &
+        "${PREFIX}/bin/dcp_worker" &
         echo "worker started (pid $!)"
         ;;
     s|standalone)
-        "${PREFIX}/bin/dcp_standalone" --flagfile="${PREFIX}/conf/standalone.conf" &
+        "${PREFIX}/bin/dcp_standalone" &
         echo "standalone started (pid $!)"
         ;;
     *)

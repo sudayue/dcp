@@ -77,7 +77,6 @@ bool LoadAppConfig(const std::string& path, AppConfig* config) {
     if (root["master"]) {
         auto m = root["master"];
         config->master.port = SafeGetInt(m, "port", config->master.port);
-        config->master.workersList = SafeGetString(m, "workers_list", config->master.workersList);
         config->master.calculateTimeoutMs = SafeGetInt(m, "calculate_timeout_ms",
                                                        config->master.calculateTimeoutMs);
         config->master.maxCompletedJobs = SafeGetInt(m, "max_completed_jobs",
@@ -101,8 +100,6 @@ bool LoadAppConfig(const std::string& path, AppConfig* config) {
         config->worker.endpoint = SafeGetString(w, "endpoint", config->worker.endpoint);
         config->worker.pluginDir = SafeGetString(w, "plugin_dir", config->worker.pluginDir);
         config->worker.pluginHostPath = SafeGetString(w, "plugin_host_path", config->worker.pluginHostPath);
-        config->worker.pluginZipDir = SafeGetString(w, "plugin_zip_dir", config->worker.pluginZipDir);
-        config->worker.genericPluginPath = SafeGetString(w, "generic_plugin_path", config->worker.genericPluginPath);
         config->worker.maxConcurrency = SafeGetInt(w, "max_concurrency", config->worker.maxConcurrency);
     }
 
@@ -110,6 +107,7 @@ bool LoadAppConfig(const std::string& path, AppConfig* config) {
     if (root["standalone"]) {
         auto s = root["standalone"];
         config->standalone.port = SafeGetInt(s, "port", config->standalone.port);
+        config->standalone.pluginDir = SafeGetString(s, "plugin_dir", config->standalone.pluginDir);
         config->standalone.maxCompletedJobs = SafeGetInt(s, "max_completed_jobs",
                                                          config->standalone.maxCompletedJobs);
     }

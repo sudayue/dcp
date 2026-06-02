@@ -76,13 +76,13 @@ bool StandaloneApp::Start() {
                                      m_options.pluginDir);
 
     // 初始化（本地模式下传空路径，不需要 workers.list）
-    if (!m_masterService->Init("")) {
+    MasterInitConfig initCfg;
+    initCfg.workersList = "";
+    initCfg.maxCompletedJobs = m_options.maxCompletedJobs;
+    if (!m_masterService->Init(initCfg)) {
         ERRLOG("Standalone: failed to initialize master service");
         return false;
     }
-
-    // 应用 maxCompletedJobs 配置（覆盖 Init 从 gflag 设置的默认值）
-    m_masterService->SetMaxCompletedJobs(static_cast<size_t>(m_options.maxCompletedJobs));
 
     // 创建并启动 HTTP Server
     m_server = std::make_unique<brpc::Server>();

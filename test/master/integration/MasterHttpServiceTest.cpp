@@ -65,7 +65,7 @@ TEST(MasterHttpServiceTest, SubmitJob_Post) {
     const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP() << "cannot allocate loopback port";
 
-    dcp::MasterApp app(port);
+    dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -95,7 +95,7 @@ TEST(MasterHttpServiceTest, SubmitJob_InvalidJson) {
     const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
-    dcp::MasterApp app(port);
+    dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -119,7 +119,7 @@ TEST(MasterHttpServiceTest, SubmitJob_EmptyPayload) {
     const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
-    dcp::MasterApp app(port);
+    dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -145,7 +145,7 @@ TEST(MasterHttpServiceTest, QueryJob_Get) {
     const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
-    dcp::MasterApp app(port);
+    dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -184,7 +184,7 @@ TEST(MasterHttpServiceTest, QueryJob_NotFound) {
     const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
-    dcp::MasterApp app(port);
+    dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -209,7 +209,7 @@ TEST(MasterHttpServiceTest, ListAlgorithms_Get) {
     const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
-    dcp::MasterApp app(port);
+    dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -238,7 +238,7 @@ TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidMethod) {
     const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
-    dcp::MasterApp app(port);
+    dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -262,7 +262,7 @@ TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidPath) {
     const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) GTEST_SKIP();
 
-    dcp::MasterApp app(port);
+    dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;

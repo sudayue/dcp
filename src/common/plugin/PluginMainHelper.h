@@ -13,14 +13,9 @@
 #include <string_view>
 
 #include <brpc/server.h>
-#include <gflags/gflags.h>
 
 #include "PluginManifest.h"
 #include "utils/log.h"
-
-DECLARE_string(listen_endpoint);
-DECLARE_int32(startup_notify_fd);
-DECLARE_string(manifest_path);
 
 namespace dcp {
 

@@ -18,10 +18,9 @@ namespace dcp {
 /**
  * @brief 从 YAML 文件加载应用配置
  *
- * 配置优先级（由调用方保证）：
- * 1. 命令行 gflags 覆盖
- * 2. YAML 配置文件
- * 3. AppConfig 结构体默认值
+ * 配置优先级：
+ * 1. YAML 配置文件
+ * 2. AppConfig 结构体默认值
  *
  * @param path YAML 文件路径
  * @param config 输出配置

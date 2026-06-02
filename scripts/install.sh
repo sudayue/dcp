@@ -336,10 +336,10 @@ install_from_build_tree() {
     local -a configs=()
     case "${INSTALL_MODE}" in
         distributed)
-            configs=("master.conf" "worker.conf" "workers.list" "dcp.yaml")
+            configs=("workers.list" "dcp.yaml")
             ;;
         standalone)
-            configs=("standalone.conf" "dcp.yaml")
+            configs=("dcp.yaml")
             ;;
     esac
 

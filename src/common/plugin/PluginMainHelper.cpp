@@ -10,13 +10,6 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-DEFINE_string(listen_endpoint, "localhost:0",
-              "Plugin service listen endpoint");
-DEFINE_int32(startup_notify_fd, -1,
-             "FD used to report the actual listen endpoint");
-DEFINE_string(manifest_path, "",
-              "Path to plugin package directory containing plugin.yaml");
-
 namespace dcp {
 
 int AllocateLoopbackPort() {

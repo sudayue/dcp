@@ -36,6 +36,16 @@
 namespace dcp {
 
 /**
+ * @brief Master 进程启动配置
+ *
+ * 替代原 gflags（--port），由 main() 从 YAML 加载后传入。
+ */
+struct MasterAppOptions {
+    int port = 8710;
+    MasterInitConfig masterConfig;
+};
+
+/**
  * @class MasterApp
  * @brief Master 进程生命周期管理器
  *
@@ -59,11 +69,11 @@ public:
     /**
      * @brief 构造函数
      *
-     * Channel 配置从 gflags 读取，Init() 时构建。
+     * 配置从 MasterAppOptions 传入，Init() 时传递给 MasterServiceImpl。
      *
-     * @param port 监听端口，默认为 8710
+     * @param opts 启动配置
      */
-    explicit MasterApp(int port = 8710);
+    explicit MasterApp(const MasterAppOptions& opts = MasterAppOptions());
 
     /**
      * @brief 析构函数
@@ -110,7 +120,7 @@ public:
     MasterServiceImpl& GetMasterServiceImpl() { return *m_masterServiceImpl; }
 
 private:
-    int m_port {8710};                                                                              ///< 监听端口
+    MasterAppOptions m_opts;                                                                        ///< 启动配置
     std::atomic<bool> m_started{false};                                                             ///< 启动状态标志
     std::unique_ptr<brpc::Server> m_server = std::make_unique<brpc::Server>();                      ///< brpc 服务器
     std::unique_ptr<MasterServiceImpl> m_masterServiceImpl = std::make_unique<MasterServiceImpl>(); ///< 统一服务适配器(HTTP + RPC)

@@ -113,12 +113,15 @@ LaunchResult Launch(const LaunchOptions& options) {
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_addclose(&actions, readFd);
 
+    // argv 顺序：entryPath listen_endpoint startup_notify_fd manifest_path [extraArgs...]
     std::vector<std::string> argsStorage;
     argsStorage.push_back(options.entryPath);
-    argsStorage.push_back("--listen_endpoint=localhost:0");
-    argsStorage.push_back("--startup_notify_fd=" + std::to_string(writeFd));
+    argsStorage.push_back("localhost:0");
+    argsStorage.push_back(std::to_string(writeFd));
     if (!options.pluginBaseDir.empty()) {
-        argsStorage.push_back("--manifest_path=" + options.pluginBaseDir);
+        argsStorage.push_back(options.pluginBaseDir);
+    } else {
+        argsStorage.push_back("");
     }
     for (const auto& arg : options.extraArgs) {
         argsStorage.push_back(arg);

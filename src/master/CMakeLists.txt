@@ -17,7 +17,7 @@ target_include_directories(dcp_master_core
         ${CMAKE_CURRENT_BINARY_DIR}
 )
 
-target_link_libraries(dcp_master_core PUBLIC dcp_common dcp::gflags)
+target_link_libraries(dcp_master_core PUBLIC dcp_common)
 
 add_executable(dcp_master
     MasterMain.cpp
@@ -28,4 +28,4 @@ target_include_directories(dcp_master
         ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-target_link_libraries(dcp_master PRIVATE dcp_master_core dcp::gflags)
+target_link_libraries(dcp_master PRIVATE dcp_master_core)
