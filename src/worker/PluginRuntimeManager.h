@@ -20,6 +20,7 @@
 
 #include <brpc/channel.h>
 
+#include "plugin/PluginConstants.h"
 #include "plugin/PluginManifest.h"
 #include "plugin/PluginRuntime.h"
 
@@ -34,10 +35,9 @@ public:
     PluginRuntimeManager& operator=(const PluginRuntimeManager&) = delete;
 
     /**
-     * @brief 设置 PluginHost 可执行文件路径
+     * @brief 覆盖 PluginHost 可执行文件路径（不调用则使用 kPluginHostPath 常量）
      *
-     * 当插件 manifest 包含 library 字段时，框架启动 PluginHost 而非直接启动 entry。
-     * 应在 LoadFromDirectory 之前调用。
+     * 仅测试环境需要通过环境变量 DCP_TEST_PLUGIN_HOST_PATH 覆盖安装路径时调用。
      */
     void SetPluginHostPath(const std::string& path);
 
@@ -99,7 +99,7 @@ private:
     bool ValidateHandshakeAlgorithms(const RuntimeState* runtime,
                                      const dcp::plugin::v1::PluginHandshakeResponse& response) const;
 
-    std::string m_pluginHostPath;
+    std::string m_pluginHostPath = kPluginHostPath;  ///< 可通过 SetPluginHostPath 覆盖
     mutable bthread::Mutex m_managerMutex;
     bool m_stopping = false;
     std::vector<std::shared_ptr<RuntimeState>> m_runtimes;

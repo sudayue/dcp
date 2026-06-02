@@ -12,6 +12,7 @@
 
 #include <brpc/server.h>
 
+#include "plugin/PluginConstants.h"
 #include "plugin/PluginUtils.h"
 #include "plugin/PluginWatcher.h"
 #include "plugin/runtime/PluginRuntimeDylib.h"
@@ -41,26 +42,23 @@ bool StandaloneApp::Start() {
     // 扫描 ZIP 插件包，解压到 pluginDir（幂等：已解压则跳过）
     {
         std::vector<std::string> zipErrors;
-        auto extracted = ExtractPluginZipsFromDirectory(
-            m_options.pluginZipDir, m_options.pluginDir,
-            m_options.genericPluginPath, &zipErrors);
+        auto extracted = ExtractPluginZipsFromDirectory(&zipErrors);
         for (const auto& err : zipErrors) {
             WARNLOG("Standalone: plugin zip extraction failed: %s", err.c_str());
         }
         if (!extracted.empty()) {
-            INFOLOG("Standalone: extracted %zu plugin zip(s) from %s to %s",
-                    extracted.size(), m_options.pluginZipDir.c_str(),
-                    m_options.pluginDir.c_str());
+            INFOLOG("Standalone: extracted %zu plugin zip(s) to %s",
+                    extracted.size(), kPluginDir);
         }
     }
 
     // 加载插件目录（非致命：目录不存在或为空时进程仍启动）
     // 构建时配置的插件和运行时加载的插件统一在此目录下管理
-    if (std::filesystem::exists(m_options.pluginDir)) {
-        m_runtime->LoadFromDirectory(m_options.pluginDir);
+    if (std::filesystem::exists(kPluginDir)) {
+        m_runtime->LoadFromDirectory(kPluginDir);
     } else {
         INFOLOG("Standalone: plugin directory '%s' not found, starting with zero plugins",
-                m_options.pluginDir.c_str());
+                kPluginDir);
     }
 
     // 创建 MasterServiceImpl
@@ -72,8 +70,6 @@ bool StandaloneApp::Start() {
 
     // 设置插件管理相关（运行时加载的 zip 解压到 pluginDir 下）
     m_masterService->SetPluginRuntime(m_runtime.get());
-    m_masterService->SetPluginPaths(m_options.genericPluginPath,
-                                     m_options.pluginDir);
 
     // 初始化（本地模式下传空路径，不需要 workers.list）
     MasterInitConfig initCfg;
@@ -106,9 +102,6 @@ bool StandaloneApp::Start() {
     // 启动插件目录热加载监控
     m_pluginWatcher = std::make_unique<PluginWatcher>();
     m_pluginWatcher->Start(
-        m_options.pluginZipDir,
-        m_options.pluginDir,
-        m_options.genericPluginPath,
         /*onAdd*/ [this](const std::string& extractedDir) {
             PluginInfo loadedInfo;
             if (m_runtime->LoadPlugin(extractedDir, &loadedInfo)) {

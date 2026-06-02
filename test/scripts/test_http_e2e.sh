@@ -203,6 +203,9 @@ allocate_runtime_root() {
     RUNTIME_ROOT="${RUNTIME_BASE_DIR}/run-${MASTER_PORT}-${WORKER_PORT}-$$"
     rm -rf "${RUNTIME_ROOT}"
     mkdir -p "${RUNTIME_ROOT}/logs"
+    mkdir -p "${RUNTIME_ROOT}/libexec"
+    ln -sf "${PLUGIN_HOST}" "${RUNTIME_ROOT}/libexec/dcp_PluginHost"
+    ln -sfn "${PLUGIN_DIR}" "${RUNTIME_ROOT}/plugins"
 }
 
 wait_http_ready() {
@@ -235,8 +238,6 @@ master:
 worker:
   master_address: "127.0.0.1:${MASTER_PORT}"
   endpoint: "127.0.0.1:${WORKER_PORT}"
-  plugin_dir: "${PLUGIN_DIR}"
-  plugin_host_path: "${PLUGIN_HOST}"
   max_concurrency: 4
 
 standalone:
@@ -253,9 +254,9 @@ start_master() {
     local master_log="${RUNTIME_ROOT}/master.log"
 
     (
-        cd "${ROOT_DIR}"
+        cd "${RUNTIME_ROOT}"
         "${MASTER_BIN}" \
-            --config="${RUNTIME_ROOT}/dcp.yaml"
+            --config="dcp.yaml"
     ) > "${master_log}" 2>&1 &
     MASTER_PID=$!
 
@@ -270,9 +271,9 @@ start_worker() {
     local worker_log="${RUNTIME_ROOT}/worker.log"
 
     (
-        cd "${ROOT_DIR}"
+        cd "${RUNTIME_ROOT}"
         "${WORKER_BIN}" \
-            --config="${RUNTIME_ROOT}/dcp.yaml"
+            --config="dcp.yaml"
     ) > "${worker_log}" 2>&1 &
     WORKER_PID=$!
 

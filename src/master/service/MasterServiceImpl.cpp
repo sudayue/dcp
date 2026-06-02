@@ -495,7 +495,7 @@ void MasterServiceImpl::LoadPlugin(
     }
 
     // 解压并准备插件目录
-    auto extractResult = ExtractAndPreparePlugin(zipPath, m_pluginDir, m_genericPluginSoPath);
+    auto extractResult = ExtractAndPreparePlugin(zipPath);
     if (!extractResult.ok) {
         response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
         response->set_message(extractResult.error);

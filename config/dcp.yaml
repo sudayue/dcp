@@ -5,10 +5,12 @@
 # 每个进程按需读取自己对应的配置段。
 # 唯一的 CLI 参数是 --config=<path> 指定此文件的位置。
 #
-# 以下路径由安装结构固定，不暴露在此文件中（详见 AppConfig.h 结构体默认值）：
-#   master.workers_list  → ./config/workers.list
-#   worker.plugin_zip_dir → ./plugin_zips
-#   worker.generic_plugin_path → ./lib/libdcp_generic_plugin.so
+# 以下路径由安装结构固定，唯一定义在 src/common/plugin/PluginConstants.h：
+#   kWorkersListPath       = "./config/workers.list"
+#   kPluginDir             = "./plugins"
+#   kPluginZipDir          = "./plugin_zips"
+#   kPluginHostPath        = "./libexec/dcp_PluginHost"
+#   kGenericPluginSoPath   = "./lib/libdcp_generic_plugin.so"
 
 # ---------------------------------------------------------------------------
 # Master 进程配置
@@ -28,8 +30,6 @@ master:
 worker:
   master_address: "127.0.0.1:8710"
   endpoint: "127.0.0.1:8720"
-  plugin_dir: "./plugins"
-  # plugin_host_path: ""  # PluginHost 可执行文件路径（library 模式插件需要，默认空=自动检测）
   max_concurrency: 4
 
 # ---------------------------------------------------------------------------
@@ -37,7 +37,6 @@ worker:
 # ---------------------------------------------------------------------------
 standalone:
   port: 8710
-  plugin_dir: "./plugins"
   max_completed_jobs: 100
 
 # ---------------------------------------------------------------------------

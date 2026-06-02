@@ -28,18 +28,11 @@ namespace dcp {
 WorkerApp::WorkerApp(const Options& options)
     : m_masterAddress(options.masterAddress),
       m_workerEndpoint(options.workerEndpoint),
-      m_pluginDir(options.pluginDir),
-      m_pluginZipDir(options.pluginZipDir),
-      m_genericPluginPath(options.genericPluginPath),
       m_maxConcurrency(options.maxConcurrency),
       m_pluginRuntime(),
       m_schedulerClient(),
       m_rpcServer(),
-      m_workerService() {
-    if (!options.pluginHostPath.empty()) {
-        m_pluginRuntime.SetPluginHostPath(options.pluginHostPath);
-    }
-}
+      m_workerService() {}
 
 bool WorkerApp::Start() {
     if (m_started) {
@@ -49,14 +42,13 @@ bool WorkerApp::Start() {
     // 步骤 1：扫描 ZIP 插件包目录，解压到 pluginDir（幂等：已解压则跳过）
     {
         std::vector<std::string> zipErrors;
-        auto extracted = ExtractPluginZipsFromDirectory(
-            m_pluginZipDir, m_pluginDir, m_genericPluginPath, &zipErrors);
+        auto extracted = ExtractPluginZipsFromDirectory(&zipErrors);
         for (const auto& err : zipErrors) {
             WARNLOG("Plugin zip extraction failed: %s", err.c_str());
         }
         if (!extracted.empty()) {
-            INFOLOG("Extracted %zu plugin zip(s) from %s to %s",
-                    extracted.size(), m_pluginZipDir.c_str(), m_pluginDir.c_str());
+            INFOLOG("Extracted %zu plugin zip(s) to %s",
+                    extracted.size(), m_pluginDir.c_str());
         }
     }
 

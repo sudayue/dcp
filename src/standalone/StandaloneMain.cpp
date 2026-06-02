@@ -27,10 +27,9 @@ int main(int argc, char* argv[]) {
         appConfig.LoadFromFile(configPath);
     }
 
-    // 步骤 3：构建 Options（plugin_zip_dir / generic_plugin_path 由安装结构固定，使用默认值）
+    // 步骤 3：构建 Options
     dcp::StandaloneApp::Options options;
     options.port = appConfig.standalone.port;
-    options.pluginDir = appConfig.standalone.pluginDir;
     options.maxCompletedJobs = appConfig.standalone.maxCompletedJobs;
     options.loggingLevel = appConfig.logging.level;
     options.loggingDir = appConfig.logging.dir;

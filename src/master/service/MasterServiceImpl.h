@@ -16,6 +16,7 @@
 
 #include "config/AppConfig.h"
 #include "MasterHttp.pb.h"
+#include "plugin/PluginConstants.h"
 #include "plugin/PluginRuntime.h"
 #include "runtime/JobRuntime.h"
 #include "scheduler.pb.h"
@@ -40,7 +41,7 @@ enum class RunMode {
  * 由 main() 从 YAML 加载后传入。
  */
 struct MasterInitConfig {
-    std::string workersList = "./config/workers.list";
+    std::string workersList = kWorkersListPath;
     ChannelConfig channel;          // connectTimeoutMs=3000, timeoutMs=120000, maxRetry=3
     int calculateTimeoutMs = 120000;
     int maxCompletedJobs = 100;
@@ -55,13 +56,6 @@ public:
 
     /// 设置插件运行时（用于运行时插件管理）
     void SetPluginRuntime(PluginRuntime* runtime) { m_pluginRuntime = runtime; }
-
-    /// 设置插件管理相关路径
-    void SetPluginPaths(const std::string& genericPluginSoPath,
-                        const std::string& pluginDir) {
-        m_genericPluginSoPath = genericPluginSoPath;
-        m_pluginDir = pluginDir;
-    }
 
     /**
      * @brief 设置已完成作业最大缓存数
@@ -202,8 +196,6 @@ private:
 
     // 插件管理
     PluginRuntime* m_pluginRuntime = nullptr;
-    std::string m_genericPluginSoPath;
-    std::string m_pluginDir;
 };
 
 }  // namespace dcp

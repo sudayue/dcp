@@ -48,8 +48,6 @@ master:
 worker:
   master_address: "10.0.0.1:8710"
   endpoint: "10.0.0.2:8720"
-  plugin_dir: "/opt/dcp/plugins"
-  plugin_host_path: "/usr/local/bin/dcp_PluginHost"
   max_concurrency: 8
 standalone:
   port: 8080
@@ -62,7 +60,7 @@ logging:
     AppConfig config;
     ASSERT_TRUE(LoadAppConfig(path, &config));
 
-    // Master（workersList 由安装结构固定，使用默认值 "./config/workers.list"，不从 YAML 解析）
+    // Master（workersList 由安装结构固定，常量定义见 PluginConstants.h::kWorkersListPath）
     EXPECT_EQ(config.master.port, 9000);
     EXPECT_EQ(config.master.channel.connectTimeoutMs, 5000);
     EXPECT_EQ(config.master.channel.timeoutMs, 60000);
@@ -73,8 +71,6 @@ logging:
     // Worker
     EXPECT_EQ(config.worker.masterAddress, "10.0.0.1:8710");
     EXPECT_EQ(config.worker.endpoint, "10.0.0.2:8720");
-    EXPECT_EQ(config.worker.pluginDir, "/opt/dcp/plugins");
-    EXPECT_EQ(config.worker.pluginHostPath, "/usr/local/bin/dcp_PluginHost");
     EXPECT_EQ(config.worker.maxConcurrency, 8);
 
     // Standalone

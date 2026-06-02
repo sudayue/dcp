@@ -49,18 +49,12 @@ public:
      */
     struct Options {
         int port;                    ///< HTTP 服务端口
-        std::string pluginDir;       ///< 插件包目录（构建时 + 运行时加载的插件统一存放）
-        std::string pluginZipDir;    ///< ZIP 插件包存放目录，默认 "./plugin_zips"
-        std::string genericPluginPath; ///< 通用 wrapper .so 路径
         int maxCompletedJobs;        ///< 已完成作业最大缓存数（0=不限）
         std::string loggingLevel;    ///< 日志级别
         std::string loggingDir;      ///< 日志目录
 
         Options()
             : port(8710)
-            , pluginDir("./plugins")
-            , pluginZipDir("./plugin_zips")
-            , genericPluginPath("./lib/libdcp_generic_plugin.so")
             , maxCompletedJobs(100)
             , loggingLevel("INFO")
             , loggingDir("./logs") {}

@@ -195,18 +195,16 @@ std::string DeriveAlgorithmFromFunction(const std::string& func, const std::stri
 
 }  // namespace
 
-PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath,
-                                             const std::string& pluginDir,
-                                             const std::string& genericSoPath) {
+PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath) {
     PluginExtractResult result;
 
-    // 解析绝对路径
+    // 解析绝对路径（安装结构固定，常量定义见 PluginConstants.h）
     std::error_code ec;
-    std::string resolvedGenericSo = std::filesystem::exists(genericSoPath, ec)
-        ? std::filesystem::canonical(genericSoPath, ec).string() : genericSoPath;
-    std::string resolvedPluginDir = std::filesystem::exists(pluginDir, ec)
-        ? std::filesystem::canonical(pluginDir, ec).string()
-        : std::filesystem::absolute(pluginDir).string();
+    std::string resolvedGenericSo = std::filesystem::exists(kGenericPluginSoPath, ec)
+        ? std::filesystem::canonical(kGenericPluginSoPath, ec).string() : kGenericPluginSoPath;
+    std::string resolvedPluginDir = std::filesystem::exists(kPluginDir, ec)
+        ? std::filesystem::canonical(kPluginDir, ec).string()
+        : std::filesystem::absolute(kPluginDir).string();
 
     // 1. 验证 zip
     if (!std::ifstream(zipPath).good()) {
@@ -314,24 +312,22 @@ PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath,
 }
 
 std::vector<std::string> ExtractPluginZipsFromDirectory(
-    const std::string& zipDir,
-    const std::string& pluginDir,
-    const std::string& genericSoPath,
     std::vector<std::string>* errors) {
 
     std::vector<std::string> extracted;
 
+    // 所有路径常量定义见 PluginConstants.h
     std::error_code ec;
-    if (!std::filesystem::exists(zipDir, ec) || !std::filesystem::is_directory(zipDir, ec)) {
+    if (!std::filesystem::exists(kPluginZipDir, ec) || !std::filesystem::is_directory(kPluginZipDir, ec)) {
         return extracted;  // zipDir 不存在，静默跳过
     }
 
     // 解析 pluginDir 为绝对路径（用于计算目标路径）
-    std::string resolvedPluginDir = std::filesystem::exists(pluginDir, ec)
-        ? std::filesystem::canonical(pluginDir, ec).string()
-        : std::filesystem::absolute(pluginDir).string();
+    std::string resolvedPluginDir = std::filesystem::exists(kPluginDir, ec)
+        ? std::filesystem::canonical(kPluginDir, ec).string()
+        : std::filesystem::absolute(kPluginDir).string();
 
-    for (const auto& entry : std::filesystem::directory_iterator(zipDir, ec)) {
+    for (const auto& entry : std::filesystem::directory_iterator(kPluginZipDir, ec)) {
         if (ec) {
             if (errors) errors->push_back("directory_iterator failed: " + ec.message());
             break;
@@ -385,7 +381,7 @@ std::vector<std::string> ExtractPluginZipsFromDirectory(
         }
 
         // 执行解压
-        PluginExtractResult result = ExtractAndPreparePlugin(zipPath, resolvedPluginDir, genericSoPath);
+        PluginExtractResult result = ExtractAndPreparePlugin(zipPath);
         if (!result.ok) {
             WARNLOG("Failed to extract plugin zip: %s, error=%s", zipPath.c_str(), result.error.c_str());
             if (errors) errors->push_back(zipPath + ": " + result.error);

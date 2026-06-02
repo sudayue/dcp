@@ -27,12 +27,10 @@ int main(int argc, char* argv[]) {
         appConfig.LoadFromFile(configPath);
     }
 
-    // 步骤 3：构建 Options（plugin_zip_dir / generic_plugin_path 由安装结构固定，使用默认值）
+    // 步骤 3：构建 Options
     dcp::WorkerApp::Options options;
     options.masterAddress = appConfig.worker.masterAddress;
     options.workerEndpoint = appConfig.worker.endpoint;
-    options.pluginDir = appConfig.worker.pluginDir;
-    options.pluginHostPath = appConfig.worker.pluginHostPath;
     options.maxConcurrency = appConfig.worker.maxConcurrency;
 
     // 步骤 4：创建并启动 WorkerApp

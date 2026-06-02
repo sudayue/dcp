@@ -51,18 +51,13 @@ public:
     /**
      * @brief 启动后台监控线程
      *
-     * @param zipDir        ZIP 包存放目录（监控 .zip 新增）
-     * @param pluginDir     插件运行目录（监控子目录删除）
-     * @param genericSoPath 通用 wrapper .so 路径（解压 ZIP 时生成 plugin.yaml 用）
-     * @param onAdd         ZIP 解压完成回调
-     * @param onRemove      插件目录被删除回调
+     * 监控目录（./plugin_zips 和 ./plugins）由安装结构固定。
+     *
+     * @param onAdd     ZIP 解压完成回调
+     * @param onRemove  插件目录被删除回调
      * @return true 启动成功，false 失败（目录不存在或 inotify 错误）
      */
-    bool Start(const std::string& zipDir,
-               const std::string& pluginDir,
-               const std::string& genericSoPath,
-               AddCallback onAdd,
-               RemoveCallback onRemove);
+    bool Start(AddCallback onAdd, RemoveCallback onRemove);
 
     /// 停止监控线程，等待线程退出
     void Stop();
@@ -87,10 +82,6 @@ private:
     int m_inotifyFd = -1;
     int m_zipWatchFd = -1;
     int m_pluginWatchFd = -1;
-
-    std::string m_zipDir;
-    std::string m_pluginDir;
-    std::string m_genericSoPath;
 
     std::atomic<bool> m_running{false};
     std::thread m_watchThread;

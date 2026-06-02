@@ -4,6 +4,7 @@
  */
 
 #include "PluginWatcher.h"
+#include "PluginConstants.h"
 #include "PluginUtils.h"
 
 #include <cerrno>
@@ -48,16 +49,12 @@ PluginWatcher::~PluginWatcher() {
     Stop();
 }
 
-bool PluginWatcher::Start(const std::string& zipDir,
-                           const std::string& pluginDir,
-                           const std::string& genericSoPath,
-                           AddCallback onAdd,
-                           RemoveCallback onRemove) {
+bool PluginWatcher::Start(AddCallback onAdd, RemoveCallback onRemove) {
     if (m_running.load()) {
         return true;  // 幂等
     }
 
-    // 初始化 inotify
+    // 初始化 inotify（路径常量定义见 PluginConstants.h）
     m_inotifyFd = inotify_init1(IN_NONBLOCK);
     if (m_inotifyFd < 0) {
         ERRLOG("PluginWatcher: inotify_init1 failed: %s", std::strerror(errno));
@@ -65,23 +62,23 @@ bool PluginWatcher::Start(const std::string& zipDir,
     }
 
     // 监控 ZIP 目录（文件新增）
-    if (!zipDir.empty() && std::filesystem::exists(zipDir)) {
-        m_zipWatchFd = inotify_add_watch(m_inotifyFd, zipDir.c_str(),
+    if (std::filesystem::exists(kPluginZipDir)) {
+        m_zipWatchFd = inotify_add_watch(m_inotifyFd, kPluginZipDir,
                                           IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE);
         if (m_zipWatchFd < 0) {
             WARNLOG("PluginWatcher: cannot watch zip dir '%s': %s",
-                    zipDir.c_str(), std::strerror(errno));
+                    kPluginZipDir, std::strerror(errno));
             // 非致命：zip 目录不存在或不可读时仍可监控 pluginDir
         }
     }
 
     // 监控插件目录（目录删除）
-    if (!pluginDir.empty() && std::filesystem::exists(pluginDir)) {
-        m_pluginWatchFd = inotify_add_watch(m_inotifyFd, pluginDir.c_str(),
+    if (std::filesystem::exists(kPluginDir)) {
+        m_pluginWatchFd = inotify_add_watch(m_inotifyFd, kPluginDir,
                                              IN_DELETE | IN_MOVED_FROM);
         if (m_pluginWatchFd < 0) {
             WARNLOG("PluginWatcher: cannot watch plugin dir '%s': %s",
-                    pluginDir.c_str(), std::strerror(errno));
+                    kPluginDir, std::strerror(errno));
         }
     }
 
@@ -93,16 +90,12 @@ bool PluginWatcher::Start(const std::string& zipDir,
         return false;
     }
 
-    m_zipDir = zipDir;
-    m_pluginDir = pluginDir;
-    m_genericSoPath = genericSoPath;
     m_onAdd = std::move(onAdd);
     m_onRemove = std::move(onRemove);
     m_running.store(true);
     m_watchThread = std::thread(&PluginWatcher::WatchLoop, this);
 
-    INFOLOG("PluginWatcher started: zipDir=%s pluginDir=%s",
-            zipDir.c_str(), pluginDir.c_str());
+    INFOLOG("PluginWatcher started: zipDir=%s pluginDir=%s", kPluginZipDir, kPluginDir);
     return true;
 }
 
@@ -197,7 +190,7 @@ void PluginWatcher::ProcessEvents(const char* buffer, ssize_t len) {
         if (event->wd == m_zipWatchFd && !(mask & IN_ISDIR)) {
             bool isZipEvent = (mask & (IN_CLOSE_WRITE | IN_MOVED_TO)) != 0;
             if (isZipEvent && IsZipFile(name)) {
-                std::string fullPath = m_zipDir + "/" + name;
+                std::string fullPath = std::string(kPluginZipDir) + "/" + name;
                 OnZipAdded(fullPath);
             }
         }
@@ -225,7 +218,7 @@ void PluginWatcher::OnZipAdded(const std::string& zipPath) {
 
     // 解压 ZIP 到 pluginDir（幂等性由回调侧 LoadPlugin 保证：
     // PluginRuntime 会拒绝重复的 plugin_id 和算法名）
-    auto result = ExtractAndPreparePlugin(zipPath, m_pluginDir, m_genericSoPath);
+    auto result = ExtractAndPreparePlugin(zipPath);
     if (!result.ok) {
         WARNLOG("PluginWatcher: extraction failed for %s: %s",
                 zipPath.c_str(), result.error.c_str());

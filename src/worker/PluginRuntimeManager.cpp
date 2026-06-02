@@ -353,7 +353,7 @@ bool PluginRuntimeManager::DoLaunchAndHandshake(RuntimeState* runtime) {
     // 3. 无 library → 直接启动 entry（旧行为）
     PluginProcessLauncher::LaunchOptions launchOpts;
 
-    if (runtime->manifest.hasLibrary && !m_pluginHostPath.empty()) {
+    if (runtime->manifest.hasLibrary) {
         launchOpts = PluginProcessLauncher::LaunchOptions::ForEntry(
             m_pluginHostPath, runtime->manifest.pluginBaseDir);
         launchOpts.extraArgs.push_back(runtime->manifest.libraryPath);

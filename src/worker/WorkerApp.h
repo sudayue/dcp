@@ -33,6 +33,7 @@
 #include <memory>
 #include <string>
 
+#include "plugin/PluginConstants.h"
 #include "PluginRuntimeManager.h"
 #include "runtime/WorkerSchedulerClient.h"
 #include "service/WorkerServiceImpl.h"
@@ -64,23 +65,17 @@ public:
     struct Options {
         std::string masterAddress;      ///< Master 南向地址，格式 "ip:port"，默认 "127.0.0.1:8710"
         std::string workerEndpoint;     ///< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
-        std::string pluginDir;          ///< 算法插件目录，默认 "./plugins"
-        std::string pluginZipDir;       ///< ZIP 插件包存放目录，默认 "./plugin_zips"
-        std::string pluginHostPath;     ///< PluginHost 可执行文件路径（library 模式插件需要）
-        std::string genericPluginPath;  ///< 通用 wrapper .so 路径（ZIP 解压用），默认 "./lib/libdcp_generic_plugin.so"
         int maxConcurrency = 4;         ///< 最大并发作业数，默认 4
 
         /**
          * @brief 默认构造函数
          *
-         * 使用生产默认值初始化所有配置项。
+         * 使用生产默认值初始化所有可配置项。
+         * 路径类配置（pluginDir / pluginZipDir / pluginHostPath / genericPluginPath）由安装结构固定。
          */
         Options()
             : masterAddress("127.0.0.1:8710"),
               workerEndpoint("127.0.0.1:8720"),
-              pluginDir("./plugins"),
-              pluginZipDir("./plugin_zips"),
-              genericPluginPath("./lib/libdcp_generic_plugin.so"),
               maxConcurrency(4) {}
     };
     
@@ -133,9 +128,7 @@ private:
     std::atomic<bool> m_started{false};              ///< 启动状态标志
     std::string m_masterAddress;                     ///< Master 地址
     std::string m_workerEndpoint;                    ///< Worker endpoint
-    std::string m_pluginDir;                         ///< 算法插件目录
-    std::string m_pluginZipDir;                      ///< ZIP 插件包存放目录
-    std::string m_genericPluginPath;                 ///< 通用 wrapper .so 路径
+    std::string m_pluginDir = kPluginDir;                        ///< 算法插件目录
     int m_maxConcurrency = 4;                        ///< 最大并发作业数
 
     PluginRuntimeManager m_pluginRuntime;            ///< 算法插件运行时管理器
