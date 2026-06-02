@@ -24,14 +24,15 @@ namespace dcp {
 
 // kRestfulMapping 定义在 MasterServiceImpl.cpp 中，通过 MasterServiceImpl.h 共享
 
-StandaloneApp::StandaloneApp(const Options& options)
-    : m_options(options) {}
+StandaloneApp::StandaloneApp(const Options& options) : m_options(options) {}
 
-StandaloneApp::~StandaloneApp() {
+StandaloneApp::~StandaloneApp()
+{
     Stop();
 }
 
-bool StandaloneApp::Start() {
+bool StandaloneApp::Start()
+{
     if (m_started) {
         return true;  // 幂等
     }
@@ -40,25 +41,14 @@ bool StandaloneApp::Start() {
     m_runtime = std::make_unique<PluginRuntimeDylib>();
 
     // 扫描 ZIP 插件包，解压到 pluginDir（幂等：已解压则跳过）
-    {
-        std::vector<std::string> zipErrors;
-        auto extracted = ExtractPluginZipsFromDirectory(&zipErrors);
-        for (const auto& err : zipErrors) {
-            WARNLOG("Standalone: plugin zip extraction failed: %s", err.c_str());
-        }
-        if (!extracted.empty()) {
-            INFOLOG("Standalone: extracted %zu plugin zip(s) to %s",
-                    extracted.size(), kPluginDir);
-        }
-    }
+    ExtractPluginZipsForStartup("Standalone");
 
     // 加载插件目录（非致命：目录不存在或为空时进程仍启动）
     // 构建时配置的插件和运行时加载的插件统一在此目录下管理
     if (std::filesystem::exists(kPluginDir)) {
         m_runtime->LoadFromDirectory(kPluginDir);
     } else {
-        INFOLOG("Standalone: plugin directory '%s' not found, starting with zero plugins",
-                kPluginDir);
+        INFOLOG("Standalone: plugin directory '%s' not found, starting with zero plugins", kPluginDir);
     }
 
     // 创建 MasterServiceImpl
@@ -83,8 +73,7 @@ bool StandaloneApp::Start() {
     // 创建并启动 HTTP Server
     m_server = std::make_unique<brpc::Server>();
 
-    if (m_server->AddService(m_masterService.get(), brpc::SERVER_DOESNT_OWN_SERVICE,
-                             kRestfulMapping, true) != 0) {
+    if (m_server->AddService(m_masterService.get(), brpc::SERVER_DOESNT_OWN_SERVICE, kRestfulMapping, true) != 0) {
         ERRLOG("Standalone: failed to add service");
         return false;
     }
@@ -102,11 +91,12 @@ bool StandaloneApp::Start() {
     // 启动插件目录热加载监控
     m_pluginWatcher = std::make_unique<PluginWatcher>();
     m_pluginWatcher->Start(
-        /*onAdd*/ [this](const std::string& extractedDir) {
+        /*onAdd*/
+        [this](const std::string& extractedDir) {
             PluginInfo loadedInfo;
             if (m_runtime->LoadPlugin(extractedDir, &loadedInfo)) {
-                INFOLOG("PluginWatcher: hot-add success, plugin=%s algos=%zu",
-                        loadedInfo.pluginId.c_str(), loadedInfo.algorithms.size());
+                INFOLOG("PluginWatcher: hot-add success, plugin=%s algos=%zu", loadedInfo.pluginId.c_str(),
+                        loadedInfo.algorithms.size());
                 // 缓存映射以备后续删除
                 std::string dirName = std::filesystem::path(extractedDir).filename().string();
                 if (m_pluginWatcher) {
@@ -116,7 +106,8 @@ bool StandaloneApp::Start() {
                 WARNLOG("PluginWatcher: hot-add failed for %s", extractedDir.c_str());
             }
         },
-        /*onRemove*/ [this](const std::string& name) {
+        /*onRemove*/
+        [this](const std::string& name) {
             if (m_runtime->UnloadPlugin(name)) {
                 INFOLOG("PluginWatcher: hot-remove success, plugin=%s", name.c_str());
             } else {
@@ -126,8 +117,7 @@ bool StandaloneApp::Start() {
 
     auto algorithms = m_runtime->ListAlgorithms();
     if (algorithms.empty()) {
-        INFOLOG("Standalone started on port %d, no plugins loaded (ready for runtime loading)",
-                m_options.port);
+        INFOLOG("Standalone started on port %d, no plugins loaded (ready for runtime loading)", m_options.port);
     } else {
         std::ostringstream algStream;
         for (const auto& alg : algorithms) {
@@ -139,13 +129,15 @@ bool StandaloneApp::Start() {
     return true;
 }
 
-void StandaloneApp::RunUntilAskedToQuit() {
+void StandaloneApp::RunUntilAskedToQuit()
+{
     if (m_server) {
         m_server->RunUntilAskedToQuit();
     }
 }
 
-void StandaloneApp::Stop() {
+void StandaloneApp::Stop()
+{
     if (!m_started) {
         return;
     }
@@ -173,14 +165,15 @@ void StandaloneApp::Stop() {
     INFOLOG("Standalone stopped");
 }
 
-void StandaloneApp::QueryJob(const std::string& jobId,
-                             dcp::v1::QueryJobResponse* response) {
+void StandaloneApp::QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response)
+{
     if (m_masterService) {
         m_masterService->QueryJob(jobId, response);
     }
 }
 
-MasterServiceImpl* StandaloneApp::GetMasterService() {
+MasterServiceImpl* StandaloneApp::GetMasterService()
+{
     return m_masterService.get();
 }
 

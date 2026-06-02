@@ -3,22 +3,34 @@
 # ------------------------
 find_package(GTest QUIET)
 if(GTest_FOUND)
+    function(dcp_add_gtest target_name)
+        cmake_parse_arguments(DCP_TEST "" "" "SOURCES;INCLUDES;LIBS" ${ARGN})
+        add_executable(${target_name}
+            ${DCP_TEST_SOURCES}
+        )
+        if(DCP_TEST_INCLUDES)
+            target_include_directories(${target_name} PRIVATE
+                ${DCP_TEST_INCLUDES}
+            )
+        endif()
+        target_link_libraries(${target_name} PRIVATE
+            ${DCP_TEST_LIBS}
+            GTest::gtest
+            GTest::gtest_main
+        )
+        add_test(NAME ${target_name} COMMAND ${target_name})
+    endfunction()
+
     add_test(
         NAME dcp_http_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_http_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
     )
 
-    add_executable(dcp_smoke_test
-        smoke/SmokeTest.cpp
+    dcp_add_gtest(dcp_smoke_test
+        SOURCES smoke/SmokeTest.cpp
+        INCLUDES ${PROJECT_SOURCE_DIR}/src/common
+        LIBS dcp_common dcp_external_includes
     )
-
-    # 单测同时依赖：src/common 与通过 dcp_external_includes / dcp_common 传播的外部头路径
-    target_include_directories(dcp_smoke_test PRIVATE
-        ${PROJECT_SOURCE_DIR}/src/common
-    )
-
-    target_link_libraries(dcp_smoke_test PRIVATE dcp_common dcp_external_includes GTest::gtest GTest::gtest_main)
-    add_test(NAME dcp_smoke_test COMMAND dcp_smoke_test)
 
     # Algorithm 模块测试（Bellhop 算法）
     add_subdirectory(algorithm/bellhop)

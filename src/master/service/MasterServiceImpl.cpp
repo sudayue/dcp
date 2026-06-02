@@ -39,51 +39,87 @@ const char* kRestfulMapping =
 
 namespace {
 
-int ErrorCodeToHttpStatus(int code) {
+int ErrorCodeToHttpStatus(int code)
+{
     switch (static_cast<ErrorCode>(code)) {
-        case ErrorCode::kOk:                return brpc::HTTP_STATUS_OK;
-        case ErrorCode::kInvalidArgument:   return brpc::HTTP_STATUS_BAD_REQUEST;
-        case ErrorCode::kNotFound:          return brpc::HTTP_STATUS_NOT_FOUND;
-        case ErrorCode::kConflict:          return brpc::HTTP_STATUS_CONFLICT;
-        case ErrorCode::kUnavailable:       return brpc::HTTP_STATUS_SERVICE_UNAVAILABLE;
-        case ErrorCode::kTimeout:           return brpc::HTTP_STATUS_GATEWAY_TIMEOUT;
+        case ErrorCode::kOk:
+            return brpc::HTTP_STATUS_OK;
+        case ErrorCode::kInvalidArgument:
+            return brpc::HTTP_STATUS_BAD_REQUEST;
+        case ErrorCode::kNotFound:
+            return brpc::HTTP_STATUS_NOT_FOUND;
+        case ErrorCode::kConflict:
+            return brpc::HTTP_STATUS_CONFLICT;
+        case ErrorCode::kUnavailable:
+            return brpc::HTTP_STATUS_SERVICE_UNAVAILABLE;
+        case ErrorCode::kTimeout:
+            return brpc::HTTP_STATUS_GATEWAY_TIMEOUT;
         case ErrorCode::kInternal:
-        default:                            return brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR;
+        default:
+            return brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR;
     }
 }
 
-void WriteValidationError(dcp::v1::JobResponse* response,
-                          brpc::Controller* cntl,
-                          ErrorCode err,
-                          const std::string& algorithm) {
-    response->set_code(static_cast<int>(err));
+void SetHttpStatus(brpc::Controller* cntl, int code)
+{
+    if (cntl != nullptr && cntl->has_http_request()) {
+        cntl->http_response().set_status_code(ErrorCodeToHttpStatus(code));
+    }
+}
+
+template <typename TResponse>
+void WriteResponse(TResponse* response, ErrorCode code, const std::string& message)
+{
+    response->set_code(static_cast<int>(code));
+    response->set_message(message);
+}
+
+template <typename TResponse>
+void WriteErrorResponse(TResponse* response, brpc::Controller* cntl, ErrorCode code, const std::string& message)
+{
+    WriteResponse(response, code, message);
+    SetHttpStatus(cntl, response->code());
+}
+
+void WriteJobAccepted(dcp::v1::JobResponse* response, const std::string& jobId)
+{
+    response->set_code(0);
+    response->set_message("ok");
+    response->set_job_id(jobId);
+    response->set_status("RUNNING");
+}
+
+void WriteValidationError(dcp::v1::JobResponse* response, brpc::Controller* cntl, ErrorCode err,
+                          const std::string& algorithm)
+{
+    std::string message;
     if (err == ErrorCode::kNotFound) {
-        response->set_message("no worker supports algorithm: " + algorithm);
+        message = "no worker supports algorithm: " + algorithm;
     } else if (algorithm.empty()) {
-        response->set_message("algorithm is required");
+        message = "algorithm is required";
     } else {
-        response->set_message("input_payload is required");
+        message = "input_payload is required";
     }
-    if (cntl && cntl->has_http_request()) {
-        cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
-    }
+    WriteErrorResponse(response, cntl, err, message);
 }
 
 // SyncResult：同步作业结果容器。shared_ptr 管理生命周期，回调与等待方可跨线程安全访问。
-struct SyncResult {
-    SyncResult() {
+struct SyncResult
+{
+    SyncResult()
+    {
         bthread_mutex_init(&m_mutex, nullptr);
         bthread_cond_init(&m_cond, nullptr);
     }
-    ~SyncResult() {
+    ~SyncResult()
+    {
         bthread_mutex_destroy(&m_mutex);
         bthread_cond_destroy(&m_cond);
     }
 
     // 由回调线程调用：写入结果并唤醒等待方
-    void SetResult(JobState state,
-                   const dcp::plugin::v1::AlgorithmResult& result,
-                   const std::string& message) {
+    void SetResult(JobState state, const dcp::plugin::v1::AlgorithmResult& result, const std::string& message)
+    {
         bthread_mutex_lock(&m_mutex);
         m_state = state;
         m_result.CopyFrom(result);
@@ -94,13 +130,14 @@ struct SyncResult {
     }
 
     // 由等待线程调用：阻塞等待 SetResult，超时返回 false
-    bool Wait(int64_t timeoutMs) {
+    bool Wait(int64_t timeoutMs)
+    {
         bthread_mutex_lock(&m_mutex);
+        // bthread_cond_timedwait → butex_wait 内部使用 gettimeofday()
+        // 做时间对比，这里用同一时钟源计算绝对 deadline，避免伪唤醒延长总等待时间。
+        int64_t deadlineUs = butil::gettimeofday_us() + timeoutMs * 1000;
+        struct timespec abstime = butil::microseconds_to_timespec(deadlineUs);
         while (!m_ready) {
-            // bthread_cond_timedwait → butex_wait 内部使用 gettimeofday()
-            // 做时间对比，这里用同一时钟源计算 abstime 避免偏差。
-            int64_t deadline_us = butil::gettimeofday_us() + timeoutMs * 1000;
-            struct timespec abstime = butil::microseconds_to_timespec(deadline_us);
             if (bthread_cond_timedwait(&m_cond, &m_mutex, &abstime) == ETIMEDOUT) {
                 bthread_mutex_unlock(&m_mutex);
                 return false;
@@ -129,19 +166,22 @@ private:
 // ==================== 构造/析构 ====================
 
 MasterServiceImpl::MasterServiceImpl()
-    : m_jobRuntime(std::make_unique<JobRuntime>()),
-      m_jobDispatcher(std::make_unique<JobDispatcher>(m_jobRuntime.get())) {
+    : m_jobRuntime(std::make_unique<JobRuntime>()), m_jobDispatcher(std::make_unique<JobDispatcher>(m_jobRuntime.get()))
+{
 }
 
-void MasterServiceImpl::SetExecutor(std::unique_ptr<JobExecutor> executor) {
+void MasterServiceImpl::SetExecutor(std::unique_ptr<JobExecutor> executor)
+{
     m_jobDispatcher->SetExecutor(std::move(executor));
 }
 
-void MasterServiceImpl::SetMaxCompletedJobs(size_t maxJobs) {
+void MasterServiceImpl::SetMaxCompletedJobs(size_t maxJobs)
+{
     m_jobRuntime->SetMaxCompletedJobs(maxJobs);
 }
 
-bool MasterServiceImpl::EnsureWorkerListFile(const std::string& workerListPath) {
+bool MasterServiceImpl::EnsureWorkerListFile(const std::string& workerListPath)
+{
     if (workerListPath.empty()) {
         return true;
     }
@@ -162,7 +202,8 @@ bool MasterServiceImpl::EnsureWorkerListFile(const std::string& workerListPath) 
     return true;
 }
 
-bool MasterServiceImpl::Init(const MasterInitConfig& config) {
+bool MasterServiceImpl::Init(const MasterInitConfig& config)
+{
     if (!EnsureWorkerListFile(config.workersList)) {
         return false;
     }
@@ -171,11 +212,7 @@ bool MasterServiceImpl::Init(const MasterInitConfig& config) {
 
     m_workerRegistry = std::make_unique<WorkerRegistry>(config.workersList);
     m_channelManager = std::make_unique<DispatchChannelManager>(
-        DispatchChannelOptions{
-            config.channel.connectTimeoutMs,
-            config.channel.timeoutMs,
-            config.channel.maxRetry
-        });
+        DispatchChannelOptions{config.channel.connectTimeoutMs, config.channel.timeoutMs, config.channel.maxRetry});
 
     m_jobRuntime->SetMaxCompletedJobs(static_cast<size_t>(config.maxCompletedJobs));
 
@@ -192,11 +229,11 @@ bool MasterServiceImpl::Init(const MasterInitConfig& config) {
         return false;
     }
 
-    auto rpcExecutor = std::make_unique<RpcJobExecutor>(
-        [this](const std::string& algo) -> brpc::Channel* {
-            if (!m_channelManager) return nullptr;
-            return m_channelManager->GetChannelForAlgorithm(algo);
-        });
+    auto rpcExecutor = std::make_unique<RpcJobExecutor>([this](const std::string& algo) -> brpc::Channel* {
+        if (!m_channelManager)
+            return nullptr;
+        return m_channelManager->GetChannelForAlgorithm(algo);
+    });
     m_jobDispatcher->SetExecutor(std::move(rpcExecutor));
     m_runMode = RunMode::kDistributed;
 
@@ -204,7 +241,8 @@ bool MasterServiceImpl::Init(const MasterInitConfig& config) {
     return true;
 }
 
-MasterServiceImpl::~MasterServiceImpl() {
+MasterServiceImpl::~MasterServiceImpl()
+{
     // 先等待 JobDispatcher 中的 bthread 全部结束，再销毁 Channel 管理器。
     // 注意：bthread 持有来自 m_channelManager 的 raw Channel 指针，
     // 必须在 bthread 退出后才能安全销毁 Channel。
@@ -215,22 +253,26 @@ MasterServiceImpl::~MasterServiceImpl() {
 
 // ==================== 核心业务逻辑 ====================
 
-ErrorCode MasterServiceImpl::ValidateJobRequest(const std::string& algorithm,
-                                                 const std::string& inputPayload) {
-    if (algorithm.empty()) return ErrorCode::kInvalidArgument;
-    if (inputPayload.empty()) return ErrorCode::kInvalidArgument;
+ErrorCode MasterServiceImpl::ValidateJobRequest(const std::string& algorithm, const std::string& inputPayload)
+{
+    if (algorithm.empty())
+        return ErrorCode::kInvalidArgument;
+    if (inputPayload.empty())
+        return ErrorCode::kInvalidArgument;
 
     auto* executor = m_jobDispatcher->GetExecutor();
-    if (executor && !executor->HasAlgorithm(algorithm)) return ErrorCode::kNotFound;
+    if (executor && !executor->HasAlgorithm(algorithm))
+        return ErrorCode::kNotFound;
 
     return ErrorCode::kOk;
 }
 
-ErrorCode MasterServiceImpl::DispatchJob(const std::string& algorithm,
-                                         const std::string& inputPayload,
-                                         std::string* jobId) {
+ErrorCode MasterServiceImpl::DispatchJob(const std::string& algorithm, const std::string& inputPayload,
+                                         std::string* jobId)
+{
     ErrorCode err = ValidateJobRequest(algorithm, inputPayload);
-    if (err != ErrorCode::kOk) return err;
+    if (err != ErrorCode::kOk)
+        return err;
 
     dcp::v1::JobResponse submitResp;
     m_jobRuntime->CreateJob(algorithm, inputPayload, &submitResp);
@@ -243,16 +285,15 @@ ErrorCode MasterServiceImpl::DispatchJob(const std::string& algorithm,
     m_jobDispatcher->DispatchAsync(*jobId, algorithm, inputPayload);
 
     metrics::jobSubmitted << 1;
-    metrics::jobRunningCount.set_value(
-        static_cast<int64_t>(m_jobRuntime->GetJobCount()) -
-        static_cast<int64_t>(m_jobRuntime->GetCompletedJobCount()));
+    metrics::jobRunningCount.set_value(static_cast<int64_t>(m_jobRuntime->GetJobCount()) -
+                                       static_cast<int64_t>(m_jobRuntime->GetCompletedJobCount()));
 
     return ErrorCode::kOk;
 }
 
-void MasterServiceImpl::SubmitJob(const std::string& algorithm,
-                                  const std::string& inputPayload,
-                                  dcp::v1::JobResponse* response) {
+void MasterServiceImpl::SubmitJob(const std::string& algorithm, const std::string& inputPayload,
+                                  dcp::v1::JobResponse* response)
+{
     std::string jobId;
     ErrorCode err = DispatchJob(algorithm, inputPayload, &jobId);
     if (err != ErrorCode::kOk) {
@@ -260,19 +301,16 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm,
         response->set_status("REJECTED");
         return;
     }
-    response->set_code(0);
-    response->set_message("ok");
-    response->set_job_id(jobId);
-    response->set_status("RUNNING");
+    WriteJobAccepted(response, jobId);
 }
 
 // ==================== Worker 注册/注销 ====================
 
 void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
-                                       dcp::v1::RegisterWorkerResponse* response) {
+                                       dcp::v1::RegisterWorkerResponse* response)
+{
     if (request.endpoint().empty()) {
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message("endpoint is required");
+        WriteResponse(response, ErrorCode::kInvalidArgument, "endpoint is required");
         return;
     }
 
@@ -283,8 +321,7 @@ void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& req
     }
 
     if (!m_workerRegistry->Register(request.endpoint(), algorithms)) {
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message("registration failed (check algorithm names)");
+        WriteResponse(response, ErrorCode::kInvalidArgument, "registration failed (check algorithm names)");
         return;
     }
 
@@ -296,16 +333,15 @@ void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& req
 }
 
 void MasterServiceImpl::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
-                                         dcp::v1::UnregisterWorkerResponse* response) {
+                                         dcp::v1::UnregisterWorkerResponse* response)
+{
     if (request.endpoint().empty()) {
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message("endpoint is required");
+        WriteResponse(response, ErrorCode::kInvalidArgument, "endpoint is required");
         return;
     }
 
     if (!m_workerRegistry->Unregister(request.endpoint())) {
-        response->set_code(static_cast<int>(ErrorCode::kNotFound));
-        response->set_message("worker not found");
+        WriteResponse(response, ErrorCode::kNotFound, "worker not found");
         return;
     }
 
@@ -317,12 +353,9 @@ void MasterServiceImpl::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest&
 
 // ==================== RPC 接口实现 ====================
 
-void MasterServiceImpl::SubmitJob(
-    google::protobuf::RpcController* controller,
-    const dcp::v1::JobRequest* request,
-    dcp::v1::JobResponse* response,
-    google::protobuf::Closure* done) {
-
+void MasterServiceImpl::SubmitJob(google::protobuf::RpcController* controller, const dcp::v1::JobRequest* request,
+                                  dcp::v1::JobResponse* response, google::protobuf::Closure* done)
+{
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
@@ -333,18 +366,12 @@ void MasterServiceImpl::SubmitJob(
         return;
     }
 
-    response->set_code(0);
-    response->set_message("ok");
-    response->set_job_id(jobId);
-    response->set_status("RUNNING");
+    WriteJobAccepted(response, jobId);
 }
 
-void MasterServiceImpl::QueryJob(
-    google::protobuf::RpcController* controller,
-    const dcp::v1::QueryJobRequest* request,
-    dcp::v1::QueryJobResponse* response,
-    google::protobuf::Closure* done) {
-
+void MasterServiceImpl::QueryJob(google::protobuf::RpcController* controller, const dcp::v1::QueryJobRequest* request,
+                                 dcp::v1::QueryJobResponse* response, google::protobuf::Closure* done)
+{
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
@@ -357,23 +384,19 @@ void MasterServiceImpl::QueryJob(
     }
 
     if (jobId.empty()) {
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message("job_id is required");
+        WriteResponse(response, ErrorCode::kInvalidArgument, "job_id is required");
     } else {
         m_jobRuntime->QueryJob(jobId, response);
     }
 
-    if (cntl != nullptr && cntl->has_http_request() && response->code() != 0) {
-        cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
+    if (response->code() != 0) {
+        SetHttpStatus(cntl, response->code());
     }
 }
 
-void MasterServiceImpl::Calculate(
-    google::protobuf::RpcController* controller,
-    const dcp::v1::JobRequest* request,
-    dcp::v1::JobResponse* response,
-    google::protobuf::Closure* done) {
-
+void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, const dcp::v1::JobRequest* request,
+                                  dcp::v1::JobResponse* response, google::protobuf::Closure* done)
+{
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
@@ -386,7 +409,8 @@ void MasterServiceImpl::Calculate(
     std::string jobId;
     auto syncResult = std::make_shared<SyncResult>();
 
-    m_jobRuntime->CreateJobSync(request->algorithm(), request->input_payload(), &jobId,
+    m_jobRuntime->CreateJobSync(
+        request->algorithm(), request->input_payload(), &jobId,
         [syncResult](JobState state, const dcp::plugin::v1::AlgorithmResult& result, const std::string& message) {
             syncResult->SetResult(state, result, message);
         });
@@ -394,15 +418,13 @@ void MasterServiceImpl::Calculate(
     m_jobDispatcher->DispatchAsync(jobId, request->algorithm(), request->input_payload());
 
     metrics::jobSubmitted << 1;
-    metrics::jobRunningCount.set_value(
-        static_cast<int64_t>(m_jobRuntime->GetJobCount()) -
-        static_cast<int64_t>(m_jobRuntime->GetCompletedJobCount()));
+    metrics::jobRunningCount.set_value(static_cast<int64_t>(m_jobRuntime->GetJobCount()) -
+                                       static_cast<int64_t>(m_jobRuntime->GetCompletedJobCount()));
 
     bool completed = syncResult->Wait(m_calculateTimeoutMs);
 
     if (!completed) {
-        response->set_code(static_cast<int>(ErrorCode::kTimeout));
-        response->set_message("calculate timeout");
+        WriteResponse(response, ErrorCode::kTimeout, "calculate timeout");
         response->set_job_id(jobId);
         response->set_status("TIMEOUT");
     } else {
@@ -415,39 +437,33 @@ void MasterServiceImpl::Calculate(
         }
     }
 
-    if (cntl != nullptr && cntl->has_http_request() && response->code() != 0) {
-        cntl->http_response().set_status_code(ErrorCodeToHttpStatus(response->code()));
+    if (response->code() != 0) {
+        SetHttpStatus(cntl, response->code());
     }
 }
 
-void MasterServiceImpl::RegisterWorker(
-    google::protobuf::RpcController* controller,
-    const dcp::v1::RegisterWorkerRequest* request,
-    dcp::v1::RegisterWorkerResponse* response,
-    google::protobuf::Closure* done) {
-
+void MasterServiceImpl::RegisterWorker(google::protobuf::RpcController* controller,
+                                       const dcp::v1::RegisterWorkerRequest* request,
+                                       dcp::v1::RegisterWorkerResponse* response, google::protobuf::Closure* done)
+{
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
     RegisterWorker(*request, response);
 }
 
-void MasterServiceImpl::UnregisterWorker(
-    google::protobuf::RpcController* controller,
-    const dcp::v1::UnregisterWorkerRequest* request,
-    dcp::v1::UnregisterWorkerResponse* response,
-    google::protobuf::Closure* done) {
-
+void MasterServiceImpl::UnregisterWorker(google::protobuf::RpcController* controller,
+                                         const dcp::v1::UnregisterWorkerRequest* request,
+                                         dcp::v1::UnregisterWorkerResponse* response, google::protobuf::Closure* done)
+{
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
     UnregisterWorker(*request, response);
 }
 
-void MasterServiceImpl::ListAlgorithms(
-    google::protobuf::RpcController* controller,
-    const dcp::v1::ListAlgorithmsRequest* /*request*/,
-    dcp::v1::ListAlgorithmsResponse* response,
-    google::protobuf::Closure* done) {
-
+void MasterServiceImpl::ListAlgorithms(google::protobuf::RpcController* controller,
+                                       const dcp::v1::ListAlgorithmsRequest* /*request*/,
+                                       dcp::v1::ListAlgorithmsResponse* response, google::protobuf::Closure* done)
+{
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
 
@@ -474,29 +490,23 @@ void MasterServiceImpl::ListAlgorithms(
 
 // ========== 插件管理 ==========
 
-void MasterServiceImpl::LoadPlugin(
-    google::protobuf::RpcController* controller,
-    const dcp::v1::LoadPluginRequest* request,
-    dcp::v1::LoadPluginResponse* response,
-    google::protobuf::Closure* done) {
-
+void MasterServiceImpl::LoadPlugin(google::protobuf::RpcController* controller,
+                                   const dcp::v1::LoadPluginRequest* request, dcp::v1::LoadPluginResponse* response,
+                                   google::protobuf::Closure* done)
+{
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
     const std::string& zipPath = request->plugin_zip_path();
     if (zipPath.empty()) {
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message("plugin_zip_path is required");
-        cntl->http_response().set_status_code(brpc::HTTP_STATUS_BAD_REQUEST);
+        WriteErrorResponse(response, cntl, ErrorCode::kInvalidArgument, "plugin_zip_path is required");
         return;
     }
 
     // 解压并准备插件目录
     auto extractResult = ExtractAndPreparePlugin(zipPath);
     if (!extractResult.ok) {
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message(extractResult.error);
-        cntl->http_response().set_status_code(brpc::HTTP_STATUS_BAD_REQUEST);
+        WriteErrorResponse(response, cntl, ErrorCode::kInvalidArgument, extractResult.error);
         return;
     }
 
@@ -504,9 +514,8 @@ void MasterServiceImpl::LoadPlugin(
     if (m_runMode == RunMode::kStandalone && m_pluginRuntime != nullptr) {
         PluginInfo loadedInfo;
         if (!m_pluginRuntime->LoadPlugin(extractResult.extractedDir, &loadedInfo)) {
-            response->set_code(static_cast<int>(ErrorCode::kConflict));
-            response->set_message("failed to load plugin (already loaded or incompatible)");
-            cntl->http_response().set_status_code(brpc::HTTP_STATUS_CONFLICT);
+            WriteErrorResponse(response, cntl, ErrorCode::kConflict,
+                               "failed to load plugin (already loaded or incompatible)");
             return;
         }
         response->set_plugin_id(loadedInfo.pluginId);
@@ -538,37 +547,28 @@ void MasterServiceImpl::LoadPlugin(
         //      缺失则主动下发（后续迭代）
         //
         //   6. Worker 端同样支持 --plugin_zip_dir 启动扫描（与 Standalone 一致，已实现）
-        response->set_code(static_cast<int>(ErrorCode::kInternal));
-        response->set_message("distributed plugin loading not yet implemented");
-        cntl->http_response().set_status_code(brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR);
+        WriteErrorResponse(response, cntl, ErrorCode::kInternal, "distributed plugin loading not yet implemented");
         return;
     }
-    response->set_code(0);
-    response->set_message("ok");
+    WriteResponse(response, ErrorCode::kOk, "ok");
 }
 
-void MasterServiceImpl::UnloadPlugin(
-    google::protobuf::RpcController* controller,
-    const dcp::v1::UnloadPluginRequest* request,
-    dcp::v1::UnloadPluginResponse* response,
-    google::protobuf::Closure* done) {
-
+void MasterServiceImpl::UnloadPlugin(google::protobuf::RpcController* controller,
+                                     const dcp::v1::UnloadPluginRequest* request,
+                                     dcp::v1::UnloadPluginResponse* response, google::protobuf::Closure* done)
+{
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
     const std::string& pluginId = request->plugin_id();
     if (pluginId.empty()) {
-        response->set_code(static_cast<int>(ErrorCode::kInvalidArgument));
-        response->set_message("plugin_id is required");
-        cntl->http_response().set_status_code(brpc::HTTP_STATUS_BAD_REQUEST);
+        WriteErrorResponse(response, cntl, ErrorCode::kInvalidArgument, "plugin_id is required");
         return;
     }
 
     if (m_runMode == RunMode::kStandalone && m_pluginRuntime != nullptr) {
         if (!m_pluginRuntime->UnloadPlugin(pluginId)) {
-            response->set_code(static_cast<int>(ErrorCode::kNotFound));
-            response->set_message("plugin not found: " + pluginId);
-            cntl->http_response().set_status_code(brpc::HTTP_STATUS_NOT_FOUND);
+            WriteErrorResponse(response, cntl, ErrorCode::kNotFound, "plugin not found: " + pluginId);
             return;
         }
     } else {
@@ -577,22 +577,17 @@ void MasterServiceImpl::UnloadPlugin(
         //   遍历 WorkerRegistry::GetWorkerEndpoints() 所有在线 Worker，
         //   逐个发送 UnloadPlugin RPC，Worker 端 PluginRuntimeManager::UnloadPlugin()
         //   停止进程 → 清理 m_algorithmIndex → 触发 m_onPluginsChanged 重注册
-        response->set_code(static_cast<int>(ErrorCode::kInternal));
-        response->set_message("distributed plugin unloading not yet implemented");
-        cntl->http_response().set_status_code(brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR);
+        WriteErrorResponse(response, cntl, ErrorCode::kInternal, "distributed plugin unloading not yet implemented");
         return;
     }
 
-    response->set_code(0);
-    response->set_message("ok");
+    WriteResponse(response, ErrorCode::kOk, "ok");
 }
 
-void MasterServiceImpl::ListPlugins(
-    google::protobuf::RpcController* controller,
-    const dcp::v1::ListPluginsRequest* /*request*/,
-    dcp::v1::ListPluginsResponse* response,
-    google::protobuf::Closure* done) {
-
+void MasterServiceImpl::ListPlugins(google::protobuf::RpcController* controller,
+                                    const dcp::v1::ListPluginsRequest* /*request*/,
+                                    dcp::v1::ListPluginsResponse* response, google::protobuf::Closure* done)
+{
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
 

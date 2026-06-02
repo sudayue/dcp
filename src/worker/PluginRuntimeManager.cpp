@@ -36,15 +36,18 @@ constexpr int kPluginThreadCoordTimeoutMs = 10000;
 
 PluginRuntimeManager::PluginRuntimeManager() = default;
 
-PluginRuntimeManager::~PluginRuntimeManager() {
+PluginRuntimeManager::~PluginRuntimeManager()
+{
     StopAll();
 }
 
-void PluginRuntimeManager::SetPluginHostPath(const std::string& path) {
+void PluginRuntimeManager::SetPluginHostPath(const std::string& path)
+{
     m_pluginHostPath = path;
 }
 
-bool PluginRuntimeManager::LoadFromDirectory(const std::string& pluginRootDir) {
+bool PluginRuntimeManager::LoadFromDirectory(const std::string& pluginRootDir)
+{
     StopAll();
 
     std::vector<std::string> errors;
@@ -66,9 +69,8 @@ bool PluginRuntimeManager::LoadFromDirectory(const std::string& pluginRootDir) {
             auto [it, inserted] = firstWithAlgorithm.try_emplace(algo, i);
             if (!inserted && it->second != i) {
                 skip[i] = true;
-                WARNLOG("Duplicate algorithm '%s', skipping plugin %s (already in %s)",
-                        algo.c_str(), manifests[i].pluginId.c_str(),
-                        manifests[it->second].pluginId.c_str());
+                WARNLOG("Duplicate algorithm '%s', skipping plugin %s (already in %s)", algo.c_str(),
+                        manifests[i].pluginId.c_str(), manifests[it->second].pluginId.c_str());
                 break;  // 找到一个重复算法即跳过该 manifest
             }
         }
@@ -81,15 +83,10 @@ bool PluginRuntimeManager::LoadFromDirectory(const std::string& pluginRootDir) {
         if (skip[i]) {
             continue;
         }
-        const auto& manifest = manifests[i];
-        auto runtime = std::make_shared<RuntimeState>();
-        runtime->manifest = manifest;
-        {
-            std::unique_lock<bthread::Mutex> lock(runtime->mutex);
-            if (!DoLaunchAndHandshake(runtime.get())) {
-                WARNLOG("Failed to start plugin runtime: plugin=%s", manifest.pluginId.c_str());
-                continue;
-            }
+        auto runtime = StartRuntime(manifests[i]);
+        if (!runtime) {
+            WARNLOG("Failed to start plugin runtime: plugin=%s", manifests[i].pluginId.c_str());
+            continue;
         }
 
         runtimes.push_back(runtime);
@@ -107,7 +104,8 @@ bool PluginRuntimeManager::LoadFromDirectory(const std::string& pluginRootDir) {
     return !m_algorithmIndex.empty();
 }
 
-void PluginRuntimeManager::StopAll() {
+void PluginRuntimeManager::StopAll()
+{
     std::vector<std::shared_ptr<RuntimeState>> runtimes;
     {
         std::lock_guard<bthread::Mutex> lock(m_managerMutex);
@@ -119,33 +117,25 @@ void PluginRuntimeManager::StopAll() {
     }
 
     for (auto& runtime : runtimes) {
-        std::unique_lock<bthread::Mutex> lock(runtime->mutex);
-        runtime->stopping = true;
-        while (runtime->restarting) {
-            if (runtime->cv.wait_for(lock, kPluginThreadCoordTimeoutMs * 1000L)
-                    == ETIMEDOUT) {
-                WARNLOG("StopAll: timeout waiting for restart flag, forcing");
-                runtime->restarting = false;
-                break;
-            }
-        }
-        StopRuntimeLocked(runtime.get());
-        runtime->stopping = false;
+        StopRuntimeWithWait(runtime, "StopAll");
     }
 }
 
-bool PluginRuntimeManager::HasAlgorithm(const std::string& algorithm) const {
+bool PluginRuntimeManager::HasAlgorithm(const std::string& algorithm) const
+{
     std::lock_guard<bthread::Mutex> lock(m_managerMutex);
     return m_algorithmIndex.count(algorithm) > 0;
 }
 
-std::vector<std::string> PluginRuntimeManager::ListAlgorithms() const {
+std::vector<std::string> PluginRuntimeManager::ListAlgorithms() const
+{
     std::lock_guard<bthread::Mutex> lock(m_managerMutex);
     return m_cachedAlgorithmList;
 }
 
 bool PluginRuntimeManager::Execute(const dcp::plugin::v1::PluginExecuteRequest* pluginReq,
-                                   dcp::plugin::v1::PluginExecuteResponse* pluginResp) {
+                                   dcp::plugin::v1::PluginExecuteResponse* pluginResp)
+{
     if (!pluginReq || !pluginResp) {
         return false;
     }
@@ -199,8 +189,8 @@ bool PluginRuntimeManager::Execute(const dcp::plugin::v1::PluginExecuteRequest* 
     }
 
     // 重启后重试一次
-    WARNLOG("Plugin Execute failed: plugin=%s, err=%s",
-            runtime->manifest.pluginId.c_str(), pluginResp->message().c_str());
+    WARNLOG("Plugin Execute failed: plugin=%s, err=%s", runtime->manifest.pluginId.c_str(),
+            pluginResp->message().c_str());
     if (!RestartRuntime(runtime.get())) {
         if (pluginResp->message().empty()) {
             pluginResp->set_code(kPluginErrorTransportError);
@@ -213,14 +203,15 @@ bool PluginRuntimeManager::Execute(const dcp::plugin::v1::PluginExecuteRequest* 
     }
 
     // 两次均失败
-    WARNLOG("Plugin Execute failed after retry: plugin=%s, err=%s",
-            runtime->manifest.pluginId.c_str(), pluginResp->message().c_str());
+    WARNLOG("Plugin Execute failed after retry: plugin=%s, err=%s", runtime->manifest.pluginId.c_str(),
+            pluginResp->message().c_str());
     pluginResp->set_code(kPluginErrorTransportError);
     return false;
 }
 
-std::shared_ptr<PluginRuntimeManager::RuntimeClient>
-PluginRuntimeManager::BuildClient(const std::string& endpoint) const {
+std::shared_ptr<PluginRuntimeManager::RuntimeClient> PluginRuntimeManager::BuildClient(
+    const std::string& endpoint) const
+{
     auto client = std::make_shared<RuntimeClient>();
 
     brpc::ChannelOptions options;
@@ -236,7 +227,8 @@ PluginRuntimeManager::BuildClient(const std::string& endpoint) const {
     return client;
 }
 
-bool PluginRuntimeManager::LoadPlugin(const std::string& pluginDir, PluginInfo* info) {
+bool PluginRuntimeManager::LoadPlugin(const std::string& pluginDir, PluginInfo* info)
+{
     PluginManifest manifest;
     std::string error;
     if (!LoadPluginManifest(pluginDir, &manifest, &error)) {
@@ -244,69 +236,38 @@ bool PluginRuntimeManager::LoadPlugin(const std::string& pluginDir, PluginInfo* 
         return false;
     }
 
-    auto runtime = std::make_shared<RuntimeState>();
-    runtime->manifest = manifest;
+    auto runtime = StartRuntime(manifest);
+    if (!runtime) {
+        ERRLOG("LoadPlugin: failed to start %s", manifest.pluginId.c_str());
+        return false;
+    }
+
     {
-        std::unique_lock<bthread::Mutex> lock(runtime->mutex);
-        if (!DoLaunchAndHandshake(runtime.get())) {
-            ERRLOG("LoadPlugin: failed to start %s", manifest.pluginId.c_str());
+        std::lock_guard<bthread::Mutex> lock(m_managerMutex);
+        std::string conflictError;
+        if (HasRuntimeConflictLocked(manifest, &conflictError)) {
+            ERRLOG("LoadPlugin: %s", conflictError.c_str());
+            StopRuntimeWithWait(runtime, "LoadPlugin");
             return false;
         }
+        AddRuntimeLocked(runtime);
     }
 
-    std::lock_guard<bthread::Mutex> lock(m_managerMutex);
-
-    // 检查 plugin_id 重复
-    for (const auto& existing : m_runtimes) {
-        if (existing->manifest.pluginId == manifest.pluginId) {
-            ERRLOG("LoadPlugin: plugin_id '%s' already loaded", manifest.pluginId.c_str());
-            StopRuntimeLocked(runtime.get());
-            return false;
-        }
-    }
-    // 检查算法名重复
-    for (const auto& algorithm : manifest.algorithms) {
-        if (m_algorithmIndex.count(algorithm) > 0) {
-            ERRLOG("LoadPlugin: algorithm '%s' conflicts with plugin '%s'",
-                   algorithm.c_str(), m_algorithmIndex[algorithm]->manifest.pluginId.c_str());
-            StopRuntimeLocked(runtime.get());
-            return false;
-        }
-    }
-
-    m_runtimes.push_back(runtime);
-    for (const auto& algorithm : runtime->manifest.algorithms) {
-        m_algorithmIndex[algorithm] = runtime;
-    }
-    m_cachedAlgorithmList = BuildAlgorithmList(m_algorithmIndex);
-    INFOLOG("Plugin loaded at runtime (distributed): plugin=%s algorithms=%zu",
-            manifest.pluginId.c_str(), manifest.algorithms.size());
+    INFOLOG("Plugin loaded at runtime (distributed): plugin=%s algorithms=%zu", manifest.pluginId.c_str(),
+            manifest.algorithms.size());
 
     if (info) {
-        info->pluginId = manifest.pluginId;
-        info->pluginVersion = manifest.pluginVersion;
-        info->displayName = manifest.displayName;
-        info->algorithms = manifest.algorithms;
+        *info = BuildPluginInfo(*runtime);
     }
     return true;
 }
 
-bool PluginRuntimeManager::UnloadPlugin(const std::string& pluginId) {
+bool PluginRuntimeManager::UnloadPlugin(const std::string& pluginId)
+{
     std::shared_ptr<RuntimeState> target;
     {
         std::lock_guard<bthread::Mutex> lock(m_managerMutex);
-        for (auto it = m_runtimes.begin(); it != m_runtimes.end(); ++it) {
-            if ((*it)->manifest.pluginId == pluginId) {
-                target = *it;
-                // 从索引中移除
-                for (const auto& algorithm : target->manifest.algorithms) {
-                    m_algorithmIndex.erase(algorithm);
-                }
-                m_runtimes.erase(it);
-                m_cachedAlgorithmList = BuildAlgorithmList(m_algorithmIndex);
-                break;
-            }
-        }
+        RemoveRuntimeLocked(pluginId, &target);
     }
 
     if (!target) {
@@ -314,39 +275,111 @@ bool PluginRuntimeManager::UnloadPlugin(const std::string& pluginId) {
         return false;
     }
 
-    {
-        std::unique_lock<bthread::Mutex> lock(target->mutex);
-        target->stopping = true;
-        while (target->restarting) {
-            if (target->cv.wait_for(lock, kPluginThreadCoordTimeoutMs * 1000L)
-                    == ETIMEDOUT) {
-                WARNLOG("UnloadPlugin: timeout waiting for restart, forcing");
-                target->restarting = false;
-                break;
-            }
-        }
-        StopRuntimeLocked(target.get());
-    }
+    StopRuntimeWithWait(target, "UnloadPlugin");
     INFOLOG("Plugin unloaded at runtime (distributed): plugin=%s", pluginId.c_str());
     return true;
 }
 
-std::vector<PluginInfo> PluginRuntimeManager::ListLoadedPlugins() const {
+std::vector<PluginInfo> PluginRuntimeManager::ListLoadedPlugins() const
+{
     std::lock_guard<bthread::Mutex> lock(m_managerMutex);
     std::vector<PluginInfo> result;
     result.reserve(m_runtimes.size());
     for (const auto& runtime : m_runtimes) {
-        PluginInfo info;
-        info.pluginId = runtime->manifest.pluginId;
-        info.pluginVersion = runtime->manifest.pluginVersion;
-        info.displayName = runtime->manifest.displayName;
-        info.algorithms = runtime->manifest.algorithms;
-        result.push_back(std::move(info));
+        result.push_back(BuildPluginInfo(*runtime));
     }
     return result;
 }
 
-bool PluginRuntimeManager::DoLaunchAndHandshake(RuntimeState* runtime) {
+std::shared_ptr<PluginRuntimeManager::RuntimeState> PluginRuntimeManager::StartRuntime(const PluginManifest& manifest)
+{
+    auto runtime = std::make_shared<RuntimeState>();
+    runtime->manifest = manifest;
+    std::unique_lock<bthread::Mutex> lock(runtime->mutex);
+    if (!DoLaunchAndHandshake(runtime.get())) {
+        return nullptr;
+    }
+    return runtime;
+}
+
+bool PluginRuntimeManager::HasRuntimeConflictLocked(const PluginManifest& manifest, std::string* error) const
+{
+    for (const auto& existing : m_runtimes) {
+        if (existing->manifest.pluginId == manifest.pluginId) {
+            if (error != nullptr) {
+                *error = "plugin_id '" + manifest.pluginId + "' already loaded";
+            }
+            return true;
+        }
+    }
+
+    for (const auto& algorithm : manifest.algorithms) {
+        auto it = m_algorithmIndex.find(algorithm);
+        if (it != m_algorithmIndex.end()) {
+            if (error != nullptr) {
+                *error = "algorithm '" + algorithm + "' conflicts with plugin '" + it->second->manifest.pluginId + "'";
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+void PluginRuntimeManager::AddRuntimeLocked(const std::shared_ptr<RuntimeState>& runtime)
+{
+    m_runtimes.push_back(runtime);
+    for (const auto& algorithm : runtime->manifest.algorithms) {
+        m_algorithmIndex[algorithm] = runtime;
+    }
+    m_cachedAlgorithmList = BuildAlgorithmList(m_algorithmIndex);
+}
+
+bool PluginRuntimeManager::RemoveRuntimeLocked(const std::string& pluginId, std::shared_ptr<RuntimeState>* runtime)
+{
+    for (auto it = m_runtimes.begin(); it != m_runtimes.end(); ++it) {
+        if ((*it)->manifest.pluginId != pluginId) {
+            continue;
+        }
+        if (runtime != nullptr) {
+            *runtime = *it;
+        }
+        for (const auto& algorithm : (*it)->manifest.algorithms) {
+            m_algorithmIndex.erase(algorithm);
+        }
+        m_runtimes.erase(it);
+        m_cachedAlgorithmList = BuildAlgorithmList(m_algorithmIndex);
+        return true;
+    }
+    return false;
+}
+
+void PluginRuntimeManager::StopRuntimeWithWait(const std::shared_ptr<RuntimeState>& runtime, const char* context)
+{
+    std::unique_lock<bthread::Mutex> lock(runtime->mutex);
+    runtime->stopping = true;
+    while (runtime->restarting) {
+        if (runtime->cv.wait_for(lock, kPluginThreadCoordTimeoutMs * 1000L) == ETIMEDOUT) {
+            WARNLOG("%s: timeout waiting for restart flag, forcing", context);
+            runtime->restarting = false;
+            break;
+        }
+    }
+    StopRuntimeLocked(runtime.get());
+    runtime->stopping = false;
+}
+
+PluginInfo PluginRuntimeManager::BuildPluginInfo(const RuntimeState& runtime) const
+{
+    PluginInfo info;
+    info.pluginId = runtime.manifest.pluginId;
+    info.pluginVersion = runtime.manifest.pluginVersion;
+    info.displayName = runtime.manifest.displayName;
+    info.algorithms = runtime.manifest.algorithms;
+    return info;
+}
+
+bool PluginRuntimeManager::DoLaunchAndHandshake(RuntimeState* runtime)
+{
     // 选择启动路径：
     // 1. library + PluginHost → 通用宿主进程 + .so
     // 2. library 但无 PluginHost → 回退到 entry（向后兼容）
@@ -354,12 +387,11 @@ bool PluginRuntimeManager::DoLaunchAndHandshake(RuntimeState* runtime) {
     PluginProcessLauncher::LaunchOptions launchOpts;
 
     if (runtime->manifest.hasLibrary) {
-        launchOpts = PluginProcessLauncher::LaunchOptions::ForEntry(
-            m_pluginHostPath, runtime->manifest.pluginBaseDir);
+        launchOpts = PluginProcessLauncher::LaunchOptions::ForEntry(m_pluginHostPath, runtime->manifest.pluginBaseDir);
         launchOpts.extraArgs.push_back(runtime->manifest.libraryPath);
     } else if (!runtime->manifest.entryPath.empty()) {
-        launchOpts = PluginProcessLauncher::LaunchOptions::ForEntry(
-            runtime->manifest.entryPath, runtime->manifest.pluginBaseDir);
+        launchOpts = PluginProcessLauncher::LaunchOptions::ForEntry(runtime->manifest.entryPath,
+                                                                    runtime->manifest.pluginBaseDir);
     } else {
         ERRLOG("No launch path available for plugin=%s (no PluginHost and no entry)",
                runtime->manifest.pluginId.c_str());
@@ -370,8 +402,7 @@ bool PluginRuntimeManager::DoLaunchAndHandshake(RuntimeState* runtime) {
 
     auto launchResult = PluginProcessLauncher::Launch(launchOpts);
     if (!launchResult.ok()) {
-        ERRLOG("Failed to launch plugin=%s: %s",
-               runtime->manifest.pluginId.c_str(), launchResult.error.c_str());
+        ERRLOG("Failed to launch plugin=%s: %s", runtime->manifest.pluginId.c_str(), launchResult.error.c_str());
         return false;
     }
 
@@ -391,11 +422,10 @@ bool PluginRuntimeManager::DoLaunchAndHandshake(RuntimeState* runtime) {
     return true;
 }
 
-bool PluginRuntimeManager::Handshake(RuntimeState* runtime,
-                                     const std::shared_ptr<RuntimeClient>& client) const {
+bool PluginRuntimeManager::Handshake(RuntimeState* runtime, const std::shared_ptr<RuntimeClient>& client) const
+{
     // 插件可能稍晚就绪：在窗口内轮询 Handshake，校验 id/version/protocol 及 algorithms 集合。
-    const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::milliseconds(kPluginHandshakeTimeoutMs);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kPluginHandshakeTimeoutMs);
     while (std::chrono::steady_clock::now() < deadline) {
         dcp::plugin::v1::PluginHandshakeRequest request;
         request.set_protocol_version(kPluginProtocolVersion);
@@ -411,8 +441,7 @@ bool PluginRuntimeManager::Handshake(RuntimeState* runtime,
                 return false;
             }
             if (!ValidateHandshakeAlgorithms(runtime, response)) {
-                WARNLOG("Plugin handshake algorithms mismatch: plugin=%s",
-                        runtime->manifest.pluginId.c_str());
+                WARNLOG("Plugin handshake algorithms mismatch: plugin=%s", runtime->manifest.pluginId.c_str());
                 return false;
             }
             return true;
@@ -423,11 +452,11 @@ bool PluginRuntimeManager::Handshake(RuntimeState* runtime,
     return false;
 }
 
-bool PluginRuntimeManager::EnsureRuntimeHealthy(RuntimeState* runtime) {
+bool PluginRuntimeManager::EnsureRuntimeHealthy(RuntimeState* runtime)
+{
     std::unique_lock<bthread::Mutex> lock(runtime->mutex);
     while (runtime->restarting) {
-        if (runtime->cv.wait_for(lock, kPluginThreadCoordTimeoutMs * 1000L)
-                == ETIMEDOUT) {
+        if (runtime->cv.wait_for(lock, kPluginThreadCoordTimeoutMs * 1000L) == ETIMEDOUT) {
             WARNLOG("EnsureRuntimeHealthy: timeout waiting for restart, forcing");
             runtime->restarting = false;
             break;
@@ -443,12 +472,12 @@ bool PluginRuntimeManager::EnsureRuntimeHealthy(RuntimeState* runtime) {
     return RestartRuntime(runtime);
 }
 
-bool PluginRuntimeManager::RestartRuntime(RuntimeState* runtime) {
+bool PluginRuntimeManager::RestartRuntime(RuntimeState* runtime)
+{
     {
         std::unique_lock<bthread::Mutex> lock(runtime->mutex);
         while (runtime->restarting) {
-            if (runtime->cv.wait_for(lock, kPluginThreadCoordTimeoutMs * 1000L)
-                    == ETIMEDOUT) {
+            if (runtime->cv.wait_for(lock, kPluginThreadCoordTimeoutMs * 1000L) == ETIMEDOUT) {
                 WARNLOG("RestartRuntime: timeout waiting for restart flag, forcing");
                 runtime->restarting = false;
                 break;
@@ -483,7 +512,8 @@ bool PluginRuntimeManager::RestartRuntime(RuntimeState* runtime) {
     return true;
 }
 
-void PluginRuntimeManager::StopRuntimeLocked(RuntimeState* runtime) {
+void PluginRuntimeManager::StopRuntimeLocked(RuntimeState* runtime)
+{
     runtime->client.reset();
     if (runtime->pid <= 0) {
         return;
@@ -492,9 +522,9 @@ void PluginRuntimeManager::StopRuntimeLocked(RuntimeState* runtime) {
     runtime->pid = -1;
 }
 
-bool PluginRuntimeManager::ValidateHandshakeAlgorithms(
-    const RuntimeState* runtime,
-    const dcp::plugin::v1::PluginHandshakeResponse& response) const {
+bool PluginRuntimeManager::ValidateHandshakeAlgorithms(const RuntimeState* runtime,
+                                                       const dcp::plugin::v1::PluginHandshakeResponse& response) const
+{
     std::vector<std::string> responseAlgorithms;
     responseAlgorithms.reserve(response.algorithms_size());
     for (const auto& algorithm : response.algorithms()) {

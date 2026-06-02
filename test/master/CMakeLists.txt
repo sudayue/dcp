@@ -1,229 +1,90 @@
 # Master 模块测试构建配置
-# 测试 Master 模块：MasterService, JobRuntime
-#
-# 架构说明：
-# - JobRuntime 统一管理 Job/Task/Worker 的运行时状态
-# - 任务分发内联在 MasterService 中，通过 bthread 同步 RPC 调用 Worker
-# - 传输可靠性由 brpc Channel 的 timeout/retry/circuit_breaker 保证
+# 测试 MasterService、JobRuntime、调度流程和高可用场景。
 
-# ==================== 单元测试 ====================
-
-# MasterServiceTest - Master 服务单元测试
-add_executable(dcp_master_service_test
-    unit/MasterServiceTest.cpp
-)
-
-target_include_directories(dcp_master_service_test PRIVATE
+set(DCP_MASTER_TEST_INCLUDES
     ${PROJECT_SOURCE_DIR}/src/common
     ${PROJECT_SOURCE_DIR}/src/master
 )
 
-
-target_link_libraries(dcp_master_service_test PRIVATE
-    dcp_common
-    dcp_master_core
-    GTest::gtest
-    GTest::gtest_main
-)
-
-add_test(NAME dcp_master_service_test COMMAND dcp_master_service_test)
-
-# JobRuntimeTest - 作业运行时单元测试
-add_executable(dcp_master_job_runtime_test
-    unit/JobRuntimeTest.cpp
-)
-
-target_include_directories(dcp_master_job_runtime_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/src/common
-    ${PROJECT_SOURCE_DIR}/src/master
-)
-
-
-target_link_libraries(dcp_master_job_runtime_test PRIVATE
-    dcp_common
-    dcp_master_core
-    GTest::gtest
-    GTest::gtest_main
-)
-
-add_test(NAME dcp_master_job_runtime_test COMMAND dcp_master_job_runtime_test)
-
-# DispatchChannelManagerTest - Channel 管理器单元测试
-add_executable(dcp_master_channel_manager_test
-    unit/DispatchChannelManagerTest.cpp
-)
-
-target_include_directories(dcp_master_channel_manager_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/src/common
-    ${PROJECT_SOURCE_DIR}/src/master
-)
-
-target_link_libraries(dcp_master_channel_manager_test PRIVATE
-    dcp_common
-    dcp_master_core
-    GTest::gtest
-    GTest::gtest_main
-)
-
-add_test(NAME dcp_master_channel_manager_test COMMAND dcp_master_channel_manager_test)
-
-# WorkerRegistryTest - Worker 注册表单元测试
-add_executable(dcp_master_worker_registry_test
-    unit/WorkerRegistryTest.cpp
-)
-
-target_include_directories(dcp_master_worker_registry_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/src/common
-    ${PROJECT_SOURCE_DIR}/src/master
-)
-
-
-target_link_libraries(dcp_master_worker_registry_test PRIVATE
-    dcp_common
-    dcp_master_core
-    GTest::gtest
-    GTest::gtest_main
-)
-
-add_test(NAME dcp_master_worker_registry_test COMMAND dcp_master_worker_registry_test)
-
-# ==================== 集成测试 ====================
-
-# SchedulerWorkflowTest - 调度流程集成测试
-add_executable(dcp_master_scheduler_workflow_test
-    integration/SchedulerWorkflowTest.cpp
-)
-
-target_include_directories(dcp_master_scheduler_workflow_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/src/common
-    ${PROJECT_SOURCE_DIR}/src/master
-)
-
-
-target_link_libraries(dcp_master_scheduler_workflow_test PRIVATE
-    dcp_common
-    dcp_master_core
-    GTest::gtest
-    GTest::gtest_main
-)
-
-add_test(NAME dcp_master_scheduler_workflow_test COMMAND dcp_master_scheduler_workflow_test)
-
-# MasterHttpServiceTest - HTTP 服务集成测试（从 http 模块合并）
-add_executable(dcp_master_http_service_test
-    integration/MasterHttpServiceTest.cpp
-)
-
-target_include_directories(dcp_master_http_service_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/src/common
-    ${PROJECT_SOURCE_DIR}/src/master
-)
-
-
-target_link_libraries(dcp_master_http_service_test PRIVATE
-    dcp_common
-    dcp_master_core
-    GTest::gtest
-    GTest::gtest_main
-)
-
-add_test(NAME dcp_master_http_service_test COMMAND dcp_master_http_service_test)
-
-# ==================== 系统测试 ====================
-
-# MasterEndToEndTest - 端到端系统测试
-add_executable(dcp_master_end_to_end_test
-    system/MasterEndToEndTest.cpp
-)
-
-target_include_directories(dcp_master_end_to_end_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/src/common
-    ${PROJECT_SOURCE_DIR}/src/master
+set(DCP_MASTER_WORKER_TEST_INCLUDES
+    ${DCP_MASTER_TEST_INCLUDES}
     ${PROJECT_SOURCE_DIR}/src/worker
 )
 
-
-target_link_libraries(dcp_master_end_to_end_test PRIVATE
+set(DCP_MASTER_TEST_LIBS
     dcp_common
     dcp_master_core
-    dcp_worker_core
-    GTest::gtest
-    GTest::gtest_main
 )
 
-# 复制配置文件到测试输出目录
+set(DCP_MASTER_WORKER_TEST_LIBS
+    ${DCP_MASTER_TEST_LIBS}
+    dcp_worker_core
+)
+
+dcp_add_gtest(dcp_master_service_test
+    SOURCES unit/MasterServiceTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS}
+)
+
+dcp_add_gtest(dcp_master_job_runtime_test
+    SOURCES unit/JobRuntimeTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS}
+)
+
+dcp_add_gtest(dcp_master_channel_manager_test
+    SOURCES unit/DispatchChannelManagerTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS}
+)
+
+dcp_add_gtest(dcp_master_worker_registry_test
+    SOURCES unit/WorkerRegistryTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS}
+)
+
+dcp_add_gtest(dcp_master_scheduler_workflow_test
+    SOURCES integration/SchedulerWorkflowTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS}
+)
+
+dcp_add_gtest(dcp_master_http_service_test
+    SOURCES integration/MasterHttpServiceTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS}
+)
+
+dcp_add_gtest(dcp_master_end_to_end_test
+    SOURCES system/MasterEndToEndTest.cpp
+    INCLUDES ${DCP_MASTER_WORKER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_WORKER_TEST_LIBS}
+)
+
 add_custom_command(TARGET dcp_master_end_to_end_test POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
     ${PROJECT_SOURCE_DIR}/config
     $<TARGET_FILE_DIR:dcp_master_end_to_end_test>/config
 )
 
-add_test(NAME dcp_master_end_to_end_test COMMAND dcp_master_end_to_end_test)
-
-# ==================== 高可用配置测试 ====================
-
-# HighAvailabilityConfigTest - 高可用配置单元测试
-add_executable(dcp_master_ha_config_test
-    unit/HighAvailabilityConfigTest.cpp
+dcp_add_gtest(dcp_master_ha_config_test
+    SOURCES unit/HighAvailabilityConfigTest.cpp
+    INCLUDES ${DCP_MASTER_WORKER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_WORKER_TEST_LIBS}
 )
 
-target_include_directories(dcp_master_ha_config_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/src/common
-    ${PROJECT_SOURCE_DIR}/src/master
-    ${PROJECT_SOURCE_DIR}/src/worker
+dcp_add_gtest(dcp_master_circuit_breaker_test
+    SOURCES integration/CircuitBreakerTest.cpp
+    INCLUDES ${DCP_MASTER_WORKER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_WORKER_TEST_LIBS}
 )
 
-
-target_link_libraries(dcp_master_ha_config_test PRIVATE
-    dcp_common
-    dcp_master_core
-    dcp_worker_core
-    GTest::gtest
-    GTest::gtest_main
-)
-
-add_test(NAME dcp_master_ha_config_test COMMAND dcp_master_ha_config_test)
-
-# CircuitBreakerTest - 熔断器集成测试
-add_executable(dcp_master_circuit_breaker_test
-    integration/CircuitBreakerTest.cpp
-)
-
-target_include_directories(dcp_master_circuit_breaker_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/src/common
-    ${PROJECT_SOURCE_DIR}/src/master
-    ${PROJECT_SOURCE_DIR}/src/worker
-)
-
-
-target_link_libraries(dcp_master_circuit_breaker_test PRIVATE
-    dcp_common
-    dcp_master_core
-    dcp_worker_core
-    GTest::gtest
-    GTest::gtest_main
-)
-
-add_test(NAME dcp_master_circuit_breaker_test COMMAND dcp_master_circuit_breaker_test)
-
-# HighAvailabilityEndToEndTest - 高可用端到端测试
-add_executable(dcp_master_ha_e2e_test
-    system/HighAvailabilityEndToEndTest.cpp
-)
-
-target_include_directories(dcp_master_ha_e2e_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/src/common
-    ${PROJECT_SOURCE_DIR}/src/master
-    ${PROJECT_SOURCE_DIR}/src/worker
-)
-
-
-target_link_libraries(dcp_master_ha_e2e_test PRIVATE
-    dcp_common
-    dcp_master_core
-    dcp_worker_core
-    GTest::gtest
-    GTest::gtest_main
+dcp_add_gtest(dcp_master_ha_e2e_test
+    SOURCES system/HighAvailabilityEndToEndTest.cpp
+    INCLUDES ${DCP_MASTER_WORKER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_WORKER_TEST_LIBS}
 )
 
 add_custom_command(TARGET dcp_master_ha_e2e_test POST_BUILD
@@ -232,13 +93,10 @@ add_custom_command(TARGET dcp_master_ha_e2e_test POST_BUILD
     $<TARGET_FILE_DIR:dcp_master_ha_e2e_test>/config
 )
 
-add_test(NAME dcp_master_ha_e2e_test COMMAND dcp_master_ha_e2e_test)
-
-# ==================== 测试输出信息 ====================
-
 message(STATUS "Master module tests configured:")
 message(STATUS "  - dcp_master_service_test (unit)")
 message(STATUS "  - dcp_master_job_runtime_test (unit)")
+message(STATUS "  - dcp_master_channel_manager_test (unit)")
 message(STATUS "  - dcp_master_worker_registry_test (unit)")
 message(STATUS "  - dcp_master_ha_config_test (unit)")
 message(STATUS "  - dcp_master_scheduler_workflow_test (integration)")

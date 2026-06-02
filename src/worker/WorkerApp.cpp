@@ -32,25 +32,18 @@ WorkerApp::WorkerApp(const Options& options)
       m_pluginRuntime(),
       m_schedulerClient(),
       m_rpcServer(),
-      m_workerService() {}
+      m_workerService()
+{
+}
 
-bool WorkerApp::Start() {
+bool WorkerApp::Start()
+{
     if (m_started) {
         return true;
     }
 
     // 步骤 1：扫描 ZIP 插件包目录，解压到 pluginDir（幂等：已解压则跳过）
-    {
-        std::vector<std::string> zipErrors;
-        auto extracted = ExtractPluginZipsFromDirectory(&zipErrors);
-        for (const auto& err : zipErrors) {
-            WARNLOG("Plugin zip extraction failed: %s", err.c_str());
-        }
-        if (!extracted.empty()) {
-            INFOLOG("Extracted %zu plugin zip(s) to %s",
-                    extracted.size(), m_pluginDir.c_str());
-        }
-    }
+    ExtractPluginZipsForStartup("Worker");
 
     if (!m_pluginRuntime.LoadFromDirectory(m_pluginDir)) {
         ERRLOG("Failed to load plugins from: %s", m_pluginDir.c_str());
@@ -110,14 +103,16 @@ bool WorkerApp::Start() {
     return true;
 }
 
-void WorkerApp::RunUntilAskedToQuit() {
+void WorkerApp::RunUntilAskedToQuit()
+{
     if (!m_started || !m_rpcServer) {
         return;
     }
     m_rpcServer->RunUntilAskedToQuit();
 }
 
-void WorkerApp::Stop() {
+void WorkerApp::Stop()
+{
     INFOLOG("Stopping WorkerApp...");
 
     // 步骤 1：停止接收新请求，等待进行中请求完成（先停收口，再注销，避免竞态）

@@ -14,10 +14,11 @@
 namespace dcp {
 
 /// 插件提取结果
-struct PluginExtractResult {
+struct PluginExtractResult
+{
     bool ok = false;
-    std::string extractedDir;   ///< 成功时：解压后的插件目录绝对路径
-    std::string error;          ///< 失败时：错误描述
+    std::string extractedDir;  ///< 成功时：解压后的插件目录绝对路径
+    std::string error;         ///< 失败时：错误描述
 };
 
 /**
@@ -52,8 +53,15 @@ std::string DerivePluginId(const std::string& name);
  * @param errors 失败时写入错误描述（可空）
  * @return 成功解压的插件目录绝对路径列表
  */
-std::vector<std::string> ExtractPluginZipsFromDirectory(
-    std::vector<std::string>* errors);
+std::vector<std::string> ExtractPluginZipsFromDirectory(std::vector<std::string>* errors);
+
+/**
+ * @brief 启动阶段扫描并解压插件 ZIP，同时统一输出错误和成功日志
+ *
+ * @param logPrefix 日志前缀，如 "Worker" 或 "Standalone"
+ * @return 已就绪的插件目录绝对路径列表
+ */
+std::vector<std::string> ExtractPluginZipsForStartup(const std::string& logPrefix);
 
 }  // namespace dcp
 

@@ -26,7 +26,8 @@
 
 namespace dcp {
 
-class PluginRuntimeManager : public PluginRuntime {
+class PluginRuntimeManager : public PluginRuntime
+{
 public:
     PluginRuntimeManager();
     ~PluginRuntimeManager() override;
@@ -59,7 +60,8 @@ public:
                  dcp::plugin::v1::PluginExecuteResponse* response) override;
 
 private:
-    struct RuntimeClient {
+    struct RuntimeClient
+    {
         brpc::Channel channel;
         std::unique_ptr<dcp::plugin::v1::PluginRuntimeService_Stub> stub;
     };
@@ -67,7 +69,8 @@ private:
     /**
      * @brief 单个插件实例的运行时状态（须在 runtime->mutex 下修改 pid/client/restarting 等）
      */
-    struct RuntimeState {
+    struct RuntimeState
+    {
         PluginManifest manifest;
         pid_t pid = -1;
         /**
@@ -85,6 +88,27 @@ private:
 
     /** Launch + BuildClient + Handshake 核心流程，供 LoadFromDirectory 和 RestartRuntime 共用 */
     bool DoLaunchAndHandshake(RuntimeState* runtime);
+    /**
+     * @brief 根据 manifest 创建 RuntimeState 并完成启动/握手
+     */
+    std::shared_ptr<RuntimeState> StartRuntime(const PluginManifest& manifest);
+    /**
+     * @brief 在 m_managerMutex 保护下检查插件 ID 和算法名冲突
+     */
+    bool HasRuntimeConflictLocked(const PluginManifest& manifest, std::string* error) const;
+    /**
+     * @brief 在 m_managerMutex 保护下添加 runtime 并刷新算法缓存
+     */
+    void AddRuntimeLocked(const std::shared_ptr<RuntimeState>& runtime);
+    /**
+     * @brief 在 m_managerMutex 保护下移除 runtime 并刷新算法缓存
+     */
+    bool RemoveRuntimeLocked(const std::string& pluginId, std::shared_ptr<RuntimeState>* runtime);
+    /**
+     * @brief 等待重启结束后停止 runtime
+     */
+    void StopRuntimeWithWait(const std::shared_ptr<RuntimeState>& runtime, const char* context);
+    PluginInfo BuildPluginInfo(const RuntimeState& runtime) const;
     std::shared_ptr<RuntimeClient> BuildClient(const std::string& endpoint) const;
     /**
      * @brief 轮询直至超时，校验 protocol/id/version 及 algorithms 与 manifest 一致
