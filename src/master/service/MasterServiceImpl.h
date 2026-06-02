@@ -218,7 +218,20 @@ private:
     //     b. MasterServiceImpl 启动后台 bthread，每 30s 遍历 endpoint 探测 /health
     //     c. 连续失败 N 次（默认 3）后自动 Unregister
     //   配置项：healthCheckIntervalMs(30000) / healthCheckMaxFailures(3)
-    //   参考方案：TTL 租约驱逐（更高精度但需协议变更）
+    //
+    // TODO(方案三): TTL 租约驱逐
+    //   与被动健康检查不同，租约机制让 Worker 主动续租，Master 被动清理过期者：
+    //   Worker 端：
+    //     a. WorkerSchedulerClient 启动后台 bthread，每 leaseTtlMs/3 间隔调 RenewLease RPC
+    //     b. RegisterWorkerRequest 新增 lease_ttl_ms 字段（或新增独立 RenewLease RPC）
+    //   Master 端：
+    //     a. WorkerRegistry::m_workerAlgorithms 的 value 增加 int64_t lastRenewMs 时间戳
+    //     b. RegisterWorker / RenewLease 调用时更新 lastRenewMs
+    //     c. MasterServiceImpl 后台 bthread 每 leaseTtlMs/2 调用 EvictExpiredWorkers(ttlMs)
+    //     d. 驱逐条件：currentTimeMs - lastRenewMs > leaseTtlMs
+    //   协议变更：scheduler.proto 的 RegisterWorkerRequest 新增 lease_ttl_ms 字段
+    //   优势：Worker 主动声明存活，精度更高，不受网络抖动误判影响
+    //   风险：TTL 过长清理慢，过短误杀；Master/Worker 需同步升级
 
     std::unique_ptr<JobRuntime> m_jobRuntime;
     std::unique_ptr<WorkerRegistry> m_workerRegistry;
