@@ -1,0 +1,51 @@
+# DCP Docker 构建忽略文件
+# 减少构建上下文大小，加速 docker build
+
+# 构建输出
+build/
+dist/
+out/
+
+# Git
+.git/
+.gitignore
+.gitattributes
+
+# 文档（构建不需要）
+docs/
+
+# 测试
+test/
+cmake-build-*/
+
+# CI/CD
+.github/
+.gitlab-ci.yml
+.travis.yml
+
+# Docker 大文件（排除预构建镜像，保留 brpc 源码包）
+docker/dcp-build-arm64.tar.gz
+docker/ubuntu-base-arm64.tar.gz
+
+# IDE
+.idea/
+.vscode/
+.vs/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+
+# 第三方预编译库（Docker 内会从源码重新编译）
+third_party/libs/
+third_party/tools/
+third_party/build/
+
+# 插件大型依赖 / submodule / 模型文件（构建不需要）
+plugins/*/bellhop-ly-main/
+plugins/*/.git/

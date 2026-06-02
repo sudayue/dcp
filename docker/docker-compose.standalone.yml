@@ -1,0 +1,36 @@
+# DCP Standalone Docker Compose 部署示例
+#
+# 用法:
+#   docker-compose -f docker/docker-compose.standalone.yml up -d
+#   docker-compose -f docker/docker-compose.standalone.yml logs -f
+#   docker-compose -f docker/docker-compose.standalone.yml down
+#
+# 注意: 请根据实际环境修改挂载路径
+
+version: '3.8'
+
+services:
+  dcp-standalone:
+    image: dcp-standalone:latest
+    container_name: dcp-standalone
+    ports:
+      - "8710:8710"
+    volumes:
+      # 配置文件（只读挂载）
+      - ./config/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro
+      # 插件目录（只读挂载，若不需外部插件可注释此行）
+      - ./plugins:/opt/dcp/plugins:ro
+      # 日志持久化
+      - dcp-logs:/opt/dcp/logs
+    # 可选：覆盖默认命令参数
+    # command: ["--config=/opt/dcp/conf/dcp.yaml"]
+    restart: unless-stopped
+    # 资源限制（可选）
+    # deploy:
+    #   resources:
+    #     limits:
+    #       memory: 2G
+    #       cpus: '2'
+
+volumes:
+  dcp-logs:
