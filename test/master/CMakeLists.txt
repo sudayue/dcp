@@ -67,6 +67,26 @@ target_link_libraries(dcp_master_channel_manager_test PRIVATE
 
 add_test(NAME dcp_master_channel_manager_test COMMAND dcp_master_channel_manager_test)
 
+# WorkerRegistryTest - Worker 注册表单元测试
+add_executable(dcp_master_worker_registry_test
+    unit/WorkerRegistryTest.cpp
+)
+
+target_include_directories(dcp_master_worker_registry_test PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/common
+    ${PROJECT_SOURCE_DIR}/src/master
+)
+
+
+target_link_libraries(dcp_master_worker_registry_test PRIVATE
+    dcp_common
+    dcp_master_core
+    GTest::gtest
+    GTest::gtest_main
+)
+
+add_test(NAME dcp_master_worker_registry_test COMMAND dcp_master_worker_registry_test)
+
 # ==================== 集成测试 ====================
 
 # SchedulerWorkflowTest - 调度流程集成测试
@@ -219,6 +239,7 @@ add_test(NAME dcp_master_ha_e2e_test COMMAND dcp_master_ha_e2e_test)
 message(STATUS "Master module tests configured:")
 message(STATUS "  - dcp_master_service_test (unit)")
 message(STATUS "  - dcp_master_job_runtime_test (unit)")
+message(STATUS "  - dcp_master_worker_registry_test (unit)")
 message(STATUS "  - dcp_master_ha_config_test (unit)")
 message(STATUS "  - dcp_master_scheduler_workflow_test (integration)")
 message(STATUS "  - dcp_master_http_service_test (integration)")

@@ -10,7 +10,6 @@
 #include <gtest/gtest.h>
 
 #include "service/DispatchChannelManager.h"
-#include "service/WorkerRegistry.h"
 
 namespace dcp {
 namespace {
@@ -35,48 +34,21 @@ protected:
 };
 
 TEST_F(DispatchChannelManagerTest, InitDefaultChannelSuccess) {
-    WorkerRegistry registry(m_workerListPath);
     DispatchChannelOptions opts;
-    DispatchChannelManager mgr(opts, &registry);
+    DispatchChannelManager mgr(opts);
 
     EXPECT_TRUE(mgr.InitDefaultChannel(m_workerListPath, "rr"));
 }
 
-TEST_F(DispatchChannelManagerTest, GetChannelForAlgorithmFallsBackToDefault) {
-    WorkerRegistry registry(m_workerListPath);
+TEST_F(DispatchChannelManagerTest, GetChannelForAlgorithmReturnsDefault) {
     DispatchChannelOptions opts;
-    DispatchChannelManager mgr(opts, &registry);
+    DispatchChannelManager mgr(opts);
 
     ASSERT_TRUE(mgr.InitDefaultChannel(m_workerListPath, "rr"));
 
-    // 不存在的算法应该回退到默认 Channel
-    auto* channel = mgr.GetChannelForAlgorithm("nonexistent-algorithm");
+    // 所有算法统一返回默认 Channel
+    auto* channel = mgr.GetChannelForAlgorithm("any-algorithm");
     EXPECT_NE(nullptr, channel);
-}
-
-TEST_F(DispatchChannelManagerTest, GetNamingServiceUrlForDefault) {
-    WorkerRegistry registry(m_workerListPath);
-    EXPECT_EQ("file://" + m_workerListPath, registry.GetNamingServiceUrl(""));
-}
-
-TEST_F(DispatchChannelManagerTest, GetNamingServiceUrlForAlgorithm) {
-    WorkerRegistry registry(m_workerListPath);
-    std::string expected = "file://" + m_tempDir.string() + "/workers.test-algo.list";
-    EXPECT_EQ(expected, registry.GetNamingServiceUrl("test-algo"));
-}
-
-TEST_F(DispatchChannelManagerTest, WorkerRegistryRegisterUnregister) {
-    WorkerRegistry registry(m_workerListPath);
-
-    std::vector<std::string> algos = {"algo-a", "algo-b"};
-    EXPECT_TRUE(registry.Register("127.0.0.1:9001", algos));
-    EXPECT_EQ(1u, registry.GetWorkerCount());
-    EXPECT_TRUE(registry.HasAlgorithm("algo-a"));
-    EXPECT_TRUE(registry.HasAlgorithm("algo-b"));
-    EXPECT_FALSE(registry.HasAlgorithm("algo-c"));
-
-    EXPECT_TRUE(registry.Unregister("127.0.0.1:9001"));
-    EXPECT_EQ(0u, registry.GetWorkerCount());
 }
 
 }  // namespace

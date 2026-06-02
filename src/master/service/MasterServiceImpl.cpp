@@ -175,7 +175,7 @@ bool MasterServiceImpl::Init(const MasterInitConfig& config) {
             config.channel.connectTimeoutMs,
             config.channel.timeoutMs,
             config.channel.maxRetry
-        }, m_workerRegistry.get());
+        });
 
     m_jobRuntime->SetMaxCompletedJobs(static_cast<size_t>(config.maxCompletedJobs));
 
@@ -292,9 +292,6 @@ void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& req
     response->set_message("ok");
     response->set_detected_endpoint(request.endpoint());
 
-    for (int i = 0; i < request.supported_algorithms_size(); ++i) {
-        m_channelManager->EnsureAlgorithmChannel(request.supported_algorithms(i));
-    }
     metrics::workerCount.set_value(static_cast<int64_t>(m_workerRegistry->GetWorkerCount()));
 }
 

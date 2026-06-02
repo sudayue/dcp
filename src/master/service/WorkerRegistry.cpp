@@ -2,16 +2,14 @@
  * @file service/WorkerRegistry.cpp
  * @brief 基于文件的 Worker 注册表实现
  *
- * 从 JobRuntime 中提取的 Worker 文件管理逻辑。
+ * 通过 workers.list 维护 Worker 列表，算法映射在内存中维护。
+ * 所有 Worker 均支持全量算法，不再为每个算法生成独立的 workers.<algo>.list 文件。
  */
 
 #include "WorkerRegistry.h"
 
 #include <algorithm>
 #include <cctype>
-#include <cerrno>
-#include <cstdio>
-#include <filesystem>
 #include <fstream>
 #include <mutex>
 
@@ -63,36 +61,6 @@ bool WorkerRegistry::Register(const std::string& endpoint,
         }
     }
 
-    // 写入按算法分列表文件
-    for (const auto& algo : algorithms) {
-        std::string listPath = GetAlgorithmListPath(algo);
-        if (listPath.empty()) continue;
-
-        // 确保目录存在
-        std::filesystem::create_directories(
-            std::filesystem::path(listPath).parent_path());
-
-        // 读取已有条目
-        std::vector<std::string> algoEndpoints;
-        {
-            std::ifstream ifs(listPath);
-            std::string line;
-            while (std::getline(ifs, line)) {
-                if (!line.empty() && line[0] != '#') algoEndpoints.push_back(line);
-            }
-        }
-
-        // 去重后追加
-        if (std::find(algoEndpoints.begin(), algoEndpoints.end(), endpoint) == algoEndpoints.end()) {
-            std::ofstream ofs(listPath, std::ios::app);
-            if (ofs.is_open()) {
-                ofs << endpoint << "\n";
-                INFOLOG("Worker added to algorithm list: algo=%s, endpoint=%s",
-                        algo.c_str(), endpoint.c_str());
-            }
-        }
-    }
-
     INFOLOG("Worker registered: endpoint=%s, algorithms=%d", endpoint.c_str(),
             static_cast<int>(algorithms.size()));
     return true;
@@ -111,32 +79,6 @@ bool WorkerRegistry::Unregister(const std::string& endpoint) {
         }
         endpoints.erase(it);
         RewriteWorkerFile(endpoints);
-    }
-
-    // 从各算法分列表文件移除
-    auto algoIt = m_workerAlgorithms.find(endpoint);
-    if (algoIt != m_workerAlgorithms.end()) {
-        for (const auto& algo : algoIt->second) {
-            std::string listPath = GetAlgorithmListPath(algo);
-            if (!std::filesystem::exists(listPath)) continue;
-
-            std::vector<std::string> algoEndpoints;
-            {
-                std::ifstream ifs(listPath);
-                std::string line;
-                while (std::getline(ifs, line)) {
-                    if (!line.empty() && line[0] != '#' && line != endpoint)
-                        algoEndpoints.push_back(line);
-                }
-            }
-
-            std::ofstream ofs(listPath, std::ios::trunc);
-            if (ofs.is_open()) {
-                for (const auto& ep : algoEndpoints) ofs << ep << "\n";
-            }
-            INFOLOG("Worker removed from algorithm list: algo=%s, endpoint=%s",
-                    algo.c_str(), endpoint.c_str());
-        }
     }
 
     m_workerAlgorithms.erase(endpoint);
@@ -174,23 +116,6 @@ std::vector<std::pair<std::string, int>> WorkerRegistry::ListAlgorithms() const 
 size_t WorkerRegistry::GetWorkerCount() const {
     std::lock_guard<bthread_mutex_t> lock(m_mutex);
     return m_workerAlgorithms.size();
-}
-
-std::string WorkerRegistry::GetNamingServiceUrl(const std::string& algorithm) const {
-    if (algorithm.empty()) {
-        return "file://" + m_workerListPath;
-    }
-    if (!IsSafeAlgorithmName(algorithm)) return "";
-    return "file://" + GetAlgorithmListPath(algorithm);
-}
-
-std::string WorkerRegistry::GetAlgorithmListPath(const std::string& algorithm) const {
-    if (!IsSafeAlgorithmName(algorithm)) {
-        ERRLOG("Unsafe algorithm name rejected: %s", algorithm.c_str());
-        return "";
-    }
-    std::filesystem::path dir = std::filesystem::path(m_workerListPath).parent_path();
-    return (dir / ("workers." + algorithm + ".list")).string();
 }
 
 std::vector<std::string> WorkerRegistry::ReadWorkerEndpoints() const {

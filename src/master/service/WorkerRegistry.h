@@ -2,8 +2,7 @@
  * @file service/WorkerRegistry.h
  * @brief 基于文件的 Worker 注册表实现
  *
- * 通过 workers.list 和 workers.<algorithm>.list 文件维护 Worker 列表，
- * 配合 brpc file:// 命名服务使用。
+ * 通过 workers.list 文件维护 Worker 列表，算法映射在内存中维护。
  */
 
 #ifndef DCP_MASTER_FILE_WORKER_REGISTRY_H
@@ -36,11 +35,8 @@ public:
 
     size_t GetWorkerCount() const;
 
-    std::string GetNamingServiceUrl(const std::string& algorithm) const;
-
 private:
     static bool IsSafeAlgorithmName(const std::string& name);
-    std::string GetAlgorithmListPath(const std::string& algorithm) const;
     std::vector<std::string> ReadWorkerEndpoints() const;
     void RewriteWorkerFile(const std::vector<std::string>& endpoints);
 
