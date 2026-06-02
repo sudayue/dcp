@@ -20,14 +20,21 @@
  *
  * 使用 protobuf 类型接口（dcp::v1::*）。
  * 分发即 RUNNING 模式。
+ *
+ * @note 通过 SetExecutor 注入 LocalJobExecutor + BlockingAlgorithm，
+ *       使 MasterServiceImpl 进入 STANDALONE 模式，消除分布式模式下
+ *       的 RPC 超时等待。
  */
 
 #include <gtest/gtest.h>
 #include <filesystem>
+#include <memory>
 
+#include "executor/LocalJobExecutor.h"
 #include "service/MasterServiceImpl.h"
 #include "scheduler.pb.h"
 #include "JobModel.h"
+#include "TestHelpers.h"
 
 namespace dcp {
 namespace {
@@ -38,26 +45,63 @@ std::string GetTestWorkersListPath() {
     return (std::filesystem::temp_directory_path() / "dcp_scheduler_workflow_test_workers.list").string();
 }
 
+// ==================== 测试夹具 ====================
+
+class SchedulerWorkflowTest : public ::testing::Test {
+protected:
+    static void SetUpTestSuite() {
+        AlgorithmRegistry::Instance().Clear();
+        AlgorithmInfo info;
+        info.name = "bellhop-tl";
+        info.version = "1.0.0";
+        info.execute = test::BlockingAlgorithm::Execute;
+        AlgorithmRegistry::Instance().Register("bellhop-tl", info);
+    }
+
+    static void TearDownTestSuite() {
+        AlgorithmRegistry::Instance().Clear();
+    }
+
+    void SetUp() override {
+        m_runtime = std::make_unique<test::TestPluginRuntime>();
+        m_runtime->LoadFromDirectory("");
+        m_service = std::make_unique<MasterServiceImpl>();
+        m_service->SetExecutor(std::make_unique<LocalJobExecutor>(m_runtime.get()));
+
+        MasterInitConfig cfg;
+        cfg.workersList = GetTestWorkersListPath();
+        ASSERT_TRUE(m_service->Init(cfg));
+    }
+
+    void TearDown() override {
+        test::BlockingAlgorithm::Signal();
+        // 先销毁 m_service（~JobDispatcher 等待 bthread 完成），再 Reset
+        m_service.reset();
+        test::BlockingAlgorithm::Reset();
+        m_runtime.reset();
+    }
+
+    std::unique_ptr<test::TestPluginRuntime> m_runtime;
+    std::unique_ptr<MasterServiceImpl> m_service;
+};
+
 }  // anonymous namespace
 
 // ==================== 单 Worker 调度流程测试 ====================
 
-TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
-    MasterServiceImpl master;
-    MasterInitConfig cfg; cfg.workersList = GetTestWorkersListPath(); ASSERT_TRUE(master.Init(cfg));
-
+TEST_F(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
     dcp::v1::JobResponse submitResponse;
-    master.SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResponse);
+    m_service->SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::RegisterWorkerRequest registerRequest;
     registerRequest.set_endpoint("127.0.0.1:9001");
     dcp::v1::RegisterWorkerResponse registerResponse;
-    master.RegisterWorker(registerRequest, &registerResponse);
+    m_service->RegisterWorker(registerRequest, &registerResponse);
     ASSERT_EQ(registerResponse.code(), 0);
 
     dcp::v1::QueryJobResponse queryResponse;
-    master.QueryJob(submitResponse.job_id(), &queryResponse);
+    m_service->QueryJob(submitResponse.job_id(), &queryResponse);
     ASSERT_EQ(queryResponse.code(), 0);
     EXPECT_EQ(queryResponse.status(), "RUNNING");
     EXPECT_EQ(queryResponse.progress(), 50.0);
@@ -65,80 +109,71 @@ TEST(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
 
 // ==================== 多 Worker 调度测试 ====================
 
-TEST(SchedulerWorkflowTest, MultipleWorkers_JobDispatch) {
-    MasterServiceImpl master;
-    MasterInitConfig cfg; cfg.workersList = GetTestWorkersListPath(); ASSERT_TRUE(master.Init(cfg));
-
+TEST_F(SchedulerWorkflowTest, MultipleWorkers_JobDispatch) {
     dcp::v1::JobResponse submitResponse;
-    master.SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResponse);
+    m_service->SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::RegisterWorkerRequest registerA;
     registerA.set_endpoint("127.0.0.1:9301");
     dcp::v1::RegisterWorkerResponse respA;
-    master.RegisterWorker(registerA, &respA);
+    m_service->RegisterWorker(registerA, &respA);
     ASSERT_EQ(respA.code(), 0);
 
     dcp::v1::RegisterWorkerRequest registerB;
     registerB.set_endpoint("127.0.0.1:9302");
     dcp::v1::RegisterWorkerResponse respB;
-    master.RegisterWorker(registerB, &respB);
+    m_service->RegisterWorker(registerB, &respB);
     ASSERT_EQ(respB.code(), 0);
 
     dcp::v1::QueryJobResponse queryResponse;
-    master.QueryJob(submitResponse.job_id(), &queryResponse);
+    m_service->QueryJob(submitResponse.job_id(), &queryResponse);
     dcp::v1::QueryJobResponse finalQueryResponse;
-    master.QueryJob(submitResponse.job_id(), &finalQueryResponse);
+    m_service->QueryJob(submitResponse.job_id(), &finalQueryResponse);
     ASSERT_EQ(finalQueryResponse.code(), 0);
     EXPECT_EQ(finalQueryResponse.status(), "RUNNING");
 }
 
 // ==================== Worker 失联恢复测试 ====================
 
-TEST(SchedulerWorkflowTest, WorkerOffline_JobRemainsRunning) {
-    MasterServiceImpl master;
-    MasterInitConfig cfg; cfg.workersList = GetTestWorkersListPath(); ASSERT_TRUE(master.Init(cfg));
-
+TEST_F(SchedulerWorkflowTest, WorkerOffline_JobRemainsRunning) {
     dcp::v1::JobResponse submitResponse;
-    master.SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResponse);
+    m_service->SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::RegisterWorkerRequest registerRequest;
     registerRequest.set_endpoint("127.0.0.1:9002");
     dcp::v1::RegisterWorkerResponse regResp;
-    master.RegisterWorker(registerRequest, &regResp);
+    m_service->RegisterWorker(registerRequest, &regResp);
 
     dcp::v1::QueryJobResponse queryRespAfter;
-    master.QueryJob(submitResponse.job_id(), &queryRespAfter);
+    m_service->QueryJob(submitResponse.job_id(), &queryRespAfter);
     ASSERT_EQ(queryRespAfter.status(), "RUNNING");
 
     dcp::v1::RegisterWorkerRequest newRegisterRequest;
     newRegisterRequest.set_endpoint("127.0.0.1:9003");
     dcp::v1::RegisterWorkerResponse newRegResp;
-    master.RegisterWorker(newRegisterRequest, &newRegResp);
+    m_service->RegisterWorker(newRegisterRequest, &newRegResp);
 }
 
 // ==================== 并发调度测试 ====================
 
-TEST(SchedulerWorkflowTest, Concurrent_WorkerRegistration) {
-    MasterServiceImpl master;
-    MasterInitConfig cfg; cfg.workersList = GetTestWorkersListPath(); ASSERT_TRUE(master.Init(cfg));
-
+TEST_F(SchedulerWorkflowTest, Concurrent_WorkerRegistration) {
     for (int i = 0; i < 5; ++i) {
         dcp::v1::RegisterWorkerRequest request;
         request.set_endpoint("127.0.0.1:" + std::to_string(9100 + i));
 
         dcp::v1::RegisterWorkerResponse response;
-        master.RegisterWorker(request, &response);
+        m_service->RegisterWorker(request, &response);
         EXPECT_EQ(response.code(), 0);
     }
 
     dcp::v1::JobResponse submitResp;
-    master.SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResp);
+    m_service->SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::v1::QueryJobResponse queryResp;
-    master.QueryJob(submitResp.job_id(), &queryResp);
+    m_service->QueryJob(submitResp.job_id(), &queryResp);
 
     EXPECT_EQ(queryResp.status(), "RUNNING");
 }

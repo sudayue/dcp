@@ -1,7 +1,7 @@
 /**
  * @file MasterEndToEndTest.cpp
  * @brief Master 端到端系统测试
- * 
+ *
  * 测试完整端到端流程，包括：
  * - HTTP 提交 + 作业调度
  * - Manual 策略系统测试
@@ -17,6 +17,8 @@
  * - 系统测试启动完整服务，通过 HTTP API 测试，模拟真实用户行为
  *
  * @note 任务执行使用 Push 模式：Master 主动推送任务给 Worker
+ * @note 通过 MasterApp::Start(executor) 注入 LocalJobExecutor + BlockingAlgorithm，
+ *       消除分布式模式下的 RPC 超时等待。
  */
 
 #include <gtest/gtest.h>
@@ -28,6 +30,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <memory>
 #include <future>
 #include <chrono>
 
@@ -35,7 +38,9 @@
 #include <brpc/controller.h>
 #include <nlohmann/json.hpp>
 
+#include "executor/LocalJobExecutor.h"
 #include "plugin/PluginMainHelper.h"
+#include "TestHelpers.h"
 #include <sstream>
 
 namespace {
@@ -87,21 +92,58 @@ bool IsValidUuid(const std::string& id) {
     return true;
 }
 
+// 创建 LocalJobExecutor（含 TestPluginRuntime），用于传给 MasterApp::Start()。
+// 返回 {executor, runtime} 对，runtime 生命周期需与 app 一致。
+struct ExecutorBundle {
+    std::unique_ptr<dcp::JobExecutor> executor;
+    std::unique_ptr<dcp::test::TestPluginRuntime> runtime;
+};
 
+ExecutorBundle MakeStandaloneExecutor() {
+    auto runtime = std::make_unique<dcp::test::TestPluginRuntime>();
+    runtime->LoadFromDirectory("");
+    auto executor = std::make_unique<dcp::LocalJobExecutor>(runtime.get());
+    return {std::move(executor), std::move(runtime)};
+}
 
 }  // namespace
 
+// ==================== 测试夹具 ====================
+
+class MasterEndToEndTest : public ::testing::Test {
+protected:
+    static void SetUpTestSuite() {
+        dcp::AlgorithmRegistry::Instance().Clear();
+        dcp::AlgorithmInfo info;
+        info.name = "bellhop-tl";
+        info.version = "1.0.0";
+        info.execute = dcp::test::BlockingAlgorithm::Execute;
+        dcp::AlgorithmRegistry::Instance().Register("bellhop-tl", info);
+    }
+
+    static void TearDownTestSuite() {
+        dcp::AlgorithmRegistry::Instance().Clear();
+    }
+
+    void TearDown() override {
+        dcp::test::BlockingAlgorithm::Signal();
+        dcp::test::BlockingAlgorithm::Reset();
+    }
+};
+
 // ==================== HTTP 提交 + 查询流程测试 ====================
 
-TEST(MasterEndToEndTest, Http_SubmitAndQuery_Job) {
+TEST_F(MasterEndToEndTest, Http_SubmitAndQuery_Job) {
     const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) {
         GTEST_SKIP() << "cannot allocate loopback port in current environment";
     }
 
     const std::string listenAddress = "127.0.0.1:" + std::to_string(port);
-    dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
-    ASSERT_TRUE(app.Start());
+    dcp::MasterAppOptions masterOpts; masterOpts.port = port;
+    dcp::MasterApp app(masterOpts);
+    auto bundle = MakeStandaloneExecutor();
+    ASSERT_TRUE(app.Start(std::move(bundle.executor)));
 
     // HTTP 提交作业
     brpc::Channel httpChannel;
@@ -133,21 +175,25 @@ TEST(MasterEndToEndTest, Http_SubmitAndQuery_Job) {
     EXPECT_NE(queryBody.find("\"job_id\":\"" + jobId + "\""), std::string::npos);
     EXPECT_NE(queryBody.find("\"status\":\""), std::string::npos);
 
-    // 清理
+    // 释放阻塞的 bthread
+    dcp::test::BlockingAlgorithm::Signal();
     app.Stop();
+    dcp::test::BlockingAlgorithm::Reset();
 }
 
 // ==================== 系统测试 ====================
 
-TEST(MasterEndToEndTest, MultiStrategy_EndToEnd) {
+TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd) {
     const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) {
         GTEST_SKIP() << "cannot allocate loopback port in current environment";
     }
 
     const std::string listenAddress = "127.0.0.1:" + std::to_string(port);
-    dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
-    ASSERT_TRUE(app.Start());
+    dcp::MasterAppOptions masterOpts; masterOpts.port = port;
+    dcp::MasterApp app(masterOpts);
+    auto bundle = MakeStandaloneExecutor();
+    ASSERT_TRUE(app.Start(std::move(bundle.executor)));
 
     brpc::Channel httpChannel;
     brpc::ChannelOptions httpOptions;
@@ -188,26 +234,30 @@ TEST(MasterEndToEndTest, MultiStrategy_EndToEnd) {
     queryCntl.http_request().uri() = "/api/v1/jobs/status?job_id=" + jobId;
     queryCntl.http_request().set_method(brpc::HTTP_METHOD_GET);
     httpChannel.CallMethod(nullptr, &queryCntl, nullptr, nullptr, nullptr);
-    
+
     ASSERT_FALSE(queryCntl.Failed());
     std::string queryBody = queryCntl.response_attachment().to_string();
     EXPECT_NE(queryBody.find("\"job_id\":\"" + jobId + "\""), std::string::npos);
 
+    dcp::test::BlockingAlgorithm::Signal();
     app.Stop();
+    dcp::test::BlockingAlgorithm::Reset();
     std::filesystem::remove_all(outputDir, ec);
 }
 
 // ==================== Manual 策略系统测试 ====================
 
-TEST(MasterEndToEndTest, ManualStrategy_EndToEnd) {
+TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd) {
     const int port = dcp::AllocateLoopbackPort();
     if (port <= 0) {
         GTEST_SKIP() << "cannot allocate loopback port in current environment";
     }
 
     const std::string listenAddress = "127.0.0.1:" + std::to_string(port);
-    dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
-    ASSERT_TRUE(app.Start());
+    dcp::MasterAppOptions masterOpts; masterOpts.port = port;
+    dcp::MasterApp app(masterOpts);
+    auto bundle = MakeStandaloneExecutor();
+    ASSERT_TRUE(app.Start(std::move(bundle.executor)));
 
     brpc::Channel httpChannel;
     brpc::ChannelOptions httpOptions;
@@ -248,11 +298,13 @@ TEST(MasterEndToEndTest, ManualStrategy_EndToEnd) {
     queryCntl.http_request().uri() = "/api/v1/jobs/status?job_id=" + jobId;
     queryCntl.http_request().set_method(brpc::HTTP_METHOD_GET);
     httpChannel.CallMethod(nullptr, &queryCntl, nullptr, nullptr, nullptr);
-    
+
     ASSERT_FALSE(queryCntl.Failed());
     std::string queryBody = queryCntl.response_attachment().to_string();
     EXPECT_NE(queryBody.find("\"job_id\":\"" + jobId + "\""), std::string::npos);
 
+    dcp::test::BlockingAlgorithm::Signal();
     app.Stop();
+    dcp::test::BlockingAlgorithm::Reset();
     std::filesystem::remove_all(outputDir, ec);
 }

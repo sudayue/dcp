@@ -35,6 +35,11 @@ public:
 
     size_t GetWorkerCount() const;
 
+    /**
+     * @brief 检查指定 endpoint 的 Worker 是否已注册
+     */
+    bool HasWorker(const std::string& endpoint) const;
+
 private:
     static bool IsSafeAlgorithmName(const std::string& name);
     std::vector<std::string> ReadWorkerEndpoints() const;

@@ -55,9 +55,15 @@ MasterApp::~MasterApp() {
  * @note 如果服务已经启动，此方法会直接返回 true（幂等操作）
  * @note 失败可能原因：端口被占用、服务注册失败等
  */
-bool MasterApp::Start() {
+bool MasterApp::Start(std::unique_ptr<JobExecutor> executor) {
     if (m_started) {
         return true;
+    }
+
+    // 若调用方传入了 executor（如 StandaloneApp 注入 LocalJobExecutor、测试注入可控执行器），
+    // 则 SetExecutor 使 Init() 进入 STANDALONE 模式；否则默认 DISTRIBUTED 模式。
+    if (executor) {
+        m_masterServiceImpl->SetExecutor(std::move(executor));
     }
 
     // 初始化 MasterServiceImpl（JobRuntime + dispatch Channel），失败则中止启动

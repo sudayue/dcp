@@ -18,6 +18,7 @@
 #include "standalone/StandaloneApp.h"
 #include "master/service/MasterServiceImpl.h"
 #include "algorithm/AlgorithmRegistry.h"
+#include "TestHelpers.h"
 #include "MasterHttp.pb.h"
 #include "scheduler.pb.h"
 
@@ -147,8 +148,8 @@ TEST_F(StandaloneIntegrationTest, SubmitAndQueryJob) {
     EXPECT_EQ(submitResp.code(), 0);
     EXPECT_FALSE(submitResp.job_id().empty());
 
-    // 等待执行完成
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    // 轮询等待执行完成（"integration-test" 瞬时完成）
+    EXPECT_TRUE(test::PollUntil([&]() { return service->GetCompletedJobCount() >= 1; }, 2000, 10));
 
     // 查询 Job
     dcp::v1::QueryJobResponse queryResp;
@@ -216,8 +217,8 @@ TEST_F(StandaloneIntegrationTest, ConcurrentJobSubmission) {
     // 验证所有 Job 都成功提交
     EXPECT_EQ(jobIds.size(), kNumJobs);
 
-    // 等待执行完成
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    // 轮询等待所有作业完成
+    EXPECT_TRUE(test::PollUntil([&]() { return service->GetCompletedJobCount() >= kNumJobs; }, 3000, 10));
 
     // 验证所有 Job 都可以查询
     for (const auto& jobId : jobIds) {
@@ -265,7 +266,8 @@ TEST_F(StandaloneIntegrationTest, MemoryLeak_MultipleStartStop) {
             service->SubmitJob("integration-test", "{}", &submitResp);
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        // 等待作业完成（"integration-test" 瞬时完成）
+        EXPECT_TRUE(test::PollUntil([&]() { return service->GetCompletedJobCount() >= 5; }, 2000, 10));
         app.Stop();
     }
 

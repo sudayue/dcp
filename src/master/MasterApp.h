@@ -87,12 +87,14 @@ public:
      *
      * 注册统一服务并启动 brpc 服务器。
      *
+     * @param executor 可选，注入后 Init() 进入 STANDALONE 模式（本地执行）；
+     *                 传 nullptr 或不传则进入 DISTRIBUTED 模式（RPC 分发到 Worker）
      * @return true 表示成功，false 表示失败
      *
      * @note 如果服务已经启动，此方法会直接返回 true（幂等操作）
      * @note 失败可能原因：端口被占用、服务注册失败等
      */
-    bool Start();
+    bool Start(std::unique_ptr<JobExecutor> executor = nullptr);
 
     /**
      * @brief 运行直至收到退出信号

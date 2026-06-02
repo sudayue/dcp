@@ -9,6 +9,9 @@
  *
  * 使用 protobuf 类型接口（dcp::v1::*）。
  * @note 作业执行使用 Push 模式（WorkerServiceImpl.ExecuteJob）
+ *
+ * @note 通过 SetExecutor 注入 LocalJobExecutor + BlockingAlgorithm，
+ *       使 MasterServiceImpl 进入 STANDALONE 模式，消除分布式模式下的 RPC 超时等待。
  */
 
 #include <gtest/gtest.h>
@@ -16,9 +19,12 @@
 #include "runtime/WorkerSchedulerClient.h"
 #include "JobModel.h"
 #include "scheduler.pb.h"
+#include "executor/LocalJobExecutor.h"
+#include "TestHelpers.h"
 
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <chrono>
 #include <future>
 #include <atomic>
@@ -32,14 +38,50 @@ std::string GetTestWorkersListPath() {
     return (std::filesystem::temp_directory_path() / "dcp_worker_execution_test_workers.list").string();
 }
 
+// ==================== 测试夹具 ====================
+
+class WorkerExecutionTest : public ::testing::Test {
+protected:
+    static void SetUpTestSuite() {
+        AlgorithmRegistry::Instance().Clear();
+        AlgorithmInfo info;
+        info.name = "bellhop-tl";
+        info.version = "1.0.0";
+        info.execute = test::BlockingAlgorithm::Execute;
+        AlgorithmRegistry::Instance().Register("bellhop-tl", info);
+    }
+
+    static void TearDownTestSuite() {
+        AlgorithmRegistry::Instance().Clear();
+    }
+
+    void SetUp() override {
+        m_runtime = std::make_unique<test::TestPluginRuntime>();
+        m_runtime->LoadFromDirectory("");
+        m_service = std::make_unique<MasterServiceImpl>();
+        m_service->SetExecutor(std::make_unique<LocalJobExecutor>(m_runtime.get()));
+
+        MasterInitConfig cfg;
+        cfg.workersList = GetTestWorkersListPath();
+        ASSERT_TRUE(m_service->Init(cfg));
+    }
+
+    void TearDown() override {
+        test::BlockingAlgorithm::Signal();
+        m_service.reset();
+        test::BlockingAlgorithm::Reset();
+        m_runtime.reset();
+    }
+
+    std::unique_ptr<test::TestPluginRuntime> m_runtime;
+    std::unique_ptr<MasterServiceImpl> m_service;
+};
+
 }  // anonymous namespace
 
 // ==================== Worker 注册测试 ====================
 
-TEST(WorkerExecutionTest, WorkerCanRegister) {
-    MasterServiceImpl master;
-    MasterInitConfig cfg; cfg.workersList = GetTestWorkersListPath(); ASSERT_TRUE(master.Init(cfg));
-
+TEST_F(WorkerExecutionTest, WorkerCanRegister) {
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_execution_test";
     std::error_code ec;
@@ -48,7 +90,7 @@ TEST(WorkerExecutionTest, WorkerCanRegister) {
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint("127.0.0.1:9101");
     dcp::v1::RegisterWorkerResponse response;
-    master.RegisterWorker(request, &response);
+    m_service->RegisterWorker(request, &response);
     ASSERT_EQ(response.code(), 0);
 
     std::filesystem::remove_all(outputDir, ec);
@@ -56,32 +98,26 @@ TEST(WorkerExecutionTest, WorkerCanRegister) {
 
 // ==================== 作业创建测试 ====================
 
-TEST(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
-    MasterServiceImpl master;
-    MasterInitConfig cfg; cfg.workersList = GetTestWorkersListPath(); ASSERT_TRUE(master.Init(cfg));
-
+TEST_F(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
     dcp::v1::JobResponse submitResponse;
-    master.SubmitJob("bellhop-tl", kWorkerExecTestPayload, &submitResponse);
+    m_service->SubmitJob("bellhop-tl", kWorkerExecTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::QueryJobResponse queryResponse;
-    master.QueryJob(submitResponse.job_id(), &queryResponse);
+    m_service->QueryJob(submitResponse.job_id(), &queryResponse);
 
     ASSERT_EQ(queryResponse.code(), 0);
     EXPECT_EQ(queryResponse.status(), "RUNNING");
     EXPECT_EQ(queryResponse.progress(), 50.0);
 }
 
-TEST(WorkerExecutionTest, JobStartsWithRunningStatus) {
-    MasterServiceImpl master;
-    MasterInitConfig cfg; cfg.workersList = GetTestWorkersListPath(); ASSERT_TRUE(master.Init(cfg));
-
+TEST_F(WorkerExecutionTest, JobStartsWithRunningStatus) {
     dcp::v1::JobResponse submitResponse;
-    master.SubmitJob("bellhop-tl", kWorkerExecTestPayload, &submitResponse);
+    m_service->SubmitJob("bellhop-tl", kWorkerExecTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::QueryJobResponse queryResponse;
-    master.QueryJob(submitResponse.job_id(), &queryResponse);
+    m_service->QueryJob(submitResponse.job_id(), &queryResponse);
 
     ASSERT_EQ(queryResponse.code(), 0);
     EXPECT_EQ(queryResponse.status(), "RUNNING");
@@ -89,10 +125,7 @@ TEST(WorkerExecutionTest, JobStartsWithRunningStatus) {
 
 // ==================== 错误处理测试 ====================
 
-TEST(WorkerExecutionTest, WorkerRegisterTwice) {
-    MasterServiceImpl master;
-    MasterInitConfig cfg; cfg.workersList = GetTestWorkersListPath(); ASSERT_TRUE(master.Init(cfg));
-
+TEST_F(WorkerExecutionTest, WorkerRegisterTwice) {
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_register_twice";
     std::error_code ec;
@@ -101,21 +134,18 @@ TEST(WorkerExecutionTest, WorkerRegisterTwice) {
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint("127.0.0.1:9106");
     dcp::v1::RegisterWorkerResponse response1;
-    master.RegisterWorker(request, &response1);
+    m_service->RegisterWorker(request, &response1);
     EXPECT_EQ(response1.code(), 0);
 
     dcp::v1::RegisterWorkerResponse response2;
-    master.RegisterWorker(request, &response2);
+    m_service->RegisterWorker(request, &response2);
     (void)response2;
 
     std::filesystem::remove_all(outputDir, ec);
 }
 
-TEST(WorkerExecutionTest, WorkerConcurrencyTracking) {
+TEST_F(WorkerExecutionTest, WorkerConcurrencyTracking) {
     // 并发控制已由 brpc ServerOptions.max_concurrency 实现
-    MasterServiceImpl master;
-    MasterInitConfig cfg; cfg.workersList = GetTestWorkersListPath(); ASSERT_TRUE(master.Init(cfg));
-
     const std::filesystem::path outputDir =
         std::filesystem::temp_directory_path() / "dcp_worker_concurrency";
     std::error_code ec;
@@ -124,7 +154,7 @@ TEST(WorkerExecutionTest, WorkerConcurrencyTracking) {
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint("127.0.0.1:9107");
     dcp::v1::RegisterWorkerResponse response;
-    master.RegisterWorker(request, &response);
+    m_service->RegisterWorker(request, &response);
     ASSERT_EQ(response.code(), 0) << "Register failed: " << response.message();
 
     std::filesystem::remove_all(outputDir, ec);

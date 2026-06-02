@@ -118,6 +118,11 @@ size_t WorkerRegistry::GetWorkerCount() const {
     return m_workerAlgorithms.size();
 }
 
+bool WorkerRegistry::HasWorker(const std::string& endpoint) const {
+    std::lock_guard<bthread_mutex_t> lock(m_mutex);
+    return m_workerAlgorithms.find(endpoint) != m_workerAlgorithms.end();
+}
+
 std::vector<std::string> WorkerRegistry::ReadWorkerEndpoints() const {
     std::vector<std::string> endpoints;
     std::ifstream file(m_workerListPath);

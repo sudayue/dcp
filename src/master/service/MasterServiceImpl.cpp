@@ -304,6 +304,20 @@ void MasterServiceImpl::SubmitJob(const std::string& algorithm, const std::strin
     WriteJobAccepted(response, jobId);
 }
 
+// ==================== 状态查询（供测试轮询用）====================
+
+bool MasterServiceImpl::IsWorkerRegistered(const std::string& endpoint) const {
+    return m_workerRegistry && m_workerRegistry->HasWorker(endpoint);
+}
+
+size_t MasterServiceImpl::GetJobCount() const {
+    return m_jobRuntime ? m_jobRuntime->GetJobCount() : 0;
+}
+
+size_t MasterServiceImpl::GetCompletedJobCount() const {
+    return m_jobRuntime ? m_jobRuntime->GetCompletedJobCount() : 0;
+}
+
 // ==================== Worker 注册/注销 ====================
 
 void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,

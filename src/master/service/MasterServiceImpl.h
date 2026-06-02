@@ -69,6 +69,15 @@ public:
     bool IsLocalMode() const { return m_runMode == RunMode::kStandalone; }
     RunMode GetRunMode() const { return m_runMode; }
 
+    /// 检查指定 Worker 是否已注册（供测试轮询用）
+    bool IsWorkerRegistered(const std::string& endpoint) const;
+
+    /// 获取当前作业总数（供测试轮询用）
+    size_t GetJobCount() const;
+
+    /// 获取已完成作业数（供测试轮询用）
+    size_t GetCompletedJobCount() const;
+
     /**
      * @brief 初始化 Master 服务
      *

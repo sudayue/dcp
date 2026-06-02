@@ -10,6 +10,9 @@
  * 5. 多Worker负载均衡+故障转移
  *
  * 使用 protobuf 类型接口（dcp::v1::*）。
+ *
+ * @note 通过 MasterApp::Start(executor) 注入 LocalJobExecutor + BlockingAlgorithm，
+ *       消除分布式模式下的 RPC 超时等待。
  */
 
 #include <gtest/gtest.h>
@@ -21,6 +24,7 @@
 #include <atomic>
 #include <future>
 #include <vector>
+#include <memory>
 
 #include <brpc/channel.h>
 #include <brpc/server.h>
@@ -31,10 +35,11 @@
 #include <brpc/channel.h>
 #include "runtime/WorkerSchedulerClient.h"
 #include "scheduler.pb.h"
+#include "executor/LocalJobExecutor.h"
+#include "TestHelpers.h"
 #include <sstream>
 
 namespace dcp {
-
 
 // 完整 bhc JSON
 const char* kMinimalBhcPayload =
@@ -106,14 +111,10 @@ bool ExtractJsonStringValue(const std::string& json, const std::string& key, std
     return true;
 }
 
-// 健康检查已迁移至 BRPC /health，不再依赖 QueryWorker。
-// 注册后短暂等待，确保 Master 已处理 workers.list 更新。
-bool WaitForWorkerRegistered(MasterServiceImpl& /*masterService*/, const std::string& /*endpoint*/,
-                              int maxRetries = 10, int retryIntervalMs = 100) {
-    for (int i = 0; i < maxRetries; i++) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(retryIntervalMs));
-    }
-    return true;
+// 使用 IsWorkerRegistered 实际检查注册状态
+bool WaitForWorkerRegistered(MasterServiceImpl& masterService, const std::string& endpoint,
+                              int timeoutMs = 5000) {
+    return test::PollUntil([&]() { return masterService.IsWorkerRegistered(endpoint); }, timeoutMs, 50);
 }
 
 bool InitHttpChannel(brpc::Channel& channel, const std::string& ip, int port) {
@@ -122,17 +123,53 @@ bool InitHttpChannel(brpc::Channel& channel, const std::string& ip, int port) {
     options.connect_timeout_ms = 1000;
     options.timeout_ms = 3000;
 
-    if (channel.Init(ip.c_str(), port, &options) != 0) {
-        return false;
+    return channel.Init(ip.c_str(), port, &options) == 0;
+}
+
+// 创建 LocalJobExecutor（含 TestPluginRuntime），用于传给 MasterApp::Start()。
+struct ExecutorBundle {
+    std::unique_ptr<JobExecutor> executor;
+    std::unique_ptr<test::TestPluginRuntime> runtime;
+};
+
+ExecutorBundle MakeStandaloneExecutor() {
+    auto runtime = std::make_unique<test::TestPluginRuntime>();
+    runtime->LoadFromDirectory("");
+    auto executor = std::make_unique<LocalJobExecutor>(runtime.get());
+    return {std::move(executor), std::move(runtime)};
+}
+
+// ==================== 测试夹具 ====================
+
+class HighAvailabilityEndToEndTest : public ::testing::Test {
+protected:
+    static void SetUpTestSuite() {
+        AlgorithmRegistry::Instance().Clear();
+        AlgorithmInfo info;
+        info.name = "bellhop-tl";
+        info.version = "1.0.0";
+        info.execute = test::BlockingAlgorithm::Execute;
+        AlgorithmRegistry::Instance().Register("bellhop-tl", info);
     }
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    return true;
-}
+    static void TearDownTestSuite() {
+        AlgorithmRegistry::Instance().Clear();
+    }
+
+    void SetUp() override {
+        // 确保干净的信号状态
+        test::BlockingAlgorithm::Reset();
+    }
+
+    void TearDown() override {
+        // 防御：确保 bthread 被释放（测试体应在 Stop 前已 Signal）
+        test::BlockingAlgorithm::Signal();
+    }
+};
 
 // ==================== 场景1：Worker宕机自动切换 ====================
 
-TEST(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
+TEST_F(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
     int masterPort = AllocateAvailablePort();
     int worker1Port = AllocateAvailablePort();
     int worker2Port = AllocateAvailablePort();
@@ -142,7 +179,8 @@ TEST(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
 
     std::string masterAddress = "127.0.0.1:" + std::to_string(masterPort);
     MasterAppOptions masterOpts; masterOpts.port = masterPort; MasterApp app(masterOpts);
-    ASSERT_TRUE(app.Start());
+    auto _bundle = MakeStandaloneExecutor();
+    ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
 
     std::filesystem::path outputDir1 = std::filesystem::temp_directory_path() / "dcp_e2e_worker1";
     std::filesystem::path outputDir2 = std::filesystem::temp_directory_path() / "dcp_e2e_worker2";
@@ -166,10 +204,12 @@ TEST(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
     client2.RegisterWorker(regReq2, &regResp2);
     ASSERT_EQ(regResp2.code(), 0);
 
+    // 等待 Worker 注册完成（实际检查而非盲等）
+    ASSERT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(worker1Port)));
+    ASSERT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(worker2Port)));
+
     brpc::Channel httpChannel;
     ASSERT_TRUE(InitHttpChannel(httpChannel, "127.0.0.1", masterPort));
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
     brpc::Controller submitCntl;
     submitCntl.http_request().uri() = "/api/v1/jobs/submit";
@@ -183,16 +223,16 @@ TEST(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
     std::string jobId;
     ASSERT_TRUE(ExtractJsonStringValue(submitCntl.response_attachment().to_string(), "job_id", &jobId));
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
-
+    test::BlockingAlgorithm::Signal();
     app.Stop();
+    test::BlockingAlgorithm::Reset();
     std::filesystem::remove_all(outputDir1, ec);
     std::filesystem::remove_all(outputDir2, ec);
 }
 
 // ==================== 场景2：Master宕机恢复 ====================
 
-TEST(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
+TEST_F(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
     int masterPort = AllocateAvailablePort();
     int workerPort = AllocateAvailablePort();
     if (masterPort <= 0 || workerPort <= 0) {
@@ -206,7 +246,8 @@ TEST(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
 
     {
         MasterAppOptions masterOpts; masterOpts.port = masterPort; MasterApp app(masterOpts);
-        ASSERT_TRUE(app.Start());
+        auto _bundle2 = MakeStandaloneExecutor();
+        ASSERT_TRUE(app.Start(std::move(_bundle2.executor)));
 
         WorkerSchedulerClient client;
         ASSERT_TRUE(client.Init(masterAddress));
@@ -216,14 +257,15 @@ TEST(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
         client.RegisterWorker(regReq, &regResp);
         ASSERT_EQ(regResp.code(), 0);
 
+        // Stop 已同步等待所有请求完成，无需额外 sleep
         app.Stop();
     }
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
-
+    // 第二个 Master 实例
     {
         MasterAppOptions masterOpts; masterOpts.port = masterPort; MasterApp app(masterOpts);
-        ASSERT_TRUE(app.Start());
+        auto _bundle2 = MakeStandaloneExecutor();
+        ASSERT_TRUE(app.Start(std::move(_bundle2.executor)));
 
         WorkerSchedulerClient client;
         ASSERT_TRUE(client.Init(masterAddress));
@@ -241,7 +283,7 @@ TEST(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
 
 // ==================== 场景3：网络抖动容错 ====================
 
-TEST(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance) {
+TEST_F(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance) {
     int masterPort = AllocateAvailablePort();
     int workerPort = AllocateAvailablePort();
     if (masterPort <= 0 || workerPort <= 0) {
@@ -250,7 +292,8 @@ TEST(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance) {
 
     std::string masterAddress = "127.0.0.1:" + std::to_string(masterPort);
     MasterAppOptions masterOpts; masterOpts.port = masterPort; MasterApp app(masterOpts);
-    ASSERT_TRUE(app.Start());
+    auto _bundle = MakeStandaloneExecutor();
+    ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
 
     std::filesystem::path outputDir = std::filesystem::temp_directory_path() / "dcp_e2e_jitter";
     std::filesystem::create_directories(outputDir);
@@ -264,9 +307,8 @@ TEST(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance) {
     client.RegisterWorker(regReq, &regResp);
     ASSERT_EQ(regResp.code(), 0);
 
-    // 健康检查已迁移至 BRPC /health，不再需要 SendHeartbeat。
-    // 验证 Worker 注册后 Master 可正常处理请求。
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    // 验证 Worker 注册后 Master 可正常处理请求
+    ASSERT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(workerPort)));
 
     app.Stop();
     std::filesystem::remove_all(outputDir, ec);
@@ -274,7 +316,7 @@ TEST(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance) {
 
 // ==================== 场景4：健康检查端到端验证 ====================
 
-TEST(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd) {
+TEST_F(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd) {
     int masterPort = AllocateAvailablePort();
     int workerPort = AllocateAvailablePort();
     if (masterPort <= 0 || workerPort <= 0) {
@@ -283,7 +325,8 @@ TEST(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd) {
 
     std::string masterAddress = "127.0.0.1:" + std::to_string(masterPort);
     MasterAppOptions masterOpts; masterOpts.port = masterPort; MasterApp app(masterOpts);
-    ASSERT_TRUE(app.Start());
+    auto _bundle = MakeStandaloneExecutor();
+    ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
 
     std::filesystem::path outputDir = std::filesystem::temp_directory_path() / "dcp_e2e_health";
     std::filesystem::create_directories(outputDir);
@@ -308,7 +351,7 @@ TEST(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd) {
     EXPECT_FALSE(healthCntl.Failed());
     EXPECT_EQ(healthCntl.http_response().status_code(), brpc::HTTP_STATUS_OK);
 
-    // 健康检查已迁移至 BRPC /health，Worker 注册后即可参与调度
+    // 实际检查 Worker 注册状态
     EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(workerPort)));
 
     app.Stop();
@@ -317,7 +360,7 @@ TEST(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd) {
 
 // ==================== 场景5：多Worker负载均衡+故障转移 ====================
 
-TEST(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
+TEST_F(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
     int masterPort = AllocateAvailablePort();
     int worker1Port = AllocateAvailablePort();
     int worker2Port = AllocateAvailablePort();
@@ -328,7 +371,8 @@ TEST(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
 
     std::string masterAddress = "127.0.0.1:" + std::to_string(masterPort);
     MasterAppOptions masterOpts; masterOpts.port = masterPort; MasterApp app(masterOpts);
-    ASSERT_TRUE(app.Start());
+    auto _bundle = MakeStandaloneExecutor();
+    ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
 
     std::filesystem::path outputDir1 = std::filesystem::temp_directory_path() / "dcp_e2e_multi1";
     std::filesystem::path outputDir2 = std::filesystem::temp_directory_path() / "dcp_e2e_multi2";
@@ -355,11 +399,10 @@ TEST(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
     ASSERT_EQ(regResp2.code(), 0);
     ASSERT_EQ(regResp3.code(), 0);
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-
-    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(worker1Port)));
-    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(worker2Port)));
-    EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(worker3Port)));
+    // 实际检查注册状态（替代盲等200ms + 3个 WaitForWorkerRegistered 盲等 1s）
+    ASSERT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(worker1Port)));
+    ASSERT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(worker2Port)));
+    ASSERT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(worker3Port)));
 
     brpc::Channel httpChannel;
     ASSERT_TRUE(InitHttpChannel(httpChannel, "127.0.0.1", masterPort));
@@ -376,12 +419,12 @@ TEST(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
     std::string jobId;
     ASSERT_TRUE(ExtractJsonStringValue(submitCntl.response_attachment().to_string(), "job_id", &jobId));
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
-
     EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(worker2Port)));
     EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(worker3Port)));
 
+    test::BlockingAlgorithm::Signal();
     app.Stop();
+    test::BlockingAlgorithm::Reset();
     std::filesystem::remove_all(outputDir1, ec);
     std::filesystem::remove_all(outputDir2, ec);
     std::filesystem::remove_all(outputDir3, ec);
@@ -389,7 +432,7 @@ TEST(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
 
 // ==================== 场景6：Dispatch Channel 与真实 Worker 交互 ====================
 
-TEST(HighAvailabilityEndToEndTest, DispatchChannel_RealWorkerInteraction) {
+TEST_F(HighAvailabilityEndToEndTest, DispatchChannel_RealWorkerInteraction) {
     int worker1Port = AllocateAvailablePort();
     int worker2Port = AllocateAvailablePort();
     if (worker1Port <= 0 || worker2Port <= 0) {
@@ -416,7 +459,7 @@ TEST(HighAvailabilityEndToEndTest, DispatchChannel_RealWorkerInteraction) {
 
 // ==================== 场景7：WorkerSchedulerClient与真实Master交互 ====================
 
-TEST(HighAvailabilityEndToEndTest, SchedulerClient_RealMasterInteraction) {
+TEST_F(HighAvailabilityEndToEndTest, SchedulerClient_RealMasterInteraction) {
     int masterPort = AllocateAvailablePort();
     if (masterPort <= 0) {
         GTEST_SKIP() << "Cannot allocate available port";
@@ -425,7 +468,8 @@ TEST(HighAvailabilityEndToEndTest, SchedulerClient_RealMasterInteraction) {
     std::string masterAddress = "127.0.0.1:" + std::to_string(masterPort);
 
     MasterAppOptions masterOpts; masterOpts.port = masterPort; MasterApp app(masterOpts);
-    ASSERT_TRUE(app.Start());
+    auto _bundle = MakeStandaloneExecutor();
+    ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
 
     WorkerSchedulerClient client;
     ASSERT_TRUE(client.Init(masterAddress));
@@ -444,7 +488,7 @@ TEST(HighAvailabilityEndToEndTest, SchedulerClient_RealMasterInteraction) {
 
 // ==================== 场景8：熔断器隔离+恢复验证 ====================
 
-TEST(HighAvailabilityEndToEndTest, CircuitBreaker_IsolationAndRecovery) {
+TEST_F(HighAvailabilityEndToEndTest, CircuitBreaker_IsolationAndRecovery) {
     int masterPort = AllocateAvailablePort();
     int workerPort = AllocateAvailablePort();
     if (masterPort <= 0 || workerPort <= 0) {
@@ -453,7 +497,8 @@ TEST(HighAvailabilityEndToEndTest, CircuitBreaker_IsolationAndRecovery) {
 
     std::string masterAddress = "127.0.0.1:" + std::to_string(masterPort);
     MasterAppOptions masterOpts; masterOpts.port = masterPort; MasterApp app(masterOpts);
-    ASSERT_TRUE(app.Start());
+    auto _bundle = MakeStandaloneExecutor();
+    ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
 
     std::filesystem::path outputDir = std::filesystem::temp_directory_path() / "dcp_e2e_cb";
     std::filesystem::create_directories(outputDir);
@@ -467,8 +512,7 @@ TEST(HighAvailabilityEndToEndTest, CircuitBreaker_IsolationAndRecovery) {
     client.RegisterWorker(regReq, &regResp);
     ASSERT_EQ(regResp.code(), 0);
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-
+    // 实际检查注册状态（替代盲等200ms + WaitForWorkerRegistered 盲等1s）
     EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(workerPort)));
 
     app.Stop();

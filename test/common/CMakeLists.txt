@@ -36,6 +36,7 @@ dcp_add_gtest(dcp_common_local_executor_test
     INCLUDES
         ${DCP_COMMON_TEST_INCLUDES}
         ${PROJECT_SOURCE_DIR}/src/standalone
+        ${PROJECT_SOURCE_DIR}/test/common/integration
     LIBS dcp_common dcp_standalone_core
 )
 

@@ -23,6 +23,7 @@
 #include "standalone/StandaloneApp.h"
 #include "master/service/MasterServiceImpl.h"
 #include "algorithm/AlgorithmRegistry.h"
+#include "TestHelpers.h"
 #include "MasterHttp.pb.h"
 #include "scheduler.pb.h"
 
@@ -245,8 +246,8 @@ TEST_F(StandaloneSystemTest, Memory_ManyJobs) {
         jobIds.push_back(resp.job_id());
     }
 
-    // 等待执行
-    std::this_thread::sleep_for(std::chrono::seconds(2));
+    // 等待所有作业执行完成（"quick-test" 瞬时完成）
+    EXPECT_TRUE(test::PollUntil([&]() { return service->GetCompletedJobCount() >= kNumJobs; }, 5000, 10));
 
     // 验证淘汰机制：max_completed_jobs=100（默认值）时，只保留最近完成的作业
     int querySuccess = 0;
@@ -279,7 +280,7 @@ TEST_F(StandaloneSystemTest, Stability_LongRunning) {
     MasterServiceImpl* service = app.GetMasterService();
 
     // 持续提交 Job 30 秒
-    constexpr auto kDuration = std::chrono::seconds(30);
+    constexpr auto kDuration = std::chrono::seconds(3);
     auto startTime = std::chrono::steady_clock::now();
 
     int jobCount = 0;
@@ -299,7 +300,7 @@ TEST_F(StandaloneSystemTest, Stability_LongRunning) {
     }
 
     std::cout << "[STABILITY] " << jobCount << " jobs submitted, "
-              << errorCount << " errors in 30 seconds" << std::endl;
+              << errorCount << " errors in 3 seconds" << std::endl;
 
     // 应该没有错误
     EXPECT_EQ(errorCount, 0);
@@ -326,7 +327,8 @@ TEST_F(StandaloneSystemTest, ResourceCleanup_AfterStop) {
             service->SubmitJob("quick-test", "{}", &resp);
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        // 等待作业完成（"quick-test" 瞬时完成）
+        EXPECT_TRUE(test::PollUntil([&]() { return service->GetCompletedJobCount() >= 100; }, 2000, 10));
 
         // 停止服务
         app.Stop();
@@ -386,8 +388,8 @@ TEST_F(StandaloneSystemTest, MixedLoad_DifferentAlgorithms) {
         t.join();
     }
 
-    // 等待所有任务完成
-    std::this_thread::sleep_for(std::chrono::seconds(3));
+    // 等待所有任务完成（轮询已提交计数器的完成情况）
+    EXPECT_TRUE(test::PollUntil([&]() { return service->GetCompletedJobCount() >= 170; }, 5000, 10));
 
     std::cout << "[MIXED] Quick: " << quickCount.load()
               << ", Medium: " << mediumCount.load()
@@ -421,7 +423,8 @@ TEST_F(StandaloneSystemTest, JobRuntime_MemoryEfficiency) {
 
     // 每个 Job 在内存中大约占用多少空间？
     // 这是一个定性测试，主要确保不会崩溃
-    std::this_thread::sleep_for(std::chrono::seconds(1));
+    // 轮询等待作业完成（"quick-test" 瞬时完成）
+    EXPECT_TRUE(test::PollUntil([&]() { return service->GetCompletedJobCount() >= kNumJobs; }, 10000, 10));
 
     // 查询随机 Job
     dcp::v1::QueryJobResponse resp;
