@@ -1,0 +1,95 @@
+# DCP 构建基础镜像（Ubuntu 20.04 + 全部编译工具 + 预编译依赖）
+#
+# 此镜像包含：
+#   1. apt 编译工具链（g++, cmake, ninja, perl 等）
+#   2. 从源码编译的依赖库（OpenSSL 3.0.13, Protobuf 3.21.12, yaml-cpp 0.8.0, brpc 1.16.0）
+#
+# 用途：作为 Dockerfile.standalone 的 builder 阶段基础镜像，消除 apt 依赖。
+# 离线环境：在有网机器上构建一次，导出 tar.gz 后拷贝到离线机器加载。
+#
+# 构建：
+#   docker build -t dcp-build-base:20.04-amd64 -f docker/Dockerfile.build-base .
+#
+# 导出：
+#   docker save dcp-build-base:20.04-amd64 | gzip > dcp-build-base-20.04-amd64.tar.gz
+
+FROM ubuntu:20.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# ---- 编译工具链 ----
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    ninja-build \
+    perl \
+    ca-certificates \
+    zlib1g-dev \
+    libgflags-dev \
+    libleveldb-dev \
+    libsnappy-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# ---- OpenSSL 3.0.13（Ubuntu 20.04 系统仅提供 1.1.1，需从源码编译）----
+COPY third_party/src/openssl-3.0.13.tar.gz /tmp/openssl.tar.gz
+RUN mkdir -p /tmp/openssl-src && cd /tmp/openssl-src && \
+    tar xzf /tmp/openssl.tar.gz --strip-components=1 && \
+    ./config --prefix=/usr/local/openssl --openssldir=/usr/local/openssl \
+      --libdir=lib shared zlib \
+      -Wl,-rpath,/usr/local/openssl/lib && \
+    make -j"$(nproc)" && \
+    make install_sw && \
+    rm -rf /tmp/openssl-src /tmp/openssl.tar.gz
+
+# ---- Protobuf 3.21.12（Ubuntu 20.04 系统版本 3.6.1 过旧）----
+COPY third_party/src/protobuf-3.21.12.tar.gz /tmp/protobuf.tar.gz
+RUN mkdir -p /tmp/protobuf-src && cd /tmp/protobuf-src && \
+    tar xzf /tmp/protobuf.tar.gz --strip-components=1 && \
+    cmake -S . -B build -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -Dprotobuf_BUILD_TESTS=OFF \
+      -Dprotobuf_BUILD_SHARED_LIBS=ON \
+      -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+      -DCMAKE_INSTALL_PREFIX=/usr/local && \
+    cmake --build build -j"$(nproc)" && \
+    cmake --install build && \
+    rm -rf /tmp/protobuf-src /tmp/protobuf.tar.gz
+
+# ---- yaml-cpp 0.8.0（Ubuntu 20.04 系统版本 0.6.2 过旧）----
+COPY third_party/src/yaml-cpp-0.8.0.tar.gz /tmp/yaml-cpp.tar.gz
+RUN mkdir -p /tmp/yaml-cpp-src && cd /tmp/yaml-cpp-src && \
+    tar xzf /tmp/yaml-cpp.tar.gz --strip-components=1 && \
+    cmake -S . -B build -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DYAML_BUILD_SHARED_LIBS=ON \
+      -DYAML_CPP_BUILD_TESTS=OFF \
+      -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+      -DCMAKE_INSTALL_PREFIX=/usr/local && \
+    cmake --build build -j"$(nproc)" && \
+    cmake --install build && \
+    rm -rf /tmp/yaml-cpp-src /tmp/yaml-cpp.tar.gz
+
+# ---- brpc 1.16.0（无系统包，从源码编译）----
+COPY third_party/src/brpc-1.16.0.tar.gz /tmp/brpc.tar.gz
+RUN mkdir -p /tmp/brpc-src && cd /tmp/brpc-src && \
+    tar xzf /tmp/brpc.tar.gz --strip-components=1 && \
+    cmake -S . -B build -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DWITH_GLOG=OFF \
+      -DWITH_THRIFT=OFF \
+      -DWITH_SNAPPY=OFF \
+      -DWITH_RDMA=OFF \
+      -DWITH_MESALINK=OFF \
+      -DBUILD_UNIT_TESTS=OFF \
+      -DBUILD_BRPC_TOOLS=OFF \
+      -DBUILD_SHARED_LIBS=ON \
+      -DCMAKE_PREFIX_PATH="/usr/local;/usr/local/openssl" \
+      -DOPENSSL_ROOT_DIR=/usr/local/openssl \
+      -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+      -DCMAKE_INSTALL_PREFIX=/usr/local && \
+    cmake --build build -j"$(nproc)" && \
+    cmake --install build && \
+    rm -rf /tmp/brpc-src /tmp/brpc.tar.gz
+
+# 更新动态链接器缓存，使系统能找到 /usr/local/openssl/lib 下的 OpenSSL 库
+RUN echo "/usr/local/openssl/lib" > /etc/ld.so.conf.d/openssl.conf && ldconfig

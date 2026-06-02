@@ -39,7 +39,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -h|--help)
-            head -20 "$0" | grep '^#' | sed 's/^# \?//'
+            sed -n '2,20p' "$0" | sed 's/^# //'
             exit 0
             ;;
         *)
@@ -55,14 +55,17 @@ done
 # ---------------------------------------------------------------------------
 ARCH="$(uname -m)"
 case "${ARCH}" in
-    x86_64)     PLATFORM="linux/amd64"; BASE_TARBALL="${PROJECT_DIR}/docker/ubuntu-20.04-amd64.tar.gz" ;;
-    aarch64|arm64) PLATFORM="linux/arm64"; BASE_TARBALL="${PROJECT_DIR}/docker/ubuntu-20.04-arm64.tar.gz" ;;
+    x86_64)       PLATFORM="linux/amd64"; PKG_ARCH="amd64" ;;
+    aarch64|arm64) PLATFORM="linux/arm64";  PKG_ARCH="arm64" ;;
     *)
         echo "❌ 不支持的架构: ${ARCH}"
         echo "   支持: x86_64 / aarch64"
         exit 1
         ;;
 esac
+
+BASE_TARBALL="${PROJECT_DIR}/docker/ubuntu-20.04-${PKG_ARCH}.tar.gz"
+BUILD_BASE_TARBALL="${PROJECT_DIR}/docker/dcp-build-base-20.04-${PKG_ARCH}.tar.gz"
 
 echo "=== DCP Standalone Docker 构建 ==="
 echo "  项目目录: ${PROJECT_DIR}"
@@ -84,6 +87,24 @@ if ! docker image inspect "${BASE_IMAGE}" &>/dev/null; then
         echo "⏳ 拉取基础镜像（需要网络）..."
         docker pull "${BASE_IMAGE}"
     fi
+fi
+echo ""
+
+# ---------------------------------------------------------------------------
+# 构建基础镜像检查 / 离线加载
+# ---------------------------------------------------------------------------
+BUILD_BASE_IMAGE="dcp-build-base:20.04-${PKG_ARCH}"
+if ! docker image inspect "${BUILD_BASE_IMAGE}" &>/dev/null; then
+    if [[ -f "${BUILD_BASE_TARBALL}" ]]; then
+        echo "--- 离线加载构建基础镜像 ---"
+        gunzip -c "${BUILD_BASE_TARBALL}" | docker load
+        echo "已加载: ${BUILD_BASE_IMAGE}"
+    else
+        echo "⚠️  ${BUILD_BASE_IMAGE} 不可用，回退到 ubuntu:20.04（需要网络 apt）"
+        BUILD_BASE_IMAGE="ubuntu:20.04"
+    fi
+else
+    echo "已找到: ${BUILD_BASE_IMAGE}"
 fi
 echo ""
 
@@ -122,6 +143,7 @@ echo "--- 开始 Docker 构建 ---"
 cd "${PROJECT_DIR}"
 docker build \
     --platform "${PLATFORM}" \
+    --build-arg BUILD_BASE="${BUILD_BASE_IMAGE}" \
     ${CACHE_ARG} \
     -t "${TAG}" \
     -f docker/Dockerfile.standalone \

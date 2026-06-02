@@ -26,6 +26,11 @@ cmake-build-*/
 # Docker 预构建镜像（docker 构建上下文不需要）
 docker/ubuntu-20.04-amd64.tar.gz
 docker/ubuntu-20.04-arm64.tar.gz
+docker/dcp-build-base-20.04-amd64.tar.gz
+docker/dcp-build-base-20.04-arm64.tar.gz
+
+# Claude Code
+.claude/
 
 # IDE
 .idea/

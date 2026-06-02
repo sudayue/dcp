@@ -1,147 +1,42 @@
-# DCP Standalone 多架构 Docker 镜像（Ubuntu 20.04）
+# DCP Standalone Docker 镜像（Ubuntu 20.04）
 #
-# 单架构构建：
+# 用法:
 #   docker build -t dcp-standalone:latest -f docker/Dockerfile.standalone .
 #
-# 多架构构建（需要 buildx + QEMU）：
-#   docker buildx create --use --name multiarch
-#   docker buildx build --platform linux/amd64,linux/arm64 \
-#     -t dcp-standalone:latest -f docker/Dockerfile.standalone .
+# 离线构建（使用预构建基础镜像）:
+#   docker build -t dcp-standalone:latest \
+#     --build-arg BUILD_BASE=dcp-build-base:20.04-amd64 \
+#     -f docker/Dockerfile.standalone .
 #
-# 运行：
-#   docker run -d --name dcp -p 8710:8710 \
-#     -v /host/config/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro \
-#     -v /host/plugins:/opt/dcp/plugins:ro \
-#     dcp-standalone:latest
+# 在线构建（回退到 ubuntu:20.04）:
+#   docker build -t dcp-standalone:latest \
+#     --build-arg BUILD_BASE=ubuntu:20.04 \
+#     -f docker/Dockerfile.standalone .
+#
+# 运行:
+#   docker run -d --name dcp -p 8710:8710 dcp-standalone:latest
+
+ARG BUILD_BASE=dcp-build-base:20.04
 
 # ============================================================
-# Stage 1: 编译依赖（OpenSSL + Protobuf + yaml-cpp + brpc）
+# Stage 1: 编译 DCP + 打包
 # ============================================================
-FROM ubuntu:20.04 AS deps-builder
+FROM ${BUILD_BASE} AS builder
 
-ENV DEBIAN_FRONTEND=noninteractive
-
-# 基础构建工具（Perl 用于 OpenSSL 的 Configure 脚本）
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    cmake \
-    ninja-build \
-    perl \
-    ca-certificates \
-    zlib1g-dev \
-    libgflags-dev \
-    libleveldb-dev \
-    libsnappy-dev \
-    && rm -rf /var/lib/apt/lists/*
-
-# --- OpenSSL 3.0.x（Ubuntu 20.04 系统仅提供 1.1.1，需从源码编译）---
-COPY third_party/src/openssl-3.0.13.tar.gz /tmp/openssl.tar.gz
-RUN mkdir -p /tmp/openssl-src && cd /tmp/openssl-src && \
-    tar xzf /tmp/openssl.tar.gz --strip-components=1 && \
-    ./config --prefix=/usr/local/openssl --openssldir=/usr/local/openssl \
-      --libdir=lib shared zlib \
-      -Wl,-rpath,/usr/local/openssl/lib && \
-    make -j"$(nproc)" && \
-    make install_sw && \
-    rm -rf /tmp/openssl-src /tmp/openssl.tar.gz
-
-# --- Protobuf 3.21.12（Ubuntu 20.04 系统版本 3.6.1 过旧）---
-COPY third_party/src/protobuf-3.21.12.tar.gz /tmp/protobuf.tar.gz
-RUN mkdir -p /tmp/protobuf-src && cd /tmp/protobuf-src && \
-    tar xzf /tmp/protobuf.tar.gz --strip-components=1 && \
-    cmake -S . -B build -G Ninja \
-      -DCMAKE_BUILD_TYPE=Release \
-      -Dprotobuf_BUILD_TESTS=OFF \
-      -Dprotobuf_BUILD_SHARED_LIBS=ON \
-      -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-      -DCMAKE_INSTALL_PREFIX=/usr/local && \
-    cmake --build build -j"$(nproc)" && \
-    cmake --install build && \
-    rm -rf /tmp/protobuf-src /tmp/protobuf.tar.gz
-
-# --- yaml-cpp 0.8.0（Ubuntu 20.04 系统版本 0.6.2 过旧）---
-COPY third_party/src/yaml-cpp-0.8.0.tar.gz /tmp/yaml-cpp.tar.gz
-RUN mkdir -p /tmp/yaml-cpp-src && cd /tmp/yaml-cpp-src && \
-    tar xzf /tmp/yaml-cpp.tar.gz --strip-components=1 && \
-    cmake -S . -B build -G Ninja \
-      -DCMAKE_BUILD_TYPE=Release \
-      -DYAML_BUILD_SHARED_LIBS=ON \
-      -DYAML_CPP_BUILD_TESTS=OFF \
-      -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-      -DCMAKE_INSTALL_PREFIX=/usr/local && \
-    cmake --build build -j"$(nproc)" && \
-    cmake --install build && \
-    rm -rf /tmp/yaml-cpp-src /tmp/yaml-cpp.tar.gz
-
-# --- brpc 1.16.0（无系统包，从源码编译）---
-COPY third_party/src/brpc-1.16.0.tar.gz /tmp/brpc.tar.gz
-RUN mkdir -p /tmp/brpc-src && cd /tmp/brpc-src && \
-    tar xzf /tmp/brpc.tar.gz --strip-components=1 && \
-    cmake -S . -B build -G Ninja \
-      -DCMAKE_BUILD_TYPE=Release \
-      -DWITH_GLOG=OFF \
-      -DWITH_THRIFT=OFF \
-      -DWITH_SNAPPY=OFF \
-      -DWITH_RDMA=OFF \
-      -DWITH_MESALINK=OFF \
-      -DBUILD_UNIT_TESTS=OFF \
-      -DBUILD_BRPC_TOOLS=OFF \
-      -DBUILD_SHARED_LIBS=ON \
-      -DCMAKE_PREFIX_PATH="/usr/local;/usr/local/openssl" \
-      -DOPENSSL_ROOT_DIR=/usr/local/openssl \
-      -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-      -DCMAKE_INSTALL_PREFIX=/usr/local && \
-    cmake --build build -j"$(nproc)" && \
-    cmake --install build && \
-    strip /usr/local/lib/libbrpc.so && \
-    rm -rf /tmp/brpc-src /tmp/brpc.tar.gz
-
-# ============================================================
-# Stage 2: 构建 DCP Standalone 并打包
-# ============================================================
-FROM ubuntu:20.04 AS dcp-builder
-
-ENV DEBIAN_FRONTEND=noninteractive
-
-# 安装构建工具 + 可以走 apt 的依赖
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    cmake \
-    ninja-build \
-    libgflags-dev \
-    libleveldb-dev \
-    zlib1g-dev \
-    libsnappy-dev \
-    && rm -rf /var/lib/apt/lists/*
-
-# 从 Stage 1 复制编译好的依赖
-COPY --from=deps-builder /usr/local /usr/local
-
-# 更新动态链接器缓存，使系统能找到新安装的库（包括 /usr/local/openssl/lib）
-RUN echo "/usr/local/openssl/lib" > /etc/ld.so.conf.d/openssl.conf && ldconfig
-
-# 设置工作目录
 WORKDIR /workspace
 
-# 先复制第三方依赖设置脚本和依赖源文件
+# 填充 third_party 结构（CMake 依赖 DCP_USE_THIRD_PARTY=ON 模式）
 COPY docker/setup_third_party_deps.sh /tmp/setup_third_party_deps.sh
-
-# 再复制项目源码（.dockerignore 排除不需要的文件）
-COPY . .
-
-# 运行脚本填充 third_party 结构（CMake 依赖 DCP_USE_THIRD_PARTY=ON 模式）
 RUN chmod +x /tmp/setup_third_party_deps.sh && \
     DCP_ROOT=/workspace /tmp/setup_third_party_deps.sh
 
-# 构建 DCP（全量构建以确保插件也被编译）
-RUN cmake -S . -B build/release -G Ninja \
-      -DCMAKE_BUILD_TYPE=Release \
-      -DBUILD_TESTING=OFF \
-      -DCMAKE_EXE_LINKER_FLAGS="-pthread" && \
-    cmake --build build/release -j"$(nproc)"
+# 复制项目源码（.dockerignore 排除不需要的文件）
+COPY . .
+
+# 编译 DCP
+RUN ./bin/build.sh prod
 
 # 打包运行时文件到 /opt/dcp
-#   遵循 scripts/package.sh 的 standalone 布局
 RUN mkdir -p /opt/dcp/bin /opt/dcp/lib /opt/dcp/conf /opt/dcp/plugins /opt/dcp/logs && \
     echo "--- 主程序 ---" && \
     cp build/release/src/standalone/dcp_standalone /opt/dcp/bin/ && \
@@ -157,24 +52,29 @@ RUN mkdir -p /opt/dcp/bin /opt/dcp/lib /opt/dcp/conf /opt/dcp/plugins /opt/dcp/l
         cp -r build/release/plugins/* /opt/dcp/plugins/ 2>/dev/null || true; \
     fi && \
     echo "--- 共享库依赖收集 ---" && \
-    for bin in /opt/dcp/bin/dcp_standalone /opt/dcp/lib/*.so*; do \
-        [ -f "${bin}" ] || continue; \
-        ldd "${bin}" 2>/dev/null | awk '/=>/ {print $3}' | while read -r dep; do \
-            case "${dep}" in \
-                /lib/*|/lib64/*|*ld-linux*|linux-vdso*|"") continue ;; \
-                /usr/lib/*-linux-gnu/libc.so*| \
-                /usr/lib/*-linux-gnu/libm.so*| \
-                /usr/lib/*-linux-gnu/libpthread.so*| \
-                /usr/lib/*-linux-gnu/libdl.so*| \
-                /usr/lib/*-linux-gnu/librt.so*| \
-                /usr/lib/*-linux-gnu/libstdc++.so*| \
-                /usr/lib/*-linux-gnu/libgcc_s.so*) continue ;; \
-            esac; \
-            if [ -f "${dep}" ]; then \
-                cp -vL "${dep}" /opt/dcp/lib/ 2>/dev/null || true; \
-            fi; \
+    collect_deps() { \
+        for bin in /opt/dcp/bin/dcp_standalone /opt/dcp/lib/*.so*; do \
+            [ -f "${bin}" ] || continue; \
+            ldd "${bin}" 2>/dev/null | awk '/=>/ {print $3}' | while read -r dep; do \
+                case "${dep}" in \
+                    /lib/ld-linux*|/lib64/ld-linux*|linux-vdso*|"") continue ;; \
+                    /lib/*-linux-gnu/libc.so*| \
+                    /lib/*-linux-gnu/libm.so*| \
+                    /lib/*-linux-gnu/libpthread.so*| \
+                    /lib/*-linux-gnu/libdl.so*| \
+                    /lib/*-linux-gnu/librt.so*| \
+                    /lib/*-linux-gnu/libstdc++.so*| \
+                    /lib/*-linux-gnu/libgcc_s.so*) continue ;; \
+                esac; \
+                if [ -f "${dep}" ] && [ ! -f "/opt/dcp/lib/$(basename "${dep}")" ]; then \
+                    cp -vL "${dep}" /opt/dcp/lib/ 2>/dev/null || true; \
+                fi; \
+            done; \
         done; \
-    done && \
+    }; \
+    collect_deps; \
+    echo "--- 传递依赖（第二轮） ---"; \
+    collect_deps && \
     echo "--- 清理重复文件 ---" && \
     for f in /opt/dcp/lib/*; do \
         [ -f "${f}" ] || continue; \
@@ -185,34 +85,23 @@ RUN mkdir -p /opt/dcp/bin /opt/dcp/lib /opt/dcp/conf /opt/dcp/plugins /opt/dcp/l
     find /opt/dcp -type f -o -type l | sort
 
 # ============================================================
-# Stage 3: 最小运行时镜像
+# Stage 2: 最小运行时镜像
 # ============================================================
 FROM ubuntu:20.04
 
-ENV DEBIAN_FRONTEND=noninteractive
+# 从 builder 复制运行时文件
+COPY --from=builder /opt/dcp /opt/dcp
 
-# 最小系统依赖：ca-certificates + DCP 依赖的运行时库
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates \
-    libgflags2.2 \
-    libleveldb1d \
-    zlib1g \
-    && rm -rf /var/lib/apt/lists/*
-
-# 从构建阶段复制全部运行时文件
-COPY --from=dcp-builder /opt/dcp /opt/dcp
+# 复制 CA 证书（替代 apt 安装 ca-certificates）
+COPY --from=builder /etc/ssl/certs /etc/ssl/certs
 
 # 设置库搜索路径
 ENV LD_LIBRARY_PATH=/opt/dcp/lib
 
 WORKDIR /opt/dcp
 
-# 暴露 Standalone HTTP 服务端口（默认 8710，可通过配置修改）
 EXPOSE 8710
-
-# 日志目录挂载点
 VOLUME ["/opt/dcp/logs"]
 
-# 容器入口
 ENTRYPOINT ["/opt/dcp/bin/dcp_standalone"]
 CMD ["--config=/opt/dcp/conf/dcp.yaml"]
