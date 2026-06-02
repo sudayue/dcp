@@ -1,0 +1,31 @@
+# DCP 项目 clang-tidy 配置
+# 聚焦正确性检查，不重复 clang-format 的风格职责
+---
+Checks: >
+  clang-diagnostic-*,
+  clang-analyzer-*,
+  bugprone-empty-catch,
+  bugprone-macro-parentheses,
+  bugprone-suspicious-string-compare,
+  bugprone-use-after-move,
+  bugprone-unused-return-value,
+  bugprone-branch-clone,
+  bugprone-misplaced-widening-cast,
+  modernize-use-override,
+  modernize-use-nullptr,
+  modernize-make-unique,
+  modernize-make-shared,
+  performance-unnecessary-copy-initialization,
+  performance-for-range-copy,
+  performance-move-const-arg,
+  readability-redundant-smartptr-get,
+  readability-redundant-string-init,
+  readability-redundant-member-init
+
+WarningsAsErrors: >
+  clang-diagnostic-*,
+  bugprone-empty-catch
+
+CheckOptions:
+  - key: modernize-use-nullptr.NullMacros
+    value: 'NULL'

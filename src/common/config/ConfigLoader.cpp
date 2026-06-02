@@ -23,7 +23,8 @@ int SafeGetInt(const YAML::Node& parent, const char* key, int defaultValue) {
     }
     try {
         return parent[key].as<int>();
-    } catch (const YAML::Exception&) {
+    } catch (const YAML::Exception& e) {
+        DBGLOG("SafeGetInt: key=%s type mismatch, using default=%d: %s", key, defaultValue, e.what());
         return defaultValue;
     }
 }
@@ -38,7 +39,9 @@ std::string SafeGetString(const YAML::Node& parent, const char* key,
     }
     try {
         return parent[key].as<std::string>();
-    } catch (const YAML::Exception&) {
+    } catch (const YAML::Exception& e) {
+        DBGLOG("SafeGetString: key=%s type mismatch, using default='%s': %s",
+               key, defaultValue.c_str(), e.what());
         return defaultValue;
     }
 }

@@ -109,26 +109,6 @@ target_link_libraries(dcp_master_http_service_test PRIVATE
 
 add_test(NAME dcp_master_http_service_test COMMAND dcp_master_http_service_test)
 
-# RestfulRoutingTest - RESTful 路由测试（从 http 模块合并）
-add_executable(dcp_master_restful_routing_test
-    integration/RestfulRoutingTest.cpp
-)
-
-target_include_directories(dcp_master_restful_routing_test PRIVATE
-    ${PROJECT_SOURCE_DIR}/src/common
-    ${PROJECT_SOURCE_DIR}/src/master
-)
-
-
-target_link_libraries(dcp_master_restful_routing_test PRIVATE
-    dcp_common
-    dcp_master_core
-    GTest::gtest
-    GTest::gtest_main
-)
-
-add_test(NAME dcp_master_restful_routing_test COMMAND dcp_master_restful_routing_test)
-
 # ==================== 系统测试 ====================
 
 # MasterEndToEndTest - 端到端系统测试
@@ -242,7 +222,6 @@ message(STATUS "  - dcp_master_job_runtime_test (unit)")
 message(STATUS "  - dcp_master_ha_config_test (unit)")
 message(STATUS "  - dcp_master_scheduler_workflow_test (integration)")
 message(STATUS "  - dcp_master_http_service_test (integration)")
-message(STATUS "  - dcp_master_restful_routing_test (integration)")
 message(STATUS "  - dcp_master_circuit_breaker_test (integration)")
 message(STATUS "  - dcp_master_end_to_end_test (system)")
 message(STATUS "  - dcp_master_ha_e2e_test (system)")

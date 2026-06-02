@@ -85,7 +85,7 @@ bool PluginRuntimeManager::LoadFromDirectory(const std::string& pluginRootDir) {
         auto runtime = std::make_shared<RuntimeState>();
         runtime->manifest = manifest;
         {
-            std::unique_lock<std::mutex> lock(runtime->mutex);
+            std::unique_lock<bthread::Mutex> lock(runtime->mutex);
             if (!DoLaunchAndHandshake(runtime.get())) {
                 WARNLOG("Failed to start plugin runtime: plugin=%s", manifest.pluginId.c_str());
                 continue;
@@ -99,7 +99,7 @@ bool PluginRuntimeManager::LoadFromDirectory(const std::string& pluginRootDir) {
         INFOLOG("Plugin runtime ready: plugin=%s", runtime->manifest.pluginId.c_str());
     }
 
-    std::lock_guard<std::mutex> lock(m_managerMutex);
+    std::lock_guard<bthread::Mutex> lock(m_managerMutex);
     m_stopping = false;
     m_runtimes = std::move(runtimes);
     m_algorithmIndex = std::move(algorithmIndex);
@@ -110,7 +110,7 @@ bool PluginRuntimeManager::LoadFromDirectory(const std::string& pluginRootDir) {
 void PluginRuntimeManager::StopAll() {
     std::vector<std::shared_ptr<RuntimeState>> runtimes;
     {
-        std::lock_guard<std::mutex> lock(m_managerMutex);
+        std::lock_guard<bthread::Mutex> lock(m_managerMutex);
         m_stopping = true;
         runtimes = m_runtimes;
         m_runtimes.clear();
@@ -119,11 +119,11 @@ void PluginRuntimeManager::StopAll() {
     }
 
     for (auto& runtime : runtimes) {
-        std::unique_lock<std::mutex> lock(runtime->mutex);
+        std::unique_lock<bthread::Mutex> lock(runtime->mutex);
         runtime->stopping = true;
         while (runtime->restarting) {
-            if (runtime->cv.wait_for(lock, std::chrono::milliseconds(kPluginThreadCoordTimeoutMs))
-                    == std::cv_status::timeout) {
+            if (runtime->cv.wait_for(lock, kPluginThreadCoordTimeoutMs * 1000L)
+                    == ETIMEDOUT) {
                 WARNLOG("StopAll: timeout waiting for restart flag, forcing");
                 runtime->restarting = false;
                 break;
@@ -135,12 +135,12 @@ void PluginRuntimeManager::StopAll() {
 }
 
 bool PluginRuntimeManager::HasAlgorithm(const std::string& algorithm) const {
-    std::lock_guard<std::mutex> lock(m_managerMutex);
+    std::lock_guard<bthread::Mutex> lock(m_managerMutex);
     return m_algorithmIndex.count(algorithm) > 0;
 }
 
 std::vector<std::string> PluginRuntimeManager::ListAlgorithms() const {
-    std::lock_guard<std::mutex> lock(m_managerMutex);
+    std::lock_guard<bthread::Mutex> lock(m_managerMutex);
     return m_cachedAlgorithmList;
 }
 
@@ -154,7 +154,7 @@ bool PluginRuntimeManager::Execute(const dcp::plugin::v1::PluginExecuteRequest* 
 
     std::shared_ptr<RuntimeState> runtime;
     {
-        std::lock_guard<std::mutex> lock(m_managerMutex);
+        std::lock_guard<bthread::Mutex> lock(m_managerMutex);
         auto it = m_algorithmIndex.find(algorithm);
         if (it == m_algorithmIndex.end()) {
             pluginResp->set_code(kPluginErrorUnknownAlgorithm);
@@ -173,7 +173,7 @@ bool PluginRuntimeManager::Execute(const dcp::plugin::v1::PluginExecuteRequest* 
     auto doAttempt = [&]() -> bool {
         std::shared_ptr<RuntimeClient> client;
         {
-            std::lock_guard<std::mutex> lock(runtime->mutex);
+            std::lock_guard<bthread::Mutex> lock(runtime->mutex);
             client = runtime->client;
         }
         if (client == nullptr) {
@@ -247,14 +247,14 @@ bool PluginRuntimeManager::LoadPlugin(const std::string& pluginDir, PluginInfo* 
     auto runtime = std::make_shared<RuntimeState>();
     runtime->manifest = manifest;
     {
-        std::unique_lock<std::mutex> lock(runtime->mutex);
+        std::unique_lock<bthread::Mutex> lock(runtime->mutex);
         if (!DoLaunchAndHandshake(runtime.get())) {
             ERRLOG("LoadPlugin: failed to start %s", manifest.pluginId.c_str());
             return false;
         }
     }
 
-    std::lock_guard<std::mutex> lock(m_managerMutex);
+    std::lock_guard<bthread::Mutex> lock(m_managerMutex);
 
     // 检查 plugin_id 重复
     for (const auto& existing : m_runtimes) {
@@ -294,7 +294,7 @@ bool PluginRuntimeManager::LoadPlugin(const std::string& pluginDir, PluginInfo* 
 bool PluginRuntimeManager::UnloadPlugin(const std::string& pluginId) {
     std::shared_ptr<RuntimeState> target;
     {
-        std::lock_guard<std::mutex> lock(m_managerMutex);
+        std::lock_guard<bthread::Mutex> lock(m_managerMutex);
         for (auto it = m_runtimes.begin(); it != m_runtimes.end(); ++it) {
             if ((*it)->manifest.pluginId == pluginId) {
                 target = *it;
@@ -315,11 +315,11 @@ bool PluginRuntimeManager::UnloadPlugin(const std::string& pluginId) {
     }
 
     {
-        std::unique_lock<std::mutex> lock(target->mutex);
+        std::unique_lock<bthread::Mutex> lock(target->mutex);
         target->stopping = true;
         while (target->restarting) {
-            if (target->cv.wait_for(lock, std::chrono::milliseconds(kPluginThreadCoordTimeoutMs))
-                    == std::cv_status::timeout) {
+            if (target->cv.wait_for(lock, kPluginThreadCoordTimeoutMs * 1000L)
+                    == ETIMEDOUT) {
                 WARNLOG("UnloadPlugin: timeout waiting for restart, forcing");
                 target->restarting = false;
                 break;
@@ -332,7 +332,7 @@ bool PluginRuntimeManager::UnloadPlugin(const std::string& pluginId) {
 }
 
 std::vector<PluginInfo> PluginRuntimeManager::ListLoadedPlugins() const {
-    std::lock_guard<std::mutex> lock(m_managerMutex);
+    std::lock_guard<bthread::Mutex> lock(m_managerMutex);
     std::vector<PluginInfo> result;
     result.reserve(m_runtimes.size());
     for (const auto& runtime : m_runtimes) {
@@ -424,10 +424,10 @@ bool PluginRuntimeManager::Handshake(RuntimeState* runtime,
 }
 
 bool PluginRuntimeManager::EnsureRuntimeHealthy(RuntimeState* runtime) {
-    std::unique_lock<std::mutex> lock(runtime->mutex);
+    std::unique_lock<bthread::Mutex> lock(runtime->mutex);
     while (runtime->restarting) {
-        if (runtime->cv.wait_for(lock, std::chrono::milliseconds(kPluginThreadCoordTimeoutMs))
-                == std::cv_status::timeout) {
+        if (runtime->cv.wait_for(lock, kPluginThreadCoordTimeoutMs * 1000L)
+                == ETIMEDOUT) {
             WARNLOG("EnsureRuntimeHealthy: timeout waiting for restart, forcing");
             runtime->restarting = false;
             break;
@@ -445,10 +445,10 @@ bool PluginRuntimeManager::EnsureRuntimeHealthy(RuntimeState* runtime) {
 
 bool PluginRuntimeManager::RestartRuntime(RuntimeState* runtime) {
     {
-        std::unique_lock<std::mutex> lock(runtime->mutex);
+        std::unique_lock<bthread::Mutex> lock(runtime->mutex);
         while (runtime->restarting) {
-            if (runtime->cv.wait_for(lock, std::chrono::milliseconds(kPluginThreadCoordTimeoutMs))
-                    == std::cv_status::timeout) {
+            if (runtime->cv.wait_for(lock, kPluginThreadCoordTimeoutMs * 1000L)
+                    == ETIMEDOUT) {
                 WARNLOG("RestartRuntime: timeout waiting for restart flag, forcing");
                 runtime->restarting = false;
                 break;
@@ -469,14 +469,14 @@ bool PluginRuntimeManager::RestartRuntime(RuntimeState* runtime) {
     // 释放锁后执行耗时 I/O，避免长时间阻塞其他线程
     if (!DoLaunchAndHandshake(runtime)) {
         ERRLOG("Failed to relaunch plugin=%s", runtime->manifest.pluginId.c_str());
-        std::unique_lock<std::mutex> lock(runtime->mutex);
+        std::unique_lock<bthread::Mutex> lock(runtime->mutex);
         runtime->restarting = false;
         runtime->cv.notify_all();
         return false;
     }
 
     {
-        std::unique_lock<std::mutex> lock(runtime->mutex);
+        std::unique_lock<bthread::Mutex> lock(runtime->mutex);
         runtime->restarting = false;
         runtime->cv.notify_all();
     }

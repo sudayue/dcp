@@ -14,8 +14,8 @@
 #ifndef DCP_COMMON_PLUGIN_RUNTIME_PLUGIN_RUNTIME_DYLIB_H
 #define DCP_COMMON_PLUGIN_RUNTIME_PLUGIN_RUNTIME_DYLIB_H
 
+#include <bthread/mutex.h>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -63,7 +63,7 @@ private:
     /** dlopen 单个 .so 并构造 IPlugin 实例 */
     bool LoadSinglePlugin(const PluginManifest& manifest, LoadedPlugin* out);
 
-    mutable std::mutex m_mutex;
+    mutable bthread::Mutex m_mutex;
     std::vector<std::shared_ptr<LoadedPlugin>> m_plugins;
     std::unordered_map<std::string, std::shared_ptr<LoadedPlugin>> m_algorithmIndex;
     std::vector<std::string> m_cachedAlgorithmList;

@@ -17,7 +17,6 @@
 #include <unistd.h>
 
 #include <cstdlib>
-#include <iostream>
 
 #include <brpc/server.h>
 #include <gflags/gflags.h>
@@ -38,7 +37,7 @@ int main(int argc, char* argv[]) {
     gflags::ParseCommandLineFlags(&argc, &argv, true);
 
     if (FLAGS_library.empty()) {
-        std::cerr << "[PluginHost] --library is required" << std::endl;
+        ERRLOG("[PluginHost] --library is required");
         return 1;
     }
 
@@ -47,46 +46,46 @@ int main(int argc, char* argv[]) {
     if (!FLAGS_manifest_path.empty()) {
         std::string error;
         if (!dcp::LoadPluginManifest(FLAGS_manifest_path, &manifest, &error)) {
-            std::cerr << "[PluginHost] Failed to load manifest from "
-                      << FLAGS_manifest_path << ": " << error << std::endl;
+            ERRLOG("[PluginHost] Failed to load manifest from %s: %s",
+                   FLAGS_manifest_path.c_str(), error.c_str());
             return 1;
         }
     } else {
-        std::cerr << "[PluginHost] --manifest_path is required" << std::endl;
+        ERRLOG("[PluginHost] --manifest_path is required");
         return 1;
     }
 
     // dlopen 插件 .so
     void* handle = dlopen(FLAGS_library.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
-        std::cerr << "[PluginHost] dlopen failed: " << dlerror() << std::endl;
+        ERRLOG("[PluginHost] dlopen failed: %s", dlerror());
         return 1;
     }
 
     auto createFn = reinterpret_cast<dcp::CreatePluginFunc>(dlsym(handle, "DCPCreatePlugin"));
     if (!createFn) {
-        std::cerr << "[PluginHost] dlsym DCPCreatePlugin failed: " << dlerror() << std::endl;
+        ERRLOG("[PluginHost] dlsym DCPCreatePlugin failed: %s", dlerror());
         dlclose(handle);
         return 1;
     }
 
     auto destroyFn = reinterpret_cast<dcp::DestroyPluginFunc>(dlsym(handle, "DCPDestroyPlugin"));
     if (!destroyFn) {
-        std::cerr << "[PluginHost] dlsym DCPDestroyPlugin failed: " << dlerror() << std::endl;
+        ERRLOG("[PluginHost] dlsym DCPDestroyPlugin failed: %s", dlerror());
         dlclose(handle);
         return 1;
     }
 
     dcp::IPlugin* pluginPtr = createFn(&manifest);
     if (!pluginPtr) {
-        std::cerr << "[PluginHost] DCPCreatePlugin returned nullptr" << std::endl;
+        ERRLOG("[PluginHost] DCPCreatePlugin returned nullptr");
         dlclose(handle);
         return 1;
     }
 
     int initRc = pluginPtr->Initialize();
     if (initRc != 0) {
-        std::cerr << "[PluginHost] plugin Initialize failed: rc=" << initRc << std::endl;
+        ERRLOG("[PluginHost] plugin Initialize failed: rc=%d", initRc);
         destroyFn(pluginPtr);
         dlclose(handle);
         return 1;
@@ -97,8 +96,8 @@ int main(int argc, char* argv[]) {
     // 校验 IPlugin 返回的 manifest 与 plugin.yaml 的一致性
     const dcp::PluginManifest& runtimeManifest = plugin->GetManifest();
     if (runtimeManifest.pluginId != manifest.pluginId) {
-        std::cerr << "[PluginHost] plugin_id mismatch: manifest=" << manifest.pluginId
-                  << ", runtime=" << runtimeManifest.pluginId << std::endl;
+        ERRLOG("[PluginHost] plugin_id mismatch: manifest=%s, runtime=%s",
+               manifest.pluginId.c_str(), runtimeManifest.pluginId.c_str());
         return 1;
     }
 
@@ -106,7 +105,7 @@ int main(int argc, char* argv[]) {
     brpc::Server server;
     dcp::PluginHostService service(std::move(plugin), manifest);
     if (server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        std::cerr << "[PluginHost] Failed to add service" << std::endl;
+        ERRLOG("[PluginHost] Failed to add service");
         return 1;
     }
 
@@ -114,10 +113,9 @@ int main(int argc, char* argv[]) {
     brpc::ServerOptions options;
     options.idle_timeout_sec = -1;
 
-    int startRc = -1;
     std::string actualEndpoint;
     if (!dcp::StartServerWithRetry(&server, FLAGS_listen_endpoint, options, &actualEndpoint)) {
-        std::cerr << "[PluginHost] Failed to start server on " << FLAGS_listen_endpoint << std::endl;
+        ERRLOG("[PluginHost] Failed to start server on %s", FLAGS_listen_endpoint.c_str());
         return 1;
     }
 
@@ -127,8 +125,7 @@ int main(int argc, char* argv[]) {
         const std::string endpoint = "127.0.0.1:" + std::to_string(addr.port);
         const std::string message = endpoint + "\n";
         if (write(FLAGS_startup_notify_fd, message.data(), message.size()) < 0) {
-            std::cerr << "[PluginHost] Failed to report endpoint via fd "
-                      << FLAGS_startup_notify_fd << std::endl;
+            ERRLOG("[PluginHost] Failed to report endpoint via fd %d", FLAGS_startup_notify_fd);
             return 1;
         }
         close(FLAGS_startup_notify_fd);

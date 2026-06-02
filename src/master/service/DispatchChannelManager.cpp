@@ -45,7 +45,7 @@ bool DispatchChannelManager::InitDefaultChannel(const std::string& workerFile,
 
 bool DispatchChannelManager::EnsureAlgorithmChannel(const std::string& algorithm) {
     {
-        std::lock_guard<std::mutex> lock(m_channelMutex);
+        std::lock_guard<bthread::Mutex> lock(m_channelMutex);
         if (m_algorithmChannels.count(algorithm)) return true;
     }
 
@@ -74,7 +74,7 @@ bool DispatchChannelManager::EnsureAlgorithmChannel(const std::string& algorithm
             algorithm.c_str(), namingUrl.c_str());
 
     {
-        std::lock_guard<std::mutex> lock(m_channelMutex);
+        std::lock_guard<bthread::Mutex> lock(m_channelMutex);
         if (m_algorithmChannels.count(algorithm)) return true;
         m_algorithmChannels[algorithm] = std::move(channel);
     }
@@ -83,14 +83,14 @@ bool DispatchChannelManager::EnsureAlgorithmChannel(const std::string& algorithm
 
 brpc::Channel* DispatchChannelManager::GetChannelForAlgorithm(const std::string& algorithm) {
     {
-        std::lock_guard<std::mutex> lock(m_channelMutex);
+        std::lock_guard<bthread::Mutex> lock(m_channelMutex);
         auto it = m_algorithmChannels.find(algorithm);
         if (it != m_algorithmChannels.end()) {
             return it->second.get();
         }
     }
     if (EnsureAlgorithmChannel(algorithm)) {
-        std::lock_guard<std::mutex> lock(m_channelMutex);
+        std::lock_guard<bthread::Mutex> lock(m_channelMutex);
         auto it = m_algorithmChannels.find(algorithm);
         if (it != m_algorithmChannels.end()) {
             return it->second.get();

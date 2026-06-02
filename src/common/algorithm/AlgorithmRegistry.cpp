@@ -13,17 +13,17 @@ AlgorithmRegistry& AlgorithmRegistry::Instance() {
 }
 
 void AlgorithmRegistry::Register(const std::string& name, const AlgorithmInfo& info) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
     m_algorithms[name] = info;
 }
 
 bool AlgorithmRegistry::HasAlgorithm(const std::string& name) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
     return m_algorithms.find(name) != m_algorithms.end();
 }
 
 std::optional<AlgorithmInfo> AlgorithmRegistry::GetAlgorithm(const std::string& name) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
     auto it = m_algorithms.find(name);
     if (it != m_algorithms.end()) {
         return it->second;  // 返回值的拷贝，锁释放后仍然安全
@@ -32,7 +32,7 @@ std::optional<AlgorithmInfo> AlgorithmRegistry::GetAlgorithm(const std::string& 
 }
 
 std::vector<std::string> AlgorithmRegistry::ListAlgorithms() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
     std::vector<std::string> result;
     result.reserve(m_algorithms.size());
     for (const auto& [name, _] : m_algorithms) {
@@ -42,7 +42,7 @@ std::vector<std::string> AlgorithmRegistry::ListAlgorithms() const {
 }
 
 void AlgorithmRegistry::Clear() {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
     m_algorithms.clear();
 }
 

@@ -1,0 +1,92 @@
+name: DCP CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint:
+    name: Lint Checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for banned patterns (std::cerr / std::cout)
+        run: |
+          ! grep -rn "std::cerr\|std::cout" src/ --include="*.cpp" --include="*.h" \
+            | grep -v "// .*std::cerr\|// .*std::cout\|^src/master/MasterApp.h"
+
+      - name: Check clang-format
+        run: |
+          sudo apt-get install -y clang-format
+          find src/ test/ -name "*.cpp" -o -name "*.h" | xargs clang-format --dry-run -Werror -style=file
+
+  build-and-test:
+    name: Build & Test (${{ matrix.build_type }})
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        build_type: [debug, release]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake libssl-dev
+
+      - name: Configure CMake
+        run: |
+          cmake -S . -B build/${{ matrix.build_type }} -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DBUILD_TESTING=ON \
+            -DDCP_USE_THIRD_PARTY=ON
+
+      - name: Build
+        run: cmake --build build/${{ matrix.build_type }} -j$(nproc)
+
+      - name: Run tests
+        run: |
+          cd build/${{ matrix.build_type }}
+          ctest --output-on-failure
+
+  coverage:
+    name: Coverage Report
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake libssl-dev lcov
+
+      - name: Configure CMake with coverage
+        run: |
+          cmake -S . -B build/debug -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DBUILD_TESTING=ON \
+            -DDCP_USE_THIRD_PARTY=ON \
+            -DENABLE_COVERAGE=ON
+
+      - name: Build
+        run: cmake --build build/debug -j$(nproc)
+
+      - name: Run tests
+        run: cd build/debug && ctest --output-on-failure
+
+      - name: Generate coverage report
+        run: cmake --build build/debug --target coverage-report
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: build/debug/coverage_report/

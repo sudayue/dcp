@@ -20,9 +20,12 @@
  *   int FuncName(const std::string& input, std::string& output);
  */
 
-#pragma once
+#ifndef DCP_COMMON_PLUGIN_GENERIC_DYLIB_PLUGIN_H
+#define DCP_COMMON_PLUGIN_GENERIC_DYLIB_PLUGIN_H
 
 #include <string>
+
+#include <nlohmann/json.hpp>
 
 #include "plugin/IPlugin.h"
 
@@ -42,9 +45,6 @@ public:
     bool IsHealthy() const override;
 
 private:
-    // 从 model_info.json 加载元信息填充 m_manifest
-    bool LoadModelInfo(const std::string& pluginBaseDir);
-
     PluginManifest m_manifest;
     void* m_dlHandle = nullptr;
 
@@ -54,6 +54,9 @@ private:
 
     std::string m_pluginBaseDir;
     bool m_initialized = false;
+    nlohmann::json m_modelInfo;  // model_info.json 解析缓存，构造时填充避免 Initialize 重复 I/O
 };
 
 }  // namespace dcp
+
+#endif  // DCP_COMMON_PLUGIN_GENERIC_DYLIB_PLUGIN_H

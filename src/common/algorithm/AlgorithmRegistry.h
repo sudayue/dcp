@@ -9,8 +9,8 @@
 #ifndef DCP_COMMON_ALGORITHM_ALGORITHM_REGISTRY_H
 #define DCP_COMMON_ALGORITHM_ALGORITHM_REGISTRY_H
 
+#include <bthread/mutex.h>
 #include <functional>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -123,7 +123,7 @@ private:
     AlgorithmRegistry& operator=(const AlgorithmRegistry&) = delete;
 
     std::unordered_map<std::string, AlgorithmInfo> m_algorithms;
-    mutable std::mutex m_mutex;
+    mutable bthread::Mutex m_mutex;
 };
 
 /**

@@ -26,12 +26,6 @@ DEFINE_string(master_endpoint, "127.0.0.1:8710", "Master address");
 /// Worker 监听地址
 DEFINE_string(worker_endpoint, "127.0.0.1:8720", "Worker listen endpoint");
 
-/// 日志级别
-DEFINE_string(logging_level, "INFO", "Log level: INFO, WARNING, ERROR, FATAL");
-
-/// 日志输出目录
-DEFINE_string(logging_dir, "./logs", "Log directory");
-
 /// 算法插件包根目录
 DEFINE_string(plugin_dir, "./plugins", "Plugin package root directory");
 

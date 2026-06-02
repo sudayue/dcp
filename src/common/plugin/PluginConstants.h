@@ -15,8 +15,8 @@
  *   7001     — 传输层错误（brpc 失败 / 进程不可用）
  */
 
-#ifndef DCP_COMMON_PLUGIN_PLUGIN_CONSTANTS_H
-#define DCP_COMMON_PLUGIN_PLUGIN_CONSTANTS_H
+#ifndef DCP_COMMON_PLUGIN_CONSTANTS_H
+#define DCP_COMMON_PLUGIN_CONSTANTS_H
 
 namespace dcp {
 
@@ -58,6 +58,15 @@ constexpr int kPluginErrorTransportError = 7001;
 constexpr int kPluginSdkVersionMajor = 1;
 constexpr int kPluginSdkVersionMinor = 0;
 
+// ===== 运行时默认值 =====
+// 以下常量是该文件的唯一定义点，避免跨文件重复硬编码
+
+/** 插件默认超时（毫秒） */
+constexpr int64_t kDefaultPluginTimeoutMs = 120000;
+
+/** Master 默认最大已完成任务数（与 AppConfig.h / MasterServiceImpl.cpp 保持一致） */
+constexpr int kDefaultMaxCompletedJobs = 100;
+
 }  // namespace dcp
 
-#endif  // DCP_COMMON_PLUGIN_PLUGIN_CONSTANTS_H
+#endif  // DCP_COMMON_PLUGIN_CONSTANTS_H

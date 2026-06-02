@@ -6,8 +6,8 @@
 #ifndef DCP_MASTER_SERVICE_DISPATCH_CHANNEL_MANAGER_H
 #define DCP_MASTER_SERVICE_DISPATCH_CHANNEL_MANAGER_H
 
+#include <bthread/mutex.h>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <unordered_map>
 
@@ -45,7 +45,7 @@ private:
     WorkerRegistry* m_workerRegistry;
     std::unique_ptr<brpc::Channel> m_defaultChannel;
     std::unordered_map<std::string, std::unique_ptr<brpc::Channel>> m_algorithmChannels;
-    mutable std::mutex m_channelMutex;
+    mutable bthread::Mutex m_channelMutex;
 };
 
 }  // namespace dcp

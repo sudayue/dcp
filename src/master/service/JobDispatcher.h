@@ -12,9 +12,9 @@
 #define DCP_MASTER_JOB_DISPATCHER_H
 
 #include <atomic>
-#include <condition_variable>
+#include <bthread/condition_variable.h>
+#include <bthread/mutex.h>
 #include <memory>
-#include <mutex>
 #include <string>
 
 #include "executor/JobExecutor.h"
@@ -60,8 +60,8 @@ private:
     std::unique_ptr<JobExecutor> m_executor;
     JobRuntime* m_jobRuntime;
     std::atomic<int> m_runningBthreads{0};
-    std::mutex m_doneMutex;
-    std::condition_variable m_allDoneCv;
+    bthread::Mutex m_doneMutex;
+    bthread::ConditionVariable m_allDoneCv;
 };
 
 }  // namespace dcp

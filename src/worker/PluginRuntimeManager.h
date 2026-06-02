@@ -11,9 +11,9 @@
 #ifndef DCP_COMMON_PLUGIN_PLUGIN_RUNTIME_MANAGER_H
 #define DCP_COMMON_PLUGIN_PLUGIN_RUNTIME_MANAGER_H
 
-#include <condition_variable>
+#include <bthread/condition_variable.h>
+#include <bthread/mutex.h>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -78,8 +78,8 @@ private:
          * @brief StopAll 等场景下阻止再次拉起
          */
         bool stopping = false;
-        std::mutex mutex;
-        std::condition_variable cv;
+        bthread::Mutex mutex;
+        bthread::ConditionVariable cv;
         std::shared_ptr<RuntimeClient> client;
     };
 
@@ -100,7 +100,7 @@ private:
                                      const dcp::plugin::v1::PluginHandshakeResponse& response) const;
 
     std::string m_pluginHostPath;
-    mutable std::mutex m_managerMutex;
+    mutable bthread::Mutex m_managerMutex;
     bool m_stopping = false;
     std::vector<std::shared_ptr<RuntimeState>> m_runtimes;
     /**

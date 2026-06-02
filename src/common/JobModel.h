@@ -43,10 +43,6 @@ inline const char* JobStateToString(JobState state) {
     }
 }
 
-inline bool IsJobSuccess(JobState state) {
-    return state == JobState::kSuccess;
-}
-
 inline bool IsJobTerminal(JobState state) {
     return state == JobState::kFailed || state == JobState::kSuccess;
 }

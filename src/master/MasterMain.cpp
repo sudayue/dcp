@@ -23,12 +23,6 @@
 /// Master 监听端口，默认 8710
 DEFINE_int32(port, 8710, "Master listen port");
 
-/// 日志级别
-DEFINE_string(logging_level, "INFO", "Log level: INFO, WARNING, ERROR, FATAL");
-
-/// 日志输出目录
-DEFINE_string(logging_dir, "./logs", "Log directory");
-
 /// YAML 配置文件路径，设为空字符串可禁用 YAML 加载
 DEFINE_string(config, "config/dcp.yaml", "Path to YAML config file");
 

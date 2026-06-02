@@ -14,12 +14,7 @@
 
 #include "WorkerApp.h"
 
-#include <cstdlib>
-#include <cstring>
-#include <limits>
-
 #include <gflags/gflags.h>
-#include <brpc/controller.h>
 #include <brpc/server.h>
 
 #include "plugin/PluginUtils.h"

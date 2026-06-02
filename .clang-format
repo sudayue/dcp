@@ -1,0 +1,43 @@
+# DCP 项目 clang-format 配置
+# 风格基于 Google，适配项目现有代码规范
+BasedOnStyle: Google
+
+# 行宽：120 字符（项目现有代码使用宽行）
+ColumnLimit: 120
+
+# 缩进：4 空格
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+
+# 访问修饰符缩进：-4（匹配项目现有风格）
+AccessModifierOffset: -4
+
+# 大括号风格
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true       # 函数大括号换行
+  AfterClass: true          # 类大括号换行
+  AfterStruct: true
+  AfterEnum: true
+  AfterNamespace: false
+  BeforeElse: false         # else 与 if 同行
+  BeforeCatch: false        # catch 与 if 同行
+
+# 短函数单行
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+
+# 指针和引用绑定
+PointerAlignment: Left
+ReferenceAlignment: Left
+
+# 命名空间注释
+FixNamespaceComments: true
+
+# 其他
+SortIncludes: false          # 包含顺序遵循项目规定
+Cpp11BracedListStyle: true
+SpaceBeforeParens: ControlStatements
+SpacesInAngles: false

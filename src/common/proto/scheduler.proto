@@ -136,7 +136,7 @@ message ListPluginsResponse {
 
 // ==================== 服务定义 ====================
 
-// SchedulerService 已合并到 MasterHttpService，此处仅保留 WorkerService。
+// WorkerService：Master 到 Worker 的 RPC 调度服务。
 
 service WorkerService {
     rpc ExecuteJob(ExecuteJobRequest) returns (ExecuteJobResponse);

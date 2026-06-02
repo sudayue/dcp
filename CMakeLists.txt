@@ -37,6 +37,19 @@ if(ENABLE_COVERAGE)
         message(WARNING "Code coverage only supported with GCC/Clang")
     endif()
 endif()
+
+# clang-tidy 静态分析选项
+# 启用后编译过程中运行 clang-tidy 检查
+option(DCP_ENABLE_CLANG_TIDY "Run clang-tidy during build" OFF)
+if(DCP_ENABLE_CLANG_TIDY)
+    find_program(CLANG_TIDY clang-tidy)
+    if(CLANG_TIDY)
+        set(CMAKE_CXX_CLANG_TIDY "${CLANG_TIDY};--config-file=${CMAKE_SOURCE_DIR}/.clang-tidy")
+        message(STATUS "clang-tidy enabled: ${CLANG_TIDY}")
+    else()
+        message(WARNING "DCP_ENABLE_CLANG_TIDY=ON but clang-tidy not found")
+    endif()
+endif()
 if(MSVC)
     add_compile_options(/W4)
     if(DCP_WARNINGS_AS_ERRORS)
@@ -121,4 +134,23 @@ include(CTest)
 # 检查是否启用了测试构建选项
 if(BUILD_TESTING)
     add_subdirectory(test)
+endif()
+
+# 覆盖率报告目标（需先 cmake -DENABLE_COVERAGE=ON 编译并运行测试）
+if(ENABLE_COVERAGE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    find_program(LCOV lcov)
+    find_program(GENHTML genhtml)
+    if(LCOV AND GENHTML)
+        add_custom_target(coverage-report
+            COMMAND ${LCOV} --capture --directory . --output-file coverage.info --rc lcov_branch_coverage=1
+            COMMAND ${LCOV} --remove coverage.info '/usr/*' '*/test/*' '*/third_party/*' '*/build/*' --output-file filtered.info --rc lcov_branch_coverage=1
+            COMMAND ${GENHTML} filtered.info --output-directory coverage_report --branch-coverage --title "DCP Coverage Report"
+            COMMAND ${CMAKE_COMMAND} -E echo "Coverage report generated: ${CMAKE_BINARY_DIR}/coverage_report/index.html"
+            WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+            COMMENT "Generating code coverage report..."
+        )
+        message(STATUS "Coverage report target available: cmake --build . --target coverage-report")
+    else()
+        message(WARNING "lcov/genhtml not found; coverage-report target disabled")
+    endif()
 endif()

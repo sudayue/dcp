@@ -12,7 +12,6 @@
  */
 
 #include <filesystem>
-#include <iostream>
 
 #include <gflags/gflags.h>
 
@@ -20,6 +19,7 @@
 #include "config/ConfigLoader.h"
 #include "config/FlagUtils.h"
 #include "StandaloneApp.h"
+#include "utils/log.h"
 
 /// 服务端口，默认 8710
 DEFINE_int32(port, 8710, "Standalone server port");
@@ -80,12 +80,12 @@ int main(int argc, char* argv[]) {
     // 步骤 4：启动应用
     dcp::StandaloneApp app(options);
     if (!app.Start()) {
-        std::cerr << "[DCP] Standalone failed to start" << std::endl;
+        ERRLOG("[DCP] Standalone failed to start");
         return 1;
     }
 
     app.RunUntilAskedToQuit();
     app.Stop();
-    std::cout << "[DCP] Standalone exited" << std::endl;
+    INFOLOG("[DCP] Standalone exited");
     return 0;
 }

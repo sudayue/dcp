@@ -73,7 +73,7 @@ bool PluginRuntimeDylib::LoadFromDirectory(const std::string& pluginRootDir) {
                 registryAlgorithms.size());
     }
 
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
     m_plugins = std::move(plugins);
     m_algorithmIndex = std::move(algorithmIndex);
     m_cachedAlgorithmList = BuildAlgorithmList(m_algorithmIndex);
@@ -81,7 +81,7 @@ bool PluginRuntimeDylib::LoadFromDirectory(const std::string& pluginRootDir) {
 }
 
 void PluginRuntimeDylib::StopAll() {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
     m_algorithmIndex.clear();
     m_cachedAlgorithmList.clear();
     // 按加载的逆序析构（先析构 IPlugin，再 dlclose）
@@ -97,7 +97,7 @@ void PluginRuntimeDylib::StopAll() {
 }
 
 bool PluginRuntimeDylib::HasAlgorithm(const std::string& algorithm) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
     if (!m_algorithmIndex.empty()) {
         return m_algorithmIndex.count(algorithm) > 0;
     }
@@ -105,7 +105,7 @@ bool PluginRuntimeDylib::HasAlgorithm(const std::string& algorithm) const {
 }
 
 std::vector<std::string> PluginRuntimeDylib::ListAlgorithms() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
     if (!m_cachedAlgorithmList.empty()) {
         return m_cachedAlgorithmList;
     }
@@ -123,7 +123,7 @@ bool PluginRuntimeDylib::Execute(const dcp::plugin::v1::PluginExecuteRequest* pl
     // 持有 shared_ptr 引用，防止 UnloadPlugin 并发销毁
     std::shared_ptr<LoadedPlugin> loaded;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
         auto it = m_algorithmIndex.find(algorithm);
         if (it != m_algorithmIndex.end()) {
             loaded = it->second;
@@ -235,7 +235,7 @@ bool PluginRuntimeDylib::LoadPlugin(const std::string& pluginDir, PluginInfo* in
         return false;
     }
 
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
 
     // 检查 plugin_id 重复
     for (const auto& existing : m_plugins) {
@@ -273,7 +273,7 @@ bool PluginRuntimeDylib::LoadPlugin(const std::string& pluginDir, PluginInfo* in
 }
 
 bool PluginRuntimeDylib::UnloadPlugin(const std::string& pluginId) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
 
     for (auto it = m_plugins.begin(); it != m_plugins.end(); ++it) {
         if ((*it)->manifest.pluginId == pluginId) {
@@ -294,7 +294,7 @@ bool PluginRuntimeDylib::UnloadPlugin(const std::string& pluginId) {
 }
 
 std::vector<PluginInfo> PluginRuntimeDylib::ListLoadedPlugins() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
     std::vector<PluginInfo> result;
     result.reserve(m_plugins.size());
     for (const auto& loaded : m_plugins) {

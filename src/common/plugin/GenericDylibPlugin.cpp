@@ -22,12 +22,12 @@
 #include <dlfcn.h>
 
 #include <fstream>
-#include <iostream>
 #include <sstream>
 
 #include <nlohmann/json.hpp>
 
 #include "plugin/PluginConstants.h"
+#include "utils/log.h"
 
 namespace dcp {
 namespace {
@@ -79,30 +79,31 @@ GenericDylibPlugin::GenericDylibPlugin(const std::string& pluginBaseDir)
         ParsePluginInfo(infoText, m_manifest);
     }
 
-    // 从 model_info.json 补充算法库信息
+    // 从 model_info.json 补充算法库信息（解析结果缓存到 m_modelInfo 供 Initialize 复用）
     std::string json = ReadFile(pluginBaseDir + "/model_info.json");
     if (!json.empty()) {
         try {
-            auto j = nlohmann::json::parse(json);
+            m_modelInfo = nlohmann::json::parse(json);
 
             // 基本字段
             if (m_manifest.pluginId.empty()) {
-                m_manifest.pluginId = j.value("name", "unknown");
+                m_manifest.pluginId = m_modelInfo.value("name", "unknown");
             }
-            std::string version = j.value("version", "1.0");
+            std::string version = m_modelInfo.value("version", "1.0");
             if (!version.empty() && (version[0] == 'V' || version[0] == 'v')) {
                 version = version.substr(1);
             }
             m_manifest.pluginVersion = version;
 
-            m_manifest.displayName = j.value("institution", j.value("name", "unknown"));
+            m_manifest.displayName = m_modelInfo.value("institution", m_modelInfo.value("name", "unknown"));
 
             // 算法库文件名
-            m_manifest.library = j.value("dynamic_link_lib_name", "");
+            m_manifest.library = m_modelInfo.value("dynamic_link_lib_name", "");
 
             // function 数组 → algorithms（仅在 plugin_info.txt 未设置时使用）
-            if (m_manifest.algorithms.empty() && j.contains("function") && j["function"].is_array()) {
-                for (const auto& func : j["function"]) {
+            if (m_manifest.algorithms.empty() && m_modelInfo.contains("function")
+                && m_modelInfo["function"].is_array()) {
+                for (const auto& func : m_modelInfo["function"]) {
                     std::string f = func.get<std::string>();
                     auto pos = f.rfind('_');
                     std::string suffix = (pos != std::string::npos) ? f.substr(pos + 1) : f;
@@ -114,14 +115,14 @@ GenericDylibPlugin::GenericDylibPlugin(const std::string& pluginBaseDir)
                 m_manifest.algorithms.push_back(m_manifest.pluginId);
             }
         } catch (const std::exception& e) {
-            std::cerr << "[GenericDylibPlugin] JSON parse error: " << e.what() << std::endl;
+            ERRLOG("[GenericDylibPlugin] JSON parse error: %s", e.what());
         }
     }
 
     m_manifest.pluginBaseDir = pluginBaseDir;
     m_manifest.protocolVersion = kPluginProtocolVersion;
     m_manifest.enabled = true;
-    m_manifest.defaultTimeoutMs = 120000;
+    m_manifest.defaultTimeoutMs = kDefaultPluginTimeoutMs;
     m_manifest.numThreads = 4;
     m_manifest.maxResultSizeMb = 0;
 }
@@ -144,21 +145,24 @@ int GenericDylibPlugin::Initialize() {
     std::string libPath = m_pluginBaseDir + "/lib/" + m_manifest.library;
     m_dlHandle = dlopen(libPath.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!m_dlHandle) {
-        std::cerr << "[GenericDylibPlugin] dlopen failed: " << libPath
-                  << " (" << dlerror() << ")" << std::endl;
+        ERRLOG("[GenericDylibPlugin] dlopen failed: %s (%s)", libPath.c_str(), dlerror());
         return kPluginErrorAlgorithmRuntime;
     }
 
-    // dlsym 算法入口函数
+    // dlsym 算法入口函数（复用构造时缓存的 m_modelInfo，避免重复 I/O）
     std::string funcName;
-    std::string json = ReadFile(m_pluginBaseDir + "/model_info.json");
-    if (!json.empty()) {
+    if (!m_modelInfo.is_null()) {
         try {
-            funcName = nlohmann::json::parse(json).value("calc_function_name", "");
-        } catch (...) {}
+            funcName = m_modelInfo.value("calc_function_name", "");
+        } catch (const std::exception& e) {
+            ERRLOG("[GenericDylibPlugin] Failed to extract calc_function_name from model_info.json: %s",
+                   e.what());
+        } catch (...) {
+            ERRLOG("[GenericDylibPlugin] Failed to extract calc_function_name from model_info.json: unknown exception");
+        }
     }
     if (funcName.empty()) {
-        std::cerr << "[GenericDylibPlugin] calc_function_name not found" << std::endl;
+        ERRLOG("[GenericDylibPlugin] calc_function_name not found");
         dlclose(m_dlHandle);
         m_dlHandle = nullptr;
         return kPluginErrorAlgorithmRuntime;
@@ -166,8 +170,7 @@ int GenericDylibPlugin::Initialize() {
 
     m_calcFunc = reinterpret_cast<CalcFunc>(dlsym(m_dlHandle, funcName.c_str()));
     if (!m_calcFunc) {
-        std::cerr << "[GenericDylibPlugin] dlsym failed: " << funcName
-                  << " (" << dlerror() << ")" << std::endl;
+        ERRLOG("[GenericDylibPlugin] dlsym failed: %s (%s)", funcName.c_str(), dlerror());
         dlclose(m_dlHandle);
         m_dlHandle = nullptr;
         return kPluginErrorAlgorithmRuntime;
@@ -211,12 +214,12 @@ int GenericDylibPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* re
             return kPluginErrorAlgorithmRuntime;
         }
     } catch (const std::exception& e) {
-        std::cerr << "[GenericDylibPlugin] computation failed: " << e.what() << std::endl;
+        ERRLOG("[GenericDylibPlugin] computation failed: %s", e.what());
         result->code = kPluginErrorAlgorithmRuntime;
         result->message = std::string("computation failed: ") + e.what();
         return kPluginErrorAlgorithmRuntime;
     } catch (...) {
-        std::cerr << "[GenericDylibPlugin] computation failed: unknown exception" << std::endl;
+        ERRLOG("[GenericDylibPlugin] computation failed: unknown exception");
         result->code = kPluginErrorAlgorithmRuntime;
         result->message = "computation failed: unknown exception";
         return kPluginErrorAlgorithmRuntime;

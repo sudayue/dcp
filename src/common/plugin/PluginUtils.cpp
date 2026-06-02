@@ -80,20 +80,26 @@ std::string DerivePluginId(const std::string& name) {
 
 namespace {
 
-/// 转义 shell 双引号（防止命令注入）
+/// 转义 shell 参数（单引号包裹，防止命令注入）
+/// 示例: /path/to/file → '/path/to/file'
+///       /path/with'quote → '/path/with'\''quote'
 std::string ShellEscape(const std::string& s) {
-    std::string r;
-    r.reserve(s.size() + 2);
+    std::string r = "'";
+    r.reserve(s.size() + 4);
     for (char c : s) {
-        if (c == '"') r += '\\';
-        r += c;
+        if (c == '\'') {
+            r += "'\\''";  // 结束引用 + 转义单引号 + 重新引用
+        } else {
+            r += c;
+        }
     }
+    r += '\'';
     return r;
 }
 
 /// 从 zip 中读取 model_info.json 内容（通过 unzip -p）
 std::string ReadModelJsonFromZip(const std::string& zipPath) {
-    std::string cmd = "unzip -p \"" + ShellEscape(zipPath) + "\" '*/model_info.json' 'model_info.json' 2>/dev/null";
+    std::string cmd = "unzip -p " + ShellEscape(zipPath) + " '*/model_info.json' 'model_info.json' 2>/dev/null";
     FILE* pipe = popen(cmd.c_str(), "r");
     if (!pipe) {
         return {};
@@ -111,7 +117,7 @@ std::string ReadModelJsonFromZip(const std::string& zipPath) {
 /// 如 model_info.json 在 Ram_linux_lib_ZHC/model_info.json → 返回 "Ram_linux_lib_ZHC"
 /// 如 model_info.json 在根目录 → 返回空字符串（平铺结构）
 std::string DetectZipTopDir(const std::string& zipPath) {
-    std::string cmd = "unzip -Z1 \"" + ShellEscape(zipPath) + "\" 2>/dev/null | grep model_info.json | head -1";
+    std::string cmd = "unzip -Z1 " + ShellEscape(zipPath) + " 2>/dev/null | grep model_info.json | head -1";
     FILE* pipe = popen(cmd.c_str(), "r");
     if (!pipe) return {};
     char buf[4096];
@@ -130,7 +136,7 @@ std::string DetectZipTopDir(const std::string& zipPath) {
 
 /// 解压整个 zip 到指定目录
 bool UnzipToDir(const std::string& zipPath, const std::string& destDir, std::string* error) {
-    std::string cmd = "unzip -o \"" + ShellEscape(zipPath) + "\" -d \"" + ShellEscape(destDir) + "\" 2>&1";
+    std::string cmd = "unzip -o " + ShellEscape(zipPath) + " -d " + ShellEscape(destDir) + " 2>&1";
     FILE* pipe = popen(cmd.c_str(), "r");
     if (!pipe) {
         *error = "failed to execute unzip";
@@ -159,7 +165,7 @@ std::string FindModelJson(const std::string& dir) {
     }
 
     // 尝试一级子目录（如 Ram_linux_lib_ZHC/model_info.json）
-    std::string cmd = "find \"" + ShellEscape(dir) + "\" -maxdepth 2 -name model_info.json -print -quit 2>/dev/null";
+    std::string cmd = "find " + ShellEscape(dir) + " -maxdepth 2 -name model_info.json -print -quit 2>/dev/null";
     FILE* pipe = popen(cmd.c_str(), "r");
     if (!pipe) {
         return {};
@@ -352,8 +358,9 @@ std::vector<std::string> ExtractPluginZipsFromDirectory(
                 if (!name.empty()) {
                     pluginId = DerivePluginId(name);
                 }
-            } catch (const std::exception& /*e*/) {
-                // JSON 解析失败，继续使用文件名兜底
+            } catch (const std::exception& e) {
+                DBGLOG("PluginUtils: failed to parse model_info.json from zip %s: %s",
+                       zipPath.c_str(), e.what());
             }
             zipTopDir = DetectZipTopDir(zipPath);
         }

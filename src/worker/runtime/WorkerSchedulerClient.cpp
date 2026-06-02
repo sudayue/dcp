@@ -13,6 +13,16 @@
 #include "utils/log.h"
 
 namespace dcp {
+namespace {
+
+constexpr char kMasterProtocol[] = "baidu_std";
+constexpr int kMasterTimeoutMs = 3000;
+constexpr int kMasterConnectTimeoutMs = 1000;
+constexpr int kMasterMaxRetry = 3;
+constexpr char kMasterHealthCheckPath[] = "/health";
+constexpr int kMasterHealthCheckTimeoutMs = 500;
+
+}  // namespace
 
 WorkerSchedulerClient::WorkerSchedulerClient() {}
 
@@ -20,20 +30,20 @@ WorkerSchedulerClient::WorkerSchedulerClient() {}
  * @brief 初始化客户端
  *
  * 配置 baidu_std 协议通道并创建 RPC Stub。
- * 启用熔断器、3 次重试、/health 健康检查等高可用特性。
+ * 启用熔断器、重试、健康检查等高可用特性。
  *
  * @param masterAddress Master 地址（如 "127.0.0.1:8710"）
  * @return true 初始化成功
  */
 bool WorkerSchedulerClient::Init(const std::string& masterAddress) {
     brpc::ChannelOptions options;
-    options.protocol = "baidu_std";
-    options.timeout_ms = 3000;
-    options.connect_timeout_ms = 1000;
+    options.protocol = kMasterProtocol;
+    options.timeout_ms = kMasterTimeoutMs;
+    options.connect_timeout_ms = kMasterConnectTimeoutMs;
     options.enable_circuit_breaker = true;
-    options.max_retry = 3;
-    options.hc_option.health_check_path = "/health";
-    options.hc_option.health_check_timeout_ms = 500;
+    options.max_retry = kMasterMaxRetry;
+    options.hc_option.health_check_path = kMasterHealthCheckPath;
+    options.hc_option.health_check_timeout_ms = kMasterHealthCheckTimeoutMs;
 
     if (m_channel.Init(masterAddress.c_str(), &options) != 0) {
         ERRLOG("Failed to init brpc channel to %s", masterAddress.c_str());

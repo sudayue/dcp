@@ -22,11 +22,17 @@ JobDispatcher::JobDispatcher(JobRuntime* jobRuntime)
 JobDispatcher::~JobDispatcher() {
     // 等待所有进行中的 bthread 结束（条件变量替代忙等轮询）
     const int64_t maxWaitMs = 240000;
-    std::unique_lock<std::mutex> lock(m_doneMutex);
-    if (!m_allDoneCv.wait_for(lock, std::chrono::milliseconds(maxWaitMs),
-                               [this] { return m_runningBthreads.load() == 0; })) {
-        WARNLOG("JobDispatcher destructor timed out after %ld ms, %d bthread(s) still running",
-                static_cast<long>(maxWaitMs), m_runningBthreads.load());
+    std::unique_lock<bthread::Mutex> lock(m_doneMutex);
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(maxWaitMs);
+    while (m_runningBthreads.load() != 0) {
+        auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now()).count();
+        if (remaining <= 0) {
+            WARNLOG("JobDispatcher destructor timed out after %ld ms, %d bthread(s) still running",
+                    static_cast<long>(maxWaitMs), m_runningBthreads.load());
+            break;
+        }
+        m_allDoneCv.wait_for(lock, remaining * 1000);
     }
 }
 
