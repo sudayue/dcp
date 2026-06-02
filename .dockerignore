@@ -23,9 +23,9 @@ cmake-build-*/
 .gitlab-ci.yml
 .travis.yml
 
-# Docker 大文件（排除预构建镜像，保留 brpc 源码包）
-docker/dcp-build-arm64.tar.gz
-docker/ubuntu-base-arm64.tar.gz
+# Docker 预构建镜像（docker 构建上下文不需要）
+docker/ubuntu-20.04-amd64.tar.gz
+docker/ubuntu-20.04-arm64.tar.gz
 
 # IDE
 .idea/

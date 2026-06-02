@@ -3,8 +3,11 @@
 #
 # 前置条件：
 #   1. arm64 (aarch64) 宿主机，已安装 Docker
-#   2. 已有 ubuntu:20.04 arm64 基础镜像
-#   3. 本项目完整源码（含 third_party/src/*.tar.gz 和 docker/brpc-1.16.0.tar.gz）
+#   2. 本项目完整源码（含 third_party/src/*.tar.gz 全部依赖源码）
+#
+# 离线环境补充步骤（无网络时）：
+#   如果 Docker 中没有 ubuntu:20.04 arm64 镜像，先加载：
+#     gunzip -c docker/ubuntu-20.04-arm64.tar.gz | docker load
 #
 # 用法：
 #   chmod +x docker/build_standalone_arm64.sh
@@ -31,6 +34,21 @@ if [[ "${ARCH}" != "aarch64" && "${ARCH}" != "arm64" ]]; then
     echo "   如需交叉编译请手动执行："
     echo "   docker build --platform linux/arm64 -t ${TAG} -f docker/Dockerfile.standalone ."
     exit 1
+fi
+
+# 离线环境：自动加载基础镜像
+BASE_IMAGE="ubuntu:20.04"
+BASE_TARBALL="${PROJECT_DIR}/docker/ubuntu-20.04-arm64.tar.gz"
+if ! docker image inspect "${BASE_IMAGE}" &>/dev/null; then
+    if [[ -f "${BASE_TARBALL}" ]]; then
+        echo "--- 离线加载基础镜像 ---"
+        gunzip -c "${BASE_TARBALL}" | docker load
+        echo "已加载: ${BASE_IMAGE}"
+    else
+        echo "❌ 基础镜像 ${BASE_IMAGE} 不存在，且 ${BASE_TARBALL} 未找到"
+        echo "   请先在有网机器上执行：docker pull ${BASE_IMAGE}"
+        exit 1
+    fi
 fi
 
 # 验证必要文件

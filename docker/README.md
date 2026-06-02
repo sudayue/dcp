@@ -174,12 +174,22 @@ docker build -t dcp-build-ubuntu2404-aarch64:latest \
 docker run --rm -v "$(pwd):/workspace" dcp-build-ubuntu2404-aarch64:latest
 ```
 
-### B3. 离线部署流程
+### B3. 离线环境使用
 
-1. 在**有网 ARM64 机**上执行 B2 构建镜像
-2. 导出：`docker save dcp-build-ubuntu2404-aarch64:latest | gzip > dcp-build-arm64.tar.gz`
-3. 将 `dcp-build-arm64.tar.gz` + 项目源码 拷贝到离线机
-4. 在离线机上执行 B1
+Standalone 构建脚本已内置离线支持。若无 `ubuntu:20.04` 基础镜像，先加载：
+
+```bash
+# arm64
+gunzip -c docker/ubuntu-20.04-arm64.tar.gz | docker load
+
+# amd64
+gunzip -c docker/ubuntu-20.04-amd64.tar.gz | docker load
+```
+
+然后运行构建脚本即可：
+```bash
+./docker/build_standalone_arm64.sh
+```
 
 ---
 
@@ -188,29 +198,18 @@ docker run --rm -v "$(pwd):/workspace" dcp-build-ubuntu2404-aarch64:latest
 ```
 docker/
 ├── Dockerfile.standalone              # Standalone 部署镜像（多架构）
-├── Dockerfile.ubuntu2404-aarch64     # ARM64 编译环境镜像
+├── Dockerfile.ubuntu2404-aarch64     # ARM64 编译环境镜像（旧，保留参考）
 ├── docker-compose.standalone.yml      # Standalone Docker Compose 示例
-├── .dockerignore                      # 构建上下文忽略文件
+├── build_standalone_arm64.sh          # arm64 离线构建脚本
 ├── setup_third_party_deps.sh          # 填充 third_party 依赖（Standalone Dockerfile 用）
 ├── setup_aarch64_deps.sh              # 填充 third_party 依赖（ARM64 编译环境用）
-├── ubuntu-base-arm64.tar.gz           # Ubuntu 24.04 ARM64 rootfs
-├── dcp-build-arm64.tar.gz             # 预构建编译镜像（需自行生成）
+├── ubuntu-20.04-amd64.tar.gz          # Ubuntu 20.04 amd64 基础镜像（离线用）
+├── ubuntu-20.04-arm64.tar.gz          # Ubuntu 20.04 arm64 基础镜像（离线用）
 └── README.md
 
-scripts/
-├── build_offline_arm64.sh            # 离线全源码编译脚本
-└── populate_aarch64_deps.sh          # 从镜像提取依赖到宿主机
+third_party/src/                       # 所有依赖源码包（含 brpc-1.16.0.tar.gz）
 ```
 
 ## 注意事项
 
-- 当前预构建镜像 brpc 为静态库版本，若编译 DCP 遇到 `undefined reference to DH_*` 错误，
-  请在 ARM64 机上用 Dockerfile 重建（原生 ARM64 编译约 5 分钟）
-- `ubuntu-base-arm64.tar.gz` 仅在无法拉取 `ubuntu:24.04` 时使用：
-  ```bash
-  docker build --platform linux/arm64 -t ubuntu:24.04 -f- ./docker <<'EOF'
-  FROM scratch
-  ADD ubuntu-base-arm64.tar.gz /
-  CMD ["/bin/bash"]
-  EOF
-  ```
+- 离线环境需先加载基础镜像 tarball，或手动 `docker pull ubuntu:20.04`
