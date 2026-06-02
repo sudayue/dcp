@@ -211,16 +211,31 @@ private:
      */
     static bool ProbeHealth(const std::string& endpoint);
 
+    // ==================== Worker 残留清理 — 场景覆盖分析 ====================
+    //
+    // 当前已覆盖的场景：
+    //   正常退出 (SIGTERM/SIGINT)   → WorkerApp::Stop() 显式调 Unregister       ✅
+    //   异常退出 (栈展开/未捕获异常)  → ~WorkerApp() 析构兜底 Stop() → Unregister ✅
+    //   Master 冷启动               → VerifyAndCleanDeadWorkers() 全量 /health   ✅
+    //
+    // Worker 侧不可能覆盖的场景（信号机制限制）：
+    //   SIGKILL (kill -9)   → 内核直接终止进程，用户态代码 100% 无法执行  ❌
+    //   OOM Killer          → 内核发 SIGKILL，同上                        ❌
+    //   网络分区             → Worker 进程存活，但 Master 不可达             ❌
+    //   宿主机断电/崩溃       → 无人能调 Unregister                          ❌
+    //
+    // 以上场景只能从 Master 侧解决：
+    //
     // TODO(方案二): 定期健康检查驱逐（HealthCheckRoutine）
-    //   当前仅在 Master 启动时做一次全量验证，运行期间新死亡的 Worker 不会被清理。
-    //   改进方案：
+    //   Master 侧主动探测，不依赖 Worker 配合，覆盖 SIGKILL / OOM / 网络分区。
+    //   实现：
     //     a. WorkerRegistry 增加失败计数器（consecutiveHealthFailures）
     //     b. MasterServiceImpl 启动后台 bthread，每 30s 遍历 endpoint 探测 /health
     //     c. 连续失败 N 次（默认 3）后自动 Unregister
     //   配置项：healthCheckIntervalMs(30000) / healthCheckMaxFailures(3)
     //
     // TODO(方案三): TTL 租约驱逐
-    //   与被动健康检查不同，租约机制让 Worker 主动续租，Master 被动清理过期者：
+    //   Worker 主动续租，Master 被动清理过期者，精度高于被动健康检查。
     //   Worker 端：
     //     a. WorkerSchedulerClient 启动后台 bthread，每 leaseTtlMs/3 间隔调 RenewLease RPC
     //     b. RegisterWorkerRequest 新增 lease_ttl_ms 字段（或新增独立 RenewLease RPC）
@@ -230,8 +245,8 @@ private:
     //     c. MasterServiceImpl 后台 bthread 每 leaseTtlMs/2 调用 EvictExpiredWorkers(ttlMs)
     //     d. 驱逐条件：currentTimeMs - lastRenewMs > leaseTtlMs
     //   协议变更：scheduler.proto 的 RegisterWorkerRequest 新增 lease_ttl_ms 字段
-    //   优势：Worker 主动声明存活，精度更高，不受网络抖动误判影响
-    //   风险：TTL 过长清理慢，过短误杀；Master/Worker 需同步升级
+    //   优势：Worker 主动声明存活，漂移检测更及时，不受瞬态网络抖动误判影响
+    //   风险：TTL 过长清理慢、过短误杀活跃 Worker；Master 与 Worker 需同步升级
 
     std::unique_ptr<JobRuntime> m_jobRuntime;
     std::unique_ptr<WorkerRegistry> m_workerRegistry;
