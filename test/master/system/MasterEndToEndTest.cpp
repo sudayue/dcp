@@ -106,6 +106,11 @@ ExecutorBundle MakeStandaloneExecutor() {
     return {std::move(executor), std::move(runtime)};
 }
 
+// 避免测试 Worker 注册残留写入项目 config/workers.list
+std::string GetE2ETestWorkersListPath() {
+    return (std::filesystem::temp_directory_path() / "dcp_e2e_workers.list").string();
+}
+
 }  // namespace
 
 // ==================== 测试夹具 ====================
@@ -140,7 +145,7 @@ TEST_F(MasterEndToEndTest, Http_SubmitAndQuery_Job) {
     }
 
     const std::string listenAddress = "127.0.0.1:" + std::to_string(port);
-    dcp::MasterAppOptions masterOpts; masterOpts.port = port;
+    dcp::MasterAppOptions masterOpts; masterOpts.port = port; masterOpts.masterConfig.workersList = GetE2ETestWorkersListPath();
     dcp::MasterApp app(masterOpts);
     auto bundle = MakeStandaloneExecutor();
     ASSERT_TRUE(app.Start(std::move(bundle.executor)));
@@ -190,7 +195,7 @@ TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd) {
     }
 
     const std::string listenAddress = "127.0.0.1:" + std::to_string(port);
-    dcp::MasterAppOptions masterOpts; masterOpts.port = port;
+    dcp::MasterAppOptions masterOpts; masterOpts.port = port; masterOpts.masterConfig.workersList = GetE2ETestWorkersListPath();
     dcp::MasterApp app(masterOpts);
     auto bundle = MakeStandaloneExecutor();
     ASSERT_TRUE(app.Start(std::move(bundle.executor)));
@@ -254,7 +259,7 @@ TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd) {
     }
 
     const std::string listenAddress = "127.0.0.1:" + std::to_string(port);
-    dcp::MasterAppOptions masterOpts; masterOpts.port = port;
+    dcp::MasterAppOptions masterOpts; masterOpts.port = port; masterOpts.masterConfig.workersList = GetE2ETestWorkersListPath();
     dcp::MasterApp app(masterOpts);
     auto bundle = MakeStandaloneExecutor();
     ASSERT_TRUE(app.Start(std::move(bundle.executor)));

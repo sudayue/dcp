@@ -178,7 +178,7 @@ TEST_F(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
     }
 
     std::string masterAddress = "127.0.0.1:" + std::to_string(masterPort);
-    MasterAppOptions masterOpts; masterOpts.port = masterPort; MasterApp app(masterOpts);
+    MasterAppOptions masterOpts; masterOpts.port = masterPort; masterOpts.masterConfig.workersList = GetE2ETestWorkerListPath(); MasterApp app(masterOpts);
     auto _bundle = MakeStandaloneExecutor();
     ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
 
@@ -245,7 +245,7 @@ TEST_F(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
     std::error_code ec;
 
     {
-        MasterAppOptions masterOpts; masterOpts.port = masterPort; MasterApp app(masterOpts);
+        MasterAppOptions masterOpts; masterOpts.port = masterPort; masterOpts.masterConfig.workersList = GetE2ETestWorkerListPath(); MasterApp app(masterOpts);
         auto _bundle2 = MakeStandaloneExecutor();
         ASSERT_TRUE(app.Start(std::move(_bundle2.executor)));
 
@@ -263,7 +263,7 @@ TEST_F(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
 
     // 第二个 Master 实例
     {
-        MasterAppOptions masterOpts; masterOpts.port = masterPort; MasterApp app(masterOpts);
+        MasterAppOptions masterOpts; masterOpts.port = masterPort; masterOpts.masterConfig.workersList = GetE2ETestWorkerListPath(); MasterApp app(masterOpts);
         auto _bundle2 = MakeStandaloneExecutor();
         ASSERT_TRUE(app.Start(std::move(_bundle2.executor)));
 
@@ -291,7 +291,7 @@ TEST_F(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance) {
     }
 
     std::string masterAddress = "127.0.0.1:" + std::to_string(masterPort);
-    MasterAppOptions masterOpts; masterOpts.port = masterPort; MasterApp app(masterOpts);
+    MasterAppOptions masterOpts; masterOpts.port = masterPort; masterOpts.masterConfig.workersList = GetE2ETestWorkerListPath(); MasterApp app(masterOpts);
     auto _bundle = MakeStandaloneExecutor();
     ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
 
@@ -324,7 +324,7 @@ TEST_F(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd) {
     }
 
     std::string masterAddress = "127.0.0.1:" + std::to_string(masterPort);
-    MasterAppOptions masterOpts; masterOpts.port = masterPort; MasterApp app(masterOpts);
+    MasterAppOptions masterOpts; masterOpts.port = masterPort; masterOpts.masterConfig.workersList = GetE2ETestWorkerListPath(); MasterApp app(masterOpts);
     auto _bundle = MakeStandaloneExecutor();
     ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
 
@@ -370,7 +370,7 @@ TEST_F(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
     }
 
     std::string masterAddress = "127.0.0.1:" + std::to_string(masterPort);
-    MasterAppOptions masterOpts; masterOpts.port = masterPort; MasterApp app(masterOpts);
+    MasterAppOptions masterOpts; masterOpts.port = masterPort; masterOpts.masterConfig.workersList = GetE2ETestWorkerListPath(); MasterApp app(masterOpts);
     auto _bundle = MakeStandaloneExecutor();
     ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
 
@@ -467,7 +467,7 @@ TEST_F(HighAvailabilityEndToEndTest, SchedulerClient_RealMasterInteraction) {
 
     std::string masterAddress = "127.0.0.1:" + std::to_string(masterPort);
 
-    MasterAppOptions masterOpts; masterOpts.port = masterPort; MasterApp app(masterOpts);
+    MasterAppOptions masterOpts; masterOpts.port = masterPort; masterOpts.masterConfig.workersList = GetE2ETestWorkerListPath(); MasterApp app(masterOpts);
     auto _bundle = MakeStandaloneExecutor();
     ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
 
@@ -496,7 +496,7 @@ TEST_F(HighAvailabilityEndToEndTest, CircuitBreaker_IsolationAndRecovery) {
     }
 
     std::string masterAddress = "127.0.0.1:" + std::to_string(masterPort);
-    MasterAppOptions masterOpts; masterOpts.port = masterPort; MasterApp app(masterOpts);
+    MasterAppOptions masterOpts; masterOpts.port = masterPort; masterOpts.masterConfig.workersList = GetE2ETestWorkerListPath(); MasterApp app(masterOpts);
     auto _bundle = MakeStandaloneExecutor();
     ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
 
