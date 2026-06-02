@@ -74,7 +74,7 @@ RUN mkdir -p /tmp/yaml-cpp-src && cd /tmp/yaml-cpp-src && \
     rm -rf /tmp/yaml-cpp-src /tmp/yaml-cpp.tar.gz
 
 # --- brpc 1.16.0（无系统包，从源码编译）---
-COPY docker/brpc-1.16.0.tar.gz /tmp/brpc.tar.gz
+COPY third_party/src/brpc-1.16.0.tar.gz /tmp/brpc.tar.gz
 RUN mkdir -p /tmp/brpc-src && cd /tmp/brpc-src && \
     tar xzf /tmp/brpc.tar.gz --strip-components=1 && \
     cmake -S . -B build -G Ninja \

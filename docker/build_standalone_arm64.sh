@@ -38,7 +38,7 @@ echo "--- 验证构建材料 ---"
 REQUIRED_FILES=(
     "docker/Dockerfile.standalone"
     "docker/setup_third_party_deps.sh"
-    "docker/brpc-1.16.0.tar.gz"
+    "third_party/src/brpc-1.16.0.tar.gz"
     "third_party/src/openssl-3.0.13.tar.gz"
     "third_party/src/protobuf-3.21.12.tar.gz"
     "third_party/src/yaml-cpp-0.8.0.tar.gz"

@@ -133,7 +133,7 @@ jobs:
 
 ## 方式 A：宿主机源码编译
 
-**材料：** `third_party/src/`（6 个依赖源码）+ `docker/brpc-1.16.0.tar.gz`
+**材料：** `third_party/src/`（7 个依赖源码）
 
 **前置：** 系统需预装 g++、make、cmake（`sudo apt install build-essential cmake`，无网络可用 Ubuntu ISO 做本地源）
 
@@ -193,7 +193,6 @@ docker/
 ├── .dockerignore                      # 构建上下文忽略文件
 ├── setup_third_party_deps.sh          # 填充 third_party 依赖（Standalone Dockerfile 用）
 ├── setup_aarch64_deps.sh              # 填充 third_party 依赖（ARM64 编译环境用）
-├── brpc-1.16.0.tar.gz                 # brpc 源码（离线编译用）
 ├── ubuntu-base-arm64.tar.gz           # Ubuntu 24.04 ARM64 rootfs
 ├── dcp-build-arm64.tar.gz             # 预构建编译镜像（需自行生成）
 └── README.md
