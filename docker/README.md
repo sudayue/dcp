@@ -1,34 +1,132 @@
-# DCP Docker 部署
+# DCP Standalone Docker 部署
 
 ---
 
-## Standalone 模式 Docker 部署
-
-### 快速开始
+## 快速开始（有网环境）
 
 ```bash
-# 1. 构建镜像
-docker build -t dcp-standalone:latest -f docker/Dockerfile.standalone .
+# 1. 构建
+./docker/build.sh
 
-# 2. 运行容器
-docker run --rm -p 8710:8710 dcp-standalone:latest
+# 2. 运行
+./docker/install.sh --from-image dcp-standalone:latest --start
 
 # 3. 验证
 curl http://localhost:8710/status
 ```
 
-### 后台运行（带配置和插件挂载）
+---
+
+## 脚本说明
+
+| 脚本 | 功能 |
+|------|------|
+| `build.sh` | 统一构建（自动适配 amd64/arm64，离线自动加载基础镜像） |
+| `package.sh` | 导出镜像为可分发的 tar.gz 包 |
+| `install.sh` | 从分发包或本地镜像一键安装部署 |
+| `build_standalone_arm64.sh` | arm64 专用构建（与 build.sh 等价，保留兼容） |
+
+---
+
+## build.sh — 构建镜像
 
 ```bash
-docker run -d --name dcp-standalone \
-  -p 8710:8710 \
-  -v "$(pwd)/config/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro" \
-  -v "$(pwd)/plugins:/opt/dcp/plugins:ro" \
-  -v dcp-logs:/opt/dcp/logs \
-  dcp-standalone:latest
+# 默认构建
+./docker/build.sh
+
+# 指定标签
+./docker/build.sh --tag dcp-standalone:v1.0.0
+
+# 全量重新构建（忽略缓存）
+./docker/build.sh --no-cache
 ```
 
-### 使用 Docker Compose
+自动检测当前架构（x86_64 → amd64，aarch64 → arm64）。离线环境自动从 `docker/ubuntu-20.04-*.tar.gz` 加载基础镜像。
+
+---
+
+## package.sh — 导出分发包
+
+```bash
+# 默认导出
+./docker/package.sh
+
+# 指定镜像和输出名
+./docker/package.sh --tag dcp-standalone:v1.0.0 --output dcp-standalone-arm64.tar.gz
+
+# 同时打包配置文件
+./docker/package.sh --with-config
+```
+
+生成的分发包 `dist/dcp-standalone-docker-<version>-<arch>.tar.gz` 包含：
+
+```
+├── dcp-standalone.tar.gz          # Docker 镜像
+├── docker-compose.standalone.yml  # Compose 配置
+├── DEPLOY.md                      # 部署说明
+├── INSTALL.txt                    # 安装指引
+└── install.sh                     # 一键安装脚本
+```
+
+---
+
+## install.sh — 安装部署
+
+```bash
+# 方式 1：从分发包安装并启动
+./docker/install.sh dist/dcp-standalone-docker-1.0.0-amd64.tar.gz --start
+
+# 方式 2：从本地已构建镜像安装
+./docker/install.sh --from-image dcp-standalone:latest --start
+
+# 指定端口和数据目录
+./docker/install.sh --from-image dcp-standalone:latest --port 8080 --data-dir /data/dcp --start
+
+# 只安装不启动（手动启动）
+./docker/install.sh --from-image dcp-standalone:latest
+```
+
+安装后数据目录结构（默认 `/opt/dcp`）：
+```
+/opt/dcp/
+├── conf/dcp.yaml    # 配置文件
+├── plugins/         # 插件目录
+└── logs/            # 日志输出
+```
+
+---
+
+## 离线环境部署流程
+
+### 完整流程
+
+```bash
+# 1. 在有网机器上构建
+./docker/build.sh --tag dcp-standalone:v1.0.0
+
+# 2. 导出分发包
+./docker/package.sh --tag dcp-standalone:v1.0.0 --with-config
+
+# 3. 将 dist/*.tar.gz 拷贝到离线机器
+
+# 4. 在离线机器上安装
+./docker/install.sh dist/dcp-standalone-docker-1.0.0-amd64.tar.gz --start
+```
+
+### arm64 离线构建
+
+```bash
+# 如果离线机器需要自己构建（而非使用预构建分发包）：
+# 1. 加载基础镜像
+gunzip -c docker/ubuntu-20.04-arm64.tar.gz | docker load
+
+# 2. 构建
+./docker/build_standalone_arm64.sh
+```
+
+---
+
+## Docker Compose 部署
 
 ```bash
 docker-compose -f docker/docker-compose.standalone.yml up -d
@@ -36,132 +134,104 @@ docker-compose -f docker/docker-compose.standalone.yml logs -f
 docker-compose -f docker/docker-compose.standalone.yml down
 ```
 
-### 镜像结构
+---
+
+## 手动运行
+
+```bash
+docker run -d --name dcp-standalone \
+  -p 8710:8710 \
+  -v /path/to/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro \
+  -v /path/to/plugins:/opt/dcp/plugins:ro \
+  -v dcp-logs:/opt/dcp/logs \
+  dcp-standalone:latest
+```
+
+---
+
+## 镜像结构
 
 ```
 /opt/dcp/
-├── bin/
-│   └── dcp_standalone        # 主程序
-├── lib/
-│   ├── libdcp_generic_plugin.so
+├── bin/dcp_standalone           # 主程序
+├── lib/                         # 共享库依赖
 │   ├── libbrpc.so
-│   ├── libssl.so / libcrypto.so
-│   └── ...                    # 其他共享库依赖
-├── conf/
-│   └── dcp.yaml               # 默认配置
-├── plugins/                   # 插件目录
-│   └── <name>/
-│       ├── plugin.yaml
-│       └── lib/*.so
-└── logs/                      # 日志输出（VOLUME）
+│   ├── libssl.so.3 / libcrypto.so.3
+│   ├── libprotobuf.so.32
+│   ├── libyaml-cpp.so.0.8
+│   └── libdcp_generic_plugin.so
+├── conf/dcp.yaml                # 默认配置
+├── plugins/<name>/              # 插件目录
+└── logs/                        # 日志输出（VOLUME）
 ```
 
-### 自定义配置
+---
 
-通过挂载外部配置文件覆盖默认配置：
+## Dockerfile 构建阶段
 
-```bash
-docker run -v /path/to/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro ... dcp-standalone:latest
-```
-
-### 多架构支持
-
-镜像支持 `linux/amd64`（x86_64）和 `linux/arm64`（ARM64）两种架构。
-
-**单架构构建**（在目标机器上直接构建）：
-```bash
-docker build -t dcp-standalone:latest -f docker/Dockerfile.standalone .
-```
-
-**多架构构建**（docker buildx + QEMU 模拟）：
-```bash
-# 设置 buildx
-docker buildx create --use --name multiarch --driver docker-container
-
-# 安装 QEMU 模拟器（x86_64 机器上构建 arm64 镜像时需要）
-docker run --privileged --rm tonistiigi/binfmt --install all
-
-# 构建多架构镜像并推送
-docker buildx build --platform linux/amd64,linux/arm64 \
-  -t your-registry/dcp-standalone:1.0.0 \
-  -f docker/Dockerfile.standalone \
-  --push .
-```
-
-### CI/CD 多架构发布（GitHub Actions 示例）
-
-```yaml
-jobs:
-  build:
-    strategy:
-      matrix:
-        arch: [amd64, arm64]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: docker/Dockerfile.standalone
-          platforms: linux/${{ matrix.arch }}
-          tags: dcp-standalone:${{ github.ref_name }}-${{ matrix.arch }}
-          push: true
-```
-
-### Dockerfile 构建阶段
-
-三阶段构建，全部基于 `ubuntu:20.04`：
+三阶段，全部基于 `ubuntu:20.04`：
 
 | 阶段 | 说明 |
 |------|------|
 | deps-builder | 从源码编译 OpenSSL 3.0.13、Protobuf 3.21.12、yaml-cpp 0.8.0、brpc 1.16.0 |
 | dcp-builder | 编译 DCP Standalone，收集运行时依赖，打包到 /opt/dcp |
-| runtime | 最小运行时镜像（ca-certificates + DCP 运行时文件） |
+| runtime | 最小运行时镜像（ca-certificates + libgflags/leveldb/zlib 运行时 + DCP 文件） |
 
 依赖处理：
 - **OpenSSL**：Ubuntu 20.04 仅提供 1.1.1，DCP 依赖 3.0.x → 从源码编译
 - **Protobuf**：系统版本 3.6.1 过旧 → 从源码编译 3.21.12
 - **yaml-cpp**：系统版本 0.6.2 过旧 → 从源码编译 0.8.0
 - **brpc**：无系统包 → 从源码编译 1.16.0
-- **gflags / leveldb / zlib**：apt 版本满足要求，直接安装
+- **gflags / leveldb / zlib**：apt 版本满足要求，运行时安装
 
 ---
 
-# ARM64 离线编译环境使用说明
+## 多架构
+
+| 架构 | 平台标识 | 基础镜像包 |
+|------|---------|-----------|
+| x86_64 | `linux/amd64` | `ubuntu-20.04-amd64.tar.gz` |
+| ARM64 | `linux/arm64` | `ubuntu-20.04-arm64.tar.gz` |
+
+Dockerfile 适配两架构，`build.sh` 自动检测无需手动指定。
+
+---
+
+## 目录说明
+
+```
+docker/
+├── build.sh                          # 统一构建脚本（自动适配架构）
+├── package.sh                        # 镜像分发包导出
+├── install.sh                        # 一键安装部署
+├── Dockerfile.standalone             # Standalone 多架构 Dockerfile
+├── Dockerfile.ubuntu2404-aarch64    # ARM64 编译环境（旧，保留参考）
+├── docker-compose.standalone.yml     # Docker Compose 示例
+├── build_standalone_arm64.sh         # arm64 构建（兼容入口）
+├── setup_third_party_deps.sh         # 依赖填充（Standalone 用）
+├── setup_aarch64_deps.sh             # 依赖填充（ARM64 编译环境用）
+├── ubuntu-20.04-amd64.tar.gz         # 离线基础镜像 (amd64)
+├── ubuntu-20.04-arm64.tar.gz         # 离线基础镜像 (arm64)
+└── README.md
+
+third_party/src/                      # 所有依赖源码包（7 个）
+```
+
+---
+
+# ARM64 离线编译环境（旧方式，保留参考）
 
 ## 方式 A：宿主机源码编译
 
 **材料：** `third_party/src/`（7 个依赖源码）
 
-**前置：** 系统需预装 g++、make、cmake（`sudo apt install build-essential cmake`，无网络可用 Ubuntu ISO 做本地源）
+**前置：** 系统需预装 g++、make、cmake（`sudo apt install build-essential cmake`）
 
-**一键编译：**
 ```bash
 ./scripts/build_offline_arm64.sh
 ```
-按依赖序编译 zlib → protobuf → gflags → openssl → leveldb → yaml-cpp → brpc → DCP。全部产物在 `build/release/`。
-
----
 
 ## 方式 B：Docker 镜像编译
-
-**前置：** ARM64 宿主机已安装 Docker，已有 `ubuntu:24.04` ARM64 镜像。
-
-### B1. 使用预构建镜像（推荐）
-
-**1. 加载镜像：**
-```bash
-gunzip -c docker/dcp-build-arm64.tar.gz | docker load
-```
-
-**2. 编译 DCP：**
-```bash
-docker run --rm -v "$(pwd):/workspace" dcp-build-ubuntu2404-aarch64:latest
-```
-
-### B2. 从 Dockerfile 构建（有网络时）
 
 **1. 构建镜像：**
 ```bash
@@ -173,43 +243,3 @@ docker build -t dcp-build-ubuntu2404-aarch64:latest \
 ```bash
 docker run --rm -v "$(pwd):/workspace" dcp-build-ubuntu2404-aarch64:latest
 ```
-
-### B3. 离线环境使用
-
-Standalone 构建脚本已内置离线支持。若无 `ubuntu:20.04` 基础镜像，先加载：
-
-```bash
-# arm64
-gunzip -c docker/ubuntu-20.04-arm64.tar.gz | docker load
-
-# amd64
-gunzip -c docker/ubuntu-20.04-amd64.tar.gz | docker load
-```
-
-然后运行构建脚本即可：
-```bash
-./docker/build_standalone_arm64.sh
-```
-
----
-
-## 目录说明
-
-```
-docker/
-├── Dockerfile.standalone              # Standalone 部署镜像（多架构）
-├── Dockerfile.ubuntu2404-aarch64     # ARM64 编译环境镜像（旧，保留参考）
-├── docker-compose.standalone.yml      # Standalone Docker Compose 示例
-├── build_standalone_arm64.sh          # arm64 离线构建脚本
-├── setup_third_party_deps.sh          # 填充 third_party 依赖（Standalone Dockerfile 用）
-├── setup_aarch64_deps.sh              # 填充 third_party 依赖（ARM64 编译环境用）
-├── ubuntu-20.04-amd64.tar.gz          # Ubuntu 20.04 amd64 基础镜像（离线用）
-├── ubuntu-20.04-arm64.tar.gz          # Ubuntu 20.04 arm64 基础镜像（离线用）
-└── README.md
-
-third_party/src/                       # 所有依赖源码包（含 brpc-1.16.0.tar.gz）
-```
-
-## 注意事项
-
-- 离线环境需先加载基础镜像 tarball，或手动 `docker pull ubuntu:20.04`

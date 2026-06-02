@@ -1,0 +1,135 @@
+#!/bin/bash
+# DCP Standalone Docker 统一构建脚本（自动适配 amd64 / arm64）
+#
+# 用法:
+#   ./docker/build.sh [选项]
+#
+# 选项:
+#   --tag TAG       镜像标签（默认: dcp-standalone:latest）
+#   --no-cache      禁用构建缓存（完全重新构建）
+#
+# 示例:
+#   ./docker/build.sh                           # 默认构建
+#   ./docker/build.sh --tag dcp-standalone:v1   # 指定标签
+#   ./docker/build.sh --no-cache                # 全量重新构建
+#
+# 前置条件:
+#   1. 已安装 Docker
+#   2. ubuntu:20.04 基础镜像（离线环境自动从 docker/ 下 tarball 加载）
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+# ---------------------------------------------------------------------------
+# 参数解析
+# ---------------------------------------------------------------------------
+TAG="dcp-standalone:latest"
+CACHE_ARG=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --tag)
+            TAG="$2"
+            shift 2
+            ;;
+        --no-cache)
+            CACHE_ARG="--no-cache"
+            shift
+            ;;
+        -h|--help)
+            head -20 "$0" | grep '^#' | sed 's/^# \?//'
+            exit 0
+            ;;
+        *)
+            echo "未知参数: $1"
+            echo "用法: $0 [--tag TAG] [--no-cache]"
+            exit 1
+            ;;
+    esac
+done
+
+# ---------------------------------------------------------------------------
+# 架构检测
+# ---------------------------------------------------------------------------
+ARCH="$(uname -m)"
+case "${ARCH}" in
+    x86_64)     PLATFORM="linux/amd64"; BASE_TARBALL="${PROJECT_DIR}/docker/ubuntu-20.04-amd64.tar.gz" ;;
+    aarch64|arm64) PLATFORM="linux/arm64"; BASE_TARBALL="${PROJECT_DIR}/docker/ubuntu-20.04-arm64.tar.gz" ;;
+    *)
+        echo "❌ 不支持的架构: ${ARCH}"
+        echo "   支持: x86_64 / aarch64"
+        exit 1
+        ;;
+esac
+
+echo "=== DCP Standalone Docker 构建 ==="
+echo "  项目目录: ${PROJECT_DIR}"
+echo "  镜像标签: ${TAG}"
+echo "  目标平台: ${PLATFORM}"
+echo "  本地架构: ${ARCH}"
+echo ""
+
+# ---------------------------------------------------------------------------
+# 基础镜像检查 / 离线加载
+# ---------------------------------------------------------------------------
+BASE_IMAGE="ubuntu:20.04"
+if ! docker image inspect "${BASE_IMAGE}" &>/dev/null; then
+    if [[ -f "${BASE_TARBALL}" ]]; then
+        echo "--- 离线加载基础镜像 ---"
+        gunzip -c "${BASE_TARBALL}" | docker load
+        echo "已加载: ${BASE_IMAGE}"
+    else
+        echo "⏳ 拉取基础镜像（需要网络）..."
+        docker pull "${BASE_IMAGE}"
+    fi
+fi
+echo ""
+
+# ---------------------------------------------------------------------------
+# 构建材料验证
+# ---------------------------------------------------------------------------
+echo "--- 验证构建材料 ---"
+REQUIRED_FILES=(
+    "docker/Dockerfile.standalone"
+    "docker/setup_third_party_deps.sh"
+    "third_party/src/brpc-1.16.0.tar.gz"
+    "third_party/src/openssl-3.0.13.tar.gz"
+    "third_party/src/protobuf-3.21.12.tar.gz"
+    "third_party/src/yaml-cpp-0.8.0.tar.gz"
+    "config/dcp.yaml"
+)
+ALL_OK=true
+for f in "${REQUIRED_FILES[@]}"; do
+    if [[ -f "${PROJECT_DIR}/${f}" ]]; then
+        echo "  [OK] ${f}"
+    else
+        echo "  [MISSING] ${f}"
+        ALL_OK=false
+    fi
+done
+if [[ "${ALL_OK}" != "true" ]]; then
+    echo "❌ 缺少构建材料，退出"
+    exit 1
+fi
+echo ""
+
+# ---------------------------------------------------------------------------
+# 构建
+# ---------------------------------------------------------------------------
+echo "--- 开始 Docker 构建 ---"
+cd "${PROJECT_DIR}"
+docker build \
+    --platform "${PLATFORM}" \
+    ${CACHE_ARG} \
+    -t "${TAG}" \
+    -f docker/Dockerfile.standalone \
+    .
+
+echo ""
+echo "=== 构建完成 ==="
+docker images "${TAG}"
+echo ""
+echo "验证: docker run --rm ${TAG} --help"
+echo "运行: docker run -d --name dcp -p 8710:8710 ${TAG}"
