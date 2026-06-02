@@ -158,10 +158,11 @@ zip 包必须包含完整的插件包结构：
 <plugin>.zip
 └── <plugin_id>/
     ├── plugin.yaml       # 插件清单
-    ├── lib/
-    │   └── libdcp_<name>_plugin.so   # 插件动态库
-    └── model_info.json   # 可选，GenericDylibPlugin 需要
+    └── bin/
+        └── dcp_plugin_<name>   # 插件可执行文件
 ```
+
+Model B 插件（.so 动态库）则在 `lib/` 目录下包含 `.so` 文件。
 
 ## 参考实现
 
@@ -173,5 +174,6 @@ zip 包必须包含完整的插件包结构：
 
 ## 相关文档
 
-- [plugin-architecture.md](plugin-architecture.md) — 插件架构说明
+- [architecture.md](architecture.md) — 系统架构与插件模型
 - [user-guide.md](user-guide.md) — 用户使用指南
+- [developer-guide.md](developer-guide.md) — 开发者指南

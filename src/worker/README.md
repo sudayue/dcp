@@ -34,4 +34,4 @@ Worker **不直接链接**算法实现库；算法仅在独立插件进程中运
 
 - [docs/source-modules.md](../../docs/source-modules.md)
 - [docs/architecture.md](../../docs/architecture.md)
-- [docs/plugin-architecture.md](../../docs/plugin-architecture.md)
+- [docs/architecture.md](../../docs/architecture.md)

@@ -3,10 +3,12 @@
 ## 1. 提交信息格式
 
 ```
-<类型>: <简短描述>
+<类型>(<范围>): <简短描述>
 
 [可选的详细说明]
 ```
+
+范围（scope）可选，如 `master`、`worker`、`common`、`plugin` 等。
 
 ## 2. 类型前缀
 
@@ -34,7 +36,7 @@
 ## 4. 示例
 
 ```
-feat: 添加 Docker 容器化部署支持
+feat(docker): 添加 Docker 容器化部署支持
 
 - 添加 Dockerfile 和 docker-compose.yml
 - 添加容器启动/停止脚本
@@ -42,13 +44,13 @@ feat: 添加 Docker 容器化部署支持
 ```
 
 ```
-fix: 修复 worker 启动时 master 未就绪的问题
+fix(worker): 修复 worker 启动时 master 未就绪的问题
 
 添加启动脚本中的 master 就绪等待逻辑
 ```
 
 ```
-refactor: 重构 package.sh 使用函数封装
+refactor(scripts): 重构 package.sh 使用函数封装
 
 - 提取 copy_binaries、copy_configs 等函数
 - 从 heredoc 内联生成改为读取源文件

@@ -11,5 +11,5 @@ Worker 的核心业务逻辑：接收 Master 下发的 `ExecuteJob`，转发给�
 ## 文档
 
 - [docs/architecture.md](../../../docs/architecture.md)
-- [docs/plugin-architecture.md](../../../docs/plugin-architecture.md) §7
+- [docs/architecture.md](../../../docs/architecture.md) §7
 - [src/common/plugin/README.md](../../common/plugin/README.md)

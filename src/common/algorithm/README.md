@@ -18,5 +18,5 @@ static AlgorithmRegistrar g_registrar("my-algo", MakeMyAlgoInfo());
 
 ## 文档
 
-- [docs/plugin-architecture.md](../../../docs/plugin-architecture.md) §9 单机模式架构
+- [docs/architecture.md](../../../docs/architecture.md) §9 单机模式架构
 - [docs/developer-guide.md](../../../docs/developer-guide.md) §3.7 支持单机模式

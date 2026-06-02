@@ -18,4 +18,4 @@ PluginHost --library=<path-to.so> --manifest_path=<package-dir> \
 
 ## 文档
 
-- [docs/plugin-architecture.md](../../../../docs/plugin-architecture.md) §2.2
+- [docs/architecture.md](../../../../docs/architecture.md) §2.2

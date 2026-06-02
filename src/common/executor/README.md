@@ -20,4 +20,4 @@ JobExecutor（抽象接口）
 
 ## 文档
 
-- [docs/plugin-architecture.md](../../../docs/plugin-architecture.md) §9 单机模式架构
+- [docs/architecture.md](../../../docs/architecture.md) §9 单机模式架构

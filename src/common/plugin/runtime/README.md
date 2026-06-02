@@ -16,5 +16,5 @@
 
 ## 文档
 
-- [docs/plugin-architecture.md](../../../../docs/plugin-architecture.md) §2.3
+- [docs/architecture.md](../../../../docs/architecture.md) §2.3
 - [docs/plugin-dynamic-api.md](../../../../docs/plugin-dynamic-api.md)
