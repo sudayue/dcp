@@ -196,6 +196,30 @@ private:
      */
     bool EnsureWorkerListFile(const std::string& workerListPath);
 
+    /**
+     * @brief 启动时全量健康检查，清理 workers.list 中已死亡的 Worker 残留
+     *
+     * 遍历 m_workerRegistry 中所有 endpoint，逐一 HTTP GET /health 探测，
+     * 不可达的立即 Unregister。仅在 DISTRIBUTED 模式下调用。
+     */
+    void VerifyAndCleanDeadWorkers();
+
+    /**
+     * @brief 对单个 Worker endpoint 做 /health 探测
+     *
+     * @return true 可达，false 不可达
+     */
+    static bool ProbeHealth(const std::string& endpoint);
+
+    // TODO(方案二): 定期健康检查驱逐（HealthCheckRoutine）
+    //   当前仅在 Master 启动时做一次全量验证，运行期间新死亡的 Worker 不会被清理。
+    //   改进方案：
+    //     a. WorkerRegistry 增加失败计数器（consecutiveHealthFailures）
+    //     b. MasterServiceImpl 启动后台 bthread，每 30s 遍历 endpoint 探测 /health
+    //     c. 连续失败 N 次（默认 3）后自动 Unregister
+    //   配置项：healthCheckIntervalMs(30000) / healthCheckMaxFailures(3)
+    //   参考方案：TTL 租约驱逐（更高精度但需协议变更）
+
     std::unique_ptr<JobRuntime> m_jobRuntime;
     std::unique_ptr<WorkerRegistry> m_workerRegistry;
     std::unique_ptr<JobDispatcher> m_jobDispatcher;

@@ -14,6 +14,7 @@
 #include <memory>
 
 #include <bthread/bthread.h>
+#include <brpc/channel.h>
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 #include <brpc/http_status_code.h>
@@ -236,6 +237,10 @@ bool MasterServiceImpl::Init(const MasterInitConfig& config)
     });
     m_jobDispatcher->SetExecutor(std::move(rpcExecutor));
     m_runMode = RunMode::kDistributed;
+
+    // 启动时全量健康检查：遍历 workers.list 中已注册的 Worker，
+    // 探测 /health 并剔除已死亡的端点，防止残留累积影响分发延迟
+    VerifyAndCleanDeadWorkers();
 
     INFOLOG("MasterServiceImpl started in DISTRIBUTED mode (RPC dispatch to Workers)");
     return true;
@@ -621,6 +626,50 @@ void MasterServiceImpl::ListPlugins(google::protobuf::RpcController* controller,
         }
     }
     // 分布式模式：通过 WorkerRegistry 已有算法列表，暂不额外查询
+}
+
+// ==================== 启动时健康检查清理 ====================
+
+bool MasterServiceImpl::ProbeHealth(const std::string& endpoint)
+{
+    brpc::Channel channel;
+    brpc::ChannelOptions options;
+    options.protocol = "http";
+    options.connection_type = brpc::CONNECTION_TYPE_SHORT;
+    options.connect_timeout_ms = 1000;
+    options.timeout_ms = 1000;
+
+    if (channel.Init(endpoint.c_str(), &options) != 0) {
+        return false;
+    }
+
+    brpc::Controller cntl;
+    cntl.http_request().uri() = "/health";
+    cntl.set_timeout_ms(1000);
+    channel.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
+
+    return !cntl.Failed() && cntl.http_response().status_code() == brpc::HTTP_STATUS_OK;
+}
+
+void MasterServiceImpl::VerifyAndCleanDeadWorkers()
+{
+    if (!m_workerRegistry) return;
+
+    auto endpoints = m_workerRegistry->GetRegisteredEndpoints();
+    if (endpoints.empty()) return;
+
+    int cleanedCount = 0;
+    for (const auto& ep : endpoints) {
+        if (!ProbeHealth(ep)) {
+            WARNLOG("Startup health check failed for %s, removing from registry", ep.c_str());
+            m_workerRegistry->Unregister(ep);
+            cleanedCount++;
+        }
+    }
+
+    if (cleanedCount > 0) {
+        INFOLOG("Startup health check: cleaned %d dead worker(s) from registry", cleanedCount);
+    }
 }
 
 }  // namespace dcp

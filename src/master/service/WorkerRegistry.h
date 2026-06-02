@@ -40,6 +40,11 @@ public:
      */
     bool HasWorker(const std::string& endpoint) const;
 
+    /**
+     * @brief 获取所有已注册 Worker 的 endpoint 列表
+     */
+    std::vector<std::string> GetRegisteredEndpoints() const;
+
 private:
     static bool IsSafeAlgorithmName(const std::string& name);
     std::vector<std::string> ReadWorkerEndpoints() const;

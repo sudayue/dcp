@@ -123,6 +123,16 @@ bool WorkerRegistry::HasWorker(const std::string& endpoint) const {
     return m_workerAlgorithms.find(endpoint) != m_workerAlgorithms.end();
 }
 
+std::vector<std::string> WorkerRegistry::GetRegisteredEndpoints() const {
+    std::lock_guard<bthread_mutex_t> lock(m_mutex);
+    std::vector<std::string> endpoints;
+    endpoints.reserve(m_workerAlgorithms.size());
+    for (const auto& pair : m_workerAlgorithms) {
+        endpoints.push_back(pair.first);
+    }
+    return endpoints;
+}
+
 std::vector<std::string> WorkerRegistry::ReadWorkerEndpoints() const {
     std::vector<std::string> endpoints;
     std::ifstream file(m_workerListPath);

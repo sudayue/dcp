@@ -36,6 +36,13 @@ WorkerApp::WorkerApp(const Options& options)
 {
 }
 
+WorkerApp::~WorkerApp()
+{
+    // 兜底：确保异常退出路径（栈展开 / 忘记显式调 Stop()）也能向 Master 注销
+    // Stop() 内部检查 m_started 和 m_rpcServer，幂等安全
+    Stop();
+}
+
 bool WorkerApp::Start()
 {
     if (m_started) {

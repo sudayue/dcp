@@ -90,6 +90,14 @@ public:
     explicit WorkerApp(const Options& options);
 
     /**
+     * @brief 析构函数
+     *
+     * 兜底调用 Stop()，确保异常退出时也能向 Master 注销 Worker。
+     * Stop() 本身幂等，显式调用后析构函数再调为安全空操作。
+     */
+    ~WorkerApp();
+
+    /**
      * @brief 启动 Worker 并完成注册
      *
      * 执行流程：
