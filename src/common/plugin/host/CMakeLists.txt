@@ -14,7 +14,7 @@ target_include_directories(dcp_PluginHost
         ${PROJECT_SOURCE_DIR}/src/common/plugin
 )
 
-target_link_libraries(dcp_PluginHost PRIVATE dcp_common dl crypto)
+target_link_libraries(dcp_PluginHost PRIVATE dcp_common dl ${OpenSSL_Crypto_LIBRARY})
 
 set_target_properties(dcp_PluginHost PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin"

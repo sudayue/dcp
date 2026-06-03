@@ -26,7 +26,7 @@ FROM ${BUILD_BASE} AS builder
 WORKDIR /workspace
 
 # 填充 third_party 结构（CMake 依赖 DCP_USE_THIRD_PARTY=ON 模式）
-COPY docker/setup_third_party_deps.sh /tmp/setup_third_party_deps.sh
+COPY docker/scripts/setup_third_party_deps.sh /tmp/setup_third_party_deps.sh
 RUN chmod +x /tmp/setup_third_party_deps.sh && \
     DCP_ROOT=/workspace /tmp/setup_third_party_deps.sh
 

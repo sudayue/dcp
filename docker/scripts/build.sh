@@ -15,12 +15,12 @@
 #
 # 前置条件:
 #   1. 已安装 Docker
-#   2. ubuntu:20.04 基础镜像（离线环境自动从 docker/ 下 tarball 加载）
+#   2. ubuntu:20.04 基础镜像（离线环境自动从 docker/images/ 下 tarball 加载）
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+PROJECT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 # ---------------------------------------------------------------------------
 # 参数解析
@@ -64,8 +64,8 @@ case "${ARCH}" in
         ;;
 esac
 
-BASE_TARBALL="${PROJECT_DIR}/docker/ubuntu-20.04-${PKG_ARCH}.tar.gz"
-BUILD_BASE_TARBALL="${PROJECT_DIR}/docker/dcp-build-base-20.04-${PKG_ARCH}.tar.gz"
+BASE_TARBALL="${PROJECT_DIR}/docker/images/ubuntu-20.04-${PKG_ARCH}.tar.gz"
+BUILD_BASE_TARBALL="${PROJECT_DIR}/docker/images/dcp-build-base-20.04-${PKG_ARCH}.tar.gz"
 
 echo "=== DCP Standalone Docker 构建 ==="
 echo "  项目目录: ${PROJECT_DIR}"
@@ -114,7 +114,7 @@ echo ""
 echo "--- 验证构建材料 ---"
 REQUIRED_FILES=(
     "docker/Dockerfile.standalone"
-    "docker/setup_third_party_deps.sh"
+    "docker/scripts/setup_third_party_deps.sh"
     "third_party/src/brpc-1.16.0.tar.gz"
     "third_party/src/openssl-3.0.13.tar.gz"
     "third_party/src/protobuf-3.21.12.tar.gz"

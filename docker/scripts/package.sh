@@ -18,7 +18,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+PROJECT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 # ---------------------------------------------------------------------------
 # 参数解析
@@ -79,7 +79,7 @@ OUTPUT_PATH="${DIST_DIR}/${OUTPUT}"
 # ---------------------------------------------------------------------------
 if ! docker image inspect "${TAG}" &>/dev/null; then
     echo "❌ 镜像 ${TAG} 不存在"
-    echo "   请先运行: ./docker/build.sh --tag ${TAG}"
+    echo "   请先运行: ./docker/scripts/build.sh --tag ${TAG}"
     exit 1
 fi
 
@@ -111,7 +111,7 @@ if [[ "${WITH_CONFIG}" == "true" ]]; then
 fi
 
 # 复制安装说明
-cp "${SCRIPT_DIR}/INSTALL.txt" "${STAGE_PKG}/INSTALL.txt"
+cp "${SCRIPT_DIR}/../INSTALL.txt" "${STAGE_PKG}/INSTALL.txt"
 echo "  INSTALL.txt"
 
 # 复制安装脚本（来自 docker/install.sh）

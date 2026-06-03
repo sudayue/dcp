@@ -9,14 +9,14 @@
 #   ./docker/build_base_image.sh              # 默认构建 + 导出
 #   ./docker/build_base_image.sh --no-cache   # 全量重新构建
 #
-# 输出（docker/ 目录下）:
+# 输出（docker/images/ 目录下）:
 #   dcp-build-base-20.04-amd64.tar.gz          # x86_64
 #   dcp-build-base-20.04-arm64.tar.gz          # arm64
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+PROJECT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 # ---------------------------------------------------------------------------
 # 参数解析
@@ -32,7 +32,7 @@ case "${ARCH}" in
         ;;
 esac
 
-OUTPUT="${PROJECT_DIR}/docker/dcp-build-base-20.04-${PKG_ARCH}.tar.gz"
+OUTPUT="${PROJECT_DIR}/docker/images/dcp-build-base-20.04-${PKG_ARCH}.tar.gz"
 TAG="dcp-build-base:20.04-${PKG_ARCH}"
 CACHE_ARG=""
 
@@ -67,7 +67,7 @@ echo ""
 # 基础镜像检查
 # ---------------------------------------------------------------------------
 if ! docker image inspect ubuntu:20.04 &>/dev/null; then
-    BASE_TB="${PROJECT_DIR}/docker/ubuntu-20.04-${PKG_ARCH}.tar.gz"
+    BASE_TB="${PROJECT_DIR}/docker/images/ubuntu-20.04-${PKG_ARCH}.tar.gz"
     if [[ -f "${BASE_TB}" ]]; then
         echo "--- 离线加载 ubuntu:20.04 ---"
         gunzip -c "${BASE_TB}" | docker load

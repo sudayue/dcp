@@ -47,6 +47,9 @@ if [ -f "${PLUGIN_BASE_DIR}/model_info.json" ]; then
     MODEL_INFO_PATH="${PLUGIN_BASE_DIR}/model_info.json"
 fi
 
+# 将插件自身 lib 目录加入库搜索路径（插件 .so 可能依赖同级 .so）
+export LD_LIBRARY_PATH="${PLUGIN_BASE_DIR}/lib:${LD_LIBRARY_PATH:-}"
+
 echo "[plugin-entrypoint] Starting: port=${PLUGIN_PORT}"
 echo "[plugin-entrypoint]   manifest: ${MANIFEST_FILE}"
 echo "[plugin-entrypoint]   library:  ${LIB_PATH}"

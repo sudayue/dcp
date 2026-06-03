@@ -15,7 +15,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+PROJECT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 BUILD_MODE="${1:-release}"
 ZIP_DIR="${PROJECT_DIR}/plugin_zips"
@@ -36,6 +36,8 @@ fi
 
 VERSION=$(cat "${PROJECT_DIR}/VERSION" 2>/dev/null || echo "1.0.0")
 ARCH=$(uname -m | sed 's/x86_64/amd64/' | sed 's/aarch64/arm64/')
+# third_party 目录用的架构名（x86_64 / aarch64）
+TARGET_ARCH=$(uname -m | sed 's/x86_64/x86_64/' | sed 's/aarch64/aarch64/')
 
 echo "=== DCP 插件容器构建 ==="
 echo "  ZIP 目录: ${ZIP_DIR}"
@@ -57,6 +59,7 @@ version: "3.8"
 services:
   master:
     image: ${MASTER_IMAGE}
+    pull_policy: never
     container_name: dcp-master
     network_mode: host
     volumes:
@@ -81,8 +84,8 @@ for ZIP_FILE in "${ZIP_DIR}"/*.zip "${ZIP_DIR}"/*.ZIP; do
 
     echo "[$((INDEX + 1))/${ZIP_COUNT}] 处理: ${ZIP_NAME}.zip"
 
-    # 读取 model_info.json
-    MODEL_JSON=$(unzip -p "${ZIP_FILE}" '*/model_info.json' 'model_info.json' 2>/dev/null | head -1 || true)
+    # 读取 model_info.json（完整内容，用于 SHA256 计算）
+    MODEL_JSON=$(unzip -p "${ZIP_FILE}" '*/model_info.json' 'model_info.json' 2>/dev/null || true)
     if [ -z "${MODEL_JSON}" ]; then
         echo "  ⚠ 未找到 model_info.json，跳过"
         continue
@@ -104,13 +107,15 @@ for ZIP_FILE in "${ZIP_DIR}"/*.zip "${ZIP_DIR}"/*.ZIP; do
     mkdir -p "${PROJECT_DIR}/.tmp"
     cp "${ZIP_FILE}" "${PROJECT_DIR}/.tmp/${MODEL_ID}.zip"
 
-    # 构建 Docker 镜像
+    # 构建 Docker 镜像（多阶段构建，Stage 1 编译 dcp_PluginHost + 插件 .so）
     docker build \
-        -f "${SCRIPT_DIR}/Dockerfile.plugin" \
+        -f "${SCRIPT_DIR}/../Dockerfile.plugin" \
+        --build-arg "BUILD_BASE=dcp-build-base:20.04-${ARCH}" \
         --build-arg "ZIP_FILE=.tmp/${MODEL_ID}.zip" \
         --build-arg "PLUGIN_PORT=${PORT}" \
+        --build-arg "PLUGIN_DIRECTORIES=plugins/${ZIP_NAME}" \
         -t "${IMAGE}" \
-        "${PROJECT_DIR}" 2>&1 | grep -E "Successfully|error|Step" || true
+        "${PROJECT_DIR}" 2>&1
 
     rm -f "${PROJECT_DIR}/.tmp/${MODEL_ID}.zip"
 
@@ -118,11 +123,12 @@ for ZIP_FILE in "${ZIP_DIR}"/*.zip "${ZIP_DIR}"/*.ZIP; do
     cat >> "${OUTPUT_COMPOSE}" << SERVICE
   model-${MODEL_ID}:
     image: ${IMAGE}
+    pull_policy: never
     container_name: model-${MODEL_ID}
     network_mode: host
     environment:
       DCP_PLUGIN_PORT: "${PORT}"
-      WORKER_ENDPOINT: 127.0.0.1:8711
+      WORKER_ENDPOINT: 127.0.0.1:8710
     restart: unless-stopped
 
 SERVICE

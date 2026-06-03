@@ -51,6 +51,11 @@ third_party/libs/
 third_party/tools/
 third_party/build/
 
-# 插件大型依赖 / submodule / 模型文件（构建不需要）
-plugins/*/bellhop-ly-main/
+# 插件 .git 目录
 plugins/*/.git/
+
+# bellhop 大型非源码目录（Rust 构建产物、文档）
+plugins/bellhop/bellhop-ly-main/bellhop-rust/
+plugins/bellhop/bellhop-ly-main/docs/
+plugins/bellhop/bellhop-ly-main/build/
+plugins/bellhop/bellhop-ly-main/for_test/
