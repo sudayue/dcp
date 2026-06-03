@@ -33,6 +33,7 @@
 #include <memory>
 #include <string>
 
+#include "config/AppConfig.h"
 #include "plugin/PluginConstants.h"
 #include "PluginRuntimeManager.h"
 #include "runtime/WorkerSchedulerClient.h"
@@ -74,9 +75,9 @@ public:
          * 路径类配置（pluginDir / pluginZipDir / pluginHostPath / genericPluginPath）由安装结构固定。
          */
         Options()
-            : masterAddress("127.0.0.1:8710"),
-              workerEndpoint("127.0.0.1:8720"),
-              maxConcurrency(4) {}
+            : masterAddress(kDefaultMasterAddress),
+              workerEndpoint(kDefaultWorkerEndpoint),
+              maxConcurrency(kDefaultMaxConcurrency) {}
     };
     
     /**

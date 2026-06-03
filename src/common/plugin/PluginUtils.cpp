@@ -291,7 +291,7 @@ PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath)
          << "algorithms:\n";
     for (const auto& algo : algorithms)
         yaml << "  - " << algo << "\n";
-    yaml << "default_timeout_ms: 120000\n";
+    yaml << "default_timeout_ms: " << kDefaultPluginTimeoutMs << "\n";
 
     // 7. 生成 plugin_info.txt
     std::ofstream info(pluginBaseDir + "/plugin_info.txt");

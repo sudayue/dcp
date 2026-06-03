@@ -41,7 +41,7 @@ namespace dcp {
  * 替代原 gflags（--port），由 main() 从 YAML 加载后传入。
  */
 struct MasterAppOptions {
-    int port = 8710;
+    int port = kDefaultMasterPort;
     MasterInitConfig masterConfig;
 };
 

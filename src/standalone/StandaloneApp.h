@@ -25,6 +25,7 @@
 
 #include <brpc/server.h>
 
+#include "config/AppConfig.h"
 #include "scheduler.pb.h"
 
 namespace dcp {
@@ -54,10 +55,10 @@ public:
         std::string loggingDir;      ///< 日志目录
 
         Options()
-            : port(8710)
-            , maxCompletedJobs(100)
+            : port(kDefaultMasterPort)
+            , maxCompletedJobs(kDefaultMaxCompletedJobs)
             , loggingLevel("INFO")
-            , loggingDir("./logs") {}
+            , loggingDir(kDefaultLoggingDir) {}
     };
 
     /**

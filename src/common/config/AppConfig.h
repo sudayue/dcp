@@ -19,41 +19,56 @@
 
 namespace dcp {
 
+// ===== 全局默认配置常量（唯一定义点） =====
+
+constexpr int kDefaultMasterPort = 8710;
+constexpr int kDefaultWorkerPort = 8720;
+constexpr int kDefaultConnectTimeoutMs = 3000;
+constexpr int kDefaultChannelTimeoutMs = 120000;
+constexpr int kDefaultCalculateTimeoutMs = 120000;
+constexpr int kDefaultChannelMaxRetry = 3;
+constexpr int kDefaultMaxCompletedJobs = 100;
+constexpr int64_t kDefaultJobTtlMs = 10 * 60 * 1000;  ///< 10 分钟
+constexpr int kDefaultMaxConcurrency = 4;
+constexpr const char* kDefaultMasterAddress = "127.0.0.1:8710";
+constexpr const char* kDefaultWorkerEndpoint = "127.0.0.1:8720";
+constexpr const char* kDefaultLoggingDir = "./logs";
+
 /**
  * @brief Channel（RPC 连接池）相关配置
  */
 struct ChannelConfig {
-    int connectTimeoutMs = 3000;
-    int timeoutMs = 120000;
-    int maxRetry = 3;
+    int connectTimeoutMs = kDefaultConnectTimeoutMs;
+    int timeoutMs = kDefaultChannelTimeoutMs;
+    int maxRetry = kDefaultChannelMaxRetry;
 };
 
 /**
  * @brief Master 进程配置
  */
 struct MasterConfig {
-    int port = 8710;
+    int port = kDefaultMasterPort;
     ChannelConfig channel;
-    int calculateTimeoutMs = 120000;
-    int maxCompletedJobs = 100;
-    int64_t jobTtlMs = 10 * 60 * 1000;  ///< 已完成作业 TTL（默认 10 分钟，0=禁用）
+    int calculateTimeoutMs = kDefaultCalculateTimeoutMs;
+    int maxCompletedJobs = kDefaultMaxCompletedJobs;
+    int64_t jobTtlMs = kDefaultJobTtlMs;
 };
 
 /**
  * @brief Worker 进程配置
  */
 struct WorkerConfig {
-    std::string masterAddress = "127.0.0.1:8710";
-    std::string endpoint = "127.0.0.1:8720";
-    int maxConcurrency = 4;
+    std::string masterAddress = kDefaultMasterAddress;
+    std::string endpoint = kDefaultWorkerEndpoint;
+    int maxConcurrency = kDefaultMaxConcurrency;
 };
 
 /**
  * @brief Standalone 进程配置
  */
 struct StandaloneConfig {
-    int port = 8710;
-    int maxCompletedJobs = 100;           ///< 已完成作业最大缓存数（0=不限）
+    int port = kDefaultMasterPort;
+    int maxCompletedJobs = kDefaultMaxCompletedJobs;
 };
 
 /**
@@ -61,7 +76,7 @@ struct StandaloneConfig {
  */
 struct LoggingConfig {
     std::string level = "INFO";
-    std::string dir = "./logs";
+    std::string dir = kDefaultLoggingDir;
 };
 
 /**

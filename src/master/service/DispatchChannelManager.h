@@ -14,12 +14,14 @@
 
 #include <brpc/channel.h>
 
+#include "config/AppConfig.h"
+
 namespace dcp {
 
 struct DispatchChannelOptions {
-    int connectTimeoutMs = 3000;
-    int timeoutMs = 120000;
-    int maxRetry = 3;
+    int connectTimeoutMs = kDefaultConnectTimeoutMs;
+    int timeoutMs = kDefaultChannelTimeoutMs;
+    int maxRetry = kDefaultChannelMaxRetry;
 };
 
 class DispatchChannelManager {

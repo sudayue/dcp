@@ -64,8 +64,7 @@ constexpr int kPluginSdkVersionMinor = 0;
 /** 插件默认超时（毫秒） */
 constexpr int64_t kDefaultPluginTimeoutMs = 120000;
 
-/** Master 默认最大已完成任务数（与 AppConfig.h / MasterServiceImpl.cpp 保持一致） */
-constexpr int kDefaultMaxCompletedJobs = 100;
+// kDefaultMaxCompletedJobs 定义在 config/AppConfig.h
 
 // ===== 安装路径常量（由安装结构固定，唯一定义点） =====
 

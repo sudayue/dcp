@@ -19,6 +19,7 @@
 #include <unordered_map>
 
 #include "bthread/bthread.h"
+#include "config/AppConfig.h"
 #include "JobModel.h"
 #include "plugin_runtime.pb.h"
 #include "scheduler.pb.h"
@@ -86,7 +87,7 @@ private:
     // Job 存储
     mutable bthread_rwlock_t m_jobRwMutex;
     std::unordered_map<std::string, JobRecord> m_jobMap;
-    size_t m_maxCompletedJobs = 100;
+    size_t m_maxCompletedJobs = kDefaultMaxCompletedJobs;
     std::deque<std::string> m_completedJobIds;
 
     // 同步作业完成回调

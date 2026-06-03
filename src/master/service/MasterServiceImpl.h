@@ -42,10 +42,10 @@ enum class RunMode {
  */
 struct MasterInitConfig {
     std::string workersList = kWorkersListPath;
-    ChannelConfig channel;          // connectTimeoutMs=3000, timeoutMs=120000, maxRetry=3
-    int calculateTimeoutMs = 120000;
-    int maxCompletedJobs = 100;
-    int64_t jobTtlMs = 10 * 60 * 1000;  ///< 已完成作业 TTL（默认 10 分钟，0=禁用）
+    ChannelConfig channel;
+    int calculateTimeoutMs = kDefaultCalculateTimeoutMs;
+    int maxCompletedJobs = kDefaultMaxCompletedJobs;
+    int64_t jobTtlMs = kDefaultJobTtlMs;
 };
 
 class MasterServiceImpl : public dcp::v1::MasterHttpService {
@@ -254,7 +254,7 @@ private:
     std::unique_ptr<JobDispatcher> m_jobDispatcher;
     std::unique_ptr<DispatchChannelManager> m_channelManager;
     RunMode m_runMode = RunMode::kDistributed;
-    int m_calculateTimeoutMs = 120000;  ///< 同步计算超时（毫秒）
+    int m_calculateTimeoutMs = kDefaultCalculateTimeoutMs;
 
     // 插件管理
     PluginRuntime* m_pluginRuntime = nullptr;
