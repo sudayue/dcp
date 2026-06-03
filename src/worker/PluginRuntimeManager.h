@@ -42,12 +42,25 @@ public:
      */
     void SetPluginHostPath(const std::string& path);
 
+    /// 扫描 pluginRootDir，启动各插件子进程并完成 Handshake
     bool LoadFromDirectory(const std::string& pluginRootDir) override;
+
+    /// 停止所有插件子进程并释放资源
     void StopAll() override;
+
+    /// 检查是否有插件支持指定算法
     bool HasAlgorithm(const std::string& algorithm) const override;
+
+    /// 返回所有已注册算法名列表（缓存副本）
     std::vector<std::string> ListAlgorithms() const override;
+
+    /// 动态加载单个插件目录（启动子进程 + Handshake）
     bool LoadPlugin(const std::string& pluginDir, PluginInfo* info = nullptr) override;
+
+    /// 动态卸载指定 pluginId 的插件并停止其子进程
     bool UnloadPlugin(const std::string& pluginId) override;
+
+    /// 列出所有已加载插件的运行时信息
     std::vector<PluginInfo> ListLoadedPlugins() const override;
     /**
      * @brief 执行算法计算，先 EnsureRuntimeHealthy；brpc Execute 失败时尝试 RestartRuntime 后重试

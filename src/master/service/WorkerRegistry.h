@@ -24,15 +24,20 @@ public:
     explicit WorkerRegistry(const std::string& workerListPath);
     ~WorkerRegistry();
 
+    /// 注册 Worker 到 workers.list 文件和内存索引
     bool Register(const std::string& endpoint,
                   const std::vector<std::string>& algorithms);
 
+    /// 从 workers.list 文件和内存索引中注销 Worker
     bool Unregister(const std::string& endpoint);
 
+    /// 检查是否有 Worker 支持指定算法
     bool HasAlgorithm(const std::string& algorithm) const;
 
+    /// 列出所有算法及其支持的 Worker 数量
     std::vector<std::pair<std::string, int>> ListAlgorithms() const;
 
+    /// 获取已注册 Worker 总数
     size_t GetWorkerCount() const;
 
     /**

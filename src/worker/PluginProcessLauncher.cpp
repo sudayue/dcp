@@ -95,6 +95,7 @@ bool WaitForStartupMessage(int fd,
 
 }  // namespace
 
+/// 启动插件子进程，通过管道等待 startup 消息获取 endpoint
 LaunchResult Launch(const LaunchOptions& options) {
     LaunchResult result;
 
@@ -159,6 +160,7 @@ LaunchResult Launch(const LaunchOptions& options) {
     return result;
 }
 
+/// 优雅终止插件进程：SIGTERM → 等待 → SIGKILL
 void Terminate(pid_t pid, int graceTimeoutMs) {
     if (pid <= 0) {
         return;
@@ -184,6 +186,7 @@ void Terminate(pid_t pid, int graceTimeoutMs) {
     waitpid(pid, nullptr, 0);
 }
 
+/// 非阻塞检查插件进程是否存活
 bool IsAlive(pid_t pid, int* status) {
     if (pid <= 0) {
         return false;

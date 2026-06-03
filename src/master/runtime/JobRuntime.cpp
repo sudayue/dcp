@@ -24,6 +24,7 @@ std::string GenerateUuid() {
     return dcp::generate_uuid_v4();
 }
 
+/// 根据作业状态返回进度百分比（完成态 100，运行态 50）
 double ProgressForState(JobState state) {
     switch (state) {
         case JobState::kSuccess:

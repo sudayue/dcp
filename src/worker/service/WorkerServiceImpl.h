@@ -76,16 +76,19 @@ public:
 
     // ========== 插件管理 ==========
 
+    /// RPC 动态加载插件（Worker → PluginRuntime）
     void LoadPlugin(google::protobuf::RpcController* controller,
                     const dcp::v1::LoadPluginRequest* request,
                     dcp::v1::LoadPluginResponse* response,
                     google::protobuf::Closure* done) override;
 
+    /// RPC 动态卸载插件
     void UnloadPlugin(google::protobuf::RpcController* controller,
                       const dcp::v1::UnloadPluginRequest* request,
                       dcp::v1::UnloadPluginResponse* response,
                       google::protobuf::Closure* done) override;
 
+    /// RPC 列出已加载插件
     void ListPlugins(google::protobuf::RpcController* controller,
                      const dcp::v1::ListPluginsRequest* request,
                      dcp::v1::ListPluginsResponse* response,

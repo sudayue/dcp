@@ -34,6 +34,7 @@ enum class ErrorCode {
     kTimeout = 2003,         ///< 超时
 };
 
+/// 将 JobState 枚举转换为可读字符串
 inline const char* JobStateToString(JobState state) {
     switch (state) {
         case JobState::kRunning: return "RUNNING";

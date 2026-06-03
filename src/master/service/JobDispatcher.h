@@ -36,7 +36,10 @@ public:
     JobDispatcher(const JobDispatcher&) = delete;
     JobDispatcher& operator=(const JobDispatcher&) = delete;
 
+    /// 设置作业执行器（Local 或 RPC）
     void SetExecutor(std::unique_ptr<JobExecutor> executor);
+
+    /// 获取当前执行器（供测试用）
     JobExecutor* GetExecutor() const { return m_executor.get(); }
 
     /**

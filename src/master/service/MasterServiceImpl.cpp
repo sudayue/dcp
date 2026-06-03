@@ -40,6 +40,7 @@ const char* kRestfulMapping =
 
 namespace {
 
+/// 将内部 ErrorCode 映射为 HTTP 状态码
 int ErrorCodeToHttpStatus(int code)
 {
     switch (static_cast<ErrorCode>(code)) {

@@ -12,6 +12,7 @@
 
 namespace dcp {
 
+/// 分配一个可用的回环端口（bind port 0 后读取实际端口号）
 int AllocateLoopbackPort() {
     const int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {

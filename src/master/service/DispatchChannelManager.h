@@ -18,12 +18,18 @@
 
 namespace dcp {
 
+/// Channel 连接配置选项
 struct DispatchChannelOptions {
     int connectTimeoutMs = kDefaultConnectTimeoutMs;
     int timeoutMs = kDefaultChannelTimeoutMs;
     int maxRetry = kDefaultChannelMaxRetry;
 };
 
+/**
+ * @brief 作业分发 Channel 管理器
+ *
+ * 管理基于 workers.list 命名服务的 dispatch Channel。
+ */
 class DispatchChannelManager {
 public:
     explicit DispatchChannelManager(const DispatchChannelOptions& channelOpts);
@@ -33,6 +39,7 @@ public:
     DispatchChannelManager(const DispatchChannelManager&) = delete;
     DispatchChannelManager& operator=(const DispatchChannelManager&) = delete;
 
+    /// 初始化默认 dispatch Channel（基于 workers.list 文件命名服务）
     bool InitDefaultChannel(const std::string& workerFile,
                             const std::string& loadBalancer = "rr");
 

@@ -15,6 +15,7 @@ namespace dcp {
 DispatchChannelManager::DispatchChannelManager(const DispatchChannelOptions& channelOpts)
     : m_channelOpts(channelOpts) {}
 
+/// 将 DispatchChannelOptions 转换为 brpc::ChannelOptions
 static void BuildChannelOptions(const DispatchChannelOptions& opts,
                                 brpc::ChannelOptions* out) {
     out->connection_type = brpc::CONNECTION_TYPE_POOLED;

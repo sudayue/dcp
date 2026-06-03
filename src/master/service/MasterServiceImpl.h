@@ -89,18 +89,21 @@ public:
 
     // ========== 作业管理（同时支持 HTTP 和 RPC）==========
 
+    /// HTTP/RPC 提交异步作业，返回 jobId
     void SubmitJob(
         google::protobuf::RpcController* controller,
         const dcp::v1::JobRequest* request,
         dcp::v1::JobResponse* response,
         google::protobuf::Closure* done) override;
 
+    /// HTTP/RPC 同步计算，阻塞等待结果返回
     void Calculate(
         google::protobuf::RpcController* controller,
         const dcp::v1::JobRequest* request,
         dcp::v1::JobResponse* response,
         google::protobuf::Closure* done) override;
 
+    /// HTTP/RPC 查询作业状态和结果
     void QueryJob(
         google::protobuf::RpcController* controller,
         const dcp::v1::QueryJobRequest* request,
@@ -109,18 +112,21 @@ public:
 
     // ========== Worker 管理（南向 RPC）==========
 
+    /// RPC Worker 注册（Worker → Master）
     void RegisterWorker(
         google::protobuf::RpcController* controller,
         const dcp::v1::RegisterWorkerRequest* request,
         dcp::v1::RegisterWorkerResponse* response,
         google::protobuf::Closure* done) override;
 
+    /// RPC Worker 注销（Worker → Master）
     void UnregisterWorker(
         google::protobuf::RpcController* controller,
         const dcp::v1::UnregisterWorkerRequest* request,
         dcp::v1::UnregisterWorkerResponse* response,
         google::protobuf::Closure* done) override;
 
+    /// RPC 列出所有已注册的算法
     void ListAlgorithms(
         google::protobuf::RpcController* controller,
         const dcp::v1::ListAlgorithmsRequest* request,
@@ -129,18 +135,21 @@ public:
 
     // ========== 插件管理（运行时动态加载/卸载）==========
 
+    /// RPC 动态加载插件
     void LoadPlugin(
         google::protobuf::RpcController* controller,
         const dcp::v1::LoadPluginRequest* request,
         dcp::v1::LoadPluginResponse* response,
         google::protobuf::Closure* done) override;
 
+    /// RPC 动态卸载插件
     void UnloadPlugin(
         google::protobuf::RpcController* controller,
         const dcp::v1::UnloadPluginRequest* request,
         dcp::v1::UnloadPluginResponse* response,
         google::protobuf::Closure* done) override;
 
+    /// RPC 列出已加载插件
     void ListPlugins(
         google::protobuf::RpcController* controller,
         const dcp::v1::ListPluginsRequest* request,
@@ -149,12 +158,15 @@ public:
 
     // ========== Worker 注册/注销（供 RPC 处理器调用） ==========
 
+    /// 非 RPC 版 Worker 注册（WorkerSchedulerClient 直接调用）
     void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
                         dcp::v1::RegisterWorkerResponse* response);
 
+    /// 非 RPC 版 Worker 注销
     void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
                           dcp::v1::UnregisterWorkerResponse* response);
 
+    /// 非 RPC 版提交作业（供 Worker 回调或 Standalone 内部调用）
     void SubmitJob(const std::string& algorithm,
                    const std::string& inputPayload,
                    dcp::v1::JobResponse* response);

@@ -33,16 +33,19 @@ public:
                       const PluginManifest& manifest);
     ~PluginHostService() override = default;
 
+    /// 握手：返回 pluginId、版本、算法列表
     void Handshake(google::protobuf::RpcController* controller,
                    const dcp::plugin::v1::PluginHandshakeRequest* request,
                    dcp::plugin::v1::PluginHandshakeResponse* response,
                    google::protobuf::Closure* done) override;
 
+    /// 执行算法：protobuf → IPlugin::Execute → protobuf
     void Execute(google::protobuf::RpcController* controller,
                  const dcp::plugin::v1::PluginExecuteRequest* request,
                  dcp::plugin::v1::PluginExecuteResponse* response,
                  google::protobuf::Closure* done) override;
 
+    /// 健康检查：调用 IPlugin::IsHealthy
     void HealthCheck(google::protobuf::RpcController* controller,
                      const dcp::plugin::v1::PluginHealthCheckRequest* request,
                      dcp::plugin::v1::PluginHealthCheckResponse* response,

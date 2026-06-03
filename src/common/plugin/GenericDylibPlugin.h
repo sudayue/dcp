@@ -31,17 +31,29 @@
 
 namespace dcp {
 
+/**
+ * @brief 通用动态库插件实现
+ *
+ * 零代码适配：读取 model_info.json 自描述，dlopen 算法 .so，通过统一签名调用。
+ */
 class GenericDylibPlugin : public IPlugin {
 public:
     /**
+     * @brief 构造函数，解析 model_info.json 填充 manifest
      * @param pluginBaseDir 插件包根目录（model_info.json 所在目录）
      */
     explicit GenericDylibPlugin(const std::string& pluginBaseDir);
     ~GenericDylibPlugin() override;
 
     const PluginManifest& GetManifest() const override;
+
+    /// dlopen 算法 .so 并 dlsym 入口函数
     int Initialize() override;
+
+    /// 调用算法入口函数执行计算
     int Execute(const ExecutionContext& ctx, ExecutionResult* result) override;
+
+    /// 检查 .so 句柄和函数指针是否有效
     bool IsHealthy() const override;
 
 private:
