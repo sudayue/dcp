@@ -182,16 +182,6 @@ std::string FindModelJson(const std::string& dir)
 
 }  // namespace
 
-std::string DeriveAlgorithmFromFunction(const std::string& func, const std::string& pluginId)
-{
-    auto pos = func.rfind('_');
-    std::string suffix = (pos != std::string::npos) ? func.substr(pos + 1) : func;
-    for (auto& c : suffix) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return pluginId + "-" + suffix;
-}
-
 PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath)
 {
     PluginExtractResult result;

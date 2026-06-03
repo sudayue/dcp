@@ -8,6 +8,7 @@
 #ifndef DCP_COMMON_PLUGIN_PLUGIN_UTILS_H
 #define DCP_COMMON_PLUGIN_PLUGIN_UTILS_H
 
+#include <cctype>
 #include <string>
 #include <vector>
 
@@ -49,8 +50,18 @@ std::string DerivePluginId(const std::string& name);
  * @param func function 名（来自 model_info.json 的 function 数组）
  * @param pluginId 插件 ID
  * @return 算法名
+ *
+ * @note inline 实现，避免 GenericDylibPlugin（共享库）产生对 dcp_common 静态库的符号依赖
  */
-std::string DeriveAlgorithmFromFunction(const std::string& func, const std::string& pluginId);
+inline std::string DeriveAlgorithmFromFunction(const std::string& func, const std::string& pluginId)
+{
+    auto pos = func.rfind('_');
+    std::string suffix = (pos != std::string::npos) ? func.substr(pos + 1) : func;
+    for (auto& c : suffix) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return pluginId + "-" + suffix;
+}
 
 /**
  * @brief 扫描 ./plugin_zips 下的 .zip 文件，解压到 ./plugins
