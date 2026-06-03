@@ -37,7 +37,7 @@ COPY . .
 RUN ./bin/build.sh prod
 
 # 打包运行时文件到 /opt/dcp
-RUN mkdir -p /opt/dcp/bin /opt/dcp/lib /opt/dcp/conf /opt/dcp/plugins /opt/dcp/logs && \
+RUN mkdir -p /opt/dcp/bin /opt/dcp/lib /opt/dcp/conf /opt/dcp/plugins /opt/dcp/plugin_zips /opt/dcp/logs && \
     echo "--- 主程序 ---" && \
     cp build/release/src/standalone/dcp_standalone /opt/dcp/bin/ && \
     strip /opt/dcp/bin/dcp_standalone && \
@@ -94,6 +94,10 @@ COPY --from=builder /opt/dcp /opt/dcp
 
 # 复制 CA 证书（替代 apt 安装 ca-certificates）
 COPY --from=builder /etc/ssl/certs /etc/ssl/certs
+
+# 复制 unzip + 依赖（ZIP 插件解压需要，避免 apt）
+COPY --from=builder /usr/bin/unzip /usr/bin/unzip
+COPY --from=builder /lib/x86_64-linux-gnu/libbz2.so.1.0 /lib/x86_64-linux-gnu/libbz2.so.1.0
 
 # 设置库搜索路径
 ENV LD_LIBRARY_PATH=/opt/dcp/lib

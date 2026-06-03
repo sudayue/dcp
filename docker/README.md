@@ -11,10 +11,11 @@
 # 2. 构建 DCP 镜像
 ./docker/build.sh
 
-# 3. 运行
-./docker/install.sh --from-image dcp-standalone:latest --start
+# 3. 运行（需 sudo 创建目录和软链）
+sudo ./docker/install.sh --from-image dcp-standalone:latest --start
 
 # 4. 验证
+dcp-ctl status
 curl http://localhost:8710/status
 ```
 
@@ -80,9 +81,21 @@ curl http://localhost:8710/status
 ## install.sh — 安装部署
 
 ```bash
+# 从分发包安装
 ./docker/install.sh dist/dcp-standalone-docker-1.0.0-amd64.tar.gz --start
+
+# 从本地镜像安装（默认 /opt/dcp）
 ./docker/install.sh --from-image dcp-standalone:latest --port 8080 --start
+
+# 自定义安装目录
+./docker/install.sh --from-image dcp-standalone:latest --prefix /srv/dcp --start
 ```
+
+install.sh 自动完成：
+- 创建宿主机目录 `{bin,conf,plugins,plugin_zips,logs}`
+- 复制默认配置文件
+- 生成 `dcp-ctl` 运维脚本并软链到 `/usr/local/bin/dcp-ctl`
+- 启动容器
 
 ---
 
@@ -176,9 +189,33 @@ bin/build.sh clean      # 清理
 │   ├── libprotobuf.so.32
 │   ├── libyaml-cpp.so.0.8
 │   └── libdcp_generic_plugin.so
-├── conf/dcp.yaml
-├── plugins/<name>/
-└── logs/
+├── conf/dcp.yaml           # 默认配置（可被宿主机挂载覆盖）
+├── plugins/                # 默认插件（可被宿主机挂载覆盖）
+├── plugin_zips/            # ZIP 插件包目录
+└── logs/                   # 日志（VOLUME）
+```
+
+### 运行时挂载
+
+| 宿主机 | 容器内 | 权限 |
+|--------|--------|------|
+| `<PREFIX>/conf/dcp.yaml` | `/opt/dcp/conf/dcp.yaml` | `ro` |
+| `<PREFIX>/plugins` | `/opt/dcp/plugins` | `rw` |
+| `<PREFIX>/plugin_zips` | `/opt/dcp/plugin_zips` | `rw` |
+| `<PREFIX>/logs` | `/opt/dcp/logs` | `rw` |
+| `/etc/localtime` | `/etc/localtime` | `ro` |
+
+### 运维命令
+
+安装后通过 `dcp-ctl`（自动软链到 `/usr/local/bin/`）管理：
+
+```bash
+dcp-ctl start           # 启动
+dcp-ctl stop            # 停止
+dcp-ctl restart         # 重启
+dcp-ctl status          # 健康检查
+dcp-ctl logs -f         # 实时日志
+dcp-ctl uninstall       # 卸载（保留数据）
 ```
 
 ---

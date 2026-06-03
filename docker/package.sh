@@ -103,9 +103,7 @@ echo "  镜像已导出: dcp-standalone.tar.gz ($(du -h "${STAGE_PKG}/dcp-standa
 
 echo "--- 复制部署文件 ---"
 cp "${PROJECT_DIR}/docker/docker-compose.standalone.yml" "${STAGE_PKG}/"
-cp "${PROJECT_DIR}/docker/README.md" "${STAGE_PKG}/DEPLOY.md"
 echo "  docker-compose.standalone.yml"
-echo "  DEPLOY.md"
 
 if [[ "${WITH_CONFIG}" == "true" ]]; then
     cp "${PROJECT_DIR}/config/dcp.yaml" "${STAGE_PKG}/dcp.yaml"

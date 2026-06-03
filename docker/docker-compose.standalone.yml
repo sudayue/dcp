@@ -18,10 +18,14 @@ services:
     volumes:
       # 配置文件（只读挂载）
       - ./config/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro
-      # 插件目录（只读挂载，若不需外部插件可注释此行）
-      - ./plugins:/opt/dcp/plugins:ro
+      # 插件目录（读写挂载，支持 ZIP 自动解压和热加载）
+      - ./plugins:/opt/dcp/plugins:rw
+      # ZIP 插件包目录（读写挂载，inotify 监控自动加载）
+      - ./plugin_zips:/opt/dcp/plugin_zips:rw
       # 日志持久化
       - dcp-logs:/opt/dcp/logs
+      # 时区（使用宿主机时区）
+      - /etc/localtime:/etc/localtime:ro
     # 可选：覆盖默认命令参数
     # command: ["--config=/opt/dcp/conf/dcp.yaml"]
     restart: unless-stopped
