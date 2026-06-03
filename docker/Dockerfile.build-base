@@ -28,6 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgflags-dev \
     libleveldb-dev \
     libsnappy-dev \
+    unzip \
     && rm -rf /var/lib/apt/lists/*
 
 # ---- OpenSSL 3.0.13（Ubuntu 20.04 系统仅提供 1.1.1，需从源码编译）----

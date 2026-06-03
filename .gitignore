@@ -52,3 +52,6 @@ rpc_data/
 /dist/
 /test_reports/
 /.runtime/
+
+# Docker 构建基础镜像（build_base_image.sh 生成，约 300MB，不提交）
+docker/dcp-build-base-20.04-*.tar.gz
