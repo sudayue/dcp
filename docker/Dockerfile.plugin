@@ -59,8 +59,11 @@ RUN mkdir -p /opt/dcp/bin /opt/dcp/lib && \
     cp -vL /usr/local/lib/libbrpc.so /opt/dcp/lib/ && \
     cp -vL /usr/local/lib/libyaml-cpp.so.0.8 /opt/dcp/lib/ && \
     cp build/release/bin/dcp_PluginHost /opt/dcp/bin/ && \
+    if [ -f build/release/lib/libdcp_generic_plugin.so ]; then \
+      cp build/release/lib/libdcp_generic_plugin.so /opt/dcp/lib/; \
+    fi && \
+    mkdir -p /opt/dcp/plugins/built && \
     if [ -d build/release/plugins ]; then \
-      mkdir -p /opt/dcp/plugins/built && \
       cp -r build/release/plugins/* /opt/dcp/plugins/built/; \
     fi && \
     echo "=== Stage 1 产物 ===" && find /opt/dcp -type f | sort
@@ -97,12 +100,17 @@ RUN mkdir -p /opt/dcp/plugins/model && \
     unzip -o /tmp/plugin.zip -d /opt/dcp/plugins/model && \
     rm /tmp/plugin.zip && \
     /opt/dcp/bin/dcp-prepare-model /opt/dcp/plugins/model 2>/dev/null || true && \
-    # 用 Stage 1 编译的 .so 覆盖 ZIP 中的（确保 ABI 兼容 ubuntu:20.04） \
+    # 用 Stage 1 编译产物覆盖 ZIP 中的（确保 ABI 兼容 ubuntu:20.04）
     for built_so in /opt/dcp/plugins/built/*/lib/*.so /opt/dcp/plugins/built/*/*.so; do \
       if [ -f "${built_so}" ]; then \
         cp -f "${built_so}" /opt/dcp/plugins/model/lib/ 2>/dev/null || true; \
       fi; \
-    done && \
+    done; \
+    for info_file in /opt/dcp/plugins/built/*/plugin_info.txt; do \
+      if [ -f "${info_file}" ]; then \
+        cp -f "${info_file}" /opt/dcp/plugins/model/ 2>/dev/null || true; \
+      fi; \
+    done; \
     rm -rf /opt/dcp/plugins/built
 
 EXPOSE ${PLUGIN_PORT}

@@ -107,13 +107,20 @@ for ZIP_FILE in "${ZIP_DIR}"/*.zip "${ZIP_DIR}"/*.ZIP; do
     mkdir -p "${PROJECT_DIR}/.tmp"
     cp "${ZIP_FILE}" "${PROJECT_DIR}/.tmp/${MODEL_ID}.zip"
 
-    # 构建 Docker 镜像（多阶段构建，Stage 1 编译 dcp_PluginHost + 插件 .so）
+    # 检测插件是否有源码（有 CMakeLists.txt 则从源码编译，否则仅用 ZIP 中 .so）
+    if [ -f "${PROJECT_DIR}/plugins/${ZIP_NAME}/CMakeLists.txt" ]; then
+        PLUGIN_SRC_ARG="--build-arg PLUGIN_DIRECTORIES=plugins/${ZIP_NAME}"
+    else
+        PLUGIN_SRC_ARG=""
+    fi
+
+    # 构建 Docker 镜像（多阶段构建，Stage 1 编译 dcp_PluginHost，可选编译插件 .so）
     docker build \
         -f "${SCRIPT_DIR}/../Dockerfile.plugin" \
         --build-arg "BUILD_BASE=dcp-build-base:20.04-${ARCH}" \
         --build-arg "ZIP_FILE=.tmp/${MODEL_ID}.zip" \
         --build-arg "PLUGIN_PORT=${PORT}" \
-        --build-arg "PLUGIN_DIRECTORIES=plugins/${ZIP_NAME}" \
+        ${PLUGIN_SRC_ARG} \
         -t "${IMAGE}" \
         "${PROJECT_DIR}" 2>&1
 
