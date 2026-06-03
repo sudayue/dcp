@@ -22,7 +22,6 @@
 
 #include "executor/RpcJobExecutor.h"
 #include "JobModel.h"
-#include "plugin/PluginUtils.h"
 #include "utils/log.h"
 #include "Metrics.h"
 #include "plugin_runtime.pb.h"
@@ -33,10 +32,7 @@ const char* kRestfulMapping =
     "/api/v1/jobs/calculate => Calculate, "
     "/api/v1/jobs/submit => SubmitJob, "
     "/api/v1/jobs/status => QueryJob, "
-    "/api/v1/algorithms => ListAlgorithms, "
-    "/api/v1/plugins/load => LoadPlugin, "
-    "/api/v1/plugins/unload => UnloadPlugin, "
-    "/api/v1/plugins => ListPlugins";
+    "/api/v1/algorithms => ListAlgorithms";
 
 namespace {
 
@@ -507,127 +503,6 @@ void MasterServiceImpl::ListAlgorithms(google::protobuf::RpcController* controll
             info->set_worker_count(pair.second);
         }
     }
-}
-
-// ========== 插件管理 ==========
-
-void MasterServiceImpl::LoadPlugin(google::protobuf::RpcController* controller,
-                                   const dcp::v1::LoadPluginRequest* request, dcp::v1::LoadPluginResponse* response,
-                                   google::protobuf::Closure* done)
-{
-    brpc::ClosureGuard doneGuard(done);
-    brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
-
-    const std::string& zipPath = request->plugin_zip_path();
-    if (zipPath.empty()) {
-        WriteErrorResponse(response, cntl, ErrorCode::kInvalidArgument, "plugin_zip_path is required");
-        return;
-    }
-
-    // 解压并准备插件目录
-    auto extractResult = ExtractAndPreparePlugin(zipPath);
-    if (!extractResult.ok) {
-        WriteErrorResponse(response, cntl, ErrorCode::kInvalidArgument, extractResult.error);
-        return;
-    }
-
-    // 加载插件
-    if (m_runMode == RunMode::kStandalone && m_pluginRuntime != nullptr) {
-        PluginInfo loadedInfo;
-        if (!m_pluginRuntime->LoadPlugin(extractResult.extractedDir, &loadedInfo)) {
-            WriteErrorResponse(response, cntl, ErrorCode::kConflict,
-                               "failed to load plugin (already loaded or incompatible)");
-            return;
-        }
-        response->set_plugin_id(loadedInfo.pluginId);
-        for (const auto& algo : loadedInfo.algorithms) {
-            response->add_algorithms(algo);
-        }
-    } else {
-        // TODO(分布式插件加载):
-        //   当前仅支持 Standalone 模式。分布式模式下 Master 与 Worker 不在同一台机器，
-        //   需要以下改动才能支持运行时插件分发（后续迭代）：
-        //
-        //   1. scheduler.proto — LoadPluginRequest 新增 bytes plugin_zip_data 字段
-        //      Master 接收客户端上传后，通过 RPC 广播 zip 原始字节到各 Worker
-        //
-        //   2. Master — BroadcastLoadPluginToWorkers():
-        //      遍历 WorkerRegistry::GetWorkerEndpoints() 所有在线 Worker，
-        //      逐个发送 LoadPlugin RPC（超时 30s），携带 plugin_zip_data
-        //
-        //   3. Worker — WorkerServiceImpl::LoadPlugin() 扩展:
-        //      接收 plugin_zip_data → 写临时文件(mkstemp) →
-        //      ExtractAndPreparePlugin() 解压到本地 plugin_dir →
-        //      PluginRuntimeManager::LoadPlugin() → posix_spawn + Handshake
-        //      成功后触发 m_onPluginsChanged → RegisterWorker 重注册
-        //
-        //   4. UnloadPlugin 同理：Master 广播 UnloadPlugin RPC 到所有 Worker，
-        //      Worker 端 PluginRuntimeManager::UnloadPlugin() 停止进程并清理索引
-        //
-        //   5. 新增 Worker 加入时，Master 需检查其算法列表是否与已有插件一致，
-        //      缺失则主动下发（后续迭代）
-        //
-        //   6. Worker 端同样支持 --plugin_zip_dir 启动扫描（与 Standalone 一致，已实现）
-        WriteErrorResponse(response, cntl, ErrorCode::kInternal, "distributed plugin loading not yet implemented");
-        return;
-    }
-    WriteResponse(response, ErrorCode::kOk, "ok");
-}
-
-void MasterServiceImpl::UnloadPlugin(google::protobuf::RpcController* controller,
-                                     const dcp::v1::UnloadPluginRequest* request,
-                                     dcp::v1::UnloadPluginResponse* response, google::protobuf::Closure* done)
-{
-    brpc::ClosureGuard doneGuard(done);
-    brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
-
-    const std::string& pluginId = request->plugin_id();
-    if (pluginId.empty()) {
-        WriteErrorResponse(response, cntl, ErrorCode::kInvalidArgument, "plugin_id is required");
-        return;
-    }
-
-    if (m_runMode == RunMode::kStandalone && m_pluginRuntime != nullptr) {
-        if (!m_pluginRuntime->UnloadPlugin(pluginId)) {
-            WriteErrorResponse(response, cntl, ErrorCode::kNotFound, "plugin not found: " + pluginId);
-            return;
-        }
-    } else {
-        // TODO(分布式插件卸载):
-        //   与 LoadPlugin 同理。Master 需 BroadcastUnloadPluginToWorkers():
-        //   遍历 WorkerRegistry::GetWorkerEndpoints() 所有在线 Worker，
-        //   逐个发送 UnloadPlugin RPC，Worker 端 PluginRuntimeManager::UnloadPlugin()
-        //   停止进程 → 清理 m_algorithmIndex → 触发 m_onPluginsChanged 重注册
-        WriteErrorResponse(response, cntl, ErrorCode::kInternal, "distributed plugin unloading not yet implemented");
-        return;
-    }
-
-    WriteResponse(response, ErrorCode::kOk, "ok");
-}
-
-void MasterServiceImpl::ListPlugins(google::protobuf::RpcController* controller,
-                                    const dcp::v1::ListPluginsRequest* /*request*/,
-                                    dcp::v1::ListPluginsResponse* response, google::protobuf::Closure* done)
-{
-    (void)controller;
-    brpc::ClosureGuard doneGuard(done);
-
-    response->set_code(0);
-    response->set_message("ok");
-
-    if (m_runMode == RunMode::kStandalone && m_pluginRuntime != nullptr) {
-        auto pluginInfos = m_pluginRuntime->ListLoadedPlugins();
-        for (const auto& info : pluginInfos) {
-            auto* pbInfo = response->add_plugins();
-            pbInfo->set_plugin_id(info.pluginId);
-            pbInfo->set_plugin_version(info.pluginVersion);
-            pbInfo->set_display_name(info.displayName);
-            for (const auto& algo : info.algorithms) {
-                pbInfo->add_algorithms(algo);
-            }
-        }
-    }
-    // 分布式模式：通过 WorkerRegistry 已有算法列表，暂不额外查询
 }
 
 // ==================== 启动时健康检查清理 ====================

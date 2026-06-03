@@ -32,6 +32,7 @@ endmacro()
 dcp_compile_proto(scheduler "${CMAKE_CURRENT_SOURCE_DIR}/proto/scheduler.proto")
 dcp_compile_proto(plugin_runtime "${CMAKE_CURRENT_SOURCE_DIR}/proto/plugin_runtime.proto")
 dcp_compile_proto(MasterHttp "${CMAKE_CURRENT_SOURCE_DIR}/proto/MasterHttp.proto")
+dcp_compile_proto(plugin_registry "${CMAKE_CURRENT_SOURCE_DIR}/proto/plugin_registry.proto")
 # ========== 构建静态库 ==========
 
 add_library(dcp_common STATIC
@@ -47,6 +48,7 @@ add_library(dcp_common STATIC
     ${DCP_scheduler_PROTO_SRCS}
     ${DCP_plugin_runtime_PROTO_SRCS}
     ${DCP_MasterHttp_PROTO_SRCS}
+    ${DCP_plugin_registry_PROTO_SRCS}
 )
 
 # include 路径说明：

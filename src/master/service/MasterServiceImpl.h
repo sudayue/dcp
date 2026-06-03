@@ -17,7 +17,6 @@
 #include "config/AppConfig.h"
 #include "MasterHttp.pb.h"
 #include "plugin/PluginConstants.h"
-#include "plugin/PluginRuntime.h"
 #include "runtime/JobRuntime.h"
 #include "scheduler.pb.h"
 #include "service/DispatchChannelManager.h"
@@ -54,9 +53,6 @@ public:
     ~MasterServiceImpl();
 
     void SetExecutor(std::unique_ptr<JobExecutor> executor);
-
-    /// 设置插件运行时（用于运行时插件管理）
-    void SetPluginRuntime(PluginRuntime* runtime) { m_pluginRuntime = runtime; }
 
     /**
      * @brief 设置已完成作业最大缓存数
@@ -131,29 +127,6 @@ public:
         google::protobuf::RpcController* controller,
         const dcp::v1::ListAlgorithmsRequest* request,
         dcp::v1::ListAlgorithmsResponse* response,
-        google::protobuf::Closure* done) override;
-
-    // ========== 插件管理（运行时动态加载/卸载）==========
-
-    /// RPC 动态加载插件
-    void LoadPlugin(
-        google::protobuf::RpcController* controller,
-        const dcp::v1::LoadPluginRequest* request,
-        dcp::v1::LoadPluginResponse* response,
-        google::protobuf::Closure* done) override;
-
-    /// RPC 动态卸载插件
-    void UnloadPlugin(
-        google::protobuf::RpcController* controller,
-        const dcp::v1::UnloadPluginRequest* request,
-        dcp::v1::UnloadPluginResponse* response,
-        google::protobuf::Closure* done) override;
-
-    /// RPC 列出已加载插件
-    void ListPlugins(
-        google::protobuf::RpcController* controller,
-        const dcp::v1::ListPluginsRequest* request,
-        dcp::v1::ListPluginsResponse* response,
         google::protobuf::Closure* done) override;
 
     // ========== Worker 注册/注销（供 RPC 处理器调用） ==========
@@ -267,9 +240,6 @@ private:
     std::unique_ptr<DispatchChannelManager> m_channelManager;
     RunMode m_runMode = RunMode::kDistributed;
     int m_calculateTimeoutMs = kDefaultCalculateTimeoutMs;
-
-    // 插件管理
-    PluginRuntime* m_pluginRuntime = nullptr;
 };
 
 }  // namespace dcp

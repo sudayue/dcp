@@ -1,0 +1,49 @@
+# =============================================================================
+# DCP Plugin Container Dockerfile（ZIP → 镜像）
+# =============================================================================
+# 从 ZIP 插件包生成独立容器镜像。ZIP 需包含 model_info.json + 算法 .so。
+#
+# 前置条件：
+#   1. 先执行 ./bin/build.sh release 构建 DCP
+#   2. ZIP 文件位于 ./plugin_zips/ 下
+#
+# 用法：
+#   docker build -f docker/Dockerfile.plugin \
+#     --build-arg ZIP_FILE=bellhop.zip \
+#     --build-arg PLUGIN_PORT=8721 \
+#     -t dcp-model-<model_id>:latest \
+#     .
+# =============================================================================
+
+FROM ubuntu:20.04
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates unzip libgflags2.2 libsnappy1v5 \
+    && rm -rf /var/lib/apt/lists/*
+
+# 构建参数
+ARG ZIP_FILE
+ARG PLUGIN_PORT=8721
+ENV DCP_PLUGIN_PORT=${PLUGIN_PORT}
+
+# Worker 端点（localhost — 与 Master/Worker 在同一宿主机）
+ENV WORKER_ENDPOINT=127.0.0.1:8711
+
+# DCP 运行时
+COPY build/release/bin/dcp_PluginHost /opt/dcp/bin/dcp_PluginHost
+COPY build/release/lib/ /opt/dcp/lib/
+COPY docker/plugin-entrypoint.sh /opt/dcp/bin/plugin-entrypoint.sh
+RUN chmod +x /opt/dcp/bin/plugin-entrypoint.sh
+
+ENV LD_LIBRARY_PATH=/opt/dcp/lib
+
+# 解压 ZIP 并准备插件目录
+COPY ${ZIP_FILE} /tmp/plugin.zip
+RUN mkdir -p /opt/dcp/plugins/model && \
+    unzip -o /tmp/plugin.zip -d /opt/dcp/plugins/model && \
+    rm /tmp/plugin.zip && \
+    /opt/dcp/bin/dcp-prepare-model /opt/dcp/plugins/model 2>/dev/null || true
+
+EXPOSE ${PLUGIN_PORT}
+
+ENTRYPOINT ["/opt/dcp/bin/plugin-entrypoint.sh"]

@@ -1,0 +1,106 @@
+/**
+ * @file ModelRegistry.cpp
+ * @brief Worker 侧模型路由表实现
+ */
+
+#include "ModelRegistry.h"
+
+#include "utils/log.h"
+
+namespace dcp {
+
+bool ModelRegistry::Register(const std::string& modelId, int port,
+                              const std::vector<std::string>& functions)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+
+    if (m_routes.count(modelId) > 0) {
+        WARNLOG("ModelRegistry: model_id '%s' already registered", modelId.c_str());
+        return false;
+    }
+
+    ModelRoute route;
+    route.modelId = modelId;
+    route.port = port;
+    route.functions = functions;
+
+    m_routes[modelId] = route;
+
+    for (const auto& func : functions) {
+        // function 冲突：后者覆盖前者（最后一个注册的生效）
+        if (m_funcToModel.count(func) > 0) {
+            WARNLOG("ModelRegistry: function '%s' remapped from '%s' to '%s'",
+                    func.c_str(), m_funcToModel[func].c_str(), modelId.c_str());
+        }
+        m_funcToModel[func] = modelId;
+    }
+
+    INFOLOG("ModelRegistry: registered model_id=%s port=%d functions=%zu",
+            modelId.c_str(), port, functions.size());
+    return true;
+}
+
+bool ModelRegistry::Unregister(const std::string& modelId)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+
+    auto it = m_routes.find(modelId);
+    if (it == m_routes.end()) {
+        WARNLOG("ModelRegistry: model_id '%s' not found for unregister", modelId.c_str());
+        return false;
+    }
+
+    // 清理 function 索引
+    for (const auto& func : it->second.functions) {
+        auto fit = m_funcToModel.find(func);
+        if (fit != m_funcToModel.end() && fit->second == modelId) {
+            m_funcToModel.erase(fit);
+        }
+    }
+
+    m_routes.erase(it);
+    INFOLOG("ModelRegistry: unregistered model_id=%s", modelId.c_str());
+    return true;
+}
+
+std::optional<int> ModelRegistry::FindPort(const std::string& modelId) const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+
+    auto it = m_routes.find(modelId);
+    if (it == m_routes.end()) {
+        return std::nullopt;
+    }
+    return it->second.port;
+}
+
+std::optional<std::string> ModelRegistry::FindModelByFunction(const std::string& function) const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+
+    auto it = m_funcToModel.find(function);
+    if (it == m_funcToModel.end()) {
+        return std::nullopt;
+    }
+    return it->second;
+}
+
+std::vector<ModelRoute> ModelRegistry::ListAll() const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+
+    std::vector<ModelRoute> result;
+    result.reserve(m_routes.size());
+    for (const auto& [id, route] : m_routes) {
+        result.push_back(route);
+    }
+    return result;
+}
+
+size_t ModelRegistry::Count() const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    return m_routes.size();
+}
+
+}  // namespace dcp

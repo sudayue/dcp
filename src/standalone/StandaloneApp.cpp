@@ -19,6 +19,9 @@
 #include "executor/LocalJobExecutor.h"
 #include "service/MasterServiceImpl.h"
 #include "utils/log.h"
+#include "PluginRegService.h"
+#include "WorkerComponent.h"
+#include "WorkerComponentExecutor.h"
 
 namespace dcp {
 
@@ -37,14 +40,13 @@ bool StandaloneApp::Start()
         return true;  // 幂等
     }
 
-    // 创建 dlopen 插件运行时
+    // 创建 dlopen 插件运行时（本地开发模式）
     m_runtime = std::make_unique<PluginRuntimeDylib>();
 
     // 扫描 ZIP 插件包，解压到 pluginDir（幂等：已解压则跳过）
     ExtractPluginZipsForStartup("Standalone");
 
     // 加载插件目录（非致命：目录不存在或为空时进程仍启动）
-    // 构建时配置的插件和运行时加载的插件统一在此目录下管理
     if (std::filesystem::exists(kPluginDir)) {
         m_runtime->LoadFromDirectory(kPluginDir);
     } else {
@@ -54,12 +56,12 @@ bool StandaloneApp::Start()
     // 创建 MasterServiceImpl
     m_masterService = std::make_unique<MasterServiceImpl>();
 
-    // 创建并注入本地执行器
-    auto executor = std::make_unique<LocalJobExecutor>(m_runtime.get());
-    m_masterService->SetExecutor(std::move(executor));
+    // 创建 WorkerComponent（接收容器插件注册 + 执行路由）
+    m_workerComponent = std::make_unique<WorkerComponent>();
 
-    // 设置插件管理相关（运行时加载的 zip 解压到 pluginDir 下）
-    m_masterService->SetPluginRuntime(m_runtime.get());
+    // 创建并注入执行器（WorkerComponent 路由，模型容器自注册后通过此路径执行）
+    auto executor = std::make_unique<WorkerComponentExecutor>(m_workerComponent.get());
+    m_masterService->SetExecutor(std::move(executor));
 
     // 初始化（本地模式下传空路径，不需要 workers.list）
     MasterInitConfig initCfg;
@@ -70,11 +72,17 @@ bool StandaloneApp::Start()
         return false;
     }
 
-    // 创建并启动 HTTP Server
+    // 创建并启动 brpc Server（同时注册 MasterHttpService + ModelRegistryService）
     m_server = std::make_unique<brpc::Server>();
 
     if (m_server->AddService(m_masterService.get(), brpc::SERVER_DOESNT_OWN_SERVICE, kRestfulMapping, true) != 0) {
-        ERRLOG("Standalone: failed to add service");
+        ERRLOG("Standalone: failed to add master service");
+        return false;
+    }
+
+    // 注册插件注册服务（插件容器启动后通过此服务注册到 Worker）
+    if (m_server->AddService(m_workerComponent->GetRegService(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+        ERRLOG("Standalone: failed to add plugin registration service");
         return false;
     }
 
@@ -117,7 +125,9 @@ bool StandaloneApp::Start()
 
     auto algorithms = m_runtime->ListAlgorithms();
     if (algorithms.empty()) {
-        INFOLOG("Standalone started on port %d, no plugins loaded (ready for runtime loading)", m_options.port);
+        INFOLOG("Standalone started on port %d (local dlopen mode), "
+                "worker reg service ready on same port, no local plugins loaded",
+                m_options.port);
     } else {
         std::ostringstream algStream;
         for (const auto& alg : algorithms) {
@@ -125,6 +135,7 @@ bool StandaloneApp::Start()
         }
         INFOLOG("Standalone started on port %d, Algorithms: %s", m_options.port, algStream.str().c_str());
     }
+    INFOLOG("Worker plugin reg service ready — containers can register via RegisterModel RPC");
 
     return true;
 }
@@ -152,11 +163,15 @@ void StandaloneApp::Stop()
         m_pluginWatcher->Stop();
         m_pluginWatcher.reset();
     }
-    // 步骤 3：销毁 MasterServiceImpl，等待所有进行中 bthread 结束
+    // 步骤 3：销毁 WorkerComponent（先于 MasterServiceImpl，因为 WorkerComponent 无跨组件依赖）
+    if (m_workerComponent) {
+        m_workerComponent.reset();
+    }
+    // 步骤 4：销毁 MasterServiceImpl，等待所有进行中 bthread 结束
     if (m_masterService) {
         m_masterService.reset();
     }
-    // 步骤 4：最后销毁 PluginRuntime（此时 bthread 已全部结束，无 use-after-free 风险）
+    // 步骤 5：最后销毁 PluginRuntime（此时 bthread 已全部结束，无 use-after-free 风险）
     if (m_runtime) {
         m_runtime->StopAll();
         m_runtime.reset();

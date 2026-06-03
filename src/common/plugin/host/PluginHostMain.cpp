@@ -3,34 +3,45 @@
  * @brief 通用插件宿主进程入口
  *
  * 用法：PluginHost <listen_endpoint> <startup_notify_fd> <manifest_path> <library>
+ *                  [<worker_endpoint> <model_info_path>]
  *
- * 位置参数（由 PluginProcessLauncher 传入）：
+ * 位置参数（由 PluginProcessLauncher 或 Docker entrypoint 传入）：
  *   argv[1] = listen_endpoint  监听地址（如 localhost:0 表示动态端口）
  *   argv[2] = startup_notify_fd 启动通知管道写端 fd（-1 表示不需要通知）
  *   argv[3] = manifest_path    plugin.yaml 所在目录
  *   argv[4] = library          插件 .so 路径
+ *   argv[5] = worker_endpoint  可选，Worker 注册端点（如 127.0.0.1:8711）
+ *   argv[6] = model_info_path  可选，model_info.json 路径（用于计算 model_id）
  *
  * 流程：
  * 1. 解析位置参数
  * 2. 从 manifest_path 加载 plugin.yaml 获取 PluginManifest
  * 3. dlopen 指定的 .so，通过 DCPCreatePlugin 构造 IPlugin 实例
  * 4. 将 IPlugin 包装为 PluginHostService 注册到 brpc Server
- * 5. 动态端口绑定 → 通知父进程 → 阻塞服务
+ * 5. 动态端口绑定 → 通知父进程
+ * 6. 如果提供了 worker_endpoint：读取 model_info.json → 计算 model_id → 注册到 Worker
+ * 7. 阻塞服务
  */
 
 #include <dlfcn.h>
 #include <unistd.h>
 
 #include <cstdlib>
+#include <fstream>
+#include <sstream>
 #include <string>
 
+#include <brpc/channel.h>
+#include <brpc/controller.h>
 #include <brpc/server.h>
+#include <openssl/sha.h>
 
 #include "PluginHostService.h"
 #include "plugin/IPlugin.h"
 #include "plugin/PluginConstants.h"
 #include "plugin/PluginMainHelper.h"
 #include "plugin/PluginManifest.h"
+#include "plugin_registry.pb.h"
 #include "utils/log.h"
 
 int main(int argc, char* argv[]) {
@@ -146,8 +157,94 @@ int main(int argc, char* argv[]) {
         close(startupNotifyFd);
     }
 
+    const int actualPort = server.listen_address().port;
+
     LOG(INFO) << "[PluginHost] Plugin " << manifest.pluginId << " v"
               << manifest.pluginVersion << " listening on " << actualEndpoint;
+
+    // ========== 自注册到 Worker（Docker 容器模式） ==========
+    // 如果提供了 worker_endpoint 和 model_info_path，启动后自动注册
+    std::string workerEndpoint;
+    std::string modelInfoPath;
+
+    if (argc >= 6) {
+        workerEndpoint = argv[5];
+    }
+    if (argc >= 7) {
+        modelInfoPath = argv[6];
+    }
+
+    if (!workerEndpoint.empty() && !modelInfoPath.empty()) {
+        LOG(INFO) << "[PluginHost] Worker endpoint: " << workerEndpoint
+                  << ", model_info: " << modelInfoPath;
+
+        // 读取 model_info.json
+        std::ifstream ifs(modelInfoPath);
+        if (!ifs.is_open()) {
+            ERRLOG("[PluginHost] Failed to open model_info.json: %s", modelInfoPath.c_str());
+        } else {
+            std::ostringstream oss;
+            oss << ifs.rdbuf();
+            std::string jsonContent = oss.str();
+
+            // 计算 model_id = SHA256(json)[:12]
+            unsigned char hash[SHA256_DIGEST_LENGTH];
+            SHA256(reinterpret_cast<const unsigned char*>(jsonContent.data()),
+                   jsonContent.size(), hash);
+
+            char modelId[32];
+            for (int i = 0; i < 6; ++i) {  // 前 12 hex 位
+                snprintf(modelId + i * 2, 3, "%02x", hash[i]);
+            }
+            modelId[12] = '\0';
+
+            // 连接到 Worker
+            brpc::Channel regChannel;
+            brpc::ChannelOptions regOpts;
+            regOpts.protocol = dcp::kPluginProtocol;
+            regOpts.connect_timeout_ms = 3000;
+            regOpts.timeout_ms = 5000;
+            regOpts.max_retry = 2;
+
+            if (regChannel.Init(workerEndpoint.c_str(), &regOpts) != 0) {
+                ERRLOG("[PluginHost] Failed to init channel to Worker %s", workerEndpoint.c_str());
+            } else {
+                dcp::standalone::v1::ModelRegistryService_Stub stub(&regChannel);
+
+                dcp::standalone::v1::RegisterModelRequest regReq;
+                regReq.set_model_id(modelId);
+                regReq.set_model_version(manifest.pluginVersion);
+                regReq.set_port(actualPort);
+                for (const auto& algo : manifest.algorithms) {
+                    regReq.add_functions(algo);
+                }
+
+                dcp::standalone::v1::RegisterModelResponse regResp;
+                brpc::Controller regCntl;
+
+                // 重试几次（Worker 可能稍后才就绪）
+                bool registered = false;
+                for (int attempt = 0; attempt < 5; ++attempt) {
+                    regCntl.Reset();
+                    regCntl.set_timeout_ms(3000);
+                    stub.RegisterModel(&regCntl, &regReq, &regResp, nullptr);
+
+                    if (!regCntl.Failed() && regResp.code() == 0) {
+                        registered = true;
+                        break;
+                    }
+                }
+
+                if (registered) {
+                    LOG(INFO) << "[PluginHost] Registered with Worker: model_id=" << modelId
+                              << " port=" << actualPort;
+                } else {
+                    ERRLOG("[PluginHost] Failed to register with Worker: %s",
+                           regCntl.Failed() ? regCntl.ErrorText().c_str() : regResp.message().c_str());
+                }
+            }
+        }
+    }
 
     server.RunUntilAskedToQuit();
     return 0;

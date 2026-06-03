@@ -1,0 +1,47 @@
+syntax = "proto3";
+
+// dcp.standalone.v1 — 插件进程向 Worker 注册的协议
+//
+// 插件容器启动后调用 Worker 的 RegisterModel RPC，
+// Worker 收到后反连插件做 Handshake 验证，通过后加入路由表。
+//
+// 与 plugin_runtime.proto 的关系：
+//   - plugin_runtime.proto 定义 Worker↔Plugin 的 Execute 协议（不修改）
+//   - 本文件定义 Plugin→Worker 的注册协议（新增）
+
+package dcp.standalone.v1;
+
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+// ==================== 注册 ====================
+
+message RegisterModelRequest {
+    string model_id = 1;           // SHA256(model_info.json)[:12]
+    string model_version = 2;      // model_info.json 中的 version
+    int32 port = 3;                // 插件 brpc 监听端口
+    repeated string functions = 4; // model_info.json 中的 function 列表
+}
+
+message RegisterModelResponse {
+    int32 code = 1;
+    string message = 2;
+}
+
+// ==================== 注销 ====================
+
+message UnregisterModelRequest {
+    string model_id = 1;
+}
+
+message UnregisterModelResponse {
+    int32 code = 1;
+    string message = 2;
+}
+
+// ==================== 服务 ====================
+
+service ModelRegistryService {
+    rpc RegisterModel(RegisterModelRequest) returns (RegisterModelResponse);
+    rpc UnregisterModel(UnregisterModelRequest) returns (UnregisterModelResponse);
+}
