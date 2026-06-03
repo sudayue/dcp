@@ -33,8 +33,8 @@ RUN chmod +x /tmp/setup_third_party_deps.sh && \
 # 复制项目源码（.dockerignore 排除不需要的文件）
 COPY . .
 
-# 编译 DCP
-RUN ./bin/build.sh prod
+# 编译 DCP（DCP_PLUGIN_DIRECTORIES 环境变量由 build.sh 读取并传递给 cmake）
+RUN DCP_PLUGIN_DIRECTORIES=plugins/demo_model ./bin/build.sh prod
 
 # 打包运行时文件到 /opt/dcp
 RUN mkdir -p /opt/dcp/bin /opt/dcp/lib /opt/dcp/conf /opt/dcp/plugins /opt/dcp/plugin_zips /opt/dcp/logs && \

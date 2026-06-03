@@ -58,10 +58,17 @@ case "${MODE}" in
         ;;
 esac
 
+# 支持通过环境变量 DCP_PLUGIN_DIRECTORIES 指定要构建的插件
+if [ -n "${DCP_PLUGIN_DIRECTORIES:-}" ]; then
+    DCP_PLUGIN_FLAG="-DDCP_PLUGIN_DIRECTORIES=${DCP_PLUGIN_DIRECTORIES}"
+else
+    DCP_PLUGIN_FLAG=""
+fi
+
 # 使用 Ninja 生成器以避免 protobuf::protoc 导入目标在 Makefile 中的问题
 # DCP_USE_THIRD_PARTY 默认 ON；无 third_party/libs/<arch> 时 CMake 会自动关闭
 cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
-    ${CMAKE_EXTRA_ARGS} -DDCP_USE_THIRD_PARTY=ON -G Ninja
+    ${CMAKE_EXTRA_ARGS} ${DCP_PLUGIN_FLAG} -DDCP_USE_THIRD_PARTY=ON -G Ninja
 cmake --build "${BUILD_DIR}" -j"$(nproc)"
 
 echo "构建完成: Type=${BUILD_TYPE}, Dir=${BUILD_DIR}"
