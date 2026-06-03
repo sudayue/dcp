@@ -137,6 +137,7 @@ bool PluginRuntimeManager::Execute(const dcp::plugin::v1::PluginExecuteRequest* 
                                    dcp::plugin::v1::PluginExecuteResponse* pluginResp)
 {
     if (!pluginReq || !pluginResp) {
+        ERRLOG("PluginRuntimeManager::Execute: null request or response pointer");
         return false;
     }
 
@@ -463,6 +464,7 @@ bool PluginRuntimeManager::EnsureRuntimeHealthy(RuntimeState* runtime)
         }
     }
     if (runtime->stopping) {
+        WARNLOG("EnsureRuntimeHealthy: plugin=%s is stopping", runtime->manifest.pluginId.c_str());
         return false;
     }
     if (runtime->client != nullptr && PluginProcessLauncher::IsAlive(runtime->pid)) {
@@ -484,6 +486,7 @@ bool PluginRuntimeManager::RestartRuntime(RuntimeState* runtime)
             }
         }
         if (runtime->stopping) {
+            WARNLOG("RestartRuntime: plugin=%s is stopping", runtime->manifest.pluginId.c_str());
             return false;
         }
         if (runtime->client != nullptr && PluginProcessLauncher::IsAlive(runtime->pid)) {

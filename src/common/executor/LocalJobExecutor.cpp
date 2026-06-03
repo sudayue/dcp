@@ -7,6 +7,7 @@
 
 #include "algorithm/AlgorithmRegistry.h"
 #include "plugin/PluginConstants.h"
+#include "utils/log.h"
 
 namespace dcp {
 
@@ -16,6 +17,7 @@ LocalJobExecutor::LocalJobExecutor(PluginRuntime* runtime)
 bool LocalJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* execReq,
                                 dcp::plugin::v1::PluginExecuteResponse* pluginResp) {
     if (!execReq || !pluginResp) {
+        ERRLOG("LocalJobExecutor::Execute: null request or response pointer");
         return false;
     }
 

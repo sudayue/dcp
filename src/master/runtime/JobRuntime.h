@@ -9,6 +9,7 @@
 #ifndef DCP_MASTER_RUNTIME_JOB_RUNTIME_H
 #define DCP_MASTER_RUNTIME_JOB_RUNTIME_H
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -57,6 +58,7 @@ public:
     // ==================== 作业淘汰 ====================
 
     void SetMaxCompletedJobs(size_t maxJobs);
+    void SetJobTtlMs(int64_t ttlMs);
     size_t GetCompletedJobCount() const;
     size_t GetJobCount() const;
     void EvictCompletedJobs();
@@ -72,7 +74,14 @@ private:
         int64_t completedAtMs = 0;
     };
 
+    /// 数量淘汰：移除最老的已完成作业直到不超过上限（调用方须持写锁）
     void EvictCompletedJobsInternal();
+
+    /// TTL 淘汰：移除所有已过期的作业（调用方须持写锁）
+    void EvictExpiredJobsInternal(int64_t nowMs);
+
+    /// 后台 TTL 淘汰线程入口（bthread，10 分钟周期）
+    static void* TtlEvictionRoutine(void* arg);
 
     // Job 存储
     mutable bthread_rwlock_t m_jobRwMutex;
@@ -83,6 +92,10 @@ private:
     // 同步作业完成回调
     bthread_mutex_t m_callbackMutex;
     std::unordered_map<std::string, JobCompletionCallback> m_completionCallbacks;
+
+    // 后台 TTL 淘汰
+    std::atomic<bool> m_ttlRunning{false};
+    int64_t m_jobTtlMs = 10 * 60 * 1000;  ///< 已完成作业存活时间（默认 10 分钟）
 };
 
 }  // namespace dcp

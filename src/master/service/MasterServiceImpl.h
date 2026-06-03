@@ -45,6 +45,7 @@ struct MasterInitConfig {
     ChannelConfig channel;          // connectTimeoutMs=3000, timeoutMs=120000, maxRetry=3
     int calculateTimeoutMs = 120000;
     int maxCompletedJobs = 100;
+    int64_t jobTtlMs = 10 * 60 * 1000;  ///< 已完成作业 TTL（默认 10 分钟，0=禁用）
 };
 
 class MasterServiceImpl : public dcp::v1::MasterHttpService {

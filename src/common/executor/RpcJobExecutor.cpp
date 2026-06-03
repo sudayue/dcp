@@ -24,6 +24,7 @@ RpcJobExecutor::RpcJobExecutor(ChannelProvider channelProvider, int maxRetries)
 bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* pluginReq,
                               dcp::plugin::v1::PluginExecuteResponse* pluginResp) {
     if (!pluginReq || !pluginResp) {
+        ERRLOG("RpcJobExecutor::Execute: null request or response pointer");
         return false;
     }
 

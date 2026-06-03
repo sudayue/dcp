@@ -58,6 +58,7 @@ bool WorkerApp::Start()
     }
 
     if (!m_schedulerClient.Init(m_masterAddress)) {
+        ERRLOG("Failed to init scheduler client: master=%s", m_masterAddress.c_str());
         return false;
     }
 
@@ -73,6 +74,8 @@ bool WorkerApp::Start()
     dcp::v1::RegisterWorkerResponse regResp;
     m_schedulerClient.RegisterWorker(makeRegisterRequest(m_workerEndpoint), &regResp);
     if (regResp.code() != 0) {
+        ERRLOG("Failed to register worker: endpoint=%s, msg=%s",
+               m_workerEndpoint.c_str(), regResp.message().c_str());
         return false;
     }
 

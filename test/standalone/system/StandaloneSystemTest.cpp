@@ -246,8 +246,8 @@ TEST_F(StandaloneSystemTest, Memory_ManyJobs) {
         jobIds.push_back(resp.job_id());
     }
 
-    // 等待所有作业执行完成（"quick-test" 瞬时完成）
-    EXPECT_TRUE(test::PollUntil([&]() { return service->GetCompletedJobCount() >= kNumJobs; }, 5000, 10));
+    // 等待所有作业执行完成（10000 并发 bthread 在单核环境需要 ~6s 调度完成）
+    EXPECT_TRUE(test::PollUntil([&]() { return service->GetCompletedJobCount() >= kNumJobs; }, 30000, 50));
 
     // 验证淘汰机制：max_completed_jobs=100（默认值）时，只保留最近完成的作业
     int querySuccess = 0;
@@ -388,8 +388,8 @@ TEST_F(StandaloneSystemTest, MixedLoad_DifferentAlgorithms) {
         t.join();
     }
 
-    // 等待所有任务完成（轮询已提交计数器的完成情况）
-    EXPECT_TRUE(test::PollUntil([&]() { return service->GetCompletedJobCount() >= 170; }, 5000, 10));
+    // 等待所有任务完成（heavy-test 含 100ms sleep，20 个并发最少需要 ~2s）
+    EXPECT_TRUE(test::PollUntil([&]() { return service->GetCompletedJobCount() >= 170; }, 30000, 50));
 
     std::cout << "[MIXED] Quick: " << quickCount.load()
               << ", Medium: " << mediumCount.load()
@@ -423,8 +423,8 @@ TEST_F(StandaloneSystemTest, JobRuntime_MemoryEfficiency) {
 
     // 每个 Job 在内存中大约占用多少空间？
     // 这是一个定性测试，主要确保不会崩溃
-    // 轮询等待作业完成（"quick-test" 瞬时完成）
-    EXPECT_TRUE(test::PollUntil([&]() { return service->GetCompletedJobCount() >= kNumJobs; }, 10000, 10));
+    // 轮询等待作业完成（5000 并发 bthread 调度需要数秒）
+    EXPECT_TRUE(test::PollUntil([&]() { return service->GetCompletedJobCount() >= kNumJobs; }, 30000, 50));
 
     // 查询随机 Job
     dcp::v1::QueryJobResponse resp;

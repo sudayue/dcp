@@ -242,7 +242,10 @@ bool GenericDylibPlugin::IsHealthy() const {
 extern "C" {
 
 dcp::IPlugin* DCPCreatePlugin(const dcp::PluginManifest* manifest) {
-    if (!manifest || manifest->pluginBaseDir.empty()) return nullptr;
+    if (!manifest || manifest->pluginBaseDir.empty()) {
+        ERRLOG("DCPCreatePlugin: null manifest or empty pluginBaseDir");
+        return nullptr;
+    }
     return new dcp::GenericDylibPlugin(manifest->pluginBaseDir);
 }
 

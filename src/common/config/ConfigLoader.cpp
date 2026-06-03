@@ -53,13 +53,16 @@ bool AppConfig::LoadFromFile(const std::string& path) {
 }
 
 bool LoadAppConfig(const std::string& path, AppConfig* config) {
-    if (!config) return false;
+    if (!config) {
+        ERRLOG("LoadAppConfig: config pointer is null");
+        return false;
+    }
 
     YAML::Node root;
     try {
         root = YAML::LoadFile(path);
     } catch (const std::exception& e) {
-        LOG(ERROR) << "Failed to load config file: " << path << ", error: " << e.what();
+        ERRLOG("Failed to load config file: %s, error: %s", path.c_str(), e.what());
         return false;
     }
 
@@ -69,7 +72,7 @@ bool LoadAppConfig(const std::string& path, AppConfig* config) {
     }
 
     if (!root.IsMap()) {
-        LOG(ERROR) << "Config file root must be a map: " << path;
+        ERRLOG("Config file root must be a map: %s", path.c_str());
         return false;
     }
 
@@ -81,6 +84,9 @@ bool LoadAppConfig(const std::string& path, AppConfig* config) {
                                                        config->master.calculateTimeoutMs);
         config->master.maxCompletedJobs = SafeGetInt(m, "max_completed_jobs",
                                                      config->master.maxCompletedJobs);
+        // job_ttl_ms 使用 int64_t，SafeGetInt 返回 int 但值域足够（~24 天）
+        config->master.jobTtlMs = SafeGetInt(m, "job_ttl_ms",
+                                              static_cast<int>(config->master.jobTtlMs));
 
         if (m["channel"]) {
             auto ch = m["channel"];

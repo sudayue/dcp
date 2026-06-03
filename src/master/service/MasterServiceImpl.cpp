@@ -216,6 +216,7 @@ bool MasterServiceImpl::Init(const MasterInitConfig& config)
         DispatchChannelOptions{config.channel.connectTimeoutMs, config.channel.timeoutMs, config.channel.maxRetry});
 
     m_jobRuntime->SetMaxCompletedJobs(static_cast<size_t>(config.maxCompletedJobs));
+    m_jobRuntime->SetJobTtlMs(config.jobTtlMs);
 
     // 根据是否已注入 executor 判断运行模式。
     // Standalone 模式必须在 Init() 之前调用 SetExecutor()，分布式模式在 Init() 内部创建 executor。

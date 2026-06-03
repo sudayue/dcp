@@ -1,3 +1,11 @@
+/**
+ * @file utils/uuid.h
+ * @brief UUID v4 生成器
+ *
+ * 提供符合 RFC 4122 的 UUID v4（随机 UUID）生成函数。
+ * 使用 thread_local 随机引擎，线程安全且无锁竞争。
+ */
+
 #ifndef DCP_COMMON_UTILS_UUID_H
 #define DCP_COMMON_UTILS_UUID_H
 
@@ -12,11 +20,14 @@
 namespace dcp {
 
 /**
- * 生成符合 RFC 4122 的 UUID v4（随机 UUID）
+ * @brief 生成符合 RFC 4122 的 UUID v4（随机 UUID）
+ *
  * 格式：xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx
  * 其中 x 为十六进制数字，y 为 8、9、a 或 b
- * 
- * 线程安全：每个线程拥有独立的随机数引擎
+ *
+ * @return 36 字符的 UUID 字符串（含 4 个连字符）
+ *
+ * @note 线程安全：每个线程拥有独立的随机数引擎
  */
 inline std::string generate_uuid_v4() {
     thread_local std::mt19937 engine([]() {

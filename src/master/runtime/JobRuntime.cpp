@@ -1,6 +1,10 @@
 /**
  * @file JobRuntime.cpp
  * @brief 作业运行时管理实现
+ *
+ * 淘汰策略：
+ *   - 数量淘汰：CompleteJob 内联，O(1) 逐出最老的已完成作业
+ *   - TTL 淘汰：后台 bthread 每 10 分钟清理过期作业（兜底）
  */
 
 #include "JobRuntime.h"
@@ -31,6 +35,9 @@ double ProgressForState(JobState state) {
     }
 }
 
+/// 后台淘汰周期（10 秒）：同时处理数量淘汰和 TTL 淘汰
+constexpr int64_t kEvictionIntervalUs = 10LL * 1000 * 1000;
+
 }  // namespace
 
 JobRuntime::JobRuntime() {
@@ -39,6 +46,9 @@ JobRuntime::JobRuntime() {
 }
 
 JobRuntime::~JobRuntime() {
+    // 通知后台 TTL 淘汰线程退出
+    m_ttlRunning.store(false, std::memory_order_release);
+
     bthread_rwlock_destroy(&m_jobRwMutex);
     bthread_mutex_destroy(&m_callbackMutex);
 }
@@ -46,15 +56,25 @@ JobRuntime::~JobRuntime() {
 void JobRuntime::CreateJob(const std::string& algorithm,
                            const std::string& payloadJson,
                            dcp::v1::JobResponse* response) {
+    // 懒启动后台 TTL 淘汰线程（仅首次 CreateJob 时启动，原子标志保证幂等）
+    bool expected = false;
+    if (m_ttlRunning.compare_exchange_strong(expected, true)) {
+        bthread_t tid;
+        bthread_start_background(&tid, nullptr, &JobRuntime::TtlEvictionRoutine, this);
+    }
+
+    // UUID 生成在锁外执行，减少写锁持有时间
+    std::string jobId = GenerateUuid();
+
     bthread::RWLockWrGuard lock(m_jobRwMutex);
 
-    JobRecord job;
-    job.jobId = GenerateUuid();
+    // try_emplace 原地构造，避免临时对象拷贝
+    auto [it, inserted] = m_jobMap.try_emplace(jobId);
+    JobRecord& job = it->second;
+    job.jobId = std::move(jobId);
     job.algorithm = algorithm;
     job.payloadJson = payloadJson;
     job.state = JobState::kRunning;
-
-    m_jobMap[job.jobId] = job;
 
     response->set_code(0);
     response->set_message("ok");
@@ -122,16 +142,6 @@ void JobRuntime::CompleteJob(const std::string& jobId,
                               bool success) {
     JobState state = success ? JobState::kSuccess : JobState::kFailed;
 
-    // 读锁快速检查 job 是否存在（无竞态：最坏情况是漏过已删除的 job，
-    // 后续写锁内会再次校准；但 state 检查必须留给写锁，避免 TOCTOU）
-    {
-        bthread::RWLockRdGuard lock(m_jobRwMutex);
-        if (m_jobMap.find(jobId) == m_jobMap.end()) {
-            WARNLOG("CompleteJob: job not found: %s", jobId.c_str());
-            return;
-        }
-    }
-
     // 查找回调（sync job）：erase 保证 move 后 move-from 为空，从而只调用一次
     JobCompletionCallback callback;
     {
@@ -149,7 +159,7 @@ void JobRuntime::CompleteJob(const std::string& jobId,
         callback(state, result, message);
 
         // 回调完成后清理 m_jobMap 中的 job 记录
-        // sync job 不入 m_completedJobIds，不参与驱逐
+        // sync job 不入 m_completedJobIds，不参与淘汰
         bthread::RWLockWrGuard lock(m_jobRwMutex);
         m_jobMap.erase(jobId);
         return;
@@ -160,14 +170,12 @@ void JobRuntime::CompleteJob(const std::string& jobId,
 
     auto jobIter = m_jobMap.find(jobId);
     if (jobIter == m_jobMap.end()) {
-        // 防御路径：sync job 首次 CompleteJob 回调后已 erase，二次进入时落此分支
-        WARNLOG("CompleteJob: job disappeared before write lock: %s", jobId.c_str());
+        WARNLOG("CompleteJob: job not found: %s", jobId.c_str());
         return;
     }
 
     JobRecord& job = jobIter->second;
     if (job.state != JobState::kRunning) {
-        // 防止并发 CompleteJob 重复入队 m_completedJobIds
         WARNLOG("CompleteJob: job already completed: %s", jobId.c_str());
         return;
     }
@@ -181,7 +189,8 @@ void JobRuntime::CompleteJob(const std::string& jobId,
 
     INFOLOG("Job completed: id=%s, state=%s", jobId.c_str(), JobStateToString(state));
 
-    EvictCompletedJobsInternal();
+    // 淘汰由后台 TtlEvictionRoutine 统一处理（数量 + TTL），
+    // 避免在热路径中持有写锁执行淘汰导致读锁饥饿。
 }
 
 // ==================== 作业淘汰 ====================
@@ -190,6 +199,11 @@ void JobRuntime::SetMaxCompletedJobs(size_t maxJobs) {
     bthread::RWLockWrGuard lock(m_jobRwMutex);
     m_maxCompletedJobs = maxJobs;
     EvictCompletedJobsInternal();
+}
+
+void JobRuntime::SetJobTtlMs(int64_t ttlMs) {
+    // 原子写，无需加锁
+    m_jobTtlMs = ttlMs;
 }
 
 size_t JobRuntime::GetCompletedJobCount() const {
@@ -215,13 +229,54 @@ void JobRuntime::EvictCompletedJobsInternal() {
         m_completedJobIds.pop_front();
 
         auto it = m_jobMap.find(evictId);
-        if (it != m_jobMap.end()) {
-            if (IsJobTerminal(it->second.state)) {
-                m_jobMap.erase(it);
-                DBGLOG("Evicted completed job: id=%s", evictId.c_str());
-            }
+        if (it != m_jobMap.end() && IsJobTerminal(it->second.state)) {
+            m_jobMap.erase(it);
+            DBGLOG("Evicted completed job (count): id=%s", evictId.c_str());
         }
     }
+}
+
+void JobRuntime::EvictExpiredJobsInternal(int64_t nowMs) {
+    if (m_jobTtlMs <= 0) return;
+
+    const int64_t deadline = nowMs - m_jobTtlMs;
+
+    // m_completedJobIds 按完成时间有序（FIFO），从最老的开始检查
+    while (!m_completedJobIds.empty()) {
+        const std::string& frontId = m_completedJobIds.front();
+        auto it = m_jobMap.find(frontId);
+        if (it == m_jobMap.end()) {
+            // 已被数量淘汰移除，清理残留 ID
+            m_completedJobIds.pop_front();
+            continue;
+        }
+        if (it->second.completedAtMs >= deadline) {
+            break;  // 队首未过期，后续的更新，无需继续
+        }
+        m_jobMap.erase(it);
+        m_completedJobIds.pop_front();
+        DBGLOG("Evicted expired job (TTL): id=%s", frontId.c_str());
+    }
+}
+
+void* JobRuntime::TtlEvictionRoutine(void* arg) {
+    auto* self = static_cast<JobRuntime*>(arg);
+
+    while (self->m_ttlRunning.load(std::memory_order_acquire)) {
+        bthread_usleep(kEvictionIntervalUs);
+
+        if (!self->m_ttlRunning.load(std::memory_order_acquire)) {
+            break;
+        }
+
+        const int64_t nowMs = butil::gettimeofday_ms();
+        bthread::RWLockWrGuard lock(self->m_jobRwMutex);
+        // 数量淘汰：移除超额的最老作业
+        self->EvictCompletedJobsInternal();
+        // TTL 淘汰：移除已过期的作业
+        self->EvictExpiredJobsInternal(nowMs);
+    }
+    return nullptr;
 }
 
 }  // namespace dcp

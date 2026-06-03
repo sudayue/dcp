@@ -65,6 +65,7 @@ void JobDispatcher::DispatchAsync(const std::string& jobId,
 void* JobDispatcher::JobRoutine(void* arg) {
     std::unique_ptr<DispatchCtx> ctx(static_cast<DispatchCtx*>(arg));
     if (!ctx || !ctx->self) {
+        ERRLOG("JobRoutine: null context or self pointer");
         return nullptr;
     }
 
