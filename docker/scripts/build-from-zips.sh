@@ -91,19 +91,31 @@ for ZIP_FILE in "${ZIP_DIR}"/*.zip "${ZIP_DIR}"/*.ZIP; do
         continue
     fi
 
-    # 计算 model_id = SHA256[:12]
+    # 计算 model_id = SHA256[:12]（内容寻址，算法注册/路由用）
     MODEL_ID=$(echo -n "${MODEL_JSON}" | sha256sum | awk '{print substr($1,1,12)}')
-    MODEL_NAME=$(echo "${MODEL_JSON}" | python3 -c "import sys,json; print(json.load(sys.stdin).get('name',''))" 2>/dev/null || echo "${ZIP_NAME}")
+
+    # 从 model_info.json 提取镜像名（name 字段）和版本（version 字段）
+    RAW_NAME=$(echo "${MODEL_JSON}" | python3 -c "import sys,json; print(json.load(sys.stdin).get('name',''))" 2>/dev/null || echo "${ZIP_NAME}")
+    RAW_VERSION=$(echo "${MODEL_JSON}" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('version',d.get('model_version','1.0')))" 2>/dev/null || echo "1.0")
+
+    # 标准化名称：小写，下划线/空格 → 连字符
+    IMG_NAME=$(echo "${RAW_NAME}" | tr '[:upper:]' '[:lower:]' | tr '_ ' '-' | sed 's/[^a-z0-9-]//g')
+    # 标准化版本：去除前导 V/v
+    IMG_VERSION=$(echo "${RAW_VERSION}" | sed 's/^[Vv]//')
+    # 实例编号：每个镜像从 001 起始（预留同镜像多容器扩展）
+    INSTANCE="001"
 
     PORT=$((BASE_PORT + INDEX))
-    IMAGE="dcp-model-${MODEL_ID}:${VERSION}-${ARCH}"
+    IMAGE="dcp-model-${IMG_NAME}:${IMG_VERSION}"
+    CONTAINER_NAME="${IMG_NAME}-${INSTANCE}"
 
-    echo "  model_id: ${MODEL_ID}"
-    echo "  name:     ${MODEL_NAME}"
-    echo "  port:     ${PORT}"
-    echo "  image:    ${IMAGE}"
+    echo "  model_id:  ${MODEL_ID}"
+    echo "  name:      ${RAW_NAME}"
+    echo "  image:     ${IMAGE}"
+    echo "  container: ${CONTAINER_NAME}"
+    echo "  port:      ${PORT}"
 
-    # 复制 ZIP 到项目内临时目录（Docker 只能 COPY build context 内的文件）
+    # 复制 ZIP 到项目内临时目录
     mkdir -p "${PROJECT_DIR}/.tmp"
     cp "${ZIP_FILE}" "${PROJECT_DIR}/.tmp/${MODEL_ID}.zip"
 
@@ -114,7 +126,7 @@ for ZIP_FILE in "${ZIP_DIR}"/*.zip "${ZIP_DIR}"/*.ZIP; do
         PLUGIN_SRC_ARG=""
     fi
 
-    # 构建 Docker 镜像（多阶段构建，Stage 1 编译 dcp_PluginHost，可选编译插件 .so）
+    # 构建 Docker 镜像
     docker build \
         -f "${SCRIPT_DIR}/../Dockerfile.plugin" \
         --build-arg "BUILD_BASE=dcp-build-base:20.04-${ARCH}" \
@@ -128,10 +140,10 @@ for ZIP_FILE in "${ZIP_DIR}"/*.zip "${ZIP_DIR}"/*.ZIP; do
 
     # 写入 compose service 定义
     cat >> "${OUTPUT_COMPOSE}" << SERVICE
-  model-${MODEL_ID}:
+  ${IMG_NAME}:
     image: ${IMAGE}
     pull_policy: never
-    container_name: model-${MODEL_ID}
+    container_name: ${CONTAINER_NAME}
     network_mode: host
     environment:
       DCP_PLUGIN_PORT: "${PORT}"
