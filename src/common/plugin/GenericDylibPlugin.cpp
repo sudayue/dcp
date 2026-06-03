@@ -27,6 +27,7 @@
 #include <nlohmann/json.hpp>
 
 #include "plugin/PluginConstants.h"
+#include "plugin/PluginUtils.h"
 #include "utils/log.h"
 
 namespace dcp {
@@ -104,11 +105,8 @@ GenericDylibPlugin::GenericDylibPlugin(const std::string& pluginBaseDir)
             if (m_manifest.algorithms.empty() && m_modelInfo.contains("function")
                 && m_modelInfo["function"].is_array()) {
                 for (const auto& func : m_modelInfo["function"]) {
-                    std::string f = func.get<std::string>();
-                    auto pos = f.rfind('_');
-                    std::string suffix = (pos != std::string::npos) ? f.substr(pos + 1) : f;
-                    for (auto& c : suffix) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                    m_manifest.algorithms.push_back(m_manifest.pluginId + "-" + suffix);
+                    m_manifest.algorithms.push_back(
+                        DeriveAlgorithmFromFunction(func.get<std::string>(), m_manifest.pluginId));
                 }
             }
             if (m_manifest.algorithms.empty()) {

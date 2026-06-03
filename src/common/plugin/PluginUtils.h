@@ -41,6 +41,18 @@ PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath);
 std::string DerivePluginId(const std::string& name);
 
 /**
+ * @brief 从 function 名推导算法名（pluginId + "-" + suffix）
+ *
+ * 取 function 最后一个 _ 后的后缀并转小写，与 pluginId 拼接。
+ * 例：func="DemoModel_TL", pluginId="demo_model" → "demo_model-tl"
+ *
+ * @param func function 名（来自 model_info.json 的 function 数组）
+ * @param pluginId 插件 ID
+ * @return 算法名
+ */
+std::string DeriveAlgorithmFromFunction(const std::string& func, const std::string& pluginId);
+
+/**
  * @brief 扫描 ./plugin_zips 下的 .zip 文件，解压到 ./plugins
  *
  * 对每个 .zip 文件：

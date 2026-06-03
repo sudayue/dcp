@@ -180,7 +180,8 @@ std::string FindModelJson(const std::string& dir)
     return TrimLineEnd(RunCommandAndReadOutput(cmd).text);
 }
 
-/// 从 model_info.json 解析 function 数组推导算法列表
+}  // namespace
+
 std::string DeriveAlgorithmFromFunction(const std::string& func, const std::string& pluginId)
 {
     auto pos = func.rfind('_');
@@ -190,8 +191,6 @@ std::string DeriveAlgorithmFromFunction(const std::string& func, const std::stri
     }
     return pluginId + "-" + suffix;
 }
-
-}  // namespace
 
 PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath)
 {
