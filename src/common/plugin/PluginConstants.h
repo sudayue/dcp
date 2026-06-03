@@ -64,6 +64,9 @@ constexpr int kPluginSdkVersionMinor = 0;
 /** 插件默认超时（毫秒） */
 constexpr int64_t kDefaultPluginTimeoutMs = 120000;
 
+/** 插件进程 RPC 协议（brpc 协议名） */
+constexpr const char* kPluginProtocol = "baidu_std";
+
 // kDefaultMaxCompletedJobs 定义在 config/AppConfig.h
 
 // ===== 安装路径常量（由安装结构固定，唯一定义点） =====

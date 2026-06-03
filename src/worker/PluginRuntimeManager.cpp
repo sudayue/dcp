@@ -216,7 +216,7 @@ std::shared_ptr<PluginRuntimeManager::RuntimeClient> PluginRuntimeManager::Build
     auto client = std::make_shared<RuntimeClient>();
 
     brpc::ChannelOptions options;
-    options.protocol = "baidu_std";
+    options.protocol = kPluginProtocol;
     options.connect_timeout_ms = kPluginConnectTimeoutMs;
     options.timeout_ms = kPluginRpcTimeoutMs;
     options.max_retry = 0;
