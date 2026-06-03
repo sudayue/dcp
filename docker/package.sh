@@ -135,22 +135,8 @@ cat > "${STAGE_PKG}/INSTALL.txt" << 'EOF'
 EOF
 echo "  INSTALL.txt"
 
-# 生成导入脚本
-cat > "${STAGE_PKG}/install.sh" << 'SCRIPT'
-#!/bin/bash
-# DCP Standalone 一键安装脚本
-set -euo pipefail
-echo "=== DCP Standalone 安装 ==="
-echo "1. 加载 Docker 镜像..."
-gunzip -c "$(dirname "$0")/dcp-standalone.tar.gz" | docker load
-echo "2. 镜像已加载"
-echo ""
-echo "启动容器："
-echo "  docker run -d --name dcp-standalone -p 8710:8710 dcp-standalone:latest"
-echo ""
-echo "或使用 Compose："
-echo "  docker-compose -f $(dirname "$0")/docker-compose.standalone.yml up -d"
-SCRIPT
+# 复制安装脚本（来自 docker/install.sh）
+cp "${SCRIPT_DIR}/install.sh" "${STAGE_PKG}/install.sh"
 chmod +x "${STAGE_PKG}/install.sh"
 echo "  install.sh"
 
