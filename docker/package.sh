@@ -112,27 +112,8 @@ if [[ "${WITH_CONFIG}" == "true" ]]; then
     echo "  dcp.yaml"
 fi
 
-# 生成安装说明
-cat > "${STAGE_PKG}/INSTALL.txt" << 'EOF'
-=== DCP Standalone Docker 离线安装说明 ===
-
-1. 加载镜像:
-   gunzip -c dcp-standalone.tar.gz | docker load
-
-2. （可选）准备配置文件:
-   cp dcp.yaml /path/to/config/dcp.yaml      # 按需修改端口等参数
-
-3. 使用 Docker Compose 启动:
-   docker-compose -f docker-compose.standalone.yml up -d
-
-   或直接 docker run:
-   docker run -d --name dcp-standalone -p 8710:8710 \
-     -v /path/to/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro \
-     dcp-standalone:latest
-
-4. 验证:
-   curl http://localhost:8710/status
-EOF
+# 复制安装说明
+cp "${SCRIPT_DIR}/INSTALL.txt" "${STAGE_PKG}/INSTALL.txt"
 echo "  INSTALL.txt"
 
 # 复制安装脚本（来自 docker/install.sh）
