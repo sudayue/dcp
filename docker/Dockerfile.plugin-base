@@ -1,0 +1,79 @@
+# =============================================================================
+# DCP 插件运行时基础镜像
+# =============================================================================
+# 包含所有插件共用的 dcp_PluginHost、libdcp_generic_plugin.so、运行时依赖。
+# 此镜像被 Dockerfile.plugin 继承，避免每个 ZIP 重复编译。
+#
+# 前置条件：
+#   1. 已构建 dcp-build-base:20.04-<arch> 镜像（docker/scripts/build_base_image.sh）
+#
+# 用法：
+#   docker build -f docker/Dockerfile.plugin-base \
+#     --build-arg BUILD_BASE=dcp-build-base:20.04-amd64 \
+#     -t dcp-plugin-base:1.0.0-amd64 .
+# =============================================================================
+
+ARG BUILD_BASE=dcp-build-base:20.04
+
+# ============================================================
+# Stage 1: 编译 dcp_PluginHost + libdcp_generic_plugin.so
+# ============================================================
+FROM ${BUILD_BASE} AS builder
+
+WORKDIR /workspace
+
+# 填充 third_party 结构（CMake DCP_USE_THIRD_PARTY=ON 模式需要）
+COPY docker/scripts/setup_third_party_deps.sh /tmp/setup_third_party_deps.sh
+RUN chmod +x /tmp/setup_third_party_deps.sh && \
+    DCP_ROOT=/workspace /tmp/setup_third_party_deps.sh
+
+# 复制项目源码（.dockerignore 排除不需要的文件）
+COPY . .
+
+# 仅编译 dcp_PluginHost + libdcp_generic_plugin.so（不编译任何插件，
+# ZIP 中的算法 .so 是预编译的，运行时由 GenericDylibPlugin dlopen 加载）
+RUN cmake -S . -B build/release -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DBUILD_TESTING=OFF \
+      -DCMAKE_EXE_LINKER_FLAGS=-pthread \
+    && cmake --build build/release -j"$(nproc)"
+
+# 收集运行时 .so 文件
+RUN mkdir -p /opt/dcp/bin /opt/dcp/lib && \
+    cp -vL /usr/local/openssl/lib/libcrypto.so.3 /opt/dcp/lib/ && \
+    cp -vL /usr/local/openssl/lib/libssl.so.3 /opt/dcp/lib/ && \
+    cp -vL /usr/local/lib/libprotobuf.so.32 /opt/dcp/lib/ && \
+    cp -vL /usr/local/lib/libbrpc.so /opt/dcp/lib/ && \
+    cp -vL /usr/local/lib/libyaml-cpp.so.0.8 /opt/dcp/lib/ && \
+    cp build/release/bin/dcp_PluginHost /opt/dcp/bin/ && \
+    cp build/release/lib/libdcp_generic_plugin.so /opt/dcp/lib/ && \
+    echo "--- 系统运行时依赖（避免 Stage 2 apt） ---" && \
+    cp -vL /usr/lib/*-linux-gnu/libgflags.so.2.2 /opt/dcp/lib/ && \
+    cp -vL /usr/lib/*-linux-gnu/libsnappy.so.1 /opt/dcp/lib/ && \
+    cp -vL /usr/lib/*-linux-gnu/libleveldb.so.1d /opt/dcp/lib/ && \
+    echo "=== Stage 1 产物 ===" && find /opt/dcp -type f | sort
+
+# ============================================================
+# Stage 2: 最小运行时基础镜像
+# ============================================================
+FROM ubuntu:20.04
+
+# 从 builder 收集运行时文件（零 apt，离线构建友好）
+COPY --from=builder /opt/dcp/bin/dcp_PluginHost /opt/dcp/bin/dcp_PluginHost
+COPY --from=builder /opt/dcp/lib/ /opt/dcp/lib/
+
+# CA 证书（替代 apt install ca-certificates）
+COPY --from=builder /etc/ssl/certs /etc/ssl/certs
+
+# unzip + 依赖（替代 apt install unzip）
+COPY --from=builder /usr/bin/unzip /usr/bin/unzip
+# libbz2 架构相关路径（注意：必须用 /usr/lib/ 而非 /lib/，因为 /lib 是 /usr/lib 的符号链接，
+# Docker COPY 的 glob 展开不会跟随目录符号链接）
+COPY --from=builder /usr/lib/*-linux-gnu/libbz2.so.1.0 /usr/lib/
+
+COPY docker/scripts/plugin-entrypoint.sh /opt/dcp/bin/plugin-entrypoint.sh
+RUN chmod +x /opt/dcp/bin/plugin-entrypoint.sh
+
+ENV LD_LIBRARY_PATH=/opt/dcp/lib
+
+# 无 ENTRYPOINT — 这是基础镜像，由 Dockerfile.plugin 设置

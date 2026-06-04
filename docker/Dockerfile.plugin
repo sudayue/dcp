@@ -1,119 +1,35 @@
 # =============================================================================
-# DCP Plugin Container Dockerfile（ZIP → 镜像）
+# DCP 插件容器 Dockerfile（薄镜像 — 需要先构建 dcp-plugin-base）
 # =============================================================================
-# 多阶段构建：Stage 1 用 dcp-build-base 编译 dcp_PluginHost + 插件 .so，
-# Stage 2 最小运行时镜像，从 Stage 1 复制二进制和依赖 .so。
+# 基于共享基础镜像，仅添加本插件的解压文件。构建秒级完成。
 #
 # 前置条件：
-#   1. 已构建 dcp-build-base:20.04-<arch> 镜像（docker/scripts/build_base_image.sh）
-#   2. ZIP 文件位于 ./plugin_zips/ 下（需包含 plugin.yaml + model_info.json）
-#   3. 插件源码在 plugins/<name>/ 下
+#   1. 已构建 dcp-plugin-base:<ver>-<arch> 镜像（docker/scripts/build-from-zips.sh 自动完成）
+#   2. 插件 ZIP 已解压到临时目录（如 .tmp/<model_id>/）
 #
 # 用法：
 #   docker build -f docker/Dockerfile.plugin \
-#     --build-arg ZIP_FILE=.tmp/bellhop.zip \
-#     --build-arg PLUGIN_PORT=8721 \
-#     --build-arg PLUGIN_DIRECTORIES="plugins/bellhop" \
-#     --build-arg BUILD_BASE=dcp-build-base:20.04-amd64 \
-#     -t dcp-model-<model_id>:latest \
-#     .
+#     --build-arg RUNTIME_BASE=dcp-plugin-base:1.0.0-amd64 \
+#     --build-arg MODEL_DIR=.tmp/abc123def456 \
+#     -t dcp-model-<name>:<version> .
 # =============================================================================
 
-ARG BUILD_BASE=dcp-build-base:20.04
-ARG PLUGIN_DIRECTORIES=""
+ARG RUNTIME_BASE=dcp-plugin-base:latest
+FROM ${RUNTIME_BASE}
 
-# ============================================================
-# Stage 1: 编译 dcp_PluginHost + 插件 .so
-# ============================================================
-FROM ${BUILD_BASE} AS builder
+ARG MODEL_DIR
+COPY ${MODEL_DIR} /opt/dcp/plugins/model/
 
-WORKDIR /workspace
-
-# 填充 third_party 结构（CMake DCP_USE_THIRD_PARTY=ON 模式需要）
-COPY docker/scripts/setup_third_party_deps.sh /tmp/setup_third_party_deps.sh
-RUN chmod +x /tmp/setup_third_party_deps.sh && \
-    DCP_ROOT=/workspace /tmp/setup_third_party_deps.sh
-
-# 复制项目源码（.dockerignore 排除不需要的文件）
-COPY . .
-
-# 编译 dcp_PluginHost + 指定插件
-ARG PLUGIN_DIRECTORIES
-RUN if [ -n "${PLUGIN_DIRECTORIES}" ]; then \
-      PLUGIN_ARG="-DDCP_PLUGIN_DIRECTORIES=${PLUGIN_DIRECTORIES}"; \
-    else \
-      PLUGIN_ARG=""; \
+# 校验 COPY 结果：确保 model_info.json 和 lib/ 目录存在
+RUN if [ ! -f /opt/dcp/plugins/model/model_info.json ]; then \
+        echo "ERROR: model_info.json not found in /opt/dcp/plugins/model/"; \
+        exit 1; \
     fi && \
-    cmake -S . -B build/release -G Ninja \
-      -DCMAKE_BUILD_TYPE=Release \
-      -DBUILD_TESTING=OFF \
-      -DCMAKE_EXE_LINKER_FLAGS=-pthread \
-      ${PLUGIN_ARG} \
-    && cmake --build build/release -j"$(nproc)"
-
-# 收集运行时 .so 文件
-RUN mkdir -p /opt/dcp/bin /opt/dcp/lib && \
-    cp -vL /usr/local/openssl/lib/libcrypto.so.3 /opt/dcp/lib/ && \
-    cp -vL /usr/local/openssl/lib/libssl.so.3 /opt/dcp/lib/ && \
-    cp -vL /usr/local/lib/libprotobuf.so.32 /opt/dcp/lib/ && \
-    cp -vL /usr/local/lib/libbrpc.so /opt/dcp/lib/ && \
-    cp -vL /usr/local/lib/libyaml-cpp.so.0.8 /opt/dcp/lib/ && \
-    cp build/release/bin/dcp_PluginHost /opt/dcp/bin/ && \
-    if [ -f build/release/lib/libdcp_generic_plugin.so ]; then \
-      cp build/release/lib/libdcp_generic_plugin.so /opt/dcp/lib/; \
+    if [ ! -d /opt/dcp/plugins/model/lib ]; then \
+        echo "ERROR: lib directory not found in /opt/dcp/plugins/model/"; \
+        exit 1; \
     fi && \
-    mkdir -p /opt/dcp/plugins/built && \
-    if [ -d build/release/plugins ]; then \
-      cp -r build/release/plugins/* /opt/dcp/plugins/built/; \
-    fi && \
-    echo "--- 系统运行时依赖（避免 Stage 2 apt） ---" && \
-    cp -vL /usr/lib/*-linux-gnu/libgflags.so.2.2 /opt/dcp/lib/ && \
-    cp -vL /usr/lib/*-linux-gnu/libsnappy.so.1 /opt/dcp/lib/ && \
-    cp -vL /usr/lib/*-linux-gnu/libleveldb.so.1d /opt/dcp/lib/ && \
-    echo "=== Stage 1 产物 ===" && find /opt/dcp -type f | sort
-
-# ============================================================
-# Stage 2: 最小运行时镜像
-# ============================================================
-FROM ubuntu:20.04
-
-# 从 builder 收集运行时文件（零 apt，离线构建友好）
-COPY --from=builder /opt/dcp/bin/dcp_PluginHost /opt/dcp/bin/dcp_PluginHost
-COPY --from=builder /opt/dcp/lib/ /opt/dcp/lib/
-COPY --from=builder /opt/dcp/plugins/built/ /opt/dcp/plugins/built/
-
-# CA 证书（替代 apt install ca-certificates）
-COPY --from=builder /etc/ssl/certs /etc/ssl/certs
-
-# unzip + 依赖（替代 apt install unzip）
-COPY --from=builder /usr/bin/unzip /usr/bin/unzip
-# libbz2 架构相关路径（注意：必须用 /usr/lib/ 而非 /lib/，因为 /lib 是 /usr/lib 的符号链接，
-# Docker COPY 的 glob 展开不会跟随目录符号链接）
-COPY --from=builder /usr/lib/*-linux-gnu/libbz2.so.1.0 /usr/lib/
-
-COPY docker/scripts/plugin-entrypoint.sh /opt/dcp/bin/plugin-entrypoint.sh
-RUN chmod +x /opt/dcp/bin/plugin-entrypoint.sh
-
-ENV LD_LIBRARY_PATH=/opt/dcp/lib
-
-# 解压 ZIP 并准备插件目录
-# 外部 ZIP 仅需 model_info.json + lib/*.so，PluginHostMain 从 model_info.json 构建 manifest
-ARG ZIP_FILE
-COPY ${ZIP_FILE} /tmp/plugin.zip
-RUN mkdir -p /opt/dcp/plugins/model && \
-    unzip -o /tmp/plugin.zip -d /opt/dcp/plugins/model && \
-    rm /tmp/plugin.zip && \
-    # 用 Stage 1 编译产物覆盖 ZIP 中的（确保 ABI 兼容 ubuntu:20.04）
-    for built_so in /opt/dcp/plugins/built/*/lib/*.so /opt/dcp/plugins/built/*/*.so; do \
-      if [ -f "${built_so}" ]; then \
-        cp -f "${built_so}" /opt/dcp/plugins/model/lib/ 2>/dev/null || true; \
-      fi; \
-    done; \
-    for info_file in /opt/dcp/plugins/built/*/plugin_info.txt; do \
-      if [ -f "${info_file}" ]; then \
-        cp -f "${info_file}" /opt/dcp/plugins/model/ 2>/dev/null || true; \
-      fi; \
-    done; \
-    rm -rf /opt/dcp/plugins/built
+    echo "Plugin files validated:" && \
+    find /opt/dcp/plugins/model -type f | sort
 
 ENTRYPOINT ["/opt/dcp/bin/plugin-entrypoint.sh"]

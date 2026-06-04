@@ -2,14 +2,16 @@
 # =============================================================================
 # DCP 插件容器批量构建 + docker-compose 生成
 # =============================================================================
-# 扫描 ./plugin_zips/*.zip，每个 ZIP 构建独立镜像，自动生成 docker-compose.yml。
+# 扫描 ./plugin_zips/*.zip，构建共享基础镜像（仅一次），然后为每个 ZIP 构建薄镜像，
+# 自动生成 docker-compose.yml。
 #
 # 用法：
 #   ./docker/build-from-zips.sh [debug|release]
 #
 # 产出：
-#   docker-compose.yml          ← 自动生成（Master + N 个插件 service）
-#   dcp-model-<model_id>.tar    ← 每个插件的 Docker 镜像
+#   dcp-plugin-base:<ver>-<arch>   ← 共享运行时基础镜像（仅一次编译）
+#   docker-compose.yml             ← 自动生成（Master + N 个插件 service）
+#   dcp-model-<model_id>.tar       ← 每个插件的 Docker 镜像
 # =============================================================================
 
 set -euo pipefail
@@ -36,8 +38,6 @@ fi
 
 VERSION=$(cat "${PROJECT_DIR}/VERSION" 2>/dev/null || echo "1.0.0")
 ARCH=$(uname -m | sed 's/x86_64/amd64/' | sed 's/aarch64/arm64/')
-# third_party 目录用的架构名（x86_64 / aarch64）
-TARGET_ARCH=$(uname -m | sed 's/x86_64/x86_64/' | sed 's/aarch64/aarch64/')
 
 echo "=== DCP 插件容器构建 ==="
 echo "  ZIP 目录: ${ZIP_DIR}"
@@ -45,9 +45,34 @@ echo "  ZIP 数量: ${ZIP_COUNT}"
 echo "  构建模式: ${BUILD_MODE}"
 echo ""
 
-# ------------------------------------------------------------------
+# ==========================================================================
+# Step 1: 构建共享运行时基础镜像（仅一次）
+# ==========================================================================
+# 基础镜像包含所有插件共用的 dcp_PluginHost、libdcp_generic_plugin.so、
+# 运行时 .so 依赖（brpc、protobuf、ssl 等），编译一次即可。
+PLUGIN_BASE_IMAGE="dcp-plugin-base:${VERSION}-${ARCH}"
+
+echo "=== Step 1/2: 构建共享运行时基础镜像（仅一次） ==="
+if ! docker build \
+    --pull=false \
+    --platform "linux/${ARCH}" \
+    -f "${SCRIPT_DIR}/../Dockerfile.plugin-base" \
+    --build-arg "BUILD_BASE=dcp-build-base:20.04-${ARCH}" \
+    -t "${PLUGIN_BASE_IMAGE}" \
+    "${PROJECT_DIR}"; then
+    echo "❌ 基础镜像构建失败"
+    exit 1
+fi
+
+echo ""
+echo "  基础镜像: ${PLUGIN_BASE_IMAGE}"
+echo ""
+
+# ==========================================================================
+# Step 2: 遍历 ZIP，宿主机解压 + 构建薄镜像 + 生成 compose
+# ==========================================================================
+
 # 生成 docker-compose.yml 头部
-# ------------------------------------------------------------------
 MASTER_IMAGE="dcp-standalone:latest-${ARCH}"
 
 cat > "${OUTPUT_COMPOSE}" << HEADER
@@ -70,11 +95,9 @@ services:
 
 HEADER
 
-# ------------------------------------------------------------------
-# 遍历 ZIP，构建镜像并生成 service 定义
-# ------------------------------------------------------------------
 BASE_PORT=8721
 INDEX=0
+TMP_DIR="${PROJECT_DIR}/.tmp"
 
 for ZIP_FILE in "${ZIP_DIR}"/*.zip "${ZIP_DIR}"/*.ZIP; do
     [ -f "${ZIP_FILE}" ] || continue
@@ -85,18 +108,26 @@ for ZIP_FILE in "${ZIP_DIR}"/*.zip "${ZIP_DIR}"/*.ZIP; do
     echo "[$((INDEX + 1))/${ZIP_COUNT}] 处理: ${ZIP_NAME}.zip"
 
     # 读取 model_info.json（完整内容，用于 SHA256 计算）
-    MODEL_JSON=$(unzip -p "${ZIP_FILE}" '*/model_info.json' 'model_info.json' 2>/dev/null || true)
+    MODEL_JSON=$(unzip -p "${ZIP_FILE}" '*/model_info.json' 'model_info.json' || true)
     if [ -z "${MODEL_JSON}" ]; then
-        echo "  ⚠ 未找到 model_info.json，跳过"
-        continue
+        echo "  ❌ 未找到 model_info.json"
+        exit 1
     fi
 
     # 计算 model_id = SHA256[:12]（内容寻址，算法注册/路由用）
     MODEL_ID=$(echo -n "${MODEL_JSON}" | sha256sum | awk '{print substr($1,1,12)}')
 
     # 从 model_info.json 提取镜像名（name 字段）和版本（version 字段）
-    RAW_NAME=$(echo "${MODEL_JSON}" | python3 -c "import sys,json; print(json.load(sys.stdin).get('name',''))" 2>/dev/null || echo "${ZIP_NAME}")
-    RAW_VERSION=$(echo "${MODEL_JSON}" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('version',d.get('model_version','1.0')))" 2>/dev/null || echo "1.0")
+    RAW_NAME=$(echo "${MODEL_JSON}" | python3 -c "import sys,json; print(json.load(sys.stdin).get('name',''))") || true
+    if [ -z "${RAW_NAME}" ]; then
+        echo "  ❌ model_info.json 中缺少 'name' 字段（JSON 解析失败或字段缺失）"
+        exit 1
+    fi
+    RAW_VERSION=$(echo "${MODEL_JSON}" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('version',d.get('model_version','1.0')))") || true
+    if [ -z "${RAW_VERSION}" ]; then
+        echo "  ❌ model_info.json 中缺少 'version' 或 'model_version' 字段（JSON 解析失败或字段缺失）"
+        exit 1
+    fi
 
     # 标准化名称：小写，下划线/空格 → 连字符
     IMG_NAME=$(echo "${RAW_NAME}" | tr '[:upper:]' '[:lower:]' | tr '_ ' '-' | sed 's/[^a-z0-9-]//g')
@@ -113,31 +144,48 @@ for ZIP_FILE in "${ZIP_DIR}"/*.zip "${ZIP_DIR}"/*.ZIP; do
     echo "  name:      ${RAW_NAME}"
     echo "  image:     ${IMAGE}"
     echo "  container: ${CONTAINER_NAME}"
-    echo "  port:      ${PORT}"
 
-    # 复制 ZIP 到项目内临时目录
-    mkdir -p "${PROJECT_DIR}/.tmp"
-    cp "${ZIP_FILE}" "${PROJECT_DIR}/.tmp/${MODEL_ID}.zip"
-
-    # 检测插件是否有源码（有 CMakeLists.txt 则从源码编译，否则仅用 ZIP 中 .so）
-    if [ -f "${PROJECT_DIR}/plugins/${ZIP_NAME}/CMakeLists.txt" ]; then
-        PLUGIN_SRC_ARG="--build-arg PLUGIN_DIRECTORIES=plugins/${ZIP_NAME}"
-    else
-        PLUGIN_SRC_ARG=""
+    # ① 宿主机解压 ZIP 到临时目录
+    EXTRACT_DIR="${TMP_DIR}/${MODEL_ID}"
+    mkdir -p "${EXTRACT_DIR}"
+    echo "  解压 ${ZIP_NAME}.zip → ${EXTRACT_DIR}"
+    if ! unzip -o "${ZIP_FILE}" -d "${EXTRACT_DIR}"; then
+        echo "  ❌ ZIP 解压失败: ${ZIP_FILE}"
+        rm -rf "${EXTRACT_DIR}"
+        exit 1
     fi
 
-    # 构建 Docker 镜像
-    docker build \
+    # 校验解压结果：确保关键文件存在
+    if [ ! -f "${EXTRACT_DIR}/model_info.json" ]; then
+        echo "  ❌ 解压目录中缺少 model_info.json: ${EXTRACT_DIR}"
+        echo "  内容: $(ls "${EXTRACT_DIR}" 2>/dev/null || echo '(空)')"
+        rm -rf "${EXTRACT_DIR}"
+        exit 1
+    fi
+    if [ ! -d "${EXTRACT_DIR}/lib" ]; then
+        echo "  ❌ 解压目录中缺少 lib/ 目录: ${EXTRACT_DIR}"
+        echo "  内容: $(ls "${EXTRACT_DIR}" 2>/dev/null || echo '(空)')"
+        rm -rf "${EXTRACT_DIR}"
+        exit 1
+    fi
+    echo "  解压完成: $(find "${EXTRACT_DIR}" -type f | wc -l) 个文件"
+
+    # ② 构建薄镜像（仅 FROM + COPY + ENTRYPOINT，秒级完成）
+    if ! docker build \
+        --pull=false \
         --platform "linux/${ARCH}" \
         -f "${SCRIPT_DIR}/../Dockerfile.plugin" \
-        --build-arg "BUILD_BASE=dcp-build-base:20.04-${ARCH}" \
-        --build-arg "ZIP_FILE=.tmp/${MODEL_ID}.zip" \
-        --build-arg "PLUGIN_PORT=${PORT}" \
-        ${PLUGIN_SRC_ARG} \
+        --build-arg "RUNTIME_BASE=${PLUGIN_BASE_IMAGE}" \
+        --build-arg "MODEL_DIR=.tmp/${MODEL_ID}" \
         -t "${IMAGE}" \
-        "${PROJECT_DIR}" 2>&1
+        "${PROJECT_DIR}"; then
+        echo "  ❌ Docker 镜像构建失败: ${IMAGE}"
+        rm -rf "${EXTRACT_DIR}"
+        exit 1
+    fi
 
-    rm -f "${PROJECT_DIR}/.tmp/${MODEL_ID}.zip"
+    # ③ 清理临时解压目录
+    rm -rf "${EXTRACT_DIR}"
 
     # 写入 compose service 定义
     cat >> "${OUTPUT_COMPOSE}" << SERVICE
@@ -168,6 +216,7 @@ volumes:
 FOOTER
 
 echo "=== 完成 ==="
+echo "  基础镜像: ${PLUGIN_BASE_IMAGE}"
 echo "  插件镜像: ${INDEX} 个"
 echo "  Compose:  ${OUTPUT_COMPOSE}"
 echo ""
