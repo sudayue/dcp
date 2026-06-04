@@ -395,9 +395,9 @@ bool ScanPluginZipsMetadata(std::vector<PluginZipMeta>* results)
             meta.pluginId = "unknown";
         }
 
-        results->push_back(std::move(meta));
         INFOLOG("PluginUtils: scanned zip=%s model_id=%s plugin_id=%s",
                 meta.zipFile.c_str(), meta.modelId.c_str(), meta.pluginId.c_str());
+        results->push_back(std::move(meta));
     }
 
     return true;
