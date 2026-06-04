@@ -1,4 +1,4 @@
-# DCP Standalone Docker 安装部署指南
+# DCP Docker 安装部署指南
 
 本指南适用于从分发包（`dcp-standalone-docker-*.tar.gz`）部署 DCP。
 
@@ -10,10 +10,11 @@
 
 ```
 dcp-standalone-docker-<version>-<arch>/
-├── dcp-standalone.tar.gz           # Docker 镜像
+├── dcp-standalone.tar.gz           # Docker 镜像（docker save 格式）
 ├── docker-compose.standalone.yml   # 单容器 Compose 模板
 ├── dcp.yaml                        # 默认配置（--with-config 时包含）
 ├── INSTALL.txt                     # 本文件
+├── DEPLOY.md                       # 部署补充说明
 └── install.sh                      # 一键安装脚本
 ```
 
@@ -72,7 +73,7 @@ cp dcp.yaml /opt/dcp/conf/dcp.yaml
 
 ```yaml
 standalone:
-  port: 8710           # HTTP 服务端口
+  port: 8710           # HTTP 服务端口（PluginHost 据此自注册）
   max_completed_jobs: 100
 
 logging:
@@ -108,21 +109,63 @@ cd /opt/dcp && docker-compose up -d
 
 ## 5. 多容器部署（含插件容器）
 
-如果分发包附带了插件镜像（`dcp-model-*.tar.gz`），可部署为多容器模式：
+如果分发包附带了插件镜像（`dcp-model-*.tar.gz`），可部署为多容器模式。
+
+### 5.1 构建时的 docker-compose.yml 示例
+
+`build-from-zips.sh` 生成的 `docker-compose.yml` 结构：
+
+```yaml
+version: "3.8"
+services:
+  master:
+    image: dcp-standalone:latest-amd64
+    container_name: dcp-master
+    network_mode: host
+    volumes:
+      - ./config/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro
+      - dcp-logs:/opt/dcp/logs
+      - /etc/localtime:/etc/localtime:ro
+    restart: unless-stopped
+
+  <plugin-name>:
+    image: dcp-model-<name>:<version>
+    container_name: <name>-001
+    network_mode: host
+    environment:
+      DCP_PLUGIN_PORT: "8721"
+      WORKER_ENDPOINT: 127.0.0.1:8710
+    restart: unless-stopped
+
+volumes:
+  dcp-logs:
+```
+
+### 5.2 部署步骤
 
 ```bash
 # 加载所有镜像
 for f in *.tar.gz; do gunzip -c "$f" | docker load; done
 
-# 使用 build-from-zips.sh 生成 docker-compose.yml
-# （需在 DCP 源码仓库中执行）
-./docker/scripts/build-from-zips.sh
+# 确保配置文件存在
+mkdir -p ./config
+cp /path/to/dcp.yaml ./config/dcp.yaml
 
 # 启动
 docker-compose up -d
 ```
 
-多容器模式下，主容器和插件容器均使用 `network_mode: host`，插件通过 `RegisterModel` RPC 自动注册。
+多容器模式下，所有容器均使用 `network_mode: host`，插件容器启动后通过 `RegisterModel` RPC 向 Master 容器中的 Worker 组件自动注册，无需手动配置路由。
+
+### 5.3 插件自注册说明
+
+插件容器启动流程：
+
+1. `plugin-entrypoint.sh` 读取 `plugin.yaml`（或 `model_info.json`），确定算法库路径
+2. 启动 `dcp_PluginHost` brpc 服务，监听 `DCP_PLUGIN_PORT`
+3. 读取 `/opt/dcp/conf/dcp.yaml` 中 `standalone.port`，确定注册端点
+4. 向 `WORKER_ENDPOINT` 发送 `RegisterModel(model_id, port, functions)` RPC
+5. Worker 侧执行 Handshake 验证插件可达性后，注册成功
 
 ---
 
@@ -131,8 +174,9 @@ docker-compose up -d
 ### 6.1 健康检查
 
 ```bash
-# HTTP 状态接口
-curl http://localhost:8710/status
+# HTTP 接口
+curl http://localhost:8710/api/v1/algorithms
+curl http://localhost:8710/api/v1/models
 
 # 查看容器状态
 docker ps | grep dcp
@@ -141,18 +185,36 @@ docker ps | grep dcp
 docker logs dcp-standalone --tail 50
 ```
 
-### 6.2 测试提交作业
+### 6.2 查询可用算法
 
 ```bash
-curl -X POST http://localhost:8710/api/v1/jobs \
-  -H "Content-Type: application/json" \
-  -d '{"algorithm":"demo_model-tl","payload":"{}"}'
+curl http://localhost:8710/api/v1/algorithms
 ```
 
-### 6.3 查询作业
+### 6.3 查询模型元数据（ZIP 插件）
 
 ```bash
-curl "http://localhost:8710/api/v1/jobs/<job_id>"
+curl http://localhost:8710/api/v1/models | python3 -m json.tool
+```
+
+### 6.4 提交计算作业
+
+```bash
+# 同步计算（阻塞等待结果）
+curl -X POST http://localhost:8710/api/v1/jobs/calculate \
+  -H "Content-Type: application/json" \
+  -d '{"algorithm":"demo_model-tl","input_payload":"{\"test\":\"hello\"}"}'
+
+# 异步提交（返回 job_id）
+curl -X POST http://localhost:8710/api/v1/jobs/submit \
+  -H "Content-Type: application/json" \
+  -d '{"algorithm":"demo_model-tl","input_payload":"{}"}'
+```
+
+### 6.5 查询作业状态
+
+```bash
+curl "http://localhost:8710/api/v1/jobs/status?job_id=<job_id>"
 ```
 
 ---
@@ -161,15 +223,15 @@ curl "http://localhost:8710/api/v1/jobs/<job_id>"
 
 ### 7.1 单容器模式
 
-将插件 ZIP 放入 `/opt/dcp/plugin_zips/`，DCP 自动检测并加载：
+**ZIP 插件**：将插件 ZIP 放入 `/opt/dcp/plugin_zips/`，DCP 启动时自动解压到 `plugins/` 目录。
 
 ```bash
 cp my-algorithm.zip /opt/dcp/plugin_zips/
-sleep 3
-curl http://localhost:8710/status   # 确认加载
+docker restart dcp-standalone
+curl http://localhost:8710/api/v1/models   # 确认加载
 ```
 
-或放入预解压的插件目录 `/opt/dcp/plugins/<name>/`，重启容器。
+**本地插件**：放入 `/opt/dcp/plugins/<name>/` 目录（含 `plugin.yaml` + `lib/*.so`），重启容器。
 
 ### 7.2 多容器模式
 
@@ -182,7 +244,7 @@ cp new-plugin.zip ./plugin_zips/
 docker-compose up -d
 
 # 更新插件：替换 ZIP → 重建镜像 → 重建容器
-docker-compose up -d --no-deps <container-name>
+docker-compose up -d --no-deps <service-name>
 ```
 
 ---
@@ -240,7 +302,7 @@ worker:
   max_concurrency: 4
 
 standalone:
-  port: 8710
+  port: 8710                    # Standalone 端口（PluginHost 自注册用）
   max_completed_jobs: 100
 
 logging:
@@ -284,41 +346,43 @@ dcp-ctl uninstall
 
 **Q: 端口被占用？**
 
-修改 `dcp.yaml` 中 `standalone.port` 或安装时 `--port` 指定。
+修改 `dcp.yaml` 中 `standalone.port` 或安装时 `--port` 指定：
 
 ```bash
 vim /opt/dcp/conf/dcp.yaml  # standalone.port: 9000
 dcp-ctl restart
 ```
 
-**Q: 容器无法启动？**
+**Q: 容器启动后立即退出？**
 
 ```bash
-# 查看日志
+# 查看日志定位原因
 docker logs dcp-standalone
 
-# 检查配置文件
-cat /opt/dcp/conf/dcp.yaml
-
-# 检查目录权限
-ls -la /opt/dcp/
+# 常见原因：
+# 1. 配置文件路径错误或格式不正确
+# 2. 端口已被占用（修改 standalone.port）
+# 3. LD_LIBRARY_PATH 未正确设置（检查 lib/ 目录）
 ```
 
-**Q: 插件加载失败？**
+**Q: 插件注册失败？**
 
-1. 确认 plugin.yaml 格式正确
-2. 确认 .so 文件路径与 library 字段匹配
-3. 查看日志：`dcp-ctl logs | grep -i plugin`
-4. 确认 CPU 架构匹配（arm64 镜像不能加载 x86_64 .so）
+1. 检查 PluginHost 容器日志（`docker logs <plugin-container>`）
+2. 确认 `dcp.yaml` 中 `standalone.port` 与 `WORKER_ENDPOINT` 一致
+3. 确认插件 .so 文件 CPU 架构与容器架构匹配
+4. 确认 `model_info.json` 格式正确（有效的 JSON）
 
-**Q: 日志时间不对？**
+**Q: 算法列表为空或模型信息缺失？**
 
-容器已挂载 `/etc/localtime`，应与宿主机一致：
+1. 单容器模式：确认 `plugin_zips/` 中有 ZIP 文件且已重启容器
+2. 多容器模式：等待插件容器启动并自动注册（查看 PluginHost 日志确认 `Registered with Worker`）
+3. 确认 `plugin.yaml` 中 `library` 路径正确且 .so 文件可加载
 
-```bash
-timedatectl status | grep "Time zone"
-dcp-ctl restart
-```
+**Q: 作业执行失败？**
+
+1. 查看 Master 日志定位错误原因
+2. 确认算法名称与已注册的 `function` 匹配（通过 `ListModels` 查询）
+3. 确认 PluginHost 进程存活且网络可达
 
 **Q: dcp-ctl 命令找不到？**
 
