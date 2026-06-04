@@ -1,188 +1,230 @@
-# DCP Docker 完整部署指南
+# DCP Standalone Docker 安装部署指南
 
-本指南涵盖 DCP 从构建到运行状态的完整流程，包含两种部署模式：
-
-- **单容器模式**：Master+Worker 单容器，插件通过 ZIP 解压 dlopen 加载
-- **多容器模式**：Master 容器 + N 个插件容器，插件自注册（生产推荐）
+本指南适用于从分发包（`dcp-standalone-docker-*.tar.gz`）部署 DCP。
 
 ---
 
-## 1. 架构对比
+## 1. 分发包内容
 
-### 单容器模式（Standalone，开发/测试用）
-
-```
-┌─────────────────────────────────────┐
-│  dcp-standalone 容器                 │
-│  Master + Worker + dlopen 插件      │
-│  端口 8710                           │
-└─────────────────────────────────────┘
-```
-- 所有插件在同一进程内 dlopen 加载
-- 简单，但插件无隔离、无法独立部署
-
-### 多容器模式（生产推荐）
-
-```
-┌───────────────┐    ┌─────────┐  ┌─────────┐  ┌─────────┐
-│  dcp-master    │    │ plugin1 │  │ plugin2 │  │ pluginN │
-│  Master+Worker │◄───│ :8721   │  │ :8722   │  │ :872N   │
-│  :8710         │    └─────────┘  └─────────┘  └─────────┘
-└───────────────┘     RegisterModel RPC 自注册
-```
-- 每个插件独立容器，故障隔离
-- 新增插件无需重建 Master
-- 插件启动时自动向 Worker 注册
-
----
-
-## 2. 构建流程
-
-### 2.1 构建基础镜像（一次性）
-
-基础镜像包含编译工具链和预编译依赖，只需构建一次：
-
-```bash
-./docker/scripts/build_base_image.sh
-```
-
-构建完成后会生成：
-- `dcp-build-base:20.04-<arch>` 镜像（amd64 或 arm64，自动检测当前架构）
-- `docker/images/dcp-build-base-20.04-<arch>.tar.gz`（离线分发用）
-
-> **双架构支持**：`build_base_image.sh` 自动检测当前宿主机架构。如需交叉编译 arm64 镜像（在 x86_64 机器上），手动指定 `--platform linux/arm64`。
-
-### 2.2 构建 Master 镜像
-
-```bash
-./docker/scripts/build.sh
-```
-
-该脚本会：
-- 自动检测当前架构（amd64/arm64）
-- 离线环境下自动加载基础镜像
-- 生成 `dcp-standalone:latest` 镜像
-
-### 2.3 构建插件镜像（多容器模式）
-
-```bash
-# 1. 放入插件 ZIP 包
-mkdir -p ./plugin_zips
-cp /path/to/*.zip ./plugin_zips/
-
-# 2. 批量构建插件镜像 + 生成 docker-compose.yml
-./docker/scripts/build-from-zips.sh
-```
-
-自动完成：
-- 扫描 `plugin_zips/` 下所有 ZIP
-- 计算 `model_id = SHA256(model_info.json)[:12]`
-- 为每个 ZIP 构建 `dcp-model-<model_id>:latest` 镜像
-- 自动分配端口（8721 ~ 8721+N-1）
-- 生成 `docker-compose.yml`
-
-### 2.4 导出安装包
-
-```bash
-./docker/scripts/package.sh --with-config
-```
-
-生成 `dist/dcp-standalone-docker-<version>-<arch>.tar.gz`，解压后结构：
+解压后得到以下文件：
 
 ```
 dcp-standalone-docker-<version>-<arch>/
-├── dcp-standalone.tar.gz           # Docker 镜像（docker save 导出）
-├── docker-compose.standalone.yml   # 单容器 Compose 部署模板
-├── dcp.yaml                        # 默认配置文件（--with-config 时包含）
-├── INSTALL.txt                     # 本部署指南
+├── dcp-standalone.tar.gz           # Docker 镜像
+├── docker-compose.standalone.yml   # 单容器 Compose 模板
+├── dcp.yaml                        # 默认配置（--with-config 时包含）
+├── INSTALL.txt                     # 本文件
 └── install.sh                      # 一键安装脚本
 ```
 
-### 2.5 离线镜像清单
+---
 
-`docker/images/` 目录提供全部预制镜像（amd64 + arm64 双架构）：
+## 2. 前置条件
 
-```
-类型          镜像文件                                    大小    用途
-──────────────────────────────────────────────────────────────────────────
-基础系统      ubuntu-20.04-amd64.tar.gz                 51M    Docker 基础系统
-              ubuntu-20.04-arm64.tar.gz                 25M
-编译基础      dcp-build-base-20.04-amd64.tar.gz        313M    g++/cmake + 预编译依赖
-              dcp-build-base-20.04-arm64.tar.gz        302M
-Standalone    dcp-standalone-latest-amd64.tar.gz        77M    一体机镜像（单/多容器通用）
-              dcp-standalone-latest-arm64.tar.gz        74M
-Demo 插件     dcp-model-demomodel-1.0-amd64.tar.gz      79M    端到端验证用
-              dcp-model-demomodel-1.0-arm64.tar.gz      76M
-RAM 插件      dcp-model-ram-linux-lib-1.5-amd64.tar.gz  79M    声场传播模型
-              dcp-model-ram-linux-lib-1.5-arm64.tar.gz  76M
-```
+- Docker 已安装并运行（`docker info` 确认）
+- 可选：`docker-compose`（使用 Compose 模式时需要）
 
-加载镜像：
-```bash
-gunzip -c docker/images/<文件名> | docker load
-```
+---
 
-### 2.6 目标机器安装部署
+## 3. 快速开始
 
 ```bash
+# 解压
 tar xzf dcp-standalone-docker-*.tar.gz
 cd dcp-standalone-docker-*/
-./install.sh --start
+
+# 一键安装并启动（默认 /opt/dcp，端口 8710）
+sudo ./install.sh --start
+```
+
+安装完成后 `dcp-ctl` 自动软链到 `/usr/local/bin/`，任意目录可用：
+
+```bash
+dcp-ctl status
+dcp-ctl logs -f
 ```
 
 ---
 
-## 3. 运行时目录结构
+## 4. 手动部署（不使用 install.sh）
 
-### 3.1 Master 容器数据目录（用户操作区）
+### 4.1 加载镜像
 
-install.sh 自动创建，支持 `--prefix` 自定义路径：
-
-```
-<PREFIX>/                           # 默认 /opt/dcp
-├── bin/
-│   └── dcp-ctl                     # 运维脚本（install.sh 动态生成，可软链到 /usr/local/bin/）
-├── conf/
-│   └── dcp.yaml                    # ← 修改此文件调整端口、日志等配置
-├── plugins/                        # ← 本地插件目录（单容器模式使用）
-├── plugin_zips/                    # ← ZIP 插件包（单容器模式使用）
-└── logs/                           # ← 日志输出（持久化）
+```bash
+gunzip -c dcp-standalone.tar.gz | docker load
 ```
 
-### 3.2 挂载关系（宿主机 → 容器）
+### 4.2 准备目录
 
-```
-宿主机                                    容器内 /opt/dcp/
-────────────────────────────────────────────────────────────────
-<PREFIX>/conf/dcp.yaml        --:ro-->   conf/dcp.yaml
-<PREFIX>/plugins              --:rw-->   plugins/
-<PREFIX>/plugin_zips          --:rw-->   plugin_zips/
-<PREFIX>/logs                 --:rw-->   logs/
-/etc/localtime                --:ro-->   /etc/localtime
-
-容器内镜像内置（非挂载）:
-/opt/dcp/bin/dcp_standalone             主程序（Master + Worker）
-/opt/dcp/lib/*.so                       运行时依赖
+```bash
+sudo mkdir -p /opt/dcp/{conf,plugins,plugin_zips,logs}
 ```
 
-### 3.3 权限说明
+### 4.3 配置文件
 
-| 目录 | 宿主机 | 容器内 | 原因 |
-|------|--------|--------|------|
-| `conf/dcp.yaml` | 读写 | **只读** | 防止运行时误改配置 |
-| `plugins/` | 读写 | **读写** | 单容器模式下 ZIP 解压需要写权限 |
-| `plugin_zips/` | 读写 | **读写** | 单容器模式下 inotify 监控新包 |
-| `logs/` | 读写 | **读写** | 日志写入 |
-| `/etc/localtime` | 只读 | **只读** | 使用宿主机时区 |
+复制并修改配置（如需要）：
 
----
+```bash
+cp dcp.yaml /opt/dcp/conf/dcp.yaml
+```
 
-## 4. 配置文件说明
-
-配置文件路径：`/opt/dcp/conf/dcp.yaml`
+关键配置项：
 
 ```yaml
-# Master 进程配置
+standalone:
+  port: 8710           # HTTP 服务端口
+  max_completed_jobs: 100
+
+logging:
+  level: "INFO"        # DEBUG / INFO / WARN / ERROR
+  dir: "./logs"
+```
+
+### 4.4 启动容器
+
+**单容器模式（docker run）**：
+
+```bash
+docker run -d \
+  --name dcp-standalone \
+  --network host \
+  -v /opt/dcp/conf/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro \
+  -v /opt/dcp/plugins:/opt/dcp/plugins:rw \
+  -v /opt/dcp/plugin_zips:/opt/dcp/plugin_zips:rw \
+  -v /opt/dcp/logs:/opt/dcp/logs:rw \
+  -v /etc/localtime:/etc/localtime:ro \
+  --restart unless-stopped \
+  dcp-standalone:latest
+```
+
+**Compose 模式**：
+
+```bash
+cp docker-compose.standalone.yml /opt/dcp/docker-compose.yml
+cd /opt/dcp && docker-compose up -d
+```
+
+---
+
+## 5. 多容器部署（含插件容器）
+
+如果分发包附带了插件镜像（`dcp-model-*.tar.gz`），可部署为多容器模式：
+
+```bash
+# 加载所有镜像
+for f in *.tar.gz; do gunzip -c "$f" | docker load; done
+
+# 使用 build-from-zips.sh 生成 docker-compose.yml
+# （需在 DCP 源码仓库中执行）
+./docker/scripts/build-from-zips.sh
+
+# 启动
+docker-compose up -d
+```
+
+多容器模式下，主容器和插件容器均使用 `network_mode: host`，插件通过 `RegisterModel` RPC 自动注册。
+
+---
+
+## 6. 验证部署
+
+### 6.1 健康检查
+
+```bash
+# HTTP 状态接口
+curl http://localhost:8710/status
+
+# 查看容器状态
+docker ps | grep dcp
+
+# 查看最近日志
+docker logs dcp-standalone --tail 50
+```
+
+### 6.2 测试提交作业
+
+```bash
+curl -X POST http://localhost:8710/api/v1/jobs \
+  -H "Content-Type: application/json" \
+  -d '{"algorithm":"demo_model-tl","payload":"{}"}'
+```
+
+### 6.3 查询作业
+
+```bash
+curl "http://localhost:8710/api/v1/jobs/<job_id>"
+```
+
+---
+
+## 7. 插件管理
+
+### 7.1 单容器模式
+
+将插件 ZIP 放入 `/opt/dcp/plugin_zips/`，DCP 自动检测并加载：
+
+```bash
+cp my-algorithm.zip /opt/dcp/plugin_zips/
+sleep 3
+curl http://localhost:8710/status   # 确认加载
+```
+
+或放入预解压的插件目录 `/opt/dcp/plugins/<name>/`，重启容器。
+
+### 7.2 多容器模式
+
+每个插件独立镜像 + 独立容器，通过 docker-compose 管理：
+
+```bash
+# 新增插件：放入 ZIP → 重新生成 compose → 启动新容器
+cp new-plugin.zip ./plugin_zips/
+./docker/scripts/build-from-zips.sh
+docker-compose up -d
+
+# 更新插件：替换 ZIP → 重建镜像 → 重建容器
+docker-compose up -d --no-deps <container-name>
+```
+
+---
+
+## 8. 日常运维
+
+### 8.1 dcp-ctl 命令
+
+```bash
+dcp-ctl start           # 启动
+dcp-ctl stop            # 停止
+dcp-ctl restart         # 重启
+dcp-ctl status          # 健康检查
+dcp-ctl logs -f         # 实时日志
+dcp-ctl uninstall       # 卸载（保留数据）
+```
+
+### 8.2 Docker 命令
+
+```bash
+docker logs -f dcp-standalone         # 实时日志
+docker restart dcp-standalone         # 重启
+docker stop dcp-standalone            # 停止
+docker start dcp-standalone           # 启动
+```
+
+### 8.3 Compose 命令
+
+```bash
+docker-compose ps                     # 容器状态
+docker-compose logs -f                # 所有容器日志
+docker-compose logs -f <service>      # 特定容器日志
+docker-compose restart                # 重启所有
+docker-compose down                   # 停止并清理
+```
+
+---
+
+## 9. 配置文件参考
+
+```yaml
+# /opt/dcp/conf/dcp.yaml
 master:
   port: 8710
   channel:
@@ -192,444 +234,96 @@ master:
   calculate_timeout_ms: 120000
   max_completed_jobs: 100
 
-# Worker 进程配置
 worker:
   master_address: "127.0.0.1:8710"
   endpoint: "127.0.0.1:8720"
   max_concurrency: 4
 
-# Standalone 模式配置（Docker 默认模式）
 standalone:
-  port: 8710           # HTTP 服务端口
+  port: 8710
   max_completed_jobs: 100
 
-# 日志配置
 logging:
-  level: "INFO"        # DEBUG / INFO / WARN / ERROR
-  dir: "./logs"        # 容器内日志目录
+  level: "INFO"
+  dir: "./logs"
 ```
 
-### 关键说明
-
-- Docker 默认以 Standalone 模式运行，只需关注 `standalone` 段
-- 插件目录、ZIP 目录等路径在代码中硬编码（PluginConstants.h），不在 YAML 中配置
-- 通过 `-v` 挂载宿主机 dcp.yaml 可覆盖容器内默认配置
-- 多容器模式下，Worker 注册端点（8711）为内部端口，无需对插件容器暴露
-
----
-
-## 5. 插件部署
-
-### 5.1 ZIP 插件包规范
-
-每个 ZIP 必须包含以下文件：
-
-```
-<plugin>.zip
-├── plugin.yaml              # 插件清单
-├── model_info.json          # 模型元信息（用于计算 model_id）
-└── lib/
-    └── lib<name>_model.so   # 算法实现（IPlugin 接口）
-```
-
-**plugin.yaml 示例**：
-```yaml
-plugin_id: bellhop
-plugin_version: "2.0.0"
-protocol_version: 2
-display_name: Bellhop Plugin
-library: lib/libbellhop_model.so
-algorithms:
-  - bellhop-tl
-default_timeout_ms: 120000
-num_threads: 1
-max_result_size_mb: 32
-enabled: true
-```
-
-**model_info.json 示例**：
-```json
-{
-  "name": "BellhopModel",
-  "version": "1.0.0",
-  "function": ["bellhop-tl"],
-  "calc_function_name": "BellhopModel_Calc",
-  "dynamic_link_lib_name": "lib/libbellhop_model.so",
-  "institution": "示例机构"
-}
-```
-
-`model_id` 由 `model_info.json` 的 SHA256 前 12 位 hex 计算得出，内容寻址，确保唯一性。
-
-### 5.2 单容器模式插件加载
-
-```
-方案 A：ZIP 插件包（支持热加载）
-────────────────────────────────
-1. 将 .zip 放入 /opt/dcp/plugin_zips/
-2. 启动时自动解压到 plugins/<pluginId>/
-3. 自动生成 plugin.yaml + plugin_info.txt
-4. 热加载通过 inotify 监控 plugin_zips/ 目录
-
-方案 B：原生插件目录
-────────────────────────────────
-1. 将插件目录放入 /opt/dcp/plugins/<name>/
-2. 目录结构：
-   plugins/<name>/
-   ├── plugin.yaml
-   └── lib/libdcp_<name>_plugin.so
-3. 重启 dcp-standalone 加载
-```
-
-### 5.3 多容器模式插件部署（推荐）
-
-```
-1. 将所有 ZIP 放入 ./plugin_zips/
-2. 运行 ./docker/scripts/build-from-zips.sh
-3. 启动 docker-compose up -d
-4. 插件容器自动向 Master 注册，无需手动配置
-```
-
-**新增插件**：
-```bash
-# 放入新的 ZIP
-cp new-algorithm.zip ./plugin_zips/
-
-# 重新生成 compose（仅重新构建新/变的镜像）
-./docker/scripts/build-from-zips.sh
-
-# 启动新容器
-docker-compose up -d
-```
-
-**更新插件**：
-```bash
-# 替换 ZIP 文件
-cp new-version.zip ./plugin_zips/old-algorithm.zip
-
-# 重新构建
-./docker/scripts/build-from-zips.sh
-
-# 重建对应容器
-docker-compose up -d --no-deps model-<new_model_id>
-```
-
----
-
-## 6. 完整部署示例
-
-### 6.1 单容器模式（开发/测试）
+修改配置后重启生效：
 
 ```bash
-# 构建基础镜像（一次性）
-./docker/scripts/build_base_image.sh
-
-# 构建 DCP 镜像
-./docker/scripts/build.sh
-
-# 安装并启动（自动创建 dcp-ctl 并软链到 /usr/local/bin/）
-sudo ./docker/scripts/install.sh --from-image dcp-standalone:latest --start
-
-# 日常运维（任意目录）
-dcp-ctl status
-dcp-ctl logs -f
-
-# 添加插件
-cp my-algorithm.zip /opt/dcp/plugin_zips/
-sleep 3
-curl http://localhost:8710/status
-```
-
-### 6.2 多容器模式（生产推荐）
-
-```bash
-# 1. 构建基础镜像 + Master 镜像
-./docker/scripts/build_base_image.sh
-./docker/scripts/build.sh
-
-# 2. 初始化插件目录
-mkdir -p ./plugin_zips ./config
-cp config/dcp.yaml ./config/
-
-# 3. 放入 ZIP 插件包
-cp *.zip ./plugin_zips/
-
-# 4. 构建插件镜像 + 生成 docker-compose.yml
-./docker/scripts/build-from-zips.sh
-
-# 5. 启动所有容器
-docker-compose up -d
-
-# 6. 查看注册状态
-docker-compose logs master | grep RegisterModel
-
-# 7. 验证
-curl http://127.0.0.1:8710/status
-
-# 日常运维
-docker-compose ps                    # 查看所有容器状态
-docker-compose logs -f master        # Master 日志
-docker-compose logs -f model-<id>    # 特定插件日志
-```
-
-### 6.3 Docker Compose 单容器（手动编写）
-
-创建 `docker-compose.yml`：
-```yaml
-services:
-  dcp-standalone:
-    image: dcp-standalone:latest
-    ports:
-      - "8710:8710"
-    volumes:
-      - ./config/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro
-      - ./plugins:/opt/dcp/plugins:rw
-      - ./plugin_zips:/opt/dcp/plugin_zips:rw
-      - dcp-logs:/opt/dcp/logs
-      - /etc/localtime:/etc/localtime:ro
-    restart: unless-stopped
-
-volumes:
-  dcp-logs:
-```
-
-启动：
-```bash
-docker-compose up -d
-```
-
-### 6.4 离线环境
-
-```bash
-# 有网机器打包
-./docker/scripts/package.sh --with-config
-
-# 拷贝到离线机器后安装
-tar xzf dist/dcp-standalone-docker-*.tar.gz
-cd dcp-standalone-docker-*/
-sudo ./install.sh --start
-
-# 日常运维
-dcp-ctl status
-```
-
-### 6.5 自定义安装目录
-
-```bash
-sudo ./docker/scripts/install.sh --from-image dcp-standalone:latest \
-  --prefix /srv/dcp --port 8080 --start
-
-# 软链自动指向新目录
-ls -la /usr/local/bin/dcp-ctl
-# -> /srv/dcp/bin/dcp-ctl
-
-dcp-ctl status
-```
-
----
-
-## 7. 多容器模式详解
-
-### 7.1 环境变量
-
-插件容器通过以下环境变量配置：
-
-| 环境变量 | 默认值 | 说明 |
-|----------|--------|------|
-| `DCP_PLUGIN_PORT` | `8721` | 插件 brpc 监听端口 |
-| `WORKER_ENDPOINT` | `127.0.0.1:8711` | Worker 注册端点 |
-| `DCP_PLUGIN_BASE_DIR` | `/opt/dcp/plugins/model` | 插件根目录 |
-
-### 7.2 自注册流程
-
-```
-1. PluginHost 启动 → 读取 model_info.json → SHA256 → model_id
-2. PluginHost 启动 brpc Server 监听 DCP_PLUGIN_PORT
-3. PluginHost 发送 RegisterModel RPC 到 WORKER_ENDPOINT
-4. Worker (PluginRegService) 接收注册请求
-5. Worker 反向 Handshake 验证插件可达
-6. ModelRegistry 存储 model_id → port + functions → model_id 映射
-7. 注册完成，Master 可通过 model_id/function 路由请求到插件
-```
-
-### 7.3 端口规划
-
-`build-from-zips.sh` 自动分配端口：
-
-```
-Master:    8710 (HTTP)
-Worker:    8711 (内部注册端点，与 HTTP 同端口)
-Plugin 1:  8721
-Plugin 2:  8722
-Plugin 3:  8723
-...
-Plugin N:  8720+N
-```
-
-所有容器使用 `network_mode: host`，端口直接映射到宿主机。
-
-### 7.4 请求路由
-
-```
-HTTP POST /api/v1/jobs {"algorithm": "bellhop-tl", "payload": "{...}"}
-  │
-  ▼
-MasterServiceImpl (brpc HTTP Service)
-  │
-  ▼
-WorkerComponentExecutor::Execute
-  ├── HasModel("bellhop-tl")?  → 否，algorithm 不是 model_id
-  ├── FindModelByFunction("bellhop-tl") → 查到 model_id
-  │
-  ▼
-WorkerComponent::Execute(model_id, "bellhop-tl", payload)
-  ├── ModelRegistry::FindPort(model_id) → 8721
-  ├── GetOrCreateChannel(8721) → brpc Channel + PluginRuntimeService_Stub
-  │
-  ▼
-PluginRuntimeService_Stub::Execute("bellhop-tl", payload)
-  │
-  ▼
-PluginHost 容器 (127.0.0.1:8721) → dlsym → 算法执行
-```
-
----
-
-## 8. 验证与排障
-
-### 8.1 健康检查
-
-```bash
-# HTTP 状态
-curl http://localhost:8710/status
-
-# 查看注册日志
-docker-compose logs master | grep -E "Register|register"
-
-# 查看所有容器状态
-docker-compose ps
-```
-
-### 8.2 查看日志
-
-```bash
-# 列出日志文件
-docker exec dcp-standalone ls /opt/dcp/logs/
-
-# Master 容器日志
-docker logs dcp-master
-
-# 插件容器日志
-docker logs model-bellhop
-```
-
-### 8.3 查看已注册插件
-
-```bash
-# 通过日志查看
-docker-compose logs master | grep RegisterModel
-
-# 通过状态接口
-curl http://localhost:8710/status
-```
-
-### 8.4 测试提交作业
-
-```bash
-curl -X POST http://localhost:8710/api/v1/jobs \
-  -H "Content-Type: application/json" \
-  -d '{"algorithm":"bellhop-tl","payload":"{\"input_data\":\"test\"}"}'
-```
-
-### 8.5 查询作业状态
-
-```bash
-curl "http://localhost:8710/api/v1/jobs/<job_id>"
-```
-
----
-
-## 9. 常见问题
-
-**Q: 端口冲突怎么办？**
-方法 1：修改 `dcp.yaml` 中的 `standalone.port`，然后重启
-```bash
-vim /opt/dcp/conf/dcp.yaml   # standalone.port: 9000
 dcp-ctl restart
 ```
 
-方法 2：安装时指定端口
+---
+
+## 10. 自定义安装
+
 ```bash
-sudo ./install.sh --from-image <image> --port 9000 --start
+# 指定安装目录和端口
+sudo ./install.sh --prefix /srv/dcp --port 8080 --start
+
+# 只安装不启动
+sudo ./install.sh
+
+# 从指定镜像安装
+sudo ./install.sh --from-image dcp-standalone:v1.0.0 --start
 ```
 
-**Q: 如何查看容器内配置？**
+---
+
+## 11. 卸载
+
 ```bash
+dcp-ctl uninstall
+# 如需彻底清理：sudo rm -rf /opt/dcp
+```
+
+---
+
+## 12. 常见问题
+
+**Q: 端口被占用？**
+
+修改 `dcp.yaml` 中 `standalone.port` 或安装时 `--port` 指定。
+
+```bash
+vim /opt/dcp/conf/dcp.yaml  # standalone.port: 9000
+dcp-ctl restart
+```
+
+**Q: 容器无法启动？**
+
+```bash
+# 查看日志
+docker logs dcp-standalone
+
+# 检查配置文件
 cat /opt/dcp/conf/dcp.yaml
+
+# 检查目录权限
+ls -la /opt/dcp/
 ```
-配置文件在宿主机侧，直接查看即可，无需进容器。
-
-**Q: dcp-ctl 命令找不到？**
-```bash
-# 检查软链是否创建
-ls -la /usr/local/bin/dcp-ctl
-
-# 手动创建软链
-sudo ln -sf /opt/dcp/bin/dcp-ctl /usr/local/bin/dcp-ctl
-
-# 或直接用绝对路径
-/opt/dcp/bin/dcp-ctl status
-```
-
-**Q: 如何更改安装目录？**
-重新运行 install.sh 指定 `--prefix`：
-```bash
-sudo ./install.sh --from-image <image> --prefix /srv/dcp --start
-```
-新安装会自动更新 `/usr/local/bin/dcp-ctl` 软链指向新目录。
 
 **Q: 插件加载失败？**
-检查：
-1. plugin.yaml 格式是否正确
-2. .so 文件路径是否匹配
-3. 日志：`dcp-ctl logs | grep -i plugin`
-4. 插件目录权限：`ls -la /opt/dcp/plugins/`
 
-**Q: 插件注册失败（多容器模式）？**
-检查：
-1. 插件容器是否正常运行：`docker-compose ps`
-2. 插件日志：`docker logs model-<id>`
-3. Master 日志中的注册信息：`docker logs dcp-master | grep RegisterModel`
-4. 网络连通性：所有容器需使用 `network_mode: host`
-
-**Q: 如何更新插件？**
-- 单容器模式：替换 `plugins/` 目录后 `dcp-ctl restart`；或替换 `plugin_zips/` 中的 ZIP（inotify 热加载）
-- 多容器模式：替换 ZIP → `./docker/scripts/build-from-zips.sh` → `docker-compose up -d --no-deps model-<id>`
+1. 确认 plugin.yaml 格式正确
+2. 确认 .so 文件路径与 library 字段匹配
+3. 查看日志：`dcp-ctl logs | grep -i plugin`
+4. 确认 CPU 架构匹配（arm64 镜像不能加载 x86_64 .so）
 
 **Q: 日志时间不对？**
-容器已挂载宿主机 `/etc/localtime`，时区应与宿主机一致。如仍有问题：
+
+容器已挂载 `/etc/localtime`，应与宿主机一致：
+
 ```bash
-# 检查宿主机时区
 timedatectl status | grep "Time zone"
-# 重启容器
 dcp-ctl restart
 ```
 
-**Q: 如何新增插件（多容器模式）？**
+**Q: dcp-ctl 命令找不到？**
+
 ```bash
-# 1. 放入新 ZIP
-cp new-plugin.zip ./plugin_zips/
-
-# 2. 重新生成 docker-compose.yml（仅构建新镜像，已有镜像复用缓存）
-./docker/scripts/build-from-zips.sh
-
-# 3. 启动新容器
-docker-compose up -d
+sudo ln -sf /opt/dcp/bin/dcp-ctl /usr/local/bin/dcp-ctl
+# 或直接使用
+/opt/dcp/bin/dcp-ctl status
 ```
-Master 无需重建或重启，新插件自动注册。
-
-**Q: 如何从单容器模式迁移到多容器模式？**
-1. 将 ZIP 插件包放入 `./plugin_zips/`
-2. 执行 `./docker/scripts/build-from-zips.sh` 构建插件镜像
-3. 使用生成的 `docker-compose.yml` 替代原有部署
-4. Master 容器配置不变，插件容器的自注册对 Master 透明
