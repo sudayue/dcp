@@ -314,8 +314,13 @@ int main(int argc, char* argv[]) {
     brpc::ServerOptions options;
     options.idle_timeout_sec = -1;
 
+    dcp::StartServerOptions startOpts;
+    startOpts.server = &server;
+    startOpts.listenEndpoint = listenEndpoint;
+    startOpts.options = options;
+
     std::string actualEndpoint;
-    if (!dcp::StartServerWithRetry(&server, listenEndpoint, options, &actualEndpoint)) {
+    if (!dcp::StartServerWithRetry(startOpts, &actualEndpoint)) {
         ERRLOG("[PluginHost] Failed to start server on %s", listenEndpoint.c_str());
         return 1;
     }

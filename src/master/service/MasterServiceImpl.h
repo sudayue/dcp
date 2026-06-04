@@ -47,98 +47,104 @@ struct MasterInitConfig {
     int64_t jobTtlMs = kDefaultJobTtlMs;
 };
 
+/**
+ * @class MasterServiceImpl
+ * @brief Master 统一服务实现 — 同时支持北向 HTTP API 和南向 RPC API
+ *
+ * 作业管理（HTTP + RPC）：SubmitJob / Calculate / QueryJob
+ * Worker 管理（南向 RPC）：RegisterWorker / UnregisterWorker / ListAlgorithms
+ * 内部通过 JobRuntime 管理作业生命周期，JobDispatcher 分发执行，
+ * WorkerRegistry 维护 Worker 拓扑，DispatchChannelManager 管理 RPC 通道。
+ *
+ * @see dcp::v1::MasterHttpService
+ * @see dcp::JobRuntime
+ * @see dcp::JobDispatcher
+ * @see dcp::WorkerRegistry
+ */
 class MasterServiceImpl : public dcp::v1::MasterHttpService {
 public:
     MasterServiceImpl();
     ~MasterServiceImpl();
 
+    /// 设置作业执行器（本地模式注入 LocalJobExecutor，分布式模式注入 RpcJobExecutor）
     void SetExecutor(std::unique_ptr<JobExecutor> executor);
 
     /**
      * @brief 设置已完成作业最大缓存数
-     *
-     * 超出时自动淘汰最老的已完成作业。0 表示不限制。
-     *
-     * @param maxJobs 最大缓存数
+     * @param maxJobs 最大缓存数，0 表示不限制
      */
     void SetMaxCompletedJobs(size_t maxJobs);
 
+    /// 是否本地模式（Standalone 内部使用）
     bool IsLocalMode() const { return m_runMode == RunMode::kStandalone; }
+    /// 获取运行模式
     RunMode GetRunMode() const { return m_runMode; }
 
     /// 检查指定 Worker 是否已注册（供测试轮询用）
     bool IsWorkerRegistered(const std::string& endpoint) const;
-
-    /// 获取当前作业总数（供测试轮询用）
+    /// 获取当前作业总数（供测试用）
     size_t GetJobCount() const;
-
-    /// 获取已完成作业数（供测试轮询用）
+    /// 获取已完成作业数（供测试用）
     size_t GetCompletedJobCount() const;
 
     /**
      * @brief 初始化 Master 服务
-     *
-     * @param config 初始化配置（workersList、channel、超时等）
-     * @return true 初始化成功，false 失败
+     * @param config 初始化配置
+     * @return true 成功
      */
     bool Init(const MasterInitConfig& config);
 
-    // ========== 作业管理（同时支持 HTTP 和 RPC）==========
+    // ========== 作业管理（HTTP + RPC）==========
 
-    /// HTTP/RPC 提交异步作业，返回 jobId
-    void SubmitJob(
-        google::protobuf::RpcController* controller,
-        const dcp::v1::JobRequest* request,
-        dcp::v1::JobResponse* response,
-        google::protobuf::Closure* done) override;
+    /// 提交异步作业，返回 jobId
+    void SubmitJob(google::protobuf::RpcController* controller,
+                   const dcp::v1::JobRequest* request,
+                   dcp::v1::JobResponse* response,
+                   google::protobuf::Closure* done) override;
 
-    /// HTTP/RPC 同步计算，阻塞等待结果返回
-    void Calculate(
-        google::protobuf::RpcController* controller,
-        const dcp::v1::JobRequest* request,
-        dcp::v1::JobResponse* response,
-        google::protobuf::Closure* done) override;
+    /// 同步计算，阻塞等待结果
+    void Calculate(google::protobuf::RpcController* controller,
+                   const dcp::v1::JobRequest* request,
+                   dcp::v1::JobResponse* response,
+                   google::protobuf::Closure* done) override;
 
-    /// HTTP/RPC 查询作业状态和结果
-    void QueryJob(
-        google::protobuf::RpcController* controller,
-        const dcp::v1::QueryJobRequest* request,
-        dcp::v1::QueryJobResponse* response,
-        google::protobuf::Closure* done) override;
+    /// 查询作业状态和结果
+    void QueryJob(google::protobuf::RpcController* controller,
+                  const dcp::v1::QueryJobRequest* request,
+                  dcp::v1::QueryJobResponse* response,
+                  google::protobuf::Closure* done) override;
 
     // ========== Worker 管理（南向 RPC）==========
 
-    /// RPC Worker 注册（Worker → Master）
-    void RegisterWorker(
-        google::protobuf::RpcController* controller,
-        const dcp::v1::RegisterWorkerRequest* request,
-        dcp::v1::RegisterWorkerResponse* response,
-        google::protobuf::Closure* done) override;
+    void RegisterWorker(google::protobuf::RpcController* controller,
+                        const dcp::v1::RegisterWorkerRequest* request,
+                        dcp::v1::RegisterWorkerResponse* response,
+                        google::protobuf::Closure* done) override;
 
-    /// RPC Worker 注销（Worker → Master）
-    void UnregisterWorker(
-        google::protobuf::RpcController* controller,
-        const dcp::v1::UnregisterWorkerRequest* request,
-        dcp::v1::UnregisterWorkerResponse* response,
-        google::protobuf::Closure* done) override;
+    void UnregisterWorker(google::protobuf::RpcController* controller,
+                          const dcp::v1::UnregisterWorkerRequest* request,
+                          dcp::v1::UnregisterWorkerResponse* response,
+                          google::protobuf::Closure* done) override;
 
-    /// RPC 列出所有已注册的算法
-    void ListAlgorithms(
-        google::protobuf::RpcController* controller,
-        const dcp::v1::ListAlgorithmsRequest* request,
-        dcp::v1::ListAlgorithmsResponse* response,
-        google::protobuf::Closure* done) override;
+    void ListAlgorithms(google::protobuf::RpcController* controller,
+                        const dcp::v1::ListAlgorithmsRequest* request,
+                        dcp::v1::ListAlgorithmsResponse* response,
+                        google::protobuf::Closure* done) override;
 
-    /// RPC 列出所有 ZIP 插件的 model_info.json 元数据（与 ListAlgorithms 独立不替代）
-    void ListModels(
-        google::protobuf::RpcController* controller,
-        const dcp::v1::ListModelsRequest* request,
-        dcp::v1::ListModelsResponse* response,
-        google::protobuf::Closure* done) override;
+    /// 列出 ZIP 插件 model_info.json 元数据（独立于 ListAlgorithms）
+    void ListModels(google::protobuf::RpcController* controller,
+                    const dcp::v1::ListModelsRequest* request,
+                    dcp::v1::ListModelsResponse* response,
+                    google::protobuf::Closure* done) override;
 
-    // ========== Worker 注册/注销（供 RPC 处理器调用） ==========
+    /**
+     * @brief 查询作业状态（非 RPC 版本）
+     */
+    void QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response);
 
-    /// 非 RPC 版 Worker 注册（WorkerSchedulerClient 直接调用）
+    // ========== 非 RPC 重载（供测试和 Standalone 内部调用）==========
+
+    /// 非 RPC 版 Worker 注册
     void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
                         dcp::v1::RegisterWorkerResponse* response);
 
@@ -146,107 +152,44 @@ public:
     void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
                           dcp::v1::UnregisterWorkerResponse* response);
 
-    /// 非 RPC 版提交作业（供 Worker 回调或 Standalone 内部调用）
+    /// 非 RPC 版提交作业
     void SubmitJob(const std::string& algorithm,
                    const std::string& inputPayload,
                    dcp::v1::JobResponse* response);
 
-    /**
-     * @brief 查询作业状态（非 RPC 版本，直接委托 JobRuntime）
-     */
-    void QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response) {
-        m_jobRuntime->QueryJob(jobId, response);
-    }
-
 private:
+
     /**
      * @brief 验证作业请求参数
-     *
-     * @param algorithm 算法名称
-     * @param inputPayload 输入数据
-     * @return ErrorCode::kOk(0) 表示通过，其他表示错误码
+     * @return ErrorCode::kOk 通过，其他为错误码
      */
     ErrorCode ValidateJobRequest(const std::string& algorithm,
                                   const std::string& inputPayload);
 
     /**
      * @brief 验证并分发作业
-     *
-     * @param algorithm 算法名称
-     * @param inputPayload 输入数据
      * @param[out] jobId 成功时返回作业 ID
-     * @return ErrorCode::kOk(0) 表示成功，其他表示错误码
+     * @return ErrorCode::kOk 成功
      */
     ErrorCode DispatchJob(const std::string& algorithm,
                           const std::string& inputPayload,
                           std::string* jobId);
 
-    /**
-     * @brief 确保 Worker 列表文件所在目录和文件存在
-     *
-     * @param workerListPath 文件路径
-     * @return true 成功，false 失败
-     */
+    /// 确保 workers.list 文件目录和文件存在
     bool EnsureWorkerListFile(const std::string& workerListPath);
 
-    /**
-     * @brief 启动时全量健康检查，清理 workers.list 中已死亡的 Worker 残留
-     *
-     * 遍历 m_workerRegistry 中所有 endpoint，逐一 HTTP GET /health 探测，
-     * 不可达的立即 Unregister。仅在 DISTRIBUTED 模式下调用。
-     */
+    /// 启动时健康检查清理死亡 Worker 残留（仅分布式模式）
     void VerifyAndCleanDeadWorkers();
 
-    /**
-     * @brief 对单个 Worker endpoint 做 /health 探测
-     *
-     * @return true 可达，false 不可达
-     */
+    /// 对单个 Worker endpoint 做 /health 探测
     static bool ProbeHealth(const std::string& endpoint);
 
-    // ==================== Worker 残留清理 — 场景覆盖分析 ====================
-    //
-    // 当前已覆盖的场景：
-    //   正常退出 (SIGTERM/SIGINT)   → WorkerApp::Stop() 显式调 Unregister       ✅
-    //   异常退出 (栈展开/未捕获异常)  → ~WorkerApp() 析构兜底 Stop() → Unregister ✅
-    //   Master 冷启动               → VerifyAndCleanDeadWorkers() 全量 /health   ✅
-    //
-    // Worker 侧不可能覆盖的场景（信号机制限制）：
-    //   SIGKILL (kill -9)   → 内核直接终止进程，用户态代码 100% 无法执行  ❌
-    //   OOM Killer          → 内核发 SIGKILL，同上                        ❌
-    //   网络分区             → Worker 进程存活，但 Master 不可达             ❌
-    //   宿主机断电/崩溃       → 无人能调 Unregister                          ❌
-    //
-    // 以上场景只能从 Master 侧解决：
-    //
-    // TODO(方案二): 定期健康检查驱逐（HealthCheckRoutine）
-    //   Master 侧主动探测，不依赖 Worker 配合，覆盖 SIGKILL / OOM / 网络分区。
-    //   实现：
-    //     a. WorkerRegistry 增加失败计数器（consecutiveHealthFailures）
-    //     b. MasterServiceImpl 启动后台 bthread，每 30s 遍历 endpoint 探测 /health
-    //     c. 连续失败 N 次（默认 3）后自动 Unregister
-    //   配置项：healthCheckIntervalMs(30000) / healthCheckMaxFailures(3)
-    //
-    // TODO(方案三): TTL 租约驱逐
-    //   Worker 主动续租，Master 被动清理过期者，精度高于被动健康检查。
-    //   Worker 端：
-    //     a. WorkerSchedulerClient 启动后台 bthread，每 leaseTtlMs/3 间隔调 RenewLease RPC
-    //     b. RegisterWorkerRequest 新增 lease_ttl_ms 字段（或新增独立 RenewLease RPC）
-    //   Master 端：
-    //     a. WorkerRegistry::m_workerAlgorithms 的 value 增加 int64_t lastRenewMs 时间戳
-    //     b. RegisterWorker / RenewLease 调用时更新 lastRenewMs
-    //     c. MasterServiceImpl 后台 bthread 每 leaseTtlMs/2 调用 EvictExpiredWorkers(ttlMs)
-    //     d. 驱逐条件：currentTimeMs - lastRenewMs > leaseTtlMs
-    //   协议变更：scheduler.proto 的 RegisterWorkerRequest 新增 lease_ttl_ms 字段
-    //   优势：Worker 主动声明存活，漂移检测更及时，不受瞬态网络抖动误判影响
-    //   风险：TTL 过长清理慢、过短误杀活跃 Worker；Master 与 Worker 需同步升级
-
-    std::unique_ptr<JobRuntime> m_jobRuntime;
-    std::unique_ptr<WorkerRegistry> m_workerRegistry;
-    std::unique_ptr<JobDispatcher> m_jobDispatcher;
-    std::unique_ptr<DispatchChannelManager> m_channelManager;
-    RunMode m_runMode = RunMode::kDistributed;
-    int m_calculateTimeoutMs = kDefaultCalculateTimeoutMs;
+    std::unique_ptr<JobRuntime> m_jobRuntime;                        ///< 作业运行时管理
+    std::unique_ptr<WorkerRegistry> m_workerRegistry;                 ///< Worker 拓扑注册表
+    std::unique_ptr<JobDispatcher> m_jobDispatcher;                   ///< 作业分发器
+    std::unique_ptr<DispatchChannelManager> m_channelManager;         ///< RPC 通道管理
+    RunMode m_runMode = RunMode::kDistributed;                        ///< 运行模式
+    int m_calculateTimeoutMs = kDefaultCalculateTimeoutMs;            ///< 同步计算超时
 };
 
 }  // namespace dcp

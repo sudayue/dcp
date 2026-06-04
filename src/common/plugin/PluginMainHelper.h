@@ -34,36 +34,23 @@ int AllocateLoopbackPort();
 bool IsDynamicEndpoint(std::string_view endpoint);
 
 /**
+ * @brief 启动 brpc Server 的配置选项
+ */
+struct StartServerOptions {
+    brpc::Server* server = nullptr;
+    std::string listenEndpoint;
+    brpc::ServerOptions options;
+    int maxRetries = 32;
+};
+
+/**
  * @brief 启动 brpc Server，动态端口时最多重试 maxRetries 次
  *
- * @param server brpc Server 实例
- * @param listenEndpoint 监听地址（如 localhost:0 表示动态端口）
- * @param options ServerOptions
- * @param outEndpoint [out] 实际监听地址
- * @param maxRetries 动态端口时的最大重试次数
+ * @param opts 启动配置（server、监听地址、ServerOptions、最大重试次数）
+ * @param[out] outEndpoint 实际监听地址
  * @return true 启动成功，false 所有重试均失败
  */
-inline bool StartServerWithRetry(brpc::Server* server,
-                                  const std::string& listenEndpoint,
-                                  const brpc::ServerOptions& options,
-                                  std::string* outEndpoint,
-                                  int maxRetries = 32) {
-    if (IsDynamicEndpoint(listenEndpoint)) {
-        for (int i = 0; i < maxRetries; ++i) {
-            const int port = AllocateLoopbackPort();
-            if (port <= 0) {
-                continue;
-            }
-            *outEndpoint = "127.0.0.1:" + std::to_string(port);
-            if (server->Start(outEndpoint->c_str(), &options) == 0) {
-                return true;
-            }
-        }
-        return false;
-    }
-    *outEndpoint = listenEndpoint;
-    return server->Start(listenEndpoint.c_str(), &options) == 0;
-}
+bool StartServerWithRetry(const StartServerOptions& opts, std::string* outEndpoint);
 
 }  // namespace dcp
 

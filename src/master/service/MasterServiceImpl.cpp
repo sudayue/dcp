@@ -28,6 +28,31 @@
 
 namespace dcp {
 
+// ==================== Worker 残留清理 — 场景覆盖分析 ====================
+//
+// 当前已覆盖的场景：
+//   正常退出 (SIGTERM/SIGINT)   → WorkerApp::Stop() 显式调 Unregister       ✅
+//   异常退出 (栈展开/未捕获异常)  → ~WorkerApp() 析构兜底 Stop() → Unregister ✅
+//   Master 冷启动               → VerifyAndCleanDeadWorkers() 全量 /health   ✅
+//
+// Worker 侧不可能覆盖的场景（信号机制限制）：
+//   SIGKILL (kill -9)   → 内核直接终止进程，用户态代码 100% 无法执行  ❌
+//   OOM Killer          → 内核发 SIGKILL，同上                        ❌
+//   网络分区             → Worker 进程存活，但 Master 不可达             ❌
+//   宿主机断电/崩溃       → 无人能调 Unregister                          ❌
+//
+// 以上场景只能从 Master 侧解决：
+//
+// TODO(方案二): 定期健康检查驱逐（HealthCheckRoutine）
+//   Master 侧主动探测，不依赖 Worker 配合，覆盖 SIGKILL / OOM / 网络分区。
+//   配置项：healthCheckIntervalMs(30000) / healthCheckMaxFailures(3)
+//
+// TODO(方案三): TTL 租约驱逐
+//   Worker 主动续租，Master 被动清理过期者，精度高于被动健康检查。
+//   协议变更：scheduler.proto 的 RegisterWorkerRequest 新增 lease_ttl_ms 字段
+//   优势：Worker 主动声明存活，漂移检测更及时
+//   风险：TTL 过长清理慢、过短误杀活跃 Worker；Master 与 Worker 需同步升级
+
 // RESTful URL 映射：将 HTTP URL Path 映射到 Protobuf RPC 方法。
 //
 // 注意：brpc 的 RESTful mapping 不支持声明 HTTP Method（如 GET/POST），所有映射的 URL
@@ -417,6 +442,10 @@ void MasterServiceImpl::QueryJob(google::protobuf::RpcController* controller, co
     if (response->code() != 0) {
         SetHttpStatus(cntl, response->code());
     }
+}
+
+void MasterServiceImpl::QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response) {
+    m_jobRuntime->QueryJob(jobId, response);
 }
 
 void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, const dcp::v1::JobRequest* request,
