@@ -17,64 +17,6 @@
 
 namespace dcp {
 
-std::string DerivePluginId(const std::string& name)
-{
-    if (name.empty()) {
-        return name;
-    }
-
-    std::string result;
-    result.reserve(name.size() + 4);
-
-    // 第一遍：在 CamelCase 边界插入 _
-    // 规则 1: ([a-z])([A-Z]) → \1_\2
-    // 规则 2: ([A-Z]+)([A-Z][a-z]) → 最后两个大写字母之间插 _
-    for (size_t i = 0; i < name.size(); ++i) {
-        if (i > 0) {
-            // 小写后接大写
-            if (std::islower(static_cast<unsigned char>(name[i - 1])) &&
-                std::isupper(static_cast<unsigned char>(name[i]))) {
-                result += '_';
-            }
-            // 连续大写后接大写+小写: e.g. "RAML" → "RAM_L"
-            else if (i > 1 && std::isupper(static_cast<unsigned char>(name[i - 2])) &&
-                     std::isupper(static_cast<unsigned char>(name[i - 1])) &&
-                     std::islower(static_cast<unsigned char>(name[i]))) {
-                result.insert(result.size() - 1, 1, '_');
-            }
-        }
-        result += static_cast<char>(std::tolower(static_cast<unsigned char>(name[i])));
-    }
-
-    // 非字母数字替换为 _
-    for (auto& c : result) {
-        if (!std::isalnum(static_cast<unsigned char>(c))) {
-            c = '_';
-        }
-    }
-
-    // 合并连续 _
-    std::string deduped;
-    deduped.reserve(result.size());
-    for (size_t i = 0; i < result.size(); ++i) {
-        if (result[i] == '_' && !deduped.empty() && deduped.back() == '_') {
-            continue;
-        }
-        deduped += result[i];
-    }
-
-    // 修剪首尾 _
-    size_t start = 0;
-    while (start < deduped.size() && deduped[start] == '_') {
-        ++start;
-    }
-    size_t end = deduped.size();
-    while (end > start && deduped[end - 1] == '_') {
-        --end;
-    }
-
-    return deduped.substr(start, end - start);
-}
 
 namespace {
 

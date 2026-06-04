@@ -3,14 +3,20 @@
  * @brief 插件包 manifest 解析实现
  *
  * ParseManifest 负责 YAML 必填项与类型；LoadPluginManifest 额外解析绝对路径并校验 entry 存在。
+ * BuildManifestFromModelJson 在不依赖 plugin.yaml 时从 model_info.json 构建 manifest。
  */
 
 #include "PluginManifest.h"
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 
+#include <nlohmann/json.hpp>
 #include <yaml-cpp/yaml.h>
+
+#include "plugin/PluginConstants.h"
+#include "plugin/PluginUtils.h"
 
 namespace dcp {
 namespace {
@@ -220,6 +226,76 @@ std::vector<PluginManifest> DiscoverPluginManifests(const std::string& pluginRoo
         }
     }
     return manifests;
+}
+
+// plugin.yaml 不存在时，从 model_info.json 推导全部 PluginManifest 字段。
+// GenericDylibPlugin 内部也会读 model_info.json 做同样的推导，两边一致。
+bool BuildManifestFromModelJson(const std::string& modelInfoDir,
+                                PluginManifest* manifest,
+                                std::string* error)
+{
+    if (manifest == nullptr || error == nullptr) return false;
+
+    namespace fs = std::filesystem;
+    fs::path dir(modelInfoDir);
+    fs::path jsonPath = dir / "model_info.json";
+    if (!fs::exists(jsonPath)) {
+        *error = "model_info.json not found in " + modelInfoDir;
+        return false;
+    }
+
+    std::ifstream ifs(jsonPath.string());
+    if (!ifs.is_open()) {
+        *error = "failed to open model_info.json";
+        return false;
+    }
+
+    nlohmann::json j;
+    try {
+        ifs >> j;
+    } catch (const std::exception& e) {
+        *error = std::string("invalid model_info.json: ") + e.what();
+        return false;
+    }
+
+    // 必填字段：name → pluginId（CamelCase → snake_case）
+    std::string rawName = j.value("name", "");
+    if (rawName.empty()) {
+        *error = "model_info.json missing 'name' field";
+        return false;
+    }
+    manifest->pluginId = DerivePluginId(rawName);
+
+    // 版本号：去除前导 V/v 前缀（V1.0 → 1.0）
+    std::string version = j.value("version", "1.0");
+    if (!version.empty() && (version[0] == 'V' || version[0] == 'v'))
+        version = version.substr(1);
+    manifest->pluginVersion = version;
+
+    manifest->displayName = j.value("institution", rawName);
+
+    // function 数组 → 算法名（PROPOGATION_TL → ram_linux_lib-tl）
+    manifest->algorithms.clear();
+    if (j.contains("function") && j["function"].is_array()) {
+        for (const auto& func : j["function"]) {
+            manifest->algorithms.push_back(
+                DeriveAlgorithmFromFunction(func.get<std::string>(), manifest->pluginId));
+        }
+    }
+    if (manifest->algorithms.empty())
+        manifest->algorithms.push_back(manifest->pluginId);
+
+    // model_info.json 中不存在的字段使用默认值
+    manifest->protocolVersion = kPluginProtocolVersion;
+    manifest->defaultTimeoutMs = kDefaultPluginTimeoutMs;
+    manifest->enabled = true;
+    manifest->pluginBaseDir = fs::weakly_canonical(dir).string();
+    manifest->numThreads = 4;
+    manifest->maxResultSizeMb = 0;
+
+    manifest->algorithms = NormalizeAlgorithms(manifest->algorithms);
+
+    return true;
 }
 
 }  // namespace dcp

@@ -2,31 +2,35 @@
  * @file PluginHostMain.cpp
  * @brief 通用插件宿主进程入口
  *
- * 用法：PluginHost <listen_endpoint> <startup_notify_fd> <manifest_path> <library>
- *                  [<worker_endpoint> <model_info_path>]
+ * 用法：dcp_PluginHost <listen_endpoint> <startup_notify_fd> <model_dir> <library>
+ *                       [<worker_endpoint> <model_info_path>]
  *
  * 位置参数（由 PluginProcessLauncher 或 Docker entrypoint 传入）：
- *   argv[1] = listen_endpoint  监听地址（如 localhost:0 表示动态端口）
+ *   argv[1] = listen_endpoint  监听地址（如 0.0.0.0:8721）
  *   argv[2] = startup_notify_fd 启动通知管道写端 fd（-1 表示不需要通知）
- *   argv[3] = manifest_path    plugin.yaml 所在目录
- *   argv[4] = library          插件 .so 路径
- *   argv[5] = worker_endpoint  可选，Worker 注册端点（如 127.0.0.1:8711）
+ *   argv[3] = model_dir        插件根目录（含 plugin.yaml 或 model_info.json）
+ *   argv[4] = library          插件 IPlugin 工厂 .so 路径
+ *   argv[5] = worker_endpoint  可选，Worker 注册端点（如 127.0.0.1:8710）
  *   argv[6] = model_info_path  可选，model_info.json 路径（用于计算 model_id）
  *
+ * 双模式 manifest 加载：
+ *   A. model_dir/plugin.yaml 存在 → 从 YAML 加载（source-built 插件）
+ *   B. 仅 model_info.json 存在 → BuildManifestFromModelJson（外部 ZIP 插件）
+ *
  * 流程：
- * 1. 解析位置参数
- * 2. 从 manifest_path 加载 plugin.yaml 获取 PluginManifest
- * 3. dlopen 指定的 .so，通过 DCPCreatePlugin 构造 IPlugin 实例
- * 4. 将 IPlugin 包装为 PluginHostService 注册到 brpc Server
- * 5. 动态端口绑定 → 通知父进程
- * 6. 如果提供了 worker_endpoint：读取 model_info.json → 计算 model_id → 注册到 Worker
- * 7. 阻塞服务
+ * 1. 解析位置参数，双模式加载 PluginManifest
+ * 2. dlopen library .so，通过 DCPCreatePlugin 构造 IPlugin 实例
+ * 3. 校验 pluginId 一致性，创建 PluginHostService 注册到 brpc Server
+ * 4. 动态端口绑定 → 通知父进程
+ * 5. 若提供了 worker_endpoint：SHA256(model_info.json)[:12] → RegisterModel RPC
+ * 6. 阻塞服务
  */
 
 #include <dlfcn.h>
 #include <unistd.h>
 
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -67,13 +71,33 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // 加载 PluginManifest
+    // 加载 PluginManifest — 支持两种模式
     dcp::PluginManifest manifest;
     if (!manifestPath.empty()) {
         std::string error;
-        if (!dcp::LoadPluginManifest(manifestPath, &manifest, &error)) {
-            ERRLOG("[PluginHost] Failed to load manifest from %s: %s",
-                   manifestPath.c_str(), error.c_str());
+        std::string yamlPath = manifestPath + "/plugin.yaml";
+        if (std::filesystem::exists(yamlPath)) {
+            // 模式 A：plugin.yaml 存在（source-built 插件，向后兼容）
+            if (!dcp::LoadPluginManifest(manifestPath, &manifest, &error)) {
+                ERRLOG("[PluginHost] Failed to load manifest from %s: %s",
+                       manifestPath.c_str(), error.c_str());
+                return 1;
+            }
+        } else if (std::filesystem::exists(manifestPath + "/model_info.json")) {
+            // 模式 B：无 plugin.yaml，从 model_info.json 构建（外部 ZIP 插件）
+            if (!dcp::BuildManifestFromModelJson(manifestPath, &manifest, &error)) {
+                ERRLOG("[PluginHost] Failed to build manifest from model_info.json: %s",
+                       error.c_str());
+                return 1;
+            }
+            // 库路径由调用者通过 argv[4] 传入
+            manifest.libraryPath = library;
+            manifest.hasLibrary = true;
+            INFOLOG("[PluginHost] Built manifest from model_info.json: pluginId=%s, algorithms=%zu",
+                    manifest.pluginId.c_str(), manifest.algorithms.size());
+        } else {
+            ERRLOG("[PluginHost] No plugin.yaml or model_info.json found in %s",
+                   manifestPath.c_str());
             return 1;
         }
     } else {
@@ -127,9 +151,9 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // 创建 brpc 服务
+    // 创建 brpc 服务（使用运行时 manifest，算法名以插件实际注册的为准）
     brpc::Server server;
-    dcp::PluginHostService service(std::move(plugin), manifest);
+    dcp::PluginHostService service(std::move(plugin), runtimeManifest);
     if (server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("[PluginHost] Failed to add service");
         return 1;
@@ -159,8 +183,8 @@ int main(int argc, char* argv[]) {
 
     const int actualPort = server.listen_address().port;
 
-    LOG(INFO) << "[PluginHost] Plugin " << manifest.pluginId << " v"
-              << manifest.pluginVersion << " listening on " << actualEndpoint;
+    LOG(INFO) << "[PluginHost] Plugin " << runtimeManifest.pluginId << " v"
+              << runtimeManifest.pluginVersion << " listening on " << actualEndpoint;
 
     // ========== 自注册到 Worker（Docker 容器模式） ==========
     // 如果提供了 worker_endpoint 和 model_info_path，启动后自动注册
@@ -213,9 +237,9 @@ int main(int argc, char* argv[]) {
 
                 dcp::standalone::v1::RegisterModelRequest regReq;
                 regReq.set_model_id(modelId);
-                regReq.set_model_version(manifest.pluginVersion);
+                regReq.set_model_version(runtimeManifest.pluginVersion);
                 regReq.set_port(actualPort);
-                for (const auto& algo : manifest.algorithms) {
+                for (const auto& algo : runtimeManifest.algorithms) {
                     regReq.add_functions(algo);
                 }
 

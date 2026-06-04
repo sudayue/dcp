@@ -8,7 +8,9 @@
 #ifndef DCP_COMMON_PLUGIN_PLUGIN_UTILS_H
 #define DCP_COMMON_PLUGIN_PLUGIN_UTILS_H
 
+#include <algorithm>
 #include <cctype>
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -35,11 +37,32 @@ struct PluginExtractResult
 PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath);
 
 /**
- * @brief 根据 model_info.json 中的 name 推导 plugin_id（CamelCase → snake_case）
+ * @brief 从 model_info.json 的 name 字段推导 pluginId（CamelCase → snake_case）
  *
- * 算法与 CMake 端 dcp_name_to_plugin_id 保持同步。
+ * 仅在无 plugin_info.txt 时作为 fallback 使用（外部 ZIP 插件场景）。
+ * CMake 构建的插件已在 plugin_info.txt 中写入 plugin_id，不会走此路径。
+ *
+ * @note inline 实现，避免 GenericDylibPlugin（共享库）产生对 dcp_common 静态库的符号依赖
  */
-std::string DerivePluginId(const std::string& name);
+inline std::string DerivePluginId(const std::string& name)
+{
+    if (name.empty()) return name;
+
+    std::string r = name;
+
+    // CamelCase → snake_case（与 CMake 端 dcp_name_to_plugin_id 等价）
+    r = std::regex_replace(r, std::regex("([a-z])([A-Z])"), "$1_$2");
+    r = std::regex_replace(r, std::regex("([A-Z]+)([A-Z][a-z])"), "$1_$2");
+
+    // 小写
+    std::transform(r.begin(), r.end(), r.begin(), [](unsigned char c) { return std::tolower(c); });
+
+    // 非字母数字 → _，合并连续 _，修剪首尾 _
+    r = std::regex_replace(r, std::regex("[^a-z0-9]+"), "_");
+    r = std::regex_replace(r, std::regex("^_|_$"), "");
+
+    return r.empty() ? name : r;
+}
 
 /**
  * @brief 从 function 名推导算法名（pluginId + "-" + suffix）

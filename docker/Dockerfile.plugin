@@ -93,13 +93,13 @@ RUN chmod +x /opt/dcp/bin/plugin-entrypoint.sh
 
 ENV LD_LIBRARY_PATH=/opt/dcp/lib
 
-# 解压 ZIP 并准备插件目录（ZIP 提供 plugin.yaml + model_info.json 等元数据）
+# 解压 ZIP 并准备插件目录
+# 外部 ZIP 仅需 model_info.json + lib/*.so，PluginHostMain 从 model_info.json 构建 manifest
 ARG ZIP_FILE
 COPY ${ZIP_FILE} /tmp/plugin.zip
 RUN mkdir -p /opt/dcp/plugins/model && \
     unzip -o /tmp/plugin.zip -d /opt/dcp/plugins/model && \
     rm /tmp/plugin.zip && \
-    /opt/dcp/bin/dcp-prepare-model /opt/dcp/plugins/model 2>/dev/null || true && \
     # 用 Stage 1 编译产物覆盖 ZIP 中的（确保 ABI 兼容 ubuntu:20.04）
     for built_so in /opt/dcp/plugins/built/*/lib/*.so /opt/dcp/plugins/built/*/*.so; do \
       if [ -f "${built_so}" ]; then \

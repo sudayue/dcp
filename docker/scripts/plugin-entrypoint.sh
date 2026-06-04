@@ -17,23 +17,25 @@ PLUGIN_PORT="${DCP_PLUGIN_PORT:-8721}"
 PLUGIN_BASE_DIR="${DCP_PLUGIN_BASE_DIR:-/opt/dcp/plugins/model}"
 WORKER_ENDPOINT="${WORKER_ENDPOINT:-}"
 
-MANIFEST_FILE="${PLUGIN_BASE_DIR}/plugin.yaml"
-if [ ! -f "${MANIFEST_FILE}" ]; then
-    echo "[plugin-entrypoint] ERROR: plugin.yaml not found at ${MANIFEST_FILE}" >&2
+MODEL_INFO_FILE="${PLUGIN_BASE_DIR}/model_info.json"
+
+# 确定 library 路径（插件 .so 的 IPlugin 工厂）
+if [ -f "${PLUGIN_BASE_DIR}/plugin.yaml" ]; then
+    # 模式 A：plugin.yaml 存在（source-built 插件），从中读取 library
+    LIB_PATH=$(grep '^library:' "${PLUGIN_BASE_DIR}/plugin.yaml" | sed 's/^library:[[:space:]]*//' | tr -d '"')
+    if [ -z "${LIB_PATH}" ]; then
+        echo "[plugin-entrypoint] ERROR: library field not found in plugin.yaml" >&2
+        exit 1
+    fi
+    if [[ "${LIB_PATH}" != /* ]]; then
+        LIB_PATH="${PLUGIN_BASE_DIR}/${LIB_PATH}"
+    fi
+elif [ -f "${MODEL_INFO_FILE}" ]; then
+    # 模式 B：外部 ZIP 插件（仅有 model_info.json），使用通用 wrapper
+    LIB_PATH="/opt/dcp/lib/libdcp_generic_plugin.so"
+else
+    echo "[plugin-entrypoint] ERROR: Neither plugin.yaml nor model_info.json found in ${PLUGIN_BASE_DIR}" >&2
     exit 1
-fi
-
-# 从 plugin.yaml 解析 library 字段
-LIB_PATH=$(grep '^library:' "${MANIFEST_FILE}" | sed 's/^library:[[:space:]]*//' | tr -d '"')
-
-if [ -z "${LIB_PATH}" ]; then
-    echo "[plugin-entrypoint] ERROR: library field not found in ${MANIFEST_FILE}" >&2
-    exit 1
-fi
-
-# 如果 library 是相对路径，相对于 PLUGIN_BASE_DIR 解析
-if [[ "${LIB_PATH}" != /* ]]; then
-    LIB_PATH="${PLUGIN_BASE_DIR}/${LIB_PATH}"
 fi
 
 if [ ! -f "${LIB_PATH}" ]; then
@@ -43,15 +45,15 @@ fi
 
 # 查找 model_info.json（用于计算 model_id 并注册到 Worker）
 MODEL_INFO_PATH=""
-if [ -f "${PLUGIN_BASE_DIR}/model_info.json" ]; then
-    MODEL_INFO_PATH="${PLUGIN_BASE_DIR}/model_info.json"
+if [ -f "${MODEL_INFO_FILE}" ]; then
+    MODEL_INFO_PATH="${MODEL_INFO_FILE}"
 fi
 
 # 将插件自身 lib 目录加入库搜索路径（插件 .so 可能依赖同级 .so）
 export LD_LIBRARY_PATH="${PLUGIN_BASE_DIR}/lib:${LD_LIBRARY_PATH:-}"
 
 echo "[plugin-entrypoint] Starting: port=${PLUGIN_PORT}"
-echo "[plugin-entrypoint]   manifest: ${MANIFEST_FILE}"
+echo "[plugin-entrypoint]   model_dir: ${PLUGIN_BASE_DIR}"
 echo "[plugin-entrypoint]   library:  ${LIB_PATH}"
 echo "[plugin-entrypoint]   worker:   ${WORKER_ENDPOINT:-none}"
 echo "[plugin-entrypoint]   model_info: ${MODEL_INFO_PATH:-none}"

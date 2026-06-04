@@ -87,8 +87,10 @@ GenericDylibPlugin::GenericDylibPlugin(const std::string& pluginBaseDir)
             m_modelInfo = nlohmann::json::parse(json);
 
             // 基本字段
+            // pluginId 优先取 plugin_info.txt；不存在时从 model_info.json 的 name 推导
             if (m_manifest.pluginId.empty()) {
-                m_manifest.pluginId = m_modelInfo.value("name", "unknown");
+                std::string rawName = m_modelInfo.value("name", "");
+                m_manifest.pluginId = rawName.empty() ? "unknown" : DerivePluginId(rawName);
             }
             std::string version = m_modelInfo.value("version", "1.0");
             if (!version.empty() && (version[0] == 'V' || version[0] == 'v')) {

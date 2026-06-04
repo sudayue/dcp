@@ -67,6 +67,22 @@ struct PluginManifest {
 bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manifest, std::string* error);
 
 /**
+ * 从 model_info.json 构建 PluginManifest（无需 plugin.yaml）
+ *
+ * 读取 modelInfoDir/model_info.json，使用 DerivePluginId 和
+ * DeriveAlgorithmFromFunction 派生所有字段。适用于外部 ZIP 插件
+ * （仅有 model_info.json + .so，无 plugin.yaml）。
+ *
+ * @param modelInfoDir 包含 model_info.json 的目录
+ * @param manifest 成功时写入构建的清单
+ * @param error 失败时的人类可读原因
+ * @return 成功时返回 true
+ */
+bool BuildManifestFromModelJson(const std::string& modelInfoDir,
+                                PluginManifest* manifest,
+                                std::string* error);
+
+/**
  * 对算法名列表做规范化：去空、排序、去重。
  * LoadPluginManifest 在解析成功后自动调用此函数对 algorithms 做规范化，
  * 因此 manifest.algorithms 在加载后即为规范化状态，Handshake 对比时无需重复排序。
