@@ -47,8 +47,10 @@
 ```
 
 构建完成后会生成：
-- `dcp-build-base:20.04-amd64` 或 `dcp-build-base:20.04-arm64` 镜像
+- `dcp-build-base:20.04-<arch>` 镜像（amd64 或 arm64，自动检测当前架构）
 - `docker/images/dcp-build-base-20.04-<arch>.tar.gz`（离线分发用）
+
+> **双架构支持**：`build_base_image.sh` 自动检测当前宿主机架构。如需交叉编译 arm64 镜像（在 x86_64 机器上），手动指定 `--platform linux/arm64`。
 
 ### 2.2 构建 Master 镜像
 
@@ -96,7 +98,33 @@ dcp-standalone-docker-<version>-<arch>/
 └── install.sh                      # 一键安装脚本
 ```
 
-### 2.5 目标机器安装部署
+### 2.5 离线镜像清单
+
+`docker/images/` 目录提供全部预制镜像（amd64 + arm64 双架构）：
+
+```
+类型          镜像文件                                    大小    用途
+──────────────────────────────────────────────────────────────────────────
+基础系统      ubuntu-20.04-amd64.tar.gz                 51M    Docker 基础系统
+              ubuntu-20.04-arm64.tar.gz                 25M
+编译基础      dcp-build-base-20.04-amd64.tar.gz        313M    g++/cmake + 预编译依赖
+              dcp-build-base-20.04-arm64.tar.gz        302M
+Standalone    dcp-standalone-latest-amd64.tar.gz        77M    单容器一体机
+              dcp-standalone-latest-arm64.tar.gz        74M
+Master        dcp-master-1.0.0-amd64.tar.gz             76M    多容器主程序
+              dcp-master-1.0.0-arm64.tar.gz             74M
+Demo 插件     dcp-model-demomodel-1.0-amd64.tar.gz      79M    端到端验证用
+              dcp-model-demomodel-1.0-arm64.tar.gz      76M
+RAM 插件      dcp-model-ram-linux-lib-1.5-amd64.tar.gz  79M    声场传播模型
+              dcp-model-ram-linux-lib-1.5-arm64.tar.gz  76M
+```
+
+加载镜像：
+```bash
+gunzip -c docker/images/<文件名> | docker load
+```
+
+### 2.6 目标机器安装部署
 
 ```bash
 tar xzf dcp-standalone-docker-*.tar.gz

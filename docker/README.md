@@ -201,6 +201,26 @@ Dockerfile.standalone（2 阶段，零 apt）          Dockerfile.plugin（单�
 - 新增插件只需放入 ZIP + 重新 `build-from-zips.sh`，无需重建 Master
 - 插件故障不互相影响（进程隔离）
 
+### 离线镜像层级
+
+```
+ubuntu:20.04 (基础系统)
+  └── dcp-build-base (编译工具链 + 预编译依赖)
+        ├── dcp-standalone (Standalone 一体机)
+        ├── dcp-master (Master 主程序)
+        └── dcp-model-<name> (插件容器，每个 ZIP 对应一个)
+```
+
+离线环境部署时按需加载：
+
+| 模式 | 所需镜像 |
+|------|----------|
+| Standalone 单容器 | `ubuntu` → `build-base` → `standalone` |
+| 多容器生产 | `ubuntu` → `build-base` → `master` + `model-*` (N 个) |
+| 纯插件编译 | `ubuntu` → `build-base`（构建时） |
+
+所有镜像同时提供 `amd64` 和 `arm64` 版本，从 `docker/images/` 离线加载。
+
 ---
 
 ## bin/build.sh 模式
@@ -311,11 +331,19 @@ docker/
 ├── Dockerfile.plugin                 # 插件容器镜像（ZIP → 镜像）
 ├── Dockerfile.standalone             # Master 镜像（2 阶段，零 apt）
 ├── docker-compose.standalone.yml     # 单容器 Compose 模板
-├── images/                           # 离线 Docker 镜像包
-│   ├── ubuntu-20.04-amd64.tar.gz
-│   ├── ubuntu-20.04-arm64.tar.gz
-│   ├── dcp-build-base-20.04-amd64.tar.gz
-│   └── dcp-build-base-20.04-arm64.tar.gz
+├── images/                           # 离线 Docker 镜像包（amd64 / arm64 双架构）
+│   ├── ubuntu-20.04-amd64.tar.gz              # (51M)  基础系统镜像
+│   ├── ubuntu-20.04-arm64.tar.gz              # (25M)
+│   ├── dcp-build-base-20.04-amd64.tar.gz      # (313M) 编译基础镜像（工具链+预编译依赖）
+│   ├── dcp-build-base-20.04-arm64.tar.gz      # (302M)
+│   ├── dcp-standalone-latest-amd64.tar.gz     # (77M)  Standalone 一体机镜像
+│   ├── dcp-standalone-latest-arm64.tar.gz     # (74M)
+│   ├── dcp-master-1.0.0-amd64.tar.gz          # (76M)  Master（多容器模式）
+│   ├── dcp-master-1.0.0-arm64.tar.gz          # (74M)
+│   ├── dcp-model-demomodel-1.0-amd64.tar.gz   # (79M)  Demo 插件镜像
+│   ├── dcp-model-demomodel-1.0-arm64.tar.gz   # (76M)
+│   ├── dcp-model-ram-linux-lib-1.5-amd64.tar.gz # (79M) RAM 传播模型插件镜像
+│   └── dcp-model-ram-linux-lib-1.5-arm64.tar.gz # (76M)
 ├── scripts/                          # 构建/部署脚本
 │   ├── build.sh                      # 构建 Master 镜像
 │   ├── build_base_image.sh           # 构建离线基础镜像
