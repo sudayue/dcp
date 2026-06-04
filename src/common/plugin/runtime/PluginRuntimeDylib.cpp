@@ -115,6 +115,7 @@ std::vector<std::string> PluginRuntimeDylib::ListAlgorithms() const {
 bool PluginRuntimeDylib::Execute(const dcp::plugin::v1::PluginExecuteRequest* pluginReq,
                                  dcp::plugin::v1::PluginExecuteResponse* pluginResp) {
     if (!pluginReq || !pluginResp) {
+        ERRLOG("PluginRuntimeDylib::Execute: null request or response pointer");
         return false;
     }
 

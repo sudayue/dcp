@@ -61,7 +61,10 @@ void JobRuntime::CreateJob(const std::string& algorithm,
     bool expected = false;
     if (m_ttlRunning.compare_exchange_strong(expected, true)) {
         bthread_t tid;
-        bthread_start_background(&tid, nullptr, &JobRuntime::TtlEvictionRoutine, this);
+        if (bthread_start_background(&tid, nullptr, &JobRuntime::TtlEvictionRoutine, this) != 0) {
+            m_ttlRunning.store(false, std::memory_order_release);
+            ERRLOG("JobRuntime: failed to start TTL eviction bthread, TTL eviction disabled");
+        }
     }
 
     // UUID 生成在锁外执行，减少写锁持有时间

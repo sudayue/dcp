@@ -385,6 +385,8 @@ void MasterServiceImpl::SubmitJob(google::protobuf::RpcController* controller, c
     std::string jobId;
     ErrorCode err = DispatchJob(request->algorithm(), request->input_payload(), &jobId);
     if (err != ErrorCode::kOk) {
+        WARNLOG("SubmitJob validation failed: algorithm=%s, error=%d",
+                request->algorithm().c_str(), static_cast<int>(err));
         WriteValidationError(response, cntl, err, request->algorithm());
         return;
     }
@@ -425,6 +427,8 @@ void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, c
 
     ErrorCode validationErr = ValidateJobRequest(request->algorithm(), request->input_payload());
     if (validationErr != ErrorCode::kOk) {
+        WARNLOG("Calculate validation failed: algorithm=%s, error=%d",
+                request->algorithm().c_str(), static_cast<int>(validationErr));
         WriteValidationError(response, cntl, validationErr, request->algorithm());
         return;
     }
@@ -447,6 +451,8 @@ void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, c
     bool completed = syncResult->Wait(m_calculateTimeoutMs);
 
     if (!completed) {
+        WARNLOG("Calculate timeout: job=%s, algorithm=%s, timeoutMs=%d",
+                jobId.c_str(), request->algorithm().c_str(), m_calculateTimeoutMs);
         WriteResponse(response, ErrorCode::kTimeout, "calculate timeout");
         response->set_job_id(jobId);
         response->set_status("TIMEOUT");

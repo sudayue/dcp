@@ -207,8 +207,18 @@ std::vector<PluginManifest> DiscoverPluginManifests(const std::string& pluginRoo
     if (std::filesystem::exists(root / "plugin.yaml")) {
         candidates.push_back(root);
     } else {
-        for (const auto& entry : std::filesystem::directory_iterator(root)) {
-            if (entry.is_directory() && std::filesystem::exists(entry.path() / "plugin.yaml")) {
+        std::error_code ec;
+        for (auto it = std::filesystem::directory_iterator(root, ec); it != std::filesystem::end(it); ++it) {
+            if (ec) {
+                if (errors != nullptr) {
+                    errors->push_back("directory_iterator error: " + ec.message());
+                }
+                break;
+            }
+            const auto& entry = *it;
+            bool isDir = entry.is_directory(ec);
+            if (ec) continue;
+            if (isDir && std::filesystem::exists(entry.path() / "plugin.yaml")) {
                 candidates.push_back(entry.path());
             }
         }

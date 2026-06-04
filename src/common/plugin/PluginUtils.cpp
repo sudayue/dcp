@@ -288,7 +288,7 @@ std::vector<std::string> ExtractPluginZipsFromDirectory(std::vector<std::string>
                     pluginId = DerivePluginId(name);
                 }
             } catch (const std::exception& e) {
-                DBGLOG("PluginUtils: failed to parse model_info.json from zip %s: %s", zipPath.c_str(), e.what());
+                WARNLOG("PluginUtils: failed to parse model_info.json from zip %s: %s", zipPath.c_str(), e.what());
             }
             zipTopDir = DetectZipTopDir(zipPath);
         }
@@ -391,7 +391,7 @@ bool ScanPluginZipsMetadata(std::vector<PluginZipMeta>* results)
             std::string name = j.value("name", "");
             meta.pluginId = name.empty() ? "unknown" : DerivePluginId(name);
         } catch (const std::exception& e) {
-            DBGLOG("PluginUtils: failed to parse model_info.json from %s: %s", zipPath.c_str(), e.what());
+            WARNLOG("PluginUtils: failed to parse model_info.json from %s: %s", zipPath.c_str(), e.what());
             meta.pluginId = "unknown";
         }
 

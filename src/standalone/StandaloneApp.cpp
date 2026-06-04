@@ -48,7 +48,9 @@ bool StandaloneApp::Start()
 
     // 加载插件目录（非致命：目录不存在或为空时进程仍启动）
     if (std::filesystem::exists(kPluginDir)) {
-        m_runtime->LoadFromDirectory(kPluginDir);
+        if (!m_runtime->LoadFromDirectory(kPluginDir)) {
+            WARNLOG("Standalone: LoadFromDirectory('%s') returned false, no plugins loaded", kPluginDir);
+        }
     } else {
         INFOLOG("Standalone: plugin directory '%s' not found, starting with zero plugins", kPluginDir);
     }

@@ -36,6 +36,7 @@ bool LocalJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* exec
         convertedReq = std::make_unique<dcp::plugin::v1::PluginExecuteRequest>(*execReq);
         std::string transformedJson;
         if (!algoInfo->ParsePayload(execReq->payload_json(), &transformedJson)) {
+            ERRLOG("LocalJobExecutor: ParsePayload failed for algorithm=%s", execReq->algorithm().c_str());
             pluginResp->set_code(kPluginErrorBusinessError);
             pluginResp->set_message("failed to parse payload");
             return false;

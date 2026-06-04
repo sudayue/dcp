@@ -57,6 +57,8 @@ bool WorkerRegistry::Register(const std::string& endpoint,
             if (file.is_open()) {
                 file << endpoint << "\n";
                 INFOLOG("Worker added to list: %s", endpoint.c_str());
+            } else {
+                ERRLOG("WorkerRegistry: failed to open workers.list for append: %s", m_workerListPath.c_str());
             }
         }
     }

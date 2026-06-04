@@ -107,7 +107,12 @@ LaunchResult Launch(const LaunchOptions& options) {
 
     const int readFd = pipefd[0];
     const int writeFd = pipefd[1];
-    fcntl(readFd, F_SETFD, FD_CLOEXEC);
+    if (fcntl(readFd, F_SETFD, FD_CLOEXEC) == -1) {
+        result.error = "fcntl(FD_CLOEXEC) failed: " + std::string(strerror(errno));
+        close(readFd);
+        close(writeFd);
+        return result;
+    }
 
     // 子进程继承 writeFd，启动后写入实际监听地址；父进程仅保留 readFd 等待首行。
     posix_spawn_file_actions_t actions;

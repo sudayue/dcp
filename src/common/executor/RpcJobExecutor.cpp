@@ -77,6 +77,9 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
         bool hasResult = rpcResp.has_result();
         if (rpcResp.code() != 0 || !hasResult) {
             // 业务失败或无结果
+            WARNLOG("RpcJobExecutor: worker returned business error: job=%s, algorithm=%s, code=%d, msg=%s",
+                    pluginReq->request_id().c_str(), pluginReq->algorithm().c_str(),
+                    rpcResp.code(), rpcResp.message().c_str());
             pluginResp->set_code(rpcResp.code());
             pluginResp->set_message(rpcResp.message());
             return true;
