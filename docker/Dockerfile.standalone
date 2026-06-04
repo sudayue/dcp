@@ -97,8 +97,10 @@ COPY --from=builder /etc/ssl/certs /etc/ssl/certs
 
 # 复制 unzip + 依赖（ZIP 插件解压需要，避免 apt）
 COPY --from=builder /usr/bin/unzip /usr/bin/unzip
-# libbz2 架构相关路径（amd64: /lib/x86_64-linux-gnu/，arm64: /lib/aarch64-linux-gnu/）
-COPY --from=builder /lib/*-linux-gnu/libbz2.so.1.0 /lib/
+# libbz2 架构相关路径（amd64: x86_64-linux-gnu，arm64: aarch64-linux-gnu）
+# 注意：必须用 /usr/lib/ 而非 /lib/，因为 /lib 是 /usr/lib 的符号链接，
+#       Docker COPY 的 glob 展开不会跟随目录符号链接
+COPY --from=builder /usr/lib/*-linux-gnu/libbz2.so.1.0 /usr/lib/
 
 # 设置库搜索路径
 ENV LD_LIBRARY_PATH=/opt/dcp/lib
