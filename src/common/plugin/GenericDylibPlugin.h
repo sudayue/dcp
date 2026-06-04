@@ -57,16 +57,16 @@ public:
     bool IsHealthy() const override;
 
 private:
-    PluginManifest m_manifest;
-    void* m_dlHandle = nullptr;
+    PluginManifest m_manifest;              ///< 插件 manifest
+    void* m_dlHandle = nullptr;             ///< dlopen 句柄
 
-    // 算法入口函数指针类型（所有插件统一签名）
+    /// 算法入口函数指针类型（所有插件统一签名：input → output → 返回0成功）
     using CalcFunc = int (*)(const std::string& input, std::string& output);
-    CalcFunc m_calcFunc = nullptr;
+    CalcFunc m_calcFunc = nullptr;          ///< 算法计算函数指针
 
-    std::string m_pluginBaseDir;
-    bool m_initialized = false;
-    nlohmann::json m_modelInfo;  // model_info.json 解析缓存，构造时填充避免 Initialize 重复 I/O
+    std::string m_pluginBaseDir;            ///< 插件根目录
+    bool m_initialized = false;             ///< 是否已完成初始化
+    nlohmann::json m_modelInfo;             ///< model_info.json 解析缓存（构造时填充）
 };
 
 }  // namespace dcp

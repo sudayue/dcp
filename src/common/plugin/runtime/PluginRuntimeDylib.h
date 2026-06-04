@@ -40,33 +40,40 @@ public:
     PluginRuntimeDylib(const PluginRuntimeDylib&) = delete;
     PluginRuntimeDylib& operator=(const PluginRuntimeDylib&) = delete;
 
+    /// @copydoc dcp::PluginRuntime::LoadFromDirectory
     bool LoadFromDirectory(const std::string& pluginRootDir) override;
+    /// @copydoc dcp::PluginRuntime::StopAll
     void StopAll() override;
+    /// @copydoc dcp::PluginRuntime::HasAlgorithm
     bool HasAlgorithm(const std::string& algorithm) const override;
+    /// @copydoc dcp::PluginRuntime::ListAlgorithms
     std::vector<std::string> ListAlgorithms() const override;
+    /// @copydoc dcp::PluginRuntime::Execute
     bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
                  dcp::plugin::v1::PluginExecuteResponse* response) override;
 
-    // 运行时插件管理
+    /// @copydoc dcp::PluginRuntime::LoadPlugin
     bool LoadPlugin(const std::string& pluginDir, PluginInfo* info = nullptr) override;
+    /// @copydoc dcp::PluginRuntime::UnloadPlugin
     bool UnloadPlugin(const std::string& pluginId) override;
+    /// @copydoc dcp::PluginRuntime::ListLoadedPlugins
     std::vector<PluginInfo> ListLoadedPlugins() const override;
 
 private:
     /** 单个已加载的插件实例 */
     struct LoadedPlugin {
-        PluginManifest manifest;
-        void* dlHandle = nullptr;
-        std::unique_ptr<IPlugin, DestroyPluginFunc> plugin{nullptr, nullptr};
+        PluginManifest manifest;                                          ///< 插件 manifest
+        void* dlHandle = nullptr;                                         ///< dlopen 句柄
+        std::unique_ptr<IPlugin, DestroyPluginFunc> plugin{nullptr, nullptr}; ///< 插件实例
     };
 
     /** dlopen 单个 .so 并构造 IPlugin 实例 */
     bool LoadSinglePlugin(const PluginManifest& manifest, LoadedPlugin* out);
 
-    mutable bthread::Mutex m_mutex;
-    std::vector<std::shared_ptr<LoadedPlugin>> m_plugins;
-    std::unordered_map<std::string, std::shared_ptr<LoadedPlugin>> m_algorithmIndex;
-    std::vector<std::string> m_cachedAlgorithmList;
+    mutable bthread::Mutex m_mutex;                                       ///< 保护以下容器
+    std::vector<std::shared_ptr<LoadedPlugin>> m_plugins;                  ///< 已加载插件列表
+    std::unordered_map<std::string, std::shared_ptr<LoadedPlugin>> m_algorithmIndex; ///< 算法→插件映射
+    std::vector<std::string> m_cachedAlgorithmList;                        ///< 算法名缓存
 };
 
 }  // namespace dcp

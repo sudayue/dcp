@@ -26,6 +26,16 @@
 
 namespace dcp {
 
+/**
+ * @class PluginRuntimeManager
+ * @brief 插件运行时管理器 — 通过子进程 + brpc 管理插件生命周期
+ *
+ * 负责扫描插件目录、启动插件子进程、完成 Handshake 握手、维护
+ * algorithm→runtime 映射，以及 Execute 时的 RPC 调用和重试逻辑。
+ *
+ * @see PluginRuntime
+ * @see PluginProcessLauncher
+ */
 class PluginRuntimeManager : public PluginRuntime
 {
 public:

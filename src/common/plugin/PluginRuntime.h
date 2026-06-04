@@ -32,10 +32,10 @@ inline std::vector<std::string> BuildAlgorithmList(
  * @brief 已加载插件的基本信息
  */
 struct PluginInfo {
-    std::string pluginId;
-    std::string pluginVersion;
-    std::string displayName;
-    std::vector<std::string> algorithms;
+    std::string pluginId;                ///< 插件唯一标识
+    std::string pluginVersion;           ///< 插件版本号
+    std::string displayName;             ///< 显示名称
+    std::vector<std::string> algorithms; ///< 算法名列表
 };
 
 /**
@@ -58,7 +58,10 @@ public:
      * @brief 停止所有插件子进程并释放资源
      */
     virtual void StopAll() = 0;
+
+    /// 检查指定算法是否已被加载
     virtual bool HasAlgorithm(const std::string& algorithm) const = 0;
+    /// 列出所有已加载的算法名
     virtual std::vector<std::string> ListAlgorithms() const = 0;
     /**
      * 对指定算法执行一次计算；request/response 不可为 nullptr。

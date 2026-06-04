@@ -52,6 +52,18 @@ constexpr int kPluginErrorMissingParam = 4005;
 /** 传输层错误（brpc 失败 / 插件进程不可用） */
 constexpr int kPluginErrorTransportError = 7001;
 
+/** 内部错误（通用兜底，对应 HTTP 500） */
+constexpr int kPluginErrorInternal = 500;
+/** 插件注册失败（model_id 冲突或 Worker 拒绝） */
+constexpr int kPluginErrorRegistrationFailure = 409;
+/** 插件未找到（对应 HTTP 404） */
+constexpr int kPluginErrorPluginNotFound = 404;
+
+// ===== 回环地址前缀 =====
+
+/** 本地回环地址前缀（插件进程绑定和自注册使用） */
+constexpr const char* kLoopbackPrefix = "127.0.0.1:";
+
 // ===== Plugin SDK 版本 =====
 // 接口不兼容变更时递增 Major，新增向后兼容功能时递增 Minor
 

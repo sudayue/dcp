@@ -11,6 +11,7 @@
 #include "WorkerServiceImpl.h"
 
 #include <brpc/closure_guard.h>
+#include "plugin/PluginConstants.h"
 #include "utils/log.h"
 
 namespace dcp {
@@ -59,7 +60,7 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
 
     if (m_pluginRuntime == nullptr) {
         ERRLOG("PluginRuntime not initialized");
-        response->set_code(500);
+        response->set_code(kPluginErrorInternal);
         response->set_message("plugin runtime not initialized");
         return;
     }
@@ -107,7 +108,7 @@ void WorkerServiceImpl::LoadPlugin(
     brpc::ClosureGuard guard(done);
 
     if (!m_pluginRuntime) {
-        response->set_code(500);
+        response->set_code(kPluginErrorInternal);
         response->set_message("plugin runtime not initialized");
         return;
     }
@@ -115,7 +116,7 @@ void WorkerServiceImpl::LoadPlugin(
     // Master 已完成 zip 解压和 plugin.yaml 生成，Worker 只需从目录加载
     PluginInfo loadedInfo;
     if (!m_pluginRuntime->LoadPlugin(request->plugin_zip_path(), &loadedInfo)) {
-        response->set_code(409);
+        response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("failed to load plugin (already loaded or incompatible)");
         return;
     }
@@ -142,13 +143,13 @@ void WorkerServiceImpl::UnloadPlugin(
     brpc::ClosureGuard guard(done);
 
     if (!m_pluginRuntime) {
-        response->set_code(500);
+        response->set_code(kPluginErrorInternal);
         response->set_message("plugin runtime not initialized");
         return;
     }
 
     if (!m_pluginRuntime->UnloadPlugin(request->plugin_id())) {
-        response->set_code(404);
+        response->set_code(kPluginErrorPluginNotFound);
         response->set_message("plugin not found: " + request->plugin_id());
         return;
     }

@@ -28,28 +28,29 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* cntl,
     brpc::ClosureGuard doneGuard(done);
 
     if (!request) {
-        response->set_code(1);
+        response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("null request");
         return;
     }
 
     const std::string& modelId = request->model_id();
     if (modelId.empty()) {
-        response->set_code(1);
+        response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("model_id is required");
         return;
     }
 
     int port = request->port();
     if (port <= 0 || port > 65535) {
-        response->set_code(1);
+        WARNLOG("PluginRegService: invalid port %d from model_id=%s", port, modelId.c_str());
+        response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("invalid port");
         return;
     }
 
     // 反连插件做 Handshake 验证
     if (!VerifyPlugin(port, *request)) {
-        response->set_code(1);
+        response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("handshake verification failed");
         return;
     }
@@ -63,7 +64,7 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* cntl,
 
     // 注册到路由表
     if (!m_registry->Register(modelId, port, functions)) {
-        response->set_code(1);
+        response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("model_id already registered");
         return;
     }
@@ -87,7 +88,7 @@ void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/
     brpc::ClosureGuard doneGuard(done);
 
     if (!request) {
-        response->set_code(1);
+        response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("null request");
         return;
     }
@@ -100,7 +101,7 @@ void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/
         response->set_code(0);
         response->set_message("ok");
     } else {
-        response->set_code(1);
+        response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("model_id not found");
     }
 }
