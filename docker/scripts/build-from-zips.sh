@@ -128,6 +128,7 @@ for ZIP_FILE in "${ZIP_DIR}"/*.zip "${ZIP_DIR}"/*.ZIP; do
 
     # 构建 Docker 镜像
     docker build \
+        --platform "linux/${ARCH}" \
         -f "${SCRIPT_DIR}/../Dockerfile.plugin" \
         --build-arg "BUILD_BASE=dcp-build-base:20.04-${ARCH}" \
         --build-arg "ZIP_FILE=.tmp/${MODEL_ID}.zip" \

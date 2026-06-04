@@ -97,7 +97,8 @@ COPY --from=builder /etc/ssl/certs /etc/ssl/certs
 
 # 复制 unzip + 依赖（ZIP 插件解压需要，避免 apt）
 COPY --from=builder /usr/bin/unzip /usr/bin/unzip
-COPY --from=builder /lib/x86_64-linux-gnu/libbz2.so.1.0 /lib/x86_64-linux-gnu/libbz2.so.1.0
+# libbz2 架构相关路径（amd64: /lib/x86_64-linux-gnu/，arm64: /lib/aarch64-linux-gnu/）
+COPY --from=builder /lib/*-linux-gnu/libbz2.so.1.0 /lib/
 
 # 设置库搜索路径
 ENV LD_LIBRARY_PATH=/opt/dcp/lib
