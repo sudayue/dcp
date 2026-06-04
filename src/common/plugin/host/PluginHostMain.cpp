@@ -3,7 +3,7 @@
  * @brief 通用插件宿主进程入口
  *
  * 用法：dcp_PluginHost <listen_endpoint> <startup_notify_fd> <model_dir> <library>
- *                       [<worker_endpoint> <model_info_path>]
+ *                       [<worker_endpoint>]
  *
  * 位置参数（由 PluginProcessLauncher 或 Docker entrypoint 传入）：
  *   argv[1] = listen_endpoint  监听地址（如 0.0.0.0:8721）
@@ -11,7 +11,7 @@
  *   argv[3] = model_dir        插件根目录（含 plugin.yaml 或 model_info.json）
  *   argv[4] = library          插件 IPlugin 工厂 .so 路径
  *   argv[5] = worker_endpoint  可选，Worker 注册端点（如 127.0.0.1:8710）
- *   argv[6] = model_info_path  可选，model_info.json 路径（用于计算 model_id）
+ *                              提供后自动从 model_dir/model_info.json 计算 model_id 并注册
  *
  * 双模式 manifest 加载：
  *   A. model_dir/plugin.yaml 存在 → 从 YAML 加载（source-built 插件）
@@ -22,7 +22,7 @@
  * 2. dlopen library .so，通过 DCPCreatePlugin 构造 IPlugin 实例
  * 3. 校验 pluginId 一致性，创建 PluginHostService 注册到 brpc Server
  * 4. 动态端口绑定 → 通知父进程
- * 5. 若提供了 worker_endpoint：SHA256(model_info.json)[:12] → RegisterModel RPC
+ * 5. 若提供了 worker_endpoint：从 model_dir/model_info.json 计算 model_id → RegisterModel RPC
  * 6. 阻塞服务
  */
 
@@ -183,24 +183,16 @@ int main(int argc, char* argv[]) {
 
     const int actualPort = server.listen_address().port;
 
-    LOG(INFO) << "[PluginHost] Plugin " << runtimeManifest.pluginId << " v"
-              << runtimeManifest.pluginVersion << " listening on " << actualEndpoint;
+    INFOLOG("[PluginHost] Plugin %s v%s listening on %s", runtimeManifest.pluginId.c_str(),
+            runtimeManifest.pluginVersion.c_str(), actualEndpoint.c_str());
 
     // ========== 自注册到 Worker（Docker 容器模式） ==========
-    // 如果提供了 worker_endpoint 和 model_info_path，启动后自动注册
-    std::string workerEndpoint;
-    std::string modelInfoPath;
-
+    // 如果提供了 worker_endpoint，从 model_dir/model_info.json 计算 model_id 并自动注册
     if (argc >= 6) {
-        workerEndpoint = argv[5];
-    }
-    if (argc >= 7) {
-        modelInfoPath = argv[6];
-    }
+        std::string workerEndpoint = argv[5];
+        std::string modelInfoPath = manifestPath + "/model_info.json";
 
-    if (!workerEndpoint.empty() && !modelInfoPath.empty()) {
-        LOG(INFO) << "[PluginHost] Worker endpoint: " << workerEndpoint
-                  << ", model_info: " << modelInfoPath;
+        INFOLOG("[PluginHost] Worker endpoint: %s, model_info: %s", workerEndpoint.c_str(), modelInfoPath.c_str());
 
         // 读取 model_info.json
         std::ifstream ifs(modelInfoPath);
@@ -260,8 +252,7 @@ int main(int argc, char* argv[]) {
                 }
 
                 if (registered) {
-                    LOG(INFO) << "[PluginHost] Registered with Worker: model_id=" << modelId
-                              << " port=" << actualPort;
+                    INFOLOG("[PluginHost] Registered with Worker: model_id=%s port=%d", modelId, actualPort);
                 } else {
                     ERRLOG("[PluginHost] Failed to register with Worker: %s",
                            regCntl.Failed() ? regCntl.ErrorText().c_str() : regResp.message().c_str());
