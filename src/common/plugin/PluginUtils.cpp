@@ -11,6 +11,7 @@
 #include <fstream>
 
 #include <nlohmann/json.hpp>
+#include <openssl/sha.h>
 
 #include "plugin/PluginConstants.h"
 #include "utils/log.h"
@@ -337,6 +338,69 @@ std::vector<std::string> ExtractPluginZipsForStartup(const std::string& logPrefi
         INFOLOG("%s: extracted %zu plugin zip(s) to %s", logPrefix.c_str(), extracted.size(), kPluginDir);
     }
     return extracted;
+}
+
+std::string ComputeModelId(const std::string& jsonStr)
+{
+    unsigned char hash[SHA256_DIGEST_LENGTH];
+    SHA256(reinterpret_cast<const unsigned char*>(jsonStr.data()), jsonStr.size(), hash);
+
+    char modelId[32];
+    for (int i = 0; i < 6; ++i) {  // 前 12 hex 位（6 字节）
+        snprintf(modelId + i * 2, 3, "%02x", hash[i]);
+    }
+    modelId[12] = '\0';
+    return modelId;
+}
+
+bool ScanPluginZipsMetadata(std::vector<PluginZipMeta>* results)
+{
+    if (!results) return false;
+
+    std::error_code ec;
+    if (!std::filesystem::exists(kPluginZipDir, ec) || !std::filesystem::is_directory(kPluginZipDir, ec)) {
+        return true;  // 目录不存在，静默成功
+    }
+
+    for (const auto& entry : std::filesystem::directory_iterator(kPluginZipDir, ec)) {
+        if (ec) break;
+
+        if (!entry.is_regular_file(ec)) continue;
+        ec.clear();
+
+        std::string ext = entry.path().extension().string();
+        for (auto& c : ext)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (ext != ".zip") continue;
+
+        std::string zipPath = entry.path().string();
+        std::string jsonStr = ReadModelJsonFromZip(zipPath);
+        if (jsonStr.empty()) {
+            DBGLOG("PluginUtils: no model_info.json in zip %s, skipping", zipPath.c_str());
+            continue;
+        }
+
+        PluginZipMeta meta;
+        meta.zipFile = entry.path().filename().string();
+        meta.modelInfoJson = jsonStr;
+        meta.modelId = ComputeModelId(jsonStr);
+
+        // 推导 pluginId
+        try {
+            nlohmann::json j = nlohmann::json::parse(jsonStr);
+            std::string name = j.value("name", "");
+            meta.pluginId = name.empty() ? "unknown" : DerivePluginId(name);
+        } catch (const std::exception& e) {
+            DBGLOG("PluginUtils: failed to parse model_info.json from %s: %s", zipPath.c_str(), e.what());
+            meta.pluginId = "unknown";
+        }
+
+        results->push_back(std::move(meta));
+        INFOLOG("PluginUtils: scanned zip=%s model_id=%s plugin_id=%s",
+                meta.zipFile.c_str(), meta.modelId.c_str(), meta.pluginId.c_str());
+    }
+
+    return true;
 }
 
 }  // namespace dcp

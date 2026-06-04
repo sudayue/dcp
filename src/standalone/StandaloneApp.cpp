@@ -59,6 +59,21 @@ bool StandaloneApp::Start()
     // 创建 WorkerComponent（接收容器插件注册 + 执行路由）
     m_workerComponent = std::make_unique<WorkerComponent>();
 
+    // 启动阶段：扫描 plugin_zips/ 目录，将 ZIP 插件元数据注册到 PluginMetaStore。
+    // 此时 PluginHost 进程尚未启动（port=0），PluginHost 注册时会更新 modelInfoJson。
+    // 即使没有 PluginHost（纯 dlopen 模式），扫描结果仍可供 ListModels 查询。
+    {
+        std::vector<PluginZipMeta> zipMetas;
+        ScanPluginZipsMetadata(&zipMetas);
+        auto* metaStore = m_workerComponent->GetMetaStore();
+        if (metaStore) {
+            for (const auto& meta : zipMetas) {
+                metaStore->Register(meta.modelId, meta.modelInfoJson);
+            }
+            INFOLOG("Standalone: scanned %zu plugin zip(s) for metadata", zipMetas.size());
+        }
+    }
+
     // 创建并注入执行器（WorkerComponent 路由，模型容器自注册后通过此路径执行）
     auto executor = std::make_unique<WorkerComponentExecutor>(m_workerComponent.get());
     m_masterService->SetExecutor(std::move(executor));

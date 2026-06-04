@@ -32,7 +32,8 @@ const char* kRestfulMapping =
     "/api/v1/jobs/calculate => Calculate, "
     "/api/v1/jobs/submit => SubmitJob, "
     "/api/v1/jobs/status => QueryJob, "
-    "/api/v1/algorithms => ListAlgorithms";
+    "/api/v1/algorithms => ListAlgorithms, "
+    "/api/v1/models => ListModels";
 
 namespace {
 
@@ -501,6 +502,28 @@ void MasterServiceImpl::ListAlgorithms(google::protobuf::RpcController* controll
             auto* info = response->add_algorithms();
             info->set_name(pair.first);
             info->set_worker_count(pair.second);
+        }
+    }
+}
+
+void MasterServiceImpl::ListModels(google::protobuf::RpcController* controller,
+                                    const dcp::v1::ListModelsRequest* /*request*/,
+                                    dcp::v1::ListModelsResponse* response, google::protobuf::Closure* done)
+{
+    (void)controller;
+    brpc::ClosureGuard doneGuard(done);
+
+    response->set_code(0);
+    response->set_message("ok");
+
+    // 与 ListAlgorithms 一致，通过 executor 获取数据
+    auto* executor = m_jobDispatcher->GetExecutor();
+    if (executor) {
+        auto metas = executor->ListModelMetas();  // standalone → WorkerComponent; distributed → TODO
+        for (const auto& meta : metas) {
+            auto* info = response->add_models();
+            info->set_model_id(meta.modelId);
+            info->set_model_info_json(meta.modelInfoJson);
         }
     }
 }

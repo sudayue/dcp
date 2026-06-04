@@ -39,6 +39,7 @@ add_library(dcp_common STATIC
     plugin/PluginManifest.cpp
     plugin/PluginMainHelper.cpp
     plugin/PluginUtils.cpp
+    plugin/PluginMetaStore.cpp
     plugin/PluginWatcher.cpp
     plugin/runtime/PluginRuntimeDylib.cpp
     algorithm/AlgorithmRegistry.cpp
@@ -67,6 +68,7 @@ target_link_libraries(dcp_common
         protobuf::libprotobuf
         dcp::brpc
         dcp::yaml_cpp
+        ${OpenSSL_Crypto_LIBRARY}
         ${CMAKE_DL_LIBS}
 )
 

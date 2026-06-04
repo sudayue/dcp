@@ -40,6 +40,9 @@ public:
 
     std::vector<std::string> ListAlgorithms() const override;
 
+    // TODO: dlopen 模式不支持 ZIP 插件元数据查询（插件均走 PluginHost 外部进程路径）
+    std::vector<PluginMeta> ListModelMetas() const override;
+
 private:
     PluginRuntime* m_runtime;
 };

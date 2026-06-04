@@ -16,17 +16,19 @@
 namespace dcp {
 
 class ModelRegistry;
+class PluginMetaStore;
 
 /**
  * @class PluginRegService
  * @brief 接收插件注册的 brpc 服务
  *
  * 实现 dcp.standalone.v1.ModelRegistryService。
- * 收到注册请求后反连插件做 Handshake 验证，通过后写入 ModelRegistry。
+ * 收到注册请求后反连插件做 Handshake 验证，通过后分别写入 ModelRegistry（路由）和
+ * PluginMetaStore（元数据）。
  */
 class PluginRegService : public dcp::standalone::v1::ModelRegistryService {
 public:
-    explicit PluginRegService(ModelRegistry* registry);
+    explicit PluginRegService(ModelRegistry* registry, PluginMetaStore* metaStore = nullptr);
     ~PluginRegService() override = default;
 
     PluginRegService(const PluginRegService&) = delete;
@@ -53,7 +55,8 @@ private:
      */
     bool VerifyPlugin(int port, const dcp::standalone::v1::RegisterModelRequest& request);
 
-    ModelRegistry* m_registry;  // 非拥有
+    ModelRegistry* m_registry;    // 非拥有
+    PluginMetaStore* m_metaStore; // 非拥有，可选
 };
 
 }  // namespace dcp

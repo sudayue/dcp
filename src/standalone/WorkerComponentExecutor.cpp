@@ -62,4 +62,9 @@ std::vector<std::string> WorkerComponentExecutor::ListAlgorithms() const
     return {};
 }
 
+std::vector<PluginMeta> WorkerComponentExecutor::ListModelMetas() const
+{
+    return m_worker ? m_worker->ListModelMetas() : std::vector<PluginMeta>{};
+}
+
 }  // namespace dcp

@@ -21,6 +21,7 @@ message RegisterModelRequest {
     string model_version = 2;      // model_info.json 中的 version
     int32 port = 3;                // 插件 brpc 监听端口
     repeated string functions = 4; // model_info.json 中的 function 列表
+    string model_info_json = 5;    // model_info.json 原文（JSON 字符串）
 }
 
 message RegisterModelResponse {

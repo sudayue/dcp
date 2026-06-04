@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "plugin/PluginMetaStore.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {
@@ -50,6 +51,14 @@ public:
      * @note LocalJobExecutor 委托给 PluginRuntime；RpcJobExecutor 返回空列表（由其他接口查询）。
      */
     virtual std::vector<std::string> ListAlgorithms() const = 0;
+
+    /**
+     * @brief 列出所有 ZIP 插件的元数据（含 model_info.json）
+     *
+     * standalone 模式委托给 WorkerComponent；distributed 模式返回空（TODO）。
+     * 与 ListAlgorithms 职责不同，不互相替代。
+     */
+    virtual std::vector<PluginMeta> ListModelMetas() const = 0;
 };
 
 }  // namespace dcp

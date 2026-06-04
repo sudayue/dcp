@@ -10,13 +10,15 @@
 #include <brpc/closure_guard.h>
 
 #include "ModelRegistry.h"
+#include "plugin/PluginMetaStore.h"
 #include "plugin/PluginConstants.h"
 #include "plugin_runtime.pb.h"
 #include "utils/log.h"
 
 namespace dcp {
 
-PluginRegService::PluginRegService(ModelRegistry* registry) : m_registry(registry) {}
+PluginRegService::PluginRegService(ModelRegistry* registry, PluginMetaStore* metaStore)
+    : m_registry(registry), m_metaStore(metaStore) {}
 
 void PluginRegService::RegisterModel(google::protobuf::RpcController* cntl,
                                      const dcp::standalone::v1::RegisterModelRequest* request,
@@ -66,6 +68,11 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* cntl,
         return;
     }
 
+    // 注册元数据到 PluginMetaStore（如果有 model_info_json）
+    if (m_metaStore && !request->model_info_json().empty()) {
+        m_metaStore->Register(modelId, request->model_info_json());
+    }
+
     response->set_code(0);
     response->set_message("ok");
     INFOLOG("PluginRegService: model registered — model_id=%s port=%d functions=%zu",
@@ -86,6 +93,10 @@ void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/
     }
 
     if (m_registry->Unregister(request->model_id())) {
+        // 同步清理元数据
+        if (m_metaStore) {
+            m_metaStore->Unregister(request->model_id());
+        }
         response->set_code(0);
         response->set_message("ok");
     } else {

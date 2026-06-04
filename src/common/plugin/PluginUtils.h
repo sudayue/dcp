@@ -16,6 +16,15 @@
 
 namespace dcp {
 
+/// 插件 ZIP 元数据（从 plugin_zips 扫描获取）
+struct PluginZipMeta
+{
+    std::string zipFile;       ///< ZIP 文件名
+    std::string modelId;       ///< SHA256(model_info.json)[:12]
+    std::string modelInfoJson; ///< model_info.json 原文
+    std::string pluginId;      ///< 推导的 snake_case 插件 ID
+};
+
 /// 插件提取结果
 struct PluginExtractResult
 {
@@ -108,6 +117,31 @@ std::vector<std::string> ExtractPluginZipsFromDirectory(std::vector<std::string>
  * @return 已就绪的插件目录绝对路径列表
  */
 std::vector<std::string> ExtractPluginZipsForStartup(const std::string& logPrefix);
+
+/**
+ * @brief 计算 model_info.json 的 model_id（SHA256[:12]）
+ *
+ * model_id 用于区分算法，由 model_info.json 的完整内容计算 SHA256，
+ * 取前 12 个 hex 字符（即前 6 字节）。
+ *
+ * @param jsonStr model_info.json 的原始 JSON 字符串
+ * @return 12 字符 hex 字符串
+ *
+ * @note 需要链接 OpenSSL（项目已有依赖）
+ */
+std::string ComputeModelId(const std::string& jsonStr);
+
+/**
+ * @brief 扫描 ./plugin_zips 目录下的 .zip 文件，提取 model_info.json 元数据
+ *
+ * 对每个 .zip 文件，通过 unzip -p 读取 model_info.json，
+ * 计算 model_id = SHA256(json)[:12]，推导 pluginId。
+ * 不解压文件，仅读取元数据。
+ *
+ * @param results 成功时写入 PluginZipMeta 列表（不清空，追加）
+ * @return true 扫描完成（即使部分 zip 失败也返回 true，失败的跳过）
+ */
+bool ScanPluginZipsMetadata(std::vector<PluginZipMeta>* results);
 
 }  // namespace dcp
 

@@ -58,4 +58,10 @@ std::vector<std::string> LocalJobExecutor::ListAlgorithms() const {
     return m_runtime->ListAlgorithms();
 }
 
+std::vector<PluginMeta> LocalJobExecutor::ListModelMetas() const {
+    // TODO: dlopen 模式不支持 ZIP 插件元数据查询。
+    //       当前 ZIP 插件均走 PluginHost 外部进程路径（WorkerComponent），此路径暂不适用。
+    return {};
+}
+
 }  // namespace dcp

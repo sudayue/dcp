@@ -129,6 +129,13 @@ public:
         dcp::v1::ListAlgorithmsResponse* response,
         google::protobuf::Closure* done) override;
 
+    /// RPC 列出所有 ZIP 插件的 model_info.json 元数据（与 ListAlgorithms 独立不替代）
+    void ListModels(
+        google::protobuf::RpcController* controller,
+        const dcp::v1::ListModelsRequest* request,
+        dcp::v1::ListModelsResponse* response,
+        google::protobuf::Closure* done) override;
+
     // ========== Worker 注册/注销（供 RPC 处理器调用） ==========
 
     /// 非 RPC 版 Worker 注册（WorkerSchedulerClient 直接调用）

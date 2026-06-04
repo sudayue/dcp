@@ -134,6 +134,25 @@ message ListPluginsResponse {
     repeated PluginInfo plugins = 3;
 }
 
+// ==================== 模型查询（ZIP 插件元数据）====================
+//
+// ListModels 返回所有 ZIP 插件的 model_info.json 完整内容，
+// 与 ListAlgorithms（仅返回算法名 + worker 数量）职责不同，两者独立不替代。
+// ListModels 面向管理/展示场景，ListAlgorithms 面向作业调度。
+
+message ModelInfo {
+    string model_id = 1;           // SHA256(model_info.json)[:12]
+    string model_info_json = 2;    // model_info.json 原文（JSON 字符串）
+}
+
+message ListModelsRequest {}
+
+message ListModelsResponse {
+    int32 code = 1;
+    string message = 2;
+    repeated ModelInfo models = 3;
+}
+
 // ==================== 服务定义 ====================
 
 // WorkerService：Master 到 Worker 的 RPC 调度服务。

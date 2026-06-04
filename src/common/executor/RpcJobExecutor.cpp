@@ -109,4 +109,9 @@ std::vector<std::string> RpcJobExecutor::ListAlgorithms() const {
     return {};
 }
 
+std::vector<PluginMeta> RpcJobExecutor::ListModelMetas() const {
+    // TODO: 分布式模式需 Worker 上报 model_info.json 到 Master 后聚合
+    return {};
+}
+
 }  // namespace dcp

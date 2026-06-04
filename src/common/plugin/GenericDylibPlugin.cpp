@@ -81,6 +81,8 @@ GenericDylibPlugin::GenericDylibPlugin(const std::string& pluginBaseDir)
     }
 
     // 从 model_info.json 补充算法库信息（解析结果缓存到 m_modelInfo 供 Initialize 复用）
+    // TODO: dlopen 模式下未计算 model_id 或注册到 PluginMetaStore。
+    //       当前 ZIP 插件均走 PluginHost 外部进程路径，dlopen 路径暂不适用。
     std::string json = ReadFile(pluginBaseDir + "/model_info.json");
     if (!json.empty()) {
         try {

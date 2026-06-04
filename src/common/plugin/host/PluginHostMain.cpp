@@ -36,8 +36,6 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <brpc/server.h>
-#include <openssl/sha.h>
-
 #include <yaml-cpp/yaml.h>
 
 #include "PluginHostService.h"
@@ -45,6 +43,7 @@
 #include "plugin/PluginConstants.h"
 #include "plugin/PluginMainHelper.h"
 #include "plugin/PluginManifest.h"
+#include "plugin/PluginUtils.h"
 #include "plugin_registry.pb.h"
 #include "utils/log.h"
 
@@ -227,15 +226,7 @@ int main(int argc, char* argv[]) {
                     std::string jsonContent = oss.str();
 
                     // 计算 model_id = SHA256(json)[:12]
-                    unsigned char hash[SHA256_DIGEST_LENGTH];
-                    SHA256(reinterpret_cast<const unsigned char*>(jsonContent.data()),
-                           jsonContent.size(), hash);
-
-                    char modelId[32];
-                    for (int i = 0; i < 6; ++i) {  // 前 12 hex 位
-                        snprintf(modelId + i * 2, 3, "%02x", hash[i]);
-                    }
-                    modelId[12] = '\0';
+                    std::string modelId = dcp::ComputeModelId(jsonContent);
 
                     // 连接到 Worker
                     brpc::Channel regChannel;
@@ -255,6 +246,7 @@ int main(int argc, char* argv[]) {
                         regReq.set_model_id(modelId);
                         regReq.set_model_version(runtimeManifest.pluginVersion);
                         regReq.set_port(actualPort);
+                        regReq.set_model_info_json(jsonContent);
                         for (const auto& algo : runtimeManifest.algorithms) {
                             regReq.add_functions(algo);
                         }
@@ -277,7 +269,7 @@ int main(int argc, char* argv[]) {
 
                         if (registered) {
                             INFOLOG("[PluginHost] Registered with Worker: model_id=%s port=%d",
-                                    modelId, actualPort);
+                                    modelId.c_str(), actualPort);
                         } else {
                             ERRLOG("[PluginHost] Failed to register with Worker: %s",
                                    regCntl.Failed() ? regCntl.ErrorText().c_str()

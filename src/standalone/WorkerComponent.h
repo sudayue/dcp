@@ -20,6 +20,8 @@
 
 #include <brpc/channel.h>
 
+#include "ModelRegistry.h"
+#include "plugin/PluginMetaStore.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {
@@ -53,6 +55,9 @@ public:
     /** @brief 列出所有已注册的 model_id */
     std::vector<std::string> ListModels() const;
 
+    /** @brief 列出所有已注册的插件元数据（含 model_info.json） */
+    std::vector<PluginMeta> ListModelMetas() const;
+
     /** @brief 获取已注册模型数量 */
     size_t GetModelCount() const;
 
@@ -79,6 +84,9 @@ public:
     /** @brief 获取 PluginRegService（注册到 brpc Server） */
     PluginRegService* GetRegService();
 
+    /** @brief 获取 PluginMetaStore（供 Master 查询 ZIP 插件元数据） */
+    PluginMetaStore* GetMetaStore();
+
 private:
     /** brpc Channel + Stub 缓存 */
     struct ChannelEntry {
@@ -90,6 +98,7 @@ private:
     std::shared_ptr<ChannelEntry> GetOrCreateChannel(int port);
 
     std::unique_ptr<ModelRegistry> m_registry;
+    std::unique_ptr<PluginMetaStore> m_metaStore;
     std::unique_ptr<PluginRegService> m_regService;
 
     mutable bthread::Mutex m_channelMutex;

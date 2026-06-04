@@ -38,6 +38,8 @@ public:
 
     std::vector<std::string> ListAlgorithms() const override;
 
+    std::vector<PluginMeta> ListModelMetas() const override;
+
 private:
     WorkerComponent* m_worker;  // 非拥有
 };

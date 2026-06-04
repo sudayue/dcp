@@ -7,7 +7,7 @@
 
 #include <brpc/controller.h>
 
-#include "ModelRegistry.h"
+#include "plugin/PluginMetaStore.h"
 #include "PluginRegService.h"
 #include "plugin/PluginConstants.h"
 #include "utils/log.h"
@@ -16,7 +16,8 @@ namespace dcp {
 
 WorkerComponent::WorkerComponent()
     : m_registry(std::make_unique<ModelRegistry>())
-    , m_regService(std::make_unique<PluginRegService>(m_registry.get()))
+    , m_metaStore(std::make_unique<PluginMetaStore>())
+    , m_regService(std::make_unique<PluginRegService>(m_registry.get(), m_metaStore.get()))
 {
 }
 
@@ -36,6 +37,11 @@ std::vector<std::string> WorkerComponent::ListModels() const
         result.push_back(route.modelId);
     }
     return result;
+}
+
+std::vector<PluginMeta> WorkerComponent::ListModelMetas() const
+{
+    return m_metaStore->ListAll();
 }
 
 size_t WorkerComponent::GetModelCount() const
@@ -103,6 +109,11 @@ bool WorkerComponent::Execute(const std::string& modelId, const std::string& fun
 PluginRegService* WorkerComponent::GetRegService()
 {
     return m_regService.get();
+}
+
+PluginMetaStore* WorkerComponent::GetMetaStore()
+{
+    return m_metaStore.get();
 }
 
 // ========== Channel 池 ==========
