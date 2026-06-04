@@ -77,13 +77,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates unzip libgflags2.2 libsnappy1v5 libleveldb1d \
     && rm -rf /var/lib/apt/lists/*
 
-# 构建参数
-ARG PLUGIN_PORT=8721
-ENV DCP_PLUGIN_PORT=${PLUGIN_PORT}
-
-# Worker 端点（localhost — 与 Master/Worker 在同一宿主机，通过 host 网络通信）
-ENV WORKER_ENDPOINT=127.0.0.1:8711
-
 # 从 Stage 1 复制运行时文件
 COPY --from=builder /opt/dcp/bin/dcp_PluginHost /opt/dcp/bin/dcp_PluginHost
 COPY --from=builder /opt/dcp/lib/ /opt/dcp/lib/
@@ -112,7 +105,5 @@ RUN mkdir -p /opt/dcp/plugins/model && \
       fi; \
     done; \
     rm -rf /opt/dcp/plugins/built
-
-EXPOSE ${PLUGIN_PORT}
 
 ENTRYPOINT ["/opt/dcp/bin/plugin-entrypoint.sh"]

@@ -146,9 +146,11 @@ for ZIP_FILE in "${ZIP_DIR}"/*.zip "${ZIP_DIR}"/*.ZIP; do
     pull_policy: never
     container_name: ${CONTAINER_NAME}
     network_mode: host
+    volumes:
+      - ./config/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro
+      - dcp-logs:/opt/dcp/logs
     environment:
       DCP_PLUGIN_PORT: "${PORT}"
-      WORKER_ENDPOINT: 127.0.0.1:8710
     restart: unless-stopped
 
 SERVICE

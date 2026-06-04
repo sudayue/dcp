@@ -2,20 +2,17 @@
 # =============================================================================
 # DCP Plugin Container Entrypoint
 # =============================================================================
-# 从环境变量读取配置，解析 plugin.yaml 获取 library 字段，启动 dcp_PluginHost。
-# 如果设置了 WORKER_ENDPOINT，启动后自动向 Worker 注册。
+# 启动 dcp_PluginHost，插件自注册地址由 dcp.yaml (standalone.port) 决定。
 #
 # 环境变量：
 #   DCP_PLUGIN_PORT        — 监听端口（默认 8721）
 #   DCP_PLUGIN_BASE_DIR    — 插件根目录（默认 /opt/dcp/plugins/model）
-#   WORKER_ENDPOINT        — Worker 注册端点（可选，如 127.0.0.1:8711）
 # =============================================================================
 
 set -euo pipefail
 
 PLUGIN_PORT="${DCP_PLUGIN_PORT:-8721}"
 PLUGIN_BASE_DIR="${DCP_PLUGIN_BASE_DIR:-/opt/dcp/plugins/model}"
-WORKER_ENDPOINT="${WORKER_ENDPOINT:-}"
 
 MODEL_INFO_FILE="${PLUGIN_BASE_DIR}/model_info.json"
 
@@ -49,19 +46,9 @@ export LD_LIBRARY_PATH="${PLUGIN_BASE_DIR}/lib:${LD_LIBRARY_PATH:-}"
 echo "[plugin-entrypoint] Starting: port=${PLUGIN_PORT}"
 echo "[plugin-entrypoint]   model_dir: ${PLUGIN_BASE_DIR}"
 echo "[plugin-entrypoint]   library:  ${LIB_PATH}"
-echo "[plugin-entrypoint]   worker:   ${WORKER_ENDPOINT:-none}"
 
-if [ -n "${WORKER_ENDPOINT}" ]; then
-    exec /opt/dcp/bin/dcp_PluginHost \
-        "0.0.0.0:${PLUGIN_PORT}" \
-        -1 \
-        "${PLUGIN_BASE_DIR}" \
-        "${LIB_PATH}" \
-        "${WORKER_ENDPOINT}"
-else
-    exec /opt/dcp/bin/dcp_PluginHost \
-        "0.0.0.0:${PLUGIN_PORT}" \
-        -1 \
-        "${PLUGIN_BASE_DIR}" \
-        "${LIB_PATH}"
-fi
+exec /opt/dcp/bin/dcp_PluginHost \
+    "0.0.0.0:${PLUGIN_PORT}" \
+    -1 \
+    "${PLUGIN_BASE_DIR}" \
+    "${LIB_PATH}"

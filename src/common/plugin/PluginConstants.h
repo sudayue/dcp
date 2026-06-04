@@ -86,6 +86,12 @@ constexpr const char* kGenericPluginSoPath = "./lib/libdcp_generic_plugin.so";
 /** Master workers.list 命名服务文件路径 */
 constexpr const char* kWorkersListPath = "./config/workers.list";
 
+/** dcp.yaml 统一配置文件候选路径 */
+constexpr const char* kDcpConfigPaths[] = {
+    "./config/dcp.yaml",
+    "/opt/dcp/conf/dcp.yaml",
+};
+
 }  // namespace dcp
 
 #endif  // DCP_COMMON_PLUGIN_CONSTANTS_H

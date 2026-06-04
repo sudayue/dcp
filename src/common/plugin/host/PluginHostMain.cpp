@@ -3,26 +3,24 @@
  * @brief 通用插件宿主进程入口
  *
  * 用法：dcp_PluginHost <listen_endpoint> <startup_notify_fd> <model_dir> <library>
- *                       [<worker_endpoint>]
  *
  * 位置参数（由 PluginProcessLauncher 或 Docker entrypoint 传入）：
  *   argv[1] = listen_endpoint  监听地址（如 0.0.0.0:8721）
  *   argv[2] = startup_notify_fd 启动通知管道写端 fd（-1 表示不需要通知）
  *   argv[3] = model_dir        插件根目录（含 plugin.yaml 或 model_info.json）
  *   argv[4] = library          插件 IPlugin 工厂 .so 路径
- *   argv[5] = worker_endpoint  可选，Worker 注册端点（如 127.0.0.1:8710）
- *                              提供后自动从 model_dir/model_info.json 计算 model_id 并注册
  *
- * 双模式 manifest 加载：
- *   A. model_dir/plugin.yaml 存在 → 从 YAML 加载（source-built 插件）
- *   B. 仅 model_info.json 存在 → BuildManifestFromModelJson（外部 ZIP 插件）
+ * 自注册（Docker 容器模式）：
+ *   从 dcp.yaml 读取 standalone.port，向该地址的 ModelRegistryService 注册。
+ *   dcp.yaml 由容器编排层挂载（如 /opt/dcp/conf/dcp.yaml），PluginConstants.h
+ *   中定义的候选路径会按优先级依次尝试。
  *
  * 流程：
  * 1. 解析位置参数，双模式加载 PluginManifest
  * 2. dlopen library .so，通过 DCPCreatePlugin 构造 IPlugin 实例
  * 3. 校验 pluginId 一致性，创建 PluginHostService 注册到 brpc Server
  * 4. 动态端口绑定 → 通知父进程
- * 5. 若提供了 worker_endpoint：从 model_dir/model_info.json 计算 model_id → RegisterModel RPC
+ * 5. 若 dcp.yaml 可用：从 model_dir/model_info.json 计算 model_id → RegisterModel RPC
  * 6. 阻塞服务
  */
 
@@ -39,6 +37,8 @@
 #include <brpc/controller.h>
 #include <brpc/server.h>
 #include <openssl/sha.h>
+
+#include <yaml-cpp/yaml.h>
 
 #include "PluginHostService.h"
 #include "plugin/IPlugin.h"
@@ -187,77 +187,110 @@ int main(int argc, char* argv[]) {
             runtimeManifest.pluginVersion.c_str(), actualEndpoint.c_str());
 
     // ========== 自注册到 Worker（Docker 容器模式） ==========
-    // 如果提供了 worker_endpoint，从 model_dir/model_info.json 计算 model_id 并自动注册
-    if (argc >= 6) {
-        std::string workerEndpoint = argv[5];
-        std::string modelInfoPath = manifestPath + "/model_info.json";
+    // 从 dcp.yaml 读取 standalone.port（或 master.port）作为 Worker 注册地址，
+    // 从 model_dir/model_info.json 计算 model_id 并自动注册。
+    // dcp.yaml 候选路径由 PluginConstants::kDcpConfigPaths 定义。
+    std::string configPath;
+    for (const auto* path : dcp::kDcpConfigPaths) {
+        if (std::filesystem::exists(path)) {
+            configPath = path;
+            break;
+        }
+    }
 
-        INFOLOG("[PluginHost] Worker endpoint: %s, model_info: %s", workerEndpoint.c_str(), modelInfoPath.c_str());
+    if (!configPath.empty()) {
+        try {
+            YAML::Node config = YAML::LoadFile(configPath);
+            int workerPort = 0;
 
-        // 读取 model_info.json
-        std::ifstream ifs(modelInfoPath);
-        if (!ifs.is_open()) {
-            ERRLOG("[PluginHost] Failed to open model_info.json: %s", modelInfoPath.c_str());
-        } else {
-            std::ostringstream oss;
-            oss << ifs.rdbuf();
-            std::string jsonContent = oss.str();
-
-            // 计算 model_id = SHA256(json)[:12]
-            unsigned char hash[SHA256_DIGEST_LENGTH];
-            SHA256(reinterpret_cast<const unsigned char*>(jsonContent.data()),
-                   jsonContent.size(), hash);
-
-            char modelId[32];
-            for (int i = 0; i < 6; ++i) {  // 前 12 hex 位
-                snprintf(modelId + i * 2, 3, "%02x", hash[i]);
+            // standalone 模式优先（Worker 组件同在 standalone 进程中）
+            if (config["standalone"] && config["standalone"]["port"]) {
+                workerPort = config["standalone"]["port"].as<int>();
             }
-            modelId[12] = '\0';
+            // master 模式备选（纯 Master 部署，无 Worker 独立端口时）
+            if (workerPort == 0 && config["master"] && config["master"]["port"]) {
+                workerPort = config["master"]["port"].as<int>();
+            }
 
-            // 连接到 Worker
-            brpc::Channel regChannel;
-            brpc::ChannelOptions regOpts;
-            regOpts.protocol = dcp::kPluginProtocol;
-            regOpts.connect_timeout_ms = 3000;
-            regOpts.timeout_ms = 5000;
-            regOpts.max_retry = 2;
+            if (workerPort > 0) {
+                std::string workerEndpoint = "127.0.0.1:" + std::to_string(workerPort);
+                std::string modelInfoPath = manifestPath + "/model_info.json";
 
-            if (regChannel.Init(workerEndpoint.c_str(), &regOpts) != 0) {
-                ERRLOG("[PluginHost] Failed to init channel to Worker %s", workerEndpoint.c_str());
-            } else {
-                dcp::standalone::v1::ModelRegistryService_Stub stub(&regChannel);
+                INFOLOG("[PluginHost] Worker endpoint from %s: %s", configPath.c_str(),
+                        workerEndpoint.c_str());
 
-                dcp::standalone::v1::RegisterModelRequest regReq;
-                regReq.set_model_id(modelId);
-                regReq.set_model_version(runtimeManifest.pluginVersion);
-                regReq.set_port(actualPort);
-                for (const auto& algo : runtimeManifest.algorithms) {
-                    regReq.add_functions(algo);
-                }
+                // 读取 model_info.json
+                std::ifstream ifs(modelInfoPath);
+                if (!ifs.is_open()) {
+                    ERRLOG("[PluginHost] Failed to open model_info.json: %s", modelInfoPath.c_str());
+                } else {
+                    std::ostringstream oss;
+                    oss << ifs.rdbuf();
+                    std::string jsonContent = oss.str();
 
-                dcp::standalone::v1::RegisterModelResponse regResp;
-                brpc::Controller regCntl;
+                    // 计算 model_id = SHA256(json)[:12]
+                    unsigned char hash[SHA256_DIGEST_LENGTH];
+                    SHA256(reinterpret_cast<const unsigned char*>(jsonContent.data()),
+                           jsonContent.size(), hash);
 
-                // 重试几次（Worker 可能稍后才就绪）
-                bool registered = false;
-                for (int attempt = 0; attempt < 5; ++attempt) {
-                    regCntl.Reset();
-                    regCntl.set_timeout_ms(3000);
-                    stub.RegisterModel(&regCntl, &regReq, &regResp, nullptr);
+                    char modelId[32];
+                    for (int i = 0; i < 6; ++i) {  // 前 12 hex 位
+                        snprintf(modelId + i * 2, 3, "%02x", hash[i]);
+                    }
+                    modelId[12] = '\0';
 
-                    if (!regCntl.Failed() && regResp.code() == 0) {
-                        registered = true;
-                        break;
+                    // 连接到 Worker
+                    brpc::Channel regChannel;
+                    brpc::ChannelOptions regOpts;
+                    regOpts.protocol = dcp::kPluginProtocol;
+                    regOpts.connect_timeout_ms = 3000;
+                    regOpts.timeout_ms = 5000;
+                    regOpts.max_retry = 2;
+
+                    if (regChannel.Init(workerEndpoint.c_str(), &regOpts) != 0) {
+                        ERRLOG("[PluginHost] Failed to init channel to Worker %s",
+                               workerEndpoint.c_str());
+                    } else {
+                        dcp::standalone::v1::ModelRegistryService_Stub stub(&regChannel);
+
+                        dcp::standalone::v1::RegisterModelRequest regReq;
+                        regReq.set_model_id(modelId);
+                        regReq.set_model_version(runtimeManifest.pluginVersion);
+                        regReq.set_port(actualPort);
+                        for (const auto& algo : runtimeManifest.algorithms) {
+                            regReq.add_functions(algo);
+                        }
+
+                        dcp::standalone::v1::RegisterModelResponse regResp;
+                        brpc::Controller regCntl;
+
+                        // 重试几次（Worker 可能稍后才就绪）
+                        bool registered = false;
+                        for (int attempt = 0; attempt < 5; ++attempt) {
+                            regCntl.Reset();
+                            regCntl.set_timeout_ms(3000);
+                            stub.RegisterModel(&regCntl, &regReq, &regResp, nullptr);
+
+                            if (!regCntl.Failed() && regResp.code() == 0) {
+                                registered = true;
+                                break;
+                            }
+                        }
+
+                        if (registered) {
+                            INFOLOG("[PluginHost] Registered with Worker: model_id=%s port=%d",
+                                    modelId, actualPort);
+                        } else {
+                            ERRLOG("[PluginHost] Failed to register with Worker: %s",
+                                   regCntl.Failed() ? regCntl.ErrorText().c_str()
+                                                    : regResp.message().c_str());
+                        }
                     }
                 }
-
-                if (registered) {
-                    INFOLOG("[PluginHost] Registered with Worker: model_id=%s port=%d", modelId, actualPort);
-                } else {
-                    ERRLOG("[PluginHost] Failed to register with Worker: %s",
-                           regCntl.Failed() ? regCntl.ErrorText().c_str() : regResp.message().c_str());
-                }
             }
+        } catch (const YAML::Exception& e) {
+            WARNLOG("[PluginHost] Failed to parse %s: %s, skipping auto-registration",
+                    configPath.c_str(), e.what());
         }
     }
 
