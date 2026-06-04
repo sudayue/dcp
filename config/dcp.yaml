@@ -11,6 +11,10 @@
 #   kPluginZipDir          = "./plugin_zips"
 #   kPluginHostPath        = "./libexec/dcp_PluginHost"
 #   kGenericPluginSoPath   = "./lib/libdcp_generic_plugin.so"
+#
+# 端口同步警告：
+#   master.port / standalone.port 的值与 docker-compose 中 DCP_PORT 必须一致。
+#   修改端口时同步更新 docker-compose 的 DCP_PORT 变量或 .env 文件。
 
 # ---------------------------------------------------------------------------
 # Master 进程配置
