@@ -66,6 +66,10 @@ RUN mkdir -p /opt/dcp/bin /opt/dcp/lib && \
     if [ -d build/release/plugins ]; then \
       cp -r build/release/plugins/* /opt/dcp/plugins/built/; \
     fi && \
+    echo "--- 系统运行时依赖（避免 Stage 2 apt） ---" && \
+    cp -vL /usr/lib/*-linux-gnu/libgflags.so.2.2 /opt/dcp/lib/ && \
+    cp -vL /usr/lib/*-linux-gnu/libsnappy.so.1 /opt/dcp/lib/ && \
+    cp -vL /usr/lib/*-linux-gnu/libleveldb.so.1d /opt/dcp/lib/ && \
     echo "=== Stage 1 产物 ===" && find /opt/dcp -type f | sort
 
 # ============================================================
@@ -73,14 +77,20 @@ RUN mkdir -p /opt/dcp/bin /opt/dcp/lib && \
 # ============================================================
 FROM ubuntu:20.04
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates unzip libgflags2.2 libsnappy1v5 libleveldb1d \
-    && rm -rf /var/lib/apt/lists/*
-
-# 从 Stage 1 复制运行时文件
+# 从 builder 收集运行时文件（零 apt，离线构建友好）
 COPY --from=builder /opt/dcp/bin/dcp_PluginHost /opt/dcp/bin/dcp_PluginHost
 COPY --from=builder /opt/dcp/lib/ /opt/dcp/lib/
 COPY --from=builder /opt/dcp/plugins/built/ /opt/dcp/plugins/built/
+
+# CA 证书（替代 apt install ca-certificates）
+COPY --from=builder /etc/ssl/certs /etc/ssl/certs
+
+# unzip + 依赖（替代 apt install unzip）
+COPY --from=builder /usr/bin/unzip /usr/bin/unzip
+# libbz2 架构相关路径（注意：必须用 /usr/lib/ 而非 /lib/，因为 /lib 是 /usr/lib 的符号链接，
+# Docker COPY 的 glob 展开不会跟随目录符号链接）
+COPY --from=builder /usr/lib/*-linux-gnu/libbz2.so.1.0 /usr/lib/
+
 COPY docker/scripts/plugin-entrypoint.sh /opt/dcp/bin/plugin-entrypoint.sh
 RUN chmod +x /opt/dcp/bin/plugin-entrypoint.sh
 
