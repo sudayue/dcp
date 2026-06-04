@@ -206,8 +206,7 @@ Dockerfile.standalone（2 阶段，零 apt）          Dockerfile.plugin（单�
 ```
 ubuntu:20.04 (基础系统)
   └── dcp-build-base (编译工具链 + 预编译依赖)
-        ├── dcp-standalone (Standalone 一体机)
-        ├── dcp-master (Master 主程序)
+        ├── dcp-standalone (一体机镜像，单容器或多容器模式均使用)
         └── dcp-model-<name> (插件容器，每个 ZIP 对应一个)
 ```
 
@@ -216,7 +215,7 @@ ubuntu:20.04 (基础系统)
 | 模式 | 所需镜像 |
 |------|----------|
 | Standalone 单容器 | `ubuntu` → `build-base` → `standalone` |
-| 多容器生产 | `ubuntu` → `build-base` → `master` + `model-*` (N 个) |
+| 多容器（docker-compose） | `ubuntu` → `build-base` → `standalone` + `model-*` (N 个) |
 | 纯插件编译 | `ubuntu` → `build-base`（构建时） |
 
 所有镜像同时提供 `amd64` 和 `arm64` 版本，从 `docker/images/` 离线加载。
@@ -338,8 +337,6 @@ docker/
 │   ├── dcp-build-base-20.04-arm64.tar.gz      # (302M)
 │   ├── dcp-standalone-latest-amd64.tar.gz     # (77M)  Standalone 一体机镜像
 │   ├── dcp-standalone-latest-arm64.tar.gz     # (74M)
-│   ├── dcp-master-1.0.0-amd64.tar.gz          # (76M)  Master（多容器模式）
-│   ├── dcp-master-1.0.0-arm64.tar.gz          # (74M)
 │   ├── dcp-model-demomodel-1.0-amd64.tar.gz   # (79M)  Demo 插件镜像
 │   ├── dcp-model-demomodel-1.0-arm64.tar.gz   # (76M)
 │   ├── dcp-model-ram-linux-lib-1.5-amd64.tar.gz # (79M) RAM 传播模型插件镜像

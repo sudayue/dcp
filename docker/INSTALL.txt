@@ -109,10 +109,8 @@ dcp-standalone-docker-<version>-<arch>/
               ubuntu-20.04-arm64.tar.gz                 25M
 编译基础      dcp-build-base-20.04-amd64.tar.gz        313M    g++/cmake + 预编译依赖
               dcp-build-base-20.04-arm64.tar.gz        302M
-Standalone    dcp-standalone-latest-amd64.tar.gz        77M    单容器一体机
+Standalone    dcp-standalone-latest-amd64.tar.gz        77M    一体机镜像（单/多容器通用）
               dcp-standalone-latest-arm64.tar.gz        74M
-Master        dcp-master-1.0.0-amd64.tar.gz             76M    多容器主程序
-              dcp-master-1.0.0-arm64.tar.gz             74M
 Demo 插件     dcp-model-demomodel-1.0-amd64.tar.gz      79M    端到端验证用
               dcp-model-demomodel-1.0-arm64.tar.gz      76M
 RAM 插件      dcp-model-ram-linux-lib-1.5-amd64.tar.gz  79M    声场传播模型
