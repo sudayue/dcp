@@ -34,13 +34,8 @@ StandaloneApp::~StandaloneApp()
     Stop();
 }
 
-bool StandaloneApp::Start()
+bool StandaloneApp::InitPluginRuntime()
 {
-    if (m_started) {
-        return true;  // 幂等
-    }
-
-    // 创建 dlopen 插件运行时（本地开发模式）
     m_runtime = std::make_unique<PluginRuntimeDylib>();
 
     // 扫描 ZIP 插件包，解压到 pluginDir（幂等：已解压则跳过）
@@ -55,32 +50,30 @@ bool StandaloneApp::Start()
         INFOLOG("Standalone: plugin directory '%s' not found, starting with zero plugins", kPluginDir);
     }
 
-    // 创建 MasterServiceImpl
-    m_masterService = std::make_unique<MasterServiceImpl>();
+    return true;  // 插件加载失败不阻止启动
+}
 
-    // 创建 WorkerComponent（接收容器插件注册 + 执行路由）
+bool StandaloneApp::InitMasterAndWorker()
+{
+    m_masterService = std::make_unique<MasterServiceImpl>();
     m_workerComponent = std::make_unique<WorkerComponent>();
 
-    // 启动阶段：扫描 plugin_zips/ 目录，将 ZIP 插件元数据注册到 PluginMetaStore。
-    // 此时 PluginHost 进程尚未启动（port=0），PluginHost 注册时会更新 modelInfoJson。
-    // 即使没有 PluginHost（纯 dlopen 模式），扫描结果仍可供 ListModels 查询。
-    {
-        std::vector<PluginZipMeta> zipMetas;
-        ScanPluginZipsMetadata(&zipMetas);
-        auto* metaStore = m_workerComponent->GetMetaStore();
-        if (metaStore) {
-            for (const auto& meta : zipMetas) {
-                metaStore->Register(meta.modelId, meta.modelInfoJson);
-            }
-            INFOLOG("Standalone: scanned %zu plugin zip(s) for metadata", zipMetas.size());
+    // 扫描 plugin_zips/ 预注册元数据（PluginHost 注册时更新 modelInfoJson）
+    std::vector<PluginZipMeta> zipMetas;
+    ScanPluginZipsMetadata(&zipMetas);
+    auto* metaStore = m_workerComponent->GetMetaStore();
+    if (metaStore) {
+        for (const auto& meta : zipMetas) {
+            metaStore->Register(meta.modelId, meta.modelInfoJson);
         }
+        INFOLOG("Standalone: scanned %zu plugin zip(s) for metadata", zipMetas.size());
     }
 
-    // 创建并注入执行器（WorkerComponent 路由，模型容器自注册后通过此路径执行）
+    // 注入执行器（WorkerComponent 路由模型容器请求）
     auto executor = std::make_unique<WorkerComponentExecutor>(m_workerComponent.get());
     m_masterService->SetExecutor(std::move(executor));
 
-    // 初始化（本地模式下传空路径，不需要 workers.list）
+    // 初始化 MasterService（本地模式不写 workers.list）
     MasterInitConfig initCfg;
     initCfg.workersList = "";
     initCfg.maxCompletedJobs = m_options.maxCompletedJobs;
@@ -89,16 +82,21 @@ bool StandaloneApp::Start()
         return false;
     }
 
-    // 创建并启动 brpc Server（同时注册 MasterHttpService + ModelRegistryService）
+    return true;
+}
+
+bool StandaloneApp::InitServer()
+{
     m_server = std::make_unique<brpc::Server>();
 
-    if (m_server->AddService(m_masterService.get(), brpc::SERVER_DOESNT_OWN_SERVICE, kRestfulMapping, true) != 0) {
+    if (m_server->AddService(m_masterService.get(), brpc::SERVER_DOESNT_OWN_SERVICE,
+                             kRestfulMapping, true) != 0) {
         ERRLOG("Standalone: failed to add master service");
         return false;
     }
 
-    // 注册插件注册服务（插件容器启动后通过此服务注册到 Worker）
-    if (m_server->AddService(m_workerComponent->GetRegService(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    if (m_server->AddService(m_workerComponent->GetRegService(),
+                             brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("Standalone: failed to add plugin registration service");
         return false;
     }
@@ -112,17 +110,19 @@ bool StandaloneApp::Start()
     }
 
     m_started = true;
+    return true;
+}
 
-    // 启动插件目录热加载监控
+void StandaloneApp::InitPluginWatcher()
+{
     m_pluginWatcher = std::make_unique<PluginWatcher>();
     m_pluginWatcher->Start(
         /*onAdd*/
         [this](const std::string& extractedDir) {
             PluginInfo loadedInfo;
             if (m_runtime->LoadPlugin(extractedDir, &loadedInfo)) {
-                INFOLOG("PluginWatcher: hot-add success, plugin=%s algos=%zu", loadedInfo.pluginId.c_str(),
-                        loadedInfo.algorithms.size());
-                // 缓存映射以备后续删除
+                INFOLOG("PluginWatcher: hot-add success, plugin=%s algos=%zu",
+                        loadedInfo.pluginId.c_str(), loadedInfo.algorithms.size());
                 std::string dirName = std::filesystem::path(extractedDir).filename().string();
                 if (m_pluginWatcher) {
                     m_pluginWatcher->UpdatePluginId(dirName, loadedInfo.pluginId);
@@ -139,7 +139,10 @@ bool StandaloneApp::Start()
                 WARNLOG("PluginWatcher: hot-remove failed for %s", name.c_str());
             }
         });
+}
 
+void StandaloneApp::LogStartupInfo()
+{
     auto algorithms = m_runtime->ListAlgorithms();
     if (algorithms.empty()) {
         INFOLOG("Standalone started on port %d (local dlopen mode), "
@@ -150,9 +153,30 @@ bool StandaloneApp::Start()
         for (const auto& alg : algorithms) {
             algStream << alg << " ";
         }
-        INFOLOG("Standalone started on port %d, Algorithms: %s", m_options.port, algStream.str().c_str());
+        INFOLOG("Standalone started on port %d, Algorithms: %s",
+                m_options.port, algStream.str().c_str());
     }
     INFOLOG("Worker plugin reg service ready — containers can register via RegisterModel RPC");
+}
+
+bool StandaloneApp::Start()
+{
+    if (m_started) {
+        return true;  // 幂等
+    }
+
+    if (!InitPluginRuntime()) {
+        return false;
+    }
+    if (!InitMasterAndWorker()) {
+        return false;
+    }
+    if (!InitServer()) {
+        return false;
+    }
+
+    InitPluginWatcher();
+    LogStartupInfo();
 
     return true;
 }

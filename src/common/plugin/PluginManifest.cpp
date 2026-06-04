@@ -21,17 +21,8 @@
 namespace dcp {
 namespace {
 
-bool ParseManifest(const std::filesystem::path& manifestPath,
-                   PluginManifest* manifest,
-                   std::string* error) {
-    YAML::Node root;
-    try {
-        root = YAML::LoadFile(manifestPath.string());
-    } catch (const std::exception& ex) {
-        *error = ex.what();
-        return false;
-    }
-
+/// 解析必填字符串字段：plugin_id, plugin_version, display_name
+bool ParseRequiredFields(const YAML::Node& root, PluginManifest* manifest, std::string* error) {
     auto requireString = [&](const char* key, std::string* out) -> bool {
         if (!root[key] || !root[key].IsScalar()) {
             *error = std::string("missing or invalid field: ") + key;
@@ -49,8 +40,11 @@ bool ParseManifest(const std::filesystem::path& manifestPath,
         }
         return false;
     }
+    return true;
+}
 
-    // entry 和 library 至少提供一个
+/// 解析 entry 和 library（至少提供一个）
+bool ParseEntryAndLibrary(const YAML::Node& root, PluginManifest* manifest, std::string* error) {
     bool hasEntry = root["entry"] && root["entry"].IsScalar();
     bool hasLibrary = root["library"] && root["library"].IsScalar();
     if (!hasEntry && !hasLibrary) {
@@ -63,7 +57,11 @@ bool ParseManifest(const std::filesystem::path& manifestPath,
     if (hasLibrary) {
         manifest->library = root["library"].as<std::string>();
     }
+    return true;
+}
 
+/// 解析 protocol_version（必填整数）
+bool ParseProtocolVersion(const YAML::Node& root, PluginManifest* manifest, std::string* error) {
     if (!root["protocol_version"] || !root["protocol_version"].IsScalar()) {
         *error = "missing or invalid field: protocol_version";
         return false;
@@ -74,7 +72,11 @@ bool ParseManifest(const std::filesystem::path& manifestPath,
         *error = std::string("protocol_version conversion failed: ") + ex.what();
         return false;
     }
+    return true;
+}
 
+/// 解析 algorithms 列表（必填非空）
+bool ParseAlgorithms(const YAML::Node& root, PluginManifest* manifest, std::string* error) {
     if (!root["algorithms"] || !root["algorithms"].IsSequence() || root["algorithms"].size() == 0) {
         *error = "missing or invalid field: algorithms";
         return false;
@@ -88,7 +90,11 @@ bool ParseManifest(const std::filesystem::path& manifestPath,
         *error = std::string("algorithms entry conversion failed: ") + ex.what();
         return false;
     }
+    return true;
+}
 
+/// 解析可选字段：default_timeout_ms, enabled, resources, num_threads, max_result_size_mb
+bool ParseOptionalFields(const YAML::Node& root, PluginManifest* manifest, std::string* error) {
     if (root["default_timeout_ms"]) {
         try {
             manifest->defaultTimeoutMs = root["default_timeout_ms"].as<int>();
@@ -130,6 +136,26 @@ bool ParseManifest(const std::filesystem::path& manifestPath,
             return false;
         }
     }
+    return true;
+}
+
+bool ParseManifest(const std::filesystem::path& manifestPath,
+                   PluginManifest* manifest,
+                   std::string* error) {
+    YAML::Node root;
+    try {
+        root = YAML::LoadFile(manifestPath.string());
+    } catch (const std::exception& ex) {
+        *error = ex.what();
+        return false;
+    }
+
+    if (!ParseRequiredFields(root, manifest, error)) return false;
+    if (!ParseEntryAndLibrary(root, manifest, error)) return false;
+    if (!ParseProtocolVersion(root, manifest, error)) return false;
+    if (!ParseAlgorithms(root, manifest, error)) return false;
+    if (!ParseOptionalFields(root, manifest, error)) return false;
+
     return true;
 }
 

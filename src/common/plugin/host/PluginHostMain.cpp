@@ -47,12 +47,212 @@
 #include "plugin_registry.pb.h"
 #include "utils/log.h"
 
+namespace {
+
+/**
+ * @brief 从指定目录加载 PluginManifest，支持双模式：
+ *        A) plugin.yaml 存在 → LoadPluginManifest()
+ *        B) model_info.json 存在 → BuildManifestFromModelJson()
+ *
+ * @param manifestPath 插件根目录
+ * @param library      插件 .so 路径（模式 B 时需要）
+ * @param[out] manifest 加载的 manifest
+ * @param[out] error    错误信息
+ * @return true 成功，false 失败
+ */
+bool LoadManifestFromPath(const std::string& manifestPath,
+                          const std::string& library,
+                          dcp::PluginManifest* manifest,
+                          std::string* error) {
+    std::string yamlPath = manifestPath + "/plugin.yaml";
+    if (std::filesystem::exists(yamlPath)) {
+        // 模式 A：plugin.yaml 存在（source-built 插件，向后兼容）
+        return dcp::LoadPluginManifest(manifestPath, manifest, error);
+    }
+
+    if (std::filesystem::exists(manifestPath + "/model_info.json")) {
+        // 模式 B：无 plugin.yaml，从 model_info.json 构建（外部 ZIP 插件）
+        if (!dcp::BuildManifestFromModelJson(manifestPath, manifest, error)) {
+            return false;
+        }
+        // 库路径由调用者通过参数传入
+        manifest->libraryPath = library;
+        manifest->hasLibrary = true;
+        INFOLOG("[PluginHost] Built manifest from model_info.json: pluginId=%s, algorithms=%zu",
+                manifest->pluginId.c_str(), manifest->algorithms.size());
+        return true;
+    }
+
+    *error = "No plugin.yaml or model_info.json found in " + manifestPath;
+    return false;
+}
+
+/**
+ * @brief dlopen 插件 .so 并调用 DCPCreatePlugin 构造 IPlugin 实例
+ *
+ * @param library 插件 .so 路径
+ * @param manifest 插件 manifest
+ * @return IPlugin 的 unique_ptr（使用 DestroyPluginFunc deleter），失败返回 nullptr
+ */
+dcp::IPlugin* LoadAndInitPlugin(
+    const std::string& library,
+    const dcp::PluginManifest& manifest,
+    dcp::DestroyPluginFunc* outDestroyFn) {
+
+    void* handle = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!handle) {
+        ERRLOG("[PluginHost] dlopen failed: %s", dlerror());
+        return nullptr;
+    }
+
+    auto createFn = reinterpret_cast<dcp::CreatePluginFunc>(dlsym(handle, "DCPCreatePlugin"));
+    if (!createFn) {
+        ERRLOG("[PluginHost] dlsym DCPCreatePlugin failed: %s", dlerror());
+        dlclose(handle);
+        return nullptr;
+    }
+
+    auto destroyFn = reinterpret_cast<dcp::DestroyPluginFunc>(dlsym(handle, "DCPDestroyPlugin"));
+    if (!destroyFn) {
+        ERRLOG("[PluginHost] dlsym DCPDestroyPlugin failed: %s", dlerror());
+        dlclose(handle);
+        return nullptr;
+    }
+
+    dcp::IPlugin* pluginPtr = createFn(&manifest);
+    if (!pluginPtr) {
+        ERRLOG("[PluginHost] DCPCreatePlugin returned nullptr");
+        dlclose(handle);
+        return nullptr;
+    }
+
+    int initRc = pluginPtr->Initialize();
+    if (initRc != 0) {
+        ERRLOG("[PluginHost] plugin Initialize failed: rc=%d", initRc);
+        destroyFn(pluginPtr);
+        dlclose(handle);
+        return nullptr;
+    }
+
+    *outDestroyFn = destroyFn;
+    return pluginPtr;
+}
+
+/**
+ * @brief 尝试从 dcp.yaml 自注册到 Worker（Docker 容器模式）
+ *
+ * @param manifestPath 插件根目录（含 model_info.json）
+ * @param manifest PluginManifest
+ * @param actualPort 插件进程实际监听端口
+ */
+void TryAutoRegisterToWorker(const std::string& manifestPath,
+                             const dcp::PluginManifest& manifest,
+                             int actualPort) {
+    // 查找 dcp.yaml（按 kDcpConfigPaths 定义的优先级）
+    std::string configPath;
+    for (const auto* path : dcp::kDcpConfigPaths) {
+        if (std::filesystem::exists(path)) {
+            configPath = path;
+            break;
+        }
+    }
+
+    if (configPath.empty()) {
+        return;
+    }
+
+    try {
+        YAML::Node config = YAML::LoadFile(configPath);
+        int workerPort = 0;
+
+        // 仅读 standalone.port（插件自注册走 Worker 层，不直连 Master）
+        if (config["standalone"] && config["standalone"]["port"]) {
+            workerPort = config["standalone"]["port"].as<int>();
+        }
+
+        if (workerPort <= 0) {
+            return;
+        }
+
+        std::string workerEndpoint = "127.0.0.1:" + std::to_string(workerPort);
+        std::string modelInfoPath = manifestPath + "/model_info.json";
+
+        INFOLOG("[PluginHost] Worker endpoint from %s: %s", configPath.c_str(),
+                workerEndpoint.c_str());
+
+        // 读取 model_info.json
+        std::ifstream ifs(modelInfoPath);
+        if (!ifs.is_open()) {
+            ERRLOG("[PluginHost] Failed to open model_info.json: %s", modelInfoPath.c_str());
+            return;
+        }
+
+        std::ostringstream oss;
+        oss << ifs.rdbuf();
+        std::string jsonContent = oss.str();
+
+        // 计算 model_id = SHA256(json)[:12]
+        std::string modelId = dcp::ComputeModelId(jsonContent);
+
+        // 连接到 Worker
+        brpc::Channel regChannel;
+        brpc::ChannelOptions regOpts;
+        regOpts.protocol = dcp::kPluginProtocol;
+        regOpts.connect_timeout_ms = 3000;
+        regOpts.timeout_ms = 5000;
+        regOpts.max_retry = 2;
+
+        if (regChannel.Init(workerEndpoint.c_str(), &regOpts) != 0) {
+            ERRLOG("[PluginHost] Failed to init channel to Worker %s",
+                   workerEndpoint.c_str());
+            return;
+        }
+
+        dcp::standalone::v1::ModelRegistryService_Stub stub(&regChannel);
+
+        dcp::standalone::v1::RegisterModelRequest regReq;
+        regReq.set_model_id(modelId);
+        regReq.set_model_version(manifest.pluginVersion);
+        regReq.set_port(actualPort);
+        regReq.set_model_info_json(jsonContent);
+        for (const auto& algo : manifest.algorithms) {
+            regReq.add_functions(algo);
+        }
+
+        // 重试几次（Worker 可能稍后才就绪）
+        dcp::standalone::v1::RegisterModelResponse regResp;
+        brpc::Controller regCntl;
+        bool registered = false;
+
+        for (int attempt = 0; attempt < 5; ++attempt) {
+            regCntl.Reset();
+            regCntl.set_timeout_ms(3000);
+            stub.RegisterModel(&regCntl, &regReq, &regResp, nullptr);
+
+            if (!regCntl.Failed() && regResp.code() == 0) {
+                registered = true;
+                break;
+            }
+        }
+
+        if (registered) {
+            INFOLOG("[PluginHost] Registered with Worker: model_id=%s port=%d",
+                    modelId.c_str(), actualPort);
+        } else {
+            ERRLOG("[PluginHost] Failed to register with Worker: %s",
+                   regCntl.Failed() ? regCntl.ErrorText().c_str()
+                                    : regResp.message().c_str());
+        }
+    } catch (const YAML::Exception& e) {
+        WARNLOG("[PluginHost] Failed to parse %s: %s, skipping auto-registration",
+                configPath.c_str(), e.what());
+    }
+}
+
+}  // namespace
+
 int main(int argc, char* argv[]) {
-    // argv[0] = executable path
-    // argv[1] = listen_endpoint
-    // argv[2] = startup_notify_fd
-    // argv[3] = manifest_path
-    // argv[4] = library
+    // 参数格式: <listen_endpoint> <startup_notify_fd> <manifest_path> <library>
     if (argc < 5) {
         ERRLOG("[PluginHost] Usage: %s <listen_endpoint> <startup_notify_fd>"
                " <manifest_path> <library>",
@@ -70,79 +270,29 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // 加载 PluginManifest — 支持两种模式
-    dcp::PluginManifest manifest;
-    if (!manifestPath.empty()) {
-        std::string error;
-        std::string yamlPath = manifestPath + "/plugin.yaml";
-        if (std::filesystem::exists(yamlPath)) {
-            // 模式 A：plugin.yaml 存在（source-built 插件，向后兼容）
-            if (!dcp::LoadPluginManifest(manifestPath, &manifest, &error)) {
-                ERRLOG("[PluginHost] Failed to load manifest from %s: %s",
-                       manifestPath.c_str(), error.c_str());
-                return 1;
-            }
-        } else if (std::filesystem::exists(manifestPath + "/model_info.json")) {
-            // 模式 B：无 plugin.yaml，从 model_info.json 构建（外部 ZIP 插件）
-            if (!dcp::BuildManifestFromModelJson(manifestPath, &manifest, &error)) {
-                ERRLOG("[PluginHost] Failed to build manifest from model_info.json: %s",
-                       error.c_str());
-                return 1;
-            }
-            // 库路径由调用者通过 argv[4] 传入
-            manifest.libraryPath = library;
-            manifest.hasLibrary = true;
-            INFOLOG("[PluginHost] Built manifest from model_info.json: pluginId=%s, algorithms=%zu",
-                    manifest.pluginId.c_str(), manifest.algorithms.size());
-        } else {
-            ERRLOG("[PluginHost] No plugin.yaml or model_info.json found in %s",
-                   manifestPath.c_str());
-            return 1;
-        }
-    } else {
+    if (manifestPath.empty()) {
         ERRLOG("[PluginHost] manifest_path is required");
         return 1;
     }
 
-    // dlopen 插件 .so
-    void* handle = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
-    if (!handle) {
-        ERRLOG("[PluginHost] dlopen failed: %s", dlerror());
+    // 1. 加载 PluginManifest（支持 plugin.yaml / model_info.json 双模式）
+    dcp::PluginManifest manifest;
+    std::string error;
+    if (!LoadManifestFromPath(manifestPath, library, &manifest, &error)) {
+        ERRLOG("[PluginHost] Failed to load manifest from %s: %s",
+               manifestPath.c_str(), error.c_str());
         return 1;
     }
 
-    auto createFn = reinterpret_cast<dcp::CreatePluginFunc>(dlsym(handle, "DCPCreatePlugin"));
-    if (!createFn) {
-        ERRLOG("[PluginHost] dlsym DCPCreatePlugin failed: %s", dlerror());
-        dlclose(handle);
-        return 1;
-    }
-
-    auto destroyFn = reinterpret_cast<dcp::DestroyPluginFunc>(dlsym(handle, "DCPDestroyPlugin"));
-    if (!destroyFn) {
-        ERRLOG("[PluginHost] dlsym DCPDestroyPlugin failed: %s", dlerror());
-        dlclose(handle);
-        return 1;
-    }
-
-    dcp::IPlugin* pluginPtr = createFn(&manifest);
+    // 2. dlopen .so 并构造/初始化 IPlugin
+    dcp::DestroyPluginFunc destroyFn = nullptr;
+    dcp::IPlugin* pluginPtr = LoadAndInitPlugin(library, manifest, &destroyFn);
     if (!pluginPtr) {
-        ERRLOG("[PluginHost] DCPCreatePlugin returned nullptr");
-        dlclose(handle);
         return 1;
     }
-
-    int initRc = pluginPtr->Initialize();
-    if (initRc != 0) {
-        ERRLOG("[PluginHost] plugin Initialize failed: rc=%d", initRc);
-        destroyFn(pluginPtr);
-        dlclose(handle);
-        return 1;
-    }
-
     std::unique_ptr<dcp::IPlugin, dcp::DestroyPluginFunc> plugin(pluginPtr, destroyFn);
 
-    // 校验 IPlugin 返回的 manifest 与 plugin.yaml 的一致性
+    // 3. 校验 IPlugin 返回的 manifest 与 plugin.yaml 的一致性
     const dcp::PluginManifest& runtimeManifest = plugin->GetManifest();
     if (runtimeManifest.pluginId != manifest.pluginId) {
         ERRLOG("[PluginHost] plugin_id mismatch: manifest=%s, runtime=%s",
@@ -150,15 +300,17 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // 创建 brpc 服务（使用运行时 manifest，算法名以插件实际注册的为准）
-    brpc::Server server;
+    // 4. 创建服务、启动 brpc Server、通知父进程
     dcp::PluginHostService service(std::move(plugin), runtimeManifest);
+    int actualPort = 0;
+
+    // 先创建临时 server 对象来获取实际端口（server 在 StartServerAndNotify 内部 RunUntilAskedToQuit）
+    brpc::Server server;
     if (server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("[PluginHost] Failed to add service");
         return 1;
     }
 
-    // 启动 brpc Server（动态端口时轮询空闲端口）
     brpc::ServerOptions options;
     options.idle_timeout_sec = -1;
 
@@ -180,110 +332,15 @@ int main(int argc, char* argv[]) {
         close(startupNotifyFd);
     }
 
-    const int actualPort = server.listen_address().port;
+    actualPort = server.listen_address().port;
 
     INFOLOG("[PluginHost] Plugin %s v%s listening on %s", runtimeManifest.pluginId.c_str(),
             runtimeManifest.pluginVersion.c_str(), actualEndpoint.c_str());
 
-    // ========== 自注册到 Worker（Docker 容器模式） ==========
-    // 从 dcp.yaml 读取 standalone.port 作为 Worker 注册地址，
-    // 从 model_dir/model_info.json 计算 model_id 并自动注册。
-    // 注意：插件自注册只走 standalone（Worker 组件），不直连 Master。
-    // dcp.yaml 候选路径由 PluginConstants::kDcpConfigPaths 定义。
-    std::string configPath;
-    for (const auto* path : dcp::kDcpConfigPaths) {
-        if (std::filesystem::exists(path)) {
-            configPath = path;
-            break;
-        }
-    }
+    // 5. 自注册到 Worker（Docker 容器模式，best-effort）
+    TryAutoRegisterToWorker(manifestPath, runtimeManifest, actualPort);
 
-    if (!configPath.empty()) {
-        try {
-            YAML::Node config = YAML::LoadFile(configPath);
-            int workerPort = 0;
-
-            // 仅读 standalone.port（插件自注册走 Worker 层，不直连 Master）
-            // TODO: 分布式 Docker 部署时需额外支持 worker.endpoint
-            if (config["standalone"] && config["standalone"]["port"]) {
-                workerPort = config["standalone"]["port"].as<int>();
-            }
-
-            if (workerPort > 0) {
-                std::string workerEndpoint = "127.0.0.1:" + std::to_string(workerPort);
-                std::string modelInfoPath = manifestPath + "/model_info.json";
-
-                INFOLOG("[PluginHost] Worker endpoint from %s: %s", configPath.c_str(),
-                        workerEndpoint.c_str());
-
-                // 读取 model_info.json
-                std::ifstream ifs(modelInfoPath);
-                if (!ifs.is_open()) {
-                    ERRLOG("[PluginHost] Failed to open model_info.json: %s", modelInfoPath.c_str());
-                } else {
-                    std::ostringstream oss;
-                    oss << ifs.rdbuf();
-                    std::string jsonContent = oss.str();
-
-                    // 计算 model_id = SHA256(json)[:12]
-                    std::string modelId = dcp::ComputeModelId(jsonContent);
-
-                    // 连接到 Worker
-                    brpc::Channel regChannel;
-                    brpc::ChannelOptions regOpts;
-                    regOpts.protocol = dcp::kPluginProtocol;
-                    regOpts.connect_timeout_ms = 3000;
-                    regOpts.timeout_ms = 5000;
-                    regOpts.max_retry = 2;
-
-                    if (regChannel.Init(workerEndpoint.c_str(), &regOpts) != 0) {
-                        ERRLOG("[PluginHost] Failed to init channel to Worker %s",
-                               workerEndpoint.c_str());
-                    } else {
-                        dcp::standalone::v1::ModelRegistryService_Stub stub(&regChannel);
-
-                        dcp::standalone::v1::RegisterModelRequest regReq;
-                        regReq.set_model_id(modelId);
-                        regReq.set_model_version(runtimeManifest.pluginVersion);
-                        regReq.set_port(actualPort);
-                        regReq.set_model_info_json(jsonContent);
-                        for (const auto& algo : runtimeManifest.algorithms) {
-                            regReq.add_functions(algo);
-                        }
-
-                        dcp::standalone::v1::RegisterModelResponse regResp;
-                        brpc::Controller regCntl;
-
-                        // 重试几次（Worker 可能稍后才就绪）
-                        bool registered = false;
-                        for (int attempt = 0; attempt < 5; ++attempt) {
-                            regCntl.Reset();
-                            regCntl.set_timeout_ms(3000);
-                            stub.RegisterModel(&regCntl, &regReq, &regResp, nullptr);
-
-                            if (!regCntl.Failed() && regResp.code() == 0) {
-                                registered = true;
-                                break;
-                            }
-                        }
-
-                        if (registered) {
-                            INFOLOG("[PluginHost] Registered with Worker: model_id=%s port=%d",
-                                    modelId.c_str(), actualPort);
-                        } else {
-                            ERRLOG("[PluginHost] Failed to register with Worker: %s",
-                                   regCntl.Failed() ? regCntl.ErrorText().c_str()
-                                                    : regResp.message().c_str());
-                        }
-                    }
-                }
-            }
-        } catch (const YAML::Exception& e) {
-            WARNLOG("[PluginHost] Failed to parse %s: %s, skipping auto-registration",
-                    configPath.c_str(), e.what());
-        }
-    }
-
+    // 6. 阻塞服务
     server.RunUntilAskedToQuit();
     return 0;
 }

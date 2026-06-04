@@ -132,6 +132,17 @@ private:
     std::unique_ptr<WorkerComponent> m_workerComponent;
     std::unique_ptr<brpc::Server> m_server;
     std::unique_ptr<PluginWatcher> m_pluginWatcher;
+
+    /// 创建 dlopen 运行时并扫描插件目录
+    bool InitPluginRuntime();
+    /// 创建 MasterServiceImpl + WorkerComponent 并注入执行器
+    bool InitMasterAndWorker();
+    /// 创建 brpc Server 并注册服务
+    bool InitServer();
+    /// 启动插件热加载监控
+    void InitPluginWatcher();
+    /// 输出启动日志信息
+    void LogStartupInfo();
 };
 
 }  // namespace dcp
