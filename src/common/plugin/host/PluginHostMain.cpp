@@ -187,8 +187,9 @@ int main(int argc, char* argv[]) {
             runtimeManifest.pluginVersion.c_str(), actualEndpoint.c_str());
 
     // ========== 自注册到 Worker（Docker 容器模式） ==========
-    // 从 dcp.yaml 读取 standalone.port（或 master.port）作为 Worker 注册地址，
+    // 从 dcp.yaml 读取 standalone.port 作为 Worker 注册地址，
     // 从 model_dir/model_info.json 计算 model_id 并自动注册。
+    // 注意：插件自注册只走 standalone（Worker 组件），不直连 Master。
     // dcp.yaml 候选路径由 PluginConstants::kDcpConfigPaths 定义。
     std::string configPath;
     for (const auto* path : dcp::kDcpConfigPaths) {
@@ -203,13 +204,9 @@ int main(int argc, char* argv[]) {
             YAML::Node config = YAML::LoadFile(configPath);
             int workerPort = 0;
 
-            // standalone 模式优先（Worker 组件同在 standalone 进程中）
+            // 仅读 standalone.port（插件自注册走 Worker 层，不直连 Master）
             if (config["standalone"] && config["standalone"]["port"]) {
                 workerPort = config["standalone"]["port"].as<int>();
-            }
-            // master 模式备选（纯 Master 部署，无 Worker 独立端口时）
-            if (workerPort == 0 && config["master"] && config["master"]["port"]) {
-                workerPort = config["master"]["port"].as<int>();
             }
 
             if (workerPort > 0) {
