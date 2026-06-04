@@ -23,11 +23,8 @@ cmake-build-*/
 .gitlab-ci.yml
 .travis.yml
 
-# Docker 预构建镜像（docker 构建上下文不需要）
-docker/ubuntu-20.04-amd64.tar.gz
-docker/ubuntu-20.04-arm64.tar.gz
-docker/dcp-build-base-20.04-amd64.tar.gz
-docker/dcp-build-base-20.04-arm64.tar.gz
+# Docker 预构建镜像（docker 构建上下文不需要，用通配符覆盖全部 .tar.gz）
+docker/images/*.tar.gz
 
 # Claude Code
 .claude/
