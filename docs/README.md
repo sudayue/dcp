@@ -31,12 +31,12 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台。
 ./build/debug/src/standalone/dcp_standalone
 
 # 提交作业
-curl -X POST http://127.0.0.1:8710/api/v1/jobs/calculate \
+curl -X POST http://127.0.0.1:8710/api/dcp/v1/jobs/calculate \
   -H "Content-Type: application/json" \
   -d '{"algorithm": "bellhop-tl", "input_payload": "{\"freq\":100}"}'
 
 # 查询算法
-curl http://127.0.0.1:8710/api/v1/algorithms
+curl http://127.0.0.1:8710/api/dcp/v1/algorithms
 ```
 
 ## 项目结构

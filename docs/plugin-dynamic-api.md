@@ -8,11 +8,11 @@ Master 提供三个 HTTP 端点，用于运行时动态加载、卸载和查询�
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| `POST` | `/api/v1/plugins/load` | 加载插件（从 zip 包） |
-| `POST` | `/api/v1/plugins/unload` | 卸载插件 |
-| `GET` | `/api/v1/plugins` | 列出已加载插件 |
+| `POST` | `/api/dcp/v1/plugins/load` | 加载插件（从 zip 包） |
+| `POST` | `/api/dcp/v1/plugins/unload` | 卸载插件 |
+| `GET` | `/api/dcp/v1/plugins` | 列出已加载插件 |
 
-## POST /api/v1/plugins/load
+## POST /api/dcp/v1/plugins/load
 
 从服务端文件系统上的 zip 包加载插件。
 
@@ -57,12 +57,12 @@ Master 提供三个 HTTP 端点，用于运行时动态加载、卸载和查询�
 ### curl 示例
 
 ```bash
-curl -X POST http://127.0.0.1:8710/api/v1/plugins/load \
+curl -X POST http://127.0.0.1:8710/api/dcp/v1/plugins/load \
   -H "Content-Type: application/json" \
   -d '{"plugin_zip_path": "/tmp/bellhop-plugin.zip"}'
 ```
 
-## POST /api/v1/plugins/unload
+## POST /api/dcp/v1/plugins/unload
 
 卸载指定 `plugin_id` 的插件并释放资源。
 
@@ -95,12 +95,12 @@ curl -X POST http://127.0.0.1:8710/api/v1/plugins/load \
 ### curl 示例
 
 ```bash
-curl -X POST http://127.0.0.1:8710/api/v1/plugins/unload \
+curl -X POST http://127.0.0.1:8710/api/dcp/v1/plugins/unload \
   -H "Content-Type: application/json" \
   -d '{"plugin_id": "bellhop"}'
 ```
 
-## GET /api/v1/plugins
+## GET /api/dcp/v1/plugins
 
 列出所有已加载的插件信息。
 
@@ -143,7 +143,7 @@ curl -X POST http://127.0.0.1:8710/api/v1/plugins/unload \
 ### curl 示例
 
 ```bash
-curl http://127.0.0.1:8710/api/v1/plugins
+curl http://127.0.0.1:8710/api/dcp/v1/plugins
 ```
 
 ## 持久化

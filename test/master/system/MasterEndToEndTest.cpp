@@ -157,7 +157,7 @@ TEST_F(MasterEndToEndTest, Http_SubmitAndQuery_Job) {
     ASSERT_EQ(httpChannel.Init("127.0.0.1", port, &httpOptions), 0);
 
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/v1/jobs/submit";
+    submitCntl.http_request().uri() = "/api/dcp/v1/jobs/submit";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(BuildSubmitRequest(kMinimalBhcPayload));
@@ -171,7 +171,7 @@ TEST_F(MasterEndToEndTest, Http_SubmitAndQuery_Job) {
 
     // HTTP 查询作业状态
     brpc::Controller queryCntl;
-    queryCntl.http_request().uri() = "/api/v1/jobs/status?job_id=" + jobId;
+    queryCntl.http_request().uri() = "/api/dcp/v1/jobs/status?job_id=" + jobId;
     queryCntl.http_request().set_method(brpc::HTTP_METHOD_GET);
     httpChannel.CallMethod(nullptr, &queryCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(queryCntl.Failed()) << queryCntl.ErrorText();
@@ -220,7 +220,7 @@ TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd) {
 
     // 提交作业
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/v1/jobs/submit";
+    submitCntl.http_request().uri() = "/api/dcp/v1/jobs/submit";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
@@ -236,7 +236,7 @@ TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd) {
 
     // 验证作业已创建
     brpc::Controller queryCntl;
-    queryCntl.http_request().uri() = "/api/v1/jobs/status?job_id=" + jobId;
+    queryCntl.http_request().uri() = "/api/dcp/v1/jobs/status?job_id=" + jobId;
     queryCntl.http_request().set_method(brpc::HTTP_METHOD_GET);
     httpChannel.CallMethod(nullptr, &queryCntl, nullptr, nullptr, nullptr);
 
@@ -284,7 +284,7 @@ TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd) {
 
     // 提交手动策略作业
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/v1/jobs/submit";
+    submitCntl.http_request().uri() = "/api/dcp/v1/jobs/submit";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
@@ -300,7 +300,7 @@ TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd) {
 
     // 验证作业已创建
     brpc::Controller queryCntl;
-    queryCntl.http_request().uri() = "/api/v1/jobs/status?job_id=" + jobId;
+    queryCntl.http_request().uri() = "/api/dcp/v1/jobs/status?job_id=" + jobId;
     queryCntl.http_request().set_method(brpc::HTTP_METHOD_GET);
     httpChannel.CallMethod(nullptr, &queryCntl, nullptr, nullptr, nullptr);
 

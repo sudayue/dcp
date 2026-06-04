@@ -213,7 +213,7 @@ start_standalone() {
     ) > "${standalone_log}" 2>&1 &
     STANDALONE_PID=$!
 
-    if ! wait_http_ready "http://127.0.0.1:${STANDALONE_PORT}/api/v1/algorithms" 100; then
+    if ! wait_http_ready "http://127.0.0.1:${STANDALONE_PORT}/api/dcp/v1/algorithms" 100; then
         echo "Standalone 启动超时" >&2
         sed -n '1,120p' "${standalone_log}" >&2 || true
         exit 1
@@ -236,7 +236,7 @@ run_http_checks() {
 
     # 1. 校验 algorithms 列表包含 bellhop-tl
     local algorithms_resp
-    algorithms_resp="$(curl -s -w '\n%{http_code}' "${base_url}/api/v1/algorithms")"
+    algorithms_resp="$(curl -s -w '\n%{http_code}' "${base_url}/api/dcp/v1/algorithms")"
     assert_http_ok "${algorithms_resp}"
     local algorithms_body
     algorithms_body="$(echo "${algorithms_resp}" | sed '$d')"
@@ -257,7 +257,7 @@ print(json.dumps({'algorithm': 'bellhop-tl', 'input_payload': sys.argv[1]}))
 
     local calculate_resp
     calculate_resp="$(curl -s -w '\n%{http_code}' \
-        -X POST "${base_url}/api/v1/jobs/calculate" \
+        -X POST "${base_url}/api/dcp/v1/jobs/calculate" \
         -H 'Content-Type: application/json' \
         -d "${request_body}")"
     assert_http_ok "${calculate_resp}"
@@ -278,7 +278,7 @@ print(json.dumps({'algorithm': 'bellhop-tl', 'input_payload': sys.argv[1]}))
     local final_status="UNKNOWN"
     while (( SECONDS < deadline )); do
         local status_resp
-        status_resp="$(curl -s -w '\n%{http_code}' "${base_url}/api/v1/jobs/status?job_id=${JOB_ID}")"
+        status_resp="$(curl -s -w '\n%{http_code}' "${base_url}/api/dcp/v1/jobs/status?job_id=${JOB_ID}")"
         assert_http_ok "${status_resp}"
         local status_body
         status_body="$(echo "${status_resp}" | sed '$d')"

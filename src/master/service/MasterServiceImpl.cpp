@@ -28,12 +28,17 @@
 
 namespace dcp {
 
+// RESTful URL 映射：将 HTTP URL Path 映射到 Protobuf RPC 方法。
+//
+// 注意：brpc 的 RESTful mapping 不支持声明 HTTP Method（如 GET/POST），所有映射的 URL
+// 对所有 HTTP Method 都是开放的。读写语义（GET 查询、POST 提交）由客户端约定，服务端不做限制。
+// 如需强制 Method 白名单，请在 Nginx 等反向代理层配置。
 const char* kRestfulMapping =
-    "/api/v1/jobs/calculate => Calculate, "
-    "/api/v1/jobs/submit => SubmitJob, "
-    "/api/v1/jobs/status => QueryJob, "
-    "/api/v1/algorithms => ListAlgorithms, "
-    "/api/v1/models => ListModels";
+    "/api/dcp/v1/jobs/calculate => Calculate, "
+    "/api/dcp/v1/jobs/submit => SubmitJob, "
+    "/api/dcp/v1/jobs/status => QueryJob, "
+    "/api/dcp/v1/algorithms => ListAlgorithms, "
+    "/api/dcp/v1/models => ListModels";
 
 namespace {
 

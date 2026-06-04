@@ -212,7 +212,7 @@ TEST_F(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
     ASSERT_TRUE(InitHttpChannel(httpChannel, "127.0.0.1", masterPort));
 
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/v1/jobs/submit";
+    submitCntl.http_request().uri() = "/api/dcp/v1/jobs/submit";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(
@@ -408,7 +408,7 @@ TEST_F(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
     ASSERT_TRUE(InitHttpChannel(httpChannel, "127.0.0.1", masterPort));
 
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/v1/jobs/submit";
+    submitCntl.http_request().uri() = "/api/dcp/v1/jobs/submit";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(

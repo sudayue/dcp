@@ -260,7 +260,7 @@ start_master() {
     ) > "${master_log}" 2>&1 &
     MASTER_PID=$!
 
-    if ! wait_http_ready "http://127.0.0.1:${MASTER_PORT}/api/v1/algorithms" 100; then
+    if ! wait_http_ready "http://127.0.0.1:${MASTER_PORT}/api/dcp/v1/algorithms" 100; then
         echo "Master 启动超时" >&2
         sed -n '1,120p' "${master_log}" >&2 || true
         exit 1
@@ -279,7 +279,7 @@ start_worker() {
 
     for _ in $(seq 1 100); do
         local resp
-        resp="$(curl -s "http://127.0.0.1:${MASTER_PORT}/api/v1/algorithms" 2>/dev/null || true)"
+        resp="$(curl -s "http://127.0.0.1:${MASTER_PORT}/api/dcp/v1/algorithms" 2>/dev/null || true)"
         if echo "${resp}" | grep -q '"bellhop-tl"'; then
             return 0
         fi
@@ -305,7 +305,7 @@ assert_http_ok() {
 run_http_checks() {
     # 1. 校验 algorithms 列表包含 bellhop-tl
     local algorithms_resp
-    algorithms_resp="$(curl -s -w '\n%{http_code}' "http://127.0.0.1:${MASTER_PORT}/api/v1/algorithms")"
+    algorithms_resp="$(curl -s -w '\n%{http_code}' "http://127.0.0.1:${MASTER_PORT}/api/dcp/v1/algorithms")"
     assert_http_ok "${algorithms_resp}"
     local algorithms_body
     algorithms_body="$(echo "${algorithms_resp}" | sed '$d')"
@@ -325,7 +325,7 @@ print(json.dumps({'algorithm': 'bellhop-tl', 'input_payload': sys.argv[1]}))
 
     local calculate_resp
     calculate_resp="$(curl -s -w '\n%{http_code}' \
-        -X POST "http://127.0.0.1:${MASTER_PORT}/api/v1/jobs/calculate" \
+        -X POST "http://127.0.0.1:${MASTER_PORT}/api/dcp/v1/jobs/calculate" \
         -H 'Content-Type: application/json' \
         -d "${request_body}")"
     assert_http_ok "${calculate_resp}"
@@ -349,7 +349,7 @@ print(json.dumps({'algorithm': 'bellhop-tl', 'input_payload': sys.argv[1]}))
     # 4. 校验异步 SubmitJob 流程：提交 → 轮询状态
     local submit_resp
     submit_resp="$(curl -s -w '\n%{http_code}' \
-        -X POST "http://127.0.0.1:${MASTER_PORT}/api/v1/jobs/submit" \
+        -X POST "http://127.0.0.1:${MASTER_PORT}/api/dcp/v1/jobs/submit" \
         -H 'Content-Type: application/json' \
         -d "${request_body}")"
     assert_http_ok "${submit_resp}"
@@ -365,7 +365,7 @@ print(json.dumps({'algorithm': 'bellhop-tl', 'input_payload': sys.argv[1]}))
     local deadline=$((SECONDS + TIMEOUT))
     while (( SECONDS < deadline )); do
         local status_resp
-        status_resp="$(curl -s -w '\n%{http_code}' "http://127.0.0.1:${MASTER_PORT}/api/v1/jobs/status?job_id=${JOB_ID}")"
+        status_resp="$(curl -s -w '\n%{http_code}' "http://127.0.0.1:${MASTER_PORT}/api/dcp/v1/jobs/status?job_id=${JOB_ID}")"
         assert_http_ok "${status_resp}"
         local status_body
         status_body="$(echo "${status_resp}" | sed '$d')"

@@ -57,7 +57,7 @@ docker run -d \
   dcp-standalone:latest
 
 # 4. 验证
-curl http://127.0.0.1:8710/api/v1/algorithms
+curl http://127.0.0.1:8710/api/dcp/v1/algorithms
 ```
 
 ### 多容器模式（Docker Compose）
@@ -80,8 +80,8 @@ cp /path/to/your/*.zip ./plugin_zips/
 docker-compose up -d
 
 # 6. 验证（插件自动注册后即可用）
-curl http://127.0.0.1:8710/api/v1/models
-curl http://127.0.0.1:8710/api/v1/algorithms
+curl http://127.0.0.1:8710/api/dcp/v1/models
+curl http://127.0.0.1:8710/api/dcp/v1/algorithms
 ```
 
 ---
@@ -194,7 +194,7 @@ Worker (PluginRegService)
   │
   ▼
 请求路由
-  HTTP POST /api/v1/jobs/calculate {"algorithm": "bellhop-tl", "input_payload": "{...}"}
+  HTTP POST /api/dcp/v1/jobs/calculate {"algorithm": "bellhop-tl", "input_payload": "{...}"}
   → MasterServiceImpl → WorkerComponentExecutor
   → WorkerComponent::FindModelByFunction("bellhop-tl") → model_id
   → WorkerComponent::Execute(model_id, "bellhop-tl", payload)

@@ -89,8 +89,8 @@ check_curl() {
 }
 
 check_master_api() {
-    echo "[检查项] Master /api/v1/algorithms"
-    local url="${MASTER_URL}/api/v1/algorithms"
+    echo "[检查项] Master /api/dcp/v1/algorithms"
+    local url="${MASTER_URL}/api/dcp/v1/algorithms"
     local body
     local http_code
     local tmp

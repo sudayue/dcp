@@ -16,9 +16,12 @@
  *
  * @section master_app_restful RESTful 路由映射
  *
- * HTTP 请求路径到服务方法的映射：
- * - POST /api/v1/jobs/submit -> SubmitJob（algorithm 在 Body 中指定）
- * - GET/POST /api/v1/jobs/status -> QueryJob (job_id via query or body)
+ * HTTP 请求路径到服务方法的映射（brpc 不限制 HTTP Method，所有 URL 对所有 Method 开放）：
+ * - /api/dcp/v1/jobs/calculate -> Calculate（同步计算，阻塞直到返回结果）
+ * - /api/dcp/v1/jobs/submit -> SubmitJob（异步提交任务）
+ * - /api/dcp/v1/jobs/status -> QueryJob（查询任务状态，通过 query string 传 job_id）
+ * - /api/dcp/v1/algorithms -> ListAlgorithms（列出可用算法）
+ * - /api/dcp/v1/models -> ListModels（列出 ZIP 插件模型元数据）
  *
  * @see dcp::MasterServiceImpl
  */

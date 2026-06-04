@@ -43,7 +43,7 @@ PluginRegService
   │
   ▼
 请求路由
-  HTTP POST /api/v1/jobs/calculate {"algorithm": "demo_model-tl"}
+  HTTP POST /api/dcp/v1/jobs/calculate {"algorithm": "demo_model-tl"}
   → MasterServiceImpl → WorkerComponentExecutor
   → WorkerComponent::FindModelByFunction("demo_model-tl") → model_id
   → WorkerComponent::Execute(model_id) → brpc Channel → PluginHost:port

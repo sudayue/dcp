@@ -15,11 +15,11 @@
 ```
 MasterApp
   └── MasterServiceImpl（统一服务入口）
-        ├── HTTP API     →  POST /api/v1/jobs/submit  (异步提交)
-        │                   POST /api/v1/jobs/calculate (同步计算)
-        │                   GET  /api/v1/jobs/status    (查询状态)
-        │                   GET  /api/v1/algorithms     (算法列表)
-        │                   GET  /api/v1/models         (模型元数据)
+        ├── HTTP API     →  POST /api/dcp/v1/jobs/submit  (异步提交)
+        │                   POST /api/dcp/v1/jobs/calculate (同步计算)
+        │                   GET  /api/dcp/v1/jobs/status    (查询状态)
+        │                   GET  /api/dcp/v1/algorithms     (算法列表)
+        │                   GET  /api/dcp/v1/models         (模型元数据)
         ├── RPC API      →  RegisterWorker / UnregisterWorker（南向）
         ├── Plugin API   →  LoadPlugin / UnloadPlugin / ListPlugins
         ├── JobRuntime          — 作业状态管理（内存 + 定时清理）
@@ -53,12 +53,16 @@ MasterApp
 ## HTTP API 路由
 
 ```
-POST /api/v1/jobs/submit     → SubmitJob       (异步提交，返回 job_id)
-POST /api/v1/jobs/calculate  → Calculate       (同步计算，阻塞等待结果)
-GET  /api/v1/jobs/status     → QueryJob        (查询作业状态)
-GET  /api/v1/algorithms      → ListAlgorithms  (列出所有可用算法)
-GET  /api/v1/models          → ListModels      (列出 ZIP 插件模型元数据)
+POST /api/dcp/v1/jobs/submit     → SubmitJob       (异步提交，返回 job_id)
+POST /api/dcp/v1/jobs/calculate  → Calculate       (同步计算，阻塞等待结果)
+GET  /api/dcp/v1/jobs/status     → QueryJob        (查询作业状态)
+GET  /api/dcp/v1/algorithms      → ListAlgorithms  (列出所有可用算法)
+GET  /api/dcp/v1/models          → ListModels      (列出 ZIP 插件模型元数据)
 ```
+
+> **注意**：brpc 的 RESTful URL 映射不支持声明 HTTP Method，所有映射的 URL 对所有 HTTP Method
+> 都是开放的。上表中标注的 GET/POST 仅为推荐的客户端约定，服务端不做强制限制。
+> 如需 Method 白名单控制，请在 Nginx 等反向代理层配置。
 
 ## 作业生命周期
 

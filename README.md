@@ -74,8 +74,8 @@ cd /path/to/dcp
 ./build/debug/src/standalone/dcp_standalone --config=config/dcp.yaml
 
 # 3. 验证
-curl http://127.0.0.1:8710/api/v1/algorithms
-curl http://127.0.0.1:8710/api/v1/models
+curl http://127.0.0.1:8710/api/dcp/v1/algorithms
+curl http://127.0.0.1:8710/api/dcp/v1/models
 ```
 
 ### 分布式模式
@@ -88,7 +88,7 @@ curl http://127.0.0.1:8710/api/v1/models
 ./build/debug/src/worker/dcp_worker --config=config/dcp.yaml
 
 # 验证
-curl http://127.0.0.1:8710/api/v1/algorithms
+curl http://127.0.0.1:8710/api/dcp/v1/algorithms
 ```
 
 ### Docker 部署

@@ -74,7 +74,7 @@ TEST(MasterHttpServiceTest, SubmitJob_Post) {
     ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
 
     brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/v1/jobs/submit";
+    cntl.http_request().uri() = "/api/dcp/v1/jobs/submit";
     cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     cntl.http_request().set_content_type("application/json");
     cntl.request_attachment().append(BuildSubmitRequest(kMinimalBhcPayload));
@@ -104,7 +104,7 @@ TEST(MasterHttpServiceTest, SubmitJob_InvalidJson) {
     ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
 
     brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/v1/jobs/submit";
+    cntl.http_request().uri() = "/api/dcp/v1/jobs/submit";
     cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     cntl.http_request().set_content_type("application/json");
     cntl.request_attachment().append("not a valid json");
@@ -128,7 +128,7 @@ TEST(MasterHttpServiceTest, SubmitJob_EmptyPayload) {
     ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
 
     brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/v1/jobs/submit";
+    cntl.http_request().uri() = "/api/dcp/v1/jobs/submit";
     cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     cntl.http_request().set_content_type("application/json");
     cntl.request_attachment().append(R"({"algorithm":"bellhop-tl"})");
@@ -155,7 +155,7 @@ TEST(MasterHttpServiceTest, QueryJob_Get) {
 
     // 先提交作业
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/v1/jobs/submit";
+    submitCntl.http_request().uri() = "/api/dcp/v1/jobs/submit";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(BuildSubmitRequest(kMinimalBhcPayload));
@@ -169,7 +169,7 @@ TEST(MasterHttpServiceTest, QueryJob_Get) {
 
     // 查询作业
     brpc::Controller queryCntl;
-    queryCntl.http_request().uri() = "/api/v1/jobs/status?job_id=" + jobId;
+    queryCntl.http_request().uri() = "/api/dcp/v1/jobs/status?job_id=" + jobId;
     queryCntl.http_request().set_method(brpc::HTTP_METHOD_GET);
     ch.CallMethod(nullptr, &queryCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(queryCntl.Failed()) << queryCntl.ErrorText();
@@ -193,7 +193,7 @@ TEST(MasterHttpServiceTest, QueryJob_NotFound) {
     ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
 
     brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/v1/jobs/status?job_id=nonexistentjobid123";
+    cntl.http_request().uri() = "/api/dcp/v1/jobs/status?job_id=nonexistentjobid123";
     cntl.http_request().set_method(brpc::HTTP_METHOD_GET);
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
 
@@ -218,7 +218,7 @@ TEST(MasterHttpServiceTest, ListAlgorithms_Get) {
     ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
 
     brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/v1/algorithms";
+    cntl.http_request().uri() = "/api/dcp/v1/algorithms";
     cntl.http_request().set_method(brpc::HTTP_METHOD_GET);
     cntl.http_request().SetHeader("Accept", "application/json");
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
@@ -247,7 +247,7 @@ TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidMethod) {
     ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
 
     brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/v1/jobs/submit";
+    cntl.http_request().uri() = "/api/dcp/v1/jobs/submit";
     cntl.http_request().set_method(brpc::HTTP_METHOD_DELETE);
     cntl.request_attachment().append("{}");
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
@@ -271,7 +271,7 @@ TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidPath) {
     ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
 
     brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/v1/nonexistent";
+    cntl.http_request().uri() = "/api/dcp/v1/nonexistent";
     cntl.http_request().set_method(brpc::HTTP_METHOD_GET);
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
 

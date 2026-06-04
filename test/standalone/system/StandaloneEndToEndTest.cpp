@@ -131,7 +131,7 @@ protected:
 // ==================== 算法列表 API ====================
 
 TEST_F(StandaloneEndToEndTest, ListAlgorithms_ReturnsOk) {
-    std::string response = HttpGet(baseUrl_ + "/api/v1/algorithms");
+    std::string response = HttpGet(baseUrl_ + "/api/dcp/v1/algorithms");
 
     EXPECT_FALSE(response.empty());
     EXPECT_TRUE(response.find("\"code\":0") != std::string::npos ||
@@ -143,7 +143,7 @@ TEST_F(StandaloneEndToEndTest, ListAlgorithms_ReturnsOk) {
 
 TEST_F(StandaloneEndToEndTest, SubmitJob_ReturnsJobId) {
     std::string body = R"({"algorithm":"e2e-test","input_payload":"{}"})";
-    std::string response = HttpPost(baseUrl_ + "/api/v1/jobs/submit", body);
+    std::string response = HttpPost(baseUrl_ + "/api/dcp/v1/jobs/submit", body);
 
     EXPECT_FALSE(response.empty());
     EXPECT_TRUE(response.find("job_id") != std::string::npos);
@@ -151,7 +151,7 @@ TEST_F(StandaloneEndToEndTest, SubmitJob_ReturnsJobId) {
 
 TEST_F(StandaloneEndToEndTest, SubmitJob_MissingAlgorithm) {
     std::string body = R"({"input_payload":"{}"})";
-    std::string response = HttpPost(baseUrl_ + "/api/v1/jobs/submit", body);
+    std::string response = HttpPost(baseUrl_ + "/api/dcp/v1/jobs/submit", body);
 
     EXPECT_FALSE(response.empty());
     // 应该返回错误
@@ -160,7 +160,7 @@ TEST_F(StandaloneEndToEndTest, SubmitJob_MissingAlgorithm) {
 
 TEST_F(StandaloneEndToEndTest, SubmitJob_EmptyPayload) {
     std::string body = R"({"algorithm":"e2e-test","input_payload":""})";
-    std::string response = HttpPost(baseUrl_ + "/api/v1/jobs/submit", body);
+    std::string response = HttpPost(baseUrl_ + "/api/dcp/v1/jobs/submit", body);
 
     EXPECT_FALSE(response.empty());
     // 应该返回错误
@@ -173,7 +173,7 @@ TEST_F(StandaloneEndToEndTest, SubmitJob_EmptyPayload) {
 TEST_F(StandaloneEndToEndTest, QueryJob_AfterSubmit) {
     // 先提交 Job
     std::string submitBody = R"({"algorithm":"e2e-test","input_payload":"{}"})";
-    std::string submitResponse = HttpPost(baseUrl_ + "/api/v1/jobs/submit", submitBody);
+    std::string submitResponse = HttpPost(baseUrl_ + "/api/dcp/v1/jobs/submit", submitBody);
 
     // 解析 job_id (简单解析)
     auto jobIdPos = submitResponse.find("\"job_id\":\"");
@@ -187,7 +187,7 @@ TEST_F(StandaloneEndToEndTest, QueryJob_AfterSubmit) {
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
     // 查询 Job
-    std::string queryUrl = baseUrl_ + "/api/v1/jobs/status?job_id=" + jobId;
+    std::string queryUrl = baseUrl_ + "/api/dcp/v1/jobs/status?job_id=" + jobId;
     std::string queryResponse = HttpGet(queryUrl);
 
     EXPECT_FALSE(queryResponse.empty());
@@ -195,7 +195,7 @@ TEST_F(StandaloneEndToEndTest, QueryJob_AfterSubmit) {
 }
 
 TEST_F(StandaloneEndToEndTest, QueryJob_NotFound) {
-    std::string queryUrl = baseUrl_ + "/api/v1/jobs/status?job_id=non-existent-job";
+    std::string queryUrl = baseUrl_ + "/api/dcp/v1/jobs/status?job_id=non-existent-job";
     std::string response = HttpGet(queryUrl);
 
     EXPECT_FALSE(response.empty());
@@ -207,7 +207,7 @@ TEST_F(StandaloneEndToEndTest, QueryJob_NotFound) {
 
 TEST_F(StandaloneEndToEndTest, Calculate_SyncExecution) {
     std::string body = R"({"algorithm":"e2e-test","input_payload":"{}"})";
-    std::string response = HttpPost(baseUrl_ + "/api/v1/jobs/calculate", body);
+    std::string response = HttpPost(baseUrl_ + "/api/dcp/v1/jobs/calculate", body);
 
     EXPECT_FALSE(response.empty());
     // Calculate 是同步调用，应该返回结果
@@ -220,7 +220,7 @@ TEST_F(StandaloneEndToEndTest, Route_InvalidPath_ReturnsError) {
     // 对于未匹配路由，brpc 返回 404 HTTP 状态码
     // 我们的 HttpGet 在 brpc 返回非 200 但无 body 时会返回状态码 JSON
     // 在 brpc 返回有 body 的错误时也会返回 body
-    std::string response = HttpGet(baseUrl_ + "/api/v1/invalid/path");
+    std::string response = HttpGet(baseUrl_ + "/api/dcp/v1/invalid/path");
 
     // 无论返回什么内容，至少不应该为空
     // （brpc 会返回 404 状态码，我们的 HTTP 客户端会返回状态码 JSON 或错误页 body）
@@ -229,7 +229,7 @@ TEST_F(StandaloneEndToEndTest, Route_InvalidPath_ReturnsError) {
 
 TEST_F(StandaloneEndToEndTest, Route_AlgorithmsPath_WorksWithGetAndPost) {
     // GET
-    std::string getResponse = HttpGet(baseUrl_ + "/api/v1/algorithms");
+    std::string getResponse = HttpGet(baseUrl_ + "/api/dcp/v1/algorithms");
     EXPECT_FALSE(getResponse.empty());
 
     // POST 也应该工作（根据 RESTful 设计）
@@ -246,7 +246,7 @@ TEST_F(StandaloneEndToEndTest, ConcurrentRequests) {
     for (int i = 0; i < kNumRequests; ++i) {
         threads.emplace_back([this, &responses, i]() {
             std::string body = R"({"algorithm":"e2e-test","input_payload":"{}"})";
-            responses[i] = HttpPost(baseUrl_ + "/api/v1/jobs/submit", body);
+            responses[i] = HttpPost(baseUrl_ + "/api/dcp/v1/jobs/submit", body);
         });
     }
 
@@ -268,7 +268,7 @@ TEST_F(StandaloneEndToEndTest, Performance_100Requests) {
 
     for (int i = 0; i < 100; ++i) {
         std::string body = R"({"algorithm":"e2e-test","input_payload":"{}"})";
-        std::string response = HttpPost(baseUrl_ + "/api/v1/jobs/submit", body);
+        std::string response = HttpPost(baseUrl_ + "/api/dcp/v1/jobs/submit", body);
         EXPECT_FALSE(response.empty());
     }
 

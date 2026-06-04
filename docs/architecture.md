@@ -62,7 +62,7 @@ plugins/<name>/
 
 **HTTP 手动加载**
 
-通过 `POST /api/v1/plugins/load` 接口，传入 zip 包绝对路径：
+通过 `POST /api/dcp/v1/plugins/load` 接口，传入 zip 包绝对路径：
 
 1. Master 接收 zip 路径
 2. 调用 `ExtractAndPreparePlugin()` 解压并生成 `plugin.yaml`

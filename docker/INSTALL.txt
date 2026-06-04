@@ -175,8 +175,8 @@ docker-compose up -d
 
 ```bash
 # HTTP 接口
-curl http://localhost:8710/api/v1/algorithms
-curl http://localhost:8710/api/v1/models
+curl http://localhost:8710/api/dcp/v1/algorithms
+curl http://localhost:8710/api/dcp/v1/models
 
 # 查看容器状态
 docker ps | grep dcp
@@ -188,25 +188,25 @@ docker logs dcp-standalone --tail 50
 ### 6.2 查询可用算法
 
 ```bash
-curl http://localhost:8710/api/v1/algorithms
+curl http://localhost:8710/api/dcp/v1/algorithms
 ```
 
 ### 6.3 查询模型元数据（ZIP 插件）
 
 ```bash
-curl http://localhost:8710/api/v1/models | python3 -m json.tool
+curl http://localhost:8710/api/dcp/v1/models | python3 -m json.tool
 ```
 
 ### 6.4 提交计算作业
 
 ```bash
 # 同步计算（阻塞等待结果）
-curl -X POST http://localhost:8710/api/v1/jobs/calculate \
+curl -X POST http://localhost:8710/api/dcp/v1/jobs/calculate \
   -H "Content-Type: application/json" \
   -d '{"algorithm":"demo_model-tl","input_payload":"{\"test\":\"hello\"}"}'
 
 # 异步提交（返回 job_id）
-curl -X POST http://localhost:8710/api/v1/jobs/submit \
+curl -X POST http://localhost:8710/api/dcp/v1/jobs/submit \
   -H "Content-Type: application/json" \
   -d '{"algorithm":"demo_model-tl","input_payload":"{}"}'
 ```
@@ -214,7 +214,7 @@ curl -X POST http://localhost:8710/api/v1/jobs/submit \
 ### 6.5 查询作业状态
 
 ```bash
-curl "http://localhost:8710/api/v1/jobs/status?job_id=<job_id>"
+curl "http://localhost:8710/api/dcp/v1/jobs/status?job_id=<job_id>"
 ```
 
 ---
@@ -228,7 +228,7 @@ curl "http://localhost:8710/api/v1/jobs/status?job_id=<job_id>"
 ```bash
 cp my-algorithm.zip /opt/dcp/plugin_zips/
 docker restart dcp-standalone
-curl http://localhost:8710/api/v1/models   # 确认加载
+curl http://localhost:8710/api/dcp/v1/models   # 确认加载
 ```
 
 **本地插件**：放入 `/opt/dcp/plugins/<name>/` 目录（含 `plugin.yaml` + `lib/*.so`），重启容器。

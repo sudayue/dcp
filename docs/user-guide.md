@@ -63,19 +63,21 @@ build/debug/plugins/
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| `POST` | `/api/v1/jobs/calculate` | 提交计算作业 |
-| `GET` | `/api/v1/jobs/status` | 查询作业状态 |
-| `GET` | `/api/v1/algorithms` | 查询可用算法列表 |
-| `POST` | `/api/v1/plugins/load` | 动态加载插件 |
-| `POST` | `/api/v1/plugins/unload` | 动态卸载插件 |
-| `GET` | `/api/v1/plugins` | 列出已加载插件 |
+| `POST` | `/api/dcp/v1/jobs/calculate` | 提交计算作业 |
+| `GET` | `/api/dcp/v1/jobs/status` | 查询作业状态 |
+| `GET` | `/api/dcp/v1/algorithms` | 查询可用算法列表 |
+| `POST` | `/api/dcp/v1/plugins/load` | 动态加载插件 |
+| `POST` | `/api/dcp/v1/plugins/unload` | 动态卸载插件 |
+| `GET` | `/api/dcp/v1/plugins` | 列出已加载插件 |
 
+> **关于 HTTP Method**：brpc 的 RESTful URL 映射机制不支持声明 HTTP Method，所有映射的 URL 对所有 HTTP Method（GET/POST/PUT/DELETE 等）都是开放的。上表中标注的 Method 仅为推荐使用的客户端约定，服务端不做强制限制。如需 Method 白名单控制，请在 Nginx 等反向代理层配置。
+>
 > 插件动态管理 API 详见 [plugin-dynamic-api.md](plugin-dynamic-api.md)。
 
-### POST /api/v1/jobs/calculate
+### POST /api/dcp/v1/jobs/calculate
 
 ```bash
-curl -X POST http://127.0.0.1:8710/api/v1/jobs/calculate \
+curl -X POST http://127.0.0.1:8710/api/dcp/v1/jobs/calculate \
   -H "Content-Type: application/json" \
   -d '{
     "algorithm": "bellhop-tl",
@@ -85,7 +87,7 @@ curl -X POST http://127.0.0.1:8710/api/v1/jobs/calculate \
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `algorithm` | string | 是 | 算法名，通过 `GET /api/v1/algorithms` 查询可用列表 |
+| `algorithm` | string | 是 | 算法名，通过 `GET /api/dcp/v1/algorithms` 查询可用列表 |
 | `input_payload` | string | 是 | 算法输入参数（JSON 字符串） |
 
 响应：
@@ -102,10 +104,10 @@ curl -X POST http://127.0.0.1:8710/api/v1/jobs/calculate \
 }
 ```
 
-### GET /api/v1/jobs/status
+### GET /api/dcp/v1/jobs/status
 
 ```bash
-curl "http://127.0.0.1:8710/api/v1/jobs/status?job_id=<job_id>"
+curl "http://127.0.0.1:8710/api/dcp/v1/jobs/status?job_id=<job_id>"
 ```
 
 响应：
@@ -121,10 +123,10 @@ curl "http://127.0.0.1:8710/api/v1/jobs/status?job_id=<job_id>"
 }
 ```
 
-### GET /api/v1/algorithms
+### GET /api/dcp/v1/algorithms
 
 ```bash
-curl http://127.0.0.1:8710/api/v1/algorithms
+curl http://127.0.0.1:8710/api/dcp/v1/algorithms
 ```
 
 响应：
@@ -190,7 +192,7 @@ curl http://127.0.0.1:8710/api/v1/algorithms
 
 - Worker 是否已成功注册（观察 Master 日志）
 - 插件 Handshake 是否成功（观察 Worker 日志）
-- `GET /api/v1/algorithms` 是否返回期望的算法名
+- `GET /api/dcp/v1/algorithms` 是否返回期望的算法名
 
 ### 插件执行失败
 
