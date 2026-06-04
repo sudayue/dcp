@@ -205,6 +205,7 @@ int main(int argc, char* argv[]) {
             int workerPort = 0;
 
             // 仅读 standalone.port（插件自注册走 Worker 层，不直连 Master）
+            // TODO: 分布式 Docker 部署时需额外支持 worker.endpoint
             if (config["standalone"] && config["standalone"]["port"]) {
                 workerPort = config["standalone"]["port"].as<int>();
             }
