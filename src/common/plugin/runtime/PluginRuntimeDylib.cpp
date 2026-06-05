@@ -8,7 +8,6 @@
 #include <dlfcn.h>
 
 #include "algorithm/AlgorithmRegistry.h"
-#include "plugin/DylibLoader.h"
 #include "plugin/PluginConstants.h"
 #include "utils/log.h"
 
@@ -171,14 +170,16 @@ bool PluginRuntimeDylib::Execute(const dcp::plugin::v1::PluginExecuteRequest* pl
     return info->execute(pluginReq, pluginResp) == 0;
 }
 
+// 旧路径：standalone 模式进程内 dlopen 加载插件 .so
+// 当前架构插件通过 dcp_PluginHost 独立进程运行，此方法生产环境不会被调用
 bool PluginRuntimeDylib::LoadSinglePlugin(const PluginManifest& manifest, LoadedPlugin* out) {
     if (!manifest.hasLibrary || manifest.libraryPath.empty()) {
         return false;
     }
 
-    void* handle = DylibLoader::SafeDlopen(manifest.libraryPath, RTLD_NOW | RTLD_LOCAL);
+    void* handle = dlopen(manifest.libraryPath.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
-        WARNLOG("SafeDlopen failed for %s: %s", manifest.libraryPath.c_str(), dlerror());
+        WARNLOG("dlopen failed for %s: %s", manifest.libraryPath.c_str(), dlerror());
         return false;
     }
 

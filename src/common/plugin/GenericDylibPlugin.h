@@ -26,9 +26,14 @@
 namespace dcp {
 
 /**
- * @brief 通用动态库插件实现
+ * @brief 通用动态库插件实现 — 被编译进每个插件 .so 中
  *
  * 零 I/O 构造：接收已构建完整的 PluginManifest，不读任何文件。
+ *
+ * 运行时路径：
+ *   dcp_PluginHost → dlopen(插件 .so) → DCPCreatePlugin → Initialize() → dlopen(算法 .so)
+ *
+ * 本类与 DylibLoader 编译在同一 .so 内，符号自包含，无需宿主导出。
  */
 class GenericDylibPlugin : public IPlugin {
 public:

@@ -27,10 +27,15 @@
 namespace dcp {
 
 /**
- * @brief dlopen 插件运行时
+ * @brief dlopen 插件运行时（旧路径，仅 standalone 模式使用）
  *
  * 扫描插件目录中的 plugin.yaml，对含 library 字段的包 dlopen 其 .so 文件，
  * 通过 DCPCreatePlugin/DCPDestroyPlugin 管理 IPlugin 生命周期。
+ *
+ * @deprecated 当前架构插件始终以独立进程运行（Model A）：
+ *   Worker → posix_spawn → dcp_PluginHost → dlopen → 插件 .so
+ * 本类仅在 standalone 模式中用于进程内 dlopen 加载，生产环境不使用。
+ * 新增 dlopen 调用方请走 PluginHost 路径，不要在此类中扩展。
  */
 class PluginRuntimeDylib : public PluginRuntime {
 public:

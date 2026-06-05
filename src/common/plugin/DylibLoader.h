@@ -7,7 +7,10 @@
  *   1. 文件存在性 / ELF 头 / CPU flags 前置日志（无论如何都会输出）
  *   2. 临时 SIGILL/SIGSEGV 处理器（捕获崩溃现场写诊断信息后恢复默认行为）
  *
- * 所有需要 dlopen 的调用方均通过 DylibLoader::SafeDlopen() 间接加载。
+ * 使用边界：
+ *   - 编译进插件 .so（libdcp_generic_plugin.so 及 dcp_configure_plugin 构建的各插件 .so）
+ *   - 调用方：GenericDylibPlugin::Initialize()
+ *   - 不在 dcp_common 中
  */
 
 #ifndef DCP_COMMON_PLUGIN_DYLIB_LOADER_H

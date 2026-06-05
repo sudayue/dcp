@@ -207,13 +207,16 @@ function(dcp_configure_plugin)
 
         add_library(dcp_${PLUGIN_ID}_plugin SHARED
             ${PROJECT_SOURCE_DIR}/src/common/plugin/GenericDylibPlugin.cpp
+            ${PROJECT_SOURCE_DIR}/src/common/plugin/DylibLoader.cpp
         )
         target_include_directories(dcp_${PLUGIN_ID}_plugin PRIVATE
+            ${PROJECT_SOURCE_DIR}/src/common
             ${PROJECT_SOURCE_DIR}/third_party/include
             ${PLUGIN_ROOT}/include
         )
         target_link_libraries(dcp_${PLUGIN_ID}_plugin PRIVATE
             dcp::plugin_sdk
+            dcp::brpc
             ${ALGO_TARGET}
         )
         target_compile_options(dcp_${PLUGIN_ID}_plugin PRIVATE -Wno-error)
@@ -237,13 +240,16 @@ function(dcp_configure_plugin)
 
         add_library(dcp_${PLUGIN_ID}_plugin SHARED
             ${PROJECT_SOURCE_DIR}/src/common/plugin/GenericDylibPlugin.cpp
+            ${PROJECT_SOURCE_DIR}/src/common/plugin/DylibLoader.cpp
         )
         target_include_directories(dcp_${PLUGIN_ID}_plugin PRIVATE
+            ${PROJECT_SOURCE_DIR}/src/common
             ${PROJECT_SOURCE_DIR}/third_party/include
             ${PLUGIN_ROOT}/include
         )
         target_link_libraries(dcp_${PLUGIN_ID}_plugin PRIVATE
             dcp::plugin_sdk
+            dcp::brpc
             ${ALGO_TARGET}
         )
         target_compile_options(dcp_${PLUGIN_ID}_plugin PRIVATE -Wno-error)
