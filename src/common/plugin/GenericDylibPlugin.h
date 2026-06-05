@@ -1,17 +1,13 @@
 /**
  * @file GenericDylibPlugin.h
- * @brief 通用动态库插件 — 零代码适配 model_info.json 自描述的算法库
+ * @brief 通用动态库插件 — 通过 PluginManifest 自举，dlopen/dlsym 算法 .so
  *
- * 约定：插件目录下须包含 model_info.json，其中声明：
- *   - name: 插件标识（映射为 plugin_id）
- *   - version: 版本号
- *   - calc_function_name: 算法入口函数名（extern "C" 导出）
- *   - dynamic_link_lib_name: 算法 .so 文件名
- *   - function: 算法功能列表（映射为 algorithms）
- *   - institution: 机构名（映射为 display_name）
+ * 约定：PluginManifest 中须包含：
+ *   - library: 算法 .so 文件名（相对于 pluginBaseDir/lib/）
+ *   - calcFunctionName: 算法入口函数名（extern "C" 导出）
  *
  * 运行时流程：
- *   构造 → 读取 model_info.json → 填充 PluginManifest
+ *   构造 → 接收 PluginManifest（调用方已从 plugin.yaml 或 model_info.json 构建完成）
  *   Initialize → dlopen 算法 .so → dlsym 入口函数
  *   Execute → 调用入口函数(input_json) → output_json
  *   析构 → dlclose
@@ -25,8 +21,6 @@
 
 #include <string>
 
-#include <nlohmann/json.hpp>
-
 #include "plugin/IPlugin.h"
 
 namespace dcp {
@@ -34,15 +28,15 @@ namespace dcp {
 /**
  * @brief 通用动态库插件实现
  *
- * 零代码适配：读取 model_info.json 自描述，dlopen 算法 .so，通过统一签名调用。
+ * 零 I/O 构造：接收已构建完整的 PluginManifest，不读任何文件。
  */
 class GenericDylibPlugin : public IPlugin {
 public:
     /**
-     * @brief 构造函数，解析 model_info.json 填充 manifest
-     * @param pluginBaseDir 插件包根目录（model_info.json 所在目录）
+     * @brief 构造函数，直接使用传入的 PluginManifest
+     * @param manifest 调用方已构建完整的插件清单（含 pluginBaseDir、library、calcFunctionName）
      */
-    explicit GenericDylibPlugin(const std::string& pluginBaseDir);
+    explicit GenericDylibPlugin(const PluginManifest& manifest);
     ~GenericDylibPlugin() override;
 
     const PluginManifest& GetManifest() const override;
@@ -64,9 +58,7 @@ private:
     using CalcFunc = int (*)(const std::string& input, std::string& output);
     CalcFunc m_calcFunc = nullptr;          ///< 算法计算函数指针
 
-    std::string m_pluginBaseDir;            ///< 插件根目录
     bool m_initialized = false;             ///< 是否已完成初始化
-    nlohmann::json m_modelInfo;             ///< model_info.json 解析缓存（构造时填充）
 };
 
 }  // namespace dcp

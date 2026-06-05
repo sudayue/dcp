@@ -57,6 +57,8 @@ struct PluginManifest {
     int cpuShares = 0;     ///< CPU 份额（cgroup cpu.shares），0 表示默认
     int numThreads = 1;    ///< 默认计算线程数，入参未指定时使用
     int maxResultSizeMb = 32;  ///< 结果大小上限（MB），超过则拒绝返回
+    /** 算法入口函数名（extern "C" 导出），GenericDylibPlugin 通过 dlsym 获取函数指针 */
+    std::string calcFunctionName;
 };
 
 /**

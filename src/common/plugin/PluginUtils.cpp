@@ -147,20 +147,10 @@ bool WritePluginYaml(const std::string& pluginBaseDir,
         yaml << "  - " << algo << "\n";
     }
     yaml << "default_timeout_ms: " << kDefaultPluginTimeoutMs << "\n";
-    return true;
-}
-
-/// 生成 plugin_info.txt 到指定目录
-void WritePluginInfoTxt(const std::string& pluginBaseDir,
-                        const PluginManifest& manifest) {
-    std::ofstream infoFile(pluginBaseDir + "/plugin_info.txt");
-    if (infoFile.good()) {
-        infoFile << "plugin_id=" << manifest.pluginId << "\nalgorithms=";
-        for (size_t i = 0; i < manifest.algorithms.size(); ++i) {
-            infoFile << (i > 0 ? "," : "") << manifest.algorithms[i];
-        }
-        infoFile << "\n";
+    if (!manifest.calcFunctionName.empty()) {
+        yaml << "calc_function_name: " << manifest.calcFunctionName << "\n";
     }
+    return true;
 }
 
 }  // namespace
@@ -234,12 +224,11 @@ PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath)
     }
     std::string pluginBaseDir = jsonPath.substr(0, jsonPath.rfind('/'));
 
-    // 6-7. 生成 plugin.yaml 和 plugin_info.txt
+    // 6. 生成 plugin.yaml
     if (!WritePluginYaml(pluginBaseDir, manifest, resolvedGenericSo)) {
         result.error = "failed to write plugin.yaml";
         return result;
     }
-    WritePluginInfoTxt(pluginBaseDir, manifest);
 
     result.ok = true;
     result.extractedDir = pluginBaseDir;

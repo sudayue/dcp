@@ -258,12 +258,10 @@ package_standalone() {
             cp "${plugin_dir}/plugin.yaml" "${target}/"
         fi
 
-        # model_info.json / plugin_info.txt（如果存在）
-        for meta_file in model_info.json plugin_info.txt; do
-            if [[ -f "${plugin_dir}/${meta_file}" ]]; then
-                cp "${plugin_dir}/${meta_file}" "${target}/"
-            fi
-        done
+        # model_info.json（如果存在）
+        if [[ -f "${plugin_dir}/model_info.json" ]]; then
+            cp "${plugin_dir}/model_info.json" "${target}/"
+        fi
 
         # lib/ 目录（插件 .so 文件 — 单机模式核心）
         if [[ -d "${plugin_dir}/lib" ]]; then

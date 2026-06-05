@@ -1,13 +1,13 @@
 # dcp_plugin_helpers.cmake
 #
-# 根据 model_info.json 自动生成 plugin.yaml + plugin_info.txt + 构建目标。
+# 根据 model_info.json 自动生成 plugin.yaml + 构建目标。
 #
 # 用法（顶层自动发现，推荐）：
-#   include(${PROJECT_SOURCE_DIR}/plugins/common/dcp_plugin_helpers.cmake)
+#   include(${PROJECT_SOURCE_DIR}/cmake/dcp_plugin_helpers.cmake)
 #   dcp_configure_plugin(ROOT "${path}" [MOCK])
 #
 # 用法（传统 per-plugin CMakeLists.txt）：
-#   include(${PROJECT_SOURCE_DIR}/plugins/common/dcp_plugin_helpers.cmake)
+#   include(${PROJECT_SOURCE_DIR}/cmake/dcp_plugin_helpers.cmake)
 #   dcp_configure_plugin()           # ROOT 自动推导为 CMAKE_CURRENT_SOURCE_DIR/..
 #   dcp_configure_plugin(MOCK)
 #
@@ -96,16 +96,17 @@ function(dcp_configure_plugin)
                        "auto-fallback to MOCK mode")
     endif()
 
-    # --- 生成 plugin_info.txt（GenericDylibPlugin 运行时读取） ---
-    string(JOIN "," ALGORITHMS_STR ${ALGORITHMS})
-    set(INFO_CONTENT
-"plugin_id=${PLUGIN_ID}
-algorithms=${ALGORITHMS_STR}
-")
-    file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/plugins/${PLUGIN_ID}")
-    file(WRITE "${PROJECT_BINARY_DIR}/plugins/${PLUGIN_ID}/plugin_info.txt" "${INFO_CONTENT}")
+    # calc_function_name（GenericDylibPlugin 通过 dlsym 获取；model_info.json 可选）
+    set(CALC_FUNC "")
+    string(JSON CALC_FUNC ERROR_VARIABLE _ GET "${MODEL_JSON_CONTENT}" "calc_function_name")
+    if(CALC_FUNC STREQUAL "")
+        set(CALC_FUNC_LINE "")
+    else()
+        set(CALC_FUNC_LINE "calc_function_name: ${CALC_FUNC}\n")
+    endif()
 
     # --- 生成 plugin.yaml ---
+    file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/plugins/${PLUGIN_ID}")
     set(YAML_CONTENT
 "# Auto-generated from model_info.json by dcp_configure_plugin().
 plugin_id: ${PLUGIN_ID}
@@ -124,6 +125,7 @@ num_threads: 4
 max_result_size_mb: 0
 enabled: true
 ")
+    string(APPEND YAML_CONTENT "${CALC_FUNC_LINE}")
     file(WRITE "${PROJECT_BINARY_DIR}/plugins/${PLUGIN_ID}/plugin.yaml" "${YAML_CONTENT}")
 
     # --- 算法库目标 ---
@@ -157,7 +159,6 @@ enabled: true
             ${PROJECT_SOURCE_DIR}/src/common/plugin/GenericDylibPlugin.cpp
         )
         target_include_directories(dcp_${PLUGIN_ID}_plugin PRIVATE
-            ${PROJECT_SOURCE_DIR}/plugins/common
             ${PROJECT_SOURCE_DIR}/third_party/include
             ${PLUGIN_ROOT}/include
         )
@@ -188,7 +189,6 @@ enabled: true
             ${PROJECT_SOURCE_DIR}/src/common/plugin/GenericDylibPlugin.cpp
         )
         target_include_directories(dcp_${PLUGIN_ID}_plugin PRIVATE
-            ${PROJECT_SOURCE_DIR}/plugins/common
             ${PROJECT_SOURCE_DIR}/third_party/include
             ${PLUGIN_ROOT}/include
         )

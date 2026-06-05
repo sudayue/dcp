@@ -257,12 +257,10 @@ install_from_build_tree() {
         # plugin.yaml
         install_file "${manifest}" "${plugin_target}/plugin.yaml"
 
-        # model_info.json / plugin_info.txt
-        for meta in model_info.json plugin_info.txt; do
-            if [[ -f "${plugin_dir}/${meta}" ]]; then
-                install_file "${plugin_dir}/${meta}" "${plugin_target}/${meta}"
-            fi
-        done
+        # model_info.json（如果存在）
+        if [[ -f "${plugin_dir}/model_info.json" ]]; then
+            install_file "${plugin_dir}/model_info.json" "${plugin_target}/model_info.json"
+        fi
 
         # lib/ 目录（保持子目录结构，Worker/Standalone 均期待 plugins/<id>/lib/*.so）
         if [[ -d "${plugin_dir}/lib" ]]; then

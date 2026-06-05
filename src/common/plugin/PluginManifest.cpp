@@ -136,6 +136,9 @@ bool ParseOptionalFields(const YAML::Node& root, PluginManifest* manifest, std::
             return false;
         }
     }
+    if (root["calc_function_name"] && root["calc_function_name"].IsScalar()) {
+        manifest->calcFunctionName = root["calc_function_name"].as<std::string>();
+    }
     return true;
 }
 
@@ -301,6 +304,8 @@ bool BuildManifestFromModelJson(const nlohmann::json& j,
 
     // 算法库文件名（GenericDylibPlugin 需要此字段）
     manifest->library = j.value("dynamic_link_lib_name", "");
+    // 算法入口函数名（GenericDylibPlugin 通过 dlsym 获取）
+    manifest->calcFunctionName = j.value("calc_function_name", "");
 
     // model_info.json 中不存在的字段使用默认值
     manifest->protocolVersion = kPluginProtocolVersion;

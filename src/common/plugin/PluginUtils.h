@@ -34,12 +34,11 @@ struct PluginExtractResult
 };
 
 /**
- * @brief 解压插件 zip 到 ./plugins，生成 plugin.yaml + plugin_info.txt
+ * @brief 解压插件 zip 到 ./plugins，生成 plugin.yaml
  *
  * 1. 从 zip 中读取 model_info.json，提取全部字段
  * 2. 解压到 ./plugins 下（自动检测 zip 顶层目录结构）
  * 3. 生成 plugin.yaml（library 指向 ./lib/libdcp_generic_plugin.so）
- * 4. 生成 plugin_info.txt（供 GenericDylibPlugin 初始化）
  *
  * 输出目录和 wrapper .so 路径由安装结构固定。
  */
@@ -48,8 +47,7 @@ PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath);
 /**
  * @brief 从 model_info.json 的 name 字段推导 pluginId（CamelCase → snake_case）
  *
- * 仅在无 plugin_info.txt 时作为 fallback 使用（外部 ZIP 插件场景）。
- * CMake 构建的插件已在 plugin_info.txt 中写入 plugin_id，不会走此路径。
+ * 仅在无 plugin.yaml 时作为 fallback 使用（外部 ZIP 插件场景）。
  *
  * @note inline 实现，避免 GenericDylibPlugin（共享库）产生对 dcp_common 静态库的符号依赖
  */
