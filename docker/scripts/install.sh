@@ -28,20 +28,18 @@ PORT="8710"
 usage() {
     cat <<'EOF'
 用法:
-  ./docker/install.sh <package.tar.gz>               从分发包安装
-  ./docker/install.sh --from-image dcp-standalone:v1  从本地镜像安装
+  ./install.sh <package.tar.gz> [--start]           从分发包安装（推荐）
+  ./install.sh --from-image <tag> [--start]          从本地镜像安装
 
 选项:
-  --tag TAG           镜像标签（--from-image 模式，默认: dcp-standalone:latest）
   --prefix DIR        安装目录（默认: /opt/dcp）
   --port PORT         服务端口（默认: 8710）
   --config FILE       dcp.yaml 配置文件路径
   --start             安装后自动启动容器
 
 示例:
-  ./docker/install.sh dist/dcp-standalone-docker-1.0.0-amd64.tar.gz --start
-  ./docker/install.sh --from-image dcp-standalone:test --port 8080 --start
-  ./docker/install.sh --from-image dcp-standalone:latest --prefix /srv/dcp --start
+  ./install.sh dcp-standalone-docker-1.0.0-amd64.tar.gz --start
+  ./install.sh --from-image dcp-standalone:test --start
 EOF
 }
 
@@ -52,6 +50,11 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --from-image)
             FROM_IMAGE=true
+            # --from-image 后面紧跟镜像标签（如 dcp-standalone:latest-amd64）
+            if [[ -n "${2:-}" && ! "${2}" =~ ^- ]]; then
+                IMAGE_TAG="$2"
+                shift
+            fi
             shift
             ;;
         --tag)
@@ -115,13 +118,33 @@ else
         exit 1
     fi
 
-    echo "1. 加载 Docker 镜像..."
-    if [[ "${SOURCE}" == *.tar.gz || "${SOURCE}" == *.tgz ]]; then
-        gunzip -c "${SOURCE}" | docker load
-    else
-        docker load < "${SOURCE}"
+	    echo "1. 加载 Docker 镜像..."
+	    # 分发包结构：外层 tar.gz 内含 dcp-standalone.tar.gz（Docker 镜像）
+	    _pkg_dir="$(mktemp -d)"
+	    tar xzf "${SOURCE}" -C "${_pkg_dir}"
+	    # 在解压后的包内查找 Docker 镜像 tarball
+	    _img_tarball="$(find "${_pkg_dir}" -maxdepth 2 -name '*.tar.gz' -o -name '*.tar' | head -n 1)"
+    if [[ -z "${_img_tarball}" ]]; then
+        echo "❌ 分发包中未找到 Docker 镜像文件"
+        rm -rf "${_pkg_dir}"
+        exit 1
+    fi
+    _load_output="$(gunzip -c "${_img_tarball}" | docker load 2>&1)"
+    echo "${_load_output}"
+    # 自动检测实际加载的镜像标签
+    _detected_tag="$(echo "${_load_output}" | sed -n 's/.*Loaded image: //p')"
+    if [[ -n "${_detected_tag}" ]]; then
+        IMAGE_TAG="${_detected_tag}"
     fi
     echo "   镜像已加载: ${IMAGE_TAG}"
+    # 预置的 plugin_zips（如运维人员预先放入的 ZIP 插件包）
+    if [[ -d "${_pkg_dir}"/*/plugin_zips ]] && [[ -n "$(ls -A "${_pkg_dir}"/*/plugin_zips/ 2>/dev/null)" ]]; then
+        _pkg_root="$(echo "${_pkg_dir}"/*/)"
+        mkdir -p "${PREFIX}/plugin_zips"
+        cp -r "${_pkg_root}plugin_zips/"* "${PREFIX}/plugin_zips/" 2>/dev/null || true
+        echo "   已复制预置插件 ZIP: $(ls "${PREFIX}/plugin_zips/" 2>/dev/null | tr '\n' ' ')"
+    fi
+    rm -rf "${_pkg_dir}"
 fi
 echo ""
 

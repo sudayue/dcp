@@ -119,6 +119,10 @@ cp "${SCRIPT_DIR}/install.sh" "${STAGE_PKG}/install.sh"
 chmod +x "${STAGE_PKG}/install.sh"
 echo "  install.sh"
 
+# 创建 plugin_zips 目录（运维人员放入 ZIP 插件包）
+mkdir -p "${STAGE_PKG}/plugin_zips"
+echo "  plugin_zips/"
+
 # ---------------------------------------------------------------------------
 # 打包
 # ---------------------------------------------------------------------------
