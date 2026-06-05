@@ -8,6 +8,9 @@
 
 #include "WorkerSchedulerClient.h"
 
+#include "plugin/PluginConstants.h"
+#include "utils/log.h"
+
 #include <brpc/controller.h>
 #include "JobModel.h"
 #include "utils/log.h"
@@ -15,12 +18,7 @@
 namespace dcp {
 namespace {
 
-constexpr char kMasterProtocol[] = "baidu_std";
-constexpr int kMasterTimeoutMs = 3000;
-constexpr int kMasterConnectTimeoutMs = 1000;
-constexpr int kMasterMaxRetry = 3;
 constexpr char kMasterHealthCheckPath[] = "/health";
-constexpr int kMasterHealthCheckTimeoutMs = 500;
 
 }  // namespace
 
@@ -37,8 +35,8 @@ WorkerSchedulerClient::WorkerSchedulerClient() {}
  */
 bool WorkerSchedulerClient::Init(const std::string& masterAddress) {
     brpc::ChannelOptions options;
-    options.protocol = kMasterProtocol;
-    options.timeout_ms = kMasterTimeoutMs;
+    options.protocol = kPluginProtocol;
+    options.timeout_ms = kMasterRpcTimeoutMs;
     options.connect_timeout_ms = kMasterConnectTimeoutMs;
     options.enable_circuit_breaker = true;
     options.max_retry = kMasterMaxRetry;

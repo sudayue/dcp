@@ -73,11 +73,42 @@ constexpr int kPluginSdkVersionMinor = 0;
 // ===== 运行时默认值 =====
 // 以下常量是该文件的唯一定义点，避免跨文件重复硬编码
 
-/** 插件默认超时（毫秒） */
+/** 插件默认执行超时（毫秒） */
 constexpr int64_t kDefaultPluginTimeoutMs = 120000;
 
 /** 插件进程 RPC 协议（brpc 协议名） */
 constexpr const char* kPluginProtocol = "baidu_std";
+
+// ===== 插件进程间通信超时（Worker ↔ Plugin） =====
+
+/** 通用插件连接超时（毫秒） */
+constexpr int kPluginConnectTimeoutMs = 3000;
+/** Handshake 单次 RPC 超时（毫秒），故意设短以快速检测不可达进程 */
+constexpr int kPluginHandshakeRpcTimeoutMs = 500;
+/** Handshake 总等待窗口（毫秒） */
+constexpr int kPluginHandshakeWindowMs = 3000;
+/** 插件进程重启间隔（毫秒） */
+constexpr int kPluginRestartWaitMs = 100;
+/** 跨线程协调超时（毫秒） */
+constexpr int kPluginThreadCoordTimeoutMs = 10000;
+
+// ===== Master ↔ Worker 通信超时 =====
+
+/** Master 连接 Worker 超时（毫秒） */
+constexpr int kMasterConnectTimeoutMs = 1000;
+/** Master 调用 Worker RPC 超时（毫秒） */
+constexpr int kMasterRpcTimeoutMs = 3000;
+/** Master ↔ Worker RPC 最大重试次数 */
+constexpr int kMasterMaxRetry = 3;
+/** Master 探测 Worker 健康检查超时（毫秒） */
+constexpr int kMasterHealthCheckTimeoutMs = 500;
+
+// ===== 插件注册超时 =====
+
+/** 插件自注册到 Worker 的重试次数 */
+constexpr int kPluginRegistrationRetryCount = 5;
+/** 插件自注册单次 RPC 超时（毫秒） */
+constexpr int kPluginRegistrationRpcTimeoutMs = 3000;
 
 // kDefaultMaxCompletedJobs 定义在 config/AppConfig.h
 

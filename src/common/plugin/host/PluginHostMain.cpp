@@ -198,8 +198,8 @@ void TryAutoRegisterToWorker(const std::string& manifestPath,
         brpc::Channel regChannel;
         brpc::ChannelOptions regOpts;
         regOpts.protocol = dcp::kPluginProtocol;
-        regOpts.connect_timeout_ms = 3000;
-        regOpts.timeout_ms = 5000;
+        regOpts.connect_timeout_ms = dcp::kPluginConnectTimeoutMs;
+        regOpts.timeout_ms = dcp::kPluginConnectTimeoutMs;
         regOpts.max_retry = 2;
 
         if (regChannel.Init(workerEndpoint.c_str(), &regOpts) != 0) {
@@ -224,9 +224,9 @@ void TryAutoRegisterToWorker(const std::string& manifestPath,
         brpc::Controller regCntl;
         bool registered = false;
 
-        for (int attempt = 0; attempt < 5; ++attempt) {
+        for (int attempt = 0; attempt < dcp::kPluginRegistrationRetryCount; ++attempt) {
             regCntl.Reset();
-            regCntl.set_timeout_ms(3000);
+            regCntl.set_timeout_ms(dcp::kPluginRegistrationRpcTimeoutMs);
             stub.RegisterModel(&regCntl, &regReq, &regResp, nullptr);
 
             if (!regCntl.Failed() && regResp.code() == 0) {

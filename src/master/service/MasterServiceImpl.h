@@ -16,6 +16,7 @@
 
 #include "config/AppConfig.h"
 #include "MasterHttp.pb.h"
+#include "MasterTypes.h"
 #include "plugin/PluginConstants.h"
 #include "runtime/JobRuntime.h"
 #include "scheduler.pb.h"
@@ -27,11 +28,6 @@
 namespace dcp {
 
 extern const char* kRestfulMapping;
-
-enum class RunMode {
-    kStandalone,
-    kDistributed
-};
 
 /**
  * @brief Master 服务初始化配置

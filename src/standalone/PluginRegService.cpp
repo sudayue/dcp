@@ -114,8 +114,8 @@ bool PluginRegService::VerifyPlugin(int port, const dcp::standalone::v1::Registe
     brpc::Channel channel;
     brpc::ChannelOptions options;
     options.protocol = kPluginProtocol;
-    options.connect_timeout_ms = 3000;
-    options.timeout_ms = 5000;
+    options.connect_timeout_ms = kPluginConnectTimeoutMs;
+    options.timeout_ms = kPluginConnectTimeoutMs;
     options.max_retry = 0;
 
     if (channel.Init(endpoint.c_str(), &options) != 0) {

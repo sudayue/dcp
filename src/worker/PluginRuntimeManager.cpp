@@ -19,20 +19,6 @@
 #include "utils/log.h"
 
 namespace dcp {
-namespace {
-
-// 超时与等待常量（协议版本与错误码见 PluginConstants.h）
-constexpr int kPluginHandshakeTimeoutMs = 3000;
-constexpr int kPluginConnectTimeoutMs = 500;
-constexpr int kPluginRpcTimeoutMs = 1000;
-constexpr int kPluginRestartWaitMs = 100;
-
-// 等待其他线程完成重启/停止的最大时间。
-// 需覆盖：进程终止 + 重启等待(kPluginRestartWaitMs) + 进程启动 + Handshake(最长 kPluginHandshakeTimeoutMs)，
-// 10s 给足余量，避免在网络延迟高或系统负载大时误判超时。
-constexpr int kPluginThreadCoordTimeoutMs = 10000;
-
-}  // namespace
 
 PluginRuntimeManager::PluginRuntimeManager() = default;
 
@@ -217,8 +203,8 @@ std::shared_ptr<PluginRuntimeManager::RuntimeClient> PluginRuntimeManager::Build
 
     brpc::ChannelOptions options;
     options.protocol = kPluginProtocol;
-    options.connect_timeout_ms = kPluginConnectTimeoutMs;
-    options.timeout_ms = kPluginRpcTimeoutMs;
+    options.connect_timeout_ms = kPluginHandshakeRpcTimeoutMs;
+    options.timeout_ms = kPluginConnectTimeoutMs;
     options.max_retry = 0;
     if (client->channel.Init(endpoint.c_str(), &options) != 0) {
         WARNLOG("Failed to init plugin channel: endpoint=%s", endpoint.c_str());
@@ -399,7 +385,7 @@ bool PluginRuntimeManager::DoLaunchAndHandshake(RuntimeState* runtime)
         return false;
     }
 
-    launchOpts.startupTimeoutMs = kPluginHandshakeTimeoutMs;
+    launchOpts.startupTimeoutMs = kPluginHandshakeWindowMs;
 
     auto launchResult = PluginProcessLauncher::Launch(launchOpts);
     if (!launchResult.ok()) {
@@ -426,13 +412,13 @@ bool PluginRuntimeManager::DoLaunchAndHandshake(RuntimeState* runtime)
 bool PluginRuntimeManager::Handshake(RuntimeState* runtime, const std::shared_ptr<RuntimeClient>& client) const
 {
     // 插件可能稍晚就绪：在窗口内轮询 Handshake，校验 id/version/protocol 及 algorithms 集合。
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kPluginHandshakeTimeoutMs);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kPluginHandshakeWindowMs);
     while (std::chrono::steady_clock::now() < deadline) {
         dcp::plugin::v1::PluginHandshakeRequest request;
         request.set_protocol_version(kPluginProtocolVersion);
         dcp::plugin::v1::PluginHandshakeResponse response;
         brpc::Controller cntl;
-        cntl.set_timeout_ms(kPluginConnectTimeoutMs);
+        cntl.set_timeout_ms(kPluginHandshakeRpcTimeoutMs);
         client->stub->Handshake(&cntl, &request, &response, nullptr);
         if (!cntl.Failed() && response.code() == 0) {
             if (response.protocol_version() != runtime->manifest.protocolVersion ||
