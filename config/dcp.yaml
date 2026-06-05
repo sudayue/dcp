@@ -27,6 +27,7 @@ master:
     max_retry: 3
   calculate_timeout_ms: 120000
   max_completed_jobs: 100
+  job_ttl_ms: 600000  # 已完成作业 TTL（毫秒），超时自动淘汰，默认 10 分钟
 
 # ---------------------------------------------------------------------------
 # Worker 进程配置

@@ -12,6 +12,7 @@
 #include "ModelRegistry.h"
 #include "plugin/PluginMetaStore.h"
 #include "plugin/PluginConstants.h"
+#include "plugin/PluginMainHelper.h"
 #include "plugin_runtime.pb.h"
 #include "utils/log.h"
 
@@ -125,24 +126,9 @@ bool PluginRegService::VerifyPlugin(int port, const dcp::standalone::v1::Registe
 
     dcp::plugin::v1::PluginRuntimeService_Stub stub(&channel);
 
-    dcp::plugin::v1::PluginHandshakeRequest req;
-    req.set_protocol_version(kPluginProtocolVersion);
-
-    dcp::plugin::v1::PluginHandshakeResponse resp;
-    brpc::Controller cntl;
-
     // 轮询 Handshake（插件可能刚启动，稍等片刻）
     for (int attempt = 0; attempt < 10; ++attempt) {
-        cntl.Reset();
-        cntl.set_timeout_ms(2000);
-        stub.Handshake(&cntl, &req, &resp, nullptr);
-
-        if (!cntl.Failed() && resp.code() == 0) {
-            if (resp.protocol_version() != kPluginProtocolVersion) {
-                WARNLOG("PluginRegService: protocol mismatch — expected=%d got=%d",
-                        kPluginProtocolVersion, resp.protocol_version());
-                return false;
-            }
+        if (DoHandshakeRpc(stub, kPluginProtocolVersion, 2000)) {
             return true;  // Handshake 成功
         }
     }

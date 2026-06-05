@@ -81,40 +81,33 @@ GenericDylibPlugin::GenericDylibPlugin(const std::string& pluginBaseDir)
     }
 
     // 从 model_info.json 补充算法库信息（解析结果缓存到 m_modelInfo 供 Initialize 复用）
-    // TODO: dlopen 模式下未计算 model_id 或注册到 PluginMetaStore。
-    //       当前 ZIP 插件均走 PluginHost 外部进程路径，dlopen 路径暂不适用。
     std::string json = ReadFile(pluginBaseDir + "/model_info.json");
     if (!json.empty()) {
         try {
             m_modelInfo = nlohmann::json::parse(json);
 
-            // 基本字段
-            // pluginId 优先取 plugin_info.txt；不存在时从 model_info.json 的 name 推导
-            if (m_manifest.pluginId.empty()) {
-                std::string rawName = m_modelInfo.value("name", "");
-                m_manifest.pluginId = rawName.empty() ? "unknown" : DerivePluginId(rawName);
-            }
-            std::string version = m_modelInfo.value("version", "1.0");
-            if (!version.empty() && (version[0] == 'V' || version[0] == 'v')) {
-                version = version.substr(1);
-            }
-            m_manifest.pluginVersion = version;
+            // 优先使用 plugin_info.txt 已有的 pluginId/algorithms，否则从 model_info.json 推导
+            bool useExisting = !m_manifest.pluginId.empty() && !m_manifest.algorithms.empty();
 
-            m_manifest.displayName = m_modelInfo.value("institution", m_modelInfo.value("name", "unknown"));
-
-            // 算法库文件名
-            m_manifest.library = m_modelInfo.value("dynamic_link_lib_name", "");
-
-            // function 数组 → algorithms（仅在 plugin_info.txt 未设置时使用）
-            if (m_manifest.algorithms.empty() && m_modelInfo.contains("function")
-                && m_modelInfo["function"].is_array()) {
-                for (const auto& func : m_modelInfo["function"]) {
-                    m_manifest.algorithms.push_back(
-                        DeriveAlgorithmFromFunction(func.get<std::string>(), m_manifest.pluginId));
+            if (!useExisting) {
+                std::string parseErr;
+                if (!BuildManifestFromModelJson(m_modelInfo, &m_manifest, &parseErr)) {
+                    ERRLOG("[GenericDylibPlugin] Failed to parse model_info.json: %s", parseErr.c_str());
                 }
-            }
-            if (m_manifest.algorithms.empty()) {
-                m_manifest.algorithms.push_back(m_manifest.pluginId);
+                // 恢复 plugin_info.txt 中的值（如果存在且不同）
+                if (!m_manifest.pluginId.empty() && !infoText.empty()) {
+                    // plugin_info.txt 优先，已在上面通过 ParsePluginInfo 设置
+                }
+            } else {
+                // 仅补全 plugin_info.txt 中缺失的版本号/显示名
+                std::string version = m_modelInfo.value("version", "1.0");
+                if (!version.empty() && (version[0] == 'V' || version[0] == 'v')) {
+                    version = version.substr(1);
+                }
+                m_manifest.pluginVersion = version;
+                m_manifest.displayName = m_modelInfo.value("institution",
+                    m_modelInfo.value("name", "unknown"));
+                m_manifest.library = m_modelInfo.value("dynamic_link_lib_name", "");
             }
         } catch (const std::exception& e) {
             ERRLOG("[GenericDylibPlugin] JSON parse error: %s", e.what());

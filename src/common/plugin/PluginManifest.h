@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 namespace dcp {
 
 /**
@@ -79,6 +81,25 @@ bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manife
  * @return 成功时返回 true
  */
 bool BuildManifestFromModelJson(const std::string& modelInfoDir,
+                                PluginManifest* manifest,
+                                std::string* error);
+
+/**
+ * 从已解析的 model_info.json JSON 对象填充 PluginManifest 字段
+ *
+ * 与文件路径版本功能等价，但接受已解析的 nlohmann::json 对象，
+ * 避免调用方重复执行 JSON 解析和字段提取逻辑。
+ *
+ * 填充的字段：pluginId (via DerivePluginId), pluginVersion (去 V/v 前缀),
+ * displayName, algorithms, protocolVersion, defaultTimeoutMs, enabled,
+ * numThreads, maxResultSizeMb.
+ *
+ * @param j model_info.json 的 nlohmann::json 对象
+ * @param[out] manifest 被填充的 manifest（调用前先清空 algorithms）
+ * @param[out] error 失败时的错误信息
+ * @return true 成功
+ */
+bool BuildManifestFromModelJson(const nlohmann::json& j,
                                 PluginManifest* manifest,
                                 std::string* error);
 

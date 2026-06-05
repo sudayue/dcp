@@ -266,33 +266,11 @@ std::vector<PluginManifest> DiscoverPluginManifests(const std::string& pluginRoo
 
 // plugin.yaml 不存在时，从 model_info.json 推导全部 PluginManifest 字段。
 // GenericDylibPlugin 内部也会读 model_info.json 做同样的推导，两边一致。
-bool BuildManifestFromModelJson(const std::string& modelInfoDir,
+bool BuildManifestFromModelJson(const nlohmann::json& j,
                                 PluginManifest* manifest,
                                 std::string* error)
 {
     if (manifest == nullptr || error == nullptr) return false;
-
-    namespace fs = std::filesystem;
-    fs::path dir(modelInfoDir);
-    fs::path jsonPath = dir / "model_info.json";
-    if (!fs::exists(jsonPath)) {
-        *error = "model_info.json not found in " + modelInfoDir;
-        return false;
-    }
-
-    std::ifstream ifs(jsonPath.string());
-    if (!ifs.is_open()) {
-        *error = "failed to open model_info.json";
-        return false;
-    }
-
-    nlohmann::json j;
-    try {
-        ifs >> j;
-    } catch (const std::exception& e) {
-        *error = std::string("invalid model_info.json: ") + e.what();
-        return false;
-    }
 
     // 必填字段：name → pluginId（CamelCase → snake_case）
     std::string rawName = j.value("name", "");
@@ -321,16 +299,54 @@ bool BuildManifestFromModelJson(const std::string& modelInfoDir,
     if (manifest->algorithms.empty())
         manifest->algorithms.push_back(manifest->pluginId);
 
+    // 算法库文件名（GenericDylibPlugin 需要此字段）
+    manifest->library = j.value("dynamic_link_lib_name", "");
+
     // model_info.json 中不存在的字段使用默认值
     manifest->protocolVersion = kPluginProtocolVersion;
     manifest->defaultTimeoutMs = kDefaultPluginTimeoutMs;
     manifest->enabled = true;
-    manifest->pluginBaseDir = fs::weakly_canonical(dir).string();
     manifest->numThreads = 4;
     manifest->maxResultSizeMb = 0;
 
     manifest->algorithms = NormalizeAlgorithms(manifest->algorithms);
 
+    return true;
+}
+
+bool BuildManifestFromModelJson(const std::string& modelInfoDir,
+                                PluginManifest* manifest,
+                                std::string* error)
+{
+    if (manifest == nullptr || error == nullptr) return false;
+
+    namespace fs = std::filesystem;
+    fs::path dir(modelInfoDir);
+    fs::path jsonPath = dir / "model_info.json";
+    if (!fs::exists(jsonPath)) {
+        *error = "model_info.json not found in " + modelInfoDir;
+        return false;
+    }
+
+    std::ifstream ifs(jsonPath.string());
+    if (!ifs.is_open()) {
+        *error = "failed to open model_info.json";
+        return false;
+    }
+
+    nlohmann::json j;
+    try {
+        ifs >> j;
+    } catch (const std::exception& e) {
+        *error = std::string("invalid model_info.json: ") + e.what();
+        return false;
+    }
+
+    if (!BuildManifestFromModelJson(j, manifest, error)) {
+        return false;
+    }
+
+    manifest->pluginBaseDir = fs::weakly_canonical(dir).string();
     return true;
 }
 
