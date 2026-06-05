@@ -43,6 +43,10 @@ plugins/bellhop/prebuilt/
 # 外部算法插件（用户自行添加，不作为 DCP 仓库的一部分）
 plugins/Ram_linux_lib_ZHC/
 plugins/Ram_linux_lib_ZHC.zip
+plugins/ram_linux_lib/
+
+# 自动生成的 plugin.yaml（ExtractAndPreparePlugin 生成）
+plugins/demo_model/plugin.yaml
 
 # RPC data
 rpc_data/
