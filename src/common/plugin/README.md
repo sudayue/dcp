@@ -1,52 +1,53 @@
 # plugin — 插件运行时管理
 
-插件子系统负责在 Worker 进程中管理外部算法插件的生命周期：发现、加载、通信、容错与终止。
-同时提供进程内模式（`PluginRuntimeInProcess`）供单机部署使用。
+插件子系统负责管理外部算法插件的生命周期：发现、加载、通信、容错与终止。支持两种运行模式：
+
+- **进程内模式**（`PluginRuntimeDylib`）：dlopen 加载 .so，直接调用 `IPlugin` 接口，无 RPC 开销，供 Standalone 单机部署使用
+- **独立进程模式**（`PluginRuntimeManager`，位于 `worker/`）：`posix_spawn` 拉起子进程，通过 brpc 通信，供分布式部署使用
 
 ## 架构总览
 
 ```
                         ┌───────────────────────────────────────────────┐
-                        │              Worker 进程                       │
+                        │              进程（Worker / Standalone）        │
                         │                                               │
-  plugin.yaml ──▶ PluginManifest ──▶ PluginRuntimeManager               │
+  plugin.yaml ──▶ PluginManifest ──▶ PluginRuntime（抽象接口）           │
                         │                  │                             │
                         │    ┌─────────────┼──────────────┐              │
                         │    ▼             ▼              ▼              │
-                        │  RuntimeState  RuntimeState  RuntimeState      │
-                        │  (bellhop)     (future)     (future)          │
-                        │    │                                             │
-                        │    │ brpc Channel                               │
-                        │    ▼                                             │
-                        │  ┌─────────────────┐                           │
-                        │  │ 插件子进程        │                           │
-                        │  │ PluginRuntime    │                           │
-                        │  │ Service impl     │                           │
-                        │  └─────────────────┘                           │
+                        │  PluginRuntimeDylib          PluginRuntimeManager
+                        │  (进程内 dlopen)             (独立子进程 brpc)    │
+                        │    │                             │              │
+                        │    │ dlopen/dlsym                │ brpc Channel │
+                        │    ▼                             ▼              │
+                        │  ┌──────────────┐    ┌──────────────────┐      │
+                        │  │ IPlugin (.so) │    │ 插件子进程         │      │
+                        │  │              │    │ PluginRuntime    │      │
+                        │  │              │    │ Service impl     │      │
+                        │  └──────────────┘    └──────────────────┘      │
                         │                                               │
-                        │  PluginRuntimeInProcess ──▶ AlgorithmRegistry  │
-                        │  (进程内模式，无子进程)                          │
+                        │  回退路径（无 .so 时）：                         │
+                        │  PluginRuntimeDylib ──▶ AlgorithmRegistry       │
                         └───────────────────────────────────────────────┘
 ```
 
 ## 文件清单
 
-| 文件 | 行数 | 职责 |
-|------|------|------|
-| `PluginManifest.h` | 68 | 插件清单数据结构 + 发现/加载接口 + `NormalizeAlgorithms` 声明 |
-| `PluginManifest.cpp` | 154 | `plugin.yaml` 解析、校验、目录发现、algorithms 预规范化 |
-| `PluginConstants.h` | 48 | 插件子系统共享常量（协议版本 + 错误码） |
-| `PluginRuntime.h` | 60 | 插件运行时**抽象接口**（策略模式） |
-| `PluginRuntimeInProcess.h` | 89 | 进程内运行时声明 |
-| `PluginRuntimeInProcess.cpp` | 73 | 进程内运行时实现，直接调用 `AlgorithmRegistry` |
-| `PluginRuntimeManager.h` | 94 | 独立进程运行时声明（子进程 + brpc + 算法列表缓存） |
-| `PluginRuntimeManager.cpp` | 368 | 进程管理、Handshake、Execute、自动重启 |
-| `PluginProcessLauncher.h` | 62 | 进程拉起/终止/存活检测接口 |
-| `PluginProcessLauncher.cpp` | 192 | `posix_spawn` + `ReadFirstLine` 管道协议 + 优雅终止 |
-| `PluginServiceBase.h` | 45 | **NEW** 插件服务基类：内置 Handshake/HealthCheck，子类仅实现 Execute() |
-| `PluginServiceBase.cpp` | 40 | Handshake 校验协议版本、返回 manifest 元信息；HealthCheck 返回 ok |
-| `PluginMainHelper.h` | 100 | **NEW** `RunPluginMain<ServiceT>()` 模板 + `AllocateLoopbackPort` 等工具 |
-| `PluginMainHelper.cpp` | 50 | gflags DEFINE + `AllocateLoopbackPort`/`IsDynamicEndpoint` 实现 |
+| 文件 | 职责 |
+|------|------|
+| `PluginManifest.h/cpp` | 插件清单数据结构 + `plugin.yaml` 解析、校验、目录发现、algorithms 预规范化 |
+| `PluginConstants.h` | 插件子系统共享常量（协议版本 + 错误码） |
+| `PluginRuntime.h` | 插件运行时**抽象接口**（策略模式），定义 LoadPlugin / Execute / UnloadPlugin 等 |
+| `PluginRuntimeDylib.h/cpp` | dlopen 进程内运行时（位于 `common/plugin/runtime/`），加载 .so 调用 `IPlugin`，回退到 `AlgorithmRegistry` |
+| `PluginRuntimeManager.h/cpp` | 独立进程运行时（位于 `worker/`），子进程生命周期 + brpc 通信 + 自动重启 |
+| `PluginProcessLauncher.h/cpp` | 进程拉起/终止/存活检测（位于 `worker/`），`posix_spawn` + 管道协议 |
+| `PluginMainHelper.h/cpp` | 插件入口辅助：`RunPluginMain<T>()` 模板 + `AllocateLoopbackPort` 等工具 |
+| `IPlugin.h` | 插件接口定义（Model B 插件实现此接口，通过 `DCPCreatePlugin/DCPDestroyPlugin` 管理生命周期） |
+| `GenericDylibPlugin.h/cpp` | Model B 通用 wrapper，通过 `model_info.json` 零代码适配预编译 .so |
+| `PluginHostService.h/cpp` | Model B 出进程宿主（位于 `common/plugin/host/`），桥接 brpc RPC 到 `IPlugin` |
+| `PluginMetaStore.h/cpp` | ZIP 插件元数据存储，model_id → model_info.json，线程安全 |
+| `PluginWatcher.h/cpp` | 基于 inotify 的插件目录热加载监控，支持 ZIP 热添加/目录热删除 |
+| `PluginUtils.h/cpp` | ZIP 解压、plugin.yaml 自动生成、model_id 计算、算法名推导 |
 
 ## 核心类与关系
 
@@ -59,20 +60,20 @@ public:
     virtual void StopAll() = 0;
     virtual bool HasAlgorithm(const std::string& algorithm) const = 0;
     virtual std::vector<std::string> ListAlgorithms() const = 0;
-    virtual bool Execute(const std::string& algorithm,
-                         const std::string& requestId,
-                         const std::string& payloadJson,
-                         const std::string& outputDir,
-                         PluginExecutionResult* result) = 0;
+    virtual bool Execute(const PluginExecuteRequest* request,
+                         PluginExecuteResponse* response) = 0;
+    virtual bool LoadPlugin(const std::string& pluginDir, PluginInfo* info = nullptr) = 0;
+    virtual bool UnloadPlugin(const std::string& pluginId) = 0;
+    virtual std::vector<PluginInfo> ListLoadedPlugins() const = 0;
 };
 ```
 
 两个实现：
 
-| 实现 | 场景 | 通信方式 | 进程隔离 |
-|------|------|----------|----------|
-| `PluginRuntimeManager` | 分布式/生产部署 | brpc RPC | ✅ 独立子进程 |
-| `PluginRuntimeInProcess` | 单机/开发测试 | 函数调用 | ❌ 同进程 |
+| 实现 | 位置 | 场景 | 通信方式 | 进程隔离 |
+|------|------|------|----------|----------|
+| `PluginRuntimeManager` | `worker/` | 分布式/生产部署 | brpc RPC | ✅ 独立子进程 |
+| `PluginRuntimeDylib` | `common/plugin/runtime/` | 单机/开发测试 | dlopen/dlsym → `IPlugin`，回退 `AlgorithmRegistry` | ❌ 同进程 |
 
 调用方（Worker/Standalone）通过 `PluginRuntime*` 指针操作，运行时切换实现。
 
@@ -81,32 +82,52 @@ public:
 `PluginManifest` 结构体与 `plugin.yaml` 字段一一对应：
 
 ```yaml
-plugin_id: bellhop          # → manifest.pluginId
-plugin_version: "2.0.0"     # → manifest.pluginVersion
-protocol_version: 2         # → manifest.protocolVersion
-display_name: Bellhop Plugin # → manifest.displayName
-entry: bin/dcp_plugin_bellhop  # → manifest.entry → manifest.entryPath（绝对路径）
-algorithms:                  # → manifest.algorithms
+plugin_id: bellhop              # → manifest.pluginId
+plugin_version: "2.0.0"         # → manifest.pluginVersion
+protocol_version: 2             # → manifest.protocolVersion
+display_name: Bellhop Plugin    # → manifest.displayName
+entry: bin/dcp_plugin_bellhop   # → manifest.entry（Model A 可执行文件）
+library: lib/libplugin.so       # → manifest.library（Model B .so 文件，与 entry 二选一）
+algorithms:                     # → manifest.algorithms
   - bellhop-tl
-default_timeout_ms: 120000  # → manifest.defaultTimeoutMs
-enabled: true               # → manifest.enabled
+default_timeout_ms: 120000      # → manifest.defaultTimeoutMs
+enabled: true                   # → manifest.enabled
+calc_function_name: SolveDemo   # → manifest.calcFunctionName（Model B 入口函数名）
 ```
 
 **运行时填充字段**（非 YAML 来源）：
 - `packageDir`：规范化后的插件包根目录绝对路径
 - `entryPath`：entry 解析后的绝对路径，供 `posix_spawn` 使用
-- `algorithms`：加载后自动执行 `NormalizeAlgorithms`（去空、排序、去重），保证 Handshake 对比时无需重复排序
+- `libraryPath`：library 解析后的绝对路径，供 dlopen 使用
+- `algorithms`：加载后自动执行 `NormalizeAlgorithms`（去空、排序、去重）
 
-### PluginRuntimeManager（进程管理器）
+### PluginRuntimeDylib（进程内运行时）
 
-内部数据结构：
+扫描插件目录中的 `plugin.yaml`，对含 `library` 字段的包 dlopen 其 .so 文件，通过 `DCPCreatePlugin/DCPDestroyPlugin` 管理 `IPlugin` 生命周期。无 dlopen 插件时回退到 `AlgorithmRegistry`（向后兼容静态注册模式）。
+
+```
+PluginRuntimeDylib
+  ├── m_mutex                ← 保护以下容器
+  ├── m_plugins[]            ← LoadedPlugin 列表
+  ├── m_algorithmIndex{}     ← algorithm → LoadedPlugin 映射
+  ├── m_cachedAlgorithmList  ← 算法名缓存
+  │
+  └── LoadedPlugin（每个插件一个）
+        ├── manifest         ← PluginManifest
+        ├── dlHandle         ← dlopen 句柄
+        └── plugin           ← std::unique_ptr<IPlugin, DestroyPluginFunc>
+```
+
+### PluginRuntimeManager（进程管理器，位于 `worker/`）
+
+管理 Model A 独立子进程和 Model B PluginHost 进程：
 
 ```
 PluginRuntimeManager
   ├── m_managerMutex          ← 保护全局索引
   ├── m_runtimes[]            ← RuntimeState 列表
   ├── m_algorithmIndex{}      ← algorithm → RuntimeState 映射
-  ├── m_cachedAlgorithmList   ← 缓存的算法名列表（LoadFromDirectory/StopAll 时更新）
+  ├── m_cachedAlgorithmList   ← 缓存的算法名列表
   │
   └── RuntimeState（每个插件一个）
         ├── manifest          ← PluginManifest
@@ -119,7 +140,7 @@ PluginRuntimeManager
         └── cv                ← 重启/停止等待条件变量
 ```
 
-### PluginProcessLauncher（进程辅助）
+### PluginProcessLauncher（进程辅助，位于 `worker/`）
 
 纯工具类，全部静态方法，无状态：
 
@@ -129,28 +150,12 @@ PluginRuntimeManager
 | `Terminate()` | SIGTERM → 轮询 waitpid → SIGKILL |
 | `IsAlive()` | `waitpid(WNOHANG)` 检测存活，可回收僵尸进程 |
 
-### PluginServiceBase（服务基类） — NEW
+### PluginMainHelper（进程入口辅助）
 
-重构后新增。为插件服务提供 **Handshake / HealthCheck 的通用实现**，子类仅需重写 `Execute()`。
-
-```
-PluginRuntimeService（proto 生成的虚基类）
-  └── PluginServiceBase          ← 内置 Handshake + HealthCheck
-        └── BellhopPluginServiceImpl  ← 仅实现 Execute()
-```
-
-- 构造函数接受 `const PluginManifest&`，内部保存副本
-- `Handshake()`：校验 `protocol_version`，返回 manifest 中的 `plugin_id` / `plugin_version` / `algorithms`
-- `HealthCheck()`：直接返回 `kPluginErrorOk`
-- 错误码统一使用 `PluginConstants.h` 常量
-- `GetManifest()` 可由子类调用获取 manifest 信息
-
-### PluginMainHelper（进程入口辅助） — NEW
-
-重构后新增。将插件进程 `main()` 的 ~140 行样板封装为模板函数 `RunPluginMain<ServiceT>()`。
+将插件进程 `main()` 的样板封装为模板函数 `RunPluginMain<ServiceT>()`。
 
 同时提供公共工具：
-- `AllocateLoopbackPort()` — 分配空闲回环端口（原在 BellhopPluginMain 和 3 个测试文件中各一份）
+- `AllocateLoopbackPort()` — 分配空闲回环端口
 - `IsDynamicEndpoint()` — 判断是否为 `localhost:0` 等动态端口标记
 
 `RunPluginMain` 流程：
@@ -165,186 +170,22 @@ gflags::ParseCommandLineFlags
   → server.RunUntilAskedToQuit()
 ```
 
-## 详细流程
+### IPlugin / GenericDylibPlugin / PluginHostService
 
-### 1. 插件发现与加载
-
-```
-LoadFromDirectory(pluginRootDir)
-  │
-  ├─ StopAll()                          ← 先清理已有运行时
-  │
-  ├─ DiscoverPluginManifests(rootDir)   ← 扫描目录
-  │    │
-  │    ├─ 布局1: rootDir/plugin.yaml    ← 根目录即包
-  │    └─ 布局2: rootDir/*/plugin.yaml  ← 子目录即包
-  │    │
-  │    ├─ LoadPluginManifest()          ← 逐包解析
-  │    │    ├─ ParseManifest()          ← YAML 字段校验
-  │    │    ├─ NormalizeAlgorithms()    ← 预规范化 algorithms（去空、排序、去重）
-  │    │    ├─ 解析 entryPath 绝对路径
-  │    │    └─ 校验 entry 文件存在
-  │    │
-  │    └─ 过滤 enabled=false 的包
-  │
-  ├─ 逐插件 StartRuntimeLocked()
-  │    ├─ PluginProcessLauncher::Launch()  ← 拉起子进程（含 --manifest_path）
-  │    ├─ BuildClient()                    ← 创建 brpc Channel + Stub
-  │    └─ Handshake()                      ← 握手校验
-  │
-  ├─ 算法去重检查                           ← 全局唯一
-  │    └─ 冲突则 StopRuntimeLocked() 并跳过
-  │
-  └─ 写入 m_runtimes + m_algorithmIndex + m_cachedAlgorithmList
-```
-
-### 2. 插件进程启动（Launch 协议）
+Model B 插件体系的三层结构：
 
 ```
-父进程 (Worker)                          子进程 (Plugin)
-     │                                       │
-     ├─ pipe(pipefd)                         │
-     ├─ posix_spawn(entry,                   │
-     │    --listen_endpoint=localhost:0,     │
-     │    --startup_notify_fd=writeFd,       │
-     │    --manifest_path=packageDir) ──▶     │
-     │                                       ├─ gflags 解析参数
-     │                                       ├─ 从 plugin.yaml 读取 manifest
-     │                                       ├─ AllocateLoopbackPort()
-     │                                       ├─ brpc::Server.Start()
-     │                                       ├─ write(writeFd, "127.0.0.1:port\n")
-     │  ◀── poll(readFd) ──────────────────┤
-     ├─ ReadFirstLine() → endpoint          │
-     │                                       ├─ close(writeFd)
-     ├─ close(readFd)                       │
-     │                                       └─ RunUntilAskedToQuit()
-     └─ 返回 {pid, endpoint}
+IPlugin (接口)
+  └── GenericDylibPlugin (通用 wrapper，通过 model_info.json 零代码适配)
+        └── *.so (预编译算法库)
+        
+PluginRuntimeService (proto 生成的虚基类)
+  └── PluginHostService (出进程宿主，桥接 brpc RPC → IPlugin)
 ```
 
-关键约束：
-- `--listen_endpoint=localhost:0` 表示让插件自行分配端口
-- `--startup_notify_fd=<fd>` 为管道写端，插件就绪后写入实际监听地址
-- `--manifest_path=<packageDir>` 传递插件包根目录，插件进程自行读取 `plugin.yaml` 获取 Handshake 数据
-- 父进程通过 `poll()` 带超时等待，`ReadFirstLine()` 严格只读首行（遇换行即停止）
-- 超时则 `Terminate` 子进程
-
-### 3. Handshake 握手
-
-```
-Handshake(runtime, client)
-  │
-  ├─ 循环轮询（直到超时 kPluginHandshakeTimeoutMs=3000ms）
-  │    ├─ RPC: Handshake(protocol_version=2)
-  │    │
-  │    ├─ 成功时校验：
-  │    │    ├─ protocol_version == manifest.protocolVersion
-  │    │    ├─ plugin_id == manifest.pluginId
-  │    │    ├─ plugin_version == manifest.pluginVersion
-  │    │    └─ algorithms 集合 == manifest.algorithms（排序后比较）
-  │    │
-  │    └─ 失败/未就绪 → sleep(100ms) → 重试
-  │
-  └─ 超时 → 返回 false
-```
-
-三方一致性保证（整改后变为**双方自动对齐**）：
-1. **plugin.yaml**：唯一事实来源（Single Source of Truth）
-2. **HandshakeResponse**：插件进程从 `--manifest_path` 指向的 `plugin.yaml` 自读取，不再硬编码
-3. **PluginRuntimeManager**：校验 yaml 声明值与 Handshake 返回值一致，不一致则拒绝加载
-
-Worker 侧从 `plugin.yaml` 解析 manifest；插件进程也从同一个 `plugin.yaml` 读取 Handshake 数据。
-两者读取同一文件，消除了三处分别硬编码导致的不一致风险。
-
-### 4. Execute 执行
-
-```
-Execute(algorithm, requestId, payloadJson, outputDir, result)
-  │
-  ├─ m_algorithmIndex 查找 runtime
-  ├─ EnsureRuntimeHealthy(runtime)
-  │    ├─ 检查 restarting → 等待 cv
-  │    ├─ 检查 stopping → 返回 false
-  │    ├─ 检查 client 有效性 + IsAlive(pid) → 健康
-  │    └─ 不健康 → RestartRuntime()
-  │
-  ├─ 首次 Invoke (brpc Execute RPC)
-  │    ├─ 成功 → 返回
-  │    └─ 失败 ↓
-  │
-  ├─ RestartRuntime()  ← 自动重启
-  │    ├─ 等待 restarting 标志清除
-  │    ├─ 设置 restarting = true
-  │    ├─ StopRuntimeLocked()
-  │    ├─ sleep(100ms)
-  │    ├─ StartRuntimeLocked() ← 重新 Launch + Handshake
-  │    ├─ restarting = false
-  │    └─ cv.notify_all()
-  │
-  └─ 二次 Invoke (使用新 client 重试)
-       ├─ 成功 → 返回
-       └─ 失败 → 返回传输错误
-```
-
-### 5. 进程终止
-
-```
-Terminate(pid)
-  │
-  ├─ kill(pid, SIGTERM)
-  ├─ 循环 20 次（每次 50ms）：
-  │    └─ waitpid(WNOHANG) → 已退出则返回
-  │
-  └─ kill(pid, SIGKILL)   ← 优雅终止超时，强制杀死
-     └─ waitpid(0)         ← 阻塞回收
-```
-
-### 6. 进程内模式执行
-
-```
-PluginRuntimeInProcess::Execute(algorithm, ..., result)
-  │
-  ├─ AlgorithmRegistry::GetAlgorithm(algorithm)
-  │    └─ 找不到 → result.code = kPluginErrorUnknownAlgorithm, return false
-  │
-  ├─ info->execute(payloadJson, outputDir, &outputPath, &outputFilename)
-  │    └─ 返回非零 → result.code = kPluginErrorBusinessError, return false
-  │
-  └─ 填充 result:
-       ├─ code = 0
-       ├─ resultType = PLUGIN_RESULT_TYPE_FILE_REF
-       ├─ resultPath = outputPath
-       └─ resultFilename = outputFilename
-```
-
-## 并发模型
-
-### 双层锁设计
-
-```
-┌─────────────────────────────────────────────────┐
-│  m_managerMutex（全局锁）                         │
-│  保护：m_runtimes, m_algorithmIndex,             │
-│        m_cachedAlgorithmList, m_stopping         │
-│  操作：HasAlgorithm, ListAlgorithms,              │
-│        LoadFromDirectory, StopAll, Execute入口    │
-├─────────────────────────────────────────────────┤
-│  runtime->mutex（单插件锁）                        │
-│  保护：pid, client, restarting, stopping,         │
-│        generation                                 │
-│  操作：StartRuntimeLocked, StopRuntimeLocked,     │
-│        EnsureRuntimeHealthy, RestartRuntime       │
-└─────────────────────────────────────────────────┘
-```
-
-### 竞态保护场景
-
-| 场景 | 保护机制 |
-|------|----------|
-| Execute 期间插件崩溃 | `EnsureRuntimeHealthy` 检测 + `RestartRuntime` |
-| 多线程同时 Execute 同一插件 | `runtime->mutex` 保护 client 替换 |
-| 重启期间新 Execute 到来 | `restarting` 标志 + `cv.wait()` |
-| StopAll 期间正在重启 | `stopping` 标志阻止重启，`cv.wait()` 等待重启完成 |
-| LoadFromDirectory 与并发 Execute | `LoadFromDirectory` 先 `StopAll`，再整体替换 `m_runtimes` |
+- **`IPlugin`**：定义 `Execute()` 接口，Model B 插件通过 `DCPCreatePlugin/DCPDestroyPlugin` 工厂函数暴露
+- **`GenericDylibPlugin`**：读取 `model_info.json`，将预编译 .so 的 C 函数包装为 `IPlugin` 接口
+- **`PluginHostService`**：作为独立进程运行，dlopen .so 并桥接 brpc `PluginRuntimeService` RPC 到 `IPlugin::Execute()`
 
 ## 协议定义（plugin_runtime.proto）
 
@@ -375,40 +216,25 @@ service PluginRuntimeService {
 
 ## 错误码
 
-所有错误码常量集中定义于 `PluginConstants.h`，Worker 侧与插件侧统一使用：
+所有错误码常量集中定义于 `PluginConstants.h`：
 
 | 常量 | 码 | 来源 | 含义 |
 |------|-----|------|------|
 | `kPluginErrorOk` | 0 | 双方 | 成功 |
 | `kPluginErrorProtocolMismatch` | 4001 | 插件 | Handshake 协议版本不匹配 |
-| `kPluginErrorUnknownAlgorithm` | 4004 | 插件/InProcess/Manager | 未知算法 / 算法未注册 |
+| `kPluginErrorUnknownAlgorithm` | 4004 | 插件/Runtime | 未知算法 / 算法未注册 |
 | `kPluginErrorMissingParam` | 4005 | 插件 | 缺少必要参数（如 output_dir） |
-| `kPluginErrorBusinessError` | 2001 | 插件/InProcess | 算法执行业务错误 |
+| `kPluginErrorBusinessError` | 2001 | 插件/Runtime | 算法执行业务错误 |
 | `kPluginErrorTransportError` | 7001 | Manager | 传输层错误（brpc 失败 / 进程不可用） |
-
-## 配置常量
-
-协议版本与错误码定义于 `PluginConstants.h`，超时常量定义于 `PluginRuntimeManager.cpp` 局部：
-
-| 常量 | 值 | 定义位置 | 用途 |
-|------|-----|----------|------|
-| `kPluginProtocolVersion` | 2 | `PluginConstants.h` | Worker 与插件的协议版本，变更需双方同步 |
-| `kPluginHandshakeTimeoutMs` | 3000 | `PluginRuntimeManager.cpp` | Handshake 轮询超时 |
-| `kPluginConnectTimeoutMs` | 500 | `PluginRuntimeManager.cpp` | brpc Channel 连接超时 |
-| `kPluginRpcTimeoutMs` | 1000 | `PluginRuntimeManager.cpp` | brpc RPC 默认超时 |
-| `kPluginRestartWaitMs` | 100 | `PluginRuntimeManager.cpp` | 重启前等待间隔 |
-| `defaultTimeoutMs` | 30000（默认）/ 120000（bellhop） | `plugin.yaml` | Execute 请求超时 |
 
 ## 插件开发指南
 
-### 新增插件的简化步骤（使用框架基类）
+### Model A（独立进程插件）
 
-1. **创建插件目录**：`plugins/<name>/`
-2. **编写 `plugin.yaml`**：声明 `plugin_id`、`entry`、`algorithms` 等
-3. **继承 `PluginServiceBase` 实现 Execute()**：
-   - Handshake / HealthCheck 由基类提供，无需手写
-   - Execute() 中校验参数 → 执行算法 → 构造 AlgorithmResult
-4. **编写 Main 入口**（5 行）：
+1. 创建插件目录：`plugins/<name>/`
+2. 编写 `plugin.yaml`：声明 `plugin_id`、`entry`、`algorithms` 等
+3. 实现 `PluginRuntimeService` 的 Handshake / Execute / HealthCheck（或使用 `PluginMainHelper` 简化）
+4. 编写 Main 入口（使用 `PluginMainHelper`）：
    ```cpp
    #include "MyPluginService.h"
    #include "plugin/PluginMainHelper.h"
@@ -416,81 +242,46 @@ service PluginRuntimeService {
        return dcp::RunPluginMain<dcp::MyPluginServiceImpl>(argc, argv);
    }
    ```
-   `RunPluginMain` 自动完成 gflags 解析、manifest 加载、brpc 注册、动态端口、通知父进程。
-5. **配置 CMake**：链接 `dcp_common`，输出到 `plugins/<name>/bin/`
+5. 配置 CMake：链接 `dcp_common`，输出到 `plugins/<name>/bin/`
 
-完整示例见 Bellhop：[plugins/bellhop/README.md](../../../plugins/bellhop/README.md)，
-开发者指南见 [docs/developer-guide.md](../../../docs/developer-guide.md) §3。
+### Model B（.so 动态库插件）
+
+1. 准备预编译 .so 文件（包含算法入口函数，如 `SolveDemoModel`）
+2. 编写 `model_info.json` 描述算法元数据
+3. 通过 `GenericDylibPlugin` + `libdcp_generic_plugin.so` 零代码适配
+4. 打包为 ZIP，放入 `plugin_zips/` 目录自动加载，或通过 HTTP API 手动加载
+
+完整示例见 Bellhop（[plugins/bellhop/README.md](../../../plugins/bellhop/README.md)），开发者指南见 [docs/developer-guide.md](../../../docs/developer-guide.md)。
 
 ### plugin.yaml 完整字段
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `plugin_id` | string | ✓ | 全局唯一标识，须与 Handshake 返回一致 |
-| `plugin_version` | string | ✓ | 版本号，须与 Handshake 返回一致 |
-| `protocol_version` | int | ✓ | 协议版本（当前为 2），须与 Worker 侧 `kPluginProtocolVersion` 一致 |
+| `plugin_id` | string | ✓ | 全局唯一标识 |
+| `plugin_version` | string | ✓ | 版本号 |
+| `protocol_version` | int | ✓ | 协议版本（当前为 2） |
 | `display_name` | string | ✓ | 展示用名称 |
 | `entry` | string | | 可执行文件相对路径（Model A 使用） |
 | `library` | string | | 动态库文件相对路径（Model B 使用，与 `entry` 二选一） |
 | `algorithms` | string[] | ✓ | 提供的算法名列表，全局不可重复 |
 | `default_timeout_ms` | int | | Execute 默认超时（毫秒），默认 30000 |
-| `num_threads` | int | | 默认计算线程数，入参未指定时使用，默认 1 |
-| `max_result_size_mb` | int | | 结果大小上限（MB），超过则拒绝返回，0 表示不限制，默认 32 |
+| `num_threads` | int | | 默认计算线程数，默认 1 |
+| `max_result_size_mb` | int | | 结果大小上限（MB），0 表示不限制，默认 32 |
 | `enabled` | bool | | 是否加载（可选，默认 true） |
+| `calc_function_name` | string | | Model B 入口函数名（由 `PluginManifest` 从 `model_info.json` 自动填充） |
 
-## 依赖关系
+## 并发模型（PluginRuntimeManager）
+
+### 双层锁设计
 
 ```
-PluginConstants          → （无外部依赖，纯常量头文件）
-PluginManifest           → yaml-cpp, std::filesystem, <algorithm>
-PluginProcessLauncher    → POSIX (posix_spawn, pipe, poll, waitpid, signal)
-PluginRuntimeManager     → brpc (Channel, Controller, Stub), PluginConstants, PluginProcessLauncher, PluginManifest
-PluginRuntimeInProcess   → PluginConstants, AlgorithmRegistry
-PluginRuntime (接口)     → plugin_runtime.pb.h (PluginResultType)
+┌─────────────────────────────────────────────────┐
+│  m_managerMutex（全局锁）                         │
+│  保护：m_runtimes, m_algorithmIndex,             │
+│        m_cachedAlgorithmList, m_stopping         │
+├─────────────────────────────────────────────────┤
+│  runtime->mutex（单插件锁）                        │
+│  保护：pid, client, restarting, stopping,         │
+│        generation                                 │
+└─────────────────────────────────────────────────┘
 ```
-
-CMake 目标：编译为 `dcp_common` 静态库的一部分，依赖 `dcp::brpc`、`dcp::yaml_cpp`、`protobuf::libprotobuf`。
-
-## 整改记录
-
-以下记录了已完成的代码整改项，每项对应一个已识别的问题：
-
-### 整改1: 统一错误码常量（消除 PluginExecutionResult 映射不一致）
-
-**问题**：`PluginRuntimeInProcess` 用 `4004` 表示未知算法，`PluginRuntimeManager` 用 `404`；执行失败码散落为魔数。
-
-**方案**：新建 `PluginConstants.h`，集中定义所有错误码常量（`kPluginErrorOk`、`kPluginErrorUnknownAlgorithm`、`kPluginErrorBusinessError`、`kPluginErrorTransportError` 等），`PluginRuntimeManager.cpp` 与 `PluginRuntimeInProcess.cpp` 统一引用，消除魔数。原来 Manager 的 `404` 统一为 `kPluginErrorUnknownAlgorithm = 4004`，与插件侧 proto 响应一致。
-
-**涉及文件**：`PluginConstants.h`（新建）、`PluginRuntimeManager.cpp`、`PluginRuntimeInProcess.cpp`
-
-### 整改2: 插件端从 plugin.yaml 自读取（消除 Handshake 硬编码散落三处）
-
-**问题**：`plugin_id`、`plugin_version`、`algorithms` 在 `plugin.yaml`、`BellhopPluginService.cpp`、`PluginRuntimeManager.cpp` 三处独立维护，变更时需手动同步三方。
-
-**方案**：`Launch()` 新增 `--manifest_path=<packageDir>` 参数传递给插件子进程；插件进程启动时自行读取 `plugin.yaml`，Handshake 返回值来源于 yaml 解析结果而非硬编码。plugin.yaml 成为唯一事实来源（Single Source of Truth），Worker 侧与插件侧读取同一文件，消除不一致风险。
-
-**涉及文件**：`PluginProcessLauncher.h`、`PluginProcessLauncher.cpp`、`PluginRuntimeManager.cpp`、`BellhopPluginService.h`、`BellhopPluginService.cpp`、`BellhopPluginMain.cpp`、`plugins/bellhop/CMakeLists.txt`
-
-### 整改3: 预规范化 algorithms（消除 NormalizeAlgorithms 重复排序）
-
-**问题**：`ValidateHandshakeAlgorithms` 每次调用都对 manifest 和 handshake 的 algorithms 做排序+去重，但 manifest 侧的算法列表在加载后不变。
-
-**方案**：将 `NormalizeAlgorithms` 函数从 `PluginRuntimeManager.cpp` 局部移到 `PluginManifest.h/cpp` 作为公开工具函数；`LoadPluginManifest` 解析成功后自动对 `algorithms` 执行一次规范化。`ValidateHandshakeAlgorithms` 中 manifest 侧直接使用已预规范化的 `runtime->manifest.algorithms`，仅对 handshake response 侧做规范化。
-
-**涉及文件**：`PluginManifest.h`、`PluginManifest.cpp`、`PluginRuntimeManager.cpp`
-
-### 整改4: ReadPipeLine 改为 ReadFirstLine（严格只读第一行）
-
-**问题**：`ReadPipeLine` 会读完整个管道内容再 trim，子进程意外写入多行时会包含多余数据。管道协议约定子进程仅写入一行 endpoint。
-
-**方案**：将 `ReadPipeLine(int fd)` 替换为 `ReadFirstLine(int fd)`，逐字节读取，遇到 `\n` 即停止，忽略后续数据。更严格匹配管道协议，防止意外多行输出干扰解析。
-
-**涉及文件**：`PluginProcessLauncher.cpp`
-
-### 整改5: 缓存算法列表（消除 ListAlgorithms 拷贝开销）
-
-**问题**：`ListAlgorithms()` 每次调用都 lock + 遍历整个 `m_algorithmIndex` map 拷贝到 vector，频繁调用有开销。
-
-**方案**：`PluginRuntimeManager` 新增 `m_cachedAlgorithmList` 成员，在 `LoadFromDirectory` 写入 `m_algorithmIndex` 后同步构建，在 `StopAll` 时清空。`ListAlgorithms()` 直接返回缓存副本。
-
-**涉及文件**：`PluginRuntimeManager.h`、`PluginRuntimeManager.cpp`

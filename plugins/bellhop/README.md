@@ -22,7 +22,7 @@ plugins/bellhop/
 
 | 库 | 说明 |
 |----|------|
-| `dcp_common` | 提供 `PluginServiceBase`、`PluginMainHelper`、`PluginConstants` 等框架能力 |
+| `dcp_common` | 提供 `IPlugin`、`PluginManifest`、`PluginConstants` 等框架能力 |
 | `bellhop_core` | 算法核心库（`bhc_interface` / `ThreadPool`），源码在 `bellhop-ly-main/` |
 
 ## 设计要点
@@ -40,14 +40,15 @@ int RunBellhopCompute(const std::string& payloadJson,
 
 返回 0 成功，负值错误码（-2 到 -9）。
 
-### 2. 插件服务 (`BellhopPluginService`)
+### 2. 插件实现 (`BellhopPlugin`)
 
-继承 `PluginServiceBase`，仅重写 `Execute()`：
-- Handshake/HealthCheck 由基类提供
-- Execute 中校验算法名 → 调 `RunBellhopCompute` → 构造 `AlgorithmResult`（FILE_REF）
-- 错误码使用 `PluginConstants.h` 常量
+继承 `IPlugin`，实现 `Execute()`、`Initialize()`、`IsHealthy()`：
+- `Initialize()` 中创建 `ThreadPool` 实例
+- `Execute()` 中校验算法名 → 调 `RunBellhopCompute` → 构造 `ExecutionResult`
+- `IsHealthy()` 返回健康状态
+- 通过 `DCPCreatePlugin/DCPDestroyPlugin` 工厂函数暴露给框架
 
-### 3. 进程入口 (`BellhopPluginMain`)
+### 3. 进程入口（Model A / 独立进程模式）
 
 ```cpp
 int main(int argc, char* argv[]) {
@@ -57,13 +58,11 @@ int main(int argc, char* argv[]) {
 
 `RunPluginMain` 封装：gflags 解析 → `plugin.yaml` 加载 → 构造 Service → 注册 brpc → 动态端口 → 通知父进程 → 阻塞服务。
 
-### 4. 单机模式注册 (`BellhopAlgorithm`)
+### 4. 双模式支持
 
-```cpp
-static AlgorithmRegistrar g_bellhopRegistrar("bellhop-tl", MakeBellhopInfo());
-```
-
-编译进 `dcp_algorithm_registrations`，供 Standalone 模式链接。
+- **Model A（独立进程）**：编译为 `dcp_bellhop_plugin`（动态库），由 `PluginHost` 或 Worker 通过 RPC 调用
+- **Model B（dlopen）**：实现 `IPlugin` 接口，通过 `DCPCreatePlugin/DCPDestroyPlugin` 暴露，供 `PluginRuntimeDylib` dlopen 加载
+- **静态注册（向后兼容）**：`BellhopPlugin` 构造时传入 `PluginManifest`，算法名由 `plugin.yaml` 的 `algorithms` 字段决定
 
 ## 构建
 

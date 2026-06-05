@@ -2,7 +2,7 @@
 
 本文档面向**从源码定位职责**：`src/master`、`src/worker`、`src/common` 与 Proto 的对应关系及调用链。系统级架构见 [architecture.md](architecture.md)。
 
-**范围**：不包含 `src/algorithm/` 下的外部算法树；算法以**独立插件进程**形式接入，见 `plugins/` 与架构文档。
+**范围**：不包含 `plugins/` 下的外部算法源码；算法以**插件包**形式接入（独立进程或 .so 动态库），见 `plugins/` 与架构文档。
 
 ## 模块划分与依赖方向
 
@@ -33,22 +33,38 @@
 | `JobDispatcher` | `master/service/JobDispatcher.h` | 作业分发调度，通过 Executor 抽象执行 |
 | `WorkerRegistry` | `master/service/WorkerRegistry.h` | 基于文件的 Worker 注册表，维护 `workers.list`，算法映射在内存中维护 |
 | `DispatchChannelManager` | `master/service/DispatchChannelManager.h` | 管理到 Worker 的 brpc Channel，基于 `workers.list` 命名服务 |
+| `MasterTypes` | `master/service/MasterTypes.h` | Master 共享类型：`RunMode` 枚举（kStandalone / kDistributed） |
+| `Metrics` | `master/Metrics.h` | 核心业务指标（bvar）：作业提交/成功/失败计数、延迟、Worker 数目 |
+| `StandaloneApp` | `standalone/StandaloneApp.h` | Standalone 进程装配：组合 `MasterServiceImpl` + `WorkerComponent` + `PluginRuntimeDylib` |
+| `ModelRegistry` | `standalone/ModelRegistry.h` | Worker 侧模型路由表：model_id → port 映射，线程安全 |
+| `PluginRegService` | `standalone/PluginRegService.h` | Worker 侧插件注册服务：接收插件容器的 `RegisterModel` RPC |
+| `WorkerComponent` | `standalone/WorkerComponent.h` | 整合模型路由 + 插件注册 + 执行调度的 Worker 组件 |
+| `WorkerComponentExecutor` | `standalone/WorkerComponentExecutor.h` | 基于 `WorkerComponent` 的 `JobExecutor` 实现 |
 | `RpcJobExecutor` | `common/executor/RpcJobExecutor.h` | 分布式模式执行器，通过 brpc 调用 Worker |
-| `LocalJobExecutor` | `common/executor/LocalJobExecutor.h` | 单机模式执行器，通过 `AlgorithmRegistry` 执行 |
+| `LocalJobExecutor` | `common/executor/LocalJobExecutor.h` | 单机模式执行器，通过 `PluginRuntime` 执行 |
+| `JobExecutor` | `common/executor/JobExecutor.h` | 作业执行器抽象接口，统一 RPC 与本地执行 |
+| `PluginRuntime` | `common/plugin/PluginRuntime.h` | Worker 与插件运行时交互的抽象接口，定义 LoadPlugin / Execute / UnloadPlugin |
+| `PluginRuntimeDylib` | `common/plugin/runtime/PluginRuntimeDylib.h` | `PluginRuntime` 的 dlopen 实现，进程内加载 .so，无 RPC 开销（Standalone 模式） |
+| `PluginHostService` | `common/plugin/host/PluginHostService.h` | Model B 出进程宿主：桥接 brpc `PluginRuntimeService` RPC 到 `IPlugin` |
+| `GenericDylibPlugin` | `common/plugin/GenericDylibPlugin.h` | Model B 通用 wrapper，通过 `model_info.json` 零代码适配预编译 .so |
+| `IPlugin` | `common/plugin/IPlugin.h` | 插件接口定义 |
+| `ConfigLoader` | `common/config/ConfigLoader.h` | YAML 配置加载器 |
+| `PluginMetaStore` | `common/plugin/PluginMetaStore.h` | ZIP 插件元数据存储（model_id → model_info.json），线程安全 |
+| `PluginUtils` | `common/plugin/PluginUtils.h` | 插件工具函数：ZIP 解压、plugin.yaml 自动生成、model_id 计算、算法名推导 |
+| `PluginWatcher` | `common/plugin/PluginWatcher.h` | 基于 inotify 的插件目录热加载监控，支持 .zip 热添加和目录热删除 |
 | `WorkerApp` | `worker/WorkerApp.h` | Worker 装配：加载插件目录、注册 Master、启动 `WorkerServiceImpl` |
 | `WorkerSchedulerClient` | `worker/runtime/WorkerSchedulerClient.h` | 向 Master 发起注册/注销 RPC |
 | `WorkerServiceImpl` | `worker/service/WorkerServiceImpl.h` | 接收 Master 的 `ExecuteJob`，转发给 `PluginRuntimeManager` |
-| `PluginServiceBase` | `common/plugin/PluginServiceBase.h` | **插件服务基类**：内置 Handshake/HealthCheck，子类仅实现 Execute() |
-| `PluginMainHelper` | `common/plugin/PluginMainHelper.h` | **插件入口辅助**：`RunPluginMain<T>()` 封装 manifest 加载→brpc 注册→动态端口→通知父进程 |
-| `PluginRuntimeManager` | `common/plugin/PluginRuntimeManager.h` | 插件进程生命周期、按 algorithm 路由 Execute、重试与健康恢复 |
-| `PluginManifest` | `common/plugin/PluginManifest.h` | 解析 `plugin.yaml` |
-| `PluginProcessLauncher` | `common/plugin/PluginProcessLauncher.h` | `posix_spawn` 拉起插件进程 |
+| `PluginRuntimeManager` | `worker/PluginRuntimeManager.h` | 插件进程生命周期、按 algorithm 路由 Execute、重试与健康恢复 |
+| `PluginProcessLauncher` | `worker/PluginProcessLauncher.h` | `posix_spawn` 拉起 Model A 插件进程 |
 | `AlgorithmRegistry` | `common/algorithm/AlgorithmRegistry.h` | Standalone 模式静态算法注册表 |
 | `JobModel` | `common/JobModel.h` | `JobStatus`、`ErrorCode` 等公共模型定义 |
 | `AppConfig` | `common/config/AppConfig.h` | YAML 配置结构体（Master / Worker / Standalone / Logging） |
 | `PluginConstants` | `common/plugin/PluginConstants.h` | 插件协议版本、错误码、安装路径常量 |
 
 ## 调用链
+
+### 分布式模式
 
 ```mermaid
 flowchart LR
@@ -67,6 +83,26 @@ flowchart LR
 ```
 
 Master 侧通过 brpc Channel 调用 Worker 上注册的 `WorkerService::ExecuteJob`；Worker 侧再调用插件进程的 `PluginRuntimeService`。
+
+### 单机模式（Standalone）
+
+```mermaid
+flowchart LR
+  Client[HTTP_Client]
+  MasterHttp[MasterServiceImpl]
+  JD[JobDispatcher]
+  LE[LocalJobExecutor]
+  PRD[PluginRuntimeDylib]
+  Plugin[IPlugin .so]
+
+  Client -->|HTTP| MasterHttp
+  MasterHttp --> JD
+  JD -->|LocalJobExecutor| LE
+  LE -->|dlopen/dlsym| PRD
+  PRD -->|函数调用| Plugin
+```
+
+Standalone 模式复用 `MasterServiceImpl`，通过 `LocalJobExecutor` 委托 `PluginRuntimeDylib` 进程内 dlopen 执行算法，无 RPC 开销。
 
 ## 相关文档
 
