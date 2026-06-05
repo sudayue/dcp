@@ -8,6 +8,7 @@
 #include <dlfcn.h>
 
 #include "algorithm/AlgorithmRegistry.h"
+#include "plugin/DylibLoader.h"
 #include "plugin/PluginConstants.h"
 #include "utils/log.h"
 
@@ -175,9 +176,9 @@ bool PluginRuntimeDylib::LoadSinglePlugin(const PluginManifest& manifest, Loaded
         return false;
     }
 
-    void* handle = dlopen(manifest.libraryPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+    void* handle = DylibLoader::SafeDlopen(manifest.libraryPath, RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
-        WARNLOG("dlopen failed for %s: %s", manifest.libraryPath.c_str(), dlerror());
+        WARNLOG("SafeDlopen failed for %s: %s", manifest.libraryPath.c_str(), dlerror());
         return false;
     }
 

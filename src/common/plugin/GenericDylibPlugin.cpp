@@ -13,6 +13,7 @@
 
 #include <dlfcn.h>
 
+#include "plugin/DylibLoader.h"
 #include "plugin/PluginConstants.h"
 #include "utils/log.h"
 
@@ -37,11 +38,11 @@ const PluginManifest& GenericDylibPlugin::GetManifest() const {
 int GenericDylibPlugin::Initialize() {
     if (m_initialized) return kPluginErrorOk;
 
-    // dlopen 算法库
+    // dlopen 算法库（经由 DylibLoader 获得前置诊断 + 崩溃捕获能力）
     std::string libPath = m_manifest.pluginBaseDir + "/lib/" + m_manifest.library;
-    m_dlHandle = dlopen(libPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+    m_dlHandle = DylibLoader::SafeDlopen(libPath, RTLD_NOW | RTLD_LOCAL);
     if (!m_dlHandle) {
-        ERRLOG("[GenericDylibPlugin] dlopen failed: %s (%s)", libPath.c_str(), dlerror());
+        ERRLOG("[GenericDylibPlugin] SafeDlopen failed: %s (%s)", libPath.c_str(), dlerror());
         return kPluginErrorAlgorithmRuntime;
     }
 

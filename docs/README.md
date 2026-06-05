@@ -12,6 +12,7 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台。
 | [developer-guide.md](developer-guide.md) | 开发者指南 |
 | [plugin-dynamic-api.md](plugin-dynamic-api.md) | 插件动态加载/卸载 REST API |
 | [config-reference.md](config-reference.md) | YAML 配置参考 |
+| [dylib-loader.md](dylib-loader.md) | 安全 dlopen 封装与 SIGILL 崩溃诊断 |
 | [adding-dependencies.md](adding-dependencies.md) | 新增系统库/第三方库说明 |
 | [COMMIT_RULES.md](COMMIT_RULES.md) | 提交规范 |
 

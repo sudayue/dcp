@@ -192,6 +192,19 @@ package_distributed() {
         fi
     done
 
+    # --- 诊断工具 ---
+    if [[ -f "${ROOT_DIR}/bin/dcp-diag-so.sh" ]]; then
+        cp "${ROOT_DIR}/bin/dcp-diag-so.sh" "${STAGE_DIR}/bin/"
+        chmod +x "${STAGE_DIR}/bin/dcp-diag-so.sh"
+        echo "  dcp-diag-so.sh"
+    fi
+
+    # --- 文档 ---
+    if [[ -d "${ROOT_DIR}/docs" ]]; then
+        cp -r "${ROOT_DIR}/docs" "${STAGE_DIR}/"
+        echo "  docs/ (参考文档)"
+    fi
+
     # --- README ---
     if [[ -f "${ROOT_DIR}/config/README.txt" ]]; then
         cp "${ROOT_DIR}/config/README.txt" "${STAGE_DIR}/README.txt"
@@ -301,6 +314,19 @@ package_standalone() {
             echo "  警告: 配置文件不存在: ${cfg}"
         fi
     done
+
+    # --- 诊断工具 ---
+    if [[ -f "${ROOT_DIR}/bin/dcp-diag-so.sh" ]]; then
+        cp "${ROOT_DIR}/bin/dcp-diag-so.sh" "${STAGE_DIR}/bin/"
+        chmod +x "${STAGE_DIR}/bin/dcp-diag-so.sh"
+        echo "  dcp-diag-so.sh"
+    fi
+
+    # --- 文档 ---
+    if [[ -d "${ROOT_DIR}/docs" ]]; then
+        cp -r "${ROOT_DIR}/docs" "${STAGE_DIR}/"
+        echo "  docs/ (参考文档)"
+    fi
 
     # --- README ---
     if [[ -f "${ROOT_DIR}/config/README.txt" ]]; then
