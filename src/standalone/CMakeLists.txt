@@ -41,5 +41,4 @@ target_include_directories(dcp_standalone
 target_link_libraries(dcp_standalone
     PRIVATE
         dcp_standalone_core
-        
 )
