@@ -13,8 +13,8 @@ dcp-standalone-docker-<version>-<arch>/
 ├── dcp-standalone.tar.gz           # Docker 镜像（docker save 格式）
 ├── docker-compose.standalone.yml   # 单容器 Compose 模板
 ├── dcp.yaml                        # 默认配置（--with-config 时包含）
+├── plugin_zips/                    # 插件 ZIP 存放目录（安装时自动复制到 /opt/dcp/plugin_zips/）
 ├── INSTALL.txt                     # 本文件
-├── DEPLOY.md                       # 部署补充说明
 └── install.sh                      # 一键安装脚本
 ```
 
@@ -34,6 +34,9 @@ dcp-standalone-docker-<version>-<arch>/
 tar xzf dcp-standalone-docker-*.tar.gz
 cd dcp-standalone-docker-*/
 
+# （可选）预置插件 ZIP — 放入 plugin_zips/，安装时自动复制
+cp /path/to/my-plugin.zip plugin_zips/
+
 # 一键安装并启动（默认 /opt/dcp，端口 8710）
 sudo ./install.sh --start
 ```
@@ -52,7 +55,9 @@ dcp-ctl logs -f
 ### 4.1 加载镜像
 
 ```bash
+# install.sh 会自动完成此步骤，手动部署时：
 gunzip -c dcp-standalone.tar.gz | docker load
+# 镜像标签如 dcp-standalone:latest-amd64，可通过 docker images 查看
 ```
 
 ### 4.2 准备目录
@@ -321,14 +326,14 @@ dcp-ctl restart
 ## 10. 自定义安装
 
 ```bash
-# 指定安装目录和端口
-sudo ./install.sh --prefix /srv/dcp --port 8080 --start
+# 从分发包安装（推荐）
+sudo ./install.sh dcp-standalone-docker-1.0.0-amd64.tar.gz --prefix /srv/dcp --port 8080 --start
 
 # 只安装不启动
-sudo ./install.sh
+sudo ./install.sh dcp-standalone-docker-*.tar.gz
 
-# 从指定镜像安装
-sudo ./install.sh --from-image dcp-standalone:v1.0.0 --start
+# 从本地镜像安装
+sudo ./install.sh --from-image dcp-standalone:latest-amd64 --start
 ```
 
 ---

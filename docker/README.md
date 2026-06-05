@@ -46,17 +46,18 @@ DCP 采用 **多容器部署** 架构，Master（含 Worker 组件）和每个�
 ./docker/scripts/build_base_image.sh
 
 # 2. 构建 DCP Standalone 镜像
-./docker/scripts/build.sh
+./docker/scripts/build.sh --tag dcp-standalone:latest-amd64
 
-# 3. 启动
-docker run -d \
-  --name dcp-standalone \
-  --network host \
-  -v $(pwd)/config/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro \
-  -v dcp-logs:/opt/dcp/logs \
-  dcp-standalone:latest
+# 3. 打包为分发包（含 install.sh + plugin_zips/）
+./docker/scripts/package.sh --tag dcp-standalone:latest-amd64 --with-config
 
-# 4. 验证
+# 4. 将分发包拷贝到目标机器，解压安装
+tar xzf dist/dcp-standalone-docker-*-amd64.tar.gz
+cd dcp-standalone-docker-*-amd64/
+cp /path/to/plugins/*.zip plugin_zips/   # 预置插件 ZIP
+sudo ./install.sh --start
+
+# 5. 验证
 curl http://127.0.0.1:8710/api/dcp/v1/algorithms
 ```
 
@@ -94,8 +95,8 @@ curl http://127.0.0.1:8710/api/dcp/v1/algorithms
 | `scripts/build.sh` | 构建 DCP Standalone 镜像 `dcp-standalone:latest` |
 | `scripts/build-from-zips.sh` | 扫描 `./plugin_zips/*.zip`，构建插件镜像，生成 `docker-compose.yml` |
 | `scripts/plugin-entrypoint.sh` | 插件容器入口脚本：读取 plugin.yaml/model_info.json，启动 dcp_PluginHost |
-| `scripts/package.sh` | 导出主程序镜像为可分发的 tar.gz 包 |
-| `scripts/install.sh` | 从分发包或本地镜像一键安装部署，含 `dcp-ctl` 运维脚本生成 |
+| `scripts/package.sh` | 导出主程序镜像为可分发的 tar.gz 包，含 `plugin_zips/` 目录 |
+| `scripts/install.sh` | 从分发包或本地镜像一键安装部署。分发包模式自动解包→加载镜像→复制预置 ZIP→启动容器 |
 | `scripts/setup_third_party_deps.sh` | 将编译好的依赖库填充到 `third_party/` 目录结构 |
 | `scripts/dcp-ctl.sh` | 运维脚本模板（install.sh 时通过 envsubst 实例化） |
 
@@ -307,6 +308,22 @@ ubuntu:20.04 (基础系统)
 |----------|--------|------|
 | `DCP_PLUGIN_PORT` | `8721` | 插件 brpc 监听端口 |
 | `WORKER_ENDPOINT` | `127.0.0.1:8710` | Worker 注册端点（由 `dcp.yaml` 的 `standalone.port` 决定） |
+
+---
+
+## 安装命令
+
+```bash
+# 从分发包安装（推荐）
+sudo ./install.sh dcp-standalone-docker-1.0.0-amd64.tar.gz --start
+
+# 预置插件 ZIP 后安装
+cp my-plugin.zip plugin_zips/
+sudo ./install.sh --start
+
+# 从本地镜像安装
+sudo ./install.sh --from-image dcp-standalone:latest-amd64 --start
+```
 
 ---
 
