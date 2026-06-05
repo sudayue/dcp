@@ -54,23 +54,24 @@ bool ReadElfHeader(const std::string& libPath, int* elfClass, int* elfMachine) {
     int fd = ::open(libPath.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
 
-    unsigned char buf[64] = {};
-    ssize_t n = ::read(fd, buf, sizeof(buf));
-    (void)::close(fd);
+    // 使用 Elf64_Ehdr 而非 unsigned char[] — ARM 平台要求对齐（-Wcast-align）
+    Elf64_Ehdr ehdr;
+    ssize_t n = ::read(fd, &ehdr, sizeof(ehdr));
+    [[maybe_unused]] int _cl = ::close(fd);
 
-    if (n < static_cast<ssize_t>(sizeof(buf))) return false;
+    if (n < static_cast<ssize_t>(sizeof(ehdr))) return false;
 
-    // 校验 ELF magic: \x7f E L F
-    if (buf[EI_MAG0] != ELFMAG0 || buf[EI_MAG1] != ELFMAG1 ||
-        buf[EI_MAG2] != ELFMAG2 || buf[EI_MAG3] != ELFMAG3) {
+    // 校验 ELF magic，通过 const unsigned char* 访问（char 可别名任何类型，安全）
+    const auto* raw = reinterpret_cast<const unsigned char*>(&ehdr);
+    if (raw[EI_MAG0] != ELFMAG0 || raw[EI_MAG1] != ELFMAG1 ||
+        raw[EI_MAG2] != ELFMAG2 || raw[EI_MAG3] != ELFMAG3) {
         return false;
     }
 
-    *elfClass = static_cast<int>(buf[EI_CLASS]);
+    *elfClass = static_cast<int>(raw[EI_CLASS]);
 
-    // e_machine 在 ELF32/ELF64 中的偏移完全一致（EI_NIDENT + 18 字节偏移）
-    const auto* ehdr = reinterpret_cast<const Elf64_Ehdr*>(buf);
-    *elfMachine = static_cast<int>(ehdr->e_machine);
+    // e_machine 在 ELF32/ELF64 中的偏移一致（EI_NIDENT + 18），直接通过 Elf64_Ehdr 读取
+    *elfMachine = static_cast<int>(ehdr.e_machine);
 
     return true;
 }
@@ -203,16 +204,16 @@ void DlopenCrashHandler(int sig, siginfo_t* /*info*/, void* ucontext) {
                     "=== end ===\n");
 
     // 输出到 stderr（async-signal-safe: write）
-    // 信号处理器中无法处理错误，显式忽略返回值以消除 -Wunused-result 警告
-    (void)::write(STDERR_FILENO, msg, static_cast<size_t>(len));
+    // 用 [[maybe_unused]] 变量接收返回值，消除 -Wunused-result（部分编译器 (void) 不生效）
+    [[maybe_unused]] ssize_t _wr = ::write(STDERR_FILENO, msg, static_cast<size_t>(len));
 
     // 恢复默认处理器并 re-raise，保证 core dump
     struct sigaction sa;
     sa.sa_handler = SIG_DFL;
     ::sigemptyset(&sa.sa_mask);
     sa.sa_flags = 0;
-    (void)::sigaction(sig, &sa, nullptr);
-    (void)::raise(sig);
+    [[maybe_unused]] int _sa = ::sigaction(sig, &sa, nullptr);
+    [[maybe_unused]] int _rs = ::raise(sig);
 }
 
 }  // anonymous namespace
@@ -229,16 +230,16 @@ void DylibLoader::InstallCrashHandlers(const std::string& libPath) {
     std::memset(&g_oldSigill, 0, sizeof(g_oldSigill));
     std::memset(&g_oldSigsegv, 0, sizeof(g_oldSigsegv));
 
-    (void)::sigaction(SIGILL, &sa, &g_oldSigill);
-    (void)::sigaction(SIGSEGV, &sa, &g_oldSigsegv);
+    [[maybe_unused]] int _s1 = ::sigaction(SIGILL, &sa, &g_oldSigill);
+    [[maybe_unused]] int _s2 = ::sigaction(SIGSEGV, &sa, &g_oldSigsegv);
     g_handlersInstalled = true;
 }
 
 void DylibLoader::RestoreCrashHandlers() {
     if (!g_handlersInstalled) return;
 
-    (void)::sigaction(SIGILL, &g_oldSigill, nullptr);
-    (void)::sigaction(SIGSEGV, &g_oldSigsegv, nullptr);
+    [[maybe_unused]] int _r1 = ::sigaction(SIGILL, &g_oldSigill, nullptr);
+    [[maybe_unused]] int _r2 = ::sigaction(SIGSEGV, &g_oldSigsegv, nullptr);
     g_handlersInstalled = false;
     g_loadingLibPath = nullptr;
 }
