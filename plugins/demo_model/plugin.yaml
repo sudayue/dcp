@@ -1,0 +1,9 @@
+plugin_id: demo_model
+plugin_version: "1.0"
+protocol_version: 2
+display_name: DCP
+library: ./lib/libdcp_generic_plugin.so
+algorithms:
+  - demo_model-tl
+default_timeout_ms: 120000
+calc_function_name: SolveDemoModel
