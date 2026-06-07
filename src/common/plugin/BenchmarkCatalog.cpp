@@ -64,12 +64,42 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalo
         } catch (const std::exception&) {
             model.id = -1;
         }
-        model.name = m.value("name", "");
-        model.modelVersion = m.value("model_version", "");
-        model.functionType = m.value("function_type", "");
-        model.theory = m.value("theory", "");
-        model.institution = m.value("institution", "");
-        model.operatingSystem = m.value("operating_system", "");
+
+        // 将所有字段存入 fields（id 除外），用于动态匹配
+        for (auto it = m.begin(); it != m.end(); ++it) {
+            const std::string& key = it.key();
+            if (key == "id") continue;
+
+            std::string value;
+            if (it.value().is_string()) {
+                value = it.value().get<std::string>();
+            } else if (it.value().is_number()) {
+                value = std::to_string(it.value().get<int>());
+            } else if (it.value().is_array() && !it.value().empty()) {
+                // 数组取首元素（如 theory: ["RAYS"] → "RAYS"）
+                if (it.value()[0].is_string()) {
+                    value = it.value()[0].get<std::string>();
+                } else {
+                    value = it.value()[0].dump();
+                }
+            } else {
+                value = it.value().dump();
+            }
+            model.fields[key] = value;
+        }
+
+        // 向后兼容：typed fields 从 fields map 取值
+        auto getField = [&](const std::string& key) -> std::string {
+            auto it = model.fields.find(key);
+            return it != model.fields.end() ? it->second : "";
+        };
+        model.name = getField("name");
+        model.modelVersion = getField("model_version");
+        model.functionType = getField("function_type");
+        model.theory = getField("theory");
+        model.institution = getField("institution");
+        model.operatingSystem = getField("operating_system");
+
         catalog->models.push_back(std::move(model));
     }
 
@@ -124,6 +154,64 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalo
     return true;
 }
 
+namespace {
+
+/**
+ * @brief 从 model_info.json 中提取指定字段的字符串值
+ *
+ * 处理类型差异：字符串直接返回，数组取首元素，数值/布尔转为字符串。
+ *
+ * @param json  model_info.json 解析后的 JSON object
+ * @param key  字段名
+ * @return 字段的字符串表示，不存在返回空字符串
+ */
+std::string ExtractFieldValue(const nlohmann::json& json, const std::string& key) {
+    if (!json.contains(key)) {
+        return "";
+    }
+    const auto& val = json[key];
+    if (val.is_string()) {
+        return val.get<std::string>();
+    }
+    if (val.is_array() && !val.empty()) {
+        // 数组取首元素（如 theory: ["RAYS"] → "RAYS"）
+        if (val[0].is_string()) {
+            return val[0].get<std::string>();
+        }
+        return val[0].dump();
+    }
+    if (val.is_number()) {
+        return std::to_string(val.get<int>());
+    }
+    if (val.is_boolean()) {
+        return val.get<bool>() ? "true" : "false";
+    }
+    return val.dump();
+}
+
+/**
+ * @brief 动态字段匹配：遍历 catalog model 的 fields，与 model_info.json 同名字段逐一比对
+ *
+ * @param model        catalog 中的 model 条目
+ * @param modelJson    model_info.json 解析后的 JSON object
+ * @return true 所有字段均匹配
+ */
+bool DynamicMatchModel(const BenchmarkModel& model, const nlohmann::json& modelJson) {
+    for (const auto& [key, expectedValue] : model.fields) {
+        std::string actualValue = ExtractFieldValue(modelJson, key);
+        // 兜底：model_info.json 中可能用 "version" 代替 "model_version"
+        if (actualValue.empty() && key == "model_version") {
+            actualValue = ExtractFieldValue(modelJson, "version");
+        }
+        if (actualValue != expectedValue) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
 void ResolveBenchmarkModels(const BenchmarkCatalog& catalog,
                             const std::vector<PluginZipMeta>& zipMetas,
                             std::unordered_map<std::string, int>* pluginIdToCatalogId)
@@ -133,10 +221,9 @@ void ResolveBenchmarkModels(const BenchmarkCatalog& catalog,
     int resolvedCount = 0;
 
     for (const auto& model : catalog.models) {
-        if (model.id < 0) continue;  // 无效 id，跳过
+        if (model.id < 0 || model.fields.empty()) continue;
 
         for (const auto& zip : zipMetas) {
-            // 解析 ZIP 的 model_info.json 取 6 个匹配字段
             nlohmann::json zipJson;
             try {
                 zipJson = nlohmann::json::parse(zip.modelInfoJson);
@@ -144,35 +231,13 @@ void ResolveBenchmarkModels(const BenchmarkCatalog& catalog,
                 continue;
             }
 
-            // 提取 ZIP 侧的 6 字段
-            std::string zipName = zipJson.value("name", "");
-            std::string zipModelVersion = zipJson.value("model_version",
-                                            zipJson.value("version", ""));
-            std::string zipFunctionType = zipJson.value("function_type", "");
-            // theory 可能是 string 或 array
-            std::string zipTheory;
-            if (zipJson.contains("theory")) {
-                if (zipJson["theory"].is_array() && !zipJson["theory"].empty()) {
-                    zipTheory = zipJson["theory"][0].get<std::string>();
-                } else if (zipJson["theory"].is_string()) {
-                    zipTheory = zipJson["theory"].get<std::string>();
-                }
-            }
-            std::string zipInstitution = zipJson.value("institution", "");
-            std::string zipOs = zipJson.value("operating_system", "");
-
-            // 6 字段联合匹配
-            if (model.name == zipName &&
-                model.modelVersion == zipModelVersion &&
-                model.functionType == zipFunctionType &&
-                model.theory == zipTheory &&
-                model.institution == zipInstitution &&
-                model.operatingSystem == zipOs) {
+            if (DynamicMatchModel(model, zipJson)) {
                 (*pluginIdToCatalogId)[zip.pluginId] = model.id;
                 resolvedCount++;
-                INFOLOG("BenchmarkCatalog: resolved plugin_id=%s → catalog id=%d (name=%s)",
-                        zip.pluginId.c_str(), model.id, model.name.c_str());
-                break;  // 每个 catalog model 只匹配一个 ZIP
+                INFOLOG("BenchmarkCatalog: resolved plugin_id=%s → catalog id=%d"
+                        " (fields=%zu)",
+                        zip.pluginId.c_str(), model.id, model.fields.size());
+                break;
             }
         }
     }
@@ -183,39 +248,21 @@ void ResolveBenchmarkModels(const BenchmarkCatalog& catalog,
 
 int MatchSingleModel(const BenchmarkCatalog& catalog, const std::string& modelInfoJson)
 {
-    nlohmann::json zipJson;
+    nlohmann::json modelJson;
     try {
-        zipJson = nlohmann::json::parse(modelInfoJson);
+        modelJson = nlohmann::json::parse(modelInfoJson);
     } catch (const std::exception&) {
         return -1;
     }
 
-    // 提取 6 个匹配字段
-    std::string zipName = zipJson.value("name", "");
-    std::string zipModelVersion = zipJson.value("model_version",
-                                    zipJson.value("version", ""));
-    std::string zipFunctionType = zipJson.value("function_type", "");
-    std::string zipTheory;
-    if (zipJson.contains("theory")) {
-        if (zipJson["theory"].is_array() && !zipJson["theory"].empty()) {
-            zipTheory = zipJson["theory"][0].get<std::string>();
-        } else if (zipJson["theory"].is_string()) {
-            zipTheory = zipJson["theory"].get<std::string>();
-        }
-    }
-    std::string zipInstitution = zipJson.value("institution", "");
-    std::string zipOs = zipJson.value("operating_system", "");
-
     for (const auto& model : catalog.models) {
-        if (model.id < 0) continue;
-        if (model.name == zipName &&
-            model.modelVersion == zipModelVersion &&
-            model.functionType == zipFunctionType &&
-            model.theory == zipTheory &&
-            model.institution == zipInstitution &&
-            model.operatingSystem == zipOs) {
-            INFOLOG("BenchmarkCatalog: matched model '%s' → catalog id=%d (catalog=%s)",
-                    zipName.c_str(), model.id, catalog.sourceFile.c_str());
+        if (model.id < 0 || model.fields.empty()) continue;
+
+        if (DynamicMatchModel(model, modelJson)) {
+            INFOLOG("BenchmarkCatalog: matched '%s' → catalog id=%d"
+                    " (catalog=%s, fields=%zu)",
+                    model.name.c_str(), model.id, catalog.sourceFile.c_str(),
+                    model.fields.size());
             return model.id;
         }
     }

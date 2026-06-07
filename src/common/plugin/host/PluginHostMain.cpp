@@ -160,64 +160,29 @@ struct RegistrationContext {
 /**
  * @brief 查找 catalog JSON 文件
  *
- * 按优先级：
- *   1. dcp.yaml 中 plugin.catalog_path（显式指定单个文件）
- *   2. <manifestPath>/catalog.json（插件自带）
- *   3. dcp.yaml 同目录下的 *.json 文件（与 config 同目录的 catalog）
- *   4. ./plugin_zips/ 下的 *.json 文件（挂载的 catalog 目录）
+ * 仅从 dcp.yaml 的 plugin.catalog_path 显式配置读取。
+ * 容器环境中 catalog JSON 不属于 plugin 自身文件，隐式发现易产生歧义。
  *
  * @param configPath   dcp.yaml 路径
- * @param manifestPath 插件根目录
+ * @param manifestPath 插件根目录（保留参数，供未来扩展）
  * @return catalog JSON 路径，未找到返回空字符串
  */
 std::string FindCatalogFile(const std::string& configPath,
-                            const std::string& manifestPath) {
-    // 方式 A: 显式配置
+                            const std::string& /*manifestPath*/) {
     try {
         YAML::Node config = YAML::LoadFile(configPath);
         if (config["plugin"] && config["plugin"]["catalog_path"]) {
             std::string explicitPath = config["plugin"]["catalog_path"].as<std::string>();
             if (std::filesystem::exists(explicitPath)) {
-                INFOLOG("[PluginHost] Using explicit catalog: %s", explicitPath.c_str());
+                INFOLOG("[PluginHost] Using catalog: %s", explicitPath.c_str());
                 return explicitPath;
             }
-            WARNLOG("[PluginHost] Configured catalog_path not found: %s", explicitPath.c_str());
+            WARNLOG("[PluginHost] Configured catalog_path not found: %s",
+                    explicitPath.c_str());
         }
     } catch (const YAML::Exception&) {
-        // 忽略解析错误，继续尝试其他方式
+        // 配置解析失败，静默跳过
     }
-
-    // 方式 B: 插件目录下的 catalog.json
-    std::string pluginCatalog = manifestPath + "/catalog.json";
-    if (std::filesystem::exists(pluginCatalog)) {
-        INFOLOG("[PluginHost] Found plugin-bundled catalog: %s", pluginCatalog.c_str());
-        return pluginCatalog;
-    }
-
-    // 方式 C: dcp.yaml 同目录下的 *.json 文件
-    std::string configDir = std::filesystem::path(configPath).parent_path().string();
-    std::error_code ec;
-    if (std::filesystem::exists(configDir, ec)) {
-        for (const auto& entry : std::filesystem::directory_iterator(configDir, ec)) {
-            if (ec) break;
-            if (!entry.is_regular_file(ec)) continue;
-            if (entry.path().extension() != ".json") continue;
-            INFOLOG("[PluginHost] Found catalog alongside config: %s", entry.path().c_str());
-            return entry.path().string();
-        }
-    }
-
-    // 方式 D: ./plugin_zips/ 下的 *.json 文件（容器挂载的 catalog）
-    if (std::filesystem::exists(dcp::kPluginZipDir, ec)) {
-        for (const auto& entry : std::filesystem::directory_iterator(dcp::kPluginZipDir, ec)) {
-            if (ec) break;
-            if (!entry.is_regular_file(ec)) continue;
-            if (entry.path().extension() != ".json") continue;
-            INFOLOG("[PluginHost] Found catalog in plugin_zips: %s", entry.path().c_str());
-            return entry.path().string();
-        }
-    }
-
     return "";
 }
 

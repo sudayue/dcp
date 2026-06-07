@@ -32,16 +32,24 @@ struct BenchmarkEntry
 
 /**
  * @brief catalog JSON 中 models[] 的单个条目
+ *
+ * 解析时将 id 之外的所有字段存入 fields（key → 字符串值），
+ * 匹配时动态遍历 fields 与 model_info.json 比对，不再硬编码字段名。
  */
 struct BenchmarkModel
 {
-    int id = -1;                ///< catalog JSON models[].id（如 5）
-    std::string name;           ///< 模型名
-    std::string modelVersion;   ///< 模型版本
+    int id = -1;                ///< catalog JSON models[].id（如 "5" → 5）
+    std::string name;           ///< 模型名（取自 fields["name"]，向后兼容）
+    std::string modelVersion;   ///< 模型版本（取自 fields["model_version"]）
     std::string functionType;   ///< 如 "PROPOGATION" / "REVERBERATION"
     std::string theory;         ///< 如 "RAYS" / "NORMAL_MODES"
     std::string institution;    ///< 机构
     std::string operatingSystem;///< 操作系统
+
+    /// catalog 原始字段（id 除外），用于动态匹配 model_info.json
+    /// key: catalog JSON 中的字段名（如 "name", "model_version", "function_type"）
+    /// value: 字段的字符串表示（数值/数组均转为字符串）
+    std::unordered_map<std::string, std::string> fields;
 
     std::vector<BenchmarkEntry> entries; ///< 该模型的评测数据
 };
@@ -68,10 +76,11 @@ struct BenchmarkCatalog
 bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalog);
 
 /**
- * @brief 通过 6 字段联合匹配，将 catalog model 关联到 ZIP 插件
+ * @brief 动态字段匹配，将 catalog model 关联到 ZIP 插件
  *
- * 匹配规则：catalog 的 (name, model_version, function_type, theory, institution, operating_system)
- * 与 ZIP model_info.json 的对应字段全部一致。
+ * 遍历 catalog.models[] 中每个模型的 fields（id 除外），
+ * 与 ZIP model_info.json 的同名字段逐一比对，全部一致则匹配成功。
+ * 字段名由 catalog JSON 动态决定，不硬编码。
  *
  * @param catalog  解析后的 catalog
  * @param zipMetas ZIP 插件元数据列表（已有 pluginId）
@@ -82,10 +91,11 @@ void ResolveBenchmarkModels(const BenchmarkCatalog& catalog,
                             std::unordered_map<std::string, int>* pluginIdToCatalogId);
 
 /**
- * @brief 通过 6 字段联合匹配，将单个 model_info.json 关联到 catalog 条目
+ * @brief 动态字段匹配，将单个 model_info.json 关联到 catalog 条目
  *
- * 在 PluginHost 侧调用：PluginHost 已有 model_info.json + catalog JSON，
- * 无需等到注册到 Worker 再匹配。
+ * 在 PluginHost 侧调用：PluginHost 已有 model_info.json + catalog JSON。
+ * 匹配规则：遍历 catalog model 的 fields（id 除外），在 model_info.json
+ * 中查找同名字段并比对值。字段名由 catalog JSON 决定，不硬编码。
  *
  * @param catalog       解析后的 catalog
  * @param modelInfoJson model_info.json 原文（JSON 字符串）
