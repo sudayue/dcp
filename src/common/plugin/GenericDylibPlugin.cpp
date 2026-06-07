@@ -67,10 +67,15 @@ int GenericDylibPlugin::Initialize() {
 }
 
 int GenericDylibPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* result) {
-    if (!result) return kPluginErrorBusinessError;
+    INFOLOG("Enter Execute");
+    if (!result) {
+        ERRLOG("Execute: null result pointer");
+        return kPluginErrorMissingParam;
+    }
     if (!m_initialized || !m_calcFunc) {
         result->code = kPluginErrorAlgorithmRuntime;
         result->message = "plugin not initialized";
+        INFOLOG("[GenericDylibPlugin] Execute called before initialization");
         return kPluginErrorAlgorithmRuntime;
     }
 
@@ -82,12 +87,14 @@ int GenericDylibPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* re
     if (!algoValid) {
         result->code = kPluginErrorUnknownAlgorithm;
         result->message = "unknown algorithm: " + ctx.algorithm;
+        ERRLOG("[GenericDylibPlugin] unknown algorithm: %s", ctx.algorithm.c_str());
         return kPluginErrorUnknownAlgorithm;
     }
 
     if (ctx.payloadJson.empty()) {
         result->code = kPluginErrorMissingParam;
         result->message = "payload_json is required";
+        ERRORLOG("[GenericDylibPlugin] missing payload_json");
         return kPluginErrorMissingParam;
     }
 
@@ -121,6 +128,8 @@ int GenericDylibPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* re
     result->code = kPluginErrorOk;
     result->message = "ok";
     result->result = std::move(output);
+    INFOLOG("[GenericDylibPlugin] Execute succeeded: algorithm=%s output_len=%zu output_head=%.200s",
+            ctx.algorithm.c_str(), result->result.size(), result->result.c_str());
     return kPluginErrorOk;
 }
 
