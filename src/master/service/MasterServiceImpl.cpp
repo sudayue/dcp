@@ -227,6 +227,8 @@ bool ParseHttpRequestBody(brpc::Controller* cntl, TRequest* request)
         WARNLOG("HTTP body parse failed: %s", error.c_str());
         return false;
     }
+    INFOLOG("ParseHttpRequestBody: raw_len=%zu normalized_len=%zu",
+            rawBody.size(), normalized.size());
     return true;
 }
 
