@@ -12,6 +12,8 @@
 #include "GenericDylibPlugin.h"
 
 #include <dlfcn.h>
+#include <filesystem>
+#include <fstream>
 
 #include "plugin/DylibLoader.h"
 #include "plugin/PluginConstants.h"
@@ -94,12 +96,28 @@ int GenericDylibPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* re
     if (ctx.payloadJson.empty()) {
         result->code = kPluginErrorMissingParam;
         result->message = "payload_json is required";
-        ERRORLOG("[GenericDylibPlugin] missing payload_json");
+        ERRLOG("[GenericDylibPlugin] missing payload_json");
         return kPluginErrorMissingParam;
     }
 
-    INFOLOG("[GenericDylibPlugin] Execute: algorithm=%s payload_len=%zu payload_head=%.200s",
-            ctx.algorithm.c_str(), ctx.payloadJson.size(), ctx.payloadJson.c_str());
+    INFOLOG("[GenericDylibPlugin] Execute: algorithm=%s request_id=%s payload_len=%zu payload_head=%.200s",
+            ctx.algorithm.c_str(), ctx.requestId.c_str(), ctx.payloadJson.size(), ctx.payloadJson.c_str());
+
+    // 调试：将 payload 写入临时文件（按 requestId 隔离，方便排查外部 .so 解析错误）
+    {
+        std::string debugDir = "./dcp_debug";
+        std::error_code ec;
+        std::filesystem::create_directories(debugDir, ec);
+        if (!ec) {
+            std::string debugPath = debugDir + "/" + ctx.requestId + "_payload.json";
+            std::ofstream ofs(debugPath, std::ios::binary | std::ios::trunc);
+            if (ofs.is_open()) {
+                ofs.write(ctx.payloadJson.data(), static_cast<std::streamsize>(ctx.payloadJson.size()));
+                ofs.close();
+                INFOLOG("[GenericDylibPlugin] debug payload written: %s", debugPath.c_str());
+            }
+        }
+    }
 
     std::string output;
     try {
