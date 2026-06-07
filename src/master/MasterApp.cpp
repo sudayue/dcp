@@ -73,8 +73,13 @@ bool MasterApp::Start(std::unique_ptr<JobExecutor> executor) {
     }
 
     // 注册统一服务（同时支持 HTTP 和 RPC）
-    // brpc 会根据 kRestfulMapping 自动路由 HTTP 请求
-    if (m_server->AddService(m_masterServiceImpl.get(), brpc::SERVER_DOESNT_OWN_SERVICE, kRestfulMapping, true) != 0) {
+    // allow_http_body_to_pb = false：禁用自动 json2pb，HTTP body 保留在 attachment 中，
+    // 由 MasterServiceImpl 手动规范化 input_payload（object/array → string）后解析。
+    brpc::ServiceOptions svcOpts;
+    svcOpts.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
+    svcOpts.restful_mappings = kRestfulMapping;
+    svcOpts.allow_http_body_to_pb = false;
+    if (m_server->AddService(m_masterServiceImpl.get(), svcOpts) != 0) {
         ERRLOG("AddService failed");
         return false;
     }

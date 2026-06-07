@@ -5,6 +5,7 @@ add_library(dcp_master_core STATIC
     MasterApp.cpp
     Metrics.cpp
     service/MasterServiceImpl.cpp
+    service/PayloadNormalizer.cpp
     service/JobDispatcher.cpp
     service/WorkerRegistry.cpp
     service/DispatchChannelManager.cpp

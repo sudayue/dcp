@@ -22,9 +22,12 @@
 
 #include "executor/RpcJobExecutor.h"
 #include "JobModel.h"
+#include "PayloadNormalizer.h"
 #include "utils/log.h"
 #include "Metrics.h"
 #include "plugin_runtime.pb.h"
+
+#include <brpc/json2pb/json_to_pb.h>
 
 namespace dcp {
 
@@ -191,6 +194,41 @@ private:
 };
 
 }  // namespace
+
+// ==================== HTTP Body 手动解析辅助 ====================
+
+/**
+ * @brief 从 brpc Controller 中提取 HTTP body 并解析为 protobuf
+ *
+ * allow_http_body_to_pb = false 时，HTTP body 保留在 cntl->request_attachment() 中，
+ * 需要先调用 NormalizeInputPayload 规范化 input_payload（object/array → string），
+ * 再由 json2pb 手动解析。
+ *
+ * @param cntl    brpc Controller
+ * @param request 输出参数，解析后的 protobuf 消息
+ * @return true 解析成功（或非 HTTP 请求直接通过），false 解析失败
+ */
+template <typename TRequest>
+bool ParseHttpRequestBody(brpc::Controller* cntl, TRequest* request)
+{
+    if (cntl == nullptr || !cntl->has_http_request()) {
+        return true;  // RPC 协议，request 已由 brpc 自动解析
+    }
+
+    butil::IOBuf attachment = cntl->request_attachment();
+    std::string rawBody = attachment.to_string();
+    if (rawBody.empty()) {
+        return true;  // GET 请求无 body
+    }
+
+    std::string normalized = NormalizeInputPayload(rawBody);
+    std::string error;
+    if (!json2pb::JsonToProtoMessage(normalized, request, &error)) {
+        WARNLOG("HTTP body parse failed: %s", error.c_str());
+        return false;
+    }
+    return true;
+}
 
 // ==================== 构造/析构 ====================
 
@@ -435,14 +473,26 @@ void MasterServiceImpl::SubmitJob(google::protobuf::RpcController* controller, c
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
+    // HTTP 模式：allow_http_body_to_pb = false，从 attachment 读取原始 body 并规范化 + 手动解析
+    // RPC 模式：request 已由 brpc 自动解析，直接使用
+    const bool isHttp = (cntl != nullptr && cntl->has_http_request());
+    dcp::v1::JobRequest parsedRequest;
+    if (isHttp) {
+        if (!ParseHttpRequestBody(cntl, &parsedRequest)) {
+            WriteErrorResponse(response, cntl, ErrorCode::kInvalidArgument, "invalid JSON body");
+            return;
+        }
+    }
+    const dcp::v1::JobRequest& req = isHttp ? parsedRequest : *request;
+
     INFOLOG("SubmitJob entry: id=%d plugin_id=%s payload_len=%zu",
-            request->id(), request->plugin_id().c_str(), request->input_payload().size());
+            req.id(), req.plugin_id().c_str(), req.input_payload().size());
 
     std::string jobId;
-    ErrorCode err = DispatchJob(request->id(), request->plugin_id(), request->input_payload(), &jobId);
+    ErrorCode err = DispatchJob(req.id(), req.plugin_id(), req.input_payload(), &jobId);
     if (err != ErrorCode::kOk) {
         WARNLOG("SubmitJob validation failed: id=%d plugin_id=%s, error=%d",
-                request->id(), request->plugin_id().c_str(), static_cast<int>(err));
+                req.id(), req.plugin_id().c_str(), static_cast<int>(err));
         WriteValidationError(response, cntl, err, "");
         return;
     }
@@ -456,7 +506,19 @@ void MasterServiceImpl::QueryJob(google::protobuf::RpcController* controller, co
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
-    std::string jobId = request->job_id();
+    // HTTP 模式：allow_http_body_to_pb = false，需要手动解析 body
+    const bool isHttp = (cntl != nullptr && cntl->has_http_request());
+    dcp::v1::QueryJobRequest parsedRequest;
+    if (isHttp) {
+        if (!ParseHttpRequestBody(cntl, &parsedRequest)) {
+            WriteResponse(response, ErrorCode::kInvalidArgument, "invalid JSON body");
+            return;
+        }
+    }
+    const dcp::v1::QueryJobRequest& req = isHttp ? parsedRequest : *request;
+
+    std::string jobId = req.job_id();
+    // GET 请求：从 query string 中读取 job_id
     if (jobId.empty() && cntl != nullptr && cntl->has_http_request()) {
         const std::string* q = cntl->http_request().uri().GetQuery("job_id");
         if (q != nullptr && !q->empty()) {
@@ -485,31 +547,39 @@ void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, c
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
-    ErrorCode validationErr = ValidateJobRequest(request->id(), request->plugin_id(), request->input_payload());
+    // HTTP 模式：allow_http_body_to_pb = false，从 attachment 读取原始 body 并规范化 + 手动解析
+    dcp::v1::JobRequest parsedRequest;
+    if (!ParseHttpRequestBody(cntl, &parsedRequest)) {
+        WriteErrorResponse(response, cntl, ErrorCode::kInvalidArgument, "invalid JSON body");
+        return;
+    }
+    const dcp::v1::JobRequest& req = cntl->has_http_request() ? parsedRequest : *request;
+
+    ErrorCode validationErr = ValidateJobRequest(req.id(), req.plugin_id(), req.input_payload());
     if (validationErr != ErrorCode::kOk) {
         WARNLOG("Calculate validation failed: id=%d plugin_id=%s, error=%d",
-                request->id(), request->plugin_id().c_str(), static_cast<int>(validationErr));
+                req.id(), req.plugin_id().c_str(), static_cast<int>(validationErr));
         WriteValidationError(response, cntl, validationErr, "");
         return;
     }
 
     // id → plugin_id 解析（二选一路由）
-    std::string resolvedPluginId = ResolvePluginId(request->id(), request->plugin_id());
+    std::string resolvedPluginId = ResolvePluginId(req.id(), req.plugin_id());
     INFOLOG("Calculate entry: id=%d plugin_id=%s resolved=%s payload_len=%zu",
-            request->id(), request->plugin_id().c_str(),
-            resolvedPluginId.c_str(), request->input_payload().size());
+            req.id(), req.plugin_id().c_str(),
+            resolvedPluginId.c_str(), req.input_payload().size());
 
     std::string jobId;
     auto syncResult = std::make_shared<SyncResult>();
 
     m_jobRuntime->CreateJobSync(
-        /*algorithm*/ "", request->input_payload(), &jobId,
+        /*algorithm*/ "", req.input_payload(), &jobId,
         [syncResult](JobState state, const dcp::plugin::v1::AlgorithmResult& result, const std::string& message) {
             syncResult->SetResult(state, result, message);
         });
 
-    m_jobDispatcher->DispatchAsync(jobId, /*algorithm*/ "", request->input_payload(),
-                                   request->id(), resolvedPluginId);
+    m_jobDispatcher->DispatchAsync(jobId, /*algorithm*/ "", req.input_payload(),
+                                   req.id(), resolvedPluginId);
 
     metrics::jobSubmitted << 1;
     metrics::jobRunningCount.set_value(static_cast<int64_t>(m_jobRuntime->GetJobCount()) -
@@ -519,7 +589,7 @@ void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, c
 
     if (!completed) {
         WARNLOG("Calculate timeout: job=%s, id=%d plugin_id=%s, timeoutMs=%d",
-                jobId.c_str(), request->id(), request->plugin_id().c_str(), m_calculateTimeoutMs);
+                jobId.c_str(), req.id(), req.plugin_id().c_str(), m_calculateTimeoutMs);
         WriteResponse(response, ErrorCode::kTimeout, "calculate timeout");
         response->set_job_id(jobId);
         response->set_status("TIMEOUT");

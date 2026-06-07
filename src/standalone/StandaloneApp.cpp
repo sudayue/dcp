@@ -91,8 +91,12 @@ bool StandaloneApp::InitServer()
 {
     m_server = std::make_unique<brpc::Server>();
 
-    if (m_server->AddService(m_masterService.get(), brpc::SERVER_DOESNT_OWN_SERVICE,
-                             kRestfulMapping, true) != 0) {
+    // allow_http_body_to_pb = false：与 MasterApp 保持一致，由 MasterServiceImpl 手动解析 HTTP body
+    brpc::ServiceOptions svcOpts;
+    svcOpts.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
+    svcOpts.restful_mappings = kRestfulMapping;
+    svcOpts.allow_http_body_to_pb = false;
+    if (m_server->AddService(m_masterService.get(), svcOpts) != 0) {
         ERRLOG("Standalone: failed to add master service");
         return false;
     }
