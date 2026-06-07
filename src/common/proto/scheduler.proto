@@ -20,8 +20,8 @@ import "proto/plugin_runtime.proto";
 
 message JobRequest {
     string input_payload = 1 [json_name = "input_payload"];  // 算法输入 JSON
-    string algorithm = 2;
-    int32 id = 3;                      // catalog JSON models[].id，用于按模型 ID 路由，-1 表示无效
+    int32 id = 2;                      // catalog models[].id，-1 表示未指定
+    string plugin_id = 3;              // SHA256 plugin_id，与 id 二选一
 }
 
 message JobResponse {

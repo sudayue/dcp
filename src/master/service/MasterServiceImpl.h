@@ -148,8 +148,8 @@ public:
     void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
                           dcp::v1::UnregisterWorkerResponse* response);
 
-    /// 非 RPC 版提交作业
-    void SubmitJob(const std::string& algorithm,
+    /// 非 RPC 版提交作业（测试用，通过 id/plugin_id 路由）
+    void SubmitJob(int id, const std::string& pluginId,
                    const std::string& inputPayload,
                    dcp::v1::JobResponse* response);
 
@@ -159,7 +159,7 @@ private:
      * @brief 验证作业请求参数
      * @return ErrorCode::kOk 通过，其他为错误码
      */
-    ErrorCode ValidateJobRequest(const std::string& algorithm,
+    ErrorCode ValidateJobRequest(int id, const std::string& pluginId,
                                   const std::string& inputPayload);
 
     /**
@@ -167,7 +167,7 @@ private:
      * @param[out] jobId 成功时返回作业 ID
      * @return ErrorCode::kOk 成功
      */
-    ErrorCode DispatchJob(const std::string& algorithm,
+    ErrorCode DispatchJob(int id, const std::string& pluginId,
                           const std::string& inputPayload,
                           std::string* jobId);
 

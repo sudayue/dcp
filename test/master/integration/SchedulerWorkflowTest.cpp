@@ -91,7 +91,7 @@ protected:
 
 TEST_F(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
     dcp::v1::JobResponse submitResponse;
-    m_service->SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResponse);
+    m_service->SubmitJob(-1, "bellhop-tl", kSchedulerTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::RegisterWorkerRequest registerRequest;
@@ -111,7 +111,7 @@ TEST_F(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
 
 TEST_F(SchedulerWorkflowTest, MultipleWorkers_JobDispatch) {
     dcp::v1::JobResponse submitResponse;
-    m_service->SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResponse);
+    m_service->SubmitJob(-1, "bellhop-tl", kSchedulerTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::RegisterWorkerRequest registerA;
@@ -138,7 +138,7 @@ TEST_F(SchedulerWorkflowTest, MultipleWorkers_JobDispatch) {
 
 TEST_F(SchedulerWorkflowTest, WorkerOffline_JobRemainsRunning) {
     dcp::v1::JobResponse submitResponse;
-    m_service->SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResponse);
+    m_service->SubmitJob(-1, "bellhop-tl", kSchedulerTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::RegisterWorkerRequest registerRequest;
@@ -169,7 +169,7 @@ TEST_F(SchedulerWorkflowTest, Concurrent_WorkerRegistration) {
     }
 
     dcp::v1::JobResponse submitResp;
-    m_service->SubmitJob("bellhop-tl", kSchedulerTestPayload, &submitResp);
+    m_service->SubmitJob(-1, "bellhop-tl", kSchedulerTestPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::v1::QueryJobResponse queryResp;

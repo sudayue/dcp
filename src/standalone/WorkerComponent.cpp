@@ -54,6 +54,11 @@ std::optional<std::string> WorkerComponent::FindModelByFunction(const std::strin
     return m_registry->FindModelByFunction(function);
 }
 
+std::optional<std::string> WorkerComponent::FindPluginIdById(int id) const
+{
+    return m_metaStore->FindPluginIdById(id);
+}
+
 // ========== 执行 ==========
 
 bool WorkerComponent::Execute(const std::string& pluginId, const std::string& function,

@@ -100,7 +100,7 @@ TEST_F(WorkerExecutionTest, WorkerCanRegister) {
 
 TEST_F(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
     dcp::v1::JobResponse submitResponse;
-    m_service->SubmitJob("bellhop-tl", kWorkerExecTestPayload, &submitResponse);
+    m_service->SubmitJob(-1, "bellhop-tl", kWorkerExecTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::QueryJobResponse queryResponse;
@@ -113,7 +113,7 @@ TEST_F(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
 
 TEST_F(WorkerExecutionTest, JobStartsWithRunningStatus) {
     dcp::v1::JobResponse submitResponse;
-    m_service->SubmitJob("bellhop-tl", kWorkerExecTestPayload, &submitResponse);
+    m_service->SubmitJob(-1, "bellhop-tl", kWorkerExecTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
 
     dcp::v1::QueryJobResponse queryResponse;

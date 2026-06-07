@@ -117,9 +117,9 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* cntl,
         return;
     }
 
-    // 用 catalog 匹配 id（PluginHost 侧无 catalog，Worker 侧做匹配）
-    int catalogId = request->id();
-    if (catalogId < 0 && !request->model_info_json().empty()) {
+    // Worker 侧用 model_info.json 匹配 catalog 获取 id
+    int catalogId = -1;
+    if (!request->model_info_json().empty()) {
         catalogId = MatchCatalogId(request->model_info_json());
     }
 

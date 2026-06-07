@@ -54,7 +54,7 @@ protected:
 
 TEST_F(MasterServiceTestFixture, SubmitRequestValidation_Success) {
     dcp::v1::JobResponse response;
-    master_.SubmitJob("bellhop-tl", kDefaultInputPayload, &response);
+    master_.SubmitJob(-1, "bellhop-tl", kDefaultInputPayload, &response);
 
     EXPECT_EQ(response.code(), 0);
     EXPECT_FALSE(response.job_id().empty());
@@ -62,7 +62,7 @@ TEST_F(MasterServiceTestFixture, SubmitRequestValidation_Success) {
 
 TEST_F(MasterServiceTestFixture, SubmitRequestValidation_EmptyPayload) {
     dcp::v1::JobResponse response;
-    master_.SubmitJob("bellhop-tl", "", &response);
+    master_.SubmitJob(-1, "bellhop-tl", "", &response);
     EXPECT_EQ(response.code(), 1001);
     EXPECT_EQ(response.status(), "REJECTED");
 }
@@ -71,7 +71,7 @@ TEST_F(MasterServiceTestFixture, SubmitRequestValidation_EmptyPayload) {
 
 TEST_F(MasterServiceTestFixture, QueryJob_DelegatesToStore) {
     dcp::v1::JobResponse submitResp;
-    master_.SubmitJob("bellhop-tl", kDefaultInputPayload, &submitResp);
+    master_.SubmitJob(-1, "bellhop-tl", kDefaultInputPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::v1::QueryJobRequest queryReq;
@@ -128,7 +128,7 @@ TEST_F(MasterServiceTestFixture, ConcurrentSubmitAndQuery) {
     std::vector<std::string> jobIds;
     for (int i = 0; i < 10; ++i) {
         dcp::v1::JobResponse response;
-        master_.SubmitJob("bellhop-tl", kDefaultInputPayload, &response);
+        master_.SubmitJob(-1, "bellhop-tl", kDefaultInputPayload, &response);
         ASSERT_EQ(response.code(), 0);
         jobIds.push_back(response.job_id());
     }

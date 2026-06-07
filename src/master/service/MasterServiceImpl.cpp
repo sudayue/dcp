@@ -287,36 +287,34 @@ MasterServiceImpl::~MasterServiceImpl()
 
 // ==================== 核心业务逻辑 ====================
 
-ErrorCode MasterServiceImpl::ValidateJobRequest(const std::string& algorithm, const std::string& inputPayload)
+ErrorCode MasterServiceImpl::ValidateJobRequest(int id, const std::string& pluginId,
+                                              const std::string& inputPayload)
 {
-    if (algorithm.empty())
+    if (id < 0 && pluginId.empty())
         return ErrorCode::kInvalidArgument;
     if (inputPayload.empty())
         return ErrorCode::kInvalidArgument;
 
-    auto* executor = m_jobDispatcher->GetExecutor();
-    if (executor && !executor->HasAlgorithm(algorithm))
-        return ErrorCode::kNotFound;
-
     return ErrorCode::kOk;
 }
 
-ErrorCode MasterServiceImpl::DispatchJob(const std::string& algorithm, const std::string& inputPayload,
+ErrorCode MasterServiceImpl::DispatchJob(int id, const std::string& pluginId,
+                                         const std::string& inputPayload,
                                          std::string* jobId)
 {
-    ErrorCode err = ValidateJobRequest(algorithm, inputPayload);
+    ErrorCode err = ValidateJobRequest(id, pluginId, inputPayload);
     if (err != ErrorCode::kOk)
         return err;
 
     dcp::v1::JobResponse submitResp;
-    m_jobRuntime->CreateJob(algorithm, inputPayload, &submitResp);
+    m_jobRuntime->CreateJob(/*algorithm*/ "", inputPayload, &submitResp);
     if (submitResp.code() != 0) {
         // CreateJob 目前只返回 0（成功），此分支为防御性代码
         return ErrorCode::kInternal;
     }
 
     *jobId = submitResp.job_id();
-    m_jobDispatcher->DispatchAsync(*jobId, algorithm, inputPayload);
+    m_jobDispatcher->DispatchAsync(*jobId, /*algorithm*/ "", inputPayload, id, pluginId);
 
     metrics::jobSubmitted << 1;
     metrics::jobRunningCount.set_value(static_cast<int64_t>(m_jobRuntime->GetJobCount()) -
@@ -325,13 +323,14 @@ ErrorCode MasterServiceImpl::DispatchJob(const std::string& algorithm, const std
     return ErrorCode::kOk;
 }
 
-void MasterServiceImpl::SubmitJob(const std::string& algorithm, const std::string& inputPayload,
+void MasterServiceImpl::SubmitJob(int id, const std::string& pluginId,
+                                  const std::string& inputPayload,
                                   dcp::v1::JobResponse* response)
 {
     std::string jobId;
-    ErrorCode err = DispatchJob(algorithm, inputPayload, &jobId);
+    ErrorCode err = DispatchJob(id, pluginId, inputPayload, &jobId);
     if (err != ErrorCode::kOk) {
-        WriteValidationError(response, nullptr, err, algorithm);
+        WriteValidationError(response, nullptr, err, "");
         response->set_status("REJECTED");
         return;
     }
@@ -408,11 +407,11 @@ void MasterServiceImpl::SubmitJob(google::protobuf::RpcController* controller, c
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
     std::string jobId;
-    ErrorCode err = DispatchJob(request->algorithm(), request->input_payload(), &jobId);
+    ErrorCode err = DispatchJob(request->id(), request->plugin_id(), request->input_payload(), &jobId);
     if (err != ErrorCode::kOk) {
-        WARNLOG("SubmitJob validation failed: algorithm=%s, error=%d",
-                request->algorithm().c_str(), static_cast<int>(err));
-        WriteValidationError(response, cntl, err, request->algorithm());
+        WARNLOG("SubmitJob validation failed: id=%d plugin_id=%s, error=%d",
+                request->id(), request->plugin_id().c_str(), static_cast<int>(err));
+        WriteValidationError(response, cntl, err, "");
         return;
     }
 
@@ -454,11 +453,11 @@ void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, c
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
-    ErrorCode validationErr = ValidateJobRequest(request->algorithm(), request->input_payload());
+    ErrorCode validationErr = ValidateJobRequest(request->id(), request->plugin_id(), request->input_payload());
     if (validationErr != ErrorCode::kOk) {
-        WARNLOG("Calculate validation failed: algorithm=%s, error=%d",
-                request->algorithm().c_str(), static_cast<int>(validationErr));
-        WriteValidationError(response, cntl, validationErr, request->algorithm());
+        WARNLOG("Calculate validation failed: id=%d plugin_id=%s, error=%d",
+                request->id(), request->plugin_id().c_str(), static_cast<int>(validationErr));
+        WriteValidationError(response, cntl, validationErr, "");
         return;
     }
 
@@ -466,12 +465,13 @@ void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, c
     auto syncResult = std::make_shared<SyncResult>();
 
     m_jobRuntime->CreateJobSync(
-        request->algorithm(), request->input_payload(), &jobId,
+        /*algorithm*/ "", request->input_payload(), &jobId,
         [syncResult](JobState state, const dcp::plugin::v1::AlgorithmResult& result, const std::string& message) {
             syncResult->SetResult(state, result, message);
         });
 
-    m_jobDispatcher->DispatchAsync(jobId, request->algorithm(), request->input_payload());
+    m_jobDispatcher->DispatchAsync(jobId, /*algorithm*/ "", request->input_payload(),
+                                   request->id(), request->plugin_id());
 
     metrics::jobSubmitted << 1;
     metrics::jobRunningCount.set_value(static_cast<int64_t>(m_jobRuntime->GetJobCount()) -
@@ -480,8 +480,8 @@ void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, c
     bool completed = syncResult->Wait(m_calculateTimeoutMs);
 
     if (!completed) {
-        WARNLOG("Calculate timeout: job=%s, algorithm=%s, timeoutMs=%d",
-                jobId.c_str(), request->algorithm().c_str(), m_calculateTimeoutMs);
+        WARNLOG("Calculate timeout: job=%s, id=%d plugin_id=%s, timeoutMs=%d",
+                jobId.c_str(), request->id(), request->plugin_id().c_str(), m_calculateTimeoutMs);
         WriteResponse(response, ErrorCode::kTimeout, "calculate timeout");
         response->set_job_id(jobId);
         response->set_status("TIMEOUT");

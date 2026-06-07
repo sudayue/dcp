@@ -48,13 +48,16 @@ public:
      * 创建 bthread 执行 JobRoutine。bthread 内部使用 unique_ptr 接管 ctx 所有权。
      */
     void DispatchAsync(const std::string& jobId, const std::string& algorithm,
-                       const std::string& payloadJson);
+                       const std::string& payloadJson,
+                       int id = -1, const std::string& pluginId = "");
 
 private:
     struct DispatchCtx {
         std::string jobId;
         std::string payloadJson;
         std::string algorithm;
+        int id = -1;
+        std::string pluginId;
         JobDispatcher* self;
     };
 

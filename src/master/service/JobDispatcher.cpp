@@ -42,11 +42,15 @@ void JobDispatcher::SetExecutor(std::unique_ptr<JobExecutor> executor) {
 
 void JobDispatcher::DispatchAsync(const std::string& jobId,
                                    const std::string& algorithm,
-                                   const std::string& payloadJson) {
+                                   const std::string& payloadJson,
+                                   int id,
+                                   const std::string& pluginId) {
     auto ctx = std::make_unique<DispatchCtx>();
     ctx->jobId = jobId;
     ctx->payloadJson = payloadJson;
     ctx->algorithm = algorithm;
+    ctx->id = id;
+    ctx->pluginId = pluginId;
     ctx->self = this;
 
     bthread_t tid;
@@ -77,6 +81,8 @@ void* JobDispatcher::JobRoutine(void* arg) {
     execRequest.set_request_id(ctx->jobId);
     execRequest.set_algorithm(ctx->algorithm);
     execRequest.set_payload_json(ctx->payloadJson);
+    execRequest.set_id(ctx->id);
+    execRequest.set_plugin_id(ctx->pluginId);
 
     dcp::plugin::v1::PluginExecuteResponse execResponse;
 

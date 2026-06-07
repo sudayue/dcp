@@ -5,6 +5,8 @@
 
 #include "PluginMetaStore.h"
 
+#include <optional>
+
 #include "utils/log.h"
 
 namespace dcp {
@@ -56,6 +58,17 @@ std::vector<PluginMeta> PluginMetaStore::ListAll() const
         result.push_back(meta);
     }
     return result;
+}
+
+std::optional<std::string> PluginMetaStore::FindPluginIdById(int id) const
+{
+    if (id < 0) return std::nullopt;
+
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    for (const auto& [pluginId, meta] : m_metas) {
+        if (meta.id == id) return pluginId;
+    }
+    return std::nullopt;
 }
 
 size_t PluginMetaStore::Count() const

@@ -225,7 +225,6 @@ void TryAutoRegisterToWorker(const std::string& manifestPath,
 
         dcp::standalone::v1::RegisterModelRequest regReq;
         regReq.set_plugin_id(pluginId);
-        regReq.set_id(-1);  // 无 catalog 匹配时 id 无效
         regReq.set_model_version(manifest.pluginVersion);
         regReq.set_port(actualPort);
         regReq.set_model_info_json(normalizedJson);

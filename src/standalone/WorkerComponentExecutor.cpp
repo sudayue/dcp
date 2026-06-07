@@ -29,25 +29,31 @@ bool WorkerComponentExecutor::Execute(const dcp::plugin::v1::PluginExecuteReques
         return false;
     }
 
-    const std::string& algorithm = request->algorithm();
-
-    // 先尝试 algorithm 作为 model_id 查路由
+    // 路由优先级：id ≥ 0 > plugin_id 非空 > 参数缺失错误
     std::string pluginId;
-    if (m_worker->HasModel(algorithm)) {
-        pluginId = algorithm;
-    } else {
-        // 尝试通过 function 名查找对应的 model_id
-        auto found = m_worker->FindModelByFunction(algorithm);
-        if (found.has_value()) {
-            pluginId = *found;
-        } else {
+
+    if (request->id() >= 0) {
+        auto found = m_worker->FindPluginIdById(request->id());
+        if (!found.has_value()) {
             response->set_code(kPluginErrorUnknownAlgorithm);
-            response->set_message("no model registered for: " + algorithm);
+            response->set_message("no plugin found for id: " + std::to_string(request->id()));
             return false;
         }
+        pluginId = *found;
+    } else if (!request->plugin_id().empty()) {
+        if (!m_worker->HasModel(request->plugin_id())) {
+            response->set_code(kPluginErrorUnknownAlgorithm);
+            response->set_message("no plugin found for plugin_id: " + request->plugin_id());
+            return false;
+        }
+        pluginId = request->plugin_id();
+    } else {
+        response->set_code(kPluginErrorMissingParam);
+        response->set_message("id/plugin_id required");
+        return false;
     }
 
-    return m_worker->Execute(pluginId, algorithm, request->payload_json(), response);
+    return m_worker->Execute(pluginId, request->algorithm(), request->payload_json(), response);
 }
 
 bool WorkerComponentExecutor::HasAlgorithm(const std::string& /*algorithm*/) const
