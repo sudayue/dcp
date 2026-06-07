@@ -26,8 +26,13 @@ public:
         return {"test-runtime"};
     }
 
+    /// 最后收到的请求（用于测试验证透传字段）
+    dcp::plugin::v1::PluginExecuteRequest lastRequest;
+
     bool Execute(const dcp::plugin::v1::PluginExecuteRequest* pluginReq,
                  dcp::plugin::v1::PluginExecuteResponse* pluginResp) override {
+        lastRequest.CopyFrom(*pluginReq);
+
         if (pluginReq->algorithm() != "test-runtime") {
             pluginResp->set_code(404);
             pluginResp->set_message("unknown algorithm");
@@ -111,6 +116,24 @@ TEST(WorkerServiceImplTest, TransportErrorBecomesWorkerFailure) {
 
     EXPECT_EQ(response.code(), 7001);
     EXPECT_EQ(response.message(), "plugin runtime unavailable");
+}
+
+TEST(WorkerServiceImplTest, PluginIdIsPassedThroughToPluginRuntime) {
+    FakePluginRuntime runtime;
+    WorkerServiceImpl service(&runtime);
+
+    dcp::v1::ExecuteJobRequest request;
+    request.set_job_id("job-plugin-id");
+    request.set_algorithm("test-runtime");
+    request.set_plugin_id("abc123def456");
+
+    dcp::v1::ExecuteJobResponse response;
+    service.ExecuteJob(nullptr, &request, &response, nullptr);
+
+    // 验证 plugin_id 被正确透传到 PluginExecuteRequest
+    EXPECT_EQ(runtime.lastRequest.plugin_id(), "abc123def456");
+    EXPECT_EQ(runtime.lastRequest.algorithm(), "test-runtime");
+    EXPECT_EQ(response.code(), 0);
 }
 
 }  // namespace dcp
