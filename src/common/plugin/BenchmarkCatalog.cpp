@@ -88,18 +88,6 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalo
             model.fields[key] = value;
         }
 
-        // 向后兼容：typed fields 从 fields map 取值
-        auto getField = [&](const std::string& key) -> std::string {
-            auto it = model.fields.find(key);
-            return it != model.fields.end() ? it->second : "";
-        };
-        model.name = getField("name");
-        model.modelVersion = getField("model_version");
-        model.functionType = getField("function_type");
-        model.theory = getField("theory");
-        model.institution = getField("institution");
-        model.operatingSystem = getField("operating_system");
-
         catalog->models.push_back(std::move(model));
     }
 
@@ -108,7 +96,8 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalo
         return false;
     }
 
-    catalog->functionType = catalog->models[0].functionType;
+    auto it = catalog->models[0].fields.find("function_type");
+    catalog->functionType = (it != catalog->models[0].fields.end()) ? it->second : "";
 
     // 解析 datas[] → 归入对应 BenchmarkModel.entries（datas[].model_id → models[].id）
     if (j.contains("datas") && j["datas"].is_array()) {
@@ -259,9 +248,11 @@ int MatchSingleModel(const BenchmarkCatalog& catalog, const std::string& modelIn
         if (model.id < 0 || model.fields.empty()) continue;
 
         if (DynamicMatchModel(model, modelJson)) {
+            auto nameIt = model.fields.find("name");
+            const char* modelName = (nameIt != model.fields.end()) ? nameIt->second.c_str() : "?";
             INFOLOG("BenchmarkCatalog: matched '%s' → catalog id=%d"
                     " (catalog=%s, fields=%zu)",
-                    model.name.c_str(), model.id, catalog.sourceFile.c_str(),
+                    modelName, model.id, catalog.sourceFile.c_str(),
                     model.fields.size());
             return model.id;
         }

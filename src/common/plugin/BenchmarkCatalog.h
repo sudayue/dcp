@@ -34,17 +34,11 @@ struct BenchmarkEntry
  * @brief catalog JSON 中 models[] 的单个条目
  *
  * 解析时将 id 之外的所有字段存入 fields（key → 字符串值），
- * 匹配时动态遍历 fields 与 model_info.json 比对，不再硬编码字段名。
+ * 匹配时动态遍历 fields 与 model_info.json 比对，不硬编码字段名。
  */
 struct BenchmarkModel
 {
-    int id = -1;                ///< catalog JSON models[].id（如 "5" → 5）
-    std::string name;           ///< 模型名（取自 fields["name"]，向后兼容）
-    std::string modelVersion;   ///< 模型版本（取自 fields["model_version"]）
-    std::string functionType;   ///< 如 "PROPOGATION" / "REVERBERATION"
-    std::string theory;         ///< 如 "RAYS" / "NORMAL_MODES"
-    std::string institution;    ///< 机构
-    std::string operatingSystem;///< 操作系统
+    int id = -1;  ///< catalog JSON models[].id（如 "5" → 5）
 
     /// catalog 原始字段（id 除外），用于动态匹配 model_info.json
     /// key: catalog JSON 中的字段名（如 "name", "model_version", "function_type"）
