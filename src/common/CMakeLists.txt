@@ -36,6 +36,7 @@ dcp_compile_proto(plugin_registry "${CMAKE_CURRENT_SOURCE_DIR}/proto/plugin_regi
 # ========== 构建静态库 ==========
 
 add_library(dcp_common STATIC
+    plugin/BenchmarkCatalog.cpp
     plugin/PluginManifest.cpp
     plugin/PluginMainHelper.cpp
     plugin/PluginUtils.cpp

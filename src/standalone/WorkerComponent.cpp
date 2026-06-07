@@ -25,16 +25,16 @@ WorkerComponent::~WorkerComponent() = default;
 
 // ========== 查询 ==========
 
-bool WorkerComponent::HasModel(const std::string& modelId) const
+bool WorkerComponent::HasModel(const std::string& pluginId) const
 {
-    return m_registry->FindPort(modelId).has_value();
+    return m_registry->FindPort(pluginId).has_value();
 }
 
 std::vector<std::string> WorkerComponent::ListModels() const
 {
     std::vector<std::string> result;
     for (const auto& route : m_registry->ListAll()) {
-        result.push_back(route.modelId);
+        result.push_back(route.pluginId);
     }
     return result;
 }
@@ -56,7 +56,7 @@ std::optional<std::string> WorkerComponent::FindModelByFunction(const std::strin
 
 // ========== 执行 ==========
 
-bool WorkerComponent::Execute(const std::string& modelId, const std::string& function,
+bool WorkerComponent::Execute(const std::string& pluginId, const std::string& function,
                                const std::string& payloadJson,
                                dcp::plugin::v1::PluginExecuteResponse* response)
 {
@@ -66,11 +66,11 @@ bool WorkerComponent::Execute(const std::string& modelId, const std::string& fun
     }
 
     // ① 查找路由
-    auto port = m_registry->FindPort(modelId);
+    auto port = m_registry->FindPort(pluginId);
     if (!port.has_value()) {
         response->set_code(kPluginErrorUnknownAlgorithm);
-        response->set_message("model not registered: " + modelId);
-        ERRLOG("WorkerComponent::Execute: model_id '%s' not found", modelId.c_str());
+        response->set_message("model not registered: " + pluginId);
+        ERRLOG("WorkerComponent::Execute: model_id '%s' not found", pluginId.c_str());
         return false;
     }
 
@@ -95,7 +95,7 @@ bool WorkerComponent::Execute(const std::string& modelId, const std::string& fun
 
     if (cntl.Failed()) {
         WARNLOG("WorkerComponent: RPC failed — model=%s function=%s port=%d error=%s",
-                modelId.c_str(), function.c_str(), *port, cntl.ErrorText().c_str());
+                pluginId.c_str(), function.c_str(), *port, cntl.ErrorText().c_str());
         response->set_code(kPluginErrorTransportError);
         response->set_message(std::string("RPC failed: ") + cntl.ErrorText());
         return false;

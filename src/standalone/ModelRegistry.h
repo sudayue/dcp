@@ -21,7 +21,7 @@ namespace dcp {
  * @brief 已注册模型的路由信息
  */
 struct ModelRoute {
-    std::string modelId;
+    std::string pluginId;
     int port = 0;
     std::vector<std::string> functions;
 };
@@ -44,24 +44,24 @@ public:
     /**
      * @brief 注册模型
      *
-     * @param modelId   SHA256(model_info.json) 前 12 位
+     * @param pluginId   SHA256(model_info.json) 前 12 位
      * @param port      插件 brpc 监听端口
      * @param functions model_info.json 中的 function 列表
      * @return true 注册成功，false model_id 已存在
      */
-    bool Register(const std::string& modelId, int port,
+    bool Register(const std::string& pluginId, int port,
                   const std::vector<std::string>& functions);
 
     /**
      * @brief 注销模型
      * @return true 找到并移除，false 未找到
      */
-    bool Unregister(const std::string& modelId);
+    bool Unregister(const std::string& pluginId);
 
     /**
      * @brief 根据 model_id 查找端口
      */
-    std::optional<int> FindPort(const std::string& modelId) const;
+    std::optional<int> FindPort(const std::string& pluginId) const;
 
     /**
      * @brief 根据 function 名查找对应的 model_id

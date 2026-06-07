@@ -9,65 +9,65 @@
 
 namespace dcp {
 
-bool ModelRegistry::Register(const std::string& modelId, int port,
+bool ModelRegistry::Register(const std::string& pluginId, int port,
                               const std::vector<std::string>& functions)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
 
-    if (m_routes.count(modelId) > 0) {
-        WARNLOG("ModelRegistry: model_id '%s' already registered", modelId.c_str());
+    if (m_routes.count(pluginId) > 0) {
+        WARNLOG("ModelRegistry: model_id '%s' already registered", pluginId.c_str());
         return false;
     }
 
     ModelRoute route;
-    route.modelId = modelId;
+    route.pluginId = pluginId;
     route.port = port;
     route.functions = functions;
 
-    m_routes[modelId] = route;
+    m_routes[pluginId] = route;
 
     for (const auto& func : functions) {
         // function 冲突：后者覆盖前者（最后一个注册的生效）
         if (m_funcToModel.count(func) > 0) {
             WARNLOG("ModelRegistry: function '%s' remapped from '%s' to '%s'",
-                    func.c_str(), m_funcToModel[func].c_str(), modelId.c_str());
+                    func.c_str(), m_funcToModel[func].c_str(), pluginId.c_str());
         }
-        m_funcToModel[func] = modelId;
+        m_funcToModel[func] = pluginId;
     }
 
     INFOLOG("ModelRegistry: registered model_id=%s port=%d functions=%zu",
-            modelId.c_str(), port, functions.size());
+            pluginId.c_str(), port, functions.size());
     return true;
 }
 
-bool ModelRegistry::Unregister(const std::string& modelId)
+bool ModelRegistry::Unregister(const std::string& pluginId)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
 
-    auto it = m_routes.find(modelId);
+    auto it = m_routes.find(pluginId);
     if (it == m_routes.end()) {
-        WARNLOG("ModelRegistry: model_id '%s' not found for unregister", modelId.c_str());
+        WARNLOG("ModelRegistry: model_id '%s' not found for unregister", pluginId.c_str());
         return false;
     }
 
     // 清理 function 索引
     for (const auto& func : it->second.functions) {
         auto fit = m_funcToModel.find(func);
-        if (fit != m_funcToModel.end() && fit->second == modelId) {
+        if (fit != m_funcToModel.end() && fit->second == pluginId) {
             m_funcToModel.erase(fit);
         }
     }
 
     m_routes.erase(it);
-    INFOLOG("ModelRegistry: unregistered model_id=%s", modelId.c_str());
+    INFOLOG("ModelRegistry: unregistered model_id=%s", pluginId.c_str());
     return true;
 }
 
-std::optional<int> ModelRegistry::FindPort(const std::string& modelId) const
+std::optional<int> ModelRegistry::FindPort(const std::string& pluginId) const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
 
-    auto it = m_routes.find(modelId);
+    auto it = m_routes.find(pluginId);
     if (it == m_routes.end()) {
         return std::nullopt;
     }

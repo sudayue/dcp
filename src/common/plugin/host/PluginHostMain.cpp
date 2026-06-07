@@ -205,7 +205,7 @@ void TryAutoRegisterToWorker(const std::string& manifestPath,
         std::string normalizedJson = modelInfoJson.dump();
 
         // 计算 model_id = SHA256(raw)[:12]（与 PluginUtils Zip 路径保持一致）
-        std::string modelId = dcp::ComputeModelId(rawContent);
+        std::string pluginId = dcp::ComputeModelId(rawContent);
 
         // 连接到 Worker
         brpc::Channel regChannel;
@@ -224,7 +224,7 @@ void TryAutoRegisterToWorker(const std::string& manifestPath,
         dcp::standalone::v1::ModelRegistryService_Stub stub(&regChannel);
 
         dcp::standalone::v1::RegisterModelRequest regReq;
-        regReq.set_model_id(modelId);
+        regReq.set_plugin_id(pluginId);
         regReq.set_model_version(manifest.pluginVersion);
         regReq.set_port(actualPort);
         regReq.set_model_info_json(normalizedJson);
@@ -250,7 +250,7 @@ void TryAutoRegisterToWorker(const std::string& manifestPath,
 
         if (registered) {
             INFOLOG("[PluginHost] Registered with Worker: model_id=%s port=%d",
-                    modelId.c_str(), actualPort);
+                    pluginId.c_str(), actualPort);
         } else {
             ERRLOG("[PluginHost] Failed to register with Worker: %s",
                    regCntl.Failed() ? regCntl.ErrorText().c_str()

@@ -50,7 +50,7 @@ public:
     // ========== 查询 ==========
 
     /** @brief 检查 model_id 是否已注册 */
-    bool HasModel(const std::string& modelId) const;
+    bool HasModel(const std::string& pluginId) const;
 
     /** @brief 列出所有已注册的 model_id */
     std::vector<std::string> ListModels() const;
@@ -69,13 +69,13 @@ public:
     /**
      * @brief 执行模型计算
      *
-     * @param modelId   目标模型 ID
+     * @param pluginId   目标模型 ID
      * @param function  算法功能名
      * @param payloadJson 输入载荷（JSON）
      * @param[out] response 执行结果
      * @return true RPC 传输完成（需检查 response.code），false 传输层失败
      */
-    bool Execute(const std::string& modelId, const std::string& function,
+    bool Execute(const std::string& pluginId, const std::string& function,
                  const std::string& payloadJson,
                  dcp::plugin::v1::PluginExecuteResponse* response);
 

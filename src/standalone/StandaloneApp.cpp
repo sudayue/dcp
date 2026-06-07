@@ -12,6 +12,7 @@
 
 #include <brpc/server.h>
 
+#include "plugin/BenchmarkCatalog.h"
 #include "plugin/PluginConstants.h"
 #include "plugin/PluginUtils.h"
 #include "plugin/PluginWatcher.h"
@@ -64,9 +65,43 @@ bool StandaloneApp::InitMasterAndWorker()
     auto* metaStore = m_workerComponent->GetMetaStore();
     if (metaStore) {
         for (const auto& meta : zipMetas) {
-            metaStore->Register(meta.modelId, meta.modelInfoJson);
+            metaStore->Register(meta.pluginId, /*id*/ "", meta.modelInfoJson);
         }
         INFOLOG("Standalone: scanned %zu plugin zip(s) for metadata", zipMetas.size());
+    }
+
+    // 扫描 plugin_zips/*.json catalog 并通过 6 字段匹配关联 catalog id
+    std::error_code ec;
+    if (std::filesystem::exists(kPluginZipDir, ec)) {
+        for (const auto& entry : std::filesystem::directory_iterator(kPluginZipDir, ec)) {
+            if (ec) break;
+            if (!entry.is_regular_file(ec)) continue;
+            if (entry.path().extension() != ".json") continue;
+
+            BenchmarkCatalog catalog;
+            if (!ParseBenchmarkCatalog(entry.path().string(), &catalog)) {
+                WARNLOG("Standalone: failed to parse catalog %s", entry.path().c_str());
+                continue;
+            }
+
+            std::unordered_map<std::string, std::string> pluginIdToId;
+            ResolveBenchmarkModels(catalog, zipMetas, &pluginIdToId);
+
+            if (metaStore) {
+                for (const auto& [pId, cId] : pluginIdToId) {
+                    // 重新注册以更新 id 字段
+                    for (const auto& meta : zipMetas) {
+                        if (meta.pluginId == pId) {
+                            metaStore->Register(pId, cId, meta.modelInfoJson);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            INFOLOG("Standalone: catalog %s loaded, %zu/%zu models resolved",
+                    catalog.sourceFile.c_str(), pluginIdToId.size(), catalog.models.size());
+        }
     }
 
     // 注入执行器（WorkerComponent 路由模型容器请求）

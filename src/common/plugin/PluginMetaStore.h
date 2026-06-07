@@ -23,7 +23,8 @@ namespace dcp {
  */
 struct PluginMeta
 {
-    std::string modelId;       ///< SHA256(model_info.json)[:12]
+    std::string pluginId;      ///< SHA256(model_info.json)[:12]
+    std::string id;            ///< catalog JSON models[].id（如 "5"），无 catalog 时为空
     std::string modelInfoJson; ///< model_info.json 原文（JSON 字符串）
 };
 
@@ -49,19 +50,21 @@ public:
     /**
      * @brief 注册插件元数据
      *
-     * 同 modelId 重复注册时更新 modelInfoJson（支持启动扫描预注册 + 运行时更新）。
+     * 同 pluginId 重复注册时更新（支持启动扫描预注册 + 运行时更新）。
      *
-     * @param modelId   SHA256(model_info.json)[:12]
+     * @param pluginId  SHA256(model_info.json)[:12]
+     * @param id        catalog JSON models[].id（如 "5"），无 catalog 时为空
      * @param modelInfoJson model_info.json 原文
      * @return true 注册成功，false modelInfoJson 为空
      */
-    bool Register(const std::string& modelId, const std::string& modelInfoJson);
+    bool Register(const std::string& pluginId, const std::string& id,
+                  const std::string& modelInfoJson);
 
     /**
      * @brief 注销插件元数据
      * @return true 找到并移除，false 未找到
      */
-    bool Unregister(const std::string& modelId);
+    bool Unregister(const std::string& pluginId);
 
     /**
      * @brief 列出所有已注册的插件元数据

@@ -379,20 +379,20 @@ bool ScanPluginZipsMetadata(std::vector<PluginZipMeta>* results)
         PluginZipMeta meta;
         meta.zipFile = entry.path().filename().string();
         meta.modelInfoJson = jsonStr;
-        meta.modelId = ComputeModelId(jsonStr);
+        meta.pluginId = ComputeModelId(jsonStr);
 
         // 推导 pluginId
         try {
             nlohmann::json j = nlohmann::json::parse(jsonStr);
             std::string name = j.value("name", "");
-            meta.pluginId = name.empty() ? "unknown" : DerivePluginId(name);
+            meta.pluginIdName = name.empty() ? "unknown" : DerivePluginId(name);
         } catch (const std::exception& e) {
             WARNLOG("PluginUtils: failed to parse model_info.json from %s: %s", zipPath.c_str(), e.what());
-            meta.pluginId = "unknown";
+            meta.pluginIdName = "unknown";
         }
 
-        INFOLOG("PluginUtils: scanned zip=%s model_id=%s plugin_id=%s",
-                meta.zipFile.c_str(), meta.modelId.c_str(), meta.pluginId.c_str());
+        INFOLOG("PluginUtils: scanned zip=%s plugin_id=%s name=%s",
+                meta.zipFile.c_str(), meta.pluginId.c_str(), meta.pluginIdName.c_str());
         results->push_back(std::move(meta));
     }
 

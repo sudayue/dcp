@@ -1,0 +1,86 @@
+/**
+ * @file BenchmarkCatalog.h
+ * @brief 插件基准评测目录 — PROPOGATION.json / REVERBERATION.json 等
+ *
+ * 从 plugin_zips/ 下 *.json 文件解析模型目录，通过 6 字段联合匹配关联到 ZIP 插件。
+ * 匹配到的 catalog id 存入 PluginMetaStore，供调度层按 id 路由。
+ */
+
+#ifndef DCP_COMMON_PLUGIN_BENCHMARK_CATALOG_H
+#define DCP_COMMON_PLUGIN_BENCHMARK_CATALOG_H
+
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace dcp {
+
+/**
+ * @brief 一条基准评测记录（datas[] 中的一项）
+ */
+struct BenchmarkEntry
+{
+    std::string type;           // "prec" | "time"
+    int freq = 0;
+    int bathyDepth = 0;
+    double stabilityScore = 0;
+    double parallelScore = 0;
+    double efficiencyScore = 0;
+    double precisionScore = 0;
+    double totalScore = 0;
+};
+
+/**
+ * @brief catalog JSON 中 models[] 的单个条目
+ */
+struct BenchmarkModel
+{
+    std::string id;             ///< catalog JSON models[].id（如 "5"）
+    std::string name;           ///< 模型名
+    std::string modelVersion;   ///< 模型版本
+    std::string functionType;   ///< 如 "PROPOGATION" / "REVERBERATION"
+    std::string theory;         ///< 如 "RAYS" / "NORMAL_MODES"
+    std::string institution;    ///< 机构
+    std::string operatingSystem;///< 操作系统
+
+    std::vector<BenchmarkEntry> entries; ///< 该模型的评测数据
+};
+
+/**
+ * @brief catalog JSON 文件整体
+ */
+struct BenchmarkCatalog
+{
+    std::string sourceFile;             ///< 如 "PROPOGATION.json"
+    std::string functionType;           ///< 从首个 model 提取
+    std::vector<int> freqs;
+    std::vector<int> bathyDepths;
+    std::vector<BenchmarkModel> models;
+};
+
+/**
+ * @brief 解析 catalog JSON 文件（PROPOGATION.json / REVERBERATION.json）
+ *
+ * @param jsonPath 文件路径
+ * @param[out] catalog 解析结果
+ * @return true 成功
+ */
+bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalog);
+
+/**
+ * @brief 通过 6 字段联合匹配，将 catalog model 关联到 ZIP 插件
+ *
+ * 匹配规则：catalog 的 (name, model_version, function_type, theory, institution, operating_system)
+ * 与 ZIP model_info.json 的对应字段全部一致。
+ *
+ * @param catalog  解析后的 catalog
+ * @param zipMetas ZIP 插件元数据列表（已有 pluginId）
+ * @param[out] pluginIdToCatalogId  映射表：pluginId (SHA256) → catalog id
+ */
+void ResolveBenchmarkModels(const BenchmarkCatalog& catalog,
+                            const std::vector<struct PluginZipMeta>& zipMetas,
+                            std::unordered_map<std::string, std::string>* pluginIdToCatalogId);
+
+}  // namespace dcp
+
+#endif  // DCP_COMMON_PLUGIN_BENCHMARK_CATALOG_H

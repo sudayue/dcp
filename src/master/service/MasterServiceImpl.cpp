@@ -562,7 +562,8 @@ void MasterServiceImpl::ListModels(google::protobuf::RpcController* controller,
         auto metas = executor->ListModelMetas();  // standalone → WorkerComponent; distributed → TODO
         for (const auto& meta : metas) {
             auto* info = response->add_models();
-            info->set_model_id(meta.modelId);
+            info->set_plugin_id(meta.pluginId);
+            info->set_id(meta.id);
             info->set_model_info_json(meta.modelInfoJson);
         }
     }

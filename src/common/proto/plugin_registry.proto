@@ -17,11 +17,12 @@ option cc_generic_services = true;
 // ==================== 注册 ====================
 
 message RegisterModelRequest {
-    string model_id = 1;           // SHA256(model_info.json)[:12]
+    string plugin_id = 1;          // SHA256(model_info.json)[:12]
     string model_version = 2;      // model_info.json 中的 version
     int32 port = 3;                // 插件 brpc 监听端口
     repeated string functions = 4; // model_info.json 中的 function 列表
     string model_info_json = 5;    // model_info.json 原文（JSON 字符串）
+    string id = 6;                 // catalog JSON models[].id（如 "5"），无 catalog 时为空
 }
 
 message RegisterModelResponse {
@@ -32,7 +33,7 @@ message RegisterModelResponse {
 // ==================== 注销 ====================
 
 message UnregisterModelRequest {
-    string model_id = 1;
+    string plugin_id = 1;
 }
 
 message UnregisterModelResponse {

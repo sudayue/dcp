@@ -20,9 +20,9 @@ namespace dcp {
 struct PluginZipMeta
 {
     std::string zipFile;       ///< ZIP 文件名
-    std::string modelId;       ///< SHA256(model_info.json)[:12]
+    std::string pluginId;      ///< SHA256(model_info.json)[:12]
     std::string modelInfoJson; ///< model_info.json 原文
-    std::string pluginId;      ///< 推导的 snake_case 插件 ID
+    std::string pluginIdName;  ///< 推导的 snake_case 插件名称（DerivePluginId(name)）
 };
 
 /// 插件提取结果

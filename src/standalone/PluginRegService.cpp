@@ -34,16 +34,16 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* cntl,
         return;
     }
 
-    const std::string& modelId = request->model_id();
-    if (modelId.empty()) {
+    const std::string& pluginId = request->plugin_id();
+    if (pluginId.empty()) {
         response->set_code(kPluginErrorRegistrationFailure);
-        response->set_message("model_id is required");
+        response->set_message("plugin_id is required");
         return;
     }
 
     int port = request->port();
     if (port <= 0 || port > 65535) {
-        WARNLOG("PluginRegService: invalid port %d from model_id=%s", port, modelId.c_str());
+        WARNLOG("PluginRegService: invalid port %d from plugin_id=%s", port, pluginId.c_str());
         response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("invalid port");
         return;
@@ -64,21 +64,21 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* cntl,
     }
 
     // 注册到路由表
-    if (!m_registry->Register(modelId, port, functions)) {
+    if (!m_registry->Register(pluginId, port, functions)) {
         response->set_code(kPluginErrorRegistrationFailure);
-        response->set_message("model_id already registered");
+        response->set_message("plugin_id already registered");
         return;
     }
 
     // 注册元数据到 PluginMetaStore（如果有 model_info_json）
     if (m_metaStore && !request->model_info_json().empty()) {
-        m_metaStore->Register(modelId, request->model_info_json());
+        m_metaStore->Register(pluginId, request->id(), request->model_info_json());
     }
 
     response->set_code(0);
     response->set_message("ok");
-    INFOLOG("PluginRegService: model registered — model_id=%s port=%d functions=%zu",
-            modelId.c_str(), port, functions.size());
+    INFOLOG("PluginRegService: model registered — plugin_id=%s id=%s port=%d functions=%zu",
+            pluginId.c_str(), request->id().c_str(), port, functions.size());
 }
 
 void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/,
@@ -94,16 +94,16 @@ void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/
         return;
     }
 
-    if (m_registry->Unregister(request->model_id())) {
+    if (m_registry->Unregister(request->plugin_id())) {
         // 同步清理元数据
         if (m_metaStore) {
-            m_metaStore->Unregister(request->model_id());
+            m_metaStore->Unregister(request->plugin_id());
         }
         response->set_code(0);
         response->set_message("ok");
     } else {
         response->set_code(kPluginErrorRegistrationFailure);
-        response->set_message("model_id not found");
+        response->set_message("plugin_id not found");
     }
 }
 

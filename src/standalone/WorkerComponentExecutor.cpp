@@ -32,14 +32,14 @@ bool WorkerComponentExecutor::Execute(const dcp::plugin::v1::PluginExecuteReques
     const std::string& algorithm = request->algorithm();
 
     // 先尝试 algorithm 作为 model_id 查路由
-    std::string modelId;
+    std::string pluginId;
     if (m_worker->HasModel(algorithm)) {
-        modelId = algorithm;
+        pluginId = algorithm;
     } else {
         // 尝试通过 function 名查找对应的 model_id
         auto found = m_worker->FindModelByFunction(algorithm);
         if (found.has_value()) {
-            modelId = *found;
+            pluginId = *found;
         } else {
             response->set_code(kPluginErrorUnknownAlgorithm);
             response->set_message("no model registered for: " + algorithm);
@@ -47,7 +47,7 @@ bool WorkerComponentExecutor::Execute(const dcp::plugin::v1::PluginExecuteReques
         }
     }
 
-    return m_worker->Execute(modelId, algorithm, request->payload_json(), response);
+    return m_worker->Execute(pluginId, algorithm, request->payload_json(), response);
 }
 
 bool WorkerComponentExecutor::HasAlgorithm(const std::string& /*algorithm*/) const

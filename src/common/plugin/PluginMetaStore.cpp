@@ -9,39 +9,40 @@
 
 namespace dcp {
 
-bool PluginMetaStore::Register(const std::string& modelId,
+bool PluginMetaStore::Register(const std::string& pluginId,
+                               const std::string& id,
                                const std::string& modelInfoJson)
 {
     if (modelInfoJson.empty()) {
-        DBGLOG("PluginMetaStore: rejected empty modelInfoJson for model_id=%s", modelId.c_str());
+        DBGLOG("PluginMetaStore: rejected empty modelInfoJson for plugin_id=%s", pluginId.c_str());
         return false;  // 拒绝空条目，保证存储层数据纯度
     }
 
     std::lock_guard<bthread::Mutex> lock(m_mutex);
 
-    bool isUpdate = m_metas.count(modelId) > 0;
-    m_metas[modelId] = {modelId, modelInfoJson};
+    bool isUpdate = m_metas.count(pluginId) > 0;
+    m_metas[pluginId] = {pluginId, id, modelInfoJson};
 
     if (isUpdate) {
-        INFOLOG("PluginMetaStore: updated model_id=%s", modelId.c_str());
+        INFOLOG("PluginMetaStore: updated plugin_id=%s id=%s", pluginId.c_str(), id.c_str());
     } else {
-        INFOLOG("PluginMetaStore: registered model_id=%s", modelId.c_str());
+        INFOLOG("PluginMetaStore: registered plugin_id=%s id=%s", pluginId.c_str(), id.c_str());
     }
     return true;
 }
 
-bool PluginMetaStore::Unregister(const std::string& modelId)
+bool PluginMetaStore::Unregister(const std::string& pluginId)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
 
-    auto it = m_metas.find(modelId);
+    auto it = m_metas.find(pluginId);
     if (it == m_metas.end()) {
-        WARNLOG("PluginMetaStore: model_id '%s' not found for unregister", modelId.c_str());
+        WARNLOG("PluginMetaStore: plugin_id '%s' not found for unregister", pluginId.c_str());
         return false;
     }
 
     m_metas.erase(it);
-    INFOLOG("PluginMetaStore: unregistered model_id=%s", modelId.c_str());
+    INFOLOG("PluginMetaStore: unregistered plugin_id=%s", pluginId.c_str());
     return true;
 }
 
