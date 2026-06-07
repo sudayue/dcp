@@ -88,7 +88,7 @@ services:
     container_name: dcp-master
     network_mode: host
     volumes:
-      - ./config/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro
+      - ./config:/opt/dcp/conf:ro
       - dcp-logs:/opt/dcp/logs
       - /etc/localtime:/etc/localtime:ro
     restart: unless-stopped
@@ -195,9 +195,9 @@ for ZIP_FILE in "${ZIP_DIR}"/*.zip "${ZIP_DIR}"/*.ZIP; do
     container_name: ${CONTAINER_NAME}
     network_mode: host
     volumes:
-      - ./config/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro
-      - ./plugin_zips:/opt/dcp/plugin_zips:ro
+      - ./config:/opt/dcp/conf:ro
       - dcp-logs:/opt/dcp/logs
+      - /etc/localtime:/etc/localtime:ro
     environment:
       DCP_PLUGIN_PORT: "${PORT}"
     restart: unless-stopped

@@ -96,8 +96,6 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalo
         return false;
     }
 
-    auto it = catalog->models[0].fields.find("function_type");
-    catalog->functionType = (it != catalog->models[0].fields.end()) ? it->second : "";
 
     // 解析 datas[] → 归入对应 BenchmarkModel.entries（datas[].model_id → models[].id）
     if (j.contains("datas") && j["datas"].is_array()) {
@@ -223,9 +221,10 @@ void ResolveBenchmarkModels(const BenchmarkCatalog& catalog,
             if (DynamicMatchModel(model, zipJson)) {
                 (*pluginIdToCatalogId)[zip.pluginId] = model.id;
                 resolvedCount++;
-                INFOLOG("BenchmarkCatalog: resolved plugin_id=%s → catalog id=%d"
-                        " (fields=%zu)",
-                        zip.pluginId.c_str(), model.id, model.fields.size());
+                INFOLOG("BenchmarkCatalog: plugin_id=%s → catalog id=%d\n"
+                        "  matched fields: %s",
+                        zip.pluginId.c_str(), model.id,
+                        nlohmann::json(model.fields).dump().c_str());
                 break;
             }
         }
@@ -248,12 +247,10 @@ int MatchSingleModel(const BenchmarkCatalog& catalog, const std::string& modelIn
         if (model.id < 0 || model.fields.empty()) continue;
 
         if (DynamicMatchModel(model, modelJson)) {
-            auto nameIt = model.fields.find("name");
-            const char* modelName = (nameIt != model.fields.end()) ? nameIt->second.c_str() : "?";
-            INFOLOG("BenchmarkCatalog: matched '%s' → catalog id=%d"
-                    " (catalog=%s, fields=%zu)",
-                    modelName, model.id, catalog.sourceFile.c_str(),
-                    model.fields.size());
+            INFOLOG("BenchmarkCatalog: matched → catalog id=%d (catalog=%s)\n"
+                    "  matched fields: %s",
+                    model.id, catalog.sourceFile.c_str(),
+                    nlohmann::json(model.fields).dump().c_str());
             return model.id;
         }
     }

@@ -160,8 +160,9 @@ struct RegistrationContext {
 /**
  * @brief 查找 catalog JSON 文件
  *
- * 仅从 dcp.yaml 的 plugin.catalog_path 显式配置读取。
- * 容器环境中 catalog JSON 不属于 plugin 自身文件，隐式发现易产生歧义。
+ * 从 dcp.yaml 的 plugin.catalog_path 读取文件名（如 "PROPOGATION.json"），
+ * 相对路径以 dcp.yaml 所在目录为基准（即 /opt/dcp/conf/）。
+ * 支持绝对路径（向后兼容）。
  *
  * @param configPath   dcp.yaml 路径
  * @param manifestPath 插件根目录（保留参数，供未来扩展）
@@ -172,13 +173,21 @@ std::string FindCatalogFile(const std::string& configPath,
     try {
         YAML::Node config = YAML::LoadFile(configPath);
         if (config["plugin"] && config["plugin"]["catalog_path"]) {
-            std::string explicitPath = config["plugin"]["catalog_path"].as<std::string>();
-            if (std::filesystem::exists(explicitPath)) {
-                INFOLOG("[PluginHost] Using catalog: %s", explicitPath.c_str());
-                return explicitPath;
+            std::string catalogPath = config["plugin"]["catalog_path"].as<std::string>();
+            if (catalogPath.empty()) return "";
+
+            // 相对路径：以 dcp.yaml 所在目录为基准
+            if (catalogPath[0] != '/') {
+                std::string configDir =
+                    std::filesystem::path(configPath).parent_path().string();
+                catalogPath = configDir + "/" + catalogPath;
             }
-            WARNLOG("[PluginHost] Configured catalog_path not found: %s",
-                    explicitPath.c_str());
+
+            if (std::filesystem::exists(catalogPath)) {
+                INFOLOG("[PluginHost] Using catalog: %s", catalogPath.c_str());
+                return catalogPath;
+            }
+            WARNLOG("[PluginHost] catalog not found: %s", catalogPath.c_str());
         }
     } catch (const YAML::Exception&) {
         // 配置解析失败，静默跳过

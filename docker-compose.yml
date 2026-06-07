@@ -10,7 +10,7 @@ services:
     container_name: dcp-master
     network_mode: host
     volumes:
-      - ./config/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro
+      - ./config:/opt/dcp/conf:ro
       - dcp-logs:/opt/dcp/logs
       - /etc/localtime:/etc/localtime:ro
     restart: unless-stopped
@@ -21,9 +21,9 @@ services:
     container_name: ram-linux-lib-001
     network_mode: host
     volumes:
-      - ./config/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro
-      - ./plugin_zips:/opt/dcp/plugin_zips:ro
+      - ./config:/opt/dcp/conf:ro
       - dcp-logs:/opt/dcp/logs
+      - /etc/localtime:/etc/localtime:ro
     environment:
       DCP_PLUGIN_PORT: "8721"
     restart: unless-stopped
@@ -34,9 +34,9 @@ services:
     container_name: demomodel-001
     network_mode: host
     volumes:
-      - ./config/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro
-      - ./plugin_zips:/opt/dcp/plugin_zips:ro
+      - ./config:/opt/dcp/conf:ro
       - dcp-logs:/opt/dcp/logs
+      - /etc/localtime:/etc/localtime:ro
     environment:
       DCP_PLUGIN_PORT: "8722"
     restart: unless-stopped

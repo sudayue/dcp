@@ -48,11 +48,11 @@ standalone:
 # 插件配置（PluginHost 读取）
 # ---------------------------------------------------------------------------
 plugin:
-  # catalog JSON 文件路径（PluginHost 启动时进行动态字段匹配，获取 catalog id）
-  # 匹配规则：遍历 catalog models[] 的 fields（id 除外），与 model_info.json
-  # 同名字段逐一比对。字段名由 catalog JSON 决定，不硬编码。
-  # 示例：catalog_path: "/opt/dcp/plugin_zips/PROPOGATION.json"
-  catalog_path: ""
+  # catalog JSON 文件名（与 dcp.yaml 同目录，即 /opt/dcp/conf/）
+  # PluginHost 启动时读取，与 model_info.json 做动态字段匹配获取 catalog id。
+  # 匹配规则：遍历 catalog models[] 的 fields（id 除外），逐一比对同名字段值。
+  # 示例：catalog_path: "PROPOGATION.json"
+  catalog_path: "PROPOGATION.json"
 
 # ---------------------------------------------------------------------------
 # 日志配置（所有进程共用）

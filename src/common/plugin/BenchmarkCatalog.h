@@ -54,7 +54,6 @@ struct BenchmarkModel
 struct BenchmarkCatalog
 {
     std::string sourceFile;             ///< 如 "PROPOGATION.json"
-    std::string functionType;           ///< 从首个 model 提取
     std::vector<int> freqs;
     std::vector<int> bathyDepths;
     std::vector<BenchmarkModel> models;
