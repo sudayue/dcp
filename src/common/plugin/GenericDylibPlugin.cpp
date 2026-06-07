@@ -91,21 +91,28 @@ int GenericDylibPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* re
         return kPluginErrorMissingParam;
     }
 
+    INFOLOG("[GenericDylibPlugin] Execute: algorithm=%s payload_len=%zu payload_head=%.200s",
+            ctx.algorithm.c_str(), ctx.payloadJson.size(), ctx.payloadJson.c_str());
+
     std::string output;
     try {
         int rc = m_calcFunc(ctx.payloadJson, output);
         if (rc != 0) {
             result->code = kPluginErrorAlgorithmRuntime;
             result->message = "algorithm returned error code " + std::to_string(rc);
+            ERRLOG("[GenericDylibPlugin] algorithm returned error: rc=%d algorithm=%s",
+                   rc, ctx.algorithm.c_str());
             return kPluginErrorAlgorithmRuntime;
         }
     } catch (const std::exception& e) {
-        ERRLOG("[GenericDylibPlugin] computation failed: %s", e.what());
+        ERRLOG("[GenericDylibPlugin] computation failed: %s, algorithm=%s payload_len=%zu",
+               e.what(), ctx.algorithm.c_str(), ctx.payloadJson.size());
         result->code = kPluginErrorAlgorithmRuntime;
         result->message = std::string("computation failed: ") + e.what();
         return kPluginErrorAlgorithmRuntime;
     } catch (...) {
-        ERRLOG("[GenericDylibPlugin] computation failed: unknown exception");
+        ERRLOG("[GenericDylibPlugin] computation failed: unknown exception, algorithm=%s payload_len=%zu",
+               ctx.algorithm.c_str(), ctx.payloadJson.size());
         result->code = kPluginErrorAlgorithmRuntime;
         result->message = "computation failed: unknown exception";
         return kPluginErrorAlgorithmRuntime;
