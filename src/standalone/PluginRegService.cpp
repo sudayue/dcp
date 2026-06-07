@@ -1,6 +1,8 @@
 /**
  * @file PluginRegService.cpp
  * @brief Worker 侧插件注册服务实现
+ *
+ * catalog id 匹配已下沉到 PluginHost 侧，本服务直接使用 request->id()。
  */
 
 #include "PluginRegService.h"
@@ -8,8 +10,6 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <brpc/closure_guard.h>
-
-#include <nlohmann/json.hpp>
 
 #include "ModelRegistry.h"
 #include "plugin/PluginMetaStore.h"
@@ -23,52 +23,7 @@ namespace dcp {
 PluginRegService::PluginRegService(ModelRegistry* registry, PluginMetaStore* metaStore)
     : m_registry(registry), m_metaStore(metaStore) {}
 
-void PluginRegService::SetBenchmarkCatalogs(const std::vector<BenchmarkCatalog>* catalogs)
-{
-    m_catalogs = catalogs;
-}
-
-int PluginRegService::MatchCatalogId(const std::string& modelInfoJson) const
-{
-    if (!m_catalogs) return -1;
-
-    nlohmann::json zipJson;
-    try {
-        zipJson = nlohmann::json::parse(modelInfoJson);
-    } catch (const std::exception&) {
-        return -1;
-    }
-
-    std::string zipName = zipJson.value("name", "");
-    std::string zipModelVersion = zipJson.value("model_version", zipJson.value("version", ""));
-    std::string zipFunctionType = zipJson.value("function_type", "");
-    std::string zipTheory;
-    if (zipJson.contains("theory")) {
-        if (zipJson["theory"].is_array() && !zipJson["theory"].empty())
-            zipTheory = zipJson["theory"][0].get<std::string>();
-        else if (zipJson["theory"].is_string())
-            zipTheory = zipJson["theory"].get<std::string>();
-    }
-    std::string zipInstitution = zipJson.value("institution", "");
-    std::string zipOs = zipJson.value("operating_system", "");
-
-    for (const auto& catalog : *m_catalogs) {
-        for (const auto& model : catalog.models) {
-            if (model.id < 0) continue;
-            if (model.name == zipName &&
-                model.modelVersion == zipModelVersion &&
-                model.functionType == zipFunctionType &&
-                model.theory == zipTheory &&
-                model.institution == zipInstitution &&
-                model.operatingSystem == zipOs) {
-                return model.id;
-            }
-        }
-    }
-    return -1;
-}
-
-void PluginRegService::RegisterModel(google::protobuf::RpcController* cntl,
+void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
                                      const dcp::standalone::v1::RegisterModelRequest* request,
                                      dcp::standalone::v1::RegisterModelResponse* response,
                                      google::protobuf::Closure* done)
@@ -117,11 +72,8 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* cntl,
         return;
     }
 
-    // Worker 侧用 model_info.json 匹配 catalog 获取 id
-    int catalogId = -1;
-    if (!request->model_info_json().empty()) {
-        catalogId = MatchCatalogId(request->model_info_json());
-    }
+    // catalog id 由 PluginHost 侧匹配后通过 request->id() 上报，直接使用
+    int catalogId = request->id();
 
     // 注册元数据到 PluginMetaStore（如果有 model_info_json）
     if (m_metaStore && !request->model_info_json().empty()) {

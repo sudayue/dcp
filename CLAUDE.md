@@ -52,10 +52,10 @@ DCP（Distributed Computing Platform）是基于 brpc 的分布式计算调度�
 Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
 ```
 
-- **Master**（`dcp_master`）：接收 HTTP 请求，管理作业生命周期，根据算法选择 Worker，维护 `workers.list` 命名服务。核心类：`MasterApp` → `MasterServiceImpl` → `JobRuntime`
+- **Master**（`dcp_master`）：接收 HTTP 请求，管理作业生命周期，根据算法选择 Worker，维护 `workers.list` 命名服务。核心类：`MasterApp` → `MasterServiceImpl` → `JobRuntime`。**Master 不直接管理插件**，不持有 `PluginRegService`、`PluginMetaStore`、`ModelRegistry`，插件注册/元数据/catalog 匹配均由 Worker 侧负责
 - **Worker**（`dcp_worker`）：扫描插件包目录，拉起插件子进程，通过 Handshake 建立 `algorithm → plugin runtime` 映射，接收 Master 下发的 `ExecuteJob` 并转发给插件执行。核心类：`WorkerApp` → `WorkerServiceImpl` → `PluginRuntimeManager`
-- **Plugin Process**（独立 brpc 进程）：实现 `PluginRuntimeService`（Handshake / Execute / HealthCheck），封装具体算法
-- **Standalone**（`dcp_standalone`）：单机模式，复用 `MasterServiceImpl` + `LocalJobExecutor`，算法通过 `PluginRuntimeDylib` dlopen 加载或 `AlgorithmRegistry` 静态注册在同一进程内执行，无 RPC 开销
+- **Plugin Process**（独立 brpc 进程）：实现 `PluginRuntimeService`（Handshake / Execute / HealthCheck），封装具体算法。启动后通过 `RegisterModel` RPC 向 Worker 侧注册，上报 `model_info.json` 等元数据
+- **Standalone**（`dcp_standalone`）：单机模式，同进程内组合 Master + Worker 角色。Master 侧复用 `MasterServiceImpl` + `WorkerComponentExecutor`（通过 `WorkerComponent` 路由到插件容器）；Worker 侧通过 `WorkerComponent` 持有 `PluginRegService`（接收插件注册 RPC）、`PluginMetaStore`（存储 `model_info.json` 元数据及 catalog id 映射）、`ModelRegistry`（`pluginId → port` 路由表）。算法可通过 `PluginRuntimeDylib` dlopen 加载，也可由外部插件容器通过 `RegisterModel` RPC 注册
 
 ### 模块库依赖
 
@@ -71,6 +71,7 @@ dcp_common (静态库，Proto + 模型 + 插件运行时)
 - 所有 Proto 文件在 `src/common/proto/` 由 `dcp_common` 统一编译，避免重复符号
 - 算法源码在 `plugins/<name>/bellhop-ly-main/`，不直接链接到 master/worker；通过独立插件进程或 `AlgorithmRegistry` 静态注册接入
 - Worker 不依赖 `dcp_master_core`（仅跨模块集成测试可例外）
+- **Master 不直接管理插件**：`dcp_master` 不持有 `PluginRegService`、`PluginMetaStore`、`ModelRegistry`。插件注册（`RegisterModel` RPC）、catalog JSON 匹配（`MatchCatalogId`）、元数据存储（`PluginMetaStore`）均为 Worker 侧职责。`dcp_standalone` 中这些组件属于 `WorkerComponent`（Worker 角色），仅因 Standalone 同进程组合 Master+Worker 而共存于同一二进制
 
 ### Proto 定义
 
@@ -79,6 +80,7 @@ dcp_common (静态库，Proto + 模型 + 插件运行时)
 | `src/common/proto/scheduler.proto` | `dcp.v1` | Master/Worker 共用消息、WorkerService 定义 |
 | `src/common/proto/MasterHttp.proto` | `dcp.v1` | MasterHttpService（北向 HTTP + 南向 RPC） |
 | `src/common/proto/plugin_runtime.proto` | `dcp.plugin.v1` | Worker ↔ Plugin Process 协议 |
+| `src/common/proto/plugin_registry.proto` | `dcp.standalone.v1` | Plugin → Worker 注册协议（RegisterModel RPC），Worker 侧 `PluginRegService` 实现 |
 
 ### 依赖管理
 

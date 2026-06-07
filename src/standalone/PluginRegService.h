@@ -4,6 +4,10 @@
  *
  * 实现 ModelRegistryService（plugin_registry.proto），
  * 插件容器启动后调用此服务注册自己。
+ *
+ * catalog id 匹配已下沉到 PluginHost 侧：
+ * PluginHost 启动时本地匹配 catalog id，通过 RegisterModelRequest.id 上报，
+ * 本服务直接使用请求中的 id，不再需要 BenchmarkCatalog。
  */
 
 #ifndef DCP_STANDALONE_PLUGIN_REG_SERVICE_H
@@ -11,7 +15,6 @@
 
 #include <memory>
 
-#include "plugin/BenchmarkCatalog.h"
 #include "plugin_registry.pb.h"
 
 namespace dcp {
@@ -25,7 +28,7 @@ class PluginMetaStore;
  *
  * 实现 dcp.standalone.v1.ModelRegistryService。
  * 收到注册请求后反连插件做 Handshake 验证，通过后分别写入 ModelRegistry（路由）和
- * PluginMetaStore（元数据）。
+ * PluginMetaStore（元数据）。catalog id 直接取自 request->id()，由 PluginHost 侧匹配。
  */
 class PluginRegService : public dcp::standalone::v1::ModelRegistryService {
 public:
@@ -34,9 +37,6 @@ public:
 
     PluginRegService(const PluginRegService&) = delete;
     PluginRegService& operator=(const PluginRegService&) = delete;
-
-    /** @brief 设置基准评测目录（用于 PluginHost 注册时匹配 catalog id） */
-    void SetBenchmarkCatalogs(const std::vector<BenchmarkCatalog>* catalogs);
 
     // ========== ModelRegistryService RPC 实现 ==========
 
@@ -59,19 +59,8 @@ private:
      */
     bool VerifyPlugin(int port, const dcp::standalone::v1::RegisterModelRequest& request);
 
-    /**
-     * @brief 用 catalog 匹配并返回对应的 id
-     *
-     * 遍历所有 catalog 的 models[]，与 model_info.json 做 6 字段匹配。
-     *
-     * @param modelInfoJson model_info.json 原文
-     * @return 匹配到的 catalog id，无匹配时 -1
-     */
-    int MatchCatalogId(const std::string& modelInfoJson) const;
-
     ModelRegistry* m_registry;    // 非拥有
     PluginMetaStore* m_metaStore; // 非拥有，可选
-    const std::vector<BenchmarkCatalog>* m_catalogs = nullptr; // 非拥有
 };
 
 }  // namespace dcp

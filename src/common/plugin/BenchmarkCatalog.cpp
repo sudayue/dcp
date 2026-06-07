@@ -181,4 +181,45 @@ void ResolveBenchmarkModels(const BenchmarkCatalog& catalog,
             resolvedCount, catalog.models.size(), catalog.sourceFile.c_str());
 }
 
+int MatchSingleModel(const BenchmarkCatalog& catalog, const std::string& modelInfoJson)
+{
+    nlohmann::json zipJson;
+    try {
+        zipJson = nlohmann::json::parse(modelInfoJson);
+    } catch (const std::exception&) {
+        return -1;
+    }
+
+    // 提取 6 个匹配字段
+    std::string zipName = zipJson.value("name", "");
+    std::string zipModelVersion = zipJson.value("model_version",
+                                    zipJson.value("version", ""));
+    std::string zipFunctionType = zipJson.value("function_type", "");
+    std::string zipTheory;
+    if (zipJson.contains("theory")) {
+        if (zipJson["theory"].is_array() && !zipJson["theory"].empty()) {
+            zipTheory = zipJson["theory"][0].get<std::string>();
+        } else if (zipJson["theory"].is_string()) {
+            zipTheory = zipJson["theory"].get<std::string>();
+        }
+    }
+    std::string zipInstitution = zipJson.value("institution", "");
+    std::string zipOs = zipJson.value("operating_system", "");
+
+    for (const auto& model : catalog.models) {
+        if (model.id < 0) continue;
+        if (model.name == zipName &&
+            model.modelVersion == zipModelVersion &&
+            model.functionType == zipFunctionType &&
+            model.theory == zipTheory &&
+            model.institution == zipInstitution &&
+            model.operatingSystem == zipOs) {
+            INFOLOG("BenchmarkCatalog: matched model '%s' → catalog id=%d (catalog=%s)",
+                    zipName.c_str(), model.id, catalog.sourceFile.c_str());
+            return model.id;
+        }
+    }
+    return -1;
+}
+
 }  // namespace dcp

@@ -81,6 +81,18 @@ void ResolveBenchmarkModels(const BenchmarkCatalog& catalog,
                             const std::vector<struct PluginZipMeta>& zipMetas,
                             std::unordered_map<std::string, int>* pluginIdToCatalogId);
 
+/**
+ * @brief 通过 6 字段联合匹配，将单个 model_info.json 关联到 catalog 条目
+ *
+ * 在 PluginHost 侧调用：PluginHost 已有 model_info.json + catalog JSON，
+ * 无需等到注册到 Worker 再匹配。
+ *
+ * @param catalog       解析后的 catalog
+ * @param modelInfoJson model_info.json 原文（JSON 字符串）
+ * @return 匹配到的 catalog id，未匹配返回 -1
+ */
+int MatchSingleModel(const BenchmarkCatalog& catalog, const std::string& modelInfoJson);
+
 }  // namespace dcp
 
 #endif  // DCP_COMMON_PLUGIN_BENCHMARK_CATALOG_H

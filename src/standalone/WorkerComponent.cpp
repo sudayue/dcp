@@ -121,12 +121,6 @@ PluginMetaStore* WorkerComponent::GetMetaStore()
     return m_metaStore.get();
 }
 
-void WorkerComponent::SetBenchmarkCatalogs(std::vector<BenchmarkCatalog> catalogs)
-{
-    m_benchmarkCatalogs = std::move(catalogs);
-    m_regService->SetBenchmarkCatalogs(&m_benchmarkCatalogs);
-}
-
 // ========== Channel 池 ==========
 
 std::shared_ptr<WorkerComponent::ChannelEntry> WorkerComponent::GetOrCreateChannel(int port)

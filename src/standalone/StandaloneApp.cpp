@@ -12,7 +12,6 @@
 
 #include <brpc/server.h>
 
-#include "plugin/BenchmarkCatalog.h"
 #include "plugin/PluginConstants.h"
 #include "plugin/PluginUtils.h"
 #include "plugin/PluginWatcher.h"
@@ -59,7 +58,9 @@ bool StandaloneApp::InitMasterAndWorker()
     m_masterService = std::make_unique<MasterServiceImpl>();
     m_workerComponent = std::make_unique<WorkerComponent>();
 
-    // 扫描 plugin_zips/ 预注册元数据（PluginHost 注册时更新 modelInfoJson）
+    // 扫描 plugin_zips/ 预注册元数据（PluginHost 注册时更新 id + modelInfoJson）
+    // catalog id 由 PluginHost 启动时本地匹配并通过 RegisterModelRequest.id 上报，
+    // Worker 侧不再需要 BenchmarkCatalog 匹配逻辑。
     std::vector<PluginZipMeta> zipMetas;
     ScanPluginZipsMetadata(&zipMetas);
     auto* metaStore = m_workerComponent->GetMetaStore();
@@ -69,42 +70,6 @@ bool StandaloneApp::InitMasterAndWorker()
         }
         INFOLOG("Standalone: scanned %zu plugin zip(s) for metadata", zipMetas.size());
     }
-
-    // 扫描 plugin_zips/*.json catalog 并通过 6 字段匹配关联 catalog id
-    std::vector<BenchmarkCatalog> catalogs;
-    std::error_code ec;
-    if (std::filesystem::exists(kPluginZipDir, ec)) {
-        for (const auto& entry : std::filesystem::directory_iterator(kPluginZipDir, ec)) {
-            if (ec) break;
-            if (!entry.is_regular_file(ec)) continue;
-            if (entry.path().extension() != ".json") continue;
-
-            BenchmarkCatalog catalog;
-            if (!ParseBenchmarkCatalog(entry.path().string(), &catalog)) {
-                WARNLOG("Standalone: failed to parse catalog %s", entry.path().c_str());
-                continue;
-            }
-
-            std::unordered_map<std::string, int> pluginIdToId;
-            ResolveBenchmarkModels(catalog, zipMetas, &pluginIdToId);
-
-            if (metaStore) {
-                for (const auto& [pId, cId] : pluginIdToId) {
-                    for (const auto& meta : zipMetas) {
-                        if (meta.pluginId == pId) {
-                            metaStore->Register(pId, cId, meta.modelInfoJson);
-                            break;
-                        }
-                    }
-                }
-            }
-
-            INFOLOG("Standalone: catalog %s loaded, %zu/%zu models resolved",
-                    catalog.sourceFile.c_str(), pluginIdToId.size(), catalog.models.size());
-            catalogs.push_back(std::move(catalog));
-        }
-    }
-    m_workerComponent->SetBenchmarkCatalogs(std::move(catalogs));
 
     // 注入执行器（WorkerComponent 路由模型容器请求）
     auto executor = std::make_unique<WorkerComponentExecutor>(m_workerComponent.get());
