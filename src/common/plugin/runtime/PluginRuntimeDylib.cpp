@@ -119,7 +119,41 @@ bool PluginRuntimeDylib::Execute(const dcp::plugin::v1::PluginExecuteRequest* pl
         return false;
     }
 
-    const std::string& algorithm = pluginReq->algorithm();
+    // 解析有效算法名：优先使用请求中的 algorithm 字段，
+    // 若为空则从 plugin_id 或已加载的唯一算法推导
+    std::string effectiveAlgorithm = pluginReq->algorithm();
+    if (effectiveAlgorithm.empty()) {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+
+        // 1. 按 plugin_id 查找
+        if (!pluginReq->plugin_id().empty()) {
+            for (const auto& p : m_plugins) {
+                if (p->manifest.pluginId == pluginReq->plugin_id()) {
+                    if (!p->manifest.algorithms.empty()) {
+                        effectiveAlgorithm = p->manifest.algorithms[0];
+                        INFOLOG("PluginRuntimeDylib: resolved algorithm '%s' from plugin_id '%s'",
+                                effectiveAlgorithm.c_str(), pluginReq->plugin_id().c_str());
+                    }
+                    break;
+                }
+            }
+        }
+
+        // 2. 仅加载了一个算法时，直接使用
+        if (effectiveAlgorithm.empty() && m_cachedAlgorithmList.size() == 1) {
+            effectiveAlgorithm = m_cachedAlgorithmList[0];
+            INFOLOG("PluginRuntimeDylib: resolved algorithm '%s' (only algorithm loaded)",
+                    effectiveAlgorithm.c_str());
+        }
+    }
+
+    const std::string& algorithm = effectiveAlgorithm;
+
+    if (algorithm.empty()) {
+        pluginResp->set_code(kPluginErrorUnknownAlgorithm);
+        pluginResp->set_message("algorithm not specified and could not be resolved from plugin_id");
+        return false;
+    }
 
     // 持有 shared_ptr 引用，防止 UnloadPlugin 并发销毁
     std::shared_ptr<LoadedPlugin> loaded;
