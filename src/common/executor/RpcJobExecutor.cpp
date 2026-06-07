@@ -46,6 +46,11 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
     rpcReq.set_job_id(pluginReq->request_id());
     rpcReq.set_algorithm(pluginReq->algorithm());
     rpcReq.set_payload_json(pluginReq->payload_json());
+    rpcReq.set_plugin_id(pluginReq->plugin_id());
+
+    INFOLOG("RpcJobExecutor dispatching: job=%s plugin_id=%s algorithm=%s",
+            pluginReq->request_id().c_str(), pluginReq->plugin_id().c_str(),
+            pluginReq->algorithm().c_str());
 
     dcp::v1::WorkerService_Stub stub(channel);
 
@@ -113,7 +118,8 @@ std::vector<std::string> RpcJobExecutor::ListAlgorithms() const {
 }
 
 std::vector<PluginMeta> RpcJobExecutor::ListModelMetas() const {
-    // TODO: 分布式模式需 Worker 上报 model_info.json 到 Master 后聚合
+    // TODO(分布式-id路由): Master 需从 Worker 聚合 model_info.json 元数据以支持 id→plugin_id 解析。
+    // 短期方案：客户端直接传 plugin_id 路由；长期方案：Master 定期从 Worker 拉取或 Worker 启动时上报。
     return {};
 }
 

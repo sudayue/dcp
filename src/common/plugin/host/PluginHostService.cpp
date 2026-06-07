@@ -8,6 +8,7 @@
 #include <brpc/closure_guard.h>
 
 #include "plugin/PluginConstants.h"
+#include "utils/log.h"
 
 namespace dcp {
 
@@ -51,25 +52,35 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
     (void)controller;
     brpc::ClosureGuard guard(done);
 
+    // 如果 algorithm 为空，自动使用 manifest 中第一个算法
+    std::string effectiveAlgorithm = request->algorithm();
+    if (effectiveAlgorithm.empty() && !m_manifest.algorithms.empty()) {
+        effectiveAlgorithm = m_manifest.algorithms[0];
+    }
+
+    INFOLOG("PluginHostService::Execute: request_id=%s plugin_id=%s algorithm=%s (effective=%s)",
+            request->request_id().c_str(), request->plugin_id().c_str(),
+            request->algorithm().c_str(), effectiveAlgorithm.c_str());
+
     // 校验算法名
     const auto& algorithms = m_manifest.algorithms;
     bool algoValid = false;
     for (const auto& algo : algorithms) {
-        if (algo == request->algorithm()) {
+        if (algo == effectiveAlgorithm) {
             algoValid = true;
             break;
         }
     }
     if (!algoValid) {
         response->set_code(kPluginErrorUnknownAlgorithm);
-        response->set_message("unknown algorithm: " + request->algorithm());
+        response->set_message("unknown algorithm: " + effectiveAlgorithm);
         return;
     }
 
     // protobuf → ExecutionContext
     ExecutionContext ctx;
     ctx.requestId = request->request_id();
-    ctx.algorithm = request->algorithm();
+    ctx.algorithm = effectiveAlgorithm;
     ctx.payloadJson = request->payload_json();
     ctx.timeoutMs = request->timeout_ms();
 

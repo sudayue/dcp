@@ -74,6 +74,7 @@ message ExecuteJobRequest {
     string job_id = 2;
     string payload_json = 3;     // 算法载荷（JSON 原文）
     string algorithm = 4;
+    string plugin_id = 5;        // SHA256 plugin_id，路由标识；id 与 plugin_id 二选一
 }
 
 message ExecuteJobResponse {

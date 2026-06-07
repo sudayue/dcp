@@ -82,10 +82,17 @@ bool PluginRuntimeManager::LoadFromDirectory(const std::string& pluginRootDir)
         INFOLOG("Plugin runtime ready: plugin=%s", runtime->manifest.pluginId.c_str());
     }
 
+    // 构建 plugin_id 索引
+    std::unordered_map<std::string, std::shared_ptr<RuntimeState>> pluginIdIndex;
+    for (const auto& rt : runtimes) {
+        pluginIdIndex[rt->manifest.pluginId] = rt;
+    }
+
     std::lock_guard<bthread::Mutex> lock(m_managerMutex);
     m_stopping = false;
     m_runtimes = std::move(runtimes);
     m_algorithmIndex = std::move(algorithmIndex);
+    m_pluginIdIndex = std::move(pluginIdIndex);
     m_cachedAlgorithmList = BuildAlgorithmList(m_algorithmIndex);
     return !m_algorithmIndex.empty();
 }
@@ -99,6 +106,7 @@ void PluginRuntimeManager::StopAll()
         runtimes = m_runtimes;
         m_runtimes.clear();
         m_algorithmIndex.clear();
+        m_pluginIdIndex.clear();
         m_cachedAlgorithmList.clear();
     }
 
@@ -128,18 +136,43 @@ bool PluginRuntimeManager::Execute(const dcp::plugin::v1::PluginExecuteRequest* 
     }
 
     const std::string& algorithm = pluginReq->algorithm();
+    const std::string& pluginId = pluginReq->plugin_id();
 
+    // 路由优先级：plugin_id 非空 > algorithm 非空 > 失败
     std::shared_ptr<RuntimeState> runtime;
     {
         std::lock_guard<bthread::Mutex> lock(m_managerMutex);
-        auto it = m_algorithmIndex.find(algorithm);
-        if (it == m_algorithmIndex.end()) {
-            pluginResp->set_code(kPluginErrorUnknownAlgorithm);
-            pluginResp->set_message("unknown algorithm: " + algorithm);
-            return false;
+        if (!pluginId.empty()) {
+            auto it = m_pluginIdIndex.find(pluginId);
+            if (it != m_pluginIdIndex.end()) {
+                runtime = it->second;
+            }
         }
-        runtime = it->second;
+        if (!runtime && !algorithm.empty()) {
+            auto it = m_algorithmIndex.find(algorithm);
+            if (it != m_algorithmIndex.end()) {
+                runtime = it->second;
+            }
+        }
     }
+
+    if (!runtime) {
+        pluginResp->set_code(kPluginErrorUnknownAlgorithm);
+        pluginResp->set_message("no plugin found: plugin_id=" + pluginId + " algorithm=" + algorithm);
+        WARNLOG("PluginRuntimeManager::Execute: no plugin found — plugin_id=%s algorithm=%s",
+                pluginId.c_str(), algorithm.c_str());
+        return false;
+    }
+
+    // 如果 algorithm 为空，自动填充 manifest 中的第一个算法
+    if (algorithm.empty() && !runtime->manifest.algorithms.empty()) {
+        const_cast<dcp::plugin::v1::PluginExecuteRequest*>(pluginReq)
+            ->set_algorithm(runtime->manifest.algorithms[0]);
+    }
+
+    INFOLOG("PluginRuntimeManager::Execute: plugin_id=%s algorithm=%s → plugin=%s",
+            pluginId.c_str(), pluginReq->algorithm().c_str(),
+            runtime->manifest.pluginId.c_str());
 
     if (!EnsureRuntimeHealthy(runtime.get())) {
         pluginResp->set_code(kPluginErrorTransportError);
@@ -315,6 +348,7 @@ bool PluginRuntimeManager::HasRuntimeConflictLocked(const PluginManifest& manife
 void PluginRuntimeManager::AddRuntimeLocked(const std::shared_ptr<RuntimeState>& runtime)
 {
     m_runtimes.push_back(runtime);
+    m_pluginIdIndex[runtime->manifest.pluginId] = runtime;
     for (const auto& algorithm : runtime->manifest.algorithms) {
         m_algorithmIndex[algorithm] = runtime;
     }
@@ -330,6 +364,7 @@ bool PluginRuntimeManager::RemoveRuntimeLocked(const std::string& pluginId, std:
         if (runtime != nullptr) {
             *runtime = *it;
         }
+        m_pluginIdIndex.erase((*it)->manifest.pluginId);
         for (const auto& algorithm : (*it)->manifest.algorithms) {
             m_algorithmIndex.erase(algorithm);
         }

@@ -298,6 +298,29 @@ ErrorCode MasterServiceImpl::ValidateJobRequest(int id, const std::string& plugi
     return ErrorCode::kOk;
 }
 
+std::string MasterServiceImpl::ResolvePluginId(int id, const std::string& pluginId) const
+{
+    // plugin_id 已提供则直接返回
+    if (!pluginId.empty())
+        return pluginId;
+
+    // id < 0 表示未指定，无需解析
+    if (id < 0)
+        return "";
+
+    // 尝试从 executor 元数据解析 id → plugin_id（standalone 模式可用；distributed 模式 TODO）
+    auto* executor = m_jobDispatcher->GetExecutor();
+    if (!executor)
+        return "";
+
+    auto metas = executor->ListModelMetas();
+    for (const auto& meta : metas) {
+        if (meta.id == id)
+            return meta.pluginId;
+    }
+    return "";
+}
+
 ErrorCode MasterServiceImpl::DispatchJob(int id, const std::string& pluginId,
                                          const std::string& inputPayload,
                                          std::string* jobId)
@@ -305,6 +328,9 @@ ErrorCode MasterServiceImpl::DispatchJob(int id, const std::string& pluginId,
     ErrorCode err = ValidateJobRequest(id, pluginId, inputPayload);
     if (err != ErrorCode::kOk)
         return err;
+
+    // id → plugin_id 解析（二选一路由）
+    std::string resolvedPluginId = ResolvePluginId(id, pluginId);
 
     dcp::v1::JobResponse submitResp;
     m_jobRuntime->CreateJob(/*algorithm*/ "", inputPayload, &submitResp);
@@ -314,7 +340,10 @@ ErrorCode MasterServiceImpl::DispatchJob(int id, const std::string& pluginId,
     }
 
     *jobId = submitResp.job_id();
-    m_jobDispatcher->DispatchAsync(*jobId, /*algorithm*/ "", inputPayload, id, pluginId);
+    m_jobDispatcher->DispatchAsync(*jobId, /*algorithm*/ "", inputPayload, id, resolvedPluginId);
+
+    INFOLOG("Master dispatch: job=%s id=%d plugin_id=%s resolved=%s payload_len=%zu",
+            jobId->c_str(), id, pluginId.c_str(), resolvedPluginId.c_str(), inputPayload.size());
 
     metrics::jobSubmitted << 1;
     metrics::jobRunningCount.set_value(static_cast<int64_t>(m_jobRuntime->GetJobCount()) -
@@ -406,6 +435,9 @@ void MasterServiceImpl::SubmitJob(google::protobuf::RpcController* controller, c
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
+    INFOLOG("SubmitJob entry: id=%d plugin_id=%s payload_len=%zu",
+            request->id(), request->plugin_id().c_str(), request->input_payload().size());
+
     std::string jobId;
     ErrorCode err = DispatchJob(request->id(), request->plugin_id(), request->input_payload(), &jobId);
     if (err != ErrorCode::kOk) {
@@ -461,6 +493,12 @@ void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, c
         return;
     }
 
+    // id → plugin_id 解析（二选一路由）
+    std::string resolvedPluginId = ResolvePluginId(request->id(), request->plugin_id());
+    INFOLOG("Calculate entry: id=%d plugin_id=%s resolved=%s payload_len=%zu",
+            request->id(), request->plugin_id().c_str(),
+            resolvedPluginId.c_str(), request->input_payload().size());
+
     std::string jobId;
     auto syncResult = std::make_shared<SyncResult>();
 
@@ -471,7 +509,7 @@ void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, c
         });
 
     m_jobDispatcher->DispatchAsync(jobId, /*algorithm*/ "", request->input_payload(),
-                                   request->id(), request->plugin_id());
+                                   request->id(), resolvedPluginId);
 
     metrics::jobSubmitted << 1;
     metrics::jobRunningCount.set_value(static_cast<int64_t>(m_jobRuntime->GetJobCount()) -

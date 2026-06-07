@@ -155,6 +155,10 @@ private:
      */
     std::unordered_map<std::string, std::shared_ptr<RuntimeState>> m_algorithmIndex;
     /**
+     * @brief plugin_id -> RuntimeState（id/plugin_id 路由用，与 algorithmIndex 同步维护）
+     */
+    std::unordered_map<std::string, std::shared_ptr<RuntimeState>> m_pluginIdIndex;
+    /**
      * @brief 缓存的算法名列表，在 LoadFromDirectory/StopAll 时更新，ListAlgorithms 直接返回副本
      */
     std::vector<std::string> m_cachedAlgorithmList;

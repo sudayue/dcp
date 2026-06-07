@@ -72,6 +72,10 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
     execRequest.set_request_id(request->job_id());
     execRequest.set_algorithm(algorithm);
     execRequest.set_payload_json(request->payload_json());
+    execRequest.set_plugin_id(request->plugin_id());
+
+    INFOLOG("WorkerServiceImpl::ExecuteJob: job=%s plugin_id=%s algorithm=%s",
+            request->job_id().c_str(), request->plugin_id().c_str(), algorithm.c_str());
 
     dcp::plugin::v1::PluginExecuteResponse execResponse;
     if (!m_pluginRuntime->Execute(&execRequest, &execResponse)) {

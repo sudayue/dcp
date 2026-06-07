@@ -163,6 +163,14 @@ private:
                                   const std::string& inputPayload);
 
     /**
+     * @brief 解析路由标识：plugin_id 优先，id → plugin_id 回退
+     * @param id catalog models[].id
+     * @param pluginId 客户端直接提供的 plugin_id
+     * @return 解析后的 plugin_id，无法解析时返回空
+     */
+    std::string ResolvePluginId(int id, const std::string& pluginId) const;
+
+    /**
      * @brief 验证并分发作业
      * @param[out] jobId 成功时返回作业 ID
      * @return ErrorCode::kOk 成功
