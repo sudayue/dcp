@@ -21,6 +21,7 @@
 #include <brpc/channel.h>
 
 #include "ModelRegistry.h"
+#include "plugin/BenchmarkCatalog.h"
 #include "plugin/PluginMetaStore.h"
 #include "plugin_runtime.pb.h"
 
@@ -87,6 +88,9 @@ public:
     /** @brief 获取 PluginMetaStore（供 Master 查询 ZIP 插件元数据） */
     PluginMetaStore* GetMetaStore();
 
+    /** @brief 设置基准评测目录（传给 PluginRegService 用于匹配 catalog id） */
+    void SetBenchmarkCatalogs(std::vector<BenchmarkCatalog> catalogs);
+
 private:
     /** brpc Channel + Stub 缓存 */
     struct ChannelEntry {
@@ -100,6 +104,7 @@ private:
     std::unique_ptr<ModelRegistry> m_registry;
     std::unique_ptr<PluginMetaStore> m_metaStore;
     std::unique_ptr<PluginRegService> m_regService;
+    std::vector<BenchmarkCatalog> m_benchmarkCatalogs;
 
     mutable bthread::Mutex m_channelMutex;
     std::unordered_map<int, std::shared_ptr<ChannelEntry>> m_channels;

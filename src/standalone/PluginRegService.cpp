@@ -9,6 +9,8 @@
 #include <brpc/controller.h>
 #include <brpc/closure_guard.h>
 
+#include <nlohmann/json.hpp>
+
 #include "ModelRegistry.h"
 #include "plugin/PluginMetaStore.h"
 #include "plugin/PluginConstants.h"
@@ -20,6 +22,51 @@ namespace dcp {
 
 PluginRegService::PluginRegService(ModelRegistry* registry, PluginMetaStore* metaStore)
     : m_registry(registry), m_metaStore(metaStore) {}
+
+void PluginRegService::SetBenchmarkCatalogs(const std::vector<BenchmarkCatalog>* catalogs)
+{
+    m_catalogs = catalogs;
+}
+
+int PluginRegService::MatchCatalogId(const std::string& modelInfoJson) const
+{
+    if (!m_catalogs) return -1;
+
+    nlohmann::json zipJson;
+    try {
+        zipJson = nlohmann::json::parse(modelInfoJson);
+    } catch (const std::exception&) {
+        return -1;
+    }
+
+    std::string zipName = zipJson.value("name", "");
+    std::string zipModelVersion = zipJson.value("model_version", zipJson.value("version", ""));
+    std::string zipFunctionType = zipJson.value("function_type", "");
+    std::string zipTheory;
+    if (zipJson.contains("theory")) {
+        if (zipJson["theory"].is_array() && !zipJson["theory"].empty())
+            zipTheory = zipJson["theory"][0].get<std::string>();
+        else if (zipJson["theory"].is_string())
+            zipTheory = zipJson["theory"].get<std::string>();
+    }
+    std::string zipInstitution = zipJson.value("institution", "");
+    std::string zipOs = zipJson.value("operating_system", "");
+
+    for (const auto& catalog : *m_catalogs) {
+        for (const auto& model : catalog.models) {
+            if (model.id < 0) continue;
+            if (model.name == zipName &&
+                model.modelVersion == zipModelVersion &&
+                model.functionType == zipFunctionType &&
+                model.theory == zipTheory &&
+                model.institution == zipInstitution &&
+                model.operatingSystem == zipOs) {
+                return model.id;
+            }
+        }
+    }
+    return -1;
+}
 
 void PluginRegService::RegisterModel(google::protobuf::RpcController* cntl,
                                      const dcp::standalone::v1::RegisterModelRequest* request,
@@ -70,15 +117,21 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* cntl,
         return;
     }
 
+    // 用 catalog 匹配 id（PluginHost 侧无 catalog，Worker 侧做匹配）
+    int catalogId = request->id();
+    if (catalogId < 0 && !request->model_info_json().empty()) {
+        catalogId = MatchCatalogId(request->model_info_json());
+    }
+
     // 注册元数据到 PluginMetaStore（如果有 model_info_json）
     if (m_metaStore && !request->model_info_json().empty()) {
-        m_metaStore->Register(pluginId, request->id(), request->model_info_json());
+        m_metaStore->Register(pluginId, catalogId, request->model_info_json());
     }
 
     response->set_code(0);
     response->set_message("ok");
     INFOLOG("PluginRegService: model registered — plugin_id=%s id=%d port=%d functions=%zu",
-            pluginId.c_str(), request->id(), port, functions.size());
+            pluginId.c_str(), catalogId, port, functions.size());
 }
 
 void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/,

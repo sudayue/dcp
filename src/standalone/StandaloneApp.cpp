@@ -71,6 +71,7 @@ bool StandaloneApp::InitMasterAndWorker()
     }
 
     // 扫描 plugin_zips/*.json catalog 并通过 6 字段匹配关联 catalog id
+    std::vector<BenchmarkCatalog> catalogs;
     std::error_code ec;
     if (std::filesystem::exists(kPluginZipDir, ec)) {
         for (const auto& entry : std::filesystem::directory_iterator(kPluginZipDir, ec)) {
@@ -89,7 +90,6 @@ bool StandaloneApp::InitMasterAndWorker()
 
             if (metaStore) {
                 for (const auto& [pId, cId] : pluginIdToId) {
-                    // 重新注册以更新 id 字段
                     for (const auto& meta : zipMetas) {
                         if (meta.pluginId == pId) {
                             metaStore->Register(pId, cId, meta.modelInfoJson);
@@ -101,8 +101,10 @@ bool StandaloneApp::InitMasterAndWorker()
 
             INFOLOG("Standalone: catalog %s loaded, %zu/%zu models resolved",
                     catalog.sourceFile.c_str(), pluginIdToId.size(), catalog.models.size());
+            catalogs.push_back(std::move(catalog));
         }
     }
+    m_workerComponent->SetBenchmarkCatalogs(std::move(catalogs));
 
     // 注入执行器（WorkerComponent 路由模型容器请求）
     auto executor = std::make_unique<WorkerComponentExecutor>(m_workerComponent.get());
