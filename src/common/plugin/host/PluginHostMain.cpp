@@ -20,18 +20,22 @@
  * 2. dlopen library .so，通过 DCPCreatePlugin 构造 IPlugin 实例
  * 3. 校验 pluginId 一致性，创建 PluginHostService 注册到 brpc Server
  * 4. 动态端口绑定 → 通知父进程
- * 5. 若 dcp.yaml 可用：从 model_dir/model_info.json 计算 model_id → RegisterModel RPC
+ * 5. 若 dcp.yaml 可用：初始快速重试 RegisterModel RPC（最多 5 次）
+ *    若失败则启动后台线程持续重试（指数退避 1s→60s），直到成功或进程退出
  * 6. 阻塞服务
  */
 
 #include <dlfcn.h>
 #include <unistd.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
 
 #include <nlohmann/json.hpp>
 
@@ -140,16 +144,34 @@ dcp::IPlugin* LoadAndInitPlugin(
     return pluginPtr;
 }
 
+// ===== 自注册数据结构（在 main() 返回前保持有效） =====
+
 /**
- * @brief 尝试从 dcp.yaml 自注册到 Worker（Docker 容器模式）
- *
- * @param manifestPath 插件根目录（含 model_info.json）
- * @param manifest PluginManifest
- * @param actualPort 插件进程实际监听端口
+ * @brief PluginHost 自注册所需的上下文，传递给后台重试线程
  */
-void TryAutoRegisterToWorker(const std::string& manifestPath,
-                             const dcp::PluginManifest& manifest,
-                             int actualPort) {
+struct RegistrationContext {
+    std::string pluginId;
+    std::string normalizedModelInfoJson;
+    dcp::standalone::v1::RegisterModelRequest regReq;
+    std::string workerEndpoint;
+};
+
+/**
+ * @brief 准备自注册所需的上下文数据
+ *
+ * 读取 model_info.json、计算 pluginId、解析 dcp.yaml，
+ * 构造 RegisterModelRequest。失败返回 nullptr。
+ *
+ * @param manifestPath  插件根目录
+ * @param manifest      已加载的 PluginManifest
+ * @param actualPort    插件监听端口
+ * @return 准备好的上下文，失败返回 nullptr
+ */
+std::unique_ptr<RegistrationContext> PrepareRegistrationContext(
+    const std::string& manifestPath,
+    const dcp::PluginManifest& manifest,
+    int actualPort) {
+
     // 查找 dcp.yaml（按 kDcpConfigPaths 定义的优先级）
     std::string configPath;
     for (const auto* path : dcp::kDcpConfigPaths) {
@@ -160,21 +182,19 @@ void TryAutoRegisterToWorker(const std::string& manifestPath,
     }
 
     if (configPath.empty()) {
-        return;
+        return nullptr;
     }
 
     try {
         YAML::Node config = YAML::LoadFile(configPath);
         int workerPort = 0;
 
-        // 仅读 standalone.port（插件自注册走 Worker 层，不直连 Master）
-        // TODO: 分布式 Docker 部署时需额外支持 worker.endpoint
         if (config["standalone"] && config["standalone"]["port"]) {
             workerPort = config["standalone"]["port"].as<int>();
         }
 
         if (workerPort <= 0) {
-            return;
+            return nullptr;
         }
 
         std::string workerEndpoint = "127.0.0.1:" + std::to_string(workerPort);
@@ -187,78 +207,132 @@ void TryAutoRegisterToWorker(const std::string& manifestPath,
         std::ifstream ifs(modelInfoPath);
         if (!ifs.is_open()) {
             ERRLOG("[PluginHost] Failed to open model_info.json: %s", modelInfoPath.c_str());
-            return;
+            return nullptr;
         }
 
         std::ostringstream oss;
         oss << ifs.rdbuf();
         std::string rawContent = oss.str();
 
-        // 解析为 JSON object 并归一化，确保存入的是合法 JSON（非裸 char string）
+        // 解析为 JSON object 并归一化
         nlohmann::json modelInfoJson;
         try {
             modelInfoJson = nlohmann::json::parse(rawContent);
         } catch (const std::exception& e) {
             ERRLOG("[PluginHost] Failed to parse model_info.json: %s", e.what());
-            return;
+            return nullptr;
         }
         std::string normalizedJson = modelInfoJson.dump();
 
-        // 计算 model_id = SHA256(raw)[:12]（与 PluginUtils Zip 路径保持一致）
+        // 计算 pluginId = SHA256(raw)[:12]
         std::string pluginId = dcp::ComputeModelId(rawContent);
 
-        // 连接到 Worker
-        brpc::Channel regChannel;
-        brpc::ChannelOptions regOpts;
-        regOpts.protocol = dcp::kPluginProtocol;
-        regOpts.connect_timeout_ms = dcp::kPluginConnectTimeoutMs;
-        regOpts.timeout_ms = dcp::kPluginConnectTimeoutMs;
-        regOpts.max_retry = 2;
+        auto ctx = std::make_unique<RegistrationContext>();
+        ctx->pluginId = pluginId;
+        ctx->normalizedModelInfoJson = normalizedJson;
+        ctx->workerEndpoint = workerEndpoint;
 
-        if (regChannel.Init(workerEndpoint.c_str(), &regOpts) != 0) {
-            ERRLOG("[PluginHost] Failed to init channel to Worker %s",
-                   workerEndpoint.c_str());
-            return;
-        }
-
-        dcp::standalone::v1::ModelRegistryService_Stub stub(&regChannel);
-
-        dcp::standalone::v1::RegisterModelRequest regReq;
-        regReq.set_plugin_id(pluginId);
-        regReq.set_model_version(manifest.pluginVersion);
-        regReq.set_port(actualPort);
-        regReq.set_model_info_json(normalizedJson);
+        ctx->regReq.set_plugin_id(pluginId);
+        ctx->regReq.set_model_version(manifest.pluginVersion);
+        ctx->regReq.set_port(actualPort);
+        ctx->regReq.set_model_info_json(normalizedJson);
         for (const auto& algo : manifest.algorithms) {
-            regReq.add_functions(algo);
+            ctx->regReq.add_functions(algo);
         }
 
-        // 重试几次（Worker 可能稍后才就绪）
-        dcp::standalone::v1::RegisterModelResponse regResp;
-        brpc::Controller regCntl;
-        bool registered = false;
+        return ctx;
 
-        for (int attempt = 0; attempt < dcp::kPluginRegistrationRetryCount; ++attempt) {
-            regCntl.Reset();
-            regCntl.set_timeout_ms(dcp::kPluginRegistrationRpcTimeoutMs);
-            stub.RegisterModel(&regCntl, &regReq, &regResp, nullptr);
-
-            if (!regCntl.Failed() && regResp.code() == 0) {
-                registered = true;
-                break;
-            }
-        }
-
-        if (registered) {
-            INFOLOG("[PluginHost] Registered with Worker: model_id=%s port=%d",
-                    pluginId.c_str(), actualPort);
-        } else {
-            ERRLOG("[PluginHost] Failed to register with Worker: %s",
-                   regCntl.Failed() ? regCntl.ErrorText().c_str()
-                                    : regResp.message().c_str());
-        }
     } catch (const YAML::Exception& e) {
         WARNLOG("[PluginHost] Failed to parse %s: %s, skipping auto-registration",
                 configPath.c_str(), e.what());
+        return nullptr;
+    }
+}
+
+/**
+ * @brief 执行一次 RegisterModel RPC 到 Worker
+ *
+ * @return true 注册成功
+ */
+bool DoRegisterToWorker(const RegistrationContext& ctx) {
+    brpc::Channel regChannel;
+    brpc::ChannelOptions regOpts;
+    regOpts.protocol = dcp::kPluginProtocol;
+    regOpts.connect_timeout_ms = dcp::kPluginConnectTimeoutMs;
+    regOpts.timeout_ms = dcp::kPluginConnectTimeoutMs;
+    regOpts.max_retry = 2;
+
+    if (regChannel.Init(ctx.workerEndpoint.c_str(), &regOpts) != 0) {
+        return false;
+    }
+
+    dcp::standalone::v1::ModelRegistryService_Stub stub(&regChannel);
+    dcp::standalone::v1::RegisterModelResponse regResp;
+    brpc::Controller regCntl;
+
+    // 单次注册（后台重试循环控制重试间隔，此处不做内部重试）
+    regCntl.set_timeout_ms(dcp::kPluginRegistrationRpcTimeoutMs);
+    stub.RegisterModel(&regCntl, &ctx.regReq, &regResp, nullptr);
+
+    return !regCntl.Failed() && regResp.code() == 0;
+}
+
+/**
+ * @brief 尝试从 dcp.yaml 自注册到 Worker（初始启动时）
+ *
+ * 快速重试 kPluginRegistrationRetryCount 次，覆盖 Worker 稍后才就绪的场景（通常 <15s）。
+ *
+ * @return true 注册成功
+ */
+bool TryAutoRegisterToWorker(const RegistrationContext& ctx) {
+    for (int attempt = 0; attempt < dcp::kPluginRegistrationRetryCount; ++attempt) {
+        if (DoRegisterToWorker(ctx)) {
+            INFOLOG("[PluginHost] Registered with Worker: model_id=%s port=%d",
+                    ctx.pluginId.c_str(), ctx.regReq.port());
+            return true;
+        }
+    }
+    ERRLOG("[PluginHost] Initial registration failed after %d attempts"
+           " (worker not ready), will retry in background",
+           dcp::kPluginRegistrationRetryCount);
+    return false;
+}
+
+/**
+ * @brief 后台持续重试注册（指数退避）
+ *
+ * 当 PluginHost 在 Worker/Standalone 之前启动时，初始注册会失败。
+ * 此函数在独立线程中持续重试，直到成功或进程退出。
+ *
+ * 退避策略：从 1s 开始，每次翻倍，上限 60s。
+ *
+ * @param ctx       注册上下文
+ * @param stopFlag  外部停止标志（进程退出时设置）
+ */
+void BackgroundRegisterToWorker(const RegistrationContext& ctx,
+                                 const std::atomic<bool>& stopFlag) {
+    int backoffMs = 1000;  // 初始 1s
+    constexpr int kMaxBackoffMs = 60000;  // 上限 60s
+
+    INFOLOG("[PluginHost] Starting background registration retry for model_id=%s",
+            ctx.pluginId.c_str());
+
+    while (!stopFlag.load(std::memory_order_relaxed)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(backoffMs));
+
+        if (stopFlag.load(std::memory_order_relaxed)) {
+            break;
+        }
+
+        if (DoRegisterToWorker(ctx)) {
+            INFOLOG("[PluginHost] Background registration succeeded:"
+                    " model_id=%s port=%d",
+                    ctx.pluginId.c_str(), ctx.regReq.port());
+            return;
+        }
+
+        // 指数退避
+        backoffMs = std::min(backoffMs * 2, kMaxBackoffMs);
     }
 }
 
@@ -355,10 +429,34 @@ int main(int argc, char* argv[]) {
     INFOLOG("[PluginHost] Plugin %s v%s listening on %s", runtimeManifest.pluginId.c_str(),
             runtimeManifest.pluginVersion.c_str(), actualEndpoint.c_str());
 
-    // 5. 自注册到 Worker（Docker 容器模式，best-effort）
-    TryAutoRegisterToWorker(manifestPath, runtimeManifest, actualPort);
+    // 5. 自注册到 Worker（Docker 容器模式）
+    auto regCtx = PrepareRegistrationContext(manifestPath, runtimeManifest, actualPort);
+    if (regCtx) {
+        // 5a. 初始快速重试（Worker 可能稍后才就绪，覆盖 <15s 场景）
+        if (!TryAutoRegisterToWorker(*regCtx)) {
+            // 5b. 初始注册失败 → 启动后台持续重试（覆盖 PluginHost 先于 Worker 启动的场景）
+            std::atomic<bool> stopFlag{false};
+            std::thread bgThread(BackgroundRegisterToWorker,
+                                 std::move(*regCtx), std::ref(stopFlag));
+            bgThread.detach();
 
-    // 6. 阻塞服务
-    server.RunUntilAskedToQuit();
+            // 进程退出时通知后台线程停止（虽然 detach 线程随进程退出自动清理，
+            // 但显式通知可以避免退出期间的连接尝试日志噪音）
+            // stopFlag 在 RunUntilAskedToQuit 返回前设置
+            server.RunUntilAskedToQuit();
+            stopFlag.store(true, std::memory_order_relaxed);
+            // 给后台线程一个短暂的窗口检查 stopFlag（detach 后无法 join）
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        } else {
+            // 初始注册成功，无需后台重试
+            server.RunUntilAskedToQuit();
+        }
+    } else {
+        // 无 dcp.yaml 或配置不完整，跳过自注册
+        INFOLOG("[PluginHost] No dcp.yaml found or incomplete config,"
+                " skipping auto-registration");
+        server.RunUntilAskedToQuit();
+    }
+
     return 0;
 }

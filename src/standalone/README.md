@@ -43,10 +43,10 @@ PluginRegService
   │
   ▼
 请求路由
-  HTTP POST /api/dcp/v1/jobs/calculate {"algorithm": "demo_model-tl"}
+  HTTP POST /api/dcp/v1/jobs/calculate {"plugin_id": "abc123def456", ...}
   → MasterServiceImpl → WorkerComponentExecutor
-  → WorkerComponent::FindModelByFunction("demo_model-tl") → model_id
-  → WorkerComponent::Execute(model_id) → brpc Channel → PluginHost:port
+  → WorkerComponent::Execute("abc123def456", payload) → ModelRegistry::FindPort → port
+  → brpc Channel → PluginHost:port
 ```
 
 ## 与分布式模式的对比

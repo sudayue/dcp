@@ -215,6 +215,7 @@ cmake --build build/debug --target dcp_plugin_<name>  # 单独构建插件
 - Master 不感知插件内部实现
 - 插件服务继承 `PluginServiceBase`，入口使用 `RunPluginMain`
 - 配置统一使用 YAML（`config/dcp.yaml`），不引入新的 gflags
+- 作业请求通过 `plugin_id`（SHA256）或 catalog `id` 路由，不再使用 `algorithm` 字符串路由
 
 ## 9. 新增依赖
 

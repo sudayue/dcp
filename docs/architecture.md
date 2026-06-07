@@ -54,15 +54,17 @@ plugins/<name>/
 | `GenericDylibPlugin` | `common/plugin/GenericDylibPlugin.h` | Model B 通用 wrapper，通过 `model_info.json` 零代码适配预编译 .so |
 | `IPlugin` | `common/plugin/IPlugin.h` | 插件接口定义（Model B 插件实现此接口） |
 | `PluginProcessLauncher` | `worker/PluginProcessLauncher.h` | `posix_spawn` 拉起 Model A 插件进程 |
-| `PluginRuntimeManager` | `worker/PluginRuntimeManager.h` | 插件进程生命周期、按 algorithm 路由 Execute、重试与健康恢复 |
+| `PluginRuntimeManager` | `worker/PluginRuntimeManager.h` | 插件进程生命周期、按 plugin_id/algorithm 路由 Execute、重试与健康恢复 |
 | `PluginWatcher` | `common/plugin/PluginWatcher.h` | inotify 监控 `plugin_zips/` 和 `plugins/` 目录，支持热添加/热删除 |
-| `PluginMetaStore` | `common/plugin/PluginMetaStore.h` | ZIP 插件元数据存储（model_id → model_info.json） |
+| `PluginMetaStore` | `common/plugin/PluginMetaStore.h` | ZIP 插件元数据存储（plugin_id → model_info.json + catalog id） |
 | `PluginUtils` | `common/plugin/PluginUtils.h` | ZIP 解压 + `plugin.yaml` 自动生成 + model_id 计算 |
+| `BenchmarkCatalog` | `common/plugin/BenchmarkCatalog.h` | 解析 PROPOGATION.json / REVERBERATION.json 等 catalog 文件，6 字段联合匹配关联到 ZIP 插件 |
+| `PluginRegService` | `standalone/PluginRegService.h` | 接收 PluginHost 的 RegisterModel / UnregisterModel RPC，含 Handshake 验证 |
+| `ModelRegistry` | `standalone/ModelRegistry.h` | 线程安全路由表：plugin_id → port + function → plugin_id 反向索引 |
+| `WorkerComponent` | `standalone/WorkerComponent.h` | Worker 角色组件：整合 ModelRegistry + PluginRegService + ChannelPool + BenchmarkCatalog 匹配 |
 | `AlgorithmRegistry` | `common/algorithm/AlgorithmRegistry.h` | Standalone 模式静态算法注册表 |
 
 ### ZIP 插件包加载
-
-支持两种方式加载 ZIP 格式插件包：
 
 **自动扫描（启动时 + 运行时热添加）**
 
@@ -73,14 +75,12 @@ plugins/<name>/
 3. `PluginRuntimeManager` 检测到新插件目录后，拉起插件进程并完成 Handshake
 4. 运行时往 `plugin_zips/` 放入新 `.zip`，inotify 检测到 `IN_CLOSE_WRITE` 事件后自动触发加载（热添加）
 
-**HTTP 手动加载**
+**BenchmarkCatalog 匹配**
 
-通过 `POST /api/dcp/v1/plugins/load` 接口，传入 zip 包绝对路径：
-
-1. Master 接收 zip 路径
-2. 调用 `ExtractAndPreparePlugin()` 解压并生成 `plugin.yaml`
-3. 调用 `PluginRuntime::LoadPlugin()` 加载
-4. 算法自动注册到可用列表
+`BenchmarkCatalog` 解析 `plugin_zips/` 下的 PROPOGATION.json / REVERBERATION.json 等 catalog 文件，
+通过 6 字段（name / model_version / function_type / theory / institution / operating_system）
+联合匹配将 catalog `models[].id` 关联到 ZIP 插件的 `plugin_id`，
+匹配到的 `id` 存入 `PluginMetaStore`，供调度层按 `id` 路由作业。
 
 两种方式最终都通过 `ExtractAndPreparePlugin()` 完成：读取 `model_info.json` → 解压到 `plugins/` → 生成 `plugin.yaml`（library 指向 `libdcp_generic_plugin.so`）。
 
@@ -88,15 +88,24 @@ plugins/<name>/
 
 ## 3. 插件协议
 
-定义文件：`src/common/proto/plugin_runtime.proto`（package `dcp.plugin.v1`）
+定义文件：
+- `src/common/proto/plugin_runtime.proto`（package `dcp.plugin.v1`）— Worker ↔ Plugin Process 执行协议
+- `src/common/proto/plugin_registry.proto`（package `dcp.standalone.v1`）— Plugin → Worker 注册协议（Standalone 模式）
 
 ### 服务定义
 
 ```
+// plugin_runtime.proto — Worker ↔ Plugin 执行协议
 service PluginRuntimeService {
     rpc Handshake(PluginHandshakeRequest) returns (PluginHandshakeResponse);
     rpc Execute(PluginExecuteRequest) returns (PluginExecuteResponse);
     rpc HealthCheck(PluginHealthCheckRequest) returns (PluginHealthCheckResponse);
+}
+
+// plugin_registry.proto — Plugin → Worker 注册协议（Standalone 模式）
+service ModelRegistryService {
+    rpc RegisterModel(RegisterModelRequest) returns (RegisterModelResponse);
+    rpc UnregisterModel(UnregisterModelRequest) returns (UnregisterModelResponse);
 }
 ```
 
@@ -145,16 +154,18 @@ service PluginRuntimeService {
 
 **分布式模式**：
 1. Master 将 `ExecuteJob` 推送到 Worker（通过 `workers.list` 命名服务做负载均衡）
-2. Worker 根据 `algorithm` 找到对应插件 runtime
+2. Worker 根据 `plugin_id` 找到对应插件 runtime
 3. Worker `PluginRuntimeManager` 通过 brpc 调用插件 `Execute`
 4. 插件返回 `AlgorithmResult`
 5. Worker 将结果回传给 Master
 
 **单机模式（Standalone）**：
 1. `MasterServiceImpl` 接收 HTTP 请求
-2. `JobDispatcher` 通过 `LocalJobExecutor` 分发
-3. `LocalJobExecutor` 委托 `PluginRuntimeDylib` 进程内 dlopen 调用 `IPlugin::Execute()`
-4. 或通过 `WorkerComponentExecutor` 路由到远程插件容器
+2. `JobDispatcher` 通过 `WorkerComponentExecutor` 分发
+3. `WorkerComponentExecutor` 调用 `WorkerComponent::Execute(plugin_id, payload)`
+4. `WorkerComponent` 通过 `ModelRegistry` 查找 plugin_id → port
+5. 通过 brpc Channel 调用 `PluginHost:port` 执行算法
+6. 或回退到 `LocalJobExecutor` → `PluginRuntimeDylib` 进程内 dlopen 调用 `IPlugin::Execute()`
 
 ## 5. 模块库依赖
 
@@ -198,12 +209,16 @@ build/debug/plugins/
 ## 7. 当前状态
 
 - **插件协议 v2**：Handshake 语义已合并到 `plugin.yaml` 的 `protocol_version` 字段，不再需要独立 Handshake RPC 协商
-- **ZIP 插件加载**：支持启动时自动扫描 `plugin_zips/` + 运行时 HTTP 手动加载（`POST /api/dcp/v1/plugins/load`）
+- **ZIP 插件加载**：支持启动时自动扫描 `plugin_zips/`，inotify 热添加
 - **热加载**：`PluginWatcher` 基于 inotify 监控插件目录，支持 ZIP 热添加和目录热删除
-- **插件元数据**：`PluginMetaStore` 存储 `model_info.json` 元数据，`GET /api/dcp/v1/plugins` 可查询
+- **插件元数据**：`PluginMetaStore` 存储 `model_info.json` 元数据，`GET /api/dcp/v1/models` 可查询
+- **Catalog 匹配**：`BenchmarkCatalog` 解析 PROPOGATION.json / REVERBERATION.json 等评测目录，6 字段联合匹配关联 catalog id 到 ZIP 插件
+- **插件自注册**：Standalone 模式通过 `plugin_registry.proto` 的 `ModelRegistryService` 协议，PluginHost 启动后自动向 Standalone 注册（`RegisterModel` RPC）
+- **作业路由**：通过 `plugin_id`（SHA256 12 位 hex）或 catalog `id` 指定目标模型，不再使用 `algorithm` 字段路由
 - **gflags 已全面迁移到 YAML 配置**（`config/dcp.yaml`），当前唯一 CLI 参数：`--config=<path>`
 - **所有 Worker 均支持全量算法**，`workers.list` 为唯一 Worker 命名服务文件
 - 旧 `PluginLoader + DcpPluginApi + .so` 模型已移除，由 `GenericDylibPlugin` + `PluginRuntimeDylib` + `PluginHost` 取代
+- 旧的 HTTP 插件管理 API（`POST /api/dcp/v1/plugins/load` 等）已移除，插件注册改为进程自注册方式
 
 ## 相关文档
 

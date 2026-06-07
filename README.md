@@ -55,7 +55,8 @@ cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug \
 | `build/debug/src/master/dcp_master` | Master 可执行文件 |
 | `build/debug/src/worker/dcp_worker` | Worker 可执行文件 |
 | `build/debug/src/standalone/dcp_standalone` | Standalone 可执行文件 |
-| `build/debug/bin/dcp_PluginHost` | 插件宿主进程 |
+| `build/debug/libexec/dcp_PluginHost` | 插件宿主进程 |
+| `build/debug/lib/libdcp_PluginHost.so` | 插件宿主动态库 |
 | `build/debug/lib/libdcp_generic_plugin.so` | 通用插件包装器 |
 | `build/debug/plugins/<name>/` | 已编译的插件目录 |
 
@@ -69,8 +70,7 @@ cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug \
   -DDCP_PLUGIN_DIRECTORIES="plugins/demo_model"
 cmake --build build/debug -j"$(nproc)"
 
-# 2. 启动 Standalone（从项目根目录，使用默认配置）
-cd /path/to/dcp
+# 2. 启动 Standalone（从项目根目录）
 ./build/debug/src/standalone/dcp_standalone --config=config/dcp.yaml
 
 # 3. 验证
@@ -172,6 +172,7 @@ dcp/
 | [开发者指南](docs/developer-guide.md) | 开发规范与新增算法 |
 | [配置参考](docs/config-reference.md) | 配置文件完整说明 |
 | [插件 API](docs/plugin-dynamic-api.md) | 插件动态加载 API |
+| [dlopen 诊断](docs/dylib-loader.md) | 安全 dlopen 封装与 SIGILL 崩溃诊断 |
 | [Worker 模块](src/worker/README.md) | Worker 服务详细说明 |
 | [Master 模块](src/master/README.md) | Master 服务详细说明 |
 | [Standalone 模块](src/standalone/README.md) | Standalone 模式说明 |

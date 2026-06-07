@@ -25,9 +25,7 @@ WorkerApp
   │     ├── RegisterWorker — 向 Master 注册本 Worker
   │     └── UnregisterWorker — 向 Master 注销
   ├── WorkerServiceImpl（接收 Master RPC）
-  │     ├── ExecuteJob — 接收作业并转调 PluginRuntime
-  │     ├── LoadPlugin / UnloadPlugin — 动态插件管理
-  │     └── ListPlugins — 查询已加载插件
+  │     └── ExecuteJob — 接收作业并转调 PluginRuntimeManager
   └── brpc::Server（RPC 服务）
 ```
 
@@ -57,7 +55,7 @@ WorkerApp
 | `WorkerApp.h/cpp` | 应用生命周期：组装 PluginRuntimeManager + SchedulerClient + RPC Server |
 | `PluginRuntimeManager.h/cpp` | 核心：插件子进程发现、拉起、握手、执行路由、健康检查、故障重启 |
 | `PluginProcessLauncher.h/cpp` | 底层：`posix_spawn` 启动子进程，管道通知端口，SIGTERM/SIGKILL 终止 |
-| `service/WorkerServiceImpl.h/cpp` | RPC 服务实现：ExecuteJob 转发、LoadPlugin/UnloadPlugin 动态管理 |
+| `service/WorkerServiceImpl.h/cpp` | RPC 服务实现：接收 Master 的 ExecuteJob，转发给 PluginRuntimeManager |
 | `runtime/WorkerSchedulerClient.h/cpp` | 向 Master 注册/注销，brpc Channel + Stub，HA 重试与熔断 |
 
 ## 插件子进程通信协议

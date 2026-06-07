@@ -4,10 +4,9 @@
 
 ## 职责
 
-- **北向 HTTP API**：`SubmitJob`、`Calculate`（同步）、`QueryJob`、`ListAlgorithms`、`ListModels`
+- **北向 HTTP API**：`SubmitJob`（异步）、`Calculate`（同步）、`QueryJob`、`ListAlgorithms`、`ListModels`
 - **南向 RPC API**：`RegisterWorker`、`UnregisterWorker`（Worker 注册/注销）
-- **插件管理 API**：`LoadPlugin`、`UnloadPlugin`、`ListPlugins`（运行时动态管理）
-- **作业调度**：根据算法名选择 Worker，通过 brpc RPC 下发执行
+- **作业调度**：通过 `plugin_id` 或 catalog `id` 选择 Worker，通过 brpc RPC 下发执行
 - **状态管理**：内存作业状态（`JobRuntime`）+ Worker 注册表（`WorkerRegistry`）
 
 ## 架构
@@ -21,7 +20,6 @@ MasterApp
         │                   GET  /api/dcp/v1/algorithms     (算法列表)
         │                   GET  /api/dcp/v1/models         (模型元数据)
         ├── RPC API      →  RegisterWorker / UnregisterWorker（南向）
-        ├── Plugin API   →  LoadPlugin / UnloadPlugin / ListPlugins
         ├── JobRuntime          — 作业状态管理（内存 + 定时清理）
         ├── JobDispatcher       — 异步分发引擎（bthread）
         ├── WorkerRegistry      — Worker 注册表（文件 + 内存）
@@ -43,7 +41,7 @@ MasterApp
 |------|------|
 | `MasterMain.cpp` | 入口：解析 `--config` → 加载 AppConfig → 创建 MasterApp |
 | `MasterApp.h/cpp` | 应用生命周期：注册 MasterService、RESTful 路由、brpc::Server 启停 |
-| `service/MasterServiceImpl.h/cpp` | 核心服务：HTTP/RPC 统一入口，作业提交与查询、Worker 管理、插件管理 |
+| `service/MasterServiceImpl.h/cpp` | 核心服务：HTTP/RPC 统一入口，作业提交与查询、Worker 管理、模型查询 |
 | `service/JobDispatcher.h/cpp` | 异步分发：为每个作业启动 bthread，调用 JobExecutor 执行，回调 JobRuntime |
 | `service/WorkerRegistry.h/cpp` | Worker 注册表：`workers.list` 文件 + 内存 `endpoint → algorithms` 映射 |
 | `service/DispatchChannelManager.h/cpp` | Channel 工厂：`file://` 命名服务 + 轮询负载均衡 + 熔断 + 健康检查 |
@@ -70,7 +68,7 @@ GET  /api/dcp/v1/models          → ListModels      (列出 ZIP 插件模型元
 SubmitJob                          Calculate（同步）
   │                                  │
   ├─ 生成 job_id (UUID)             ├─ 生成 job_id
-  ├─ JobRuntime::CreateJob()        ├─ JobRuntime::CreateAsyncJob()
+  ├─ JobRuntime::CreateAsyncJob()   ├─ JobRuntime::CreateAsyncJob()
   ├─ JobDispatcher::Dispatch()      ├─ JobDispatcher::Dispatch()
   │   └─ bthread:                     │   └─ bthread:
   │       ├─ Executor::Execute()      │       ├─ Executor::Execute()

@@ -1,154 +1,49 @@
-# DCP 插件动态管理 API
+# DCP 插件动态管理
 
-Master 提供三个 HTTP 端点，用于运行时动态加载、卸载和查询插件，无需重启进程。
+> **状态变更（2026-06）**：`POST /api/dcp/v1/plugins/load`、`POST /api/dcp/v1/plugins/unload`、
+> `GET /api/dcp/v1/plugins` 三个 HTTP 端点已从 Master RESTful URL 映射中移除。
+> Proto 中仍保留 `LoadPlugin` / `UnloadPlugin` / `ListPlugins` RPC 定义（`MasterHttp.proto`），
+> 但 `MasterServiceImpl` 未实现这些方法，当前不可用。
 
-> **当前限制**：仅支持单机模式（Standalone）。分布式模式的插件动态管理尚在 TODO 阶段。
+## 当前插件注册机制
 
-## 端点一览
+### Standalone 模式（单机 / Docker 多容器）
 
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| `POST` | `/api/dcp/v1/plugins/load` | 加载插件（从 zip 包） |
-| `POST` | `/api/dcp/v1/plugins/unload` | 卸载插件 |
-| `GET` | `/api/dcp/v1/plugins` | 列出已加载插件 |
+插件进程通过 `plugin_registry.proto` 定义的 `ModelRegistryService` 协议向 Standalone 注册：
 
-## POST /api/dcp/v1/plugins/load
-
-从服务端文件系统上的 zip 包加载插件。
-
-### 请求
-
-```json
-{
-  "plugin_zip_path": "/path/to/plugin.zip"
-}
+```
+PluginHost 进程/容器启动
+  │
+  ├─ 1. 读取 model_info.json，SHA256 → plugin_id（12 位 hex）
+  ├─ 2. 向 PluginRegService 发送 RegisterModel(plugin_id, port, functions) RPC
+  │
+  ▼
+PluginRegService（Standalone 内）
+  ├─ 3. Handshake — 反向 RPC 验证插件可达性
+  ├─ 4. ModelRegistry::Register — 存储 plugin_id → port 映射
+  ├─ 5. PluginMetaStore::Register — 存储 plugin_id → modelInfoJson
+  │
+  ▼
+请求路由：
+  HTTP POST /api/dcp/v1/jobs/calculate {"plugin_id": "abc123...", ...}
+  → MasterServiceImpl → WorkerComponentExecutor
+  → WorkerComponent::FindByPluginId("abc123...") → port
+  → brpc Channel → PluginHost:port
 ```
 
-| 参数 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `plugin_zip_path` | string | 是 | 服务端文件系统上的插件 zip 包绝对路径 |
+### ZIP 插件自动加载
 
-### 响应
+`PluginWatcher` 基于 inotify 监控 `plugin_zips/` 目录，启动时和运行时自动处理：
 
-```json
-{
-  "code": 0,
-  "message": "ok",
-  "plugin_id": "bellhop",
-  "algorithms": ["bellhop-tl"]
-}
-```
+1. Worker/Standalone 启动时，扫描 `plugin_zips/` 下的 `.zip` 文件
+2. 对每个 `.zip`：调用 `ExtractAndPreparePlugin()` 解压 → 生成 `plugin.yaml` → 放入 `plugins/` 目录
+3. PluginHost 进程启动后通过 `RegisterModel` RPC 自注册
+4. 运行时往 `plugin_zips/` 放入新 `.zip`，inotify 检测到 `IN_CLOSE_WRITE` 事件后自动触发加载（热添加）
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `code` | int | 0 成功，非零失败 |
-| `message` | string | 错误描述 |
-| `plugin_id` | string | 加载成功的插件 ID |
-| `algorithms` | string[] | 插件提供的算法列表 |
+## 查询已加载插件
 
-### 流程
-
-1. Master 接收 zip 路径
-2. 解压 zip 到 `plugin_dir`
-3. 调用 `PluginRuntime::LoadPlugin()` 加载
-4. 加载成功后算法自动注册到可用列表
-5. 返回加载结果
-
-### curl 示例
-
-```bash
-curl -X POST http://127.0.0.1:8710/api/dcp/v1/plugins/load \
-  -H "Content-Type: application/json" \
-  -d '{"plugin_zip_path": "/tmp/bellhop-plugin.zip"}'
-```
-
-## POST /api/dcp/v1/plugins/unload
-
-卸载指定 `plugin_id` 的插件并释放资源。
-
-### 请求
-
-```json
-{
-  "plugin_id": "bellhop"
-}
-```
-
-| 参数 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `plugin_id` | string | 是 | 要卸载的插件 ID |
-
-### 响应
-
-```json
-{
-  "code": 0,
-  "message": "ok"
-}
-```
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `code` | int | 0 成功，非零失败 |
-| `message` | string | 错误描述 |
-
-### curl 示例
-
-```bash
-curl -X POST http://127.0.0.1:8710/api/dcp/v1/plugins/unload \
-  -H "Content-Type: application/json" \
-  -d '{"plugin_id": "bellhop"}'
-```
-
-## GET /api/dcp/v1/plugins
-
-列出所有已加载的插件信息。
-
-### 请求
-
-无需请求体。
-
-### 响应
-
-```json
-{
-  "code": 0,
-  "message": "ok",
-  "plugins": [
-    {
-      "plugin_id": "bellhop",
-      "plugin_version": "2.0.0",
-      "display_name": "Bellhop Plugin",
-      "algorithms": ["bellhop-tl"]
-    }
-  ]
-}
-```
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `code` | int | 0 成功 |
-| `message` | string | 描述 |
-| `plugins` | PluginInfo[] | 已加载插件列表 |
-
-### PluginInfo
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `plugin_id` | string | 插件 ID |
-| `plugin_version` | string | 版本号 |
-| `display_name` | string | 展示名称 |
-| `algorithms` | string[] | 算法列表 |
-
-### curl 示例
-
-```bash
-curl http://127.0.0.1:8710/api/dcp/v1/plugins
-```
-
-## 持久化
-
-运行时通过 `LoadPlugin` 加载的插件保存在 `plugin_dir` 下，进程重启后自动恢复，无需重新加载。
+- `GET /api/dcp/v1/models` — 查询所有 ZIP 插件的 `model_info.json` 元数据
+- `GET /api/dcp/v1/algorithms` — 查询所有可用算法列表
 
 ## Zip 包结构要求
 
@@ -157,20 +52,21 @@ zip 包必须包含完整的插件包结构：
 ```text
 <plugin>.zip
 └── <plugin_id>/
-    ├── plugin.yaml       # 插件清单
-    └── bin/
-        └── dcp_plugin_<name>   # 插件可执行文件
+    ├── plugin.yaml         # 插件清单
+    ├── model_info.json     # 模型自描述（含 calc_function_name / function 列表）
+    └── lib/
+        └── <algo>.so       # 算法动态库
 ```
-
-Model B 插件（.so 动态库）则在 `lib/` 目录下包含 `.so` 文件。
 
 ## 参考实现
 
-- `MasterServiceImpl::LoadPlugin()` — load 端点处理
-- `MasterServiceImpl::UnloadPlugin()` — unload 端点处理
-- `MasterServiceImpl::ListPlugins()` — list 端点处理
-- `PluginRuntime::LoadPlugin()` / `UnloadPlugin()` / `ListLoadedPlugins()` — 抽象接口
-- `PluginRuntimeDylib` — Standalone 模式下的 dlopen 实现
+- `plugin_registry.proto` — Plugin→Worker 注册协议
+- `PluginRegService` — Standalone 侧注册服务实现
+- `ModelRegistry` — 线程安全路由表（plugin_id → port）
+- `WorkerComponent` — Worker 角色组件，整合路由 + 注册 + 执行调度
+- `PluginWatcher` — inotify 热加载监控
+- `PluginMetaStore` — 插件元数据存储
+- `BenchmarkCatalog` — catalog JSON 解析与插件匹配
 
 ## 相关文档
 

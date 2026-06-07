@@ -63,31 +63,61 @@ build/debug/plugins/
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| `POST` | `/api/dcp/v1/jobs/calculate` | 提交计算作业 |
+| `POST` | `/api/dcp/v1/jobs/submit` | 提交异步作业 |
+| `POST` | `/api/dcp/v1/jobs/calculate` | 提交同步计算作业 |
 | `GET` | `/api/dcp/v1/jobs/status` | 查询作业状态 |
 | `GET` | `/api/dcp/v1/algorithms` | 查询可用算法列表 |
-| `POST` | `/api/dcp/v1/plugins/load` | 动态加载插件 |
-| `POST` | `/api/dcp/v1/plugins/unload` | 动态卸载插件 |
-| `GET` | `/api/dcp/v1/plugins` | 列出已加载插件 |
+| `GET` | `/api/dcp/v1/models` | 查询 ZIP 插件模型元数据 |
 
 > **关于 HTTP Method**：brpc 的 RESTful URL 映射机制不支持声明 HTTP Method，所有映射的 URL 对所有 HTTP Method（GET/POST/PUT/DELETE 等）都是开放的。上表中标注的 Method 仅为推荐使用的客户端约定，服务端不做强制限制。如需 Method 白名单控制，请在 Nginx 等反向代理层配置。
->
-> 插件动态管理 API 详见 [plugin-dynamic-api.md](plugin-dynamic-api.md)。
 
-### POST /api/dcp/v1/jobs/calculate
+### POST /api/dcp/v1/jobs/submit
+
+异步提交作业，立即返回 `job_id`，后续通过 `GET /api/dcp/v1/jobs/status` 查询结果。
 
 ```bash
-curl -X POST http://127.0.0.1:8710/api/dcp/v1/jobs/calculate \
+curl -X POST http://127.0.0.1:8710/api/dcp/v1/jobs/submit \
   -H "Content-Type: application/json" \
   -d '{
-    "algorithm": "bellhop-tl",
+    "plugin_id": "abc123def456",
     "input_payload": "{\"freq\":100,\"NumThreads\":2}"
   }'
 ```
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `algorithm` | string | 是 | 算法名，通过 `GET /api/dcp/v1/algorithms` 查询可用列表 |
+| `plugin_id` | string | 与 `id` 二选一 | 插件 SHA256 ID（12 位 hex），通过 `GET /api/dcp/v1/models` 查询 |
+| `id` | int32 | 与 `plugin_id` 二选一 | catalog JSON `models[].id`，-1 表示未指定 |
+| `input_payload` | string | 是 | 算法输入参数（JSON 字符串） |
+
+响应：
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "job_id": "job-20240601-001",
+  "status": "accepted"
+}
+```
+
+### POST /api/dcp/v1/jobs/calculate
+
+同步计算作业，阻塞等待结果返回。
+
+```bash
+curl -X POST http://127.0.0.1:8710/api/dcp/v1/jobs/calculate \
+  -H "Content-Type: application/json" \
+  -d '{
+    "plugin_id": "abc123def456",
+    "input_payload": "{\"freq\":100,\"NumThreads\":2}"
+  }'
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `plugin_id` | string | 与 `id` 二选一 | 插件 SHA256 ID（12 位 hex） |
+| `id` | int32 | 与 `plugin_id` 二选一 | catalog JSON `models[].id` |
 | `input_payload` | string | 是 | 算法输入参数（JSON 字符串） |
 
 响应：
@@ -138,6 +168,33 @@ curl http://127.0.0.1:8710/api/dcp/v1/algorithms
   "algorithms": [
     {"name": "bellhop-tl", "worker_count": 1},
     {"name": "demo_model-tl", "worker_count": 1}
+  ]
+}
+```
+
+### GET /api/dcp/v1/models
+
+查询所有 ZIP 插件的 `model_info.json` 元数据。
+
+```bash
+curl http://127.0.0.1:8710/api/dcp/v1/models
+```
+
+响应：
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "models": [
+    {
+      "plugin_id": "abc123def456",
+      "name": "Bellhop",
+      "version": "V2.0.0",
+      "institution": "Bellhop Acoustic Model",
+      "calc_function_name": "RunBellhop",
+      "function": ["tl", "ray"]
+    }
   ]
 }
 ```
@@ -204,7 +261,7 @@ curl http://127.0.0.1:8710/api/dcp/v1/algorithms
 
 - 插件 SDK 版本：`kPluginSdkVersionMajor = 1`，`kPluginSdkVersionMinor = 0`
 - 插件协议版本：`kPluginProtocolVersion = 2`
-- 插件动态加载/卸载当前仅支持 Standalone 模式
+- 作业路由通过 `plugin_id`（SHA256）或 catalog `id` 指定目标模型，不再使用 `algorithm` 字段
 
 ## 相关文档
 

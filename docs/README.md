@@ -23,21 +23,29 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台。
 ./bin/build.sh debug
 
 # 启动 Master
-./build/debug/src/master/dcp_master
+./build/debug/src/master/dcp_master --config=config/dcp.yaml
 
 # 启动 Worker
-./build/debug/src/worker/dcp_worker
+./build/debug/src/worker/dcp_worker --config=config/dcp.yaml
 
 # 启动 Standalone
-./build/debug/src/standalone/dcp_standalone
+./build/debug/src/standalone/dcp_standalone --config=config/dcp.yaml
 
-# 提交作业
+# 提交作业（异步）
+curl -X POST http://127.0.0.1:8710/api/dcp/v1/jobs/submit \
+  -H "Content-Type: application/json" \
+  -d '{"plugin_id": "abc123def456", "input_payload": "{\"freq\":100}"}'
+
+# 提交作业（同步）
 curl -X POST http://127.0.0.1:8710/api/dcp/v1/jobs/calculate \
   -H "Content-Type: application/json" \
-  -d '{"algorithm": "bellhop-tl", "input_payload": "{\"freq\":100}"}'
+  -d '{"plugin_id": "abc123def456", "input_payload": "{\"freq\":100}"}'
 
 # 查询算法
 curl http://127.0.0.1:8710/api/dcp/v1/algorithms
+
+# 查询模型元数据
+curl http://127.0.0.1:8710/api/dcp/v1/models
 ```
 
 ## 项目结构

@@ -21,7 +21,8 @@
 |---|---|---|
 | `src/common/proto/scheduler.proto` | `dcp.v1` | Master/Worker 共用消息、WorkerService 定义 |
 | `src/common/proto/MasterHttp.proto` | `dcp.v1` | MasterHttpService（北向 HTTP + 南向 RPC） |
-| `src/common/proto/plugin_runtime.proto` | `dcp.plugin.v1` | Worker ↔ Plugin Process 协议 |
+| `src/common/proto/plugin_runtime.proto` | `dcp.plugin.v1` | Worker ↔ Plugin Process 执行协议 |
+| `src/common/proto/plugin_registry.proto` | `dcp.standalone.v1` | Plugin → Worker 注册协议（RegisterModel / UnregisterModel） |
 
 ## 关键类与文件
 
@@ -49,14 +50,20 @@
 | `GenericDylibPlugin` | `common/plugin/GenericDylibPlugin.h` | Model B 通用 wrapper，通过 `model_info.json` 零代码适配预编译 .so |
 | `IPlugin` | `common/plugin/IPlugin.h` | 插件接口定义 |
 | `ConfigLoader` | `common/config/ConfigLoader.h` | YAML 配置加载器 |
-| `PluginMetaStore` | `common/plugin/PluginMetaStore.h` | ZIP 插件元数据存储（model_id → model_info.json），线程安全 |
+| `PluginMetaStore` | `common/plugin/PluginMetaStore.h` | ZIP 插件元数据存储（plugin_id → model_info.json + catalog id），线程安全 |
 | `PluginUtils` | `common/plugin/PluginUtils.h` | 插件工具函数：ZIP 解压、plugin.yaml 自动生成、model_id 计算、算法名推导 |
 | `PluginWatcher` | `common/plugin/PluginWatcher.h` | 基于 inotify 的插件目录热加载监控，支持 .zip 热添加和目录热删除 |
+| `BenchmarkCatalog` | `common/plugin/BenchmarkCatalog.h` | 解析 PROPOGATION.json / REVERBERATION.json 等评测目录，6 字段联合匹配关联 catalog id 到 ZIP 插件 |
+| `DylibLoader` | `common/plugin/DylibLoader.h` | 安全 dlopen 封装，前置诊断（ELF + CPU flags）+ 临时 SIGILL/SIGSEGV 处理器 |
 | `WorkerApp` | `worker/WorkerApp.h` | Worker 装配：加载插件目录、注册 Master、启动 `WorkerServiceImpl` |
 | `WorkerSchedulerClient` | `worker/runtime/WorkerSchedulerClient.h` | 向 Master 发起注册/注销 RPC |
 | `WorkerServiceImpl` | `worker/service/WorkerServiceImpl.h` | 接收 Master 的 `ExecuteJob`，转发给 `PluginRuntimeManager` |
-| `PluginRuntimeManager` | `worker/PluginRuntimeManager.h` | 插件进程生命周期、按 algorithm 路由 Execute、重试与健康恢复 |
+| `PluginRuntimeManager` | `worker/PluginRuntimeManager.h` | 插件进程生命周期、按 plugin_id/algorithm 路由 Execute、重试与健康恢复 |
 | `PluginProcessLauncher` | `worker/PluginProcessLauncher.h` | `posix_spawn` 拉起 Model A 插件进程 |
+| `PluginRegService` | `standalone/PluginRegService.h` | 接收 PluginHost 的 RegisterModel / UnregisterModel RPC，含 Handshake 验证 |
+| `ModelRegistry` | `standalone/ModelRegistry.h` | 线程安全路由表：plugin_id → port + function → plugin_id 反向索引 |
+| `WorkerComponent` | `standalone/WorkerComponent.h` | Worker 角色组件：整合 ModelRegistry + PluginRegService + ChannelPool + catalog 匹配 |
+| `WorkerComponentExecutor` | `standalone/WorkerComponentExecutor.h` | 基于 `WorkerComponent` 的 `JobExecutor` 实现 |
 | `AlgorithmRegistry` | `common/algorithm/AlgorithmRegistry.h` | Standalone 模式静态算法注册表 |
 | `JobModel` | `common/JobModel.h` | `JobStatus`、`ErrorCode` 等公共模型定义 |
 | `AppConfig` | `common/config/AppConfig.h` | YAML 配置结构体（Master / Worker / Standalone / Logging） |
@@ -91,18 +98,21 @@ flowchart LR
   Client[HTTP_Client]
   MasterHttp[MasterServiceImpl]
   JD[JobDispatcher]
-  LE[LocalJobExecutor]
-  PRD[PluginRuntimeDylib]
-  Plugin[IPlugin .so]
+  WCE[WorkerComponentExecutor]
+  WC[WorkerComponent]
+  MR[ModelRegistry]
+  PH[PluginHost 进程]
 
   Client -->|HTTP| MasterHttp
   MasterHttp --> JD
-  JD -->|LocalJobExecutor| LE
-  LE -->|dlopen/dlsym| PRD
-  PRD -->|函数调用| Plugin
+  JD -->|WorkerComponentExecutor| WCE
+  WCE -->|plugin_id| WC
+  WC -->|Lookup| MR
+  MR -->|port| WC
+  WC -->|brpc RPC| PH
 ```
 
-Standalone 模式复用 `MasterServiceImpl`，通过 `LocalJobExecutor` 委托 `PluginRuntimeDylib` 进程内 dlopen 执行算法，无 RPC 开销。
+Standalone 模式复用 `MasterServiceImpl`，默认通过 `WorkerComponentExecutor` → `WorkerComponent` → `ModelRegistry` 路由到外部 PluginHost 进程执行，也可回退到 `LocalJobExecutor` → `PluginRuntimeDylib` 进程内 dlopen 执行。
 
 ## 相关文档
 
