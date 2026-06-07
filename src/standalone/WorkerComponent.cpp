@@ -91,7 +91,11 @@ bool WorkerComponent::Execute(const std::string& pluginId, const std::string& fu
     dcp::plugin::v1::PluginExecuteRequest request;
     request.set_algorithm(function);
     request.set_payload_json(payloadJson);
+    request.set_plugin_id(pluginId);
     request.set_timeout_ms(static_cast<int32_t>(kDefaultPluginTimeoutMs));
+
+    INFOLOG("WorkerComponent::Execute: plugin_id=%s function=%s payload_len=%zu",
+            pluginId.c_str(), function.c_str(), payloadJson.size());
 
     // ④ 执行 RPC
     brpc::Controller cntl;
