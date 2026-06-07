@@ -65,7 +65,7 @@ bool StandaloneApp::InitMasterAndWorker()
     auto* metaStore = m_workerComponent->GetMetaStore();
     if (metaStore) {
         for (const auto& meta : zipMetas) {
-            metaStore->Register(meta.pluginId, /*id*/ "", meta.modelInfoJson);
+            metaStore->Register(meta.pluginId, /*id*/ -1, meta.modelInfoJson);
         }
         INFOLOG("Standalone: scanned %zu plugin zip(s) for metadata", zipMetas.size());
     }
@@ -84,7 +84,7 @@ bool StandaloneApp::InitMasterAndWorker()
                 continue;
             }
 
-            std::unordered_map<std::string, std::string> pluginIdToId;
+            std::unordered_map<std::string, int> pluginIdToId;
             ResolveBenchmarkModels(catalog, zipMetas, &pluginIdToId);
 
             if (metaStore) {

@@ -21,7 +21,7 @@ import "proto/plugin_runtime.proto";
 message JobRequest {
     string input_payload = 1 [json_name = "input_payload"];  // 算法输入 JSON
     string algorithm = 2;
-    string id = 3;                     // catalog JSON models[].id，用于按模型 ID 路由
+    int32 id = 3;                      // catalog JSON models[].id，用于按模型 ID 路由，-1 表示无效
 }
 
 message JobResponse {
@@ -144,7 +144,7 @@ message ListPluginsResponse {
 message ModelInfo {
     string plugin_id = 1;          // SHA256(model_info.json)[:12]
     string model_info_json = 2;    // model_info.json 原文（JSON 字符串）
-    string id = 3;                 // catalog JSON models[].id（如 "5"），无 catalog 时为空
+    int32 id = 3;                  // catalog JSON models[].id（如 5），无 catalog 时 -1
 }
 
 message ListModelsRequest {}

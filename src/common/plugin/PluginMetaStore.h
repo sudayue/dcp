@@ -24,7 +24,7 @@ namespace dcp {
 struct PluginMeta
 {
     std::string pluginId;      ///< SHA256(model_info.json)[:12]
-    std::string id;            ///< catalog JSON models[].id（如 "5"），无 catalog 时为空
+    int id = -1;               ///< catalog JSON models[].id（如 5），无 catalog 时 -1
     std::string modelInfoJson; ///< model_info.json 原文（JSON 字符串）
 };
 
@@ -53,11 +53,11 @@ public:
      * 同 pluginId 重复注册时更新（支持启动扫描预注册 + 运行时更新）。
      *
      * @param pluginId  SHA256(model_info.json)[:12]
-     * @param id        catalog JSON models[].id（如 "5"），无 catalog 时为空
+     * @param id        catalog JSON models[].id（如 5），无 catalog 时 -1
      * @param modelInfoJson model_info.json 原文
      * @return true 注册成功，false modelInfoJson 为空
      */
-    bool Register(const std::string& pluginId, const std::string& id,
+    bool Register(const std::string& pluginId, int id,
                   const std::string& modelInfoJson);
 
     /**

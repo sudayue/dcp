@@ -77,8 +77,8 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* cntl,
 
     response->set_code(0);
     response->set_message("ok");
-    INFOLOG("PluginRegService: model registered — plugin_id=%s id=%s port=%d functions=%zu",
-            pluginId.c_str(), request->id().c_str(), port, functions.size());
+    INFOLOG("PluginRegService: model registered — plugin_id=%s id=%d port=%d functions=%zu",
+            pluginId.c_str(), request->id(), port, functions.size());
 }
 
 void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/,

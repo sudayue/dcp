@@ -57,7 +57,13 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalo
 
     for (const auto& m : j["models"]) {
         BenchmarkModel model;
-        model.id = m.value("id", "");
+        // catalog JSON 中 id 为字符串（如 "5"），转为 int
+        std::string idStr = m.value("id", "");
+        try {
+            model.id = std::stoi(idStr);
+        } catch (const std::exception&) {
+            model.id = -1;
+        }
         model.name = m.value("name", "");
         model.modelVersion = m.value("model_version", "");
         model.functionType = m.value("function_type", "");
@@ -77,16 +83,25 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalo
     // 解析 datas[] → 归入对应 BenchmarkModel.entries（datas[].model_id → models[].id）
     if (j.contains("datas") && j["datas"].is_array()) {
         // 构建 id → index 映射
-        std::unordered_map<std::string, size_t> idToIndex;
+        std::unordered_map<int, size_t> idToIndex;
         for (size_t i = 0; i < catalog->models.size(); ++i) {
-            idToIndex[catalog->models[i].id] = i;
+            if (catalog->models[i].id >= 0) {
+                idToIndex[catalog->models[i].id] = i;
+            }
         }
 
         for (const auto& d : j["datas"]) {
-            std::string refId = d.value("model_id", "");
+            std::string refIdStr = d.value("model_id", "");
+            int refId = -1;
+            try {
+                refId = std::stoi(refIdStr);
+            } catch (const std::exception&) {
+                WARNLOG("BenchmarkCatalog: datas entry has invalid model_id=%s", refIdStr.c_str());
+                continue;
+            }
             auto it = idToIndex.find(refId);
             if (it == idToIndex.end()) {
-                WARNLOG("BenchmarkCatalog: datas entry references unknown model_id=%s", refId.c_str());
+                WARNLOG("BenchmarkCatalog: datas entry references unknown model_id=%d", refId);
                 continue;
             }
 
@@ -111,13 +126,15 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalo
 
 void ResolveBenchmarkModels(const BenchmarkCatalog& catalog,
                             const std::vector<PluginZipMeta>& zipMetas,
-                            std::unordered_map<std::string, std::string>* pluginIdToCatalogId)
+                            std::unordered_map<std::string, int>* pluginIdToCatalogId)
 {
     if (!pluginIdToCatalogId) return;
 
     int resolvedCount = 0;
 
     for (const auto& model : catalog.models) {
+        if (model.id < 0) continue;  // 无效 id，跳过
+
         for (const auto& zip : zipMetas) {
             // 解析 ZIP 的 model_info.json 取 6 个匹配字段
             nlohmann::json zipJson;
@@ -153,8 +170,8 @@ void ResolveBenchmarkModels(const BenchmarkCatalog& catalog,
                 model.operatingSystem == zipOs) {
                 (*pluginIdToCatalogId)[zip.pluginId] = model.id;
                 resolvedCount++;
-                INFOLOG("BenchmarkCatalog: resolved plugin_id=%s → catalog id=%s (name=%s)",
-                        zip.pluginId.c_str(), model.id.c_str(), model.name.c_str());
+                INFOLOG("BenchmarkCatalog: resolved plugin_id=%s → catalog id=%d (name=%s)",
+                        zip.pluginId.c_str(), model.id, model.name.c_str());
                 break;  // 每个 catalog model 只匹配一个 ZIP
             }
         }

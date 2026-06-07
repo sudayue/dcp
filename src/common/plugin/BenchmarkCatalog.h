@@ -35,7 +35,7 @@ struct BenchmarkEntry
  */
 struct BenchmarkModel
 {
-    std::string id;             ///< catalog JSON models[].id（如 "5"）
+    int id = -1;                ///< catalog JSON models[].id（如 5）
     std::string name;           ///< 模型名
     std::string modelVersion;   ///< 模型版本
     std::string functionType;   ///< 如 "PROPOGATION" / "REVERBERATION"
@@ -75,11 +75,11 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalo
  *
  * @param catalog  解析后的 catalog
  * @param zipMetas ZIP 插件元数据列表（已有 pluginId）
- * @param[out] pluginIdToCatalogId  映射表：pluginId (SHA256) → catalog id
+ * @param[out] pluginIdToCatalogId  映射表：pluginId (SHA256) → catalog id (int)
  */
 void ResolveBenchmarkModels(const BenchmarkCatalog& catalog,
                             const std::vector<struct PluginZipMeta>& zipMetas,
-                            std::unordered_map<std::string, std::string>* pluginIdToCatalogId);
+                            std::unordered_map<std::string, int>* pluginIdToCatalogId);
 
 }  // namespace dcp
 

@@ -22,7 +22,7 @@ message RegisterModelRequest {
     int32 port = 3;                // 插件 brpc 监听端口
     repeated string functions = 4; // model_info.json 中的 function 列表
     string model_info_json = 5;    // model_info.json 原文（JSON 字符串）
-    string id = 6;                 // catalog JSON models[].id（如 "5"），无 catalog 时为空
+    int32 id = 6;                 // catalog JSON models[].id（如 5），无 catalog 时 -1
 }
 
 message RegisterModelResponse {

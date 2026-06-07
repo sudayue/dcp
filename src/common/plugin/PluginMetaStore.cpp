@@ -10,7 +10,7 @@
 namespace dcp {
 
 bool PluginMetaStore::Register(const std::string& pluginId,
-                               const std::string& id,
+                               int id,
                                const std::string& modelInfoJson)
 {
     if (modelInfoJson.empty()) {
@@ -24,9 +24,9 @@ bool PluginMetaStore::Register(const std::string& pluginId,
     m_metas[pluginId] = {pluginId, id, modelInfoJson};
 
     if (isUpdate) {
-        INFOLOG("PluginMetaStore: updated plugin_id=%s id=%s", pluginId.c_str(), id.c_str());
+        INFOLOG("PluginMetaStore: updated plugin_id=%s id=%d", pluginId.c_str(), id);
     } else {
-        INFOLOG("PluginMetaStore: registered plugin_id=%s id=%s", pluginId.c_str(), id.c_str());
+        INFOLOG("PluginMetaStore: registered plugin_id=%s id=%d", pluginId.c_str(), id);
     }
     return true;
 }
