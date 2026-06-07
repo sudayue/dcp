@@ -33,6 +33,8 @@
 #include <sstream>
 #include <string>
 
+#include <nlohmann/json.hpp>
+
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <brpc/server.h>
@@ -190,10 +192,20 @@ void TryAutoRegisterToWorker(const std::string& manifestPath,
 
         std::ostringstream oss;
         oss << ifs.rdbuf();
-        std::string jsonContent = oss.str();
+        std::string rawContent = oss.str();
 
-        // 计算 model_id = SHA256(json)[:12]
-        std::string modelId = dcp::ComputeModelId(jsonContent);
+        // 解析为 JSON object 并归一化，确保存入的是合法 JSON（非裸 char string）
+        nlohmann::json modelInfoJson;
+        try {
+            modelInfoJson = nlohmann::json::parse(rawContent);
+        } catch (const std::exception& e) {
+            ERRLOG("[PluginHost] Failed to parse model_info.json: %s", e.what());
+            return;
+        }
+        std::string normalizedJson = modelInfoJson.dump();
+
+        // 计算 model_id = SHA256(raw)[:12]（与 PluginUtils Zip 路径保持一致）
+        std::string modelId = dcp::ComputeModelId(rawContent);
 
         // 连接到 Worker
         brpc::Channel regChannel;
@@ -215,7 +227,7 @@ void TryAutoRegisterToWorker(const std::string& manifestPath,
         regReq.set_model_id(modelId);
         regReq.set_model_version(manifest.pluginVersion);
         regReq.set_port(actualPort);
-        regReq.set_model_info_json(jsonContent);
+        regReq.set_model_info_json(normalizedJson);
         for (const auto& algo : manifest.algorithms) {
             regReq.add_functions(algo);
         }
