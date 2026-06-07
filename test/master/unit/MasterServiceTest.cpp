@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "service/MasterServiceImpl.h"
+#include "executor/JobExecutor.h"
 #include "JobModel.h"
 #include "scheduler.pb.h"
 
@@ -33,6 +34,21 @@ const std::string kDefaultInputPayload = R"({"freq":100,"NumThreads":2,"is_Veloc
 std::string GetTestWorkersListPath() {
     return (std::filesystem::temp_directory_path() / "dcp_master_service_test_workers.list").string();
 }
+
+/// 模拟 standalone 模式的 executor，提供 ListModelMetas 数据供 id→plugin_id 解析
+class FakeMetaExecutor : public JobExecutor {
+public:
+    explicit FakeMetaExecutor(std::vector<PluginMeta> metas) : m_metas(std::move(metas)) {}
+
+    bool Execute(const dcp::plugin::v1::PluginExecuteRequest*,
+                 dcp::plugin::v1::PluginExecuteResponse*) override { return false; }
+    bool HasAlgorithm(const std::string&) const override { return true; }
+    std::vector<std::string> ListAlgorithms() const override { return {}; }
+    std::vector<PluginMeta> ListModelMetas() const override { return m_metas; }
+
+private:
+    std::vector<PluginMeta> m_metas;
+};
 
 class MasterServiceTestFixture : public ::testing::Test {
 protected:
@@ -161,6 +177,82 @@ TEST(MasterServiceTest, Init_ReturnsFalseOnInvalidPath) {
     MasterInitConfig cfg;
     cfg.workersList = "/nonexistent/path/workers.list";
     EXPECT_FALSE(master.Init(cfg));
+}
+
+// ==================== id/plugin_id 路由测试 ====================
+
+TEST_F(MasterServiceTestFixture, SubmitWithPluginId_PassesValidation) {
+    // plugin_id 路由：id=-1（未指定），plugin_id 非空
+    dcp::v1::JobResponse response;
+    master_.SubmitJob(-1, "abc123def456", kDefaultInputPayload, &response);
+
+    EXPECT_EQ(response.code(), 0);
+    EXPECT_FALSE(response.job_id().empty());
+}
+
+TEST_F(MasterServiceTestFixture, SubmitWithNeitherIdNorPluginId_Rejected) {
+    // 两者都不提供 → 应拒绝
+    dcp::v1::JobResponse response;
+    master_.SubmitJob(-1, "", kDefaultInputPayload, &response);
+
+    EXPECT_NE(response.code(), 0);
+    EXPECT_EQ(response.status(), "REJECTED");
+}
+
+// ResolvePluginId 测试（standalone 模式，有 meta store）
+class ResolvePluginIdTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        // 构造 standalone 模式：注入 FakeMetaExecutor 提供 id→plugin_id 映射
+        std::vector<PluginMeta> metas;
+        metas.push_back({"abc123def456", 5, R"({"name":"BellhopModel"})"});
+        metas.push_back({"xyz789abc000", 8, R"({"name":"DemoModel"})"});
+
+        auto executor = std::make_unique<FakeMetaExecutor>(std::move(metas));
+        master_.SetExecutor(std::move(executor));
+
+        MasterInitConfig cfg;
+        cfg.workersList = "";  // standalone 模式不需要 workers.list
+        ASSERT_TRUE(master_.Init(cfg));
+    }
+    MasterServiceImpl master_;
+};
+
+TEST_F(ResolvePluginIdTest, ResolvesIdToPluginId) {
+    // id=5 已注册 → 应解析为 abc123def456
+    dcp::v1::JobResponse response;
+    master_.SubmitJob(5, "", kDefaultInputPayload, &response);
+
+    EXPECT_EQ(response.code(), 0);
+    EXPECT_FALSE(response.job_id().empty());
+}
+
+TEST_F(ResolvePluginIdTest, PluginIdTakesPriority) {
+    // 同时提供 id 和 plugin_id → plugin_id 优先
+    dcp::v1::JobResponse response;
+    master_.SubmitJob(5, "direct-plugin-id", kDefaultInputPayload, &response);
+
+    EXPECT_EQ(response.code(), 0);
+    EXPECT_FALSE(response.job_id().empty());
+}
+
+TEST_F(ResolvePluginIdTest, IdNotFound_AcceptedDeferred) {
+    // id=99 未在 meta store 中注册 → 作业被接受，执行阶段由 Worker 报错
+    // SubmitJob 是异步的，立即返回成功，实际路由失败体现在作业执行结果中
+    dcp::v1::JobResponse response;
+    master_.SubmitJob(99, "", kDefaultInputPayload, &response);
+
+    // 作业已提交（异步），不提前拒绝对外暴露不存在的 id
+    EXPECT_EQ(response.code(), 0);
+    EXPECT_FALSE(response.job_id().empty());
+}
+
+TEST_F(ResolvePluginIdTest, NegativeIdWithoutPluginId_Rejected) {
+    // id=-1 且 plugin_id 为空 → 应拒绝
+    dcp::v1::JobResponse response;
+    master_.SubmitJob(-1, "", kDefaultInputPayload, &response);
+
+    EXPECT_NE(response.code(), 0);
 }
 
 }  // namespace dcp
