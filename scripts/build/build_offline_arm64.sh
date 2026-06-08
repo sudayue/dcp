@@ -219,7 +219,7 @@ find_installed_so() {
 copy_lib "$(find_installed_so "${PREFIX}/lib" "libz.so.*")" "${OUTPUT}/zlib" libz.so libz.so.1
 
 # protobuf（真实文件名可能是 libprotobuf.so.3.21.12.0 / libprotobuf.so.32 等）
-copy_lib "$(find_installed_so "${PREFIX}/lib" "libprotobuf.so.*")" "${OUTPUT}/protobuf" libprotobuf.so libprotobuf.so.32
+copy_lib "$(find_installed_so "${PREFIX}/lib" "libprotobuf.so.*")" "" libprotobuf.so libprotobuf.so.32
 
 # gflags
 copy_lib "$(find_installed_so "${PREFIX}/lib" "libgflags.so.*")" "${OUTPUT}/gflag" libgflags.so libgflags.so.2.2
@@ -252,6 +252,8 @@ chmod +x "${TOOLS_DIR}/protoc"
 # ============================================================
 echo ""
 echo "========== 编译 DCP =========="
+# protoc 运行时需要 libprotoc.so，确保在库搜索路径中
+export LD_LIBRARY_PATH="${PREFIX}/lib:${PREFIX}/lib64:${LD_LIBRARY_PATH:-}"
 DCP_BUILD_DIR="${DCP_ROOT}/build/${BUILD_TYPE}"
 rm -rf "${DCP_BUILD_DIR}"
 cmake -S "${DCP_ROOT}" -B "${DCP_BUILD_DIR}" -G "Unix Makefiles" \
