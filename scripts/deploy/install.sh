@@ -19,7 +19,7 @@
 #
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ARCH="$(uname -m)"
 
 # 全局状态
@@ -354,7 +354,7 @@ install_from_build_tree() {
     # --- 启停脚本（两种模式通用） ---
     info "--- 启停脚本 ---"
     for util in start.sh stop.sh; do
-        local src="${ROOT_DIR}/scripts/${util}"
+        local src="${ROOT_DIR}/scripts/deploy/${util}"
         if [[ -f "${src}" ]]; then
             install_file "${src}" "${PREFIX}/bin/${util}" "755"
             info "  ${util}"
@@ -483,7 +483,7 @@ install_from_tarball() {
     # --- 启停脚本（两种模式通用） ---
     info "--- 启停脚本 ---"
     for util in start.sh stop.sh; do
-        local src="${ROOT_DIR}/scripts/${util}"
+        local src="${ROOT_DIR}/scripts/deploy/${util}"
         if [[ -f "${src}" ]]; then
             install_file "${src}" "${PREFIX}/bin/${util}" "755"
             info "  ${util}"

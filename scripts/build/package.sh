@@ -14,7 +14,7 @@
 #
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ARCH="$(uname -m)"
 DIST_ROOT="${ROOT_DIR}/dist"
 
@@ -351,10 +351,10 @@ package_standalone() {
         echo "  PROPOGATION.json (catalog)"
     fi
 
-    # --- 宿主机运行脚本 ---
-    echo "--- 宿主机运行脚本 ---"
-    for util in setup-host-env.sh extract-plugins.sh run-plugin.sh; do
-        local src="${ROOT_DIR}/scripts/${util}"
+    # --- ZIP 预解压脚本（安装后 dcp-standalone 调用） ---
+    echo "--- ZIP 预解压脚本 ---"
+    for util in extract-plugins.sh; do
+        local src="${ROOT_DIR}/scripts/dev/${util}"
         if [[ -f "${src}" ]]; then
             cp "${src}" "${STAGE_DIR}/bin/"
             chmod +x "${STAGE_DIR}/bin/${util}"
@@ -365,7 +365,7 @@ package_standalone() {
     # --- 包装脚本（安装后使用，自动处理 CWD + LD_LIBRARY_PATH） ---
     echo "--- 包装脚本 ---"
     for util in dcp-standalone dcp-plugins; do
-        local src="${ROOT_DIR}/scripts/${util}"
+        local src="${ROOT_DIR}/scripts/deploy/${util}"
         if [[ -f "${src}" ]]; then
             cp "${src}" "${STAGE_DIR}/bin/"
             chmod +x "${STAGE_DIR}/bin/${util}"
@@ -379,7 +379,7 @@ package_standalone() {
 
     # --- 安装/卸载脚本（包自包含，无需源码仓库） ---
     for util in install.sh uninstall.sh; do
-        local src="${ROOT_DIR}/scripts/${util}"
+        local src="${ROOT_DIR}/scripts/deploy/${util}"
         if [[ -f "${src}" ]]; then
             cp "${src}" "${STAGE_DIR}/"
             chmod +x "${STAGE_DIR}/${util}"

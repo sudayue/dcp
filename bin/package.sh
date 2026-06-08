@@ -11,9 +11,9 @@ case "$(echo "${MODE}" | tr '[:upper:]' '[:lower:]')" in
     debug|release) ;;
     *)
         echo "用法: ./bin/package.sh [debug|release]" >&2
-        echo "  新版推荐: ./scripts/package.sh distributed|standalone [debug|release]" >&2
+        echo "  新版推荐: ./scripts/build/package.sh distributed|standalone [debug|release]" >&2
         exit 1
         ;;
 esac
 
-exec "${ROOT_DIR}/scripts/package.sh" distributed "${MODE}"
+exec "${ROOT_DIR}/scripts/build/package.sh" distributed "${MODE}"

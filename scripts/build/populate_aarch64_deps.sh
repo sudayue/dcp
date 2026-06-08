@@ -15,7 +15,7 @@
 set -euo pipefail
 
 IMAGE="${1:-dcp-build-ubuntu2404-aarch64:latest}"
-DCP_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+DCP_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUTPUT="${DCP_ROOT}/third_party/libs/aarch64"
 TOOLS_DIR="${DCP_ROOT}/third_party/tools/aarch64"
 

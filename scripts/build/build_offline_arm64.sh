@@ -17,7 +17,7 @@ set -euo pipefail
 BUILD_TYPE="${1:-release}"
 NPROC="${2:-$(nproc)}"
 
-DCP_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+DCP_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC_DIR="${DCP_ROOT}/third_party/src"
 PREFIX="${DCP_ROOT}/third_party/build/aarch64"
 OUTPUT="${DCP_ROOT}/third_party/libs/aarch64"

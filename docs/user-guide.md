@@ -222,7 +222,7 @@ curl http://127.0.0.1:8710/api/dcp/v1/models
 
 ```bash
 # 安装
-./scripts/install.sh --package ./dist/dcp-<version>-<arch>.tar.gz --prefix /opt/dcp
+./scripts/deploy/install.sh --package ./dist/dcp-<version>-<arch>.tar.gz --prefix /opt/dcp
 
 # 启动
 /opt/dcp/bin/start.sh       # 本机 Master + Worker
@@ -234,7 +234,7 @@ curl http://127.0.0.1:8710/api/dcp/v1/models
 /opt/dcp/bin/stop.sh
 
 # 卸载
-./scripts/uninstall.sh --prefix /opt/dcp
+./scripts/deploy/uninstall.sh --prefix /opt/dcp
 ```
 
 ## 9. 排障
