@@ -7,9 +7,9 @@
 #   2. 输出运行时需要的环境变量
 #
 # 用法：
-#   source scripts/setup-host-env.sh           # 默认 debug，source 模式设置环境变量
-#   source scripts/setup-host-env.sh release    # release 模式
-#   ./scripts/setup-host-env.sh                 # 直接执行（仅创建链接，不设置环境变量）
+#   source scripts/dev/setup-host-env.sh           # 默认 debug，source 模式设置环境变量
+#   source scripts/dev/setup-host-env.sh release    # release 模式
+#   ./scripts/dev/setup-host-env.sh                 # 直接执行（仅创建链接，不设置环境变量）
 # =============================================================================
 
 set -euo pipefail
@@ -154,8 +154,8 @@ echo "  export LD_LIBRARY_PATH=\"$(IFS=:; echo "${LIB_PATHS[*]}"):\${LD_LIBRARY_
 echo "  cd ${ROOT_DIR}"
 echo ""
 echo "  或直接使用便捷启动脚本："
-echo "    ./scripts/run-standalone.sh ${MODE}"
-echo "    ./scripts/run-plugin.sh <plugin_name> <port> ${MODE}"
+echo "    ./scripts/dev/run-standalone.sh ${MODE}"
+echo "    ./scripts/dev/run-plugin.sh <plugin_name> <port> ${MODE}"
 echo ""
 
 # 如果通过 source 调用，自动设置环境变量

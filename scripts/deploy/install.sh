@@ -5,11 +5,11 @@
 #
 # 用法:
 #   # 从构建树安装
-#   ./scripts/install.sh distributed [debug|release] [选项]
-#   ./scripts/install.sh standalone  [debug|release] [选项]
+#   ./scripts/deploy/install.sh distributed [debug|release] [选项]
+#   ./scripts/deploy/install.sh standalone  [debug|release] [选项]
 #
 #   # 从发布包安装
-#   ./scripts/install.sh --package <tarball.tar.gz> [选项]
+#   ./scripts/deploy/install.sh --package <tarball.tar.gz> [选项]
 #
 # 选项:
 #   --prefix <dir>   安装前缀（默认 /usr/local/dcp）
@@ -43,9 +43,9 @@ MANIFEST_ENTRIES=()
 usage() {
     cat <<'EOF'
 用法:
-  ./scripts/install.sh distributed [debug|release] [选项]
-  ./scripts/install.sh standalone  [debug|release] [选项]
-  ./scripts/install.sh --package <tarball.tar.gz> [选项]
+  ./scripts/deploy/install.sh distributed [debug|release] [选项]
+  ./scripts/deploy/install.sh standalone  [debug|release] [选项]
+  ./scripts/deploy/install.sh --package <tarball.tar.gz> [选项]
 
 模式:
   distributed  安装分布式部署（Master + Worker + PluginHost）
@@ -58,9 +58,9 @@ usage() {
   -h, --help       显示此帮助
 
 示例:
-  ./scripts/install.sh distributed release --prefix /opt/dcp
-  ./scripts/install.sh standalone debug
-  ./scripts/install.sh --package dist/dcp-1.0.0-release-x86_64.tar.gz
+  ./scripts/deploy/install.sh distributed release --prefix /opt/dcp
+  ./scripts/deploy/install.sh standalone debug
+  ./scripts/deploy/install.sh --package dist/dcp-1.0.0-release-x86_64.tar.gz
 EOF
     exit 0
 }
@@ -573,7 +573,7 @@ print_summary() {
     if [[ "${DRY_RUN}" != "true" ]]; then
         echo ""
         echo "  卸载方式:"
-        echo "    ./scripts/uninstall.sh --prefix ${PREFIX}"
+        echo "    ./scripts/deploy/uninstall.sh --prefix ${PREFIX}"
     fi
 }
 

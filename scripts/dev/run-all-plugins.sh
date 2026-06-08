@@ -6,13 +6,13 @@
 # 端口从 BASE_PORT（默认 8721）开始递增分配。
 #
 # 用法：
-#   ./scripts/run-all-plugins.sh [start|stop|status] [build_mode]
+#   ./scripts/dev/run-all-plugins.sh [start|stop|status] [build_mode]
 #
 # 示例：
-#   ./scripts/run-all-plugins.sh start              # 启动所有插件（debug 模式）
-#   ./scripts/run-all-plugins.sh start release      # release 模式
-#   ./scripts/run-all-plugins.sh stop               # 停止所有插件
-#   ./scripts/run-all-plugins.sh status             # 查看所有插件状态
+#   ./scripts/dev/run-all-plugins.sh start              # 启动所有插件（debug 模式）
+#   ./scripts/dev/run-all-plugins.sh start release      # release 模式
+#   ./scripts/dev/run-all-plugins.sh stop               # 停止所有插件
+#   ./scripts/dev/run-all-plugins.sh status             # 查看所有插件状态
 # =============================================================================
 
 set -euo pipefail

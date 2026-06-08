@@ -5,12 +5,12 @@
 # 启动独立插件进程，通过 RegisterModel RPC 自注册到 Standalone/Worker。
 #
 # 用法：
-#   ./scripts/run-plugin.sh <plugin_dir_name> <port> [build_mode]
+#   ./scripts/dev/run-plugin.sh <plugin_dir_name> <port> [build_mode]
 #
 # 示例：
-#   ./scripts/run-plugin.sh demo_model 8721            # debug 模式
-#   ./scripts/run-plugin.sh demo_model 8721 release     # release 模式
-#   ./scripts/run-plugin.sh bellhop 8722                # 从源码 plugins/bellhop 启动
+#   ./scripts/dev/run-plugin.sh demo_model 8721            # debug 模式
+#   ./scripts/dev/run-plugin.sh demo_model 8721 release     # release 模式
+#   ./scripts/dev/run-plugin.sh bellhop 8722                # 从源码 plugins/bellhop 启动
 #
 # 启动后 PluginHost 会：
 #   1. 读取 dcp.yaml 中的 standalone.port 找到 Worker 地址

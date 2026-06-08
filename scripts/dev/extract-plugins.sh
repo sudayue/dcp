@@ -6,8 +6,8 @@
 # ZIP 内仅包含 model_info.json + lib/*.so，plugin.yaml 由框架启动时自动生成。
 #
 # 用法：
-#   ./scripts/extract-plugins.sh                # 解压所有 ZIP
-#   ./scripts/extract-plugins.sh --dry-run      # 仅列出将处理的 ZIP
+#   ./scripts/dev/extract-plugins.sh                # 解压所有 ZIP
+#   ./scripts/dev/extract-plugins.sh --dry-run      # 仅列出将处理的 ZIP
 # =============================================================================
 
 set -euo pipefail

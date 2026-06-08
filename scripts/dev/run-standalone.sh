@@ -3,9 +3,9 @@
 # DCP Standalone 宿主机启动脚本
 # =============================================================================
 # 用法：
-#   ./scripts/run-standalone.sh                  # 默认 debug 模式，端口 8710
-#   ./scripts/run-standalone.sh release          # release 模式
-#   ./scripts/run-standalone.sh debug 8711       # debug 模式，自定义端口
+#   ./scripts/dev/run-standalone.sh                  # 默认 debug 模式，端口 8710
+#   ./scripts/dev/run-standalone.sh release          # release 模式
+#   ./scripts/dev/run-standalone.sh debug 8711       # debug 模式，自定义端口
 #
 # 配置文件默认使用 ./config/dcp.yaml，可通过 --config 覆盖。
 # 如果指定了端口参数，会临时修改 standalone.port（不修改原文件）。

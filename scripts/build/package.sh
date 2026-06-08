@@ -5,8 +5,8 @@
 # 自动发现插件，不再硬编码特定插件路径。
 #
 # 用法:
-#   ./scripts/package.sh distributed [debug|release]
-#   ./scripts/package.sh standalone  [debug|release]
+#   ./scripts/build/package.sh distributed [debug|release]
+#   ./scripts/build/package.sh standalone  [debug|release]
 #
 # 输出:
 #   dist/dcp-<version>-<mode>-<arch>.tar.gz            (分布式)
@@ -25,16 +25,16 @@ DIST_ROOT="${ROOT_DIR}/dist"
 usage() {
     cat <<'EOF'
 用法:
-  ./scripts/package.sh distributed [debug|release]
-  ./scripts/package.sh standalone  [debug|release]
+  ./scripts/build/package.sh distributed [debug|release]
+  ./scripts/build/package.sh standalone  [debug|release]
 
 模式:
   distributed  分布式部署（Master + Worker + PluginHost）
   standalone   单机部署（Standalone 进程 + 本地插件加载）
 
 示例:
-  ./scripts/package.sh distributed release
-  ./scripts/package.sh standalone  debug
+  ./scripts/build/package.sh distributed release
+  ./scripts/build/package.sh standalone  debug
 EOF
     exit 1
 }

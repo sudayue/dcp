@@ -4,7 +4,7 @@
 # 读取安装时生成的清单文件，按记录逐项移除已安装的文件和空目录。
 #
 # 用法:
-#   ./scripts/uninstall.sh [--prefix /usr/local/dcp] [选项]
+#   ./scripts/deploy/uninstall.sh [--prefix /usr/local/dcp] [选项]
 #
 # 选项:
 #   --prefix <dir>   安装前缀（默认 /usr/local/dcp）
@@ -25,7 +25,7 @@ FORCE=false
 usage() {
     cat <<'EOF'
 用法:
-  ./scripts/uninstall.sh [--prefix /usr/local/dcp] [选项]
+  ./scripts/deploy/uninstall.sh [--prefix /usr/local/dcp] [选项]
 
 选项:
   --prefix <dir>   安装前缀（默认 /usr/local/dcp）
@@ -34,10 +34,10 @@ usage() {
   -h, --help       显示帮助
 
 示例:
-  ./scripts/uninstall.sh
-  ./scripts/uninstall.sh --prefix /opt/dcp
-  ./scripts/uninstall.sh --dry-run
-  ./scripts/uninstall.sh --prefix /opt/dcp --force
+  ./scripts/deploy/uninstall.sh
+  ./scripts/deploy/uninstall.sh --prefix /opt/dcp
+  ./scripts/deploy/uninstall.sh --dry-run
+  ./scripts/deploy/uninstall.sh --prefix /opt/dcp --force
 EOF
     exit 0
 }
