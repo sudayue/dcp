@@ -132,7 +132,16 @@ fi
 # ------------------------------------------------------------------
 # 3. 设置 LD_LIBRARY_PATH
 # ------------------------------------------------------------------
-TP_ARCH="${DCP_TARGET_ARCH:-x86_64}"
+# 自动检测 CPU 架构（支持 DCP_TARGET_ARCH 环境变量覆盖）
+if [[ -n "${DCP_TARGET_ARCH:-}" ]]; then
+    TP_ARCH="${DCP_TARGET_ARCH}"
+else
+    case "$(uname -m)" in
+        x86_64|amd64)   TP_ARCH="x86_64" ;;
+        aarch64|arm64)  TP_ARCH="aarch64" ;;
+        *)              TP_ARCH="x86_64" ;;
+    esac
+fi
 TP_LIBDIR="${ROOT_DIR}/third_party/libs/${TP_ARCH}"
 
 # 插件自身的 lib 目录优先
@@ -160,15 +169,19 @@ if [[ -z "${CONFIG_PATH}" ]]; then
 fi
 
 # ------------------------------------------------------------------
-# 6. 启动 PluginHost
+# 6. 启动 PluginHost（日志写入 logs/plugins/<name>.log）
 # ------------------------------------------------------------------
 echo ""
 echo "  cmd: ${PLUGIN_HOST_BIN} 0.0.0.0:${PLUGIN_PORT} -1 ${PLUGIN_BASE_DIR} ${LIB_PATH}"
-echo "  CWD: $(pwd)"
+echo "  log: ${ROOT_DIR}/logs/plugins/${PLUGIN_NAME}.log"
 echo ""
+
+LOG_FILE="${ROOT_DIR}/logs/plugins/${PLUGIN_NAME}.log"
+mkdir -p "$(dirname "${LOG_FILE}")"
 
 exec "${PLUGIN_HOST_BIN}" \
     "0.0.0.0:${PLUGIN_PORT}" \
     -1 \
     "${PLUGIN_BASE_DIR}" \
-    "${LIB_PATH}"
+    "${LIB_PATH}" \
+    > "${LOG_FILE}" 2>&1

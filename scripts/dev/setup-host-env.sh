@@ -122,7 +122,16 @@ fi
 # ------------------------------------------------------------------
 # 4. 输出运行时环境变量
 # ------------------------------------------------------------------
-TP_ARCH="${DCP_TARGET_ARCH:-x86_64}"
+# 自动检测 CPU 架构（支持 DCP_TARGET_ARCH 环境变量覆盖）
+if [[ -n "${DCP_TARGET_ARCH:-}" ]]; then
+    TP_ARCH="${DCP_TARGET_ARCH}"
+else
+    case "$(uname -m)" in
+        x86_64|amd64)   TP_ARCH="x86_64" ;;
+        aarch64|arm64)  TP_ARCH="aarch64" ;;
+        *)              TP_ARCH="x86_64" ;;
+    esac
+fi
 TP_LIBDIR="${ROOT_DIR}/third_party/libs/${TP_ARCH}"
 
 # 收集需要加入 LD_LIBRARY_PATH 的路径
