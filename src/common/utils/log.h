@@ -1,9 +1,9 @@
 /**
  * @file utils/log.h
- * @brief printf 风格日志宏封装
+ * @brief printf 风格日志宏 — 基于 butil LOG + string_printf
  *
- * 基于 butil LOG 的 printf 风格封装，兼容 Windows (MSVC) 与 GCC/Clang。
- * 使用 __VA_ARGS__ 与 ## 扩展，确保零参数调用时格式正确。
+ * C++11 兼容：__VA_ARGS__ 至少包含格式字符串，直接传参无需 ## 扩展。
+ * 调用风格不变（printf 格式），零调用点迁移成本。
  */
 
 #ifndef DCP_COMMON_UTILS_LOG_H
@@ -14,25 +14,12 @@
 
 namespace dcp {
 
-#define DBGLOG(format, ...) do {                                        \
-    std::string _dcp_log = butil::string_printf(format, ## __VA_ARGS__); \
-    DLOG(INFO) << _dcp_log;                                            \
-} while (0)
-
-#define INFOLOG(format, ...) do {                                       \
-    std::string _dcp_log = butil::string_printf(format, ## __VA_ARGS__); \
-    LOG(INFO) << _dcp_log;                                              \
-} while (0)
-
-#define WARNLOG(format, ...) do {                                       \
-    std::string _dcp_log = butil::string_printf(format, ## __VA_ARGS__); \
-    LOG(WARNING) << _dcp_log;                                           \
-} while (0)
-
-#define ERRLOG(format, ...) do {                                        \
-    std::string _dcp_log = butil::string_printf(format, ## __VA_ARGS__); \
-    LOG(ERROR) << _dcp_log;                                             \
-} while (0)
+// __VA_ARGS__ 在 C++11 中要求至少一个参数，日志调用始终带格式字符串，天然满足。
+// do-while(0) 包裹确保 if/else 场景下宏展开为单条语句。
+#define DBGLOG(...)  do { DLOG(INFO) << butil::string_printf(__VA_ARGS__); } while (0)
+#define INFOLOG(...) do { LOG(INFO) << butil::string_printf(__VA_ARGS__); } while (0)
+#define WARNLOG(...) do { LOG(WARNING) << butil::string_printf(__VA_ARGS__); } while (0)
+#define ERRLOG(...)  do { LOG(ERROR) << butil::string_printf(__VA_ARGS__); } while (0)
 
 }  // namespace dcp
 
