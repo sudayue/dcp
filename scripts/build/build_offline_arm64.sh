@@ -160,8 +160,10 @@ BUILD_DIR="/tmp/dcp-yamlcpp-build"
 rm -rf "${BUILD_DIR}" && mkdir -p "${BUILD_DIR}" && cd "${BUILD_DIR}"
 tar xzf "${SRC_DIR}/yaml-cpp-0.8.0.tar.gz" --strip-components=1
 mkdir build && cd build
+# yaml-cpp 0.8.0 未显式设置 C++ 标准，通过 CMAKE_CXX_STANDARD=11 显式锁定
 cmake .. -G "Unix Makefiles" \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_CXX_STANDARD=11 \
     -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DYAML_BUILD_SHARED_LIBS=ON \
@@ -172,6 +174,8 @@ rm -rf "${BUILD_DIR}"
 
 # ============================================================
 # 7. brpc 1.16.0
+# brpc 官方支持 C++11。coroutine_inl.h 中 if constexpr 仅在 example/test 中使用，
+# BUILD_UNIT_TESTS=OFF 时不会被编译。
 # ============================================================
 echo ""
 echo "========== [7/7] brpc 1.16.0 =========="
@@ -182,6 +186,7 @@ tar xzf "${SRC_DIR}/brpc-1.16.0.tar.gz" --strip-components=1
 
 cmake -S . -B build -G "Unix Makefiles" \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_CXX_STANDARD=11 \
     -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
     -DCMAKE_PREFIX_PATH="${PREFIX}" \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
