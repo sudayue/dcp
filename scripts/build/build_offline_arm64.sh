@@ -219,7 +219,7 @@ find_installed_so() {
 copy_lib "$(find_installed_so "${PREFIX}/lib" "libz.so.*")" "${OUTPUT}/zlib" libz.so libz.so.1
 
 # protobuf（真实文件名可能是 libprotobuf.so.3.21.12.0 / libprotobuf.so.32 等）
-copy_lib "$(find_installed_so "${PREFIX}/lib" "libprotobuf.so.*")" "" libprotobuf.so libprotobuf.so.32
+copy_lib "$(find_installed_so "${PREFIX}/lib" "libprotobuf.so.*")" "${OUTPUT}/protobuf" libprotobuf.so libprotobuf.so.32
 
 # gflags
 copy_lib "$(find_installed_so "${PREFIX}/lib" "libgflags.so.*")" "${OUTPUT}/gflag" libgflags.so libgflags.so.2.2
