@@ -96,6 +96,29 @@ collect_and_copy_deps() {
         fi
     done
 
+    # 第二遍扫描：设置 LD_LIBRARY_PATH（含 third_party）后重新解析传递依赖
+    # libbrpc 依赖 libleveldb, libgflags，这些不在系统路径中时需从 third_party 收集
+    local tmpfile2 saved_ld="${LD_LIBRARY_PATH:-}"
+    tmpfile2="$(mktemp)"
+    local tp_libs="${ROOT_DIR}/third_party/libs/${ARCH}"
+    export LD_LIBRARY_PATH="${dest_dir}:${tp_libs}/leveldb:${tp_libs}/gflag:${tp_libs}/openssl:${tp_libs}/protobuf:${tp_libs}/brpc:${tp_libs}/yaml-cpp:${tp_libs}/zlib:${LD_LIBRARY_PATH:-}"
+    for sofile in "${dest_dir}"/*.so*; do
+        [[ -f "${sofile}" ]] || continue
+        ldd "${sofile}" 2>/dev/null \
+            | awk '/=>/ {print $3}' \
+            | while read -r dep; do
+                case "${dep}" in
+                    /usr/lib/*|/lib/*|/lib64/*|*ld-linux*|linux-vdso*|"") continue ;;
+                esac
+                if [[ -n "${dep}" ]] && [[ -f "${dep}" ]] && [[ ! -f "${dest_dir}/$(basename "${dep}")" ]]; then
+                    cp -L "${dep}" "${dest_dir}/"
+                    echo "  [lib] $(basename "${dep}") (transitive)"
+                fi
+            done
+    done
+    LD_LIBRARY_PATH="${saved_ld}"
+    rm -f "${tmpfile2}"
+
     rm -f "${tmpfile}"
 }
 
@@ -250,6 +273,14 @@ package_standalone() {
     cp "${STANDALONE_BIN}" "${STAGE_DIR}/bin/"
     echo "  dcp_standalone"
 
+    # PluginHost（libexec/ 下，供插件独立进程模式使用）
+    local PLUGIN_HOST="${BIN_DIR}/bin/dcp_PluginHost"
+    if [[ -f "${PLUGIN_HOST}" ]]; then
+        mkdir -p "${STAGE_DIR}/libexec"
+        cp "${PLUGIN_HOST}" "${STAGE_DIR}/libexec/"
+        echo "  dcp_PluginHost (libexec)"
+    fi
+
     # --- Generic Plugin 库 ---
     if [[ -f "${GENERIC_PLUGIN}" ]]; then
         cp "${GENERIC_PLUGIN}" "${STAGE_DIR}/lib/"
@@ -312,6 +343,243 @@ package_standalone() {
             echo "  ${cfg}"
         else
             echo "  警告: 配置文件不存在: ${cfg}"
+        fi
+    done
+    # catalog JSON（PluginHost 侧匹配用，若存在则打包）
+    if [[ -f "${ROOT_DIR}/config/PROPOGATION.json" ]]; then
+        cp "${ROOT_DIR}/config/PROPOGATION.json" "${STAGE_DIR}/conf/"
+        echo "  PROPOGATION.json (catalog)"
+    fi
+
+    # --- 宿主机运行脚本 ---
+    echo "--- 宿主机运行脚本 ---"
+    for util in setup-host-env.sh extract-plugins.sh run-plugin.sh; do
+        local src="${ROOT_DIR}/scripts/${util}"
+        if [[ -f "${src}" ]]; then
+            cp "${src}" "${STAGE_DIR}/bin/"
+            chmod +x "${STAGE_DIR}/bin/${util}"
+            echo "  ${util}"
+        fi
+    done
+
+    # --- 包装脚本（安装后使用，自动处理 CWD + LD_LIBRARY_PATH） ---
+    echo "--- 包装脚本 ---"
+    cat > "${STAGE_DIR}/bin/dcp-standalone" << 'WRAPPER_STANDALONE'
+#!/usr/bin/env bash
+# DCP Standalone 启动包装脚本（异常崩溃自动重启）
+# 环境变量:
+#   DCP_NO_AUTO_RESTART=1     禁用自动重启
+#   DCP_MAX_RESTART=5         最大重启次数（默认 5）
+#   DCP_RESTART_DELAY_S=1      初始重启延迟秒数（指数退避，默认 1s）
+set -euo pipefail
+DCP_HOME="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+cd "${DCP_HOME}"
+export LD_LIBRARY_PATH="${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}"
+"${DCP_HOME}/bin/extract-plugins.sh"
+
+MAX_RESTART="${DCP_MAX_RESTART:-5}"
+BASE_DELAY="${DCP_RESTART_DELAY_S:-1}"
+restart_count=0
+
+while true; do
+    "${DCP_HOME}/bin/dcp_standalone" --config="${DCP_HOME}/conf/dcp.yaml"
+    rc=$?
+    if [[ "${DCP_NO_AUTO_RESTART:-0}" == "1" ]]; then
+        echo "[dcp-standalone] exited with rc=${rc}, auto-restart disabled"; exit ${rc}
+    fi
+    if [[ ${rc} -eq 0 ]] || [[ ${rc} -eq 130 ]] || [[ ${rc} -eq 143 ]]; then
+        echo "[dcp-standalone] exited with rc=${rc}, clean shutdown"; exit ${rc}
+    fi
+    restart_count=$((restart_count + 1))
+    if [[ ${restart_count} -gt ${MAX_RESTART} ]]; then
+        echo "[dcp-standalone] crashed ${restart_count} times, giving up"; exit ${rc}
+    fi
+    delay=$((BASE_DELAY * (2 ** (restart_count - 1))))
+    [[ ${delay} -gt 60 ]] && delay=60
+    echo "[dcp-standalone] crashed (rc=${rc}), restarting in ${delay}s (attempt ${restart_count}/${MAX_RESTART})"
+    sleep ${delay}
+done
+WRAPPER_STANDALONE
+    chmod +x "${STAGE_DIR}/bin/dcp-standalone"
+    echo "  dcp-standalone"
+
+    cat > "${STAGE_DIR}/bin/dcp-plugins" << 'WRAPPER_PLUGINS'
+#!/usr/bin/env bash
+# DCP 批量插件管理脚本
+# 用法: dcp-plugins {start|stop|status|restart}
+set -euo pipefail
+DCP_HOME="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+cd "${DCP_HOME}"
+export LD_LIBRARY_PATH="${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}"
+
+ACTION="${1:-status}"
+BASE_PORT=8721
+PID_DIR="${DCP_HOME}/.plugin_pids"
+LOG_DIR="${DCP_HOME}/logs/plugins"
+PLUGIN_HOST="${DCP_HOME}/libexec/dcp_PluginHost"
+GENERIC_SO="${DCP_HOME}/lib/libdcp_generic_plugin.so"
+
+find_plugins() {
+    for d in "${DCP_HOME}/plugins"/*/; do
+        [[ -d "$d" ]] || continue
+        local name=$(basename "$d")
+        [[ "$name" == "README.md" ]] && continue
+        local lib_path=""
+        if [[ -f "$d/plugin.yaml" ]]; then
+            lib_path=$(grep '^library:' "$d/plugin.yaml" | sed 's/^library:[[:space:]]*//' | tr -d '"')
+            [[ "$lib_path" == ./* ]] && lib_path="$d/$lib_path"
+            [[ "$lib_path" != /* ]] && lib_path="$d/$lib_path"
+        elif [[ -f "$d/model_info.json" ]]; then
+            lib_path="${GENERIC_SO}"
+        else
+            continue
+        fi
+        [[ -f "$lib_path" ]] || continue
+        echo "${name}|${d%/}|${lib_path}"
+    done
+}
+
+do_start() {
+    mkdir -p "${PID_DIR}" "${LOG_DIR}"
+    local port=${BASE_PORT} started=0 skipped=0
+    while IFS='|' read -r name base_dir lib_path; do
+        [[ -z "$name" ]] && continue
+        local pid_file="${PID_DIR}/${name}.pid"
+        if [[ -f "$pid_file" ]]; then
+            local old_pid=$(head -1 "$pid_file")
+            if kill -0 "$old_pid" 2>/dev/null; then
+                echo "  [skip] ${name} (pid=${old_pid})"
+                skipped=$((skipped + 1)); port=$((port + 1)); continue
+            fi
+            rm -f "$pid_file"
+        fi
+        while ss -tlnp 2>/dev/null | grep -q ":${port} "; do port=$((port + 1)); done
+        nohup env LD_LIBRARY_PATH="${base_dir}/lib:${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}" \
+            "${PLUGIN_HOST}" "0.0.0.0:${port}" -1 "${base_dir}" "${lib_path}" \
+            > "${LOG_DIR}/${name}.log" 2>&1 &
+        echo "${!}" > "${pid_file}"; echo "port=${port}" >> "${pid_file}"
+        echo "  [${started}] ${name} port=${port} pid=${!}"
+        started=$((started + 1)); port=$((port + 1))
+        sleep 0.3
+    done < <(find_plugins)
+    echo "Summary: started=${started} skipped=${skipped}"
+}
+
+do_stop() {
+    local stopped=0
+    for pid_file in "${PID_DIR}"/*.pid; do
+        [[ -f "$pid_file" ]] || continue
+        local name=$(basename "$pid_file" .pid)
+        local pid=$(head -1 "$pid_file")
+        if kill -0 "$pid" 2>/dev/null; then
+            echo "  stopping ${name} (pid=${pid})..."
+            kill -TERM "$pid" 2>/dev/null || true
+            sleep 0.5; kill -KILL "$pid" 2>/dev/null || true
+            stopped=$((stopped + 1))
+        fi
+        rm -f "$pid_file"
+    done
+    echo "Stopped: ${stopped}"
+}
+
+do_status() {
+    local running=0 dead=0
+    for pid_file in "${PID_DIR}"/*.pid; do
+        [[ -f "$pid_file" ]] || continue
+        local name=$(basename "$pid_file" .pid)
+        local pid=$(head -1 "$pid_file")
+        local port=$(grep -oP 'port=\K\d+' "$pid_file" 2>/dev/null || echo "?")
+        if kill -0 "$pid" 2>/dev/null; then
+            echo "  ✅ ${name}  pid=${pid}  port=${port}"; running=$((running + 1))
+        else
+            echo "  ❌ ${name}  pid=${pid} (dead)"; dead=$((dead + 1))
+        fi
+    done
+    echo "Running: ${running}  Dead: ${dead}"
+}
+
+do_watch() {
+    # 守护模式：启动所有插件后持续监控，异常退出自动重启
+    echo "=== DCP Plugin Watchdog ==="
+    echo "Press Ctrl+C to stop"
+
+    # 加载插件列表到内存（避免每次扫描文件系统）
+    declare -A PLUGIN_BASE PLUGIN_LIB
+    while IFS='|' read -r name base_dir lib_path; do
+        [[ -z "$name" ]] && continue
+        PLUGIN_BASE["${name}"]="${base_dir}"
+        PLUGIN_LIB["${name}"]="${lib_path}"
+    done < <(find_plugins)
+
+    if [[ ${#PLUGIN_BASE[@]} -eq 0 ]]; then
+        echo "No plugins found, exiting"; exit 0
+    fi
+
+    # 启动所有插件
+    do_start
+
+    # 监控循环
+    trap 'echo "Watchdog stopped"; exit 0' INT TERM
+    while true; do
+        sleep 5
+        for name in "${!PLUGIN_BASE[@]}"; do
+            local pid_file="${PID_DIR}/${name}.pid"
+            if [[ ! -f "$pid_file" ]]; then
+                # PID 文件被误删，重启
+                local port=$(find_free_port)
+                local base_dir="${PLUGIN_BASE[${name}]}"
+                local lib_path="${PLUGIN_LIB[${name}]}"
+                echo "  [watchdog] ${name} PID file missing, restarting on port ${port}"
+                nohup env LD_LIBRARY_PATH="${base_dir}/lib:${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}" \
+                    "${PLUGIN_HOST}" "0.0.0.0:${port}" -1 "${base_dir}" "${lib_path}" \
+                    > "${LOG_DIR}/${name}.log" 2>&1 &
+                echo "${!}" > "${pid_file}"; echo "port=${port}" >> "${pid_file}"
+                continue
+            fi
+            local pid=$(head -1 "$pid_file")
+            if ! kill -0 "$pid" 2>/dev/null; then
+                local port=$(grep -oP 'port=\K\d+' "$pid_file" 2>/dev/null || echo "0")
+                local base_dir="${PLUGIN_BASE[${name}]}"
+                local lib_path="${PLUGIN_LIB[${name}]}"
+                echo "  [watchdog] ${name} (pid=${pid}) died, restarting on port ${port}"
+                nohup env LD_LIBRARY_PATH="${base_dir}/lib:${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}" \
+                    "${PLUGIN_HOST}" "0.0.0.0:${port}" -1 "${base_dir}" "${lib_path}" \
+                    > "${LOG_DIR}/${name}.log" 2>&1 &
+                echo "${!}" > "${pid_file}"; echo "port=${port}" >> "${pid_file}"
+            fi
+        done
+    done
+}
+
+find_free_port() {
+    local p=8721
+    while ss -tlnp 2>/dev/null | grep -q ":${p} "; do p=$((p + 1)); done
+    echo ${p}
+}
+
+case "${ACTION}" in
+    start)   do_start ;;
+    stop)    do_stop ;;
+    status)  do_status ;;
+    restart) do_stop; sleep 1; do_start ;;
+    watch)   do_watch ;;
+    *)       echo "Usage: $0 {start|stop|status|restart|watch}"; exit 1 ;;
+esac
+WRAPPER_PLUGINS
+    chmod +x "${STAGE_DIR}/bin/dcp-plugins"
+    echo "  dcp-plugins"
+
+    # --- plugin_zips 目录（空目录占位，用户放入 ZIP 插件包） ---
+    mkdir -p "${STAGE_DIR}/plugin_zips"
+    echo "  plugin_zips/ (empty)"
+
+    # --- 安装/卸载脚本（包自包含，无需源码仓库） ---
+    for util in install.sh uninstall.sh; do
+        local src="${ROOT_DIR}/scripts/${util}"
+        if [[ -f "${src}" ]]; then
+            cp "${src}" "${STAGE_DIR}/"
+            chmod +x "${STAGE_DIR}/${util}"
+            echo "  ${util}"
         fi
     done
 

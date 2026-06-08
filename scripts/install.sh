@@ -218,6 +218,7 @@ install_from_build_tree() {
     make_dir "${PREFIX}/lib"
     make_dir "${PREFIX}/conf"
     make_dir "${PREFIX}/plugins"
+    make_dir "${PREFIX}/plugin_zips"
 
     # --- 二进制 ---
     info "--- 二进制 ---"
@@ -416,6 +417,7 @@ install_from_tarball() {
     make_dir "${PREFIX}/lib"
     make_dir "${PREFIX}/conf"
     make_dir "${PREFIX}/plugins"
+    make_dir "${PREFIX}/plugin_zips"
 
     # --- 映射安装：bin/ + libexec/ → bin/ + libexec/ ---
     info "--- 二进制 ---"

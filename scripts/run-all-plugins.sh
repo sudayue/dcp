@@ -144,8 +144,9 @@ do_start() {
 
         echo "  [$((started + 1))] Starting ${name} on port ${port} (type=${ptype})..."
 
-        # 后台启动 PluginHost
-        nohup "${PLUGIN_HOST_BIN}" \
+        # 后台启动 PluginHost，每个插件进程的 lib 路径独立隔开
+        nohup env LD_LIBRARY_PATH="${base_dir}/lib:${LD_LIBRARY_PATH:-}" \
+            "${PLUGIN_HOST_BIN}" \
             "0.0.0.0:${port}" \
             -1 \
             "${base_dir}" \
@@ -270,8 +271,48 @@ case "${ACTION}" in
         sleep 1
         do_start
         ;;
+    watch)
+        echo "=== DCP Plugin Watchdog ==="
+        echo "Press Ctrl+C to stop"
+
+        # 加载插件列表
+        declare -A _PLUGIN_BASE _PLUGIN_LIB _PLUGIN_PORT
+        while IFS='|' read -r _name _base_dir _lib_path _ptype; do
+            [[ -z "$_name" ]] && continue
+            _PLUGIN_BASE["$_name"]="$_base_dir"
+            _PLUGIN_LIB["$_name"]="$_lib_path"
+        done < <(find_plugins 2>/dev/null)
+
+        if [[ ${#_PLUGIN_BASE[@]} -eq 0 ]]; then
+            echo "No plugins found, exiting"; exit 0
+        fi
+
+        # 启动所有
+        do_start
+
+        # 监控循环
+        trap 'echo "Watchdog stopped"; exit 0' INT TERM
+        while true; do
+            sleep 5
+            for _name in "${!_PLUGIN_BASE[@]}"; do
+                _w_pid_file="${PID_DIR}/${_name}.pid"
+                if [[ ! -f "$_w_pid_file" ]]; then continue; fi
+                _w_pid=$(head -1 "$_w_pid_file")
+                if ! kill -0 "$_w_pid" 2>/dev/null; then
+                    _w_old_port=$(grep -oP 'port=\K\d+' "$_w_pid_file" 2>/dev/null || echo "8721")
+                    _w_base_dir="${_PLUGIN_BASE[$_name]}"
+                    _w_lib_path="${_PLUGIN_LIB[$_name]}"
+                    echo "  [watchdog] ${_name} (pid=${_w_pid}) died, restarting on port ${_w_old_port}"
+                    nohup env LD_LIBRARY_PATH="${_w_base_dir}/lib:${LD_LIBRARY_PATH:-}" \
+                        "${PLUGIN_HOST_BIN}" "0.0.0.0:${_w_old_port}" -1 "${_w_base_dir}" "${_w_lib_path}" \
+                        > "${LOG_DIR}/${_name}.log" 2>&1 &
+                    echo "${!}" > "$_w_pid_file"; echo "port=${_w_old_port}" >> "$_w_pid_file"
+                fi
+            done
+        done
+        ;;
     *)
-        echo "用法: $0 {start|stop|status|restart} [build_mode]"
+        echo "用法: $0 {start|stop|status|restart|watch} [build_mode]"
         exit 1
         ;;
 esac
