@@ -1,24 +1,72 @@
 #!/bin/bash
-# build_offline_arm64.sh — ARM64 离线环境全源码编译 DCP
+# build_offline.sh — 离线环境全源码编译 DCP（x86_64 / aarch64 自适应）
 #
-# 前置条件（ARM64 Ubuntu 24.04）：
+# 前置条件（Ubuntu 20.04+）：
 #   sudo apt-get install -y build-essential cmake   # 只需 g++/make/cmake
 #
 # 用法：
-#   cd <dcp-project-root>
-#   ./scripts/build_offline_arm64.sh [release|debug] [-j<N>]
+#   ./scripts/build/build_offline.sh [release|debug] [--skip-deps] [-j<N>]
 #
-# 脚本会按顺序从源码编译：
+# 选项：
+#   release|debug   构建类型（默认 release）
+#   --skip-deps     跳过第三方库编译，仅编译 DCP（适用于迭代开发）
+#   -j<N>           并行编译任务数（默认 $(nproc)）
+#
+# 首次执行应完整编译第三方库（7~15 分钟），后续 DCP 代码迭代可用 --skip-deps 秒级编译。
+#
+# 脚本会自动检测当前 CPU 架构并按序从源码编译：
 #   zlib → protobuf(含protoc) → gflags → openssl → leveldb → yaml-cpp → brpc → DCP
-# 全部产物安装在 third_party/build/aarch64/，不污染系统路径。
+# 全部产物安装在 third_party/build/<arch>/，不污染系统路径。
 
 set -euo pipefail
 
-BUILD_TYPE="${1:-release}"
-NPROC="${2:-$(nproc)}"
+BUILD_TYPE="release"
+NPROC="$(nproc)"
+SKIP_DEPS="false"
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        release|debug)
+            BUILD_TYPE="$1"
+            shift
+            ;;
+        --skip-deps)
+            SKIP_DEPS="true"
+            shift
+            ;;
+        -j*)
+            NPROC="${1#-j}"
+            shift
+            ;;
+        *)
+            echo "未知参数: $1"
+            echo "用法: $0 [release|debug] [--skip-deps] [-j<N>]"
+            exit 1
+            ;;
+    esac
+done
+
+# ============================================================
+# 架构检测
+# ============================================================
+ARCH=$(uname -m)
+case "${ARCH}" in
+    x86_64|amd64)
+        DCP_ARCH="x86_64"
+        OPENSSL_TARGET="linux-x86_64"
+        ;;
+    aarch64|arm64)
+        DCP_ARCH="aarch64"
+        OPENSSL_TARGET="linux-aarch64"
+        ;;
+    *)
+        echo "错误：不支持的架构 ${ARCH}，仅支持 x86_64 / aarch64"
+        exit 1
+        ;;
+esac
 
 # 编译器指定：通过 CC / CXX 环境变量指定 gcc/g++ 路径，如：
-#   CC=/usr/bin/gcc-11 CXX=/usr/bin/g++-11 ./scripts/build/build_offline_arm64.sh
+#   CC=/usr/bin/gcc-11 CXX=/usr/bin/g++-11 ./scripts/build/build_offline.sh
 # 未设置时使用系统默认 cc/c++
 : "${CC:=cc}"
 : "${CXX:=c++}"
@@ -26,9 +74,9 @@ export CC CXX
 
 DCP_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC_DIR="${DCP_ROOT}/third_party/src"
-PREFIX="${DCP_ROOT}/third_party/build/aarch64"
-OUTPUT="${DCP_ROOT}/third_party/libs/aarch64"
-TOOLS_DIR="${DCP_ROOT}/third_party/tools/aarch64"
+PREFIX="${DCP_ROOT}/third_party/build/${DCP_ARCH}"
+OUTPUT="${DCP_ROOT}/third_party/libs/${DCP_ARCH}"
+TOOLS_DIR="${DCP_ROOT}/third_party/tools/${DCP_ARCH}"
 
 export PATH="${PREFIX}/bin:${PATH}"
 export PKG_CONFIG_PATH="${PREFIX}/lib/pkgconfig:${PREFIX}/lib64/pkgconfig:${PKG_CONFIG_PATH:-}"
@@ -44,12 +92,23 @@ for cmd in cmake make g++; do
 done
 
 echo "============================================"
-echo "DCP ARM64 离线全源码编译"
+echo "DCP ${DCP_ARCH} 离线全源码编译"
+echo "架构: ${DCP_ARCH}"
 echo "源码目录: ${SRC_DIR}"
 echo "安装前缀: ${PREFIX}"
 echo "构建类型: ${BUILD_TYPE}"
 echo "并行数:   ${NPROC}"
+echo "跳过三方: ${SKIP_DEPS}"
 echo "============================================"
+
+# ============================================================
+# 第三方依赖编译（--skip-deps 时跳过）
+# ============================================================
+if [[ "${SKIP_DEPS}" == "true" ]]; then
+    echo ""
+    echo "========== 跳过第三方库编译 =========="
+    echo "使用已有的 ${PREFIX} 下的预编译库"
+else
 
 # ============================================================
 # 1. zlib 1.3
@@ -121,7 +180,7 @@ echo "========== [4/7] openssl 3.0.13 =========="
 BUILD_DIR="/tmp/dcp-openssl-build"
 rm -rf "${BUILD_DIR}" && mkdir -p "${BUILD_DIR}" && cd "${BUILD_DIR}"
 tar xzf "${SRC_DIR}/openssl-3.0.13.tar.gz" --strip-components=1
-./Configure linux-aarch64 \
+./Configure ${OPENSSL_TARGET} \
     --prefix="${PREFIX}" \
     --release \
     --openssldir="${PREFIX}/ssl" \
@@ -198,7 +257,7 @@ cmake --install build
 rm -rf "${BUILD_DIR}"
 
 # ============================================================
-# 填充 third_party/libs/aarch64/
+# 填充 third_party/libs/${DCP_ARCH}/
 # ============================================================
 echo ""
 echo "========== 填充 third_party 库目录 =========="
@@ -259,6 +318,8 @@ fi
 cp -vL "${PREFIX}/bin/protoc" "${TOOLS_DIR}/protoc"
 chmod +x "${TOOLS_DIR}/protoc"
 
+
+fi  # ---- 第三方依赖编译结束 ----
 # ============================================================
 # 编译 DCP
 # ============================================================
