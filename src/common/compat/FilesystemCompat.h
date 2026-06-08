@@ -47,12 +47,17 @@ public:
     /*implicit*/ path(std::string s) : m_path(std::move(s)) {}
 
     /// 路径拼接：a / "b"  → a/b
+    /// 若 rhs 为绝对路径（以 '/' 开头），则替换 lhs（符合 std::filesystem 语义）
     path operator/(const char* rhs) const {
+        if (rhs && rhs[0] == '/') return path(rhs);
         if (m_path.empty()) return path(rhs);
         if (m_path.back() == '/') return path(m_path + rhs);
         return path(m_path + "/" + rhs);
     }
-    path operator/(const path& rhs) const { return *this / rhs.m_path.c_str(); }
+    path operator/(const path& rhs) const {
+        if (!rhs.m_path.empty() && rhs.m_path[0] == '/') return rhs;
+        return *this / rhs.m_path.c_str();
+    }
 
     /// 返回内部路径字符串
     const std::string& string() const noexcept { return m_path; }
