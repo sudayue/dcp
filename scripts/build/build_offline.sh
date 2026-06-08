@@ -273,43 +273,46 @@ copy_lib() {
     for name in "$@"; do ln -sf "${bn}" "${name}"; done
     cd "${cwd}"
 }
-
-# 查找已安装 .so 的实际文件名（版本后缀因编译环境而异，不用硬编码）
+# 查找已安装 .so 的实际文件名
+# 自动搜索 lib64 和 lib：openSUSE 等装到 lib64/，Debian/Ubuntu 装到 lib/
+# 每个库独立搜索两个目录，两个都找不到才报错。
 find_installed_so() {
-    local dir="$1" pattern="$2"
-    local found=$(find "${dir}" -maxdepth 1 -name "${pattern}" -type f -print -quit 2>/dev/null)
-    if [[ -z "${found}" ]]; then
-        echo "错误: 找不到 ${dir}/${pattern}" >&2
-        ls "${dir}/" 2>/dev/null
-        exit 1
-    fi
-    echo "${found}"
-}
+	    local pattern="$1"
+	    local found=""
+	    for try_dir in "${PREFIX}/lib64" "${PREFIX}/lib"; do
+	        found=$(find "${try_dir}" -maxdepth 1 -name "${pattern}" -type f -print -quit 2>/dev/null)
+	        if [[ -n "${found}" ]]; then
+	            echo "${found}"
+	            return 0
+	        fi
+	    done
+	    echo "错误: 在 ${PREFIX}/lib64/ 和 ${PREFIX}/lib/ 中均未找到 ${pattern}" >&2
+	    ls "${PREFIX}/lib64/" "${PREFIX}/lib/" 2>/dev/null
+	    exit 1
+	}
 
 # zlib
-copy_lib "$(find_installed_so "${PREFIX}/lib" "libz.so.*")" "${OUTPUT}/zlib" libz.so libz.so.1
+copy_lib "$(find_installed_so "libz.so.*")" "${OUTPUT}/zlib" libz.so libz.so.1
 
 # protobuf（真实文件名可能是 libprotobuf.so.3.21.12.0 / libprotobuf.so.32 等）
-copy_lib "$(find_installed_so "${PREFIX}/lib" "libprotobuf.so.*")" "${OUTPUT}/protobuf" libprotobuf.so libprotobuf.so.32
+copy_lib "$(find_installed_so "libprotobuf.so.*")" "${OUTPUT}/protobuf" libprotobuf.so libprotobuf.so.32
 
 # gflags
-copy_lib "$(find_installed_so "${PREFIX}/lib" "libgflags.so.*")" "${OUTPUT}/gflag" libgflags.so libgflags.so.2.2
+copy_lib "$(find_installed_so "libgflags.so.*")" "${OUTPUT}/gflag" libgflags.so libgflags.so.2.2
 
-# openssl（openSUSE 等可能装到 lib64/ 或 lib/）
-openssl_libdir="${PREFIX}/lib64"
-[[ -d "${openssl_libdir}" ]] || openssl_libdir="${PREFIX}/lib"
-copy_lib "$(find_installed_so "${openssl_libdir}" "libssl.so*")"   "${OUTPUT}/openssl" libssl.so
-copy_lib "$(find_installed_so "${openssl_libdir}" "libcrypto.so*")" "${OUTPUT}/openssl" libcrypto.so
+# openssl
+copy_lib "$(find_installed_so "libssl.so*")"   "${OUTPUT}/openssl" libssl.so
+copy_lib "$(find_installed_so "libcrypto.so*")" "${OUTPUT}/openssl" libcrypto.so
 
 # leveldb
-copy_lib "$(find_installed_so "${PREFIX}/lib" "libleveldb.so.*")" "${OUTPUT}/leveldb" libleveldb.so libleveldb.so.1
+copy_lib "$(find_installed_so "libleveldb.so.*")" "${OUTPUT}/leveldb" libleveldb.so libleveldb.so.1
 
 # yaml-cpp
-copy_lib "$(find_installed_so "${PREFIX}/lib" "libyaml-cpp.so.*")" "${OUTPUT}/yaml-cpp" libyaml-cpp.so libyaml-cpp.so.0.8
+copy_lib "$(find_installed_so "libyaml-cpp.so.*")" "${OUTPUT}/yaml-cpp" libyaml-cpp.so libyaml-cpp.so.0.8
 
 # brpc
 mkdir -p "${OUTPUT}/brpc"
-cp -vL "$(find_installed_so "${PREFIX}/lib" "libbrpc.so*")" "${OUTPUT}/brpc/libbrpc.so"
+cp -vL "$(find_installed_so "libbrpc.so*")" "${OUTPUT}/brpc/libbrpc.so"
 if [[ -f "${PREFIX}/lib/libbrpc.a" ]]; then
     cp -vL "${PREFIX}/lib/libbrpc.a" "${OUTPUT}/brpc/"
 fi
