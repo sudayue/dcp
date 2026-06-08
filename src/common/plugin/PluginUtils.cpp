@@ -258,7 +258,7 @@ std::vector<std::string> ExtractPluginZipsFromDirectory(std::vector<std::string>
                 errors->push_back("directory_iterator failed: " + ec.message());
             break;
         }
-        // C++11 TS: directory_entry 无 is_regular_file() 成员函数，使用自由函数
+        // directory_entry 使用自由函数 is_regular_file 检查（POSIX 实现）
         if (!fs::is_regular_file(entry.path(), ec))
             continue;
         if (ec) {
@@ -366,7 +366,7 @@ bool ScanPluginZipsMetadata(std::vector<PluginZipMeta>* results)
     for (const auto& entry : fs::directory_iterator(kPluginZipDir, ec)) {
         if (ec) break;
 
-        if (!fs::is_regular_file(entry.path(), ec)) continue;  // C++11 TS: 使用自由函数版本
+        if (!fs::is_regular_file(entry.path(), ec)) continue;
         if (ec) { ec.clear(); continue; }
         ec.clear();
 

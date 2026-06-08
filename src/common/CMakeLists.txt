@@ -73,12 +73,6 @@ target_link_libraries(dcp_common
         ${CMAKE_DL_LIBS}
 )
 
-# C++11 兼容：GCC 的 <experimental/filesystem> 需要链接 libstdc++fs
-# Clang 使用 libc++ 则不需要（libc++ 自带 <experimental/filesystem>）
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    target_link_libraries(dcp_common PUBLIC stdc++fs)
-endif()
-
 # 通用插件 wrapper .so — 编译一次，所有运行时加载的插件共用
 # 包含 DylibLoader.cpp 使其自举：GenericDylibPlugin::Initialize() 内调用 SafeDlopen
 # 无需宿主进程导出符号

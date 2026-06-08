@@ -192,7 +192,7 @@ bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manife
         return false;
     }
 
-    // weakly_canonical 不在 C++11 experimental::filesystem 中, 用 canonical + absolute 兜底
+    // 用 canonical + absolute 兜底（兼容路径可能不存在的场景，此时 canonical 会失败）
     {
         std::error_code ec;
         parsed.pluginBaseDir = fs::canonical(dir, ec).string();
@@ -252,7 +252,7 @@ std::vector<PluginManifest> DiscoverPluginManifests(const std::string& pluginRoo
                 break;
             }
             const auto& entry = *it;
-            bool isDir = fs::is_directory(entry.path(), ec);  // C++11 TS: 使用自由函数版本
+            bool isDir = fs::is_directory(entry.path(), ec);
             if (ec) {
                 ec.clear();  // 重置后继续处理下一个 entry
                 continue;
@@ -361,7 +361,7 @@ bool BuildManifestFromModelJson(const std::string& modelInfoDir,
         return false;
     }
 
-    // weakly_canonical 不在 C++11 experimental::filesystem 中, 用 canonical + absolute 兜底
+    // 用 canonical + absolute 兜底（兼容路径可能不存在的场景，此时 canonical 会失败）
     {
         std::error_code ec;
         manifest->pluginBaseDir = fs::canonical(dir, ec).string();
