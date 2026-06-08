@@ -98,6 +98,12 @@ cmake .. -G "Unix Makefiles" \
     -DINSTALL_HEADERS=ON
 cmake --build . -j"${NPROC}"
 cmake --install .
+# 兼容性：brpc 使用 #include <gflags/xxx.h>（复数），修正目录名
+if [[ -d "${PREFIX}/include/gflags" && ! -d "${PREFIX}/include/gflag" ]]; then
+    ln -sf gflags "${PREFIX}/include/gflag"
+elif [[ -d "${PREFIX}/include/gflag" && ! -d "${PREFIX}/include/gflags" ]]; then
+    ln -sf gflag "${PREFIX}/include/gflags"
+fi
 rm -rf "${BUILD_DIR}"
 
 # ============================================================
