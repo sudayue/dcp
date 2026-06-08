@@ -258,7 +258,7 @@ cmake -S "${DCP_ROOT}" -B "${DCP_BUILD_DIR}" -G "Unix Makefiles" \
     -DCMAKE_BUILD_TYPE="${BUILD_TYPE^}" \
     -DCMAKE_PREFIX_PATH="${PREFIX}" \
     -DDCP_USE_THIRD_PARTY=ON \
-    -DBUILD_TESTING=ON
+    -DBUILD_TESTING=OFF
 cmake --build "${DCP_BUILD_DIR}" -j"${NPROC}"
 
 echo ""
