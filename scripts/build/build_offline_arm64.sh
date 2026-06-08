@@ -250,6 +250,8 @@ DCP_BUILD_DIR="${DCP_ROOT}/build/${BUILD_TYPE}"
 rm -rf "${DCP_BUILD_DIR}"
 cmake -S "${DCP_ROOT}" -B "${DCP_BUILD_DIR}" -G "Unix Makefiles" \
     -DCMAKE_BUILD_TYPE="${BUILD_TYPE^}" \
+    -DCMAKE_PREFIX_PATH="${PREFIX}" \
+    -DDCP_USE_THIRD_PARTY=ON \
     -DBUILD_TESTING=ON
 cmake --build "${DCP_BUILD_DIR}" -j"${NPROC}"
 
