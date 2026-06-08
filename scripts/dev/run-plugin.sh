@@ -94,8 +94,18 @@ echo ""
 # ------------------------------------------------------------------
 LIB_PATH=""
 
-if [[ -f "${PLUGIN_BASE_DIR}/plugin.yaml" ]]; then
-    # 模式 A：从 plugin.yaml 读取 library 字段
+if [[ -f "${PLUGIN_BASE_DIR}/model_info.json" ]]; then
+    # ZIP 插件：PluginHost 使用 generic wrapper，算法 .so 由 plugin.yaml 的 library 字段指定
+    GENERIC_SO="${BUILD_DIR}/lib/libdcp_generic_plugin.so"
+    if [[ ! -f "${GENERIC_SO}" ]]; then
+        echo "[run-plugin] ERROR: libdcp_generic_plugin.so not found at ${GENERIC_SO}"
+        exit 1
+    fi
+    LIB_PATH="${GENERIC_SO}"
+    echo "  library: ${LIB_PATH} (generic wrapper for ZIP plugin)"
+
+elif [[ -f "${PLUGIN_BASE_DIR}/plugin.yaml" ]]; then
+    # 源构建插件：library 字段指向自己的 .so（导出 DCPCreatePlugin）
     LIB_PATH=$(grep '^library:' "${PLUGIN_BASE_DIR}/plugin.yaml" | sed 's/^library:[[:space:]]*//' | tr -d '"')
     if [[ -z "${LIB_PATH}" ]]; then
         echo "[run-plugin] ERROR: library field not found in plugin.yaml"
@@ -105,20 +115,9 @@ if [[ -f "${PLUGIN_BASE_DIR}/plugin.yaml" ]]; then
     if [[ "${LIB_PATH}" == ./* || "${LIB_PATH}" == ../* ]]; then
         LIB_PATH="${PLUGIN_BASE_DIR}/${LIB_PATH}"
     elif [[ "${LIB_PATH}" != /* ]]; then
-        # 非绝对路径也基于插件目录解析
         LIB_PATH="${PLUGIN_BASE_DIR}/${LIB_PATH}"
     fi
     echo "  library: ${LIB_PATH} (from plugin.yaml)"
-
-elif [[ -f "${PLUGIN_BASE_DIR}/model_info.json" ]]; then
-    # 模式 B：仅有 model_info.json，使用通用 wrapper
-    GENERIC_SO="${BUILD_DIR}/lib/libdcp_generic_plugin.so"
-    if [[ ! -f "${GENERIC_SO}" ]]; then
-        echo "[run-plugin] ERROR: libdcp_generic_plugin.so not found at ${GENERIC_SO}"
-        exit 1
-    fi
-    LIB_PATH="${GENERIC_SO}"
-    echo "  library: ${LIB_PATH} (generic wrapper, from model_info.json)"
 else
     echo "[run-plugin] ERROR: Neither plugin.yaml nor model_info.json found in ${PLUGIN_BASE_DIR}"
     exit 1
@@ -145,7 +144,7 @@ fi
 TP_LIBDIR="${ROOT_DIR}/third_party/libs/${TP_ARCH}"
 
 # 插件自身的 lib 目录优先
-export LD_LIBRARY_PATH="${PLUGIN_BASE_DIR}/lib:${BUILD_DIR}/lib:${TP_LIBDIR}/leveldb:${TP_LIBDIR}/gflag:${TP_LIBDIR}/openssl:${TP_LIBDIR}/brpc:${TP_LIBDIR}/protobuf:${TP_LIBDIR}/yaml-cpp:${LD_LIBRARY_PATH:-}"
+export LD_LIBRARY_PATH="${BUILD_DIR}/lib:${TP_LIBDIR}/leveldb:${TP_LIBDIR}/gflag:${TP_LIBDIR}/openssl:${TP_LIBDIR}/brpc:${TP_LIBDIR}/protobuf:${TP_LIBDIR}/yaml-cpp:${LD_LIBRARY_PATH:-}:${PLUGIN_BASE_DIR}/lib"
 
 # ------------------------------------------------------------------
 # 4. 切换到项目根目录

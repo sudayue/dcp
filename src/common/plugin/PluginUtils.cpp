@@ -161,9 +161,6 @@ PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath)
 
     // 解析绝对路径（安装结构固定，常量定义见 PluginConstants.h）
     std::error_code ec;
-    std::string resolvedGenericSo = fs::exists(kGenericPluginSoPath, ec)
-                                        ? fs::canonical(kGenericPluginSoPath, ec).string()
-                                        : kGenericPluginSoPath;
     std::string resolvedPluginDir = fs::exists(kPluginDir, ec)
                                         ? fs::canonical(kPluginDir, ec).string()
                                         : fs::absolute(kPluginDir).string();
@@ -225,7 +222,10 @@ PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath)
     std::string pluginBaseDir = jsonPath.substr(0, jsonPath.rfind('/'));
 
     // 6. 生成 plugin.yaml
-    if (!WritePluginYaml(pluginBaseDir, manifest, resolvedGenericSo)) {
+    // library 字段写入算法 .so 文件名（来自 model_info.json 的 dynamic_link_lib_name），
+// GenericDylibPlugin::Initialize() 使用此字段拼接 pluginBaseDir/lib/<library> 加载算法库。
+// generic wrapper .so 路径由脚本在 model_info.json 存在时固定使用。
+if (!WritePluginYaml(pluginBaseDir, manifest, manifest.library)) {
         result.error = "failed to write plugin.yaml";
         return result;
     }

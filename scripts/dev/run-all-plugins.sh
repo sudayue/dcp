@@ -49,9 +49,20 @@ find_plugins() {
         local lib_path=""
         local ptype=""
 
-        if [[ -f "$d/plugin.yaml" ]]; then
+        if [[ -f "$d/model_info.json" ]]; then
+            # ZIP 插件：PluginHost 使用 generic wrapper，
+            # 算法 .so 由 GenericDylibPlugin 按 plugin.yaml 的 library 字段加载
             ptype="yaml"
-            # 读取 library 字段
+            local generic_so="${BUILD_DIR}/lib/libdcp_generic_plugin.so"
+            if [[ -f "$generic_so" ]]; then
+                lib_path="$generic_so"
+            else
+                echo "  [skip] $name: libdcp_generic_plugin.so not found at $generic_so" >&2
+                continue
+            fi
+        elif [[ -f "$d/plugin.yaml" ]]; then
+            ptype="yaml"
+            # 源构建插件：library 字段指向自己的 .so（导出 DCPCreatePlugin）
             lib_path=$(grep '^library:' "$d/plugin.yaml" | sed 's/^library:[[:space:]]*//' | tr -d '"')
             if [[ -z "$lib_path" ]]; then
                 echo "  [skip] $name: plugin.yaml has no library field" >&2
@@ -62,16 +73,6 @@ find_plugins() {
                 lib_path="$d/$lib_path"
             elif [[ "$lib_path" != /* ]]; then
                 lib_path="$d/$lib_path"
-            fi
-        elif [[ -f "$d/model_info.json" ]]; then
-            ptype="json"
-            # 使用通用 wrapper（GenericDylibPlugin 会从 model_info.json 读 dynamic_link_lib_name）
-            local generic_so="${BUILD_DIR}/lib/libdcp_generic_plugin.so"
-            if [[ -f "$generic_so" ]]; then
-                lib_path="$generic_so"
-            else
-                echo "  [skip] $name: model_info.json exists but libdcp_generic_plugin.so not found" >&2
-                continue
             fi
         else
             echo "  [skip] $name: no plugin.yaml or model_info.json" >&2
@@ -154,7 +155,7 @@ do_start() {
         echo "  [$((started + 1))] Starting ${name} on port ${port} (type=${ptype})..."
 
         # 后台启动 PluginHost，每个插件进程的 lib 路径独立隔开
-        nohup env LD_LIBRARY_PATH="${base_dir}/lib:${LD_LIBRARY_PATH:-}" \
+        nohup env LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:${base_dir}/lib" \
             "${PLUGIN_HOST_BIN}" \
             "0.0.0.0:${port}" \
             -1 \
