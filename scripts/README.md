@@ -17,6 +17,89 @@
 | `uninstall.sh` | 根据安装清单卸载 | `./scripts/uninstall.sh --prefix /opt/dcp` |
 | `check_consistency.sh` | 检查仓库文件一致性（Apache 发布用） | `./scripts/check_consistency.sh` |
 | `populate_aarch64_deps.sh` | 从 Docker 镜像提取 ARM64 依赖库到 `third_party/` | `./scripts/populate_aarch64_deps.sh` |
+| `setup-host-env.sh` | 宿主机运行环境准备（符号链接 + LD_LIBRARY_PATH） | `./scripts/setup-host-env.sh [debug\|release]` |
+| `extract-plugins.sh` | 预解压 plugin_zips/*.zip 到 plugins/（纯 shell） | `./scripts/extract-plugins.sh [--dry-run]` |
+| `run-standalone.sh` | 一键启动 Standalone（自动预解压 + 环境准备） | `./scripts/run-standalone.sh [debug\|release]` |
+| `run-plugin.sh` | 启动单个 PluginHost 进程 | `./scripts/run-plugin.sh <plugin_name> <port> [build_mode]` |
+| `run-all-plugins.sh` | 批量启动/停止/查看所有插件 | `./scripts/run-all-plugins.sh {start\|stop\|status\|restart} [build_mode]` |
+
+---
+
+## 宿主机运行脚本（无需 Docker）
+
+以下 5 个脚本支持在宿主机上直接运行 DCP，无需 Docker 容器。设计原则：
+
+- **ZIP 插件格式**：插件以 `plugin_zips/*.zip` 形式交付，内含 `model_info.json` + `lib/*.so`
+- **插件不自带 plugin.yaml**：框架启动时从 `model_info.json` 自动生成
+- **插件源码编译由插件方负责**：框架只处理 ZIP 格式的预编译插件
+
+```bash
+# 快速开始
+./bin/build.sh debug                      # 1. 编译
+./scripts/run-standalone.sh debug         # 2. 启动 Standalone（含自动预解压）
+./scripts/run-all-plugins.sh start debug  # 3. 批量启动所有插件
+```
+
+### setup-host-env.sh
+
+在项目根目录创建符号链接，指向 build 产物，并输出 `LD_LIBRARY_PATH` 设置。
+
+```bash
+./scripts/setup-host-env.sh debug        # 创建链接 + 输出环境变量
+source scripts/setup-host-env.sh debug    # 同时设置环境变量到当前 shell
+```
+
+创建的链接：
+- `libexec/dcp_PluginHost` → `build/<mode>/bin/dcp_PluginHost`
+- `lib/libdcp_generic_plugin.so` → `build/<mode>/lib/libdcp_generic_plugin.so`
+- `plugins/<name>/lib/*.so` → `build/<mode>/plugins/<name>/lib/*.so`（仅当源码目录缺少编译产物时）
+
+### extract-plugins.sh
+
+在启动前将 `plugin_zips/*.zip` 预解压到 `plugins/`。框架启动时检测到已解压则跳过（毫秒级），避免启动过程中阻塞在 unzip 大文件。
+
+```bash
+./scripts/extract-plugins.sh              # 解压所有 ZIP
+./scripts/extract-plugins.sh --dry-run    # 仅列出将要处理的 ZIP
+```
+
+- 幂等：已解压的 ZIP 自动跳过
+- 纯 shell 实现，仅依赖 unzip
+- 解压目标目录名从 `model_info.json` 的 `name` 字段推导（CamelCase → snake_case）
+- 不生成 plugin.yaml（框架 C++ 端兜底）
+
+### run-standalone.sh
+
+一键启动 Standalone 进程。自动完成：预解压 ZIP → 环境准备 → LD_LIBRARY_PATH 设置 → 启动服务。
+
+```bash
+./scripts/run-standalone.sh               # debug 模式，默认端口 8710
+./scripts/run-standalone.sh release      # release 模式
+```
+
+### run-plugin.sh
+
+启动单个插件的 PluginHost 进程，自动读取 `plugin.yaml`（若存在）或 `model_info.json` 确定 library 路径。启动后自动向 Standalone 发送 `RegisterModel` RPC 完成自注册。
+
+```bash
+./scripts/run-plugin.sh demo_model 8721        # debug 模式
+./scripts/run-plugin.sh demo_model 8721 release # release 模式
+```
+
+### run-all-plugins.sh
+
+扫描 `plugins/` 下所有有效插件目录，批量启动 PluginHost。端口从 8721 递增分配，自动跳过端口冲突和已运行的进程。
+
+```bash
+./scripts/run-all-plugins.sh start        # 启动所有插件
+./scripts/run-all-plugins.sh stop         # 停止所有插件
+./scripts/run-all-plugins.sh status       # 查看运行状态
+./scripts/run-all-plugins.sh restart      # 重启所有插件
+```
+
+- PID 文件和日志分别存放在 `.plugin_pids/` 和 `logs/plugins/`
+- 幂等：已运行的插件自动跳过
+- 自动跳过无效插件（无 library、无 .so）
 
 ---
 

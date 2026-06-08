@@ -62,3 +62,11 @@ docker-compose.yml
 
 # 插件 ZIP 包（用户自行放入，不提交）
 plugin_zips/
+
+# 宿主机运行产物（setup-host-env.sh 创建的符号链接 + 运行日志）
+/libexec/
+/lib/libdcp_generic_plugin.so
+/plugins/demo_model/lib/
+/logs/
+/.plugin_pids/
+/dcp_debug/

@@ -1,0 +1,277 @@
+#!/usr/bin/env bash
+# =============================================================================
+# DCP 批量插件启动/停止脚本
+# =============================================================================
+# 扫描 ./plugins/ 目录下所有可用插件，为每个插件启动独立的 dcp_PluginHost 进程。
+# 端口从 BASE_PORT（默认 8721）开始递增分配。
+#
+# 用法：
+#   ./scripts/run-all-plugins.sh [start|stop|status] [build_mode]
+#
+# 示例：
+#   ./scripts/run-all-plugins.sh start              # 启动所有插件（debug 模式）
+#   ./scripts/run-all-plugins.sh start release      # release 模式
+#   ./scripts/run-all-plugins.sh stop               # 停止所有插件
+#   ./scripts/run-all-plugins.sh status             # 查看所有插件状态
+# =============================================================================
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+ACTION="${1:-start}"
+MODE="${2:-debug}"
+
+BUILD_DIR="${ROOT_DIR}/build/${MODE}"
+PLUGIN_HOST_BIN="${BUILD_DIR}/bin/dcp_PluginHost"
+PLUGINS_DIR="${ROOT_DIR}/plugins"
+PID_DIR="${ROOT_DIR}/.plugin_pids"
+LOG_DIR="${ROOT_DIR}/logs/plugins"
+
+BASE_PORT=8721
+
+# ------------------------------------------------------------------
+# 工具函数
+# ------------------------------------------------------------------
+find_plugins() {
+    # 扫描 plugins/ 下所有有效插件目录，输出 "name|base_dir|lib_path|type"
+    # type: yaml (有 plugin.yaml), json (仅有 model_info.json)
+    if [[ ! -d "${PLUGINS_DIR}" ]]; then
+        return
+    fi
+
+    for d in "${PLUGINS_DIR}"/*/; do
+        [[ -d "$d" ]] || continue
+        local name=$(basename "$d")
+        [[ "$name" == "README.md" ]] && continue
+
+        local lib_path=""
+        local ptype=""
+
+        if [[ -f "$d/plugin.yaml" ]]; then
+            ptype="yaml"
+            # 读取 library 字段
+            lib_path=$(grep '^library:' "$d/plugin.yaml" | sed 's/^library:[[:space:]]*//' | tr -d '"')
+            if [[ -z "$lib_path" ]]; then
+                echo "  [skip] $name: plugin.yaml has no library field" >&2
+                continue
+            fi
+            # 解析相对路径
+            if [[ "$lib_path" == ./* || "$lib_path" == ../* ]]; then
+                lib_path="$d/$lib_path"
+            elif [[ "$lib_path" != /* ]]; then
+                lib_path="$d/$lib_path"
+            fi
+        elif [[ -f "$d/model_info.json" ]]; then
+            ptype="json"
+            # 使用通用 wrapper（GenericDylibPlugin 会从 model_info.json 读 dynamic_link_lib_name）
+            local generic_so="${BUILD_DIR}/lib/libdcp_generic_plugin.so"
+            if [[ -f "$generic_so" ]]; then
+                lib_path="$generic_so"
+            else
+                echo "  [skip] $name: model_info.json exists but libdcp_generic_plugin.so not found" >&2
+                continue
+            fi
+        else
+            echo "  [skip] $name: no plugin.yaml or model_info.json" >&2
+            continue
+        fi
+
+        if [[ ! -f "$lib_path" ]]; then
+            echo "  [warn] $name: library not found at $lib_path, skipping" >&2
+            continue
+        fi
+
+        echo "${name}|${d}|${lib_path}|${ptype}"
+    done
+}
+
+# ------------------------------------------------------------------
+# 启动所有插件
+# ------------------------------------------------------------------
+do_start() {
+    if [[ ! -f "${PLUGIN_HOST_BIN}" ]]; then
+        echo "ERROR: dcp_PluginHost not found at ${PLUGIN_HOST_BIN}"
+        echo "  Run ./bin/build.sh ${MODE} first"
+        exit 1
+    fi
+
+    # 环境准备
+    "${SCRIPT_DIR}/setup-host-env.sh" "${MODE}" > /dev/null
+
+    # 预解压 ZIP 插件（确保 plugins/ 目录下有已解压的插件）
+    "${SCRIPT_DIR}/extract-plugins.sh"
+
+    # LD_LIBRARY_PATH
+    TP_ARCH="${DCP_TARGET_ARCH:-x86_64}"
+    TP_LIBDIR="${ROOT_DIR}/third_party/libs/${TP_ARCH}"
+    export LD_LIBRARY_PATH="${BUILD_DIR}/lib:${TP_LIBDIR}/leveldb:${TP_LIBDIR}/gflag:${TP_LIBDIR}/openssl:${TP_LIBDIR}/brpc:${TP_LIBDIR}/protobuf:${TP_LIBDIR}/yaml-cpp:${LD_LIBRARY_PATH:-}"
+
+    cd "${ROOT_DIR}"
+    mkdir -p "${PID_DIR}" "${LOG_DIR}"
+
+    echo "=== DCP Batch Plugin Launcher (mode=${MODE}) ==="
+    echo ""
+
+    local port=${BASE_PORT}
+    local started=0
+    local skipped=0
+
+    while IFS='|' read -r name base_dir lib_path ptype; do
+        [[ -z "$name" ]] && continue
+
+        # 检查是否已在运行
+        local pid_file="${PID_DIR}/${name}.pid"
+        if [[ -f "$pid_file" ]]; then
+            local old_pid=$(head -1 "$pid_file")
+            if kill -0 "$old_pid" 2>/dev/null; then
+                echo "  [skip] $name (pid=$old_pid already running on port $(grep -oP 'port=\K\d+' "$pid_file" 2>/dev/null || echo '?'))"
+                skipped=$((skipped + 1))
+                port=$((port + 1))
+                continue
+            else
+                rm -f "$pid_file"
+            fi
+        fi
+
+        # 确保端口不冲突
+        while ss -tlnp 2>/dev/null | grep -q ":${port} " || netstat -tlnp 2>/dev/null | grep -q ":${port} "; do
+            port=$((port + 1))
+        done
+
+        local log_file="${LOG_DIR}/${name}.log"
+
+        echo "  [$((started + 1))] Starting ${name} on port ${port} (type=${ptype})..."
+
+        # 后台启动 PluginHost
+        nohup "${PLUGIN_HOST_BIN}" \
+            "0.0.0.0:${port}" \
+            -1 \
+            "${base_dir}" \
+            "${lib_path}" \
+            > "${log_file}" 2>&1 &
+
+        local pid=$!
+        echo "${pid}" > "${pid_file}"
+        # 记录端口信息
+        echo "port=${port}" >> "${pid_file}"
+
+        echo "       pid=${pid} log=${log_file}"
+        started=$((started + 1))
+        port=$((port + 1))
+
+        # 短暂间隔，避免并发启动冲击
+        sleep 0.3
+    done < <(find_plugins)
+
+    echo ""
+    echo "=== Summary: started=${started} skipped=${skipped} ==="
+    echo "  PID files: ${PID_DIR}/"
+    echo "  Logs:      ${LOG_DIR}/"
+    echo "  Stop all:  $0 stop"
+    echo ""
+}
+
+# ------------------------------------------------------------------
+# 停止所有插件
+# ------------------------------------------------------------------
+do_stop() {
+    echo "=== Stopping all plugins ==="
+
+    if [[ ! -d "${PID_DIR}" ]]; then
+        echo "  No PID directory found (${PID_DIR}), nothing to stop"
+        return
+    fi
+
+    local stopped=0
+    for pid_file in "${PID_DIR}"/*.pid; do
+        [[ -f "$pid_file" ]] || continue
+        local name=$(basename "$pid_file" .pid)
+        local pid=$(head -1 "$pid_file")
+
+        if kill -0 "$pid" 2>/dev/null; then
+            echo "  Stopping ${name} (pid=${pid})..."
+            kill -TERM "$pid" 2>/dev/null || true
+            # 等待进程退出
+            for i in $(seq 1 20); do
+                kill -0 "$pid" 2>/dev/null || break
+                sleep 0.1
+            done
+            # 强制杀死
+            kill -KILL "$pid" 2>/dev/null || true
+            stopped=$((stopped + 1))
+        else
+            echo "  [skip] ${name} (pid=${pid} not running)"
+        fi
+        rm -f "$pid_file"
+    done
+
+    echo "  Stopped: ${stopped} plugin(s)"
+}
+
+# ------------------------------------------------------------------
+# 查看状态
+# ------------------------------------------------------------------
+do_status() {
+    echo "=== Plugin Status ==="
+
+    if [[ ! -d "${PID_DIR}" ]]; then
+        echo "  No plugins managed by this script (PID dir not found)"
+        return
+    fi
+
+    local running=0
+    local dead=0
+    for pid_file in "${PID_DIR}"/*.pid; do
+        [[ -f "$pid_file" ]] || continue
+        local name=$(basename "$pid_file" .pid)
+        local pid=$(head -1 "$pid_file")
+        local port=$(grep -oP 'port=\K\d+' "$pid_file" 2>/dev/null || echo "?")
+
+        if kill -0 "$pid" 2>/dev/null; then
+            echo "  ✅ ${name}  pid=${pid}  port=${port}"
+            running=$((running + 1))
+        else
+            echo "  ❌ ${name}  pid=${pid} (dead)  port=${port}"
+            dead=$((dead + 1))
+        fi
+    done
+
+    echo ""
+    echo "  Running: ${running}  Dead: ${dead}"
+
+    # 也列出不在管理中的 dcp_PluginHost 进程
+    local orphans=$(pgrep -f "dcp_PluginHost" 2>/dev/null || true)
+    if [[ -n "$orphans" ]]; then
+        echo ""
+        echo "  All dcp_PluginHost processes:"
+        ps -p $orphans -o pid,args --no-headers 2>/dev/null | while read line; do
+            echo "    $line"
+        done
+    fi
+}
+
+# ------------------------------------------------------------------
+# 主入口
+# ------------------------------------------------------------------
+case "${ACTION}" in
+    start)
+        do_start
+        ;;
+    stop)
+        do_stop
+        ;;
+    status)
+        do_status
+        ;;
+    restart)
+        do_stop
+        sleep 1
+        do_start
+        ;;
+    *)
+        echo "用法: $0 {start|stop|status|restart} [build_mode]"
+        exit 1
+        ;;
+esac

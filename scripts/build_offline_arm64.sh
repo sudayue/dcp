@@ -165,13 +165,7 @@ echo "========== [7/7] brpc 1.16.0 =========="
 BUILD_DIR="/tmp/dcp-brpc-build"
 rm -rf "${BUILD_DIR}" && mkdir -p "${BUILD_DIR}" && cd "${BUILD_DIR}"
 
-# 优先用 docker/ 目录的本地 tarball，否则用 src/
-if [ -f "${DCP_ROOT}/docker/brpc-1.16.0.tar.gz" ]; then
-    tar xzf "${DCP_ROOT}/docker/brpc-1.16.0.tar.gz" --strip-components=1
-else
-    echo "错误：找不到 brpc 源码包 docker/brpc-1.16.0.tar.gz"
-    exit 1
-fi
+tar xzf "${SRC_DIR}/brpc-1.16.0.tar.gz" --strip-components=1
 
 cmake -S . -B build -G "Unix Makefiles" \
     -DCMAKE_BUILD_TYPE=Release \
