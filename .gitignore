@@ -1,6 +1,6 @@
-# Build directories
-build/
-build_x86_64/
+# Build directories（仅项目根目录）
+/build/
+/build_x86_64/
 Testing/
 
 # Output directories

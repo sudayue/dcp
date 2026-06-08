@@ -197,29 +197,45 @@ copy_lib() {
     cd "${cwd}"
 }
 
-# zlib
-copy_lib "${PREFIX}/lib/libz.so.1.3"     "${OUTPUT}/zlib"      libz.so libz.so.1
+# 查找已安装 .so 的实际文件名（版本后缀因编译环境而异，不用硬编码）
+find_installed_so() {
+    local dir="$1" pattern="$2"
+    local found=$(find "${dir}" -maxdepth 1 -name "${pattern}" -type f -print -quit 2>/dev/null)
+    if [[ -z "${found}" ]]; then
+        echo "错误: 找不到 ${dir}/${pattern}" >&2
+        ls "${dir}/" 2>/dev/null
+        exit 1
+    fi
+    echo "${found}"
+}
 
-# protobuf
-copy_lib "${PREFIX}/lib/libprotobuf.so.3.21.12.0" "${OUTPUT}/protobuf" libprotobuf.so libprotobuf.so.32
+# zlib
+copy_lib "$(find_installed_so "${PREFIX}/lib" "libz.so.*")" "${OUTPUT}/zlib" libz.so libz.so.1
+
+# protobuf（真实文件名可能是 libprotobuf.so.3.21.12.0 / libprotobuf.so.32 等）
+copy_lib "$(find_installed_so "${PREFIX}/lib" "libprotobuf.so.*")" "${OUTPUT}/protobuf" libprotobuf.so libprotobuf.so.32
 
 # gflags
-copy_lib "${PREFIX}/lib/libgflags.so.2.2.2"  "${OUTPUT}/gflag"    libgflags.so libgflags.so.2.2
+copy_lib "$(find_installed_so "${PREFIX}/lib" "libgflags.so.*")" "${OUTPUT}/gflag" libgflags.so libgflags.so.2.2
 
-# openssl
-copy_lib "${PREFIX}/lib64/libssl.so.3"    "${OUTPUT}/openssl"  libssl.so
-copy_lib "${PREFIX}/lib64/libcrypto.so.3" "${OUTPUT}/openssl"  libcrypto.so
+# openssl（openSUSE 等可能装到 lib64/ 或 lib/）
+openssl_libdir="${PREFIX}/lib64"
+[[ -d "${openssl_libdir}" ]] || openssl_libdir="${PREFIX}/lib"
+copy_lib "$(find_installed_so "${openssl_libdir}" "libssl.so*")"   "${OUTPUT}/openssl" libssl.so
+copy_lib "$(find_installed_so "${openssl_libdir}" "libcrypto.so*")" "${OUTPUT}/openssl" libcrypto.so
 
 # leveldb
-copy_lib "${PREFIX}/lib/libleveldb.so.1.23.0" "${OUTPUT}/leveldb"  libleveldb.so libleveldb.so.1
+copy_lib "$(find_installed_so "${PREFIX}/lib" "libleveldb.so.*")" "${OUTPUT}/leveldb" libleveldb.so libleveldb.so.1
 
 # yaml-cpp
-copy_lib "${PREFIX}/lib/libyaml-cpp.so.0.8.0" "${OUTPUT}/yaml-cpp" libyaml-cpp.so libyaml-cpp.so.0.8
+copy_lib "$(find_installed_so "${PREFIX}/lib" "libyaml-cpp.so.*")" "${OUTPUT}/yaml-cpp" libyaml-cpp.so libyaml-cpp.so.0.8
 
 # brpc
 mkdir -p "${OUTPUT}/brpc"
-cp -vL "${PREFIX}/lib/libbrpc.so" "${OUTPUT}/brpc/"
-cp -vL "${PREFIX}/lib/libbrpc.a"  "${OUTPUT}/brpc/"
+cp -vL "$(find_installed_so "${PREFIX}/lib" "libbrpc.so*")" "${OUTPUT}/brpc/libbrpc.so"
+if [[ -f "${PREFIX}/lib/libbrpc.a" ]]; then
+    cp -vL "${PREFIX}/lib/libbrpc.a" "${OUTPUT}/brpc/"
+fi
 
 # protoc
 cp -vL "${PREFIX}/bin/protoc" "${TOOLS_DIR}/protoc"
