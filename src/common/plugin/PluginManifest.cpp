@@ -241,7 +241,10 @@ std::vector<PluginManifest> DiscoverPluginManifests(const std::string& pluginRoo
     // 两种布局：pluginRootDir 自身即包根（含 plugin.yaml）；或根下每个子目录一个包。
     std::vector<fs::path> candidates;
     if (fs::exists(root / "plugin.yaml")) {
-        candidates.push_back(root);
+        // 跳过含 model_info.json 的 ZIP 插件（由 PluginHost 独立进程加载）
+        if (!fs::exists(root / "model_info.json")) {
+            candidates.push_back(root);
+        }
     } else {
         std::error_code ec;
         for (auto it = fs::directory_iterator(root, ec); it != fs::end(it); ++it) {
@@ -258,6 +261,10 @@ std::vector<PluginManifest> DiscoverPluginManifests(const std::string& pluginRoo
                 continue;
             }
             if (isDir && fs::exists(entry.path() / "plugin.yaml")) {
+                // 跳过含 model_info.json 的 ZIP 插件目录（由 PluginHost 独立进程加载）
+                if (fs::exists(entry.path() / "model_info.json")) {
+                    continue;
+                }
                 candidates.push_back(entry.path());
             }
         }
