@@ -32,7 +32,7 @@ scripts/
 
 # 打包
 ./scripts/build/package.sh standalone release
-# → dist/dcp-standalone-x.x.x-release-x86_64.tar.gz
+# → dist/start.sh-x.x.x-release-x86_64.tar.gz
 ```
 
 ---
@@ -45,24 +45,23 @@ scripts/
 |------|------|------|
 | `install.sh` | 安装到指定前缀（从构建树或 tarball） | `./install.sh --package <tarball> --prefix /opt/dcp` |
 | `uninstall.sh` | 根据安装清单卸载 | `./uninstall.sh --prefix /opt/dcp` |
-| `dcp-standalone` | 启动 Standalone（自检测安装位置、自动重启） | `/opt/dcp/bin/dcp-standalone` |
-| `dcp-plugins` | 插件批量管理（start/stop/status/watch） | `/opt/dcp/bin/dcp-plugins {start\|stop\|status\|restart\|watch}` |
-| `start.sh` | 启动脚本（旧版） | `$PREFIX/bin/start.sh s` |
+| `start.sh` | 启动脚本（自检测位置、预解压、Standalone 自动重启） | `$PREFIX/bin/start.sh s` |
 | `stop.sh` | 停止脚本 | `$PREFIX/bin/stop.sh` |
+| `dcp-plugins` | 插件批量管理（start/stop/status/watch） | `/opt/dcp/bin/dcp-plugins {start\|stop\|status\|restart\|watch}` |
 
 ### 典型流程
 
 ```bash
 # 目标机上
-tar xzf dcp-standalone-x.x.x-release-x86_64.tar.gz
-cd dcp-standalone-x.x.x-release-x86_64
+tar xzf start.sh-x.x.x-release-x86_64.tar.gz
+cd start.sh-x.x.x-release-x86_64
 sudo ./install.sh --prefix /opt/dcp
 
 # 放入插件
 cp *.zip /opt/dcp/plugin_zips/
 
 # 启动
-/opt/dcp/bin/dcp-standalone &         # Standalone（自动重启）
+/opt/dcp/bin/start.sh s &             # Standalone（自动重启 + 预解压）
 /opt/dcp/bin/dcp-plugins watch        # 插件守护模式
 ```
 
@@ -107,7 +106,7 @@ build/package.sh ──tar.gz──►  deploy/ ──► /opt/dcp/bin/
        │                         │
        │                    ┌────┴────┐
        ▼                    │         │
-dev/run-*.sh           dcp-standalone dcp-plugins
+dev/run-*.sh           start.sh    dcp-plugins
 dev/extract-plugins.sh      │              │
        │                    │         start/stop/watch
        ▼                    ▼

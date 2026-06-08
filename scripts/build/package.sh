@@ -362,9 +362,9 @@ package_standalone() {
         fi
     done
 
-    # --- 包装脚本（安装后使用，自动处理 CWD + LD_LIBRARY_PATH） ---
-    echo "--- 包装脚本 ---"
-    for util in dcp-standalone dcp-plugins; do
+    # --- 插件管理脚本 ---
+    echo "--- 插件管理脚本 ---"
+    for util in dcp-plugins; do
         local src="${ROOT_DIR}/scripts/deploy/${util}"
         if [[ -f "${src}" ]]; then
             cp "${src}" "${STAGE_DIR}/bin/"
