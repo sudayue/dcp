@@ -268,6 +268,7 @@ cmake -S "${DCP_ROOT}" -B "${DCP_BUILD_DIR}" -G "Unix Makefiles" \
     -DCMAKE_C_COMPILER="${CC}" \
     -DCMAKE_CXX_COMPILER="${CXX}" \
     -DDCP_USE_THIRD_PARTY=ON \
+    -DCMAKE_EXE_LINKER_FLAGS=-pthread \
     -DBUILD_TESTING=OFF
 cmake --build "${DCP_BUILD_DIR}" -j"${NPROC}"
 
