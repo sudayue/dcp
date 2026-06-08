@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# =============================================================================
+# DCP 批量插件管理脚本（安装后使用）
+# =============================================================================
+# 自检测安装位置，自动设置 CWD + LD_LIBRARY_PATH。
+#
+# 用法: dcp-plugins {start|stop|status|restart|watch}
+#   start   启动所有插件（已运行的跳过）
+#   stop    停止所有插件
+#   status  查看运行状态
+#   restart 重启所有插件
+#   watch   守护模式：启动 + 持续监控，异常退出自动重启
+# =============================================================================
+
+set -euo pipefail
+
+DCP_HOME="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+cd "${DCP_HOME}"
+export LD_LIBRARY_PATH="${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}"
+
+ACTION="${1:-status}"
+BASE_PORT=8721
+PID_DIR="${DCP_HOME}/.plugin_pids"
+LOG_DIR="${DCP_HOME}/logs/plugins"
+PLUGIN_HOST="${DCP_HOME}/libexec/dcp_PluginHost"
+GENERIC_SO="${DCP_HOME}/lib/libdcp_generic_plugin.so"
+
+# ============================================================================
+# 插件发现
+# ============================================================================
+
+find_plugins() {
+    for d in "${DCP_HOME}/plugins"/*/; do
+        [[ -d "$d" ]] || continue
+        local name=$(basename "$d")
+        [[ "$name" == "README.md" ]] && continue
+
+        local lib_path=""
+        if [[ -f "$d/plugin.yaml" ]]; then
+            lib_path=$(grep '^library:' "$d/plugin.yaml" | sed 's/^library:[[:space:]]*//' | tr -d '"')
+            [[ "$lib_path" == ./* ]] && lib_path="$d/$lib_path"
+            [[ "$lib_path" != /* ]] && lib_path="$d/$lib_path"
+        elif [[ -f "$d/model_info.json" ]]; then
+            lib_path="${GENERIC_SO}"
+        else
+            continue
+        fi
+        [[ -f "$lib_path" ]] || continue
+        echo "${name}|${d%/}|${lib_path}"
+    done
+}
+
+# ============================================================================
+# 操作
+# ============================================================================
+
+do_start() {
+    mkdir -p "${PID_DIR}" "${LOG_DIR}"
+    local port=${BASE_PORT} started=0 skipped=0
+
+    while IFS='|' read -r name base_dir lib_path; do
+        [[ -z "$name" ]] && continue
+
+        local pid_file="${PID_DIR}/${name}.pid"
+        if [[ -f "$pid_file" ]]; then
+            local old_pid=$(head -1 "$pid_file")
+            if kill -0 "$old_pid" 2>/dev/null; then
+                echo "  [skip] ${name} (pid=${old_pid})"
+                skipped=$((skipped + 1)); port=$((port + 1)); continue
+            fi
+            rm -f "$pid_file"
+        fi
+
+        # 跳过已占用端口
+        while ss -tlnp 2>/dev/null | grep -q ":${port} "; do port=$((port + 1)); done
+
+        nohup env LD_LIBRARY_PATH="${base_dir}/lib:${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}" \
+            "${PLUGIN_HOST}" "0.0.0.0:${port}" -1 "${base_dir}" "${lib_path}" \
+            > "${LOG_DIR}/${name}.log" 2>&1 &
+
+        echo "${!}" > "${pid_file}"
+        echo "port=${port}" >> "${pid_file}"
+        echo "  [${started}] ${name} port=${port} pid=${!}"
+        started=$((started + 1)); port=$((port + 1))
+        sleep 0.3
+    done < <(find_plugins)
+
+    echo "Summary: started=${started} skipped=${skipped}"
+}
+
+do_stop() {
+    local stopped=0
+    for pid_file in "${PID_DIR}"/*.pid; do
+        [[ -f "$pid_file" ]] || continue
+        local name=$(basename "$pid_file" .pid)
+        local pid=$(head -1 "$pid_file")
+        if kill -0 "$pid" 2>/dev/null; then
+            echo "  stopping ${name} (pid=${pid})..."
+            kill -TERM "$pid" 2>/dev/null || true
+            sleep 0.5
+            kill -KILL "$pid" 2>/dev/null || true
+            stopped=$((stopped + 1))
+        fi
+        rm -f "$pid_file"
+    done
+    echo "Stopped: ${stopped}"
+}
+
+do_status() {
+    local running=0 dead=0
+    for pid_file in "${PID_DIR}"/*.pid; do
+        [[ -f "$pid_file" ]] || continue
+        local name=$(basename "$pid_file" .pid)
+        local pid=$(head -1 "$pid_file")
+        local port=$(grep -oP 'port=\K\d+' "$pid_file" 2>/dev/null || echo "?")
+        if kill -0 "$pid" 2>/dev/null; then
+            echo "  ✅ ${name}  pid=${pid}  port=${port}"
+            running=$((running + 1))
+        else
+            echo "  ❌ ${name}  pid=${pid} (dead)"
+            dead=$((dead + 1))
+        fi
+    done
+    echo "Running: ${running}  Dead: ${dead}"
+}
+
+do_watch() {
+    echo "=== DCP Plugin Watchdog ==="
+    echo "Press Ctrl+C to stop"
+
+    declare -A PLUGIN_BASE PLUGIN_LIB
+    while IFS='|' read -r name base_dir lib_path; do
+        [[ -z "$name" ]] && continue
+        PLUGIN_BASE["${name}"]="${base_dir}"
+        PLUGIN_LIB["${name}"]="${lib_path}"
+    done < <(find_plugins)
+
+    if [[ ${#PLUGIN_BASE[@]} -eq 0 ]]; then
+        echo "No plugins found, exiting"
+        exit 0
+    fi
+
+    do_start
+
+    trap 'echo "Watchdog stopped"; exit 0' INT TERM
+    while true; do
+        sleep 5
+        for name in "${!PLUGIN_BASE[@]}"; do
+            local pid_file="${PID_DIR}/${name}.pid"
+            if [[ ! -f "$pid_file" ]]; then
+                local port=$(find_free_port)
+                restart_one "${name}" "${PLUGIN_BASE[${name}]}" "${PLUGIN_LIB[${name}]}" "${port}" "PID file missing"
+                continue
+            fi
+            local pid=$(head -1 "$pid_file")
+            if ! kill -0 "$pid" 2>/dev/null; then
+                local port=$(grep -oP 'port=\K\d+' "$pid_file" 2>/dev/null || echo "0")
+                restart_one "${name}" "${PLUGIN_BASE[${name}]}" "${PLUGIN_LIB[${name}]}" "${port}" "died"
+            fi
+        done
+    done
+}
+
+restart_one() {
+    local name="$1" base_dir="$2" lib_path="$3" port="$4" reason="$5"
+    echo "  [watchdog] ${name} (${reason}), restarting on port ${port}"
+    nohup env LD_LIBRARY_PATH="${base_dir}/lib:${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}" \
+        "${PLUGIN_HOST}" "0.0.0.0:${port}" -1 "${base_dir}" "${lib_path}" \
+        > "${LOG_DIR}/${name}.log" 2>&1 &
+    local pid_file="${PID_DIR}/${name}.pid"
+    echo "${!}" > "${pid_file}"
+    echo "port=${port}" >> "${pid_file}"
+}
+
+find_free_port() {
+    local p=8721
+    while ss -tlnp 2>/dev/null | grep -q ":${p} "; do p=$((p + 1)); done
+    echo ${p}
+}
+
+# ============================================================================
+# 入口
+# ============================================================================
+
+case "${ACTION}" in
+    start)   do_start ;;
+    stop)    do_stop ;;
+    status)  do_status ;;
+    restart) do_stop; sleep 1; do_start ;;
+    watch)   do_watch ;;
+    *)       echo "Usage: $0 {start|stop|status|restart|watch}" >&2; exit 1 ;;
+esac
