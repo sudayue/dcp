@@ -17,6 +17,13 @@ set -euo pipefail
 BUILD_TYPE="${1:-release}"
 NPROC="${2:-$(nproc)}"
 
+# 编译器指定：通过 CC / CXX 环境变量指定 gcc/g++ 路径，如：
+#   CC=/usr/bin/gcc-11 CXX=/usr/bin/g++-11 ./scripts/build/build_offline_arm64.sh
+# 未设置时使用系统默认 cc/c++
+: "${CC:=cc}"
+: "${CXX:=c++}"
+export CC CXX
+
 DCP_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC_DIR="${DCP_ROOT}/third_party/src"
 PREFIX="${DCP_ROOT}/third_party/build/aarch64"
@@ -258,6 +265,8 @@ DCP_BUILD_DIR="${DCP_ROOT}/build/${BUILD_TYPE}"
 rm -rf "${DCP_BUILD_DIR}"
 cmake -S "${DCP_ROOT}" -B "${DCP_BUILD_DIR}" -G "Unix Makefiles" \
     -DCMAKE_BUILD_TYPE="${BUILD_TYPE^}" \
+    -DCMAKE_C_COMPILER="${CC}" \
+    -DCMAKE_CXX_COMPILER="${CXX}" \
     -DDCP_USE_THIRD_PARTY=ON \
     -DBUILD_TESTING=OFF
 cmake --build "${DCP_BUILD_DIR}" -j"${NPROC}"
