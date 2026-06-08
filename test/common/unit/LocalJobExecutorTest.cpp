@@ -10,7 +10,7 @@
 
 #include <gtest/gtest.h>
 
-#include <filesystem>
+#include "compat/FilesystemCompat.h"
 
 #include "executor/LocalJobExecutor.h"
 #include "plugin/PluginConstants.h"

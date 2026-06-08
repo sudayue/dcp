@@ -6,6 +6,7 @@
 #include "LocalJobExecutor.h"
 
 #include "algorithm/AlgorithmRegistry.h"
+#include "compat/MemoryCompat.h"
 #include "plugin/PluginConstants.h"
 #include "utils/log.h"
 
@@ -33,7 +34,7 @@ bool LocalJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* exec
 
     auto algoInfo = AlgorithmRegistry::Instance().GetAlgorithm(execReq->algorithm());
     if (algoInfo.has_value() && algoInfo->ParsePayload) {
-        convertedReq = std::make_unique<dcp::plugin::v1::PluginExecuteRequest>(*execReq);
+        convertedReq = dcp::make_unique<dcp::plugin::v1::PluginExecuteRequest>(*execReq);
         std::string transformedJson;
         if (!algoInfo->ParsePayload(execReq->payload_json(), &transformedJson)) {
             ERRLOG("LocalJobExecutor: ParsePayload failed for algorithm=%s", execReq->algorithm().c_str());

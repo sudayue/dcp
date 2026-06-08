@@ -5,8 +5,8 @@ file(READ "${CMAKE_SOURCE_DIR}/VERSION" DCP_VERSION)
 string(STRIP "${DCP_VERSION}" DCP_VERSION)
 project(dcp VERSION ${DCP_VERSION} LANGUAGES CXX)
 
-# 项目统一使用 C++17。
-set(CMAKE_CXX_STANDARD 17)
+# 项目统一使用 C++11。
+set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -56,7 +56,7 @@ if(MSVC)
         add_compile_options(/WX)
     endif()
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    add_compile_options(-Wall -Wextra -Wpedantic)
+    add_compile_options(-Wall -Wextra -Wpedantic -Wno-aligned-new)
     if(DCP_WARNINGS_AS_ERRORS)
         add_compile_options(-Werror)
     endif()

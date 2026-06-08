@@ -27,7 +27,7 @@
 #include "scheduler.pb.h"
 
 #include <cstring>
-#include <filesystem>
+#include "compat/FilesystemCompat.h"
 #include <fstream>
 #include <string>
 #include <memory>
@@ -108,7 +108,7 @@ ExecutorBundle MakeStandaloneExecutor() {
 
 // 避免测试 Worker 注册残留写入项目 config/workers.list
 std::string GetE2ETestWorkersListPath() {
-    return (std::filesystem::temp_directory_path() / "dcp_e2e_workers.list").string();
+    return (dcp::fs::temp_directory_path() / "dcp_e2e_workers.list").string();
 }
 
 }  // namespace
@@ -206,8 +206,8 @@ TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd) {
     ASSERT_EQ(httpChannel.Init("127.0.0.1", port, &httpOptions), 0);
 
     // 创建临时输出目录
-    std::filesystem::path outputDir = std::filesystem::temp_directory_path() / "dcp_e2e_multi_strategy";
-    std::filesystem::create_directories(outputDir);
+    dcp::fs::path outputDir = dcp::fs::temp_directory_path() / "dcp_e2e_multi_strategy";
+    dcp::fs::create_directories(outputDir);
     std::error_code ec;
 
     // 启动 Worker（用于心跳保活）
@@ -247,7 +247,7 @@ TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd) {
     dcp::test::BlockingAlgorithm::Signal();
     app.Stop();
     dcp::test::BlockingAlgorithm::Reset();
-    std::filesystem::remove_all(outputDir, ec);
+    dcp::fs::remove_all(outputDir, ec);
 }
 
 // ==================== Manual 策略系统测试 ====================
@@ -270,8 +270,8 @@ TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd) {
     ASSERT_EQ(httpChannel.Init("127.0.0.1", port, &httpOptions), 0);
 
     // 创建临时输出目录
-    std::filesystem::path outputDir = std::filesystem::temp_directory_path() / "dcp_e2e_manual";
-    std::filesystem::create_directories(outputDir);
+    dcp::fs::path outputDir = dcp::fs::temp_directory_path() / "dcp_e2e_manual";
+    dcp::fs::create_directories(outputDir);
     std::error_code ec;
 
     // 启动 Worker（用于心跳保活）
@@ -311,5 +311,5 @@ TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd) {
     dcp::test::BlockingAlgorithm::Signal();
     app.Stop();
     dcp::test::BlockingAlgorithm::Reset();
-    std::filesystem::remove_all(outputDir, ec);
+    dcp::fs::remove_all(outputDir, ec);
 }

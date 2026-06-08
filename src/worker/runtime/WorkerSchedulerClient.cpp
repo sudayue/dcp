@@ -8,6 +8,7 @@
 
 #include "WorkerSchedulerClient.h"
 
+#include "compat/MemoryCompat.h"
 #include "plugin/PluginConstants.h"
 #include "utils/log.h"
 
@@ -48,7 +49,7 @@ bool WorkerSchedulerClient::Init(const std::string& masterAddress) {
         return false;
     }
 
-    m_stub = std::make_unique<dcp::v1::MasterHttpService_Stub>(&m_channel);
+    m_stub = dcp::make_unique<dcp::v1::MasterHttpService_Stub>(&m_channel);
 
     INFOLOG("WorkerSchedulerClient initialized: master=%s", masterAddress.c_str());
     return true;

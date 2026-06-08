@@ -3,7 +3,7 @@
  * @brief WorkerRegistry 单元测试
  */
 
-#include <filesystem>
+#include "compat/FilesystemCompat.h"
 #include <fstream>
 #include <string>
 #include <vector>
@@ -18,8 +18,8 @@ namespace {
 class WorkerRegistryTest : public ::testing::Test {
 protected:
     void SetUp() override {
-        m_tempDir = std::filesystem::temp_directory_path() / "dcp_wr_test";
-        std::filesystem::create_directories(m_tempDir);
+        m_tempDir = dcp::fs::temp_directory_path() / "dcp_wr_test";
+        dcp::fs::create_directories(m_tempDir);
         m_workerListPath = (m_tempDir / "workers.list").string();
         // 创建空的 workers.list 文件
         std::ofstream ofs(m_workerListPath);
@@ -27,10 +27,10 @@ protected:
     }
 
     void TearDown() override {
-        std::filesystem::remove_all(m_tempDir);
+        dcp::fs::remove_all(m_tempDir);
     }
 
-    std::filesystem::path m_tempDir;
+    dcp::fs::path m_tempDir;
     std::string m_workerListPath;
 };
 

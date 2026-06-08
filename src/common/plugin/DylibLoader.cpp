@@ -57,7 +57,8 @@ bool ReadElfHeader(const std::string& libPath, int* elfClass, int* elfMachine) {
     // 使用 Elf64_Ehdr 而非 unsigned char[] — ARM 平台要求对齐（-Wcast-align）
     Elf64_Ehdr ehdr;
     ssize_t n = ::read(fd, &ehdr, sizeof(ehdr));
-    [[maybe_unused]] int _cl = ::close(fd);
+    int _cl = ::close(fd);
+    (void)_cl;
 
     if (n < static_cast<ssize_t>(sizeof(ehdr))) return false;
 
@@ -204,16 +205,19 @@ void DlopenCrashHandler(int sig, siginfo_t* /*info*/, void* ucontext) {
                     "=== end ===\n");
 
     // 输出到 stderr（async-signal-safe: write）
-    // 用 [[maybe_unused]] 变量接收返回值，消除 -Wunused-result（部分编译器 (void) 不生效）
-    [[maybe_unused]] ssize_t _wr = ::write(STDERR_FILENO, msg, static_cast<size_t>(len));
+    // 用 (void) 转换消除 -Wunused-result（C++11 无 [[maybe_unused]]）
+    ssize_t _wr = ::write(STDERR_FILENO, msg, static_cast<size_t>(len));
+    (void)_wr;
 
     // 恢复默认处理器并 re-raise，保证 core dump
     struct sigaction sa;
     sa.sa_handler = SIG_DFL;
     ::sigemptyset(&sa.sa_mask);
     sa.sa_flags = 0;
-    [[maybe_unused]] int _sa = ::sigaction(sig, &sa, nullptr);
-    [[maybe_unused]] int _rs = ::raise(sig);
+    int _sa = ::sigaction(sig, &sa, nullptr);
+    (void)_sa;
+    int _rs = ::raise(sig);
+    (void)_rs;
 }
 
 }  // anonymous namespace
@@ -230,16 +234,20 @@ void DylibLoader::InstallCrashHandlers(const std::string& libPath) {
     std::memset(&g_oldSigill, 0, sizeof(g_oldSigill));
     std::memset(&g_oldSigsegv, 0, sizeof(g_oldSigsegv));
 
-    [[maybe_unused]] int _s1 = ::sigaction(SIGILL, &sa, &g_oldSigill);
-    [[maybe_unused]] int _s2 = ::sigaction(SIGSEGV, &sa, &g_oldSigsegv);
+    int _s1 = ::sigaction(SIGILL, &sa, &g_oldSigill);
+    (void)_s1;
+    int _s2 = ::sigaction(SIGSEGV, &sa, &g_oldSigsegv);
+    (void)_s2;
     g_handlersInstalled = true;
 }
 
 void DylibLoader::RestoreCrashHandlers() {
     if (!g_handlersInstalled) return;
 
-    [[maybe_unused]] int _r1 = ::sigaction(SIGILL, &g_oldSigill, nullptr);
-    [[maybe_unused]] int _r2 = ::sigaction(SIGSEGV, &g_oldSigsegv, nullptr);
+    int _r1 = ::sigaction(SIGILL, &g_oldSigill, nullptr);
+    (void)_r1;
+    int _r2 = ::sigaction(SIGSEGV, &g_oldSigsegv, nullptr);
+    (void)_r2;
     g_handlersInstalled = false;
     g_loadingLibPath = nullptr;
 }

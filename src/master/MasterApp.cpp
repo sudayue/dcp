@@ -27,7 +27,7 @@ namespace dcp {
  */
 MasterApp::MasterApp(const MasterAppOptions& opts)
     : m_opts(opts)
-    , m_masterServiceImpl(std::make_unique<MasterServiceImpl>()) {}
+    , m_masterServiceImpl(dcp::make_unique<MasterServiceImpl>()) {}
 
 /**
  * @brief 析构函数

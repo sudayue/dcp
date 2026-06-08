@@ -15,7 +15,7 @@
 #include <gtest/gtest.h>
 
 #include <brpc/callback.h>
-#include <filesystem>
+#include "compat/FilesystemCompat.h"
 #include <thread>
 #include <vector>
 
@@ -32,7 +32,7 @@ const std::string kDefaultInputPayload = R"({"freq":100,"NumThreads":2,"is_Veloc
 
 
 std::string GetTestWorkersListPath() {
-    return (std::filesystem::temp_directory_path() / "dcp_master_service_test_workers.list").string();
+    return (dcp::fs::temp_directory_path() / "dcp_master_service_test_workers.list").string();
 }
 
 /// 模拟 standalone 模式的 executor，提供 ListModelMetas 数据供 id→plugin_id 解析

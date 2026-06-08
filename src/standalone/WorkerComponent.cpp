@@ -5,6 +5,7 @@
 
 #include "WorkerComponent.h"
 
+#include "compat/MemoryCompat.h"
 #include <brpc/controller.h>
 
 #include "plugin/PluginMetaStore.h"
@@ -15,9 +16,9 @@
 namespace dcp {
 
 WorkerComponent::WorkerComponent()
-    : m_registry(std::make_unique<ModelRegistry>())
-    , m_metaStore(std::make_unique<PluginMetaStore>())
-    , m_regService(std::make_unique<PluginRegService>(m_registry.get(), m_metaStore.get()))
+    : m_registry(dcp::make_unique<ModelRegistry>())
+    , m_metaStore(dcp::make_unique<PluginMetaStore>())
+    , m_regService(dcp::make_unique<PluginRegService>(m_registry.get(), m_metaStore.get()))
 {
 }
 
@@ -49,12 +50,12 @@ size_t WorkerComponent::GetModelCount() const
     return m_registry->Count();
 }
 
-std::optional<std::string> WorkerComponent::FindModelByFunction(const std::string& function) const
+dcp::Optional<std::string> WorkerComponent::FindModelByFunction(const std::string& function) const
 {
     return m_registry->FindModelByFunction(function);
 }
 
-std::optional<std::string> WorkerComponent::FindPluginIdById(int id) const
+dcp::Optional<std::string> WorkerComponent::FindPluginIdById(int id) const
 {
     return m_metaStore->FindPluginIdById(id);
 }
@@ -152,7 +153,7 @@ std::shared_ptr<WorkerComponent::ChannelEntry> WorkerComponent::GetOrCreateChann
         return nullptr;
     }
 
-    entry->stub = std::make_unique<dcp::plugin::v1::PluginRuntimeService_Stub>(&entry->channel);
+    entry->stub = dcp::make_unique<dcp::plugin::v1::PluginRuntimeService_Stub>(&entry->channel);
     m_channels[port] = entry;
 
     INFOLOG("WorkerComponent: channel created to 127.0.0.1:%d", port);

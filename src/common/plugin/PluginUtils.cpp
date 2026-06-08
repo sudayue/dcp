@@ -7,7 +7,7 @@
 
 #include <cctype>
 #include <cstdio>
-#include <filesystem>
+#include "compat/FilesystemCompat.h"
 #include <fstream>
 
 #include <nlohmann/json.hpp>
@@ -161,12 +161,12 @@ PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath)
 
     // 解析绝对路径（安装结构固定，常量定义见 PluginConstants.h）
     std::error_code ec;
-    std::string resolvedGenericSo = std::filesystem::exists(kGenericPluginSoPath, ec)
-                                        ? std::filesystem::canonical(kGenericPluginSoPath, ec).string()
+    std::string resolvedGenericSo = fs::exists(kGenericPluginSoPath, ec)
+                                        ? fs::canonical(kGenericPluginSoPath, ec).string()
                                         : kGenericPluginSoPath;
-    std::string resolvedPluginDir = std::filesystem::exists(kPluginDir, ec)
-                                        ? std::filesystem::canonical(kPluginDir, ec).string()
-                                        : std::filesystem::absolute(kPluginDir).string();
+    std::string resolvedPluginDir = fs::exists(kPluginDir, ec)
+                                        ? fs::canonical(kPluginDir, ec).string()
+                                        : fs::absolute(kPluginDir).string();
 
     // 1. 验证 zip
     if (!std::ifstream(zipPath).good()) {
@@ -200,7 +200,7 @@ PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath)
     std::string destDir = zipTopDir.empty() ? resolvedPluginDir + "/" + manifest.pluginId : resolvedPluginDir;
     INFOLOG("Plugin zip %s, extracting to %s",
             zipTopDir.empty() ? "is flat" : ("has top dir '" + zipTopDir + "'").c_str(), destDir.c_str());
-    std::filesystem::create_directories(destDir, ec);
+    fs::create_directories(destDir, ec);
     if (ec) {
         result.error = "mkdir failed: " + destDir;
         return result;
@@ -243,23 +243,28 @@ std::vector<std::string> ExtractPluginZipsFromDirectory(std::vector<std::string>
 
     // 所有路径常量定义见 PluginConstants.h
     std::error_code ec;
-    if (!std::filesystem::exists(kPluginZipDir, ec) || !std::filesystem::is_directory(kPluginZipDir, ec)) {
+    if (!fs::exists(kPluginZipDir, ec) || !fs::is_directory(kPluginZipDir, ec)) {
         return extracted;  // zipDir 不存在，静默跳过
     }
 
     // 解析 pluginDir 为绝对路径（用于计算目标路径）
-    std::string resolvedPluginDir = std::filesystem::exists(kPluginDir, ec)
-                                        ? std::filesystem::canonical(kPluginDir, ec).string()
-                                        : std::filesystem::absolute(kPluginDir).string();
+    std::string resolvedPluginDir = fs::exists(kPluginDir, ec)
+                                        ? fs::canonical(kPluginDir, ec).string()
+                                        : fs::absolute(kPluginDir).string();
 
-    for (const auto& entry : std::filesystem::directory_iterator(kPluginZipDir, ec)) {
+    for (const auto& entry : fs::directory_iterator(kPluginZipDir, ec)) {
         if (ec) {
             if (errors)
                 errors->push_back("directory_iterator failed: " + ec.message());
             break;
         }
-        if (!entry.is_regular_file(ec))
+        // C++11 TS: directory_entry 无 is_regular_file() 成员函数，使用自由函数
+        if (!fs::is_regular_file(entry.path(), ec))
             continue;
+        if (ec) {
+            ec.clear();
+            continue;
+        }
         ec.clear();  // 重置 ec，避免污染后续 directory_iterator 迭代
 
         std::string zipPath = entry.path().string();
@@ -301,7 +306,7 @@ std::vector<std::string> ExtractPluginZipsFromDirectory(std::vector<std::string>
         }
 
         // 已解压过 → 跳过（幂等）
-        if (std::filesystem::exists(targetDir + "/plugin.yaml", ec)) {
+        if (fs::exists(targetDir + "/plugin.yaml", ec)) {
             INFOLOG("Plugin zip already extracted, skipping: %s (target=%s)", zipPath.c_str(), targetDir.c_str());
             extracted.push_back(targetDir);  // 仍视为已就绪
             continue;
@@ -354,14 +359,15 @@ bool ScanPluginZipsMetadata(std::vector<PluginZipMeta>* results)
     if (!results) return false;
 
     std::error_code ec;
-    if (!std::filesystem::exists(kPluginZipDir, ec) || !std::filesystem::is_directory(kPluginZipDir, ec)) {
+    if (!fs::exists(kPluginZipDir, ec) || !fs::is_directory(kPluginZipDir, ec)) {
         return true;  // 目录不存在，静默成功
     }
 
-    for (const auto& entry : std::filesystem::directory_iterator(kPluginZipDir, ec)) {
+    for (const auto& entry : fs::directory_iterator(kPluginZipDir, ec)) {
         if (ec) break;
 
-        if (!entry.is_regular_file(ec)) continue;
+        if (!fs::is_regular_file(entry.path(), ec)) continue;  // C++11 TS: 使用自由函数版本
+        if (ec) { ec.clear(); continue; }
         ec.clear();
 
         std::string ext = entry.path().extension().string();

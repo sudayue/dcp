@@ -10,7 +10,7 @@
 
 #include <unistd.h>
 
-#include <string_view>
+#include <string>
 
 #include <brpc/server.h>
 
@@ -18,9 +18,13 @@
 #include "utils/log.h"
 
 // 前向声明
-namespace dcp::plugin::v1 {
+namespace dcp {
+namespace plugin {
+namespace v1 {
 class PluginRuntimeService_Stub;
-}  // namespace dcp::plugin::v1
+}  // namespace v1
+}  // namespace plugin
+}  // namespace dcp
 
 namespace dcp {
 
@@ -36,7 +40,7 @@ int AllocateLoopbackPort();
 /**
  * @brief 判断是否为动态端口标记（localhost:0 / 127.0.0.1:0）
  */
-bool IsDynamicEndpoint(std::string_view endpoint);
+bool IsDynamicEndpoint(const std::string& endpoint);
 
 /**
  * @brief 启动 brpc Server 的配置选项

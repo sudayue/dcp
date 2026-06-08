@@ -12,7 +12,7 @@
 #define DCP_COMMON_PLUGIN_PLUGIN_META_STORE_H
 
 #include <bthread/mutex.h>
-#include <optional>
+#include "compat/OptionalCompat.h"
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -27,6 +27,10 @@ struct PluginMeta
     std::string pluginId;      ///< SHA256(model_info.json)[:12]
     int id = -1;               ///< catalog JSON models[].id（如 5），无 catalog 时 -1
     std::string modelInfoJson; ///< model_info.json 原文（JSON 字符串）
+
+    PluginMeta() = default;
+    PluginMeta(std::string pid, int i, std::string json)
+        : pluginId(std::move(pid)), id(i), modelInfoJson(std::move(json)) {}
 };
 
 /**
@@ -78,7 +82,7 @@ public:
      * @brief 根据 catalog id 反向查找 plugin_id
      * @return 找到返回 plugin_id，未找到返回 nullopt
      */
-    std::optional<std::string> FindPluginIdById(int id) const;
+    dcp::Optional<std::string> FindPluginIdById(int id) const;
 
     /**
      * @brief 已注册插件数量

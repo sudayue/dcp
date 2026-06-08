@@ -27,7 +27,7 @@ target_include_directories(dcp_plugin_sdk INTERFACE
     $<INSTALL_INTERFACE:include>
 )
 
-target_compile_features(dcp_plugin_sdk INTERFACE cxx_std_17)
+target_compile_features(dcp_plugin_sdk INTERFACE cxx_std_11)
 
 # ===== 安装规则 =====
 # 从 src/common/plugin/（单一事实源）安装头文件，避免两份拷贝漂移

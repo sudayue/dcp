@@ -14,8 +14,8 @@
 #define DCP_COMMON_CONFIG_APP_CONFIG_H
 
 #include <cstdint>
+#include <cstring>
 #include <string>
-#include <string_view>
 
 namespace dcp {
 
@@ -110,12 +110,15 @@ struct AppConfig {
  */
 inline std::string ParseConfigPath(int argc, char* argv[],
                                    const std::string& defaultPath = "config/dcp.yaml") {
-    constexpr std::string_view kConfigPrefix = "--config=";
+    // C++11: 使用 const char* + sizeof 替代 std::string_view
+    static const char kConfigPrefix[] = "--config=";
+    static const size_t kPrefixLen = sizeof(kConfigPrefix) - 1;  // 编译期常量，-1 去掉 '\0'
     for (int i = 1; i < argc; ++i) {
-        std::string_view arg(argv[i]);
-        if (arg.size() >= kConfigPrefix.size() &&
-            arg.compare(0, kConfigPrefix.size(), kConfigPrefix) == 0)
-            return std::string(arg.substr(kConfigPrefix.size()));
+        const char* arg = argv[i];
+        size_t argLen = strlen(arg);
+        if (argLen >= kPrefixLen &&
+            strncmp(arg, kConfigPrefix, kPrefixLen) == 0)
+            return std::string(arg + kPrefixLen);
     }
     return defaultPath;
 }

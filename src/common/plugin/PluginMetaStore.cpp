@@ -5,7 +5,7 @@
 
 #include "PluginMetaStore.h"
 
-#include <optional>
+#include "compat/OptionalCompat.h"
 
 #include "utils/log.h"
 
@@ -23,7 +23,7 @@ bool PluginMetaStore::Register(const std::string& pluginId,
     std::lock_guard<bthread::Mutex> lock(m_mutex);
 
     bool isUpdate = m_metas.count(pluginId) > 0;
-    m_metas[pluginId] = {pluginId, id, modelInfoJson};
+    m_metas[pluginId] = PluginMeta(pluginId, id, modelInfoJson);
 
     if (isUpdate) {
         INFOLOG("PluginMetaStore: updated plugin_id=%s id=%d", pluginId.c_str(), id);
@@ -54,21 +54,21 @@ std::vector<PluginMeta> PluginMetaStore::ListAll() const
 
     std::vector<PluginMeta> result;
     result.reserve(m_metas.size());
-    for (const auto& [id, meta] : m_metas) {
-        result.push_back(meta);
+    for (const auto& kv : m_metas) {
+        result.push_back(kv.second);
     }
     return result;
 }
 
-std::optional<std::string> PluginMetaStore::FindPluginIdById(int id) const
+dcp::Optional<std::string> PluginMetaStore::FindPluginIdById(int id) const
 {
-    if (id < 0) return std::nullopt;
+    if (id < 0) return dcp::nullopt;
 
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    for (const auto& [pluginId, meta] : m_metas) {
-        if (meta.id == id) return pluginId;
+    for (const auto& kv : m_metas) {
+        if (kv.second.id == id) return kv.first;
     }
-    return std::nullopt;
+    return dcp::nullopt;
 }
 
 size_t PluginMetaStore::Count() const

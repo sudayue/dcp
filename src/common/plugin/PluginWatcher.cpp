@@ -9,7 +9,7 @@
 
 #include <cerrno>
 #include <cstring>
-#include <filesystem>
+#include "compat/FilesystemCompat.h"
 #include <sys/inotify.h>
 #include <sys/select.h>
 #include <unistd.h>
@@ -62,7 +62,7 @@ bool PluginWatcher::Start(AddCallback onAdd, RemoveCallback onRemove) {
     }
 
     // 监控 ZIP 目录（文件新增）
-    if (std::filesystem::exists(kPluginZipDir)) {
+    if (fs::exists(kPluginZipDir)) {
         m_zipWatchFd = inotify_add_watch(m_inotifyFd, kPluginZipDir,
                                           IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE);
         if (m_zipWatchFd < 0) {
@@ -73,7 +73,7 @@ bool PluginWatcher::Start(AddCallback onAdd, RemoveCallback onRemove) {
     }
 
     // 监控插件目录（目录删除）
-    if (std::filesystem::exists(kPluginDir)) {
+    if (fs::exists(kPluginDir)) {
         m_pluginWatchFd = inotify_add_watch(m_inotifyFd, kPluginDir,
                                              IN_DELETE | IN_MOVED_FROM);
         if (m_pluginWatchFd < 0) {
@@ -228,7 +228,7 @@ void PluginWatcher::OnZipAdded(const std::string& zipPath) {
     // 先占位缓存：解压完成时 plugin_id 尚不可知，先用目录名占位，
     // 确保 OnDirRemoved 在 UpdatePluginId 之前被调用时也能命中缓存。
     // 回调侧加载成功后通过 UpdatePluginId 更新为真实的 plugin_id。
-    std::string dirName = std::filesystem::path(result.extractedDir).filename().string();
+    std::string dirName = fs::path(result.extractedDir).filename().string();
     {
         std::lock_guard<std::mutex> lock(m_cacheMutex);
         m_dirToPluginId[dirName] = dirName;  // 占位，后续 UpdatePluginId 覆盖

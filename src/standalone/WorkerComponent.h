@@ -62,10 +62,10 @@ public:
     size_t GetModelCount() const;
 
     /** @brief 根据 function 名查找对应的 plugin_id */
-    std::optional<std::string> FindModelByFunction(const std::string& function) const;
+    dcp::Optional<std::string> FindModelByFunction(const std::string& function) const;
 
     /** @brief 根据 catalog id 反向查找 plugin_id */
-    std::optional<std::string> FindPluginIdById(int id) const;
+    dcp::Optional<std::string> FindPluginIdById(int id) const;
 
     // ========== 执行 ==========
 

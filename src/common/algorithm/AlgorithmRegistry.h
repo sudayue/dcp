@@ -10,8 +10,8 @@
 #define DCP_COMMON_ALGORITHM_ALGORITHM_REGISTRY_H
 
 #include <bthread/mutex.h>
+#include "compat/OptionalCompat.h"
 #include <functional>
-#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -102,9 +102,9 @@ public:
     /**
      * @brief 获取算法信息（线程安全的值拷贝）
      *
-     * @return 算法信息（optional），不存在返回 std::nullopt
+     * @return 算法信息（optional），不存在返回 dcp::nullopt
      */
-    std::optional<AlgorithmInfo> GetAlgorithm(const std::string& name) const;
+    dcp::Optional<AlgorithmInfo> GetAlgorithm(const std::string& name) const;
 
     /**
      * @brief 列出所有已注册算法

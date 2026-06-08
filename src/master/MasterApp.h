@@ -32,6 +32,8 @@
 #include <atomic>
 #include <string>
 
+#include "compat/MemoryCompat.h"
+
 #include <brpc/server.h>
 
 #include "service/MasterServiceImpl.h"
@@ -127,8 +129,8 @@ public:
 private:
     MasterAppOptions m_opts;                                                                        ///< 启动配置
     std::atomic<bool> m_started{false};                                                             ///< 启动状态标志
-    std::unique_ptr<brpc::Server> m_server = std::make_unique<brpc::Server>();                      ///< brpc 服务器
-    std::unique_ptr<MasterServiceImpl> m_masterServiceImpl = std::make_unique<MasterServiceImpl>(); ///< 统一服务适配器(HTTP + RPC)
+    std::unique_ptr<brpc::Server> m_server = dcp::make_unique<brpc::Server>();                      ///< brpc 服务器
+    std::unique_ptr<MasterServiceImpl> m_masterServiceImpl = dcp::make_unique<MasterServiceImpl>(); ///< 统一服务适配器(HTTP + RPC)
 };
 
 }  // namespace dcp

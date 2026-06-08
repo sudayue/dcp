@@ -14,7 +14,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <filesystem>
+#include "compat/FilesystemCompat.h"
 #include <fstream>
 #include <memory>
 #include <thread>

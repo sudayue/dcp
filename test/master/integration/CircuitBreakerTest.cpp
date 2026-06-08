@@ -12,7 +12,7 @@
 
 #include <gtest/gtest.h>
 
-#include <filesystem>
+#include "compat/FilesystemCompat.h"
 #include <fstream>
 #include <thread>
 #include <chrono>
@@ -63,7 +63,7 @@ private:
  * @brief 获取临时Worker列表文件路径
  */
 std::string GetCircuitBreakerTestWorkerListPath() {
-    return std::filesystem::temp_directory_path() / "dcp_cb_test_workers.list";
+    return dcp::fs::temp_directory_path() / "dcp_cb_test_workers.list";
 }
 
 /**
@@ -309,7 +309,7 @@ TEST(CircuitBreakerTest, HealthyNode_WorksNormally) {
     // 清理
     server.Stop(0);
     server.Join();
-    std::filesystem::remove(workerFile);
+    dcp::fs::remove(workerFile);
 }
 
 /**
@@ -363,7 +363,7 @@ TEST(CircuitBreakerTest, UnreachableNode_IsolatedByCircuitBreaker) {
     // 清理
     server2.Stop(0);
     server2.Join();
-    std::filesystem::remove(workerFile);
+    dcp::fs::remove(workerFile);
 }
 
 // ==================== 重试机制测试 ====================
@@ -411,7 +411,7 @@ TEST(CircuitBreakerTest, RetryOnConnectionFailure) {
     // 清理
     server2.Stop(0);
     server2.Join();
-    std::filesystem::remove(workerFile);
+    dcp::fs::remove(workerFile);
 }
 
 /**
@@ -458,7 +458,7 @@ TEST(CircuitBreakerTest, NoRetryOnBusinessError) {
     // 清理
     server.Stop(0);
     server.Join();
-    std::filesystem::remove(workerFile);
+    dcp::fs::remove(workerFile);
 }
 
 // ==================== 健康检查测试 ====================
@@ -650,7 +650,7 @@ TEST(CircuitBreakerTest, MultiWorker_Failover) {
     // 清理
     server2.Stop(0);
     server2.Join();
-    std::filesystem::remove(workerFile);
+    dcp::fs::remove(workerFile);
 }
 
 }  // namespace dcp

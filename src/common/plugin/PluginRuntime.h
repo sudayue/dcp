@@ -22,8 +22,8 @@ inline std::vector<std::string> BuildAlgorithmList(
     const std::unordered_map<std::string, ValueType>& index) {
     std::vector<std::string> list;
     list.reserve(index.size());
-    for (const auto& [name, value] : index) {
-        list.push_back(name);
+    for (const auto& kv : index) {
+        list.push_back(kv.first);
     }
     return list;
 }

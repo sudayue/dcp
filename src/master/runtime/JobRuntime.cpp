@@ -72,8 +72,11 @@ void JobRuntime::CreateJob(const std::string& algorithm,
 
     bthread::RWLockWrGuard lock(m_jobRwMutex);
 
-    // try_emplace 原地构造，避免临时对象拷贝
-    auto [it, inserted] = m_jobMap.try_emplace(jobId);
+    // C++11: try_emplace 不可用，使用 find + emplace 等效实现
+    auto it = m_jobMap.find(jobId);
+    if (it == m_jobMap.end()) {
+        it = m_jobMap.emplace(jobId, JobRecord()).first;
+    }
     JobRecord& job = it->second;
     job.jobId = std::move(jobId);
     job.algorithm = algorithm;

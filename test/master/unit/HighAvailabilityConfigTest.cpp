@@ -14,7 +14,7 @@
 
 #include <gtest/gtest.h>
 
-#include <filesystem>
+#include "compat/FilesystemCompat.h"
 #include <fstream>
 #include <string>
 
@@ -45,7 +45,7 @@ void CreateWorkerListFile(const std::string& filePath, const std::vector<std::st
  * @brief 获取临时文件路径
  */
 std::string GetTempWorkerListPath() {
-    return std::filesystem::temp_directory_path() / "dcp_ha_test_workers.list";
+    return dcp::fs::temp_directory_path() / "dcp_ha_test_workers.list";
 }
 
 // ==================== Dispatch Channel 配置验证测试 ====================
@@ -66,7 +66,7 @@ TEST(HighAvailabilityConfigTest, DispatchChannel_InitSuccess_WithHAConfig) {
     std::string ns = "file://" + workerFile;
     EXPECT_EQ(0, channel.Init(ns.c_str(), "rr", &options));
 
-    std::filesystem::remove(workerFile);
+    dcp::fs::remove(workerFile);
 }
 
 TEST(HighAvailabilityConfigTest, DispatchChannel_DifferentLoadBalancers) {
@@ -88,7 +88,7 @@ TEST(HighAvailabilityConfigTest, DispatchChannel_DifferentLoadBalancers) {
     EXPECT_TRUE(tryInit("la"));
     EXPECT_TRUE(tryInit("random"));
 
-    std::filesystem::remove(workerFile);
+    dcp::fs::remove(workerFile);
 }
 
 TEST(HighAvailabilityConfigTest, DispatchChannel_InitFail_InvalidFile) {

@@ -9,7 +9,7 @@
 #include "PluginManifest.h"
 
 #include <algorithm>
-#include <filesystem>
+#include "compat/FilesystemCompat.h"
 #include <fstream>
 
 #include <nlohmann/json.hpp>
@@ -142,7 +142,7 @@ bool ParseOptionalFields(const YAML::Node& root, PluginManifest* manifest, std::
     return true;
 }
 
-bool ParseManifest(const std::filesystem::path& manifestPath,
+bool ParseManifest(const fs::path& manifestPath,
                    PluginManifest* manifest,
                    std::string* error) {
     YAML::Node root;
@@ -180,9 +180,9 @@ std::vector<std::string> NormalizeAlgorithms(const std::vector<std::string>& alg
 bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manifest, std::string* error) {
     if (manifest == nullptr || error == nullptr) return false;
 
-    const std::filesystem::path dir(pluginBaseDir);
-    const std::filesystem::path manifestPath = dir / "plugin.yaml";
-    if (!std::filesystem::exists(manifestPath)) {
+    const fs::path dir(pluginBaseDir);
+    const fs::path manifestPath = dir / "plugin.yaml";
+    if (!fs::exists(manifestPath)) {
         *error = "plugin.yaml not found";
         return false;
     }
@@ -192,12 +192,19 @@ bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manife
         return false;
     }
 
-    parsed.pluginBaseDir = std::filesystem::weakly_canonical(dir).string();
+    // weakly_canonical 不在 C++11 experimental::filesystem 中, 用 canonical + absolute 兜底
+    {
+        std::error_code ec;
+        parsed.pluginBaseDir = fs::canonical(dir, ec).string();
+        if (ec) {
+            parsed.pluginBaseDir = fs::absolute(dir).string();
+        }
+    }
 
     // 校验 entry（若提供）
     if (!parsed.entry.empty()) {
         parsed.entryPath = (dir / parsed.entry).string();
-        if (!std::filesystem::exists(parsed.entryPath)) {
+        if (!fs::exists(parsed.entryPath)) {
             *error = "plugin entry not found: " + parsed.entryPath;
             return false;
         }
@@ -206,7 +213,7 @@ bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manife
     // 校验 library（若提供）
     if (!parsed.library.empty()) {
         parsed.libraryPath = (dir / parsed.library).string();
-        if (!std::filesystem::exists(parsed.libraryPath)) {
+        if (!fs::exists(parsed.libraryPath)) {
             *error = "plugin library not found: " + parsed.libraryPath;
             return false;
         }
@@ -223,8 +230,8 @@ bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manife
 std::vector<PluginManifest> DiscoverPluginManifests(const std::string& pluginRootDir,
                                                     std::vector<std::string>* errors) {
     std::vector<PluginManifest> manifests;
-    const std::filesystem::path root(pluginRootDir);
-    if (!std::filesystem::exists(root)) {
+    const fs::path root(pluginRootDir);
+    if (!fs::exists(root)) {
         if (errors != nullptr) {
             errors->push_back("plugin root dir not found: " + pluginRootDir);
         }
@@ -232,12 +239,12 @@ std::vector<PluginManifest> DiscoverPluginManifests(const std::string& pluginRoo
     }
 
     // 两种布局：pluginRootDir 自身即包根（含 plugin.yaml）；或根下每个子目录一个包。
-    std::vector<std::filesystem::path> candidates;
-    if (std::filesystem::exists(root / "plugin.yaml")) {
+    std::vector<fs::path> candidates;
+    if (fs::exists(root / "plugin.yaml")) {
         candidates.push_back(root);
     } else {
         std::error_code ec;
-        for (auto it = std::filesystem::directory_iterator(root, ec); it != std::filesystem::end(it); ++it) {
+        for (auto it = fs::directory_iterator(root, ec); it != fs::end(it); ++it) {
             if (ec) {
                 if (errors != nullptr) {
                     errors->push_back("directory_iterator error: " + ec.message());
@@ -245,9 +252,12 @@ std::vector<PluginManifest> DiscoverPluginManifests(const std::string& pluginRoo
                 break;
             }
             const auto& entry = *it;
-            bool isDir = entry.is_directory(ec);
-            if (ec) continue;
-            if (isDir && std::filesystem::exists(entry.path() / "plugin.yaml")) {
+            bool isDir = fs::is_directory(entry.path(), ec);  // C++11 TS: 使用自由函数版本
+            if (ec) {
+                ec.clear();  // 重置后继续处理下一个 entry
+                continue;
+            }
+            if (isDir && fs::exists(entry.path() / "plugin.yaml")) {
                 candidates.push_back(entry.path());
             }
         }
@@ -325,7 +335,7 @@ bool BuildManifestFromModelJson(const std::string& modelInfoDir,
 {
     if (manifest == nullptr || error == nullptr) return false;
 
-    namespace fs = std::filesystem;
+    // C++11: 使用 dcp::fs（来自 compat/FilesystemCompat.h），不再声明局部别名
     fs::path dir(modelInfoDir);
     fs::path jsonPath = dir / "model_info.json";
     if (!fs::exists(jsonPath)) {
@@ -351,7 +361,14 @@ bool BuildManifestFromModelJson(const std::string& modelInfoDir,
         return false;
     }
 
-    manifest->pluginBaseDir = fs::weakly_canonical(dir).string();
+    // weakly_canonical 不在 C++11 experimental::filesystem 中, 用 canonical + absolute 兜底
+    {
+        std::error_code ec;
+        manifest->pluginBaseDir = fs::canonical(dir, ec).string();
+        if (ec) {
+            manifest->pluginBaseDir = fs::absolute(dir).string();
+        }
+    }
     return true;
 }
 

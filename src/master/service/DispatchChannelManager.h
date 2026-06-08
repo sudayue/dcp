@@ -23,6 +23,10 @@ struct DispatchChannelOptions {
     int connectTimeoutMs = kDefaultConnectTimeoutMs;
     int timeoutMs = kDefaultChannelTimeoutMs;
     int maxRetry = kDefaultChannelMaxRetry;
+
+    DispatchChannelOptions() = default;
+    DispatchChannelOptions(int ct, int t, int mr)
+        : connectTimeoutMs(ct), timeoutMs(t), maxRetry(mr) {}
 };
 
 /**

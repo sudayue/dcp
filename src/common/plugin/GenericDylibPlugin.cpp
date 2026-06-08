@@ -12,7 +12,7 @@
 #include "GenericDylibPlugin.h"
 
 #include <dlfcn.h>
-#include <filesystem>
+#include "compat/FilesystemCompat.h"
 #include <fstream>
 
 #include "plugin/DylibLoader.h"
@@ -107,7 +107,7 @@ int GenericDylibPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* re
     {
         std::string debugDir = "./dcp_debug";
         std::error_code ec;
-        std::filesystem::create_directories(debugDir, ec);
+        fs::create_directories(debugDir, ec);
         if (!ec) {
             std::string debugPath = debugDir + "/" + ctx.requestId + "_payload.json";
             std::ofstream ofs(debugPath, std::ios::binary | std::ios::trunc);

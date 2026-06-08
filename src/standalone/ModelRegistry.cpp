@@ -63,24 +63,24 @@ bool ModelRegistry::Unregister(const std::string& pluginId)
     return true;
 }
 
-std::optional<int> ModelRegistry::FindPort(const std::string& pluginId) const
+dcp::Optional<int> ModelRegistry::FindPort(const std::string& pluginId) const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
 
     auto it = m_routes.find(pluginId);
     if (it == m_routes.end()) {
-        return std::nullopt;
+        return dcp::nullopt;
     }
     return it->second.port;
 }
 
-std::optional<std::string> ModelRegistry::FindModelByFunction(const std::string& function) const
+dcp::Optional<std::string> ModelRegistry::FindModelByFunction(const std::string& function) const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
 
     auto it = m_funcToModel.find(function);
     if (it == m_funcToModel.end()) {
-        return std::nullopt;
+        return dcp::nullopt;
     }
     return it->second;
 }
@@ -91,8 +91,8 @@ std::vector<ModelRoute> ModelRegistry::ListAll() const
 
     std::vector<ModelRoute> result;
     result.reserve(m_routes.size());
-    for (const auto& [id, route] : m_routes) {
-        result.push_back(route);
+    for (const auto& kv : m_routes) {
+        result.push_back(kv.second);
     }
     return result;
 }

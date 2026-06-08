@@ -7,7 +7,7 @@
 
 #include "StandaloneApp.h"
 
-#include <filesystem>
+#include "compat/FilesystemCompat.h"
 #include <sstream>
 
 #include <brpc/server.h>
@@ -36,13 +36,13 @@ StandaloneApp::~StandaloneApp()
 
 bool StandaloneApp::InitPluginRuntime()
 {
-    m_runtime = std::make_unique<PluginRuntimeDylib>();
+    m_runtime = dcp::make_unique<PluginRuntimeDylib>();
 
     // 扫描 ZIP 插件包，解压到 pluginDir（幂等：已解压则跳过）
     ExtractPluginZipsForStartup("Standalone");
 
     // 加载插件目录（非致命：目录不存在或为空时进程仍启动）
-    if (std::filesystem::exists(kPluginDir)) {
+    if (fs::exists(kPluginDir)) {
         if (!m_runtime->LoadFromDirectory(kPluginDir)) {
             WARNLOG("Standalone: LoadFromDirectory('%s') returned false, no plugins loaded", kPluginDir);
         }
@@ -55,8 +55,8 @@ bool StandaloneApp::InitPluginRuntime()
 
 bool StandaloneApp::InitMasterAndWorker()
 {
-    m_masterService = std::make_unique<MasterServiceImpl>();
-    m_workerComponent = std::make_unique<WorkerComponent>();
+    m_masterService = dcp::make_unique<MasterServiceImpl>();
+    m_workerComponent = dcp::make_unique<WorkerComponent>();
 
     // 扫描 plugin_zips/ 预注册元数据（PluginHost 注册时更新 id + modelInfoJson）
     // catalog id 由 PluginHost 启动时本地匹配并通过 RegisterModelRequest.id 上报，
@@ -72,7 +72,7 @@ bool StandaloneApp::InitMasterAndWorker()
     }
 
     // 注入执行器（WorkerComponent 路由模型容器请求）
-    auto executor = std::make_unique<WorkerComponentExecutor>(m_workerComponent.get());
+    auto executor = dcp::make_unique<WorkerComponentExecutor>(m_workerComponent.get());
     m_masterService->SetExecutor(std::move(executor));
 
     // 初始化 MasterService（本地模式不写 workers.list）
@@ -89,7 +89,7 @@ bool StandaloneApp::InitMasterAndWorker()
 
 bool StandaloneApp::InitServer()
 {
-    m_server = std::make_unique<brpc::Server>();
+    m_server = dcp::make_unique<brpc::Server>();
 
     // allow_http_body_to_pb = false：与 MasterApp 保持一致，由 MasterServiceImpl 手动解析 HTTP body
     brpc::ServiceOptions svcOpts;
@@ -121,7 +121,7 @@ bool StandaloneApp::InitServer()
 
 void StandaloneApp::InitPluginWatcher()
 {
-    m_pluginWatcher = std::make_unique<PluginWatcher>();
+    m_pluginWatcher = dcp::make_unique<PluginWatcher>();
     m_pluginWatcher->Start(
         /*onAdd*/
         [this](const std::string& extractedDir) {
@@ -129,7 +129,7 @@ void StandaloneApp::InitPluginWatcher()
             if (m_runtime->LoadPlugin(extractedDir, &loadedInfo)) {
                 INFOLOG("PluginWatcher: hot-add success, plugin=%s algos=%zu",
                         loadedInfo.pluginId.c_str(), loadedInfo.algorithms.size());
-                std::string dirName = std::filesystem::path(extractedDir).filename().string();
+                std::string dirName = fs::path(extractedDir).filename().string();
                 if (m_pluginWatcher) {
                     m_pluginWatcher->UpdatePluginId(dirName, loadedInfo.pluginId);
                 }

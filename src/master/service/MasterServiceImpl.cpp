@@ -9,7 +9,7 @@
 
 #include "MasterServiceImpl.h"
 
-#include <filesystem>
+#include "compat/FilesystemCompat.h"
 #include <fstream>
 #include <memory>
 
@@ -235,7 +235,7 @@ bool ParseHttpRequestBody(brpc::Controller* cntl, TRequest* request)
 // ==================== 构造/析构 ====================
 
 MasterServiceImpl::MasterServiceImpl()
-    : m_jobRuntime(std::make_unique<JobRuntime>()), m_jobDispatcher(std::make_unique<JobDispatcher>(m_jobRuntime.get()))
+    : m_jobRuntime(dcp::make_unique<JobRuntime>()), m_jobDispatcher(dcp::make_unique<JobDispatcher>(m_jobRuntime.get()))
 {
 }
 
@@ -257,7 +257,7 @@ bool MasterServiceImpl::EnsureWorkerListFile(const std::string& workerListPath)
     size_t pos = workerListPath.find_last_of("/\\");
     if (pos != std::string::npos) {
         try {
-            std::filesystem::create_directories(workerListPath.substr(0, pos));
+            fs::create_directories(workerListPath.substr(0, pos));
         } catch (const std::exception& e) {
             ERRLOG("Failed to create directory for worker list: %s", workerListPath.c_str());
             return false;
@@ -279,8 +279,8 @@ bool MasterServiceImpl::Init(const MasterInitConfig& config)
 
     m_calculateTimeoutMs = config.calculateTimeoutMs;
 
-    m_workerRegistry = std::make_unique<WorkerRegistry>(config.workersList);
-    m_channelManager = std::make_unique<DispatchChannelManager>(
+    m_workerRegistry = dcp::make_unique<WorkerRegistry>(config.workersList);
+    m_channelManager = dcp::make_unique<DispatchChannelManager>(
         DispatchChannelOptions{config.channel.connectTimeoutMs, config.channel.timeoutMs, config.channel.maxRetry});
 
     m_jobRuntime->SetMaxCompletedJobs(static_cast<size_t>(config.maxCompletedJobs));
@@ -299,7 +299,7 @@ bool MasterServiceImpl::Init(const MasterInitConfig& config)
         return false;
     }
 
-    auto rpcExecutor = std::make_unique<RpcJobExecutor>([this](const std::string& algo) -> brpc::Channel* {
+    auto rpcExecutor = dcp::make_unique<RpcJobExecutor>([this](const std::string& algo) -> brpc::Channel* {
         if (!m_channelManager)
             return nullptr;
         return m_channelManager->GetChannelForAlgorithm(algo);

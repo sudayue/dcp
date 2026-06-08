@@ -43,7 +43,7 @@ int AllocateLoopbackPort() {
     return port;
 }
 
-bool IsDynamicEndpoint(std::string_view endpoint) {
+bool IsDynamicEndpoint(const std::string& endpoint) {
     return endpoint == "localhost:0" || endpoint == "127.0.0.1:0";
 }
 

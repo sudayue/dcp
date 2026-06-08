@@ -7,6 +7,8 @@
 
 #include <memory>
 
+#include "compat/MemoryCompat.h"
+
 #include <bthread/bthread.h>
 #include <butil/time.h>
 
@@ -45,7 +47,7 @@ void JobDispatcher::DispatchAsync(const std::string& jobId,
                                    const std::string& payloadJson,
                                    int id,
                                    const std::string& pluginId) {
-    auto ctx = std::make_unique<DispatchCtx>();
+    auto ctx = dcp::make_unique<DispatchCtx>();
     ctx->jobId = jobId;
     ctx->payloadJson = payloadJson;
     ctx->algorithm = algorithm;

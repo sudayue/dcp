@@ -136,7 +136,8 @@ LaunchResult Launch(const LaunchOptions& options) {
     std::vector<char*> argv;
     argv.reserve(argsStorage.size() + 1);
     for (auto& arg : argsStorage) {
-        argv.push_back(arg.data());
+        // C++11: string::data() 返回 const char*, 使用 &arg[0] 获取非 const 指针供 posix_spawn
+        argv.push_back(&arg[0]);
     }
     argv.push_back(nullptr);
 

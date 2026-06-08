@@ -31,7 +31,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
-#include <filesystem>
+#include "compat/FilesystemCompat.h"
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -72,12 +72,12 @@ bool LoadManifestFromPath(const std::string& manifestPath,
                           dcp::PluginManifest* manifest,
                           std::string* error) {
     std::string yamlPath = manifestPath + "/plugin.yaml";
-    if (std::filesystem::exists(yamlPath)) {
+    if (dcp::fs::exists(yamlPath)) {
         // 模式 A：plugin.yaml 存在（source-built 插件，向后兼容）
         return dcp::LoadPluginManifest(manifestPath, manifest, error);
     }
 
-    if (std::filesystem::exists(manifestPath + "/model_info.json")) {
+    if (dcp::fs::exists(manifestPath + "/model_info.json")) {
         // 模式 B：无 plugin.yaml，从 model_info.json 构建（外部 ZIP 插件）
         if (!dcp::BuildManifestFromModelJson(manifestPath, manifest, error)) {
             return false;
@@ -179,11 +179,11 @@ std::string FindCatalogFile(const std::string& configPath,
             // 相对路径：以 dcp.yaml 所在目录为基准
             if (catalogPath[0] != '/') {
                 std::string configDir =
-                    std::filesystem::path(configPath).parent_path().string();
+                    dcp::fs::path(configPath).parent_path().string();
                 catalogPath = configDir + "/" + catalogPath;
             }
 
-            if (std::filesystem::exists(catalogPath)) {
+            if (dcp::fs::exists(catalogPath)) {
                 INFOLOG("[PluginHost] Using catalog: %s", catalogPath.c_str());
                 return catalogPath;
             }
@@ -214,7 +214,7 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(
     // 查找 dcp.yaml（按 kDcpConfigPaths 定义的优先级）
     std::string configPath;
     for (const auto* path : dcp::kDcpConfigPaths) {
-        if (std::filesystem::exists(path)) {
+        if (dcp::fs::exists(path)) {
             configPath = path;
             break;
         }
@@ -289,7 +289,7 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(
                    pluginId.c_str());
         }
 
-        auto ctx = std::make_unique<RegistrationContext>();
+        auto ctx = dcp::make_unique<RegistrationContext>();
         ctx->pluginId = pluginId;
         ctx->normalizedModelInfoJson = normalizedJson;
         ctx->workerEndpoint = workerEndpoint;

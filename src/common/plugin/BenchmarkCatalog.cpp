@@ -184,7 +184,9 @@ std::string ExtractFieldValue(const nlohmann::json& json, const std::string& key
  * @return true 所有字段均匹配
  */
 bool DynamicMatchModel(const BenchmarkModel& model, const nlohmann::json& modelJson) {
-    for (const auto& [key, expectedValue] : model.fields) {
+    for (const auto& kv : model.fields) {
+        const std::string& key = kv.first;
+        const std::string& expectedValue = kv.second;
         std::string actualValue = ExtractFieldValue(modelJson, key);
         // 兜底：model_info.json 中可能用 "version" 代替 "model_version"
         if (actualValue.empty() && key == "model_version") {

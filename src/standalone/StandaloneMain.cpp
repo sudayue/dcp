@@ -11,7 +11,7 @@
  * 唯一的 CLI 参数是 --config=<path> 指定 YAML 文件位置。
  */
 
-#include <filesystem>
+#include "compat/FilesystemCompat.h"
 
 #include "config/AppConfig.h"
 #include "StandaloneApp.h"
@@ -23,7 +23,7 @@ int main(int argc, char* argv[]) {
 
     // 步骤 2：加载 YAML 配置（仅加载可配置字段，路径类由 Options 默认值固定）
     dcp::AppConfig appConfig;
-    if (!configPath.empty() && std::filesystem::exists(configPath)) {
+    if (!configPath.empty() && dcp::fs::exists(configPath)) {
         appConfig.LoadFromFile(configPath);
     }
 

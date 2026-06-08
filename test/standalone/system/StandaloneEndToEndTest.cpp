@@ -11,7 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
-#include <filesystem>
+#include "compat/FilesystemCompat.h"
 #include <fstream>
 #include <thread>
 

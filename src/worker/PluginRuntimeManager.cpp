@@ -12,6 +12,7 @@
 #include <chrono>
 #include <thread>
 
+#include "compat/MemoryCompat.h"
 #include <brpc/controller.h>
 
 #include "plugin/PluginConstants.h"
@@ -52,7 +53,13 @@ bool PluginRuntimeManager::LoadFromDirectory(const std::string& pluginRootDir)
     std::vector<bool> skip(manifests.size(), false);
     for (size_t i = 0; i < manifests.size(); ++i) {
         for (const auto& algo : manifests[i].algorithms) {
-            auto [it, inserted] = firstWithAlgorithm.try_emplace(algo, i);
+            // C++11: try_emplace 不可用，使用 find + emplace 等效实现
+            auto it = firstWithAlgorithm.find(algo);
+            bool inserted = false;
+            if (it == firstWithAlgorithm.end()) {
+                it = firstWithAlgorithm.emplace(algo, i).first;
+                inserted = true;
+            }
             if (!inserted && it->second != i) {
                 skip[i] = true;
                 WARNLOG("Duplicate algorithm '%s', skipping plugin %s (already in %s)", algo.c_str(),
@@ -243,7 +250,7 @@ std::shared_ptr<PluginRuntimeManager::RuntimeClient> PluginRuntimeManager::Build
         WARNLOG("Failed to init plugin channel: endpoint=%s", endpoint.c_str());
         return nullptr;
     }
-    client->stub = std::make_unique<dcp::plugin::v1::PluginRuntimeService_Stub>(&client->channel);
+    client->stub = dcp::make_unique<dcp::plugin::v1::PluginRuntimeService_Stub>(&client->channel);
     return client;
 }
 
