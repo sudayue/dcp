@@ -12,10 +12,11 @@
 #   start.sh s        启动 Standalone（自动重启 + 预解压）
 #
 # 环境变量:
-#   DCP_HOME             安装前缀（默认自检测脚本所在位置）
-#   DCP_NO_AUTO_RESTART  设为 1 禁用 Standalone 自动重启
-#   DCP_MAX_RESTART      最大重启次数（默认 5）
-#   DCP_RESTART_DELAY_S  初始重启延迟秒数（指数退避，默认 1s）
+#   DCP_PORT              覆盖 conf/dcp.yaml 中的 standalone.port（临时文件，不修改配置）
+#   DCP_HOME              安装前缀（默认自检测脚本所在位置）
+#   DCP_NO_AUTO_RESTART   设为 1 禁用 Standalone 自动重启
+#   DCP_MAX_RESTART       最大重启次数（默认 5）
+#   DCP_RESTART_DELAY_S   初始重启延迟秒数（指数退避，默认 1s）
 # =============================================================================
 
 set -euo pipefail
@@ -56,13 +57,22 @@ case "${MODE}" in
             "${PREFIX}/bin/extract-plugins.sh"
         fi
 
+        # 端口覆盖：DCP_PORT 环境变量优先于 dcp.yaml 中的配置
+        local config_path="${PREFIX}/conf/dcp.yaml"
+        if [[ -n "${DCP_PORT:-}" ]]; then
+            local tmp_config="${PREFIX}/conf/.dcp.yaml.tmp"
+            sed "s/port: [0-9]*/port: ${DCP_PORT}/" "${config_path}" > "${tmp_config}"
+            config_path="${tmp_config}"
+            echo "[start.sh] DCP_PORT=${DCP_PORT}, using temporary config"
+        fi
+
         # 自动重启循环
         MAX_RESTART="${DCP_MAX_RESTART:-5}"
         BASE_DELAY="${DCP_RESTART_DELAY_S:-1}"
         restart_count=0
 
         while true; do
-            "${PREFIX}/bin/dcp_standalone" --config="${PREFIX}/conf/dcp.yaml"
+            "${PREFIX}/bin/dcp_standalone" --config="${config_path}"
             rc=$?
 
             if [[ "${DCP_NO_AUTO_RESTART:-0}" == "1" ]]; then
