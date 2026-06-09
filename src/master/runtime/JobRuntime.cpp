@@ -136,7 +136,7 @@ void JobRuntime::QueryJob(const std::string& jobId,
 
     switch (job.state) {
         case JobState::kSuccess:
-            response->mutable_result()->CopyFrom(job.result);
+            response->set_result(job.result.result());
             break;
         default:
             break;

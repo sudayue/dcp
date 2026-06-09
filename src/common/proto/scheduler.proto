@@ -29,7 +29,7 @@ message JobResponse {
     string message = 2;
     string job_id = 3;
     string status = 4;
-    dcp.plugin.v1.AlgorithmResult result = 6;          // 算法结果
+    string result = 6;          // 算法结果
 }
 
 message QueryJobRequest {
@@ -43,7 +43,7 @@ message QueryJobResponse {
     string job_id = 4;
     string status = 5;
     double progress = 6;
-    dcp.plugin.v1.AlgorithmResult result = 7;      // 查询结果
+    string result = 7;      // 查询结果
 }
 
 // ==================== Worker 相关 ====================
@@ -144,7 +144,7 @@ message ListPluginsResponse {
 
 message ModelInfo {
     string plugin_id = 1;          // SHA256(model_info.json)[:12]
-    string model_info_json = 2;    // model_info.json 原文（JSON 字符串）
+    string model_info = 2;         // model_info.json 原文（JSON 字符串）
     int32 id = 3;                  // catalog JSON models[].id（如 5），无 catalog 时 -1
 }
 

@@ -96,8 +96,8 @@ TEST_F(JobRuntimeTest, CompleteJob_Success) {
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
     EXPECT_EQ(queryResp.status(), "SUCCESS");
-    ASSERT_TRUE(queryResp.has_result());
-    EXPECT_EQ(queryResp.result().result(), "result data");
+    ASSERT_FALSE(queryResp.result().empty());
+    EXPECT_EQ(queryResp.result(), "result data");
     EXPECT_EQ(queryResp.progress(), 100.0);
 }
 
@@ -113,8 +113,8 @@ TEST_F(JobRuntimeTest, CompleteJob_Success_Json) {
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
     EXPECT_EQ(queryResp.status(), "SUCCESS");
-    ASSERT_TRUE(queryResp.has_result());
-    EXPECT_EQ(queryResp.result().result(), R"({"key":"value"})");
+    ASSERT_FALSE(queryResp.result().empty());
+    EXPECT_EQ(queryResp.result(), R"({"key":"value"})");
     EXPECT_EQ(queryResp.progress(), 100.0);
 }
 
@@ -153,8 +153,8 @@ TEST_F(JobRuntimeTest, CompleteJob_AlreadyTerminal) {
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
     EXPECT_EQ(queryResp.status(), "SUCCESS");
-    ASSERT_TRUE(queryResp.has_result());
-    EXPECT_EQ(queryResp.result().result(), "first result");
+    ASSERT_FALSE(queryResp.result().empty());
+    EXPECT_EQ(queryResp.result(), "first result");
 }
 
 // ==================== CompleteJob 测试（sync 回调路径）====================

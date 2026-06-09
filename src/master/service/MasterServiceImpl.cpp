@@ -28,6 +28,7 @@
 #include "plugin_runtime.pb.h"
 
 #include <brpc/json2pb/json_to_pb.h>
+#include "utils/HttpJsonHelper.h"
 
 namespace dcp {
 
@@ -537,6 +538,11 @@ void MasterServiceImpl::QueryJob(google::protobuf::RpcController* controller, co
     if (response->code() != 0) {
         SetHttpStatus(cntl, response->code());
     }
+
+    // proto string 字段按 proto3 JSON 规范会被序列化为 "值"（带引号转义），
+    // 此处将 result 字段的内容从 JSON 字符串重新解析为原生 JSON 对象/数组。
+    // 例如 result="{\"freq\":100}" → result={"freq":100}
+    WriteHttpJsonResponse(cntl, *response, {"result"});
 }
 
 void MasterServiceImpl::QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response) {
@@ -601,13 +607,18 @@ void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, c
         response->set_job_id(jobId);
         response->set_status(JobStateToString(syncResult->GetState()));
         if (syncResult->GetState() == JobState::kSuccess) {
-            response->mutable_result()->CopyFrom(syncResult->GetResult());
+            response->set_result(syncResult->GetResult().result());
         }
     }
 
     if (response->code() != 0) {
         SetHttpStatus(cntl, response->code());
     }
+
+    // proto string 字段按 proto3 JSON 规范会被序列化为 "值"（带引号转义），
+    // 此处将 result 字段的内容从 JSON 字符串重新解析为原生 JSON 对象/数组。
+    // 例如 result="{\"freq\":100}" → result={"freq":100}
+    WriteHttpJsonResponse(cntl, *response, {"result"});
 }
 
 void MasterServiceImpl::RegisterWorker(google::protobuf::RpcController* controller,
@@ -660,8 +671,8 @@ void MasterServiceImpl::ListModels(google::protobuf::RpcController* controller,
                                     const dcp::v1::ListModelsRequest* /*request*/,
                                     dcp::v1::ListModelsResponse* response, google::protobuf::Closure* done)
 {
-    (void)controller;
     brpc::ClosureGuard doneGuard(done);
+    brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
 
     response->set_code(0);
     response->set_message("ok");
@@ -674,9 +685,13 @@ void MasterServiceImpl::ListModels(google::protobuf::RpcController* controller,
             auto* info = response->add_models();
             info->set_plugin_id(meta.pluginId);
             info->set_id(meta.id);
-            info->set_model_info_json(meta.modelInfoJson);
+            info->set_model_info(meta.modelInfoJson);
         }
     }
+
+    // 将 models[].model_info 从 JSON 字符串重新解析为原生 JSON 对象。
+    // 例如 model_info="{\"inputs\":...}" → model_info={"inputs":...}
+    WriteHttpJsonResponse(cntl, *response, {"models.model_info"});
 }
 
 // ==================== 启动时健康检查清理 ====================

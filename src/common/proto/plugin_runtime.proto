@@ -16,7 +16,7 @@ option cc_generic_services = true;
 
 // 通用算法结果，所有组件（Master/Worker/Plugin）共知。
 message AlgorithmResult {
-    bytes result = 1;              ///< 算法结果内容
+    string result = 1;              ///< 算法结果内容（JSON/文本）
 }
 
 // ==================== Handshake ====================

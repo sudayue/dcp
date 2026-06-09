@@ -313,7 +313,7 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(
         ctx->regReq.set_plugin_id(pluginId);
         ctx->regReq.set_model_version(manifest.pluginVersion);
         ctx->regReq.set_port(actualPort);
-        ctx->regReq.set_model_info_json(normalizedJson);
+        ctx->regReq.set_model_info(normalizedJson);
         ctx->regReq.set_id(catalogId);
         for (const auto& algo : manifest.algorithms) {
             ctx->regReq.add_functions(algo);

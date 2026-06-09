@@ -75,9 +75,9 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
     // catalog id 由 PluginHost 侧匹配后通过 request->id() 上报，直接使用
     int catalogId = request->id();
 
-    // 注册元数据到 PluginMetaStore（如果有 model_info_json）
-    if (m_metaStore && !request->model_info_json().empty()) {
-        m_metaStore->Register(pluginId, catalogId, request->model_info_json());
+    // 注册元数据到 PluginMetaStore（如果有 model_info）
+    if (m_metaStore && !request->model_info().empty()) {
+        m_metaStore->Register(pluginId, catalogId, request->model_info());
     }
 
     response->set_code(0);
