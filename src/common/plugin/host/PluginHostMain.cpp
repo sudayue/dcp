@@ -71,22 +71,33 @@ bool LoadManifestFromPath(const std::string& manifestPath,
                           const std::string& library,
                           dcp::PluginManifest* manifest,
                           std::string* error) {
+    INFOLOG("[PluginHost] LoadManifestFromPath: manifestPath=%s library=%s",
+            manifestPath.c_str(), library.c_str());
+
     std::string yamlPath = manifestPath + "/plugin.yaml";
     if (dcp::fs::exists(yamlPath)) {
         // 模式 A：plugin.yaml 存在（source-built 插件，向后兼容）
+        INFOLOG("[PluginHost] Mode A: loading from plugin.yaml at %s", yamlPath.c_str());
         return dcp::LoadPluginManifest(manifestPath, manifest, error);
     }
 
     if (dcp::fs::exists(manifestPath + "/model_info.json")) {
         // 模式 B：无 plugin.yaml，从 model_info.json 构建（外部 ZIP 插件）
+        INFOLOG("[PluginHost] Mode B: building from model_info.json");
         if (!dcp::BuildManifestFromModelJson(manifestPath, manifest, error)) {
             return false;
         }
-        // 库路径由调用者通过参数传入
-        manifest->libraryPath = library;
+        // libraryPath 指向算法 .so（GenericDylibPlugin::Initialize 优先使用此字段）
+        // library 参数（generic wrapper .so）由 LoadAndInitPlugin 直接使用，不走 libraryPath
+        if (!manifest->library.empty()) {
+            manifest->libraryPath = manifestPath + "/lib/" + manifest->library;
+        } else {
+            manifest->libraryPath = library;
+        }
         manifest->hasLibrary = true;
-        INFOLOG("[PluginHost] Built manifest from model_info.json: pluginId=%s, algorithms=%zu",
-                manifest->pluginId.c_str(), manifest->algorithms.size());
+        INFOLOG("[PluginHost] Built manifest from model_info.json: pluginId=%s algorithms=%zu libraryPath=%s library=%s",
+                manifest->pluginId.c_str(), manifest->algorithms.size(),
+                manifest->libraryPath.c_str(), manifest->library.c_str());
         return true;
     }
 
@@ -105,6 +116,11 @@ dcp::IPlugin* LoadAndInitPlugin(
     const std::string& library,
     const dcp::PluginManifest& manifest,
     dcp::DestroyPluginFunc* outDestroyFn) {
+
+    INFOLOG("[PluginHost] LoadAndInitPlugin: library=%s pluginId=%s pluginBaseDir=%s",
+            library.c_str(), manifest.pluginId.c_str(), manifest.pluginBaseDir.c_str());
+    INFOLOG("[PluginHost]   manifest.library=%s manifest.libraryPath=%s",
+            manifest.library.c_str(), manifest.libraryPath.c_str());
 
     void* handle = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!handle) {

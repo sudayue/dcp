@@ -222,10 +222,13 @@ PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath)
     std::string pluginBaseDir = jsonPath.substr(0, jsonPath.rfind('/'));
 
     // 6. 生成 plugin.yaml
-    // library 字段写入算法 .so 文件名（来自 model_info.json 的 dynamic_link_lib_name），
-// GenericDylibPlugin::Initialize() 使用此字段拼接 pluginBaseDir/lib/<library> 加载算法库。
-// generic wrapper .so 路径由脚本在 model_info.json 存在时固定使用。
-if (!WritePluginYaml(pluginBaseDir, manifest, manifest.library)) {
+    // library 字段写入算法 .so 相对于 pluginBaseDir 的路径（lib/<dynamic_link_lib_name>），
+    // 便于 LoadPluginManifest 的 fs::exists 校验和 GenericDylibPlugin::Initialize 直接使用 libraryPath。
+    // generic wrapper .so 路径由脚本在 model_info.json 存在时固定使用。
+    std::string libraryRelPath = manifest.library.empty() ? "" : ("lib/" + manifest.library);
+    INFOLOG("[PluginUtils] Writing plugin.yaml: pluginBaseDir=%s library=%s calcFunctionName=%s",
+            pluginBaseDir.c_str(), libraryRelPath.c_str(), manifest.calcFunctionName.c_str());
+    if (!WritePluginYaml(pluginBaseDir, manifest, libraryRelPath)) {
         result.error = "failed to write plugin.yaml";
         return result;
     }

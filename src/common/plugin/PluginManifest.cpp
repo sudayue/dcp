@@ -17,6 +17,7 @@
 
 #include "plugin/PluginConstants.h"
 #include "plugin/PluginUtils.h"
+#include "utils/log.h"
 
 namespace dcp {
 namespace {
@@ -213,6 +214,8 @@ bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manife
     // 校验 library（若提供）
     if (!parsed.library.empty()) {
         parsed.libraryPath = (dir / parsed.library).string();
+        INFOLOG("[LoadPluginManifest] library resolution: pluginBaseDir=%s library=%s -> libraryPath=%s",
+                dir.string().c_str(), parsed.library.c_str(), parsed.libraryPath.c_str());
         if (!fs::exists(parsed.libraryPath)) {
             *error = "plugin library not found: " + parsed.libraryPath;
             return false;

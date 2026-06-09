@@ -40,8 +40,29 @@ const PluginManifest& GenericDylibPlugin::GetManifest() const {
 int GenericDylibPlugin::Initialize() {
     if (m_initialized) return kPluginErrorOk;
 
+    // 构建算法库绝对路径：
+    //   优先使用 LoadPluginManifest 已解析的 libraryPath（含 fs::exists 校验），
+    //   回退到手动拼接 pluginBaseDir/lib/<library>（兼容直接构造 manifest 的场景）
+    std::string libPath;
+    if (!m_manifest.libraryPath.empty()) {
+        libPath = m_manifest.libraryPath;
+        INFOLOG("[GenericDylibPlugin] Using manifest.libraryPath: %s", libPath.c_str());
+    } else if (!m_manifest.library.empty() && m_manifest.library[0] == '/') {
+        libPath = m_manifest.library;
+        INFOLOG("[GenericDylibPlugin] library is absolute path, using directly: %s", libPath.c_str());
+    } else {
+        libPath = m_manifest.pluginBaseDir + "/lib/" + m_manifest.library;
+        INFOLOG("[GenericDylibPlugin] library is relative, resolved to: %s", libPath.c_str());
+    }
+
+    INFOLOG("[GenericDylibPlugin] Initialize: pluginId=%s pluginBaseDir=%s library=%s libraryPath=%s calcFunctionName=%s",
+            m_manifest.pluginId.c_str(),
+            m_manifest.pluginBaseDir.c_str(),
+            m_manifest.library.c_str(),
+            m_manifest.libraryPath.c_str(),
+            m_manifest.calcFunctionName.c_str());
+
     // dlopen 算法库（经由 DylibLoader 获得前置诊断 + 崩溃捕获能力）
-    std::string libPath = m_manifest.pluginBaseDir + "/lib/" + m_manifest.library;
     m_dlHandle = DylibLoader::SafeDlopen(libPath, RTLD_NOW | RTLD_LOCAL);
     if (!m_dlHandle) {
         ERRLOG("[GenericDylibPlugin] SafeDlopen failed: %s (%s)", libPath.c_str(), dlerror());
