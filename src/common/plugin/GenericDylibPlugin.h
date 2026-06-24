@@ -12,8 +12,12 @@
  *   Execute → 调用入口函数(input_json) → output_json
  *   析构 → dlclose
  *
- * 算法入口函数签名（所有插件统一）：
- *   int FuncName(const std::string& input, std::string& output);
+ * 算法入口函数签名（由 manifest.calcFuncSignature 决定）：
+ *   - string_ref（默认）：int FuncName(const std::string& input, std::string& output);
+ *   - cstr：int FuncName(const char* input, char** output);
+ *     算法负责 *output 的分配（malloc 语义），由宿主在 Execute 完成后 free。
+ *     因此算法必须使用与宿主一致的分配器（同一 CRT / 同一 malloc 实现），
+ *     否则跨分配器 free 会导致内存损坏。成功(rc==0)与失败(rc!=0)路径均由宿主释放。
  */
 
 #ifndef DCP_COMMON_PLUGIN_GENERIC_DYLIB_PLUGIN_H
@@ -59,11 +63,16 @@ private:
     PluginManifest m_manifest;              ///< 插件 manifest
     void* m_dlHandle = nullptr;             ///< dlopen 句柄
 
-    /// 算法入口函数指针类型（所有插件统一签名：input → output → 返回0成功）
-    using CalcFunc = int (*)(const std::string& input, std::string& output);
-    CalcFunc m_calcFunc = nullptr;          ///< 算法计算函数指针
+    /// 算法入口函数指针 — 两种调用约定各占一个槽位，仅 m_activeSignature 对应者被使用。
+    /// 用独立指针而非 union，避免别名歧义并简化健康检查。
+    int (*m_calcFuncStringRef)(const std::string& input, std::string& output) = nullptr;
+    int (*m_calcFuncCstr)(const char* input, char** output) = nullptr;
+    CalcFuncSignature m_activeSignature = CalcFuncSignature::kStringRef;
 
     bool m_initialized = false;             ///< 是否已完成初始化
+
+    /// 根据 m_activeSignature 分发调用到正确的函数指针
+    int CallCalcFunc(const std::string& input, std::string& output);
 };
 
 }  // namespace dcp

@@ -22,6 +22,22 @@
 namespace dcp {
 namespace {
 
+/// 解析算法入口函数调用约定（严格）：'cstr' → kCstr，'string_ref'/空 → kStringRef，其它报错。
+/// 仅 plugin.yaml 路径使用；model_info.json 路径为向后兼容采用宽松语义，不调用此函数。
+bool ParseCalcFuncSignature(const std::string& sig, PluginManifest* manifest, std::string* error) {
+    if (sig == "cstr") {
+        manifest->calcFuncSignature = CalcFuncSignature::kCstr;
+        return true;
+    }
+    if (sig == "string_ref" || sig.empty()) {
+        manifest->calcFuncSignature = CalcFuncSignature::kStringRef;
+        return true;
+    }
+    *error = std::string("unknown calc_func_signature: ") + sig +
+             " (expected 'string_ref' or 'cstr')";
+    return false;
+}
+
 /// 解析必填字符串字段：plugin_id, plugin_version, display_name
 bool ParseRequiredFields(const YAML::Node& root, PluginManifest* manifest, std::string* error) {
     auto requireString = [&](const char* key, std::string* out) -> bool {
@@ -139,6 +155,11 @@ bool ParseOptionalFields(const YAML::Node& root, PluginManifest* manifest, std::
     }
     if (root["calc_function_name"] && root["calc_function_name"].IsScalar()) {
         manifest->calcFunctionName = root["calc_function_name"].as<std::string>();
+    }
+    if (root["calc_func_signature"] && root["calc_func_signature"].IsScalar()) {
+        if (!ParseCalcFuncSignature(root["calc_func_signature"].as<std::string>(), manifest, error)) {
+            return false;
+        }
     }
     return true;
 }
@@ -326,6 +347,15 @@ bool BuildManifestFromModelJson(const nlohmann::json& j,
     manifest->library = j.value("dynamic_link_lib_name", "");
     // 算法入口函数名（GenericDylibPlugin 通过 dlsym 获取）
     manifest->calcFunctionName = j.value("calc_function_name", "");
+
+    // 算法入口函数调用约定（默认 string_ref）。
+    // 注意：model_info.json 路径保持宽松语义以向后兼容——未知值/缺失均静默当作
+    // string_ref，不报错。plugin.yaml 路径（ParseOptionalFields）才做严格校验。
+    {
+        std::string sigStr = j.value("calc_func_signature", "string_ref");
+        manifest->calcFuncSignature =
+            (sigStr == "cstr") ? CalcFuncSignature::kCstr : CalcFuncSignature::kStringRef;
+    }
 
     // model_info.json 中不存在的字段使用默认值
     manifest->protocolVersion = kPluginProtocolVersion;

@@ -21,6 +21,17 @@
 namespace dcp {
 
 /**
+ * @brief 算法入口函数调用约定
+ *
+ * 声明算法 .so 导出的入口函数签名类型。由 model_info.json 或 plugin.yaml 中的
+ * calc_func_signature 字段指定，默认 kStringRef（向后兼容）。
+ */
+enum class CalcFuncSignature {
+    kStringRef = 0,  ///< int (*)(const std::string& input, std::string& output)
+    kCstr,           ///< int (*)(const char* input, char** output) — 算法 malloc 输出，调用方 free
+};
+
+/**
  * 内存中的插件清单，字段与 plugin.yaml 对应。
  * pluginBaseDir / entryPath 不由 YAML 填写，仅由 LoadPluginManifest 在成功解析后填充。
  */
@@ -59,6 +70,8 @@ struct PluginManifest {
     int maxResultSizeMb = 32;  ///< 结果大小上限（MB），超过则拒绝返回
     /** 算法入口函数名（extern "C" 导出），GenericDylibPlugin 通过 dlsym 获取函数指针 */
     std::string calcFunctionName;
+    /** 算法入口函数调用约定，默认 string_ref（const std::string& 签名） */
+    CalcFuncSignature calcFuncSignature = CalcFuncSignature::kStringRef;
 };
 
 /**

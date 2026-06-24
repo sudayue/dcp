@@ -13,6 +13,8 @@
 
 #include <dlfcn.h>
 #include "compat/FilesystemCompat.h"
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 
 #include "plugin/DylibLoader.h"
@@ -77,12 +79,30 @@ int GenericDylibPlugin::Initialize() {
         return kPluginErrorAlgorithmRuntime;
     }
 
-    m_calcFunc = reinterpret_cast<CalcFunc>(dlsym(m_dlHandle, m_manifest.calcFunctionName.c_str()));
-    if (!m_calcFunc) {
-        ERRLOG("[GenericDylibPlugin] dlsym failed: %s (%s)", m_manifest.calcFunctionName.c_str(), dlerror());
-        dlclose(m_dlHandle);
-        m_dlHandle = nullptr;
-        return kPluginErrorAlgorithmRuntime;
+    {
+        void* sym = dlsym(m_dlHandle, m_manifest.calcFunctionName.c_str());
+        if (!sym) {
+            ERRLOG("[GenericDylibPlugin] dlsym failed: %s (%s)",
+                   m_manifest.calcFunctionName.c_str(), dlerror());
+            dlclose(m_dlHandle);
+            m_dlHandle = nullptr;
+            return kPluginErrorAlgorithmRuntime;
+        }
+
+        m_activeSignature = m_manifest.calcFuncSignature;
+        switch (m_activeSignature) {
+            case CalcFuncSignature::kCstr:
+                m_calcFuncCstr = reinterpret_cast<decltype(m_calcFuncCstr)>(sym);
+                INFOLOG("[GenericDylibPlugin] Using cstr calling convention for %s",
+                        m_manifest.calcFunctionName.c_str());
+                break;
+            case CalcFuncSignature::kStringRef:
+            default:
+                m_calcFuncStringRef = reinterpret_cast<decltype(m_calcFuncStringRef)>(sym);
+                INFOLOG("[GenericDylibPlugin] Using string_ref calling convention (default) for %s",
+                        m_manifest.calcFunctionName.c_str());
+                break;
+        }
     }
 
     m_initialized = true;
@@ -95,7 +115,7 @@ int GenericDylibPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* re
         ERRLOG("Execute: null result pointer");
         return kPluginErrorMissingParam;
     }
-    if (!m_initialized || !m_calcFunc) {
+    if (!m_initialized || !IsHealthy()) {
         result->code = kPluginErrorAlgorithmRuntime;
         result->message = "plugin not initialized";
         INFOLOG("[GenericDylibPlugin] Execute called before initialization");
@@ -142,7 +162,7 @@ int GenericDylibPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* re
 
     std::string output;
     try {
-        int rc = m_calcFunc(ctx.payloadJson, output);
+        int rc = CallCalcFunc(ctx.payloadJson, output);
         if (rc != 0) {
             result->code = kPluginErrorAlgorithmRuntime;
             result->message = "algorithm returned error code " + std::to_string(rc);
@@ -173,7 +193,36 @@ int GenericDylibPlugin::Execute(const ExecutionContext& ctx, ExecutionResult* re
 }
 
 bool GenericDylibPlugin::IsHealthy() const {
-    return m_initialized && m_calcFunc != nullptr;
+    if (!m_initialized) return false;
+    switch (m_activeSignature) {
+        case CalcFuncSignature::kCstr:
+            return m_calcFuncCstr != nullptr;
+        case CalcFuncSignature::kStringRef:
+        default:
+            return m_calcFuncStringRef != nullptr;
+    }
+}
+
+int GenericDylibPlugin::CallCalcFunc(const std::string& input, std::string& output) {
+    switch (m_activeSignature) {
+        case CalcFuncSignature::kCstr: {
+            char* rawOutput = nullptr;
+            int rc = m_calcFuncCstr(input.c_str(), &rawOutput);
+            // 无论成功/失败，算法已分配的缓冲区都必须释放，避免错误路径泄漏。
+            // 注意：调用方以宿主 malloc 语义 free，因此算法必须用与宿主一致的分配器
+            // （见头文件 cstr 约定注释）。
+            if (rawOutput != nullptr) {
+                if (rc == 0) {
+                    output.assign(rawOutput);
+                }
+                free(rawOutput);
+            }
+            return rc;
+        }
+        case CalcFuncSignature::kStringRef:
+        default:
+            return m_calcFuncStringRef(input, output);
+    }
 }
 
 }  // namespace dcp

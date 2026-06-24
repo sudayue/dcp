@@ -150,6 +150,9 @@ bool WritePluginYaml(const std::string& pluginBaseDir,
     if (!manifest.calcFunctionName.empty()) {
         yaml << "calc_function_name: " << manifest.calcFunctionName << "\n";
     }
+    if (manifest.calcFuncSignature == CalcFuncSignature::kCstr) {
+        yaml << "calc_func_signature: cstr\n";
+    }
     return true;
 }
 
