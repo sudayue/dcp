@@ -13,9 +13,14 @@
 
 #include <dlfcn.h>
 #include "compat/FilesystemCompat.h"
+#include <array>
+#include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <unordered_set>
+#include <vector>
 
 #include "plugin/DylibLoader.h"
 #include "plugin/PluginConstants.h"
@@ -63,6 +68,13 @@ int GenericDylibPlugin::Initialize() {
             m_manifest.library.c_str(),
             m_manifest.libraryPath.c_str(),
             m_manifest.calcFunctionName.c_str());
+
+    // 注入嵌入式运行时环境（如嵌入式 Python 的 PYTHONHOME/PYTHONPATH 等）。
+    // 必须在 dlopen 算法 .so 之前完成：算法 .so 内嵌的 env_helper 在解释器初始化时
+    // 通过 getenv 读取这些变量。生产环境每插件运行在独立 PluginHost 进程，setenv 天然隔离。
+    if (!m_manifest.envScriptPath.empty()) {
+        InjectRuntimeEnv();
+    }
 
     // dlopen 算法库（经由 DylibLoader 获得前置诊断 + 崩溃捕获能力）
     m_dlHandle = DylibLoader::SafeDlopen(libPath, RTLD_NOW | RTLD_LOCAL);
@@ -223,6 +235,85 @@ int GenericDylibPlugin::CallCalcFunc(const std::string& input, std::string& outp
         default:
             return m_calcFuncStringRef(input, output);
     }
+}
+
+int GenericDylibPlugin::InjectRuntimeEnv() {
+    const std::string& scriptPath = m_manifest.envScriptPath;
+    if (scriptPath.empty()) {
+        return kPluginErrorOk;
+    }
+
+    // 托管变量白名单：仅这些变量允许被脚本注入/清退，避免污染宿主进程其它环境变量。
+    // export 集：脚本 export 的变量；unset 集：脚本 unset 的变量。
+    // 注意：setenv 是进程级全局，同进程加载多个嵌入式运行时插件会互相覆盖（CPython 为进程单例）。
+    // 生产环境每插件独立 PluginHost 进程，无此问题；standalone 旧路径同进程需留意。TODO
+    static const std::unordered_set<std::string> kManagedVars = {
+        "PYTHONHOME", "PYTHONPATH", "PYTHONNOUSERSITE", "LD_LIBRARY_PATH",
+        "PYTHONIOENCODING", "LC_ALL", "LANG",
+        "PYTHONUSERBASE", "PYTHONDONTWRITEBYTECODE", "PYENV_VERSION",
+        "VIRTUAL_ENV", "CONDA_DEFAULT_ENV", "CONDA_PREFIX",
+    };
+
+    // 起子进程 source 脚本后 dump 全量环境（NUL 分隔），捕获到 stdout。
+    // source 自身输出重定向到 /dev/null，仅 env -0 输出进入管道。
+    std::string cmd = "bash -c 'source \"" + scriptPath + "\" >/dev/null 2>&1; env -0'";
+    FILE* pipe = popen(cmd.c_str(), "r");
+    if (pipe == nullptr) {
+        ERRLOG("[GenericDylibPlugin] InjectRuntimeEnv: popen failed: %s", strerror(errno));
+        return kPluginErrorAlgorithmRuntime;
+    }
+
+    // 读取全部输出
+    std::string output;
+    std::array<char, 4096> buffer{};
+    while (true) {
+        size_t n = fread(buffer.data(), 1, buffer.size(), pipe);
+        if (n == 0) {
+            break;
+        }
+        output.append(buffer.data(), n);
+    }
+    int status = pclose(pipe);
+    if (status != 0) {
+        WARNLOG("[GenericDylibPlugin] InjectRuntimeEnv: source script exited non-zero: %s (status=%d)",
+                scriptPath.c_str(), status);
+        // 仍尝试应用已捕获的环境，source 可能因 env -0 之外的原因报错但变量已导出
+    }
+
+    // 解析 NUL 分隔的 KEY=VALUE，仅处理白名单变量
+    std::unordered_set<std::string> seenInDump;
+    size_t start = 0;
+    while (start < output.size()) {
+        size_t end = output.find('\0', start);
+        if (end == std::string::npos) {
+            end = output.size();
+        }
+        std::string entry = output.substr(start, end - start);
+        start = (end < output.size()) ? end + 1 : output.size();
+
+        size_t eq = entry.find('=');
+        if (eq == std::string::npos) {
+            continue;
+        }
+        std::string key = entry.substr(0, eq);
+        std::string value = entry.substr(eq + 1);
+        if (kManagedVars.count(key) == 0) {
+            continue;
+        }
+        seenInDump.insert(key);
+        setenv(key.c_str(), value.c_str(), 1);
+        INFOLOG("[GenericDylibPlugin] InjectRuntimeEnv: setenv %s=%s", key.c_str(), value.c_str());
+    }
+
+    // 白名单中未出现在 dump 的变量：脚本已 unset，对当前进程同样 unsetenv
+    for (const auto& key : kManagedVars) {
+        if (seenInDump.count(key) == 0 && getenv(key.c_str()) != nullptr) {
+            unsetenv(key.c_str());
+            INFOLOG("[GenericDylibPlugin] InjectRuntimeEnv: unsetenv %s", key.c_str());
+        }
+    }
+
+    return kPluginErrorOk;
 }
 
 }  // namespace dcp

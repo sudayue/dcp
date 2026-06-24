@@ -73,6 +73,11 @@ private:
 
     /// 根据 m_activeSignature 分发调用到正确的函数指针
     int CallCalcFunc(const std::string& input, std::string& output);
+
+    /// 在 dlopen 算法 .so 之前，source manifest.envScriptPath 指向的环境脚本，
+    /// 将其导出的托管变量注入当前进程（setenv），并按脚本 unset 语义清退对应变量。
+    /// 仅当 manifest.envScriptPath 非空时生效；失败仅告警，不阻断加载。
+    int InjectRuntimeEnv();
 };
 
 }  // namespace dcp
