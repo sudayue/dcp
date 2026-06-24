@@ -158,6 +158,7 @@ cmake .. -G "Unix Makefiles" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DBUILD_SHARED_LIBS=ON \
     -DBUILD_STATIC_LIBS=OFF \
     -DBUILD_gflags_nothreads_LIB=OFF \
@@ -218,13 +219,16 @@ echo "========== [6/7] yaml-cpp 0.8.0 =========="
 BUILD_DIR="/tmp/dcp-yamlcpp-build"
 rm -rf "${BUILD_DIR}" && mkdir -p "${BUILD_DIR}" && cd "${BUILD_DIR}"
 tar xzf "${SRC_DIR}/yaml-cpp-0.8.0.tar.gz" --strip-components=1
+# GCC 15+：<cstdint> 不再被隐式包含，yaml-cpp 0.8.0 emitterutils.cpp 需显式引入
+# tar 每次解压都是干净的源码，sed 不会累积
+sed -i '1i#include <cstdint>' src/emitterutils.cpp
 mkdir build && cd build
-# yaml-cpp 0.8.0 未显式设置 C++ 标准，通过 CMAKE_CXX_STANDARD=11 显式锁定
 cmake .. -G "Unix Makefiles" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_CXX_STANDARD=11 \
     -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DYAML_BUILD_SHARED_LIBS=ON \
     -DYAML_CPP_BUILD_TESTS=OFF
 cmake --build . -j"${NPROC}"
@@ -233,8 +237,6 @@ rm -rf "${BUILD_DIR}"
 
 # ============================================================
 # 7. brpc 1.16.0
-# brpc 官方支持 C++11。coroutine_inl.h 中 if constexpr 仅在 example/test 中使用，
-# BUILD_UNIT_TESTS=OFF 时不会被编译。
 # ============================================================
 echo ""
 echo "========== [7/7] brpc 1.16.0 =========="
@@ -249,6 +251,11 @@ cmake -S . -B build -G "Unix Makefiles" \
     -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
     -DCMAKE_PREFIX_PATH="${PREFIX}" \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DZLIB_ROOT="${PREFIX}" \
+    -DOPENSSL_ROOT_DIR="${PREFIX}" \
+    -DCMAKE_EXE_LINKER_FLAGS="-L${PREFIX}/lib -L${PREFIX}/lib64" \
+    -DCMAKE_SHARED_LINKER_FLAGS="-L${PREFIX}/lib -L${PREFIX}/lib64" \
     -DWITH_GLOG=OFF \
     -DBUILD_UNIT_TESTS=OFF \
     -DBUILD_SHARED_LIBS=ON
@@ -277,19 +284,19 @@ copy_lib() {
 # 自动搜索 lib64 和 lib：openSUSE 等装到 lib64/，Debian/Ubuntu 装到 lib/
 # 每个库独立搜索两个目录，两个都找不到才报错。
 find_installed_so() {
-	    local pattern="$1"
-	    local found=""
-	    for try_dir in "${PREFIX}/lib64" "${PREFIX}/lib"; do
-	        found=$(find "${try_dir}" -maxdepth 1 -name "${pattern}" -type f -print -quit 2>/dev/null)
-	        if [[ -n "${found}" ]]; then
-	            echo "${found}"
-	            return 0
-	        fi
-	    done
-	    echo "错误: 在 ${PREFIX}/lib64/ 和 ${PREFIX}/lib/ 中均未找到 ${pattern}" >&2
-	    ls "${PREFIX}/lib64/" "${PREFIX}/lib/" 2>/dev/null
-	    exit 1
-	}
+        local pattern="$1"
+        local found=""
+        for try_dir in "${PREFIX}/lib64" "${PREFIX}/lib"; do
+            found=$(find "${try_dir}" -maxdepth 1 -name "${pattern}" -type f -print -quit 2>/dev/null)
+            if [[ -n "${found}" ]]; then
+                echo "${found}"
+                return 0
+            fi
+        done
+        echo "错误: 在 ${PREFIX}/lib64/ 和 ${PREFIX}/lib/ 中均未找到 ${pattern}" >&2
+        ls "${PREFIX}/lib64/" "${PREFIX}/lib/" 2>/dev/null
+        exit 1
+    }
 
 # zlib
 copy_lib "$(find_installed_so "libz.so.*")" "${OUTPUT}/zlib" libz.so libz.so.1
@@ -323,13 +330,21 @@ chmod +x "${TOOLS_DIR}/protoc"
 
 
 fi  # ---- 第三方依赖编译结束 ----
+
+# protoc RUNPATH 为 $ORIGIN/../lib，需要 tools/lib/ 下有 libprotoc.so.32 和 libprotobuf.so.32
+# 放在 deps 块外部，确保 --skip-deps 时也能创建符号链接
+mkdir -p "${DCP_ROOT}/third_party/tools/lib"
+for f in "${PREFIX}/lib/libprotoc.so"* "${PREFIX}/lib/libprotobuf.so"*; do
+    if [[ -f "$f" ]]; then
+        ln -sf "$f" "${DCP_ROOT}/third_party/tools/lib/"
+    fi
+done
+
 # ============================================================
 # 编译 DCP
 # ============================================================
 echo ""
 echo "========== 编译 DCP =========="
-# protoc 运行时需要 libprotoc.so，确保在库搜索路径中
-export LD_LIBRARY_PATH="${PREFIX}/lib:${PREFIX}/lib64:${LD_LIBRARY_PATH:-}"
 DCP_BUILD_DIR="${DCP_ROOT}/build/${BUILD_TYPE}"
 rm -rf "${DCP_BUILD_DIR}"
 cmake -S "${DCP_ROOT}" -B "${DCP_BUILD_DIR}" -G "Unix Makefiles" \
