@@ -331,14 +331,31 @@ chmod +x "${TOOLS_DIR}/protoc"
 
 fi  # ---- 第三方依赖编译结束 ----
 
-# protoc RUNPATH 为 $ORIGIN/../lib，需要 tools/lib/ 下有 libprotoc.so.32 和 libprotobuf.so.32
-# 放在 deps 块外部，确保 --skip-deps 时也能创建符号链接
-mkdir -p "${DCP_ROOT}/third_party/tools/lib"
-for f in "${PREFIX}/lib/libprotoc.so"* "${PREFIX}/lib/libprotobuf.so"*; do
-    if [[ -f "$f" ]]; then
-        ln -sf "$f" "${DCP_ROOT}/third_party/tools/lib/"
-    fi
-done
+# protoc 运行时依赖 libprotoc.so.32 / libprotobuf.so.32。protobuf 在不同发行版装到 lib/ 或 lib64/，
+# protoc 的 RUNPATH 随之为 $ORIGIN/../lib 或 $ORIGIN/../lib64。为兼容两者，把解引用后的真实 .so
+# 同时放入 tools/lib 与 tools/lib64（真实文件而非符号链接，避免指向 build 目录的悬空链接）。
+# 放在 deps 块外部，确保 --skip-deps 时也能生成。
+setup_protoc_runtime_libs() {
+    local target_dir="$1"
+    mkdir -p "${target_dir}"
+    for libname in libprotoc.so.32 libprotobuf.so.32; do
+        local src=""
+        for try_dir in "${PREFIX}/lib64" "${PREFIX}/lib"; do
+            if [[ -e "${try_dir}/${libname}" ]]; then
+                src="${try_dir}/${libname}"
+                break
+            fi
+        done
+        if [[ -z "${src}" ]]; then
+            echo "警告：未找到 ${libname}，protoc 可能无法运行" >&2
+            continue
+        fi
+        # -L 解引用符号链接拷贝真实文件；--remove-destination 避免覆盖已有符号链接报错
+        cp -vL --remove-destination "${src}" "${target_dir}/${libname}"
+    done
+}
+setup_protoc_runtime_libs "${DCP_ROOT}/third_party/tools/lib"
+setup_protoc_runtime_libs "${DCP_ROOT}/third_party/tools/lib64"
 
 # ============================================================
 # 编译 DCP
@@ -347,6 +364,11 @@ echo ""
 echo "========== 编译 DCP =========="
 DCP_BUILD_DIR="${DCP_ROOT}/build/${BUILD_TYPE}"
 rm -rf "${DCP_BUILD_DIR}"
+
+# protoc 在 configure 阶段(execute_process 探测版本)与 build 阶段(add_custom_command 生成 .pb.cc)
+# 都会被调用，需确保 libprotoc.so.32 / libprotobuf.so.32 可被加载。tools/lib 与 tools/lib64 已填充
+# 真实 .so，此处再以 LD_LIBRARY_PATH 兜底，兼容 RUNPATH 为 ../lib 或 ../lib64 两种情形。
+export LD_LIBRARY_PATH="${DCP_ROOT}/third_party/tools/lib:${DCP_ROOT}/third_party/tools/lib64${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 cmake -S "${DCP_ROOT}" -B "${DCP_BUILD_DIR}" -G "Unix Makefiles" \
     -DCMAKE_BUILD_TYPE="${BUILD_TYPE^}" \
     -DCMAKE_C_COMPILER="${CC}" \
