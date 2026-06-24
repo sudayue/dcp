@@ -95,6 +95,20 @@ bool LoadManifestFromPath(const std::string& manifestPath,
             manifest->libraryPath = library;
         }
         manifest->hasLibrary = true;
+        // 解析 env_script 绝对路径（可选）：嵌入式运行时插件声明，GenericDylibPlugin
+        // 在 dlopen 算法 .so 之前 source 该脚本注入进程级环境变量。
+        // 文件缺失不阻断加载（向后兼容），仅告警并在 Initialize 时跳过注入。
+        if (!manifest->envScript.empty()) {
+            manifest->envScriptPath = manifestPath + "/" + manifest->envScript;
+            if (!dcp::fs::exists(manifest->envScriptPath)) {
+                WARNLOG("[PluginHost] env_script not found, env injection skipped: %s",
+                        manifest->envScriptPath.c_str());
+                manifest->envScriptPath.clear();
+            } else {
+                INFOLOG("[PluginHost] env_script resolution: env_script=%s -> envScriptPath=%s",
+                        manifest->envScript.c_str(), manifest->envScriptPath.c_str());
+            }
+        }
         INFOLOG("[PluginHost] Built manifest from model_info.json: pluginId=%s algorithms=%zu libraryPath=%s library=%s",
                 manifest->pluginId.c_str(), manifest->algorithms.size(),
                 manifest->libraryPath.c_str(), manifest->library.c_str());

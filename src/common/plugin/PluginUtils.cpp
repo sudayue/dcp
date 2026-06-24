@@ -153,6 +153,10 @@ bool WritePluginYaml(const std::string& pluginBaseDir,
     if (manifest.calcFuncSignature == CalcFuncSignature::kCstr) {
         yaml << "calc_func_signature: cstr\n";
     }
+    // 环境导出脚本（可选）：透传 model_info.json 的 env_script，ZIP 重生成不丢失
+    if (!manifest.envScript.empty()) {
+        yaml << "env_script: " << manifest.envScript << "\n";
+    }
     return true;
 }
 

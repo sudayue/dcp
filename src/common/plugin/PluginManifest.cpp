@@ -365,6 +365,10 @@ bool BuildManifestFromModelJson(const nlohmann::json& j,
     manifest->library = j.value("dynamic_link_lib_name", "");
     // 算法入口函数名（GenericDylibPlugin 通过 dlsym 获取）
     manifest->calcFunctionName = j.value("calc_function_name", "");
+    // 环境导出脚本（可选）：嵌入式运行时插件（如内嵌 Python）声明，
+    // 框架在 dlopen 算法 .so 前 source 该脚本注入进程级环境变量。
+    // 缺失即空，宽松语义不报错（与 calc_func_signature 一致）。
+    manifest->envScript = j.value("env_script", "");
 
     // 算法入口函数调用约定（默认 string_ref）。
     // 注意：model_info.json 路径保持宽松语义以向后兼容——未知值/缺失均静默当作
