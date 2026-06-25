@@ -87,7 +87,7 @@ target_include_directories(dcp_generic_plugin PRIVATE
 )
 target_link_libraries(dcp_generic_plugin PRIVATE
     dcp::plugin_sdk
-    dcp::brpc
+    pthread
     ${CMAKE_DL_LIBS}
 )
 target_compile_options(dcp_generic_plugin PRIVATE -Wno-error)

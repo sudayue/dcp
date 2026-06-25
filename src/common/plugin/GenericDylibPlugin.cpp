@@ -24,7 +24,7 @@
 
 #include "plugin/DylibLoader.h"
 #include "plugin/PluginConstants.h"
-#include "utils/log.h"
+#include "plugin/generic_log.h"
 
 namespace dcp {
 
