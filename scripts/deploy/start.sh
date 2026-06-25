@@ -66,7 +66,21 @@ case "${MODE}" in
             echo "[start.sh] DCP_PORT=${DCP_PORT}, using temporary config"
         fi
 
-        # 自动重启循环
+        # 如果 DCP_NO_AUTO_RESTART=1（由 systemd 设置），跳过内部重启循环
+        # systemd 的 Restart=on-failure 接管崩溃恢复
+        # 注意：不使用 exec，改用 trap 确保临时配置文件在退出前被清理
+        if [[ "${DCP_NO_AUTO_RESTART:-0}" == "1" ]]; then
+            # 注册退出清理（临时配置文件的清理）
+            if [[ "${config_path}" != "${PREFIX}/conf/dcp.yaml" ]]; then
+                trap 'rm -f "${config_path}"' EXIT
+            fi
+            "${PREFIX}/bin/dcp_standalone" --config="${config_path}"
+            rc=$?
+            echo "[start.sh] exited rc=${rc}, auto-restart disabled"
+            exit ${rc}
+        fi
+
+        # 自动重启循环（非 systemd 环境的兜底方案）
         MAX_RESTART="${DCP_MAX_RESTART:-5}"
         BASE_DELAY="${DCP_RESTART_DELAY_S:-1}"
         restart_count=0
@@ -74,11 +88,6 @@ case "${MODE}" in
         while true; do
             "${PREFIX}/bin/dcp_standalone" --config="${config_path}"
             rc=$?
-
-            if [[ "${DCP_NO_AUTO_RESTART:-0}" == "1" ]]; then
-                echo "[start.sh] exited rc=${rc}, auto-restart disabled"
-                exit ${rc}
-            fi
             # 正常退出：0=干净退出, 130=SIGINT, 143=SIGTERM
             if [[ ${rc} -eq 0 ]] || [[ ${rc} -eq 130 ]] || [[ ${rc} -eq 143 ]]; then
                 echo "[start.sh] exited rc=${rc}, clean shutdown"

@@ -373,6 +373,28 @@ package_standalone() {
         fi
     done
 
+    # --- 启停脚本（systemd 环境兜底） ---
+    echo "--- 启停脚本 ---"
+    for util in start.sh stop.sh; do
+        local src="${ROOT_DIR}/scripts/deploy/${util}"
+        if [[ -f "${src}" ]]; then
+            cp "${src}" "${STAGE_DIR}/bin/"
+            chmod +x "${STAGE_DIR}/bin/${util}"
+            echo "  ${util}"
+        fi
+    done
+
+    # --- systemd 服务文件 ---
+    echo "--- systemd 服务 ---"
+    mkdir -p "${STAGE_DIR}/systemd"
+    for unit in dcp-standalone.service dcp-plugins.service; do
+        local src="${ROOT_DIR}/scripts/deploy/${unit}"
+        if [[ -f "${src}" ]]; then
+            cp "${src}" "${STAGE_DIR}/systemd/"
+            echo "  ${unit}"
+        fi
+    done
+
     # --- plugin_zips 目录（空目录占位，用户放入 ZIP 插件包） ---
     mkdir -p "${STAGE_DIR}/plugin_zips"
     echo "  plugin_zips/ (empty)"

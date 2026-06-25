@@ -361,6 +361,28 @@ install_from_build_tree() {
         fi
     done
 
+    # --- systemd 服务文件 ---
+    info "--- systemd 服务文件 ---"
+    make_dir "${PREFIX}/systemd"
+    # 检测运行用户：sudo 场景取 SUDO_USER，否则取当前用户
+    local svc_user="${SUDO_USER:-$(whoami)}"
+    local svc_group="$(id -gn "${svc_user}")"
+    for unit in dcp-standalone.service dcp-plugins.service; do
+        local src="${ROOT_DIR}/scripts/deploy/${unit}"
+        if [[ -f "${src}" ]]; then
+            local dst="${PREFIX}/systemd/${unit}"
+            if [[ "${DRY_RUN}" == "true" ]]; then
+                info "sed ... ${unit} (user=${svc_user}, prefix=${PREFIX}) → ${dst}"
+            else
+                sed -e "s|@PREFIX@|${PREFIX}|g" \
+                    -e "s|@DCP_USER@|${svc_user}|g" \
+                    -e "s|@DCP_GROUP@|${svc_group}|g" \
+                    "${src}" > "${dst}"
+            fi
+            MANIFEST_ENTRIES+=("${dst}")
+        fi
+    done
+
     # --- 清单 ---
     write_manifest
 
@@ -480,15 +502,30 @@ install_from_tarball() {
         done < <(find "${PKG_DIR}/conf" -maxdepth 1 -type f 2>/dev/null || true)
     fi
 
-    # --- 启停脚本（两种模式通用） ---
-    info "--- 启停脚本 ---"
-    for util in start.sh stop.sh; do
-        local src="${ROOT_DIR}/scripts/deploy/${util}"
-        if [[ -f "${src}" ]]; then
-            install_file "${src}" "${PREFIX}/bin/${util}" "755"
-            info "  ${util}"
-        fi
-    done
+    # --- systemd 服务文件 ---
+    info "--- systemd 服务文件 ---"
+    if [[ -d "${PKG_DIR}/systemd" ]]; then
+        make_dir "${PREFIX}/systemd"
+        # 检测运行用户：sudo 场景取 SUDO_USER，否则取当前用户
+        local svc_user="${SUDO_USER:-$(whoami)}"
+        local svc_group="$(id -gn "${svc_user}")"
+        while IFS= read -r unit; do
+            local name
+            name="$(basename "${unit}")"
+            local dst="${PREFIX}/systemd/${name}"
+            if [[ "${DRY_RUN}" == "true" ]]; then
+                info "sed ... ${name} (user=${svc_user}, prefix=${PREFIX}) → ${dst}"
+            else
+                sed -e "s|@PREFIX@|${PREFIX}|g" \
+                    -e "s|@DCP_USER@|${svc_user}|g" \
+                    -e "s|@DCP_GROUP@|${svc_group}|g" \
+                    "${unit}" > "${dst}"
+            fi
+            MANIFEST_ENTRIES+=("${dst}")
+        done < <(find "${PKG_DIR}/systemd" -maxdepth 1 -type f -name '*.service' 2>/dev/null || true)
+    fi
+
+    # --- 启停脚本已在 bin/ 目录中，上方遍历已覆盖，无需额外处理 ---
 
     # --- 清单 ---
     write_manifest
@@ -574,6 +611,23 @@ print_summary() {
         echo ""
         echo "  卸载方式:"
         echo "    ./scripts/deploy/uninstall.sh --prefix ${PREFIX}"
+        echo ""
+        echo "  systemd 启用方式:"
+        echo ""
+        echo "    # 服务文件已自动适配当前安装路径和用户"
+        echo "    # 查看生成的 unit 文件:"
+        echo "    cat ${PREFIX}/systemd/dcp-standalone.service"
+        echo ""
+        echo "    # 安装并启用 systemd 服务"
+        echo "    sudo cp ${PREFIX}/systemd/*.service /etc/systemd/system/"
+        echo "    sudo systemctl daemon-reload"
+        echo "    sudo systemctl enable dcp-standalone dcp-plugins"
+        echo "    sudo systemctl start dcp-standalone dcp-plugins"
+        echo ""
+        echo "  常用 systemd 命令:"
+        echo "    systemctl status dcp-standalone dcp-plugins"
+        echo "    journalctl -u dcp-standalone -f"
+        echo "    journalctl -u dcp-plugins -f"
     fi
 }
 
