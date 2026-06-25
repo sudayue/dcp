@@ -78,15 +78,7 @@ bool LoadManifestFromPath(const std::string& manifestPath,
     if (dcp::fs::exists(yamlPath)) {
         // 模式 A：plugin.yaml 存在（source-built 插件，向后兼容）
         INFOLOG("[PluginHost] Mode A: loading from plugin.yaml at %s", yamlPath.c_str());
-        bool ok = dcp::LoadPluginManifest(manifestPath, manifest, error);
-        // 诊断：Mode A 解析出口的调用约定值。若生产声明 cstr 但此处为 string_ref，
-        // 说明 plugin.yaml 中 calc_func_signature 未被解析（字段缺失/拼写/类型错误）。
-        INFOLOG("[PluginHost] Mode A result=%d: calcFuncSignature=%d (%s) calcFunctionName=%s envScriptPath=%s",
-                static_cast<int>(ok),
-                static_cast<int>(manifest->calcFuncSignature),
-                (manifest->calcFuncSignature == dcp::CalcFuncSignature::kCstr) ? "cstr" : "string_ref",
-                manifest->calcFunctionName.c_str(), manifest->envScriptPath.c_str());
-        return ok;
+        return dcp::LoadPluginManifest(manifestPath, manifest, error);
     }
 
     if (dcp::fs::exists(manifestPath + "/model_info.json")) {
@@ -120,11 +112,6 @@ bool LoadManifestFromPath(const std::string& manifestPath,
         INFOLOG("[PluginHost] Built manifest from model_info.json: pluginId=%s algorithms=%zu libraryPath=%s library=%s",
                 manifest->pluginId.c_str(), manifest->algorithms.size(),
                 manifest->libraryPath.c_str(), manifest->library.c_str());
-        // 诊断：Mode B 解析出口的调用约定值
-        INFOLOG("[PluginHost] Mode B result: calcFuncSignature=%d (%s) calcFunctionName=%s envScriptPath=%s",
-                static_cast<int>(manifest->calcFuncSignature),
-                (manifest->calcFuncSignature == dcp::CalcFuncSignature::kCstr) ? "cstr" : "string_ref",
-                manifest->calcFunctionName.c_str(), manifest->envScriptPath.c_str());
         return true;
     }
 
@@ -148,12 +135,6 @@ dcp::IPlugin* LoadAndInitPlugin(
             library.c_str(), manifest.pluginId.c_str(), manifest.pluginBaseDir.c_str());
     INFOLOG("[PluginHost]   manifest.library=%s manifest.libraryPath=%s",
             manifest.library.c_str(), manifest.libraryPath.c_str());
-    // 诊断：进入 LoadAndInitPlugin 时 manifest 的调用约定值。
-    // 若此处已是 string_ref 但生产环境声明了 cstr，说明 LoadManifestFromPath 解析阶段已丢失。
-    INFOLOG("[PluginHost]   manifest.calcFuncSignature=%d (%s) calcFunctionName=%s envScriptPath=%s",
-            static_cast<int>(manifest.calcFuncSignature),
-            (manifest.calcFuncSignature == dcp::CalcFuncSignature::kCstr) ? "cstr" : "string_ref",
-            manifest.calcFunctionName.c_str(), manifest.envScriptPath.c_str());
 
     void* handle = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
@@ -175,10 +156,6 @@ dcp::IPlugin* LoadAndInitPlugin(
         return nullptr;
     }
 
-    // 诊断：传入 DCPCreatePlugin 前最后确认调用约定值（manifest 经值传递进入 GenericDylibPlugin）
-    INFOLOG("[PluginHost] before DCPCreatePlugin: calcFuncSignature=%d (%s)",
-            static_cast<int>(manifest.calcFuncSignature),
-            (manifest.calcFuncSignature == dcp::CalcFuncSignature::kCstr) ? "cstr" : "string_ref");
     dcp::IPlugin* pluginPtr = createFn(&manifest);
     if (!pluginPtr) {
         ERRLOG("[PluginHost] DCPCreatePlugin returned nullptr");

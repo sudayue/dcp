@@ -31,17 +31,7 @@ namespace dcp {
 // ===== GenericDylibPlugin 实现 =====
 
 GenericDylibPlugin::GenericDylibPlugin(const PluginManifest& manifest)
-    : m_manifest(manifest) {
-    // 诊断：拷贝构造后立即记录调用约定，确认 manifest 值传递进入插件实例无丢失
-    INFOLOG("[GenericDylibPlugin] ctor: pluginId=%s calcFuncSignature=%d (%s) calcFunctionName=%s "
-            "envScriptPath=%s libraryPath=%s",
-            m_manifest.pluginId.c_str(),
-            static_cast<int>(m_manifest.calcFuncSignature),
-            (m_manifest.calcFuncSignature == CalcFuncSignature::kCstr) ? "cstr" : "string_ref",
-            m_manifest.calcFunctionName.c_str(),
-            m_manifest.envScriptPath.c_str(),
-            m_manifest.libraryPath.c_str());
-}
+    : m_manifest(manifest) {}
 
 GenericDylibPlugin::~GenericDylibPlugin() {
     if (m_dlHandle) {
