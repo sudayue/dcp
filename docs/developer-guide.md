@@ -155,9 +155,15 @@ plugins/<name>/
   "institution": "Bellhop Acoustic Model",
   "calc_function_name": "RunBellhop",
   "dynamic_link_lib_name": "libbellhop_core.so",
+  "calc_func_signature": "string_ref",
+  "env_script": "",
   "function": ["tl", "ray"]
 }
 ```
+
+`calc_function_name` 指定算法入口函数名（`GenericDylibPlugin` 通过 `dlsym` 获取），
+`calc_func_signature` 指定其调用约定（见 [§5.1 调用约定](#51-调用约定)），
+`env_script` 为嵌入式运行时（如内嵌 Python）声明环境导出脚本（可选）。
 
 ### 4.3 CMake 集成
 
@@ -186,6 +192,76 @@ dcp_configure_plugin(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/plugins/<name>" MOCK)
 | `algorithms` | ✓ | string[] | 算法名列表 |
 | `default_timeout_ms` | | int | Execute 默认超时（毫秒），默认 30000 |
 | `enabled` | | bool | 是否启用，默认 true |
+| `calc_function_name` | Model B ✓ | string | 算法入口函数名（`dlsym` 符号名） |
+| `calc_func_signature` | | enum | 调用约定，`string_ref`（默认）/ `cstr`，见 §5.1 |
+| `env_script` | | string | 环境导出脚本相对插件包根路径（可选） |
+
+### 5.1 调用约定
+
+`GenericDylibPlugin` 通过 `dlsym` 拿到算法入口函数指针后，按 `calc_func_signature`
+选择 ABI 调用。两种约定对应不同的算法函数签名：
+
+- **`string_ref`**（默认）：`int Func(const std::string& input, std::string& output);`
+  输出由算法写入调用方传入的 `std::string`，无所有权转移。
+- **`cstr`**：`int Func(const char* input, char** output);`
+  入参为 C 字符串；`*output` 由算法用 `malloc` 分配，**宿主在 `Execute` 完成后 `free`**。
+  因此算法必须使用与 `dcp_PluginHost` 宿主**同一 malloc 实现**（同一 CRT），
+  否则跨分配器 `free` 会导致内存损坏。
+
+#### 配置方式
+
+插件走哪条 manifest 路径，就在对应源头声明：
+
+**路径 A — 源码构建插件（`plugin.yaml`）**，由 `ParseManifest` **严格**解析：
+值必须是 `cstr` / `string_ref` / 空，其它值报错。
+
+```yaml
+calc_function_name: SolveMyModel
+calc_func_signature: cstr
+```
+
+**路径 B — 外部 ZIP 插件（`model_info.json`，无 `plugin.yaml`）**，由
+`BuildManifestFromModelJson` **宽松**解析：`"cstr"` → cstr，其它值/缺失均静默当作
+`string_ref`（不报错）。ZIP 解包后 `ExtractAndPreparePlugin` 重生成 `plugin.yaml`
+时会把该字段透传写回，不丢失。
+
+```json
+{
+  "calc_function_name": "SolveMyModel",
+  "calc_func_signature": "cstr"
+}
+```
+
+#### 生效链路
+
+```
+plugin.yaml / model_info.json
+  └─ calc_func_signature: cstr
+       └─ PluginManifest.calcFuncSignature = kCstr
+            └─ GenericDylibPlugin::Initialize: m_activeSignature = kCstr → m_calcFuncCstr = dlsym(...)
+                 └─ CallCalcFunc 走 cstr 分支: char* raw; rc = func(input.c_str(), &raw); ... free(raw)
+```
+
+#### 三个硬性前提
+
+1. 算法函数签名**必须真是 cstr**：`int Func(const char* input, char** output);`，
+   函数名与 `calc_function_name` 一致。
+2. **分配器一致**：cstr 下 `*output` 由算法 `malloc`、宿主 `free`，必须同一 CRT。
+3. `calc_function_name` 非空（cstr 经 `dlsym` 获取，缺失会在 Initialize 阶段直接报错）。
+
+#### 验证
+
+部署后发一次计算请求，看插件日志（含 `GenericDylibPlugin` 诊断输出）：
+
+```
+[BuildManifestFromModelJson] calc_func_signature: raw='cstr' -> active=cstr (...)
+[GenericDylibPlugin] calling convention: active=cstr ...
+[GenericDylibPlugin] cstr return: rc=0 rawOutput=0x... outLen=12345 out_head={...}
+```
+
+若日志显示 `raw='string_ref' -> active=string_ref`，说明声明没写进生效的 manifest 文件
+（典型根因：char* 插件未声明 `calc_func_signature`，默认走 string_ref，用错 ABI 调用
+cstr 函数导致失败）。
 
 ## 6. 协议与错误码
 

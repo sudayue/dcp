@@ -20,3 +20,4 @@
 
 - [docs/architecture.md](../docs/architecture.md)
 - [docs/developer-guide.md](../docs/developer-guide.md) §3.8 零代码模式
+- [docs/developer-guide.md](../docs/developer-guide.md) §5.1 调用约定（`calc_func_signature`: `string_ref` / `cstr`）
