@@ -31,7 +31,17 @@ namespace dcp {
 // ===== GenericDylibPlugin 实现 =====
 
 GenericDylibPlugin::GenericDylibPlugin(const PluginManifest& manifest)
-    : m_manifest(manifest) {}
+    : m_manifest(manifest) {
+    // 诊断：拷贝构造后立即记录调用约定，确认 manifest 值传递进入插件实例无丢失
+    INFOLOG("[GenericDylibPlugin] ctor: pluginId=%s calcFuncSignature=%d (%s) calcFunctionName=%s "
+            "envScriptPath=%s libraryPath=%s",
+            m_manifest.pluginId.c_str(),
+            static_cast<int>(m_manifest.calcFuncSignature),
+            (m_manifest.calcFuncSignature == CalcFuncSignature::kCstr) ? "cstr" : "string_ref",
+            m_manifest.calcFunctionName.c_str(),
+            m_manifest.envScriptPath.c_str(),
+            m_manifest.libraryPath.c_str());
+}
 
 GenericDylibPlugin::~GenericDylibPlugin() {
     if (m_dlHandle) {
@@ -100,19 +110,29 @@ int GenericDylibPlugin::Initialize() {
             m_dlHandle = nullptr;
             return kPluginErrorAlgorithmRuntime;
         }
+        INFOLOG("[GenericDylibPlugin] dlsym OK: func=%s sym=%p libPath=%s",
+                m_manifest.calcFunctionName.c_str(), sym, libPath.c_str());
 
+        // 调用约定诊断：打印 manifest 中声明的签名来源与最终生效值。
+        // 若插件实际为 cstr 约定但 manifest 未声明 calc_func_signature=cstr，
+        // 此处会显示 active=string_ref，从而用错 ABI 调用 cstr 函数导致失败。
         m_activeSignature = m_manifest.calcFuncSignature;
+        const char* sigName = (m_activeSignature == CalcFuncSignature::kCstr) ? "cstr" : "string_ref";
+        INFOLOG("[GenericDylibPlugin] calling convention: active=%s (manifest.calcFuncSignature=%d) "
+                "library=%s calcFunctionName=%s",
+                sigName, static_cast<int>(m_manifest.calcFuncSignature),
+                m_manifest.library.c_str(), m_manifest.calcFunctionName.c_str());
         switch (m_activeSignature) {
             case CalcFuncSignature::kCstr:
                 m_calcFuncCstr = reinterpret_cast<decltype(m_calcFuncCstr)>(sym);
-                INFOLOG("[GenericDylibPlugin] Using cstr calling convention for %s",
-                        m_manifest.calcFunctionName.c_str());
+                INFOLOG("[GenericDylibPlugin] Using cstr calling convention for %s, funcPtr=%p",
+                        m_manifest.calcFunctionName.c_str(), reinterpret_cast<void*>(m_calcFuncCstr));
                 break;
             case CalcFuncSignature::kStringRef:
             default:
                 m_calcFuncStringRef = reinterpret_cast<decltype(m_calcFuncStringRef)>(sym);
-                INFOLOG("[GenericDylibPlugin] Using string_ref calling convention (default) for %s",
-                        m_manifest.calcFunctionName.c_str());
+                INFOLOG("[GenericDylibPlugin] Using string_ref calling convention (default) for %s, funcPtr=%p",
+                        m_manifest.calcFunctionName.c_str(), reinterpret_cast<void*>(m_calcFuncStringRef));
                 break;
         }
     }
@@ -216,10 +236,28 @@ bool GenericDylibPlugin::IsHealthy() const {
 }
 
 int GenericDylibPlugin::CallCalcFunc(const std::string& input, std::string& output) {
+    INFOLOG("[GenericDylibPlugin] CallCalcFunc: signature=%s input_len=%zu input_head=%.200s",
+            (m_activeSignature == CalcFuncSignature::kCstr) ? "cstr" : "string_ref",
+            input.size(), input.c_str());
+
     switch (m_activeSignature) {
         case CalcFuncSignature::kCstr: {
+            // cstr 约定诊断：记录入参指针、调用前 rawOutput 初值、返回码、输出指针与长度，
+            // 用于生产环境定位 char* 函数插件调用失败（rc!=0 / 输出为空 / 崩溃）。
+            const char* inputPtr = input.c_str();
             char* rawOutput = nullptr;
-            int rc = m_calcFuncCstr(input.c_str(), &rawOutput);
+            INFOLOG("[GenericDylibPlugin] cstr call: funcPtr=%p inputPtr=%p inputLen=%zu "
+                    "rawOutputBefore=%p",
+                    reinterpret_cast<void*>(m_calcFuncCstr),
+                    const_cast<void*>(static_cast<const void*>(inputPtr)),
+                    input.size(), reinterpret_cast<void*>(rawOutput));
+
+            int rc = m_calcFuncCstr(inputPtr, &rawOutput);
+            size_t outLen = (rawOutput != nullptr) ? strlen(rawOutput) : 0;
+            INFOLOG("[GenericDylibPlugin] cstr return: rc=%d rawOutput=%p outLen=%zu out_head=%.200s",
+                    rc, reinterpret_cast<void*>(rawOutput), outLen,
+                    (rawOutput != nullptr) ? rawOutput : "(null)");
+
             // 无论成功/失败，算法已分配的缓冲区都必须释放，避免错误路径泄漏。
             // 注意：调用方以宿主 malloc 语义 free，因此算法必须用与宿主一致的分配器
             // （见头文件 cstr 约定注释）。
@@ -228,12 +266,20 @@ int GenericDylibPlugin::CallCalcFunc(const std::string& input, std::string& outp
                     output.assign(rawOutput);
                 }
                 free(rawOutput);
+                INFOLOG("[GenericDylibPlugin] cstr buffer freed: rawOutput=%p assigned=%s",
+                        reinterpret_cast<void*>(rawOutput), (rc == 0) ? "yes" : "no");
+            } else if (rc == 0) {
+                WARNLOG("[GenericDylibPlugin] cstr rc=0 but rawOutput is null (algorithm did not allocate output)");
             }
             return rc;
         }
         case CalcFuncSignature::kStringRef:
-        default:
-            return m_calcFuncStringRef(input, output);
+        default: {
+            int rc = m_calcFuncStringRef(input, output);
+            INFOLOG("[GenericDylibPlugin] string_ref return: rc=%d output_len=%zu output_head=%.200s",
+                    rc, output.size(), output.c_str());
+            return rc;
+        }
     }
 }
 

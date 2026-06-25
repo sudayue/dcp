@@ -157,9 +157,26 @@ bool ParseOptionalFields(const YAML::Node& root, PluginManifest* manifest, std::
         manifest->calcFunctionName = root["calc_function_name"].as<std::string>();
     }
     if (root["calc_func_signature"] && root["calc_func_signature"].IsScalar()) {
-        if (!ParseCalcFuncSignature(root["calc_func_signature"].as<std::string>(), manifest, error)) {
+        std::string sigStr = root["calc_func_signature"].as<std::string>();
+        INFOLOG("[ParseOptionalFields] calc_func_signature: raw='%s' (pluginId=%s) "
+                "before parse active=%d",
+                sigStr.c_str(), manifest->pluginId.c_str(),
+                static_cast<int>(manifest->calcFuncSignature));
+        if (!ParseCalcFuncSignature(sigStr, manifest, error)) {
+            ERRLOG("[ParseOptionalFields] calc_func_signature parse FAILED: raw='%s' err=%s "
+                   "(pluginId=%s)", sigStr.c_str(), error->c_str(), manifest->pluginId.c_str());
             return false;
         }
+        INFOLOG("[ParseOptionalFields] calc_func_signature parsed OK: raw='%s' -> active=%d (%s) "
+                "(pluginId=%s)",
+                sigStr.c_str(), static_cast<int>(manifest->calcFuncSignature),
+                (manifest->calcFuncSignature == CalcFuncSignature::kCstr) ? "cstr" : "string_ref",
+                manifest->pluginId.c_str());
+    } else {
+        WARNLOG("[ParseOptionalFields] calc_func_signature absent or non-scalar in plugin.yaml, "
+                "keeping default string_ref (pluginId=%s hasField=%d)",
+                manifest->pluginId.c_str(),
+                static_cast<int>(root["calc_func_signature"] ? true : false));
     }
     if (root["env_script"] && root["env_script"].IsScalar()) {
         manifest->envScript = root["env_script"].as<std::string>();
@@ -377,6 +394,15 @@ bool BuildManifestFromModelJson(const nlohmann::json& j,
         std::string sigStr = j.value("calc_func_signature", "string_ref");
         manifest->calcFuncSignature =
             (sigStr == "cstr") ? CalcFuncSignature::kCstr : CalcFuncSignature::kStringRef;
+        // 诊断：记录 model_info.json 中 calc_func_signature 原始声明与最终生效签名，
+        // 用于生产环境定位 char* 函数插件因签名未声明(默认 string_ref)导致 ABI 不匹配。
+        INFOLOG("[BuildManifestFromModelJson] calc_func_signature: raw='%s' -> active=%s "
+                "(pluginId=%s calcFunctionName=%s library=%s)",
+                sigStr.c_str(),
+                (manifest->calcFuncSignature == CalcFuncSignature::kCstr) ? "cstr" : "string_ref",
+                manifest->pluginId.c_str(),
+                manifest->calcFunctionName.c_str(),
+                manifest->library.c_str());
     }
 
     // model_info.json 中不存在的字段使用默认值
