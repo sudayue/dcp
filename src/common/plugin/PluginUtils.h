@@ -38,9 +38,11 @@ struct PluginExtractResult
  *
  * 1. 从 zip 中读取 model_info.json，提取全部字段
  * 2. 解压到 ./plugins 下（自动检测 zip 顶层目录结构）
- * 3. 生成 plugin.yaml（library 指向 ./lib/libdcp_generic_plugin.so）
+ * 3. 生成 plugin.yaml（library 指向算法 .so，即 model_info.json 的 dynamic_link_lib_name；
+ *    该 .so 不导出 DCPCreatePlugin，由 dcp_PluginHost 以 libdcp_generic_plugin.so 作为
+ *    IPlugin 工厂加载，GenericDylibPlugin 内部再 dlopen 此算法 .so）
  *
- * 输出目录和 wrapper .so 路径由安装结构固定。
+ * 输出目录由安装结构固定；wrapper .so 路径由调用方（dcp_PluginHost）传入或固定使用。
  */
 PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath);
 

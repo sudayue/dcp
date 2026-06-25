@@ -35,13 +35,17 @@ find_plugins() {
         local name=$(basename "$d")
         [[ "$name" == "README.md" ]] && continue
 
+        # model_info.json 存在 → ZIP/外部插件（算法 .so 无 DCPCreatePlugin），
+        # 固定用 generic wrapper 作为 dcp_PluginHost 的 IPlugin 工厂 .so；
+        # 其 plugin.yaml 的 library 指向算法 .so，不能直接传给 dcp_PluginHost。
+        # 无 model_info.json → 源码构建插件，library 指向自带 IPlugin .so。
         local lib_path=""
-        if [[ -f "$d/plugin.yaml" ]]; then
+        if [[ -f "$d/model_info.json" ]]; then
+            lib_path="${GENERIC_SO}"
+        elif [[ -f "$d/plugin.yaml" ]]; then
             lib_path=$(grep '^library:' "$d/plugin.yaml" | sed 's/^library:[[:space:]]*//' | tr -d '"')
             [[ "$lib_path" == ./* ]] && lib_path="$d/$lib_path"
             [[ "$lib_path" != /* ]] && lib_path="$d/$lib_path"
-        elif [[ -f "$d/model_info.json" ]]; then
-            lib_path="${GENERIC_SO}"
         else
             continue
         fi
