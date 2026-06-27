@@ -140,7 +140,10 @@ if [[ ! -d "${BUILD_DIR}" ]]; then
     exit 1
 fi
 
-# 设置 third_party 共享库搜索路径，确保间接依赖（如 libleveldb.so.1）可被找到
+# 设置 third_party 共享库搜索路径，确保间接依赖（如 libleveldb.so.1）可被找到。
+# 排除 openssl：项目二进制已静态链接自带 OpenSSL，若将其注入 LD_LIBRARY_PATH，
+# 会覆盖系统 libcurl 依赖的更高版本 OpenSSL 符号（如 OPENSSL_3.2.0），
+# 导致 ctest 进程自身加载失败。
 setup_library_path() {
     local tp_arch
     tp_arch="$(uname -m)"
@@ -148,7 +151,11 @@ setup_library_path() {
     local lib_dirs=()
     if [[ -d "${tp_libs}" ]]; then
         for d in "${tp_libs}"/*/; do
-            [[ -d "${d}" ]] && lib_dirs+=("${d%/}")
+            [[ -d "${d}" ]] || continue
+            local name
+            name="$(basename "${d%/}")"
+            [[ "${name}" == "openssl" ]] && continue
+            lib_dirs+=("${d%/}")
         done
     fi
     if [[ ${#lib_dirs[@]} -gt 0 ]]; then
