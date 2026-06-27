@@ -64,7 +64,6 @@ protected:
 
     void SetUp() override {
         m_runtime = std::make_unique<test::TestPluginRuntime>();
-        m_runtime->LoadFromDirectory("");
         m_service = std::make_unique<MasterServiceImpl>();
         m_service->SetExecutor(std::make_unique<LocalJobExecutor>(m_runtime.get()));
 

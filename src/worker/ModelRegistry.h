@@ -6,8 +6,8 @@
  * 线程安全（bthread::Mutex），无 brpc 依赖。
  */
 
-#ifndef DCP_STANDALONE_MODEL_REGISTRY_H
-#define DCP_STANDALONE_MODEL_REGISTRY_H
+#ifndef DCP_WORKER_MODEL_REGISTRY_H
+#define DCP_WORKER_MODEL_REGISTRY_H
 
 #include <bthread/mutex.h>
 #include "compat/OptionalCompat.h"
@@ -78,6 +78,11 @@ public:
      */
     size_t Count() const;
 
+    /**
+     * @brief 清空所有注册信息
+     */
+    void Clear();
+
 private:
     mutable bthread::Mutex m_mutex;
     std::unordered_map<std::string, ModelRoute> m_routes;
@@ -86,4 +91,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_STANDALONE_MODEL_REGISTRY_H
+#endif  // DCP_WORKER_MODEL_REGISTRY_H

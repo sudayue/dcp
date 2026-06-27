@@ -23,8 +23,7 @@ class WorkerComponent;
  * @class WorkerComponentExecutor
  * @brief 委托给 WorkerComponent 的作业执行器
  *
- * HasAlgorithm 始终返回 true（透传，由 Worker 端校验）。
- * ListAlgorithms 返回空（由 WorkerComponent 查询）。
+ * 所有方法均委托给 WorkerComponent（PluginRuntime）。
  */
 class WorkerComponentExecutor : public JobExecutor {
 public:

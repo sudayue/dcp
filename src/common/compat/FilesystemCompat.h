@@ -9,13 +9,15 @@
  * 覆盖的 API 子集（仅项目实际调用的部分）：
  *   path 类、directory_entry、directory_iterator、
  *   exists / is_directory / is_regular_file、
- *   canonical / absolute / create_directories
+ *   canonical / absolute / create_directories、
+ *   temp_directory_path / remove_all
  */
 
 #ifndef DCP_COMMON_COMPAT_FILESYSTEM_COMPAT_H
 #define DCP_COMMON_COMPAT_FILESYSTEM_COMPAT_H
 
 #include <cerrno>
+#include <cstdint>
 #include <climits>
 #include <cstdlib>
 #include <cstring>
@@ -61,6 +63,9 @@ public:
 
     /// 返回内部路径字符串
     const std::string& string() const noexcept { return m_path; }
+
+    /// 隐式转换为 std::string（兼容测试与现有调用点）
+    operator std::string() const { return m_path; }
 
     /// 扩展名（如 ".zip", ".so" ，不含扩展名时为空）
     path extension() const {
@@ -296,6 +301,104 @@ inline bool create_directories(const path& p) {
     bool result = create_directories(p, ec);
     if (ec) {
         throw std::system_error(ec, "create_directories: " + p.string());
+    }
+    return result;
+}
+
+// =====================================================================
+// temp_directory_path — 返回系统临时目录
+// =====================================================================
+inline path temp_directory_path() {
+    const char* tmp = std::getenv("TMPDIR");
+    if (tmp && tmp[0] != '\0') {
+        return path(tmp);
+    }
+    return path("/tmp");
+}
+
+// =====================================================================
+// remove_all — 递归删除文件或目录
+// =====================================================================
+inline std::uintmax_t remove_all(const path& p, std::error_code& ec) {
+    ec.clear();
+    struct stat st;
+    if (::stat(p.string().c_str(), &st) != 0) {
+        if (errno == ENOENT) {
+            return 0;
+        }
+        ec = std::error_code(errno, std::generic_category());
+        return static_cast<std::uintmax_t>(-1);
+    }
+
+    if (!S_ISDIR(st.st_mode)) {
+        if (::unlink(p.string().c_str()) != 0) {
+            ec = std::error_code(errno, std::generic_category());
+            return static_cast<std::uintmax_t>(-1);
+        }
+        return 1;
+    }
+
+    std::uintmax_t count = 0;
+    directory_iterator iter(p, ec);
+    if (ec) {
+        return static_cast<std::uintmax_t>(-1);
+    }
+    for (; iter != directory_iterator(); ++iter) {
+        count += remove_all(iter->path(), ec);
+        if (ec) {
+            return static_cast<std::uintmax_t>(-1);
+        }
+    }
+
+    if (::rmdir(p.string().c_str()) != 0) {
+        ec = std::error_code(errno, std::generic_category());
+        return static_cast<std::uintmax_t>(-1);
+    }
+    return count + 1;
+}
+
+inline std::uintmax_t remove_all(const path& p) {
+    std::error_code ec;
+    auto result = remove_all(p, ec);
+    if (ec) {
+        throw std::system_error(ec, "remove_all: " + p.string());
+    }
+    return result;
+}
+
+// =====================================================================
+// remove — 删除单个文件或空目录
+// =====================================================================
+inline bool remove(const path& p, std::error_code& ec) {
+    ec.clear();
+    struct stat st;
+    if (::stat(p.string().c_str(), &st) != 0) {
+        if (errno == ENOENT) {
+            return false;
+        }
+        ec = std::error_code(errno, std::generic_category());
+        return false;
+    }
+
+    if (S_ISDIR(st.st_mode)) {
+        if (::rmdir(p.string().c_str()) != 0) {
+            ec = std::error_code(errno, std::generic_category());
+            return false;
+        }
+    } else {
+        if (::unlink(p.string().c_str()) != 0) {
+            ec = std::error_code(errno, std::generic_category());
+            return false;
+        }
+    }
+    return true;
+}
+
+inline bool remove(const path& p) {
+    std::error_code ec;
+    bool result = remove(p, ec);
+    if (ec) {
+        throw std::system_error(ec, "remove: " + p.string());
     }
     return result;
 }

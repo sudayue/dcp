@@ -133,12 +133,7 @@ struct InstantAlgorithm {
  */
 class TestPluginRuntime : public PluginRuntime {
 public:
-    bool LoadFromDirectory(const std::string& /*pluginDir*/) override {
-        m_loaded = !AlgorithmRegistry::Instance().ListAlgorithms().empty();
-        return m_loaded;
-    }
-
-    void StopAll() override { m_loaded = false; }
+    void StopAll() override {}
 
     bool HasAlgorithm(const std::string& algorithm) const override {
         return AlgorithmRegistry::Instance().HasAlgorithm(algorithm);
@@ -175,13 +170,6 @@ public:
         const int rc = info->execute(request, response);
         return rc == 0;
     }
-
-    bool LoadPlugin(const std::string& /*pluginId*/, PluginInfo* /*out*/) override { return false; }
-    bool UnloadPlugin(const std::string& /*pluginId*/) override { return false; }
-    std::vector<PluginInfo> ListLoadedPlugins() const override { return {}; }
-
-private:
-    bool m_loaded = false;
 };
 
 // ==================== PollUntil ====================

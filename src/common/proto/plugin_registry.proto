@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-// dcp.standalone.v1 — 插件进程向 Worker 注册的协议
+// dcp.worker.v1 — 插件进程向 Worker 注册的协议
 //
 // 插件容器启动后调用 Worker 的 RegisterModel RPC，
 // Worker 收到后反连插件做 Handshake 验证，通过后加入路由表。
@@ -9,7 +9,7 @@ syntax = "proto3";
 //   - plugin_runtime.proto 定义 Worker↔Plugin 的 Execute 协议（不修改）
 //   - 本文件定义 Plugin→Worker 的注册协议（新增）
 
-package dcp.standalone.v1;
+package dcp.worker.v1;
 
 option cc_enable_arenas = true;
 option cc_generic_services = true;

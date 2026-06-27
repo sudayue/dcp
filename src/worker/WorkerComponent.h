@@ -2,15 +2,17 @@
  * @file WorkerComponent.h
  * @brief Worker 组件 — 整合模型路由 + 插件注册 + 执行调度
  *
- * StandaloneApp 内部的 Worker 角色，组合：
+ * Worker 角色核心组件，组合：
  *   - ModelRegistry（model_id → port 路由表）
  *   - PluginRegService（接收插件注册 RPC）
- *   - PluginChannelPool（brpc Channel 缓存）
+ *   - brpc Channel 缓存
  *   - Execute（执行入口）
+ *
+ * 实现 PluginRuntime 接口，可直接注入 WorkerServiceImpl。
  */
 
-#ifndef DCP_STANDALONE_WORKER_COMPONENT_H
-#define DCP_STANDALONE_WORKER_COMPONENT_H
+#ifndef DCP_WORKER_WORKER_COMPONENT_H
+#define DCP_WORKER_WORKER_COMPONENT_H
 
 #include <bthread/mutex.h>
 #include <memory>
@@ -22,6 +24,7 @@
 
 #include "ModelRegistry.h"
 #include "plugin/PluginMetaStore.h"
+#include "plugin/PluginRuntime.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {
@@ -31,18 +34,18 @@ class PluginRegService;
 
 /**
  * @class WorkerComponent
- * @brief Standalone 模式下的 Worker 组件
+ * @brief Worker 侧模型自注册与执行组件
  *
- * 负责插件生命周期管理和执行路由：
+ * 负责插件自注册管理和执行路由：
  *   1. 启动 PluginRegService 接收插件注册
  *   2. 维护 ModelRegistry（model_id → port）
  *   3. 管理 brpc Channel 池（port → Channel + Stub）
- *   4. 提供 Execute() 入口给 Master 调用
+ *   4. 提供 PluginRuntime::Execute() 入口给 WorkerServiceImpl 调用
  */
-class WorkerComponent {
+class WorkerComponent : public PluginRuntime {
 public:
     WorkerComponent();
-    ~WorkerComponent();
+    ~WorkerComponent() override;
 
     WorkerComponent(const WorkerComponent&) = delete;
     WorkerComponent& operator=(const WorkerComponent&) = delete;
@@ -67,20 +70,25 @@ public:
     /** @brief 根据 catalog id 反向查找 plugin_id */
     dcp::Optional<std::string> FindPluginIdById(int id) const;
 
-    // ========== 执行 ==========
+    // ========== PluginRuntime 接口 ==========
 
     /**
      * @brief 执行模型计算
      *
-     * @param pluginId   目标模型 ID
-     * @param function  算法功能名
-     * @param payloadJson 输入载荷（JSON）
-     * @param[out] response 执行结果
-     * @return true RPC 传输完成（需检查 response.code），false 传输层失败
+     * 路由优先级：id ≥ 0 > plugin_id 非空 > 参数缺失错误。
+     * 解析到具体 plugin_id 后通过 brpc Channel 调用插件进程。
      */
-    bool Execute(const std::string& pluginId, const std::string& function,
-                 const std::string& payloadJson,
-                 dcp::plugin::v1::PluginExecuteResponse* response);
+    bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
+                 dcp::plugin::v1::PluginExecuteResponse* response) override;
+
+    /** @brief 检查指定 function 是否已注册 */
+    bool HasAlgorithm(const std::string& algorithm) const override;
+
+    /** @brief 列出所有已注册的 function 名 */
+    std::vector<std::string> ListAlgorithms() const override;
+
+    /** @brief 清空路由表与缓存的 Channel */
+    void StopAll() override;
 
     // ========== 插件管理服务访问 ==========
 
@@ -91,6 +99,13 @@ public:
     PluginMetaStore* GetMetaStore();
 
 private:
+    /**
+     * @brief 对指定 plugin_id 执行 RPC 调用
+     */
+    bool ExecuteByPluginId(const std::string& pluginId,
+                           const dcp::plugin::v1::PluginExecuteRequest& request,
+                           dcp::plugin::v1::PluginExecuteResponse* response);
+
     /** brpc Channel + Stub 缓存 */
     struct ChannelEntry {
         brpc::Channel channel;
@@ -110,4 +125,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_STANDALONE_WORKER_COMPONENT_H
+#endif  // DCP_WORKER_WORKER_COMPONENT_H

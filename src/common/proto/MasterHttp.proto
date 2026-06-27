@@ -27,9 +27,4 @@ service MasterHttpService {
     // ========== 模型查询（ZIP 插件元数据）==========
     // 返回所有 ZIP 插件的 model_info.json 完整内容，与 ListAlgorithms 独立不替代。
     rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
-
-    // ========== 插件管理（运行时动态加载/卸载）==========
-    rpc LoadPlugin(LoadPluginRequest) returns (LoadPluginResponse);
-    rpc UnloadPlugin(UnloadPluginRequest) returns (UnloadPluginResponse);
-    rpc ListPlugins(ListPluginsRequest) returns (ListPluginsResponse);
 }

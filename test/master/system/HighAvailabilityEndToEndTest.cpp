@@ -134,7 +134,6 @@ struct ExecutorBundle {
 
 ExecutorBundle MakeStandaloneExecutor() {
     auto runtime = std::make_unique<test::TestPluginRuntime>();
-    runtime->LoadFromDirectory("");
     auto executor = std::make_unique<LocalJobExecutor>(runtime.get());
     return {std::move(executor), std::move(runtime)};
 }

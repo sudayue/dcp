@@ -103,4 +103,11 @@ size_t ModelRegistry::Count() const
     return m_routes.size();
 }
 
+void ModelRegistry::Clear()
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    m_routes.clear();
+    m_funcToModel.clear();
+}
+
 }  // namespace dcp

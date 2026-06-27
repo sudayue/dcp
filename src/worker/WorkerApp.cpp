@@ -4,10 +4,10 @@
  *
  * @section worker_app_impl_flow 启动流程
  *
- * 1. 构造 WorkerApp：创建 PluginRuntimeManager、WorkerSchedulerClient
- * 2. Start()：加载插件，连接 Master，注册 Worker，启动 RPC Server
+ * 1. 构造 WorkerApp：创建 WorkerComponent、WorkerSchedulerClient
+ * 2. Start()：解压 ZIP 插件包、连接 Master、注册 Worker、启动 RPC Server
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
- * 4. Stop()：停止 RPC → 注销 Worker → 清理运行时
+ * 4. Stop()：停止 RPC Server → 注销 Worker → 清理运行时
  *
  * @see dcp::WorkerApp
  */
@@ -17,6 +17,7 @@
 #include <brpc/server.h>
 
 #include "plugin/PluginUtils.h"
+#include "PluginRegService.h"
 #include "scheduler.pb.h"
 #include "utils/log.h"
 
@@ -29,7 +30,6 @@ WorkerApp::WorkerApp(const Options& options)
     : m_masterAddress(options.masterAddress),
       m_workerEndpoint(options.workerEndpoint),
       m_maxConcurrency(options.maxConcurrency),
-      m_pluginRuntime(),
       m_schedulerClient(),
       m_rpcServer(),
       m_workerService()
@@ -52,22 +52,19 @@ bool WorkerApp::Start()
     // 步骤 1：扫描 ZIP 插件包目录，解压到 pluginDir（幂等：已解压则跳过）
     ExtractPluginZipsForStartup("Worker");
 
-    if (!m_pluginRuntime.LoadFromDirectory(m_pluginDir)) {
-        ERRLOG("Failed to load plugins from: %s", m_pluginDir.c_str());
-        return false;
-    }
-
     if (!m_schedulerClient.Init(m_masterAddress)) {
         ERRLOG("Failed to init scheduler client: master=%s", m_masterAddress.c_str());
         return false;
     }
 
+    // 步骤 2：向 Master 注册 Worker
+    //
+    // 模型 B 下插件在 Worker 启动后通过 RegisterModel 自注册，因此启动时
+    // supported_algorithms 为空。分布式多 Worker 的 plugin_id -> Worker 路由
+    // 后续扩展，当前阶段单 Worker 场景通过 endpoint 即可调度。
     auto makeRegisterRequest = [&](const std::string& endpoint) {
         dcp::v1::RegisterWorkerRequest req;
         req.set_endpoint(endpoint);
-        for (const auto& algo : m_pluginRuntime.ListAlgorithms()) {
-            req.add_supported_algorithms(algo);
-        }
         return req;
     };
 
@@ -81,11 +78,19 @@ bool WorkerApp::Start()
 
     const int maxConcurrency = m_maxConcurrency > 0 ? m_maxConcurrency : 4;
 
+    // 步骤 3：启动 RPC Server，同时暴露 WorkerService（给 Master）
+    // 与 ModelRegistryService（给 PluginHost 自注册）
     m_rpcServer.reset(new brpc::Server());
-    m_workerService.reset(new WorkerServiceImpl(&m_pluginRuntime));
+    m_workerService.reset(new WorkerServiceImpl(&m_workerComponent));
 
     if (m_rpcServer->AddService(m_workerService.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        ERRLOG("Failed to add service to RPC server");
+        ERRLOG("Failed to add WorkerService to RPC server");
+        return false;
+    }
+
+    if (m_rpcServer->AddService(m_workerComponent.GetRegService(),
+                                brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+        ERRLOG("Failed to add ModelRegistryService to RPC server");
         return false;
     }
 
@@ -148,7 +153,9 @@ void WorkerApp::Stop()
 
     // 步骤 3：销毁 WorkerServiceImpl
     m_workerService.reset();
-    m_pluginRuntime.StopAll();
+
+    // 步骤 4：清空 WorkerComponent 的路由表与 Channel 池
+    m_workerComponent.StopAll();
 
     m_started = false;
     INFOLOG("WorkerApp stopped successfully");

@@ -3,26 +3,26 @@
  * @brief Worker 进程应用层封装头文件
  *
  * 本文件定义了 WorkerApp 类，负责管理 Worker 生命周期，
- * 驱动注册、拉取、执行、上报循环。
+ * 驱动注册、接收插件自注册、执行、上报循环。
  *
  * @section worker_app_design 设计原理
  *
  * WorkerApp 采用 RAII 模式管理资源：
  * - 构造时创建各组件实例（不触发网络请求）
- * - Start() 注册 Worker 并启动 RPC Server
+ * - Start() 连接 Master、注册 Worker、启动 RPC Server
  * - RunUntilAskedToQuit() 阻塞等待退出信号
  * - Stop() 优雅停止各组件
  * - 析构时自动调用 Stop()
  *
  * @section worker_app_lifecycle 生命周期
  *
- * 1. 构造：初始化配置，创建 PluginRuntimeManager、WorkerSchedulerClient
- * 2. Start()：加载插件目录，拉起插件进程，连接 Master，注册 Worker，启动 RPC Server
+ * 1. 构造：初始化配置，创建 WorkerComponent、WorkerSchedulerClient
+ * 2. Start()：解压 ZIP 插件包、连接 Master、注册 Worker、启动 RPC Server
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
- * 4. Stop()：注销 Worker，停止 RPC Server
+ * 4. Stop()：停止 RPC Server、注销 Worker、清理运行时
  *
  * @see dcp::WorkerSchedulerClient
- * @see dcp::PluginRuntime
+ * @see dcp::WorkerComponent
  */
 
 #ifndef DCP_WORKER_WORKER_APP_H
@@ -35,9 +35,9 @@
 
 #include "config/AppConfig.h"
 #include "plugin/PluginConstants.h"
-#include "PluginRuntimeManager.h"
 #include "runtime/WorkerSchedulerClient.h"
 #include "service/WorkerServiceImpl.h"
+#include "WorkerComponent.h"
 
 namespace dcp {
 
@@ -45,7 +45,7 @@ namespace dcp {
  * @class WorkerApp
  * @brief Worker 进程应用层封装
  *
- * 管理 Worker 生命周期，驱动注册、拉取、执行、上报循环。
+ * 管理 Worker 生命周期，驱动注册、接收插件自注册、执行、上报循环。
  * 是 Worker 进程的顶层管理类。
  *
  * @section worker_app_config 配置优先级
@@ -64,9 +64,9 @@ public:
      * 封装所有可配置参数，支持通过代码或配置文件设置。
      */
     struct Options {
-        std::string masterAddress;      ///< Master 南向地址，格式 "ip:port"，默认 "127.0.0.1:8710"
-        std::string workerEndpoint;     ///< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
-        int maxConcurrency = 4;         ///< 最大并发作业数，默认 4
+        std::string masterAddress;      ///\< Master 南向地址，格式 "ip:port"，默认 "127.0.0.1:8710"
+        std::string workerEndpoint;     ///\< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
+        int maxConcurrency = 4;         ///\< 最大并发作业数，默认 4
 
         /**
          * @brief 默认构造函数
@@ -79,7 +79,7 @@ public:
               workerEndpoint(kDefaultWorkerEndpoint),
               maxConcurrency(kDefaultMaxConcurrency) {}
     };
-    
+
     /**
      * @brief 构造函数（使用 Options）
      *
@@ -103,9 +103,10 @@ public:
      *
      * 执行流程：
      * 1. 幂等检查：避免重复初始化
-     * 2. 建立到 Master 的 RPC 连接
-     * 3. 注册 Worker
-     * 4. 启动 RPC Server
+     * 2. 解压 ZIP 插件包到 pluginDir
+     * 3. 建立到 Master 的 RPC 连接
+     * 4. 注册 Worker
+     * 5. 启动 RPC Server（同时暴露 WorkerService 与 ModelRegistryService）
      *
      * @return true 启动成功或重复启动，false 启动失败
      */
@@ -125,8 +126,8 @@ public:
      * @brief 停止 Worker 并释放资源
      *
      * 按顺序停止各组件：
-     * 1. 向 Master 注销 Worker
-     * 2. 停止 RPC Server
+     * 1. 停止 RPC Server
+     * 2. 向 Master 注销 Worker
      *
      * @note 可重复调用（幂等操作）
      * @see RunUntilAskedToQuit()
@@ -137,12 +138,12 @@ private:
     std::atomic<bool> m_started{false};              ///< 启动状态标志
     std::string m_masterAddress;                     ///< Master 地址
     std::string m_workerEndpoint;                    ///< Worker endpoint
-    std::string m_pluginDir = kPluginDir;                        ///< 算法插件目录
+    std::string m_pluginDir = kPluginDir;            ///< ZIP 插件包解压目标目录
     int m_maxConcurrency = 4;                        ///< 最大并发作业数
 
-    PluginRuntimeManager m_pluginRuntime;            ///< 算法插件运行时管理器
+    WorkerComponent m_workerComponent;               ///< 模型自注册与执行内核
     WorkerSchedulerClient m_schedulerClient;         ///< 调度客户端（内联创建）
-    std::unique_ptr<brpc::Server> m_rpcServer;        ///< RPC 服务器（拥有）
+    std::unique_ptr<brpc::Server> m_rpcServer;       ///< RPC 服务器（拥有）
     std::unique_ptr<WorkerServiceImpl> m_workerService; ///< RPC 服务实现（拥有）
 };
 

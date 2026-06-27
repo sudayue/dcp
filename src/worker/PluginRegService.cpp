@@ -24,8 +24,8 @@ PluginRegService::PluginRegService(ModelRegistry* registry, PluginMetaStore* met
     : m_registry(registry), m_metaStore(metaStore) {}
 
 void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
-                                     const dcp::standalone::v1::RegisterModelRequest* request,
-                                     dcp::standalone::v1::RegisterModelResponse* response,
+                                     const dcp::worker::v1::RegisterModelRequest* request,
+                                     dcp::worker::v1::RegisterModelResponse* response,
                                      google::protobuf::Closure* done)
 {
     brpc::ClosureGuard doneGuard(done);
@@ -87,8 +87,8 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
 }
 
 void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/,
-                                       const dcp::standalone::v1::UnregisterModelRequest* request,
-                                       dcp::standalone::v1::UnregisterModelResponse* response,
+                                       const dcp::worker::v1::UnregisterModelRequest* request,
+                                       dcp::worker::v1::UnregisterModelResponse* response,
                                        google::protobuf::Closure* done)
 {
     brpc::ClosureGuard doneGuard(done);
@@ -112,7 +112,7 @@ void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/
     }
 }
 
-bool PluginRegService::VerifyPlugin(int port, const dcp::standalone::v1::RegisterModelRequest& /*request*/)
+bool PluginRegService::VerifyPlugin(int port, const dcp::worker::v1::RegisterModelRequest& /*request*/)
 {
     // 构建临时 Channel 到插件
     std::string endpoint = "127.0.0.1:" + std::to_string(port);

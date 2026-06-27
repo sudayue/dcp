@@ -2,18 +2,18 @@
  * @file StandaloneApp.h
  * @brief 单机模式应用（统一架构）
  *
- * 复用 MasterServiceImpl，通过注入 LocalJobExecutor 实现本地执行。
+ * 复用 MasterServiceImpl，通过注入 WorkerComponentExecutor 实现本地执行。
  * 与分布式模式共享完全相同的业务逻辑。
  *
  * @section standalone_unified 统一架构
  *
- * StandaloneApp 本质上是 MasterApp + LocalJobExecutor 的组合：
+ * StandaloneApp 本质上是 Master + Worker 同进程组合：
  * - 复用 MasterServiceImpl 的所有业务逻辑
- * - 通过 SetExecutor 注入 LocalJobExecutor
- * - 无 RPC 开销，算法直接在进程内执行
+ * - 通过 SetExecutor 注入 WorkerComponentExecutor
+ * - 插件通过 RegisterModel RPC 自注册到 WorkerComponent
  *
  * @see MasterServiceImpl
- * @see LocalJobExecutor
+ * @see WorkerComponentExecutor
  */
 
 #ifndef DCP_STANDALONE_STANDALONE_APP_H
@@ -30,10 +30,7 @@
 
 namespace dcp {
 
-// 前向声明
 class MasterServiceImpl;
-class PluginRuntime;
-class PluginWatcher;
 class WorkerComponent;
 
 /**
@@ -41,7 +38,7 @@ class WorkerComponent;
  * @brief 单机模式应用管理器
  *
  * 管理单机模式进程的完整生命周期。
- * 内部组合 MasterServiceImpl + LocalJobExecutor 实现本地执行。
+ * 内部组合 MasterServiceImpl + WorkerComponentExecutor 实现本地执行。
  */
 class StandaloneApp {
 public:
@@ -87,9 +84,9 @@ public:
      *
      * 执行流程：
      * 1. 幂等检查：避免重复启动
-     * 2. 创建 PluginRuntimeDylib
-     * 3. 创建 MasterServiceImpl 并注入 LocalJobExecutor
-     * 4. 启动 HTTP Server
+     * 2. 解压 ZIP 插件包并扫描元数据
+     * 3. 创建 MasterServiceImpl 并注入 WorkerComponentExecutor
+     * 4. 启动 HTTP/RPC Server
      *
      * @return true 启动成功，false 启动失败
      */
@@ -107,7 +104,7 @@ public:
     /**
      * @brief 停止服务
      *
-     * 优雅停止 HTTP Server 并释放资源。
+     * 优雅停止 HTTP/RPC Server 并释放资源。
      *
      * @note 可重复调用（幂等操作）
      */
@@ -127,20 +124,16 @@ public:
 private:
     Options m_options;
     std::atomic<bool> m_started{false};
-    std::unique_ptr<PluginRuntime> m_runtime;
     std::unique_ptr<MasterServiceImpl> m_masterService;
     std::unique_ptr<WorkerComponent> m_workerComponent;
     std::unique_ptr<brpc::Server> m_server;
-    std::unique_ptr<PluginWatcher> m_pluginWatcher;
 
-    /// 创建 dlopen 运行时并扫描插件目录
-    bool InitPluginRuntime();
+    /// 解压 ZIP 插件包并预注册 model_info.json 元数据
+    bool PreparePluginMetadata();
     /// 创建 MasterServiceImpl + WorkerComponent 并注入执行器
     bool InitMasterAndWorker();
     /// 创建 brpc Server 并注册服务
     bool InitServer();
-    /// 启动插件热加载监控
-    void InitPluginWatcher();
     /// 输出启动日志信息
     void LogStartupInfo();
 };

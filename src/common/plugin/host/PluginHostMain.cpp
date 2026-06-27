@@ -183,7 +183,7 @@ dcp::IPlugin* LoadAndInitPlugin(
 struct RegistrationContext {
     std::string pluginId;
     std::string normalizedModelInfoJson;
-    dcp::standalone::v1::RegisterModelRequest regReq;
+    dcp::worker::v1::RegisterModelRequest regReq;
     std::string workerEndpoint;
 };
 
@@ -359,8 +359,8 @@ bool DoRegisterToWorker(const RegistrationContext& ctx) {
         return false;
     }
 
-    dcp::standalone::v1::ModelRegistryService_Stub stub(&regChannel);
-    dcp::standalone::v1::RegisterModelResponse regResp;
+    dcp::worker::v1::ModelRegistryService_Stub stub(&regChannel);
+    dcp::worker::v1::RegisterModelResponse regResp;
     brpc::Controller regCntl;
 
     // 单次注册（后台重试循环控制重试间隔，此处不做内部重试）

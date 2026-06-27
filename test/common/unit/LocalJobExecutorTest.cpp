@@ -58,12 +58,7 @@ void RegisterTestAlgorithms() {
 // 测试用轻量 PluginRuntime 实现，直接委托给 AlgorithmRegistry
 class TestPluginRuntime : public PluginRuntime {
 public:
-    bool LoadFromDirectory(const std::string&) override {
-        auto algorithms = AlgorithmRegistry::Instance().ListAlgorithms();
-        m_loaded = !algorithms.empty();
-        return m_loaded;
-    }
-    void StopAll() override { m_loaded = false; }
+    void StopAll() override {}
     bool HasAlgorithm(const std::string& algorithm) const override {
         return AlgorithmRegistry::Instance().HasAlgorithm(algorithm);
     }
@@ -84,11 +79,6 @@ public:
         }
         return rc == 0;
     }
-    bool LoadPlugin(const std::string&, PluginInfo*) override { return false; }
-    bool UnloadPlugin(const std::string&) override { return false; }
-    std::vector<PluginInfo> ListLoadedPlugins() const override { return {}; }
-private:
-    bool m_loaded = false;
 };
 
 class LocalJobExecutorTest : public ::testing::Test {
@@ -96,7 +86,6 @@ protected:
     void SetUp() override {
         RegisterTestAlgorithms();
         runtime_ = std::make_unique<TestPluginRuntime>();
-        runtime_->LoadFromDirectory("");
         executor_ = std::make_unique<LocalJobExecutor>(runtime_.get());
     }
 

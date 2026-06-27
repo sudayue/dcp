@@ -2,7 +2,7 @@
  * @file StandaloneApp.cpp
  * @brief 单机模式应用实现（统一架构）
  *
- * 复用 MasterServiceImpl，通过注入 LocalJobExecutor 实现本地执行。
+ * 复用 MasterServiceImpl，通过注入 WorkerComponentExecutor 实现本地执行。
  */
 
 #include "StandaloneApp.h"
@@ -14,9 +14,6 @@
 
 #include "plugin/PluginConstants.h"
 #include "plugin/PluginUtils.h"
-#include "plugin/PluginWatcher.h"
-#include "plugin/runtime/PluginRuntimeDylib.h"
-#include "executor/LocalJobExecutor.h"
 #include "service/MasterServiceImpl.h"
 #include "utils/log.h"
 #include "PluginRegService.h"
@@ -34,23 +31,11 @@ StandaloneApp::~StandaloneApp()
     Stop();
 }
 
-bool StandaloneApp::InitPluginRuntime()
+bool StandaloneApp::PreparePluginMetadata()
 {
-    m_runtime = dcp::make_unique<PluginRuntimeDylib>();
-
     // 扫描 ZIP 插件包，解压到 pluginDir（幂等：已解压则跳过）
     ExtractPluginZipsForStartup("Standalone");
-
-    // 加载插件目录（非致命：目录不存在或为空时进程仍启动）
-    if (fs::exists(kPluginDir)) {
-        if (!m_runtime->LoadFromDirectory(kPluginDir)) {
-            WARNLOG("Standalone: LoadFromDirectory('%s') returned false, no plugins loaded", kPluginDir);
-        }
-    } else {
-        INFOLOG("Standalone: plugin directory '%s' not found, starting with zero plugins", kPluginDir);
-    }
-
-    return true;  // 插件加载失败不阻止启动
+    return true;
 }
 
 bool StandaloneApp::InitMasterAndWorker()
@@ -119,48 +104,20 @@ bool StandaloneApp::InitServer()
     return true;
 }
 
-void StandaloneApp::InitPluginWatcher()
-{
-    m_pluginWatcher = dcp::make_unique<PluginWatcher>();
-    m_pluginWatcher->Start(
-        /*onAdd*/
-        [this](const std::string& extractedDir) {
-            PluginInfo loadedInfo;
-            if (m_runtime->LoadPlugin(extractedDir, &loadedInfo)) {
-                INFOLOG("PluginWatcher: hot-add success, plugin=%s algos=%zu",
-                        loadedInfo.pluginId.c_str(), loadedInfo.algorithms.size());
-                std::string dirName = fs::path(extractedDir).filename().string();
-                if (m_pluginWatcher) {
-                    m_pluginWatcher->UpdatePluginId(dirName, loadedInfo.pluginId);
-                }
-            } else {
-                WARNLOG("PluginWatcher: hot-add failed for %s", extractedDir.c_str());
-            }
-        },
-        /*onRemove*/
-        [this](const std::string& name) {
-            if (m_runtime->UnloadPlugin(name)) {
-                INFOLOG("PluginWatcher: hot-remove success, plugin=%s", name.c_str());
-            } else {
-                WARNLOG("PluginWatcher: hot-remove failed for %s", name.c_str());
-            }
-        });
-}
-
 void StandaloneApp::LogStartupInfo()
 {
-    auto algorithms = m_runtime->ListAlgorithms();
-    if (algorithms.empty()) {
-        INFOLOG("Standalone started on port %d (local dlopen mode), "
-                "worker reg service ready on same port, no local plugins loaded",
+    auto models = m_workerComponent->ListModels();
+    if (models.empty()) {
+        INFOLOG("Standalone started on port %d, worker reg service ready on same port, "
+                "no plugin registered yet",
                 m_options.port);
     } else {
-        std::ostringstream algStream;
-        for (const auto& alg : algorithms) {
-            algStream << alg << " ";
+        std::ostringstream modelStream;
+        for (const auto& model : models) {
+            modelStream << model << " ";
         }
-        INFOLOG("Standalone started on port %d, Algorithms: %s",
-                m_options.port, algStream.str().c_str());
+        INFOLOG("Standalone started on port %d, registered models: %s",
+                m_options.port, modelStream.str().c_str());
     }
     INFOLOG("Worker plugin reg service ready — containers can register via RegisterModel RPC");
 }
@@ -171,7 +128,7 @@ bool StandaloneApp::Start()
         return true;  // 幂等
     }
 
-    if (!InitPluginRuntime()) {
+    if (!PreparePluginMetadata()) {
         return false;
     }
     if (!InitMasterAndWorker()) {
@@ -181,7 +138,6 @@ bool StandaloneApp::Start()
         return false;
     }
 
-    InitPluginWatcher();
     LogStartupInfo();
 
     return true;
@@ -205,23 +161,14 @@ void StandaloneApp::Stop()
         m_server->Join();
         m_server.reset();
     }
-    // 步骤 2：停止文件监控（先于 PluginRuntime 销毁，避免回调 use-after-free）
-    if (m_pluginWatcher) {
-        m_pluginWatcher->Stop();
-        m_pluginWatcher.reset();
-    }
-    // 步骤 3：销毁 WorkerComponent（先于 MasterServiceImpl，因为 WorkerComponent 无跨组件依赖）
+    // 步骤 2：销毁 WorkerComponent（先于 MasterServiceImpl，因为 WorkerComponent 无跨组件依赖）
     if (m_workerComponent) {
+        m_workerComponent->StopAll();
         m_workerComponent.reset();
     }
-    // 步骤 4：销毁 MasterServiceImpl，等待所有进行中 bthread 结束
+    // 步骤 3：销毁 MasterServiceImpl，等待所有进行中 bthread 结束
     if (m_masterService) {
         m_masterService.reset();
-    }
-    // 步骤 5：最后销毁 PluginRuntime（此时 bthread 已全部结束，无 use-after-free 风险）
-    if (m_runtime) {
-        m_runtime->StopAll();
-        m_runtime.reset();
     }
     m_started = false;
     INFOLOG("Standalone stopped");

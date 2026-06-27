@@ -11,11 +11,6 @@ namespace {
 
 class FakePluginRuntime final : public PluginRuntime {
 public:
-    bool LoadFromDirectory(const std::string& pluginRootDir) override {
-        (void)pluginRootDir;
-        return true;
-    }
-
     void StopAll() override {}
 
     bool HasAlgorithm(const std::string& algorithm) const override {
@@ -61,9 +56,6 @@ public:
         pluginResp->set_message("ok");
         return true;
     }
-    bool LoadPlugin(const std::string&, PluginInfo*) override { return false; }
-    bool UnloadPlugin(const std::string&) override { return false; }
-    std::vector<PluginInfo> ListLoadedPlugins() const override { return {}; }
 };
 
 }  // namespace

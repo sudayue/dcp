@@ -1,12 +1,14 @@
 # worker 使用 dcp_common 编译的 RPC 桩代码，并通过 brpc 发起/接收 RPC 调用。
-# 算法通过 brpc 插件进程执行，worker 维护插件运行时与路由映射。
+# 算法通过 brpc 插件进程执行，Worker 通过 RegisterModel RPC 接收插件自注册。
 # MasterHttp.pb.h 由 dcp_common 编译，Worker 不再依赖 dcp_master_core。
 
-# worker 核心逻辑沉淀为静态库，便于单测复用任务执行链路。
+# worker 核心逻辑沉淀为静态库，包含模型 B 自注册内核与 Master 调度接口，
+# 供 dcp_worker 与 dcp_standalone_core 共用。
 add_library(dcp_worker_core STATIC
     WorkerApp.cpp
-    PluginRuntimeManager.cpp
-    PluginProcessLauncher.cpp
+    WorkerComponent.cpp
+    ModelRegistry.cpp
+    PluginRegService.cpp
     runtime/WorkerSchedulerClient.cpp
     service/WorkerServiceImpl.cpp
 )
