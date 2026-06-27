@@ -1,0 +1,56 @@
+from conan import ConanFile
+from conan.tools.cmake import cmake_layout
+
+
+class DcpConan(ConanFile):
+    """
+    DCP 消费者 Conanfile
+
+    本文件只声明 DCP 编译/运行所需的第三方依赖，不构建 DCP 自身。
+    DCP 由 CMake 构建，Conan 负责提供依赖包的 include/lib 路径。
+
+    使用方式：
+        conan install . -of build/<build_type> --build=missing
+        cmake -S . -B build/<build_type> \
+            -DCMAKE_TOOLCHAIN_FILE=build/<build_type>/generators/conan_toolchain.cmake \
+            -DDCP_USE_CONAN=ON -G Ninja
+    """
+
+    name = "dcp"
+    version = "2.1.0"
+    package_type = "application"
+
+    settings = "os", "arch", "compiler", "build_type"
+
+    # ========== 生成器 ==========
+    # CMakeDeps:     生成 find_package 所需的 *-config.cmake 文件
+    # CMakeToolchain: 生成 conan_toolchain.cmake（传递 include/lib 路径给 CMake）
+    # VirtualRunEnv:  生成 conanrun.sh（设置 LD_LIBRARY_PATH，供 dev 脚本和 package.sh 使用）
+    # VirtualBuildEnv: 生成 conanbuild.sh（设置 PATH 以找到 protoc 等构建工具）
+    generators = "CMakeDeps", "CMakeToolchain", "VirtualRunEnv", "VirtualBuildEnv"
+
+    # ========== 依赖声明 ==========
+    requires = (
+        "brpc/1.17.0",
+        "protobuf/3.21.12",
+        "gflags/2.2.2",
+        "openssl/3.0.14",     # 3.0.x ABI 兼容，soname libssl.so.3 不变
+        "leveldb/1.23",
+        "yaml-cpp/0.8.0",
+        "zlib/1.3.2",
+    )
+
+    # ========== 选项 ==========
+    default_options = {
+        "*/*:shared": True,                       # 全图 dynamic linking
+        "gflags/*:nothreads": False,              # brpc 需要标准版 libgflags.so
+        "leveldb/*:with_crc32c": False,           # brpc 不需要 LevelDB 压缩校验
+        "leveldb/*:with_snappy": False,           # brpc 不需要 LevelDB 块压缩
+    }
+
+    def configure(self):
+        # 确保使用 libstdc++11 ABI（与根 CMakeLists.txt 的 _GLIBCXX_USE_CXX11_ABI=1 一致）
+        self.settings.compiler.libcxx = "libstdc++11"
+
+    def layout(self):
+        cmake_layout(self)
