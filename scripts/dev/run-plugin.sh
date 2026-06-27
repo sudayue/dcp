@@ -144,7 +144,7 @@ fi
 TP_LIBDIR="${ROOT_DIR}/third_party/libs/${TP_ARCH}"
 
 # 插件自身的 lib 目录优先
-export LD_LIBRARY_PATH="${BUILD_DIR}/lib:${TP_LIBDIR}/leveldb:${TP_LIBDIR}/gflag:${TP_LIBDIR}/openssl:${TP_LIBDIR}/brpc:${TP_LIBDIR}/protobuf:${TP_LIBDIR}/yaml-cpp:${LD_LIBRARY_PATH:-}:${PLUGIN_BASE_DIR}/lib"
+export LD_LIBRARY_PATH="${BUILD_DIR}/lib:${TP_LIBDIR}/leveldb:${TP_LIBDIR}/gflags:${TP_LIBDIR}/openssl:${TP_LIBDIR}/brpc:${TP_LIBDIR}/protobuf:${TP_LIBDIR}/yaml-cpp:${LD_LIBRARY_PATH:-}:${PLUGIN_BASE_DIR}/lib"
 
 # ------------------------------------------------------------------
 # 4. 切换到项目根目录

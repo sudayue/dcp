@@ -59,8 +59,8 @@ extract /usr/local/lib/libbrpc.a    "${OUTPUT}/brpc/libbrpc.a"
 
 # ---------- gflags ----------
 echo "--- gflags ---"
-extract /usr/lib/aarch64-linux-gnu/libgflags.so.2.2.2 "${OUTPUT}/gflag/libgflags.so.2.2.2"
-cd "${OUTPUT}/gflag"
+extract /usr/lib/aarch64-linux-gnu/libgflags.so.2.2.2 "${OUTPUT}/gflags/libgflags.so.2.2.2"
+cd "${OUTPUT}/gflags"
 ln -sf libgflags.so.2.2.2 libgflags.so
 ln -sf libgflags.so.2.2.2 libgflags.so.2.2
 

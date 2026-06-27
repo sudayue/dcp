@@ -116,7 +116,7 @@ do_start() {
         esac
     fi
     TP_LIBDIR="${ROOT_DIR}/third_party/libs/${TP_ARCH}"
-    export LD_LIBRARY_PATH="${BUILD_DIR}/lib:${TP_LIBDIR}/leveldb:${TP_LIBDIR}/gflag:${TP_LIBDIR}/openssl:${TP_LIBDIR}/brpc:${TP_LIBDIR}/protobuf:${TP_LIBDIR}/yaml-cpp:${LD_LIBRARY_PATH:-}"
+    export LD_LIBRARY_PATH="${BUILD_DIR}/lib:${TP_LIBDIR}/leveldb:${TP_LIBDIR}/gflags:${TP_LIBDIR}/openssl:${TP_LIBDIR}/brpc:${TP_LIBDIR}/protobuf:${TP_LIBDIR}/yaml-cpp:${LD_LIBRARY_PATH:-}"
 
     cd "${ROOT_DIR}"
     mkdir -p "${PID_DIR}" "${LOG_DIR}"

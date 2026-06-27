@@ -101,7 +101,7 @@ collect_and_copy_deps() {
     local tmpfile2 saved_ld="${LD_LIBRARY_PATH:-}"
     tmpfile2="$(mktemp)"
     local tp_libs="${ROOT_DIR}/third_party/libs/${ARCH}"
-    export LD_LIBRARY_PATH="${dest_dir}:${tp_libs}/leveldb:${tp_libs}/gflag:${tp_libs}/openssl:${tp_libs}/protobuf:${tp_libs}/brpc:${tp_libs}/yaml-cpp:${tp_libs}/zlib:${LD_LIBRARY_PATH:-}"
+    export LD_LIBRARY_PATH="${dest_dir}:${tp_libs}/leveldb:${tp_libs}/gflags:${tp_libs}/openssl:${tp_libs}/protobuf:${tp_libs}/brpc:${tp_libs}/yaml-cpp:${tp_libs}/zlib:${LD_LIBRARY_PATH:-}"
     for sofile in "${dest_dir}"/*.so*; do
         [[ -f "${sofile}" ]] || continue
         ldd "${sofile}" 2>/dev/null \

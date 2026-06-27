@@ -19,7 +19,7 @@ if(DCP_USE_THIRD_PARTY)
     message(STATUS "DCP_USE_THIRD_PARTY=ON root=${DCP_THIRD_PARTY_ROOT} libdir=${DCP_THIRD_PARTY_LIBDIR}")
     list(PREPEND CMAKE_PREFIX_PATH "${DCP_THIRD_PARTY_ROOT}")
 
-    set(_dcp_tp_subdirs gflag openssl protobuf zlib leveldb brpc yaml-cpp)
+    set(_dcp_tp_subdirs gflags openssl protobuf zlib leveldb brpc yaml-cpp)
     foreach(_s IN LISTS _dcp_tp_subdirs)
         set(_p "${DCP_THIRD_PARTY_LIBDIR}/${_s}")
         if(EXISTS "${_p}")
@@ -54,7 +54,7 @@ if(DCP_USE_THIRD_PARTY)
     set(OPENSSL_LIBRARIES "${OPENSSL_SSL_LIBRARY}" "${OPENSSL_CRYPTO_LIBRARY}" CACHE STRING "OpenSSL libraries (third_party)" FORCE)
 
     dcp_find_third_party(Protobuf protobuf protobuf libprotobuf.so "google/protobuf")
-    dcp_find_third_party(GFLAGS gflag gflags libgflags.so gflag)
+    dcp_find_third_party(GFLAGS gflags gflags libgflags.so gflags)
     dcp_find_third_party(ZLIB zlib z libz.so zlib)
     dcp_find_third_party(LEVELDB leveldb leveldb libleveldb.so leveldb)
 

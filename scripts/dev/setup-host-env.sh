@@ -148,7 +148,7 @@ if [[ -d "${TP_LIBDIR}/leveldb" ]]; then
 fi
 
 # third_party 其他可能需要的库目录
-for sub in gflag openssl brpc protobuf yaml-cpp; do
+for sub in gflags openssl brpc protobuf yaml-cpp; do
     if [[ -d "${TP_LIBDIR}/${sub}" ]]; then
         LIB_PATHS+=("${TP_LIBDIR}/${sub}")
     fi
