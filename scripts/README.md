@@ -7,7 +7,6 @@ scripts/
 ├── build/         ← 开发机：编译 + 打包
 ├── deploy/        ← 目标机：安装 + 运行（打包进发布包）
 ├── dev/           ← 源码树开发调试（不打包）
-├── check_consistency.sh   ← Apache 发布一致性检查
 └── README.md
 ```
 
@@ -19,16 +18,14 @@ scripts/
 
 | 脚本 | 用途 | 用法 |
 |------|------|------|
-| `build.sh` | 构建入口（委托 `bin/build.sh`） | `./scripts/build/build.sh [debug\|release\|clean]` |
-| `build_offline_arm64.sh` | ARM64 离线全源码编译（无需预编译依赖） | `./scripts/build/build_offline_arm64.sh [release\|debug]` |
 | `package.sh` | 打包发布 tarball（distributed / standalone） | `./scripts/build/package.sh standalone [debug\|release]` |
-| `populate_aarch64_deps.sh` | 从 Docker 镜像提取 ARM64 依赖到 `third_party/` | `./scripts/build/populate_aarch64_deps.sh [image]` |
+| `prepare_source_cache.sh` | x86_64 联网机准备 Conan source cache tarball（离线构建用） | `./scripts/build/prepare_source_cache.sh [release\|debug] [amd64\|aarch64]` |
 
 ### 典型流程
 
 ```bash
 # 编译
-./scripts/build/build.sh release
+./scripts/build.sh release
 
 # 打包
 ./scripts/build/package.sh standalone release
@@ -83,7 +80,7 @@ cp *.zip /opt/dcp/plugin_zips/
 
 ```bash
 # 编译
-./scripts/build/build.sh debug
+./scripts/build.sh debug
 
 # 启动 Standalone（终端 1）
 ./scripts/dev/run-standalone.sh debug
@@ -99,7 +96,7 @@ cp *.zip /opt/dcp/plugin_zips/
 ```
 开发机                                目标机
 ──────                               ──────
-build/build.sh                       deploy/install.sh
+scripts/build.sh                       deploy/install.sh
        │                                   │
        ▼                                   ▼
 build/package.sh ──tar.gz──►  deploy/ ──► /opt/dcp/bin/
@@ -113,5 +110,3 @@ dev/extract-plugins.sh      │              │
   源码树直接运行          安装后生产运行
 ```
 
-- `check_consistency.sh` — Apache 发布用，独立于上述流程
-- `populate_aarch64_deps.sh` — ARM64 交叉编译辅助，仅 build/ 层使用

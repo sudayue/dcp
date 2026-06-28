@@ -204,7 +204,7 @@ install_from_build_tree() {
     local BUILD_DIR="${ROOT_DIR}/build/${BUILD_MODE}"
 
     if [[ ! -d "${BUILD_DIR}" ]]; then
-        die "构建目录不存在: ${BUILD_DIR}\n  请先运行 ./bin/build.sh ${BUILD_MODE}"
+        die "构建目录不存在: ${BUILD_DIR}\n  请先运行 ./scripts/build.sh ${BUILD_MODE}"
     fi
 
     echo "=== 安装：${INSTALL_MODE} 模式（从构建树 ${BUILD_MODE}） ==="

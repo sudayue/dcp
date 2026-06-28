@@ -21,7 +21,7 @@ BUILD_DIR="${ROOT_DIR}/build/${MODE}"
 
 if [[ ! -d "${BUILD_DIR}" ]]; then
     echo "[setup-host-env] ERROR: Build directory not found: ${BUILD_DIR}"
-    echo "  Run ./bin/build.sh ${MODE} first"
+    echo "  Run ./scripts/build.sh ${MODE} first"
     return 1 2>/dev/null || exit 1
 fi
 

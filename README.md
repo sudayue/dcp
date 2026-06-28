@@ -35,17 +35,17 @@ Client --HTTP--> Standalone --brpc--> PluginHost                   (单机/Docke
 
 ```bash
 # Debug 构建（默认，含测试）
-./bin/build.sh debug
+./scripts/build.sh debug
 
 # Release 构建
-./bin/build.sh release
+./scripts/build.sh release
 
 # 指定插件（不指定则仅编译框架，不编译算法插件）
 cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug \
   -DDCP_PLUGIN_DIRECTORIES="plugins/demo_model;plugins/bellhop"
 
 # 清理
-./bin/build.sh clean
+./scripts/build.sh clean
 ```
 
 ### 构建产物
@@ -110,37 +110,37 @@ docker-compose up -d
 
 ```bash
 # 运行全部测试
-./bin/run_tests.sh debug
+./scripts/run_tests.sh debug
 
 # 按模块运行
-./bin/run_tests.sh --suite common       # dcp_common 测试
-./bin/run_tests.sh --suite master       # dcp_master 测试
-./bin/run_tests.sh --suite worker       # dcp_worker 测试
-./bin/run_tests.sh --suite plugin       # 插件相关测试
-./bin/run_tests.sh --suite http-e2e     # HTTP 端到端测试
+./scripts/run_tests.sh --suite common       # dcp_common 测试
+./scripts/run_tests.sh --suite master       # dcp_master 测试
+./scripts/run_tests.sh --suite worker       # dcp_worker 测试
+./scripts/run_tests.sh --suite plugin       # 插件相关测试
+./scripts/run_tests.sh --suite http-e2e     # HTTP 端到端测试
 
 # 按正则匹配
-./bin/run_tests.sh --regex '^dcp_master_.*'
+./scripts/run_tests.sh --regex '^dcp_master_.*'
 
 # 仅列出匹配的测试
-./bin/run_tests.sh --suite master --list
+./scripts/run_tests.sh --suite master --list
 ```
 
 ## 打包
 
 ```bash
 # 分布式发布包
-./bin/package.sh release
+./scripts/build/package.sh distributed release
 
 # 单机发布包
-./scripts/package.sh standalone release
+./scripts/build/package.sh standalone release
 ```
 
 ## 目录结构
 
 ```text
 dcp/
-├── bin/                    # 构建、测试入口脚本
+├── scripts/               # 构建、测试、部署脚本
 ├── cmake/                  # CMake 模块（依赖配置、插件辅助函数）
 ├── config/                 # 配置文件模板（dcp.yaml、workers.list）
 ├── docker/                 # Docker 部署（Dockerfiles、脚本、离线镜像）

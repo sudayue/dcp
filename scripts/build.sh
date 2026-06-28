@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # DCP 构建入口脚本
-# 支持两种依赖管理模式：
-#   - Conan（默认）：通过 Conan 2 管理依赖，自动下载/编译
-#   - third_party（回退）：通过 DCP_USE_THIRD_PARTY=1 启用，使用 third_party/ 下预编译库
+# 依赖管理：Conan 2（默认），third_party 预编译库（DCP_USE_THIRD_PARTY=1 回退）
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,13 +9,17 @@ BUILD_ROOT="${ROOT_DIR}/build"
 usage() {
     cat <<'USAGE'
 用法:
-  bin/build.sh [debug|release|prod|clean]
+  scripts/build.sh [debug|release|prod|clean] [--cache-restore <file>]
 
 命令:
   debug     编译 Debug 版本，开启测试
   release   编译 Release 版本，开启测试
   prod      编译 Release 版本，关闭测试（适用于 Docker 生产构建）
   clean     清理 build/ 和 test_reports/
+
+选项:
+  --cache-restore <file>  从 Conan cache tarball 恢复依赖缓存（离线构建用）
+                          自动校验 sha256（如果 <file>.sha256 存在）
 
 环境变量:
   DCP_USE_THIRD_PARTY=1   回退到 third_party 预编译库模式（默认 Conan）
@@ -28,10 +30,31 @@ usage() {
   Conan 模式下会自动执行 conan install 下载/编译依赖。
   Conan 要求系统已安装 conan（pip install conan）。
   aarch64 环境自动走 Conan（配合 profiles/aarch64）。
+  --cache-restore 用于离线环境：从 x86_64 联网机准备的 cache tarball 恢复
+  依赖源码/binary，避免从网络下载。首次 restore 后本地即缓存，后续无需再指定。
 USAGE
 }
 
-MODE="${1:-debug}"
+MODE="debug"
+CACHE_RESTORE_FILE=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --cache-restore)
+            CACHE_RESTORE_FILE="$2"
+            shift 2
+            ;;
+        -h|--help|help)
+            usage
+            exit 0
+            ;;
+        *)
+            MODE="$1"
+            shift
+            ;;
+    esac
+done
+
 MODE="$(echo "${MODE}" | tr '[:upper:]' '[:lower:]')"
 
 case "${MODE}" in
@@ -55,10 +78,6 @@ case "${MODE}" in
         BUILD_DIR="${BUILD_ROOT}/release"
         CMAKE_EXTRA_ARGS="-DBUILD_TESTING=OFF -DCMAKE_EXE_LINKER_FLAGS=-pthread"
         ;;
-    -h|--help|help)
-        usage
-        exit 0
-        ;;
     *)
         usage
         exit 1
@@ -73,7 +92,6 @@ else
 fi
 
 # ========== 架构检测 + 依赖后端选择 ==========
-# 自动检测 CPU 架构，选择对应 Conan profile；aarch64 自动走 Conan（与 Phase 3 衔接）。
 case "$(uname -m)" in
     x86_64|amd64)   DCP_ARCH="x86_64";   DCP_CONAN_PROFILE="${ROOT_DIR}/profiles/amd64" ;;
     aarch64|arm64)  DCP_ARCH="aarch64";  DCP_CONAN_PROFILE="${ROOT_DIR}/profiles/aarch64" ;;
@@ -87,10 +105,27 @@ else
     USE_CONAN=1
 fi
 
+# ========== Conan cache restore（离线构建）==========
+if [[ -n "${CACHE_RESTORE_FILE}" ]]; then
+    if [[ ! -f "${CACHE_RESTORE_FILE}" ]]; then
+        echo "错误: cache 文件不存在: ${CACHE_RESTORE_FILE}"
+        exit 1
+    fi
+    # sha256 校验
+    if [[ -f "${CACHE_RESTORE_FILE}.sha256" ]]; then
+        echo "=== sha256 校验 ==="
+        if ! sha256sum -c "${CACHE_RESTORE_FILE}.sha256"; then
+            echo "错误: sha256 校验失败"
+            exit 1
+        fi
+        echo "  校验通过"
+    fi
+    echo "=== 恢复 Conan cache: ${CACHE_RESTORE_FILE} ==="
+    conan cache restore "${CACHE_RESTORE_FILE}"
+    echo "  cache 恢复完成"
+fi
+
 # ========== CMake cache 一致性检测 ==========
-# 同一 build/<mode> 目录复用旧 CMakeCache 时，若依赖后端（Conan/third_party）与本次不一致，
-# CMake 会复用旧的 *_DIR 变量（如 third_party 的 protobuf_DIR-NOTFOUND），导致 Conan 模式下
-# find_package 误报找不到。检测到不一致时删除 cache 目录强制重新配置。
 CACHE_FILE="${BUILD_DIR}/CMakeCache.txt"
 if [ -f "${CACHE_FILE}" ]; then
     CACHE_CONAN="$(grep -E '^DCP_USE_CONAN:BOOL=' "${CACHE_FILE}" | cut -d= -f2)"
@@ -105,7 +140,6 @@ fi
 
 # ========== Conan 模式（默认）==========
 if [ "${USE_CONAN}" = "1" ]; then
-    # 检查 conan 是否可用
     if ! command -v conan &> /dev/null; then
         echo "错误: 默认使用 Conan 管理依赖，但 conan 未安装。"
         echo "请安装 Conan 2: pip install conan"
@@ -122,7 +156,6 @@ if [ "${USE_CONAN}" = "1" ]; then
         --build=missing
 
     echo "=== CMake 配置（Conan 模式）==="
-    # 使用 Ninja 生成器以避免 protobuf::protoc 导入目标在 Makefile 中的问题
     cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" \
         -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
         -DCMAKE_TOOLCHAIN_FILE="${BUILD_DIR}/conan_toolchain.cmake" \
@@ -130,12 +163,7 @@ if [ "${USE_CONAN}" = "1" ]; then
         -DDCP_USE_CONAN=ON -DDCP_USE_THIRD_PARTY=OFF -G Ninja
 else
     echo "=== third_party 模式（回退）==="
-    # protoc 运行时依赖 libprotoc.so.32 / libprotobuf.so.32，存放于 tools/lib 和 tools/lib64。
-    # CMake configure 阶段（execute_process protoc --version）和 build 阶段
-    # （add_custom_command 生成 .pb.cc）都需要能找到这些库。
     export LD_LIBRARY_PATH="${ROOT_DIR}/third_party/tools/lib:${ROOT_DIR}/third_party/tools/lib64${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-    # 使用 Ninja 生成器以避免 protobuf::protoc 导入目标在 Makefile 中的问题
-    # 显式关闭 Conan，避免与 DCP_USE_CONAN 默认值 ON 冲突
     cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
         ${CMAKE_EXTRA_ARGS} ${DCP_PLUGIN_FLAG} \
         -DDCP_USE_THIRD_PARTY=ON -DDCP_USE_CONAN=OFF -G Ninja

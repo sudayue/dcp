@@ -15,11 +15,11 @@ declare -a CTEST_ARGS=()
 usage() {
     cat <<'EOF'
 用法:
-  ./bin/run_tests.sh [debug|release]
-  ./bin/run_tests.sh --mode debug --suite plugin
-  ./bin/run_tests.sh debug --regex '^dcp_bellhop_.*' --xml
-  ./bin/run_tests.sh debug --list --suite unit
-  ./bin/run_tests.sh debug -- --repeat until-fail:3
+  ./scripts/run_tests.sh [debug|release]
+  ./scripts/run_tests.sh --mode debug --suite plugin
+  ./scripts/run_tests.sh debug --regex '^dcp_bellhop_.*' --xml
+  ./scripts/run_tests.sh debug --list --suite unit
+  ./scripts/run_tests.sh debug -- --repeat until-fail:3
 
 选项:
   --mode <debug|release>  指定构建模式，默认 debug
@@ -136,7 +136,7 @@ REPORT_DIR="${ROOT_DIR}/test_reports/${MODE}"
 
 if [[ ! -d "${BUILD_DIR}" ]]; then
     echo "Build directory not found: ${BUILD_DIR}" >&2
-    echo "Run bin/build.sh ${MODE} first." >&2
+    echo "Run scripts/build.sh ${MODE} first." >&2
     exit 1
 fi
 

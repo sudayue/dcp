@@ -12,9 +12,9 @@
 ## 2. 构建
 
 ```bash
-./bin/build.sh debug     # Debug 构建
-./bin/build.sh release   # Release 构建
-./bin/build.sh clean     # 清理
+./scripts/build.sh debug     # Debug 构建
+./scripts/build.sh release   # Release 构建
+./scripts/build.sh clean     # 清理
 ```
 
 ## 3. 配置
@@ -202,19 +202,19 @@ curl http://127.0.0.1:8710/api/dcp/v1/models
 ## 6. 测试
 
 ```bash
-./bin/run_tests.sh                        # 全量测试
-./bin/run_tests.sh --suite master         # Master 模块测试
-./bin/run_tests.sh --suite worker         # Worker 模块测试
-./bin/run_tests.sh --suite standalone     # 单机模式测试
-./bin/run_tests.sh --suite http-e2e       # HTTP 端到端测试
-./bin/run_tests.sh --suite unit           # 所有单元测试
-./bin/run_tests.sh --regex '^dcp_master_' # 正则匹配
+./scripts/run_tests.sh                        # 全量测试
+./scripts/run_tests.sh --suite master         # Master 模块测试
+./scripts/run_tests.sh --suite worker         # Worker 模块测试
+./scripts/run_tests.sh --suite standalone     # 单机模式测试
+./scripts/run_tests.sh --suite http-e2e       # HTTP 端到端测试
+./scripts/run_tests.sh --suite unit           # 所有单元测试
+./scripts/run_tests.sh --regex '^dcp_master_' # 正则匹配
 ```
 
 ## 7. 打包
 
 ```bash
-./bin/package.sh debug
+./scripts/build/package.sh distributed debug
 # 输出：dist/dcp-<version>-debug-<arch>.tar.gz
 ```
 

@@ -87,3 +87,8 @@ third_party/build/
 
 # Conan CMakeToolchain 自动生成
 /CMakeUserPresets.json
+
+# Conan cache 归档（Phase 3 离线中转，不提交）
+dcp_source_cache_*.tgz
+dcp_aarch64_binary_*.tgz
+*.tgz.sha256

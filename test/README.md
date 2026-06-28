@@ -5,29 +5,29 @@
 ### 全量测试
 
 ```bash
-./bin/run_tests.sh debug
+./scripts/run_tests.sh debug
 ```
 
 ### 按测试集合运行
 
 ```bash
-./bin/run_tests.sh debug --suite unit
-./bin/run_tests.sh debug --suite plugin
-./bin/run_tests.sh debug --suite bellhop
-./bin/run_tests.sh debug --suite http-e2e
+./scripts/run_tests.sh debug --suite unit
+./scripts/run_tests.sh debug --suite plugin
+./scripts/run_tests.sh debug --suite bellhop
+./scripts/run_tests.sh debug --suite http-e2e
 ```
 
 ### 按正则过滤
 
 ```bash
-./bin/run_tests.sh debug --regex '^dcp_worker_.*'
-./bin/run_tests.sh debug --list --suite integration
+./scripts/run_tests.sh debug --regex '^dcp_worker_.*'
+./scripts/run_tests.sh debug --list --suite integration
 ```
 
 ### 真实 HTTP 端到端测试
 
 ```bash
-./bin/run_tests.sh debug --suite http-e2e
+./scripts/run_tests.sh debug --suite http-e2e
 ```
 
 ## 2. 当前重要测试目标
@@ -70,4 +70,4 @@
 - `PluginRuntimeManager` 测试需要本地 socket 能力
 - 在受限沙箱环境中，相关测试可能需要放宽权限
 - 当前插件模型已经切换到 brpc 进程模式，不再测试旧 `.so` 插件链路
-- `test/algorithm/bellhop/scripts/run_tests.sh` 为 Bellhop 子集包装，统一委托 `bin/run_tests.sh`
+- `test/algorithm/bellhop/scripts/run_tests.sh` 为 Bellhop 子集包装，统一委托 `scripts/run_tests.sh`

@@ -398,7 +398,7 @@ main() {
     # bellhop 插件需要 Rust 编译或预编译库，当不可用时跳过测试
     if [[ ! -e "${PLUGIN_DIR}/bellhop/plugin.yaml" ]]; then
         echo "SKIPPED: bellhop 插件未构建（${PLUGIN_DIR}/bellhop/plugin.yaml 不存在）" >&2
-        echo "  使用 DCP_PLUGIN_DIRECTORIES=\"plugins/demo_model;plugins/bellhop\" ./bin/build.sh debug 构建" >&2
+        echo "  使用 DCP_PLUGIN_DIRECTORIES=\"plugins/demo_model;plugins/bellhop\" ./scripts/build.sh debug 构建" >&2
         exit 0
     fi
 

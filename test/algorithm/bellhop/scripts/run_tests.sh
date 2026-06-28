@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Bellhop 测试兼容入口。
-# 实际执行统一委托给 bin/run_tests.sh，避免重复维护 CMake / make / test 列表。
+# 实际执行统一委托给 scripts/run_tests.sh，避免重复维护 CMake / make / test 列表。
 #
 
 set -euo pipefail
@@ -64,4 +64,4 @@ if [[ "${XML}" == "true" ]]; then
     ARGS+=("--xml")
 fi
 
-"${ROOT_DIR}/bin/run_tests.sh" "${ARGS[@]}"
+"${ROOT_DIR}/scripts/run_tests.sh" "${ARGS[@]}"

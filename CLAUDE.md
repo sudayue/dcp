@@ -6,33 +6,34 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 # 构建（默认 debug）
-./bin/build.sh [debug|release|clean]
+./scripts/build.sh [debug|release|clean]
 
 # 运行全部测试
-./bin/run_tests.sh [debug|release]
+./scripts/run_tests.sh [debug|release]
 
 # 按模块/层级运行测试
-./bin/run_tests.sh --suite common       # dcp_common_* 测试
-./bin/run_tests.sh --suite master       # dcp_master_* 测试
-./bin/run_tests.sh --suite worker       # dcp_worker_* 测试
-./bin/run_tests.sh --suite bellhop      # dcp_bellhop_* 测试
-./bin/run_tests.sh --suite plugin       # 插件相关测试
-./bin/run_tests.sh --suite http-e2e     # HTTP 端到端测试
-./bin/run_tests.sh --suite unit         # 所有单元测试
-./bin/run_tests.sh --suite integration  # 所有集成测试
-./bin/run_tests.sh --suite system       # 所有系统测试
+./scripts/run_tests.sh --suite common       # dcp_common_* 测试
+./scripts/run_tests.sh --suite master       # dcp_master_* 测试
+./scripts/run_tests.sh --suite worker       # dcp_worker_* 测试
+./scripts/run_tests.sh --suite bellhop      # dcp_bellhop_* 测试
+./scripts/run_tests.sh --suite plugin       # 插件相关测试
+./scripts/run_tests.sh --suite http-e2e     # HTTP 端到端测试
+./scripts/run_tests.sh --suite unit         # 所有单元测试
+./scripts/run_tests.sh --suite integration  # 所有集成测试
+./scripts/run_tests.sh --suite system       # 所有系统测试
 
 # 按正则匹配运行测试
-./bin/run_tests.sh --regex '^dcp_master_.*'
+./scripts/run_tests.sh --regex '^dcp_master_.*'
 
 # 生成 gtest XML 报告
-./bin/run_tests.sh --xml
+./scripts/run_tests.sh --xml
 
 # 仅列出匹配的测试（不执行）
-./bin/run_tests.sh --suite master --list
+./scripts/run_tests.sh --suite master --list
 
 # 打包
-./bin/package.sh [debug|release]
+./scripts/build/package.sh distributed [debug|release]
+./scripts/build/package.sh standalone [debug|release]
 ```
 
 手动构建（Ninja 生成器）：

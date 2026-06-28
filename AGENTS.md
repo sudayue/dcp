@@ -46,7 +46,7 @@ dcp/
 ├── config/            # 运行时配置文件
 ├── cmake/             # CMake 模块（DcpDependencies.cmake）
 ├── third_party/       # 预编译依赖库
-├── bin/               # 构建与测试脚本
+├── scripts/          # 构建、测试、部署脚本
 ├── docs/              # 项目文档
 └── scripts/           # 部署与辅助脚本
 ```
@@ -271,37 +271,38 @@ chore(cmake): 配置CMake支持C++17
   2. 确保所有已有测试通过
   3. 代码通过 clang-format 格式化
   4. 无编译警告（或警告已评估为可接受）
-  5. **构建验证**：使用 `./bin/build.sh` 编译，使用 `./bin/run_tests.sh` 运行测试
+  5. **构建验证**：使用 `./scripts/build.sh` 编译，使用 `./scripts/run_tests.sh` 运行测试
 
 ### 构建与测试命令
 ```bash
 # 构建（默认 debug 模式）
-./bin/build.sh [debug|release|clean]
+./scripts/build.sh [debug|release|clean]
 
 # 运行全部测试
-./bin/run_tests.sh
+./scripts/run_tests.sh
 
 # 按模块运行测试
-./bin/run_tests.sh --suite common
-./bin/run_tests.sh --suite master
-./bin/run_tests.sh --suite worker
-./bin/run_tests.sh --suite bellhop
-./bin/run_tests.sh --suite plugin
+./scripts/run_tests.sh --suite common
+./scripts/run_tests.sh --suite master
+./scripts/run_tests.sh --suite worker
+./scripts/run_tests.sh --suite bellhop
+./scripts/run_tests.sh --suite plugin
 
 # 按层级运行测试
-./bin/run_tests.sh --suite unit
-./bin/run_tests.sh --suite integration
-./bin/run_tests.sh --suite system
+./scripts/run_tests.sh --suite unit
+./scripts/run_tests.sh --suite integration
+./scripts/run_tests.sh --suite system
 
 # 生成 gtest XML 报告
-./bin/run_tests.sh --xml
+./scripts/run_tests.sh --xml
 
 # 打包发布
-./bin/package.sh [debug|release]
+./scripts/build/package.sh distributed [debug|release]
+./scripts/build/package.sh standalone [debug|release]
 ```
 
 ### 构建脚本维护
-- `bin/` 目录下的构建脚本（`build.sh`, `run_tests.sh`, `package.sh`）应随代码变更保持同步更新
+- `scripts/` 根目录下的构建脚本（`build.sh`, `run_tests.sh`）应随代码变更保持同步更新
 - 当 CMakeLists.txt 或项目结构发生变化时，检查并更新相关脚本
 - 脚本应保持简洁，支持常用构建场景的参数化配置
 - `build.sh` 使用 Ninja 生成器，构建目录为 `build/<debug|release>/`

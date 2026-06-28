@@ -127,14 +127,11 @@ void* handle = DylibLoader::SafeDlopen(manifest.libraryPath, RTLD_NOW | RTLD_LOC
 
 ## 独立诊断脚本
 
-`bin/dcp-diag-so.sh` 可在**不启动 DCP 进程**的情况下对 `.so` 做 ISA 兼容性审计：
 
 ```bash
 # 完整诊断
-bin/dcp-diag-so.sh /path/to/libalgo.so
 
 # 仅查看当前 CPU 支持的指令集
-bin/dcp-diag-so.sh --cpu-only
 ```
 
 输出包含三部分：
@@ -144,7 +141,6 @@ bin/dcp-diag-so.sh --cpu-only
 
 ```bash
 # 部署到生产环境后，用此命令诊断现场机器上已有的 .so：
-find /opt/dcp/plugins -name "*.so" -exec bin/dcp-diag-so.sh {} \;
 ```
 
 脚本依赖 `readelf` 和 `objdump`（通常由 `binutils` 包提供）。
@@ -171,7 +167,6 @@ dlopen 失败
 │
 ├─ 有前置日志 "Loading library" 但之后直接 SIGILL
 │   → stderr 上有 CRASH HANDLER 输出，用 RIP + addr2line 定位问题指令
-│   → 运行 bin/dcp-diag-so.sh <lib.so> 检查 ISA 兼容性
 │
 └─ 无任何日志
     → 崩溃发生在 DylibLoader 代码之前（不太可能）

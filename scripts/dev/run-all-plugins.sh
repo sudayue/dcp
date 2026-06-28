@@ -94,7 +94,7 @@ find_plugins() {
 do_start() {
     if [[ ! -f "${PLUGIN_HOST_BIN}" ]]; then
         echo "ERROR: dcp_PluginHost not found at ${PLUGIN_HOST_BIN}"
-        echo "  Run ./bin/build.sh ${MODE} first"
+        echo "  Run ./scripts/build.sh ${MODE} first"
         exit 1
     fi
 

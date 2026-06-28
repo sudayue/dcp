@@ -59,13 +59,10 @@ sudo apt-get install -y unzip
 cd /path/to/dcp
 
 # 首次编译（完整构建，约 7~15 分钟）
-./scripts/build/build_offline.sh release
 
 # 后续迭代（跳过第三方库，秒级编译）
-./scripts/build/build_offline.sh release --skip-deps
 
 # 指定并行数
-./scripts/build/build_offline.sh release -j8
 ```
 
 ### 编译产物
@@ -93,7 +90,6 @@ build/release/
 | `release` / `debug` | 构建类型，默认 `release` |
 | `--skip-deps` | 跳过第三方库编译（仅当 `third_party/build/<arch>/` 已存在时可用） |
 | `-j<N>` | 并行编译数，默认 `$(nproc)` |
-| `CC` / `CXX` 环境变量 | 指定编译器，如 `CC=gcc-11 CXX=g++-11 ./scripts/build/build_offline.sh` |
 
 ---
 
@@ -120,7 +116,6 @@ dcp-standalone-1.0.0-release-x86_64/
 │   ├── dcp-plugins              # 插件批量管理脚本
 │   ├── start.sh                 # 启动脚本（systemd 环境兜底）
 │   ├── stop.sh                  # 停止脚本
-│   └── dcp-diag-so.sh           # 共享库诊断工具
 ├── lib/
 │   ├── libdcp_generic_plugin.so # 通用插件库
 │   ├── libbrpc.so               # brpc RPC 框架
@@ -218,7 +213,6 @@ sudo chmod +x /opt/dcp/libexec/*
 │   ├── dcp-plugins
 │   ├── start.sh
 │   ├── stop.sh
-│   └── dcp-diag-so.sh
 ├── lib/
 │   ├── libdcp_generic_plugin.so
 │   └── ... (共享库)
@@ -507,7 +501,6 @@ journalctl -u dcp-standalone -n 20 | grep -i "restart\|start"
 
 ```bash
 # 检查 .so 文件与当前 CPU 的指令集兼容性
-/opt/dcp/bin/dcp-diag-so.sh /opt/dcp/lib/
 ```
 
 ---
@@ -592,7 +585,6 @@ journalctl -u dcp-standalone -n 50 --no-pager
 
 # 常见原因：
 # - 端口被占用：修改 dcp.yaml 中的 standalone.port
-# - 共享库缺失：运行 dcp-diag-so.sh 检查
 # - 配置文件语法错误：检查 YAML 格式
 # - 权限不足：检查 /opt/dcp 目录属主是否为 dcp
 ```
@@ -671,7 +663,6 @@ journalctl -u dcp-standalone -f
 
 ```bash
 # === 编译机 ===
-./scripts/build/build_offline.sh release                  # 编译
 ./scripts/build/package.sh standalone release             # 打包
 scp dist/dcp-standalone-*.tar.gz user@target:/tmp/        # 传输
 

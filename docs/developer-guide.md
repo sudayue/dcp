@@ -278,9 +278,9 @@ cstr 函数导致失败）。
 ## 7. 编译与测试
 
 ```bash
-./bin/build.sh debug                       # 全量编译
-./bin/run_tests.sh                         # 全部测试
-./bin/run_tests.sh --suite plugin          # 插件相关测试
+./scripts/build.sh debug                       # 全量编译
+./scripts/run_tests.sh                         # 全部测试
+./scripts/run_tests.sh --suite plugin          # 插件相关测试
 cmake --build build/debug --target dcp_plugin_<name>  # 单独构建插件
 ```
 

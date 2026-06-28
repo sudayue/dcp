@@ -24,7 +24,7 @@ STANDALONE_BIN="${BUILD_DIR}/src/standalone/dcp_standalone"
 
 if [[ ! -f "${STANDALONE_BIN}" ]]; then
     echo "[run-standalone] ERROR: dcp_standalone not found at ${STANDALONE_BIN}"
-    echo "  Run ./bin/build.sh ${MODE} first"
+    echo "  Run ./scripts/build.sh ${MODE} first"
     exit 1
 fi
 

@@ -20,7 +20,7 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台。
 
 ```bash
 # 编译
-./bin/build.sh debug
+./scripts/build.sh debug
 
 # 启动 Master
 ./build/debug/src/master/dcp_master --config=config/dcp.yaml
@@ -52,7 +52,7 @@ curl http://127.0.0.1:8710/api/dcp/v1/models
 
 ```
 dcp/
-├── bin/             # 构建、打包、测试脚本
+├── scripts/               # 构建、测试、部署脚本
 ├── cmake/           # CMake 模块与依赖
 ├── config/          # 配置文件（dcp.yaml、workers.list）
 ├── docker/          # 镜像与运行脚本

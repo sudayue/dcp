@@ -46,7 +46,7 @@ require_file() {
     if [[ ! -e "${path}" ]]; then
         echo "错误: 缺少 ${desc}" >&2
         echo "  路径: ${path}" >&2
-        echo "  请先运行 ./bin/build.sh ${MODE}" >&2
+        echo "  请先运行 ./scripts/build.sh ${MODE}" >&2
         exit 1
     fi
 }
@@ -223,13 +223,6 @@ package_distributed() {
             echo "  警告: 配置文件不存在: ${cfg}"
         fi
     done
-
-    # --- 诊断工具 ---
-    if [[ -f "${ROOT_DIR}/bin/dcp-diag-so.sh" ]]; then
-        cp "${ROOT_DIR}/bin/dcp-diag-so.sh" "${STAGE_DIR}/bin/"
-        chmod +x "${STAGE_DIR}/bin/dcp-diag-so.sh"
-        echo "  dcp-diag-so.sh"
-    fi
 
     # --- 文档 ---
     if [[ -d "${ROOT_DIR}/docs" ]]; then
@@ -418,13 +411,6 @@ package_standalone() {
         fi
     done
 
-    # --- 诊断工具 ---
-    if [[ -f "${ROOT_DIR}/bin/dcp-diag-so.sh" ]]; then
-        cp "${ROOT_DIR}/bin/dcp-diag-so.sh" "${STAGE_DIR}/bin/"
-        chmod +x "${STAGE_DIR}/bin/dcp-diag-so.sh"
-        echo "  dcp-diag-so.sh"
-    fi
-
     # --- 文档 ---
     if [[ -d "${ROOT_DIR}/docs" ]]; then
         cp -r "${ROOT_DIR}/docs" "${STAGE_DIR}/"
@@ -483,7 +469,7 @@ PACKAGE_VERSION="$(cat "${ROOT_DIR}/VERSION" 2>/dev/null | tr -d '[:space:]' || 
 # 检查构建目录
 if [[ ! -d "${BUILD_DIR}" ]]; then
     echo "错误: 构建目录不存在: ${BUILD_DIR}" >&2
-    echo "请先运行 ./bin/build.sh ${MODE}" >&2
+    echo "请先运行 ./scripts/build.sh ${MODE}" >&2
     exit 1
 fi
 
