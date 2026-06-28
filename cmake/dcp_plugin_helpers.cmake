@@ -211,7 +211,6 @@ function(dcp_configure_plugin)
         )
         target_include_directories(dcp_${PLUGIN_ID}_plugin PRIVATE
             ${PROJECT_SOURCE_DIR}/src/common
-            ${PROJECT_SOURCE_DIR}/third_party/include
             ${PLUGIN_ROOT}/include
         )
         target_link_libraries(dcp_${PLUGIN_ID}_plugin PRIVATE
@@ -244,7 +243,6 @@ function(dcp_configure_plugin)
         )
         target_include_directories(dcp_${PLUGIN_ID}_plugin PRIVATE
             ${PROJECT_SOURCE_DIR}/src/common
-            ${PROJECT_SOURCE_DIR}/third_party/include
             ${PLUGIN_ROOT}/include
         )
         target_link_libraries(dcp_${PLUGIN_ID}_plugin PRIVATE

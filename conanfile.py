@@ -1,5 +1,4 @@
 from conan import ConanFile
-from conan.tools.cmake import cmake_layout
 
 
 class DcpConan(ConanFile):
@@ -12,7 +11,7 @@ class DcpConan(ConanFile):
     使用方式：
         conan install . -of build/<build_type> --build=missing
         cmake -S . -B build/<build_type> \
-            -DCMAKE_TOOLCHAIN_FILE=build/<build_type>/generators/conan_toolchain.cmake \
+            -DCMAKE_TOOLCHAIN_FILE=build/<build_type>/conan_toolchain.cmake \
             -DDCP_USE_CONAN=ON -G Ninja
     """
 
@@ -38,6 +37,12 @@ class DcpConan(ConanFile):
         "leveldb/1.23",
         "yaml-cpp/0.8.0",
         "zlib/1.3.2",
+        "nlohmann_json/3.12.0",
+    )
+
+    # ========== 测试依赖（仅构建期，不进入运行时 graph）==========
+    test_requires = (
+        "gtest/1.14.0",
     )
 
     # ========== 选项 ==========
@@ -53,4 +58,6 @@ class DcpConan(ConanFile):
         self.settings.compiler.libcxx = "libstdc++11"
 
     def layout(self):
-        cmake_layout(self)
+        # DCP 自行管理 build/debug、build/release 层级，
+        # 不使用 cmake_layout，generator 直接输出到 -of 指定目录
+        pass

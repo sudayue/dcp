@@ -20,7 +20,6 @@ macro(dcp_compile_proto _name _proto_file)
                 --cpp_out "${CMAKE_CURRENT_BINARY_DIR}"
                 -I"${CMAKE_CURRENT_SOURCE_DIR}"
                 -I"${CMAKE_SOURCE_DIR}/src"
-                -I"${CMAKE_SOURCE_DIR}/third_party/include"
                 "${_proto_file}"
         DEPENDS "${_proto_file}"
         COMMENT "Generating ${_name}.pb from ${_name}.proto"
@@ -67,7 +66,7 @@ target_link_libraries(dcp_common
         protobuf::libprotobuf
         dcp::brpc
         dcp::yaml_cpp
-        ${OpenSSL_Crypto_LIBRARY}
+        OpenSSL::Crypto
         ${CMAKE_DL_LIBS}
 )
 
@@ -81,10 +80,10 @@ add_library(dcp_generic_plugin SHARED
 target_include_directories(dcp_generic_plugin PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${PROJECT_SOURCE_DIR}/third_party/include
 )
 target_link_libraries(dcp_generic_plugin PRIVATE
     dcp::plugin_sdk
+    dcp_external_includes
     pthread
     ${CMAKE_DL_LIBS}
 )

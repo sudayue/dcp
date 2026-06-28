@@ -1,0 +1,6 @@
+[settings]
+arch=armv8
+compiler.cppstd=17
+
+[conf]
+tools.cmake.cmaketoolchain:generator=Ninja

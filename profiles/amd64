@@ -1,0 +1,6 @@
+[settings]
+arch=x86_64
+compiler.cppstd=17
+
+[conf]
+tools.cmake.cmaketoolchain:generator=Ninja

@@ -96,12 +96,21 @@ collect_and_copy_deps() {
         fi
     done
 
-    # 第二遍扫描：设置 LD_LIBRARY_PATH（含 third_party）后重新解析传递依赖
-    # libbrpc 依赖 libleveldb, libgflags，这些不在系统路径中时需从 third_party 收集
+    # 第二遍扫描：设置 LD_LIBRARY_PATH 后重新解析传递依赖
+    # libbrpc 依赖 libleveldb, libgflags，这些不在系统路径中时需从 Conan cache / third_party 收集
     local tmpfile2 saved_ld="${LD_LIBRARY_PATH:-}"
     tmpfile2="$(mktemp)"
-    local tp_libs="${ROOT_DIR}/third_party/libs/${ARCH}"
-    export LD_LIBRARY_PATH="${dest_dir}:${tp_libs}/leveldb:${tp_libs}/gflags:${tp_libs}/openssl:${tp_libs}/protobuf:${tp_libs}/brpc:${tp_libs}/yaml-cpp:${tp_libs}/zlib:${LD_LIBRARY_PATH:-}"
+    if [[ -f "${BUILD_DIR}/conanrun.sh" ]]; then
+        # Conan 模式：source conanrun.sh 获取 Conan cache 的 lib 路径
+        export LD_LIBRARY_PATH="${saved_ld}"
+        # shellcheck disable=SC1091
+        source "${BUILD_DIR}/conanrun.sh"
+        export LD_LIBRARY_PATH="${dest_dir}:${LD_LIBRARY_PATH}"
+    else
+        # third_party 回退模式
+        local tp_libs="${ROOT_DIR}/third_party/libs/${ARCH}"
+        export LD_LIBRARY_PATH="${dest_dir}:${tp_libs}/leveldb:${tp_libs}/gflags:${tp_libs}/openssl:${tp_libs}/protobuf:${tp_libs}/brpc:${tp_libs}/yaml-cpp:${tp_libs}/zlib:${saved_ld}"
+    fi
     for sofile in "${dest_dir}"/*.so*; do
         [[ -f "${sofile}" ]] || continue
         ldd "${sofile}" 2>/dev/null \

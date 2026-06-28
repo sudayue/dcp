@@ -131,20 +131,28 @@ fi
 # ------------------------------------------------------------------
 # 3. 设置 LD_LIBRARY_PATH
 # ------------------------------------------------------------------
-# 自动检测 CPU 架构（支持 DCP_TARGET_ARCH 环境变量覆盖）
-if [[ -n "${DCP_TARGET_ARCH:-}" ]]; then
-    TP_ARCH="${DCP_TARGET_ARCH}"
+# Conan 模式优先：source conanrun.sh 指向 Conan cache；否则回退 third_party 路径
+if [[ -f "${BUILD_DIR}/conanrun.sh" ]]; then
+    export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
+    # shellcheck disable=SC1091
+    source "${BUILD_DIR}/conanrun.sh"
+    # 插件自身的 lib 目录优先
+    export LD_LIBRARY_PATH="${BUILD_DIR}/lib:${LD_LIBRARY_PATH:-}:${PLUGIN_BASE_DIR}/lib"
 else
-    case "$(uname -m)" in
-        x86_64|amd64)   TP_ARCH="x86_64" ;;
-        aarch64|arm64)  TP_ARCH="aarch64" ;;
-        *)              TP_ARCH="x86_64" ;;
-    esac
+    # 自动检测 CPU 架构（支持 DCP_TARGET_ARCH 环境变量覆盖）
+    if [[ -n "${DCP_TARGET_ARCH:-}" ]]; then
+        TP_ARCH="${DCP_TARGET_ARCH}"
+    else
+        case "$(uname -m)" in
+            x86_64|amd64)   TP_ARCH="x86_64" ;;
+            aarch64|arm64)  TP_ARCH="aarch64" ;;
+            *)              TP_ARCH="x86_64" ;;
+        esac
+    fi
+    TP_LIBDIR="${ROOT_DIR}/third_party/libs/${TP_ARCH}"
+    # 插件自身的 lib 目录优先
+    export LD_LIBRARY_PATH="${BUILD_DIR}/lib:${TP_LIBDIR}/leveldb:${TP_LIBDIR}/gflags:${TP_LIBDIR}/openssl:${TP_LIBDIR}/brpc:${TP_LIBDIR}/protobuf:${TP_LIBDIR}/yaml-cpp:${LD_LIBRARY_PATH:-}:${PLUGIN_BASE_DIR}/lib"
 fi
-TP_LIBDIR="${ROOT_DIR}/third_party/libs/${TP_ARCH}"
-
-# 插件自身的 lib 目录优先
-export LD_LIBRARY_PATH="${BUILD_DIR}/lib:${TP_LIBDIR}/leveldb:${TP_LIBDIR}/gflags:${TP_LIBDIR}/openssl:${TP_LIBDIR}/brpc:${TP_LIBDIR}/protobuf:${TP_LIBDIR}/yaml-cpp:${LD_LIBRARY_PATH:-}:${PLUGIN_BASE_DIR}/lib"
 
 # ------------------------------------------------------------------
 # 4. 切换到项目根目录
