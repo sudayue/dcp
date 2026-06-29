@@ -65,7 +65,9 @@ dcp/
 │   ├── worker/      # Worker 服务
 │   └── standalone/  # 单机模式入口
 ├── test/            # 测试
-└── third_party/     # 预编译第三方库
+├── conanfile.py     # Conan 2 依赖声明
+├── recipes/         # 自建 Conan recipe（brpc）
+└── profiles/        # Conan profile（amd64/aarch64）
 ```
 
 各子目录下另有简短 `README.md` 说明模块职责。

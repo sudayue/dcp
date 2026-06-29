@@ -85,7 +85,7 @@ dcp_common (静态库，Proto + 模型 + 插件运行时)
 
 ### 依赖管理
 
-依赖由 `third_party/` 目录提供预编译库，CMake 通过 `cmake/DcpDependencies.cmake` 创建 IMPORTED 目标。核心依赖：brpc、protobuf、gflags、yaml-cpp、OpenSSL。`dcp::` 别名（`dcp::brpc`、`dcp::gflags`、`dcp::yaml_cpp`）统一使用。protoc 由 `third_party/tools/<arch>/protoc` 托管。
+依赖由 Conan 2 统一管理，依赖声明在 `conanfile.py`，brpc 自建 recipe 在 `recipes/brpc/`。CMake 通过 `cmake/DcpDependencies.cmake` 调用 Conan 的 `find_package(CONFIG)` 解析依赖。核心依赖：brpc、protobuf、gflags、yaml-cpp、OpenSSL、leveldb、zlib、nlohmann_json。`dcp::` 别名（`dcp::brpc`、`dcp::gflags`、`dcp::yaml_cpp`）统一使用。protoc 由 Conan 的 `protobuf::protoc` 提供。构建时 `scripts/build.sh` 自动执行 `conan install`，aarch64 走 `profiles/aarch64`。离线构建用 `--cache-restore` 从 Conan cache tarball 恢复依赖。
 
 ### 插件包结构
 

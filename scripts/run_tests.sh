@@ -140,40 +140,10 @@ if [[ ! -d "${BUILD_DIR}" ]]; then
     exit 1
 fi
 
-# 设置共享库搜索路径，确保间接依赖（如 libleveldb.so.1）可被找到。
-#
-# Conan 模式：测试二进制的 RPATH（DcpDependencies.cmake 经 --disable-new-dtags
+# 共享库搜索路径：测试二进制的 RPATH（DcpDependencies.cmake 经 --disable-new-dtags
 # 生成 DT_RPATH，可传递给传递依赖）已内嵌全部 Conan cache libdir（含 openssl），
 # 无需也不应注入 LD_LIBRARY_PATH——Conan 的 openssl 3.0.14 低于系统 libcurl 所需的
-# ≥3.2.0 符号，注入会打坏 ctest 进程自身加载。直接靠 RPATH 运行。
-#
-# third_party 模式：项目二进制静态链接自带 OpenSSL，需注入 third_party 库目录
-# （排除 openssl，原因同上）以解析 libleveldb 等间接依赖。
-setup_library_path() {
-    # Conan 模式：跳过注入，依赖 RPATH
-    if [[ -f "${BUILD_DIR}/conanrun.sh" ]]; then
-        return
-    fi
-    local tp_arch
-    tp_arch="$(uname -m)"
-    local tp_libs="${ROOT_DIR}/third_party/libs/${tp_arch}"
-    local lib_dirs=()
-    if [[ -d "${tp_libs}" ]]; then
-        for d in "${tp_libs}"/*/; do
-            [[ -d "${d}" ]] || continue
-            local name
-            name="$(basename "${d%/}")"
-            [[ "${name}" == "openssl" ]] && continue
-            lib_dirs+=("${d%/}")
-        done
-    fi
-    if [[ ${#lib_dirs[@]} -gt 0 ]]; then
-        local joined
-        joined="$(IFS=:; echo "${lib_dirs[*]}")"
-        export LD_LIBRARY_PATH="${joined}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-    fi
-}
-setup_library_path
+# ≥3.2.0 符号，注入会打坏 ctest 进程自身加载。直接靠 RPATH 运行，无需额外设置。
 
 if [[ ${#SUITES[@]} -gt 0 ]]; then
     for suite in "${SUITES[@]}"; do

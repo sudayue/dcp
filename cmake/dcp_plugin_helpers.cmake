@@ -216,6 +216,7 @@ function(dcp_configure_plugin)
         target_link_libraries(dcp_${PLUGIN_ID}_plugin PRIVATE
             dcp::plugin_sdk
             dcp::brpc
+            nlohmann_json::nlohmann_json
             ${ALGO_TARGET}
         )
         target_compile_options(dcp_${PLUGIN_ID}_plugin PRIVATE -Wno-error)
@@ -248,6 +249,7 @@ function(dcp_configure_plugin)
         target_link_libraries(dcp_${PLUGIN_ID}_plugin PRIVATE
             dcp::plugin_sdk
             dcp::brpc
+            nlohmann_json::nlohmann_json
             ${ALGO_TARGET}
         )
         target_compile_options(dcp_${PLUGIN_ID}_plugin PRIVATE -Wno-error)

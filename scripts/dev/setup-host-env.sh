@@ -122,46 +122,20 @@ fi
 # ------------------------------------------------------------------
 # 4. 输出运行时环境变量
 # ------------------------------------------------------------------
-# Conan 模式优先：source conanrun.sh 获取 Conan cache 的 lib 路径；否则回退 third_party
+# Conan 模式：source conanrun.sh 获取 Conan cache 的 lib 路径
 declare -a LIB_PATHS=()
 
-if [[ -f "${BUILD_DIR}/conanrun.sh" ]]; then
-    # Conan 模式：conanrun.sh 会同时设置 LD_LIBRARY_PATH/DYLD_LIBRARY_PATH/PATH/
-    # OPENSSL_MODULES 四个变量，但 DCP 运行只需 LD_LIBRARY_PATH。在子 shell 中 source
-    # 并仅提取 LD_LIBRARY_PATH，避免污染当前 shell 的 PATH 等变量。
-    _CONAN_LD="$(LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" bash -c \
-        "source '${BUILD_DIR}/conanrun.sh' && printf '%s' \"\${LD_LIBRARY_PATH:-}\"")"
-    # DCP 自身产物目录优先
-    _FINAL_LD="${BUILD_DIR}/lib:${_CONAN_LD}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-else
-    # third_party 回退模式
-    if [[ -n "${DCP_TARGET_ARCH:-}" ]]; then
-        TP_ARCH="${DCP_TARGET_ARCH}"
-    else
-        case "$(uname -m)" in
-            x86_64|amd64)   TP_ARCH="x86_64" ;;
-            aarch64|arm64)  TP_ARCH="aarch64" ;;
-            *)              TP_ARCH="x86_64" ;;
-        esac
-    fi
-    TP_LIBDIR="${ROOT_DIR}/third_party/libs/${TP_ARCH}"
-
-    # build lib 目录（通用 so）
-    if [[ -d "${BUILD_DIR}/lib" ]]; then
-        LIB_PATHS+=("${BUILD_DIR}/lib")
-    fi
-    # third_party leveldb（libbrpc 传递依赖，当前 CMake 未将其加入 RPATH）
-    if [[ -d "${TP_LIBDIR}/leveldb" ]]; then
-        LIB_PATHS+=("${TP_LIBDIR}/leveldb")
-    fi
-    # third_party 其他可能需要的库目录
-    for sub in gflags openssl brpc protobuf yaml-cpp; do
-        if [[ -d "${TP_LIBDIR}/${sub}" ]]; then
-            LIB_PATHS+=("${TP_LIBDIR}/${sub}")
-        fi
-    done
-    _FINAL_LD="$(IFS=:; echo "${LIB_PATHS[*]}")${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+if [[ ! -f "${BUILD_DIR}/conanrun.sh" ]]; then
+    echo "错误: 未找到 ${BUILD_DIR}/conanrun.sh，请先运行 scripts/build.sh ${MODE}" >&2
+    exit 1
 fi
+# conanrun.sh 会同时设置 LD_LIBRARY_PATH/DYLD_LIBRARY_PATH/PATH/
+# OPENSSL_MODULES 四个变量，但 DCP 运行只需 LD_LIBRARY_PATH。在子 shell 中 source
+# 并仅提取 LD_LIBRARY_PATH，避免污染当前 shell 的 PATH 等变量。
+_CONAN_LD="$(LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" bash -c \
+    "source '${BUILD_DIR}/conanrun.sh' && printf '%s' \"\${LD_LIBRARY_PATH:-}\"")"
+# DCP 自身产物目录优先
+_FINAL_LD="${BUILD_DIR}/lib:${_CONAN_LD}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 
 echo ""
 echo "=== 运行时环境变量 ==="

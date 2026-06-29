@@ -628,7 +628,7 @@ ldd /opt/dcp/bin/dcp_standalone | grep "not found"
 
 # 如果有 "not found"，说明打包时依赖收集不完整
 # 临时解决：手动补充 LD_LIBRARY_PATH
-# 永久解决：重新在编译机上打包（确保 third_party 库完整）
+# 永久解决：重新在编译机上打包（确保 Conan 构建产物完整，conanrun.sh 可解析传递依赖）
 ```
 
 ### 12.5 systemd 无限重启

@@ -1,45 +1,77 @@
-# 新增系统库 / 第三方库依赖
+# 新增第三方库依赖
 
-本文说明在 DCP 中**新增**动态库或头文件依赖时的推荐流程。
+本文说明在 DCP 中**新增**第三方库依赖时的推荐流程。DCP 依赖管理统一由 Conan 2 负责。
 
 ## 1. 原则
 
-1. **优先使用 third_party 目录**：将预编译库放置在 `third_party/libs/<arch>/` 下，头文件放置在 `third_party/include/` 下。
-2. **版本控制**：固定库版本，在 `third_party/README.md` 中记录版本信息。
-3. **架构支持**：同时支持 x86_64 和 aarch64 架构。
+1. **优先 ConanCenter**：能用 ConanCenter 现成 recipe 的，直接在 `conanfile.py` 的 `requires` 中声明版本。
+2. **自建 recipe**：ConanCenter 没有或不满足要求时，在 `recipes/<name>/all/` 下编写自建 recipe（参考 `recipes/brpc/`）。
+3. **版本固定**：在 `conanfile.py` 中固定版本号，避免 `latest` 等浮动引用。
+4. **架构支持**：Conan profile（`profiles/amd64`、`profiles/aarch64`）控制目标架构，依赖需支持双架构编译。
 
-## 2. CMake 接入
+## 2. 接入步骤
 
-DCP 使用 `find_library` + `find_path` + `IMPORTED` 目标模式管理依赖，不使用 `find_package`。
-所有依赖查找和目标创建集中在 [`cmake/DcpDependencies.cmake`](../cmake/DcpDependencies.cmake) 中。
+### 2.1 声明依赖
 
-### 新增依赖步骤
+在 [`conanfile.py`](../conanfile.py) 的 `requires` 中添加：
 
-1. **放置文件**：将预编译 `.so` 放到 `third_party/libs/<arch>/<dep_name>/`，头文件放到 `third_party/include/`。
-2. **在 `cmake/DcpDependencies.cmake` 中添加查找逻辑**：
-   - 在 `_dcp_tp_subdirs` 列表中添加 `<dep_name>`（用于自动添加 CMAKE_PREFIX_PATH 和 RPATH）。
-   - 添加 `find_library` 查找 `.so` 文件，添加 `find_path` 查找头文件目录（如果需要）。
-3. **创建 IMPORTED 目标**：在 `cmake/DcpDependencies.cmake` 的 "创建导入目标" 区域添加：
-   ```cmake
-   if(NOT TARGET <dep_name>)
-       add_library(<dep_name> SHARED IMPORTED GLOBAL)
-       set_target_properties(<dep_name> PROPERTIES
-           IMPORTED_LOCATION "${<DEP>_LIBRARY}"
-           INTERFACE_INCLUDE_DIRECTORIES "${<DEP>_INCLUDE_DIR}"
-       )
-   endif()
-   ```
-4. **创建 dcp:: 别名**：在 "dcp:: 别名目标" 区域添加 `add_library(dcp::<name> ALIAS <dep_name>)`。
-5. **使用依赖**：在具体 `CMakeLists.txt` 里执行 `target_link_libraries(... PRIVATE|PUBLIC dcp::<name>)`。
+```python
+requires = (
+    "brpc/1.17.0",
+    "protobuf/3.21.12",
+    ...
+    "<name>/<version>",   # 新增依赖
+)
+```
 
-### dcp_external_includes
+如需调整选项（如 `shared`、`nothreads` 等），在 `default_options` 中以 `"<name>/*:<option>": <value>"` 形式声明。
 
-仅当多个模块需要**同一组 SYSTEM 头路径**时，向 `dcp_external_includes` INTERFACE 目标追加 `target_include_directories`。
+### 2.2 CMake 解析
 
-## 3. 参考文件
+[`cmake/DcpDependencies.cmake`](../cmake/DcpDependencies.cmake) 通过 Conan 的 `CMakeDeps` 生成器调用 `find_package(CONFIG)` 解析依赖。新增依赖需在此处添加：
+
+```cmake
+find_package(<name> CONFIG REQUIRED)
+```
+
+如该依赖需供多个模块以统一别名引用，添加 `dcp::` 别名（CMake ≥3.11 可别名 IMPORTED target）：
+
+```cmake
+add_library(dcp::<alias_name> ALIAS <name>::<target>)
+```
+
+并将其头路径加入 `dcp_external_includes` INTERFACE 目标（仅当多模块共用时）：
+
+```cmake
+target_include_directories(dcp_external_includes SYSTEM INTERFACE
+    $<TARGET_PROPERTY:<name>::<target>,INTERFACE_INCLUDE_DIRECTORIES>
+)
+```
+
+### 2.3 使用依赖
+
+在具体 `CMakeLists.txt` 里执行：
+
+```cmake
+target_link_libraries(<target> PRIVATE|PUBLIC dcp::<alias_name>)
+# 或直接用 Conan 生成的目标名
+target_link_libraries(<target> PRIVATE <name>::<target>)
+```
+
+### 2.4 自建 recipe（仅 ConanCenter 不满足时）
+
+参考 `recipes/brpc/all/`：包含 `conanfile.py`（recipe）与 `conandata.yml`（源码 URL/sha256）。在 `recipes/<name>/config.yml` 中声明可用版本。构建前需 `conan export recipes/<name>/all --version=<version>` 注册到本地 cache（`scripts/build.sh` 的 Conan 流程会自动处理 brpc，新增 recipe 需在 `scripts/build.sh` 与 `docker/Dockerfile.build-base` 中补一行 `conan export`）。
+
+## 3. 离线 / Docker 构建
+
+- **本地离线**：`scripts/build/prepare_source_cache.sh` 打包全量 Conan cache，目标机 `scripts/build.sh --cache-restore <file>` 恢复后构建。
+- **Docker**：`docker/Dockerfile.build-base` 固化 Conan 依赖编译层（首次联网构建一次），`docker/Dockerfile.standalone` 从该镜像出发仅编译 DCP 源码。新增依赖只需重建 build-base 镜像。
+
+## 4. 参考文件
 
 | 文件 | 作用 |
 |------|------|
-| [`cmake/DcpDependencies.cmake`](../cmake/DcpDependencies.cmake) | 集中路径探测、`find_library`/`find_path`、IMPORTED 目标与 `dcp::` 别名 |
-| [`cmake/Findbrpc.cmake`](../cmake/Findbrpc.cmake) | 自定义 Find 模块示例 |
-| [`third_party/README.md`](../third_party/README.md) | 依赖版本说明 |
+| [`conanfile.py`](../conanfile.py) | Conan 2 依赖声明（requires / options） |
+| [`cmake/DcpDependencies.cmake`](../cmake/DcpDependencies.cmake) | `find_package(CONFIG)` 解析依赖、`dcp::` 别名、RPATH |
+| [`recipes/brpc/all/`](../recipes/brpc/all/) | 自建 Conan recipe 示例 |
+| [`profiles/amd64`](../profiles/amd64) / [`profiles/aarch64`](../profiles/aarch64) | Conan 架构 profile |

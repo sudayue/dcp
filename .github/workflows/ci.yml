@@ -34,25 +34,17 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install system dependencies
+      - name: Install system dependencies + Conan 2
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake libssl-dev
+          sudo apt-get install -y ninja-build cmake
+          pip install conan==2.9.3
 
-      - name: Configure CMake
-        run: |
-          cmake -S . -B build/${{ matrix.build_type }} -G Ninja \
-            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
-            -DBUILD_TESTING=ON \
-            -DDCP_USE_THIRD_PARTY=ON
-
-      - name: Build
-        run: cmake --build build/${{ matrix.build_type }} -j$(nproc)
+      - name: Build (Conan)
+        run: ./scripts/build.sh ${{ matrix.build_type }}
 
       - name: Run tests
-        run: |
-          cd build/${{ matrix.build_type }}
-          ctest --output-on-failure
+        run: ./scripts/run_tests.sh ${{ matrix.build_type }}
 
   coverage:
     name: Coverage Report
@@ -63,17 +55,20 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install dependencies
+      - name: Install dependencies + Conan 2
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake libssl-dev lcov
+          sudo apt-get install -y ninja-build cmake lcov
+          pip install conan==2.9.3
 
-      - name: Configure CMake with coverage
+      - name: Configure CMake with coverage (Conan)
         run: |
+          conan install . -of=build/debug -s build_type=Debug -pr=default -pr=profiles/amd64 --build=missing
           cmake -S . -B build/debug -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_TOOLCHAIN_FILE=build/debug/conan_toolchain.cmake \
             -DBUILD_TESTING=ON \
-            -DDCP_USE_THIRD_PARTY=ON \
+            -DDCP_USE_CONAN=ON \
             -DENABLE_COVERAGE=ON
 
       - name: Build

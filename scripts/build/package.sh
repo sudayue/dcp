@@ -97,7 +97,7 @@ collect_and_copy_deps() {
     done
 
     # 第二遍扫描：设置 LD_LIBRARY_PATH 后重新解析传递依赖
-    # libbrpc 依赖 libleveldb, libgflags，这些不在系统路径中时需从 Conan cache / third_party 收集
+    # libbrpc 依赖 libleveldb, libgflags，这些不在系统路径中时需从 Conan cache 收集
     local tmpfile2 saved_ld="${LD_LIBRARY_PATH:-}"
     tmpfile2="$(mktemp)"
     if [[ -f "${BUILD_DIR}/conanrun.sh" ]]; then
@@ -107,9 +107,8 @@ collect_and_copy_deps() {
         source "${BUILD_DIR}/conanrun.sh"
         export LD_LIBRARY_PATH="${dest_dir}:${LD_LIBRARY_PATH}"
     else
-        # third_party 回退模式
-        local tp_libs="${ROOT_DIR}/third_party/libs/${ARCH}"
-        export LD_LIBRARY_PATH="${dest_dir}:${tp_libs}/leveldb:${tp_libs}/gflags:${tp_libs}/openssl:${tp_libs}/protobuf:${tp_libs}/brpc:${tp_libs}/yaml-cpp:${tp_libs}/zlib:${saved_ld}"
+        echo "  警告: 未找到 ${BUILD_DIR}/conanrun.sh，传递依赖可能收集不全（请确认 Conan 构建）" >&2
+        export LD_LIBRARY_PATH="${dest_dir}:${saved_ld}"
     fi
     for sofile in "${dest_dir}"/*.so*; do
         [[ -f "${sofile}" ]] || continue

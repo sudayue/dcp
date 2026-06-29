@@ -100,8 +100,12 @@ if ! docker image inspect "${BUILD_BASE_IMAGE}" &>/dev/null; then
         gunzip -c "${BUILD_BASE_TARBALL}" | docker load
         echo "已加载: ${BUILD_BASE_IMAGE}"
     else
-        echo "⚠️  ${BUILD_BASE_IMAGE} 不可用，回退到 ubuntu:20.04（需要网络 apt）"
-        BUILD_BASE_IMAGE="ubuntu:20.04"
+        echo "⚠️  ${BUILD_BASE_IMAGE} 不可用，委托 build_base_image.sh 首次构建（需联网：宿主机生成 Conan cache 后构建镜像）..."
+        # build_base_image.sh 负责：宿主机 prepare_source_cache.sh 生成 cache →
+        # docker build --build-arg CACHE_FILE 注入 → 导出 tar.gz。直接裸 docker build
+        # 会因 Dockerfile.build-base 的 COPY ${CACHE_FILE} 失败（cache 文件不在上下文）。
+        bash "${SCRIPT_DIR}/build_base_image.sh"
+        echo "已构建: ${BUILD_BASE_IMAGE}"
     fi
 else
     echo "已找到: ${BUILD_BASE_IMAGE}"
@@ -114,11 +118,8 @@ echo ""
 echo "--- 验证构建材料 ---"
 REQUIRED_FILES=(
     "docker/Dockerfile.standalone"
-    "docker/scripts/setup_third_party_deps.sh"
-    "third_party/src/brpc-1.16.0.tar.gz"
-    "third_party/src/openssl-3.0.13.tar.gz"
-    "third_party/src/protobuf-3.21.12.tar.gz"
-    "third_party/src/yaml-cpp-0.8.0.tar.gz"
+    "docker/Dockerfile.build-base"
+    "conanfile.py"
     "config/dcp.yaml"
 )
 ALL_OK=true

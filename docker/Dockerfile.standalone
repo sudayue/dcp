@@ -1,5 +1,9 @@
 # DCP Standalone Docker 镜像（Ubuntu 20.04）
 #
+# 两层镜像设计：
+#   - builder 阶段 FROM dcp-build-base（已固化 Conan 依赖缓存），仅编译 DCP 源码
+#   - 运行时阶段 FROM ubuntu:20.04，仅含 DCP 二进制 + 收集的 .so 依赖
+#
 # 用法:
 #   docker build -t dcp-standalone:latest -f docker/Dockerfile.standalone .
 #
@@ -8,36 +12,32 @@
 #     --build-arg BUILD_BASE=dcp-build-base:20.04-amd64 \
 #     -f docker/Dockerfile.standalone .
 #
-# 在线构建（回退到 ubuntu:20.04）:
-#   docker build -t dcp-standalone:latest \
-#     --build-arg BUILD_BASE=ubuntu:20.04 \
-#     -f docker/Dockerfile.standalone .
-#
 # 运行:
 #   docker run -d --name dcp -p 8710:8710 dcp-standalone:latest
 
 ARG BUILD_BASE=dcp-build-base:20.04
 
 # ============================================================
-# Stage 1: 编译 DCP + 打包
+# Stage 1: 编译 DCP + 打包运行时文件
 # ============================================================
 FROM ${BUILD_BASE} AS builder
 
+# 后续 RUN 使用 bash（依赖 source、函数定义等 bash 语法）
+SHELL ["/bin/bash", "-c"]
+
 WORKDIR /workspace
 
-# 填充 third_party 结构（CMake 依赖 DCP_USE_THIRD_PARTY=ON 模式）
-COPY docker/scripts/setup_third_party_deps.sh /tmp/setup_third_party_deps.sh
-RUN chmod +x /tmp/setup_third_party_deps.sh && \
-    DCP_ROOT=/workspace /tmp/setup_third_party_deps.sh
-
-# 复制项目源码（.dockerignore 排除不需要的文件）
+# 复制项目源码（.dockerignore 排除不需要的文件；依赖声明层已在 build-base 镜像中固化）
 COPY . .
 
 # 编译 DCP（DCP_PLUGIN_DIRECTORIES 环境变量由 build.sh 读取并传递给 cmake）
+# build.sh 自动执行 conan install（命中 build-base 镜像 cache，不联网）+ cmake 构建
 RUN DCP_PLUGIN_DIRECTORIES=plugins/demo_model ./scripts/build.sh prod
 
-# 打包运行时文件到 /opt/dcp
+# 收集运行时文件 + .so 依赖（.so 收集委托共享脚本）
+COPY docker/scripts/collect_runtime_deps.sh /tmp/collect_runtime_deps.sh
 RUN mkdir -p /opt/dcp/bin /opt/dcp/lib /opt/dcp/conf /opt/dcp/plugins /opt/dcp/plugin_zips /opt/dcp/logs && \
+    chmod +x /tmp/collect_runtime_deps.sh && \
     echo "--- 主程序 ---" && \
     cp build/release/src/standalone/dcp_standalone /opt/dcp/bin/ && \
     strip /opt/dcp/bin/dcp_standalone && \
@@ -58,35 +58,8 @@ RUN mkdir -p /opt/dcp/bin /opt/dcp/lib /opt/dcp/conf /opt/dcp/plugins /opt/dcp/p
 	    done; \
     fi && \
     echo "--- 共享库依赖收集 ---" && \
-    collect_deps() { \
-        for bin in /opt/dcp/bin/dcp_standalone /opt/dcp/lib/*.so*; do \
-            [ -f "${bin}" ] || continue; \
-            ldd "${bin}" 2>/dev/null | awk '/=>/ {print $3}' | while read -r dep; do \
-                case "${dep}" in \
-                    /lib/ld-linux*|/lib64/ld-linux*|linux-vdso*|"") continue ;; \
-                    /lib/*-linux-gnu/libc.so*| \
-                    /lib/*-linux-gnu/libm.so*| \
-                    /lib/*-linux-gnu/libpthread.so*| \
-                    /lib/*-linux-gnu/libdl.so*| \
-                    /lib/*-linux-gnu/librt.so*| \
-                    /lib/*-linux-gnu/libstdc++.so*| \
-                    /lib/*-linux-gnu/libgcc_s.so*) continue ;; \
-                esac; \
-                if [ -f "${dep}" ] && [ ! -f "/opt/dcp/lib/$(basename "${dep}")" ]; then \
-                    cp -vL "${dep}" /opt/dcp/lib/ 2>/dev/null || true; \
-                fi; \
-            done; \
-        done; \
-    }; \
-    collect_deps; \
-    echo "--- 传递依赖（第二轮） ---"; \
-    collect_deps && \
-    echo "--- 清理重复文件 ---" && \
-    for f in /opt/dcp/lib/*; do \
-        [ -f "${f}" ] || continue; \
-        bn=$(basename "${f}"); \
-        find /opt/dcp/lib -maxdepth 1 -samefile "${f}" ! -name "${bn}" -delete 2>/dev/null || true; \
-    done && \
+    /tmp/collect_runtime_deps.sh /opt/dcp/lib build/release/conanrun.sh \
+        /opt/dcp/bin/dcp_standalone /opt/dcp/lib/*.so* && \
     echo "--- 运行时文件清单 ---" && \
     find /opt/dcp -type f -o -type l | sort
 

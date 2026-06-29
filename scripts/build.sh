@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # DCP 构建入口脚本
-# 依赖管理：Conan 2（默认），third_party 预编译库（DCP_USE_THIRD_PARTY=1 回退）
+# 依赖管理：Conan 2（统一后端）
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,7 +22,6 @@ usage() {
                           自动校验 sha256（如果 <file>.sha256 存在）
 
 环境变量:
-  DCP_USE_THIRD_PARTY=1   回退到 third_party 预编译库模式（默认 Conan）
   DCP_PLUGIN_DIRECTORIES  指定要构建的插件目录
 
 说明:
@@ -91,19 +90,12 @@ else
     DCP_PLUGIN_FLAG=""
 fi
 
-# ========== 架构检测 + 依赖后端选择 ==========
+# ========== 架构检测 ==========
 case "$(uname -m)" in
     x86_64|amd64)   DCP_ARCH="x86_64";   DCP_CONAN_PROFILE="${ROOT_DIR}/profiles/amd64" ;;
     aarch64|arm64)  DCP_ARCH="aarch64";  DCP_CONAN_PROFILE="${ROOT_DIR}/profiles/aarch64" ;;
     *)              DCP_ARCH="x86_64";   DCP_CONAN_PROFILE="${ROOT_DIR}/profiles/amd64" ;;
 esac
-
-# 默认 Conan；DCP_USE_THIRD_PARTY=1 显式回退到 third_party 预编译库
-if [ "${DCP_USE_THIRD_PARTY:-0}" = "1" ]; then
-    USE_CONAN=0
-else
-    USE_CONAN=1
-fi
 
 # ========== Conan cache restore（离线构建）==========
 if [[ -n "${CACHE_RESTORE_FILE}" ]]; then
@@ -126,48 +118,37 @@ if [[ -n "${CACHE_RESTORE_FILE}" ]]; then
 fi
 
 # ========== CMake cache 一致性检测 ==========
+# Conan 是唯一后端；若旧 cache 残留非 Conan 配置则清理重建。
 CACHE_FILE="${BUILD_DIR}/CMakeCache.txt"
 if [ -f "${CACHE_FILE}" ]; then
     CACHE_CONAN="$(grep -E '^DCP_USE_CONAN:BOOL=' "${CACHE_FILE}" | cut -d= -f2)"
-    if [ "${USE_CONAN}" = "1" ] && [ "${CACHE_CONAN}" != "ON" ]; then
-        echo "=== 检测到依赖后端切换 (cache=${CACHE_CONAN:-none} → Conan)，清理 ${BUILD_DIR} ==="
-        rm -rf "${BUILD_DIR}"
-    elif [ "${USE_CONAN}" = "0" ] && [ "${CACHE_CONAN}" = "ON" ]; then
-        echo "=== 检测到依赖后端切换 (cache=Conan → third_party)，清理 ${BUILD_DIR} ==="
+    if [ "${CACHE_CONAN}" != "ON" ]; then
+        echo "=== 检测到非 Conan 旧 cache，清理 ${BUILD_DIR} ==="
         rm -rf "${BUILD_DIR}"
     fi
 fi
 
-# ========== Conan 模式（默认）==========
-if [ "${USE_CONAN}" = "1" ]; then
-    if ! command -v conan &> /dev/null; then
-        echo "错误: 默认使用 Conan 管理依赖，但 conan 未安装。"
-        echo "请安装 Conan 2: pip install conan"
-        echo "或回退到 third_party 模式: DCP_USE_THIRD_PARTY=1 $0 ${MODE}"
-        exit 1
-    fi
-
-    echo "=== Conan 模式：安装依赖 (arch=${DCP_ARCH}) ==="
-    conan install "${ROOT_DIR}" \
-        -of="${BUILD_DIR}" \
-        -s "build_type=${BUILD_TYPE}" \
-        -pr=default \
-        -pr="${DCP_CONAN_PROFILE}" \
-        --build=missing
-
-    echo "=== CMake 配置（Conan 模式）==="
-    cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" \
-        -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
-        -DCMAKE_TOOLCHAIN_FILE="${BUILD_DIR}/conan_toolchain.cmake" \
-        ${CMAKE_EXTRA_ARGS} ${DCP_PLUGIN_FLAG} \
-        -DDCP_USE_CONAN=ON -DDCP_USE_THIRD_PARTY=OFF -G Ninja
-else
-    echo "=== third_party 模式（回退）==="
-    export LD_LIBRARY_PATH="${ROOT_DIR}/third_party/tools/lib:${ROOT_DIR}/third_party/tools/lib64${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-    cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
-        ${CMAKE_EXTRA_ARGS} ${DCP_PLUGIN_FLAG} \
-        -DDCP_USE_THIRD_PARTY=ON -DDCP_USE_CONAN=OFF -G Ninja
+# ========== Conan 模式 ==========
+if ! command -v conan &> /dev/null; then
+    echo "错误: 依赖管理使用 Conan，但 conan 未安装。"
+    echo "请安装 Conan 2: pip install conan"
+    exit 1
 fi
+
+echo "=== Conan 模式：安装依赖 (arch=${DCP_ARCH}) ==="
+conan install "${ROOT_DIR}" \
+    -of="${BUILD_DIR}" \
+    -s "build_type=${BUILD_TYPE}" \
+    -pr=default \
+    -pr="${DCP_CONAN_PROFILE}" \
+    --build=missing
+
+echo "=== CMake 配置（Conan 模式）==="
+cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" \
+    -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
+    -DCMAKE_TOOLCHAIN_FILE="${BUILD_DIR}/conan_toolchain.cmake" \
+    ${CMAKE_EXTRA_ARGS} ${DCP_PLUGIN_FLAG} \
+    -DDCP_USE_CONAN=ON -G Ninja
 
 cmake --build "${BUILD_DIR}" -j"$(nproc)"
 

@@ -91,13 +91,12 @@ curl http://127.0.0.1:8710/api/dcp/v1/algorithms
 
 | 脚本 | 功能 |
 |------|------|
-| `scripts/build_base_image.sh` | 构建离线基础镜像 `dcp-build-base:20.04-<arch>`（一次性），含编译工具链和预编译依赖 |
+| `scripts/build_base_image.sh` | 构建 Conan 版构建基础镜像 `dcp-build-base:20.04-<arch>`（一次性，固化工具链 + Conan 依赖缓存）并导出 tar.gz |
 | `scripts/build.sh` | 构建 DCP Standalone 镜像 `dcp-standalone:latest` |
 | `scripts/build-from-zips.sh` | 扫描 `./plugin_zips/*.zip`，构建插件镜像，生成 `docker-compose.yml` |
 | `scripts/plugin-entrypoint.sh` | 插件容器入口脚本：读取 plugin.yaml/model_info.json，启动 dcp_PluginHost |
 | `scripts/package.sh` | 导出主程序镜像为可分发的 tar.gz 包，含 `plugin_zips/` 目录 |
 | `scripts/install.sh` | 从分发包或本地镜像一键安装部署。分发包模式自动解包→加载镜像→复制预置 ZIP→启动容器 |
-| `scripts/setup_third_party_deps.sh` | 将编译好的依赖库填充到 `third_party/` 目录结构 |
 | `scripts/dcp-ctl.sh` | 运维脚本模板（install.sh 时通过 envsubst 实例化） |
 
 ---
@@ -116,11 +115,13 @@ curl http://127.0.0.1:8710/api/dcp/v1/algorithms
 ```
 
 镜像内容：
-- **系统工具**：g++、cmake、ninja、perl、unzip
-- **预编译库**：OpenSSL 3.0.13、Protobuf 3.21.12、yaml-cpp 0.8.0、brpc 1.16.0
-- **用途**：缓存层，一次构建多次复用；离线环境加载此镜像后构建 DCP 无需 apt
+- **系统工具**：g++、cmake、ninja、python3、unzip
+- **Conan 2 + 依赖缓存**：`pip install conan`，预编译全部依赖到 `/root/.conan2`（brpc、protobuf、gflags、yaml-cpp、OpenSSL、leveldb、zlib、nlohmann_json）
+- **用途**：构建器缓存层，一次构建多次复用；离线环境加载此镜像后构建 DCP 不联网、不重新编译依赖（`--build=missing` 命中 cache）
 
-> **arm64 镜像说明**：arm64 版本可在 x86_64 宿主机上通过 QEMU 交叉编译（`docker build --platform linux/arm64`），耗时约 70-80 分钟。有 arm64 原生机器时直接执行脚本即可，约 5-10 分钟。
+> **首次构建需联网**：Conan 从 ConanCenter 拉取源码并编译依赖，耗时较长。导出 tar.gz 后离线环境 `docker load` 复用。依赖声明（conanfile.py/profiles/recipes）变更才需重建此镜像。
+>
+> **arm64 镜像说明**：arm64 版本可在 x86_64 宿主机上通过 QEMU 交叉编译（`docker build --platform linux/arm64`），耗时较长。有 arm64 原生机器时直接执行脚本即可。
 
 ---
 
@@ -139,7 +140,7 @@ curl http://127.0.0.1:8710/api/dcp/v1/algorithms
 
 自动检测架构并加载所需基础镜像：
 - `ubuntu:20.04` — 从 `docker/images/ubuntu-20.04-<arch>.tar.gz` 离线加载
-- `dcp-build-base:20.04-<arch>` — 从 `docker/images/dcp-build-base-20.04-<arch>.tar.gz` 离线加载；不可用时回退 `ubuntu:20.04`（在线 apt）
+- `dcp-build-base:20.04-<arch>` — 从 `docker/images/dcp-build-base-20.04-<arch>.tar.gz` 离线加载；不可用时首次在线构建（Conan 拉取并编译依赖，耗时较长）
 
 ---
 
@@ -409,8 +410,7 @@ docker/
 │   ├── install.sh                    # 一键安装部署
 │   ├── package.sh                    # 镜像分发包导出
 │   ├── plugin-entrypoint.sh          # 插件容器入口
-│   ├── dcp-ctl.sh                    # 运维脚本模板
-│   └── setup_third_party_deps.sh     # 依赖填充到 third_party/ 结构
+│   └── dcp-ctl.sh                    # 运维脚本模板
 ├── README.md                         # 本文件
 └── INSTALL.txt                       # 完整部署指南
 ```

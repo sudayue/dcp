@@ -29,7 +29,7 @@ Client --HTTP--> Standalone --brpc--> PluginHost                   (单机/Docke
 ### 前置条件
 
 - CMake >= 3.16、Ninja、GCC/G++ (>= 9，推荐 13)
-- `third_party/` 目录包含预编译依赖（或从源码自动编译）
+- Conan 2（`pip install conan`）—— 依赖由 Conan 统一管理，`scripts/build.sh` 自动执行 `conan install`
 
 ### 构建命令
 
@@ -159,7 +159,9 @@ dcp/
 │   ├── worker/             # dcp_worker Worker 服务
 │   └── standalone/         # dcp_standalone 单机模式
 ├── test/                   # 测试代码和脚本
-└── third_party/            # 预编译依赖（brpc、protobuf、OpenSSL 等）
+├── conanfile.py            # Conan 2 依赖声明
+├── recipes/                # 自建 Conan recipe（brpc）
+└── profiles/               # Conan profile（amd64/aarch64）
 ```
 
 ## 核心文档

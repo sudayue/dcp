@@ -1,102 +1,61 @@
-# DCP 构建基础镜像（Ubuntu 20.04 + 全部编译工具 + 预编译依赖）
+# DCP 构建基础镜像（Ubuntu 20.04 + 编译工具链 + Conan 2 依赖缓存）
 #
-# 此镜像包含：
-#   1. apt 编译工具链（g++, cmake, ninja, perl 等）
-#   2. 从源码编译的依赖库（OpenSSL 3.0.13, Protobuf 3.21.12, yaml-cpp 0.8.0, brpc 1.16.0）
+# 此镜像为 DCP 的"构建器"层：固化编译工具链与全部 Conan 依赖（恢复到 /root/.conan2）。
+# Dockerfile.standalone / Dockerfile.plugin-base 从此镜像出发，仅编译 DCP 源码，
+# Conan 包不再下载/编译（cache 命中）。
 #
-# 用途：作为 Dockerfile.standalone 的 builder 阶段基础镜像，消除 apt 依赖。
-# 离线环境：在有网机器上构建一次，导出 tar.gz 后拷贝到离线机器加载。
+# 依赖来源：从 x86_64 联网机用 scripts/build/prepare_source_cache.sh 生成的 Conan 源码缓存
+# tarball 恢复（含 recipe + source + 已编译 binary）。恢复后 conan install 直接命中 cache，
+# 不联网、不重新编译。Conan 版本须与生成 cache 的机器一致（2.29.1）。
 #
-# 构建：
+# 构建（需先在联网机运行 prepare_source_cache.sh 生成 cache tarball）：
 #   docker build -t dcp-build-base:20.04-amd64 -f docker/Dockerfile.build-base .
 #
-# 导出：
-#   docker save dcp-build-base:20.04-amd64 | gzip > dcp-build-base-20.04-amd64.tar.gz
+# 导出（离线环境 docker load 复用）：
+#   docker save dcp-build-base:20.04-amd64 | gzip > docker/images/dcp-build-base-20.04-amd64.tar.gz
+#
+# 由 docker/scripts/build_base_image.sh 自动完成 cache 准备 + 构建 + 导出。
 
 FROM ubuntu:20.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# ---- 编译工具链 ----
+# ---- 编译工具链 + Conan 2 + 现代 CMake ----
+# Ubuntu 20.04 自带 cmake 3.16 过旧：不支持对非 GLOBAL IMPORTED 目标创建 ALIAS
+# （DCP 的 dcp:: 别名），且手动提升 IMPORTED_GLOBAL 会破坏 INTERFACE_INCLUDE_DIRECTORIES
+# 传递。通过 pip 安装现代 CMake（≥3.28），与宿主机行为一致。
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
-    cmake \
+    libc6-dev \
     ninja-build \
-    perl \
     ca-certificates \
-    zlib1g-dev \
-    libgflags-dev \
-    libleveldb-dev \
-    libsnappy-dev \
+    python3 \
+    python3-pip \
+    python3-venv \
     unzip \
+    && pip3 install --no-cache-dir conan==2.29.1 cmake \
     && rm -rf /var/lib/apt/lists/*
 
-# ---- OpenSSL 3.0.13（Ubuntu 20.04 系统仅提供 1.1.1，需从源码编译）----
-COPY third_party/src/openssl-3.0.13.tar.gz /tmp/openssl.tar.gz
-RUN mkdir -p /tmp/openssl-src && cd /tmp/openssl-src && \
-    tar xzf /tmp/openssl.tar.gz --strip-components=1 && \
-    ./config --prefix=/usr/local/openssl --openssldir=/usr/local/openssl \
-      --libdir=lib shared zlib \
-      -Wl,-rpath,/usr/local/openssl/lib && \
-    make -j"$(nproc)" && \
-    make install_sw && \
-    rm -rf /tmp/openssl-src /tmp/openssl.tar.gz
+# ---- Conan 默认 profile ----
+RUN conan profile detect --force
 
-# ---- Protobuf 3.21.12（Ubuntu 20.04 系统版本 3.6.1 过旧）----
-# protobuf 3.21.12 已内置 CMAKE_CXX_STANDARD=11，无需额外指定。
-COPY third_party/src/protobuf-3.21.12.tar.gz /tmp/protobuf.tar.gz
-RUN mkdir -p /tmp/protobuf-src && cd /tmp/protobuf-src && \
-    tar xzf /tmp/protobuf.tar.gz --strip-components=1 && \
-    cmake -S . -B build -G Ninja \
-      -DCMAKE_BUILD_TYPE=Release \
-      -Dprotobuf_BUILD_TESTS=OFF \
-      -Dprotobuf_BUILD_SHARED_LIBS=ON \
-      -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-      -DCMAKE_INSTALL_PREFIX=/usr/local && \
-    cmake --build build -j"$(nproc)" && \
-    cmake --install build && \
-    rm -rf /tmp/protobuf-src /tmp/protobuf.tar.gz
+WORKDIR /workspace/dcp
 
-# ---- yaml-cpp 0.8.0（Ubuntu 20.04 系统版本 0.6.2 过旧）----
-# yaml-cpp 0.8.0 未显式设置 C++ 标准，依赖编译器默认值。
-# 通过 CMAKE_CXX_STANDARD=11 显式锁定 C++11。
-COPY third_party/src/yaml-cpp-0.8.0.tar.gz /tmp/yaml-cpp.tar.gz
-RUN mkdir -p /tmp/yaml-cpp-src && cd /tmp/yaml-cpp-src && \
-    tar xzf /tmp/yaml-cpp.tar.gz --strip-components=1 && \
-    cmake -S . -B build -G Ninja \
-      -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_CXX_STANDARD=11 \
-      -DYAML_BUILD_SHARED_LIBS=ON \
-      -DYAML_CPP_BUILD_TESTS=OFF \
-      -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-      -DCMAKE_INSTALL_PREFIX=/usr/local && \
-    cmake --build build -j"$(nproc)" && \
-    cmake --install build && \
-    rm -rf /tmp/yaml-cpp-src /tmp/yaml-cpp.tar.gz
+# ---- 恢复 Conan 依赖缓存（recipe + source + binary，离线）----
+# CACHE_FILE 须由 build_base_image.sh 通过 --build-arg CACHE_FILE=<arch_token 命名> 注入，
+# 文件须存在于 Docker 构建上下文（由 prepare_source_cache.sh 在宿主机联网生成）。
+# 默认值仅为文档示意，实际构建必须显式注入，否则 COPY 失败。
+ARG CACHE_FILE=dcp_source_cache_v2.1.0_amd64_release.tgz
+COPY ${CACHE_FILE} /tmp/dcp_cache.tgz
+RUN conan cache restore /tmp/dcp_cache.tgz \
+    && rm -f /tmp/dcp_cache.tgz
 
-# ---- brpc 1.16.0（无系统包，从源码编译）----
-# brpc 官方支持 C++11，coroutine_inl.h 中 if constexpr 仅用于 example/test（被排除）。
-COPY third_party/src/brpc-1.16.0.tar.gz /tmp/brpc.tar.gz
-RUN mkdir -p /tmp/brpc-src && cd /tmp/brpc-src && \
-    tar xzf /tmp/brpc.tar.gz --strip-components=1 && \
-    cmake -S . -B build -G Ninja \
-      -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_CXX_STANDARD=11 \
-      -DWITH_GLOG=OFF \
-      -DWITH_THRIFT=OFF \
-      -DWITH_SNAPPY=OFF \
-      -DWITH_RDMA=OFF \
-      -DWITH_MESALINK=OFF \
-      -DBUILD_UNIT_TESTS=OFF \
-      -DBUILD_BRPC_TOOLS=OFF \
-      -DBUILD_SHARED_LIBS=ON \
-      -DCMAKE_PREFIX_PATH="/usr/local;/usr/local/openssl" \
-      -DOPENSSL_ROOT_DIR=/usr/local/openssl \
-      -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-      -DCMAKE_INSTALL_PREFIX=/usr/local && \
-    cmake --build build -j"$(nproc)" && \
-    cmake --install build && \
-    rm -rf /tmp/brpc-src /tmp/brpc.tar.gz
-
-# 更新动态链接器缓存，使系统能找到 /usr/local/openssl/lib 下的 OpenSSL 库
-RUN echo "/usr/local/openssl/lib" > /etc/ld.so.conf.d/openssl.conf && ldconfig
+# ---- 注册自建 brpc recipe ----
+# COPY 依赖声明构成独立缓存层（源码变更不触发重新恢复 cache）。
+# 仅 conan export（把 brpc recipe 注册进 cache，下游 conan install 需要它）；
+# 不在此处 conan install 验证 cache 命中——那会多出一个无下游产物的 Docker 层，
+# cache 命中由下游 Dockerfile.standalone/plugin-base 的 conan install --build=missing 自然验证。
+COPY conanfile.py /workspace/dcp/
+COPY profiles /workspace/dcp/profiles
+COPY recipes /workspace/dcp/recipes
+RUN conan export recipes/brpc/all --version=1.17.0

@@ -43,10 +43,7 @@ Thumbs.db
 __pycache__/
 *.pyc
 
-# 第三方预编译库（Docker 内会从源码重新编译）
-third_party/libs/
-third_party/tools/
-third_party/build/
+# Conan 源码缓存（build_base_image.sh 生成，Dockerfile.build-base 需 COPY，不忽略）
 
 # 插件 .git 目录
 plugins/*/.git/

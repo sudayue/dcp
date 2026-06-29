@@ -19,8 +19,8 @@ DCP（Distributed Computing Platform）是基于 brpc 的分布式计算调度�
 
 ### 核心依赖
 
-依赖由 `third_party/` 目录提供预编译库，CMake 通过 `cmake/DcpDependencies.cmake`
-配置 IMPORTED 目标和 `dcp::` 别名：
+依赖由 Conan 2 统一管理（`conanfile.py` 声明，brpc 自建 recipe 在 `recipes/brpc/`），CMake 通过
+`cmake/DcpDependencies.cmake` 调用 Conan 的 `find_package(CONFIG)` 解析依赖并配置 `dcp::` 别名：
 
 | 依赖 | 别名 | 用途 |
 |------|------|------|
@@ -45,7 +45,9 @@ dcp/
 ├── test/              # 测试（按模块+层级组织）
 ├── config/            # 运行时配置文件
 ├── cmake/             # CMake 模块（DcpDependencies.cmake）
-├── third_party/       # 预编译依赖库
+├── conanfile.py       # Conan 2 依赖声明
+├── recipes/           # 自建 Conan recipe（brpc）
+├── profiles/          # Conan profile（amd64/aarch64）
 ├── scripts/          # 构建、测试、部署脚本
 ├── docs/              # 项目文档
 └── scripts/           # 部署与辅助脚本
@@ -205,7 +207,7 @@ double GetSoundSpeed(double depth, double range) const;
 3. **功能独特**: STL 无法替代
 4. **质量可靠**: 广泛使用，活跃维护
 5. **轻量级**: 避免引入重量级框架（如 Boost）
-6. **third_party 托管**: 依赖库由 `third_party/` 目录提供预编译版本，通过 `DcpDependencies.cmake` 管理
+6. **Conan 托管**: 依赖库通过 `conanfile.py` 声明（ConanCenter 或自建 recipe），由 `DcpDependencies.cmake` 经 `find_package(CONFIG)` 解析
 
 ## 注释要求
 
@@ -316,7 +318,7 @@ chore(cmake): 配置CMake支持C++17
 - **算法注册聚合**：`dcp_algorithm_registrations` 聚合库收集所有算法的注册源码，供 Standalone 模式链接
 - **新增算法时**：在 `src/algorithm/CMakeLists.txt` 的 `DCP_ALGORITHM_REGISTRATION_SOURCES` 中添加注册源文件
 - **插件包结构**：每个插件包包含 `plugin.yaml` + `bin/` 可执行文件，由 `PluginManifest` 解析
-- **protoc 托管**：`third_party/tools/<arch>/protoc` 统一提供 protoc，CMake 自动检测版本兼容性
+- **protoc 托管**：protoc 由 Conan 的 `protobuf::protoc` 提供（`$<TARGET_FILE:protobuf::protoc>`），protobuf 3.21.12 ≥ 3.15.0 无需 `--experimental_allow_proto3_optional`
 - **GCC 13+ 兼容**：自动禁用 `-Werror` 以避免 protobuf 头文件告警
 - **目标架构**：支持 x86_64 和 aarch64，由 `DCP_TARGET_ARCH` 变量控制
 
@@ -327,4 +329,5 @@ chore(cmake): 配置CMake支持C++17
 - `docs/plugin-architecture.md`：插件包布局与接入步骤
 - `docs/developer-guide.md`：开发者流程
 - `docs/user-guide.md`：用户指南
-- `third_party/README.md`：第三方依赖说明
+- `conanfile.py`：Conan 2 依赖声明
+- `docs/adding-dependencies.md`：新增依赖流程

@@ -182,19 +182,12 @@ cleanup() {
 trap cleanup EXIT
 
 setup_library_path() {
-    local tp_arch
-    tp_arch="$(uname -m)"
-    local tp_libs="${ROOT_DIR}/third_party/libs/${tp_arch}"
-    local lib_dirs=()
-    if [[ -d "${tp_libs}" ]]; then
-        for d in "${tp_libs}"/*/; do
-            [[ -d "${d}" ]] && lib_dirs+=("${d%/}")
-        done
-    fi
-    if [[ ${#lib_dirs[@]} -gt 0 ]]; then
-        local joined
-        joined="$(IFS=:; echo "${lib_dirs[*]}")"
-        export LD_LIBRARY_PATH="${joined}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    # Conan 模式：二进制 RPATH（DT_RPATH，可传递给传递依赖）已内嵌全部 Conan cache
+    # libdir，无需注入 LD_LIBRARY_PATH。仅 source conanrun.sh 兜底（部分环境 RPATH
+    # 解析受限时仍可解析 Conan cache 依赖）。
+    if [[ -f "${BUILD_DIR}/conanrun.sh" ]]; then
+        # shellcheck disable=SC1091
+        source "${BUILD_DIR}/conanrun.sh"
     fi
 }
 

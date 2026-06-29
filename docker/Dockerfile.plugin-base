@@ -4,8 +4,8 @@
 # 包含所有插件共用的 dcp_PluginHost、libdcp_generic_plugin.so、运行时依赖。
 # 此镜像被 Dockerfile.plugin 继承，避免每个 ZIP 重复编译。
 #
-# 前置条件：
-#   1. 已构建 dcp-build-base:20.04-<arch> 镜像（docker/scripts/build_base_image.sh）
+# 两层镜像设计：builder 阶段 FROM dcp-build-base（已固化 Conan 依赖缓存），
+# 仅编译 dcp_PluginHost + libdcp_generic_plugin.so，不联网。
 #
 # 用法：
 #   docker build -f docker/Dockerfile.plugin-base \
@@ -20,38 +20,47 @@ ARG BUILD_BASE=dcp-build-base:20.04
 # ============================================================
 FROM ${BUILD_BASE} AS builder
 
+# 后续 RUN 使用 bash（依赖 source、内联 case 等 bash 语法）
+SHELL ["/bin/bash", "-c"]
+
 WORKDIR /workspace
 
-# 填充 third_party 结构（CMake DCP_USE_THIRD_PARTY=ON 模式需要）
-COPY docker/scripts/setup_third_party_deps.sh /tmp/setup_third_party_deps.sh
-RUN chmod +x /tmp/setup_third_party_deps.sh && \
-    DCP_ROOT=/workspace /tmp/setup_third_party_deps.sh
-
-# 复制项目源码（.dockerignore 排除不需要的文件）
+# 复制项目源码（依赖声明层已在 build-base 镜像中固化）
 COPY . .
+
+# 先 conan install（命中 build-base 镜像 cache，不联网）生成 conan_toolchain/conanrun
+# profile 按容器架构自动选择，与 build-base / scripts/build.sh 的 -pr=default -pr=profiles/<arch>
+# 一致（compiler.cppstd 是 package_id 组成部分，必须与 cache 生成时匹配，否则 cache miss）。
+RUN _arch="$(uname -m)" \
+    && case "${_arch}" in \
+        x86_64|amd64)  _prof="profiles/amd64" ;; \
+        aarch64|arm64) _prof="profiles/aarch64" ;; \
+        *) echo "unsupported arch: ${_arch}"; exit 1 ;; \
+    esac \
+    && conan install . \
+        -of=build/release \
+        -s build_type=Release \
+        -pr=default \
+        -pr="${_prof}" \
+        --build=missing
 
 # 仅编译 dcp_PluginHost + libdcp_generic_plugin.so（不编译任何插件，
 # ZIP 中的算法 .so 是预编译的，运行时由 GenericDylibPlugin dlopen 加载）
 RUN cmake -S . -B build/release -G Ninja \
       -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_TOOLCHAIN_FILE=build/release/conan_toolchain.cmake \
       -DBUILD_TESTING=OFF \
       -DCMAKE_EXE_LINKER_FLAGS=-pthread \
     && cmake --build build/release -j"$(nproc)"
 
-# 收集运行时 .so 文件
+# 收集运行时 .so 文件：调用共享脚本（source conanrun.sh 获取 Conan cache 路径后 ldd 解析）
+COPY docker/scripts/collect_runtime_deps.sh /tmp/collect_runtime_deps.sh
 RUN mkdir -p /opt/dcp/bin /opt/dcp/lib && \
-    cp -vL /usr/local/openssl/lib/libcrypto.so.3 /opt/dcp/lib/ && \
-    cp -vL /usr/local/openssl/lib/libssl.so.3 /opt/dcp/lib/ && \
-    cp -vL /usr/local/lib/libprotobuf.so.32 /opt/dcp/lib/ && \
-    cp -vL /usr/local/lib/libbrpc.so /opt/dcp/lib/ && \
-    cp -vL /usr/local/lib/libyaml-cpp.so.0.8 /opt/dcp/lib/ && \
+    chmod +x /tmp/collect_runtime_deps.sh && \
     cp build/release/bin/dcp_PluginHost /opt/dcp/bin/ && \
     cp build/release/lib/libdcp_generic_plugin.so /opt/dcp/lib/ && \
-    echo "--- 系统运行时依赖（避免 Stage 2 apt） ---" && \
-    cp -vL /usr/lib/*-linux-gnu/libgflags.so.2.2 /opt/dcp/lib/ && \
-    cp -vL /usr/lib/*-linux-gnu/libsnappy.so.1 /opt/dcp/lib/ && \
-    cp -vL /usr/lib/*-linux-gnu/libleveldb.so.1d /opt/dcp/lib/ && \
-    echo "=== Stage 1 产物 ===" && find /opt/dcp -type f | sort
+    /tmp/collect_runtime_deps.sh /opt/dcp/lib build/release/conanrun.sh \
+        /opt/dcp/bin/dcp_PluginHost /opt/dcp/lib/*.so*
 
 # ============================================================
 # Stage 2: 最小运行时基础镜像
