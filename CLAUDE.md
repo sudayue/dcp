@@ -56,7 +56,7 @@ Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
 - **Master**（`dcp_master`）：接收 HTTP 请求，管理作业生命周期，根据算法选择 Worker，维护 `workers.list` 命名服务。核心类：`MasterApp` → `MasterServiceImpl` → `JobRuntime`。**Master 不直接管理插件**，不持有 `PluginRegService`、`PluginMetaStore`、`ModelRegistry`，插件注册/元数据/catalog 匹配均由 Worker 侧负责
 - **Worker**（`dcp_worker`）：扫描插件包目录，拉起插件子进程，通过 Handshake 建立 `algorithm → plugin runtime` 映射，接收 Master 下发的 `ExecuteJob` 并转发给插件执行。核心类：`WorkerApp` → `WorkerServiceImpl` → `PluginRuntimeManager`
 - **Plugin Process**（独立 brpc 进程）：实现 `PluginRuntimeService`（Handshake / Execute / HealthCheck），封装具体算法。启动后通过 `RegisterModel` RPC 向 Worker 侧注册，上报 `model_info.json` 等元数据
-- **Standalone**（`dcp_standalone`）：单机模式，同进程内组合 Master + Worker 角色。Master 侧复用 `MasterServiceImpl` + `WorkerComponentExecutor`（通过 `WorkerComponent` 路由到插件容器）；Worker 侧通过 `WorkerComponent` 持有 `PluginRegService`（接收插件注册 RPC）、`PluginMetaStore`（存储 `model_info.json` 元数据及 catalog id 映射）、`ModelRegistry`（`pluginId → port` 路由表）。算法可通过 `PluginRuntimeDylib` dlopen 加载，也可由外部插件容器通过 `RegisterModel` RPC 注册
+- **Standalone**（`dcp_standalone`）：单机模式，同进程内组合 Master + Worker 角色。Master 侧复用 `MasterServiceImpl`，并通过 `shared_ptr` 直接注入 `WorkerComponent`（其同时实现 `JobExecutor` 接口，路由到插件容器）；Worker 侧通过 `WorkerComponent` 持有 `PluginRegService`（接收插件注册 RPC）、`PluginMetaStore`（存储 `model_info.json` 元数据及 catalog id 映射）、`ModelRegistry`（`pluginId → port` 路由表）。算法可通过 `PluginRuntimeDylib` dlopen 加载，也可由外部插件容器通过 `RegisterModel` RPC 注册
 
 ### 模块库依赖
 

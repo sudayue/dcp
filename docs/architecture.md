@@ -161,8 +161,8 @@ service ModelRegistryService {
 
 **单机模式（Standalone）**：
 1. `MasterServiceImpl` 接收 HTTP 请求
-2. `JobDispatcher` 通过 `WorkerComponentExecutor` 分发
-3. `WorkerComponentExecutor` 调用 `WorkerComponent::Execute(plugin_id, payload)`
+2. `JobDispatcher` 通过 `shared_ptr<JobExecutor>` 分发（指向 `WorkerComponent`）
+3. `WorkerComponent::Execute(plugin_id, payload)`
 4. `WorkerComponent` 通过 `ModelRegistry` 查找 plugin_id → port
 5. 通过 brpc Channel 调用 `PluginHost:port` 执行算法
 6. 或回退到 `LocalJobExecutor` → `PluginRuntimeDylib` 进程内 dlopen 调用 `IPlugin::Execute()`

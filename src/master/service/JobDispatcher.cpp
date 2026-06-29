@@ -38,7 +38,7 @@ JobDispatcher::~JobDispatcher() {
     }
 }
 
-void JobDispatcher::SetExecutor(std::unique_ptr<JobExecutor> executor) {
+void JobDispatcher::SetExecutor(std::shared_ptr<JobExecutor> executor) {
     m_executor = std::move(executor);
 }
 

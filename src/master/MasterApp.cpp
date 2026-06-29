@@ -56,7 +56,7 @@ MasterApp::~MasterApp() {
  * @note 如果服务已经启动，此方法会直接返回 true（幂等操作）
  * @note 失败可能原因：端口被占用、服务注册失败等
  */
-bool MasterApp::Start(std::unique_ptr<JobExecutor> executor) {
+bool MasterApp::Start(std::shared_ptr<JobExecutor> executor) {
     if (m_started) {
         return true;
     }

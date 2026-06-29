@@ -238,7 +238,7 @@ MasterServiceImpl::MasterServiceImpl()
 {
 }
 
-void MasterServiceImpl::SetExecutor(std::unique_ptr<JobExecutor> executor)
+void MasterServiceImpl::SetExecutor(std::shared_ptr<JobExecutor> executor)
 {
     m_jobDispatcher->SetExecutor(std::move(executor));
 }
@@ -298,7 +298,7 @@ bool MasterServiceImpl::Init(const MasterInitConfig& config)
         return false;
     }
 
-    auto rpcExecutor = std::make_unique<RpcJobExecutor>([this](const std::string& algo) -> brpc::Channel* {
+    auto rpcExecutor = std::make_shared<RpcJobExecutor>([this](const std::string& algo) -> brpc::Channel* {
         if (!m_channelManager)
             return nullptr;
         return m_channelManager->GetChannelForAlgorithm(algo);

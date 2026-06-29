@@ -63,7 +63,10 @@ public:
     ~MasterServiceImpl();
 
     /// 设置作业执行器（本地模式注入 LocalJobExecutor，分布式模式注入 RpcJobExecutor）
-    void SetExecutor(std::unique_ptr<JobExecutor> executor);
+    ///
+    /// 采用 shared_ptr 共享所有权，支持执行器被多个持有方共享（如 standalone 模式下
+    /// WorkerComponent 同时由 StandaloneApp 与 JobDispatcher 持有）。
+    void SetExecutor(std::shared_ptr<JobExecutor> executor);
 
     /**
      * @brief 设置已完成作业最大缓存数

@@ -24,6 +24,7 @@
 #include <brpc/channel.h>
 
 #include "ModelRegistry.h"
+#include "executor/JobExecutor.h"
 #include "plugin/PluginMetaStore.h"
 #include "plugin/PluginRuntime.h"
 #include "plugin_runtime.pb.h"
@@ -42,8 +43,13 @@ class PluginRegService;
  *   2. 维护 ModelRegistry（model_id → port）
  *   3. 管理 brpc Channel 池（port → Channel + Stub）
  *   4. 提供 PluginRuntime::Execute() 入口给 WorkerServiceImpl 调用
+ *
+ * 同时实现 JobExecutor 接口：在 standalone 模式下，WorkerComponent 直接作为
+ * Master 侧的作业执行器注入 MasterServiceImpl（通过 shared_ptr 共享所有权），
+ * 省去额外的适配层。Execute/HasAlgorithm/ListAlgorithms 由 PluginRuntime 与
+ * JobExecutor 两个接口共享同一实现；ListModelMetas 仅属于 JobExecutor。
  */
-class WorkerComponent : public PluginRuntime {
+class WorkerComponent : public PluginRuntime, public JobExecutor {
 public:
     WorkerComponent();
     ~WorkerComponent() override;
@@ -60,7 +66,7 @@ public:
     std::vector<std::string> ListModels() const;
 
     /** @brief 列出所有已注册的插件元数据（含 model_info.json） */
-    std::vector<PluginMeta> ListModelMetas() const;
+    std::vector<PluginMeta> ListModelMetas() const override;
 
     /** @brief 获取已注册模型数量 */
     size_t GetModelCount() const;

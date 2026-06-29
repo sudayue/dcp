@@ -1,14 +1,13 @@
-# Standalone 模式：单进程，复用 MasterServiceImpl + WorkerComponentExecutor
+# Standalone 模式：单进程，复用 MasterServiceImpl + WorkerComponent
 #
 # 统一架构：
 # - 复用 MasterServiceImpl 的所有业务逻辑
-# - 通过 WorkerComponentExecutor 复用 dcp_worker_core 的模型 B 自注册/执行内核
+# - 直接注入 WorkerComponent（同时实现 JobExecutor）复用 dcp_worker_core 的模型 B 自注册/执行内核
 # - 插件通过 RegisterModel RPC 自注册到 WorkerComponent
 
 # standalone 核心逻辑（仅包含应用管理，业务逻辑复用 dcp_master_core + dcp_worker_core）
 add_library(dcp_standalone_core STATIC
     StandaloneApp.cpp
-    WorkerComponentExecutor.cpp
 )
 
 target_include_directories(dcp_standalone_core

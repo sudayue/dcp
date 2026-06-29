@@ -2,7 +2,7 @@
  * @file StandaloneApp.cpp
  * @brief 单机模式应用实现（统一架构）
  *
- * 复用 MasterServiceImpl，通过注入 WorkerComponentExecutor 实现本地执行。
+ * 复用 MasterServiceImpl，通过直接注入 WorkerComponent（作为 JobExecutor）实现本地执行。
  */
 
 #include "StandaloneApp.h"
@@ -15,7 +15,6 @@
 #include "utils/log.h"
 #include "PluginRegService.h"
 #include "WorkerComponent.h"
-#include "WorkerComponentExecutor.h"
 
 namespace dcp {
 
@@ -38,7 +37,7 @@ bool StandaloneApp::PreparePluginMetadata()
 bool StandaloneApp::InitMasterAndWorker()
 {
     m_masterService = std::make_unique<MasterServiceImpl>();
-    m_workerComponent = std::make_unique<WorkerComponent>();
+    m_workerComponent = std::make_shared<WorkerComponent>();
 
     // 扫描 plugin_zips/ 预注册元数据（PluginHost 注册时更新 id + modelInfoJson）
     // catalog id 由 PluginHost 启动时本地匹配并通过 RegisterModelRequest.id 上报，
@@ -53,9 +52,10 @@ bool StandaloneApp::InitMasterAndWorker()
         INFOLOG("Standalone: scanned %zu plugin zip(s) for metadata", zipMetas.size());
     }
 
-    // 注入执行器（WorkerComponent 路由模型容器请求）
-    auto executor = std::make_unique<WorkerComponentExecutor>(m_workerComponent.get());
-    m_masterService->SetExecutor(std::move(executor));
+    // 注入执行器：WorkerComponent 同时实现 JobExecutor 接口，直接上转型共享所有权
+    // （shared_ptr<WorkerComponent> → shared_ptr<JobExecutor>）。JobDispatcher 与
+    // StandaloneApp 各持一份引用，关停时 WorkerComponent 存活至在飞 bthread 排空。
+    m_masterService->SetExecutor(m_workerComponent);
 
     // 初始化 MasterService（本地模式不写 workers.list）
     MasterInitConfig initCfg;
@@ -158,7 +158,10 @@ void StandaloneApp::Stop()
         m_server->Join();
         m_server.reset();
     }
-    // 步骤 2：销毁 WorkerComponent（先于 MasterServiceImpl，因为 WorkerComponent 无跨组件依赖）
+    // 步骤 2：清空 WorkerComponent 路由表与 Channel 池，并释放本端引用。
+    // 注：reset 仅将引用计数从 2 降到 1（JobDispatcher 仍持一份），WorkerComponent
+    // 不会在此析构，而是存活到步骤 3 中 ~JobDispatcher 排空在飞 bthread 之后，
+    // 从而避免 bthread 访问已析构对象的悬垂指针。
     if (m_workerComponent) {
         m_workerComponent->StopAll();
         m_workerComponent.reset();

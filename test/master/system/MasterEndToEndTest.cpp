@@ -94,13 +94,13 @@ bool IsValidUuid(const std::string& id) {
 // 创建 LocalJobExecutor（含 TestPluginRuntime），用于传给 MasterApp::Start()。
 // 返回 {executor, runtime} 对，runtime 生命周期需与 app 一致。
 struct ExecutorBundle {
-    std::unique_ptr<dcp::JobExecutor> executor;
+    std::shared_ptr<dcp::JobExecutor> executor;
     std::unique_ptr<dcp::test::TestPluginRuntime> runtime;
 };
 
 ExecutorBundle MakeStandaloneExecutor() {
     auto runtime = std::make_unique<dcp::test::TestPluginRuntime>();
-    auto executor = std::make_unique<dcp::LocalJobExecutor>(runtime.get());
+    auto executor = std::make_shared<dcp::LocalJobExecutor>(runtime.get());
     return {std::move(executor), std::move(runtime)};
 }
 

@@ -8,8 +8,7 @@
 ```
 StandaloneApp
   ├── MasterServiceImpl（复用：与分布式相同业务逻辑）
-  │     └── WorkerComponentExecutor（适配器）
-  │           └── WorkerComponent
+  │     └── JobDispatcher ──shared_ptr──> WorkerComponent（同时实现 JobExecutor）
   │                 ├── ModelRegistry（路由表：model_id → port）
   │                 ├── PluginMetaStore（模型元数据，供 ListModels 查询）
   │                 ├── PluginRegService（接收 PluginHost 注册的 RPC 端点）
@@ -44,7 +43,7 @@ PluginRegService
   ▼
 请求路由
   HTTP POST /api/dcp/v1/jobs/calculate {"plugin_id": "abc123def456", ...}
-  → MasterServiceImpl → WorkerComponentExecutor
+  → MasterServiceImpl → JobDispatcher → WorkerComponent（JobExecutor 接口）
   → WorkerComponent::Execute("abc123def456", payload) → ModelRegistry::FindPort → port
   → brpc Channel → PluginHost:port
 ```
@@ -109,8 +108,7 @@ Standalone 启动时自动执行以下操作：
 | `StandaloneMain.cpp` | 入口：解析 `--config` → 加载 AppConfig → 创建 StandaloneApp → RunUntilAskedToQuit |
 | `ModelRegistry.h/cpp` | 线程安全路由表：model_id → port + function → model_id 反向索引 |
 | `PluginRegService.h/cpp` | 接收 PluginHost 的 RegisterModel / UnregisterModel RPC，含 Handshake 验证 |
-| `WorkerComponent.h/cpp` | Worker 角色：模型查询、执行路由、Channel 池管理 |
-| `WorkerComponentExecutor.h/cpp` | JobExecutor 适配器：将 MasterServiceImpl 的执行请求转换为 WorkerComponent 调用 |
+| `WorkerComponent.h/cpp` | Worker 角色：模型查询、执行路由、Channel 池管理；同时实现 JobExecutor 接口，直接注入 MasterServiceImpl |
 
 ## 依赖
 

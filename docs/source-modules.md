@@ -39,8 +39,7 @@
 | `StandaloneApp` | `standalone/StandaloneApp.h` | Standalone 进程装配：组合 `MasterServiceImpl` + `WorkerComponent` + `PluginRuntimeDylib` |
 | `ModelRegistry` | `standalone/ModelRegistry.h` | Worker 侧模型路由表：model_id → port 映射，线程安全 |
 | `PluginRegService` | `standalone/PluginRegService.h` | Worker 侧插件注册服务：接收插件容器的 `RegisterModel` RPC |
-| `WorkerComponent` | `standalone/WorkerComponent.h` | 整合模型路由 + 插件注册 + 执行调度的 Worker 组件 |
-| `WorkerComponentExecutor` | `standalone/WorkerComponentExecutor.h` | 基于 `WorkerComponent` 的 `JobExecutor` 实现 |
+| `WorkerComponent` | `standalone/WorkerComponent.h` | 整合模型路由 + 插件注册 + 执行调度的 Worker 组件，同时实现 `JobExecutor` 接口 |
 | `RpcJobExecutor` | `common/executor/RpcJobExecutor.h` | 分布式模式执行器，通过 brpc 调用 Worker |
 | `LocalJobExecutor` | `common/executor/LocalJobExecutor.h` | 单机模式执行器，通过 `PluginRuntime` 执行 |
 | `JobExecutor` | `common/executor/JobExecutor.h` | 作业执行器抽象接口，统一 RPC 与本地执行 |
@@ -62,8 +61,7 @@
 | `PluginProcessLauncher` | `worker/PluginProcessLauncher.h` | `posix_spawn` 拉起 Model A 插件进程 |
 | `PluginRegService` | `standalone/PluginRegService.h` | 接收 PluginHost 的 RegisterModel / UnregisterModel RPC，含 Handshake 验证 |
 | `ModelRegistry` | `standalone/ModelRegistry.h` | 线程安全路由表：plugin_id → port + function → plugin_id 反向索引 |
-| `WorkerComponent` | `standalone/WorkerComponent.h` | Worker 角色组件：整合 ModelRegistry + PluginRegService + ChannelPool + catalog 匹配 |
-| `WorkerComponentExecutor` | `standalone/WorkerComponentExecutor.h` | 基于 `WorkerComponent` 的 `JobExecutor` 实现 |
+| `WorkerComponent` | `standalone/WorkerComponent.h` | Worker 角色组件：整合 ModelRegistry + PluginRegService + ChannelPool + catalog 匹配；同时实现 `JobExecutor` 接口 |
 | `AlgorithmRegistry` | `common/algorithm/AlgorithmRegistry.h` | Standalone 模式静态算法注册表 |
 | `JobModel` | `common/JobModel.h` | `JobStatus`、`ErrorCode` 等公共模型定义 |
 | `AppConfig` | `common/config/AppConfig.h` | YAML 配置结构体（Master / Worker / Standalone / Logging） |
@@ -98,21 +96,19 @@ flowchart LR
   Client[HTTP_Client]
   MasterHttp[MasterServiceImpl]
   JD[JobDispatcher]
-  WCE[WorkerComponentExecutor]
-  WC[WorkerComponent]
+  WC[WorkerComponent : JobExecutor]
   MR[ModelRegistry]
   PH[PluginHost 进程]
 
   Client -->|HTTP| MasterHttp
   MasterHttp --> JD
-  JD -->|WorkerComponentExecutor| WCE
-  WCE -->|plugin_id| WC
-  WC -->|Lookup| MR
+  JD -->|shared_ptr<JobExecutor>| WC
+  WC -->|plugin_id + Lookup| MR
   MR -->|port| WC
   WC -->|brpc RPC| PH
 ```
 
-Standalone 模式复用 `MasterServiceImpl`，默认通过 `WorkerComponentExecutor` → `WorkerComponent` → `ModelRegistry` 路由到外部 PluginHost 进程执行，也可回退到 `LocalJobExecutor` → `PluginRuntimeDylib` 进程内 dlopen 执行。
+Standalone 模式复用 `MasterServiceImpl`，通过 `shared_ptr` 将 `WorkerComponent`（同时实现 `JobExecutor`）直接注入 `JobDispatcher`，经 `WorkerComponent` → `ModelRegistry` 路由到外部 PluginHost 进程执行，也可回退到 `LocalJobExecutor` → `PluginRuntimeDylib` 进程内 dlopen 执行。
 
 ## 相关文档
 

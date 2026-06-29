@@ -2,18 +2,21 @@
  * @file StandaloneApp.h
  * @brief 单机模式应用（统一架构）
  *
- * 复用 MasterServiceImpl，通过注入 WorkerComponentExecutor 实现本地执行。
+ * 复用 MasterServiceImpl，通过直接注入 WorkerComponent（作为 JobExecutor）实现本地执行。
  * 与分布式模式共享完全相同的业务逻辑。
  *
  * @section standalone_unified 统一架构
  *
  * StandaloneApp 本质上是 Master + Worker 同进程组合：
  * - 复用 MasterServiceImpl 的所有业务逻辑
- * - 通过 SetExecutor 注入 WorkerComponentExecutor
+ * - 通过 SetExecutor 注入 WorkerComponent（其同时实现 JobExecutor 接口）
  * - 插件通过 RegisterModel RPC 自注册到 WorkerComponent
  *
+ * WorkerComponent 以 shared_ptr 共享所有权：StandaloneApp 与 JobDispatcher 各持一份，
+ * 引用计数保证在飞 bthread 排空前 WorkerComponent 不会析构，避免关停时序悬垂指针。
+ *
  * @see MasterServiceImpl
- * @see WorkerComponentExecutor
+ * @see WorkerComponent
  */
 
 #ifndef DCP_STANDALONE_STANDALONE_APP_H
@@ -38,7 +41,7 @@ class WorkerComponent;
  * @brief 单机模式应用管理器
  *
  * 管理单机模式进程的完整生命周期。
- * 内部组合 MasterServiceImpl + WorkerComponentExecutor 实现本地执行。
+ * 内部组合 MasterServiceImpl + WorkerComponent 实现本地执行。
  */
 class StandaloneApp {
 public:
@@ -85,7 +88,7 @@ public:
      * 执行流程：
      * 1. 幂等检查：避免重复启动
      * 2. 解压 ZIP 插件包并扫描元数据
-     * 3. 创建 MasterServiceImpl 并注入 WorkerComponentExecutor
+     * 3. 创建 MasterServiceImpl 并注入 WorkerComponent（作为 JobExecutor）
      * 4. 启动 HTTP/RPC Server
      *
      * @return true 启动成功，false 启动失败
@@ -125,7 +128,7 @@ private:
     Options m_options;
     std::atomic<bool> m_started{false};
     std::unique_ptr<MasterServiceImpl> m_masterService;
-    std::unique_ptr<WorkerComponent> m_workerComponent;
+    std::shared_ptr<WorkerComponent> m_workerComponent;
     std::unique_ptr<brpc::Server> m_server;
 
     /// 解压 ZIP 插件包并预注册 model_info.json 元数据

@@ -37,9 +37,15 @@ public:
     JobDispatcher& operator=(const JobDispatcher&) = delete;
 
     /// 设置作业执行器（Local 或 RPC）
-    void SetExecutor(std::unique_ptr<JobExecutor> executor);
+    ///
+    /// 采用 shared_ptr 共享所有权：执行器可被多个持有方共享（如 standalone 模式下
+    /// WorkerComponent 同时被 StandaloneApp 与 JobDispatcher 持有），引用计数保证
+    /// 在飞 bthread 访问期间执行器对象存活，避免析构顺序导致的悬垂指针。
+    void SetExecutor(std::shared_ptr<JobExecutor> executor);
 
     /// 获取当前执行器（供测试用）
+    ///
+    /// 返回非拥有裸指针，调用方不得跨 bthread yield 点持有；所有权由 m_executor 管理。
     JobExecutor* GetExecutor() const { return m_executor.get(); }
 
     /**
@@ -63,7 +69,7 @@ private:
 
     static void* JobRoutine(void* arg);
 
-    std::unique_ptr<JobExecutor> m_executor;
+    std::shared_ptr<JobExecutor> m_executor;
     JobRuntime* m_jobRuntime;
     std::atomic<int> m_runningBthreads{0};
     bthread::Mutex m_doneMutex;

@@ -26,7 +26,7 @@ PluginRegService（Standalone 内）
   ▼
 请求路由：
   HTTP POST /api/dcp/v1/jobs/calculate {"plugin_id": "abc123...", ...}
-  → MasterServiceImpl → WorkerComponentExecutor
+  → MasterServiceImpl → JobDispatcher → WorkerComponent（JobExecutor）
   → WorkerComponent::FindByPluginId("abc123...") → port
   → brpc Channel → PluginHost:port
 ```

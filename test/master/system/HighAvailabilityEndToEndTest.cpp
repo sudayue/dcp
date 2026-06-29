@@ -127,13 +127,13 @@ bool InitHttpChannel(brpc::Channel& channel, const std::string& ip, int port) {
 
 // 创建 LocalJobExecutor（含 TestPluginRuntime），用于传给 MasterApp::Start()。
 struct ExecutorBundle {
-    std::unique_ptr<JobExecutor> executor;
+    std::shared_ptr<JobExecutor> executor;
     std::unique_ptr<test::TestPluginRuntime> runtime;
 };
 
 ExecutorBundle MakeStandaloneExecutor() {
     auto runtime = std::make_unique<test::TestPluginRuntime>();
-    auto executor = std::make_unique<LocalJobExecutor>(runtime.get());
+    auto executor = std::make_shared<LocalJobExecutor>(runtime.get());
     return {std::move(executor), std::move(runtime)};
 }
 

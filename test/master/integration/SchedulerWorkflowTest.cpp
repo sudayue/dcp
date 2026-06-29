@@ -66,7 +66,7 @@ protected:
     void SetUp() override {
         m_runtime = std::make_unique<test::TestPluginRuntime>();
         m_service = std::make_unique<MasterServiceImpl>();
-        m_service->SetExecutor(std::make_unique<LocalJobExecutor>(m_runtime.get()));
+        m_service->SetExecutor(std::make_shared<LocalJobExecutor>(m_runtime.get()));
 
         MasterInitConfig cfg;
         cfg.workersList = GetTestWorkersListPath();

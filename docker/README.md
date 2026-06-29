@@ -197,7 +197,7 @@ Worker (PluginRegService)
   ▼
 请求路由
   HTTP POST /api/dcp/v1/jobs/calculate {"algorithm": "bellhop-tl", "input_payload": "{...}"}
-  → MasterServiceImpl → WorkerComponentExecutor
+  → MasterServiceImpl → JobDispatcher → WorkerComponent（JobExecutor）
   → WorkerComponent::FindModelByFunction("bellhop-tl") → model_id
   → WorkerComponent::Execute(model_id, "bellhop-tl", payload)
   → brpc Channel → PluginHost:port

@@ -208,7 +208,7 @@ protected:
         metas.push_back({"abc123def456", 5, R"({"name":"BellhopModel"})"});
         metas.push_back({"xyz789abc000", 8, R"({"name":"DemoModel"})"});
 
-        auto executor = std::make_unique<FakeMetaExecutor>(std::move(metas));
+        auto executor = std::make_shared<FakeMetaExecutor>(std::move(metas));
         master_.SetExecutor(std::move(executor));
 
         MasterInitConfig cfg;
