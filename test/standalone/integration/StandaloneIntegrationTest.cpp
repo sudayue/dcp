@@ -10,11 +10,8 @@
  */
 
 #include <gtest/gtest.h>
-
-#include "compat/FilesystemCompat.h"
 #include <fstream>
 #include <thread>
-
 #include "standalone/StandaloneApp.h"
 #include "master/service/MasterServiceImpl.h"
 #include "algorithm/AlgorithmRegistry.h"

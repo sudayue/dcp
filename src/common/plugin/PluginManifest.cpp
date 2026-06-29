@@ -7,17 +7,16 @@
  */
 
 #include "PluginManifest.h"
-
 #include <algorithm>
-#include "compat/FilesystemCompat.h"
+#include <filesystem>
 #include <fstream>
-
 #include <nlohmann/json.hpp>
 #include <yaml-cpp/yaml.h>
-
 #include "plugin/PluginConstants.h"
 #include "plugin/PluginUtils.h"
 #include "utils/log.h"
+
+namespace fs = std::filesystem;
 
 namespace dcp {
 namespace {
@@ -405,7 +404,7 @@ bool BuildManifestFromModelJson(const std::string& modelInfoDir,
 {
     if (manifest == nullptr || error == nullptr) return false;
 
-    // C++11: 使用 dcp::fs（来自 compat/FilesystemCompat.h），不再声明局部别名
+    // 使用 std::filesystem 别名 fs，不再声明局部别名
     fs::path dir(modelInfoDir);
     fs::path jsonPath = dir / "model_info.json";
     if (!fs::exists(jsonPath)) {

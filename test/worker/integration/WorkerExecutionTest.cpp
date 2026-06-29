@@ -21,13 +21,14 @@
 #include "scheduler.pb.h"
 #include "executor/LocalJobExecutor.h"
 #include "TestHelpers.h"
-
-#include "compat/FilesystemCompat.h"
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <chrono>
 #include <future>
 #include <atomic>
+
+namespace fs = std::filesystem;
 
 namespace dcp {
 namespace {
@@ -35,7 +36,7 @@ namespace {
 const std::string kWorkerExecTestPayload = R"({"freq":[100,200],"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[100.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]}})";
 
 std::string GetTestWorkersListPath() {
-    return (dcp::fs::temp_directory_path() / "dcp_worker_execution_test_workers.list").string();
+    return (fs::temp_directory_path() / "dcp_worker_execution_test_workers.list").string();
 }
 
 // ==================== 测试夹具 ====================
@@ -81,10 +82,10 @@ protected:
 // ==================== Worker 注册测试 ====================
 
 TEST_F(WorkerExecutionTest, WorkerCanRegister) {
-    const dcp::fs::path outputDir =
-        dcp::fs::temp_directory_path() / "dcp_worker_execution_test";
+    const fs::path outputDir =
+        fs::temp_directory_path() / "dcp_worker_execution_test";
     std::error_code ec;
-    dcp::fs::remove_all(outputDir, ec);
+    fs::remove_all(outputDir, ec);
 
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint("127.0.0.1:9101");
@@ -92,7 +93,7 @@ TEST_F(WorkerExecutionTest, WorkerCanRegister) {
     m_service->RegisterWorker(request, &response);
     ASSERT_EQ(response.code(), 0);
 
-    dcp::fs::remove_all(outputDir, ec);
+    fs::remove_all(outputDir, ec);
 }
 
 // ==================== 作业创建测试 ====================
@@ -125,10 +126,10 @@ TEST_F(WorkerExecutionTest, JobStartsWithRunningStatus) {
 // ==================== 错误处理测试 ====================
 
 TEST_F(WorkerExecutionTest, WorkerRegisterTwice) {
-    const dcp::fs::path outputDir =
-        dcp::fs::temp_directory_path() / "dcp_worker_register_twice";
+    const fs::path outputDir =
+        fs::temp_directory_path() / "dcp_worker_register_twice";
     std::error_code ec;
-    dcp::fs::remove_all(outputDir, ec);
+    fs::remove_all(outputDir, ec);
 
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint("127.0.0.1:9106");
@@ -140,15 +141,15 @@ TEST_F(WorkerExecutionTest, WorkerRegisterTwice) {
     m_service->RegisterWorker(request, &response2);
     (void)response2;
 
-    dcp::fs::remove_all(outputDir, ec);
+    fs::remove_all(outputDir, ec);
 }
 
 TEST_F(WorkerExecutionTest, WorkerConcurrencyTracking) {
     // 并发控制已由 brpc ServerOptions.max_concurrency 实现
-    const dcp::fs::path outputDir =
-        dcp::fs::temp_directory_path() / "dcp_worker_concurrency";
+    const fs::path outputDir =
+        fs::temp_directory_path() / "dcp_worker_concurrency";
     std::error_code ec;
-    dcp::fs::remove_all(outputDir, ec);
+    fs::remove_all(outputDir, ec);
 
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint("127.0.0.1:9107");
@@ -156,7 +157,7 @@ TEST_F(WorkerExecutionTest, WorkerConcurrencyTracking) {
     m_service->RegisterWorker(request, &response);
     ASSERT_EQ(response.code(), 0) << "Register failed: " << response.message();
 
-    dcp::fs::remove_all(outputDir, ec);
+    fs::remove_all(outputDir, ec);
 }
 
 }  // namespace dcp

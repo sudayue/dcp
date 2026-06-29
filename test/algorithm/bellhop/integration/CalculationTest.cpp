@@ -14,10 +14,10 @@
 #include "ThreadPool.h"
 #include <memory>
 #include <cmath>
-#include "compat/FilesystemCompat.h"
+#include <filesystem>
 #include <string>
 
-namespace fs = dcp::fs;  // C++11: 使用 compat 层别名
+namespace fs = std::filesystem;
 
 namespace {
 

@@ -26,24 +26,21 @@
  */
 
 #include <dlfcn.h>
+#include <memory>
 #include <unistd.h>
-
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
-#include "compat/FilesystemCompat.h"
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
 #include <thread>
-
 #include <nlohmann/json.hpp>
-
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <brpc/server.h>
 #include <yaml-cpp/yaml.h>
-
 #include "PluginHostService.h"
 #include "plugin/BenchmarkCatalog.h"
 #include "plugin/IPlugin.h"
@@ -53,6 +50,8 @@
 #include "plugin/PluginUtils.h"
 #include "plugin_registry.pb.h"
 #include "utils/log.h"
+
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -75,13 +74,13 @@ bool LoadManifestFromPath(const std::string& manifestPath,
             manifestPath.c_str(), library.c_str());
 
     std::string yamlPath = manifestPath + "/plugin.yaml";
-    if (dcp::fs::exists(yamlPath)) {
+    if (fs::exists(yamlPath)) {
         // 模式 A：plugin.yaml 存在（source-built 插件，向后兼容）
         INFOLOG("[PluginHost] Mode A: loading from plugin.yaml at %s", yamlPath.c_str());
         return dcp::LoadPluginManifest(manifestPath, manifest, error);
     }
 
-    if (dcp::fs::exists(manifestPath + "/model_info.json")) {
+    if (fs::exists(manifestPath + "/model_info.json")) {
         // 模式 B：无 plugin.yaml，从 model_info.json 构建（外部 ZIP 插件）
         INFOLOG("[PluginHost] Mode B: building from model_info.json");
         if (!dcp::BuildManifestFromModelJson(manifestPath, manifest, error)) {
@@ -100,7 +99,7 @@ bool LoadManifestFromPath(const std::string& manifestPath,
         // 文件缺失不阻断加载（向后兼容），仅告警并在 Initialize 时跳过注入。
         if (!manifest->envScript.empty()) {
             manifest->envScriptPath = manifestPath + "/" + manifest->envScript;
-            if (!dcp::fs::exists(manifest->envScriptPath)) {
+            if (!fs::exists(manifest->envScriptPath)) {
                 WARNLOG("[PluginHost] env_script not found, env injection skipped: %s",
                         manifest->envScriptPath.c_str());
                 manifest->envScriptPath.clear();
@@ -209,11 +208,11 @@ std::string FindCatalogFile(const std::string& configPath,
             // 相对路径：以 dcp.yaml 所在目录为基准
             if (catalogPath[0] != '/') {
                 std::string configDir =
-                    dcp::fs::path(configPath).parent_path().string();
+                    fs::path(configPath).parent_path().string();
                 catalogPath = configDir + "/" + catalogPath;
             }
 
-            if (dcp::fs::exists(catalogPath)) {
+            if (fs::exists(catalogPath)) {
                 INFOLOG("[PluginHost] Using catalog: %s", catalogPath.c_str());
                 return catalogPath;
             }
@@ -244,7 +243,7 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(
     // 查找 dcp.yaml（按 kDcpConfigPaths 定义的优先级）
     std::string configPath;
     for (const auto* path : dcp::kDcpConfigPaths) {
-        if (dcp::fs::exists(path)) {
+        if (fs::exists(path)) {
             configPath = path;
             break;
         }
@@ -319,7 +318,7 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(
                    pluginId.c_str());
         }
 
-        auto ctx = dcp::make_unique<RegistrationContext>();
+        auto ctx = std::make_unique<RegistrationContext>();
         ctx->pluginId = pluginId;
         ctx->normalizedModelInfoJson = normalizedJson;
         ctx->workerEndpoint = workerEndpoint;

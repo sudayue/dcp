@@ -8,7 +8,7 @@
 
 #include "DispatchChannelManager.h"
 
-#include "compat/MemoryCompat.h"
+#include <memory>
 #include "utils/log.h"
 
 namespace dcp {
@@ -29,7 +29,7 @@ static void BuildChannelOptions(const DispatchChannelOptions& opts,
 
 bool DispatchChannelManager::InitDefaultChannel(const std::string& workerFile,
                                                  const std::string& loadBalancer) {
-    m_defaultChannel = dcp::make_unique<brpc::Channel>();
+    m_defaultChannel = std::make_unique<brpc::Channel>();
     brpc::ChannelOptions options;
     BuildChannelOptions(m_channelOpts, &options);
 

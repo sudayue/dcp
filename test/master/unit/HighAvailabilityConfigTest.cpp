@@ -13,16 +13,15 @@
  */
 
 #include <gtest/gtest.h>
-
-#include "compat/FilesystemCompat.h"
+#include <filesystem>
 #include <fstream>
 #include <string>
-
 #include <brpc/channel.h>
 #include <brpc/server.h>
-
 #include "runtime/WorkerSchedulerClient.h"
 #include "scheduler.pb.h"
+
+namespace fs = std::filesystem;
 
 namespace dcp {
 
@@ -45,7 +44,7 @@ void CreateWorkerListFile(const std::string& filePath, const std::vector<std::st
  * @brief 获取临时文件路径
  */
 std::string GetTempWorkerListPath() {
-    return dcp::fs::temp_directory_path() / "dcp_ha_test_workers.list";
+    return fs::temp_directory_path() / "dcp_ha_test_workers.list";
 }
 
 // ==================== Dispatch Channel 配置验证测试 ====================
@@ -66,7 +65,7 @@ TEST(HighAvailabilityConfigTest, DispatchChannel_InitSuccess_WithHAConfig) {
     std::string ns = "file://" + workerFile;
     EXPECT_EQ(0, channel.Init(ns.c_str(), "rr", &options));
 
-    dcp::fs::remove(workerFile);
+    fs::remove(workerFile);
 }
 
 TEST(HighAvailabilityConfigTest, DispatchChannel_DifferentLoadBalancers) {
@@ -88,7 +87,7 @@ TEST(HighAvailabilityConfigTest, DispatchChannel_DifferentLoadBalancers) {
     EXPECT_TRUE(tryInit("la"));
     EXPECT_TRUE(tryInit("random"));
 
-    dcp::fs::remove(workerFile);
+    fs::remove(workerFile);
 }
 
 TEST(HighAvailabilityConfigTest, DispatchChannel_InitFail_InvalidFile) {

@@ -3,13 +3,13 @@
  * @brief 配置加载器单元测试
  */
 
-#include "compat/FilesystemCompat.h"
+#include <filesystem>
 #include <fstream>
 #include <string>
-
 #include <gtest/gtest.h>
-
 #include "config/ConfigLoader.h"
+
+namespace fs = std::filesystem;
 
 namespace dcp {
 namespace {
@@ -17,12 +17,12 @@ namespace {
 class ConfigLoaderTest : public ::testing::Test {
 protected:
     void SetUp() override {
-        m_tempDir = dcp::fs::temp_directory_path() / "dcp_config_test";
-        dcp::fs::create_directories(m_tempDir);
+        m_tempDir = fs::temp_directory_path() / "dcp_config_test";
+        fs::create_directories(m_tempDir);
     }
 
     void TearDown() override {
-        dcp::fs::remove_all(m_tempDir);
+        fs::remove_all(m_tempDir);
     }
 
     std::string WriteYaml(const std::string& filename, const std::string& content) {
@@ -32,7 +32,7 @@ protected:
         return path;
     }
 
-    dcp::fs::path m_tempDir;
+    fs::path m_tempDir;
 };
 
 TEST_F(ConfigLoaderTest, LoadFullConfig) {

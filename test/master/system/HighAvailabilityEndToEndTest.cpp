@@ -16,8 +16,7 @@
  */
 
 #include <gtest/gtest.h>
-
-#include "compat/FilesystemCompat.h"
+#include <filesystem>
 #include <fstream>
 #include <thread>
 #include <chrono>
@@ -25,12 +24,10 @@
 #include <future>
 #include <vector>
 #include <memory>
-
 #include <brpc/channel.h>
 #include <brpc/server.h>
 #include <brpc/controller.h>
 #include <butil/logging.h>
-
 #include "MasterApp.h"
 #include <brpc/channel.h>
 #include "runtime/WorkerSchedulerClient.h"
@@ -38,6 +35,8 @@
 #include "executor/LocalJobExecutor.h"
 #include "TestHelpers.h"
 #include <sstream>
+
+namespace fs = std::filesystem;
 
 namespace dcp {
 
@@ -60,11 +59,11 @@ std::string BuildSubmitRequest(const std::string& payload) {
 // ==================== 测试辅助工具 ====================
 
 std::string GetE2ETestWorkerListPath(const std::string& suffix = "") {
-    return dcp::fs::temp_directory_path() / ("dcp_e2e_ha_workers" + suffix + ".list");
+    return fs::temp_directory_path() / ("dcp_e2e_ha_workers" + suffix + ".list");
 }
 
 void CreateWorkerListFile(const std::string& filePath, const std::vector<std::string>& endpoints) {
-    dcp::fs::create_directories(dcp::fs::path(filePath).parent_path());
+    fs::create_directories(fs::path(filePath).parent_path());
     std::ofstream file(filePath);
     for (const auto& endpoint : endpoints) {
         file << endpoint << std::endl;
@@ -181,10 +180,10 @@ TEST_F(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
     auto _bundle = MakeStandaloneExecutor();
     ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
 
-    dcp::fs::path outputDir1 = dcp::fs::temp_directory_path() / "dcp_e2e_worker1";
-    dcp::fs::path outputDir2 = dcp::fs::temp_directory_path() / "dcp_e2e_worker2";
-    dcp::fs::create_directories(outputDir1);
-    dcp::fs::create_directories(outputDir2);
+    fs::path outputDir1 = fs::temp_directory_path() / "dcp_e2e_worker1";
+    fs::path outputDir2 = fs::temp_directory_path() / "dcp_e2e_worker2";
+    fs::create_directories(outputDir1);
+    fs::create_directories(outputDir2);
     std::error_code ec;
 
     WorkerSchedulerClient client1;
@@ -225,8 +224,8 @@ TEST_F(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
     test::BlockingAlgorithm::Signal();
     app.Stop();
     test::BlockingAlgorithm::Reset();
-    dcp::fs::remove_all(outputDir1, ec);
-    dcp::fs::remove_all(outputDir2, ec);
+    fs::remove_all(outputDir1, ec);
+    fs::remove_all(outputDir2, ec);
 }
 
 // ==================== 场景2：Master宕机恢复 ====================
@@ -239,8 +238,8 @@ TEST_F(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
     }
 
     std::string masterAddress = "127.0.0.1:" + std::to_string(masterPort);
-    dcp::fs::path outputDir = dcp::fs::temp_directory_path() / "dcp_e2e_master_recovery";
-    dcp::fs::create_directories(outputDir);
+    fs::path outputDir = fs::temp_directory_path() / "dcp_e2e_master_recovery";
+    fs::create_directories(outputDir);
     std::error_code ec;
 
     {
@@ -277,7 +276,7 @@ TEST_F(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
         app.Stop();
     }
 
-    dcp::fs::remove_all(outputDir, ec);
+    fs::remove_all(outputDir, ec);
 }
 
 // ==================== 场景3：网络抖动容错 ====================
@@ -294,8 +293,8 @@ TEST_F(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance) {
     auto _bundle = MakeStandaloneExecutor();
     ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
 
-    dcp::fs::path outputDir = dcp::fs::temp_directory_path() / "dcp_e2e_jitter";
-    dcp::fs::create_directories(outputDir);
+    fs::path outputDir = fs::temp_directory_path() / "dcp_e2e_jitter";
+    fs::create_directories(outputDir);
     std::error_code ec;
 
     WorkerSchedulerClient client;
@@ -310,7 +309,7 @@ TEST_F(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance) {
     ASSERT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(workerPort)));
 
     app.Stop();
-    dcp::fs::remove_all(outputDir, ec);
+    fs::remove_all(outputDir, ec);
 }
 
 // ==================== 场景4：健康检查端到端验证 ====================
@@ -327,8 +326,8 @@ TEST_F(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd) {
     auto _bundle = MakeStandaloneExecutor();
     ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
 
-    dcp::fs::path outputDir = dcp::fs::temp_directory_path() / "dcp_e2e_health";
-    dcp::fs::create_directories(outputDir);
+    fs::path outputDir = fs::temp_directory_path() / "dcp_e2e_health";
+    fs::create_directories(outputDir);
     std::error_code ec;
 
     WorkerSchedulerClient client;
@@ -354,7 +353,7 @@ TEST_F(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd) {
     EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(workerPort)));
 
     app.Stop();
-    dcp::fs::remove_all(outputDir, ec);
+    fs::remove_all(outputDir, ec);
 }
 
 // ==================== 场景5：多Worker负载均衡+故障转移 ====================
@@ -373,12 +372,12 @@ TEST_F(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
     auto _bundle = MakeStandaloneExecutor();
     ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
 
-    dcp::fs::path outputDir1 = dcp::fs::temp_directory_path() / "dcp_e2e_multi1";
-    dcp::fs::path outputDir2 = dcp::fs::temp_directory_path() / "dcp_e2e_multi2";
-    dcp::fs::path outputDir3 = dcp::fs::temp_directory_path() / "dcp_e2e_multi3";
-    dcp::fs::create_directories(outputDir1);
-    dcp::fs::create_directories(outputDir2);
-    dcp::fs::create_directories(outputDir3);
+    fs::path outputDir1 = fs::temp_directory_path() / "dcp_e2e_multi1";
+    fs::path outputDir2 = fs::temp_directory_path() / "dcp_e2e_multi2";
+    fs::path outputDir3 = fs::temp_directory_path() / "dcp_e2e_multi3";
+    fs::create_directories(outputDir1);
+    fs::create_directories(outputDir2);
+    fs::create_directories(outputDir3);
     std::error_code ec;
 
     WorkerSchedulerClient client1, client2, client3;
@@ -424,9 +423,9 @@ TEST_F(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
     test::BlockingAlgorithm::Signal();
     app.Stop();
     test::BlockingAlgorithm::Reset();
-    dcp::fs::remove_all(outputDir1, ec);
-    dcp::fs::remove_all(outputDir2, ec);
-    dcp::fs::remove_all(outputDir3, ec);
+    fs::remove_all(outputDir1, ec);
+    fs::remove_all(outputDir2, ec);
+    fs::remove_all(outputDir3, ec);
 }
 
 // ==================== 场景6：Dispatch Channel 与真实 Worker 交互 ====================
@@ -453,7 +452,7 @@ TEST_F(HighAvailabilityEndToEndTest, DispatchChannel_RealWorkerInteraction) {
     std::string ns = "file://" + workerFile;
     ASSERT_EQ(0, channel.Init(ns.c_str(), "rr", &options));
 
-    dcp::fs::remove(workerFile);
+    fs::remove(workerFile);
 }
 
 // ==================== 场景7：WorkerSchedulerClient与真实Master交互 ====================
@@ -499,8 +498,8 @@ TEST_F(HighAvailabilityEndToEndTest, CircuitBreaker_IsolationAndRecovery) {
     auto _bundle = MakeStandaloneExecutor();
     ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
 
-    dcp::fs::path outputDir = dcp::fs::temp_directory_path() / "dcp_e2e_cb";
-    dcp::fs::create_directories(outputDir);
+    fs::path outputDir = fs::temp_directory_path() / "dcp_e2e_cb";
+    fs::create_directories(outputDir);
     std::error_code ec;
 
     WorkerSchedulerClient client;
@@ -515,7 +514,7 @@ TEST_F(HighAvailabilityEndToEndTest, CircuitBreaker_IsolationAndRecovery) {
     EXPECT_TRUE(WaitForWorkerRegistered(app.GetMasterServiceImpl(), "127.0.0.1:" + std::to_string(workerPort)));
 
     app.Stop();
-    dcp::fs::remove_all(outputDir, ec);
+    fs::remove_all(outputDir, ec);
 }
 
 }  // namespace dcp

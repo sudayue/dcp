@@ -4,6 +4,7 @@
  */
 
 #include "algorithm/AlgorithmRegistry.h"
+#include <optional>
 
 namespace dcp {
 
@@ -22,13 +23,13 @@ bool AlgorithmRegistry::HasAlgorithm(const std::string& name) const {
     return m_algorithms.find(name) != m_algorithms.end();
 }
 
-dcp::Optional<AlgorithmInfo> AlgorithmRegistry::GetAlgorithm(const std::string& name) const {
+std::optional<AlgorithmInfo> AlgorithmRegistry::GetAlgorithm(const std::string& name) const {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     auto it = m_algorithms.find(name);
     if (it != m_algorithms.end()) {
         return it->second;  // 返回值的拷贝，锁释放后仍然安全
     }
-    return dcp::nullopt;
+    return std::nullopt;
 }
 
 std::vector<std::string> AlgorithmRegistry::ListAlgorithms() const {

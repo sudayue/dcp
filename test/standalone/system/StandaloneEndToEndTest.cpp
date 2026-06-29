@@ -9,16 +9,13 @@
  */
 
 #include <gtest/gtest.h>
-
+#include <memory>
 #include <chrono>
-#include "compat/FilesystemCompat.h"
 #include <fstream>
 #include <thread>
-
 #include <brpc/channel.h>
 #include <brpc/server.h>
 #include <butil/iobuf.h>
-
 #include "standalone/StandaloneApp.h"
 #include "algorithm/AlgorithmRegistry.h"
 

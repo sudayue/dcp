@@ -25,23 +25,22 @@
 #include "MasterApp.h"
 #include "runtime/WorkerSchedulerClient.h"
 #include "scheduler.pb.h"
-
 #include <cstring>
-#include "compat/FilesystemCompat.h"
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <memory>
 #include <future>
 #include <chrono>
-
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <nlohmann/json.hpp>
-
 #include "executor/LocalJobExecutor.h"
 #include "plugin/PluginMainHelper.h"
 #include "TestHelpers.h"
 #include <sstream>
+
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -107,7 +106,7 @@ ExecutorBundle MakeStandaloneExecutor() {
 
 // 避免测试 Worker 注册残留写入项目 config/workers.list
 std::string GetE2ETestWorkersListPath() {
-    return (dcp::fs::temp_directory_path() / "dcp_e2e_workers.list").string();
+    return (fs::temp_directory_path() / "dcp_e2e_workers.list").string();
 }
 
 }  // namespace
@@ -205,8 +204,8 @@ TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd) {
     ASSERT_EQ(httpChannel.Init("127.0.0.1", port, &httpOptions), 0);
 
     // 创建临时输出目录
-    dcp::fs::path outputDir = dcp::fs::temp_directory_path() / "dcp_e2e_multi_strategy";
-    dcp::fs::create_directories(outputDir);
+    fs::path outputDir = fs::temp_directory_path() / "dcp_e2e_multi_strategy";
+    fs::create_directories(outputDir);
     std::error_code ec;
 
     // 启动 Worker（用于心跳保活）
@@ -246,7 +245,7 @@ TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd) {
     dcp::test::BlockingAlgorithm::Signal();
     app.Stop();
     dcp::test::BlockingAlgorithm::Reset();
-    dcp::fs::remove_all(outputDir, ec);
+    fs::remove_all(outputDir, ec);
 }
 
 // ==================== Manual 策略系统测试 ====================
@@ -269,8 +268,8 @@ TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd) {
     ASSERT_EQ(httpChannel.Init("127.0.0.1", port, &httpOptions), 0);
 
     // 创建临时输出目录
-    dcp::fs::path outputDir = dcp::fs::temp_directory_path() / "dcp_e2e_manual";
-    dcp::fs::create_directories(outputDir);
+    fs::path outputDir = fs::temp_directory_path() / "dcp_e2e_manual";
+    fs::create_directories(outputDir);
     std::error_code ec;
 
     // 启动 Worker（用于心跳保活）
@@ -310,5 +309,5 @@ TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd) {
     dcp::test::BlockingAlgorithm::Signal();
     app.Stop();
     dcp::test::BlockingAlgorithm::Reset();
-    dcp::fs::remove_all(outputDir, ec);
+    fs::remove_all(outputDir, ec);
 }

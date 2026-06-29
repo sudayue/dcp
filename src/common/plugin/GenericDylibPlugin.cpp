@@ -10,9 +10,8 @@
  */
 
 #include "GenericDylibPlugin.h"
-
 #include <dlfcn.h>
-#include "compat/FilesystemCompat.h"
+#include <filesystem>
 #include <array>
 #include <cerrno>
 #include <cstdio>
@@ -21,10 +20,11 @@
 #include <fstream>
 #include <unordered_set>
 #include <vector>
-
 #include "plugin/DylibLoader.h"
 #include "plugin/PluginConstants.h"
 #include "plugin/generic_log.h"
+
+namespace fs = std::filesystem;
 
 namespace dcp {
 

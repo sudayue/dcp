@@ -8,27 +8,25 @@
  */
 
 #include "MasterServiceImpl.h"
-
-#include "compat/FilesystemCompat.h"
+#include <filesystem>
 #include <fstream>
 #include <memory>
-
 #include <bthread/bthread.h>
 #include <brpc/channel.h>
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 #include <brpc/http_status_code.h>
 #include <butil/time.h>
-
 #include "executor/RpcJobExecutor.h"
 #include "JobModel.h"
 #include "PayloadNormalizer.h"
 #include "utils/log.h"
 #include "Metrics.h"
 #include "plugin_runtime.pb.h"
-
 #include <brpc/json2pb/json_to_pb.h>
 #include "utils/HttpJsonHelper.h"
+
+namespace fs = std::filesystem;
 
 namespace dcp {
 
@@ -236,7 +234,7 @@ bool ParseHttpRequestBody(brpc::Controller* cntl, TRequest* request)
 // ==================== 构造/析构 ====================
 
 MasterServiceImpl::MasterServiceImpl()
-    : m_jobRuntime(dcp::make_unique<JobRuntime>()), m_jobDispatcher(dcp::make_unique<JobDispatcher>(m_jobRuntime.get()))
+    : m_jobRuntime(std::make_unique<JobRuntime>()), m_jobDispatcher(std::make_unique<JobDispatcher>(m_jobRuntime.get()))
 {
 }
 
@@ -280,8 +278,8 @@ bool MasterServiceImpl::Init(const MasterInitConfig& config)
 
     m_calculateTimeoutMs = config.calculateTimeoutMs;
 
-    m_workerRegistry = dcp::make_unique<WorkerRegistry>(config.workersList);
-    m_channelManager = dcp::make_unique<DispatchChannelManager>(
+    m_workerRegistry = std::make_unique<WorkerRegistry>(config.workersList);
+    m_channelManager = std::make_unique<DispatchChannelManager>(
         DispatchChannelOptions{config.channel.connectTimeoutMs, config.channel.timeoutMs, config.channel.maxRetry});
 
     m_jobRuntime->SetMaxCompletedJobs(static_cast<size_t>(config.maxCompletedJobs));
@@ -300,7 +298,7 @@ bool MasterServiceImpl::Init(const MasterInitConfig& config)
         return false;
     }
 
-    auto rpcExecutor = dcp::make_unique<RpcJobExecutor>([this](const std::string& algo) -> brpc::Channel* {
+    auto rpcExecutor = std::make_unique<RpcJobExecutor>([this](const std::string& algo) -> brpc::Channel* {
         if (!m_channelManager)
             return nullptr;
         return m_channelManager->GetChannelForAlgorithm(algo);

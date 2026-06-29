@@ -6,12 +6,9 @@
  */
 
 #include "StandaloneApp.h"
-
-#include "compat/FilesystemCompat.h"
+#include <memory>
 #include <sstream>
-
 #include <brpc/server.h>
-
 #include "plugin/PluginConstants.h"
 #include "plugin/PluginUtils.h"
 #include "service/MasterServiceImpl.h"
@@ -40,8 +37,8 @@ bool StandaloneApp::PreparePluginMetadata()
 
 bool StandaloneApp::InitMasterAndWorker()
 {
-    m_masterService = dcp::make_unique<MasterServiceImpl>();
-    m_workerComponent = dcp::make_unique<WorkerComponent>();
+    m_masterService = std::make_unique<MasterServiceImpl>();
+    m_workerComponent = std::make_unique<WorkerComponent>();
 
     // 扫描 plugin_zips/ 预注册元数据（PluginHost 注册时更新 id + modelInfoJson）
     // catalog id 由 PluginHost 启动时本地匹配并通过 RegisterModelRequest.id 上报，
@@ -57,7 +54,7 @@ bool StandaloneApp::InitMasterAndWorker()
     }
 
     // 注入执行器（WorkerComponent 路由模型容器请求）
-    auto executor = dcp::make_unique<WorkerComponentExecutor>(m_workerComponent.get());
+    auto executor = std::make_unique<WorkerComponentExecutor>(m_workerComponent.get());
     m_masterService->SetExecutor(std::move(executor));
 
     // 初始化 MasterService（本地模式不写 workers.list）
@@ -74,7 +71,7 @@ bool StandaloneApp::InitMasterAndWorker()
 
 bool StandaloneApp::InitServer()
 {
-    m_server = dcp::make_unique<brpc::Server>();
+    m_server = std::make_unique<brpc::Server>();
 
     // allow_http_body_to_pb = false：与 MasterApp 保持一致，由 MasterServiceImpl 手动解析 HTTP body
     brpc::ServiceOptions svcOpts;

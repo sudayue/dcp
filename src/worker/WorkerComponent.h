@@ -15,6 +15,7 @@
 #define DCP_WORKER_WORKER_COMPONENT_H
 
 #include <bthread/mutex.h>
+#include <optional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -65,10 +66,10 @@ public:
     size_t GetModelCount() const;
 
     /** @brief 根据 function 名查找对应的 plugin_id */
-    dcp::Optional<std::string> FindModelByFunction(const std::string& function) const;
+    std::optional<std::string> FindModelByFunction(const std::string& function) const;
 
     /** @brief 根据 catalog id 反向查找 plugin_id */
-    dcp::Optional<std::string> FindPluginIdById(int id) const;
+    std::optional<std::string> FindPluginIdById(int id) const;
 
     // ========== PluginRuntime 接口 ==========
 

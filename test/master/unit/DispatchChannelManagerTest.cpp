@@ -3,13 +3,13 @@
  * @brief Channel 管理器单元测试
  */
 
-#include "compat/FilesystemCompat.h"
+#include <filesystem>
 #include <fstream>
 #include <string>
-
 #include <gtest/gtest.h>
-
 #include "service/DispatchChannelManager.h"
+
+namespace fs = std::filesystem;
 
 namespace dcp {
 namespace {
@@ -17,8 +17,8 @@ namespace {
 class DispatchChannelManagerTest : public ::testing::Test {
 protected:
     void SetUp() override {
-        m_tempDir = dcp::fs::temp_directory_path() / "dcp_dcm_test";
-        dcp::fs::create_directories(m_tempDir);
+        m_tempDir = fs::temp_directory_path() / "dcp_dcm_test";
+        fs::create_directories(m_tempDir);
         m_workerListPath = (m_tempDir / "workers.list").string();
         // 创建空的 workers.list 文件
         std::ofstream ofs(m_workerListPath);
@@ -26,10 +26,10 @@ protected:
     }
 
     void TearDown() override {
-        dcp::fs::remove_all(m_tempDir);
+        fs::remove_all(m_tempDir);
     }
 
-    dcp::fs::path m_tempDir;
+    fs::path m_tempDir;
     std::string m_workerListPath;
 };
 

@@ -10,7 +10,7 @@
 #define DCP_WORKER_MODEL_REGISTRY_H
 
 #include <bthread/mutex.h>
-#include "compat/OptionalCompat.h"
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -61,12 +61,12 @@ public:
     /**
      * @brief 根据 model_id 查找端口
      */
-    dcp::Optional<int> FindPort(const std::string& pluginId) const;
+    std::optional<int> FindPort(const std::string& pluginId) const;
 
     /**
      * @brief 根据 function 名查找对应的 model_id
      */
-    dcp::Optional<std::string> FindModelByFunction(const std::string& function) const;
+    std::optional<std::string> FindModelByFunction(const std::string& function) const;
 
     /**
      * @brief 获取所有已注册模型的路由信息

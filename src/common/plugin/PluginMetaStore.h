@@ -12,7 +12,7 @@
 #define DCP_COMMON_PLUGIN_PLUGIN_META_STORE_H
 
 #include <bthread/mutex.h>
-#include "compat/OptionalCompat.h"
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -82,7 +82,7 @@ public:
      * @brief 根据 catalog id 反向查找 plugin_id
      * @return 找到返回 plugin_id，未找到返回 nullopt
      */
-    dcp::Optional<std::string> FindPluginIdById(int id) const;
+    std::optional<std::string> FindPluginIdById(int id) const;
 
     /**
      * @brief 已注册插件数量

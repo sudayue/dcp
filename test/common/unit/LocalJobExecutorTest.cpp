@@ -9,9 +9,7 @@
  */
 
 #include <gtest/gtest.h>
-
-#include "compat/FilesystemCompat.h"
-
+#include <memory>
 #include "executor/LocalJobExecutor.h"
 #include "plugin/PluginConstants.h"
 #include "plugin/PluginRuntime.h"

@@ -4,21 +4,19 @@
  */
 
 #include "PluginUtils.h"
-
 #include <cctype>
 #include <cstdio>
-#include "compat/FilesystemCompat.h"
+#include <filesystem>
 #include <fstream>
-
 #include <nlohmann/json.hpp>
 #include <openssl/sha.h>
-
 #include "plugin/PluginConstants.h"
 #include "plugin/PluginManifest.h"
 #include "utils/log.h"
 
-namespace dcp {
+namespace fs = std::filesystem;
 
+namespace dcp {
 
 namespace {
 

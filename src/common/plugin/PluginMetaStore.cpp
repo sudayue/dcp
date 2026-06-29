@@ -5,7 +5,7 @@
 
 #include "PluginMetaStore.h"
 
-#include "compat/OptionalCompat.h"
+#include <optional>
 
 #include "utils/log.h"
 
@@ -60,15 +60,15 @@ std::vector<PluginMeta> PluginMetaStore::ListAll() const
     return result;
 }
 
-dcp::Optional<std::string> PluginMetaStore::FindPluginIdById(int id) const
+std::optional<std::string> PluginMetaStore::FindPluginIdById(int id) const
 {
-    if (id < 0) return dcp::nullopt;
+    if (id < 0) return std::nullopt;
 
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     for (const auto& kv : m_metas) {
         if (kv.second.id == id) return kv.first;
     }
-    return dcp::nullopt;
+    return std::nullopt;
 }
 
 size_t PluginMetaStore::Count() const

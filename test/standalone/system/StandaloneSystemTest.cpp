@@ -10,16 +10,13 @@
  */
 
 #include <gtest/gtest.h>
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include "compat/FilesystemCompat.h"
 #include <fstream>
 #include <memory>
 #include <thread>
 #include <vector>
-
 #include "standalone/StandaloneApp.h"
 #include "master/service/MasterServiceImpl.h"
 #include "algorithm/AlgorithmRegistry.h"

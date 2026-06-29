@@ -4,6 +4,7 @@
  */
 
 #include "ModelRegistry.h"
+#include <optional>
 
 #include "utils/log.h"
 
@@ -63,24 +64,24 @@ bool ModelRegistry::Unregister(const std::string& pluginId)
     return true;
 }
 
-dcp::Optional<int> ModelRegistry::FindPort(const std::string& pluginId) const
+std::optional<int> ModelRegistry::FindPort(const std::string& pluginId) const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
 
     auto it = m_routes.find(pluginId);
     if (it == m_routes.end()) {
-        return dcp::nullopt;
+        return std::nullopt;
     }
     return it->second.port;
 }
 
-dcp::Optional<std::string> ModelRegistry::FindModelByFunction(const std::string& function) const
+std::optional<std::string> ModelRegistry::FindModelByFunction(const std::string& function) const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
 
     auto it = m_funcToModel.find(function);
     if (it == m_funcToModel.end()) {
-        return dcp::nullopt;
+        return std::nullopt;
     }
     return it->second;
 }

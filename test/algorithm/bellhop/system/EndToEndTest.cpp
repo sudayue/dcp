@@ -15,9 +15,9 @@
 #include <fstream>
 #include <sstream>
 #include <string>
-#include "compat/FilesystemCompat.h"
+#include <filesystem>
 
-namespace fs = dcp::fs;  // C++11: 使用 compat 层别名
+namespace fs = std::filesystem;
 
 namespace {
 
