@@ -10,7 +10,7 @@
 #include <brpc/controller.h>
 #include <bthread/bthread.h>
 
-#include "plugin/PluginMetaStore.h"
+#include "PluginMetaStore.h"
 #include "PluginRegService.h"
 #include "plugin/PluginConstants.h"
 #include "utils/log.h"

@@ -167,7 +167,7 @@ docker-compose up -d
 插件容器启动流程：
 
 1. `plugin-entrypoint.sh` 读取 `plugin.yaml`（或 `model_info.json`），确定算法库路径
-2. 启动 `dcp_PluginHost` brpc 服务，监听 `DCP_PLUGIN_PORT`
+2. 启动 `dcp_plugin_host` brpc 服务，监听 `DCP_PLUGIN_PORT`
 3. 读取 `/opt/dcp/conf/dcp.yaml` 中 `standalone.port`，确定注册端点
 4. 向 `WORKER_ENDPOINT` 发送 `RegisterModel(model_id, port, functions)` RPC
 5. Worker 侧执行 Handshake 验证插件可达性后，注册成功

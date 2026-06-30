@@ -9,7 +9,7 @@
 #   kWorkersListPath       = "./config/workers.list"
 #   kPluginDir             = "./plugins"
 #   kPluginZipDir          = "./plugin_zips"
-#   kPluginHostPath        = "./libexec/dcp_PluginHost"
+#   kPluginHostPath        = "./libexec/dcp_plugin_host"
 #   kGenericPluginSoPath   = "./lib/libdcp_generic_plugin.so"
 #
 # 端口同步警告：

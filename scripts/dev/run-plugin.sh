@@ -57,10 +57,10 @@ PLUGIN_PORT="$2"
 MODE="${3:-debug}"
 
 BUILD_DIR="${ROOT_DIR}/build/${MODE}"
-PLUGIN_HOST_BIN="${BUILD_DIR}/bin/dcp_PluginHost"
+PLUGIN_HOST_BIN="${BUILD_DIR}/bin/dcp_plugin_host"
 
 if [[ ! -f "${PLUGIN_HOST_BIN}" ]]; then
-    echo "[run-plugin] ERROR: dcp_PluginHost not found at ${PLUGIN_HOST_BIN}"
+    echo "[run-plugin] ERROR: dcp_plugin_host not found at ${PLUGIN_HOST_BIN}"
     echo "  Run ./scripts/build.sh ${MODE} first"
     exit 1
 fi

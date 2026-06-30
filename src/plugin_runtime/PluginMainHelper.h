@@ -5,8 +5,8 @@
  * 提供动态端口绑定、父进程通知、brpc 启动等插件进程通用辅助函数。
  */
 
-#ifndef DCP_COMMON_PLUGIN_PLUGIN_MAIN_HELPER_H
-#define DCP_COMMON_PLUGIN_PLUGIN_MAIN_HELPER_H
+#ifndef DCP_PLUGIN_RUNTIME_PLUGIN_MAIN_HELPER_H
+#define DCP_PLUGIN_RUNTIME_PLUGIN_MAIN_HELPER_H
 
 #include <unistd.h>
 
@@ -14,7 +14,7 @@
 
 #include <brpc/server.h>
 
-#include "PluginManifest.h"
+#include "plugin/PluginManifest.h"
 #include "utils/log.h"
 
 // 前向声明
@@ -79,4 +79,4 @@ bool DoHandshakeRpc(dcp::plugin::v1::PluginRuntimeService_Stub& stub,
 
 }  // namespace dcp
 
-#endif  // DCP_COMMON_PLUGIN_PLUGIN_MAIN_HELPER_H
+#endif  // DCP_PLUGIN_RUNTIME_PLUGIN_MAIN_HELPER_H

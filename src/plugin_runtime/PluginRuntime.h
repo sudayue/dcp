@@ -7,8 +7,8 @@
  * 插件进程的生命周期管理。
  */
 
-#ifndef DCP_COMMON_PLUGIN_PLUGIN_RUNTIME_H
-#define DCP_COMMON_PLUGIN_PLUGIN_RUNTIME_H
+#ifndef DCP_PLUGIN_RUNTIME_PLUGIN_RUNTIME_H
+#define DCP_PLUGIN_RUNTIME_PLUGIN_RUNTIME_H
 
 #include <string>
 #include <vector>
@@ -49,4 +49,4 @@ public:
 
 }  // namespace dcp
 
-#endif  // DCP_COMMON_PLUGIN_PLUGIN_RUNTIME_H
+#endif  // DCP_PLUGIN_RUNTIME_PLUGIN_RUNTIME_H

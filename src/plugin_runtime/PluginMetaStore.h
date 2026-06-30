@@ -8,8 +8,8 @@
  * 线程安全（bthread::Mutex）。
  */
 
-#ifndef DCP_COMMON_PLUGIN_PLUGIN_META_STORE_H
-#define DCP_COMMON_PLUGIN_PLUGIN_META_STORE_H
+#ifndef DCP_PLUGIN_RUNTIME_PLUGIN_META_STORE_H
+#define DCP_PLUGIN_RUNTIME_PLUGIN_META_STORE_H
 
 #include <bthread/mutex.h>
 #include <optional>
@@ -17,21 +17,9 @@
 #include <unordered_map>
 #include <vector>
 
+#include "plugin/PluginMeta.h"
+
 namespace dcp {
-
-/**
- * @brief 插件元数据条目
- */
-struct PluginMeta
-{
-    std::string pluginId;      ///< SHA256(model_info.json)[:12]
-    int id = -1;               ///< catalog JSON models[].id（如 5），无 catalog 时 -1
-    std::string modelInfoJson; ///< model_info.json 原文（JSON 字符串）
-
-    PluginMeta() = default;
-    PluginMeta(std::string pid, int i, std::string json)
-        : pluginId(std::move(pid)), id(i), modelInfoJson(std::move(json)) {}
-};
 
 /**
  * @class PluginMetaStore
@@ -96,4 +84,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_COMMON_PLUGIN_PLUGIN_META_STORE_H
+#endif  // DCP_PLUGIN_RUNTIME_PLUGIN_META_STORE_H

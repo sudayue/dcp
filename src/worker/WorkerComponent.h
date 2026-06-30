@@ -26,8 +26,8 @@
 
 #include "ModelRegistry.h"
 #include "executor/JobExecutor.h"
-#include "plugin/PluginMetaStore.h"
-#include "plugin/PluginRuntime.h"
+#include "PluginMetaStore.h"
+#include "PluginRuntime.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {

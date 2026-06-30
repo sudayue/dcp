@@ -35,11 +35,6 @@ dcp_compile_proto(plugin_registry "${CMAKE_CURRENT_SOURCE_DIR}/proto/plugin_regi
 # ========== 构建静态库 ==========
 
 add_library(dcp_common STATIC
-    plugin/BenchmarkCatalog.cpp
-    plugin/PluginManifest.cpp
-    plugin/PluginMainHelper.cpp
-    plugin/PluginUtils.cpp
-    plugin/PluginMetaStore.cpp
     executor/RpcJobExecutor.cpp
     config/ConfigLoader.cpp
     ${DCP_scheduler_PROTO_SRCS}
@@ -66,26 +61,4 @@ target_link_libraries(dcp_common
         dcp::yaml_cpp
         OpenSSL::Crypto
         ${CMAKE_DL_LIBS}
-)
-
-# 通用插件 wrapper .so — 编译一次，所有运行时加载的插件共用
-# 包含 DylibLoader.cpp 使其自举：GenericDylibPlugin::Initialize() 内调用 SafeDlopen
-# 无需宿主进程导出符号
-add_library(dcp_generic_plugin SHARED
-    ${CMAKE_CURRENT_SOURCE_DIR}/plugin/GenericDylibPlugin.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/plugin/DylibLoader.cpp
-)
-target_include_directories(dcp_generic_plugin PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/plugin
-    ${CMAKE_CURRENT_SOURCE_DIR}
-)
-target_link_libraries(dcp_generic_plugin PRIVATE
-    dcp::plugin_sdk
-    dcp_external_includes
-    pthread
-    ${CMAKE_DL_LIBS}
-)
-target_compile_options(dcp_generic_plugin PRIVATE -Wno-error)
-set_target_properties(dcp_generic_plugin PROPERTIES
-    LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib"
 )

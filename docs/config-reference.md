@@ -77,7 +77,7 @@ logging:
 | `kWorkersListPath` | `./config/workers.list` | Worker 命名服务文件 |
 | `kPluginDir` | `./plugins` | 插件包根目录 |
 | `kPluginZipDir` | `./plugin_zips` | ZIP 插件包存放目录 |
-| `kPluginHostPath` | `./libexec/dcp_PluginHost` | PluginHost 可执行文件 |
+| `kPluginHostPath` | `./libexec/dcp_plugin_host` | PluginHost 可执行文件 |
 | `kGenericPluginSoPath` | `./lib/libdcp_generic_plugin.so` | 通用 wrapper .so |
 
 ## 启动方式

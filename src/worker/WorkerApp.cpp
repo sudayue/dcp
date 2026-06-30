@@ -17,7 +17,7 @@
 #include <brpc/server.h>
 #include <bthread/bthread.h>
 
-#include "plugin/PluginUtils.h"
+#include "PluginUtils.h"
 #include "PluginRegService.h"
 #include "scheduler.pb.h"
 #include "utils/log.h"

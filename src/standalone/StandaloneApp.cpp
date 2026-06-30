@@ -11,7 +11,7 @@
 #include <brpc/server.h>
 #include "config/AppConfig.h"
 #include "plugin/PluginConstants.h"
-#include "plugin/PluginUtils.h"
+#include "PluginUtils.h"
 #include "service/MasterServiceImpl.h"
 #include "utils/log.h"
 #include "PluginRegService.h"

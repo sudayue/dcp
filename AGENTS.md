@@ -112,6 +112,7 @@ dcp/
 | 命名空间 | lowercase | `dcp`, `dcp::v1`, `dcp::plugin::v1` |
 | Proto 消息/字段 | PascalCase/underscore | `SubmitJobRequest`, `input_payload` |
 | CMake 目标 | lowercase + 下划线 | `dcp_common`, `dcp_master_core` |
+| 可执行文件/动态库产物 | snake_case（与 CMake 目标同名，禁止 PascalCase） | `dcp_master`, `dcp_plugin_host`, `libdcp_generic_plugin.so` |
 
 ### 变量命名语义规范
 **所有变量名必须具有明确的语义含义**，禁止使用无意义的单字母或缩写（除非是数学公式中的标准符号或循环计数器）。

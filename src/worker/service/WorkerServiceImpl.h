@@ -25,7 +25,7 @@
 
 #include <brpc/server.h>
 
-#include "plugin/PluginRuntime.h"
+#include "PluginRuntime.h"
 #include "plugin_runtime.pb.h"
 #include "scheduler.pb.h"
 

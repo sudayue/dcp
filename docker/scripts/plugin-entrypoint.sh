@@ -2,7 +2,7 @@
 # =============================================================================
 # DCP Plugin Container Entrypoint
 # =============================================================================
-# 启动 dcp_PluginHost，插件自注册地址由 dcp.yaml (standalone.port) 决定。
+# 启动 dcp_plugin_host，插件自注册地址由 dcp.yaml (standalone.port) 决定。
 #
 # 环境变量：
 #   DCP_PLUGIN_PORT        — 监听端口（默认 8721）
@@ -47,7 +47,7 @@ echo "[plugin-entrypoint] Starting: port=${PLUGIN_PORT}"
 echo "[plugin-entrypoint]   model_dir: ${PLUGIN_BASE_DIR}"
 echo "[plugin-entrypoint]   library:  ${LIB_PATH}"
 
-exec /opt/dcp/bin/dcp_PluginHost \
+exec /opt/dcp/bin/dcp_plugin_host \
     "0.0.0.0:${PLUGIN_PORT}" \
     -1 \
     "${PLUGIN_BASE_DIR}" \

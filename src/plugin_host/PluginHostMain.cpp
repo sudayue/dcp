@@ -2,7 +2,7 @@
  * @file PluginHostMain.cpp
  * @brief 通用插件宿主进程入口
  *
- * 用法：dcp_PluginHost <listen_endpoint> <startup_notify_fd> <model_dir> <library>
+ * 用法：dcp_plugin_host <listen_endpoint> <startup_notify_fd> <model_dir> <library>
  *
  * 位置参数（由 PluginProcessLauncher 或 Docker entrypoint 传入）：
  *   argv[1] = listen_endpoint  监听地址（如 0.0.0.0:8721）
@@ -42,12 +42,12 @@
 #include <brpc/server.h>
 #include <yaml-cpp/yaml.h>
 #include "PluginHostService.h"
-#include "plugin/BenchmarkCatalog.h"
+#include "BenchmarkCatalog.h"
 #include "plugin/IPlugin.h"
 #include "plugin/PluginConstants.h"
-#include "plugin/PluginMainHelper.h"
+#include "PluginMainHelper.h"
 #include "plugin/PluginManifest.h"
-#include "plugin/PluginUtils.h"
+#include "PluginUtils.h"
 #include "plugin_registry.pb.h"
 #include "utils/log.h"
 
@@ -435,7 +435,7 @@ int main(int argc, char* argv[]) {
     if (argc < 5) {
         ERRLOG("[PluginHost] Usage: %s <listen_endpoint> <startup_notify_fd>"
                " <manifest_path> <library>",
-               argc > 0 ? argv[0] : "dcp_PluginHost");
+               argc > 0 ? argv[0] : "dcp_plugin_host");
         return 1;
     }
 

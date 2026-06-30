@@ -227,10 +227,10 @@ install_from_build_tree() {
             make_dir "${PREFIX}/libexec"
             install_file "${BUILD_DIR}/src/master/dcp_master"  "${PREFIX}/bin/dcp_master"  "755"
             install_file "${BUILD_DIR}/src/worker/dcp_worker"  "${PREFIX}/bin/dcp_worker"  "755"
-            if [[ -f "${BUILD_DIR}/bin/dcp_PluginHost" ]]; then
-                install_file "${BUILD_DIR}/bin/dcp_PluginHost" "${PREFIX}/libexec/dcp_PluginHost" "755"
+            if [[ -f "${BUILD_DIR}/bin/dcp_plugin_host" ]]; then
+                install_file "${BUILD_DIR}/bin/dcp_plugin_host" "${PREFIX}/libexec/dcp_plugin_host" "755"
             else
-                warn "dcp_PluginHost 未构建，跳过"
+                warn "dcp_plugin_host 未构建，跳过"
             fi
             ;;
         standalone)
@@ -289,7 +289,7 @@ install_from_build_tree() {
         distributed)
             resolve_bins+=("${BUILD_DIR}/src/master/dcp_master")
             resolve_bins+=("${BUILD_DIR}/src/worker/dcp_worker")
-            [[ -f "${BUILD_DIR}/bin/dcp_PluginHost" ]] && resolve_bins+=("${BUILD_DIR}/bin/dcp_PluginHost")
+            [[ -f "${BUILD_DIR}/bin/dcp_plugin_host" ]] && resolve_bins+=("${BUILD_DIR}/bin/dcp_plugin_host")
             ;;
         standalone)
             resolve_bins+=("${BUILD_DIR}/src/standalone/dcp_standalone")

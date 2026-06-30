@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-#include "plugin/PluginMetaStore.h"
+#include "plugin/PluginMeta.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {

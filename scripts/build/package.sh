@@ -164,12 +164,12 @@ package_distributed() {
     echo "  dcp_worker"
 
     # PluginHost（框架内部二进制，仅 Worker posix_spawn 调用）
-    local PLUGIN_HOST="${BIN_DIR}/bin/dcp_PluginHost"
+    local PLUGIN_HOST="${BIN_DIR}/bin/dcp_plugin_host"
     if [[ -f "${PLUGIN_HOST}" ]]; then
         cp "${PLUGIN_HOST}" "${STAGE_DIR}/libexec/"
-        echo "  dcp_PluginHost (libexec)"
+        echo "  dcp_plugin_host (libexec)"
     else
-        echo "  注意: dcp_PluginHost 未构建，跳过"
+        echo "  注意: dcp_plugin_host 未构建，跳过"
     fi
 
     # --- 插件 ---
@@ -275,11 +275,11 @@ package_standalone() {
     echo "  dcp_standalone"
 
     # PluginHost（libexec/ 下，供插件独立进程模式使用）
-    local PLUGIN_HOST="${BIN_DIR}/bin/dcp_PluginHost"
+    local PLUGIN_HOST="${BIN_DIR}/bin/dcp_plugin_host"
     if [[ -f "${PLUGIN_HOST}" ]]; then
         mkdir -p "${STAGE_DIR}/libexec"
         cp "${PLUGIN_HOST}" "${STAGE_DIR}/libexec/"
-        echo "  dcp_PluginHost (libexec)"
+        echo "  dcp_plugin_host (libexec)"
     fi
 
     # --- Generic Plugin 库 ---

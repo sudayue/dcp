@@ -28,23 +28,23 @@ fi
 echo "=== DCP Host Environment Setup (mode=${MODE}) ==="
 
 # ------------------------------------------------------------------
-# 1. libexec/dcp_PluginHost
+# 1. libexec/dcp_plugin_host
 # ------------------------------------------------------------------
-PLUGIN_HOST_SRC="${BUILD_DIR}/bin/dcp_PluginHost"
-PLUGIN_HOST_LINK="${ROOT_DIR}/libexec/dcp_PluginHost"
+PLUGIN_HOST_SRC="${BUILD_DIR}/bin/dcp_plugin_host"
+PLUGIN_HOST_LINK="${ROOT_DIR}/libexec/dcp_plugin_host"
 
 mkdir -p "${ROOT_DIR}/libexec"
 if [[ -f "${PLUGIN_HOST_SRC}" ]]; then
     if [[ -L "${PLUGIN_HOST_LINK}" ]]; then
-        echo "  [skip] libexec/dcp_PluginHost already linked"
+        echo "  [skip] libexec/dcp_plugin_host already linked"
     elif [[ -e "${PLUGIN_HOST_LINK}" ]]; then
-        echo "  [skip] libexec/dcp_PluginHost exists (not a symlink)"
+        echo "  [skip] libexec/dcp_plugin_host exists (not a symlink)"
     else
         ln -sf "${PLUGIN_HOST_SRC}" "${PLUGIN_HOST_LINK}"
-        echo "  [ok] libexec/dcp_PluginHost → build/${MODE}/bin/dcp_PluginHost"
+        echo "  [ok] libexec/dcp_plugin_host → build/${MODE}/bin/dcp_plugin_host"
     fi
 else
-    echo "  [warn] dcp_PluginHost not found at ${PLUGIN_HOST_SRC}"
+    echo "  [warn] dcp_plugin_host not found at ${PLUGIN_HOST_SRC}"
 fi
 
 # ------------------------------------------------------------------

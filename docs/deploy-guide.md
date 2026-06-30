@@ -70,7 +70,7 @@ cd /path/to/dcp
 ```
 build/release/
 ├── bin/
-│   └── dcp_PluginHost          # 插件宿主进程
+│   └── dcp_plugin_host          # 插件宿主进程
 ├── src/
 │   ├── master/dcp_master       # Master 进程
 │   ├── worker/dcp_worker       # Worker 进程
@@ -127,7 +127,7 @@ dcp-standalone-1.0.0-release-x86_64/
 │   ├── libyaml-cpp.so.0.8       # YAML 配置解析
 │   └── libz.so.1                # zlib 压缩
 ├── libexec/
-│   └── dcp_PluginHost           # 插件宿主进程（框架内部使用）
+│   └── dcp_plugin_host           # 插件宿主进程（框架内部使用）
 ├── systemd/
 │   ├── dcp-standalone.service   # Standalone systemd unit
 │   └── dcp-plugins.service      # 插件守护 systemd unit
@@ -217,7 +217,7 @@ sudo chmod +x /opt/dcp/libexec/*
 │   ├── libdcp_generic_plugin.so
 │   └── ... (共享库)
 ├── libexec/
-│   └── dcp_PluginHost
+│   └── dcp_plugin_host
 ├── systemd/
 │   ├── dcp-standalone.service
 │   └── dcp-plugins.service
@@ -445,7 +445,7 @@ systemctl is-active dcp-standalone dcp-plugins
 
 # 手动模式
 pgrep -a dcp_standalone
-pgrep -a dcp_PluginHost
+pgrep -a dcp_plugin_host
 ```
 
 ### 9.2 端口检查
@@ -456,7 +456,7 @@ ss -tlnp | grep 8710
 # 预期输出：LISTEN  0  4096  0.0.0.0:8710  ...  dcp_standalone
 
 # 确认插件端口在监听（从 8721 开始递增）
-ss -tlnp | grep dcp_PluginHost
+ss -tlnp | grep dcp_plugin_host
 ```
 
 ### 9.3 API 功能验证

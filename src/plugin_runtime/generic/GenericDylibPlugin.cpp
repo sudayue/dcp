@@ -20,9 +20,9 @@
 #include <fstream>
 #include <unordered_set>
 #include <vector>
-#include "plugin/DylibLoader.h"
+#include "DylibLoader.h"
 #include "plugin/PluginConstants.h"
-#include "plugin/generic_log.h"
+#include "generic_log.h"
 
 namespace fs = std::filesystem;
 

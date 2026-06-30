@@ -12,9 +12,9 @@
 #include <brpc/closure_guard.h>
 
 #include "ModelRegistry.h"
-#include "plugin/PluginMetaStore.h"
+#include "PluginMetaStore.h"
 #include "plugin/PluginConstants.h"
-#include "plugin/PluginMainHelper.h"
+#include "PluginMainHelper.h"
 #include "plugin_runtime.pb.h"
 #include "utils/log.h"
 

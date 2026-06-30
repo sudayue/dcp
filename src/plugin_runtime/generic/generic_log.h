@@ -1,5 +1,5 @@
 /**
- * @file plugin/generic_log.h
+ * @file generic_log.h
  * @brief 轻量日志宏 — 基于 fprintf(stderr) + snprintf，零外部依赖
  *
  * 接口与 utils/log.h 完全兼容（DBGLOG / INFOLOG / WARNLOG / ERRLOG，printf 风格），
@@ -9,8 +9,8 @@
  * 示例：2026-06-25 10:00:00 [INF] [GenericDylibPlugin] Initialize: pluginId=...
  */
 
-#ifndef DCP_COMMON_PLUGIN_GENERIC_LOG_H
-#define DCP_COMMON_PLUGIN_GENERIC_LOG_H
+#ifndef DCP_PLUGIN_RUNTIME_GENERIC_GENERIC_LOG_H
+#define DCP_PLUGIN_RUNTIME_GENERIC_GENERIC_LOG_H
 
 #include <cstdarg>
 #include <cstdio>
@@ -61,4 +61,4 @@ inline void logLine(const char* level, const char* fmt, ...) {
 #define DBGLOG(...) do { ::dcp::generic_log::logLine("DBG", __VA_ARGS__); } while (0)
 #endif
 
-#endif  // DCP_COMMON_PLUGIN_GENERIC_LOG_H
+#endif  // DCP_PLUGIN_RUNTIME_GENERIC_GENERIC_LOG_H

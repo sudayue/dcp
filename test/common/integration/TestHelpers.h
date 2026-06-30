@@ -30,8 +30,8 @@
 #include <vector>
 
 #include "executor/JobExecutor.h"
-#include "plugin/PluginMetaStore.h"
-#include "plugin/PluginRuntime.h"
+#include "plugin/PluginMeta.h"
+#include "PluginRuntime.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {

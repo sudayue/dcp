@@ -121,7 +121,7 @@ constexpr const char* kPluginDir = "./plugins";
 constexpr const char* kPluginZipDir = "./plugin_zips";
 
 /** PluginHost 可执行文件路径（library 模式插件需要） */
-constexpr const char* kPluginHostPath = "./libexec/dcp_PluginHost";
+constexpr const char* kPluginHostPath = "./libexec/dcp_plugin_host";
 
 /** 通用 wrapper .so 路径（ZIP 解压时写入 plugin.yaml 的 library 字段） */
 constexpr const char* kGenericPluginSoPath = "./lib/libdcp_generic_plugin.so";

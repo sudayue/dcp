@@ -20,7 +20,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "plugin/PluginMainHelper.h"
+#include "PluginMainHelper.h"
 
 namespace {
 

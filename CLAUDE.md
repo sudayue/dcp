@@ -61,18 +61,25 @@ Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
 ### 模块库依赖
 
 ```
-dcp_common (静态库，Proto + 模型 + 插件运行时)
-├── dcp_master_core → dcp_master (可执行文件)
-├── dcp_worker_core → dcp_worker (可执行文件)
-├── dcp_standalone_core → dcp_standalone (可执行文件，算法通过 dlopen 加载)
+dcp_common (静态库，Proto + 共享模型/接口；不含插件 .cpp)
+├── dcp_master_core → dcp_master (可执行文件，不依赖插件运行时)
+├── dcp_plugin_runtime (静态库，插件运行时实现：manifest/zip/metastore/mainhelper)
+│   ├── dcp_worker_core → dcp_worker (可执行文件)
+│   ├── dcp_standalone_core → dcp_standalone (可执行文件)
+│   └── dcp_plugin_host (插件宿主可执行文件)
+├── dcp_generic_plugin (通用 wrapper .so，位于 plugin_runtime/generic/)
 └── dcp_bellhop_plugin (独立插件动态库，链接 bellhop_core)
 ```
+
+`src/common/plugin/` 仅保留 SDK 头（`IPlugin`/`PluginManifest`/`PluginConstants`/`PluginMeta`），
+由 `dcp::plugin_sdk`（header-only）安装给外部插件作者；插件运行时 .cpp 统一在 `src/plugin_runtime/`，
+宿主进程在 `src/plugin_host/`。
 
 关键约束：
 - 所有 Proto 文件在 `src/common/proto/` 由 `dcp_common` 统一编译，避免重复符号
 - 算法源码在 `plugins/<name>/bellhop-ly-main/`，不直接链接到 master/worker；通过独立插件进程接入
 - Worker 不依赖 `dcp_master_core`（仅跨模块集成测试可例外）
-- **Master 不直接管理插件**：`dcp_master` 不持有 `PluginRegService`、`PluginMetaStore`、`ModelRegistry`。插件注册（`RegisterModel` RPC）、catalog JSON 匹配（`MatchCatalogId`）、元数据存储（`PluginMetaStore`）均为 Worker 侧职责。`dcp_standalone` 中这些组件属于 `WorkerComponent`（Worker 角色），仅因 Standalone 同进程组合 Master+Worker 而共存于同一二进制
+- **Master 不直接管理插件**：`dcp_master` / `dcp_master_core` 不依赖 `dcp_plugin_runtime`，不持有 `PluginRegService`、`PluginMetaStore`、`ModelRegistry`。插件注册（`RegisterModel` RPC）、catalog JSON 匹配（`MatchCatalogId`）、元数据存储（`PluginMetaStore`）均为 Worker 侧职责。`dcp_standalone` 中这些组件属于 `WorkerComponent`（Worker 角色），仅因 Standalone 同进程组合 Master+Worker 而共存于同一二进制
 
 ### Proto 定义
 
@@ -103,6 +110,7 @@ AGENTS.md 中有完整规范，这里只列关键点：
 
 - C++17，CMake 3.16+，Ninja 构建
 - 命名：类/函数 PascalCase，变量 camelCase，成员 `m_` 前缀，枚举值 `k` 前缀
+- 构建产物命名：可执行文件与动态库一律 snake_case（如 `dcp_master`、`dcp_plugin_host`、`libdcp_generic_plugin.so`），禁止 PascalCase
 - Include 顺序：对应头文件 → 标准库 → 第三方库 → 项目内部
 - 缩进 4 空格，行宽 120，函数大括号换行
 - 函数超过 50 行时，按功能职责拆分为更小的私有方法或辅助函数

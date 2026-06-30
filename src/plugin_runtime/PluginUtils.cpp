@@ -10,7 +10,7 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <openssl/sha.h>
-#include "plugin/BenchmarkCatalog.h"
+#include "BenchmarkCatalog.h"
 #include "plugin/PluginConstants.h"
 #include "plugin/PluginManifest.h"
 #include "utils/log.h"

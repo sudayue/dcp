@@ -6,14 +6,14 @@
  * BuildManifestFromModelJson 在不依赖 plugin.yaml 时从 model_info.json 构建 manifest。
  */
 
-#include "PluginManifest.h"
+#include "plugin/PluginManifest.h"
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <yaml-cpp/yaml.h>
 #include "plugin/PluginConstants.h"
-#include "plugin/PluginUtils.h"
+#include "PluginUtils.h"
 #include "utils/log.h"
 
 namespace fs = std::filesystem;

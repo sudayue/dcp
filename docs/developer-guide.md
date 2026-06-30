@@ -10,8 +10,10 @@
 ## 2. 关键目录
 
 ```
-src/common/plugin/   # 插件框架：PluginServiceBase、PluginMainHelper、PluginRuntimeManager
-src/common/          # 公共 proto、模型、执行器、算法注册表、配置解析
+src/common/plugin/   # 插件 SDK 头（IPlugin/PluginManifest/PluginConstants/PluginMeta）
+src/plugin_runtime/  # 插件运行时实现（manifest 解析、zip 解压、元数据存储、入口辅助）
+src/plugin_host/     # 通用插件宿主进程（dcp_plugin_host）
+src/common/          # 公共 proto、模型、执行器、配置解析
 src/master/          # Master 服务代码
 src/worker/          # Worker 服务代码
 src/standalone/      # 单机模式入口
@@ -205,7 +207,7 @@ dcp_configure_plugin(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/plugins/<name>" MOCK)
   输出由算法写入调用方传入的 `std::string`，无所有权转移。
 - **`cstr`**：`int Func(const char* input, char** output);`
   入参为 C 字符串；`*output` 由算法用 `malloc` 分配，**宿主在 `Execute` 完成后 `free`**。
-  因此算法必须使用与 `dcp_PluginHost` 宿主**同一 malloc 实现**（同一 CRT），
+  因此算法必须使用与 `dcp_plugin_host` 宿主**同一 malloc 实现**（同一 CRT），
   否则跨分配器 `free` 会导致内存损坏。
 
 #### 配置方式

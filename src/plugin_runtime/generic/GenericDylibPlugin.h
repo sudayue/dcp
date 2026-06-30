@@ -20,8 +20,8 @@
  *     否则跨分配器 free 会导致内存损坏。成功(rc==0)与失败(rc!=0)路径均由宿主释放。
  */
 
-#ifndef DCP_COMMON_PLUGIN_GENERIC_DYLIB_PLUGIN_H
-#define DCP_COMMON_PLUGIN_GENERIC_DYLIB_PLUGIN_H
+#ifndef DCP_PLUGIN_RUNTIME_GENERIC_GENERIC_DYLIB_PLUGIN_H
+#define DCP_PLUGIN_RUNTIME_GENERIC_GENERIC_DYLIB_PLUGIN_H
 
 #include <string>
 
@@ -35,7 +35,7 @@ namespace dcp {
  * 零 I/O 构造：接收已构建完整的 PluginManifest，不读任何文件。
  *
  * 运行时路径：
- *   dcp_PluginHost → dlopen(插件 .so) → DCPCreatePlugin → Initialize() → dlopen(算法 .so)
+ *   dcp_plugin_host → dlopen(插件 .so) → DCPCreatePlugin → Initialize() → dlopen(算法 .so)
  *
  * 本类与 DylibLoader 编译在同一 .so 内，符号自包含，无需宿主导出。
  */
@@ -82,4 +82,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_COMMON_PLUGIN_GENERIC_DYLIB_PLUGIN_H
+#endif  // DCP_PLUGIN_RUNTIME_GENERIC_GENERIC_DYLIB_PLUGIN_H
