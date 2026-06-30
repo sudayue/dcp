@@ -6,8 +6,7 @@
 
 ```
 JobExecutor（抽象接口）
-  ├── RpcJobExecutor    → 分布式模式：通过 brpc Channel 向 Worker 下发任务
-  └── LocalJobExecutor  → 单机模式：调用 PluginRuntimeInProcess 进程内执行
+  └── RpcJobExecutor    → 分布式模式：通过 brpc Channel 向 Worker 下发任务
 ```
 
 ## 关键文件
@@ -16,7 +15,6 @@ JobExecutor（抽象接口）
 |------|------|
 | `JobExecutor.h` | 作业执行器抽象接口 |
 | `RpcJobExecutor.h` / `.cpp` | brpc 远程执行器实现 |
-| `LocalJobExecutor.h` / `.cpp` | 本地进程内执行器实现 |
 
 ## 文档
 

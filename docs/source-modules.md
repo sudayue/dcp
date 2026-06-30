@@ -11,7 +11,7 @@
 | `src/common` | `dcp_common` | 共享模型、Proto 生成代码、插件 manifest/进程、执行器、算法注册表、日志宏 |
 | `src/master` | `dcp_master_core` + `dcp_master` | HTTP 北向 API、`JobRuntime` 作业状态、`WorkerRegistry` Worker 管理、向 Worker 下发 `ExecuteJob` |
 | `src/worker` | `dcp_worker_core` + `dcp_worker` | 加载插件、`PluginRuntimeManager`、对 Master 注册、实现 `WorkerService` |
-| `src/standalone` | `dcp_standalone` | 单机模式入口，复用 `MasterServiceImpl` + `LocalJobExecutor` |
+| `src/standalone` | `dcp_standalone` | 单机模式入口，复用 `MasterServiceImpl` + `WorkerComponent` |
 
 依赖关系：`master` / `worker` 均链接 `common`；Worker 不直接链接算法实现。
 
@@ -36,15 +36,13 @@
 | `DispatchChannelManager` | `master/service/DispatchChannelManager.h` | 管理到 Worker 的 brpc Channel，基于 `workers.list` 命名服务 |
 | `MasterTypes` | `master/service/MasterTypes.h` | Master 共享类型：`RunMode` 枚举（kStandalone / kDistributed） |
 | `Metrics` | `master/Metrics.h` | 核心业务指标（bvar）：作业提交/成功/失败计数、延迟、Worker 数目 |
-| `StandaloneApp` | `standalone/StandaloneApp.h` | Standalone 进程装配：组合 `MasterServiceImpl` + `WorkerComponent` + `PluginRuntimeDylib` |
+| `StandaloneApp` | `standalone/StandaloneApp.h` | Standalone 进程装配：组合 `MasterServiceImpl` + `WorkerComponent` |
 | `ModelRegistry` | `standalone/ModelRegistry.h` | Worker 侧模型路由表：model_id → port 映射，线程安全 |
 | `PluginRegService` | `standalone/PluginRegService.h` | Worker 侧插件注册服务：接收插件容器的 `RegisterModel` RPC |
 | `WorkerComponent` | `standalone/WorkerComponent.h` | 整合模型路由 + 插件注册 + 执行调度的 Worker 组件，同时实现 `JobExecutor` 接口 |
 | `RpcJobExecutor` | `common/executor/RpcJobExecutor.h` | 分布式模式执行器，通过 brpc 调用 Worker |
-| `LocalJobExecutor` | `common/executor/LocalJobExecutor.h` | 单机模式执行器，通过 `PluginRuntime` 执行 |
-| `JobExecutor` | `common/executor/JobExecutor.h` | 作业执行器抽象接口，统一 RPC 与本地执行 |
-| `PluginRuntime` | `common/plugin/PluginRuntime.h` | Worker 与插件运行时交互的抽象接口，定义 LoadPlugin / Execute / UnloadPlugin |
-| `PluginRuntimeDylib` | `common/plugin/runtime/PluginRuntimeDylib.h` | `PluginRuntime` 的 dlopen 实现，进程内加载 .so，无 RPC 开销（Standalone 模式） |
+| `JobExecutor` | `common/executor/JobExecutor.h` | 作业执行器抽象接口，统一执行入口 |
+| `PluginRuntime` | `common/plugin/PluginRuntime.h` | Worker 与插件运行时交互的抽象接口，定义 Execute / HasAlgorithm / ListAlgorithms |
 | `PluginHostService` | `common/plugin/host/PluginHostService.h` | Model B 出进程宿主：桥接 brpc `PluginRuntimeService` RPC 到 `IPlugin` |
 | `GenericDylibPlugin` | `common/plugin/GenericDylibPlugin.h` | Model B 通用 wrapper，通过 `model_info.json` 零代码适配预编译 .so |
 | `IPlugin` | `common/plugin/IPlugin.h` | 插件接口定义 |
@@ -61,8 +59,7 @@
 | `PluginProcessLauncher` | `worker/PluginProcessLauncher.h` | `posix_spawn` 拉起 Model A 插件进程 |
 | `PluginRegService` | `standalone/PluginRegService.h` | 接收 PluginHost 的 RegisterModel / UnregisterModel RPC，含 Handshake 验证 |
 | `ModelRegistry` | `standalone/ModelRegistry.h` | 线程安全路由表：plugin_id → port + function → plugin_id 反向索引 |
-| `WorkerComponent` | `standalone/WorkerComponent.h` | Worker 角色组件：整合 ModelRegistry + PluginRegService + ChannelPool + catalog 匹配；同时实现 `JobExecutor` 接口 |
-| `AlgorithmRegistry` | `common/algorithm/AlgorithmRegistry.h` | Standalone 模式静态算法注册表 |
+| `WorkerComponent` | `standalone/WorkerComponent.h` | Worker 角色组件：整合 ModelRegistry + PluginRegService + ChannelPool；同时实现 `JobExecutor` 接口 |
 | `JobModel` | `common/JobModel.h` | `JobStatus`、`ErrorCode` 等公共模型定义 |
 | `AppConfig` | `common/config/AppConfig.h` | YAML 配置结构体（Master / Worker / Standalone / Logging） |
 | `PluginConstants` | `common/plugin/PluginConstants.h` | 插件协议版本、错误码、安装路径常量 |
@@ -108,7 +105,7 @@ flowchart LR
   WC -->|brpc RPC| PH
 ```
 
-Standalone 模式复用 `MasterServiceImpl`，通过 `shared_ptr` 将 `WorkerComponent`（同时实现 `JobExecutor`）直接注入 `JobDispatcher`，经 `WorkerComponent` → `ModelRegistry` 路由到外部 PluginHost 进程执行，也可回退到 `LocalJobExecutor` → `PluginRuntimeDylib` 进程内 dlopen 执行。
+Standalone 模式复用 `MasterServiceImpl`，通过 `shared_ptr` 将 `WorkerComponent`（同时实现 `JobExecutor`）直接注入 `JobDispatcher`，经 `WorkerComponent` → `ModelRegistry` 路由到外部 PluginHost 进程执行。
 
 ## 相关文档
 

@@ -13,10 +13,6 @@ class FakePluginRuntime final : public PluginRuntime {
 public:
     void StopAll() override {}
 
-    bool HasAlgorithm(const std::string& algorithm) const override {
-        return algorithm == "test-runtime";
-    }
-
     std::vector<std::string> ListAlgorithms() const override {
         return {"test-runtime"};
     }

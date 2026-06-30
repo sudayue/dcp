@@ -37,33 +37,34 @@ protected:
 TEST_F(WorkerRegistryTest, RegisterAndUnregister) {
     WorkerRegistry registry(m_workerListPath);
 
-    std::vector<std::string> algos = {"algo-a", "algo-b"};
-    EXPECT_TRUE(registry.Register("127.0.0.1:9001", algos));
+    EXPECT_TRUE(registry.Register("127.0.0.1:9001"));
     EXPECT_EQ(1u, registry.GetWorkerCount());
-    EXPECT_TRUE(registry.HasAlgorithm("algo-a"));
-    EXPECT_TRUE(registry.HasAlgorithm("algo-b"));
-    EXPECT_FALSE(registry.HasAlgorithm("algo-c"));
+    EXPECT_TRUE(registry.HasWorker("127.0.0.1:9001"));
 
     EXPECT_TRUE(registry.Unregister("127.0.0.1:9001"));
     EXPECT_EQ(0u, registry.GetWorkerCount());
 }
 
-TEST_F(WorkerRegistryTest, RejectUnsafeAlgorithmName) {
+TEST_F(WorkerRegistryTest, UpdateAlgorithmsPopulatesList) {
     WorkerRegistry registry(m_workerListPath);
 
-    // 包含非法字符的算法名应被拒绝
-    std::vector<std::string> badAlgos = {"bad algo", "x/y", "a@b"};
-    EXPECT_FALSE(registry.Register("127.0.0.1:9001", badAlgos));
-    EXPECT_EQ(0u, registry.GetWorkerCount());
+    ASSERT_TRUE(registry.Register("127.0.0.1:9001"));
+    registry.UpdateAlgorithms("127.0.0.1:9001", {"algo-a", "algo-b"});
+
+    // 未上报算法的 Worker 不贡献算法
+    ASSERT_TRUE(registry.Register("127.0.0.1:9002"));
+
+    auto result = registry.ListAlgorithms();
+    EXPECT_EQ(2u, result.size());
 }
 
-TEST_F(WorkerRegistryTest, ListAlgorithms) {
+TEST_F(WorkerRegistryTest, ListAlgorithmsAggregatesAcrossWorkers) {
     WorkerRegistry registry(m_workerListPath);
 
-    std::vector<std::string> algos1 = {"algo-a", "algo-b"};
-    ASSERT_TRUE(registry.Register("127.0.0.1:9001", algos1));
-    std::vector<std::string> algos2 = {"algo-b", "algo-c"};
-    ASSERT_TRUE(registry.Register("127.0.0.1:9002", algos2));
+    ASSERT_TRUE(registry.Register("127.0.0.1:9001"));
+    registry.UpdateAlgorithms("127.0.0.1:9001", {"algo-a", "algo-b"});
+    ASSERT_TRUE(registry.Register("127.0.0.1:9002"));
+    registry.UpdateAlgorithms("127.0.0.1:9002", {"algo-b", "algo-c"});
 
     auto result = registry.ListAlgorithms();
     EXPECT_EQ(3u, result.size());
@@ -80,19 +81,31 @@ TEST_F(WorkerRegistryTest, UnregisterNonexistent) {
 TEST_F(WorkerRegistryTest, DuplicateRegisterIsIdempotent) {
     WorkerRegistry registry(m_workerListPath);
 
-    std::vector<std::string> algos = {"algo-a"};
-    EXPECT_TRUE(registry.Register("127.0.0.1:9001", algos));
-    // 重复注册同一 endpoint
-    EXPECT_TRUE(registry.Register("127.0.0.1:9001", algos));
+    EXPECT_TRUE(registry.Register("127.0.0.1:9001"));
+    // 重复注册同一 endpoint 仍成功，计数不变
+    EXPECT_TRUE(registry.Register("127.0.0.1:9001"));
     EXPECT_EQ(1u, registry.GetWorkerCount());
+}
+
+TEST_F(WorkerRegistryTest, ReRegisterClearsStaleAlgorithms) {
+    // Worker 崩溃重启未干净 Unregister 时，同一 endpoint 重新 Register 应清空旧算法，
+    // 避免在插件重新 RegisterModel 之前 ListAlgorithms 返回陈旧算法。
+    WorkerRegistry registry(m_workerListPath);
+
+    ASSERT_TRUE(registry.Register("127.0.0.1:9001"));
+    registry.UpdateAlgorithms("127.0.0.1:9001", {"algo-a", "algo-b"});
+    ASSERT_EQ(2u, registry.ListAlgorithms().size());
+
+    // 重复 Register 视为该 Worker 状态重置，算法列表清空
+    ASSERT_TRUE(registry.Register("127.0.0.1:9001"));
+    EXPECT_TRUE(registry.ListAlgorithms().empty());
 }
 
 TEST_F(WorkerRegistryTest, EmptyWorkerListPath) {
     // 空路径 = 本地模式，Register / Unregister 不应操作文件
     WorkerRegistry registry("");
 
-    std::vector<std::string> algos = {"algo-a"};
-    EXPECT_TRUE(registry.Register("127.0.0.1:9001", algos));
+    EXPECT_TRUE(registry.Register("127.0.0.1:9001"));
     EXPECT_EQ(1u, registry.GetWorkerCount());
     EXPECT_TRUE(registry.Unregister("127.0.0.1:9001"));
     EXPECT_EQ(0u, registry.GetWorkerCount());

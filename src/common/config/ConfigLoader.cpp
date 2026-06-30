@@ -122,6 +122,12 @@ bool LoadAppConfig(const std::string& path, AppConfig* config) {
         config->logging.dir = SafeGetString(l, "dir", config->logging.dir);
     }
 
+    // ========== 插件配置 ==========
+    if (root["plugin"]) {
+        auto p = root["plugin"];
+        config->plugin.catalogPath = SafeGetString(p, "catalog_path", config->plugin.catalogPath);
+    }
+
     return true;
 }
 

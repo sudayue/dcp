@@ -9,6 +9,7 @@
 #include <memory>
 #include <sstream>
 #include <brpc/server.h>
+#include "config/AppConfig.h"
 #include "plugin/PluginConstants.h"
 #include "plugin/PluginUtils.h"
 #include "service/MasterServiceImpl.h"
@@ -17,8 +18,6 @@
 #include "WorkerComponent.h"
 
 namespace dcp {
-
-// kRestfulMapping 定义在 MasterServiceImpl.cpp 中，通过 MasterServiceImpl.h 共享
 
 StandaloneApp::StandaloneApp(const Options& options) : m_options(options) {}
 
@@ -39,15 +38,14 @@ bool StandaloneApp::InitMasterAndWorker()
     m_masterService = std::make_unique<MasterServiceImpl>();
     m_workerComponent = std::make_shared<WorkerComponent>();
 
-    // 扫描 plugin_zips/ 预注册元数据（PluginHost 注册时更新 id + modelInfoJson）
-    // catalog id 由 PluginHost 启动时本地匹配并通过 RegisterModelRequest.id 上报，
-    // Worker 侧不再需要 BenchmarkCatalog 匹配逻辑。
+    // 扫描 plugin_zips/ 预注册元数据。启动期即用 catalog 匹配出真实 id（若有 catalog），
+    // 避免 -1 中间态；PluginHost 运行时上报的 id 与之一致，PluginMetaStore 无需覆盖。
     std::vector<PluginZipMeta> zipMetas;
-    ScanPluginZipsMetadata(&zipMetas);
+    ScanPluginZipsMetadata(&zipMetas, m_options.catalogPath);
     auto* metaStore = m_workerComponent->GetMetaStore();
     if (metaStore) {
         for (const auto& meta : zipMetas) {
-            metaStore->Register(meta.pluginId, /*id*/ -1, meta.modelInfoJson);
+            metaStore->Register(meta.pluginId, meta.id, meta.modelInfoJson);
         }
         INFOLOG("Standalone: scanned %zu plugin zip(s) for metadata", zipMetas.size());
     }

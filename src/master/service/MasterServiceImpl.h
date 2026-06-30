@@ -27,8 +27,6 @@
 
 namespace dcp {
 
-extern const char* kRestfulMapping;
-
 /**
  * @brief Master 服务初始化配置
  *
@@ -62,7 +60,7 @@ public:
     MasterServiceImpl();
     ~MasterServiceImpl();
 
-    /// 设置作业执行器（本地模式注入 LocalJobExecutor，分布式模式注入 RpcJobExecutor）
+    /// 设置作业执行器（本地模式注入 WorkerComponent，分布式模式注入 RpcJobExecutor）
     ///
     /// 采用 shared_ptr 共享所有权，支持执行器被多个持有方共享（如 standalone 模式下
     /// WorkerComponent 同时由 StandaloneApp 与 JobDispatcher 持有）。
@@ -125,6 +123,11 @@ public:
                           dcp::v1::UnregisterWorkerResponse* response,
                           google::protobuf::Closure* done) override;
 
+    void UpdateWorkerAlgorithms(google::protobuf::RpcController* controller,
+                                const dcp::v1::UpdateWorkerAlgorithmsRequest* request,
+                                dcp::v1::UpdateWorkerAlgorithmsResponse* response,
+                                google::protobuf::Closure* done) override;
+
     void ListAlgorithms(google::protobuf::RpcController* controller,
                         const dcp::v1::ListAlgorithmsRequest* request,
                         dcp::v1::ListAlgorithmsResponse* response,
@@ -150,6 +153,10 @@ public:
     /// 非 RPC 版 Worker 注销
     void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
                           dcp::v1::UnregisterWorkerResponse* response);
+
+    /// 非 RPC 版 Worker 算法上报
+    void UpdateWorkerAlgorithms(const dcp::v1::UpdateWorkerAlgorithmsRequest& request,
+                                dcp::v1::UpdateWorkerAlgorithmsResponse* response);
 
     /// 非 RPC 版提交作业（测试用，通过 id/plugin_id 路由）
     void SubmitJob(int id, const std::string& pluginId,

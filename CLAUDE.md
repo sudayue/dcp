@@ -56,7 +56,7 @@ Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
 - **Master**（`dcp_master`）：接收 HTTP 请求，管理作业生命周期，根据算法选择 Worker，维护 `workers.list` 命名服务。核心类：`MasterApp` → `MasterServiceImpl` → `JobRuntime`。**Master 不直接管理插件**，不持有 `PluginRegService`、`PluginMetaStore`、`ModelRegistry`，插件注册/元数据/catalog 匹配均由 Worker 侧负责
 - **Worker**（`dcp_worker`）：扫描插件包目录，拉起插件子进程，通过 Handshake 建立 `algorithm → plugin runtime` 映射，接收 Master 下发的 `ExecuteJob` 并转发给插件执行。核心类：`WorkerApp` → `WorkerServiceImpl` → `PluginRuntimeManager`
 - **Plugin Process**（独立 brpc 进程）：实现 `PluginRuntimeService`（Handshake / Execute / HealthCheck），封装具体算法。启动后通过 `RegisterModel` RPC 向 Worker 侧注册，上报 `model_info.json` 等元数据
-- **Standalone**（`dcp_standalone`）：单机模式，同进程内组合 Master + Worker 角色。Master 侧复用 `MasterServiceImpl`，并通过 `shared_ptr` 直接注入 `WorkerComponent`（其同时实现 `JobExecutor` 接口，路由到插件容器）；Worker 侧通过 `WorkerComponent` 持有 `PluginRegService`（接收插件注册 RPC）、`PluginMetaStore`（存储 `model_info.json` 元数据及 catalog id 映射）、`ModelRegistry`（`pluginId → port` 路由表）。算法可通过 `PluginRuntimeDylib` dlopen 加载，也可由外部插件容器通过 `RegisterModel` RPC 注册
+- **Standalone**（`dcp_standalone`）：单机模式，同进程内组合 Master + Worker 角色。Master 侧复用 `MasterServiceImpl`，并通过 `shared_ptr` 直接注入 `WorkerComponent`（其同时实现 `JobExecutor` 接口，路由到插件容器）；Worker 侧通过 `WorkerComponent` 持有 `PluginRegService`（接收插件注册 RPC）、`PluginMetaStore`（存储 `model_info.json` 元数据及 catalog id 映射）、`ModelRegistry`（`pluginId → port` 路由表）。算法由外部插件容器（PluginHost）通过 `RegisterModel` RPC 注册
 
 ### 模块库依赖
 
@@ -70,7 +70,7 @@ dcp_common (静态库，Proto + 模型 + 插件运行时)
 
 关键约束：
 - 所有 Proto 文件在 `src/common/proto/` 由 `dcp_common` 统一编译，避免重复符号
-- 算法源码在 `plugins/<name>/bellhop-ly-main/`，不直接链接到 master/worker；通过独立插件进程或 `AlgorithmRegistry` 静态注册接入
+- 算法源码在 `plugins/<name>/bellhop-ly-main/`，不直接链接到 master/worker；通过独立插件进程接入
 - Worker 不依赖 `dcp_master_core`（仅跨模块集成测试可例外）
 - **Master 不直接管理插件**：`dcp_master` 不持有 `PluginRegService`、`PluginMetaStore`、`ModelRegistry`。插件注册（`RegisterModel` RPC）、catalog JSON 匹配（`MatchCatalogId`）、元数据存储（`PluginMetaStore`）均为 Worker 侧职责。`dcp_standalone` 中这些组件属于 `WorkerComponent`（Worker 角色），仅因 Standalone 同进程组合 Master+Worker 而共存于同一二进制
 
@@ -116,4 +116,4 @@ AGENTS.md 中有完整规范，这里只列关键点：
 
 1. 在 `plugins/<name>/` 创建插件包：`plugin.yaml` + 算法源码 + `IPlugin` 实现
 2. 在 `plugins/<name>/CMakeLists.txt` 中定义算法库和插件动态库
-3. 算法注册通过 `AlgorithmRegistry::Register()` 静态注册（Standalone 模式）或 `plugin.yaml` 声明算法名（分布式模式）
+3. 算法注册通过插件进程启动后向 Worker 发送 `RegisterModel` RPC 完成；`plugin.yaml` 声明算法名供 manifest 校验

@@ -201,41 +201,6 @@ bool DynamicMatchModel(const BenchmarkModel& model, const nlohmann::json& modelJ
 
 }  // namespace
 
-void ResolveBenchmarkModels(const BenchmarkCatalog& catalog,
-                            const std::vector<PluginZipMeta>& zipMetas,
-                            std::unordered_map<std::string, int>* pluginIdToCatalogId)
-{
-    if (!pluginIdToCatalogId) return;
-
-    int resolvedCount = 0;
-
-    for (const auto& model : catalog.models) {
-        if (model.id < 0 || model.fields.empty()) continue;
-
-        for (const auto& zip : zipMetas) {
-            nlohmann::json zipJson;
-            try {
-                zipJson = nlohmann::json::parse(zip.modelInfoJson);
-            } catch (const std::exception&) {
-                continue;
-            }
-
-            if (DynamicMatchModel(model, zipJson)) {
-                (*pluginIdToCatalogId)[zip.pluginId] = model.id;
-                resolvedCount++;
-                INFOLOG("BenchmarkCatalog: plugin_id=%s → catalog id=%d\n"
-                        "  matched fields: %s",
-                        zip.pluginId.c_str(), model.id,
-                        nlohmann::json(model.fields).dump().c_str());
-                break;
-            }
-        }
-    }
-
-    INFOLOG("BenchmarkCatalog: resolved %d/%zu models from %s",
-            resolvedCount, catalog.models.size(), catalog.sourceFile.c_str());
-}
-
 int MatchSingleModel(const BenchmarkCatalog& catalog, const std::string& modelInfoJson)
 {
     nlohmann::json modelJson;

@@ -35,6 +35,19 @@ constexpr const char* kDefaultWorkerEndpoint = "127.0.0.1:8720";
 constexpr const char* kDefaultLoggingDir = "./logs";
 
 /**
+ * @brief brpc RESTful 路由映射（Master/Standalone 共用）
+ *
+ * 注意：brpc 的 RESTful mapping 不支持声明 HTTP Method，所有映射 URL 对所有 Method 开放；
+ * 读写语义由客户端约定。如需 Method 白名单请在反向代理层配置。
+ */
+constexpr const char* kRestfulMapping =
+    "/api/dcp/v1/jobs/calculate => Calculate, "
+    "/api/dcp/v1/jobs/submit => SubmitJob, "
+    "/api/dcp/v1/jobs/status => QueryJob, "
+    "/api/dcp/v1/algorithms => ListAlgorithms, "
+    "/api/dcp/v1/models => ListModels";
+
+/**
  * @brief Channel（RPC 连接池）相关配置
  */
 struct ChannelConfig {
@@ -80,6 +93,14 @@ struct LoggingConfig {
 };
 
 /**
+ * @brief 插件配置（Standalone 启动扫描时读取，用于 catalog id 匹配）
+ */
+struct PluginConfig {
+    /// catalog JSON 文件名（相对 dcp.yaml 目录），空表示不匹配 catalog
+    std::string catalogPath;
+};
+
+/**
  * @brief 统一应用配置
  *
  * 包含所有进程模式的配置段，加载时按需取用对应字段。
@@ -89,6 +110,7 @@ struct AppConfig {
     WorkerConfig worker;
     StandaloneConfig standalone;
     LoggingConfig logging;
+    PluginConfig plugin;
 
     /**
      * @brief 加载 YAML 配置文件

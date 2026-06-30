@@ -84,6 +84,11 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
     response->set_message("ok");
     INFOLOG("PluginRegService: model registered — plugin_id=%s id=%d port=%d functions=%zu",
             pluginId.c_str(), catalogId, port, functions.size());
+
+    // 通知 WorkerApp 聚合算法列表上报 Master（ListAlgorithms 数据来源）
+    if (m_onAlgorithmsChanged) {
+        m_onAlgorithmsChanged();
+    }
 }
 
 void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/,
@@ -106,6 +111,11 @@ void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/
         }
         response->set_code(0);
         response->set_message("ok");
+
+        // 通知 WorkerApp 聚合算法列表上报 Master
+        if (m_onAlgorithmsChanged) {
+            m_onAlgorithmsChanged();
+        }
     } else {
         response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("plugin_id not found");
@@ -119,7 +129,7 @@ bool PluginRegService::VerifyPlugin(int port, const dcp::worker::v1::RegisterMod
 
     brpc::Channel channel;
     brpc::ChannelOptions options;
-    options.protocol = kPluginProtocol;
+    options.protocol = kBrpcProtocol;
     options.connect_timeout_ms = kPluginConnectTimeoutMs;
     options.timeout_ms = kPluginConnectTimeoutMs;
     options.max_retry = 0;

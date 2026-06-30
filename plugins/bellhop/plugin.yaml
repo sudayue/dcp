@@ -9,7 +9,7 @@ plugin_version: "2.0.0"
 protocol_version: 2
 # 人类可读名称，仅 manifest / 展示用。
 display_name: Bellhop Plugin
-# 动态库相对路径（IPlugin 接口）；PluginRuntimeDylib / PluginHost 通过此路径加载。
+# 动态库相对路径（IPlugin 接口）；PluginHost 进程通过此路径加载。
 library: lib/libdcp_bellhop_plugin.so
 # Worker 调度与 Execute 请求使用的算法名；须与 Handshake 返回列表及插件内校验一致。
 algorithms:

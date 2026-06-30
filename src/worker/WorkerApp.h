@@ -135,6 +135,14 @@ public:
     void Stop();
 
 private:
+    /// 聚合当前已注册插件的算法列表，异步上报 Master（UpdateWorkerAlgorithms）。
+    /// 内部 bthread_start_background 起独立任务执行 RPC，调用方立即返回，
+    /// 不阻塞插件 RegisterModel/UnregisterModel 的 RPC 响应。
+    void ReportAlgorithmsToMaster();
+
+    /// ReportAlgorithmsToMaster 的 bthread 入口（静态，捕获 this 指针）
+    static void* ReportAlgorithmsRoutine(void* arg);
+
     std::atomic<bool> m_started{false};              ///< 启动状态标志
     std::string m_masterAddress;                     ///< Master 地址
     std::string m_workerEndpoint;                    ///< Worker endpoint

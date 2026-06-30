@@ -69,21 +69,6 @@ struct BenchmarkCatalog
 bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalog);
 
 /**
- * @brief 动态字段匹配，将 catalog model 关联到 ZIP 插件
- *
- * 遍历 catalog.models[] 中每个模型的 fields（id 除外），
- * 与 ZIP model_info.json 的同名字段逐一比对，全部一致则匹配成功。
- * 字段名由 catalog JSON 动态决定，不硬编码。
- *
- * @param catalog  解析后的 catalog
- * @param zipMetas ZIP 插件元数据列表（已有 pluginId）
- * @param[out] pluginIdToCatalogId  映射表：pluginId (SHA256) → catalog id (int)
- */
-void ResolveBenchmarkModels(const BenchmarkCatalog& catalog,
-                            const std::vector<struct PluginZipMeta>& zipMetas,
-                            std::unordered_map<std::string, int>* pluginIdToCatalogId);
-
-/**
  * @brief 动态字段匹配，将单个 model_info.json 关联到 catalog 条目
  *
  * 在 PluginHost 侧调用：PluginHost 已有 model_info.json + catalog JSON。

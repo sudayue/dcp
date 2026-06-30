@@ -15,6 +15,7 @@
 #include "WorkerApp.h"
 
 #include <brpc/server.h>
+#include <bthread/bthread.h>
 
 #include "plugin/PluginUtils.h"
 #include "PluginRegService.h"
@@ -77,6 +78,11 @@ bool WorkerApp::Start()
     }
 
     const int maxConcurrency = m_maxConcurrency > 0 ? m_maxConcurrency : 4;
+
+    // 装配算法变更回调：插件 RegisterModel/UnregisterModel 成功后聚合算法上报 Master，
+    // 供分布式 ListAlgorithms 查询（Master 不直接持有插件，需 Worker 推送）
+    m_workerComponent.GetRegService()->SetAlgorithmsChangedCallback(
+        [this]() { this->ReportAlgorithmsToMaster(); });
 
     // 步骤 3：启动 RPC Server，同时暴露 WorkerService（给 Master）
     // 与 ModelRegistryService（给 PluginHost 自注册）
@@ -159,6 +165,45 @@ void WorkerApp::Stop()
 
     m_started = false;
     INFOLOG("WorkerApp stopped successfully");
+}
+
+void* WorkerApp::ReportAlgorithmsRoutine(void* arg)
+{
+    auto* self = static_cast<WorkerApp*>(arg);
+
+    // 聚合 ModelRegistry 中所有已注册插件的 function 列表上报 Master
+    auto algorithms = self->m_workerComponent.ListAlgorithms();
+
+    dcp::v1::UpdateWorkerAlgorithmsRequest req;
+    req.set_endpoint(self->m_workerEndpoint);
+    for (const auto& algo : algorithms) {
+        req.add_algorithms(algo);
+    }
+
+    dcp::v1::UpdateWorkerAlgorithmsResponse resp;
+    self->m_schedulerClient.UpdateWorkerAlgorithms(req, &resp);
+    if (resp.code() != 0) {
+        WARNLOG("Report algorithms to master failed: endpoint=%s, msg=%s",
+                self->m_workerEndpoint.c_str(), resp.message().c_str());
+    } else {
+        INFOLOG("Reported algorithms to master: endpoint=%s, count=%zu",
+                self->m_workerEndpoint.c_str(), algorithms.size());
+    }
+    return nullptr;
+}
+
+void WorkerApp::ReportAlgorithmsToMaster()
+{
+    // 异步上报：插件注册/注销回调在 RPC handler 内同步触发，若此处再阻塞发
+    // 到 Master 的 RPC（超时 3s），会拖住 RegisterModel 响应、串行阻塞插件启动。
+    // 起独立 bthread 执行实际 RPC，调用方立即返回。
+    bthread_t tid;
+    if (bthread_start_background(&tid, nullptr, &WorkerApp::ReportAlgorithmsRoutine, this) != 0) {
+        // 极端情况（bthread 起不来）退化为同步上报，保证算法列表最终一致
+        WARNLOG("Failed to start report-algorithms bthread, fallback to sync: endpoint=%s",
+                m_workerEndpoint.c_str());
+        ReportAlgorithmsRoutine(this);
+    }
 }
 
 }  // namespace dcp

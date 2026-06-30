@@ -2,7 +2,7 @@
  * @file PluginConstants.h
  * @brief 插件子系统共享常量定义
  *
- * 集中管理 Worker、PluginRuntimeManager、PluginRuntimeDylib 与插件进程之间
+ * 集中管理 Worker、PluginHost 与插件进程之间
  * 使用的协议版本号与错误码常量，消除硬编码魔数与三方不一致风险。
  *
  * 错误码分段：
@@ -76,8 +76,8 @@ constexpr int kPluginSdkVersionMinor = 0;
 /** 插件默认执行超时（毫秒） */
 constexpr int64_t kDefaultPluginTimeoutMs = 120000;
 
-/** 插件进程 RPC 协议（brpc 协议名） */
-constexpr const char* kPluginProtocol = "baidu_std";
+/** brpc 默认 RPC 协议名（baidu_std），Master/Worker/Plugin 间通用，非插件专属 */
+constexpr const char* kBrpcProtocol = "baidu_std";
 
 // ===== 插件进程间通信超时（Worker ↔ Plugin） =====
 

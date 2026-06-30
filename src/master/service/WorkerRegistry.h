@@ -2,7 +2,8 @@
  * @file service/WorkerRegistry.h
  * @brief 基于文件的 Worker 注册表实现
  *
- * 通过 workers.list 文件维护 Worker 列表，算法映射在内存中维护。
+ * 通过 workers.list 文件维护 Worker 列表；算法列表由 Worker 在插件
+ * RegisterModel 成功后通过 UpdateAlgorithms 上报，存于内存供 ListAlgorithms 查询。
  */
 
 #ifndef DCP_MASTER_FILE_WORKER_REGISTRY_H
@@ -24,17 +25,17 @@ public:
     explicit WorkerRegistry(const std::string& workerListPath);
     ~WorkerRegistry();
 
-    /// 注册 Worker 到 workers.list 文件和内存索引
-    bool Register(const std::string& endpoint,
-                  const std::vector<std::string>& algorithms);
+    /// 注册 Worker 到 workers.list 文件和内存索引（仅登记 endpoint，算法随后上报）
+    bool Register(const std::string& endpoint);
+
+    /// 更新 Worker 上报的算法列表（插件 RegisterModel/UnregisterModel 后聚合上报）
+    void UpdateAlgorithms(const std::string& endpoint,
+                          const std::vector<std::string>& algorithms);
 
     /// 从 workers.list 文件和内存索引中注销 Worker
     bool Unregister(const std::string& endpoint);
 
-    /// 检查是否有 Worker 支持指定算法
-    bool HasAlgorithm(const std::string& algorithm) const;
-
-    /// 列出所有算法及其支持的 Worker 数量
+    /// 列出所有算法及其支持的 Worker 数量（数据来源于 Worker 上报）
     std::vector<std::pair<std::string, int>> ListAlgorithms() const;
 
     /// 获取已注册 Worker 总数
@@ -51,7 +52,6 @@ public:
     std::vector<std::string> GetRegisteredEndpoints() const;
 
 private:
-    static bool IsSafeAlgorithmName(const std::string& name);
     std::vector<std::string> ReadWorkerEndpoints() const;
     void RewriteWorkerFile(const std::vector<std::string>& endpoints);
 

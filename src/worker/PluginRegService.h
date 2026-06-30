@@ -13,6 +13,7 @@
 #ifndef DCP_WORKER_PLUGIN_REG_SERVICE_H
 #define DCP_WORKER_PLUGIN_REG_SERVICE_H
 
+#include <functional>
 #include <memory>
 
 #include "plugin_registry.pb.h"
@@ -29,6 +30,9 @@ class PluginMetaStore;
  * 实现 dcp.standalone.v1.ModelRegistryService。
  * 收到注册请求后反连插件做 Handshake 验证，通过后分别写入 ModelRegistry（路由）和
  * PluginMetaStore（元数据）。catalog id 直接取自 request->id()，由 PluginHost 侧匹配。
+ *
+ * 插件注册/注销成功后触发 m_onAlgorithmsChanged 回调，由 WorkerApp 聚合
+ * ModelRegistry 中的 function 列表上报 Master（UpdateWorkerAlgorithms）。
  */
 class PluginRegService : public dcp::worker::v1::ModelRegistryService {
 public:
@@ -37,6 +41,16 @@ public:
 
     PluginRegService(const PluginRegService&) = delete;
     PluginRegService& operator=(const PluginRegService&) = delete;
+
+    /**
+     * @brief 设置算法变更回调
+     *
+     * 每次 RegisterModel/UnregisterModel 成功后调用一次，回调内由 WorkerApp
+     * 聚合 ModelRegistry::ListAll() 的 functions 上报 Master。
+     */
+    void SetAlgorithmsChangedCallback(std::function<void()> callback) {
+        m_onAlgorithmsChanged = std::move(callback);
+    }
 
     // ========== ModelRegistryService RPC 实现 ==========
 
@@ -61,6 +75,7 @@ private:
 
     ModelRegistry* m_registry;    // 非拥有
     PluginMetaStore* m_metaStore; // 非拥有，可选
+    std::function<void()> m_onAlgorithmsChanged;  // 算法变更通知（WorkerApp 装配）
 };
 
 }  // namespace dcp

@@ -23,6 +23,7 @@ struct PluginZipMeta
     std::string pluginId;      ///< SHA256(model_info.json)[:12]
     std::string modelInfoJson; ///< model_info.json 原文
     std::string pluginIdName;  ///< 推导的 snake_case 插件名称（DerivePluginId(name)）
+    int id = -1;               ///< catalog JSON 匹配出的 id（无匹配或未提供 catalog 时 -1）
 };
 
 /// 插件提取结果
@@ -138,10 +139,16 @@ std::string ComputeModelId(const std::string& jsonStr);
  * 计算 model_id = SHA256(json)[:12]，推导 pluginId。
  * 不解压文件，仅读取元数据。
  *
+ * 若提供 catalogPath，则启动时一次性解析 catalog JSON 并对每个 ZIP 的 model_info.json
+ * 做 MatchSingleModel 匹配，写入 PluginZipMeta.id；这样预注册即可携带真实 catalog id，
+ * 避免 -1 中间态（PluginHost 运行时上报的 id 与之一致，PluginMetaStore 无需覆盖）。
+ *
  * @param results 成功时写入 PluginZipMeta 列表（不清空，追加）
+ * @param catalogPath catalog JSON 绝对路径，空表示不匹配 catalog（id 留 -1）
  * @return true 扫描完成（即使部分 zip 失败也返回 true，失败的跳过）
  */
-bool ScanPluginZipsMetadata(std::vector<PluginZipMeta>* results);
+bool ScanPluginZipsMetadata(std::vector<PluginZipMeta>* results,
+                            const std::string& catalogPath = "");
 
 }  // namespace dcp
 

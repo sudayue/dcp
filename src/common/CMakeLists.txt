@@ -40,8 +40,6 @@ add_library(dcp_common STATIC
     plugin/PluginMainHelper.cpp
     plugin/PluginUtils.cpp
     plugin/PluginMetaStore.cpp
-    algorithm/AlgorithmRegistry.cpp
-    executor/LocalJobExecutor.cpp
     executor/RpcJobExecutor.cpp
     config/ConfigLoader.cpp
     ${DCP_scheduler_PROTO_SRCS}

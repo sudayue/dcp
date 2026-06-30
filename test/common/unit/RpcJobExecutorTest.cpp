@@ -11,19 +11,13 @@
 namespace dcp {
 namespace {
 
-TEST(RpcJobExecutorTest, HasAlgorithmAlwaysReturnsTrue) {
-    RpcJobExecutor executor([](const std::string&) -> brpc::Channel* { return nullptr; });
-    EXPECT_TRUE(executor.HasAlgorithm("any-algorithm"));
-    EXPECT_TRUE(executor.HasAlgorithm(""));
-}
-
 TEST(RpcJobExecutorTest, ListAlgorithmsReturnsEmpty) {
-    RpcJobExecutor executor([](const std::string&) -> brpc::Channel* { return nullptr; });
+    RpcJobExecutor executor([]() -> brpc::Channel* { return nullptr; });
     EXPECT_TRUE(executor.ListAlgorithms().empty());
 }
 
 TEST(RpcJobExecutorTest, ExecuteWithNullChannelReturnsFalse) {
-    RpcJobExecutor executor([](const std::string&) -> brpc::Channel* { return nullptr; });
+    RpcJobExecutor executor([]() -> brpc::Channel* { return nullptr; });
 
     dcp::plugin::v1::PluginExecuteRequest req;
     req.set_algorithm("test");
@@ -34,12 +28,12 @@ TEST(RpcJobExecutorTest, ExecuteWithNullChannelReturnsFalse) {
 }
 
 TEST(RpcJobExecutorTest, CustomMaxRetriesStored) {
-    RpcJobExecutor executor1([](const std::string&) -> brpc::Channel* { return nullptr; }, 5);
     // Verify construction with custom retries doesn't crash
-    EXPECT_TRUE(executor1.HasAlgorithm("test"));
+    RpcJobExecutor executor1([]() -> brpc::Channel* { return nullptr; }, 5);
+    EXPECT_TRUE(executor1.ListAlgorithms().empty());
 
-    RpcJobExecutor executor2([](const std::string&) -> brpc::Channel* { return nullptr; });
-    EXPECT_TRUE(executor2.HasAlgorithm("test"));
+    RpcJobExecutor executor2([]() -> brpc::Channel* { return nullptr; });
+    EXPECT_TRUE(executor2.ListAlgorithms().empty());
 }
 
 }  // namespace

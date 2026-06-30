@@ -36,7 +36,7 @@ WorkerSchedulerClient::WorkerSchedulerClient() {}
  */
 bool WorkerSchedulerClient::Init(const std::string& masterAddress) {
     brpc::ChannelOptions options;
-    options.protocol = kPluginProtocol;
+    options.protocol = kBrpcProtocol;
     options.timeout_ms = kMasterRpcTimeoutMs;
     options.connect_timeout_ms = kMasterConnectTimeoutMs;
     options.enable_circuit_breaker = true;
@@ -65,6 +65,12 @@ void WorkerSchedulerClient::UnregisterWorker(
     const dcp::v1::UnregisterWorkerRequest& request,
     dcp::v1::UnregisterWorkerResponse* response) {
     CallRpc(&dcp::v1::MasterHttpService_Stub::UnregisterWorker, request, response);
+}
+
+void WorkerSchedulerClient::UpdateWorkerAlgorithms(
+    const dcp::v1::UpdateWorkerAlgorithmsRequest& request,
+    dcp::v1::UpdateWorkerAlgorithmsResponse* response) {
+    CallRpc(&dcp::v1::MasterHttpService_Stub::UpdateWorkerAlgorithms, request, response);
 }
 
 }  // namespace dcp

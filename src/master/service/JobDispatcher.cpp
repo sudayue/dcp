@@ -43,14 +43,12 @@ void JobDispatcher::SetExecutor(std::shared_ptr<JobExecutor> executor) {
 }
 
 void JobDispatcher::DispatchAsync(const std::string& jobId,
-                                   const std::string& algorithm,
                                    const std::string& payloadJson,
                                    int id,
                                    const std::string& pluginId) {
     auto ctx = std::make_unique<DispatchCtx>();
     ctx->jobId = jobId;
     ctx->payloadJson = payloadJson;
-    ctx->algorithm = algorithm;
     ctx->id = id;
     ctx->pluginId = pluginId;
     ctx->self = this;
@@ -78,10 +76,10 @@ void* JobDispatcher::JobRoutine(void* arg) {
     int64_t startTimeMs = butil::gettimeofday_ms();
     auto* self = ctx->self;
 
-    // 构造 PluginExecuteRequest
+    // 构造 PluginExecuteRequest（algorithm 留空，由 PluginHost 取 manifest 首个算法兜底；
+    // 路由以 plugin_id / id 为准，Master 不再做算法级 Worker 选择）
     dcp::plugin::v1::PluginExecuteRequest execRequest;
     execRequest.set_request_id(ctx->jobId);
-    execRequest.set_algorithm(ctx->algorithm);
     execRequest.set_payload_json(ctx->payloadJson);
     execRequest.set_id(ctx->id);
     execRequest.set_plugin_id(ctx->pluginId);
@@ -114,10 +112,10 @@ void* JobDispatcher::JobRoutine(void* arg) {
         self->m_jobRuntime->CompleteJob(ctx->jobId, emptyResult, errorMsg, false);
     }
 
-    // 记录指标
+    // 记录指标（按 plugin_id 维度，原 algorithm 永远为空已废弃）
     int64_t elapsedMs = butil::gettimeofday_ms() - startTimeMs;
     metrics::jobLatency << elapsedMs;
-    metrics::RecordJobCompleted(ctx->algorithm, isBusinessSuccess, elapsedMs);
+    metrics::RecordJobCompleted(ctx->pluginId, isBusinessSuccess, elapsedMs);
     if (isBusinessSuccess) {
         metrics::jobSucceeded << 1;
     } else {

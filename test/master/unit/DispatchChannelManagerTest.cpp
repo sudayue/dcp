@@ -40,14 +40,14 @@ TEST_F(DispatchChannelManagerTest, InitDefaultChannelSuccess) {
     EXPECT_TRUE(mgr.InitDefaultChannel(m_workerListPath, "rr"));
 }
 
-TEST_F(DispatchChannelManagerTest, GetChannelForAlgorithmReturnsDefault) {
+TEST_F(DispatchChannelManagerTest, GetChannelReturnsDefault) {
     DispatchChannelOptions opts;
     DispatchChannelManager mgr(opts);
 
     ASSERT_TRUE(mgr.InitDefaultChannel(m_workerListPath, "rr"));
 
-    // 所有算法统一返回默认 Channel
-    auto* channel = mgr.GetChannelForAlgorithm("any-algorithm");
+    // 所有 Worker 支持全量算法，统一返回默认 Channel
+    auto* channel = mgr.GetChannel();
     EXPECT_NE(nullptr, channel);
 }
 

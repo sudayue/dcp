@@ -3,7 +3,7 @@
  * @brief Bellhop 插件 IPlugin 实现
  *
  * 将 Bellhop 声学计算算法封装为标准 IPlugin 接口，供框架通过
- * PluginRuntimeDylib（dlopen）或 PluginHost（独立进程）加载。
+ * PluginHost 独立进程（dlopen .so）加载，启动后向 Worker 自注册。
  * 序列化逻辑由 bellhop_core 的 export_result 负责，插件仅调用并读取结果。
  */
 

@@ -287,7 +287,7 @@ cmake --build build/debug --target dcp_plugin_<name>  # 单独构建插件
 ## 8. 代码约束
 
 - Worker 不直接链接算法实现
-- 算法执行通过插件进程（分布式）或 AlgorithmRegistry（单机）完成
+- 算法执行通过插件进程（PluginHost）完成，分布式与单机均经 brpc 路由
 - Master 不感知插件内部实现
 - 插件服务继承 `PluginServiceBase`，入口使用 `RunPluginMain`
 - 配置统一使用 YAML（`config/dcp.yaml`），不引入新的 gflags

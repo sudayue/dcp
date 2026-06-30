@@ -349,7 +349,7 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(
 bool DoRegisterToWorker(const RegistrationContext& ctx) {
     brpc::Channel regChannel;
     brpc::ChannelOptions regOpts;
-    regOpts.protocol = dcp::kPluginProtocol;
+    regOpts.protocol = dcp::kBrpcProtocol;
     regOpts.connect_timeout_ms = dcp::kPluginConnectTimeoutMs;
     regOpts.timeout_ms = dcp::kPluginConnectTimeoutMs;
     regOpts.max_retry = 2;

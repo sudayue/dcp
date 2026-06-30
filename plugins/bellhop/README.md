@@ -60,9 +60,7 @@ int main(int argc, char* argv[]) {
 
 ### 4. 双模式支持
 
-- **Model A（独立进程）**：编译为 `dcp_bellhop_plugin`（动态库），由 `PluginHost` 或 Worker 通过 RPC 调用
-- **Model B（dlopen）**：实现 `IPlugin` 接口，通过 `DCPCreatePlugin/DCPDestroyPlugin` 暴露，供 `PluginRuntimeDylib` dlopen 加载
-- **静态注册（向后兼容）**：`BellhopPlugin` 构造时传入 `PluginManifest`，算法名由 `plugin.yaml` 的 `algorithms` 字段决定
+- **Model B（dlopen）**：实现 `IPlugin` 接口，通过 `DCPCreatePlugin/DCPDestroyPlugin` 暴露，由 `PluginHost` 独立进程 dlopen 加载，启动后向 Worker 自注册
 
 ## 构建
 
@@ -84,7 +82,7 @@ plugin_id: bellhop
 plugin_version: "2.0.0"
 protocol_version: 1
 display_name: Bellhop Plugin
-entry: bin/dcp_plugin_bellhop
+library: lib/libdcp_bellhop_plugin.so
 algorithms:
   - bellhop-tl
 default_timeout_ms: 120000

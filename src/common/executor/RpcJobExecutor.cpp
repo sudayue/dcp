@@ -34,10 +34,10 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
         return false;
     }
 
-    brpc::Channel* channel = m_channelProvider(pluginReq->algorithm());
+    brpc::Channel* channel = m_channelProvider();
     if (channel == nullptr) {
         pluginResp->set_code(kPluginErrorTransportError);
-        pluginResp->set_message("no available worker channel for algorithm: " + pluginReq->algorithm());
+        pluginResp->set_message("no available worker channel");
         return false;
     }
 
@@ -64,17 +64,17 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
         // RPC 传输失败，尝试重试
         if (cntl.Failed()) {
             if (attempt < m_maxRetries) {
-                WARNLOG("RpcJobExecutor RPC failed (attempt %d/%d): job=%s, algorithm=%s, error=%s, retrying...",
+                WARNLOG("RpcJobExecutor RPC failed (attempt %d/%d): job=%s, plugin_id=%s, error=%s, retrying...",
                         attempt + 1, m_maxRetries + 1,
-                        pluginReq->request_id().c_str(), pluginReq->algorithm().c_str(), cntl.ErrorText().c_str());
+                        pluginReq->request_id().c_str(), pluginReq->plugin_id().c_str(), cntl.ErrorText().c_str());
                 bthread_usleep(1000 * 1000);  // 1s backoff
                 continue;
             }
             // 重试耗尽
             pluginResp->set_code(kPluginErrorTransportError);
             pluginResp->set_message(cntl.ErrorText());
-            WARNLOG("RpcJobExecutor RPC failed after %d attempts: job=%s, algorithm=%s, error=%s",
-                    m_maxRetries + 1, pluginReq->request_id().c_str(), pluginReq->algorithm().c_str(), cntl.ErrorText().c_str());
+            WARNLOG("RpcJobExecutor RPC failed after %d attempts: job=%s, plugin_id=%s, error=%s",
+                    m_maxRetries + 1, pluginReq->request_id().c_str(), pluginReq->plugin_id().c_str(), cntl.ErrorText().c_str());
             return false;
         }
 
@@ -82,8 +82,8 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
         bool hasResult = rpcResp.has_result();
         if (rpcResp.code() != 0 || !hasResult) {
             // 业务失败或无结果
-            WARNLOG("RpcJobExecutor: worker returned business error: job=%s, algorithm=%s, code=%d, msg=%s",
-                    pluginReq->request_id().c_str(), pluginReq->algorithm().c_str(),
+            WARNLOG("RpcJobExecutor: worker returned business error: job=%s, plugin_id=%s, code=%d, msg=%s",
+                    pluginReq->request_id().c_str(), pluginReq->plugin_id().c_str(),
                     rpcResp.code(), rpcResp.message().c_str());
             pluginResp->set_code(rpcResp.code());
             pluginResp->set_message(rpcResp.message());
@@ -102,13 +102,6 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
     pluginResp->set_code(kPluginErrorTransportError);
     pluginResp->set_message("retry loop exhausted unexpectedly");
     return false;
-}
-
-bool RpcJobExecutor::HasAlgorithm(const std::string& algorithm) const {
-    // 分布式模式下由 Worker 侧负责校验算法可用性
-    // Master 无法预知所有 Worker 支持的算法，因此始终返回 true
-    (void)algorithm;
-    return true;
 }
 
 std::vector<std::string> RpcJobExecutor::ListAlgorithms() const {

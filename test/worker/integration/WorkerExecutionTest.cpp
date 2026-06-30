@@ -10,7 +10,7 @@
  * 使用 protobuf 类型接口（dcp::v1::*）。
  * @note 作业执行使用 Push 模式（WorkerServiceImpl.ExecuteJob）
  *
- * @note 通过 SetExecutor 注入 LocalJobExecutor + BlockingAlgorithm，
+ * @note 通过 SetExecutor 注入 TestPluginRuntime + BlockingAlgorithm，
  *       使 MasterServiceImpl 进入 STANDALONE 模式，消除分布式模式下的 RPC 超时等待。
  */
 
@@ -19,7 +19,6 @@
 #include "runtime/WorkerSchedulerClient.h"
 #include "JobModel.h"
 #include "scheduler.pb.h"
-#include "executor/LocalJobExecutor.h"
 #include "TestHelpers.h"
 #include <filesystem>
 #include <fstream>
@@ -44,22 +43,18 @@ std::string GetTestWorkersListPath() {
 class WorkerExecutionTest : public ::testing::Test {
 protected:
     static void SetUpTestSuite() {
-        AlgorithmRegistry::Instance().Clear();
-        AlgorithmInfo info;
-        info.name = "bellhop-tl";
-        info.version = "1.0.0";
-        info.execute = test::BlockingAlgorithm::Execute;
-        AlgorithmRegistry::Instance().Register("bellhop-tl", info);
+        test::TestPluginRuntime::Clear();
+        test::TestPluginRuntime::Register("bellhop-tl", test::BlockingAlgorithm::Execute);
     }
 
     static void TearDownTestSuite() {
-        AlgorithmRegistry::Instance().Clear();
+        test::TestPluginRuntime::Clear();
     }
 
     void SetUp() override {
-        m_runtime = std::make_unique<test::TestPluginRuntime>();
+        m_runtime = std::make_shared<test::TestPluginRuntime>();
         m_service = std::make_unique<MasterServiceImpl>();
-        m_service->SetExecutor(std::make_shared<LocalJobExecutor>(m_runtime.get()));
+        m_service->SetExecutor(m_runtime);
 
         MasterInitConfig cfg;
         cfg.workersList = GetTestWorkersListPath();
@@ -73,7 +68,7 @@ protected:
         m_runtime.reset();
     }
 
-    std::unique_ptr<test::TestPluginRuntime> m_runtime;
+    std::shared_ptr<test::TestPluginRuntime> m_runtime;
     std::unique_ptr<MasterServiceImpl> m_service;
 };
 

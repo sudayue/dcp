@@ -116,13 +116,6 @@ auto diag = dcp::DylibLoader::PreflightCheck(libPath);
 m_dlHandle = DylibLoader::SafeDlopen(libPath, RTLD_NOW | RTLD_LOCAL);
 ```
 
-**PluginRuntimeDylib（standalone 模式批量加载）**：
-
-```cpp
-// src/common/plugin/runtime/PluginRuntimeDylib.cpp — LoadSinglePlugin()
-void* handle = DylibLoader::SafeDlopen(manifest.libraryPath, RTLD_NOW | RTLD_LOCAL);
-```
-
 将来新增的 `dlopen` 调用方遵循同样模式即可自动获得诊断能力。
 
 ## 独立诊断脚本

@@ -17,7 +17,7 @@
  * - 系统测试启动完整服务，通过 HTTP API 测试，模拟真实用户行为
  *
  * @note 任务执行使用 Push 模式：Master 主动推送任务给 Worker
- * @note 通过 MasterApp::Start(executor) 注入 LocalJobExecutor + BlockingAlgorithm，
+ * @note 通过 MasterApp::Start(executor) 注入 TestPluginRuntime + BlockingAlgorithm，
  *       消除分布式模式下的 RPC 超时等待。
  */
 
@@ -35,7 +35,6 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <nlohmann/json.hpp>
-#include "executor/LocalJobExecutor.h"
 #include "plugin/PluginMainHelper.h"
 #include "TestHelpers.h"
 #include <sstream>
@@ -91,17 +90,10 @@ bool IsValidUuid(const std::string& id) {
     return true;
 }
 
-// 创建 LocalJobExecutor（含 TestPluginRuntime），用于传给 MasterApp::Start()。
-// 返回 {executor, runtime} 对，runtime 生命周期需与 app 一致。
-struct ExecutorBundle {
-    std::shared_ptr<dcp::JobExecutor> executor;
-    std::unique_ptr<dcp::test::TestPluginRuntime> runtime;
-};
-
-ExecutorBundle MakeStandaloneExecutor() {
-    auto runtime = std::make_unique<dcp::test::TestPluginRuntime>();
-    auto executor = std::make_shared<dcp::LocalJobExecutor>(runtime.get());
-    return {std::move(executor), std::move(runtime)};
+// 创建 TestPluginRuntime 作为本地执行器，用于传给 MasterApp::Start()。
+// TestPluginRuntime 同时实现 JobExecutor，直接上转型共享所有权。
+std::shared_ptr<dcp::test::TestPluginRuntime> MakeStandaloneExecutor() {
+    return std::make_shared<dcp::test::TestPluginRuntime>();
 }
 
 // 避免测试 Worker 注册残留写入项目 config/workers.list
@@ -116,16 +108,12 @@ std::string GetE2ETestWorkersListPath() {
 class MasterEndToEndTest : public ::testing::Test {
 protected:
     static void SetUpTestSuite() {
-        dcp::AlgorithmRegistry::Instance().Clear();
-        dcp::AlgorithmInfo info;
-        info.name = "bellhop-tl";
-        info.version = "1.0.0";
-        info.execute = dcp::test::BlockingAlgorithm::Execute;
-        dcp::AlgorithmRegistry::Instance().Register("bellhop-tl", info);
+        dcp::test::TestPluginRuntime::Clear();
+        dcp::test::TestPluginRuntime::Register("bellhop-tl", dcp::test::BlockingAlgorithm::Execute);
     }
 
     static void TearDownTestSuite() {
-        dcp::AlgorithmRegistry::Instance().Clear();
+        dcp::test::TestPluginRuntime::Clear();
     }
 
     void TearDown() override {
@@ -145,8 +133,8 @@ TEST_F(MasterEndToEndTest, Http_SubmitAndQuery_Job) {
     const std::string listenAddress = "127.0.0.1:" + std::to_string(port);
     dcp::MasterAppOptions masterOpts; masterOpts.port = port; masterOpts.masterConfig.workersList = GetE2ETestWorkersListPath();
     dcp::MasterApp app(masterOpts);
-    auto bundle = MakeStandaloneExecutor();
-    ASSERT_TRUE(app.Start(std::move(bundle.executor)));
+    auto executor = MakeStandaloneExecutor();
+    ASSERT_TRUE(app.Start(std::move(executor)));
 
     // HTTP 提交作业
     brpc::Channel httpChannel;
@@ -195,8 +183,8 @@ TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd) {
     const std::string listenAddress = "127.0.0.1:" + std::to_string(port);
     dcp::MasterAppOptions masterOpts; masterOpts.port = port; masterOpts.masterConfig.workersList = GetE2ETestWorkersListPath();
     dcp::MasterApp app(masterOpts);
-    auto bundle = MakeStandaloneExecutor();
-    ASSERT_TRUE(app.Start(std::move(bundle.executor)));
+    auto executor = MakeStandaloneExecutor();
+    ASSERT_TRUE(app.Start(std::move(executor)));
 
     brpc::Channel httpChannel;
     brpc::ChannelOptions httpOptions;
@@ -259,8 +247,8 @@ TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd) {
     const std::string listenAddress = "127.0.0.1:" + std::to_string(port);
     dcp::MasterAppOptions masterOpts; masterOpts.port = port; masterOpts.masterConfig.workersList = GetE2ETestWorkersListPath();
     dcp::MasterApp app(masterOpts);
-    auto bundle = MakeStandaloneExecutor();
-    ASSERT_TRUE(app.Start(std::move(bundle.executor)));
+    auto executor = MakeStandaloneExecutor();
+    ASSERT_TRUE(app.Start(std::move(executor)));
 
     brpc::Channel httpChannel;
     brpc::ChannelOptions httpOptions;

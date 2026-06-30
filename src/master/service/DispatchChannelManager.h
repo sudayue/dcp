@@ -50,11 +50,10 @@ public:
     /**
      * @brief 获取分发 Channel
      *
-     * 当前所有 Worker 均支持全量算法，统一返回默认 Channel。
-     * @param algorithm 算法名（当前未使用，保留参数以兼容 ChannelProvider 回调签名）
+     * 所有 Worker 均支持全量算法，统一返回基于 workers.list 的 rr 负载均衡默认 Channel。
      * @return 默认 dispatch Channel，未初始化时返回 nullptr
      */
-    brpc::Channel* GetChannelForAlgorithm(const std::string& algorithm);
+    brpc::Channel* GetChannel();
 
 private:
     DispatchChannelOptions m_channelOpts;

@@ -355,6 +355,12 @@ int GenericDylibPlugin::InjectRuntimeEnv() {
 }  // namespace dcp
 
 // ===== C ABI 工厂 =====
+//
+// 注意：此处手写 DCPCreatePlugin/DCPDestroyPlugin 而非使用 IPlugin.h 中的
+// DCP_EXPORT_PLUGIN 宏。原因是 GenericDylibPlugin 构造时需要在 Initialize() 中
+// 额外 dlopen 算法 .so 并注入运行环境，宏生成的标准工厂不足以覆盖此逻辑，
+// 因此这里显式 new 返回 GenericDylibPlugin 实例。BellhopPlugin 等无此需求的
+// 插件可直接使用 DCP_EXPORT_PLUGIN 宏。
 
 extern "C" {
 

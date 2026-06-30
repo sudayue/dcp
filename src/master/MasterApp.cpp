@@ -61,7 +61,7 @@ bool MasterApp::Start(std::shared_ptr<JobExecutor> executor) {
         return true;
     }
 
-    // 若调用方传入了 executor（如 StandaloneApp 注入 LocalJobExecutor、测试注入可控执行器），
+    // 若调用方传入了 executor（如 StandaloneApp 注入 WorkerComponent、测试注入可控执行器），
     // 则 SetExecutor 使 Init() 进入 STANDALONE 模式；否则默认 DISTRIBUTED 模式。
     if (executor) {
         m_masterServiceImpl->SetExecutor(std::move(executor));

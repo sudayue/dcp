@@ -42,7 +42,6 @@ public:
 
     bool Execute(const dcp::plugin::v1::PluginExecuteRequest*,
                  dcp::plugin::v1::PluginExecuteResponse*) override { return false; }
-    bool HasAlgorithm(const std::string&) const override { return true; }
     std::vector<std::string> ListAlgorithms() const override { return {}; }
     std::vector<PluginMeta> ListModelMetas() const override { return m_metas; }
 

@@ -13,7 +13,7 @@ Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
 | **Master**（`dcp_master`） | 接收 HTTP 请求，管理作业生命周期，根据算法选择 Worker，维护 `workers.list` 命名服务 |
 | **Worker**（`dcp_worker`） | 扫描插件包目录，拉起插件子进程，通过 Handshake 建立 `algorithm → plugin runtime` 映射，接收 Master 下发的 `ExecuteJob` 并转发给插件执行 |
 | **Plugin Process** | 独立 brpc 进程，实现 `PluginRuntimeService`（Handshake / Execute / HealthCheck），封装具体算法 |
-| **Standalone**（`dcp_standalone`） | 单机模式，复用 `MasterServiceImpl` + `LocalJobExecutor`，算法通过 `PluginRuntimeDylib` dlopen 加载或 `AlgorithmRegistry` 静态注册，无 RPC 开销 |
+| **Standalone**（`dcp_standalone`） | 单机模式，复用 `MasterServiceImpl`，通过 `WorkerComponent` 直接注入执行器，插件经 PluginHost 外部进程 + RegisterModel RPC 自注册 |
 
 ## 2. 插件系统
 
@@ -22,7 +22,7 @@ Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
 | 模型 | 加载方式 | 适用场景 |
 |------|----------|----------|
 | **Model A（独立进程）** | Worker 通过 `posix_spawn` 拉起可执行文件（插件继承 `PluginServiceBase`），brpc 通信 | 生产环境，进程隔离，跨语言插件 |
-| **Model B（.so 动态库）** | **进程内**：`PluginRuntimeDylib` dlopen 加载 `.so`，直接调用 `IPlugin` 接口；**出进程**：`PluginHost` 进程外 dlopen，通过 `PluginHostService` 桥接 brpc RPC | 单机/低延迟场景，或预编译 .so 通过 `GenericDylibPlugin` + `model_info.json` 零代码适配 |
+| **Model B（.so 动态库）** | `PluginHost` 进程外 dlopen 加载 `.so`，通过 `PluginHostService` 桥接 brpc RPC，启动后向 Worker 自注册 | 预编译 .so 通过 `GenericDylibPlugin` + `model_info.json` 零代码适配 |
 
 ### 插件运行时抽象
 
@@ -30,8 +30,7 @@ Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
 
 | 实现 | 位置 | 用途 |
 |------|------|------|
-| `PluginRuntimeDylib` | `common/plugin/runtime/` | Standalone 模式，进程内 dlopen 加载 |
-| `PluginRuntimeManager` | `worker/` | 分布式 Worker 模式，管理 Model A 子进程 + Model B PluginHost |
+| `WorkerComponent` | `worker/` | Worker/Standalone 模式，模型 B 自注册路由 + 执行 |
 
 ### 插件包结构
 
@@ -48,8 +47,7 @@ plugins/<name>/
 |------|------|------|
 | `PluginManifest` | `common/plugin/PluginManifest.h` | 解析 `plugin.yaml`，计算 `calc_function_name` |
 | `PluginMainHelper` | `common/plugin/PluginMainHelper.h` | 插件入口辅助：`RunPluginMain<T>()` 封装 manifest 加载→brpc 注册→动态端口→通知父进程 |
-| `PluginRuntime` | `common/plugin/PluginRuntime.h` | 插件运行时抽象接口，定义 LoadPlugin / Execute / UnloadPlugin |
-| `PluginRuntimeDylib` | `common/plugin/runtime/PluginRuntimeDylib.h` | `PluginRuntime` 的 dlopen 实现，进程内加载 Model B .so（Standalone 模式） |
+| `PluginRuntime` | `common/plugin/PluginRuntime.h` | 插件运行时抽象接口，定义 Execute / HasAlgorithm / ListAlgorithms |
 | `PluginHostService` | `common/plugin/host/PluginHostService.h` | Model B 出进程宿主：桥接 brpc `PluginRuntimeService` RPC 到 `IPlugin` |
 | `GenericDylibPlugin` | `common/plugin/GenericDylibPlugin.h` | Model B 通用 wrapper，通过 `model_info.json` 零代码适配预编译 .so |
 | `IPlugin` | `common/plugin/IPlugin.h` | 插件接口定义（Model B 插件实现此接口） |
@@ -61,8 +59,7 @@ plugins/<name>/
 | `BenchmarkCatalog` | `common/plugin/BenchmarkCatalog.h` | 解析 PROPOGATION.json / REVERBERATION.json 等 catalog 文件，6 字段联合匹配关联到 ZIP 插件 |
 | `PluginRegService` | `standalone/PluginRegService.h` | 接收 PluginHost 的 RegisterModel / UnregisterModel RPC，含 Handshake 验证 |
 | `ModelRegistry` | `standalone/ModelRegistry.h` | 线程安全路由表：plugin_id → port + function → plugin_id 反向索引 |
-| `WorkerComponent` | `standalone/WorkerComponent.h` | Worker 角色组件：整合 ModelRegistry + PluginRegService + ChannelPool + BenchmarkCatalog 匹配 |
-| `AlgorithmRegistry` | `common/algorithm/AlgorithmRegistry.h` | Standalone 模式静态算法注册表 |
+| `WorkerComponent` | `standalone/WorkerComponent.h` | Worker 角色组件：整合 ModelRegistry + PluginRegService + ChannelPool |
 
 ### ZIP 插件包加载
 
@@ -165,7 +162,7 @@ service ModelRegistryService {
 3. `WorkerComponent::Execute(plugin_id, payload)`
 4. `WorkerComponent` 通过 `ModelRegistry` 查找 plugin_id → port
 5. 通过 brpc Channel 调用 `PluginHost:port` 执行算法
-6. 或回退到 `LocalJobExecutor` → `PluginRuntimeDylib` 进程内 dlopen 调用 `IPlugin::Execute()`
+6. 或由 `WorkerComponent` 直接作为执行器在同进程内路由到 PluginHost
 
 ## 5. 模块库依赖
 
@@ -184,7 +181,7 @@ dcp_common (静态库，Proto + 模型 + 插件运行时 + 执行器)
 - Master 不感知插件内部实现
 - 插件协议改动通过 `plugin_runtime.proto` 管理
 - 所有 Proto 文件在 `src/common/proto/` 由 `dcp_common` 统一编译，避免重复符号
-- Standalone 通过 `PluginRuntimeDylib` 在进程内执行算法，无 RPC 开销；同时也可通过 `WorkerComponent` 加载 Model A/B 插件进程
+- Standalone 通过 `WorkerComponent` 在同进程内路由算法执行请求到外部 PluginHost 进程
 
 ## 6. 目录约定
 
@@ -217,7 +214,7 @@ build/debug/plugins/
 - **作业路由**：通过 `plugin_id`（SHA256 12 位 hex）或 catalog `id` 指定目标模型，不再使用 `algorithm` 字段路由
 - **gflags 已全面迁移到 YAML 配置**（`config/dcp.yaml`），当前唯一 CLI 参数：`--config=<path>`
 - **所有 Worker 均支持全量算法**，`workers.list` 为唯一 Worker 命名服务文件
-- 旧 `PluginLoader + DcpPluginApi + .so` 模型已移除，由 `GenericDylibPlugin` + `PluginRuntimeDylib` + `PluginHost` 取代
+- 旧 `PluginLoader + DcpPluginApi + .so` 模型已移除，由 `GenericDylibPlugin` + `PluginHost` 取代
 - 旧的 HTTP 插件管理 API（`POST /api/dcp/v1/plugins/load` 等）已移除，插件注册改为进程自注册方式
 
 ## 相关文档

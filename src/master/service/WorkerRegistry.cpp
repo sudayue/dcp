@@ -2,30 +2,20 @@
  * @file service/WorkerRegistry.cpp
  * @brief 基于文件的 Worker 注册表实现
  *
- * 通过 workers.list 维护 Worker 列表，算法映射在内存中维护。
+ * 通过 workers.list 维护 Worker 列表；算法列表由 Worker 在插件 RegisterModel
+ * 成功后通过 UpdateAlgorithms 上报，存于内存供 ListAlgorithms 查询。
  * 所有 Worker 均支持全量算法，不再为每个算法生成独立的 workers.<algo>.list 文件。
  */
 
 #include "WorkerRegistry.h"
 
 #include <algorithm>
-#include <cctype>
 #include <fstream>
 #include <mutex>
 
 #include "utils/log.h"
 
 namespace dcp {
-
-bool WorkerRegistry::IsSafeAlgorithmName(const std::string& name) {
-    if (name.empty()) return false;
-    for (char c : name) {
-        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_' && c != '.') {
-            return false;
-        }
-    }
-    return true;
-}
 
 WorkerRegistry::WorkerRegistry(const std::string& workerListPath)
     : m_workerListPath(workerListPath) {
@@ -36,36 +26,40 @@ WorkerRegistry::~WorkerRegistry() {
     bthread_mutex_destroy(&m_mutex);
 }
 
-bool WorkerRegistry::Register(const std::string& endpoint,
-                                   const std::vector<std::string>& algorithms) {
+bool WorkerRegistry::Register(const std::string& endpoint) {
     std::lock_guard<bthread_mutex_t> lock(m_mutex);
 
-    for (const auto& algo : algorithms) {
-        if (!IsSafeAlgorithmName(algo)) {
-            ERRLOG("Unsafe algorithm name rejected: %s", algo.c_str());
-            return false;
-        }
-    }
+    // 登记 endpoint 并重置其算法列表为空（语义：Register = 重置该 Worker 状态）。
+    // Worker 崩溃重启未干净 Unregister 时，旧算法列表会被清空，避免 ListAlgorithms
+    // 在插件重新 RegisterModel 之前返回陈旧算法；真实算法随后由 UpdateAlgorithms 上报。
+    m_workerAlgorithms[endpoint] = std::vector<std::string>{};
 
-    m_workerAlgorithms[endpoint] = algorithms;
-
-    // 写入默认 workers.list（读文件 → 去重 → 追加）
+    // 原子写入 workers.list（读全量 → 去重追加 → .tmp + rename），与 Unregister 一致，
+    // 避免追加写中途崩溃导致文件截断/损坏（brpc file:// 命名服务会读取该文件）
     if (!m_workerListPath.empty()) {
         auto endpoints = ReadWorkerEndpoints();
         if (std::find(endpoints.begin(), endpoints.end(), endpoint) == endpoints.end()) {
-            std::ofstream file(m_workerListPath, std::ios::app);
-            if (file.is_open()) {
-                file << endpoint << "\n";
-                INFOLOG("Worker added to list: %s", endpoint.c_str());
-            } else {
-                ERRLOG("WorkerRegistry: failed to open workers.list for append: %s", m_workerListPath.c_str());
-            }
+            endpoints.push_back(endpoint);
+            RewriteWorkerFile(endpoints);
+            INFOLOG("Worker added to list: %s", endpoint.c_str());
         }
     }
 
-    INFOLOG("Worker registered: endpoint=%s, algorithms=%d", endpoint.c_str(),
-            static_cast<int>(algorithms.size()));
+    INFOLOG("Worker registered: endpoint=%s", endpoint.c_str());
     return true;
+}
+
+void WorkerRegistry::UpdateAlgorithms(const std::string& endpoint,
+                                      const std::vector<std::string>& algorithms) {
+    std::lock_guard<bthread_mutex_t> lock(m_mutex);
+    auto it = m_workerAlgorithms.find(endpoint);
+    if (it == m_workerAlgorithms.end()) {
+        WARNLOG("UpdateAlgorithms: endpoint not registered: %s", endpoint.c_str());
+        return;
+    }
+    it->second = algorithms;
+    INFOLOG("Worker algorithms updated: endpoint=%s, count=%d", endpoint.c_str(),
+            static_cast<int>(algorithms.size()));
 }
 
 bool WorkerRegistry::Unregister(const std::string& endpoint) {
@@ -87,16 +81,6 @@ bool WorkerRegistry::Unregister(const std::string& endpoint) {
 
     INFOLOG("Worker unregistered: endpoint=%s", endpoint.c_str());
     return true;
-}
-
-bool WorkerRegistry::HasAlgorithm(const std::string& algorithm) const {
-    std::lock_guard<bthread_mutex_t> lock(m_mutex);
-    for (const auto& pair : m_workerAlgorithms) {
-        for (const auto& algo : pair.second) {
-            if (algo == algorithm) return true;
-        }
-    }
-    return false;
 }
 
 std::vector<std::pair<std::string, int>> WorkerRegistry::ListAlgorithms() const {

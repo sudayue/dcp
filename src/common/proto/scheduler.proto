@@ -68,6 +68,18 @@ message UnregisterWorkerResponse {
     string message = 2;
 }
 
+// Worker 上报其当前支持的算法列表（插件 RegisterModel/UnregisterModel 后聚合）。
+// 分布式下 Master 不直接持有插件，算法列表由 Worker 推送，供 ListAlgorithms 查询。
+message UpdateWorkerAlgorithmsRequest {
+    string endpoint = 1;
+    repeated string algorithms = 2;
+}
+
+message UpdateWorkerAlgorithmsResponse {
+    int32 code = 1;
+    string message = 2;
+}
+
 // ==================== 作业执行 ====================
 
 message ExecuteJobRequest {

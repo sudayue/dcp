@@ -4,7 +4,7 @@
  *
  * 定义作业执行的抽象接口，支持不同的执行模式：
  * - RpcJobExecutor：通过 brpc 调用远程 Worker（分布式模式）
- * - LocalJobExecutor：直接调用本地算法库（单机模式）
+ * - WorkerComponent：单机模式下直接作为执行器注入 Master（同进程，模型 B 自注册）
  *
  * @see MasterServiceImpl
  * @see PluginRuntime
@@ -27,7 +27,7 @@ namespace dcp {
  *
  * 定义作业执行的统一接口，由具体实现决定执行方式：
  * - RpcJobExecutor：通过 brpc 调用远程 Worker（分布式模式）
- * - LocalJobExecutor：直接调用本地算法库（单机模式）
+ * - WorkerComponent：单机模式下直接作为执行器注入 Master（同进程，模型 B 自注册）
  *
  * @note 调用方始终使用 PluginExecuteRequest/PluginExecuteResponse 作为实际类型。
  */
@@ -39,16 +39,9 @@ public:
                          dcp::plugin::v1::PluginExecuteResponse* response) = 0;
 
     /**
-     * @brief 检查是否支持指定算法
-     *
-     * @note LocalJobExecutor 委托给 PluginRuntime；RpcJobExecutor 始终返回 true（由远端判断）。
-     */
-    virtual bool HasAlgorithm(const std::string& algorithm) const = 0;
-
-    /**
      * @brief 列出所有支持的算法
      *
-     * @note LocalJobExecutor 委托给 PluginRuntime；RpcJobExecutor 返回空列表（由其他接口查询）。
+     * @note WorkerComponent 委托给 PluginRuntime；RpcJobExecutor 返回空列表（由其他接口查询）。
      */
     virtual std::vector<std::string> ListAlgorithms() const = 0;
 

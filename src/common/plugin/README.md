@@ -1,9 +1,6 @@
 # plugin — 插件运行时管理
 
-插件子系统负责管理外部算法插件的生命周期：发现、加载、通信、容错与终止。支持两种运行模式：
-
-- **进程内模式**（`PluginRuntimeDylib`）：dlopen 加载 .so，直接调用 `IPlugin` 接口，无 RPC 开销，供 Standalone 单机部署使用
-- **独立进程模式**（`PluginRuntimeManager`，位于 `worker/`）：`posix_spawn` 拉起子进程，通过 brpc 通信，供分布式部署使用
+插件子系统负责管理外部算法插件的生命周期：发现、加载、通信、容错与终止。插件以独立进程（PluginHost）形式运行，通过 RegisterModel RPC 向 Worker 自注册，Worker 侧经 brpc 路由执行请求。
 
 ## 架构总览
 
@@ -13,21 +10,18 @@
                         │                                               │
   plugin.yaml ──▶ PluginManifest ──▶ PluginRuntime（抽象接口）           │
                         │                  │                             │
-                        │    ┌─────────────┼──────────────┐              │
-                        │    ▼             ▼              ▼              │
-                        │  PluginRuntimeDylib          PluginRuntimeManager
-                        │  (进程内 dlopen)             (独立子进程 brpc)    │
-                        │    │                             │              │
-                        │    │ dlopen/dlsym                │ brpc Channel │
-                        │    ▼                             ▼              │
-                        │  ┌──────────────┐    ┌──────────────────┐      │
-                        │  │ IPlugin (.so) │    │ 插件子进程         │      │
-                        │  │              │    │ PluginRuntime    │      │
-                        │  │              │    │ Service impl     │      │
-                        │  └──────────────┘    └──────────────────┘      │
+                        │                  ▼                              │
+                        │          WorkerComponent                       │
+                        │          (RegisterModel RPC + brpc 路由)        │
+                        │                  │                              │
+                        │            brpc Channel                         │
+                        │                  ▼                              │
+                        │  ┌──────────────────────────────┐               │
+                        │  │ PluginHost 进程                │               │
+                        │  │  dlopen .so → IPlugin          │               │
+                        │  │  PluginHostService (brpc)      │               │
+                        │  └──────────────────────────────┘               │
                         │                                               │
-                        │  回退路径（无 .so 时）：                         │
-                        │  PluginRuntimeDylib ──▶ AlgorithmRegistry       │
                         └───────────────────────────────────────────────┘
 ```
 
@@ -37,8 +31,7 @@
 |------|------|
 | `PluginManifest.h/cpp` | 插件清单数据结构 + `plugin.yaml` 解析、校验、目录发现、algorithms 预规范化 |
 | `PluginConstants.h` | 插件子系统共享常量（协议版本 + 错误码） |
-| `PluginRuntime.h` | 插件运行时**抽象接口**（策略模式），定义 LoadPlugin / Execute / UnloadPlugin 等 |
-| `PluginRuntimeDylib.h/cpp` | dlopen 进程内运行时（位于 `common/plugin/runtime/`），加载 .so 调用 `IPlugin`，回退到 `AlgorithmRegistry` |
+| `PluginRuntime.h` | 插件运行时**抽象接口**（策略模式），定义 Execute / HasAlgorithm / ListAlgorithms 等 |
 | `PluginRuntimeManager.h/cpp` | 独立进程运行时（位于 `worker/`），子进程生命周期 + brpc 通信 + 自动重启 |
 | `PluginProcessLauncher.h/cpp` | 进程拉起/终止/存活检测（位于 `worker/`），`posix_spawn` + 管道协议 |
 | `PluginMainHelper.h/cpp` | 插件入口辅助：`RunPluginMain<T>()` 模板 + `AllocateLoopbackPort` 等工具 |
@@ -73,7 +66,6 @@ public:
 | 实现 | 位置 | 场景 | 通信方式 | 进程隔离 |
 |------|------|------|----------|----------|
 | `PluginRuntimeManager` | `worker/` | 分布式/生产部署 | brpc RPC | ✅ 独立子进程 |
-| `PluginRuntimeDylib` | `common/plugin/runtime/` | 单机/开发测试 | dlopen/dlsym → `IPlugin`，回退 `AlgorithmRegistry` | ❌ 同进程 |
 
 调用方（Worker/Standalone）通过 `PluginRuntime*` 指针操作，运行时切换实现。
 
@@ -100,23 +92,6 @@ calc_function_name: SolveDemo   # → manifest.calcFunctionName（Model B 入口
 - `entryPath`：entry 解析后的绝对路径，供 `posix_spawn` 使用
 - `libraryPath`：library 解析后的绝对路径，供 dlopen 使用
 - `algorithms`：加载后自动执行 `NormalizeAlgorithms`（去空、排序、去重）
-
-### PluginRuntimeDylib（进程内运行时）
-
-扫描插件目录中的 `plugin.yaml`，对含 `library` 字段的包 dlopen 其 .so 文件，通过 `DCPCreatePlugin/DCPDestroyPlugin` 管理 `IPlugin` 生命周期。无 dlopen 插件时回退到 `AlgorithmRegistry`（向后兼容静态注册模式）。
-
-```
-PluginRuntimeDylib
-  ├── m_mutex                ← 保护以下容器
-  ├── m_plugins[]            ← LoadedPlugin 列表
-  ├── m_algorithmIndex{}     ← algorithm → LoadedPlugin 映射
-  ├── m_cachedAlgorithmList  ← 算法名缓存
-  │
-  └── LoadedPlugin（每个插件一个）
-        ├── manifest         ← PluginManifest
-        ├── dlHandle         ← dlopen 句柄
-        └── plugin           ← std::unique_ptr<IPlugin, DestroyPluginFunc>
-```
 
 ### PluginRuntimeManager（进程管理器，位于 `worker/`）
 

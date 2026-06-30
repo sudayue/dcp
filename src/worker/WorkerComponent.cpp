@@ -101,11 +101,6 @@ bool WorkerComponent::Execute(const dcp::plugin::v1::PluginExecuteRequest* reque
     return ExecuteByPluginId(pluginId, *request, response);
 }
 
-bool WorkerComponent::HasAlgorithm(const std::string& algorithm) const
-{
-    return m_registry->FindModelByFunction(algorithm).has_value();
-}
-
 std::vector<std::string> WorkerComponent::ListAlgorithms() const
 {
     std::vector<std::string> result;
@@ -202,7 +197,7 @@ std::shared_ptr<WorkerComponent::ChannelEntry> WorkerComponent::GetOrCreateChann
     std::string endpoint = "127.0.0.1:" + std::to_string(port);
 
     brpc::ChannelOptions options;
-    options.protocol = kPluginProtocol;
+    options.protocol = kBrpcProtocol;
     options.connect_timeout_ms = 3000;
     options.timeout_ms = kDefaultPluginTimeoutMs;
     options.max_retry = 0;

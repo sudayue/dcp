@@ -1,13 +1,9 @@
 /**
  * @file PluginManifest.h
- * @brief 插件包 manifest（plugin.yaml）解析与发现
+ * @brief 插件包 manifest（plugin.yaml）解析
  *
- * @section plugin_manifest_discovery 发现与校验
- *
- * DiscoverPluginManifests 扫描插件根目录下子目录，对每个含 plugin.yaml 的包调用
- * LoadPluginManifest；同一 algorithm 不得在多个插件中重复声明（由调用方
- * PluginRuntimeManager::LoadFromDirectory 在去重失败时拒绝加载）。
- * entry / library 解析为绝对路径后供 PluginProcessLauncher / PluginRuntimeDylib 使用。
+ * LoadPluginManifest 加载单个插件包的 plugin.yaml 并校验 library 文件存在；
+ * 同一 algorithm 不得在多个插件中重复声明。library 解析为绝对路径后供 PluginHost dlopen 使用。
  */
 
 #ifndef DCP_COMMON_PLUGIN_PLUGIN_MANIFEST_H
@@ -33,7 +29,7 @@ enum class CalcFuncSignature {
 
 /**
  * 内存中的插件清单，字段与 plugin.yaml 对应。
- * pluginBaseDir / entryPath 不由 YAML 填写，仅由 LoadPluginManifest 在成功解析后填充。
+ * pluginBaseDir / libraryPath 不由 YAML 填写，仅由 LoadPluginManifest 在成功解析后填充。
  */
 struct PluginManifest {
     /** 与 Handshake 返回的 plugin_id 一致，用于运行时校验 */
@@ -44,20 +40,16 @@ struct PluginManifest {
     int protocolVersion = 0;
     /** 展示用名称 */
     std::string displayName;
-    /** 可执行文件相对插件包根的路径（YAML 中 entry） */
-    std::string entry;
-    /** 动态库文件相对插件包根的路径（YAML 中 library），新插件推荐使用 */
+    /** 动态库文件相对插件包根的路径（YAML 中 library），PluginHost 通过 dlopen 加载 */
     std::string library;
     /** 该插件提供的算法名，用于调度与 Execute 路由；全局不可重复 */
     std::vector<std::string> algorithms;
     /** Execute 等 RPC 的默认超时（毫秒） */
     int defaultTimeoutMs = 30000;
-    /** false 时 DiscoverPluginManifests 不加载该包 */
+    /** 是否启用（预留，当前 LoadPluginManifest 不做过滤） */
     bool enabled = true;
     /** 规范化后的插件包根目录绝对路径（plugin.yaml 所在目录） */
     std::string pluginBaseDir;
-    /** entry 解析后的绝对路径，用于 posix_spawn */
-    std::string entryPath;
     /** library 解析后的绝对路径，用于 dlopen */
     std::string libraryPath;
     /** library 字段是否有效（YAML 中存在且文件可访问） */
@@ -79,9 +71,9 @@ struct PluginManifest {
 };
 
 /**
- * 从 pluginBaseDir/plugin.yaml 加载清单并校验 entry 文件存在。
+ * 从 pluginBaseDir/plugin.yaml 加载清单并校验 library 文件存在。
  * @param pluginBaseDir 插件包根目录（plugin.yaml 所在目录）
- * @param manifest 成功时写入解析结果（含 pluginBaseDir、entryPath）
+ * @param manifest 成功时写入解析结果（含 pluginBaseDir、libraryPath）
  * @param error 失败时人类可读原因
  * @return manifest/error 非空指针且文件合法时返回 true
  */
@@ -128,14 +120,6 @@ bool BuildManifestFromModelJson(const nlohmann::json& j,
  * 因此 manifest.algorithms 在加载后即为规范化状态，Handshake 对比时无需重复排序。
  */
 std::vector<std::string> NormalizeAlgorithms(const std::vector<std::string>& algorithms);
-
-/**
- * 在 pluginRootDir 下发现所有插件包并加载其 plugin.yaml。
- * 布局两种：根目录直接放 plugin.yaml；或根下每个子目录一个包且含 plugin.yaml。
- * enabled==false 的包不加入结果；解析失败的包可将错误追加到 errors（若非空）。
- */
-std::vector<PluginManifest> DiscoverPluginManifests(const std::string& pluginRootDir,
-                                                    std::vector<std::string>* errors);
 
 }  // namespace dcp
 

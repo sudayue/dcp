@@ -47,23 +47,27 @@ JobRuntime::JobRuntime() {
 }
 
 JobRuntime::~JobRuntime() {
-    // 通知后台 TTL 淘汰线程退出
+    // 通知后台 TTL 淘汰线程退出，并等待其真正结束
+    // （routine 内 bthread_usleep 最长约 kEvictionIntervalUs，join 保证不访问已析构的 m_jobMap）
     m_ttlRunning.store(false, std::memory_order_release);
+    if (m_ttlStarted) {
+        bthread_join(m_ttlBthread, nullptr);
+    }
 
     bthread_rwlock_destroy(&m_jobRwMutex);
     bthread_mutex_destroy(&m_callbackMutex);
 }
 
-void JobRuntime::CreateJob(const std::string& algorithm,
-                           const std::string& payloadJson,
+void JobRuntime::CreateJob(const std::string& payloadJson,
                            dcp::v1::JobResponse* response) {
     // 懒启动后台 TTL 淘汰线程（仅首次 CreateJob 时启动，原子标志保证幂等）
     bool expected = false;
     if (m_ttlRunning.compare_exchange_strong(expected, true)) {
-        bthread_t tid;
-        if (bthread_start_background(&tid, nullptr, &JobRuntime::TtlEvictionRoutine, this) != 0) {
+        if (bthread_start_background(&m_ttlBthread, nullptr, &JobRuntime::TtlEvictionRoutine, this) != 0) {
             m_ttlRunning.store(false, std::memory_order_release);
             ERRLOG("JobRuntime: failed to start TTL eviction bthread, TTL eviction disabled");
+        } else {
+            m_ttlStarted = true;
         }
     }
 
@@ -79,7 +83,6 @@ void JobRuntime::CreateJob(const std::string& algorithm,
     }
     JobRecord& job = it->second;
     job.jobId = std::move(jobId);
-    job.algorithm = algorithm;
     job.payloadJson = payloadJson;
     job.state = JobState::kRunning;
 
@@ -89,8 +92,7 @@ void JobRuntime::CreateJob(const std::string& algorithm,
     response->set_status(JobStateToString(job.state));
 }
 
-void JobRuntime::CreateJobSync(const std::string& algorithm,
-                                const std::string& payloadJson,
+void JobRuntime::CreateJobSync(const std::string& payloadJson,
                                 std::string* jobId,
                                 JobCompletionCallback callback) {
     std::string newJobId = GenerateUuid();
@@ -99,7 +101,6 @@ void JobRuntime::CreateJobSync(const std::string& algorithm,
         bthread::RWLockWrGuard lock(m_jobRwMutex);
         JobRecord job;
         job.jobId = newJobId;
-        job.algorithm = algorithm;
         job.payloadJson = payloadJson;
         job.state = JobState::kRunning;
         m_jobMap[newJobId] = job;

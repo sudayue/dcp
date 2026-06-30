@@ -43,7 +43,7 @@ bool DispatchChannelManager::InitDefaultChannel(const std::string& workerFile,
     return true;
 }
 
-brpc::Channel* DispatchChannelManager::GetChannelForAlgorithm(const std::string& /*algorithm*/) {
+brpc::Channel* DispatchChannelManager::GetChannel() {
     return m_defaultChannel.get();
 }
 

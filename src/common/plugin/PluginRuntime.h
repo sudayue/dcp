@@ -36,9 +36,6 @@ public:
     virtual bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
                          dcp::plugin::v1::PluginExecuteResponse* response) = 0;
 
-    /// 检查指定算法/功能是否已被注册
-    virtual bool HasAlgorithm(const std::string& algorithm) const = 0;
-
     /// 列出所有已注册的算法/功能名
     virtual std::vector<std::string> ListAlgorithms() const = 0;
 

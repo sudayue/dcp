@@ -11,7 +11,7 @@
  *
  * 使用 protobuf 类型接口（dcp::v1::*）。
  *
- * @note 通过 MasterApp::Start(executor) 注入 LocalJobExecutor + BlockingAlgorithm，
+ * @note 通过 MasterApp::Start(executor) 注入 TestPluginRuntime + BlockingAlgorithm，
  *       消除分布式模式下的 RPC 超时等待。
  */
 
@@ -32,7 +32,6 @@
 #include <brpc/channel.h>
 #include "runtime/WorkerSchedulerClient.h"
 #include "scheduler.pb.h"
-#include "executor/LocalJobExecutor.h"
 #include "TestHelpers.h"
 #include <sstream>
 
@@ -125,16 +124,10 @@ bool InitHttpChannel(brpc::Channel& channel, const std::string& ip, int port) {
     return channel.Init(ip.c_str(), port, &options) == 0;
 }
 
-// 创建 LocalJobExecutor（含 TestPluginRuntime），用于传给 MasterApp::Start()。
-struct ExecutorBundle {
-    std::shared_ptr<JobExecutor> executor;
-    std::unique_ptr<test::TestPluginRuntime> runtime;
-};
-
-ExecutorBundle MakeStandaloneExecutor() {
-    auto runtime = std::make_unique<test::TestPluginRuntime>();
-    auto executor = std::make_shared<LocalJobExecutor>(runtime.get());
-    return {std::move(executor), std::move(runtime)};
+// 创建 TestPluginRuntime 作为本地执行器，用于传给 MasterApp::Start()。
+// TestPluginRuntime 同时实现 JobExecutor，直接上转型共享所有权。
+std::shared_ptr<test::TestPluginRuntime> MakeStandaloneExecutor() {
+    return std::make_shared<test::TestPluginRuntime>();
 }
 
 // ==================== 测试夹具 ====================
@@ -142,16 +135,12 @@ ExecutorBundle MakeStandaloneExecutor() {
 class HighAvailabilityEndToEndTest : public ::testing::Test {
 protected:
     static void SetUpTestSuite() {
-        AlgorithmRegistry::Instance().Clear();
-        AlgorithmInfo info;
-        info.name = "bellhop-tl";
-        info.version = "1.0.0";
-        info.execute = test::BlockingAlgorithm::Execute;
-        AlgorithmRegistry::Instance().Register("bellhop-tl", info);
+        test::TestPluginRuntime::Clear();
+        test::TestPluginRuntime::Register("bellhop-tl", test::BlockingAlgorithm::Execute);
     }
 
     static void TearDownTestSuite() {
-        AlgorithmRegistry::Instance().Clear();
+        test::TestPluginRuntime::Clear();
     }
 
     void SetUp() override {
@@ -178,7 +167,7 @@ TEST_F(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
     std::string masterAddress = "127.0.0.1:" + std::to_string(masterPort);
     MasterAppOptions masterOpts; masterOpts.port = masterPort; masterOpts.masterConfig.workersList = GetE2ETestWorkerListPath(); MasterApp app(masterOpts);
     auto _bundle = MakeStandaloneExecutor();
-    ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
+    ASSERT_TRUE(app.Start(std::move(_bundle)));
 
     fs::path outputDir1 = fs::temp_directory_path() / "dcp_e2e_worker1";
     fs::path outputDir2 = fs::temp_directory_path() / "dcp_e2e_worker2";
@@ -245,7 +234,7 @@ TEST_F(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
     {
         MasterAppOptions masterOpts; masterOpts.port = masterPort; masterOpts.masterConfig.workersList = GetE2ETestWorkerListPath(); MasterApp app(masterOpts);
         auto _bundle2 = MakeStandaloneExecutor();
-        ASSERT_TRUE(app.Start(std::move(_bundle2.executor)));
+        ASSERT_TRUE(app.Start(std::move(_bundle2)));
 
         WorkerSchedulerClient client;
         ASSERT_TRUE(client.Init(masterAddress));
@@ -263,7 +252,7 @@ TEST_F(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
     {
         MasterAppOptions masterOpts; masterOpts.port = masterPort; masterOpts.masterConfig.workersList = GetE2ETestWorkerListPath(); MasterApp app(masterOpts);
         auto _bundle2 = MakeStandaloneExecutor();
-        ASSERT_TRUE(app.Start(std::move(_bundle2.executor)));
+        ASSERT_TRUE(app.Start(std::move(_bundle2)));
 
         WorkerSchedulerClient client;
         ASSERT_TRUE(client.Init(masterAddress));
@@ -291,7 +280,7 @@ TEST_F(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance) {
     std::string masterAddress = "127.0.0.1:" + std::to_string(masterPort);
     MasterAppOptions masterOpts; masterOpts.port = masterPort; masterOpts.masterConfig.workersList = GetE2ETestWorkerListPath(); MasterApp app(masterOpts);
     auto _bundle = MakeStandaloneExecutor();
-    ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
+    ASSERT_TRUE(app.Start(std::move(_bundle)));
 
     fs::path outputDir = fs::temp_directory_path() / "dcp_e2e_jitter";
     fs::create_directories(outputDir);
@@ -324,7 +313,7 @@ TEST_F(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd) {
     std::string masterAddress = "127.0.0.1:" + std::to_string(masterPort);
     MasterAppOptions masterOpts; masterOpts.port = masterPort; masterOpts.masterConfig.workersList = GetE2ETestWorkerListPath(); MasterApp app(masterOpts);
     auto _bundle = MakeStandaloneExecutor();
-    ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
+    ASSERT_TRUE(app.Start(std::move(_bundle)));
 
     fs::path outputDir = fs::temp_directory_path() / "dcp_e2e_health";
     fs::create_directories(outputDir);
@@ -370,7 +359,7 @@ TEST_F(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
     std::string masterAddress = "127.0.0.1:" + std::to_string(masterPort);
     MasterAppOptions masterOpts; masterOpts.port = masterPort; masterOpts.masterConfig.workersList = GetE2ETestWorkerListPath(); MasterApp app(masterOpts);
     auto _bundle = MakeStandaloneExecutor();
-    ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
+    ASSERT_TRUE(app.Start(std::move(_bundle)));
 
     fs::path outputDir1 = fs::temp_directory_path() / "dcp_e2e_multi1";
     fs::path outputDir2 = fs::temp_directory_path() / "dcp_e2e_multi2";
@@ -467,7 +456,7 @@ TEST_F(HighAvailabilityEndToEndTest, SchedulerClient_RealMasterInteraction) {
 
     MasterAppOptions masterOpts; masterOpts.port = masterPort; masterOpts.masterConfig.workersList = GetE2ETestWorkerListPath(); MasterApp app(masterOpts);
     auto _bundle = MakeStandaloneExecutor();
-    ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
+    ASSERT_TRUE(app.Start(std::move(_bundle)));
 
     WorkerSchedulerClient client;
     ASSERT_TRUE(client.Init(masterAddress));
@@ -496,7 +485,7 @@ TEST_F(HighAvailabilityEndToEndTest, CircuitBreaker_IsolationAndRecovery) {
     std::string masterAddress = "127.0.0.1:" + std::to_string(masterPort);
     MasterAppOptions masterOpts; masterOpts.port = masterPort; masterOpts.masterConfig.workersList = GetE2ETestWorkerListPath(); MasterApp app(masterOpts);
     auto _bundle = MakeStandaloneExecutor();
-    ASSERT_TRUE(app.Start(std::move(_bundle.executor)));
+    ASSERT_TRUE(app.Start(std::move(_bundle)));
 
     fs::path outputDir = fs::temp_directory_path() / "dcp_e2e_cb";
     fs::create_directories(outputDir);

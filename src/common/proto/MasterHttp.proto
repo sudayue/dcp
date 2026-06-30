@@ -20,6 +20,9 @@ service MasterHttpService {
     // ========== Worker 管理（南向 RPC）==========
     rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
     rpc UnregisterWorker(UnregisterWorkerRequest) returns (UnregisterWorkerResponse);
+    // Worker 在插件 RegisterModel 成功/注销后聚合算法列表上报 Master，
+    // 供 ListAlgorithms 返回（分布式下 Master 不直接持有插件，需 Worker 上报）。
+    rpc UpdateWorkerAlgorithms(UpdateWorkerAlgorithmsRequest) returns (UpdateWorkerAlgorithmsResponse);
 
     // ========== 算法查询 ==========
     rpc ListAlgorithms(ListAlgorithmsRequest) returns (ListAlgorithmsResponse);

@@ -35,6 +35,21 @@ int main(int argc, char* argv[]) {
     options.loggingLevel = appConfig.logging.level;
     options.loggingDir = appConfig.logging.dir;
 
+    // catalog_path 相对 dcp.yaml 目录解析为绝对路径（与 PluginHost 侧 FindCatalogFile 一致）
+    if (!appConfig.plugin.catalogPath.empty()) {
+        fs::path catalogFsPath(appConfig.plugin.catalogPath);
+        if (!catalogFsPath.is_absolute()) {
+            fs::path configDir = fs::path(configPath).parent_path();
+            catalogFsPath = configDir / catalogFsPath;
+        }
+        if (fs::exists(catalogFsPath)) {
+            options.catalogPath = catalogFsPath.string();
+        } else {
+            WARNLOG("[DCP] catalog not found: %s, scan-time id matching disabled",
+                    catalogFsPath.string().c_str());
+        }
+    }
+
     // 步骤 4：启动应用
     dcp::StandaloneApp app(options);
     if (!app.Start()) {

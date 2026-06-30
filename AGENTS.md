@@ -8,7 +8,7 @@ DCP（Distributed Computing Platform）是基于 brpc 的分布式计算调度�
 - **Master**：接收北向 HTTP 请求，管理作业生命周期，调度 Worker 执行
 - **Worker**：加载插件包，管理插件子进程，执行算法计算
 - **Plugin Process**：独立进程实现 `PluginRuntimeService` brpc 协议，封装具体算法
-- **Standalone**：单机模式，复用 MasterServiceImpl + LocalJobExecutor，无 RPC 开销
+- **Standalone**：单机模式，复用 MasterServiceImpl + WorkerComponent，同进程组合 Master+Worker
 
 ### 技术栈
 
@@ -64,7 +64,7 @@ dcp/
 ## 编码风格规范
 
 ### 测试规范
-- 测试文件命名：`<模块名>Test.cpp`（如 `AlgorithmRegistryTest.cpp`, `ModelValidationTest.cpp`）
+- 测试文件命名：`<模块名>Test.cpp`（如 `ModelValidationTest.cpp`, `RpcJobExecutorTest.cpp`）
 - 测试目标命名：`dcp_<模块>_<名称>_test`（如 `dcp_common_algorithm_registry_test`, `dcp_master_service_test`）
 - 测试目录结构：`test/<模块>/[unit|integration|system]/`
 - 测试用例应具有实际检测意义，验证边界条件、异常场景和核心逻辑
@@ -184,7 +184,7 @@ double GetSoundSpeed(double depth, double range) const;
 - 使用 `std::unique_ptr` / `std::shared_ptr` 管理所有权
 - 使用 `std::atomic` 进行线程安全的状态管理
 - 使用 `std::filesystem` 进行文件系统操作（测试代码中已使用）
-- 使用 `std::function` 封装可调用对象（如 AlgorithmExecuteFunc）
+- 使用 `std::function` 封装可调用对象（如执行回调、事件处理器）
 - 使用 `override` 标记虚函数重写
 - 使用 `= default` / `= delete` 控制特殊成员函数
 - 使用 `enum class` 替代 C 风格枚举
@@ -197,7 +197,7 @@ double GetSoundSpeed(double depth, double range) const;
 - 禁止使用裸指针进行内存管理（函数参数传递除外）
 - 禁止使用 C 风格数组作为数据结构成员
 - 禁止使用 `#define` 定义常量（使用 `inline constexpr` 或 `static constexpr`）
-- 禁止在 `src/` 内直接链接 `src/algorithm`（算法通过独立插件进程或 AlgorithmRegistry 接入）
+- 禁止在 `src/` 内直接链接 `src/algorithm`（算法通过独立插件进程接入）
 - 禁止 Worker 直接依赖 dcp_master_core（仅跨模块集成测试可例外）
 
 ### 引入第三方库的标准
@@ -314,8 +314,7 @@ chore(cmake): 配置CMake支持C++17
 
 - **common 先构建**：`dcp_common` 为静态库，`master`/`worker`/`standalone` 均依赖它
 - **Proto 统一编译**：所有 `.proto` 文件在 `src/common/proto/` 下由 `dcp_common` 统一编译
-- **算法不直接链接**：`src/algorithm/` 通过 `AlgorithmRegistry` 静态注册或独立插件进程接入，不在 `src/` 内直接链接
-- **算法注册聚合**：`dcp_algorithm_registrations` 聚合库收集所有算法的注册源码，供 Standalone 模式链接
+- **算法不直接链接**：`src/algorithm/` 通过独立插件进程接入，不在 `src/` 内直接链接
 - **新增算法时**：在 `src/algorithm/CMakeLists.txt` 的 `DCP_ALGORITHM_REGISTRATION_SOURCES` 中添加注册源文件
 - **插件包结构**：每个插件包包含 `plugin.yaml` + `bin/` 可执行文件，由 `PluginManifest` 解析
 - **protoc 托管**：protoc 由 Conan 的 `protobuf::protoc` 提供（`$<TARGET_FILE:protobuf::protoc>`），protobuf 3.21.12 ≥ 3.15.0 无需 `--experimental_allow_proto3_optional`

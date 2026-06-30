@@ -55,17 +55,7 @@ namespace dcp {
 //   优势：Worker 主动声明存活，漂移检测更及时
 //   风险：TTL 过长清理慢、过短误杀活跃 Worker；Master 与 Worker 需同步升级
 
-// RESTful URL 映射：将 HTTP URL Path 映射到 Protobuf RPC 方法。
-//
-// 注意：brpc 的 RESTful mapping 不支持声明 HTTP Method（如 GET/POST），所有映射的 URL
-// 对所有 HTTP Method 都是开放的。读写语义（GET 查询、POST 提交）由客户端约定，服务端不做限制。
-// 如需强制 Method 白名单，请在 Nginx 等反向代理层配置。
-const char* kRestfulMapping =
-    "/api/dcp/v1/jobs/calculate => Calculate, "
-    "/api/dcp/v1/jobs/submit => SubmitJob, "
-    "/api/dcp/v1/jobs/status => QueryJob, "
-    "/api/dcp/v1/algorithms => ListAlgorithms, "
-    "/api/dcp/v1/models => ListModels";
+// kRestfulMapping 已移至 common/config/AppConfig.h，供 Master/Standalone 共用。
 
 namespace {
 
@@ -298,10 +288,10 @@ bool MasterServiceImpl::Init(const MasterInitConfig& config)
         return false;
     }
 
-    auto rpcExecutor = std::make_shared<RpcJobExecutor>([this](const std::string& algo) -> brpc::Channel* {
+    auto rpcExecutor = std::make_shared<RpcJobExecutor>([this]() -> brpc::Channel* {
         if (!m_channelManager)
             return nullptr;
-        return m_channelManager->GetChannelForAlgorithm(algo);
+        return m_channelManager->GetChannel();
     });
     m_jobDispatcher->SetExecutor(std::move(rpcExecutor));
     m_runMode = RunMode::kDistributed;
@@ -372,14 +362,14 @@ ErrorCode MasterServiceImpl::DispatchJob(int id, const std::string& pluginId,
     std::string resolvedPluginId = ResolvePluginId(id, pluginId);
 
     dcp::v1::JobResponse submitResp;
-    m_jobRuntime->CreateJob(/*algorithm*/ "", inputPayload, &submitResp);
+    m_jobRuntime->CreateJob(inputPayload, &submitResp);
     if (submitResp.code() != 0) {
         // CreateJob 目前只返回 0（成功），此分支为防御性代码
         return ErrorCode::kInternal;
     }
 
     *jobId = submitResp.job_id();
-    m_jobDispatcher->DispatchAsync(*jobId, /*algorithm*/ "", inputPayload, id, resolvedPluginId);
+    m_jobDispatcher->DispatchAsync(*jobId, inputPayload, id, resolvedPluginId);
 
     INFOLOG("Master dispatch: job=%s id=%d plugin_id=%s resolved=%s payload_len=%zu",
             jobId->c_str(), id, pluginId.c_str(), resolvedPluginId.c_str(), inputPayload.size());
@@ -429,14 +419,10 @@ void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& req
         return;
     }
 
-    std::vector<std::string> algorithms;
-    algorithms.reserve(request.supported_algorithms_size());
-    for (int i = 0; i < request.supported_algorithms_size(); ++i) {
-        algorithms.push_back(request.supported_algorithms(i));
-    }
-
-    if (!m_workerRegistry->Register(request.endpoint(), algorithms)) {
-        WriteResponse(response, ErrorCode::kInvalidArgument, "registration failed (check algorithm names)");
+    // 模型 B：插件在 Worker 启动后自注册，启动时 supported_algorithms 为空；
+    // 算法列表随后由 UpdateWorkerAlgorithms 上报，此处仅登记 endpoint。
+    if (!m_workerRegistry->Register(request.endpoint())) {
+        WriteResponse(response, ErrorCode::kInvalidArgument, "registration failed");
         return;
     }
 
@@ -464,6 +450,28 @@ void MasterServiceImpl::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest&
     response->set_message("ok");
     metrics::workerCount.set_value(static_cast<int64_t>(m_workerRegistry->GetWorkerCount()));
     INFOLOG("Worker unregistered: endpoint=%s", request.endpoint().c_str());
+}
+
+void MasterServiceImpl::UpdateWorkerAlgorithms(const dcp::v1::UpdateWorkerAlgorithmsRequest& request,
+                                               dcp::v1::UpdateWorkerAlgorithmsResponse* response)
+{
+    if (request.endpoint().empty()) {
+        WriteResponse(response, ErrorCode::kInvalidArgument, "endpoint is required");
+        return;
+    }
+
+    std::vector<std::string> algorithms;
+    algorithms.reserve(request.algorithms_size());
+    for (int i = 0; i < request.algorithms_size(); ++i) {
+        algorithms.push_back(request.algorithms(i));
+    }
+
+    m_workerRegistry->UpdateAlgorithms(request.endpoint(), algorithms);
+
+    response->set_code(0);
+    response->set_message("ok");
+    INFOLOG("Worker algorithms updated: endpoint=%s, count=%d",
+            request.endpoint().c_str(), static_cast<int>(algorithms.size()));
 }
 
 // ==================== RPC 接口实现 ====================
@@ -579,12 +587,12 @@ void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, c
     auto syncResult = std::make_shared<SyncResult>();
 
     m_jobRuntime->CreateJobSync(
-        /*algorithm*/ "", req.input_payload(), &jobId,
+        req.input_payload(), &jobId,
         [syncResult](JobState state, const dcp::plugin::v1::AlgorithmResult& result, const std::string& message) {
             syncResult->SetResult(state, result, message);
         });
 
-    m_jobDispatcher->DispatchAsync(jobId, /*algorithm*/ "", req.input_payload(),
+    m_jobDispatcher->DispatchAsync(jobId, req.input_payload(),
                                    req.id(), resolvedPluginId);
 
     metrics::jobSubmitted << 1;
@@ -635,6 +643,16 @@ void MasterServiceImpl::UnregisterWorker(google::protobuf::RpcController* contro
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
     UnregisterWorker(*request, response);
+}
+
+void MasterServiceImpl::UpdateWorkerAlgorithms(google::protobuf::RpcController* controller,
+                                               const dcp::v1::UpdateWorkerAlgorithmsRequest* request,
+                                               dcp::v1::UpdateWorkerAlgorithmsResponse* response,
+                                               google::protobuf::Closure* done)
+{
+    (void)controller;
+    brpc::ClosureGuard doneGuard(done);
+    UpdateWorkerAlgorithms(*request, response);
 }
 
 void MasterServiceImpl::ListAlgorithms(google::protobuf::RpcController* controller,

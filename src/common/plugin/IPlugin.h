@@ -2,9 +2,8 @@
  * @file IPlugin.h
  * @brief 插件统一接口定义
  *
- * 插件只需实现 IPlugin 接口并编译为动态库（.so），框架可根据配置选择：
- * - 进程内模式（PluginRuntimeDylib）：dlopen 直接调用，无隔离，延迟最低
- * - 进程外模式（PluginRuntimeManager + PluginHost）：posix_spawn 拉起通用宿主进程，brpc RPC 通信
+ * 插件只需实现 IPlugin 接口并编译为动态库（.so），由通用宿主进程加载：
+ * - PluginHost 进程：dlopen 加载 .so 构造 IPlugin，包装为 brpc 服务，启动后向 Worker 注册
  *
  * 使用 C ABI 工厂函数（DCPCreatePlugin / DCPDestroyPlugin）跨 .so 边界构造/析构，
  * 避免 C++ 名称修饰和编译器 ABI 差异问题。

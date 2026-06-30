@@ -3,17 +3,16 @@
  * @brief 测试辅助工具集
  *
  * 提供可复用的测试工具：
- * - TestPluginRuntime: 轻量 PluginRuntime，委托 AlgorithmRegistry
+ * - TestPluginRuntime: 轻量 PluginRuntime + JobExecutor 双实现，内置 name→execute 静态映射，
+ *   供 Master/Worker 测试注入为本地执行器（替代真实插件进程）
  * - BlockingAlgorithm:  可信号控制的阻塞执行函数，用于保持 job RUNNING 状态
  * - InstantAlgorithm:   立即返回的执行函数
  * - PollUntil:           模板条件轮询工具，替代盲等 sleep
  *
  * 使用方式（header-only，无需修改 CMake）：
  * @code
- * #include "TestHelpers.h"
- *
- * SetUpTestSuite: AlgorithmRegistry::Clear(); Register("my-algo", {.execute = BlockingAlgorithm::Execute});
- * SetUp:          创建 TestPluginRuntime + LocalJobExecutor + SetExecutor + Init
+ * SetUpTestSuite: TestPluginRuntime::Clear(); TestPluginRuntime::Register("my-algo", BlockingAlgorithm::Execute);
+ * SetUp:          auto runtime = std::make_shared<TestPluginRuntime>(); service->SetExecutor(runtime);
  * TearDown:       BlockingAlgorithm::Signal(); Reset();
  * @endcode
  */
@@ -23,16 +22,34 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
-#include "algorithm/AlgorithmRegistry.h"
+#include "executor/JobExecutor.h"
+#include "plugin/PluginMetaStore.h"
 #include "plugin/PluginRuntime.h"
+#include "plugin_runtime.pb.h"
 
 namespace dcp {
 namespace test {
+
+// ==================== AlgorithmExecuteFunc ====================
+
+/**
+ * @brief 算法执行函数签名
+ *
+ * 与插件进程 PluginRuntimeService::Execute 一致：
+ * @param request 算法执行请求
+ * @param response 算法执行响应
+ * @return 0 成功，非零失败
+ */
+using AlgorithmExecuteFunc = std::function<int(
+    const dcp::plugin::v1::PluginExecuteRequest* request,
+    dcp::plugin::v1::PluginExecuteResponse* response)>;
 
 // ==================== BlockingAlgorithm ====================
 
@@ -50,7 +67,7 @@ namespace test {
 class BlockingAlgorithm {
 public:
     /**
-     * @brief 阻塞执行函数（直接传入 AlgorithmRegistry）
+     * @brief 阻塞执行函数（直接注册到 TestPluginRuntime）
      *
      * 阻塞当前 bthread，直到 Signal() 被调用。
      *
@@ -124,24 +141,37 @@ struct InstantAlgorithm {
 // ==================== TestPluginRuntime ====================
 
 /**
- * @brief 轻量 TestPluginRuntime
+ * @brief 轻量测试执行器
  *
- * 委托 AlgorithmRegistry 进行算法查找和执行。
- * LoadFromDirectory 不扫描文件系统，仅检查 AlgorithmRegistry 是否有注册。
+ * 同时实现 PluginRuntime 与 JobExecutor 接口（镜像 WorkerComponent 的双继承模式），
+ * 内置 name→execute 静态映射，供 Master/Worker 测试注入为本地作业执行器，
+ * 替代真实插件进程，消除 RPC 与外部进程依赖。
  *
- * 复用自 LocalJobExecutorTest.cpp 中的 TestPluginRuntime。
+ * 注册时序：算法在 SetUpTestSuite 中通过静态 Register() 注册（先于执行器实例创建），
+ * Execute 时按算法名查表调用对应函数。
  */
-class TestPluginRuntime : public PluginRuntime {
+class TestPluginRuntime : public PluginRuntime, public JobExecutor {
 public:
-    void StopAll() override {}
+    // ========== 静态注册（SetUpTestSuite 调用）==========
 
-    bool HasAlgorithm(const std::string& algorithm) const override {
-        return AlgorithmRegistry::Instance().HasAlgorithm(algorithm);
+    /**
+     * @brief 注册测试算法
+     *
+     * @param name 算法名
+     * @param execute 执行函数
+     */
+    static void Register(const std::string& name, AlgorithmExecuteFunc execute) {
+        std::lock_guard<std::mutex> lk(RegistryMutex());
+        Registry()[name] = std::move(execute);
     }
 
-    std::vector<std::string> ListAlgorithms() const override {
-        return AlgorithmRegistry::Instance().ListAlgorithms();
+    /// 清空所有已注册算法（仅用于测试隔离）
+    static void Clear() {
+        std::lock_guard<std::mutex> lk(RegistryMutex());
+        Registry().clear();
     }
+
+    // ========== PluginRuntime / JobExecutor 共享接口 ==========
 
     bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
                  dcp::plugin::v1::PluginExecuteResponse* response) override {
@@ -155,20 +185,53 @@ public:
             effectiveAlgo = request->plugin_id();
         }
         if (effectiveAlgo.empty()) {
-            auto algos = AlgorithmRegistry::Instance().ListAlgorithms();
-            if (!algos.empty()) {
-                effectiveAlgo = algos[0];
+            std::lock_guard<std::mutex> lk(RegistryMutex());
+            if (!Registry().empty()) {
+                effectiveAlgo = Registry().begin()->first;
             }
         }
 
-        auto info = AlgorithmRegistry::Instance().GetAlgorithm(effectiveAlgo);
-        if (!info.has_value()) {
-            response->set_code(4004);
-            response->set_message("unknown algorithm: " + effectiveAlgo);
-            return false;
+        AlgorithmExecuteFunc execute;
+        {
+            std::lock_guard<std::mutex> lk(RegistryMutex());
+            auto it = Registry().find(effectiveAlgo);
+            if (it == Registry().end()) {
+                response->set_code(4004);
+                response->set_message("unknown algorithm: " + effectiveAlgo);
+                return false;
+            }
+            execute = it->second;
         }
-        const int rc = info->execute(request, response);
+        const int rc = execute(request, response);
         return rc == 0;
+    }
+
+    std::vector<std::string> ListAlgorithms() const override {
+        std::lock_guard<std::mutex> lk(RegistryMutex());
+        std::vector<std::string> names;
+        names.reserve(Registry().size());
+        for (const auto& kv : Registry()) {
+            names.push_back(kv.first);
+        }
+        return names;
+    }
+
+    void StopAll() override {}
+
+    // ========== JobExecutor 独有接口 ==========
+
+    /// 测试桩不支持 ZIP 插件元数据查询
+    std::vector<PluginMeta> ListModelMetas() const override { return {}; }
+
+private:
+    static std::unordered_map<std::string, AlgorithmExecuteFunc>& Registry() {
+        static std::unordered_map<std::string, AlgorithmExecuteFunc> registry;
+        return registry;
+    }
+
+    static std::mutex& RegistryMutex() {
+        static std::mutex mutex;
+        return mutex;
     }
 };
 

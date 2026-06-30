@@ -1,6 +1,6 @@
 # plugins — 算法插件（根目录）
 
-每个插件在独立子目录中维护源码、`CMakeLists.txt` 与 `plugin.yaml`，通过仓库根 [`CMakeLists.txt`](../CMakeLists.txt) 通过 `add_subdirectory(plugins/<name>)` 接入（须在 `src/` 之后加入，以便依赖 `src/common/algorithm/` 中的 `AlgorithmRegistry` 等）。
+每个插件在独立子目录中维护源码、`CMakeLists.txt` 与 `plugin.yaml`，通过仓库根 [`CMakeLists.txt`](../CMakeLists.txt) 通过 `add_subdirectory(plugins/<name>)` 接入（须在 `src/` 之后加入，以便依赖 `dcp_common` 等）。
 
 ## 约定
 

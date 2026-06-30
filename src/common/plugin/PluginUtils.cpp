@@ -10,6 +10,7 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <openssl/sha.h>
+#include "plugin/BenchmarkCatalog.h"
 #include "plugin/PluginConstants.h"
 #include "plugin/PluginManifest.h"
 #include "utils/log.h"
@@ -362,13 +363,26 @@ std::string ComputeModelId(const std::string& jsonStr)
     return modelId;
 }
 
-bool ScanPluginZipsMetadata(std::vector<PluginZipMeta>* results)
+bool ScanPluginZipsMetadata(std::vector<PluginZipMeta>* results,
+                            const std::string& catalogPath)
 {
     if (!results) return false;
 
     std::error_code ec;
     if (!fs::exists(kPluginZipDir, ec) || !fs::is_directory(kPluginZipDir, ec)) {
         return true;  // 目录不存在，静默成功
+    }
+
+    // 启动时一次性解析 catalog（若提供），后续对每个 ZIP 复用同一 catalog 做匹配
+    BenchmarkCatalog catalog;
+    bool hasCatalog = false;
+    if (!catalogPath.empty()) {
+        if (ParseBenchmarkCatalog(catalogPath, &catalog)) {
+            hasCatalog = true;
+            INFOLOG("PluginUtils: catalog loaded for scan-time id matching: %s", catalogPath.c_str());
+        } else {
+            WARNLOG("PluginUtils: failed to parse catalog %s, id will be -1", catalogPath.c_str());
+        }
     }
 
     for (const auto& entry : fs::directory_iterator(kPluginZipDir, ec)) {
@@ -396,17 +410,28 @@ bool ScanPluginZipsMetadata(std::vector<PluginZipMeta>* results)
         meta.pluginId = ComputeModelId(jsonStr);
 
         // 推导 pluginId
+        std::string normalizedJson;
         try {
             nlohmann::json j = nlohmann::json::parse(jsonStr);
             std::string name = j.value("name", "");
             meta.pluginIdName = name.empty() ? "unknown" : DerivePluginId(name);
+            normalizedJson = j.dump();  // 与 PluginHost 侧归一化保持一致
         } catch (const std::exception& e) {
             WARNLOG("PluginUtils: failed to parse model_info.json from %s: %s", zipPath.c_str(), e.what());
             meta.pluginIdName = "unknown";
         }
 
-        INFOLOG("PluginUtils: scanned zip=%s plugin_id=%s name=%s",
-                meta.zipFile.c_str(), meta.pluginId.c_str(), meta.pluginIdName.c_str());
+        // 启动期 catalog 匹配：消除 -1 中间态，预注册即携带真实 id
+        if (hasCatalog && !normalizedJson.empty()) {
+            meta.id = MatchSingleModel(catalog, normalizedJson);
+            if (meta.id >= 0) {
+                DBGLOG("PluginUtils: catalog matched zip=%s plugin_id=%s -> id=%d",
+                       meta.zipFile.c_str(), meta.pluginId.c_str(), meta.id);
+            }
+        }
+
+        INFOLOG("PluginUtils: scanned zip=%s plugin_id=%s name=%s id=%d",
+                meta.zipFile.c_str(), meta.pluginId.c_str(), meta.pluginIdName.c_str(), meta.id);
         results->push_back(std::move(meta));
     }
 

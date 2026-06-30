@@ -47,12 +47,10 @@ public:
      *
      * 分配 jobId，写入 m_jobMap，立即返回 jobId 给调用方。
      *
-     * @param algorithm 算法名称
      * @param payloadJson 输入数据（JSON 格式）
      * @param[out] response 写入 jobId 和 kRunning 状态
      */
-    void CreateJob(const std::string& algorithm,
-                   const std::string& payloadJson,
+    void CreateJob(const std::string& payloadJson,
                    dcp::v1::JobResponse* response);
 
     /**
@@ -61,13 +59,11 @@ public:
      * 分配 jobId 后注册回调，阻塞直到作业完成或超时。
      * 回调在 CompleteJob 中触发，用于唤醒等待方。
      *
-     * @param algorithm 算法名称
      * @param payloadJson 输入数据（JSON 格式）
      * @param[out] jobId 成功时返回作业 ID
      * @param callback 完成回调（接收状态、结果、消息）
      */
-    void CreateJobSync(const std::string& algorithm,
-                       const std::string& payloadJson,
+    void CreateJobSync(const std::string& payloadJson,
                        std::string* jobId,
                        JobCompletionCallback callback);
 
@@ -129,7 +125,6 @@ public:
 private:
     struct JobRecord {
         std::string jobId;
-        std::string algorithm;
         std::string payloadJson;
         JobState state = JobState::kRunning;
         std::string message;
@@ -158,6 +153,8 @@ private:
 
     // 后台 TTL 淘汰
     std::atomic<bool> m_ttlRunning{false};
+    bool m_ttlStarted{false};       ///< TTL bthread 是否已启动（仅启动成功时置 true）
+    bthread_t m_ttlBthread{};       ///< TTL bthread 句柄，析构时 join
     int64_t m_jobTtlMs = 10 * 60 * 1000;  ///< 已完成作业存活时间（默认 10 分钟）
 };
 

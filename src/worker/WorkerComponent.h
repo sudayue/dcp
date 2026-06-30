@@ -46,7 +46,7 @@ class PluginRegService;
  *
  * 同时实现 JobExecutor 接口：在 standalone 模式下，WorkerComponent 直接作为
  * Master 侧的作业执行器注入 MasterServiceImpl（通过 shared_ptr 共享所有权），
- * 省去额外的适配层。Execute/HasAlgorithm/ListAlgorithms 由 PluginRuntime 与
+ * 省去额外的适配层。Execute/ListAlgorithms 由 PluginRuntime 与
  * JobExecutor 两个接口共享同一实现；ListModelMetas 仅属于 JobExecutor。
  */
 class WorkerComponent : public PluginRuntime, public JobExecutor {
@@ -87,9 +87,6 @@ public:
      */
     bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
                  dcp::plugin::v1::PluginExecuteResponse* response) override;
-
-    /** @brief 检查指定 function 是否已注册 */
-    bool HasAlgorithm(const std::string& algorithm) const override;
 
     /** @brief 列出所有已注册的 function 名 */
     std::vector<std::string> ListAlgorithms() const override;

@@ -6,7 +6,12 @@
 #
 # 与分布式 test_http_e2e.sh 的区别：
 # - 仅需启动一个 dcp_standalone 进程（无需 master + worker + plugin）
-# - 算法通过静态链接在进程内执行，无 RPC 开销
+#
+# 注意：本脚本当前未接线（未注册到 ctest / run_tests.sh），且 standalone 不会
+# 自动拉起 PluginHost，脚本也未启动插件进程，因此 bellhop-tl 算法无法执行、
+# 跑不通。原「静态链接进程内执行」描述随 LocalJobExecutor + AlgorithmRegistry
+# 架构一并移除。如需恢复单机端到端测试，应基于真实 bellhop 插件进程 +
+# RegisterModel RPC 路径重新编写（先拉起插件进程再跑校验）。
 
 set -euo pipefail
 

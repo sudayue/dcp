@@ -59,20 +59,14 @@ bool ParseRequiredFields(const YAML::Node& root, PluginManifest* manifest, std::
     return true;
 }
 
-/// 解析 entry 和 library（至少提供一个）
-bool ParseEntryAndLibrary(const YAML::Node& root, PluginManifest* manifest, std::string* error) {
-    bool hasEntry = root["entry"] && root["entry"].IsScalar();
+/// 解析 library（必填，PluginHost 通过 dlopen 加载）
+bool ParseLibrary(const YAML::Node& root, PluginManifest* manifest, std::string* error) {
     bool hasLibrary = root["library"] && root["library"].IsScalar();
-    if (!hasEntry && !hasLibrary) {
-        *error = "at least one of 'entry' or 'library' is required";
+    if (!hasLibrary) {
+        *error = "required field 'library' is missing";
         return false;
     }
-    if (hasEntry) {
-        manifest->entry = root["entry"].as<std::string>();
-    }
-    if (hasLibrary) {
-        manifest->library = root["library"].as<std::string>();
-    }
+    manifest->library = root["library"].as<std::string>();
     return true;
 }
 
@@ -178,7 +172,7 @@ bool ParseManifest(const fs::path& manifestPath,
     }
 
     if (!ParseRequiredFields(root, manifest, error)) return false;
-    if (!ParseEntryAndLibrary(root, manifest, error)) return false;
+    if (!ParseLibrary(root, manifest, error)) return false;
     if (!ParseProtocolVersion(root, manifest, error)) return false;
     if (!ParseAlgorithms(root, manifest, error)) return false;
     if (!ParseOptionalFields(root, manifest, error)) return false;
@@ -225,16 +219,7 @@ bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manife
         }
     }
 
-    // 校验 entry（若提供）
-    if (!parsed.entry.empty()) {
-        parsed.entryPath = (dir / parsed.entry).string();
-        if (!fs::exists(parsed.entryPath)) {
-            *error = "plugin entry not found: " + parsed.entryPath;
-            return false;
-        }
-    }
-
-    // 校验 library（若提供）
+    // 校验 library（必填，PluginHost 通过 dlopen 加载）
     if (!parsed.library.empty()) {
         parsed.libraryPath = (dir / parsed.library).string();
         INFOLOG("[LoadPluginManifest] library resolution: pluginBaseDir=%s library=%s -> libraryPath=%s",
@@ -266,63 +251,6 @@ bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manife
 
     *manifest = parsed;
     return true;
-}
-
-std::vector<PluginManifest> DiscoverPluginManifests(const std::string& pluginRootDir,
-                                                    std::vector<std::string>* errors) {
-    std::vector<PluginManifest> manifests;
-    const fs::path root(pluginRootDir);
-    if (!fs::exists(root)) {
-        if (errors != nullptr) {
-            errors->push_back("plugin root dir not found: " + pluginRootDir);
-        }
-        return manifests;
-    }
-
-    // 两种布局：pluginRootDir 自身即包根（含 plugin.yaml）；或根下每个子目录一个包。
-    std::vector<fs::path> candidates;
-    if (fs::exists(root / "plugin.yaml")) {
-        // 跳过含 model_info.json 的 ZIP 插件（由 PluginHost 独立进程加载）
-        if (!fs::exists(root / "model_info.json")) {
-            candidates.push_back(root);
-        }
-    } else {
-        std::error_code ec;
-        for (auto it = fs::directory_iterator(root, ec); it != fs::end(it); ++it) {
-            if (ec) {
-                if (errors != nullptr) {
-                    errors->push_back("directory_iterator error: " + ec.message());
-                }
-                break;
-            }
-            const auto& entry = *it;
-            bool isDir = fs::is_directory(entry.path(), ec);
-            if (ec) {
-                ec.clear();  // 重置后继续处理下一个 entry
-                continue;
-            }
-            if (isDir && fs::exists(entry.path() / "plugin.yaml")) {
-                // 跳过含 model_info.json 的 ZIP 插件目录（由 PluginHost 独立进程加载）
-                if (fs::exists(entry.path() / "model_info.json")) {
-                    continue;
-                }
-                candidates.push_back(entry.path());
-            }
-        }
-    }
-
-    for (const auto& candidate : candidates) {
-        PluginManifest manifest;
-        std::string error;
-        if (LoadPluginManifest(candidate.string(), &manifest, &error)) {
-            if (manifest.enabled) {
-                manifests.push_back(manifest);
-            }
-        } else if (errors != nullptr) {
-            errors->push_back(candidate.string() + ": " + error);
-        }
-    }
-    return manifests;
 }
 
 // plugin.yaml 不存在时，从 model_info.json 推导全部 PluginManifest 字段。

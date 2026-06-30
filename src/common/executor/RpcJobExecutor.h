@@ -21,10 +21,10 @@ namespace dcp {
 /**
  * @brief Channel 获取回调类型
  *
- * 根据算法名获取对应的 brpc Channel，由 MasterServiceImpl 提供。
+ * 获取分发用的 brpc Channel（基于 workers.list 的 rr 负载均衡通道），由 MasterServiceImpl 提供。
  * 返回 nullptr 表示无可用 Channel。
  */
-using ChannelProvider = std::function<brpc::Channel*(const std::string& algorithm)>;
+using ChannelProvider = std::function<brpc::Channel*()>;
 
 /**
  * @class RpcJobExecutor
@@ -47,8 +47,6 @@ public:
 
     bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
                  dcp::plugin::v1::PluginExecuteResponse* response) override;
-
-    bool HasAlgorithm(const std::string& algorithm) const override;
 
     std::vector<std::string> ListAlgorithms() const override;
 

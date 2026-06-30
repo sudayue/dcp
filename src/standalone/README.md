@@ -1,7 +1,7 @@
 # standalone — 单机模式
 
 单机模式复用 `MasterServiceImpl` 业务逻辑，将 Master（调度）与 Worker（执行路由）合并为单一进程，
-支持两种插件执行路径：dlopen 本地加载和 PluginHost 外部进程。
+插件通过 PluginHost 外部进程加载并以 RegisterModel RPC 自注册。
 
 ## 架构
 
@@ -13,17 +13,14 @@ StandaloneApp
   │                 ├── PluginMetaStore（模型元数据，供 ListModels 查询）
   │                 ├── PluginRegService（接收 PluginHost 注册的 RPC 端点）
   │                 └── ChannelPool（缓存的 brpc Channel，按端口索引）
-  ├── PluginRuntimeDylib（dlopen 加载插件，本地调试用）
-  ├── PluginWatcher（文件系统热加载监控）
   └── brpc::Server（HTTP + RPC，同端口复用）
 ```
 
-### 两种执行路径
+### 执行路径
 
 | 路径 | 场景 | 通信方式 |
 |------|------|----------|
 | **PluginHost 外部进程** | 生产部署 / ZIP 插件 | brpc RPC（PluginRegService 注册 → WorkerComponent 路由） |
-| **PluginRuntimeDylib** | 本地开发 / 调试 | dlopen 进程内加载（由 PluginRuntimeDylib 管理） |
 
 ### 插件自注册流程
 
@@ -53,7 +50,7 @@ PluginRegService
 | | 分布式 | 单机 |
 |------|--------|------|
 | 进程数 | 3+（Master + Worker + PluginHost） | 1+（Standalone + 外部 PluginHost） |
-| 算法执行 | Master → Worker brpc → PluginHost brpc | Standalone → PluginHost brpc（或 dlopen 本地） |
+| 算法执行 | Master → Worker brpc → PluginHost brpc | Standalone → PluginHost brpc |
 | 部署复杂度 | 高 | 低 |
 | 横向扩展 | 支持（多 Worker） | 不支持 |
 | 插件注册 | Worker 通过 workers.list 命名服务 | PluginHost 通过 RegisterModel RPC 自注册 |
@@ -73,9 +70,8 @@ dcp_standalone --config=/path/to/dcp.yaml
 
 Standalone 启动时自动执行以下操作：
 1. **解压 ZIP 插件**：扫描 `./plugin_zips/*.zip`，调用 `ExtractPluginZipsForStartup` 解压到 `./plugins/`
-2. **加载 dlopen 插件**：通过 `PluginRuntimeDylib::LoadFromDirectory("./plugins/")` 加载本地插件
-3. **扫描 ZIP 元数据**：通过 `ScanPluginZipsMetadata` 将所有 ZIP 的 `model_info.json` 注册到 `PluginMetaStore`
-4. **启动 RPC 服务**：brpc Server 同时提供 HTTP API 和 PluginRegService
+2. **扫描 ZIP 元数据**：通过 `ScanPluginZipsMetadata` 将所有 ZIP 的 `model_info.json` 注册到 `PluginMetaStore`
+3. **启动 RPC 服务**：brpc Server 同时提供 HTTP API 和 PluginRegService
 
 目录布局（运行时工作目录）：
 ```
@@ -93,12 +89,10 @@ Standalone 启动时自动执行以下操作：
 
 ## 新增算法
 
-算法通过以下方式之一接入：
+算法通过以下方式接入：
 
 1. **ZIP 插件包**（推荐）：将 `plugin.yaml` + `model_info.json` + `lib/*.so` 打包为 ZIP，
    放入 `plugin_zips/` 目录，启动时自动解压。PluginHost 进程启动后自动注册。
-2. **dlopen 本地加载**：插件目录放入 `plugins/`，由 `PluginRuntimeDylib` 加载。
-3. **静态注册**：通过 `AlgorithmRegistry::Register()` 在编译时注册（向后兼容）。
 
 ## 文件清单
 
@@ -113,4 +107,4 @@ Standalone 启动时自动执行以下操作：
 ## 依赖
 
 - `dcp_master_core` — 复用 `MasterServiceImpl`、`JobExecutor` 接口
-- `dcp_common` — `PluginRuntimeDylib`、`PluginMetaStore`、`PluginManifest`、`PluginWatcher`、日志等
+- `dcp_common` — `PluginMetaStore`、`PluginManifest`、日志等

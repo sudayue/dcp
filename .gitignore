@@ -13,6 +13,9 @@ outputs/
 *.dll
 *.exe
 
+# CodeGraph 本地索引（codegraph init 生成，100% 本地，不提交）
+/.codegraph/
+
 # IDE and editor files
 .idea/
 .vscode/
