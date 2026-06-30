@@ -2,7 +2,7 @@
 #
 # 沉淀插件运行时实现：manifest 解析、ZIP 解压、元数据存储、进程入口辅助、
 # benchmark catalog。Master 不依赖此库（Master 不直接管理插件）。
-# SDK 头（IPlugin/PluginManifest/PluginConstants）仍由 src/common/plugin 提供。
+# SDK 头（IPlugin/PluginManifest/PluginConstants/PluginMeta）由父目录 src/plugin/ 提供。
 
 add_library(dcp_plugin_runtime STATIC
     BenchmarkCatalog.cpp

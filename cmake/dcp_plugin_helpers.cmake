@@ -206,8 +206,8 @@ function(dcp_configure_plugin)
         )
 
         add_library(dcp_${PLUGIN_ID}_plugin SHARED
-            ${PROJECT_SOURCE_DIR}/src/plugin_runtime/generic/GenericDylibPlugin.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugin_runtime/generic/DylibLoader.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugin/runtime/generic/GenericDylibPlugin.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugin/runtime/generic/DylibLoader.cpp
         )
         target_include_directories(dcp_${PLUGIN_ID}_plugin PRIVATE
             ${PROJECT_SOURCE_DIR}/src/common
@@ -239,8 +239,8 @@ function(dcp_configure_plugin)
         )
 
         add_library(dcp_${PLUGIN_ID}_plugin SHARED
-            ${PROJECT_SOURCE_DIR}/src/plugin_runtime/generic/GenericDylibPlugin.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugin_runtime/generic/DylibLoader.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugin/runtime/generic/GenericDylibPlugin.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugin/runtime/generic/DylibLoader.cpp
         )
         target_include_directories(dcp_${PLUGIN_ID}_plugin PRIVATE
             ${PROJECT_SOURCE_DIR}/src/common

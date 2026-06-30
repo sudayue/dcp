@@ -4,7 +4,7 @@
 set(DCP_MASTER_TEST_INCLUDES
     ${PROJECT_SOURCE_DIR}/src/common
     ${PROJECT_SOURCE_DIR}/src/master
-    ${PROJECT_SOURCE_DIR}/src/plugin_runtime
+    ${PROJECT_SOURCE_DIR}/src/plugin/runtime
     ${PROJECT_SOURCE_DIR}/test/common/integration
 )
 

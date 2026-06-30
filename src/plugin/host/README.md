@@ -1,4 +1,4 @@
-# plugin_host — PluginHost 通用插件宿主进程
+# host — PluginHost 通用插件宿主进程
 
 提供 Model B 插件的进程隔离运行环境。`PluginHost` 通过 dlopen 加载插件 .so，将 `IPlugin` 实例包装为 brpc 服务。
 
@@ -20,4 +20,4 @@ PluginHost --library=<path-to.so> --manifest_path=<package-dir> \
 
 ## 文档
 
-- [docs/architecture.md](../../docs/architecture.md) §2.2
+- [docs/architecture.md](../../../docs/architecture.md) §2.2

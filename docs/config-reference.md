@@ -70,7 +70,7 @@ logging:
 
 ## 安装路径常量
 
-以下路径由 `src/common/plugin/PluginConstants.h` 统一定义：
+以下路径由 `src/plugin/PluginConstants.h` 统一定义：
 
 | 常量 | 值 | 说明 |
 |------|-----|------|

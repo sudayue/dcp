@@ -90,10 +90,8 @@ include(DcpDependencies)
 
 message(STATUS "DCP_TARGET_ARCH=${DCP_TARGET_ARCH}")
 
-# Plugin SDK — header-only target (dcp::plugin_sdk), available before anything else.
-add_subdirectory(sdk/dcp_plugin_sdk)
-
 # 业务代码按模块拆分在 src 子目录下管理。
+# dcp::plugin_sdk 由 src/plugin/CMakeLists.txt 定义，在 worker/runtime 等模块之前可用。
 add_subdirectory(src)
 
 # 按需构建插件，默认不构建；通过 -DDCP_PLUGIN_DIRECTORIES 指定。

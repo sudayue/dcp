@@ -26,7 +26,7 @@ Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
 
 ### 插件运行时抽象
 
-`PluginRuntime`（`plugin_runtime/PluginRuntime.h`）定义统一抽象接口，两种实现：
+`PluginRuntime`（`plugin/runtime/PluginRuntime.h`）定义统一抽象接口，两种实现：
 
 | 实现 | 位置 | 用途 |
 |------|------|------|
@@ -45,22 +45,22 @@ plugins/<name>/
 
 | 组件 | 路径 | 职责 |
 |------|------|------|
-| `PluginManifest` | `common/plugin/PluginManifest.h` | 解析 `plugin.yaml`，计算 `calc_function_name`（SDK 头，实现位于 `plugin_runtime/`） |
-| `PluginMainHelper` | `plugin_runtime/PluginMainHelper.h` | 插件入口辅助：`RunPluginMain<T>()` 封装 manifest 加载→brpc 注册→动态端口→通知父进程 |
-| `PluginRuntime` | `plugin_runtime/PluginRuntime.h` | 插件运行时抽象接口，定义 Execute / HasAlgorithm / ListAlgorithms |
-| `PluginHostService` | `plugin_host/PluginHostService.h` | Model B 出进程宿主：桥接 brpc `PluginRuntimeService` RPC 到 `IPlugin` |
-| `GenericDylibPlugin` | `plugin_runtime/generic/GenericDylibPlugin.h` | Model B 通用 wrapper，通过 `model_info.json` 零代码适配预编译 .so |
-| `IPlugin` | `common/plugin/IPlugin.h` | 插件接口定义（Model B 插件实现此接口，SDK 头） |
-| `PluginMetaStore` | `plugin_runtime/PluginMetaStore.h` | ZIP 插件元数据存储（plugin_id → model_info.json + catalog id） |
-| `PluginUtils` | `plugin_runtime/PluginUtils.h` | ZIP 解压 + `plugin.yaml` 自动生成 + model_id 计算 |
-| `BenchmarkCatalog` | `plugin_runtime/BenchmarkCatalog.h` | 解析 PROPOGATION.json / REVERBERATION.json 等 catalog 文件，6 字段联合匹配关联到 ZIP 插件 |
+| `PluginManifest` | `plugin/PluginManifest.h` | 解析 `plugin.yaml`，计算 `calc_function_name`（SDK 头，实现位于 `plugin/runtime/`） |
+| `PluginMainHelper` | `plugin/runtime/PluginMainHelper.h` | 插件入口辅助：`RunPluginMain<T>()` 封装 manifest 加载→brpc 注册→动态端口→通知父进程 |
+| `PluginRuntime` | `plugin/runtime/PluginRuntime.h` | 插件运行时抽象接口，定义 Execute / HasAlgorithm / ListAlgorithms |
+| `PluginHostService` | `plugin/host/PluginHostService.h` | Model B 出进程宿主：桥接 brpc `PluginRuntimeService` RPC 到 `IPlugin` |
+| `GenericDylibPlugin` | `plugin/runtime/generic/GenericDylibPlugin.h` | Model B 通用 wrapper，通过 `model_info.json` 零代码适配预编译 .so |
+| `IPlugin` | `plugin/IPlugin.h` | 插件接口定义（Model B 插件实现此接口，SDK 头） |
+| `PluginMetaStore` | `plugin/runtime/PluginMetaStore.h` | ZIP 插件元数据存储（plugin_id → model_info.json + catalog id） |
+| `PluginUtils` | `plugin/runtime/PluginUtils.h` | ZIP 解压 + `plugin.yaml` 自动生成 + model_id 计算 |
+| `BenchmarkCatalog` | `plugin/runtime/BenchmarkCatalog.h` | 解析 PROPOGATION.json / REVERBERATION.json 等 catalog 文件，6 字段联合匹配关联到 ZIP 插件 |
 | `PluginRegService` | `worker/PluginRegService.h` | 接收 PluginHost 的 RegisterModel / UnregisterModel RPC，含 Handshake 验证 |
 | `ModelRegistry` | `worker/ModelRegistry.h` | 线程安全路由表：plugin_id → port + function → plugin_id 反向索引 |
 | `WorkerComponent` | `worker/WorkerComponent.h` | Worker 角色组件：整合 ModelRegistry + PluginRegService + ChannelPool |
 
-> 模块划分：`common/plugin/` 仅保留 SDK 头（`IPlugin`/`PluginManifest`/`PluginConstants`/`PluginMeta`）；
-> 插件运行时实现统一在 `plugin_runtime/`（`dcp_plugin_runtime` 静态库，worker/standalone/PluginHost 共用，
-> **Master 不依赖**）；generic wrapper .so 在 `plugin_runtime/generic/`；宿主进程在 `plugin_host/`。
+> 模块划分：`plugin/` 收敛 SDK 头（`IPlugin`/`PluginManifest`/`PluginConstants`/`PluginMeta`，`dcp::plugin_sdk` 单一事实源）；
+> 插件运行时实现统一在 `plugin/runtime/`（`dcp_plugin_runtime` 静态库，worker/standalone/PluginHost 共用，
+> **Master 不依赖**）；generic wrapper .so 在 `plugin/runtime/generic/`；宿主进程在 `plugin/host/`。
 
 ### ZIP 插件包加载
 

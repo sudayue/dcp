@@ -42,16 +42,15 @@
 | `WorkerComponent` | `worker/WorkerComponent.h` | 整合模型路由 + 插件注册 + 执行调度的 Worker 组件，同时实现 `JobExecutor` 接口 |
 | `RpcJobExecutor` | `common/executor/RpcJobExecutor.h` | 分布式模式执行器，通过 brpc 调用 Worker |
 | `JobExecutor` | `common/executor/JobExecutor.h` | 作业执行器抽象接口，统一执行入口 |
-| `PluginRuntime` | `plugin_runtime/PluginRuntime.h` | Worker 与插件运行时交互的抽象接口，定义 Execute / HasAlgorithm / ListAlgorithms |
-| `PluginHostService` | `plugin_host/PluginHostService.h` | Model B 出进程宿主：桥接 brpc `PluginRuntimeService` RPC 到 `IPlugin` |
-| `GenericDylibPlugin` | `plugin_runtime/generic/GenericDylibPlugin.h` | Model B 通用 wrapper，通过 `model_info.json` 零代码适配预编译 .so |
-| `IPlugin` | `common/plugin/IPlugin.h` | 插件接口定义 |
+| `PluginRuntime` | `plugin/runtime/PluginRuntime.h` | Worker 与插件运行时交互的抽象接口，定义 Execute / HasAlgorithm / ListAlgorithms |
+| `PluginHostService` | `plugin/host/PluginHostService.h` | Model B 出进程宿主：桥接 brpc `PluginRuntimeService` RPC 到 `IPlugin` |
+| `GenericDylibPlugin` | `plugin/runtime/generic/GenericDylibPlugin.h` | Model B 通用 wrapper，通过 `model_info.json` 零代码适配预编译 .so |
+| `IPlugin` | `plugin/IPlugin.h` | 插件接口定义 |
 | `ConfigLoader` | `common/config/ConfigLoader.h` | YAML 配置加载器 |
-| `PluginMetaStore` | `plugin_runtime/PluginMetaStore.h` | ZIP 插件元数据存储（plugin_id → model_info.json + catalog id），线程安全 |
-| `PluginUtils` | `plugin_runtime/PluginUtils.h` | 插件工具函数：ZIP 解压、plugin.yaml 自动生成、model_id 计算、算法名推导 |
-| `PluginWatcher` | `common/plugin/PluginWatcher.h` | 基于 inotify 的插件目录热加载监控，支持 .zip 热添加和目录热删除 |
-| `BenchmarkCatalog` | `plugin_runtime/BenchmarkCatalog.h` | 解析 PROPOGATION.json / REVERBERATION.json 等评测目录，6 字段联合匹配关联 catalog id 到 ZIP 插件 |
-| `DylibLoader` | `plugin_runtime/generic/DylibLoader.h` | 安全 dlopen 封装，前置诊断（ELF + CPU flags）+ 临时 SIGILL/SIGSEGV 处理器 |
+| `PluginMetaStore` | `plugin/runtime/PluginMetaStore.h` | ZIP 插件元数据存储（plugin_id → model_info.json + catalog id），线程安全 |
+| `PluginUtils` | `plugin/runtime/PluginUtils.h` | 插件工具函数：ZIP 解压、plugin.yaml 自动生成、model_id 计算、算法名推导 |
+| `BenchmarkCatalog` | `plugin/runtime/BenchmarkCatalog.h` | 解析 PROPOGATION.json / REVERBERATION.json 等评测目录，6 字段联合匹配关联 catalog id 到 ZIP 插件 |
+| `DylibLoader` | `plugin/runtime/generic/DylibLoader.h` | 安全 dlopen 封装，前置诊断（ELF + CPU flags）+ 临时 SIGILL/SIGSEGV 处理器 |
 | `WorkerApp` | `worker/WorkerApp.h` | Worker 装配：加载插件目录、注册 Master、启动 `WorkerServiceImpl` |
 | `WorkerSchedulerClient` | `worker/runtime/WorkerSchedulerClient.h` | 向 Master 发起注册/注销 RPC |
 | `WorkerServiceImpl` | `worker/service/WorkerServiceImpl.h` | 接收 Master 的 `ExecuteJob`，转发给 `PluginRuntimeManager` |
@@ -62,7 +61,7 @@
 | `WorkerComponent` | `worker/WorkerComponent.h` | Worker 角色组件：整合 ModelRegistry + PluginRegService + ChannelPool；同时实现 `JobExecutor` 接口 |
 | `JobModel` | `common/JobModel.h` | `JobStatus`、`ErrorCode` 等公共模型定义 |
 | `AppConfig` | `common/config/AppConfig.h` | YAML 配置结构体（Master / Worker / Standalone / Logging） |
-| `PluginConstants` | `common/plugin/PluginConstants.h` | 插件协议版本、错误码、安装路径常量 |
+| `PluginConstants` | `plugin/PluginConstants.h` | 插件协议版本、错误码、安装路径常量 |
 
 ## 调用链
 

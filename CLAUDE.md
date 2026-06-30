@@ -63,17 +63,19 @@ Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
 ```
 dcp_common (静态库，Proto + 共享模型/接口；不含插件 .cpp)
 ├── dcp_master_core → dcp_master (可执行文件，不依赖插件运行时)
-├── dcp_plugin_runtime (静态库，插件运行时实现：manifest/zip/metastore/mainhelper)
+├── dcp_plugin (插件子系统子树：SDK 头 + 运行时 + 宿主)
+│   ├── dcp::plugin_sdk (header-only INTERFACE 库，SDK 头单一事实源)
+│   ├── dcp_plugin_runtime (静态库，插件运行时实现：manifest/zip/metastore/mainhelper)
+│   │   └── dcp_generic_plugin (通用 wrapper .so，位于 runtime/generic/)
 │   ├── dcp_worker_core → dcp_worker (可执行文件)
 │   ├── dcp_standalone_core → dcp_standalone (可执行文件)
 │   └── dcp_plugin_host (插件宿主可执行文件)
-├── dcp_generic_plugin (通用 wrapper .so，位于 plugin_runtime/generic/)
 └── dcp_bellhop_plugin (独立插件动态库，链接 bellhop_core)
 ```
 
-`src/common/plugin/` 仅保留 SDK 头（`IPlugin`/`PluginManifest`/`PluginConstants`/`PluginMeta`），
-由 `dcp::plugin_sdk`（header-only）安装给外部插件作者；插件运行时 .cpp 统一在 `src/plugin_runtime/`，
-宿主进程在 `src/plugin_host/`。
+`src/plugin/` 收敛插件子系统：SDK 头（`IPlugin`/`PluginManifest`/`PluginConstants`/`PluginMeta`）
+由 `dcp::plugin_sdk`（header-only）安装给外部插件作者；插件运行时 .cpp 在 `src/plugin/runtime/`，
+宿主进程在 `src/plugin/host/`。源码树内 `#include "plugin/xxx.h"` 经 include 路径 `src/` 解析到 `src/plugin/`。
 
 关键约束：
 - 所有 Proto 文件在 `src/common/proto/` 由 `dcp_common` 统一编译，避免重复符号

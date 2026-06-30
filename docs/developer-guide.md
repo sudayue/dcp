@@ -10,9 +10,9 @@
 ## 2. 关键目录
 
 ```
-src/common/plugin/   # 插件 SDK 头（IPlugin/PluginManifest/PluginConstants/PluginMeta）
-src/plugin_runtime/  # 插件运行时实现（manifest 解析、zip 解压、元数据存储、入口辅助）
-src/plugin_host/     # 通用插件宿主进程（dcp_plugin_host）
+src/plugin/           # 插件子系统子树：SDK 头 + 运行时实现 + 宿主进程
+src/plugin/runtime/   # 插件运行时实现（manifest 解析、zip 解压、元数据存储、入口辅助）
+src/plugin/host/      # 通用插件宿主进程（dcp_plugin_host）
 src/common/          # 公共 proto、模型、执行器、配置解析
 src/master/          # Master 服务代码
 src/worker/          # Worker 服务代码
@@ -112,7 +112,7 @@ target_include_directories(dcp_plugin_<name>
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${PROJECT_SOURCE_DIR}/src/common
-        ${PROJECT_SOURCE_DIR}/src/common/plugin
+        ${PROJECT_SOURCE_DIR}/src
 )
 
 target_link_libraries(dcp_plugin_<name> PRIVATE dcp_common <name>_core)
@@ -267,7 +267,7 @@ cstr 函数导致失败）。
 
 ## 6. 协议与错误码
 
-协议定义：`src/common/proto/plugin_runtime.proto`。错误码：`src/common/plugin/PluginConstants.h`。
+协议定义：`src/common/proto/plugin_runtime.proto`。错误码：`src/plugin/PluginConstants.h`。
 
 | 常量 | 值 | 含义 |
 |------|----|------|

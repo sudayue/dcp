@@ -7,8 +7,9 @@
 - **Proto**：`proto/scheduler.proto`、`proto/plugin_runtime.proto` 等，由 `protoc` 统一生成 `.pb.cc/.pb.h`
 - **配置**：`config/` 下 `AppConfig` 配置结构体 + `ConfigLoader` YAML 加载
 - **执行器**：`executor/` 下 `JobExecutor` 抽象接口 + `RpcJobExecutor`
-- **插件运行时**：`plugin/` 下 manifest 解析、`PluginRuntime` 抽象接口、`PluginMainHelper` 入口辅助、`PluginHostService` 进程外宿主、`GenericDylibPlugin` 通用 wrapper、`PluginMetaStore` 元数据存储、`PluginUtils` 解压工具
 - **工具**：`utils/log.h`、`utils/uuid.h`
+
+> 插件 SDK 头与运行时实现已统一收敛至 `src/plugin/`（见 [src/plugin/README.md](../plugin/README.md)）。`dcp_common` 仅通过 include 路径传递 `#include "plugin/xxx.h"` 的解析（指向 `src/plugin/`）。
 
 ## 关键源文件
 
@@ -21,17 +22,6 @@
 | `config/ConfigLoader.h/cpp` | YAML 配置加载器 |
 | `executor/JobExecutor.h` | 作业执行器抽象接口 |
 | `executor/RpcJobExecutor.h/cpp` | 分布式模式执行器，通过 brpc 调用 Worker |
-| `plugin/PluginManifest.h/cpp` | `plugin.yaml` 解析、校验、算法规范化 |
-| `plugin/PluginConstants.h` | 协议版本、错误码常量 |
-| `plugin/PluginRuntime.h` | 插件运行时抽象接口 |
-| `plugin/host/PluginHostService.h/cpp` | Model B 出进程宿主，桥接 brpc RPC → `IPlugin` |
-| `plugin/host/PluginHostMain.cpp` | PluginHost 进程入口 |
-| `plugin/PluginMainHelper.h/cpp` | 插件入口辅助：`RunPluginMain<T>()` |
-| `plugin/IPlugin.h` | 插件接口定义 |
-| `plugin/GenericDylibPlugin.h/cpp` | Model B 通用 wrapper，通过 `model_info.json` 零代码适配预编译 .so |
-| `plugin/PluginMetaStore.h/cpp` | ZIP 插件元数据存储 |
-| `plugin/PluginWatcher.h/cpp` | inotify 插件目录热加载监控 |
-| `plugin/PluginUtils.h/cpp` | ZIP 解压、plugin.yaml 自动生成、model_id 计算 |
 | `utils/log.h`、`utils/uuid.h` | 日志宏 / UUID 生成 |
 
 更完整的模块对照见 [docs/source-modules.md](../../docs/source-modules.md)。

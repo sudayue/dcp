@@ -5,7 +5,7 @@
 # 每个进程按需读取自己对应的配置段。
 # 唯一的 CLI 参数是 --config=<path> 指定此文件的位置。
 #
-# 以下路径由安装结构固定，唯一定义在 src/common/plugin/PluginConstants.h：
+# 以下路径由安装结构固定，唯一定义在 src/plugin/PluginConstants.h：
 #   kWorkersListPath       = "./config/workers.list"
 #   kPluginDir             = "./plugins"
 #   kPluginZipDir          = "./plugin_zips"

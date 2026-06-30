@@ -11,7 +11,7 @@ target_include_directories(dcp_plugin_host
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${PROJECT_SOURCE_DIR}/src/common
-        ${PROJECT_SOURCE_DIR}/src/plugin_runtime
+        ${PROJECT_SOURCE_DIR}/src/plugin/runtime
 )
 
 target_link_libraries(dcp_plugin_host PRIVATE
