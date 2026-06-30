@@ -44,10 +44,15 @@ public:
     /**
      * @brief 注册模型
      *
+     * 同 pluginId 重复注册时区分语义：
+     * - 同 port：幂等重复注册（插件未崩溃，仅重连），直接返回 true。
+     * - 不同 port：视为插件崩溃后重启换端口，先清旧 function 索引再覆盖 port/functions，
+     *   返回 true（崩溃恢复，避免陈旧路由阻塞重注册）。
+     *
      * @param pluginId   SHA256(model_info.json) 前 12 位
      * @param port      插件 brpc 监听端口
      * @param functions model_info.json 中的 function 列表
-     * @return true 注册成功，false model_id 已存在
+     * @return true 注册成功（含幂等/崩溃恢复覆盖）
      */
     bool Register(const std::string& pluginId, int port,
                   const std::vector<std::string>& functions);

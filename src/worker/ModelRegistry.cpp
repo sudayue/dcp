@@ -15,21 +15,36 @@ bool ModelRegistry::Register(const std::string& pluginId, int port,
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
 
-    if (m_routes.count(pluginId) > 0) {
-        WARNLOG("ModelRegistry: model_id '%s' already registered", pluginId.c_str());
-        return false;
+    auto it = m_routes.find(pluginId);
+    if (it != m_routes.end()) {
+        if (it->second.port == port) {
+            // 同 pluginId + 同 port：幂等重复注册（插件未崩溃，仅重连），直接成功
+            INFOLOG("ModelRegistry: idempotent re-register model_id=%s port=%d", pluginId.c_str(), port);
+            return true;
+        }
+        // 同 pluginId + 不同 port：视为插件崩溃后重启换端口。
+        // 先清旧 function 索引，再覆盖 port/functions，避免陈旧路由阻塞重注册。
+        WARNLOG("ModelRegistry: model_id '%s' re-registered with new port %d -> %d (crash recovery)",
+                pluginId.c_str(), it->second.port, port);
+        for (const auto& func : it->second.functions) {
+            auto fit = m_funcToModel.find(func);
+            if (fit != m_funcToModel.end() && fit->second == pluginId) {
+                m_funcToModel.erase(fit);
+            }
+        }
+        it->second.port = port;
+        it->second.functions = functions;
+    } else {
+        ModelRoute route;
+        route.pluginId = pluginId;
+        route.port = port;
+        route.functions = functions;
+        m_routes[pluginId] = route;
     }
-
-    ModelRoute route;
-    route.pluginId = pluginId;
-    route.port = port;
-    route.functions = functions;
-
-    m_routes[pluginId] = route;
 
     for (const auto& func : functions) {
         // function 冲突：后者覆盖前者（最后一个注册的生效）
-        if (m_funcToModel.count(func) > 0) {
+        if (m_funcToModel.count(func) > 0 && m_funcToModel[func] != pluginId) {
             WARNLOG("ModelRegistry: function '%s' remapped from '%s' to '%s'",
                     func.c_str(), m_funcToModel[func].c_str(), pluginId.c_str());
         }

@@ -79,10 +79,14 @@ bool WorkerApp::Start()
 
     const int maxConcurrency = m_maxConcurrency > 0 ? m_maxConcurrency : 4;
 
-    // 装配算法变更回调：插件 RegisterModel/UnregisterModel 成功后聚合算法上报 Master，
-    // 供分布式 ListAlgorithms 查询（Master 不直接持有插件，需 Worker 推送）
+    // 装配算法变更回调：插件 RegisterModel/UnregisterModel 成功、执行期驱逐、
+    // 健康探测驱逐均经此回调触发。回调仅置标志 + notify（极轻，不阻塞 RPC handler），
+    // 实际上报由常驻 bthread 异步完成。
     m_workerComponent.GetRegService()->SetAlgorithmsChangedCallback(
-        [this]() { this->ReportAlgorithmsToMaster(); });
+        [this]() { this->NotifyAlgorithmsChanged(); });
+
+    // 启动常驻上报 bthread（事件驱动 + 去抖 + 指数退避，生命周期受控）
+    StartReportBthread();
 
     // 步骤 3：启动 RPC Server，同时暴露 WorkerService（给 Master）
     // 与 ModelRegistryService（给 PluginHost 自注册）
@@ -119,6 +123,12 @@ bool WorkerApp::Start()
         }
         m_workerEndpoint = actualEndpoint;
     }
+
+    // 启动健康探测（层 3）：清理崩溃且永不重注册的插件残留路由
+    m_workerComponent.StartHealthProbe();
+
+    // 触发一次启动全量补报（覆盖 Master 后启动 / 重启后 Worker 无事件驱动的窗口）
+    NotifyAlgorithmsChanged();
 
     m_started = true;
     return true;
@@ -157,10 +167,14 @@ void WorkerApp::Stop()
         }
     }
 
-    // 步骤 3：销毁 WorkerServiceImpl
+    // 步骤 3：停止并 join 上报 bthread，确保不再访问 m_workerComponent / m_schedulerClient
+    // （必须在销毁成员前完成，避免 UAF）
+    StopReportBthread();
+
+    // 步骤 4：销毁 WorkerServiceImpl
     m_workerService.reset();
 
-    // 步骤 4：清空 WorkerComponent 的路由表与 Channel 池
+    // 步骤 5：清空 WorkerComponent 的路由表与 Channel 池（内含 StopHealthProbe）
     m_workerComponent.StopAll();
 
     m_started = false;
@@ -171,39 +185,101 @@ void* WorkerApp::ReportAlgorithmsRoutine(void* arg)
 {
     auto* self = static_cast<WorkerApp*>(arg);
 
-    // 聚合 ModelRegistry 中所有已注册插件的 function 列表上报 Master
-    auto algorithms = self->m_workerComponent.ListAlgorithms();
+    // 退避参数：失败后指数退避补报，成功后重置
+    constexpr int64_t kDebounceUs = 200 * 1000LL;       // 去抖 200ms，合并短时突发
+    constexpr int64_t kInitBackoffUs = 1 * 1000 * 1000LL;
+    constexpr int64_t kMaxBackoffUs = 30 * 1000 * 1000LL;
+    int64_t backoffUs = kInitBackoffUs;
 
-    dcp::v1::UpdateWorkerAlgorithmsRequest req;
-    req.set_endpoint(self->m_workerEndpoint);
-    for (const auto& algo : algorithms) {
-        req.add_algorithms(algo);
-    }
+    while (true) {
+        // 阻塞等待「有变更待上报」或「停止」
+        std::unique_lock<bthread::Mutex> lock(self->m_reportMutex);
+        self->m_reportCv.wait(lock, [self] {
+            return self->m_reportPending || self->m_reportStopping;
+        });
+        if (self->m_reportStopping) {
+            break;
+        }
+        self->m_reportPending = false;
+        lock.unlock();
 
-    dcp::v1::UpdateWorkerAlgorithmsResponse resp;
-    self->m_schedulerClient.UpdateWorkerAlgorithms(req, &resp);
-    if (resp.code() != 0) {
-        WARNLOG("Report algorithms to master failed: endpoint=%s, msg=%s",
-                self->m_workerEndpoint.c_str(), resp.message().c_str());
-    } else {
-        INFOLOG("Reported algorithms to master: endpoint=%s, count=%zu",
-                self->m_workerEndpoint.c_str(), algorithms.size());
+        // 去抖：吸收短时多个注册/注销事件，合并为一次全量上报
+        bthread_usleep(kDebounceUs);
+        if (self->m_reportStopping) {
+            break;
+        }
+
+        // 聚合 ModelRegistry 中所有已注册插件的 function 列表上报 Master
+        auto algorithms = self->m_workerComponent.ListAlgorithms();
+        dcp::v1::UpdateWorkerAlgorithmsRequest req;
+        req.set_endpoint(self->m_workerEndpoint);
+        for (const auto& algo : algorithms) {
+            req.add_algorithms(algo);
+        }
+
+        dcp::v1::UpdateWorkerAlgorithmsResponse resp;
+        self->m_schedulerClient.UpdateWorkerAlgorithms(req, &resp);
+        if (resp.code() == 0) {
+            INFOLOG("Reported algorithms to master: endpoint=%s, count=%zu",
+                    self->m_workerEndpoint.c_str(), algorithms.size());
+            backoffUs = kInitBackoffUs;
+            continue;
+        }
+
+        // 失败：指数退避后重试（覆盖 Master 后启动 / 重启 / 持续不可达）
+        WARNLOG("Report algorithms to master failed: endpoint=%s, msg=%s, retry in %lldms",
+                self->m_workerEndpoint.c_str(), resp.message().c_str(),
+                static_cast<long long>(backoffUs / 1000));
+        bthread_usleep(backoffUs);
+        if (self->m_reportStopping) {
+            break;
+        }
+        backoffUs = std::min(backoffUs * 2, kMaxBackoffUs);
+        // 标记待上报，使下一轮循环立即进入上报（而非阻塞等新事件）
+        lock.lock();
+        self->m_reportPending = true;
+        lock.unlock();
     }
     return nullptr;
 }
 
-void WorkerApp::ReportAlgorithmsToMaster()
+void WorkerApp::StartReportBthread()
 {
-    // 异步上报：插件注册/注销回调在 RPC handler 内同步触发，若此处再阻塞发
-    // 到 Master 的 RPC（超时 3s），会拖住 RegisterModel 响应、串行阻塞插件启动。
-    // 起独立 bthread 执行实际 RPC，调用方立即返回。
-    bthread_t tid;
-    if (bthread_start_background(&tid, nullptr, &WorkerApp::ReportAlgorithmsRoutine, this) != 0) {
-        // 极端情况（bthread 起不来）退化为同步上报，保证算法列表最终一致
-        WARNLOG("Failed to start report-algorithms bthread, fallback to sync: endpoint=%s",
-                m_workerEndpoint.c_str());
-        ReportAlgorithmsRoutine(this);
+    std::lock_guard<bthread::Mutex> lock(m_reportMutex);
+    if (m_reportStarted) {
+        return;
     }
+    if (bthread_start_background(&m_reportBthread, nullptr,
+                                 &WorkerApp::ReportAlgorithmsRoutine, this) != 0) {
+        ERRLOG("Failed to start report-algorithms bthread: endpoint=%s", m_workerEndpoint.c_str());
+        return;
+    }
+    m_reportStarted = true;
+}
+
+void WorkerApp::StopReportBthread()
+{
+    {
+        std::lock_guard<bthread::Mutex> lock(m_reportMutex);
+        if (!m_reportStarted) {
+            return;
+        }
+        m_reportStopping = true;
+        m_reportCv.notify_all();
+    }
+    bthread_join(m_reportBthread, nullptr);
+    m_reportStarted = false;
+    m_reportStopping = false;
+}
+
+void WorkerApp::NotifyAlgorithmsChanged()
+{
+    std::lock_guard<bthread::Mutex> lock(m_reportMutex);
+    if (m_reportStopping) {
+        return;  // 已停止，不再触发上报
+    }
+    m_reportPending = true;
+    m_reportCv.notify_one();
 }
 
 }  // namespace dcp

@@ -8,6 +8,7 @@
 
 #include <memory>
 #include <brpc/controller.h>
+#include <bthread/bthread.h>
 
 #include "plugin/PluginMetaStore.h"
 #include "PluginRegService.h"
@@ -16,6 +17,13 @@
 
 namespace dcp {
 
+namespace {
+/// 健康探测周期（层 3）
+constexpr int64_t kHealthProbeIntervalUs = 30 * 1000 * 1000LL;  // 30s
+/// 健康探测 RPC 超时
+constexpr int kHealthCheckRpcTimeoutMs = 1000;
+}  // namespace
+
 WorkerComponent::WorkerComponent()
     : m_registry(std::make_unique<ModelRegistry>())
     , m_metaStore(std::make_unique<PluginMetaStore>())
@@ -23,7 +31,11 @@ WorkerComponent::WorkerComponent()
 {
 }
 
-WorkerComponent::~WorkerComponent() = default;
+WorkerComponent::~WorkerComponent()
+{
+    // 兜底：确保健康探测 bthread 在成员析构前退出，避免 UAF
+    StopHealthProbe();
+}
 
 // ========== 查询 ==========
 
@@ -112,9 +124,101 @@ std::vector<std::string> WorkerComponent::ListAlgorithms() const
 
 void WorkerComponent::StopAll()
 {
+    StopHealthProbe();
     m_registry->Clear();
     std::lock_guard<bthread::Mutex> lock(m_channelMutex);
     m_channels.clear();
+}
+
+// ========== 失效插件驱逐（层 2 / 层 3 共用） ==========
+
+bool WorkerComponent::EvictPlugin(const std::string& pluginId, const char* reason)
+{
+    // 先取 port 用于清理 Channel；Unregister 返回 false 表示路由本就不存在（并发已被清）
+    auto port = m_registry->FindPort(pluginId);
+    bool removed = m_registry->Unregister(pluginId);
+    if (removed) {
+        if (m_metaStore) {
+            m_metaStore->Unregister(pluginId);
+        }
+        if (port.has_value()) {
+            RemoveChannel(*port);
+        }
+        WARNLOG("WorkerComponent: plugin evicted — plugin_id=%s reason=%s",
+                pluginId.c_str(), reason);
+        // 通知 WorkerApp 算法列表变更，上报 Master 从 ListAlgorithms 移除
+        if (m_regService) {
+            m_regService->NotifyAlgorithmsChanged();
+        }
+    }
+    return removed;
+}
+
+void WorkerComponent::RemoveChannel(int port)
+{
+    std::lock_guard<bthread::Mutex> lock(m_channelMutex);
+    m_channels.erase(port);
+}
+
+// ========== 健康探测（层 3） ==========
+
+void WorkerComponent::StartHealthProbe()
+{
+    bool expected = false;
+    if (!m_healthProbeRunning.compare_exchange_strong(expected, true)) {
+        return;  // 已启动
+    }
+    if (bthread_start_background(&m_healthProbeBthread, nullptr,
+                                 &WorkerComponent::HealthProbeRoutine, this) != 0) {
+        m_healthProbeRunning.store(false);
+        ERRLOG("WorkerComponent: failed to start health probe bthread");
+    } else {
+        m_healthProbeStarted = true;
+    }
+}
+
+void WorkerComponent::StopHealthProbe()
+{
+    m_healthProbeRunning.store(false);
+    if (m_healthProbeStarted) {
+        bthread_join(m_healthProbeBthread, nullptr);
+        m_healthProbeStarted = false;
+    }
+}
+
+void* WorkerComponent::HealthProbeRoutine(void* arg)
+{
+    auto* self = static_cast<WorkerComponent*>(arg);
+    while (self->m_healthProbeRunning.load(std::memory_order_acquire)) {
+        // 每轮先快照所有路由（ListAll 内部加锁拷贝），避免持锁发 RPC
+        auto routes = self->m_registry->ListAll();
+        for (const auto& route : routes) {
+            if (!self->m_healthProbeRunning.load(std::memory_order_acquire)) {
+                break;
+            }
+            // 复用 GetOrCreateChannel 拿到该 port 的 stub（若无则建临时 Channel）
+            auto entry = self->GetOrCreateChannel(route.port);
+            if (!entry || !entry->stub) {
+                self->EvictPlugin(route.pluginId, "health probe: no channel");
+                continue;
+            }
+            dcp::plugin::v1::PluginHealthCheckRequest hcReq;
+            dcp::plugin::v1::PluginHealthCheckResponse hcResp;
+            brpc::Controller cntl;
+            cntl.set_timeout_ms(kHealthCheckRpcTimeoutMs);
+            entry->stub->HealthCheck(&cntl, &hcReq, &hcResp, nullptr);
+            if (cntl.Failed() || hcResp.code() != 0) {
+                self->EvictPlugin(route.pluginId,
+                                  cntl.Failed() ? "health probe: rpc failed"
+                                                : "health probe: unhealthy");
+            }
+        }
+        // 分段 sleep 以便及时响应停止标志
+        for (int i = 0; i < 30 && self->m_healthProbeRunning.load(std::memory_order_acquire); ++i) {
+            bthread_usleep(kHealthProbeIntervalUs / 30);
+        }
+    }
+    return nullptr;
 }
 
 // ========== 内部执行 ==========
@@ -160,6 +264,9 @@ bool WorkerComponent::ExecuteByPluginId(const std::string& pluginId,
     if (cntl.Failed()) {
         WARNLOG("WorkerComponent: RPC failed — model=%s function=%s port=%d error=%s",
                 pluginId.c_str(), request.algorithm().c_str(), *port, cntl.ErrorText().c_str());
+        // 层 2：传输失败大概率是插件进程已死（崩溃且未重注册）。
+        // 惰性清除死路由，避免后续调度持续命中死 port；清后触发算法变更上报 Master。
+        EvictPlugin(pluginId, "execute transport failure");
         response->set_code(kPluginErrorTransportError);
         response->set_message(std::string("RPC failed: ") + cntl.ErrorText());
         return false;

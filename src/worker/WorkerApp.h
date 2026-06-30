@@ -33,6 +33,10 @@
 #include <memory>
 #include <string>
 
+#include <bthread/condition_variable.h>
+#include <bthread/mutex.h>
+#include <bthread/bthread.h>
+
 #include "config/AppConfig.h"
 #include "plugin/PluginConstants.h"
 #include "runtime/WorkerSchedulerClient.h"
@@ -135,12 +139,18 @@ public:
     void Stop();
 
 private:
-    /// 聚合当前已注册插件的算法列表，异步上报 Master（UpdateWorkerAlgorithms）。
-    /// 内部 bthread_start_background 起独立任务执行 RPC，调用方立即返回，
-    /// 不阻塞插件 RegisterModel/UnregisterModel 的 RPC 响应。
-    void ReportAlgorithmsToMaster();
+    /// 通知上报 bthread 有算法变更待上报（去抖合并），调用方立即返回。
+    /// 由插件 RegisterModel/UnregisterModel 回调、执行期驱逐、健康探测驱逐触发。
+    void NotifyAlgorithmsChanged();
 
-    /// ReportAlgorithmsToMaster 的 bthread 入口（静态，捕获 this 指针）
+    /// 启动常驻上报 bthread（Start 中调用一次）
+    void StartReportBthread();
+
+    /// 停止并 join 上报 bthread（Stop 中调用，保证不访问已析构成员 → 修 UAF）
+    void StopReportBthread();
+
+    /// 上报 bthread 入口：条件变量阻塞等待事件 → 去抖 → 全量上报，
+    /// 失败按指数退避重试（覆盖 Master 后启动 / 重启 / 持续不可达）。
     static void* ReportAlgorithmsRoutine(void* arg);
 
     std::atomic<bool> m_started{false};              ///< 启动状态标志
@@ -153,6 +163,14 @@ private:
     WorkerSchedulerClient m_schedulerClient;         ///< 调度客户端（内联创建）
     std::unique_ptr<brpc::Server> m_rpcServer;       ///< RPC 服务器（拥有）
     std::unique_ptr<WorkerServiceImpl> m_workerService; ///< RPC 服务实现（拥有）
+
+    // 算法上报（常驻 bthread + 条件变量 + 退避）
+    bthread::Mutex m_reportMutex;
+    bthread::ConditionVariable m_reportCv;
+    bool m_reportPending{false};     ///< 有待上报的变更
+    bool m_reportStopping{false};    ///< Stop 标志，bthread 检测后退出
+    bool m_reportStarted{false};     ///< bthread 是否已启动
+    bthread_t m_reportBthread{};     ///< 上报 bthread 句柄，Stop 时 join
 };
 
 }  // namespace dcp

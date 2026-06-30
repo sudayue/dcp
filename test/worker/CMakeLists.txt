@@ -25,6 +25,12 @@ dcp_add_gtest(dcp_worker_component_test
     LIBS dcp_common dcp_worker_core
 )
 
+dcp_add_gtest(dcp_worker_model_registry_test
+    SOURCES unit/ModelRegistryTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp_common dcp_worker_core
+)
+
 dcp_add_gtest(dcp_worker_execution_test
     SOURCES integration/WorkerExecutionTest.cpp
     INCLUDES

@@ -65,10 +65,10 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
         functions.push_back(f);
     }
 
-    // 注册到路由表
+    // 注册到路由表（同 pluginId 幂等或崩溃恢复覆盖，均返回 true）
     if (!m_registry->Register(pluginId, port, functions)) {
         response->set_code(kPluginErrorRegistrationFailure);
-        response->set_message("plugin_id already registered");
+        response->set_message("register model failed");
         return;
     }
 

@@ -152,5 +152,50 @@ TEST_F(WorkerComponentTest, ListAlgorithmsAfterRegister)
     EXPECT_EQ(algorithms.size(), 2u);
 }
 
+// 层 1：同 pluginId 同 port 重复注册应幂等成功，不破坏既有路由
+TEST_F(WorkerComponentTest, ReRegisterSamePortIsIdempotent)
+{
+    ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));
+    EXPECT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));
+    EXPECT_EQ(1u, m_workerComponent->GetModelCount());
+
+    // 幂等重注册后仍可正常执行
+    dcp::plugin::v1::PluginExecuteRequest req;
+    req.set_id(-1);
+    req.set_plugin_id("abc123def456");
+    req.set_algorithm("my-func");
+    req.set_payload_json("{}");
+    dcp::plugin::v1::PluginExecuteResponse resp;
+    ASSERT_TRUE(m_workerComponent->Execute(&req, &resp));
+    EXPECT_EQ(resp.code(), 0);
+}
+
+// 层 2：插件进程死亡后执行应失败并惰性清除死路由，再次执行报 unknown
+TEST_F(WorkerComponentTest, ExecuteEvictsDeadPluginRoute)
+{
+    ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));
+    ASSERT_EQ(1u, m_workerComponent->GetModelCount());
+
+    // 模拟插件进程崩溃：停掉插件 RPC Server
+    m_pluginServer->Stop(0);
+    m_pluginServer->Join();
+
+    dcp::plugin::v1::PluginExecuteRequest req;
+    req.set_id(-1);
+    req.set_plugin_id("abc123def456");
+    req.set_algorithm("my-func");
+    req.set_payload_json("{}");
+    dcp::plugin::v1::PluginExecuteResponse resp;
+    // 执行应失败（传输错误）并惰性驱逐该插件路由
+    EXPECT_FALSE(m_workerComponent->Execute(&req, &resp));
+    EXPECT_EQ(resp.code(), kPluginErrorTransportError);
+    EXPECT_EQ(0u, m_workerComponent->GetModelCount());
+
+    // 死路由已清除，再次执行报 unknown algorithm
+    dcp::plugin::v1::PluginExecuteResponse resp2;
+    EXPECT_FALSE(m_workerComponent->Execute(&req, &resp2));
+    EXPECT_EQ(resp2.code(), kPluginErrorUnknownAlgorithm);
+}
+
 }  // namespace
 }  // namespace dcp

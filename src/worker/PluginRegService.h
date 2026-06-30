@@ -52,6 +52,18 @@ public:
         m_onAlgorithmsChanged = std::move(callback);
     }
 
+    /**
+     * @brief 触发一次算法变更通知
+     *
+     * 供 WorkerComponent 在执行期惰性清理 / 健康探测驱逐失效插件后调用，
+     * 使 WorkerApp 聚合最新算法列表上报 Master（从 ListAlgorithms 移除失效算法）。
+     */
+    void NotifyAlgorithmsChanged() {
+        if (m_onAlgorithmsChanged) {
+            m_onAlgorithmsChanged();
+        }
+    }
+
     // ========== ModelRegistryService RPC 实现 ==========
 
     void RegisterModel(google::protobuf::RpcController* cntl,

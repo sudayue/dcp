@@ -15,6 +15,7 @@
 #define DCP_WORKER_WORKER_COMPONENT_H
 
 #include <bthread/mutex.h>
+#include <atomic>
 #include <optional>
 #include <memory>
 #include <string>
@@ -94,6 +95,12 @@ public:
     /** @brief 清空路由表与缓存的 Channel */
     void StopAll() override;
 
+    /** @brief 启动后台健康探测 bthread（层 3：清理崩溃且永不重注册的插件残留） */
+    void StartHealthProbe();
+
+    /** @brief 停止健康探测 bthread 并 join（析构/StopAll 前调用） */
+    void StopHealthProbe();
+
     // ========== 插件管理服务访问 ==========
 
     /** @brief 获取 PluginRegService（注册到 brpc Server） */
@@ -110,6 +117,18 @@ private:
                            const dcp::plugin::v1::PluginExecuteRequest& request,
                            dcp::plugin::v1::PluginExecuteResponse* response);
 
+    /**
+     * @brief 驱逐失效插件（层 2 / 层 3 共用）
+     *
+     * 从 ModelRegistry、PluginMetaStore、Channel 池中清除该 pluginId，
+     * 并经 PluginRegService 的算法变更回调通知 WorkerApp 上报 Master。
+     * @return true 发生了清除（路由原先存在）
+     */
+    bool EvictPlugin(const std::string& pluginId, const char* reason);
+
+    /** 健康探测 bthread 入口 */
+    static void* HealthProbeRoutine(void* arg);
+
     /** brpc Channel + Stub 缓存 */
     struct ChannelEntry {
         brpc::Channel channel;
@@ -119,12 +138,20 @@ private:
     /** 获取或创建到指定端口的 Channel */
     std::shared_ptr<ChannelEntry> GetOrCreateChannel(int port);
 
+    /** 移除指定端口的缓存 Channel（驱逐失效插件时调用） */
+    void RemoveChannel(int port);
+
     std::unique_ptr<ModelRegistry> m_registry;
     std::unique_ptr<PluginMetaStore> m_metaStore;
     std::unique_ptr<PluginRegService> m_regService;
 
     mutable bthread::Mutex m_channelMutex;
     std::unordered_map<int, std::shared_ptr<ChannelEntry>> m_channels;
+
+    // 健康探测（层 3）
+    std::atomic<bool> m_healthProbeRunning{false};
+    bool m_healthProbeStarted{false};
+    bthread_t m_healthProbeBthread{};
 };
 
 }  // namespace dcp
