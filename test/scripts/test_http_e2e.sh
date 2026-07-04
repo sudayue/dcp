@@ -79,7 +79,7 @@ fi
 MASTER_BIN="${BUILD_DIR}/src/master/dcp_master"
 WORKER_BIN="${BUILD_DIR}/src/worker/dcp_worker"
 PLUGIN_DIR="${BUILD_DIR}/plugins"
-PLUGIN_HOST="${BUILD_DIR}/bin/dcp_plugin_host"
+PLUGIN_HOST="${BUILD_DIR}/plugins/model_manager/dcp_model_manager"
 
 # ==================== 辅助函数 ====================
 
@@ -197,7 +197,7 @@ allocate_runtime_root() {
     rm -rf "${RUNTIME_ROOT}"
     mkdir -p "${RUNTIME_ROOT}/logs"
     mkdir -p "${RUNTIME_ROOT}/libexec"
-    ln -sf "${PLUGIN_HOST}" "${RUNTIME_ROOT}/libexec/dcp_plugin_host"
+    ln -sf "${PLUGIN_HOST}" "${RUNTIME_ROOT}/libexec/dcp_model_manager"
     ln -sfn "${PLUGIN_DIR}" "${RUNTIME_ROOT}/plugins"
 }
 

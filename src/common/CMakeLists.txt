@@ -37,6 +37,7 @@ dcp_compile_proto(plugin_registry "${CMAKE_CURRENT_SOURCE_DIR}/proto/plugin_regi
 add_library(dcp_common STATIC
     executor/RpcJobExecutor.cpp
     config/ConfigLoader.cpp
+    net/PortUtils.cpp
     ${DCP_scheduler_PROTO_SRCS}
     ${DCP_plugin_runtime_PROTO_SRCS}
     ${DCP_MasterHttp_PROTO_SRCS}

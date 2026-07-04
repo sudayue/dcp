@@ -93,3 +93,7 @@ plugin_zips/
 dcp_source_cache_*.tgz
 dcp_aarch64_binary_*.tgz
 *.tgz.sha256
+
+# 论文草稿（不属于 DCP 仓库代码，不提交）
+docs/paper.docx
+docs/paper.md

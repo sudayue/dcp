@@ -6,8 +6,8 @@
  * 匹配到的 catalog id 存入 PluginMetaStore，供调度层按 id 路由。
  */
 
-#ifndef DCP_PLUGIN_RUNTIME_BENCHMARK_CATALOG_H
-#define DCP_PLUGIN_RUNTIME_BENCHMARK_CATALOG_H
+#ifndef DCP_PLUGIN_COMMON_BENCHMARK_CATALOG_H
+#define DCP_PLUGIN_COMMON_BENCHMARK_CATALOG_H
 
 #include <string>
 #include <unordered_map>
@@ -83,4 +83,4 @@ int MatchSingleModel(const BenchmarkCatalog& catalog, const std::string& modelIn
 
 }  // namespace dcp
 
-#endif  // DCP_PLUGIN_RUNTIME_BENCHMARK_CATALOG_H
+#endif  // DCP_PLUGIN_COMMON_BENCHMARK_CATALOG_H

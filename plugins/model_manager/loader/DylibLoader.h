@@ -13,8 +13,8 @@
  *   - 不在 dcp_common 中
  */
 
-#ifndef DCP_PLUGIN_RUNTIME_GENERIC_DYLIB_LOADER_H
-#define DCP_PLUGIN_RUNTIME_GENERIC_DYLIB_LOADER_H
+#ifndef DCP_PLUGIN_MODEL_MANAGER_LOADER_DYLIB_LOADER_H
+#define DCP_PLUGIN_MODEL_MANAGER_LOADER_DYLIB_LOADER_H
 
 #include <dlfcn.h>
 #include <string>
@@ -79,4 +79,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_PLUGIN_RUNTIME_GENERIC_DYLIB_LOADER_H
+#endif  // DCP_PLUGIN_MODEL_MANAGER_LOADER_DYLIB_LOADER_H

@@ -4,7 +4,8 @@
 set(DCP_WORKER_TEST_INCLUDES
     ${PROJECT_SOURCE_DIR}/src/common
     ${PROJECT_SOURCE_DIR}/src/worker
-    ${PROJECT_SOURCE_DIR}/src/plugin/runtime
+    ${PROJECT_SOURCE_DIR}/src/plugin/common
+    ${PROJECT_SOURCE_DIR}/src/plugin/worker_runtime
     ${PROJECT_SOURCE_DIR}/test/common/integration
 )
 

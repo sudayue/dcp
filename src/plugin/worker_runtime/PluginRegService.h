@@ -10,8 +10,8 @@
  * 本服务直接使用请求中的 id，不再需要 BenchmarkCatalog。
  */
 
-#ifndef DCP_WORKER_PLUGIN_REG_SERVICE_H
-#define DCP_WORKER_PLUGIN_REG_SERVICE_H
+#ifndef DCP_PLUGIN_WORKER_RUNTIME_PLUGIN_REG_SERVICE_H
+#define DCP_PLUGIN_WORKER_RUNTIME_PLUGIN_REG_SERVICE_H
 
 #include <functional>
 #include <memory>
@@ -92,4 +92,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_WORKER_PLUGIN_REG_SERVICE_H
+#endif  // DCP_PLUGIN_WORKER_RUNTIME_PLUGIN_REG_SERVICE_H

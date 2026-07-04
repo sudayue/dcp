@@ -22,7 +22,7 @@
 #include <vector>
 #include "DylibLoader.h"
 #include "plugin/PluginConstants.h"
-#include "generic_log.h"
+#include "loader_log.h"
 
 namespace fs = std::filesystem;
 

@@ -6,8 +6,8 @@
  * 线程安全（bthread::Mutex），无 brpc 依赖。
  */
 
-#ifndef DCP_WORKER_MODEL_REGISTRY_H
-#define DCP_WORKER_MODEL_REGISTRY_H
+#ifndef DCP_PLUGIN_WORKER_RUNTIME_MODEL_REGISTRY_H
+#define DCP_PLUGIN_WORKER_RUNTIME_MODEL_REGISTRY_H
 
 #include <bthread/mutex.h>
 #include <optional>
@@ -96,4 +96,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_WORKER_MODEL_REGISTRY_H
+#endif  // DCP_PLUGIN_WORKER_RUNTIME_MODEL_REGISTRY_H

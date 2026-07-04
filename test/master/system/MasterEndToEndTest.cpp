@@ -35,7 +35,7 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <nlohmann/json.hpp>
-#include "PluginMainHelper.h"
+#include "net/PortUtils.h"
 #include "TestHelpers.h"
 #include <sstream>
 

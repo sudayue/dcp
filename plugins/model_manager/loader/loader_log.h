@@ -1,23 +1,23 @@
 /**
- * @file generic_log.h
+ * @file loader_log.h
  * @brief 轻量日志宏 — 基于 fprintf(stderr) + snprintf，零外部依赖
  *
  * 接口与 utils/log.h 完全兼容（DBGLOG / INFOLOG / WARNLOG / ERRLOG，printf 风格），
- * 供 dcp_generic_plugin 使用，消除对 butil LOG / butil::string_printf（即 libbrpc.so）的链接依赖。
+ * 供 dcp_model_loader 使用，消除对 butil LOG / butil::string_printf（即 libbrpc.so）的链接依赖。
  *
  * 输出格式：<时间戳> <级别> <内容>
  * 示例：2026-06-25 10:00:00 [INF] [GenericDylibPlugin] Initialize: pluginId=...
  */
 
-#ifndef DCP_PLUGIN_RUNTIME_GENERIC_GENERIC_LOG_H
-#define DCP_PLUGIN_RUNTIME_GENERIC_GENERIC_LOG_H
+#ifndef DCP_PLUGIN_MODEL_MANAGER_LOADER_LOG_H
+#define DCP_PLUGIN_MODEL_MANAGER_LOADER_LOG_H
 
 #include <cstdarg>
 #include <cstdio>
 #include <ctime>
 
 namespace dcp {
-namespace generic_log {
+namespace loader_log {
 
 /** 格式化时间戳到缓冲区，返回写入字节数 */
 inline int makeTimestamp(char* buf, int bufSize) {
@@ -46,19 +46,19 @@ inline void logLine(const char* level, const char* fmt, ...) {
     fflush(stderr);
 }
 
-}  // namespace generic_log
+}  // namespace loader_log
 }  // namespace dcp
 
 // 日志宏 — 接口与 utils/log.h 完全兼容，printf 风格
-#define INFOLOG(...) do { ::dcp::generic_log::logLine("INF", __VA_ARGS__); } while (0)
-#define WARNLOG(...) do { ::dcp::generic_log::logLine("WARN", __VA_ARGS__); } while (0)
-#define ERRLOG(...)  do { ::dcp::generic_log::logLine("ERR", __VA_ARGS__); } while (0)
+#define INFOLOG(...) do { ::dcp::loader_log::logLine("INF", __VA_ARGS__); } while (0)
+#define WARNLOG(...) do { ::dcp::loader_log::logLine("WARN", __VA_ARGS__); } while (0)
+#define ERRLOG(...)  do { ::dcp::loader_log::logLine("ERR", __VA_ARGS__); } while (0)
 
 // DBGLOG：仅在未定义 NDEBUG 时有效（release 构建中 NDEBUG 通常由 CMake 定义）
 #ifdef NDEBUG
 #define DBGLOG(...) do { } while (0)
 #else
-#define DBGLOG(...) do { ::dcp::generic_log::logLine("DBG", __VA_ARGS__); } while (0)
+#define DBGLOG(...) do { ::dcp::loader_log::logLine("DBG", __VA_ARGS__); } while (0)
 #endif
 
-#endif  // DCP_PLUGIN_RUNTIME_GENERIC_GENERIC_LOG_H
+#endif  // DCP_PLUGIN_MODEL_MANAGER_LOADER_LOG_H

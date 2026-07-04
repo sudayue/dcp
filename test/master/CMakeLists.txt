@@ -4,7 +4,8 @@
 set(DCP_MASTER_TEST_INCLUDES
     ${PROJECT_SOURCE_DIR}/src/common
     ${PROJECT_SOURCE_DIR}/src/master
-    ${PROJECT_SOURCE_DIR}/src/plugin/runtime
+    ${PROJECT_SOURCE_DIR}/src/plugin/common
+    ${PROJECT_SOURCE_DIR}/src/plugin/worker_runtime
     ${PROJECT_SOURCE_DIR}/test/common/integration
 )
 
@@ -16,7 +17,6 @@ set(DCP_MASTER_WORKER_TEST_INCLUDES
 set(DCP_MASTER_TEST_LIBS
     dcp_common
     dcp_master_core
-    dcp_plugin_runtime
 )
 
 set(DCP_MASTER_WORKER_TEST_LIBS

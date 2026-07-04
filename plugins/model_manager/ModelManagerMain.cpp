@@ -1,8 +1,8 @@
 /**
- * @file PluginHostMain.cpp
- * @brief 通用插件宿主进程入口
+ * @file ModelManagerMain.cpp
+ * @brief 模型管理插件进程入口
  *
- * 用法：dcp_plugin_host <listen_endpoint> <startup_notify_fd> <model_dir> <library>
+ * 用法：dcp_model_manager <listen_endpoint> <startup_notify_fd> <model_dir> <library>
  *
  * 位置参数（由 PluginProcessLauncher 或 Docker entrypoint 传入）：
  *   argv[1] = listen_endpoint  监听地址（如 0.0.0.0:8721）
@@ -18,7 +18,7 @@
  * 流程：
  * 1. 解析位置参数，双模式加载 PluginManifest
  * 2. dlopen library .so，通过 DCPCreatePlugin 构造 IPlugin 实例
- * 3. 校验 pluginId 一致性，创建 PluginHostService 注册到 brpc Server
+ * 3. 校验 pluginId 一致性，创建 ModelManagerService 注册到 brpc Server
  * 4. 动态端口绑定 → 通知父进程
  * 5. 若 dcp.yaml 可用：初始快速重试 RegisterModel RPC（最多 5 次）
  *    若失败则启动后台线程持续重试（指数退避 1s→60s），直到成功或进程退出
@@ -41,10 +41,11 @@
 #include <brpc/controller.h>
 #include <brpc/server.h>
 #include <yaml-cpp/yaml.h>
-#include "PluginHostService.h"
+#include "ModelManagerService.h"
 #include "BenchmarkCatalog.h"
 #include "plugin/IPlugin.h"
 #include "plugin/PluginConstants.h"
+#include "HostMainHelper.h"
 #include "PluginMainHelper.h"
 #include "plugin/PluginManifest.h"
 #include "PluginUtils.h"
@@ -435,7 +436,7 @@ int main(int argc, char* argv[]) {
     if (argc < 5) {
         ERRLOG("[PluginHost] Usage: %s <listen_endpoint> <startup_notify_fd>"
                " <manifest_path> <library>",
-               argc > 0 ? argv[0] : "dcp_plugin_host");
+               argc > 0 ? argv[0] : "dcp_model_manager");
         return 1;
     }
 
@@ -480,7 +481,7 @@ int main(int argc, char* argv[]) {
     }
 
     // 4. 创建服务、启动 brpc Server、通知父进程
-    dcp::PluginHostService service(std::move(plugin), runtimeManifest);
+    dcp::ModelManagerService service(std::move(plugin), runtimeManifest);
     int actualPort = 0;
 
     // 先创建临时 server 对象来获取实际端口（server 在 StartServerAndNotify 内部 RunUntilAskedToQuit）

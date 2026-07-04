@@ -120,11 +120,11 @@ constexpr const char* kPluginDir = "./plugins";
 /** ZIP 插件包存放目录 */
 constexpr const char* kPluginZipDir = "./plugin_zips";
 
-/** PluginHost 可执行文件路径（library 模式插件需要） */
-constexpr const char* kPluginHostPath = "./libexec/dcp_plugin_host";
+/** ModelManager 可执行文件路径（library 模式插件需要） */
+constexpr const char* kPluginHostPath = "./libexec/dcp_model_manager";
 
-/** 通用 wrapper .so 路径（ZIP 解压时写入 plugin.yaml 的 library 字段） */
-constexpr const char* kGenericPluginSoPath = "./lib/libdcp_generic_plugin.so";
+/** 模型加载器 .so 路径（ZIP 解压时写入 plugin.yaml 的 library 字段） */
+constexpr const char* kGenericPluginSoPath = "./lib/libdcp_model_loader.so";
 
 /** Master workers.list 命名服务文件路径 */
 constexpr const char* kWorkersListPath = "./config/workers.list";

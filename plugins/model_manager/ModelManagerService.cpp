@@ -1,9 +1,9 @@
 /**
- * @file PluginHostService.cpp
- * @brief PluginHost 的 brpc 服务实现
+ * @file ModelManagerService.cpp
+ * @brief 模型管理插件的 brpc 服务实现
  */
 
-#include "PluginHostService.h"
+#include "ModelManagerService.h"
 
 #include <brpc/closure_guard.h>
 
@@ -12,12 +12,12 @@
 
 namespace dcp {
 
-PluginHostService::PluginHostService(std::unique_ptr<IPlugin, DestroyPluginFunc> plugin,
+ModelManagerService::ModelManagerService(std::unique_ptr<IPlugin, DestroyPluginFunc> plugin,
                                      const PluginManifest& manifest)
     : m_plugin(std::move(plugin))
     , m_manifest(manifest) {}
 
-void PluginHostService::Handshake(google::protobuf::RpcController* controller,
+void ModelManagerService::Handshake(google::protobuf::RpcController* controller,
                                   const dcp::plugin::v1::PluginHandshakeRequest* request,
                                   dcp::plugin::v1::PluginHandshakeResponse* response,
                                   google::protobuf::Closure* done) {
@@ -45,7 +45,7 @@ void PluginHostService::Handshake(google::protobuf::RpcController* controller,
     }
 }
 
-void PluginHostService::Execute(google::protobuf::RpcController* controller,
+void ModelManagerService::Execute(google::protobuf::RpcController* controller,
                                 const dcp::plugin::v1::PluginExecuteRequest* request,
                                 dcp::plugin::v1::PluginExecuteResponse* response,
                                 google::protobuf::Closure* done) {
@@ -58,7 +58,7 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
         effectiveAlgorithm = m_manifest.algorithms[0];
     }
 
-    INFOLOG("PluginHostService::Execute: request_id=%s plugin_id=%s algorithm=%s (effective=%s)",
+    INFOLOG("ModelManagerService::Execute: request_id=%s plugin_id=%s algorithm=%s (effective=%s)",
             request->request_id().c_str(), request->plugin_id().c_str(),
             request->algorithm().c_str(), effectiveAlgorithm.c_str());
 
@@ -97,7 +97,7 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
     response->mutable_result()->set_result(execResult.result);
 }
 
-void PluginHostService::HealthCheck(google::protobuf::RpcController* controller,
+void ModelManagerService::HealthCheck(google::protobuf::RpcController* controller,
                                     const dcp::plugin::v1::PluginHealthCheckRequest* request,
                                     dcp::plugin::v1::PluginHealthCheckResponse* response,
                                     google::protobuf::Closure* done) {

@@ -5,8 +5,8 @@
  * 供 MasterServiceImpl 在收到 LoadPlugin 请求时调用的辅助函数。
  */
 
-#ifndef DCP_PLUGIN_RUNTIME_PLUGIN_UTILS_H
-#define DCP_PLUGIN_RUNTIME_PLUGIN_UTILS_H
+#ifndef DCP_PLUGIN_COMMON_PLUGIN_UTILS_H
+#define DCP_PLUGIN_COMMON_PLUGIN_UTILS_H
 
 #include <algorithm>
 #include <cctype>
@@ -152,4 +152,4 @@ bool ScanPluginZipsMetadata(std::vector<PluginZipMeta>* results,
 
 }  // namespace dcp
 
-#endif  // DCP_PLUGIN_RUNTIME_PLUGIN_UTILS_H
+#endif  // DCP_PLUGIN_COMMON_PLUGIN_UTILS_H

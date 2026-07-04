@@ -1,8 +1,8 @@
-# dcp_plugin — 插件子系统子树：SDK 头 + 运行时库 + 宿主进程
+# dcp_plugin — 插件子系统子树：SDK 头 + 公共工具 + worker 侧管理
 #
 # 本目录同时是插件 SDK 头（IPlugin/PluginManifest/PluginConstants/PluginMeta）的单一事实源。
 # dcp::plugin_sdk 为 header-only INTERFACE 库，供外部插件作者与内部模块共用。
-# Master 不依赖 dcp_plugin_runtime（Master 不直接管理插件）。
+# Master 不依赖 dcp_plugin_common/dcp_plugin_worker_runtime（Master 不直接管理插件）。
 
 # ========== dcp_plugin_sdk（header-only INTERFACE 库） ==========
 
@@ -38,7 +38,7 @@ install(EXPORT dcp_plugin_sdkTargets
     DESTINATION lib/cmake/dcp_plugin_sdk
 )
 
-# ========== 插件运行时实现 + 宿主进程 ==========
+# ========== 插件运行时库 ==========
 
-add_subdirectory(runtime)
-add_subdirectory(host)
+add_subdirectory(common)
+add_subdirectory(worker_runtime)

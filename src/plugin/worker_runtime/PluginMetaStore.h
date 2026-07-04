@@ -8,8 +8,8 @@
  * 线程安全（bthread::Mutex）。
  */
 
-#ifndef DCP_PLUGIN_RUNTIME_PLUGIN_META_STORE_H
-#define DCP_PLUGIN_RUNTIME_PLUGIN_META_STORE_H
+#ifndef DCP_PLUGIN_WORKER_RUNTIME_PLUGIN_META_STORE_H
+#define DCP_PLUGIN_WORKER_RUNTIME_PLUGIN_META_STORE_H
 
 #include <bthread/mutex.h>
 #include <optional>
@@ -84,4 +84,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_PLUGIN_RUNTIME_PLUGIN_META_STORE_H
+#endif  // DCP_PLUGIN_WORKER_RUNTIME_PLUGIN_META_STORE_H
