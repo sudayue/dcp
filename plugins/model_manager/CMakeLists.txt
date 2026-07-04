@@ -16,9 +16,6 @@ add_executable(dcp_model_manager
 target_include_directories(dcp_model_manager
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
-        ${PROJECT_SOURCE_DIR}/src/common
-        ${PROJECT_SOURCE_DIR}/src/plugin/common
-        ${PROJECT_SOURCE_DIR}/src/plugin/worker_runtime
 )
 
 target_link_libraries(dcp_model_manager

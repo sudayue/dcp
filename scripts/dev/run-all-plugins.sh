@@ -2,7 +2,7 @@
 # =============================================================================
 # DCP 批量插件启动/停止脚本
 # =============================================================================
-# 扫描 ./plugins/ 目录下所有可用插件，为每个插件启动独立的 dcp_plugin_host 进程。
+# 扫描 ./plugins/ 目录下所有可用插件，为每个插件启动独立的 dcp_model_manager 进程。
 # 端口从 BASE_PORT（默认 8721）开始递增分配。
 #
 # 用法：
@@ -24,7 +24,7 @@ ACTION="${1:-start}"
 MODE="${2:-debug}"
 
 BUILD_DIR="${ROOT_DIR}/build/${MODE}"
-PLUGIN_HOST_BIN="${BUILD_DIR}/bin/dcp_plugin_host"
+PLUGIN_HOST_BIN="${BUILD_DIR}/plugins/model_manager/dcp_model_manager"
 PLUGINS_DIR="${ROOT_DIR}/plugins"
 PID_DIR="${ROOT_DIR}/.plugin_pids"
 LOG_DIR="${ROOT_DIR}/logs/plugins"
@@ -53,11 +53,11 @@ find_plugins() {
             # ZIP 插件：PluginHost 使用 generic wrapper，
             # 算法 .so 由 GenericDylibPlugin 按 plugin.yaml 的 library 字段加载
             ptype="yaml"
-            local generic_so="${BUILD_DIR}/lib/libdcp_generic_plugin.so"
+            local generic_so="${BUILD_DIR}/plugins/model_manager/bin/libdcp_model_loader.so"
             if [[ -f "$generic_so" ]]; then
                 lib_path="$generic_so"
             else
-                echo "  [skip] $name: libdcp_generic_plugin.so not found at $generic_so" >&2
+                echo "  [skip] $name: libdcp_model_loader.so not found at $generic_so" >&2
                 continue
             fi
         elif [[ -f "$d/plugin.yaml" ]]; then
@@ -93,7 +93,7 @@ find_plugins() {
 # ------------------------------------------------------------------
 do_start() {
     if [[ ! -f "${PLUGIN_HOST_BIN}" ]]; then
-        echo "ERROR: dcp_plugin_host not found at ${PLUGIN_HOST_BIN}"
+        echo "ERROR: dcp_model_manager not found at ${PLUGIN_HOST_BIN}"
         echo "  Run ./scripts/build.sh ${MODE} first"
         exit 1
     fi
@@ -249,11 +249,11 @@ do_status() {
     echo ""
     echo "  Running: ${running}  Dead: ${dead}"
 
-    # 也列出不在管理中的 dcp_plugin_host 进程
-    local orphans=$(pgrep -f "dcp_plugin_host" 2>/dev/null || true)
+    # 也列出不在管理中的 dcp_model_manager 进程
+    local orphans=$(pgrep -f "dcp_model_manager" 2>/dev/null || true)
     if [[ -n "$orphans" ]]; then
         echo ""
-        echo "  All dcp_plugin_host processes:"
+        echo "  All dcp_model_manager processes:"
         ps -p $orphans -o pid,args --no-headers 2>/dev/null | while read line; do
             echo "    $line"
         done

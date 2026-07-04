@@ -8,7 +8,7 @@
  *   2. 临时 SIGILL/SIGSEGV 处理器（捕获崩溃现场写诊断信息后恢复默认行为）
  *
  * 使用边界：
- *   - 编译进插件 .so（libdcp_generic_plugin.so 及 dcp_configure_plugin 构建的各插件 .so）
+ *   - 编译进插件 .so（libdcp_model_loader.so 及 dcp_configure_plugin 构建的各插件 .so）
  *   - 调用方：GenericDylibPlugin::Initialize()
  *   - 不在 dcp_common 中
  */

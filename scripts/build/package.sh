@@ -164,12 +164,12 @@ package_distributed() {
     echo "  dcp_worker"
 
     # PluginHost（框架内部二进制，仅 Worker posix_spawn 调用）
-    local PLUGIN_HOST="${BIN_DIR}/bin/dcp_plugin_host"
+    local PLUGIN_HOST="${BIN_DIR}/plugins/model_manager/dcp_model_manager"
     if [[ -f "${PLUGIN_HOST}" ]]; then
         cp "${PLUGIN_HOST}" "${STAGE_DIR}/libexec/"
-        echo "  dcp_plugin_host (libexec)"
+        echo "  dcp_model_manager (libexec)"
     else
-        echo "  注意: dcp_plugin_host 未构建，跳过"
+        echo "  注意: dcp_model_manager 未构建，跳过"
     fi
 
     # --- 插件 ---
@@ -257,7 +257,7 @@ package_distributed() {
 package_standalone() {
     local BIN_DIR="${BUILD_DIR}"
     local STANDALONE_BIN="${BIN_DIR}/src/standalone/dcp_standalone"
-    local GENERIC_PLUGIN="${BIN_DIR}/lib/libdcp_generic_plugin.so"
+    local GENERIC_PLUGIN="${BIN_DIR}/plugins/model_manager/bin/libdcp_model_loader.so"
 
     echo "=== 打包：单机模式 (${MODE}) ==="
 
@@ -275,17 +275,17 @@ package_standalone() {
     echo "  dcp_standalone"
 
     # PluginHost（libexec/ 下，供插件独立进程模式使用）
-    local PLUGIN_HOST="${BIN_DIR}/bin/dcp_plugin_host"
+    local PLUGIN_HOST="${BIN_DIR}/plugins/model_manager/dcp_model_manager"
     if [[ -f "${PLUGIN_HOST}" ]]; then
         mkdir -p "${STAGE_DIR}/libexec"
         cp "${PLUGIN_HOST}" "${STAGE_DIR}/libexec/"
-        echo "  dcp_plugin_host (libexec)"
+        echo "  dcp_model_manager (libexec)"
     fi
 
     # --- Generic Plugin 库 ---
     if [[ -f "${GENERIC_PLUGIN}" ]]; then
         cp "${GENERIC_PLUGIN}" "${STAGE_DIR}/lib/"
-        echo "  libdcp_generic_plugin.so"
+        echo "  libdcp_model_loader.so"
     fi
 
     # --- 插件 ---

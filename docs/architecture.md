@@ -80,7 +80,7 @@ plugins/<name>/
 联合匹配将 catalog `models[].id` 关联到 ZIP 插件的 `plugin_id`，
 匹配到的 `id` 存入 `PluginMetaStore`，供调度层按 `id` 路由作业。
 
-两种方式最终都通过 `ExtractAndPreparePlugin()` 完成：读取 `model_info.json` → 解压到 `plugins/` → 生成 `plugin.yaml`（library 指向 `libdcp_generic_plugin.so`）。
+两种方式最终都通过 `ExtractAndPreparePlugin()` 完成：读取 `model_info.json` → 解压到 `plugins/` → 生成 `plugin.yaml`（library 指向 `libdcp_model_loader.so`）。
 
 > 详见 [plugin-dynamic-api.md](plugin-dynamic-api.md)。
 
@@ -172,8 +172,8 @@ dcp_common (静态库，Proto + 模型 + 插件运行时 + 执行器)
 ├── dcp_master_core → dcp_master (可执行文件)
 ├── dcp_worker_core → dcp_worker (可执行文件)
 ├── dcp_standalone_core → dcp_standalone (可执行文件，算法通过 dlopen 加载)
-├── dcp_generic_plugin (Model B 通用动态库，链接 GenericDylibPlugin)
-├── dcp_plugin_host (Model B 出进程宿主，链接 PluginHostService)
+├── dcp_model_loader (Model B 通用动态库，链接 GenericDylibPlugin)
+├── dcp_model_manager (Model B 出进程宿主，链接 PluginHostService)
 └── dcp_bellhop_plugin (Model A 独立插件动态库，继承 PluginServiceBase)
 ```
 

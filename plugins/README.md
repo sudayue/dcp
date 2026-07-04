@@ -14,7 +14,7 @@
 | **[bellhop](bellhop/README.md)** | Model A（独立进程） | Bellhop 参考实现，继承 `PluginServiceBase` |
 | **[demo_model](demo_model/)** | Model B（.so 动态库） | 通用插件框架端到端验证示例，通过 `model_info.json` + `GenericDylibPlugin` 零代码适配 |
 | **[Ram_linux_lib_ZHC](Ram_linux_lib_ZHC/)** | Model B（.so 动态库） | 中海潮声场计算算法，基于射线理论，ARM64 架构预编译库 |
-| **[ram_linux_lib](ram_linux_lib/)** | Model B（.so 动态库） | 声场计算算法 x86_64 版本，通过 `model_info.json` + `libdcp_generic_plugin.so` 零代码适配 |
+| **[ram_linux_lib](ram_linux_lib/)** | Model B（.so 动态库） | 声场计算算法 x86_64 版本，通过 `model_info.json` + `libdcp_model_loader.so` 零代码适配 |
 
 ## 文档
 

@@ -48,7 +48,7 @@ echo ""
 # ==========================================================================
 # Step 1: 构建共享运行时基础镜像（仅一次）
 # ==========================================================================
-# 基础镜像包含所有插件共用的 dcp_plugin_host、libdcp_generic_plugin.so、
+# 基础镜像包含所有插件共用的 dcp_model_manager、libdcp_model_loader.so、
 # 运行时 .so 依赖（brpc、protobuf、ssl 等），编译一次即可。
 PLUGIN_BASE_IMAGE="dcp-plugin-base:${VERSION}-${ARCH}"
 

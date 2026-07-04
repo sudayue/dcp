@@ -74,8 +74,8 @@ dcp_common (静态库，Proto + 共享模型/接口 + 网络工具；不含插�
 
 `src/plugin/` 收敛插件子系统框架：SDK 头（`IPlugin`/`PluginManifest`/`PluginConstants`/`PluginMeta`）
 由 `dcp::plugin_sdk`（header-only）安装给外部插件作者；公共工具 .cpp 在 `src/plugin/common/`，
-Worker 侧管理 .cpp 在 `src/plugin/worker_runtime/`。模型管理插件（原 `dcp_plugin_host`）与加载器
-（原 `dcp_generic_plugin`）已迁出到 `plugins/model_manager/` 作为业务插件。源码树内
+Worker 侧管理 .cpp 在 `src/plugin/worker_runtime/`。模型管理插件（原 `dcp_model_manager`）与加载器
+（原 `dcp_model_loader`）已迁出到 `plugins/model_manager/` 作为业务插件。源码树内
 `#include "plugin/xxx.h"` 经 include 路径 `src/` 解析到 `src/plugin/`。
 
 关键约束：
@@ -113,7 +113,7 @@ AGENTS.md 中有完整规范，这里只列关键点：
 
 - C++17，CMake 3.16+，Ninja 构建
 - 命名：类/函数 PascalCase，变量 camelCase，成员 `m_` 前缀，枚举值 `k` 前缀
-- 构建产物命名：可执行文件与动态库一律 snake_case（如 `dcp_master`、`dcp_plugin_host`、`libdcp_generic_plugin.so`），禁止 PascalCase
+- 构建产物命名：可执行文件与动态库一律 snake_case（如 `dcp_master`、`dcp_model_manager`、`libdcp_model_loader.so`），禁止 PascalCase
 - Include 顺序：对应头文件 → 标准库 → 第三方库 → 项目内部
 - 缩进 4 空格，行宽 120，函数大括号换行
 - 函数超过 50 行时，按功能职责拆分为更小的私有方法或辅助函数

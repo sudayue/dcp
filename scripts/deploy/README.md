@@ -183,8 +183,8 @@ multi-user.target
         │
         └── dcp-plugins.service  (Restart=always)
               └── dcp-plugins watch
-                    ├── dcp_plugin_host (plugin-1, port 8721)
-                    ├── dcp_plugin_host (plugin-2, port 8722)
+                    ├── dcp_model_manager (plugin-1, port 8721)
+                    ├── dcp_model_manager (plugin-2, port 8722)
                     └── ...
 ```
 

@@ -227,18 +227,18 @@ install_from_build_tree() {
             make_dir "${PREFIX}/libexec"
             install_file "${BUILD_DIR}/src/master/dcp_master"  "${PREFIX}/bin/dcp_master"  "755"
             install_file "${BUILD_DIR}/src/worker/dcp_worker"  "${PREFIX}/bin/dcp_worker"  "755"
-            if [[ -f "${BUILD_DIR}/bin/dcp_plugin_host" ]]; then
-                install_file "${BUILD_DIR}/bin/dcp_plugin_host" "${PREFIX}/libexec/dcp_plugin_host" "755"
+            if [[ -f "${BUILD_DIR}/plugins/model_manager/dcp_model_manager" ]]; then
+                install_file "${BUILD_DIR}/plugins/model_manager/dcp_model_manager" "${PREFIX}/libexec/dcp_model_manager" "755"
             else
-                warn "dcp_plugin_host 未构建，跳过"
+                warn "dcp_model_manager 未构建，跳过"
             fi
             ;;
         standalone)
             install_file "${BUILD_DIR}/src/standalone/dcp_standalone" "${PREFIX}/bin/dcp_standalone" "755"
             # Generic plugin 库
-            local generic_so="${BUILD_DIR}/lib/libdcp_generic_plugin.so"
+            local generic_so="${BUILD_DIR}/plugins/model_manager/bin/libdcp_model_loader.so"
             if [[ -f "${generic_so}" ]]; then
-                install_file "${generic_so}" "${PREFIX}/lib/libdcp_generic_plugin.so"
+                install_file "${generic_so}" "${PREFIX}/lib/libdcp_model_loader.so"
             fi
             ;;
     esac
@@ -289,7 +289,7 @@ install_from_build_tree() {
         distributed)
             resolve_bins+=("${BUILD_DIR}/src/master/dcp_master")
             resolve_bins+=("${BUILD_DIR}/src/worker/dcp_worker")
-            [[ -f "${BUILD_DIR}/bin/dcp_plugin_host" ]] && resolve_bins+=("${BUILD_DIR}/bin/dcp_plugin_host")
+            [[ -f "${BUILD_DIR}/plugins/model_manager/dcp_model_manager" ]] && resolve_bins+=("${BUILD_DIR}/plugins/model_manager/dcp_model_manager")
             ;;
         standalone)
             resolve_bins+=("${BUILD_DIR}/src/standalone/dcp_standalone")

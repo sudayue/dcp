@@ -22,8 +22,8 @@ ACTION="${1:-status}"
 BASE_PORT=8721
 PID_DIR="${DCP_HOME}/.plugin_pids"
 LOG_DIR="${DCP_HOME}/logs/plugins"
-PLUGIN_HOST="${DCP_HOME}/libexec/dcp_plugin_host"
-GENERIC_SO="${DCP_HOME}/lib/libdcp_generic_plugin.so"
+PLUGIN_HOST="${DCP_HOME}/libexec/dcp_model_manager"
+GENERIC_SO="${DCP_HOME}/lib/libdcp_model_loader.so"
 
 # ============================================================================
 # 插件发现
@@ -36,8 +36,8 @@ find_plugins() {
         [[ "$name" == "README.md" ]] && continue
 
         # model_info.json 存在 → ZIP/外部插件（算法 .so 无 DCPCreatePlugin），
-        # 固定用 generic wrapper 作为 dcp_plugin_host 的 IPlugin 工厂 .so；
-        # 其 plugin.yaml 的 library 指向算法 .so，不能直接传给 dcp_plugin_host。
+        # 固定用 generic wrapper 作为 dcp_model_manager 的 IPlugin 工厂 .so；
+        # 其 plugin.yaml 的 library 指向算法 .so，不能直接传给 dcp_model_manager。
         # 无 model_info.json → 源码构建插件，library 指向自带 IPlugin .so。
         local lib_path=""
         if [[ -f "$d/model_info.json" ]]; then

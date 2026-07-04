@@ -83,7 +83,7 @@ Standalone 启动时自动执行以下操作：
 │       ├── model_info.json
 │       └── lib/*.so
 ├── plugin_zips/             # ZIP 插件包（启动时自动解压到 plugins/）
-├── libexec/dcp_plugin_host   # PluginHost 二进制（外部进程模式需要）
+├── libexec/dcp_model_manager   # PluginHost 二进制（外部进程模式需要）
 └── lib/                     # 共享库依赖
 ```
 

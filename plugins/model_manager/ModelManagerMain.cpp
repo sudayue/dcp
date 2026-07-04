@@ -46,7 +46,6 @@
 #include "plugin/IPlugin.h"
 #include "plugin/PluginConstants.h"
 #include "HostMainHelper.h"
-#include "PluginMainHelper.h"
 #include "plugin/PluginManifest.h"
 #include "PluginUtils.h"
 #include "plugin_registry.pb.h"
