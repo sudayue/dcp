@@ -5,9 +5,9 @@
  * 实现 ModelRegistryService（plugin_registry.proto），
  * 插件容器启动后调用此服务注册自己。
  *
- * catalog id 匹配已下沉到 PluginHost 侧：
- * PluginHost 启动时本地匹配 catalog id，通过 RegisterModelRequest.id 上报，
- * 本服务直接使用请求中的 id，不再需要 BenchmarkCatalog。
+ * catalog id 匹配在 model_manager 侧：
+ * model_manager 启动时本地匹配 catalog id，通过 RegisterModelRequest.id 上报，
+ * 本服务直接使用请求中的 id。
  */
 
 #ifndef DCP_PLUGIN_WORKER_RUNTIME_PLUGIN_REG_SERVICE_H

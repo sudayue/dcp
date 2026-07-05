@@ -42,12 +42,13 @@
 #include <brpc/server.h>
 #include <yaml-cpp/yaml.h>
 #include "ModelManagerService.h"
-#include "BenchmarkCatalog.h"
+#include "catalog.h"
+#include "model_id.h"
+#include "model_info.h"
 #include "plugin/IPlugin.h"
 #include "plugin/PluginConstants.h"
 #include "HostMainHelper.h"
 #include "plugin/PluginManifest.h"
-#include "PluginUtils.h"
 #include "plugin_registry.pb.h"
 #include "utils/log.h"
 
@@ -187,44 +188,6 @@ struct RegistrationContext {
 };
 
 /**
- * @brief 查找 catalog JSON 文件
- *
- * 从 dcp.yaml 的 plugin.catalog_path 读取文件名（如 "PROPOGATION.json"），
- * 相对路径以 dcp.yaml 所在目录为基准（即 /opt/dcp/conf/）。
- * 支持绝对路径（向后兼容）。
- *
- * @param configPath   dcp.yaml 路径
- * @param manifestPath 插件根目录（保留参数，供未来扩展）
- * @return catalog JSON 路径，未找到返回空字符串
- */
-std::string FindCatalogFile(const std::string& configPath,
-                            const std::string& /*manifestPath*/) {
-    try {
-        YAML::Node config = YAML::LoadFile(configPath);
-        if (config["plugin"] && config["plugin"]["catalog_path"]) {
-            std::string catalogPath = config["plugin"]["catalog_path"].as<std::string>();
-            if (catalogPath.empty()) return "";
-
-            // 相对路径：以 dcp.yaml 所在目录为基准
-            if (catalogPath[0] != '/') {
-                std::string configDir =
-                    fs::path(configPath).parent_path().string();
-                catalogPath = configDir + "/" + catalogPath;
-            }
-
-            if (fs::exists(catalogPath)) {
-                INFOLOG("[PluginHost] Using catalog: %s", catalogPath.c_str());
-                return catalogPath;
-            }
-            WARNLOG("[PluginHost] catalog not found: %s", catalogPath.c_str());
-        }
-    } catch (const YAML::Exception&) {
-        // 配置解析失败，静默跳过
-    }
-    return "";
-}
-
-/**
  * @brief 准备自注册所需的上下文数据
  *
  * 读取 model_info.json、计算 pluginId、解析 dcp.yaml，
@@ -297,7 +260,7 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(
 
         // 匹配 catalog id（PluginHost 本地完成，无需等到注册到 Worker）
         int catalogId = -1;
-        std::string catalogPath = FindCatalogFile(configPath, manifestPath);
+        std::string catalogPath = dcp::FindCatalogFile(configPath);
         if (!catalogPath.empty()) {
             dcp::BenchmarkCatalog catalog;
             if (dcp::ParseBenchmarkCatalog(catalogPath, &catalog)) {

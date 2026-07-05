@@ -11,11 +11,15 @@ add_executable(dcp_model_manager
     ModelManagerMain.cpp
     ModelManagerService.cpp
     HostMainHelper.cpp
+    model_info.cpp
+    model_id.cpp
+    catalog.cpp
 )
 
 target_include_directories(dcp_model_manager
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/loader
 )
 
 target_link_libraries(dcp_model_manager

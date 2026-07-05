@@ -26,8 +26,8 @@ namespace dcp {
  * @brief 线程安全的 ZIP 插件元数据存储
  *
  * 数据来源：
- *   1. 启动时 ScanPluginZipsMetadata() 扫描 ./plugin_zips/
- *   2. 运行时 PluginHost 通过 RegisterModel RPC 注册
+ *   model_manager 进程运行时通过 RegisterModel RPC 注册（plugin_id/catalog 由
+ *   model_manager 从 model_info.json 计算）。框架侧不再启动期预注册。
  *
  * 存储层保证：所有条目均有非空的 modelInfoJson，查询侧无需过滤。
  */

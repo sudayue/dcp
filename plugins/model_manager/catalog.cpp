@@ -1,17 +1,20 @@
 /**
- * @file BenchmarkCatalog.cpp
- * @brief 插件基准评测目录解析实现
+ * @file catalog.cpp
+ * @brief ZIP 插件 catalog 匹配实现
  */
 
-#include "BenchmarkCatalog.h"
+#include "catalog.h"
 
+#include <filesystem>
 #include <fstream>
-#include <unordered_map>
+#include <stdexcept>
 
 #include <nlohmann/json.hpp>
+#include <yaml-cpp/yaml.h>
 
-#include "PluginUtils.h"
-#include "utils/log.h"
+#include "loader_log.h"
+
+namespace fs = std::filesystem;
 
 namespace dcp {
 
@@ -35,21 +38,18 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalo
 
     catalog->sourceFile = jsonPath.substr(jsonPath.rfind('/') + 1);
 
-    // 解析 freqs
     if (j.contains("freqs") && j["freqs"].is_array()) {
         for (const auto& v : j["freqs"]) {
             catalog->freqs.push_back(v.get<int>());
         }
     }
 
-    // 解析 bathy_depths
     if (j.contains("bathy_depths") && j["bathy_depths"].is_array()) {
         for (const auto& v : j["bathy_depths"]) {
             catalog->bathyDepths.push_back(v.get<int>());
         }
     }
 
-    // 解析 models[] → BenchmarkModel
     if (!j.contains("models") || !j["models"].is_array()) {
         ERRLOG("BenchmarkCatalog: missing 'models' array in %s", jsonPath.c_str());
         return false;
@@ -57,7 +57,6 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalo
 
     for (const auto& m : j["models"]) {
         BenchmarkModel model;
-        // catalog JSON 中 id 为字符串（如 "5"），转为 int
         std::string idStr = m.value("id", "");
         try {
             model.id = std::stoi(idStr);
@@ -65,7 +64,6 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalo
             model.id = -1;
         }
 
-        // 将所有字段存入 fields（id 除外），用于动态匹配
         for (auto it = m.begin(); it != m.end(); ++it) {
             const std::string& key = it.key();
             if (key == "id") continue;
@@ -76,7 +74,6 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalo
             } else if (it.value().is_number()) {
                 value = std::to_string(it.value().get<int>());
             } else if (it.value().is_array() && !it.value().empty()) {
-                // 数组取首元素（如 theory: ["RAYS"] → "RAYS"）
                 if (it.value()[0].is_string()) {
                     value = it.value()[0].get<std::string>();
                 } else {
@@ -96,10 +93,7 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalo
         return false;
     }
 
-
-    // 解析 datas[] → 归入对应 BenchmarkModel.entries（datas[].model_id → models[].id）
     if (j.contains("datas") && j["datas"].is_array()) {
-        // 构建 id → index 映射
         std::unordered_map<int, size_t> idToIndex;
         for (size_t i = 0; i < catalog->models.size(); ++i) {
             if (catalog->models[i].id >= 0) {
@@ -143,16 +137,8 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalo
 
 namespace {
 
-/**
- * @brief 从 model_info.json 中提取指定字段的字符串值
- *
- * 处理类型差异：字符串直接返回，数组取首元素，数值/布尔转为字符串。
- *
- * @param json  model_info.json 解析后的 JSON object
- * @param key  字段名
- * @return 字段的字符串表示，不存在返回空字符串
- */
-std::string ExtractFieldValue(const nlohmann::json& json, const std::string& key) {
+std::string ExtractFieldValue(const nlohmann::json& json, const std::string& key)
+{
     if (!json.contains(key)) {
         return "";
     }
@@ -161,7 +147,6 @@ std::string ExtractFieldValue(const nlohmann::json& json, const std::string& key
         return val.get<std::string>();
     }
     if (val.is_array() && !val.empty()) {
-        // 数组取首元素（如 theory: ["RAYS"] → "RAYS"）
         if (val[0].is_string()) {
             return val[0].get<std::string>();
         }
@@ -176,19 +161,12 @@ std::string ExtractFieldValue(const nlohmann::json& json, const std::string& key
     return val.dump();
 }
 
-/**
- * @brief 动态字段匹配：遍历 catalog model 的 fields，与 model_info.json 同名字段逐一比对
- *
- * @param model        catalog 中的 model 条目
- * @param modelJson    model_info.json 解析后的 JSON object
- * @return true 所有字段均匹配
- */
-bool DynamicMatchModel(const BenchmarkModel& model, const nlohmann::json& modelJson) {
+bool DynamicMatchModel(const BenchmarkModel& model, const nlohmann::json& modelJson)
+{
     for (const auto& kv : model.fields) {
         const std::string& key = kv.first;
         const std::string& expectedValue = kv.second;
         std::string actualValue = ExtractFieldValue(modelJson, key);
-        // 兜底：model_info.json 中可能用 "version" 代替 "model_version"
         if (actualValue.empty() && key == "model_version") {
             actualValue = ExtractFieldValue(modelJson, "version");
         }
@@ -214,14 +192,37 @@ int MatchSingleModel(const BenchmarkCatalog& catalog, const std::string& modelIn
         if (model.id < 0 || model.fields.empty()) continue;
 
         if (DynamicMatchModel(model, modelJson)) {
-            INFOLOG("BenchmarkCatalog: matched → catalog id=%d (catalog=%s)\n"
-                    "  matched fields: %s",
-                    model.id, catalog.sourceFile.c_str(),
-                    nlohmann::json(model.fields).dump().c_str());
+            INFOLOG("BenchmarkCatalog: matched → catalog id=%d (catalog=%s)",
+                    model.id, catalog.sourceFile.c_str());
             return model.id;
         }
     }
     return -1;
+}
+
+std::string FindCatalogFile(const std::string& configPath)
+{
+    try {
+        YAML::Node config = YAML::LoadFile(configPath);
+        if (config["plugin"] && config["plugin"]["catalog_path"]) {
+            std::string catalogPath = config["plugin"]["catalog_path"].as<std::string>();
+            if (catalogPath.empty()) return "";
+
+            if (catalogPath[0] != '/') {
+                std::string configDir = fs::path(configPath).parent_path().string();
+                catalogPath = configDir + "/" + catalogPath;
+            }
+
+            if (fs::exists(catalogPath)) {
+                INFOLOG("[Catalog] Using catalog: %s", catalogPath.c_str());
+                return catalogPath;
+            }
+            WARNLOG("[Catalog] catalog not found: %s", catalogPath.c_str());
+        }
+    } catch (const YAML::Exception&) {
+        // 配置解析失败，静默跳过
+    }
+    return "";
 }
 
 }  // namespace dcp

@@ -38,17 +38,8 @@ bool StandaloneApp::InitMasterAndWorker()
     m_masterService = std::make_unique<MasterServiceImpl>();
     m_workerComponent = std::make_shared<WorkerComponent>();
 
-    // 扫描 plugin_zips/ 预注册元数据。启动期即用 catalog 匹配出真实 id（若有 catalog），
-    // 避免 -1 中间态；PluginHost 运行时上报的 id 与之一致，PluginMetaStore 无需覆盖。
-    std::vector<PluginZipMeta> zipMetas;
-    ScanPluginZipsMetadata(&zipMetas, m_options.catalogPath);
-    auto* metaStore = m_workerComponent->GetMetaStore();
-    if (metaStore) {
-        for (const auto& meta : zipMetas) {
-            metaStore->Register(meta.pluginId, meta.id, meta.modelInfoJson);
-        }
-        INFOLOG("Standalone: scanned %zu plugin zip(s) for metadata", zipMetas.size());
-    }
+    // ZIP 插件元数据（plugin_id/catalog）由 model_manager 进程运行时自注册上报，
+    // PluginMetaStore 在收到 RegisterModel RPC 时填充；框架侧不再启动期预注册。
 
     // 注入执行器：WorkerComponent 同时实现 JobExecutor 接口，直接上转型共享所有权
     // （shared_ptr<WorkerComponent> → shared_ptr<JobExecutor>）。JobDispatcher 与

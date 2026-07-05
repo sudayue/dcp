@@ -12,8 +12,6 @@
 #include <string>
 #include <vector>
 
-#include <nlohmann/json.hpp>
-
 namespace dcp {
 
 /**
@@ -78,41 +76,6 @@ struct PluginManifest {
  * @return manifest/error 非空指针且文件合法时返回 true
  */
 bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manifest, std::string* error);
-
-/**
- * 从 model_info.json 构建 PluginManifest（无需 plugin.yaml）
- *
- * 读取 modelInfoDir/model_info.json，使用 DerivePluginId 和
- * DeriveAlgorithmFromFunction 派生所有字段。适用于外部 ZIP 插件
- * （仅有 model_info.json + .so，无 plugin.yaml）。
- *
- * @param modelInfoDir 包含 model_info.json 的目录
- * @param manifest 成功时写入构建的清单
- * @param error 失败时的人类可读原因
- * @return 成功时返回 true
- */
-bool BuildManifestFromModelJson(const std::string& modelInfoDir,
-                                PluginManifest* manifest,
-                                std::string* error);
-
-/**
- * 从已解析的 model_info.json JSON 对象填充 PluginManifest 字段
- *
- * 与文件路径版本功能等价，但接受已解析的 nlohmann::json 对象，
- * 避免调用方重复执行 JSON 解析和字段提取逻辑。
- *
- * 填充的字段：pluginId (via DerivePluginId), pluginVersion (去 V/v 前缀),
- * displayName, algorithms, protocolVersion, defaultTimeoutMs, enabled,
- * numThreads, maxResultSizeMb.
- *
- * @param j model_info.json 的 nlohmann::json 对象
- * @param[out] manifest 被填充的 manifest（调用前先清空 algorithms）
- * @param[out] error 失败时的错误信息
- * @return true 成功
- */
-bool BuildManifestFromModelJson(const nlohmann::json& j,
-                                PluginManifest* manifest,
-                                std::string* error);
 
 /**
  * 对算法名列表做规范化：去空、排序、去重。
