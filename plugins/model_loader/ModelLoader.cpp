@@ -17,7 +17,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include "plugin/PluginConstants.h"
-#include "loader_log.h"
+#include "plugin/PluginLog.h"
 
 namespace fs = std::filesystem;
 

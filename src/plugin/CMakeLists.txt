@@ -26,6 +26,7 @@ install(FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/IPlugin.h
     ${CMAKE_CURRENT_SOURCE_DIR}/PluginManifest.h
     ${CMAKE_CURRENT_SOURCE_DIR}/PluginConstants.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/PluginLog.h
     DESTINATION include/plugin
 )
 

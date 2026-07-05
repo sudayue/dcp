@@ -23,7 +23,7 @@ message(STATUS "DCP_USE_CONAN=ON")
 # Conan CMakeDeps 为每个依赖生成 *-config.cmake，目标名：
 #   protobuf::libprotobuf, OpenSSL::SSL, OpenSSL::Crypto, brpc::brpc,
 #   gflags::gflags, yaml-cpp::yaml-cpp, leveldb::leveldb, ZLIB::ZLIB,
-#   nlohmann_json::nlohmann_json
+#   nlohmann_json::nlohmann_json, spdlog::spdlog
 find_package(protobuf CONFIG REQUIRED)
 find_package(gflags CONFIG REQUIRED)
 find_package(OpenSSL CONFIG REQUIRED)
@@ -32,6 +32,7 @@ find_package(leveldb CONFIG REQUIRED)
 find_package(ZLIB CONFIG REQUIRED)
 find_package(brpc CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
+find_package(spdlog CONFIG REQUIRED)
 
 # protoc 由 Conan 的 protobuf::protoc 提供（CMakeDeps 生成器表达式）
 set(DCP_PROTOC_EXECUTABLE "$<TARGET_FILE:protobuf::protoc>")
@@ -51,6 +52,7 @@ set(DCP_PROTOC_EXTRA_ARGS "")
 add_library(dcp::gflags ALIAS gflags::gflags)
 add_library(dcp::brpc ALIAS brpc::brpc)
 add_library(dcp::yaml_cpp ALIAS yaml-cpp::yaml-cpp)
+add_library(dcp::spdlog ALIAS spdlog::spdlog)
 
 add_library(dcp_external_includes INTERFACE)
 target_include_directories(dcp_external_includes SYSTEM INTERFACE

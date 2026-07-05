@@ -24,6 +24,7 @@ target_include_directories(dcp_model_loader
 target_link_libraries(dcp_model_loader
     PRIVATE
         dcp::plugin_sdk
+        dcp::spdlog
         dcp::yaml_cpp
         nlohmann_json::nlohmann_json
         OpenSSL::Crypto

@@ -2,10 +2,10 @@
  * @file ModelLoader.h
  * @brief ZIP 插件模型解析 — model_info.json → manifest、model_id(SHA256)、catalog 匹配
  *
- * model_manager.so（ZIP wrapper）专用：GenericDylibPlugin::Initialize 调用本模块完成
- * ZIP 注册数据计算。框架宿主不持有此逻辑（路线 A：ZIP 机制归 model_manager）。
+ * model_loader.so（ZIP wrapper）专用：GenericDylibPlugin::Initialize 调用本模块完成
+ * ZIP 注册数据计算。框架宿主不持有此逻辑（路线 A：ZIP 机制归 model_loader）。
  *
- * 零 brpc：日志走 loader_log.h，不依赖 dcp_common / utils/log.h。
+ * 零 brpc：日志走 plugin/PluginLog.h（spdlog），不依赖 dcp_common / utils/log.h。
  */
 
 #ifndef DCP_PLUGIN_MODEL_MANAGER_LOADER_MODEL_LOADER_H

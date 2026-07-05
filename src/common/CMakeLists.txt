@@ -62,6 +62,7 @@ target_link_libraries(dcp_common
         protobuf::libprotobuf
         dcp::brpc
         dcp::yaml_cpp
+        dcp::spdlog
         OpenSSL::Crypto
         ${CMAKE_DL_LIBS}
 )
