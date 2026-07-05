@@ -22,10 +22,8 @@
 #include <unordered_set>
 #include <vector>
 #include <nlohmann/json.hpp>
-#include "catalog.h"
 #include "DylibLoader.h"
-#include "model_id.h"
-#include "model_info.h"
+#include "ModelLoader.h"
 #include "plugin/PluginConstants.h"
 #include "loader_log.h"
 

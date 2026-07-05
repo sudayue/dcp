@@ -13,14 +13,11 @@
 add_library(dcp_model_manager SHARED
     loader/GenericDylibPlugin.cpp
     loader/DylibLoader.cpp
-    model_info.cpp
-    model_id.cpp
-    catalog.cpp
+    loader/ModelLoader.cpp
 )
 
 target_include_directories(dcp_model_manager
     PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/loader
 )
 
