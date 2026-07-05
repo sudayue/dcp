@@ -5,7 +5,7 @@
  * model_loader.so（ZIP wrapper）专用：GenericDylibPlugin::Initialize 调用本模块完成
  * ZIP 注册数据计算。框架宿主不持有此逻辑（路线 A：ZIP 机制归 model_loader）。
  *
- * 零 brpc：日志走 plugin/PluginLog.h（spdlog），不依赖 dcp_common / utils/log.h。
+ * 零 brpc：日志走 utils/log.h（spdlog，header-only，不链接 dcp_common）。
  */
 
 #ifndef DCP_PLUGIN_MODEL_MANAGER_LOADER_MODEL_LOADER_H

@@ -18,6 +18,10 @@ target_include_directories(dcp_plugin_sdk INTERFACE
 
 target_compile_features(dcp_plugin_sdk INTERFACE cxx_std_11)
 
+# 插件经 SDK 获得基础日志能力（dcp::log：spdlog + utils/log.h），依赖方向：SDK → log（基础）
+# 仅构建期依赖：安装后的外部插件自带 spdlog，不强制导出 dcp_log
+target_link_libraries(dcp_plugin_sdk INTERFACE $<BUILD_INTERFACE:dcp::log>)
+
 # ===== 安装规则 =====
 # 从本目录（单一事实源）安装公共 SDK 头到 include/plugin/，避免两份拷贝漂移。
 # PluginMeta.h 为内部共享类型，不对外安装。
@@ -26,7 +30,6 @@ install(FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/IPlugin.h
     ${CMAKE_CURRENT_SOURCE_DIR}/PluginManifest.h
     ${CMAKE_CURRENT_SOURCE_DIR}/PluginConstants.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/PluginLog.h
     DESTINATION include/plugin
 )
 

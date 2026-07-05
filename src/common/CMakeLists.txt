@@ -32,6 +32,14 @@ dcp_compile_proto(scheduler "${CMAKE_CURRENT_SOURCE_DIR}/proto/scheduler.proto")
 dcp_compile_proto(plugin_runtime "${CMAKE_CURRENT_SOURCE_DIR}/proto/plugin_runtime.proto")
 dcp_compile_proto(MasterHttp "${CMAKE_CURRENT_SOURCE_DIR}/proto/MasterHttp.proto")
 dcp_compile_proto(plugin_registry "${CMAKE_CURRENT_SOURCE_DIR}/proto/plugin_registry.proto")
+# ========== dcp::log — 基础日志组件（spdlog + utils/log.h，brpc-free） ==========
+# 框架（dcp_common）与插件 SDK（dcp::plugin_sdk）都依赖它；插件经 SDK 获得。
+# 依赖方向：common / plugin_sdk → log（基础组件），无倒置。
+add_library(dcp_log INTERFACE)
+add_library(dcp::log ALIAS dcp_log)
+target_include_directories(dcp_log INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(dcp_log INTERFACE dcp::spdlog)
+
 # ========== 构建静态库 ==========
 
 add_library(dcp_common STATIC
@@ -62,7 +70,7 @@ target_link_libraries(dcp_common
         protobuf::libprotobuf
         dcp::brpc
         dcp::yaml_cpp
-        dcp::spdlog
+        dcp::log
         OpenSSL::Crypto
         ${CMAKE_DL_LIBS}
 )
