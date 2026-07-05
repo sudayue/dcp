@@ -1,23 +1,24 @@
 # plugins — 算法插件（根目录）
 
-每个插件在独立子目录中维护源码、`CMakeLists.txt` 与 `plugin.yaml`，通过仓库根 [`CMakeLists.txt`](../CMakeLists.txt) 通过 `add_subdirectory(plugins/<name>)` 接入（须在 `src/` 之后加入，以便依赖 `dcp_common` 等）。
+每个插件在独立子目录中维护源码、`CMakeLists.txt` 与 `plugin.yaml`，通过仓库根 [`CMakeLists.txt`](../CMakeLists.txt) 接入（须在 `src/` 之后加入，以便依赖 `dcp_common` 等）。
 
 ## 约定
 
-- 构建产物输出到 **`build/<mode>/plugins/<plugin_id>/`**（`bin/` 与生成的 `plugin.yaml`）。
-- Worker 的 `--plugin_dir` 指向 **`build/<mode>/plugins`**（或打包后的等价目录）。
+- 构建产物输出到 **`build/<mode>/plugins/<plugin_id>/`**（`lib/` 下的 IPlugin .so 与 `plugin.yaml`）。
+- 框架宿主 `dcp_plugin_host`（`build/<mode>/plugin_host/`）dlopen 各插件 `lib/` 下的 IPlugin .so，包装为 brpc 服务并向 Worker 自注册。
+- ZIP 格式插件（无源码，仅 `model_info.json` + 预编译算法 .so）由 `model_manager` 的 `libdcp_model_manager.so` 适配：框架宿主加载该 wrapper，wrapper 在 `Initialize()` 读 `model_info.json`、dlopen 算法 .so、计算注册字段。
 
 ## 当前插件
 
-| 插件 | 模型 | 说明 |
+| 插件 | 类型 | 说明 |
 |------|------|------|
-| **[bellhop](bellhop/README.md)** | Model A（独立进程） | Bellhop 参考实现，继承 `PluginServiceBase` |
-| **[demo_model](demo_model/)** | Model B（.so 动态库） | 通用插件框架端到端验证示例，通过 `model_info.json` + `GenericDylibPlugin` 零代码适配 |
-| **[Ram_linux_lib_ZHC](Ram_linux_lib_ZHC/)** | Model B（.so 动态库） | 中海潮声场计算算法，基于射线理论，ARM64 架构预编译库 |
-| **[ram_linux_lib](ram_linux_lib/)** | Model B（.so 动态库） | 声场计算算法 x86_64 版本，通过 `model_info.json` + `libdcp_model_loader.so` 零代码适配 |
+| **[bellhop](bellhop/README.md)** | 源码构建 | Bellhop 参考实现，手写 IPlugin（`BellhopPlugin`） |
+| **[demo_model](demo_model/)** | 源码构建 | 端到端验证示例，手写 IPlugin（`DemoModelPlugin`），算法直接链接 |
+| **[model_manager](model_manager/)** | ZIP wrapper | `libdcp_model_manager.so`：`GenericDylibPlugin` dlopen 预编译算法 .so，独占 ZIP 机制（`model_info.json` / SHA256 / catalog） |
+
+> 外部 ZIP 插件（如 `Ram_linux_lib_ZHC`、`ram_linux_lib`）不在源码树内，运行时由 `model_manager` 适配加载。
 
 ## 文档
 
 - [docs/architecture.md](../docs/architecture.md)
-- [docs/developer-guide.md](../docs/developer-guide.md) §3.8 零代码模式
-- [docs/developer-guide.md](../docs/developer-guide.md) §5.1 调用约定（`calc_func_signature`: `string_ref` / `cstr`）
+- [docs/developer-guide.md](../docs/developer-guide.md)

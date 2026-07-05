@@ -55,8 +55,8 @@ cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug \
 | `build/debug/src/master/dcp_master` | Master 可执行文件 |
 | `build/debug/src/worker/dcp_worker` | Worker 可执行文件 |
 | `build/debug/src/standalone/dcp_standalone` | Standalone 可执行文件 |
-| `build/debug/plugins/model_manager/dcp_model_manager` | 插件宿主进程 |
-| `build/debug/plugins/model_manager/bin/libdcp_model_loader.so` | 通用插件包装器 |
+| `build/debug/plugin_host/dcp_plugin_host` | 框架插件宿主进程 |
+| `build/debug/plugins/model_manager/lib/libdcp_model_manager.so` | ZIP 插件 wrapper |
 | `build/debug/plugins/<name>/` | 已编译的插件目录 |
 
 ## 快速运行

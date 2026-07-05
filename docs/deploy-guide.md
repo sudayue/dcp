@@ -70,13 +70,13 @@ cd /path/to/dcp
 ```
 build/release/
 ├── bin/
-│   └── dcp_model_manager          # 插件宿主进程
+│   └── dcp_plugin_host          # 插件宿主进程
 ├── src/
 │   ├── master/dcp_master       # Master 进程
 │   ├── worker/dcp_worker       # Worker 进程
 │   └── standalone/dcp_standalone  # Standalone 进程
 ├── lib/
-│   └── libdcp_model_loader.so  # 通用插件库
+│   └── libdcp_model_manager.so  # 通用插件库
 └── plugins/
     └── <plugin-name>/           # 各插件产物
         ├── plugin.yaml
@@ -117,7 +117,7 @@ dcp-standalone-1.0.0-release-x86_64/
 │   ├── start.sh                 # 启动脚本（systemd 环境兜底）
 │   ├── stop.sh                  # 停止脚本
 ├── lib/
-│   ├── libdcp_model_loader.so # 通用插件库
+│   ├── libdcp_model_manager.so # 通用插件库
 │   ├── libbrpc.so               # brpc RPC 框架
 │   ├── libprotobuf.so.32        # Protobuf 序列化
 │   ├── libgflags.so.2.2         # 命令行参数解析
@@ -127,7 +127,7 @@ dcp-standalone-1.0.0-release-x86_64/
 │   ├── libyaml-cpp.so.0.8       # YAML 配置解析
 │   └── libz.so.1                # zlib 压缩
 ├── libexec/
-│   └── dcp_model_manager           # 插件宿主进程（框架内部使用）
+│   └── dcp_plugin_host           # 插件宿主进程（框架内部使用）
 ├── systemd/
 │   ├── dcp-standalone.service   # Standalone systemd unit
 │   └── dcp-plugins.service      # 插件守护 systemd unit
@@ -214,10 +214,10 @@ sudo chmod +x /opt/dcp/libexec/*
 │   ├── start.sh
 │   ├── stop.sh
 ├── lib/
-│   ├── libdcp_model_loader.so
+│   ├── libdcp_model_manager.so
 │   └── ... (共享库)
 ├── libexec/
-│   └── dcp_model_manager
+│   └── dcp_plugin_host
 ├── systemd/
 │   ├── dcp-standalone.service
 │   └── dcp-plugins.service
@@ -445,7 +445,7 @@ systemctl is-active dcp-standalone dcp-plugins
 
 # 手动模式
 pgrep -a dcp_standalone
-pgrep -a dcp_model_manager
+pgrep -a dcp_plugin_host
 ```
 
 ### 9.2 端口检查
@@ -456,7 +456,7 @@ ss -tlnp | grep 8710
 # 预期输出：LISTEN  0  4096  0.0.0.0:8710  ...  dcp_standalone
 
 # 确认插件端口在监听（从 8721 开始递增）
-ss -tlnp | grep dcp_model_manager
+ss -tlnp | grep dcp_plugin_host
 ```
 
 ### 9.3 API 功能验证
