@@ -61,16 +61,12 @@ docker/images/*.tar.gz
 # Docker Compose（build-from-zips.sh 自动生成）
 docker-compose.yml
 
-# 插件 ZIP 包（用户自行放入，不提交）
-plugin_zips/
+# 宿主机运行时子树（setup-host-env.sh 在 runtime/ 下创建符号链接、日志、PID、
+# ZIP 解压等本地产物；config/ 与源码插件 plugins/ 不在此列）
+/runtime/
 
-# 宿主机运行产物（setup-host-env.sh 创建的符号链接 + 运行日志）
-/libexec/
-/lib/libdcp_model_loader.so
-/plugins/demo_model/lib/
-/logs/
-/.plugin_pids/
-/dcp_debug/
+# 源码插件目录内的运行时 *.so 符号链接（由构建产物填充，非源码）
+/plugins/*/lib/
 
 # Conan 产物
 /conan/

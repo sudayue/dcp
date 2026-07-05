@@ -73,26 +73,30 @@ Standalone 启动时自动执行以下操作：
 2. **扫描 ZIP 元数据**：通过 `ScanPluginZipsMetadata` 将所有 ZIP 的 `model_info.json` 注册到 `PluginMetaStore`
 3. **启动 RPC 服务**：brpc Server 同时提供 HTTP API 和 PluginRegService
 
-目录布局（运行时工作目录）：
+目录布局（运行时工作目录）。源码树 dev 下，启动脚本 `cd runtime/`，C++ 路径常量
+均为 `./` 前缀，解析到 `runtime/` 子树：
 ```
-./
-├── config/dcp.yaml          # 配置文件（PluginHost 通过 kDcpConfigPaths 发现）
-├── plugins/                 # 插件目录（dlopen 模式 / ZIP 解压目标）
+runtime/
+├── config → ../config          # 符号链接，指回仓库根 config/（dcp.yaml、workers.list）
+├── plugins/                    # 插件扫描目录（kPluginDir；dlopen / ZIP 解压目标）
 │   └── <plugin_id>/
 │       ├── plugin.yaml
 │       ├── model_info.json
 │       └── lib/*.so
-├── plugin_zips/             # ZIP 插件包（启动时自动解压到 plugins/）
+├── plugin_zips/                # ZIP 插件包（启动时自动解压到 plugins/）
 ├── libexec/dcp_model_manager   # PluginHost 二进制（外部进程模式需要）
-└── lib/                     # 共享库依赖
+├── lib/                        # 共享库依赖
+├── logs/                       # 运行日志
+└── dcp_debug/                  # 调试 payload 转储
 ```
+安装环境对应 CWD=`/opt/dcp`，无 `runtime/` 层，目录结构相同（`config/` 在安装侧为 `conf/`）。
 
 ## 新增算法
 
 算法通过以下方式接入：
 
 1. **ZIP 插件包**（推荐）：将 `plugin.yaml` + `model_info.json` + `lib/*.so` 打包为 ZIP，
-   放入 `plugin_zips/` 目录，启动时自动解压。PluginHost 进程启动后自动注册。
+   放入 `runtime/plugin_zips/` 目录，启动时自动解压。PluginHost 进程启动后自动注册。
 
 ## 文件清单
 

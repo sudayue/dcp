@@ -77,8 +77,13 @@ logging:
 | `kWorkersListPath` | `./config/workers.list` | Worker 命名服务文件 |
 | `kPluginDir` | `./plugins` | 插件包根目录 |
 | `kPluginZipDir` | `./plugin_zips` | ZIP 插件包存放目录 |
-| `kPluginHostPath` | `./libexec/dcp_model_manager` | PluginHost 可执行文件 |
-| `kGenericPluginSoPath` | `./lib/libdcp_model_loader.so` | 通用 wrapper .so |
+
+> 注：PluginHost 可执行文件（`libexec/dcp_model_manager`）与通用 wrapper .so
+> （`lib/libdcp_model_loader.so`）路径不由 C++ 常量定义——前者由启动脚本直接
+> exec，后者作为 CLI 参数传给 `dcp_model_manager`。
+
+> 以上常量均为 CWD-relative（`./` 前缀）。源码树 dev 运行时，启动脚本 `cd runtime/`
+> 使其解析到 `runtime/` 子树；安装环境 CWD 为 `/opt/dcp`，解析到安装目录。
 
 ## 启动方式
 

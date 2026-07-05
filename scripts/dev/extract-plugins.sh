@@ -2,7 +2,7 @@
 # =============================================================================
 # DCP ZIP 插件预解压脚本
 # =============================================================================
-# 在启动 dcp_standalone 之前运行，提前解压 plugin_zips/*.zip 到 plugins/。
+# 在启动 dcp_standalone 之前运行，提前解压 runtime/plugin_zips/*.zip 到 runtime/plugins/。
 # ZIP 内仅包含 model_info.json + lib/*.so，plugin.yaml 由框架启动时自动生成。
 #
 # 用法：
@@ -19,8 +19,8 @@ if [[ "${1:-}" == "--dry-run" ]]; then
     DRY_RUN=true
 fi
 
-ZIP_DIR="${ROOT_DIR}/plugin_zips"
-PLUGIN_DIR="${ROOT_DIR}/plugins"
+ZIP_DIR="${ROOT_DIR}/runtime/plugin_zips"
+PLUGIN_DIR="${ROOT_DIR}/runtime/plugins"
 
 # CamelCase → snake_case，仅用于推导解压目标目录名，不是真正的 plugin_id（SHA256）
 name_to_dir_name() {
@@ -62,6 +62,16 @@ echo ""
 
 if [[ ! -d "${ZIP_DIR}" ]]; then
     echo "ZIP directory not found: ${ZIP_DIR}"
+    exit 0
+fi
+
+# 无 ZIP 文件时跳过（不要求 unzip 已安装——空目录是常见状态，安装环境
+# ExecStartPre 也会调用本脚本）
+shopt -s nullglob
+_zip_files=("${ZIP_DIR}"/*.zip "${ZIP_DIR}"/*.ZIP)
+shopt -u nullglob
+if [[ ${#_zip_files[@]} -eq 0 ]]; then
+    echo "ZIP 目录为空，跳过解压"
     exit 0
 fi
 

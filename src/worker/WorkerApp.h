@@ -76,7 +76,9 @@ public:
          * @brief 默认构造函数
          *
          * 使用生产默认值初始化所有可配置项。
-         * 路径类配置（pluginDir / pluginZipDir / pluginHostPath / genericPluginPath）由安装结构固定。
+         * 路径类配置（pluginDir / pluginZipDir）由安装结构固定于
+         * src/plugin/PluginConstants.h；PluginHost 与 wrapper .so 路径由启动脚本
+         * 以 CLI 参数传入，C++ 侧不持有。
          */
         Options()
             : masterAddress(kDefaultMasterAddress),

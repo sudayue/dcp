@@ -25,9 +25,9 @@ MODE="${2:-debug}"
 
 BUILD_DIR="${ROOT_DIR}/build/${MODE}"
 PLUGIN_HOST_BIN="${BUILD_DIR}/plugins/model_manager/dcp_model_manager"
-PLUGINS_DIR="${ROOT_DIR}/plugins"
-PID_DIR="${ROOT_DIR}/.plugin_pids"
-LOG_DIR="${ROOT_DIR}/logs/plugins"
+PLUGINS_DIR="${ROOT_DIR}/runtime/plugins"
+PID_DIR="${ROOT_DIR}/runtime/.plugin_pids"
+LOG_DIR="${ROOT_DIR}/runtime/logs/plugins"
 
 BASE_PORT=8721
 
@@ -115,7 +115,7 @@ do_start() {
     source "${BUILD_DIR}/conanrun.sh"
     export LD_LIBRARY_PATH="${BUILD_DIR}/lib:${LD_LIBRARY_PATH:-}"
 
-    cd "${ROOT_DIR}"
+    cd "${ROOT_DIR}/runtime"
     mkdir -p "${PID_DIR}" "${LOG_DIR}"
 
     echo "=== DCP Batch Plugin Launcher (mode=${MODE}) ==="

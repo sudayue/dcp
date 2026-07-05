@@ -2,7 +2,7 @@
 # =============================================================================
 # DCP 插件容器批量构建 + docker-compose 生成
 # =============================================================================
-# 扫描 ./plugin_zips/*.zip，构建共享基础镜像（仅一次），然后为每个 ZIP 构建薄镜像，
+# 扫描 ./runtime/plugin_zips/*.zip，构建共享基础镜像（仅一次），然后为每个 ZIP 构建薄镜像，
 # 自动生成 docker-compose.yml。
 #
 # 用法：
@@ -20,7 +20,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 BUILD_MODE="${1:-release}"
-ZIP_DIR="${PROJECT_DIR}/plugin_zips"
+ZIP_DIR="${PROJECT_DIR}/runtime/plugin_zips"
 OUTPUT_COMPOSE="${PROJECT_DIR}/docker-compose.yml"
 
 if [ ! -d "${ZIP_DIR}" ]; then

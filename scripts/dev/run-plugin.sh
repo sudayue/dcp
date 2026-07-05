@@ -68,16 +68,19 @@ fi
 # ------------------------------------------------------------------
 # 1. 查找插件目录
 # ------------------------------------------------------------------
-# 优先级：build/${MODE}/plugins/<name> > plugins/<name>
+# 优先级：build/${MODE}/plugins/<name> > runtime/plugins/<name> > plugins/<name>
 PLUGIN_BASE_DIR=""
 if [[ -d "${BUILD_DIR}/plugins/${PLUGIN_NAME}" ]]; then
     PLUGIN_BASE_DIR="${BUILD_DIR}/plugins/${PLUGIN_NAME}"
+elif [[ -d "${ROOT_DIR}/runtime/plugins/${PLUGIN_NAME}" ]]; then
+    PLUGIN_BASE_DIR="${ROOT_DIR}/runtime/plugins/${PLUGIN_NAME}"
 elif [[ -d "${ROOT_DIR}/plugins/${PLUGIN_NAME}" ]]; then
     PLUGIN_BASE_DIR="${ROOT_DIR}/plugins/${PLUGIN_NAME}"
 else
     echo "[run-plugin] ERROR: Plugin directory not found: ${PLUGIN_NAME}"
     echo "  Searched:"
     echo "    ${BUILD_DIR}/plugins/${PLUGIN_NAME}"
+    echo "    ${ROOT_DIR}/runtime/plugins/${PLUGIN_NAME}"
     echo "    ${ROOT_DIR}/plugins/${PLUGIN_NAME}"
     exit 1
 fi
@@ -143,9 +146,10 @@ source "${BUILD_DIR}/conanrun.sh"
 export LD_LIBRARY_PATH="${BUILD_DIR}/lib:${LD_LIBRARY_PATH:-}:${PLUGIN_BASE_DIR}/lib"
 
 # ------------------------------------------------------------------
-# 4. 切换到项目根目录
+# 4. 切换到 runtime/ 子树（PluginHost 经 kDcpConfigPaths 找 ./config/dcp.yaml，
+#    cd runtime/ 后经 runtime/config→../config 符号链接解析回仓库根 config/）
 # ------------------------------------------------------------------
-cd "${ROOT_DIR}"
+cd "${ROOT_DIR}/runtime"
 
 # ------------------------------------------------------------------
 # 5. 确保 dcp.yaml 可被 PluginHost 找到（自注册需要）
@@ -168,10 +172,10 @@ fi
 # ------------------------------------------------------------------
 echo ""
 echo "  cmd: ${PLUGIN_HOST_BIN} 0.0.0.0:${PLUGIN_PORT} -1 ${PLUGIN_BASE_DIR} ${LIB_PATH}"
-echo "  log: ${ROOT_DIR}/logs/plugins/${PLUGIN_NAME}.log"
+echo "  log: ${ROOT_DIR}/runtime/logs/plugins/${PLUGIN_NAME}.log"
 echo ""
 
-LOG_FILE="${ROOT_DIR}/logs/plugins/${PLUGIN_NAME}.log"
+LOG_FILE="${ROOT_DIR}/runtime/logs/plugins/${PLUGIN_NAME}.log"
 mkdir -p "$(dirname "${LOG_FILE}")"
 
 exec "${PLUGIN_HOST_BIN}" \

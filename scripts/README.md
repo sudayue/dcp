@@ -70,8 +70,8 @@ cp *.zip /opt/dcp/plugin_zips/
 
 | 脚本 | 用途 | 用法 |
 |------|------|------|
-| `setup-host-env.sh` | 创建符号链接 + 输出 LD_LIBRARY_PATH | `source scripts/dev/setup-host-env.sh [debug\|release]` |
-| `extract-plugins.sh` | 预解压 `plugin_zips/*.zip` 到 `plugins/`（幂等） | `./scripts/dev/extract-plugins.sh [--dry-run]` |
+| `setup-host-env.sh` | 在 `runtime/` 下创建符号链接 + 输出 LD_LIBRARY_PATH | `source scripts/dev/setup-host-env.sh [debug\|release]` |
+| `extract-plugins.sh` | 预解压 `runtime/plugin_zips/*.zip` 到 `runtime/plugins/`（幂等） | `./scripts/dev/extract-plugins.sh [--dry-run]` |
 | `run-standalone.sh` | 一键启动 Standalone（自动环境准备 + 预解压 + 自动重启） | `./scripts/dev/run-standalone.sh [debug\|release]` |
 | `run-plugin.sh` | 启动单个 PluginHost | `./scripts/dev/run-plugin.sh <name> <port> [build_mode]` |
 | `run-all-plugins.sh` | 批量插件管理（start/stop/status/restart/watch） | `./scripts/dev/run-all-plugins.sh {start\|stop\|status\|restart\|watch} [build_mode]` |

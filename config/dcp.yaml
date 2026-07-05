@@ -9,8 +9,8 @@
 #   kWorkersListPath       = "./config/workers.list"
 #   kPluginDir             = "./plugins"
 #   kPluginZipDir          = "./plugin_zips"
-#   kPluginHostPath        = "./libexec/dcp_model_manager"
-#   kGenericPluginSoPath   = "./lib/libdcp_model_loader.so"
+# 注：PluginHost 可执行文件（libexec/dcp_model_manager）与通用 wrapper .so
+# （lib/libdcp_model_loader.so）由启动脚本以 CLI 参数传入，不在本文件定义。
 #
 # 端口同步警告：
 #   standalone.port 的值与 docker-compose / .env 中 DCP_PORT 必须一致。
