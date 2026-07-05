@@ -21,7 +21,7 @@ MASTER_PID=""
 WORKER_PID=""
 RUNTIME_ROOT=""
 JOB_ID=""
-RUNTIME_BASE_DIR="${ROOT_DIR}/.runtime/test-http-e2e"
+RUNTIME_BASE_DIR="${ROOT_DIR}/build/runtime/test-http-e2e"
 
 usage() {
     cat <<'EOF'

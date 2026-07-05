@@ -26,7 +26,7 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 STANDALONE_PID=""
 RUNTIME_ROOT=""
 JOB_ID=""
-RUNTIME_BASE_DIR="${ROOT_DIR}/.runtime/test-standalone-e2e"
+RUNTIME_BASE_DIR="${ROOT_DIR}/build/runtime/test-standalone-e2e"
 
 usage() {
     cat <<'EOF'

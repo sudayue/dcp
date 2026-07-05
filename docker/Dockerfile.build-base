@@ -58,4 +58,4 @@ RUN conan cache restore /tmp/dcp_cache.tgz \
 COPY conanfile.py /workspace/dcp/
 COPY profiles /workspace/dcp/profiles
 COPY recipes /workspace/dcp/recipes
-RUN conan export recipes/brpc/all --version=1.17.0
+RUN conan export conan/recipes/brpc/all --version=1.17.0

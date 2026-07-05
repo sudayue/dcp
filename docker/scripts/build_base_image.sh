@@ -87,9 +87,9 @@ echo "--- 验证构建材料 ---"
 REQUIRED=(
     "docker/Dockerfile.build-base"
     "conanfile.py"
-    "profiles/amd64"
-    "profiles/aarch64"
-    "recipes/brpc/all/conanfile.py"
+    "conan/profiles/amd64"
+    "conan/profiles/aarch64"
+    "conan/recipes/brpc/all/conanfile.py"
 )
 for f in "${REQUIRED[@]}"; do
     if [[ -f "${PROJECT_DIR}/${f}" ]]; then

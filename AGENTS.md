@@ -19,7 +19,7 @@ DCP（Distributed Computing Platform）是基于 brpc 的分布式计算调度�
 
 ### 核心依赖
 
-依赖由 Conan 2 统一管理（`conanfile.py` 声明，brpc 自建 recipe 在 `recipes/brpc/`），CMake 通过
+依赖由 Conan 2 统一管理（`conanfile.py` 声明，brpc 自建 recipe 在 `conan/recipes/brpc/`），CMake 通过
 `cmake/DcpDependencies.cmake` 调用 Conan 的 `find_package(CONFIG)` 解析依赖并配置 `dcp::` 别名：
 
 | 依赖 | 别名 | 用途 |
@@ -46,8 +46,9 @@ dcp/
 ├── config/            # 运行时配置文件
 ├── cmake/             # CMake 模块（DcpDependencies.cmake）
 ├── conanfile.py       # Conan 2 依赖声明
-├── recipes/           # 自建 Conan recipe（brpc）
-├── profiles/          # Conan profile（amd64/aarch64）
+├── conan/             # Conan 资产（profiles + 自建 recipes）
+│   ├── profiles/      # Conan profile（amd64/aarch64）
+│   └── recipes/       # 自建 Conan recipe（brpc）
 ├── scripts/          # 构建、测试、部署脚本
 ├── docs/              # 项目文档
 └── scripts/           # 部署与辅助脚本

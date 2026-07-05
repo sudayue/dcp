@@ -159,8 +159,9 @@ dcp/
 │   └── standalone/         # dcp_standalone 单机模式
 ├── test/                   # 测试代码和脚本
 ├── conanfile.py            # Conan 2 依赖声明
-├── recipes/                # 自建 Conan recipe（brpc）
-└── profiles/               # Conan profile（amd64/aarch64）
+└── conan/                  # Conan 资产（profiles + 自建 recipes）
+    ├── profiles/           # Conan profile（amd64/aarch64）
+    └── recipes/            # 自建 Conan recipe（brpc）
 ```
 
 ## 核心文档

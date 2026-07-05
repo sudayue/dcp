@@ -102,8 +102,8 @@ build/release/
 ./scripts/build/package.sh standalone release
 
 # 产物路径
-ls dist/dcp-standalone-*.tar.gz
-# 示例：dist/dcp-standalone-1.0.0-release-x86_64.tar.gz
+ls build/dist/dcp-standalone-*.tar.gz
+# 示例：build/dist/dcp-standalone-1.0.0-release-x86_64.tar.gz
 ```
 
 ### 打包产物结构
@@ -154,13 +154,13 @@ dcp-standalone-1.0.0-release-x86_64/
 
 ```bash
 # 方式 1：scp
-scp dist/dcp-standalone-1.0.0-release-x86_64.tar.gz user@target-host:/tmp/
+scp build/dist/dcp-standalone-1.0.0-release-x86_64.tar.gz user@target-host:/tmp/
 
 # 方式 2：rsync（支持断点续传）
-rsync -avP dist/dcp-standalone-1.0.0-release-x86_64.tar.gz user@target-host:/tmp/
+rsync -avP build/dist/dcp-standalone-1.0.0-release-x86_64.tar.gz user@target-host:/tmp/
 
 # 方式 3：U 盘 / 共享存储
-cp dist/dcp-standalone-1.0.0-release-x86_64.tar.gz /mnt/usb/
+cp build/dist/dcp-standalone-1.0.0-release-x86_64.tar.gz /mnt/usb/
 ```
 
 ---
@@ -664,7 +664,7 @@ journalctl -u dcp-standalone -f
 ```bash
 # === 编译机 ===
 ./scripts/build/package.sh standalone release             # 打包
-scp dist/dcp-standalone-*.tar.gz user@target:/tmp/        # 传输
+scp build/dist/dcp-standalone-*.tar.gz user@target:/tmp/        # 传输
 
 # === 目标机器 ===
 sudo useradd -r -s /sbin/nologin -d /opt/dcp dcp          # 创建用户

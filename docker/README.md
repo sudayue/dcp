@@ -52,7 +52,7 @@ DCP 采用 **多容器部署** 架构，Master（含 Worker 组件）和每个�
 ./docker/scripts/package.sh --tag dcp-standalone:latest-amd64 --with-config
 
 # 4. 将分发包拷贝到目标机器，解压安装
-tar xzf dist/dcp-standalone-docker-*-amd64.tar.gz
+tar xzf build/dist/dcp-standalone-docker-*-amd64.tar.gz
 cd dcp-standalone-docker-*-amd64/
 cp /path/to/plugins/*.zip plugin_zips/   # 预置插件 ZIP
 sudo ./install.sh --start
@@ -119,7 +119,7 @@ curl http://127.0.0.1:8710/api/dcp/v1/algorithms
 - **Conan 2 + 依赖缓存**：`pip install conan`，预编译全部依赖到 `/root/.conan2`（brpc、protobuf、gflags、yaml-cpp、OpenSSL、leveldb、zlib、nlohmann_json）
 - **用途**：构建器缓存层，一次构建多次复用；离线环境加载此镜像后构建 DCP 不联网、不重新编译依赖（`--build=missing` 命中 cache）
 
-> **首次构建需联网**：Conan 从 ConanCenter 拉取源码并编译依赖，耗时较长。导出 tar.gz 后离线环境 `docker load` 复用。依赖声明（conanfile.py/profiles/recipes）变更才需重建此镜像。
+> **首次构建需联网**：Conan 从 ConanCenter 拉取源码并编译依赖，耗时较长。导出 tar.gz 后离线环境 `docker load` 复用。依赖声明（conanfile.py、conan/profiles、conan/recipes）变更才需重建此镜像。
 >
 > **arm64 镜像说明**：arm64 版本可在 x86_64 宿主机上通过 QEMU 交叉编译（`docker build --platform linux/arm64`），耗时较长。有 arm64 原生机器时直接执行脚本即可。
 

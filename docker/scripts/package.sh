@@ -69,8 +69,8 @@ if [[ -z "${OUTPUT}" ]]; then
     OUTPUT="dcp-standalone-docker-${VERSION}-${PKG_ARCH}.tar.gz"
 fi
 
-# 输出到 dist/ 目录
-DIST_DIR="${PROJECT_DIR}/dist"
+# 输出到 build/dist/ 目录
+DIST_DIR="${PROJECT_DIR}/build/dist"
 mkdir -p "${DIST_DIR}"
 OUTPUT_PATH="${DIST_DIR}/${OUTPUT}"
 

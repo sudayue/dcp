@@ -9,14 +9,14 @@
 #   ./scripts/build/package.sh standalone  [debug|release]
 #
 # 输出:
-#   dist/dcp-<version>-<mode>-<arch>.tar.gz            (分布式)
-#   dist/dcp-standalone-<version>-<mode>-<arch>.tar.gz  (单机)
+#   build/dist/dcp-<version>-<mode>-<arch>.tar.gz            (分布式)
+#   build/dist/dcp-standalone-<version>-<mode>-<arch>.tar.gz  (单机)
 #
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ARCH="$(uname -m)"
-DIST_ROOT="${ROOT_DIR}/dist"
+DIST_ROOT="${ROOT_DIR}/build/dist"
 
 # ---------------------------------------------------------------------------
 # 辅助函数

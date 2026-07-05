@@ -5,9 +5,9 @@
 ## 1. 原则
 
 1. **优先 ConanCenter**：能用 ConanCenter 现成 recipe 的，直接在 `conanfile.py` 的 `requires` 中声明版本。
-2. **自建 recipe**：ConanCenter 没有或不满足要求时，在 `recipes/<name>/all/` 下编写自建 recipe（参考 `recipes/brpc/`）。
+2. **自建 recipe**：ConanCenter 没有或不满足要求时，在 `conan/recipes/<name>/all/` 下编写自建 recipe（参考 `conan/recipes/brpc/`）。
 3. **版本固定**：在 `conanfile.py` 中固定版本号，避免 `latest` 等浮动引用。
-4. **架构支持**：Conan profile（`profiles/amd64`、`profiles/aarch64`）控制目标架构，依赖需支持双架构编译。
+4. **架构支持**：Conan profile（`conan/profiles/amd64`、`conan/profiles/aarch64`）控制目标架构，依赖需支持双架构编译。
 
 ## 2. 接入步骤
 
@@ -60,7 +60,7 @@ target_link_libraries(<target> PRIVATE <name>::<target>)
 
 ### 2.4 自建 recipe（仅 ConanCenter 不满足时）
 
-参考 `recipes/brpc/all/`：包含 `conanfile.py`（recipe）与 `conandata.yml`（源码 URL/sha256）。在 `recipes/<name>/config.yml` 中声明可用版本。构建前需 `conan export recipes/<name>/all --version=<version>` 注册到本地 cache（`scripts/build.sh` 的 Conan 流程会自动处理 brpc，新增 recipe 需在 `scripts/build.sh` 与 `docker/Dockerfile.build-base` 中补一行 `conan export`）。
+参考 `conan/recipes/brpc/all/`：包含 `conanfile.py`（recipe）与 `conandata.yml`（源码 URL/sha256）。在 `conan/recipes/<name>/config.yml` 中声明可用版本。构建前需 `conan export conan/recipes/<name>/all --version=<version>` 注册到本地 cache（`scripts/build.sh` 的 Conan 流程会自动处理 brpc，新增 recipe 需在 `scripts/build.sh` 与 `docker/Dockerfile.build-base` 中补一行 `conan export`）。
 
 ## 3. 离线 / Docker 构建
 
@@ -73,5 +73,5 @@ target_link_libraries(<target> PRIVATE <name>::<target>)
 |------|------|
 | [`conanfile.py`](../conanfile.py) | Conan 2 依赖声明（requires / options） |
 | [`cmake/DcpDependencies.cmake`](../cmake/DcpDependencies.cmake) | `find_package(CONFIG)` 解析依赖、`dcp::` 别名、RPATH |
-| [`recipes/brpc/all/`](../recipes/brpc/all/) | 自建 Conan recipe 示例 |
-| [`profiles/amd64`](../profiles/amd64) / [`profiles/aarch64`](../profiles/aarch64) | Conan 架构 profile |
+| [`conan/recipes/brpc/all/`](../conan/recipes/brpc/all/) | 自建 Conan recipe 示例 |
+| [`conan/profiles/amd64`](../conan/profiles/amd64) / [`conan/profiles/aarch64`](../conan/profiles/aarch64) | Conan 架构 profile |

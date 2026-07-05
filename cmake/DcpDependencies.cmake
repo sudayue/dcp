@@ -6,7 +6,7 @@
 #   - CMakeToolchain 生成 conan_toolchain.cmake（传递 include/lib 路径给 CMake）
 #   - VirtualRunEnv  生成 conanrun.sh（设置 LD_LIBRARY_PATH，供 dev 脚本和 package.sh 使用）
 #   - VirtualBuildEnv 生成 conanbuild.sh（设置 PATH 以找到 protoc 等构建工具）
-# 依赖声明见 conanfile.py，brpc 自建 recipe 见 recipes/brpc/。
+# 依赖声明见 conanfile.py，brpc 自建 recipe 见 conan/recipes/brpc/。
 
 cmake_minimum_required(VERSION 3.16)
 

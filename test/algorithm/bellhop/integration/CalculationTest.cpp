@@ -27,7 +27,7 @@ fs::path project_root() {
 }
 
 fs::path test_runtime_dir() {
-    fs::path dir = project_root() / ".runtime" / "bellhop-tests" / "integration";
+    fs::path dir = project_root() / "build" / "runtime" / "bellhop-tests" / "integration";
     fs::create_directories(dir);
     return dir;
 }

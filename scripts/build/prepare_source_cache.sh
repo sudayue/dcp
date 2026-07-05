@@ -39,8 +39,8 @@ case "${MODE}" in
 esac
 
 case "${DCP_ARCH}" in
-    amd64)   CONAN_PROFILE="profiles/amd64" ;;
-    aarch64) CONAN_PROFILE="profiles/aarch64" ;;
+    amd64)   CONAN_PROFILE="conan/profiles/amd64" ;;
+    aarch64) CONAN_PROFILE="conan/profiles/aarch64" ;;
     *)
         echo "错误: 无效的架构 '${DCP_ARCH}'，可选: amd64 | aarch64"
         exit 1
@@ -56,7 +56,9 @@ if [[ -z "${DCP_VERSION}" ]]; then
     exit 1
 fi
 
-CACHE_FILE="dcp_source_cache_v${DCP_VERSION}_${DCP_ARCH}_${MODE}.tgz"
+CACHE_DIR="${ROOT_DIR}/.cache/source"
+mkdir -p "${CACHE_DIR}"
+CACHE_FILE="${CACHE_DIR}/dcp_source_cache_v${DCP_VERSION}_${DCP_ARCH}_${MODE}.tgz"
 BUILD_DIR="${ROOT_DIR}/build/cache-prep"
 
 echo "=== DCP Conan 源码缓存准备 ==="
@@ -70,7 +72,7 @@ echo ""
 # Step 1: 导出 brpc recipe
 # ------------------------------------------------------------------
 echo "--- Step 1: 导出 brpc recipe ---"
-conan export "${ROOT_DIR}/recipes/brpc/all" --version=1.17.0
+conan export "${ROOT_DIR}/conan/recipes/brpc/all" --version=1.17.0
 echo ""
 
 # ------------------------------------------------------------------

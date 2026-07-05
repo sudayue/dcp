@@ -35,8 +35,8 @@ WORKDIR /workspace/dcp
 
 # ---- 复制源码和缓存 ----
 COPY . /workspace/dcp/
-COPY dcp_source_cache_v2.1.0_amd64_release.tgz /tmp/
-COPY dcp_source_cache_v2.1.0_amd64_release.tgz.sha256 /tmp/
+COPY .cache/source/dcp_source_cache_v2.1.0_amd64_release.tgz /tmp/
+COPY .cache/source/dcp_source_cache_v2.1.0_amd64_release.tgz.sha256 /tmp/
 
 # ---- 验证流程 ----
 
@@ -51,14 +51,14 @@ RUN set -e && \
     conan cache restore /tmp/dcp_source_cache_v2.1.0_amd64_release.tgz && \
     echo "" && \
     echo "=== Step 3: conan export brpc recipe ===" && \
-    conan export recipes/brpc/all --version=1.17.0 && \
+    conan export conan/recipes/brpc/all --version=1.17.0 && \
     echo "" && \
     echo "=== Step 4: conan install --build='*'（aarch64 源码编译，no_asm） ===" && \
     conan install . \
       -of=build/release \
       -s build_type=Release \
       -pr=default \
-      -pr=profiles/aarch64 \
+      -pr=conan/profiles/aarch64 \
       -o "openssl/*:no_asm=True" \
       --build='*' && \
     echo "" && \

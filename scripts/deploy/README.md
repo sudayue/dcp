@@ -22,7 +22,7 @@
 
 ```bash
 # 从发布包安装（推荐）
-sudo ./scripts/deploy/install.sh --package dist/dcp-standalone-*.tar.gz --prefix /opt/dcp --force
+sudo ./scripts/deploy/install.sh --package build/dist/dcp-standalone-*.tar.gz --prefix /opt/dcp --force
 
 # 从构建树安装（开发机）
 ./scripts/deploy/install.sh standalone release --prefix /tmp/dcp-test

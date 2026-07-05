@@ -27,7 +27,7 @@ fs::path project_root() {
 }
 
 fs::path test_runtime_dir(const std::string& suite_name) {
-    fs::path dir = project_root() / ".runtime" / "bellhop-tests" / suite_name;
+    fs::path dir = project_root() / "build" / "runtime" / "bellhop-tests" / suite_name;
     fs::create_directories(dir);
     return dir;
 }

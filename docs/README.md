@@ -66,8 +66,9 @@ dcp/
 │   └── standalone/  # 单机模式入口
 ├── test/            # 测试
 ├── conanfile.py     # Conan 2 依赖声明
-├── recipes/         # 自建 Conan recipe（brpc）
-└── profiles/        # Conan profile（amd64/aarch64）
+└── conan/           # Conan 资产（profiles + 自建 recipes）
+    ├── profiles/    # Conan profile（amd64/aarch64）
+    └── recipes/     # 自建 Conan recipe（brpc）
 ```
 
 各子目录下另有简短 `README.md` 说明模块职责。

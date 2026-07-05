@@ -28,7 +28,7 @@ usage() {
   prod 模式与 release 等同，额外关闭 BUILD_TESTING 并添加 -pthread 链接标志。
   Conan 模式下会自动执行 conan install 下载/编译依赖。
   Conan 要求系统已安装 conan（pip install conan）。
-  aarch64 环境自动走 Conan（配合 profiles/aarch64）。
+  aarch64 环境自动走 Conan（配合 conan/profiles/aarch64）。
   --cache-restore 用于离线环境：从 x86_64 联网机准备的 cache tarball 恢复
   依赖源码/binary，避免从网络下载。首次 restore 后本地即缓存，后续无需再指定。
 USAGE
@@ -59,7 +59,7 @@ MODE="$(echo "${MODE}" | tr '[:upper:]' '[:lower:]')"
 case "${MODE}" in
     clean)
         rm -rf "${BUILD_ROOT}" "${ROOT_DIR}/test_reports"
-        echo "清理完成: build/ test_reports/"
+        echo "清理完成: build/ (含 dist/runtime) test_reports/"
         exit 0
         ;;
     debug)
@@ -92,9 +92,9 @@ fi
 
 # ========== 架构检测 ==========
 case "$(uname -m)" in
-    x86_64|amd64)   DCP_ARCH="x86_64";   DCP_CONAN_PROFILE="${ROOT_DIR}/profiles/amd64" ;;
-    aarch64|arm64)  DCP_ARCH="aarch64";  DCP_CONAN_PROFILE="${ROOT_DIR}/profiles/aarch64" ;;
-    *)              DCP_ARCH="x86_64";   DCP_CONAN_PROFILE="${ROOT_DIR}/profiles/amd64" ;;
+    x86_64|amd64)   DCP_ARCH="x86_64";   DCP_CONAN_PROFILE="${ROOT_DIR}/conan/profiles/amd64" ;;
+    aarch64|arm64)  DCP_ARCH="aarch64";  DCP_CONAN_PROFILE="${ROOT_DIR}/conan/profiles/aarch64" ;;
+    *)              DCP_ARCH="x86_64";   DCP_CONAN_PROFILE="${ROOT_DIR}/conan/profiles/amd64" ;;
 esac
 
 # ========== Conan cache restore（离线构建）==========

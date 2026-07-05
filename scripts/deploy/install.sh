@@ -60,7 +60,7 @@ usage() {
 示例:
   ./scripts/deploy/install.sh distributed release --prefix /opt/dcp
   ./scripts/deploy/install.sh standalone debug
-  ./scripts/deploy/install.sh --package dist/dcp-1.0.0-release-x86_64.tar.gz
+  ./scripts/deploy/install.sh --package build/dist/dcp-1.0.0-release-x86_64.tar.gz
 EOF
     exit 0
 }

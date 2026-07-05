@@ -53,9 +53,7 @@ rpc_data/
 
 # package dir
 /package/
-/dist/
 /test_reports/
-/.runtime/
 
 # Docker 离线镜像包（不提交，通过 docker/images/ 分发）
 docker/images/*.tar.gz
@@ -84,12 +82,13 @@ plugin_zips/
 /conan.lock
 
 # Conan 本地 recipe 产物（test_package 等）
-/recipes/*/test_package/build/
+/conan/recipes/*/test_package/build/
 
 # Conan CMakeToolchain 自动生成
 /CMakeUserPresets.json
 
 # Conan cache 归档（Phase 3 离线中转，不提交）
+/.cache/
 dcp_source_cache_*.tgz
 dcp_aarch64_binary_*.tgz
 *.tgz.sha256

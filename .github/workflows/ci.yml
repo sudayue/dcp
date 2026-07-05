@@ -63,7 +63,7 @@ jobs:
 
       - name: Configure CMake with coverage (Conan)
         run: |
-          conan install . -of=build/debug -s build_type=Debug -pr=default -pr=profiles/amd64 --build=missing
+          conan install . -of=build/debug -s build_type=Debug -pr=default -pr=conan/profiles/amd64 --build=missing
           cmake -S . -B build/debug -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_TOOLCHAIN_FILE=build/debug/conan_toolchain.cmake \

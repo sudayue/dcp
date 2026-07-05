@@ -29,12 +29,12 @@ WORKDIR /workspace
 COPY . .
 
 # 先 conan install（命中 build-base 镜像 cache，不联网）生成 conan_toolchain/conanrun
-# profile 按容器架构自动选择，与 build-base / scripts/build.sh 的 -pr=default -pr=profiles/<arch>
+# profile 按容器架构自动选择，与 build-base / scripts/build.sh 的 -pr=default -pr=conan/profiles/<arch>
 # 一致（compiler.cppstd 是 package_id 组成部分，必须与 cache 生成时匹配，否则 cache miss）。
 RUN _arch="$(uname -m)" \
     && case "${_arch}" in \
-        x86_64|amd64)  _prof="profiles/amd64" ;; \
-        aarch64|arm64) _prof="profiles/aarch64" ;; \
+        x86_64|amd64)  _prof="conan/profiles/amd64" ;; \
+        aarch64|arm64) _prof="conan/profiles/aarch64" ;; \
         *) echo "unsupported arch: ${_arch}"; exit 1 ;; \
     esac \
     && conan install . \

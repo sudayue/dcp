@@ -215,14 +215,14 @@ curl http://127.0.0.1:8710/api/dcp/v1/models
 
 ```bash
 ./scripts/build/package.sh distributed debug
-# 输出：dist/dcp-<version>-debug-<arch>.tar.gz
+# 输出：build/dist/dcp-<version>-debug-<arch>.tar.gz
 ```
 
 ## 8. 安装与部署
 
 ```bash
 # 安装
-./scripts/deploy/install.sh --package ./dist/dcp-<version>-<arch>.tar.gz --prefix /opt/dcp
+./scripts/deploy/install.sh --package ./build/dist/dcp-<version>-<arch>.tar.gz --prefix /opt/dcp
 
 # 启动
 /opt/dcp/bin/start.sh       # 本机 Master + Worker
