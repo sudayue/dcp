@@ -41,4 +41,5 @@ install(EXPORT dcp_plugin_sdkTargets
 # ========== 插件运行时库 ==========
 
 add_subdirectory(common)
+add_subdirectory(host)
 add_subdirectory(worker_runtime)

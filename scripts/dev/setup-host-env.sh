@@ -36,43 +36,43 @@ echo "=== DCP Host Environment Setup (mode=${MODE}) ==="
 mkdir -p "${RUNTIME_DIR}"
 
 # ------------------------------------------------------------------
-# 1. runtime/libexec/dcp_model_manager
+# 1. runtime/libexec/dcp_plugin_host
 # ------------------------------------------------------------------
-PLUGIN_HOST_SRC="${BUILD_DIR}/plugins/model_manager/dcp_model_manager"
-PLUGIN_HOST_LINK="${RUNTIME_DIR}/libexec/dcp_model_manager"
+PLUGIN_HOST_SRC="${BUILD_DIR}/plugin_host/dcp_plugin_host"
+PLUGIN_HOST_LINK="${RUNTIME_DIR}/libexec/dcp_plugin_host"
 
 mkdir -p "${RUNTIME_DIR}/libexec"
 if [[ -f "${PLUGIN_HOST_SRC}" ]]; then
     if [[ -L "${PLUGIN_HOST_LINK}" ]]; then
-        echo "  [skip] runtime/libexec/dcp_model_manager already linked"
+        echo "  [skip] runtime/libexec/dcp_plugin_host already linked"
     elif [[ -e "${PLUGIN_HOST_LINK}" ]]; then
-        echo "  [skip] runtime/libexec/dcp_model_manager exists (not a symlink)"
+        echo "  [skip] runtime/libexec/dcp_plugin_host exists (not a symlink)"
     else
         ln -sf "${PLUGIN_HOST_SRC}" "${PLUGIN_HOST_LINK}"
-        echo "  [ok] runtime/libexec/dcp_model_manager → build/${MODE}/plugins/model_manager/dcp_model_manager"
+        echo "  [ok] runtime/libexec/dcp_plugin_host → build/${MODE}/plugin_host/dcp_plugin_host"
     fi
 else
-    echo "  [warn] dcp_model_manager not found at ${PLUGIN_HOST_SRC}"
+    echo "  [warn] dcp_plugin_host not found at ${PLUGIN_HOST_SRC}"
 fi
 
 # ------------------------------------------------------------------
-# 2. runtime/lib/libdcp_model_loader.so
+# 2. runtime/lib/libdcp_model_manager.so
 # ------------------------------------------------------------------
-GENERIC_SO_SRC="${BUILD_DIR}/plugins/model_manager/bin/libdcp_model_loader.so"
-GENERIC_SO_LINK="${RUNTIME_DIR}/lib/libdcp_model_loader.so"
+GENERIC_SO_SRC="${BUILD_DIR}/plugins/model_manager/lib/libdcp_model_manager.so"
+GENERIC_SO_LINK="${RUNTIME_DIR}/lib/libdcp_model_manager.so"
 
 mkdir -p "${RUNTIME_DIR}/lib"
 if [[ -f "${GENERIC_SO_SRC}" ]]; then
     if [[ -L "${GENERIC_SO_LINK}" ]]; then
-        echo "  [skip] runtime/lib/libdcp_model_loader.so already linked"
+        echo "  [skip] runtime/lib/libdcp_model_manager.so already linked"
     elif [[ -e "${GENERIC_SO_LINK}" ]]; then
-        echo "  [skip] runtime/lib/libdcp_model_loader.so exists (not a symlink)"
+        echo "  [skip] runtime/lib/libdcp_model_manager.so exists (not a symlink)"
     else
         ln -sf "${GENERIC_SO_SRC}" "${GENERIC_SO_LINK}"
-        echo "  [ok] runtime/lib/libdcp_model_loader.so → build/${MODE}/plugins/model_manager/bin/libdcp_model_loader.so"
+        echo "  [ok] runtime/lib/libdcp_model_manager.so → build/${MODE}/plugins/model_manager/lib/libdcp_model_manager.so"
     fi
 else
-    echo "  [warn] libdcp_model_loader.so not found at ${GENERIC_SO_SRC}"
+    echo "  [warn] libdcp_model_manager.so not found at ${GENERIC_SO_SRC}"
 fi
 
 # ------------------------------------------------------------------

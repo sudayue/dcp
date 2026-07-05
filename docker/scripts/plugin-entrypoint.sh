@@ -2,7 +2,7 @@
 # =============================================================================
 # DCP Plugin Container Entrypoint
 # =============================================================================
-# 启动 dcp_model_manager，插件自注册地址由 dcp.yaml (standalone.port) 决定。
+# 启动 dcp_plugin_host，插件自注册地址由 dcp.yaml (standalone.port) 决定。
 #
 # 环境变量：
 #   DCP_PLUGIN_PORT        — 监听端口（默认 8721）
@@ -29,7 +29,7 @@ if [ -f "${PLUGIN_BASE_DIR}/plugin.yaml" ]; then
     fi
 elif [ -f "${MODEL_INFO_FILE}" ]; then
     # 模式 B：外部 ZIP 插件（仅有 model_info.json），使用通用 wrapper
-    LIB_PATH="/opt/dcp/lib/libdcp_model_loader.so"
+    LIB_PATH="/opt/dcp/lib/libdcp_model_manager.so"
 else
     echo "[plugin-entrypoint] ERROR: Neither plugin.yaml nor model_info.json found in ${PLUGIN_BASE_DIR}" >&2
     exit 1
@@ -47,7 +47,7 @@ echo "[plugin-entrypoint] Starting: port=${PLUGIN_PORT}"
 echo "[plugin-entrypoint]   model_dir: ${PLUGIN_BASE_DIR}"
 echo "[plugin-entrypoint]   library:  ${LIB_PATH}"
 
-exec /opt/dcp/bin/dcp_model_manager \
+exec /opt/dcp/bin/dcp_plugin_host \
     "0.0.0.0:${PLUGIN_PORT}" \
     -1 \
     "${PLUGIN_BASE_DIR}" \

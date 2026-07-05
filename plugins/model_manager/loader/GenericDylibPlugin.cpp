@@ -18,9 +18,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <sstream>
 #include <unordered_set>
 #include <vector>
+#include <nlohmann/json.hpp>
+#include "catalog.h"
 #include "DylibLoader.h"
+#include "model_id.h"
+#include "model_info.h"
 #include "plugin/PluginConstants.h"
 #include "loader_log.h"
 
@@ -47,43 +52,98 @@ const PluginManifest& GenericDylibPlugin::GetManifest() const {
 int GenericDylibPlugin::Initialize() {
     if (m_initialized) return kPluginErrorOk;
 
-    // 构建算法库绝对路径：
-    //   优先使用 LoadPluginManifest 已解析的 libraryPath（含 fs::exists 校验），
-    //   回退到手动拼接 pluginBaseDir/lib/<library>（兼容直接构造 manifest 的场景）
-    std::string libPath;
-    if (!m_manifest.libraryPath.empty()) {
-        libPath = m_manifest.libraryPath;
-        INFOLOG("[GenericDylibPlugin] Using manifest.libraryPath: %s", libPath.c_str());
-    } else if (!m_manifest.library.empty() && m_manifest.library[0] == '/') {
-        libPath = m_manifest.library;
-        INFOLOG("[GenericDylibPlugin] library is absolute path, using directly: %s", libPath.c_str());
-    } else {
-        libPath = m_manifest.pluginBaseDir + "/lib/" + m_manifest.library;
-        INFOLOG("[GenericDylibPlugin] library is relative, resolved to: %s", libPath.c_str());
+    INFOLOG("[GenericDylibPlugin] Initialize: pluginBaseDir=%s", m_manifest.pluginBaseDir.c_str());
+
+    // 1. 读取 model_info.json，构建 manifest 字段（ZIP 机制归 model_manager）
+    const std::string modelInfoPath = m_manifest.pluginBaseDir + "/model_info.json";
+    std::ifstream ifs(modelInfoPath);
+    if (!ifs.is_open()) {
+        ERRLOG("[GenericDylibPlugin] Failed to open model_info.json: %s", modelInfoPath.c_str());
+        return kPluginErrorAlgorithmRuntime;
+    }
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    const std::string rawContent = oss.str();
+
+    nlohmann::json modelInfoJson;
+    try {
+        modelInfoJson = nlohmann::json::parse(rawContent);
+    } catch (const std::exception& e) {
+        ERRLOG("[GenericDylibPlugin] Failed to parse model_info.json: %s", e.what());
+        return kPluginErrorAlgorithmRuntime;
+    }
+    const std::string normalizedJson = modelInfoJson.dump();
+
+    std::string parseErr;
+    if (!BuildManifestFromModelJson(modelInfoJson, &m_manifest, &parseErr)) {
+        ERRLOG("[GenericDylibPlugin] BuildManifestFromModelJson failed: %s", parseErr.c_str());
+        return kPluginErrorAlgorithmRuntime;
     }
 
-    INFOLOG("[GenericDylibPlugin] Initialize: pluginId=%s pluginBaseDir=%s library=%s libraryPath=%s calcFunctionName=%s",
-            m_manifest.pluginId.c_str(),
-            m_manifest.pluginBaseDir.c_str(),
-            m_manifest.library.c_str(),
-            m_manifest.libraryPath.c_str(),
-            m_manifest.calcFunctionName.c_str());
+    // 2. plugin_id = SHA256(model_info.json)（Handshake 与注册统一用此 id）
+    m_manifest.pluginId = ComputeModelId(rawContent);
+    m_manifest.modelInfoJson = normalizedJson;
 
-    // 注入嵌入式运行时环境（如嵌入式 Python 的 PYTHONHOME/PYTHONPATH 等）。
-    // 必须在 dlopen 算法 .so 之前完成：算法 .so 内嵌的 env_helper 在解释器初始化时
-    // 通过 getenv 读取这些变量。生产环境每插件运行在独立 PluginHost 进程，setenv 天然隔离。
+    // 3. catalog id 匹配（从 dcp.yaml 读 catalog_path）
+    m_manifest.catalogId = -1;
+    std::string configPath;
+    for (const auto* path : dcp::kDcpConfigPaths) {
+        if (fs::exists(path)) { configPath = path; break; }
+    }
+    if (!configPath.empty()) {
+        const std::string catalogPath = dcp::FindCatalogFile(configPath);
+        if (!catalogPath.empty()) {
+            dcp::BenchmarkCatalog catalog;
+            if (dcp::ParseBenchmarkCatalog(catalogPath, &catalog)) {
+                m_manifest.catalogId = dcp::MatchSingleModel(catalog, normalizedJson);
+                if (m_manifest.catalogId >= 0) {
+                    INFOLOG("[GenericDylibPlugin] Catalog matched: plugin_id=%s -> id=%d (catalog=%s)",
+                            m_manifest.pluginId.c_str(), m_manifest.catalogId, catalog.sourceFile.c_str());
+                }
+            }
+        }
+    }
+
+    // 4. 算法 .so 绝对路径（model_info.json 的 dynamic_link_lib_name → pluginBaseDir/lib/<name>）
+    if (!m_manifest.library.empty()) {
+        m_manifest.libraryPath = m_manifest.pluginBaseDir + "/lib/" + m_manifest.library;
+    }
+    m_manifest.hasLibrary = !m_manifest.libraryPath.empty();
+
+    // 5. env_script 解析（可选）：嵌入式运行时插件声明，dlopen 算法 .so 前 source 注入环境
+    if (!m_manifest.envScript.empty()) {
+        m_manifest.envScriptPath = m_manifest.pluginBaseDir + "/" + m_manifest.envScript;
+        if (!fs::exists(m_manifest.envScriptPath)) {
+            WARNLOG("[GenericDylibPlugin] env_script not found, env injection skipped: %s",
+                    m_manifest.envScriptPath.c_str());
+            m_manifest.envScriptPath.clear();
+        }
+    }
+
+    INFOLOG("[GenericDylibPlugin] manifest: pluginId=%s algorithms=%zu library=%s libraryPath=%s calcFunctionName=%s catalogId=%d",
+            m_manifest.pluginId.c_str(), m_manifest.algorithms.size(),
+            m_manifest.library.c_str(), m_manifest.libraryPath.c_str(),
+            m_manifest.calcFunctionName.c_str(), m_manifest.catalogId);
+
+    const std::string libPath = m_manifest.libraryPath;
+    if (libPath.empty()) {
+        ERRLOG("[GenericDylibPlugin] algorithm library path is empty");
+        return kPluginErrorAlgorithmRuntime;
+    }
+
+    // 6. 注入嵌入式运行时环境（dlopen 算法 .so 之前）
     if (!m_manifest.envScriptPath.empty()) {
         InjectRuntimeEnv();
     }
 
-    // dlopen 算法库（经由 DylibLoader 获得前置诊断 + 崩溃捕获能力）
+    // 7. dlopen 算法库（经由 DylibLoader 获得前置诊断 + 崩溃捕获能力）
     m_dlHandle = DylibLoader::SafeDlopen(libPath, RTLD_NOW | RTLD_LOCAL);
     if (!m_dlHandle) {
         ERRLOG("[GenericDylibPlugin] SafeDlopen failed: %s (%s)", libPath.c_str(), dlerror());
         return kPluginErrorAlgorithmRuntime;
     }
 
-    // dlsym 算法入口函数（函数名来自 PluginManifest，调用方已从 plugin.yaml 或 model_info.json 解析）
+    // 8. dlsym 算法入口函数
     if (m_manifest.calcFunctionName.empty()) {
         ERRLOG("[GenericDylibPlugin] calcFunctionName not set in manifest");
         dlclose(m_dlHandle);
@@ -103,9 +163,6 @@ int GenericDylibPlugin::Initialize() {
         INFOLOG("[GenericDylibPlugin] dlsym OK: func=%s sym=%p libPath=%s",
                 m_manifest.calcFunctionName.c_str(), sym, libPath.c_str());
 
-        // 调用约定诊断：打印 manifest 中声明的签名来源与最终生效值。
-        // 若插件实际为 cstr 约定但 manifest 未声明 calc_func_signature=cstr，
-        // 此处会显示 active=string_ref，从而用错 ABI 调用 cstr 函数导致失败。
         m_activeSignature = m_manifest.calcFuncSignature;
         const char* sigName = (m_activeSignature == CalcFuncSignature::kCstr) ? "cstr" : "string_ref";
         INFOLOG("[GenericDylibPlugin] calling convention: active=%s (manifest.calcFuncSignature=%d) "

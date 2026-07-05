@@ -1,11 +1,11 @@
 # =============================================================================
 # DCP 插件运行时基础镜像
 # =============================================================================
-# 包含所有插件共用的 dcp_model_manager、libdcp_model_loader.so、运行时依赖。
+# 包含所有插件共用的 dcp_plugin_host、libdcp_model_manager.so、运行时依赖。
 # 此镜像被 Dockerfile.plugin 继承，避免每个 ZIP 重复编译。
 #
 # 两层镜像设计：builder 阶段 FROM dcp-build-base（已固化 Conan 依赖缓存），
-# 仅编译 dcp_model_manager + libdcp_model_loader.so，不联网。
+# 仅编译 dcp_plugin_host + libdcp_model_manager.so，不联网。
 #
 # 用法：
 #   docker build -f docker/Dockerfile.plugin-base \
@@ -16,7 +16,7 @@
 ARG BUILD_BASE=dcp-build-base:20.04
 
 # ============================================================
-# Stage 1: 编译 dcp_model_manager + libdcp_model_loader.so
+# Stage 1: 编译 dcp_plugin_host + libdcp_model_manager.so
 # ============================================================
 FROM ${BUILD_BASE} AS builder
 
@@ -44,7 +44,7 @@ RUN _arch="$(uname -m)" \
         -pr="${_prof}" \
         --build=missing
 
-# 仅编译 dcp_model_manager + libdcp_model_loader.so（不编译任何插件，
+# 仅编译 dcp_plugin_host + libdcp_model_manager.so（不编译任何插件，
 # ZIP 中的算法 .so 是预编译的，运行时由 GenericDylibPlugin dlopen 加载）
 RUN cmake -S . -B build/release -G Ninja \
       -DCMAKE_BUILD_TYPE=Release \
@@ -57,10 +57,10 @@ RUN cmake -S . -B build/release -G Ninja \
 COPY docker/scripts/collect_runtime_deps.sh /tmp/collect_runtime_deps.sh
 RUN mkdir -p /opt/dcp/bin /opt/dcp/lib && \
     chmod +x /tmp/collect_runtime_deps.sh && \
-    cp build/release/plugins/model_manager/dcp_model_manager /opt/dcp/bin/ && \
-    cp build/release/plugins/model_manager/bin/libdcp_model_loader.so /opt/dcp/lib/ && \
+    cp build/release/plugin_host/dcp_plugin_host /opt/dcp/bin/ && \
+    cp build/release/plugins/model_manager/lib/libdcp_model_manager.so /opt/dcp/lib/ && \
     /tmp/collect_runtime_deps.sh /opt/dcp/lib build/release/conanrun.sh \
-        /opt/dcp/bin/dcp_model_manager /opt/dcp/lib/*.so*
+        /opt/dcp/bin/dcp_plugin_host /opt/dcp/lib/*.so*
 
 # ============================================================
 # Stage 2: 最小运行时基础镜像
@@ -68,7 +68,7 @@ RUN mkdir -p /opt/dcp/bin /opt/dcp/lib && \
 FROM ubuntu:20.04
 
 # 从 builder 收集运行时文件（零 apt，离线构建友好）
-COPY --from=builder /opt/dcp/bin/dcp_model_manager /opt/dcp/bin/dcp_model_manager
+COPY --from=builder /opt/dcp/bin/dcp_plugin_host /opt/dcp/bin/dcp_plugin_host
 COPY --from=builder /opt/dcp/lib/ /opt/dcp/lib/
 
 # CA 证书（替代 apt install ca-certificates）
