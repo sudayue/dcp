@@ -50,7 +50,7 @@ public:
 
     std::vector<std::string> ListAlgorithms() const override;
 
-    std::vector<PluginMeta> ListModelMetas() const override;
+    std::vector<PluginMeta> ListPluginMetas() const override;
 
 private:
     ChannelProvider m_channelProvider;

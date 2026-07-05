@@ -9,7 +9,7 @@
 StandaloneApp
   ├── MasterServiceImpl（复用：与分布式相同业务逻辑）
   │     └── JobDispatcher ──shared_ptr──> WorkerComponent（同时实现 JobExecutor）
-  │                 ├── ModelRegistry（路由表：model_id → port）
+  │                 ├── PluginRegistry（路由表：plugin_id → port）
   │                 ├── PluginMetaStore（模型元数据，供 ListModels 查询）
   │                 ├── PluginRegService（接收 PluginHost 注册的 RPC 端点）
   │                 └── ChannelPool（缓存的 brpc Channel，按端口索引）
@@ -29,19 +29,19 @@ PluginHost 容器/进程启动
   │
   ├─ 1. 读取 model_info.json，SHA256 → model_id（12 位 hex）
   ├─ 2. 读取 dcp.yaml 中 standalone.port，确定注册端点
-  ├─ 3. 向 PluginRegService 发送 RegisterModel(model_id, port, functions) RPC
+  ├─ 3. 向 PluginRegService 发送 RegisterModel(plugin_id, port, functions) RPC
   │
   ▼
 PluginRegService
   ├─ 4. Handshake — 反向 RPC 回调 PluginHost 验证可达性
-  ├─ 5. ModelRegistry::Register — 存储 model_id → port 映射
-  ├─ 6. PluginMetaStore::Register — 存储 model_id → modelInfoJson 映射
+  ├─ 5. PluginRegistry::Register — 存储 plugin_id → port 映射
+  ├─ 6. PluginMetaStore::Register — 存储 plugin_id → modelInfoJson 映射
   │
   ▼
 请求路由
   HTTP POST /api/dcp/v1/jobs/calculate {"plugin_id": "abc123def456", ...}
   → MasterServiceImpl → JobDispatcher → WorkerComponent（JobExecutor 接口）
-  → WorkerComponent::Execute("abc123def456", payload) → ModelRegistry::FindPort → port
+  → WorkerComponent::Execute("abc123def456", payload) → PluginRegistry::FindPort → port
   → brpc Channel → PluginHost:port
 ```
 
@@ -104,7 +104,7 @@ runtime/
 |------|------|
 | `StandaloneApp.h/cpp` | 应用生命周期：组装所有组件，管理 brpc Server 启停 |
 | `StandaloneMain.cpp` | 入口：解析 `--config` → 加载 AppConfig → 创建 StandaloneApp → RunUntilAskedToQuit |
-| `ModelRegistry.h/cpp` | 线程安全路由表：model_id → port + function → model_id 反向索引 |
+| `PluginRegistry.h/cpp` | 线程安全路由表：plugin_id → port + function → plugin_id 反向索引 |
 | `PluginRegService.h/cpp` | 接收 PluginHost 的 RegisterModel / UnregisterModel RPC，含 Handshake 验证 |
 | `WorkerComponent.h/cpp` | Worker 角色：模型查询、执行路由、Channel 池管理；同时实现 JobExecutor 接口，直接注入 MasterServiceImpl |
 

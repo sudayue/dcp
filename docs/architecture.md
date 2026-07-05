@@ -54,9 +54,9 @@ plugins/<name>/
 | `PluginMetaStore` | `plugin/runtime/PluginMetaStore.h` | ZIP 插件元数据存储（plugin_id → model_info.json + catalog id） |
 | `PluginUtils` | `plugin/runtime/PluginUtils.h` | ZIP 解压 + `plugin.yaml` 自动生成 + model_id 计算 |
 | `BenchmarkCatalog` | `plugin/runtime/BenchmarkCatalog.h` | 解析 PROPOGATION.json / REVERBERATION.json 等 catalog 文件，6 字段联合匹配关联到 ZIP 插件 |
-| `PluginRegService` | `worker/PluginRegService.h` | 接收 PluginHost 的 RegisterModel / UnregisterModel RPC，含 Handshake 验证 |
-| `ModelRegistry` | `worker/ModelRegistry.h` | 线程安全路由表：plugin_id → port + function → plugin_id 反向索引 |
-| `WorkerComponent` | `worker/WorkerComponent.h` | Worker 角色组件：整合 ModelRegistry + PluginRegService + ChannelPool |
+| `PluginRegService` | `worker/plugin_manager/PluginRegService.h` | 接收 PluginHost 的 RegisterModel / UnregisterModel RPC，含 Handshake 验证 |
+| `PluginRegistry` | `worker/plugin_manager/PluginRegistry.h` | 线程安全路由表：plugin_id → port + function → plugin_id 反向索引 |
+| `WorkerComponent` | `worker/WorkerComponent.h` | Worker 角色组件：整合 PluginRegistry + PluginRegService + ChannelPool |
 
 > 模块划分：`plugin/` 收敛 SDK 头（`IPlugin`/`PluginManifest`/`PluginConstants`/`PluginMeta`，`dcp::plugin_sdk` 单一事实源）；
 > 插件运行时实现统一在 `plugin/runtime/`（`dcp_plugin_runtime` 静态库，worker/standalone/PluginHost 共用，
@@ -161,7 +161,7 @@ service ModelRegistryService {
 1. `MasterServiceImpl` 接收 HTTP 请求
 2. `JobDispatcher` 通过 `shared_ptr<JobExecutor>` 分发（指向 `WorkerComponent`）
 3. `WorkerComponent::Execute(plugin_id, payload)`
-4. `WorkerComponent` 通过 `ModelRegistry` 查找 plugin_id → port
+4. `WorkerComponent` 通过 `PluginRegistry` 查找 plugin_id → port
 5. 通过 brpc Channel 调用 `PluginHost:port` 执行算法
 6. 或由 `WorkerComponent` 直接作为执行器在同进程内路由到 PluginHost
 

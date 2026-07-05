@@ -9,6 +9,9 @@ add_library(dcp_worker_core STATIC
     WorkerComponent.cpp
     runtime/WorkerSchedulerClient.cpp
     service/WorkerServiceImpl.cpp
+    plugin_manager/PluginRegistry.cpp
+    plugin_manager/PluginRegService.cpp
+    plugin_manager/PluginMetaStore.cpp
 )
 
 target_include_directories(dcp_worker_core
@@ -17,8 +20,9 @@ target_include_directories(dcp_worker_core
 )
 
 # bellhop_core 不直接链接到 worker，算法执行通过独立插件进程完成。
-# dcp_plugin_worker_runtime 提供 PluginMetaStore/PluginRuntime/PluginMainHelper/PluginUtils 等运行时实现。
-target_link_libraries(dcp_worker_core PUBLIC dcp_common dcp_plugin_worker_runtime)
+# dcp_plugin_common 提供 PluginMainHelper/PluginUtils 等公共工具；plugin_manager/ 子目录内含
+# PluginRegistry/PluginRegService/PluginMetaStore/PluginRuntime（Worker 侧插件管理）。
+target_link_libraries(dcp_worker_core PUBLIC dcp_common dcp_plugin_common)
 
 target_compile_options(dcp_worker_core PRIVATE -Wno-error)
 

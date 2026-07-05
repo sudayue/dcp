@@ -10,8 +10,8 @@
 #include <brpc/controller.h>
 #include <bthread/bthread.h>
 
-#include "PluginMetaStore.h"
-#include "PluginRegService.h"
+#include "plugin_manager/PluginMetaStore.h"
+#include "plugin_manager/PluginRegService.h"
 #include "plugin/PluginConstants.h"
 #include "utils/log.h"
 
@@ -25,7 +25,7 @@ constexpr int kHealthCheckRpcTimeoutMs = 1000;
 }  // namespace
 
 WorkerComponent::WorkerComponent()
-    : m_registry(std::make_unique<ModelRegistry>())
+    : m_registry(std::make_unique<PluginRegistry>())
     , m_metaStore(std::make_unique<PluginMetaStore>())
     , m_regService(std::make_unique<PluginRegService>(m_registry.get(), m_metaStore.get()))
 {
@@ -39,12 +39,12 @@ WorkerComponent::~WorkerComponent()
 
 // ========== 查询 ==========
 
-bool WorkerComponent::HasModel(const std::string& pluginId) const
+bool WorkerComponent::HasPlugin(const std::string& pluginId) const
 {
     return m_registry->FindPort(pluginId).has_value();
 }
 
-std::vector<std::string> WorkerComponent::ListModels() const
+std::vector<std::string> WorkerComponent::ListPlugins() const
 {
     std::vector<std::string> result;
     for (const auto& route : m_registry->ListAll()) {
@@ -53,19 +53,19 @@ std::vector<std::string> WorkerComponent::ListModels() const
     return result;
 }
 
-std::vector<PluginMeta> WorkerComponent::ListModelMetas() const
+std::vector<PluginMeta> WorkerComponent::ListPluginMetas() const
 {
     return m_metaStore->ListAll();
 }
 
-size_t WorkerComponent::GetModelCount() const
+size_t WorkerComponent::GetPluginCount() const
 {
     return m_registry->Count();
 }
 
-std::optional<std::string> WorkerComponent::FindModelByFunction(const std::string& function) const
+std::optional<std::string> WorkerComponent::FindPluginByFunction(const std::string& function) const
 {
-    return m_registry->FindModelByFunction(function);
+    return m_registry->FindPluginByFunction(function);
 }
 
 std::optional<std::string> WorkerComponent::FindPluginIdById(int id) const
@@ -98,7 +98,7 @@ bool WorkerComponent::Execute(const dcp::plugin::v1::PluginExecuteRequest* reque
         }
         pluginId = *found;
     } else if (!request->plugin_id().empty()) {
-        if (!HasModel(request->plugin_id())) {
+        if (!HasPlugin(request->plugin_id())) {
             response->set_code(kPluginErrorUnknownAlgorithm);
             response->set_message("no plugin found for plugin_id: " + request->plugin_id());
             return false;
@@ -231,8 +231,8 @@ bool WorkerComponent::ExecuteByPluginId(const std::string& pluginId,
     auto port = m_registry->FindPort(pluginId);
     if (!port.has_value()) {
         response->set_code(kPluginErrorUnknownAlgorithm);
-        response->set_message("model not registered: " + pluginId);
-        ERRLOG("WorkerComponent::Execute: model_id '%s' not found", pluginId.c_str());
+        response->set_message("plugin not registered: " + pluginId);
+        ERRLOG("WorkerComponent::Execute: plugin_id '%s' not found", pluginId.c_str());
         return false;
     }
 
@@ -262,7 +262,7 @@ bool WorkerComponent::ExecuteByPluginId(const std::string& pluginId,
     entry->stub->Execute(&cntl, &execRequest, response, nullptr);
 
     if (cntl.Failed()) {
-        WARNLOG("WorkerComponent: RPC failed — model=%s function=%s port=%d error=%s",
+        WARNLOG("WorkerComponent: RPC failed — plugin=%s function=%s port=%d error=%s",
                 pluginId.c_str(), request.algorithm().c_str(), *port, cntl.ErrorText().c_str());
         // 层 2：传输失败大概率是插件进程已死（崩溃且未重注册）。
         // 惰性清除死路由，避免后续调度持续命中死 port；清后触发算法变更上报 Master。

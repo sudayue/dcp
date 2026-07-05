@@ -35,7 +35,7 @@ std::string GetTestWorkersListPath() {
     return (fs::temp_directory_path() / "dcp_master_service_test_workers.list").string();
 }
 
-/// 模拟 standalone 模式的 executor，提供 ListModelMetas 数据供 id→plugin_id 解析
+/// 模拟 standalone 模式的 executor，提供 ListPluginMetas 数据供 id→plugin_id 解析
 class FakeMetaExecutor : public JobExecutor {
 public:
     explicit FakeMetaExecutor(std::vector<PluginMeta> metas) : m_metas(std::move(metas)) {}
@@ -43,7 +43,7 @@ public:
     bool Execute(const dcp::plugin::v1::PluginExecuteRequest*,
                  dcp::plugin::v1::PluginExecuteResponse*) override { return false; }
     std::vector<std::string> ListAlgorithms() const override { return {}; }
-    std::vector<PluginMeta> ListModelMetas() const override { return m_metas; }
+    std::vector<PluginMeta> ListPluginMetas() const override { return m_metas; }
 
 private:
     std::vector<PluginMeta> m_metas;

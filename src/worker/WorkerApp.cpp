@@ -18,7 +18,7 @@
 #include <bthread/bthread.h>
 
 #include "PluginUtils.h"
-#include "PluginRegService.h"
+#include "plugin_manager/PluginRegService.h"
 #include "scheduler.pb.h"
 #include "utils/log.h"
 
@@ -209,7 +209,7 @@ void* WorkerApp::ReportAlgorithmsRoutine(void* arg)
             break;
         }
 
-        // 聚合 ModelRegistry 中所有已注册插件的 function 列表上报 Master
+        // 聚合 PluginRegistry 中所有已注册插件的 function 列表上报 Master
         auto algorithms = self->m_workerComponent.ListAlgorithms();
         dcp::v1::UpdateWorkerAlgorithmsRequest req;
         req.set_endpoint(self->m_workerEndpoint);

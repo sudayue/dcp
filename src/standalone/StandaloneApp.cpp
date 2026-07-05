@@ -14,7 +14,7 @@
 #include "PluginUtils.h"
 #include "service/MasterServiceImpl.h"
 #include "utils/log.h"
-#include "PluginRegService.h"
+#include "plugin_manager/PluginRegService.h"
 #include "WorkerComponent.h"
 
 namespace dcp {
@@ -92,7 +92,7 @@ bool StandaloneApp::InitServer()
 
 void StandaloneApp::LogStartupInfo()
 {
-    auto models = m_workerComponent->ListModels();
+    auto models = m_workerComponent->ListPlugins();
     if (models.empty()) {
         INFOLOG("Standalone started on port %d, worker reg service ready on same port, "
                 "no plugin registered yet",

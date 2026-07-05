@@ -236,7 +236,7 @@ bool DoRegisterToWorker(const RegistrationContext& ctx) {
 bool TryAutoRegisterToWorker(const RegistrationContext& ctx) {
     for (int attempt = 0; attempt < dcp::kPluginRegistrationRetryCount; ++attempt) {
         if (DoRegisterToWorker(ctx)) {
-            INFOLOG("[PluginHost] Registered with Worker: model_id=%s port=%d",
+            INFOLOG("[PluginHost] Registered with Worker: plugin_id=%s port=%d",
                     ctx.pluginId.c_str(), ctx.regReq.port());
             return true;
         }
@@ -254,7 +254,7 @@ void BackgroundRegisterToWorker(const RegistrationContext& ctx,
     int backoffMs = 1000;
     constexpr int kMaxBackoffMs = 60000;
 
-    INFOLOG("[PluginHost] Starting background registration retry for model_id=%s",
+    INFOLOG("[PluginHost] Starting background registration retry for plugin_id=%s",
             ctx.pluginId.c_str());
 
     while (!stopFlag.load(std::memory_order_relaxed)) {
@@ -265,7 +265,7 @@ void BackgroundRegisterToWorker(const RegistrationContext& ctx,
         }
 
         if (DoRegisterToWorker(ctx)) {
-            INFOLOG("[PluginHost] Background registration succeeded: model_id=%s port=%d",
+            INFOLOG("[PluginHost] Background registration succeeded: plugin_id=%s port=%d",
                     ctx.pluginId.c_str(), ctx.regReq.port());
             return;
         }

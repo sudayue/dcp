@@ -342,7 +342,7 @@ std::string MasterServiceImpl::ResolvePluginId(int id, const std::string& plugin
     if (!executor)
         return "";
 
-    auto metas = executor->ListModelMetas();
+    auto metas = executor->ListPluginMetas();
     for (const auto& meta : metas) {
         if (meta.id == id)
             return meta.pluginId;
@@ -696,7 +696,7 @@ void MasterServiceImpl::ListModels(google::protobuf::RpcController* controller,
     // 与 ListAlgorithms 一致，通过 executor 获取数据
     auto* executor = m_jobDispatcher->GetExecutor();
     if (executor) {
-        auto metas = executor->ListModelMetas();  // standalone → WorkerComponent; distributed → TODO
+        auto metas = executor->ListPluginMetas();  // standalone → WorkerComponent; distributed → TODO
         for (const auto& meta : metas) {
             auto* info = response->add_models();
             info->set_plugin_id(meta.pluginId);

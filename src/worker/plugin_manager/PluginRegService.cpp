@@ -11,7 +11,7 @@
 #include <brpc/controller.h>
 #include <brpc/closure_guard.h>
 
-#include "ModelRegistry.h"
+#include "PluginRegistry.h"
 #include "PluginMetaStore.h"
 #include "plugin/PluginConstants.h"
 #include "PluginMainHelper.h"
@@ -20,7 +20,7 @@
 
 namespace dcp {
 
-PluginRegService::PluginRegService(ModelRegistry* registry, PluginMetaStore* metaStore)
+PluginRegService::PluginRegService(PluginRegistry* registry, PluginMetaStore* metaStore)
     : m_registry(registry), m_metaStore(metaStore) {}
 
 void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,

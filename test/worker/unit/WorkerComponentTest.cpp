@@ -15,7 +15,7 @@
 #include "plugin/PluginConstants.h"
 #include "plugin_registry.pb.h"
 #include "plugin_runtime.pb.h"
-#include "PluginRegService.h"
+#include "plugin_manager/PluginRegService.h"
 #include "WorkerComponent.h"
 
 namespace dcp {
@@ -157,7 +157,7 @@ TEST_F(WorkerComponentTest, ReRegisterSamePortIsIdempotent)
 {
     ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));
     EXPECT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));
-    EXPECT_EQ(1u, m_workerComponent->GetModelCount());
+    EXPECT_EQ(1u, m_workerComponent->GetPluginCount());
 
     // 幂等重注册后仍可正常执行
     dcp::plugin::v1::PluginExecuteRequest req;
@@ -174,7 +174,7 @@ TEST_F(WorkerComponentTest, ReRegisterSamePortIsIdempotent)
 TEST_F(WorkerComponentTest, ExecuteEvictsDeadPluginRoute)
 {
     ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));
-    ASSERT_EQ(1u, m_workerComponent->GetModelCount());
+    ASSERT_EQ(1u, m_workerComponent->GetPluginCount());
 
     // 模拟插件进程崩溃：停掉插件 RPC Server
     m_pluginServer->Stop(0);
@@ -189,7 +189,7 @@ TEST_F(WorkerComponentTest, ExecuteEvictsDeadPluginRoute)
     // 执行应失败（传输错误）并惰性驱逐该插件路由
     EXPECT_FALSE(m_workerComponent->Execute(&req, &resp));
     EXPECT_EQ(resp.code(), kPluginErrorTransportError);
-    EXPECT_EQ(0u, m_workerComponent->GetModelCount());
+    EXPECT_EQ(0u, m_workerComponent->GetPluginCount());
 
     // 死路由已清除，再次执行报 unknown algorithm
     dcp::plugin::v1::PluginExecuteResponse resp2;

@@ -1,13 +1,13 @@
 /**
- * @file ModelRegistry.h
- * @brief Worker 侧模型路由表 — model_id → port 映射
+ * @file PluginRegistry.h
+ * @brief Worker 侧插件路由表 — plugin_id → port 映射
  *
- * 纯数据结构，维护已注册模型的端口映射和 function→model_id 索引。
+ * 纯数据结构，维护已注册插件的端口映射和 function→plugin_id 索引。
  * 线程安全（bthread::Mutex），无 brpc 依赖。
  */
 
-#ifndef DCP_PLUGIN_WORKER_RUNTIME_MODEL_REGISTRY_H
-#define DCP_PLUGIN_WORKER_RUNTIME_MODEL_REGISTRY_H
+#ifndef DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REGISTRY_H
+#define DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REGISTRY_H
 
 #include <bthread/mutex.h>
 #include <optional>
@@ -18,31 +18,31 @@
 namespace dcp {
 
 /**
- * @brief 已注册模型的路由信息
+ * @brief 已注册插件的路由信息
  */
-struct ModelRoute {
+struct PluginRoute {
     std::string pluginId;
     int port = 0;
     std::vector<std::string> functions;
 };
 
 /**
- * @class ModelRegistry
- * @brief Worker 侧模型注册表
+ * @class PluginRegistry
+ * @brief Worker 侧插件注册表
  *
- * 管理所有已注册模型的 model_id → port 映射。
+ * 管理所有已注册插件的 plugin_id → port 映射。
  * 插件容器启动后通过 RegisterModel RPC 注册到此表。
  */
-class ModelRegistry {
+class PluginRegistry {
 public:
-    ModelRegistry() = default;
-    ~ModelRegistry() = default;
+    PluginRegistry() = default;
+    ~PluginRegistry() = default;
 
-    ModelRegistry(const ModelRegistry&) = delete;
-    ModelRegistry& operator=(const ModelRegistry&) = delete;
+    PluginRegistry(const PluginRegistry&) = delete;
+    PluginRegistry& operator=(const PluginRegistry&) = delete;
 
     /**
-     * @brief 注册模型
+     * @brief 注册插件
      *
      * 同 pluginId 重复注册时区分语义：
      * - 同 port：幂等重复注册（插件未崩溃，仅重连），直接返回 true。
@@ -58,28 +58,28 @@ public:
                   const std::vector<std::string>& functions);
 
     /**
-     * @brief 注销模型
+     * @brief 注销插件
      * @return true 找到并移除，false 未找到
      */
     bool Unregister(const std::string& pluginId);
 
     /**
-     * @brief 根据 model_id 查找端口
+     * @brief 根据 plugin_id 查找端口
      */
     std::optional<int> FindPort(const std::string& pluginId) const;
 
     /**
-     * @brief 根据 function 名查找对应的 model_id
+     * @brief 根据 function 名查找对应的 plugin_id
      */
-    std::optional<std::string> FindModelByFunction(const std::string& function) const;
+    std::optional<std::string> FindPluginByFunction(const std::string& function) const;
 
     /**
-     * @brief 获取所有已注册模型的路由信息
+     * @brief 获取所有已注册插件的路由信息
      */
-    std::vector<ModelRoute> ListAll() const;
+    std::vector<PluginRoute> ListAll() const;
 
     /**
-     * @brief 已注册模型数量
+     * @brief 已注册插件数量
      */
     size_t Count() const;
 
@@ -90,10 +90,10 @@ public:
 
 private:
     mutable bthread::Mutex m_mutex;
-    std::unordered_map<std::string, ModelRoute> m_routes;
-    std::unordered_map<std::string, std::string> m_funcToModel;
+    std::unordered_map<std::string, PluginRoute> m_routes;
+    std::unordered_map<std::string, std::string> m_funcToPlugin;
 };
 
 }  // namespace dcp
 
-#endif  // DCP_PLUGIN_WORKER_RUNTIME_MODEL_REGISTRY_H
+#endif  // DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REGISTRY_H

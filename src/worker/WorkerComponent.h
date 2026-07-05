@@ -1,9 +1,9 @@
 /**
  * @file WorkerComponent.h
- * @brief Worker 组件 — 整合模型路由 + 插件注册 + 执行调度
+ * @brief Worker 组件 — 整合插件路由 + 插件注册 + 执行调度
  *
  * Worker 角色核心组件，组合：
- *   - ModelRegistry（model_id → port 路由表）
+ *   - PluginRegistry（plugin_id → port 路由表）
  *   - PluginRegService（接收插件注册 RPC）
  *   - brpc Channel 缓存
  *   - Execute（执行入口）
@@ -24,31 +24,31 @@
 
 #include <brpc/channel.h>
 
-#include "ModelRegistry.h"
+#include "plugin_manager/PluginRegistry.h"
 #include "executor/JobExecutor.h"
-#include "PluginMetaStore.h"
-#include "PluginRuntime.h"
+#include "plugin_manager/PluginMetaStore.h"
+#include "plugin_manager/PluginRuntime.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {
 
-class ModelRegistry;
+class PluginRegistry;
 class PluginRegService;
 
 /**
  * @class WorkerComponent
- * @brief Worker 侧模型自注册与执行组件
+ * @brief Worker 侧插件自注册与执行组件
  *
  * 负责插件自注册管理和执行路由：
  *   1. 启动 PluginRegService 接收插件注册
- *   2. 维护 ModelRegistry（model_id → port）
+ *   2. 维护 PluginRegistry（plugin_id → port）
  *   3. 管理 brpc Channel 池（port → Channel + Stub）
  *   4. 提供 PluginRuntime::Execute() 入口给 WorkerServiceImpl 调用
  *
  * 同时实现 JobExecutor 接口：在 standalone 模式下，WorkerComponent 直接作为
  * Master 侧的作业执行器注入 MasterServiceImpl（通过 shared_ptr 共享所有权），
  * 省去额外的适配层。Execute/ListAlgorithms 由 PluginRuntime 与
- * JobExecutor 两个接口共享同一实现；ListModelMetas 仅属于 JobExecutor。
+ * JobExecutor 两个接口共享同一实现；ListPluginMetas 仅属于 JobExecutor。
  */
 class WorkerComponent : public PluginRuntime, public JobExecutor {
 public:
@@ -60,20 +60,20 @@ public:
 
     // ========== 查询 ==========
 
-    /** @brief 检查 model_id 是否已注册 */
-    bool HasModel(const std::string& pluginId) const;
+    /** @brief 检查 plugin_id 是否已注册 */
+    bool HasPlugin(const std::string& pluginId) const;
 
-    /** @brief 列出所有已注册的 model_id */
-    std::vector<std::string> ListModels() const;
+    /** @brief 列出所有已注册的 plugin_id */
+    std::vector<std::string> ListPlugins() const;
 
     /** @brief 列出所有已注册的插件元数据（含 model_info.json） */
-    std::vector<PluginMeta> ListModelMetas() const override;
+    std::vector<PluginMeta> ListPluginMetas() const override;
 
-    /** @brief 获取已注册模型数量 */
-    size_t GetModelCount() const;
+    /** @brief 获取已注册插件数量 */
+    size_t GetPluginCount() const;
 
     /** @brief 根据 function 名查找对应的 plugin_id */
-    std::optional<std::string> FindModelByFunction(const std::string& function) const;
+    std::optional<std::string> FindPluginByFunction(const std::string& function) const;
 
     /** @brief 根据 catalog id 反向查找 plugin_id */
     std::optional<std::string> FindPluginIdById(int id) const;
@@ -81,7 +81,7 @@ public:
     // ========== PluginRuntime 接口 ==========
 
     /**
-     * @brief 执行模型计算
+     * @brief 执行插件计算
      *
      * 路由优先级：id ≥ 0 > plugin_id 非空 > 参数缺失错误。
      * 解析到具体 plugin_id 后通过 brpc Channel 调用插件进程。
@@ -120,7 +120,7 @@ private:
     /**
      * @brief 驱逐失效插件（层 2 / 层 3 共用）
      *
-     * 从 ModelRegistry、PluginMetaStore、Channel 池中清除该 pluginId，
+     * 从 PluginRegistry、PluginMetaStore、Channel 池中清除该 pluginId，
      * 并经 PluginRegService 的算法变更回调通知 WorkerApp 上报 Master。
      * @return true 发生了清除（路由原先存在）
      */
@@ -141,7 +141,7 @@ private:
     /** 移除指定端口的缓存 Channel（驱逐失效插件时调用） */
     void RemoveChannel(int port);
 
-    std::unique_ptr<ModelRegistry> m_registry;
+    std::unique_ptr<PluginRegistry> m_registry;
     std::unique_ptr<PluginMetaStore> m_metaStore;
     std::unique_ptr<PluginRegService> m_regService;
 

@@ -51,7 +51,7 @@ public:
      * standalone 模式委托给 WorkerComponent；distributed 模式返回空（TODO）。
      * 与 ListAlgorithms 职责不同，不互相替代。
      */
-    virtual std::vector<PluginMeta> ListModelMetas() const = 0;
+    virtual std::vector<PluginMeta> ListPluginMetas() const = 0;
 };
 
 }  // namespace dcp

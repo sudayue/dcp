@@ -1,15 +1,15 @@
 /**
  * @file PluginMetaStore.h
- * @brief ZIP 插件元数据存储 — model_id → model_info.json
+ * @brief ZIP 插件元数据存储 — plugin_id → model_info.json
  *
- * 独立于 ModelRegistry（路由表），仅存储有 model_info.json 的插件。
+ * 独立于 PluginRegistry（路由表），仅存储有 model_info.json 的插件。
  * PluginMetaStore 自身保证数据纯度：Register 拒绝 modelInfoJson 为空的条目。
  *
  * 线程安全（bthread::Mutex）。
  */
 
-#ifndef DCP_PLUGIN_WORKER_RUNTIME_PLUGIN_META_STORE_H
-#define DCP_PLUGIN_WORKER_RUNTIME_PLUGIN_META_STORE_H
+#ifndef DCP_WORKER_PLUGIN_MANAGER_PLUGIN_META_STORE_H
+#define DCP_WORKER_PLUGIN_MANAGER_PLUGIN_META_STORE_H
 
 #include <bthread/mutex.h>
 #include <optional>
@@ -84,4 +84,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_PLUGIN_WORKER_RUNTIME_PLUGIN_META_STORE_H
+#endif  // DCP_WORKER_PLUGIN_MANAGER_PLUGIN_META_STORE_H

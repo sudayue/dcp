@@ -107,7 +107,7 @@ public:
     /**
      * @brief 上报 Worker 当前支持的算法列表到 Master
      *
-     * 插件 RegisterModel/UnregisterModel 后，Worker 聚合 ModelRegistry 中所有 function
+     * 插件 RegisterModel/UnregisterModel 后，Worker 聚合 PluginRegistry 中所有 function
      * 上报 Master，供 ListAlgorithms 查询。本调用本身阻塞（同步 RPC，超时 3s），
      * 调用方 WorkerApp 在独立 bthread 中调用以免拖住插件注册 RPC 响应。失败仅告警，
      * 不影响插件注册本身。

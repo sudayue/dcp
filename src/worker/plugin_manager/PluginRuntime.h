@@ -3,12 +3,12 @@
  * @brief Worker 与插件运行时交互的抽象接口
  *
  * 模型 B（插件自注册）下，Worker 侧通过 RegisterModel RPC 接收插件上报的
- * model_id → port 路由信息。PluginRuntime 只保留执行与查询能力，不再承担
+ * plugin_id → port 路由信息。PluginRuntime 只保留执行与查询能力，不再承担
  * 插件进程的生命周期管理。
  */
 
-#ifndef DCP_PLUGIN_WORKER_RUNTIME_PLUGIN_RUNTIME_H
-#define DCP_PLUGIN_WORKER_RUNTIME_PLUGIN_RUNTIME_H
+#ifndef DCP_WORKER_PLUGIN_MANAGER_PLUGIN_RUNTIME_H
+#define DCP_WORKER_PLUGIN_MANAGER_PLUGIN_RUNTIME_H
 
 #include <string>
 #include <vector>
@@ -18,7 +18,7 @@
 namespace dcp {
 
 /**
- * 插件运行时抽象：Worker 侧持有 model_id/function → port 路由表后，
+ * 插件运行时抽象：Worker 侧持有 plugin_id/function → port 路由表后，
  * 对外提供算法存在性查询与执行入口。
  */
 class PluginRuntime {
@@ -49,4 +49,4 @@ public:
 
 }  // namespace dcp
 
-#endif  // DCP_PLUGIN_WORKER_RUNTIME_PLUGIN_RUNTIME_H
+#endif  // DCP_WORKER_PLUGIN_MANAGER_PLUGIN_RUNTIME_H

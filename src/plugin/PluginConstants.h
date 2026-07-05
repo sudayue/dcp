@@ -54,7 +54,7 @@ constexpr int kPluginErrorTransportError = 7001;
 
 /** 内部错误（通用兜底，对应 HTTP 500） */
 constexpr int kPluginErrorInternal = 500;
-/** 插件注册失败（model_id 冲突或 Worker 拒绝） */
+/** 插件注册失败（plugin_id 冲突或 Worker 拒绝） */
 constexpr int kPluginErrorRegistrationFailure = 409;
 /** 插件未找到（对应 HTTP 404） */
 constexpr int kPluginErrorPluginNotFound = 404;

@@ -161,7 +161,7 @@ private:
     std::string m_pluginDir = kPluginDir;            ///< ZIP 插件包解压目标目录
     int m_maxConcurrency = 4;                        ///< 最大并发作业数
 
-    WorkerComponent m_workerComponent;               ///< 模型自注册与执行内核
+    WorkerComponent m_workerComponent;               ///< 插件自注册与执行内核
     WorkerSchedulerClient m_schedulerClient;         ///< 调度客户端（内联创建）
     std::unique_ptr<brpc::Server> m_rpcServer;       ///< RPC 服务器（拥有）
     std::unique_ptr<WorkerServiceImpl> m_workerService; ///< RPC 服务实现（拥有）

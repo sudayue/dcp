@@ -20,7 +20,7 @@ PluginHost 进程/容器启动
   ▼
 PluginRegService（Standalone 内）
   ├─ 3. Handshake — 反向 RPC 验证插件可达性
-  ├─ 4. ModelRegistry::Register — 存储 plugin_id → port 映射
+  ├─ 4. PluginRegistry::Register — 存储 plugin_id → port 映射
   ├─ 5. PluginMetaStore::Register — 存储 plugin_id → modelInfoJson
   │
   ▼
@@ -62,7 +62,7 @@ zip 包必须包含完整的插件包结构：
 
 - `plugin_registry.proto` — Plugin→Worker 注册协议
 - `PluginRegService` — Standalone 侧注册服务实现
-- `ModelRegistry` — 线程安全路由表（plugin_id → port）
+- `PluginRegistry` — 线程安全路由表（plugin_id → port）
 - `WorkerComponent` — Worker 角色组件，整合路由 + 注册 + 执行调度
 - `PluginWatcher` — inotify 热加载监控
 - `PluginMetaStore` — 插件元数据存储

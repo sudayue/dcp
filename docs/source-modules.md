@@ -37,9 +37,9 @@
 | `MasterTypes` | `master/service/MasterTypes.h` | Master 共享类型：`RunMode` 枚举（kStandalone / kDistributed） |
 | `Metrics` | `master/Metrics.h` | 核心业务指标（bvar）：作业提交/成功/失败计数、延迟、Worker 数目 |
 | `StandaloneApp` | `standalone/StandaloneApp.h` | Standalone 进程装配：组合 `MasterServiceImpl` + `WorkerComponent` |
-| `ModelRegistry` | `worker/ModelRegistry.h` | Worker 侧模型路由表：model_id → port 映射，线程安全 |
-| `PluginRegService` | `worker/PluginRegService.h` | Worker 侧插件注册服务：接收插件容器的 `RegisterModel` RPC |
-| `WorkerComponent` | `worker/WorkerComponent.h` | 整合模型路由 + 插件注册 + 执行调度的 Worker 组件，同时实现 `JobExecutor` 接口 |
+| `PluginRegistry` | `worker/plugin_manager/PluginRegistry.h` | Worker 侧插件路由表：plugin_id → port 映射，线程安全 |
+| `PluginRegService` | `worker/plugin_manager/PluginRegService.h` | Worker 侧插件注册服务：接收插件容器的 `RegisterModel` RPC |
+| `WorkerComponent` | `worker/WorkerComponent.h` | 整合插件路由 + 插件注册 + 执行调度的 Worker 组件，同时实现 `JobExecutor` 接口 |
 | `RpcJobExecutor` | `common/executor/RpcJobExecutor.h` | 分布式模式执行器，通过 brpc 调用 Worker |
 | `JobExecutor` | `common/executor/JobExecutor.h` | 作业执行器抽象接口，统一执行入口 |
 | `PluginRuntime` | `plugin/runtime/PluginRuntime.h` | Worker 与插件运行时交互的抽象接口，定义 Execute / HasAlgorithm / ListAlgorithms |
@@ -56,9 +56,9 @@
 | `WorkerServiceImpl` | `worker/service/WorkerServiceImpl.h` | 接收 Master 的 `ExecuteJob`，转发给 `PluginRuntimeManager` |
 | `PluginRuntimeManager` | `worker/PluginRuntimeManager.h` | 插件进程生命周期、按 plugin_id/algorithm 路由 Execute、重试与健康恢复 |
 | `PluginProcessLauncher` | `worker/PluginProcessLauncher.h` | `posix_spawn` 拉起 Model A 插件进程 |
-| `PluginRegService` | `worker/PluginRegService.h` | 接收 PluginHost 的 RegisterModel / UnregisterModel RPC，含 Handshake 验证 |
-| `ModelRegistry` | `worker/ModelRegistry.h` | 线程安全路由表：plugin_id → port + function → plugin_id 反向索引 |
-| `WorkerComponent` | `worker/WorkerComponent.h` | Worker 角色组件：整合 ModelRegistry + PluginRegService + ChannelPool；同时实现 `JobExecutor` 接口 |
+| `PluginRegService` | `worker/plugin_manager/PluginRegService.h` | 接收 PluginHost 的 RegisterModel / UnregisterModel RPC，含 Handshake 验证 |
+| `PluginRegistry` | `worker/plugin_manager/PluginRegistry.h` | 线程安全路由表：plugin_id → port + function → plugin_id 反向索引 |
+| `WorkerComponent` | `worker/WorkerComponent.h` | Worker 角色组件：整合 PluginRegistry + PluginRegService + ChannelPool；同时实现 `JobExecutor` 接口 |
 | `JobModel` | `common/JobModel.h` | `JobStatus`、`ErrorCode` 等公共模型定义 |
 | `AppConfig` | `common/config/AppConfig.h` | YAML 配置结构体（Master / Worker / Standalone / Logging） |
 | `PluginConstants` | `plugin/PluginConstants.h` | 插件协议版本、错误码、安装路径常量 |
@@ -93,7 +93,7 @@ flowchart LR
   MasterHttp[MasterServiceImpl]
   JD[JobDispatcher]
   WC[WorkerComponent : JobExecutor]
-  MR[ModelRegistry]
+  MR[PluginRegistry]
   PH[PluginHost 进程]
 
   Client -->|HTTP| MasterHttp
@@ -104,7 +104,7 @@ flowchart LR
   WC -->|brpc RPC| PH
 ```
 
-Standalone 模式复用 `MasterServiceImpl`，通过 `shared_ptr` 将 `WorkerComponent`（同时实现 `JobExecutor`）直接注入 `JobDispatcher`，经 `WorkerComponent` → `ModelRegistry` 路由到外部 PluginHost 进程执行。
+Standalone 模式复用 `MasterServiceImpl`，通过 `shared_ptr` 将 `WorkerComponent`（同时实现 `JobExecutor`）直接注入 `JobDispatcher`，经 `WorkerComponent` → `PluginRegistry` 路由到外部 PluginHost 进程执行。
 
 ## 相关文档
 

@@ -1,6 +1,7 @@
-# plugin — 插件子系统框架（SDK 头 + 公共工具 + 框架宿主 + Worker 侧管理）
+# plugin — 插件子系统框架（SDK 头 + 公共工具 + 框架宿主）
 
-本目录收敛插件子系统框架代码：SDK 公共头、公共工具库、框架宿主、Worker 侧插件管理库。
+本目录收敛插件子系统框架代码：SDK 公共头、公共工具库、框架宿主。Worker 侧插件管理
+（注册/路由/元数据/运行时抽象）已移至 `src/worker/plugin_manager/`，编入 `dcp_worker_core`。
 ZIP 机制（model_info.json 解析 / SHA256 / catalog / GenericDylibPlugin）不在本目录，
 由 `plugins/model_loader/`（`libdcp_model_loader.so`）独占。
 
@@ -9,27 +10,22 @@ ZIP 机制（model_info.json 解析 / SHA256 / catalog / GenericDylibPlugin）�
 ```
 src/plugin/
 ├── IPlugin.h / PluginManifest.h / PluginConstants.h / PluginMeta.h  # SDK 头（单一事实源）
-├── CMakeLists.txt        # 定义 dcp::plugin_sdk + 挂载 common/host/worker_runtime 子目录
+├── CMakeLists.txt        # 定义 dcp::plugin_sdk + 挂载 common/host 子目录
 ├── common/               # dcp_plugin_common 静态库（host/worker 共用工具）
 │   ├── PluginUtils.h/cpp       # ZIP 解压（仅解压，不解析 model_info.json）
 │   ├── PluginManifest.cpp      # LoadPluginManifest 解析（plugin.yaml）
 │   └── PluginMainHelper.h/cpp  # DoHandshakeRpc 握手协议
-├── host/                 # dcp_plugin_host 可执行文件（框架宿主）
-│   ├── PluginHostMain.cpp      # 入口：两阶段加载 + 通用注册
-│   ├── PluginHostService.h/cpp # brpc PluginRuntimeService 实现
-│   └── HostMainHelper.h/cpp    # 端口绑定 / server 启动
-└── worker_runtime/       # dcp_plugin_worker_runtime 静态库（Worker 侧插件管理）
-    ├── PluginRuntime.h         # 抽象接口（header-only）
-    ├── PluginMetaStore.h/cpp   # 元数据存储（运行时自注册填充）
-    ├── PluginRegService.h/cpp  # RegisterModel RPC 接收
-    └── ModelRegistry.h/cpp     # model_id → port 路由表
+└── host/                 # dcp_plugin_host 可执行文件（框架宿主）
+    ├── PluginHostMain.cpp      # 入口：两阶段加载 + 通用注册
+    ├── PluginHostService.h/cpp # brpc PluginRuntimeService 实现
+    └── HostMainHelper.h/cpp    # 端口绑定 / server 启动
 ```
 
 ## 依赖链
 
 ```
 dcp_plugin_common ── dcp_plugin_host（框架宿主 exe）
-├── dcp_plugin_worker_runtime → dcp_worker_core → dcp_worker / dcp_standalone
+├── dcp_worker_core（依赖 dcp_plugin_common；含 src/worker/plugin_manager/）→ dcp_worker / dcp_standalone
 └── （ZIP 工具 model_info/model_id/catalog 在 plugins/model_loader/，不在此）
 ```
 
@@ -56,8 +52,8 @@ SDK 头供外部插件作者与内部模块共用，由 `CMakeLists.txt` 定义�
 |------|------|------|
 | 公共工具库 | `src/plugin/common/` | `dcp_plugin_common` 静态库（host/worker 共用） |
 | 框架宿主 | `src/plugin/host/` | `dcp_plugin_host` 可执行文件（dlopen 插件 .so + 通用注册） |
-| Worker 侧管理库 | `src/plugin/worker_runtime/` | `dcp_plugin_worker_runtime` 静态库（仅 worker 链接） |
+| Worker 侧管理 | `src/worker/plugin_manager/` | 编入 `dcp_worker_core`（PluginRegistry/PluginRegService/PluginMetaStore/PluginRuntime） |
 | ZIP 插件 | `plugins/model_loader/` | `libdcp_model_loader.so`（ZIP 机制独占：GenericDylibPlugin + model_info/model_id/catalog） |
 | Proto 定义 | `src/common/proto/` | `plugin_runtime.proto`、`plugin_registry.proto` |
 
-Master 不依赖 `dcp_plugin_common`/`dcp_plugin_host`/`dcp_plugin_worker_runtime`（Master 不直接管理插件）。
+Master 不依赖 `dcp_plugin_common`/`dcp_plugin_host`/`dcp_worker_core`（Master 不直接管理插件）。

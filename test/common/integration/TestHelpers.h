@@ -31,7 +31,7 @@
 
 #include "executor/JobExecutor.h"
 #include "plugin/PluginMeta.h"
-#include "PluginRuntime.h"
+#include "plugin_manager/PluginRuntime.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {
@@ -221,7 +221,7 @@ public:
     // ========== JobExecutor 独有接口 ==========
 
     /// 测试桩不支持 ZIP 插件元数据查询
-    std::vector<PluginMeta> ListModelMetas() const override { return {}; }
+    std::vector<PluginMeta> ListPluginMetas() const override { return {}; }
 
 private:
     static std::unordered_map<std::string, AlgorithmExecuteFunc>& Registry() {

@@ -5,7 +5,6 @@ set(DCP_WORKER_TEST_INCLUDES
     ${PROJECT_SOURCE_DIR}/src/common
     ${PROJECT_SOURCE_DIR}/src/worker
     ${PROJECT_SOURCE_DIR}/src/plugin/common
-    ${PROJECT_SOURCE_DIR}/src/plugin/worker_runtime
     ${PROJECT_SOURCE_DIR}/test/common/integration
 )
 
@@ -27,8 +26,8 @@ dcp_add_gtest(dcp_worker_component_test
     LIBS dcp_common dcp_worker_core
 )
 
-dcp_add_gtest(dcp_worker_model_registry_test
-    SOURCES unit/ModelRegistryTest.cpp
+dcp_add_gtest(dcp_worker_plugin_registry_test
+    SOURCES unit/PluginRegistryTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
     LIBS dcp_common dcp_worker_core
 )

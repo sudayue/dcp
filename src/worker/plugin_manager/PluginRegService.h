@@ -10,8 +10,8 @@
  * 本服务直接使用请求中的 id。
  */
 
-#ifndef DCP_PLUGIN_WORKER_RUNTIME_PLUGIN_REG_SERVICE_H
-#define DCP_PLUGIN_WORKER_RUNTIME_PLUGIN_REG_SERVICE_H
+#ifndef DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REG_SERVICE_H
+#define DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REG_SERVICE_H
 
 #include <functional>
 #include <memory>
@@ -20,7 +20,7 @@
 
 namespace dcp {
 
-class ModelRegistry;
+class PluginRegistry;
 class PluginMetaStore;
 
 /**
@@ -28,15 +28,15 @@ class PluginMetaStore;
  * @brief 接收插件注册的 brpc 服务
  *
  * 实现 dcp.standalone.v1.ModelRegistryService。
- * 收到注册请求后反连插件做 Handshake 验证，通过后分别写入 ModelRegistry（路由）和
+ * 收到注册请求后反连插件做 Handshake 验证，通过后分别写入 PluginRegistry（路由）和
  * PluginMetaStore（元数据）。catalog id 直接取自 request->id()，由 PluginHost 侧匹配。
  *
  * 插件注册/注销成功后触发 m_onAlgorithmsChanged 回调，由 WorkerApp 聚合
- * ModelRegistry 中的 function 列表上报 Master（UpdateWorkerAlgorithms）。
+ * PluginRegistry 中的 function 列表上报 Master（UpdateWorkerAlgorithms）。
  */
 class PluginRegService : public dcp::worker::v1::ModelRegistryService {
 public:
-    explicit PluginRegService(ModelRegistry* registry, PluginMetaStore* metaStore = nullptr);
+    explicit PluginRegService(PluginRegistry* registry, PluginMetaStore* metaStore = nullptr);
     ~PluginRegService() override = default;
 
     PluginRegService(const PluginRegService&) = delete;
@@ -46,7 +46,7 @@ public:
      * @brief 设置算法变更回调
      *
      * 每次 RegisterModel/UnregisterModel 成功后调用一次，回调内由 WorkerApp
-     * 聚合 ModelRegistry::ListAll() 的 functions 上报 Master。
+     * 聚合 PluginRegistry::ListAll() 的 functions 上报 Master。
      */
     void SetAlgorithmsChangedCallback(std::function<void()> callback) {
         m_onAlgorithmsChanged = std::move(callback);
@@ -85,11 +85,11 @@ private:
      */
     bool VerifyPlugin(int port, const dcp::worker::v1::RegisterModelRequest& request);
 
-    ModelRegistry* m_registry;    // 非拥有
+    PluginRegistry* m_registry;    // 非拥有
     PluginMetaStore* m_metaStore; // 非拥有，可选
     std::function<void()> m_onAlgorithmsChanged;  // 算法变更通知（WorkerApp 装配）
 };
 
 }  // namespace dcp
 
-#endif  // DCP_PLUGIN_WORKER_RUNTIME_PLUGIN_REG_SERVICE_H
+#endif  // DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REG_SERVICE_H

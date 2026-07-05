@@ -110,7 +110,7 @@ std::vector<std::string> RpcJobExecutor::ListAlgorithms() const {
     return {};
 }
 
-std::vector<PluginMeta> RpcJobExecutor::ListModelMetas() const {
+std::vector<PluginMeta> RpcJobExecutor::ListPluginMetas() const {
     // TODO(分布式-id路由): Master 需从 Worker 聚合 model_info.json 元数据以支持 id→plugin_id 解析。
     // 短期方案：客户端直接传 plugin_id 路由；长期方案：Master 定期从 Worker 拉取或 Worker 启动时上报。
     return {};

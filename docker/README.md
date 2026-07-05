@@ -15,7 +15,7 @@ DCP 采用 **多容器部署** 架构，Master（含 Worker 组件）和每个�
               │  (Standalone 模式)   │
               │  - MasterHttpService │  ◄── HTTP API（提交/查询作业）
               │  - PluginRegService  │  ◄── RegisterModel RPC（插件自注册）
-              │  - ModelRegistry     │  ◄── model_id → port 路由表
+              │  - PluginRegistry     │  ◄── plugin_id → port 路由表
               │  - PluginMetaStore   │  ◄── 模型元数据（ListModels 查询）
               │  - WorkerComponent   │  ◄── 执行路由 + Channel 池
               └──────┬──────────────┘
@@ -33,7 +33,7 @@ DCP 采用 **多容器部署** 架构，Master（含 Worker 组件）和每个�
 - **自注册**：插件容器启动后自动向 Worker 发送 `RegisterModel` RPC，无需静态配置
 - **model_id**：由 `model_info.json` 的 SHA256 前 12 位 hex 生成，内容寻址，唯一且确定性
 - **网络**：所有容器使用 `network_mode: host`，通过 127.0.0.1 通信
-- **Master 透传**：Master 不感知具体插件，根据 `model_id`/`function` 路由到对应插件端口
+- **Master 透传**：Master 不感知具体插件，根据 `plugin_id`/`function` 路由到对应插件端口
 
 ---
 
@@ -186,20 +186,20 @@ PluginHost 容器启动
   ├─ 2. 读取 model_info.json，SHA256 → model_id（12 位 hex）
   ├─ 3. 启动 brpc Server，监听 DCP_PLUGIN_PORT（默认 8721）
   ├─ 4. 读取 dcp.yaml 中 standalone.port → WORKER_ENDPOINT
-  ├─ 5. 向 Worker 发送 RegisterModel(model_id, port, functions) RPC（重试最多 5 次）
+  ├─ 5. 向 Worker 发送 RegisterModel(plugin_id, port, functions) RPC（重试最多 5 次）
   │
   ▼
 Worker (PluginRegService)
   ├─ 6. Handshake — 反向 RPC 回调 PluginHost 验证可达性（重试最多 10 次）
-  ├─ 7. ModelRegistry::Register — 存储 model_id → port 映射
-  ├─ 8. PluginMetaStore::Register — 存储 model_id → modelInfoJson 映射
+  ├─ 7. PluginRegistry::Register — 存储 plugin_id → port 映射
+  ├─ 8. PluginMetaStore::Register — 存储 plugin_id → modelInfoJson 映射
   │
   ▼
 请求路由
   HTTP POST /api/dcp/v1/jobs/calculate {"algorithm": "bellhop-tl", "input_payload": "{...}"}
   → MasterServiceImpl → JobDispatcher → WorkerComponent（JobExecutor）
-  → WorkerComponent::FindModelByFunction("bellhop-tl") → model_id
-  → WorkerComponent::Execute(model_id, "bellhop-tl", payload)
+  → WorkerComponent::FindPluginByFunction("bellhop-tl") → plugin_id
+  → WorkerComponent::Execute(plugin_id, "bellhop-tl", payload)
   → brpc Channel → PluginHost:port
 ```
 
