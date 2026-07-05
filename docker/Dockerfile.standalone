@@ -42,8 +42,8 @@ RUN mkdir -p /opt/dcp/bin /opt/dcp/lib /opt/dcp/conf /opt/dcp/plugins /opt/dcp/p
     cp build/release/src/standalone/dcp_standalone /opt/dcp/bin/ && \
     strip /opt/dcp/bin/dcp_standalone && \
     echo "--- Generic Plugin ---" && \
-    if [ -f build/release/plugins/model_manager/lib/libdcp_model_manager.so ]; then \
-        cp build/release/plugins/model_manager/lib/libdcp_model_manager.so /opt/dcp/lib/; \
+    if [ -f build/release/plugins/model_loader/lib/libdcp_model_loader.so ]; then \
+        cp build/release/plugins/model_loader/lib/libdcp_model_loader.so /opt/dcp/lib/; \
     fi && \
     echo "--- 配置文件 ---" && \
     cp config/dcp.yaml /opt/dcp/conf/ && \

@@ -53,11 +53,11 @@ find_plugins() {
             # ZIP 插件：PluginHost 使用 generic wrapper，
             # 算法 .so 由 GenericDylibPlugin 按 plugin.yaml 的 library 字段加载
             ptype="yaml"
-            local generic_so="${BUILD_DIR}/plugins/model_manager/lib/libdcp_model_manager.so"
+            local generic_so="${BUILD_DIR}/plugins/model_loader/lib/libdcp_model_loader.so"
             if [[ -f "$generic_so" ]]; then
                 lib_path="$generic_so"
             else
-                echo "  [skip] $name: libdcp_model_manager.so not found at $generic_so" >&2
+                echo "  [skip] $name: libdcp_model_loader.so not found at $generic_so" >&2
                 continue
             fi
         elif [[ -f "$d/plugin.yaml" ]]; then

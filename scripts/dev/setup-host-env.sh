@@ -56,29 +56,29 @@ else
 fi
 
 # ------------------------------------------------------------------
-# 2. runtime/lib/libdcp_model_manager.so
+# 2. runtime/lib/libdcp_model_loader.so
 # ------------------------------------------------------------------
-GENERIC_SO_SRC="${BUILD_DIR}/plugins/model_manager/lib/libdcp_model_manager.so"
-GENERIC_SO_LINK="${RUNTIME_DIR}/lib/libdcp_model_manager.so"
+GENERIC_SO_SRC="${BUILD_DIR}/plugins/model_loader/lib/libdcp_model_loader.so"
+GENERIC_SO_LINK="${RUNTIME_DIR}/lib/libdcp_model_loader.so"
 
 mkdir -p "${RUNTIME_DIR}/lib"
 if [[ -f "${GENERIC_SO_SRC}" ]]; then
     if [[ -L "${GENERIC_SO_LINK}" ]]; then
-        echo "  [skip] runtime/lib/libdcp_model_manager.so already linked"
+        echo "  [skip] runtime/lib/libdcp_model_loader.so already linked"
     elif [[ -e "${GENERIC_SO_LINK}" ]]; then
-        echo "  [skip] runtime/lib/libdcp_model_manager.so exists (not a symlink)"
+        echo "  [skip] runtime/lib/libdcp_model_loader.so exists (not a symlink)"
     else
         ln -sf "${GENERIC_SO_SRC}" "${GENERIC_SO_LINK}"
-        echo "  [ok] runtime/lib/libdcp_model_manager.so → build/${MODE}/plugins/model_manager/lib/libdcp_model_manager.so"
+        echo "  [ok] runtime/lib/libdcp_model_loader.so → build/${MODE}/plugins/model_loader/lib/libdcp_model_loader.so"
     fi
 else
-    echo "  [warn] libdcp_model_manager.so not found at ${GENERIC_SO_SRC}"
+    echo "  [warn] libdcp_model_loader.so not found at ${GENERIC_SO_SRC}"
 fi
 
 # ------------------------------------------------------------------
 # 3. runtime/plugins/ — 算法插件扫描目录（kPluginDir）
 # ------------------------------------------------------------------
-# 仅处理算法插件（build 目录含 plugin.yaml）。model_manager 是插件宿主（无
+# 仅处理算法插件（build 目录含 plugin.yaml）。model_loader 是插件宿主（无
 # plugin.yaml），其产物由 runtime/libexec 与 runtime/lib 单独持有，不进本目录。
 # 每个插件以真实目录 + 干净符号链接呈现（plugin.yaml + lib/*.so），不含
 # CMakeFiles/ 等构建中间文件。extract-plugins.sh 解压的 ZIP 插件同样以真实目录
@@ -97,7 +97,7 @@ if [[ -d "${BUILD_PLUGINS_DIR}" ]]; then
     for plugin_path in "${BUILD_PLUGINS_DIR}"/*/; do
         [[ -d "${plugin_path}" ]] || continue
         plugin_name=$(basename "${plugin_path}")
-        # 跳过非算法插件（无 plugin.yaml，如 model_manager 宿主）
+        # 跳过非算法插件（无 plugin.yaml，如 model_loader 宿主）
         if [[ ! -f "${plugin_path}plugin.yaml" ]]; then
             continue
         fi

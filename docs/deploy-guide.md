@@ -76,7 +76,7 @@ build/release/
 │   ├── worker/dcp_worker       # Worker 进程
 │   └── standalone/dcp_standalone  # Standalone 进程
 ├── lib/
-│   └── libdcp_model_manager.so  # 通用插件库
+│   └── libdcp_model_loader.so  # 通用插件库
 └── plugins/
     └── <plugin-name>/           # 各插件产物
         ├── plugin.yaml
@@ -117,7 +117,7 @@ dcp-standalone-1.0.0-release-x86_64/
 │   ├── start.sh                 # 启动脚本（systemd 环境兜底）
 │   ├── stop.sh                  # 停止脚本
 ├── lib/
-│   ├── libdcp_model_manager.so # 通用插件库
+│   ├── libdcp_model_loader.so # 通用插件库
 │   ├── libbrpc.so               # brpc RPC 框架
 │   ├── libprotobuf.so.32        # Protobuf 序列化
 │   ├── libgflags.so.2.2         # 命令行参数解析
@@ -214,7 +214,7 @@ sudo chmod +x /opt/dcp/libexec/*
 │   ├── start.sh
 │   ├── stop.sh
 ├── lib/
-│   ├── libdcp_model_manager.so
+│   ├── libdcp_model_loader.so
 │   └── ... (共享库)
 ├── libexec/
 │   └── dcp_plugin_host

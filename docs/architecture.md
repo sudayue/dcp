@@ -49,7 +49,7 @@ plugins/<name>/
 | `PluginMainHelper` | `plugin/runtime/PluginMainHelper.h` | 插件入口辅助：`RunPluginMain<T>()` 封装 manifest 加载→brpc 注册→动态端口→通知父进程 |
 | `PluginRuntime` | `plugin/runtime/PluginRuntime.h` | 插件运行时抽象接口，定义 Execute / HasAlgorithm / ListAlgorithms |
 | `PluginHostService` | `plugin/host/PluginHostService.h` | Model B 出进程宿主：桥接 brpc `PluginRuntimeService` RPC 到 `IPlugin` |
-| `GenericDylibPlugin` | `plugins/model_manager/loader/GenericDylibPlugin.h` | Model B 通用 wrapper，通过 `model_info.json` 零代码适配预编译 .so |
+| `GenericDylibPlugin` | `plugins/model_loader/loader/GenericDylibPlugin.h` | Model B 通用 wrapper，通过 `model_info.json` 零代码适配预编译 .so |
 | `IPlugin` | `plugin/IPlugin.h` | 插件接口定义（Model B 插件实现此接口，SDK 头） |
 | `PluginMetaStore` | `plugin/runtime/PluginMetaStore.h` | ZIP 插件元数据存储（plugin_id → model_info.json + catalog id） |
 | `PluginUtils` | `plugin/runtime/PluginUtils.h` | ZIP 解压 + `plugin.yaml` 自动生成 + model_id 计算 |
@@ -60,7 +60,7 @@ plugins/<name>/
 
 > 模块划分：`plugin/` 收敛 SDK 头（`IPlugin`/`PluginManifest`/`PluginConstants`/`PluginMeta`，`dcp::plugin_sdk` 单一事实源）；
 > 插件运行时实现统一在 `plugin/runtime/`（`dcp_plugin_runtime` 静态库，worker/standalone/PluginHost 共用，
-> **Master 不依赖**）；generic wrapper .so 在 `plugins/model_manager/loader/`；宿主进程在 `plugin/host/`。
+> **Master 不依赖**）；generic wrapper .so 在 `plugins/model_loader/loader/`；宿主进程在 `plugin/host/`。
 
 ### ZIP 插件包加载
 
@@ -80,7 +80,7 @@ plugins/<name>/
 联合匹配将 catalog `models[].id` 关联到 ZIP 插件的 `plugin_id`，
 匹配到的 `id` 存入 `PluginMetaStore`，供调度层按 `id` 路由作业。
 
-两种方式最终都通过 `ExtractAndPreparePlugin()` 完成：读取 `model_info.json` → 解压到 `plugins/` → 生成 `plugin.yaml`（library 指向 `libdcp_model_manager.so`）。
+两种方式最终都通过 `ExtractAndPreparePlugin()` 完成：读取 `model_info.json` → 解压到 `plugins/` → 生成 `plugin.yaml`（library 指向 `libdcp_model_loader.so`）。
 
 > 详见 [plugin-dynamic-api.md](plugin-dynamic-api.md)。
 

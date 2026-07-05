@@ -99,9 +99,9 @@ LIB_PATH=""
 
 if [[ -f "${PLUGIN_BASE_DIR}/model_info.json" ]]; then
     # ZIP 插件：PluginHost 使用 generic wrapper，算法 .so 由 plugin.yaml 的 library 字段指定
-    GENERIC_SO="${BUILD_DIR}/plugins/model_manager/lib/libdcp_model_manager.so"
+    GENERIC_SO="${BUILD_DIR}/plugins/model_loader/lib/libdcp_model_loader.so"
     if [[ ! -f "${GENERIC_SO}" ]]; then
-        echo "[run-plugin] ERROR: libdcp_model_manager.so not found at ${GENERIC_SO}"
+        echo "[run-plugin] ERROR: libdcp_model_loader.so not found at ${GENERIC_SO}"
         exit 1
     fi
     LIB_PATH="${GENERIC_SO}"

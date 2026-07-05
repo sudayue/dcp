@@ -1,11 +1,11 @@
-# DCP 宿主插件包：ZIP 格式插件的通用 IPlugin wrapper。
+# DCP ZIP 插件包：通用 IPlugin wrapper，dlopen 预编译算法 .so。
 # 由框架宿主 dcp_plugin_host 在 ZIP 插件包（仅 model_info.json + 算法 .so）场景下加载。
 # role: zip 标识其为 ZIP wrapper 包，不提供算法，Worker 不作为算法插件发现/调度。
 
-plugin_id: model_manager
+plugin_id: model_loader
 plugin_version: "2.1.0"
 protocol_version: 2
-display_name: DCP Model Manager (ZIP Wrapper)
+display_name: DCP Model Loader (ZIP Wrapper)
 role: zip
-library: lib/libdcp_model_manager.so
+library: lib/libdcp_model_loader.so
 enabled: true

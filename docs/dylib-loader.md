@@ -110,7 +110,7 @@ auto diag = dcp::DylibLoader::PreflightCheck(libPath);
 **GenericDylibPlugin（standalone 模式）**：
 
 ```cpp
-// plugins/model_manager/loader/GenericDylibPlugin.cpp — Initialize()
+// plugins/model_loader/loader/GenericDylibPlugin.cpp — Initialize()
 // 改前：m_dlHandle = dlopen(libPath.c_str(), RTLD_NOW | RTLD_LOCAL);
 // 改后：
 m_dlHandle = DylibLoader::SafeDlopen(libPath, RTLD_NOW | RTLD_LOCAL);

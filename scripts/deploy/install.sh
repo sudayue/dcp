@@ -236,9 +236,9 @@ install_from_build_tree() {
         standalone)
             install_file "${BUILD_DIR}/src/standalone/dcp_standalone" "${PREFIX}/bin/dcp_standalone" "755"
             # Generic plugin 库
-            local generic_so="${BUILD_DIR}/plugins/model_manager/lib/libdcp_model_manager.so"
+            local generic_so="${BUILD_DIR}/plugins/model_loader/lib/libdcp_model_loader.so"
             if [[ -f "${generic_so}" ]]; then
-                install_file "${generic_so}" "${PREFIX}/lib/libdcp_model_manager.so"
+                install_file "${generic_so}" "${PREFIX}/lib/libdcp_model_loader.so"
             fi
             ;;
     esac

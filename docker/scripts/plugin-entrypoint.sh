@@ -29,7 +29,7 @@ if [ -f "${PLUGIN_BASE_DIR}/plugin.yaml" ]; then
     fi
 elif [ -f "${MODEL_INFO_FILE}" ]; then
     # 模式 B：外部 ZIP 插件（仅有 model_info.json），使用通用 wrapper
-    LIB_PATH="/opt/dcp/lib/libdcp_model_manager.so"
+    LIB_PATH="/opt/dcp/lib/libdcp_model_loader.so"
 else
     echo "[plugin-entrypoint] ERROR: Neither plugin.yaml nor model_info.json found in ${PLUGIN_BASE_DIR}" >&2
     exit 1

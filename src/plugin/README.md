@@ -2,7 +2,7 @@
 
 本目录收敛插件子系统框架代码：SDK 公共头、公共工具库、框架宿主、Worker 侧插件管理库。
 ZIP 机制（model_info.json 解析 / SHA256 / catalog / GenericDylibPlugin）不在本目录，
-由 `plugins/model_manager/`（`libdcp_model_manager.so`）独占。
+由 `plugins/model_loader/`（`libdcp_model_loader.so`）独占。
 
 ## 结构
 
@@ -30,7 +30,7 @@ src/plugin/
 ```
 dcp_plugin_common ── dcp_plugin_host（框架宿主 exe）
 ├── dcp_plugin_worker_runtime → dcp_worker_core → dcp_worker / dcp_standalone
-└── （ZIP 工具 model_info/model_id/catalog 在 plugins/model_manager/，不在此）
+└── （ZIP 工具 model_info/model_id/catalog 在 plugins/model_loader/，不在此）
 ```
 
 ## dcp::plugin_sdk（header-only INTERFACE 库）
@@ -57,7 +57,7 @@ SDK 头供外部插件作者与内部模块共用，由 `CMakeLists.txt` 定义�
 | 公共工具库 | `src/plugin/common/` | `dcp_plugin_common` 静态库（host/worker 共用） |
 | 框架宿主 | `src/plugin/host/` | `dcp_plugin_host` 可执行文件（dlopen 插件 .so + 通用注册） |
 | Worker 侧管理库 | `src/plugin/worker_runtime/` | `dcp_plugin_worker_runtime` 静态库（仅 worker 链接） |
-| ZIP 插件 | `plugins/model_manager/` | `libdcp_model_manager.so`（ZIP 机制独占：GenericDylibPlugin + model_info/model_id/catalog） |
+| ZIP 插件 | `plugins/model_loader/` | `libdcp_model_loader.so`（ZIP 机制独占：GenericDylibPlugin + model_info/model_id/catalog） |
 | Proto 定义 | `src/common/proto/` | `plugin_runtime.proto`、`plugin_registry.proto` |
 
 Master 不依赖 `dcp_plugin_common`/`dcp_plugin_host`/`dcp_plugin_worker_runtime`（Master 不直接管理插件）。
