@@ -33,6 +33,7 @@
 #include "runtime/WorkerSchedulerClient.h"
 #include "scheduler.pb.h"
 #include "TestHelpers.h"
+#include "PortUtils.h"
 #include <sstream>
 
 namespace fs = std::filesystem;
@@ -68,32 +69,6 @@ void CreateWorkerListFile(const std::string& filePath, const std::vector<std::st
         file << endpoint << std::endl;
     }
     file.close();
-}
-
-int AllocateAvailablePort() {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return -1;
-
-    sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;
-
-    if (bind(fd, (sockaddr*)&addr, sizeof(addr)) != 0) {
-        close(fd);
-        return -1;
-    }
-
-    socklen_t len = sizeof(addr);
-    if (getsockname(fd, (sockaddr*)&addr, &len) != 0) {
-        close(fd);
-        return -1;
-    }
-
-    int port = ntohs(addr.sin_port);
-    close(fd);
-    return port;
 }
 
 bool ExtractJsonStringValue(const std::string& json, const std::string& key, std::string* out) {
@@ -157,9 +132,9 @@ protected:
 // ==================== 场景1：Worker宕机自动切换 ====================
 
 TEST_F(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
-    int masterPort = AllocateAvailablePort();
-    int worker1Port = AllocateAvailablePort();
-    int worker2Port = AllocateAvailablePort();
+    int masterPort = test::AllocateAvailablePort();
+    int worker1Port = test::AllocateAvailablePort();
+    int worker2Port = test::AllocateAvailablePort();
     if (masterPort <= 0 || worker1Port <= 0 || worker2Port <= 0) {
         GTEST_SKIP() << "Cannot allocate available ports";
     }
@@ -220,8 +195,8 @@ TEST_F(HighAvailabilityEndToEndTest, WorkerFailover_Complete) {
 // ==================== 场景2：Master宕机恢复 ====================
 
 TEST_F(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
-    int masterPort = AllocateAvailablePort();
-    int workerPort = AllocateAvailablePort();
+    int masterPort = test::AllocateAvailablePort();
+    int workerPort = test::AllocateAvailablePort();
     if (masterPort <= 0 || workerPort <= 0) {
         GTEST_SKIP() << "Cannot allocate available ports";
     }
@@ -271,8 +246,8 @@ TEST_F(HighAvailabilityEndToEndTest, MasterFailover_Recovery) {
 // ==================== 场景3：网络抖动容错 ====================
 
 TEST_F(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance) {
-    int masterPort = AllocateAvailablePort();
-    int workerPort = AllocateAvailablePort();
+    int masterPort = test::AllocateAvailablePort();
+    int workerPort = test::AllocateAvailablePort();
     if (masterPort <= 0 || workerPort <= 0) {
         GTEST_SKIP() << "Cannot allocate available ports";
     }
@@ -304,8 +279,8 @@ TEST_F(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance) {
 // ==================== 场景4：健康检查端到端验证 ====================
 
 TEST_F(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd) {
-    int masterPort = AllocateAvailablePort();
-    int workerPort = AllocateAvailablePort();
+    int masterPort = test::AllocateAvailablePort();
+    int workerPort = test::AllocateAvailablePort();
     if (masterPort <= 0 || workerPort <= 0) {
         GTEST_SKIP() << "Cannot allocate available ports";
     }
@@ -348,10 +323,10 @@ TEST_F(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd) {
 // ==================== 场景5：多Worker负载均衡+故障转移 ====================
 
 TEST_F(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
-    int masterPort = AllocateAvailablePort();
-    int worker1Port = AllocateAvailablePort();
-    int worker2Port = AllocateAvailablePort();
-    int worker3Port = AllocateAvailablePort();
+    int masterPort = test::AllocateAvailablePort();
+    int worker1Port = test::AllocateAvailablePort();
+    int worker2Port = test::AllocateAvailablePort();
+    int worker3Port = test::AllocateAvailablePort();
     if (masterPort <= 0 || worker1Port <= 0 || worker2Port <= 0 || worker3Port <= 0) {
         GTEST_SKIP() << "Cannot allocate available ports";
     }
@@ -420,8 +395,8 @@ TEST_F(HighAvailabilityEndToEndTest, MultiWorker_Failover) {
 // ==================== 场景6：Dispatch Channel 与真实 Worker 交互 ====================
 
 TEST_F(HighAvailabilityEndToEndTest, DispatchChannel_RealWorkerInteraction) {
-    int worker1Port = AllocateAvailablePort();
-    int worker2Port = AllocateAvailablePort();
+    int worker1Port = test::AllocateAvailablePort();
+    int worker2Port = test::AllocateAvailablePort();
     if (worker1Port <= 0 || worker2Port <= 0) {
         GTEST_SKIP() << "Cannot allocate available ports";
     }
@@ -447,7 +422,7 @@ TEST_F(HighAvailabilityEndToEndTest, DispatchChannel_RealWorkerInteraction) {
 // ==================== 场景7：WorkerSchedulerClient与真实Master交互 ====================
 
 TEST_F(HighAvailabilityEndToEndTest, SchedulerClient_RealMasterInteraction) {
-    int masterPort = AllocateAvailablePort();
+    int masterPort = test::AllocateAvailablePort();
     if (masterPort <= 0) {
         GTEST_SKIP() << "Cannot allocate available port";
     }
@@ -476,8 +451,8 @@ TEST_F(HighAvailabilityEndToEndTest, SchedulerClient_RealMasterInteraction) {
 // ==================== 场景8：熔断器隔离+恢复验证 ====================
 
 TEST_F(HighAvailabilityEndToEndTest, CircuitBreaker_IsolationAndRecovery) {
-    int masterPort = AllocateAvailablePort();
-    int workerPort = AllocateAvailablePort();
+    int masterPort = test::AllocateAvailablePort();
+    int workerPort = test::AllocateAvailablePort();
     if (masterPort <= 0 || workerPort <= 0) {
         GTEST_SKIP() << "Cannot allocate available ports";
     }

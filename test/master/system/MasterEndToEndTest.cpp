@@ -35,7 +35,7 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <nlohmann/json.hpp>
-#include "net/PortUtils.h"
+#include "PortUtils.h"
 #include "TestHelpers.h"
 #include <sstream>
 
@@ -125,7 +125,7 @@ protected:
 // ==================== HTTP 提交 + 查询流程测试 ====================
 
 TEST_F(MasterEndToEndTest, Http_SubmitAndQuery_Job) {
-    const int port = dcp::AllocateLoopbackPort();
+    const int port = dcp::test::AllocateAvailablePort();
     if (port <= 0) {
         GTEST_SKIP() << "cannot allocate loopback port in current environment";
     }
@@ -175,7 +175,7 @@ TEST_F(MasterEndToEndTest, Http_SubmitAndQuery_Job) {
 // ==================== 系统测试 ====================
 
 TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd) {
-    const int port = dcp::AllocateLoopbackPort();
+    const int port = dcp::test::AllocateAvailablePort();
     if (port <= 0) {
         GTEST_SKIP() << "cannot allocate loopback port in current environment";
     }
@@ -239,7 +239,7 @@ TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd) {
 // ==================== Manual 策略系统测试 ====================
 
 TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd) {
-    const int port = dcp::AllocateLoopbackPort();
+    const int port = dcp::test::AllocateAvailablePort();
     if (port <= 0) {
         GTEST_SKIP() << "cannot allocate loopback port in current environment";
     }

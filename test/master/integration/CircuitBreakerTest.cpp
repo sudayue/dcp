@@ -23,6 +23,7 @@
 #include "runtime/WorkerSchedulerClient.h"
 #include "MasterHttp.pb.h"
 #include "plugin_runtime.pb.h"
+#include "PortUtils.h"
 
 namespace fs = std::filesystem;
 
@@ -74,35 +75,6 @@ void CreateWorkerListFile(const std::string& filePath, const std::vector<std::st
         file << endpoint << std::endl;
     }
     file.close();
-}
-
-/**
- * @brief 分配可用端口
- */
-int AllocateAvailablePort() {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return -1;
-
-    sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;
-
-    if (bind(fd, (sockaddr*)&addr, sizeof(addr)) != 0) {
-        close(fd);
-        return -1;
-    }
-
-    socklen_t len = sizeof(addr);
-    if (getsockname(fd, (sockaddr*)&addr, &len) != 0) {
-        close(fd);
-        return -1;
-    }
-
-    int port = ntohs(addr.sin_port);
-    close(fd);
-    return port;
 }
 
 // ==================== Mock Worker服务 ====================
@@ -240,7 +212,7 @@ private:
  */
 TEST(CircuitBreakerTest, HealthyNode_WorksNormally) {
     // 分配端口
-    int port = AllocateAvailablePort();
+    int port = test::AllocateAvailablePort();
     if (port <= 0) {
         GTEST_SKIP() << "Cannot allocate available port";
     }
@@ -293,8 +265,8 @@ TEST(CircuitBreakerTest, HealthyNode_WorksNormally) {
  */
 TEST(CircuitBreakerTest, UnreachableNode_IsolatedByCircuitBreaker) {
     // 分配端口
-    int port1 = AllocateAvailablePort();
-    int port2 = AllocateAvailablePort();
+    int port1 = test::AllocateAvailablePort();
+    int port2 = test::AllocateAvailablePort();
     if (port1 <= 0 || port2 <= 0) {
         GTEST_SKIP() << "Cannot allocate available ports";
     }
@@ -348,8 +320,8 @@ TEST(CircuitBreakerTest, UnreachableNode_IsolatedByCircuitBreaker) {
  */
 TEST(CircuitBreakerTest, RetryOnConnectionFailure) {
     // 分配端口
-    int port1 = AllocateAvailablePort();
-    int port2 = AllocateAvailablePort();
+    int port1 = test::AllocateAvailablePort();
+    int port2 = test::AllocateAvailablePort();
     if (port1 <= 0 || port2 <= 0) {
         GTEST_SKIP() << "Cannot allocate available ports";
     }
@@ -395,7 +367,7 @@ TEST(CircuitBreakerTest, RetryOnConnectionFailure) {
  */
 TEST(CircuitBreakerTest, NoRetryOnBusinessError) {
     // 分配端口
-    int port = AllocateAvailablePort();
+    int port = test::AllocateAvailablePort();
     if (port <= 0) {
         GTEST_SKIP() << "Cannot allocate available port";
     }
@@ -443,7 +415,7 @@ TEST(CircuitBreakerTest, NoRetryOnBusinessError) {
  */
 TEST(CircuitBreakerTest, BuiltInHealthCheck_Interface) {
     // 分配端口
-    int port = AllocateAvailablePort();
+    int port = test::AllocateAvailablePort();
     if (port <= 0) {
         GTEST_SKIP() << "Cannot allocate available port";
     }
@@ -482,7 +454,7 @@ TEST(CircuitBreakerTest, BuiltInHealthCheck_Interface) {
  */
 TEST(CircuitBreakerTest, HealthCheck_FailWhenServiceDown) {
     // 分配端口
-    int port = AllocateAvailablePort();
+    int port = test::AllocateAvailablePort();
     if (port <= 0) {
         GTEST_SKIP() << "Cannot allocate available port";
     }
@@ -526,7 +498,7 @@ TEST(CircuitBreakerTest, HealthCheck_FailWhenServiceDown) {
  */
 TEST(CircuitBreakerTest, SchedulerClient_ConnectionWithHAConfig) {
     // 分配端口
-    int port = AllocateAvailablePort();
+    int port = test::AllocateAvailablePort();
     if (port <= 0) {
         GTEST_SKIP() << "Cannot allocate available port";
     }
@@ -571,8 +543,8 @@ TEST(CircuitBreakerTest, SchedulerClient_ConnectionWithHAConfig) {
  */
 TEST(CircuitBreakerTest, MultiWorker_Failover) {
     // 分配端口
-    int port1 = AllocateAvailablePort();
-    int port2 = AllocateAvailablePort();
+    int port1 = test::AllocateAvailablePort();
+    int port2 = test::AllocateAvailablePort();
     if (port1 <= 0 || port2 <= 0) {
         GTEST_SKIP() << "Cannot allocate available ports";
     }

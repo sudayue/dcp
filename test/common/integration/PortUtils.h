@@ -1,9 +1,12 @@
 /**
- * @file PortUtils.cpp
- * @brief 通用网络端口工具实现
+ * @file PortUtils.h
+ * @brief 测试用端口分配工具
+ *
+ * 为测试夹具分配空闲回环端口，避免并行测试端口冲突。header-only，无需修改 CMake。
  */
 
-#include "net/PortUtils.h"
+#ifndef DCP_TEST_COMMON_INTEGRATION_PORT_UTILS_H
+#define DCP_TEST_COMMON_INTEGRATION_PORT_UTILS_H
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -11,8 +14,15 @@
 #include <unistd.h>
 
 namespace dcp {
+namespace test {
 
-int AllocateLoopbackPort()
+/**
+ * @brief 分配一个空闲的回环端口
+ *
+ * 创建临时 socket 绑定端口 0 取得系统分配的端口号后立即释放。
+ * @return 端口号，失败返回 -1
+ */
+inline int AllocateAvailablePort()
 {
     const int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
@@ -40,4 +50,7 @@ int AllocateLoopbackPort()
     return port;
 }
 
+}  // namespace test
 }  // namespace dcp
+
+#endif  // DCP_TEST_COMMON_INTEGRATION_PORT_UTILS_H

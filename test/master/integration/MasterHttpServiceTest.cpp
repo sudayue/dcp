@@ -20,7 +20,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "net/PortUtils.h"
+#include "PortUtils.h"
 
 namespace {
 
@@ -62,7 +62,7 @@ bool IsValidUuid(const std::string& id) {
 // ==================== Submit tests ====================
 
 TEST(MasterHttpServiceTest, SubmitJob_Post) {
-    const int port = dcp::AllocateLoopbackPort();
+    const int port = dcp::test::AllocateAvailablePort();
     if (port <= 0) GTEST_SKIP() << "cannot allocate loopback port";
 
     dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
@@ -92,7 +92,7 @@ TEST(MasterHttpServiceTest, SubmitJob_Post) {
 }
 
 TEST(MasterHttpServiceTest, SubmitJob_InvalidJson) {
-    const int port = dcp::AllocateLoopbackPort();
+    const int port = dcp::test::AllocateAvailablePort();
     if (port <= 0) GTEST_SKIP();
 
     dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
@@ -116,7 +116,7 @@ TEST(MasterHttpServiceTest, SubmitJob_InvalidJson) {
 }
 
 TEST(MasterHttpServiceTest, SubmitJob_EmptyPayload) {
-    const int port = dcp::AllocateLoopbackPort();
+    const int port = dcp::test::AllocateAvailablePort();
     if (port <= 0) GTEST_SKIP();
 
     dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
@@ -142,7 +142,7 @@ TEST(MasterHttpServiceTest, SubmitJob_EmptyPayload) {
 // ==================== Query tests ====================
 
 TEST(MasterHttpServiceTest, QueryJob_Get) {
-    const int port = dcp::AllocateLoopbackPort();
+    const int port = dcp::test::AllocateAvailablePort();
     if (port <= 0) GTEST_SKIP();
 
     dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
@@ -181,7 +181,7 @@ TEST(MasterHttpServiceTest, QueryJob_Get) {
 }
 
 TEST(MasterHttpServiceTest, QueryJob_NotFound) {
-    const int port = dcp::AllocateLoopbackPort();
+    const int port = dcp::test::AllocateAvailablePort();
     if (port <= 0) GTEST_SKIP();
 
     dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
@@ -206,7 +206,7 @@ TEST(MasterHttpServiceTest, QueryJob_NotFound) {
 // ==================== ListAlgorithms tests ====================
 
 TEST(MasterHttpServiceTest, ListAlgorithms_Get) {
-    const int port = dcp::AllocateLoopbackPort();
+    const int port = dcp::test::AllocateAvailablePort();
     if (port <= 0) GTEST_SKIP();
 
     dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
@@ -235,7 +235,7 @@ TEST(MasterHttpServiceTest, ListAlgorithms_Get) {
 // ==================== HTTP error mapping ====================
 
 TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidMethod) {
-    const int port = dcp::AllocateLoopbackPort();
+    const int port = dcp::test::AllocateAvailablePort();
     if (port <= 0) GTEST_SKIP();
 
     dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
@@ -259,7 +259,7 @@ TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidMethod) {
 }
 
 TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidPath) {
-    const int port = dcp::AllocateLoopbackPort();
+    const int port = dcp::test::AllocateAvailablePort();
     if (port <= 0) GTEST_SKIP();
 
     dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);

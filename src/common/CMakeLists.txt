@@ -45,7 +45,6 @@ target_link_libraries(dcp_log INTERFACE dcp::spdlog)
 add_library(dcp_common STATIC
     executor/RpcJobExecutor.cpp
     config/ConfigLoader.cpp
-    net/PortUtils.cpp
     ${DCP_scheduler_PROTO_SRCS}
     ${DCP_plugin_runtime_PROTO_SRCS}
     ${DCP_MasterHttp_PROTO_SRCS}
