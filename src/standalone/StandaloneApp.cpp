@@ -11,10 +11,10 @@
 #include <brpc/server.h>
 #include "config/AppConfig.h"
 #include "plugin/PluginConstants.h"
-#include "PluginUtils.h"
 #include "service/MasterServiceImpl.h"
 #include "utils/log.h"
 #include "plugin_manager/PluginRegService.h"
+#include "plugin_manager/PluginZipExtractor.h"
 #include "WorkerComponent.h"
 
 namespace dcp {
@@ -29,7 +29,7 @@ StandaloneApp::~StandaloneApp()
 bool StandaloneApp::PreparePluginMetadata()
 {
     // 扫描 ZIP 插件包，解压到 pluginDir（幂等：已解压则跳过）
-    ExtractPluginZipsForStartup("Standalone");
+    ExtractForStartup("Standalone");
     return true;
 }
 

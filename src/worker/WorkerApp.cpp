@@ -17,8 +17,8 @@
 #include <brpc/server.h>
 #include <bthread/bthread.h>
 
-#include "PluginUtils.h"
 #include "plugin_manager/PluginRegService.h"
+#include "plugin_manager/PluginZipExtractor.h"
 #include "scheduler.pb.h"
 #include "utils/log.h"
 
@@ -51,7 +51,7 @@ bool WorkerApp::Start()
     }
 
     // 步骤 1：扫描 ZIP 插件包目录，解压到 pluginDir（幂等：已解压则跳过）
-    ExtractPluginZipsForStartup("Worker");
+    ExtractForStartup("Worker");
 
     if (!m_schedulerClient.Init(m_masterAddress)) {
         ERRLOG("Failed to init scheduler client: master=%s", m_masterAddress.c_str());

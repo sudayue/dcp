@@ -1,9 +1,8 @@
 /**
  * @file HostMainHelper.h
- * @brief 模型管理插件进程入口辅助
+ * @brief 插件宿主进程入口辅助
  *
- * 提供动态端口绑定、brpc Server 启动等辅助函数。
- * 原 PluginMainHelper 中仅被 dcp_plugin_host 使用的部分。
+ * 提供动态端口绑定、brpc Server 启动等辅助函数，供 dcp_plugin_host 使用。
  */
 
 #ifndef DCP_PLUGIN_MODEL_MANAGER_HOST_MAIN_HELPER_H

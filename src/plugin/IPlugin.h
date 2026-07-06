@@ -1,6 +1,6 @@
 /**
  * @file IPlugin.h
- * @brief 插件统一接口定义
+ * @brief 插件统一接口定义与插件清单数据结构（SDK 单一事实源）
  *
  * 插件只需实现 IPlugin 接口并编译为动态库（.so），由通用宿主进程加载：
  * - PluginHost 进程：dlopen 加载 .so 构造 IPlugin，包装为 brpc 服务，启动后向 Worker 注册
@@ -15,9 +15,69 @@
 #include <string>
 #include <vector>
 
-#include "PluginManifest.h"
-
 namespace dcp {
+
+/**
+ * @brief 算法入口函数调用约定
+ *
+ * 声明算法 .so 导出的入口函数签名类型。由 model_info.json 或 plugin.yaml 中的
+ * calc_func_signature 字段指定，默认 kStringRef（向后兼容）。
+ */
+enum class CalcFuncSignature {
+    kStringRef = 0,  ///< int (*)(const std::string& input, std::string& output)
+    kCstr,           ///< int (*)(const char* input, char** output) — 算法 malloc 输出，调用方 free
+};
+
+/**
+ * @brief 插件清单数据结构，字段与 plugin.yaml 对应。
+ *
+ * 纯数据契约：pluginBaseDir / libraryPath 不由 YAML 填写，由框架在成功解析
+ * plugin.yaml 后填充。modelInfoJson / catalogId 仅 ZIP 插件由 model_loader.so 填充。
+ */
+struct PluginManifest {
+    /** 与 Handshake 返回的 plugin_id 一致，用于运行时校验 */
+    std::string pluginId;
+    /** 与 Handshake 返回的 plugin_version 一致 */
+    std::string pluginVersion;
+    /** 与 Worker、插件双方约定的协议版本号 */
+    int protocolVersion = 0;
+    /** 展示用名称 */
+    std::string displayName;
+    /** 动态库文件相对插件包根的路径（YAML 中 library），PluginHost 通过 dlopen 加载 */
+    std::string library;
+    /** 该插件提供的算法名，用于调度与 Execute 路由；全局不可重复 */
+    std::vector<std::string> algorithms;
+    /** Execute 等 RPC 的默认超时（毫秒） */
+    int defaultTimeoutMs = 30000;
+    /** 是否启用（预留，当前加载流程不做过滤） */
+    bool enabled = true;
+    /** 规范化后的插件包根目录绝对路径（plugin.yaml 所在目录） */
+    std::string pluginBaseDir;
+    /** library 解析后的绝对路径，用于 dlopen */
+    std::string libraryPath;
+    /** library 字段是否有效（YAML 中存在且文件可访问） */
+    bool hasLibrary = false;
+    /** 环境导出脚本相对插件包根的路径（YAML 中 env_script，可选） */
+    std::string envScript;
+    /** env_script 解析后的绝对路径，用于 GenericDylibPlugin 在 dlopen 前 source 注入环境 */
+    std::string envScriptPath;
+
+    // 资源限制（可选）
+    int maxMemoryMb = 0;   ///< 最大内存限制（MB），0 表示不限制
+    int cpuShares = 0;     ///< CPU 份额（cgroup cpu.shares），0 表示默认
+    int numThreads = 1;    ///< 默认计算线程数，入参未指定时使用
+    int maxResultSizeMb = 32;  ///< 结果大小上限（MB），超过则拒绝返回
+    /** 算法入口函数名（extern "C" 导出），GenericDylibPlugin 通过 dlsym 获取函数指针 */
+    std::string calcFunctionName;
+    /** 算法入口函数调用约定，默认 string_ref（const std::string& 签名） */
+    CalcFuncSignature calcFuncSignature = CalcFuncSignature::kStringRef;
+
+    // ===== ZIP 插件注册字段（仅 model_loader.so 填充；源码插件留空/-1） =====
+    /** model_info.json 原文（归一化后的 JSON 字符串），供 RegisterModel.model_info 上报 */
+    std::string modelInfoJson;
+    /** catalog JSON 匹配出的 id，无匹配或无 catalog 时 -1，供 RegisterModel.id 上报 */
+    int catalogId = -1;
+};
 
 /**
  * @brief 算法执行上下文（由框架填充）

@@ -14,7 +14,6 @@
 #include <string>
 
 #include "plugin/IPlugin.h"
-#include "plugin/PluginManifest.h"
 
 class ThreadPool;
 

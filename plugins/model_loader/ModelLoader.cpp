@@ -56,7 +56,7 @@ std::string DeriveAlgorithmFromFunction(const std::string& func, const std::stri
 
 namespace {
 
-/// 算法名列表规范化：去空、排序、去重（自包含，不依赖 dcp_plugin_common）
+/// 算法名列表规范化：去空、排序、去重
 std::vector<std::string> NormalizeAlgoList(std::vector<std::string> algorithms)
 {
     std::vector<std::string> normalized;

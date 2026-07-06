@@ -14,11 +14,41 @@
 #include "PluginRegistry.h"
 #include "PluginMetaStore.h"
 #include "plugin/PluginConstants.h"
-#include "PluginMainHelper.h"
 #include "plugin_runtime.pb.h"
 #include "utils/log.h"
 
 namespace dcp {
+
+namespace {
+
+/// 单次 Handshake RPC：构造请求、校验 code==0 且 protocol_version 匹配。
+/// VerifyPlugin 在重试循环中调用本函数（插件进程可能刚启动，需稍候）。
+bool DoHandshakeRpc(dcp::plugin::v1::PluginRuntimeService_Stub& stub,
+                    int expectedProtocolVersion,
+                    int timeoutMs)
+{
+    dcp::plugin::v1::PluginHandshakeRequest req;
+    req.set_protocol_version(expectedProtocolVersion);
+
+    dcp::plugin::v1::PluginHandshakeResponse resp;
+    brpc::Controller cntl;
+    cntl.set_timeout_ms(timeoutMs);
+
+    stub.Handshake(&cntl, &req, &resp, nullptr);
+
+    if (cntl.Failed()) {
+        return false;
+    }
+    if (resp.code() != 0) {
+        return false;
+    }
+    if (resp.protocol_version() != expectedProtocolVersion) {
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
 
 PluginRegService::PluginRegService(PluginRegistry* registry, PluginMetaStore* metaStore)
     : m_registry(registry), m_metaStore(metaStore) {}

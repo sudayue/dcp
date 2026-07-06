@@ -63,18 +63,17 @@ Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
 ```
 dcp_common (静态库，Proto + 共享模型/接口 + 网络工具；不含插件 .cpp)
 ├── dcp_master_core → dcp_master (可执行文件，不依赖插件运行时)
-├── dcp_plugin (插件子系统框架：SDK 头 + 公共工具 + 框架宿主)
+├── dcp_plugin (插件子系统框架：SDK 头 + 框架宿主)
 │   ├── dcp::plugin_sdk (header-only INTERFACE 库，SDK 头单一事实源)
-│   ├── dcp_plugin_common (静态库，公共工具：manifest 解析 / zip 解压 / handshake)
-│   └── dcp_plugin_host (可执行文件：框架宿主，dlopen 插件 .so + 通用注册 + brpc 服务)
-├── dcp_worker_core → dcp_worker (可执行文件；含 plugin_manager/：PluginMetaStore/PluginRegService/PluginRegistry/PluginRuntime，依赖 dcp_plugin_common)
+│   └── dcp_plugin_host (可执行文件：框架宿主，dlopen 插件 .so + plugin.yaml 解析 + brpc 服务)
+├── dcp_worker_core → dcp_worker (可执行文件；含 plugin_manager/：PluginMetaStore/PluginRegService/PluginRegistry/PluginRuntime/PluginZipExtractor)
 ├── dcp_standalone_core → dcp_standalone (可执行文件)
 └── plugins/model_loader/ (ZIP 插件：libdcp_model_loader.so，GenericDylibPlugin dlopen 预编译算法 .so)
 ```
 
-`src/plugin/` 收敛插件子系统框架：SDK 头（`IPlugin`/`PluginManifest`/`PluginConstants`/`PluginMeta`）
-由 `dcp::plugin_sdk`（header-only）安装给外部插件作者；公共工具 .cpp 在 `src/plugin/common/`，
-框架宿主 .cpp 在 `src/plugin/host/`（`dcp_plugin_host`），Worker 侧管理 .cpp 在 `src/worker/plugin_manager/`（编入 `dcp_worker_core`）。
+`src/plugin/` 收敛插件子系统框架：SDK 头（`IPlugin`（含 `PluginManifest` struct）/`PluginConstants`/`PluginMeta`）
+由 `dcp::plugin_sdk`（header-only）安装给外部插件作者；框架宿主 .cpp 在 `src/plugin/host/`（`dcp_plugin_host`，含 plugin.yaml 解析），
+Worker 侧管理 .cpp 在 `src/worker/plugin_manager/`（编入 `dcp_worker_core`，含 ZIP 解压 `PluginZipExtractor`）。
 ZIP 插件机制（model_info.json 解析 / SHA256 / catalog / GenericDylibPlugin）由 `plugins/model_loader/`
 （`libdcp_model_loader.so`）独占；源码构建插件（bellhop/demo_model）自带 IPlugin .so。源码树内
 `#include "plugin/xxx.h"` 经 include 路径 `src/` 解析到 `src/plugin/`。
@@ -83,7 +82,7 @@ ZIP 插件机制（model_info.json 解析 / SHA256 / catalog / GenericDylibPlugi
 - 所有 Proto 文件在 `src/common/proto/` 由 `dcp_common` 统一编译，避免重复符号
 - 算法源码在 `plugins/<name>/`，不直接链接到 master/worker；通过独立插件进程接入
 - Worker 不依赖 `dcp_master_core`（仅跨模块集成测试可例外）
-- **Master 不直接管理插件**：`dcp_master` / `dcp_master_core` 不依赖 `dcp_plugin_common`/`dcp_worker_core`，不持有 `PluginRegService`、`PluginMetaStore`、`PluginRegistry`。插件注册（`RegisterModel` RPC）、catalog JSON 匹配、元数据存储（`PluginMetaStore`）均为 Worker 侧职责。`dcp_standalone` 中这些组件属于 `WorkerComponent`（Worker 角色），仅因 Standalone 同进程组合 Master+Worker 而共存于同一二进制
+- **Master 不直接管理插件**：`dcp_master` / `dcp_master_core` 不依赖 `dcp_plugin_host`/`dcp_worker_core`，不持有 `PluginRegService`、`PluginMetaStore`、`PluginRegistry`。插件注册（`RegisterModel` RPC）、catalog JSON 匹配、元数据存储（`PluginMetaStore`）均为 Worker 侧职责。`dcp_standalone` 中这些组件属于 `WorkerComponent`（Worker 角色），仅因 Standalone 同进程组合 Master+Worker 而共存于同一二进制
 
 ### Proto 定义
 

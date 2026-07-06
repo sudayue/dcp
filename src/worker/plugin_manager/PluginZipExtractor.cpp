@@ -1,11 +1,11 @@
 /**
- * @file PluginUtils.cpp
- * @brief 插件运行时工具 — ZIP 解压
+ * @file PluginZipExtractor.cpp
+ * @brief 启动期 ZIP 插件包解压实现（幂等）
  *
- * 框架侧仅解压 ZIP 插件包，不解析 model_info.json、不生成 plugin.yaml、不算 plugin_id/catalog。
+ * 仅物理解压 zip 到 ./plugins/，不解析 model_info.json、不生成 plugin.yaml、不算 plugin_id/catalog。
  */
 
-#include "PluginUtils.h"
+#include "PluginZipExtractor.h"
 #include <cctype>
 #include <cstdio>
 #include <filesystem>
@@ -112,9 +112,9 @@ std::string FindModelJson(const std::string& dir)
 
 }  // namespace
 
-PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath)
+PluginZipExtractResult ExtractOne(const std::string& zipPath)
 {
-    PluginExtractResult result;
+    PluginZipExtractResult result;
 
     std::error_code ec;
     std::string resolvedPluginDir = fs::exists(kPluginDir, ec)
@@ -168,7 +168,7 @@ PluginExtractResult ExtractAndPreparePlugin(const std::string& zipPath)
     return result;
 }
 
-std::vector<std::string> ExtractPluginZipsFromDirectory(std::vector<std::string>* errors)
+std::vector<std::string> ExtractFromDirectory(std::vector<std::string>* errors)
 {
     std::vector<std::string> extracted;
 
@@ -215,7 +215,7 @@ std::vector<std::string> ExtractPluginZipsFromDirectory(std::vector<std::string>
             continue;
         }
 
-        PluginExtractResult result = ExtractAndPreparePlugin(zipPath);
+        PluginZipExtractResult result = ExtractOne(zipPath);
         if (!result.ok) {
             WARNLOG("Failed to extract plugin zip: %s, error=%s", zipPath.c_str(), result.error.c_str());
             if (errors)
@@ -230,10 +230,10 @@ std::vector<std::string> ExtractPluginZipsFromDirectory(std::vector<std::string>
     return extracted;
 }
 
-std::vector<std::string> ExtractPluginZipsForStartup(const std::string& logPrefix)
+std::vector<std::string> ExtractForStartup(const std::string& logPrefix)
 {
     std::vector<std::string> zipErrors;
-    auto extracted = ExtractPluginZipsFromDirectory(&zipErrors);
+    auto extracted = ExtractFromDirectory(&zipErrors);
     for (const auto& error : zipErrors) {
         WARNLOG("%s: plugin zip extraction failed: %s", logPrefix.c_str(), error.c_str());
     }

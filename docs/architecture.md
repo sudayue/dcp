@@ -45,14 +45,13 @@ plugins/<name>/
 
 | 组件 | 路径 | 职责 |
 |------|------|------|
-| `PluginManifest` | `plugin/PluginManifest.h` | 解析 `plugin.yaml`，计算 `calc_function_name`（SDK 头，实现位于 `plugin/runtime/`） |
-| `PluginMainHelper` | `plugin/runtime/PluginMainHelper.h` | 插件入口辅助：`RunPluginMain<T>()` 封装 manifest 加载→brpc 注册→动态端口→通知父进程 |
+| `PluginManifest` | `plugin/IPlugin.h` | 插件清单数据结构，字段与 `plugin.yaml` 对应（纯 struct，已并入 IPlugin.h；解析在 `host/PluginManifestLoader`） |
 | `PluginRuntime` | `plugin/runtime/PluginRuntime.h` | 插件运行时抽象接口，定义 Execute / HasAlgorithm / ListAlgorithms |
 | `PluginHostService` | `plugin/host/PluginHostService.h` | Model B 出进程宿主：桥接 brpc `PluginRuntimeService` RPC 到 `IPlugin` |
 | `GenericDylibPlugin` | `plugins/model_loader/loader/GenericDylibPlugin.h` | Model B 通用 wrapper，通过 `model_info.json` 零代码适配预编译 .so |
 | `IPlugin` | `plugin/IPlugin.h` | 插件接口定义（Model B 插件实现此接口，SDK 头） |
 | `PluginMetaStore` | `plugin/runtime/PluginMetaStore.h` | ZIP 插件元数据存储（plugin_id → model_info.json + catalog id） |
-| `PluginUtils` | `plugin/runtime/PluginUtils.h` | ZIP 解压 + `plugin.yaml` 自动生成 + model_id 计算 |
+| `PluginZipExtractor` | `worker/plugin_manager/PluginZipExtractor.h` | 启动期 ZIP 插件包解压（幂等）：`./plugin_zips/*.zip` → `./plugins/` |
 | `BenchmarkCatalog` | `plugin/runtime/BenchmarkCatalog.h` | 解析 PROPOGATION.json / REVERBERATION.json 等 catalog 文件，6 字段联合匹配关联到 ZIP 插件 |
 | `PluginRegService` | `worker/plugin_manager/PluginRegService.h` | 接收 PluginHost 的 RegisterModel / UnregisterModel RPC，含 Handshake 验证 |
 | `PluginRegistry` | `worker/plugin_manager/PluginRegistry.h` | 线程安全路由表：plugin_id → port + function → plugin_id 反向索引 |

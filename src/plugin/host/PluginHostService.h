@@ -12,7 +12,6 @@
 #include <memory>
 
 #include "plugin/IPlugin.h"
-#include "plugin/PluginManifest.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {

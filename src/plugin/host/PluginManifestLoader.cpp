@@ -1,12 +1,12 @@
 /**
- * @file PluginManifest.cpp
- * @brief 插件包 manifest 解析实现
+ * @file PluginManifestLoader.cpp
+ * @brief plugin.yaml 解析实现（dcp_plugin_host 内部）
  *
- * ParseManifest 负责 YAML 必填项与类型；LoadPluginManifest 额外解析绝对路径并校验 entry 存在。
- * model_info.json → manifest 的构建已迁至 plugins/model_manager/（ZIP 机制归 model_manager）。
+ * ParseManifest 负责 YAML 必填项与类型；LoadPluginManifest 额外解析绝对路径并校验 library 存在。
+ * model_info.json → manifest 的构建在 plugins/model_loader/（ZIP 机制归 model_loader）。
  */
 
-#include "plugin/PluginManifest.h"
+#include "PluginManifestLoader.h"
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -178,8 +178,8 @@ bool ParseManifest(const fs::path& manifestPath,
     return true;
 }
 
-}  // namespace
-
+/// 对算法名列表做规范化：去空、排序、去重。
+/// LoadPluginManifest 在解析成功后调用，manifest.algorithms 加载后即为规范化状态。
 std::vector<std::string> NormalizeAlgorithms(const std::vector<std::string>& algorithms) {
     std::vector<std::string> normalized;
     normalized.reserve(algorithms.size());
@@ -192,6 +192,8 @@ std::vector<std::string> NormalizeAlgorithms(const std::vector<std::string>& alg
     normalized.erase(std::unique(normalized.begin(), normalized.end()), normalized.end());
     return normalized;
 }
+
+}  // namespace
 
 bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manifest, std::string* error) {
     if (manifest == nullptr || error == nullptr) return false;
