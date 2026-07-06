@@ -31,6 +31,7 @@
 #include <unistd.h>
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdlib>
 #include <filesystem>
 #include <sstream>
@@ -46,7 +47,9 @@
 #include "HostMainHelper.h"
 #include "PluginManifestLoader.h"
 #include "plugin_registry.pb.h"
+#include "config/AppConfig.h"
 #include "log/Log.h"
+#include "log/LogConfig.h"
 
 namespace fs = std::filesystem;
 
@@ -277,9 +280,6 @@ void BackgroundRegisterToWorker(const RegistrationContext& ctx,
 }  // namespace
 
 int main(int argc, char* argv[]) {
-    // TODO: 接入 dcp::log::Init 写 ./logs/plugin_host.log（当前走 spdlog 默认 stdout）。
-    //       PluginHost 由启动脚本/Docker entrypoint 自启动、经 RegisterModel RPC 向 Worker
-    //       注册，不读 dcp.yaml；接入文件日志需经环境变量/启动参数传入配置（或仅用 LogConfig 默认值）。
     if (argc < 5) {
         ERRLOG("[PluginHost] Usage: %s <listen_endpoint> <startup_notify_fd> <plugin_dir> <library>",
                argc > 0 ? argv[0] : "dcp_plugin_host");
@@ -290,6 +290,16 @@ int main(int argc, char* argv[]) {
     int startupNotifyFd = std::stoi(argv[2]);
     std::string manifestPath = argv[3];
     std::string library = argv[4];
+
+    // 初始化日志：读 dcp.yaml 的 logging 段，写 ./logs/plugin_host.log
+    dcp::AppConfig appConfig;
+    for (const auto* cfgPath : dcp::kDcpConfigPaths) {
+        if (fs::exists(cfgPath)) {
+            appConfig.LoadFromFile(cfgPath);
+            break;
+        }
+    }
+    dcp::log::Init(appConfig.logging, "./logs/plugin_host.log");
 
     if (library.empty()) {
         ERRLOG("[PluginHost] library is required");
@@ -366,6 +376,9 @@ int main(int argc, char* argv[]) {
             runtimeManifest.pluginId.c_str(),
             runtimeManifest.pluginVersion.c_str(), actualEndpoint.c_str());
 
+    // brpc 的 RunUntilAskedToQuit 默认仅处理 SIGINT；为 SIGTERM 接入同一优雅退出路径
+    std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
+
     // 5. 自注册到 Worker
     auto regCtx = PrepareRegistrationContext(runtimeManifest, actualPort);
     if (regCtx) {
@@ -385,5 +398,6 @@ int main(int argc, char* argv[]) {
         server.RunUntilAskedToQuit();
     }
 
+    dcp::log::Shutdown();
     return 0;
 }
