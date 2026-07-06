@@ -24,7 +24,7 @@
 #include "Metrics.h"
 #include "plugin_runtime.pb.h"
 #include <brpc/json2pb/json_to_pb.h>
-#include "utils/HttpJsonHelper.h"
+#include "HttpJsonHelper.h"
 
 namespace fs = std::filesystem;
 

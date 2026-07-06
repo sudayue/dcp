@@ -9,8 +9,8 @@
  * 使用方式：在 HTTP 接口方法末尾调用 WriteHttpJsonResponse()，传入需解转义的字段路径。
  */
 
-#ifndef DCP_COMMON_UTILS_HTTP_JSON_HELPER_H
-#define DCP_COMMON_UTILS_HTTP_JSON_HELPER_H
+#ifndef DCP_MASTER_SERVICE_HTTP_JSON_HELPER_H
+#define DCP_MASTER_SERVICE_HTTP_JSON_HELPER_H
 
 #include <string>
 #include <vector>
@@ -104,4 +104,4 @@ void WriteHttpJsonResponse(brpc::Controller* cntl,
 
 }  // namespace dcp
 
-#endif  // DCP_COMMON_UTILS_HTTP_JSON_HELPER_H
+#endif  // DCP_MASTER_SERVICE_HTTP_JSON_HELPER_H
