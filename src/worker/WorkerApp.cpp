@@ -53,13 +53,12 @@ bool WorkerApp::Start()
     // 步骤 1：扫描 ZIP 插件包目录，解压到 pluginDir（幂等：已解压则跳过）
     ExtractForStartup("Worker");
 
+    // 步骤 2：建立到 Master 的 RPC 连接
     if (!m_schedulerClient.Init(m_masterAddress)) {
         ERRLOG("Failed to init scheduler client: master=%s", m_masterAddress.c_str());
         return false;
     }
 
-    // 步骤 2：向 Master 注册 Worker
-    //
     // 模型 B 下插件在 Worker 启动后通过 RegisterModel 自注册，因此启动时
     // supported_algorithms 为空。分布式多 Worker 的 plugin_id -> Worker 路由
     // 后续扩展，当前阶段单 Worker 场景通过 endpoint 即可调度。
@@ -69,24 +68,7 @@ bool WorkerApp::Start()
         return req;
     };
 
-    dcp::v1::RegisterWorkerResponse regResp;
-    m_schedulerClient.RegisterWorker(makeRegisterRequest(m_workerEndpoint), &regResp);
-    if (regResp.code() != 0) {
-        ERRLOG("Failed to register worker: endpoint=%s, msg=%s",
-               m_workerEndpoint.c_str(), regResp.message().c_str());
-        return false;
-    }
-
     const int maxConcurrency = m_maxConcurrency > 0 ? m_maxConcurrency : 4;
-
-    // 装配算法变更回调：插件 RegisterModel/UnregisterModel 成功、执行期驱逐、
-    // 健康探测驱逐均经此回调触发。回调仅置标志 + notify（极轻，不阻塞 RPC handler），
-    // 实际上报由常驻 bthread 异步完成。
-    m_workerComponent.GetRegService()->SetAlgorithmsChangedCallback(
-        [this]() { this->NotifyAlgorithmsChanged(); });
-
-    // 启动常驻上报 bthread（事件驱动 + 去抖 + 指数退避，生命周期受控）
-    StartReportBthread();
 
     // 步骤 3：启动 RPC Server，同时暴露 WorkerService（给 Master）
     // 与 ModelRegistryService（给 PluginHost 自注册）
@@ -106,23 +88,34 @@ bool WorkerApp::Start()
 
     brpc::ServerOptions serverOpts;
     serverOpts.max_concurrency = maxConcurrency;
+    // 绑定到 m_workerEndpoint（端口 0 时由内核原子分配），读回真实监听地址。
+    // 固定/动态端口统一此路径，无预分配端口、无 TOCTOU 竞争。
     if (m_rpcServer->Start(m_workerEndpoint.c_str(), &serverOpts) != 0) {
         ERRLOG("Failed to start RPC server on: %s", m_workerEndpoint.c_str());
         return false;
     }
 
     butil::EndPoint endpoint = m_rpcServer->listen_address();
-    std::string actualEndpoint = butil::endpoint2str(endpoint).c_str();
-    INFOLOG("RPC server started on: %s", actualEndpoint.c_str());
+    m_workerEndpoint = butil::endpoint2str(endpoint).c_str();
+    INFOLOG("RPC server started on: %s", m_workerEndpoint.c_str());
 
-    if (m_workerEndpoint != actualEndpoint) {
-        dcp::v1::RegisterWorkerResponse reRegResp;
-        m_schedulerClient.RegisterWorker(makeRegisterRequest(actualEndpoint), &reRegResp);
-        if (reRegResp.code() != 0) {
-            WARNLOG("Re-register worker with actual endpoint failed: %s", reRegResp.message().c_str());
-        }
-        m_workerEndpoint = actualEndpoint;
+    // 步骤 4：用真实监听地址向 Master 注册 Worker（server 已 listen，地址必定可达）
+    dcp::v1::RegisterWorkerResponse regResp;
+    m_schedulerClient.RegisterWorker(makeRegisterRequest(m_workerEndpoint), &regResp);
+    if (regResp.code() != 0) {
+        ERRLOG("Failed to register worker: endpoint=%s, msg=%s",
+               m_workerEndpoint.c_str(), regResp.message().c_str());
+        return false;
     }
+
+    // 装配算法变更回调：插件 RegisterModel/UnregisterModel 成功、执行期驱逐、
+    // 健康探测驱逐均经此回调触发。回调仅置标志 + notify（极轻，不阻塞 RPC handler），
+    // 实际上报由常驻 bthread 异步完成。
+    m_workerComponent.GetRegService()->SetAlgorithmsChangedCallback(
+        [this]() { this->NotifyAlgorithmsChanged(); });
+
+    // 启动常驻上报 bthread（事件驱动 + 去抖 + 指数退避，生命周期受控）
+    StartReportBthread();
 
     // 启动健康探测（层 3）：清理崩溃且永不重注册的插件残留路由
     m_workerComponent.StartHealthProbe();

@@ -9,7 +9,7 @@
  *
  * WorkerApp 采用 RAII 模式管理资源：
  * - 构造时创建各组件实例（不触发网络请求）
- * - Start() 连接 Master、注册 Worker、启动 RPC Server
+ * - Start() 连接 Master、启动 RPC Server、注册 Worker
  * - RunUntilAskedToQuit() 阻塞等待退出信号
  * - Stop() 优雅停止各组件
  * - 析构时自动调用 Stop()
@@ -17,7 +17,7 @@
  * @section worker_app_lifecycle 生命周期
  *
  * 1. 构造：初始化配置，创建 WorkerComponent、WorkerSchedulerClient
- * 2. Start()：解压 ZIP 插件包、连接 Master、注册 Worker、启动 RPC Server
+ * 2. Start()：解压 ZIP 插件包、连接 Master、启动 RPC Server、注册 Worker
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
  * 4. Stop()：停止 RPC Server、注销 Worker、清理运行时
  *
@@ -111,8 +111,9 @@ public:
      * 1. 幂等检查：避免重复初始化
      * 2. 解压 ZIP 插件包到 pluginDir
      * 3. 建立到 Master 的 RPC 连接
-     * 4. 注册 Worker
-     * 5. 启动 RPC Server（同时暴露 WorkerService 与 ModelRegistryService）
+     * 4. 启动 RPC Server（端口 0 时由内核原子分配），读回真实监听地址
+     * 5. 用真实监听地址向 Master 注册 Worker
+     * 6. 装配算法变更回调、启动上报 bthread 与健康探测，触发启动补报
      *
      * @return true 启动成功或重复启动，false 启动失败
      */

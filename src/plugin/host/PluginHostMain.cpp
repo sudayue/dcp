@@ -343,7 +343,7 @@ int main(int argc, char* argv[]) {
     startOpts.options = options;
 
     std::string actualEndpoint;
-    if (!dcp::StartServerWithRetry(startOpts, &actualEndpoint)) {
+    if (!dcp::StartServer(startOpts, &actualEndpoint)) {
         ERRLOG("[PluginHost] Failed to start server on %s", listenEndpoint.c_str());
         return 1;
     }

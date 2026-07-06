@@ -1,36 +1,22 @@
 /**
  * @file HostMainHelper.cpp
- * @brief 模型管理插件进程入口辅助实现
+ * @brief 插件宿主进程入口辅助实现
  */
 
 #include "HostMainHelper.h"
 
-#include "net/PortUtils.h"
-
 namespace dcp {
 
-bool IsDynamicEndpoint(const std::string& endpoint)
+bool StartServer(const StartServerOptions& opts, std::string* outEndpoint)
 {
-    return endpoint == "localhost:0" || endpoint == "127.0.0.1:0";
-}
-
-bool StartServerWithRetry(const StartServerOptions& opts, std::string* outEndpoint)
-{
-    if (IsDynamicEndpoint(opts.listenEndpoint)) {
-        for (int i = 0; i < opts.maxRetries; ++i) {
-            const int port = AllocateLoopbackPort();
-            if (port <= 0) {
-                continue;
-            }
-            *outEndpoint = "127.0.0.1:" + std::to_string(port);
-            if (opts.server->Start(outEndpoint->c_str(), &opts.options) == 0) {
-                return true;
-            }
-        }
+    // 绑定到 listenEndpoint（端口 0 时由内核原子分配），固定/动态端口统一此路径。
+    // 无预分配端口、无 TOCTOU 竞争、无重试。
+    if (opts.server->Start(opts.listenEndpoint.c_str(), &opts.options) != 0) {
         return false;
     }
-    *outEndpoint = opts.listenEndpoint;
-    return opts.server->Start(opts.listenEndpoint.c_str(), &opts.options) == 0;
+
+    *outEndpoint = butil::endpoint2str(opts.server->listen_address()).c_str();
+    return true;
 }
 
 }  // namespace dcp
