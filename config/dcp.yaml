@@ -60,5 +60,5 @@ plugin:
 logging:
   level: "INFO"
   max_size: 52428800    # 单文件最大字节（50MB），超限轮转
-  max_files: 5          # 保留归档份数（gzip 压缩）
+  max_files: 5          # 保留归档份数（明文轮转）
   console: false        # 默认仅文件；前台调试时设 true 同时输出终端
