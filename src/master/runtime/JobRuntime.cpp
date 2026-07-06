@@ -14,15 +14,11 @@
 #include <butil/time.h>
 #include "bthread/mutex.h"
 #include "bthread/rwlock.h"
-#include "utils/uuid.h"
-#include "utils/log.h"
+#include "uuid/Uuid.h"
+#include "log/Log.h"
 
 namespace dcp {
 namespace {
-
-std::string GenerateUuid() {
-    return dcp::generate_uuid_v4();
-}
 
 /// 根据作业状态返回进度百分比（完成态 100，运行态 50）
 double ProgressForState(JobState state) {
@@ -72,7 +68,7 @@ void JobRuntime::CreateJob(const std::string& payloadJson,
     }
 
     // UUID 生成在锁外执行，减少写锁持有时间
-    std::string jobId = GenerateUuid();
+    std::string jobId = GenerateUuidV4();
 
     bthread::RWLockWrGuard lock(m_jobRwMutex);
 
@@ -95,7 +91,7 @@ void JobRuntime::CreateJob(const std::string& payloadJson,
 void JobRuntime::CreateJobSync(const std::string& payloadJson,
                                 std::string* jobId,
                                 JobCompletionCallback callback) {
-    std::string newJobId = GenerateUuid();
+    std::string newJobId = GenerateUuidV4();
 
     {
         bthread::RWLockWrGuard lock(m_jobRwMutex);

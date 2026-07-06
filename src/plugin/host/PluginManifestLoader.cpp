@@ -12,7 +12,7 @@
 #include <fstream>
 #include <yaml-cpp/yaml.h>
 #include "plugin/PluginConstants.h"
-#include "utils/log.h"
+#include "log/Log.h"
 
 namespace fs = std::filesystem;
 

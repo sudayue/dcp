@@ -12,7 +12,7 @@
 #include "config/AppConfig.h"
 #include "plugin/PluginConstants.h"
 #include "service/MasterServiceImpl.h"
-#include "utils/log.h"
+#include "log/Log.h"
 #include "plugin_manager/PluginRegService.h"
 #include "plugin_manager/PluginZipExtractor.h"
 #include "WorkerComponent.h"

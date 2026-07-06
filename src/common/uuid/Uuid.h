@@ -1,13 +1,13 @@
 /**
- * @file utils/uuid.h
+ * @file uuid/Uuid.h
  * @brief UUID v4 生成器
  *
  * 提供符合 RFC 4122 的 UUID v4（随机 UUID）生成函数。
  * 使用 thread_local 随机引擎，线程安全且无锁竞争。
  */
 
-#ifndef DCP_COMMON_UTILS_UUID_H
-#define DCP_COMMON_UTILS_UUID_H
+#ifndef DCP_COMMON_UUID_UUID_H
+#define DCP_COMMON_UUID_UUID_H
 
 #include <string>
 #include <array>
@@ -29,7 +29,7 @@ namespace dcp {
  *
  * @note 线程安全：每个线程拥有独立的随机数引擎
  */
-inline std::string generate_uuid_v4() {
+inline std::string GenerateUuidV4() {
     thread_local std::mt19937 engine([]() {
         std::random_device rd;
         std::array<uint32_t, 4> seed_data;
@@ -67,4 +67,4 @@ inline std::string generate_uuid_v4() {
 
 } // namespace dcp
 
-#endif // DCP_COMMON_UTILS_UUID_H
+#endif // DCP_COMMON_UUID_UUID_H

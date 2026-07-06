@@ -30,7 +30,7 @@
 #include <cstdio>
 #include <cstring>
 
-#include "utils/log.h"
+#include "log/Log.h"
 
 #ifdef __linux__
 #include <signal.h>

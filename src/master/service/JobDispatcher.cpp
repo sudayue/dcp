@@ -14,7 +14,7 @@
 
 #include "Metrics.h"
 #include "plugin_runtime.pb.h"
-#include "utils/log.h"
+#include "log/Log.h"
 
 namespace dcp {
 

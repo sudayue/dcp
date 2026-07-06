@@ -20,7 +20,7 @@
 #include "plugin_manager/PluginRegService.h"
 #include "plugin_manager/PluginZipExtractor.h"
 #include "scheduler.pb.h"
-#include "utils/log.h"
+#include "log/Log.h"
 
 namespace dcp {
 

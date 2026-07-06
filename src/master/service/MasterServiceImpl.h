@@ -20,10 +20,10 @@
 #include "plugin/PluginConstants.h"
 #include "runtime/JobRuntime.h"
 #include "scheduler.pb.h"
-#include "service/DispatchChannelManager.h"
-#include "service/JobDispatcher.h"
+#include "DispatchChannelManager.h"
+#include "JobDispatcher.h"
 #include "executor/JobExecutor.h"
-#include "service/WorkerRegistry.h"
+#include "WorkerRegistry.h"
 
 namespace dcp {
 

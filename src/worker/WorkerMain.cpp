@@ -11,9 +11,14 @@
  * 唯一的 CLI 参数是 --config=<path> 指定 YAML 文件位置。
  */
 
+#include <csignal>
 #include <filesystem>
+
+#include <brpc/controller.h>
+
 #include "config/AppConfig.h"
-#include "utils/log.h"
+#include "log/Log.h"
+#include "log/LogConfig.h"
 #include "WorkerApp.h"
 
 namespace fs = std::filesystem;
@@ -27,6 +32,9 @@ int main(int argc, char* argv[]) {
     if (!configPath.empty() && fs::exists(configPath)) {
         appConfig.LoadFromFile(configPath);
     }
+
+    // 初始化日志（等级 + 终端/文件输出），后续日志按此配置
+    dcp::log::Init(appConfig.logging, "./logs/worker.log");
 
     // 步骤 3：构建 Options
     dcp::WorkerApp::Options options;
@@ -44,8 +52,11 @@ int main(int argc, char* argv[]) {
     INFOLOG("[DCP] worker started. master=%s, endpoint=%s",
             options.masterAddress.c_str(), options.workerEndpoint.c_str());
 
+    // brpc 的 RunUntilAskedToQuit 默认仅处理 SIGINT；为 SIGTERM 接入同一优雅退出路径
+    std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
     app.RunUntilAskedToQuit();
     app.Stop();
     INFOLOG("[DCP] worker stopped.");
+    dcp::log::Shutdown();
     return 0;
 }

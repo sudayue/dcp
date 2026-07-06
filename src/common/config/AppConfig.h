@@ -17,6 +17,8 @@
 #include <cstring>
 #include <string>
 
+#include "log/LogConfig.h"
+
 namespace dcp {
 
 // ===== 全局默认配置常量（唯一定义点） =====
@@ -32,7 +34,6 @@ constexpr int64_t kDefaultJobTtlMs = 10 * 60 * 1000;  ///< 10 分钟
 constexpr int kDefaultMaxConcurrency = 4;
 constexpr const char* kDefaultMasterAddress = "127.0.0.1:8710";
 constexpr const char* kDefaultWorkerEndpoint = "127.0.0.1:8720";
-constexpr const char* kDefaultLoggingDir = "./logs";
 
 /**
  * @brief brpc RESTful 路由映射（Master/Standalone 共用）
@@ -85,14 +86,6 @@ struct StandaloneConfig {
 };
 
 /**
- * @brief 日志配置
- */
-struct LoggingConfig {
-    std::string level = "INFO";
-    std::string dir = kDefaultLoggingDir;
-};
-
-/**
  * @brief 插件配置（Standalone 启动扫描时读取，用于 catalog id 匹配）
  */
 struct PluginConfig {
@@ -109,7 +102,7 @@ struct AppConfig {
     MasterConfig master;
     WorkerConfig worker;
     StandaloneConfig standalone;
-    LoggingConfig logging;
+    log::LogConfig logging;
     PluginConfig plugin;
 
     /**

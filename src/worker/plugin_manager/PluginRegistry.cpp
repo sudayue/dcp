@@ -6,7 +6,7 @@
 #include "PluginRegistry.h"
 #include <optional>
 
-#include "utils/log.h"
+#include "log/Log.h"
 
 namespace dcp {
 

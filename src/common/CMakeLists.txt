@@ -32,13 +32,19 @@ dcp_compile_proto(scheduler "${CMAKE_CURRENT_SOURCE_DIR}/proto/scheduler.proto")
 dcp_compile_proto(plugin_runtime "${CMAKE_CURRENT_SOURCE_DIR}/proto/plugin_runtime.proto")
 dcp_compile_proto(MasterHttp "${CMAKE_CURRENT_SOURCE_DIR}/proto/MasterHttp.proto")
 dcp_compile_proto(plugin_registry "${CMAKE_CURRENT_SOURCE_DIR}/proto/plugin_registry.proto")
-# ========== dcp::log — 基础日志组件（spdlog + utils/log.h，brpc-free） ==========
+# ========== dcp::log — 基础日志组件（log/Log.h 宏 + log/LogConfig.{h,cpp} 配置/轮转） ==========
 # 框架（dcp_common）与插件 SDK（dcp::plugin_sdk）都依赖它；插件经 SDK 获得。
+# Log.h 仅宏（轻依赖 spdlog+fmt）；LogConfig.cpp 封装配置/轮转/gzip 归档（spdlog sinks）。
+# 归档压缩由编译期决定：链接了 zlib 则定义 DCP_LOG_GZIP_ENABLED，归档 .gz；否则明文轮转。
 # 依赖方向：common / plugin_sdk → log（基础组件），无倒置。
-add_library(dcp_log INTERFACE)
+add_library(dcp_log STATIC log/LogConfig.cpp)
 add_library(dcp::log ALIAS dcp_log)
-target_include_directories(dcp_log INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(dcp_log INTERFACE dcp::spdlog)
+target_include_directories(dcp_log PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(dcp_log PUBLIC dcp::spdlog)
+if(TARGET ZLIB::ZLIB)
+    target_link_libraries(dcp_log PRIVATE ZLIB::ZLIB)
+    target_compile_definitions(dcp_log PRIVATE DCP_LOG_GZIP_ENABLED)
+endif()
 
 # ========== 构建静态库 ==========
 

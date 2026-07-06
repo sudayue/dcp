@@ -46,7 +46,7 @@
 #include "HostMainHelper.h"
 #include "PluginManifestLoader.h"
 #include "plugin_registry.pb.h"
-#include "utils/log.h"
+#include "log/Log.h"
 
 namespace fs = std::filesystem;
 
@@ -277,9 +277,11 @@ void BackgroundRegisterToWorker(const RegistrationContext& ctx,
 }  // namespace
 
 int main(int argc, char* argv[]) {
+    // TODO: 接入 dcp::log::Init 写 ./logs/plugin_host.log（当前走 spdlog 默认 stdout）。
+    //       PluginHost 由启动脚本/Docker entrypoint 自启动、经 RegisterModel RPC 向 Worker
+    //       注册，不读 dcp.yaml；接入文件日志需经环境变量/启动参数传入配置（或仅用 LogConfig 默认值）。
     if (argc < 5) {
-        ERRLOG("[PluginHost] Usage: %s <listen_endpoint> <startup_notify_fd>"
-               " <plugin_dir> <library>",
+        ERRLOG("[PluginHost] Usage: %s <listen_endpoint> <startup_notify_fd> <plugin_dir> <library>",
                argc > 0 ? argv[0] : "dcp_plugin_host");
         return 1;
     }

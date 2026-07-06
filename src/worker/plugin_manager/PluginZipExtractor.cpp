@@ -11,7 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include "plugin/PluginConstants.h"
-#include "utils/log.h"
+#include "log/Log.h"
 
 namespace fs = std::filesystem;
 

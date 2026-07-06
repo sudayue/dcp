@@ -10,11 +10,10 @@
 
 #include <memory>
 #include "plugin/PluginConstants.h"
-#include "utils/log.h"
+#include "log/Log.h"
 
 #include <brpc/controller.h>
 #include "JobModel.h"
-#include "utils/log.h"
 
 namespace dcp {
 namespace {

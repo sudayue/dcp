@@ -20,7 +20,7 @@
 #include "executor/RpcJobExecutor.h"
 #include "JobModel.h"
 #include "PayloadNormalizer.h"
-#include "utils/log.h"
+#include "log/Log.h"
 #include "Metrics.h"
 #include "plugin_runtime.pb.h"
 #include <brpc/json2pb/json_to_pb.h>

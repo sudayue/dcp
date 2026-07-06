@@ -9,7 +9,7 @@
 #include "DispatchChannelManager.h"
 
 #include <memory>
-#include "utils/log.h"
+#include "log/Log.h"
 
 namespace dcp {
 

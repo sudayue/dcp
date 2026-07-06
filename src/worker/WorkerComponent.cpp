@@ -13,7 +13,7 @@
 #include "plugin_manager/PluginMetaStore.h"
 #include "plugin_manager/PluginRegService.h"
 #include "plugin/PluginConstants.h"
-#include "utils/log.h"
+#include "log/Log.h"
 
 namespace dcp {
 

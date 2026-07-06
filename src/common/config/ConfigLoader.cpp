@@ -9,7 +9,7 @@
 
 #include <yaml-cpp/yaml.h>
 
-#include "utils/log.h"
+#include "log/Log.h"
 
 namespace dcp {
 namespace {
@@ -42,6 +42,21 @@ std::string SafeGetString(const YAML::Node& parent, const char* key,
     } catch (const YAML::Exception& e) {
         DBGLOG("SafeGetString: key=%s type mismatch, using default='%s': %s",
                key, defaultValue.c_str(), e.what());
+        return defaultValue;
+    }
+}
+
+/**
+ * @brief 安全读取 YAML 节点下的可选 bool 字段
+ */
+bool SafeGetBool(const YAML::Node& parent, const char* key, bool defaultValue) {
+    if (!parent[key] || !parent[key].IsScalar()) {
+        return defaultValue;
+    }
+    try {
+        return parent[key].as<bool>();
+    } catch (const YAML::Exception& e) {
+        DBGLOG("SafeGetBool: key=%s type mismatch, using default=%d: %s", key, defaultValue, e.what());
         return defaultValue;
     }
 }
@@ -119,7 +134,12 @@ bool LoadAppConfig(const std::string& path, AppConfig* config) {
     if (root["logging"]) {
         auto l = root["logging"];
         config->logging.level = SafeGetString(l, "level", config->logging.level);
-        config->logging.dir = SafeGetString(l, "dir", config->logging.dir);
+        // maxSize/maxFiles 用 int 承载（SafeGetInt），值域远小于 int 上限
+        config->logging.maxSize = static_cast<std::size_t>(
+            SafeGetInt(l, "max_size", static_cast<int>(config->logging.maxSize)));
+        config->logging.maxFiles = static_cast<std::size_t>(
+            SafeGetInt(l, "max_files", static_cast<int>(config->logging.maxFiles)));
+        config->logging.console = SafeGetBool(l, "console", config->logging.console);
     }
 
     // ========== 插件配置 ==========

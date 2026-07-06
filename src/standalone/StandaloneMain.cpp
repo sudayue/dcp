@@ -11,10 +11,15 @@
  * 唯一的 CLI 参数是 --config=<path> 指定 YAML 文件位置。
  */
 
+#include <csignal>
 #include <filesystem>
+
+#include <brpc/controller.h>
+
 #include "config/AppConfig.h"
 #include "StandaloneApp.h"
-#include "utils/log.h"
+#include "log/Log.h"
+#include "log/LogConfig.h"
 
 namespace fs = std::filesystem;
 
@@ -28,12 +33,13 @@ int main(int argc, char* argv[]) {
         appConfig.LoadFromFile(configPath);
     }
 
+    // 初始化日志（等级 + 终端/文件输出），后续日志按此配置
+    dcp::log::Init(appConfig.logging, "./logs/standalone.log");
+
     // 步骤 3：构建 Options
     dcp::StandaloneApp::Options options;
     options.port = appConfig.standalone.port;
     options.maxCompletedJobs = appConfig.standalone.maxCompletedJobs;
-    options.loggingLevel = appConfig.logging.level;
-    options.loggingDir = appConfig.logging.dir;
 
     // catalog_path 相对 dcp.yaml 目录解析为绝对路径（与 PluginHost 侧 FindCatalogFile 一致）
     if (!appConfig.plugin.catalogPath.empty()) {
@@ -57,8 +63,11 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    // brpc 的 RunUntilAskedToQuit 默认仅处理 SIGINT；为 SIGTERM 接入同一优雅退出路径
+    std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
     app.RunUntilAskedToQuit();
     app.Stop();
     INFOLOG("[DCP] Standalone exited");
+    dcp::log::Shutdown();
     return 0;
 }

@@ -52,15 +52,11 @@ public:
     struct Options {
         int port;                    ///< HTTP 服务端口
         int maxCompletedJobs;        ///< 已完成作业最大缓存数（0=不限）
-        std::string loggingLevel;    ///< 日志级别
-        std::string loggingDir;      ///< 日志目录
         std::string catalogPath;     ///< catalog JSON 绝对路径，启动扫描时匹配 catalog id（空则不匹配）
 
         Options()
             : port(kDefaultMasterPort)
-            , maxCompletedJobs(kDefaultMaxCompletedJobs)
-            , loggingLevel("INFO")
-            , loggingDir(kDefaultLoggingDir) {}
+            , maxCompletedJobs(kDefaultMaxCompletedJobs) {}
     };
 
     /**

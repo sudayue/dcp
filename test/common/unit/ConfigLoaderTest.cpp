@@ -53,7 +53,9 @@ standalone:
   port: 8080
 logging:
   level: "WARNING"
-  dir: "/var/log/dcp"
+  max_size: 1048576
+  max_files: 3
+  console: true
 )";
     std::string path = WriteYaml("full.yaml", yaml);
 
@@ -78,7 +80,9 @@ logging:
 
     // Logging
     EXPECT_EQ(config.logging.level, "WARNING");
-    EXPECT_EQ(config.logging.dir, "/var/log/dcp");
+    EXPECT_EQ(config.logging.maxSize, 1048576u);
+    EXPECT_EQ(config.logging.maxFiles, 3u);
+    EXPECT_EQ(config.logging.console, true);
 }
 
 TEST_F(ConfigLoaderTest, LoadPartialConfigUsesDefaults) {
@@ -99,6 +103,7 @@ master:
     EXPECT_EQ(config.worker.masterAddress, "127.0.0.1:8710");
     EXPECT_EQ(config.standalone.port, 8710);
     EXPECT_EQ(config.logging.level, "INFO");
+    EXPECT_EQ(config.logging.console, false);
 }
 
 TEST_F(ConfigLoaderTest, EmptyFileIsValid) {

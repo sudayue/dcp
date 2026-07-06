@@ -13,7 +13,7 @@
 
 #include "scheduler.pb.h"
 #include "plugin/PluginConstants.h"
-#include "utils/log.h"
+#include "log/Log.h"
 
 namespace dcp {
 

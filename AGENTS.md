@@ -96,8 +96,16 @@ dcp/
 
 // 4. 项目其他头文件（使用 ""）
 #include "service/MasterServiceImpl.h"
-#include "utils/log.h"
+#include "log/Log.h"
 ```
+
+**同目录引用不加前缀**：被引用头文件与当前文件位于同一目录时，`#include` 直接写文件名，不加目录前缀；跨目录引用仍写相对 `src/` 的路径前缀。
+
+| 场景 | 写法 |
+|------|------|
+| `LogConfig.cpp` 引用同目录 `LogConfig.h` | `#include "LogConfig.h"` |
+| `LogConfig.h` 引用同目录 `Log.h` | `#include "Log.h"` |
+| `MasterApp.cpp` 引用 `service/MasterServiceImpl.h`（跨目录） | `#include "service/MasterServiceImpl.h"` |
 
 ### 命名约定
 | 类型 | 风格 | 示例 |

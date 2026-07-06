@@ -11,9 +11,14 @@
  * 唯一的 CLI 参数是 --config=<path> 指定 YAML 文件位置。
  */
 
+#include <csignal>
 #include <filesystem>
+
+#include <brpc/controller.h>
+
 #include "config/AppConfig.h"
-#include "utils/log.h"
+#include "log/Log.h"
+#include "log/LogConfig.h"
 #include "MasterApp.h"
 
 namespace fs = std::filesystem;
@@ -27,6 +32,9 @@ int main(int argc, char* argv[]) {
     if (!configPath.empty() && fs::exists(configPath)) {
         appConfig.LoadFromFile(configPath);
     }
+
+    // 初始化日志（等级 + 终端/文件输出），后续日志按此配置
+    dcp::log::Init(appConfig.logging, "./logs/master.log");
 
     // 步骤 3：构建启动配置（workersList 等路径由安装结构固定，使用 MasterInitConfig 默认值）
     dcp::MasterAppOptions opts;
@@ -44,7 +52,10 @@ int main(int argc, char* argv[]) {
     }
     INFOLOG("[DCP] master started. listen=0.0.0.0:%d", opts.port);
 
+    // brpc 的 RunUntilAskedToQuit 默认仅处理 SIGINT；为 SIGTERM 接入同一优雅退出路径
+    std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
     app.RunUntilAskedToQuit();
     INFOLOG("[DCP] master stopped.");
+    dcp::log::Shutdown();
     return 0;
 }
