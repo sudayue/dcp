@@ -28,7 +28,7 @@ namespace dcp::log {
 struct LogConfig {
     std::string level = "INFO";              ///< 等级：DEBUG/INFO/WARN/ERROR（大小写不敏感）
     std::size_t maxSize = 50 * 1024 * 1024;  ///< 单文件最大字节数
-    std::size_t maxFiles = 5;                ///< 保留归档份数（0=不轮转）
+    std::size_t maxFiles = 5;                ///< 保留归档份数（0=不保留备份，超出 maxSize 仍会截断当前文件）
     bool console = false;                    ///< 是否同时输出终端（默认仅文件）
 };
 
