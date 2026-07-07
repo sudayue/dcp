@@ -60,7 +60,7 @@ bool WorkerApp::Start()
     }
 
     // 模型 B 下插件在 Worker 启动后通过 RegisterModel 自注册，因此启动时
-    // supported_algorithms 为空。分布式多 Worker 的 plugin_id -> Worker 路由
+    // 尚无算法列表。分布式多 Worker 的 plugin_id -> Worker 路由
     // 后续扩展，当前阶段单 Worker 场景通过 endpoint 即可调度。
     auto makeRegisterRequest = [&](const std::string& endpoint) {
         dcp::v1::RegisterWorkerRequest req;

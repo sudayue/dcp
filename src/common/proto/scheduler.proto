@@ -50,7 +50,10 @@ message QueryJobResponse {
 
 message RegisterWorkerRequest {
     string endpoint = 1;
-    repeated string supported_algorithms = 2;
+    // supported_algorithms 字段已废弃：算法列表改由 UpdateWorkerAlgorithms 上报。
+    // 保留字段号 2 防止协议复用，旧端发送的该字段将被忽略。
+    reserved 2;
+    reserved "supported_algorithms";
 }
 
 message RegisterWorkerResponse {
