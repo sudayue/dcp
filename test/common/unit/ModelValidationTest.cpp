@@ -7,7 +7,7 @@
  */
 
 #include <gtest/gtest.h>
-#include "JobModel.h"
+#include "job/JobModel.h"
 
 namespace dcp {
 

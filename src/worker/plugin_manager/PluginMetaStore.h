@@ -1,8 +1,9 @@
 /**
  * @file PluginMetaStore.h
- * @brief ZIP 插件元数据存储 — plugin_id → model_info.json
+ * @brief 运行时插件元数据存储 — plugin_id → model_info
  *
- * 独立于 PluginRegistry（路由表），仅存储有 model_info.json 的插件。
+ * 独立于 PluginRegistry（路由表），仅存储上报了 model_info 的插件。
+ * 数据来源为 RegisterModel RPC；当前仅 ZIP 插件填充 model_info，源码构建插件留空。
  * PluginMetaStore 自身保证数据纯度：Register 拒绝 modelInfoJson 为空的条目。
  *
  * 线程安全（bthread::Mutex）。
@@ -23,11 +24,12 @@ namespace dcp {
 
 /**
  * @class PluginMetaStore
- * @brief 线程安全的 ZIP 插件元数据存储
+ * @brief 线程安全的运行时插件元数据存储
  *
  * 数据来源：
- *   model_manager 进程运行时通过 RegisterModel RPC 注册（plugin_id/catalog 由
- *   model_manager 从 model_info.json 计算）。框架侧不再启动期预注册。
+ *   插件进程运行时通过 RegisterModel RPC 注册（plugin_id/catalog 由插件进程
+ *   从 model_info.json 计算）。ZIP 插件由 model_loader 填充，源码构建插件当前
+ *   不上报 model_info。框架侧不再启动期预注册。
  *
  * 存储层保证：所有条目均有非空的 modelInfoJson，查询侧无需过滤。
  */

@@ -31,7 +31,7 @@
 #include <memory>
 #include "service/MasterServiceImpl.h"
 #include "scheduler.pb.h"
-#include "JobModel.h"
+#include "job/JobModel.h"
 #include "TestHelpers.h"
 
 namespace fs = std::filesystem;

@@ -20,7 +20,7 @@
 
 #include "bthread/bthread.h"
 #include "config/AppConfig.h"
-#include "JobModel.h"
+#include "job/JobModel.h"
 #include "plugin_runtime.pb.h"
 #include "scheduler.pb.h"
 

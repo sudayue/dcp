@@ -13,7 +13,7 @@
 #include "log/Log.h"
 
 #include <brpc/controller.h>
-#include "JobModel.h"
+#include "job/JobModel.h"
 
 namespace dcp {
 namespace {

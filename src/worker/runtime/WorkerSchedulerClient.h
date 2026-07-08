@@ -30,7 +30,7 @@
 
 #include <brpc/channel.h>
 #include <brpc/controller.h>
-#include "JobModel.h"
+#include "job/JobModel.h"
 #include "MasterHttp.pb.h"
 
 namespace dcp {

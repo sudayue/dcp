@@ -17,7 +17,7 @@
 |------|------|
 | `proto/scheduler.proto` | `dcp.v1` 作业、Worker 注册、`WorkerService` |
 | `proto/plugin_runtime.proto` | `dcp.plugin.v1` Worker 与插件进程之间的 RPC |
-| `JobModel.h` | `JobStatus`、`ErrorCode` 等公共模型定义 |
+| `job/JobModel.h` | `JobState`、`ErrorCode` 等公共模型定义 |
 | `config/AppConfig.h` | YAML 配置结构体（Master / Worker / Standalone / Logging） |
 | `config/ConfigLoader.h/cpp` | YAML 配置加载器 |
 | `executor/JobExecutor.h` | 作业执行器抽象接口 |

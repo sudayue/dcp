@@ -10,9 +10,7 @@
 #include <memory>
 
 #include <bthread/bthread.h>
-#include <butil/time.h>
 
-#include "Metrics.h"
 #include "plugin_runtime.pb.h"
 #include "log/Log.h"
 
@@ -73,7 +71,6 @@ void* JobDispatcher::JobRoutine(void* arg) {
         return nullptr;
     }
 
-    int64_t startTimeMs = butil::gettimeofday_ms();
     auto* self = ctx->self;
 
     // 构造 PluginExecuteRequest（algorithm 留空，由 PluginHost 取 manifest 首个算法兜底；
@@ -111,22 +108,6 @@ void* JobDispatcher::JobRoutine(void* arg) {
         dcp::plugin::v1::AlgorithmResult emptyResult;
         self->m_jobRuntime->CompleteJob(ctx->jobId, emptyResult, errorMsg, false);
     }
-
-    // 记录指标（按 plugin_id 维度，原 algorithm 永远为空已废弃）
-    int64_t elapsedMs = butil::gettimeofday_ms() - startTimeMs;
-    metrics::jobLatency << elapsedMs;
-    metrics::RecordJobCompleted(ctx->pluginId, isBusinessSuccess, elapsedMs);
-    if (isBusinessSuccess) {
-        metrics::jobSucceeded << 1;
-    } else {
-        metrics::jobFailed << 1;
-        if (!ok) {
-            metrics::dispatchRpcFailed << 1;
-        }
-    }
-    metrics::jobRunningCount.set_value(
-        static_cast<int64_t>(self->m_jobRuntime->GetJobCount()) -
-        static_cast<int64_t>(self->m_jobRuntime->GetCompletedJobCount()));
 
     self->m_runningBthreads.fetch_sub(1);
     self->m_allDoneCv.notify_one();

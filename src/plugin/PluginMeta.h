@@ -1,10 +1,10 @@
 /**
  * @file PluginMeta.h
- * @brief ZIP 插件元数据条目（共享数据结构）
+ * @brief 插件元数据条目（共享数据结构）
  *
  * 仅定义 PluginMeta 结构体，供 common 层（JobExecutor 接口返回类型）与
- * plugin_runtime 层（PluginMetaStore 存储）共用，避免 common 反向依赖
- * plugin_runtime。PluginMetaStore 类本身位于 plugin_runtime 模块。
+ * worker 层（PluginMetaStore 存储）共用，避免 common 反向依赖 worker。
+ * PluginMetaStore 类本身位于 src/worker/plugin_manager。
  */
 
 #ifndef DCP_COMMON_PLUGIN_PLUGIN_META_H

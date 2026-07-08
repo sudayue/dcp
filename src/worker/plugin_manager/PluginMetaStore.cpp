@@ -1,6 +1,6 @@
 /**
  * @file PluginMetaStore.cpp
- * @brief ZIP 插件元数据存储实现
+ * @brief 运行时插件元数据存储实现
  */
 
 #include "PluginMetaStore.h"

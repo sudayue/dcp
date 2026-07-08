@@ -1,5 +1,5 @@
 /**
- * @file JobModel.h
+ * @file job/JobModel.h
  * @brief 作业/错误码等通用数据模型
  *
  * 定义 JobState、ErrorCode 等枚举。

@@ -18,10 +18,9 @@
 #include <brpc/http_status_code.h>
 #include <butil/time.h>
 #include "executor/RpcJobExecutor.h"
-#include "JobModel.h"
+#include "job/JobModel.h"
 #include "PayloadNormalizer.h"
 #include "log/Log.h"
-#include "Metrics.h"
 #include "plugin_runtime.pb.h"
 #include <brpc/json2pb/json_to_pb.h>
 #include "HttpJsonHelper.h"
@@ -374,10 +373,6 @@ ErrorCode MasterServiceImpl::DispatchJob(int id, const std::string& pluginId,
     INFOLOG("Master dispatch: job=%s id=%d plugin_id=%s resolved=%s payload_len=%zu",
             jobId->c_str(), id, pluginId.c_str(), resolvedPluginId.c_str(), inputPayload.size());
 
-    metrics::jobSubmitted << 1;
-    metrics::jobRunningCount.set_value(static_cast<int64_t>(m_jobRuntime->GetJobCount()) -
-                                       static_cast<int64_t>(m_jobRuntime->GetCompletedJobCount()));
-
     return ErrorCode::kOk;
 }
 
@@ -419,7 +414,7 @@ void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& req
         return;
     }
 
-    // 模型 B：插件在 Worker 启动后自注册，启动时 supported_algorithms 为空；
+    // 模型 B：插件在 Worker 启动后自注册，启动时尚无算法列表；
     // 算法列表随后由 UpdateWorkerAlgorithms 上报，此处仅登记 endpoint。
     if (!m_workerRegistry->Register(request.endpoint())) {
         WriteResponse(response, ErrorCode::kInvalidArgument, "registration failed");
@@ -429,8 +424,6 @@ void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& req
     response->set_code(0);
     response->set_message("ok");
     response->set_detected_endpoint(request.endpoint());
-
-    metrics::workerCount.set_value(static_cast<int64_t>(m_workerRegistry->GetWorkerCount()));
 }
 
 void MasterServiceImpl::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
@@ -448,7 +441,6 @@ void MasterServiceImpl::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest&
 
     response->set_code(0);
     response->set_message("ok");
-    metrics::workerCount.set_value(static_cast<int64_t>(m_workerRegistry->GetWorkerCount()));
     INFOLOG("Worker unregistered: endpoint=%s", request.endpoint().c_str());
 }
 
@@ -594,10 +586,6 @@ void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, c
 
     m_jobDispatcher->DispatchAsync(jobId, req.input_payload(),
                                    req.id(), resolvedPluginId);
-
-    metrics::jobSubmitted << 1;
-    metrics::jobRunningCount.set_value(static_cast<int64_t>(m_jobRuntime->GetJobCount()) -
-                                       static_cast<int64_t>(m_jobRuntime->GetCompletedJobCount()));
 
     bool completed = syncResult->Wait(m_calculateTimeoutMs);
 

@@ -16,6 +16,8 @@ option cc_generic_services = true;
 
 // ==================== 注册 ====================
 
+// 字段语义绑定 model_info.json（plugin_id 为其 SHA256[:12]）。
+// 当前仅 ZIP 插件填充 model_info 相关字段；源码构建插件不上报 model_info。
 message RegisterModelRequest {
     string plugin_id = 1;          // SHA256(model_info.json)[:12]
     string model_version = 2;      // model_info.json 中的 version
