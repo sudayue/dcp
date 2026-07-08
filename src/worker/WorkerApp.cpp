@@ -18,7 +18,6 @@
 #include <bthread/bthread.h>
 
 #include "plugin_manager/PluginRegService.h"
-#include "plugin_manager/PluginZipExtractor.h"
 #include "scheduler.pb.h"
 #include "log/Log.h"
 
@@ -50,10 +49,7 @@ bool WorkerApp::Start()
         return true;
     }
 
-    // 步骤 1：扫描 ZIP 插件包目录，解压到 pluginDir（幂等：已解压则跳过）
-    ExtractForStartup("Worker");
-
-    // 步骤 2：建立到 Master 的 RPC 连接
+    // 步骤 1：建立到 Master 的 RPC 连接
     if (!m_schedulerClient.Init(m_masterAddress)) {
         ERRLOG("Failed to init scheduler client: master=%s", m_masterAddress.c_str());
         return false;
@@ -70,7 +66,7 @@ bool WorkerApp::Start()
 
     const int maxConcurrency = m_maxConcurrency > 0 ? m_maxConcurrency : 4;
 
-    // 步骤 3：启动 RPC Server，同时暴露 WorkerService（给 Master）
+    // 步骤 2：启动 RPC Server，同时暴露 WorkerService（给 Master）
     // 与 ModelRegistryService（给 PluginHost 自注册）
     m_rpcServer.reset(new brpc::Server());
     m_workerService.reset(new WorkerServiceImpl(&m_workerComponent));
@@ -99,7 +95,7 @@ bool WorkerApp::Start()
     m_workerEndpoint = butil::endpoint2str(endpoint).c_str();
     INFOLOG("RPC server started on: %s", m_workerEndpoint.c_str());
 
-    // 步骤 4：用真实监听地址向 Master 注册 Worker（server 已 listen，地址必定可达）
+    // 步骤 3：用真实监听地址向 Master 注册 Worker（server 已 listen，地址必定可达）
     dcp::v1::RegisterWorkerResponse regResp;
     m_schedulerClient.RegisterWorker(makeRegisterRequest(m_workerEndpoint), &regResp);
     if (regResp.code() != 0) {

@@ -24,7 +24,7 @@
 #include <nlohmann/json.hpp>
 #include "DylibLoader.h"
 #include "ModelLoader.h"
-#include "plugin/PluginConstants.h"
+#include "plugins/PluginConstants.h"
 #include "log/Log.h"
 
 namespace fs = std::filesystem;

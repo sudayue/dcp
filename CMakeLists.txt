@@ -91,7 +91,7 @@ include(DcpDependencies)
 message(STATUS "DCP_TARGET_ARCH=${DCP_TARGET_ARCH}")
 
 # 业务代码按模块拆分在 src 子目录下管理。
-# dcp::plugin_sdk 由 src/plugin/CMakeLists.txt 定义，在 worker/runtime 等模块之前可用。
+# dcp::plugin_sdk 由 src/plugins/CMakeLists.txt 定义，在 worker/runtime 等模块之前可用。
 add_subdirectory(src)
 add_subdirectory(plugins/model_loader)
 

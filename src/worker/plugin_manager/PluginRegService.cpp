@@ -12,8 +12,7 @@
 #include <brpc/closure_guard.h>
 
 #include "PluginRegistry.h"
-#include "PluginMetaStore.h"
-#include "plugin/PluginConstants.h"
+#include "plugins/PluginConstants.h"
 #include "plugin_runtime.pb.h"
 #include "log/Log.h"
 
@@ -50,8 +49,8 @@ bool DoHandshakeRpc(dcp::plugin::v1::PluginRuntimeService_Stub& stub,
 
 }  // namespace
 
-PluginRegService::PluginRegService(PluginRegistry* registry, PluginMetaStore* metaStore)
-    : m_registry(registry), m_metaStore(metaStore) {}
+PluginRegService::PluginRegService(PluginRegistry* registry)
+    : m_registry(registry) {}
 
 void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
                                      const dcp::worker::v1::RegisterModelRequest* request,
@@ -105,10 +104,7 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
     // catalog id 由 PluginHost 侧匹配后通过 request->id() 上报，直接使用
     int catalogId = request->id();
 
-    // 注册元数据到 PluginMetaStore（如果有 model_info）
-    if (m_metaStore && !request->model_info().empty()) {
-        m_metaStore->Register(pluginId, catalogId, request->model_info());
-    }
+    // TODO(Phase 4): 注册元数据到 Worker SQLite（plugin_id, port, catalogId, model_info, algorithms）
 
     response->set_code(0);
     response->set_message("ok");
@@ -135,10 +131,7 @@ void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/
     }
 
     if (m_registry->Unregister(request->plugin_id())) {
-        // 同步清理元数据
-        if (m_metaStore) {
-            m_metaStore->Unregister(request->plugin_id());
-        }
+        // TODO(Phase 4): 从 Worker SQLite 清理元数据
         response->set_code(0);
         response->set_message("ok");
 

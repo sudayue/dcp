@@ -30,7 +30,7 @@
 #include <vector>
 
 #include "executor/JobExecutor.h"
-#include "plugin/PluginMeta.h"
+#include "plugins/PluginMeta.h"
 #include "plugin_manager/PluginRuntime.h"
 #include "plugin_runtime.pb.h"
 

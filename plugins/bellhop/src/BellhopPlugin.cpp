@@ -19,7 +19,7 @@
 
 #include "bhc_interface.h"
 #include "ThreadPool.h"
-#include "plugin/PluginConstants.h"
+#include "plugins/PluginConstants.h"
 
 namespace dcp {
 

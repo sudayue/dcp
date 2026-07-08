@@ -26,7 +26,6 @@
 
 #include "plugin_manager/PluginRegistry.h"
 #include "executor/JobExecutor.h"
-#include "plugin_manager/PluginMetaStore.h"
 #include "plugin_manager/PluginRuntime.h"
 #include "plugin_runtime.pb.h"
 
@@ -106,9 +105,6 @@ public:
     /** @brief 获取 PluginRegService（注册到 brpc Server） */
     PluginRegService* GetRegService();
 
-    /** @brief 获取 PluginMetaStore（供 Master 查询 ZIP 插件元数据） */
-    PluginMetaStore* GetMetaStore();
-
 private:
     /**
      * @brief 对指定 plugin_id 执行 RPC 调用
@@ -120,7 +116,7 @@ private:
     /**
      * @brief 驱逐失效插件（层 2 / 层 3 共用）
      *
-     * 从 PluginRegistry、PluginMetaStore、Channel 池中清除该 pluginId，
+     * 从 PluginRegistry、Channel 池中清除该 pluginId，
      * 并经 PluginRegService 的算法变更回调通知 WorkerApp 上报 Master。
      * @return true 发生了清除（路由原先存在）
      */
@@ -142,7 +138,6 @@ private:
     void RemoveChannel(int port);
 
     std::unique_ptr<PluginRegistry> m_registry;
-    std::unique_ptr<PluginMetaStore> m_metaStore;
     std::unique_ptr<PluginRegService> m_regService;
 
     mutable bthread::Mutex m_channelMutex;

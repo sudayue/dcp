@@ -16,7 +16,7 @@
 #include <openssl/sha.h>
 #include <yaml-cpp/yaml.h>
 
-#include "plugin/PluginConstants.h"
+#include "plugins/PluginConstants.h"
 #include "log/Log.h"
 
 namespace fs = std::filesystem;

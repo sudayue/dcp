@@ -117,13 +117,7 @@ constexpr int kPluginRegistrationRpcTimeoutMs = 3000;
 /** 插件运行目录 */
 constexpr const char* kPluginDir = "./plugins";
 
-/** ZIP 插件包存放目录 */
-constexpr const char* kPluginZipDir = "./plugin_zips";
-
-// 注：PluginHost 可执行文件（libexec/dcp_model_manager）与通用 wrapper .so
-// （lib/libdcp_model_loader.so）路径不由本文件定义——前者由启动脚本
-// （scripts/dev/run-plugin.sh、scripts/deploy/dcp-plugins）直接 exec，后者作为
-// CLI 参数传给 dcp_model_manager。C++ 侧不持有这两个路径。
+// 注：ZIP 插件包解压由运维编排在 Worker 进程外完成，不再需要 kPluginZipDir。
 
 /** Master workers.list 命名服务文件路径 */
 constexpr const char* kWorkersListPath = "./config/workers.list";

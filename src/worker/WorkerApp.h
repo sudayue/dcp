@@ -38,7 +38,7 @@
 #include <bthread/bthread.h>
 
 #include "config/AppConfig.h"
-#include "plugin/PluginConstants.h"
+#include "plugins/PluginConstants.h"
 #include "runtime/WorkerSchedulerClient.h"
 #include "service/WorkerServiceImpl.h"
 #include "WorkerComponent.h"

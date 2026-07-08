@@ -12,7 +12,7 @@
 #include <brpc/server.h>
 #include <google/protobuf/stubs/callback.h>
 
-#include "plugin/PluginConstants.h"
+#include "plugins/PluginConstants.h"
 #include "plugin_registry.pb.h"
 #include "plugin_runtime.pb.h"
 #include "plugin_manager/PluginRegService.h"

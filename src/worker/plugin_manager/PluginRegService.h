@@ -21,22 +21,21 @@
 namespace dcp {
 
 class PluginRegistry;
-class PluginMetaStore;
 
 /**
  * @class PluginRegService
  * @brief 接收插件注册的 brpc 服务
  *
  * 实现 dcp.standalone.v1.ModelRegistryService。
- * 收到注册请求后反连插件做 Handshake 验证，通过后分别写入 PluginRegistry（路由）和
- * PluginMetaStore（元数据）。catalog id 直接取自 request->id()，由 PluginHost 侧匹配。
+ * 收到注册请求后反连插件做 Handshake 验证，通过后写入 PluginRegistry（路由）。
+ * catalog id 直接取自 request->id()，由 PluginHost 侧匹配。
  *
  * 插件注册/注销成功后触发 m_onAlgorithmsChanged 回调，由 WorkerApp 聚合
  * PluginRegistry 中的 function 列表上报 Master（UpdateWorkerAlgorithms）。
  */
 class PluginRegService : public dcp::worker::v1::ModelRegistryService {
 public:
-    explicit PluginRegService(PluginRegistry* registry, PluginMetaStore* metaStore = nullptr);
+    explicit PluginRegService(PluginRegistry* registry);
     ~PluginRegService() override = default;
 
     PluginRegService(const PluginRegService&) = delete;
@@ -86,7 +85,6 @@ private:
     bool VerifyPlugin(int port, const dcp::worker::v1::RegisterModelRequest& request);
 
     PluginRegistry* m_registry;    // 非拥有
-    PluginMetaStore* m_metaStore; // 非拥有，可选
     std::function<void()> m_onAlgorithmsChanged;  // 算法变更通知（WorkerApp 装配）
 };
 

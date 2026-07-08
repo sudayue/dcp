@@ -17,7 +17,7 @@
 #include "config/AppConfig.h"
 #include "MasterHttp.pb.h"
 #include "MasterTypes.h"
-#include "plugin/PluginConstants.h"
+#include "plugins/PluginConstants.h"
 #include "runtime/JobRuntime.h"
 #include "scheduler.pb.h"
 #include "DispatchChannelManager.h"

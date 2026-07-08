@@ -42,8 +42,8 @@
 #include <brpc/server.h>
 #include <yaml-cpp/yaml.h>
 #include "PluginHostService.h"
-#include "plugin/IPlugin.h"
-#include "plugin/PluginConstants.h"
+#include "plugins/IPlugin.h"
+#include "plugins/PluginConstants.h"
 #include "HostMainHelper.h"
 #include "PluginManifestLoader.h"
 #include "plugin_registry.pb.h"

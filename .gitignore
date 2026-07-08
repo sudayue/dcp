@@ -92,3 +92,7 @@ dcp_aarch64_binary_*.tgz
 # 论文草稿（不属于 DCP 仓库代码，不提交）
 docs/paper.docx
 docs/paper.md
+
+.agents/
+.claude/
+skills-lock.json

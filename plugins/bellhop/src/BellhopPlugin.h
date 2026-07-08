@@ -13,7 +13,7 @@
 #include <memory>
 #include <string>
 
-#include "plugin/IPlugin.h"
+#include "plugins/IPlugin.h"
 
 class ThreadPool;
 

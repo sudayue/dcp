@@ -10,7 +10,7 @@ add_library(dcp_plugin_sdk INTERFACE)
 add_library(dcp::plugin_sdk ALIAS dcp_plugin_sdk)
 
 target_include_directories(dcp_plugin_sdk INTERFACE
-    # 源码树内构建：指向 src/，使 #include "plugin/xxx.h" 解析到 src/plugin/xxx.h
+    # 源码树内构建：指向 src/，使 #include "plugins/xxx.h" 解析到 src/plugins/xxx.h
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>
     # 安装后使用
     $<INSTALL_INTERFACE:include>
@@ -23,13 +23,13 @@ target_compile_features(dcp_plugin_sdk INTERFACE cxx_std_11)
 target_link_libraries(dcp_plugin_sdk INTERFACE $<BUILD_INTERFACE:dcp::log>)
 
 # ===== 安装规则 =====
-# 从本目录（单一事实源）安装公共 SDK 头到 include/plugin/，避免两份拷贝漂移。
+# 从本目录（单一事实源）安装公共 SDK 头到 include/plugins/，避免两份拷贝漂移。
 # PluginMeta.h 为内部共享类型，不对外安装。
 
 install(FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/IPlugin.h
     ${CMAKE_CURRENT_SOURCE_DIR}/PluginConstants.h
-    DESTINATION include/plugin
+    DESTINATION include/plugins
 )
 
 install(TARGETS dcp_plugin_sdk

@@ -10,11 +10,10 @@
 #include <sstream>
 #include <brpc/server.h>
 #include "config/AppConfig.h"
-#include "plugin/PluginConstants.h"
+#include "plugins/PluginConstants.h"
 #include "service/MasterServiceImpl.h"
 #include "log/Log.h"
 #include "plugin_manager/PluginRegService.h"
-#include "plugin_manager/PluginZipExtractor.h"
 #include "WorkerComponent.h"
 
 namespace dcp {
@@ -24,13 +23,6 @@ StandaloneApp::StandaloneApp(const Options& options) : m_options(options) {}
 StandaloneApp::~StandaloneApp()
 {
     Stop();
-}
-
-bool StandaloneApp::PreparePluginMetadata()
-{
-    // 扫描 ZIP 插件包，解压到 pluginDir（幂等：已解压则跳过）
-    ExtractForStartup("Standalone");
-    return true;
 }
 
 bool StandaloneApp::InitMasterAndWorker()
@@ -114,9 +106,6 @@ bool StandaloneApp::Start()
         return true;  // 幂等
     }
 
-    if (!PreparePluginMetadata()) {
-        return false;
-    }
     if (!InitMasterAndWorker()) {
         return false;
     }

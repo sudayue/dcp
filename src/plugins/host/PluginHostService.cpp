@@ -7,7 +7,7 @@
 
 #include <brpc/closure_guard.h>
 
-#include "plugin/PluginConstants.h"
+#include "plugins/PluginConstants.h"
 #include "log/Log.h"
 
 namespace dcp {

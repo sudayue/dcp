@@ -11,8 +11,6 @@ add_library(dcp_worker_core STATIC
     service/WorkerServiceImpl.cpp
     plugin_manager/PluginRegistry.cpp
     plugin_manager/PluginRegService.cpp
-    plugin_manager/PluginMetaStore.cpp
-    plugin_manager/PluginZipExtractor.cpp
 )
 
 target_include_directories(dcp_worker_core
@@ -21,8 +19,8 @@ target_include_directories(dcp_worker_core
 )
 
 # bellhop_core 不直接链接到 worker，算法执行通过独立插件进程完成。
-# plugin_manager/ 子目录内含 PluginRegistry/PluginRegService/PluginMetaStore/PluginRuntime
-# 与 PluginZipExtractor（启动期 ZIP 解压），均为 Worker 侧插件管理职责。
+# plugin_manager/ 子目录内含 PluginRegistry/PluginRegService/PluginRuntime，
+# 均为 Worker 侧插件管理职责。
 target_link_libraries(dcp_worker_core PUBLIC dcp_common)
 
 target_compile_options(dcp_worker_core PRIVATE -Wno-error)

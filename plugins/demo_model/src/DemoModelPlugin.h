@@ -9,8 +9,8 @@
 #ifndef DCP_PLUGINS_DEMO_MODEL_DEMO_MODEL_PLUGIN_H
 #define DCP_PLUGINS_DEMO_MODEL_DEMO_MODEL_PLUGIN_H
 
-#include "plugin/IPlugin.h"
-#include "plugin/PluginConstants.h"
+#include "plugins/IPlugin.h"
+#include "plugins/PluginConstants.h"
 
 namespace dcp {
 

@@ -10,9 +10,8 @@
 #include <brpc/controller.h>
 #include <bthread/bthread.h>
 
-#include "plugin_manager/PluginMetaStore.h"
 #include "plugin_manager/PluginRegService.h"
-#include "plugin/PluginConstants.h"
+#include "plugins/PluginConstants.h"
 #include "log/Log.h"
 
 namespace dcp {
@@ -26,8 +25,7 @@ constexpr int kHealthCheckRpcTimeoutMs = 1000;
 
 WorkerComponent::WorkerComponent()
     : m_registry(std::make_unique<PluginRegistry>())
-    , m_metaStore(std::make_unique<PluginMetaStore>())
-    , m_regService(std::make_unique<PluginRegService>(m_registry.get(), m_metaStore.get()))
+    , m_regService(std::make_unique<PluginRegService>(m_registry.get()))
 {
 }
 
@@ -55,7 +53,8 @@ std::vector<std::string> WorkerComponent::ListPlugins() const
 
 std::vector<PluginMeta> WorkerComponent::ListPluginMetas() const
 {
-    return m_metaStore->ListAll();
+    // TODO(Phase 4): 从 SQLite 查询聚合返回
+    return {};
 }
 
 size_t WorkerComponent::GetPluginCount() const
@@ -70,7 +69,9 @@ std::optional<std::string> WorkerComponent::FindPluginByFunction(const std::stri
 
 std::optional<std::string> WorkerComponent::FindPluginIdById(int id) const
 {
-    return m_metaStore->FindPluginIdById(id);
+    // TODO(Phase 4): 从 PluginRegistry 的 id 索引或 SQLite 查询
+    (void)id;
+    return std::nullopt;
 }
 
 // ========== PluginRuntime 接口 ==========
@@ -138,9 +139,6 @@ bool WorkerComponent::EvictPlugin(const std::string& pluginId, const char* reaso
     auto port = m_registry->FindPort(pluginId);
     bool removed = m_registry->Unregister(pluginId);
     if (removed) {
-        if (m_metaStore) {
-            m_metaStore->Unregister(pluginId);
-        }
         if (port.has_value()) {
             RemoveChannel(*port);
         }
@@ -280,11 +278,6 @@ bool WorkerComponent::ExecuteByPluginId(const std::string& pluginId,
 PluginRegService* WorkerComponent::GetRegService()
 {
     return m_regService.get();
-}
-
-PluginMetaStore* WorkerComponent::GetMetaStore()
-{
-    return m_metaStore.get();
 }
 
 // ========== Channel 池 ==========

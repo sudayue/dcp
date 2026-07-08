@@ -25,7 +25,7 @@
 
 #include <string>
 
-#include "plugin/IPlugin.h"
+#include "plugins/IPlugin.h"
 
 namespace dcp {
 

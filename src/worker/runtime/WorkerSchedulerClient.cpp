@@ -9,7 +9,7 @@
 #include "WorkerSchedulerClient.h"
 
 #include <memory>
-#include "plugin/PluginConstants.h"
+#include "plugins/PluginConstants.h"
 #include "log/Log.h"
 
 #include <brpc/controller.h>

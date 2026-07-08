@@ -128,8 +128,6 @@ private:
     std::shared_ptr<WorkerComponent> m_workerComponent;
     std::unique_ptr<brpc::Server> m_server;
 
-    /// 解压 ZIP 插件包并预注册 model_info.json 元数据
-    bool PreparePluginMetadata();
     /// 创建 MasterServiceImpl + WorkerComponent 并注入执行器
     bool InitMasterAndWorker();
     /// 创建 brpc Server 并注册服务

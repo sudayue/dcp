@@ -17,7 +17,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "plugin/IPlugin.h"
+#include "plugins/IPlugin.h"
 
 namespace dcp {
 
