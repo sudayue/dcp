@@ -28,7 +28,7 @@
 #include <nlohmann/json.hpp>
 #include <openssl/sha.h>
 
-#include "LoaderLog.h"
+#include "log/Log.h"
 
 namespace fs = std::filesystem;
 
@@ -127,7 +127,7 @@ bool ParseModelInfoJson(const nlohmann::json& j,
     // 调用约定（默认 string_ref）
     std::string sigStr = j.value("calc_func_signature", "string_ref");
     *calcFuncSignature = (sigStr == "cstr") ? kSigCstr : kSigStringRef;
-    LOADER_INFOLOG("[ModelLoader] calc_func_signature: raw='%s' -> active=%s",
+    INFOLOG("[ModelLoader] calc_func_signature: raw='%s' -> active=%s",
             sigStr.c_str(),
             (*calcFuncSignature == kSigCstr) ? "cstr" : "string_ref");
 
@@ -166,7 +166,7 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalo
 {
     std::ifstream ifs(jsonPath);
     if (!ifs.is_open()) {
-        LOADER_ERRLOG("[ModelLoader] BenchmarkCatalog: failed to open %s", jsonPath.c_str());
+        ERRLOG("[ModelLoader] BenchmarkCatalog: failed to open %s", jsonPath.c_str());
         return false;
     }
 
@@ -174,14 +174,14 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalo
     try {
         ifs >> j;
     } catch (const std::exception& e) {
-        LOADER_ERRLOG("[ModelLoader] BenchmarkCatalog: invalid JSON in %s: %s", jsonPath.c_str(), e.what());
+        ERRLOG("[ModelLoader] BenchmarkCatalog: invalid JSON in %s: %s", jsonPath.c_str(), e.what());
         return false;
     }
 
     catalog->sourceFile = jsonPath.substr(jsonPath.rfind('/') + 1);
 
     if (!j.contains("models") || !j["models"].is_array()) {
-        LOADER_ERRLOG("[ModelLoader] BenchmarkCatalog: missing 'models' array in %s", jsonPath.c_str());
+        ERRLOG("[ModelLoader] BenchmarkCatalog: missing 'models' array in %s", jsonPath.c_str());
         return false;
     }
 
@@ -218,11 +218,11 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog* catalo
     }
 
     if (catalog->models.empty()) {
-        LOADER_ERRLOG("[ModelLoader] BenchmarkCatalog: empty models in %s", jsonPath.c_str());
+        ERRLOG("[ModelLoader] BenchmarkCatalog: empty models in %s", jsonPath.c_str());
         return false;
     }
 
-    LOADER_INFOLOG("[ModelLoader] BenchmarkCatalog: loaded %s — %zu models",
+    INFOLOG("[ModelLoader] BenchmarkCatalog: loaded %s — %zu models",
             catalog->sourceFile.c_str(), catalog->models.size());
     return true;
 }
@@ -271,7 +271,7 @@ int MatchSingleModel(const BenchmarkCatalog& catalog, const std::string& modelIn
     for (const auto& model : catalog.models) {
         if (model.id < 0 || model.fields.empty()) continue;
         if (DynamicMatchModel(model, modelJson)) {
-            LOADER_INFOLOG("[ModelLoader] BenchmarkCatalog: matched -> catalog id=%d (catalog=%s)",
+            INFOLOG("[ModelLoader] BenchmarkCatalog: matched -> catalog id=%d (catalog=%s)",
                     model.id, catalog.sourceFile.c_str());
             return model.id;
         }
@@ -297,7 +297,7 @@ int InjectRuntimeEnv(const std::string& scriptPath)
     std::string cmd = "bash -c 'source \"" + scriptPath + "\" >/dev/null 2>&1; env -0'";
     FILE* pipe = popen(cmd.c_str(), "r");
     if (pipe == nullptr) {
-        LOADER_ERRLOG("[ModelLoader] InjectRuntimeEnv: popen failed: %s", strerror(errno));
+        ERRLOG("[ModelLoader] InjectRuntimeEnv: popen failed: %s", strerror(errno));
         return -1;
     }
 
@@ -310,7 +310,7 @@ int InjectRuntimeEnv(const std::string& scriptPath)
     }
     int status = pclose(pipe);
     if (status != 0) {
-        LOADER_WARNLOG("[ModelLoader] InjectRuntimeEnv: source script exited non-zero: %s (status=%d)",
+        WARNLOG("[ModelLoader] InjectRuntimeEnv: source script exited non-zero: %s (status=%d)",
                 scriptPath.c_str(), status);
     }
 
@@ -329,13 +329,13 @@ int InjectRuntimeEnv(const std::string& scriptPath)
         if (kManagedVars.count(key) == 0) continue;
         seenInDump.insert(key);
         setenv(key.c_str(), value.c_str(), 1);
-        LOADER_INFOLOG("[ModelLoader] InjectRuntimeEnv: setenv %s=%s", key.c_str(), value.c_str());
+        INFOLOG("[ModelLoader] InjectRuntimeEnv: setenv %s=%s", key.c_str(), value.c_str());
     }
 
     for (const auto& key : kManagedVars) {
         if (seenInDump.count(key) == 0 && getenv(key.c_str()) != nullptr) {
             unsetenv(key.c_str());
-            LOADER_INFOLOG("[ModelLoader] InjectRuntimeEnv: unsetenv %s", key.c_str());
+            INFOLOG("[ModelLoader] InjectRuntimeEnv: unsetenv %s", key.c_str());
         }
     }
 
@@ -373,11 +373,6 @@ struct LoaderHandle {
     void BuildInfoPointers() {
         info.pluginId = sPluginId.empty() ? nullptr : &sPluginId[0];
         info.pluginVersion = sPluginVersion.empty() ? nullptr : &sPluginVersion[0];
-        info.displayName = sDisplayName.empty() ? nullptr : &sDisplayName[0];
-        info.libraryName = sLibraryName.empty() ? nullptr : &sLibraryName[0];
-        info.calcFunctionName = sCalcFunctionName.empty() ? nullptr : &sCalcFunctionName[0];
-        info.calcFuncSignature = calcFuncSignature;
-        info.envScript = sEnvScript.empty() ? nullptr : &sEnvScript[0];
         info.modelInfoJson = sModelInfoJson.empty() ? nullptr : &sModelInfoJson[0];
 
         sAlgorithmPtrs.clear();
@@ -413,7 +408,7 @@ struct LoaderHandle {
 
 extern "C" {
 
-void* model_loader_init(const char* modelDir, const char* catalogPath)
+void* ModelLoaderInit(const char* modelDir, const char* catalogPath)
 {
     if (!modelDir) return nullptr;
 
@@ -421,14 +416,14 @@ void* model_loader_init(const char* modelDir, const char* catalogPath)
     fs::path jsonPath = dir / "model_info.json";
 
     if (!fs::exists(jsonPath)) {
-        LOADER_ERRLOG("[ModelLoader] model_info.json not found: %s", jsonPath.c_str());
+        ERRLOG("[ModelLoader] model_info.json not found: %s", jsonPath.c_str());
         return nullptr;
     }
 
     // 1. 读取 model_info.json
     std::ifstream ifs(jsonPath.string());
     if (!ifs.is_open()) {
-        LOADER_ERRLOG("[ModelLoader] Failed to open: %s", jsonPath.c_str());
+        ERRLOG("[ModelLoader] Failed to open: %s", jsonPath.c_str());
         return nullptr;
     }
     std::ostringstream oss;
@@ -439,7 +434,7 @@ void* model_loader_init(const char* modelDir, const char* catalogPath)
     try {
         modelInfoJson = nlohmann::json::parse(rawContent);
     } catch (const std::exception& e) {
-        LOADER_ERRLOG("[ModelLoader] Failed to parse model_info.json: %s", e.what());
+        ERRLOG("[ModelLoader] Failed to parse model_info.json: %s", e.what());
         return nullptr;
     }
     const std::string normalizedJson = modelInfoJson.dump();
@@ -459,14 +454,14 @@ void* model_loader_init(const char* modelDir, const char* catalogPath)
                             &handle->sEnvScript,
                             &handle->sAlgorithms,
                             &error)) {
-        LOADER_ERRLOG("[ModelLoader] ParseModelInfoJson failed: %s", error.c_str());
+        ERRLOG("[ModelLoader] ParseModelInfoJson failed: %s", error.c_str());
         return nullptr;
     }
 
     // 3. SHA256 → pluginId
     handle->sPluginId = ComputeModelId(rawContent);
     handle->sModelInfoJson = normalizedJson;
-    LOADER_INFOLOG("[ModelLoader] pluginId=%s name=%s", handle->sPluginId.c_str(), derivedPluginId.c_str());
+    INFOLOG("[ModelLoader] pluginId=%s name=%s", handle->sPluginId.c_str(), derivedPluginId.c_str());
 
     // 4. catalog 匹配
     handle->info.catalogId = -1;
@@ -475,7 +470,7 @@ void* model_loader_init(const char* modelDir, const char* catalogPath)
         if (ParseBenchmarkCatalog(catalogPath, &catalog)) {
             handle->info.catalogId = MatchSingleModel(catalog, normalizedJson);
             if (handle->info.catalogId >= 0) {
-                LOADER_INFOLOG("[ModelLoader] Catalog matched: pluginId=%s -> id=%d",
+                INFOLOG("[ModelLoader] Catalog matched: pluginId=%s -> id=%d",
                         handle->sPluginId.c_str(), handle->info.catalogId);
             }
         }
@@ -491,11 +486,11 @@ void* model_loader_init(const char* modelDir, const char* catalogPath)
         libPath = pluginBaseDir + "/lib/" + handle->sLibraryName;
     }
     if (libPath.empty()) {
-        LOADER_ERRLOG("[ModelLoader] algorithm library path is empty");
+        ERRLOG("[ModelLoader] algorithm library path is empty");
         return nullptr;
     }
 
-    LOADER_INFOLOG("[ModelLoader] pluginBaseDir=%s libPath=%s", pluginBaseDir.c_str(), libPath.c_str());
+    INFOLOG("[ModelLoader] pluginBaseDir=%s libPath=%s", pluginBaseDir.c_str(), libPath.c_str());
 
     // 6. env 注入
     if (!handle->sEnvScript.empty()) {
@@ -503,30 +498,30 @@ void* model_loader_init(const char* modelDir, const char* catalogPath)
         if (fs::exists(envScriptPath)) {
             InjectRuntimeEnv(envScriptPath);
         } else {
-            LOADER_WARNLOG("[ModelLoader] env_script not found: %s", envScriptPath.c_str());
+            WARNLOG("[ModelLoader] env_script not found: %s", envScriptPath.c_str());
         }
     }
 
     // 7. dlopen 算法 .so（SafeDlopen + 前置诊断）
     handle->dlHandle = DylibLoader::SafeDlopen(libPath, RTLD_NOW | RTLD_LOCAL);
     if (!handle->dlHandle) {
-        LOADER_ERRLOG("[ModelLoader] SafeDlopen failed: %s (%s)", libPath.c_str(), dlerror());
+        ERRLOG("[ModelLoader] SafeDlopen failed: %s (%s)", libPath.c_str(), dlerror());
         return nullptr;
     }
 
     // 8. dlsym 算法入口函数
     if (handle->sCalcFunctionName.empty()) {
-        LOADER_ERRLOG("[ModelLoader] calcFunctionName not set");
+        ERRLOG("[ModelLoader] calcFunctionName not set");
         return nullptr;
     }
 
     void* sym = dlsym(handle->dlHandle, handle->sCalcFunctionName.c_str());
     if (!sym) {
-        LOADER_ERRLOG("[ModelLoader] dlsym failed: %s (%s)",
+        ERRLOG("[ModelLoader] dlsym failed: %s (%s)",
                handle->sCalcFunctionName.c_str(), dlerror());
         return nullptr;
     }
-    LOADER_INFOLOG("[ModelLoader] dlsym OK: func=%s sym=%p",
+    INFOLOG("[ModelLoader] dlsym OK: func=%s sym=%p",
             handle->sCalcFunctionName.c_str(), sym);
 
     switch (handle->calcFuncSignature) {
@@ -542,13 +537,13 @@ void* model_loader_init(const char* modelDir, const char* catalogPath)
     // 9. 构建 info 指针
     handle->BuildInfoPointers();
 
-    LOADER_INFOLOG("[ModelLoader] init complete: pluginId=%s algorithms=%d catalogId=%d",
+    INFOLOG("[ModelLoader] init complete: pluginId=%s algorithms=%d catalogId=%d",
             handle->sPluginId.c_str(), handle->info.algorithmCount, handle->info.catalogId);
 
     return handle.release();
 }
 
-int model_loader_execute(void* handle, const char* inputJson, char** outputJson)
+int ModelLoaderExecute(void* handle, const char* inputJson, char** outputJson)
 {
     if (!handle || !inputJson || !outputJson) return -1;
 
@@ -565,7 +560,7 @@ int model_loader_execute(void* handle, const char* inputJson, char** outputJson)
     return rc;
 }
 
-int model_loader_get_info(void* handle, ModelInfo* info)
+int ModelLoaderGetInfo(void* handle, ModelInfo* info)
 {
     if (!handle || !info) return -1;
 
@@ -574,7 +569,7 @@ int model_loader_get_info(void* handle, ModelInfo* info)
     return 0;
 }
 
-void model_loader_destroy(void* handle)
+void ModelLoaderDestroy(void* handle)
 {
     if (handle) {
         auto* h = static_cast<LoaderHandle*>(handle);

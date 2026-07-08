@@ -43,7 +43,7 @@ install(EXPORT dcp_plugin_sdkTargets
 
 # ========== 模型加载器（零框架依赖） ==========
 
-add_subdirectory(loader)
+add_subdirectory(ModelManager/loader)
 
 # ========== 框架宿主 ==========
 

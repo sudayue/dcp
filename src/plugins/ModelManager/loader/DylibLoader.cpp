@@ -30,7 +30,7 @@
 #include <cstdio>
 #include <cstring>
 
-#include "LoaderLog.h"
+#include "log/Log.h"
 
 #ifdef __linux__
 #include <signal.h>
@@ -114,37 +114,37 @@ DylibLoadDiagnostics DylibLoader::PreflightCheck(const std::string& libPath) {
 
 void DylibLoader::LogPreflightDiagnostics(const std::string& /*libPath*/,
                                            const DylibLoadDiagnostics& diag) {
-    LOADER_INFOLOG("[DylibLoader] Loading library: %s", diag.libPath.c_str());
+    INFOLOG("[DylibLoader] Loading library: %s", diag.libPath.c_str());
 
     if (!diag.fileExists) {
-        LOADER_ERRLOG("[DylibLoader]   file: MISSING (stat failed)");
+        ERRLOG("[DylibLoader]   file: MISSING (stat failed)");
         return;
     }
-    LOADER_INFOLOG("[DylibLoader]   file: exists, size=%ld bytes, readable=%s",
+    INFOLOG("[DylibLoader]   file: exists, size=%ld bytes, readable=%s",
             diag.fileSize, diag.fileReadable ? "yes" : "NO");
 
     // ELF 头
     if (diag.elfClass != 0) {
         const char* elfClassStr = (diag.elfClass == ELFCLASS64) ? "64-bit" :
                                   (diag.elfClass == ELFCLASS32) ? "32-bit" : "unknown";
-        LOADER_INFOLOG("[DylibLoader]   ELF: %s, e_machine=%d (EM_X86_64=%d, EM_AARCH64=%d)",
+        INFOLOG("[DylibLoader]   ELF: %s, e_machine=%d (EM_X86_64=%d, EM_AARCH64=%d)",
                 elfClassStr, diag.elfMachine, EM_X86_64, EM_AARCH64);
 
 #if defined(__x86_64__)
         if (diag.elfMachine != EM_X86_64) {
-            LOADER_ERRLOG("[DylibLoader]   ARCH MISMATCH: host=x86_64, library e_machine=%d", diag.elfMachine);
+            ERRLOG("[DylibLoader]   ARCH MISMATCH: host=x86_64, library e_machine=%d", diag.elfMachine);
         }
 #elif defined(__aarch64__)
         if (diag.elfMachine != EM_AARCH64) {
-            LOADER_ERRLOG("[DylibLoader]   ARCH MISMATCH: host=aarch64, library e_machine=%d", diag.elfMachine);
+            ERRLOG("[DylibLoader]   ARCH MISMATCH: host=aarch64, library e_machine=%d", diag.elfMachine);
         }
 #endif
     } else {
-        LOADER_WARNLOG("[DylibLoader]   ELF: not a valid ELF file or unreadable");
+        WARNLOG("[DylibLoader]   ELF: not a valid ELF file or unreadable");
     }
 
     // CPU flags
-    LOADER_INFOLOG("[DylibLoader]   CPU flags: %s", diag.cpuFlags.c_str());
+    INFOLOG("[DylibLoader]   CPU flags: %s", diag.cpuFlags.c_str());
 }
 
 // ========== 信号处理器（仅 Linux） ==========
@@ -293,7 +293,7 @@ void* DylibLoader::SafeDlopen(const std::string& libPath, int flags) {
 
     // 步骤 2：文件不存在则快速失败，跳过 dlopen
     if (!diag.fileExists || !diag.fileReadable) {
-        LOADER_ERRLOG("[DylibLoader] dlopen aborted: file not accessible (%s)", libPath.c_str());
+        ERRLOG("[DylibLoader] dlopen aborted: file not accessible (%s)", libPath.c_str());
         return nullptr;
     }
 
@@ -310,7 +310,7 @@ void* DylibLoader::SafeDlopen(const std::string& libPath, int flags) {
 
     // 步骤 4：常规失败日志（非崩溃场景：符号缺失、依赖库缺失等）
     if (!handle) {
-        LOADER_ERRLOG("[DylibLoader] dlopen failed: %s", ::dlerror());
+        ERRLOG("[DylibLoader] dlopen failed: %s", ::dlerror());
     }
 
     return handle;
