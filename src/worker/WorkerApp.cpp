@@ -104,6 +104,23 @@ bool WorkerApp::Start()
         return false;
     }
 
+    // 初始化 SQLite 插件元数据存储
+    if (!m_workerComponent.InitDatabase()) {
+        ERRLOG("Failed to initialize plugin database");
+    }
+
+    // 装配持久化回调：RegisterModel/UnregisterModel 成功后写入/删除 SQLite
+    m_workerComponent.GetRegService()->SetPersistCallback(
+        [this](const std::string& pluginId, int port, const std::string& version,
+               int catalogId, const std::string& modelInfo,
+               const std::vector<std::string>& algorithms) {
+            m_workerComponent.SavePlugin(pluginId, port, version, catalogId, modelInfo, algorithms);
+        });
+    m_workerComponent.GetRegService()->SetRemoveCallback(
+        [this](const std::string& pluginId) {
+            m_workerComponent.DeletePlugin(pluginId);
+        });
+
     // 装配算法变更回调：插件 RegisterModel/UnregisterModel 成功、执行期驱逐、
     // 健康探测驱逐均经此回调触发。回调仅置标志 + notify（极轻，不阻塞 RPC handler），
     // 实际上报由常驻 bthread 异步完成。

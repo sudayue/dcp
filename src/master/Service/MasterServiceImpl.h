@@ -17,7 +17,6 @@
 #include "Config/AppConfig.h"
 #include "MasterHttp.pb.h"
 #include "MasterTypes.h"
-#include "plugins/PluginConstants.h"
 #include "Runtime/JobRuntime.h"
 #include "scheduler.pb.h"
 #include "DispatchChannelManager.h"
@@ -34,7 +33,7 @@ namespace dcp {
  * 由 main() 从 YAML 加载后传入。
  */
 struct MasterInitConfig {
-    std::string workersList = kWorkersListPath;
+    std::string workersList = "./Config/workers.list";
     ChannelConfig channel;
     int calculateTimeoutMs = kDefaultCalculateTimeoutMs;
     int maxCompletedJobs = kDefaultMaxCompletedJobs;

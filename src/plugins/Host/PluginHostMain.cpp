@@ -10,16 +10,13 @@
  *   argv[3] = plugin_dir        插件包根目录（含 plugin.yaml 或 model_info.json）
  *   argv[4] = library           IPlugin 工厂 .so 路径
  *
- * 通用宿主（路线 A）：对 ZIP 机制一无所知。
- *   - 模式 A（plugin.yaml）：LoadPluginManifest 加载完整 manifest（源码构建插件）
- *   - 模式 B（model_info.json，无 plugin.yaml）：仅建最小 manifest（pluginBaseDir + library），
- *     model_manager.so 在 Initialize() 里读 model_info.json 填充 pluginId(SHA256)/catalog/modelInfoJson
- *   - 注册：字段全部取自 plugin->GetManifest()，发通用 RegisterModel RPC
+ * 仅处理 IPlugin 模型插件（plugin.yaml + IPlugin .so）。
+ * ZIP 算法包由 dcp_model_manager 专属处理。
  *
  * 流程：
- * 1. 解析位置参数，按模式加载 manifest
- * 2. dlopen library .so，通过 DCPCreatePlugin 构造 IPlugin 实例
- * 3. 取 runtimeManifest = GetManifest()（模式 B 由 model_manager.so 填充）
+ * 1. 解析位置参数，加载 plugin.yaml → PluginManifest
+ * 2. dlopen IPlugin .so，通过 DCPCreatePlugin 构造实例
+ * 3. 取 runtimeManifest = GetManifest()
  * 4. 创建 PluginHostService 注册到 brpc Server
  * 5. 动态端口绑定 → 通知父进程
  * 6. 自注册到 Worker（初始快速重试，失败则后台指数退避重试）
@@ -44,7 +41,6 @@
 #include "PluginHostService.h"
 #include "plugins/IPlugin.h"
 #include "plugins/PluginConstants.h"
-#include "HostMainHelper.h"
 #include "PluginManifestLoader.h"
 #include "plugin_registry.pb.h"
 #include "Config/AppConfig.h"
@@ -56,40 +52,13 @@ namespace fs = std::filesystem;
 namespace {
 
 /**
- * @brief 从指定目录加载 PluginManifest，支持双模式：
- *        A) plugin.yaml 存在 → LoadPluginManifest()（源码构建插件，完整 manifest）
- *        B) model_info.json 存在 → 最小 manifest（仅 pluginBaseDir + library），
- *           其余字段由 model_manager.so 在 Initialize() 填充
+ * @brief 从 plugin.yaml 加载 PluginManifest
  */
 bool LoadManifestFromPath(const std::string& manifestPath,
-                          const std::string& library,
+                          const std::string& /*library*/,
                           dcp::PluginManifest* manifest,
                           std::string* error) {
-    INFOLOG("[PluginHost] LoadManifestFromPath: manifestPath=%s library=%s",
-            manifestPath.c_str(), library.c_str());
-
-    std::string yamlPath = manifestPath + "/plugin.yaml";
-    if (fs::exists(yamlPath)) {
-        // 模式 A：plugin.yaml 存在（源码构建插件）
-        INFOLOG("[PluginHost] Mode A: loading from plugin.yaml at %s", yamlPath.c_str());
-        return dcp::LoadPluginManifest(manifestPath, manifest, error);
-    }
-
-    if (fs::exists(manifestPath + "/model_info.json")) {
-        // 模式 B：ZIP 插件，仅建最小 manifest，model_manager.so 在 Initialize 填充
-        INFOLOG("[PluginHost] Mode B: ZIP plugin, minimal manifest (model_manager.so fills in Initialize)");
-        std::error_code ec;
-        manifest->pluginBaseDir = fs::canonical(manifestPath, ec).string();
-        if (ec) {
-            manifest->pluginBaseDir = fs::absolute(manifestPath).string();
-        }
-        manifest->library = library;
-        manifest->hasLibrary = true;
-        return true;
-    }
-
-    *error = "No plugin.yaml or model_info.json found in " + manifestPath;
-    return false;
+    return dcp::LoadPluginManifest(manifestPath, manifest, error);
 }
 
 /**
@@ -151,19 +120,16 @@ struct RegistrationContext {
 };
 
 /**
- * @brief 准备自注册上下文：字段全部取自 runtimeManifest（GetManifest）
- *
- * 通用注册：不读 model_info.json、不算 SHA256、不匹配 catalog。
- * ZIP 插件的这些字段由 model_manager.so 在 Initialize 填入 manifest；
- * 源码插件由 plugin.yaml 提供（modelInfoJson 空、catalogId -1）。
+ * @brief 准备自注册上下文：字段全部取自 runtimeManifest
  */
 std::unique_ptr<RegistrationContext> PrepareRegistrationContext(
     const dcp::PluginManifest& runtimeManifest,
     int actualPort) {
 
-    // 查找 dcp.yaml（按 kDcpConfigPaths 定义的优先级）取 standalone.port
+    // 查找 dcp.yaml 取 standalone.port
+    static const char* kDcpConfigPaths[] = {"./Config/dcp.yaml", "/opt/dcp/conf/dcp.yaml"};
     std::string configPath;
-    for (const auto* path : dcp::kDcpConfigPaths) {
+    for (const auto* path : kDcpConfigPaths) {
         if (fs::exists(path)) {
             configPath = path;
             break;
@@ -194,8 +160,7 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(
         ctx->regReq.set_plugin_id(runtimeManifest.pluginId);
         ctx->regReq.set_model_version(runtimeManifest.pluginVersion);
         ctx->regReq.set_port(actualPort);
-        ctx->regReq.set_model_info(runtimeManifest.modelInfoJson);
-        ctx->regReq.set_id(runtimeManifest.catalogId);
+        ctx->regReq.set_id(-1);
         for (const auto& algo : runtimeManifest.algorithms) {
             ctx->regReq.add_functions(algo);
         }
@@ -293,7 +258,8 @@ int main(int argc, char* argv[]) {
 
     // 初始化日志：读 dcp.yaml 的 logging 段，写 ./logs/plugin_host.log
     dcp::AppConfig appConfig;
-    for (const auto* cfgPath : dcp::kDcpConfigPaths) {
+    static const char* kCfgPaths[] = {"./Config/dcp.yaml", "/opt/dcp/conf/dcp.yaml"};
+    for (const auto* cfgPath : kCfgPaths) {
         if (fs::exists(cfgPath)) {
             appConfig.LoadFromFile(cfgPath);
             break;
@@ -319,7 +285,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // 2. dlopen .so 并构造/初始化 IPlugin（模式 B 下 model_manager.so 在此填充 manifest）
+    // 2. dlopen IPlugin .so 并构造/初始化
     dcp::DestroyPluginFunc destroyFn = nullptr;
     dcp::IPlugin* pluginPtr = LoadAndInitPlugin(library, manifest, &destroyFn);
     if (!pluginPtr) {
@@ -327,15 +293,8 @@ int main(int argc, char* argv[]) {
     }
     std::unique_ptr<dcp::IPlugin, dcp::DestroyPluginFunc> plugin(pluginPtr, destroyFn);
 
-    // 3. 取 runtimeManifest（Initialize 后；模式 B 含 model_manager.so 填充的 ZIP 字段）
+    // 3. 取运行时 manifest
     const dcp::PluginManifest& runtimeManifest = plugin->GetManifest();
-
-    // 一致性校验：仅当加载 manifest 的 pluginId 非空时校验（模式 B 最小 manifest 跳过）
-    if (!manifest.pluginId.empty() && runtimeManifest.pluginId != manifest.pluginId) {
-        ERRLOG("[PluginHost] plugin_id mismatch: manifest=%s, runtime=%s",
-               manifest.pluginId.c_str(), runtimeManifest.pluginId.c_str());
-        return 1;
-    }
 
     // 4. 创建服务、启动 brpc Server、通知父进程
     dcp::PluginHostService service(std::move(plugin), runtimeManifest);
@@ -349,16 +308,11 @@ int main(int argc, char* argv[]) {
     brpc::ServerOptions options;
     options.idle_timeout_sec = -1;
 
-    dcp::StartServerOptions startOpts;
-    startOpts.server = &server;
-    startOpts.listenEndpoint = listenEndpoint;
-    startOpts.options = options;
-
-    std::string actualEndpoint;
-    if (!dcp::StartServer(startOpts, &actualEndpoint)) {
+    if (server.Start(listenEndpoint.c_str(), &options) != 0) {
         ERRLOG("[PluginHost] Failed to start server on %s", listenEndpoint.c_str());
         return 1;
     }
+    std::string actualEndpoint = butil::endpoint2str(server.listen_address()).c_str();
 
     if (startupNotifyFd >= 0) {
         const auto addr = server.listen_address();

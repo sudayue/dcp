@@ -12,6 +12,7 @@
 #include <brpc/closure_guard.h>
 
 #include "PluginRegistry.h"
+#include "Config/AppConfig.h"
 #include "plugins/PluginConstants.h"
 #include "plugin_runtime.pb.h"
 #include "Log/Log.h"
@@ -104,14 +105,18 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
     // catalog id 由 PluginHost 侧匹配后通过 request->id() 上报，直接使用
     int catalogId = request->id();
 
-    // TODO(Phase 4): 注册元数据到 Worker SQLite（plugin_id, port, catalogId, model_info, algorithms）
+    // 持久化到 SQLite
+    if (m_onPersist) {
+        m_onPersist(pluginId, port, request->model_version(), catalogId,
+                    request->model_info(), functions);
+    }
 
     response->set_code(0);
     response->set_message("ok");
     INFOLOG("PluginRegService: model registered — plugin_id=%s id=%d port=%d functions=%zu",
             pluginId.c_str(), catalogId, port, functions.size());
 
-    // 通知 WorkerApp 聚合算法列表上报 Master（ListAlgorithms 数据来源）
+    // 通知 WorkerApp 聚合算法列表上报 Master
     if (m_onAlgorithmsChanged) {
         m_onAlgorithmsChanged();
     }
@@ -131,11 +136,12 @@ void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/
     }
 
     if (m_registry->Unregister(request->plugin_id())) {
-        // TODO(Phase 4): 从 Worker SQLite 清理元数据
+        if (m_onRemove) {
+            m_onRemove(request->plugin_id());
+        }
         response->set_code(0);
         response->set_message("ok");
 
-        // 通知 WorkerApp 聚合算法列表上报 Master
         if (m_onAlgorithmsChanged) {
             m_onAlgorithmsChanged();
         }
@@ -166,7 +172,7 @@ bool PluginRegService::VerifyPlugin(int port, const dcp::worker::v1::RegisterMod
 
     // 轮询 Handshake（插件可能刚启动，稍等片刻）
     for (int attempt = 0; attempt < 10; ++attempt) {
-        if (DoHandshakeRpc(stub, kPluginProtocolVersion, 2000)) {
+        if (DoHandshakeRpc(stub, 2, 2000)) {
             return true;  // Handshake 成功
         }
     }

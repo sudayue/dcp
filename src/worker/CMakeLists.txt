@@ -21,7 +21,7 @@ target_include_directories(dcp_worker_core
 # bellhop_core 不直接链接到 worker，算法执行通过独立插件进程完成。
 # PluginManager/ 子目录内含 PluginRegistry/PluginRegService/PluginRuntime，
 # 均为 Worker 侧插件管理职责。
-target_link_libraries(dcp_worker_core PUBLIC dcp_common)
+target_link_libraries(dcp_worker_core PUBLIC dcp_common SQLite::SQLite3)
 
 target_compile_options(dcp_worker_core PRIVATE -Wno-error)
 

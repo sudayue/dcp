@@ -51,6 +51,19 @@ public:
         m_onAlgorithmsChanged = std::move(callback);
     }
 
+    /// 设置插件持久化回调（RegisterModel 成功时调用，传入完整注册数据）
+    void SetPersistCallback(std::function<void(const std::string& pluginId, int port,
+                                                const std::string& version, int catalogId,
+                                                const std::string& modelInfo,
+                                                const std::vector<std::string>& algorithms)> cb) {
+        m_onPersist = std::move(cb);
+    }
+
+    /// 设置插件移除回调（UnregisterModel/驱逐时调用）
+    void SetRemoveCallback(std::function<void(const std::string& pluginId)> cb) {
+        m_onRemove = std::move(cb);
+    }
+
     /**
      * @brief 触发一次算法变更通知
      *
@@ -85,7 +98,10 @@ private:
     bool VerifyPlugin(int port, const dcp::worker::v1::RegisterModelRequest& request);
 
     PluginRegistry* m_registry;    // 非拥有
-    std::function<void()> m_onAlgorithmsChanged;  // 算法变更通知（WorkerApp 装配）
+    std::function<void()> m_onAlgorithmsChanged;
+    std::function<void(const std::string&, int, const std::string&, int,
+                       const std::string&, const std::vector<std::string>&)> m_onPersist;
+    std::function<void(const std::string&)> m_onRemove;
 };
 
 }  // namespace dcp

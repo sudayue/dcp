@@ -80,26 +80,23 @@ src/plugins/
 ├── ModelManager/                          # dcp_model_manager 可执行文件
 │   ├── CMakeLists.txt
 │   ├── ModelManagerMain.cpp               # CLI 入口：gflags 解析 + 模式分发
-│   ├── ModelManagerService.cpp/h          # brpc/gRPC PluginRuntimeService 直实现
+│   ├── ModelManagerService.cpp/h          # brpc PluginRuntimeService 直实现
 │   ├── RegistrationHelper.cpp/h           # Worker 自注册逻辑
-│   └── HostMainHelper.cpp/h               # StartServer 辅助
+│   │
+│   └── Loader/                            # libdcp_model_loader.so（零框架依赖）
+│       ├── CMakeLists.txt
+│       ├── ModelLoader.h                  # C ABI 声明（4 函数）+ C++ 内部类
+│       └── ModelLoader.cpp                # model_info.json + catalog + SHA256 + dlopen + env + dlsym
 │
-├── loader/                                # libdcp_model_loader.so（零框架依赖）
+├── Host/                                  # dcp_plugin_host 保留
 │   ├── CMakeLists.txt
-│   ├── ModelLoader.h                      # C ABI 声明 + 公共结构体
-│   ├── ModelLoader.cpp                    # 全自动初始化入口（model_info.json + catalog + SHA256 + dlopen + env 注入）
-│   ├── DylibLoader.cpp/h                  # 安全 dlopen（从 plugins/model_loader/ 搬入）
-│   └── EnvInjector.cpp/h                  # 环境变量注入（从 GenericDylibPlugin 提取）
+│   ├── PluginHostMain.cpp                 # 入口
+│   ├── PluginHostService.cpp/h            # IPlugin → brpc 桥接
+│   └── PluginManifestLoader.cpp/h         # plugin.yaml 解析
 │
-├── IPlugin.h                              # 插件统一接口（dcp_plugin_host 使用）
-├── PluginConstants.h                      # 常量
-├── PluginMeta.h                           # 元数据结构体（Worker SQLite + Master 使用）
-│
-└── host/                                  # dcp_plugin_host 保留
-    ├── PluginHostMain.cpp                 # 入口
-    ├── PluginHostService.cpp/h            # IPlugin → brpc 桥接
-    ├── PluginManifestLoader.cpp/h         # plugin.yaml 解析
-    └── HostMainHelper.cpp/h               # StartServer
+├── IPlugin.h                              # 插件统一接口
+├── PluginConstants.h                      # 错误码 + 超时常量
+└── PluginMeta.h                           # 元数据结构体
 ```
 
 ### 4.3 进程架构

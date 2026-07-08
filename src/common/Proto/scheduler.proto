@@ -134,10 +134,30 @@ message ListModelsResponse {
     repeated ModelInfo models = 3;
 }
 
+// ==================== 插件信息查询（替代 ListModels） ====================
+
+message GetPluginsInfoRequest {}
+
+message PluginInfo {
+    string plugin_id = 1;
+    string plugin_version = 2;
+    int32 catalog_id = 3;
+    string model_info = 4;
+    repeated string algorithms = 5;
+    int32 port = 6;
+}
+
+message GetPluginsInfoResponse {
+    int32 code = 1;
+    string message = 2;
+    repeated PluginInfo plugins = 3;
+}
+
 // ==================== 服务定义 ====================
 
 // WorkerService：Master 到 Worker 的 RPC 调度服务。
 
 service WorkerService {
     rpc ExecuteJob(ExecuteJobRequest) returns (ExecuteJobResponse);
+    rpc GetPluginsInfo(GetPluginsInfoRequest) returns (GetPluginsInfoResponse);
 }

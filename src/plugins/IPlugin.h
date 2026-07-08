@@ -71,12 +71,6 @@ struct PluginManifest {
     std::string calcFunctionName;
     /** 算法入口函数调用约定，默认 string_ref（const std::string& 签名） */
     CalcFuncSignature calcFuncSignature = CalcFuncSignature::kStringRef;
-
-    // ===== ZIP 插件注册字段（仅 model_loader.so 填充；源码插件留空/-1） =====
-    /** model_info.json 原文（归一化后的 JSON 字符串），供 RegisterModel.model_info 上报 */
-    std::string modelInfoJson;
-    /** catalog JSON 匹配出的 id，无匹配或无 catalog 时 -1，供 RegisterModel.id 上报 */
-    int catalogId = -1;
 };
 
 /**

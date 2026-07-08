@@ -38,7 +38,6 @@
 #include <bthread/bthread.h>
 
 #include "Config/AppConfig.h"
-#include "plugins/PluginConstants.h"
 #include "Runtime/WorkerSchedulerClient.h"
 #include "Service/WorkerServiceImpl.h"
 #include "WorkerComponent.h"
@@ -159,7 +158,6 @@ private:
     std::atomic<bool> m_started{false};              ///< 启动状态标志
     std::string m_masterAddress;                     ///< Master 地址
     std::string m_workerEndpoint;                    ///< Worker endpoint
-    std::string m_pluginDir = kPluginDir;            ///< ZIP 插件包解压目标目录
     int m_maxConcurrency = 4;                        ///< 最大并发作业数
 
     WorkerComponent m_workerComponent;               ///< 插件自注册与执行内核

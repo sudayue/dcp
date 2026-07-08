@@ -9,7 +9,6 @@
 
 add_library(dcp_model_loader SHARED
     ModelLoader.cpp
-    DylibLoader.cpp
 )
 
 target_include_directories(dcp_model_loader

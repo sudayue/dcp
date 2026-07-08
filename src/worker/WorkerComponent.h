@@ -23,11 +23,13 @@
 #include <vector>
 
 #include <brpc/channel.h>
+#include <sqlite3.h>
 
 #include "PluginManager/PluginRegistry.h"
 #include "Executor/JobExecutor.h"
 #include "PluginManager/PluginRuntime.h"
 #include "plugin_runtime.pb.h"
+#include "scheduler.pb.h"
 
 namespace dcp {
 
@@ -105,6 +107,20 @@ public:
     /** @brief 获取 PluginRegService（注册到 brpc Server） */
     PluginRegService* GetRegService();
 
+    /** @brief 初始化 SQLite 插件元数据存储 */
+    bool InitDatabase();
+
+    /** @brief 持久化插件信息到 SQLite（RegisterModel 成功后调用） */
+    void SavePlugin(const std::string& pluginId, int port, const std::string& version,
+                    int catalogId, const std::string& modelInfoJson,
+                    const std::vector<std::string>& algorithms);
+
+    /** @brief 从 SQLite 删除插件信息（Unregister/Evict 时调用） */
+    void DeletePlugin(const std::string& pluginId);
+
+    /** @brief 获取所有已注册插件信息（供 GetPluginsInfo RPC） */
+    std::vector<dcp::v1::PluginInfo> GetPluginsInfo() const;
+
 private:
     /**
      * @brief 对指定 plugin_id 执行 RPC 调用
@@ -142,6 +158,9 @@ private:
 
     mutable bthread::Mutex m_channelMutex;
     std::unordered_map<int, std::shared_ptr<ChannelEntry>> m_channels;
+
+    // SQLite 插件元数据
+    sqlite3* m_db = nullptr;
 
     // 健康探测（层 3）
     std::atomic<bool> m_healthProbeRunning{false};

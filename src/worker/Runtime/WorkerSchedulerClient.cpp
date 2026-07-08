@@ -9,7 +9,7 @@
 #include "WorkerSchedulerClient.h"
 
 #include <memory>
-#include "plugins/PluginConstants.h"
+#include "Config/AppConfig.h"
 #include "Log/Log.h"
 
 #include <brpc/controller.h>
@@ -18,6 +18,10 @@
 namespace dcp {
 namespace {
 
+constexpr int kMasterConnectTimeoutMs = 1000;
+constexpr int kMasterRpcTimeoutMs = 3000;
+constexpr int kMasterMaxRetry = 3;
+constexpr int kMasterHealthCheckTimeoutMs = 500;
 constexpr char kMasterHealthCheckPath[] = "/health";
 
 }  // namespace

@@ -1,12 +1,10 @@
-# dcp_plugin_host — 框架插件宿主进程
+# dcp_plugin_host — IPlugin 模型插件宿主进程
 #
-# 通用宿主：dlopen 各插件 .so（源码插件的 IPlugin .so 或 model_loader 的 ZIP wrapper），
-# 包装为 brpc PluginRuntimeService，向 Worker 自注册。对 ZIP 机制一无所知（路线 A）。
+# dlopen 源码插件的 IPlugin .so，包装为 brpc PluginRuntimeService，向 Worker 自注册。
 
 add_executable(dcp_plugin_host
     PluginHostMain.cpp
     PluginHostService.cpp
-    HostMainHelper.cpp
     PluginManifestLoader.cpp
 )
 

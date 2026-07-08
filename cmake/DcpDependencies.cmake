@@ -33,6 +33,7 @@ find_package(ZLIB CONFIG REQUIRED)
 find_package(brpc CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
+find_package(SQLite3 CONFIG REQUIRED)
 
 # protoc 由 Conan 的 protobuf::protoc 提供（CMakeDeps 生成器表达式）
 set(DCP_PROTOC_EXECUTABLE "$<TARGET_FILE:protobuf::protoc>")

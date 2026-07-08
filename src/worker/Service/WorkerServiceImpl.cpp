@@ -1,13 +1,10 @@
 /**
  * @file WorkerServiceImpl.cpp
- * @brief Worker 端 RPC 服务实现文件
- *
- * 实现 WorkerService 接口，处理 Master 下发的作业执行请求。
- * ExecuteJob 将 ExecuteJobRequest 透传到 PluginExecuteRequest，
- * 调用 PluginRuntime::Execute 后将结果打包到 ExecuteJobResponse。
+ * @brief Worker 端 RPC 服务实现
  */
 
 #include "WorkerServiceImpl.h"
+#include "WorkerComponent.h"
 
 #include <brpc/closure_guard.h>
 
@@ -16,8 +13,8 @@
 
 namespace dcp {
 
-WorkerServiceImpl::WorkerServiceImpl(PluginRuntime* pluginRuntime)
-    : m_pluginRuntime(pluginRuntime) {
+WorkerServiceImpl::WorkerServiceImpl(WorkerComponent* workerComponent)
+    : m_workerComponent(workerComponent) {
     INFOLOG("WorkerServiceImpl created");
 }
 
@@ -30,10 +27,10 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
     (void)controller;
     brpc::ClosureGuard guard(done);
 
-    if (m_pluginRuntime == nullptr) {
-        ERRLOG("PluginRuntime not initialized");
+    if (m_workerComponent == nullptr) {
+        ERRLOG("WorkerComponent not initialized");
         response->set_code(kPluginErrorInternal);
-        response->set_message("plugin runtime not initialized");
+        response->set_message("worker component not initialized");
         return;
     }
 
@@ -49,7 +46,7 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
             request->job_id().c_str(), request->plugin_id().c_str(), algorithm.c_str());
 
     dcp::plugin::v1::PluginExecuteResponse execResponse;
-    if (!m_pluginRuntime->Execute(&execRequest, &execResponse)) {
+    if (!m_workerComponent->Execute(&execRequest, &execResponse)) {
         ERRLOG("Plugin transport failed: algorithm=%s, msg=%s",
                algorithm.c_str(), execResponse.message().c_str());
         response->set_code(execResponse.code() == 0 ? 500 : execResponse.code());
@@ -68,6 +65,21 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
     response->mutable_result()->CopyFrom(execResponse.result());
     response->set_code(0);
     response->set_message(execResponse.message().empty() ? "ok" : execResponse.message());
+}
+
+void WorkerServiceImpl::GetPluginsInfo(google::protobuf::RpcController* controller,
+                                       const dcp::v1::GetPluginsInfoRequest* /*request*/,
+                                       dcp::v1::GetPluginsInfoResponse* response,
+                                       google::protobuf::Closure* done) {
+    (void)controller;
+    brpc::ClosureGuard guard(done);
+
+    auto plugins = m_workerComponent->GetPluginsInfo();
+    for (auto& pluginInfo : plugins) {
+        *response->add_plugins() = std::move(pluginInfo);
+    }
+    response->set_code(0);
+    response->set_message("ok");
 }
 
 }  // namespace dcp

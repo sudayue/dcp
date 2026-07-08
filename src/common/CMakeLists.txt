@@ -61,7 +61,7 @@ target_include_directories(dcp_common
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${PROJECT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_BINARY_DIR}
-        ${CMAKE_CURRENT_BINARY_DIR}/proto
+        ${CMAKE_CURRENT_BINARY_DIR}/Proto
 )
 
 target_link_libraries(dcp_common

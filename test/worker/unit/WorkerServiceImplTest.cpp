@@ -58,7 +58,7 @@ public:
 
 TEST(WorkerServiceImplTest, ResultIsReturnedToCaller) {
     FakePluginRuntime runtime;
-    WorkerServiceImpl service(&runtime);
+    WorkerServiceImpl service(nullptr);
 
     dcp::v1::ExecuteJobRequest request;
     request.set_job_id("job-text");
@@ -76,7 +76,7 @@ TEST(WorkerServiceImplTest, ResultIsReturnedToCaller) {
 
 TEST(WorkerServiceImplTest, BusinessErrorBecomesWorkerFailure) {
     FakePluginRuntime runtime;
-    WorkerServiceImpl service(&runtime);
+    WorkerServiceImpl service(nullptr);
 
     dcp::v1::ExecuteJobRequest request;
     request.set_job_id("job-error");
@@ -92,7 +92,7 @@ TEST(WorkerServiceImplTest, BusinessErrorBecomesWorkerFailure) {
 
 TEST(WorkerServiceImplTest, TransportErrorBecomesWorkerFailure) {
     FakePluginRuntime runtime;
-    WorkerServiceImpl service(&runtime);
+    WorkerServiceImpl service(nullptr);
 
     dcp::v1::ExecuteJobRequest request;
     request.set_job_id("job-transport");
@@ -108,7 +108,7 @@ TEST(WorkerServiceImplTest, TransportErrorBecomesWorkerFailure) {
 
 TEST(WorkerServiceImplTest, PluginIdIsPassedThroughToPluginRuntime) {
     FakePluginRuntime runtime;
-    WorkerServiceImpl service(&runtime);
+    WorkerServiceImpl service(nullptr);
 
     dcp::v1::ExecuteJobRequest request;
     request.set_job_id("job-plugin-id");

@@ -25,26 +25,20 @@
 
 #include <brpc/server.h>
 
-#include "PluginManager/PluginRuntime.h"
-#include "plugin_runtime.pb.h"
 #include "scheduler.pb.h"
 
 namespace dcp {
 
+class PluginRuntime;
+class WorkerComponent;
+
 /**
  * @class WorkerServiceImpl
  * @brief Worker 端 RPC 服务实现
- *
- * 实现 WorkerService 接口，处理 Master 下发的作业执行请求。
  */
 class WorkerServiceImpl : public dcp::v1::WorkerService {
 public:
-    /**
-     * @brief 构造函数
-     *
-     * @param pluginRuntime 算法插件运行时，非拥有指针
-     */
-    explicit WorkerServiceImpl(PluginRuntime* pluginRuntime);
+    explicit WorkerServiceImpl(WorkerComponent* workerComponent);
 
     /**
      * @brief 析构函数
@@ -69,8 +63,13 @@ public:
                     dcp::v1::ExecuteJobResponse* response,
                     google::protobuf::Closure* done) override;
 
+    void GetPluginsInfo(google::protobuf::RpcController* controller,
+                        const dcp::v1::GetPluginsInfoRequest* request,
+                        dcp::v1::GetPluginsInfoResponse* response,
+                        google::protobuf::Closure* done) override;
+
 private:
-    PluginRuntime* m_pluginRuntime; ///< 算法插件运行时，非拥有指针
+    WorkerComponent* m_workerComponent;
 };
 
 }  // namespace dcp

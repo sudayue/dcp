@@ -39,6 +39,7 @@ class DcpConan(ConanFile):
         "zlib/1.3.2",
         "nlohmann_json/3.12.0",
         "spdlog/1.14.0",
+        "sqlite3/3.45.0",
     )
 
     # ========== 测试依赖（仅构建期，不进入运行时 graph）==========
