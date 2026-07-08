@@ -9,11 +9,11 @@
 #include <memory>
 #include <sstream>
 #include <brpc/server.h>
-#include "config/AppConfig.h"
+#include "Config/AppConfig.h"
 #include "plugins/PluginConstants.h"
-#include "service/MasterServiceImpl.h"
-#include "log/Log.h"
-#include "plugin_manager/PluginRegService.h"
+#include "Service/MasterServiceImpl.h"
+#include "Log/Log.h"
+#include "PluginManager/PluginRegService.h"
 #include "WorkerComponent.h"
 
 namespace dcp {

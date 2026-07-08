@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-#include "plugin_manager/PluginRegistry.h"
+#include "PluginManager/PluginRegistry.h"
 
 namespace dcp {
 namespace {

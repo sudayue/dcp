@@ -13,7 +13,7 @@
 
 #include <string>
 
-#include "runtime/WorkerSchedulerClient.h"
+#include "Runtime/WorkerSchedulerClient.h"
 #include "scheduler.pb.h"
 
 namespace dcp {

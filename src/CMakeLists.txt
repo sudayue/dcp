@@ -3,7 +3,7 @@
 # master/worker/standalone 再依赖 common 进行链接。
 
 # 设置 protobuf import 搜索路径，让 proto 文件可以跨目录 import
-set(PROTOBUF_IMPORT_DIRS "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/common/proto")
+set(PROTOBUF_IMPORT_DIRS "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/common/Proto")
 
 add_subdirectory(common)
 add_subdirectory(plugins)

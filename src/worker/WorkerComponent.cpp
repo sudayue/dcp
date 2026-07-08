@@ -10,9 +10,9 @@
 #include <brpc/controller.h>
 #include <bthread/bthread.h>
 
-#include "plugin_manager/PluginRegService.h"
+#include "PluginManager/PluginRegService.h"
 #include "plugins/PluginConstants.h"
-#include "log/Log.h"
+#include "Log/Log.h"
 
 namespace dcp {
 

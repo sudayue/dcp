@@ -18,7 +18,7 @@
 #include <string>
 #include <brpc/channel.h>
 #include <brpc/server.h>
-#include "runtime/WorkerSchedulerClient.h"
+#include "Runtime/WorkerSchedulerClient.h"
 #include "scheduler.pb.h"
 
 namespace fs = std::filesystem;

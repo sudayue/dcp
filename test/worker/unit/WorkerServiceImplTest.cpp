@@ -3,8 +3,8 @@
 #include <string>
 #include <vector>
 
-#include "plugin_manager/PluginRuntime.h"
-#include "service/WorkerServiceImpl.h"
+#include "PluginManager/PluginRuntime.h"
+#include "Service/WorkerServiceImpl.h"
 
 namespace dcp {
 namespace {

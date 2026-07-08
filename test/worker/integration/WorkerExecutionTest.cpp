@@ -15,9 +15,9 @@
  */
 
 #include <gtest/gtest.h>
-#include "service/MasterServiceImpl.h"
-#include "runtime/WorkerSchedulerClient.h"
-#include "job/JobModel.h"
+#include "Service/MasterServiceImpl.h"
+#include "Runtime/WorkerSchedulerClient.h"
+#include "Job/JobModel.h"
 #include "scheduler.pb.h"
 #include "TestHelpers.h"
 #include <filesystem>

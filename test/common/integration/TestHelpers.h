@@ -29,9 +29,9 @@
 #include <unordered_map>
 #include <vector>
 
-#include "executor/JobExecutor.h"
+#include "Executor/JobExecutor.h"
 #include "plugins/PluginMeta.h"
-#include "plugin_manager/PluginRuntime.h"
+#include "PluginManager/PluginRuntime.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {

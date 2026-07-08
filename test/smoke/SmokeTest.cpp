@@ -5,7 +5,7 @@
  * 验证核心组件可正常工作。
  */
 
-#include "job/JobModel.h"
+#include "Job/JobModel.h"
 
 #include <gtest/gtest.h>
 

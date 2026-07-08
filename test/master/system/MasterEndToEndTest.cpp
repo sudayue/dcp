@@ -23,7 +23,7 @@
 
 #include <gtest/gtest.h>
 #include "MasterApp.h"
-#include "runtime/WorkerSchedulerClient.h"
+#include "Runtime/WorkerSchedulerClient.h"
 #include "scheduler.pb.h"
 #include <cstring>
 #include <filesystem>

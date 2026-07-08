@@ -25,7 +25,7 @@
 #include "DylibLoader.h"
 #include "ModelLoader.h"
 #include "plugins/PluginConstants.h"
-#include "log/Log.h"
+#include "Log/Log.h"
 
 namespace fs = std::filesystem;
 

@@ -28,7 +28,7 @@
 
 #include <brpc/server.h>
 
-#include "config/AppConfig.h"
+#include "Config/AppConfig.h"
 #include "scheduler.pb.h"
 
 namespace dcp {

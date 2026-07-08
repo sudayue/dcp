@@ -16,10 +16,10 @@
 
 #include <brpc/controller.h>
 
-#include "config/AppConfig.h"
+#include "Config/AppConfig.h"
 #include "StandaloneApp.h"
-#include "log/Log.h"
-#include "log/LogConfig.h"
+#include "Log/Log.h"
+#include "Log/LogConfig.h"
 
 namespace fs = std::filesystem;
 

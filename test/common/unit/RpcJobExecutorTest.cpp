@@ -5,7 +5,7 @@
 
 #include <gtest/gtest.h>
 
-#include "executor/RpcJobExecutor.h"
+#include "Executor/RpcJobExecutor.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {

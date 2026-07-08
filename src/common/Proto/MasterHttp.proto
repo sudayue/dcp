@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+package dcp.v1;
+
+import "Proto/scheduler.proto";
+
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+// Master 统一服务。
+// 同时支持北向 HTTP API 和南向 RPC API。
+// brpc RESTful mapping 路由 HTTP 请求到对应方法。
+// brpc json2pb 自动处理 JSON <-> protobuf 转换。
+service MasterHttpService {
+    // ========== 作业管理（同时支持 HTTP 和 RPC）==========
+    rpc SubmitJob(JobRequest) returns (JobResponse);
+    rpc Calculate(JobRequest) returns (JobResponse);
+    rpc QueryJob(QueryJobRequest) returns (QueryJobResponse);
+
+    // ========== Worker 管理（南向 RPC）==========
+    rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
+    rpc UnregisterWorker(UnregisterWorkerRequest) returns (UnregisterWorkerResponse);
+    // Worker 在插件 RegisterModel 成功/注销后聚合算法列表上报 Master，
+    // 供 ListAlgorithms 返回（分布式下 Master 不直接持有插件，需 Worker 上报）。
+    rpc UpdateWorkerAlgorithms(UpdateWorkerAlgorithmsRequest) returns (UpdateWorkerAlgorithmsResponse);
+
+    // ========== 算法查询 ==========
+    rpc ListAlgorithms(ListAlgorithmsRequest) returns (ListAlgorithmsResponse);
+
+    // ========== 模型查询（ZIP 插件元数据）==========
+    // 返回所有 ZIP 插件的 model_info.json 完整内容，与 ListAlgorithms 独立不替代。
+    rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
+}

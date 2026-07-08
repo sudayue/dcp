@@ -19,7 +19,7 @@
 #include "MasterApp.h"
 #include <memory>
 
-#include "log/Log.h"
+#include "Log/Log.h"
 
 namespace dcp {
 

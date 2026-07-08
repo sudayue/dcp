@@ -18,9 +18,9 @@
 #include <filesystem>
 #include <thread>
 #include <vector>
-#include "service/MasterServiceImpl.h"
-#include "executor/JobExecutor.h"
-#include "job/JobModel.h"
+#include "Service/MasterServiceImpl.h"
+#include "Executor/JobExecutor.h"
+#include "Job/JobModel.h"
 #include "scheduler.pb.h"
 
 namespace fs = std::filesystem;

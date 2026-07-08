@@ -7,7 +7,7 @@
 #include <fstream>
 #include <string>
 #include <gtest/gtest.h>
-#include "config/ConfigLoader.h"
+#include "Config/ConfigLoader.h"
 
 namespace fs = std::filesystem;
 

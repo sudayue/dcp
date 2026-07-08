@@ -16,9 +16,9 @@
 
 #include <brpc/controller.h>
 
-#include "config/AppConfig.h"
-#include "log/Log.h"
-#include "log/LogConfig.h"
+#include "Config/AppConfig.h"
+#include "Log/Log.h"
+#include "Log/LogConfig.h"
 #include "WorkerApp.h"
 
 namespace fs = std::filesystem;

@@ -11,9 +11,9 @@
 
 #include <string>
 
-#include "runtime/JobRuntime.h"
+#include "Runtime/JobRuntime.h"
 #include "scheduler.pb.h"
-#include "job/JobModel.h"
+#include "Job/JobModel.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {

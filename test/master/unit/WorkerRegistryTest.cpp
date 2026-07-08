@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 #include <gtest/gtest.h>
-#include "service/WorkerRegistry.h"
+#include "Service/WorkerRegistry.h"
 
 namespace fs = std::filesystem;
 

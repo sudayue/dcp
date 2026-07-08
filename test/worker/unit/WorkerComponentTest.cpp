@@ -15,7 +15,7 @@
 #include "plugins/PluginConstants.h"
 #include "plugin_registry.pb.h"
 #include "plugin_runtime.pb.h"
-#include "plugin_manager/PluginRegService.h"
+#include "PluginManager/PluginRegService.h"
 #include "WorkerComponent.h"
 
 namespace dcp {

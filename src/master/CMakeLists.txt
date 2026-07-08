@@ -1,14 +1,14 @@
-# MasterHttp.proto 已移至 common/proto/，由 dcp_common 统一编译。
+# MasterHttp.proto 已移至 common/Proto/，由 dcp_common 统一编译。
 # MasterServiceImpl 通过 dcp_common 的 PUBLIC include 路径访问 MasterHttp.pb.h。
 
 add_library(dcp_master_core STATIC
     MasterApp.cpp
-    service/MasterServiceImpl.cpp
-    service/PayloadNormalizer.cpp
-    service/JobDispatcher.cpp
-    service/WorkerRegistry.cpp
-    service/DispatchChannelManager.cpp
-    runtime/JobRuntime.cpp
+    Service/MasterServiceImpl.cpp
+    Service/PayloadNormalizer.cpp
+    Service/JobDispatcher.cpp
+    Service/WorkerRegistry.cpp
+    Service/DispatchChannelManager.cpp
+    Runtime/JobRuntime.cpp
 )
 
 target_include_directories(dcp_master_core

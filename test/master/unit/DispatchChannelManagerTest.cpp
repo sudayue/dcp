@@ -7,7 +7,7 @@
 #include <fstream>
 #include <string>
 #include <gtest/gtest.h>
-#include "service/DispatchChannelManager.h"
+#include "Service/DispatchChannelManager.h"
 
 namespace fs = std::filesystem;
 

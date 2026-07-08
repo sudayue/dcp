@@ -24,9 +24,9 @@
 
 #include <brpc/channel.h>
 
-#include "plugin_manager/PluginRegistry.h"
-#include "executor/JobExecutor.h"
-#include "plugin_manager/PluginRuntime.h"
+#include "PluginManager/PluginRegistry.h"
+#include "Executor/JobExecutor.h"
+#include "PluginManager/PluginRuntime.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {

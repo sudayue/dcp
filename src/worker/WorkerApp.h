@@ -37,10 +37,10 @@
 #include <bthread/mutex.h>
 #include <bthread/bthread.h>
 
-#include "config/AppConfig.h"
+#include "Config/AppConfig.h"
 #include "plugins/PluginConstants.h"
-#include "runtime/WorkerSchedulerClient.h"
-#include "service/WorkerServiceImpl.h"
+#include "Runtime/WorkerSchedulerClient.h"
+#include "Service/WorkerServiceImpl.h"
 #include "WorkerComponent.h"
 
 namespace dcp {

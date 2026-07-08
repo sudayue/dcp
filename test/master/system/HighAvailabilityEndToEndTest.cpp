@@ -30,7 +30,7 @@
 #include <butil/logging.h>
 #include "MasterApp.h"
 #include <brpc/channel.h>
-#include "runtime/WorkerSchedulerClient.h"
+#include "Runtime/WorkerSchedulerClient.h"
 #include "scheduler.pb.h"
 #include "TestHelpers.h"
 #include "PortUtils.h"

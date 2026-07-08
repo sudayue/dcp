@@ -20,7 +20,7 @@
 #include <brpc/server.h>
 #include <brpc/controller.h>
 #include <butil/logging.h>
-#include "runtime/WorkerSchedulerClient.h"
+#include "Runtime/WorkerSchedulerClient.h"
 #include "MasterHttp.pb.h"
 #include "plugin_runtime.pb.h"
 #include "PortUtils.h"

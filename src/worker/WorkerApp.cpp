@@ -17,9 +17,9 @@
 #include <brpc/server.h>
 #include <bthread/bthread.h>
 
-#include "plugin_manager/PluginRegService.h"
+#include "PluginManager/PluginRegService.h"
 #include "scheduler.pb.h"
-#include "log/Log.h"
+#include "Log/Log.h"
 
 namespace dcp {
 

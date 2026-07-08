@@ -29,9 +29,9 @@
 #include <gtest/gtest.h>
 #include <filesystem>
 #include <memory>
-#include "service/MasterServiceImpl.h"
+#include "Service/MasterServiceImpl.h"
 #include "scheduler.pb.h"
-#include "job/JobModel.h"
+#include "Job/JobModel.h"
 #include "TestHelpers.h"
 
 namespace fs = std::filesystem;

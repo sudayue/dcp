@@ -9,13 +9,13 @@
 #   生成变量: DCP_<name>_PROTO_SRCS, DCP_<name>_PROTO_HDRS
 #
 macro(dcp_compile_proto _name _proto_file)
-    set(_srcs "${CMAKE_CURRENT_BINARY_DIR}/proto/${_name}.pb.cc")
-    set(_hdrs "${CMAKE_CURRENT_BINARY_DIR}/proto/${_name}.pb.h")
+    set(_srcs "${CMAKE_CURRENT_BINARY_DIR}/Proto/${_name}.pb.cc")
+    set(_hdrs "${CMAKE_CURRENT_BINARY_DIR}/Proto/${_name}.pb.h")
     set(DCP_${_name}_PROTO_SRCS "${_srcs}")
     set(DCP_${_name}_PROTO_HDRS "${_hdrs}")
     add_custom_command(
         OUTPUT "${_srcs}" "${_hdrs}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/proto"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/Proto"
         COMMAND "${DCP_PROTOC_EXECUTABLE}" ${DCP_PROTOC_EXTRA_ARGS}
                 --cpp_out "${CMAKE_CURRENT_BINARY_DIR}"
                 -I"${CMAKE_CURRENT_SOURCE_DIR}"
@@ -28,15 +28,15 @@ endmacro()
 
 # ========== 编译所有 proto 文件 ==========
 
-dcp_compile_proto(scheduler "${CMAKE_CURRENT_SOURCE_DIR}/proto/scheduler.proto")
-dcp_compile_proto(plugin_runtime "${CMAKE_CURRENT_SOURCE_DIR}/proto/plugin_runtime.proto")
-dcp_compile_proto(MasterHttp "${CMAKE_CURRENT_SOURCE_DIR}/proto/MasterHttp.proto")
-dcp_compile_proto(plugin_registry "${CMAKE_CURRENT_SOURCE_DIR}/proto/plugin_registry.proto")
-# ========== dcp::log — 基础日志组件（log/Log.h 宏 + log/LogConfig.{h,cpp} 配置/初始化） ==========
+dcp_compile_proto(scheduler "${CMAKE_CURRENT_SOURCE_DIR}/Proto/scheduler.proto")
+dcp_compile_proto(plugin_runtime "${CMAKE_CURRENT_SOURCE_DIR}/Proto/plugin_runtime.proto")
+dcp_compile_proto(MasterHttp "${CMAKE_CURRENT_SOURCE_DIR}/Proto/MasterHttp.proto")
+dcp_compile_proto(plugin_registry "${CMAKE_CURRENT_SOURCE_DIR}/Proto/plugin_registry.proto")
+# ========== dcp::log — 基础日志组件（Log/Log.h 宏 + Log/LogConfig.{h,cpp} 配置/初始化） ==========
 # 框架（dcp_common）与插件 SDK（dcp::plugin_sdk）都依赖它；插件经 SDK 获得。
 # Log.h 仅宏（轻依赖 spdlog+fmt）；LogConfig.cpp 封装配置/初始化（spdlog 内置 rotating_file_sink）。
 # 依赖方向：common / plugin_sdk → log（基础组件），无倒置。
-add_library(dcp_log STATIC log/LogConfig.cpp)
+add_library(dcp_log STATIC Log/LogConfig.cpp)
 add_library(dcp::log ALIAS dcp_log)
 target_include_directories(dcp_log PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(dcp_log PUBLIC dcp::spdlog)
@@ -44,8 +44,8 @@ target_link_libraries(dcp_log PUBLIC dcp::spdlog)
 # ========== 构建静态库 ==========
 
 add_library(dcp_common STATIC
-    executor/RpcJobExecutor.cpp
-    config/ConfigLoader.cpp
+    Executor/RpcJobExecutor.cpp
+    Config/ConfigLoader.cpp
     ${DCP_scheduler_PROTO_SRCS}
     ${DCP_plugin_runtime_PROTO_SRCS}
     ${DCP_MasterHttp_PROTO_SRCS}
@@ -53,7 +53,7 @@ add_library(dcp_common STATIC
 )
 
 # include 路径说明：
-# - 当前目录用于支持 #include "job/JobModel.h" 等相对 common 的写法。
+# - 当前目录用于支持 #include "Job/JobModel.h" 等相对 common 的写法。
 # - proto目录用于支持 #include "plugin_runtime.pb.h" 等生成的头文件。
 # - src 根目录用于支持 #include "plugins/xxx.h" 解析到 src/plugins/（插件 SDK 头单一事实源）。
 target_include_directories(dcp_common

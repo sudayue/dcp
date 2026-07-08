@@ -120,11 +120,11 @@ constexpr const char* kPluginDir = "./plugins";
 // 注：ZIP 插件包解压由运维编排在 Worker 进程外完成，不再需要 kPluginZipDir。
 
 /** Master workers.list 命名服务文件路径 */
-constexpr const char* kWorkersListPath = "./config/workers.list";
+constexpr const char* kWorkersListPath = "./Config/workers.list";
 
 /** dcp.yaml 统一配置文件候选路径 */
 constexpr const char* kDcpConfigPaths[] = {
-    "./config/dcp.yaml",
+    "./Config/dcp.yaml",
     "/opt/dcp/conf/dcp.yaml",
 };
 
