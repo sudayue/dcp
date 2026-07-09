@@ -55,7 +55,7 @@ Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
 
 - **Master**（`dcp_master`）：接收 HTTP 请求，管理作业生命周期，根据算法选择 Worker，维护 `workers.list` 命名服务。核心类：`MasterApp` → `MasterServiceImpl` → `JobRuntime`。**Master 不直接管理插件**，不持有 `PluginRegService`、`PluginMetaStore`、`PluginRegistry`，插件注册/元数据/catalog 匹配均由 Worker 侧负责
 - **Worker**（`dcp_worker`）：扫描插件包目录（解压 ZIP、加载元数据）；插件进程自启动后经 `RegisterModel` RPC 向其注册，Worker 反连插件做 Handshake 验证并建立 `pluginId → 端口` 路由（`PluginRegistry`）与元数据（`PluginMetaStore`）；接收 Master 下发的 `ExecuteJob` 并通过 Execute RPC 转发给插件执行。核心类：`WorkerApp` → `WorkerServiceImpl` → `PluginRuntime`
-- **Plugin Process**（独立 brpc 进程）：实现 `PluginRuntimeService`（Handshake / Execute / HealthCheck），封装具体算法。启动后通过 `RegisterModel` RPC 向 Worker 侧自注册。框架宿主 `dcp_plugin_host`（`src/plugin/host/`）dlopen 各插件 .so 并包装为 brpc 服务；ZIP 格式插件由 `libdcp_model_loader.so`（`plugins/model_loader/`）适配（dlopen 预编译算法 .so），源码构建插件自带 IPlugin .so
+- **Plugin Process**（独立 brpc 进程）：实现 `PluginRuntimeService`（Handshake / Execute / HealthCheck），封装具体算法。启动后通过 `RegisterModel` RPC 向 Worker 侧自注册。框架宿主 `dcp_plugin_host`（`src/plugins/Host/`）dlopen 源码构建插件 .so 并包装为 brpc 服务；ZIP 算法包由 `dcp_model_manager`（`src/plugins/ModelManager/`）直接 dlopen 预编译算法 .so（不经 IPlugin 桥接）
 - **Standalone**（`dcp_standalone`）：单机模式，同进程内组合 Master + Worker 角色。Master 侧复用 `MasterServiceImpl`，并通过 `shared_ptr` 直接注入 `WorkerComponent`（其同时实现 `JobExecutor` 接口，路由到插件容器）；Worker 侧通过 `WorkerComponent` 持有 `PluginRegService`（接收插件注册 RPC）、`PluginMetaStore`（存储 `model_info.json` 元数据及 catalog id 映射）、`PluginRegistry`（`pluginId → port` 路由表）。算法由模型管理插件通过 `RegisterModel` RPC 注册
 
 ### 模块库依赖
@@ -68,15 +68,15 @@ dcp_common (静态库，Proto + 共享模型/接口 + 网络工具；不含插�
 │   └── dcp_plugin_host (可执行文件：框架宿主，dlopen 插件 .so + plugin.yaml 解析 + brpc 服务)
 ├── dcp_worker_core → dcp_worker (可执行文件；含 plugin_manager/：PluginMetaStore/PluginRegService/PluginRegistry/PluginRuntime/PluginZipExtractor)
 ├── dcp_standalone_core → dcp_standalone (可执行文件)
-└── plugins/model_loader/ (ZIP 插件：libdcp_model_loader.so，GenericDylibPlugin dlopen 预编译算法 .so)
+└── src/plugins/ModelManager/ (ZIP 算法包宿主 dcp_model_manager：ModelLoader 直接 dlopen 预编译算法 .so)
 ```
 
-`src/plugin/` 收敛插件子系统框架：SDK 头（`IPlugin`（含 `PluginManifest` struct）/`PluginConstants`/`PluginMeta`）
-由 `dcp::plugin_sdk`（header-only）安装给外部插件作者；框架宿主 .cpp 在 `src/plugin/host/`（`dcp_plugin_host`，含 plugin.yaml 解析），
+`src/plugins/` 收敛插件子系统框架：SDK 头（`IPlugin`（含 `PluginManifest` struct）/`PluginConstants`/`PluginMeta`）
+由 `dcp::plugin_sdk`（header-only）安装给外部插件作者；框架宿主 .cpp 在 `src/plugins/Host/`（`dcp_plugin_host`，含 plugin.yaml 解析），
 Worker 侧管理 .cpp 在 `src/worker/plugin_manager/`（编入 `dcp_worker_core`，含 ZIP 解压 `PluginZipExtractor`）。
-ZIP 插件机制（model_info.json 解析 / SHA256 / catalog / GenericDylibPlugin）由 `plugins/model_loader/`
-（`libdcp_model_loader.so`）独占；源码构建插件（bellhop/demo_model）自带 IPlugin .so。源码树内
-`#include "plugin/xxx.h"` 经 include 路径 `src/` 解析到 `src/plugin/`。
+ZIP 算法包机制（model_info.json 解析 / SHA256 / catalog）由 `src/plugins/ModelManager/`
+（`dcp_model_manager` 内联 ModelLoader）独占；源码构建插件（bellhop/demo_model）自带 IPlugin .so。源码树内
+`#include "plugins/xxx.h"` 经 include 路径 `src/` 解析到 `src/plugins/`。
 
 关键约束：
 - 所有 Proto 文件在 `src/common/proto/` 由 `dcp_common` 统一编译，避免重复符号
@@ -113,7 +113,7 @@ AGENTS.md 中有完整规范，这里只列关键点：
 
 - C++17，CMake 3.16+，Ninja 构建
 - 命名：类/函数 PascalCase，变量 camelCase，成员 `m_` 前缀，枚举值 `k` 前缀
-- 构建产物命名：可执行文件与动态库一律 snake_case（如 `dcp_master`、`dcp_plugin_host`、`libdcp_model_loader.so`），禁止 PascalCase
+- 构建产物命名：可执行文件与动态库一律 snake_case（如 `dcp_master`、`dcp_plugin_host`、`dcp_model_manager`），禁止 PascalCase
 - Include 顺序：对应头文件 → 标准库 → 第三方库 → 项目内部
 - 缩进 4 空格，行宽 120，函数大括号换行
 - 函数超过 50 行时，按功能职责拆分为更小的私有方法或辅助函数

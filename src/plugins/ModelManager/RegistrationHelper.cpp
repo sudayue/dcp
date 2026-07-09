@@ -94,7 +94,7 @@ void BackgroundRegister(const RegistrationContext& ctx, const std::atomic<bool>&
         if (stopFlag.load(std::memory_order_relaxed)) break;
 
         if (DoRegisterToWorker(ctx)) {
-            INFOLOG("Background registration succeed: plugin_id=%s port=%d", ctx.pluginId.c_str(), ctx.regReq.port());
+            INFOLOG("Registration succeeded: plugin_id=%s port=%d", ctx.pluginId.c_str(), ctx.regReq.port());
             return;
         }
 

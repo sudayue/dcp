@@ -72,11 +72,10 @@ build/release/
 ├── bin/
 │   └── dcp_plugin_host          # 插件宿主进程
 ├── src/
-│   ├── master/dcp_master       # Master 进程
-│   ├── worker/dcp_worker       # Worker 进程
-│   └── standalone/dcp_standalone  # Standalone 进程
-├── lib/
-│   └── libdcp_model_loader.so  # 通用插件库
+│   ├── master/dcp_master           # Master 进程
+│   ├── worker/dcp_worker           # Worker 进程
+│   ├── standalone/dcp_standalone   # Standalone 进程
+│   └── plugins/ModelManager/dcp_model_manager  # ZIP 算法包宿主
 └── plugins/
     └── <plugin-name>/           # 各插件产物
         ├── plugin.yaml
@@ -117,7 +116,6 @@ dcp-standalone-1.0.0-release-x86_64/
 │   ├── start.sh                 # 启动脚本（systemd 环境兜底）
 │   ├── stop.sh                  # 停止脚本
 ├── lib/
-│   ├── libdcp_model_loader.so # 通用插件库
 │   ├── libbrpc.so               # brpc RPC 框架
 │   ├── libprotobuf.so.32        # Protobuf 序列化
 │   ├── libgflags.so.2.2         # 命令行参数解析
@@ -127,7 +125,8 @@ dcp-standalone-1.0.0-release-x86_64/
 │   ├── libyaml-cpp.so.0.8       # YAML 配置解析
 │   └── libz.so.1                # zlib 压缩
 ├── libexec/
-│   └── dcp_plugin_host           # 插件宿主进程（框架内部使用）
+│   ├── dcp_plugin_host           # 插件宿主进程（框架内部使用）
+│   └── dcp_model_manager         # ZIP 算法包宿主
 ├── systemd/
 │   ├── dcp-standalone.service   # Standalone systemd unit
 │   └── dcp-plugins.service      # 插件守护 systemd unit
@@ -214,10 +213,10 @@ sudo chmod +x /opt/dcp/libexec/*
 │   ├── start.sh
 │   ├── stop.sh
 ├── lib/
-│   ├── libdcp_model_loader.so
 │   └── ... (共享库)
 ├── libexec/
-│   └── dcp_plugin_host
+│   ├── dcp_plugin_host
+│   └── dcp_model_manager
 ├── systemd/
 │   ├── dcp-standalone.service
 │   └── dcp-plugins.service

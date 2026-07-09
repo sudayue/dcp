@@ -22,7 +22,7 @@ Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
 | 模型 | 加载方式 | 适用场景 |
 |------|----------|----------|
 | **Model A（独立进程）** | Worker 通过 `posix_spawn` 拉起可执行文件（插件继承 `PluginServiceBase`），brpc 通信 | 生产环境，进程隔离，跨语言插件 |
-| **Model B（.so 动态库）** | `PluginHost` 进程外 dlopen 加载 `.so`，通过 `PluginHostService` 桥接 brpc RPC，启动后向 Worker 自注册 | 预编译 .so 通过 `GenericDylibPlugin` + `model_info.json` 零代码适配 |
+| **Model B（.so 动态库）** | `dcp_model_manager` 直接 dlopen 预编译算法 `.so`，实现 `PluginRuntimeService` brpc 服务，启动后向 Worker 自注册 | 预编译 .so 无需 IPlugin 桥接，运行时由 `dcp_model_manager --model_dir` 直接加载 |
 
 ### 插件运行时抽象
 
@@ -48,7 +48,7 @@ plugins/<name>/
 | `PluginManifest` | `plugin/IPlugin.h` | 插件清单数据结构，字段与 `plugin.yaml` 对应（纯 struct，已并入 IPlugin.h；解析在 `host/PluginManifestLoader`） |
 | `PluginRuntime` | `plugin/runtime/PluginRuntime.h` | 插件运行时抽象接口，定义 Execute / HasAlgorithm / ListAlgorithms |
 | `PluginHostService` | `plugin/host/PluginHostService.h` | Model B 出进程宿主：桥接 brpc `PluginRuntimeService` RPC 到 `IPlugin` |
-| `GenericDylibPlugin` | `plugins/model_loader/loader/GenericDylibPlugin.h` | Model B 通用 wrapper，通过 `model_info.json` 零代码适配预编译 .so |
+| `ModelLoader` | `src/plugins/ModelManager/Loader/ModelLoader.h` | ZIP 算法包加载器：dlopen + dlsym + ELF 预检 + env 注入 |
 | `IPlugin` | `plugin/IPlugin.h` | 插件接口定义（Model B 插件实现此接口，SDK 头） |
 | `PluginMetaStore` | `plugin/runtime/PluginMetaStore.h` | ZIP 插件元数据存储（plugin_id → model_info.json + catalog id） |
 | `PluginZipExtractor` | `worker/plugin_manager/PluginZipExtractor.h` | 启动期 ZIP 插件包解压（幂等）：`./plugin_zips/*.zip` → `./plugins/` |
@@ -57,9 +57,9 @@ plugins/<name>/
 | `PluginRegistry` | `worker/plugin_manager/PluginRegistry.h` | 线程安全路由表：plugin_id → port + function → plugin_id 反向索引 |
 | `WorkerComponent` | `worker/WorkerComponent.h` | Worker 角色组件：整合 PluginRegistry + PluginRegService + ChannelPool |
 
-> 模块划分：`plugin/` 收敛 SDK 头（`IPlugin`/`PluginManifest`/`PluginConstants`/`PluginMeta`，`dcp::plugin_sdk` 单一事实源）；
-> 插件运行时实现统一在 `plugin/runtime/`（`dcp_plugin_runtime` 静态库，worker/standalone/PluginHost 共用，
-> **Master 不依赖**）；generic wrapper .so 在 `plugins/model_loader/loader/`；宿主进程在 `plugin/host/`。
+> 模块划分：`plugins/` 收敛 SDK 头（`IPlugin`/`PluginManifest`/`PluginConstants`/`PluginMeta`，`dcp::plugin_sdk` 单一事实源）；
+> 插件运行时实现统一在 `src/plugins/`（`dcp_plugin_runtime` 静态库，worker/standalone/PluginHost 共用，
+> **Master 不依赖**）；ZIP 算法包加载器在 `src/plugins/ModelManager/`；宿主进程在 `src/plugins/Host/`。
 
 ### ZIP 插件包加载
 
@@ -79,7 +79,7 @@ plugins/<name>/
 联合匹配将 catalog `models[].id` 关联到 ZIP 插件的 `plugin_id`，
 匹配到的 `id` 存入 `PluginMetaStore`，供调度层按 `id` 路由作业。
 
-两种方式最终都通过 `ExtractAndPreparePlugin()` 完成：读取 `model_info.json` → 解压到 `plugins/` → 生成 `plugin.yaml`（library 指向 `libdcp_model_loader.so`）。
+ZIP 算法包最终由 `dcp_model_manager --model_dir <dir>` 直接加载：读取 `model_info.json` → dlopen `lib/<algo>.so` → dlsym 获取入口函数 → 计算注册字段，不经 IPlugin 桥接。
 
 > 详见 [plugin-dynamic-api.md](plugin-dynamic-api.md)。
 
@@ -142,7 +142,7 @@ service ModelRegistryService {
 1. 扫描 `plugin_dir` 下的插件包子目录
 2. 读取每个插件包的 `plugin.yaml`
 3. 对 Model A 插件：`posix_spawn` 拉起插件进程，通过 brpc 通信
-4. 对 Model B 插件：`PluginHost` 进程外 dlopen 加载 .so，通过 `PluginHostService` 桥接 brpc
+4. 对 Model B 插件：`dcp_model_manager` 直接 dlopen 预编译算法 .so，实现 `PluginRuntimeService` 桥接 brpc
 5. 验证 `protocol_version` 一致性
 6. 注册算法到内部路由表
 7. 向 Master 注册（携带 supported_algorithms）
@@ -171,7 +171,7 @@ dcp_common (静态库，Proto + 模型 + 插件运行时 + 执行器)
 ├── dcp_master_core → dcp_master (可执行文件)
 ├── dcp_worker_core → dcp_worker (可执行文件)
 ├── dcp_standalone_core → dcp_standalone (可执行文件，算法通过 dlopen 加载)
-├── dcp_model_loader (Model B 通用动态库，链接 GenericDylibPlugin)
+├── dcp_model_manager (Model B 算法宿主，直接 dlopen 预编译 .so)
 ├── dcp_plugin_host (Model B 出进程宿主，链接 PluginHostService)
 └── dcp_bellhop_plugin (Model A 独立插件动态库，继承 PluginServiceBase)
 ```
@@ -214,7 +214,7 @@ build/debug/plugins/
 - **作业路由**：通过 `plugin_id`（SHA256 12 位 hex）或 catalog `id` 指定目标模型，不再使用 `algorithm` 字段路由
 - **gflags 已全面迁移到 YAML 配置**（`config/dcp.yaml`），当前唯一 CLI 参数：`--config=<path>`
 - **所有 Worker 均支持全量算法**，`workers.list` 为唯一 Worker 命名服务文件
-- 旧 `PluginLoader + DcpPluginApi + .so` 模型已移除，由 `GenericDylibPlugin` + `PluginHost` 取代
+- 旧 `PluginLoader + DcpPluginApi + .so` 模型已移除，由 `dcp_model_manager` + `ModelLoader` 取代
 - 旧的 HTTP 插件管理 API（`POST /api/dcp/v1/plugins/load` 等）已移除，插件注册改为进程自注册方式
 
 ## 相关文档

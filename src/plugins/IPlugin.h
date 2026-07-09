@@ -32,7 +32,7 @@ enum class CalcFuncSignature {
  * @brief 插件清单数据结构，字段与 plugin.yaml 对应。
  *
  * 纯数据契约：pluginBaseDir / libraryPath 不由 YAML 填写，由框架在成功解析
- * plugin.yaml 后填充。modelInfoJson / catalogId 仅 ZIP 插件由 model_loader.so 填充。
+ * plugin.yaml 后填充。
  */
 struct PluginManifest {
     /** 与 Handshake 返回的 plugin_id 一致，用于运行时校验 */
@@ -59,7 +59,7 @@ struct PluginManifest {
     bool hasLibrary = false;
     /** 环境导出脚本相对插件包根的路径（YAML 中 env_script，可选） */
     std::string envScript;
-    /** env_script 解析后的绝对路径，用于 GenericDylibPlugin 在 dlopen 前 source 注入环境 */
+    /** env_script 解析后的绝对路径，用于动态库算法加载流程在 dlopen 前 source 注入环境 */
     std::string envScriptPath;
 
     // 资源限制（可选）
@@ -67,7 +67,7 @@ struct PluginManifest {
     int cpuShares = 0;     ///< CPU 份额（cgroup cpu.shares），0 表示默认
     int numThreads = 1;    ///< 默认计算线程数，入参未指定时使用
     int maxResultSizeMb = 32;  ///< 结果大小上限（MB），超过则拒绝返回
-    /** 算法入口函数名（extern "C" 导出），GenericDylibPlugin 通过 dlsym 获取函数指针 */
+    /** 算法入口函数名（extern "C" 导出），动态库算法加载流程通过 dlsym 获取函数指针 */
     std::string calcFunctionName;
     /** 算法入口函数调用约定，默认 string_ref（const std::string& 签名） */
     CalcFuncSignature calcFuncSignature = CalcFuncSignature::kStringRef;

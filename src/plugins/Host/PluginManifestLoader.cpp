@@ -3,7 +3,7 @@
  * @brief plugin.yaml 解析实现（dcp_plugin_host 内部）
  *
  * ParseManifest 负责 YAML 必填项与类型；LoadPluginManifest 额外解析绝对路径并校验 library 存在。
- * model_info.json → manifest 的构建在 plugins/model_loader/（ZIP 机制归 model_loader）。
+ * model_info.json 的解析归 dcp_model_manager（ZIP 算法包不经此路径）。
  */
 
 #include "PluginManifestLoader.h"
@@ -231,7 +231,7 @@ bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manife
     }
 
     // 解析 env_script（可选）：嵌入式 Python 等需要进程级环境变量的插件声明此字段，
-    // GenericDylibPlugin 在 dlopen 算法 .so 之前 source 该脚本注入环境。
+    // 动态库算法加载流程在 dlopen 算法 .so 之前 source 该脚本注入环境。
     // 文件缺失不阻断加载（向后兼容），仅告警并在 Initialize 时跳过注入。
     if (!parsed.envScript.empty()) {
         parsed.envScriptPath = (dir / parsed.envScript).string();

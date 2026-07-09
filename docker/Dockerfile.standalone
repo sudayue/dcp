@@ -41,9 +41,9 @@ RUN mkdir -p /opt/dcp/bin /opt/dcp/lib /opt/dcp/conf /opt/dcp/plugins /opt/dcp/p
     echo "--- 主程序 ---" && \
     cp build/release/src/standalone/dcp_standalone /opt/dcp/bin/ && \
     strip /opt/dcp/bin/dcp_standalone && \
-    echo "--- Generic Plugin ---" && \
-    if [ -f build/release/plugins/model_loader/lib/libdcp_model_loader.so ]; then \
-        cp build/release/plugins/model_loader/lib/libdcp_model_loader.so /opt/dcp/lib/; \
+    echo "--- Model Manager ---" && \
+    if [ -f build/release/bin/dcp_model_manager ]; then \
+        cp build/release/bin/dcp_model_manager /opt/dcp/bin/; \
     fi && \
     echo "--- 配置文件 ---" && \
     cp config/dcp.yaml /opt/dcp/conf/ && \
@@ -59,7 +59,7 @@ RUN mkdir -p /opt/dcp/bin /opt/dcp/lib /opt/dcp/conf /opt/dcp/plugins /opt/dcp/p
     fi && \
     echo "--- 共享库依赖收集 ---" && \
     /tmp/collect_runtime_deps.sh /opt/dcp/lib build/release/conanrun.sh \
-        /opt/dcp/bin/dcp_standalone /opt/dcp/lib/*.so* && \
+        /opt/dcp/bin/dcp_standalone /opt/dcp/bin/dcp_model_manager && \
     echo "--- 运行时文件清单 ---" && \
     find /opt/dcp -type f -o -type l | sort
 

@@ -1,7 +1,7 @@
-# DylibLoader — 安全 dlopen 与崩溃诊断
+# ModelLoader — 安全 dlopen 与崩溃诊断
 
-`DylibLoader` 是 `dcp_common` 提供的工具类，封装 `dlopen` 调用，在插件 `.so` 加载前后插入多层诊断，解决
-**「dlopen 崩溃 → 无任何日志 → 无法定位」**的死角问题。
+`ModelLoader`（`src/plugins/ModelManager/Loader/ModelLoader.cpp`）在加载预编译算法 `.so` 时内联了多层诊断，解决
+**「dlopen 崩溃 → 无任何日志 → 无法定位」**的死角问题。该功能原由已删除的 `DylibLoader` 类提供，现直接编入 `ModelLoader`。
 
 ## 问题背景
 
@@ -17,10 +17,10 @@
 ## 三层诊断
 
 ```
-DylibLoader::SafeDlopen(libPath)
+ModelLoader::Load(libPath)
 │
 ├── ① 前置检查（必执行，无论如何都会输出）
-│     文件 stat → ELF 头（class, machine）→ CPU flags（/proc/cpuinfo）
+│     CheckLibArchCompatible → ELF 头（class, machine）+ CPU flags（/proc/cpuinfo）
 │     输出到 LOG(INFO)，崩溃前已落盘
 │
 ├── ② 安装临时 SIGILL/SIGSEGV 处理器（仅 Linux）
@@ -40,22 +40,22 @@ DylibLoader::SafeDlopen(libPath)
 **正常加载（前置日志）**：
 
 ```
-INFOLOG [DylibLoader] Loading library: /opt/dcp/plugins/bellhop/lib/libalgo.so
-INFOLOG [DylibLoader]   file: exists, size=2456789 bytes, readable=yes
-INFOLOG [DylibLoader]   ELF: 64-bit, e_machine=62 (EM_X86_64=62, EM_AARCH64=183)
-INFOLOG [DylibLoader]   CPU flags: avx avx2 fma sse4_2 bmi1 bmi2 ...
+INFOLOG [ModelLoader] Loading library: /opt/dcp/plugins/bellhop/lib/libalgo.so
+INFOLOG [ModelLoader]   file: exists, size=2456789 bytes, readable=yes
+INFOLOG [ModelLoader]   ELF: 64-bit, e_machine=62 (EM_X86_64=62, EM_AARCH64=183)
+INFOLOG [ModelLoader]   CPU flags: avx avx2 fma sse4_2 bmi1 bmi2 ...
 ```
 
 **架构不匹配**：
 
 ```
-ERRLOG [DylibLoader]   ARCH MISMATCH: host=x86_64, library e_machine=183
+ERRLOG [ModelLoader]   ARCH MISMATCH: host=x86_64, library e_machine=183
 ```
 
 **SIGILL 崩溃（stderr）**：
 
 ```
-=== DylibLoader CRASH HANDLER ===
+=== ModelLoader CRASH HANDLER ===
 signal=SIGILL(4) pid=12345
 loading: /opt/dcp/plugins/bellhop/lib/libalgo.so
 fault at RIP=0x7f123456789a
@@ -64,34 +64,25 @@ Core dump will follow.
 === end ===
 ```
 
-## API
+## 诊断函数
 
-### SafeDlopen
+### CheckLibArchCompatible
 
-```cpp
-#include "plugin/DylibLoader.h"
-
-// 与 ::dlopen() 签名兼容，仅增加诊断逻辑
-void* handle = dcp::DylibLoader::SafeDlopen(libPath, RTLD_NOW | RTLD_LOCAL);
-if (!handle) {
-    // DylibLoader 已输出 dlerror()，调用方可追加业务日志
-    ERRLOG("load failed: %s (%s)", libPath.c_str(), dlerror());
-    return;
-}
-```
-
-默认 flags 为 `RTLD_NOW | RTLD_LOCAL`，与项目中原有 `dlopen` 调用行为一致。
-
-### PreflightCheck
-
-仅诊断不加载，适用于加载前自行判断的场景：
+在 `dlopen` 前调用，读取 ELF 头并与当前 CPU 架构比对：
 
 ```cpp
-auto diag = dcp::DylibLoader::PreflightCheck(libPath);
-// diag.fileExists, diag.elfClass, diag.elfMachine, diag.cpuFlags ...
+#include "plugins/ModelManager/Loader/ModelLoader.h"
+
+bool ok = dcp::plugin::ModelLoader::CheckLibArchCompatible(libPath);
 ```
 
-返回的 `DylibLoadDiagnostics` 结构体字段：
+- 读取 ELF header 的 `e_ident[EI_CLASS]`（32/64 位）和 `e_machine`（EM_X86_64=62, EM_AARCH64=183）
+- 与当前架构比对，不匹配时输出 `ERRLOG` 并返回 `false`
+- 所有诊断日志在 `dlopen` 前落盘，崩溃不影响诊断可见性
+
+### 诊断结构体字段
+
+`CheckLibArchCompatible` 通过 `ReadElfHeader` 读取的信息：
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
@@ -103,40 +94,17 @@ auto diag = dcp::DylibLoader::PreflightCheck(libPath);
 | `elfMachine` | `int` | e_machine：62=EM_X86_64, 183=EM_AARCH64 |
 | `cpuFlags` | `std::string` | 当前 CPU 指令集标志（空格分隔） |
 
-## 调用方适配
+## 调用方
 
-已有两个调用方完成适配（各改一行）：
-
-**GenericDylibPlugin（standalone 模式）**：
+`ModelLoader::Load()` 内部直接完成 dlopen，调用方只需指定算法 `.so` 路径：
 
 ```cpp
-// plugins/model_loader/loader/GenericDylibPlugin.cpp — Initialize()
-// 改前：m_dlHandle = dlopen(libPath.c_str(), RTLD_NOW | RTLD_LOCAL);
-// 改后：
-m_dlHandle = DylibLoader::SafeDlopen(libPath, RTLD_NOW | RTLD_LOCAL);
+// src/plugins/ModelManager/Loader/ModelLoader.cpp
+void* handle = ::dlopen(libPath.c_str(), RTLD_NOW | RTLD_LOCAL);
 ```
 
-将来新增的 `dlopen` 调用方遵循同样模式即可自动获得诊断能力。
-
-## 独立诊断脚本
-
-
-```bash
-# 完整诊断
-
-# 仅查看当前 CPU 支持的指令集
-```
-
-输出包含三部分：
-1. **ELF 头**：class、machine、是否匹配当前架构
-2. **ISA 指令集统计**：objdump 反汇编后按 AVX/AVX2/AVX512/FMA 等分组计数
-3. **兼容性结论**：CPU 支持 vs .so 需求，不兼容时给出明确的 FATAL 提示
-
-```bash
-# 部署到生产环境后，用此命令诊断现场机器上已有的 .so：
-```
-
-脚本依赖 `readelf` 和 `objdump`（通常由 `binutils` 包提供）。
+dlopen 前后插入 `CheckLibArchCompatible` 前置诊断 + 临时 SIGILL/SIGSEGV 处理器，
+崩溃诊断自动生效，无需额外适配。
 
 ## 设计要点
 
@@ -162,7 +130,7 @@ dlopen 失败
 │   → stderr 上有 CRASH HANDLER 输出，用 RIP + addr2line 定位问题指令
 │
 └─ 无任何日志
-    → 崩溃发生在 DylibLoader 代码之前（不太可能）
+    → 崩溃发生在 ModelLoader 代码之前（不太可能）
     → 检查 core dump：gdb <binary> <core> → bt
 ```
 

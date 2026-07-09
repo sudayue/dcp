@@ -56,7 +56,7 @@ cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug \
 | `build/debug/src/worker/dcp_worker` | Worker 可执行文件 |
 | `build/debug/src/standalone/dcp_standalone` | Standalone 可执行文件 |
 | `build/debug/plugin_host/dcp_plugin_host` | 框架插件宿主进程 |
-| `build/debug/plugins/model_loader/lib/libdcp_model_loader.so` | ZIP 插件 wrapper |
+| `build/debug/src/plugins/ModelManager/dcp_model_manager` | ZIP 算法包宿主（直接 dlopen，不经 IPlugin） |
 | `build/debug/plugins/<name>/` | 已编译的插件目录 |
 
 ## 快速运行
@@ -174,7 +174,7 @@ dcp/
 | [开发者指南](docs/developer-guide.md) | 开发规范与新增算法 |
 | [配置参考](docs/config-reference.md) | 配置文件完整说明 |
 | [插件 API](docs/plugin-dynamic-api.md) | 插件动态加载 API |
-| [dlopen 诊断](docs/dylib-loader.md) | 安全 dlopen 封装与 SIGILL 崩溃诊断 |
+| [dlopen 诊断](docs/dylib-loader.md) | ModelLoader 中内联的 dlopen 封装与 SIGILL 崩溃诊断 |
 | [Worker 模块](src/worker/README.md) | Worker 服务详细说明 |
 | [Master 模块](src/master/README.md) | Master 服务详细说明 |
 | [Standalone 模块](src/standalone/README.md) | Standalone 模式说明 |

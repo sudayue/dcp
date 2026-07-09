@@ -56,30 +56,30 @@ else
 fi
 
 # ------------------------------------------------------------------
-# 2. runtime/lib/libdcp_model_loader.so
+# 2. runtime/libexec/dcp_model_manager
 # ------------------------------------------------------------------
-GENERIC_SO_SRC="${BUILD_DIR}/plugins/model_loader/lib/libdcp_model_loader.so"
-GENERIC_SO_LINK="${RUNTIME_DIR}/lib/libdcp_model_loader.so"
+MODEL_MANAGER_SRC="${BUILD_DIR}/bin/dcp_model_manager"
+MODEL_MANAGER_LINK="${RUNTIME_DIR}/libexec/dcp_model_manager"
 
-mkdir -p "${RUNTIME_DIR}/lib"
-if [[ -f "${GENERIC_SO_SRC}" ]]; then
-    if [[ -L "${GENERIC_SO_LINK}" ]]; then
-        echo "  [skip] runtime/lib/libdcp_model_loader.so already linked"
-    elif [[ -e "${GENERIC_SO_LINK}" ]]; then
-        echo "  [skip] runtime/lib/libdcp_model_loader.so exists (not a symlink)"
+mkdir -p "${RUNTIME_DIR}/libexec"
+if [[ -f "${MODEL_MANAGER_SRC}" ]]; then
+    if [[ -L "${MODEL_MANAGER_LINK}" ]]; then
+        echo "  [skip] runtime/libexec/dcp_model_manager already linked"
+    elif [[ -e "${MODEL_MANAGER_LINK}" ]]; then
+        echo "  [skip] runtime/libexec/dcp_model_manager exists (not a symlink)"
     else
-        ln -sf "${GENERIC_SO_SRC}" "${GENERIC_SO_LINK}"
-        echo "  [ok] runtime/lib/libdcp_model_loader.so → build/${MODE}/plugins/model_loader/lib/libdcp_model_loader.so"
+        ln -sf "${MODEL_MANAGER_SRC}" "${MODEL_MANAGER_LINK}"
+        echo "  [ok] runtime/libexec/dcp_model_manager -> build/${MODE}/bin/dcp_model_manager"
     fi
 else
-    echo "  [warn] libdcp_model_loader.so not found at ${GENERIC_SO_SRC}"
+    echo "  [warn] dcp_model_manager not found at ${MODEL_MANAGER_SRC}"
 fi
 
 # ------------------------------------------------------------------
 # 3. runtime/plugins/ — 算法插件扫描目录（kPluginDir）
 # ------------------------------------------------------------------
-# 仅处理算法插件（build 目录含 plugin.yaml）。model_loader 是插件宿主（无
-# plugin.yaml），其产物由 runtime/libexec 与 runtime/lib 单独持有，不进本目录。
+# 仅处理源码算法插件（build 目录含 plugin.yaml）。dcp_plugin_host / dcp_model_manager
+# 是宿主可执行文件（无 plugin.yaml），由 runtime/libexec 单独持有，不进本目录。
 # 每个插件以真实目录 + 干净符号链接呈现（plugin.yaml + lib/*.so），不含
 # CMakeFiles/ 等构建中间文件。extract-plugins.sh 解压的 ZIP 插件同样以真实目录
 # 位于 runtime/plugins/，互不冲突。
@@ -97,7 +97,7 @@ if [[ -d "${BUILD_PLUGINS_DIR}" ]]; then
     for plugin_path in "${BUILD_PLUGINS_DIR}"/*/; do
         [[ -d "${plugin_path}" ]] || continue
         plugin_name=$(basename "${plugin_path}")
-        # 跳过非算法插件（无 plugin.yaml，如 model_loader 宿主）
+        # 跳过非算法插件目录（无 plugin.yaml）
         if [[ ! -f "${plugin_path}plugin.yaml" ]]; then
             continue
         fi

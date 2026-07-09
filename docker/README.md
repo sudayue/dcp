@@ -94,7 +94,7 @@ curl http://127.0.0.1:8710/api/dcp/v1/algorithms
 | `scripts/build_base_image.sh` | 构建 Conan 版构建基础镜像 `dcp-build-base:20.04-<arch>`（一次性，固化工具链 + Conan 依赖缓存）并导出 tar.gz |
 | `scripts/build.sh` | 构建 DCP Standalone 镜像 `dcp-standalone:latest` |
 | `scripts/build-from-zips.sh` | 扫描 `./plugin_zips/*.zip`，构建插件镜像，生成 `docker-compose.yml` |
-| `scripts/plugin-entrypoint.sh` | 插件容器入口脚本：读取 plugin.yaml/model_info.json，启动 dcp_model_loader |
+| `scripts/plugin-entrypoint.sh` | 插件容器入口脚本：读取 plugin.yaml/model_info.json，启动 dcp_model_manager（ZIP 算法包）或 dcp_plugin_host（源码插件） |
 | `scripts/package.sh` | 导出主程序镜像为可分发的 tar.gz 包，含 `plugin_zips/` 目录 |
 | `scripts/install.sh` | 从分发包或本地镜像一键安装部署。分发包模式自动解包→加载镜像→复制预置 ZIP→启动容器 |
 | `scripts/dcp-ctl.sh` | 运维脚本模板（install.sh 时通过 envsubst 实例化） |
@@ -218,7 +218,7 @@ ubuntu:20.04 （基础系统）
         │     2 阶段构建：Stage 1 编译 → Stage 2 最小运行时（~150MB）
         │
         └── dcp-model-<name>:<version> （插件镜像，每个 ZIP 对应一个）
-              包含 dcp_model_loader + 插件 .so + model_info.json
+              包含 dcp_model_manager + 插件 .so + model_info.json
 ```
 
 ### 为什么 2 阶段（Standalone）？
@@ -256,13 +256,14 @@ ubuntu:20.04 (基础系统)
 
 ```
 /opt/dcp/
-├── bin/dcp_standalone         # 主程序（Master + Worker 组件）
+├── bin/
+│   ├── dcp_standalone         # 主程序（Master + Worker 组件）
+│   └── dcp_model_manager      # ZIP 算法包宿主（运行 ZIP 插件进程）
 ├── lib/
 │   ├── libbrpc.so
 │   ├── libssl.so.3 / libcrypto.so.3
 │   ├── libprotobuf.so.32
-│   ├── libyaml-cpp.so.0.8
-│   └── libdcp_model_loader.so
+│   └── libyaml-cpp.so.0.8
 ├── conf/dcp.yaml              # 配置文件
 ├── plugins/                   # 本地插件目录（dlopen 模式，可选）
 ├── plugin_zips/               # ZIP 包目录（可选，启动时解压到 plugins/）
@@ -274,12 +275,11 @@ ubuntu:20.04 (基础系统)
 ```
 /opt/dcp/
 ├── bin/
-│   ├── dcp_model_loader         # 插件宿主程序（brpc Server）
+│   ├── dcp_model_manager        # ZIP 算法包宿主（brpc Server）
 │   └── plugin-entrypoint.sh   # 启动脚本
 ├── lib/                       # 运行时依赖库
 │   ├── libbrpc.so
-│   ├── libprotobuf.so.32
-│   └── libdcp_model_loader.so   # 通用插件包装器
+│   └── libprotobuf.so.32
 └── plugins/model/
     ├── plugin.yaml            # 插件清单（library 指向算法 .so）
     ├── model_info.json        # 模型元信息（用于计算 model_id 和自注册）

@@ -2,7 +2,9 @@
 # =============================================================================
 # DCP 批量插件启动/停止脚本
 # =============================================================================
-# 扫描 ./plugins/ 目录下所有可用插件，为每个插件启动独立的 dcp_plugin_host 进程。
+# 扫描 ./plugins/ 目录下所有可用插件，为每个插件启动独立进程：
+# - 源码构建插件（plugin.yaml）：dcp_plugin_host
+# - ZIP 算法包（model_info.json）：dcp_model_manager
 # 端口从 BASE_PORT（默认 8721）开始递增分配。
 #
 # 用法：
@@ -25,18 +27,31 @@ MODE="${2:-debug}"
 
 BUILD_DIR="${ROOT_DIR}/build/${MODE}"
 PLUGIN_HOST_BIN="${BUILD_DIR}/plugin_host/dcp_plugin_host"
+MODEL_MANAGER_BIN="${BUILD_DIR}/bin/dcp_model_manager"
 PLUGINS_DIR="${ROOT_DIR}/runtime/plugins"
 PID_DIR="${ROOT_DIR}/runtime/.plugin_pids"
 LOG_DIR="${ROOT_DIR}/runtime/logs/plugins"
 
 BASE_PORT=8721
 
+# Worker 端点（插件自注册目标）。standalone 模式下 = 127.0.0.1:<standalone.port>。
+WORKER_PORT=$(awk '/^standalone:/{f=1} f&&/^[[:space:]]*port:/{print $2; exit}' "${ROOT_DIR}/config/dcp.yaml")
+WORKER_PORT="${WORKER_PORT:-8710}"
+WORKER_ENDPOINT="127.0.0.1:${WORKER_PORT}"
+
+# 可选 catalog（dcp.yaml plugin.catalog_path 指向的文件）
+CATALOG_FLAG=""
+CATALOG_NAME=$(awk '/^plugin:/{f=1} f&&/catalog_path:/{gsub(/[" ]/,"",$2); print $2; exit}' "${ROOT_DIR}/config/dcp.yaml")
+if [[ -n "${CATALOG_NAME}" && -f "${ROOT_DIR}/config/${CATALOG_NAME}" ]]; then
+    CATALOG_FLAG="--catalog ${ROOT_DIR}/config/${CATALOG_NAME}"
+fi
+
 # ------------------------------------------------------------------
 # 工具函数
 # ------------------------------------------------------------------
 find_plugins() {
     # 扫描 plugins/ 下所有有效插件目录，输出 "name|base_dir|lib_path|type"
-    # type: yaml (有 plugin.yaml), json (仅有 model_info.json)
+    # type: zip（仅有 model_info.json），yaml（有 plugin.yaml）
     if [[ ! -d "${PLUGINS_DIR}" ]]; then
         return
     fi
@@ -50,16 +65,9 @@ find_plugins() {
         local ptype=""
 
         if [[ -f "$d/model_info.json" ]]; then
-            # ZIP 插件：PluginHost 使用 generic wrapper，
-            # 算法 .so 由 GenericDylibPlugin 按 plugin.yaml 的 library 字段加载
-            ptype="yaml"
-            local generic_so="${BUILD_DIR}/plugins/model_loader/lib/libdcp_model_loader.so"
-            if [[ -f "$generic_so" ]]; then
-                lib_path="$generic_so"
-            else
-                echo "  [skip] $name: libdcp_model_loader.so not found at $generic_so" >&2
-                continue
-            fi
+            # ZIP 算法包：dcp_model_manager 直接 dlopen 算法 .so（--model_dir，无需 lib_path）
+            ptype="zip"
+            lib_path=""
         elif [[ -f "$d/plugin.yaml" ]]; then
             ptype="yaml"
             # 源构建插件：library 字段指向自己的 .so（导出 DCPCreatePlugin）
@@ -79,7 +87,8 @@ find_plugins() {
             continue
         fi
 
-        if [[ ! -f "$lib_path" ]]; then
+        # zip 类型无 lib_path，跳过存在性校验；yaml 类型校验 .so 存在
+        if [[ "$ptype" == "yaml" && ! -f "$lib_path" ]]; then
             echo "  [warn] $name: library not found at $lib_path, skipping" >&2
             continue
         fi
@@ -89,15 +98,45 @@ find_plugins() {
 }
 
 # ------------------------------------------------------------------
+# 启动单个插件进程（后台），返回 0=已启动 1=跳过
+# 参数: <name> <base_dir> <lib_path> <ptype> <port> <log_file>
+# ------------------------------------------------------------------
+launch_plugin() {
+    local name="$1" base_dir="$2" lib_path="$3" ptype="$4" port="$5" log_file="$6"
+
+    if [[ "${ptype}" == "zip" ]]; then
+        if [[ ! -f "${MODEL_MANAGER_BIN}" ]]; then
+            echo "  [skip] $name: dcp_model_manager not found at ${MODEL_MANAGER_BIN}" >&2
+            return 1
+        fi
+        # shellcheck disable=SC2086  # CATALOG_FLAG 需按词分割
+        nohup env LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:${base_dir}/lib" \
+            "${MODEL_MANAGER_BIN}" \
+            --model_dir "${base_dir}" \
+            --rpc "0.0.0.0:${port}" \
+            --register_to "${WORKER_ENDPOINT}" \
+            ${CATALOG_FLAG} \
+            > "${log_file}" 2>&1 &
+    else
+        if [[ ! -f "${PLUGIN_HOST_BIN}" ]]; then
+            echo "  [skip] $name: dcp_plugin_host not found at ${PLUGIN_HOST_BIN}" >&2
+            return 1
+        fi
+        nohup env LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:${base_dir}/lib" \
+            "${PLUGIN_HOST_BIN}" \
+            "0.0.0.0:${port}" \
+            -1 \
+            "${base_dir}" \
+            "${lib_path}" \
+            > "${log_file}" 2>&1 &
+    fi
+    return 0
+}
+
+# ------------------------------------------------------------------
 # 启动所有插件
 # ------------------------------------------------------------------
 do_start() {
-    if [[ ! -f "${PLUGIN_HOST_BIN}" ]]; then
-        echo "ERROR: dcp_plugin_host not found at ${PLUGIN_HOST_BIN}"
-        echo "  Run ./scripts/build.sh ${MODE} first"
-        exit 1
-    fi
-
     # 环境准备
     "${SCRIPT_DIR}/setup-host-env.sh" "${MODE}" > /dev/null
 
@@ -151,22 +190,15 @@ do_start() {
 
         echo "  [$((started + 1))] Starting ${name} on port ${port} (type=${ptype})..."
 
-        # 后台启动 PluginHost，每个插件进程的 lib 路径独立隔开
-        nohup env LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:${base_dir}/lib" \
-            "${PLUGIN_HOST_BIN}" \
-            "0.0.0.0:${port}" \
-            -1 \
-            "${base_dir}" \
-            "${lib_path}" \
-            > "${log_file}" 2>&1 &
-
-        local pid=$!
-        echo "${pid}" > "${pid_file}"
-        # 记录端口信息
-        echo "port=${port}" >> "${pid_file}"
-
-        echo "       pid=${pid} log=${log_file}"
-        started=$((started + 1))
+        if launch_plugin "${name}" "${base_dir}" "${lib_path}" "${ptype}" "${port}" "${log_file}"; then
+            local pid=$!
+            echo "${pid}" > "${pid_file}"
+            echo "port=${port}" >> "${pid_file}"
+            echo "       pid=${pid} log=${log_file}"
+            started=$((started + 1))
+        else
+            skipped=$((skipped + 1))
+        fi
         port=$((port + 1))
 
         # 短暂间隔，避免并发启动冲击
@@ -249,12 +281,13 @@ do_status() {
     echo ""
     echo "  Running: ${running}  Dead: ${dead}"
 
-    # 也列出不在管理中的 dcp_plugin_host 进程
-    local orphans=$(pgrep -f "dcp_plugin_host" 2>/dev/null || true)
+    # 也列出不在管理中的插件进程（dcp_plugin_host / dcp_model_manager）
+    local orphans
+    orphans=$(pgrep -f "dcp_plugin_host|dcp_model_manager" 2>/dev/null || true)
     if [[ -n "$orphans" ]]; then
         echo ""
-        echo "  All dcp_plugin_host processes:"
-        ps -p $orphans -o pid,args --no-headers 2>/dev/null | while read line; do
+        echo "  All plugin processes (dcp_plugin_host / dcp_model_manager):"
+        ps -p $orphans -o pid,args --no-headers 2>/dev/null | while read -r line; do
             echo "    $line"
         done
     fi
@@ -283,11 +316,12 @@ case "${ACTION}" in
         echo "Press Ctrl+C to stop"
 
         # 加载插件列表
-        declare -A _PLUGIN_BASE _PLUGIN_LIB _PLUGIN_PORT
+        declare -A _PLUGIN_BASE _PLUGIN_LIB _PLUGIN_PORT _PLUGIN_TYPE
         while IFS='|' read -r _name _base_dir _lib_path _ptype; do
             [[ -z "$_name" ]] && continue
             _PLUGIN_BASE["$_name"]="$_base_dir"
             _PLUGIN_LIB["$_name"]="$_lib_path"
+            _PLUGIN_TYPE["$_name"]="$_ptype"
         done < <(find_plugins 2>/dev/null)
 
         if [[ ${#_PLUGIN_BASE[@]} -eq 0 ]]; then
@@ -309,10 +343,10 @@ case "${ACTION}" in
                     _w_old_port=$(grep -oP 'port=\K\d+' "$_w_pid_file" 2>/dev/null || echo "8721")
                     _w_base_dir="${_PLUGIN_BASE[$_name]}"
                     _w_lib_path="${_PLUGIN_LIB[$_name]}"
+                    _w_ptype="${_PLUGIN_TYPE[$_name]}"
                     echo "  [watchdog] ${_name} (pid=${_w_pid}) died, restarting on port ${_w_old_port}"
-                    nohup env LD_LIBRARY_PATH="${_w_base_dir}/lib:${LD_LIBRARY_PATH:-}" \
-                        "${PLUGIN_HOST_BIN}" "0.0.0.0:${_w_old_port}" -1 "${_w_base_dir}" "${_w_lib_path}" \
-                        > "${LOG_DIR}/${_name}.log" 2>&1 &
+                    launch_plugin "${_name}" "${_w_base_dir}" "${_w_lib_path}" "${_w_ptype}" \
+                        "${_w_old_port}" "${LOG_DIR}/${_name}.log"
                     echo "${!}" > "$_w_pid_file"; echo "port=${_w_old_port}" >> "$_w_pid_file"
                 fi
             done

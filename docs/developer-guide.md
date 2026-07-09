@@ -5,7 +5,7 @@
 | 模型 | 加载方式 | 适用场景 |
 |------|----------|----------|
 | **Model A（独立进程）** | 插件编译为可执行文件，继承 `PluginServiceBase`，`RunPluginMain<>()` 启动 | 生产环境，进程隔离 |
-| **Model B（.so 动态库）** | 插件编译为 `.so`，实现 `IPlugin` 接口，`GenericDylibPlugin` + `dcp_configure_plugin()` 零代码适配 | 单机/低延迟 |
+| **Model B（.so 动态库）** | 预编译算法 `.so`，`dcp_model_manager --model_dir` 直接 dlopen 加载（不经 IPlugin 桥接） | 单机/低延迟 |
 
 ## 2. 关键目录
 
@@ -136,16 +136,14 @@ configure_file(
 
 ## 4. 新增插件（Model B：.so 动态库）
 
-如果已有预编译算法 .so 库，可通过 `GenericDylibPlugin` + `dcp_configure_plugin()` 实现**零 C++ 代码**适配：
+如果已有预编译算法 .so 库，可直接通过 `dcp_model_manager` 在运行时加载，**无需 CMake 构建集成**。
 
 ### 4.1 插件目录
 
 ```
-plugins/<name>/
+<model_dir>/
 ├── model_info.json     # 算法自描述文件
-├── include/<algo>.h    # 算法头文件
-├── lib/<algo>.so       # 预编译算法库
-└── src/<algo>_algo.cpp # Mock 模式算法源码
+└── lib/<algo>.so       # 预编译算法库
 ```
 
 ### 4.2 model_info.json
@@ -163,23 +161,19 @@ plugins/<name>/
 }
 ```
 
-`calc_function_name` 指定算法入口函数名（`GenericDylibPlugin` 通过 `dlsym` 获取），
+`calc_function_name` 指定算法入口函数名（`ModelLoader` 通过 `dlsym` 获取），
 `calc_func_signature` 指定其调用约定（见 [§5.1 调用约定](#51-调用约定)），
 `env_script` 为嵌入式运行时（如内嵌 Python）声明环境导出脚本（可选）。
 
-### 4.3 CMake 集成
+### 4.3 运行方式
 
-```cmake
-include(${PROJECT_SOURCE_DIR}/cmake/dcp_plugin_helpers.cmake)
-
-# REAL 模式：使用预编译 .so
-dcp_configure_plugin(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/plugins/<name>")
-
-# MOCK 模式：从源码编译
-dcp_configure_plugin(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/plugins/<name>" MOCK)
+```bash
+# 直接使用 dcp_model_manager 加载算法包
+dcp_model_manager --model_dir <model_dir> --rpc :0 --register_to <worker_endpoint>
 ```
 
-`dcp_configure_plugin()` 自动解析 `model_info.json`、生成 `plugin.yaml`、创建构建目标。
+ZIP 算法包不经 CMake 构建，运行时由 `dcp_model_manager --model_dir` 直接加载。
+`model_info.json` 解析、`dlopen`、`dlsym`、ELF 预检、环境注入均在 `ModelLoader` 类中完成（`src/plugins/ModelManager/Loader/ModelLoader.cpp`）。
 
 ## 5. 插件 manifest 字段
 
@@ -200,7 +194,7 @@ dcp_configure_plugin(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/plugins/<name>" MOCK)
 
 ### 5.1 调用约定
 
-`GenericDylibPlugin` 通过 `dlsym` 拿到算法入口函数指针后，按 `calc_func_signature`
+`ModelLoader` 通过 `dlsym` 拿到算法入口函数指针后，按 `calc_func_signature`
 选择 ABI 调用。两种约定对应不同的算法函数签名：
 
 - **`string_ref`**（默认）：`int Func(const std::string& input, std::string& output);`
@@ -223,8 +217,8 @@ calc_func_signature: cstr
 ```
 
 **路径 B — 外部 ZIP 插件（`model_info.json`，无 `plugin.yaml`）**，由
-`BuildManifestFromModelJson` **宽松**解析：`"cstr"` → cstr，其它值/缺失均静默当作
-`string_ref`（不报错）。ZIP 解包后 `ExtractAndPreparePlugin` 重生成 `plugin.yaml`
+`ModelLoader` **宽松**解析：`"cstr"` → cstr，其它值/缺失均静默当作
+`string_ref`（不报错）。ZIP 解包后 `dcp_model_manager` 重生成 `plugin.yaml`
 时会把该字段透传写回，不丢失。
 
 ```json
@@ -240,7 +234,7 @@ calc_func_signature: cstr
 plugin.yaml / model_info.json
   └─ calc_func_signature: cstr
        └─ PluginManifest.calcFuncSignature = kCstr
-            └─ GenericDylibPlugin::Initialize: m_activeSignature = kCstr → m_calcFuncCstr = dlsym(...)
+            └─ ModelLoader::Initialize: m_activeSignature = kCstr → m_calcFuncCstr = dlsym(...)
                  └─ CallCalcFunc 走 cstr 分支: char* raw; rc = func(input.c_str(), &raw); ... free(raw)
 ```
 
@@ -253,12 +247,12 @@ plugin.yaml / model_info.json
 
 #### 验证
 
-部署后发一次计算请求，看插件日志（含 `GenericDylibPlugin` 诊断输出）：
+部署后发一次计算请求，看插件日志（含 `ModelLoader` 诊断输出）：
 
 ```
-[BuildManifestFromModelJson] calc_func_signature: raw='cstr' -> active=cstr (...)
-[GenericDylibPlugin] calling convention: active=cstr ...
-[GenericDylibPlugin] cstr return: rc=0 rawOutput=0x... outLen=12345 out_head={...}
+[ModelLoader] model_info calc_func_signature: raw='cstr' -> active=cstr (...)
+[ModelLoader] calling convention: active=cstr ...
+[ModelLoader] cstr return: rc=0 rawOutput=0x... outLen=12345 out_head={...}
 ```
 
 若日志显示 `raw='string_ref' -> active=string_ref`，说明声明没写进生效的 manifest 文件

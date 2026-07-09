@@ -84,7 +84,7 @@ runtime/
 │       ├── model_info.json
 │       └── lib/*.so
 ├── plugin_zips/                # ZIP 插件包（启动时自动解压到 plugins/）
-├── libexec/dcp_model_loader   # PluginHost 二进制（外部进程模式需要）
+├── libexec/dcp_model_manager   # ZIP 算法包宿主
 ├── lib/                        # 共享库依赖
 ├── logs/                       # 运行日志
 └── dcp_debug/                  # 调试 payload 转储

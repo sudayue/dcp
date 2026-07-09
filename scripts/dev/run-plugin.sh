@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 # =============================================================================
-# DCP PluginHost 宿主机启动脚本
+# DCP 插件宿主启动脚本
 # =============================================================================
 # 启动独立插件进程，通过 RegisterModel RPC 自注册到 Standalone/Worker。
+#
+# - 源码构建插件（有 plugin.yaml，导出 IPlugin）：由 dcp_plugin_host 加载
+# - ZIP 算法包（仅有 model_info.json + 预编译算法 .so）：由 dcp_model_manager 加载
 #
 # 用法：
 #   ./scripts/dev/run-plugin.sh <plugin_dir_name> <port> [build_mode]
 #
 # 示例：
-#   ./scripts/dev/run-plugin.sh demo_model 8721            # debug 模式
-#   ./scripts/dev/run-plugin.sh demo_model 8721 release     # release 模式
-#   ./scripts/dev/run-plugin.sh bellhop 8722                # 从源码 plugins/bellhop 启动
+#   ./scripts/dev/run-plugin.sh demo_model 8721            # 源码插件（debug）
+#   ./scripts/dev/run-plugin.sh bellhop 8722               # 从源码 plugins/bellhop 启动
+#   ./scripts/dev/run-plugin.sh my_zip_model 8723          # ZIP 算法包（model_info.json）
 #
-# 启动后 PluginHost 会：
-#   1. 读取 dcp.yaml 中的 standalone.port 找到 Worker 地址
-#   2. 自动发送 RegisterModel RPC 注册自己
-#   3. 失败时后台持续重试（指数退避）
+# 启动后插件进程会自动发送 RegisterModel RPC 注册自己，失败时后台持续重试（指数退避）。
 # =============================================================================
 
 set -euo pipefail
@@ -30,9 +30,9 @@ if [[ $# -lt 2 ]]; then
     echo "用法: $0 <plugin_dir_name> <port> [build_mode]"
     echo ""
     echo "示例:"
-    echo "  $0 demo_model 8721              # debug 模式"
-    echo "  $0 demo_model 8721 release      # release 模式"
-    echo "  $0 bellhop 8722                 # 从源码插件目录启动"
+    echo "  $0 demo_model 8721              # 源码插件（debug）"
+    echo "  $0 bellhop 8722                 # 源码插件"
+    echo "  $0 my_zip_model 8723            # ZIP 算法包（model_info.json）"
     echo ""
     echo "可用的构建产物插件（build/debug/plugins/）："
     if [[ -d "${ROOT_DIR}/build/debug/plugins" ]]; then
@@ -44,7 +44,6 @@ if [[ $# -lt 2 ]]; then
         for d in "${ROOT_DIR}/plugins/"*/; do
             [[ -d "${d}" ]] || continue
             bn=$(basename "${d}")
-            # 跳过非插件目录
             [[ "${bn}" == "README.md" ]] && continue
             [[ -f "${d}/plugin.yaml" || -f "${d}/model_info.json" ]] && echo "  ${bn}" || true
         done
@@ -58,12 +57,7 @@ MODE="${3:-debug}"
 
 BUILD_DIR="${ROOT_DIR}/build/${MODE}"
 PLUGIN_HOST_BIN="${BUILD_DIR}/plugin_host/dcp_plugin_host"
-
-if [[ ! -f "${PLUGIN_HOST_BIN}" ]]; then
-    echo "[run-plugin] ERROR: dcp_plugin_host not found at ${PLUGIN_HOST_BIN}"
-    echo "  Run ./scripts/build.sh ${MODE} first"
-    exit 1
-fi
+MODEL_MANAGER_BIN="${BUILD_DIR}/bin/dcp_model_manager"
 
 # ------------------------------------------------------------------
 # 1. 查找插件目录
@@ -85,56 +79,9 @@ else
     exit 1
 fi
 
-echo "=== DCP PluginHost Launcher ==="
-echo "  plugin:  ${PLUGIN_NAME}"
-echo "  port:    ${PLUGIN_PORT}"
-echo "  dir:     ${PLUGIN_BASE_DIR}"
-echo "  mode:    ${MODE}"
-echo ""
-
 # ------------------------------------------------------------------
-# 2. 确定 library 路径
+# 2. Conan 运行时依赖（brpc/protobuf/ssl 等）
 # ------------------------------------------------------------------
-LIB_PATH=""
-
-if [[ -f "${PLUGIN_BASE_DIR}/model_info.json" ]]; then
-    # ZIP 插件：PluginHost 使用 generic wrapper，算法 .so 由 plugin.yaml 的 library 字段指定
-    GENERIC_SO="${BUILD_DIR}/plugins/model_loader/lib/libdcp_model_loader.so"
-    if [[ ! -f "${GENERIC_SO}" ]]; then
-        echo "[run-plugin] ERROR: libdcp_model_loader.so not found at ${GENERIC_SO}"
-        exit 1
-    fi
-    LIB_PATH="${GENERIC_SO}"
-    echo "  library: ${LIB_PATH} (generic wrapper for ZIP plugin)"
-
-elif [[ -f "${PLUGIN_BASE_DIR}/plugin.yaml" ]]; then
-    # 源构建插件：library 字段指向自己的 .so（导出 DCPCreatePlugin）
-    LIB_PATH=$(grep '^library:' "${PLUGIN_BASE_DIR}/plugin.yaml" | sed 's/^library:[[:space:]]*//' | tr -d '"')
-    if [[ -z "${LIB_PATH}" ]]; then
-        echo "[run-plugin] ERROR: library field not found in plugin.yaml"
-        exit 1
-    fi
-    # 相对路径 → 基于插件目录的绝对路径
-    if [[ "${LIB_PATH}" == ./* || "${LIB_PATH}" == ../* ]]; then
-        LIB_PATH="${PLUGIN_BASE_DIR}/${LIB_PATH}"
-    elif [[ "${LIB_PATH}" != /* ]]; then
-        LIB_PATH="${PLUGIN_BASE_DIR}/${LIB_PATH}"
-    fi
-    echo "  library: ${LIB_PATH} (from plugin.yaml)"
-else
-    echo "[run-plugin] ERROR: Neither plugin.yaml nor model_info.json found in ${PLUGIN_BASE_DIR}"
-    exit 1
-fi
-
-if [[ ! -f "${LIB_PATH}" ]]; then
-    echo "[run-plugin] ERROR: plugin library not found at ${LIB_PATH}"
-    exit 1
-fi
-
-# ------------------------------------------------------------------
-# 3. 设置 LD_LIBRARY_PATH
-# ------------------------------------------------------------------
-# Conan 模式：source conanrun.sh 指向 Conan cache
 if [[ ! -f "${BUILD_DIR}/conanrun.sh" ]]; then
     echo "错误: 未找到 ${BUILD_DIR}/conanrun.sh，请先运行 scripts/build.sh ${MODE}" >&2
     exit 1
@@ -146,41 +93,95 @@ source "${BUILD_DIR}/conanrun.sh"
 export LD_LIBRARY_PATH="${BUILD_DIR}/lib:${LD_LIBRARY_PATH:-}:${PLUGIN_BASE_DIR}/lib"
 
 # ------------------------------------------------------------------
-# 4. 切换到 runtime/ 子树（PluginHost 经 kDcpConfigPaths 找 ./config/dcp.yaml，
-#    cd runtime/ 后经 runtime/config→../config 符号链接解析回仓库根 config/）
+# 3. 切换到 runtime/ 子树（dcp_plugin_host 经 kDcpConfigPaths 找 ./config/dcp.yaml，
+#    cd runtime/ 后经 runtime/config -> ../config 符号链接解析回仓库根 config/）
 # ------------------------------------------------------------------
 cd "${ROOT_DIR}/runtime"
 
 # ------------------------------------------------------------------
-# 5. 确保 dcp.yaml 可被 PluginHost 找到（自注册需要）
+# 4. 启动
 # ------------------------------------------------------------------
-CONFIG_PATH=""
-for candidate in "./config/dcp.yaml" "/opt/dcp/conf/dcp.yaml"; do
-    if [[ -f "${candidate}" ]]; then
-        CONFIG_PATH="${candidate}"
-        break
-    fi
-done
-
-if [[ -z "${CONFIG_PATH}" ]]; then
-    echo "[run-plugin] WARNING: dcp.yaml not found, self-registration will be skipped"
-    echo "  PluginHost will start but will not register with Worker."
-fi
-
-# ------------------------------------------------------------------
-# 6. 启动 PluginHost（日志写入 logs/plugins/<name>.log）
-# ------------------------------------------------------------------
-echo ""
-echo "  cmd: ${PLUGIN_HOST_BIN} 0.0.0.0:${PLUGIN_PORT} -1 ${PLUGIN_BASE_DIR} ${LIB_PATH}"
-echo "  log: ${ROOT_DIR}/runtime/logs/plugins/${PLUGIN_NAME}.log"
-echo ""
+echo "=== DCP Plugin Launcher ==="
+echo "  plugin:  ${PLUGIN_NAME}"
+echo "  port:    ${PLUGIN_PORT}"
+echo "  dir:     ${PLUGIN_BASE_DIR}"
+echo "  mode:    ${MODE}"
 
 LOG_FILE="${ROOT_DIR}/runtime/logs/plugins/${PLUGIN_NAME}.log"
 mkdir -p "$(dirname "${LOG_FILE}")"
 
-exec "${PLUGIN_HOST_BIN}" \
-    "0.0.0.0:${PLUGIN_PORT}" \
-    -1 \
-    "${PLUGIN_BASE_DIR}" \
-    "${LIB_PATH}" \
-    > "${LOG_FILE}" 2>&1
+if [[ -f "${PLUGIN_BASE_DIR}/model_info.json" ]]; then
+    # ZIP 算法包：dcp_model_manager 直接 dlopen 算法 .so（不经 IPlugin 桥接）
+    if [[ ! -f "${MODEL_MANAGER_BIN}" ]]; then
+        echo "[run-plugin] ERROR: dcp_model_manager not found at ${MODEL_MANAGER_BIN}"
+        echo "  Run ./scripts/build.sh ${MODE} first"
+        exit 1
+    fi
+
+    # dcp_model_manager 不读 dcp.yaml，--register_to 显式指定 Worker 端点。
+    # standalone 模式下 Worker 与 Master 同进程，端点 = 127.0.0.1:<standalone.port>。
+    WORKER_PORT=$(awk '/^standalone:/{f=1} f&&/^[[:space:]]*port:/{print $2; exit}' "${ROOT_DIR}/config/dcp.yaml")
+    WORKER_PORT="${WORKER_PORT:-8710}"
+    WORKER_ENDPOINT="127.0.0.1:${WORKER_PORT}"
+
+    # 可选 catalog（dcp.yaml plugin.catalog_path 指向的文件，与 dcp.yaml 同目录）
+    CATALOG_FLAG=""
+    CATALOG_NAME=$(awk '/^plugin:/{f=1} f&&/catalog_path:/{gsub(/[" ]/,"",$2); print $2; exit}' "${ROOT_DIR}/config/dcp.yaml")
+    if [[ -n "${CATALOG_NAME}" && -f "${ROOT_DIR}/config/${CATALOG_NAME}" ]]; then
+        CATALOG_FLAG="--catalog ${ROOT_DIR}/config/${CATALOG_NAME}"
+    fi
+
+    echo "  host:    dcp_model_manager"
+    echo "  worker:  ${WORKER_ENDPOINT}"
+    echo "  cmd: ${MODEL_MANAGER_BIN} --model_dir ${PLUGIN_BASE_DIR} --rpc 0.0.0.0:${PLUGIN_PORT} --register_to ${WORKER_ENDPOINT} ${CATALOG_FLAG}"
+    echo "  log: ${LOG_FILE}"
+    echo ""
+
+    # shellcheck disable=SC2086  # CATALOG_FLAG 需按词分割
+    exec "${MODEL_MANAGER_BIN}" \
+        --model_dir "${PLUGIN_BASE_DIR}" \
+        --rpc "0.0.0.0:${PLUGIN_PORT}" \
+        --register_to "${WORKER_ENDPOINT}" \
+        ${CATALOG_FLAG} \
+        > "${LOG_FILE}" 2>&1
+
+elif [[ -f "${PLUGIN_BASE_DIR}/plugin.yaml" ]]; then
+    # 源码构建插件：dcp_plugin_host dlopen IPlugin .so（library 字段指向插件自带 .so）
+    if [[ ! -f "${PLUGIN_HOST_BIN}" ]]; then
+        echo "[run-plugin] ERROR: dcp_plugin_host not found at ${PLUGIN_HOST_BIN}"
+        echo "  Run ./scripts/build.sh ${MODE} first"
+        exit 1
+    fi
+
+    LIB_PATH=$(grep '^library:' "${PLUGIN_BASE_DIR}/plugin.yaml" | sed 's/^library:[[:space:]]*//' | tr -d '"')
+    if [[ -z "${LIB_PATH}" ]]; then
+        echo "[run-plugin] ERROR: library field not found in plugin.yaml"
+        exit 1
+    fi
+    # 相对路径 -> 基于插件目录的绝对路径
+    if [[ "${LIB_PATH}" == ./* || "${LIB_PATH}" == ../* ]]; then
+        LIB_PATH="${PLUGIN_BASE_DIR}/${LIB_PATH}"
+    elif [[ "${LIB_PATH}" != /* ]]; then
+        LIB_PATH="${PLUGIN_BASE_DIR}/${LIB_PATH}"
+    fi
+    if [[ ! -f "${LIB_PATH}" ]]; then
+        echo "[run-plugin] ERROR: plugin library not found at ${LIB_PATH}"
+        exit 1
+    fi
+
+    echo "  host:    dcp_plugin_host"
+    echo "  library: ${LIB_PATH}"
+    echo "  cmd: ${PLUGIN_HOST_BIN} 0.0.0.0:${PLUGIN_PORT} -1 ${PLUGIN_BASE_DIR} ${LIB_PATH}"
+    echo "  log: ${LOG_FILE}"
+    echo ""
+
+    exec "${PLUGIN_HOST_BIN}" \
+        "0.0.0.0:${PLUGIN_PORT}" \
+        -1 \
+        "${PLUGIN_BASE_DIR}" \
+        "${LIB_PATH}" \
+        > "${LOG_FILE}" 2>&1
+else
+    echo "[run-plugin] ERROR: Neither plugin.yaml nor model_info.json found in ${PLUGIN_BASE_DIR}"
+    exit 1
+fi
