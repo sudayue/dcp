@@ -18,13 +18,12 @@
 namespace dcp {
 
 RpcJobExecutor::RpcJobExecutor(ChannelProvider channelProvider, int maxRetries)
-    : m_channelProvider(std::move(channelProvider)),
-      m_maxRetries(maxRetries) {}
+    : m_channelProvider(std::move(channelProvider)), m_maxRetries(maxRetries) {}
 
 bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* pluginReq,
                               dcp::plugin::v1::PluginExecuteResponse* pluginResp) {
     if (!pluginReq || !pluginResp) {
-        ERRLOG("RpcJobExecutor::Execute: null request or response pointer");
+        ERRLOG("null request or response pointer");
         return false;
     }
 
@@ -48,9 +47,8 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
     rpcReq.set_payload_json(pluginReq->payload_json());
     rpcReq.set_plugin_id(pluginReq->plugin_id());
 
-    INFOLOG("RpcJobExecutor dispatching: job=%s plugin_id=%s algorithm=%s",
-            pluginReq->request_id().c_str(), pluginReq->plugin_id().c_str(),
-            pluginReq->algorithm().c_str());
+    INFOLOG("dispatching: job=%s plugin_id=%s algorithm=%s", pluginReq->request_id().c_str(),
+        pluginReq->plugin_id().c_str(), pluginReq->algorithm().c_str());
 
     dcp::v1::WorkerService_Stub stub(channel);
 
@@ -64,17 +62,17 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
         // RPC 传输失败，尝试重试
         if (cntl.Failed()) {
             if (attempt < m_maxRetries) {
-                WARNLOG("RpcJobExecutor RPC failed (attempt %d/%d): job=%s, plugin_id=%s, error=%s, retrying...",
-                        attempt + 1, m_maxRetries + 1,
-                        pluginReq->request_id().c_str(), pluginReq->plugin_id().c_str(), cntl.ErrorText().c_str());
+                WARNLOG("RPC failed (attempt %d/%d): job=%s, plugin_id=%s, error=%s, retrying...",
+                        attempt + 1, m_maxRetries + 1, pluginReq->request_id().c_str(),
+                        pluginReq->plugin_id().c_str(), cntl.ErrorText().c_str());
                 bthread_usleep(1000 * 1000);  // 1s backoff
                 continue;
             }
             // 重试耗尽
             pluginResp->set_code(kPluginErrorTransportError);
             pluginResp->set_message(cntl.ErrorText());
-            WARNLOG("RpcJobExecutor RPC failed after %d attempts: job=%s, plugin_id=%s, error=%s",
-                    m_maxRetries + 1, pluginReq->request_id().c_str(), pluginReq->plugin_id().c_str(), cntl.ErrorText().c_str());
+            WARNLOG("RPC failed after %d attempts: job=%s, plugin_id=%s, error=%s", m_maxRetries + 1,
+                pluginReq->request_id().c_str(), pluginReq->plugin_id().c_str(), cntl.ErrorText().c_str());
             return false;
         }
 
@@ -82,7 +80,7 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
         bool hasResult = rpcResp.has_result();
         if (rpcResp.code() != 0 || !hasResult) {
             // 业务失败或无结果
-            WARNLOG("RpcJobExecutor: worker returned business error: job=%s, plugin_id=%s, code=%d, msg=%s",
+            WARNLOG("worker returned business error: job=%s, plugin_id=%s, code=%d, msg=%s",
                     pluginReq->request_id().c_str(), pluginReq->plugin_id().c_str(),
                     rpcResp.code(), rpcResp.message().c_str());
             pluginResp->set_code(rpcResp.code());

@@ -76,8 +76,7 @@ bool WorkerApp::Start()
         return false;
     }
 
-    if (m_rpcServer->AddService(m_workerComponent.GetRegService(),
-                                brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    if (m_rpcServer->AddService(m_workerComponent.GetRegService(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("Failed to add ModelRegistryService to RPC server");
         return false;
     }
@@ -99,8 +98,7 @@ bool WorkerApp::Start()
     dcp::v1::RegisterWorkerResponse regResp;
     m_schedulerClient.RegisterWorker(makeRegisterRequest(m_workerEndpoint), &regResp);
     if (regResp.code() != 0) {
-        ERRLOG("Failed to register worker: endpoint=%s, msg=%s",
-               m_workerEndpoint.c_str(), regResp.message().c_str());
+        ERRLOG("Failed to register worker: endpoint=%s, msg=%s", m_workerEndpoint.c_str(), regResp.message().c_str());
         return false;
     }
 
@@ -116,16 +114,14 @@ bool WorkerApp::Start()
                const std::vector<std::string>& algorithms) {
             m_workerComponent.SavePlugin(pluginId, port, version, catalogId, modelInfo, algorithms);
         });
-    m_workerComponent.GetRegService()->SetRemoveCallback(
-        [this](const std::string& pluginId) {
-            m_workerComponent.DeletePlugin(pluginId);
-        });
+    m_workerComponent.GetRegService()->SetRemoveCallback([this](const std::string& pluginId) {
+        m_workerComponent.DeletePlugin(pluginId);
+    });
 
     // 装配算法变更回调：插件 RegisterModel/UnregisterModel 成功、执行期驱逐、
     // 健康探测驱逐均经此回调触发。回调仅置标志 + notify（极轻，不阻塞 RPC handler），
     // 实际上报由常驻 bthread 异步完成。
-    m_workerComponent.GetRegService()->SetAlgorithmsChangedCallback(
-        [this]() { this->NotifyAlgorithmsChanged(); });
+    m_workerComponent.GetRegService()->SetAlgorithmsChangedCallback([this]() { this->NotifyAlgorithmsChanged(); });
 
     // 启动常驻上报 bthread（事件驱动 + 去抖 + 指数退避，生命周期受控）
     StartReportBthread();
@@ -150,7 +146,7 @@ void WorkerApp::RunUntilAskedToQuit()
 
 void WorkerApp::Stop()
 {
-    INFOLOG("Stopping WorkerApp...");
+    INFOLOG("Stopping...");
 
     // 步骤 1：停止接收新请求，等待进行中请求完成（先停收口，再注销，避免竞态）
     if (m_rpcServer) {
@@ -184,7 +180,7 @@ void WorkerApp::Stop()
     m_workerComponent.StopAll();
 
     m_started = false;
-    INFOLOG("WorkerApp stopped successfully");
+    INFOLOG("Stopped successfully");
 }
 
 void* WorkerApp::ReportAlgorithmsRoutine(void* arg)
@@ -234,8 +230,7 @@ void* WorkerApp::ReportAlgorithmsRoutine(void* arg)
 
         // 失败：指数退避后重试（覆盖 Master 后启动 / 重启 / 持续不可达）
         WARNLOG("Report algorithms to master failed: endpoint=%s, msg=%s, retry in %lldms",
-                self->m_workerEndpoint.c_str(), resp.message().c_str(),
-                static_cast<long long>(backoffUs / 1000));
+            self->m_workerEndpoint.c_str(), resp.message().c_str(), static_cast<long long>(backoffUs / 1000));
         bthread_usleep(backoffUs);
         if (self->m_reportStopping) {
             break;
@@ -255,8 +250,7 @@ void WorkerApp::StartReportBthread()
     if (m_reportStarted) {
         return;
     }
-    if (bthread_start_background(&m_reportBthread, nullptr,
-                                 &WorkerApp::ReportAlgorithmsRoutine, this) != 0) {
+    if (bthread_start_background(&m_reportBthread, nullptr, &WorkerApp::ReportAlgorithmsRoutine, this) != 0) {
         ERRLOG("Failed to start report-algorithms bthread: endpoint=%s", m_workerEndpoint.c_str());
         return;
     }
@@ -282,7 +276,8 @@ void WorkerApp::NotifyAlgorithmsChanged()
 {
     std::lock_guard<bthread::Mutex> lock(m_reportMutex);
     if (m_reportStopping) {
-        return;  // 已停止，不再触发上报
+        // 已停止，不再触发上报
+        return;
     }
     m_reportPending = true;
     m_reportCv.notify_one();

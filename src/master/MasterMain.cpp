@@ -46,16 +46,15 @@ int main(int argc, char* argv[]) {
     // 步骤 4：启动 Master
     dcp::MasterApp app(opts);
     if (!app.Start()) {
-        ERRLOG("[DCP] master failed to start (check log above for details: "
-               "MasterServiceImpl init, AddService, or port in use)");
+        ERRLOG("master failed to start, check log above for details!");
         return 1;
     }
-    INFOLOG("[DCP] master started. listen=0.0.0.0:%d", opts.port);
+    INFOLOG("master started. listen=0.0.0.0:%d", opts.port);
 
     // brpc 的 RunUntilAskedToQuit 默认仅处理 SIGINT；为 SIGTERM 接入同一优雅退出路径
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
     app.RunUntilAskedToQuit();
-    INFOLOG("[DCP] master stopped.");
+    INFOLOG("master stopped.");
     dcp::log::Shutdown();
     return 0;
 }

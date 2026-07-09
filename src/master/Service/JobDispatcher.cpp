@@ -16,8 +16,7 @@
 
 namespace dcp {
 
-JobDispatcher::JobDispatcher(JobRuntime* jobRuntime)
-    : m_jobRuntime(jobRuntime) {}
+JobDispatcher::JobDispatcher(JobRuntime* jobRuntime) : m_jobRuntime(jobRuntime) {}
 
 JobDispatcher::~JobDispatcher() {
     // 等待所有进行中的 bthread 结束（条件变量替代忙等轮询）
@@ -28,7 +27,7 @@ JobDispatcher::~JobDispatcher() {
         auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
             deadline - std::chrono::steady_clock::now()).count();
         if (remaining <= 0) {
-            WARNLOG("JobDispatcher destructor timed out after %ld ms, %d bthread(s) still running",
+            WARNLOG("destructor timed out after %ld ms, %d bthread(s) still running",
                     static_cast<long>(maxWaitMs), m_runningBthreads.load());
             break;
         }
@@ -53,12 +52,10 @@ void JobDispatcher::DispatchAsync(const std::string& jobId,
 
     bthread_t tid;
     m_runningBthreads.fetch_add(1);
-    if (bthread_start_background(&tid, nullptr, &JobDispatcher::JobRoutine,
-                                  static_cast<void*>(ctx.get())) != 0) {
+    if (bthread_start_background(&tid, nullptr, &JobDispatcher::JobRoutine, static_cast<void*>(ctx.get())) != 0) {
         m_runningBthreads.fetch_sub(1);
         dcp::plugin::v1::AlgorithmResult emptyResult;
-        m_jobRuntime->CompleteJob(jobId, emptyResult,
-                                   "failed to start dispatch bthread", false);
+        m_jobRuntime->CompleteJob(jobId, emptyResult, "failed to start dispatch bthread", false);
         return;
     }
     ctx.release();
@@ -67,7 +64,7 @@ void JobDispatcher::DispatchAsync(const std::string& jobId,
 void* JobDispatcher::JobRoutine(void* arg) {
     std::unique_ptr<DispatchCtx> ctx(static_cast<DispatchCtx*>(arg));
     if (!ctx || !ctx->self) {
-        ERRLOG("JobRoutine: null context or self pointer");
+        ERRLOG("null context or self pointer");
         return nullptr;
     }
 
@@ -84,10 +81,9 @@ void* JobDispatcher::JobRoutine(void* arg) {
     dcp::plugin::v1::PluginExecuteResponse execResponse;
 
     if (!self->m_executor) {
-        ERRLOG("JobRoutine: executor not initialized for job=%s", ctx->jobId.c_str());
+        ERRLOG("executor not initialized for job=%s", ctx->jobId.c_str());
         dcp::plugin::v1::AlgorithmResult emptyResult;
-        self->m_jobRuntime->CompleteJob(ctx->jobId, emptyResult,
-                                         "executor not initialized", false);
+        self->m_jobRuntime->CompleteJob(ctx->jobId, emptyResult, "executor not initialized", false);
         self->m_runningBthreads.fetch_sub(1);
         self->m_allDoneCv.notify_one();
         return nullptr;
@@ -98,8 +94,7 @@ void* JobDispatcher::JobRoutine(void* arg) {
     std::string errorMsg = execResponse.message();
 
     if (ok && isBusinessSuccess) {
-        self->m_jobRuntime->CompleteJob(ctx->jobId,
-                                         execResponse.result(), "ok", true);
+        self->m_jobRuntime->CompleteJob(ctx->jobId, execResponse.result(), "ok", true);
     } else if (!ok) {
         dcp::plugin::v1::AlgorithmResult emptyResult;
         self->m_jobRuntime->CompleteJob(ctx->jobId, emptyResult, errorMsg, false);

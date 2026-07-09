@@ -19,13 +19,12 @@ bool PluginRegistry::Register(const std::string& pluginId, int port,
     if (it != m_routes.end()) {
         if (it->second.port == port) {
             // 同 pluginId + 同 port：幂等重复注册（插件未崩溃，仅重连），直接成功
-            INFOLOG("PluginRegistry: idempotent re-register plugin_id=%s port=%d", pluginId.c_str(), port);
+            INFOLOG("idempotent re-register plugin_id=%s port=%d", pluginId.c_str(), port);
             return true;
         }
         // 同 pluginId + 不同 port：视为插件崩溃后重启换端口。
         // 先清旧 function 索引，再覆盖 port/functions，避免陈旧路由阻塞重注册。
-        WARNLOG("PluginRegistry: plugin_id '%s' re-registered with new port %d -> %d (crash recovery)",
-                pluginId.c_str(), it->second.port, port);
+        WARNLOG("plugin_id '%s' re-registered with new port %d -> %d", pluginId.c_str(), it->second.port, port);
         for (const auto& func : it->second.functions) {
             auto fit = m_funcToPlugin.find(func);
             if (fit != m_funcToPlugin.end() && fit->second == pluginId) {
@@ -45,14 +44,13 @@ bool PluginRegistry::Register(const std::string& pluginId, int port,
     for (const auto& func : functions) {
         // function 冲突：后者覆盖前者（最后一个注册的生效）
         if (m_funcToPlugin.count(func) > 0 && m_funcToPlugin[func] != pluginId) {
-            WARNLOG("PluginRegistry: function '%s' remapped from '%s' to '%s'",
-                    func.c_str(), m_funcToPlugin[func].c_str(), pluginId.c_str());
+            WARNLOG("function '%s' remapped from '%s' to '%s'",
+                func.c_str(), m_funcToPlugin[func].c_str(), pluginId.c_str());
         }
         m_funcToPlugin[func] = pluginId;
     }
 
-    INFOLOG("PluginRegistry: registered plugin_id=%s port=%d functions=%zu",
-            pluginId.c_str(), port, functions.size());
+    INFOLOG("registered plugin_id=%s port=%d functions=%zu", pluginId.c_str(), port, functions.size());
     return true;
 }
 
@@ -62,7 +60,7 @@ bool PluginRegistry::Unregister(const std::string& pluginId)
 
     auto it = m_routes.find(pluginId);
     if (it == m_routes.end()) {
-        WARNLOG("PluginRegistry: plugin_id '%s' not found for unregister", pluginId.c_str());
+        WARNLOG("plugin_id '%s' not found for unregister", pluginId.c_str());
         return false;
     }
 
@@ -75,7 +73,7 @@ bool PluginRegistry::Unregister(const std::string& pluginId)
     }
 
     m_routes.erase(it);
-    INFOLOG("PluginRegistry: unregistered plugin_id=%s", pluginId.c_str());
+    INFOLOG("unregistered plugin_id=%s", pluginId.c_str());
     return true;
 }
 

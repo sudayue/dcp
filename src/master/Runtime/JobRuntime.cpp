@@ -61,7 +61,7 @@ void JobRuntime::CreateJob(const std::string& payloadJson,
     if (m_ttlRunning.compare_exchange_strong(expected, true)) {
         if (bthread_start_background(&m_ttlBthread, nullptr, &JobRuntime::TtlEvictionRoutine, this) != 0) {
             m_ttlRunning.store(false, std::memory_order_release);
-            ERRLOG("JobRuntime: failed to start TTL eviction bthread, TTL eviction disabled");
+            ERRLOG("failed to start TTL eviction bthread, TTL eviction disabled");
         } else {
             m_ttlStarted = true;
         }
@@ -174,13 +174,13 @@ void JobRuntime::CompleteJob(const std::string& jobId,
 
     auto jobIter = m_jobMap.find(jobId);
     if (jobIter == m_jobMap.end()) {
-        WARNLOG("CompleteJob: job not found: %s", jobId.c_str());
+        WARNLOG("job not found: %s", jobId.c_str());
         return;
     }
 
     JobRecord& job = jobIter->second;
     if (job.state != JobState::kRunning) {
-        WARNLOG("CompleteJob: job already completed: %s", jobId.c_str());
+        WARNLOG("job already completed: %s", jobId.c_str());
         return;
     }
 

@@ -87,11 +87,11 @@ bool WorkerComponent::Execute(const dcp::plugin::v1::PluginExecuteRequest* reque
                                dcp::plugin::v1::PluginExecuteResponse* response)
 {
     if (!request) {
-        ERRLOG("WorkerComponent::Execute: null request");
+        ERRLOG("null request");
         return false;
     }
     if (!response) {
-        ERRLOG("WorkerComponent::Execute: null response");
+        ERRLOG("null response");
         return false;
     }
 
@@ -150,8 +150,7 @@ bool WorkerComponent::EvictPlugin(const std::string& pluginId, const char* reaso
         if (port.has_value()) {
             RemoveChannel(*port);
         }
-        WARNLOG("WorkerComponent: plugin evicted — plugin_id=%s reason=%s",
-                pluginId.c_str(), reason);
+        WARNLOG("plugin evicted — plugin_id=%s reason=%s", pluginId.c_str(), reason);
         // 通知 WorkerApp 算法列表变更，上报 Master 从 ListAlgorithms 移除
         if (m_regService) {
             m_regService->NotifyAlgorithmsChanged();
@@ -174,10 +173,9 @@ void WorkerComponent::StartHealthProbe()
     if (!m_healthProbeRunning.compare_exchange_strong(expected, true)) {
         return;  // 已启动
     }
-    if (bthread_start_background(&m_healthProbeBthread, nullptr,
-                                 &WorkerComponent::HealthProbeRoutine, this) != 0) {
+    if (bthread_start_background(&m_healthProbeBthread, nullptr, &WorkerComponent::HealthProbeRoutine, this) != 0) {
         m_healthProbeRunning.store(false);
-        ERRLOG("WorkerComponent: failed to start health probe bthread");
+        ERRLOG("failed to start health probe bthread");
     } else {
         m_healthProbeStarted = true;
     }
@@ -205,7 +203,7 @@ void* WorkerComponent::HealthProbeRoutine(void* arg)
             // 复用 GetOrCreateChannel 拿到该 port 的 stub（若无则建临时 Channel）
             auto entry = self->GetOrCreateChannel(route.port);
             if (!entry || !entry->stub) {
-                self->EvictPlugin(route.pluginId, "health probe: no channel");
+                self->EvictPlugin(route.pluginId, "no channel");
                 continue;
             }
             dcp::plugin::v1::PluginHealthCheckRequest hcReq;
@@ -214,9 +212,7 @@ void* WorkerComponent::HealthProbeRoutine(void* arg)
             cntl.set_timeout_ms(kHealthCheckRpcTimeoutMs);
             entry->stub->HealthCheck(&cntl, &hcReq, &hcResp, nullptr);
             if (cntl.Failed() || hcResp.code() != 0) {
-                self->EvictPlugin(route.pluginId,
-                                  cntl.Failed() ? "health probe: rpc failed"
-                                                : "health probe: unhealthy");
+                self->EvictPlugin(route.pluginId, cntl.Failed() ? "rpc failed" : "unhealthy");
             }
         }
         // 分段 sleep 以便及时响应停止标志
@@ -238,7 +234,7 @@ bool WorkerComponent::ExecuteByPluginId(const std::string& pluginId,
     if (!port.has_value()) {
         response->set_code(kPluginErrorUnknownAlgorithm);
         response->set_message("plugin not registered: " + pluginId);
-        ERRLOG("WorkerComponent::Execute: plugin_id '%s' not found", pluginId.c_str());
+        ERRLOG("plugin_id '%s' not found", pluginId.c_str());
         return false;
     }
 
@@ -256,11 +252,11 @@ bool WorkerComponent::ExecuteByPluginId(const std::string& pluginId,
     execRequest.set_payload_json(request.payload_json());
     execRequest.set_plugin_id(pluginId);
     execRequest.set_request_id(request.request_id());
-    execRequest.set_timeout_ms(request.timeout_ms() > 0 ? request.timeout_ms()
-                                                        : static_cast<int32_t>(kDefaultPluginTimeoutMs));
+    execRequest.set_timeout_ms(
+        request.timeout_ms() > 0 ? request.timeout_ms() : static_cast<int32_t>(kDefaultPluginTimeoutMs));
 
-    INFOLOG("WorkerComponent::Execute: plugin_id=%s function=%s payload_len=%zu",
-            pluginId.c_str(), request.algorithm().c_str(), request.payload_json().size());
+    INFOLOG("plugin_id=%s function=%s payload_len=%zu",
+        pluginId.c_str(), request.algorithm().c_str(), request.payload_json().size());
 
     // ④ 执行 RPC
     brpc::Controller cntl;
@@ -268,8 +264,8 @@ bool WorkerComponent::ExecuteByPluginId(const std::string& pluginId,
     entry->stub->Execute(&cntl, &execRequest, response, nullptr);
 
     if (cntl.Failed()) {
-        WARNLOG("WorkerComponent: RPC failed — plugin=%s function=%s port=%d error=%s",
-                pluginId.c_str(), request.algorithm().c_str(), *port, cntl.ErrorText().c_str());
+        WARNLOG("RPC failed — plugin=%s function=%s port=%d error=%s",
+            pluginId.c_str(), request.algorithm().c_str(), *port, cntl.ErrorText().c_str());
         // 层 2：传输失败大概率是插件进程已死（崩溃且未重注册）。
         // 惰性清除死路由，避免后续调度持续命中死 port；清后触发算法变更上报 Master。
         EvictPlugin(pluginId, "execute transport failure");
@@ -294,7 +290,7 @@ bool WorkerComponent::InitDatabase()
 {
     int rc = sqlite3_open("plugins.db", &m_db);
     if (rc != SQLITE_OK) {
-        ERRLOG("WorkerComponent: failed to open plugins.db: %s", sqlite3_errmsg(m_db));
+        ERRLOG("failed to open plugins.db: %s", sqlite3_errmsg(m_db));
         sqlite3_close(m_db);
         m_db = nullptr;
         return false;
@@ -312,12 +308,12 @@ bool WorkerComponent::InitDatabase()
     char* errMsg = nullptr;
     rc = sqlite3_exec(m_db, sql, nullptr, nullptr, &errMsg);
     if (rc != SQLITE_OK) {
-        ERRLOG("WorkerComponent: failed to create plugins table: %s", errMsg);
+        ERRLOG("failed to create plugins table: %s", errMsg);
         sqlite3_free(errMsg);
         return false;
     }
 
-    INFOLOG("WorkerComponent: SQLite plugins.db initialized");
+    INFOLOG("SQLite plugins.db initialized");
     return true;
 }
 
@@ -342,7 +338,7 @@ void WorkerComponent::SavePlugin(const std::string& pluginId, int port,
 
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
-        ERRLOG("WorkerComponent: SavePlugin prepare failed: %s", sqlite3_errmsg(m_db));
+        ERRLOG("prepare failed: %s", sqlite3_errmsg(m_db));
         return;
     }
     sqlite3_bind_text(stmt, 1, pluginId.c_str(), -1, SQLITE_TRANSIENT);
@@ -353,9 +349,9 @@ void WorkerComponent::SavePlugin(const std::string& pluginId, int port,
     sqlite3_bind_text(stmt, 6, algoJson.c_str(), -1, SQLITE_TRANSIENT);
 
     if (sqlite3_step(stmt) != SQLITE_DONE) {
-        ERRLOG("WorkerComponent: SavePlugin failed: %s", sqlite3_errmsg(m_db));
+        ERRLOG("failed: %s", sqlite3_errmsg(m_db));
     } else {
-        INFOLOG("WorkerComponent: plugin saved to SQLite: plugin_id=%s", pluginId.c_str());
+        INFOLOG("plugin saved to SQLite: plugin_id=%s", pluginId.c_str());
     }
     sqlite3_finalize(stmt);
 }
@@ -367,13 +363,13 @@ void WorkerComponent::DeletePlugin(const std::string& pluginId)
     const char* sql = "DELETE FROM plugins WHERE plugin_id = ?";
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
-        ERRLOG("WorkerComponent: DeletePlugin prepare failed: %s", sqlite3_errmsg(m_db));
+        ERRLOG("prepare failed: %s", sqlite3_errmsg(m_db));
         return;
     }
     sqlite3_bind_text(stmt, 1, pluginId.c_str(), -1, SQLITE_TRANSIENT);
 
     if (sqlite3_step(stmt) != SQLITE_DONE) {
-        ERRLOG("WorkerComponent: DeletePlugin failed: %s", sqlite3_errmsg(m_db));
+        ERRLOG("failed: %s", sqlite3_errmsg(m_db));
     }
     sqlite3_finalize(stmt);
 }
@@ -383,12 +379,11 @@ std::vector<dcp::v1::PluginInfo> WorkerComponent::GetPluginsInfo() const
     std::vector<dcp::v1::PluginInfo> result;
     if (!m_db) return result;
 
-    const char* sql = "SELECT plugin_id, port, plugin_version, catalog_id, model_info_json, algorithms "
-                      "FROM plugins";
+    const char* sql = "SELECT plugin_id, port, plugin_version, catalog_id, model_info_json, algorithms FROM plugins";
 
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
-        ERRLOG("WorkerComponent: GetPluginsInfo prepare failed: %s", sqlite3_errmsg(m_db));
+        ERRLOG("prepare failed: %s", sqlite3_errmsg(m_db));
         return result;
     }
 
@@ -437,14 +432,14 @@ std::shared_ptr<WorkerComponent::ChannelEntry> WorkerComponent::GetOrCreateChann
     options.max_retry = 0;
 
     if (entry->channel.Init(endpoint.c_str(), &options) != 0) {
-        ERRLOG("WorkerComponent: failed to init channel to %s", endpoint.c_str());
+        ERRLOG("failed to init channel to %s", endpoint.c_str());
         return nullptr;
     }
 
     entry->stub = std::make_unique<dcp::plugin::v1::PluginRuntimeService_Stub>(&entry->channel);
     m_channels[port] = entry;
 
-    INFOLOG("WorkerComponent: channel created to 127.0.0.1:%d", port);
+    INFOLOG("channel created to 127.0.0.1:%d", port);
     return entry;
 }
 

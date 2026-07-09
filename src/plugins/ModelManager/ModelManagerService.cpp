@@ -34,9 +34,8 @@ void ModelManagerService::Handshake(google::protobuf::RpcController* controller,
 
     if (request->protocol_version() != 2) {
         response->set_code(kPluginErrorProtocolMismatch);
-        response->set_message("protocol version mismatch: got " +
-                              std::to_string(request->protocol_version()) +
-                              ", expected " + std::to_string(2));
+        response->set_message(
+            "protocol version mismatch: got " + std::to_string(request->protocol_version()) + ", expected 2");
         return;
     }
 
@@ -62,17 +61,11 @@ void ModelManagerService::Execute(google::protobuf::RpcController* controller,
         effectiveAlgorithm = m_algorithms[0];
     }
 
-    INFOLOG("ModelManagerService::Execute: request_id=%s plugin_id=%s algorithm=%s (effective=%s)",
+    INFOLOG("request_id=%s plugin_id=%s algorithm=%s (effective=%s)",
             request->request_id().c_str(), request->plugin_id().c_str(),
             request->algorithm().c_str(), effectiveAlgorithm.c_str());
 
-    bool algoValid = false;
-    for (const auto& algo : m_algorithms) {
-        if (algo == effectiveAlgorithm) {
-            algoValid = true;
-            break;
-        }
-    }
+    bool algoValid = std::find(m_algorithms.begin(), m_algorithms.end(), effectiveAlgorithm) != m_algorithms.end();
     if (!algoValid) {
         response->set_code(kPluginErrorUnknownAlgorithm);
         response->set_message("unknown algorithm: " + effectiveAlgorithm);
@@ -85,9 +78,8 @@ void ModelManagerService::Execute(google::protobuf::RpcController* controller,
         return;
     }
 
-    INFOLOG("[ModelManager] Execute: algorithm=%s request_id=%s payload_len=%zu",
-            effectiveAlgorithm.c_str(), request->request_id().c_str(),
-            request->payload_json().size());
+    INFOLOG("algorithm=%s request_id=%s payload_len=%zu",
+        effectiveAlgorithm.c_str(), request->request_id().c_str(), request->payload_json().size());
 
     std::string output;
     int rc = m_loader->Execute(request->payload_json(), output);
@@ -103,8 +95,7 @@ void ModelManagerService::Execute(google::protobuf::RpcController* controller,
         response->mutable_result()->set_result(output);
     }
 
-    INFOLOG("[ModelManager] Execute succeeded: algorithm=%s",
-            effectiveAlgorithm.c_str());
+    INFOLOG("Execute succeeded: algorithm=%s", effectiveAlgorithm.c_str());
 }
 
 void ModelManagerService::HealthCheck(google::protobuf::RpcController* controller,

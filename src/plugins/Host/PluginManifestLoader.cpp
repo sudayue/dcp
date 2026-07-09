@@ -30,8 +30,7 @@ bool ParseCalcFuncSignature(const std::string& sig, PluginManifest* manifest, st
         manifest->calcFuncSignature = CalcFuncSignature::kStringRef;
         return true;
     }
-    *error = std::string("unknown calc_func_signature: ") + sig +
-             " (expected 'string_ref' or 'cstr')";
+    *error = std::string("unknown calc_func_signature: ") + sig + " (expected 'string_ref' or 'cstr')";
     return false;
 }
 
@@ -222,7 +221,7 @@ bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manife
     // 校验 library（必填，PluginHost 通过 dlopen 加载）
     if (!parsed.library.empty()) {
         parsed.libraryPath = (dir / parsed.library).string();
-        INFOLOG("[LoadPluginManifest] library resolution: pluginBaseDir=%s library=%s -> libraryPath=%s",
+        INFOLOG("library resolution: pluginBaseDir=%s library=%s -> libraryPath=%s",
                 dir.string().c_str(), parsed.library.c_str(), parsed.libraryPath.c_str());
         if (!fs::exists(parsed.libraryPath)) {
             *error = "plugin library not found: " + parsed.libraryPath;
@@ -237,12 +236,11 @@ bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manife
     if (!parsed.envScript.empty()) {
         parsed.envScriptPath = (dir / parsed.envScript).string();
         if (!fs::exists(parsed.envScriptPath)) {
-            WARNLOG("[LoadPluginManifest] env_script not found, env injection will be skipped: %s",
-                    parsed.envScriptPath.c_str());
+            WARNLOG("env_script not found, env injection will be skipped: %s", parsed.envScriptPath.c_str());
             parsed.envScriptPath.clear();
         } else {
-            INFOLOG("[LoadPluginManifest] env_script resolution: pluginBaseDir=%s env_script=%s -> envScriptPath=%s",
-                    dir.string().c_str(), parsed.envScript.c_str(), parsed.envScriptPath.c_str());
+            INFOLOG("env_script resolution: pluginBaseDir=%s env_script=%s -> envScriptPath=%s",
+                dir.string().c_str(), parsed.envScript.c_str(), parsed.envScriptPath.c_str());
         }
     }
 

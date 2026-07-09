@@ -69,39 +69,38 @@ dcp::IPlugin* LoadAndInitPlugin(
     const dcp::PluginManifest& manifest,
     dcp::DestroyPluginFunc* outDestroyFn) {
 
-    INFOLOG("[PluginHost] LoadAndInitPlugin: library=%s pluginBaseDir=%s",
-            library.c_str(), manifest.pluginBaseDir.c_str());
+    INFOLOG("library=%s pluginBaseDir=%s", library.c_str(), manifest.pluginBaseDir.c_str());
 
     void* handle = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
-        ERRLOG("[PluginHost] dlopen failed: %s", dlerror());
+        ERRLOG("dlopen failed: %s", dlerror());
         return nullptr;
     }
 
     auto createFn = reinterpret_cast<dcp::CreatePluginFunc>(dlsym(handle, "DCPCreatePlugin"));
     if (!createFn) {
-        ERRLOG("[PluginHost] dlsym DCPCreatePlugin failed: %s", dlerror());
+        ERRLOG("dlsym DCPCreatePlugin failed: %s", dlerror());
         dlclose(handle);
         return nullptr;
     }
 
     auto destroyFn = reinterpret_cast<dcp::DestroyPluginFunc>(dlsym(handle, "DCPDestroyPlugin"));
     if (!destroyFn) {
-        ERRLOG("[PluginHost] dlsym DCPDestroyPlugin failed: %s", dlerror());
+        ERRLOG("dlsym DCPDestroyPlugin failed: %s", dlerror());
         dlclose(handle);
         return nullptr;
     }
 
     dcp::IPlugin* pluginPtr = createFn(&manifest);
     if (!pluginPtr) {
-        ERRLOG("[PluginHost] DCPCreatePlugin returned nullptr");
+        ERRLOG("DCPCreatePlugin returned nullptr");
         dlclose(handle);
         return nullptr;
     }
 
     int initRc = pluginPtr->Initialize();
     if (initRc != 0) {
-        ERRLOG("[PluginHost] plugin Initialize failed: rc=%d", initRc);
+        ERRLOG("plugin Initialize failed: rc=%d", initRc);
         destroyFn(pluginPtr);
         dlclose(handle);
         return nullptr;
@@ -123,8 +122,7 @@ struct RegistrationContext {
  * @brief 准备自注册上下文：字段全部取自 runtimeManifest
  */
 std::unique_ptr<RegistrationContext> PrepareRegistrationContext(
-    const dcp::PluginManifest& runtimeManifest,
-    int actualPort) {
+    const dcp::PluginManifest& runtimeManifest, int actualPort) {
 
     // 查找 dcp.yaml 取 standalone.port
     static const char* kDcpConfigPaths[] = {"./Config/dcp.yaml", "/opt/dcp/conf/dcp.yaml"};
@@ -150,8 +148,7 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(
         }
 
         std::string workerEndpoint = "127.0.0.1:" + std::to_string(workerPort);
-        INFOLOG("[PluginHost] Worker endpoint from %s: %s", configPath.c_str(),
-                workerEndpoint.c_str());
+        INFOLOG("Worker endpoint from %s: %s", configPath.c_str(), workerEndpoint.c_str());
 
         auto ctx = std::make_unique<RegistrationContext>();
         ctx->pluginId = runtimeManifest.pluginId;
@@ -167,8 +164,7 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(
 
         return ctx;
     } catch (const YAML::Exception& e) {
-        WARNLOG("[PluginHost] Failed to parse %s: %s, skipping auto-registration",
-                configPath.c_str(), e.what());
+        WARNLOG("Failed to parse %s: %s, skipping auto-registration", configPath.c_str(), e.what());
         return nullptr;
     }
 }
@@ -185,6 +181,7 @@ bool DoRegisterToWorker(const RegistrationContext& ctx) {
     regOpts.max_retry = 2;
 
     if (regChannel.Init(ctx.workerEndpoint.c_str(), &regOpts) != 0) {
+        ERRLOG("Failed to initialize registration channel for %s", ctx.workerEndpoint.c_str());
         return false;
     }
 
@@ -204,12 +201,11 @@ bool DoRegisterToWorker(const RegistrationContext& ctx) {
 bool TryAutoRegisterToWorker(const RegistrationContext& ctx) {
     for (int attempt = 0; attempt < dcp::kPluginRegistrationRetryCount; ++attempt) {
         if (DoRegisterToWorker(ctx)) {
-            INFOLOG("[PluginHost] Registered with Worker: plugin_id=%s port=%d",
-                    ctx.pluginId.c_str(), ctx.regReq.port());
+            INFOLOG("Registered with Worker: plugin_id=%s port=%d", ctx.pluginId.c_str(), ctx.regReq.port());
             return true;
         }
     }
-    ERRLOG("[PluginHost] Initial registration failed after %d attempts, will retry in background",
+    ERRLOG("Initial registration failed after %d attempts, will retry in background",
            dcp::kPluginRegistrationRetryCount);
     return false;
 }
@@ -217,13 +213,11 @@ bool TryAutoRegisterToWorker(const RegistrationContext& ctx) {
 /**
  * @brief 后台持续重试注册（指数退避 1s→60s）
  */
-void BackgroundRegisterToWorker(const RegistrationContext& ctx,
-                                 const std::atomic<bool>& stopFlag) {
+void BackgroundRegisterToWorker(const RegistrationContext& ctx, const std::atomic<bool>& stopFlag) {
     int backoffMs = 1000;
     constexpr int kMaxBackoffMs = 60000;
 
-    INFOLOG("[PluginHost] Starting background registration retry for plugin_id=%s",
-            ctx.pluginId.c_str());
+    INFOLOG("Starting background registration retry for plugin_id=%s", ctx.pluginId.c_str());
 
     while (!stopFlag.load(std::memory_order_relaxed)) {
         std::this_thread::sleep_for(std::chrono::milliseconds(backoffMs));
@@ -233,8 +227,7 @@ void BackgroundRegisterToWorker(const RegistrationContext& ctx,
         }
 
         if (DoRegisterToWorker(ctx)) {
-            INFOLOG("[PluginHost] Background registration succeeded: plugin_id=%s port=%d",
-                    ctx.pluginId.c_str(), ctx.regReq.port());
+            INFOLOG("Registration succeeded: plugin_id=%s port=%d", ctx.pluginId.c_str(), ctx.regReq.port());
             return;
         }
 
@@ -246,7 +239,7 @@ void BackgroundRegisterToWorker(const RegistrationContext& ctx,
 
 int main(int argc, char* argv[]) {
     if (argc < 5) {
-        ERRLOG("[PluginHost] Usage: %s <listen_endpoint> <startup_notify_fd> <plugin_dir> <library>",
+        ERRLOG("Usage: %s <listen_endpoint> <startup_notify_fd> <plugin_dir> <library>",
                argc > 0 ? argv[0] : "dcp_plugin_host");
         return 1;
     }
@@ -268,11 +261,11 @@ int main(int argc, char* argv[]) {
     dcp::log::Init(appConfig.logging, "./logs/plugin_host.log");
 
     if (library.empty()) {
-        ERRLOG("[PluginHost] library is required");
+        ERRLOG("library is required");
         return 1;
     }
     if (manifestPath.empty()) {
-        ERRLOG("[PluginHost] plugin_dir is required");
+        ERRLOG("plugin_dir is required");
         return 1;
     }
 
@@ -280,8 +273,7 @@ int main(int argc, char* argv[]) {
     dcp::PluginManifest manifest;
     std::string error;
     if (!LoadManifestFromPath(manifestPath, library, &manifest, &error)) {
-        ERRLOG("[PluginHost] Failed to load manifest from %s: %s",
-               manifestPath.c_str(), error.c_str());
+        ERRLOG("Failed to load manifest from %s: %s", manifestPath.c_str(), error.c_str());
         return 1;
     }
 
@@ -301,7 +293,7 @@ int main(int argc, char* argv[]) {
 
     brpc::Server server;
     if (server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        ERRLOG("[PluginHost] Failed to add service");
+        ERRLOG("Failed to add service");
         return 1;
     }
 
@@ -309,7 +301,7 @@ int main(int argc, char* argv[]) {
     options.idle_timeout_sec = -1;
 
     if (server.Start(listenEndpoint.c_str(), &options) != 0) {
-        ERRLOG("[PluginHost] Failed to start server on %s", listenEndpoint.c_str());
+        ERRLOG("Failed to start server on %s", listenEndpoint.c_str());
         return 1;
     }
     std::string actualEndpoint = butil::endpoint2str(server.listen_address()).c_str();
@@ -319,16 +311,15 @@ int main(int argc, char* argv[]) {
         const std::string endpoint = "127.0.0.1:" + std::to_string(addr.port);
         const std::string message = endpoint + "\n";
         if (write(startupNotifyFd, message.data(), message.size()) < 0) {
-            ERRLOG("[PluginHost] Failed to report endpoint via fd %d", startupNotifyFd);
+            ERRLOG("Failed to report endpoint via fd %d", startupNotifyFd);
             return 1;
         }
         close(startupNotifyFd);
     }
 
     int actualPort = server.listen_address().port;
-    INFOLOG("[PluginHost] Plugin %s v%s listening on %s",
-            runtimeManifest.pluginId.c_str(),
-            runtimeManifest.pluginVersion.c_str(), actualEndpoint.c_str());
+    INFOLOG("Plugin %s v%s listening on %s",
+        runtimeManifest.pluginId.c_str(), runtimeManifest.pluginVersion.c_str(), actualEndpoint.c_str());
 
     // brpc 的 RunUntilAskedToQuit 默认仅处理 SIGINT；为 SIGTERM 接入同一优雅退出路径
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
@@ -338,8 +329,7 @@ int main(int argc, char* argv[]) {
     if (regCtx) {
         if (!TryAutoRegisterToWorker(*regCtx)) {
             std::atomic<bool> stopFlag{false};
-            std::thread bgThread(BackgroundRegisterToWorker,
-                                 std::move(*regCtx), std::ref(stopFlag));
+            std::thread bgThread(BackgroundRegisterToWorker, std::move(*regCtx), std::ref(stopFlag));
             bgThread.detach();
             server.RunUntilAskedToQuit();
             stopFlag.store(true, std::memory_order_relaxed);
@@ -348,7 +338,7 @@ int main(int argc, char* argv[]) {
             server.RunUntilAskedToQuit();
         }
     } else {
-        INFOLOG("[PluginHost] No dcp.yaml found or incomplete config, skipping auto-registration");
+        INFOLOG("No dcp.yaml found or incomplete config, skipping auto-registration");
         server.RunUntilAskedToQuit();
     }
 

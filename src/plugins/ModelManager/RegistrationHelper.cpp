@@ -41,8 +41,7 @@ std::unique_ptr<RegistrationContext> PrepareRegistration(
         ctx->regReq.add_functions(algo);
     }
 
-    INFOLOG("[RegistrationHelper] Prepared registration: plugin_id=%s worker=%s port=%d",
-            pluginId.c_str(), workerEndpoint.c_str(), actualPort);
+    INFOLOG("plugin_id=%s worker=%s port=%d", pluginId.c_str(), workerEndpoint.c_str(), actualPort);
 
     return ctx;
 }
@@ -74,13 +73,11 @@ bool TryAutoRegister(const RegistrationContext& ctx)
 {
     for (int attempt = 0; attempt < kPluginRegistrationRetryCount; ++attempt) {
         if (DoRegisterToWorker(ctx)) {
-            INFOLOG("[RegistrationHelper] Registered with Worker: plugin_id=%s port=%d",
-                    ctx.pluginId.c_str(), ctx.regReq.port());
+            INFOLOG("Registered with Worker: plugin_id=%s port=%d", ctx.pluginId.c_str(), ctx.regReq.port());
             return true;
         }
     }
-    ERRLOG("[RegistrationHelper] Initial registration failed after %d attempts, will retry in background",
-           kPluginRegistrationRetryCount);
+    ERRLOG("Initial registration failed after %d attempts, will retry in background", kPluginRegistrationRetryCount);
     return false;
 }
 
@@ -89,8 +86,7 @@ void BackgroundRegister(const RegistrationContext& ctx, const std::atomic<bool>&
     int backoffMs = 1000;
     constexpr int kMaxBackoffMs = 60000;
 
-    INFOLOG("[RegistrationHelper] Starting background registration retry for plugin_id=%s",
-            ctx.pluginId.c_str());
+    INFOLOG("Starting background registration retry for plugin_id=%s", ctx.pluginId.c_str());
 
     while (!stopFlag.load(std::memory_order_relaxed)) {
         std::this_thread::sleep_for(std::chrono::milliseconds(backoffMs));
@@ -98,8 +94,7 @@ void BackgroundRegister(const RegistrationContext& ctx, const std::atomic<bool>&
         if (stopFlag.load(std::memory_order_relaxed)) break;
 
         if (DoRegisterToWorker(ctx)) {
-            INFOLOG("[RegistrationHelper] Background registration succeeded: plugin_id=%s port=%d",
-                    ctx.pluginId.c_str(), ctx.regReq.port());
+            INFOLOG("Background registration succeed: plugin_id=%s port=%d", ctx.pluginId.c_str(), ctx.regReq.port());
             return;
         }
 

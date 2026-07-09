@@ -26,10 +26,8 @@ void PluginHostService::Handshake(google::protobuf::RpcController* controller,
 
     if (request->protocol_version() != m_manifest.protocolVersion) {
         response->set_code(kPluginErrorProtocolMismatch);
-        response->set_message("protocol version mismatch: got " +
-                              std::to_string(request->protocol_version()) +
-                              ", expected " +
-                              std::to_string(m_manifest.protocolVersion));
+        response->set_message("protocol version mismatch: got " + std::to_string(request->protocol_version()) +
+            ", expected " + std::to_string(m_manifest.protocolVersion));
         return;
     }
 
@@ -58,20 +56,12 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
         effectiveAlgorithm = m_manifest.algorithms[0];
     }
 
-    INFOLOG("PluginHostService::Execute: request_id=%s plugin_id=%s algorithm=%s (effective=%s)",
-            request->request_id().c_str(), request->plugin_id().c_str(),
-            request->algorithm().c_str(), effectiveAlgorithm.c_str());
+    INFOLOG("request_id=%s plugin_id=%s algorithm=%s (effective=%s)", request->request_id().c_str(),
+        request->plugin_id().c_str(), request->algorithm().c_str(), effectiveAlgorithm.c_str());
 
     // 校验算法名
-    const auto& algorithms = m_manifest.algorithms;
-    bool algoValid = false;
-    for (const auto& algo : algorithms) {
-        if (algo == effectiveAlgorithm) {
-            algoValid = true;
-            break;
-        }
-    }
-    if (!algoValid) {
+    auto it = std::find(m_manifest.algorithms.begin(), m_manifest.algorithms.end(), effectiveAlgorithm);
+    if (it == m_manifest.algorithms.end()) {
         response->set_code(kPluginErrorUnknownAlgorithm);
         response->set_message("unknown algorithm: " + effectiveAlgorithm);
         return;
@@ -93,7 +83,6 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
     // ExecutionResult → protobuf
     response->set_code(execResult.code);
     response->set_message(execResult.message);
-
     response->mutable_result()->set_result(execResult.result);
 }
 

@@ -50,8 +50,7 @@ bool DoHandshakeRpc(dcp::plugin::v1::PluginRuntimeService_Stub& stub,
 
 }  // namespace
 
-PluginRegService::PluginRegService(PluginRegistry* registry)
-    : m_registry(registry) {}
+PluginRegService::PluginRegService(PluginRegistry* registry) : m_registry(registry) {}
 
 void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
                                      const dcp::worker::v1::RegisterModelRequest* request,
@@ -75,7 +74,7 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
 
     int port = request->port();
     if (port <= 0 || port > 65535) {
-        WARNLOG("PluginRegService: invalid port %d from plugin_id=%s", port, pluginId.c_str());
+        WARNLOG("invalid port %d from plugin_id=%s", port, pluginId.c_str());
         response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("invalid port");
         return;
@@ -91,8 +90,8 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
     // 提取 functions 列表
     std::vector<std::string> functions;
     functions.reserve(request->functions_size());
-    for (const auto& f : request->functions()) {
-        functions.push_back(f);
+    for (const auto& func : request->functions()) {
+        functions.push_back(func);
     }
 
     // 注册到路由表（同 pluginId 幂等或崩溃恢复覆盖，均返回 true）
@@ -107,14 +106,13 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
 
     // 持久化到 SQLite
     if (m_onPersist) {
-        m_onPersist(pluginId, port, request->model_version(), catalogId,
-                    request->model_info(), functions);
+        m_onPersist(pluginId, port, request->model_version(), catalogId, request->model_info(), functions);
     }
 
     response->set_code(0);
     response->set_message("ok");
-    INFOLOG("PluginRegService: model registered — plugin_id=%s id=%d port=%d functions=%zu",
-            pluginId.c_str(), catalogId, port, functions.size());
+    INFOLOG("model registered — plugin_id=%s id=%d port=%d functions=%zu",
+        pluginId.c_str(), catalogId, port, functions.size());
 
     // 通知 WorkerApp 聚合算法列表上报 Master
     if (m_onAlgorithmsChanged) {
@@ -164,7 +162,7 @@ bool PluginRegService::VerifyPlugin(int port, const dcp::worker::v1::RegisterMod
     options.max_retry = 0;
 
     if (channel.Init(endpoint.c_str(), &options) != 0) {
-        ERRLOG("PluginRegService: failed to init channel to %s for handshake", endpoint.c_str());
+        ERRLOG("failed to init channel to %s for handshake", endpoint.c_str());
         return false;
     }
 
@@ -177,7 +175,7 @@ bool PluginRegService::VerifyPlugin(int port, const dcp::worker::v1::RegisterMod
         }
     }
 
-    ERRLOG("PluginRegService: handshake failed for %s after retries", endpoint.c_str());
+    ERRLOG("handshake failed for %s after retries", endpoint.c_str());
     return false;
 }
 

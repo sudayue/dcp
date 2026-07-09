@@ -56,8 +56,9 @@ struct ParsedModelInfo {
         }
 
         std::string version = modelJson.value("version", "1.0");
-        if (!version.empty() && (version[0] == 'V' || version[0] == 'v'))
+        if (!version.empty() && (version[0] == 'V' || version[0] == 'v')) {
             version = version.substr(1);
+        }
         pluginVersion = version;
 
         // function[] 原样作为算法名；缺失/空则回退 [name]。
@@ -80,8 +81,7 @@ struct ParsedModelInfo {
 
         std::string signatureStr = modelJson.value("calc_func_signature", "string_ref");
         isCstr = (signatureStr == "cstr");
-        INFOLOG("[ModelLoader] calc_func_signature: raw='%s' -> %s",
-                signatureStr.c_str(), isCstr ? "cstr" : "string_ref");
+        INFOLOG("calc_func_signature: raw='%s' -> %s", signatureStr.c_str(), isCstr ? "cstr" : "string_ref");
 
         return true;
     }
@@ -112,8 +112,7 @@ bool ReadFileContent(const fs::path& path, std::string& content, std::string& er
 std::string ComputeModelId(const std::string& normalizedJson)
 {
     unsigned char hash[SHA256_DIGEST_LENGTH];
-    SHA256(reinterpret_cast<const unsigned char*>(normalizedJson.data()),
-           normalizedJson.size(), hash);
+    SHA256(reinterpret_cast<const unsigned char*>(normalizedJson.data()), normalizedJson.size(), hash);
 
     std::string hex;
     hex.reserve(kPluginIdHashBytes * 2);
@@ -162,7 +161,7 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog& catalo
 {
     std::ifstream fileStream(jsonPath);
     if (!fileStream.is_open()) {
-        ERRLOG("[ModelLoader] BenchmarkCatalog: failed to open %s", jsonPath.c_str());
+        ERRLOG("failed to open %s", jsonPath.c_str());
         return false;
     }
 
@@ -170,15 +169,14 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog& catalo
     try {
         catalogJson = nlohmann::json::parse(fileStream);
     } catch (const std::exception& e) {
-        ERRLOG("[ModelLoader] BenchmarkCatalog: invalid JSON in %s: %s",
-               jsonPath.c_str(), e.what());
+        ERRLOG("invalid JSON in %s: %s", jsonPath.c_str(), e.what());
         return false;
     }
 
     catalog.sourceFile = jsonPath.substr(jsonPath.rfind('/') + 1);
 
     if (!catalogJson.contains("models") || !catalogJson["models"].is_array()) {
-        ERRLOG("[ModelLoader] BenchmarkCatalog: missing 'models' array in %s", jsonPath.c_str());
+        ERRLOG("missing 'models' array in %s", jsonPath.c_str());
         return false;
     }
 
@@ -199,11 +197,10 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog& catalo
     }
 
     if (catalog.models.empty()) {
-        ERRLOG("[ModelLoader] BenchmarkCatalog: empty models in %s", jsonPath.c_str());
+        ERRLOG("empty models in %s", jsonPath.c_str());
         return false;
     }
-    INFOLOG("[ModelLoader] BenchmarkCatalog: loaded %s - %zu models",
-            catalog.sourceFile.c_str(), catalog.models.size());
+    INFOLOG("loaded %s - %zu models", catalog.sourceFile.c_str(), catalog.models.size());
     return true;
 }
 
@@ -219,8 +216,7 @@ int MatchSingleModel(const BenchmarkCatalog& catalog, const nlohmann::json& mode
             }
         }
         if (!matchFailed) {
-            INFOLOG("[ModelLoader] BenchmarkCatalog: matched -> catalog id=%d (catalog=%s)",
-                    model.id, catalog.sourceFile.c_str());
+            INFOLOG("matched -> catalog id=%d (catalog=%s)", model.id, catalog.sourceFile.c_str());
             return model.id;
         }
     }
@@ -255,7 +251,7 @@ void SourceEnvScript(const std::string& scriptPath)
     std::string cmd = "bash -c 'source \"$1\" >/dev/null 2>&1; env -0' bash " + ShellQuote(scriptPath);
     FILE* pipe = popen(cmd.c_str(), "r");
     if (!pipe) {
-        WARNLOG("[ModelLoader] env script popen failed: %s", scriptPath.c_str());
+        WARNLOG("env script popen failed: %s", scriptPath.c_str());
         return;
     }
 
@@ -282,7 +278,7 @@ void SourceEnvScript(const std::string& scriptPath)
         setenv(entry.substr(0, equalPos).c_str(), entry.substr(equalPos + 1).c_str(), 1);
     }
 
-    INFOLOG("[ModelLoader] env script sourced: %s", scriptPath.c_str());
+    INFOLOG("env script sourced: %s", scriptPath.c_str());
 }
 
 // ===== ELF 架构 preflight =====
@@ -333,18 +329,17 @@ bool CheckLibArchCompatible(const std::string& libPath)
     int elfClass = 0;
     int elfMachine = 0;
     if (!ReadElfHeader(libPath, elfClass, elfMachine)) {
-        WARNLOG("[ModelLoader] preflight: cannot read ELF header, fallback to dlopen: %s",
-                libPath.c_str());
+        WARNLOG("preflight: cannot read ELF header, fallback to dlopen: %s", libPath.c_str());
         return true;
     }
 
     const char* classStr = (elfClass == ELFCLASS64) ? "64-bit" :
                            (elfClass == ELFCLASS32) ? "32-bit" : "unknown";
-    INFOLOG("[ModelLoader] preflight: %s ELF=%s e_machine=%d (host=%s e_machine=%d)",
+    INFOLOG("preflight: %s ELF=%s e_machine=%d (host=%s e_machine=%d)",
             libPath.c_str(), classStr, elfMachine, kHostArchName, kHostElfMachine);
 
     if (kHostElfMachine != 0 && elfMachine != kHostElfMachine) {
-        ERRLOG("[ModelLoader] ARCH MISMATCH: library e_machine=%d but host=%s(%d), skip dlopen: %s",
+        ERRLOG("ARCH MISMATCH: library e_machine=%d but host=%s(%d), skip dlopen: %s",
                elfMachine, kHostArchName, kHostElfMachine, libPath.c_str());
         return false;
     }
@@ -377,7 +372,7 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir,
     std::string rawContent;
     std::string readError;
     if (!ReadFileContent(jsonPath, rawContent, readError)) {
-        ERRLOG("[ModelLoader] %s", readError.c_str());
+        ERRLOG("%s", readError.c_str());
         return nullptr;
     }
 
@@ -386,7 +381,7 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir,
     try {
         modelJson = nlohmann::json::parse(rawContent);
     } catch (const std::exception& e) {
-        ERRLOG("[ModelLoader] invalid JSON in %s: %s", jsonPath.c_str(), e.what());
+        ERRLOG("invalid JSON in %s: %s", jsonPath.c_str(), e.what());
         return nullptr;
     }
     const std::string normalizedJson = modelJson.dump();
@@ -395,7 +390,7 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir,
     ParsedModelInfo parsed;
     std::string parseError;
     if (!parsed.Parse(modelJson, parseError)) {
-        ERRLOG("[ModelLoader] %s", parseError.c_str());
+        ERRLOG("%s", parseError.c_str());
         return nullptr;
     }
 
@@ -408,8 +403,7 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir,
     loader->m_algorithms = std::move(parsed.algorithms);
     loader->m_isCstr = parsed.isCstr;
 
-    INFOLOG("[ModelLoader] pluginId=%s algorithms=%zu",
-            loader->m_pluginId.c_str(), loader->m_algorithms.size());
+    INFOLOG("pluginId=%s algorithms=%zu", loader->m_pluginId.c_str(), loader->m_algorithms.size());
 
     // 5. catalog 匹配
     if (!catalogPath.empty()) {
@@ -417,8 +411,7 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir,
         if (ParseBenchmarkCatalog(catalogPath, catalog)) {
             loader->m_catalogId = MatchSingleModel(catalog, modelJson);
             if (loader->m_catalogId >= 0) {
-                INFOLOG("[ModelLoader] Catalog matched: pluginId=%s -> id=%d",
-                        loader->m_pluginId.c_str(), loader->m_catalogId);
+                INFOLOG("Catalog matched: pluginId=%s -> id=%d", loader->m_pluginId.c_str(), loader->m_catalogId);
             }
         }
     }
@@ -429,7 +422,7 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir,
     if (pathError) pluginBaseDir = fs::absolute(dir);
 
     if (parsed.libraryName.empty()) {
-        ERRLOG("[ModelLoader] dynamic_link_lib_name is empty");
+        ERRLOG("dynamic_link_lib_name is empty");
         return nullptr;
     }
     fs::path libPath = pluginBaseDir / "lib" / parsed.libraryName;
@@ -441,13 +434,13 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir,
         if (fs::exists(envPath)) {
             SourceEnvScript(envPath.string());
         } else {
-            WARNLOG("[ModelLoader] env_script not found: %s", envPath.string().c_str());
+            WARNLOG("env_script not found: %s", envPath.string().c_str());
         }
     }
 
     // 8. preflight 架构检查 -> dlopen
     if (!fs::exists(libPath)) {
-        ERRLOG("[ModelLoader] algorithm .so not found: %s", libPathStr.c_str());
+        ERRLOG("algorithm .so not found: %s", libPathStr.c_str());
         return nullptr;
     }
     if (!CheckLibArchCompatible(libPathStr)) {
@@ -455,24 +448,23 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir,
     }
     loader->m_dlHandle = dlopen(libPathStr.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!loader->m_dlHandle) {
-        ERRLOG("[ModelLoader] dlopen failed: %s - %s", libPathStr.c_str(), dlerror());
+        ERRLOG("dlopen failed: %s - %s", libPathStr.c_str(), dlerror());
         return nullptr;
     }
 
     // 9. dlsym
     if (parsed.calcFunctionName.empty()) {
-        ERRLOG("[ModelLoader] calc_function_name not set");
+        ERRLOG("calc_function_name not set");
         return nullptr;
     }
     loader->m_funcPtr = dlsym(loader->m_dlHandle, parsed.calcFunctionName.c_str());
     if (!loader->m_funcPtr) {
-        ERRLOG("[ModelLoader] dlsym failed: %s - %s",
-               parsed.calcFunctionName.c_str(), dlerror());
+        ERRLOG("dlsym failed: %s - %s", parsed.calcFunctionName.c_str(), dlerror());
         return nullptr;
     }
-    INFOLOG("[ModelLoader] dlsym OK: %s", parsed.calcFunctionName.c_str());
+    INFOLOG("dlsym OK: %s", parsed.calcFunctionName.c_str());
 
-    INFOLOG("[ModelLoader] init complete: pluginId=%s algorithms=%zu catalogId=%d",
+    INFOLOG("init complete: pluginId=%s algorithms=%zu catalogId=%d",
             loader->m_pluginId.c_str(), loader->m_algorithms.size(), loader->m_catalogId);
 
     return loader;
@@ -488,16 +480,14 @@ int ModelLoader::Execute(const std::string& inputJson, std::string& outputJson)
     //       否则 reinterpret_cast 调用为未定义行为。
     if (m_isCstr) {
         char* rawOutput = nullptr;
-        int returnCode = reinterpret_cast<int (*)(const char*, char**)>(m_funcPtr)(
-            inputJson.c_str(), &rawOutput);
+        int returnCode = reinterpret_cast<int (*)(const char*, char**)>(m_funcPtr)(inputJson.c_str(), &rawOutput);
         if (rawOutput) {
             if (returnCode == 0) outputJson.assign(rawOutput);
             free(rawOutput);
         }
         return returnCode;
     }
-    return reinterpret_cast<int (*)(const std::string&, std::string&)>(m_funcPtr)(
-        inputJson, outputJson);
+    return reinterpret_cast<int (*)(const std::string&, std::string&)>(m_funcPtr)(inputJson, outputJson);
 }
 
 }  // namespace dcp

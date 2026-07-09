@@ -69,7 +69,7 @@ bool MasterApp::Start(std::shared_ptr<JobExecutor> executor) {
 
     // 初始化 MasterServiceImpl（JobRuntime + dispatch Channel），失败则中止启动
     if (!m_masterServiceImpl->Init(m_opts.masterConfig)) {
-        ERRLOG("MasterServiceImpl init failed (check workers_list and config dir)");
+        ERRLOG("init failed (check workers_list and config dir)");
         return false;
     }
 
@@ -81,7 +81,7 @@ bool MasterApp::Start(std::shared_ptr<JobExecutor> executor) {
     svcOpts.restful_mappings = kRestfulMapping;
     svcOpts.allow_http_body_to_pb = false;
     if (m_server->AddService(m_masterServiceImpl.get(), svcOpts) != 0) {
-        ERRLOG("AddService failed");
+        ERRLOG("failed");
         return false;
     }
 

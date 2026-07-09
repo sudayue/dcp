@@ -215,8 +215,7 @@ bool ParseHttpRequestBody(brpc::Controller* cntl, TRequest* request)
         WARNLOG("HTTP body parse failed: %s", error.c_str());
         return false;
     }
-    INFOLOG("ParseHttpRequestBody: raw_len=%zu normalized_len=%zu",
-            rawBody.size(), normalized.size());
+    INFOLOG("raw_len=%zu normalized_len=%zu", rawBody.size(), normalized.size());
     return true;
 }
 
@@ -278,7 +277,7 @@ bool MasterServiceImpl::Init(const MasterInitConfig& config)
     // Standalone 模式必须在 Init() 之前调用 SetExecutor()，分布式模式在 Init() 内部创建 executor。
     if (m_jobDispatcher->GetExecutor() != nullptr) {
         m_runMode = RunMode::kStandalone;
-        INFOLOG("MasterServiceImpl started in STANDALONE mode (local execution, no RPC)");
+        INFOLOG("Started in STANDALONE mode (local execution, no RPC)");
         return true;
     }
 
@@ -299,7 +298,7 @@ bool MasterServiceImpl::Init(const MasterInitConfig& config)
     // 探测 /health 并剔除已死亡的端点，防止残留累积影响分发延迟
     VerifyAndCleanDeadWorkers();
 
-    INFOLOG("MasterServiceImpl started in DISTRIBUTED mode (RPC dispatch to Workers)");
+    INFOLOG("Started in DISTRIBUTED mode (RPC dispatch to Workers)");
     return true;
 }
 
@@ -310,7 +309,7 @@ MasterServiceImpl::~MasterServiceImpl()
     // 必须在 bthread 退出后才能安全销毁 Channel。
     m_jobDispatcher.reset();
     m_channelManager.reset();
-    INFOLOG("MasterServiceImpl stopped");
+    INFOLOG("Stopped");
 }
 
 // ==================== 核心业务逻辑 ====================
@@ -370,7 +369,7 @@ ErrorCode MasterServiceImpl::DispatchJob(int id, const std::string& pluginId,
     *jobId = submitResp.job_id();
     m_jobDispatcher->DispatchAsync(*jobId, inputPayload, id, resolvedPluginId);
 
-    INFOLOG("Master dispatch: job=%s id=%d plugin_id=%s resolved=%s payload_len=%zu",
+    INFOLOG("job=%s id=%d plugin_id=%s resolved=%s payload_len=%zu",
             jobId->c_str(), id, pluginId.c_str(), resolvedPluginId.c_str(), inputPayload.size());
 
     return ErrorCode::kOk;
@@ -486,13 +485,13 @@ void MasterServiceImpl::SubmitJob(google::protobuf::RpcController* controller, c
     }
     const dcp::v1::JobRequest& req = isHttp ? parsedRequest : *request;
 
-    INFOLOG("SubmitJob entry: id=%d plugin_id=%s payload_len=%zu",
+    INFOLOG("entry: id=%d plugin_id=%s payload_len=%zu",
             req.id(), req.plugin_id().c_str(), req.input_payload().size());
 
     std::string jobId;
     ErrorCode err = DispatchJob(req.id(), req.plugin_id(), req.input_payload(), &jobId);
     if (err != ErrorCode::kOk) {
-        WARNLOG("SubmitJob validation failed: id=%d plugin_id=%s, error=%d",
+        WARNLOG("validation failed: id=%d plugin_id=%s, error=%d",
                 req.id(), req.plugin_id().c_str(), static_cast<int>(err));
         WriteValidationError(response, cntl, err, "");
         return;
@@ -563,7 +562,7 @@ void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, c
 
     ErrorCode validationErr = ValidateJobRequest(req.id(), req.plugin_id(), req.input_payload());
     if (validationErr != ErrorCode::kOk) {
-        WARNLOG("Calculate validation failed: id=%d plugin_id=%s, error=%d",
+        WARNLOG("validation failed: id=%d plugin_id=%s, error=%d",
                 req.id(), req.plugin_id().c_str(), static_cast<int>(validationErr));
         WriteValidationError(response, cntl, validationErr, "");
         return;
@@ -571,7 +570,7 @@ void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, c
 
     // id → plugin_id 解析（二选一路由）
     std::string resolvedPluginId = ResolvePluginId(req.id(), req.plugin_id());
-    INFOLOG("Calculate entry: id=%d plugin_id=%s resolved=%s payload_len=%zu",
+    INFOLOG("entry: id=%d plugin_id=%s resolved=%s payload_len=%zu",
             req.id(), req.plugin_id().c_str(),
             resolvedPluginId.c_str(), req.input_payload().size());
 
@@ -590,7 +589,7 @@ void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, c
     bool completed = syncResult->Wait(m_calculateTimeoutMs);
 
     if (!completed) {
-        WARNLOG("Calculate timeout: job=%s, id=%d plugin_id=%s, timeoutMs=%d",
+        WARNLOG("timeout: job=%s, id=%d plugin_id=%s, timeoutMs=%d",
                 jobId.c_str(), req.id(), req.plugin_id().c_str(), m_calculateTimeoutMs);
         WriteResponse(response, ErrorCode::kTimeout, "calculate timeout");
         response->set_job_id(jobId);

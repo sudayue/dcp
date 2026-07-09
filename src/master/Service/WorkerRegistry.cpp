@@ -54,7 +54,7 @@ void WorkerRegistry::UpdateAlgorithms(const std::string& endpoint,
     std::lock_guard<bthread_mutex_t> lock(m_mutex);
     auto it = m_workerAlgorithms.find(endpoint);
     if (it == m_workerAlgorithms.end()) {
-        WARNLOG("UpdateAlgorithms: endpoint not registered: %s", endpoint.c_str());
+        WARNLOG("endpoint not registered: %s", endpoint.c_str());
         return;
     }
     it->second = algorithms;
@@ -122,7 +122,10 @@ std::vector<std::string> WorkerRegistry::GetRegisteredEndpoints() const {
 std::vector<std::string> WorkerRegistry::ReadWorkerEndpoints() const {
     std::vector<std::string> endpoints;
     std::ifstream file(m_workerListPath);
-    if (!file.is_open()) return endpoints;
+    if (!file.is_open()) {
+        WARNLOG("Failed to open worker list file: %s", m_workerListPath.c_str());
+        return endpoints;
+    }
 
     std::string line;
     while (std::getline(file, line)) {
@@ -148,8 +151,7 @@ void WorkerRegistry::RewriteWorkerFile(const std::vector<std::string>& endpoints
     file.close();
 
     if (std::rename(tempPath.c_str(), m_workerListPath.c_str()) != 0) {
-        ERRLOG("Failed to rename worker list file: %s -> %s",
-               tempPath.c_str(), m_workerListPath.c_str());
+        ERRLOG("Failed to rename worker list file: %s -> %s", tempPath.c_str(), m_workerListPath.c_str());
     }
 }
 

@@ -51,15 +51,14 @@ int main(int argc, char* argv[]) {
         if (fs::exists(catalogFsPath)) {
             options.catalogPath = catalogFsPath.string();
         } else {
-            WARNLOG("[DCP] catalog not found: %s, scan-time id matching disabled",
-                    catalogFsPath.string().c_str());
+            WARNLOG("catalog not found: %s, scan-time id matching disabled", catalogFsPath.string().c_str());
         }
     }
 
     // 步骤 4：启动应用
     dcp::StandaloneApp app(options);
     if (!app.Start()) {
-        ERRLOG("[DCP] Standalone failed to start");
+        ERRLOG("Standalone failed to start");
         return 1;
     }
 
@@ -67,7 +66,7 @@ int main(int argc, char* argv[]) {
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
     app.RunUntilAskedToQuit();
     app.Stop();
-    INFOLOG("[DCP] Standalone exited");
+    INFOLOG("Standalone exited");
     dcp::log::Shutdown();
     return 0;
 }

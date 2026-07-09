@@ -43,7 +43,7 @@ bool StandaloneApp::InitMasterAndWorker()
     initCfg.workersList = "";
     initCfg.maxCompletedJobs = m_options.maxCompletedJobs;
     if (!m_masterService->Init(initCfg)) {
-        ERRLOG("Standalone: failed to initialize master service");
+        ERRLOG("failed to initialize master service");
         return false;
     }
 
@@ -60,13 +60,13 @@ bool StandaloneApp::InitServer()
     svcOpts.restful_mappings = kRestfulMapping;
     svcOpts.allow_http_body_to_pb = false;
     if (m_server->AddService(m_masterService.get(), svcOpts) != 0) {
-        ERRLOG("Standalone: failed to add master service");
+        ERRLOG("failed to add master service");
         return false;
     }
 
     if (m_server->AddService(m_workerComponent->GetRegService(),
                              brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        ERRLOG("Standalone: failed to add plugin registration service");
+        ERRLOG("failed to add plugin registration service");
         return false;
     }
 
@@ -74,7 +74,7 @@ bool StandaloneApp::InitServer()
     opts.idle_timeout_sec = -1;
 
     if (m_server->Start(m_options.port, &opts) != 0) {
-        ERRLOG("Standalone: failed to start server on port %d", m_options.port);
+        ERRLOG("failed to start server on port %d", m_options.port);
         return false;
     }
 
@@ -86,16 +86,13 @@ void StandaloneApp::LogStartupInfo()
 {
     auto models = m_workerComponent->ListPlugins();
     if (models.empty()) {
-        INFOLOG("Standalone started on port %d, worker reg service ready on same port, "
-                "no plugin registered yet",
-                m_options.port);
+        INFOLOG("Started on port %d, worker reg service ready on same port, no plugin registered yet", m_options.port);
     } else {
         std::ostringstream modelStream;
         for (const auto& model : models) {
             modelStream << model << " ";
         }
-        INFOLOG("Standalone started on port %d, registered models: %s",
-                m_options.port, modelStream.str().c_str());
+        INFOLOG("Started on port %d, registered models: %s", m_options.port, modelStream.str().c_str());
     }
     INFOLOG("Worker plugin reg service ready — containers can register via RegisterModel RPC");
 }

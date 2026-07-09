@@ -45,18 +45,16 @@ int main(int argc, char* argv[]) {
     // 步骤 4：创建并启动 WorkerApp
     dcp::WorkerApp app(options);
     if (!app.Start()) {
-        ERRLOG("[DCP] worker start failed. master=%s, endpoint=%s",
-               options.masterAddress.c_str(), options.workerEndpoint.c_str());
+        ERRLOG("worker start failed. master=%s:%s", options.masterAddress.c_str(), options.workerEndpoint.c_str());
         return 1;
     }
-    INFOLOG("[DCP] worker started. master=%s, endpoint=%s",
-            options.masterAddress.c_str(), options.workerEndpoint.c_str());
+    INFOLOG("worker started. master=%s:%s", options.masterAddress.c_str(), options.workerEndpoint.c_str());
 
     // brpc 的 RunUntilAskedToQuit 默认仅处理 SIGINT；为 SIGTERM 接入同一优雅退出路径
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
     app.RunUntilAskedToQuit();
     app.Stop();
-    INFOLOG("[DCP] worker stopped.");
+    INFOLOG("worker stopped.");
     dcp::log::Shutdown();
     return 0;
 }

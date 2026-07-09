@@ -54,7 +54,7 @@ bool WorkerSchedulerClient::Init(const std::string& masterAddress) {
 
     m_stub = std::make_unique<dcp::v1::MasterHttpService_Stub>(&m_channel);
 
-    INFOLOG("WorkerSchedulerClient initialized: master=%s", masterAddress.c_str());
+    INFOLOG("Initialized: master=%s", masterAddress.c_str());
     return true;
 }
 

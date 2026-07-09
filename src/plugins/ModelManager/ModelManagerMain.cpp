@@ -44,14 +44,14 @@ int main(int argc, char* argv[])
     gflags::ParseCommandLineFlags(&argc, &argv, true);
 
     if (FLAGS_model_dir.empty()) {
-        ERRLOG("[ModelManager] --model_dir is required");
+        ERRLOG("--model_dir is required");
         return 1;
     }
 
     // 1. 加载模型（解析 model_info.json、算 pluginId、匹配 catalog、dlopen 算法 .so）
     auto loader = dcp::ModelLoader::Load(FLAGS_model_dir, FLAGS_catalog);
     if (!loader) {
-        ERRLOG("[ModelManager] ModelLoader::Load failed for dir=%s", FLAGS_model_dir.c_str());
+        ERRLOG("Load failed for dir=%s", FLAGS_model_dir.c_str());
         return 1;
     }
 
@@ -62,15 +62,14 @@ int main(int argc, char* argv[])
     const std::vector<std::string> algorithms = loader->GetAlgorithms();
     const int catalogId = loader->GetCatalogId();
 
-    INFOLOG("[ModelManager] Model loaded: pluginId=%s algorithms=%zu catalogId=%d",
-            pluginId.c_str(), algorithms.size(), catalogId);
+    INFOLOG("Model loaded: pluginId=%s algorithms=%zu catalogId=%d", pluginId.c_str(), algorithms.size(), catalogId);
 
     // 2. 一次性执行模式
     if (!FLAGS_input.empty()) {
         std::string output;
         int rc = loader->Execute(FLAGS_input, output);
         if (rc != 0) {
-            ERRLOG("[ModelManager] Execute failed: rc=%d", rc);
+            ERRLOG("Execute failed: rc=%d", rc);
             return 1;
         }
         if (!output.empty()) {
@@ -82,9 +81,8 @@ int main(int argc, char* argv[])
 
     // 3. RPC/HTTP 服务模式
     if (FLAGS_rpc.empty() && FLAGS_http.empty()) {
-        INFOLOG("[ModelManager] No --rpc, --http, or --input specified. Model loaded successfully.");
-        INFOLOG("[ModelManager] pluginId=%s algorithms=%zu catalogId=%d",
-                pluginId.c_str(), algorithms.size(), catalogId);
+        INFOLOG("No --rpc, --http, or --input specified. Model loaded successfully.");
+        INFOLOG("pluginId=%s algorithms=%zu catalogId=%d", pluginId.c_str(), algorithms.size(), catalogId);
         return 0;
     }
 
@@ -93,7 +91,7 @@ int main(int argc, char* argv[])
 
     brpc::Server server;
     if (server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        ERRLOG("[ModelManager] Failed to add service");
+        ERRLOG("Failed to add service");
         return 1;
     }
 
@@ -103,14 +101,13 @@ int main(int argc, char* argv[])
     std::string listenEndpoint = FLAGS_rpc.empty() ? FLAGS_http : FLAGS_rpc;
 
     if (server.Start(listenEndpoint.c_str(), &opts) != 0) {
-        ERRLOG("[ModelManager] Failed to start server on %s", listenEndpoint.c_str());
+        ERRLOG("Failed to start server on %s", listenEndpoint.c_str());
         return 1;
     }
     std::string actualEndpoint = butil::endpoint2str(server.listen_address()).c_str();
 
     int actualPort = server.listen_address().port;
-    INFOLOG("[ModelManager] %s v%s listening on %s",
-            pluginId.c_str(), pluginVersion.c_str(), actualEndpoint.c_str());
+    INFOLOG("%s v%s listening on %s", pluginId.c_str(), pluginVersion.c_str(), actualEndpoint.c_str());
 
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
 
@@ -138,9 +135,9 @@ int main(int argc, char* argv[])
         }
     } else {
         if (!FLAGS_register_to.empty()) {
-            WARNLOG("[ModelManager] Auto-registration skipped (no valid --register_to)");
+            WARNLOG("Auto-registration skipped (no valid --register_to)");
         }
-        INFOLOG("[ModelManager] Running standalone (no Worker registration)");
+        INFOLOG("Running standalone (no Worker registration)");
         server.RunUntilAskedToQuit();
     }
 
