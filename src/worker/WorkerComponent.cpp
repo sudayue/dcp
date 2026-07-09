@@ -58,12 +58,6 @@ std::vector<std::string> WorkerComponent::ListPlugins() const
     return result;
 }
 
-std::vector<PluginMeta> WorkerComponent::ListPluginMetas() const
-{
-    // TODO(Phase 4): 从 SQLite 查询聚合返回
-    return {};
-}
-
 size_t WorkerComponent::GetPluginCount() const
 {
     return m_registry->Count();
@@ -76,9 +70,7 @@ std::optional<std::string> WorkerComponent::FindPluginByFunction(const std::stri
 
 std::optional<std::string> WorkerComponent::FindPluginIdById(int id) const
 {
-    // TODO(Phase 4): 从 PluginRegistry 的 id 索引或 SQLite 查询
-    (void)id;
-    return std::nullopt;
+    return m_registry->FindPluginById(id);
 }
 
 // ========== PluginRuntime 接口 ==========

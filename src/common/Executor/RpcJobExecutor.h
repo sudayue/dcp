@@ -48,9 +48,7 @@ public:
     bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
                  dcp::plugin::v1::PluginExecuteResponse* response) override;
 
-    std::vector<std::string> ListAlgorithms() const override;
-
-    std::vector<PluginMeta> ListPluginMetas() const override;
+    std::vector<dcp::v1::PluginInfo> GetPluginsInfo() const override;
 
 private:
     ChannelProvider m_channelProvider;

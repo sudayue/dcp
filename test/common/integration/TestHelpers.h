@@ -30,7 +30,7 @@
 #include <vector>
 
 #include "Executor/JobExecutor.h"
-#include "plugins/PluginMeta.h"
+#include "scheduler.pb.h"
 #include "PluginManager/PluginRuntime.h"
 #include "plugin_runtime.pb.h"
 
@@ -221,7 +221,7 @@ public:
     // ========== JobExecutor 独有接口 ==========
 
     /// 测试桩不支持 ZIP 插件元数据查询
-    std::vector<PluginMeta> ListPluginMetas() const override { return {}; }
+    std::vector<dcp::v1::PluginInfo> GetPluginsInfo() const override { return {}; }
 
 private:
     static std::unordered_map<std::string, AlgorithmExecuteFunc>& Registry() {

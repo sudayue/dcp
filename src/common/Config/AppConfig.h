@@ -89,14 +89,6 @@ struct StandaloneConfig {
 };
 
 /**
- * @brief 插件配置（Standalone 启动扫描时读取，用于 catalog id 匹配）
- */
-struct PluginConfig {
-    /// catalog JSON 文件名（相对 dcp.yaml 目录），空表示不匹配 catalog
-    std::string catalogPath;
-};
-
-/**
  * @brief 统一应用配置
  *
  * 包含所有进程模式的配置段，加载时按需取用对应字段。
@@ -106,7 +98,6 @@ struct AppConfig {
     WorkerConfig worker;
     StandaloneConfig standalone;
     log::LogConfig logging;
-    PluginConfig plugin;
 
     /**
      * @brief 加载 YAML 配置文件

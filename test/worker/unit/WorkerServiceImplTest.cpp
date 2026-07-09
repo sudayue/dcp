@@ -5,6 +5,7 @@
 
 #include "PluginManager/PluginRuntime.h"
 #include "Service/WorkerServiceImpl.h"
+#include "WorkerComponent.h"
 
 namespace dcp {
 namespace {
@@ -54,11 +55,28 @@ public:
     }
 };
 
+// 将 WorkerComponent::Execute 委托给注入的 PluginRuntime，绕过 brpc 路由，
+// 聚焦测试 WorkerServiceImpl::ExecuteJob 对 Execute 返回值的处理。
+class TestWorkerComponent : public WorkerComponent {
+public:
+    explicit TestWorkerComponent(PluginRuntime* runtime) : m_testRuntime(runtime) {}
+
+    bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
+                 dcp::plugin::v1::PluginExecuteResponse* response) override {
+        return m_testRuntime->Execute(request, response);
+    }
+
+private:
+    PluginRuntime* m_testRuntime;
+};
+
+
 }  // namespace
 
 TEST(WorkerServiceImplTest, ResultIsReturnedToCaller) {
     FakePluginRuntime runtime;
-    WorkerServiceImpl service(nullptr);
+    TestWorkerComponent component(&runtime);
+    WorkerServiceImpl service(&component);
 
     dcp::v1::ExecuteJobRequest request;
     request.set_job_id("job-text");
@@ -76,7 +94,8 @@ TEST(WorkerServiceImplTest, ResultIsReturnedToCaller) {
 
 TEST(WorkerServiceImplTest, BusinessErrorBecomesWorkerFailure) {
     FakePluginRuntime runtime;
-    WorkerServiceImpl service(nullptr);
+    TestWorkerComponent component(&runtime);
+    WorkerServiceImpl service(&component);
 
     dcp::v1::ExecuteJobRequest request;
     request.set_job_id("job-error");
@@ -92,7 +111,8 @@ TEST(WorkerServiceImplTest, BusinessErrorBecomesWorkerFailure) {
 
 TEST(WorkerServiceImplTest, TransportErrorBecomesWorkerFailure) {
     FakePluginRuntime runtime;
-    WorkerServiceImpl service(nullptr);
+    TestWorkerComponent component(&runtime);
+    WorkerServiceImpl service(&component);
 
     dcp::v1::ExecuteJobRequest request;
     request.set_job_id("job-transport");
@@ -108,7 +128,8 @@ TEST(WorkerServiceImplTest, TransportErrorBecomesWorkerFailure) {
 
 TEST(WorkerServiceImplTest, PluginIdIsPassedThroughToPluginRuntime) {
     FakePluginRuntime runtime;
-    WorkerServiceImpl service(nullptr);
+    TestWorkerComponent component(&runtime);
+    WorkerServiceImpl service(&component);
 
     dcp::v1::ExecuteJobRequest request;
     request.set_job_id("job-plugin-id");

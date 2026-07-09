@@ -1,6 +1,6 @@
 # dcp_plugin — 插件子系统子树：SDK 头 + 框架宿主
 #
-# 本目录同时是插件 SDK 头（IPlugin/PluginConstants/PluginMeta）的单一事实源；
+# 本目录同时是插件 SDK 头（IPlugin/PluginConstants）的单一事实源；
 # PluginManifest struct 已并入 IPlugin.h，不再单独成文。
 # dcp::plugin_sdk 为 header-only INTERFACE 库，供外部插件作者与内部模块共用。
 
@@ -24,7 +24,6 @@ target_link_libraries(dcp_plugin_sdk INTERFACE $<BUILD_INTERFACE:dcp::log>)
 
 # ===== 安装规则 =====
 # 从本目录（单一事实源）安装公共 SDK 头到 include/plugins/，避免两份拷贝漂移。
-# PluginMeta.h 为内部共享类型，不对外安装。
 
 install(FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/IPlugin.h

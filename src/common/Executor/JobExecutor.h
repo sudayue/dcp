@@ -16,8 +16,8 @@
 #include <string>
 #include <vector>
 
-#include "plugins/PluginMeta.h"
 #include "plugin_runtime.pb.h"
+#include "scheduler.pb.h"
 
 namespace dcp {
 
@@ -41,17 +41,20 @@ public:
     /**
      * @brief 列出所有支持的算法
      *
-     * @note WorkerComponent 委托给 PluginRuntime；RpcJobExecutor 返回空列表（由其他接口查询）。
+     * 默认返回空。WorkerComponent（standalone）覆盖为插件注册表的算法；
+     * RpcJobExecutor 沿用默认空--分布式算法由 Master 经 WorkerRegistry 聚合
+     * （Worker 经 UpdateWorkerAlgorithms 上报），不经 executor。
      */
-    virtual std::vector<std::string> ListAlgorithms() const = 0;
+    virtual std::vector<std::string> ListAlgorithms() const { return {}; }
 
     /**
-     * @brief 列出所有 ZIP 插件的元数据（含 model_info.json）
+     * @brief 列出所有已注册插件的完整信息（含 model_info.json）
      *
-     * standalone 模式委托给 WorkerComponent；distributed 模式返回空（TODO）。
+     * standalone 模式委托给 WorkerComponent（查 SQLite）；distributed 模式委托给
+     * RpcJobExecutor（调 WorkerService::GetPluginsInfo RPC，rr 通道取任一同构 Worker）。
      * 与 ListAlgorithms 职责不同，不互相替代。
      */
-    virtual std::vector<PluginMeta> ListPluginMetas() const = 0;
+    virtual std::vector<dcp::v1::PluginInfo> GetPluginsInfo() const = 0;
 };
 
 }  // namespace dcp

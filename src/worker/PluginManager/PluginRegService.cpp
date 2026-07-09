@@ -94,15 +94,15 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
         functions.push_back(func);
     }
 
-    // 注册到路由表（同 pluginId 幂等或崩溃恢复覆盖，均返回 true）
-    if (!m_registry->Register(pluginId, port, functions)) {
+    // catalog id 由 PluginHost 侧匹配后通过 request->id() 上报，直接使用
+    int catalogId = request->id();
+
+    // 注册到路由表（含 catalog id 索引；同 pluginId 幂等或崩溃恢复覆盖，均返回 true）
+    if (!m_registry->Register(pluginId, port, catalogId, functions)) {
         response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("register model failed");
         return;
     }
-
-    // catalog id 由 PluginHost 侧匹配后通过 request->id() 上报，直接使用
-    int catalogId = request->id();
 
     // 持久化到 SQLite
     if (m_onPersist) {

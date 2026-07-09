@@ -49,7 +49,7 @@ class PluginRegService;
  * 同时实现 JobExecutor 接口：在 standalone 模式下，WorkerComponent 直接作为
  * Master 侧的作业执行器注入 MasterServiceImpl（通过 shared_ptr 共享所有权），
  * 省去额外的适配层。Execute/ListAlgorithms 由 PluginRuntime 与
- * JobExecutor 两个接口共享同一实现；ListPluginMetas 仅属于 JobExecutor。
+ * JobExecutor 两个接口共享同一实现；GetPluginsInfo 仅属于 JobExecutor。
  */
 class WorkerComponent : public PluginRuntime, public JobExecutor {
 public:
@@ -66,9 +66,6 @@ public:
 
     /** @brief 列出所有已注册的 plugin_id */
     std::vector<std::string> ListPlugins() const;
-
-    /** @brief 列出所有已注册的插件元数据（含 model_info.json） */
-    std::vector<PluginMeta> ListPluginMetas() const override;
 
     /** @brief 获取已注册插件数量 */
     size_t GetPluginCount() const;
@@ -118,8 +115,8 @@ public:
     /** @brief 从 SQLite 删除插件信息（Unregister/Evict 时调用） */
     void DeletePlugin(const std::string& pluginId);
 
-    /** @brief 获取所有已注册插件信息（供 GetPluginsInfo RPC） */
-    std::vector<dcp::v1::PluginInfo> GetPluginsInfo() const;
+    /** @brief 获取所有已注册插件信息（JobExecutor 接口：供 Master ListModels/id 路由） */
+    std::vector<dcp::v1::PluginInfo> GetPluginsInfo() const override;
 
 private:
     /**

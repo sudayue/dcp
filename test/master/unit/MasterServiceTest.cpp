@@ -35,18 +35,18 @@ std::string GetTestWorkersListPath() {
     return (fs::temp_directory_path() / "dcp_master_service_test_workers.list").string();
 }
 
-/// 模拟 standalone 模式的 executor，提供 ListPluginMetas 数据供 id→plugin_id 解析
+/// 模拟 standalone 模式的 executor，提供 GetPluginsInfo 数据供 id->plugin_id 解析
 class FakeMetaExecutor : public JobExecutor {
 public:
-    explicit FakeMetaExecutor(std::vector<PluginMeta> metas) : m_metas(std::move(metas)) {}
+    explicit FakeMetaExecutor(std::vector<dcp::v1::PluginInfo> plugins) : m_plugins(std::move(plugins)) {}
 
     bool Execute(const dcp::plugin::v1::PluginExecuteRequest*,
                  dcp::plugin::v1::PluginExecuteResponse*) override { return false; }
     std::vector<std::string> ListAlgorithms() const override { return {}; }
-    std::vector<PluginMeta> ListPluginMetas() const override { return m_metas; }
+    std::vector<dcp::v1::PluginInfo> GetPluginsInfo() const override { return m_plugins; }
 
 private:
-    std::vector<PluginMeta> m_metas;
+    std::vector<dcp::v1::PluginInfo> m_plugins;
 };
 
 class MasterServiceTestFixture : public ::testing::Test {
@@ -203,11 +203,19 @@ class ResolvePluginIdTest : public ::testing::Test {
 protected:
     void SetUp() override {
         // 构造 standalone 模式：注入 FakeMetaExecutor 提供 id→plugin_id 映射
-        std::vector<PluginMeta> metas;
-        metas.push_back({"abc123def456", 5, R"({"name":"BellhopModel"})"});
-        metas.push_back({"xyz789abc000", 8, R"({"name":"DemoModel"})"});
+        std::vector<dcp::v1::PluginInfo> plugins;
+        dcp::v1::PluginInfo p1;
+        p1.set_plugin_id("abc123def456");
+        p1.set_catalog_id(5);
+        p1.set_model_info(R"({"name":"BellhopModel"})");
+        plugins.push_back(std::move(p1));
+        dcp::v1::PluginInfo p2;
+        p2.set_plugin_id("xyz789abc000");
+        p2.set_catalog_id(8);
+        p2.set_model_info(R"({"name":"DemoModel"})");
+        plugins.push_back(std::move(p2));
 
-        auto executor = std::make_shared<FakeMetaExecutor>(std::move(metas));
+        auto executor = std::make_shared<FakeMetaExecutor>(std::move(plugins));
         master_.SetExecutor(std::move(executor));
 
         MasterInitConfig cfg;

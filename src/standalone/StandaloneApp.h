@@ -52,7 +52,6 @@ public:
     struct Options {
         int port;                    ///< HTTP 服务端口
         int maxCompletedJobs;        ///< 已完成作业最大缓存数（0=不限）
-        std::string catalogPath;     ///< catalog JSON 绝对路径，启动扫描时匹配 catalog id（空则不匹配）
 
         Options()
             : port(kDefaultMasterPort)

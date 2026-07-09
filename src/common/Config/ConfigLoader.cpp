@@ -129,12 +129,6 @@ bool LoadAppConfig(const std::string& path, AppConfig* config) {
         config->logging.console = SafeGet<bool>(logging, "console", config->logging.console);
     }
 
-    // ========== 插件配置 ==========
-    if (root["plugin"]) {
-        auto plugin = root["plugin"];
-        config->plugin.catalogPath = SafeGet<std::string>(plugin, "catalog_path", config->plugin.catalogPath);
-    }
-
     return true;
 }
 

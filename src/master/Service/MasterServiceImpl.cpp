@@ -335,15 +335,15 @@ std::string MasterServiceImpl::ResolvePluginId(int id, const std::string& plugin
     if (id < 0)
         return "";
 
-    // 尝试从 executor 元数据解析 id → plugin_id（standalone 模式可用；distributed 模式 TODO）
+    // 从 executor 插件信息解析 id -> plugin_id（standalone 查 SQLite；distributed 调 GetPluginsInfo RPC）
     auto* executor = m_jobDispatcher->GetExecutor();
     if (!executor)
         return "";
 
-    auto metas = executor->ListPluginMetas();
-    for (const auto& meta : metas) {
-        if (meta.id == id)
-            return meta.pluginId;
+    auto plugins = executor->GetPluginsInfo();
+    for (const auto& plugin : plugins) {
+        if (plugin.catalog_id() == id)
+            return plugin.plugin_id();
     }
     return "";
 }
@@ -652,15 +652,17 @@ void MasterServiceImpl::ListAlgorithms(google::protobuf::RpcController* controll
     response->set_code(0);
     response->set_message("ok");
 
-    auto* executor = m_jobDispatcher->GetExecutor();
-    auto executorAlgorithms = executor ? executor->ListAlgorithms() : std::vector<std::string>{};
-    if (!executorAlgorithms.empty()) {
-        for (const auto& name : executorAlgorithms) {
+    if (IsLocalMode()) {
+        // Standalone：算法来自同进程 WorkerComponent（插件注册表），无远程 Worker 上报
+        auto* executor = m_jobDispatcher->GetExecutor();
+        auto algorithms = executor ? executor->ListAlgorithms() : std::vector<std::string>{};
+        for (const auto& name : algorithms) {
             auto* info = response->add_algorithms();
             info->set_name(name);
             info->set_worker_count(1);
         }
     } else {
+        // Distributed：算法由各 Worker 经 UpdateWorkerAlgorithms 上报，WorkerRegistry 聚合 worker_count
         auto algorithms = m_workerRegistry->ListAlgorithms();
         for (const auto& pair : algorithms) {
             auto* info = response->add_algorithms();
@@ -680,15 +682,15 @@ void MasterServiceImpl::ListModels(google::protobuf::RpcController* controller,
     response->set_code(0);
     response->set_message("ok");
 
-    // 与 ListAlgorithms 一致，通过 executor 获取数据
+    // 通过 executor 获取插件信息（standalone 查 SQLite；distributed 调 GetPluginsInfo RPC）
     auto* executor = m_jobDispatcher->GetExecutor();
     if (executor) {
-        auto metas = executor->ListPluginMetas();  // standalone → WorkerComponent; distributed → TODO
-        for (const auto& meta : metas) {
+        auto plugins = executor->GetPluginsInfo();
+        for (const auto& plugin : plugins) {
             auto* info = response->add_models();
-            info->set_plugin_id(meta.pluginId);
-            info->set_id(meta.id);
-            info->set_model_info(meta.modelInfoJson);
+            info->set_plugin_id(plugin.plugin_id());
+            info->set_id(plugin.catalog_id());
+            info->set_model_info(plugin.model_info());
         }
     }
 

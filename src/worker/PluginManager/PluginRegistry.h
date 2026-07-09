@@ -23,6 +23,7 @@ namespace dcp {
 struct PluginRoute {
     std::string pluginId;
     int port = 0;
+    int catalogId = -1;               ///< catalog JSON models[].id（ZIP 插件专属；源码构建插件上报 -1，不建 id 索引）
     std::vector<std::string> functions;
 };
 
@@ -51,10 +52,11 @@ public:
      *
      * @param pluginId   SHA256(model_info.json) 前 12 位
      * @param port      插件 brpc 监听端口
+     * @param catalogId catalog JSON models[].id（无 catalog 传 -1，不建 id 索引）
      * @param functions model_info.json 中的 function 列表
      * @return true 注册成功（含幂等/崩溃恢复覆盖）
      */
-    bool Register(const std::string& pluginId, int port,
+    bool Register(const std::string& pluginId, int port, int catalogId,
                   const std::vector<std::string>& functions);
 
     /**
@@ -72,6 +74,13 @@ public:
      * @brief 根据 function 名查找对应的 plugin_id
      */
     std::optional<std::string> FindPluginByFunction(const std::string& function) const;
+
+    /**
+     * @brief 根据 catalog id 查找对应的 plugin_id
+     *
+     * 仅 catalogId >= 0 的注册会建立索引；未匹配返回 nullopt。
+     */
+    std::optional<std::string> FindPluginById(int id) const;
 
     /**
      * @brief 获取所有已注册插件的路由信息
@@ -92,6 +101,7 @@ private:
     mutable bthread::Mutex m_mutex;
     std::unordered_map<std::string, PluginRoute> m_routes;
     std::unordered_map<std::string, std::string> m_funcToPlugin;
+    std::unordered_map<int, std::string> m_idToPlugin;
 };
 
 }  // namespace dcp

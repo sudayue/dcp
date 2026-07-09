@@ -17,6 +17,11 @@
 
 namespace dcp {
 
+namespace {
+// GetPluginsInfo 查询 RPC 超时（ms）。元数据查询非热路径，给足 3s。
+constexpr int kGetPluginsInfoRpcTimeoutMs = 3000;
+}  // namespace
+
 RpcJobExecutor::RpcJobExecutor(ChannelProvider channelProvider, int maxRetries)
     : m_channelProvider(std::move(channelProvider)), m_maxRetries(maxRetries) {}
 
@@ -102,16 +107,41 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
     return false;
 }
 
-std::vector<std::string> RpcJobExecutor::ListAlgorithms() const {
-    // 分布式模式的算法列表由 MasterServiceImpl 从 JobRuntime 获取
-    // RpcJobExecutor 本身不维护算法列表
-    return {};
-}
+std::vector<dcp::v1::PluginInfo> RpcJobExecutor::GetPluginsInfo() const {
+    if (!m_channelProvider) {
+        WARNLOG("channel provider not initialized");
+        return {};
+    }
 
-std::vector<PluginMeta> RpcJobExecutor::ListPluginMetas() const {
-    // TODO(分布式-id路由): Master 需从 Worker 聚合 model_info.json 元数据以支持 id→plugin_id 解析。
-    // 短期方案：客户端直接传 plugin_id 路由；长期方案：Master 定期从 Worker 拉取或 Worker 启动时上报。
-    return {};
+    brpc::Channel* channel = m_channelProvider();
+    if (channel == nullptr) {
+        WARNLOG("no available worker channel");
+        return {};
+    }
+
+    // Worker 同构（所有 Worker 支持全量算法），rr 通道取任一 Worker 即得完整插件集
+    dcp::v1::WorkerService_Stub stub(channel);
+    dcp::v1::GetPluginsInfoRequest req;
+    dcp::v1::GetPluginsInfoResponse resp;
+    brpc::Controller cntl;
+    cntl.set_timeout_ms(kGetPluginsInfoRpcTimeoutMs);
+
+    stub.GetPluginsInfo(&cntl, &req, &resp, nullptr);
+    if (cntl.Failed()) {
+        WARNLOG("GetPluginsInfo RPC failed: error=%s", cntl.ErrorText().c_str());
+        return {};
+    }
+    if (resp.code() != 0) {
+        WARNLOG("GetPluginsInfo business error: code=%d msg=%s", resp.code(), resp.message().c_str());
+        return {};
+    }
+
+    std::vector<dcp::v1::PluginInfo> result;
+    result.reserve(resp.plugins_size());
+    for (const auto& plugin : resp.plugins()) {
+        result.push_back(plugin);
+    }
+    return result;
 }
 
 }  // namespace dcp
