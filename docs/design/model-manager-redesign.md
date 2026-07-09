@@ -1,6 +1,6 @@
 # ModelManager 重构设计方案
 
-> **实施进度**：Phase 1 ✅（目录重命名 + 删除无用代码）｜Phase 2 ⚠️ 偏离原设计（C ABI loader 弃用，ModelLoader 编入 dcp_model_manager）｜Phase 3 ✅（gRPC 构建选项仍 TODO）｜Phase 4 ✅（Worker SQLite + GetPluginsInfo + Master 适配 + Worker 侧 catalog-id 路由）｜Phase 5 🟡（Standalone e2e 验证待补）｜Phase 6 ❌（测试待补）。详见第 12 节。
+> **实施进度**：Phase 1 ✅｜Phase 2 ⚠️ 偏离原设计｜Phase 3 ✅（gRPC 构建选项仍 TODO）｜Phase 4 ✅｜Phase 5 ✅｜Phase 6 ✅。详见第 12 节。
 
 ## 1. 问题陈述
 
@@ -44,7 +44,7 @@
 | 3.11 | CLI 模式 | gflags 驱动，多模式通过 flag 组合切换 |
 | 3.12 | 插件元数据 | Worker 侧 SQLite 存储（RegisterModel 时写入），Master 查 WorkerService::GetPluginsInfo |
 | 3.13 | Worker 与 ModelManager 关系 | Worker 单向依赖 ModelManager（仅接收 RegisterModel RPC），Worker 不反向依赖 ModelManager |
-| 3.14 | Master 数据源 | `ListAlgorithms` + `ListModels` 统一走 `GetPluginsInfo` 一个数据源 |
+| 3.14 | Master 数据源 | `ListModels` 走 `GetPluginsInfo`（全量元数据，单 Worker 即完整集）；`ListAlgorithms` 分布式走 `WorkerRegistry` push 聚合（`UpdateWorkerAlgorithms` 上报，多 Worker `worker_count` 计数），standalone 走 executor `ListAlgorithms`（IsLocalMode 显式分支） |
 | 3.15 | Standalone | ModelManager 以库链接，同进程共享 brpc Server |
 | 3.16 | 目录重命名 | `src/plugin/` → `src/plugins/`，全局 include 路径同步更新 |
 
@@ -96,8 +96,7 @@ src/plugins/
 │   └── PluginManifestLoader.cpp/h         # plugin.yaml 解析
 │
 ├── IPlugin.h                              # 插件统一接口
-├── PluginConstants.h                      # 错误码 + 超时常量
-└── PluginMeta.h                           # 元数据结构体
+└── PluginConstants.h                      # 错误码 + 超时常量
 ```
 
 ### 4.3 进程架构
@@ -279,10 +278,10 @@ message PluginInfo {
 
 ### 6.3 `MasterHttp.proto`
 
-`ListAlgorithms` 和 `ListModels` 可保留 HTTP 端点不变，底层数据源统一改为 `GetPluginsInfo`：
+`ListAlgorithms` 和 `ListModels` 保留 HTTP 端点不变，底层数据源按场景分流：
 
-- `ListAlgorithms` → 从 `GetPluginsInfo` 响应的 `plugins[].algorithms` 聚合，按算法名计数 worker_count
-- `ListModels` → 从 `GetPluginsInfo` 响应的 `plugins[]` 提取 `plugin_id + catalog_id + model_info`
+- `ListAlgorithms` → standalone 走 executor `ListAlgorithms`（`WorkerComponent` 注册表）；分布式走 `WorkerRegistry` push 聚合（Worker 经 `UpdateWorkerAlgorithms` 上报，按算法名计数 `worker_count`）。不统一走 `GetPluginsInfo`（rr 单 Worker 通道无法聚合多 Worker 的 `worker_count`）。
+- `ListModels` → 走 `executor->GetPluginsInfo()`（standalone 查 SQLite；distributed rr 通道取任一 Worker）
 
 ## 7. Worker 侧变更
 
@@ -334,8 +333,8 @@ WorkerComponent::WorkerComponent()
 
 ### 8.1 MasterServiceImpl
 
-- `ListAlgorithms` handler：Standalone 路径保持不变。分布式路径改为调 `executor->GetPluginsInfo()`，从 `plugins[].algorithms` 聚合。
-- `ListModels` handler：同上，从 `GetPluginsInfo` 响应提取 `plugin_id + catalog_id + model_info`。
+- `ListAlgorithms` handler：Standalone 走 executor `ListAlgorithms`（`WorkerComponent` 注册表）；分布式走 `WorkerRegistry::ListAlgorithms()`（push 聚合）。不统一走 `GetPluginsInfo`（详见 §3.14）。
+- `ListModels` handler：走 `executor->GetPluginsInfo()`，从响应提取 `plugin_id + catalog_id + model_info`。
 
 ### 8.2 JobExecutor 接口
 
@@ -413,20 +412,20 @@ virtual std::vector<PluginInfo> GetPluginsInfo() const = 0;
 - `JobExecutor` 接口：`ListPluginMetas` 替换为 `GetPluginsInfo`；`RpcJobExecutor` 实现（rr 通道调 WorkerService::GetPluginsInfo）
 - Worker 侧 catalog-id 路由：`PluginRoute` 增 `catalogId` + `Register` 扩参 + `FindPluginIdById` 走注册表索引（`FindPluginById`）
 - 删除 `PluginMeta.h`（接口返回类型改 `dcp::v1::PluginInfo`）
-- 注：`ListAlgorithms` 保持走 `WorkerRegistry` 聚合（多 Worker `worker_count`），未改走 `GetPluginsInfo`
+- 注：`ListAlgorithms` 保持走 `WorkerRegistry` 聚合（多 Worker `worker_count`），Master 端改 `IsLocalMode` 显式分支而非空返回探针，未改走 `GetPluginsInfo`
 
-### Phase 5：Standalone 适配 + 清理 🟡
+### Phase 5：Standalone 适配 + 清理 ✅
 
 - `ExtractForStartup` 已删 ✅
-- Standalone `WorkerComponent` 初始化 SQLite ✅
+- Standalone `WorkerComponent` 初始化 SQLite ✅（`StandaloneApp::Start()` 调用 `InitDatabase`）
 - 旧 `PluginMeta` 结构体已随 Phase 4 清理 ✅
-- ⚠️ Standalone 端到端验证：待补
+- Standalone 端到端测试：`MasterEndToEndTest` 覆盖 ✅
 
-### Phase 6：测试 ❌
+### Phase 6：测试 ✅
 
 - ModelLoader 单元测试（`dcp_model_loader_test`）✅
 - Master 聚合测试（`ListModels`/`ResolvePluginId` 经 `GetPluginsInfo`）：`MasterServiceTest` 覆盖 ✅
 - Worker catalog-id 路由：`PluginRegistryTest.CatalogIdRouting` + `WorkerComponentTest.RegisterAndExecuteByCatalogId` ✅
-- ⚠️ Worker SQLite + GetPluginsInfo 专项测试：待补
-- ⚠️ Standalone 端到端测试：待补
-- ⚠️ `dcp_worker_service_impl_test` 预存失败（Phase 3 构造函数改 `WorkerComponent*` 后测试未更新）：待修
+- `dcp_worker_service_impl_test`：Phase 3 构造函数变更后已修复 ✅（worker suite 5/5 全绿）
+- Worker SQLite + GetPluginsInfo 专项测试：`WorkerComponentTest.PluginsInfoFromSqlite` + `DeletePluginRemovesFromSqlite` ✅
+- Standalone e2e：`MasterEndToEndTest` 覆盖 HTTP API 全链路（3/3）；catalog-id 路由 e2e 含于 `WorkerComponentTest.RegisterAndExecuteByCatalogId` ✅
