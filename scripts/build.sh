@@ -23,6 +23,8 @@ usage() {
 
 环境变量:
   DCP_PLUGIN_DIRECTORIES  指定要构建的插件目录
+  DCP_OFFLINE=1           离线模式：conan install 添加 --no-remote，禁止网络访问
+                          （离线服务器建议持久化设置：export DCP_OFFLINE=1）
 
 说明:
   prod 模式与 release 等同，额外关闭 BUILD_TESTING 并添加 -pthread 链接标志。
@@ -31,6 +33,7 @@ usage() {
   aarch64 环境自动走 Conan（配合 conan/profiles/aarch64）。
   --cache-restore 用于离线环境：从 x86_64 联网机准备的 cache tarball 恢复
   依赖源码/binary，避免从网络下载。首次 restore 后本地即缓存，后续无需再指定。
+  离线服务器上设置 export DCP_OFFLINE=1 可持久化跳过所有网络请求。
 USAGE
 }
 
@@ -136,12 +139,19 @@ if ! command -v conan &> /dev/null; then
 fi
 
 echo "=== Conan 模式：安装依赖 (arch=${DCP_ARCH}) ==="
+# 离线模式：--cache-restore 或 DCP_OFFLINE=1 时添加 --no-remote
+CONAN_INSTALL_EXTRA=""
+if [[ -n "${CACHE_RESTORE_FILE}" ]] || [[ "${DCP_OFFLINE:-0}" == "1" ]]; then
+    CONAN_INSTALL_EXTRA="--no-remote"
+    echo "  (离线模式: --no-remote)"
+fi
 conan install "${ROOT_DIR}" \
     -of="${BUILD_DIR}" \
     -s "build_type=${BUILD_TYPE}" \
     -pr=default \
     -pr="${DCP_CONAN_PROFILE}" \
-    --build=missing
+    --build=missing \
+    ${CONAN_INSTALL_EXTRA}
 
 echo "=== CMake 配置（Conan 模式）==="
 cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" \
