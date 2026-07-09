@@ -16,6 +16,15 @@
 #   ./scripts/dev/run-plugin.sh my_zip_model 8723          # ZIP 算法包（model_info.json）
 #
 # 启动后插件进程会自动发送 RegisterModel RPC 注册自己，失败时后台持续重试（指数退避）。
+#
+# ZIP 插件 catalog id 匹配（可选，仅 ZIP 算法包生效）：
+#   dcp_model_manager 启动时用 catalog JSON 与 model_info.json 做字段匹配，
+#   得到 catalog id（无匹配则为 -1）。catalog id 用于作业的 id 路由和模型展示。
+#
+#   启用：编辑 config/dcp.yaml，添加 plugin.catalog_path: "PROPOGATION.json"
+#        （脚本自动 awk 读取、解析为绝对路径、注入 --catalog 参数）
+#   禁用（默认）：不设置或文件不存在 → 不传 --catalog → catalogId=-1
+
 # =============================================================================
 
 set -euo pipefail

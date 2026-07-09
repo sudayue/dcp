@@ -1,5 +1,7 @@
 # ModelManager 重构设计方案
 
+> **实施进度**：Phase 1 ✅（目录重命名 + 删除无用代码）｜Phase 2 ⚠️ 偏离原设计（C ABI loader 弃用，ModelLoader 编入 dcp_model_manager）｜Phase 3 ✅（gRPC 构建选项仍 TODO）｜Phase 4 ✅（Worker SQLite + GetPluginsInfo + Master 适配 + Worker 侧 catalog-id 路由）｜Phase 5 🟡（Standalone e2e 验证待补）｜Phase 6 ❌（测试待补）。详见第 12 节。
+
 ## 1. 问题陈述
 
 当前模型加载（ZIP 插件）的功能拆分在两个位置，边界不合理：
@@ -34,9 +36,9 @@
 | 3.3 | 配置文件 | 不读 dcp.yaml，所有配置来自 CLI 参数 |
 | 3.4 | catalog 文件 | 外部文件，通过 `--catalog` 参数传入 |
 | 3.5 | 插件类型边界 | ModelManager 只管 ZIP 算法包（函数指针 + JSON in/out）；源码构建插件（IPlugin）仍由 dcp_plugin_host 服务 |
-| 3.6 | loader 加载方式 | **dlopen RTLD_LOCAL**（非直接链接），C ABI，保证算法 .so 符号完全隔离 |
-| 3.7 | loader 接口 | 纯 C ABI（4 个函数），`dcp_model_manager` 通过 dlsym 调用 |
-| 3.8 | loader 依赖 | 零框架依赖（nlohmann_json + OpenSSL::Crypto + dl + pthread） |
+| 3.6 | loader 加载方式 | ModelLoader 为 C++ 类，**直接编入 dcp_model_manager**（静态链接，无独立 .so）；唯一 dlopen 是内部加载第三方预编译算法 .so（RTLD_NOW\|RTLD_LOCAL） |
+| 3.7 | loader 接口 | C++ 类 API（`Load()` 工厂 + Get* 访问器 + `Execute()`），无 C ABI、无跨 .so dlsym |
+| 3.8 | loader 依赖 | 随 dcp_model_manager 编入，复用可执行文件依赖（nlohmann_json + OpenSSL::Crypto + dl） |
 | 3.9 | RPC 协议 | 构建时选择 brpc / gRPC，同一套 `.proto` 文件，不同产物 |
 | 3.10 | HTTP 支持 | HTTP 为 proto service 的 JSON 转码 |
 | 3.11 | CLI 模式 | gflags 驱动，多模式通过 flag 组合切换 |
@@ -56,8 +58,8 @@ ZIP 算法包                         源码构建插件
        │                                  │
        ▼                                  ▼
 dcp_model_manager                  dcp_plugin_host (保留)
-  dlopen RTLD_LOCAL                  dlopen IPlugin .so
-    libdcp_model_loader.so           → IPlugin*
+  ModelLoader (编入 C++ 类)          dlopen IPlugin .so
+    内部 dlopen 算法 .so             -> IPlugin*
     → 函数指针                       → PluginHostService → brpc
   brpc/gRPC Service (直实现)              │
        │                                  │
@@ -65,7 +67,7 @@ dcp_model_manager                  dcp_plugin_host (保留)
                     │ RegisterModel RPC (同一 proto)
                     ▼
                  Worker
-              PluginRegistry (路由表)
+              PluginRegistry (路由表 + catalog id 索引)
               SQLite (插件元数据)
 ```
 
@@ -83,10 +85,9 @@ src/plugins/
 │   ├── ModelManagerService.cpp/h          # brpc PluginRuntimeService 直实现
 │   ├── RegistrationHelper.cpp/h           # Worker 自注册逻辑
 │   │
-│   └── Loader/                            # libdcp_model_loader.so（零框架依赖）
-│       ├── CMakeLists.txt
-│       ├── ModelLoader.h                  # C ABI 声明（4 函数）+ C++ 内部类
-│       └── ModelLoader.cpp                # model_info.json + catalog + SHA256 + dlopen + env + dlsym
+│   └── Loader/                            # ModelLoader C++ 类（编入 dcp_model_manager，无独立 .so）
+│       ├── ModelLoader.h                  # ModelLoader 类声明（Load 工厂 + Get* + Execute）
+│       └── ModelLoader.cpp                # model_info.json + catalog + SHA256 + dlopen 算法 .so + env + dlsym
 │
 ├── Host/                                  # dcp_plugin_host 保留
 │   ├── CMakeLists.txt
@@ -133,17 +134,14 @@ src/plugins/
 ```
 main()
   ├─ gflags 解析 (--model-dir, --rpc, --register-to, --http, --input, --catalog)
-  ├─ dlopen("libdcp_model_loader.so", RTLD_NOW | RTLD_LOCAL)
-  │   └─ dlsym model_loader_init / model_loader_execute / model_loader_get_info / model_loader_destroy
-  │
-  ├─ model_loader_init(modelDir, catalogPath)
+  ├─ ModelLoader::Load(modelDir, catalogPath)   // 静态工厂，失败返回 nullptr
   │   ├─ 解析 model_info.json
-  │   ├─ SHA256 → pluginId
-  │   ├─ 匹配 catalog JSON → catalogId
-  │   ├─ dlopen 算法 .so (DylibLoader::SafeDlopen)
-  │   ├─ 环境注入 (source env.sh → setenv)
-  │   └─ dlsym calc_function_name → 函数指针
-  │   → 返回不透明 handle + 填充 ModelInfo struct
+  │   ├─ SHA256 -> pluginId
+  │   ├─ 匹配 catalog JSON -> catalogId
+  │   ├─ dlopen 算法 .so (RTLD_NOW | RTLD_LOCAL)
+  │   ├─ 环境注入 (source env.sh -> setenv)
+  │   └─ dlsym calc_function_name -> 函数指针
+  │   -> 返回 unique_ptr<ModelLoader>，成员持有 handle / 元数据
   │
   ├─ [有 --rpc / --register-to]
   │   ├─ 创建 ModelManagerService(handle) → 注册到 brpc/gRPC Server
@@ -154,7 +152,7 @@ main()
   │   └─ HTTP = proto service JSON 转码
   │
   ├─ [有 --input]
-  │   └─ model_loader_execute(handle, input) → stdout → process exit
+  │   └─ loader->Execute(input) → stdout → process exit
   │
   └─ [无 --input]
       └─ Server 阻塞服务
@@ -198,60 +196,51 @@ bellhop/
 └── lib/libdcp_plugin_bellhop.so  # IPlugin 实现
 ```
 
-## 5. Loader C ABI (`libdcp_model_loader.so`)
+## 5. ModelLoader（C++ 类，编入 dcp_model_manager）
 
-### 5.1 公共结构体
+> **方案变更（Phase 2 偏离原设计）**：原设计为独立 `libdcp_model_loader.so` + 纯 C ABI（4 函数）+ dlsym。
+> 实际将 `ModelLoader` 作为 C++ 类直接编译进 `dcp_model_manager` 可执行文件（`src/plugins/ModelManager/Loader/`），
+> 无独立 .so、无 C ABI、无跨 .so dlsym。唯一保留的 dlopen 是 `Load()` 内部加载第三方预编译算法 .so（`RTLD_NOW | RTLD_LOCAL`）。
+
+### 5.1 类接口
 
 ```cpp
-// 纯 C struct，跨 .so 边界安全
-struct ModelInfo {
-    char* pluginId;           // SHA256(model_info.json)[:12]
-    char* pluginVersion;      // 版本号
-    char* displayName;        // 机构名
-    char* libraryName;        // dynamic_link_lib_name
-    char* calcFunctionName;   // dlsym 符号名
-    int   calcFuncSignature;  // 0=string_ref, 1=cstr
-    char* envScript;          // env_script 文件名，NULL 无
-    char* modelInfoJson;      // model_info.json 原文（归一化 JSON）
-    int   catalogId;          // 匹配到的 catalog id，-1 无
-    char** algorithms;        // 算法名列表，NULL 终止
-    int    algorithmCount;
+class ModelLoader {
+public:
+    // 全自动加载：解析 model_info.json + catalog -> SHA256 -> 匹配 catalog ->
+    //            dlopen 算法 .so -> env 注入 -> dlsym。失败返回 nullptr
+    static std::unique_ptr<ModelLoader> Load(const std::string& modelDir,
+                                             const std::string& catalogPath = "");
+    ~ModelLoader();  // dlclose 算法 .so，释放内部资源
+
+    ModelLoader(const ModelLoader&) = delete;
+    ModelLoader& operator=(const ModelLoader&) = delete;
+
+    const std::string& GetPluginId() const;       // SHA256(model_info.json)[:12]
+    const std::string& GetVersion() const;        // model_info.json version
+    const std::string& GetModelInfoJson() const;  // model_info.json 原文（归一化 JSON）
+    int GetCatalogId() const;                     // 匹配到的 catalog id，-1 无
+    const std::vector<std::string>& GetAlgorithms() const;  // 算法名列表
+
+    int Execute(const std::string& inputJson, std::string& outputJson);  // 0 成功，非 0 失败
 };
 ```
 
-### 5.2 C ABI 函数（4 个）
+### 5.2 依赖
 
-```c
-// 全自动初始化：扫描目录 → 解析 model_info.json + catalog → SHA256 →
-//                匹配 catalog → dlopen 算法 .so → env 注入 → dlsym
-// 失败返回 NULL
-void* model_loader_init(const char* modelDir, const char* catalogPath);
-
-// 执行计算，outputJson 由 loader malloc，调用方 free
-int model_loader_execute(void* handle, const char* inputJson, char** outputJson);
-
-// 获取元信息（供 manager 构造 RegisterModel RPC）
-int model_loader_get_info(void* handle, ModelInfo* info);
-
-// 销毁（dlclose 算法 .so，释放内部资源）
-void model_loader_destroy(void* handle);
-```
-
-### 5.3 依赖
+随 `dcp_model_manager` 编入，复用可执行文件依赖：
 
 | 库 | 用途 |
 |---|---|
-| `nlohmann_json` | model_info.json 解析、catalog JSON 解析 |
+| `nlohmann_json` | model_info.json / catalog JSON 解析 |
 | `OpenSSL::Crypto` | SHA256 |
-| `dl` | dlopen / dlsym / dlclose |
-| `pthread` | 信号处理（DylibLoader） |
+| `dl` | dlopen / dlsym / dlclose（加载第三方算法 .so） |
 
-### 5.4 不依赖
+### 5.3 不依赖
 
-- brpc / protobuf
+- brpc / protobuf（ModelLoader 不接触 RPC，由 `ModelManagerService` 桥接）
 - yaml-cpp
-- dcp_common
-- dcp::plugin_sdk（IPlugin.h）
+- dcp::plugin_sdk（IPlugin.h）-- ModelManager 只管函数指针模型，不接触 IPlugin
 
 ## 6. Proto 变更
 
@@ -366,13 +355,16 @@ virtual std::vector<PluginInfo> GetPluginsInfo() const = 0;
 
 ## 10. 要删除的文件
 
-| 文件 | 原因 |
-|---|---|
-| `plugins/model_loader/CMakeLists.txt` | loader 构建文件重建在 `src/plugins/loader/` |
-| `plugins/model_loader/GenericDylibPlugin.cpp/h` | 逻辑合并到 loader + ModelManager |
-| `plugins/model_loader/plugin.yaml` | 不再需要（loader 不是独立插件包） |
-| `src/worker/plugin_manager/PluginZipExtractor.cpp/h` | 不再需要 ZIP 解压 |
-| `src/worker/plugin_manager/PluginMetaStore.cpp/h` | 由 Worker SQLite 替代 |
+> **Phase 1 已完成**：下列删除均已落地。
+
+| 文件 | 原因 | 状态 |
+|---|---|---|
+| `plugins/model_loader/CMakeLists.txt` | loader 重建在 `src/plugins/ModelManager/Loader/` | ✅ 已删 |
+| `plugins/model_loader/GenericDylibPlugin.cpp/h` | 逻辑合并到 ModelLoader | ✅ 已删 |
+| `plugins/model_loader/plugin.yaml` | loader 不是独立插件包 | ✅ 已删 |
+| `src/worker/plugin_manager/PluginZipExtractor.cpp/h` | 不再需要 ZIP 解压 | ✅ 已删 |
+| `src/worker/plugin_manager/PluginMetaStore.cpp/h` | 由 Worker SQLite 替代 | ✅ 已删 |
+| `src/plugins/PluginMeta.h` | JobExecutor 改用 GetPluginsInfo（Phase 4），PluginMeta 无引用 | ✅ 已删（Phase 4） |
 
 ## 11. 重命名范围
 
@@ -388,47 +380,53 @@ virtual std::vector<PluginInfo> GetPluginsInfo() const = 0;
 
 ## 12. 实施 Phase
 
-### Phase 1：目录重命名 + 删除无用代码（纯工程变更，不改功能逻辑）
+> 状态：Phase 1 ✅ ｜ Phase 2 ⚠️（偏离）｜ Phase 3 ✅（gRPC 构建选项 TODO）｜ Phase 4 ✅ ｜ Phase 5 🟡 ｜ Phase 6 ❌
 
-- `src/plugin/` → `src/plugins/`，全局 `#include "plugin/` → `#include "plugins/`
+### Phase 1：目录重命名 + 删除无用代码 ✅
+
+- `src/plugin/` -> `src/plugins/`，全局 `#include "plugin/` -> `#include "plugins/`
 - 删除 `PluginZipExtractor.cpp/h`、`PluginMetaStore.cpp/h`
 - 删除 `kPluginZipDir` 常量
 - 删除 `WorkerApp::ExtractForStartup()` 调用、`StandaloneMain` 对应调用
 - `PluginRegService` 去掉 `PluginMetaStore*` 依赖、`WorkerComponent` 去掉 `m_metaStore`
 
-### Phase 2：`libdcp_model_loader.so` 重建（C ABI）
+### Phase 2：ModelLoader 重建 ⚠️（偏离原设计）
 
-- 在 `src/plugins/loader/` 新建 CMakeLists.txt，构建零框架依赖的 loader
-- 将 `ModelLoader.cpp/h`、`DylibLoader.cpp/h` 搬入
-- `ModelLoader` 暴露 4 个 C ABI 函数（`model_loader_init/execute/get_info/destroy`）
-- `GenericDylibPlugin` 逻辑合并到 loader 内部
-- 旧 `plugins/model_loader/` 目录删除
+- 原设计：`src/plugins/loader/` 独立 `libdcp_model_loader.so` + C ABI（4 函数）+ dlsym
+- **实际**：`ModelLoader` C++ 类编入 `dcp_model_manager`（`src/plugins/ModelManager/Loader/`），无 .so、无 C ABI
+- `GenericDylibPlugin` 逻辑合并到 ModelLoader
+- 旧 `plugins/model_loader/` 目录已删
 
-### Phase 3：`dcp_model_manager` 新建
+### Phase 3：`dcp_model_manager` 新建 ✅
 
-- 在 `src/plugins/ModelManager/` 新建 CMakeLists.txt
-- 编写 `ModelManagerMain.cpp`（gflags CLI + 模式分发）
-- 实现 `ModelManagerService`（brpc/gRPC PluginRuntimeService 直实现，调 loader C ABI）
-- 实现 `RegistrationHelper`（Worker 自注册）
-- 支持 brpc/gRPC 构建时选择
+- `src/plugins/ModelManager/` 新建 CMakeLists.txt，`ModelLoader.cpp` 直接编入可执行文件
+- `ModelManagerMain.cpp`（gflags CLI + 模式分发）
+- `ModelManagerService`（brpc PluginRuntimeService 直实现，调 ModelLoader）
+- `RegistrationHelper`（Worker 自注册）
+- ⚠️ gRPC 构建时选择（`-DDCP_RPC_BACKEND=grpc`）仍 TODO
 
-### Phase 4：Worker SQLite + GetPluginsInfo + Master 适配
+### Phase 4：Worker SQLite + GetPluginsInfo + Master 适配 ✅
 
-- Worker 引入 SQLite，`RegisterModel` handler 写入 SQLite
+- Worker 引入 SQLite，`RegisterModel` handler 写入 SQLite（`InitDatabase/SavePlugin/DeletePlugin`）
 - `WorkerService::GetPluginsInfo` RPC + 实现（查 SQLite 聚合）
-- Master `ListAlgorithms` + `ListModels` 改走 `GetPluginsInfo`
-- `JobExecutor` 接口更新、`RpcJobExecutor` 实现
+- Master `ListModels` + `ResolvePluginId` 改走 `executor->GetPluginsInfo()`
+- `JobExecutor` 接口：`ListPluginMetas` 替换为 `GetPluginsInfo`；`RpcJobExecutor` 实现（rr 通道调 WorkerService::GetPluginsInfo）
+- Worker 侧 catalog-id 路由：`PluginRoute` 增 `catalogId` + `Register` 扩参 + `FindPluginIdById` 走注册表索引（`FindPluginById`）
+- 删除 `PluginMeta.h`（接口返回类型改 `dcp::v1::PluginInfo`）
+- 注：`ListAlgorithms` 保持走 `WorkerRegistry` 聚合（多 Worker `worker_count`），未改走 `GetPluginsInfo`
 
-### Phase 5：Standalone 适配 + 清理
+### Phase 5：Standalone 适配 + 清理 🟡
 
-- Standalone WorkerComponent 初始 SQLite
-- 清理旧 `PluginMeta` 结构体（若有冗余）
-- Standalone 端到端验证
+- `ExtractForStartup` 已删 ✅
+- Standalone `WorkerComponent` 初始化 SQLite ✅
+- 旧 `PluginMeta` 结构体已随 Phase 4 清理 ✅
+- ⚠️ Standalone 端到端验证：待补
 
-### Phase 6：测试
+### Phase 6：测试 ❌
 
-- loader 单元测试（独立链接，无 brpc）
-- ModelManager 各模式测试
-- Worker SQLite + GetPluginsInfo 测试
-- Master 聚合测试
-- Standalone 端到端测试
+- ModelLoader 单元测试（`dcp_model_loader_test`）✅
+- Master 聚合测试（`ListModels`/`ResolvePluginId` 经 `GetPluginsInfo`）：`MasterServiceTest` 覆盖 ✅
+- Worker catalog-id 路由：`PluginRegistryTest.CatalogIdRouting` + `WorkerComponentTest.RegisterAndExecuteByCatalogId` ✅
+- ⚠️ Worker SQLite + GetPluginsInfo 专项测试：待补
+- ⚠️ Standalone 端到端测试：待补
+- ⚠️ `dcp_worker_service_impl_test` 预存失败（Phase 3 构造函数改 `WorkerComponent*` 后测试未更新）：待修

@@ -45,11 +45,12 @@ standalone:
   max_completed_jobs: 100
 
 # ---------------------------------------------------------------------------
-# 插件配置（PluginHost 读取）
+# 插件配置（由插件启动脚本读取，不进 C++ AppConfig）
 # ---------------------------------------------------------------------------
 plugin:
   # catalog JSON 文件名（与 dcp.yaml 同目录，即 /opt/dcp/conf/）
-  # PluginHost 启动时读取，与 model_info.json 做动态字段匹配获取 catalog id。
+  # 由 run-plugin.sh / run-all-plugins.sh / plugin-entrypoint.sh 读取，
+  # 经 --catalog 传给 dcp_model_manager，其内部与 model_info.json 做动态字段匹配获取 catalog id。
   # 匹配规则：遍历 catalog models[] 的 fields（id 除外），逐一比对同名字段值。
   # 示例：catalog_path: "PROPOGATION.json"
   catalog_path: "PROPOGATION.json"

@@ -11,8 +11,9 @@
 #   DCP_PLUGIN_BASE_DIR    - 插件根目录（默认 /opt/dcp/plugins/model）
 #   DCP_REGISTER_TO        - Worker/Standalone 端点（覆盖 dcp.yaml standalone.port 推导值；
 #                            dcp_model_manager 不读 dcp.yaml，ZIP 包必须显式指定）
-#   DCP_CATALOG            - catalog JSON 文件路径（覆盖 dcp.yaml plugin.catalog_path）
-#   DCP_CONF               - dcp.yaml 路径（默认 /opt/dcp/conf/dcp.yaml）
+#   DCP_CATALOG            - catalog JSON 文件绝对路径（传 dcp_model_manager --catalog
+#                            做 catalog id 匹配；未设置则回退 dcp.yaml
+#                            plugin.catalog_path；空则匹配关闭）
 # =============================================================================
 
 set -euo pipefail
