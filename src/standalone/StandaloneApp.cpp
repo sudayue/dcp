@@ -114,6 +114,22 @@ bool StandaloneApp::Start()
         ERRLOG("failed to initialize SQLite plugin metadata store");
     }
 
+    // 装配持久化回调：RegisterModel 成功后写入 SQLite（与分布式 WorkerApp::Start() 一致）
+    m_workerComponent->GetRegService()->SetPersistCallback(
+        [this](const std::string& pluginId, int port, const std::string& version,
+               int catalogId, const std::string& modelInfo,
+               const std::vector<std::string>& algorithms) {
+            m_workerComponent->SavePlugin(pluginId, port, version, catalogId, modelInfo, algorithms);
+        });
+
+    // 装配移除回调：UnregisterModel / 驱逐时删除 SQLite 记录
+    m_workerComponent->GetRegService()->SetRemoveCallback([this](const std::string& pluginId) {
+        m_workerComponent->DeletePlugin(pluginId);
+    });
+
+    // 启动健康探测：清理崩溃且永不重注册的插件残留路由（层 3）
+    m_workerComponent->StartHealthProbe();
+
     if (!InitServer()) {
         return false;
     }
