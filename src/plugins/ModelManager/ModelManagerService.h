@@ -1,6 +1,6 @@
 /**
  * @file ModelManagerService.h
- * @brief ModelManager 的 PluginRuntimeService 实现 — 通过 dlopen 调用 loader C ABI
+ * @brief ModelManager 的 PluginRuntimeService 实现 - 直接持有 dcp::ModelLoader
  */
 
 #ifndef DCP_PLUGINS_MODEL_MANAGER_SERVICE_H
@@ -12,30 +12,15 @@
 
 #include "plugin_runtime.pb.h"
 
-// loader C ABI 类型（与 ModelLoader.h 保持一致）
-typedef struct {
-    char* pluginId;
-    char* pluginVersion;
-    char* modelInfoJson;
-    int   catalogId;
-    char** algorithms;
-    int   algorithmCount;
-} LoaderModelInfo;
-
-typedef void* (*ModelLoaderInitFn)(const char* modelDir, const char* catalogPath);
-typedef int (*ModelLoaderExecuteFn)(void* handle, const char* inputJson, char** outputJson);
-typedef int (*ModelLoaderGetInfoFn)(void* handle, LoaderModelInfo* info);
-typedef void (*ModelLoaderDestroyFn)(void* handle);
+#include "ModelLoader.h"
 
 namespace dcp {
 
 class ModelManagerService : public dcp::plugin::v1::PluginRuntimeService {
 public:
-    ModelManagerService(void* loaderHandle,
-                        const LoaderModelInfo& info,
-                        ModelLoaderExecuteFn executeFn,
-                        ModelLoaderDestroyFn destroyFn);
-    ~ModelManagerService() override;
+    /// 接管 loader 所有权；从 loader 读取 pluginId/version/algorithms 等供 Handshake 使用
+    explicit ModelManagerService(std::unique_ptr<ModelLoader> loader);
+    ~ModelManagerService() override = default;
 
     void Handshake(google::protobuf::RpcController* controller,
                    const dcp::plugin::v1::PluginHandshakeRequest* request,
@@ -53,9 +38,7 @@ public:
                      google::protobuf::Closure* done) override;
 
 private:
-    void* m_loaderHandle;
-    ModelLoaderExecuteFn m_executeFn;
-    ModelLoaderDestroyFn m_destroyFn;
+    std::unique_ptr<ModelLoader> m_loader;
 
     std::string m_pluginId;
     std::string m_pluginVersion;

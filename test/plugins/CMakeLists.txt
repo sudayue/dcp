@@ -1,0 +1,25 @@
+# Plugins 模块测试
+#
+# dcp_model_loader_test：直接编译 ModelLoader.cpp 进测试二进制（不走 dlopen loader.so），
+# 以极小 libtest_algo.so 为 fixture，覆盖算法名原样 / pluginId 规范化 / Execute 双约定 /
+# 负例不崩溃 / function[] 回退。
+
+# 测试用极小算法 .so（string_ref + cstr 两种调用约定）
+add_library(dcp_test_algo SHARED unit/TestAlgo.cpp)
+set_target_properties(dcp_test_algo PROPERTIES OUTPUT_NAME test_algo)
+target_compile_features(dcp_test_algo PRIVATE cxx_std_17)
+
+dcp_add_gtest(dcp_model_loader_test
+    SOURCES unit/ModelLoaderTest.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/ModelManager/Loader/ModelLoader.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/common
+             ${PROJECT_SOURCE_DIR}/src/plugins/ModelManager/Loader
+    LIBS spdlog::spdlog nlohmann_json::nlohmann_json OpenSSL::Crypto dl pthread
+)
+add_dependencies(dcp_model_loader_test dcp_test_algo)
+target_compile_definitions(dcp_model_loader_test PRIVATE
+    DCP_TEST_ALGO_SO_PATH="$<TARGET_FILE:dcp_test_algo>"
+)
+
+message(STATUS "Plugin module tests configured:")
+message(STATUS "  - dcp_model_loader_test (unit)")

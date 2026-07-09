@@ -67,10 +67,10 @@ suite_regex() {
         master) echo '^dcp_master_.*' ;;
         worker) echo '^dcp_worker_.*' ;;
         bellhop) echo '^dcp_bellhop_.*' ;;
-        plugin) echo '^(dcp_common_plugin_runtime_manager_test|dcp_worker_plugin_integration_test)$' ;;
+        plugin) echo '^(dcp_common_plugin_runtime_manager_test|dcp_worker_plugin_integration_test|dcp_model_loader_test)$' ;;
         standalone) echo '^dcp_standalone_.*' ;;
         http-e2e) echo '^dcp_http_e2e_test$' ;;
-        unit) echo '^(dcp_smoke_test|dcp_common_model_validation_test|dcp_common_plugin_runtime_manager_test|dcp_common_algorithm_registry_test|dcp_common_local_executor_test|dcp_common_rpc_executor_test|dcp_common_config_loader_test|dcp_master_service_test|dcp_master_job_runtime_test|dcp_master_channel_manager_test|dcp_master_ha_config_test|dcp_worker_scheduler_client_test|dcp_worker_service_impl_test|dcp_bellhop_interface_test|dcp_bellhop_params_test)$' ;;
+        unit) echo '^(dcp_smoke_test|dcp_common_model_validation_test|dcp_common_plugin_runtime_manager_test|dcp_common_algorithm_registry_test|dcp_common_local_executor_test|dcp_common_rpc_executor_test|dcp_common_config_loader_test|dcp_master_service_test|dcp_master_job_runtime_test|dcp_master_channel_manager_test|dcp_master_ha_config_test|dcp_worker_scheduler_client_test|dcp_worker_service_impl_test|dcp_bellhop_interface_test|dcp_bellhop_params_test|dcp_model_loader_test)$' ;;
         integration) echo '^(dcp_master_scheduler_workflow_test|dcp_master_http_service_test|dcp_master_restful_routing_test|dcp_master_circuit_breaker_test|dcp_worker_execution_test|dcp_worker_plugin_integration_test|dcp_bellhop_calculation_test|dcp_standalone_integration_test)$' ;;
         system) echo '^(dcp_master_end_to_end_test|dcp_master_ha_e2e_test|dcp_bellhop_e2e_test|dcp_http_e2e_test|dcp_standalone_e2e_test|dcp_standalone_system_test)$' ;;
         *)

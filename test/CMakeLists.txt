@@ -44,6 +44,9 @@ if(GTest_FOUND)
     # Worker 模块测试
     add_subdirectory(worker)
 
+    # Plugin 模块测试（ModelLoader）
+    add_subdirectory(plugins)
+
     # Standalone 模块测试（单机模式）
     add_subdirectory(standalone)
 else()

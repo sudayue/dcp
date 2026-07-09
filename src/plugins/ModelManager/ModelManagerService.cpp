@@ -5,8 +5,7 @@
 
 #include "ModelManagerService.h"
 
-#include <cstdlib>
-#include <cstring>
+#include <string>
 
 #include <brpc/closure_guard.h>
 
@@ -15,40 +14,14 @@
 
 namespace dcp {
 
-namespace {
-
-std::string SafeStr(const char* s)
+ModelManagerService::ModelManagerService(std::unique_ptr<ModelLoader> loader)
+    : m_loader(std::move(loader))
+    , m_pluginId(m_loader->GetPluginId())
+    , m_pluginVersion(m_loader->GetVersion())
+    , m_modelInfoJson(m_loader->GetModelInfoJson())
+    , m_catalogId(m_loader->GetCatalogId())
+    , m_algorithms(m_loader->GetAlgorithms())
 {
-    return s ? std::string(s) : std::string();
-}
-
-}  // namespace
-
-ModelManagerService::ModelManagerService(void* loaderHandle,
-                                         const LoaderModelInfo& info,
-                                         ModelLoaderExecuteFn executeFn,
-                                         ModelLoaderDestroyFn destroyFn)
-    : m_loaderHandle(loaderHandle)
-    , m_executeFn(executeFn)
-    , m_destroyFn(destroyFn)
-    , m_pluginId(SafeStr(info.pluginId))
-    , m_pluginVersion(SafeStr(info.pluginVersion))
-    , m_modelInfoJson(SafeStr(info.modelInfoJson))
-    , m_catalogId(info.catalogId)
-{
-    for (int i = 0; i < info.algorithmCount; ++i) {
-        if (info.algorithms && info.algorithms[i]) {
-            m_algorithms.push_back(info.algorithms[i]);
-        }
-    }
-}
-
-ModelManagerService::~ModelManagerService()
-{
-    if (m_destroyFn && m_loaderHandle) {
-        m_destroyFn(m_loaderHandle);
-        m_loaderHandle = nullptr;
-    }
 }
 
 void ModelManagerService::Handshake(google::protobuf::RpcController* controller,
@@ -116,20 +89,18 @@ void ModelManagerService::Execute(google::protobuf::RpcController* controller,
             effectiveAlgorithm.c_str(), request->request_id().c_str(),
             request->payload_json().size());
 
-    char* rawOutput = nullptr;
-    int rc = m_executeFn(m_loaderHandle, request->payload_json().c_str(), &rawOutput);
+    std::string output;
+    int rc = m_loader->Execute(request->payload_json(), output);
     if (rc != 0) {
         response->set_code(kPluginErrorAlgorithmRuntime);
         response->set_message("algorithm returned error code " + std::to_string(rc));
-        if (rawOutput) free(rawOutput);
         return;
     }
 
     response->set_code(kPluginErrorOk);
     response->set_message("ok");
-    if (rawOutput) {
-        response->mutable_result()->set_result(rawOutput);
-        free(rawOutput);
+    if (!output.empty()) {
+        response->mutable_result()->set_result(output);
     }
 
     INFOLOG("[ModelManager] Execute succeeded: algorithm=%s",

@@ -41,10 +41,6 @@ install(EXPORT dcp_plugin_sdkTargets
     DESTINATION lib/cmake/dcp_plugin_sdk
 )
 
-# ========== 模型加载器（零框架依赖） ==========
-
-add_subdirectory(ModelManager/Loader)
-
 # ========== ModelManager 可执行文件 ==========
 
 add_subdirectory(ModelManager)

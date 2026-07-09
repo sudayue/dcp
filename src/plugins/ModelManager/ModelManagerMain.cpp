@@ -2,7 +2,7 @@
  * @file ModelManagerMain.cpp
  * @brief ModelManager 进程入口（dcp_model_manager）
  *
- * dlopen + dlsym 加载 libdcp_model_loader.so 的 C ABI 函数，
+ * 直接编译进来的 ModelLoader 加载算法包（model_info.json + 第三方预编译 .so），
  * 直接实现 PluginRuntimeService（不经过 IPlugin 桥接）。
  *
  * 使用模式：
@@ -12,9 +12,9 @@
  *   调试：     gdb --args dcp_model_manager --model_dir ./my_model/ --input '...'
  */
 
-#include <dlfcn.h>
 #include <atomic>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -26,6 +26,7 @@
 #include <gflags/gflags.h>
 
 #include "ModelManagerService.h"
+#include "ModelLoader.h"
 #include "RegistrationHelper.h"
 #include "plugins/PluginConstants.h"
 #include "Log/Log.h"
@@ -37,48 +38,6 @@ DEFINE_string(http, "", "HTTP listen endpoint (e.g., 0.0.0.0:8080)");
 DEFINE_string(input, "", "Input JSON for one-shot execution (outputs to stdout, then exit)");
 DEFINE_string(catalog, "", "Catalog JSON file path for benchmark matching");
 
-namespace {
-
-struct LoaderFunctions {
-    void* soHandle = nullptr;
-    ModelLoaderInitFn initFn = nullptr;
-    ModelLoaderExecuteFn executeFn = nullptr;
-    ModelLoaderGetInfoFn getInfoFn = nullptr;
-    ModelLoaderDestroyFn destroyFn = nullptr;
-
-    ~LoaderFunctions() {
-        if (soHandle) {
-            dlclose(soHandle);
-            soHandle = nullptr;
-        }
-    }
-
-    bool Load() {
-        soHandle = dlopen("libdcp_model_loader.so", RTLD_NOW | RTLD_LOCAL);
-        if (!soHandle) {
-            ERRLOG("[ModelManager] Failed to dlopen libdcp_model_loader.so: %s", dlerror());
-            return false;
-        }
-
-        initFn = reinterpret_cast<ModelLoaderInitFn>(dlsym(soHandle, "ModelLoaderInit"));
-        executeFn = reinterpret_cast<ModelLoaderExecuteFn>(dlsym(soHandle, "ModelLoaderExecute"));
-        getInfoFn = reinterpret_cast<ModelLoaderGetInfoFn>(dlsym(soHandle, "ModelLoaderGetInfo"));
-        destroyFn = reinterpret_cast<ModelLoaderDestroyFn>(dlsym(soHandle, "ModelLoaderDestroy"));
-
-        if (!initFn || !executeFn || !getInfoFn || !destroyFn) {
-            ERRLOG("[ModelManager] dlsym failed: %s", dlerror());
-            dlclose(soHandle);
-            soHandle = nullptr;
-            return false;
-        }
-
-        INFOLOG("[ModelManager] Loader functions loaded successfully");
-        return true;
-    }
-};
-
-}  // namespace
-
 int main(int argc, char* argv[])
 {
     gflags::SetUsageMessage("dcp_model_manager --model_dir <dir> [--rpc <endpoint>] [--input <json>] ...");
@@ -89,62 +48,48 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    // 1. 加载 loader 并初始化模型
-    LoaderFunctions loaderFuncs;
-    if (!loaderFuncs.Load()) return 1;
-
-    void* loaderHandle = loaderFuncs.initFn(FLAGS_model_dir.c_str(),
-                                             FLAGS_catalog.empty() ? nullptr : FLAGS_catalog.c_str());
-    if (!loaderHandle) {
-        ERRLOG("[ModelManager] ModelLoaderInit failed for dir=%s", FLAGS_model_dir.c_str());
+    // 1. 加载模型（解析 model_info.json、算 pluginId、匹配 catalog、dlopen 算法 .so）
+    auto loader = dcp::ModelLoader::Load(FLAGS_model_dir, FLAGS_catalog);
+    if (!loader) {
+        ERRLOG("[ModelManager] ModelLoader::Load failed for dir=%s", FLAGS_model_dir.c_str());
         return 1;
     }
 
-    LoaderModelInfo info{};
-    if (loaderFuncs.getInfoFn(loaderHandle, &info) != 0) {
-        ERRLOG("[ModelManager] ModelLoaderGetInfo failed");
-        loaderFuncs.destroyFn(loaderHandle);
-        return 1;
-    }
+    // 在移交所有权给 Service 前拷贝注册/日志所需字段
+    const std::string pluginId = loader->GetPluginId();
+    const std::string pluginVersion = loader->GetVersion();
+    const std::string modelInfoJson = loader->GetModelInfoJson();
+    const std::vector<std::string> algorithms = loader->GetAlgorithms();
+    const int catalogId = loader->GetCatalogId();
 
-    INFOLOG("[ModelManager] Model loaded: pluginId=%s algorithms=%d catalogId=%d",
-            info.pluginId ? info.pluginId : "(null)",
-            info.algorithmCount, info.catalogId);
+    INFOLOG("[ModelManager] Model loaded: pluginId=%s algorithms=%zu catalogId=%d",
+            pluginId.c_str(), algorithms.size(), catalogId);
 
     // 2. 一次性执行模式
     if (!FLAGS_input.empty()) {
-        char* output = nullptr;
-        int rc = loaderFuncs.executeFn(loaderHandle, FLAGS_input.c_str(), &output);
+        std::string output;
+        int rc = loader->Execute(FLAGS_input, output);
         if (rc != 0) {
             ERRLOG("[ModelManager] Execute failed: rc=%d", rc);
-            loaderFuncs.destroyFn(loaderHandle);
             return 1;
         }
-        if (output) {
-            fprintf(stdout, "%s\n", output);
+        if (!output.empty()) {
+            fprintf(stdout, "%s\n", output.c_str());
             fflush(stdout);
-            free(output);
         }
-        loaderFuncs.destroyFn(loaderHandle);
         return 0;
     }
 
     // 3. RPC/HTTP 服务模式
     if (FLAGS_rpc.empty() && FLAGS_http.empty()) {
         INFOLOG("[ModelManager] No --rpc, --http, or --input specified. Model loaded successfully.");
-        INFOLOG("[ModelManager] pluginId=%s algorithms=%d catalogId=%d",
-                info.pluginId ? info.pluginId : "(null)",
-                info.algorithmCount, info.catalogId);
-        loaderFuncs.destroyFn(loaderHandle);
+        INFOLOG("[ModelManager] pluginId=%s algorithms=%zu catalogId=%d",
+                pluginId.c_str(), algorithms.size(), catalogId);
         return 0;
     }
 
-    // 构建 Service（接管 loaderHandle 生命周期）
-    dcp::ModelManagerService service(loaderHandle, info,
-                                      loaderFuncs.executeFn,
-                                      loaderFuncs.destroyFn);
-    // 防止 loaderFuncs 析构时重复 dlclose
-    loaderFuncs.destroyFn = nullptr;
+    // 构建 Service（接管 loader 所有权）
+    dcp::ModelManagerService service(std::move(loader));
 
     brpc::Server server;
     if (server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
@@ -165,24 +110,16 @@ int main(int argc, char* argv[])
 
     int actualPort = server.listen_address().port;
     INFOLOG("[ModelManager] %s v%s listening on %s",
-            info.pluginId ? info.pluginId : "?",
-            info.pluginVersion ? info.pluginVersion : "?",
-            actualEndpoint.c_str());
+            pluginId.c_str(), pluginVersion.c_str(), actualEndpoint.c_str());
 
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
 
     // 4. 自注册到 Worker
-    std::vector<std::string> algorithms;
-    for (int i = 0; i < info.algorithmCount; ++i) {
-        if (info.algorithms && info.algorithms[i])
-            algorithms.push_back(info.algorithms[i]);
-    }
-
     auto regCtx = dcp::PrepareRegistration(
-        info.pluginId ? info.pluginId : "",
-        info.pluginVersion ? info.pluginVersion : "",
-        info.modelInfoJson ? info.modelInfoJson : "",
-        info.catalogId,
+        pluginId,
+        pluginVersion,
+        modelInfoJson,
+        catalogId,
         algorithms,
         actualPort,
         FLAGS_register_to);
