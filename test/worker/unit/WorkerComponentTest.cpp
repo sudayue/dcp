@@ -17,6 +17,7 @@
 #include "plugin_runtime.pb.h"
 #include "PluginManager/PluginRegService.h"
 #include "WorkerComponent.h"
+#include <cstdio>
 
 namespace dcp {
 namespace {
@@ -196,6 +197,58 @@ TEST_F(WorkerComponentTest, ExecuteEvictsDeadPluginRoute)
     EXPECT_FALSE(m_workerComponent->Execute(&req, &resp2));
     EXPECT_EQ(resp2.code(), kPluginErrorUnknownAlgorithm);
 }
+
+
+// ========== SQLite 持久化测试 ==========
+
+TEST_F(WorkerComponentTest, PluginsInfoFromSqlite)
+{
+    // 初始化 SQLite 并绑定 persist 回调（模拟 WorkerApp / StandaloneApp 行为）
+    ASSERT_TRUE(m_workerComponent->InitDatabase());
+    m_workerComponent->GetRegService()->SetPersistCallback(
+        [this](const std::string& pluginId, int port, const std::string& version,
+               int catalogId, const std::string& modelInfo,
+               const std::vector<std::string>& algorithms) {
+            m_workerComponent->SavePlugin(pluginId, port, version, catalogId, modelInfo, algorithms);
+        });
+
+    ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ 42, {"func-a", "func-b"}));
+
+    auto plugins = m_workerComponent->GetPluginsInfo();
+    ASSERT_EQ(1u, plugins.size());
+    EXPECT_EQ("abc123def456", plugins[0].plugin_id());
+    EXPECT_EQ(42, plugins[0].catalog_id());
+    EXPECT_EQ("{}", plugins[0].model_info());
+    EXPECT_EQ(2, plugins[0].algorithms_size());
+    EXPECT_EQ("func-a", plugins[0].algorithms(0));
+    EXPECT_EQ("func-b", plugins[0].algorithms(1));
+
+    // 清理测试产生的 SQLite 文件
+    m_workerComponent.reset();
+    std::remove("plugins.db");
+}
+
+TEST_F(WorkerComponentTest, DeletePluginRemovesFromSqlite)
+{
+    ASSERT_TRUE(m_workerComponent->InitDatabase());
+    m_workerComponent->GetRegService()->SetPersistCallback(
+        [this](const std::string& pluginId, int port, const std::string& version,
+               int catalogId, const std::string& modelInfo,
+               const std::vector<std::string>& algorithms) {
+            m_workerComponent->SavePlugin(pluginId, port, version, catalogId, modelInfo, algorithms);
+        });
+
+    ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));
+    ASSERT_EQ(1u, m_workerComponent->GetPluginsInfo().size());
+
+    // 直接从 SQLite 删除（UnregisterModel / EvictPlugin 路径）
+    m_workerComponent->DeletePlugin("abc123def456");
+    EXPECT_EQ(0u, m_workerComponent->GetPluginsInfo().size());
+
+    m_workerComponent.reset();
+    std::remove("plugins.db");
+}
+
 
 }  // namespace
 }  // namespace dcp

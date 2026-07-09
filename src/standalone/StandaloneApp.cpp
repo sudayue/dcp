@@ -106,6 +106,14 @@ bool StandaloneApp::Start()
     if (!InitMasterAndWorker()) {
         return false;
     }
+
+    // 初始化 SQLite 插件元数据存储（GetPluginsInfo 的数据源）。
+    // 放在 InitServer 之前确保插件注册时即可持久化到 SQLite。
+    // 失败不阻止启动：插件注册与执行仍可用，仅 ListModels/GetPluginsInfo 返回空。
+    if (!m_workerComponent->InitDatabase()) {
+        ERRLOG("failed to initialize SQLite plugin metadata store");
+    }
+
     if (!InitServer()) {
         return false;
     }
