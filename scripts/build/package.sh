@@ -185,7 +185,7 @@ package_scripts() {
 
     # --- systemd 服务文件 ---
     mkdir -p "${STAGE_DIR}/systemd"
-    for unit in dcp-standalone.service dcp-plugins.service; do
+    for unit in dcp.service; do
         local src="${ROOT_DIR}/scripts/deploy/${unit}"
         if [[ -f "${src}" ]]; then
             cp "${src}" "${STAGE_DIR}/systemd/"
