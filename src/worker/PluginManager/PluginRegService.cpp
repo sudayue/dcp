@@ -106,7 +106,7 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
 
     // 持久化到 SQLite
     if (m_onPersist) {
-        m_onPersist(pluginId, port, request->model_version(), catalogId, request->model_info(), functions);
+        m_onPersist(pluginId, port, request->model_version(), catalogId, request->model_info(), functions, request->type());
     }
 
     response->set_code(0);

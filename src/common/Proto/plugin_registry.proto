@@ -25,6 +25,7 @@ message RegisterModelRequest {
     repeated string functions = 4; // model_info.json 中的 function 列表
     string model_info = 5;         // model_info.json 原文（JSON 字符串）
     int32 id = 6;                 // catalog JSON models[].id（如 5），无 catalog 时 -1
+    string type = 7;               // 插件类型："host"（源码构建/plugin.yaml）或 "model"（ZIP 算法包/model_info.json）
 }
 
 message RegisterModelResponse {

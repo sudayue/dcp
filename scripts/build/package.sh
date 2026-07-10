@@ -130,6 +130,12 @@ collect_and_copy_deps() {
     rm -f "${tmpfile}"
 }
 
+# 从 Conan cache 找到 sqlite3 CLI 二进制
+_find_sqlite3_cli() {
+    local conan_home="${CONAN_HOME:-${HOME}/.conan2}"
+    find "${conan_home}" -path '*/sqlit*/bin/sqlite3' -type f 2>/dev/null | head -1
+}
+
 # 自动发现构建目录中的所有插件
 discover_plugins() {
     find "${BUILD_DIR}/plugins" -name 'plugin.yaml' -type f 2>/dev/null | while read -r manifest; do
@@ -204,7 +210,7 @@ package_distributed() {
     local STAGE_DIR="${DIST_ROOT}/stage/${PACKAGE_NAME}"
 
     rm -rf "${STAGE_DIR}"
-    mkdir -p "${STAGE_DIR}"/{bin,libexec,lib,conf,plugins}
+    mkdir -p "${STAGE_DIR}"/{bin,libexec,lib,conf,plugins,data}
 
     # --- 二进制 ---
     echo "--- 二进制 ---"
@@ -259,6 +265,19 @@ package_distributed() {
     echo "--- 共享库依赖 ---"
     local -a all_bins=("${MASTER_BIN}" "${WORKER_BIN}" "${PLUGIN_HOST}")
     collect_and_copy_deps "${STAGE_DIR}/lib" "${all_bins[@]}"
+
+    # --- 运维工具 ---
+    echo "--- 运维工具 ---"
+    mkdir -p "${STAGE_DIR}/tools"
+    local SQLITE3_CLI
+    SQLITE3_CLI="$(_find_sqlite3_cli)"
+    if [[ -n "${SQLITE3_CLI}" && -f "${SQLITE3_CLI}" ]]; then
+        cp "${SQLITE3_CLI}" "${STAGE_DIR}/tools/sqlite3"
+        chmod +x "${STAGE_DIR}/tools/sqlite3"
+        echo "  sqlite3"
+    else
+        echo "  警告: 未找到 sqlite3 CLI（Conan cache 中不存在），跳过"
+    fi
 
     # --- 配置文件 ---
     echo "--- 配置文件 ---"
@@ -321,7 +340,7 @@ package_standalone() {
     local STAGE_DIR="${DIST_ROOT}/stage/${PACKAGE_NAME}"
 
     rm -rf "${STAGE_DIR}"
-    mkdir -p "${STAGE_DIR}"/{bin,lib,conf,plugins}
+    mkdir -p "${STAGE_DIR}"/{bin,lib,conf,plugins,data}
 
     # --- 二进制 ---
     echo "--- 二进制 ---"
@@ -387,6 +406,19 @@ package_standalone() {
         all_bins+=("${GENERIC_PLUGIN}")
     fi
     collect_and_copy_deps "${STAGE_DIR}/lib" "${all_bins[@]}"
+
+    # --- 运维工具 ---
+    echo "--- 运维工具 ---"
+    mkdir -p "${STAGE_DIR}/tools"
+    local SQLITE3_CLI
+    SQLITE3_CLI="$(_find_sqlite3_cli)"
+    if [[ -n "${SQLITE3_CLI}" && -f "${SQLITE3_CLI}" ]]; then
+        cp "${SQLITE3_CLI}" "${STAGE_DIR}/tools/sqlite3"
+        chmod +x "${STAGE_DIR}/tools/sqlite3"
+        echo "  sqlite3"
+    else
+        echo "  警告: 未找到 sqlite3 CLI（Conan cache 中不存在），跳过"
+    fi
 
     # --- 配置文件 ---
     echo "--- 配置文件 ---"

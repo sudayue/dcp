@@ -280,9 +280,10 @@ PluginRegService* WorkerComponent::GetRegService()
 
 bool WorkerComponent::InitDatabase()
 {
-    int rc = sqlite3_open("plugins.db", &m_db);
+    std::filesystem::create_directories("data");
+    int rc = sqlite3_open("data/plugins.db", &m_db);
     if (rc != SQLITE_OK) {
-        ERRLOG("failed to open plugins.db: %s", sqlite3_errmsg(m_db));
+        ERRLOG("failed to open data/plugins.db: %s", sqlite3_errmsg(m_db));
         sqlite3_close(m_db);
         m_db = nullptr;
         return false;
@@ -295,6 +296,7 @@ bool WorkerComponent::InitDatabase()
                       "catalog_id INTEGER NOT NULL DEFAULT -1,"
                       "model_info_json TEXT NOT NULL DEFAULT '',"
                       "algorithms TEXT NOT NULL DEFAULT '[]',"
+                      "type TEXT NOT NULL DEFAULT '',"
                       "updated_at TEXT NOT NULL DEFAULT (datetime('now')))";
 
     char* errMsg = nullptr;
@@ -312,7 +314,8 @@ bool WorkerComponent::InitDatabase()
 void WorkerComponent::SavePlugin(const std::string& pluginId, int port,
                                   const std::string& version, int catalogId,
                                   const std::string& modelInfoJson,
-                                  const std::vector<std::string>& algorithms)
+                                  const std::vector<std::string>& algorithms,
+                                  const std::string& type)
 {
     if (!m_db) return;
 
@@ -325,8 +328,8 @@ void WorkerComponent::SavePlugin(const std::string& pluginId, int port,
     algoJson += "]";
 
     const char* sql = "INSERT OR REPLACE INTO plugins "
-                      "(plugin_id, port, plugin_version, catalog_id, model_info_json, algorithms, updated_at) "
-                      "VALUES (?, ?, ?, ?, ?, ?, datetime('now'))";
+                      "(plugin_id, port, plugin_version, catalog_id, model_info_json, algorithms, type, updated_at) "
+                      "VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))";
 
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
@@ -339,11 +342,12 @@ void WorkerComponent::SavePlugin(const std::string& pluginId, int port,
     sqlite3_bind_int(stmt, 4, catalogId);
     sqlite3_bind_text(stmt, 5, modelInfoJson.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 6, algoJson.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 7, type.c_str(), -1, SQLITE_TRANSIENT);
 
     if (sqlite3_step(stmt) != SQLITE_DONE) {
         ERRLOG("failed: %s", sqlite3_errmsg(m_db));
     } else {
-        INFOLOG("plugin saved to SQLite: plugin_id=%s", pluginId.c_str());
+        INFOLOG("plugin saved to SQLite: plugin_id=%s type=%s", pluginId.c_str(), type.c_str());
     }
     sqlite3_finalize(stmt);
 }

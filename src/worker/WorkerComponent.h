@@ -110,7 +110,8 @@ public:
     /** @brief 持久化插件信息到 SQLite（RegisterModel 成功后调用） */
     void SavePlugin(const std::string& pluginId, int port, const std::string& version,
                     int catalogId, const std::string& modelInfoJson,
-                    const std::vector<std::string>& algorithms);
+                    const std::vector<std::string>& algorithms,
+                    const std::string& type = "");
 
     /** @brief 从 SQLite 删除插件信息（Unregister/Evict 时调用） */
     void DeletePlugin(const std::string& pluginId);

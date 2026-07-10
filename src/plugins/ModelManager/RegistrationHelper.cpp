@@ -37,6 +37,7 @@ std::unique_ptr<RegistrationContext> PrepareRegistration(
     ctx->regReq.set_port(actualPort);
     ctx->regReq.set_model_info(modelInfoJson);
     ctx->regReq.set_id(catalogId);
+    ctx->regReq.set_type("model");
     for (const auto& algo : algorithms) {
         ctx->regReq.add_functions(algo);
     }

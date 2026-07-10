@@ -193,7 +193,7 @@ _plugin_uptime() {
 # ============================================================================
 _collect_plugins() {
     local target="${1:-}"
-    PLUGIN_BASE=(); PLUGIN_LIB=(); PLUGIN_TYPE=()
+    unset PLUGIN_BASE PLUGIN_LIB PLUGIN_TYPE
     declare -gA PLUGIN_BASE PLUGIN_LIB PLUGIN_TYPE
     _plugin_count=0
     while IFS='|' read -r name base_dir lib_path ptype; do
@@ -350,25 +350,60 @@ do_stop() {
     echo "Stopped: ${stopped}"
 }
 
+# 从 plugins.db 读取 port → {plugin_id, catalog_id, type} 映射（注册后由 Worker 写入）
+_build_db_maps() {
+    local sqlite_bin=""
+    if [[ -x "${DCP_HOME}/tools/sqlite3" ]]; then
+        sqlite_bin="${DCP_HOME}/tools/sqlite3"
+    elif command -v sqlite3 &>/dev/null; then
+        sqlite_bin="sqlite3"
+    fi
+    if [[ -z "${sqlite_bin}" || ! -f "${DCP_HOME}/data/plugins.db" ]]; then
+        return
+    fi
+    while IFS='|' read -r port pid cid ptype; do
+        if [[ -n "${port}" ]]; then
+            [[ -n "${pid}" ]] && PORT_TO_PID["${port}"]="${pid}"
+            [[ -n "${cid}" && "${cid}" != "-1" ]] && PORT_TO_CID["${port}"]="${cid}"
+            [[ -n "${ptype}" ]] && PORT_TO_TYPE["${port}"]="${ptype}"
+        fi
+    done < <("${sqlite_bin}" -separator '|' "${DCP_HOME}/data/plugins.db" \
+        "SELECT port, plugin_id, catalog_id, type FROM plugins" 2>/dev/null)
+}
+
 # ============================================================================
-# do_status — 查看状态（含 uptime / Exited）
+# do_status — 查看状态（含 uptime / Exited / db 元数据）
 # ============================================================================
 do_status() {
     local target="${1:-}"
     local running=0 dead=0 unknown=0
-    printf "%-20s %-28s %-8s %s\n" "NAME" "STATUS" "PID" "PORT"
+
+    # 从 plugins.db 构建 port → {plugin_id, catalog_id, type} 映射
+    unset PORT_TO_PID PORT_TO_CID PORT_TO_TYPE
+    declare -gA PORT_TO_PID PORT_TO_CID PORT_TO_TYPE
+    _build_db_maps
+
+    # 第一遍：收集行数据，同时计算最长 NAME 宽度
+    local -a lines=()
+    local max_name_width=4  # 至少 "NAME" 表头宽度
 
     while IFS='|' read -r name base_dir lib_path ptype; do
         [[ -z "$name" ]] && continue
         [[ -n "$target" && "$name" != "$target" ]] && continue
+
+        [[ ${#name} -gt $max_name_width ]] && max_name_width=${#name}
+
         local pid_file="${PID_DIR}/${name}.pid"
         if [[ -f "$pid_file" ]]; then
-            local pid port status
+            local pid port status plugin_id mid ptype_db
             pid=$(head -1 "$pid_file")
             port=$(grep -oP 'port=\K\d+' "$pid_file" 2>/dev/null || echo "-")
+            plugin_id="${PORT_TO_PID[${port}]:-"-"}"
+            mid="${PORT_TO_CID[${port}]:-"-"}"
+            ptype_db="${PORT_TO_TYPE[${port}]:-"-"}"
             if kill -0 "$pid" 2>/dev/null; then
                 status="Up $(_plugin_uptime "$pid_file" "$pid")"
-                printf "%-20s \033[32m%-28s\033[0m %-8s %s\n" "$name" "$status" "$pid" "$port"
+                lines+=("ALIVE|${name}|${ptype_db}|${status}|${pid}|${port}|${mid}|${plugin_id}")
                 running=$((running + 1))
             else
                 local exit_code exited_at
@@ -379,14 +414,39 @@ do_status() {
                 else
                     status="Exited (${exit_code})"
                 fi
-                printf "%-20s \033[31m%-28s\033[0m %-8s %s\n" "$name" "$status" "$pid" "$port"
+                lines+=("DEAD|${name}|${ptype_db}|${status}|${pid}|${port}|${mid}|${plugin_id}")
                 dead=$((dead + 1))
             fi
         else
-            printf "\033[2m%-20s %-28s %-8s %s\033[0m\n" "$name" "-" "-" "-"
+            lines+=("UNKNOWN|${name}|-|-|-|-|-|-")
             unknown=$((unknown + 1))
         fi
     done < <(find_plugins)
+
+    # 动态列宽：NAME 列 = 最长名 + 4 空格边距
+    local name_width=$((max_name_width + 4))
+    local status_width=32
+
+    printf "%-${name_width}s %-6s %-${status_width}s %-8s %-6s %-5s %s\n" \
+        "NAME" "TYPE" "STATUS" "PID" "PORT" "MID" "PLUGIN_ID"
+
+    for line_data in "${lines[@]}"; do
+        IFS='|' read -r ltype name ptype_db status pid port mid plugin_id <<< "$line_data"
+        case "$ltype" in
+            ALIVE)
+                printf "%-${name_width}s %-6s \033[32m%-${status_width}s\033[0m %-8s %-6s %-5s %s\n" \
+                    "$name" "$ptype_db" "$status" "$pid" "$port" "$mid" "$plugin_id"
+                ;;
+            DEAD)
+                printf "%-${name_width}s %-6s \033[31m%-${status_width}s\033[0m %-8s %-6s %-5s %s\n" \
+                    "$name" "$ptype_db" "$status" "$pid" "$port" "$mid" "$plugin_id"
+                ;;
+            *)
+                printf "\033[2m%-${name_width}s %-6s %-${status_width}s %-8s %-6s %-5s %s\033[0m\n" \
+                    "$name" "$ptype_db" "$status" "$pid" "$port" "$mid" "$plugin_id"
+                ;;
+        esac
+    done
 
     echo ""
     echo "online: ${running}  offline: ${dead}  never-started: ${unknown}"

@@ -182,6 +182,7 @@ install_from_build_tree() {
     make_dir "${PREFIX}/conf"
     make_dir "${PREFIX}/plugins"
     make_dir "${PREFIX}/plugin_zips"
+    make_dir "${PREFIX}/data"
 
     # --- 二进制 ---
     info "--- 二进制 ---"
@@ -301,6 +302,19 @@ install_from_build_tree() {
     # SONAME 符号链接处理
     resolve_soname_symlinks "${PREFIX}/lib"
 
+    # --- 运维工具（从 Conan cache 提取 sqlite3 CLI） ---
+    info "--- 运维工具 ---"
+    make_dir "${PREFIX}/tools"
+    local sqlite3_bin
+    local conan_home="${CONAN_HOME:-${HOME}/.conan2}"
+    sqlite3_bin=$(find "${conan_home}" -path '*/sqlit*/bin/sqlite3' -type f 2>/dev/null | head -1)
+    if [[ -n "${sqlite3_bin}" && -f "${sqlite3_bin}" ]]; then
+        install_file "${sqlite3_bin}" "${PREFIX}/tools/sqlite3" "755"
+        info "  sqlite3"
+    else
+        warn "sqlite3 CLI 未找到（Conan cache 中不存在），跳过"
+    fi
+
     # --- 配置文件 ---
     info "--- 配置文件 ---"
     local -a configs=()
@@ -361,6 +375,16 @@ install_from_build_tree() {
         echo "  手动创建: sudo ln -sf ${PREFIX}/bin/dcpctl /usr/local/bin/dcpctl"
     fi
 
+    # --- systemd 自动注册 ---
+    echo ""
+    echo "--- systemd 注册 ---"
+    SYSTEMD_REGISTERED=false
+    if register_systemd; then
+        SYSTEMD_REGISTERED=true
+    else
+        echo "  跳过（需 root 权限且 systemctl 可用）"
+    fi
+
     # --- 摘要 ---
     print_summary
 }
@@ -395,6 +419,7 @@ install_from_pkgdir() {
     make_dir "${PREFIX}/conf"
     make_dir "${PREFIX}/plugins"
     make_dir "${PREFIX}/plugin_zips"
+    make_dir "${PREFIX}/data"
 
     # --- 映射安装：bin/ + libexec/ → bin/ + libexec/ ---
     info "--- 二进制 ---"
@@ -412,6 +437,18 @@ install_from_pkgdir() {
             name="$(basename "${bin}")"
             install_file "${bin}" "${PREFIX}/libexec/${name}" "755"
         done < <(find "${PKG_DIR}/libexec" -maxdepth 1 -type f 2>/dev/null || true)
+    fi
+
+    # --- 映射安装：tools/ -> tools/（运维工具，如 sqlite3） ---
+    info "--- 运维工具 ---"
+    if [[ -d "${PKG_DIR}/tools" ]]; then
+        make_dir "${PREFIX}/tools"
+        while IFS= read -r tool; do
+            local name
+            name="$(basename "${tool}")"
+            install_file "${tool}" "${PREFIX}/tools/${name}" "755"
+            info "  ${name}"
+        done < <(find "${PKG_DIR}/tools" -maxdepth 1 -type f 2>/dev/null || true)
     fi
 
     # --- 映射安装：lib/ -> lib/ ---
@@ -498,8 +535,55 @@ install_from_pkgdir() {
         echo "  手动创建: sudo ln -sf ${PREFIX}/bin/dcpctl /usr/local/bin/dcpctl"
     fi
 
+    # --- systemd 自动注册 ---
+    echo ""
+    echo "--- systemd 注册 ---"
+    SYSTEMD_REGISTERED=false
+    if register_systemd; then
+        SYSTEMD_REGISTERED=true
+    else
+        echo "  跳过（需 root 权限且 systemctl 可用）"
+    fi
+
     # --- 摘要 ---
     print_summary
+}
+
+# 自动注册 systemd 服务（需 root 权限）
+register_systemd() {
+    if ! command -v systemctl &>/dev/null; then
+        return 1
+    fi
+    if [[ ! -w "/etc/systemd/system" ]]; then
+        return 1
+    fi
+
+    local count=0
+    for unit in "${PREFIX}"/systemd/*.service; do
+        [[ -f "${unit}" ]] || continue
+        local name
+        name="$(basename "${unit}")"
+        cp "${unit}" "/etc/systemd/system/${name}"
+        info "  ${name} → /etc/systemd/system/"
+        count=$((count + 1))
+    done
+
+    if [[ ${count} -eq 0 ]]; then
+        return 0
+    fi
+
+    systemctl daemon-reload
+    info "  systemctl daemon-reload"
+
+    for unit in "${PREFIX}"/systemd/*.service; do
+        [[ -f "${unit}" ]] || continue
+        local name
+        name="$(basename "${unit}")"
+        systemctl enable "${name}"
+        info "  systemctl enable ${name}"
+    done
+
+    return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -525,16 +609,25 @@ print_summary() {
     echo "    dcpctl --help              # 查看完整帮助"
     echo ""
 
+    if ${SYSTEMD_REGISTERED:-false}; then
+        echo "  systemd: 已自动注册并 enable，启动命令:"
+        echo ""
+        echo "    sudo systemctl start dcp"
+        echo ""
+        echo "  常用 systemd 命令:"
+        echo "    systemctl status dcp"
+        echo "    journalctl -u dcp -f"
+    else
         echo "  systemd 启用方式:"
         echo ""
         echo "    sudo cp ${PREFIX}/systemd/*.service /etc/systemd/system/"
         echo "    sudo systemctl daemon-reload"
-        echo "    sudo systemctl enable --now dcp-standalone dcp-plugins"
+        echo "    sudo systemctl enable --now dcp"
         echo ""
         echo "  常用 systemd 命令:"
-        echo "    systemctl status dcp-standalone dcp-plugins"
-        echo "    journalctl -u dcp-standalone -f"
-        echo "    journalctl -u dcp-plugins -f"
+        echo "    systemctl status dcp"
+        echo "    journalctl -u dcp -f"
+    fi
 }
 
 # ---------------------------------------------------------------------------

@@ -158,6 +158,7 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(
         ctx->regReq.set_model_version(runtimeManifest.pluginVersion);
         ctx->regReq.set_port(actualPort);
         ctx->regReq.set_id(-1);
+        ctx->regReq.set_type("host");
         for (const auto& algo : runtimeManifest.algorithms) {
             ctx->regReq.add_functions(algo);
         }

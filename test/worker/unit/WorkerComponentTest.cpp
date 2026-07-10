@@ -208,8 +208,9 @@ TEST_F(WorkerComponentTest, PluginsInfoFromSqlite)
     m_workerComponent->GetRegService()->SetPersistCallback(
         [this](const std::string& pluginId, int port, const std::string& version,
                int catalogId, const std::string& modelInfo,
-               const std::vector<std::string>& algorithms) {
-            m_workerComponent->SavePlugin(pluginId, port, version, catalogId, modelInfo, algorithms);
+               const std::vector<std::string>& algorithms,
+               const std::string& type) {
+            m_workerComponent->SavePlugin(pluginId, port, version, catalogId, modelInfo, algorithms, type);
         });
 
     ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ 42, {"func-a", "func-b"}));
@@ -234,8 +235,9 @@ TEST_F(WorkerComponentTest, DeletePluginRemovesFromSqlite)
     m_workerComponent->GetRegService()->SetPersistCallback(
         [this](const std::string& pluginId, int port, const std::string& version,
                int catalogId, const std::string& modelInfo,
-               const std::vector<std::string>& algorithms) {
-            m_workerComponent->SavePlugin(pluginId, port, version, catalogId, modelInfo, algorithms);
+               const std::vector<std::string>& algorithms,
+               const std::string& type) {
+            m_workerComponent->SavePlugin(pluginId, port, version, catalogId, modelInfo, algorithms, type);
         });
 
     ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));

@@ -55,7 +55,8 @@ public:
     void SetPersistCallback(std::function<void(const std::string& pluginId, int port,
                                                 const std::string& version, int catalogId,
                                                 const std::string& modelInfo,
-                                                const std::vector<std::string>& algorithms)> cb) {
+                                                const std::vector<std::string>& algorithms,
+                                                const std::string& type)> cb) {
         m_onPersist = std::move(cb);
     }
 
@@ -100,7 +101,8 @@ private:
     PluginRegistry* m_registry;    // 非拥有
     std::function<void()> m_onAlgorithmsChanged;
     std::function<void(const std::string&, int, const std::string&, int,
-                       const std::string&, const std::vector<std::string>&)> m_onPersist;
+                       const std::string&, const std::vector<std::string>&,
+                       const std::string&)> m_onPersist;
     std::function<void(const std::string&)> m_onRemove;
 };
 
