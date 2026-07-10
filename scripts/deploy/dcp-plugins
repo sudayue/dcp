@@ -103,7 +103,7 @@ launch_plugin() {
 
     if [[ "${ptype}" == "zip" ]]; then
         # shellcheck disable=SC2086  # CATALOG_FLAG 需按词分割
-        nohup env LD_LIBRARY_PATH="${base_dir}/lib:${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}" \
+        nohup env LD_LIBRARY_PATH="${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}" \
             "${MODEL_MANAGER}" \
             --model_dir "${base_dir}" \
             --rpc "0.0.0.0:${port}" \
@@ -111,7 +111,7 @@ launch_plugin() {
             ${CATALOG_FLAG} \
             > "${LOG_DIR}/${name}.log" 2>&1 &
     else
-        nohup env LD_LIBRARY_PATH="${base_dir}/lib:${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}" \
+        nohup env LD_LIBRARY_PATH="${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}" \
             "${PLUGIN_HOST}" \
             "0.0.0.0:${port}" \
             -1 \

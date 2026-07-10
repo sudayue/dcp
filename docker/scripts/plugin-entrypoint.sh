@@ -22,8 +22,11 @@ PLUGIN_PORT="${DCP_PLUGIN_PORT:-8721}"
 PLUGIN_BASE_DIR="${DCP_PLUGIN_BASE_DIR:-/opt/dcp/plugins/model}"
 DCP_CONF="${DCP_CONF:-/opt/dcp/conf/dcp.yaml}"
 
-# 将插件自身 lib 目录加入库搜索路径（插件 .so 可能依赖同级 .so）
-export LD_LIBRARY_PATH="${PLUGIN_BASE_DIR}/lib:${LD_LIBRARY_PATH:-}"
+# 插件 lib/ 目录不再加入 LD_LIBRARY_PATH：ZIP 插件携带的旧版 libstdc++.so.6 会
+# 覆盖系统版本，导致宿主进程启动时找不到 GLIBCXX_3.4.26 / CXXABI_1.3.13 符号。
+# 算法 .so 通过绝对路径 dlopen 加载，私有依赖由自身 RPATH 解析，无需全局注入。
+# 原行为（保留以备参考）：
+#   export LD_LIBRARY_PATH="${PLUGIN_BASE_DIR}/lib:${LD_LIBRARY_PATH:-}"
 
 if [ -f "${PLUGIN_BASE_DIR}/model_info.json" ]; then
     # ZIP 算法包：dcp_model_manager 直接 dlopen 算法 .so（不经 IPlugin 桥接）
