@@ -2,92 +2,273 @@
 # =============================================================================
 # dcpctl — DCP（Distributed Computing Platform）统一命令行管理工具
 # =============================================================================
-# 安装时自动创建软链 /usr/local/bin/dcpctl -> $PREFIX/bin/dcpctl，
-# 运维人员登录后直接敲 dcpctl 即可，无需知道安装路径。
+#
+# 架构设计：
+#   dcpctl 是面向运维人员的唯一入口，屏蔽底层 start.sh / stop.sh / dcp-plugins
+#   的差异，提供统一的「动词 + 标志」CLI 体验。安装时自动创建软链到 /usr/local/bin。
+#
+# 路由层次：
+#   dcpctl <动词> [标志] [选项]
+#     ├── parse_flags()   → 提取 SVC（-s/-m/-w/-p）、DAEMON_ARG（-d）
+#     ├── cmd_start()     → require_svc → start.sh / dcp-plugins start
+#     ├── cmd_stop()      → 无标志=全部，有标志=指定服务 / 指定插件
+#     ├── cmd_restart()   → stop + start，插件可指定名称
+#     ├── cmd_status()    → 查 PID + 监听端口，按模式分组显示
+#     └── uninstall       → 透传给 uninstall.sh
+#
+# 双层守护（配合 systemd）：
+#   内层 dcpctl：while 重启循环，进程崩溃指数退避自动拉起
+#   外層 systemd：Restart=always，dcpctl 自身崩溃由 systemd 兜底
 #
 # 用法:
-#   dcpctl <子命令> [参数]
+#   dcpctl start    -s|-m|-w|-p [-d]         # 启动（必需标志）
+#   dcpctl stop     [-s|-m|-w|-p] [name]     # 停止（无标志=全部）
+#   dcpctl restart  -s|-m|-w|-p [-d] [name]  # 重启（必需标志）
+#   dcpctl status   [-s|-m|-w|-p] [name]     # 状态（无标志=全部）
+#   dcpctl uninstall [--force]               # 卸载
 #
-# 子命令:
-#   start <角色>      启动 DCP 服务
-#   stop              停止 DCP 进程
-#   plugins <操作>    管理插件进程
-#   uninstall         卸载 DCP
-#
-# 环境变量:
+# 标志:
+#   -s  standalone（单机模式）
+#   -m  master（仅 Master）
+#   -w  worker（仅 Worker）
+#   -p  plugins（插件，可后接插件名）
 # =============================================================================
 
 set -euo pipefail
 
-# ------------------------------------------------------------------
-# 自检测安装位置
-# ------------------------------------------------------------------
+# ---- 自检测安装位置 ----
+# 基于脚本自身路径推导 PREFIX，适配任意安装目录
 PREFIX="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 
 usage() {
     cat <<'EOF'
-DCP 运维工具
+dcpctl — DCP 统一运维工具
 
 用法:
-  dcpctl <子命令> [参数]
+    dcpctl <动词> -s|-m|-w|-p [选项]
 
-子命令:
-  start <角色>      启动 DCP 服务
-                    角色: standalone | master | worker
-  stop              停止当前安装前缀下的所有 DCP 进程
-  plugins <操作>    管理插件进程
-                    操作: start | stop | status | restart | watch
-  uninstall         卸载 DCP（需要 --force 跳过确认）
+动词:
+    start           启动服务
+    stop            停止服务
+    restart         重启服务
+    status          查看状态
+    uninstall       卸载 DCP
+
+标志（start/restart 必需，stop/status 可选，无标志=全部）:
+    -s              单机模式 Standalone（Master + Worker 同进程）
+    -m              仅 Master 进程
+    -w              仅 Worker 进程
+    -p              插件进程管理（可后接插件名，即 status 输出的 NAME）
 
 选项:
-  --help, -h        显示此帮助
+    -d, --daemon    守护模式：后台运行，崩溃自动重启（仅 start）
+    -h, --help      显示帮助信息
 
 示例:
-  dcpctl start standalone          # 启动单机模式
-  dcpctl plugins status            # 查看所有插件状态
-  dcpctl plugins restart           # 重启所有插件
-  dcpctl stop                      # 停止所有 DCP 进程
-  dcpctl uninstall --force         # 强制卸载
-
-更多帮助:
-  dcpctl start --help              # 启动命令的详细选项
-  dcpctl plugins --help            # 插件管理的详细选项
+    dcpctl start    -s -d          # 守护模式启动 Standalone
+    dcpctl start    -m -d          # 守护模式启动 Master
+    dcpctl start    -p -d          # 守护模式启动插件（含监控）
+    dcpctl stop     -s             # 停止 Standalone
+    dcpctl stop                    # 停止所有 DCP 进程
+    dcpctl restart  -s -d          # 重启 Standalone
+    dcpctl status                  # 查看所有服务状态
+    dcpctl status   -p             # 查看所有插件状态
+    dcpctl stop     -p bellhop     # 停止指定插件
+    dcpctl restart  -p bellhop     # 重启指定插件
+    dcpctl uninstall --force       # 强制卸载
 
 systemd 生产部署:
-  安装后注册 systemd 服务即可实现开机自启和崩溃自动恢复:
-    sudo cp /opt/dcp/systemd/*.service /etc/systemd/system/
+    sudo cp /opt/dcp/systemd/dcp.service /etc/systemd/system/
     sudo systemctl daemon-reload
-    sudo systemctl enable --now dcp-standalone dcp-plugins
+    sudo systemctl enable --now dcp
+    如无法使用 systemd，请使用 -d 标志启动各服务。
 EOF
     exit 0
 }
 
-# ------------------------------------------------------------------
-# 路由
-# ------------------------------------------------------------------
-case "${1:-}" in
+# ---- parse_flags ----
+# 从参数列表中提取标志，分离为 SVC（服务名）、DAEMON_ARG（-d）、EXTRA（其余）。
+# -s/-m/-w/-p 互斥，后出现的覆盖前者（符合 Unix 惯例）。
+# EXTRA 保留非标志参数，如插件名：dcpctl stop -p bellhop → EXTRA=(bellhop)
+parse_flags() {
+    SVC=""
+    DAEMON_ARG=""
+    EXTRA=()
+    for _a in "$@"; do
+        case "$_a" in
+            -s) SVC="standalone" ;;
+            -m) SVC="master" ;;
+            -w) SVC="worker" ;;
+            -p) SVC="plugins" ;;
+            -d|--daemon) DAEMON_ARG="--daemon" ;;
+            *) EXTRA+=("$_a") ;;
+        esac
+    done
+}
+
+# start/restart 要求必须指定服务标志（防止误操作）
+require_svc() {
+    local verb="$1"
+    if [[ -z "$SVC" ]]; then
+        echo "错误: dcpctl ${verb} 必须指定 -s|-m|-w|-p" >&2
+        echo "用法: dcpctl ${verb} -s|-m|-w|-p [选项]" >&2
+        exit 1
+    fi
+}
+
+# ---- cmd_start ----
+# 启动指定服务。standalone/master/worker → start.sh（内置重启循环）；
+# plugins → dcp-plugins start（自带监控循环）。
+# -d 标志透传为 --daemon，触发后台守护化。
+cmd_start() {
+    require_svc "start"
+    case "$SVC" in
+        plugins)
+            exec "${PREFIX}/bin/dcp-plugins" start ${DAEMON_ARG:+"$DAEMON_ARG"} "${EXTRA[@]}"
+            ;;
+        *)
+            exec "${PREFIX}/bin/start.sh" "$SVC" ${DAEMON_ARG:+"$DAEMON_ARG"} "${EXTRA[@]}"
+            ;;
+    esac
+}
+
+# ---- cmd_stop ----
+# 停止服务。无标志 = 停止全部（stop.sh all）；
+# -p [name] = 停止全部插件或指定插件；
+# -s/-m/-w = 停止对应服务进程。
+cmd_stop() {
+    if [[ -z "$SVC" ]]; then
+        # 无标志 = 停止全部
+        exec "${PREFIX}/bin/stop.sh" all "${EXTRA[@]}"
+    fi
+    case "$SVC" in
+        plugins)
+            exec "${PREFIX}/bin/dcp-plugins" stop "${EXTRA[@]}"
+            ;;
+        *)
+            exec "${PREFIX}/bin/stop.sh" "$SVC" "${EXTRA[@]}"
+            ;;
+    esac
+}
+
+# ---- cmd_restart ----
+# 停止 + 启动。plugins: stop + start（自带 supervisor），-d 透传。
+cmd_restart() {
+    require_svc "restart"
+    case "$SVC" in
+        plugins)
+            "${PREFIX}/bin/dcp-plugins" stop "${EXTRA[@]}"
+            sleep 1
+            exec "${PREFIX}/bin/dcp-plugins" start ${DAEMON_ARG:+"$DAEMON_ARG"} "${EXTRA[@]}"
+            ;;
+        *)
+            "${PREFIX}/bin/stop.sh" "$SVC"
+            sleep 1
+            exec "${PREFIX}/bin/start.sh" "$SVC" ${DAEMON_ARG:+"$DAEMON_ARG"} "${EXTRA[@]}"
+            ;;
+    esac
+}
+
+# ---- cmd_status ----
+# 查看服务状态。按部署模式分组显示（Standalone / 分布式 / 插件），
+# PID 从 pgrep 获取，端口从 ss 获取，uptime 从 ps etime 获取。
+# standalone 在线时隐藏分布式行。
+cmd_status() {
+    if [[ -n "$SVC" ]] && [[ "$SVC" == "plugins" ]]; then
+        exec "${PREFIX}/bin/dcp-plugins" status "${EXTRA[@]}"
+    fi
+
+    _check_pid() { pgrep -f "${PREFIX}/bin/dcp_$1" 2>/dev/null | head -1 || true; }
+    _get_port() { [[ -z "$1" ]] && { echo "-"; return; }; ss -tlnp 2>/dev/null | awk -v p="pid=$1" '$0 ~ p {sub(/.*:/, "", $4); print $4; exit}'; }
+    _get_uptime() { [[ -z "$1" ]] && { echo "-"; return; }; local e; e=$(ps -o etime= -p "$1" 2>/dev/null | tr -d ' ' || true); [[ -n "$e" ]] && echo "Up $e" || echo "Up ?"; }
+
+    # 输出一个状态行：在线绿色+uptime，离线灰色
+    _svc_line() {
+        local name="$1" pid="$2" port="$3"
+        if [[ -n "$pid" && "$pid" != "-" ]]; then
+            local uptime; uptime=$(_get_uptime "$pid")
+            printf "%-20s \033[32m%-28s\033[0m %-8s %s\n" "$name" "$uptime" "$pid" "$port"
+        else
+            printf "\033[2m%-20s %-28s %-8s %s\033[0m\n" "$name" "Down" "-" "-"
+        fi
+    }
+
+    printf "%-20s %-28s %-8s %s\n" "SERVICE" "STATUS" "PID" "PORT"
+
+    # --- Standalone ---
+    if [[ -z "$SVC" ]] || [[ "$SVC" == "standalone" ]]; then
+        local pid port
+        pid=$(_check_pid "standalone")
+        port=$(_get_port "$pid")
+        _svc_line "standalone" "$pid" "$port"
+    fi
+
+    # --- Distributed ---
+    if [[ -z "$SVC" ]] || [[ "$SVC" == "master" ]] || [[ "$SVC" == "worker" ]]; then
+        if [[ -z "$SVC" ]] && [[ -n "$(_check_pid standalone)" ]]; then
+            :  # standalone 在线时隐藏分布式行
+        else
+            for _svc in master worker; do
+                [[ -n "$SVC" && "$SVC" != "$_svc" ]] && continue
+                local pid port
+                pid=$(_check_pid "$_svc")
+                port=$(_get_port "$pid")
+                _svc_line "$_svc" "$pid" "$port"
+            done
+        fi
+    fi
+
+    # --- Plugins ---
+    if [[ -z "$SVC" ]]; then
+        echo ""
+        "${PREFIX}/bin/dcp-plugins" status 2>/dev/null || true
+    fi
+}
+
+# =========================================================================
+# 顶层路由：动词 → cmd_*()
+# -h/--help 在任意位置均触发 usage（在 case 之前统一拦截）
+# =========================================================================
+VERB="${1:-}"
+
+# 提前拦截 -h/--help（可能出现在任意位置）
+for _a in "$@"; do
+    if [[ "$_a" == "-h" ]] || [[ "$_a" == "--help" ]]; then
+        usage
+    fi
+done
+
+case "$VERB" in
     start)
         shift
-        exec "${PREFIX}/bin/start.sh" "$@"
+        parse_flags "$@"
+        cmd_start
         ;;
     stop)
         shift
-        exec "${PREFIX}/bin/stop.sh" "$@"
+        parse_flags "$@"
+        cmd_stop
         ;;
-    plugins)
+    restart)
         shift
-        exec "${PREFIX}/bin/dcp-plugins" "$@"
+        parse_flags "$@"
+        cmd_restart
+        ;;
+    status)
+        shift
+        parse_flags "$@"
+        cmd_status
         ;;
     uninstall)
         shift
         exec "${PREFIX}/uninstall.sh" "$@"
         ;;
-    ""|--help|-h)
+    ""|-h|--help)
         usage
         ;;
     *)
-        echo "错误: 未知子命令 '$1'" >&2
-        echo "使用 dcpctl --help 查看可用命令" >&2
+        echo "错误: 未知命令 '${VERB}'（支持: start, stop, restart, status, uninstall）" >&2
+        echo "使用 dcpctl -h 查看帮助" >&2
         exit 1
         ;;
 esac

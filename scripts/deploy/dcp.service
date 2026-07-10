@@ -1,5 +1,5 @@
 [Unit]
-Description=DCP Standalone Service
+Description=DCP Service
 Documentation=https://github.com/your-org/dcp
 After=network.target network-online.target
 Wants=network-online.target
@@ -10,34 +10,29 @@ User=@DCP_USER@
 Group=@DCP_GROUP@
 WorkingDirectory=@PREFIX@
 Environment="LD_LIBRARY_PATH=@PREFIX@/lib"
-Environment="DCP_NO_AUTO_RESTART=1"
 
-# 启动前预解压 ZIP 插件（幂等，已解压的秒级跳过）
+# 启动：dcpctl 内置重启循环，进程崩溃自动拉起
 ExecStartPre=@PREFIX@/bin/extract-plugins.sh
+ExecStart=@PREFIX@/bin/dcpctl start @DCP_MODE@
 
-# 直接启动 dcp_standalone（不再经过 start.sh 包装）
-# systemd 的 Restart=on-failure 替代 start.sh 内部的 while 重启循环
-ExecStart=@PREFIX@/bin/dcp_standalone --config=@PREFIX@/conf/dcp.yaml
+# 停止：SIGTERM → start.sh trap 杀 standalone → EXIT trap 清理插件
+# systemctl stop 直接生效，无需额外 ExecStop
 
-# 崩溃自动重启
-Restart=on-failure
+# dcpctl 自身崩溃由 systemd 兜底
+Restart=always
 RestartSec=5s
-
-# 防止无限重启耗尽资源
 StartLimitBurst=5
 StartLimitInterval=60s
 
-# 信号处理
+# 信号：先 SIGTERM 优雅退出，超时后 SIGKILL
 KillMode=mixed
 KillSignal=SIGTERM
 TimeoutStopSec=30s
 
-# 日志
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=dcp-standalone
+SyslogIdentifier=dcp
 
-# 安全加固
 NoNewPrivileges=true
 PrivateTmp=true
 

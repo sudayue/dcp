@@ -1,17 +1,28 @@
 #!/usr/bin/env bash
 # =============================================================================
-# DCP 批量插件管理脚本（安装后使用）
+# DCP 批量插件管理脚本（dcpctl 内部调用，也可直接使用）
 # =============================================================================
-# 自检测安装位置，自动设置 CWD + LD_LIBRARY_PATH。
-# - 源码构建插件（plugin.yaml）：dcp_plugin_host
-# - ZIP 算法包（model_info.json）：dcp_model_manager
 #
-# 用法: dcp-plugins {start|stop|status|restart|watch}
-#   start   启动所有插件（已运行的跳过）
-#   stop    停止所有插件
-#   status  查看运行状态
-#   restart 重启所有插件
-#   watch   守护模式：启动 + 持续监控，异常退出自动重启
+# 架构：
+#   插件分两类——源码构建（plugin.yaml → dcp_plugin_host）和
+#   ZIP 算法包（model_info.json → dcp_model_manager）。
+#   每个插件独立进程，通过 RegisterModel RPC 向 Worker 自注册。
+#
+# start 即 supervisor：启动全部插件后持续监控，崩溃自动重拉。
+# --daemon 使其后台运行并写 PID 文件，由 stop.sh 精确清理。
+#
+# PID 文件格式（.plugin_pids/<name>.pid）：
+#   <pid>
+#   port=<port>
+#   started_at=<unix_ts>
+#   exit_code=<rc>        # 仅进程死亡时存在
+#   exited_at=<unix_ts>   # 仅进程死亡时存在
+#
+# 子命令：
+#   start  [name] [-d]  启动插件并持续监控（可指定单个）
+#   stop   [name]        停止插件（可指定单个）
+#   status [name]        查看状态（可指定单个）
+#   restart [name]       stop + start
 #
 # =============================================================================
 
@@ -22,24 +33,43 @@ DCP_HOME="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 cd "${DCP_HOME}"
 export LD_LIBRARY_PATH="${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}"
 
+# ---- 参数解析 ----
+# --daemon / --daemon-internal 仅 start 子命令有效
+DAEMON=false
+DAEMON_INTERNAL=false
+REMAINING_ARGS=()
+for _arg in "$@"; do
+    case "$_arg" in
+        -d|--daemon)      DAEMON=true ;;
+        --daemon-internal) DAEMON_INTERNAL=true; DAEMON=true ;;
+        *)                REMAINING_ARGS+=("$_arg") ;;
+    esac
+done
+set -- "${REMAINING_ARGS[@]:-}"
 ACTION="${1:-status}"
 
 # --help
 if [[ "${ACTION}" == "-h" ]] || [[ "${ACTION}" == "--help" ]]; then
     cat <<'EOF'
-用法: dcpctl plugins <操作>
+用法:
+    dcpctl plugins <操作> [选项] [插件名]
 
 操作:
-  start     启动所有插件（已运行的跳过）
-  stop      停止所有插件
-  status    查看运行状态（默认）
-  restart   重启所有插件
-  watch     守护模式：持续监控，异常退出自动重启
+    start  [name] [-d]  启动插件并持续监控，崩溃自动重拉
+    stop   [name]        停止插件（可指定单个）
+    status [name]        查看状态（可指定单个）
+    restart [name]       stop + start
+
+选项:
+    -d, --daemon    守护模式：后台运行（仅 start）
+    -h, --help      显示帮助信息
 
 示例:
-  dcpctl plugins status
-  dcpctl plugins restart
-  dcpctl plugins watch
+    dcpctl plugins status
+    dcpctl plugins status bellhop
+    dcpctl plugins start -d
+    dcpctl plugins stop bellhop
+    dcpctl plugins restart bellhop
 EOF
     exit 0
 fi
@@ -64,7 +94,7 @@ if [[ -n "${CATALOG_NAME}" && -f "$(dirname "${DCP_CONF}")/${CATALOG_NAME}" ]]; 
 fi
 
 # ============================================================================
-# 插件发现
+# 工具函数
 # ============================================================================
 
 find_plugins() {
@@ -76,11 +106,8 @@ find_plugins() {
 
         local lib_path="" ptype=""
         if [[ -f "$d/model_info.json" ]]; then
-            # ZIP 算法包：dcp_model_manager 直接 dlopen 算法 .so（--model_dir，无需 lib_path）
             ptype="zip"
-            lib_path=""
         elif [[ -f "$d/plugin.yaml" ]]; then
-            # 源码构建插件：library 指向自带 IPlugin .so（导出 DCPCreatePlugin）
             ptype="yaml"
             lib_path=$(grep '^library:' "$d/plugin.yaml" | sed 's/^library:[[:space:]]*//' | tr -d '"')
             [[ "$lib_path" == ./* ]] && lib_path="$d/$lib_path"
@@ -88,21 +115,16 @@ find_plugins() {
         else
             continue
         fi
-        # zip 无 lib_path，跳过存在性校验；yaml 校验 .so 存在
         [[ "$ptype" == "zip" || -f "$lib_path" ]] || continue
         echo "${name}|${d%/}|${lib_path}|${ptype}"
     done
 }
 
-# ============================================================================
-# 启动单个插件进程（后台）
-# 参数: <name> <base_dir> <lib_path> <ptype> <port>
-# ============================================================================
 launch_plugin() {
     local name="$1" base_dir="$2" lib_path="$3" ptype="$4" port="$5"
 
     if [[ "${ptype}" == "zip" ]]; then
-        # shellcheck disable=SC2086  # CATALOG_FLAG 需按词分割
+        # shellcheck disable=SC2086
         nohup env LD_LIBRARY_PATH="${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}" \
             "${MODEL_MANAGER}" \
             --model_dir "${base_dir}" \
@@ -121,46 +143,196 @@ launch_plugin() {
     fi
 }
 
-# ============================================================================
-# 操作
-# ============================================================================
+find_free_port() {
+    local p=8721
+    while ss -tlnp 2>/dev/null | grep -q ":${p} "; do p=$((p + 1)); done
+    echo ${p}
+}
 
-do_start() {
-    mkdir -p "${PID_DIR}" "${LOG_DIR}"
-    local port=${BASE_PORT} started=0 skipped=0
+# ---- 人性化时间 ----
+# 秒数 → "3 hours" / "2 days" / "30 seconds"
+_humanize_duration() {
+    local s=$1
+    if   [[ $s -lt 60 ]]; then   echo "${s} seconds"
+    elif [[ $s -lt 3600 ]]; then  echo "$((s / 60)) minutes"
+    elif [[ $s -lt 86400 ]]; then echo "$((s / 3600)) hours"
+    else                          echo "$((s / 86400)) days"
+    fi
+}
 
+# Unix 时间戳 → "2 days ago" / "3 hours ago"
+_humanize_ago() {
+    local ts=$1
+    local diff=$(($(date +%s) - ts))
+    if   [[ $diff -lt 60 ]]; then   echo "${diff} seconds ago"
+    elif [[ $diff -lt 3600 ]]; then  echo "$((diff / 60)) minutes ago"
+    elif [[ $diff -lt 86400 ]]; then echo "$((diff / 3600)) hours ago"
+    else                             echo "$((diff / 86400)) days ago"
+    fi
+}
+
+# 从 PID 文件读取进程 uptime（基于 started_at）
+_plugin_uptime() {
+    local pid_file="$1" pid="$2"
+    local started
+    started=$(grep -oP 'started_at=\K\d+' "$pid_file" 2>/dev/null || true)
+    if [[ -n "$started" ]]; then
+        _humanize_duration $(($(date +%s) - started))
+    elif [[ -n "$pid" ]] && [[ "$pid" != "-" ]]; then
+        # fallback: 用 ps etime
+        local etime
+        etime=$(ps -o etime= -p "$pid" 2>/dev/null | tr -d ' ' || true)
+        [[ -n "$etime" ]] && echo "$etime" || echo "?"
+    else
+        echo "?"
+    fi
+}
+
+# ============================================================================
+# _collect_plugins — 收集插件信息到关联数组
+# ============================================================================
+_collect_plugins() {
+    local target="${1:-}"
+    PLUGIN_BASE=(); PLUGIN_LIB=(); PLUGIN_TYPE=()
+    declare -gA PLUGIN_BASE PLUGIN_LIB PLUGIN_TYPE
+    _plugin_count=0
     while IFS='|' read -r name base_dir lib_path ptype; do
         [[ -z "$name" ]] && continue
+        [[ -n "$target" && "$name" != "$target" ]] && continue
+        PLUGIN_BASE["${name}"]="${base_dir}"
+        PLUGIN_LIB["${name}"]="${lib_path}"
+        PLUGIN_TYPE["${name}"]="${ptype}"
+        _plugin_count=$((_plugin_count + 1))
+    done < <(find_plugins)
+}
 
+# ============================================================================
+# _launch_plugins — 仅启动插件进程，不进入监控循环
+# ============================================================================
+_launch_plugins() {
+    local port=${BASE_PORT}
+    for name in "${!PLUGIN_BASE[@]}"; do
         local pid_file="${PID_DIR}/${name}.pid"
         if [[ -f "$pid_file" ]]; then
             local old_pid=$(head -1 "$pid_file")
             if kill -0 "$old_pid" 2>/dev/null; then
                 echo "  [skip] ${name} (pid=${old_pid})"
-                skipped=$((skipped + 1)); port=$((port + 1)); continue
+                port=$((port + 1)); continue
             fi
             rm -f "$pid_file"
         fi
-
-        # 跳过已占用端口
         while ss -tlnp 2>/dev/null | grep -q ":${port} "; do port=$((port + 1)); done
 
-        launch_plugin "${name}" "${base_dir}" "${lib_path}" "${ptype}" "${port}"
-        echo "${!}" > "${pid_file}"
-        echo "port=${port}" >> "${pid_file}"
-        echo "  [${started}] ${name} port=${port} pid=${!} type=${ptype}"
-        started=$((started + 1)); port=$((port + 1))
+        launch_plugin "${name}" "${PLUGIN_BASE[${name}]}" "${PLUGIN_LIB[${name}]}" "${PLUGIN_TYPE[${name}]}" "${port}"
+        local pid=$!
+        {
+            echo "${pid}"
+            echo "port=${port}"
+            echo "started_at=$(date +%s)"
+        } > "${pid_file}"
+        echo "  ${name} port=${port} pid=${pid} type=${PLUGIN_TYPE[${name}]}"
+        port=$((port + 1))
         sleep 0.3
-    done < <(find_plugins)
-
-    echo "Summary: started=${started} skipped=${skipped}"
+    done
 }
 
+# ============================================================================
+# do_start — 启动插件 + 持续监控（supervisor）
+# ============================================================================
+do_start() {
+    local target="${1:-}"
+    mkdir -p "${PID_DIR}" "${LOG_DIR}"
+
+    # 防止重复启动 supervisor
+    local sup_file="${PID_DIR}/supervisor.pid"
+    if [[ -f "$sup_file" ]]; then
+        local spid
+        spid=$(head -1 "$sup_file")
+        if [[ $$ -ne "$spid" ]] && kill -0 "$spid" 2>/dev/null; then
+            echo "Supervisor 已在运行 (pid=${spid})，不重复启动"
+            echo "使用 'dcpctl restart -p' 重启插件"
+            exit 1
+        fi
+        rm -f "$sup_file"
+    fi
+
+    _collect_plugins "$target"
+    if [[ $_plugin_count -eq 0 ]]; then
+        echo "No plugins found, exiting"
+        exit 0
+    fi
+
+    _launch_plugins
+
+    # 监控循环：每 5s 检查，崩溃自动重拉
+    trap 'echo "Supervisor stopped"; exit 0' INT TERM
+    while true; do
+        sleep 5
+        for name in "${!PLUGIN_BASE[@]}"; do
+            local pid_file="${PID_DIR}/${name}.pid"
+            if [[ ! -f "$pid_file" ]]; then
+                # PID 文件缺失 = do_stop 主动删除，不重启（等 restart 重建）
+                continue
+            fi
+
+            local pid
+            pid=$(head -1 "$pid_file")
+            if ! kill -0 "$pid" 2>/dev/null; then
+                # 进程死亡 → 记录退出信息，重新拉起
+                local old_port rc
+                old_port=$(grep -oP 'port=\K\d+' "$pid_file" 2>/dev/null || echo "0")
+                # 尝试获取退出码：wait 已失效进程
+                wait "$pid" 2>/dev/null && rc=$? || rc="signal"
+                local now=$(date +%s)
+                {
+                    echo "${pid}"
+                    echo "port=${old_port}"
+                    sed -n '/^started_at=/p' "$pid_file" 2>/dev/null || true
+                    echo "exit_code=${rc}"
+                    echo "exited_at=${now}"
+                } > "${pid_file}"
+
+                launch_plugin "${name}" "${PLUGIN_BASE[${name}]}" "${PLUGIN_LIB[${name}]}" "${PLUGIN_TYPE[${name}]}" "${old_port}"
+                local new_pid=$!
+                {
+                    echo "${new_pid}"
+                    echo "port=${old_port}"
+                    echo "started_at=$(date +%s)"
+                } > "${pid_file}"
+                echo "  [restart] ${name} (Exited ${rc}) → pid=${new_pid} port=${old_port}"
+            fi
+        done
+    done
+}
+
+# ============================================================================
+# do_stop — 停止插件
+# ============================================================================
 do_stop() {
+    local target="${1:-}"
+
+    if [[ -z "$target" ]]; then
+        # 停止全部：先杀 supervisor，再清插件
+        local sup_file="${PID_DIR}/supervisor.pid"
+        if [[ -f "$sup_file" ]]; then
+            local spid
+            spid=$(head -1 "$sup_file")
+            if kill -0 "$spid" 2>/dev/null; then
+                echo "  stopping supervisor (pid=${spid})..."
+                kill -TERM "$spid" 2>/dev/null || true
+                sleep 0.5
+                kill -KILL "$spid" 2>/dev/null || true
+            fi
+            rm -f "$sup_file"
+        fi
+    fi
+
     local stopped=0
     for pid_file in "${PID_DIR}"/*.pid; do
         [[ -f "$pid_file" ]] || continue
         local name=$(basename "$pid_file" .pid)
+        [[ "$name" == "supervisor" ]] && continue
+        [[ -n "$target" && "$name" != "$target" ]] && continue
         local pid=$(head -1 "$pid_file")
         if kill -0 "$pid" 2>/dev/null; then
             echo "  stopping ${name} (pid=${pid})..."
@@ -169,87 +341,55 @@ do_stop() {
             kill -KILL "$pid" 2>/dev/null || true
             stopped=$((stopped + 1))
         fi
+        # 删 PID 文件：supervisor 检测到文件缺失 = 主动停止，不重启
         rm -f "$pid_file"
     done
+    if [[ -n "$target" ]] && [[ $stopped -eq 0 ]]; then
+        echo "  ${target}: 未运行或未找到"
+    fi
     echo "Stopped: ${stopped}"
 }
 
+# ============================================================================
+# do_status — 查看状态（含 uptime / Exited）
+# ============================================================================
 do_status() {
-    local running=0 dead=0
-    for pid_file in "${PID_DIR}"/*.pid; do
-        [[ -f "$pid_file" ]] || continue
-        local name=$(basename "$pid_file" .pid)
-        local pid=$(head -1 "$pid_file")
-        local port=$(grep -oP 'port=\K\d+' "$pid_file" 2>/dev/null || echo "?")
-        if kill -0 "$pid" 2>/dev/null; then
-            echo "  ✅ ${name}  pid=${pid}  port=${port}"
-            running=$((running + 1))
-        else
-            echo "  ❌ ${name}  pid=${pid} (dead)"
-            dead=$((dead + 1))
-        fi
-    done
-    echo "Running: ${running}  Dead: ${dead}"
+    local target="${1:-}"
+    local running=0 dead=0 unknown=0
+    printf "%-20s %-28s %-8s %s\n" "NAME" "STATUS" "PID" "PORT"
 
-    # 也列出不在管理中的插件进程（dcp_plugin_host / dcp_model_manager）
-    local orphans
-    orphans=$(pgrep -f "dcp_plugin_host|dcp_model_manager" 2>/dev/null || true)
-    if [[ -n "$orphans" ]]; then
-        echo "All plugin processes (dcp_plugin_host / dcp_model_manager):"
-        ps -p $orphans -o pid,args --no-headers 2>/dev/null | while read -r line; do
-            echo "  $line"
-        done
-    fi
-}
-
-do_watch() {
-    echo "=== DCP Plugin Watchdog ==="
-    echo "Press Ctrl+C to stop"
-
-    declare -A PLUGIN_BASE PLUGIN_LIB PLUGIN_TYPE
     while IFS='|' read -r name base_dir lib_path ptype; do
         [[ -z "$name" ]] && continue
-        PLUGIN_BASE["${name}"]="${base_dir}"
-        PLUGIN_LIB["${name}"]="${lib_path}"
-        PLUGIN_TYPE["${name}"]="${ptype}"
+        [[ -n "$target" && "$name" != "$target" ]] && continue
+        local pid_file="${PID_DIR}/${name}.pid"
+        if [[ -f "$pid_file" ]]; then
+            local pid port status
+            pid=$(head -1 "$pid_file")
+            port=$(grep -oP 'port=\K\d+' "$pid_file" 2>/dev/null || echo "-")
+            if kill -0 "$pid" 2>/dev/null; then
+                status="Up $(_plugin_uptime "$pid_file" "$pid")"
+                printf "%-20s \033[32m%-28s\033[0m %-8s %s\n" "$name" "$status" "$pid" "$port"
+                running=$((running + 1))
+            else
+                local exit_code exited_at
+                exit_code=$(grep -oP 'exit_code=\K.*' "$pid_file" 2>/dev/null || echo "?")
+                exited_at=$(grep -oP 'exited_at=\K\d+' "$pid_file" 2>/dev/null || true)
+                if [[ -n "$exited_at" ]]; then
+                    status="Exited (${exit_code}) $(_humanize_ago "$exited_at")"
+                else
+                    status="Exited (${exit_code})"
+                fi
+                printf "%-20s \033[31m%-28s\033[0m %-8s %s\n" "$name" "$status" "$pid" "$port"
+                dead=$((dead + 1))
+            fi
+        else
+            printf "\033[2m%-20s %-28s %-8s %s\033[0m\n" "$name" "-" "-" "-"
+            unknown=$((unknown + 1))
+        fi
     done < <(find_plugins)
 
-    if [[ ${#PLUGIN_BASE[@]} -eq 0 ]]; then
-        echo "No plugins found, exiting"
-        exit 0
-    fi
-
-    do_start
-
-    trap 'echo "Watchdog stopped"; exit 0' INT TERM
-    while true; do
-        sleep 5
-        for name in "${!PLUGIN_BASE[@]}"; do
-            local pid_file="${PID_DIR}/${name}.pid"
-            if [[ ! -f "$pid_file" ]]; then
-                local port=$(find_free_port)
-                launch_plugin "${name}" "${PLUGIN_BASE[${name}]}" "${PLUGIN_LIB[${name}]}" \
-                    "${PLUGIN_TYPE[${name}]}" "${port}"
-                echo "${!}" > "${pid_file}"; echo "port=${port}" >> "${pid_file}"
-                echo "  [watchdog] ${name} (PID file missing), restarted on port ${port}"
-                continue
-            fi
-            local pid=$(head -1 "$pid_file")
-            if ! kill -0 "$pid" 2>/dev/null; then
-                local port=$(grep -oP 'port=\K\d+' "$pid_file" 2>/dev/null || echo "0")
-                launch_plugin "${name}" "${PLUGIN_BASE[${name}]}" "${PLUGIN_LIB[${name}]}" \
-                    "${PLUGIN_TYPE[${name}]}" "${port}"
-                echo "${!}" > "${pid_file}"; echo "port=${port}" >> "${pid_file}"
-                echo "  [watchdog] ${name} (died), restarted on port ${port}"
-            fi
-        done
-    done
-}
-
-find_free_port() {
-    local p=8721
-    while ss -tlnp 2>/dev/null | grep -q ":${p} "; do p=$((p + 1)); done
-    echo ${p}
+    echo ""
+    echo "online: ${running}  offline: ${dead}  never-started: ${unknown}"
 }
 
 # ============================================================================
@@ -257,10 +397,50 @@ find_free_port() {
 # ============================================================================
 
 case "${ACTION}" in
-    start)   do_start ;;
-    stop)    do_stop ;;
-    status)  do_status ;;
-    restart) do_stop; sleep 1; do_start ;;
-    watch)   do_watch ;;
-    *)       echo "Usage: $0 {start|stop|status|restart|watch}" >&2; exit 1 ;;
+    start)
+        # daemon 模式：re-exec 自身到后台
+        if $DAEMON && ! $DAEMON_INTERNAL; then
+            SUP_PID_FILE="${PID_DIR}/supervisor.pid"
+            SUP_LOG="${LOG_DIR}/supervisor.log"
+            mkdir -p "$(dirname "$SUP_PID_FILE")" "$(dirname "$SUP_LOG")"
+
+            if [[ -f "$SUP_PID_FILE" ]]; then
+                _spid=$(head -1 "$SUP_PID_FILE")
+                if kill -0 "$_spid" 2>/dev/null; then
+                    echo "  supervisor 已在运行 (pid=${_spid})"
+                    exit 0
+                fi
+                rm -f "$SUP_PID_FILE"
+            fi
+
+            nohup "$0" --daemon-internal start "${@:2}" >> "${SUP_LOG}" 2>&1 &
+            echo $! > "$SUP_PID_FILE"
+            echo "  supervisor 守护进程已启动 (pid=$!)"
+            echo "  日志: ${SUP_LOG}"
+            exit 0
+        fi
+
+        # daemon-internal 模式下写入自身 PID
+        if $DAEMON_INTERNAL; then
+            mkdir -p "$(dirname "${PID_DIR}/supervisor.pid")"
+            echo $$ > "${PID_DIR}/supervisor.pid"
+        fi
+
+        do_start "${2:-}"
+        ;;
+    stop)    do_stop "${2:-}" ;;
+    status)  do_status "${2:-}" ;;
+    restart)
+        if [[ -z "${2:-}" ]]; then
+            # 全部重启：重建 supervisor
+            do_stop; sleep 1; do_start
+        else
+            # 单个插件：停 + 启，supervisor 下个 tick 恢复监控
+            do_stop "${2}"; sleep 1; _collect_plugins "${2}"; _launch_plugins
+        fi
+        ;;
+    *)
+        echo "用法: $0 {start|stop|status|restart} [-d] [插件名]" >&2
+        exit 1
+        ;;
 esac

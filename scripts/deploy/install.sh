@@ -338,13 +338,15 @@ install_from_build_tree() {
     # 检测运行用户：sudo 场景取 SUDO_USER，否则取当前用户
     local svc_user="${SUDO_USER:-$(whoami)}"
     local svc_group="$(id -gn "${svc_user}")"
-    for unit in dcp-standalone.service dcp-plugins.service; do
+    for unit in dcp.service; do
         local src="${ROOT_DIR}/scripts/deploy/${unit}"
         if [[ -f "${src}" ]]; then
             local dst="${PREFIX}/systemd/${unit}"
+            local dcp_mode="-s"
             sed -e "s|@PREFIX@|${PREFIX}|g" \
                 -e "s|@DCP_USER@|${svc_user}|g" \
                 -e "s|@DCP_GROUP@|${svc_group}|g" \
+                -e "s|@DCP_MODE@|${dcp_mode}|g" \
                 "${src}" > "${dst}"
         fi
     done
@@ -466,9 +468,11 @@ install_from_pkgdir() {
             local name
             name="$(basename "${unit}")"
             local dst="${PREFIX}/systemd/${name}"
+            local dcp_mode="-s"
             sed -e "s|@PREFIX@|${PREFIX}|g" \
                 -e "s|@DCP_USER@|${svc_user}|g" \
                 -e "s|@DCP_GROUP@|${svc_group}|g" \
+                -e "s|@DCP_MODE@|${dcp_mode}|g" \
                 "${unit}" > "${dst}"
         done < <(find "${PKG_DIR}/systemd" -maxdepth 1 -type f -name '*.service' 2>/dev/null || true)
     fi
