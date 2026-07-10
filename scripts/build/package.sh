@@ -192,9 +192,8 @@ package_scripts() {
 # 打包：分布式模式
 # ---------------------------------------------------------------------------
 package_distributed() {
-    local BIN_DIR="${BUILD_DIR}"
-    local MASTER_BIN="${BIN_DIR}/src/master/dcp_master"
-    local WORKER_BIN="${BIN_DIR}/src/worker/dcp_worker"
+    local MASTER_BIN="${BUILD_DIR}/src/master/dcp_master"
+    local WORKER_BIN="${BUILD_DIR}/src/worker/dcp_worker"
 
     echo "=== 打包：分布式模式 (${MODE}) ==="
 
@@ -215,7 +214,7 @@ package_distributed() {
     echo "  dcp_worker"
 
     # PluginHost（框架内部二进制，仅 Worker posix_spawn 调用）
-    local PLUGIN_HOST="${BIN_DIR}/plugins/model_manager/dcp_model_manager"
+    local PLUGIN_HOST="${BUILD_DIR}/bin/dcp_model_manager"
     if [[ -f "${PLUGIN_HOST}" ]]; then
         cp "${PLUGIN_HOST}" "${STAGE_DIR}/libexec/"
         echo "  dcp_model_manager (libexec)"
@@ -311,9 +310,8 @@ package_distributed() {
 # 打包：单机模式
 # ---------------------------------------------------------------------------
 package_standalone() {
-    local BIN_DIR="${BUILD_DIR}"
-    local STANDALONE_BIN="${BIN_DIR}/src/standalone/dcp_standalone"
-    local GENERIC_PLUGIN="${BIN_DIR}/plugins/model_manager/bin/libdcp_model_loader.so"
+    local STANDALONE_BIN="${BUILD_DIR}/src/standalone/dcp_standalone"
+    local GENERIC_PLUGIN="${BUILD_DIR}/plugins/model_manager/bin/libdcp_model_loader.so"
 
     echo "=== 打包：单机模式 (${MODE}) ==="
 
@@ -331,7 +329,7 @@ package_standalone() {
     echo "  dcp_standalone"
 
     # PluginHost（libexec/ 下，供插件独立进程模式使用）
-    local PLUGIN_HOST="${BIN_DIR}/plugins/model_manager/dcp_model_manager"
+    local PLUGIN_HOST="${BUILD_DIR}/bin/dcp_model_manager"
     if [[ -f "${PLUGIN_HOST}" ]]; then
         mkdir -p "${STAGE_DIR}/libexec"
         cp "${PLUGIN_HOST}" "${STAGE_DIR}/libexec/"
