@@ -10,11 +10,15 @@
 #
 # start 即 supervisor：启动全部插件后持续监控，崩溃自动重拉。
 # --daemon 使其后台运行并写 PID 文件，由 stop.sh 精确清理。
+# supervisor 完全无状态，每 15s 扫描 PID_DIR/*.pid，从 PID 文件读取启动参数重拉。
 #
 # PID 文件格式（.plugin_pids/<name>.pid）：
 #   <pid>
 #   port=<port>
 #   started_at=<unix_ts>
+#   base_dir=<plugin_dir>
+#   lib_path=<lib_path>
+#   type=<yaml|zip>
 #   exit_code=<rc>        # 仅进程死亡时存在
 #   exited_at=<unix_ts>   # 仅进程死亡时存在
 #
@@ -229,6 +233,9 @@ _launch_plugins() {
             echo "${pid}"
             echo "port=${port}"
             echo "started_at=$(date +%s)"
+            echo "base_dir=${PLUGIN_BASE[${name}]}"
+            echo "lib_path=${PLUGIN_LIB[${name}]}"
+            echo "type=${PLUGIN_TYPE[${name}]}"
         } > "${pid_file}"
         echo "  ${name} port=${port} pid=${pid} type=${PLUGIN_TYPE[${name}]}"
         port=$((port + 1))
@@ -239,18 +246,31 @@ _launch_plugins() {
 # ============================================================================
 # do_start — 启动插件 + 持续监控（supervisor）
 # ============================================================================
+# supervisor 完全无状态：每 15s 扫描 PID_DIR/*.pid，进程死亡时从 PID 文件读取
+# 启动参数重拉。PID 文件不存在 = 主动停止，不重拉。插件目录已删 = 孤儿清理。
 do_start() {
     local target="${1:-}"
     mkdir -p "${PID_DIR}" "${LOG_DIR}"
 
-    # 防止重复启动 supervisor
     local sup_file="${PID_DIR}/supervisor.pid"
     if [[ -f "$sup_file" ]]; then
         local spid
         spid=$(head -1 "$sup_file")
         if [[ $$ -ne "$spid" ]] && kill -0 "$spid" 2>/dev/null; then
+            # supervisor 已在运行
+            if [[ -n "$target" ]]; then
+                # 指定了单个插件 → 直接拉起写 PID，supervisor 下个 tick 自动接管
+                _collect_plugins "$target"
+                if [[ $_plugin_count -eq 0 ]]; then
+                    echo "Plugin not found: ${target}"
+                    exit 1
+                fi
+                _launch_plugins
+                echo "Plugin ${target} launched, supervisor will take over on next tick"
+                exit 0
+            fi
             echo "Supervisor 已在运行 (pid=${spid})，不重复启动"
-            echo "使用 'dcpctl restart -p' 重启插件"
+            echo "使用 'dcpctl restart -p' 重启全部插件"
             exit 1
         fi
         rm -f "$sup_file"
@@ -264,43 +284,64 @@ do_start() {
 
     _launch_plugins
 
-    # 监控循环：每 5s 检查，崩溃自动重拉
+    # 监控循环：每 15s 扫描 PID 文件，崩溃自动重拉
     trap 'echo "Supervisor stopped"; exit 0' INT TERM
     while true; do
-        sleep 5
-        for name in "${!PLUGIN_BASE[@]}"; do
-            local pid_file="${PID_DIR}/${name}.pid"
-            if [[ ! -f "$pid_file" ]]; then
-                # PID 文件缺失 = do_stop 主动删除，不重启（等 restart 重建）
-                continue
-            fi
+        sleep 15
+        for pid_file in "${PID_DIR}"/*.pid; do
+            [[ -f "$pid_file" ]] || continue
+            local name
+            name=$(basename "$pid_file" .pid)
+            [[ "$name" == "supervisor" ]] && continue
 
             local pid
             pid=$(head -1 "$pid_file")
-            if ! kill -0 "$pid" 2>/dev/null; then
-                # 进程死亡 → 记录退出信息，重新拉起
-                local old_port rc
-                old_port=$(grep -oP 'port=\K\d+' "$pid_file" 2>/dev/null || echo "0")
-                # 尝试获取退出码：wait 已失效进程
-                wait "$pid" 2>/dev/null && rc=$? || rc="signal"
-                local now=$(date +%s)
-                {
-                    echo "${pid}"
-                    echo "port=${old_port}"
-                    sed -n '/^started_at=/p' "$pid_file" 2>/dev/null || true
-                    echo "exit_code=${rc}"
-                    echo "exited_at=${now}"
-                } > "${pid_file}"
-
-                launch_plugin "${name}" "${PLUGIN_BASE[${name}]}" "${PLUGIN_LIB[${name}]}" "${PLUGIN_TYPE[${name}]}" "${old_port}"
-                local new_pid=$!
-                {
-                    echo "${new_pid}"
-                    echo "port=${old_port}"
-                    echo "started_at=$(date +%s)"
-                } > "${pid_file}"
-                echo "  [restart] ${name} (Exited ${rc}) → pid=${new_pid} port=${old_port}"
+            if kill -0 "$pid" 2>/dev/null; then
+                continue  # 进程存活，跳过
             fi
+
+            # 进程死亡 → 从 PID 文件读取启动参数
+            local old_port base_dir lib_path ptype rc
+            old_port=$(grep -oP 'port=\K\d+' "$pid_file" 2>/dev/null || echo "0")
+            base_dir=$(grep -oP 'base_dir=\K.*' "$pid_file" 2>/dev/null || true)
+            lib_path=$(grep -oP 'lib_path=\K.*' "$pid_file" 2>/dev/null || true)
+            ptype=$(grep -oP 'type=\K.*' "$pid_file" 2>/dev/null || true)
+
+            # 孤儿清理：插件目录已删除
+            if [[ -z "$base_dir" || ! -d "$base_dir" ]]; then
+                kill -KILL "$pid" 2>/dev/null || true
+                rm -f "$pid_file"
+                echo "  [cleanup] ${name}: plugin dir gone, removed orphan PID"
+                continue
+            fi
+
+            # 记录退出信息
+            wait "$pid" 2>/dev/null && rc=$? || rc="signal"
+            local now
+            now=$(date +%s)
+            {
+                echo "${pid}"
+                echo "port=${old_port}"
+                sed -n '/^started_at=/p' "$pid_file" 2>/dev/null || true
+                echo "exit_code=${rc}"
+                echo "exited_at=${now}"
+                echo "base_dir=${base_dir}"
+                echo "lib_path=${lib_path}"
+                echo "type=${ptype}"
+            } > "${pid_file}"
+
+            # 重新拉起
+            launch_plugin "${name}" "${base_dir}" "${lib_path}" "${ptype}" "${old_port}"
+            local new_pid=$!
+            {
+                echo "${new_pid}"
+                echo "port=${old_port}"
+                echo "started_at=$(date +%s)"
+                echo "base_dir=${base_dir}"
+                echo "lib_path=${lib_path}"
+                echo "type=${ptype}"
+            } > "${pid_file}"
+            echo "  [restart] ${name} (Exited ${rc}) → pid=${new_pid} port=${old_port}"
         done
     done
 }

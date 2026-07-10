@@ -22,12 +22,13 @@
 #
 # 用法:
 #   dcpctl start    -s|-m|-w|-p [-d]         # 启动（必需标志）
-#   dcpctl stop     [-s|-m|-w|-p] [name]     # 停止（无标志=全部）
+#   dcpctl stop     -a|-s|-m|-w|-p [name]    # 停止（必需标志）
 #   dcpctl restart  -s|-m|-w|-p [-d] [name]  # 重启（必需标志）
 #   dcpctl status   [-s|-m|-w|-p] [name]     # 状态（无标志=全部）
 #   dcpctl uninstall [--force]               # 卸载
 #
 # 标志:
+#   -a  all（全部服务，仅 stop）
 #   -s  standalone（单机模式）
 #   -m  master（仅 Master）
 #   -w  worker（仅 Worker）
@@ -54,7 +55,8 @@ dcpctl — DCP 统一运维工具
     status          查看状态
     uninstall       卸载 DCP
 
-标志（start/restart 必需，stop/status 可选，无标志=全部）:
+标志（start/restart/stop 必需，status 可选）:
+    -a              全部服务（仅 stop）
     -s              单机模式 Standalone（Master + Worker 同进程）
     -m              仅 Master 进程
     -w              仅 Worker 进程
@@ -68,13 +70,13 @@ dcpctl — DCP 统一运维工具
     dcpctl start    -s -d          # 守护模式启动 Standalone
     dcpctl start    -m -d          # 守护模式启动 Master
     dcpctl start    -p -d          # 守护模式启动插件（含监控）
+    dcpctl stop     -a             # 停止所有 DCP 进程
     dcpctl stop     -s             # 停止 Standalone
-    dcpctl stop                    # 停止所有 DCP 进程
+    dcpctl stop     -p bellhop     # 停止指定插件
     dcpctl restart  -s -d          # 重启 Standalone
+    dcpctl restart  -p bellhop     # 重启指定插件
     dcpctl status                  # 查看所有服务状态
     dcpctl status   -p             # 查看所有插件状态
-    dcpctl stop     -p bellhop     # 停止指定插件
-    dcpctl restart  -p bellhop     # 重启指定插件
     dcpctl uninstall --force       # 强制卸载
 
 systemd 生产部署:
@@ -88,7 +90,7 @@ EOF
 
 # ---- parse_flags ----
 # 从参数列表中提取标志，分离为 SVC（服务名）、DAEMON_ARG（-d）、EXTRA（其余）。
-# -s/-m/-w/-p 互斥，后出现的覆盖前者（符合 Unix 惯例）。
+# -s/-m/-w/-p/-a 互斥，后出现的覆盖前者（符合 Unix 惯例）。
 # EXTRA 保留非标志参数，如插件名：dcpctl stop -p bellhop → EXTRA=(bellhop)
 parse_flags() {
     SVC=""
@@ -96,6 +98,7 @@ parse_flags() {
     EXTRA=()
     for _a in "$@"; do
         case "$_a" in
+            -a) SVC="all" ;;
             -s) SVC="standalone" ;;
             -m) SVC="master" ;;
             -w) SVC="worker" ;;
@@ -133,15 +136,22 @@ cmd_start() {
 }
 
 # ---- cmd_stop ----
-# 停止服务。无标志 = 停止全部（stop.sh all）；
+# 停止服务。必须指定标志：
+# -a = 停止全部（stop.sh all）
 # -p [name] = 停止全部插件或指定插件；
 # -s/-m/-w = 停止对应服务进程。
 cmd_stop() {
     if [[ -z "$SVC" ]]; then
-        # 无标志 = 停止全部
-        exec "${PREFIX}/bin/stop.sh" all "${EXTRA[@]}"
+        echo "错误: dcpctl stop 必须指定 -a|-s|-m|-w|-p" >&2
+        echo "用法: dcpctl stop -a                   # 停止全部" >&2
+        echo "      dcpctl stop -s                   # 停止 Standalone" >&2
+        echo "      dcpctl stop -p [name]            # 停止插件" >&2
+        exit 1
     fi
     case "$SVC" in
+        all)
+            exec "${PREFIX}/bin/stop.sh" all "${EXTRA[@]}"
+            ;;
         plugins)
             exec "${PREFIX}/bin/dcp-plugins" stop "${EXTRA[@]}"
             ;;
