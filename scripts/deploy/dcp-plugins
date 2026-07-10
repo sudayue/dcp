@@ -13,18 +13,37 @@
 #   restart 重启所有插件
 #   watch   守护模式：启动 + 持续监控，异常退出自动重启
 #
-# 环境变量：
-#   DCP_REGISTER_TO  Worker/Standalone 端点（覆盖 conf/dcp.yaml standalone.port 推导值；
-#                    dcp_model_manager 不读 dcp.yaml，ZIP 包需显式指定）
 # =============================================================================
 
 set -euo pipefail
 
+# 自检测安装位置
 DCP_HOME="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 cd "${DCP_HOME}"
 export LD_LIBRARY_PATH="${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}"
 
 ACTION="${1:-status}"
+
+# --help
+if [[ "${ACTION}" == "-h" ]] || [[ "${ACTION}" == "--help" ]]; then
+    cat <<'EOF'
+用法: dcpctl plugins <操作>
+
+操作:
+  start     启动所有插件（已运行的跳过）
+  stop      停止所有插件
+  status    查看运行状态（默认）
+  restart   重启所有插件
+  watch     守护模式：持续监控，异常退出自动重启
+
+示例:
+  dcpctl plugins status
+  dcpctl plugins restart
+  dcpctl plugins watch
+EOF
+    exit 0
+fi
+
 BASE_PORT=8721
 PID_DIR="${DCP_HOME}/.plugin_pids"
 LOG_DIR="${DCP_HOME}/logs/plugins"
@@ -32,12 +51,10 @@ PLUGIN_HOST="${DCP_HOME}/libexec/dcp_plugin_host"
 MODEL_MANAGER="${DCP_HOME}/libexec/dcp_model_manager"
 DCP_CONF="${DCP_HOME}/conf/dcp.yaml"
 
-# Worker 端点（插件自注册目标）。默认读 conf/dcp.yaml standalone.port -> 127.0.0.1:<port>。
-if [[ -z "${DCP_REGISTER_TO:-}" ]]; then
-    WORKER_PORT=$(awk '/^standalone:/{f=1;next} /^[a-zA-Z]/{f=0} f&&/^[[:space:]]*port:/{print $2; exit}' "${DCP_CONF}" 2>/dev/null || true)
-    WORKER_PORT="${WORKER_PORT:-8710}"
-    DCP_REGISTER_TO="127.0.0.1:${WORKER_PORT}"
-fi
+# Worker 端点（插件自注册目标），从 dcp.yaml 推导
+WORKER_PORT=$(awk '/^standalone:/{f=1;next} /^[a-zA-Z]/{f=0} f&&/^[[:space:]]*port:/{print $2; exit}' "${DCP_CONF}" 2>/dev/null || true)
+WORKER_PORT="${WORKER_PORT:-8710}"
+DCP_REGISTER_TO="127.0.0.1:${WORKER_PORT}"
 
 # 可选 catalog（conf/dcp.yaml plugin.catalog_path）
 CATALOG_FLAG=""

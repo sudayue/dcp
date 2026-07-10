@@ -11,7 +11,6 @@ Group=@DCP_GROUP@
 WorkingDirectory=@PREFIX@
 Environment="LD_LIBRARY_PATH=@PREFIX@/lib"
 Environment="DCP_NO_AUTO_RESTART=1"
-Environment="DCP_HOME=@PREFIX@"
 
 # 启动前预解压 ZIP 插件（幂等，已解压的秒级跳过）
 ExecStartPre=@PREFIX@/bin/extract-plugins.sh

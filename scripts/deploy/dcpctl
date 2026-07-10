@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# =============================================================================
+# dcpctl — DCP（Distributed Computing Platform）统一命令行管理工具
+# =============================================================================
+# 安装时自动创建软链 /usr/local/bin/dcpctl -> $PREFIX/bin/dcpctl，
+# 运维人员登录后直接敲 dcpctl 即可，无需知道安装路径。
+#
+# 用法:
+#   dcpctl <子命令> [参数]
+#
+# 子命令:
+#   start <角色>      启动 DCP 服务
+#   stop              停止 DCP 进程
+#   plugins <操作>    管理插件进程
+#   uninstall         卸载 DCP
+#
+# 环境变量:
+# =============================================================================
+
+set -euo pipefail
+
+# ------------------------------------------------------------------
+# 自检测安装位置
+# ------------------------------------------------------------------
+PREFIX="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+
+usage() {
+    cat <<'EOF'
+DCP 运维工具
+
+用法:
+  dcpctl <子命令> [参数]
+
+子命令:
+  start <角色>      启动 DCP 服务
+                    角色: standalone | master | worker
+  stop              停止当前安装前缀下的所有 DCP 进程
+  plugins <操作>    管理插件进程
+                    操作: start | stop | status | restart | watch
+  uninstall         卸载 DCP（需要 --force 跳过确认）
+
+选项:
+  --help, -h        显示此帮助
+
+示例:
+  dcpctl start standalone          # 启动单机模式
+  dcpctl plugins status            # 查看所有插件状态
+  dcpctl plugins restart           # 重启所有插件
+  dcpctl stop                      # 停止所有 DCP 进程
+  dcpctl uninstall --force         # 强制卸载
+
+更多帮助:
+  dcpctl start --help              # 启动命令的详细选项
+  dcpctl plugins --help            # 插件管理的详细选项
+
+systemd 生产部署:
+  安装后注册 systemd 服务即可实现开机自启和崩溃自动恢复:
+    sudo cp /opt/dcp/systemd/*.service /etc/systemd/system/
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now dcp-standalone dcp-plugins
+EOF
+    exit 0
+}
+
+# ------------------------------------------------------------------
+# 路由
+# ------------------------------------------------------------------
+case "${1:-}" in
+    start)
+        shift
+        exec "${PREFIX}/bin/start.sh" "$@"
+        ;;
+    stop)
+        shift
+        exec "${PREFIX}/bin/stop.sh" "$@"
+        ;;
+    plugins)
+        shift
+        exec "${PREFIX}/bin/dcp-plugins" "$@"
+        ;;
+    uninstall)
+        shift
+        exec "${PREFIX}/uninstall.sh" "$@"
+        ;;
+    ""|--help|-h)
+        usage
+        ;;
+    *)
+        echo "错误: 未知子命令 '$1'" >&2
+        echo "使用 dcpctl --help 查看可用命令" >&2
+        exit 1
+        ;;
+esac

@@ -4,10 +4,24 @@
 # 停止当前安装前缀下的所有 DCP 进程。
 # 优先通过 systemctl 停止 systemd 服务，兜底使用 pkill。
 #
-# 环境变量:
-#   DCP_HOME  安装前缀（默认 /usr/local/dcp）
 #
-PREFIX="${DCP_HOME:-/usr/local/dcp}"
+set -euo pipefail
+
+# --help
+if [[ "${1:-}" == "-h" ]] || [[ "${1:-}" == "--help" ]]; then
+    cat <<'EOF'
+用法: dcpctl stop
+
+停止当前安装前缀下的所有 DCP 进程。
+优先通过 systemctl 停止 systemd 服务，兜底使用 pkill。
+
+示例:
+  dcpctl stop
+EOF
+    exit 0
+fi
+
+PREFIX="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 
 # 如果 systemd 正在管理这些服务，优先使用 systemctl 优雅停止
 if command -v systemctl &>/dev/null; then

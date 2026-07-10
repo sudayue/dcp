@@ -11,7 +11,6 @@ User=@DCP_USER@
 Group=@DCP_GROUP@
 WorkingDirectory=@PREFIX@
 Environment="LD_LIBRARY_PATH=@PREFIX@/lib"
-Environment="DCP_HOME=@PREFIX@"
 
 # dcp-plugins watch 是前台守护进程，systemd 管理其生命周期
 ExecStart=@PREFIX@/bin/dcp-plugins watch

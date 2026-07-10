@@ -12,15 +12,16 @@
 
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# 自检测安装位置
+ROOT_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 DRY_RUN=false
 
 if [[ "${1:-}" == "--dry-run" ]]; then
     DRY_RUN=true
 fi
 
-ZIP_DIR="${ROOT_DIR}/runtime/plugin_zips"
-PLUGIN_DIR="${ROOT_DIR}/runtime/plugins"
+ZIP_DIR="${ROOT_DIR}/plugin_zips"
+PLUGIN_DIR="${ROOT_DIR}/plugins"
 
 # CamelCase → snake_case，仅用于推导解压目标目录名，不是真正的 plugin_id（SHA256）
 name_to_dir_name() {

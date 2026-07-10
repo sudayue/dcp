@@ -8,9 +8,6 @@
 #   ./scripts/deploy/install.sh distributed [debug|release] [选项]
 #   ./scripts/deploy/install.sh standalone  [debug|release] [选项]
 #
-#   # 从发布包安装
-#   ./scripts/deploy/install.sh --package <tarball.tar.gz> [选项]
-#
 # 选项:
 #   --prefix <dir>   安装前缀（默认 /usr/local/dcp）
 #   --dry-run        预览模式，不实际操作
@@ -24,17 +21,10 @@ ARCH="$(uname -m)"
 
 # 全局状态
 PREFIX="/usr/local/dcp"
-DRY_RUN=false
 FORCE=false
-INSTALL_MODE=""             # distributed | standalone
-BUILD_MODE="debug"          # debug | release
-SOURCE_TYPE=""              # build-tree | tarball
-TARBALL_PATH=""
-MANIFEST_FILE=""
-TIMESTAMP="$(date '+%Y-%m-%d %H:%M:%S')"
-
-# 跟踪已安装的文件（用于最终写入清单）
-MANIFEST_ENTRIES=()
+INSTALL_MODE=""             # 自动检测（standalone | distributed）
+BUILD_MODE="release"        # debug | release
+SOURCE_TYPE=""              # build-tree | pkgdir
 
 # ---------------------------------------------------------------------------
 # 辅助函数
@@ -43,24 +33,21 @@ MANIFEST_ENTRIES=()
 usage() {
     cat <<'EOF'
 用法:
-  ./scripts/deploy/install.sh distributed [debug|release] [选项]
-  ./scripts/deploy/install.sh standalone  [debug|release] [选项]
-  ./scripts/deploy/install.sh --package <tarball.tar.gz> [选项]
-
-模式:
-  distributed  安装分布式部署（Master + Worker + PluginHost）
-  standalone   安装单机部署（Standalone 进程）
+  ./install.sh [选项]                           # 构建树安装（自动检测模式）
+  ./install.sh [选项]                           # 在已解压的发布包目录内运行（自动检测）
 
 选项:
-  --prefix <dir>   安装前缀（默认 /usr/local/dcp）
-  --dry-run        预览模式，仅打印将要执行的操作
-  --force          覆盖已存在文件，不提示确认
-  -h, --help       显示此帮助
+  --prefix <dir>           安装前缀（默认 /usr/local/dcp）
+  --build-type debug|release  从构建树安装时指定构建类型（默认 release）
+  --force                  覆盖已存在文件，不提示确认
+  -h, --help               显示此帮助
+
+安装模式（standalone | distributed）自动检测，无需手动指定。
 
 示例:
-  ./scripts/deploy/install.sh distributed release --prefix /opt/dcp
-  ./scripts/deploy/install.sh standalone debug
-  ./scripts/deploy/install.sh --package build/dist/dcp-1.0.0-release-x86_64.tar.gz
+  ./install.sh                                           # 构建树 release 安装
+  ./install.sh --build-type debug --prefix /opt/dcp      # 构建树 debug 安装
+  cd dcp-standalone-*/ && ./install.sh --prefix /opt/dcp # 解压后直接安装
 EOF
     exit 0
 }
@@ -75,11 +62,7 @@ warn() {
 }
 
 info() {
-    if [[ "${DRY_RUN}" == "true" ]]; then
-        echo "  [DRY-RUN] $*"
-    else
         echo "  $*"
-    fi
 }
 
 # 检查目标路径是否在安装前缀内
@@ -91,10 +74,6 @@ is_within_prefix() {
 # 创建目录
 make_dir() {
     local dir="$1"
-    if [[ "${DRY_RUN}" == "true" ]]; then
-        info "mkdir -p ${dir}"
-        return
-    fi
     mkdir -p "${dir}"
 }
 
@@ -115,16 +94,11 @@ install_file() {
         return 0
     fi
 
-    if [[ "${DRY_RUN}" == "true" ]]; then
-        info "install ${src} -> ${dst}"
-    else
-        cp -L "${src}" "${dst}"
-        if [[ -n "${mode}" ]]; then
-            chmod "${mode}" "${dst}"
-        fi
+    cp -L "${src}" "${dst}"
+    if [[ -n "${mode}" ]]; then
+        chmod "${mode}" "${dst}"
     fi
 
-    MANIFEST_ENTRIES+=("${dst}")
     return 0
 }
 
@@ -153,19 +127,13 @@ resolve_soname_symlinks() {
         # 如果 SONAME 与当前文件名不同，创建符号链接
         if [[ "${so_basename}" != "${soname}" && ! -e "${soname_path}" ]]; then
             info "  [symlink] ${soname} -> ${so_basename}"
-            if [[ "${DRY_RUN}" != "true" ]]; then
                 ln -sf "${so_basename}" "${soname_path}"
-            fi
-            MANIFEST_ENTRIES+=("${soname_path}")
 
             # 也创建无版本后缀的符号链接（如 libprotobuf.so -> libprotobuf.so.32）
             local unversioned="${soname%%.so*}.so"
             if [[ "${unversioned}" != "${soname}" && ! -e "${lib_dir}/${unversioned}" ]]; then
                 info "  [symlink] ${unversioned} -> ${soname}"
-                if [[ "${DRY_RUN}" != "true" ]]; then
                     ln -sf "${soname}" "${lib_dir}/${unversioned}"
-                fi
-                MANIFEST_ENTRIES+=("${lib_dir}/${unversioned}")
             fi
         fi
     done
@@ -173,26 +141,21 @@ resolve_soname_symlinks() {
 
 # 检查前缀是否可写
 check_prefix_writable() {
-    if [[ "${DRY_RUN}" == "true" ]]; then
-        return
-    fi
-    # 如果前缀已存在，检查是否可写
-    if [[ -d "${PREFIX}" ]]; then
-        if [[ ! -w "${PREFIX}" ]]; then
-            die "安装前缀不可写: ${PREFIX}\n  请使用 sudo 或指定其他 --prefix"
-        fi
-        # 检查是否已有安装（非 force 时提醒）
-        if [[ -f "${PREFIX}/install_manifest.txt" ]] && [[ "${FORCE}" != "true" ]]; then
-            echo "注意: ${PREFIX} 中已有 DCP 安装记录"
-            echo "  使用 --force 可覆盖安装"
-        fi
-    else
         # 前缀不存在，检查父目录是否可写
         local parent
         parent="$(dirname "${PREFIX}")"
         if [[ ! -w "${parent}" ]]; then
             die "父目录不可写: ${parent}\n  请使用 sudo 或指定其他 --prefix"
         fi
+}
+
+# 自动检测当前目录是否为已解压的发布包目录
+DETECTED_MODE=""
+auto_detect_pkgdir() {
+    if [[ -f "bin/dcp_standalone" ]]; then
+        DETECTED_MODE="standalone"
+    elif [[ -f "bin/dcp_master" ]] && [[ -f "bin/dcp_worker" ]]; then
+        DETECTED_MODE="distributed"
     fi
 }
 
@@ -361,7 +324,7 @@ install_from_build_tree() {
 
     # --- 启停脚本（两种模式通用） ---
     info "--- 启停脚本 ---"
-    for util in start.sh stop.sh; do
+    for util in start.sh stop.sh dcpctl; do
         local src="${ROOT_DIR}/scripts/deploy/${util}"
         if [[ -f "${src}" ]]; then
             install_file "${src}" "${PREFIX}/bin/${util}" "755"
@@ -379,20 +342,22 @@ install_from_build_tree() {
         local src="${ROOT_DIR}/scripts/deploy/${unit}"
         if [[ -f "${src}" ]]; then
             local dst="${PREFIX}/systemd/${unit}"
-            if [[ "${DRY_RUN}" == "true" ]]; then
-                info "sed ... ${unit} (user=${svc_user}, prefix=${PREFIX}) → ${dst}"
-            else
-                sed -e "s|@PREFIX@|${PREFIX}|g" \
-                    -e "s|@DCP_USER@|${svc_user}|g" \
-                    -e "s|@DCP_GROUP@|${svc_group}|g" \
-                    "${src}" > "${dst}"
-            fi
-            MANIFEST_ENTRIES+=("${dst}")
+            sed -e "s|@PREFIX@|${PREFIX}|g" \
+                -e "s|@DCP_USER@|${svc_user}|g" \
+                -e "s|@DCP_GROUP@|${svc_group}|g" \
+                "${src}" > "${dst}"
         fi
     done
 
-    # --- 清单 ---
-    write_manifest
+    # --- dcpctl 统一入口 ---
+    info "--- dcpctl 统一入口 ---"
+    if [[ -w "/usr/local/bin" ]] || [[ "$(id -u)" -eq 0 ]]; then
+        ln -sf "${PREFIX}/bin/dcpctl" /usr/local/bin/dcpctl
+        echo "  /usr/local/bin/dcpctl -> ${PREFIX}/bin/dcpctl"
+    else
+        echo "  注意: 无法写入 /usr/local/bin/（需要 sudo），跳过符号链接创建"
+        echo "  手动创建: sudo ln -sf ${PREFIX}/bin/dcpctl /usr/local/bin/dcpctl"
+    fi
 
     # --- 摘要 ---
     print_summary
@@ -402,42 +367,22 @@ install_from_build_tree() {
 # 从发布包安装
 # ---------------------------------------------------------------------------
 
-install_from_tarball() {
-    local tarball="$1"
-
-    if [[ ! -f "${tarball}" ]]; then
-        die "发布包不存在: ${tarball}"
-    fi
-
-    echo "=== 安装：从发布包 ==="
-    echo "包文件: ${tarball}"
-    echo "目标前缀: ${PREFIX}"
-    echo ""
-
-    check_prefix_writable
-
-    # 解压到临时目录
-    local TMP_DIR
-    TMP_DIR="$(mktemp -d)"
-
-    info "解压发布包..."
-    tar -xzf "${tarball}" -C "${TMP_DIR}"
-
-    # 找到包内的顶级目录
-    local PKG_DIR
-    PKG_DIR="$(find "${TMP_DIR}" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-    if [[ -z "${PKG_DIR}" ]]; then
-        die "发布包内容异常（未找到顶级目录）"
-    fi
-
+install_from_pkgdir() {
+    local PKG_DIR="${1:-.}"
     local PKG_NAME
-    PKG_NAME="$(basename "${PKG_DIR}")"
+    PKG_NAME="$(basename "$(cd "${PKG_DIR}" && pwd)")"
 
-    # 自动检测模式
-    if [[ "${PKG_NAME}" == *standalone* ]]; then
-        INSTALL_MODE="standalone"
-    else
-        INSTALL_MODE="distributed"
+    echo "=== 安装：从发布包目录 ==="
+    echo "源目录: ${PKG_DIR}"
+    echo "目标前缀: ${PREFIX}"
+
+    # 自动检测模式（parse_args 可能已设置）
+    if [[ -z "${INSTALL_MODE}" ]]; then
+        if [[ "${PKG_NAME}" == *standalone* ]]; then
+            INSTALL_MODE="standalone"
+        else
+            INSTALL_MODE="distributed"
+        fi
     fi
     echo "检测到模式: ${INSTALL_MODE} (${PKG_NAME})"
     echo ""
@@ -521,64 +466,36 @@ install_from_tarball() {
             local name
             name="$(basename "${unit}")"
             local dst="${PREFIX}/systemd/${name}"
-            if [[ "${DRY_RUN}" == "true" ]]; then
-                info "sed ... ${name} (user=${svc_user}, prefix=${PREFIX}) → ${dst}"
-            else
-                sed -e "s|@PREFIX@|${PREFIX}|g" \
-                    -e "s|@DCP_USER@|${svc_user}|g" \
-                    -e "s|@DCP_GROUP@|${svc_group}|g" \
-                    "${unit}" > "${dst}"
-            fi
-            MANIFEST_ENTRIES+=("${dst}")
+            sed -e "s|@PREFIX@|${PREFIX}|g" \
+                -e "s|@DCP_USER@|${svc_user}|g" \
+                -e "s|@DCP_GROUP@|${svc_group}|g" \
+                "${unit}" > "${dst}"
         done < <(find "${PKG_DIR}/systemd" -maxdepth 1 -type f -name '*.service' 2>/dev/null || true)
     fi
 
     # --- 启停脚本已在 bin/ 目录中，上方遍历已覆盖，无需额外处理 ---
 
-    # --- 清单 ---
-    write_manifest
+    # --- 安装/卸载脚本（包根目录） ---
+    info "--- 安装/卸载脚本 ---"
+    for script in install.sh uninstall.sh; do
+        if [[ -f "${PKG_DIR}/${script}" ]]; then
+            install_file "${PKG_DIR}/${script}" "${PREFIX}/${script}" "755"
+            info "  ${script}"
+        fi
+    done
+
+    # --- dcpctl 统一入口 ---
+    info "--- dcpctl 统一入口 ---"
+    if [[ -w "/usr/local/bin" ]] || [[ "$(id -u)" -eq 0 ]]; then
+        ln -sf "${PREFIX}/bin/dcpctl" /usr/local/bin/dcpctl
+        echo "  /usr/local/bin/dcpctl -> ${PREFIX}/bin/dcpctl"
+    else
+        echo "  注意: 无法写入 /usr/local/bin/（需要 sudo），跳过符号链接创建"
+        echo "  手动创建: sudo ln -sf ${PREFIX}/bin/dcpctl /usr/local/bin/dcpctl"
+    fi
 
     # --- 摘要 ---
     print_summary
-
-    # 清理临时目录
-    rm -rf "${TMP_DIR}"
-}
-
-# ---------------------------------------------------------------------------
-# 清单文件
-# ---------------------------------------------------------------------------
-
-write_manifest() {
-    MANIFEST_FILE="${PREFIX}/install_manifest.txt"
-
-    info "--- 写入清单 ---"
-
-    if [[ "${DRY_RUN}" == "true" ]]; then
-        info "清单文件: ${MANIFEST_FILE}"
-        for entry in "${MANIFEST_ENTRIES[@]}"; do
-            info "  ${entry}"
-        done
-        return
-    fi
-
-    # 排序去重
-    local sorted
-    sorted="$(printf '%s\n' "${MANIFEST_ENTRIES[@]}" | sort -u)"
-
-    cat > "${MANIFEST_FILE}" <<MANIFEST_HEADER
-# DCP 安装清单
-# 生成时间: ${TIMESTAMP}
-# 安装前缀: ${PREFIX}
-# 安装模式: ${INSTALL_MODE}
-# 构建类型: ${BUILD_MODE}
-#
-MANIFEST_HEADER
-
-    printf '%s\n' "${sorted}" >> "${MANIFEST_FILE}"
-
-    # 清单文件自身也记录在案（卸载时可以删除）
-    echo "${MANIFEST_FILE}" >> "${MANIFEST_FILE}"
 }
 
 # ---------------------------------------------------------------------------
@@ -586,57 +503,34 @@ MANIFEST_HEADER
 # ---------------------------------------------------------------------------
 
 print_summary() {
-    local file_count="${#MANIFEST_ENTRIES[@]}"
-
     echo ""
     echo "=========================================="
-    if [[ "${DRY_RUN}" == "true" ]]; then
-        echo "  [预览模式] 以下内容将被安装到:"
-    else
         echo "  安装完成"
-    fi
     echo "=========================================="
     echo "  安装前缀:   ${PREFIX}"
     echo "  安装模式:   ${INSTALL_MODE}"
-    echo "  文件总数:   ${file_count}"
-    echo "  清单文件:   ${PREFIX}/install_manifest.txt"
     echo ""
-    echo "  启停方式:"
+    echo "  运维命令 (dcpctl):"
     echo ""
-    case "${INSTALL_MODE}" in
-        distributed)
-            echo "    启动:  ${PREFIX}/bin/start.sh      # 本机 Master + Worker"
-            echo "           ${PREFIX}/bin/start.sh m    # 仅 Master"
-            echo "           ${PREFIX}/bin/start.sh w    # 仅 Worker"
-            ;;
-        standalone)
-            echo "    启动:  ${PREFIX}/bin/start.sh s    # Standalone"
-            ;;
-    esac
-    echo "    停止:  ${PREFIX}/bin/stop.sh"
+    echo "    dcpctl start standalone    # 启动 Standalone"
+    echo "    dcpctl start master        # 启动 Master"
+    echo "    dcpctl start worker        # 启动 Worker"
+    echo "    dcpctl stop                # 停止所有进程"
+    echo "    dcpctl plugins status      # 查看插件状态"
+    echo "    dcpctl uninstall --force   # 卸载 DCP"
+    echo "    dcpctl --help              # 查看完整帮助"
+    echo ""
 
-    if [[ "${DRY_RUN}" != "true" ]]; then
-        echo ""
-        echo "  卸载方式:"
-        echo "    ./scripts/deploy/uninstall.sh --prefix ${PREFIX}"
-        echo ""
         echo "  systemd 启用方式:"
         echo ""
-        echo "    # 服务文件已自动适配当前安装路径和用户"
-        echo "    # 查看生成的 unit 文件:"
-        echo "    cat ${PREFIX}/systemd/dcp-standalone.service"
-        echo ""
-        echo "    # 安装并启用 systemd 服务"
         echo "    sudo cp ${PREFIX}/systemd/*.service /etc/systemd/system/"
         echo "    sudo systemctl daemon-reload"
-        echo "    sudo systemctl enable dcp-standalone dcp-plugins"
-        echo "    sudo systemctl start dcp-standalone dcp-plugins"
+        echo "    sudo systemctl enable --now dcp-standalone dcp-plugins"
         echo ""
         echo "  常用 systemd 命令:"
         echo "    systemctl status dcp-standalone dcp-plugins"
         echo "    journalctl -u dcp-standalone -f"
         echo "    journalctl -u dcp-plugins -f"
-    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -646,33 +540,17 @@ print_summary() {
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            distributed|standalone)
-                if [[ -n "${SOURCE_TYPE}" ]]; then
-                    die "不能同时指定模式和 --package"
-                fi
-                INSTALL_MODE="$1"
-                SOURCE_TYPE="build-tree"
-                shift
-                ;;
-            debug|release)
-                BUILD_MODE="$1"
-                shift
-                ;;
-            --package)
-                if [[ -n "${SOURCE_TYPE}" ]]; then
-                    die "不能同时指定模式和 --package"
-                fi
-                SOURCE_TYPE="tarball"
-                TARBALL_PATH="$2"
-                shift 2
-                ;;
             --prefix)
                 PREFIX="$2"
                 shift 2
                 ;;
-            --dry-run)
-                DRY_RUN=true
-                shift
+            --build-type)
+                BUILD_MODE="$2"
+                case "${BUILD_MODE}" in
+                    debug|release) ;;
+                    *) die "无效构建类型: ${BUILD_MODE}，可选 debug | release" ;;
+                esac
+                shift 2
                 ;;
             --force)
                 FORCE=true
@@ -687,9 +565,36 @@ parse_args() {
         esac
     done
 
-    # 校验
+    # 自动检测安装来源和模式
     if [[ -z "${SOURCE_TYPE}" ]]; then
-        die "请指定安装模式（distributed|standalone）或 --package <tarball>\n  使用 -h 查看帮助"
+        # 优先：当前目录是已解压的发布包？
+        auto_detect_pkgdir
+        if [[ -n "${DETECTED_MODE}" ]]; then
+            echo "自动检测到安装模式: ${DETECTED_MODE}（当前目录为发布包目录）"
+            INSTALL_MODE="${DETECTED_MODE}"
+            SOURCE_TYPE="pkgdir"
+        fi
+    fi
+
+    # 其次：从构建树安装（自动检测模式和构建类型）
+    if [[ -z "${SOURCE_TYPE}" ]]; then
+        SOURCE_TYPE="build-tree"
+        # 自动检测构建类型：release 优先，debug 其次
+        for bt in release debug; do
+            if [[ -d "${ROOT_DIR}/build/${bt}" ]]; then
+                BUILD_MODE="${bt}"
+                break
+            fi
+        done
+        # 自动检测安装模式：standalone 优先，distributed 其次
+        if [[ -f "${ROOT_DIR}/build/${BUILD_MODE}/src/standalone/dcp_standalone" ]]; then
+            INSTALL_MODE="standalone"
+        elif [[ -f "${ROOT_DIR}/build/${BUILD_MODE}/src/master/dcp_master" ]]; then
+            INSTALL_MODE="distributed"
+        else
+            die "未找到构建产物，请先运行 ./scripts/build.sh ${BUILD_MODE}"
+        fi
+        echo "自动检测: 模式=${INSTALL_MODE}, 构建类型=${BUILD_MODE}"
     fi
 
     # 规范化前缀路径
@@ -700,5 +605,5 @@ parse_args "$@"
 
 case "${SOURCE_TYPE}" in
     build-tree) install_from_build_tree ;;
-    tarball)    install_from_tarball "${TARBALL_PATH}" ;;
+    pkgdir)     install_from_pkgdir "." ;;
 esac

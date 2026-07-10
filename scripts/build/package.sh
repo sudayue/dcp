@@ -137,6 +137,57 @@ discover_plugins() {
     done | sort -u
 }
 
+# 打包公共运维脚本（两种模式共用）
+package_scripts() {
+    local STAGE_DIR="$1"
+
+    # --- dcpctl 统一入口 ---
+    local DCPCTL_SRC="${ROOT_DIR}/scripts/deploy/dcpctl"
+    if [[ -f "${DCPCTL_SRC}" ]]; then
+        cp "${DCPCTL_SRC}" "${STAGE_DIR}/bin/"
+        chmod +x "${STAGE_DIR}/bin/dcpctl"
+        echo "  dcpctl"
+    fi
+
+    # --- 插件管理脚本 ---
+    local PLUGINS_SRC="${ROOT_DIR}/scripts/deploy/dcp-plugins"
+    if [[ -f "${PLUGINS_SRC}" ]]; then
+        cp "${PLUGINS_SRC}" "${STAGE_DIR}/bin/"
+        chmod +x "${STAGE_DIR}/bin/dcp-plugins"
+        echo "  dcp-plugins"
+    fi
+
+    # --- 启停脚本 ---
+    for util in start.sh stop.sh; do
+        local src="${ROOT_DIR}/scripts/deploy/${util}"
+        if [[ -f "${src}" ]]; then
+            cp "${src}" "${STAGE_DIR}/bin/"
+            chmod +x "${STAGE_DIR}/bin/${util}"
+            echo "  ${util}"
+        fi
+    done
+
+    # --- 安装/卸载脚本（包自包含，无需源码仓库） ---
+    for util in install.sh uninstall.sh; do
+        local src="${ROOT_DIR}/scripts/deploy/${util}"
+        if [[ -f "${src}" ]]; then
+            cp "${src}" "${STAGE_DIR}/"
+            chmod +x "${STAGE_DIR}/${util}"
+            echo "  ${util}"
+        fi
+    done
+
+    # --- systemd 服务文件 ---
+    mkdir -p "${STAGE_DIR}/systemd"
+    for unit in dcp-standalone.service dcp-plugins.service; do
+        local src="${ROOT_DIR}/scripts/deploy/${unit}"
+        if [[ -f "${src}" ]]; then
+            cp "${src}" "${STAGE_DIR}/systemd/"
+            echo "  ${unit}"
+        fi
+    done
+}
+
 # ---------------------------------------------------------------------------
 # 打包：分布式模式
 # ---------------------------------------------------------------------------
@@ -222,6 +273,11 @@ package_distributed() {
             echo "  警告: 配置文件不存在: ${cfg}"
         fi
     done
+
+    # --- 运维脚本 ---
+    echo "--- 运维脚本 ---"
+    mkdir -p "${STAGE_DIR}/bin"
+    package_scripts "${STAGE_DIR}"
 
     # --- 文档 ---
     if [[ -d "${ROOT_DIR}/docs" ]]; then
@@ -363,52 +419,13 @@ package_standalone() {
         fi
     done
 
-    # --- 插件管理脚本 ---
-    echo "--- 插件管理脚本 ---"
-    for util in dcp-plugins; do
-        local src="${ROOT_DIR}/scripts/deploy/${util}"
-        if [[ -f "${src}" ]]; then
-            cp "${src}" "${STAGE_DIR}/bin/"
-            chmod +x "${STAGE_DIR}/bin/${util}"
-            echo "  ${util}"
-        fi
-    done
-
-    # --- 启停脚本（systemd 环境兜底） ---
-    echo "--- 启停脚本 ---"
-    for util in start.sh stop.sh; do
-        local src="${ROOT_DIR}/scripts/deploy/${util}"
-        if [[ -f "${src}" ]]; then
-            cp "${src}" "${STAGE_DIR}/bin/"
-            chmod +x "${STAGE_DIR}/bin/${util}"
-            echo "  ${util}"
-        fi
-    done
-
-    # --- systemd 服务文件 ---
-    echo "--- systemd 服务 ---"
-    mkdir -p "${STAGE_DIR}/systemd"
-    for unit in dcp-standalone.service dcp-plugins.service; do
-        local src="${ROOT_DIR}/scripts/deploy/${unit}"
-        if [[ -f "${src}" ]]; then
-            cp "${src}" "${STAGE_DIR}/systemd/"
-            echo "  ${unit}"
-        fi
-    done
+    # --- 运维脚本 ---
+    echo "--- 运维脚本 ---"
+    package_scripts "${STAGE_DIR}"
 
     # --- plugin_zips 目录（空目录占位，用户放入 ZIP 插件包） ---
     mkdir -p "${STAGE_DIR}/plugin_zips"
     echo "  plugin_zips/ (empty)"
-
-    # --- 安装/卸载脚本（包自包含，无需源码仓库） ---
-    for util in install.sh uninstall.sh; do
-        local src="${ROOT_DIR}/scripts/deploy/${util}"
-        if [[ -f "${src}" ]]; then
-            cp "${src}" "${STAGE_DIR}/"
-            chmod +x "${STAGE_DIR}/${util}"
-            echo "  ${util}"
-        fi
-    done
 
     # --- 文档 ---
     if [[ -d "${ROOT_DIR}/docs" ]]; then
