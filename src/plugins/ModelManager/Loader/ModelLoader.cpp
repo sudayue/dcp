@@ -45,7 +45,7 @@ struct ParsedModelInfo {
     std::string libraryName;
     std::string calcFunctionName;
     bool isCstr = false;
-    std::string envScript;
+    std::string ldLibraryPath;
     std::vector<std::string> algorithms;
 
     bool Parse(const nlohmann::json& modelJson, std::string& error)
@@ -77,7 +77,7 @@ struct ParsedModelInfo {
 
         libraryName = modelJson.value("dynamic_link_lib_name", "");
         calcFunctionName = modelJson.value("calc_function_name", "");
-        envScript = modelJson.value("env_script", "");
+        ldLibraryPath = modelJson.value("ld_library_path", "");
 
         std::string signatureStr = modelJson.value("calc_func_signature", "string_ref");
         isCstr = (signatureStr == "cstr");
@@ -223,64 +223,6 @@ int MatchSingleModel(const BenchmarkCatalog& catalog, const nlohmann::json& mode
     return -1;
 }
 
-// ===== 环境注入 =====
-
-/// 将字符串用单引号包裹，内部 ' 转义为 '\''，防 shell 注入
-std::string ShellQuote(const std::string& s)
-{
-    std::string quoted = "'";
-    for (char ch : s) {
-        if (ch == '\'') {
-            quoted += "'\\''";
-        } else {
-            quoted += ch;
-        }
-    }
-    quoted += "'";
-    return quoted;
-}
-
-/// source 指定脚本并将其导出的环境变量注入当前进程。
-///
-/// 约束：仅限加载阶段（brpc 线程启动前）调用。glibc setenv 非线程安全且全局
-/// 修改 environ，本加载器在 Load() 内、服务启动前完成调用，属设计内行为。
-void SourceEnvScript(const std::string& scriptPath)
-{
-    // 脚本路径作为 bash 位置参数 $1 传入（不拼进命令串），并用单引号转义，
-    // 双重防止路径内 ' / ; / $() 等字符造成命令注入。
-    std::string cmd = "bash -c 'source \"$1\" >/dev/null 2>&1; env -0' bash " + ShellQuote(scriptPath);
-    FILE* pipe = popen(cmd.c_str(), "r");
-    if (!pipe) {
-        WARNLOG("env script popen failed: %s", scriptPath.c_str());
-        return;
-    }
-
-    std::string output;
-    char readBuf[4096];
-    while (size_t bytesRead = fread(readBuf, 1, sizeof(readBuf), pipe)) {
-        output.append(readBuf, bytesRead);
-    }
-    pclose(pipe);
-
-    size_t start = 0;
-    while (start < output.size()) {
-        size_t end = output.find('\0', start);
-        if (end == std::string::npos) {
-            end = output.size();
-        }
-        std::string entry = output.substr(start, end - start);
-        start = (end < output.size()) ? end + 1 : output.size();
-
-        size_t equalPos = entry.find('=');
-        if (equalPos == std::string::npos) {
-            continue;
-        }
-        setenv(entry.substr(0, equalPos).c_str(), entry.substr(equalPos + 1).c_str(), 1);
-    }
-
-    INFOLOG("env script sourced: %s", scriptPath.c_str());
-}
-
 // ===== ELF 架构 preflight =====
 
 #ifdef __linux__
@@ -362,8 +304,7 @@ ModelLoader::~ModelLoader()
     }
 }
 
-std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir,
-                                                const std::string& catalogPath)
+std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir, const std::string& catalogPath)
 {
     fs::path dir(modelDir);
     fs::path jsonPath = dir / "model_info.json";
@@ -406,13 +347,11 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir,
     INFOLOG("pluginId=%s algorithms=%zu", loader->m_pluginId.c_str(), loader->m_algorithms.size());
 
     // 5. catalog 匹配
-    if (!catalogPath.empty()) {
-        BenchmarkCatalog catalog;
-        if (ParseBenchmarkCatalog(catalogPath, catalog)) {
-            loader->m_catalogId = MatchSingleModel(catalog, modelJson);
-            if (loader->m_catalogId >= 0) {
-                INFOLOG("Catalog matched: pluginId=%s -> id=%d", loader->m_pluginId.c_str(), loader->m_catalogId);
-            }
+    BenchmarkCatalog catalog;
+    if (ParseBenchmarkCatalog(catalogPath, catalog)) {
+        loader->m_catalogId = MatchSingleModel(catalog, modelJson);
+        if (loader->m_catalogId >= 0) {
+            INFOLOG("Catalog matched: pluginId=%s -> id=%d", loader->m_pluginId.c_str(), loader->m_catalogId);
         }
     }
 
@@ -428,14 +367,20 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir,
     fs::path libPath = pluginBaseDir / "lib" / parsed.libraryName;
     std::string libPathStr = libPath.string();
 
-    // 7. 环境注入
-    if (!parsed.envScript.empty()) {
-        fs::path envPath = pluginBaseDir / parsed.envScript;
-        if (fs::exists(envPath)) {
-            SourceEnvScript(envPath.string());
-        } else {
-            WARNLOG("env_script not found: %s", envPath.string().c_str());
+    // 7. ld_library_path 注入：插件可声明额外的库搜索路径（相对插件根目录），
+    // 在 dlopen 前注入 LD_LIBRARY_PATH，解决算法 .so 传递依赖（如嵌入式 Python）
+    // 无法通过 RUNPATH 传导的问题。未声明则跳过，不影响其他插件。
+    if (!parsed.ldLibraryPath.empty()) {
+        fs::path extraLibPath = pluginBaseDir / parsed.ldLibraryPath;
+        std::string extraLibPathStr = extraLibPath.string();
+        const char* existing = getenv("LD_LIBRARY_PATH");
+        std::string newPath = extraLibPathStr;
+        if (existing && existing[0] != '\0') {
+            newPath += ":";
+            newPath += existing;
         }
+        setenv("LD_LIBRARY_PATH", newPath.c_str(), 1);
+        INFOLOG("ld_library_path injected: %s", extraLibPathStr.c_str());
     }
 
     // 8. preflight 架构检查 -> dlopen

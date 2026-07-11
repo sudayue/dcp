@@ -151,9 +151,6 @@ bool ParseOptionalFields(const YAML::Node& root, PluginManifest* manifest, std::
             return false;
         }
     }
-    if (root["env_script"] && root["env_script"].IsScalar()) {
-        manifest->envScript = root["env_script"].as<std::string>();
-    }
     return true;
 }
 
@@ -228,20 +225,6 @@ bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manife
             return false;
         }
         parsed.hasLibrary = true;
-    }
-
-    // 解析 env_script（可选）：嵌入式 Python 等需要进程级环境变量的插件声明此字段，
-    // 动态库算法加载流程在 dlopen 算法 .so 之前 source 该脚本注入环境。
-    // 文件缺失不阻断加载（向后兼容），仅告警并在 Initialize 时跳过注入。
-    if (!parsed.envScript.empty()) {
-        parsed.envScriptPath = (dir / parsed.envScript).string();
-        if (!fs::exists(parsed.envScriptPath)) {
-            WARNLOG("env_script not found, env injection will be skipped: %s", parsed.envScriptPath.c_str());
-            parsed.envScriptPath.clear();
-        } else {
-            INFOLOG("env_script resolution: pluginBaseDir=%s env_script=%s -> envScriptPath=%s",
-                dir.string().c_str(), parsed.envScript.c_str(), parsed.envScriptPath.c_str());
-        }
     }
 
     // 预规范化 algorithms，加载后即为有序去重状态，Handshake 对比时无需重复排序。
