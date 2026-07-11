@@ -230,8 +230,8 @@ run_distributed() {
 # ------------------------------------------------------------------
 run_standalone() {
     # 预解压 ZIP 插件包（幂等，已解压的秒级跳过）
-    if [[ -x "${PREFIX}/bin/extract-plugins.sh" ]]; then
-        "${PREFIX}/bin/extract-plugins.sh"
+    if [[ -x "${PREFIX}/plugins/model_manager/bin/extract-plugins.sh" ]]; then
+        "${PREFIX}/plugins/model_manager/bin/extract-plugins.sh"
     fi
 
     local CONFIG="${PREFIX}/conf/dcp.yaml"

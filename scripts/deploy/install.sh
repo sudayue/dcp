@@ -181,34 +181,27 @@ install_from_build_tree() {
     make_dir "${PREFIX}/lib"
     make_dir "${PREFIX}/conf"
     make_dir "${PREFIX}/plugins"
-    mkdir -p "${PREFIX}/plugins/model_manager"/{conf,data,logs,models}
-    make_dir "${PREFIX}/plugin_zips"
+    mkdir -p "${PREFIX}/plugins/model_manager"/{conf,data,logs,models,zips}
+
     make_dir "${PREFIX}/data"
 
     # --- 二进制 ---
     info "--- 二进制 ---"
     case "${INSTALL_MODE}" in
         distributed)
-            make_dir "${PREFIX}/libexec"
             install_file "${BUILD_DIR}/src/master/dcp_master"  "${PREFIX}/bin/dcp_master"  "755"
             install_file "${BUILD_DIR}/src/worker/dcp_worker"  "${PREFIX}/bin/dcp_worker"  "755"
-            if [[ -f "${BUILD_DIR}/plugin_host/dcp_plugin_host" ]]; then
-                install_file "${BUILD_DIR}/plugin_host/dcp_plugin_host" "${PREFIX}/libexec/dcp_plugin_host" "755"
-            else
-                warn "dcp_plugin_host 未构建，跳过"
-            fi
             if [[ -f "${BUILD_DIR}/bin/dcp_model_manager" ]]; then
-                mkdir -p "${PREFIX}/plugins/model_manager"/{bin,conf,data,logs,models}
+                mkdir -p "${PREFIX}/plugins/model_manager"/{bin,conf,data,logs,models,zips}
                 install_file "${BUILD_DIR}/bin/dcp_model_manager" "${PREFIX}/plugins/model_manager/bin/dcp_model_manager" "755"
             else
                 warn "dcp_model_manager 未构建，跳过"
             fi
             ;;
         standalone)
-            make_dir "${PREFIX}/libexec"
             install_file "${BUILD_DIR}/src/standalone/dcp_standalone" "${PREFIX}/bin/dcp_standalone" "755"
             if [[ -f "${BUILD_DIR}/bin/dcp_model_manager" ]]; then
-                mkdir -p "${PREFIX}/plugins/model_manager"/{bin,conf,data,logs,models}
+                mkdir -p "${PREFIX}/plugins/model_manager"/{bin,conf,data,logs,models,zips}
                 install_file "${BUILD_DIR}/bin/dcp_model_manager" "${PREFIX}/plugins/model_manager/bin/dcp_model_manager" "755"
             else
                 warn "dcp_model_manager 未构建，跳过"
@@ -262,7 +255,7 @@ install_from_build_tree() {
         distributed)
             resolve_bins+=("${BUILD_DIR}/src/master/dcp_master")
             resolve_bins+=("${BUILD_DIR}/src/worker/dcp_worker")
-            [[ -f "${BUILD_DIR}/plugin_host/dcp_plugin_host" ]] && resolve_bins+=("${BUILD_DIR}/plugin_host/dcp_plugin_host")
+
             [[ -f "${BUILD_DIR}/bin/dcp_model_manager" ]] && resolve_bins+=("${BUILD_DIR}/bin/dcp_model_manager")
             ;;
         standalone)
@@ -421,11 +414,11 @@ install_from_pkgdir() {
     make_dir "${PREFIX}/lib"
     make_dir "${PREFIX}/conf"
     make_dir "${PREFIX}/plugins"
-    mkdir -p "${PREFIX}/plugins/model_manager"/{conf,data,logs,models}
-    make_dir "${PREFIX}/plugin_zips"
+    mkdir -p "${PREFIX}/plugins/model_manager"/{conf,data,logs,models,zips}
+
     make_dir "${PREFIX}/data"
 
-    # --- 映射安装：bin/ + libexec/ → bin/ + libexec/ ---
+    # --- 映射安装：bin/ → bin/ ---
     info "--- 二进制 ---"
     if [[ -d "${PKG_DIR}/bin" ]]; then
         while IFS= read -r bin; do
@@ -434,15 +427,6 @@ install_from_pkgdir() {
             install_file "${bin}" "${PREFIX}/bin/${name}" "755"
         done < <(find "${PKG_DIR}/bin" -maxdepth 1 -type f 2>/dev/null || true)
     fi
-    if [[ -d "${PKG_DIR}/libexec" ]]; then
-        make_dir "${PREFIX}/libexec"
-        while IFS= read -r bin; do
-            local name
-            name="$(basename "${bin}")"
-            install_file "${bin}" "${PREFIX}/libexec/${name}" "755"
-        done < <(find "${PKG_DIR}/libexec" -maxdepth 1 -type f 2>/dev/null || true)
-    fi
-
     # --- 映射安装：tools/ -> tools/（运维工具，如 sqlite3） ---
     info "--- 运维工具 ---"
     if [[ -d "${PKG_DIR}/tools" ]]; then

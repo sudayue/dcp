@@ -198,12 +198,31 @@ _package_model_manager() {
 
     echo "--- model_manager ---"
     if [[ -f "${MODEL_MANAGER_BIN}" ]]; then
-        mkdir -p "${STAGE_DIR}/plugins/model_manager"/{bin,conf,data,logs,models}
-        cp "${MODEL_MANAGER_BIN}" "${STAGE_DIR}/plugins/model_manager/bin/"
-        echo "  dcp_model_manager (plugins/model_manager/bin/)"
-        cp "${ROOT_DIR}/scripts/deploy/model-manager-ctl" "${STAGE_DIR}/plugins/model_manager/bin/"
-        chmod +x "${STAGE_DIR}/plugins/model_manager/bin/model-manager-ctl"
+        local MM_DIR="${STAGE_DIR}/plugins/model_manager"
+        mkdir -p "${MM_DIR}"/{bin,conf,data,logs,models,zips}
+
+        # 二进制 + 管理脚本
+        cp "${MODEL_MANAGER_BIN}" "${MM_DIR}/bin/"
+        echo "  dcp_model_manager"
+        cp "${ROOT_DIR}/scripts/deploy/model-manager-ctl" "${MM_DIR}/bin/"
+        chmod +x "${MM_DIR}/bin/model-manager-ctl"
         echo "  model-manager-ctl"
+
+        # ZIP 预解压脚本
+        local extract_src="${ROOT_DIR}/scripts/dev/extract-plugins.sh"
+        if [[ -f "${extract_src}" ]]; then
+            cp "${extract_src}" "${MM_DIR}/bin/"
+            chmod +x "${MM_DIR}/bin/extract-plugins.sh"
+            echo "  extract-plugins.sh"
+        fi
+
+        # catalog JSON
+        if [[ -f "${ROOT_DIR}/config/PROPOGATION.json" ]]; then
+            cp "${ROOT_DIR}/config/PROPOGATION.json" "${MM_DIR}/conf/"
+            echo "  PROPOGATION.json (catalog)"
+        fi
+
+        echo "  zips/ (empty)"
         return 0
     else
         echo "  注意: dcp_model_manager 未构建，跳过"
@@ -290,7 +309,7 @@ package_distributed() {
     local PACKAGE_NAME="dcp-${PACKAGE_VERSION}-${MODE}-${ARCH}"
     local STAGE_DIR="${DIST_ROOT}/stage/${PACKAGE_NAME}"
     rm -rf "${STAGE_DIR}"
-    mkdir -p "${STAGE_DIR}"/{bin,libexec,lib,conf,plugins,data}
+    mkdir -p "${STAGE_DIR}"/{bin,lib,conf,plugins,data}
 
     # --- 二进制 ---
     echo "--- 二进制 ---"
@@ -316,7 +335,7 @@ package_distributed() {
 
     # --- 打包 ---
     local bin_count
-    bin_count="$(ls "${STAGE_DIR}/bin/" "${STAGE_DIR}/libexec/" "${STAGE_DIR}/plugins/model_manager/bin/" 2>/dev/null | wc -l)"
+    bin_count="$(ls "${STAGE_DIR}/bin/" "${STAGE_DIR}/plugins/model_manager/bin/" 2>/dev/null | wc -l)"
     _finalize_package "${STAGE_DIR}" "${PACKAGE_NAME}" "分布式"
     echo "  二进制: ${bin_count} 个"
 }
@@ -360,28 +379,9 @@ package_standalone() {
     _package_sqlite3 "${STAGE_DIR}"
     _package_configs "${STAGE_DIR}" "dcp.yaml"
 
-    # catalog JSON
-    if [[ -f "${ROOT_DIR}/config/PROPOGATION.json" ]]; then
-        cp "${ROOT_DIR}/config/PROPOGATION.json" "${STAGE_DIR}/conf/"
-        echo "  PROPOGATION.json (catalog)"
-    fi
-
-    # --- ZIP 预解压脚本 ---
-    echo "--- ZIP 预解压脚本 ---"
-    local src="${ROOT_DIR}/scripts/dev/extract-plugins.sh"
-    if [[ -f "${src}" ]]; then
-        cp "${src}" "${STAGE_DIR}/bin/"
-        chmod +x "${STAGE_DIR}/bin/extract-plugins.sh"
-        echo "  extract-plugins.sh"
-    fi
-
     # --- 运维脚本 ---
     echo "--- 运维脚本 ---"
     package_scripts "${STAGE_DIR}"
-
-    # --- plugin_zips 目录 ---
-    mkdir -p "${STAGE_DIR}/plugin_zips"
-    echo "  plugin_zips/ (empty)"
 
     _package_docs "${STAGE_DIR}"
     _finalize_package "${STAGE_DIR}" "${PACKAGE_NAME}" "单机"

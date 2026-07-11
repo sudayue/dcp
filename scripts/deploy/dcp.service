@@ -12,7 +12,7 @@ WorkingDirectory=@PREFIX@
 Environment="LD_LIBRARY_PATH=@PREFIX@/lib"
 
 # 启动：dcpctl 内置重启循环，进程崩溃自动拉起
-ExecStartPre=@PREFIX@/bin/extract-plugins.sh
+ExecStartPre=@PREFIX@/plugins/model_manager/bin/extract-plugins.sh
 ExecStart=@PREFIX@/bin/dcpctl start @DCP_MODE@
 
 # 停止：SIGTERM → start.sh trap 杀 standalone → EXIT trap 清理插件

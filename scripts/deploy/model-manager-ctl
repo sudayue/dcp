@@ -50,11 +50,11 @@ WORKER_PORT=$(awk '/^standalone:/{f=1;next} /^[a-zA-Z]/{f=0} f&&/^[[:space:]]*po
 WORKER_PORT="${WORKER_PORT:-8710}"
 DCP_REGISTER_TO="127.0.0.1:${WORKER_PORT}"
 
-# 可选 catalog
+# 可选 catalog（plugins/model_manager/conf/PROPOGATION.json）
 CATALOG_FLAG=""
-CATALOG_NAME=$(awk '/^plugin:/{f=1;next} /^[a-zA-Z]/{f=0} f&&/catalog_path:/{gsub(/[" ]/,"",$2); print $2; exit}' "${DCP_CONF}" 2>/dev/null || true)
-if [[ -n "${CATALOG_NAME}" && -f "${DCP_HOME}/conf/${CATALOG_NAME}" ]]; then
-    CATALOG_FLAG="--catalog ${DCP_HOME}/conf/${CATALOG_NAME}"
+catalog_file="${MODEL_MGR_DIR}/conf/PROPOGATION.json"
+if [[ -f "${catalog_file}" ]]; then
+    CATALOG_FLAG="--catalog ${catalog_file}"
 fi
 
 # ---- 参数解析 ----

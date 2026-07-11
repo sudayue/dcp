@@ -20,7 +20,7 @@ if [[ "${1:-}" == "--dry-run" ]]; then
     DRY_RUN=true
 fi
 
-ZIP_DIR="${ROOT_DIR}/plugin_zips"
+ZIP_DIR="${ROOT_DIR}/plugins/model_manager/zips"
 PLUGIN_DIR="${ROOT_DIR}/plugins/model_manager/models"
 
 # CamelCase → snake_case，仅用于推导解压目标目录名，不是真正的 plugin_id（SHA256）
