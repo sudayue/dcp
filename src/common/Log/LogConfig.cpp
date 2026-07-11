@@ -78,6 +78,8 @@ void Init(const LogConfig& config, const std::string& filePath)
         auto logger = std::make_shared<spdlog::logger>("dcp", sinks.begin(), sinks.end());
         logger->set_level(logLevel);
         logger->flush_on(spdlog::level::err);
+        // 格式：时间 级别 PID-TID 文件:行号 函数名 消息
+        logger->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] [%P-%t] [%s:%# %!] %v");
         spdlog::set_default_logger(logger);
         spdlog::flush_every(std::chrono::seconds(3));
     });

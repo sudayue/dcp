@@ -57,11 +57,6 @@ struct PluginManifest {
     std::string libraryPath;
     /** library 字段是否有效（YAML 中存在且文件可访问） */
     bool hasLibrary = false;
-    /** 环境导出脚本相对插件包根的路径（YAML 中 env_script，可选） */
-    std::string envScript;
-    /** env_script 解析后的绝对路径，用于动态库算法加载流程在 dlopen 前 source 注入环境 */
-    std::string envScriptPath;
-
     // 资源限制（可选）
     int maxMemoryMb = 0;   ///< 最大内存限制（MB），0 表示不限制
     int cpuShares = 0;     ///< CPU 份额（cgroup cpu.shares），0 表示默认
