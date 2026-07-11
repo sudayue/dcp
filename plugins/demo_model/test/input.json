@@ -1,5 +1,0 @@
-{
-    "bathy": {"depth": [100, 200], "range": [0, 1000]},
-    "freq": [100],
-    "source_depth": [50]
-}

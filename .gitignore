@@ -47,6 +47,7 @@ plugins/bellhop/prebuilt/
 plugins/Ram_linux_lib_ZHC/
 plugins/Ram_linux_lib_ZHC.zip
 plugins/ram_linux_lib/
+plugins/dcp_model_manager/
 
 # RPC data
 rpc_data/
