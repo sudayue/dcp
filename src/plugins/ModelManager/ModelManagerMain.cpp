@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <thread>
@@ -43,6 +44,14 @@ int main(int argc, char* argv[])
     gflags::SetUsageMessage("dcp_model_manager --model_dir <dir> [--rpc <endpoint>] [--input <json>] ...");
     gflags::ParseCommandLineFlags(&argc, &argv, true);
 
+    // 设置日志格式（含源位置、PID、TID）；日志写 stdout，由 dcp-plugins nohup 按实例分文件
+    spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] [%P-%t] [%s:%# %!] %v");
+
+    if (FLAGS_catalog.empty()) {
+        ERRLOG("--catalog is required");
+        return 1;
+    }
+
     if (FLAGS_model_dir.empty()) {
         ERRLOG("--model_dir is required");
         return 1;
@@ -51,7 +60,7 @@ int main(int argc, char* argv[])
     // 1. 加载模型（解析 model_info.json、算 pluginId、匹配 catalog、dlopen 算法 .so）
     auto loader = dcp::ModelLoader::Load(FLAGS_model_dir, FLAGS_catalog);
     if (!loader) {
-        ERRLOG("Load failed for dir=%s", FLAGS_model_dir.c_str());
+        ERRLOG("Load failed for dir=%s, catalog=%s", FLAGS_model_dir.c_str(), FLAGS_catalog.c_str());
         return 1;
     }
 
