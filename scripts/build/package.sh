@@ -136,13 +136,6 @@ _find_sqlite3_cli() {
     find "${conan_home}" -path '*/sqlit*/bin/sqlite3' -type f 2>/dev/null | head -1
 }
 
-# 自动发现构建目录中的所有插件
-discover_plugins() {
-    find "${BUILD_DIR}/plugins" -name 'plugin.yaml' -type f 2>/dev/null | while read -r manifest; do
-        dirname "${manifest}"
-    done | sort -u
-}
-
 # 打包公共运维脚本（两种模式共用）
 package_scripts() {
     local STAGE_DIR="$1"
@@ -195,6 +188,95 @@ package_scripts() {
 }
 
 # ---------------------------------------------------------------------------
+# 公共打包步骤
+# ---------------------------------------------------------------------------
+
+# 打包 dcp_model_manager 到 plugins/model_manager/
+_package_model_manager() {
+    local STAGE_DIR="$1"
+    local MODEL_MANAGER_BIN="${BUILD_DIR}/bin/dcp_model_manager"
+
+    echo "--- model_manager ---"
+    if [[ -f "${MODEL_MANAGER_BIN}" ]]; then
+        mkdir -p "${STAGE_DIR}/plugins/model_manager"/{bin,conf,data,logs,models}
+        cp "${MODEL_MANAGER_BIN}" "${STAGE_DIR}/plugins/model_manager/bin/"
+        echo "  dcp_model_manager (plugins/model_manager/bin/)"
+        cp "${ROOT_DIR}/scripts/deploy/model-manager-ctl" "${STAGE_DIR}/plugins/model_manager/bin/"
+        chmod +x "${STAGE_DIR}/plugins/model_manager/bin/model-manager-ctl"
+        echo "  model-manager-ctl"
+        return 0
+    else
+        echo "  注意: dcp_model_manager 未构建，跳过"
+        return 1
+    fi
+}
+
+# 打包 sqlite3 CLI 运维工具
+_package_sqlite3() {
+    local STAGE_DIR="$1"
+
+    echo "--- 运维工具 ---"
+    mkdir -p "${STAGE_DIR}/tools"
+    local SQLITE3_CLI
+    SQLITE3_CLI="$(_find_sqlite3_cli)"
+    if [[ -n "${SQLITE3_CLI}" && -f "${SQLITE3_CLI}" ]]; then
+        cp "${SQLITE3_CLI}" "${STAGE_DIR}/tools/sqlite3"
+        chmod +x "${STAGE_DIR}/tools/sqlite3"
+        echo "  sqlite3"
+    else
+        echo "  警告: 未找到 sqlite3 CLI（Conan cache 中不存在），跳过"
+    fi
+}
+
+# 打包文档和 README
+_package_docs() {
+    local STAGE_DIR="$1"
+
+    if [[ -d "${ROOT_DIR}/docs" ]]; then
+        cp -r "${ROOT_DIR}/docs" "${STAGE_DIR}/"
+        echo "  docs/ (参考文档)"
+    fi
+    if [[ -f "${ROOT_DIR}/config/README.txt" ]]; then
+        cp "${ROOT_DIR}/config/README.txt" "${STAGE_DIR}/README.txt"
+    fi
+}
+
+# 收尾：tar 打包 + 摘要输出
+_finalize_package() {
+    local STAGE_DIR="$1"
+    local PACKAGE_NAME="$2"
+    local MODE_LABEL="$3"
+
+    mkdir -p "${DIST_ROOT}"
+    local TARBALL="${DIST_ROOT}/${PACKAGE_NAME}.tar.gz"
+    rm -f "${TARBALL}"
+    tar -czf "${TARBALL}" -C "${DIST_ROOT}/stage" "${PACKAGE_NAME}"
+    rm -rf "${STAGE_DIR}"
+
+    echo ""
+    echo "打包完成: ${TARBALL}"
+    echo "  模式: ${MODE_LABEL}"
+}
+
+# 打包配置文件（从 ROOT_DIR/config/ 复制指定文件列表）
+_package_configs() {
+    local STAGE_DIR="$1"
+    shift
+    local -a configs=("$@")
+
+    echo "--- 配置文件 ---"
+    for cfg in "${configs[@]}"; do
+        local src="${ROOT_DIR}/config/${cfg}"
+        if [[ -f "${src}" ]]; then
+            cp "${src}" "${STAGE_DIR}/conf/"
+            echo "  ${cfg}"
+        else
+            echo "  警告: 配置文件不存在: ${cfg}"
+        fi
+    done
+}
+
+# ---------------------------------------------------------------------------
 # 打包：分布式模式
 # ---------------------------------------------------------------------------
 package_distributed() {
@@ -202,13 +284,11 @@ package_distributed() {
     local WORKER_BIN="${BUILD_DIR}/src/worker/dcp_worker"
 
     echo "=== 打包：分布式模式 (${MODE}) ==="
-
     require_file "${MASTER_BIN}" "dcp_master"
     require_file "${WORKER_BIN}" "dcp_worker"
 
     local PACKAGE_NAME="dcp-${PACKAGE_VERSION}-${MODE}-${ARCH}"
     local STAGE_DIR="${DIST_ROOT}/stage/${PACKAGE_NAME}"
-
     rm -rf "${STAGE_DIR}"
     mkdir -p "${STAGE_DIR}"/{bin,libexec,lib,conf,plugins,data}
 
@@ -219,110 +299,26 @@ package_distributed() {
     echo "  dcp_master"
     echo "  dcp_worker"
 
-    # PluginHost（框架内部二进制，仅 Worker posix_spawn 调用）
-    local PLUGIN_HOST="${BUILD_DIR}/bin/dcp_model_manager"
-    if [[ -f "${PLUGIN_HOST}" ]]; then
-        cp "${PLUGIN_HOST}" "${STAGE_DIR}/libexec/"
-        echo "  dcp_model_manager (libexec)"
-    else
-        echo "  注意: dcp_model_manager 未构建，跳过"
-    fi
-
-    # --- 插件 ---
-    echo "--- 插件 ---"
-    local plugin_count=0
-    while IFS= read -r plugin_dir; do
-        [[ -z "${plugin_dir}" ]] && continue
-        local plugin_id
-        plugin_id="$(basename "${plugin_dir}")"
-        local target="${STAGE_DIR}/plugins/${plugin_id}"
-        mkdir -p "${target}"
-
-        # 复制 plugin.yaml
-        if [[ -f "${plugin_dir}/plugin.yaml" ]]; then
-            cp "${plugin_dir}/plugin.yaml" "${target}/"
-        fi
-
-        # 复制 lib/ 目录（插件 .so 文件）
-        if [[ -d "${plugin_dir}/lib" ]]; then
-            cp -r "${plugin_dir}/lib" "${target}/"
-        fi
-
-        # 复制 bin/ 目录（插件可执行文件，如果有）
-        if [[ -d "${plugin_dir}/bin" ]]; then
-            cp -r "${plugin_dir}/bin" "${target}/"
-        fi
-
-        echo "  ${plugin_id}"
-        plugin_count=$((plugin_count + 1))
-    done < <(discover_plugins)
-
-    if [[ ${plugin_count} -eq 0 ]]; then
-        echo "  警告: 未发现任何插件（build/${MODE}/plugins/ 下无 plugin.yaml）"
-    fi
-
+    _package_model_manager "${STAGE_DIR}"
     # --- 共享库依赖 ---
     echo "--- 共享库依赖 ---"
-    local -a all_bins=("${MASTER_BIN}" "${WORKER_BIN}" "${PLUGIN_HOST}")
+    local -a all_bins=("${MASTER_BIN}" "${WORKER_BIN}" "${BUILD_DIR}/bin/dcp_model_manager")
     collect_and_copy_deps "${STAGE_DIR}/lib" "${all_bins[@]}"
 
-    # --- 运维工具 ---
-    echo "--- 运维工具 ---"
-    mkdir -p "${STAGE_DIR}/tools"
-    local SQLITE3_CLI
-    SQLITE3_CLI="$(_find_sqlite3_cli)"
-    if [[ -n "${SQLITE3_CLI}" && -f "${SQLITE3_CLI}" ]]; then
-        cp "${SQLITE3_CLI}" "${STAGE_DIR}/tools/sqlite3"
-        chmod +x "${STAGE_DIR}/tools/sqlite3"
-        echo "  sqlite3"
-    else
-        echo "  警告: 未找到 sqlite3 CLI（Conan cache 中不存在），跳过"
-    fi
-
-    # --- 配置文件 ---
-    echo "--- 配置文件 ---"
-    local -a dist_configs=("workers.list" "dcp.yaml")
-    for cfg in "${dist_configs[@]}"; do
-        local src="${ROOT_DIR}/config/${cfg}"
-        if [[ -f "${src}" ]]; then
-            cp "${src}" "${STAGE_DIR}/conf/"
-            echo "  ${cfg}"
-        else
-            echo "  警告: 配置文件不存在: ${cfg}"
-        fi
-    done
+    _package_sqlite3 "${STAGE_DIR}"
+    _package_configs "${STAGE_DIR}" "workers.list" "dcp.yaml"
 
     # --- 运维脚本 ---
     echo "--- 运维脚本 ---"
-    mkdir -p "${STAGE_DIR}/bin"
     package_scripts "${STAGE_DIR}"
 
-    # --- 文档 ---
-    if [[ -d "${ROOT_DIR}/docs" ]]; then
-        cp -r "${ROOT_DIR}/docs" "${STAGE_DIR}/"
-        echo "  docs/ (参考文档)"
-    fi
-
-    # --- README ---
-    if [[ -f "${ROOT_DIR}/config/README.txt" ]]; then
-        cp "${ROOT_DIR}/config/README.txt" "${STAGE_DIR}/README.txt"
-    fi
+    _package_docs "${STAGE_DIR}"
 
     # --- 打包 ---
     local bin_count
-    bin_count="$(ls "${STAGE_DIR}/bin/" "${STAGE_DIR}/libexec/" 2>/dev/null | wc -l)"
-
-    mkdir -p "${DIST_ROOT}"
-    local TARBALL="${DIST_ROOT}/${PACKAGE_NAME}.tar.gz"
-    rm -f "${TARBALL}"
-    tar -czf "${TARBALL}" -C "${DIST_ROOT}/stage" "${PACKAGE_NAME}"
-    rm -rf "${STAGE_DIR}"
-
-    echo ""
-    echo "打包完成: ${TARBALL}"
-    echo "  模式: 分布式"
+    bin_count="$(ls "${STAGE_DIR}/bin/" "${STAGE_DIR}/libexec/" "${STAGE_DIR}/plugins/model_manager/bin/" 2>/dev/null | wc -l)"
+    _finalize_package "${STAGE_DIR}" "${PACKAGE_NAME}" "分布式"
     echo "  二进制: ${bin_count} 个"
-    echo "  插件: ${plugin_count} 个"
 }
 
 # ---------------------------------------------------------------------------
@@ -333,12 +329,10 @@ package_standalone() {
     local GENERIC_PLUGIN="${BUILD_DIR}/plugins/model_manager/bin/libdcp_model_loader.so"
 
     echo "=== 打包：单机模式 (${MODE}) ==="
-
     require_file "${STANDALONE_BIN}" "dcp_standalone"
 
     local PACKAGE_NAME="dcp-standalone-${PACKAGE_VERSION}-${MODE}-${ARCH}"
     local STAGE_DIR="${DIST_ROOT}/stage/${PACKAGE_NAME}"
-
     rm -rf "${STAGE_DIR}"
     mkdir -p "${STAGE_DIR}"/{bin,lib,conf,plugins,data}
 
@@ -347,13 +341,7 @@ package_standalone() {
     cp "${STANDALONE_BIN}" "${STAGE_DIR}/bin/"
     echo "  dcp_standalone"
 
-    # PluginHost（libexec/ 下，供插件独立进程模式使用）
-    local PLUGIN_HOST="${BUILD_DIR}/bin/dcp_model_manager"
-    if [[ -f "${PLUGIN_HOST}" ]]; then
-        mkdir -p "${STAGE_DIR}/libexec"
-        cp "${PLUGIN_HOST}" "${STAGE_DIR}/libexec/"
-        echo "  dcp_model_manager (libexec)"
-    fi
+    _package_model_manager "${STAGE_DIR}"
 
     # --- Generic Plugin 库 ---
     if [[ -f "${GENERIC_PLUGIN}" ]]; then
@@ -361,124 +349,42 @@ package_standalone() {
         echo "  libdcp_model_loader.so"
     fi
 
-    # --- 插件 ---
-    echo "--- 插件 ---"
-    local plugin_count=0
-    while IFS= read -r plugin_dir; do
-        [[ -z "${plugin_dir}" ]] && continue
-        local plugin_id
-        plugin_id="$(basename "${plugin_dir}")"
-        local target="${STAGE_DIR}/plugins/${plugin_id}"
-        mkdir -p "${target}"
-
-        # plugin.yaml
-        if [[ -f "${plugin_dir}/plugin.yaml" ]]; then
-            cp "${plugin_dir}/plugin.yaml" "${target}/"
-        fi
-
-        # model_info.json（如果存在）
-        if [[ -f "${plugin_dir}/model_info.json" ]]; then
-            cp "${plugin_dir}/model_info.json" "${target}/"
-        fi
-
-        # lib/ 目录（插件 .so 文件 — 单机模式核心）
-        if [[ -d "${plugin_dir}/lib" ]]; then
-            cp -r "${plugin_dir}/lib" "${target}/"
-        fi
-
-        # bin/ 目录（单机模式通常不需要独立插件进程，但仍复制）
-        if [[ -d "${plugin_dir}/bin" ]]; then
-            cp -r "${plugin_dir}/bin" "${target}/"
-        fi
-
-        echo "  ${plugin_id}"
-        plugin_count=$((plugin_count + 1))
-    done < <(discover_plugins)
-
-    if [[ ${plugin_count} -eq 0 ]]; then
-        echo "  警告: 未发现任何插件"
-    fi
-
     # --- 共享库依赖 ---
     echo "--- 共享库依赖 ---"
-    local -a all_bins=("${STANDALONE_BIN}")
+    local -a all_bins=("${STANDALONE_BIN}" "${BUILD_DIR}/bin/dcp_model_manager")
     if [[ -f "${GENERIC_PLUGIN}" ]]; then
         all_bins+=("${GENERIC_PLUGIN}")
     fi
     collect_and_copy_deps "${STAGE_DIR}/lib" "${all_bins[@]}"
 
-    # --- 运维工具 ---
-    echo "--- 运维工具 ---"
-    mkdir -p "${STAGE_DIR}/tools"
-    local SQLITE3_CLI
-    SQLITE3_CLI="$(_find_sqlite3_cli)"
-    if [[ -n "${SQLITE3_CLI}" && -f "${SQLITE3_CLI}" ]]; then
-        cp "${SQLITE3_CLI}" "${STAGE_DIR}/tools/sqlite3"
-        chmod +x "${STAGE_DIR}/tools/sqlite3"
-        echo "  sqlite3"
-    else
-        echo "  警告: 未找到 sqlite3 CLI（Conan cache 中不存在），跳过"
-    fi
+    _package_sqlite3 "${STAGE_DIR}"
+    _package_configs "${STAGE_DIR}" "dcp.yaml"
 
-    # --- 配置文件 ---
-    echo "--- 配置文件 ---"
-    local -a sa_configs=("dcp.yaml")
-    for cfg in "${sa_configs[@]}"; do
-        local src="${ROOT_DIR}/config/${cfg}"
-        if [[ -f "${src}" ]]; then
-            cp "${src}" "${STAGE_DIR}/conf/"
-            echo "  ${cfg}"
-        else
-            echo "  警告: 配置文件不存在: ${cfg}"
-        fi
-    done
-    # catalog JSON（PluginHost 侧匹配用，若存在则打包）
+    # catalog JSON
     if [[ -f "${ROOT_DIR}/config/PROPOGATION.json" ]]; then
         cp "${ROOT_DIR}/config/PROPOGATION.json" "${STAGE_DIR}/conf/"
         echo "  PROPOGATION.json (catalog)"
     fi
 
-    # --- ZIP 预解压脚本（安装后 dcp-standalone 调用） ---
+    # --- ZIP 预解压脚本 ---
     echo "--- ZIP 预解压脚本 ---"
-    for util in extract-plugins.sh; do
-        local src="${ROOT_DIR}/scripts/dev/${util}"
-        if [[ -f "${src}" ]]; then
-            cp "${src}" "${STAGE_DIR}/bin/"
-            chmod +x "${STAGE_DIR}/bin/${util}"
-            echo "  ${util}"
-        fi
-    done
+    local src="${ROOT_DIR}/scripts/dev/extract-plugins.sh"
+    if [[ -f "${src}" ]]; then
+        cp "${src}" "${STAGE_DIR}/bin/"
+        chmod +x "${STAGE_DIR}/bin/extract-plugins.sh"
+        echo "  extract-plugins.sh"
+    fi
 
     # --- 运维脚本 ---
     echo "--- 运维脚本 ---"
     package_scripts "${STAGE_DIR}"
 
-    # --- plugin_zips 目录（空目录占位，用户放入 ZIP 插件包） ---
+    # --- plugin_zips 目录 ---
     mkdir -p "${STAGE_DIR}/plugin_zips"
     echo "  plugin_zips/ (empty)"
 
-    # --- 文档 ---
-    if [[ -d "${ROOT_DIR}/docs" ]]; then
-        cp -r "${ROOT_DIR}/docs" "${STAGE_DIR}/"
-        echo "  docs/ (参考文档)"
-    fi
-
-    # --- README ---
-    if [[ -f "${ROOT_DIR}/config/README.txt" ]]; then
-        cp "${ROOT_DIR}/config/README.txt" "${STAGE_DIR}/README.txt"
-    fi
-
-    # --- 打包 ---
-    mkdir -p "${DIST_ROOT}"
-    local TARBALL="${DIST_ROOT}/${PACKAGE_NAME}.tar.gz"
-    rm -f "${TARBALL}"
-    tar -czf "${TARBALL}" -C "${DIST_ROOT}/stage" "${PACKAGE_NAME}"
-    rm -rf "${STAGE_DIR}"
-
-    echo ""
-    echo "打包完成: ${TARBALL}"
-    echo "  模式: 单机"
-    echo "  插件: ${plugin_count} 个"
+    _package_docs "${STAGE_DIR}"
+    _finalize_package "${STAGE_DIR}" "${PACKAGE_NAME}" "单机"
 }
 
 # ---------------------------------------------------------------------------

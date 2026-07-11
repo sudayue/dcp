@@ -124,6 +124,7 @@ case "${TARGET}" in
         # 兜底：pkill 杀所有 DCP 进程（含直接启动的、未被 PID 文件覆盖的）
         _pkill_dcp "${PREFIX}/bin/dcp_" "dcp"
         _pkill_dcp "${PREFIX}/libexec/dcp_" "dcp-libexec"
+        _pkill_dcp "${PREFIX}/plugins/model_manager/bin/dcp_model_manager" "dcp-model-manager"
         echo "DCP 已停止"
         ;;
     standalone)

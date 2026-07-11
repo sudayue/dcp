@@ -1,0 +1,459 @@
+#!/usr/bin/env bash
+# =============================================================================
+# model-manager-ctl — dcp_model_manager 模型管理脚本
+# =============================================================================
+#
+# 由 dcp-plugins 调用，管理 plugins/model_manager/models/ 下的所有模型。
+# 每个模型（model_info.json）对应一个独立的 dcp_model_manager 进程。
+#
+# start 即 supervisor：启动全部模型后持续监控，崩溃自动重拉。
+# --daemon 使其后台运行并写 PID 文件，由 stop 精确清理。
+#
+# PID 文件格式（.plugin_pids/<name>.pid）：
+#   <pid>
+#   port=<port>
+#   started_at=<unix_ts>
+#   base_dir=<model_dir>
+#   type=model
+#   exit_code=<rc>
+#   exited_at=<unix_ts>
+#
+# 用法:
+#   model-manager-ctl start  [-d] [name]   启动模型（可指定单个）
+#   model-manager-ctl stop   [name]         停止模型（可指定单个）
+#   model-manager-ctl status [name]         查看状态（可指定单个）
+#   model-manager-ctl restart [name]        stop + start
+#
+# =============================================================================
+
+set -euo pipefail
+
+# ---- 自检测安装位置 ----
+# 脚本位于 plugins/model_manager/bin/model-manager-ctl
+SELF_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+MODEL_MGR_DIR="$(cd "${SELF_DIR}/.." && pwd)"   # plugins/model_manager/
+DCP_HOME="$(cd "${MODEL_MGR_DIR}/../.." && pwd)" # DCP 安装根目录
+MODELS_DIR="${MODEL_MGR_DIR}/models"
+MODEL_MANAGER_BIN="${SELF_DIR}/dcp_model_manager"
+
+cd "${DCP_HOME}"
+export LD_LIBRARY_PATH="${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}"
+
+# ---- 常量 ----
+BASE_PORT=8721
+PID_DIR="${DCP_HOME}/.plugin_pids"
+LOG_DIR="${MODEL_MGR_DIR}/logs"
+DCP_CONF="${DCP_HOME}/conf/dcp.yaml"
+
+# Worker 端点（模型自注册目标），从 dcp.yaml 推导
+WORKER_PORT=$(awk '/^standalone:/{f=1;next} /^[a-zA-Z]/{f=0} f&&/^[[:space:]]*port:/{print $2; exit}' "${DCP_CONF}" 2>/dev/null || true)
+WORKER_PORT="${WORKER_PORT:-8710}"
+DCP_REGISTER_TO="127.0.0.1:${WORKER_PORT}"
+
+# 可选 catalog
+CATALOG_FLAG=""
+CATALOG_NAME=$(awk '/^plugin:/{f=1;next} /^[a-zA-Z]/{f=0} f&&/catalog_path:/{gsub(/[" ]/,"",$2); print $2; exit}' "${DCP_CONF}" 2>/dev/null || true)
+if [[ -n "${CATALOG_NAME}" && -f "${DCP_HOME}/conf/${CATALOG_NAME}" ]]; then
+    CATALOG_FLAG="--catalog ${DCP_HOME}/conf/${CATALOG_NAME}"
+fi
+
+# ---- 参数解析 ----
+DAEMON=false
+DAEMON_INTERNAL=false
+REMAINING_ARGS=()
+for _arg in "$@"; do
+    case "$_arg" in
+        -d|--daemon)      DAEMON=true ;;
+        --daemon-internal) DAEMON_INTERNAL=true; DAEMON=true ;;
+        *)                REMAINING_ARGS+=("$_arg") ;;
+    esac
+done
+set -- "${REMAINING_ARGS[@]:-}"
+ACTION="${1:-status}"
+
+if [[ "${ACTION}" == "-h" ]] || [[ "${ACTION}" == "--help" ]]; then
+    cat <<'EOF'
+用法:
+    model-manager-ctl <操作> [选项] [模型名]
+
+操作:
+    start  [name] [-d]  启动模型并持续监控，崩溃自动重拉
+    stop   [name]        停止模型（可指定单个）
+    status [name]        查看状态（可指定单个）
+    restart [name]       stop + start
+
+选项:
+    -d, --daemon    守护模式：后台运行（仅 start）
+EOF
+    exit 0
+fi
+
+# ============================================================================
+# 工具函数
+# ============================================================================
+
+find_models() {
+    # 输出 "name|base_dir"
+    if [[ ! -d "${MODELS_DIR}" ]]; then
+        return
+    fi
+    for d in "${MODELS_DIR}"/*/; do
+        [[ -d "$d" ]] || continue
+        [[ -f "$d/model_info.json" ]] || continue
+        local name=$(basename "$d")
+        echo "${name}|${d%/}"
+    done
+}
+
+launch_model() {
+    local name="$1" base_dir="$2" port="$3"
+
+    # shellcheck disable=SC2086
+    nohup env LD_LIBRARY_PATH="${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}" \
+        "${MODEL_MANAGER_BIN}" \
+        --model_dir "${base_dir}" \
+        --rpc "0.0.0.0:${port}" \
+        --register_to "${DCP_REGISTER_TO}" \
+        ${CATALOG_FLAG} \
+        > "${LOG_DIR}/${name}.log" 2>&1 &
+}
+
+# ---- 人性化时间 ----
+_humanize_duration() {
+    local s=$1
+    if   [[ $s -lt 60 ]]; then   echo "${s} seconds"
+    elif [[ $s -lt 3600 ]]; then  echo "$((s / 60)) minutes"
+    elif [[ $s -lt 86400 ]]; then echo "$((s / 3600)) hours"
+    else                          echo "$((s / 86400)) days"
+    fi
+}
+
+_humanize_ago() {
+    local ts=$1
+    local diff=$(($(date +%s) - ts))
+    if   [[ $diff -lt 60 ]]; then   echo "${diff} seconds ago"
+    elif [[ $diff -lt 3600 ]]; then  echo "$((diff / 60)) minutes ago"
+    elif [[ $diff -lt 86400 ]]; then echo "$((diff / 3600)) hours ago"
+    else                             echo "$((diff / 86400)) days ago"
+    fi
+}
+
+_model_uptime() {
+    local pid_file="$1" pid="$2"
+    local started
+    started=$(grep -oP 'started_at=\K\d+' "$pid_file" 2>/dev/null || true)
+    if [[ -n "$started" ]]; then
+        _humanize_duration $(($(date +%s) - started))
+    elif [[ -n "$pid" ]] && [[ "$pid" != "-" ]]; then
+        local etime
+        etime=$(ps -o etime= -p "$pid" 2>/dev/null | tr -d ' ' || true)
+        [[ -n "$etime" ]] && echo "$etime" || echo "?"
+    else
+        echo "?"
+    fi
+}
+
+# ============================================================================
+# _collect_models — 收集模型信息到关联数组
+# ============================================================================
+_collect_models() {
+    local target="${1:-}"
+    unset MODEL_BASE
+    declare -gA MODEL_BASE
+    _model_count=0
+    while IFS='|' read -r name base_dir; do
+        [[ -z "$name" ]] && continue
+        [[ -n "$target" && "$name" != "$target" ]] && continue
+        MODEL_BASE["${name}"]="${base_dir}"
+        _model_count=$((_model_count + 1))
+    done < <(find_models)
+}
+
+# ============================================================================
+# _launch_models — 仅启动模型进程，不进入监控循环
+# ============================================================================
+_launch_models() {
+    local port=${BASE_PORT}
+    for name in "${!MODEL_BASE[@]}"; do
+        local pid_file="${PID_DIR}/${name}.pid"
+        if [[ -f "$pid_file" ]]; then
+            local old_pid=$(head -1 "$pid_file")
+            if kill -0 "$old_pid" 2>/dev/null; then
+                echo "  [skip] ${name} (pid=${old_pid})"
+                port=$((port + 1)); continue
+            fi
+            rm -f "$pid_file"
+        fi
+        while ss -tlnp 2>/dev/null | grep -q ":${port} "; do port=$((port + 1)); done
+
+        launch_model "${name}" "${MODEL_BASE[${name}]}" "${port}"
+        local pid=$!
+        {
+            echo "${pid}"
+            echo "port=${port}"
+            echo "started_at=$(date +%s)"
+            echo "base_dir=${MODEL_BASE[${name}]}"
+            echo "type=model"
+        } > "${pid_file}"
+        echo "  ${name} port=${port} pid=${pid}"
+        port=$((port + 1))
+        sleep 0.3
+    done
+}
+
+# ============================================================================
+# do_start — 启动模型 + 持续监控（supervisor）
+# ============================================================================
+do_start() {
+    local target="${1:-}"
+    mkdir -p "${PID_DIR}" "${LOG_DIR}"
+
+    local sup_file="${PID_DIR}/supervisor.pid"
+    if [[ -f "$sup_file" ]]; then
+        local spid
+        spid=$(head -1 "$sup_file")
+        if [[ $$ -ne "$spid" ]] && kill -0 "$spid" 2>/dev/null; then
+            if [[ -n "$target" ]]; then
+                _collect_models "$target"
+                if [[ $_model_count -eq 0 ]]; then
+                    echo "Model not found: ${target}"
+                    exit 1
+                fi
+                _launch_models
+                echo "Model ${target} launched, supervisor will take over on next tick"
+                exit 0
+            fi
+            echo "Supervisor 已在运行 (pid=${spid})，不重复启动"
+            echo "使用 'dcpctl plugins restart' 重启全部模型"
+            exit 1
+        fi
+        rm -f "$sup_file"
+    fi
+
+    _collect_models "$target"
+    if [[ $_model_count -eq 0 ]]; then
+        echo "No models found in ${MODELS_DIR}"
+        exit 0
+    fi
+
+    _launch_models
+
+    # 监控循环：每 15s 扫描 PID 文件，崩溃自动重拉
+    trap 'echo "model-manager-ctl stopped"; exit 0' INT TERM
+    while true; do
+        sleep 15
+        for pid_file in "${PID_DIR}"/*.pid; do
+            [[ -f "$pid_file" ]] || continue
+            local name
+            name=$(basename "$pid_file" .pid)
+            [[ "$name" == "supervisor" ]] && continue
+
+            local pid
+            pid=$(head -1 "$pid_file")
+            if kill -0 "$pid" 2>/dev/null; then
+                continue
+            fi
+
+            # 进程死亡 → 从 PID 文件读取启动参数
+            local old_port base_dir rc
+            old_port=$(grep -oP 'port=\K\d+' "$pid_file" 2>/dev/null || echo "0")
+            base_dir=$(grep -oP 'base_dir=\K.*' "$pid_file" 2>/dev/null || true)
+
+            # 孤儿清理
+            if [[ -z "$base_dir" || ! -d "$base_dir" ]]; then
+                kill -KILL "$pid" 2>/dev/null || true
+                rm -f "$pid_file"
+                echo "  [cleanup] ${name}: model dir gone, removed orphan PID"
+                continue
+            fi
+
+            wait "$pid" 2>/dev/null && rc=$? || rc="signal"
+            local now
+            now=$(date +%s)
+            {
+                echo "${pid}"
+                echo "port=${old_port}"
+                sed -n '/^started_at=/p' "$pid_file" 2>/dev/null || true
+                echo "exit_code=${rc}"
+                echo "exited_at=${now}"
+                echo "base_dir=${base_dir}"
+                echo "type=model"
+            } > "${pid_file}"
+
+            # 重新拉起
+            launch_model "${name}" "${base_dir}" "${old_port}"
+            local new_pid=$!
+            {
+                echo "${new_pid}"
+                echo "port=${old_port}"
+                echo "started_at=$(date +%s)"
+                echo "base_dir=${base_dir}"
+                echo "type=model"
+            } > "${pid_file}"
+            echo "  [restart] ${name} (Exited ${rc}) → pid=${new_pid} port=${old_port}"
+        done
+    done
+}
+
+# ============================================================================
+# do_stop — 停止模型
+# ============================================================================
+do_stop() {
+    local target="${1:-}"
+
+    if [[ -z "$target" ]]; then
+        local sup_file="${PID_DIR}/supervisor.pid"
+        if [[ -f "$sup_file" ]]; then
+            local spid
+            spid=$(head -1 "$sup_file")
+            if kill -0 "$spid" 2>/dev/null; then
+                echo "  stopping supervisor (pid=${spid})..."
+                kill -TERM "$spid" 2>/dev/null || true
+                sleep 0.5
+                kill -KILL "$spid" 2>/dev/null || true
+            fi
+            rm -f "$sup_file"
+        fi
+    fi
+
+    local stopped=0
+    for pid_file in "${PID_DIR}"/*.pid; do
+        [[ -f "$pid_file" ]] || continue
+        local name=$(basename "$pid_file" .pid)
+        [[ "$name" == "supervisor" ]] && continue
+        [[ -n "$target" && "$name" != "$target" ]] && continue
+        local pid=$(head -1 "$pid_file")
+        if kill -0 "$pid" 2>/dev/null; then
+            echo "  stopping ${name} (pid=${pid})..."
+            kill -TERM "$pid" 2>/dev/null || true
+            sleep 0.5
+            kill -KILL "$pid" 2>/dev/null || true
+            stopped=$((stopped + 1))
+        fi
+        rm -f "$pid_file"
+    done
+    if [[ -n "$target" ]] && [[ $stopped -eq 0 ]]; then
+        echo "  ${target}: 未运行或未找到"
+    fi
+    echo "Stopped: ${stopped}"
+}
+
+# ============================================================================
+# do_status — 查看状态
+# ============================================================================
+do_status() {
+    local target="${1:-}"
+    local running=0 dead=0 unknown=0
+
+    local -a lines=()
+    local max_name_width=4
+
+    while IFS='|' read -r name base_dir; do
+        [[ -z "$name" ]] && continue
+        [[ -n "$target" && "$name" != "$target" ]] && continue
+
+        [[ ${#name} -gt $max_name_width ]] && max_name_width=${#name}
+
+        local pid_file="${PID_DIR}/${name}.pid"
+        if [[ -f "$pid_file" ]]; then
+            local pid port status
+            pid=$(head -1 "$pid_file")
+            port=$(grep -oP 'port=\K\d+' "$pid_file" 2>/dev/null || echo "-")
+            if kill -0 "$pid" 2>/dev/null; then
+                status="Up $(_model_uptime "$pid_file" "$pid")"
+                lines+=("ALIVE|${name}|model|${status}|${pid}|${port}")
+                running=$((running + 1))
+            else
+                local exit_code exited_at
+                exit_code=$(grep -oP 'exit_code=\K.*' "$pid_file" 2>/dev/null || echo "?")
+                exited_at=$(grep -oP 'exited_at=\K\d+' "$pid_file" 2>/dev/null || true)
+                if [[ -n "$exited_at" ]]; then
+                    status="Exited (${exit_code}) $(_humanize_ago "$exited_at")"
+                else
+                    status="Exited (${exit_code})"
+                fi
+                lines+=("DEAD|${name}|model|${status}|${pid}|${port}")
+                dead=$((dead + 1))
+            fi
+        else
+            lines+=("UNKNOWN|${name}|model|-|-|-")
+            unknown=$((unknown + 1))
+        fi
+    done < <(find_models)
+
+    local name_width=$((max_name_width + 4))
+    local status_width=32
+
+    printf "%-${name_width}s %-6s %-${status_width}s %-8s %-6s\n" \
+        "NAME" "TYPE" "STATUS" "PID" "PORT"
+
+    for line_data in "${lines[@]}"; do
+        IFS='|' read -r ltype name mtype status pid port <<< "$line_data"
+        case "$ltype" in
+            ALIVE)
+                printf "%-${name_width}s %-6s \033[32m%-${status_width}s\033[0m %-8s %-6s\n" \
+                    "$name" "$mtype" "$status" "$pid" "$port"
+                ;;
+            DEAD)
+                printf "%-${name_width}s %-6s \033[31m%-${status_width}s\033[0m %-8s %-6s\n" \
+                    "$name" "$mtype" "$status" "$pid" "$port"
+                ;;
+            *)
+                printf "\033[2m%-${name_width}s %-6s %-${status_width}s %-8s %-6s\033[0m\n" \
+                    "$name" "$mtype" "$status" "$pid" "$port"
+                ;;
+        esac
+    done
+
+    echo ""
+    echo "online: ${running}  offline: ${dead}  never-started: ${unknown}"
+}
+
+# ============================================================================
+# 入口
+# ============================================================================
+
+case "${ACTION}" in
+    start)
+        if $DAEMON && ! $DAEMON_INTERNAL; then
+            SUP_PID_FILE="${PID_DIR}/supervisor.pid"
+            SUP_LOG="${LOG_DIR}/supervisor.log"
+            mkdir -p "$(dirname "$SUP_PID_FILE")" "$(dirname "$SUP_LOG")"
+
+            if [[ -f "$SUP_PID_FILE" ]]; then
+                _spid=$(head -1 "$SUP_PID_FILE")
+                if kill -0 "$_spid" 2>/dev/null; then
+                    echo "  supervisor 已在运行 (pid=${_spid})"
+                    exit 0
+                fi
+                rm -f "$SUP_PID_FILE"
+            fi
+
+            nohup "$0" --daemon-internal start "${@:2}" >> "${SUP_LOG}" 2>&1 &
+            echo $! > "$SUP_PID_FILE"
+            echo "  model-manager supervisor 已启动 (pid=$!)"
+            echo "  日志: ${SUP_LOG}"
+            exit 0
+        fi
+
+        if $DAEMON_INTERNAL; then
+            mkdir -p "$(dirname "${PID_DIR}/supervisor.pid")"
+            echo $$ > "${PID_DIR}/supervisor.pid"
+        fi
+
+        do_start "${2:-}"
+        ;;
+    stop)    do_stop "${2:-}" ;;
+    status)  do_status "${2:-}" ;;
+    restart)
+        if [[ -z "${2:-}" ]]; then
+            do_stop; sleep 1; do_start
+        else
+            do_stop "${2}"; sleep 1; _collect_models "${2}"; _launch_models
+        fi
+        ;;
+    *)
+        echo "用法: $0 {start|stop|status|restart} [-d] [模型名]" >&2
+        exit 1
+        ;;
+esac

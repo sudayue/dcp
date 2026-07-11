@@ -56,20 +56,22 @@ else
 fi
 
 # ------------------------------------------------------------------
-# 2. runtime/libexec/dcp_model_manager
+# 2. runtime/plugins/model_manager/bin/dcp_model_manager
 # ------------------------------------------------------------------
 MODEL_MANAGER_SRC="${BUILD_DIR}/bin/dcp_model_manager"
-MODEL_MANAGER_LINK="${RUNTIME_DIR}/libexec/dcp_model_manager"
+MODEL_MANAGER_LINK="${RUNTIME_DIR}/plugins/model_manager/bin/dcp_model_manager"
 
-mkdir -p "${RUNTIME_DIR}/libexec"
+mkdir -p "$(dirname "${MODEL_MANAGER_LINK}")"
+# 同时创建 dcp_model_manager 的运行时子目录
+mkdir -p "${RUNTIME_DIR}/plugins/model_manager"/{conf,data,logs,models}
 if [[ -f "${MODEL_MANAGER_SRC}" ]]; then
     if [[ -L "${MODEL_MANAGER_LINK}" ]]; then
-        echo "  [skip] runtime/libexec/dcp_model_manager already linked"
+        echo "  [skip] runtime/plugins/model_manager/bin/dcp_model_manager already linked"
     elif [[ -e "${MODEL_MANAGER_LINK}" ]]; then
-        echo "  [skip] runtime/libexec/dcp_model_manager exists (not a symlink)"
+        echo "  [skip] runtime/plugins/model_manager/bin/dcp_model_manager exists (not a symlink)"
     else
         ln -sf "${MODEL_MANAGER_SRC}" "${MODEL_MANAGER_LINK}"
-        echo "  [ok] runtime/libexec/dcp_model_manager -> build/${MODE}/bin/dcp_model_manager"
+        echo "  [ok] runtime/plugins/model_manager/bin/dcp_model_manager -> build/${MODE}/bin/dcp_model_manager"
     fi
 else
     echo "  [warn] dcp_model_manager not found at ${MODEL_MANAGER_SRC}"
@@ -78,8 +80,9 @@ fi
 # ------------------------------------------------------------------
 # 3. runtime/plugins/ — 算法插件扫描目录（kPluginDir）
 # ------------------------------------------------------------------
-# 仅处理源码算法插件（build 目录含 plugin.yaml）。dcp_plugin_host / dcp_model_manager
-# 是宿主可执行文件（无 plugin.yaml），由 runtime/libexec 单独持有，不进本目录。
+# 仅处理源码算法插件（build 目录含 plugin.yaml）。dcp_plugin_host
+# 是宿主可执行文件（无 plugin.yaml），由 runtime/libexec 单独持有；
+# dcp_model_manager 作为独立插件置于 runtime/plugins/model_manager/bin/。
 # 每个插件以真实目录 + 干净符号链接呈现（plugin.yaml + lib/*.so），不含
 # CMakeFiles/ 等构建中间文件。extract-plugins.sh 解压的 ZIP 插件同样以真实目录
 # 位于 runtime/plugins/，互不冲突。

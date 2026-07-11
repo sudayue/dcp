@@ -181,6 +181,7 @@ install_from_build_tree() {
     make_dir "${PREFIX}/lib"
     make_dir "${PREFIX}/conf"
     make_dir "${PREFIX}/plugins"
+    mkdir -p "${PREFIX}/plugins/model_manager"/{conf,data,logs,models}
     make_dir "${PREFIX}/plugin_zips"
     make_dir "${PREFIX}/data"
 
@@ -197,7 +198,8 @@ install_from_build_tree() {
                 warn "dcp_plugin_host 未构建，跳过"
             fi
             if [[ -f "${BUILD_DIR}/bin/dcp_model_manager" ]]; then
-                install_file "${BUILD_DIR}/bin/dcp_model_manager" "${PREFIX}/libexec/dcp_model_manager" "755"
+                mkdir -p "${PREFIX}/plugins/model_manager"/{bin,conf,data,logs,models}
+                install_file "${BUILD_DIR}/bin/dcp_model_manager" "${PREFIX}/plugins/model_manager/bin/dcp_model_manager" "755"
             else
                 warn "dcp_model_manager 未构建，跳过"
             fi
@@ -206,7 +208,8 @@ install_from_build_tree() {
             make_dir "${PREFIX}/libexec"
             install_file "${BUILD_DIR}/src/standalone/dcp_standalone" "${PREFIX}/bin/dcp_standalone" "755"
             if [[ -f "${BUILD_DIR}/bin/dcp_model_manager" ]]; then
-                install_file "${BUILD_DIR}/bin/dcp_model_manager" "${PREFIX}/libexec/dcp_model_manager" "755"
+                mkdir -p "${PREFIX}/plugins/model_manager"/{bin,conf,data,logs,models}
+                install_file "${BUILD_DIR}/bin/dcp_model_manager" "${PREFIX}/plugins/model_manager/bin/dcp_model_manager" "755"
             else
                 warn "dcp_model_manager 未构建，跳过"
             fi
@@ -418,6 +421,7 @@ install_from_pkgdir() {
     make_dir "${PREFIX}/lib"
     make_dir "${PREFIX}/conf"
     make_dir "${PREFIX}/plugins"
+    mkdir -p "${PREFIX}/plugins/model_manager"/{conf,data,logs,models}
     make_dir "${PREFIX}/plugin_zips"
     make_dir "${PREFIX}/data"
 
