@@ -239,7 +239,19 @@ do_start() {
     _launch_models
 
     # 监控循环：每 15s 扫描 PID 文件，崩溃自动重拉
-    trap 'echo "model-manager-ctl stopped"; exit 0' INT TERM
+    # SIGTERM/SIGINT：转发信号到所有模型子进程，确保优雅退出
+    trap '
+        echo "model-manager-ctl stopped, cleaning up model processes..."
+        for _pf in "${PID_DIR}"/*.pid; do
+            [[ -f "$_pf" ]] || continue
+            [[ "$(basename "$_pf" .pid)" == "supervisor" ]] && continue
+            local _mp
+            _mp=$(head -1 "$_pf")
+            kill -TERM "$_mp" 2>/dev/null || true
+        done
+        sleep 1
+        exit 0
+    ' INT TERM
     while true; do
         sleep 15
         for pid_file in "${PID_DIR}"/*.pid; do

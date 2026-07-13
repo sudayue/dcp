@@ -171,6 +171,11 @@ _should_give_up() {
 run_distributed() {
     echo "[start.sh] 分布式模式启动中（崩溃自动重启）"
 
+    # SIGTERM/SIGINT：转发信号到 master/worker 子进程，确保优雅退出
+    trap 'echo "[start.sh] 收到停止信号，关闭分布式服务..."; \
+          kill -TERM ${master_pid:-} ${worker_pid:-} 2>/dev/null; \
+          wait; exit 0' INT TERM
+
     local restart_count=0
 
     while true; do
@@ -238,7 +243,14 @@ run_standalone() {
 
     # 启动插件 watchdog（随 standalone 生命周期）
     if [[ -x "${PREFIX}/bin/dcp-plugins" ]]; then
-        "${PREFIX}/bin/dcp-plugins" start --daemon
+        if [[ -n "${JOURNAL_STREAM:-}" ]]; then
+            # systemd 环境：后台运行但不脱离进程组（不 daemon 化），
+            # 确保 KillMode=mixed 可达，配合 EXIT trap 清理
+            "${PREFIX}/bin/dcp-plugins" start &
+            PLUGIN_SUP_PID=$!
+        else
+            "${PREFIX}/bin/dcp-plugins" start --daemon
+        fi
         echo "[start.sh] 插件 supervisor 已启动"
     fi
 
@@ -301,11 +313,6 @@ run_standalone() {
 run_single() {
     local role="$1"  # master 或 worker
     local binary="${PREFIX}/bin/dcp_${role}"
-
-    # 非 daemon 模式：直接 exec（开发/调试）
-    if ! $DAEMON; then
-        exec "${binary}"
-    fi
 
     local restart_count=0
     echo "[start.sh] ${role} 启动中（崩溃自动重启，最多 ${MAX_RESTART:-∞} 次）"

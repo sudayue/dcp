@@ -188,7 +188,16 @@ cmd_status() {
         exec "${PREFIX}/bin/dcp-plugins" status "${EXTRA[@]}"
     fi
 
-    _check_pid() { pgrep -f "${PREFIX}/bin/dcp_$1" 2>/dev/null | head -1 || true; }
+    _check_pid() {
+        # 优先精确匹配安装路径
+        local pid
+        pid=$(pgrep -f "${PREFIX}/bin/dcp_$1" 2>/dev/null | head -1 || true)
+        if [[ -z "$pid" ]]; then
+            # 备选：匹配进程名（处理 PREFIX 不一致的边界情况）
+            pid=$(pgrep -x "dcp_$1" 2>/dev/null | head -1 || true)
+        fi
+        echo "$pid"
+    }
     _get_port() { [[ -z "$1" ]] && { echo "-"; return; }; ss -tlnp 2>/dev/null | awk -v p="pid=$1" '$0 ~ p {sub(/.*:/, "", $4); print $4; exit}'; }
     _get_uptime() {
         [[ -z "$1" ]] && { echo "-"; return; }
@@ -243,6 +252,22 @@ cmd_status() {
                 port=$(_get_port "$pid")
                 _svc_line "$_svc" "$pid" "$port"
             done
+        fi
+    fi
+
+    # systemd 诊断：所有服务显示 Down 时，检查 systemd 服务状态
+    if [[ -z "$SVC" ]]; then
+        local _any_alive=false
+        for _svc in standalone master worker; do
+            [[ -n "$(_check_pid "$_svc")" ]] && _any_alive=true && break
+        done
+        if ! $_any_alive && command -v systemctl &>/dev/null; then
+            if systemctl is-active --quiet dcp.service 2>/dev/null; then
+                echo ""
+                echo "[提示] systemd 服务 active 但未检测到进程，请检查："
+                echo "       1. dcpctl 是否以相同用户执行（systemd 以 @DCP_USER@ 运行）"
+                echo "       2. sudo journalctl -u dcp --no-pager -n 20 查看服务日志"
+            fi
         fi
     fi
 
