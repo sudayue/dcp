@@ -26,10 +26,29 @@ RpcJobExecutor::RpcJobExecutor(ChannelProvider channelProvider, int maxRetries)
     : m_channelProvider(std::move(channelProvider)), m_maxRetries(maxRetries) {}
 
 bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* pluginReq,
-                              dcp::plugin::v1::PluginExecuteResponse* pluginResp) {
+                             dcp::plugin::v1::PluginExecuteResponse* pluginResp)
+{
     if (!pluginReq || !pluginResp) {
         ERRLOG("null request or response pointer");
         return false;
+    }
+
+    // 先验证并转换业务请求，避免基础设施错误掩盖协议参数错误。
+    dcp::v1::ExecuteJobRequest rpcReq;
+    rpcReq.set_job_id(pluginReq->request_id());
+    rpcReq.set_algorithm(pluginReq->algorithm());
+    rpcReq.set_payload_json(pluginReq->payload_json());
+    switch (pluginReq->route_target_case()) {
+        case dcp::plugin::v1::PluginExecuteRequest::kPluginId:
+            rpcReq.set_plugin_id(pluginReq->plugin_id());
+            break;
+        case dcp::plugin::v1::PluginExecuteRequest::kId:
+            rpcReq.set_id(pluginReq->id());
+            break;
+        case dcp::plugin::v1::PluginExecuteRequest::ROUTE_TARGET_NOT_SET:
+            pluginResp->set_code(kPluginErrorMissingParam);
+            pluginResp->set_message("缺少插件路由目标");
+            return false;
     }
 
     if (!m_channelProvider) {
@@ -45,15 +64,8 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
         return false;
     }
 
-    // 构造 Worker 线协议请求（薄转换层）
-    dcp::v1::ExecuteJobRequest rpcReq;
-    rpcReq.set_job_id(pluginReq->request_id());
-    rpcReq.set_algorithm(pluginReq->algorithm());
-    rpcReq.set_payload_json(pluginReq->payload_json());
-    rpcReq.set_plugin_id(pluginReq->plugin_id());
-
     INFOLOG("dispatching: job=%s plugin_id=%s algorithm=%s", pluginReq->request_id().c_str(),
-        pluginReq->plugin_id().c_str(), pluginReq->algorithm().c_str());
+            pluginReq->plugin_id().c_str(), pluginReq->algorithm().c_str());
 
     dcp::v1::WorkerService_Stub stub(channel);
 

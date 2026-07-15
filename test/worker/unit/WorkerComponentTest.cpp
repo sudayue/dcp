@@ -103,8 +103,6 @@ TEST_F(WorkerComponentTest, RegisterAndExecuteByPluginId)
     ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));
 
     dcp::plugin::v1::PluginExecuteRequest req;
-    // id = -1 表示未指定，路由走 plugin_id 分支（与 MasterServiceImpl::ResolvePluginId 约定一致）
-    req.set_id(-1);
     req.set_plugin_id("abc123def456");
     req.set_algorithm("my-func");
     req.set_payload_json(R"({"key":"value"})");
@@ -137,7 +135,6 @@ TEST_F(WorkerComponentTest, RegisterAndExecuteByCatalogId)
 TEST_F(WorkerComponentTest, ExecuteUnknownPluginIdFails)
 {
     dcp::plugin::v1::PluginExecuteRequest req;
-    req.set_id(-1);
     req.set_plugin_id("not-registered");
     req.set_algorithm("my-func");
     req.set_payload_json("{}");
@@ -145,6 +142,19 @@ TEST_F(WorkerComponentTest, ExecuteUnknownPluginIdFails)
     dcp::plugin::v1::PluginExecuteResponse resp;
     EXPECT_FALSE(m_workerComponent->Execute(&req, &resp));
     EXPECT_EQ(resp.code(), kPluginErrorUnknownAlgorithm);
+}
+
+TEST_F(WorkerComponentTest, ExecuteWithoutRouteTargetFailsEvenWhenCatalogZeroExists)
+{
+    ASSERT_TRUE(RegisterPlugin("catalog-zero-plugin", 0, {"my-func"}));
+
+    dcp::plugin::v1::PluginExecuteRequest req;
+    req.set_algorithm("my-func");
+    req.set_payload_json("{}");
+
+    dcp::plugin::v1::PluginExecuteResponse resp;
+    EXPECT_FALSE(m_workerComponent->Execute(&req, &resp));
+    EXPECT_EQ(resp.code(), kPluginErrorMissingParam);
 }
 
 TEST_F(WorkerComponentTest, ListAlgorithmsAfterRegister)
@@ -164,7 +174,6 @@ TEST_F(WorkerComponentTest, ReRegisterSamePortIsIdempotent)
 
     // 幂等重注册后仍可正常执行
     dcp::plugin::v1::PluginExecuteRequest req;
-    req.set_id(-1);
     req.set_plugin_id("abc123def456");
     req.set_algorithm("my-func");
     req.set_payload_json("{}");
@@ -184,7 +193,6 @@ TEST_F(WorkerComponentTest, ExecuteEvictsDeadPluginRoute)
     m_pluginServer->Join();
 
     dcp::plugin::v1::PluginExecuteRequest req;
-    req.set_id(-1);
     req.set_plugin_id("abc123def456");
     req.set_algorithm("my-func");
     req.set_payload_json("{}");

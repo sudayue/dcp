@@ -6,6 +6,7 @@
 #include "PluginManager/PluginRuntime.h"
 #include "Service/WorkerServiceImpl.h"
 #include "WorkerComponent.h"
+#include "plugins/PluginConstants.h"
 
 namespace dcp {
 namespace {
@@ -70,10 +71,10 @@ private:
     PluginRuntime* m_testRuntime;
 };
 
-
 }  // namespace
 
-TEST(WorkerServiceImplTest, ResultIsReturnedToCaller) {
+TEST(WorkerServiceImplTest, ResultIsReturnedToCaller)
+{
     FakePluginRuntime runtime;
     TestWorkerComponent component(&runtime);
     WorkerServiceImpl service(&component);
@@ -82,6 +83,7 @@ TEST(WorkerServiceImplTest, ResultIsReturnedToCaller) {
     request.set_job_id("job-text");
     request.set_algorithm("test-runtime");
     request.set_payload_json(R"({"mode":"text"})");
+    request.set_id(0);
 
     dcp::v1::ExecuteJobResponse response;
     service.ExecuteJob(nullptr, &request, &response, nullptr);
@@ -92,7 +94,8 @@ TEST(WorkerServiceImplTest, ResultIsReturnedToCaller) {
     EXPECT_EQ(response.result().result(), "hello runtime");
 }
 
-TEST(WorkerServiceImplTest, BusinessErrorBecomesWorkerFailure) {
+TEST(WorkerServiceImplTest, BusinessErrorBecomesWorkerFailure)
+{
     FakePluginRuntime runtime;
     TestWorkerComponent component(&runtime);
     WorkerServiceImpl service(&component);
@@ -101,6 +104,7 @@ TEST(WorkerServiceImplTest, BusinessErrorBecomesWorkerFailure) {
     request.set_job_id("job-error");
     request.set_algorithm("test-runtime");
     request.set_payload_json(R"({"mode":"business_error"})");
+    request.set_id(0);
 
     dcp::v1::ExecuteJobResponse response;
     service.ExecuteJob(nullptr, &request, &response, nullptr);
@@ -109,7 +113,8 @@ TEST(WorkerServiceImplTest, BusinessErrorBecomesWorkerFailure) {
     EXPECT_EQ(response.message(), "business error");
 }
 
-TEST(WorkerServiceImplTest, TransportErrorBecomesWorkerFailure) {
+TEST(WorkerServiceImplTest, TransportErrorBecomesWorkerFailure)
+{
     FakePluginRuntime runtime;
     TestWorkerComponent component(&runtime);
     WorkerServiceImpl service(&component);
@@ -118,6 +123,7 @@ TEST(WorkerServiceImplTest, TransportErrorBecomesWorkerFailure) {
     request.set_job_id("job-transport");
     request.set_algorithm("test-runtime");
     request.set_payload_json(R"({"mode":"transport_error"})");
+    request.set_id(0);
 
     dcp::v1::ExecuteJobResponse response;
     service.ExecuteJob(nullptr, &request, &response, nullptr);
@@ -126,7 +132,8 @@ TEST(WorkerServiceImplTest, TransportErrorBecomesWorkerFailure) {
     EXPECT_EQ(response.message(), "plugin runtime unavailable");
 }
 
-TEST(WorkerServiceImplTest, PluginIdIsPassedThroughToPluginRuntime) {
+TEST(WorkerServiceImplTest, PluginIdIsPassedThroughToPluginRuntime)
+{
     FakePluginRuntime runtime;
     TestWorkerComponent component(&runtime);
     WorkerServiceImpl service(&component);
@@ -140,10 +147,47 @@ TEST(WorkerServiceImplTest, PluginIdIsPassedThroughToPluginRuntime) {
     service.ExecuteJob(nullptr, &request, &response, nullptr);
 
     // 验证 plugin_id 被正确透传到 PluginExecuteRequest
-    EXPECT_EQ(runtime.lastRequest.id(), -1);
+    EXPECT_EQ(runtime.lastRequest.route_target_case(), dcp::plugin::v1::PluginExecuteRequest::kPluginId);
     EXPECT_EQ(runtime.lastRequest.plugin_id(), "abc123def456");
     EXPECT_EQ(runtime.lastRequest.algorithm(), "test-runtime");
     EXPECT_EQ(response.code(), 0);
+}
+
+TEST(WorkerServiceImplTest, CatalogIdIsPassedThroughToPluginRuntime)
+{
+    FakePluginRuntime runtime;
+    TestWorkerComponent component(&runtime);
+    WorkerServiceImpl service(&component);
+
+    dcp::v1::ExecuteJobRequest request;
+    request.set_job_id("job-catalog-id");
+    request.set_algorithm("test-runtime");
+    request.set_id(0);
+
+    dcp::v1::ExecuteJobResponse response;
+    service.ExecuteJob(nullptr, &request, &response, nullptr);
+
+    EXPECT_EQ(runtime.lastRequest.route_target_case(), dcp::plugin::v1::PluginExecuteRequest::kId);
+    EXPECT_EQ(runtime.lastRequest.id(), 0);
+    EXPECT_EQ(response.code(), 0);
+}
+
+TEST(WorkerServiceImplTest, MissingRouteTargetIsRejected)
+{
+    FakePluginRuntime runtime;
+    TestWorkerComponent component(&runtime);
+    WorkerServiceImpl service(&component);
+
+    dcp::v1::ExecuteJobRequest request;
+    request.set_job_id("job-without-route");
+    request.set_algorithm("test-runtime");
+
+    dcp::v1::ExecuteJobResponse response;
+    service.ExecuteJob(nullptr, &request, &response, nullptr);
+
+    EXPECT_EQ(response.code(), kPluginErrorMissingParam);
+    EXPECT_EQ(response.message(), "缺少插件路由目标");
+    EXPECT_EQ(runtime.lastRequest.route_target_case(), dcp::plugin::v1::PluginExecuteRequest::ROUTE_TARGET_NOT_SET);
 }
 
 }  // namespace dcp

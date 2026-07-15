@@ -76,7 +76,7 @@ std::optional<std::string> WorkerComponent::FindPluginIdById(int id) const
 // ========== PluginRuntime 接口 ==========
 
 bool WorkerComponent::Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
-                               dcp::plugin::v1::PluginExecuteResponse* response)
+                              dcp::plugin::v1::PluginExecuteResponse* response)
 {
     if (!request) {
         ERRLOG("null request");
@@ -87,27 +87,30 @@ bool WorkerComponent::Execute(const dcp::plugin::v1::PluginExecuteRequest* reque
         return false;
     }
 
-    // 路由优先级：id ≥ 0 > plugin_id 非空 > 参数缺失错误
     std::string pluginId;
-    if (request->id() >= 0) {
-        auto found = FindPluginIdById(request->id());
-        if (!found.has_value()) {
-            response->set_code(kPluginErrorUnknownAlgorithm);
-            response->set_message("no plugin found for id: " + std::to_string(request->id()));
-            return false;
+    switch (request->route_target_case()) {
+        case dcp::plugin::v1::PluginExecuteRequest::kId: {
+            auto foundPluginId = FindPluginIdById(request->id());
+            if (!foundPluginId.has_value()) {
+                response->set_code(kPluginErrorUnknownAlgorithm);
+                response->set_message("未找到 catalog id 对应的插件: " + std::to_string(request->id()));
+                return false;
+            }
+            pluginId = *foundPluginId;
+            break;
         }
-        pluginId = *found;
-    } else if (!request->plugin_id().empty()) {
-        if (!HasPlugin(request->plugin_id())) {
-            response->set_code(kPluginErrorUnknownAlgorithm);
-            response->set_message("no plugin found for plugin_id: " + request->plugin_id());
+        case dcp::plugin::v1::PluginExecuteRequest::kPluginId:
+            if (request->plugin_id().empty() || !HasPlugin(request->plugin_id())) {
+                response->set_code(kPluginErrorUnknownAlgorithm);
+                response->set_message("未找到 plugin_id 对应的插件: " + request->plugin_id());
+                return false;
+            }
+            pluginId = request->plugin_id();
+            break;
+        case dcp::plugin::v1::PluginExecuteRequest::ROUTE_TARGET_NOT_SET:
+            response->set_code(kPluginErrorMissingParam);
+            response->set_message("缺少插件路由目标");
             return false;
-        }
-        pluginId = request->plugin_id();
-    } else {
-        response->set_code(kPluginErrorMissingParam);
-        response->set_message("id/plugin_id required");
-        return false;
     }
 
     return ExecuteByPluginId(pluginId, *request, response);

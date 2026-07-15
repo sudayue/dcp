@@ -37,13 +37,22 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
     const std::string& algorithm = request->algorithm();
 
     dcp::plugin::v1::PluginExecuteRequest execRequest;
-    // ExecuteJobRequest 当前只携带 plugin_id；显式使用 -1 表示未指定 catalog id，
-    // 避免 proto3 的 int32 默认值 0 抢占 plugin_id 路由。
-    execRequest.set_id(-1);
     execRequest.set_request_id(request->job_id());
     execRequest.set_algorithm(algorithm);
     execRequest.set_payload_json(request->payload_json());
-    execRequest.set_plugin_id(request->plugin_id());
+
+    switch (request->route_target_case()) {
+        case dcp::v1::ExecuteJobRequest::kPluginId:
+            execRequest.set_plugin_id(request->plugin_id());
+            break;
+        case dcp::v1::ExecuteJobRequest::kId:
+            execRequest.set_id(request->id());
+            break;
+        case dcp::v1::ExecuteJobRequest::ROUTE_TARGET_NOT_SET:
+            response->set_code(kPluginErrorMissingParam);
+            response->set_message("缺少插件路由目标");
+            return;
+    }
 
     INFOLOG("job=%s plugin_id=%s algorithm=%s", request->job_id().c_str(), request->plugin_id().c_str(),
             algorithm.c_str());

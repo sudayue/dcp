@@ -144,7 +144,6 @@ TEST(DistributedPluginRoutingTest, ExplicitPluginIdIsNotOverriddenByDefaultCatal
 
     RpcJobExecutor executor([&workerChannel]() { return &workerChannel; }, 0);
     dcp::plugin::v1::PluginExecuteRequest request;
-    request.set_id(-1);
     request.set_plugin_id(kRequestedPluginId);
     request.set_request_id("route-regression-job");
     request.set_algorithm("calculate");

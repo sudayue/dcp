@@ -109,16 +109,37 @@ void WriteJobAccepted(dcp::v1::JobResponse* response, const std::string& jobId)
     response->set_status("RUNNING");
 }
 
+struct JobRouteTarget
+{
+    int catalogId = -1;
+    std::string pluginId;
+};
+
+JobRouteTarget GetJobRouteTarget(const dcp::v1::JobRequest& request)
+{
+    switch (request.route_target_case()) {
+        case dcp::v1::JobRequest::kId:
+            return {request.id(), ""};
+        case dcp::v1::JobRequest::kPluginId:
+            return {-1, request.plugin_id()};
+        case dcp::v1::JobRequest::ROUTE_TARGET_NOT_SET:
+            return {};
+    }
+    return {};
+}
+
 void WriteValidationError(dcp::v1::JobResponse* response, brpc::Controller* cntl, ErrorCode err,
                           const std::string& algorithm)
 {
     std::string message;
     if (err == ErrorCode::kNotFound) {
-        message = "no worker supports algorithm: " + algorithm;
+        message = algorithm.empty() ? "插件路由目标不存在" : "没有 Worker 支持算法：" + algorithm;
+    } else if (err == ErrorCode::kConflict) {
+        message = "catalog id 对应多个插件，禁止随机路由";
     } else if (algorithm.empty()) {
-        message = "algorithm is required";
+        message = "缺少插件路由目标或输入参数";
     } else {
-        message = "input_payload is required";
+        message = "缺少输入参数";
     }
     WriteErrorResponse(response, cntl, err, message);
 }
@@ -325,31 +346,43 @@ ErrorCode MasterServiceImpl::ValidateJobRequest(int id, const std::string& plugi
     return ErrorCode::kOk;
 }
 
-std::string MasterServiceImpl::ResolvePluginId(int id, const std::string& pluginId) const
+MasterServiceImpl::PluginRouteResolution MasterServiceImpl::ResolvePluginId(int id, const std::string& pluginId) const
 {
     // plugin_id 已提供则直接返回
-    if (!pluginId.empty())
-        return pluginId;
+    if (!pluginId.empty()) {
+        return {ErrorCode::kOk, pluginId};
+    }
 
     // id < 0 表示未指定，无需解析
-    if (id < 0)
-        return "";
+    if (id < 0) {
+        return {ErrorCode::kInvalidArgument, ""};
+    }
 
     // 从 executor 插件信息解析 id -> plugin_id（standalone 查 SQLite；distributed 调 GetPluginsInfo RPC）
     auto* executor = m_jobDispatcher->GetExecutor();
-    if (!executor)
-        return "";
+    if (!executor) {
+        return {ErrorCode::kNotFound, ""};
+    }
 
     auto plugins = executor->GetPluginsInfo();
+    std::string resolvedPluginId;
     for (const auto& plugin : plugins) {
-        if (plugin.catalog_id() == id)
-            return plugin.plugin_id();
+        if (plugin.catalog_id() != id) {
+            continue;
+        }
+        if (resolvedPluginId.empty()) {
+            resolvedPluginId = plugin.plugin_id();
+        } else if (resolvedPluginId != plugin.plugin_id()) {
+            return {ErrorCode::kConflict, ""};
+        }
     }
-    return "";
+    if (resolvedPluginId.empty()) {
+        return {ErrorCode::kNotFound, ""};
+    }
+    return {ErrorCode::kOk, resolvedPluginId};
 }
 
-ErrorCode MasterServiceImpl::DispatchJob(int id, const std::string& pluginId,
-                                         const std::string& inputPayload,
+ErrorCode MasterServiceImpl::DispatchJob(int id, const std::string& pluginId, const std::string& inputPayload,
                                          std::string* jobId)
 {
     ErrorCode err = ValidateJobRequest(id, pluginId, inputPayload);
@@ -357,7 +390,11 @@ ErrorCode MasterServiceImpl::DispatchJob(int id, const std::string& pluginId,
         return err;
 
     // id → plugin_id 解析（二选一路由）
-    std::string resolvedPluginId = ResolvePluginId(id, pluginId);
+    PluginRouteResolution routeResolution = ResolvePluginId(id, pluginId);
+    if (routeResolution.code != ErrorCode::kOk) {
+        return routeResolution.code;
+    }
+    const std::string& resolvedPluginId = routeResolution.pluginId;
 
     dcp::v1::JobResponse submitResp;
     m_jobRuntime->CreateJob(inputPayload, &submitResp);
@@ -461,8 +498,8 @@ void MasterServiceImpl::UpdateWorkerAlgorithms(const dcp::v1::UpdateWorkerAlgori
 
     response->set_code(0);
     response->set_message("ok");
-    INFOLOG("Worker algorithms updated: endpoint=%s, count=%d",
-            request.endpoint().c_str(), static_cast<int>(algorithms.size()));
+    INFOLOG("Worker algorithms updated: endpoint=%s, count=%d", request.endpoint().c_str(),
+            static_cast<int>(algorithms.size()));
 }
 
 // ==================== RPC 接口实现 ====================
@@ -484,15 +521,16 @@ void MasterServiceImpl::SubmitJob(google::protobuf::RpcController* controller, c
         }
     }
     const dcp::v1::JobRequest& req = isHttp ? parsedRequest : *request;
+    const JobRouteTarget routeTarget = GetJobRouteTarget(req);
 
-    INFOLOG("entry: id=%d plugin_id=%s payload_len=%zu",
-            req.id(), req.plugin_id().c_str(), req.input_payload().size());
+    INFOLOG("entry: id=%d plugin_id=%s payload_len=%zu", routeTarget.catalogId, routeTarget.pluginId.c_str(),
+            req.input_payload().size());
 
     std::string jobId;
-    ErrorCode err = DispatchJob(req.id(), req.plugin_id(), req.input_payload(), &jobId);
+    ErrorCode err = DispatchJob(routeTarget.catalogId, routeTarget.pluginId, req.input_payload(), &jobId);
     if (err != ErrorCode::kOk) {
-        WARNLOG("validation failed: id=%d plugin_id=%s, error=%d",
-                req.id(), req.plugin_id().c_str(), static_cast<int>(err));
+        WARNLOG("validation failed: id=%d plugin_id=%s, error=%d", routeTarget.catalogId,
+                routeTarget.pluginId.c_str(), static_cast<int>(err));
         WriteValidationError(response, cntl, err, "");
         return;
     }
@@ -542,7 +580,8 @@ void MasterServiceImpl::QueryJob(google::protobuf::RpcController* controller, co
     WriteHttpJsonResponse(cntl, *response, {"result"});
 }
 
-void MasterServiceImpl::QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response) {
+void MasterServiceImpl::QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response)
+{
     m_jobRuntime->QueryJob(jobId, response);
 }
 
@@ -559,20 +598,25 @@ void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, c
         return;
     }
     const dcp::v1::JobRequest& req = cntl->has_http_request() ? parsedRequest : *request;
+    const JobRouteTarget routeTarget = GetJobRouteTarget(req);
 
-    ErrorCode validationErr = ValidateJobRequest(req.id(), req.plugin_id(), req.input_payload());
+    ErrorCode validationErr = ValidateJobRequest(routeTarget.catalogId, routeTarget.pluginId, req.input_payload());
     if (validationErr != ErrorCode::kOk) {
-        WARNLOG("validation failed: id=%d plugin_id=%s, error=%d",
-                req.id(), req.plugin_id().c_str(), static_cast<int>(validationErr));
+        WARNLOG("validation failed: id=%d plugin_id=%s, error=%d", routeTarget.catalogId, routeTarget.pluginId.c_str(),
+                static_cast<int>(validationErr));
         WriteValidationError(response, cntl, validationErr, "");
         return;
     }
 
     // id → plugin_id 解析（二选一路由）
-    std::string resolvedPluginId = ResolvePluginId(req.id(), req.plugin_id());
-    INFOLOG("entry: id=%d plugin_id=%s resolved=%s payload_len=%zu",
-            req.id(), req.plugin_id().c_str(),
-            resolvedPluginId.c_str(), req.input_payload().size());
+    PluginRouteResolution routeResolution = ResolvePluginId(routeTarget.catalogId, routeTarget.pluginId);
+    if (routeResolution.code != ErrorCode::kOk) {
+        WriteValidationError(response, cntl, routeResolution.code, "");
+        return;
+    }
+    const std::string& resolvedPluginId = routeResolution.pluginId;
+    INFOLOG("entry: id=%d plugin_id=%s resolved=%s payload_len=%zu", routeTarget.catalogId,
+            routeTarget.pluginId.c_str(), resolvedPluginId.c_str(), req.input_payload().size());
 
     std::string jobId;
     auto syncResult = std::make_shared<SyncResult>();
@@ -583,14 +627,13 @@ void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, c
             syncResult->SetResult(state, result, message);
         });
 
-    m_jobDispatcher->DispatchAsync(jobId, req.input_payload(),
-                                   req.id(), resolvedPluginId);
+    m_jobDispatcher->DispatchAsync(jobId, req.input_payload(), routeTarget.catalogId, resolvedPluginId);
 
     bool completed = syncResult->Wait(m_calculateTimeoutMs);
 
     if (!completed) {
-        WARNLOG("timeout: job=%s, id=%d plugin_id=%s, timeoutMs=%d",
-                jobId.c_str(), req.id(), req.plugin_id().c_str(), m_calculateTimeoutMs);
+        WARNLOG("timeout: job=%s, id=%d plugin_id=%s, timeoutMs=%d", jobId.c_str(), routeTarget.catalogId,
+                routeTarget.pluginId.c_str(), m_calculateTimeoutMs);
         WriteResponse(response, ErrorCode::kTimeout, "calculate timeout");
         response->set_job_id(jobId);
         response->set_status("TIMEOUT");

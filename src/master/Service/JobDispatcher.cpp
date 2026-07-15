@@ -75,8 +75,11 @@ void* JobDispatcher::JobRoutine(void* arg) {
     dcp::plugin::v1::PluginExecuteRequest execRequest;
     execRequest.set_request_id(ctx->jobId);
     execRequest.set_payload_json(ctx->payloadJson);
-    execRequest.set_id(ctx->id);
-    execRequest.set_plugin_id(ctx->pluginId);
+    if (!ctx->pluginId.empty()) {
+        execRequest.set_plugin_id(ctx->pluginId);
+    } else if (ctx->id >= 0) {
+        execRequest.set_id(ctx->id);
+    }
 
     dcp::plugin::v1::PluginExecuteResponse execResponse;
 

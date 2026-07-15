@@ -28,11 +28,13 @@ namespace {
 const char* kMinimalBhcPayload =
     R"({"freq":[100,200],"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[50.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]}})";
 
-std::string BuildSubmitRequest(const std::string& payload) {
-    return nlohmann::json{{"algorithm", "bellhop-tl"}, {"input_payload", payload}}.dump();
+std::string BuildSubmitRequest(const std::string& payload)
+{
+    return nlohmann::json{{"algorithm", "bellhop-tl"}, {"plugin_id", "bellhop-tl"}, {"input_payload", payload}}.dump();
 }
 
-bool ExtractJsonStringValue(const std::string& json, const std::string& key, std::string* out) {
+bool ExtractJsonStringValue(const std::string& json, const std::string& key, std::string* out)
+{
     const std::string token = "\"" + key + "\":\"";
     const std::size_t begin = json.find(token);
     if (begin == std::string::npos) return false;

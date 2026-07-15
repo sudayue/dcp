@@ -14,8 +14,19 @@
 
 ### 阶段 6：R1 显式路由协议
 
+- **状态：** complete
+- `JobRequest`、`ExecuteJobRequest`、`PluginExecuteRequest` 已使用保持原字段号的 `oneof route_target`。
+- Client→Master→Worker→Plugin 转换全部按 presence 分支处理，不再依赖 `id=-1`。
+- 未知 catalog id 在创建作业前返回 `kNotFound`，冲突 catalog id 返回 `kConflict`。
+- 已新增旧版线数据、字段号稳定、oneof 唯一性、缺失路由、catalog id 0、跨层透传测试。
+- 已新增 `docs/plugin-route-protocol-compatibility.md`，记录滚动升级矩阵与兼容路径删除条件。
+- Red/Green 已确认：缺失路由曾被空通道错误掩盖；未知和冲突 id 曾异步接受，现均同步拒绝。
+- Debug 完整构建通过；全量 23/23 测试通过，总耗时 217.02 秒。
+
+### 阶段 7：R2 插件实例身份与条件驱逐
+
 - **状态：** in_progress
-- 下一步：为 `PluginExecuteRequest` 和 `ExecuteJobRequest` 引入显式 route target presence，并先添加协议负例测试。
+- 下一步：盘点 `PluginRegistry`、注册协议、Channel 缓存和惰性驱逐的并发身份边界，先添加 ABA 失败测试。
 
 ### 阶段 1：现状审查
 
@@ -60,6 +71,11 @@
 | R0 路由回归测试（red） | `./scripts/run_tests.sh --regex dcp_worker_distributed_plugin_routing_test` | 当前实现应错投 catalog id 0 | 按预期失败，返回 `catalog-zero-result` | Red 已确认 |
 | R0 完整构建 | `./scripts/build.sh debug` | 构建成功 | 构建成功，无编译警告 | 通过 |
 | R0 全量测试 | `./scripts/run_tests.sh`（沙箱外） | 22/22 目标通过 | 22/22 通过，247.08 秒 | 通过 |
+| R1 缺失路由（red） | `RpcJobExecutorTest.ExecuteWithoutRouteTargetReturnsMissingParameter` | 当前实现先返回通道错误 | 返回 7001 而非 4005 | Red 已确认 |
+| R1 未知 id（red） | `ResolvePluginIdTest.IdNotFoundIsRejectedSynchronously` | 当前实现错误接受 | 返回 RUNNING 并创建 job id | Red 已确认 |
+| R1 catalog 冲突（red） | `ResolvePluginIdTest.ConflictingCatalogIdIsRejectedSynchronously` | 当前实现错误选择首项 | 返回 RUNNING 并路由到首个插件 | Red 已确认 |
+| R1 完整构建 | `./scripts/build.sh debug` | 编译成功、无新增警告 | 成功 | 通过 |
+| R1 全量测试 | `./scripts/run_tests.sh`（沙箱外） | 23/23 目标通过 | 23/23 通过，217.02 秒 | 通过 |
 
 ## 错误日志
 
@@ -68,6 +84,7 @@
 | 2026-07-15 | Conan 缓存目录只读，构建无法更新时间戳 | 1 | 获批后在沙箱外运行构建，成功 |
 | 2026-07-15 | brpc 测试无法在沙箱绑定 `127.0.0.1:0` | 1 | 沙箱外定向复验，成功 |
 | 2026-07-15 | `check-complete.sh` 在仓库根目录报告未找到计划 | 1 | scoped plan 位于 `.planning/plugin-framework-remediation/`，改在该目录执行 |
+| 2026-07-15 | `clang-format -lines` 不能在一次调用中处理多个文件 | 1 | 改为逐文件并行格式化，再单独构建 |
 
 ## 后续实施检查点
 
@@ -81,12 +98,12 @@
 
 | 问题 | 答案 |
 |---|---|
-| 我在哪里？ | R0 已完成，R1 显式路由协议实施中 |
-| 我要去哪里？ | 完成 R1 后依次推进 R2～R8 |
+| 我在哪里？ | R0、R1 已完成，R2 插件实例身份与条件驱逐实施中 |
+| 我要去哪里？ | 完成 R2 后依次推进 R3～R8 |
 | 目标是什么？ | 建立路由正确、重启收敛、无 ABA、plugin-aware、安全且 ABI 稳定的插件框架 |
 | 我学到了什么？ | 见 `findings.md` |
-| 我做了什么？ | 完成规划和 R0 路由热修复，新增真实分布式回归测试 |
+| 我做了什么？ | 完成 R0 路由热修复和 R1 全链路显式路由协议，开始 R2 |
 
 ---
 
-本会话的交付目标是规划，不代表 R0～R8 已实施。
+本文件持续记录 R0～R8 的实际实施进度。

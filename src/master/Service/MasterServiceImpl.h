@@ -158,35 +158,36 @@ public:
                                 dcp::v1::UpdateWorkerAlgorithmsResponse* response);
 
     /// 非 RPC 版提交作业（测试用，通过 id/plugin_id 路由）
-    void SubmitJob(int id, const std::string& pluginId,
-                   const std::string& inputPayload,
+    void SubmitJob(int id, const std::string& pluginId, const std::string& inputPayload,
                    dcp::v1::JobResponse* response);
 
 private:
+    struct PluginRouteResolution
+    {
+        ErrorCode code = ErrorCode::kOk;
+        std::string pluginId;
+    };
 
     /**
      * @brief 验证作业请求参数
      * @return ErrorCode::kOk 通过，其他为错误码
      */
-    ErrorCode ValidateJobRequest(int id, const std::string& pluginId,
-                                  const std::string& inputPayload);
+    ErrorCode ValidateJobRequest(int id, const std::string& pluginId, const std::string& inputPayload);
 
     /**
      * @brief 解析路由标识：plugin_id 优先，id → plugin_id 回退
      * @param id catalog models[].id
      * @param pluginId 客户端直接提供的 plugin_id
-     * @return 解析后的 plugin_id，无法解析时返回空
+     * @return 解析结果；未知别名和冲突分别返回对应错误码
      */
-    std::string ResolvePluginId(int id, const std::string& pluginId) const;
+    PluginRouteResolution ResolvePluginId(int id, const std::string& pluginId) const;
 
     /**
      * @brief 验证并分发作业
      * @param[out] jobId 成功时返回作业 ID
      * @return ErrorCode::kOk 成功
      */
-    ErrorCode DispatchJob(int id, const std::string& pluginId,
-                          const std::string& inputPayload,
-                          std::string* jobId);
+    ErrorCode DispatchJob(int id, const std::string& pluginId, const std::string& inputPayload, std::string* jobId);
 
     /// 确保 workers.list 文件目录和文件存在
     bool EnsureWorkerListFile(const std::string& workerListPath);
