@@ -31,6 +31,12 @@ dcp_add_gtest(dcp_worker_plugin_registry_test
     LIBS dcp_common dcp_worker_core
 )
 
+dcp_add_gtest(dcp_worker_plugin_metadata_store_test
+    SOURCES unit/PluginMetadataStoreTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp_common dcp_worker_core
+)
+
 dcp_add_gtest(dcp_worker_execution_test
     SOURCES integration/WorkerExecutionTest.cpp
     INCLUDES

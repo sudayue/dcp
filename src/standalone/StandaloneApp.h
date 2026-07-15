@@ -43,19 +43,25 @@ class WorkerComponent;
  * 管理单机模式进程的完整生命周期。
  * 内部组合 MasterServiceImpl + WorkerComponent 实现本地执行。
  */
-class StandaloneApp {
+class StandaloneApp
+{
 public:
     /**
      * @struct Options
      * @brief 单机应用配置选项
      */
-    struct Options {
-        int port;                    ///< HTTP 服务端口
-        int maxCompletedJobs;        ///< 已完成作业最大缓存数（0=不限）
+    struct Options
+    {
+        int port;                        ///< HTTP 服务端口
+        int maxCompletedJobs;            ///< 已完成作业最大缓存数（0=不限）
+        std::string pluginDatabasePath;  ///< 插件描述数据库路径
 
         Options()
-            : port(kDefaultMasterPort)
-            , maxCompletedJobs(kDefaultMaxCompletedJobs) {}
+            : port(kDefaultMasterPort),
+              maxCompletedJobs(kDefaultMaxCompletedJobs),
+              pluginDatabasePath(kDefaultPluginDatabasePath)
+        {
+        }
     };
 
     /**
@@ -112,8 +118,7 @@ public:
     /**
      * @brief 查询作业状态
      */
-    void QueryJob(const std::string& jobId,
-                  dcp::v1::QueryJobResponse* response);
+    void QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response);
 
     /**
      * @brief 获取内部服务实例（供 StandaloneApp 的子组件或内省使用）

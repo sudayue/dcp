@@ -21,7 +21,8 @@ namespace {
  * 统一替代历史的 SafeGetInt/SafeGetString/SafeGetBool 三份同构实现。
  */
 template <typename T>
-T SafeGet(const YAML::Node& parent, const char* key, const T& defaultValue) {
+T SafeGet(const YAML::Node& parent, const char* key, const T& defaultValue)
+{
     if (!parent[key] || !parent[key].IsScalar()) {
         return defaultValue;
     }
@@ -35,11 +36,13 @@ T SafeGet(const YAML::Node& parent, const char* key, const T& defaultValue) {
 
 }  // namespace
 
-bool AppConfig::LoadFromFile(const std::string& path) {
+bool AppConfig::LoadFromFile(const std::string& path)
+{
     return LoadAppConfig(path, this);
 }
 
-bool LoadAppConfig(const std::string& path, AppConfig* config) {
+bool LoadAppConfig(const std::string& path, AppConfig* config)
+{
     if (!config) {
         ERRLOG("config pointer is null");
         return false;
@@ -67,22 +70,18 @@ bool LoadAppConfig(const std::string& path, AppConfig* config) {
     if (root["master"]) {
         auto master = root["master"];
         config->master.port = SafeGet<int>(master, "port", config->master.port);
-        config->master.calculateTimeoutMs = SafeGet<int>(
-            master, "calculate_timeout_ms", config->master.calculateTimeoutMs);
-        config->master.maxCompletedJobs = SafeGet<int>(
-            master, "max_completed_jobs", config->master.maxCompletedJobs);
+        config->master.calculateTimeoutMs =
+            SafeGet<int>(master, "calculate_timeout_ms", config->master.calculateTimeoutMs);
+        config->master.maxCompletedJobs = SafeGet<int>(master, "max_completed_jobs", config->master.maxCompletedJobs);
         // job_ttl_ms 使用 int64_t，SafeGet<int> 返回 int 但值域足够（~24 天）
-        config->master.jobTtlMs = SafeGet<int>(
-            master, "job_ttl_ms", static_cast<int>(config->master.jobTtlMs));
+        config->master.jobTtlMs = SafeGet<int>(master, "job_ttl_ms", static_cast<int>(config->master.jobTtlMs));
 
         if (master["channel"]) {
             auto channel = master["channel"];
-            config->master.channel.connectTimeoutMs = SafeGet<int>(
-                channel, "connect_timeout_ms", config->master.channel.connectTimeoutMs);
-            config->master.channel.timeoutMs = SafeGet<int>(
-                channel, "timeout_ms", config->master.channel.timeoutMs);
-            config->master.channel.maxRetry = SafeGet<int>(
-                channel, "max_retry", config->master.channel.maxRetry);
+            config->master.channel.connectTimeoutMs =
+                SafeGet<int>(channel, "connect_timeout_ms", config->master.channel.connectTimeoutMs);
+            config->master.channel.timeoutMs = SafeGet<int>(channel, "timeout_ms", config->master.channel.timeoutMs);
+            config->master.channel.maxRetry = SafeGet<int>(channel, "max_retry", config->master.channel.maxRetry);
         }
     }
 
@@ -92,14 +91,18 @@ bool LoadAppConfig(const std::string& path, AppConfig* config) {
         config->worker.masterAddress = SafeGet<std::string>(worker, "master_address", config->worker.masterAddress);
         config->worker.endpoint = SafeGet<std::string>(worker, "endpoint", config->worker.endpoint);
         config->worker.maxConcurrency = SafeGet<int>(worker, "max_concurrency", config->worker.maxConcurrency);
+        config->worker.pluginDatabasePath =
+            SafeGet<std::string>(worker, "plugin_database_path", config->worker.pluginDatabasePath);
     }
 
     // ========== Standalone 配置 ==========
     if (root["standalone"]) {
         auto standalone = root["standalone"];
         config->standalone.port = SafeGet<int>(standalone, "port", config->standalone.port);
-        config->standalone.maxCompletedJobs = SafeGet<int>(
-            standalone, "max_completed_jobs", config->standalone.maxCompletedJobs);
+        config->standalone.maxCompletedJobs =
+            SafeGet<int>(standalone, "max_completed_jobs", config->standalone.maxCompletedJobs);
+        config->standalone.pluginDatabasePath =
+            SafeGet<std::string>(standalone, "plugin_database_path", config->standalone.pluginDatabasePath);
     }
 
     // ========== 日志配置 ==========

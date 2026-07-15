@@ -23,10 +23,10 @@
 #include <vector>
 
 #include <brpc/channel.h>
-#include <sqlite3.h>
 
-#include "PluginManager/PluginRegistry.h"
 #include "Executor/JobExecutor.h"
+#include "PluginManager/PluginMetadataStore.h"
+#include "PluginManager/PluginRegistry.h"
 #include "PluginManager/PluginRuntime.h"
 #include "plugin_runtime.pb.h"
 #include "scheduler.pb.h"
@@ -105,7 +105,7 @@ public:
     PluginRegService* GetRegService();
 
     /** @brief 初始化 SQLite 插件元数据存储 */
-    bool InitDatabase();
+    bool InitDatabase(const std::string& databasePath = "data/plugins.db");
 
     /** @brief 持久化插件信息到 SQLite（RegisterModel 成功后调用） */
     void SavePlugin(const std::string& pluginId, int port, const std::string& version, int catalogId,
@@ -164,8 +164,7 @@ private:
     mutable bthread::Mutex m_channelMutex;
     std::unordered_map<std::string, std::shared_ptr<ChannelEntry>> m_channels;
 
-    // SQLite 插件元数据
-    sqlite3* m_db = nullptr;
+    std::unique_ptr<PluginMetadataStore> m_metadataStore;
 
     // 健康探测（层 3）
     std::atomic<bool> m_healthProbeRunning{false};

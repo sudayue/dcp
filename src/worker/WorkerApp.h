@@ -69,9 +69,10 @@ public:
      */
     struct Options
     {
-        std::string masterAddress;   ///\< Master 南向地址，格式 "ip:port"，默认 "127.0.0.1:8710"
-        std::string workerEndpoint;  ///\< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
-        int maxConcurrency = 4;      ///\< 最大并发作业数，默认 4
+        std::string masterAddress;       ///\< Master 南向地址，格式 "ip:port"，默认 "127.0.0.1:8710"
+        std::string workerEndpoint;      ///\< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
+        int maxConcurrency = 4;          ///\< 最大并发作业数，默认 4
+        std::string pluginDatabasePath;  ///< 插件描述数据库路径
 
         /**
          * @brief 默认构造函数
@@ -84,7 +85,8 @@ public:
         Options()
             : masterAddress(kDefaultMasterAddress),
               workerEndpoint(kDefaultWorkerEndpoint),
-              maxConcurrency(kDefaultMaxConcurrency)
+              maxConcurrency(kDefaultMaxConcurrency),
+              pluginDatabasePath(kDefaultPluginDatabasePath)
         {
         }
     };
@@ -165,6 +167,7 @@ private:
     std::string m_workerInstanceId;      ///< Worker 进程实例标识
     std::string m_masterEpoch;           ///< 最近确认的 Master 进程标识
     int m_maxConcurrency = 4;            ///< 最大并发作业数
+    std::string m_pluginDatabasePath;    ///< 插件描述数据库路径
 
     WorkerComponent m_workerComponent;                   ///< 插件自注册与执行内核
     WorkerSchedulerClient m_schedulerClient;             ///< 调度客户端（内联创建）

@@ -36,6 +36,7 @@ worker:
   master_address: "127.0.0.1:8710"
   endpoint: "127.0.0.1:8720"
   max_concurrency: 4
+  plugin_database_path: "data/plugins.db"
 
 # ---------------------------------------------------------------------------
 # Standalone 进程配置
@@ -43,6 +44,7 @@ worker:
 standalone:
   port: 8710
   max_completed_jobs: 100
+  plugin_database_path: "data/plugins.db"
 
 # ---------------------------------------------------------------------------
 # 插件配置（由插件启动脚本读取，不进 C++ AppConfig）

@@ -23,7 +23,8 @@
 
 namespace fs = std::filesystem;
 
-int main(int argc, char* argv[]) {
+int main(int argc, char* argv[])
+{
     // 步骤 1：解析 --config 路径
     std::string configPath = dcp::ParseConfigPath(argc, argv, "config/dcp.yaml");
 
@@ -40,6 +41,7 @@ int main(int argc, char* argv[]) {
     dcp::StandaloneApp::Options options;
     options.port = appConfig.standalone.port;
     options.maxCompletedJobs = appConfig.standalone.maxCompletedJobs;
+    options.pluginDatabasePath = appConfig.standalone.pluginDatabasePath;
 
     // 步骤 4：启动应用
     dcp::StandaloneApp app(options);

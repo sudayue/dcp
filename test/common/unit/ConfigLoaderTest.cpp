@@ -14,18 +14,19 @@ namespace fs = std::filesystem;
 namespace dcp {
 namespace {
 
-class ConfigLoaderTest : public ::testing::Test {
+class ConfigLoaderTest : public ::testing::Test
+{
 protected:
-    void SetUp() override {
+    void SetUp() override
+    {
         m_tempDir = fs::temp_directory_path() / "dcp_config_test";
         fs::create_directories(m_tempDir);
     }
 
-    void TearDown() override {
-        fs::remove_all(m_tempDir);
-    }
+    void TearDown() override { fs::remove_all(m_tempDir); }
 
-    std::string WriteYaml(const std::string& filename, const std::string& content) {
+    std::string WriteYaml(const std::string& filename, const std::string& content)
+    {
         std::string path = (m_tempDir / filename).string();
         std::ofstream ofs(path);
         ofs << content;
@@ -35,7 +36,8 @@ protected:
     fs::path m_tempDir;
 };
 
-TEST_F(ConfigLoaderTest, LoadFullConfig) {
+TEST_F(ConfigLoaderTest, LoadFullConfig)
+{
     std::string yaml = R"(
 master:
   port: 9000
@@ -49,8 +51,10 @@ worker:
   master_address: "10.0.0.1:8710"
   endpoint: "10.0.0.2:8720"
   max_concurrency: 8
+  plugin_database_path: "/var/lib/dcp/worker-plugins.db"
 standalone:
   port: 8080
+  plugin_database_path: "/var/lib/dcp/standalone-plugins.db"
 logging:
   level: "WARNING"
   max_size: 1048576
@@ -74,9 +78,11 @@ logging:
     EXPECT_EQ(config.worker.masterAddress, "10.0.0.1:8710");
     EXPECT_EQ(config.worker.endpoint, "10.0.0.2:8720");
     EXPECT_EQ(config.worker.maxConcurrency, 8);
+    EXPECT_EQ(config.worker.pluginDatabasePath, "/var/lib/dcp/worker-plugins.db");
 
     // Standalone
     EXPECT_EQ(config.standalone.port, 8080);
+    EXPECT_EQ(config.standalone.pluginDatabasePath, "/var/lib/dcp/standalone-plugins.db");
 
     // Logging
     EXPECT_EQ(config.logging.level, "WARNING");
@@ -85,7 +91,8 @@ logging:
     EXPECT_EQ(config.logging.console, true);
 }
 
-TEST_F(ConfigLoaderTest, LoadPartialConfigUsesDefaults) {
+TEST_F(ConfigLoaderTest, LoadPartialConfigUsesDefaults)
+{
     std::string yaml = R"(
 master:
   port: 9999
@@ -106,7 +113,8 @@ master:
     EXPECT_EQ(config.logging.console, false);
 }
 
-TEST_F(ConfigLoaderTest, EmptyFileIsValid) {
+TEST_F(ConfigLoaderTest, EmptyFileIsValid)
+{
     std::string path = WriteYaml("empty.yaml", "# just a comment\n");
 
     AppConfig config;
@@ -115,18 +123,22 @@ TEST_F(ConfigLoaderTest, EmptyFileIsValid) {
     // 所有字段应为默认值
     EXPECT_EQ(config.master.port, 8710);
     EXPECT_EQ(config.worker.maxConcurrency, 4);
+    EXPECT_EQ(config.worker.pluginDatabasePath, "data/plugins.db");
 }
 
-TEST_F(ConfigLoaderTest, MissingFileReturnsFalse) {
+TEST_F(ConfigLoaderTest, MissingFileReturnsFalse)
+{
     AppConfig config;
     EXPECT_FALSE(LoadAppConfig("/nonexistent/path/dcp.yaml", &config));
 }
 
-TEST_F(ConfigLoaderTest, NullConfigReturnsFalse) {
+TEST_F(ConfigLoaderTest, NullConfigReturnsFalse)
+{
     EXPECT_FALSE(LoadAppConfig("any.yaml", nullptr));
 }
 
-TEST_F(ConfigLoaderTest, AppConfigLoadFromFileMethod) {
+TEST_F(ConfigLoaderTest, AppConfigLoadFromFileMethod)
+{
     std::string yaml = R"(
 worker:
   max_concurrency: 16

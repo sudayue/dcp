@@ -37,6 +37,7 @@ constexpr int64_t kDefaultJobTtlMs = 10 * 60 * 1000;  ///< 10 分钟
 constexpr int kDefaultMaxConcurrency = 4;
 constexpr const char* kDefaultMasterAddress = "127.0.0.1:8710";
 constexpr const char* kDefaultWorkerEndpoint = "127.0.0.1:8720";
+constexpr const char* kDefaultPluginDatabasePath = "data/plugins.db";
 
 /**
  * @brief brpc RESTful 路由映射（Master/Standalone 共用）
@@ -54,7 +55,8 @@ constexpr const char* kRestfulMapping =
 /**
  * @brief Channel（RPC 连接池）相关配置
  */
-struct ChannelConfig {
+struct ChannelConfig
+{
     int connectTimeoutMs = kDefaultConnectTimeoutMs;
     int timeoutMs = kDefaultChannelTimeoutMs;
     int maxRetry = kDefaultChannelMaxRetry;
@@ -63,7 +65,8 @@ struct ChannelConfig {
 /**
  * @brief Master 进程配置
  */
-struct MasterConfig {
+struct MasterConfig
+{
     int port = kDefaultMasterPort;
     ChannelConfig channel;
     int calculateTimeoutMs = kDefaultCalculateTimeoutMs;
@@ -74,18 +77,22 @@ struct MasterConfig {
 /**
  * @brief Worker 进程配置
  */
-struct WorkerConfig {
+struct WorkerConfig
+{
     std::string masterAddress = kDefaultMasterAddress;
     std::string endpoint = kDefaultWorkerEndpoint;
     int maxConcurrency = kDefaultMaxConcurrency;
+    std::string pluginDatabasePath = kDefaultPluginDatabasePath;
 };
 
 /**
  * @brief Standalone 进程配置
  */
-struct StandaloneConfig {
+struct StandaloneConfig
+{
     int port = kDefaultMasterPort;
     int maxCompletedJobs = kDefaultMaxCompletedJobs;
+    std::string pluginDatabasePath = kDefaultPluginDatabasePath;
 };
 
 /**
@@ -93,7 +100,8 @@ struct StandaloneConfig {
  *
  * 包含所有进程模式的配置段，加载时按需取用对应字段。
  */
-struct AppConfig {
+struct AppConfig
+{
     MasterConfig master;
     WorkerConfig worker;
     StandaloneConfig standalone;
@@ -117,16 +125,15 @@ struct AppConfig {
  * @param defaultPath 未指定时的默认路径
  * @return YAML 配置文件路径
  */
-inline std::string ParseConfigPath(int argc, char* argv[],
-                                   const std::string& defaultPath = "config/dcp.yaml") {
+inline std::string ParseConfigPath(int argc, char* argv[], const std::string& defaultPath = "config/dcp.yaml")
+{
     // C++11: 使用 const char* + sizeof 替代 std::string_view
     static const char kConfigPrefix[] = "--config=";
     static const size_t kPrefixLen = sizeof(kConfigPrefix) - 1;  // 编译期常量，-1 去掉 '\0'
     for (int i = 1; i < argc; ++i) {
         const char* arg = argv[i];
         size_t argLen = strlen(arg);
-        if (argLen >= kPrefixLen &&
-            strncmp(arg, kConfigPrefix, kPrefixLen) == 0)
+        if (argLen >= kPrefixLen && strncmp(arg, kConfigPrefix, kPrefixLen) == 0)
             return std::string(arg + kPrefixLen);
     }
     return defaultPath;

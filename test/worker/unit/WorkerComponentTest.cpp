@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <functional>
 #include <thread>
 
@@ -419,7 +420,7 @@ TEST_F(WorkerComponentTest, PluginsInfoFromSqlite)
     std::remove("data/plugins.db");
 }
 
-TEST_F(WorkerComponentTest, DeletePluginRemovesFromSqlite)
+TEST_F(WorkerComponentTest, MetadataDeleteDoesNotRemoveLiveRoute)
 {
     ASSERT_TRUE(m_workerComponent->InitDatabase());
     m_workerComponent->GetRegService()->SetPersistCallback(
@@ -433,10 +434,24 @@ TEST_F(WorkerComponentTest, DeletePluginRemovesFromSqlite)
 
     // 直接从 SQLite 删除（UnregisterModel / EvictPlugin 路径）
     m_workerComponent->DeletePlugin("abc123def456");
-    EXPECT_EQ(0u, m_workerComponent->GetPluginsInfo().size());
+    EXPECT_EQ(1u, m_workerComponent->GetPluginsInfo().size());
+    EXPECT_TRUE(m_workerComponent->HasPlugin("abc123def456"));
 
     m_workerComponent.reset();
     std::remove("data/plugins.db");
+}
+
+TEST_F(WorkerComponentTest, StaleDatabaseRowIsNotReportedAsLivePlugin)
+{
+    const auto databasePath = (std::filesystem::temp_directory_path() / "dcp_stale_plugin_metadata.db").string();
+    std::filesystem::remove(databasePath);
+    ASSERT_TRUE(m_workerComponent->InitDatabase(databasePath));
+    m_workerComponent->SavePlugin("stale-plugin", 9001, "1.0", 77, "{}", {"calculate"}, "model");
+
+    EXPECT_TRUE(m_workerComponent->GetPluginsInfo().empty());
+    EXPECT_FALSE(m_workerComponent->HasPlugin("stale-plugin"));
+    m_workerComponent.reset();
+    std::filesystem::remove(databasePath);
 }
 
 }  // namespace

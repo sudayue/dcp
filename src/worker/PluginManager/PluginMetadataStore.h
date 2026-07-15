@@ -1,0 +1,82 @@
+/*
+DCP 分布式计算平台
+基于 brpc 和 protobuf 构建
+
+本程序为自由软件，遵循 GPL-3.0 许可证
+*/
+
+/**
+ * @file PluginMetadataStore.h
+ * @brief SQLite 插件描述元数据存储
+ */
+
+#ifndef DCP_WORKER_PLUGIN_MANAGER_PLUGIN_METADATA_STORE_H
+#define DCP_WORKER_PLUGIN_MANAGER_PLUGIN_METADATA_STORE_H
+
+#include <mutex>
+#include <string>
+#include <vector>
+
+struct sqlite3;
+
+namespace dcp {
+
+/** @brief 可持久化的稳定插件描述 */
+struct PluginMetadata
+{
+    std::string pluginId;
+    int port = 0;
+    std::string pluginVersion;
+    int catalogId = -1;
+    std::string modelInfoJson;
+    std::vector<std::string> algorithms;
+    std::string pluginType;
+};
+
+/**
+ * @brief 线程安全的 SQLite 元数据 Adapter
+ *
+ * 数据库行只表示历史/展示描述，不表示插件当前在线。实时可用性由 PluginRegistry
+ * 租约和 Master 快照目录决定。
+ */
+class PluginMetadataStore
+{
+public:
+    PluginMetadataStore() = default;
+    ~PluginMetadataStore();
+
+    PluginMetadataStore(const PluginMetadataStore&) = delete;
+    PluginMetadataStore& operator=(const PluginMetadataStore&) = delete;
+
+    /** @brief 打开数据库并执行幂等 schema 迁移 */
+    bool Open(const std::string& databasePath);
+
+    /** @brief 写入或替换插件描述 */
+    bool Upsert(const PluginMetadata& metadata);
+
+    /** @brief 删除插件描述 */
+    bool Remove(const std::string& pluginId);
+
+    /** @brief 列出全部历史描述；损坏 JSON 会降级为空算法列表 */
+    std::vector<PluginMetadata> List() const;
+
+    /** @brief 当前 schema 版本，未打开时返回 0 */
+    int SchemaVersion() const;
+
+    /** @brief 最近一次错误信息 */
+    std::string LastError() const;
+
+private:
+    bool ExecuteNoLock(const char* sql);
+    int SchemaVersionNoLock() const;
+    void SetErrorNoLock(const std::string& error) const;
+    void CloseNoLock();
+
+    mutable std::mutex m_mutex;
+    sqlite3* m_database = nullptr;
+    mutable std::string m_lastError;
+};
+
+}  // namespace dcp
+
+#endif  // DCP_WORKER_PLUGIN_MANAGER_PLUGIN_METADATA_STORE_H

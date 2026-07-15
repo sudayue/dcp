@@ -32,6 +32,7 @@ WorkerApp::WorkerApp(const Options& options)
       m_workerEndpoint(options.workerEndpoint),
       m_workerInstanceId(GenerateUuidV4()),
       m_maxConcurrency(options.maxConcurrency),
+      m_pluginDatabasePath(options.pluginDatabasePath),
       m_schedulerClient(),
       m_rpcServer(),
       m_workerService()
@@ -56,6 +57,19 @@ bool WorkerApp::Start()
         ERRLOG("Failed to init scheduler client: master=%s", m_masterAddress.c_str());
         return false;
     }
+
+    // 在 Server 监听前完成元数据 Adapter 和回调装配，关闭注册成功但未持久化的竞态窗口。
+    if (!m_workerComponent.InitDatabase(m_pluginDatabasePath)) {
+        ERRLOG("插件元数据数据库初始化失败，执行面将以降级模式继续");
+    }
+    m_workerComponent.GetRegService()->SetPersistCallback(
+        [this](const std::string& pluginId, int port, const std::string& version, int catalogId,
+               const std::string& modelInfo, const std::vector<std::string>& algorithms, const std::string& type) {
+            m_workerComponent.SavePlugin(pluginId, port, version, catalogId, modelInfo, algorithms, type);
+        });
+    m_workerComponent.GetRegService()->SetRemoveCallback(
+        [this](const std::string& pluginId) { m_workerComponent.DeletePlugin(pluginId); });
+    m_workerComponent.GetRegService()->SetAlgorithmsChangedCallback([this]() { this->NotifyAlgorithmsChanged(); });
 
     // 模型 B 下插件在 Worker 启动后通过 RegisterModel 自注册，因此启动时
     // 尚无算法列表。分布式多 Worker 的 plugin_id -> Worker 路由
@@ -105,25 +119,6 @@ bool WorkerApp::Start()
         return false;
     }
     m_masterEpoch = regResp.master_epoch();
-
-    // 初始化 SQLite 插件元数据存储
-    if (!m_workerComponent.InitDatabase()) {
-        ERRLOG("Failed to initialize plugin database");
-    }
-
-    // 装配持久化回调：RegisterModel/UnregisterModel 成功后写入/删除 SQLite
-    m_workerComponent.GetRegService()->SetPersistCallback(
-        [this](const std::string& pluginId, int port, const std::string& version, int catalogId,
-               const std::string& modelInfo, const std::vector<std::string>& algorithms, const std::string& type) {
-            m_workerComponent.SavePlugin(pluginId, port, version, catalogId, modelInfo, algorithms, type);
-        });
-    m_workerComponent.GetRegService()->SetRemoveCallback(
-        [this](const std::string& pluginId) { m_workerComponent.DeletePlugin(pluginId); });
-
-    // 装配算法变更回调：插件 RegisterModel/UnregisterModel 成功、执行期驱逐、
-    // 健康探测驱逐均经此回调触发。回调仅置标志 + notify（极轻，不阻塞 RPC handler），
-    // 实际上报由常驻 bthread 异步完成。
-    m_workerComponent.GetRegService()->SetAlgorithmsChangedCallback([this]() { this->NotifyAlgorithmsChanged(); });
 
     // 启动常驻上报 bthread（事件驱动 + 去抖 + 指数退避，生命周期受控）
     StartReportBthread();

@@ -64,8 +64,7 @@ bool StandaloneApp::InitServer()
         return false;
     }
 
-    if (m_server->AddService(m_workerComponent->GetRegService(),
-                             brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    if (m_server->AddService(m_workerComponent->GetRegService(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("failed to add plugin registration service");
         return false;
     }
@@ -110,23 +109,20 @@ bool StandaloneApp::Start()
     // 初始化 SQLite 插件元数据存储（GetPluginsInfo 的数据源）。
     // 放在 InitServer 之前确保插件注册时即可持久化到 SQLite。
     // 失败不阻止启动：插件注册与执行仍可用，仅 ListModels/GetPluginsInfo 返回空。
-    if (!m_workerComponent->InitDatabase()) {
+    if (!m_workerComponent->InitDatabase(m_options.pluginDatabasePath)) {
         ERRLOG("failed to initialize SQLite plugin metadata store");
     }
 
     // 装配持久化回调：RegisterModel 成功后写入 SQLite（与分布式 WorkerApp::Start() 一致）
     m_workerComponent->GetRegService()->SetPersistCallback(
-        [this](const std::string& pluginId, int port, const std::string& version,
-               int catalogId, const std::string& modelInfo,
-               const std::vector<std::string>& algorithms,
-               const std::string& type) {
+        [this](const std::string& pluginId, int port, const std::string& version, int catalogId,
+               const std::string& modelInfo, const std::vector<std::string>& algorithms, const std::string& type) {
             m_workerComponent->SavePlugin(pluginId, port, version, catalogId, modelInfo, algorithms, type);
         });
 
     // 装配移除回调：UnregisterModel / 驱逐时删除 SQLite 记录
-    m_workerComponent->GetRegService()->SetRemoveCallback([this](const std::string& pluginId) {
-        m_workerComponent->DeletePlugin(pluginId);
-    });
+    m_workerComponent->GetRegService()->SetRemoveCallback(
+        [this](const std::string& pluginId) { m_workerComponent->DeletePlugin(pluginId); });
 
     // 启动健康探测：清理崩溃且永不重注册的插件残留路由（层 3）
     m_workerComponent->StartHealthProbe();

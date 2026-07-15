@@ -23,7 +23,8 @@
 
 namespace fs = std::filesystem;
 
-int main(int argc, char* argv[]) {
+int main(int argc, char* argv[])
+{
     // 步骤 1：解析 --config 路径
     std::string configPath = dcp::ParseConfigPath(argc, argv, "config/dcp.yaml");
 
@@ -41,6 +42,7 @@ int main(int argc, char* argv[]) {
     options.masterAddress = appConfig.worker.masterAddress;
     options.workerEndpoint = appConfig.worker.endpoint;
     options.maxConcurrency = appConfig.worker.maxConcurrency;
+    options.pluginDatabasePath = appConfig.worker.pluginDatabasePath;
 
     // 步骤 4：创建并启动 WorkerApp
     dcp::WorkerApp app(options);

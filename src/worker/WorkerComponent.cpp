@@ -4,9 +4,11 @@
  */
 
 #include "WorkerComponent.h"
-#include <optional>
 
 #include <memory>
+#include <optional>
+#include <unordered_map>
+
 #include <brpc/controller.h>
 #include <bthread/bthread.h>
 
@@ -14,8 +16,6 @@
 #include "Config/AppConfig.h"
 #include "plugins/PluginConstants.h"
 #include "Log/Log.h"
-
-#include <nlohmann/json.hpp>
 
 namespace dcp {
 
@@ -36,10 +36,6 @@ WorkerComponent::~WorkerComponent()
 {
     // 兜底：确保健康探测 bthread 在成员析构前退出，避免 UAF
     StopHealthProbe();
-    if (m_db) {
-        sqlite3_close(m_db);
-        m_db = nullptr;
-    }
 }
 
 // ========== 查询 ==========
@@ -298,37 +294,15 @@ PluginRegService* WorkerComponent::GetRegService()
 
 // ========== SQLite 插件元数据 ==========
 
-bool WorkerComponent::InitDatabase()
+bool WorkerComponent::InitDatabase(const std::string& databasePath)
 {
-    std::filesystem::create_directories("data");
-    int rc = sqlite3_open("data/plugins.db", &m_db);
-    if (rc != SQLITE_OK) {
-        ERRLOG("failed to open data/plugins.db: %s", sqlite3_errmsg(m_db));
-        sqlite3_close(m_db);
-        m_db = nullptr;
+    auto metadataStore = std::make_unique<PluginMetadataStore>();
+    if (!metadataStore->Open(databasePath)) {
+        ERRLOG("插件元数据数据库初始化失败: path=%s error=%s", databasePath.c_str(),
+               metadataStore->LastError().c_str());
         return false;
     }
-
-    const char* sql =
-        "CREATE TABLE IF NOT EXISTS plugins ("
-        "plugin_id TEXT PRIMARY KEY,"
-        "port INTEGER NOT NULL,"
-        "plugin_version TEXT NOT NULL DEFAULT '1.0',"
-        "catalog_id INTEGER NOT NULL DEFAULT -1,"
-        "model_info_json TEXT NOT NULL DEFAULT '',"
-        "algorithms TEXT NOT NULL DEFAULT '[]',"
-        "type TEXT NOT NULL DEFAULT '',"
-        "updated_at TEXT NOT NULL DEFAULT (datetime('now')))";
-
-    char* errMsg = nullptr;
-    rc = sqlite3_exec(m_db, sql, nullptr, nullptr, &errMsg);
-    if (rc != SQLITE_OK) {
-        ERRLOG("failed to create plugins table: %s", errMsg);
-        sqlite3_free(errMsg);
-        return false;
-    }
-
-    INFOLOG("SQLite plugins.db initialized");
+    m_metadataStore = std::move(metadataStore);
     return true;
 }
 
@@ -336,97 +310,57 @@ void WorkerComponent::SavePlugin(const std::string& pluginId, int port, const st
                                  const std::string& modelInfoJson, const std::vector<std::string>& algorithms,
                                  const std::string& type)
 {
-    if (!m_db)
+    if (!m_metadataStore)
         return;
-
-    // algorithms → JSON array string
-    std::string algoJson = "[";
-    for (size_t i = 0; i < algorithms.size(); ++i) {
-        if (i > 0)
-            algoJson += ",";
-        algoJson += "\"" + algorithms[i] + "\"";
+    PluginMetadata metadata;
+    metadata.pluginId = pluginId;
+    metadata.port = port;
+    metadata.pluginVersion = version;
+    metadata.catalogId = catalogId;
+    metadata.modelInfoJson = modelInfoJson;
+    metadata.algorithms = algorithms;
+    metadata.pluginType = type;
+    if (!m_metadataStore->Upsert(metadata)) {
+        WARNLOG("插件元数据持久化降级，实时路由保持可用: plugin_id=%s error=%s", pluginId.c_str(),
+                m_metadataStore->LastError().c_str());
     }
-    algoJson += "]";
-
-    const char* sql =
-        "INSERT OR REPLACE INTO plugins "
-        "(plugin_id, port, plugin_version, catalog_id, model_info_json, algorithms, type, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))";
-
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
-        ERRLOG("prepare failed: %s", sqlite3_errmsg(m_db));
-        return;
-    }
-    sqlite3_bind_text(stmt, 1, pluginId.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(stmt, 2, port);
-    sqlite3_bind_text(stmt, 3, version.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(stmt, 4, catalogId);
-    sqlite3_bind_text(stmt, 5, modelInfoJson.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 6, algoJson.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 7, type.c_str(), -1, SQLITE_TRANSIENT);
-
-    if (sqlite3_step(stmt) != SQLITE_DONE) {
-        ERRLOG("failed: %s", sqlite3_errmsg(m_db));
-    } else {
-        INFOLOG("plugin saved to SQLite: plugin_id=%s type=%s", pluginId.c_str(), type.c_str());
-    }
-    sqlite3_finalize(stmt);
 }
 
 void WorkerComponent::DeletePlugin(const std::string& pluginId)
 {
-    if (!m_db)
-        return;
-
-    const char* sql = "DELETE FROM plugins WHERE plugin_id = ?";
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
-        ERRLOG("prepare failed: %s", sqlite3_errmsg(m_db));
-        return;
+    if (m_metadataStore && !m_metadataStore->Remove(pluginId)) {
+        WARNLOG("删除插件元数据失败: plugin_id=%s error=%s", pluginId.c_str(), m_metadataStore->LastError().c_str());
     }
-    sqlite3_bind_text(stmt, 1, pluginId.c_str(), -1, SQLITE_TRANSIENT);
-
-    if (sqlite3_step(stmt) != SQLITE_DONE) {
-        ERRLOG("failed: %s", sqlite3_errmsg(m_db));
-    }
-    sqlite3_finalize(stmt);
 }
 
 std::vector<dcp::v1::PluginInfo> WorkerComponent::GetPluginsInfo() const
 {
-    std::vector<dcp::v1::PluginInfo> result;
-    if (!m_db)
-        return result;
-
-    const char* sql = "SELECT plugin_id, port, plugin_version, catalog_id, model_info_json, algorithms FROM plugins";
-
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
-        ERRLOG("prepare failed: %s", sqlite3_errmsg(m_db));
-        return result;
+    auto livePlugins = ListLivePluginInfos();
+    if (!m_metadataStore) {
+        return livePlugins;
     }
 
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
-        dcp::v1::PluginInfo pluginInfo;
-        pluginInfo.set_plugin_id(reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0)));
-        pluginInfo.set_port(sqlite3_column_int(stmt, 1));
-        pluginInfo.set_plugin_version(reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2)));
-        pluginInfo.set_catalog_id(sqlite3_column_int(stmt, 3));
-        pluginInfo.set_model_info(reinterpret_cast<const char*>(sqlite3_column_text(stmt, 4)));
-
-        std::string algoJson(reinterpret_cast<const char*>(sqlite3_column_text(stmt, 5)));
-        nlohmann::json algoList = nlohmann::json::parse(algoJson);
-        if (algoList.is_array()) {
-            for (const auto& algo : algoList) {
-                pluginInfo.add_algorithms(algo.get<std::string>());
-            }
+    std::unordered_map<std::string, PluginMetadata> metadataByPluginId;
+    for (auto& metadata : m_metadataStore->List()) {
+        metadataByPluginId.emplace(metadata.pluginId, std::move(metadata));
+    }
+    for (auto& plugin : livePlugins) {
+        const auto metadataIterator = metadataByPluginId.find(plugin.plugin_id());
+        if (metadataIterator == metadataByPluginId.end()) {
+            continue;
         }
-
-        result.push_back(std::move(pluginInfo));
+        const PluginMetadata& metadata = metadataIterator->second;
+        plugin.set_port(metadata.port);
+        plugin.set_plugin_version(metadata.pluginVersion);
+        plugin.set_catalog_id(metadata.catalogId);
+        plugin.set_model_info(metadata.modelInfoJson);
+        plugin.set_plugin_type(metadata.pluginType);
+        plugin.clear_algorithms();
+        for (const auto& algorithm : metadata.algorithms) {
+            plugin.add_algorithms(algorithm);
+        }
     }
-    sqlite3_finalize(stmt);
-    return result;
+    return livePlugins;
 }
 
 std::vector<dcp::v1::PluginInfo> WorkerComponent::ListLivePluginInfos() const

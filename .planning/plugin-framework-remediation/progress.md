@@ -58,8 +58,19 @@
 
 ### 阶段 10：R5 元数据持久化与实时状态一致性
 
+- **状态：** complete
+- 新增 `PluginMetadataStore` RAII SQLite Adapter，Connection/Statement 生命周期和并发互斥从 `WorkerComponent` 中收拢。
+- algorithms 改用 nlohmann/json 序列化；损坏 JSON 降级为空列表且不允许异常越过 Adapter 边界。
+- 数据库路径已纳入 Worker/Standalone YAML 配置，数据库及注册回调在 brpc Server 监听前初始化。
+- schema 使用 `PRAGMA user_version=1`，支持旧 schema 迁移并拒绝打开更高版本数据库。
+- 实时模型列表以当前有效内存租约为基准；SQLite 历史行不会恢复可执行路由，元数据缺失也不会破坏执行面。
+- 新增特殊字符 JSON、损坏 JSON、新旧 schema、不可写路径、并发读写和陈旧行隔离测试。
+- Debug 完整构建通过；全量 26/26 测试通过，总耗时 248.67 秒。
+
+### 阶段 11：R6 注册安全、身份验证与网络寻址
+
 - **状态：** in_progress
-- 下一步：先为 SQLite Adapter、schema version、损坏 JSON 和陈旧行不可执行添加失败测试。
+- 下一步：先为严格 Handshake、非法 advertised endpoint、错误鉴权和 nonce 重放添加失败测试。
 
 ### 阶段 1：现状审查
 
@@ -123,6 +134,10 @@
 | R4 异构换节点 | `dcp_worker_distributed_plugin_routing_test` | 路由失配排除旧 Worker 后成功 | 2/2 通过 | 通过 |
 | R4 完整构建 | `./scripts/build.sh debug` | 编译成功、无新增警告 | 成功，61 个增量步骤 | 通过 |
 | R4 全量测试 | `./scripts/run_tests.sh`（沙箱外） | 25/25 目标通过 | 25/25 通过，238.62 秒 | 通过 |
+| R5 SQLite Adapter | `dcp_worker_plugin_metadata_store_test` | schema、JSON、不可写和并发行为正确 | 6/6 通过 | 通过 |
+| R5 实时状态分层 | `dcp_worker_component_test` | 陈旧行不可执行，元数据缺失不移除实时路由 | 15/15 通过 | 通过 |
+| R5 完整构建 | `./scripts/build.sh debug` | 编译成功、无新增警告 | 成功 | 通过 |
+| R5 全量测试 | `./scripts/run_tests.sh`（沙箱外） | 26/26 目标通过 | 26/26 通过，248.67 秒 | 通过 |
 
 ## 错误日志
 
@@ -146,11 +161,11 @@
 
 | 问题 | 答案 |
 |---|---|
-| 我在哪里？ | R0～R4 已完成，R5 元数据一致性实施中 |
-| 我要去哪里？ | 完成 R5 后依次推进 R6～R8 |
+| 我在哪里？ | R0～R5 已完成，R6 注册安全实施中 |
+| 我要去哪里？ | 完成 R6 后依次推进 R7～R8 |
 | 目标是什么？ | 建立路由正确、重启收敛、无 ABA、plugin-aware、安全且 ABI 稳定的插件框架 |
 | 我学到了什么？ | 见 `findings.md` |
-| 我做了什么？ | 完成显式路由、实例租约、快照收敛和插件亲和调度，开始拆分持久化与实时状态 |
+| 我做了什么？ | 完成显式路由、实例租约、快照收敛、插件亲和调度及持久化/实时状态分层 |
 
 ---
 
