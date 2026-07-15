@@ -1,40 +1,106 @@
+/*
+DCP 分布式计算平台
+基于 brpc 和 protobuf 构建
+
+本程序为自由软件，遵循 GPL-3.0 许可证
+*/
+
 /**
  * @file PluginRegistry.h
- * @brief Worker 侧插件路由表 — plugin_id → port 映射
- *
- * 纯数据结构，维护已注册插件的端口映射和 function→plugin_id 索引。
- * 线程安全（bthread::Mutex），无 brpc 依赖。
+ * @brief Worker 侧插件实例路由表
  */
 
 #ifndef DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REGISTRY_H
 #define DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REGISTRY_H
 
-#include <bthread/mutex.h>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include <bthread/mutex.h>
+
 namespace dcp {
 
 /**
- * @brief 已注册插件的路由信息
+ * @brief 插件路由的不可变实例身份
  */
-struct PluginRoute {
+struct PluginRouteIdentity
+{
     std::string pluginId;
+    std::string instanceId;
+    std::string advertisedEndpoint;
+    std::uint64_t generation = 0;
+    std::string leaseToken;
+};
+
+/**
+ * @brief 插件进程提交的注册声明
+ */
+struct PluginRegistrationClaim
+{
+    std::string pluginId;
+    std::string instanceId;
+    std::string advertisedEndpoint;
+    std::string pluginVersion;
+    std::string pluginType;
+    std::string metadataDigest;
     int port = 0;
-    int catalogId = -1;               ///< catalog JSON models[].id（ZIP 插件专属；源码构建插件上报 -1，不建 id 索引）
+    int catalogId = -1;
     std::vector<std::string> functions;
+    bool legacy = false;
+};
+
+/**
+ * @brief 已注册插件实例的完整路由
+ */
+struct PluginRoute
+{
+    std::string pluginId;
+    std::string instanceId;
+    std::string advertisedEndpoint;
+    std::string pluginVersion;
+    std::string pluginType;
+    std::string metadataDigest;
+    std::uint64_t generation = 0;
+    std::string leaseToken;
+    int port = 0;
+    int catalogId = -1;
+    std::vector<std::string> functions;
+    bool legacy = false;
+
+    /** @brief 提取用于条件操作的实例身份 */
+    PluginRouteIdentity Identity() const;
+};
+
+enum class PluginRegistrationStatus
+{
+    kRegistered,
+    kIdempotent,
+    kConflict,
+    kInvalid,
+};
+
+/**
+ * @brief 注册结果
+ */
+struct PluginRegistrationResult
+{
+    PluginRegistrationStatus status = PluginRegistrationStatus::kInvalid;
+    PluginRoute route;
+    std::string message;
+
+    bool IsSuccess() const;
+    bool IsChanged() const;
 };
 
 /**
  * @class PluginRegistry
- * @brief Worker 侧插件注册表
- *
- * 管理所有已注册插件的 plugin_id → port 映射。
- * 插件容器启动后通过 RegisterModel RPC 注册到此表。
+ * @brief 线程安全的插件实例目录
  */
-class PluginRegistry {
+class PluginRegistry
+{
 public:
     PluginRegistry() = default;
     ~PluginRegistry() = default;
@@ -43,65 +109,55 @@ public:
     PluginRegistry& operator=(const PluginRegistry&) = delete;
 
     /**
-     * @brief 注册插件
-     *
-     * 同 pluginId 重复注册时区分语义：
-     * - 同 port：幂等重复注册（插件未崩溃，仅重连），直接返回 true。
-     * - 不同 port：视为插件崩溃后重启换端口，先清旧 function 索引再覆盖 port/functions，
-     *   返回 true（崩溃恢复，避免陈旧路由阻塞重注册）。
-     *
-     * @param pluginId   SHA256(model_info.json) 前 12 位
-     * @param port      插件 brpc 监听端口
-     * @param catalogId catalog JSON models[].id（无 catalog 传 -1，不建 id 索引）
-     * @param functions model_info.json 中的 function 列表
-     * @return true 注册成功（含幂等/崩溃恢复覆盖）
+     * @brief 注册或原子替换插件实例
      */
-    bool Register(const std::string& pluginId, int port, int catalogId,
-                  const std::vector<std::string>& functions);
+    PluginRegistrationResult Register(const PluginRegistrationClaim& claim);
 
     /**
-     * @brief 注销插件
-     * @return true 找到并移除，false 未找到
+     * @brief 旧注册协议兼容入口
+     *
+     * 旧请求被标记为 legacy，实例身份由 pluginId 与端口确定。
      */
-    bool Unregister(const std::string& pluginId);
+    bool Register(const std::string& pluginId, int port, int catalogId, const std::vector<std::string>& functions);
 
     /**
-     * @brief 根据 plugin_id 查找端口
+     * @brief 按完整身份条件注销
+     * @return 仅当前活动路由完全匹配时返回 true
      */
+    bool Unregister(const PluginRouteIdentity& identity);
+
+    /**
+     * @brief 按执行或健康检查快照条件驱逐
+     */
+    bool CompareAndEvict(const PluginRouteIdentity& identity);
+
+    /**
+     * @brief 兼容旧版仅 plugin_id 注销，仅允许删除 legacy 路由
+     */
+    bool UnregisterLegacy(const std::string& pluginId);
+
+    /** @brief 根据 plugin_id 获取完整路由快照 */
+    std::optional<PluginRoute> FindRoute(const std::string& pluginId) const;
+
+    /** @brief 旧查询接口，仅供迁移期调用 */
     std::optional<int> FindPort(const std::string& pluginId) const;
 
-    /**
-     * @brief 根据 function 名查找对应的 plugin_id
-     */
     std::optional<std::string> FindPluginByFunction(const std::string& function) const;
-
-    /**
-     * @brief 根据 catalog id 查找对应的 plugin_id
-     *
-     * 仅 catalogId >= 0 的注册会建立索引；未匹配返回 nullopt。
-     */
     std::optional<std::string> FindPluginById(int id) const;
-
-    /**
-     * @brief 获取所有已注册插件的路由信息
-     */
     std::vector<PluginRoute> ListAll() const;
-
-    /**
-     * @brief 已注册插件数量
-     */
     size_t Count() const;
-
-    /**
-     * @brief 清空所有注册信息
-     */
     void Clear();
 
 private:
+    bool RemoveIfMatches(const PluginRouteIdentity& identity);
+    void RemoveIndexes(const PluginRoute& route);
+    void AddIndexes(const PluginRoute& route);
+
     mutable bthread::Mutex m_mutex;
     std::unordered_map<std::string, PluginRoute> m_routes;
     std::unordered_map<std::string, std::string> m_funcToPlugin;
     std::unordered_map<int, std::string> m_idToPlugin;
+    std::uint64_t m_nextGeneration = 1;
 };
 
 }  // namespace dcp

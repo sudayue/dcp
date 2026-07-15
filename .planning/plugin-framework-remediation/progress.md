@@ -25,8 +25,20 @@
 
 ### 阶段 7：R2 插件实例身份与条件驱逐
 
+- **状态：** complete
+- 注册请求已增加 `instance_id`、`advertised_endpoint`、`metadata_digest`；响应返回 `generation`、`lease_token`、`lease_ttl_ms`。
+- `PluginRegistry` 已升级为完整实例路由，精确幂等注册保留代次，实例或描述变化产生新代次。
+- catalog id 冲突会拒绝且不改变现有索引；function/catalog 索引在替换时原子刷新。
+- 执行失败、健康检查和注销均按 `instance_id + endpoint + generation + lease_token` 条件删除。
+- Channel 缓存键已升级为 `endpoint + instance_id + generation`，不会跨实例复用旧连接。
+- PluginHost、ModelManager 每次启动生成 UUID 实例 ID，并在成功注册后使用返回身份条件注销。
+- 新增旧执行失败、旧健康检查失败、旧注销、同 endpoint 新实例、catalog 冲突和索引一致性测试。
+- Debug 完整构建通过；全量 23/23 测试通过，总耗时 228.21 秒。
+
+### 阶段 8：R3 租约、续租与重启收敛
+
 - **状态：** in_progress
-- 下一步：盘点 `PluginRegistry`、注册协议、Channel 缓存和惰性驱逐的并发身份边界，先添加 ABA 失败测试。
+- 下一步：先添加租约过期和 Worker 重启后自动重注册失败测试，再实现 `RenewModel` 与可 join 注册线程。
 
 ### 阶段 1：现状审查
 
@@ -76,6 +88,10 @@
 | R1 catalog 冲突（red） | `ResolvePluginIdTest.ConflictingCatalogIdIsRejectedSynchronously` | 当前实现错误选择首项 | 返回 RUNNING 并路由到首个插件 | Red 已确认 |
 | R1 完整构建 | `./scripts/build.sh debug` | 编译成功、无新增警告 | 成功 | 通过 |
 | R1 全量测试 | `./scripts/run_tests.sh`（沙箱外） | 23/23 目标通过 | 23/23 通过，217.02 秒 | 通过 |
+| R2 ABA 注册表（red） | `dcp_worker_plugin_registry_test` 编译 | 新身份接口尚不存在 | `PluginRegistrationClaim`、条件驱逐接口缺失 | Red 已确认 |
+| R2 实例竞态 | `dcp_worker_component_test` | 旧执行/健康/注销不能删除新实例 | 12/12 通过 | 通过 |
+| R2 完整构建 | `./scripts/build.sh debug` | 编译成功、无新增警告 | 成功 | 通过 |
+| R2 全量测试 | `./scripts/run_tests.sh`（沙箱外） | 23/23 目标通过 | 23/23 通过，228.21 秒 | 通过 |
 
 ## 错误日志
 
@@ -98,11 +114,11 @@
 
 | 问题 | 答案 |
 |---|---|
-| 我在哪里？ | R0、R1 已完成，R2 插件实例身份与条件驱逐实施中 |
-| 我要去哪里？ | 完成 R2 后依次推进 R3～R8 |
+| 我在哪里？ | R0～R2 已完成，R3 租约与重启收敛实施中 |
+| 我要去哪里？ | 完成 R3 后依次推进 R4～R8 |
 | 目标是什么？ | 建立路由正确、重启收敛、无 ABA、plugin-aware、安全且 ABI 稳定的插件框架 |
 | 我学到了什么？ | 见 `findings.md` |
-| 我做了什么？ | 完成 R0 路由热修复和 R1 全链路显式路由协议，开始 R2 |
+| 我做了什么？ | 完成显式路由和实例代次/条件驱逐，开始插件租约与自动收敛 |
 
 ---
 

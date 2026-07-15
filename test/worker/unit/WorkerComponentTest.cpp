@@ -9,6 +9,12 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <thread>
+
+#include <brpc/controller.h>
 #include <brpc/server.h>
 #include <google/protobuf/stubs/callback.h>
 
@@ -36,18 +42,40 @@ public:
         response->set_protocol_version(request->protocol_version());
     }
 
-    void Execute(google::protobuf::RpcController* /*cntl*/, const dcp::plugin::v1::PluginExecuteRequest* request,
+    void Execute(google::protobuf::RpcController* cntl, const dcp::plugin::v1::PluginExecuteRequest* request,
                  dcp::plugin::v1::PluginExecuteResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard guard(done);
         lastRequest.CopyFrom(*request);
+        if (onExecute) {
+            onExecute();
+        }
+        if (failExecute) {
+            cntl->SetFailed("旧插件实例执行失败");
+            return;
+        }
 
         response->set_code(0);
         response->set_message("executed");
         response->mutable_result()->set_result("fake-result");
     }
 
+    void HealthCheck(google::protobuf::RpcController* /*cntl*/,
+                     const dcp::plugin::v1::PluginHealthCheckRequest* /*request*/,
+                     dcp::plugin::v1::PluginHealthCheckResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard guard(done);
+        if (onHealthCheck) {
+            onHealthCheck();
+        }
+        response->set_code(healthCode);
+    }
+
     dcp::plugin::v1::PluginExecuteRequest lastRequest;
+    std::function<void()> onExecute;
+    std::function<void()> onHealthCheck;
+    bool failExecute = false;
+    int healthCode = 0;
 };
 
 class WorkerComponentTest : public ::testing::Test
@@ -75,11 +103,16 @@ protected:
         m_pluginService.reset();
     }
 
-    bool RegisterPlugin(const std::string& pluginId, int id, const std::vector<std::string>& functions)
+    bool RegisterPluginAt(const std::string& pluginId, const std::string& instanceId, int port, int id,
+                          const std::vector<std::string>& functions,
+                          dcp::worker::v1::RegisterModelResponse* registrationResponse = nullptr)
     {
         dcp::worker::v1::RegisterModelRequest req;
         req.set_plugin_id(pluginId);
-        req.set_port(m_pluginPort);
+        req.set_instance_id(instanceId);
+        req.set_port(port);
+        req.set_advertised_endpoint("127.0.0.1:" + std::to_string(port));
+        req.set_metadata_digest("digest-" + instanceId);
         req.set_id(id);
         req.set_model_info("{}");
         for (const auto& f : functions) {
@@ -89,7 +122,15 @@ protected:
         dcp::worker::v1::RegisterModelResponse resp;
         google::protobuf::Closure* done = google::protobuf::NewCallback([]() {});
         m_workerComponent->GetRegService()->RegisterModel(nullptr, &req, &resp, done);
+        if (registrationResponse != nullptr) {
+            registrationResponse->CopyFrom(resp);
+        }
         return resp.code() == 0;
+    }
+
+    bool RegisterPlugin(const std::string& pluginId, int id, const std::vector<std::string>& functions)
+    {
+        return RegisterPluginAt(pluginId, "test-instance-" + pluginId, m_pluginPort, id, functions);
     }
 
     std::unique_ptr<FakePluginRuntimeService> m_pluginService;
@@ -168,9 +209,13 @@ TEST_F(WorkerComponentTest, ListAlgorithmsAfterRegister)
 // 层 1：同 pluginId 同 port 重复注册应幂等成功，不破坏既有路由
 TEST_F(WorkerComponentTest, ReRegisterSamePortIsIdempotent)
 {
-    ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));
-    EXPECT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));
+    dcp::worker::v1::RegisterModelResponse firstRegistration;
+    dcp::worker::v1::RegisterModelResponse secondRegistration;
+    ASSERT_TRUE(RegisterPluginAt("abc123def456", "same-instance", m_pluginPort, -1, {"my-func"}, &firstRegistration));
+    EXPECT_TRUE(RegisterPluginAt("abc123def456", "same-instance", m_pluginPort, -1, {"my-func"}, &secondRegistration));
     EXPECT_EQ(1u, m_workerComponent->GetPluginCount());
+    EXPECT_EQ(secondRegistration.generation(), firstRegistration.generation());
+    EXPECT_EQ(secondRegistration.lease_token(), firstRegistration.lease_token());
 
     // 幂等重注册后仍可正常执行
     dcp::plugin::v1::PluginExecuteRequest req;
@@ -206,6 +251,106 @@ TEST_F(WorkerComponentTest, ExecuteEvictsDeadPluginRoute)
     dcp::plugin::v1::PluginExecuteResponse resp2;
     EXPECT_FALSE(m_workerComponent->Execute(&req, &resp2));
     EXPECT_EQ(resp2.code(), kPluginErrorUnknownAlgorithm);
+}
+
+TEST_F(WorkerComponentTest, StaleExecuteFailureDoesNotEvictReplacementInstance)
+{
+    constexpr const char* kPluginId = "replaceable-plugin";
+    ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-old", m_pluginPort, -1, {"my-func"}));
+
+    FakePluginRuntimeService replacementService;
+    brpc::Server replacementServer;
+    ASSERT_EQ(replacementServer.AddService(&replacementService, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+    brpc::ServerOptions options;
+    options.idle_timeout_sec = -1;
+    ASSERT_EQ(replacementServer.Start("127.0.0.1:0", &options), 0);
+    const int replacementPort = replacementServer.listen_address().port;
+
+    std::atomic<bool> replacementRegistered{false};
+    m_pluginService->failExecute = true;
+    m_pluginService->onExecute = [&]() {
+        replacementRegistered.store(RegisterPluginAt(kPluginId, "instance-new", replacementPort, -1, {"my-func"}),
+                                    std::memory_order_release);
+    };
+
+    dcp::plugin::v1::PluginExecuteRequest request;
+    request.set_plugin_id(kPluginId);
+    request.set_algorithm("my-func");
+    dcp::plugin::v1::PluginExecuteResponse response;
+    EXPECT_FALSE(m_workerComponent->Execute(&request, &response));
+    ASSERT_TRUE(replacementRegistered.load(std::memory_order_acquire));
+    EXPECT_TRUE(m_workerComponent->HasPlugin(kPluginId));
+
+    dcp::plugin::v1::PluginExecuteResponse replacementResponse;
+    EXPECT_TRUE(m_workerComponent->Execute(&request, &replacementResponse));
+    EXPECT_EQ(replacementResponse.result().result(), "fake-result");
+    EXPECT_EQ(replacementService.lastRequest.plugin_id(), kPluginId);
+
+    replacementServer.Stop(0);
+    replacementServer.Join();
+}
+
+TEST_F(WorkerComponentTest, StaleHealthFailureDoesNotEvictReplacementInstance)
+{
+    constexpr const char* kPluginId = "health-replaceable-plugin";
+    ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-old", m_pluginPort, -1, {"my-func"}));
+
+    FakePluginRuntimeService replacementService;
+    brpc::Server replacementServer;
+    ASSERT_EQ(replacementServer.AddService(&replacementService, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+    brpc::ServerOptions options;
+    options.idle_timeout_sec = -1;
+    ASSERT_EQ(replacementServer.Start("127.0.0.1:0", &options), 0);
+    const int replacementPort = replacementServer.listen_address().port;
+
+    std::atomic<bool> healthCheckEntered{false};
+    m_pluginService->healthCode = 1;
+    m_pluginService->onHealthCheck = [&]() {
+        const bool registered = RegisterPluginAt(kPluginId, "instance-new", replacementPort, -1, {"my-func"});
+        healthCheckEntered.store(registered, std::memory_order_release);
+    };
+
+    m_workerComponent->StartHealthProbe();
+    for (int attempt = 0; attempt < 100 && !healthCheckEntered.load(std::memory_order_acquire); ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    m_workerComponent->StopHealthProbe();
+
+    ASSERT_TRUE(healthCheckEntered.load(std::memory_order_acquire));
+    EXPECT_TRUE(m_workerComponent->HasPlugin(kPluginId));
+
+    replacementServer.Stop(0);
+    replacementServer.Join();
+}
+
+TEST_F(WorkerComponentTest, StaleUnregisterDoesNotRemoveReplacementInstance)
+{
+    constexpr const char* kPluginId = "unregister-replaceable-plugin";
+    dcp::worker::v1::RegisterModelResponse oldRegistration;
+    ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-old", m_pluginPort, -1, {"my-func"}, &oldRegistration));
+
+    FakePluginRuntimeService replacementService;
+    brpc::Server replacementServer;
+    ASSERT_EQ(replacementServer.AddService(&replacementService, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+    brpc::ServerOptions options;
+    options.idle_timeout_sec = -1;
+    ASSERT_EQ(replacementServer.Start("127.0.0.1:0", &options), 0);
+    const int replacementPort = replacementServer.listen_address().port;
+    ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-new", replacementPort, -1, {"my-func"}));
+
+    dcp::worker::v1::UnregisterModelRequest unregisterRequest;
+    unregisterRequest.set_plugin_id(kPluginId);
+    unregisterRequest.set_instance_id("instance-old");
+    unregisterRequest.set_generation(oldRegistration.generation());
+    unregisterRequest.set_lease_token(oldRegistration.lease_token());
+    dcp::worker::v1::UnregisterModelResponse unregisterResponse;
+    m_workerComponent->GetRegService()->UnregisterModel(nullptr, &unregisterRequest, &unregisterResponse, nullptr);
+
+    EXPECT_NE(unregisterResponse.code(), 0);
+    EXPECT_TRUE(m_workerComponent->HasPlugin(kPluginId));
+
+    replacementServer.Stop(0);
+    replacementServer.Join();
 }
 
 // ========== SQLite 持久化测试 ==========

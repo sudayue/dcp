@@ -29,6 +29,7 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <sstream>
@@ -46,6 +47,7 @@
 #include "Config/AppConfig.h"
 #include "Log/Log.h"
 #include "Log/LogConfig.h"
+#include "Uuid/Uuid.h"
 
 namespace fs = std::filesystem;
 
@@ -112,18 +114,22 @@ dcp::IPlugin* LoadAndInitPlugin(
 
 // ===== 自注册数据结构（在 main() 返回前保持有效） =====
 
-struct RegistrationContext {
+struct RegistrationContext
+{
     std::string pluginId;
+    std::string instanceId;
     dcp::worker::v1::RegisterModelRequest regReq;
     std::string workerEndpoint;
+    std::uint64_t generation = 0;
+    std::string leaseToken;
 };
 
 /**
  * @brief 准备自注册上下文：字段全部取自 runtimeManifest
  */
-std::unique_ptr<RegistrationContext> PrepareRegistrationContext(
-    const dcp::PluginManifest& runtimeManifest, int actualPort) {
-
+std::unique_ptr<RegistrationContext> PrepareRegistrationContext(const dcp::PluginManifest& runtimeManifest,
+                                                                int actualPort)
+{
     // 查找 dcp.yaml 取 standalone.port
     static const char* kDcpConfigPaths[] = {"./Config/dcp.yaml", "/opt/dcp/conf/dcp.yaml"};
     std::string configPath;
@@ -152,11 +158,15 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(
 
         auto ctx = std::make_unique<RegistrationContext>();
         ctx->pluginId = runtimeManifest.pluginId;
+        ctx->instanceId = dcp::GenerateUuidV4();
         ctx->workerEndpoint = workerEndpoint;
 
         ctx->regReq.set_plugin_id(runtimeManifest.pluginId);
         ctx->regReq.set_model_version(runtimeManifest.pluginVersion);
         ctx->regReq.set_port(actualPort);
+        ctx->regReq.set_instance_id(ctx->instanceId);
+        ctx->regReq.set_advertised_endpoint("127.0.0.1:" + std::to_string(actualPort));
+        ctx->regReq.set_metadata_digest(runtimeManifest.pluginId);
         ctx->regReq.set_id(-1);
         ctx->regReq.set_type("host");
         for (const auto& algo : runtimeManifest.algorithms) {
@@ -173,7 +183,8 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(
 /**
  * @brief 执行一次 RegisterModel RPC 到 Worker
  */
-bool DoRegisterToWorker(const RegistrationContext& ctx) {
+bool DoRegisterToWorker(RegistrationContext& ctx)
+{
     brpc::Channel regChannel;
     brpc::ChannelOptions regOpts;
     regOpts.protocol = dcp::kBrpcProtocol;
@@ -193,13 +204,19 @@ bool DoRegisterToWorker(const RegistrationContext& ctx) {
     regCntl.set_timeout_ms(dcp::kPluginRegistrationRpcTimeoutMs);
     stub.RegisterModel(&regCntl, &ctx.regReq, &regResp, nullptr);
 
-    return !regCntl.Failed() && regResp.code() == 0;
+    if (regCntl.Failed() || regResp.code() != 0) {
+        return false;
+    }
+    ctx.generation = regResp.generation();
+    ctx.leaseToken = regResp.lease_token();
+    return true;
 }
 
 /**
  * @brief 初始快速重试注册（Worker 可能稍后才就绪）
  */
-bool TryAutoRegisterToWorker(const RegistrationContext& ctx) {
+bool TryAutoRegisterToWorker(RegistrationContext& ctx)
+{
     for (int attempt = 0; attempt < dcp::kPluginRegistrationRetryCount; ++attempt) {
         if (DoRegisterToWorker(ctx)) {
             INFOLOG("Registered with Worker: plugin_id=%s port=%d", ctx.pluginId.c_str(), ctx.regReq.port());
@@ -212,9 +229,42 @@ bool TryAutoRegisterToWorker(const RegistrationContext& ctx) {
 }
 
 /**
+ * @brief 使用当前实例身份执行条件注销
+ */
+bool DoUnregisterFromWorker(const RegistrationContext& ctx)
+{
+    if (ctx.generation == 0 || ctx.leaseToken.empty()) {
+        return false;
+    }
+
+    brpc::Channel channel;
+    brpc::ChannelOptions options;
+    options.protocol = dcp::kBrpcProtocol;
+    options.connect_timeout_ms = dcp::kPluginConnectTimeoutMs;
+    options.timeout_ms = dcp::kPluginConnectTimeoutMs;
+    options.max_retry = 0;
+    if (channel.Init(ctx.workerEndpoint.c_str(), &options) != 0) {
+        return false;
+    }
+
+    dcp::worker::v1::ModelRegistryService_Stub stub(&channel);
+    dcp::worker::v1::UnregisterModelRequest request;
+    request.set_plugin_id(ctx.pluginId);
+    request.set_instance_id(ctx.instanceId);
+    request.set_generation(ctx.generation);
+    request.set_lease_token(ctx.leaseToken);
+    dcp::worker::v1::UnregisterModelResponse response;
+    brpc::Controller controller;
+    controller.set_timeout_ms(dcp::kPluginRegistrationRpcTimeoutMs);
+    stub.UnregisterModel(&controller, &request, &response, nullptr);
+    return !controller.Failed() && response.code() == 0;
+}
+
+/**
  * @brief 后台持续重试注册（指数退避 1s→60s）
  */
-void BackgroundRegisterToWorker(const RegistrationContext& ctx, const std::atomic<bool>& stopFlag) {
+void BackgroundRegisterToWorker(RegistrationContext ctx, const std::atomic<bool>& stopFlag)
+{
     int backoffMs = 1000;
     constexpr int kMaxBackoffMs = 60000;
 
@@ -319,8 +369,8 @@ int main(int argc, char* argv[]) {
     }
 
     int actualPort = server.listen_address().port;
-    INFOLOG("Plugin %s v%s listening on %s",
-        runtimeManifest.pluginId.c_str(), runtimeManifest.pluginVersion.c_str(), actualEndpoint.c_str());
+    INFOLOG("Plugin %s v%s listening on %s", runtimeManifest.pluginId.c_str(), runtimeManifest.pluginVersion.c_str(),
+            actualEndpoint.c_str());
 
     // brpc 的 RunUntilAskedToQuit 默认仅处理 SIGINT；为 SIGTERM 接入同一优雅退出路径
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
@@ -337,6 +387,10 @@ int main(int argc, char* argv[]) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         } else {
             server.RunUntilAskedToQuit();
+            if (!DoUnregisterFromWorker(*regCtx)) {
+                WARNLOG("插件条件注销失败: plugin_id=%s instance_id=%s", regCtx->pluginId.c_str(),
+                        regCtx->instanceId.c_str());
+            }
         }
     } else {
         INFOLOG("No dcp.yaml found or incomplete config, skipping auto-registration");

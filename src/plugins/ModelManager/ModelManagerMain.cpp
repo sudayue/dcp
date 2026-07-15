@@ -121,26 +121,23 @@ int main(int argc, char* argv[])
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
 
     // 4. 自注册到 Worker
-    auto regCtx = dcp::PrepareRegistration(
-        pluginId,
-        pluginVersion,
-        modelInfoJson,
-        catalogId,
-        algorithms,
-        actualPort,
-        FLAGS_register_to);
+    auto regCtx = dcp::PrepareRegistration(pluginId, pluginVersion, modelInfoJson, catalogId, algorithms, actualPort,
+                                           FLAGS_register_to);
 
     if (regCtx) {
         if (!dcp::TryAutoRegister(*regCtx)) {
             std::atomic<bool> stopFlag{false};
-            std::thread bgThread(dcp::BackgroundRegister,
-                                 std::move(*regCtx), std::ref(stopFlag));
+            std::thread bgThread(dcp::BackgroundRegister, std::move(*regCtx), std::ref(stopFlag));
             bgThread.detach();
             server.RunUntilAskedToQuit();
             stopFlag.store(true, std::memory_order_relaxed);
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         } else {
             server.RunUntilAskedToQuit();
+            if (!dcp::DoUnregisterFromWorker(*regCtx)) {
+                WARNLOG("插件条件注销失败: plugin_id=%s instance_id=%s", regCtx->pluginId.c_str(),
+                        regCtx->instanceId.c_str());
+            }
         }
     } else {
         if (!FLAGS_register_to.empty()) {

@@ -26,17 +26,26 @@ message RegisterModelRequest {
     string model_info = 5;         // model_info.json 原文（JSON 字符串）
     int32 id = 6;                 // catalog JSON models[].id（如 5），无 catalog 时 -1
     string type = 7;               // 插件类型："host"（源码构建/plugin.yaml）或 "model"（ZIP 算法包/model_info.json）
+    string instance_id = 8;        // 插件进程本次启动的唯一实例 ID
+    string advertised_endpoint = 9;// Worker 可反连的完整 endpoint
+    string metadata_digest = 10;   // 插件描述摘要，用于幂等注册校验
 }
 
 message RegisterModelResponse {
     int32 code = 1;
     string message = 2;
+    uint64 generation = 3;         // Worker 为当前实例分配的单调代次
+    string lease_token = 4;        // 当前实例的条件操作令牌
+    int64 lease_ttl_ms = 5;        // 预留给续租协议的租约时长
 }
 
 // ==================== 注销 ====================
 
 message UnregisterModelRequest {
     string plugin_id = 1;
+    string instance_id = 2;
+    uint64 generation = 3;
+    string lease_token = 4;
 }
 
 message UnregisterModelResponse {

@@ -39,6 +39,7 @@ constexpr int64_t kDefaultPluginTimeoutMs = 120000;
 constexpr int kPluginConnectTimeoutMs = 3000;
 constexpr int kPluginRegistrationRetryCount = 5;
 constexpr int kPluginRegistrationRpcTimeoutMs = 3000;
+constexpr int64_t kDefaultPluginLeaseTtlMs = 30000;
 
 }  // namespace dcp
 

@@ -54,21 +54,20 @@ PluginRegService::PluginRegService(PluginRegistry* registry) : m_registry(regist
 
 void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
                                      const dcp::worker::v1::RegisterModelRequest* request,
-                                     dcp::worker::v1::RegisterModelResponse* response,
-                                     google::protobuf::Closure* done)
+                                     dcp::worker::v1::RegisterModelResponse* response, google::protobuf::Closure* done)
 {
     brpc::ClosureGuard doneGuard(done);
 
     if (!request) {
         response->set_code(kPluginErrorRegistrationFailure);
-        response->set_message("null request");
+        response->set_message("注册请求为空");
         return;
     }
 
     const std::string& pluginId = request->plugin_id();
     if (pluginId.empty()) {
         response->set_code(kPluginErrorRegistrationFailure);
-        response->set_message("plugin_id is required");
+        response->set_message("缺少 plugin_id");
         return;
     }
 
@@ -76,14 +75,20 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
     if (port <= 0 || port > 65535) {
         WARNLOG("invalid port %d from plugin_id=%s", port, pluginId.c_str());
         response->set_code(kPluginErrorRegistrationFailure);
-        response->set_message("invalid port");
+        response->set_message("插件端口无效");
         return;
     }
 
+    const bool isLegacyRequest = request->instance_id().empty();
+    const std::string advertisedEndpoint =
+        request->advertised_endpoint().empty() ? "127.0.0.1:" + std::to_string(port) : request->advertised_endpoint();
+    const std::string instanceId =
+        isLegacyRequest ? "legacy:" + pluginId + ":" + std::to_string(port) : request->instance_id();
+
     // 反连插件做 Handshake 验证
-    if (!VerifyPlugin(port, *request)) {
+    if (!VerifyPlugin(advertisedEndpoint, *request)) {
         response->set_code(kPluginErrorRegistrationFailure);
-        response->set_message("handshake verification failed");
+        response->set_message("插件 Handshake 验证失败");
         return;
     }
 
@@ -97,22 +102,38 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
     // catalog id 由 PluginHost 侧匹配后通过 request->id() 上报，直接使用
     int catalogId = request->id();
 
-    // 注册到路由表（含 catalog id 索引；同 pluginId 幂等或崩溃恢复覆盖，均返回 true）
-    if (!m_registry->Register(pluginId, port, catalogId, functions)) {
+    PluginRegistrationClaim claim;
+    claim.pluginId = pluginId;
+    claim.instanceId = instanceId;
+    claim.advertisedEndpoint = advertisedEndpoint;
+    claim.pluginVersion = request->model_version();
+    claim.pluginType = request->type();
+    claim.metadataDigest = request->metadata_digest();
+    claim.port = port;
+    claim.catalogId = catalogId;
+    claim.functions = functions;
+    claim.legacy = isLegacyRequest;
+
+    const PluginRegistrationResult registration = m_registry->Register(claim);
+    if (!registration.IsSuccess()) {
         response->set_code(kPluginErrorRegistrationFailure);
-        response->set_message("register model failed");
+        response->set_message(registration.message);
         return;
     }
 
     // 持久化到 SQLite
     if (m_onPersist) {
-        m_onPersist(pluginId, port, request->model_version(), catalogId, request->model_info(), functions, request->type());
+        m_onPersist(pluginId, port, request->model_version(), catalogId, request->model_info(), functions,
+                    request->type());
     }
 
     response->set_code(0);
-    response->set_message("ok");
-    INFOLOG("model registered — plugin_id=%s id=%d port=%d functions=%zu",
-        pluginId.c_str(), catalogId, port, functions.size());
+    response->set_message("注册成功");
+    response->set_generation(registration.route.generation);
+    response->set_lease_token(registration.route.leaseToken);
+    response->set_lease_ttl_ms(kDefaultPluginLeaseTtlMs);
+    INFOLOG("插件已注册: plugin_id=%s instance_id=%s generation=%llu endpoint=%s", pluginId.c_str(), instanceId.c_str(),
+            static_cast<unsigned long long>(registration.route.generation), advertisedEndpoint.c_str());
 
     // 通知 WorkerApp 聚合算法列表上报 Master
     if (m_onAlgorithmsChanged) {
@@ -129,31 +150,45 @@ void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/
 
     if (!request) {
         response->set_code(kPluginErrorRegistrationFailure);
-        response->set_message("null request");
+        response->set_message("注销请求为空");
         return;
     }
 
-    if (m_registry->Unregister(request->plugin_id())) {
+    bool removed = false;
+    if (request->instance_id().empty() && request->generation() == 0 && request->lease_token().empty()) {
+        removed = m_registry->UnregisterLegacy(request->plugin_id());
+    } else {
+        const auto route = m_registry->FindRoute(request->plugin_id());
+        if (route.has_value()) {
+            PluginRouteIdentity identity;
+            identity.pluginId = request->plugin_id();
+            identity.instanceId = request->instance_id();
+            identity.advertisedEndpoint = route->advertisedEndpoint;
+            identity.generation = request->generation();
+            identity.leaseToken = request->lease_token();
+            removed = m_registry->Unregister(identity);
+        }
+    }
+
+    if (removed) {
         if (m_onRemove) {
             m_onRemove(request->plugin_id());
         }
         response->set_code(0);
-        response->set_message("ok");
+        response->set_message("注销成功");
 
         if (m_onAlgorithmsChanged) {
             m_onAlgorithmsChanged();
         }
     } else {
         response->set_code(kPluginErrorRegistrationFailure);
-        response->set_message("plugin_id not found");
+        response->set_message("实例身份已过期或插件不存在");
     }
 }
 
-bool PluginRegService::VerifyPlugin(int port, const dcp::worker::v1::RegisterModelRequest& /*request*/)
+bool PluginRegService::VerifyPlugin(const std::string& endpoint,
+                                    const dcp::worker::v1::RegisterModelRequest& /*request*/)
 {
-    // 构建临时 Channel 到插件
-    std::string endpoint = "127.0.0.1:" + std::to_string(port);
-
     brpc::Channel channel;
     brpc::ChannelOptions options;
     options.protocol = kBrpcProtocol;

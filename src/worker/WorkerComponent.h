@@ -3,7 +3,7 @@
  * @brief Worker 组件 — 整合插件路由 + 插件注册 + 执行调度
  *
  * Worker 角色核心组件，组合：
- *   - PluginRegistry（plugin_id → port 路由表）
+ *   - PluginRegistry（plugin_id → 插件实例路由）
  *   - PluginRegService（接收插件注册 RPC）
  *   - brpc Channel 缓存
  *   - Execute（执行入口）
@@ -42,8 +42,8 @@ class PluginRegService;
  *
  * 负责插件自注册管理和执行路由：
  *   1. 启动 PluginRegService 接收插件注册
- *   2. 维护 PluginRegistry（plugin_id → port）
- *   3. 管理 brpc Channel 池（port → Channel + Stub）
+ *   2. 维护 PluginRegistry（plugin_id → instance route）
+ *   3. 管理 brpc Channel 池（endpoint + instance + generation → Channel + Stub）
  *   4. 提供 PluginRuntime::Execute() 入口给 WorkerServiceImpl 调用
  *
  * 同时实现 JobExecutor 接口：在 standalone 模式下，WorkerComponent 直接作为
@@ -51,7 +51,8 @@ class PluginRegService;
  * 省去额外的适配层。Execute/ListAlgorithms 由 PluginRuntime 与
  * JobExecutor 两个接口共享同一实现；GetPluginsInfo 仅属于 JobExecutor。
  */
-class WorkerComponent : public PluginRuntime, public JobExecutor {
+class WorkerComponent : public PluginRuntime, public JobExecutor
+{
 public:
     WorkerComponent();
     ~WorkerComponent() override;
@@ -81,8 +82,7 @@ public:
     /**
      * @brief 执行插件计算
      *
-     * 路由优先级：id ≥ 0 > plugin_id 非空 > 参数缺失错误。
-     * 解析到具体 plugin_id 后通过 brpc Channel 调用插件进程。
+     * 路由目标由 oneof 保证唯一，解析到实例快照后通过 brpc Channel 调用插件进程。
      */
     bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
                  dcp::plugin::v1::PluginExecuteResponse* response) override;
@@ -108,9 +108,8 @@ public:
     bool InitDatabase();
 
     /** @brief 持久化插件信息到 SQLite（RegisterModel 成功后调用） */
-    void SavePlugin(const std::string& pluginId, int port, const std::string& version,
-                    int catalogId, const std::string& modelInfoJson,
-                    const std::vector<std::string>& algorithms,
+    void SavePlugin(const std::string& pluginId, int port, const std::string& version, int catalogId,
+                    const std::string& modelInfoJson, const std::vector<std::string>& algorithms,
                     const std::string& type = "");
 
     /** @brief 从 SQLite 删除插件信息（Unregister/Evict 时调用） */
@@ -123,8 +122,7 @@ private:
     /**
      * @brief 对指定 plugin_id 执行 RPC 调用
      */
-    bool ExecuteByPluginId(const std::string& pluginId,
-                           const dcp::plugin::v1::PluginExecuteRequest& request,
+    bool ExecuteByPluginId(const std::string& pluginId, const dcp::plugin::v1::PluginExecuteRequest& request,
                            dcp::plugin::v1::PluginExecuteResponse* response);
 
     /**
@@ -134,28 +132,31 @@ private:
      * 并经 PluginRegService 的算法变更回调通知 WorkerApp 上报 Master。
      * @return true 发生了清除（路由原先存在）
      */
-    bool EvictPlugin(const std::string& pluginId, const char* reason);
+    bool EvictPlugin(const PluginRoute& route, const char* reason);
 
     /** 健康探测 bthread 入口 */
     static void* HealthProbeRoutine(void* arg);
 
     /** brpc Channel + Stub 缓存 */
-    struct ChannelEntry {
+    struct ChannelEntry
+    {
         brpc::Channel channel;
         std::unique_ptr<dcp::plugin::v1::PluginRuntimeService_Stub> stub;
     };
 
-    /** 获取或创建到指定端口的 Channel */
-    std::shared_ptr<ChannelEntry> GetOrCreateChannel(int port);
+    /** 获取或创建到指定插件实例的 Channel */
+    std::shared_ptr<ChannelEntry> GetOrCreateChannel(const PluginRoute& route);
 
-    /** 移除指定端口的缓存 Channel（驱逐失效插件时调用） */
-    void RemoveChannel(int port);
+    /** 移除指定实例代次的缓存 Channel（驱逐失效插件时调用） */
+    void RemoveChannel(const PluginRoute& route);
+
+    static std::string BuildChannelKey(const PluginRoute& route);
 
     std::unique_ptr<PluginRegistry> m_registry;
     std::unique_ptr<PluginRegService> m_regService;
 
     mutable bthread::Mutex m_channelMutex;
-    std::unordered_map<int, std::shared_ptr<ChannelEntry>> m_channels;
+    std::unordered_map<std::string, std::shared_ptr<ChannelEntry>> m_channels;
 
     // SQLite 插件元数据
     sqlite3* m_db = nullptr;

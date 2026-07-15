@@ -71,7 +71,8 @@ public:
      * 供 WorkerComponent 在执行期惰性清理 / 健康探测驱逐失效插件后调用，
      * 使 WorkerApp 聚合最新算法列表上报 Master（从 ListAlgorithms 移除失效算法）。
      */
-    void NotifyAlgorithmsChanged() {
+    void NotifyAlgorithmsChanged()
+    {
         if (m_onAlgorithmsChanged) {
             m_onAlgorithmsChanged();
         }
@@ -79,30 +80,26 @@ public:
 
     // ========== ModelRegistryService RPC 实现 ==========
 
-    void RegisterModel(google::protobuf::RpcController* cntl,
-                       const dcp::worker::v1::RegisterModelRequest* request,
-                       dcp::worker::v1::RegisterModelResponse* response,
-                       google::protobuf::Closure* done) override;
+    void RegisterModel(google::protobuf::RpcController* cntl, const dcp::worker::v1::RegisterModelRequest* request,
+                       dcp::worker::v1::RegisterModelResponse* response, google::protobuf::Closure* done) override;
 
-    void UnregisterModel(google::protobuf::RpcController* cntl,
-                         const dcp::worker::v1::UnregisterModelRequest* request,
-                         dcp::worker::v1::UnregisterModelResponse* response,
-                         google::protobuf::Closure* done) override;
+    void UnregisterModel(google::protobuf::RpcController* cntl, const dcp::worker::v1::UnregisterModelRequest* request,
+                         dcp::worker::v1::UnregisterModelResponse* response, google::protobuf::Closure* done) override;
 
 private:
     /**
      * @brief 反连插件做 Handshake 验证
      *
-     * @param port 插件监听端口
+     * @param endpoint 插件对 Worker 发布的反连地址
      * @return true 验证通过
      */
-    bool VerifyPlugin(int port, const dcp::worker::v1::RegisterModelRequest& request);
+    bool VerifyPlugin(const std::string& endpoint, const dcp::worker::v1::RegisterModelRequest& request);
 
-    PluginRegistry* m_registry;    // 非拥有
+    PluginRegistry* m_registry;  // 非拥有
     std::function<void()> m_onAlgorithmsChanged;
-    std::function<void(const std::string&, int, const std::string&, int,
-                       const std::string&, const std::vector<std::string>&,
-                       const std::string&)> m_onPersist;
+    std::function<void(const std::string&, int, const std::string&, int, const std::string&,
+                       const std::vector<std::string>&, const std::string&)>
+        m_onPersist;
     std::function<void(const std::string&)> m_onRemove;
 };
 
