@@ -1,0 +1,92 @@
+# DCP 插件框架整改规划进度
+
+## 会话：2026-07-15
+
+### 阶段 5：R0 路由热修复
+
+- **状态：** complete
+- 已确认测试 Seam：`JobExecutor::Execute → WorkerService::ExecuteJob → PluginRuntimeService::Execute`。
+- 已添加真实 brpc 分布式链路回归测试。
+- Red 已确认：请求 `requested-plugin`，实际错误执行 catalog id 0 对应插件并返回 `catalog-zero-result`。
+- 已在 Worker 线协议转换处显式设置 `id=-1`，相关测试 green。
+- 已修复 Worker SQLite 测试数据库清理路径。
+- Debug 完整构建通过；全量 22/22 测试通过，总耗时 247.08 秒。
+
+### 阶段 6：R1 显式路由协议
+
+- **状态：** in_progress
+- 下一步：为 `PluginExecuteRequest` 和 `ExecuteJobRequest` 引入显式 route target presence，并先添加协议负例测试。
+
+### 阶段 1：现状审查
+
+- **状态：** complete
+- 已审查 Master→Worker→Plugin 路由、注册、Handshake、健康探测、SQLite 和动态库加载。
+- 已确认 P0/P1/P2 问题及对应代码证据。
+- 未修改产品代码。
+
+### 阶段 2：构建与测试基线
+
+- **状态：** complete
+- `./scripts/build.sh debug` 构建通过。
+- 沙箱内全量测试的 Worker 组件目标因回环监听权限失败。
+- 按环境错误处理要求在沙箱外重跑，Worker 组件 8/8 通过。
+- 其余 20 个测试目标通过。
+
+### 阶段 3：完整整改方案设计
+
+- **状态：** complete
+- 定义稳定 `PluginDescriptor`、短生命周期 `PluginInstance`、`WorkerSnapshot`。
+- 确定显式路由、实例代次、租约、全量快照、plugin-aware 调度、元数据分层和版本化纯 C ABI。
+- 将实施拆分为 R0～R8，并记录依赖、测试、验收、迁移和回滚策略。
+
+### 阶段 4：规划文件交付
+
+- **状态：** complete
+- 创建：
+  - `.planning/plugin-framework-remediation/task_plan.md`
+  - `.planning/plugin-framework-remediation/findings.md`
+  - `.planning/plugin-framework-remediation/progress.md`
+- 后续实施应从 R0 开始，先写失败测试。
+- 已通过 `.planning/.active_plan` 将本规划设为当前活动规划，后续会话可自动恢复。
+- 已在规划子目录运行技能完整性检查，退出码为 0。
+
+## 测试结果
+
+| 测试 | 输入 | 预期结果 | 实际结果 | 状态 |
+|---|---|---|---|---|
+| Debug 构建 | `./scripts/build.sh debug` | 编译成功、无新增警告 | 成功，Ninja 无需重编译 | 通过 |
+| 全量测试 | `./scripts/run_tests.sh` | 21/21 目标通过 | 20 目标通过，1 目标受沙箱网络权限影响 | 环境受限 |
+| Worker 组件复验 | `./scripts/run_tests.sh --regex dcp_worker_component_test`（沙箱外） | 8/8 用例通过 | 8/8 通过 | 通过 |
+| R0 路由回归测试（red） | `./scripts/run_tests.sh --regex dcp_worker_distributed_plugin_routing_test` | 当前实现应错投 catalog id 0 | 按预期失败，返回 `catalog-zero-result` | Red 已确认 |
+| R0 完整构建 | `./scripts/build.sh debug` | 构建成功 | 构建成功，无编译警告 | 通过 |
+| R0 全量测试 | `./scripts/run_tests.sh`（沙箱外） | 22/22 目标通过 | 22/22 通过，247.08 秒 | 通过 |
+
+## 错误日志
+
+| 时间 | 错误 | 尝试次数 | 解决方案 |
+|---|---|---:|---|
+| 2026-07-15 | Conan 缓存目录只读，构建无法更新时间戳 | 1 | 获批后在沙箱外运行构建，成功 |
+| 2026-07-15 | brpc 测试无法在沙箱绑定 `127.0.0.1:0` | 1 | 沙箱外定向复验，成功 |
+| 2026-07-15 | `check-complete.sh` 在仓库根目录报告未找到计划 | 1 | scoped plan 位于 `.planning/plugin-framework-remediation/`，改在该目录执行 |
+
+## 后续实施检查点
+
+1. 读取三份规划文件恢复上下文。
+2. 将 R0 标记为实施中。
+3. 先添加真实分布式失败测试，确认 `id=0` 覆盖问题。
+4. 每完成一个 R 阶段更新本文件和 `task_plan.md`。
+5. 每阶段执行格式化、构建和全量测试。
+
+## 五问重启检查
+
+| 问题 | 答案 |
+|---|---|
+| 我在哪里？ | R0 已完成，R1 显式路由协议实施中 |
+| 我要去哪里？ | 完成 R1 后依次推进 R2～R8 |
+| 目标是什么？ | 建立路由正确、重启收敛、无 ABA、plugin-aware、安全且 ABI 稳定的插件框架 |
+| 我学到了什么？ | 见 `findings.md` |
+| 我做了什么？ | 完成规划和 R0 路由热修复，新增真实分布式回归测试 |
+
+---
+
+本会话的交付目标是规划，不代表 R0～R8 已实施。
