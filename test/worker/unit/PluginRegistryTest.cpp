@@ -5,8 +5,10 @@ DCP 分布式计算平台
 本程序为自由软件，遵循 GPL-3.0 许可证
 */
 
+#include <chrono>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -144,6 +146,42 @@ TEST(PluginRegistryTest, LegacyRegistrationCannotReplaceModernInstance)
     EXPECT_FALSE(registry.Register("pid-a", 9002, -1, {"func-a"}));
     ASSERT_TRUE(registry.FindRoute("pid-a").has_value());
     EXPECT_EQ(registry.FindRoute("pid-a")->instanceId, "instance-a");
+}
+
+TEST(PluginRegistryTest, RenewUsesMonotonicLeaseAndDelaysExpiration)
+{
+    PluginRegistry registry;
+    PluginRegistrationClaim claim = MakeClaim("pid-a", "instance-a", 9001, -1, {"func-a"});
+    claim.leaseTtl = std::chrono::milliseconds(20);
+    const PluginRegistrationResult registration = registry.Register(claim);
+    ASSERT_TRUE(registration.IsSuccess());
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    ASSERT_TRUE(registry.Renew(registration.route.Identity(), std::chrono::milliseconds(50)));
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    EXPECT_TRUE(registry.TakeExpiredRoutes().empty());
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(35));
+    const auto expiredRoutes = registry.TakeExpiredRoutes();
+    ASSERT_EQ(expiredRoutes.size(), 1U);
+    EXPECT_EQ(expiredRoutes.front().pluginId, "pid-a");
+}
+
+TEST(PluginRegistryTest, ExpiredIdentityCannotRenewAndReregisterGetsNewGeneration)
+{
+    PluginRegistry registry;
+    PluginRegistrationClaim claim = MakeClaim("pid-a", "instance-a", 9001, -1, {"func-a"});
+    claim.leaseTtl = std::chrono::milliseconds(5);
+    const PluginRegistrationResult firstRegistration = registry.Register(claim);
+    ASSERT_TRUE(firstRegistration.IsSuccess());
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    EXPECT_FALSE(registry.Renew(firstRegistration.route.Identity(), std::chrono::milliseconds(50)));
+    const PluginRegistrationResult replacementRegistration = registry.Register(claim);
+    ASSERT_TRUE(replacementRegistration.IsSuccess());
+    EXPECT_TRUE(replacementRegistration.IsChanged());
+    EXPECT_GT(replacementRegistration.route.generation, firstRegistration.route.generation);
+    EXPECT_NE(replacementRegistration.route.leaseToken, firstRegistration.route.leaseToken);
 }
 
 }  // namespace

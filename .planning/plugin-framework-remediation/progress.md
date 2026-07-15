@@ -37,8 +37,18 @@
 
 ### 阶段 8：R3 租约、续租与重启收敛
 
+- **状态：** complete
+- 新增 `RenewModel` RPC，续租严格校验 `plugin_id + instance_id + generation + lease_token`。
+- Worker 使用 `steady_clock` 管理租约，周期清理过期路由；精确重注册刷新租约，过期实例重注册产生新代次。
+- 新增共享 `RegistrationSession` 深模块，ModelManager 与 PluginHost 统一使用受控 join 线程、抖动续租和可中断等待。
+- Worker 重启或租约失效后会自动执行完整重注册；优雅关停执行条件注销，异常退出由租约过期收敛。
+- 已确认 `src/plugins` 不再存在 detached thread，关停测试在 500ms 内完成。
+- Debug 完整构建通过；全量 24/24 测试通过，总耗时 218.61 秒。
+
+### 阶段 9：R4 Worker 快照与插件亲和调度
+
 - **状态：** in_progress
-- 下一步：先添加租约过期和 Worker 重启后自动重注册失败测试，再实现 `RenewModel` 与可 join 注册线程。
+- 下一步：先梳理 Worker 注册、Master 目录和 JobDispatcher 调用链，添加乱序快照与异构 Worker 错投失败测试。
 
 ### 阶段 1：现状审查
 
@@ -92,6 +102,11 @@
 | R2 实例竞态 | `dcp_worker_component_test` | 旧执行/健康/注销不能删除新实例 | 12/12 通过 | 通过 |
 | R2 完整构建 | `./scripts/build.sh debug` | 编译成功、无新增警告 | 成功 | 通过 |
 | R2 全量测试 | `./scripts/run_tests.sh`（沙箱外） | 23/23 目标通过 | 23/23 通过，228.21 秒 | 通过 |
+| R3 注册表租约 | `dcp_worker_plugin_registry_test` | 续租延后过期，旧身份不能续租 | 11/11 通过 | 通过 |
+| R3 Worker 租约身份 | `dcp_worker_component_test` | 仅当前租约身份可续租 | 13/13 通过 | 通过 |
+| R3 注册会话 | `dcp_plugin_registration_session_test` | 周期续租、快速停止、Worker 重启重注册 | 2/2 通过，161 毫秒 | 通过 |
+| R3 完整构建 | `./scripts/build.sh debug` | 编译成功、无新增警告 | 成功 | 通过 |
+| R3 全量测试 | `./scripts/run_tests.sh`（沙箱外） | 24/24 目标通过 | 24/24 通过，218.61 秒 | 通过 |
 
 ## 错误日志
 
@@ -101,6 +116,7 @@
 | 2026-07-15 | brpc 测试无法在沙箱绑定 `127.0.0.1:0` | 1 | 沙箱外定向复验，成功 |
 | 2026-07-15 | `check-complete.sh` 在仓库根目录报告未找到计划 | 1 | scoped plan 位于 `.planning/plugin-framework-remediation/`，改在该目录执行 |
 | 2026-07-15 | `clang-format -lines` 不能在一次调用中处理多个文件 | 1 | 改为逐文件并行格式化，再单独构建 |
+| 2026-07-15 | 直接运行 brpc 组件测试无法监听临时端口 | 1 | 确认为沙箱限制，沙箱外复验全部通过 |
 
 ## 后续实施检查点
 
@@ -114,11 +130,11 @@
 
 | 问题 | 答案 |
 |---|---|
-| 我在哪里？ | R0～R2 已完成，R3 租约与重启收敛实施中 |
-| 我要去哪里？ | 完成 R3 后依次推进 R4～R8 |
+| 我在哪里？ | R0～R3 已完成，R4 快照与插件亲和调度实施中 |
+| 我要去哪里？ | 完成 R4 后依次推进 R5～R8 |
 | 目标是什么？ | 建立路由正确、重启收敛、无 ABA、plugin-aware、安全且 ABI 稳定的插件框架 |
 | 我学到了什么？ | 见 `findings.md` |
-| 我做了什么？ | 完成显式路由和实例代次/条件驱逐，开始插件租约与自动收敛 |
+| 我做了什么？ | 完成显式路由、实例代次、条件驱逐、插件租约与 Worker 重启自动收敛 |
 
 ---
 

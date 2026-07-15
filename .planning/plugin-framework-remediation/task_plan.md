@@ -14,10 +14,10 @@
 
 ## 2. 当前规划状态
 
-- **当前工作：** 实施 R3 插件到 Worker 的租约、续租与重启收敛。
+- **当前工作：** 实施 R4 Worker 到 Master 的插件快照与 plugin-aware 调度。
 - **规划产出状态：** complete
-- **整改实施状态：** R0～R2 已完成，R3 实施中
-- **当前实施阶段：** R3——插件续租、租约过期和 Worker 重启自动重注册。
+- **整改实施状态：** R0～R3 已完成，R4 实施中
+- **当前实施阶段：** R4——Worker 全量插件快照、Master 聚合目录和插件亲和调度。
 
 ## 3. 范围与非目标
 
@@ -232,7 +232,7 @@ std::vector<AlgorithmAvailability> ListAlgorithms() const;
 
 ### R3：插件→Worker 租约、续租与重启收敛
 
-**计划状态：实施中，依赖 R2（已满足）**
+**计划状态：完成，依赖 R2（已满足）**
 
 目标：Worker 重启后插件无需重启即可恢复注册，插件异常退出后路由在有界时间内消失。
 
@@ -261,7 +261,7 @@ std::vector<AlgorithmAvailability> ListAlgorithms() const;
 
 ### R4：Worker→Master 快照与 plugin-aware 调度
 
-**计划状态：待实施，依赖 R2；可与 R3 后半段并行设计，但实现应顺序合并**
+**计划状态：实施中，依赖 R2、R3（已满足）**
 
 目标：多 Worker 异构插件集合下只调度到正确节点，并支持 Master 重启重建。
 

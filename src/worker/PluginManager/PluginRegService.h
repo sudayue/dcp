@@ -86,6 +86,9 @@ public:
     void UnregisterModel(google::protobuf::RpcController* cntl, const dcp::worker::v1::UnregisterModelRequest* request,
                          dcp::worker::v1::UnregisterModelResponse* response, google::protobuf::Closure* done) override;
 
+    void RenewModel(google::protobuf::RpcController* cntl, const dcp::worker::v1::RenewModelRequest* request,
+                    dcp::worker::v1::RenewModelResponse* response, google::protobuf::Closure* done) override;
+
 private:
     /**
      * @brief 反连插件做 Handshake 验证

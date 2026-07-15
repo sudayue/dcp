@@ -13,6 +13,7 @@ DCP 分布式计算平台
 #ifndef DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REGISTRY_H
 #define DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REGISTRY_H
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -50,6 +51,7 @@ struct PluginRegistrationClaim
     int catalogId = -1;
     std::vector<std::string> functions;
     bool legacy = false;
+    std::chrono::milliseconds leaseTtl{30000};
 };
 
 /**
@@ -69,6 +71,7 @@ struct PluginRoute
     int catalogId = -1;
     std::vector<std::string> functions;
     bool legacy = false;
+    std::chrono::steady_clock::time_point leaseExpiresAt;
 
     /** @brief 提取用于条件操作的实例身份 */
     PluginRouteIdentity Identity() const;
@@ -130,6 +133,12 @@ public:
      * @brief 按执行或健康检查快照条件驱逐
      */
     bool CompareAndEvict(const PluginRouteIdentity& identity);
+
+    /** @brief 匹配当前实例身份时延长租约 */
+    bool Renew(const PluginRouteIdentity& identity, std::chrono::milliseconds leaseTtl);
+
+    /** @brief 原子移除并返回所有已过期路由 */
+    std::vector<PluginRoute> TakeExpiredRoutes();
 
     /**
      * @brief 兼容旧版仅 plugin_id 注销，仅允许删除 legacy 路由

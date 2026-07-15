@@ -42,6 +42,7 @@ install(EXPORT dcp_plugin_sdkTargets
 
 # ========== ModelManager 可执行文件 ==========
 
+add_subdirectory(Registration)
 add_subdirectory(ModelManager)
 
 # ========== 框架宿主 ==========

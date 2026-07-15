@@ -134,6 +134,9 @@ private:
      */
     bool EvictPlugin(const PluginRoute& route, const char* reason);
 
+    /** @brief 清理注册表已判定过期的租约路由 */
+    void HandleExpiredRoutes(const std::vector<PluginRoute>& expiredRoutes);
+
     /** 健康探测 bthread 入口 */
     static void* HealthProbeRoutine(void* arg);
 

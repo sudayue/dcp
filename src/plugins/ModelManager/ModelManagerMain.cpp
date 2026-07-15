@@ -12,7 +12,6 @@
  *   调试：     gdb --args dcp_model_manager --model_dir ./my_model/ --input '...'
  */
 
-#include <atomic>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -20,7 +19,6 @@
 #include <filesystem>
 #include <memory>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include <brpc/server.h>
@@ -29,7 +27,7 @@
 #include "ModelManagerService.h"
 #include "ModelLoader.h"
 #include "RegistrationHelper.h"
-#include "plugins/PluginConstants.h"
+#include "RegistrationSession.h"
 #include "Log/Log.h"
 
 DEFINE_string(model_dir, "", "Algorithm package directory (containing model_info.json)");
@@ -125,20 +123,15 @@ int main(int argc, char* argv[])
                                            FLAGS_register_to);
 
     if (regCtx) {
-        if (!dcp::TryAutoRegister(*regCtx)) {
-            std::atomic<bool> stopFlag{false};
-            std::thread bgThread(dcp::BackgroundRegister, std::move(*regCtx), std::ref(stopFlag));
-            bgThread.detach();
-            server.RunUntilAskedToQuit();
-            stopFlag.store(true, std::memory_order_relaxed);
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        } else {
-            server.RunUntilAskedToQuit();
-            if (!dcp::DoUnregisterFromWorker(*regCtx)) {
-                WARNLOG("插件条件注销失败: plugin_id=%s instance_id=%s", regCtx->pluginId.c_str(),
-                        regCtx->instanceId.c_str());
-            }
+        dcp::RegistrationSessionOptions sessionOptions;
+        sessionOptions.registrationRequest.CopyFrom(regCtx->regReq);
+        sessionOptions.workerEndpoint = regCtx->workerEndpoint;
+        dcp::RegistrationSession registrationSession(std::move(sessionOptions));
+        if (!registrationSession.Start()) {
+            WARNLOG("初始注册失败，将在后台持续重试: plugin_id=%s", regCtx->pluginId.c_str());
         }
+        server.RunUntilAskedToQuit();
+        registrationSession.Stop();
     } else {
         if (!FLAGS_register_to.empty()) {
             WARNLOG("Auto-registration skipped (no valid --register_to)");

@@ -19,29 +19,23 @@
  * 3. 取 runtimeManifest = GetManifest()
  * 4. 创建 PluginHostService 注册到 brpc Server
  * 5. 动态端口绑定 → 通知父进程
- * 6. 自注册到 Worker（初始快速重试，失败则后台指数退避重试）
+ * 6. 自注册到 Worker，并持续续租；Worker 重启后自动重注册
  * 7. 阻塞服务
  */
 
 #include <dlfcn.h>
-#include <memory>
 #include <unistd.h>
-#include <atomic>
-#include <chrono>
 #include <csignal>
-#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
-#include <sstream>
+#include <memory>
 #include <string>
-#include <thread>
-#include <brpc/channel.h>
-#include <brpc/controller.h>
+
 #include <brpc/server.h>
 #include <yaml-cpp/yaml.h>
 #include "PluginHostService.h"
+#include "RegistrationSession.h"
 #include "plugins/IPlugin.h"
-#include "plugins/PluginConstants.h"
 #include "PluginManifestLoader.h"
 #include "plugin_registry.pb.h"
 #include "Config/AppConfig.h"
@@ -56,10 +50,9 @@ namespace {
 /**
  * @brief 从 plugin.yaml 加载 PluginManifest
  */
-bool LoadManifestFromPath(const std::string& manifestPath,
-                          const std::string& /*library*/,
-                          dcp::PluginManifest* manifest,
-                          std::string* error) {
+bool LoadManifestFromPath(const std::string& manifestPath, const std::string& /*library*/,
+                          dcp::PluginManifest* manifest, std::string* error)
+{
     return dcp::LoadPluginManifest(manifestPath, manifest, error);
 }
 
@@ -120,8 +113,6 @@ struct RegistrationContext
     std::string instanceId;
     dcp::worker::v1::RegisterModelRequest regReq;
     std::string workerEndpoint;
-    std::uint64_t generation = 0;
-    std::string leaseToken;
 };
 
 /**
@@ -180,115 +171,10 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(const dcp::Plugi
     }
 }
 
-/**
- * @brief 执行一次 RegisterModel RPC 到 Worker
- */
-bool DoRegisterToWorker(RegistrationContext& ctx)
-{
-    brpc::Channel regChannel;
-    brpc::ChannelOptions regOpts;
-    regOpts.protocol = dcp::kBrpcProtocol;
-    regOpts.connect_timeout_ms = dcp::kPluginConnectTimeoutMs;
-    regOpts.timeout_ms = dcp::kPluginConnectTimeoutMs;
-    regOpts.max_retry = 2;
-
-    if (regChannel.Init(ctx.workerEndpoint.c_str(), &regOpts) != 0) {
-        ERRLOG("Failed to initialize registration channel for %s", ctx.workerEndpoint.c_str());
-        return false;
-    }
-
-    dcp::worker::v1::ModelRegistryService_Stub stub(&regChannel);
-    dcp::worker::v1::RegisterModelResponse regResp;
-    brpc::Controller regCntl;
-
-    regCntl.set_timeout_ms(dcp::kPluginRegistrationRpcTimeoutMs);
-    stub.RegisterModel(&regCntl, &ctx.regReq, &regResp, nullptr);
-
-    if (regCntl.Failed() || regResp.code() != 0) {
-        return false;
-    }
-    ctx.generation = regResp.generation();
-    ctx.leaseToken = regResp.lease_token();
-    return true;
-}
-
-/**
- * @brief 初始快速重试注册（Worker 可能稍后才就绪）
- */
-bool TryAutoRegisterToWorker(RegistrationContext& ctx)
-{
-    for (int attempt = 0; attempt < dcp::kPluginRegistrationRetryCount; ++attempt) {
-        if (DoRegisterToWorker(ctx)) {
-            INFOLOG("Registered with Worker: plugin_id=%s port=%d", ctx.pluginId.c_str(), ctx.regReq.port());
-            return true;
-        }
-    }
-    ERRLOG("Initial registration failed after %d attempts, will retry in background",
-           dcp::kPluginRegistrationRetryCount);
-    return false;
-}
-
-/**
- * @brief 使用当前实例身份执行条件注销
- */
-bool DoUnregisterFromWorker(const RegistrationContext& ctx)
-{
-    if (ctx.generation == 0 || ctx.leaseToken.empty()) {
-        return false;
-    }
-
-    brpc::Channel channel;
-    brpc::ChannelOptions options;
-    options.protocol = dcp::kBrpcProtocol;
-    options.connect_timeout_ms = dcp::kPluginConnectTimeoutMs;
-    options.timeout_ms = dcp::kPluginConnectTimeoutMs;
-    options.max_retry = 0;
-    if (channel.Init(ctx.workerEndpoint.c_str(), &options) != 0) {
-        return false;
-    }
-
-    dcp::worker::v1::ModelRegistryService_Stub stub(&channel);
-    dcp::worker::v1::UnregisterModelRequest request;
-    request.set_plugin_id(ctx.pluginId);
-    request.set_instance_id(ctx.instanceId);
-    request.set_generation(ctx.generation);
-    request.set_lease_token(ctx.leaseToken);
-    dcp::worker::v1::UnregisterModelResponse response;
-    brpc::Controller controller;
-    controller.set_timeout_ms(dcp::kPluginRegistrationRpcTimeoutMs);
-    stub.UnregisterModel(&controller, &request, &response, nullptr);
-    return !controller.Failed() && response.code() == 0;
-}
-
-/**
- * @brief 后台持续重试注册（指数退避 1s→60s）
- */
-void BackgroundRegisterToWorker(RegistrationContext ctx, const std::atomic<bool>& stopFlag)
-{
-    int backoffMs = 1000;
-    constexpr int kMaxBackoffMs = 60000;
-
-    INFOLOG("Starting background registration retry for plugin_id=%s", ctx.pluginId.c_str());
-
-    while (!stopFlag.load(std::memory_order_relaxed)) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(backoffMs));
-
-        if (stopFlag.load(std::memory_order_relaxed)) {
-            break;
-        }
-
-        if (DoRegisterToWorker(ctx)) {
-            INFOLOG("Registration succeeded: plugin_id=%s port=%d", ctx.pluginId.c_str(), ctx.regReq.port());
-            return;
-        }
-
-        backoffMs = std::min(backoffMs * 2, kMaxBackoffMs);
-    }
-}
-
 }  // namespace
 
-int main(int argc, char* argv[]) {
+int main(int argc, char* argv[])
+{
     if (argc < 5) {
         ERRLOG("Usage: %s <listen_endpoint> <startup_notify_fd> <plugin_dir> <library>",
                argc > 0 ? argv[0] : "dcp_plugin_host");
@@ -378,20 +264,15 @@ int main(int argc, char* argv[]) {
     // 5. 自注册到 Worker
     auto regCtx = PrepareRegistrationContext(runtimeManifest, actualPort);
     if (regCtx) {
-        if (!TryAutoRegisterToWorker(*regCtx)) {
-            std::atomic<bool> stopFlag{false};
-            std::thread bgThread(BackgroundRegisterToWorker, std::move(*regCtx), std::ref(stopFlag));
-            bgThread.detach();
-            server.RunUntilAskedToQuit();
-            stopFlag.store(true, std::memory_order_relaxed);
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        } else {
-            server.RunUntilAskedToQuit();
-            if (!DoUnregisterFromWorker(*regCtx)) {
-                WARNLOG("插件条件注销失败: plugin_id=%s instance_id=%s", regCtx->pluginId.c_str(),
-                        regCtx->instanceId.c_str());
-            }
+        dcp::RegistrationSessionOptions sessionOptions;
+        sessionOptions.registrationRequest.CopyFrom(regCtx->regReq);
+        sessionOptions.workerEndpoint = regCtx->workerEndpoint;
+        dcp::RegistrationSession registrationSession(std::move(sessionOptions));
+        if (!registrationSession.Start()) {
+            WARNLOG("初始注册失败，将在后台持续重试: plugin_id=%s", regCtx->pluginId.c_str());
         }
+        server.RunUntilAskedToQuit();
+        registrationSession.Stop();
     } else {
         INFOLOG("No dcp.yaml found or incomplete config, skipping auto-registration");
         server.RunUntilAskedToQuit();

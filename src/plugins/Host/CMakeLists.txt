@@ -16,6 +16,7 @@ target_include_directories(dcp_plugin_host
 target_link_libraries(dcp_plugin_host
     PRIVATE
         dcp_common
+        dcp_plugin_registration
         dl
 )
 

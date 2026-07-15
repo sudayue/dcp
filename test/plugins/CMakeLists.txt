@@ -21,5 +21,12 @@ target_compile_definitions(dcp_model_loader_test PRIVATE
     DCP_TEST_ALGO_SO_PATH="$<TARGET_FILE:dcp_test_algo>"
 )
 
+dcp_add_gtest(dcp_plugin_registration_session_test
+    SOURCES integration/RegistrationSessionTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/plugins/Registration
+    LIBS dcp_plugin_registration
+)
+
 message(STATUS "Plugin module tests configured:")
 message(STATUS "  - dcp_model_loader_test (unit)")
+message(STATUS "  - dcp_plugin_registration_session_test (integration)")

@@ -53,9 +53,25 @@ message UnregisterModelResponse {
     string message = 2;
 }
 
+// ==================== 续租 ====================
+
+message RenewModelRequest {
+    string plugin_id = 1;
+    string instance_id = 2;
+    uint64 generation = 3;
+    string lease_token = 4;
+}
+
+message RenewModelResponse {
+    int32 code = 1;
+    string message = 2;
+    int64 lease_ttl_ms = 3;
+}
+
 // ==================== 服务 ====================
 
 service ModelRegistryService {
     rpc RegisterModel(RegisterModelRequest) returns (RegisterModelResponse);
+    rpc RenewModel(RenewModelRequest) returns (RenewModelResponse);
     rpc UnregisterModel(UnregisterModelRequest) returns (UnregisterModelResponse);
 }

@@ -7,6 +7,8 @@
 
 #include "PluginRegService.h"
 
+#include <chrono>
+
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <brpc/closure_guard.h>
@@ -23,9 +25,7 @@ namespace {
 
 /// 单次 Handshake RPC：构造请求、校验 code==0 且 protocol_version 匹配。
 /// VerifyPlugin 在重试循环中调用本函数（插件进程可能刚启动，需稍候）。
-bool DoHandshakeRpc(dcp::plugin::v1::PluginRuntimeService_Stub& stub,
-                    int expectedProtocolVersion,
-                    int timeoutMs)
+bool DoHandshakeRpc(dcp::plugin::v1::PluginRuntimeService_Stub& stub, int expectedProtocolVersion, int timeoutMs)
 {
     dcp::plugin::v1::PluginHandshakeRequest req;
     req.set_protocol_version(expectedProtocolVersion);
@@ -113,6 +113,7 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
     claim.catalogId = catalogId;
     claim.functions = functions;
     claim.legacy = isLegacyRequest;
+    claim.leaseTtl = std::chrono::milliseconds(kDefaultPluginLeaseTtlMs);
 
     const PluginRegistrationResult registration = m_registry->Register(claim);
     if (!registration.IsSuccess()) {
@@ -184,6 +185,41 @@ void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/
         response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("实例身份已过期或插件不存在");
     }
+}
+
+void PluginRegService::RenewModel(google::protobuf::RpcController* /*cntl*/,
+                                  const dcp::worker::v1::RenewModelRequest* request,
+                                  dcp::worker::v1::RenewModelResponse* response, google::protobuf::Closure* done)
+{
+    brpc::ClosureGuard doneGuard(done);
+    if (request == nullptr) {
+        response->set_code(kPluginErrorRegistrationFailure);
+        response->set_message("续租请求为空");
+        return;
+    }
+
+    const auto route = m_registry->FindRoute(request->plugin_id());
+    if (!route.has_value()) {
+        response->set_code(kPluginErrorRegistrationFailure);
+        response->set_message("插件实例不存在，需要重新注册");
+        return;
+    }
+
+    PluginRouteIdentity identity;
+    identity.pluginId = request->plugin_id();
+    identity.instanceId = request->instance_id();
+    identity.advertisedEndpoint = route->advertisedEndpoint;
+    identity.generation = request->generation();
+    identity.leaseToken = request->lease_token();
+    if (!m_registry->Renew(identity, std::chrono::milliseconds(kDefaultPluginLeaseTtlMs))) {
+        response->set_code(kPluginErrorRegistrationFailure);
+        response->set_message("租约身份已过期，需要重新注册");
+        return;
+    }
+
+    response->set_code(0);
+    response->set_message("续租成功");
+    response->set_lease_ttl_ms(kDefaultPluginLeaseTtlMs);
 }
 
 bool PluginRegService::VerifyPlugin(const std::string& endpoint,

@@ -353,6 +353,29 @@ TEST_F(WorkerComponentTest, StaleUnregisterDoesNotRemoveReplacementInstance)
     replacementServer.Join();
 }
 
+TEST_F(WorkerComponentTest, RenewRequiresCurrentLeaseIdentity)
+{
+    constexpr const char* kPluginId = "renewable-plugin";
+    dcp::worker::v1::RegisterModelResponse registration;
+    ASSERT_TRUE(RegisterPluginAt(kPluginId, "renewable-instance", m_pluginPort, -1, {"my-func"}, &registration));
+
+    dcp::worker::v1::RenewModelRequest renewRequest;
+    renewRequest.set_plugin_id(kPluginId);
+    renewRequest.set_instance_id("renewable-instance");
+    renewRequest.set_generation(registration.generation());
+    renewRequest.set_lease_token(registration.lease_token());
+    dcp::worker::v1::RenewModelResponse renewResponse;
+    m_workerComponent->GetRegService()->RenewModel(nullptr, &renewRequest, &renewResponse, nullptr);
+    EXPECT_EQ(renewResponse.code(), 0);
+    EXPECT_GT(renewResponse.lease_ttl_ms(), 0);
+
+    renewRequest.set_lease_token("stale-token");
+    dcp::worker::v1::RenewModelResponse staleResponse;
+    m_workerComponent->GetRegService()->RenewModel(nullptr, &renewRequest, &staleResponse, nullptr);
+    EXPECT_NE(staleResponse.code(), 0);
+    EXPECT_TRUE(m_workerComponent->HasPlugin(kPluginId));
+}
+
 // ========== SQLite 持久化测试 ==========
 
 TEST_F(WorkerComponentTest, PluginsInfoFromSqlite)

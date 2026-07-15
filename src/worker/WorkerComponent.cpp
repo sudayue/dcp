@@ -22,13 +22,13 @@ namespace dcp {
 namespace {
 /// 健康探测周期（层 3）
 constexpr int64_t kHealthProbeIntervalUs = 30 * 1000 * 1000LL;  // 30s
+constexpr int64_t kLeaseCleanupIntervalUs = 1000 * 1000LL;      // 1s
 /// 健康探测 RPC 超时
 constexpr int kHealthCheckRpcTimeoutMs = 1000;
 }  // namespace
 
 WorkerComponent::WorkerComponent()
-    : m_registry(std::make_unique<PluginRegistry>())
-    , m_regService(std::make_unique<PluginRegService>(m_registry.get()))
+    : m_registry(std::make_unique<PluginRegistry>()), m_regService(std::make_unique<PluginRegService>(m_registry.get()))
 {
 }
 
@@ -151,6 +151,22 @@ bool WorkerComponent::EvictPlugin(const PluginRoute& route, const char* reason)
     return removed;
 }
 
+void WorkerComponent::HandleExpiredRoutes(const std::vector<PluginRoute>& expiredRoutes)
+{
+    if (expiredRoutes.empty()) {
+        return;
+    }
+    for (const auto& route : expiredRoutes) {
+        RemoveChannel(route);
+        DeletePlugin(route.pluginId);
+        WARNLOG("插件租约已过期: plugin_id=%s instance_id=%s generation=%llu", route.pluginId.c_str(),
+                route.instanceId.c_str(), static_cast<unsigned long long>(route.generation));
+    }
+    if (m_regService) {
+        m_regService->NotifyAlgorithmsChanged();
+    }
+}
+
 void WorkerComponent::RemoveChannel(const PluginRoute& route)
 {
     std::lock_guard<bthread::Mutex> lock(m_channelMutex);
@@ -185,31 +201,35 @@ void WorkerComponent::StopHealthProbe()
 void* WorkerComponent::HealthProbeRoutine(void* arg)
 {
     auto* self = static_cast<WorkerComponent*>(arg);
+    int64_t nextHealthProbeUs = 0;
     while (self->m_healthProbeRunning.load(std::memory_order_acquire)) {
-        // 每轮先快照所有路由（ListAll 内部加锁拷贝），避免持锁发 RPC
-        auto routes = self->m_registry->ListAll();
-        for (const auto& route : routes) {
-            if (!self->m_healthProbeRunning.load(std::memory_order_acquire)) {
-                break;
+        self->HandleExpiredRoutes(self->m_registry->TakeExpiredRoutes());
+
+        if (nextHealthProbeUs <= 0) {
+            // 每轮先快照所有路由（ListAll 内部加锁拷贝），避免持锁发 RPC
+            auto routes = self->m_registry->ListAll();
+            for (const auto& route : routes) {
+                if (!self->m_healthProbeRunning.load(std::memory_order_acquire)) {
+                    break;
+                }
+                auto entry = self->GetOrCreateChannel(route);
+                if (!entry || !entry->stub) {
+                    self->EvictPlugin(route, "no channel");
+                    continue;
+                }
+                dcp::plugin::v1::PluginHealthCheckRequest hcReq;
+                dcp::plugin::v1::PluginHealthCheckResponse hcResp;
+                brpc::Controller cntl;
+                cntl.set_timeout_ms(kHealthCheckRpcTimeoutMs);
+                entry->stub->HealthCheck(&cntl, &hcReq, &hcResp, nullptr);
+                if (cntl.Failed() || hcResp.code() != 0) {
+                    self->EvictPlugin(route, cntl.Failed() ? "rpc failed" : "unhealthy");
+                }
             }
-            auto entry = self->GetOrCreateChannel(route);
-            if (!entry || !entry->stub) {
-                self->EvictPlugin(route, "no channel");
-                continue;
-            }
-            dcp::plugin::v1::PluginHealthCheckRequest hcReq;
-            dcp::plugin::v1::PluginHealthCheckResponse hcResp;
-            brpc::Controller cntl;
-            cntl.set_timeout_ms(kHealthCheckRpcTimeoutMs);
-            entry->stub->HealthCheck(&cntl, &hcReq, &hcResp, nullptr);
-            if (cntl.Failed() || hcResp.code() != 0) {
-                self->EvictPlugin(route, cntl.Failed() ? "rpc failed" : "unhealthy");
-            }
+            nextHealthProbeUs = kHealthProbeIntervalUs;
         }
-        // 分段 sleep 以便及时响应停止标志
-        for (int i = 0; i < 30 && self->m_healthProbeRunning.load(std::memory_order_acquire); ++i) {
-            bthread_usleep(kHealthProbeIntervalUs / 30);
-        }
+        bthread_usleep(kLeaseCleanupIntervalUs);
+        nextHealthProbeUs -= kLeaseCleanupIntervalUs;
     }
     return nullptr;
 }

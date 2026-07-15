@@ -62,6 +62,7 @@ PluginRegistrationResult PluginRegistry::Register(const PluginRegistrationClaim&
     }
 
     std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto now = std::chrono::steady_clock::now();
 
     if (claim.catalogId >= 0) {
         auto catalogIterator = m_idToPlugin.find(claim.catalogId);
@@ -75,10 +76,15 @@ PluginRegistrationResult PluginRegistry::Register(const PluginRegistrationClaim&
         return {PluginRegistrationStatus::kConflict, existingIterator->second, "旧版注册不能覆盖新版插件实例"};
     }
     if (existingIterator != m_routes.end() && IsSameClaim(existingIterator->second, claim)) {
-        return {PluginRegistrationStatus::kIdempotent, existingIterator->second, "幂等重复注册"};
+        if (existingIterator->second.leaseExpiresAt <= now) {
+            RemoveIndexes(existingIterator->second);
+        } else {
+            existingIterator->second.leaseExpiresAt = now + claim.leaseTtl;
+            return {PluginRegistrationStatus::kIdempotent, existingIterator->second, "幂等重复注册"};
+        }
     }
 
-    if (existingIterator != m_routes.end()) {
+    if (existingIterator != m_routes.end() && existingIterator->second.leaseExpiresAt > now) {
         RemoveIndexes(existingIterator->second);
     }
 
@@ -95,6 +101,7 @@ PluginRegistrationResult PluginRegistry::Register(const PluginRegistrationClaim&
     route.catalogId = claim.catalogId;
     route.functions = claim.functions;
     route.legacy = claim.legacy;
+    route.leaseExpiresAt = now + claim.leaseTtl;
 
     m_routes[claim.pluginId] = route;
     AddIndexes(route);
@@ -127,6 +134,36 @@ bool PluginRegistry::Unregister(const PluginRouteIdentity& identity)
 bool PluginRegistry::CompareAndEvict(const PluginRouteIdentity& identity)
 {
     return RemoveIfMatches(identity);
+}
+
+bool PluginRegistry::Renew(const PluginRouteIdentity& identity, std::chrono::milliseconds leaseTtl)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    auto routeIterator = m_routes.find(identity.pluginId);
+    const auto now = std::chrono::steady_clock::now();
+    if (routeIterator == m_routes.end() || routeIterator->second.leaseExpiresAt <= now ||
+        !IsSameIdentity(routeIterator->second, identity)) {
+        return false;
+    }
+    routeIterator->second.leaseExpiresAt = now + leaseTtl;
+    return true;
+}
+
+std::vector<PluginRoute> PluginRegistry::TakeExpiredRoutes()
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    std::vector<PluginRoute> expiredRoutes;
+    for (auto routeIterator = m_routes.begin(); routeIterator != m_routes.end();) {
+        if (routeIterator->second.leaseExpiresAt > now) {
+            ++routeIterator;
+            continue;
+        }
+        expiredRoutes.push_back(routeIterator->second);
+        RemoveIndexes(routeIterator->second);
+        routeIterator = m_routes.erase(routeIterator);
+    }
+    return expiredRoutes;
 }
 
 bool PluginRegistry::UnregisterLegacy(const std::string& pluginId)
