@@ -20,21 +20,23 @@ namespace dcp {
 std::unique_ptr<RegistrationContext> PrepareRegistration(const std::string& pluginId, const std::string& pluginVersion,
                                                          const std::string& modelInfoJson, int catalogId,
                                                          const std::vector<std::string>& algorithms, int actualPort,
-                                                         const std::string& workerEndpoint)
+                                                         const std::string& workerEndpoint,
+                                                         const std::string& instanceId,
+                                                         const std::string& advertisedEndpoint)
 {
-    if (workerEndpoint.empty()) {
+    if (workerEndpoint.empty() || instanceId.empty() || advertisedEndpoint.empty()) {
         return nullptr;
     }
 
     auto context = std::make_unique<RegistrationContext>();
     context->pluginId = pluginId;
-    context->instanceId = GenerateUuidV4();
+    context->instanceId = instanceId;
     context->workerEndpoint = workerEndpoint;
     context->regReq.set_plugin_id(pluginId);
     context->regReq.set_model_version(pluginVersion);
     context->regReq.set_port(actualPort);
     context->regReq.set_instance_id(context->instanceId);
-    context->regReq.set_advertised_endpoint("127.0.0.1:" + std::to_string(actualPort));
+    context->regReq.set_advertised_endpoint(advertisedEndpoint);
     context->regReq.set_metadata_digest(pluginId);
     context->regReq.set_model_info(modelInfoJson);
     context->regReq.set_id(catalogId);

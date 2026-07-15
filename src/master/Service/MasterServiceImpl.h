@@ -12,7 +12,9 @@
 #define DCP_MASTER_MASTER_SERVICE_IMPL_H
 
 #include <memory>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 
 #include "Config/AppConfig.h"
 #include "MasterHttp.pb.h"
@@ -40,6 +42,7 @@ struct MasterInitConfig
     int calculateTimeoutMs = kDefaultCalculateTimeoutMs;
     int maxCompletedJobs = kDefaultMaxCompletedJobs;
     int64_t jobTtlMs = kDefaultJobTtlMs;
+    std::string controlPlaneSecret;
 };
 
 /**
@@ -158,6 +161,7 @@ public:
                    dcp::v1::JobResponse* response);
 
 private:
+    bool AcceptControlPlaneNonce(std::int64_t timestampMs, const std::string& nonce, bool signatureValid);
     struct PluginRouteResolution
     {
         ErrorCode code = ErrorCode::kOk;
@@ -177,6 +181,10 @@ private:
      * @return 解析结果；未知别名和冲突分别返回对应错误码
      */
     PluginRouteResolution ResolvePluginId(int id, const std::string& pluginId) const;
+
+    std::string m_controlPlaneSecret;
+    std::mutex m_controlPlaneAuthMutex;
+    std::unordered_map<std::string, std::int64_t> m_controlPlaneNonces;
 
     /**
      * @brief 验证并分发作业

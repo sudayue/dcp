@@ -32,12 +32,16 @@ struct RegistrationContext
 /**
  * @brief 构建带实例身份的注册请求
  * @param workerEndpoint Worker 地址
+ * @param instanceId 插件进程本次启动的实例标识
+ * @param advertisedEndpoint Worker 可反连地址
  * @return 参数有效时返回注册上下文
  */
 std::unique_ptr<RegistrationContext> PrepareRegistration(const std::string& pluginId, const std::string& pluginVersion,
                                                          const std::string& modelInfoJson, int catalogId,
                                                          const std::vector<std::string>& algorithms, int actualPort,
-                                                         const std::string& workerEndpoint);
+                                                         const std::string& workerEndpoint,
+                                                         const std::string& instanceId,
+                                                         const std::string& advertisedEndpoint);
 
 }  // namespace dcp
 

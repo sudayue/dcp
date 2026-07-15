@@ -57,6 +57,9 @@ message RegisterWorkerRequest {
     reserved 2;
     reserved "supported_algorithms";
     string worker_instance_id = 3;
+    int64 auth_timestamp_ms = 4;
+    string auth_nonce = 5;
+    string auth_tag = 6;
 }
 
 message RegisterWorkerResponse {
@@ -69,6 +72,9 @@ message RegisterWorkerResponse {
 message UnregisterWorkerRequest {
     string endpoint = 1;
     string worker_instance_id = 2;
+    int64 auth_timestamp_ms = 3;
+    string auth_nonce = 4;
+    string auth_tag = 5;
 }
 
 message UnregisterWorkerResponse {
@@ -81,6 +87,9 @@ message UnregisterWorkerResponse {
 message UpdateWorkerAlgorithmsRequest {
     string endpoint = 1;
     repeated string algorithms = 2;
+    int64 auth_timestamp_ms = 3;
+    string auth_nonce = 4;
+    string auth_tag = 5;
 }
 
 message UpdateWorkerAlgorithmsResponse {
@@ -94,6 +103,9 @@ message ReportWorkerSnapshotRequest {
     string worker_instance_id = 2;
     uint64 revision = 3;
     repeated PluginInfo plugins = 4;
+    int64 auth_timestamp_ms = 5;
+    string auth_nonce = 6;
+    string auth_tag = 7;
 }
 
 message ReportWorkerSnapshotResponse {

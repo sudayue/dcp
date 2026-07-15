@@ -46,6 +46,7 @@ target_link_libraries(dcp_log PUBLIC dcp::spdlog)
 add_library(dcp_common STATIC
     Executor/RpcJobExecutor.cpp
     Config/ConfigLoader.cpp
+    Security/PluginRequestAuth.cpp
     ${DCP_scheduler_PROTO_SRCS}
     ${DCP_plugin_runtime_PROTO_SRCS}
     ${DCP_MasterHttp_PROTO_SRCS}

@@ -43,6 +43,8 @@ int main(int argc, char* argv[])
     options.workerEndpoint = appConfig.worker.endpoint;
     options.maxConcurrency = appConfig.worker.maxConcurrency;
     options.pluginDatabasePath = appConfig.worker.pluginDatabasePath;
+    options.allowedPluginEndpointHosts = appConfig.worker.allowedPluginEndpointHosts;
+    options.pluginRegistrationSecret = appConfig.pluginSecurity.registrationSecret;
 
     // 步骤 4：创建并启动 WorkerApp
     dcp::WorkerApp app(options);

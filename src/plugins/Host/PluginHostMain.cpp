@@ -59,11 +59,9 @@ bool LoadManifestFromPath(const std::string& manifestPath, const std::string& /*
 /**
  * @brief dlopen 插件 .so 并调用 DCPCreatePlugin 构造 IPlugin 实例
  */
-dcp::IPlugin* LoadAndInitPlugin(
-    const std::string& library,
-    const dcp::PluginManifest& manifest,
-    dcp::DestroyPluginFunc* outDestroyFn) {
-
+dcp::IPlugin* LoadAndInitPlugin(const std::string& library, const dcp::PluginManifest& manifest,
+                                dcp::DestroyPluginFunc* outDestroyFn)
+{
     INFOLOG("library=%s pluginBaseDir=%s", library.c_str(), manifest.pluginBaseDir.c_str());
 
     void* handle = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
@@ -119,7 +117,8 @@ struct RegistrationContext
  * @brief 准备自注册上下文：字段全部取自 runtimeManifest
  */
 std::unique_ptr<RegistrationContext> PrepareRegistrationContext(const dcp::PluginManifest& runtimeManifest,
-                                                                int actualPort)
+                                                                int actualPort, const std::string& instanceId,
+                                                                const std::string& advertisedEndpoint)
 {
     // 查找 dcp.yaml 取 standalone.port
     static const char* kDcpConfigPaths[] = {"./Config/dcp.yaml", "/opt/dcp/conf/dcp.yaml"};
@@ -149,14 +148,14 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(const dcp::Plugi
 
         auto ctx = std::make_unique<RegistrationContext>();
         ctx->pluginId = runtimeManifest.pluginId;
-        ctx->instanceId = dcp::GenerateUuidV4();
+        ctx->instanceId = instanceId;
         ctx->workerEndpoint = workerEndpoint;
 
         ctx->regReq.set_plugin_id(runtimeManifest.pluginId);
         ctx->regReq.set_model_version(runtimeManifest.pluginVersion);
         ctx->regReq.set_port(actualPort);
         ctx->regReq.set_instance_id(ctx->instanceId);
-        ctx->regReq.set_advertised_endpoint("127.0.0.1:" + std::to_string(actualPort));
+        ctx->regReq.set_advertised_endpoint(advertisedEndpoint);
         ctx->regReq.set_metadata_digest(runtimeManifest.pluginId);
         ctx->regReq.set_id(-1);
         ctx->regReq.set_type("host");
@@ -225,8 +224,11 @@ int main(int argc, char* argv[])
     // 3. 取运行时 manifest
     const dcp::PluginManifest& runtimeManifest = plugin->GetManifest();
 
+    const std::string instanceId = dcp::GenerateUuidV4();
+    const std::string metadataDigest = runtimeManifest.pluginId;
+
     // 4. 创建服务、启动 brpc Server、通知父进程
-    dcp::PluginHostService service(std::move(plugin), runtimeManifest);
+    dcp::PluginHostService service(std::move(plugin), runtimeManifest, instanceId, metadataDigest);
 
     brpc::Server server;
     if (server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
@@ -262,11 +264,16 @@ int main(int argc, char* argv[])
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
 
     // 5. 自注册到 Worker
-    auto regCtx = PrepareRegistrationContext(runtimeManifest, actualPort);
+    std::string advertisedEndpoint = actualEndpoint;
+    if (advertisedEndpoint.rfind("0.0.0.0:", 0) == 0) {
+        advertisedEndpoint = "127.0.0.1:" + std::to_string(actualPort);
+    }
+    auto regCtx = PrepareRegistrationContext(runtimeManifest, actualPort, instanceId, advertisedEndpoint);
     if (regCtx) {
         dcp::RegistrationSessionOptions sessionOptions;
         sessionOptions.registrationRequest.CopyFrom(regCtx->regReq);
         sessionOptions.workerEndpoint = regCtx->workerEndpoint;
+        sessionOptions.registrationSecret = appConfig.pluginSecurity.registrationSecret;
         dcp::RegistrationSession registrationSession(std::move(sessionOptions));
         if (!registrationSession.Start()) {
             WARNLOG("初始注册失败，将在后台持续重试: plugin_id=%s", regCtx->pluginId.c_str());

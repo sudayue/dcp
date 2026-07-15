@@ -20,6 +20,7 @@
 #include <google/protobuf/stubs/callback.h>
 
 #include "plugins/PluginConstants.h"
+#include "Security/PluginRequestAuth.h"
 #include "plugin_registry.pb.h"
 #include "plugin_runtime.pb.h"
 #include "PluginManager/PluginRegService.h"
@@ -41,6 +42,19 @@ public:
         response->set_code(0);
         response->set_message("ok");
         response->set_protocol_version(request->protocol_version());
+        response->set_plugin_id(handshakePluginId.empty() ? request->expected_plugin_id() : handshakePluginId);
+        response->set_plugin_version(handshakePluginVersion.empty() ? request->expected_plugin_version()
+                                                                    : handshakePluginVersion);
+        response->set_instance_id(handshakeInstanceId.empty() ? request->expected_instance_id() : handshakeInstanceId);
+        response->set_metadata_digest(handshakeMetadataDigest.empty() ? request->expected_metadata_digest()
+                                                                      : handshakeMetadataDigest);
+        if (handshakeAlgorithms.empty()) {
+            response->mutable_algorithms()->CopyFrom(request->expected_algorithms());
+        } else {
+            for (const auto& algorithm : handshakeAlgorithms) {
+                response->add_algorithms(algorithm);
+            }
+        }
     }
 
     void Execute(google::protobuf::RpcController* cntl, const dcp::plugin::v1::PluginExecuteRequest* request,
@@ -77,6 +91,11 @@ public:
     std::function<void()> onHealthCheck;
     bool failExecute = false;
     int healthCode = 0;
+    std::string handshakePluginId;
+    std::string handshakePluginVersion;
+    std::string handshakeInstanceId;
+    std::string handshakeMetadataDigest;
+    std::vector<std::string> handshakeAlgorithms;
 };
 
 class WorkerComponentTest : public ::testing::Test
@@ -108,12 +127,18 @@ protected:
                           const std::vector<std::string>& functions,
                           dcp::worker::v1::RegisterModelResponse* registrationResponse = nullptr)
     {
+        m_pluginService->handshakePluginId = pluginId;
+        m_pluginService->handshakePluginVersion = "1.0";
+        m_pluginService->handshakeInstanceId = instanceId;
+        m_pluginService->handshakeMetadataDigest = "digest-" + instanceId;
+        m_pluginService->handshakeAlgorithms = functions;
         dcp::worker::v1::RegisterModelRequest req;
         req.set_plugin_id(pluginId);
         req.set_instance_id(instanceId);
         req.set_port(port);
         req.set_advertised_endpoint("127.0.0.1:" + std::to_string(port));
         req.set_metadata_digest("digest-" + instanceId);
+        req.set_model_version("1.0");
         req.set_id(id);
         req.set_model_info("{}");
         for (const auto& f : functions) {
@@ -157,6 +182,106 @@ TEST_F(WorkerComponentTest, RegisterAndExecuteByPluginId)
     EXPECT_EQ(m_pluginService->lastRequest.plugin_id(), "abc123def456");
     EXPECT_EQ(m_pluginService->lastRequest.algorithm(), "my-func");
     EXPECT_EQ(m_pluginService->lastRequest.request_id(), "job-1");
+}
+
+TEST_F(WorkerComponentTest, RejectsHandshakeIdentityMismatch)
+{
+    m_pluginService->handshakePluginId = "伪造插件";
+
+    dcp::worker::v1::RegisterModelRequest request;
+    request.set_plugin_id("expected-plugin");
+    request.set_instance_id("expected-instance");
+    request.set_port(m_pluginPort);
+    request.set_advertised_endpoint("127.0.0.1:" + std::to_string(m_pluginPort));
+    request.set_model_version("1.0");
+    request.set_metadata_digest("expected-digest");
+    request.add_functions("calculate");
+    dcp::worker::v1::RegisterModelResponse response;
+    m_workerComponent->GetRegService()->RegisterModel(nullptr, &request, &response, nullptr);
+
+    EXPECT_NE(response.code(), 0);
+    EXPECT_FALSE(m_workerComponent->HasPlugin("expected-plugin"));
+}
+
+TEST_F(WorkerComponentTest, RejectsDisallowedEndpointBeforeHandshake)
+{
+    m_pluginService->handshakePluginId = "endpoint-plugin";
+    m_pluginService->handshakeInstanceId = "endpoint-instance";
+    m_pluginService->handshakeMetadataDigest = "endpoint-digest";
+
+    dcp::worker::v1::RegisterModelRequest request;
+    request.set_plugin_id("endpoint-plugin");
+    request.set_instance_id("endpoint-instance");
+    request.set_port(80);
+    request.set_advertised_endpoint("169.254.169.254:80");
+    request.set_metadata_digest("endpoint-digest");
+    dcp::worker::v1::RegisterModelResponse response;
+    m_workerComponent->GetRegService()->RegisterModel(nullptr, &request, &response, nullptr);
+
+    EXPECT_NE(response.code(), 0);
+    EXPECT_FALSE(m_workerComponent->HasPlugin("endpoint-plugin"));
+}
+
+TEST_F(WorkerComponentTest, RegistrationHmacRejectsMissingTagAndReplayedNonce)
+{
+    constexpr const char* kSecret = "unit-test-registration-secret";
+    m_workerComponent->GetRegService()->SetRegistrationSecret(kSecret);
+    m_pluginService->handshakePluginId = "secure-plugin";
+    m_pluginService->handshakePluginVersion = "1.0";
+    m_pluginService->handshakeInstanceId = "secure-instance";
+    m_pluginService->handshakeMetadataDigest = "secure-digest";
+    m_pluginService->handshakeAlgorithms = {"calculate"};
+
+    dcp::worker::v1::RegisterModelRequest request;
+    request.set_plugin_id("secure-plugin");
+    request.set_model_version("1.0");
+    request.set_instance_id("secure-instance");
+    request.set_port(m_pluginPort);
+    request.set_advertised_endpoint("127.0.0.1:" + std::to_string(m_pluginPort));
+    request.set_metadata_digest("secure-digest");
+    request.add_functions("calculate");
+
+    dcp::worker::v1::RegisterModelResponse missingTagResponse;
+    m_workerComponent->GetRegService()->RegisterModel(nullptr, &request, &missingTagResponse, nullptr);
+    EXPECT_NE(missingTagResponse.code(), 0);
+
+    SignPluginRequest(kSecret, &request);
+    dcp::worker::v1::RegisterModelResponse acceptedResponse;
+    m_workerComponent->GetRegService()->RegisterModel(nullptr, &request, &acceptedResponse, nullptr);
+    ASSERT_EQ(acceptedResponse.code(), 0);
+
+    dcp::worker::v1::RegisterModelResponse replayedResponse;
+    m_workerComponent->GetRegService()->RegisterModel(nullptr, &request, &replayedResponse, nullptr);
+    EXPECT_NE(replayedResponse.code(), 0);
+
+    dcp::worker::v1::RenewModelRequest renewRequest;
+    renewRequest.set_plugin_id("secure-plugin");
+    renewRequest.set_instance_id("secure-instance");
+    renewRequest.set_generation(acceptedResponse.generation());
+    renewRequest.set_lease_token(acceptedResponse.lease_token());
+    SignPluginRequest(kSecret, &renewRequest);
+    dcp::worker::v1::RenewModelResponse renewResponse;
+    m_workerComponent->GetRegService()->RenewModel(nullptr, &renewRequest, &renewResponse, nullptr);
+    ASSERT_EQ(renewResponse.code(), 0);
+    dcp::worker::v1::RenewModelResponse replayedRenewResponse;
+    m_workerComponent->GetRegService()->RenewModel(nullptr, &renewRequest, &replayedRenewResponse, nullptr);
+    EXPECT_NE(replayedRenewResponse.code(), 0);
+
+    dcp::worker::v1::UnregisterModelRequest unregisterRequest;
+    unregisterRequest.set_plugin_id("secure-plugin");
+    unregisterRequest.set_instance_id("secure-instance");
+    unregisterRequest.set_generation(acceptedResponse.generation());
+    unregisterRequest.set_lease_token(acceptedResponse.lease_token());
+    SignPluginRequest("错误密钥", &unregisterRequest);
+    dcp::worker::v1::UnregisterModelResponse wrongSecretResponse;
+    m_workerComponent->GetRegService()->UnregisterModel(nullptr, &unregisterRequest, &wrongSecretResponse, nullptr);
+    EXPECT_NE(wrongSecretResponse.code(), 0);
+    EXPECT_TRUE(m_workerComponent->HasPlugin("secure-plugin"));
+
+    SignPluginRequest(kSecret, &unregisterRequest);
+    dcp::worker::v1::UnregisterModelResponse unregisterResponse;
+    m_workerComponent->GetRegService()->UnregisterModel(nullptr, &unregisterRequest, &unregisterResponse, nullptr);
+    EXPECT_EQ(unregisterResponse.code(), 0);
 }
 
 TEST_F(WorkerComponentTest, RegisterAndExecuteByCatalogId)

@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "Log/LogConfig.h"
 
@@ -83,6 +84,7 @@ struct WorkerConfig
     std::string endpoint = kDefaultWorkerEndpoint;
     int maxConcurrency = kDefaultMaxConcurrency;
     std::string pluginDatabasePath = kDefaultPluginDatabasePath;
+    std::vector<std::string> allowedPluginEndpointHosts;
 };
 
 /**
@@ -93,6 +95,13 @@ struct StandaloneConfig
     int port = kDefaultMasterPort;
     int maxCompletedJobs = kDefaultMaxCompletedJobs;
     std::string pluginDatabasePath = kDefaultPluginDatabasePath;
+    std::vector<std::string> allowedPluginEndpointHosts;
+};
+
+/** @brief 插件注册平面安全配置 */
+struct PluginSecurityConfig
+{
+    std::string registrationSecret;
 };
 
 /**
@@ -105,6 +114,7 @@ struct AppConfig
     MasterConfig master;
     WorkerConfig worker;
     StandaloneConfig standalone;
+    PluginSecurityConfig pluginSecurity;
     log::LogConfig logging;
 
     /**

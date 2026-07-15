@@ -28,6 +28,7 @@
 #include "ModelLoader.h"
 #include "RegistrationHelper.h"
 #include "RegistrationSession.h"
+#include "Uuid/Uuid.h"
 #include "Log/Log.h"
 
 DEFINE_string(model_dir, "", "Algorithm package directory (containing model_info.json)");
@@ -36,6 +37,8 @@ DEFINE_string(register_to, "", "Worker endpoint for auto-registration (e.g., 127
 DEFINE_string(http, "", "HTTP listen endpoint (e.g., 0.0.0.0:8080)");
 DEFINE_string(input, "", "Input JSON for one-shot execution (outputs to stdout, then exit)");
 DEFINE_string(catalog, "", "Catalog JSON file path for benchmark matching");
+DEFINE_string(advertise, "", "Worker 可反连的插件 endpoint；默认使用实际监听地址");
+DEFINE_string(registration_secret, "", "插件注册 HMAC 共享密钥");
 
 int main(int argc, char* argv[])
 {
@@ -93,8 +96,11 @@ int main(int argc, char* argv[])
         return 0;
     }
 
+    const std::string instanceId = dcp::GenerateUuidV4();
+    const std::string metadataDigest = pluginId;
+
     // 构建 Service（接管 loader 所有权）
-    dcp::ModelManagerService service(std::move(loader));
+    dcp::ModelManagerService service(std::move(loader), instanceId, metadataDigest);
 
     brpc::Server server;
     if (server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
@@ -119,13 +125,15 @@ int main(int argc, char* argv[])
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
 
     // 4. 自注册到 Worker
+    const std::string advertisedEndpoint = FLAGS_advertise.empty() ? actualEndpoint : FLAGS_advertise;
     auto regCtx = dcp::PrepareRegistration(pluginId, pluginVersion, modelInfoJson, catalogId, algorithms, actualPort,
-                                           FLAGS_register_to);
+                                           FLAGS_register_to, instanceId, advertisedEndpoint);
 
     if (regCtx) {
         dcp::RegistrationSessionOptions sessionOptions;
         sessionOptions.registrationRequest.CopyFrom(regCtx->regReq);
         sessionOptions.workerEndpoint = regCtx->workerEndpoint;
+        sessionOptions.registrationSecret = FLAGS_registration_secret;
         dcp::RegistrationSession registrationSession(std::move(sessionOptions));
         if (!registrationSession.Start()) {
             WARNLOG("初始注册失败，将在后台持续重试: plugin_id=%s", regCtx->pluginId.c_str());

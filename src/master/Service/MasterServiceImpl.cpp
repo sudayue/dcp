@@ -8,6 +8,7 @@
  */
 
 #include "MasterServiceImpl.h"
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -19,6 +20,7 @@
 #include <brpc/http_status_code.h>
 #include <butil/time.h>
 #include "Executor/RpcJobExecutor.h"
+#include "Security/PluginRequestAuth.h"
 #include "Uuid/Uuid.h"
 #include "Job/JobModel.h"
 #include "PayloadNormalizer.h"
@@ -290,6 +292,7 @@ bool MasterServiceImpl::Init(const MasterInitConfig& config)
     }
 
     m_calculateTimeoutMs = config.calculateTimeoutMs;
+    m_controlPlaneSecret = config.controlPlaneSecret;
 
     m_workerRegistry = std::make_unique<WorkerRegistry>(config.workersList);
     m_workerPluginDirectory = std::make_unique<WorkerPluginDirectory>();
@@ -472,6 +475,11 @@ size_t MasterServiceImpl::GetCompletedJobCount() const
 void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
                                        dcp::v1::RegisterWorkerResponse* response)
 {
+    if (!AcceptControlPlaneNonce(request.auth_timestamp_ms(), request.auth_nonce(),
+                                 VerifyControlPlaneRequest(m_controlPlaneSecret, request))) {
+        WriteResponse(response, ErrorCode::kInvalidArgument, "Worker 注册鉴权失败");
+        return;
+    }
     if (request.endpoint().empty()) {
         WriteResponse(response, ErrorCode::kInvalidArgument, "endpoint is required");
         return;
@@ -496,6 +504,11 @@ void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& req
 void MasterServiceImpl::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
                                          dcp::v1::UnregisterWorkerResponse* response)
 {
+    if (!AcceptControlPlaneNonce(request.auth_timestamp_ms(), request.auth_nonce(),
+                                 VerifyControlPlaneRequest(m_controlPlaneSecret, request))) {
+        WriteResponse(response, ErrorCode::kInvalidArgument, "Worker 注销鉴权失败");
+        return;
+    }
     if (request.endpoint().empty()) {
         WriteResponse(response, ErrorCode::kInvalidArgument, "endpoint is required");
         return;
@@ -516,6 +529,11 @@ void MasterServiceImpl::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest&
 void MasterServiceImpl::UpdateWorkerAlgorithms(const dcp::v1::UpdateWorkerAlgorithmsRequest& request,
                                                dcp::v1::UpdateWorkerAlgorithmsResponse* response)
 {
+    if (!AcceptControlPlaneNonce(request.auth_timestamp_ms(), request.auth_nonce(),
+                                 VerifyControlPlaneRequest(m_controlPlaneSecret, request))) {
+        WriteResponse(response, ErrorCode::kInvalidArgument, "Worker 算法上报鉴权失败");
+        return;
+    }
     if (request.endpoint().empty()) {
         WriteResponse(response, ErrorCode::kInvalidArgument, "endpoint is required");
         return;
@@ -538,6 +556,12 @@ void MasterServiceImpl::UpdateWorkerAlgorithms(const dcp::v1::UpdateWorkerAlgori
 void MasterServiceImpl::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
                                              dcp::v1::ReportWorkerSnapshotResponse* response)
 {
+    if (!AcceptControlPlaneNonce(request.auth_timestamp_ms(), request.auth_nonce(),
+                                 VerifyControlPlaneRequest(m_controlPlaneSecret, request))) {
+        WriteResponse(response, ErrorCode::kInvalidArgument, "Worker 快照上报鉴权失败");
+        response->set_master_epoch(m_masterEpoch);
+        return;
+    }
     if (request.endpoint().empty() || request.worker_instance_id().empty() || request.revision() == 0) {
         WriteResponse(response, ErrorCode::kInvalidArgument, "Worker 快照缺少身份或 revision");
         response->set_master_epoch(m_masterEpoch);
@@ -566,6 +590,28 @@ void MasterServiceImpl::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshot
     const ErrorCode errorCode =
         result.status == SnapshotApplyStatus::kStale ? ErrorCode::kConflict : ErrorCode::kInvalidArgument;
     WriteResponse(response, errorCode, result.message);
+}
+
+bool MasterServiceImpl::AcceptControlPlaneNonce(std::int64_t timestampMs, const std::string& nonce, bool signatureValid)
+{
+    if (m_controlPlaneSecret.empty()) {
+        return true;
+    }
+    constexpr std::int64_t kAllowedClockSkewMs = 5 * 60 * 1000;
+    const std::int64_t nowMs = CurrentUnixTimeMs();
+    if (!signatureValid || nonce.empty() || timestampMs < nowMs - kAllowedClockSkewMs ||
+        timestampMs > nowMs + kAllowedClockSkewMs) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_controlPlaneAuthMutex);
+    for (auto iterator = m_controlPlaneNonces.begin(); iterator != m_controlPlaneNonces.end();) {
+        if (iterator->second < nowMs - kAllowedClockSkewMs) {
+            iterator = m_controlPlaneNonces.erase(iterator);
+        } else {
+            ++iterator;
+        }
+    }
+    return m_controlPlaneNonces.emplace(nonce, timestampMs).second;
 }
 
 // ==================== RPC 接口实现 ====================

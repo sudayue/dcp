@@ -79,7 +79,7 @@ public:
      * @return true 初始化成功
      * @return false 初始化失败（地址解析错误等）
      */
-    bool Init(const std::string& masterAddress);
+    bool Init(const std::string& masterAddress, std::string controlPlaneSecret = {});
 
     // ==================== WorkerSchedulerApi 接口实现 ====================
 
@@ -132,6 +132,7 @@ private:
 
     brpc::Channel m_channel;                                  ///< brpc 通道，线程安全
     std::unique_ptr<dcp::v1::MasterHttpService_Stub> m_stub;  ///< RPC Stub，由 Channel 创建
+    std::string m_controlPlaneSecret;                         ///< Worker→Master 控制面 HMAC 密钥
 };
 
 // ==================== 模板实现（头文件内，支持跨翻译单元调用） ====================

@@ -69,8 +69,19 @@
 
 ### 阶段 11：R6 注册安全、身份验证与网络寻址
 
+- **状态：** complete
+- Handshake 已严格绑定协议版本、plugin/instance 身份、版本、算法集合和 metadata digest。
+- `advertised_endpoint` 支持显式 IP/DNS，Worker 在反连前按回环、精确主机、IPv4 CIDR 或 DNS 后缀白名单校验。
+- Plugin→Worker 注册/续租/注销使用 HMAC-SHA256、五分钟时间窗和一次性 nonce 防重放。
+- Worker→Master 注册/注销/算法上报/完整快照使用同一控制面认证机制。
+- ModelManager 支持显式 `--advertise`，插件服务以自身实例身份响应 Handshake。
+- 新增 `docs/plugin-security.md`，记录生产密钥、mTLS sidecar、证书轮换和运维检查。
+- Debug 完整构建通过；全量 26/26 测试通过，总耗时 228.75 秒。
+
+### 阶段 12：R7 插件 ABI、并发、超时与资源隔离
+
 - **状态：** in_progress
-- 下一步：先为严格 Handshake、非法 advertised endpoint、错误鉴权和 nonce 重放添加失败测试。
+- 下一步：先审计 ModelLoader/PluginHost ABI 与执行线程模型，添加未知 ABI、异常、载荷上限和并发上限失败测试。
 
 ### 阶段 1：现状审查
 
@@ -138,6 +149,10 @@
 | R5 实时状态分层 | `dcp_worker_component_test` | 陈旧行不可执行，元数据缺失不移除实时路由 | 15/15 通过 | 通过 |
 | R5 完整构建 | `./scripts/build.sh debug` | 编译成功、无新增警告 | 成功 | 通过 |
 | R5 全量测试 | `./scripts/run_tests.sh`（沙箱外） | 26/26 目标通过 | 26/26 通过，248.67 秒 | 通过 |
+| R6 Worker 注册安全 | `dcp_worker_component_test` | 身份不一致、非法端点、缺失/错误签名和重放均拒绝 | 18/18 通过 | 通过 |
+| R6 Master 控制面鉴权 | `MasterControlPlaneAuthTest.*` | 未签名和重放 Worker 注册均拒绝 | 1/1 通过 | 通过 |
+| R6 完整构建 | `./scripts/build.sh debug` | 编译成功、无新增警告 | 成功，63 个增量步骤 | 通过 |
+| R6 全量测试 | `./scripts/run_tests.sh`（沙箱外） | 26/26 目标通过 | 26/26 通过，228.75 秒 | 通过 |
 
 ## 错误日志
 
@@ -161,11 +176,11 @@
 
 | 问题 | 答案 |
 |---|---|
-| 我在哪里？ | R0～R5 已完成，R6 注册安全实施中 |
-| 我要去哪里？ | 完成 R6 后依次推进 R7～R8 |
+| 我在哪里？ | R0～R6 已完成，R7 ABI 与资源隔离实施中 |
+| 我要去哪里？ | 完成 R7 后推进 R8 可观测性、故障测试和迁移收尾 |
 | 目标是什么？ | 建立路由正确、重启收敛、无 ABA、plugin-aware、安全且 ABI 稳定的插件框架 |
 | 我学到了什么？ | 见 `findings.md` |
-| 我做了什么？ | 完成显式路由、实例租约、快照收敛、插件亲和调度及持久化/实时状态分层 |
+| 我做了什么？ | 完成路由/租约/快照/持久化整改，并为插件注册和 Worker 控制面建立认证与反连策略 |
 
 ---
 

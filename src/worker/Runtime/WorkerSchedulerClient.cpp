@@ -11,6 +11,7 @@
 #include <memory>
 #include "Config/AppConfig.h"
 #include "Log/Log.h"
+#include "Security/PluginRequestAuth.h"
 
 #include <brpc/controller.h>
 #include "Job/JobModel.h"
@@ -37,7 +38,7 @@ WorkerSchedulerClient::WorkerSchedulerClient() {}
  * @param masterAddress Master 地址（如 "127.0.0.1:8710"）
  * @return true 初始化成功
  */
-bool WorkerSchedulerClient::Init(const std::string& masterAddress)
+bool WorkerSchedulerClient::Init(const std::string& masterAddress, std::string controlPlaneSecret)
 {
     brpc::ChannelOptions options;
     options.protocol = kBrpcProtocol;
@@ -54,6 +55,7 @@ bool WorkerSchedulerClient::Init(const std::string& masterAddress)
     }
 
     m_stub = std::make_unique<dcp::v1::MasterHttpService_Stub>(&m_channel);
+    m_controlPlaneSecret = std::move(controlPlaneSecret);
 
     INFOLOG("Initialized: master=%s", masterAddress.c_str());
     return true;
@@ -62,25 +64,33 @@ bool WorkerSchedulerClient::Init(const std::string& masterAddress)
 void WorkerSchedulerClient::RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
                                            dcp::v1::RegisterWorkerResponse* response)
 {
-    CallRpc(&dcp::v1::MasterHttpService_Stub::RegisterWorker, request, response);
+    dcp::v1::RegisterWorkerRequest signedRequest(request);
+    SignControlPlaneRequest(m_controlPlaneSecret, &signedRequest);
+    CallRpc(&dcp::v1::MasterHttpService_Stub::RegisterWorker, signedRequest, response);
 }
 
 void WorkerSchedulerClient::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
                                              dcp::v1::UnregisterWorkerResponse* response)
 {
-    CallRpc(&dcp::v1::MasterHttpService_Stub::UnregisterWorker, request, response);
+    dcp::v1::UnregisterWorkerRequest signedRequest(request);
+    SignControlPlaneRequest(m_controlPlaneSecret, &signedRequest);
+    CallRpc(&dcp::v1::MasterHttpService_Stub::UnregisterWorker, signedRequest, response);
 }
 
 void WorkerSchedulerClient::UpdateWorkerAlgorithms(const dcp::v1::UpdateWorkerAlgorithmsRequest& request,
                                                    dcp::v1::UpdateWorkerAlgorithmsResponse* response)
 {
-    CallRpc(&dcp::v1::MasterHttpService_Stub::UpdateWorkerAlgorithms, request, response);
+    dcp::v1::UpdateWorkerAlgorithmsRequest signedRequest(request);
+    SignControlPlaneRequest(m_controlPlaneSecret, &signedRequest);
+    CallRpc(&dcp::v1::MasterHttpService_Stub::UpdateWorkerAlgorithms, signedRequest, response);
 }
 
 void WorkerSchedulerClient::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
                                                  dcp::v1::ReportWorkerSnapshotResponse* response)
 {
-    CallRpc(&dcp::v1::MasterHttpService_Stub::ReportWorkerSnapshot, request, response);
+    dcp::v1::ReportWorkerSnapshotRequest signedRequest(request);
+    SignControlPlaneRequest(m_controlPlaneSecret, &signedRequest);
+    CallRpc(&dcp::v1::MasterHttpService_Stub::ReportWorkerSnapshot, signedRequest, response);
 }
 
 }  // namespace dcp

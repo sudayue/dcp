@@ -23,7 +23,8 @@
 
 namespace fs = std::filesystem;
 
-int main(int argc, char* argv[]) {
+int main(int argc, char* argv[])
+{
     // 步骤 1：解析 --config 路径
     std::string configPath = dcp::ParseConfigPath(argc, argv, "config/dcp.yaml");
 
@@ -42,6 +43,7 @@ int main(int argc, char* argv[]) {
     opts.masterConfig.channel = appConfig.master.channel;
     opts.masterConfig.calculateTimeoutMs = appConfig.master.calculateTimeoutMs;
     opts.masterConfig.maxCompletedJobs = appConfig.master.maxCompletedJobs;
+    opts.masterConfig.controlPlaneSecret = appConfig.pluginSecurity.registrationSecret;
 
     // 步骤 4：启动 Master
     dcp::MasterApp app(opts);

@@ -123,6 +123,8 @@ bool StandaloneApp::Start()
     // 装配移除回调：UnregisterModel / 驱逐时删除 SQLite 记录
     m_workerComponent->GetRegService()->SetRemoveCallback(
         [this](const std::string& pluginId) { m_workerComponent->DeletePlugin(pluginId); });
+    m_workerComponent->GetRegService()->SetAllowedEndpointHosts(m_options.allowedPluginEndpointHosts);
+    m_workerComponent->GetRegService()->SetRegistrationSecret(m_options.pluginRegistrationSecret);
 
     // 启动健康探测：清理崩溃且永不重注册的插件残留路由（层 3）
     m_workerComponent->StartHealthProbe();

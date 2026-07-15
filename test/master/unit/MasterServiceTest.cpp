@@ -21,6 +21,7 @@
 #include "Service/MasterServiceImpl.h"
 #include "Executor/JobExecutor.h"
 #include "Job/JobModel.h"
+#include "Security/PluginRequestAuth.h"
 #include "scheduler.pb.h"
 
 namespace fs = std::filesystem;
@@ -126,6 +127,34 @@ TEST_F(MasterServiceTestFixture, RegisterWorker_Success)
     dcp::v1::RegisterWorkerResponse response;
     master_.RegisterWorker(request, &response);
     EXPECT_EQ(response.code(), 0);
+}
+
+TEST(MasterControlPlaneAuthTest, RejectsUnsignedAndReplayedWorkerRegistration)
+{
+    const std::string workersPath = (fs::temp_directory_path() / "dcp_master_auth_workers.list").string();
+    fs::remove(workersPath);
+    MasterServiceImpl master;
+    MasterInitConfig config;
+    config.workersList = workersPath;
+    config.controlPlaneSecret = "master-worker-secret";
+    ASSERT_TRUE(master.Init(config));
+
+    dcp::v1::RegisterWorkerRequest request;
+    request.set_endpoint("127.0.0.1:9080");
+    request.set_worker_instance_id("secure-worker-instance");
+    dcp::v1::RegisterWorkerResponse unsignedResponse;
+    master.RegisterWorker(request, &unsignedResponse);
+    EXPECT_NE(unsignedResponse.code(), 0);
+
+    SignControlPlaneRequest(config.controlPlaneSecret, &request);
+    dcp::v1::RegisterWorkerResponse acceptedResponse;
+    master.RegisterWorker(request, &acceptedResponse);
+    ASSERT_EQ(acceptedResponse.code(), 0);
+
+    dcp::v1::RegisterWorkerResponse replayedResponse;
+    master.RegisterWorker(request, &replayedResponse);
+    EXPECT_NE(replayedResponse.code(), 0);
+    fs::remove(workersPath);
 }
 
 TEST_F(MasterServiceTestFixture, RegisterWorker_MissingEndpoint)

@@ -73,6 +73,8 @@ public:
         std::string workerEndpoint;      ///\< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
         int maxConcurrency = 4;          ///\< 最大并发作业数，默认 4
         std::string pluginDatabasePath;  ///< 插件描述数据库路径
+        std::vector<std::string> allowedPluginEndpointHosts;  ///< 允许反连的插件主机或 DNS 后缀
+        std::string pluginRegistrationSecret;                 ///< 插件注册 HMAC 共享密钥
 
         /**
          * @brief 默认构造函数
@@ -161,13 +163,15 @@ private:
     /// 失败按指数退避重试（覆盖 Master 后启动 / 重启 / 持续不可达）。
     static void* ReportAlgorithmsRoutine(void* arg);
 
-    std::atomic<bool> m_started{false};  ///< 启动状态标志
-    std::string m_masterAddress;         ///< Master 地址
-    std::string m_workerEndpoint;        ///< Worker endpoint
-    std::string m_workerInstanceId;      ///< Worker 进程实例标识
-    std::string m_masterEpoch;           ///< 最近确认的 Master 进程标识
-    int m_maxConcurrency = 4;            ///< 最大并发作业数
-    std::string m_pluginDatabasePath;    ///< 插件描述数据库路径
+    std::atomic<bool> m_started{false};                     ///< 启动状态标志
+    std::string m_masterAddress;                            ///< Master 地址
+    std::string m_workerEndpoint;                           ///< Worker endpoint
+    std::string m_workerInstanceId;                         ///< Worker 进程实例标识
+    std::string m_masterEpoch;                              ///< 最近确认的 Master 进程标识
+    int m_maxConcurrency = 4;                               ///< 最大并发作业数
+    std::string m_pluginDatabasePath;                       ///< 插件描述数据库路径
+    std::vector<std::string> m_allowedPluginEndpointHosts;  ///< 允许反连的插件主机
+    std::string m_pluginRegistrationSecret;                 ///< 插件注册 HMAC 共享密钥
 
     WorkerComponent m_workerComponent;                   ///< 插件自注册与执行内核
     WorkerSchedulerClient m_schedulerClient;             ///< 调度客户端（内联创建）

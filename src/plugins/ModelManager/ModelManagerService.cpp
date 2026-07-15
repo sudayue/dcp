@@ -14,28 +14,30 @@
 
 namespace dcp {
 
-ModelManagerService::ModelManagerService(std::unique_ptr<ModelLoader> loader)
-    : m_loader(std::move(loader))
-    , m_pluginId(m_loader->GetPluginId())
-    , m_pluginVersion(m_loader->GetVersion())
-    , m_modelInfoJson(m_loader->GetModelInfoJson())
-    , m_catalogId(m_loader->GetCatalogId())
-    , m_algorithms(m_loader->GetAlgorithms())
+ModelManagerService::ModelManagerService(std::unique_ptr<ModelLoader> loader, std::string instanceId,
+                                         std::string metadataDigest)
+    : m_loader(std::move(loader)),
+      m_pluginId(m_loader->GetPluginId()),
+      m_pluginVersion(m_loader->GetVersion()),
+      m_modelInfoJson(m_loader->GetModelInfoJson()),
+      m_catalogId(m_loader->GetCatalogId()),
+      m_algorithms(m_loader->GetAlgorithms()),
+      m_instanceId(std::move(instanceId)),
+      m_metadataDigest(std::move(metadataDigest))
 {
 }
 
 void ModelManagerService::Handshake(google::protobuf::RpcController* controller,
                                     const dcp::plugin::v1::PluginHandshakeRequest* request,
-                                    dcp::plugin::v1::PluginHandshakeResponse* response,
-                                    google::protobuf::Closure* done)
+                                    dcp::plugin::v1::PluginHandshakeResponse* response, google::protobuf::Closure* done)
 {
     (void)controller;
     brpc::ClosureGuard guard(done);
 
     if (request->protocol_version() != 2) {
         response->set_code(kPluginErrorProtocolMismatch);
-        response->set_message(
-            "protocol version mismatch: got " + std::to_string(request->protocol_version()) + ", expected 2");
+        response->set_message("protocol version mismatch: got " + std::to_string(request->protocol_version()) +
+                              ", expected 2");
         return;
     }
 
@@ -43,6 +45,8 @@ void ModelManagerService::Handshake(google::protobuf::RpcController* controller,
     response->set_protocol_version(2);
     response->set_plugin_id(m_pluginId);
     response->set_plugin_version(m_pluginVersion);
+    response->set_instance_id(m_instanceId);
+    response->set_metadata_digest(m_metadataDigest);
     for (const auto& algo : m_algorithms) {
         response->add_algorithms(algo);
     }
@@ -50,8 +54,7 @@ void ModelManagerService::Handshake(google::protobuf::RpcController* controller,
 
 void ModelManagerService::Execute(google::protobuf::RpcController* controller,
                                   const dcp::plugin::v1::PluginExecuteRequest* request,
-                                  dcp::plugin::v1::PluginExecuteResponse* response,
-                                  google::protobuf::Closure* done)
+                                  dcp::plugin::v1::PluginExecuteResponse* response, google::protobuf::Closure* done)
 {
     (void)controller;
     brpc::ClosureGuard guard(done);
@@ -61,9 +64,8 @@ void ModelManagerService::Execute(google::protobuf::RpcController* controller,
         effectiveAlgorithm = m_algorithms[0];
     }
 
-    INFOLOG("request_id=%s plugin_id=%s algorithm=%s (effective=%s)",
-            request->request_id().c_str(), request->plugin_id().c_str(),
-            request->algorithm().c_str(), effectiveAlgorithm.c_str());
+    INFOLOG("request_id=%s plugin_id=%s algorithm=%s (effective=%s)", request->request_id().c_str(),
+            request->plugin_id().c_str(), request->algorithm().c_str(), effectiveAlgorithm.c_str());
 
     bool algoValid = std::find(m_algorithms.begin(), m_algorithms.end(), effectiveAlgorithm) != m_algorithms.end();
     if (!algoValid) {
@@ -78,8 +80,8 @@ void ModelManagerService::Execute(google::protobuf::RpcController* controller,
         return;
     }
 
-    INFOLOG("algorithm=%s request_id=%s payload_len=%zu",
-        effectiveAlgorithm.c_str(), request->request_id().c_str(), request->payload_json().size());
+    INFOLOG("algorithm=%s request_id=%s payload_len=%zu", effectiveAlgorithm.c_str(), request->request_id().c_str(),
+            request->payload_json().size());
 
     std::string output;
     int rc = m_loader->Execute(request->payload_json(), output);

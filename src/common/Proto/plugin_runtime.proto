@@ -23,6 +23,11 @@ message AlgorithmResult {
 
 message PluginHandshakeRequest {
     int32 protocol_version = 1;
+    string expected_plugin_id = 2;
+    string expected_instance_id = 3;
+    string expected_plugin_version = 4;
+    repeated string expected_algorithms = 5;
+    string expected_metadata_digest = 6;
 }
 
 message PluginHandshakeResponse {
@@ -32,6 +37,8 @@ message PluginHandshakeResponse {
     string plugin_id = 4;
     string plugin_version = 5;
     repeated string algorithms = 6;
+    string instance_id = 7;
+    string metadata_digest = 8;
 }
 
 // ==================== Execute ====================

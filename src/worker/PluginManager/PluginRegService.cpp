@@ -8,6 +8,10 @@
 #include "PluginRegService.h"
 
 #include <chrono>
+#include <algorithm>
+#include <arpa/inet.h>
+#include <charconv>
+#include <set>
 
 #include <brpc/channel.h>
 #include <brpc/controller.h>
@@ -15,6 +19,7 @@
 
 #include "PluginRegistry.h"
 #include "Config/AppConfig.h"
+#include "Security/PluginRequestAuth.h"
 #include "plugins/PluginConstants.h"
 #include "plugin_runtime.pb.h"
 #include "Log/Log.h"
@@ -23,26 +28,57 @@ namespace dcp {
 
 namespace {
 
+bool MatchesIpv4Cidr(const std::string& host, const std::string& rule)
+{
+    const std::size_t separator = rule.find('/');
+    if (separator == std::string::npos) {
+        return false;
+    }
+    in_addr hostAddress{};
+    in_addr networkAddress{};
+    if (inet_pton(AF_INET, host.c_str(), &hostAddress) != 1 ||
+        inet_pton(AF_INET, rule.substr(0, separator).c_str(), &networkAddress) != 1) {
+        return false;
+    }
+    int prefixLength = -1;
+    const std::string prefix = rule.substr(separator + 1);
+    const auto parseResult = std::from_chars(prefix.data(), prefix.data() + prefix.size(), prefixLength);
+    if (parseResult.ec != std::errc{} || parseResult.ptr != prefix.data() + prefix.size() || prefixLength < 0 ||
+        prefixLength > 32) {
+        return false;
+    }
+    const std::uint32_t mask = prefixLength == 0 ? 0U : 0xFFFFFFFFU << (32 - prefixLength);
+    return (ntohl(hostAddress.s_addr) & mask) == (ntohl(networkAddress.s_addr) & mask);
+}
+
 /// 单次 Handshake RPC：构造请求、校验 code==0 且 protocol_version 匹配。
 /// VerifyPlugin 在重试循环中调用本函数（插件进程可能刚启动，需稍候）。
-bool DoHandshakeRpc(dcp::plugin::v1::PluginRuntimeService_Stub& stub, int expectedProtocolVersion, int timeoutMs)
+bool DoHandshakeRpc(dcp::plugin::v1::PluginRuntimeService_Stub& stub, int expectedProtocolVersion, int timeoutMs,
+                    const dcp::worker::v1::RegisterModelRequest& registration,
+                    dcp::plugin::v1::PluginHandshakeResponse* response)
 {
     dcp::plugin::v1::PluginHandshakeRequest req;
     req.set_protocol_version(expectedProtocolVersion);
+    req.set_expected_plugin_id(registration.plugin_id());
+    req.set_expected_instance_id(registration.instance_id());
+    req.set_expected_plugin_version(registration.model_version());
+    req.set_expected_metadata_digest(registration.metadata_digest());
+    for (const auto& algorithm : registration.functions()) {
+        req.add_expected_algorithms(algorithm);
+    }
 
-    dcp::plugin::v1::PluginHandshakeResponse resp;
     brpc::Controller cntl;
     cntl.set_timeout_ms(timeoutMs);
 
-    stub.Handshake(&cntl, &req, &resp, nullptr);
+    stub.Handshake(&cntl, &req, response, nullptr);
 
     if (cntl.Failed()) {
         return false;
     }
-    if (resp.code() != 0) {
+    if (response->code() != 0) {
         return false;
     }
-    if (resp.protocol_version() != expectedProtocolVersion) {
+    if (response->protocol_version() != expectedProtocolVersion) {
         return false;
     }
     return true;
@@ -51,6 +87,18 @@ bool DoHandshakeRpc(dcp::plugin::v1::PluginRuntimeService_Stub& stub, int expect
 }  // namespace
 
 PluginRegService::PluginRegService(PluginRegistry* registry) : m_registry(registry) {}
+
+void PluginRegService::SetAllowedEndpointHosts(std::vector<std::string> allowedHosts)
+{
+    m_allowedEndpointHosts = std::move(allowedHosts);
+}
+
+void PluginRegService::SetRegistrationSecret(std::string secret)
+{
+    std::lock_guard<std::mutex> lock(m_authMutex);
+    m_registrationSecret = std::move(secret);
+    m_seenNonces.clear();
+}
 
 void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
                                      const dcp::worker::v1::RegisterModelRequest* request,
@@ -61,6 +109,12 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
     if (!request) {
         response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("注册请求为空");
+        return;
+    }
+    if (!AcceptAuthenticatedNonce(request->auth_timestamp_ms(), request->auth_nonce(),
+                                  VerifyPluginRequest(m_registrationSecret, *request))) {
+        response->set_code(kPluginErrorRegistrationFailure);
+        response->set_message("插件注册鉴权失败");
         return;
     }
 
@@ -84,6 +138,14 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
         request->advertised_endpoint().empty() ? "127.0.0.1:" + std::to_string(port) : request->advertised_endpoint();
     const std::string instanceId =
         isLegacyRequest ? "legacy:" + pluginId + ":" + std::to_string(port) : request->instance_id();
+
+    if (!IsEndpointAllowed(advertisedEndpoint)) {
+        WARNLOG("拒绝不在允许范围内的插件反连地址: plugin_id=%s endpoint=%s", pluginId.c_str(),
+                advertisedEndpoint.c_str());
+        response->set_code(kPluginErrorRegistrationFailure);
+        response->set_message("插件发布地址不在允许范围内");
+        return;
+    }
 
     // 反连插件做 Handshake 验证
     if (!VerifyPlugin(advertisedEndpoint, *request)) {
@@ -155,6 +217,12 @@ void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/
         response->set_message("注销请求为空");
         return;
     }
+    if (!AcceptAuthenticatedNonce(request->auth_timestamp_ms(), request->auth_nonce(),
+                                  VerifyPluginRequest(m_registrationSecret, *request))) {
+        response->set_code(kPluginErrorRegistrationFailure);
+        response->set_message("插件注销鉴权失败");
+        return;
+    }
 
     bool removed = false;
     if (request->instance_id().empty() && request->generation() == 0 && request->lease_token().empty()) {
@@ -198,6 +266,12 @@ void PluginRegService::RenewModel(google::protobuf::RpcController* /*cntl*/,
         response->set_message("续租请求为空");
         return;
     }
+    if (!AcceptAuthenticatedNonce(request->auth_timestamp_ms(), request->auth_nonce(),
+                                  VerifyPluginRequest(m_registrationSecret, *request))) {
+        response->set_code(kPluginErrorRegistrationFailure);
+        response->set_message("插件续租鉴权失败");
+        return;
+    }
 
     const auto route = m_registry->FindRoute(request->plugin_id());
     if (!route.has_value()) {
@@ -223,8 +297,7 @@ void PluginRegService::RenewModel(google::protobuf::RpcController* /*cntl*/,
     response->set_lease_ttl_ms(kDefaultPluginLeaseTtlMs);
 }
 
-bool PluginRegService::VerifyPlugin(const std::string& endpoint,
-                                    const dcp::worker::v1::RegisterModelRequest& /*request*/)
+bool PluginRegService::VerifyPlugin(const std::string& endpoint, const dcp::worker::v1::RegisterModelRequest& request)
 {
     brpc::Channel channel;
     brpc::ChannelOptions options;
@@ -242,13 +315,79 @@ bool PluginRegService::VerifyPlugin(const std::string& endpoint,
 
     // 轮询 Handshake（插件可能刚启动，稍等片刻）
     for (int attempt = 0; attempt < 10; ++attempt) {
-        if (DoHandshakeRpc(stub, 2, 2000)) {
-            return true;  // Handshake 成功
+        dcp::plugin::v1::PluginHandshakeResponse response;
+        if (!DoHandshakeRpc(stub, 2, 2000, request, &response)) {
+            continue;
         }
+        const std::set<std::string> registeredAlgorithms(request.functions().begin(), request.functions().end());
+        const std::set<std::string> runtimeAlgorithms(response.algorithms().begin(), response.algorithms().end());
+        if (response.plugin_id() == request.plugin_id() && response.instance_id() == request.instance_id() &&
+            response.plugin_version() == request.model_version() && runtimeAlgorithms == registeredAlgorithms &&
+            response.metadata_digest() == request.metadata_digest()) {
+            return true;
+        }
+        WARNLOG("插件 Handshake 身份不一致: endpoint=%s plugin_id=%s", endpoint.c_str(), request.plugin_id().c_str());
+        return false;
     }
 
     ERRLOG("handshake failed for %s after retries", endpoint.c_str());
     return false;
+}
+
+bool PluginRegService::IsEndpointAllowed(const std::string& endpoint) const
+{
+    const std::size_t separator = endpoint.rfind(':');
+    if (separator == std::string::npos || separator == 0 || separator + 1 >= endpoint.size()) {
+        return false;
+    }
+    std::string host = endpoint.substr(0, separator);
+    int port = 0;
+    const std::string portText = endpoint.substr(separator + 1);
+    const auto portResult = std::from_chars(portText.data(), portText.data() + portText.size(), port);
+    if (portResult.ec != std::errc{} || portResult.ptr != portText.data() + portText.size() || port <= 0 ||
+        port > 65535) {
+        return false;
+    }
+    if (host.front() == '[' && host.back() == ']') {
+        host = host.substr(1, host.size() - 2);
+    }
+    if (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+        return true;
+    }
+    return std::any_of(m_allowedEndpointHosts.begin(), m_allowedEndpointHosts.end(), [&host](const std::string& rule) {
+        if (rule.empty()) {
+            return false;
+        }
+        if (rule.find('/') != std::string::npos) {
+            return MatchesIpv4Cidr(host, rule);
+        }
+        if (rule.front() != '.') {
+            return host == rule;
+        }
+        return host.size() > rule.size() && host.compare(host.size() - rule.size(), rule.size(), rule) == 0;
+    });
+}
+
+bool PluginRegService::AcceptAuthenticatedNonce(std::int64_t timestampMs, const std::string& nonce, bool signatureValid)
+{
+    if (m_registrationSecret.empty()) {
+        return true;
+    }
+    constexpr std::int64_t kAllowedClockSkewMs = 5 * 60 * 1000;
+    const std::int64_t nowMs = CurrentUnixTimeMs();
+    if (!signatureValid || nonce.empty() || timestampMs < nowMs - kAllowedClockSkewMs ||
+        timestampMs > nowMs + kAllowedClockSkewMs) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_authMutex);
+    for (auto iterator = m_seenNonces.begin(); iterator != m_seenNonces.end();) {
+        if (iterator->second < nowMs - kAllowedClockSkewMs) {
+            iterator = m_seenNonces.erase(iterator);
+        } else {
+            ++iterator;
+        }
+    }
+    return m_seenNonces.emplace(nonce, timestampMs).second;
 }
 
 }  // namespace dcp

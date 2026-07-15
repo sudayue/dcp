@@ -25,6 +25,7 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <brpc/server.h>
 
@@ -52,9 +53,11 @@ public:
      */
     struct Options
     {
-        int port;                        ///< HTTP 服务端口
-        int maxCompletedJobs;            ///< 已完成作业最大缓存数（0=不限）
-        std::string pluginDatabasePath;  ///< 插件描述数据库路径
+        int port;                                             ///< HTTP 服务端口
+        int maxCompletedJobs;                                 ///< 已完成作业最大缓存数（0=不限）
+        std::string pluginDatabasePath;                       ///< 插件描述数据库路径
+        std::vector<std::string> allowedPluginEndpointHosts;  ///< 允许反连的插件主机或 DNS 后缀
+        std::string pluginRegistrationSecret;                 ///< 插件注册 HMAC 共享密钥
 
         Options()
             : port(kDefaultMasterPort),

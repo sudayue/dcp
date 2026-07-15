@@ -52,9 +52,14 @@ worker:
   endpoint: "10.0.0.2:8720"
   max_concurrency: 8
   plugin_database_path: "/var/lib/dcp/worker-plugins.db"
+  allowed_plugin_endpoint_hosts: ["plugin-a", ".plugins.internal", "10.20.0.0/16"]
 standalone:
   port: 8080
   plugin_database_path: "/var/lib/dcp/standalone-plugins.db"
+  allowed_plugin_endpoint_hosts: ["standalone-plugin"]
+plugin:
+  security:
+    registration_secret: "test-secret"
 logging:
   level: "WARNING"
   max_size: 1048576
@@ -79,10 +84,14 @@ logging:
     EXPECT_EQ(config.worker.endpoint, "10.0.0.2:8720");
     EXPECT_EQ(config.worker.maxConcurrency, 8);
     EXPECT_EQ(config.worker.pluginDatabasePath, "/var/lib/dcp/worker-plugins.db");
+    EXPECT_EQ(config.worker.allowedPluginEndpointHosts,
+              (std::vector<std::string>{"plugin-a", ".plugins.internal", "10.20.0.0/16"}));
 
     // Standalone
     EXPECT_EQ(config.standalone.port, 8080);
     EXPECT_EQ(config.standalone.pluginDatabasePath, "/var/lib/dcp/standalone-plugins.db");
+    EXPECT_EQ(config.standalone.allowedPluginEndpointHosts, (std::vector<std::string>{"standalone-plugin"}));
+    EXPECT_EQ(config.pluginSecurity.registrationSecret, "test-secret");
 
     // Logging
     EXPECT_EQ(config.logging.level, "WARNING");

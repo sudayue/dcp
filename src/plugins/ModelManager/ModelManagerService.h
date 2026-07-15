@@ -16,26 +16,22 @@
 
 namespace dcp {
 
-class ModelManagerService : public dcp::plugin::v1::PluginRuntimeService {
+class ModelManagerService : public dcp::plugin::v1::PluginRuntimeService
+{
 public:
     /// 接管 loader 所有权；从 loader 读取 pluginId/version/algorithms 等供 Handshake 使用
-    explicit ModelManagerService(std::unique_ptr<ModelLoader> loader);
+    ModelManagerService(std::unique_ptr<ModelLoader> loader, std::string instanceId, std::string metadataDigest);
     ~ModelManagerService() override = default;
 
-    void Handshake(google::protobuf::RpcController* controller,
-                   const dcp::plugin::v1::PluginHandshakeRequest* request,
-                   dcp::plugin::v1::PluginHandshakeResponse* response,
-                   google::protobuf::Closure* done) override;
+    void Handshake(google::protobuf::RpcController* controller, const dcp::plugin::v1::PluginHandshakeRequest* request,
+                   dcp::plugin::v1::PluginHandshakeResponse* response, google::protobuf::Closure* done) override;
 
-    void Execute(google::protobuf::RpcController* controller,
-                 const dcp::plugin::v1::PluginExecuteRequest* request,
-                 dcp::plugin::v1::PluginExecuteResponse* response,
-                 google::protobuf::Closure* done) override;
+    void Execute(google::protobuf::RpcController* controller, const dcp::plugin::v1::PluginExecuteRequest* request,
+                 dcp::plugin::v1::PluginExecuteResponse* response, google::protobuf::Closure* done) override;
 
     void HealthCheck(google::protobuf::RpcController* controller,
                      const dcp::plugin::v1::PluginHealthCheckRequest* request,
-                     dcp::plugin::v1::PluginHealthCheckResponse* response,
-                     google::protobuf::Closure* done) override;
+                     dcp::plugin::v1::PluginHealthCheckResponse* response, google::protobuf::Closure* done) override;
 
 private:
     std::unique_ptr<ModelLoader> m_loader;
@@ -45,6 +41,8 @@ private:
     std::string m_modelInfoJson;
     int m_catalogId;
     std::vector<std::string> m_algorithms;
+    std::string m_instanceId;
+    std::string m_metadataDigest;
 };
 
 }  // namespace dcp

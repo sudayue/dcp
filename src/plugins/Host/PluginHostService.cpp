@@ -12,22 +12,26 @@
 
 namespace dcp {
 
-PluginHostService::PluginHostService(std::unique_ptr<IPlugin, DestroyPluginFunc> plugin,
-                                     const PluginManifest& manifest)
-    : m_plugin(std::move(plugin))
-    , m_manifest(manifest) {}
+PluginHostService::PluginHostService(std::unique_ptr<IPlugin, DestroyPluginFunc> plugin, const PluginManifest& manifest,
+                                     std::string instanceId, std::string metadataDigest)
+    : m_plugin(std::move(plugin)),
+      m_manifest(manifest),
+      m_instanceId(std::move(instanceId)),
+      m_metadataDigest(std::move(metadataDigest))
+{
+}
 
 void PluginHostService::Handshake(google::protobuf::RpcController* controller,
                                   const dcp::plugin::v1::PluginHandshakeRequest* request,
-                                  dcp::plugin::v1::PluginHandshakeResponse* response,
-                                  google::protobuf::Closure* done) {
+                                  dcp::plugin::v1::PluginHandshakeResponse* response, google::protobuf::Closure* done)
+{
     (void)controller;
     brpc::ClosureGuard guard(done);
 
     if (request->protocol_version() != m_manifest.protocolVersion) {
         response->set_code(kPluginErrorProtocolMismatch);
         response->set_message("protocol version mismatch: got " + std::to_string(request->protocol_version()) +
-            ", expected " + std::to_string(m_manifest.protocolVersion));
+                              ", expected " + std::to_string(m_manifest.protocolVersion));
         return;
     }
 
@@ -38,6 +42,8 @@ void PluginHostService::Handshake(google::protobuf::RpcController* controller,
     response->set_protocol_version(m_manifest.protocolVersion);
     response->set_plugin_id(runtimeManifest.pluginId);
     response->set_plugin_version(runtimeManifest.pluginVersion);
+    response->set_instance_id(m_instanceId);
+    response->set_metadata_digest(m_metadataDigest);
     for (const auto& algorithm : runtimeManifest.algorithms) {
         response->add_algorithms(algorithm);
     }
@@ -45,8 +51,8 @@ void PluginHostService::Handshake(google::protobuf::RpcController* controller,
 
 void PluginHostService::Execute(google::protobuf::RpcController* controller,
                                 const dcp::plugin::v1::PluginExecuteRequest* request,
-                                dcp::plugin::v1::PluginExecuteResponse* response,
-                                google::protobuf::Closure* done) {
+                                dcp::plugin::v1::PluginExecuteResponse* response, google::protobuf::Closure* done)
+{
     (void)controller;
     brpc::ClosureGuard guard(done);
 
@@ -57,7 +63,7 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
     }
 
     INFOLOG("request_id=%s plugin_id=%s algorithm=%s (effective=%s)", request->request_id().c_str(),
-        request->plugin_id().c_str(), request->algorithm().c_str(), effectiveAlgorithm.c_str());
+            request->plugin_id().c_str(), request->algorithm().c_str(), effectiveAlgorithm.c_str());
 
     // 校验算法名
     auto it = std::find(m_manifest.algorithms.begin(), m_manifest.algorithms.end(), effectiveAlgorithm);
@@ -89,7 +95,8 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
 void PluginHostService::HealthCheck(google::protobuf::RpcController* controller,
                                     const dcp::plugin::v1::PluginHealthCheckRequest* request,
                                     dcp::plugin::v1::PluginHealthCheckResponse* response,
-                                    google::protobuf::Closure* done) {
+                                    google::protobuf::Closure* done)
+{
     (void)controller;
     (void)request;
     brpc::ClosureGuard guard(done);

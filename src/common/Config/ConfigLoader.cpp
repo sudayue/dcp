@@ -34,6 +34,25 @@ T SafeGet(const YAML::Node& parent, const char* key, const T& defaultValue)
     }
 }
 
+std::vector<std::string> SafeGetStringList(const YAML::Node& parent, const char* key,
+                                           const std::vector<std::string>& defaultValue)
+{
+    const YAML::Node value = parent[key];
+    if (!value || !value.IsSequence()) {
+        return defaultValue;
+    }
+    std::vector<std::string> result;
+    try {
+        for (const auto& entry : value) {
+            result.push_back(entry.as<std::string>());
+        }
+    } catch (const YAML::Exception& error) {
+        WARNLOG("配置项 %s 必须是字符串列表: %s", key, error.what());
+        return defaultValue;
+    }
+    return result;
+}
+
 }  // namespace
 
 bool AppConfig::LoadFromFile(const std::string& path)
@@ -93,6 +112,8 @@ bool LoadAppConfig(const std::string& path, AppConfig* config)
         config->worker.maxConcurrency = SafeGet<int>(worker, "max_concurrency", config->worker.maxConcurrency);
         config->worker.pluginDatabasePath =
             SafeGet<std::string>(worker, "plugin_database_path", config->worker.pluginDatabasePath);
+        config->worker.allowedPluginEndpointHosts =
+            SafeGetStringList(worker, "allowed_plugin_endpoint_hosts", config->worker.allowedPluginEndpointHosts);
     }
 
     // ========== Standalone 配置 ==========
@@ -103,6 +124,14 @@ bool LoadAppConfig(const std::string& path, AppConfig* config)
             SafeGet<int>(standalone, "max_completed_jobs", config->standalone.maxCompletedJobs);
         config->standalone.pluginDatabasePath =
             SafeGet<std::string>(standalone, "plugin_database_path", config->standalone.pluginDatabasePath);
+        config->standalone.allowedPluginEndpointHosts = SafeGetStringList(
+            standalone, "allowed_plugin_endpoint_hosts", config->standalone.allowedPluginEndpointHosts);
+    }
+
+    if (root["plugin"] && root["plugin"]["security"]) {
+        const auto security = root["plugin"]["security"];
+        config->pluginSecurity.registrationSecret =
+            SafeGet<std::string>(security, "registration_secret", config->pluginSecurity.registrationSecret);
     }
 
     // ========== 日志配置 ==========

@@ -15,6 +15,10 @@
 
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 #include "plugin_registry.pb.h"
 
@@ -33,7 +37,8 @@ class PluginRegistry;
  * 插件注册/注销成功后触发 m_onAlgorithmsChanged 回调，由 WorkerApp 聚合
  * PluginRegistry 中的 function 列表上报 Master（UpdateWorkerAlgorithms）。
  */
-class PluginRegService : public dcp::worker::v1::ModelRegistryService {
+class PluginRegService : public dcp::worker::v1::ModelRegistryService
+{
 public:
     explicit PluginRegService(PluginRegistry* registry);
     ~PluginRegService() override = default;
@@ -42,28 +47,33 @@ public:
     PluginRegService& operator=(const PluginRegService&) = delete;
 
     /**
+     * @brief 配置允许反连的插件主机
+     * @param allowedHosts 精确主机或以点开头的 DNS 后缀；空列表仅允许回环地址
+     */
+    void SetAllowedEndpointHosts(std::vector<std::string> allowedHosts);
+
+    /** @brief 配置插件注册共享密钥；空值表示兼容期不强制鉴权 */
+    void SetRegistrationSecret(std::string secret);
+
+    /**
      * @brief 设置算法变更回调
      *
      * 每次 RegisterModel/UnregisterModel 成功后调用一次，回调内由 WorkerApp
      * 聚合 PluginRegistry::ListAll() 的 functions 上报 Master。
      */
-    void SetAlgorithmsChangedCallback(std::function<void()> callback) {
-        m_onAlgorithmsChanged = std::move(callback);
-    }
+    void SetAlgorithmsChangedCallback(std::function<void()> callback) { m_onAlgorithmsChanged = std::move(callback); }
 
     /// 设置插件持久化回调（RegisterModel 成功时调用，传入完整注册数据）
-    void SetPersistCallback(std::function<void(const std::string& pluginId, int port,
-                                                const std::string& version, int catalogId,
-                                                const std::string& modelInfo,
-                                                const std::vector<std::string>& algorithms,
-                                                const std::string& type)> cb) {
+    void SetPersistCallback(std::function<void(const std::string& pluginId, int port, const std::string& version,
+                                               int catalogId, const std::string& modelInfo,
+                                               const std::vector<std::string>& algorithms, const std::string& type)>
+                                cb)
+    {
         m_onPersist = std::move(cb);
     }
 
     /// 设置插件移除回调（UnregisterModel/驱逐时调用）
-    void SetRemoveCallback(std::function<void(const std::string& pluginId)> cb) {
-        m_onRemove = std::move(cb);
-    }
+    void SetRemoveCallback(std::function<void(const std::string& pluginId)> cb) { m_onRemove = std::move(cb); }
 
     /**
      * @brief 触发一次算法变更通知
@@ -98,12 +108,19 @@ private:
      */
     bool VerifyPlugin(const std::string& endpoint, const dcp::worker::v1::RegisterModelRequest& request);
 
+    bool IsEndpointAllowed(const std::string& endpoint) const;
+    bool AcceptAuthenticatedNonce(std::int64_t timestampMs, const std::string& nonce, bool signatureValid);
+
     PluginRegistry* m_registry;  // 非拥有
     std::function<void()> m_onAlgorithmsChanged;
     std::function<void(const std::string&, int, const std::string&, int, const std::string&,
                        const std::vector<std::string>&, const std::string&)>
         m_onPersist;
     std::function<void(const std::string&)> m_onRemove;
+    std::vector<std::string> m_allowedEndpointHosts;
+    std::string m_registrationSecret;
+    std::mutex m_authMutex;
+    std::unordered_map<std::string, std::int64_t> m_seenNonces;
 };
 
 }  // namespace dcp
