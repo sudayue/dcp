@@ -39,6 +39,12 @@ dcp_add_gtest(dcp_worker_execution_test
     LIBS dcp_common dcp_worker_core dcp_master_core
 )
 
+dcp_add_gtest(dcp_worker_distributed_plugin_routing_test
+    SOURCES integration/DistributedPluginRoutingTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp_common dcp_worker_core
+)
+
 add_custom_command(TARGET dcp_worker_execution_test POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
     ${PROJECT_SOURCE_DIR}/config
@@ -50,3 +56,4 @@ message(STATUS "  - dcp_worker_scheduler_client_test (unit)")
 message(STATUS "  - dcp_worker_service_impl_test (unit)")
 message(STATUS "  - dcp_worker_component_test (unit)")
 message(STATUS "  - dcp_worker_execution_test (integration)")
+message(STATUS "  - dcp_worker_distributed_plugin_routing_test (integration)")

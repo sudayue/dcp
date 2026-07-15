@@ -23,12 +23,12 @@ namespace dcp {
 namespace {
 
 // 模拟插件进程提供的 PluginRuntimeService
-class FakePluginRuntimeService : public dcp::plugin::v1::PluginRuntimeService {
+class FakePluginRuntimeService : public dcp::plugin::v1::PluginRuntimeService
+{
 public:
-    void Handshake(google::protobuf::RpcController* /*cntl*/,
-                   const dcp::plugin::v1::PluginHandshakeRequest* request,
-                   dcp::plugin::v1::PluginHandshakeResponse* response,
-                   google::protobuf::Closure* done) override {
+    void Handshake(google::protobuf::RpcController* /*cntl*/, const dcp::plugin::v1::PluginHandshakeRequest* request,
+                   dcp::plugin::v1::PluginHandshakeResponse* response, google::protobuf::Closure* done) override
+    {
         brpc::ClosureGuard guard(done);
         // 回填请求的协议版本，通过 PluginRegService::VerifyPlugin 的版本一致性校验
         response->set_code(0);
@@ -36,10 +36,9 @@ public:
         response->set_protocol_version(request->protocol_version());
     }
 
-    void Execute(google::protobuf::RpcController* /*cntl*/,
-                 const dcp::plugin::v1::PluginExecuteRequest* request,
-                 dcp::plugin::v1::PluginExecuteResponse* response,
-                 google::protobuf::Closure* done) override {
+    void Execute(google::protobuf::RpcController* /*cntl*/, const dcp::plugin::v1::PluginExecuteRequest* request,
+                 dcp::plugin::v1::PluginExecuteResponse* response, google::protobuf::Closure* done) override
+    {
         brpc::ClosureGuard guard(done);
         lastRequest.CopyFrom(*request);
 
@@ -51,9 +50,11 @@ public:
     dcp::plugin::v1::PluginExecuteRequest lastRequest;
 };
 
-class WorkerComponentTest : public ::testing::Test {
+class WorkerComponentTest : public ::testing::Test
+{
 protected:
-    void SetUp() override {
+    void SetUp() override
+    {
         m_pluginService = std::make_unique<FakePluginRuntimeService>();
         m_pluginServer = std::make_unique<brpc::Server>();
         ASSERT_EQ(0, m_pluginServer->AddService(m_pluginService.get(), brpc::SERVER_DOESNT_OWN_SERVICE));
@@ -65,7 +66,8 @@ protected:
         m_workerComponent = std::make_unique<WorkerComponent>();
     }
 
-    void TearDown() override {
+    void TearDown() override
+    {
         m_workerComponent.reset();
         m_pluginServer->Stop(0);
         m_pluginServer->Join();
@@ -73,7 +75,8 @@ protected:
         m_pluginService.reset();
     }
 
-    bool RegisterPlugin(const std::string& pluginId, int id, const std::vector<std::string>& functions) {
+    bool RegisterPlugin(const std::string& pluginId, int id, const std::vector<std::string>& functions)
+    {
         dcp::worker::v1::RegisterModelRequest req;
         req.set_plugin_id(pluginId);
         req.set_port(m_pluginPort);
@@ -84,8 +87,7 @@ protected:
         }
 
         dcp::worker::v1::RegisterModelResponse resp;
-        google::protobuf::Closure* done =
-            google::protobuf::NewCallback([]() {});
+        google::protobuf::Closure* done = google::protobuf::NewCallback([]() {});
         m_workerComponent->GetRegService()->RegisterModel(nullptr, &req, &resp, done);
         return resp.code() == 0;
     }
@@ -198,7 +200,6 @@ TEST_F(WorkerComponentTest, ExecuteEvictsDeadPluginRoute)
     EXPECT_EQ(resp2.code(), kPluginErrorUnknownAlgorithm);
 }
 
-
 // ========== SQLite 持久化测试 ==========
 
 TEST_F(WorkerComponentTest, PluginsInfoFromSqlite)
@@ -206,10 +207,8 @@ TEST_F(WorkerComponentTest, PluginsInfoFromSqlite)
     // 初始化 SQLite 并绑定 persist 回调（模拟 WorkerApp / StandaloneApp 行为）
     ASSERT_TRUE(m_workerComponent->InitDatabase());
     m_workerComponent->GetRegService()->SetPersistCallback(
-        [this](const std::string& pluginId, int port, const std::string& version,
-               int catalogId, const std::string& modelInfo,
-               const std::vector<std::string>& algorithms,
-               const std::string& type) {
+        [this](const std::string& pluginId, int port, const std::string& version, int catalogId,
+               const std::string& modelInfo, const std::vector<std::string>& algorithms, const std::string& type) {
             m_workerComponent->SavePlugin(pluginId, port, version, catalogId, modelInfo, algorithms, type);
         });
 
@@ -226,17 +225,15 @@ TEST_F(WorkerComponentTest, PluginsInfoFromSqlite)
 
     // 清理测试产生的 SQLite 文件
     m_workerComponent.reset();
-    std::remove("plugins.db");
+    std::remove("data/plugins.db");
 }
 
 TEST_F(WorkerComponentTest, DeletePluginRemovesFromSqlite)
 {
     ASSERT_TRUE(m_workerComponent->InitDatabase());
     m_workerComponent->GetRegService()->SetPersistCallback(
-        [this](const std::string& pluginId, int port, const std::string& version,
-               int catalogId, const std::string& modelInfo,
-               const std::vector<std::string>& algorithms,
-               const std::string& type) {
+        [this](const std::string& pluginId, int port, const std::string& version, int catalogId,
+               const std::string& modelInfo, const std::vector<std::string>& algorithms, const std::string& type) {
             m_workerComponent->SavePlugin(pluginId, port, version, catalogId, modelInfo, algorithms, type);
         });
 
@@ -248,9 +245,8 @@ TEST_F(WorkerComponentTest, DeletePluginRemovesFromSqlite)
     EXPECT_EQ(0u, m_workerComponent->GetPluginsInfo().size());
 
     m_workerComponent.reset();
-    std::remove("plugins.db");
+    std::remove("data/plugins.db");
 }
-
 
 }  // namespace
 }  // namespace dcp

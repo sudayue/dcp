@@ -13,17 +13,17 @@
 
 namespace dcp {
 
-WorkerServiceImpl::WorkerServiceImpl(WorkerComponent* workerComponent)
-    : m_workerComponent(workerComponent) {
+WorkerServiceImpl::WorkerServiceImpl(WorkerComponent* workerComponent) : m_workerComponent(workerComponent)
+{
     INFOLOG("Created");
 }
 
 WorkerServiceImpl::~WorkerServiceImpl() = default;
 
 void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
-                                   const dcp::v1::ExecuteJobRequest* request,
-                                   dcp::v1::ExecuteJobResponse* response,
-                                   google::protobuf::Closure* done) {
+                                   const dcp::v1::ExecuteJobRequest* request, dcp::v1::ExecuteJobResponse* response,
+                                   google::protobuf::Closure* done)
+{
     (void)controller;
     brpc::ClosureGuard guard(done);
 
@@ -37,26 +37,28 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
     const std::string& algorithm = request->algorithm();
 
     dcp::plugin::v1::PluginExecuteRequest execRequest;
+    // ExecuteJobRequest 当前只携带 plugin_id；显式使用 -1 表示未指定 catalog id，
+    // 避免 proto3 的 int32 默认值 0 抢占 plugin_id 路由。
+    execRequest.set_id(-1);
     execRequest.set_request_id(request->job_id());
     execRequest.set_algorithm(algorithm);
     execRequest.set_payload_json(request->payload_json());
     execRequest.set_plugin_id(request->plugin_id());
 
-    INFOLOG("job=%s plugin_id=%s algorithm=%s",
-            request->job_id().c_str(), request->plugin_id().c_str(), algorithm.c_str());
+    INFOLOG("job=%s plugin_id=%s algorithm=%s", request->job_id().c_str(), request->plugin_id().c_str(),
+            algorithm.c_str());
 
     dcp::plugin::v1::PluginExecuteResponse execResponse;
     if (!m_workerComponent->Execute(&execRequest, &execResponse)) {
-        ERRLOG("Plugin transport failed: algorithm=%s, msg=%s",
-               algorithm.c_str(), execResponse.message().c_str());
+        ERRLOG("Plugin transport failed: algorithm=%s, msg=%s", algorithm.c_str(), execResponse.message().c_str());
         response->set_code(execResponse.code() == 0 ? 500 : execResponse.code());
         response->set_message(execResponse.message().empty() ? "plugin runtime unavailable" : execResponse.message());
         return;
     }
 
     if (execResponse.code() != 0) {
-        ERRLOG("Plugin returned business error: algorithm=%s, code=%d, msg=%s",
-               algorithm.c_str(), execResponse.code(), execResponse.message().c_str());
+        ERRLOG("Plugin returned business error: algorithm=%s, code=%d, msg=%s", algorithm.c_str(), execResponse.code(),
+               execResponse.message().c_str());
         response->set_code(execResponse.code());
         response->set_message(execResponse.message());
         return;
@@ -69,8 +71,8 @@ void WorkerServiceImpl::ExecuteJob(google::protobuf::RpcController* controller,
 
 void WorkerServiceImpl::GetPluginsInfo(google::protobuf::RpcController* controller,
                                        const dcp::v1::GetPluginsInfoRequest* /*request*/,
-                                       dcp::v1::GetPluginsInfoResponse* response,
-                                       google::protobuf::Closure* done) {
+                                       dcp::v1::GetPluginsInfoResponse* response, google::protobuf::Closure* done)
+{
     (void)controller;
     brpc::ClosureGuard guard(done);
 

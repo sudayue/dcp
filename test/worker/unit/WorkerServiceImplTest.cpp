@@ -140,6 +140,7 @@ TEST(WorkerServiceImplTest, PluginIdIsPassedThroughToPluginRuntime) {
     service.ExecuteJob(nullptr, &request, &response, nullptr);
 
     // 验证 plugin_id 被正确透传到 PluginExecuteRequest
+    EXPECT_EQ(runtime.lastRequest.id(), -1);
     EXPECT_EQ(runtime.lastRequest.plugin_id(), "abc123def456");
     EXPECT_EQ(runtime.lastRequest.algorithm(), "test-runtime");
     EXPECT_EQ(response.code(), 0);

@@ -1,0 +1,163 @@
+/*
+DCP 分布式计算平台
+基于 brpc 和 protobuf 构建
+
+本程序为自由软件，遵循 GPL-3.0 许可证
+*/
+
+#include <memory>
+#include <string>
+#include <utility>
+
+#include <brpc/channel.h>
+#include <brpc/closure_guard.h>
+#include <brpc/server.h>
+#include <gtest/gtest.h>
+
+#include "Executor/RpcJobExecutor.h"
+#include "PluginManager/PluginRegService.h"
+#include "Service/WorkerServiceImpl.h"
+#include "WorkerComponent.h"
+#include "plugin_registry.pb.h"
+#include "plugin_runtime.pb.h"
+
+namespace dcp {
+namespace {
+
+/**
+ * @brief 提供可辨识结果的测试插件运行时
+ */
+class IdentifiedPluginService final : public dcp::plugin::v1::PluginRuntimeService
+{
+public:
+    IdentifiedPluginService(std::string pluginId, std::string result)
+        : m_pluginId(std::move(pluginId)), m_result(std::move(result))
+    {
+    }
+
+    void Handshake(google::protobuf::RpcController* /*controller*/,
+                   const dcp::plugin::v1::PluginHandshakeRequest* request,
+                   dcp::plugin::v1::PluginHandshakeResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        response->set_code(0);
+        response->set_protocol_version(request->protocol_version());
+        response->set_plugin_id(m_pluginId);
+        response->add_algorithms("calculate");
+    }
+
+    void Execute(google::protobuf::RpcController* /*controller*/,
+                 const dcp::plugin::v1::PluginExecuteRequest* /*request*/,
+                 dcp::plugin::v1::PluginExecuteResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        response->set_code(0);
+        response->set_message("执行成功");
+        response->mutable_result()->set_result(m_result);
+    }
+
+    void HealthCheck(google::protobuf::RpcController* /*controller*/,
+                     const dcp::plugin::v1::PluginHealthCheckRequest* /*request*/,
+                     dcp::plugin::v1::PluginHealthCheckResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        response->set_code(0);
+    }
+
+private:
+    std::string m_pluginId;
+    std::string m_result;
+};
+
+/**
+ * @brief 管理测试插件 brpc Server 生命周期
+ */
+class PluginServer final
+{
+public:
+    PluginServer(std::string pluginId, std::string result) : m_service(std::move(pluginId), std::move(result)) {}
+
+    ~PluginServer()
+    {
+        m_server.Stop(0);
+        m_server.Join();
+    }
+
+    bool Start()
+    {
+        if (m_server.AddService(&m_service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+            return false;
+        }
+        brpc::ServerOptions options;
+        options.idle_timeout_sec = -1;
+        return m_server.Start("127.0.0.1:0", &options) == 0;
+    }
+
+    int GetPort() const { return m_server.listen_address().port; }
+
+private:
+    IdentifiedPluginService m_service;
+    brpc::Server m_server;
+};
+
+/**
+ * @brief 向 Worker 注册测试插件
+ */
+bool RegisterPlugin(WorkerComponent& workerComponent, const std::string& pluginId, int port, int catalogId)
+{
+    dcp::worker::v1::RegisterModelRequest request;
+    request.set_plugin_id(pluginId);
+    request.set_port(port);
+    request.set_id(catalogId);
+    request.add_functions("calculate");
+
+    dcp::worker::v1::RegisterModelResponse response;
+    workerComponent.GetRegService()->RegisterModel(nullptr, &request, &response, nullptr);
+    return response.code() == 0;
+}
+
+TEST(DistributedPluginRoutingTest, ExplicitPluginIdIsNotOverriddenByDefaultCatalogId)
+{
+    constexpr const char* kCatalogZeroPluginId = "catalog-zero-plugin";
+    constexpr const char* kRequestedPluginId = "requested-plugin";
+
+    PluginServer catalogZeroPlugin(kCatalogZeroPluginId, "catalog-zero-result");
+    PluginServer requestedPlugin(kRequestedPluginId, "requested-result");
+    ASSERT_TRUE(catalogZeroPlugin.Start());
+    ASSERT_TRUE(requestedPlugin.Start());
+
+    WorkerComponent workerComponent;
+    ASSERT_TRUE(RegisterPlugin(workerComponent, kCatalogZeroPluginId, catalogZeroPlugin.GetPort(), 0));
+    ASSERT_TRUE(RegisterPlugin(workerComponent, kRequestedPluginId, requestedPlugin.GetPort(), -1));
+
+    WorkerServiceImpl workerService(&workerComponent);
+    brpc::Server workerServer;
+    ASSERT_EQ(workerServer.AddService(&workerService, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+    brpc::ServerOptions serverOptions;
+    serverOptions.idle_timeout_sec = -1;
+    ASSERT_EQ(workerServer.Start("127.0.0.1:0", &serverOptions), 0);
+
+    brpc::Channel workerChannel;
+    brpc::ChannelOptions channelOptions;
+    channelOptions.protocol = "baidu_std";
+    ASSERT_EQ(workerChannel.Init(workerServer.listen_address(), &channelOptions), 0);
+
+    RpcJobExecutor executor([&workerChannel]() { return &workerChannel; }, 0);
+    dcp::plugin::v1::PluginExecuteRequest request;
+    request.set_id(-1);
+    request.set_plugin_id(kRequestedPluginId);
+    request.set_request_id("route-regression-job");
+    request.set_algorithm("calculate");
+    request.set_payload_json("{}");
+
+    dcp::plugin::v1::PluginExecuteResponse response;
+    ASSERT_TRUE(executor.Execute(&request, &response));
+    ASSERT_EQ(response.code(), 0);
+    EXPECT_EQ(response.result().result(), "requested-result");
+
+    workerServer.Stop(0);
+    workerServer.Join();
+}
+
+}  // namespace
+}  // namespace dcp
