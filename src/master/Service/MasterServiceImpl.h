@@ -23,6 +23,7 @@
 #include "JobDispatcher.h"
 #include "Executor/JobExecutor.h"
 #include "WorkerRegistry.h"
+#include "WorkerPluginDirectory.h"
 
 namespace dcp {
 
@@ -32,7 +33,8 @@ namespace dcp {
  * 替代原 gflags（--workers_list / --channel_* / --calculate_timeout_ms / --max_completed_jobs），
  * 由 main() 从 YAML 加载后传入。
  */
-struct MasterInitConfig {
+struct MasterInitConfig
+{
     std::string workersList = "./Config/workers.list";
     ChannelConfig channel;
     int calculateTimeoutMs = kDefaultCalculateTimeoutMs;
@@ -54,7 +56,8 @@ struct MasterInitConfig {
  * @see dcp::JobDispatcher
  * @see dcp::WorkerRegistry
  */
-class MasterServiceImpl : public dcp::v1::MasterHttpService {
+class MasterServiceImpl : public dcp::v1::MasterHttpService
+{
 public:
     MasterServiceImpl();
     ~MasterServiceImpl();
@@ -93,50 +96,41 @@ public:
     // ========== 作业管理（HTTP + RPC）==========
 
     /// 提交异步作业，返回 jobId
-    void SubmitJob(google::protobuf::RpcController* controller,
-                   const dcp::v1::JobRequest* request,
-                   dcp::v1::JobResponse* response,
-                   google::protobuf::Closure* done) override;
+    void SubmitJob(google::protobuf::RpcController* controller, const dcp::v1::JobRequest* request,
+                   dcp::v1::JobResponse* response, google::protobuf::Closure* done) override;
 
     /// 同步计算，阻塞等待结果
-    void Calculate(google::protobuf::RpcController* controller,
-                   const dcp::v1::JobRequest* request,
-                   dcp::v1::JobResponse* response,
-                   google::protobuf::Closure* done) override;
+    void Calculate(google::protobuf::RpcController* controller, const dcp::v1::JobRequest* request,
+                   dcp::v1::JobResponse* response, google::protobuf::Closure* done) override;
 
     /// 查询作业状态和结果
-    void QueryJob(google::protobuf::RpcController* controller,
-                  const dcp::v1::QueryJobRequest* request,
-                  dcp::v1::QueryJobResponse* response,
-                  google::protobuf::Closure* done) override;
+    void QueryJob(google::protobuf::RpcController* controller, const dcp::v1::QueryJobRequest* request,
+                  dcp::v1::QueryJobResponse* response, google::protobuf::Closure* done) override;
 
     // ========== Worker 管理（南向 RPC）==========
 
-    void RegisterWorker(google::protobuf::RpcController* controller,
-                        const dcp::v1::RegisterWorkerRequest* request,
-                        dcp::v1::RegisterWorkerResponse* response,
-                        google::protobuf::Closure* done) override;
+    void RegisterWorker(google::protobuf::RpcController* controller, const dcp::v1::RegisterWorkerRequest* request,
+                        dcp::v1::RegisterWorkerResponse* response, google::protobuf::Closure* done) override;
 
-    void UnregisterWorker(google::protobuf::RpcController* controller,
-                          const dcp::v1::UnregisterWorkerRequest* request,
-                          dcp::v1::UnregisterWorkerResponse* response,
-                          google::protobuf::Closure* done) override;
+    void UnregisterWorker(google::protobuf::RpcController* controller, const dcp::v1::UnregisterWorkerRequest* request,
+                          dcp::v1::UnregisterWorkerResponse* response, google::protobuf::Closure* done) override;
 
     void UpdateWorkerAlgorithms(google::protobuf::RpcController* controller,
                                 const dcp::v1::UpdateWorkerAlgorithmsRequest* request,
                                 dcp::v1::UpdateWorkerAlgorithmsResponse* response,
                                 google::protobuf::Closure* done) override;
 
-    void ListAlgorithms(google::protobuf::RpcController* controller,
-                        const dcp::v1::ListAlgorithmsRequest* request,
-                        dcp::v1::ListAlgorithmsResponse* response,
-                        google::protobuf::Closure* done) override;
+    void ReportWorkerSnapshot(google::protobuf::RpcController* controller,
+                              const dcp::v1::ReportWorkerSnapshotRequest* request,
+                              dcp::v1::ReportWorkerSnapshotResponse* response,
+                              google::protobuf::Closure* done) override;
+
+    void ListAlgorithms(google::protobuf::RpcController* controller, const dcp::v1::ListAlgorithmsRequest* request,
+                        dcp::v1::ListAlgorithmsResponse* response, google::protobuf::Closure* done) override;
 
     /// 列出 ZIP 插件 model_info.json 元数据（独立于 ListAlgorithms）
-    void ListModels(google::protobuf::RpcController* controller,
-                    const dcp::v1::ListModelsRequest* request,
-                    dcp::v1::ListModelsResponse* response,
-                    google::protobuf::Closure* done) override;
+    void ListModels(google::protobuf::RpcController* controller, const dcp::v1::ListModelsRequest* request,
+                    dcp::v1::ListModelsResponse* response, google::protobuf::Closure* done) override;
 
     /**
      * @brief 查询作业状态（非 RPC 版本）
@@ -146,16 +140,18 @@ public:
     // ========== 非 RPC 重载（供测试和 Standalone 内部调用）==========
 
     /// 非 RPC 版 Worker 注册
-    void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
-                        dcp::v1::RegisterWorkerResponse* response);
+    void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response);
 
     /// 非 RPC 版 Worker 注销
-    void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
-                          dcp::v1::UnregisterWorkerResponse* response);
+    void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request, dcp::v1::UnregisterWorkerResponse* response);
 
     /// 非 RPC 版 Worker 算法上报
     void UpdateWorkerAlgorithms(const dcp::v1::UpdateWorkerAlgorithmsRequest& request,
                                 dcp::v1::UpdateWorkerAlgorithmsResponse* response);
+
+    /// 非 RPC 版 Worker 插件快照上报
+    void ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
+                              dcp::v1::ReportWorkerSnapshotResponse* response);
 
     /// 非 RPC 版提交作业（测试用，通过 id/plugin_id 路由）
     void SubmitJob(int id, const std::string& pluginId, const std::string& inputPayload,
@@ -199,11 +195,13 @@ private:
     static bool ProbeHealth(const std::string& endpoint);
 
     std::unique_ptr<JobRuntime> m_jobRuntime;                        ///< 作业运行时管理
-    std::unique_ptr<WorkerRegistry> m_workerRegistry;                 ///< Worker 拓扑注册表
-    std::unique_ptr<JobDispatcher> m_jobDispatcher;                   ///< 作业分发器
-    std::unique_ptr<DispatchChannelManager> m_channelManager;         ///< RPC 通道管理
-    RunMode m_runMode = RunMode::kDistributed;                        ///< 运行模式
-    int m_calculateTimeoutMs = kDefaultCalculateTimeoutMs;            ///< 同步计算超时
+    std::unique_ptr<WorkerRegistry> m_workerRegistry;                ///< Worker 拓扑注册表
+    std::unique_ptr<WorkerPluginDirectory> m_workerPluginDirectory;  ///< Worker 实时插件快照目录
+    std::unique_ptr<JobDispatcher> m_jobDispatcher;                  ///< 作业分发器
+    std::unique_ptr<DispatchChannelManager> m_channelManager;        ///< RPC 通道管理
+    RunMode m_runMode = RunMode::kDistributed;                       ///< 运行模式
+    int m_calculateTimeoutMs = kDefaultCalculateTimeoutMs;           ///< 同步计算超时
+    std::string m_masterEpoch;                                       ///< Master 进程实例标识
 };
 
 }  // namespace dcp

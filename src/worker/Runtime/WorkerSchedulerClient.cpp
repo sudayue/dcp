@@ -37,7 +37,8 @@ WorkerSchedulerClient::WorkerSchedulerClient() {}
  * @param masterAddress Master 地址（如 "127.0.0.1:8710"）
  * @return true 初始化成功
  */
-bool WorkerSchedulerClient::Init(const std::string& masterAddress) {
+bool WorkerSchedulerClient::Init(const std::string& masterAddress)
+{
     brpc::ChannelOptions options;
     options.protocol = kBrpcProtocol;
     options.timeout_ms = kMasterRpcTimeoutMs;
@@ -58,22 +59,28 @@ bool WorkerSchedulerClient::Init(const std::string& masterAddress) {
     return true;
 }
 
-void WorkerSchedulerClient::RegisterWorker(
-    const dcp::v1::RegisterWorkerRequest& request,
-    dcp::v1::RegisterWorkerResponse* response) {
+void WorkerSchedulerClient::RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
+                                           dcp::v1::RegisterWorkerResponse* response)
+{
     CallRpc(&dcp::v1::MasterHttpService_Stub::RegisterWorker, request, response);
 }
 
-void WorkerSchedulerClient::UnregisterWorker(
-    const dcp::v1::UnregisterWorkerRequest& request,
-    dcp::v1::UnregisterWorkerResponse* response) {
+void WorkerSchedulerClient::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
+                                             dcp::v1::UnregisterWorkerResponse* response)
+{
     CallRpc(&dcp::v1::MasterHttpService_Stub::UnregisterWorker, request, response);
 }
 
-void WorkerSchedulerClient::UpdateWorkerAlgorithms(
-    const dcp::v1::UpdateWorkerAlgorithmsRequest& request,
-    dcp::v1::UpdateWorkerAlgorithmsResponse* response) {
+void WorkerSchedulerClient::UpdateWorkerAlgorithms(const dcp::v1::UpdateWorkerAlgorithmsRequest& request,
+                                                   dcp::v1::UpdateWorkerAlgorithmsResponse* response)
+{
     CallRpc(&dcp::v1::MasterHttpService_Stub::UpdateWorkerAlgorithms, request, response);
+}
+
+void WorkerSchedulerClient::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
+                                                 dcp::v1::ReportWorkerSnapshotResponse* response)
+{
+    CallRpc(&dcp::v1::MasterHttpService_Stub::ReportWorkerSnapshot, request, response);
 }
 
 }  // namespace dcp

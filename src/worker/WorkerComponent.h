@@ -118,6 +118,9 @@ public:
     /** @brief 获取所有已注册插件信息（JobExecutor 接口：供 Master ListModels/id 路由） */
     std::vector<dcp::v1::PluginInfo> GetPluginsInfo() const override;
 
+    /** @brief 从当前有效租约目录生成 Master 全量快照 */
+    std::vector<dcp::v1::PluginInfo> ListLivePluginInfos() const;
+
 private:
     /**
      * @brief 对指定 plugin_id 执行 RPC 调用

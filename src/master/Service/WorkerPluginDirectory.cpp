@@ -1,0 +1,250 @@
+/*
+DCP 分布式计算平台
+基于 brpc 和 protobuf 构建
+
+本程序为自由软件，遵循 GPL-3.0 许可证
+*/
+
+/**
+ * @file WorkerPluginDirectory.cpp
+ * @brief Master 侧 Worker 插件快照目录实现
+ */
+
+#include "WorkerPluginDirectory.h"
+
+#include <algorithm>
+#include <mutex>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace dcp {
+
+bool SnapshotApplyResult::IsAccepted() const
+{
+    return status == SnapshotApplyStatus::kApplied || status == SnapshotApplyStatus::kDuplicate;
+}
+
+WorkerPluginDirectory::WorkerPluginDirectory(std::chrono::milliseconds snapshotTtl) : m_snapshotTtl(snapshotTtl) {}
+
+void WorkerPluginDirectory::RegisterWorker(const std::string& endpoint, const std::string& workerInstanceId)
+{
+    if (endpoint.empty() || workerInstanceId.empty()) {
+        return;
+    }
+
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    auto workerIterator = m_workers.find(endpoint);
+    if (workerIterator != m_workers.end() && workerIterator->second.instanceId == workerInstanceId) {
+        return;
+    }
+
+    WorkerState state;
+    state.instanceId = workerInstanceId;
+    state.updatedAt = std::chrono::steady_clock::now();
+    m_workers[endpoint] = std::move(state);
+}
+
+bool WorkerPluginDirectory::UnregisterWorker(const std::string& endpoint, const std::string& workerInstanceId)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    auto workerIterator = m_workers.find(endpoint);
+    if (workerIterator == m_workers.end() ||
+        (!workerInstanceId.empty() && workerIterator->second.instanceId != workerInstanceId)) {
+        return false;
+    }
+    m_workers.erase(workerIterator);
+    return true;
+}
+
+SnapshotApplyResult WorkerPluginDirectory::ApplySnapshot(const WorkerPluginSnapshot& snapshot)
+{
+    if (snapshot.endpoint.empty() || snapshot.workerInstanceId.empty() || snapshot.revision == 0) {
+        return {SnapshotApplyStatus::kInvalid, "快照缺少 Worker 身份或 revision"};
+    }
+
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    auto workerIterator = m_workers.find(snapshot.endpoint);
+    if (workerIterator == m_workers.end() || workerIterator->second.instanceId != snapshot.workerInstanceId) {
+        return {SnapshotApplyStatus::kInvalid, "Worker 实例未注册或已被替换"};
+    }
+
+    WorkerState& state = workerIterator->second;
+    if (state.hasSnapshot && snapshot.revision < state.revision) {
+        return {SnapshotApplyStatus::kStale, "忽略旧 revision 快照"};
+    }
+    if (state.hasSnapshot && snapshot.revision == state.revision) {
+        if (SnapshotsEqual(state.plugins, snapshot.plugins)) {
+            state.updatedAt = std::chrono::steady_clock::now();
+            return {SnapshotApplyStatus::kDuplicate, "重复快照"};
+        }
+        return {SnapshotApplyStatus::kConflict, "相同 revision 的快照内容不一致"};
+    }
+    if (HasCatalogConflict(snapshot)) {
+        return {SnapshotApplyStatus::kConflict, "catalog id 映射冲突"};
+    }
+
+    state.revision = snapshot.revision;
+    state.plugins = snapshot.plugins;
+    state.updatedAt = std::chrono::steady_clock::now();
+    state.hasSnapshot = true;
+    return {SnapshotApplyStatus::kApplied, "快照已应用"};
+}
+
+std::optional<WorkerDispatchTarget> WorkerPluginDirectory::Select(
+    const std::string& pluginId, const std::unordered_set<std::string>& excludedEndpoints)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    std::vector<std::string> candidates;
+    for (const auto& workerEntry : m_workers) {
+        if (!IsFresh(workerEntry.second, now) || excludedEndpoints.count(workerEntry.first) != 0) {
+            continue;
+        }
+        const bool hasPlugin =
+            std::any_of(workerEntry.second.plugins.begin(), workerEntry.second.plugins.end(),
+                        [&pluginId](const dcp::v1::PluginInfo& plugin) { return plugin.plugin_id() == pluginId; });
+        if (hasPlugin) {
+            candidates.push_back(workerEntry.first);
+        }
+    }
+    if (candidates.empty()) {
+        return std::nullopt;
+    }
+
+    std::sort(candidates.begin(), candidates.end());
+    std::size_t& cursor = m_roundRobinCursor[pluginId];
+    const std::string& endpoint = candidates[cursor % candidates.size()];
+    ++cursor;
+    const WorkerState& state = m_workers.at(endpoint);
+    return WorkerDispatchTarget{endpoint, state.instanceId, state.revision};
+}
+
+CatalogResolution WorkerPluginDirectory::ResolveCatalogId(int catalogId) const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    std::string resolvedPluginId;
+    for (const auto& workerEntry : m_workers) {
+        if (!IsFresh(workerEntry.second, now)) {
+            continue;
+        }
+        for (const auto& plugin : workerEntry.second.plugins) {
+            if (plugin.catalog_id() != catalogId) {
+                continue;
+            }
+            if (resolvedPluginId.empty()) {
+                resolvedPluginId = plugin.plugin_id();
+            } else if (resolvedPluginId != plugin.plugin_id()) {
+                return {CatalogResolution::Status::kConflict, ""};
+            }
+        }
+    }
+    if (resolvedPluginId.empty()) {
+        return {CatalogResolution::Status::kNotFound, ""};
+    }
+    return {CatalogResolution::Status::kResolved, resolvedPluginId};
+}
+
+std::vector<std::pair<std::string, int>> WorkerPluginDirectory::ListAlgorithms() const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    std::unordered_map<std::string, int> workerCounts;
+    for (const auto& workerEntry : m_workers) {
+        if (!IsFresh(workerEntry.second, now)) {
+            continue;
+        }
+        std::unordered_set<std::string> workerAlgorithms;
+        for (const auto& plugin : workerEntry.second.plugins) {
+            workerAlgorithms.insert(plugin.algorithms().begin(), plugin.algorithms().end());
+        }
+        for (const auto& algorithm : workerAlgorithms) {
+            ++workerCounts[algorithm];
+        }
+    }
+
+    std::vector<std::pair<std::string, int>> result(workerCounts.begin(), workerCounts.end());
+    std::sort(result.begin(), result.end());
+    return result;
+}
+
+std::vector<dcp::v1::PluginInfo> WorkerPluginDirectory::ListPlugins() const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    std::unordered_map<std::string, dcp::v1::PluginInfo> pluginsById;
+    for (const auto& workerEntry : m_workers) {
+        if (!IsFresh(workerEntry.second, now)) {
+            continue;
+        }
+        for (const auto& plugin : workerEntry.second.plugins) {
+            pluginsById.emplace(plugin.plugin_id(), plugin);
+        }
+    }
+
+    std::vector<dcp::v1::PluginInfo> result;
+    result.reserve(pluginsById.size());
+    for (auto& pluginEntry : pluginsById) {
+        result.push_back(std::move(pluginEntry.second));
+    }
+    std::sort(result.begin(), result.end(), [](const dcp::v1::PluginInfo& left, const dcp::v1::PluginInfo& right) {
+        return left.plugin_id() < right.plugin_id();
+    });
+    return result;
+}
+
+std::size_t WorkerPluginDirectory::WorkerCount() const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    return m_workers.size();
+}
+
+bool WorkerPluginDirectory::IsFresh(const WorkerState& state, std::chrono::steady_clock::time_point now) const
+{
+    return state.hasSnapshot && now - state.updatedAt <= m_snapshotTtl;
+}
+
+bool WorkerPluginDirectory::SnapshotsEqual(const std::vector<dcp::v1::PluginInfo>& left,
+                                           const std::vector<dcp::v1::PluginInfo>& right)
+{
+    if (left.size() != right.size()) {
+        return false;
+    }
+    for (std::size_t index = 0; index < left.size(); ++index) {
+        if (left[index].SerializeAsString() != right[index].SerializeAsString()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool WorkerPluginDirectory::HasCatalogConflict(const WorkerPluginSnapshot& snapshot) const
+{
+    std::unordered_map<int, std::string> catalogOwners;
+    const auto now = std::chrono::steady_clock::now();
+    for (const auto& workerEntry : m_workers) {
+        if (workerEntry.first == snapshot.endpoint || !IsFresh(workerEntry.second, now)) {
+            continue;
+        }
+        for (const auto& plugin : workerEntry.second.plugins) {
+            if (plugin.catalog_id() >= 0) {
+                catalogOwners.emplace(plugin.catalog_id(), plugin.plugin_id());
+            }
+        }
+    }
+    for (const auto& plugin : snapshot.plugins) {
+        if (plugin.plugin_id().empty()) {
+            return true;
+        }
+        if (plugin.catalog_id() < 0) {
+            continue;
+        }
+        auto [ownerIterator, inserted] = catalogOwners.emplace(plugin.catalog_id(), plugin.plugin_id());
+        if (!inserted && ownerIterator->second != plugin.plugin_id()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace dcp

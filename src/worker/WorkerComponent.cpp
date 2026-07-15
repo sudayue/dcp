@@ -309,15 +309,16 @@ bool WorkerComponent::InitDatabase()
         return false;
     }
 
-    const char* sql = "CREATE TABLE IF NOT EXISTS plugins ("
-                      "plugin_id TEXT PRIMARY KEY,"
-                      "port INTEGER NOT NULL,"
-                      "plugin_version TEXT NOT NULL DEFAULT '1.0',"
-                      "catalog_id INTEGER NOT NULL DEFAULT -1,"
-                      "model_info_json TEXT NOT NULL DEFAULT '',"
-                      "algorithms TEXT NOT NULL DEFAULT '[]',"
-                      "type TEXT NOT NULL DEFAULT '',"
-                      "updated_at TEXT NOT NULL DEFAULT (datetime('now')))";
+    const char* sql =
+        "CREATE TABLE IF NOT EXISTS plugins ("
+        "plugin_id TEXT PRIMARY KEY,"
+        "port INTEGER NOT NULL,"
+        "plugin_version TEXT NOT NULL DEFAULT '1.0',"
+        "catalog_id INTEGER NOT NULL DEFAULT -1,"
+        "model_info_json TEXT NOT NULL DEFAULT '',"
+        "algorithms TEXT NOT NULL DEFAULT '[]',"
+        "type TEXT NOT NULL DEFAULT '',"
+        "updated_at TEXT NOT NULL DEFAULT (datetime('now')))";
 
     char* errMsg = nullptr;
     rc = sqlite3_exec(m_db, sql, nullptr, nullptr, &errMsg);
@@ -331,25 +332,26 @@ bool WorkerComponent::InitDatabase()
     return true;
 }
 
-void WorkerComponent::SavePlugin(const std::string& pluginId, int port,
-                                  const std::string& version, int catalogId,
-                                  const std::string& modelInfoJson,
-                                  const std::vector<std::string>& algorithms,
-                                  const std::string& type)
+void WorkerComponent::SavePlugin(const std::string& pluginId, int port, const std::string& version, int catalogId,
+                                 const std::string& modelInfoJson, const std::vector<std::string>& algorithms,
+                                 const std::string& type)
 {
-    if (!m_db) return;
+    if (!m_db)
+        return;
 
     // algorithms → JSON array string
     std::string algoJson = "[";
     for (size_t i = 0; i < algorithms.size(); ++i) {
-        if (i > 0) algoJson += ",";
+        if (i > 0)
+            algoJson += ",";
         algoJson += "\"" + algorithms[i] + "\"";
     }
     algoJson += "]";
 
-    const char* sql = "INSERT OR REPLACE INTO plugins "
-                      "(plugin_id, port, plugin_version, catalog_id, model_info_json, algorithms, type, updated_at) "
-                      "VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))";
+    const char* sql =
+        "INSERT OR REPLACE INTO plugins "
+        "(plugin_id, port, plugin_version, catalog_id, model_info_json, algorithms, type, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))";
 
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
@@ -374,7 +376,8 @@ void WorkerComponent::SavePlugin(const std::string& pluginId, int port,
 
 void WorkerComponent::DeletePlugin(const std::string& pluginId)
 {
-    if (!m_db) return;
+    if (!m_db)
+        return;
 
     const char* sql = "DELETE FROM plugins WHERE plugin_id = ?";
     sqlite3_stmt* stmt = nullptr;
@@ -393,7 +396,8 @@ void WorkerComponent::DeletePlugin(const std::string& pluginId)
 std::vector<dcp::v1::PluginInfo> WorkerComponent::GetPluginsInfo() const
 {
     std::vector<dcp::v1::PluginInfo> result;
-    if (!m_db) return result;
+    if (!m_db)
+        return result;
 
     const char* sql = "SELECT plugin_id, port, plugin_version, catalog_id, model_info_json, algorithms FROM plugins";
 
@@ -422,6 +426,31 @@ std::vector<dcp::v1::PluginInfo> WorkerComponent::GetPluginsInfo() const
         result.push_back(std::move(pluginInfo));
     }
     sqlite3_finalize(stmt);
+    return result;
+}
+
+std::vector<dcp::v1::PluginInfo> WorkerComponent::ListLivePluginInfos() const
+{
+    std::vector<dcp::v1::PluginInfo> result;
+    const auto routes = m_registry->ListAll();
+    result.reserve(routes.size());
+    for (const auto& route : routes) {
+        dcp::v1::PluginInfo plugin;
+        plugin.set_plugin_id(route.pluginId);
+        plugin.set_plugin_version(route.pluginVersion);
+        plugin.set_catalog_id(route.catalogId);
+        plugin.set_model_info(route.modelInfo);
+        plugin.set_port(route.port);
+        plugin.set_instance_id(route.instanceId);
+        plugin.set_advertised_endpoint(route.advertisedEndpoint);
+        plugin.set_generation(route.generation);
+        plugin.set_metadata_digest(route.metadataDigest);
+        plugin.set_plugin_type(route.pluginType);
+        for (const auto& function : route.functions) {
+            plugin.add_algorithms(function);
+        }
+        result.push_back(std::move(plugin));
+    }
     return result;
 }
 

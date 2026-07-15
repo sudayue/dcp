@@ -58,7 +58,8 @@ namespace dcp {
  * 2. YAML 配置文件 (config/dcp.yaml)
  * 3. 结构体代码默认值
  */
-class WorkerApp {
+class WorkerApp
+{
 public:
     /**
      * @struct Options
@@ -66,10 +67,11 @@ public:
      *
      * 封装所有可配置参数，支持通过代码或配置文件设置。
      */
-    struct Options {
-        std::string masterAddress;      ///\< Master 南向地址，格式 "ip:port"，默认 "127.0.0.1:8710"
-        std::string workerEndpoint;     ///\< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
-        int maxConcurrency = 4;         ///\< 最大并发作业数，默认 4
+    struct Options
+    {
+        std::string masterAddress;   ///\< Master 南向地址，格式 "ip:port"，默认 "127.0.0.1:8710"
+        std::string workerEndpoint;  ///\< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
+        int maxConcurrency = 4;      ///\< 最大并发作业数，默认 4
 
         /**
          * @brief 默认构造函数
@@ -82,7 +84,9 @@ public:
         Options()
             : masterAddress(kDefaultMasterAddress),
               workerEndpoint(kDefaultWorkerEndpoint),
-              maxConcurrency(kDefaultMaxConcurrency) {}
+              maxConcurrency(kDefaultMaxConcurrency)
+        {
+        }
     };
 
     /**
@@ -155,23 +159,26 @@ private:
     /// 失败按指数退避重试（覆盖 Master 后启动 / 重启 / 持续不可达）。
     static void* ReportAlgorithmsRoutine(void* arg);
 
-    std::atomic<bool> m_started{false};              ///< 启动状态标志
-    std::string m_masterAddress;                     ///< Master 地址
-    std::string m_workerEndpoint;                    ///< Worker endpoint
-    int m_maxConcurrency = 4;                        ///< 最大并发作业数
+    std::atomic<bool> m_started{false};  ///< 启动状态标志
+    std::string m_masterAddress;         ///< Master 地址
+    std::string m_workerEndpoint;        ///< Worker endpoint
+    std::string m_workerInstanceId;      ///< Worker 进程实例标识
+    std::string m_masterEpoch;           ///< 最近确认的 Master 进程标识
+    int m_maxConcurrency = 4;            ///< 最大并发作业数
 
-    WorkerComponent m_workerComponent;               ///< 插件自注册与执行内核
-    WorkerSchedulerClient m_schedulerClient;         ///< 调度客户端（内联创建）
-    std::unique_ptr<brpc::Server> m_rpcServer;       ///< RPC 服务器（拥有）
-    std::unique_ptr<WorkerServiceImpl> m_workerService; ///< RPC 服务实现（拥有）
+    WorkerComponent m_workerComponent;                   ///< 插件自注册与执行内核
+    WorkerSchedulerClient m_schedulerClient;             ///< 调度客户端（内联创建）
+    std::unique_ptr<brpc::Server> m_rpcServer;           ///< RPC 服务器（拥有）
+    std::unique_ptr<WorkerServiceImpl> m_workerService;  ///< RPC 服务实现（拥有）
 
     // 算法上报（常驻 bthread + 条件变量 + 退避）
     bthread::Mutex m_reportMutex;
     bthread::ConditionVariable m_reportCv;
-    bool m_reportPending{false};     ///< 有待上报的变更
-    bool m_reportStopping{false};    ///< Stop 标志，bthread 检测后退出
-    bool m_reportStarted{false};     ///< bthread 是否已启动
-    bthread_t m_reportBthread{};     ///< 上报 bthread 句柄，Stop 时 join
+    bool m_reportPending{false};          ///< 有待上报的变更
+    bool m_reportStopping{false};         ///< Stop 标志，bthread 检测后退出
+    bool m_reportStarted{false};          ///< bthread 是否已启动
+    bthread_t m_reportBthread{};          ///< 上报 bthread 句柄，Stop 时 join
+    std::uint64_t m_snapshotRevision{0};  ///< 当前插件快照单调 revision
 };
 
 }  // namespace dcp

@@ -7,6 +7,7 @@ add_library(dcp_master_core STATIC
     Service/PayloadNormalizer.cpp
     Service/JobDispatcher.cpp
     Service/WorkerRegistry.cpp
+    Service/WorkerPluginDirectory.cpp
     Service/DispatchChannelManager.cpp
     Runtime/JobRuntime.cpp
 )

@@ -23,7 +23,28 @@ constexpr int kGetPluginsInfoRpcTimeoutMs = 3000;
 }  // namespace
 
 RpcJobExecutor::RpcJobExecutor(ChannelProvider channelProvider, int maxRetries)
-    : m_channelProvider(std::move(channelProvider)), m_maxRetries(maxRetries) {}
+    : m_targetProvider([provider = std::move(channelProvider)](
+                           const std::string&, const std::vector<std::string>&) -> std::optional<RpcWorkerTarget> {
+          if (!provider) {
+              return std::nullopt;
+          }
+          brpc::Channel* channel = provider();
+          if (channel == nullptr) {
+              return std::nullopt;
+          }
+          return RpcWorkerTarget{"", channel};
+      }),
+      m_maxRetries(maxRetries)
+{
+}
+
+RpcJobExecutor::RpcJobExecutor(TargetedChannelProvider targetProvider, PluginInfoProvider pluginInfoProvider,
+                               int maxRetries)
+    : m_targetProvider(std::move(targetProvider)),
+      m_pluginInfoProvider(std::move(pluginInfoProvider)),
+      m_maxRetries(maxRetries)
+{
+}
 
 bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* pluginReq,
                              dcp::plugin::v1::PluginExecuteResponse* pluginResp)
@@ -51,26 +72,29 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
             return false;
     }
 
-    if (!m_channelProvider) {
+    if (!m_targetProvider) {
         pluginResp->set_code(kPluginErrorTransportError);
         pluginResp->set_message("channel provider not initialized");
-        return false;
-    }
-
-    brpc::Channel* channel = m_channelProvider();
-    if (channel == nullptr) {
-        pluginResp->set_code(kPluginErrorTransportError);
-        pluginResp->set_message("no available worker channel");
         return false;
     }
 
     INFOLOG("dispatching: job=%s plugin_id=%s algorithm=%s", pluginReq->request_id().c_str(),
             pluginReq->plugin_id().c_str(), pluginReq->algorithm().c_str());
 
-    dcp::v1::WorkerService_Stub stub(channel);
-
     // 带重试的 RPC 调用
+    std::vector<std::string> excludedEndpoints;
     for (int attempt = 0; attempt <= m_maxRetries; ++attempt) {
+        const auto target = m_targetProvider(pluginReq->plugin_id(), excludedEndpoints);
+        if (!target.has_value() || target->channel == nullptr) {
+            pluginResp->set_code(kPluginErrorTransportError);
+            pluginResp->set_message("没有持有目标插件的可用 Worker");
+            return false;
+        }
+        if (!target->endpoint.empty()) {
+            excludedEndpoints.push_back(target->endpoint);
+        }
+
+        dcp::v1::WorkerService_Stub stub(target->channel);
         dcp::v1::ExecuteJobResponse rpcResp;
         brpc::Controller cntl;
 
@@ -79,9 +103,9 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
         // RPC 传输失败，尝试重试
         if (cntl.Failed()) {
             if (attempt < m_maxRetries) {
-                WARNLOG("RPC failed (attempt %d/%d): job=%s, plugin_id=%s, error=%s, retrying...",
-                        attempt + 1, m_maxRetries + 1, pluginReq->request_id().c_str(),
-                        pluginReq->plugin_id().c_str(), cntl.ErrorText().c_str());
+                WARNLOG("RPC failed (attempt %d/%d): job=%s, plugin_id=%s, error=%s, retrying...", attempt + 1,
+                        m_maxRetries + 1, pluginReq->request_id().c_str(), pluginReq->plugin_id().c_str(),
+                        cntl.ErrorText().c_str());
                 bthread_usleep(1000 * 1000);  // 1s backoff
                 continue;
             }
@@ -89,17 +113,22 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
             pluginResp->set_code(kPluginErrorTransportError);
             pluginResp->set_message(cntl.ErrorText());
             WARNLOG("RPC failed after %d attempts: job=%s, plugin_id=%s, error=%s", m_maxRetries + 1,
-                pluginReq->request_id().c_str(), pluginReq->plugin_id().c_str(), cntl.ErrorText().c_str());
+                    pluginReq->request_id().c_str(), pluginReq->plugin_id().c_str(), cntl.ErrorText().c_str());
             return false;
         }
 
         // Worker 端业务失败（不重试，业务错误无法通过重试修复）
         bool hasResult = rpcResp.has_result();
         if (rpcResp.code() != 0 || !hasResult) {
+            if (rpcResp.code() == kPluginErrorUnknownAlgorithm && attempt < m_maxRetries && !target->endpoint.empty()) {
+                WARNLOG("Worker 快照失配，换节点重试: job=%s plugin_id=%s endpoint=%s", pluginReq->request_id().c_str(),
+                        pluginReq->plugin_id().c_str(), target->endpoint.c_str());
+                continue;
+            }
             // 业务失败或无结果
             WARNLOG("worker returned business error: job=%s, plugin_id=%s, code=%d, msg=%s",
-                    pluginReq->request_id().c_str(), pluginReq->plugin_id().c_str(),
-                    rpcResp.code(), rpcResp.message().c_str());
+                    pluginReq->request_id().c_str(), pluginReq->plugin_id().c_str(), rpcResp.code(),
+                    rpcResp.message().c_str());
             pluginResp->set_code(rpcResp.code());
             pluginResp->set_message(rpcResp.message());
             return true;
@@ -119,20 +148,24 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
     return false;
 }
 
-std::vector<dcp::v1::PluginInfo> RpcJobExecutor::GetPluginsInfo() const {
-    if (!m_channelProvider) {
+std::vector<dcp::v1::PluginInfo> RpcJobExecutor::GetPluginsInfo() const
+{
+    if (m_pluginInfoProvider) {
+        return m_pluginInfoProvider();
+    }
+    if (!m_targetProvider) {
         WARNLOG("channel provider not initialized");
         return {};
     }
 
-    brpc::Channel* channel = m_channelProvider();
-    if (channel == nullptr) {
+    const auto target = m_targetProvider("", {});
+    if (!target.has_value() || target->channel == nullptr) {
         WARNLOG("no available worker channel");
         return {};
     }
 
-    // Worker 同构（所有 Worker 支持全量算法），rr 通道取任一 Worker 即得完整插件集
-    dcp::v1::WorkerService_Stub stub(channel);
+    // 仅供旧 ChannelProvider 兼容路径使用；新路径由 Master 快照目录直接提供聚合元数据。
+    dcp::v1::WorkerService_Stub stub(target->channel);
     dcp::v1::GetPluginsInfoRequest req;
     dcp::v1::GetPluginsInfoResponse resp;
     brpc::Controller cntl;

@@ -56,16 +56,19 @@ message RegisterWorkerRequest {
     // 保留字段号 2 防止协议复用，旧端发送的该字段将被忽略。
     reserved 2;
     reserved "supported_algorithms";
+    string worker_instance_id = 3;
 }
 
 message RegisterWorkerResponse {
     int32 code = 1;
     string message = 2;
     string detected_endpoint = 3;
+    string master_epoch = 4;
 }
 
 message UnregisterWorkerRequest {
     string endpoint = 1;
+    string worker_instance_id = 2;
 }
 
 message UnregisterWorkerResponse {
@@ -83,6 +86,21 @@ message UpdateWorkerAlgorithmsRequest {
 message UpdateWorkerAlgorithmsResponse {
     int32 code = 1;
     string message = 2;
+}
+
+// Worker 周期上报的完整实时插件快照。revision 在单个 worker_instance_id 内单调递增。
+message ReportWorkerSnapshotRequest {
+    string endpoint = 1;
+    string worker_instance_id = 2;
+    uint64 revision = 3;
+    repeated PluginInfo plugins = 4;
+}
+
+message ReportWorkerSnapshotResponse {
+    int32 code = 1;
+    string message = 2;
+    string master_epoch = 3;
+    uint64 accepted_revision = 4;
 }
 
 // ==================== 作业执行 ====================
@@ -150,6 +168,11 @@ message PluginInfo {
     string model_info = 4;
     repeated string algorithms = 5;
     int32 port = 6;
+    string instance_id = 7;
+    string advertised_endpoint = 8;
+    uint64 generation = 9;
+    string metadata_digest = 10;
+    string plugin_type = 11;
 }
 
 message GetPluginsInfoResponse {

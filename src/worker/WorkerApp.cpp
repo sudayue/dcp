@@ -18,6 +18,7 @@
 #include <bthread/bthread.h>
 
 #include "PluginManager/PluginRegService.h"
+#include "Uuid/Uuid.h"
 #include "scheduler.pb.h"
 #include "Log/Log.h"
 
@@ -29,6 +30,7 @@ namespace dcp {
 WorkerApp::WorkerApp(const Options& options)
     : m_masterAddress(options.masterAddress),
       m_workerEndpoint(options.workerEndpoint),
+      m_workerInstanceId(GenerateUuidV4()),
       m_maxConcurrency(options.maxConcurrency),
       m_schedulerClient(),
       m_rpcServer(),
@@ -61,6 +63,7 @@ bool WorkerApp::Start()
     auto makeRegisterRequest = [&](const std::string& endpoint) {
         dcp::v1::RegisterWorkerRequest req;
         req.set_endpoint(endpoint);
+        req.set_worker_instance_id(m_workerInstanceId);
         return req;
     };
 
@@ -101,6 +104,7 @@ bool WorkerApp::Start()
         ERRLOG("Failed to register worker: endpoint=%s, msg=%s", m_workerEndpoint.c_str(), regResp.message().c_str());
         return false;
     }
+    m_masterEpoch = regResp.master_epoch();
 
     // 初始化 SQLite 插件元数据存储
     if (!m_workerComponent.InitDatabase()) {
@@ -109,15 +113,12 @@ bool WorkerApp::Start()
 
     // 装配持久化回调：RegisterModel/UnregisterModel 成功后写入/删除 SQLite
     m_workerComponent.GetRegService()->SetPersistCallback(
-        [this](const std::string& pluginId, int port, const std::string& version,
-               int catalogId, const std::string& modelInfo,
-               const std::vector<std::string>& algorithms,
-               const std::string& type) {
+        [this](const std::string& pluginId, int port, const std::string& version, int catalogId,
+               const std::string& modelInfo, const std::vector<std::string>& algorithms, const std::string& type) {
             m_workerComponent.SavePlugin(pluginId, port, version, catalogId, modelInfo, algorithms, type);
         });
-    m_workerComponent.GetRegService()->SetRemoveCallback([this](const std::string& pluginId) {
-        m_workerComponent.DeletePlugin(pluginId);
-    });
+    m_workerComponent.GetRegService()->SetRemoveCallback(
+        [this](const std::string& pluginId) { m_workerComponent.DeletePlugin(pluginId); });
 
     // 装配算法变更回调：插件 RegisterModel/UnregisterModel 成功、执行期驱逐、
     // 健康探测驱逐均经此回调触发。回调仅置标志 + notify（极轻，不阻塞 RPC handler），
@@ -161,6 +162,7 @@ void WorkerApp::Stop()
     if (m_started) {
         dcp::v1::UnregisterWorkerRequest unregReq;
         unregReq.set_endpoint(m_workerEndpoint);
+        unregReq.set_worker_instance_id(m_workerInstanceId);
         dcp::v1::UnregisterWorkerResponse unregResp;
         m_schedulerClient.UnregisterWorker(unregReq, &unregResp);
         if (unregResp.code() == 0) {
@@ -189,21 +191,20 @@ void* WorkerApp::ReportAlgorithmsRoutine(void* arg)
     auto* self = static_cast<WorkerApp*>(arg);
 
     // 退避参数：失败后指数退避补报，成功后重置
-    constexpr int64_t kDebounceUs = 200 * 1000LL;       // 去抖 200ms，合并短时突发
+    constexpr int64_t kDebounceUs = 200 * 1000LL;  // 去抖 200ms，合并短时突发
     constexpr int64_t kInitBackoffUs = 1 * 1000 * 1000LL;
     constexpr int64_t kMaxBackoffUs = 30 * 1000 * 1000LL;
     int64_t backoffUs = kInitBackoffUs;
 
     while (true) {
-        // 阻塞等待「有变更待上报」或「停止」
+        // 事件触发或每 10 秒周期上报，确保 Master 重启后自动重建目录。
         std::unique_lock<bthread::Mutex> lock(self->m_reportMutex);
-        self->m_reportCv.wait(lock, [self] {
-            return self->m_reportPending || self->m_reportStopping;
-        });
+        self->m_reportCv.wait_for(lock, 10 * 1000 * 1000LL);
         if (self->m_reportStopping) {
             break;
         }
         self->m_reportPending = false;
+        const std::uint64_t revision = self->m_snapshotRevision;
         lock.unlock();
 
         // 去抖：吸收短时多个注册/注销事件，合并为一次全量上报
@@ -212,26 +213,32 @@ void* WorkerApp::ReportAlgorithmsRoutine(void* arg)
             break;
         }
 
-        // 聚合 PluginRegistry 中所有已注册插件的 function 列表上报 Master
-        auto algorithms = self->m_workerComponent.ListAlgorithms();
-        dcp::v1::UpdateWorkerAlgorithmsRequest req;
+        const auto plugins = self->m_workerComponent.ListLivePluginInfos();
+        dcp::v1::ReportWorkerSnapshotRequest req;
         req.set_endpoint(self->m_workerEndpoint);
-        for (const auto& algo : algorithms) {
-            req.add_algorithms(algo);
+        req.set_worker_instance_id(self->m_workerInstanceId);
+        req.set_revision(revision);
+        for (const auto& plugin : plugins) {
+            req.add_plugins()->CopyFrom(plugin);
         }
 
-        dcp::v1::UpdateWorkerAlgorithmsResponse resp;
-        self->m_schedulerClient.UpdateWorkerAlgorithms(req, &resp);
+        dcp::v1::ReportWorkerSnapshotResponse resp;
+        self->m_schedulerClient.ReportWorkerSnapshot(req, &resp);
         if (resp.code() == 0) {
-            INFOLOG("Reported algorithms to master: endpoint=%s, count=%zu",
-                    self->m_workerEndpoint.c_str(), algorithms.size());
+            if (!resp.master_epoch().empty() && resp.master_epoch() != self->m_masterEpoch) {
+                INFOLOG("检测到 Master epoch 变化，完整快照已重建: old=%s new=%s", self->m_masterEpoch.c_str(),
+                        resp.master_epoch().c_str());
+                self->m_masterEpoch = resp.master_epoch();
+            }
+            INFOLOG("Worker 插件快照已上报: endpoint=%s revision=%llu count=%zu", self->m_workerEndpoint.c_str(),
+                    static_cast<unsigned long long>(revision), plugins.size());
             backoffUs = kInitBackoffUs;
             continue;
         }
 
         // 失败：指数退避后重试（覆盖 Master 后启动 / 重启 / 持续不可达）
-        WARNLOG("Report algorithms to master failed: endpoint=%s, msg=%s, retry in %lldms",
-            self->m_workerEndpoint.c_str(), resp.message().c_str(), static_cast<long long>(backoffUs / 1000));
+        WARNLOG("Worker 插件快照上报失败: endpoint=%s, msg=%s, retry in %lldms", self->m_workerEndpoint.c_str(),
+                resp.message().c_str(), static_cast<long long>(backoffUs / 1000));
         bthread_usleep(backoffUs);
         if (self->m_reportStopping) {
             break;
@@ -280,6 +287,7 @@ void WorkerApp::NotifyAlgorithmsChanged()
         // 已停止，不再触发上报
         return;
     }
+    ++m_snapshotRevision;
     m_reportPending = true;
     m_reportCv.notify_one();
 }

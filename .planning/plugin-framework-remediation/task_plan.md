@@ -14,10 +14,10 @@
 
 ## 2. 当前规划状态
 
-- **当前工作：** 实施 R4 Worker 到 Master 的插件快照与 plugin-aware 调度。
+- **当前工作：** 实施 R5 元数据持久化与实时状态一致性。
 - **规划产出状态：** complete
-- **整改实施状态：** R0～R3 已完成，R4 实施中
-- **当前实施阶段：** R4——Worker 全量插件快照、Master 聚合目录和插件亲和调度。
+- **整改实施状态：** R0～R4 已完成，R5 实施中
+- **当前实施阶段：** R5——SQLite 元数据适配、schema 迁移和实时可用性分层。
 
 ## 3. 范围与非目标
 
@@ -261,7 +261,7 @@ std::vector<AlgorithmAvailability> ListAlgorithms() const;
 
 ### R4：Worker→Master 快照与 plugin-aware 调度
 
-**计划状态：实施中，依赖 R2、R3（已满足）**
+**计划状态：完成，依赖 R2、R3（已满足）**
 
 目标：多 Worker 异构插件集合下只调度到正确节点，并支持 Master 重启重建。
 
@@ -294,7 +294,7 @@ std::vector<AlgorithmAvailability> ListAlgorithms() const;
 
 ### R5：元数据持久化与实时状态一致性
 
-**计划状态：待实施，依赖 R2、R4**
+**计划状态：实施中，依赖 R2、R4（已满足）**
 
 目标：消除 SQLite 与实时路由双真相，同时保留模型展示和审计能力。
 

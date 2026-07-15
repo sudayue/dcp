@@ -47,8 +47,19 @@
 
 ### 阶段 9：R4 Worker 快照与插件亲和调度
 
+- **状态：** complete
+- 新增 `worker_instance_id`、`master_epoch` 与 `ReportWorkerSnapshot` 完整快照协议。
+- 新建 `WorkerPluginDirectory` 深模块，使用单调 revision 拒绝乱序/冲突快照，并按 45 秒快照 TTL 过滤实时可用 Worker。
+- Master 维护 `plugin_id → Worker` 实时索引语义，catalog 冲突原子拒绝；算法和模型列表改由有效快照聚合。
+- `DispatchChannelManager` 新增 endpoint 直连缓存，`RpcJobExecutor` 按 plugin id 选择节点并在快照失配时排除旧 endpoint 后有限换节点。
+- Worker 每 10 秒及插件变化时上报完整内存租约快照；Master 重启后快照可隐式重建发现状态，无需重启 Worker/Plugin。
+- 新增 100 次异构选择零错投、旧 revision、实例重启、快照过期、catalog 冲突、Master 重建和换节点测试。
+- Debug 完整构建通过；全量 25/25 测试通过，总耗时 238.62 秒。
+
+### 阶段 10：R5 元数据持久化与实时状态一致性
+
 - **状态：** in_progress
-- 下一步：先梳理 Worker 注册、Master 目录和 JobDispatcher 调用链，添加乱序快照与异构 Worker 错投失败测试。
+- 下一步：先为 SQLite Adapter、schema version、损坏 JSON 和陈旧行不可执行添加失败测试。
 
 ### 阶段 1：现状审查
 
@@ -107,6 +118,11 @@
 | R3 注册会话 | `dcp_plugin_registration_session_test` | 周期续租、快速停止、Worker 重启重注册 | 2/2 通过，161 毫秒 | 通过 |
 | R3 完整构建 | `./scripts/build.sh debug` | 编译成功、无新增警告 | 成功 | 通过 |
 | R3 全量测试 | `./scripts/run_tests.sh`（沙箱外） | 24/24 目标通过 | 24/24 通过，218.61 秒 | 通过 |
+| R4 快照目录 | `dcp_master_worker_plugin_directory_test` | revision、实例、冲突、TTL、插件亲和选择正确 | 5/5 通过 | 通过 |
+| R4 快照重建 | `dcp_master_service_test` 定向用例 | Master 可从快照重建并拒绝旧 revision | 2/2 通过 | 通过 |
+| R4 异构换节点 | `dcp_worker_distributed_plugin_routing_test` | 路由失配排除旧 Worker 后成功 | 2/2 通过 | 通过 |
+| R4 完整构建 | `./scripts/build.sh debug` | 编译成功、无新增警告 | 成功，61 个增量步骤 | 通过 |
+| R4 全量测试 | `./scripts/run_tests.sh`（沙箱外） | 25/25 目标通过 | 25/25 通过，238.62 秒 | 通过 |
 
 ## 错误日志
 
@@ -130,11 +146,11 @@
 
 | 问题 | 答案 |
 |---|---|
-| 我在哪里？ | R0～R3 已完成，R4 快照与插件亲和调度实施中 |
-| 我要去哪里？ | 完成 R4 后依次推进 R5～R8 |
+| 我在哪里？ | R0～R4 已完成，R5 元数据一致性实施中 |
+| 我要去哪里？ | 完成 R5 后依次推进 R6～R8 |
 | 目标是什么？ | 建立路由正确、重启收敛、无 ABA、plugin-aware、安全且 ABI 稳定的插件框架 |
 | 我学到了什么？ | 见 `findings.md` |
-| 我做了什么？ | 完成显式路由、实例代次、条件驱逐、插件租约与 Worker 重启自动收敛 |
+| 我做了什么？ | 完成显式路由、实例租约、快照收敛和插件亲和调度，开始拆分持久化与实时状态 |
 
 ---
 

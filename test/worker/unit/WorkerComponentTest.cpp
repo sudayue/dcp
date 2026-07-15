@@ -206,6 +206,21 @@ TEST_F(WorkerComponentTest, ListAlgorithmsAfterRegister)
     EXPECT_EQ(algorithms.size(), 2u);
 }
 
+TEST_F(WorkerComponentTest, LivePluginSnapshotComesFromLeaseDirectory)
+{
+    ASSERT_TRUE(RegisterPluginAt("snapshot-plugin", "snapshot-instance", m_pluginPort, 42, {"my-func"}));
+
+    const auto plugins = m_workerComponent->ListLivePluginInfos();
+    ASSERT_EQ(1U, plugins.size());
+    EXPECT_EQ("snapshot-plugin", plugins[0].plugin_id());
+    EXPECT_EQ("snapshot-instance", plugins[0].instance_id());
+    EXPECT_EQ("127.0.0.1:" + std::to_string(m_pluginPort), plugins[0].advertised_endpoint());
+    EXPECT_GT(plugins[0].generation(), 0U);
+    EXPECT_EQ(42, plugins[0].catalog_id());
+    ASSERT_EQ(1, plugins[0].algorithms_size());
+    EXPECT_EQ("my-func", plugins[0].algorithms(0));
+}
+
 // 层 1：同 pluginId 同 port 重复注册应幂等成功，不破坏既有路由
 TEST_F(WorkerComponentTest, ReRegisterSamePortIsIdempotent)
 {

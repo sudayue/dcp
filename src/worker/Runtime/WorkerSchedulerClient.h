@@ -56,7 +56,8 @@ namespace dcp {
  * }
  * @endcode
  */
-class WorkerSchedulerClient {
+class WorkerSchedulerClient
+{
 public:
     /**
      * @brief 构造函数
@@ -90,8 +91,7 @@ public:
      *
      * @note 如果 Stub 未初始化，响应将设置 kUnavailable 错误码
      */
-    void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
-                        dcp::v1::RegisterWorkerResponse* response);
+    void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response);
 
     /**
      * @brief 从 Master 注销 Worker
@@ -101,8 +101,7 @@ public:
      *
      * @note 如果 Stub 未初始化，响应将设置 kUnavailable 错误码
      */
-    void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
-                          dcp::v1::UnregisterWorkerResponse* response);
+    void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request, dcp::v1::UnregisterWorkerResponse* response);
 
     /**
      * @brief 上报 Worker 当前支持的算法列表到 Master
@@ -115,6 +114,10 @@ public:
     void UpdateWorkerAlgorithms(const dcp::v1::UpdateWorkerAlgorithmsRequest& request,
                                 dcp::v1::UpdateWorkerAlgorithmsResponse* response);
 
+    /** @brief 上报 Worker 当前完整插件快照 */
+    void ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
+                              dcp::v1::ReportWorkerSnapshotResponse* response);
+
 private:
     /**
      * @brief RPC 调用通用模板
@@ -122,22 +125,23 @@ private:
      * 封装 stub 检查 → Controller 创建 → RPC 调用 → 失败处理流程，
      * 消除 RegisterWorker / UnregisterWorker 的结构重复。
      */
-    template<typename Req, typename Resp>
-    void CallRpc(void (dcp::v1::MasterHttpService_Stub::*method)(google::protobuf::RpcController*,
-                 const Req*, Resp*, google::protobuf::Closure*),
+    template <typename Req, typename Resp>
+    void CallRpc(void (dcp::v1::MasterHttpService_Stub::*method)(google::protobuf::RpcController*, const Req*, Resp*,
+                                                                 google::protobuf::Closure*),
                  const Req& request, Resp* response);
 
-    brpc::Channel m_channel;                                   ///< brpc 通道，线程安全
-    std::unique_ptr<dcp::v1::MasterHttpService_Stub> m_stub;   ///< RPC Stub，由 Channel 创建
+    brpc::Channel m_channel;                                  ///< brpc 通道，线程安全
+    std::unique_ptr<dcp::v1::MasterHttpService_Stub> m_stub;  ///< RPC Stub，由 Channel 创建
 };
 
 // ==================== 模板实现（头文件内，支持跨翻译单元调用） ====================
 
-template<typename Req, typename Resp>
-void WorkerSchedulerClient::CallRpc(
-    void (dcp::v1::MasterHttpService_Stub::*method)(google::protobuf::RpcController*,
-        const Req*, Resp*, google::protobuf::Closure*),
-    const Req& request, Resp* response) {
+template <typename Req, typename Resp>
+void WorkerSchedulerClient::CallRpc(void (dcp::v1::MasterHttpService_Stub::*method)(google::protobuf::RpcController*,
+                                                                                    const Req*, Resp*,
+                                                                                    google::protobuf::Closure*),
+                                    const Req& request, Resp* response)
+{
     if (!m_stub) {
         response->set_code(static_cast<int>(ErrorCode::kUnavailable));
         response->set_message("scheduler client not initialized");

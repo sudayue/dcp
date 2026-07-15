@@ -109,6 +109,7 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
     claim.pluginVersion = request->model_version();
     claim.pluginType = request->type();
     claim.metadataDigest = request->metadata_digest();
+    claim.modelInfo = request->model_info();
     claim.port = port;
     claim.catalogId = catalogId;
     claim.functions = functions;

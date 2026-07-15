@@ -1,0 +1,130 @@
+/*
+DCP 分布式计算平台
+基于 brpc 和 protobuf 构建
+
+本程序为自由软件，遵循 GPL-3.0 许可证
+*/
+
+#include <chrono>
+#include <string>
+#include <thread>
+#include <unordered_set>
+
+#include <gtest/gtest.h>
+
+#include "Service/WorkerPluginDirectory.h"
+
+namespace dcp {
+namespace {
+
+dcp::v1::PluginInfo MakePlugin(const std::string& pluginId, int catalogId, const std::string& algorithm)
+{
+    dcp::v1::PluginInfo plugin;
+    plugin.set_plugin_id(pluginId);
+    plugin.set_catalog_id(catalogId);
+    plugin.add_algorithms(algorithm);
+    return plugin;
+}
+
+WorkerPluginSnapshot MakeSnapshot(const std::string& endpoint, const std::string& instanceId, std::uint64_t revision,
+                                  const dcp::v1::PluginInfo& plugin)
+{
+    WorkerPluginSnapshot snapshot;
+    snapshot.endpoint = endpoint;
+    snapshot.workerInstanceId = instanceId;
+    snapshot.revision = revision;
+    snapshot.plugins.push_back(plugin);
+    return snapshot;
+}
+
+TEST(WorkerPluginDirectoryTest, StaleAndDuplicateSnapshotsDoNotRollbackState)
+{
+    WorkerPluginDirectory directory;
+    directory.RegisterWorker("worker-a", "instance-a");
+
+    const auto revisionTwo = MakeSnapshot("worker-a", "instance-a", 2, MakePlugin("plugin-new", 2, "new"));
+    EXPECT_EQ(SnapshotApplyStatus::kApplied, directory.ApplySnapshot(revisionTwo).status);
+    EXPECT_EQ(SnapshotApplyStatus::kDuplicate, directory.ApplySnapshot(revisionTwo).status);
+
+    const auto revisionOne = MakeSnapshot("worker-a", "instance-a", 1, MakePlugin("plugin-old", 1, "old"));
+    EXPECT_EQ(SnapshotApplyStatus::kStale, directory.ApplySnapshot(revisionOne).status);
+    EXPECT_TRUE(directory.Select("plugin-new").has_value());
+    EXPECT_FALSE(directory.Select("plugin-old").has_value());
+}
+
+TEST(WorkerPluginDirectoryTest, NewWorkerInstanceCanRestartRevisionFromOne)
+{
+    WorkerPluginDirectory directory;
+    directory.RegisterWorker("worker-a", "instance-old");
+    ASSERT_TRUE(directory.ApplySnapshot(MakeSnapshot("worker-a", "instance-old", 9, MakePlugin("plugin-old", 1, "old")))
+                    .IsAccepted());
+
+    directory.RegisterWorker("worker-a", "instance-new");
+    ASSERT_TRUE(directory.ApplySnapshot(MakeSnapshot("worker-a", "instance-new", 1, MakePlugin("plugin-new", 2, "new")))
+                    .IsAccepted());
+
+    EXPECT_FALSE(directory.Select("plugin-old").has_value());
+    EXPECT_TRUE(directory.Select("plugin-new").has_value());
+}
+
+TEST(WorkerPluginDirectoryTest, SelectsOnlyWorkersThatAdvertisePluginAndHonorsExclusion)
+{
+    WorkerPluginDirectory directory;
+    directory.RegisterWorker("worker-x", "instance-x");
+    directory.RegisterWorker("worker-y", "instance-y");
+    directory.RegisterWorker("worker-x2", "instance-x2");
+    ASSERT_TRUE(directory.ApplySnapshot(MakeSnapshot("worker-x", "instance-x", 1, MakePlugin("plugin-x", 1, "x")))
+                    .IsAccepted());
+    ASSERT_TRUE(directory.ApplySnapshot(MakeSnapshot("worker-y", "instance-y", 1, MakePlugin("plugin-y", 2, "y")))
+                    .IsAccepted());
+    ASSERT_TRUE(directory.ApplySnapshot(MakeSnapshot("worker-x2", "instance-x2", 1, MakePlugin("plugin-x", 1, "x")))
+                    .IsAccepted());
+
+    const auto first = directory.Select("plugin-x");
+    ASSERT_TRUE(first.has_value());
+    EXPECT_NE("worker-y", first->endpoint);
+
+    const std::unordered_set<std::string> excluded{first->endpoint};
+    const auto second = directory.Select("plugin-x", excluded);
+    ASSERT_TRUE(second.has_value());
+    EXPECT_NE(first->endpoint, second->endpoint);
+    EXPECT_FALSE(directory.Select("plugin-y", {"worker-y"}).has_value());
+
+    for (int requestIndex = 0; requestIndex < 100; ++requestIndex) {
+        const auto target = directory.Select("plugin-x");
+        ASSERT_TRUE(target.has_value());
+        EXPECT_NE("worker-y", target->endpoint);
+    }
+}
+
+TEST(WorkerPluginDirectoryTest, CatalogConflictIsReportedAndRejectedAtomically)
+{
+    WorkerPluginDirectory directory;
+    directory.RegisterWorker("worker-a", "instance-a");
+    directory.RegisterWorker("worker-b", "instance-b");
+    ASSERT_TRUE(directory.ApplySnapshot(MakeSnapshot("worker-a", "instance-a", 1, MakePlugin("plugin-a", 7, "a")))
+                    .IsAccepted());
+
+    const auto conflict =
+        directory.ApplySnapshot(MakeSnapshot("worker-b", "instance-b", 1, MakePlugin("plugin-b", 7, "b")));
+    EXPECT_EQ(SnapshotApplyStatus::kConflict, conflict.status);
+    EXPECT_FALSE(directory.Select("plugin-b").has_value());
+    EXPECT_EQ(CatalogResolution::Status::kResolved, directory.ResolveCatalogId(7).status);
+    EXPECT_EQ("plugin-a", directory.ResolveCatalogId(7).pluginId);
+}
+
+TEST(WorkerPluginDirectoryTest, ExpiredSnapshotIsNotSelectableOrListed)
+{
+    WorkerPluginDirectory directory(std::chrono::milliseconds(10));
+    directory.RegisterWorker("worker-a", "instance-a");
+    ASSERT_TRUE(directory.ApplySnapshot(MakeSnapshot("worker-a", "instance-a", 1, MakePlugin("plugin-a", 1, "a")))
+                    .IsAccepted());
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    EXPECT_FALSE(directory.Select("plugin-a").has_value());
+    EXPECT_TRUE(directory.ListAlgorithms().empty());
+    EXPECT_TRUE(directory.ListPlugins().empty());
+}
+
+}  // namespace
+}  // namespace dcp

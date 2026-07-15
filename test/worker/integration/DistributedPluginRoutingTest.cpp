@@ -6,8 +6,10 @@ DCP 分布式计算平台
 */
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <brpc/channel.h>
 #include <brpc/closure_guard.h>
@@ -156,6 +158,65 @@ TEST(DistributedPluginRoutingTest, ExplicitPluginIdIsNotOverriddenByDefaultCatal
 
     workerServer.Stop(0);
     workerServer.Join();
+}
+
+TEST(DistributedPluginRoutingTest, SnapshotMismatchRetriesOnDifferentWorker)
+{
+    constexpr const char* kRequestedPluginId = "affinity-plugin";
+    PluginServer requestedPlugin(kRequestedPluginId, "affinity-result");
+    ASSERT_TRUE(requestedPlugin.Start());
+
+    WorkerComponent staleWorkerComponent;
+    WorkerComponent currentWorkerComponent;
+    ASSERT_TRUE(RegisterPlugin(currentWorkerComponent, kRequestedPluginId, requestedPlugin.GetPort(), 9));
+
+    WorkerServiceImpl staleWorkerService(&staleWorkerComponent);
+    WorkerServiceImpl currentWorkerService(&currentWorkerComponent);
+    brpc::Server staleWorkerServer;
+    brpc::Server currentWorkerServer;
+    ASSERT_EQ(0, staleWorkerServer.AddService(&staleWorkerService, brpc::SERVER_DOESNT_OWN_SERVICE));
+    ASSERT_EQ(0, currentWorkerServer.AddService(&currentWorkerService, brpc::SERVER_DOESNT_OWN_SERVICE));
+    brpc::ServerOptions serverOptions;
+    serverOptions.idle_timeout_sec = -1;
+    ASSERT_EQ(0, staleWorkerServer.Start("127.0.0.1:0", &serverOptions));
+    ASSERT_EQ(0, currentWorkerServer.Start("127.0.0.1:0", &serverOptions));
+
+    brpc::Channel staleWorkerChannel;
+    brpc::Channel currentWorkerChannel;
+    brpc::ChannelOptions channelOptions;
+    channelOptions.protocol = "baidu_std";
+    ASSERT_EQ(0, staleWorkerChannel.Init(staleWorkerServer.listen_address(), &channelOptions));
+    ASSERT_EQ(0, currentWorkerChannel.Init(currentWorkerServer.listen_address(), &channelOptions));
+
+    RpcJobExecutor executor(
+        [&staleWorkerChannel, &currentWorkerChannel](
+            const std::string& pluginId,
+            const std::vector<std::string>& excludedEndpoints) -> std::optional<RpcWorkerTarget> {
+            if (pluginId != "affinity-plugin") {
+                return std::nullopt;
+            }
+            if (excludedEndpoints.empty()) {
+                return RpcWorkerTarget{"stale-worker", &staleWorkerChannel};
+            }
+            return RpcWorkerTarget{"current-worker", &currentWorkerChannel};
+        },
+        {}, 1);
+
+    dcp::plugin::v1::PluginExecuteRequest request;
+    request.set_plugin_id(kRequestedPluginId);
+    request.set_request_id("affinity-retry-job");
+    request.set_algorithm("calculate");
+    request.set_payload_json("{}");
+    dcp::plugin::v1::PluginExecuteResponse response;
+
+    ASSERT_TRUE(executor.Execute(&request, &response));
+    ASSERT_EQ(0, response.code());
+    EXPECT_EQ("affinity-result", response.result().result());
+
+    staleWorkerServer.Stop(0);
+    staleWorkerServer.Join();
+    currentWorkerServer.Stop(0);
+    currentWorkerServer.Join();
 }
 
 }  // namespace

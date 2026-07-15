@@ -29,19 +29,24 @@ namespace dcp {
 namespace {
 
 // 完整 bhc JSON（与 from_json_string 兼容）
-const std::string kDefaultInputPayload = R"({"freq":100,"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[100.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]}})";
+const std::string kDefaultInputPayload =
+    R"({"freq":100,"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[100.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]}})";
 
-std::string GetTestWorkersListPath() {
+std::string GetTestWorkersListPath()
+{
     return (fs::temp_directory_path() / "dcp_master_service_test_workers.list").string();
 }
 
 /// 模拟 standalone 模式的 executor，提供 GetPluginsInfo 数据供 id->plugin_id 解析
-class FakeMetaExecutor : public JobExecutor {
+class FakeMetaExecutor : public JobExecutor
+{
 public:
     explicit FakeMetaExecutor(std::vector<dcp::v1::PluginInfo> plugins) : m_plugins(std::move(plugins)) {}
 
-    bool Execute(const dcp::plugin::v1::PluginExecuteRequest*,
-                 dcp::plugin::v1::PluginExecuteResponse*) override { return false; }
+    bool Execute(const dcp::plugin::v1::PluginExecuteRequest*, dcp::plugin::v1::PluginExecuteResponse*) override
+    {
+        return false;
+    }
     std::vector<std::string> ListAlgorithms() const override { return {}; }
     std::vector<dcp::v1::PluginInfo> GetPluginsInfo() const override { return m_plugins; }
 
@@ -49,9 +54,11 @@ private:
     std::vector<dcp::v1::PluginInfo> m_plugins;
 };
 
-class MasterServiceTestFixture : public ::testing::Test {
+class MasterServiceTestFixture : public ::testing::Test
+{
 protected:
-    void SetUp() override {
+    void SetUp() override
+    {
         // 设置短超时：测试环境无真实 Worker，避免 RPC 重试挂死
         MasterInitConfig cfg;
         cfg.workersList = GetTestWorkersListPath();
@@ -67,7 +74,8 @@ protected:
 
 // ==================== 提交请求校验测试 ====================
 
-TEST_F(MasterServiceTestFixture, SubmitRequestValidation_Success) {
+TEST_F(MasterServiceTestFixture, SubmitRequestValidation_Success)
+{
     dcp::v1::JobResponse response;
     master_.SubmitJob(-1, "bellhop-tl", kDefaultInputPayload, &response);
 
@@ -75,7 +83,8 @@ TEST_F(MasterServiceTestFixture, SubmitRequestValidation_Success) {
     EXPECT_FALSE(response.job_id().empty());
 }
 
-TEST_F(MasterServiceTestFixture, SubmitRequestValidation_EmptyPayload) {
+TEST_F(MasterServiceTestFixture, SubmitRequestValidation_EmptyPayload)
+{
     dcp::v1::JobResponse response;
     master_.SubmitJob(-1, "bellhop-tl", "", &response);
     EXPECT_EQ(response.code(), 1001);
@@ -84,7 +93,8 @@ TEST_F(MasterServiceTestFixture, SubmitRequestValidation_EmptyPayload) {
 
 // ==================== QueryJob 委托测试 ====================
 
-TEST_F(MasterServiceTestFixture, QueryJob_DelegatesToStore) {
+TEST_F(MasterServiceTestFixture, QueryJob_DelegatesToStore)
+{
     dcp::v1::JobResponse submitResp;
     master_.SubmitJob(-1, "bellhop-tl", kDefaultInputPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
@@ -97,7 +107,8 @@ TEST_F(MasterServiceTestFixture, QueryJob_DelegatesToStore) {
     EXPECT_EQ(queryResp.job_id(), submitResp.job_id());
 }
 
-TEST_F(MasterServiceTestFixture, QueryJob_NotFound) {
+TEST_F(MasterServiceTestFixture, QueryJob_NotFound)
+{
     dcp::v1::QueryJobRequest queryReq;
     dcp::v1::QueryJobResponse queryResp;
     queryReq.set_job_id("non-existent-job");
@@ -107,7 +118,8 @@ TEST_F(MasterServiceTestFixture, QueryJob_NotFound) {
 
 // ==================== RegisterWorker 委托测试 ====================
 
-TEST_F(MasterServiceTestFixture, RegisterWorker_Success) {
+TEST_F(MasterServiceTestFixture, RegisterWorker_Success)
+{
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint("127.0.0.1:8080");
 
@@ -116,7 +128,8 @@ TEST_F(MasterServiceTestFixture, RegisterWorker_Success) {
     EXPECT_EQ(response.code(), 0);
 }
 
-TEST_F(MasterServiceTestFixture, RegisterWorker_MissingEndpoint) {
+TEST_F(MasterServiceTestFixture, RegisterWorker_MissingEndpoint)
+{
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint("");
 
@@ -125,9 +138,60 @@ TEST_F(MasterServiceTestFixture, RegisterWorker_MissingEndpoint) {
     EXPECT_EQ(response.code(), static_cast<int>(ErrorCode::kInvalidArgument));
 }
 
+TEST_F(MasterServiceTestFixture, SnapshotRebuildsWorkerAndResolvesCatalogId)
+{
+    dcp::v1::ReportWorkerSnapshotRequest snapshot;
+    snapshot.set_endpoint("127.0.0.1:8801");
+    snapshot.set_worker_instance_id("worker-instance-a");
+    snapshot.set_revision(1);
+    auto* plugin = snapshot.add_plugins();
+    plugin->set_plugin_id("snapshot-plugin");
+    plugin->set_catalog_id(23);
+    plugin->add_algorithms("calculate");
+
+    dcp::v1::ReportWorkerSnapshotResponse snapshotResponse;
+    master_.ReportWorkerSnapshot(snapshot, &snapshotResponse);
+    ASSERT_EQ(0, snapshotResponse.code());
+    EXPECT_FALSE(snapshotResponse.master_epoch().empty());
+    EXPECT_TRUE(master_.IsWorkerRegistered("127.0.0.1:8801"));
+
+    dcp::v1::JobResponse submitResponse;
+    master_.SubmitJob(23, "", kDefaultInputPayload, &submitResponse);
+    EXPECT_EQ(0, submitResponse.code());
+}
+
+TEST_F(MasterServiceTestFixture, StaleSnapshotIsRejectedWithoutReplacingCurrentCatalog)
+{
+    dcp::v1::ReportWorkerSnapshotRequest current;
+    current.set_endpoint("127.0.0.1:8802");
+    current.set_worker_instance_id("worker-instance-b");
+    current.set_revision(2);
+    current.add_plugins()->CopyFrom([] {
+        dcp::v1::PluginInfo plugin;
+        plugin.set_plugin_id("current-plugin");
+        plugin.set_catalog_id(31);
+        return plugin;
+    }());
+    dcp::v1::ReportWorkerSnapshotResponse currentResponse;
+    master_.ReportWorkerSnapshot(current, &currentResponse);
+    ASSERT_EQ(0, currentResponse.code());
+
+    dcp::v1::ReportWorkerSnapshotRequest stale = current;
+    stale.set_revision(1);
+    stale.mutable_plugins(0)->set_plugin_id("stale-plugin");
+    dcp::v1::ReportWorkerSnapshotResponse staleResponse;
+    master_.ReportWorkerSnapshot(stale, &staleResponse);
+    EXPECT_EQ(static_cast<int>(ErrorCode::kConflict), staleResponse.code());
+
+    dcp::v1::JobResponse submitResponse;
+    master_.SubmitJob(31, "", kDefaultInputPayload, &submitResponse);
+    EXPECT_EQ(0, submitResponse.code());
+}
+
 // ==================== PollTask 委托测试 ====================
 
-TEST_F(MasterServiceTestFixture, PollTask_EmptyQueue) {
+TEST_F(MasterServiceTestFixture, PollTask_EmptyQueue)
+{
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:8080");
     dcp::v1::RegisterWorkerResponse regResp;
@@ -138,7 +202,8 @@ TEST_F(MasterServiceTestFixture, PollTask_EmptyQueue) {
 
 // ==================== 并发测试 ====================
 
-TEST_F(MasterServiceTestFixture, ConcurrentSubmitAndQuery) {
+TEST_F(MasterServiceTestFixture, ConcurrentSubmitAndQuery)
+{
     // 并发提交多个作业
     std::vector<std::string> jobIds;
     for (int i = 0; i < 10; ++i) {
@@ -159,7 +224,8 @@ TEST_F(MasterServiceTestFixture, ConcurrentSubmitAndQuery) {
     }
 }
 
-TEST_F(MasterServiceTestFixture, MultipleWorkers) {
+TEST_F(MasterServiceTestFixture, MultipleWorkers)
+{
     // 注册多个 Worker
     for (int i = 0; i < 5; ++i) {
         dcp::v1::RegisterWorkerRequest request;
@@ -171,7 +237,8 @@ TEST_F(MasterServiceTestFixture, MultipleWorkers) {
     }
 }
 
-TEST(MasterServiceTest, Init_ReturnsFalseOnInvalidPath) {
+TEST(MasterServiceTest, Init_ReturnsFalseOnInvalidPath)
+{
     MasterServiceImpl master;
     MasterInitConfig cfg;
     cfg.workersList = "/nonexistent/path/workers.list";
@@ -180,7 +247,8 @@ TEST(MasterServiceTest, Init_ReturnsFalseOnInvalidPath) {
 
 // ==================== id/plugin_id 路由测试 ====================
 
-TEST_F(MasterServiceTestFixture, SubmitWithPluginId_PassesValidation) {
+TEST_F(MasterServiceTestFixture, SubmitWithPluginId_PassesValidation)
+{
     // plugin_id 路由：id=-1（未指定），plugin_id 非空
     dcp::v1::JobResponse response;
     master_.SubmitJob(-1, "abc123def456", kDefaultInputPayload, &response);
@@ -189,7 +257,8 @@ TEST_F(MasterServiceTestFixture, SubmitWithPluginId_PassesValidation) {
     EXPECT_FALSE(response.job_id().empty());
 }
 
-TEST_F(MasterServiceTestFixture, SubmitWithNeitherIdNorPluginId_Rejected) {
+TEST_F(MasterServiceTestFixture, SubmitWithNeitherIdNorPluginId_Rejected)
+{
     // 两者都不提供 → 应拒绝
     dcp::v1::JobResponse response;
     master_.SubmitJob(-1, "", kDefaultInputPayload, &response);
@@ -199,9 +268,11 @@ TEST_F(MasterServiceTestFixture, SubmitWithNeitherIdNorPluginId_Rejected) {
 }
 
 // ResolvePluginId 测试（standalone 模式，有 meta store）
-class ResolvePluginIdTest : public ::testing::Test {
+class ResolvePluginIdTest : public ::testing::Test
+{
 protected:
-    void SetUp() override {
+    void SetUp() override
+    {
         // 构造 standalone 模式：注入 FakeMetaExecutor 提供 id→plugin_id 映射
         std::vector<dcp::v1::PluginInfo> plugins;
         dcp::v1::PluginInfo p1;

@@ -23,6 +23,7 @@ service MasterHttpService {
     // Worker 在插件 RegisterModel 成功/注销后聚合算法列表上报 Master，
     // 供 ListAlgorithms 返回（分布式下 Master 不直接持有插件，需 Worker 上报）。
     rpc UpdateWorkerAlgorithms(UpdateWorkerAlgorithmsRequest) returns (UpdateWorkerAlgorithmsResponse);
+    rpc ReportWorkerSnapshot(ReportWorkerSnapshotRequest) returns (ReportWorkerSnapshotResponse);
 
     // ========== 算法查询 ==========
     rpc ListAlgorithms(ListAlgorithmsRequest) returns (ListAlgorithmsResponse);

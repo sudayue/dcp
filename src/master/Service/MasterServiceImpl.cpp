@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <unordered_set>
 #include <bthread/bthread.h>
 #include <brpc/channel.h>
 #include <brpc/closure_guard.h>
@@ -18,6 +19,7 @@
 #include <brpc/http_status_code.h>
 #include <butil/time.h>
 #include "Executor/RpcJobExecutor.h"
+#include "Uuid/Uuid.h"
 #include "Job/JobModel.h"
 #include "PayloadNormalizer.h"
 #include "Log/Log.h"
@@ -243,7 +245,9 @@ bool ParseHttpRequestBody(brpc::Controller* cntl, TRequest* request)
 // ==================== 构造/析构 ====================
 
 MasterServiceImpl::MasterServiceImpl()
-    : m_jobRuntime(std::make_unique<JobRuntime>()), m_jobDispatcher(std::make_unique<JobDispatcher>(m_jobRuntime.get()))
+    : m_jobRuntime(std::make_unique<JobRuntime>()),
+      m_jobDispatcher(std::make_unique<JobDispatcher>(m_jobRuntime.get())),
+      m_masterEpoch(GenerateUuidV4())
 {
 }
 
@@ -288,6 +292,7 @@ bool MasterServiceImpl::Init(const MasterInitConfig& config)
     m_calculateTimeoutMs = config.calculateTimeoutMs;
 
     m_workerRegistry = std::make_unique<WorkerRegistry>(config.workersList);
+    m_workerPluginDirectory = std::make_unique<WorkerPluginDirectory>();
     m_channelManager = std::make_unique<DispatchChannelManager>(
         DispatchChannelOptions{config.channel.connectTimeoutMs, config.channel.timeoutMs, config.channel.maxRetry});
 
@@ -302,16 +307,27 @@ bool MasterServiceImpl::Init(const MasterInitConfig& config)
         return true;
     }
 
-    if (!m_channelManager->InitDefaultChannel(config.workersList, "rr")) {
-        ERRLOG("Failed to initialize dispatch channel");
-        return false;
-    }
-
-    auto rpcExecutor = std::make_shared<RpcJobExecutor>([this]() -> brpc::Channel* {
-        if (!m_channelManager)
-            return nullptr;
-        return m_channelManager->GetChannel();
-    });
+    auto rpcExecutor = std::make_shared<RpcJobExecutor>(
+        [this](const std::string& pluginId,
+               const std::vector<std::string>& excludedEndpoints) -> std::optional<RpcWorkerTarget> {
+            if (!m_channelManager || !m_workerPluginDirectory) {
+                return std::nullopt;
+            }
+            const std::unordered_set<std::string> excluded(excludedEndpoints.begin(), excludedEndpoints.end());
+            const auto target = m_workerPluginDirectory->Select(pluginId, excluded);
+            if (!target.has_value()) {
+                return std::nullopt;
+            }
+            brpc::Channel* channel = m_channelManager->GetChannel(target->endpoint);
+            if (channel == nullptr) {
+                return std::nullopt;
+            }
+            return RpcWorkerTarget{target->endpoint, channel};
+        },
+        [this]() {
+            return m_workerPluginDirectory ? m_workerPluginDirectory->ListPlugins()
+                                           : std::vector<dcp::v1::PluginInfo>{};
+        });
     m_jobDispatcher->SetExecutor(std::move(rpcExecutor));
     m_runMode = RunMode::kDistributed;
 
@@ -335,8 +351,7 @@ MasterServiceImpl::~MasterServiceImpl()
 
 // ==================== 核心业务逻辑 ====================
 
-ErrorCode MasterServiceImpl::ValidateJobRequest(int id, const std::string& pluginId,
-                                              const std::string& inputPayload)
+ErrorCode MasterServiceImpl::ValidateJobRequest(int id, const std::string& pluginId, const std::string& inputPayload)
 {
     if (id < 0 && pluginId.empty())
         return ErrorCode::kInvalidArgument;
@@ -356,6 +371,16 @@ MasterServiceImpl::PluginRouteResolution MasterServiceImpl::ResolvePluginId(int 
     // id < 0 表示未指定，无需解析
     if (id < 0) {
         return {ErrorCode::kInvalidArgument, ""};
+    }
+
+    if (!IsLocalMode() && m_workerPluginDirectory) {
+        const CatalogResolution resolution = m_workerPluginDirectory->ResolveCatalogId(id);
+        if (resolution.status == CatalogResolution::Status::kResolved) {
+            return {ErrorCode::kOk, resolution.pluginId};
+        }
+        if (resolution.status == CatalogResolution::Status::kConflict) {
+            return {ErrorCode::kConflict, ""};
+        }
     }
 
     // 从 executor 插件信息解析 id -> plugin_id（standalone 查 SQLite；distributed 调 GetPluginsInfo RPC）
@@ -406,14 +431,13 @@ ErrorCode MasterServiceImpl::DispatchJob(int id, const std::string& pluginId, co
     *jobId = submitResp.job_id();
     m_jobDispatcher->DispatchAsync(*jobId, inputPayload, id, resolvedPluginId);
 
-    INFOLOG("job=%s id=%d plugin_id=%s resolved=%s payload_len=%zu",
-            jobId->c_str(), id, pluginId.c_str(), resolvedPluginId.c_str(), inputPayload.size());
+    INFOLOG("job=%s id=%d plugin_id=%s resolved=%s payload_len=%zu", jobId->c_str(), id, pluginId.c_str(),
+            resolvedPluginId.c_str(), inputPayload.size());
 
     return ErrorCode::kOk;
 }
 
-void MasterServiceImpl::SubmitJob(int id, const std::string& pluginId,
-                                  const std::string& inputPayload,
+void MasterServiceImpl::SubmitJob(int id, const std::string& pluginId, const std::string& inputPayload,
                                   dcp::v1::JobResponse* response)
 {
     std::string jobId;
@@ -428,15 +452,18 @@ void MasterServiceImpl::SubmitJob(int id, const std::string& pluginId,
 
 // ==================== 状态查询（供测试轮询用）====================
 
-bool MasterServiceImpl::IsWorkerRegistered(const std::string& endpoint) const {
+bool MasterServiceImpl::IsWorkerRegistered(const std::string& endpoint) const
+{
     return m_workerRegistry && m_workerRegistry->HasWorker(endpoint);
 }
 
-size_t MasterServiceImpl::GetJobCount() const {
+size_t MasterServiceImpl::GetJobCount() const
+{
     return m_jobRuntime ? m_jobRuntime->GetJobCount() : 0;
 }
 
-size_t MasterServiceImpl::GetCompletedJobCount() const {
+size_t MasterServiceImpl::GetCompletedJobCount() const
+{
     return m_jobRuntime ? m_jobRuntime->GetCompletedJobCount() : 0;
 }
 
@@ -450,16 +477,20 @@ void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& req
         return;
     }
 
-    // 模型 B：插件在 Worker 启动后自注册，启动时尚无算法列表；
-    // 算法列表随后由 UpdateWorkerAlgorithms 上报，此处仅登记 endpoint。
+    // 插件在 Worker 启动后自注册，实时能力随后由完整插件快照上报。
     if (!m_workerRegistry->Register(request.endpoint())) {
         WriteResponse(response, ErrorCode::kInvalidArgument, "registration failed");
         return;
     }
 
+    const std::string workerInstanceId =
+        request.worker_instance_id().empty() ? "legacy:" + request.endpoint() : request.worker_instance_id();
+    m_workerPluginDirectory->RegisterWorker(request.endpoint(), workerInstanceId);
+
     response->set_code(0);
     response->set_message("ok");
     response->set_detected_endpoint(request.endpoint());
+    response->set_master_epoch(m_masterEpoch);
 }
 
 void MasterServiceImpl::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
@@ -474,6 +505,8 @@ void MasterServiceImpl::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest&
         WriteResponse(response, ErrorCode::kNotFound, "worker not found");
         return;
     }
+
+    m_workerPluginDirectory->UnregisterWorker(request.endpoint(), request.worker_instance_id());
 
     response->set_code(0);
     response->set_message("ok");
@@ -500,6 +533,39 @@ void MasterServiceImpl::UpdateWorkerAlgorithms(const dcp::v1::UpdateWorkerAlgori
     response->set_message("ok");
     INFOLOG("Worker algorithms updated: endpoint=%s, count=%d", request.endpoint().c_str(),
             static_cast<int>(algorithms.size()));
+}
+
+void MasterServiceImpl::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
+                                             dcp::v1::ReportWorkerSnapshotResponse* response)
+{
+    if (request.endpoint().empty() || request.worker_instance_id().empty() || request.revision() == 0) {
+        WriteResponse(response, ErrorCode::kInvalidArgument, "Worker 快照缺少身份或 revision");
+        response->set_master_epoch(m_masterEpoch);
+        return;
+    }
+
+    // 快照上报兼具重建发现状态的能力，使 Master 重启时无需重启 Worker。
+    m_workerRegistry->Register(request.endpoint());
+    m_workerPluginDirectory->RegisterWorker(request.endpoint(), request.worker_instance_id());
+
+    WorkerPluginSnapshot snapshot;
+    snapshot.endpoint = request.endpoint();
+    snapshot.workerInstanceId = request.worker_instance_id();
+    snapshot.revision = request.revision();
+    snapshot.plugins.assign(request.plugins().begin(), request.plugins().end());
+    const SnapshotApplyResult result = m_workerPluginDirectory->ApplySnapshot(snapshot);
+
+    response->set_master_epoch(m_masterEpoch);
+    response->set_accepted_revision(request.revision());
+    if (result.IsAccepted()) {
+        response->set_code(0);
+        response->set_message(result.message);
+        return;
+    }
+
+    const ErrorCode errorCode =
+        result.status == SnapshotApplyStatus::kStale ? ErrorCode::kConflict : ErrorCode::kInvalidArgument;
+    WriteResponse(response, errorCode, result.message);
 }
 
 // ==================== RPC 接口实现 ====================
@@ -529,8 +595,8 @@ void MasterServiceImpl::SubmitJob(google::protobuf::RpcController* controller, c
     std::string jobId;
     ErrorCode err = DispatchJob(routeTarget.catalogId, routeTarget.pluginId, req.input_payload(), &jobId);
     if (err != ErrorCode::kOk) {
-        WARNLOG("validation failed: id=%d plugin_id=%s, error=%d", routeTarget.catalogId,
-                routeTarget.pluginId.c_str(), static_cast<int>(err));
+        WARNLOG("validation failed: id=%d plugin_id=%s, error=%d", routeTarget.catalogId, routeTarget.pluginId.c_str(),
+                static_cast<int>(err));
         WriteValidationError(response, cntl, err, "");
         return;
     }
@@ -685,6 +751,16 @@ void MasterServiceImpl::UpdateWorkerAlgorithms(google::protobuf::RpcController* 
     UpdateWorkerAlgorithms(*request, response);
 }
 
+void MasterServiceImpl::ReportWorkerSnapshot(google::protobuf::RpcController* controller,
+                                             const dcp::v1::ReportWorkerSnapshotRequest* request,
+                                             dcp::v1::ReportWorkerSnapshotResponse* response,
+                                             google::protobuf::Closure* done)
+{
+    (void)controller;
+    brpc::ClosureGuard doneGuard(done);
+    ReportWorkerSnapshot(*request, response);
+}
+
 void MasterServiceImpl::ListAlgorithms(google::protobuf::RpcController* controller,
                                        const dcp::v1::ListAlgorithmsRequest* /*request*/,
                                        dcp::v1::ListAlgorithmsResponse* response, google::protobuf::Closure* done)
@@ -705,8 +781,11 @@ void MasterServiceImpl::ListAlgorithms(google::protobuf::RpcController* controll
             info->set_worker_count(1);
         }
     } else {
-        // Distributed：算法由各 Worker 经 UpdateWorkerAlgorithms 上报，WorkerRegistry 聚合 worker_count
-        auto algorithms = m_workerRegistry->ListAlgorithms();
+        // Distributed：算法由有效 Worker 插件快照聚合；旧算法上报仅作为迁移期回退。
+        auto algorithms = m_workerPluginDirectory->ListAlgorithms();
+        if (algorithms.empty()) {
+            algorithms = m_workerRegistry->ListAlgorithms();
+        }
         for (const auto& pair : algorithms) {
             auto* info = response->add_algorithms();
             info->set_name(pair.first);
@@ -716,8 +795,8 @@ void MasterServiceImpl::ListAlgorithms(google::protobuf::RpcController* controll
 }
 
 void MasterServiceImpl::ListModels(google::protobuf::RpcController* controller,
-                                    const dcp::v1::ListModelsRequest* /*request*/,
-                                    dcp::v1::ListModelsResponse* response, google::protobuf::Closure* done)
+                                   const dcp::v1::ListModelsRequest* /*request*/, dcp::v1::ListModelsResponse* response,
+                                   google::protobuf::Closure* done)
 {
     brpc::ClosureGuard doneGuard(done);
     brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
@@ -725,11 +804,17 @@ void MasterServiceImpl::ListModels(google::protobuf::RpcController* controller,
     response->set_code(0);
     response->set_message("ok");
 
-    // 通过 executor 获取插件信息（standalone 查 SQLite；distributed 调 GetPluginsInfo RPC）
-    auto* executor = m_jobDispatcher->GetExecutor();
-    if (executor) {
-        auto plugins = executor->GetPluginsInfo();
+    if (IsLocalMode()) {
+        auto* executor = m_jobDispatcher->GetExecutor();
+        const auto plugins = executor ? executor->GetPluginsInfo() : std::vector<dcp::v1::PluginInfo>{};
         for (const auto& plugin : plugins) {
+            auto* info = response->add_models();
+            info->set_plugin_id(plugin.plugin_id());
+            info->set_id(plugin.catalog_id());
+            info->set_model_info(plugin.model_info());
+        }
+    } else {
+        for (const auto& plugin : m_workerPluginDirectory->ListPlugins()) {
             auto* info = response->add_models();
             info->set_plugin_id(plugin.plugin_id());
             info->set_id(plugin.catalog_id());
@@ -767,10 +852,12 @@ bool MasterServiceImpl::ProbeHealth(const std::string& endpoint)
 
 void MasterServiceImpl::VerifyAndCleanDeadWorkers()
 {
-    if (!m_workerRegistry) return;
+    if (!m_workerRegistry)
+        return;
 
     auto endpoints = m_workerRegistry->GetRegisteredEndpoints();
-    if (endpoints.empty()) return;
+    if (endpoints.empty())
+        return;
 
     int cleanedCount = 0;
     for (const auto& ep : endpoints) {

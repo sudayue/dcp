@@ -47,6 +47,7 @@ struct PluginRegistrationClaim
     std::string pluginVersion;
     std::string pluginType;
     std::string metadataDigest;
+    std::string modelInfo;
     int port = 0;
     int catalogId = -1;
     std::vector<std::string> functions;
@@ -65,6 +66,7 @@ struct PluginRoute
     std::string pluginVersion;
     std::string pluginType;
     std::string metadataDigest;
+    std::string modelInfo;
     std::uint64_t generation = 0;
     std::string leaseToken;
     int port = 0;

@@ -47,6 +47,12 @@ dcp_add_gtest(dcp_master_worker_registry_test
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
 
+dcp_add_gtest(dcp_master_worker_plugin_directory_test
+    SOURCES unit/WorkerPluginDirectoryTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS}
+)
+
 dcp_add_gtest(dcp_master_scheduler_workflow_test
     SOURCES integration/SchedulerWorkflowTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}

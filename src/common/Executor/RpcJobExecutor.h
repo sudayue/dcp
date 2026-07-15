@@ -10,7 +10,9 @@
 #define DCP_COMMON_EXECUTOR_RPC_JOB_EXECUTOR_H
 
 #include <functional>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include <brpc/channel.h>
 
@@ -26,6 +28,17 @@ namespace dcp {
  */
 using ChannelProvider = std::function<brpc::Channel*()>;
 
+/** @brief 选中的 Worker 直连目标 */
+struct RpcWorkerTarget
+{
+    std::string endpoint;
+    brpc::Channel* channel = nullptr;
+};
+
+using TargetedChannelProvider = std::function<std::optional<RpcWorkerTarget>(
+    const std::string& pluginId, const std::vector<std::string>& excludedEndpoints)>;
+using PluginInfoProvider = std::function<std::vector<dcp::v1::PluginInfo>()>;
+
 /**
  * @class RpcJobExecutor
  * @brief RPC 作业执行器
@@ -33,7 +46,8 @@ using ChannelProvider = std::function<brpc::Channel*()>;
  * 通过 brpc 调用远程 Worker 执行作业，适用于分布式模式。
  * 不拥有 Channel，通过 ChannelProvider 回调在每次执行时获取。
  */
-class RpcJobExecutor : public JobExecutor {
+class RpcJobExecutor : public JobExecutor
+{
 public:
     /**
      * @brief 构造函数
@@ -43,6 +57,10 @@ public:
      */
     explicit RpcJobExecutor(ChannelProvider channelProvider, int maxRetries = 2);
 
+    /** @brief 使用插件亲和目标选择器构造分布式执行器 */
+    explicit RpcJobExecutor(TargetedChannelProvider targetProvider, PluginInfoProvider pluginInfoProvider = {},
+                            int maxRetries = 2);
+
     ~RpcJobExecutor() override = default;
 
     bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
@@ -51,7 +69,8 @@ public:
     std::vector<dcp::v1::PluginInfo> GetPluginsInfo() const override;
 
 private:
-    ChannelProvider m_channelProvider;
+    TargetedChannelProvider m_targetProvider;
+    PluginInfoProvider m_pluginInfoProvider;
     int m_maxRetries;  ///< RPC 传输失败时的最大重试次数
 };
 

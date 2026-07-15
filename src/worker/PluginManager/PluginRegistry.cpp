@@ -26,8 +26,8 @@ bool IsSameClaim(const PluginRoute& route, const PluginRegistrationClaim& claim)
     return route.pluginId == claim.pluginId && route.instanceId == claim.instanceId &&
            route.advertisedEndpoint == claim.advertisedEndpoint && route.pluginVersion == claim.pluginVersion &&
            route.pluginType == claim.pluginType && route.metadataDigest == claim.metadataDigest &&
-           route.port == claim.port && route.catalogId == claim.catalogId && route.functions == claim.functions &&
-           route.legacy == claim.legacy;
+           route.modelInfo == claim.modelInfo && route.port == claim.port && route.catalogId == claim.catalogId &&
+           route.functions == claim.functions && route.legacy == claim.legacy;
 }
 
 bool IsSameIdentity(const PluginRoute& route, const PluginRouteIdentity& identity)
@@ -95,6 +95,7 @@ PluginRegistrationResult PluginRegistry::Register(const PluginRegistrationClaim&
     route.pluginVersion = claim.pluginVersion;
     route.pluginType = claim.pluginType;
     route.metadataDigest = claim.metadataDigest;
+    route.modelInfo = claim.modelInfo;
     route.generation = m_nextGeneration++;
     route.leaseToken = GenerateUuidV4();
     route.port = claim.port;
