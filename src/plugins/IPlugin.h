@@ -12,6 +12,7 @@
 #ifndef DCP_COMMON_PLUGIN_IPLUGIN_H
 #define DCP_COMMON_PLUGIN_IPLUGIN_H
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -23,7 +24,8 @@ namespace dcp {
  * 声明算法 .so 导出的入口函数签名类型。由 model_info.json 或 plugin.yaml 中的
  * calc_func_signature 字段指定，默认 kStringRef（向后兼容）。
  */
-enum class CalcFuncSignature {
+enum class CalcFuncSignature
+{
     kStringRef = 0,  ///< int (*)(const std::string& input, std::string& output)
     kCstr,           ///< int (*)(const char* input, char** output) — 算法 malloc 输出，调用方 free
 };
@@ -34,7 +36,8 @@ enum class CalcFuncSignature {
  * 纯数据契约：pluginBaseDir / libraryPath 不由 YAML 填写，由框架在成功解析
  * plugin.yaml 后填充。
  */
-struct PluginManifest {
+struct PluginManifest
+{
     /** 与 Handshake 返回的 plugin_id 一致，用于运行时校验 */
     std::string pluginId;
     /** 与 Handshake 返回的 plugin_version 一致 */
@@ -58,10 +61,13 @@ struct PluginManifest {
     /** library 字段是否有效（YAML 中存在且文件可访问） */
     bool hasLibrary = false;
     // 资源限制（可选）
-    int maxMemoryMb = 0;   ///< 最大内存限制（MB），0 表示不限制
-    int cpuShares = 0;     ///< CPU 份额（cgroup cpu.shares），0 表示默认
-    int numThreads = 1;    ///< 默认计算线程数，入参未指定时使用
-    int maxResultSizeMb = 32;  ///< 结果大小上限（MB），超过则拒绝返回
+    int maxMemoryMb = 0;                        ///< 最大内存限制（MB），0 表示不限制
+    int cpuShares = 0;                          ///< CPU 份额（cgroup cpu.shares），0 表示默认
+    int numThreads = 1;                         ///< 默认计算线程数，入参未指定时使用
+    int maxResultSizeMb = 32;                   ///< 结果大小上限（MB），超过则拒绝返回
+    int maxConcurrency = 1;                     ///< 最大并发执行数，默认串行
+    int maxQueueDepth = 64;                     ///< 等待执行队列深度
+    size_t maxPayloadBytes = 16 * 1024 * 1024;  ///< 单请求载荷上限
     /** 算法入口函数名（extern "C" 导出），动态库算法加载流程通过 dlsym 获取函数指针 */
     std::string calcFunctionName;
     /** 算法入口函数调用约定，默认 string_ref（const std::string& 签名） */
@@ -71,7 +77,8 @@ struct PluginManifest {
 /**
  * @brief 算法执行上下文（由框架填充）
  */
-struct ExecutionContext {
+struct ExecutionContext
+{
     /** 请求唯一标识，对应 JobRuntime 中的 jobId */
     std::string requestId;
     /** 算法名，如 "bellhop-tl" */
@@ -85,7 +92,8 @@ struct ExecutionContext {
 /**
  * @brief 算法执行结果（由插件填充）
  */
-struct ExecutionResult {
+struct ExecutionResult
+{
     /** 结果码：0 成功，非零失败（复用 PluginConstants 错误码） */
     int code = 0;
     /** 人类可读的描述信息 */
@@ -103,7 +111,8 @@ struct ExecutionResult {
  *
  * 生命周期：DCPCreatePlugin → Initialize → [Execute / IsHealthy] → Shutdown → DCPDestroyPlugin
  */
-class IPlugin {
+class IPlugin
+{
 public:
     virtual ~IPlugin() = default;
 
@@ -118,7 +127,7 @@ public:
     /**
      * @brief 执行算法计算
      *
-     * 框架保证 Execute 可重入（多线程并发调用），插件实现需自行处理线程安全。
+     * 框架默认串行调用；仅当清单显式提高 max_concurrency 后插件才需保证可重入。
      *
      * @param ctx 执行上下文（算法名、输入 JSON、输出目录等）
      * @param result 执行结果（输出参数，由插件填充）
@@ -163,15 +172,22 @@ using DestroyPluginFunc = void (*)(IPlugin* plugin);
  *
  * 用法：DCP_EXPORT_PLUGIN(MyPlugin)   // MyPlugin 须实现 IPlugin 且接受 const PluginManifest& 构造
  */
-#define DCP_EXPORT_PLUGIN(PluginClass)                              \
-    extern "C" {                                                    \
-    dcp::IPlugin* DCPCreatePlugin(const dcp::PluginManifest* manifest) { \
-        if (!manifest) return nullptr;                              \
-        return new dcp::PluginClass(*manifest);                     \
-    }                                                               \
-    void DCPDestroyPlugin(dcp::IPlugin* plugin) {                   \
-        delete plugin;                                              \
-    }                                                               \
+#define DCP_EXPORT_PLUGIN(PluginClass)                                 \
+    extern "C" {                                                       \
+    dcp::IPlugin* DCPCreatePlugin(const dcp::PluginManifest* manifest) \
+    {                                                                  \
+        if (!manifest)                                                 \
+            return nullptr;                                            \
+        try {                                                          \
+            return new dcp::PluginClass(*manifest);                    \
+        } catch (...) {                                                \
+            return nullptr;                                            \
+        }                                                              \
+    }                                                                  \
+    void DCPDestroyPlugin(dcp::IPlugin* plugin)                        \
+    {                                                                  \
+        delete plugin;                                                 \
+    }                                                                  \
     }
 
 #endif  // DCP_COMMON_PLUGIN_IPLUGIN_H

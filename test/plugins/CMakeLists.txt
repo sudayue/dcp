@@ -6,6 +6,7 @@
 
 # 测试用极小算法 .so（string_ref + cstr 两种调用约定）
 add_library(dcp_test_algo SHARED unit/TestAlgo.cpp)
+target_include_directories(dcp_test_algo PRIVATE ${PROJECT_SOURCE_DIR}/src)
 set_target_properties(dcp_test_algo PROPERTIES OUTPUT_NAME test_algo)
 target_compile_features(dcp_test_algo PRIVATE cxx_std_17)
 
@@ -13,6 +14,7 @@ dcp_add_gtest(dcp_model_loader_test
     SOURCES unit/ModelLoaderTest.cpp
             ${PROJECT_SOURCE_DIR}/src/plugins/ModelManager/Loader/ModelLoader.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/common
+             ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/plugins/ModelManager/Loader
     LIBS spdlog::spdlog nlohmann_json::nlohmann_json OpenSSL::Crypto dl pthread
 )
@@ -27,6 +29,15 @@ dcp_add_gtest(dcp_plugin_registration_session_test
     LIBS dcp_plugin_registration
 )
 
+dcp_add_gtest(dcp_plugin_host_service_test
+    SOURCES unit/PluginHostServiceTest.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/Host/PluginHostService.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src
+             ${PROJECT_SOURCE_DIR}/src/plugins/Host
+    LIBS dcp_common
+)
+
 message(STATUS "Plugin module tests configured:")
 message(STATUS "  - dcp_model_loader_test (unit)")
 message(STATUS "  - dcp_plugin_registration_session_test (integration)")
+message(STATUS "  - dcp_plugin_host_service_test (unit)")

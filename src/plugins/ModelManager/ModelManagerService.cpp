@@ -79,12 +79,30 @@ void ModelManagerService::Execute(google::protobuf::RpcController* controller,
         response->set_message("payload_json is required");
         return;
     }
+    if (request->payload_json().size() > m_loader->GetMaxPayloadBytes()) {
+        response->set_code(kPluginErrorMissingParam);
+        response->set_message("请求载荷超过插件限制");
+        return;
+    }
 
     INFOLOG("algorithm=%s request_id=%s payload_len=%zu", effectiveAlgorithm.c_str(), request->request_id().c_str(),
             request->payload_json().size());
 
     std::string output;
-    int rc = m_loader->Execute(request->payload_json(), output);
+    int rc = 0;
+    try {
+        rc = m_loader->Execute(request->payload_json(), output);
+    } catch (const std::exception& error) {
+        response->set_code(kPluginErrorAlgorithmRuntime);
+        response->set_message("模型执行异常");
+        ERRLOG("模型执行异常: %s", error.what());
+        return;
+    } catch (...) {
+        response->set_code(kPluginErrorAlgorithmRuntime);
+        response->set_message("模型执行发生未知异常");
+        ERRLOG("模型执行发生未知异常");
+        return;
+    }
     if (rc != 0) {
         response->set_code(kPluginErrorAlgorithmRuntime);
         response->set_message("algorithm returned error code " + std::to_string(rc));
@@ -109,7 +127,12 @@ void ModelManagerService::HealthCheck(google::protobuf::RpcController* controlle
     (void)request;
     brpc::ClosureGuard guard(done);
 
-    response->set_code(kPluginErrorOk);
+    if (m_loader->IsHealthy()) {
+        response->set_code(kPluginErrorOk);
+    } else {
+        response->set_code(kPluginErrorBusinessError);
+        response->set_message("模型健康检查失败");
+    }
 }
 
 }  // namespace dcp

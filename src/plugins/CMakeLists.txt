@@ -30,6 +30,10 @@ install(FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/PluginConstants.h
     DESTINATION include/plugins
 )
+install(FILES
+    ${CMAKE_CURRENT_SOURCE_DIR}/sdk/DcpModelApi.h
+    DESTINATION include/plugins/sdk
+)
 
 install(TARGETS dcp_plugin_sdk
     EXPORT dcp_plugin_sdkTargets

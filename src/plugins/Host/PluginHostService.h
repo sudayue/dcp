@@ -10,6 +10,8 @@
 #define DCP_PLUGIN_HOST_SERVICE_H
 
 #include <memory>
+#include <condition_variable>
+#include <mutex>
 
 #include "plugins/IPlugin.h"
 #include "plugin_runtime.pb.h"
@@ -47,10 +49,17 @@ public:
                      dcp::plugin::v1::PluginHealthCheckResponse* response, google::protobuf::Closure* done) override;
 
 private:
+    bool AcquireExecutionSlot();
+    void ReleaseExecutionSlot();
+
     std::unique_ptr<IPlugin, DestroyPluginFunc> m_plugin;
     PluginManifest m_manifest;
     std::string m_instanceId;
     std::string m_metadataDigest;
+    std::mutex m_executionMutex;
+    std::condition_variable m_executionCondition;
+    size_t m_activeExecutions = 0;
+    size_t m_waitingExecutions = 0;
 };
 
 }  // namespace dcp

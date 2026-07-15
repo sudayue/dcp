@@ -56,6 +56,22 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
     (void)controller;
     brpc::ClosureGuard guard(done);
 
+    if (request->payload_json().size() > m_manifest.maxPayloadBytes) {
+        response->set_code(kPluginErrorMissingParam);
+        response->set_message("请求载荷超过插件限制");
+        return;
+    }
+    if (!AcquireExecutionSlot()) {
+        response->set_code(kPluginErrorAlgorithmRuntime);
+        response->set_message("插件执行队列已满");
+        return;
+    }
+    struct ExecutionSlotGuard
+    {
+        PluginHostService* service;
+        ~ExecutionSlotGuard() { service->ReleaseExecutionSlot(); }
+    } executionSlotGuard{this};
+
     // 如果 algorithm 为空，自动使用 manifest 中第一个算法
     std::string effectiveAlgorithm = request->algorithm();
     if (effectiveAlgorithm.empty() && !m_manifest.algorithms.empty()) {
@@ -81,15 +97,57 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
     ctx.timeoutMs = request->timeout_ms();
 
     ExecutionResult execResult;
-    const int rc = m_plugin->Execute(ctx, &execResult);
+    int rc = 0;
+    try {
+        rc = m_plugin->Execute(ctx, &execResult);
+    } catch (const std::exception& error) {
+        response->set_code(kPluginErrorAlgorithmRuntime);
+        response->set_message("插件执行异常");
+        ERRLOG("插件执行异常: %s", error.what());
+        return;
+    } catch (...) {
+        response->set_code(kPluginErrorAlgorithmRuntime);
+        response->set_message("插件执行发生未知异常");
+        ERRLOG("插件执行发生未知异常");
+        return;
+    }
     if (rc != 0 && execResult.code == 0) {
         execResult.code = rc;
+    }
+    const size_t maxResultBytes = static_cast<size_t>(m_manifest.maxResultSizeMb) * 1024 * 1024;
+    if (execResult.result.size() > maxResultBytes) {
+        response->set_code(kPluginErrorAlgorithmRuntime);
+        response->set_message("插件结果超过大小限制");
+        return;
     }
 
     // ExecutionResult → protobuf
     response->set_code(execResult.code);
     response->set_message(execResult.message);
     response->mutable_result()->set_result(execResult.result);
+}
+
+bool PluginHostService::AcquireExecutionSlot()
+{
+    std::unique_lock<std::mutex> lock(m_executionMutex);
+    if (m_activeExecutions >= static_cast<size_t>(m_manifest.maxConcurrency)) {
+        if (m_waitingExecutions >= static_cast<size_t>(m_manifest.maxQueueDepth)) {
+            return false;
+        }
+        ++m_waitingExecutions;
+        m_executionCondition.wait(
+            lock, [this]() { return m_activeExecutions < static_cast<size_t>(m_manifest.maxConcurrency); });
+        --m_waitingExecutions;
+    }
+    ++m_activeExecutions;
+    return true;
+}
+
+void PluginHostService::ReleaseExecutionSlot()
+{
+    std::lock_guard<std::mutex> lock(m_executionMutex);
+    --m_activeExecutions;
+    m_executionCondition.notify_one();
 }
 
 void PluginHostService::HealthCheck(google::protobuf::RpcController* controller,
@@ -101,7 +159,15 @@ void PluginHostService::HealthCheck(google::protobuf::RpcController* controller,
     (void)request;
     brpc::ClosureGuard guard(done);
 
-    if (m_plugin->IsHealthy()) {
+    bool isHealthy = false;
+    try {
+        isHealthy = m_plugin->IsHealthy();
+    } catch (const std::exception& error) {
+        ERRLOG("插件健康检查异常: %s", error.what());
+    } catch (...) {
+        ERRLOG("插件健康检查发生未知异常");
+    }
+    if (isHealthy) {
         response->set_code(kPluginErrorOk);
     } else {
         response->set_code(kPluginErrorBusinessError);

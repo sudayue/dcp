@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 
 #include <gtest/gtest.h>
 
@@ -39,8 +40,7 @@ fs::path MakeModelDir(const std::string& jsonContent, bool copySo)
 {
     static int counter = 0;
     fs::path dir = fs::temp_directory_path() /
-                   ("dcp_model_loader_test_" + std::to_string(::getpid()) + "_" +
-                    std::to_string(++counter));
+                   ("dcp_model_loader_test_" + std::to_string(::getpid()) + "_" + std::to_string(++counter));
     fs::create_directories(dir);
     {
         std::ofstream f(dir / "model_info.json");
@@ -48,24 +48,26 @@ fs::path MakeModelDir(const std::string& jsonContent, bool copySo)
     }
     if (copySo) {
         fs::create_directories(dir / "lib");
-        fs::copy_file(DCP_TEST_ALGO_SO_PATH, dir / "lib" / "libtest_algo.so",
-                      fs::copy_options::overwrite_existing);
+        fs::copy_file(DCP_TEST_ALGO_SO_PATH, dir / "lib" / "libtest_algo.so", fs::copy_options::overwrite_existing);
     }
     return dir;
 }
 
 /// RAII：测试结束清理临时目录
-struct TempDirCleaner {
+struct TempDirCleaner
+{
     fs::path dir;
-    ~TempDirCleaner() { std::error_code ec; fs::remove_all(dir, ec); }
+    ~TempDirCleaner()
+    {
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
 };
 
 bool IsLowerHex(const std::string& s)
 {
     return !s.empty() &&
-           std::all_of(s.begin(), s.end(), [](char c) {
-               return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-           });
+           std::all_of(s.begin(), s.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
 }
 
 }  // namespace
@@ -101,9 +103,8 @@ TEST(ModelLoaderTest, PluginIdIs32HexChars)
 // ===== pluginId 对原始空白不敏感（规范化输入） =====
 TEST(ModelLoaderTest, PluginIdInsensitiveToWhitespace)
 {
-    const std::string compact =
-        R"({"name":"X","version":"1","dynamic_link_lib_name":"libtest_algo.so",)"
-        R"("calc_function_name":"SolveTestStringRef","function":["F1"]})";
+    const std::string compact = R"({"name":"X","version":"1","dynamic_link_lib_name":"libtest_algo.so",)"
+                                R"("calc_function_name":"SolveTestStringRef","function":["F1"]})";
     const std::string pretty = R"({
         "name": "X",
         "version": "1",
@@ -163,12 +164,108 @@ TEST(ModelLoaderTest, ExecuteCstr)
     EXPECT_EQ(output, R"({"echo":{"x":1}})");
 }
 
+TEST(ModelLoaderTest, ExecuteStableCAbiV1)
+{
+    const std::string json = R"({
+        "name": "CAbiModel",
+        "version": "1",
+        "dynamic_link_lib_name": "libtest_algo.so",
+        "calc_function_name": "DcpGetModelApiV1",
+        "calc_func_signature": "dcp_model_api_v1",
+        "function": ["C_ABI_OP"]
+    })";
+    auto dir = MakeModelDir(json, true);
+    TempDirCleaner clean{dir};
+    auto loader = dcp::ModelLoader::Load(dir.string(), "");
+    ASSERT_NE(loader, nullptr);
+    std::string output;
+    EXPECT_EQ(loader->Execute(R"({"x":1})", output), 0);
+    EXPECT_EQ(output, R"({"echo":{"x":1}})");
+}
+
+TEST(ModelLoaderTest, RejectsUnsupportedOrIncompleteCAbi)
+{
+    for (const auto* getter : {"GetUnsupportedModelApi", "GetIncompleteModelApi"}) {
+        const std::string json = std::string(R"({"name":"BadAbi","version":"1",)") +
+                                 R"("dynamic_link_lib_name":"libtest_algo.so",)" +
+                                 R"("calc_func_signature":"dcp_model_api_v1","function":["F"],)" +
+                                 "\"calc_function_name\":\"" + getter + "\"}";
+        auto dir = MakeModelDir(json, true);
+        TempDirCleaner clean{dir};
+        EXPECT_EQ(dcp::ModelLoader::Load(dir.string(), ""), nullptr);
+    }
+}
+
+TEST(ModelLoaderTest, RejectsUnknownAbiName)
+{
+    const std::string json = R"({"name":"UnknownAbi","version":"1",)"
+                             R"("dynamic_link_lib_name":"libtest_algo.so",)"
+                             R"("calc_function_name":"SolveTestStringRef",)"
+                             R"("calc_func_signature":"invented_abi","function":["F"]})";
+    auto dir = MakeModelDir(json, true);
+    TempDirCleaner clean{dir};
+    EXPECT_EQ(dcp::ModelLoader::Load(dir.string(), ""), nullptr);
+}
+
+TEST(ModelLoaderTest, LegacyAbiExceptionIsContained)
+{
+    const std::string json = R"({"name":"Throwing","version":"1",)"
+                             R"("dynamic_link_lib_name":"libtest_algo.so",)"
+                             R"("calc_function_name":"SolveThrowingStringRef","function":["F"]})";
+    auto dir = MakeModelDir(json, true);
+    TempDirCleaner clean{dir};
+    auto loader = dcp::ModelLoader::Load(dir.string(), "");
+    ASSERT_NE(loader, nullptr);
+    std::string output;
+    EXPECT_NE(loader->Execute("{}", output), 0);
+    EXPECT_TRUE(output.empty());
+}
+
+TEST(ModelLoaderTest, EnforcesPayloadAndResultLimits)
+{
+    const std::string json = R"({"name":"Limited","version":"1",)"
+                             R"("dynamic_link_lib_name":"libtest_algo.so",)"
+                             R"("calc_function_name":"DcpGetModelApiV1",)"
+                             R"("calc_func_signature":"dcp_model_api_v1","function":["F"],)"
+                             R"("max_payload_bytes":2,"max_result_bytes":4})";
+    auto dir = MakeModelDir(json, true);
+    TempDirCleaner clean{dir};
+    auto loader = dcp::ModelLoader::Load(dir.string(), "");
+    ASSERT_NE(loader, nullptr);
+    std::string output;
+    EXPECT_NE(loader->Execute("abc", output), 0);
+    EXPECT_NE(loader->Execute("{}", output), 0);
+    EXPECT_TRUE(output.empty());
+}
+
+TEST(ModelLoaderTest, DefaultConcurrencyIsSerialized)
+{
+    const std::string json = R"({"name":"Serialized","version":"1",)"
+                             R"("dynamic_link_lib_name":"libtest_algo.so",)"
+                             R"("calc_function_name":"GetTrackedModelApi",)"
+                             R"("calc_func_signature":"dcp_model_api_v1","function":["F"]})";
+    auto dir = MakeModelDir(json, true);
+    TempDirCleaner clean{dir};
+    auto loader = dcp::ModelLoader::Load(dir.string(), "");
+    ASSERT_NE(loader, nullptr);
+
+    std::vector<std::thread> threads;
+    std::vector<std::string> outputs(8);
+    for (int i = 0; i < 8; ++i) {
+        threads.emplace_back(
+            [&loader, &outputs, i]() { EXPECT_EQ(loader->Execute("{}", outputs[static_cast<size_t>(i)]), 0); });
+    }
+    for (auto& thread : threads) {
+        thread.join();
+    }
+    EXPECT_TRUE(std::all_of(outputs.begin(), outputs.end(), [](const std::string& output) { return output == "1"; }));
+}
+
 // ===== 负例：缺 name -> null =====
 TEST(ModelLoaderTest, MissingNameFails)
 {
-    const std::string json =
-        R"({"version":"1","dynamic_link_lib_name":"libtest_algo.so",)"
-        R"("calc_function_name":"SolveTestStringRef","function":["F"]})";
+    const std::string json = R"({"version":"1","dynamic_link_lib_name":"libtest_algo.so",)"
+                             R"("calc_function_name":"SolveTestStringRef","function":["F"]})";
     auto dir = MakeModelDir(json, true);
     TempDirCleaner clean{dir};
     EXPECT_EQ(dcp::ModelLoader::Load(dir.string(), ""), nullptr);
@@ -186,9 +283,8 @@ TEST(ModelLoaderTest, MalformedJsonFailsWithoutCrash)
 // ===== 负例：缺 .so -> null =====
 TEST(ModelLoaderTest, MissingLibraryFails)
 {
-    const std::string json =
-        R"({"name":"X","version":"1","dynamic_link_lib_name":"libnonexistent.so",)"
-        R"("calc_function_name":"SolveTestStringRef","function":["F"]})";
+    const std::string json = R"({"name":"X","version":"1","dynamic_link_lib_name":"libnonexistent.so",)"
+                             R"("calc_function_name":"SolveTestStringRef","function":["F"]})";
     auto dir = MakeModelDir(json, false);
     TempDirCleaner clean{dir};
     EXPECT_EQ(dcp::ModelLoader::Load(dir.string(), ""), nullptr);
@@ -197,9 +293,8 @@ TEST(ModelLoaderTest, MissingLibraryFails)
 // ===== 回退：缺 function[] -> 算法名 == [name] =====
 TEST(ModelLoaderTest, EmptyFunctionFallsBackToName)
 {
-    const std::string json =
-        R"({"name":"NoFuncModel","version":"1","dynamic_link_lib_name":"libtest_algo.so",)"
-        R"("calc_function_name":"SolveTestStringRef"})";
+    const std::string json = R"({"name":"NoFuncModel","version":"1","dynamic_link_lib_name":"libtest_algo.so",)"
+                             R"("calc_function_name":"SolveTestStringRef"})";
     auto dir = MakeModelDir(json, true);
     TempDirCleaner clean{dir};
 

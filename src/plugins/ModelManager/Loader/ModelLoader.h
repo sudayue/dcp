@@ -22,12 +22,17 @@
 #define DCP_PLUGINS_MODEL_MANAGER_LOADER_MODEL_LOADER_H
 
 #include <memory>
+#include <condition_variable>
+#include <mutex>
 #include <string>
 #include <vector>
 
+#include "plugins/sdk/DcpModelApi.h"
+
 namespace dcp {
 
-class ModelLoader {
+class ModelLoader
+{
 public:
     static std::unique_ptr<ModelLoader> Load(const std::string& modelDir, const std::string& catalogPath = "");
     ~ModelLoader();
@@ -35,13 +40,16 @@ public:
     ModelLoader(const ModelLoader&) = delete;
     ModelLoader& operator=(const ModelLoader&) = delete;
 
-    const std::string& GetPluginId() const      { return m_pluginId; }
-    const std::string& GetVersion() const       { return m_pluginVersion; }
+    const std::string& GetPluginId() const { return m_pluginId; }
+    const std::string& GetVersion() const { return m_pluginVersion; }
     const std::string& GetModelInfoJson() const { return m_modelInfoJson; }
-    int GetCatalogId() const                    { return m_catalogId; }
+    int GetCatalogId() const { return m_catalogId; }
     const std::vector<std::string>& GetAlgorithms() const { return m_algorithms; }
+    size_t GetMaxPayloadBytes() const { return m_maxPayloadBytes; }
+    size_t GetMaxResultBytes() const { return m_maxResultBytes; }
 
     int Execute(const std::string& inputJson, std::string& outputJson);
+    bool IsHealthy() const;
 
 private:
     ModelLoader();
@@ -54,7 +62,22 @@ private:
 
     void* m_dlHandle = nullptr;
     void* m_funcPtr = nullptr;
-    bool m_isCstr = false;
+    enum class AbiKind
+    {
+        kStringRef,
+        kCstr,
+        kModelApiV1
+    };
+    AbiKind m_abiKind = AbiKind::kStringRef;
+    const DcpModelApiV1* m_modelApi = nullptr;
+    size_t m_maxPayloadBytes = 16 * 1024 * 1024;
+    size_t m_maxResultBytes = 32 * 1024 * 1024;
+    size_t m_maxConcurrency = 1;
+    size_t m_maxQueueDepth = 64;
+    std::mutex m_executionMutex;
+    std::condition_variable m_executionCondition;
+    size_t m_activeExecutions = 0;
+    size_t m_waitingExecutions = 0;
 };
 
 }  // namespace dcp

@@ -21,7 +21,8 @@ namespace {
 
 /// 解析算法入口函数调用约定（严格）：'cstr' → kCstr，'string_ref'/空 → kStringRef，其它报错。
 /// 仅 plugin.yaml 路径使用；model_info.json 路径为向后兼容采用宽松语义，不调用此函数。
-bool ParseCalcFuncSignature(const std::string& sig, PluginManifest* manifest, std::string* error) {
+bool ParseCalcFuncSignature(const std::string& sig, PluginManifest* manifest, std::string* error)
+{
     if (sig == "cstr") {
         manifest->calcFuncSignature = CalcFuncSignature::kCstr;
         return true;
@@ -35,7 +36,8 @@ bool ParseCalcFuncSignature(const std::string& sig, PluginManifest* manifest, st
 }
 
 /// 解析必填字符串字段：plugin_id, plugin_version, display_name
-bool ParseRequiredFields(const YAML::Node& root, PluginManifest* manifest, std::string* error) {
+bool ParseRequiredFields(const YAML::Node& root, PluginManifest* manifest, std::string* error)
+{
     auto requireString = [&](const char* key, std::string* out) -> bool {
         if (!root[key] || !root[key].IsScalar()) {
             *error = std::string("missing or invalid field: ") + key;
@@ -57,7 +59,8 @@ bool ParseRequiredFields(const YAML::Node& root, PluginManifest* manifest, std::
 }
 
 /// 解析 library（必填，PluginHost 通过 dlopen 加载）
-bool ParseLibrary(const YAML::Node& root, PluginManifest* manifest, std::string* error) {
+bool ParseLibrary(const YAML::Node& root, PluginManifest* manifest, std::string* error)
+{
     bool hasLibrary = root["library"] && root["library"].IsScalar();
     if (!hasLibrary) {
         *error = "required field 'library' is missing";
@@ -68,7 +71,8 @@ bool ParseLibrary(const YAML::Node& root, PluginManifest* manifest, std::string*
 }
 
 /// 解析 protocol_version（必填整数）
-bool ParseProtocolVersion(const YAML::Node& root, PluginManifest* manifest, std::string* error) {
+bool ParseProtocolVersion(const YAML::Node& root, PluginManifest* manifest, std::string* error)
+{
     if (!root["protocol_version"] || !root["protocol_version"].IsScalar()) {
         *error = "missing or invalid field: protocol_version";
         return false;
@@ -83,7 +87,8 @@ bool ParseProtocolVersion(const YAML::Node& root, PluginManifest* manifest, std:
 }
 
 /// 解析 algorithms 列表（必填非空）
-bool ParseAlgorithms(const YAML::Node& root, PluginManifest* manifest, std::string* error) {
+bool ParseAlgorithms(const YAML::Node& root, PluginManifest* manifest, std::string* error)
+{
     if (!root["algorithms"] || !root["algorithms"].IsSequence() || root["algorithms"].size() == 0) {
         *error = "missing or invalid field: algorithms";
         return false;
@@ -101,7 +106,8 @@ bool ParseAlgorithms(const YAML::Node& root, PluginManifest* manifest, std::stri
 }
 
 /// 解析可选字段：default_timeout_ms, enabled, resources, num_threads, max_result_size_mb
-bool ParseOptionalFields(const YAML::Node& root, PluginManifest* manifest, std::string* error) {
+bool ParseOptionalFields(const YAML::Node& root, PluginManifest* manifest, std::string* error)
+{
     if (root["default_timeout_ms"]) {
         try {
             manifest->defaultTimeoutMs = root["default_timeout_ms"].as<int>();
@@ -143,6 +149,20 @@ bool ParseOptionalFields(const YAML::Node& root, PluginManifest* manifest, std::
             return false;
         }
     }
+    if (root["max_concurrency"]) {
+        manifest->maxConcurrency = root["max_concurrency"].as<int>();
+    }
+    if (root["max_queue_depth"]) {
+        manifest->maxQueueDepth = root["max_queue_depth"].as<int>();
+    }
+    if (root["max_payload_bytes"]) {
+        manifest->maxPayloadBytes = root["max_payload_bytes"].as<size_t>();
+    }
+    if (manifest->maxConcurrency <= 0 || manifest->maxQueueDepth <= 0 || manifest->maxPayloadBytes == 0 ||
+        manifest->maxResultSizeMb <= 0) {
+        *error = "插件执行资源限制必须大于 0";
+        return false;
+    }
     if (root["calc_function_name"] && root["calc_function_name"].IsScalar()) {
         manifest->calcFunctionName = root["calc_function_name"].as<std::string>();
     }
@@ -154,9 +174,8 @@ bool ParseOptionalFields(const YAML::Node& root, PluginManifest* manifest, std::
     return true;
 }
 
-bool ParseManifest(const fs::path& manifestPath,
-                   PluginManifest* manifest,
-                   std::string* error) {
+bool ParseManifest(const fs::path& manifestPath, PluginManifest* manifest, std::string* error)
+{
     YAML::Node root;
     try {
         root = YAML::LoadFile(manifestPath.string());
@@ -165,18 +184,24 @@ bool ParseManifest(const fs::path& manifestPath,
         return false;
     }
 
-    if (!ParseRequiredFields(root, manifest, error)) return false;
-    if (!ParseLibrary(root, manifest, error)) return false;
-    if (!ParseProtocolVersion(root, manifest, error)) return false;
-    if (!ParseAlgorithms(root, manifest, error)) return false;
-    if (!ParseOptionalFields(root, manifest, error)) return false;
+    if (!ParseRequiredFields(root, manifest, error))
+        return false;
+    if (!ParseLibrary(root, manifest, error))
+        return false;
+    if (!ParseProtocolVersion(root, manifest, error))
+        return false;
+    if (!ParseAlgorithms(root, manifest, error))
+        return false;
+    if (!ParseOptionalFields(root, manifest, error))
+        return false;
 
     return true;
 }
 
 /// 对算法名列表做规范化：去空、排序、去重。
 /// LoadPluginManifest 在解析成功后调用，manifest.algorithms 加载后即为规范化状态。
-std::vector<std::string> NormalizeAlgorithms(const std::vector<std::string>& algorithms) {
+std::vector<std::string> NormalizeAlgorithms(const std::vector<std::string>& algorithms)
+{
     std::vector<std::string> normalized;
     normalized.reserve(algorithms.size());
     for (const auto& algorithm : algorithms) {
@@ -191,8 +216,10 @@ std::vector<std::string> NormalizeAlgorithms(const std::vector<std::string>& alg
 
 }  // namespace
 
-bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manifest, std::string* error) {
-    if (manifest == nullptr || error == nullptr) return false;
+bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manifest, std::string* error)
+{
+    if (manifest == nullptr || error == nullptr)
+        return false;
 
     const fs::path dir(pluginBaseDir);
     const fs::path manifestPath = dir / "plugin.yaml";
@@ -218,8 +245,8 @@ bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manife
     // 校验 library（必填，PluginHost 通过 dlopen 加载）
     if (!parsed.library.empty()) {
         parsed.libraryPath = (dir / parsed.library).string();
-        INFOLOG("library resolution: pluginBaseDir=%s library=%s -> libraryPath=%s",
-                dir.string().c_str(), parsed.library.c_str(), parsed.libraryPath.c_str());
+        INFOLOG("library resolution: pluginBaseDir=%s library=%s -> libraryPath=%s", dir.string().c_str(),
+                parsed.library.c_str(), parsed.libraryPath.c_str());
         if (!fs::exists(parsed.libraryPath)) {
             *error = "plugin library not found: " + parsed.libraryPath;
             return false;

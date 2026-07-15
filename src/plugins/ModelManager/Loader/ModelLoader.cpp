@@ -40,13 +40,18 @@ constexpr int kPluginIdHashBytes = 16;
 
 // ===== model_info.json 解析 =====
 
-struct ParsedModelInfo {
+struct ParsedModelInfo
+{
     std::string pluginVersion;
     std::string libraryName;
     std::string calcFunctionName;
-    bool isCstr = false;
+    std::string signature;
     std::string ldLibraryPath;
     std::vector<std::string> algorithms;
+    size_t maxPayloadBytes = 16 * 1024 * 1024;
+    size_t maxResultBytes = 32 * 1024 * 1024;
+    size_t maxConcurrency = 1;
+    size_t maxQueueDepth = 64;
 
     bool Parse(const nlohmann::json& modelJson, std::string& error)
     {
@@ -66,7 +71,8 @@ struct ParsedModelInfo {
         // 故无需构造可读/带命名空间的名称。
         if (modelJson.contains("function") && modelJson["function"].is_array()) {
             for (const auto& func : modelJson["function"]) {
-                if (func.is_string()) algorithms.push_back(func.get<std::string>());
+                if (func.is_string())
+                    algorithms.push_back(func.get<std::string>());
             }
         }
         if (algorithms.empty()) {
@@ -79,9 +85,27 @@ struct ParsedModelInfo {
         calcFunctionName = modelJson.value("calc_function_name", "");
         ldLibraryPath = modelJson.value("ld_library_path", "");
 
-        std::string signatureStr = modelJson.value("calc_func_signature", "string_ref");
-        isCstr = (signatureStr == "cstr");
-        INFOLOG("calc_func_signature: raw='%s' -> %s", signatureStr.c_str(), isCstr ? "cstr" : "string_ref");
+        signature = modelJson.value("calc_func_signature", "string_ref");
+        if (signature != "string_ref" && signature != "cstr" && signature != "dcp_model_api_v1") {
+            error = "不支持的 calc_func_signature: " + signature;
+            return false;
+        }
+        const auto readPositiveSize = [&modelJson, &error](const char* key, size_t defaultValue) {
+            const auto value = modelJson.value<std::int64_t>(key, static_cast<std::int64_t>(defaultValue));
+            if (value <= 0) {
+                error = std::string(key) + " 必须大于 0";
+                return size_t{0};
+            }
+            return static_cast<size_t>(value);
+        };
+        maxPayloadBytes = readPositiveSize("max_payload_bytes", maxPayloadBytes);
+        maxResultBytes = readPositiveSize("max_result_bytes", maxResultBytes);
+        maxConcurrency = readPositiveSize("max_concurrency", maxConcurrency);
+        maxQueueDepth = readPositiveSize("max_queue_depth", maxQueueDepth);
+        if (!error.empty()) {
+            return false;
+        }
+        INFOLOG("模型 ABI: %s, concurrency=%zu queue=%zu", signature.c_str(), maxConcurrency, maxQueueDepth);
 
         return true;
     }
@@ -126,12 +150,14 @@ std::string ComputeModelId(const std::string& normalizedJson)
 
 // ===== catalog 解析与匹配 =====
 
-struct BenchmarkModel {
+struct BenchmarkModel
+{
     int id = -1;
     std::unordered_map<std::string, std::string> fields;
 };
 
-struct BenchmarkCatalog {
+struct BenchmarkCatalog
+{
     std::string sourceFile;
     std::vector<BenchmarkModel> models;
 };
@@ -190,7 +216,8 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog& catalo
         }
 
         for (auto fieldIter = modelEntry.begin(); fieldIter != modelEntry.end(); ++fieldIter) {
-            if (fieldIter.key() == "id") continue;
+            if (fieldIter.key() == "id")
+                continue;
             model.fields[fieldIter.key()] = ExtractFieldValue(fieldIter.value());
         }
         catalog.models.push_back(std::move(model));
@@ -207,7 +234,8 @@ bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog& catalo
 int MatchSingleModel(const BenchmarkCatalog& catalog, const nlohmann::json& modelJson)
 {
     for (const auto& model : catalog.models) {
-        if (model.id < 0 || model.fields.empty()) continue;
+        if (model.id < 0 || model.fields.empty())
+            continue;
         bool matchFailed = false;
         for (const auto& field : model.fields) {
             if (ExtractModelField(modelJson, field.first) != field.second) {
@@ -242,18 +270,19 @@ constexpr const char* kHostArchName = "unknown";
 bool ReadElfHeader(const std::string& libPath, int& elfClass, int& elfMachine)
 {
     int fd = ::open(libPath.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
+    if (fd < 0)
+        return false;
 
     // 用 Elf64_Ehdr 而非 unsigned char[]：EI_CLASS 与 e_machine 偏移在 32/64 位
     // ELF 中一致，统一按 64 位读取即可；ARM 平台要求对齐（-Wcast-align）。
     Elf64_Ehdr ehdr;
     ssize_t n = ::read(fd, &ehdr, sizeof(ehdr));
     ::close(fd);
-    if (n < static_cast<ssize_t>(sizeof(ehdr))) return false;
+    if (n < static_cast<ssize_t>(sizeof(ehdr)))
+        return false;
 
     const auto* raw = reinterpret_cast<const unsigned char*>(&ehdr);
-    if (raw[EI_MAG0] != ELFMAG0 || raw[EI_MAG1] != ELFMAG1 ||
-        raw[EI_MAG2] != ELFMAG2 || raw[EI_MAG3] != ELFMAG3) {
+    if (raw[EI_MAG0] != ELFMAG0 || raw[EI_MAG1] != ELFMAG1 || raw[EI_MAG2] != ELFMAG2 || raw[EI_MAG3] != ELFMAG3) {
         return false;
     }
     elfClass = static_cast<int>(raw[EI_CLASS]);
@@ -275,14 +304,13 @@ bool CheckLibArchCompatible(const std::string& libPath)
         return true;
     }
 
-    const char* classStr = (elfClass == ELFCLASS64) ? "64-bit" :
-                           (elfClass == ELFCLASS32) ? "32-bit" : "unknown";
-    INFOLOG("preflight: %s ELF=%s e_machine=%d (host=%s e_machine=%d)",
-            libPath.c_str(), classStr, elfMachine, kHostArchName, kHostElfMachine);
+    const char* classStr = (elfClass == ELFCLASS64) ? "64-bit" : (elfClass == ELFCLASS32) ? "32-bit" : "unknown";
+    INFOLOG("preflight: %s ELF=%s e_machine=%d (host=%s e_machine=%d)", libPath.c_str(), classStr, elfMachine,
+            kHostArchName, kHostElfMachine);
 
     if (kHostElfMachine != 0 && elfMachine != kHostElfMachine) {
-        ERRLOG("ARCH MISMATCH: library e_machine=%d but host=%s(%d), skip dlopen: %s",
-               elfMachine, kHostArchName, kHostElfMachine, libPath.c_str());
+        ERRLOG("ARCH MISMATCH: library e_machine=%d but host=%s(%d), skip dlopen: %s", elfMachine, kHostArchName,
+               kHostElfMachine, libPath.c_str());
         return false;
     }
 #else
@@ -342,7 +370,19 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir, cons
     loader->m_modelInfoJson = normalizedJson;
     loader->m_pluginVersion = std::move(parsed.pluginVersion);
     loader->m_algorithms = std::move(parsed.algorithms);
-    loader->m_isCstr = parsed.isCstr;
+    if (parsed.signature == "dcp_model_api_v1") {
+        loader->m_abiKind = ModelLoader::AbiKind::kModelApiV1;
+    } else if (parsed.signature == "cstr") {
+        loader->m_abiKind = ModelLoader::AbiKind::kCstr;
+        WARNLOG("模型使用已弃用 cstr ABI，请迁移到 dcp_model_api_v1");
+    } else {
+        loader->m_abiKind = ModelLoader::AbiKind::kStringRef;
+        WARNLOG("模型使用已弃用 string_ref C++ ABI，请迁移到 dcp_model_api_v1");
+    }
+    loader->m_maxPayloadBytes = parsed.maxPayloadBytes;
+    loader->m_maxResultBytes = parsed.maxResultBytes;
+    loader->m_maxConcurrency = parsed.maxConcurrency;
+    loader->m_maxQueueDepth = parsed.maxQueueDepth;
 
     INFOLOG("pluginId=%s algorithms=%zu", loader->m_pluginId.c_str(), loader->m_algorithms.size());
 
@@ -358,7 +398,8 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir, cons
     // 6. 构建 .so 路径（用 fs::path 组合，避免手拼穿越）
     std::error_code pathError;
     fs::path pluginBaseDir = fs::canonical(dir, pathError);
-    if (pathError) pluginBaseDir = fs::absolute(dir);
+    if (pathError)
+        pluginBaseDir = fs::absolute(dir);
 
     if (parsed.libraryName.empty()) {
         ERRLOG("dynamic_link_lib_name is empty");
@@ -409,30 +450,131 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir, cons
     }
     INFOLOG("dlsym OK: %s", parsed.calcFunctionName.c_str());
 
-    INFOLOG("init complete: pluginId=%s algorithms=%zu catalogId=%d",
-            loader->m_pluginId.c_str(), loader->m_algorithms.size(), loader->m_catalogId);
+    if (loader->m_abiKind == ModelLoader::AbiKind::kModelApiV1) {
+        const auto getApi = reinterpret_cast<DcpGetModelApiV1Function>(loader->m_funcPtr);
+        try {
+            loader->m_modelApi = getApi();
+        } catch (...) {
+            ERRLOG("DcpModelApiV1 获取器越过 C ABI 抛出异常");
+            return nullptr;
+        }
+        if (loader->m_modelApi == nullptr || loader->m_modelApi->abi_version != DCP_MODEL_ABI_VERSION_1 ||
+            loader->m_modelApi->struct_size < sizeof(DcpModelApiV1) || loader->m_modelApi->execute == nullptr ||
+            loader->m_modelApi->free_result == nullptr || loader->m_modelApi->health_check == nullptr) {
+            ERRLOG("DcpModelApiV1 函数表无效或版本不兼容");
+            return nullptr;
+        }
+    }
+
+    INFOLOG("init complete: pluginId=%s algorithms=%zu catalogId=%d", loader->m_pluginId.c_str(),
+            loader->m_algorithms.size(), loader->m_catalogId);
 
     return loader;
 }
 
 int ModelLoader::Execute(const std::string& inputJson, std::string& outputJson)
 {
+    if (inputJson.size() > m_maxPayloadBytes) {
+        return -3;
+    }
+    std::unique_lock<std::mutex> executionLock(m_executionMutex);
+    if (m_activeExecutions >= m_maxConcurrency) {
+        if (m_waitingExecutions >= m_maxQueueDepth) {
+            return -2;
+        }
+        ++m_waitingExecutions;
+        m_executionCondition.wait(executionLock, [this]() { return m_activeExecutions < m_maxConcurrency; });
+        --m_waitingExecutions;
+    }
+    ++m_activeExecutions;
+    executionLock.unlock();
+    struct ExecutionGuard
+    {
+        ModelLoader* loader;
+        ~ExecutionGuard()
+        {
+            std::lock_guard<std::mutex> lock(loader->m_executionMutex);
+            --loader->m_activeExecutions;
+            loader->m_executionCondition.notify_one();
+        }
+    } executionGuard{this};
+
     // 调用约定由 model_info.json 的 calc_func_signature 决定：
     //   - cstr:       int(const char*, char**)    -- 输出为 malloc 的 C 字符串，调用方 free
     //   - string_ref: int(const std::string&, std::string&)  -- 默认
     // 注意：string_ref 分支要求宿主二进制与算法 .so 使用相同的 std::string ABI
     //       （同 libstdc++ major），calc_func_signature 必须与 .so 实际符号一致，
     //       否则 reinterpret_cast 调用为未定义行为。
-    if (m_isCstr) {
-        char* rawOutput = nullptr;
-        int returnCode = reinterpret_cast<int (*)(const char*, char**)>(m_funcPtr)(inputJson.c_str(), &rawOutput);
-        if (rawOutput) {
-            if (returnCode == 0) outputJson.assign(rawOutput);
-            free(rawOutput);
+    try {
+        if (m_abiKind == AbiKind::kModelApiV1) {
+            uint8_t* rawOutput = nullptr;
+            size_t outputSize = 0;
+            const int returnCode = m_modelApi->execute(reinterpret_cast<const uint8_t*>(inputJson.data()),
+                                                       inputJson.size(), &rawOutput, &outputSize);
+            if (outputSize > 0 && rawOutput == nullptr) {
+                return -5;
+            }
+            if (outputSize > m_maxResultBytes) {
+                if (rawOutput != nullptr) {
+                    m_modelApi->free_result(rawOutput, outputSize);
+                }
+                return -4;
+            }
+            if (returnCode == 0 && rawOutput != nullptr) {
+                outputJson.assign(reinterpret_cast<const char*>(rawOutput), outputSize);
+            }
+            if (rawOutput != nullptr) {
+                m_modelApi->free_result(rawOutput, outputSize);
+            }
+            return returnCode;
+        }
+        if (m_abiKind == AbiKind::kCstr) {
+            char* rawOutput = nullptr;
+            const int returnCode =
+                reinterpret_cast<int (*)(const char*, char**)>(m_funcPtr)(inputJson.c_str(), &rawOutput);
+            if (rawOutput) {
+                if (returnCode == 0) {
+                    outputJson.assign(rawOutput);
+                }
+                free(rawOutput);
+            }
+            if (outputJson.size() > m_maxResultBytes) {
+                outputJson.clear();
+                return -4;
+            }
+            return returnCode;
+        }
+        const int returnCode =
+            reinterpret_cast<int (*)(const std::string&, std::string&)>(m_funcPtr)(inputJson, outputJson);
+        if (outputJson.size() > m_maxResultBytes) {
+            outputJson.clear();
+            return -4;
         }
         return returnCode;
+    } catch (const std::exception& error) {
+        ERRLOG("旧模型 ABI 抛出异常: %s", error.what());
+        outputJson.clear();
+        return -5;
+    } catch (...) {
+        ERRLOG("旧模型 ABI 抛出未知异常");
+        outputJson.clear();
+        return -5;
     }
-    return reinterpret_cast<int (*)(const std::string&, std::string&)>(m_funcPtr)(inputJson, outputJson);
+}
+
+bool ModelLoader::IsHealthy() const
+{
+    if (m_abiKind != AbiKind::kModelApiV1) {
+        return true;
+    }
+    try {
+        return m_modelApi != nullptr && m_modelApi->health_check() == 0;
+    } catch (const std::exception& error) {
+        ERRLOG("模型健康检查异常: %s", error.what());
+    } catch (...) {
+        ERRLOG("模型健康检查发生未知异常");
+    }
+    return false;
 }
 
 }  // namespace dcp

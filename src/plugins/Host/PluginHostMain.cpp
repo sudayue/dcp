@@ -84,17 +84,39 @@ dcp::IPlugin* LoadAndInitPlugin(const std::string& library, const dcp::PluginMan
         return nullptr;
     }
 
-    dcp::IPlugin* pluginPtr = createFn(&manifest);
+    dcp::IPlugin* pluginPtr = nullptr;
+    try {
+        pluginPtr = createFn(&manifest);
+    } catch (const std::exception& error) {
+        ERRLOG("DCPCreatePlugin 抛出异常: %s", error.what());
+        dlclose(handle);
+        return nullptr;
+    } catch (...) {
+        ERRLOG("DCPCreatePlugin 抛出未知异常");
+        dlclose(handle);
+        return nullptr;
+    }
     if (!pluginPtr) {
         ERRLOG("DCPCreatePlugin returned nullptr");
         dlclose(handle);
         return nullptr;
     }
 
-    int initRc = pluginPtr->Initialize();
+    int initRc = -1;
+    try {
+        initRc = pluginPtr->Initialize();
+    } catch (const std::exception& error) {
+        ERRLOG("插件 Initialize 抛出异常: %s", error.what());
+    } catch (...) {
+        ERRLOG("插件 Initialize 抛出未知异常");
+    }
     if (initRc != 0) {
         ERRLOG("plugin Initialize failed: rc=%d", initRc);
-        destroyFn(pluginPtr);
+        try {
+            destroyFn(pluginPtr);
+        } catch (...) {
+            ERRLOG("DCPDestroyPlugin 抛出异常");
+        }
         dlclose(handle);
         return nullptr;
     }
