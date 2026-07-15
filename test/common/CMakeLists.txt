@@ -29,8 +29,14 @@ dcp_add_gtest(dcp_common_config_loader_test
     LIBS dcp_common
 )
 
+dcp_add_gtest(dcp_common_plugin_metrics_test
+    SOURCES unit/PluginMetricsTest.cpp
+    LIBS dcp_common
+)
+
 message(STATUS "Common module tests configured:")
 message(STATUS "  - dcp_common_model_validation_test (unit)")
 message(STATUS "  - dcp_common_rpc_executor_test (unit)")
 message(STATUS "  - dcp_common_plugin_route_protocol_test (unit)")
 message(STATUS "  - dcp_common_config_loader_test (unit)")
+message(STATUS "  - dcp_common_plugin_metrics_test (unit)")

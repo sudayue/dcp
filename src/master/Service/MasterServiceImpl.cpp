@@ -20,6 +20,7 @@
 #include <brpc/http_status_code.h>
 #include <butil/time.h>
 #include "Executor/RpcJobExecutor.h"
+#include "Observability/PluginMetrics.h"
 #include "Security/PluginRequestAuth.h"
 #include "Uuid/Uuid.h"
 #include "Job/JobModel.h"
@@ -382,6 +383,7 @@ MasterServiceImpl::PluginRouteResolution MasterServiceImpl::ResolvePluginId(int 
             return {ErrorCode::kOk, resolution.pluginId};
         }
         if (resolution.status == CatalogResolution::Status::kConflict) {
+            PluginMetrics::Instance().RecordCatalogConflict();
             return {ErrorCode::kConflict, ""};
         }
     }
@@ -401,6 +403,7 @@ MasterServiceImpl::PluginRouteResolution MasterServiceImpl::ResolvePluginId(int 
         if (resolvedPluginId.empty()) {
             resolvedPluginId = plugin.plugin_id();
         } else if (resolvedPluginId != plugin.plugin_id()) {
+            PluginMetrics::Instance().RecordCatalogConflict();
             return {ErrorCode::kConflict, ""};
         }
     }
@@ -494,6 +497,7 @@ void MasterServiceImpl::RegisterWorker(const dcp::v1::RegisterWorkerRequest& req
     const std::string workerInstanceId =
         request.worker_instance_id().empty() ? "legacy:" + request.endpoint() : request.worker_instance_id();
     m_workerPluginDirectory->RegisterWorker(request.endpoint(), workerInstanceId);
+    PluginMetrics::Instance().SetLiveWorkerInstances(static_cast<std::int64_t>(m_workerPluginDirectory->WorkerCount()));
 
     response->set_code(0);
     response->set_message("ok");
@@ -520,6 +524,7 @@ void MasterServiceImpl::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest&
     }
 
     m_workerPluginDirectory->UnregisterWorker(request.endpoint(), request.worker_instance_id());
+    PluginMetrics::Instance().SetLiveWorkerInstances(static_cast<std::int64_t>(m_workerPluginDirectory->WorkerCount()));
 
     response->set_code(0);
     response->set_message("ok");
@@ -571,6 +576,7 @@ void MasterServiceImpl::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshot
     // 快照上报兼具重建发现状态的能力，使 Master 重启时无需重启 Worker。
     m_workerRegistry->Register(request.endpoint());
     m_workerPluginDirectory->RegisterWorker(request.endpoint(), request.worker_instance_id());
+    PluginMetrics::Instance().SetLiveWorkerInstances(static_cast<std::int64_t>(m_workerPluginDirectory->WorkerCount()));
 
     WorkerPluginSnapshot snapshot;
     snapshot.endpoint = request.endpoint();
@@ -582,6 +588,7 @@ void MasterServiceImpl::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshot
     response->set_master_epoch(m_masterEpoch);
     response->set_accepted_revision(request.revision());
     if (result.IsAccepted()) {
+        PluginMetrics::Instance().RecordSnapshotAccepted();
         response->set_code(0);
         response->set_message(result.message);
         return;
@@ -590,6 +597,10 @@ void MasterServiceImpl::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshot
     const ErrorCode errorCode =
         result.status == SnapshotApplyStatus::kStale ? ErrorCode::kConflict : ErrorCode::kInvalidArgument;
     WriteResponse(response, errorCode, result.message);
+    PluginMetrics::Instance().RecordSnapshotRejected();
+    if (result.status == SnapshotApplyStatus::kConflict) {
+        PluginMetrics::Instance().RecordCatalogConflict();
+    }
 }
 
 bool MasterServiceImpl::AcceptControlPlaneNonce(std::int64_t timestampMs, const std::string& nonce, bool signatureValid)
@@ -601,6 +612,7 @@ bool MasterServiceImpl::AcceptControlPlaneNonce(std::int64_t timestampMs, const 
     const std::int64_t nowMs = CurrentUnixTimeMs();
     if (!signatureValid || nonce.empty() || timestampMs < nowMs - kAllowedClockSkewMs ||
         timestampMs > nowMs + kAllowedClockSkewMs) {
+        PluginMetrics::Instance().RecordAuthenticationRejected();
         return false;
     }
     std::lock_guard<std::mutex> lock(m_controlPlaneAuthMutex);
@@ -611,7 +623,11 @@ bool MasterServiceImpl::AcceptControlPlaneNonce(std::int64_t timestampMs, const 
             ++iterator;
         }
     }
-    return m_controlPlaneNonces.emplace(nonce, timestampMs).second;
+    const bool accepted = m_controlPlaneNonces.emplace(nonce, timestampMs).second;
+    if (!accepted) {
+        PluginMetrics::Instance().RecordAuthenticationRejected();
+    }
+    return accepted;
 }
 
 // ==================== RPC 接口实现 ====================
@@ -744,6 +760,7 @@ void MasterServiceImpl::Calculate(google::protobuf::RpcController* controller, c
     bool completed = syncResult->Wait(m_calculateTimeoutMs);
 
     if (!completed) {
+        PluginMetrics::Instance().RecordExecutionTimeout();
         WARNLOG("timeout: job=%s, id=%d plugin_id=%s, timeoutMs=%d", jobId.c_str(), routeTarget.catalogId,
                 routeTarget.pluginId.c_str(), m_calculateTimeoutMs);
         WriteResponse(response, ErrorCode::kTimeout, "calculate timeout");

@@ -1,75 +1,63 @@
-# DCP 插件动态管理
+# 动态插件接入与运行协议
 
-> **状态变更（2026-06）**：`POST /api/dcp/v1/plugins/load`、`POST /api/dcp/v1/plugins/unload`、
-> `GET /api/dcp/v1/plugins` 三个 HTTP 端点已从 Master RESTful URL 映射中移除。
-> Proto 中仍保留 `LoadPlugin` / `UnloadPlugin` / `ListPlugins` RPC 定义（`MasterHttp.proto`），
-> 但 `MasterServiceImpl` 未实现这些方法，当前不可用。
+## 插件包
 
-## 当前插件注册机制
-
-### Standalone 模式（单机 / Docker 多容器）
-
-插件进程通过 `plugin_registry.proto` 定义的 `ModelRegistryService` 协议向 Standalone 注册：
-
-```
-PluginHost 进程/容器启动
-  │
-  ├─ 1. 读取 model_info.json，SHA256 → plugin_id（12 位 hex）
-  ├─ 2. 向 PluginRegService 发送 RegisterModel(plugin_id, port, functions) RPC
-  │
-  ▼
-PluginRegService（Standalone 内）
-  ├─ 3. Handshake — 反向 RPC 验证插件可达性
-  ├─ 4. PluginRegistry::Register — 存储 plugin_id → port 映射
-  ├─ 5. PluginMetaStore::Register — 存储 plugin_id → modelInfoJson
-  │
-  ▼
-请求路由：
-  HTTP POST /api/dcp/v1/jobs/calculate {"plugin_id": "abc123...", ...}
-  → MasterServiceImpl → JobDispatcher → WorkerComponent（JobExecutor）
-  → WorkerComponent::FindByPluginId("abc123...") → port
-  → brpc Channel → PluginHost:port
-```
-
-### ZIP 插件自动加载
-
-`PluginWatcher` 基于 inotify 监控 `plugin_zips/` 目录，启动时和运行时自动处理：
-
-1. Worker/Standalone 启动时，扫描 `plugin_zips/` 下的 `.zip` 文件
-2. 对每个 `.zip`：调用 `ExtractAndPreparePlugin()` 解压 → 生成 `plugin.yaml` → 放入 `plugins/` 目录
-3. PluginHost 进程启动后通过 `RegisterModel` RPC 自注册
-4. 运行时往 `plugin_zips/` 放入新 `.zip`，inotify 检测到 `IN_CLOSE_WRITE` 事件后自动触发加载（热添加）
-
-## 查询已加载插件
-
-- `GET /api/dcp/v1/models` — 查询所有 ZIP 插件的 `model_info.json` 元数据
-- `GET /api/dcp/v1/algorithms` — 查询所有可用算法列表
-
-## Zip 包结构要求
-
-zip 包必须包含完整的插件包结构：
+ZIP 模型目录包含：
 
 ```text
-<plugin>.zip
-└── <plugin_id>/
-    ├── plugin.yaml         # 插件清单
-    ├── model_info.json     # 模型自描述（含 calc_function_name / function 列表）
-    └── lib/
-        └── <algo>.so       # 算法动态库
+model/
+├── model_info.json
+└── lib/
+    └── libmodel.so
 ```
 
-## 参考实现
+`dcp_model_manager` 读取规范化 JSON，生成 32 hex `plugin_id`，加载动态库并监听 PluginRuntimeService。它不会由 Worker 拉起；部署脚本或进程监督器启动后，通过 `--register_to` 主动注册。
 
-- `plugin_registry.proto` — Plugin→Worker 注册协议
-- `PluginRegService` — Standalone 侧注册服务实现
-- `PluginRegistry` — 线程安全路由表（plugin_id → port）
-- `WorkerComponent` — Worker 角色组件，整合路由 + 注册 + 执行调度
-- `PluginWatcher` — inotify 热加载监控
-- `PluginMetaStore` — 插件元数据存储
-- `BenchmarkCatalog` — catalog JSON 解析与插件匹配
+## 启动
 
-## 相关文档
+```bash
+dcp_model_manager \
+  --model_dir=/opt/dcp/plugins/model \
+  --catalog=/opt/dcp/conf/PROPOGATION.json \
+  --rpc=0.0.0.0:9001 \
+  --advertise=model-a.plugins.dcp.internal:9001 \
+  --register_to=worker-a:8720 \
+  --registration_secret='<由部署系统注入>'
+```
 
-- [architecture.md](architecture.md) — 系统架构与插件模型
-- [user-guide.md](user-guide.md) — 用户使用指南
-- [developer-guide.md](developer-guide.md) — 开发者指南
+ModelManager 当前仍使用 gflags 处理模型专用参数；Master、Worker、Standalone 使用唯一 `--config=<path>` 参数。两者不要混淆。
+
+## 注册字段
+
+RegisterModel 上报稳定描述和实例身份：plugin id、version、algorithms、catalog id、model info、instance id、advertised endpoint、metadata digest。成功响应返回 generation、lease token 和 TTL。
+
+Worker 先校验 HMAC 与 endpoint 策略，再反向 Handshake。禁止 endpoint 不会触发反连。注册成功后实时路由立即可用；SQLite 写失败只使展示元数据降级，不中断执行面。
+
+## ABI
+
+新动态库使用 `DcpModelApiV1`，配置：
+
+```json
+{
+  "calc_func_signature": "dcp_model_api_v1",
+  "calc_function_name": "DcpGetModelApiV1",
+  "max_concurrency": 1,
+  "max_queue_depth": 64,
+  "max_payload_bytes": 16777216,
+  "max_result_bytes": 33554432
+}
+```
+
+完整函数表、内存所有权和旧 ABI 迁移见 [model-abi-v1.md](model-abi-v1.md)。
+
+## 生命周期
+
+- 正常运行：插件每 TTL/3 加抖动续租。
+- Worker 重启：续租失败后插件执行完整重注册，无需重启插件。
+- 插件异常退出：Worker 在租约 TTL 内移除路由。
+- 正常退出：插件使用当前 instance/generation/token 条件注销。
+- Master 重启：Worker 的周期完整快照重建调度目录。
+
+## 安全与排障
+
+生产环境必须启用非空共享密钥、最小 endpoint 白名单和跨主机 mTLS。查看 brpc `/vars` 中 `dcp_plugin_*` 指标，并按 plugin id、instance id、generation、endpoint 关联日志。详见 [plugin-security.md](plugin-security.md)。

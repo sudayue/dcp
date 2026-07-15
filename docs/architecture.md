@@ -1,225 +1,101 @@
 # DCP 系统架构
 
-## 1. 总体结构
+## 进程与职责
 
-```
-Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
-```
-
-### 三层进程
+DCP 使用 Master + Worker + Plugin Process 三层架构：
 
 | 进程 | 职责 |
-|------|------|
-| **Master**（`dcp_master`） | 接收 HTTP 请求，管理作业生命周期，根据算法选择 Worker，维护 `workers.list` 命名服务 |
-| **Worker**（`dcp_worker`） | 扫描插件包目录，拉起插件子进程，通过 Handshake 建立 `algorithm → plugin runtime` 映射，接收 Master 下发的 `ExecuteJob` 并转发给插件执行 |
-| **Plugin Process** | 独立 brpc 进程，实现 `PluginRuntimeService`（Handshake / Execute / HealthCheck），封装具体算法 |
-| **Standalone**（`dcp_standalone`） | 单机模式，复用 `MasterServiceImpl`，通过 `WorkerComponent` 直接注入执行器，插件经 PluginHost 外部进程 + RegisterModel RPC 自注册 |
+|---|---|
+| Master | 接收北向 HTTP/RPC 作业请求，维护作业生命周期，聚合 Worker 插件快照，并只向持有目标插件的 Worker 分发 |
+| Worker | 接收插件自注册，反向 Handshake 验证，维护实例租约和实时路由，转发 Execute |
+| Plugin Process | 独立实现 PluginRuntimeService，封装算法并主动向 Worker 注册、续租、注销 |
+| Standalone | 同进程组合 MasterServiceImpl 与 WorkerComponent，仍由外部插件进程主动注册 |
 
-## 2. 插件系统
+Worker 不扫描目录、不解压插件，也不拉起插件进程。插件进程由 systemd、Kubernetes 或部署脚本启动和重启。
 
-### 两种插件模型
-
-| 模型 | 加载方式 | 适用场景 |
-|------|----------|----------|
-| **Model A（独立进程）** | Worker 通过 `posix_spawn` 拉起可执行文件（插件继承 `PluginServiceBase`），brpc 通信 | 生产环境，进程隔离，跨语言插件 |
-| **Model B（.so 动态库）** | `dcp_model_manager` 直接 dlopen 预编译算法 `.so`，实现 `PluginRuntimeService` brpc 服务，启动后向 Worker 自注册 | 预编译 .so 无需 IPlugin 桥接，运行时由 `dcp_model_manager --model_dir` 直接加载 |
-
-### 插件运行时抽象
-
-`PluginRuntime`（`plugin/runtime/PluginRuntime.h`）定义统一抽象接口，两种实现：
-
-| 实现 | 位置 | 用途 |
-|------|------|------|
-| `WorkerComponent` | `worker/` | Worker/Standalone 模式，模型 B 自注册路由 + 执行 |
-
-### 插件包结构
-
-```
-plugins/<name>/
-├── plugin.yaml       # 插件清单
-└── bin/
-    └── dcp_plugin_<name>   # Model A 可执行文件
+```mermaid
+flowchart LR
+    Client -->|JobRequest: plugin_id 或 catalog id| Master
+    Master -->|按 plugin_id 选择 endpoint| WorkerA[Worker A]
+    Master -->|按 plugin_id 选择 endpoint| WorkerB[Worker B]
+    WorkerA -->|PluginExecuteRequest| PluginX[Plugin X]
+    WorkerB -->|PluginExecuteRequest| PluginY[Plugin Y]
+    PluginX -->|注册/续租/注销| WorkerA
+    PluginY -->|注册/续租/注销| WorkerB
+    WorkerA -->|完整插件快照| Master
+    WorkerB -->|完整插件快照| Master
 ```
 
-### 核心组件
+## 身份与路由
 
-| 组件 | 路径 | 职责 |
-|------|------|------|
-| `PluginManifest` | `plugin/IPlugin.h` | 插件清单数据结构，字段与 `plugin.yaml` 对应（纯 struct，已并入 IPlugin.h；解析在 `host/PluginManifestLoader`） |
-| `PluginRuntime` | `plugin/runtime/PluginRuntime.h` | 插件运行时抽象接口，定义 Execute / HasAlgorithm / ListAlgorithms |
-| `PluginHostService` | `plugin/host/PluginHostService.h` | Model B 出进程宿主：桥接 brpc `PluginRuntimeService` RPC 到 `IPlugin` |
-| `ModelLoader` | `src/plugins/ModelManager/Loader/ModelLoader.h` | ZIP 算法包加载器：dlopen + dlsym + ELF 预检 + env 注入 |
-| `IPlugin` | `plugin/IPlugin.h` | 插件接口定义（Model B 插件实现此接口，SDK 头） |
-| `PluginMetaStore` | `plugin/runtime/PluginMetaStore.h` | ZIP 插件元数据存储（plugin_id → model_info.json + catalog id） |
-| `PluginZipExtractor` | `worker/plugin_manager/PluginZipExtractor.h` | 启动期 ZIP 插件包解压（幂等）：`./plugin_zips/*.zip` → `./plugins/` |
-| `BenchmarkCatalog` | `plugin/runtime/BenchmarkCatalog.h` | 解析 PROPOGATION.json / REVERBERATION.json 等 catalog 文件，6 字段联合匹配关联到 ZIP 插件 |
-| `PluginRegService` | `worker/plugin_manager/PluginRegService.h` | 接收 PluginHost 的 RegisterModel / UnregisterModel RPC，含 Handshake 验证 |
-| `PluginRegistry` | `worker/plugin_manager/PluginRegistry.h` | 线程安全路由表：plugin_id → port + function → plugin_id 反向索引 |
-| `WorkerComponent` | `worker/WorkerComponent.h` | Worker 角色组件：整合 PluginRegistry + PluginRegService + ChannelPool |
+- `plugin_id` 是稳定模型身份。ZIP 模型取规范化 `model_info.json` 的 SHA256 前 16 字节，即 32 个小写十六进制字符。
+- catalog `id` 是外部别名。Master 在创建作业前解析为 `plugin_id`，后续链路只按 `plugin_id` 路由。
+- `instance_id` 标识一次插件进程启动；`generation + lease_token` 标识 Worker 接受的当前代次。
+- Worker 的执行、健康驱逐、续租和注销均做条件比较，旧实例不能删除替代实例。
+- Master 使用 `plugin_id → WorkerInstance[]` 目录和 endpoint 直连 Channel，不使用跨 Worker 的盲目全局轮询。
 
-> 模块划分：`plugins/` 收敛 SDK 头（`IPlugin`/`PluginManifest`/`PluginConstants`/`PluginMeta`，`dcp::plugin_sdk` 单一事实源）；
-> 插件运行时实现统一在 `src/plugins/`（`dcp_plugin_runtime` 静态库，worker/standalone/PluginHost 共用，
-> **Master 不依赖**）；ZIP 算法包加载器在 `src/plugins/ModelManager/`；宿主进程在 `src/plugins/Host/`。
+## 插件注册与租约
 
-### ZIP 插件包加载
-
-**自动扫描（启动时 + 运行时热添加）**
-
-`PluginWatcher` 通过 inotify 监控 `plugin_zips/` 目录：
-
-1. Worker/Standalone 启动时，扫描 `plugin_zips/` 下的 `.zip` 文件
-2. 对每个 `.zip`：调用 `ExtractAndPreparePlugin()` 解压 → 生成 `plugin.yaml` → 放入 `plugins/` 目录
-3. `PluginRuntimeManager` 检测到新插件目录后，拉起插件进程并完成 Handshake
-4. 运行时往 `plugin_zips/` 放入新 `.zip`，inotify 检测到 `IN_CLOSE_WRITE` 事件后自动触发加载（热添加）
-
-**BenchmarkCatalog 匹配**
-
-`BenchmarkCatalog` 解析 `plugin_zips/` 下的 PROPOGATION.json / REVERBERATION.json 等 catalog 文件，
-通过 6 字段（name / model_version / function_type / theory / institution / operating_system）
-联合匹配将 catalog `models[].id` 关联到 ZIP 插件的 `plugin_id`，
-匹配到的 `id` 存入 `PluginMetaStore`，供调度层按 `id` 路由作业。
-
-ZIP 算法包最终由 `dcp_model_manager --model_dir <dir>` 直接加载：读取 `model_info.json` → dlopen `lib/<algo>.so` → dlsym 获取入口函数 → 计算注册字段，不经 IPlugin 桥接。
-
-> 详见 [plugin-dynamic-api.md](plugin-dynamic-api.md)。
-
-## 3. 插件协议
-
-定义文件：
-- `src/common/proto/plugin_runtime.proto`（package `dcp.plugin.v1`）— Worker ↔ Plugin Process 执行协议
-- `src/common/proto/plugin_registry.proto`（package `dcp.standalone.v1`）— Plugin → Worker 注册协议（Standalone 模式）
-
-### 服务定义
-
-```
-// plugin_runtime.proto — Worker ↔ Plugin 执行协议
-service PluginRuntimeService {
-    rpc Handshake(PluginHandshakeRequest) returns (PluginHandshakeResponse);
-    rpc Execute(PluginExecuteRequest) returns (PluginExecuteResponse);
-    rpc HealthCheck(PluginHealthCheckRequest) returns (PluginHealthCheckResponse);
-}
-
-// plugin_registry.proto — Plugin → Worker 注册协议（Standalone 模式）
-service ModelRegistryService {
-    rpc RegisterModel(RegisterModelRequest) returns (RegisterModelResponse);
-    rpc UnregisterModel(UnregisterModelRequest) returns (UnregisterModelResponse);
-}
+```mermaid
+sequenceDiagram
+    participant P as Plugin
+    participant W as Worker
+    participant M as Master
+    P->>W: RegisterModel + instance + endpoint + HMAC
+    W->>P: Handshake(expected identity)
+    P-->>W: protocol/plugin/instance/version/algorithms/digest
+    W-->>P: generation + lease_token + ttl
+    W->>M: ReportWorkerSnapshot(revision, full plugins)
+    loop ttl/3 ± jitter
+        P->>W: RenewModel + lease identity + HMAC
+    end
+    P->>W: UnregisterModel + lease identity + HMAC
 ```
 
-### Execute 请求
+Handshake 严格核对协议版本、plugin id、instance id、版本、算法集合和 metadata digest。实时可用性只由未过期内存租约决定；SQLite 只保存展示元数据，数据库历史行不会恢复成路由。
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `request_id` | string | 请求 ID |
-| `algorithm` | string | 算法名 |
-| `payload_json` | string | 算法载荷（JSON 原文） |
-| `timeout_ms` | int32 | 超时（毫秒） |
+## 重启收敛
 
-### Execute 响应
+### Worker 重启
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `code` | int32 | 错误码（0=成功） |
-| `message` | string | 状态描述 |
-| `result` | AlgorithmResult | 算法结果（`bytes result = 1`） |
-
-### 错误码
-
-定义在 `PluginConstants.h`：
-
-| 常量 | 值 | 含义 |
-|------|----|------|
-| `kPluginErrorOk` | 0 | 成功 |
-| `kPluginErrorBusinessError` | 2001 | 算法执行失败 |
-| `kPluginErrorProtocolMismatch` | 4001 | Handshake 协议版本不匹配 |
-| `kPluginErrorUnknownAlgorithm` | 4004 | 未知算法 |
-| `kPluginErrorTransportError` | 7001 | 传输层错误 |
-
-## 4. 运行流程
-
-### Worker 启动
-
-1. 扫描 `plugin_dir` 下的插件包子目录
-2. 读取每个插件包的 `plugin.yaml`
-3. 对 Model A 插件：`posix_spawn` 拉起插件进程，通过 brpc 通信
-4. 对 Model B 插件：`dcp_model_manager` 直接 dlopen 预编译算法 .so，实现 `PluginRuntimeService` 桥接 brpc
-5. 验证 `protocol_version` 一致性
-6. 注册算法到内部路由表
-7. 向 Master 注册（携带 supported_algorithms）
-
-### 作业执行
-
-**分布式模式**：
-1. Master 将 `ExecuteJob` 推送到 Worker（通过 `workers.list` 命名服务做负载均衡）
-2. Worker 根据 `plugin_id` 找到对应插件 runtime
-3. Worker `PluginRuntimeManager` 通过 brpc 调用插件 `Execute`
-4. 插件返回 `AlgorithmResult`
-5. Worker 将结果回传给 Master
-
-**单机模式（Standalone）**：
-1. `MasterServiceImpl` 接收 HTTP 请求
-2. `JobDispatcher` 通过 `shared_ptr<JobExecutor>` 分发（指向 `WorkerComponent`）
-3. `WorkerComponent::Execute(plugin_id, payload)`
-4. `WorkerComponent` 通过 `PluginRegistry` 查找 plugin_id → port
-5. 通过 brpc Channel 调用 `PluginHost:port` 执行算法
-6. 或由 `WorkerComponent` 直接作为执行器在同进程内路由到 PluginHost
-
-## 5. 模块库依赖
-
-```
-dcp_common (静态库，Proto + 模型 + 插件运行时 + 执行器)
-├── dcp_master_core → dcp_master (可执行文件)
-├── dcp_worker_core → dcp_worker (可执行文件)
-├── dcp_standalone_core → dcp_standalone (可执行文件，算法通过 dlopen 加载)
-├── dcp_model_manager (Model B 算法宿主，直接 dlopen 预编译 .so)
-├── dcp_plugin_host (Model B 出进程宿主，链接 PluginHostService)
-└── dcp_bellhop_plugin (Model A 独立插件动态库，继承 PluginServiceBase)
+```mermaid
+sequenceDiagram
+    participant P as Plugin
+    participant W as New Worker
+    participant M as Master
+    P->>W: RenewModel(old generation)
+    W-->>P: lease missing
+    P->>W: full RegisterModel
+    W-->>P: new generation/token
+    W->>M: full snapshot with new worker_instance_id
 ```
 
-关键约束：
-- Worker 不直接链接算法实现
-- Master 不感知插件内部实现
-- 插件协议改动通过 `plugin_runtime.proto` 管理
-- 所有 Proto 文件在 `src/common/proto/` 由 `dcp_common` 统一编译，避免重复符号
-- Standalone 通过 `WorkerComponent` 在同进程内路由算法执行请求到外部 PluginHost 进程
+### Master 重启
 
-## 6. 目录约定
-
-```
-src/
-├── common/      # dcp_common：Proto、模型、插件运行时
-├── master/      # Master 服务
-├── worker/      # Worker 服务
-└── standalone/  # 单机模式入口
+```mermaid
+sequenceDiagram
+    participant W as Worker
+    participant M as New Master
+    W->>M: periodic full snapshot
+    M-->>W: new master_epoch
+    Note over M: rebuild plugin-aware directory
 ```
 
-运行时插件目录：
+快照 revision 在单个 Worker 实例内单调递增；重复 revision 幂等，旧 revision 被拒绝。快照超过 TTL 后不参与调度。
 
-```
-build/debug/plugins/
-└── bellhop/
-    ├── plugin.yaml
-    └── bin/
-        └── dcp_plugin_bellhop
-```
+## 插件实现模式
 
-## 7. 当前状态
+1. ZIP 模型：`dcp_model_manager` 加载 `model_info.json + lib/*.so`。新模型使用 [纯 C ABI v1](model-abi-v1.md)。
+2. IPlugin 模型：`dcp_plugin_host` 加载 `plugin.yaml + IPlugin .so`。C++ 对象 ABI 只支持相同工具链。
 
-- **插件协议 v2**：Handshake 语义已合并到 `plugin.yaml` 的 `protocol_version` 字段，不再需要独立 Handshake RPC 协商
-- **ZIP 插件加载**：支持启动时自动扫描 `plugin_zips/`，inotify 热添加
-- **热加载**：`PluginWatcher` 基于 inotify 监控插件目录，支持 ZIP 热添加和目录热删除
-- **插件元数据**：`PluginMetaStore` 存储 `model_info.json` 元数据，`GET /api/dcp/v1/models` 可查询
-- **Catalog 匹配**：`BenchmarkCatalog` 解析 PROPOGATION.json / REVERBERATION.json 等评测目录，6 字段联合匹配关联 catalog id 到 ZIP 插件
-- **插件自注册**：Standalone 模式通过 `plugin_registry.proto` 的 `ModelRegistryService` 协议，PluginHost 启动后自动向 Standalone 注册（`RegisterModel` RPC）
-- **作业路由**：通过 `plugin_id`（SHA256 12 位 hex）或 catalog `id` 指定目标模型，不再使用 `algorithm` 字段路由
-- **gflags 已全面迁移到 YAML 配置**（`config/dcp.yaml`），当前唯一 CLI 参数：`--config=<path>`
-- **所有 Worker 均支持全量算法**，`workers.list` 为唯一 Worker 命名服务文件
-- 旧 `PluginLoader + DcpPluginApi + .so` 模型已移除，由 `dcp_model_manager` + `ModelLoader` 取代
-- 旧的 HTTP 插件管理 API（`POST /api/dcp/v1/plugins/load` 等）已移除，插件注册改为进程自注册方式
+两种模式都运行在独立进程，默认串行执行，并限制等待队列、请求载荷和结果大小。RPC 超时不能安全取消已进入第三方本地代码的线程；永久阻塞由进程监督器探测并重启。
 
-## 相关文档
+## 安全
 
-- [source-modules.md](source-modules.md) — 源码模块与关键类
-- [config-reference.md](config-reference.md) — YAML 配置参考
-- [developer-guide.md](developer-guide.md) — 开发者指南
-- [user-guide.md](user-guide.md) — 用户使用指南
+Plugin→Worker 和 Worker→Master 控制请求使用可配置 HMAC-SHA256、时间窗与一次性 nonce。Worker 在反连前按回环、精确主机、IPv4 CIDR 或 DNS 后缀白名单校验 advertised endpoint。跨主机部署的加密与工作负载身份由 mTLS sidecar 承担，详见 [插件安全](plugin-security.md)。
+
+## 可观测性
+
+brpc `/vars` 暴露 `dcp_plugin_*` 指标，包括注册/续租、鉴权、端点、Handshake、驱逐、快照、路由失配、重试、传输错误、超时、队列拒绝、执行错误、元数据降级、实时 Worker/插件/执行数及注册、Handshake、执行延迟。
+
+结构化日志至少带入适用的 `request_id`、`plugin_id`、`instance_id`、`worker_instance_id`、`generation`、`endpoint`、`revision`、`error_code`。禁止记录完整 payload、HMAC、nonce 或 lease token。

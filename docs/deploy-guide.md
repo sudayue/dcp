@@ -53,16 +53,19 @@ sudo apt-get install -y unzip
 
 ## 2. 源码编译
 
-项目提供了离线全源码编译脚本，自动检测架构并按序编译所有依赖。
+项目使用 Conan 2 管理依赖，并由统一脚本生成 Ninja 构建。
 
 ```bash
 cd /path/to/dcp
 
-# 首次编译（完整构建，约 7~15 分钟）
+# Debug 构建
+./scripts/build.sh debug
 
-# 后续迭代（跳过第三方库，秒级编译）
+# Release 构建
+./scripts/build.sh release
 
-# 指定并行数
+# 完整测试
+./scripts/run_tests.sh
 ```
 
 ### 编译产物
@@ -245,15 +248,21 @@ sudo chmod +x /opt/dcp/libexec/*
 standalone:
   port: 8710                   # HTTP 服务端口
   max_completed_jobs: 100      # 已完成作业缓存上限
+  plugin_database_path: "data/plugins.db"
+  allowed_plugin_endpoint_hosts: []
 
 # 插件配置
 plugin:
   catalog_path: "PROPOGATION.json"  # catalog 文件名
+  security:
+    registration_secret: "<由部署系统注入的高熵密钥>"
 
 # 日志配置
 logging:
   level: "INFO"                # 日志级别：DEBUG / INFO / WARNING / ERROR
-  dir: "./logs"                # 日志目录（相对 WorkingDirectory）
+  max_size: 52428800
+  max_files: 5
+  console: false
 ```
 
 ### 6.2 自定义端口
@@ -285,6 +294,17 @@ cp my-model-v1.0.0.zip /opt/dcp/plugin_zips/
 # 查看解压结果
 ls /opt/dcp/plugins/
 ```
+
+Worker/Standalone 不拉起插件。解压完成后必须由 `dcp-plugins`、systemd 或 Kubernetes 启动 `dcp_model_manager`，插件随后主动注册并续租。
+
+### 6.4 跨主机安全
+
+- Master、Worker、Standalone 和插件进程必须使用相同的非空注册密钥。
+- 为 Worker 配置最小 `allowed_plugin_endpoint_hosts`，不要允许云元数据地址或无边界网段。
+- 跨主机链路通过 mTLS sidecar 加密，DCP 进程只监听回环地址；证书轮换使用双信任窗口。
+- 确保节点时钟同步，偏差超过五分钟会导致 HMAC 请求被拒绝。
+
+详细配置和轮换流程见 [plugin-security.md](plugin-security.md)。
 
 ---
 

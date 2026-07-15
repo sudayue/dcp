@@ -14,6 +14,7 @@
 
 #include "PluginManager/PluginRegService.h"
 #include "Config/AppConfig.h"
+#include "Observability/PluginMetrics.h"
 #include "plugins/PluginConstants.h"
 #include "Log/Log.h"
 
@@ -136,6 +137,8 @@ bool WorkerComponent::EvictPlugin(const PluginRoute& route, const char* reason)
     const bool removed = m_registry->CompareAndEvict(route.Identity());
     RemoveChannel(route);
     if (removed) {
+        PluginMetrics::Instance().RecordEviction();
+        PluginMetrics::Instance().SetLivePluginInstances(static_cast<std::int64_t>(m_registry->Count()));
         DeletePlugin(route.pluginId);
         WARNLOG("插件实例已驱逐: plugin_id=%s instance_id=%s generation=%llu reason=%s", route.pluginId.c_str(),
                 route.instanceId.c_str(), static_cast<unsigned long long>(route.generation), reason);
@@ -153,6 +156,7 @@ void WorkerComponent::HandleExpiredRoutes(const std::vector<PluginRoute>& expire
         return;
     }
     for (const auto& route : expiredRoutes) {
+        PluginMetrics::Instance().RecordEviction();
         RemoveChannel(route);
         DeletePlugin(route.pluginId);
         WARNLOG("插件租约已过期: plugin_id=%s instance_id=%s generation=%llu", route.pluginId.c_str(),
@@ -161,6 +165,7 @@ void WorkerComponent::HandleExpiredRoutes(const std::vector<PluginRoute>& expire
     if (m_regService) {
         m_regService->NotifyAlgorithmsChanged();
     }
+    PluginMetrics::Instance().SetLivePluginInstances(static_cast<std::int64_t>(m_registry->Count()));
 }
 
 void WorkerComponent::RemoveChannel(const PluginRoute& route)
@@ -239,6 +244,7 @@ bool WorkerComponent::ExecuteByPluginId(const std::string& pluginId,
     // ① 查找路由
     auto route = m_registry->FindRoute(pluginId);
     if (!route.has_value()) {
+        PluginMetrics::Instance().RecordRouteUnavailable();
         response->set_code(kPluginErrorUnknownAlgorithm);
         response->set_message("插件未注册: " + pluginId);
         ERRLOG("plugin_id '%s' not found", pluginId.c_str());
@@ -248,6 +254,7 @@ bool WorkerComponent::ExecuteByPluginId(const std::string& pluginId,
     // ② 获取或创建 Channel
     auto entry = GetOrCreateChannel(*route);
     if (!entry || !entry->stub) {
+        PluginMetrics::Instance().RecordTransportError();
         response->set_code(kPluginErrorTransportError);
         response->set_message("无法连接插件实例: " + route->advertisedEndpoint);
         return false;
@@ -271,6 +278,7 @@ bool WorkerComponent::ExecuteByPluginId(const std::string& pluginId,
     entry->stub->Execute(&cntl, &execRequest, response, nullptr);
 
     if (cntl.Failed()) {
+        PluginMetrics::Instance().RecordTransportError();
         WARNLOG("插件执行 RPC 失败: plugin_id=%s instance_id=%s generation=%llu endpoint=%s error=%s", pluginId.c_str(),
                 route->instanceId.c_str(), static_cast<unsigned long long>(route->generation),
                 route->advertisedEndpoint.c_str(), cntl.ErrorText().c_str());
@@ -298,6 +306,7 @@ bool WorkerComponent::InitDatabase(const std::string& databasePath)
 {
     auto metadataStore = std::make_unique<PluginMetadataStore>();
     if (!metadataStore->Open(databasePath)) {
+        PluginMetrics::Instance().RecordMetadataDegraded();
         ERRLOG("插件元数据数据库初始化失败: path=%s error=%s", databasePath.c_str(),
                metadataStore->LastError().c_str());
         return false;
@@ -321,6 +330,7 @@ void WorkerComponent::SavePlugin(const std::string& pluginId, int port, const st
     metadata.algorithms = algorithms;
     metadata.pluginType = type;
     if (!m_metadataStore->Upsert(metadata)) {
+        PluginMetrics::Instance().RecordMetadataDegraded();
         WARNLOG("插件元数据持久化降级，实时路由保持可用: plugin_id=%s error=%s", pluginId.c_str(),
                 m_metadataStore->LastError().c_str());
     }
@@ -329,6 +339,7 @@ void WorkerComponent::SavePlugin(const std::string& pluginId, int port, const st
 void WorkerComponent::DeletePlugin(const std::string& pluginId)
 {
     if (m_metadataStore && !m_metadataStore->Remove(pluginId)) {
+        PluginMetrics::Instance().RecordMetadataDegraded();
         WARNLOG("删除插件元数据失败: plugin_id=%s error=%s", pluginId.c_str(), m_metadataStore->LastError().c_str());
     }
 }

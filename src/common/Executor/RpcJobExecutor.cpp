@@ -11,6 +11,7 @@
 #include <brpc/controller.h>
 #include <bthread/bthread.h>
 
+#include "Observability/PluginMetrics.h"
 #include "scheduler.pb.h"
 #include "plugins/PluginConstants.h"
 #include "Log/Log.h"
@@ -86,6 +87,7 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
     for (int attempt = 0; attempt <= m_maxRetries; ++attempt) {
         const auto target = m_targetProvider(pluginReq->plugin_id(), excludedEndpoints);
         if (!target.has_value() || target->channel == nullptr) {
+            PluginMetrics::Instance().RecordRouteUnavailable();
             pluginResp->set_code(kPluginErrorTransportError);
             pluginResp->set_message("没有持有目标插件的可用 Worker");
             return false;
@@ -102,7 +104,9 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
 
         // RPC 传输失败，尝试重试
         if (cntl.Failed()) {
+            PluginMetrics::Instance().RecordTransportError();
             if (attempt < m_maxRetries) {
+                PluginMetrics::Instance().RecordDispatchRetry();
                 WARNLOG("RPC failed (attempt %d/%d): job=%s, plugin_id=%s, error=%s, retrying...", attempt + 1,
                         m_maxRetries + 1, pluginReq->request_id().c_str(), pluginReq->plugin_id().c_str(),
                         cntl.ErrorText().c_str());
@@ -121,6 +125,8 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
         bool hasResult = rpcResp.has_result();
         if (rpcResp.code() != 0 || !hasResult) {
             if (rpcResp.code() == kPluginErrorUnknownAlgorithm && attempt < m_maxRetries && !target->endpoint.empty()) {
+                PluginMetrics::Instance().RecordRouteMismatch();
+                PluginMetrics::Instance().RecordDispatchRetry();
                 WARNLOG("Worker 快照失配，换节点重试: job=%s plugin_id=%s endpoint=%s", pluginReq->request_id().c_str(),
                         pluginReq->plugin_id().c_str(), target->endpoint.c_str());
                 continue;

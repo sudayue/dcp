@@ -47,6 +47,7 @@ add_library(dcp_common STATIC
     Executor/RpcJobExecutor.cpp
     Config/ConfigLoader.cpp
     Security/PluginRequestAuth.cpp
+    Observability/PluginMetrics.cpp
     ${DCP_scheduler_PROTO_SRCS}
     ${DCP_plugin_runtime_PROTO_SRCS}
     ${DCP_MasterHttp_PROTO_SRCS}

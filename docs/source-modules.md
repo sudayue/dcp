@@ -1,113 +1,58 @@
-# 源码模块说明
+# DCP 源码模块与调用链
 
-本文档面向**从源码定位职责**：`src/master`、`src/worker`、`src/common` 与 Proto 的对应关系及调用链。系统级架构见 [architecture.md](architecture.md)。
+## 构建目标
 
-**范围**：不包含 `plugins/` 下的外部算法源码；算法以**插件包**形式接入（独立进程或 .so 动态库），见 `plugins/` 与架构文档。
-
-## 模块划分与依赖方向
-
-| 目录 | 静态库 / 可执行文件 | 职责摘要 |
-|------|----------------------|----------|
-| `src/common` | `dcp_common` | 共享模型、Proto 生成代码、插件 manifest/进程、执行器、算法注册表、日志宏 |
-| `src/master` | `dcp_master_core` + `dcp_master` | HTTP 北向 API、`JobRuntime` 作业状态、`WorkerRegistry` Worker 管理、向 Worker 下发 `ExecuteJob` |
-| `src/worker` | `dcp_worker_core` + `dcp_worker` | 加载插件、`PluginRuntimeManager`、对 Master 注册、实现 `WorkerService` |
-| `src/standalone` | `dcp_standalone` | 单机模式入口，复用 `MasterServiceImpl` + `WorkerComponent` |
-
-依赖关系：`master` / `worker` 均链接 `common`；Worker 不直接链接算法实现。
-
-## Proto 与调用关系
-
-| Proto 文件 | Package | 用途 |
+| 目录 | 目标 | 说明 |
 |---|---|---|
-| `src/common/proto/scheduler.proto` | `dcp.v1` | Master/Worker 共用消息、WorkerService 定义 |
-| `src/common/proto/MasterHttp.proto` | `dcp.v1` | MasterHttpService（北向 HTTP + 南向 RPC） |
-| `src/common/proto/plugin_runtime.proto` | `dcp.plugin.v1` | Worker ↔ Plugin Process 执行协议 |
-| `src/common/proto/plugin_registry.proto` | `dcp.standalone.v1` | Plugin → Worker 注册协议（RegisterModel / UnregisterModel） |
+| `src/common` | `dcp_common` | Proto、配置、执行器、安全签名、插件指标 |
+| `src/master` | `dcp_master_core` / `dcp_master` | 作业服务、Worker 插件目录、亲和调度 |
+| `src/worker` | `dcp_worker_core` / `dcp_worker` | 注册、租约、路由、执行转发、元数据 |
+| `src/standalone` | `dcp_standalone_core` / `dcp_standalone` | 组合 MasterServiceImpl 与 WorkerComponent |
+| `src/plugins/Registration` | `dcp_plugin_registration` | 插件注册、续租、重注册、条件注销会话 |
+| `src/plugins/ModelManager` | `dcp_model_manager` | ZIP 模型加载与 RPC 宿主 |
+| `src/plugins/Host` | `dcp_plugin_host` | IPlugin 动态库宿主 |
 
-## 关键类与文件
+## 核心深模块
 
-| 类 | 路径 | 职责 |
-|----|------|------|
-| `MasterApp` | `master/MasterApp.h` | Master 进程装配：注册 `MasterServiceImpl`、REST 路由、启动 `brpc::Server` |
-| `MasterServiceImpl` | `master/service/MasterServiceImpl.h` | 统一入口：HTTP 与 RPC 转调 `JobDispatcher`，维护到 Worker 的 Channel |
-| `JobRuntime` | `master/runtime/JobRuntime.h` | 作业内存状态管理 |
-| `JobDispatcher` | `master/service/JobDispatcher.h` | 作业分发调度，通过 Executor 抽象执行 |
-| `WorkerRegistry` | `master/service/WorkerRegistry.h` | 基于文件的 Worker 注册表，维护 `workers.list`，算法映射在内存中维护 |
-| `DispatchChannelManager` | `master/service/DispatchChannelManager.h` | 管理到 Worker 的 brpc Channel，基于 `workers.list` 命名服务 |
-| `MasterTypes` | `master/service/MasterTypes.h` | Master 共享类型：`RunMode` 枚举（kStandalone / kDistributed） |
-| `Metrics` | `master/Metrics.h` | 核心业务指标（bvar）：作业提交/成功/失败计数、延迟、Worker 数目 |
-| `StandaloneApp` | `standalone/StandaloneApp.h` | Standalone 进程装配：组合 `MasterServiceImpl` + `WorkerComponent` |
-| `PluginRegistry` | `worker/plugin_manager/PluginRegistry.h` | Worker 侧插件路由表：plugin_id → port 映射，线程安全 |
-| `PluginRegService` | `worker/plugin_manager/PluginRegService.h` | Worker 侧插件注册服务：接收插件容器的 `RegisterModel` RPC |
-| `WorkerComponent` | `worker/WorkerComponent.h` | 整合插件路由 + 插件注册 + 执行调度的 Worker 组件，同时实现 `JobExecutor` 接口 |
-| `RpcJobExecutor` | `common/executor/RpcJobExecutor.h` | 分布式模式执行器，通过 brpc 调用 Worker |
-| `JobExecutor` | `common/executor/JobExecutor.h` | 作业执行器抽象接口，统一执行入口 |
-| `PluginRuntime` | `plugin/runtime/PluginRuntime.h` | Worker 与插件运行时交互的抽象接口，定义 Execute / HasAlgorithm / ListAlgorithms |
-| `PluginHostService` | `plugin/host/PluginHostService.h` | Model B 出进程宿主：桥接 brpc `PluginRuntimeService` RPC 到 `IPlugin` |
-| `ModelLoader` | `src/plugins/ModelManager/Loader/ModelLoader.h` | ZIP 算法包加载器：dlopen + dlsym + ELF 预检 + env 注入 |
-| `IPlugin` | `plugin/IPlugin.h` | 插件接口定义 |
-| `ConfigLoader` | `common/config/ConfigLoader.h` | YAML 配置加载器 |
-| `PluginMetaStore` | `plugin/runtime/PluginMetaStore.h` | ZIP 插件元数据存储（plugin_id → model_info.json + catalog id），线程安全 |
-| `PluginZipExtractor` | `worker/plugin_manager/PluginZipExtractor.h` | 启动期 ZIP 插件包解压（幂等）：`./plugin_zips/*.zip` → `./plugins/` |
-| `BenchmarkCatalog` | `plugin/runtime/BenchmarkCatalog.h` | 解析 PROPOGATION.json / REVERBERATION.json 等评测目录，6 字段联合匹配关联 catalog id 到 ZIP 插件 |
-| `ModelLoader` | `src/plugins/ModelManager/Loader/ModelLoader.h` | 安全 dlopen 封装，前置诊断（ELF + CPU flags）+ 临时 SIGILL/SIGSEGV 处理器 |
-| `WorkerApp` | `worker/WorkerApp.h` | Worker 装配：加载插件目录、注册 Master、启动 `WorkerServiceImpl` |
-| `WorkerSchedulerClient` | `worker/runtime/WorkerSchedulerClient.h` | 向 Master 发起注册/注销 RPC |
-| `WorkerServiceImpl` | `worker/service/WorkerServiceImpl.h` | 接收 Master 的 `ExecuteJob`，转发给 `PluginRuntimeManager` |
-| `PluginRuntimeManager` | `worker/PluginRuntimeManager.h` | 插件进程生命周期、按 plugin_id/algorithm 路由 Execute、重试与健康恢复 |
-| `PluginProcessLauncher` | `worker/PluginProcessLauncher.h` | `posix_spawn` 拉起 Model A 插件进程 |
-| `PluginRegService` | `worker/plugin_manager/PluginRegService.h` | 接收 PluginHost 的 RegisterModel / UnregisterModel RPC，含 Handshake 验证 |
-| `PluginRegistry` | `worker/plugin_manager/PluginRegistry.h` | 线程安全路由表：plugin_id → port + function → plugin_id 反向索引 |
-| `WorkerComponent` | `worker/WorkerComponent.h` | Worker 角色组件：整合 PluginRegistry + PluginRegService + ChannelPool；同时实现 `JobExecutor` 接口 |
-| `JobModel` | `common/JobModel.h` | `JobStatus`、`ErrorCode` 等公共模型定义 |
-| `AppConfig` | `common/config/AppConfig.h` | YAML 配置结构体（Master / Worker / Standalone / Logging） |
-| `PluginConstants` | `plugin/PluginConstants.h` | 插件协议版本、错误码、安装路径常量 |
+| 模块 | 路径 | 隐藏的复杂性 |
+|---|---|---|
+| WorkerPluginDirectory | `master/Service/WorkerPluginDirectory.*` | revision、实例替换、快照 TTL、catalog 冲突、plugin-aware 选择 |
+| DispatchChannelManager | `master/Service/DispatchChannelManager.*` | endpoint 直连 Channel 缓存 |
+| RpcJobExecutor | `common/Executor/RpcJobExecutor.*` | 路由目标透传、失配排除、有限换节点 |
+| PluginRegistry | `worker/PluginManager/PluginRegistry.*` | 实例代次、租约、function/catalog 索引、条件驱逐 |
+| PluginRegService | `worker/PluginManager/PluginRegService.*` | HMAC、端点策略、反向 Handshake、持久化回调 |
+| PluginMetadataStore | `worker/PluginManager/PluginMetadataStore.*` | SQLite RAII、schema 迁移、JSON、并发互斥 |
+| WorkerComponent | `worker/WorkerComponent.*` | 路由解析、插件 Channel、执行、健康驱逐、实时/展示聚合 |
+| RegistrationSession | `plugins/Registration/RegistrationSession.*` | 抖动续租、退避重注册、可中断关停 |
+| ModelLoader | `plugins/ModelManager/Loader/ModelLoader.*` | ELF 检查、dlopen、ABI 验证、内存释放、资源限制 |
+| PluginMetrics | `common/Observability/PluginMetrics.*` | `dcp_plugin_*` bvar 指标 |
 
-## 调用链
+## 作业调用链
 
-### 分布式模式
-
-```mermaid
-flowchart LR
-  Client[HTTP_Client]
-  MasterHttp[MasterServiceImpl]
-  JD[JobDispatcher]
-  WS[WorkerServiceImpl]
-  PR[PluginRuntimeManager]
-  Plugin[PluginProcess]
-
-  Client -->|HTTP| MasterHttp
-  MasterHttp --> JD
-  MasterHttp -->|brpc ExecuteJob| WS
-  WS --> PR
-  PR -->|brpc| Plugin
+```text
+Client
+  → MasterServiceImpl::SubmitJob/Calculate
+  → catalog id 解析为 plugin_id
+  → JobDispatcher
+  → RpcJobExecutor
+  → WorkerPluginDirectory::Select(plugin_id)
+  → DispatchChannelManager::GetChannel(endpoint)
+  → WorkerServiceImpl::ExecuteJob
+  → WorkerComponent::Execute
+  → PluginRegistry::FindRoute(plugin_id)
+  → PluginRuntimeService::Execute
 ```
 
-Master 侧通过 brpc Channel 调用 Worker 上注册的 `WorkerService::ExecuteJob`；Worker 侧再调用插件进程的 `PluginRuntimeService`。
+Standalone 在 JobDispatcher 后直接调用同一个 WorkerComponent，其余插件注册和执行语义不变。
 
-### 单机模式（Standalone）
+## 状态来源
 
-```mermaid
-flowchart LR
-  Client[HTTP_Client]
-  MasterHttp[MasterServiceImpl]
-  JD[JobDispatcher]
-  WC[WorkerComponent : JobExecutor]
-  MR[PluginRegistry]
-  PH[PluginHost 进程]
+| 数据 | 单一事实源 |
+|---|---|
+| 插件当前可执行性 | Worker PluginRegistry 中未过期租约 |
+| Master 调度拓扑 | WorkerPluginDirectory 中未过期完整快照 |
+| 插件展示描述 | PluginMetadataStore SQLite |
+| 稳定模型身份 | plugin_id |
+| 短生命周期实例 | instance_id + generation + lease_token |
 
-  Client -->|HTTP| MasterHttp
-  MasterHttp --> JD
-  JD -->|shared_ptr<JobExecutor>| WC
-  WC -->|plugin_id + Lookup| MR
-  MR -->|port| WC
-  WC -->|brpc RPC| PH
-```
-
-Standalone 模式复用 `MasterServiceImpl`，通过 `shared_ptr` 将 `WorkerComponent`（同时实现 `JobExecutor`）直接注入 `JobDispatcher`，经 `WorkerComponent` → `PluginRegistry` 路由到外部 PluginHost 进程执行。
-
-## 相关文档
-
-- [architecture.md](architecture.md) — 总体架构与插件协议
-- [developer-guide.md](developer-guide.md) — 开发者流程
-- [config-reference.md](config-reference.md) — YAML 配置参考
+不要从 SQLite 恢复路由，也不要用 WorkerRegistry 的普通 Worker 列表替代插件亲和目录。
