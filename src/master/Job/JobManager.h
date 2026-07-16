@@ -30,6 +30,7 @@ namespace dcp {
 struct MasterInitConfig
 {
     ChannelConfig channel;
+    int dispatchMaxRetries = 2;  ///< 跨 Worker 调度失败时的最大重试次数
     int calculateTimeoutMs = kDefaultCalculateTimeoutMs;
     int maxCompletedJobs = kDefaultMaxCompletedJobs;
     int64_t jobTtlMs = kDefaultJobTtlMs;

@@ -12,15 +12,19 @@
  * 使用 protobuf 类型接口（dcp::v1::*）。
  */
 
-#include <gtest/gtest.h>
+#include <chrono>
 #include <memory>
 #include <thread>
 #include <vector>
-#include "Gateway/WorkerControlGateway.h"
-#include "Job/JobManager.h"
+
+#include <gtest/gtest.h>
+
 #include "Executor/JobExecutor.h"
+#include "Gateway/WorkerControlGateway.h"
 #include "Job/JobModel.h"
+#include "Job/JobManager.h"
 #include "Security/PluginRequestAuth.h"
+#include "TestHelpers.h"
 #include "scheduler.pb.h"
 
 namespace dcp {
@@ -59,6 +63,7 @@ protected:
         cfg.channel.connectTimeoutMs = 200;
         cfg.channel.timeoutMs = 500;
         cfg.channel.maxRetry = 0;
+        cfg.dispatchMaxRetries = 0;
         ASSERT_TRUE(master_.Init(cfg));
     }
     JobManager master_;
@@ -207,6 +212,31 @@ TEST_F(MasterServiceTestFixture, StaleSnapshotIsRejectedWithoutReplacingCurrentC
     dcp::v1::JobResponse submitResponse;
     master_.SubmitJob(31, "", kDefaultInputPayload, &submitResponse);
     EXPECT_EQ(0, submitResponse.code());
+}
+
+TEST_F(MasterServiceTestFixture, ConfiguredZeroRetriesSkipsApplicationBackoff)
+{
+    dcp::v1::ReportWorkerSnapshotRequest snapshot;
+    snapshot.set_endpoint("127.0.0.1:8803");
+    snapshot.set_worker_instance_id("worker-instance-no-retry");
+    snapshot.set_revision(1);
+    auto* plugin = snapshot.add_plugins();
+    plugin->set_plugin_id("no-retry-plugin");
+    plugin->set_catalog_id(41);
+
+    dcp::v1::ReportWorkerSnapshotResponse snapshotResponse;
+    controlGateway_.ReportWorkerSnapshot(snapshot, &snapshotResponse);
+    ASSERT_EQ(snapshotResponse.code(), 0);
+
+    const auto dispatchStartedAt = std::chrono::steady_clock::now();
+    dcp::v1::JobResponse submitResponse;
+    master_.SubmitJob(41, "", kDefaultInputPayload, &submitResponse);
+    ASSERT_EQ(submitResponse.code(), 0);
+
+    ASSERT_TRUE(test::PollUntil([this]() { return master_.GetCompletedJobCount() == 1; }, 2000));
+    const auto dispatchLatency =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - dispatchStartedAt);
+    EXPECT_LT(dispatchLatency.count(), 500);
 }
 
 // ==================== PollTask 委托测试 ====================

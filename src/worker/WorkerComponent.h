@@ -14,15 +14,16 @@
 #ifndef DCP_WORKER_WORKER_COMPONENT_H
 #define DCP_WORKER_WORKER_COMPONENT_H
 
-#include <bthread/mutex.h>
 #include <atomic>
-#include <optional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include <brpc/channel.h>
+#include <bthread/condition_variable.h>
+#include <bthread/mutex.h>
 
 #include "Executor/JobExecutor.h"
 #include "PluginManager/PluginMetadataStore.h"
@@ -170,6 +171,8 @@ private:
     std::atomic<bool> m_healthProbeRunning{false};
     bool m_healthProbeStarted{false};
     bthread_t m_healthProbeBthread{};
+    bthread::Mutex m_healthProbeWaitMutex;           ///< 保护停止通知与周期等待，避免丢失唤醒
+    bthread::ConditionVariable m_healthProbeWaitCv;  ///< 停机时唤醒健康探测 bthread
 };
 
 }  // namespace dcp

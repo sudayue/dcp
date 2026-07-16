@@ -166,7 +166,8 @@ bool JobManager::Init(const MasterInitConfig& config)
             }
             return RemoteWorkerTarget{target->endpoint, channel};
         },
-        [this]() { return m_workerDirectory ? m_workerDirectory->ListPlugins() : std::vector<dcp::v1::PluginInfo>{}; });
+        [this]() { return m_workerDirectory ? m_workerDirectory->ListPlugins() : std::vector<dcp::v1::PluginInfo>{}; },
+        config.dispatchMaxRetries);
     m_jobDispatcher->SetExecutor(std::move(rpcExecutor));
     m_runMode = RunMode::kDistributed;
 

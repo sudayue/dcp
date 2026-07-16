@@ -165,6 +165,20 @@ protected:
     std::unique_ptr<WorkerComponent> m_workerComponent;
 };
 
+TEST(WorkerComponentLifecycleTest, StopHealthProbeWakesPeriodicWaitPromptly)
+{
+    WorkerComponent workerComponent;
+    workerComponent.StartHealthProbe();
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    const auto stopStartedAt = std::chrono::steady_clock::now();
+    workerComponent.StopHealthProbe();
+    const auto stopLatency =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - stopStartedAt);
+
+    EXPECT_LT(stopLatency.count(), 500);
+}
+
 TEST_F(WorkerComponentTest, RegisterAndExecuteByPluginId)
 {
     ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));

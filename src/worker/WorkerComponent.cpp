@@ -5,7 +5,9 @@
 
 #include "WorkerComponent.h"
 
+#include <cerrno>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <unordered_map>
 
@@ -192,7 +194,12 @@ void WorkerComponent::StartHealthProbe()
 
 void WorkerComponent::StopHealthProbe()
 {
-    m_healthProbeRunning.store(false);
+    {
+        std::lock_guard<bthread::Mutex> lock(m_healthProbeWaitMutex);
+        m_healthProbeRunning.store(false, std::memory_order_release);
+    }
+    m_healthProbeWaitCv.notify_all();
+
     if (m_healthProbeStarted) {
         bthread_join(m_healthProbeBthread, nullptr);
         m_healthProbeStarted = false;
@@ -229,7 +236,16 @@ void* WorkerComponent::HealthProbeRoutine(void* arg)
             }
             nextHealthProbeUs = kHealthProbeIntervalUs;
         }
-        bthread_usleep(kLeaseCleanupIntervalUs);
+        std::unique_lock<bthread::Mutex> waitLock(self->m_healthProbeWaitMutex);
+        while (self->m_healthProbeRunning.load(std::memory_order_acquire)) {
+            if (self->m_healthProbeWaitCv.wait_for(waitLock, kLeaseCleanupIntervalUs) == ETIMEDOUT) {
+                break;
+            }
+        }
+        if (!self->m_healthProbeRunning.load(std::memory_order_acquire)) {
+            break;
+        }
+        waitLock.unlock();
         nextHealthProbeUs -= kLeaseCleanupIntervalUs;
     }
     return nullptr;
