@@ -1,16 +1,9 @@
-/*
-DCP 分布式计算平台
-基于 brpc 和 protobuf 构建
-
-本程序为自由软件，遵循 GPL-3.0 许可证
-*/
-
 /**
- * @file WorkerPluginDirectory.cpp
+ * @file WorkerDirectory.cpp
  * @brief Master 侧 Worker 插件快照目录实现
  */
 
-#include "WorkerPluginDirectory.h"
+#include "WorkerDirectory.h"
 
 #include <algorithm>
 #include <mutex>
@@ -24,9 +17,15 @@ bool SnapshotApplyResult::IsAccepted() const
     return status == SnapshotApplyStatus::kApplied || status == SnapshotApplyStatus::kDuplicate;
 }
 
-WorkerPluginDirectory::WorkerPluginDirectory(std::chrono::milliseconds snapshotTtl) : m_snapshotTtl(snapshotTtl) {}
+WorkerDirectory::WorkerDirectory(std::chrono::milliseconds snapshotTtl) : m_snapshotTtl(snapshotTtl) {}
 
-void WorkerPluginDirectory::RegisterWorker(const std::string& endpoint, const std::string& workerInstanceId)
+bool WorkerDirectory::HasWorker(const std::string& endpoint) const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    return m_workers.find(endpoint) != m_workers.end();
+}
+
+void WorkerDirectory::RegisterWorker(const std::string& endpoint, const std::string& workerInstanceId)
 {
     if (endpoint.empty() || workerInstanceId.empty()) {
         return;
@@ -44,7 +43,7 @@ void WorkerPluginDirectory::RegisterWorker(const std::string& endpoint, const st
     m_workers[endpoint] = std::move(state);
 }
 
-bool WorkerPluginDirectory::UnregisterWorker(const std::string& endpoint, const std::string& workerInstanceId)
+bool WorkerDirectory::UnregisterWorker(const std::string& endpoint, const std::string& workerInstanceId)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     auto workerIterator = m_workers.find(endpoint);
@@ -56,7 +55,7 @@ bool WorkerPluginDirectory::UnregisterWorker(const std::string& endpoint, const 
     return true;
 }
 
-SnapshotApplyResult WorkerPluginDirectory::ApplySnapshot(const WorkerPluginSnapshot& snapshot)
+SnapshotApplyResult WorkerDirectory::ApplySnapshot(const WorkerPluginSnapshot& snapshot)
 {
     if (snapshot.endpoint.empty() || snapshot.workerInstanceId.empty() || snapshot.revision == 0) {
         return {SnapshotApplyStatus::kInvalid, "快照缺少 Worker 身份或 revision"};
@@ -90,8 +89,8 @@ SnapshotApplyResult WorkerPluginDirectory::ApplySnapshot(const WorkerPluginSnaps
     return {SnapshotApplyStatus::kApplied, "快照已应用"};
 }
 
-std::optional<WorkerDispatchTarget> WorkerPluginDirectory::Select(
-    const std::string& pluginId, const std::unordered_set<std::string>& excludedEndpoints)
+std::optional<WorkerDispatchTarget> WorkerDirectory::Select(const std::string& pluginId,
+                                                            const std::unordered_set<std::string>& excludedEndpoints)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = std::chrono::steady_clock::now();
@@ -119,7 +118,7 @@ std::optional<WorkerDispatchTarget> WorkerPluginDirectory::Select(
     return WorkerDispatchTarget{endpoint, state.instanceId, state.revision};
 }
 
-CatalogResolution WorkerPluginDirectory::ResolveCatalogId(int catalogId) const
+CatalogResolution WorkerDirectory::ResolveCatalogId(int catalogId) const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = std::chrono::steady_clock::now();
@@ -145,7 +144,7 @@ CatalogResolution WorkerPluginDirectory::ResolveCatalogId(int catalogId) const
     return {CatalogResolution::Status::kResolved, resolvedPluginId};
 }
 
-std::vector<std::pair<std::string, int>> WorkerPluginDirectory::ListAlgorithms() const
+std::vector<std::pair<std::string, int>> WorkerDirectory::ListAlgorithms() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = std::chrono::steady_clock::now();
@@ -168,7 +167,7 @@ std::vector<std::pair<std::string, int>> WorkerPluginDirectory::ListAlgorithms()
     return result;
 }
 
-std::vector<dcp::v1::PluginInfo> WorkerPluginDirectory::ListPlugins() const
+std::vector<dcp::v1::PluginInfo> WorkerDirectory::ListPlugins() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = std::chrono::steady_clock::now();
@@ -193,19 +192,19 @@ std::vector<dcp::v1::PluginInfo> WorkerPluginDirectory::ListPlugins() const
     return result;
 }
 
-std::size_t WorkerPluginDirectory::WorkerCount() const
+std::size_t WorkerDirectory::WorkerCount() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     return m_workers.size();
 }
 
-bool WorkerPluginDirectory::IsFresh(const WorkerState& state, std::chrono::steady_clock::time_point now) const
+bool WorkerDirectory::IsFresh(const WorkerState& state, std::chrono::steady_clock::time_point now) const
 {
     return state.hasSnapshot && now - state.updatedAt <= m_snapshotTtl;
 }
 
-bool WorkerPluginDirectory::SnapshotsEqual(const std::vector<dcp::v1::PluginInfo>& left,
-                                           const std::vector<dcp::v1::PluginInfo>& right)
+bool WorkerDirectory::SnapshotsEqual(const std::vector<dcp::v1::PluginInfo>& left,
+                                     const std::vector<dcp::v1::PluginInfo>& right)
 {
     if (left.size() != right.size()) {
         return false;
@@ -218,7 +217,7 @@ bool WorkerPluginDirectory::SnapshotsEqual(const std::vector<dcp::v1::PluginInfo
     return true;
 }
 
-bool WorkerPluginDirectory::HasCatalogConflict(const WorkerPluginSnapshot& snapshot) const
+bool WorkerDirectory::HasCatalogConflict(const WorkerPluginSnapshot& snapshot) const
 {
     std::unordered_map<int, std::string> catalogOwners;
     const auto now = std::chrono::steady_clock::now();

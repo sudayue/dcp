@@ -213,24 +213,12 @@ double GetSoundSpeed(double depth, double range) const;
 ### 引入第三方库的标准
 引入第三方库时应遵循以下标准：
 1. **优先 header-only**: 减少编译依赖（如 Eigen、nlohmann/json）
-2. **许可证兼容**: 确保与 GPL-3.0 兼容
-3. **功能独特**: STL 无法替代
-4. **质量可靠**: 广泛使用，活跃维护
-5. **轻量级**: 避免引入重量级框架（如 Boost）
-6. **Conan 托管**: 依赖库通过 `conanfile.py` 声明（ConanCenter 或自建 recipe），由 `DcpDependencies.cmake` 经 `find_package(CONFIG)` 解析
+2. **功能独特**: STL 无法替代
+3. **质量可靠**: 广泛使用，活跃维护
+4. **轻量级**: 避免引入重量级框架（如 Boost）
+5. **Conan 托管**: 依赖库通过 `conanfile.py` 声明（ConanCenter 或自建 recipe），由 `DcpDependencies.cmake` 经 `find_package(CONFIG)` 解析
 
 ## 注释要求
-
-### 文件头注释
-每个文件头部保留版权声明：
-```cpp
-/*
-DCP 分布式计算平台
-基于 brpc 和 protobuf 构建
-
-本程序为自由软件，遵循 GPL-3.0 许可证
-*/
-```
 
 ### 行内注释
 - 复杂算法逻辑必须有注释说明

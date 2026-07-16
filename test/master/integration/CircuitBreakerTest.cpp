@@ -30,9 +30,11 @@ namespace fs = std::filesystem;
 namespace dcp {
 
 // Test helper that replaces the deleted dispatcher class for integration tests
-class JobDispatcher {
+class JobDispatcher
+{
 public:
-    bool Init(const std::string& workerFile, const std::string& lb) {
+    bool Init(const std::string& workerFile, const std::string& lb)
+    {
         brpc::ChannelOptions opts;
         opts.protocol = "baidu_std";
         opts.timeout_ms = 5000;
@@ -43,8 +45,8 @@ public:
         std::string ns = "file://" + workerFile;
         return m_channel.Init(ns.c_str(), lb.c_str(), &opts) == 0;
     }
-    void DispatchAsync(const std::string& jobId,
-                       const std::string&, const std::string& payload, uint32_t) {
+    void DispatchAsync(const std::string& jobId, const std::string&, const std::string& payload, uint32_t)
+    {
         brpc::Controller cntl;
         dcp::v1::ExecuteJobRequest req;
         dcp::v1::ExecuteJobResponse resp;
@@ -53,6 +55,7 @@ public:
         dcp::v1::WorkerService_Stub stub(&m_channel);
         stub.ExecuteJob(&cntl, &req, &resp, nullptr);
     }
+
 private:
     brpc::Channel m_channel;
 };
@@ -62,14 +65,16 @@ private:
 /**
  * @brief 获取临时Worker列表文件路径
  */
-std::string GetCircuitBreakerTestWorkerListPath() {
+std::string GetCircuitBreakerTestWorkerListPath()
+{
     return fs::temp_directory_path() / "dcp_cb_test_workers.list";
 }
 
 /**
  * @brief 创建Worker列表文件
  */
-void CreateWorkerListFile(const std::string& filePath, const std::vector<std::string>& endpoints) {
+void CreateWorkerListFile(const std::string& filePath, const std::vector<std::string>& endpoints)
+{
     std::ofstream file(filePath);
     for (const auto& endpoint : endpoints) {
         file << endpoint << std::endl;
@@ -84,18 +89,14 @@ void CreateWorkerListFile(const std::string& filePath, const std::vector<std::st
  *
  * 提供可控制的Worker行为用于测试
  */
-class MockWorkerServiceImpl : public dcp::v1::WorkerService {
+class MockWorkerServiceImpl : public dcp::v1::WorkerService
+{
 public:
-    MockWorkerServiceImpl()
-        : m_acceptJobs(true)
-        , m_executeDelayMs(0)
-        , m_executeFailRate(0.0)
-        , m_requestCount(0) {}
+    MockWorkerServiceImpl() : m_acceptJobs(true), m_executeDelayMs(0), m_executeFailRate(0.0), m_requestCount(0) {}
 
-    void ExecuteJob(google::protobuf::RpcController* /*controller*/,
-                    const dcp::v1::ExecuteJobRequest* /*request*/,
-                    dcp::v1::ExecuteJobResponse* response,
-                     google::protobuf::Closure* done) override {
+    void ExecuteJob(google::protobuf::RpcController* /*controller*/, const dcp::v1::ExecuteJobRequest* /*request*/,
+                    dcp::v1::ExecuteJobResponse* response, google::protobuf::Closure* done) override
+    {
         brpc::ClosureGuard doneGuard(done);
         m_requestCount++;
 
@@ -142,16 +143,15 @@ private:
 /**
  * @brief 模拟 Master 服务实现
  */
-class MockMasterServiceImpl : public dcp::v1::MasterHttpService {
+class MockWorkerControlService : public dcp::v1::MasterWorkerControlService
+{
 public:
-    MockMasterServiceImpl()
-        : m_acceptRegistration(true)
-        , m_requestCount(0) {}
+    MockWorkerControlService() : m_acceptRegistration(true), m_requestCount(0) {}
 
     void RegisterWorker(google::protobuf::RpcController* /*controller*/,
-                        const dcp::v1::RegisterWorkerRequest* /*request*/,
-                        dcp::v1::RegisterWorkerResponse* response,
-                        google::protobuf::Closure* done) override {
+                        const dcp::v1::RegisterWorkerRequest* /*request*/, dcp::v1::RegisterWorkerResponse* response,
+                        google::protobuf::Closure* done) override
+    {
         brpc::ClosureGuard doneGuard(done);
         m_requestCount++;
 
@@ -168,30 +168,21 @@ public:
 
     void UnregisterWorker(google::protobuf::RpcController* /*controller*/,
                           const dcp::v1::UnregisterWorkerRequest* /*request*/,
-                          dcp::v1::UnregisterWorkerResponse* response,
-                          google::protobuf::Closure* done) override {
+                          dcp::v1::UnregisterWorkerResponse* response, google::protobuf::Closure* done) override
+    {
         brpc::ClosureGuard doneGuard(done);
         response->set_code(0);
         response->set_message("ok");
     }
 
-    void SubmitJob(google::protobuf::RpcController* /*controller*/,
-                   const dcp::v1::JobRequest* /*request*/,
-                   dcp::v1::JobResponse* response,
-                   google::protobuf::Closure* done) override {
+    void ReportWorkerSnapshot(google::protobuf::RpcController* /*controller*/,
+                              const dcp::v1::ReportWorkerSnapshotRequest* request,
+                              dcp::v1::ReportWorkerSnapshotResponse* response, google::protobuf::Closure* done) override
+    {
         brpc::ClosureGuard doneGuard(done);
         response->set_code(0);
         response->set_message("ok");
-        response->set_job_id("test-job");
-    }
-
-    void QueryJob(google::protobuf::RpcController* /*controller*/,
-                  const dcp::v1::QueryJobRequest* /*request*/,
-                  dcp::v1::QueryJobResponse* response,
-                  google::protobuf::Closure* done) override {
-        brpc::ClosureGuard doneGuard(done);
-        response->set_code(0);
-        response->set_message("ok");
+        response->set_accepted_revision(request->revision());
     }
 
     // 控制方法
@@ -210,7 +201,8 @@ private:
  *
  * 验证：健康的Worker节点正常接收任务
  */
-TEST(CircuitBreakerTest, HealthyNode_WorksNormally) {
+TEST(CircuitBreakerTest, HealthyNode_WorksNormally)
+{
     // 分配端口
     int port = test::AllocateAvailablePort();
     if (port <= 0) {
@@ -263,7 +255,8 @@ TEST(CircuitBreakerTest, HealthyNode_WorksNormally) {
  * 验证：当Worker节点不可达时，熔断器应该隔离该节点
  * 注意：此测试需要多个Worker来验证隔离效果
  */
-TEST(CircuitBreakerTest, UnreachableNode_IsolatedByCircuitBreaker) {
+TEST(CircuitBreakerTest, UnreachableNode_IsolatedByCircuitBreaker)
+{
     // 分配端口
     int port1 = test::AllocateAvailablePort();
     int port2 = test::AllocateAvailablePort();
@@ -281,9 +274,9 @@ TEST(CircuitBreakerTest, UnreachableNode_IsolatedByCircuitBreaker) {
     // 创建Worker列表文件（包含不可达的Worker1）
     std::string workerFile = GetCircuitBreakerTestWorkerListPath();
     CreateWorkerListFile(workerFile, {
-        "127.0.0.1:" + std::to_string(port1),  // 不可达
-        "127.0.0.1:" + std::to_string(port2)   // 可达
-    });
+                                         "127.0.0.1:" + std::to_string(port1),  // 不可达
+                                         "127.0.0.1:" + std::to_string(port2)   // 可达
+                                     });
 
     // 初始化 JobDispatcher
     JobDispatcher dispatcher;
@@ -291,12 +284,7 @@ TEST(CircuitBreakerTest, UnreachableNode_IsolatedByCircuitBreaker) {
 
     // 多次分发任务，验证重试和熔断
     for (int i = 0; i < 5; i++) {
-        dispatcher.DispatchAsync(
-            "test-job-isolation",
-            "bellhop",
-            "{}",
-            1
-        );
+        dispatcher.DispatchAsync("test-job-isolation", "bellhop", "{}", 1);
     }
 
     // 等待请求被处理
@@ -318,7 +306,8 @@ TEST(CircuitBreakerTest, UnreachableNode_IsolatedByCircuitBreaker) {
  *
  * 验证：当连接Worker1失败时，自动重试Worker2
  */
-TEST(CircuitBreakerTest, RetryOnConnectionFailure) {
+TEST(CircuitBreakerTest, RetryOnConnectionFailure)
+{
     // 分配端口
     int port1 = test::AllocateAvailablePort();
     int port2 = test::AllocateAvailablePort();
@@ -336,9 +325,9 @@ TEST(CircuitBreakerTest, RetryOnConnectionFailure) {
     // 创建Worker列表文件
     std::string workerFile = GetCircuitBreakerTestWorkerListPath();
     CreateWorkerListFile(workerFile, {
-        "127.0.0.1:" + std::to_string(port1),  // 不可达
-        "127.0.0.1:" + std::to_string(port2)   // 可达
-    });
+                                         "127.0.0.1:" + std::to_string(port1),  // 不可达
+                                         "127.0.0.1:" + std::to_string(port2)   // 可达
+                                     });
 
     // 初始化 JobDispatcher
     JobDispatcher dispatcher;
@@ -365,7 +354,8 @@ TEST(CircuitBreakerTest, RetryOnConnectionFailure) {
  * 验证：当Worker返回业务错误（accepted=false）时，不触发重试
  * 注意：brpc默认只对连接类错误重试，不对业务错误重试
  */
-TEST(CircuitBreakerTest, NoRetryOnBusinessError) {
+TEST(CircuitBreakerTest, NoRetryOnBusinessError)
+{
     // 分配端口
     int port = test::AllocateAvailablePort();
     if (port <= 0) {
@@ -413,7 +403,8 @@ TEST(CircuitBreakerTest, NoRetryOnBusinessError) {
  *
  * 验证：brpc Server默认提供/health接口
  */
-TEST(CircuitBreakerTest, BuiltInHealthCheck_Interface) {
+TEST(CircuitBreakerTest, BuiltInHealthCheck_Interface)
+{
     // 分配端口
     int port = test::AllocateAvailablePort();
     if (port <= 0) {
@@ -452,7 +443,8 @@ TEST(CircuitBreakerTest, BuiltInHealthCheck_Interface) {
  *
  * 验证：当服务停止后，/health接口不可访问
  */
-TEST(CircuitBreakerTest, HealthCheck_FailWhenServiceDown) {
+TEST(CircuitBreakerTest, HealthCheck_FailWhenServiceDown)
+{
     // 分配端口
     int port = test::AllocateAvailablePort();
     if (port <= 0) {
@@ -496,7 +488,8 @@ TEST(CircuitBreakerTest, HealthCheck_FailWhenServiceDown) {
  *
  * 验证：WorkerSchedulerClient启用了熔断器配置
  */
-TEST(CircuitBreakerTest, SchedulerClient_ConnectionWithHAConfig) {
+TEST(CircuitBreakerTest, SchedulerClient_ConnectionWithHAConfig)
+{
     // 分配端口
     int port = test::AllocateAvailablePort();
     if (port <= 0) {
@@ -505,7 +498,7 @@ TEST(CircuitBreakerTest, SchedulerClient_ConnectionWithHAConfig) {
 
     // 启动Mock Master服务
     brpc::Server server;
-    MockMasterServiceImpl masterService;
+    MockWorkerControlService masterService;
     ASSERT_EQ(server.AddService(&masterService, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
 
     brpc::ServerOptions serverOptions;
@@ -541,7 +534,8 @@ TEST(CircuitBreakerTest, SchedulerClient_ConnectionWithHAConfig) {
  * 3. 停止Worker1
  * 4. 验证任务自动转移到Worker2
  */
-TEST(CircuitBreakerTest, MultiWorker_Failover) {
+TEST(CircuitBreakerTest, MultiWorker_Failover)
+{
     // 分配端口
     int port1 = test::AllocateAvailablePort();
     int port2 = test::AllocateAvailablePort();
@@ -562,10 +556,7 @@ TEST(CircuitBreakerTest, MultiWorker_Failover) {
 
     // 创建Worker列表文件
     std::string workerFile = GetCircuitBreakerTestWorkerListPath();
-    CreateWorkerListFile(workerFile, {
-        "127.0.0.1:" + std::to_string(port1),
-        "127.0.0.1:" + std::to_string(port2)
-    });
+    CreateWorkerListFile(workerFile, {"127.0.0.1:" + std::to_string(port1), "127.0.0.1:" + std::to_string(port2)});
 
     // 初始化 JobDispatcher
     JobDispatcher dispatcher;

@@ -6,7 +6,6 @@
 # 唯一的 CLI 参数是 --config=<path> 指定此文件的位置。
 #
 # 以下路径由安装结构固定，唯一定义在 src/plugin/PluginConstants.h：
-#   kWorkersListPath       = "./config/workers.list"
 #   kPluginDir             = "./plugins"
 #   kPluginZipDir          = "./plugin_zips"
 # 注：PluginHost 可执行文件（libexec/dcp_plugin_host）与 ZIP 算法包宿主
@@ -21,6 +20,7 @@
 # ---------------------------------------------------------------------------
 master:
   port: 8710
+  worker_control_port: 8711
   channel:
     connect_timeout_ms: 3000
     timeout_ms: 120000
@@ -33,7 +33,7 @@ master:
 # Worker 进程配置
 # ---------------------------------------------------------------------------
 worker:
-  master_address: "127.0.0.1:8710"
+  master_control_address: "127.0.0.1:8711"
   endpoint: "127.0.0.1:8720"
   max_concurrency: 4
   plugin_database_path: "data/plugins.db"

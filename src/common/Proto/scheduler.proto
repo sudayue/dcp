@@ -1,9 +1,8 @@
 syntax = "proto3";
 
-// dcp.v1 — Master 与 Worker 共用的作业、清理、Worker 与算法列表消息。
+// dcp.v1 — Master 向 Worker 下发作业及查询插件信息的内部协议。
 //
 // 使用关系：
-// - MasterHttp.proto 中的 MasterHttpService 通过 import 本文件使用下列 message；
 // - WorkerService 仅含 ExecuteJob，供 Master 向已注册的 Worker 下发任务；
 // - 请求载荷统一使用 string（JSON 原文），响应统一使用 AlgorithmResult。
 // 文中分段注释（内部 RPC / Worker / 作业执行 / 算法查询）与实现侧职责一致。
@@ -14,106 +13,6 @@ option cc_enable_arenas = true;
 option cc_generic_services = true;
 
 import "Proto/plugin_runtime.proto";
-
-
-// ==================== 内部 RPC 消息 ====================
-
-message JobRequest {
-    string input_payload = 1 [json_name = "input_payload"];  // 算法输入 JSON
-    oneof route_target {
-        int32 id = 2;                  // catalog models[].id
-        string plugin_id = 3;          // SHA256 plugin_id
-    }
-}
-
-message JobResponse {
-    int32 code = 1;
-    string message = 2;
-    string job_id = 3;
-    string status = 4;
-    string result = 6;          // 算法结果
-}
-
-message QueryJobRequest {
-    string job_id = 1;
-}
-
-message QueryJobResponse {
-    int32 code = 1;
-    string message = 2;
-    bool found = 3;
-    string job_id = 4;
-    string status = 5;
-    double progress = 6;
-    string result = 7;      // 查询结果
-}
-
-// ==================== Worker 相关 ====================
-
-message RegisterWorkerRequest {
-    string endpoint = 1;
-    // supported_algorithms 字段已废弃：算法列表改由 UpdateWorkerAlgorithms 上报。
-    // 保留字段号 2 防止协议复用，旧端发送的该字段将被忽略。
-    reserved 2;
-    reserved "supported_algorithms";
-    string worker_instance_id = 3;
-    int64 auth_timestamp_ms = 4;
-    string auth_nonce = 5;
-    string auth_tag = 6;
-}
-
-message RegisterWorkerResponse {
-    int32 code = 1;
-    string message = 2;
-    string detected_endpoint = 3;
-    string master_epoch = 4;
-}
-
-message UnregisterWorkerRequest {
-    string endpoint = 1;
-    string worker_instance_id = 2;
-    int64 auth_timestamp_ms = 3;
-    string auth_nonce = 4;
-    string auth_tag = 5;
-}
-
-message UnregisterWorkerResponse {
-    int32 code = 1;
-    string message = 2;
-}
-
-// Worker 上报其当前支持的算法列表（插件 RegisterModel/UnregisterModel 后聚合）。
-// 分布式下 Master 不直接持有插件，算法列表由 Worker 推送，供 ListAlgorithms 查询。
-message UpdateWorkerAlgorithmsRequest {
-    string endpoint = 1;
-    repeated string algorithms = 2;
-    int64 auth_timestamp_ms = 3;
-    string auth_nonce = 4;
-    string auth_tag = 5;
-}
-
-message UpdateWorkerAlgorithmsResponse {
-    int32 code = 1;
-    string message = 2;
-}
-
-// Worker 周期上报的完整实时插件快照。revision 在单个 worker_instance_id 内单调递增。
-message ReportWorkerSnapshotRequest {
-    string endpoint = 1;
-    string worker_instance_id = 2;
-    uint64 revision = 3;
-    repeated PluginInfo plugins = 4;
-    int64 auth_timestamp_ms = 5;
-    string auth_nonce = 6;
-    string auth_tag = 7;
-}
-
-message ReportWorkerSnapshotResponse {
-    int32 code = 1;
-    string message = 2;
-    string master_epoch = 3;
-    uint64 accepted_revision = 4;
-}
 
 // ==================== 作业执行 ====================
 
@@ -132,41 +31,6 @@ message ExecuteJobResponse {
     string message = 2;
     dcp.plugin.v1.AlgorithmResult result = 3;      // 算法结果
     reserved 4, 5, 6, 7;                           // 旧字段编号保留
-}
-
-// ==================== 算法查询 ====================
-
-message ListAlgorithmsRequest {}
-
-message AlgorithmInfo {
-    string name = 1;
-    int32 worker_count = 2;
-}
-
-message ListAlgorithmsResponse {
-    int32 code = 1;
-    string message = 2;
-    repeated AlgorithmInfo algorithms = 3;
-}
-
-// ==================== 模型查询（ZIP 插件元数据）====================
-//
-// ListModels 返回所有 ZIP 插件的 model_info.json 完整内容，
-// 与 ListAlgorithms（仅返回算法名 + worker 数量）职责不同，两者独立不替代。
-// ListModels 面向管理/展示场景，ListAlgorithms 面向作业调度。
-
-message ModelInfo {
-    string plugin_id = 1;          // SHA256(model_info.json)[:12]
-    string model_info = 2;         // model_info.json 原文（JSON 字符串）
-    int32 id = 3;                  // catalog JSON models[].id（如 5），无 catalog 时 -1
-}
-
-message ListModelsRequest {}
-
-message ListModelsResponse {
-    int32 code = 1;
-    string message = 2;
-    repeated ModelInfo models = 3;
 }
 
 // ==================== 插件信息查询（替代 ListModels） ====================

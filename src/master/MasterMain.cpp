@@ -37,21 +37,22 @@ int main(int argc, char* argv[])
     // 初始化日志（等级 + 终端/文件输出），后续日志按此配置
     dcp::log::Init(appConfig.logging, "./logs/master.log");
 
-    // 步骤 3：构建启动配置（workersList 等路径由安装结构固定，使用 MasterInitConfig 默认值）
+    // 步骤 3：构建 Master 双端口与作业配置
     dcp::MasterAppOptions opts;
     opts.port = appConfig.master.port;
+    opts.workerControlPort = appConfig.master.workerControlPort;
     opts.masterConfig.channel = appConfig.master.channel;
     opts.masterConfig.calculateTimeoutMs = appConfig.master.calculateTimeoutMs;
     opts.masterConfig.maxCompletedJobs = appConfig.master.maxCompletedJobs;
-    opts.masterConfig.controlPlaneSecret = appConfig.pluginSecurity.registrationSecret;
+    opts.controlPlaneSecret = appConfig.pluginSecurity.registrationSecret;
 
     // 步骤 4：启动 Master
     dcp::MasterApp app(opts);
     if (!app.Start()) {
-        ERRLOG("master failed to start, check log above for details!");
+        ERRLOG("Master 启动失败，请检查前序日志");
         return 1;
     }
-    INFOLOG("master started. listen=0.0.0.0:%d", opts.port);
+    INFOLOG("master started. http=0.0.0.0:%d worker_control=0.0.0.0:%d", opts.port, opts.workerControlPort);
 
     // brpc 的 RunUntilAskedToQuit 默认仅处理 SIGINT；为 SIGTERM 接入同一优雅退出路径
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });

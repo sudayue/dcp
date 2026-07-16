@@ -4,10 +4,10 @@
 
 | 目录 | 目标 | 说明 |
 |---|---|---|
-| `src/common` | `dcp_common` | Proto、配置、执行器、安全签名、插件指标 |
+| `src/common` | `dcp_common` | 跨进程 Proto、配置、安全签名、插件指标 |
 | `src/master` | `dcp_master_core` / `dcp_master` | 作业服务、Worker 插件目录、亲和调度 |
 | `src/worker` | `dcp_worker_core` / `dcp_worker` | 注册、租约、路由、执行转发、元数据 |
-| `src/standalone` | `dcp_standalone_core` / `dcp_standalone` | 组合 MasterServiceImpl 与 WorkerComponent |
+| `src/standalone` | `dcp_standalone_core` / `dcp_standalone` | 组合 JobManager 与 WorkerComponent |
 | `src/plugins/Registration` | `dcp_plugin_registration` | 插件注册、续租、重注册、条件注销会话 |
 | `src/plugins/ModelManager` | `dcp_model_manager` | ZIP 模型加载与 RPC 宿主 |
 | `src/plugins/Host` | `dcp_plugin_host` | IPlugin 动态库宿主 |
@@ -16,9 +16,9 @@
 
 | 模块 | 路径 | 隐藏的复杂性 |
 |---|---|---|
-| WorkerPluginDirectory | `master/Service/WorkerPluginDirectory.*` | revision、实例替换、快照 TTL、catalog 冲突、plugin-aware 选择 |
-| DispatchChannelManager | `master/Service/DispatchChannelManager.*` | endpoint 直连 Channel 缓存 |
-| RpcJobExecutor | `common/Executor/RpcJobExecutor.*` | 路由目标透传、失配排除、有限换节点 |
+| WorkerDirectory | `master/Scheduler/WorkerDirectory.*` | revision、实例替换、快照 TTL、catalog 冲突、plugin-aware 选择 |
+| WorkerChannelPool | `master/Scheduler/WorkerChannelPool.*` | endpoint 直连 Channel 缓存 |
+| RemoteJobExecutor | `master/Scheduler/RemoteJobExecutor.*` | 路由目标透传、失配排除、有限换节点 |
 | PluginRegistry | `worker/PluginManager/PluginRegistry.*` | 实例代次、租约、function/catalog 索引、条件驱逐 |
 | PluginRegService | `worker/PluginManager/PluginRegService.*` | HMAC、端点策略、反向 Handshake、持久化回调 |
 | PluginMetadataStore | `worker/PluginManager/PluginMetadataStore.*` | SQLite RAII、schema 迁移、JSON、并发互斥 |
@@ -31,12 +31,13 @@
 
 ```text
 Client
-  → MasterServiceImpl::SubmitJob/Calculate
+  → MasterHttpGateway
+  → JobManager::SubmitJob/Calculate
   → catalog id 解析为 plugin_id
   → JobDispatcher
-  → RpcJobExecutor
-  → WorkerPluginDirectory::Select(plugin_id)
-  → DispatchChannelManager::GetChannel(endpoint)
+  → RemoteJobExecutor
+  → WorkerDirectory::Select(plugin_id)
+  → WorkerChannelPool::GetChannel(endpoint)
   → WorkerServiceImpl::ExecuteJob
   → WorkerComponent::Execute
   → PluginRegistry::FindRoute(plugin_id)
@@ -50,9 +51,9 @@ Standalone 在 JobDispatcher 后直接调用同一个 WorkerComponent，其余�
 | 数据 | 单一事实源 |
 |---|---|
 | 插件当前可执行性 | Worker PluginRegistry 中未过期租约 |
-| Master 调度拓扑 | WorkerPluginDirectory 中未过期完整快照 |
+| Master 调度拓扑 | WorkerDirectory 中未过期完整快照 |
 | 插件展示描述 | PluginMetadataStore SQLite |
 | 稳定模型身份 | plugin_id |
 | 短生命周期实例 | instance_id + generation + lease_token |
 
-不要从 SQLite 恢复路由，也不要用 WorkerRegistry 的普通 Worker 列表替代插件亲和目录。
+不要从 SQLite 或静态端点文件恢复路由；Master 调度只读取 WorkerDirectory。

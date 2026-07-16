@@ -47,7 +47,7 @@ class PluginRegService;
  *   4. 提供 PluginRuntime::Execute() 入口给 WorkerServiceImpl 调用
  *
  * 同时实现 JobExecutor 接口：在 standalone 模式下，WorkerComponent 直接作为
- * Master 侧的作业执行器注入 MasterServiceImpl（通过 shared_ptr 共享所有权），
+ * Master 侧的作业执行器注入 JobManager（通过 shared_ptr 共享所有权），
  * 省去额外的适配层。Execute/ListAlgorithms 由 PluginRuntime 与
  * JobExecutor 两个接口共享同一实现；GetPluginsInfo 仅属于 JobExecutor。
  */

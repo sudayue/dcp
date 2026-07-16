@@ -30,7 +30,7 @@ endmacro()
 
 dcp_compile_proto(scheduler "${CMAKE_CURRENT_SOURCE_DIR}/Proto/scheduler.proto")
 dcp_compile_proto(plugin_runtime "${CMAKE_CURRENT_SOURCE_DIR}/Proto/plugin_runtime.proto")
-dcp_compile_proto(MasterHttp "${CMAKE_CURRENT_SOURCE_DIR}/Proto/MasterHttp.proto")
+dcp_compile_proto(MasterWorkerControl "${CMAKE_CURRENT_SOURCE_DIR}/Proto/MasterWorkerControl.proto")
 dcp_compile_proto(plugin_registry "${CMAKE_CURRENT_SOURCE_DIR}/Proto/plugin_registry.proto")
 # ========== dcp::log — 基础日志组件（Log/Log.h 宏 + Log/LogConfig.{h,cpp} 配置/初始化） ==========
 # 框架（dcp_common）与插件 SDK（dcp::plugin_sdk）都依赖它；插件经 SDK 获得。
@@ -44,13 +44,12 @@ target_link_libraries(dcp_log PUBLIC dcp::spdlog)
 # ========== 构建静态库 ==========
 
 add_library(dcp_common STATIC
-    Executor/RpcJobExecutor.cpp
     Config/ConfigLoader.cpp
     Security/PluginRequestAuth.cpp
     Observability/PluginMetrics.cpp
     ${DCP_scheduler_PROTO_SRCS}
     ${DCP_plugin_runtime_PROTO_SRCS}
-    ${DCP_MasterHttp_PROTO_SRCS}
+    ${DCP_MasterWorkerControl_PROTO_SRCS}
     ${DCP_plugin_registry_PROTO_SRCS}
 )
 

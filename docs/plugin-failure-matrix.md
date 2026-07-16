@@ -13,7 +13,7 @@
 | Worker 重启且插件继续运行 | 插件重试注册，目录最终恢复 | 注册成功/拒绝计数、存活实例数 | `DistributedPluginRoutingTest.cpp` |
 | Master 收到旧版本快照 | 拒绝替换当前目录 | `dcp_plugin_snapshot_rejected_total` | `MasterServiceTest.cpp` |
 | Master 收到合法新快照 | 原子替换 Worker 目录 | `dcp_plugin_snapshot_accepted_total` | `MasterServiceTest.cpp` |
-| 目标实例不可达或执行失败 | 在亲和约束内重选；无候选时明确失败 | `dcp_plugin_transport_error_total`、`dcp_plugin_dispatch_retry_total` | `RpcJobExecutorTest.cpp`、`DistributedPluginRoutingTest.cpp` |
+| 目标实例不可达或执行失败 | 在亲和约束内重选；无候选时明确失败 | `dcp_plugin_transport_error_total`、`dcp_plugin_dispatch_retry_total` | `RemoteJobExecutorTest.cpp`、`DistributedPluginRoutingTest.cpp` |
 | 插件并发或排队达到上限 | 快速返回资源耗尽，不无限堆积 | `dcp_plugin_execution_queue_rejected_total` | `PluginHostServiceTest.cpp` |
 | 插件模型 ABI 不匹配 | 加载阶段拒绝，不调用未知 ABI | 启动错误日志 | `ModelLoaderTest.cpp` |
 | 插件抛出 C++ 异常 | ABI 边界捕获并转为稳定错误 | `dcp_plugin_execution_error_total` | `ModelLoaderTest.cpp` |

@@ -6,7 +6,7 @@
 
 - **Proto**：`proto/scheduler.proto`、`proto/plugin_runtime.proto` 等，由 `protoc` 统一生成 `.pb.cc/.pb.h`
 - **配置**：`config/` 下 `AppConfig` 配置结构体 + `ConfigLoader` YAML 加载
-- **执行器**：`executor/` 下 `JobExecutor` 抽象接口 + `RpcJobExecutor`
+- **执行器**：`executor/` 下 `JobExecutor` 抽象接口 + `RemoteJobExecutor`
 - **工具**：`utils/log.h`、`utils/uuid.h`
 
 > 插件 SDK 头与运行时实现已统一收敛至 `src/plugin/`（见 [src/plugin/README.md](../plugin/README.md)）。`dcp_common` 仅通过 include 路径传递 `#include "plugin/xxx.h"` 的解析（指向 `src/plugin/`）。
@@ -21,7 +21,7 @@
 | `config/AppConfig.h` | YAML 配置结构体（Master / Worker / Standalone / Logging） |
 | `config/ConfigLoader.h/cpp` | YAML 配置加载器 |
 | `executor/JobExecutor.h` | 作业执行器抽象接口 |
-| `executor/RpcJobExecutor.h/cpp` | 分布式模式执行器，通过 brpc 调用 Worker |
+| `executor/RemoteJobExecutor.h/cpp` | 分布式模式执行器，通过 brpc 调用 Worker |
 | `utils/log.h`、`utils/uuid.h` | 日志宏 / UUID 生成 |
 
 更完整的模块对照见 [docs/source-modules.md](../../docs/source-modules.md)。

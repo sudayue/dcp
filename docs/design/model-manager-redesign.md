@@ -44,7 +44,7 @@
 | 3.11 | CLI 模式 | gflags 驱动，多模式通过 flag 组合切换 |
 | 3.12 | 插件元数据 | Worker 侧 SQLite 存储（RegisterModel 时写入），Master 查 WorkerService::GetPluginsInfo |
 | 3.13 | Worker 与 ModelManager 关系 | Worker 单向依赖 ModelManager（仅接收 RegisterModel RPC），Worker 不反向依赖 ModelManager |
-| 3.14 | Master 数据源 | `ListModels` 走 `GetPluginsInfo`（全量元数据，单 Worker 即完整集）；`ListAlgorithms` 分布式走 `WorkerRegistry` push 聚合（`UpdateWorkerAlgorithms` 上报，多 Worker `worker_count` 计数），standalone 走 executor `ListAlgorithms`（IsLocalMode 显式分支） |
+| 3.14 | Master 数据源 | `ListModels` 与 `ListAlgorithms` 分布式均读取 `WorkerDirectory` 完整快照；standalone 读取本地 executor |
 | 3.15 | Standalone | ModelManager 以库链接，同进程共享 brpc Server |
 | 3.16 | 目录重命名 | `src/plugin/` → `src/plugins/`，全局 include 路径同步更新 |
 
@@ -280,8 +280,8 @@ message PluginInfo {
 
 `ListAlgorithms` 和 `ListModels` 保留 HTTP 端点不变，底层数据源按场景分流：
 
-- `ListAlgorithms` → standalone 走 executor `ListAlgorithms`（`WorkerComponent` 注册表）；分布式走 `WorkerRegistry` push 聚合（Worker 经 `UpdateWorkerAlgorithms` 上报，按算法名计数 `worker_count`）。不统一走 `GetPluginsInfo`（rr 单 Worker 通道无法聚合多 Worker 的 `worker_count`）。
-- `ListModels` → 走 `executor->GetPluginsInfo()`（standalone 查 SQLite；distributed rr 通道取任一 Worker）
+- `ListAlgorithms` → standalone 走 executor；分布式由 `WorkerDirectory` 聚合完整快照中的算法和 Worker 数量。
+- `ListModels` → standalone 走 executor；分布式读取 `WorkerDirectory` 聚合插件元数据。
 
 ## 7. Worker 侧变更
 
@@ -331,10 +331,10 @@ WorkerComponent::WorkerComponent()
 
 ## 8. Master 侧变更
 
-### 8.1 MasterServiceImpl
+### 8.1 JobManager
 
-- `ListAlgorithms` handler：Standalone 走 executor `ListAlgorithms`（`WorkerComponent` 注册表）；分布式走 `WorkerRegistry::ListAlgorithms()`（push 聚合）。不统一走 `GetPluginsInfo`（详见 §3.14）。
-- `ListModels` handler：走 `executor->GetPluginsInfo()`，从响应提取 `plugin_id + catalog_id + model_info`。
+- `ListAlgorithms` handler：Standalone 走 executor；分布式走 `WorkerDirectory::ListAlgorithms()`。
+- `ListModels` handler：Standalone 走 executor；分布式走 `WorkerDirectory::ListPlugins()`。
 
 ### 8.2 JobExecutor 接口
 
@@ -344,7 +344,7 @@ WorkerComponent::WorkerComponent()
 virtual std::vector<PluginInfo> GetPluginsInfo() const = 0;
 ```
 
-`RpcJobExecutor::GetPluginsInfo()` 调 `WorkerService::GetPluginsInfo` RPC。
+`RemoteJobExecutor::GetPluginsInfo()` 调 `WorkerService::GetPluginsInfo` RPC。
 
 ## 9. Standalone 侧变更
 
@@ -409,10 +409,10 @@ virtual std::vector<PluginInfo> GetPluginsInfo() const = 0;
 - Worker 引入 SQLite，`RegisterModel` handler 写入 SQLite（`InitDatabase/SavePlugin/DeletePlugin`）
 - `WorkerService::GetPluginsInfo` RPC + 实现（查 SQLite 聚合）
 - Master `ListModels` + `ResolvePluginId` 改走 `executor->GetPluginsInfo()`
-- `JobExecutor` 接口：`ListPluginMetas` 替换为 `GetPluginsInfo`；`RpcJobExecutor` 实现（rr 通道调 WorkerService::GetPluginsInfo）
+- `JobExecutor` 接口：`ListPluginMetas` 替换为 `GetPluginsInfo`；`RemoteJobExecutor` 实现（rr 通道调 WorkerService::GetPluginsInfo）
 - Worker 侧 catalog-id 路由：`PluginRoute` 增 `catalogId` + `Register` 扩参 + `FindPluginIdById` 走注册表索引（`FindPluginById`）
 - 删除 `PluginMeta.h`（接口返回类型改 `dcp::v1::PluginInfo`）
-- 注：`ListAlgorithms` 保持走 `WorkerRegistry` 聚合（多 Worker `worker_count`），Master 端改 `IsLocalMode` 显式分支而非空返回探针，未改走 `GetPluginsInfo`
+- 注：`ListAlgorithms` 由 `WorkerDirectory` 聚合多 Worker 完整快照，Master 端通过 `IsLocalMode` 区分本地路径。
 
 ### Phase 5：Standalone 适配 + 清理 ✅
 

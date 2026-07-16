@@ -1,10 +1,3 @@
-/*
-DCP 分布式计算平台
-基于 brpc 和 protobuf 构建
-
-本程序为自由软件，遵循 GPL-3.0 许可证
-*/
-
 /**
  * @file PluginRequestAuth.h
  * @brief 插件注册生命周期请求的 HMAC 签名
@@ -16,8 +9,8 @@ DCP 分布式计算平台
 #include <cstdint>
 #include <string>
 
+#include "MasterWorkerControl.pb.h"
 #include "plugin_registry.pb.h"
-#include "scheduler.pb.h"
 
 namespace dcp {
 
@@ -44,11 +37,9 @@ bool VerifyPluginRequest(const std::string& secret, const dcp::worker::v1::Unreg
 
 void SignControlPlaneRequest(const std::string& secret, dcp::v1::RegisterWorkerRequest* request);
 void SignControlPlaneRequest(const std::string& secret, dcp::v1::UnregisterWorkerRequest* request);
-void SignControlPlaneRequest(const std::string& secret, dcp::v1::UpdateWorkerAlgorithmsRequest* request);
 void SignControlPlaneRequest(const std::string& secret, dcp::v1::ReportWorkerSnapshotRequest* request);
 bool VerifyControlPlaneRequest(const std::string& secret, const dcp::v1::RegisterWorkerRequest& request);
 bool VerifyControlPlaneRequest(const std::string& secret, const dcp::v1::UnregisterWorkerRequest& request);
-bool VerifyControlPlaneRequest(const std::string& secret, const dcp::v1::UpdateWorkerAlgorithmsRequest& request);
 bool VerifyControlPlaneRequest(const std::string& secret, const dcp::v1::ReportWorkerSnapshotRequest& request);
 
 }  // namespace dcp

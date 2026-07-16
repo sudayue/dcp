@@ -1,10 +1,3 @@
-/*
-DCP 分布式计算平台
-基于 brpc 和 protobuf 构建
-
-本程序为自由软件，遵循 GPL-3.0 许可证
-*/
-
 #include <chrono>
 #include <string>
 #include <thread>
@@ -12,7 +5,7 @@ DCP 分布式计算平台
 
 #include <gtest/gtest.h>
 
-#include "Service/WorkerPluginDirectory.h"
+#include "Scheduler/WorkerDirectory.h"
 
 namespace dcp {
 namespace {
@@ -37,9 +30,9 @@ WorkerPluginSnapshot MakeSnapshot(const std::string& endpoint, const std::string
     return snapshot;
 }
 
-TEST(WorkerPluginDirectoryTest, StaleAndDuplicateSnapshotsDoNotRollbackState)
+TEST(WorkerDirectoryTest, StaleAndDuplicateSnapshotsDoNotRollbackState)
 {
-    WorkerPluginDirectory directory;
+    WorkerDirectory directory;
     directory.RegisterWorker("worker-a", "instance-a");
 
     const auto revisionTwo = MakeSnapshot("worker-a", "instance-a", 2, MakePlugin("plugin-new", 2, "new"));
@@ -52,9 +45,9 @@ TEST(WorkerPluginDirectoryTest, StaleAndDuplicateSnapshotsDoNotRollbackState)
     EXPECT_FALSE(directory.Select("plugin-old").has_value());
 }
 
-TEST(WorkerPluginDirectoryTest, NewWorkerInstanceCanRestartRevisionFromOne)
+TEST(WorkerDirectoryTest, NewWorkerInstanceCanRestartRevisionFromOne)
 {
-    WorkerPluginDirectory directory;
+    WorkerDirectory directory;
     directory.RegisterWorker("worker-a", "instance-old");
     ASSERT_TRUE(directory.ApplySnapshot(MakeSnapshot("worker-a", "instance-old", 9, MakePlugin("plugin-old", 1, "old")))
                     .IsAccepted());
@@ -67,9 +60,9 @@ TEST(WorkerPluginDirectoryTest, NewWorkerInstanceCanRestartRevisionFromOne)
     EXPECT_TRUE(directory.Select("plugin-new").has_value());
 }
 
-TEST(WorkerPluginDirectoryTest, SelectsOnlyWorkersThatAdvertisePluginAndHonorsExclusion)
+TEST(WorkerDirectoryTest, SelectsOnlyWorkersThatAdvertisePluginAndHonorsExclusion)
 {
-    WorkerPluginDirectory directory;
+    WorkerDirectory directory;
     directory.RegisterWorker("worker-x", "instance-x");
     directory.RegisterWorker("worker-y", "instance-y");
     directory.RegisterWorker("worker-x2", "instance-x2");
@@ -97,9 +90,9 @@ TEST(WorkerPluginDirectoryTest, SelectsOnlyWorkersThatAdvertisePluginAndHonorsEx
     }
 }
 
-TEST(WorkerPluginDirectoryTest, CatalogConflictIsReportedAndRejectedAtomically)
+TEST(WorkerDirectoryTest, CatalogConflictIsReportedAndRejectedAtomically)
 {
-    WorkerPluginDirectory directory;
+    WorkerDirectory directory;
     directory.RegisterWorker("worker-a", "instance-a");
     directory.RegisterWorker("worker-b", "instance-b");
     ASSERT_TRUE(directory.ApplySnapshot(MakeSnapshot("worker-a", "instance-a", 1, MakePlugin("plugin-a", 7, "a")))
@@ -113,9 +106,9 @@ TEST(WorkerPluginDirectoryTest, CatalogConflictIsReportedAndRejectedAtomically)
     EXPECT_EQ("plugin-a", directory.ResolveCatalogId(7).pluginId);
 }
 
-TEST(WorkerPluginDirectoryTest, ExpiredSnapshotIsNotSelectableOrListed)
+TEST(WorkerDirectoryTest, ExpiredSnapshotIsNotSelectableOrListed)
 {
-    WorkerPluginDirectory directory(std::chrono::milliseconds(10));
+    WorkerDirectory directory(std::chrono::milliseconds(10));
     directory.RegisterWorker("worker-a", "instance-a");
     ASSERT_TRUE(directory.ApplySnapshot(MakeSnapshot("worker-a", "instance-a", 1, MakePlugin("plugin-a", 1, "a")))
                     .IsAccepted());

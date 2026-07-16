@@ -1,10 +1,3 @@
-/*
-DCP 分布式计算平台
-基于 brpc 和 protobuf 构建
-
-本程序为自由软件，遵循 GPL-3.0 许可证
-*/
-
 /**
  * @file PluginRequestAuth.cpp
  * @brief 插件注册生命周期请求的 HMAC 签名实现
@@ -122,11 +115,6 @@ void SignControlPlaneRequest(const std::string& secret, dcp::v1::UnregisterWorke
     Sign("worker-unregister", secret, request);
 }
 
-void SignControlPlaneRequest(const std::string& secret, dcp::v1::UpdateWorkerAlgorithmsRequest* request)
-{
-    Sign("worker-algorithms", secret, request);
-}
-
 void SignControlPlaneRequest(const std::string& secret, dcp::v1::ReportWorkerSnapshotRequest* request)
 {
     Sign("worker-snapshot", secret, request);
@@ -140,11 +128,6 @@ bool VerifyControlPlaneRequest(const std::string& secret, const dcp::v1::Registe
 bool VerifyControlPlaneRequest(const std::string& secret, const dcp::v1::UnregisterWorkerRequest& request)
 {
     return Verify("worker-unregister", secret, request);
-}
-
-bool VerifyControlPlaneRequest(const std::string& secret, const dcp::v1::UpdateWorkerAlgorithmsRequest& request)
-{
-    return Verify("worker-algorithms", secret, request);
 }
 
 bool VerifyControlPlaneRequest(const std::string& secret, const dcp::v1::ReportWorkerSnapshotRequest& request)

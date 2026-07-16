@@ -54,7 +54,7 @@ curl http://127.0.0.1:8710/api/dcp/v1/models
 dcp/
 ├── scripts/               # 构建、测试、部署脚本
 ├── cmake/           # CMake 模块与依赖
-├── config/          # 配置文件（dcp.yaml、workers.list）
+├── config/          # 配置文件（dcp.yaml）
 ├── docker/          # 镜像与运行脚本
 ├── docs/            # 文档（本目录）
 ├── plugins/         # 算法插件（如 bellhop、demo_model）

@@ -22,69 +22,69 @@
  * 分发即 RUNNING 模式。
  *
  * @note 通过 SetExecutor 注入 TestPluginRuntime + BlockingAlgorithm，
- *       使 MasterServiceImpl 进入 STANDALONE 模式，消除分布式模式下
+ *       使 JobManager 进入 STANDALONE 模式，消除分布式模式下
  *       的 RPC 超时等待。
  */
 
 #include <gtest/gtest.h>
-#include <filesystem>
 #include <memory>
-#include "Service/MasterServiceImpl.h"
+#include "Gateway/WorkerControlGateway.h"
+#include "Job/JobManager.h"
 #include "scheduler.pb.h"
 #include "Job/JobModel.h"
 #include "TestHelpers.h"
 
-namespace fs = std::filesystem;
-
 namespace dcp {
 namespace {
 
-const std::string kSchedulerTestPayload = R"({"freq":[100,200],"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[100.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]}})";
-
-std::string GetTestWorkersListPath() {
-    return (fs::temp_directory_path() / "dcp_scheduler_workflow_test_workers.list").string();
-}
+const std::string kSchedulerTestPayload =
+    R"({"freq":[100,200],"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[100.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]}})";
 
 // ==================== 测试夹具 ====================
 
-class SchedulerWorkflowTest : public ::testing::Test {
+class SchedulerWorkflowTest : public ::testing::Test
+{
 protected:
-    static void SetUpTestSuite() {
+    static void SetUpTestSuite()
+    {
         test::TestPluginRuntime::Clear();
         test::TestPluginRuntime::Register("bellhop-tl", test::BlockingAlgorithm::Execute);
     }
 
-    static void TearDownTestSuite() {
-        test::TestPluginRuntime::Clear();
-    }
+    static void TearDownTestSuite() { test::TestPluginRuntime::Clear(); }
 
-    void SetUp() override {
+    void SetUp() override
+    {
         m_runtime = std::make_shared<test::TestPluginRuntime>();
-        m_service = std::make_unique<MasterServiceImpl>();
+        m_service = std::make_unique<JobManager>();
+        m_controlGateway = std::make_unique<WorkerControlGateway>(*m_service);
         m_service->SetExecutor(m_runtime);
 
         MasterInitConfig cfg;
-        cfg.workersList = GetTestWorkersListPath();
         ASSERT_TRUE(m_service->Init(cfg));
     }
 
-    void TearDown() override {
+    void TearDown() override
+    {
         test::BlockingAlgorithm::Signal();
         // 先销毁 m_service（~JobDispatcher 等待 bthread 完成），再 Reset
+        m_controlGateway.reset();
         m_service.reset();
         test::BlockingAlgorithm::Reset();
         m_runtime.reset();
     }
 
     std::shared_ptr<test::TestPluginRuntime> m_runtime;
-    std::unique_ptr<MasterServiceImpl> m_service;
+    std::unique_ptr<JobManager> m_service;
+    std::unique_ptr<WorkerControlGateway> m_controlGateway;
 };
 
 }  // anonymous namespace
 
 // ==================== 单 Worker 调度流程测试 ====================
 
-TEST_F(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
+TEST_F(SchedulerWorkflowTest, SingleWorker_SimpleFlow)
+{
     dcp::v1::JobResponse submitResponse;
     m_service->SubmitJob(-1, "bellhop-tl", kSchedulerTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
@@ -92,7 +92,7 @@ TEST_F(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
     dcp::v1::RegisterWorkerRequest registerRequest;
     registerRequest.set_endpoint("127.0.0.1:9001");
     dcp::v1::RegisterWorkerResponse registerResponse;
-    m_service->RegisterWorker(registerRequest, &registerResponse);
+    m_controlGateway->RegisterWorker(registerRequest, &registerResponse);
     ASSERT_EQ(registerResponse.code(), 0);
 
     dcp::v1::QueryJobResponse queryResponse;
@@ -104,7 +104,8 @@ TEST_F(SchedulerWorkflowTest, SingleWorker_SimpleFlow) {
 
 // ==================== 多 Worker 调度测试 ====================
 
-TEST_F(SchedulerWorkflowTest, MultipleWorkers_JobDispatch) {
+TEST_F(SchedulerWorkflowTest, MultipleWorkers_JobDispatch)
+{
     dcp::v1::JobResponse submitResponse;
     m_service->SubmitJob(-1, "bellhop-tl", kSchedulerTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
@@ -112,13 +113,13 @@ TEST_F(SchedulerWorkflowTest, MultipleWorkers_JobDispatch) {
     dcp::v1::RegisterWorkerRequest registerA;
     registerA.set_endpoint("127.0.0.1:9301");
     dcp::v1::RegisterWorkerResponse respA;
-    m_service->RegisterWorker(registerA, &respA);
+    m_controlGateway->RegisterWorker(registerA, &respA);
     ASSERT_EQ(respA.code(), 0);
 
     dcp::v1::RegisterWorkerRequest registerB;
     registerB.set_endpoint("127.0.0.1:9302");
     dcp::v1::RegisterWorkerResponse respB;
-    m_service->RegisterWorker(registerB, &respB);
+    m_controlGateway->RegisterWorker(registerB, &respB);
     ASSERT_EQ(respB.code(), 0);
 
     dcp::v1::QueryJobResponse queryResponse;
@@ -131,7 +132,8 @@ TEST_F(SchedulerWorkflowTest, MultipleWorkers_JobDispatch) {
 
 // ==================== Worker 失联恢复测试 ====================
 
-TEST_F(SchedulerWorkflowTest, WorkerOffline_JobRemainsRunning) {
+TEST_F(SchedulerWorkflowTest, WorkerOffline_JobRemainsRunning)
+{
     dcp::v1::JobResponse submitResponse;
     m_service->SubmitJob(-1, "bellhop-tl", kSchedulerTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
@@ -139,7 +141,7 @@ TEST_F(SchedulerWorkflowTest, WorkerOffline_JobRemainsRunning) {
     dcp::v1::RegisterWorkerRequest registerRequest;
     registerRequest.set_endpoint("127.0.0.1:9002");
     dcp::v1::RegisterWorkerResponse regResp;
-    m_service->RegisterWorker(registerRequest, &regResp);
+    m_controlGateway->RegisterWorker(registerRequest, &regResp);
 
     dcp::v1::QueryJobResponse queryRespAfter;
     m_service->QueryJob(submitResponse.job_id(), &queryRespAfter);
@@ -148,18 +150,19 @@ TEST_F(SchedulerWorkflowTest, WorkerOffline_JobRemainsRunning) {
     dcp::v1::RegisterWorkerRequest newRegisterRequest;
     newRegisterRequest.set_endpoint("127.0.0.1:9003");
     dcp::v1::RegisterWorkerResponse newRegResp;
-    m_service->RegisterWorker(newRegisterRequest, &newRegResp);
+    m_controlGateway->RegisterWorker(newRegisterRequest, &newRegResp);
 }
 
 // ==================== 并发调度测试 ====================
 
-TEST_F(SchedulerWorkflowTest, Concurrent_WorkerRegistration) {
+TEST_F(SchedulerWorkflowTest, Concurrent_WorkerRegistration)
+{
     for (int i = 0; i < 5; ++i) {
         dcp::v1::RegisterWorkerRequest request;
         request.set_endpoint("127.0.0.1:" + std::to_string(9100 + i));
 
         dcp::v1::RegisterWorkerResponse response;
-        m_service->RegisterWorker(request, &response);
+        m_controlGateway->RegisterWorker(request, &response);
         EXPECT_EQ(response.code(), 0);
     }
 

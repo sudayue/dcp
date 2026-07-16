@@ -9,8 +9,8 @@
  * 使用方式：在 HTTP 接口方法末尾调用 WriteHttpJsonResponse()，传入需解转义的字段路径。
  */
 
-#ifndef DCP_MASTER_SERVICE_HTTP_JSON_HELPER_H
-#define DCP_MASTER_SERVICE_HTTP_JSON_HELPER_H
+#ifndef DCP_MASTER_GATEWAY_HTTP_JSON_HELPER_H
+#define DCP_MASTER_GATEWAY_HTTP_JSON_HELPER_H
 
 #include <string>
 #include <vector>
@@ -70,8 +70,7 @@ inline void UnescapeJsonField(nlohmann::json& j, const std::string& fieldPath)
  *                       - "models.model_info" → repeated 数组中每个元素的 string 字段
  */
 template <typename TResponse>
-void WriteHttpJsonResponse(brpc::Controller* cntl,
-                           const TResponse& response,
+void WriteHttpJsonResponse(brpc::Controller* cntl, const TResponse& response,
                            const std::vector<std::string>& rawJsonFields = {})
 {
     if (cntl == nullptr || !cntl->has_http_request()) {
@@ -104,4 +103,4 @@ void WriteHttpJsonResponse(brpc::Controller* cntl,
 
 }  // namespace dcp
 
-#endif  // DCP_MASTER_SERVICE_HTTP_JSON_HELPER_H
+#endif  // DCP_MASTER_GATEWAY_HTTP_JSON_HELPER_H

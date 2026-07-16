@@ -1,13 +1,12 @@
 /**
- * @file service/JobDispatcher.cpp
+ * @file JobDispatcher.cpp
  * @brief 作业分发器实现
  */
 
 #include "JobDispatcher.h"
 
 #include <memory>
-
-#include <memory>
+#include <mutex>
 
 #include <bthread/bthread.h>
 
@@ -18,31 +17,23 @@ namespace dcp {
 
 JobDispatcher::JobDispatcher(JobRuntime* jobRuntime) : m_jobRuntime(jobRuntime) {}
 
-JobDispatcher::~JobDispatcher() {
-    // 等待所有进行中的 bthread 结束（条件变量替代忙等轮询）
-    const int64_t maxWaitMs = 240000;
+JobDispatcher::~JobDispatcher()
+{
+    // 后台任务持有 this，析构前必须等待全部任务退出，不能超时后继续销毁对象。
     std::unique_lock<bthread::Mutex> lock(m_doneMutex);
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(maxWaitMs);
     while (m_runningBthreads.load() != 0) {
-        auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
-            deadline - std::chrono::steady_clock::now()).count();
-        if (remaining <= 0) {
-            WARNLOG("destructor timed out after %ld ms, %d bthread(s) still running",
-                    static_cast<long>(maxWaitMs), m_runningBthreads.load());
-            break;
-        }
-        m_allDoneCv.wait_for(lock, remaining * 1000);
+        m_allDoneCv.wait(lock);
     }
 }
 
-void JobDispatcher::SetExecutor(std::shared_ptr<JobExecutor> executor) {
+void JobDispatcher::SetExecutor(std::shared_ptr<JobExecutor> executor)
+{
     m_executor = std::move(executor);
 }
 
-void JobDispatcher::DispatchAsync(const std::string& jobId,
-                                   const std::string& payloadJson,
-                                   int id,
-                                   const std::string& pluginId) {
+void JobDispatcher::DispatchAsync(const std::string& jobId, const std::string& payloadJson, int id,
+                                  const std::string& pluginId)
+{
     auto ctx = std::make_unique<DispatchCtx>();
     ctx->jobId = jobId;
     ctx->payloadJson = payloadJson;
@@ -51,20 +42,24 @@ void JobDispatcher::DispatchAsync(const std::string& jobId,
     ctx->self = this;
 
     bthread_t tid;
-    m_runningBthreads.fetch_add(1);
+    {
+        std::lock_guard<bthread::Mutex> lock(m_doneMutex);
+        m_runningBthreads.fetch_add(1);
+    }
     if (bthread_start_background(&tid, nullptr, &JobDispatcher::JobRoutine, static_cast<void*>(ctx.get())) != 0) {
-        m_runningBthreads.fetch_sub(1);
+        MarkJobFinished();
         dcp::plugin::v1::AlgorithmResult emptyResult;
-        m_jobRuntime->CompleteJob(jobId, emptyResult, "failed to start dispatch bthread", false);
+        m_jobRuntime->CompleteJob(jobId, emptyResult, "无法启动作业分发 bthread", false);
         return;
     }
     ctx.release();
 }
 
-void* JobDispatcher::JobRoutine(void* arg) {
+void* JobDispatcher::JobRoutine(void* arg)
+{
     std::unique_ptr<DispatchCtx> ctx(static_cast<DispatchCtx*>(arg));
     if (!ctx || !ctx->self) {
-        ERRLOG("null context or self pointer");
+        ERRLOG("作业分发上下文或分发器指针为空");
         return nullptr;
     }
 
@@ -84,11 +79,10 @@ void* JobDispatcher::JobRoutine(void* arg) {
     dcp::plugin::v1::PluginExecuteResponse execResponse;
 
     if (!self->m_executor) {
-        ERRLOG("executor not initialized for job=%s", ctx->jobId.c_str());
+        ERRLOG("作业执行器尚未初始化：job=%s", ctx->jobId.c_str());
         dcp::plugin::v1::AlgorithmResult emptyResult;
-        self->m_jobRuntime->CompleteJob(ctx->jobId, emptyResult, "executor not initialized", false);
-        self->m_runningBthreads.fetch_sub(1);
-        self->m_allDoneCv.notify_one();
+        self->m_jobRuntime->CompleteJob(ctx->jobId, emptyResult, "作业执行器尚未初始化", false);
+        self->MarkJobFinished();
         return nullptr;
     }
 
@@ -107,9 +101,15 @@ void* JobDispatcher::JobRoutine(void* arg) {
         self->m_jobRuntime->CompleteJob(ctx->jobId, emptyResult, errorMsg, false);
     }
 
-    self->m_runningBthreads.fetch_sub(1);
-    self->m_allDoneCv.notify_one();
+    self->MarkJobFinished();
     return nullptr;
+}
+
+void JobDispatcher::MarkJobFinished()
+{
+    std::lock_guard<bthread::Mutex> lock(m_doneMutex);
+    m_runningBthreads.fetch_sub(1);
+    m_allDoneCv.notify_all();
 }
 
 }  // namespace dcp

@@ -2,21 +2,22 @@
  * @file MasterApp.cpp
  * @brief Master 进程生命周期实现
  *
- * 负责 Master 进程的启动、运行和停止，配置统一服务与 RESTful 路由映射。
+ * 负责 Master 进程的启动、运行和停止，配置独立南北向服务。
  *
  * @section master_app_impl_flow 启动流程
  *
- * 1. 构造 MasterApp：创建 MasterServiceImpl 和 brpc::Server
+ * 1. 构造 MasterApp：创建 JobManager 和 brpc::Server
  * 2. Start()：注册服务，设置 RESTful 路由，启动服务器
  * 3. RunUntilAskedToQuit()：阻塞等待退出信号
  * 4. Stop()：优雅停止服务器
  *
  * @see MasterApp.h
- * @see dcp::MasterService
- * @see dcp::MasterHttpServiceImpl
+ * @see dcp::MasterHttpGateway
+ * @see dcp::WorkerControlGateway
  */
 
 #include "MasterApp.h"
+
 #include <memory>
 
 #include "Log/Log.h"
@@ -27,8 +28,12 @@ namespace dcp {
  * @brief 构造函数
  */
 MasterApp::MasterApp(const MasterAppOptions& opts)
-    : m_opts(opts)
-    , m_masterServiceImpl(std::make_unique<MasterServiceImpl>()) {}
+    : m_opts(opts),
+      m_jobManager(std::make_unique<JobManager>()),
+      m_httpGateway(std::make_unique<MasterHttpGateway>(*m_jobManager)),
+      m_workerControlGateway(std::make_unique<WorkerControlGateway>(*m_jobManager))
+{
+}
 
 /**
  * @brief 析构函数
@@ -37,18 +42,19 @@ MasterApp::MasterApp(const MasterAppOptions& opts)
  *
  * @note 会调用 Stop() 确保服务已停止
  */
-MasterApp::~MasterApp() {
+MasterApp::~MasterApp()
+{
     Stop();
 }
 
 /**
  * @brief 启动 Master 服务
  *
- * 初始化并启动 brpc 服务器，注册统一服务。
+ * 初始化作业模块，分别注册并启动北向服务和 Worker 控制服务。
  *
  * 执行流程：
  * 1. 检查是否已启动（幂等）
- * 2. 注册 MasterServiceImpl 服务
+ * 2. 注册北向 Gateway 与 Worker 控制 Gateway
  * 3. 配置服务器选项（空闲超时等）
  * 4. 启动服务器监听
  *
@@ -56,32 +62,48 @@ MasterApp::~MasterApp() {
  * @note 如果服务已经启动，此方法会直接返回 true（幂等操作）
  * @note 失败可能原因：端口被占用、服务注册失败等
  */
-bool MasterApp::Start(std::shared_ptr<JobExecutor> executor) {
+bool MasterApp::Start(std::shared_ptr<JobExecutor> executor)
+{
     if (m_started) {
         return true;
     }
 
-    // 若调用方传入了 executor（如 StandaloneApp 注入 WorkerComponent、测试注入可控执行器），
-    // 则 SetExecutor 使 Init() 进入 STANDALONE 模式；否则默认 DISTRIBUTED 模式。
-    if (executor) {
-        m_masterServiceImpl->SetExecutor(std::move(executor));
+    if (!m_jobManagerInitialized) {
+        // 若调用方传入 executor，Init() 进入单机模式；否则进入分布式模式。
+        if (executor) {
+            m_jobManager->SetExecutor(std::move(executor));
+        }
+        if (!m_jobManager->Init(m_opts.masterConfig)) {
+            ERRLOG("Master 作业模块初始化失败");
+            return false;
+        }
+        m_jobManagerInitialized = true;
     }
+    m_workerControlGateway->Configure(m_opts.controlPlaneSecret);
 
-    // 初始化 MasterServiceImpl（JobRuntime + dispatch Channel），失败则中止启动
-    if (!m_masterServiceImpl->Init(m_opts.masterConfig)) {
-        ERRLOG("init failed (check workers_list and config dir)");
+    const auto resetServers = [this]() {
+        m_httpServer = std::make_unique<brpc::Server>();
+        m_workerControlServer = std::make_unique<brpc::Server>();
+    };
+
+    // 注册北向 HTTP 服务。
+    // allow_http_body_to_pb = false：禁用自动 json2pb，HTTP body 保留在 attachment 中，
+    // 由 MasterHttpGateway 规范化 input_payload（object/array → string）后解析。
+    brpc::ServiceOptions svcOpts;
+    svcOpts.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
+    svcOpts.restful_mappings = kMasterRestfulMapping;
+    svcOpts.allow_http_body_to_pb = false;
+    if (m_httpServer->AddService(m_httpGateway.get(), svcOpts) != 0) {
+        ERRLOG("北向 HTTP 服务注册失败");
+        resetServers();
         return false;
     }
 
-    // 注册统一服务（同时支持 HTTP 和 RPC）
-    // allow_http_body_to_pb = false：禁用自动 json2pb，HTTP body 保留在 attachment 中，
-    // 由 MasterServiceImpl 手动规范化 input_payload（object/array → string）后解析。
-    brpc::ServiceOptions svcOpts;
-    svcOpts.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-    svcOpts.restful_mappings = kRestfulMapping;
-    svcOpts.allow_http_body_to_pb = false;
-    if (m_server->AddService(m_masterServiceImpl.get(), svcOpts) != 0) {
-        ERRLOG("failed");
+    brpc::ServiceOptions workerControlServiceOptions;
+    workerControlServiceOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
+    if (m_workerControlServer->AddService(m_workerControlGateway.get(), workerControlServiceOptions) != 0) {
+        ERRLOG("Worker 控制服务注册失败");
+        resetServers();
         return false;
     }
 
@@ -89,9 +111,17 @@ bool MasterApp::Start(std::shared_ptr<JobExecutor> executor) {
     brpc::ServerOptions options;
     options.idle_timeout_sec = 60;  // 空闲连接超时 60 秒
 
-    // 启动服务器
-    if (m_server->Start(m_opts.port, &options) != 0) {
-        ERRLOG("Server start failed (port %d may be in use)", static_cast<int>(m_opts.port));
+    if (m_workerControlServer->Start(m_opts.workerControlPort, &options) != 0) {
+        ERRLOG("Worker 控制服务启动失败，端口可能被占用：%d", m_opts.workerControlPort);
+        resetServers();
+        return false;
+    }
+
+    if (m_httpServer->Start(m_opts.port, &options) != 0) {
+        ERRLOG("北向 HTTP 服务启动失败，端口可能被占用：%d", m_opts.port);
+        m_workerControlServer->Stop(0);
+        m_workerControlServer->Join();
+        resetServers();
         return false;
     }
 
@@ -107,11 +137,12 @@ bool MasterApp::Start(std::shared_ptr<JobExecutor> executor) {
  * @note 必须先调用 Start() 成功后才可调用此方法
  * @see Stop()
  */
-void MasterApp::RunUntilAskedToQuit() {
+void MasterApp::RunUntilAskedToQuit()
+{
     if (!m_started) {
         return;
     }
-    m_server->RunUntilAskedToQuit();
+    m_httpServer->RunUntilAskedToQuit();
 }
 
 /**
@@ -127,10 +158,14 @@ void MasterApp::RunUntilAskedToQuit() {
  * @note 多次调用是安全的
  * @see RunUntilAskedToQuit()
  */
-void MasterApp::Stop() {
-    if (!m_started) return;
-    m_server->Stop(0);   // 开始停止，不设置超时
-    m_server->Join();    // 等待所有请求完成
+void MasterApp::Stop()
+{
+    if (!m_started)
+        return;
+    m_httpServer->Stop(0);
+    m_workerControlServer->Stop(0);
+    m_httpServer->Join();
+    m_workerControlServer->Join();
     m_started = false;
 }
 

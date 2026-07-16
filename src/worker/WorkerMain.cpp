@@ -39,7 +39,7 @@ int main(int argc, char* argv[])
 
     // 步骤 3：构建 Options
     dcp::WorkerApp::Options options;
-    options.masterAddress = appConfig.worker.masterAddress;
+    options.masterControlAddress = appConfig.worker.masterControlAddress;
     options.workerEndpoint = appConfig.worker.endpoint;
     options.maxConcurrency = appConfig.worker.maxConcurrency;
     options.pluginDatabasePath = appConfig.worker.pluginDatabasePath;
@@ -49,10 +49,11 @@ int main(int argc, char* argv[])
     // 步骤 4：创建并启动 WorkerApp
     dcp::WorkerApp app(options);
     if (!app.Start()) {
-        ERRLOG("worker start failed. master=%s:%s", options.masterAddress.c_str(), options.workerEndpoint.c_str());
+        ERRLOG("worker start failed. master=%s:%s", options.masterControlAddress.c_str(),
+               options.workerEndpoint.c_str());
         return 1;
     }
-    INFOLOG("worker started. master=%s:%s", options.masterAddress.c_str(), options.workerEndpoint.c_str());
+    INFOLOG("worker started. master=%s:%s", options.masterControlAddress.c_str(), options.workerEndpoint.c_str());
 
     // brpc 的 RunUntilAskedToQuit 默认仅处理 SIGINT；为 SIGTERM 接入同一优雅退出路径
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });

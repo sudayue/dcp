@@ -41,6 +41,7 @@ TEST_F(ConfigLoaderTest, LoadFullConfig)
     std::string yaml = R"(
 master:
   port: 9000
+  worker_control_port: 9001
   channel:
     connect_timeout_ms: 5000
     timeout_ms: 60000
@@ -48,7 +49,7 @@ master:
   calculate_timeout_ms: 30000
   max_completed_jobs: 500
 worker:
-  master_address: "10.0.0.1:8710"
+  master_control_address: "10.0.0.1:9001"
   endpoint: "10.0.0.2:8720"
   max_concurrency: 8
   plugin_database_path: "/var/lib/dcp/worker-plugins.db"
@@ -71,8 +72,8 @@ logging:
     AppConfig config;
     ASSERT_TRUE(LoadAppConfig(path, &config));
 
-    // Master（workersList 由安装结构固定，常量定义见 PluginConstants.h::kWorkersListPath）
     EXPECT_EQ(config.master.port, 9000);
+    EXPECT_EQ(config.master.workerControlPort, 9001);
     EXPECT_EQ(config.master.channel.connectTimeoutMs, 5000);
     EXPECT_EQ(config.master.channel.timeoutMs, 60000);
     EXPECT_EQ(config.master.channel.maxRetry, 5);
@@ -80,7 +81,7 @@ logging:
     EXPECT_EQ(config.master.maxCompletedJobs, 500);
 
     // Worker
-    EXPECT_EQ(config.worker.masterAddress, "10.0.0.1:8710");
+    EXPECT_EQ(config.worker.masterControlAddress, "10.0.0.1:9001");
     EXPECT_EQ(config.worker.endpoint, "10.0.0.2:8720");
     EXPECT_EQ(config.worker.maxConcurrency, 8);
     EXPECT_EQ(config.worker.pluginDatabasePath, "/var/lib/dcp/worker-plugins.db");
@@ -116,7 +117,8 @@ master:
 
     // Defaults
     EXPECT_EQ(config.master.channel.connectTimeoutMs, 3000);
-    EXPECT_EQ(config.worker.masterAddress, "127.0.0.1:8710");
+    EXPECT_EQ(config.master.workerControlPort, 8711);
+    EXPECT_EQ(config.worker.masterControlAddress, "127.0.0.1:8711");
     EXPECT_EQ(config.standalone.port, 8710);
     EXPECT_EQ(config.logging.level, "INFO");
     EXPECT_EQ(config.logging.console, false);

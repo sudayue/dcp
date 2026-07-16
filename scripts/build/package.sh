@@ -325,7 +325,7 @@ package_distributed() {
     collect_and_copy_deps "${STAGE_DIR}/lib" "${all_bins[@]}"
 
     _package_sqlite3 "${STAGE_DIR}"
-    _package_configs "${STAGE_DIR}" "workers.list" "dcp.yaml"
+    _package_configs "${STAGE_DIR}" "dcp.yaml"
 
     # --- 运维脚本 ---
     echo "--- 运维脚本 ---"

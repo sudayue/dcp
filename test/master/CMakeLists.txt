@@ -36,19 +36,25 @@ dcp_add_gtest(dcp_master_job_runtime_test
 )
 
 dcp_add_gtest(dcp_master_channel_manager_test
-    SOURCES unit/DispatchChannelManagerTest.cpp
+    SOURCES unit/WorkerChannelPoolTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
 
-dcp_add_gtest(dcp_master_worker_registry_test
-    SOURCES unit/WorkerRegistryTest.cpp
+dcp_add_gtest(dcp_master_remote_job_executor_test
+    SOURCES unit/RemoteJobExecutorTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS}
+)
+
+dcp_add_gtest(dcp_master_plugin_route_protocol_test
+    SOURCES unit/PluginRouteProtocolTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
 
 dcp_add_gtest(dcp_master_worker_plugin_directory_test
-    SOURCES unit/WorkerPluginDirectoryTest.cpp
+    SOURCES unit/WorkerDirectoryTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
@@ -105,7 +111,7 @@ message(STATUS "Master module tests configured:")
 message(STATUS "  - dcp_master_service_test (unit)")
 message(STATUS "  - dcp_master_job_runtime_test (unit)")
 message(STATUS "  - dcp_master_channel_manager_test (unit)")
-message(STATUS "  - dcp_master_worker_registry_test (unit)")
+message(STATUS "  - dcp_master_worker_plugin_directory_test (unit)")
 message(STATUS "  - dcp_master_ha_config_test (unit)")
 message(STATUS "  - dcp_master_scheduler_workflow_test (integration)")
 message(STATUS "  - dcp_master_http_service_test (integration)")

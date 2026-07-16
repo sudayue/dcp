@@ -1,5 +1,5 @@
 # Worker 模块测试构建配置
-# Worker 产品代码不依赖 dcp_master_core；仅跨模块集成测试因直接使用 MasterServiceImpl 例外。
+# Worker 产品代码不依赖 dcp_master_core；仅跨模块集成测试因直接使用 JobManager 例外。
 
 set(DCP_WORKER_TEST_INCLUDES
     ${PROJECT_SOURCE_DIR}/src/common
@@ -47,8 +47,10 @@ dcp_add_gtest(dcp_worker_execution_test
 
 dcp_add_gtest(dcp_worker_distributed_plugin_routing_test
     SOURCES integration/DistributedPluginRoutingTest.cpp
-    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp_common dcp_worker_core
+    INCLUDES
+        ${DCP_WORKER_TEST_INCLUDES}
+        ${PROJECT_SOURCE_DIR}/src/master
+    LIBS dcp_common dcp_worker_core dcp_master_core
 )
 
 add_custom_command(TARGET dcp_worker_execution_test POST_BUILD

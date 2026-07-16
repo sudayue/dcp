@@ -28,7 +28,7 @@ namespace dcp {
  * @brief 构造函数（使用 Options）
  */
 WorkerApp::WorkerApp(const Options& options)
-    : m_masterAddress(options.masterAddress),
+    : m_masterControlAddress(options.masterControlAddress),
       m_workerEndpoint(options.workerEndpoint),
       m_workerInstanceId(GenerateUuidV4()),
       m_maxConcurrency(options.maxConcurrency),
@@ -55,8 +55,8 @@ bool WorkerApp::Start()
     }
 
     // 步骤 1：建立到 Master 的 RPC 连接
-    if (!m_schedulerClient.Init(m_masterAddress, m_pluginRegistrationSecret)) {
-        ERRLOG("Failed to init scheduler client: master=%s", m_masterAddress.c_str());
+    if (!m_schedulerClient.Init(m_masterControlAddress, m_pluginRegistrationSecret)) {
+        ERRLOG("Failed to init scheduler client: master=%s", m_masterControlAddress.c_str());
         return false;
     }
 

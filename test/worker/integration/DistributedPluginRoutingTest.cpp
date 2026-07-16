@@ -1,10 +1,3 @@
-/*
-DCP 分布式计算平台
-基于 brpc 和 protobuf 构建
-
-本程序为自由软件，遵循 GPL-3.0 许可证
-*/
-
 #include <memory>
 #include <optional>
 #include <string>
@@ -16,7 +9,7 @@ DCP 分布式计算平台
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "Executor/RpcJobExecutor.h"
+#include "Scheduler/RemoteJobExecutor.h"
 #include "PluginManager/PluginRegService.h"
 #include "Service/WorkerServiceImpl.h"
 #include "WorkerComponent.h"
@@ -144,7 +137,11 @@ TEST(DistributedPluginRoutingTest, ExplicitPluginIdIsNotOverriddenByDefaultCatal
     channelOptions.protocol = "baidu_std";
     ASSERT_EQ(workerChannel.Init(workerServer.listen_address(), &channelOptions), 0);
 
-    RpcJobExecutor executor([&workerChannel]() { return &workerChannel; }, 0);
+    RemoteJobExecutor executor(
+        [&workerChannel](const std::string&, const std::vector<std::string>&) -> std::optional<RemoteWorkerTarget> {
+            return RemoteWorkerTarget{"127.0.0.1", &workerChannel};
+        },
+        {}, 0);
     dcp::plugin::v1::PluginExecuteRequest request;
     request.set_plugin_id(kRequestedPluginId);
     request.set_request_id("route-regression-job");
@@ -188,17 +185,17 @@ TEST(DistributedPluginRoutingTest, SnapshotMismatchRetriesOnDifferentWorker)
     ASSERT_EQ(0, staleWorkerChannel.Init(staleWorkerServer.listen_address(), &channelOptions));
     ASSERT_EQ(0, currentWorkerChannel.Init(currentWorkerServer.listen_address(), &channelOptions));
 
-    RpcJobExecutor executor(
+    RemoteJobExecutor executor(
         [&staleWorkerChannel, &currentWorkerChannel](
             const std::string& pluginId,
-            const std::vector<std::string>& excludedEndpoints) -> std::optional<RpcWorkerTarget> {
+            const std::vector<std::string>& excludedEndpoints) -> std::optional<RemoteWorkerTarget> {
             if (pluginId != "affinity-plugin") {
                 return std::nullopt;
             }
             if (excludedEndpoints.empty()) {
-                return RpcWorkerTarget{"stale-worker", &staleWorkerChannel};
+                return RemoteWorkerTarget{"stale-worker", &staleWorkerChannel};
             }
-            return RpcWorkerTarget{"current-worker", &currentWorkerChannel};
+            return RemoteWorkerTarget{"current-worker", &currentWorkerChannel};
         },
         {}, 1);
 

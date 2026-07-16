@@ -1,10 +1,3 @@
-/*
-DCP 分布式计算平台
-基于 brpc 和 protobuf 构建
-
-本程序为自由软件，遵循 GPL-3.0 许可证
-*/
-
 /**
  * @file RegistrationSession.h
  * @brief 插件注册、续租和条件注销生命周期

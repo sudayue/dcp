@@ -1,5 +1,5 @@
 /**
- * @file service/PayloadNormalizer.cpp
+ * @file PayloadNormalizer.cpp
  * @brief HTTP body 预规范化实现
  */
 

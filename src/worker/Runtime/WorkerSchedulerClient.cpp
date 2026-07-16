@@ -35,10 +35,10 @@ WorkerSchedulerClient::WorkerSchedulerClient() {}
  * 配置 baidu_std 协议通道并创建 RPC Stub。
  * 启用熔断器、重试、健康检查等高可用特性。
  *
- * @param masterAddress Master 地址（如 "127.0.0.1:8710"）
+ * @param masterControlAddress Master 地址（如 "127.0.0.1:8710"）
  * @return true 初始化成功
  */
-bool WorkerSchedulerClient::Init(const std::string& masterAddress, std::string controlPlaneSecret)
+bool WorkerSchedulerClient::Init(const std::string& masterControlAddress, std::string controlPlaneSecret)
 {
     brpc::ChannelOptions options;
     options.protocol = kBrpcProtocol;
@@ -49,15 +49,15 @@ bool WorkerSchedulerClient::Init(const std::string& masterAddress, std::string c
     options.hc_option.health_check_path = kMasterHealthCheckPath;
     options.hc_option.health_check_timeout_ms = kMasterHealthCheckTimeoutMs;
 
-    if (m_channel.Init(masterAddress.c_str(), &options) != 0) {
-        ERRLOG("Failed to init brpc channel to %s", masterAddress.c_str());
+    if (m_channel.Init(masterControlAddress.c_str(), &options) != 0) {
+        ERRLOG("无法初始化到 Master 控制端的 brpc Channel：%s", masterControlAddress.c_str());
         return false;
     }
 
-    m_stub = std::make_unique<dcp::v1::MasterHttpService_Stub>(&m_channel);
+    m_stub = std::make_unique<dcp::v1::MasterWorkerControlService_Stub>(&m_channel);
     m_controlPlaneSecret = std::move(controlPlaneSecret);
 
-    INFOLOG("Initialized: master=%s", masterAddress.c_str());
+    INFOLOG("Initialized: master=%s", masterControlAddress.c_str());
     return true;
 }
 
@@ -66,7 +66,7 @@ void WorkerSchedulerClient::RegisterWorker(const dcp::v1::RegisterWorkerRequest&
 {
     dcp::v1::RegisterWorkerRequest signedRequest(request);
     SignControlPlaneRequest(m_controlPlaneSecret, &signedRequest);
-    CallRpc(&dcp::v1::MasterHttpService_Stub::RegisterWorker, signedRequest, response);
+    CallRpc(&dcp::v1::MasterWorkerControlService_Stub::RegisterWorker, signedRequest, response);
 }
 
 void WorkerSchedulerClient::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
@@ -74,15 +74,7 @@ void WorkerSchedulerClient::UnregisterWorker(const dcp::v1::UnregisterWorkerRequ
 {
     dcp::v1::UnregisterWorkerRequest signedRequest(request);
     SignControlPlaneRequest(m_controlPlaneSecret, &signedRequest);
-    CallRpc(&dcp::v1::MasterHttpService_Stub::UnregisterWorker, signedRequest, response);
-}
-
-void WorkerSchedulerClient::UpdateWorkerAlgorithms(const dcp::v1::UpdateWorkerAlgorithmsRequest& request,
-                                                   dcp::v1::UpdateWorkerAlgorithmsResponse* response)
-{
-    dcp::v1::UpdateWorkerAlgorithmsRequest signedRequest(request);
-    SignControlPlaneRequest(m_controlPlaneSecret, &signedRequest);
-    CallRpc(&dcp::v1::MasterHttpService_Stub::UpdateWorkerAlgorithms, signedRequest, response);
+    CallRpc(&dcp::v1::MasterWorkerControlService_Stub::UnregisterWorker, signedRequest, response);
 }
 
 void WorkerSchedulerClient::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
@@ -90,7 +82,7 @@ void WorkerSchedulerClient::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnap
 {
     dcp::v1::ReportWorkerSnapshotRequest signedRequest(request);
     SignControlPlaneRequest(m_controlPlaneSecret, &signedRequest);
-    CallRpc(&dcp::v1::MasterHttpService_Stub::ReportWorkerSnapshot, signedRequest, response);
+    CallRpc(&dcp::v1::MasterWorkerControlService_Stub::ReportWorkerSnapshot, signedRequest, response);
 }
 
 }  // namespace dcp

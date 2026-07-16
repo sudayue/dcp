@@ -316,7 +316,7 @@ install_from_build_tree() {
     local -a configs=()
     case "${INSTALL_MODE}" in
         distributed)
-            configs=("workers.list" "dcp.yaml")
+            configs=("dcp.yaml")
             ;;
         standalone)
             configs=("dcp.yaml")

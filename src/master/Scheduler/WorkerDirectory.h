@@ -1,17 +1,10 @@
-/*
-DCP 分布式计算平台
-基于 brpc 和 protobuf 构建
-
-本程序为自由软件，遵循 GPL-3.0 许可证
-*/
-
 /**
- * @file WorkerPluginDirectory.h
+ * @file WorkerDirectory.h
  * @brief Master 侧 Worker 插件快照目录
  */
 
-#ifndef DCP_MASTER_SERVICE_WORKER_PLUGIN_DIRECTORY_H
-#define DCP_MASTER_SERVICE_WORKER_PLUGIN_DIRECTORY_H
+#ifndef DCP_MASTER_SCHEDULER_WORKER_DIRECTORY_H
+#define DCP_MASTER_SCHEDULER_WORKER_DIRECTORY_H
 
 #include <chrono>
 #include <cstdint>
@@ -81,16 +74,16 @@ struct CatalogResolution
 /**
  * @brief 保存最新 Worker 插件快照并提供插件亲和选择
  *
- * 本模块只维护实时可用性，不读取 SQLite 或 workers.list。旧 revision 不得覆盖
+ * 本模块只维护实时可用性，不读取 SQLite 或静态端点文件。旧 revision 不得覆盖
  * 新状态；Worker 实例变化会原子清除旧实例快照。
  */
-class WorkerPluginDirectory
+class WorkerDirectory
 {
 public:
-    explicit WorkerPluginDirectory(std::chrono::milliseconds snapshotTtl = std::chrono::milliseconds(45000));
+    explicit WorkerDirectory(std::chrono::milliseconds snapshotTtl = std::chrono::milliseconds(45000));
 
-    WorkerPluginDirectory(const WorkerPluginDirectory&) = delete;
-    WorkerPluginDirectory& operator=(const WorkerPluginDirectory&) = delete;
+    WorkerDirectory(const WorkerDirectory&) = delete;
+    WorkerDirectory& operator=(const WorkerDirectory&) = delete;
 
     /** @brief 登记 Worker 实例；新实例会清空同 endpoint 的旧快照 */
     void RegisterWorker(const std::string& endpoint, const std::string& workerInstanceId);
@@ -117,6 +110,9 @@ public:
     /** @brief 当前 Worker 会话数 */
     std::size_t WorkerCount() const;
 
+    /** @brief 判断端点是否存在已登记的 Worker 会话 */
+    bool HasWorker(const std::string& endpoint) const;
+
 private:
     struct WorkerState
     {
@@ -140,4 +136,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_MASTER_SERVICE_WORKER_PLUGIN_DIRECTORY_H
+#endif  // DCP_MASTER_SCHEDULER_WORKER_DIRECTORY_H

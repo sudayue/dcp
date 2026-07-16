@@ -14,17 +14,14 @@
 
 #include <gtest/gtest.h>
 #include <memory>
-#include <brpc/callback.h>
-#include <filesystem>
 #include <thread>
 #include <vector>
-#include "Service/MasterServiceImpl.h"
+#include "Gateway/WorkerControlGateway.h"
+#include "Job/JobManager.h"
 #include "Executor/JobExecutor.h"
 #include "Job/JobModel.h"
 #include "Security/PluginRequestAuth.h"
 #include "scheduler.pb.h"
-
-namespace fs = std::filesystem;
 
 namespace dcp {
 namespace {
@@ -32,11 +29,6 @@ namespace {
 // 完整 bhc JSON（与 from_json_string 兼容）
 const std::string kDefaultInputPayload =
     R"({"freq":100,"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[100.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]}})";
-
-std::string GetTestWorkersListPath()
-{
-    return (fs::temp_directory_path() / "dcp_master_service_test_workers.list").string();
-}
 
 /// 模拟 standalone 模式的 executor，提供 GetPluginsInfo 数据供 id->plugin_id 解析
 class FakeMetaExecutor : public JobExecutor
@@ -58,17 +50,19 @@ private:
 class MasterServiceTestFixture : public ::testing::Test
 {
 protected:
+    MasterServiceTestFixture() : controlGateway_(master_) {}
+
     void SetUp() override
     {
         // 设置短超时：测试环境无真实 Worker，避免 RPC 重试挂死
         MasterInitConfig cfg;
-        cfg.workersList = GetTestWorkersListPath();
         cfg.channel.connectTimeoutMs = 200;
         cfg.channel.timeoutMs = 500;
         cfg.channel.maxRetry = 0;
         ASSERT_TRUE(master_.Init(cfg));
     }
-    MasterServiceImpl master_;
+    JobManager master_;
+    WorkerControlGateway controlGateway_;
 };
 
 }  // anonymous namespace
@@ -103,7 +97,7 @@ TEST_F(MasterServiceTestFixture, QueryJob_DelegatesToStore)
     dcp::v1::QueryJobRequest queryReq;
     dcp::v1::QueryJobResponse queryResp;
     queryReq.set_job_id(submitResp.job_id());
-    master_.QueryJob(nullptr, &queryReq, &queryResp, brpc::DoNothing());
+    master_.QueryJob(queryReq.job_id(), &queryResp);
     EXPECT_EQ(queryResp.code(), 0);
     EXPECT_EQ(queryResp.job_id(), submitResp.job_id());
 }
@@ -113,7 +107,7 @@ TEST_F(MasterServiceTestFixture, QueryJob_NotFound)
     dcp::v1::QueryJobRequest queryReq;
     dcp::v1::QueryJobResponse queryResp;
     queryReq.set_job_id("non-existent-job");
-    master_.QueryJob(nullptr, &queryReq, &queryResp, brpc::DoNothing());
+    master_.QueryJob(queryReq.job_id(), &queryResp);
     EXPECT_EQ(queryResp.code(), 1002);
 }
 
@@ -125,36 +119,34 @@ TEST_F(MasterServiceTestFixture, RegisterWorker_Success)
     request.set_endpoint("127.0.0.1:8080");
 
     dcp::v1::RegisterWorkerResponse response;
-    master_.RegisterWorker(request, &response);
+    controlGateway_.RegisterWorker(request, &response);
     EXPECT_EQ(response.code(), 0);
 }
 
 TEST(MasterControlPlaneAuthTest, RejectsUnsignedAndReplayedWorkerRegistration)
 {
-    const std::string workersPath = (fs::temp_directory_path() / "dcp_master_auth_workers.list").string();
-    fs::remove(workersPath);
-    MasterServiceImpl master;
+    JobManager master;
     MasterInitConfig config;
-    config.workersList = workersPath;
-    config.controlPlaneSecret = "master-worker-secret";
     ASSERT_TRUE(master.Init(config));
+    WorkerControlGateway controlGateway(master);
+    const std::string controlPlaneSecret = "master-worker-secret";
+    controlGateway.Configure(controlPlaneSecret);
 
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint("127.0.0.1:9080");
     request.set_worker_instance_id("secure-worker-instance");
     dcp::v1::RegisterWorkerResponse unsignedResponse;
-    master.RegisterWorker(request, &unsignedResponse);
+    controlGateway.RegisterWorker(request, &unsignedResponse);
     EXPECT_NE(unsignedResponse.code(), 0);
 
-    SignControlPlaneRequest(config.controlPlaneSecret, &request);
+    SignControlPlaneRequest(controlPlaneSecret, &request);
     dcp::v1::RegisterWorkerResponse acceptedResponse;
-    master.RegisterWorker(request, &acceptedResponse);
+    controlGateway.RegisterWorker(request, &acceptedResponse);
     ASSERT_EQ(acceptedResponse.code(), 0);
 
     dcp::v1::RegisterWorkerResponse replayedResponse;
-    master.RegisterWorker(request, &replayedResponse);
+    controlGateway.RegisterWorker(request, &replayedResponse);
     EXPECT_NE(replayedResponse.code(), 0);
-    fs::remove(workersPath);
 }
 
 TEST_F(MasterServiceTestFixture, RegisterWorker_MissingEndpoint)
@@ -163,7 +155,7 @@ TEST_F(MasterServiceTestFixture, RegisterWorker_MissingEndpoint)
     request.set_endpoint("");
 
     dcp::v1::RegisterWorkerResponse response;
-    master_.RegisterWorker(request, &response);
+    controlGateway_.RegisterWorker(request, &response);
     EXPECT_EQ(response.code(), static_cast<int>(ErrorCode::kInvalidArgument));
 }
 
@@ -179,7 +171,7 @@ TEST_F(MasterServiceTestFixture, SnapshotRebuildsWorkerAndResolvesCatalogId)
     plugin->add_algorithms("calculate");
 
     dcp::v1::ReportWorkerSnapshotResponse snapshotResponse;
-    master_.ReportWorkerSnapshot(snapshot, &snapshotResponse);
+    controlGateway_.ReportWorkerSnapshot(snapshot, &snapshotResponse);
     ASSERT_EQ(0, snapshotResponse.code());
     EXPECT_FALSE(snapshotResponse.master_epoch().empty());
     EXPECT_TRUE(master_.IsWorkerRegistered("127.0.0.1:8801"));
@@ -202,14 +194,14 @@ TEST_F(MasterServiceTestFixture, StaleSnapshotIsRejectedWithoutReplacingCurrentC
         return plugin;
     }());
     dcp::v1::ReportWorkerSnapshotResponse currentResponse;
-    master_.ReportWorkerSnapshot(current, &currentResponse);
+    controlGateway_.ReportWorkerSnapshot(current, &currentResponse);
     ASSERT_EQ(0, currentResponse.code());
 
     dcp::v1::ReportWorkerSnapshotRequest stale = current;
     stale.set_revision(1);
     stale.mutable_plugins(0)->set_plugin_id("stale-plugin");
     dcp::v1::ReportWorkerSnapshotResponse staleResponse;
-    master_.ReportWorkerSnapshot(stale, &staleResponse);
+    controlGateway_.ReportWorkerSnapshot(stale, &staleResponse);
     EXPECT_EQ(static_cast<int>(ErrorCode::kConflict), staleResponse.code());
 
     dcp::v1::JobResponse submitResponse;
@@ -224,7 +216,7 @@ TEST_F(MasterServiceTestFixture, PollTask_EmptyQueue)
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:8080");
     dcp::v1::RegisterWorkerResponse regResp;
-    master_.RegisterWorker(regReq, &regResp);
+    controlGateway_.RegisterWorker(regReq, &regResp);
 
     EXPECT_EQ(regResp.code(), 0);
 }
@@ -247,7 +239,7 @@ TEST_F(MasterServiceTestFixture, ConcurrentSubmitAndQuery)
         dcp::v1::QueryJobRequest queryReq;
         dcp::v1::QueryJobResponse queryResp;
         queryReq.set_job_id(jobId);
-        master_.QueryJob(nullptr, &queryReq, &queryResp, brpc::DoNothing());
+        master_.QueryJob(queryReq.job_id(), &queryResp);
         EXPECT_EQ(queryResp.code(), 0);
         EXPECT_EQ(queryResp.job_id(), jobId);
     }
@@ -261,17 +253,9 @@ TEST_F(MasterServiceTestFixture, MultipleWorkers)
         request.set_endpoint("127.0.0.1:" + std::to_string(9000 + i));
 
         dcp::v1::RegisterWorkerResponse response;
-        master_.RegisterWorker(request, &response);
+        controlGateway_.RegisterWorker(request, &response);
         EXPECT_EQ(response.code(), 0);
     }
-}
-
-TEST(MasterServiceTest, Init_ReturnsFalseOnInvalidPath)
-{
-    MasterServiceImpl master;
-    MasterInitConfig cfg;
-    cfg.workersList = "/nonexistent/path/workers.list";
-    EXPECT_FALSE(master.Init(cfg));
 }
 
 // ==================== id/plugin_id 路由测试 ====================
@@ -327,10 +311,9 @@ protected:
         master_.SetExecutor(std::move(executor));
 
         MasterInitConfig cfg;
-        cfg.workersList = "";  // standalone 模式不需要 workers.list
         ASSERT_TRUE(master_.Init(cfg));
     }
-    MasterServiceImpl master_;
+    JobManager master_;
 };
 
 TEST_F(ResolvePluginIdTest, ResolvesIdToPluginId)

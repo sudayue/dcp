@@ -1,10 +1,3 @@
-/*
-DCP 分布式计算平台
-基于 brpc 和 protobuf 构建
-
-本程序为自由软件，遵循 GPL-3.0 许可证
-*/
-
 /**
  * @file RegistrationHelper.cpp
  * @brief ModelManager 注册请求构造辅助实现

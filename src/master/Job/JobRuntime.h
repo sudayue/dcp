@@ -3,11 +3,11 @@
  * @brief 作业运行时管理头文件
  *
  * 管理 Job 的运行时状态（创建、查询、结果设置、淘汰、等待）。
- * Worker 注册由 MasterServiceImpl 直接通过 WorkerRegistry 管理。
+ * 本模块只管理作业状态，不维护 Worker 拓扑。
  */
 
-#ifndef DCP_MASTER_RUNTIME_JOB_RUNTIME_H
-#define DCP_MASTER_RUNTIME_JOB_RUNTIME_H
+#ifndef DCP_MASTER_JOB_JOB_RUNTIME_H
+#define DCP_MASTER_JOB_JOB_RUNTIME_H
 
 #include <atomic>
 #include <cstddef>
@@ -18,16 +18,17 @@
 #include <string>
 #include <unordered_map>
 
-#include "bthread/bthread.h"
+#include <bthread/bthread.h>
+
 #include "Config/AppConfig.h"
 #include "Job/JobModel.h"
+#include "MasterHttp.pb.h"
 #include "plugin_runtime.pb.h"
-#include "scheduler.pb.h"
 
 namespace dcp {
 
-using JobCompletionCallback = std::function<void(
-    JobState, const dcp::plugin::v1::AlgorithmResult&, const std::string&)>;
+using JobCompletionCallback =
+    std::function<void(JobState, const dcp::plugin::v1::AlgorithmResult&, const std::string&)>;
 
 /**
  * @brief 作业运行时管理器
@@ -35,7 +36,8 @@ using JobCompletionCallback = std::function<void(
  * 管理作业全生命周期：创建、查询、完成、淘汰。
  * 内部使用 bthread_rwlock_t 保护并发访问，后台 bthread 定期淘汰过期作业。
  */
-class JobRuntime {
+class JobRuntime
+{
 public:
     JobRuntime();
     ~JobRuntime();
@@ -50,8 +52,7 @@ public:
      * @param payloadJson 输入数据（JSON 格式）
      * @param[out] response 写入 jobId 和 kRunning 状态
      */
-    void CreateJob(const std::string& payloadJson,
-                   dcp::v1::JobResponse* response);
+    void CreateJob(const std::string& payloadJson, dcp::v1::JobResponse* response);
 
     /**
      * @brief 创建同步作业（阻塞等待结果）
@@ -63,9 +64,7 @@ public:
      * @param[out] jobId 成功时返回作业 ID
      * @param callback 完成回调（接收状态、结果、消息）
      */
-    void CreateJobSync(const std::string& payloadJson,
-                       std::string* jobId,
-                       JobCompletionCallback callback);
+    void CreateJobSync(const std::string& payloadJson, std::string* jobId, JobCompletionCallback callback);
 
     // ==================== Job 查询 ====================
 
@@ -90,10 +89,8 @@ public:
      * @param message 附加消息（失败时为错误描述）
      * @param success true 表示成功，false 表示失败
      */
-    void CompleteJob(const std::string& jobId,
-                     const dcp::plugin::v1::AlgorithmResult& result,
-                     const std::string& message,
-                     bool success);
+    void CompleteJob(const std::string& jobId, const dcp::plugin::v1::AlgorithmResult& result,
+                     const std::string& message, bool success);
 
     // ==================== 作业淘汰 ====================
 
@@ -123,7 +120,8 @@ public:
     void EvictCompletedJobs();
 
 private:
-    struct JobRecord {
+    struct JobRecord
+    {
         std::string jobId;
         std::string payloadJson;
         JobState state = JobState::kRunning;
@@ -153,11 +151,11 @@ private:
 
     // 后台 TTL 淘汰
     std::atomic<bool> m_ttlRunning{false};
-    bool m_ttlStarted{false};       ///< TTL bthread 是否已启动（仅启动成功时置 true）
-    bthread_t m_ttlBthread{};       ///< TTL bthread 句柄，析构时 join
+    bool m_ttlStarted{false};             ///< TTL bthread 是否已启动（仅启动成功时置 true）
+    bthread_t m_ttlBthread{};             ///< TTL bthread 句柄，析构时 join
     int64_t m_jobTtlMs = 10 * 60 * 1000;  ///< 已完成作业存活时间（默认 10 分钟）
 };
 
 }  // namespace dcp
 
-#endif  // DCP_MASTER_RUNTIME_JOB_RUNTIME_H
+#endif  // DCP_MASTER_JOB_JOB_RUNTIME_H

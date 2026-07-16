@@ -5,7 +5,7 @@
 # 功能：
 #   1. 在 runtime/ 子树下创建符号链接，指向 build/debug 或 build/release 产物
 #   2. 建 runtime/config → 仓库根 config/ 的符号链接，使 CWD-relative 路径
-#      ./config/dcp.yaml、./config/workers.list 解析回仓库根 config/
+#      ./config/dcp.yaml 解析回仓库根 config/
 #   3. 输出运行时需要的环境变量
 #
 # 设计：C++ 路径常量（kPluginDir 等）均为 CWD-relative（./ 前缀），dev 启动时

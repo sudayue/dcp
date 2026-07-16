@@ -37,7 +37,7 @@
 ./build/debug/src/worker/dcp_worker
 ```
 
-Worker 根据 `dcp.yaml` 中的 `worker.master_address` 和 `worker.endpoint` 配置连接 Master 并注册。
+Worker 根据 `dcp.yaml` 中的 `worker.master_control_address` 和 `worker.endpoint` 配置连接 Master 并注册。
 
 ### 启动 Standalone（单机）
 
@@ -241,7 +241,7 @@ curl http://127.0.0.1:8710/api/dcp/v1/models
 
 ### Worker 启动失败
 
-- 检查 `dcp.yaml` 中 `worker.master_address` 是否正确
+- 检查 `dcp.yaml` 中 `worker.master_control_address` 是否正确
 - 检查 `plugin_dir` 下是否有 `plugin.yaml`
 - 检查插件可执行文件是否存在
 

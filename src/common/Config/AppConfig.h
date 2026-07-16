@@ -28,6 +28,7 @@ namespace dcp {
 constexpr const char* kBrpcProtocol = "baidu_std";
 
 constexpr int kDefaultMasterPort = 8710;
+constexpr int kDefaultMasterWorkerControlPort = 8711;
 constexpr int kDefaultWorkerPort = 8720;
 constexpr int kDefaultConnectTimeoutMs = 3000;
 constexpr int kDefaultChannelTimeoutMs = 120000;
@@ -36,22 +37,9 @@ constexpr int kDefaultChannelMaxRetry = 3;
 constexpr int kDefaultMaxCompletedJobs = 100;
 constexpr int64_t kDefaultJobTtlMs = 10 * 60 * 1000;  ///< 10 分钟
 constexpr int kDefaultMaxConcurrency = 4;
-constexpr const char* kDefaultMasterAddress = "127.0.0.1:8710";
+constexpr const char* kDefaultMasterWorkerControlAddress = "127.0.0.1:8711";
 constexpr const char* kDefaultWorkerEndpoint = "127.0.0.1:8720";
 constexpr const char* kDefaultPluginDatabasePath = "data/plugins.db";
-
-/**
- * @brief brpc RESTful 路由映射（Master/Standalone 共用）
- *
- * 注意：brpc 的 RESTful mapping 不支持声明 HTTP Method，所有映射 URL 对所有 Method 开放；
- * 读写语义由客户端约定。如需 Method 白名单请在反向代理层配置。
- */
-constexpr const char* kRestfulMapping =
-    "/api/dcp/v1/jobs/calculate => Calculate, "
-    "/api/dcp/v1/jobs/submit => SubmitJob, "
-    "/api/dcp/v1/jobs/status => QueryJob, "
-    "/api/dcp/v1/algorithms => ListAlgorithms, "
-    "/api/dcp/v1/models => ListModels";
 
 /**
  * @brief Channel（RPC 连接池）相关配置
@@ -69,6 +57,7 @@ struct ChannelConfig
 struct MasterConfig
 {
     int port = kDefaultMasterPort;
+    int workerControlPort = kDefaultMasterWorkerControlPort;
     ChannelConfig channel;
     int calculateTimeoutMs = kDefaultCalculateTimeoutMs;
     int maxCompletedJobs = kDefaultMaxCompletedJobs;
@@ -80,7 +69,7 @@ struct MasterConfig
  */
 struct WorkerConfig
 {
-    std::string masterAddress = kDefaultMasterAddress;
+    std::string masterControlAddress = kDefaultMasterWorkerControlAddress;
     std::string endpoint = kDefaultWorkerEndpoint;
     int maxConcurrency = kDefaultMaxConcurrency;
     std::string pluginDatabasePath = kDefaultPluginDatabasePath;

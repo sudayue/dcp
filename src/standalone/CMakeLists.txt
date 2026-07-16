@@ -1,7 +1,7 @@
-# Standalone 模式：单进程，复用 MasterServiceImpl + WorkerComponent
+# Standalone 模式：单进程，复用 JobManager + WorkerComponent
 #
 # 统一架构：
-# - 复用 MasterServiceImpl 的所有业务逻辑
+# - 复用 JobManager 的所有业务逻辑
 # - 直接注入 WorkerComponent（同时实现 JobExecutor）复用 dcp_worker_core 的模型 B 自注册/执行内核
 # - 插件通过 RegisterModel RPC 自注册到 WorkerComponent
 

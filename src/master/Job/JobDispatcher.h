@@ -1,24 +1,25 @@
 /**
- * @file service/JobDispatcher.h
+ * @file JobDispatcher.h
  * @brief 作业分发器
  *
- * 从 MasterServiceImpl 中提取的作业分发逻辑，负责：
+ * 作业分发逻辑，负责：
  * - 异步作业分发（bthread 管理）
  * - 统一执行路径（通过 JobExecutor 抽象）
  * - 执行结果持久化（直接写入 JobRuntime）
  */
 
-#ifndef DCP_MASTER_JOB_DISPATCHER_H
-#define DCP_MASTER_JOB_DISPATCHER_H
+#ifndef DCP_MASTER_JOB_JOB_DISPATCHER_H
+#define DCP_MASTER_JOB_JOB_DISPATCHER_H
 
 #include <atomic>
-#include <bthread/condition_variable.h>
-#include <bthread/mutex.h>
 #include <memory>
 #include <string>
 
+#include <bthread/condition_variable.h>
+#include <bthread/mutex.h>
+
 #include "Executor/JobExecutor.h"
-#include "Runtime/JobRuntime.h"
+#include "JobRuntime.h"
 
 namespace dcp {
 
@@ -26,9 +27,10 @@ namespace dcp {
  * @brief 作业分发器
  *
  * 管理异步作业分发的 bthread 生命周期。
- * 由 MasterServiceImpl 持有，替代原本内联的 JobRoutine / DispatchJobAsync。
+ * 由 JobManager 持有，隐藏 bthread 生命周期与完成回调。
  */
-class JobDispatcher {
+class JobDispatcher
+{
 public:
     explicit JobDispatcher(JobRuntime* jobRuntime);
     ~JobDispatcher();
@@ -53,12 +55,12 @@ public:
      *
      * 创建 bthread 执行 JobRoutine。bthread 内部使用 unique_ptr 接管 ctx 所有权。
      */
-    void DispatchAsync(const std::string& jobId,
-                       const std::string& payloadJson,
-                       int id = -1, const std::string& pluginId = "");
+    void DispatchAsync(const std::string& jobId, const std::string& payloadJson, int id = -1,
+                       const std::string& pluginId = "");
 
 private:
-    struct DispatchCtx {
+    struct DispatchCtx
+    {
         std::string jobId;
         std::string payloadJson;
         int id = -1;
@@ -67,6 +69,7 @@ private:
     };
 
     static void* JobRoutine(void* arg);
+    void MarkJobFinished();
 
     std::shared_ptr<JobExecutor> m_executor;
     JobRuntime* m_jobRuntime;
@@ -77,4 +80,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_MASTER_JOB_DISPATCHER_H
+#endif  // DCP_MASTER_JOB_JOB_DISPATCHER_H

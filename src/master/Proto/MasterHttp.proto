@@ -1,0 +1,72 @@
+syntax = "proto3";
+
+package dcp.v1;
+
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+// Master 北向作业与查询接口。
+service MasterHttpService {
+    rpc SubmitJob(JobRequest) returns (JobResponse);
+    rpc Calculate(JobRequest) returns (JobResponse);
+    rpc QueryJob(QueryJobRequest) returns (QueryJobResponse);
+    rpc ListAlgorithms(ListAlgorithmsRequest) returns (ListAlgorithmsResponse);
+    rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
+}
+
+message JobRequest {
+    string input_payload = 1 [json_name = "input_payload"];
+    oneof route_target {
+        int32 id = 2;
+        string plugin_id = 3;
+    }
+}
+
+message JobResponse {
+    int32 code = 1;
+    string message = 2;
+    string job_id = 3;
+    string status = 4;
+    string result = 6;
+}
+
+message QueryJobRequest {
+    string job_id = 1;
+}
+
+message QueryJobResponse {
+    int32 code = 1;
+    string message = 2;
+    bool found = 3;
+    string job_id = 4;
+    string status = 5;
+    double progress = 6;
+    string result = 7;
+}
+
+message ListAlgorithmsRequest {}
+
+message AlgorithmInfo {
+    string name = 1;
+    int32 worker_count = 2;
+}
+
+message ListAlgorithmsResponse {
+    int32 code = 1;
+    string message = 2;
+    repeated AlgorithmInfo algorithms = 3;
+}
+
+message ModelInfo {
+    string plugin_id = 1;
+    string model_info = 2;
+    int32 id = 3;
+}
+
+message ListModelsRequest {}
+
+message ListModelsResponse {
+    int32 code = 1;
+    string message = 2;
+    repeated ModelInfo models = 3;
+}

@@ -1,0 +1,62 @@
+syntax = "proto3";
+
+package dcp.v1;
+
+import "Proto/scheduler.proto";
+
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+// Master 面向 Worker 的控制接口，与北向 HTTP 服务独立部署。
+service MasterWorkerControlService {
+    rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
+    rpc UnregisterWorker(UnregisterWorkerRequest) returns (UnregisterWorkerResponse);
+    rpc ReportWorkerSnapshot(ReportWorkerSnapshotRequest) returns (ReportWorkerSnapshotResponse);
+}
+
+message RegisterWorkerRequest {
+    string endpoint = 1;
+    reserved 2;
+    reserved "supported_algorithms";
+    string worker_instance_id = 3;
+    int64 auth_timestamp_ms = 4;
+    string auth_nonce = 5;
+    string auth_tag = 6;
+}
+
+message RegisterWorkerResponse {
+    int32 code = 1;
+    string message = 2;
+    string detected_endpoint = 3;
+    string master_epoch = 4;
+}
+
+message UnregisterWorkerRequest {
+    string endpoint = 1;
+    string worker_instance_id = 2;
+    int64 auth_timestamp_ms = 3;
+    string auth_nonce = 4;
+    string auth_tag = 5;
+}
+
+message UnregisterWorkerResponse {
+    int32 code = 1;
+    string message = 2;
+}
+
+message ReportWorkerSnapshotRequest {
+    string endpoint = 1;
+    string worker_instance_id = 2;
+    uint64 revision = 3;
+    repeated PluginInfo plugins = 4;
+    int64 auth_timestamp_ms = 5;
+    string auth_nonce = 6;
+    string auth_tag = 7;
+}
+
+message ReportWorkerSnapshotResponse {
+    int32 code = 1;
+    string message = 2;
+    string master_epoch = 3;
+    uint64 accepted_revision = 4;
+}

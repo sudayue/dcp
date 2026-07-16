@@ -1,5 +1,5 @@
 /**
- * @file service/PayloadNormalizer.h
+ * @file PayloadNormalizer.h
  * @brief HTTP body 预规范化 — 将 JSON object/array 格式的 input_payload 转为 string
  *
  * 与 brpc ServiceOptions.allow_http_body_to_pb = false 配合使用：
@@ -8,8 +8,8 @@
  *   3. 使用 json2pb::JsonToProtoMessage 手动解析为 protobuf
  */
 
-#ifndef DCP_MASTER_SERVICE_PAYLOAD_NORMALIZER_H
-#define DCP_MASTER_SERVICE_PAYLOAD_NORMALIZER_H
+#ifndef DCP_MASTER_GATEWAY_PAYLOAD_NORMALIZER_H
+#define DCP_MASTER_GATEWAY_PAYLOAD_NORMALIZER_H
 
 #include <string>
 
@@ -32,4 +32,4 @@ std::string NormalizeInputPayload(const std::string& rawBody);
 
 }  // namespace dcp
 
-#endif  // DCP_MASTER_SERVICE_PAYLOAD_NORMALIZER_H
+#endif  // DCP_MASTER_GATEWAY_PAYLOAD_NORMALIZER_H

@@ -7,46 +7,45 @@
 - **北向 HTTP API**：`SubmitJob`（异步）、`Calculate`（同步）、`QueryJob`、`ListAlgorithms`、`ListModels`
 - **南向 RPC API**：`RegisterWorker`、`UnregisterWorker`（Worker 注册/注销）
 - **作业调度**：通过 `plugin_id` 或 catalog `id` 选择 Worker，通过 brpc RPC 下发执行
-- **状态管理**：内存作业状态（`JobRuntime`）+ Worker 注册表（`WorkerRegistry`）
+- **状态管理**：内存作业状态（`JobRuntime`）+ Worker 实时快照目录（`WorkerDirectory`）
 
 ## 架构
 
 ```
 MasterApp
-  └── MasterServiceImpl（统一服务入口）
-        ├── HTTP API     →  POST /api/dcp/v1/jobs/submit  (异步提交)
-        │                   POST /api/dcp/v1/jobs/calculate (同步计算)
-        │                   GET  /api/dcp/v1/jobs/status    (查询状态)
-        │                   GET  /api/dcp/v1/algorithms     (算法列表)
-        │                   GET  /api/dcp/v1/models         (模型元数据)
-        ├── RPC API      →  RegisterWorker / UnregisterWorker（南向）
-        ├── JobRuntime          — 作业状态管理（内存 + 定时清理）
-        ├── JobDispatcher       — 异步分发引擎（bthread）
-        ├── WorkerRegistry      — Worker 注册表（文件 + 内存）
-        ├── DispatchChannelManager — RPC Channel 工厂（负载均衡 + 熔断）
-        └── Metrics             — bvar 指标采集
-
-  brpc::Server（HTTP + RPC 同端口）
+  ├── MasterHttpGateway       — 北向 HTTP，端口 8710
+  ├── WorkerControlGateway    — 南向 Worker RPC，端口 8711
+  ├── JobManager
+  │   ├── JobRuntime          — 作业状态管理
+  │   └── JobDispatcher       — 异步分发引擎
+  └── Scheduler
+      ├── WorkerDirectory     — Worker 插件快照唯一事实源
+      ├── WorkerChannelPool   — endpoint Channel 缓存
+      └── RemoteJobExecutor   — 远程执行与有限换节点
 ```
 
 ## 目录说明
 
-- **顶层**：`MasterApp`（生命周期管理）、`Metrics`（bvar 指标）
-- **`service/`**：`MasterServiceImpl`（核心服务）、`JobDispatcher`（分发引擎）、`WorkerRegistry`（注册表）、`DispatchChannelManager`（Channel 工厂）
-- **`runtime/`**：`JobRuntime`（作业状态管理）
+- **顶层**：`MasterApp`（生命周期与双 Server 装配）
+- **`Gateway/`**：北向 HTTP 与南向 Worker 控制协议入口
+- **`Job/`**：作业管理、分发和运行时状态
+- **`Scheduler/`**：Worker 目录、Channel 池和远程执行
+- **`Proto/`**：Master 北向消息与服务定义
 
 ## 关键源文件
 
 | 文件 | 职责 |
 |------|------|
 | `MasterMain.cpp` | 入口：解析 `--config` → 加载 AppConfig → 创建 MasterApp |
-| `MasterApp.h/cpp` | 应用生命周期：注册 MasterService、RESTful 路由、brpc::Server 启停 |
-| `service/MasterServiceImpl.h/cpp` | 核心服务：HTTP/RPC 统一入口，作业提交与查询、Worker 管理、模型查询 |
-| `service/JobDispatcher.h/cpp` | 异步分发：为每个作业启动 bthread，调用 JobExecutor 执行，回调 JobRuntime |
-| `service/WorkerRegistry.h/cpp` | Worker 注册表：`workers.list` 文件 + 内存 `endpoint → algorithms` 映射 |
-| `service/DispatchChannelManager.h/cpp` | Channel 工厂：`file://` 命名服务 + 轮询负载均衡 + 熔断 + 健康检查 |
-| `runtime/JobRuntime.h/cpp` | 作业状态：内存管理，数量淘汰（FIFO）+ TTL 定时清理（10s 周期） |
-| `Metrics.h/cpp` | bvar 指标：提交/成功/失败计数、延迟直方图、RPC 失败计数、Worker 数量 |
+| `MasterApp.h/cpp` | 应用生命周期：分别启动北向和 Worker 控制 Server |
+| `Gateway/MasterHttpGateway.*` | 北向协议入口与 RESTful 路由 |
+| `Gateway/WorkerControlGateway.*` | Worker 注册、注销、快照与控制面校验 |
+| `Job/JobManager.*` | 作业提交、同步计算、查询和目录读取 |
+| `Job/JobDispatcher.*` | 异步分发并回调 JobRuntime |
+| `Job/JobRuntime.*` | 作业状态、数量淘汰和 TTL 清理 |
+| `Scheduler/WorkerDirectory.*` | Worker/插件实时快照唯一事实源 |
+| `Scheduler/WorkerChannelPool.*` | endpoint 直连 Channel 缓存 |
+| `Scheduler/RemoteJobExecutor.*` | Master 到 Worker 的远程执行 |
 
 ## HTTP API 路由
 
@@ -86,6 +85,7 @@ SubmitJob                          Calculate（同步）
 ```yaml
 master:
   port: 8710
+  worker_control_port: 8711
   channel:
     connect_timeout_ms: 3000
     timeout_ms: 120000

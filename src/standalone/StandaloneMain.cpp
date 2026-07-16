@@ -48,7 +48,7 @@ int main(int argc, char* argv[])
     // 步骤 4：启动应用
     dcp::StandaloneApp app(options);
     if (!app.Start()) {
-        ERRLOG("Standalone failed to start");
+        ERRLOG("Standalone 启动失败");
         return 1;
     }
 

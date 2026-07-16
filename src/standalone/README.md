@@ -1,13 +1,13 @@
 # standalone — 单机模式
 
-单机模式复用 `MasterServiceImpl` 业务逻辑，将 Master（调度）与 Worker（执行路由）合并为单一进程，
+单机模式复用 `JobManager` 业务逻辑，将 Master（调度）与 Worker（执行路由）合并为单一进程，
 插件通过 PluginHost 外部进程加载并以 RegisterModel RPC 自注册。
 
 ## 架构
 
 ```
 StandaloneApp
-  ├── MasterServiceImpl（复用：与分布式相同业务逻辑）
+  ├── JobManager（复用：与分布式相同业务逻辑）
   │     └── JobDispatcher ──shared_ptr──> WorkerComponent（同时实现 JobExecutor）
   │                 ├── PluginRegistry（路由表：plugin_id → port）
   │                 ├── PluginMetaStore（模型元数据，供 ListModels 查询）
@@ -40,7 +40,7 @@ PluginRegService
   ▼
 请求路由
   HTTP POST /api/dcp/v1/jobs/calculate {"plugin_id": "abc123def456", ...}
-  → MasterServiceImpl → JobDispatcher → WorkerComponent（JobExecutor 接口）
+  → JobManager → JobDispatcher → WorkerComponent（JobExecutor 接口）
   → WorkerComponent::Execute("abc123def456", payload) → PluginRegistry::FindPort → port
   → brpc Channel → PluginHost:port
 ```
@@ -53,7 +53,7 @@ PluginRegService
 | 算法执行 | Master → Worker brpc → PluginHost brpc | Standalone → PluginHost brpc |
 | 部署复杂度 | 高 | 低 |
 | 横向扩展 | 支持（多 Worker） | 不支持 |
-| 插件注册 | Worker 通过 workers.list 命名服务 | PluginHost 通过 RegisterModel RPC 自注册 |
+| 插件注册 | Worker 向 Master 控制端口注册并上报快照 | PluginHost 通过 RegisterModel RPC 自注册 |
 | 适用场景 | 生产环境 | 开发测试 / 轻量部署 / Docker 部署 |
 
 ## 启动
@@ -77,7 +77,7 @@ Standalone 启动时自动执行以下操作：
 均为 `./` 前缀，解析到 `runtime/` 子树：
 ```
 runtime/
-├── config → ../config          # 符号链接，指回仓库根 config/（dcp.yaml、workers.list）
+├── config → ../config          # 符号链接，指回仓库根 config/dcp.yaml
 ├── plugins/                    # 插件扫描目录（kPluginDir；dlopen / ZIP 解压目标）
 │   └── <plugin_id>/
 │       ├── plugin.yaml
@@ -106,9 +106,9 @@ runtime/
 | `StandaloneMain.cpp` | 入口：解析 `--config` → 加载 AppConfig → 创建 StandaloneApp → RunUntilAskedToQuit |
 | `PluginRegistry.h/cpp` | 线程安全路由表：plugin_id → port + function → plugin_id 反向索引 |
 | `PluginRegService.h/cpp` | 接收 PluginHost 的 RegisterModel / UnregisterModel RPC，含 Handshake 验证 |
-| `WorkerComponent.h/cpp` | Worker 角色：模型查询、执行路由、Channel 池管理；同时实现 JobExecutor 接口，直接注入 MasterServiceImpl |
+| `WorkerComponent.h/cpp` | Worker 角色：模型查询、执行路由、Channel 池管理；同时实现 JobExecutor 接口，直接注入 JobManager |
 
 ## 依赖
 
-- `dcp_master_core` — 复用 `MasterServiceImpl`、`JobExecutor` 接口
+- `dcp_master_core` — 复用 `JobManager`、`JobExecutor` 接口
 - `dcp_common` — `PluginMetaStore`、`PluginManifest`、日志等

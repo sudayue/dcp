@@ -1,10 +1,3 @@
-/*
-DCP 分布式计算平台
-基于 brpc 和 protobuf 构建
-
-本程序为自由软件，遵循 GPL-3.0 许可证
-*/
-
 #include <cstdint>
 #include <string>
 
@@ -12,6 +5,7 @@ DCP 分布式计算平台
 #include <google/protobuf/io/zero_copy_stream_impl_lite.h>
 #include <gtest/gtest.h>
 
+#include "MasterHttp.pb.h"
 #include "plugin_runtime.pb.h"
 #include "scheduler.pb.h"
 

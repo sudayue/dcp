@@ -6,7 +6,7 @@
 
 ```
 JobExecutor（抽象接口）
-  └── RpcJobExecutor    → 分布式模式：通过 brpc Channel 向 Worker 下发任务
+  └── RemoteJobExecutor    → 分布式模式：通过 brpc Channel 向 Worker 下发任务
 ```
 
 ## 关键文件
@@ -14,7 +14,7 @@ JobExecutor（抽象接口）
 | 文件 | 职责 |
 |------|------|
 | `JobExecutor.h` | 作业执行器抽象接口 |
-| `RpcJobExecutor.h` / `.cpp` | brpc 远程执行器实现 |
+| `RemoteJobExecutor.h` / `.cpp` | brpc 远程执行器实现 |
 
 ## 文档
 

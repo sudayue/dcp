@@ -89,6 +89,8 @@ bool LoadAppConfig(const std::string& path, AppConfig* config)
     if (root["master"]) {
         auto master = root["master"];
         config->master.port = SafeGet<int>(master, "port", config->master.port);
+        config->master.workerControlPort =
+            SafeGet<int>(master, "worker_control_port", config->master.workerControlPort);
         config->master.calculateTimeoutMs =
             SafeGet<int>(master, "calculate_timeout_ms", config->master.calculateTimeoutMs);
         config->master.maxCompletedJobs = SafeGet<int>(master, "max_completed_jobs", config->master.maxCompletedJobs);
@@ -107,7 +109,8 @@ bool LoadAppConfig(const std::string& path, AppConfig* config)
     // ========== Worker 配置 ==========
     if (root["worker"]) {
         auto worker = root["worker"];
-        config->worker.masterAddress = SafeGet<std::string>(worker, "master_address", config->worker.masterAddress);
+        config->worker.masterControlAddress =
+            SafeGet<std::string>(worker, "master_control_address", config->worker.masterControlAddress);
         config->worker.endpoint = SafeGet<std::string>(worker, "endpoint", config->worker.endpoint);
         config->worker.maxConcurrency = SafeGet<int>(worker, "max_concurrency", config->worker.maxConcurrency);
         config->worker.pluginDatabasePath =

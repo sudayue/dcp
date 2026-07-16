@@ -11,7 +11,7 @@
 
 #include <string>
 
-#include "Runtime/JobRuntime.h"
+#include "Job/JobRuntime.h"
 #include "scheduler.pb.h"
 #include "Job/JobModel.h"
 #include "plugin_runtime.pb.h"
@@ -21,24 +21,25 @@ namespace dcp {
 namespace {
 
 // 完整 bhc JSON（用于 CreateJob 等测试，与 from_json_string 兼容）
-const std::string kMinimalBhcPayload = R"({"freq":100,"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[100.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]}})";
+const std::string kMinimalBhcPayload =
+    R"({"freq":100,"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[100.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]}})";
 
 }  // anonymous namespace
 
 // ==================== 测试夹具 ====================
 
-class JobRuntimeTest : public ::testing::Test {
+class JobRuntimeTest : public ::testing::Test
+{
 protected:
-    void SetUp() override {
-        runtime = std::make_unique<JobRuntime>();
-    }
+    void SetUp() override { runtime = std::make_unique<JobRuntime>(); }
 
     std::unique_ptr<JobRuntime> runtime;
 };
 
 // ==================== CreateJob 测试 ====================
 
-TEST_F(JobRuntimeTest, CreateJob_Success) {
+TEST_F(JobRuntimeTest, CreateJob_Success)
+{
     dcp::v1::JobResponse response;
     runtime->CreateJob(kMinimalBhcPayload, &response);
 
@@ -47,7 +48,8 @@ TEST_F(JobRuntimeTest, CreateJob_Success) {
     EXPECT_EQ(response.status(), "RUNNING");
 }
 
-TEST_F(JobRuntimeTest, CreateJob_EmptyPayload) {
+TEST_F(JobRuntimeTest, CreateJob_EmptyPayload)
+{
     dcp::v1::JobResponse response;
     runtime->CreateJob("", &response);
 
@@ -59,7 +61,8 @@ TEST_F(JobRuntimeTest, CreateJob_EmptyPayload) {
 
 // ==================== QueryJob 测试 ====================
 
-TEST_F(JobRuntimeTest, QueryJob_Found) {
+TEST_F(JobRuntimeTest, QueryJob_Found)
+{
     dcp::v1::JobResponse submitResp;
     runtime->CreateJob(kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
@@ -74,7 +77,8 @@ TEST_F(JobRuntimeTest, QueryJob_Found) {
     EXPECT_EQ(queryResp.progress(), 50.0);
 }
 
-TEST_F(JobRuntimeTest, QueryJob_NotFound) {
+TEST_F(JobRuntimeTest, QueryJob_NotFound)
+{
     dcp::v1::QueryJobResponse response;
     runtime->QueryJob("non-existent-job", &response);
 
@@ -84,7 +88,8 @@ TEST_F(JobRuntimeTest, QueryJob_NotFound) {
 
 // ==================== CompleteJob 测试（async 路径）====================
 
-TEST_F(JobRuntimeTest, CompleteJob_Success) {
+TEST_F(JobRuntimeTest, CompleteJob_Success)
+{
     dcp::v1::JobResponse submitResp;
     runtime->CreateJob(kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
@@ -101,7 +106,8 @@ TEST_F(JobRuntimeTest, CompleteJob_Success) {
     EXPECT_EQ(queryResp.progress(), 100.0);
 }
 
-TEST_F(JobRuntimeTest, CompleteJob_Success_Json) {
+TEST_F(JobRuntimeTest, CompleteJob_Success_Json)
+{
     dcp::v1::JobResponse submitResp;
     runtime->CreateJob(kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
@@ -118,7 +124,8 @@ TEST_F(JobRuntimeTest, CompleteJob_Success_Json) {
     EXPECT_EQ(queryResp.progress(), 100.0);
 }
 
-TEST_F(JobRuntimeTest, CompleteJob_Failed) {
+TEST_F(JobRuntimeTest, CompleteJob_Failed)
+{
     dcp::v1::JobResponse submitResp;
     runtime->CreateJob(kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
@@ -132,13 +139,15 @@ TEST_F(JobRuntimeTest, CompleteJob_Failed) {
     EXPECT_EQ(queryResp.progress(), 100.0);
 }
 
-TEST_F(JobRuntimeTest, CompleteJob_JobNotFound) {
+TEST_F(JobRuntimeTest, CompleteJob_JobNotFound)
+{
     dcp::plugin::v1::AlgorithmResult emptyResult;
     runtime->CompleteJob("non-existent-job", emptyResult, "ok", false);
     // 不应崩溃
 }
 
-TEST_F(JobRuntimeTest, CompleteJob_AlreadyTerminal) {
+TEST_F(JobRuntimeTest, CompleteJob_AlreadyTerminal)
+{
     dcp::v1::JobResponse submitResp;
     runtime->CreateJob(kMinimalBhcPayload, &submitResp);
     ASSERT_EQ(submitResp.code(), 0);
@@ -159,18 +168,19 @@ TEST_F(JobRuntimeTest, CompleteJob_AlreadyTerminal) {
 
 // ==================== CompleteJob 测试（sync 回调路径）====================
 
-TEST_F(JobRuntimeTest, CompleteJob_CallbackSuccess) {
+TEST_F(JobRuntimeTest, CompleteJob_CallbackSuccess)
+{
     std::string jobId;
     bool called = false;
     JobState cbState = JobState::kRunning;
     std::string cbResult;
 
     runtime->CreateJobSync(kMinimalBhcPayload, &jobId,
-        [&](JobState state, const dcp::plugin::v1::AlgorithmResult& result, const std::string&) {
-            called = true;
-            cbState = state;
-            cbResult = result.result();
-        });
+                           [&](JobState state, const dcp::plugin::v1::AlgorithmResult& result, const std::string&) {
+                               called = true;
+                               cbState = state;
+                               cbResult = result.result();
+                           });
 
     EXPECT_FALSE(jobId.empty());
 
@@ -188,16 +198,17 @@ TEST_F(JobRuntimeTest, CompleteJob_CallbackSuccess) {
     EXPECT_EQ(queryResp.code(), static_cast<int>(ErrorCode::kNotFound));
 }
 
-TEST_F(JobRuntimeTest, CompleteJob_CallbackFailed) {
+TEST_F(JobRuntimeTest, CompleteJob_CallbackFailed)
+{
     std::string jobId;
     JobState cbState = JobState::kRunning;
     std::string cbMsg;
 
     runtime->CreateJobSync(kMinimalBhcPayload, &jobId,
-        [&](JobState state, const dcp::plugin::v1::AlgorithmResult&, const std::string& message) {
-            cbState = state;
-            cbMsg = message;
-        });
+                           [&](JobState state, const dcp::plugin::v1::AlgorithmResult&, const std::string& message) {
+                               cbState = state;
+                               cbMsg = message;
+                           });
 
     dcp::plugin::v1::AlgorithmResult emptyResult;
     runtime->CompleteJob(jobId, emptyResult, "execution error", false);
@@ -206,10 +217,11 @@ TEST_F(JobRuntimeTest, CompleteJob_CallbackFailed) {
     EXPECT_EQ(cbMsg, "execution error");
 }
 
-TEST_F(JobRuntimeTest, CreateJobSync_JobExistsBeforeCompletion) {
+TEST_F(JobRuntimeTest, CreateJobSync_JobExistsBeforeCompletion)
+{
     std::string jobId;
     runtime->CreateJobSync(kMinimalBhcPayload, &jobId,
-        [](JobState, const dcp::plugin::v1::AlgorithmResult&, const std::string&) {});
+                           [](JobState, const dcp::plugin::v1::AlgorithmResult&, const std::string&) {});
 
     // 完成前 job 应在 m_jobMap 中（RUNNING 状态）
     dcp::v1::QueryJobResponse queryResp;

@@ -11,6 +11,7 @@ set -euo pipefail
 MODE="debug"
 BUILD_DIR=""
 MASTER_PORT="8710"
+WORKER_CONTROL_PORT="8711"
 WORKER_PORT="8720"
 TIMEOUT=120
 
@@ -33,6 +34,7 @@ usage() {
   --mode <debug|release>     构建模式，默认 debug
   --build-dir <dir>          直接指定构建目录，优先级高于 --mode
   --master-port <port>       Master 端口，默认 8710
+  --worker-control-port <port> Worker 控制端口，默认 8711
   --worker-port <port>       Worker 端口，默认 8720
   --timeout <seconds>        总超时，默认 120
   --help                     显示帮助
@@ -51,6 +53,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --master-port)
             MASTER_PORT="$2"
+            shift 2
+            ;;
+        --worker-control-port)
+            WORKER_CONTROL_PORT="$2"
             shift 2
             ;;
         --worker-port)
@@ -218,9 +224,10 @@ generate_test_config() {
 
     cat > "${config_file}" <<YAML
 # DCP 端到端测试配置（自动生成）
-# 路径类配置（workers_list、plugin_dir 等）由安装结构固定，不在此配置。
+# 路径类配置（plugin_dir 等）由安装结构固定，不在此配置。
 master:
   port: ${MASTER_PORT}
+  worker_control_port: ${WORKER_CONTROL_PORT}
   channel:
     connect_timeout_ms: 3000
     timeout_ms: 120000
@@ -229,7 +236,7 @@ master:
   max_completed_jobs: 100
 
 worker:
-  master_address: "127.0.0.1:${MASTER_PORT}"
+  master_control_address: "127.0.0.1:${WORKER_CONTROL_PORT}"
   endpoint: "127.0.0.1:${WORKER_PORT}"
   max_concurrency: 4
 

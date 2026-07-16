@@ -35,7 +35,7 @@ class PluginRegistry;
  * catalog id 直接取自 request->id()，由 PluginHost 侧匹配。
  *
  * 插件注册/注销成功后触发 m_onAlgorithmsChanged 回调，由 WorkerApp 聚合
- * PluginRegistry 中的 function 列表上报 Master（UpdateWorkerAlgorithms）。
+ * 插件注册变化由 Worker 的完整快照上报 Master。
  */
 class PluginRegService : public dcp::worker::v1::ModelRegistryService
 {

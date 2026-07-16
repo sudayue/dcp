@@ -2,19 +2,23 @@
  * @file StandaloneApp.cpp
  * @brief 单机模式应用实现（统一架构）
  *
- * 复用 MasterServiceImpl，通过直接注入 WorkerComponent（作为 JobExecutor）实现本地执行。
+ * 复用 JobManager，通过直接注入 WorkerComponent（作为 JobExecutor）实现本地执行。
  */
 
 #include "StandaloneApp.h"
+
 #include <memory>
 #include <sstream>
+
 #include <brpc/server.h>
+
 #include "Config/AppConfig.h"
-#include "plugins/PluginConstants.h"
-#include "Service/MasterServiceImpl.h"
+#include "Gateway/MasterHttpGateway.h"
+#include "Job/JobManager.h"
 #include "Log/Log.h"
 #include "PluginManager/PluginRegService.h"
 #include "WorkerComponent.h"
+#include "plugins/PluginConstants.h"
 
 namespace dcp {
 
@@ -27,7 +31,7 @@ StandaloneApp::~StandaloneApp()
 
 bool StandaloneApp::InitMasterAndWorker()
 {
-    m_masterService = std::make_unique<MasterServiceImpl>();
+    m_masterService = std::make_unique<JobManager>();
     m_workerComponent = std::make_shared<WorkerComponent>();
 
     // ZIP 插件元数据（plugin_id/catalog）由 model_manager 进程运行时自注册上报，
@@ -38,14 +42,14 @@ bool StandaloneApp::InitMasterAndWorker()
     // StandaloneApp 各持一份引用，关停时 WorkerComponent 存活至在飞 bthread 排空。
     m_masterService->SetExecutor(m_workerComponent);
 
-    // 初始化 MasterService（本地模式不写 workers.list）
+    // 初始化 JobManager（本地执行模式）
     MasterInitConfig initCfg;
-    initCfg.workersList = "";
     initCfg.maxCompletedJobs = m_options.maxCompletedJobs;
     if (!m_masterService->Init(initCfg)) {
-        ERRLOG("failed to initialize master service");
+        ERRLOG("无法初始化 Master 作业模块");
         return false;
     }
+    m_httpGateway = std::make_unique<MasterHttpGateway>(*m_masterService);
 
     return true;
 }
@@ -54,18 +58,18 @@ bool StandaloneApp::InitServer()
 {
     m_server = std::make_unique<brpc::Server>();
 
-    // allow_http_body_to_pb = false：与 MasterApp 保持一致，由 MasterServiceImpl 手动解析 HTTP body
+    // allow_http_body_to_pb = false：与 MasterApp 保持一致，由 JobManager 手动解析 HTTP body
     brpc::ServiceOptions svcOpts;
     svcOpts.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-    svcOpts.restful_mappings = kRestfulMapping;
+    svcOpts.restful_mappings = kMasterRestfulMapping;
     svcOpts.allow_http_body_to_pb = false;
-    if (m_server->AddService(m_masterService.get(), svcOpts) != 0) {
-        ERRLOG("failed to add master service");
+    if (m_server->AddService(m_httpGateway.get(), svcOpts) != 0) {
+        ERRLOG("无法注册 Master 北向服务");
         return false;
     }
 
     if (m_server->AddService(m_workerComponent->GetRegService(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        ERRLOG("failed to add plugin registration service");
+        ERRLOG("无法注册插件注册服务");
         return false;
     }
 
@@ -73,7 +77,7 @@ bool StandaloneApp::InitServer()
     opts.idle_timeout_sec = -1;
 
     if (m_server->Start(m_options.port, &opts) != 0) {
-        ERRLOG("failed to start server on port %d", m_options.port);
+        ERRLOG("无法在端口 %d 启动 Standalone 服务", m_options.port);
         return false;
     }
 
@@ -85,13 +89,13 @@ void StandaloneApp::LogStartupInfo()
 {
     auto models = m_workerComponent->ListPlugins();
     if (models.empty()) {
-        INFOLOG("Started on port %d, worker reg service ready on same port, no plugin registered yet", m_options.port);
+        INFOLOG("Standalone 已在端口 %d 启动，Worker 注册服务使用同一端口，当前尚无插件注册", m_options.port);
     } else {
         std::ostringstream modelStream;
         for (const auto& model : models) {
             modelStream << model << " ";
         }
-        INFOLOG("Started on port %d, registered models: %s", m_options.port, modelStream.str().c_str());
+        INFOLOG("Standalone 已在端口 %d 启动，已注册模型：%s", m_options.port, modelStream.str().c_str());
     }
     INFOLOG("Worker plugin reg service ready — containers can register via RegisterModel RPC");
 }
@@ -110,7 +114,7 @@ bool StandaloneApp::Start()
     // 放在 InitServer 之前确保插件注册时即可持久化到 SQLite。
     // 失败不阻止启动：插件注册与执行仍可用，仅 ListModels/GetPluginsInfo 返回空。
     if (!m_workerComponent->InitDatabase(m_options.pluginDatabasePath)) {
-        ERRLOG("failed to initialize SQLite plugin metadata store");
+        ERRLOG("无法初始化 SQLite 插件元数据存储");
     }
 
     // 装配持久化回调：RegisterModel 成功后写入 SQLite（与分布式 WorkerApp::Start() 一致）
@@ -164,7 +168,8 @@ void StandaloneApp::Stop()
         m_workerComponent->StopAll();
         m_workerComponent.reset();
     }
-    // 步骤 3：销毁 MasterServiceImpl，等待所有进行中 bthread 结束
+    m_httpGateway.reset();
+    // 步骤 3：销毁 JobManager，等待所有进行中 bthread 结束
     if (m_masterService) {
         m_masterService.reset();
     }
@@ -179,7 +184,7 @@ void StandaloneApp::QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse
     }
 }
 
-MasterServiceImpl* StandaloneApp::GetMasterService()
+JobManager* StandaloneApp::GetMasterService()
 {
     return m_masterService.get();
 }

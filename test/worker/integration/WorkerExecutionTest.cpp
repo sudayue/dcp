@@ -11,11 +11,12 @@
  * @note 作业执行使用 Push 模式（WorkerServiceImpl.ExecuteJob）
  *
  * @note 通过 SetExecutor 注入 TestPluginRuntime + BlockingAlgorithm，
- *       使 MasterServiceImpl 进入 STANDALONE 模式，消除分布式模式下的 RPC 超时等待。
+ *       使 JobManager 进入 STANDALONE 模式，消除分布式模式下的 RPC 超时等待。
  */
 
 #include <gtest/gtest.h>
-#include "Service/MasterServiceImpl.h"
+#include "Gateway/WorkerControlGateway.h"
+#include "Job/JobManager.h"
 #include "Runtime/WorkerSchedulerClient.h"
 #include "Job/JobModel.h"
 #include "scheduler.pb.h"
@@ -32,60 +33,61 @@ namespace fs = std::filesystem;
 namespace dcp {
 namespace {
 
-const std::string kWorkerExecTestPayload = R"({"freq":[100,200],"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[100.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]}})";
-
-std::string GetTestWorkersListPath() {
-    return (fs::temp_directory_path() / "dcp_worker_execution_test_workers.list").string();
-}
+const std::string kWorkerExecTestPayload =
+    R"({"freq":[100,200],"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[100.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]}})";
 
 // ==================== 测试夹具 ====================
 
-class WorkerExecutionTest : public ::testing::Test {
+class WorkerExecutionTest : public ::testing::Test
+{
 protected:
-    static void SetUpTestSuite() {
+    static void SetUpTestSuite()
+    {
         test::TestPluginRuntime::Clear();
         test::TestPluginRuntime::Register("bellhop-tl", test::BlockingAlgorithm::Execute);
     }
 
-    static void TearDownTestSuite() {
-        test::TestPluginRuntime::Clear();
-    }
+    static void TearDownTestSuite() { test::TestPluginRuntime::Clear(); }
 
-    void SetUp() override {
+    void SetUp() override
+    {
         m_runtime = std::make_shared<test::TestPluginRuntime>();
-        m_service = std::make_unique<MasterServiceImpl>();
+        m_service = std::make_unique<JobManager>();
+        m_controlGateway = std::make_unique<WorkerControlGateway>(*m_service);
         m_service->SetExecutor(m_runtime);
 
         MasterInitConfig cfg;
-        cfg.workersList = GetTestWorkersListPath();
         ASSERT_TRUE(m_service->Init(cfg));
     }
 
-    void TearDown() override {
+    void TearDown() override
+    {
         test::BlockingAlgorithm::Signal();
+        m_controlGateway.reset();
         m_service.reset();
         test::BlockingAlgorithm::Reset();
         m_runtime.reset();
     }
 
     std::shared_ptr<test::TestPluginRuntime> m_runtime;
-    std::unique_ptr<MasterServiceImpl> m_service;
+    std::unique_ptr<JobManager> m_service;
+    std::unique_ptr<WorkerControlGateway> m_controlGateway;
 };
 
 }  // anonymous namespace
 
 // ==================== Worker 注册测试 ====================
 
-TEST_F(WorkerExecutionTest, WorkerCanRegister) {
-    const fs::path outputDir =
-        fs::temp_directory_path() / "dcp_worker_execution_test";
+TEST_F(WorkerExecutionTest, WorkerCanRegister)
+{
+    const fs::path outputDir = fs::temp_directory_path() / "dcp_worker_execution_test";
     std::error_code ec;
     fs::remove_all(outputDir, ec);
 
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint("127.0.0.1:9101");
     dcp::v1::RegisterWorkerResponse response;
-    m_service->RegisterWorker(request, &response);
+    m_controlGateway->RegisterWorker(request, &response);
     ASSERT_EQ(response.code(), 0);
 
     fs::remove_all(outputDir, ec);
@@ -93,7 +95,8 @@ TEST_F(WorkerExecutionTest, WorkerCanRegister) {
 
 // ==================== 作业创建测试 ====================
 
-TEST_F(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
+TEST_F(WorkerExecutionTest, JobCanBeCreatedAndQueried)
+{
     dcp::v1::JobResponse submitResponse;
     m_service->SubmitJob(-1, "bellhop-tl", kWorkerExecTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
@@ -106,7 +109,8 @@ TEST_F(WorkerExecutionTest, JobCanBeCreatedAndQueried) {
     EXPECT_EQ(queryResponse.progress(), 50.0);
 }
 
-TEST_F(WorkerExecutionTest, JobStartsWithRunningStatus) {
+TEST_F(WorkerExecutionTest, JobStartsWithRunningStatus)
+{
     dcp::v1::JobResponse submitResponse;
     m_service->SubmitJob(-1, "bellhop-tl", kWorkerExecTestPayload, &submitResponse);
     ASSERT_EQ(submitResponse.code(), 0);
@@ -120,36 +124,36 @@ TEST_F(WorkerExecutionTest, JobStartsWithRunningStatus) {
 
 // ==================== 错误处理测试 ====================
 
-TEST_F(WorkerExecutionTest, WorkerRegisterTwice) {
-    const fs::path outputDir =
-        fs::temp_directory_path() / "dcp_worker_register_twice";
+TEST_F(WorkerExecutionTest, WorkerRegisterTwice)
+{
+    const fs::path outputDir = fs::temp_directory_path() / "dcp_worker_register_twice";
     std::error_code ec;
     fs::remove_all(outputDir, ec);
 
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint("127.0.0.1:9106");
     dcp::v1::RegisterWorkerResponse response1;
-    m_service->RegisterWorker(request, &response1);
+    m_controlGateway->RegisterWorker(request, &response1);
     EXPECT_EQ(response1.code(), 0);
 
     dcp::v1::RegisterWorkerResponse response2;
-    m_service->RegisterWorker(request, &response2);
+    m_controlGateway->RegisterWorker(request, &response2);
     (void)response2;
 
     fs::remove_all(outputDir, ec);
 }
 
-TEST_F(WorkerExecutionTest, WorkerConcurrencyTracking) {
+TEST_F(WorkerExecutionTest, WorkerConcurrencyTracking)
+{
     // 并发控制已由 brpc ServerOptions.max_concurrency 实现
-    const fs::path outputDir =
-        fs::temp_directory_path() / "dcp_worker_concurrency";
+    const fs::path outputDir = fs::temp_directory_path() / "dcp_worker_concurrency";
     std::error_code ec;
     fs::remove_all(outputDir, ec);
 
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint("127.0.0.1:9107");
     dcp::v1::RegisterWorkerResponse response;
-    m_service->RegisterWorker(request, &response);
+    m_controlGateway->RegisterWorker(request, &response);
     ASSERT_EQ(response.code(), 0) << "Register failed: " << response.message();
 
     fs::remove_all(outputDir, ec);

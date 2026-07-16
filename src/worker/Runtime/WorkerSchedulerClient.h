@@ -31,7 +31,7 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include "Job/JobModel.h"
-#include "MasterHttp.pb.h"
+#include "MasterWorkerControl.pb.h"
 
 namespace dcp {
 
@@ -75,11 +75,11 @@ public:
      * - 重试次数：3
      * - 健康检查：/health 接口，超时 500ms
      *
-     * @param masterAddress Master 地址（如 "127.0.0.1:8710"）
+     * @param masterControlAddress Master 地址（如 "127.0.0.1:8710"）
      * @return true 初始化成功
      * @return false 初始化失败（地址解析错误等）
      */
-    bool Init(const std::string& masterAddress, std::string controlPlaneSecret = {});
+    bool Init(const std::string& masterControlAddress, std::string controlPlaneSecret = {});
 
     // ==================== WorkerSchedulerApi 接口实现 ====================
 
@@ -103,17 +103,6 @@ public:
      */
     void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request, dcp::v1::UnregisterWorkerResponse* response);
 
-    /**
-     * @brief 上报 Worker 当前支持的算法列表到 Master
-     *
-     * 插件 RegisterModel/UnregisterModel 后，Worker 聚合 PluginRegistry 中所有 function
-     * 上报 Master，供 ListAlgorithms 查询。本调用本身阻塞（同步 RPC，超时 3s），
-     * 调用方 WorkerApp 在独立 bthread 中调用以免拖住插件注册 RPC 响应。失败仅告警，
-     * 不影响插件注册本身。
-     */
-    void UpdateWorkerAlgorithms(const dcp::v1::UpdateWorkerAlgorithmsRequest& request,
-                                dcp::v1::UpdateWorkerAlgorithmsResponse* response);
-
     /** @brief 上报 Worker 当前完整插件快照 */
     void ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
                               dcp::v1::ReportWorkerSnapshotResponse* response);
@@ -126,22 +115,22 @@ private:
      * 消除 RegisterWorker / UnregisterWorker 的结构重复。
      */
     template <typename Req, typename Resp>
-    void CallRpc(void (dcp::v1::MasterHttpService_Stub::*method)(google::protobuf::RpcController*, const Req*, Resp*,
-                                                                 google::protobuf::Closure*),
+    void CallRpc(void (dcp::v1::MasterWorkerControlService_Stub::*method)(google::protobuf::RpcController*, const Req*,
+                                                                          Resp*, google::protobuf::Closure*),
                  const Req& request, Resp* response);
 
-    brpc::Channel m_channel;                                  ///< brpc 通道，线程安全
-    std::unique_ptr<dcp::v1::MasterHttpService_Stub> m_stub;  ///< RPC Stub，由 Channel 创建
-    std::string m_controlPlaneSecret;                         ///< Worker→Master 控制面 HMAC 密钥
+    brpc::Channel m_channel;                                           ///< brpc 通道，线程安全
+    std::unique_ptr<dcp::v1::MasterWorkerControlService_Stub> m_stub;  ///< RPC Stub，由 Channel 创建
+    std::string m_controlPlaneSecret;                                  ///< Worker→Master 控制面 HMAC 密钥
 };
 
 // ==================== 模板实现（头文件内，支持跨翻译单元调用） ====================
 
 template <typename Req, typename Resp>
-void WorkerSchedulerClient::CallRpc(void (dcp::v1::MasterHttpService_Stub::*method)(google::protobuf::RpcController*,
-                                                                                    const Req*, Resp*,
-                                                                                    google::protobuf::Closure*),
-                                    const Req& request, Resp* response)
+void WorkerSchedulerClient::CallRpc(
+    void (dcp::v1::MasterWorkerControlService_Stub::*method)(google::protobuf::RpcController*, const Req*, Resp*,
+                                                             google::protobuf::Closure*),
+    const Req& request, Resp* response)
 {
     if (!m_stub) {
         response->set_code(static_cast<int>(ErrorCode::kUnavailable));

@@ -1,26 +1,31 @@
 /**
- * @file RpcJobExecutorTest.cpp
- * @brief RpcJobExecutor 接口契约和边界测试
+ * @file RemoteJobExecutorTest.cpp
+ * @brief RemoteJobExecutor 接口契约和边界测试
  */
 
 #include <gtest/gtest.h>
 
-#include "Executor/RpcJobExecutor.h"
+#include "Scheduler/RemoteJobExecutor.h"
 #include "plugin_runtime.pb.h"
 #include "plugins/PluginConstants.h"
 
 namespace dcp {
 namespace {
 
-TEST(RpcJobExecutorTest, ListAlgorithmsReturnsEmpty)
+std::optional<RemoteWorkerTarget> SelectNoWorker(const std::string&, const std::vector<std::string>&)
 {
-    RpcJobExecutor executor([]() -> brpc::Channel* { return nullptr; });
+    return std::nullopt;
+}
+
+TEST(RemoteJobExecutorTest, ListAlgorithmsReturnsEmpty)
+{
+    RemoteJobExecutor executor(SelectNoWorker);
     EXPECT_TRUE(executor.ListAlgorithms().empty());
 }
 
-TEST(RpcJobExecutorTest, ExecuteWithNullChannelReturnsFalse)
+TEST(RemoteJobExecutorTest, ExecuteWithNullChannelReturnsFalse)
 {
-    RpcJobExecutor executor([]() -> brpc::Channel* { return nullptr; });
+    RemoteJobExecutor executor(SelectNoWorker);
 
     dcp::plugin::v1::PluginExecuteRequest req;
     req.set_algorithm("test");
@@ -31,9 +36,9 @@ TEST(RpcJobExecutorTest, ExecuteWithNullChannelReturnsFalse)
     EXPECT_FALSE(executor.Execute(&req, &resp));
 }
 
-TEST(RpcJobExecutorTest, ExecuteWithoutRouteTargetReturnsMissingParameter)
+TEST(RemoteJobExecutorTest, ExecuteWithoutRouteTargetReturnsMissingParameter)
 {
-    RpcJobExecutor executor([]() -> brpc::Channel* { return nullptr; });
+    RemoteJobExecutor executor(SelectNoWorker);
 
     dcp::plugin::v1::PluginExecuteRequest request;
     request.set_algorithm("test");
@@ -45,13 +50,13 @@ TEST(RpcJobExecutorTest, ExecuteWithoutRouteTargetReturnsMissingParameter)
     EXPECT_EQ(response.message(), "缺少插件路由目标");
 }
 
-TEST(RpcJobExecutorTest, CustomMaxRetriesStored)
+TEST(RemoteJobExecutorTest, CustomMaxRetriesStored)
 {
     // Verify construction with custom retries doesn't crash
-    RpcJobExecutor executor1([]() -> brpc::Channel* { return nullptr; }, 5);
+    RemoteJobExecutor executor1(SelectNoWorker, {}, 5);
     EXPECT_TRUE(executor1.ListAlgorithms().empty());
 
-    RpcJobExecutor executor2([]() -> brpc::Channel* { return nullptr; });
+    RemoteJobExecutor executor2(SelectNoWorker);
     EXPECT_TRUE(executor2.ListAlgorithms().empty());
 }
 

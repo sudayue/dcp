@@ -9,7 +9,7 @@ DCP 使用 Master + Worker + Plugin Process 三层架构：
 | Master | 接收北向 HTTP/RPC 作业请求，维护作业生命周期，聚合 Worker 插件快照，并只向持有目标插件的 Worker 分发 |
 | Worker | 接收插件自注册，反向 Handshake 验证，维护实例租约和实时路由，转发 Execute |
 | Plugin Process | 独立实现 PluginRuntimeService，封装算法并主动向 Worker 注册、续租、注销 |
-| Standalone | 同进程组合 MasterServiceImpl 与 WorkerComponent，仍由外部插件进程主动注册 |
+| Standalone | 同进程组合 JobManager 与 WorkerComponent，仍由外部插件进程主动注册 |
 
 Worker 不扫描目录、不解压插件，也不拉起插件进程。插件进程由 systemd、Kubernetes 或部署脚本启动和重启。
 

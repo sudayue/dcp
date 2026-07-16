@@ -69,10 +69,10 @@ public:
      */
     struct Options
     {
-        std::string masterAddress;       ///\< Master 南向地址，格式 "ip:port"，默认 "127.0.0.1:8710"
-        std::string workerEndpoint;      ///\< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
-        int maxConcurrency = 4;          ///\< 最大并发作业数，默认 4
-        std::string pluginDatabasePath;  ///< 插件描述数据库路径
+        std::string masterControlAddress;  ///\< Master 南向地址，格式 "ip:port"，默认 "127.0.0.1:8710"
+        std::string workerEndpoint;        ///\< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
+        int maxConcurrency = 4;            ///\< 最大并发作业数，默认 4
+        std::string pluginDatabasePath;    ///< 插件描述数据库路径
         std::vector<std::string> allowedPluginEndpointHosts;  ///< 允许反连的插件主机或 DNS 后缀
         std::string pluginRegistrationSecret;                 ///< 插件注册 HMAC 共享密钥
 
@@ -85,7 +85,7 @@ public:
          * 以 CLI 参数传入，C++ 侧不持有。
          */
         Options()
-            : masterAddress(kDefaultMasterAddress),
+            : masterControlAddress(kDefaultMasterWorkerControlAddress),
               workerEndpoint(kDefaultWorkerEndpoint),
               maxConcurrency(kDefaultMaxConcurrency),
               pluginDatabasePath(kDefaultPluginDatabasePath)
@@ -164,7 +164,7 @@ private:
     static void* ReportAlgorithmsRoutine(void* arg);
 
     std::atomic<bool> m_started{false};                     ///< 启动状态标志
-    std::string m_masterAddress;                            ///< Master 地址
+    std::string m_masterControlAddress;                     ///< Master 地址
     std::string m_workerEndpoint;                           ///< Worker endpoint
     std::string m_workerInstanceId;                         ///< Worker 进程实例标识
     std::string m_masterEpoch;                              ///< 最近确认的 Master 进程标识

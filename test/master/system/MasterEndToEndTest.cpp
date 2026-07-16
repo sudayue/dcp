@@ -64,7 +64,8 @@ std::string BuildSubmitRequest(const std::string& payload)
 }
 
 // 从 JSON 字符串中提取 string 字段
-bool ExtractJsonStringValue(const std::string& json, const std::string& key, std::string* out) {
+bool ExtractJsonStringValue(const std::string& json, const std::string& key, std::string* out)
+{
     const std::string token = "\"" + key + "\":\"";
     const std::size_t begin = json.find(token);
     if (begin == std::string::npos) {
@@ -82,13 +83,17 @@ bool ExtractJsonStringValue(const std::string& json, const std::string& key, std
 }
 
 // 校验 ID 是否符合 UUID 格式：xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (36 字符)
-bool IsValidUuid(const std::string& id) {
-    if (id.size() != 36) return false;
+bool IsValidUuid(const std::string& id)
+{
+    if (id.size() != 36)
+        return false;
     for (size_t i = 0; i < 36; ++i) {
         if (i == 8 || i == 13 || i == 18 || i == 23) {
-            if (id[i] != '-') return false;
+            if (id[i] != '-')
+                return false;
         } else {
-            if (!std::isxdigit(static_cast<unsigned char>(id[i]))) return false;
+            if (!std::isxdigit(static_cast<unsigned char>(id[i])))
+                return false;
         }
     }
     return true;
@@ -96,31 +101,28 @@ bool IsValidUuid(const std::string& id) {
 
 // 创建 TestPluginRuntime 作为本地执行器，用于传给 MasterApp::Start()。
 // TestPluginRuntime 同时实现 JobExecutor，直接上转型共享所有权。
-std::shared_ptr<dcp::test::TestPluginRuntime> MakeStandaloneExecutor() {
+std::shared_ptr<dcp::test::TestPluginRuntime> MakeStandaloneExecutor()
+{
     return std::make_shared<dcp::test::TestPluginRuntime>();
-}
-
-// 避免测试 Worker 注册残留写入项目 config/workers.list
-std::string GetE2ETestWorkersListPath() {
-    return (fs::temp_directory_path() / "dcp_e2e_workers.list").string();
 }
 
 }  // namespace
 
 // ==================== 测试夹具 ====================
 
-class MasterEndToEndTest : public ::testing::Test {
+class MasterEndToEndTest : public ::testing::Test
+{
 protected:
-    static void SetUpTestSuite() {
+    static void SetUpTestSuite()
+    {
         dcp::test::TestPluginRuntime::Clear();
         dcp::test::TestPluginRuntime::Register("bellhop-tl", dcp::test::BlockingAlgorithm::Execute);
     }
 
-    static void TearDownTestSuite() {
-        dcp::test::TestPluginRuntime::Clear();
-    }
+    static void TearDownTestSuite() { dcp::test::TestPluginRuntime::Clear(); }
 
-    void TearDown() override {
+    void TearDown() override
+    {
         dcp::test::BlockingAlgorithm::Signal();
         dcp::test::BlockingAlgorithm::Reset();
     }
@@ -128,14 +130,18 @@ protected:
 
 // ==================== HTTP 提交 + 查询流程测试 ====================
 
-TEST_F(MasterEndToEndTest, Http_SubmitAndQuery_Job) {
+TEST_F(MasterEndToEndTest, Http_SubmitAndQuery_Job)
+{
     const int port = dcp::test::AllocateAvailablePort();
-    if (port <= 0) {
+    const int controlPort = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || controlPort <= 0) {
         GTEST_SKIP() << "cannot allocate loopback port in current environment";
     }
 
     const std::string listenAddress = "127.0.0.1:" + std::to_string(port);
-    dcp::MasterAppOptions masterOpts; masterOpts.port = port; masterOpts.masterConfig.workersList = GetE2ETestWorkersListPath();
+    dcp::MasterAppOptions masterOpts;
+    masterOpts.port = port;
+    masterOpts.workerControlPort = controlPort;
     dcp::MasterApp app(masterOpts);
     auto executor = MakeStandaloneExecutor();
     ASSERT_TRUE(app.Start(std::move(executor)));
@@ -178,14 +184,19 @@ TEST_F(MasterEndToEndTest, Http_SubmitAndQuery_Job) {
 
 // ==================== 系统测试 ====================
 
-TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd) {
+TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd)
+{
     const int port = dcp::test::AllocateAvailablePort();
-    if (port <= 0) {
+    const int controlPort = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || controlPort <= 0) {
         GTEST_SKIP() << "cannot allocate loopback port in current environment";
     }
 
     const std::string listenAddress = "127.0.0.1:" + std::to_string(port);
-    dcp::MasterAppOptions masterOpts; masterOpts.port = port; masterOpts.masterConfig.workersList = GetE2ETestWorkersListPath();
+    const std::string controlAddress = "127.0.0.1:" + std::to_string(controlPort);
+    dcp::MasterAppOptions masterOpts;
+    masterOpts.port = port;
+    masterOpts.workerControlPort = controlPort;
     dcp::MasterApp app(masterOpts);
     auto executor = MakeStandaloneExecutor();
     ASSERT_TRUE(app.Start(std::move(executor)));
@@ -202,7 +213,7 @@ TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd) {
 
     // 启动 Worker（用于心跳保活）
     dcp::WorkerSchedulerClient schedulerClient;
-    ASSERT_TRUE(schedulerClient.Init(listenAddress));
+    ASSERT_TRUE(schedulerClient.Init(controlAddress));
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:9204");
     dcp::v1::RegisterWorkerResponse regResp;
@@ -213,8 +224,7 @@ TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd) {
     submitCntl.http_request().uri() = "/api/dcp/v1/jobs/submit";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
-    submitCntl.request_attachment().append(
-        BuildSubmitRequest(kMinimalBhcPayload));
+    submitCntl.request_attachment().append(BuildSubmitRequest(kMinimalBhcPayload));
 
     httpChannel.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
@@ -242,14 +252,19 @@ TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd) {
 
 // ==================== Manual 策略系统测试 ====================
 
-TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd) {
+TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd)
+{
     const int port = dcp::test::AllocateAvailablePort();
-    if (port <= 0) {
+    const int controlPort = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || controlPort <= 0) {
         GTEST_SKIP() << "cannot allocate loopback port in current environment";
     }
 
     const std::string listenAddress = "127.0.0.1:" + std::to_string(port);
-    dcp::MasterAppOptions masterOpts; masterOpts.port = port; masterOpts.masterConfig.workersList = GetE2ETestWorkersListPath();
+    const std::string controlAddress = "127.0.0.1:" + std::to_string(controlPort);
+    dcp::MasterAppOptions masterOpts;
+    masterOpts.port = port;
+    masterOpts.workerControlPort = controlPort;
     dcp::MasterApp app(masterOpts);
     auto executor = MakeStandaloneExecutor();
     ASSERT_TRUE(app.Start(std::move(executor)));
@@ -266,7 +281,7 @@ TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd) {
 
     // 启动 Worker（用于心跳保活）
     dcp::WorkerSchedulerClient schedulerClient;
-    ASSERT_TRUE(schedulerClient.Init(listenAddress));
+    ASSERT_TRUE(schedulerClient.Init(controlAddress));
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:9205");
     dcp::v1::RegisterWorkerResponse regResp;
@@ -277,8 +292,7 @@ TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd) {
     submitCntl.http_request().uri() = "/api/dcp/v1/jobs/submit";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
-    submitCntl.request_attachment().append(
-        BuildSubmitRequest(kMinimalBhcPayload));
+    submitCntl.request_attachment().append(BuildSubmitRequest(kMinimalBhcPayload));
 
     httpChannel.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();

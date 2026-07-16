@@ -336,15 +336,14 @@ brpc Server 默认开启以下内置端点（`/status`、`/vars`、`/flags` 等�
 
 ### 南向 RPC 接口（非 HTTP）
 
-以下接口定义在 `MasterHttpService` proto 中，但**未注册到 `kRestfulMapping`**，仅通过 **baidu_std RPC** 协议（非 HTTP）访问：
+以下接口定义在独立的 `MasterWorkerControlService` proto 中，并监听 Worker 控制端口（默认 8711），
+仅通过 **baidu_std RPC** 协议（非 HTTP）访问：
 
 | RPC 方法 | 用途 | 请求 | 响应 |
 |----------|------|------|------|
-| `RegisterWorker` | Worker 向 Master 注册 | `{endpoint, supported_algorithms[]}` | `{code, message, detected_endpoint}` |
-| `UnregisterWorker` | Worker 向 Master 注销 | `{endpoint}` | `{code, message}` |
-| `LoadPlugin` | 运行时动态加载插件 | `{plugin_zip_path}` | `{code, message, plugin_id, algorithms[]}` |
-| `UnloadPlugin` | 运行时动态卸载插件 | `{plugin_id}` | `{code, message}` |
-| `ListPlugins` | 列出已加载插件 | `{}` | `{code, message, plugins[]}` |
+| `RegisterWorker` | Worker 向 Master 注册 | `{endpoint, worker_instance_id, ...}` | `{code, message, detected_endpoint, master_epoch}` |
+| `UnregisterWorker` | Worker 向 Master 注销 | `{endpoint, worker_instance_id, ...}` | `{code, message}` |
+| `ReportWorkerSnapshot` | Worker 上报插件目录快照 | `{endpoint, worker_instance_id, revision, plugins[], ...}` | `{code, message, master_epoch, accepted_revision}` |
 
 ### 插件注册协议（Standalone 模式）
 
@@ -361,8 +360,9 @@ Standalone 模式下额外注册了 `ModelRegistryService`（定义于 `src/comm
 
 | 文件 | 说明 |
 |------|------|
-| `src/common/proto/MasterHttp.proto` | MasterHttpService 定义（HTTP + RPC 统一服务） |
-| `src/common/proto/scheduler.proto` | 作业、Worker、算法消息定义 |
-| `src/common/proto/plugin_runtime.proto` | Worker ↔ Plugin Process 协议 |
-| `src/common/proto/plugin_registry.proto` | 插件容器注册协议（Standalone） |
-| `src/master/service/MasterServiceImpl.cpp` | 服务实现，含 `kRestfulMapping` URL 映射 |
+| `src/master/Proto/MasterHttp.proto` | MasterHttpService 北向接口与消息定义 |
+| `src/common/Proto/MasterWorkerControl.proto` | MasterWorkerControlService 南向控制接口定义 |
+| `src/common/Proto/scheduler.proto` | Master → Worker 执行协议与共享插件消息 |
+| `src/common/Proto/plugin_runtime.proto` | Worker ↔ Plugin Process 协议 |
+| `src/common/Proto/plugin_registry.proto` | 插件容器注册协议（Standalone） |
+| `src/master/Gateway/MasterHttpGateway.cpp` | 北向服务实现，含 RESTful URL 映射 |

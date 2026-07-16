@@ -12,6 +12,7 @@ DCP 使用 **YAML 配置文件**，不再依赖 gflags 命令行参数。唯一�
 
 master:
   port: 8710
+  worker_control_port: 8711
   channel:
     connect_timeout_ms: 3000
     timeout_ms: 120000
@@ -20,7 +21,7 @@ master:
   max_completed_jobs: 100
 
 worker:
-  master_address: "127.0.0.1:8710"
+  master_control_address: "127.0.0.1:8711"
   endpoint: "127.0.0.1:8720"
   max_concurrency: 4
 
@@ -40,6 +41,7 @@ logging:
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `port` | int | 8710 | HTTP 服务监听端口 |
+| `worker_control_port` | int | 8711 | Worker 控制 RPC 监听端口 |
 | `channel.connect_timeout_ms` | int | 3000 | brpc Channel 连接超时（毫秒） |
 | `channel.timeout_ms` | int | 120000 | RPC 调用超时（毫秒） |
 | `channel.max_retry` | int | 3 | RPC 失败最大重试次数 |
@@ -50,7 +52,7 @@ logging:
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `master_address` | string | `127.0.0.1:8710` | Master 地址（ip:port） |
+| `master_control_address` | string | `127.0.0.1:8711` | Master Worker 控制地址（ip:port） |
 | `endpoint` | string | `127.0.0.1:8720` | Worker 自身监听地址 |
 | `max_concurrency` | int | 4 | 最大并发执行数 |
 
@@ -74,7 +76,6 @@ logging:
 
 | 常量 | 值 | 说明 |
 |------|-----|------|
-| `kWorkersListPath` | `./config/workers.list` | Worker 命名服务文件 |
 | `kPluginDir` | `./plugins` | 插件包根目录 |
 | `kPluginZipDir` | `./plugin_zips` | ZIP 插件包存放目录 |
 

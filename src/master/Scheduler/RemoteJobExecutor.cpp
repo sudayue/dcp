@@ -1,57 +1,36 @@
 /**
- * @file RpcJobExecutor.cpp
+ * @file RemoteJobExecutor.cpp
  * @brief RPC 作业执行器实现
  *
  * 通过 brpc 调用远程 WorkerService::ExecuteJob 执行作业，
  * 将 ExecuteJobResponse 转换为统一的 PluginExecuteResponse。
  */
 
-#include "RpcJobExecutor.h"
+#include "RemoteJobExecutor.h"
 
 #include <brpc/controller.h>
 #include <bthread/bthread.h>
 
-#include "Observability/PluginMetrics.h"
-#include "scheduler.pb.h"
-#include "plugins/PluginConstants.h"
 #include "Log/Log.h"
+#include "Observability/PluginMetrics.h"
+#include "plugins/PluginConstants.h"
+#include "scheduler.pb.h"
 
 namespace dcp {
 
-namespace {
-// GetPluginsInfo 查询 RPC 超时（ms）。元数据查询非热路径，给足 3s。
-constexpr int kGetPluginsInfoRpcTimeoutMs = 3000;
-}  // namespace
-
-RpcJobExecutor::RpcJobExecutor(ChannelProvider channelProvider, int maxRetries)
-    : m_targetProvider([provider = std::move(channelProvider)](
-                           const std::string&, const std::vector<std::string>&) -> std::optional<RpcWorkerTarget> {
-          if (!provider) {
-              return std::nullopt;
-          }
-          brpc::Channel* channel = provider();
-          if (channel == nullptr) {
-              return std::nullopt;
-          }
-          return RpcWorkerTarget{"", channel};
-      }),
-      m_maxRetries(maxRetries)
-{
-}
-
-RpcJobExecutor::RpcJobExecutor(TargetedChannelProvider targetProvider, PluginInfoProvider pluginInfoProvider,
-                               int maxRetries)
+RemoteJobExecutor::RemoteJobExecutor(TargetedChannelProvider targetProvider, PluginInfoProvider pluginInfoProvider,
+                                     int maxRetries)
     : m_targetProvider(std::move(targetProvider)),
       m_pluginInfoProvider(std::move(pluginInfoProvider)),
       m_maxRetries(maxRetries)
 {
 }
 
-bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* pluginReq,
-                             dcp::plugin::v1::PluginExecuteResponse* pluginResp)
+bool RemoteJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* pluginReq,
+                                dcp::plugin::v1::PluginExecuteResponse* pluginResp)
 {
     if (!pluginReq || !pluginResp) {
-        ERRLOG("null request or response pointer");
+        ERRLOG("作业执行请求或响应指针为空");
         return false;
     }
 
@@ -75,11 +54,11 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
 
     if (!m_targetProvider) {
         pluginResp->set_code(kPluginErrorTransportError);
-        pluginResp->set_message("channel provider not initialized");
+        pluginResp->set_message("Worker 路由提供器尚未初始化");
         return false;
     }
 
-    INFOLOG("dispatching: job=%s plugin_id=%s algorithm=%s", pluginReq->request_id().c_str(),
+    INFOLOG("正在分发作业：job=%s plugin_id=%s algorithm=%s", pluginReq->request_id().c_str(),
             pluginReq->plugin_id().c_str(), pluginReq->algorithm().c_str());
 
     // 带重试的 RPC 调用
@@ -107,7 +86,7 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
             PluginMetrics::Instance().RecordTransportError();
             if (attempt < m_maxRetries) {
                 PluginMetrics::Instance().RecordDispatchRetry();
-                WARNLOG("RPC failed (attempt %d/%d): job=%s, plugin_id=%s, error=%s, retrying...", attempt + 1,
+                WARNLOG("RPC 调用失败，准备重试：attempt=%d/%d job=%s plugin_id=%s error=%s", attempt + 1,
                         m_maxRetries + 1, pluginReq->request_id().c_str(), pluginReq->plugin_id().c_str(),
                         cntl.ErrorText().c_str());
                 bthread_usleep(1000 * 1000);  // 1s backoff
@@ -116,7 +95,7 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
             // 重试耗尽
             pluginResp->set_code(kPluginErrorTransportError);
             pluginResp->set_message(cntl.ErrorText());
-            WARNLOG("RPC failed after %d attempts: job=%s, plugin_id=%s, error=%s", m_maxRetries + 1,
+            WARNLOG("RPC 调用在 %d 次尝试后仍失败：job=%s plugin_id=%s error=%s", m_maxRetries + 1,
                     pluginReq->request_id().c_str(), pluginReq->plugin_id().c_str(), cntl.ErrorText().c_str());
             return false;
         }
@@ -132,9 +111,8 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
                 continue;
             }
             // 业务失败或无结果
-            WARNLOG("worker returned business error: job=%s, plugin_id=%s, code=%d, msg=%s",
-                    pluginReq->request_id().c_str(), pluginReq->plugin_id().c_str(), rpcResp.code(),
-                    rpcResp.message().c_str());
+            WARNLOG("Worker 返回业务错误：job=%s plugin_id=%s code=%d message=%s", pluginReq->request_id().c_str(),
+                    pluginReq->plugin_id().c_str(), rpcResp.code(), rpcResp.message().c_str());
             pluginResp->set_code(rpcResp.code());
             pluginResp->set_message(rpcResp.message());
             return true;
@@ -150,49 +128,16 @@ bool RpcJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plugin
 
     // 不应到达此处，但作为安全保障
     pluginResp->set_code(kPluginErrorTransportError);
-    pluginResp->set_message("retry loop exhausted unexpectedly");
+    pluginResp->set_message("RPC 重试循环意外结束");
     return false;
 }
 
-std::vector<dcp::v1::PluginInfo> RpcJobExecutor::GetPluginsInfo() const
+std::vector<dcp::v1::PluginInfo> RemoteJobExecutor::GetPluginsInfo() const
 {
     if (m_pluginInfoProvider) {
         return m_pluginInfoProvider();
     }
-    if (!m_targetProvider) {
-        WARNLOG("channel provider not initialized");
-        return {};
-    }
-
-    const auto target = m_targetProvider("", {});
-    if (!target.has_value() || target->channel == nullptr) {
-        WARNLOG("no available worker channel");
-        return {};
-    }
-
-    // 仅供旧 ChannelProvider 兼容路径使用；新路径由 Master 快照目录直接提供聚合元数据。
-    dcp::v1::WorkerService_Stub stub(target->channel);
-    dcp::v1::GetPluginsInfoRequest req;
-    dcp::v1::GetPluginsInfoResponse resp;
-    brpc::Controller cntl;
-    cntl.set_timeout_ms(kGetPluginsInfoRpcTimeoutMs);
-
-    stub.GetPluginsInfo(&cntl, &req, &resp, nullptr);
-    if (cntl.Failed()) {
-        WARNLOG("GetPluginsInfo RPC failed: error=%s", cntl.ErrorText().c_str());
-        return {};
-    }
-    if (resp.code() != 0) {
-        WARNLOG("GetPluginsInfo business error: code=%d msg=%s", resp.code(), resp.message().c_str());
-        return {};
-    }
-
-    std::vector<dcp::v1::PluginInfo> result;
-    result.reserve(resp.plugins_size());
-    for (const auto& plugin : resp.plugins()) {
-        result.push_back(plugin);
-    }
-    return result;
+    return {};
 }
 
 }  // namespace dcp
