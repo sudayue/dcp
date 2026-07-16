@@ -48,7 +48,7 @@ public:
         brpc::ClosureGuard doneGuard(done);
         response->set_code(0);
         response->set_message("执行成功");
-        response->mutable_result()->set_result(m_result);
+        (*response->mutable_result()->mutable_result()->mutable_fields())["value"].set_string_value(m_result);
     }
 
     void HealthCheck(google::protobuf::RpcController* /*controller*/,
@@ -151,7 +151,7 @@ TEST(DistributedPluginRoutingTest, ExplicitPluginIdIsNotOverriddenByDefaultCatal
     dcp::plugin::v1::PluginExecuteResponse response;
     ASSERT_TRUE(executor.Execute(&request, &response));
     ASSERT_EQ(response.code(), 0);
-    EXPECT_EQ(response.result().result(), "requested-result");
+    EXPECT_EQ(response.result().result().fields().at("value").string_value(), "requested-result");
 
     workerServer.Stop(0);
     workerServer.Join();
@@ -208,7 +208,7 @@ TEST(DistributedPluginRoutingTest, SnapshotMismatchRetriesOnDifferentWorker)
 
     ASSERT_TRUE(executor.Execute(&request, &response));
     ASSERT_EQ(0, response.code());
-    EXPECT_EQ("affinity-result", response.result().result());
+    EXPECT_EQ("affinity-result", response.result().result().fields().at("value").string_value());
 
     staleWorkerServer.Stop(0);
     staleWorkerServer.Join();

@@ -9,6 +9,7 @@
 
 #include <brpc/closure_guard.h>
 
+#include "plugins/PluginResultJson.h"
 #include "plugins/PluginConstants.h"
 #include "Observability/PluginMetrics.h"
 #include "Log/Log.h"
@@ -33,8 +34,8 @@ void PluginHostService::Handshake(google::protobuf::RpcController* controller,
 
     if (request->protocol_version() != m_manifest.protocolVersion) {
         response->set_code(kPluginErrorProtocolMismatch);
-        response->set_message("protocol version mismatch: got " + std::to_string(request->protocol_version()) +
-                              ", expected " + std::to_string(m_manifest.protocolVersion));
+        response->set_message("协议版本不匹配：收到 " + std::to_string(request->protocol_version()) + "，期望 " +
+                              std::to_string(m_manifest.protocolVersion));
         return;
     }
 
@@ -135,10 +136,23 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
         PluginMetrics::Instance().RecordExecutionError();
     }
 
-    // ExecutionResult → protobuf
-    response->set_code(execResult.code);
+    if (execResult.code != 0) {
+        response->set_code(execResult.code);
+        response->set_message(execResult.message);
+        return;
+    }
+
+    google::protobuf::Struct parsedResult;
+    if (!ParsePluginResultJson(execResult.result, &parsedResult)) {
+        PluginMetrics::Instance().RecordExecutionError();
+        response->set_code(kPluginErrorAlgorithmOutput);
+        response->set_message("插件结果必须为 JSON object");
+        return;
+    }
+
+    response->set_code(kPluginErrorOk);
     response->set_message(execResult.message);
-    response->mutable_result()->set_result(execResult.result);
+    response->mutable_result()->mutable_result()->CopyFrom(parsedResult);
 }
 
 bool PluginHostService::AcquireExecutionSlot()

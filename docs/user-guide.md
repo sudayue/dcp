@@ -132,7 +132,7 @@ curl -X POST http://127.0.0.1:8710/api/dcp/v1/plugins/abc123def456/jobs/calculat
   "job_id": "job-20240601-001",
   "status": "completed",
   "result": {
-    "result": "<base64 编码结果>"
+    "output": "插件定义的对象结果"
   }
 }
 ```

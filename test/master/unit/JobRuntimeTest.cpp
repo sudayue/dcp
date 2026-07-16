@@ -9,7 +9,9 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <string>
+#include <thread>
 
 #include "Job/JobRuntime.h"
 #include "scheduler.pb.h"
@@ -35,6 +37,22 @@ protected:
 
     std::unique_ptr<JobRuntime> runtime;
 };
+
+TEST(JobRuntimeLifecycleTest, DestructionWakesEvictionThreadPromptly)
+{
+    auto runtime = std::make_unique<JobRuntime>();
+    dcp::v1::JobResponse response;
+    runtime->CreateJob(kMinimalBhcPayload, &response);
+    ASSERT_EQ(response.code(), 0);
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    const auto destructionStartedAt = std::chrono::steady_clock::now();
+    runtime.reset();
+    const auto destructionLatency =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - destructionStartedAt);
+
+    EXPECT_LT(destructionLatency.count(), 1000);
+}
 
 // ==================== CreateJob 测试 ====================
 
@@ -95,14 +113,14 @@ TEST_F(JobRuntimeTest, CompleteJob_Success)
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::plugin::v1::AlgorithmResult algoResult;
-    algoResult.set_result("result data");
+    (*algoResult.mutable_result()->mutable_fields())["value"].set_string_value("result data");
     runtime->CompleteJob(submitResp.job_id(), algoResult, "ok", true);
 
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
     EXPECT_EQ(queryResp.status(), "SUCCESS");
-    ASSERT_FALSE(queryResp.result().empty());
-    EXPECT_EQ(queryResp.result(), "result data");
+    ASSERT_TRUE(queryResp.has_result());
+    EXPECT_EQ(queryResp.result().fields().at("value").string_value(), "result data");
     EXPECT_EQ(queryResp.progress(), 100.0);
 }
 
@@ -113,14 +131,14 @@ TEST_F(JobRuntimeTest, CompleteJob_Success_Json)
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::plugin::v1::AlgorithmResult algoResult;
-    algoResult.set_result(R"({"key":"value"})");
+    (*algoResult.mutable_result()->mutable_fields())["key"].set_string_value("value");
     runtime->CompleteJob(submitResp.job_id(), algoResult, "ok", true);
 
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
     EXPECT_EQ(queryResp.status(), "SUCCESS");
-    ASSERT_FALSE(queryResp.result().empty());
-    EXPECT_EQ(queryResp.result(), R"({"key":"value"})");
+    ASSERT_TRUE(queryResp.has_result());
+    EXPECT_EQ(queryResp.result().fields().at("key").string_value(), "value");
     EXPECT_EQ(queryResp.progress(), 100.0);
 }
 
@@ -153,7 +171,7 @@ TEST_F(JobRuntimeTest, CompleteJob_AlreadyTerminal)
     ASSERT_EQ(submitResp.code(), 0);
 
     dcp::plugin::v1::AlgorithmResult algoResult;
-    algoResult.set_result("first result");
+    (*algoResult.mutable_result()->mutable_fields())["value"].set_string_value("first result");
     runtime->CompleteJob(submitResp.job_id(), algoResult, "ok", true);
 
     dcp::plugin::v1::AlgorithmResult emptyResult;
@@ -162,8 +180,8 @@ TEST_F(JobRuntimeTest, CompleteJob_AlreadyTerminal)
     dcp::v1::QueryJobResponse queryResp;
     runtime->QueryJob(submitResp.job_id(), &queryResp);
     EXPECT_EQ(queryResp.status(), "SUCCESS");
-    ASSERT_FALSE(queryResp.result().empty());
-    EXPECT_EQ(queryResp.result(), "first result");
+    ASSERT_TRUE(queryResp.has_result());
+    EXPECT_EQ(queryResp.result().fields().at("value").string_value(), "first result");
 }
 
 // ==================== CompleteJob 测试（sync 回调路径）====================
@@ -179,13 +197,13 @@ TEST_F(JobRuntimeTest, CompleteJob_CallbackSuccess)
                            [&](JobState state, const dcp::plugin::v1::AlgorithmResult& result, const std::string&) {
                                called = true;
                                cbState = state;
-                               cbResult = result.result();
+                               cbResult = result.result().fields().at("value").string_value();
                            });
 
     EXPECT_FALSE(jobId.empty());
 
     dcp::plugin::v1::AlgorithmResult algoResult;
-    algoResult.set_result("sync result");
+    (*algoResult.mutable_result()->mutable_fields())["value"].set_string_value("sync result");
     runtime->CompleteJob(jobId, algoResult, "ok", true);
 
     EXPECT_TRUE(called);

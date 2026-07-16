@@ -364,7 +364,7 @@ void JobManager::Calculate(int id, const std::string& pluginId, const std::strin
         response->set_job_id(jobId);
         response->set_status(JobStateToString(syncResult->GetState()));
         if (syncResult->GetState() == JobState::kSuccess) {
-            response->set_result(syncResult->GetResult().result());
+            response->mutable_result()->CopyFrom(syncResult->GetResult().result());
         }
     }
 }

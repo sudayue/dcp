@@ -17,7 +17,13 @@
 #ifndef DCP_COMMON_PLUGIN_CONSTANTS_H
 #define DCP_COMMON_PLUGIN_CONSTANTS_H
 
+#include <cstdint>
+
 namespace dcp {
+
+// ===== 协议版本 =====
+
+constexpr int kPluginProtocolVersion = 3;
 
 // ===== 错误码 =====
 

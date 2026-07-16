@@ -22,6 +22,12 @@ target_compile_features(dcp_plugin_sdk INTERFACE cxx_std_11)
 # 仅构建期依赖：安装后的外部插件自带 spdlog，不强制导出 dcp_log
 target_link_libraries(dcp_plugin_sdk INTERFACE $<BUILD_INTERFACE:dcp::log>)
 
+# 插件算法 JSON 输出到协议 Struct 的唯一转换点；Master/Worker 不依赖其实现。
+add_library(dcp_plugin_result_json STATIC PluginResultJson.cpp)
+target_include_directories(dcp_plugin_result_json PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_compile_features(dcp_plugin_result_json PUBLIC cxx_std_17)
+target_link_libraries(dcp_plugin_result_json PUBLIC protobuf::libprotobuf)
+
 # ===== 安装规则 =====
 # 从本目录（单一事实源）安装公共 SDK 头到 include/plugins/，避免两份拷贝漂移。
 

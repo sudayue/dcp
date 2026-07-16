@@ -17,6 +17,7 @@ target_link_libraries(dcp_plugin_host
     PRIVATE
         dcp_common
         dcp_plugin_registration
+        dcp_plugin_result_json
         dl
 )
 

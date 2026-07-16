@@ -10,6 +10,7 @@
 
 #include <brpc/closure_guard.h>
 
+#include "plugins/PluginResultJson.h"
 #include "plugins/PluginConstants.h"
 #include "Observability/PluginMetrics.h"
 #include "Log/Log.h"
@@ -36,15 +37,15 @@ void ModelManagerService::Handshake(google::protobuf::RpcController* controller,
     (void)controller;
     brpc::ClosureGuard guard(done);
 
-    if (request->protocol_version() != 2) {
+    if (request->protocol_version() != kPluginProtocolVersion) {
         response->set_code(kPluginErrorProtocolMismatch);
-        response->set_message("protocol version mismatch: got " + std::to_string(request->protocol_version()) +
-                              ", expected 2");
+        response->set_message("协议版本不匹配：收到 " + std::to_string(request->protocol_version()) + "，期望 " +
+                              std::to_string(kPluginProtocolVersion));
         return;
     }
 
     response->set_code(kPluginErrorOk);
-    response->set_protocol_version(2);
+    response->set_protocol_version(kPluginProtocolVersion);
     response->set_plugin_id(m_pluginId);
     response->set_plugin_version(m_pluginVersion);
     response->set_instance_id(m_instanceId);
@@ -118,11 +119,17 @@ void ModelManagerService::Execute(google::protobuf::RpcController* controller,
         return;
     }
 
+    google::protobuf::Struct parsedResult;
+    if (!ParsePluginResultJson(output, &parsedResult)) {
+        PluginMetrics::Instance().RecordExecutionError();
+        response->set_code(kPluginErrorAlgorithmOutput);
+        response->set_message("模型结果必须为 JSON object");
+        return;
+    }
+
     response->set_code(kPluginErrorOk);
     response->set_message("ok");
-    if (!output.empty()) {
-        response->mutable_result()->set_result(output);
-    }
+    response->mutable_result()->mutable_result()->CopyFrom(parsedResult);
 
     INFOLOG("Execute succeeded: algorithm=%s", effectiveAlgorithm.c_str());
 }

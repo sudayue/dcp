@@ -5,6 +5,8 @@ package dcp.v1;
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
+import "google/protobuf/struct.proto";
+
 // Master 北向作业与查询接口。
 service MasterHttpService {
     rpc SubmitJob(JobRequest) returns (JobResponse);
@@ -27,7 +29,7 @@ message JobResponse {
     string message = 2;
     string job_id = 3;
     string status = 4;
-    string result = 6;
+    google.protobuf.Struct result = 6;
 }
 
 message QueryJobRequest {
@@ -41,7 +43,7 @@ message QueryJobResponse {
     string job_id = 4;
     string status = 5;
     double progress = 6;
-    string result = 7;
+    google.protobuf.Struct result = 7;
 }
 
 message ListAlgorithmsRequest {}

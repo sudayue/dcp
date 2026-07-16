@@ -72,7 +72,7 @@ public:
 
         response->set_code(0);
         response->set_message("executed");
-        response->mutable_result()->set_result("fake-result");
+        (*response->mutable_result()->mutable_result()->mutable_fields())["value"].set_string_value("fake-result");
     }
 
     void HealthCheck(google::protobuf::RpcController* /*cntl*/,
@@ -178,7 +178,7 @@ TEST_F(WorkerComponentTest, RegisterAndExecuteByPluginId)
     dcp::plugin::v1::PluginExecuteResponse resp;
     ASSERT_TRUE(m_workerComponent->Execute(&req, &resp));
     EXPECT_EQ(resp.code(), 0);
-    EXPECT_EQ(resp.result().result(), "fake-result");
+    EXPECT_EQ(resp.result().result().fields().at("value").string_value(), "fake-result");
     EXPECT_EQ(m_pluginService->lastRequest.plugin_id(), "abc123def456");
     EXPECT_EQ(m_pluginService->lastRequest.algorithm(), "my-func");
     EXPECT_EQ(m_pluginService->lastRequest.request_id(), "job-1");
@@ -424,7 +424,7 @@ TEST_F(WorkerComponentTest, StaleExecuteFailureDoesNotEvictReplacementInstance)
 
     dcp::plugin::v1::PluginExecuteResponse replacementResponse;
     EXPECT_TRUE(m_workerComponent->Execute(&request, &replacementResponse));
-    EXPECT_EQ(replacementResponse.result().result(), "fake-result");
+    EXPECT_EQ(replacementResponse.result().result().fields().at("value").string_value(), "fake-result");
     EXPECT_EQ(replacementService.lastRequest.plugin_id(), kPluginId);
 
     replacementServer.Stop(0);

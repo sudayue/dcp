@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 
 #include "PluginHostService.h"
+#include "plugins/PluginConstants.h"
 
 namespace dcp {
 namespace {
@@ -68,7 +69,7 @@ PluginManifest MakeManifest()
     PluginManifest manifest;
     manifest.pluginId = "host-test-plugin";
     manifest.pluginVersion = "1.0";
-    manifest.protocolVersion = 2;
+    manifest.protocolVersion = kPluginProtocolVersion;
     manifest.algorithms = {"calculate"};
     manifest.maxConcurrency = 1;
     manifest.maxQueueDepth = 16;
@@ -106,6 +107,25 @@ TEST(PluginHostServiceTest, ContainsPluginExceptions)
     EXPECT_EQ(response.message(), "插件执行异常");
 }
 
+TEST(PluginHostServiceTest, HandshakeUsesCurrentProtocolVersion)
+{
+    TestPlugin* plugin = nullptr;
+    auto service = MakeService(&plugin);
+
+    dcp::plugin::v1::PluginHandshakeRequest currentRequest;
+    currentRequest.set_protocol_version(kPluginProtocolVersion);
+    dcp::plugin::v1::PluginHandshakeResponse currentResponse;
+    service->Handshake(nullptr, &currentRequest, &currentResponse, nullptr);
+    EXPECT_EQ(currentResponse.code(), kPluginErrorOk);
+    EXPECT_EQ(currentResponse.protocol_version(), kPluginProtocolVersion);
+
+    dcp::plugin::v1::PluginHandshakeRequest oldRequest;
+    oldRequest.set_protocol_version(kPluginProtocolVersion - 1);
+    dcp::plugin::v1::PluginHandshakeResponse oldResponse;
+    service->Handshake(nullptr, &oldRequest, &oldResponse, nullptr);
+    EXPECT_EQ(oldResponse.code(), kPluginErrorProtocolMismatch);
+}
+
 TEST(PluginHostServiceTest, ContainsHealthCheckExceptions)
 {
     TestPlugin* plugin = nullptr;
@@ -132,6 +152,48 @@ TEST(PluginHostServiceTest, EnforcesPayloadAndResultLimits)
     service->Execute(nullptr, &request, &resultResponse, nullptr);
     EXPECT_NE(resultResponse.code(), 0);
     EXPECT_FALSE(resultResponse.has_result());
+}
+
+TEST(PluginHostServiceTest, RejectsResultThatIsNotJsonObject)
+{
+    TestPlugin* plugin = nullptr;
+    auto service = MakeService(&plugin);
+    const auto request = MakeRequest();
+
+    plugin->output = R"([1,2,3])";
+    dcp::plugin::v1::PluginExecuteResponse arrayResponse;
+    service->Execute(nullptr, &request, &arrayResponse, nullptr);
+    EXPECT_EQ(arrayResponse.code(), kPluginErrorAlgorithmOutput);
+    EXPECT_FALSE(arrayResponse.has_result());
+
+    plugin->output = "plain text";
+    dcp::plugin::v1::PluginExecuteResponse textResponse;
+    service->Execute(nullptr, &request, &textResponse, nullptr);
+    EXPECT_EQ(textResponse.code(), kPluginErrorAlgorithmOutput);
+    EXPECT_FALSE(textResponse.has_result());
+
+    plugin->output.clear();
+    dcp::plugin::v1::PluginExecuteResponse emptyResponse;
+    service->Execute(nullptr, &request, &emptyResponse, nullptr);
+    EXPECT_EQ(emptyResponse.code(), kPluginErrorAlgorithmOutput);
+    EXPECT_FALSE(emptyResponse.has_result());
+}
+
+TEST(PluginHostServiceTest, ReturnsJsonObjectAsStruct)
+{
+    TestPlugin* plugin = nullptr;
+    auto service = MakeService(&plugin);
+    plugin->output = R"({"accepted":true,"count":2})";
+
+    const auto request = MakeRequest();
+    dcp::plugin::v1::PluginExecuteResponse response;
+    service->Execute(nullptr, &request, &response, nullptr);
+
+    ASSERT_EQ(response.code(), 0);
+    ASSERT_TRUE(response.has_result());
+    const auto& fields = response.result().result().fields();
+    EXPECT_TRUE(fields.at("accepted").bool_value());
+    EXPECT_EQ(fields.at("count").number_value(), 2.0);
 }
 
 TEST(PluginHostServiceTest, DefaultConcurrencyIsSerialized)

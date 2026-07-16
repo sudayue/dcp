@@ -13,10 +13,12 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 
 #include "Executor/JobExecutor.h"
 #include "MasterApp.h"
 #include "PortUtils.h"
+#include "TestHelpers.h"
 
 namespace dcp {
 namespace {
@@ -35,7 +37,7 @@ public:
         m_requestReceived.notify_all();
         response->set_code(0);
         response->set_message("ok");
-        response->mutable_result()->set_result(R"({"accepted":true})");
+        (*response->mutable_result()->mutable_result()->mutable_fields())["accepted"].set_bool_value(true);
         return true;
     }
 
@@ -93,6 +95,12 @@ TEST(MasterHttpPayloadMigrationTest, RawCalculateRouteForwardsOriginalBodyAndPat
     const auto capturedRequest = executor->GetLastRequest();
     EXPECT_EQ(capturedRequest.plugin_id(), "abc123def456");
     EXPECT_EQ(capturedRequest.payload_json(), rawPayload);
+    const std::string responseBody = controller.response_attachment().to_string();
+    const auto responseJson = nlohmann::json::parse(responseBody);
+    ASSERT_TRUE(responseJson.contains("result")) << responseBody;
+    ASSERT_TRUE(responseJson.at("result").is_object()) << responseBody;
+    ASSERT_TRUE(responseJson.at("result").contains("accepted")) << responseBody;
+    EXPECT_EQ(responseJson.at("result").at("accepted"), true);
 
     app.Stop();
 }
@@ -130,6 +138,33 @@ TEST(MasterHttpPayloadMigrationTest, RawSubmitRouteAcceptsEmptyObject)
     const auto capturedRequest = executor->GetLastRequest();
     EXPECT_EQ(capturedRequest.plugin_id(), "abc123def456");
     EXPECT_EQ(capturedRequest.payload_json(), "{}");
+
+    const auto submitResponse = nlohmann::json::parse(controller.response_attachment().to_string());
+    ASSERT_TRUE(submitResponse.contains("job_id"));
+
+    nlohmann::json queryResponse;
+    std::string queryError;
+    const bool isCompleted = test::PollUntil(
+        [&]() {
+            brpc::Controller queryController;
+            queryController.http_request().uri() =
+                "/api/dcp/v1/jobs/status?job_id=" + submitResponse.at("job_id").get<std::string>();
+            queryController.http_request().set_method(brpc::HTTP_METHOD_GET);
+            channel.CallMethod(nullptr, &queryController, nullptr, nullptr, nullptr);
+            if (queryController.Failed()) {
+                queryError = queryController.ErrorText();
+                return false;
+            }
+            queryError.clear();
+            queryResponse = nlohmann::json::parse(queryController.response_attachment().to_string());
+            return queryResponse.value("status", "") == "SUCCESS";
+        },
+        1000);
+
+    ASSERT_TRUE(queryError.empty()) << queryError;
+    ASSERT_TRUE(isCompleted);
+    ASSERT_TRUE(queryResponse.at("result").is_object());
+    EXPECT_EQ(queryResponse.at("result").at("accepted"), true);
 
     app.Stop();
 }

@@ -12,11 +12,13 @@ package dcp.plugin.v1;
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
+import "google/protobuf/struct.proto";
+
 // ==================== 通用消息 ====================
 
 // 通用算法结果，所有组件（Master/Worker/Plugin）共知。
 message AlgorithmResult {
-    string result = 1;              ///< 算法结果内容（JSON/文本）
+    google.protobuf.Struct result = 1;  ///< 插件定义的 JSON object 结果
 }
 
 // ==================== Handshake ====================

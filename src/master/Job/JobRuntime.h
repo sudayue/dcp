@@ -19,6 +19,8 @@
 #include <unordered_map>
 
 #include <bthread/bthread.h>
+#include <bthread/condition_variable.h>
+#include <bthread/mutex.h>
 
 #include "Config/AppConfig.h"
 #include "Job/JobModel.h"
@@ -136,7 +138,7 @@ private:
     /// TTL 淘汰：移除所有已过期的作业（调用方须持写锁）
     void EvictExpiredJobsInternal(int64_t nowMs);
 
-    /// 后台 TTL 淘汰线程入口（bthread，10 分钟周期）
+    /// 后台 TTL 淘汰线程入口（bthread，10 秒周期）
     static void* TtlEvictionRoutine(void* arg);
 
     // Job 存储
@@ -151,9 +153,11 @@ private:
 
     // 后台 TTL 淘汰
     std::atomic<bool> m_ttlRunning{false};
-    bool m_ttlStarted{false};             ///< TTL bthread 是否已启动（仅启动成功时置 true）
-    bthread_t m_ttlBthread{};             ///< TTL bthread 句柄，析构时 join
-    int64_t m_jobTtlMs = 10 * 60 * 1000;  ///< 已完成作业存活时间（默认 10 分钟）
+    bool m_ttlStarted{false};                ///< TTL bthread 是否已启动（仅启动成功时置 true）
+    bthread_t m_ttlBthread{};                ///< TTL bthread 句柄，析构时 join
+    bthread::Mutex m_ttlWaitMutex;           ///< 保护停止通知与条件等待，避免丢失唤醒
+    bthread::ConditionVariable m_ttlWaitCv;  ///< 析构时唤醒后台 TTL bthread
+    int64_t m_jobTtlMs = 10 * 60 * 1000;     ///< 已完成作业存活时间（默认 10 分钟）
 };
 
 }  // namespace dcp

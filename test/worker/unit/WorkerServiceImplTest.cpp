@@ -47,7 +47,7 @@ public:
 
         // 默认返回结果
         dcp::plugin::v1::AlgorithmResult algoResult;
-        algoResult.set_result("hello runtime");
+        (*algoResult.mutable_result()->mutable_fields())["message"].set_string_value("hello runtime");
         pluginResp->mutable_result()->CopyFrom(algoResult);
 
         pluginResp->set_code(0);
@@ -91,7 +91,7 @@ TEST(WorkerServiceImplTest, ResultIsReturnedToCaller)
     EXPECT_EQ(response.code(), 0);
     EXPECT_EQ(response.message(), "ok");
     ASSERT_TRUE(response.has_result());
-    EXPECT_EQ(response.result().result(), "hello runtime");
+    EXPECT_EQ(response.result().result().fields().at("message").string_value(), "hello runtime");
 }
 
 TEST(WorkerServiceImplTest, BusinessErrorBecomesWorkerFailure)

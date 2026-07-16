@@ -117,8 +117,7 @@ POST /api/dcp/v1/plugins/{plugin_id}/jobs/calculate
 | `message` | string | 状态描述 |
 | `job_id` | string | 作业唯一 ID |
 | `status` | string | `SUCCESS` / `FAILED` / `TIMEOUT` |
-| `result` | object | 算法结果，仅 `status=SUCCESS` 时返回 |
-| `result.result` | string | 算法输出内容，由算法自由定义（通常为 JSON 文本），DCP 原样透传，不做任何加工 |
+| `result` | object | 插件定义的算法结果，仅 `status=SUCCESS` 时返回 |
 
 **成功响应示例（假设算法返回 `{"output": "hello"}`）：**
 
@@ -129,7 +128,7 @@ POST /api/dcp/v1/plugins/{plugin_id}/jobs/calculate
     "job_id": "uuid-string",
     "status": "SUCCESS",
     "result": {
-        "result": "{\"output\": \"hello\"}"
+        "output": "hello"
     }
 }
 ```
@@ -186,12 +185,12 @@ GET /api/dcp/v1/jobs/status?job_id=<job_id>
     "status": "SUCCESS",
     "progress": 1.0,
     "result": {
-        "result": "{\"output\": \"hello\"}"
+        "output": "hello"
     }
 }
 ```
 
-> `result.result` 为算法计算结果的透传，DCP 不做任何加工。
+> 插件负责保证结果是 JSON object；Worker 与 Master 不解释其中字段，只做 protobuf `Struct` 透传。
 
 **作业不存在：**
 

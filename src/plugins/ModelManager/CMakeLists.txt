@@ -23,6 +23,7 @@ target_link_libraries(dcp_model_manager
     PRIVATE
         dcp_common
         dcp_plugin_registration
+        dcp_plugin_result_json
         gflags::gflags
         nlohmann_json::nlohmann_json
         OpenSSL::Crypto

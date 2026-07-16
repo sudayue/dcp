@@ -8,9 +8,10 @@
 #include <brpc/controller.h>
 #include <brpc/http_status_code.h>
 #include <brpc/json2pb/json_to_pb.h>
+#include <google/protobuf/message.h>
+#include <google/protobuf/util/json_util.h>
 #include <nlohmann/json.hpp>
 
-#include "HttpJsonHelper.h"
 #include "Job/JobManager.h"
 #include "Job/JobModel.h"
 #include "Log/Log.h"
@@ -238,6 +239,38 @@ bool ParseHttpJobRequest(brpc::Controller* controller, dcp::v1::JobRequest* requ
     return ParseLegacyJobEnvelope(controller, request, errorMessage);
 }
 
+/**
+ * @brief 按 protobuf 标准 JSON 映射写入 HTTP 响应
+ * @param controller brpc Controller；非 HTTP 请求时不处理
+ * @param response 完整 protobuf 响应，不检查或解释任何业务字段
+ *
+ * 序列化失败时写入通用 HTTP 500 响应，不将插件或业务字段知识引入 Master。
+ */
+void WriteHttpProtoJsonResponse(brpc::Controller* controller, const google::protobuf::Message& response)
+{
+    if (controller == nullptr || !controller->has_http_request()) {
+        return;
+    }
+
+    google::protobuf::util::JsonPrintOptions options;
+    options.preserve_proto_field_names = true;
+
+    std::string responseJson;
+    const auto serializeStatus = google::protobuf::util::MessageToJsonString(response, &responseJson, options);
+    if (!serializeStatus.ok()) {
+        controller->http_response().set_status_code(brpc::HTTP_STATUS_INTERNAL_SERVER_ERROR);
+        controller->http_response().set_content_type("application/json");
+        controller->response_attachment().clear();
+        const std::string errorJson = "{\"code\":" + std::to_string(static_cast<int>(ErrorCode::kInternal)) +
+                                      ",\"message\":\"HTTP 响应序列化失败\"}";
+        controller->response_attachment().append(errorJson);
+        return;
+    }
+
+    controller->response_attachment().append(responseJson);
+    controller->http_response().set_content_type("application/json");
+}
+
 }  // namespace
 
 MasterHttpGateway::MasterHttpGateway(JobManager& jobManager) : m_jobManager(jobManager) {}
@@ -263,6 +296,7 @@ void MasterHttpGateway::SubmitJob(google::protobuf::RpcController* controller, c
     if (response->code() != 0) {
         SetHttpStatus(brpcController, response->code());
     }
+    WriteHttpProtoJsonResponse(brpcController, *response);
 }
 
 void MasterHttpGateway::Calculate(google::protobuf::RpcController* controller, const dcp::v1::JobRequest* request,
@@ -286,7 +320,7 @@ void MasterHttpGateway::Calculate(google::protobuf::RpcController* controller, c
     if (response->code() != 0) {
         SetHttpStatus(brpcController, response->code());
     }
-    WriteHttpJsonResponse(brpcController, *response, {"result"});
+    WriteHttpProtoJsonResponse(brpcController, *response);
 }
 
 void MasterHttpGateway::QueryJob(google::protobuf::RpcController* controller, const dcp::v1::QueryJobRequest* request,
@@ -313,7 +347,7 @@ void MasterHttpGateway::QueryJob(google::protobuf::RpcController* controller, co
     if (response->code() != 0) {
         SetHttpStatus(brpcController, response->code());
     }
-    WriteHttpJsonResponse(brpcController, *response, {"result"});
+    WriteHttpProtoJsonResponse(brpcController, *response);
 }
 
 void MasterHttpGateway::ListAlgorithms(google::protobuf::RpcController* controller,
@@ -330,11 +364,10 @@ void MasterHttpGateway::ListModels(google::protobuf::RpcController* controller,
                                    const dcp::v1::ListModelsRequest* request, dcp::v1::ListModelsResponse* response,
                                    google::protobuf::Closure* done)
 {
+    (void)controller;
     (void)request;
     brpc::ClosureGuard doneGuard(done);
-    auto* brpcController = static_cast<brpc::Controller*>(controller);
     m_jobManager.ListModels(response);
-    WriteHttpJsonResponse(brpcController, *response, {"models.model_info"});
 }
 
 }  // namespace dcp

@@ -10,20 +10,24 @@
  * 注意：这些测试需要启动真实的brpc服务来验证
  */
 
-#include <gtest/gtest.h>
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <thread>
-#include <chrono>
-#include <atomic>
+#include <vector>
+
 #include <brpc/channel.h>
-#include <brpc/server.h>
 #include <brpc/controller.h>
+#include <brpc/server.h>
 #include <butil/logging.h>
-#include "Runtime/WorkerSchedulerClient.h"
+#include <gtest/gtest.h>
+
 #include "MasterHttp.pb.h"
-#include "plugin_runtime.pb.h"
 #include "PortUtils.h"
+#include "Runtime/WorkerSchedulerClient.h"
+#include "TestHelpers.h"
+#include "plugin_runtime.pb.h"
 
 namespace fs = std::filesystem;
 
@@ -237,11 +241,8 @@ TEST(CircuitBreakerTest, HealthyNode_WorksNormally)
     dcp::v1::WorkerService_Stub stub(&channel);
     stub.ExecuteJob(&cntl, &req, &resp, nullptr);
 
-    // 等待请求被处理
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
-
     // 验证：请求被处理
-    EXPECT_GE(workerService.GetRequestCount(), 1);
+    EXPECT_TRUE(test::PollUntil([&workerService]() { return workerService.GetRequestCount() >= 1; }, 1000));
 
     // 清理
     server.Stop(0);
@@ -287,11 +288,8 @@ TEST(CircuitBreakerTest, UnreachableNode_IsolatedByCircuitBreaker)
         dispatcher.DispatchAsync("test-job-isolation", "bellhop", "{}", 1);
     }
 
-    // 等待请求被处理
-    std::this_thread::sleep_for(std::chrono::seconds(2));
-
     // 验证：请求最终被Worker2处理（重试机制生效）
-    EXPECT_GE(workerService2.GetRequestCount(), 1);
+    EXPECT_TRUE(test::PollUntil([&workerService2]() { return workerService2.GetRequestCount() >= 1; }, 2000));
 
     // 清理
     server2.Stop(0);
@@ -336,11 +334,8 @@ TEST(CircuitBreakerTest, RetryOnConnectionFailure)
     // 分发任务
     dispatcher.DispatchAsync("test-job-retry", "bellhop", "{}", 1);
 
-    // 等待请求被处理
-    std::this_thread::sleep_for(std::chrono::seconds(1));
-
     // 验证：请求被Worker2处理（重试生效）
-    EXPECT_GE(workerService2.GetRequestCount(), 1);
+    EXPECT_TRUE(test::PollUntil([&workerService2]() { return workerService2.GetRequestCount() >= 1; }, 1000));
 
     // 清理
     server2.Stop(0);
@@ -383,12 +378,9 @@ TEST(CircuitBreakerTest, NoRetryOnBusinessError)
     workerService.ResetRequestCount();
     dispatcher.DispatchAsync("test-job-biz-error", "bellhop", "{}", 1);
 
-    // 等待请求被处理
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
-
     // 验证：请求只被处理一次（没有重试）
-    // 注意：实际行为取决于brpc对业务错误的处理策略
-    EXPECT_GE(workerService.GetRequestCount(), 1);
+    ASSERT_TRUE(test::PollUntil([&workerService]() { return workerService.GetRequestCount() >= 1; }, 1000));
+    EXPECT_EQ(workerService.GetRequestCount(), 1);
 
     // 清理
     server.Stop(0);
@@ -567,7 +559,13 @@ TEST(CircuitBreakerTest, MultiWorker_Failover)
         dispatcher.DispatchAsync("job-failover-batch1-" + std::to_string(i), "bellhop", "{}", 1);
     }
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    ASSERT_TRUE(test::PollUntil(
+        [&workerService1, &workerService2]() {
+            return workerService1.GetRequestCount() + workerService2.GetRequestCount() >= 3;
+        },
+        1000));
+
+    const int worker2RequestCountBeforeFailover = workerService2.GetRequestCount();
 
     // 停止Worker1
     server1.Stop(0);
@@ -578,10 +576,12 @@ TEST(CircuitBreakerTest, MultiWorker_Failover)
         dispatcher.DispatchAsync("job-failover-batch2-" + std::to_string(i), "bellhop", "{}", 1);
     }
 
-    std::this_thread::sleep_for(std::chrono::seconds(1));
-
     // 验证：Worker2收到了请求（重试或负载均衡）
-    EXPECT_GE(workerService2.GetRequestCount(), 1);
+    EXPECT_TRUE(test::PollUntil(
+        [&workerService2, worker2RequestCountBeforeFailover]() {
+            return workerService2.GetRequestCount() > worker2RequestCountBeforeFailover;
+        },
+        1000));
 
     // 清理
     server2.Stop(0);

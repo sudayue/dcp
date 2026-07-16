@@ -344,7 +344,7 @@ bool PluginRegService::VerifyPlugin(const std::string& endpoint, const dcp::work
     // 轮询 Handshake（插件可能刚启动，稍等片刻）
     for (int attempt = 0; attempt < 10; ++attempt) {
         dcp::plugin::v1::PluginHandshakeResponse response;
-        if (!DoHandshakeRpc(stub, 2, 2000, request, &response)) {
+        if (!DoHandshakeRpc(stub, kPluginProtocolVersion, 2000, request, &response)) {
             continue;
         }
         const std::set<std::string> registeredAlgorithms(request.functions().begin(), request.functions().end());

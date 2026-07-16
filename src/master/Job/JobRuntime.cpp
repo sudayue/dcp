@@ -4,12 +4,14 @@
  *
  * 淘汰策略：
  *   - 数量淘汰：CompleteJob 内联，O(1) 逐出最老的已完成作业
- *   - TTL 淘汰：后台 bthread 每 10 分钟清理过期作业（兜底）
+ *   - TTL 淘汰：后台 bthread 每 10 秒清理过期作业（兜底）
  */
 
 #include "JobRuntime.h"
 
+#include <cerrno>
 #include <ctime>
+#include <mutex>
 
 #include <bthread/mutex.h>
 #include <bthread/rwlock.h>
@@ -47,9 +49,14 @@ JobRuntime::JobRuntime()
 
 JobRuntime::~JobRuntime()
 {
-    // 通知后台 TTL 淘汰线程退出，并等待其真正结束
-    // （routine 内 bthread_usleep 最长约 kEvictionIntervalUs，join 保证不访问已析构的 m_jobMap）
-    m_ttlRunning.store(false, std::memory_order_release);
+    // 停止标志与条件等待使用同一把锁，确保析构通知不会丢失。
+    {
+        std::lock_guard<bthread::Mutex> lock(m_ttlWaitMutex);
+        m_ttlRunning.store(false, std::memory_order_release);
+    }
+    m_ttlWaitCv.notify_all();
+
+    // join 保证后台线程不再访问即将析构的作业数据。
     if (m_ttlStarted) {
         bthread_join(m_ttlBthread, nullptr);
     }
@@ -136,7 +143,7 @@ void JobRuntime::QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* r
 
     switch (job.state) {
         case JobState::kSuccess:
-            response->set_result(job.result.result());
+            response->mutable_result()->CopyFrom(job.result.result());
             break;
         default:
             break;
@@ -278,12 +285,21 @@ void* JobRuntime::TtlEvictionRoutine(void* arg)
 {
     auto* self = static_cast<JobRuntime*>(arg);
 
-    while (self->m_ttlRunning.load(std::memory_order_acquire)) {
-        bthread_usleep(kEvictionIntervalUs);
+    while (true) {
+        std::unique_lock<bthread::Mutex> waitLock(self->m_ttlWaitMutex);
+        if (!self->m_ttlRunning.load(std::memory_order_acquire)) {
+            break;
+        }
+
+        const int waitResult = self->m_ttlWaitCv.wait_for(waitLock, kEvictionIntervalUs);
 
         if (!self->m_ttlRunning.load(std::memory_order_acquire)) {
             break;
         }
+        if (waitResult != ETIMEDOUT) {
+            continue;
+        }
+        waitLock.unlock();
 
         const int64_t nowMs = butil::gettimeofday_ms();
         bthread::RWLockWrGuard lock(self->m_jobRwMutex);

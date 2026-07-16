@@ -79,7 +79,8 @@ public:
         response->set_code(0);
         response->set_message("ok");
         if (response->mutable_result() != nullptr) {
-            response->mutable_result()->set_result("blocking algorithm completed");
+            (*response->mutable_result()->mutable_result()->mutable_fields())["message"].set_string_value(
+                "blocking algorithm completed");
         }
         return 0;
     }
@@ -132,7 +133,7 @@ struct InstantAlgorithm {
         response->set_code(0);
         response->set_message("ok");
         if (response->mutable_result() != nullptr) {
-            response->mutable_result()->set_result("instant");
+            (*response->mutable_result()->mutable_result()->mutable_fields())["message"].set_string_value("instant");
         }
         return 0;
     }

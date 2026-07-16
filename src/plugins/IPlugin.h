@@ -98,7 +98,7 @@ struct ExecutionResult
     int code = 0;
     /** 人类可读的描述信息 */
     std::string message;
-    /** 算法结果内容（JSON/文本） */
+    /** 算法结果 JSON 文本，根节点必须为 object */
     std::string result;
 };
 
