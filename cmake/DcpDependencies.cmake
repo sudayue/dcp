@@ -49,19 +49,11 @@ set(DCP_PROTOC_EXTRA_ARGS "")
 #   brpc::brpc
 # Conan 2.29.1 的 CMakeDeps 自动将 IMPORTED 目标标记为 IMPORTED_GLOBAL，dcp:: 别名
 # 可直接创建并跨子目录引用。勿手动 set_target_properties IMPORTED_GLOBAL：在 CMake 3.16
-# 下会破坏部分目标的 INTERFACE_INCLUDE_DIRECTORIES 传递（dcp_common 编译时 include 丢失）。
+# 下会破坏部分目标的 INTERFACE_INCLUDE_DIRECTORIES 传递。
 add_library(dcp::gflags ALIAS gflags::gflags)
 add_library(dcp::brpc ALIAS brpc::brpc)
 add_library(dcp::yaml_cpp ALIAS yaml-cpp::yaml-cpp)
 add_library(dcp::spdlog ALIAS spdlog::spdlog)
-
-add_library(dcp_external_includes INTERFACE)
-target_include_directories(dcp_external_includes SYSTEM INTERFACE
-    $<TARGET_PROPERTY:protobuf::libprotobuf,INTERFACE_INCLUDE_DIRECTORIES>
-    $<TARGET_PROPERTY:brpc::brpc,INTERFACE_INCLUDE_DIRECTORIES>
-    $<TARGET_PROPERTY:yaml-cpp::yaml-cpp,INTERFACE_INCLUDE_DIRECTORIES>
-    $<TARGET_PROPERTY:nlohmann_json::nlohmann_json,INTERFACE_INCLUDE_DIRECTORIES>
-)
 
 # ========== RPATH 配置 ==========
 set(CMAKE_SKIP_BUILD_RPATH FALSE)

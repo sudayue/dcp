@@ -99,7 +99,8 @@ master:
 ## CMake
 
 - `dcp_master_core`（静态库）+ `dcp_master`（可执行文件）
-- 依赖：`dcp_common`（公开）— Proto 定义、JobModel、配置、日志
+- 公开依赖：`dcp::protocol`、`dcp::config`、`dcp::runtime_support`、brpc 与北向协议目标
+- 私有依赖：`dcp::log`、`dcp::plugin_sdk`、nlohmann-json
 - 详见 [`CMakeLists.txt`](CMakeLists.txt)
 
 ## 文档

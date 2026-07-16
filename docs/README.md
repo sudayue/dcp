@@ -60,7 +60,7 @@ dcp/
 ├── plugins/         # 算法插件（如 bellhop、demo_model）
 ├── scripts/         # 安装/卸载/启停脚本
 ├── src/
-│   ├── common/      # 公共模块 dcp_common
+│   ├── common/      # 公共协议、配置、运行时支持与日志目标
 │   ├── master/      # Master 服务
 │   ├── worker/      # Worker 服务
 │   └── standalone/  # 单机模式入口

@@ -18,8 +18,8 @@
 #include <brpc/closure_guard.h>
 
 #include "PluginRegistry.h"
-#include "Config/AppConfig.h"
 #include "Observability/PluginMetrics.h"
+#include "Runtime/RuntimeDefaults.h"
 #include "Security/PluginRequestAuth.h"
 #include "plugins/PluginConstants.h"
 #include "plugin_runtime.pb.h"

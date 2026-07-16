@@ -2,7 +2,7 @@
 
 | 子目录 | 说明 |
 |--------|------|
-| [common/](common/) | 共享库 `dcp_common`：Proto、模型、插件运行时、调度接口等 |
+| [common/](common/) | 共享目标：`dcp::protocol`、`dcp::config`、`dcp::runtime_support`、`dcp::log` |
 | [master/](master/) | Master 可执行文件 `dcp_master`：HTTP、`JobRuntime`、向 Worker 下发任务 |
 | [worker/](worker/) | Worker 可执行文件 `dcp_worker`：插件进程、`WorkerService` |
 | [standalone/](standalone/) | 单机模式 `dcp_standalone`：复用 JobManager + WorkerComponent 同进程执行 |

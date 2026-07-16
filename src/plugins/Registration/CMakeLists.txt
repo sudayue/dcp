@@ -9,6 +9,10 @@ target_include_directories(dcp_plugin_registration
 
 target_link_libraries(dcp_plugin_registration
     PUBLIC
-        dcp_common
+        dcp::protocol
+    PRIVATE
+        dcp::brpc
+        dcp::log
+        dcp::plugin_sdk
+        dcp::runtime_support
 )
-

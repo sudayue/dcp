@@ -1,5 +1,5 @@
-# common 负责沉淀跨模块共享能力，输出静态库供 master/worker 复用。
-# 所有 proto 文件在本层统一编译，避免重复链接符号。
+# common 负责沉淀跨模块共享能力，并按协议、配置、运行时支持与日志输出独立目标。
+# 共享 proto 暂时统一编译到 dcp_protocol，避免重复链接符号。
 
 # ========== Proto 编译模板 ==========
 #
@@ -33,7 +33,7 @@ dcp_compile_proto(plugin_runtime "${CMAKE_CURRENT_SOURCE_DIR}/Proto/plugin_runti
 dcp_compile_proto(MasterWorkerControl "${CMAKE_CURRENT_SOURCE_DIR}/Proto/MasterWorkerControl.proto")
 dcp_compile_proto(plugin_registry "${CMAKE_CURRENT_SOURCE_DIR}/Proto/plugin_registry.proto")
 # ========== dcp::log — 基础日志组件（Log/Log.h 宏 + Log/LogConfig.{h,cpp} 配置/初始化） ==========
-# 框架（dcp_common）与插件 SDK（dcp::plugin_sdk）都依赖它；插件经 SDK 获得。
+# 配置、框架进程与插件 SDK（dcp::plugin_sdk）依赖它；插件经 SDK 获得。
 # Log.h 仅宏（轻依赖 spdlog+fmt）；LogConfig.cpp 封装配置/初始化（spdlog 内置 rotating_file_sink）。
 # 依赖方向：common / plugin_sdk → log（基础组件），无倒置。
 add_library(dcp_log STATIC Log/LogConfig.cpp)
@@ -41,37 +41,50 @@ add_library(dcp::log ALIAS dcp_log)
 target_include_directories(dcp_log PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(dcp_log PUBLIC dcp::spdlog)
 
-# ========== 构建静态库 ==========
+# ========== dcp::protocol — Master、Worker 与插件共享协议 ==========
 
-add_library(dcp_common STATIC
-    Config/ConfigLoader.cpp
-    Security/PluginRequestAuth.cpp
-    Observability/PluginMetrics.cpp
+add_library(dcp_protocol STATIC
     ${DCP_scheduler_PROTO_SRCS}
     ${DCP_plugin_runtime_PROTO_SRCS}
     ${DCP_MasterWorkerControl_PROTO_SRCS}
     ${DCP_plugin_registry_PROTO_SRCS}
 )
+add_library(dcp::protocol ALIAS dcp_protocol)
 
-# include 路径说明：
-# - 当前目录用于支持 #include "Job/JobModel.h" 等相对 common 的写法。
-# - proto目录用于支持 #include "plugin_runtime.pb.h" 等生成的头文件。
-# - src 根目录用于支持 #include "plugins/xxx.h" 解析到 src/plugins/（插件 SDK 头单一事实源）。
-target_include_directories(dcp_common
+target_include_directories(dcp_protocol
     PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}
-        ${PROJECT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_BINARY_DIR}
         ${CMAKE_CURRENT_BINARY_DIR}/Proto
 )
+target_link_libraries(dcp_protocol PUBLIC protobuf::libprotobuf)
 
-target_link_libraries(dcp_common
+# ========== dcp::config — 类型安全配置与 YAML 加载 ==========
+
+add_library(dcp_config STATIC Config/ConfigLoader.cpp)
+add_library(dcp::config ALIAS dcp_config)
+
+target_include_directories(dcp_config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(dcp_config
     PUBLIC
-        dcp_external_includes
-        protobuf::libprotobuf
-        dcp::brpc
-        dcp::yaml_cpp
         dcp::log
+    PRIVATE
+        dcp::yaml_cpp
+)
+
+# ========== dcp::runtime_support — 共享运行时接口、鉴权与指标 ==========
+
+add_library(dcp_runtime_support STATIC
+    Security/PluginRequestAuth.cpp
+    Observability/PluginMetrics.cpp
+)
+add_library(dcp::runtime_support ALIAS dcp_runtime_support)
+
+target_include_directories(dcp_runtime_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+target_link_libraries(dcp_runtime_support
+    PUBLIC
+        dcp::protocol
+        dcp::brpc
+    PRIVATE
         OpenSSL::Crypto
-        ${CMAKE_DL_LIBS}
 )

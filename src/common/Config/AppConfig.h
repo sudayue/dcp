@@ -24,9 +24,6 @@ namespace dcp {
 
 // ===== 全局默认配置常量（唯一定义点） =====
 
-/** Master/Worker/Plugin 间通用 RPC 协议 */
-constexpr const char* kBrpcProtocol = "baidu_std";
-
 constexpr int kDefaultMasterPort = 8710;
 constexpr int kDefaultMasterWorkerControlPort = 8711;
 constexpr int kDefaultWorkerPort = 8720;

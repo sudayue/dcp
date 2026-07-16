@@ -26,7 +26,7 @@ target_compile_definitions(dcp_model_loader_test PRIVATE
 dcp_add_gtest(dcp_plugin_registration_session_test
     SOURCES integration/RegistrationSessionTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/plugins/Registration
-    LIBS dcp_plugin_registration
+    LIBS dcp::brpc dcp_plugin_registration
 )
 
 dcp_add_gtest(dcp_plugin_host_service_test
@@ -34,7 +34,7 @@ dcp_add_gtest(dcp_plugin_host_service_test
             ${PROJECT_SOURCE_DIR}/src/plugins/Host/PluginHostService.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/plugins/Host
-    LIBS dcp_common dcp_plugin_result_json
+    LIBS dcp::log dcp::plugin_sdk dcp::protocol dcp::runtime_support dcp_plugin_result_json
 )
 
 message(STATUS "Plugin module tests configured:")

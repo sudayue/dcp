@@ -39,7 +39,18 @@ target_include_directories(dcp_master_core
         ${CMAKE_CURRENT_BINARY_DIR}
 )
 
-target_link_libraries(dcp_master_core PUBLIC dcp_common dcp_master_http_protocol)
+target_link_libraries(dcp_master_core
+    PUBLIC
+        dcp::brpc
+        dcp::config
+        dcp::protocol
+        dcp::runtime_support
+        dcp_master_http_protocol
+    PRIVATE
+        dcp::log
+        dcp::plugin_sdk
+        nlohmann_json::nlohmann_json
+)
 
 add_executable(dcp_master
     MasterMain.cpp
@@ -50,4 +61,10 @@ target_include_directories(dcp_master
         ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-target_link_libraries(dcp_master PRIVATE dcp_master_core)
+target_link_libraries(dcp_master
+    PRIVATE
+        dcp::brpc
+        dcp::config
+        dcp::log
+        dcp_master_core
+)

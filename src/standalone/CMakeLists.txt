@@ -17,7 +17,12 @@ target_include_directories(dcp_standalone_core
 
 target_link_libraries(dcp_standalone_core
     PUBLIC
-        dcp_common
+        dcp::brpc
+        dcp::config
+        dcp_master_http_protocol
+    PRIVATE
+        dcp::log
+        dcp::plugin_sdk
         dcp_master_core
         dcp_worker_core
 )
@@ -36,5 +41,8 @@ target_include_directories(dcp_standalone
 
 target_link_libraries(dcp_standalone
     PRIVATE
+        dcp::brpc
+        dcp::config
+        dcp::log
         dcp_standalone_core
 )

@@ -4,7 +4,7 @@
 
 | 目录 | 目标 | 说明 |
 |---|---|---|
-| `src/common` | `dcp_common` | 跨进程 Proto、配置、安全签名、插件指标 |
+| `src/common` | `dcp_protocol`、`dcp_config`、`dcp_runtime_support`、`dcp_log` | 跨进程 Proto、配置、安全签名、插件指标与日志 |
 | `src/master` | `dcp_master_core` / `dcp_master` | 作业服务、Worker 插件目录、亲和调度 |
 | `src/worker` | `dcp_worker_core` / `dcp_worker` | 注册、租约、路由、执行转发、元数据 |
 | `src/standalone` | `dcp_standalone_core` / `dcp_standalone` | 组合 JobManager 与 WorkerComponent |

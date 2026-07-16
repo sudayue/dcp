@@ -8,18 +8,18 @@ set(DCP_COMMON_TEST_INCLUDES
 dcp_add_gtest(dcp_common_model_validation_test
     SOURCES unit/ModelValidationTest.cpp
     INCLUDES ${DCP_COMMON_TEST_INCLUDES}
-    LIBS dcp_common
+    LIBS dcp::runtime_support
 )
 
 dcp_add_gtest(dcp_common_config_loader_test
     SOURCES unit/ConfigLoaderTest.cpp
     INCLUDES ${DCP_COMMON_TEST_INCLUDES}
-    LIBS dcp_common
+    LIBS dcp::config
 )
 
 dcp_add_gtest(dcp_common_plugin_metrics_test
     SOURCES unit/PluginMetricsTest.cpp
-    LIBS dcp_common
+    LIBS dcp::runtime_support
 )
 
 message(STATUS "Common module tests configured:")

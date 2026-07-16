@@ -40,12 +40,12 @@ find_package(<name> CONFIG REQUIRED)
 add_library(dcp::<alias_name> ALIAS <name>::<target>)
 ```
 
-并将其头路径加入 `dcp_external_includes` INTERFACE 目标（仅当多模块共用时）：
+Conan 导入目标会传播自己的头文件路径；不要再创建聚合所有第三方头路径的 INTERFACE 目标。
+由直接使用该依赖的最窄业务目标声明链接关系，并按公开接口是否暴露该依赖选择 `PRIVATE` 或 `PUBLIC`：
 
 ```cmake
-target_include_directories(dcp_external_includes SYSTEM INTERFACE
-    $<TARGET_PROPERTY:<name>::<target>,INTERFACE_INCLUDE_DIRECTORIES>
-)
+target_link_libraries(<owning_target> PRIVATE dcp::<alias_name>)
+# owning_target 的公开头包含该依赖头时改用 PUBLIC
 ```
 
 ### 2.3 使用依赖

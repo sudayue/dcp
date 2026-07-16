@@ -111,4 +111,5 @@ runtime/
 ## 依赖
 
 - `dcp_master_core` — 复用 `JobManager`、`JobExecutor` 接口
-- `dcp_common` — `PluginMetaStore`、`PluginManifest`、日志等
+- `dcp::config`、`dcp::log`、`dcp::plugin_sdk` — 配置、日志与插件 SDK 头
+- `dcp_master_http_protocol`、brpc — 北向协议与服务端类型

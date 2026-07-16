@@ -10,31 +10,31 @@ set(DCP_WORKER_TEST_INCLUDES
 dcp_add_gtest(dcp_worker_scheduler_client_test
     SOURCES unit/WorkerSchedulerClientTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp_common dcp_worker_core
+    LIBS dcp::protocol dcp_worker_core
 )
 
 dcp_add_gtest(dcp_worker_service_impl_test
     SOURCES unit/WorkerServiceImplTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp_common dcp_worker_core
+    LIBS dcp::plugin_sdk dcp_worker_core
 )
 
 dcp_add_gtest(dcp_worker_component_test
     SOURCES unit/WorkerComponentTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp_common dcp_worker_core
+    LIBS dcp::brpc dcp::plugin_sdk dcp::protocol dcp::runtime_support dcp_worker_core
 )
 
 dcp_add_gtest(dcp_worker_plugin_registry_test
     SOURCES unit/PluginRegistryTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp_common dcp_worker_core
+    LIBS dcp_worker_core
 )
 
 dcp_add_gtest(dcp_worker_plugin_metadata_store_test
     SOURCES unit/PluginMetadataStoreTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp_common dcp_worker_core
+    LIBS dcp_worker_core SQLite::SQLite3
 )
 
 dcp_add_gtest(dcp_worker_execution_test
@@ -42,7 +42,7 @@ dcp_add_gtest(dcp_worker_execution_test
     INCLUDES
         ${DCP_WORKER_TEST_INCLUDES}
         ${PROJECT_SOURCE_DIR}/src/master
-    LIBS dcp_common dcp_worker_core dcp_master_core
+    LIBS dcp::protocol dcp::runtime_support dcp_worker_core dcp_master_core
 )
 
 dcp_add_gtest(dcp_worker_distributed_plugin_routing_test
@@ -50,7 +50,7 @@ dcp_add_gtest(dcp_worker_distributed_plugin_routing_test
     INCLUDES
         ${DCP_WORKER_TEST_INCLUDES}
         ${PROJECT_SOURCE_DIR}/src/master
-    LIBS dcp_common dcp_worker_core dcp_master_core
+    LIBS dcp::brpc dcp::protocol dcp_worker_core dcp_master_core
 )
 
 add_custom_command(TARGET dcp_worker_execution_test POST_BUILD

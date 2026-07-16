@@ -15,8 +15,8 @@
 #include <bthread/bthread.h>
 
 #include "PluginManager/PluginRegService.h"
-#include "Config/AppConfig.h"
 #include "Observability/PluginMetrics.h"
+#include "Runtime/RuntimeDefaults.h"
 #include "plugins/PluginConstants.h"
 #include "Log/Log.h"
 

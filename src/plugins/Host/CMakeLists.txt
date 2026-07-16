@@ -15,10 +15,16 @@ target_include_directories(dcp_plugin_host
 
 target_link_libraries(dcp_plugin_host
     PRIVATE
-        dcp_common
+        dcp::brpc
+        dcp::config
+        dcp::log
+        dcp::plugin_sdk
+        dcp::protocol
+        dcp::runtime_support
+        dcp::yaml_cpp
         dcp_plugin_registration
         dcp_plugin_result_json
-        dl
+        ${CMAKE_DL_LIBS}
 )
 
 set_target_properties(dcp_plugin_host PROPERTIES

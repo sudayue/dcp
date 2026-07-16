@@ -21,13 +21,17 @@ target_include_directories(dcp_model_manager
 
 target_link_libraries(dcp_model_manager
     PRIVATE
-        dcp_common
+        dcp::brpc
+        dcp::log
+        dcp::plugin_sdk
+        dcp::protocol
+        dcp::runtime_support
         dcp_plugin_registration
         dcp_plugin_result_json
         gflags::gflags
         nlohmann_json::nlohmann_json
         OpenSSL::Crypto
-        dl
+        ${CMAKE_DL_LIBS}
 )
 
 set_target_properties(dcp_model_manager PROPERTIES

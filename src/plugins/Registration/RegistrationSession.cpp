@@ -12,8 +12,8 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 
-#include "Config/AppConfig.h"
 #include "Log/Log.h"
+#include "Runtime/RuntimeDefaults.h"
 #include "Security/PluginRequestAuth.h"
 #include "plugins/PluginConstants.h"
 

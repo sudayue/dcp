@@ -30,9 +30,9 @@ src/plugins/
 ## 依赖链
 
 ```
-dcp_plugin_host（框架宿主 exe）── dcp_common
+dcp_plugin_host（框架宿主 exe）── dcp::config + dcp::protocol + dcp::runtime_support
 dcp_worker_core（含 src/worker/plugin_manager/：PluginRegistry/PluginRegService/PluginMetaStore/PluginRuntime/PluginZipExtractor）→ dcp_worker / dcp_standalone
-dcp_model_manager（ZIP 算法包宿主 exe）── dcp_common（ZIP 解析 model_info/model_id/catalog 在 src/plugins/ModelManager/Loader/，不在此）
+dcp_model_manager（ZIP 算法包宿主 exe）── dcp::protocol + dcp::runtime_support（ZIP 解析 model_info/model_id/catalog 在 src/plugins/ModelManager/Loader/，不在此）
 ```
 
 > 不再有 `dcp_plugin_common` 公共工具库：原三块各归其位——
@@ -45,7 +45,7 @@ SDK 头供外部插件作者与内部模块共用，由 `CMakeLists.txt` 定义�
 `IPlugin.h` / `PluginConstants.h` 通过 `install(FILES ...)` 安装为公共 SDK；
 `PluginMeta.h` 为内部共享类型，不对外安装。`PluginManifest` struct 已并入 `IPlugin.h`，不再单独成文。
 
-源码树内 `#include "plugin/xxx.h"` 经 include 路径 `src/`（由 `dcp_common` PUBLIC 提供）解析到本目录。
+源码树内 `#include "plugins/xxx.h"` 经 `dcp::plugin_sdk` 提供的 `src/` include 路径解析到本目录。
 
 ## 文件清单（SDK 头）
 
