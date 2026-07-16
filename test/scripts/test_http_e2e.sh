@@ -317,17 +317,11 @@ run_http_checks() {
 
     # 2. 提交计算作业（Calculate 是同步接口，响应中直接包含结果）
     local payload='{"freq":100,"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[50.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]},"interpType":"cLinear","AttnUnit":"dB/lambda","Thorp":false,"Dim2":{"C2D":[],"Distance":[]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]},"is_outpres":false}'
-    local request_body
-    request_body="$(python3 -c "
-import json, sys
-print(json.dumps({'algorithm': 'bellhop-tl', 'input_payload': sys.argv[1]}))
-" "${payload}")"
-
     local calculate_resp
     calculate_resp="$(curl -s -w '\n%{http_code}' \
-        -X POST "http://127.0.0.1:${MASTER_PORT}/api/dcp/v1/jobs/calculate" \
+        -X POST "http://127.0.0.1:${MASTER_PORT}/api/dcp/v1/plugins/bellhop-tl/jobs/calculate" \
         -H 'Content-Type: application/json' \
-        -d "${request_body}")"
+        -d "${payload}")"
     assert_http_ok "${calculate_resp}"
 
     # 3. 校验 Calculate 同步响应：status 必须为 SUCCESS 且包含 result
@@ -349,9 +343,9 @@ print(json.dumps({'algorithm': 'bellhop-tl', 'input_payload': sys.argv[1]}))
     # 4. 校验异步 SubmitJob 流程：提交 → 轮询状态
     local submit_resp
     submit_resp="$(curl -s -w '\n%{http_code}' \
-        -X POST "http://127.0.0.1:${MASTER_PORT}/api/dcp/v1/jobs/submit" \
+        -X POST "http://127.0.0.1:${MASTER_PORT}/api/dcp/v1/plugins/bellhop-tl/jobs/submit" \
         -H 'Content-Type: application/json' \
-        -d "${request_body}")"
+        -d "${payload}")"
     assert_http_ok "${submit_resp}"
     local submit_body
     submit_body="$(echo "${submit_resp}" | sed '$d')"

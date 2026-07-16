@@ -58,7 +58,7 @@ bool StandaloneApp::InitServer()
 {
     m_server = std::make_unique<brpc::Server>();
 
-    // allow_http_body_to_pb = false：与 MasterApp 保持一致，由 JobManager 手动解析 HTTP body
+    // allow_http_body_to_pb = false：与 MasterApp 保持一致，由 MasterHttpGateway 解析 HTTP body。
     brpc::ServiceOptions svcOpts;
     svcOpts.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
     svcOpts.restful_mappings = kMasterRestfulMapping;

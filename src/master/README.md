@@ -50,11 +50,13 @@ MasterApp
 ## HTTP API 路由
 
 ```
-POST /api/dcp/v1/jobs/submit     → SubmitJob       (异步提交，返回 job_id)
-POST /api/dcp/v1/jobs/calculate  → Calculate       (同步计算，阻塞等待结果)
-GET  /api/dcp/v1/jobs/status     → QueryJob        (查询作业状态)
-GET  /api/dcp/v1/algorithms      → ListAlgorithms  (列出所有可用算法)
-GET  /api/dcp/v1/models          → ListModels      (列出 ZIP 插件模型元数据)
+POST /api/dcp/v1/plugins/{plugin_id}/jobs/submit     → SubmitJob       (推荐：body 为插件载荷)
+POST /api/dcp/v1/plugins/{plugin_id}/jobs/calculate  → Calculate       (推荐：body 为插件载荷)
+POST /api/dcp/v1/jobs/submit                         → SubmitJob       (迁移期旧 envelope 入口)
+POST /api/dcp/v1/jobs/calculate                      → Calculate       (迁移期旧 envelope 入口)
+GET  /api/dcp/v1/jobs/status                         → QueryJob        (查询作业状态)
+GET  /api/dcp/v1/algorithms                          → ListAlgorithms  (列出所有可用算法)
+GET  /api/dcp/v1/models                              → ListModels      (列出 ZIP 插件模型元数据)
 ```
 
 > **注意**：brpc 的 RESTful URL 映射不支持声明 HTTP Method，所有映射的 URL 对所有 HTTP Method

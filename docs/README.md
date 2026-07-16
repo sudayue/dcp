@@ -32,14 +32,14 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台。
 ./build/debug/src/standalone/dcp_standalone --config=config/dcp.yaml
 
 # 提交作业（异步）
-curl -X POST http://127.0.0.1:8710/api/dcp/v1/jobs/submit \
+curl -X POST http://127.0.0.1:8710/api/dcp/v1/plugins/abc123def456/jobs/submit \
   -H "Content-Type: application/json" \
-  -d '{"plugin_id": "abc123def456", "input_payload": "{\"freq\":100}"}'
+  -d '{"freq":100}'
 
 # 提交作业（同步）
-curl -X POST http://127.0.0.1:8710/api/dcp/v1/jobs/calculate \
+curl -X POST http://127.0.0.1:8710/api/dcp/v1/plugins/abc123def456/jobs/calculate \
   -H "Content-Type: application/json" \
-  -d '{"plugin_id": "abc123def456", "input_payload": "{\"freq\":100}"}'
+  -d '{"freq":100}'
 
 # 查询算法
 curl http://127.0.0.1:8710/api/dcp/v1/algorithms

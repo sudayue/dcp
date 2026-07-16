@@ -30,44 +30,54 @@ const char* kMinimalBhcPayload =
 
 std::string BuildSubmitRequest(const std::string& payload)
 {
-    return nlohmann::json{{"algorithm", "bellhop-tl"}, {"plugin_id", "bellhop-tl"}, {"input_payload", payload}}.dump();
+    return nlohmann::json{
+        {"algorithm", "bellhop-tl"}, {"plugin_id", "bellhop-tl"}, {"input_payload", nlohmann::json::parse(payload)}}
+        .dump();
 }
 
 bool ExtractJsonStringValue(const std::string& json, const std::string& key, std::string* out)
 {
     const std::string token = "\"" + key + "\":\"";
     const std::size_t begin = json.find(token);
-    if (begin == std::string::npos) return false;
+    if (begin == std::string::npos)
+        return false;
     const std::size_t valueBegin = begin + token.size();
     const std::size_t valueEnd = json.find('\"', valueBegin);
-    if (valueEnd == std::string::npos || valueEnd <= valueBegin) return false;
+    if (valueEnd == std::string::npos || valueEnd <= valueBegin)
+        return false;
     *out = json.substr(valueBegin, valueEnd - valueBegin);
     return true;
 }
 
-bool IsValidUuid(const std::string& id) {
-    if (id.size() != 36) return false;
+bool IsValidUuid(const std::string& id)
+{
+    if (id.size() != 36)
+        return false;
     for (size_t i = 0; i < 36; ++i) {
         if (i == 8 || i == 13 || i == 18 || i == 23) {
-            if (id[i] != '-') return false;
+            if (id[i] != '-')
+                return false;
         } else {
-            if (!std::isxdigit(static_cast<unsigned char>(id[i]))) return false;
+            if (!std::isxdigit(static_cast<unsigned char>(id[i])))
+                return false;
         }
     }
     return true;
 }
 
-
-
 }  // namespace
 
 // ==================== Submit tests ====================
 
-TEST(MasterHttpServiceTest, SubmitJob_Post) {
+TEST(MasterHttpServiceTest, SubmitJob_Post)
+{
     const int port = dcp::test::AllocateAvailablePort();
-    if (port <= 0) GTEST_SKIP() << "cannot allocate loopback port";
+    if (port <= 0)
+        GTEST_SKIP() << "cannot allocate loopback port";
 
-    dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
+    dcp::MasterAppOptions masterOpts;
+    masterOpts.port = port;
+    dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -93,11 +103,15 @@ TEST(MasterHttpServiceTest, SubmitJob_Post) {
     app.Stop();
 }
 
-TEST(MasterHttpServiceTest, SubmitJob_InvalidJson) {
+TEST(MasterHttpServiceTest, SubmitJob_InvalidJson)
+{
     const int port = dcp::test::AllocateAvailablePort();
-    if (port <= 0) GTEST_SKIP();
+    if (port <= 0)
+        GTEST_SKIP();
 
-    dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
+    dcp::MasterAppOptions masterOpts;
+    masterOpts.port = port;
+    dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -117,11 +131,15 @@ TEST(MasterHttpServiceTest, SubmitJob_InvalidJson) {
     app.Stop();
 }
 
-TEST(MasterHttpServiceTest, SubmitJob_EmptyPayload) {
+TEST(MasterHttpServiceTest, SubmitJob_EmptyPayload)
+{
     const int port = dcp::test::AllocateAvailablePort();
-    if (port <= 0) GTEST_SKIP();
+    if (port <= 0)
+        GTEST_SKIP();
 
-    dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
+    dcp::MasterAppOptions masterOpts;
+    masterOpts.port = port;
+    dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -143,11 +161,15 @@ TEST(MasterHttpServiceTest, SubmitJob_EmptyPayload) {
 
 // ==================== Query tests ====================
 
-TEST(MasterHttpServiceTest, QueryJob_Get) {
+TEST(MasterHttpServiceTest, QueryJob_Get)
+{
     const int port = dcp::test::AllocateAvailablePort();
-    if (port <= 0) GTEST_SKIP();
+    if (port <= 0)
+        GTEST_SKIP();
 
-    dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
+    dcp::MasterAppOptions masterOpts;
+    masterOpts.port = port;
+    dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -182,11 +204,15 @@ TEST(MasterHttpServiceTest, QueryJob_Get) {
     app.Stop();
 }
 
-TEST(MasterHttpServiceTest, QueryJob_NotFound) {
+TEST(MasterHttpServiceTest, QueryJob_NotFound)
+{
     const int port = dcp::test::AllocateAvailablePort();
-    if (port <= 0) GTEST_SKIP();
+    if (port <= 0)
+        GTEST_SKIP();
 
-    dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
+    dcp::MasterAppOptions masterOpts;
+    masterOpts.port = port;
+    dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -207,11 +233,15 @@ TEST(MasterHttpServiceTest, QueryJob_NotFound) {
 
 // ==================== ListAlgorithms tests ====================
 
-TEST(MasterHttpServiceTest, ListAlgorithms_Get) {
+TEST(MasterHttpServiceTest, ListAlgorithms_Get)
+{
     const int port = dcp::test::AllocateAvailablePort();
-    if (port <= 0) GTEST_SKIP();
+    if (port <= 0)
+        GTEST_SKIP();
 
-    dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
+    dcp::MasterAppOptions masterOpts;
+    masterOpts.port = port;
+    dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -236,11 +266,15 @@ TEST(MasterHttpServiceTest, ListAlgorithms_Get) {
 
 // ==================== HTTP error mapping ====================
 
-TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidMethod) {
+TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidMethod)
+{
     const int port = dcp::test::AllocateAvailablePort();
-    if (port <= 0) GTEST_SKIP();
+    if (port <= 0)
+        GTEST_SKIP();
 
-    dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
+    dcp::MasterAppOptions masterOpts;
+    masterOpts.port = port;
+    dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;
@@ -260,11 +294,15 @@ TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidMethod) {
     app.Stop();
 }
 
-TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidPath) {
+TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidPath)
+{
     const int port = dcp::test::AllocateAvailablePort();
-    if (port <= 0) GTEST_SKIP();
+    if (port <= 0)
+        GTEST_SKIP();
 
-    dcp::MasterAppOptions masterOpts; masterOpts.port = port; dcp::MasterApp app(masterOpts);
+    dcp::MasterAppOptions masterOpts;
+    masterOpts.port = port;
+    dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
 
     brpc::Channel ch;

@@ -15,26 +15,27 @@
  *       消除分布式模式下的 RPC 超时等待。
  */
 
-#include <gtest/gtest.h>
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
-#include <thread>
-#include <chrono>
-#include <atomic>
 #include <future>
-#include <vector>
 #include <memory>
+#include <thread>
+#include <vector>
+
 #include <brpc/channel.h>
-#include <brpc/server.h>
 #include <brpc/controller.h>
+#include <brpc/server.h>
 #include <butil/logging.h>
+#include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
+
 #include "MasterApp.h"
-#include <brpc/channel.h>
-#include "Runtime/WorkerSchedulerClient.h"
-#include "scheduler.pb.h"
-#include "TestHelpers.h"
 #include "PortUtils.h"
-#include <sstream>
+#include "Runtime/WorkerSchedulerClient.h"
+#include "TestHelpers.h"
+#include "scheduler.pb.h"
 
 namespace fs = std::filesystem;
 
@@ -46,18 +47,9 @@ const char* kMinimalBhcPayload =
 
 std::string BuildSubmitRequest(const std::string& payload)
 {
-    std::ostringstream oss;
-    oss << "{\"algorithm\":\"bellhop-tl\",\"plugin_id\":\"bellhop-tl\",\"input_payload\":\"";
-    for (char c : payload) {
-        if (c == '\\')
-            oss << "\\\\";
-        else if (c == '"')
-            oss << "\\\"";
-        else
-            oss << c;
-    }
-    oss << "\"}";
-    return oss.str();
+    return nlohmann::json{
+        {"algorithm", "bellhop-tl"}, {"plugin_id", "bellhop-tl"}, {"input_payload", nlohmann::json::parse(payload)}}
+        .dump();
 }
 
 // ==================== 测试辅助工具 ====================

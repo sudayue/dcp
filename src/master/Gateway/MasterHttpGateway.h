@@ -14,6 +14,8 @@ class JobManager;
 
 /** @brief brpc 北向 RESTful 路由映射 */
 inline constexpr const char* kMasterRestfulMapping =
+    "/api/dcp/v1/plugins/*/jobs/calculate => Calculate, "
+    "/api/dcp/v1/plugins/*/jobs/submit => SubmitJob, "
     "/api/dcp/v1/jobs/calculate => Calculate, "
     "/api/dcp/v1/jobs/submit => SubmitJob, "
     "/api/dcp/v1/jobs/status => QueryJob, "

@@ -33,27 +33,18 @@ DCP 通过 **brpc RESTful mapping** 将 HTTP 请求路由到对应的 Protobuf R
 ### 1. 提交作业（异步）
 
 ```
-POST /api/dcp/v1/jobs/submit
+POST /api/dcp/v1/plugins/{plugin_id}/jobs/submit
 ```
 
 提交异步作业，立即返回 `job_id`，客户端后续通过 [`/jobs/status`](#3-查询作业状态) 轮询结果。
 
-**请求体（JSON）：**
-
-| 字段 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `input_payload` | string | 是 | 算法输入 JSON 原文 |
-| `id` | int32 | 二选一 | catalog `models[].id`，`-1` 表示未指定 |
-| `plugin_id` | string | 二选一 | SHA256 plugin_id（12 位），与 `id` 二选一 |
-
-> `id` 和 `plugin_id` 必须至少提供一个有效值（`id >= 0` 或 `plugin_id` 非空），否则返回 `code=1`。
+`plugin_id` 从 URL 获取。请求体直接是插件 JSON object，允许空对象 `{}`。Master 和 Worker 将原始 JSON 文本透传给 Plugin，不解析其中的业务字段。
 
 **请求示例：**
 
 ```json
 {
-    "input_payload": "{\"data\": \"hello\"}",
-    "id": 5
+    "data": "hello"
 }
 ```
 
@@ -93,14 +84,30 @@ POST /api/dcp/v1/jobs/submit
 ### 2. 同步计算（阻塞）
 
 ```
-POST /api/dcp/v1/jobs/calculate
+POST /api/dcp/v1/plugins/{plugin_id}/jobs/calculate
 ```
 
 提交作业并阻塞等待结果返回，超时时间由 `calculate_timeout_ms` 配置（默认 60000ms）。适合低延迟、短耗时的计算场景。
 
 **请求体（JSON）：**
 
-与 [`/jobs/submit`](#1-提交作业异步) 相同。
+与异步接口相同：请求体直接是插件 JSON object。
+
+### 迁移期旧入口
+
+以下入口在上游迁移完成前继续保留：
+
+- `POST /api/dcp/v1/jobs/submit`
+- `POST /api/dcp/v1/jobs/calculate`
+
+旧入口使用 envelope，但 `input_payload` 必须是 JSON object，不接受转义后的 JSON string：
+
+```json
+{
+    "plugin_id": "a1b2c3d4e5f6",
+    "input_payload": {"data": "hello"}
+}
+```
 
 **响应体（JSON）：**
 
@@ -304,14 +311,14 @@ brpc 框架内置的健康检查端点。Master 启动时用于探测已注册 W
 
 ```bash
 # 提交异步作业
-curl -X POST http://localhost:8710/api/dcp/v1/jobs/submit \
+curl -X POST http://localhost:8710/api/dcp/v1/plugins/a1b2c3d4e5f6/jobs/submit \
   -H "Content-Type: application/json" \
-  -d '{"input_payload":"{\"data\":\"hello\"}","id":5}'
+  -d '{"data":"hello"}'
 
 # 同步计算
-curl -X POST http://localhost:8710/api/dcp/v1/jobs/calculate \
+curl -X POST http://localhost:8710/api/dcp/v1/plugins/a1b2c3d4e5f6/jobs/calculate \
   -H "Content-Type: application/json" \
-  -d '{"input_payload":"{\"data\":\"hello\"}","plugin_id":"a1b2c3d4e5f6"}'
+  -d '{"data":"hello"}'
 
 # 查询作业状态
 curl "http://localhost:8710/api/dcp/v1/jobs/status?job_id=xxx"

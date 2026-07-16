@@ -21,23 +21,24 @@
  *       消除分布式模式下的 RPC 超时等待。
  */
 
-#include <gtest/gtest.h>
-#include "MasterApp.h"
-#include "Runtime/WorkerSchedulerClient.h"
-#include "scheduler.pb.h"
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <string>
-#include <memory>
 #include <future>
-#include <chrono>
+#include <memory>
+#include <string>
+
 #include <brpc/channel.h>
 #include <brpc/controller.h>
+#include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
+
+#include "MasterApp.h"
 #include "PortUtils.h"
+#include "Runtime/WorkerSchedulerClient.h"
 #include "TestHelpers.h"
-#include <sstream>
+#include "scheduler.pb.h"
 
 namespace fs = std::filesystem;
 
@@ -49,18 +50,9 @@ const char* kMinimalBhcPayload =
 
 std::string BuildSubmitRequest(const std::string& payload)
 {
-    std::ostringstream oss;
-    oss << "{\"algorithm\":\"bellhop-tl\",\"plugin_id\":\"bellhop-tl\",\"input_payload\":\"";
-    for (char c : payload) {
-        if (c == '\\')
-            oss << "\\\\";
-        else if (c == '"')
-            oss << "\\\"";
-        else
-            oss << c;
-    }
-    oss << "\"}";
-    return oss.str();
+    return nlohmann::json{
+        {"algorithm", "bellhop-tl"}, {"plugin_id", "bellhop-tl"}, {"input_payload", nlohmann::json::parse(payload)}}
+        .dump();
 }
 
 // 从 JSON 字符串中提取 string 字段

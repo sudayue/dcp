@@ -1,17 +1,19 @@
 #include "MasterHttpGateway.h"
 
+#include <cstdint>
+#include <limits>
 #include <string>
 
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 #include <brpc/http_status_code.h>
 #include <brpc/json2pb/json_to_pb.h>
+#include <nlohmann/json.hpp>
 
 #include "HttpJsonHelper.h"
 #include "Job/JobManager.h"
 #include "Job/JobModel.h"
 #include "Log/Log.h"
-#include "PayloadNormalizer.h"
 
 namespace dcp {
 namespace {
@@ -71,8 +73,26 @@ void WriteError(TResponse* response, brpc::Controller* controller, ErrorCode cod
     SetHttpStatus(controller, response->code());
 }
 
+/**
+ * @brief 设置 HTTP 请求解析错误
+ * @param errorMessage 可选错误信息输出
+ * @param message 中文错误信息
+ */
+void SetParseError(std::string* errorMessage, const std::string& message)
+{
+    if (errorMessage != nullptr) {
+        *errorMessage = message;
+    }
+}
+
+/**
+ * @brief 使用 json2pb 解析不含插件载荷的普通 HTTP 请求体
+ * @param controller brpc 控制器
+ * @param request 解析后的 protobuf 请求
+ * @return 解析成功或请求不需要解析时返回 true
+ */
 template <typename TRequest>
-bool ParseHttpRequestBody(brpc::Controller* controller, TRequest* request)
+bool ParseProtoHttpRequestBody(brpc::Controller* controller, TRequest* request)
 {
     if (controller == nullptr || !controller->has_http_request()) {
         return true;
@@ -83,13 +103,139 @@ bool ParseHttpRequestBody(brpc::Controller* controller, TRequest* request)
         return true;
     }
 
-    const std::string normalizedBody = NormalizeInputPayload(rawBody);
     std::string parseError;
-    if (!json2pb::JsonToProtoMessage(normalizedBody, request, &parseError)) {
+    if (!json2pb::JsonToProtoMessage(rawBody, request, &parseError)) {
         WARNLOG("HTTP 请求体解析失败：%s", parseError.c_str());
         return false;
     }
     return true;
+}
+
+/**
+ * @brief 解析新路由的原始插件载荷请求
+ * @param controller brpc 控制器，URL wildcard 提供 plugin_id
+ * @param request 解析后的作业请求
+ * @param errorMessage 可选错误信息输出
+ * @return 请求合法时返回 true
+ */
+bool ParseRawPayloadRequest(brpc::Controller* controller, dcp::v1::JobRequest* request, std::string* errorMessage)
+{
+    const std::string& pluginId = controller->http_request().unresolved_path();
+    if (pluginId.empty() || pluginId.find('/') != std::string::npos) {
+        SetParseError(errorMessage, "URL 中的 plugin_id 无效");
+        return false;
+    }
+
+    const std::string rawBody = controller->request_attachment().to_string();
+    try {
+        const nlohmann::json payload = nlohmann::json::parse(rawBody);
+        if (!payload.is_object()) {
+            SetParseError(errorMessage, "HTTP 请求体必须是 JSON object");
+            return false;
+        }
+    } catch (const nlohmann::json::exception& exception) {
+        WARNLOG("HTTP 插件载荷解析失败：%s", exception.what());
+        SetParseError(errorMessage, "HTTP 插件载荷不是有效 JSON");
+        return false;
+    }
+
+    request->set_plugin_id(pluginId);
+    request->set_input_payload(rawBody);
+    return true;
+}
+
+/**
+ * @brief 解析旧 envelope 中的插件路由目标
+ * @param envelope 旧版 HTTP envelope
+ * @param request 解析后的作业请求
+ * @param errorMessage 可选错误信息输出
+ * @return 路由字段合法时返回 true
+ */
+bool ParseLegacyRouteTarget(const nlohmann::json& envelope, dcp::v1::JobRequest* request, std::string* errorMessage)
+{
+    const auto idIterator = envelope.find("id");
+    const auto pluginIdIterator = envelope.find("plugin_id");
+    if (idIterator != envelope.end() && pluginIdIterator != envelope.end()) {
+        SetParseError(errorMessage, "id 和 plugin_id 不能同时提供");
+        return false;
+    }
+
+    if (idIterator != envelope.end()) {
+        if (!idIterator->is_number_integer()) {
+            SetParseError(errorMessage, "id 必须是 int32 整数");
+            return false;
+        }
+        try {
+            const std::int64_t catalogId = idIterator->get<std::int64_t>();
+            if (catalogId < std::numeric_limits<std::int32_t>::min() ||
+                catalogId > std::numeric_limits<std::int32_t>::max()) {
+                SetParseError(errorMessage, "id 超出 int32 范围");
+                return false;
+            }
+            request->set_id(static_cast<std::int32_t>(catalogId));
+        } catch (const nlohmann::json::exception&) {
+            SetParseError(errorMessage, "id 超出 int32 范围");
+            return false;
+        }
+    } else if (pluginIdIterator != envelope.end()) {
+        if (!pluginIdIterator->is_string()) {
+            SetParseError(errorMessage, "plugin_id 必须是字符串");
+            return false;
+        }
+        request->set_plugin_id(pluginIdIterator->get<std::string>());
+    }
+
+    return true;
+}
+
+/**
+ * @brief 解析旧路由的作业 envelope
+ * @param controller brpc 控制器
+ * @param request 解析后的作业请求
+ * @param errorMessage 可选错误信息输出
+ * @return envelope 与 input_payload 合法时返回 true
+ */
+bool ParseLegacyJobEnvelope(brpc::Controller* controller, dcp::v1::JobRequest* request, std::string* errorMessage)
+{
+    const std::string rawBody = controller->request_attachment().to_string();
+    try {
+        const nlohmann::json envelope = nlohmann::json::parse(rawBody);
+        if (!envelope.is_object()) {
+            SetParseError(errorMessage, "HTTP 请求体必须是 JSON object");
+            return false;
+        }
+
+        const auto payloadIterator = envelope.find("input_payload");
+        if (payloadIterator == envelope.end() || !payloadIterator->is_object()) {
+            SetParseError(errorMessage, "input_payload 必须是 JSON object");
+            return false;
+        }
+        if (!ParseLegacyRouteTarget(envelope, request, errorMessage)) {
+            return false;
+        }
+
+        request->set_input_payload(payloadIterator->dump());
+        return true;
+    } catch (const nlohmann::json::exception& exception) {
+        WARNLOG("旧版 HTTP 作业 envelope 解析失败：%s", exception.what());
+        SetParseError(errorMessage, "HTTP 请求体不是有效 JSON");
+        return false;
+    }
+}
+
+/**
+ * @brief 根据 HTTP 路由选择原始载荷或旧 envelope 解析方式
+ * @param controller brpc 控制器
+ * @param request 解析后的作业请求
+ * @param errorMessage 可选错误信息输出
+ * @return 请求合法时返回 true
+ */
+bool ParseHttpJobRequest(brpc::Controller* controller, dcp::v1::JobRequest* request, std::string* errorMessage)
+{
+    if (!controller->http_request().unresolved_path().empty()) {
+        return ParseRawPayloadRequest(controller, request, errorMessage);
+    }
+    return ParseLegacyJobEnvelope(controller, request, errorMessage);
 }
 
 }  // namespace
@@ -103,8 +249,11 @@ void MasterHttpGateway::SubmitJob(google::protobuf::RpcController* controller, c
     auto* brpcController = static_cast<brpc::Controller*>(controller);
     const bool isHttp = brpcController != nullptr && brpcController->has_http_request();
     dcp::v1::JobRequest parsedRequest;
-    if (isHttp && !ParseHttpRequestBody(brpcController, &parsedRequest)) {
-        WriteError(response, brpcController, ErrorCode::kInvalidArgument, "HTTP 请求体不是有效 JSON");
+    std::string parseError;
+    const bool isParsed = !isHttp || ParseHttpJobRequest(brpcController, &parsedRequest, &parseError);
+    if (!isParsed) {
+        WARNLOG("HTTP 作业请求解析失败：%s", parseError.c_str());
+        WriteError(response, brpcController, ErrorCode::kInvalidArgument, parseError);
         return;
     }
 
@@ -123,8 +272,11 @@ void MasterHttpGateway::Calculate(google::protobuf::RpcController* controller, c
     auto* brpcController = static_cast<brpc::Controller*>(controller);
     const bool isHttp = brpcController != nullptr && brpcController->has_http_request();
     dcp::v1::JobRequest parsedRequest;
-    if (isHttp && !ParseHttpRequestBody(brpcController, &parsedRequest)) {
-        WriteError(response, brpcController, ErrorCode::kInvalidArgument, "HTTP 请求体不是有效 JSON");
+    std::string parseError;
+    const bool isParsed = !isHttp || ParseHttpJobRequest(brpcController, &parsedRequest, &parseError);
+    if (!isParsed) {
+        WARNLOG("HTTP 作业请求解析失败：%s", parseError.c_str());
+        WriteError(response, brpcController, ErrorCode::kInvalidArgument, parseError);
         return;
     }
 
@@ -144,7 +296,7 @@ void MasterHttpGateway::QueryJob(google::protobuf::RpcController* controller, co
     auto* brpcController = static_cast<brpc::Controller*>(controller);
     const bool isHttp = brpcController != nullptr && brpcController->has_http_request();
     dcp::v1::QueryJobRequest parsedRequest;
-    if (isHttp && !ParseHttpRequestBody(brpcController, &parsedRequest)) {
+    if (isHttp && !ParseProtoHttpRequestBody(brpcController, &parsedRequest)) {
         WriteError(response, brpcController, ErrorCode::kInvalidArgument, "HTTP 请求体不是有效 JSON");
         return;
     }

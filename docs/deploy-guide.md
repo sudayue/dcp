@@ -493,11 +493,10 @@ curl http://127.0.0.1:8710/api/dcp/v1/models
 # 预期：返回 ZIP 插件的 model_info.json 内容
 
 # 提交计算作业
-curl -X POST http://127.0.0.1:8710/api/dcp/v1/jobs/calculate \
+curl -X POST http://127.0.0.1:8710/api/dcp/v1/plugins/<你的插件ID>/jobs/calculate \
   -H "Content-Type: application/json" \
   -d '{
-    "plugin_id": "<你的插件ID>",
-    "input_payload": "{\"freq\":100}"
+    "freq": 100
   }'
 ```
 

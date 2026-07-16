@@ -63,32 +63,30 @@ build/debug/plugins/
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| `POST` | `/api/dcp/v1/jobs/submit` | 提交异步作业 |
-| `POST` | `/api/dcp/v1/jobs/calculate` | 提交同步计算作业 |
+| `POST` | `/api/dcp/v1/plugins/{plugin_id}/jobs/submit` | 提交异步作业 |
+| `POST` | `/api/dcp/v1/plugins/{plugin_id}/jobs/calculate` | 提交同步计算作业 |
+| `POST` | `/api/dcp/v1/jobs/submit` | 旧版异步兼容入口 |
+| `POST` | `/api/dcp/v1/jobs/calculate` | 旧版同步兼容入口 |
 | `GET` | `/api/dcp/v1/jobs/status` | 查询作业状态 |
 | `GET` | `/api/dcp/v1/algorithms` | 查询可用算法列表 |
 | `GET` | `/api/dcp/v1/models` | 查询 ZIP 插件模型元数据 |
 
 > **关于 HTTP Method**：brpc 的 RESTful URL 映射机制不支持声明 HTTP Method，所有映射的 URL 对所有 HTTP Method（GET/POST/PUT/DELETE 等）都是开放的。上表中标注的 Method 仅为推荐使用的客户端约定，服务端不做强制限制。如需 Method 白名单控制，请在 Nginx 等反向代理层配置。
 
-### POST /api/dcp/v1/jobs/submit
+### POST /api/dcp/v1/plugins/{plugin_id}/jobs/submit
 
 异步提交作业，立即返回 `job_id`，后续通过 `GET /api/dcp/v1/jobs/status` 查询结果。
 
 ```bash
-curl -X POST http://127.0.0.1:8710/api/dcp/v1/jobs/submit \
+curl -X POST http://127.0.0.1:8710/api/dcp/v1/plugins/abc123def456/jobs/submit \
   -H "Content-Type: application/json" \
   -d '{
-    "plugin_id": "abc123def456",
-    "input_payload": "{\"freq\":100,\"NumThreads\":2}"
+    "freq": 100,
+    "NumThreads": 2
   }'
 ```
 
-| 字段 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `plugin_id` | string | 与 `id` 二选一 | 插件 SHA256 ID（12 位 hex），通过 `GET /api/dcp/v1/models` 查询 |
-| `id` | int32 | 与 `plugin_id` 二选一 | catalog JSON `models[].id`，-1 表示未指定 |
-| `input_payload` | string | 是 | 算法输入参数（JSON 字符串） |
+URL 中的 `plugin_id` 是插件 SHA256 ID（12 位 hex），通过 `GET /api/dcp/v1/models` 查询。请求体直接是插件 JSON object，允许空对象 `{}`；Master 和 Worker 不解析其中的业务字段。
 
 响应：
 
@@ -101,24 +99,29 @@ curl -X POST http://127.0.0.1:8710/api/dcp/v1/jobs/submit \
 }
 ```
 
-### POST /api/dcp/v1/jobs/calculate
+### POST /api/dcp/v1/plugins/{plugin_id}/jobs/calculate
 
 同步计算作业，阻塞等待结果返回。
 
 ```bash
-curl -X POST http://127.0.0.1:8710/api/dcp/v1/jobs/calculate \
+curl -X POST http://127.0.0.1:8710/api/dcp/v1/plugins/abc123def456/jobs/calculate \
   -H "Content-Type: application/json" \
   -d '{
-    "plugin_id": "abc123def456",
-    "input_payload": "{\"freq\":100,\"NumThreads\":2}"
+    "freq": 100,
+    "NumThreads": 2
   }'
 ```
 
-| 字段 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `plugin_id` | string | 与 `id` 二选一 | 插件 SHA256 ID（12 位 hex） |
-| `id` | int32 | 与 `plugin_id` 二选一 | catalog JSON `models[].id` |
-| `input_payload` | string | 是 | 算法输入参数（JSON 字符串） |
+请求体规则与异步接口一致。
+
+旧版 `/api/dcp/v1/jobs/submit` 和 `/api/dcp/v1/jobs/calculate` 在迁移期继续可用，其请求体必须使用 object 类型的 `input_payload`：
+
+```json
+{
+  "plugin_id": "abc123def456",
+  "input_payload": {"freq": 100}
+}
+```
 
 响应：
 

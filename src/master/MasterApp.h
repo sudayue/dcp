@@ -17,6 +17,8 @@
  * @section master_app_restful RESTful 路由映射
  *
  * HTTP 请求路径到服务方法的映射（brpc 不限制 HTTP Method，所有 URL 对所有 Method 开放）：
+ * - /api/dcp/v1/plugins/{plugin_id}/jobs/calculate -> Calculate（同步原始载荷入口）
+ * - /api/dcp/v1/plugins/{plugin_id}/jobs/submit -> SubmitJob（异步原始载荷入口）
  * - /api/dcp/v1/jobs/calculate -> Calculate（同步计算，阻塞直到返回结果）
  * - /api/dcp/v1/jobs/submit -> SubmitJob（异步提交任务）
  * - /api/dcp/v1/jobs/status -> QueryJob（查询任务状态，通过 query string 传 job_id）

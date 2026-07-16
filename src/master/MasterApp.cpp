@@ -88,7 +88,7 @@ bool MasterApp::Start(std::shared_ptr<JobExecutor> executor)
 
     // 注册北向 HTTP 服务。
     // allow_http_body_to_pb = false：禁用自动 json2pb，HTTP body 保留在 attachment 中，
-    // 由 MasterHttpGateway 规范化 input_payload（object/array → string）后解析。
+    // 由 MasterHttpGateway 按新旧 HTTP 路由解析，内部作业链路只接收不透明 JSON 文本。
     brpc::ServiceOptions svcOpts;
     svcOpts.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
     svcOpts.restful_mappings = kMasterRestfulMapping;

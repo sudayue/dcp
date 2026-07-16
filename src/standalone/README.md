@@ -39,7 +39,7 @@ PluginRegService
   │
   ▼
 请求路由
-  HTTP POST /api/dcp/v1/jobs/calculate {"plugin_id": "abc123def456", ...}
+  HTTP POST /api/dcp/v1/plugins/abc123def456/jobs/calculate {...插件载荷...}
   → JobManager → JobDispatcher → WorkerComponent（JobExecutor 接口）
   → WorkerComponent::Execute("abc123def456", payload) → PluginRegistry::FindPort → port
   → brpc Channel → PluginHost:port

@@ -71,6 +71,12 @@ dcp_add_gtest(dcp_master_http_service_test
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
 
+dcp_add_gtest(dcp_master_http_payload_migration_test
+    SOURCES integration/MasterHttpPayloadMigrationTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS}
+)
+
 dcp_add_gtest(dcp_master_end_to_end_test
     SOURCES system/MasterEndToEndTest.cpp
     INCLUDES ${DCP_MASTER_WORKER_TEST_INCLUDES}
@@ -115,6 +121,7 @@ message(STATUS "  - dcp_master_worker_plugin_directory_test (unit)")
 message(STATUS "  - dcp_master_ha_config_test (unit)")
 message(STATUS "  - dcp_master_scheduler_workflow_test (integration)")
 message(STATUS "  - dcp_master_http_service_test (integration)")
+message(STATUS "  - dcp_master_http_payload_migration_test (integration)")
 message(STATUS "  - dcp_master_circuit_breaker_test (integration)")
 message(STATUS "  - dcp_master_end_to_end_test (system)")
 message(STATUS "  - dcp_master_ha_e2e_test (system)")
