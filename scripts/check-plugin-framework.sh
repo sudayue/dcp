@@ -28,4 +28,15 @@ if rg -n 'PluginWatcher|PluginRuntimeManager|SHA256 12 位|Worker (扫描|解压
     exit 1
 fi
 
+if rg -n -i 'SHA-?256.*(前 ?12 位|\[:12\]|12 位.*hex|12 位.*十六进制)' \
+    docs/README.md \
+    docs/user-guide.md \
+    docs/http-api.md \
+    docs/design/model-manager-redesign.md \
+    src/standalone/README.md \
+    src/common/Proto/plugin_registry.proto; then
+    echo "检测到已废弃的 12 位 SHA256 plugin_id 描述，ZIP 模型应使用 32 个小写十六进制字符。" >&2
+    exit 1
+fi
+
 echo "插件框架门禁通过（${mode}）。"

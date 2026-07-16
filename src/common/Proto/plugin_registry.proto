@@ -16,10 +16,10 @@ option cc_generic_services = true;
 
 // ==================== 注册 ====================
 
-// 字段语义绑定 model_info.json（plugin_id 为其 SHA256[:12]）。
+// 字段语义绑定 model_info.json（ZIP 模型的 plugin_id 为规范化 JSON 的 SHA256 前 16 字节，即 32 个小写十六进制字符）。
 // 当前仅 ZIP 插件填充 model_info 相关字段；源码构建插件不上报 model_info。
 message RegisterModelRequest {
-    string plugin_id = 1;          // SHA256(model_info.json)[:12]
+    string plugin_id = 1;          // ZIP 模型：SHA256(规范化 model_info.json) 前 16 字节（32 个小写十六进制字符）
     string model_version = 2;      // model_info.json 中的 version
     int32 port = 3;                // 插件 brpc 监听端口
     repeated string functions = 4; // model_info.json 中的 function 列表

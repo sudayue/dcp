@@ -27,7 +27,7 @@ StandaloneApp
 ```
 PluginHost 容器/进程启动
   │
-  ├─ 1. 读取 model_info.json，SHA256 → model_id（12 位 hex）
+  ├─ 1. 读取并规范化 model_info.json，SHA256 前 16 字节 → plugin_id（32 个小写十六进制字符）
   ├─ 2. 读取 dcp.yaml 中 standalone.port，确定注册端点
   ├─ 3. 向 PluginRegService 发送 RegisterModel(plugin_id, port, functions) RPC
   │
@@ -39,9 +39,9 @@ PluginRegService
   │
   ▼
 请求路由
-  HTTP POST /api/dcp/v1/plugins/abc123def456/jobs/calculate {...插件载荷...}
+  HTTP POST /api/dcp/v1/plugins/0123456789abcdef0123456789abcdef/jobs/calculate {...插件载荷...}
   → JobManager → JobDispatcher → WorkerComponent（JobExecutor 接口）
-  → WorkerComponent::Execute("abc123def456", payload) → PluginRegistry::FindPort → port
+  → WorkerComponent::Execute("0123456789abcdef0123456789abcdef", payload) → PluginRegistry::FindPort → port
   → brpc Channel → PluginHost:port
 ```
 

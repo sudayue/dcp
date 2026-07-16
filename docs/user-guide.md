@@ -78,7 +78,7 @@ build/debug/plugins/
 异步提交作业，立即返回 `job_id`，后续通过 `GET /api/dcp/v1/jobs/status` 查询结果。
 
 ```bash
-curl -X POST http://127.0.0.1:8710/api/dcp/v1/plugins/abc123def456/jobs/submit \
+curl -X POST http://127.0.0.1:8710/api/dcp/v1/plugins/0123456789abcdef0123456789abcdef/jobs/submit \
   -H "Content-Type: application/json" \
   -d '{
     "freq": 100,
@@ -86,7 +86,9 @@ curl -X POST http://127.0.0.1:8710/api/dcp/v1/plugins/abc123def456/jobs/submit \
   }'
 ```
 
-URL 中的 `plugin_id` 是插件 SHA256 ID（12 位 hex），通过 `GET /api/dcp/v1/models` 查询。请求体直接是插件 JSON object，允许空对象 `{}`；Master 和 Worker 不解析其中的业务字段。
+URL 中的 `plugin_id` 是插件稳定标识。ZIP 模型使用规范化 `model_info.json` 的 SHA256 前 16 字节，
+即 32 个小写十六进制字符，可通过 `GET /api/dcp/v1/models` 查询。请求体直接是插件 JSON object，
+允许空对象 `{}`；Master 和 Worker 不解析其中的业务字段。
 
 响应：
 
@@ -104,7 +106,7 @@ URL 中的 `plugin_id` 是插件 SHA256 ID（12 位 hex），通过 `GET /api/dc
 同步计算作业，阻塞等待结果返回。
 
 ```bash
-curl -X POST http://127.0.0.1:8710/api/dcp/v1/plugins/abc123def456/jobs/calculate \
+curl -X POST http://127.0.0.1:8710/api/dcp/v1/plugins/0123456789abcdef0123456789abcdef/jobs/calculate \
   -H "Content-Type: application/json" \
   -d '{
     "freq": 100,
@@ -118,7 +120,7 @@ curl -X POST http://127.0.0.1:8710/api/dcp/v1/plugins/abc123def456/jobs/calculat
 
 ```json
 {
-  "plugin_id": "abc123def456",
+  "plugin_id": "0123456789abcdef0123456789abcdef",
   "input_payload": {"freq": 100}
 }
 ```
@@ -191,7 +193,7 @@ curl http://127.0.0.1:8710/api/dcp/v1/models
   "message": "ok",
   "models": [
     {
-      "plugin_id": "abc123def456",
+      "plugin_id": "0123456789abcdef0123456789abcdef",
       "name": "Bellhop",
       "version": "V2.0.0",
       "institution": "Bellhop Acoustic Model",

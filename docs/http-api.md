@@ -270,7 +270,7 @@ GET /api/dcp/v1/models
 | `code` | int32 | 0 = 成功 |
 | `message` | string | 状态描述 |
 | `models` | array | 模型列表 |
-| `models[].plugin_id` | string | SHA256(model_info.json) 前 12 位 |
+| `models[].plugin_id` | string | 插件稳定标识；ZIP 模型为规范化 `model_info.json` 的 SHA256 前 16 字节（32 个小写十六进制字符） |
 | `models[].id` | int32 | catalog `models[].id`，无 catalog 时为 `-1` |
 | `models[].model_info_json` | string | model_info.json 原文 JSON |
 

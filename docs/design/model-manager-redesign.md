@@ -215,7 +215,7 @@ public:
     ModelLoader(const ModelLoader&) = delete;
     ModelLoader& operator=(const ModelLoader&) = delete;
 
-    const std::string& GetPluginId() const;       // SHA256(model_info.json)[:12]
+    const std::string& GetPluginId() const;  // SHA256(规范化 model_info.json) 前 16 字节（32 个小写十六进制字符）
     const std::string& GetVersion() const;        // model_info.json version
     const std::string& GetModelInfoJson() const;  // model_info.json 原文（归一化 JSON）
     int GetCatalogId() const;                     // 匹配到的 catalog id，-1 无
