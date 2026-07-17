@@ -6,7 +6,6 @@
 
 #include "Job/JobModel.h"
 #include "Log/Log.h"
-#include "Observability/PluginMetrics.h"
 #include "Scheduler/WorkerDirectory.h"
 #include "Security/PluginRequestAuth.h"
 #include "Uuid/Uuid.h"
@@ -49,7 +48,6 @@ void WorkerControlGateway::RegisterWorker(const dcp::v1::RegisterWorkerRequest& 
     const std::string workerInstanceId =
         request.worker_instance_id().empty() ? "legacy:" + request.endpoint() : request.worker_instance_id();
     m_workerDirectory.RegisterWorker(request.endpoint(), workerInstanceId);
-    PluginMetrics::Instance().SetLiveWorkerInstances(static_cast<std::int64_t>(m_workerDirectory.WorkerCount()));
 
     response->set_code(0);
     response->set_message("ok");
@@ -74,7 +72,6 @@ void WorkerControlGateway::UnregisterWorker(const dcp::v1::UnregisterWorkerReque
         WriteResponse(response, ErrorCode::kNotFound, "Worker 不存在或实例不匹配");
         return;
     }
-    PluginMetrics::Instance().SetLiveWorkerInstances(static_cast<std::int64_t>(m_workerDirectory.WorkerCount()));
     WriteResponse(response, ErrorCode::kOk, "ok");
     INFOLOG("Worker 已注销：endpoint=%s", request.endpoint().c_str());
 }
@@ -94,7 +91,6 @@ void WorkerControlGateway::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnaps
     }
 
     m_workerDirectory.RegisterWorker(request.endpoint(), request.worker_instance_id());
-    PluginMetrics::Instance().SetLiveWorkerInstances(static_cast<std::int64_t>(m_workerDirectory.WorkerCount()));
 
     WorkerPluginSnapshot snapshot;
     snapshot.endpoint = request.endpoint();
@@ -105,7 +101,6 @@ void WorkerControlGateway::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnaps
 
     response->set_accepted_revision(request.revision());
     if (result.IsAccepted()) {
-        PluginMetrics::Instance().RecordSnapshotAccepted();
         WriteResponse(response, ErrorCode::kOk, result.message);
         return;
     }
@@ -113,10 +108,6 @@ void WorkerControlGateway::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnaps
     const ErrorCode errorCode =
         result.status == SnapshotApplyStatus::kStale ? ErrorCode::kConflict : ErrorCode::kInvalidArgument;
     WriteResponse(response, errorCode, result.message);
-    PluginMetrics::Instance().RecordSnapshotRejected();
-    if (result.status == SnapshotApplyStatus::kConflict) {
-        PluginMetrics::Instance().RecordCatalogConflict();
-    }
 }
 
 bool WorkerControlGateway::AcceptNonce(std::int64_t timestampMs, const std::string& nonce, bool signatureValid)
@@ -128,7 +119,6 @@ bool WorkerControlGateway::AcceptNonce(std::int64_t timestampMs, const std::stri
     const std::int64_t nowMs = CurrentUnixTimeMs();
     if (!signatureValid || nonce.empty() || timestampMs < nowMs - kAllowedClockSkewMs ||
         timestampMs > nowMs + kAllowedClockSkewMs) {
-        PluginMetrics::Instance().RecordAuthenticationRejected();
         return false;
     }
 
@@ -140,11 +130,7 @@ bool WorkerControlGateway::AcceptNonce(std::int64_t timestampMs, const std::stri
             ++iterator;
         }
     }
-    const bool accepted = m_nonces.emplace(nonce, timestampMs).second;
-    if (!accepted) {
-        PluginMetrics::Instance().RecordAuthenticationRejected();
-    }
-    return accepted;
+    return m_nonces.emplace(nonce, timestampMs).second;
 }
 
 void WorkerControlGateway::RegisterWorker(google::protobuf::RpcController* controller,

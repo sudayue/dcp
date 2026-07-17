@@ -19,7 +19,6 @@
 
 #include "PluginRegistry.h"
 #include "Log/Log.h"
-#include "Observability/PluginMetrics.h"
 #include "Runtime/RuntimeDefaults.h"
 #include "Security/PluginRequestAuth.h"
 #include "plugins/PluginConstants.h"
@@ -106,7 +105,6 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
                                      dcp::worker::v1::RegisterModelResponse* response, google::protobuf::Closure* done)
 {
     brpc::ClosureGuard doneGuard(done);
-    const auto registrationStartedAt = std::chrono::steady_clock::now();
 
     if (!request) {
         response->set_code(kPluginErrorRegistrationFailure);
@@ -115,8 +113,6 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
     }
     if (!AcceptAuthenticatedNonce(request->auth_timestamp_ms(), request->auth_nonce(),
                                   VerifyPluginRequest(m_registrationSecret, *request))) {
-        PluginMetrics::Instance().RecordAuthenticationRejected();
-        PluginMetrics::Instance().RecordRegistrationRejected();
         response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("插件注册鉴权失败");
         return;
@@ -144,8 +140,6 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
         isLegacyRequest ? "legacy:" + pluginId + ":" + std::to_string(port) : request->instance_id();
 
     if (!IsEndpointAllowed(advertisedEndpoint)) {
-        PluginMetrics::Instance().RecordEndpointRejected();
-        PluginMetrics::Instance().RecordRegistrationRejected();
         WARNLOG("拒绝不在允许范围内的插件反连地址: plugin_id=%s endpoint=%s", pluginId.c_str(),
                 advertisedEndpoint.c_str());
         response->set_code(kPluginErrorRegistrationFailure);
@@ -154,19 +148,11 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
     }
 
     // 反连插件做 Handshake 验证
-    const auto handshakeStartedAt = std::chrono::steady_clock::now();
     if (!VerifyPlugin(advertisedEndpoint, *request)) {
-        const auto handshakeLatency = std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::steady_clock::now() - handshakeStartedAt);
-        PluginMetrics::Instance().RecordHandshakeRejected(handshakeLatency.count());
-        PluginMetrics::Instance().RecordRegistrationRejected();
         response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("插件 Handshake 验证失败");
         return;
     }
-    const auto handshakeLatency =
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - handshakeStartedAt);
-    PluginMetrics::Instance().RecordHandshakeSuccess(handshakeLatency.count());
 
     // 提取 functions 列表
     std::vector<std::string> functions;
@@ -194,7 +180,6 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
 
     const PluginRegistrationResult registration = m_registry->Register(claim);
     if (!registration.IsSuccess()) {
-        PluginMetrics::Instance().RecordRegistrationRejected();
         response->set_code(kPluginErrorRegistrationFailure);
         response->set_message(registration.message);
         return;
@@ -216,10 +201,6 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
     response->set_generation(registration.route.generation);
     response->set_lease_token(registration.route.leaseToken);
     response->set_lease_ttl_ms(kDefaultPluginLeaseTtlMs);
-    const auto registrationLatency =
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - registrationStartedAt);
-    PluginMetrics::Instance().RecordRegistrationSuccess(registrationLatency.count());
-    PluginMetrics::Instance().SetLivePluginInstances(static_cast<std::int64_t>(m_registry->Count()));
     INFOLOG("插件已注册: plugin_id=%s instance_id=%s generation=%llu endpoint=%s", pluginId.c_str(), instanceId.c_str(),
             static_cast<unsigned long long>(registration.route.generation), advertisedEndpoint.c_str());
 
@@ -243,7 +224,6 @@ void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/
     }
     if (!AcceptAuthenticatedNonce(request->auth_timestamp_ms(), request->auth_nonce(),
                                   VerifyPluginRequest(m_registrationSecret, *request))) {
-        PluginMetrics::Instance().RecordAuthenticationRejected();
         response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("插件注销鉴权失败");
         return;
@@ -266,7 +246,6 @@ void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/
     }
 
     if (removed) {
-        PluginMetrics::Instance().SetLivePluginInstances(static_cast<std::int64_t>(m_registry->Count()));
         if (m_onRemove) {
             m_onRemove(request->plugin_id());
         }
@@ -277,7 +256,6 @@ void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/
             m_onAlgorithmsChanged();
         }
     } else {
-        PluginMetrics::Instance().RecordStaleOperation();
         response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("实例身份已过期或插件不存在");
     }
@@ -295,8 +273,6 @@ void PluginRegService::RenewModel(google::protobuf::RpcController* /*cntl*/,
     }
     if (!AcceptAuthenticatedNonce(request->auth_timestamp_ms(), request->auth_nonce(),
                                   VerifyPluginRequest(m_registrationSecret, *request))) {
-        PluginMetrics::Instance().RecordAuthenticationRejected();
-        PluginMetrics::Instance().RecordRenewRejected();
         response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("插件续租鉴权失败");
         return;
@@ -304,7 +280,6 @@ void PluginRegService::RenewModel(google::protobuf::RpcController* /*cntl*/,
 
     const auto route = m_registry->FindRoute(request->plugin_id());
     if (!route.has_value()) {
-        PluginMetrics::Instance().RecordRenewRejected();
         response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("插件实例不存在，需要重新注册");
         return;
@@ -317,8 +292,6 @@ void PluginRegService::RenewModel(google::protobuf::RpcController* /*cntl*/,
     identity.generation = request->generation();
     identity.leaseToken = request->lease_token();
     if (!m_registry->Renew(identity, std::chrono::milliseconds(kDefaultPluginLeaseTtlMs))) {
-        PluginMetrics::Instance().RecordRenewRejected();
-        PluginMetrics::Instance().RecordStaleOperation();
         response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("租约身份已过期，需要重新注册");
         return;
@@ -327,7 +300,6 @@ void PluginRegService::RenewModel(google::protobuf::RpcController* /*cntl*/,
     response->set_code(0);
     response->set_message("续租成功");
     response->set_lease_ttl_ms(kDefaultPluginLeaseTtlMs);
-    PluginMetrics::Instance().RecordRenewSuccess();
 }
 
 bool PluginRegService::VerifyPlugin(const std::string& endpoint, const dcp::worker::v1::RegisterModelRequest& request)

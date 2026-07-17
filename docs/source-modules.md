@@ -4,7 +4,7 @@
 
 | 目录 | 目标 | 说明 |
 |---|---|---|
-| `src/common` | `dcp_protocol`、`dcp_config`、`dcp_runtime_support`、`dcp_log` | 跨进程 Proto、配置、安全签名、插件指标与日志 |
+| `src/common` | `dcp_protocol`、`dcp_config`、`dcp_runtime_support`、`dcp_log` | 跨进程 Proto、配置、安全签名与日志 |
 | `src/master` | `dcp_master_core` / `dcp_master` | 作业服务、Worker 插件目录、亲和调度 |
 | `src/worker` | `dcp_worker_core` / `dcp_worker` | 注册、租约、路由、执行转发、元数据 |
 | `src/standalone` | `dcp_standalone_core` / `dcp_standalone` | 组合 JobManager 与 WorkerComponent |
@@ -28,7 +28,6 @@
 | WorkerComponent | `worker/WorkerComponent.*` | 路由解析、插件 Channel、执行、健康驱逐、实时/展示聚合 |
 | RegistrationSession | `plugins/Registration/RegistrationSession.*` | 抖动续租、退避重注册、可中断关停 |
 | ModelLoader | `plugins/ModelManager/Loader/ModelLoader.*` | ELF 检查、dlopen、ABI 验证、内存释放、资源限制 |
-| PluginMetrics | `common/Observability/PluginMetrics.*` | `dcp_plugin_*` bvar 指标 |
 
 ## 作业调用链
 

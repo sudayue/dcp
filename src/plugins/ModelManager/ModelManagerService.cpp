@@ -5,14 +5,12 @@
 
 #include "ModelManagerService.h"
 
-#include <chrono>
 #include <string>
 
 #include <brpc/closure_guard.h>
 
 #include "plugins/PluginResultJson.h"
 #include "plugins/PluginConstants.h"
-#include "Observability/PluginMetrics.h"
 #include "Log/Log.h"
 
 namespace dcp {
@@ -93,27 +91,20 @@ void ModelManagerService::Execute(google::protobuf::RpcController* controller,
 
     std::string output;
     int rc = 0;
-    const auto executionStartedAt = std::chrono::steady_clock::now();
     try {
         rc = m_loader->Execute(request->payload_json(), output);
     } catch (const std::exception& error) {
-        PluginMetrics::Instance().RecordExecutionError();
         response->set_code(kPluginErrorAlgorithmRuntime);
         response->set_message("模型执行异常");
         ERRLOG("模型执行异常: %s", error.what());
         return;
     } catch (...) {
-        PluginMetrics::Instance().RecordExecutionError();
         response->set_code(kPluginErrorAlgorithmRuntime);
         response->set_message("模型执行发生未知异常");
         ERRLOG("模型执行发生未知异常");
         return;
     }
-    const auto executionLatency =
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - executionStartedAt);
-    PluginMetrics::Instance().RecordExecutionLatency(executionLatency.count());
     if (rc != 0) {
-        PluginMetrics::Instance().RecordExecutionError();
         response->set_code(kPluginErrorAlgorithmRuntime);
         response->set_message("algorithm returned error code " + std::to_string(rc));
         return;
@@ -121,7 +112,6 @@ void ModelManagerService::Execute(google::protobuf::RpcController* controller,
 
     google::protobuf::Struct parsedResult;
     if (!ParsePluginResultJson(output, &parsedResult)) {
-        PluginMetrics::Instance().RecordExecutionError();
         response->set_code(kPluginErrorAlgorithmOutput);
         response->set_message("模型结果必须为 JSON object");
         return;

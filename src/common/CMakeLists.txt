@@ -71,11 +71,11 @@ target_link_libraries(dcp_config
         dcp::yaml_cpp
 )
 
-# ========== dcp::runtime_support — 共享运行时接口、鉴权与指标 ==========
+# ========== dcp::runtime_support — 共享运行时接口与鉴权 ==========
+# 决策：项目无 Observability 业务需求，勿向本目标加回指标类源文件（见 README.md 决策记录）
 
 add_library(dcp_runtime_support STATIC
     Security/PluginRequestAuth.cpp
-    Observability/PluginMetrics.cpp
 )
 add_library(dcp::runtime_support ALIAS dcp_runtime_support)
 
@@ -84,7 +84,6 @@ target_include_directories(dcp_runtime_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR
 target_link_libraries(dcp_runtime_support
     PUBLIC
         dcp::protocol
-        dcp::brpc
     PRIVATE
         OpenSSL::Crypto
 )

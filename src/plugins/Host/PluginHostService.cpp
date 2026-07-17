@@ -5,13 +5,10 @@
 
 #include "PluginHostService.h"
 
-#include <chrono>
-
 #include <brpc/closure_guard.h>
 
 #include "plugins/PluginResultJson.h"
 #include "plugins/PluginConstants.h"
-#include "Observability/PluginMetrics.h"
 #include "Log/Log.h"
 
 namespace dcp {
@@ -66,7 +63,6 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
         return;
     }
     if (!AcquireExecutionSlot()) {
-        PluginMetrics::Instance().RecordQueueRejected();
         response->set_code(kPluginErrorAlgorithmRuntime);
         response->set_message("插件执行队列已满");
         return;
@@ -76,7 +72,6 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
         PluginHostService* service;
         ~ExecutionSlotGuard() { service->ReleaseExecutionSlot(); }
     } executionSlotGuard{this};
-    const auto executionStartedAt = std::chrono::steady_clock::now();
 
     // 如果 algorithm 为空，自动使用 manifest 中第一个算法
     std::string effectiveAlgorithm = request->algorithm();
@@ -107,13 +102,11 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
     try {
         rc = m_plugin->Execute(ctx, &execResult);
     } catch (const std::exception& error) {
-        PluginMetrics::Instance().RecordExecutionError();
         response->set_code(kPluginErrorAlgorithmRuntime);
         response->set_message("插件执行异常");
         ERRLOG("插件执行异常: %s", error.what());
         return;
     } catch (...) {
-        PluginMetrics::Instance().RecordExecutionError();
         response->set_code(kPluginErrorAlgorithmRuntime);
         response->set_message("插件执行发生未知异常");
         ERRLOG("插件执行发生未知异常");
@@ -122,18 +115,11 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
     if (rc != 0 && execResult.code == 0) {
         execResult.code = rc;
     }
-    const auto executionLatency =
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - executionStartedAt);
-    PluginMetrics::Instance().RecordExecutionLatency(executionLatency.count());
     const size_t maxResultBytes = static_cast<size_t>(m_manifest.maxResultSizeMb) * 1024 * 1024;
     if (execResult.result.size() > maxResultBytes) {
-        PluginMetrics::Instance().RecordExecutionError();
         response->set_code(kPluginErrorAlgorithmRuntime);
         response->set_message("插件结果超过大小限制");
         return;
-    }
-    if (execResult.code != 0) {
-        PluginMetrics::Instance().RecordExecutionError();
     }
 
     if (execResult.code != 0) {
@@ -144,7 +130,6 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
 
     google::protobuf::Struct parsedResult;
     if (!ParsePluginResultJson(execResult.result, &parsedResult)) {
-        PluginMetrics::Instance().RecordExecutionError();
         response->set_code(kPluginErrorAlgorithmOutput);
         response->set_message("插件结果必须为 JSON object");
         return;
@@ -168,7 +153,6 @@ bool PluginHostService::AcquireExecutionSlot()
         --m_waitingExecutions;
     }
     ++m_activeExecutions;
-    PluginMetrics::Instance().SetInflightExecutions(static_cast<std::int64_t>(m_activeExecutions));
     return true;
 }
 
@@ -176,7 +160,6 @@ void PluginHostService::ReleaseExecutionSlot()
 {
     std::lock_guard<std::mutex> lock(m_executionMutex);
     --m_activeExecutions;
-    PluginMetrics::Instance().SetInflightExecutions(static_cast<std::int64_t>(m_activeExecutions));
     m_executionCondition.notify_one();
 }
 

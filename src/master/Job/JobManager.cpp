@@ -16,7 +16,6 @@
 
 #include "Job/JobModel.h"
 #include "Log/Log.h"
-#include "Observability/PluginMetrics.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {
@@ -174,7 +173,6 @@ JobManager::PluginRouteResolution JobManager::ResolvePluginId(int id, const std:
         return {ErrorCode::kOk, resolution.pluginId};
     }
     if (resolution.status == ModelLookupStatus::kConflict) {
-        PluginMetrics::Instance().RecordCatalogConflict();
         return {ErrorCode::kConflict, ""};
     }
     return {ErrorCode::kNotFound, ""};
@@ -278,7 +276,6 @@ void JobManager::Calculate(int id, const std::string& pluginId, const std::strin
     bool completed = syncResult->Wait(m_calculateTimeoutMs);
 
     if (!completed) {
-        PluginMetrics::Instance().RecordExecutionTimeout();
         WARNLOG("同步作业等待超时：job=%s id=%d plugin_id=%s timeout_ms=%d", jobId.c_str(), id, pluginId.c_str(),
                 m_calculateTimeoutMs);
         WriteResponse(response, ErrorCode::kTimeout, "同步计算超时");

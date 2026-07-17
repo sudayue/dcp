@@ -34,7 +34,7 @@ dcp_add_gtest(dcp_plugin_host_service_test
             ${PROJECT_SOURCE_DIR}/src/plugins/Host/PluginHostService.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/plugins/Host
-    LIBS dcp::log dcp::plugin_sdk dcp::protocol dcp::runtime_support dcp_plugin_result_json
+    LIBS dcp::log dcp::brpc dcp::plugin_sdk dcp::protocol dcp::runtime_support dcp_plugin_result_json
 )
 
 message(STATUS "Plugin module tests configured:")
