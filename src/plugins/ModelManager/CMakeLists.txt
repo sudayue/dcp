@@ -25,7 +25,6 @@ target_link_libraries(dcp_model_manager
         dcp::log
         dcp::plugin_sdk
         dcp::protocol
-        dcp::runtime_support
         dcp_plugin_registration
         dcp_plugin_result_json
         gflags::gflags

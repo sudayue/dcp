@@ -14,5 +14,4 @@ target_link_libraries(dcp_plugin_registration
         dcp::brpc
         dcp::log
         dcp::plugin_sdk
-        dcp::runtime_support
 )

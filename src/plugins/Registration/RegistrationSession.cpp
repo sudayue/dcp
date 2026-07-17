@@ -14,7 +14,6 @@
 
 #include "Log/Log.h"
 #include "Runtime/RuntimeDefaults.h"
-#include "Security/PluginRequestAuth.h"
 #include "plugins/PluginConstants.h"
 
 namespace dcp {
@@ -129,7 +128,6 @@ bool RegistrationSession::RegisterOnce()
     brpc::Controller controller;
     controller.set_timeout_ms(kPluginRegistrationRpcTimeoutMs);
     dcp::worker::v1::RegisterModelRequest request(m_options.registrationRequest);
-    SignPluginRequest(m_options.registrationSecret, &request);
     stub.RegisterModel(&controller, &request, &response, nullptr);
     if (controller.Failed() || response.code() != 0) {
         return false;
@@ -170,7 +168,6 @@ bool RegistrationSession::RenewOnce()
     request.set_instance_id(m_options.registrationRequest.instance_id());
     request.set_generation(generation);
     request.set_lease_token(leaseToken);
-    SignPluginRequest(m_options.registrationSecret, &request);
     dcp::worker::v1::RenewModelResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(kPluginRegistrationRpcTimeoutMs);
@@ -212,7 +209,6 @@ void RegistrationSession::UnregisterOnce()
         request.set_generation(generation);
         request.set_lease_token(leaseToken);
     }
-    SignPluginRequest(m_options.registrationSecret, &request);
     dcp::worker::v1::UnregisterModelResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(kPluginRegistrationRpcTimeoutMs);

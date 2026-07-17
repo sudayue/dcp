@@ -20,7 +20,6 @@ target_link_libraries(dcp_plugin_host
         dcp::log
         dcp::plugin_sdk
         dcp::protocol
-        dcp::runtime_support
         dcp::yaml_cpp
         dcp_plugin_registration
         dcp_plugin_result_json

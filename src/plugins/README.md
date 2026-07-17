@@ -29,9 +29,9 @@ src/plugins/
 ## 依赖链
 
 ```
-dcp_plugin_host（框架宿主 exe）── dcp::config + dcp::protocol + dcp::runtime_support
+dcp_plugin_host（框架宿主 exe）── dcp::config + dcp::protocol
 dcp_worker_core（含 src/worker/plugin_manager/：PluginRegistry/PluginRegService/PluginMetaStore/PluginRuntime/PluginZipExtractor）→ dcp_worker / dcp_standalone
-dcp_model_manager（ZIP 算法包宿主 exe）── dcp::protocol + dcp::runtime_support（ZIP 解析 model_info/model_id/catalog 在 src/plugins/ModelManager/Loader/，不在此）
+dcp_model_manager（ZIP 算法包宿主 exe）── dcp::protocol（ZIP 解析 model_info/model_id/catalog 在 src/plugins/ModelManager/Loader/，不在此）
 ```
 
 > 不再有 `dcp_plugin_common` 公共工具库：原三块各归其位——

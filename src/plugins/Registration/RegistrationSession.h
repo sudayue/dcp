@@ -21,7 +21,6 @@ struct RegistrationSessionOptions
 {
     dcp::worker::v1::RegisterModelRequest registrationRequest;
     std::string workerEndpoint;
-    std::string registrationSecret;
     std::chrono::milliseconds renewIntervalOverride{0};
     std::chrono::milliseconds initialRetryBackoff{1000};
 };

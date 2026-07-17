@@ -38,7 +38,6 @@ DEFINE_string(http, "", "HTTP listen endpoint (e.g., 0.0.0.0:8080)");
 DEFINE_string(input, "", "Input JSON for one-shot execution (outputs to stdout, then exit)");
 DEFINE_string(catalog, "", "Catalog JSON file path for benchmark matching");
 DEFINE_string(advertise, "", "Worker 可反连的插件 endpoint；默认使用实际监听地址");
-DEFINE_string(registration_secret, "", "插件注册 HMAC 共享密钥");
 
 int main(int argc, char* argv[])
 {
@@ -133,7 +132,6 @@ int main(int argc, char* argv[])
         dcp::RegistrationSessionOptions sessionOptions;
         sessionOptions.registrationRequest.CopyFrom(regCtx->regReq);
         sessionOptions.workerEndpoint = regCtx->workerEndpoint;
-        sessionOptions.registrationSecret = FLAGS_registration_secret;
         dcp::RegistrationSession registrationSession(std::move(sessionOptions));
         if (!registrationSession.Start()) {
             WARNLOG("初始注册失败，将在后台持续重试: plugin_id=%s", regCtx->pluginId.c_str());

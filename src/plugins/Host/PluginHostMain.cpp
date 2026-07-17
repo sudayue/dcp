@@ -295,7 +295,6 @@ int main(int argc, char* argv[])
         dcp::RegistrationSessionOptions sessionOptions;
         sessionOptions.registrationRequest.CopyFrom(regCtx->regReq);
         sessionOptions.workerEndpoint = regCtx->workerEndpoint;
-        sessionOptions.registrationSecret = appConfig.pluginSecurity.registrationSecret;
         dcp::RegistrationSession registrationSession(std::move(sessionOptions));
         if (!registrationSession.Start()) {
             WARNLOG("初始注册失败，将在后台持续重试: plugin_id=%s", regCtx->pluginId.c_str());
