@@ -42,7 +42,7 @@ struct PluginRegistrationClaim
     std::string metadataDigest;
     std::string modelInfo;
     int port = 0;
-    int catalogId = -1;
+    int modelId = -1;
     std::vector<std::string> functions;
     bool legacy = false;
     std::chrono::milliseconds leaseTtl{30000};
@@ -63,7 +63,7 @@ struct PluginRoute
     std::uint64_t generation = 0;
     std::string leaseToken;
     int port = 0;
-    int catalogId = -1;
+    int modelId = -1;
     std::vector<std::string> functions;
     bool legacy = false;
     std::chrono::steady_clock::time_point leaseExpiresAt;
@@ -116,7 +116,7 @@ public:
      *
      * 旧请求被标记为 legacy，实例身份由 pluginId 与端口确定。
      */
-    bool Register(const std::string& pluginId, int port, int catalogId, const std::vector<std::string>& functions);
+    bool Register(const std::string& pluginId, int port, int modelId, const std::vector<std::string>& functions);
 
     /**
      * @brief 按完整身份条件注销
@@ -147,7 +147,8 @@ public:
     std::optional<int> FindPort(const std::string& pluginId) const;
 
     std::optional<std::string> FindPluginByFunction(const std::string& function) const;
-    std::optional<std::string> FindPluginById(int id) const;
+    /** @brief 根据 Model ID 解析模型插件标识 */
+    std::optional<std::string> ResolveModelPluginId(int modelId) const;
     std::vector<PluginRoute> ListAll() const;
     size_t Count() const;
     void Clear();
@@ -160,7 +161,7 @@ private:
     mutable bthread::Mutex m_mutex;
     std::unordered_map<std::string, PluginRoute> m_routes;
     std::unordered_map<std::string, std::string> m_funcToPlugin;
-    std::unordered_map<int, std::string> m_idToPlugin;
+    std::unordered_map<int, std::string> m_modelIdToPlugin;
     std::uint64_t m_nextGeneration = 1;
 };
 

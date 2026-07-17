@@ -9,7 +9,7 @@ Worker 是 DCP 的分布式执行节点，通过 brpc 与 Master 通信，
 |------|------|------|
 | `WorkerApp` | `WorkerApp.h/cpp` | 进程入口，组装组件、启动 RPC Server |
 | `WorkerServiceImpl` | `service/WorkerServiceImpl.h/cpp` | 实现 `WorkerService`（接收 Master 的 `ExecuteJob` 等 RPC） |
-| `WorkerComponent` | `WorkerComponent.h/cpp` | 核心编排层，装配插件管理组件并实现 `PluginRuntime` + `JobExecutor` |
+| `WorkerComponent` | `WorkerComponent.h/cpp` | 核心编排层，装配插件管理组件并实现 `PluginRuntime` |
 | `WorkerSchedulerClient` | `runtime/WorkerSchedulerClient.h/cpp` | 向 Master 注册/心跳/上报算法列表的 RPC 客户端 |
 
 ## 插件管理组件

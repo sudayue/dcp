@@ -42,8 +42,8 @@ int main(int argc, char* argv[])
     opts.port = appConfig.master.port;
     opts.workerControlPort = appConfig.master.workerControlPort;
     opts.masterConfig.channel = appConfig.master.channel;
-    opts.masterConfig.calculateTimeoutMs = appConfig.master.calculateTimeoutMs;
-    opts.masterConfig.maxCompletedJobs = appConfig.master.maxCompletedJobs;
+    opts.masterConfig.jobManager.calculateTimeoutMs = appConfig.master.calculateTimeoutMs;
+    opts.masterConfig.jobManager.maxCompletedJobs = appConfig.master.maxCompletedJobs;
     opts.controlPlaneSecret = appConfig.pluginSecurity.registrationSecret;
 
     // 步骤 4：启动 Master

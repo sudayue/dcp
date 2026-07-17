@@ -19,8 +19,10 @@
 #include "MasterApp.h"
 
 #include <memory>
+#include <unordered_set>
 
 #include "Log/Log.h"
+#include "Scheduler/RemoteJobExecutor.h"
 
 namespace dcp {
 
@@ -28,10 +30,7 @@ namespace dcp {
  * @brief 构造函数
  */
 MasterApp::MasterApp(const MasterAppOptions& opts)
-    : m_opts(opts),
-      m_jobManager(std::make_unique<JobManager>()),
-      m_httpGateway(std::make_unique<MasterHttpGateway>(*m_jobManager)),
-      m_workerControlGateway(std::make_unique<WorkerControlGateway>(*m_jobManager))
+    : m_opts(opts), m_workerDirectory(std::make_shared<WorkerDirectory>())
 {
 }
 
@@ -58,25 +57,46 @@ MasterApp::~MasterApp()
  * 3. 配置服务器选项（空闲超时等）
  * 4. 启动服务器监听
  *
+ * @param executionPort 可选执行端口；未注入时创建 RemoteJobExecutor
  * @return true 表示启动成功，false 表示启动失败（服务已启动或初始化错误）
  * @note 如果服务已经启动，此方法会直接返回 true（幂等操作）
  * @note 失败可能原因：端口被占用、服务注册失败等
  */
-bool MasterApp::Start(std::shared_ptr<JobExecutor> executor)
+bool MasterApp::Start(std::shared_ptr<ExecutionPort> executionPort)
 {
     if (m_started) {
         return true;
     }
 
     if (!m_jobManagerInitialized) {
-        // 若调用方传入 executor，Init() 进入单机模式；否则进入分布式模式。
-        if (executor) {
-            m_jobManager->SetExecutor(std::move(executor));
+        m_workerChannelPool = std::make_unique<WorkerChannelPool>(
+            WorkerChannelOptions{m_opts.masterConfig.channel.connectTimeoutMs, m_opts.masterConfig.channel.timeoutMs,
+                                 m_opts.masterConfig.channel.maxRetry});
+        m_executionPort = std::move(executionPort);
+        if (!m_executionPort) {
+            m_executionPort = std::make_shared<RemoteJobExecutor>(
+                [this](const std::string& pluginId,
+                       const std::vector<std::string>& excludedEndpoints) -> std::optional<RemoteWorkerTarget> {
+                    const std::unordered_set<std::string> excluded(excludedEndpoints.begin(), excludedEndpoints.end());
+                    const auto target = m_workerDirectory->Select(pluginId, excluded);
+                    if (!target.has_value()) {
+                        return std::nullopt;
+                    }
+                    brpc::Channel* channel = m_workerChannelPool->GetChannel(target->endpoint);
+                    if (channel == nullptr) {
+                        return std::nullopt;
+                    }
+                    return RemoteWorkerTarget{target->endpoint, channel};
+                },
+                m_opts.masterConfig.dispatchMaxRetries);
         }
-        if (!m_jobManager->Init(m_opts.masterConfig)) {
+        m_jobManager = std::make_unique<JobManager>(m_executionPort, m_workerDirectory, m_workerDirectory);
+        if (!m_jobManager->Init(m_opts.masterConfig.jobManager)) {
             ERRLOG("Master 作业模块初始化失败");
             return false;
         }
+        m_httpGateway = std::make_unique<MasterHttpGateway>(*m_jobManager);
+        m_workerControlGateway = std::make_unique<WorkerControlGateway>(*m_workerDirectory);
         m_jobManagerInitialized = true;
     }
     m_workerControlGateway->Configure(m_opts.controlPlaneSecret);
@@ -129,6 +149,11 @@ bool MasterApp::Start(std::shared_ptr<JobExecutor> executor)
     return true;
 }
 
+bool MasterApp::IsWorkerRegistered(const std::string& endpoint) const
+{
+    return m_workerDirectory && m_workerDirectory->HasWorker(endpoint);
+}
+
 /**
  * @brief 运行服务直到收到退出信号
  *
@@ -169,14 +194,4 @@ void MasterApp::Stop()
     m_started = false;
 }
 
-/**
- * @brief 解析并规范化监听地址
- *
- * 将用户指定的监听地址规范化，默认使用 0.0.0.0:8710。
- *
- * @param listenAddress 用户指定的监听地址
- * @return 规范化后的地址，如果输入为空则返回默认地址
- *
- * @note 当前实现直接返回输入，保留用于未来扩展（如支持域名解析）
- */
 }  // namespace dcp

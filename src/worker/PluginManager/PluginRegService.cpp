@@ -2,28 +2,28 @@
  * @file PluginRegService.cpp
  * @brief Worker 侧插件注册服务实现
  *
- * catalog id 匹配已下沉到 PluginHost 侧，本服务直接使用 request->id()。
+ * Model ID 由 ModelManager 侧匹配，本服务直接传递 request->id() 并由注册表校验类型约束。
  */
 
 #include "PluginRegService.h"
 
-#include <chrono>
 #include <algorithm>
-#include <arpa/inet.h>
+#include <chrono>
 #include <charconv>
 #include <set>
 
+#include <arpa/inet.h>
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <brpc/closure_guard.h>
 
 #include "PluginRegistry.h"
+#include "Log/Log.h"
 #include "Observability/PluginMetrics.h"
 #include "Runtime/RuntimeDefaults.h"
 #include "Security/PluginRequestAuth.h"
 #include "plugins/PluginConstants.h"
 #include "plugin_runtime.pb.h"
-#include "Log/Log.h"
 
 namespace dcp {
 
@@ -175,8 +175,8 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
         functions.push_back(func);
     }
 
-    // catalog id 由 PluginHost 侧匹配后通过 request->id() 上报，直接使用
-    int catalogId = request->id();
+    // ModelManager 已从 PROPOGATION.json 匹配 Model ID；PluginHost 应上报 -1。
+    const int modelId = request->id();
 
     PluginRegistrationClaim claim;
     claim.pluginId = pluginId;
@@ -187,7 +187,7 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
     claim.metadataDigest = request->metadata_digest();
     claim.modelInfo = request->model_info();
     claim.port = port;
-    claim.catalogId = catalogId;
+    claim.modelId = modelId;
     claim.functions = functions;
     claim.legacy = isLegacyRequest;
     claim.leaseTtl = std::chrono::milliseconds(kDefaultPluginLeaseTtlMs);
@@ -200,10 +200,15 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
         return;
     }
 
+    if (isLegacyRequest && request->type().empty()) {
+        WARNLOG("旧版插件注册未声明类型，已按字段推断: plugin_id=%s inferred_type=%s", pluginId.c_str(),
+                registration.route.pluginType.c_str());
+    }
+
     // 持久化到 SQLite
     if (m_onPersist) {
-        m_onPersist(pluginId, port, request->model_version(), catalogId, request->model_info(), functions,
-                    request->type());
+        m_onPersist(pluginId, port, request->model_version(), registration.route.modelId, request->model_info(),
+                    functions, registration.route.pluginType);
     }
 
     response->set_code(0);

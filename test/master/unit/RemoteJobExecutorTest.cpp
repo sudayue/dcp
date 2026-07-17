@@ -17,12 +17,6 @@ std::optional<RemoteWorkerTarget> SelectNoWorker(const std::string&, const std::
     return std::nullopt;
 }
 
-TEST(RemoteJobExecutorTest, ListAlgorithmsReturnsEmpty)
-{
-    RemoteJobExecutor executor(SelectNoWorker);
-    EXPECT_TRUE(executor.ListAlgorithms().empty());
-}
-
 TEST(RemoteJobExecutorTest, ExecuteWithNullChannelReturnsFalse)
 {
     RemoteJobExecutor executor(SelectNoWorker);
@@ -47,17 +41,18 @@ TEST(RemoteJobExecutorTest, ExecuteWithoutRouteTargetReturnsMissingParameter)
 
     EXPECT_FALSE(executor.Execute(&request, &response));
     EXPECT_EQ(response.code(), kPluginErrorMissingParam);
-    EXPECT_EQ(response.message(), "缺少插件路由目标");
+    EXPECT_EQ(response.message(), "执行端口只接受 plugin_id 路由");
 }
 
-TEST(RemoteJobExecutorTest, CustomMaxRetriesStored)
+TEST(RemoteJobExecutorTest, ExecuteByModelIdIsRejectedBeforeWorkerSelection)
 {
-    // Verify construction with custom retries doesn't crash
-    RemoteJobExecutor executor1(SelectNoWorker, {}, 5);
-    EXPECT_TRUE(executor1.ListAlgorithms().empty());
+    RemoteJobExecutor executor(SelectNoWorker, 5);
+    dcp::plugin::v1::PluginExecuteRequest request;
+    request.set_id(7);
+    dcp::plugin::v1::PluginExecuteResponse response;
 
-    RemoteJobExecutor executor2(SelectNoWorker);
-    EXPECT_TRUE(executor2.ListAlgorithms().empty());
+    EXPECT_FALSE(executor.Execute(&request, &response));
+    EXPECT_EQ(response.code(), kPluginErrorMissingParam);
 }
 
 }  // namespace

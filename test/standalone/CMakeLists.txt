@@ -1,6 +1,18 @@
 # Standalone 模块测试构建配置
 #
-# 注：原 Standalone 集成/端到端/系统测试依赖已废弃的 LocalJobExecutor +
-# AlgorithmRegistry 静态注册架构（StandaloneApp 已切换为 WorkerComponent +
-# RegisterModel RPC 模型 B），随该机制一并移除。如需恢复单机端到端测试，
-# 应基于真实 bellhop 插件进程 + RegisterModel RPC 路径重新编写。
+set(DCP_STANDALONE_TEST_INCLUDES
+    ${PROJECT_SOURCE_DIR}/src/common
+    ${PROJECT_SOURCE_DIR}/src/master
+    ${PROJECT_SOURCE_DIR}/src/worker
+    ${PROJECT_SOURCE_DIR}/src/standalone
+    ${PROJECT_SOURCE_DIR}/test/common/integration
+)
+
+dcp_add_gtest(dcp_standalone_worker_component_adapter_test
+    SOURCES unit/WorkerComponentAdapterTest.cpp
+    INCLUDES ${DCP_STANDALONE_TEST_INCLUDES}
+    LIBS dcp_standalone_core dcp_worker_core dcp_master_core dcp::plugin_sdk
+)
+
+message(STATUS "Standalone module tests configured:")
+message(STATUS "  - dcp_standalone_worker_component_adapter_test (unit)")

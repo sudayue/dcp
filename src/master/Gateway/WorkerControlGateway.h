@@ -12,16 +12,15 @@
 #include <unordered_map>
 
 #include "MasterWorkerControl.pb.h"
+#include "Scheduler/WorkerDirectory.h"
 
 namespace dcp {
-
-class JobManager;
 
 /** @brief 将 Worker 控制协议调用转发到 Master 核心状态 */
 class WorkerControlGateway final : public dcp::v1::MasterWorkerControlService
 {
 public:
-    explicit WorkerControlGateway(JobManager& jobManager);
+    explicit WorkerControlGateway(WorkerDirectory& workerDirectory);
 
     /** @brief 设置控制面共享密钥；空值表示不校验签名 */
     void Configure(std::string controlPlaneSecret);
@@ -43,7 +42,7 @@ public:
 private:
     bool AcceptNonce(std::int64_t timestampMs, const std::string& nonce, bool signatureValid);
 
-    JobManager& m_jobManager;
+    WorkerDirectory& m_workerDirectory;
     std::string m_controlPlaneSecret;
     std::string m_masterEpoch;
     std::mutex m_authMutex;

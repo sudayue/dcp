@@ -71,9 +71,9 @@ bool ExtractJsonStringValue(const std::string& json, const std::string& key, std
 }
 
 // 使用 IsWorkerRegistered 实际检查注册状态
-bool WaitForWorkerRegistered(JobManager& masterService, const std::string& endpoint, int timeoutMs = 5000)
+bool WaitForWorkerRegistered(const MasterApp& app, const std::string& endpoint, int timeoutMs = 5000)
 {
-    return test::PollUntil([&]() { return masterService.IsWorkerRegistered(endpoint); }, timeoutMs, 50);
+    return test::PollUntil([&]() { return app.IsWorkerRegistered(endpoint); }, timeoutMs, 50);
 }
 
 bool InitHttpChannel(brpc::Channel& channel, const std::string& ip, int port)
@@ -87,7 +87,7 @@ bool InitHttpChannel(brpc::Channel& channel, const std::string& ip, int port)
 }
 
 // 创建 TestPluginRuntime 作为本地执行器，用于传给 MasterApp::Start()。
-// TestPluginRuntime 同时实现 JobExecutor，直接上转型共享所有权。
+// TestPluginRuntime 实现 ExecutionPort，直接上转型共享所有权。
 std::shared_ptr<test::TestPluginRuntime> MakeStandaloneExecutor()
 {
     return std::make_shared<test::TestPluginRuntime>();
@@ -162,8 +162,8 @@ TEST_F(HighAvailabilityEndToEndTest, WorkerFailover_Complete)
     ASSERT_EQ(regResp2.code(), 0);
 
     // 等待 Worker 注册完成（实际检查而非盲等）
-    ASSERT_TRUE(WaitForWorkerRegistered(app.GetJobManager(), "127.0.0.1:" + std::to_string(worker1Port)));
-    ASSERT_TRUE(WaitForWorkerRegistered(app.GetJobManager(), "127.0.0.1:" + std::to_string(worker2Port)));
+    ASSERT_TRUE(WaitForWorkerRegistered(app, "127.0.0.1:" + std::to_string(worker1Port)));
+    ASSERT_TRUE(WaitForWorkerRegistered(app, "127.0.0.1:" + std::to_string(worker2Port)));
 
     brpc::Channel httpChannel;
     ASSERT_TRUE(InitHttpChannel(httpChannel, "127.0.0.1", masterPort));
@@ -277,7 +277,7 @@ TEST_F(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance)
     ASSERT_EQ(regResp.code(), 0);
 
     // 验证 Worker 注册后 Master 可正常处理请求
-    ASSERT_TRUE(WaitForWorkerRegistered(app.GetJobManager(), "127.0.0.1:" + std::to_string(workerPort)));
+    ASSERT_TRUE(WaitForWorkerRegistered(app, "127.0.0.1:" + std::to_string(workerPort)));
 
     app.Stop();
     fs::remove_all(outputDir, ec);
@@ -326,7 +326,7 @@ TEST_F(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd)
     EXPECT_EQ(healthCntl.http_response().status_code(), brpc::HTTP_STATUS_OK);
 
     // 实际检查 Worker 注册状态
-    EXPECT_TRUE(WaitForWorkerRegistered(app.GetJobManager(), "127.0.0.1:" + std::to_string(workerPort)));
+    EXPECT_TRUE(WaitForWorkerRegistered(app, "127.0.0.1:" + std::to_string(workerPort)));
 
     app.Stop();
     fs::remove_all(outputDir, ec);
@@ -379,9 +379,9 @@ TEST_F(HighAvailabilityEndToEndTest, MultiWorker_Failover)
     ASSERT_EQ(regResp3.code(), 0);
 
     // 实际检查注册状态（替代盲等200ms + 3个 WaitForWorkerRegistered 盲等 1s）
-    ASSERT_TRUE(WaitForWorkerRegistered(app.GetJobManager(), "127.0.0.1:" + std::to_string(worker1Port)));
-    ASSERT_TRUE(WaitForWorkerRegistered(app.GetJobManager(), "127.0.0.1:" + std::to_string(worker2Port)));
-    ASSERT_TRUE(WaitForWorkerRegistered(app.GetJobManager(), "127.0.0.1:" + std::to_string(worker3Port)));
+    ASSERT_TRUE(WaitForWorkerRegistered(app, "127.0.0.1:" + std::to_string(worker1Port)));
+    ASSERT_TRUE(WaitForWorkerRegistered(app, "127.0.0.1:" + std::to_string(worker2Port)));
+    ASSERT_TRUE(WaitForWorkerRegistered(app, "127.0.0.1:" + std::to_string(worker3Port)));
 
     brpc::Channel httpChannel;
     ASSERT_TRUE(InitHttpChannel(httpChannel, "127.0.0.1", masterPort));
@@ -397,8 +397,8 @@ TEST_F(HighAvailabilityEndToEndTest, MultiWorker_Failover)
     std::string jobId;
     ASSERT_TRUE(ExtractJsonStringValue(submitCntl.response_attachment().to_string(), "job_id", &jobId));
 
-    EXPECT_TRUE(WaitForWorkerRegistered(app.GetJobManager(), "127.0.0.1:" + std::to_string(worker2Port)));
-    EXPECT_TRUE(WaitForWorkerRegistered(app.GetJobManager(), "127.0.0.1:" + std::to_string(worker3Port)));
+    EXPECT_TRUE(WaitForWorkerRegistered(app, "127.0.0.1:" + std::to_string(worker2Port)));
+    EXPECT_TRUE(WaitForWorkerRegistered(app, "127.0.0.1:" + std::to_string(worker3Port)));
 
     test::BlockingAlgorithm::Signal();
     app.Stop();
@@ -474,7 +474,7 @@ TEST_F(HighAvailabilityEndToEndTest, CircuitBreaker_IsolationAndRecovery)
     ASSERT_EQ(regResp.code(), 0);
 
     // 实际检查注册状态（替代盲等200ms + WaitForWorkerRegistered 盲等1s）
-    EXPECT_TRUE(WaitForWorkerRegistered(app.GetJobManager(), "127.0.0.1:" + std::to_string(workerPort)));
+    EXPECT_TRUE(WaitForWorkerRegistered(app, "127.0.0.1:" + std::to_string(workerPort)));
 
     app.Stop();
     fs::remove_all(outputDir, ec);

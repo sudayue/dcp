@@ -92,7 +92,7 @@ bool IsValidUuid(const std::string& id)
 }
 
 // 创建 TestPluginRuntime 作为本地执行器，用于传给 MasterApp::Start()。
-// TestPluginRuntime 同时实现 JobExecutor，直接上转型共享所有权。
+// TestPluginRuntime 同时实现 ExecutionPort，直接上转型共享所有权。
 std::shared_ptr<dcp::test::TestPluginRuntime> MakeStandaloneExecutor()
 {
     return std::make_shared<dcp::test::TestPluginRuntime>();

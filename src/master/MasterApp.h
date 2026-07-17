@@ -32,17 +32,27 @@
 #define DCP_MASTER_MASTER_APP_H
 
 #include <atomic>
-#include <string>
-
 #include <memory>
+#include <string>
 
 #include <brpc/server.h>
 
+#include "Config/AppConfig.h"
 #include "Gateway/MasterHttpGateway.h"
 #include "Gateway/WorkerControlGateway.h"
 #include "Job/JobManager.h"
+#include "Scheduler/WorkerChannelPool.h"
+#include "Scheduler/WorkerDirectory.h"
 
 namespace dcp {
+
+/** @brief Master 分布式装配配置 */
+struct MasterInitConfig
+{
+    ChannelConfig channel;
+    int dispatchMaxRetries = 2;  ///< 跨 Worker 调度失败时的最大重试次数
+    JobManagerConfig jobManager;
+};
 
 /**
  * @brief Master 进程启动配置
@@ -83,7 +93,7 @@ public:
     /**
      * @brief 构造函数
      *
-     * 配置从 MasterAppOptions 传入，Init() 时传递给 JobManager。
+     * 配置从 MasterAppOptions 传入，由组合根分别传递给远程执行器和 JobManager。
      *
      * @param opts 启动配置
      */
@@ -101,14 +111,13 @@ public:
      *
      * 分别注册北向服务和 Worker 控制服务，并启动两个 brpc 服务器。
      *
-     * @param executor 可选，注入后 Init() 进入 STANDALONE 模式（本地执行）；
-     *                 传 nullptr 或不传则进入 DISTRIBUTED 模式（RPC 分发到 Worker）
+     * @param executionPort 可选执行端口；不传时由 MasterApp 装配远程执行适配器
      * @return true 表示成功，false 表示失败
      *
      * @note 如果服务已经启动，此方法会直接返回 true（幂等操作）
      * @note 失败可能原因：端口被占用、服务注册失败等
      */
-    bool Start(std::shared_ptr<JobExecutor> executor = nullptr);
+    bool Start(std::shared_ptr<ExecutionPort> executionPort = nullptr);
 
     /**
      * @brief 运行直至收到退出信号
@@ -135,10 +144,16 @@ public:
      */
     JobManager& GetJobManager() { return *m_jobManager; }
 
+    /** @brief 检查 Worker 是否已登记，供系统测试与运行时内省 */
+    bool IsWorkerRegistered(const std::string& endpoint) const;
+
 private:
     MasterAppOptions m_opts;             ///< 启动配置
     std::atomic<bool> m_started{false};  ///< 启动状态标志
     bool m_jobManagerInitialized{false};
+    std::shared_ptr<WorkerDirectory> m_workerDirectory;
+    std::unique_ptr<WorkerChannelPool> m_workerChannelPool;
+    std::shared_ptr<ExecutionPort> m_executionPort;
     std::unique_ptr<JobManager> m_jobManager;
     std::unique_ptr<MasterHttpGateway> m_httpGateway;
     std::unique_ptr<WorkerControlGateway> m_workerControlGateway;

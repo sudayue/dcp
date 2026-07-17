@@ -2,7 +2,7 @@
  * @file StandaloneApp.cpp
  * @brief 单机模式应用实现（统一架构）
  *
- * 复用 JobManager，通过直接注入 WorkerComponent（作为 JobExecutor）实现本地执行。
+ * 复用 JobManager，通过 WorkerComponentAdapter 实现本地执行与查询。
  */
 
 #include "StandaloneApp.h"
@@ -12,6 +12,7 @@
 
 #include <brpc/server.h>
 
+#include "Adapter/WorkerComponentAdapter.h"
 #include "Config/AppConfig.h"
 #include "Gateway/MasterHttpGateway.h"
 #include "Job/JobManager.h"
@@ -31,19 +32,16 @@ StandaloneApp::~StandaloneApp()
 
 bool StandaloneApp::InitMasterAndWorker()
 {
-    m_masterService = std::make_unique<JobManager>();
     m_workerComponent = std::make_shared<WorkerComponent>();
 
     // ZIP 插件元数据（plugin_id/catalog）由 model_manager 进程运行时自注册上报，
     // PluginMetaStore 在收到 RegisterModel RPC 时填充；框架侧不再启动期预注册。
 
-    // 注入执行器：WorkerComponent 同时实现 JobExecutor 接口，直接上转型共享所有权
-    // （shared_ptr<WorkerComponent> → shared_ptr<JobExecutor>）。JobDispatcher 与
-    // StandaloneApp 各持一份引用，关停时 WorkerComponent 存活至在飞 bthread 排空。
-    m_masterService->SetExecutor(m_workerComponent);
+    m_workerAdapter = std::make_shared<WorkerComponentAdapter>(m_workerComponent);
+    m_masterService = std::make_unique<JobManager>(m_workerAdapter, m_workerAdapter, m_workerAdapter);
 
-    // 初始化 JobManager（本地执行模式）
-    MasterInitConfig initCfg;
+    // 使用本地 Worker 适配器初始化与部署形态无关的 JobManager。
+    JobManagerConfig initCfg;
     initCfg.maxCompletedJobs = m_options.maxCompletedJobs;
     if (!m_masterService->Init(initCfg)) {
         ERRLOG("无法初始化 Master 作业模块");
@@ -110,9 +108,9 @@ bool StandaloneApp::Start()
         return false;
     }
 
-    // 初始化 SQLite 插件元数据存储（GetPluginsInfo 的数据源）。
+    // 初始化 SQLite 插件元数据存储（Worker 查询接口的展示数据源）。
     // 放在 InitServer 之前确保插件注册时即可持久化到 SQLite。
-    // 失败不阻止启动：插件注册与执行仍可用，仅 ListModels/GetPluginsInfo 返回空。
+    // 失败不阻止启动：插件注册、实时模型查询与执行仍可用，仅持久化展示信息降级。
     if (!m_workerComponent->InitDatabase(m_options.pluginDatabasePath)) {
         ERRLOG("无法初始化 SQLite 插件元数据存储");
     }
@@ -160,18 +158,16 @@ void StandaloneApp::Stop()
         m_server->Join();
         m_server.reset();
     }
-    // 步骤 2：清空 WorkerComponent 路由表与 Channel 池，并释放本端引用。
-    // 注：reset 仅将引用计数从 2 降到 1（JobDispatcher 仍持一份），WorkerComponent
-    // 不会在此析构，而是存活到步骤 3 中 ~JobDispatcher 排空在飞 bthread 之后，
-    // 从而避免 bthread 访问已析构对象的悬垂指针。
+    m_httpGateway.reset();
+    // 步骤 2：销毁 JobManager，等待所有进行中 bthread 结束。
+    if (m_masterService) {
+        m_masterService.reset();
+    }
+    m_workerAdapter.reset();
+    // 步骤 3：执行排空后再清理 Worker 路由与 Channel。
     if (m_workerComponent) {
         m_workerComponent->StopAll();
         m_workerComponent.reset();
-    }
-    m_httpGateway.reset();
-    // 步骤 3：销毁 JobManager，等待所有进行中 bthread 结束
-    if (m_masterService) {
-        m_masterService.reset();
     }
     m_started = false;
     INFOLOG("Standalone stopped");

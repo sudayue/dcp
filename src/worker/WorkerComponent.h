@@ -25,7 +25,6 @@
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
 
-#include "Executor/JobExecutor.h"
 #include "PluginManager/PluginMetadataStore.h"
 #include "PluginManager/PluginRegistry.h"
 #include "PluginManager/PluginRuntime.h"
@@ -47,12 +46,8 @@ class PluginRegService;
  *   3. 管理 brpc Channel 池（endpoint + instance + generation → Channel + Stub）
  *   4. 提供 PluginRuntime::Execute() 入口给 WorkerServiceImpl 调用
  *
- * 同时实现 JobExecutor 接口：在 standalone 模式下，WorkerComponent 直接作为
- * Master 侧的作业执行器注入 JobManager（通过 shared_ptr 共享所有权），
- * 省去额外的适配层。Execute/ListAlgorithms 由 PluginRuntime 与
- * JobExecutor 两个接口共享同一实现；GetPluginsInfo 仅属于 JobExecutor。
  */
-class WorkerComponent : public PluginRuntime, public JobExecutor
+class WorkerComponent : public PluginRuntime
 {
 public:
     WorkerComponent();
@@ -116,8 +111,8 @@ public:
     /** @brief 从 SQLite 删除插件信息（Unregister/Evict 时调用） */
     void DeletePlugin(const std::string& pluginId);
 
-    /** @brief 获取所有已注册插件信息（JobExecutor 接口：供 Master ListModels/id 路由） */
-    std::vector<dcp::v1::PluginInfo> GetPluginsInfo() const override;
+    /** @brief 获取所有当前活动插件信息，并使用持久化元数据补充描述 */
+    std::vector<dcp::v1::PluginInfo> GetPluginsInfo() const;
 
     /** @brief 从当前有效租约目录生成 Master 全量快照 */
     std::vector<dcp::v1::PluginInfo> ListLivePluginInfos() const;

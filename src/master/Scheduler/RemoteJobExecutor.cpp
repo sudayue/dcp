@@ -18,11 +18,8 @@
 
 namespace dcp {
 
-RemoteJobExecutor::RemoteJobExecutor(TargetedChannelProvider targetProvider, PluginInfoProvider pluginInfoProvider,
-                                     int maxRetries)
-    : m_targetProvider(std::move(targetProvider)),
-      m_pluginInfoProvider(std::move(pluginInfoProvider)),
-      m_maxRetries(maxRetries)
+RemoteJobExecutor::RemoteJobExecutor(TargetedChannelProvider targetProvider, int maxRetries)
+    : m_targetProvider(std::move(targetProvider)), m_maxRetries(maxRetries)
 {
 }
 
@@ -39,18 +36,13 @@ bool RemoteJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plu
     rpcReq.set_job_id(pluginReq->request_id());
     rpcReq.set_algorithm(pluginReq->algorithm());
     rpcReq.set_payload_json(pluginReq->payload_json());
-    switch (pluginReq->route_target_case()) {
-        case dcp::plugin::v1::PluginExecuteRequest::kPluginId:
-            rpcReq.set_plugin_id(pluginReq->plugin_id());
-            break;
-        case dcp::plugin::v1::PluginExecuteRequest::kId:
-            rpcReq.set_id(pluginReq->id());
-            break;
-        case dcp::plugin::v1::PluginExecuteRequest::ROUTE_TARGET_NOT_SET:
-            pluginResp->set_code(kPluginErrorMissingParam);
-            pluginResp->set_message("缺少插件路由目标");
-            return false;
+    if (pluginReq->route_target_case() != dcp::plugin::v1::PluginExecuteRequest::kPluginId ||
+        pluginReq->plugin_id().empty()) {
+        pluginResp->set_code(kPluginErrorMissingParam);
+        pluginResp->set_message("执行端口只接受 plugin_id 路由");
+        return false;
     }
+    rpcReq.set_plugin_id(pluginReq->plugin_id());
 
     if (!m_targetProvider) {
         pluginResp->set_code(kPluginErrorTransportError);
@@ -130,14 +122,6 @@ bool RemoteJobExecutor::Execute(const dcp::plugin::v1::PluginExecuteRequest* plu
     pluginResp->set_code(kPluginErrorTransportError);
     pluginResp->set_message("RPC 重试循环意外结束");
     return false;
-}
-
-std::vector<dcp::v1::PluginInfo> RemoteJobExecutor::GetPluginsInfo() const
-{
-    if (m_pluginInfoProvider) {
-        return m_pluginInfoProvider();
-    }
-    return {};
 }
 
 }  // namespace dcp

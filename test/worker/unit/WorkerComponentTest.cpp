@@ -140,7 +140,12 @@ protected:
         req.set_metadata_digest("digest-" + instanceId);
         req.set_model_version("1.0");
         req.set_id(id);
-        req.set_model_info("{}");
+        if (id >= 0) {
+            req.set_type("model");
+            req.set_model_info("{}");
+        } else {
+            req.set_type("host");
+        }
         for (const auto& f : functions) {
             req.add_functions(f);
         }
@@ -253,6 +258,8 @@ TEST_F(WorkerComponentTest, RegistrationHmacRejectsMissingTagAndReplayedNonce)
     request.set_port(m_pluginPort);
     request.set_advertised_endpoint("127.0.0.1:" + std::to_string(m_pluginPort));
     request.set_metadata_digest("secure-digest");
+    request.set_id(-1);
+    request.set_type("host");
     request.add_functions("calculate");
 
     dcp::worker::v1::RegisterModelResponse missingTagResponse;

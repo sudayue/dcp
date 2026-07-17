@@ -2,14 +2,14 @@
  * @file StandaloneApp.h
  * @brief 单机模式应用（统一架构）
  *
- * 复用 JobManager，通过直接注入 WorkerComponent（作为 JobExecutor）实现本地执行。
+ * 复用 JobManager，通过 WorkerComponentAdapter 实现本地执行与查询。
  * 与分布式模式共享完全相同的业务逻辑。
  *
  * @section standalone_unified 统一架构
  *
  * StandaloneApp 本质上是 Master + Worker 同进程组合：
  * - 复用 JobManager 的所有业务逻辑
- * - 通过 SetExecutor 注入 WorkerComponent（其同时实现 JobExecutor 接口）
+ * - 通过 WorkerComponentAdapter 提供 Master 应用接口
  * - 插件通过 RegisterModel RPC 自注册到 WorkerComponent
  *
  * WorkerComponent 以 shared_ptr 共享所有权：StandaloneApp 与 JobDispatcher 各持一份，
@@ -37,6 +37,7 @@ namespace dcp {
 class JobManager;
 class MasterHttpGateway;
 class WorkerComponent;
+class WorkerComponentAdapter;
 
 /**
  * @class StandaloneApp
@@ -94,7 +95,7 @@ public:
      * 执行流程：
      * 1. 幂等检查：避免重复启动
      * 2. 解压 ZIP 插件包并扫描元数据
-     * 3. 创建 JobManager 并注入 WorkerComponent（作为 JobExecutor）
+     * 3. 创建 WorkerComponentAdapter 并构造 JobManager
      * 4. 启动 HTTP/RPC Server
      *
      * @return true 启动成功，false 启动失败
@@ -135,6 +136,7 @@ private:
     std::unique_ptr<JobManager> m_masterService;
     std::unique_ptr<MasterHttpGateway> m_httpGateway;
     std::shared_ptr<WorkerComponent> m_workerComponent;
+    std::shared_ptr<WorkerComponentAdapter> m_workerAdapter;
     std::unique_ptr<brpc::Server> m_server;
 
     /// 创建 JobManager + WorkerComponent 并注入执行器

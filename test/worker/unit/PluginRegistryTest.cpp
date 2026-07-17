@@ -12,7 +12,7 @@
 namespace dcp {
 namespace {
 
-PluginRegistrationClaim MakeClaim(std::string pluginId, std::string instanceId, int port, int catalogId,
+PluginRegistrationClaim MakeClaim(std::string pluginId, std::string instanceId, int port, int modelId,
                                   std::vector<std::string> functions)
 {
     PluginRegistrationClaim claim;
@@ -20,10 +20,11 @@ PluginRegistrationClaim MakeClaim(std::string pluginId, std::string instanceId, 
     claim.instanceId = std::move(instanceId);
     claim.advertisedEndpoint = "127.0.0.1:" + std::to_string(port);
     claim.pluginVersion = "1.0.0";
-    claim.pluginType = "model";
+    claim.pluginType = modelId >= 0 ? "model" : "host";
     claim.metadataDigest = "digest-" + claim.instanceId;
+    claim.modelInfo = modelId >= 0 ? "{}" : "";
     claim.port = port;
-    claim.catalogId = catalogId;
+    claim.modelId = modelId;
     claim.functions = std::move(functions);
     return claim;
 }
@@ -77,8 +78,8 @@ TEST(PluginRegistryTest, ReplacementAtomicallyRefreshesFunctionAndCatalogIndexes
 
     EXPECT_FALSE(registry.FindPluginByFunction("func-old").has_value());
     EXPECT_EQ(registry.FindPluginByFunction("func-new"), std::optional<std::string>("pid-a"));
-    EXPECT_FALSE(registry.FindPluginById(5).has_value());
-    EXPECT_EQ(registry.FindPluginById(8), std::optional<std::string>("pid-a"));
+    EXPECT_FALSE(registry.ResolveModelPluginId(5).has_value());
+    EXPECT_EQ(registry.ResolveModelPluginId(8), std::optional<std::string>("pid-a"));
 }
 
 TEST(PluginRegistryTest, StaleRouteIdentityCannotRemoveReplacementInstance)
@@ -119,7 +120,68 @@ TEST(PluginRegistryTest, CatalogConflictIsRejectedWithoutChangingRoutes)
 
     EXPECT_EQ(conflict.status, PluginRegistrationStatus::kConflict);
     EXPECT_FALSE(registry.FindRoute("pid-b").has_value());
-    EXPECT_EQ(registry.FindPluginById(5), std::optional<std::string>("pid-a"));
+    EXPECT_EQ(registry.ResolveModelPluginId(5), std::optional<std::string>("pid-a"));
+}
+
+TEST(PluginRegistryTest, HostPluginCannotDeclareModelId)
+{
+    PluginRegistry registry;
+    PluginRegistrationClaim claim = MakeClaim("host-a", "instance-a", 9001, 7, {"func-a"});
+    claim.pluginType = "host";
+    claim.modelInfo.clear();
+
+    const PluginRegistrationResult registration = registry.Register(claim);
+
+    EXPECT_EQ(registration.status, PluginRegistrationStatus::kInvalid);
+    EXPECT_FALSE(registry.FindRoute("host-a").has_value());
+}
+
+TEST(PluginRegistryTest, ModelPluginRequiresModelIdAndDescription)
+{
+    PluginRegistry registry;
+    PluginRegistrationClaim missingId = MakeClaim("model-a", "instance-a", 9001, -1, {"func-a"});
+    missingId.pluginType = "model";
+    missingId.modelInfo = "{}";
+    PluginRegistrationClaim missingDescription = MakeClaim("model-b", "instance-b", 9002, 8, {"func-b"});
+    missingDescription.modelInfo.clear();
+
+    EXPECT_EQ(registry.Register(missingId).status, PluginRegistrationStatus::kInvalid);
+    EXPECT_EQ(registry.Register(missingDescription).status, PluginRegistrationStatus::kInvalid);
+    EXPECT_EQ(registry.Count(), 0U);
+}
+
+TEST(PluginRegistryTest, ModelPluginRequiresJsonDescription)
+{
+    PluginRegistry registry;
+    PluginRegistrationClaim claim = MakeClaim("model-a", "instance-a", 9001, 7, {"func-a"});
+    claim.modelInfo = "not-json";
+
+    EXPECT_EQ(registry.Register(claim).status, PluginRegistrationStatus::kInvalid);
+    EXPECT_FALSE(registry.FindRoute("model-a").has_value());
+}
+
+TEST(PluginRegistryTest, UnknownPluginTypeIsRejected)
+{
+    PluginRegistry registry;
+    PluginRegistrationClaim claim = MakeClaim("plugin-a", "instance-a", 9001, -1, {"func-a"});
+    claim.pluginType = "unknown";
+
+    EXPECT_EQ(registry.Register(claim).status, PluginRegistrationStatus::kInvalid);
+    EXPECT_FALSE(registry.FindRoute("plugin-a").has_value());
+}
+
+TEST(PluginRegistryTest, LegacyHostRegistrationInfersHostType)
+{
+    PluginRegistry registry;
+    PluginRegistrationClaim claim = MakeClaim("legacy-host", "legacy-instance", 9001, -1, {"func-a"});
+    claim.pluginType.clear();
+    claim.legacy = true;
+
+    const PluginRegistrationResult registration = registry.Register(claim);
+
+    ASSERT_TRUE(registration.IsSuccess());
+    EXPECT_EQ("host", registration.route.pluginType);
+    EXPECT_FALSE(registry.ResolveModelPluginId(-1).has_value());
 }
 
 TEST(PluginRegistryTest, LegacyUnregisterCannotRemoveModernInstance)

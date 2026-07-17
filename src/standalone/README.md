@@ -1,18 +1,22 @@
 # standalone — 单机模式
 
 单机模式复用 `JobManager` 业务逻辑，将 Master（调度）与 Worker（执行路由）合并为单一进程，
-插件通过 PluginHost 外部进程加载并以 RegisterModel RPC 自注册。
+插件通过 `dcp_model_manager` 或 `dcp_plugin_host` 外部进程加载并以 RegisterModel RPC 自注册。
 
 ## 架构
 
 ```
 StandaloneApp
   ├── JobManager（复用：与分布式相同业务逻辑）
-  │     └── JobDispatcher ──shared_ptr──> WorkerComponent（同时实现 JobExecutor）
-  │                 ├── PluginRegistry（路由表：plugin_id → port）
-  │                 ├── PluginMetaStore（模型元数据，供 ListModels 查询）
-  │                 ├── PluginRegService（接收 PluginHost 注册的 RPC 端点）
-  │                 └── ChannelPool（缓存的 brpc Channel，按端口索引）
+  │     ├── JobDispatcher ──> ExecutionPort
+  │     ├── ModelIndex
+  │     └── PluginAvailabilityView
+  ├── WorkerComponentAdapter（实现上述三个 Master 应用接口）
+  │     └── WorkerComponent
+  │           ├── PluginRegistry（实时路由：plugin_id → 插件实例）
+  │           ├── PluginMetadataStore（插件展示元数据）
+  │           ├── PluginRegService（接收插件进程注册）
+  │           └── ChannelPool（缓存插件进程的 brpc Channel）
   └── brpc::Server（HTTP + RPC，同端口复用）
 ```
 
@@ -27,7 +31,7 @@ StandaloneApp
 ```
 PluginHost 容器/进程启动
   │
-  ├─ 1. 读取并规范化 model_info.json，SHA256 前 16 字节 → plugin_id（32 个小写十六进制字符）
+  ├─ 1. 确定 plugin_id；ModelManager 同时读取 model_info.json 和 PROPOGATION.json 中的 Model ID
   ├─ 2. 读取 dcp.yaml 中 standalone.port，确定注册端点
   ├─ 3. 向 PluginRegService 发送 RegisterModel(plugin_id, port, functions) RPC
   │
@@ -40,8 +44,8 @@ PluginRegService
   ▼
 请求路由
   HTTP POST /api/dcp/v1/plugins/0123456789abcdef0123456789abcdef/jobs/calculate {...插件载荷...}
-  → JobManager → JobDispatcher → WorkerComponent（JobExecutor 接口）
-  → WorkerComponent::Execute("0123456789abcdef0123456789abcdef", payload) → PluginRegistry::FindPort → port
+  → JobManager → JobDispatcher → WorkerComponentAdapter（ExecutionPort）
+  → WorkerComponent::Execute(plugin_id, payload) → PluginRegistry::FindRoute → port
   → brpc Channel → PluginHost:port
 ```
 
@@ -68,23 +72,17 @@ dcp_standalone --config=/path/to/dcp.yaml
 
 ## 环境要求
 
-Standalone 启动时自动执行以下操作：
-1. **解压 ZIP 插件**：扫描 `./plugin_zips/*.zip`，调用 `ExtractPluginZipsForStartup` 解压到 `./plugins/`
-2. **扫描 ZIP 元数据**：通过 `ScanPluginZipsMetadata` 将所有 ZIP 的 `model_info.json` 注册到 `PluginMetaStore`
-3. **启动 RPC 服务**：brpc Server 同时提供 HTTP API 和 PluginRegService
+Standalone 启动时只装配 Master/Worker 组件并启动 HTTP API 与 PluginRegService。
+它不扫描、不解压也不拉起插件；`dcp_model_manager` 或 `dcp_plugin_host` 由部署系统启动后主动注册。
 
 目录布局（运行时工作目录）。源码树 dev 下，启动脚本 `cd runtime/`，C++ 路径常量
 均为 `./` 前缀，解析到 `runtime/` 子树：
 ```
 runtime/
 ├── config → ../config          # 符号链接，指回仓库根 config/dcp.yaml
-├── plugins/                    # 插件扫描目录（kPluginDir；dlopen / ZIP 解压目标）
-│   └── <plugin_id>/
-│       ├── plugin.yaml
-│       ├── model_info.json
-│       └── lib/*.so
-├── plugin_zips/                # ZIP 插件包（启动时自动解压到 plugins/）
+├── plugins/                    # 由外部插件进程或部署工具使用的插件资产
 ├── libexec/dcp_model_manager   # ZIP 算法包宿主
+├── libexec/dcp_plugin_host     # IPlugin 动态库宿主
 ├── lib/                        # 共享库依赖
 ├── logs/                       # 运行日志
 └── dcp_debug/                  # 调试 payload 转储
@@ -95,8 +93,10 @@ runtime/
 
 算法通过以下方式接入：
 
-1. **ZIP 插件包**（推荐）：将 `plugin.yaml` + `model_info.json` + `lib/*.so` 打包为 ZIP，
-   放入 `runtime/plugin_zips/` 目录，启动时自动解压。PluginHost 进程启动后自动注册。
+1. **ModelManager 模型包**：外部提供 ZIP 包，包含 `model_info.json` 与模型动态库；
+   `dcp_model_manager` 加载后携带 `plugin_id`、Model ID 和模型描述向 Standalone 注册。
+2. **PluginHost 插件**：由 `dcp_plugin_host` 加载 `plugin.yaml + IPlugin .so`，只按 `plugin_id` 路由，
+   不进入 `ModelIndex`。
 
 ## 文件清单
 
@@ -104,12 +104,11 @@ runtime/
 |------|------|
 | `StandaloneApp.h/cpp` | 应用生命周期：组装所有组件，管理 brpc Server 启停 |
 | `StandaloneMain.cpp` | 入口：解析 `--config` → 加载 AppConfig → 创建 StandaloneApp → RunUntilAskedToQuit |
-| `PluginRegistry.h/cpp` | 线程安全路由表：plugin_id → port + function → plugin_id 反向索引 |
-| `PluginRegService.h/cpp` | 接收 PluginHost 的 RegisterModel / UnregisterModel RPC，含 Handshake 验证 |
-| `WorkerComponent.h/cpp` | Worker 角色：模型查询、执行路由、Channel 池管理；同时实现 JobExecutor 接口，直接注入 JobManager |
+| `Adapter/WorkerComponentAdapter.h/cpp` | 将 WorkerComponent 适配为三个 Master 应用接口 |
+| `../worker/WorkerComponent.h/cpp` | Worker 角色：插件注册、实时查询、执行路由与 Channel 管理 |
 
 ## 依赖
 
-- `dcp_master_core` — 复用 `JobManager`、`JobExecutor` 接口
+- `dcp_master_core` — 复用 `JobManager` 与三个应用接口
 - `dcp::config`、`dcp::log`、`dcp::plugin_sdk` — 配置、日志与插件 SDK 头
 - `dcp_master_http_protocol`、brpc — 北向协议与服务端类型

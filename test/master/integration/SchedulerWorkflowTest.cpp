@@ -21,7 +21,7 @@
  * 使用 protobuf 类型接口（dcp::v1::*）。
  * 分发即 RUNNING 模式。
  *
- * @note 通过 SetExecutor 注入 TestPluginRuntime + BlockingAlgorithm，
+ * @note 通过 ExecutionPort 注入 TestPluginRuntime + BlockingAlgorithm，
  *       使 JobManager 进入 STANDALONE 模式，消除分布式模式下
  *       的 RPC 超时等待。
  */
@@ -56,11 +56,11 @@ protected:
     void SetUp() override
     {
         m_runtime = std::make_shared<test::TestPluginRuntime>();
-        m_service = std::make_unique<JobManager>();
-        m_controlGateway = std::make_unique<WorkerControlGateway>(*m_service);
-        m_service->SetExecutor(m_runtime);
+        m_workerDirectory = std::make_shared<WorkerDirectory>();
+        m_service = std::make_unique<JobManager>(m_runtime, m_workerDirectory, m_workerDirectory);
+        m_controlGateway = std::make_unique<WorkerControlGateway>(*m_workerDirectory);
 
-        MasterInitConfig cfg;
+        JobManagerConfig cfg;
         ASSERT_TRUE(m_service->Init(cfg));
     }
 
@@ -75,6 +75,7 @@ protected:
     }
 
     std::shared_ptr<test::TestPluginRuntime> m_runtime;
+    std::shared_ptr<WorkerDirectory> m_workerDirectory;
     std::unique_ptr<JobManager> m_service;
     std::unique_ptr<WorkerControlGateway> m_controlGateway;
 };

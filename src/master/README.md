@@ -6,7 +6,7 @@
 
 - **北向 HTTP API**：`SubmitJob`（异步）、`Calculate`（同步）、`QueryJob`、`ListAlgorithms`、`ListModels`
 - **南向 RPC API**：`RegisterWorker`、`UnregisterWorker`（Worker 注册/注销）
-- **作业调度**：通过 `plugin_id` 或 catalog `id` 选择 Worker，通过 brpc RPC 下发执行
+- **作业调度**：通过 `plugin_id` 或 ModelManager 的 Model ID 路由，通过 brpc RPC 下发执行
 - **状态管理**：内存作业状态（`JobRuntime`）+ Worker 实时快照目录（`WorkerDirectory`）
 
 ## 架构
@@ -17,7 +17,8 @@ MasterApp
   ├── WorkerControlGateway    — 南向 Worker RPC，端口 8711
   ├── JobManager
   │   ├── JobRuntime          — 作业状态管理
-  │   └── JobDispatcher       — 异步分发引擎
+  │   ├── JobDispatcher       — 异步分发引擎，只依赖 ExecutionPort
+  │   └── Application         — ExecutionPort / ModelIndex / PluginAvailabilityView
   └── Scheduler
       ├── WorkerDirectory     — Worker 插件快照唯一事实源
       ├── WorkerChannelPool   — endpoint Channel 缓存
@@ -28,6 +29,7 @@ MasterApp
 
 - **顶层**：`MasterApp`（生命周期与双 Server 装配）
 - **`Gateway/`**：北向 HTTP 与南向 Worker 控制协议入口
+- **`Application/`**：作业执行、模型索引和插件可用性的应用接口
 - **`Job/`**：作业管理、分发和运行时状态
 - **`Scheduler/`**：Worker 目录、Channel 池和远程执行
 - **`Proto/`**：Master 北向消息与服务定义
@@ -40,6 +42,9 @@ MasterApp
 | `MasterApp.h/cpp` | 应用生命周期：分别启动北向和 Worker 控制 Server |
 | `Gateway/MasterHttpGateway.*` | 北向协议入口与 RESTful 路由 |
 | `Gateway/WorkerControlGateway.*` | Worker 注册、注销、快照与控制面校验 |
+| `Application/Execution/ExecutionPort.h` | 接收已解析为 `plugin_id` 的执行请求 |
+| `Application/Model/ModelIndex.h` | ModelManager 专属 Model ID 索引与模型列表 |
+| `Application/Plugin/PluginAvailabilityView.h` | 活动插件算法可用性视图 |
 | `Job/JobManager.*` | 作业提交、同步计算、查询和目录读取 |
 | `Job/JobDispatcher.*` | 异步分发并回调 JobRuntime |
 | `Job/JobRuntime.*` | 作业状态、数量淘汰和 TTL 清理 |
@@ -72,7 +77,7 @@ SubmitJob                          Calculate（同步）
   ├─ JobRuntime::CreateAsyncJob()   ├─ JobRuntime::CreateAsyncJob()
   ├─ JobDispatcher::Dispatch()      ├─ JobDispatcher::Dispatch()
   │   └─ bthread:                     │   └─ bthread:
-  │       ├─ Executor::Execute()      │       ├─ Executor::Execute()
+  │       ├─ ExecutionPort::Execute() │       ├─ ExecutionPort::Execute()
   │       └─ JobRuntime::CompleteJob()│       ├─ JobRuntime::CompleteJob()
   └─ 返回 job_id                      │       └─ 回调 SyncResult::Signal()
                                       └─ 阻塞等待 SyncResult → 返回 result

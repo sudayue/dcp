@@ -15,7 +15,7 @@ Worker 不扫描目录、不解压插件，也不拉起插件进程。插件进�
 
 ```mermaid
 flowchart LR
-    Client -->|JobRequest: plugin_id 或 catalog id| Master
+    Client -->|JobRequest: plugin_id 或 Model ID| Master
     Master -->|按 plugin_id 选择 endpoint| WorkerA[Worker A]
     Master -->|按 plugin_id 选择 endpoint| WorkerB[Worker B]
     WorkerA -->|PluginExecuteRequest| PluginX[Plugin X]
@@ -28,11 +28,17 @@ flowchart LR
 
 ## 身份与路由
 
-- `plugin_id` 是稳定模型身份。ZIP 模型取规范化 `model_info.json` 的 SHA256 前 16 字节，即 32 个小写十六进制字符。
-- catalog `id` 是外部别名。Master 在创建作业前解析为 `plugin_id`，后续链路只按 `plugin_id` 路由。
+- `plugin_id` 是稳定插件身份。ModelManager 模型插件可由规范化 `model_info.json` 生成该标识。
+- Model ID 是 ModelManager 插件专属的外部路由标识，来自 `PROPOGATION.json`。Master 的 `ModelIndex`
+  在创建作业前将其解析为 `plugin_id`，后续执行链路只按 `plugin_id` 路由。
+- PluginHost 类型插件没有 Model ID，也不会进入 `ModelIndex`；它们只按 `plugin_id` 路由。
 - `instance_id` 标识一次插件进程启动；`generation + lease_token` 标识 Worker 接受的当前代次。
 - Worker 的执行、健康驱逐、续租和注销均做条件比较，旧实例不能删除替代实例。
 - Master 使用 `plugin_id → WorkerInstance[]` 目录和 endpoint 直连 Channel，不使用跨 Worker 的盲目全局轮询。
+
+JobManager 只依赖 `ExecutionPort`、`ModelIndex` 和 `PluginAvailabilityView` 三个应用接口。
+分布式部署由 `WorkerDirectory + RemoteJobExecutor` 实现这些能力；Standalone 由
+`WorkerComponentAdapter` 适配本地 WorkerComponent，因此 JobManager 内没有部署模式判断。
 
 ## 插件注册与租约
 

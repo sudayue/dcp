@@ -5,9 +5,8 @@
  * 实现 ModelRegistryService（plugin_registry.proto），
  * 插件容器启动后调用此服务注册自己。
  *
- * catalog id 匹配在 model_manager 侧：
- * model_manager 启动时本地匹配 catalog id，通过 RegisterModelRequest.id 上报，
- * 本服务直接使用请求中的 id。
+ * Model ID 仅由 ModelManager 从 PROPOGATION.json 匹配后通过 RegisterModelRequest.id 上报；
+ * PluginHost 类型插件必须上报 -1，本服务不解析 catalog 文件。
  */
 
 #ifndef DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REG_SERVICE_H
@@ -32,7 +31,7 @@ class PluginRegistry;
  *
  * 实现 dcp.standalone.v1.ModelRegistryService。
  * 收到注册请求后反连插件做 Handshake 验证，通过后写入 PluginRegistry（路由）。
- * catalog id 直接取自 request->id()，由 PluginHost 侧匹配。
+ * Model ID 直接取自 request->id()，其类型约束由 PluginRegistry 统一校验。
  *
  * 插件注册/注销成功后触发 m_onAlgorithmsChanged 回调，由 WorkerApp 聚合
  * 插件注册变化由 Worker 的完整快照上报 Master。

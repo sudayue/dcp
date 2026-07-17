@@ -15,7 +15,7 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
-#include "Executor/JobExecutor.h"
+#include "Application/Execution/ExecutionPort.h"
 #include "MasterApp.h"
 #include "PortUtils.h"
 #include "TestHelpers.h"
@@ -23,7 +23,7 @@
 namespace dcp {
 namespace {
 
-class CapturingJobExecutor final : public JobExecutor
+class CapturingExecutionPort final : public ExecutionPort
 {
 public:
     bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
@@ -40,8 +40,6 @@ public:
         (*response->mutable_result()->mutable_result()->mutable_fields())["accepted"].set_bool_value(true);
         return true;
     }
-
-    std::vector<dcp::v1::PluginInfo> GetPluginsInfo() const override { return {}; }
 
     dcp::plugin::v1::PluginExecuteRequest GetLastRequest() const
     {
@@ -74,7 +72,7 @@ TEST(MasterHttpPayloadMigrationTest, RawCalculateRouteForwardsOriginalBodyAndPat
     options.port = httpPort;
     options.workerControlPort = workerControlPort;
     MasterApp app(options);
-    auto executor = std::make_shared<CapturingJobExecutor>();
+    auto executor = std::make_shared<CapturingExecutionPort>();
     ASSERT_TRUE(app.Start(executor));
 
     brpc::Channel channel;
@@ -117,7 +115,7 @@ TEST(MasterHttpPayloadMigrationTest, RawSubmitRouteAcceptsEmptyObject)
     options.port = httpPort;
     options.workerControlPort = workerControlPort;
     MasterApp app(options);
-    auto executor = std::make_shared<CapturingJobExecutor>();
+    auto executor = std::make_shared<CapturingExecutionPort>();
     ASSERT_TRUE(app.Start(executor));
 
     brpc::Channel channel;
@@ -181,7 +179,7 @@ TEST(MasterHttpPayloadMigrationTest, LegacySubmitRouteRejectsStringPayload)
     options.port = httpPort;
     options.workerControlPort = workerControlPort;
     MasterApp app(options);
-    auto executor = std::make_shared<CapturingJobExecutor>();
+    auto executor = std::make_shared<CapturingExecutionPort>();
     ASSERT_TRUE(app.Start(executor));
 
     brpc::Channel channel;
@@ -215,7 +213,7 @@ TEST(MasterHttpPayloadMigrationTest, RawCalculateRouteRejectsNonObjectPayload)
     options.port = httpPort;
     options.workerControlPort = workerControlPort;
     MasterApp app(options);
-    auto executor = std::make_shared<CapturingJobExecutor>();
+    auto executor = std::make_shared<CapturingExecutionPort>();
     ASSERT_TRUE(app.Start(executor));
 
     brpc::Channel channel;
@@ -249,7 +247,7 @@ TEST(MasterHttpPayloadMigrationTest, LegacyCalculateRouteAcceptsEmptyObject)
     options.port = httpPort;
     options.workerControlPort = workerControlPort;
     MasterApp app(options);
-    auto executor = std::make_shared<CapturingJobExecutor>();
+    auto executor = std::make_shared<CapturingExecutionPort>();
     ASSERT_TRUE(app.Start(executor));
 
     brpc::Channel channel;

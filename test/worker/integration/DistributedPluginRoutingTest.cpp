@@ -104,6 +104,9 @@ bool RegisterPlugin(WorkerComponent& workerComponent, const std::string& pluginI
     request.set_plugin_id(pluginId);
     request.set_port(port);
     request.set_id(catalogId);
+    if (catalogId >= 0) {
+        request.set_model_info("{}");
+    }
     request.add_functions("calculate");
 
     dcp::worker::v1::RegisterModelResponse response;
@@ -141,7 +144,7 @@ TEST(DistributedPluginRoutingTest, ExplicitPluginIdIsNotOverriddenByDefaultCatal
         [&workerChannel](const std::string&, const std::vector<std::string>&) -> std::optional<RemoteWorkerTarget> {
             return RemoteWorkerTarget{"127.0.0.1", &workerChannel};
         },
-        {}, 0);
+        0);
     dcp::plugin::v1::PluginExecuteRequest request;
     request.set_plugin_id(kRequestedPluginId);
     request.set_request_id("route-regression-job");
@@ -197,7 +200,7 @@ TEST(DistributedPluginRoutingTest, SnapshotMismatchRetriesOnDifferentWorker)
             }
             return RemoteWorkerTarget{"current-worker", &currentWorkerChannel};
         },
-        {}, 1);
+        1);
 
     dcp::plugin::v1::PluginExecuteRequest request;
     request.set_plugin_id(kRequestedPluginId);

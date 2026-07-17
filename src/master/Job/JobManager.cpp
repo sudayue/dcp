@@ -10,7 +10,6 @@
 #include "JobManager.h"
 
 #include <memory>
-#include <unordered_set>
 
 #include <bthread/bthread.h>
 #include <butil/time.h>
@@ -18,7 +17,6 @@
 #include "Job/JobModel.h"
 #include "Log/Log.h"
 #include "Observability/PluginMetrics.h"
-#include "Scheduler/RemoteJobExecutor.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {
@@ -46,7 +44,7 @@ void WriteValidationError(dcp::v1::JobResponse* response, ErrorCode err)
     if (err == ErrorCode::kNotFound) {
         message = "插件路由目标不存在";
     } else if (err == ErrorCode::kConflict) {
-        message = "catalog id 对应多个插件，禁止随机路由";
+        message = "Model ID 对应多个插件，禁止随机路由";
     } else {
         message = "缺少插件路由目标或输入参数";
     }
@@ -115,16 +113,14 @@ private:
 
 // ==================== 构造/析构 ====================
 
-JobManager::JobManager()
+JobManager::JobManager(std::shared_ptr<ExecutionPort> executionPort,
+                       std::shared_ptr<PluginAvailabilityView> pluginAvailability,
+                       std::shared_ptr<ModelIndex> modelIndex)
     : m_jobRuntime(std::make_unique<JobRuntime>()),
-      m_workerDirectory(std::make_unique<WorkerDirectory>()),
-      m_jobDispatcher(std::make_unique<JobDispatcher>(m_jobRuntime.get()))
+      m_jobDispatcher(std::make_unique<JobDispatcher>(m_jobRuntime.get(), std::move(executionPort))),
+      m_pluginAvailability(std::move(pluginAvailability)),
+      m_modelIndex(std::move(modelIndex))
 {
-}
-
-void JobManager::SetExecutor(std::shared_ptr<JobExecutor> executor)
-{
-    m_jobDispatcher->SetExecutor(std::move(executor));
 }
 
 void JobManager::SetMaxCompletedJobs(size_t maxJobs)
@@ -132,56 +128,17 @@ void JobManager::SetMaxCompletedJobs(size_t maxJobs)
     m_jobRuntime->SetMaxCompletedJobs(maxJobs);
 }
 
-bool JobManager::Init(const MasterInitConfig& config)
+bool JobManager::Init(const JobManagerConfig& config)
 {
     m_calculateTimeoutMs = config.calculateTimeoutMs;
-    m_workerChannelPool = std::make_unique<WorkerChannelPool>(
-        WorkerChannelOptions{config.channel.connectTimeoutMs, config.channel.timeoutMs, config.channel.maxRetry});
-
     m_jobRuntime->SetMaxCompletedJobs(static_cast<size_t>(config.maxCompletedJobs));
     m_jobRuntime->SetJobTtlMs(config.jobTtlMs);
-
-    // 根据是否已注入 executor 判断运行模式。
-    // Standalone 模式必须在 Init() 之前调用 SetExecutor()，分布式模式在 Init() 内部创建 executor。
-    if (m_jobDispatcher->GetExecutor() != nullptr) {
-        m_runMode = RunMode::kStandalone;
-        INFOLOG("已以单机模式启动（本地执行，无 RPC）");
-        return true;
-    }
-
-    auto rpcExecutor = std::make_shared<RemoteJobExecutor>(
-        [this](const std::string& pluginId,
-               const std::vector<std::string>& excludedEndpoints) -> std::optional<RemoteWorkerTarget> {
-            if (!m_workerChannelPool || !m_workerDirectory) {
-                return std::nullopt;
-            }
-            const std::unordered_set<std::string> excluded(excludedEndpoints.begin(), excludedEndpoints.end());
-            const auto target = m_workerDirectory->Select(pluginId, excluded);
-            if (!target.has_value()) {
-                return std::nullopt;
-            }
-            brpc::Channel* channel = m_workerChannelPool->GetChannel(target->endpoint);
-            if (channel == nullptr) {
-                return std::nullopt;
-            }
-            return RemoteWorkerTarget{target->endpoint, channel};
-        },
-        [this]() { return m_workerDirectory ? m_workerDirectory->ListPlugins() : std::vector<dcp::v1::PluginInfo>{}; },
-        config.dispatchMaxRetries);
-    m_jobDispatcher->SetExecutor(std::move(rpcExecutor));
-    m_runMode = RunMode::kDistributed;
-
-    INFOLOG("已以分布式模式启动（通过 RPC 分发到 Worker）");
     return true;
 }
 
 JobManager::~JobManager()
 {
-    // 先等待 JobDispatcher 中的 bthread 全部结束，再销毁 Channel 管理器。
-    // 注意：bthread 持有来自 m_workerChannelPool 的 raw Channel 指针，
-    // 必须在 bthread 退出后才能安全销毁 Channel。
     m_jobDispatcher.reset();
-    m_workerChannelPool.reset();
     INFOLOG("作业管理模块已停止");
 }
 
@@ -209,40 +166,18 @@ JobManager::PluginRouteResolution JobManager::ResolvePluginId(int id, const std:
         return {ErrorCode::kInvalidArgument, ""};
     }
 
-    if (!IsLocalMode() && m_workerDirectory) {
-        const CatalogResolution resolution = m_workerDirectory->ResolveCatalogId(id);
-        if (resolution.status == CatalogResolution::Status::kResolved) {
-            return {ErrorCode::kOk, resolution.pluginId};
-        }
-        if (resolution.status == CatalogResolution::Status::kConflict) {
-            PluginMetrics::Instance().RecordCatalogConflict();
-            return {ErrorCode::kConflict, ""};
-        }
-    }
-
-    // 从 executor 插件信息解析 id -> plugin_id（standalone 查 SQLite；distributed 调 GetPluginsInfo RPC）
-    auto* executor = m_jobDispatcher->GetExecutor();
-    if (!executor) {
+    if (!m_modelIndex) {
         return {ErrorCode::kNotFound, ""};
     }
-
-    auto plugins = executor->GetPluginsInfo();
-    std::string resolvedPluginId;
-    for (const auto& plugin : plugins) {
-        if (plugin.catalog_id() != id) {
-            continue;
-        }
-        if (resolvedPluginId.empty()) {
-            resolvedPluginId = plugin.plugin_id();
-        } else if (resolvedPluginId != plugin.plugin_id()) {
-            PluginMetrics::Instance().RecordCatalogConflict();
-            return {ErrorCode::kConflict, ""};
-        }
+    const ModelLookupResult resolution = m_modelIndex->ResolveModel(id);
+    if (resolution.status == ModelLookupStatus::kResolved) {
+        return {ErrorCode::kOk, resolution.pluginId};
     }
-    if (resolvedPluginId.empty()) {
-        return {ErrorCode::kNotFound, ""};
+    if (resolution.status == ModelLookupStatus::kConflict) {
+        PluginMetrics::Instance().RecordCatalogConflict();
+        return {ErrorCode::kConflict, ""};
     }
-    return {ErrorCode::kOk, resolvedPluginId};
+    return {ErrorCode::kNotFound, ""};
 }
 
 ErrorCode JobManager::DispatchJob(int id, const std::string& pluginId, const std::string& inputPayload,
@@ -267,7 +202,7 @@ ErrorCode JobManager::DispatchJob(int id, const std::string& pluginId, const std
     }
 
     *jobId = submitResp.job_id();
-    m_jobDispatcher->DispatchAsync(*jobId, inputPayload, id, resolvedPluginId);
+    m_jobDispatcher->DispatchAsync(*jobId, inputPayload, resolvedPluginId);
 
     INFOLOG("job=%s id=%d plugin_id=%s resolved=%s payload_len=%zu", jobId->c_str(), id, pluginId.c_str(),
             resolvedPluginId.c_str(), inputPayload.size());
@@ -290,11 +225,6 @@ void JobManager::SubmitJob(int id, const std::string& pluginId, const std::strin
 
 // ==================== 状态查询（供测试轮询用）====================
 
-bool JobManager::IsWorkerRegistered(const std::string& endpoint) const
-{
-    return m_workerDirectory && m_workerDirectory->HasWorker(endpoint);
-}
-
 size_t JobManager::GetJobCount() const
 {
     return m_jobRuntime ? m_jobRuntime->GetJobCount() : 0;
@@ -303,11 +233,6 @@ size_t JobManager::GetJobCount() const
 size_t JobManager::GetCompletedJobCount() const
 {
     return m_jobRuntime ? m_jobRuntime->GetCompletedJobCount() : 0;
-}
-
-WorkerDirectory& JobManager::GetWorkerDirectory()
-{
-    return *m_workerDirectory;
 }
 
 void JobManager::QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response)
@@ -348,7 +273,7 @@ void JobManager::Calculate(int id, const std::string& pluginId, const std::strin
             syncResult->SetResult(state, result, message);
         });
 
-    m_jobDispatcher->DispatchAsync(jobId, inputPayload, id, resolvedPluginId);
+    m_jobDispatcher->DispatchAsync(jobId, inputPayload, resolvedPluginId);
 
     bool completed = syncResult->Wait(m_calculateTimeoutMs);
 
@@ -375,23 +300,13 @@ void JobManager::ListAlgorithms(dcp::v1::ListAlgorithmsResponse* response) const
     response->set_code(0);
     response->set_message("ok");
 
-    if (IsLocalMode()) {
-        // Standalone：算法来自同进程 WorkerComponent（插件注册表），无远程 Worker 上报
-        auto* executor = m_jobDispatcher->GetExecutor();
-        auto algorithms = executor ? executor->ListAlgorithms() : std::vector<std::string>{};
-        for (const auto& name : algorithms) {
-            auto* info = response->add_algorithms();
-            info->set_name(name);
-            info->set_worker_count(1);
-        }
-    } else {
-        // Distributed：算法仅由有效 Worker 插件快照聚合。
-        auto algorithms = m_workerDirectory->ListAlgorithms();
-        for (const auto& pair : algorithms) {
-            auto* info = response->add_algorithms();
-            info->set_name(pair.first);
-            info->set_worker_count(pair.second);
-        }
+    if (!m_pluginAvailability) {
+        return;
+    }
+    for (const auto& algorithm : m_pluginAvailability->ListAlgorithms()) {
+        auto* info = response->add_algorithms();
+        info->set_name(algorithm.name);
+        info->set_worker_count(algorithm.workerCount);
     }
 }
 
@@ -400,22 +315,14 @@ void JobManager::ListModels(dcp::v1::ListModelsResponse* response) const
     response->set_code(0);
     response->set_message("ok");
 
-    if (IsLocalMode()) {
-        auto* executor = m_jobDispatcher->GetExecutor();
-        const auto plugins = executor ? executor->GetPluginsInfo() : std::vector<dcp::v1::PluginInfo>{};
-        for (const auto& plugin : plugins) {
-            auto* info = response->add_models();
-            info->set_plugin_id(plugin.plugin_id());
-            info->set_id(plugin.catalog_id());
-            info->set_model_info(plugin.model_info());
-        }
-    } else {
-        for (const auto& plugin : m_workerDirectory->ListPlugins()) {
-            auto* info = response->add_models();
-            info->set_plugin_id(plugin.plugin_id());
-            info->set_id(plugin.catalog_id());
-            info->set_model_info(plugin.model_info());
-        }
+    if (!m_modelIndex) {
+        return;
+    }
+    for (const auto& model : m_modelIndex->ListModels()) {
+        auto* info = response->add_models();
+        info->set_plugin_id(model.pluginId);
+        info->set_id(model.modelId);
+        info->set_model_info(model.modelInfoJson);
     }
 }
 

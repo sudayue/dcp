@@ -4,7 +4,6 @@
 
 #include <brpc/closure_guard.h>
 
-#include "Job/JobManager.h"
 #include "Job/JobModel.h"
 #include "Log/Log.h"
 #include "Observability/PluginMetrics.h"
@@ -24,8 +23,8 @@ void WriteResponse(TResponse* response, ErrorCode code, const std::string& messa
 
 }  // namespace
 
-WorkerControlGateway::WorkerControlGateway(JobManager& jobManager)
-    : m_jobManager(jobManager), m_masterEpoch(GenerateUuidV4())
+WorkerControlGateway::WorkerControlGateway(WorkerDirectory& workerDirectory)
+    : m_workerDirectory(workerDirectory), m_masterEpoch(GenerateUuidV4())
 {
 }
 
@@ -49,9 +48,8 @@ void WorkerControlGateway::RegisterWorker(const dcp::v1::RegisterWorkerRequest& 
 
     const std::string workerInstanceId =
         request.worker_instance_id().empty() ? "legacy:" + request.endpoint() : request.worker_instance_id();
-    auto& workerDirectory = m_jobManager.GetWorkerDirectory();
-    workerDirectory.RegisterWorker(request.endpoint(), workerInstanceId);
-    PluginMetrics::Instance().SetLiveWorkerInstances(static_cast<std::int64_t>(workerDirectory.WorkerCount()));
+    m_workerDirectory.RegisterWorker(request.endpoint(), workerInstanceId);
+    PluginMetrics::Instance().SetLiveWorkerInstances(static_cast<std::int64_t>(m_workerDirectory.WorkerCount()));
 
     response->set_code(0);
     response->set_message("ok");
@@ -72,12 +70,11 @@ void WorkerControlGateway::UnregisterWorker(const dcp::v1::UnregisterWorkerReque
         return;
     }
 
-    auto& workerDirectory = m_jobManager.GetWorkerDirectory();
-    if (!workerDirectory.UnregisterWorker(request.endpoint(), request.worker_instance_id())) {
+    if (!m_workerDirectory.UnregisterWorker(request.endpoint(), request.worker_instance_id())) {
         WriteResponse(response, ErrorCode::kNotFound, "Worker 不存在或实例不匹配");
         return;
     }
-    PluginMetrics::Instance().SetLiveWorkerInstances(static_cast<std::int64_t>(workerDirectory.WorkerCount()));
+    PluginMetrics::Instance().SetLiveWorkerInstances(static_cast<std::int64_t>(m_workerDirectory.WorkerCount()));
     WriteResponse(response, ErrorCode::kOk, "ok");
     INFOLOG("Worker 已注销：endpoint=%s", request.endpoint().c_str());
 }
@@ -96,16 +93,15 @@ void WorkerControlGateway::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnaps
         return;
     }
 
-    auto& workerDirectory = m_jobManager.GetWorkerDirectory();
-    workerDirectory.RegisterWorker(request.endpoint(), request.worker_instance_id());
-    PluginMetrics::Instance().SetLiveWorkerInstances(static_cast<std::int64_t>(workerDirectory.WorkerCount()));
+    m_workerDirectory.RegisterWorker(request.endpoint(), request.worker_instance_id());
+    PluginMetrics::Instance().SetLiveWorkerInstances(static_cast<std::int64_t>(m_workerDirectory.WorkerCount()));
 
     WorkerPluginSnapshot snapshot;
     snapshot.endpoint = request.endpoint();
     snapshot.workerInstanceId = request.worker_instance_id();
     snapshot.revision = request.revision();
     snapshot.plugins.assign(request.plugins().begin(), request.plugins().end());
-    const SnapshotApplyResult result = workerDirectory.ApplySnapshot(snapshot);
+    const SnapshotApplyResult result = m_workerDirectory.ApplySnapshot(snapshot);
 
     response->set_accepted_revision(request.revision());
     if (result.IsAccepted()) {

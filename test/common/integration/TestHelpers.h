@@ -3,7 +3,7 @@
  * @brief 测试辅助工具集
  *
  * 提供可复用的测试工具：
- * - TestPluginRuntime: 轻量 PluginRuntime + JobExecutor 双实现，内置 name→execute 静态映射，
+ * - TestPluginRuntime: 轻量 PluginRuntime + ExecutionPort 双实现，内置 name→execute 静态映射，
  *   供 Master/Worker 测试注入为本地执行器（替代真实插件进程）
  * - BlockingAlgorithm:  可信号控制的阻塞执行函数，用于保持 job RUNNING 状态
  * - InstantAlgorithm:   立即返回的执行函数
@@ -12,7 +12,7 @@
  * 使用方式（header-only，无需修改 CMake）：
  * @code
  * SetUpTestSuite: TestPluginRuntime::Clear(); TestPluginRuntime::Register("my-algo", BlockingAlgorithm::Execute);
- * SetUp:          auto runtime = std::make_shared<TestPluginRuntime>(); service->SetExecutor(runtime);
+ * SetUp:          将 TestPluginRuntime 作为 ExecutionPort 构造 JobManager
  * TearDown:       BlockingAlgorithm::Signal(); Reset();
  * @endcode
  */
@@ -29,10 +29,10 @@
 #include <unordered_map>
 #include <vector>
 
-#include "Executor/JobExecutor.h"
-#include "scheduler.pb.h"
+#include "Application/Execution/ExecutionPort.h"
 #include "PluginManager/PluginRuntime.h"
 #include "plugin_runtime.pb.h"
+#include "scheduler.pb.h"
 
 namespace dcp {
 namespace test {
@@ -47,9 +47,8 @@ namespace test {
  * @param response 算法执行响应
  * @return 0 成功，非零失败
  */
-using AlgorithmExecuteFunc = std::function<int(
-    const dcp::plugin::v1::PluginExecuteRequest* request,
-    dcp::plugin::v1::PluginExecuteResponse* response)>;
+using AlgorithmExecuteFunc = std::function<int(const dcp::plugin::v1::PluginExecuteRequest* request,
+                                               dcp::plugin::v1::PluginExecuteResponse* response)>;
 
 // ==================== BlockingAlgorithm ====================
 
@@ -64,7 +63,8 @@ using AlgorithmExecuteFunc = std::function<int(
  * @note 单例模式：同一进程中所有测试共享此实例，
  *       因此每个测试必须在 TearDown 中 Signal() 释放前一测试的阻塞。
  */
-class BlockingAlgorithm {
+class BlockingAlgorithm
+{
 public:
     /**
      * @brief 阻塞执行函数（直接注册到 TestPluginRuntime）
@@ -74,7 +74,8 @@ public:
      * @return 0 成功（Signal 后）
      */
     static int Execute(const dcp::plugin::v1::PluginExecuteRequest* /*request*/,
-                       dcp::plugin::v1::PluginExecuteResponse* response) {
+                       dcp::plugin::v1::PluginExecuteResponse* response)
+    {
         Instance().Wait();
         response->set_code(0);
         response->set_message("ok");
@@ -92,17 +93,20 @@ public:
     static void Reset() { Instance().DoReset(); }
 
 private:
-    static BlockingAlgorithm& Instance() {
+    static BlockingAlgorithm& Instance()
+    {
         static BlockingAlgorithm inst;
         return inst;
     }
 
-    void Wait() {
+    void Wait()
+    {
         std::unique_lock<std::mutex> lk(m_mutex);
         m_cv.wait(lk, [this] { return m_signaled; });
     }
 
-    void DoSignal() {
+    void DoSignal()
+    {
         {
             std::lock_guard<std::mutex> lk(m_mutex);
             m_signaled = true;
@@ -110,7 +114,8 @@ private:
         m_cv.notify_all();
     }
 
-    void DoReset() {
+    void DoReset()
+    {
         std::lock_guard<std::mutex> lk(m_mutex);
         m_signaled = false;
     }
@@ -127,9 +132,11 @@ private:
  *
  * Execute 立即返回成功，用于不需要观察 RUNNING 状态的简单测试。
  */
-struct InstantAlgorithm {
+struct InstantAlgorithm
+{
     static int Execute(const dcp::plugin::v1::PluginExecuteRequest* /*request*/,
-                       dcp::plugin::v1::PluginExecuteResponse* response) {
+                       dcp::plugin::v1::PluginExecuteResponse* response)
+    {
         response->set_code(0);
         response->set_message("ok");
         if (response->mutable_result() != nullptr) {
@@ -144,14 +151,15 @@ struct InstantAlgorithm {
 /**
  * @brief 轻量测试执行器
  *
- * 同时实现 PluginRuntime 与 JobExecutor 接口（镜像 WorkerComponent 的双继承模式），
+ * 同时实现 PluginRuntime 与 ExecutionPort 接口，
  * 内置 name→execute 静态映射，供 Master/Worker 测试注入为本地作业执行器，
  * 替代真实插件进程，消除 RPC 与外部进程依赖。
  *
  * 注册时序：算法在 SetUpTestSuite 中通过静态 Register() 注册（先于执行器实例创建），
  * Execute 时按算法名查表调用对应函数。
  */
-class TestPluginRuntime : public PluginRuntime, public JobExecutor {
+class TestPluginRuntime : public PluginRuntime, public ExecutionPort
+{
 public:
     // ========== 静态注册（SetUpTestSuite 调用）==========
 
@@ -161,22 +169,26 @@ public:
      * @param name 算法名
      * @param execute 执行函数
      */
-    static void Register(const std::string& name, AlgorithmExecuteFunc execute) {
+    static void Register(const std::string& name, AlgorithmExecuteFunc execute)
+    {
         std::lock_guard<std::mutex> lk(RegistryMutex());
         Registry()[name] = std::move(execute);
     }
 
     /// 清空所有已注册算法（仅用于测试隔离）
-    static void Clear() {
+    static void Clear()
+    {
         std::lock_guard<std::mutex> lk(RegistryMutex());
         Registry().clear();
     }
 
-    // ========== PluginRuntime / JobExecutor 共享接口 ==========
+    // ========== PluginRuntime / ExecutionPort 共享接口 ==========
 
     bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
-                 dcp::plugin::v1::PluginExecuteResponse* response) override {
-        if (!request || !response) return false;
+                 dcp::plugin::v1::PluginExecuteResponse* response) override
+    {
+        if (!request || !response)
+            return false;
 
         // 解析有效算法名：优先使用 algorithm 字段，
         // 若为空则尝试 plugin_id 作为算法名（测试常见模式），
@@ -207,7 +219,8 @@ public:
         return rc == 0;
     }
 
-    std::vector<std::string> ListAlgorithms() const override {
+    std::vector<std::string> ListAlgorithms() const override
+    {
         std::lock_guard<std::mutex> lk(RegistryMutex());
         std::vector<std::string> names;
         names.reserve(Registry().size());
@@ -219,18 +232,15 @@ public:
 
     void StopAll() override {}
 
-    // ========== JobExecutor 独有接口 ==========
-
-    /// 测试桩不支持 ZIP 插件元数据查询
-    std::vector<dcp::v1::PluginInfo> GetPluginsInfo() const override { return {}; }
-
 private:
-    static std::unordered_map<std::string, AlgorithmExecuteFunc>& Registry() {
+    static std::unordered_map<std::string, AlgorithmExecuteFunc>& Registry()
+    {
         static std::unordered_map<std::string, AlgorithmExecuteFunc> registry;
         return registry;
     }
 
-    static std::mutex& RegistryMutex() {
+    static std::mutex& RegistryMutex()
+    {
         static std::mutex mutex;
         return mutex;
     }
@@ -255,10 +265,12 @@ private:
  * @endcode
  */
 template <typename Predicate>
-bool PollUntil(Predicate pred, int timeoutMs = 5000, int intervalMs = 10) {
+bool PollUntil(Predicate pred, int timeoutMs = 5000, int intervalMs = 10)
+{
     auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     while (std::chrono::steady_clock::now() < deadline) {
-        if (pred()) return true;
+        if (pred())
+            return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(intervalMs));
     }
     return pred();

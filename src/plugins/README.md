@@ -11,7 +11,6 @@ ZIP 解析机制（model_info.json 解析 / SHA256 / catalog / dlopen）不在�
 src/plugins/
 ├── IPlugin.h             # SDK 头：IPlugin 接口 + PluginManifest struct + CalcFuncSignature（单一事实源）
 ├── PluginConstants.h     # SDK 头：协议版本 + 错误码 + 安装路径常量
-├── PluginMeta.h          # 内部共享 DTO（PluginMeta，不对外安装）
 ├── CMakeLists.txt        # 定义 dcp::plugin_sdk + 挂载 host 子目录
 ├── Host/                 # dcp_plugin_host 可执行文件（框架宿主）
 │   ├── PluginHostMain.cpp          # 入口：双模式加载 + 通用注册
@@ -43,7 +42,7 @@ dcp_model_manager（ZIP 算法包宿主 exe）── dcp::protocol + dcp::runtim
 
 SDK 头供外部插件作者与内部模块共用，由 `CMakeLists.txt` 定义为 `dcp::plugin_sdk`。
 `IPlugin.h` / `PluginConstants.h` 通过 `install(FILES ...)` 安装为公共 SDK；
-`PluginMeta.h` 为内部共享类型，不对外安装。`PluginManifest` struct 已并入 `IPlugin.h`，不再单独成文。
+`PluginManifest` struct 已并入 `IPlugin.h`，不再单独成文。
 
 源码树内 `#include "plugins/xxx.h"` 经 `dcp::plugin_sdk` 提供的 `src/` include 路径解析到本目录。
 
@@ -53,7 +52,6 @@ SDK 头供外部插件作者与内部模块共用，由 `CMakeLists.txt` 定义�
 |------|------|
 | `IPlugin.h` | 插件接口定义（`IPlugin` + `PluginManifest` struct + `CalcFuncSignature`，经 `DCPCreatePlugin/DCPDestroyPlugin` 暴露） |
 | `PluginConstants.h` | 插件子系统共享常量（协议版本 + 错误码 + 安装路径） |
-| `PluginMeta.h` | ZIP 插件元数据条目 `PluginMeta`（共享 DTO，供 `JobExecutor` 接口与 `PluginMetaStore` 共用） |
 
 ## 相关模块
 

@@ -10,6 +10,10 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include <nlohmann/json.hpp>
+
+#include "Plugin/PluginKind.h"
+
 namespace dcp {
 
 bool SnapshotApplyResult::IsAccepted() const
@@ -60,6 +64,9 @@ SnapshotApplyResult WorkerDirectory::ApplySnapshot(const WorkerPluginSnapshot& s
     if (snapshot.endpoint.empty() || snapshot.workerInstanceId.empty() || snapshot.revision == 0) {
         return {SnapshotApplyStatus::kInvalid, "快照缺少 Worker 身份或 revision"};
     }
+    if (!std::all_of(snapshot.plugins.begin(), snapshot.plugins.end(), &WorkerDirectory::IsValidPlugin)) {
+        return {SnapshotApplyStatus::kInvalid, "快照包含无效插件描述"};
+    }
 
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     auto workerIterator = m_workers.find(snapshot.endpoint);
@@ -78,8 +85,8 @@ SnapshotApplyResult WorkerDirectory::ApplySnapshot(const WorkerPluginSnapshot& s
         }
         return {SnapshotApplyStatus::kConflict, "相同 revision 的快照内容不一致"};
     }
-    if (HasCatalogConflict(snapshot)) {
-        return {SnapshotApplyStatus::kConflict, "catalog id 映射冲突"};
+    if (HasModelConflict(snapshot)) {
+        return {SnapshotApplyStatus::kConflict, "Model ID 映射冲突"};
     }
 
     state.revision = snapshot.revision;
@@ -118,7 +125,7 @@ std::optional<WorkerDispatchTarget> WorkerDirectory::Select(const std::string& p
     return WorkerDispatchTarget{endpoint, state.instanceId, state.revision};
 }
 
-CatalogResolution WorkerDirectory::ResolveCatalogId(int catalogId) const
+ModelLookupResult WorkerDirectory::ResolveModel(int modelId) const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = std::chrono::steady_clock::now();
@@ -128,23 +135,51 @@ CatalogResolution WorkerDirectory::ResolveCatalogId(int catalogId) const
             continue;
         }
         for (const auto& plugin : workerEntry.second.plugins) {
-            if (plugin.catalog_id() != catalogId) {
+            if (plugin.plugin_type() != kModelPluginType || plugin.catalog_id() != modelId) {
                 continue;
             }
             if (resolvedPluginId.empty()) {
                 resolvedPluginId = plugin.plugin_id();
             } else if (resolvedPluginId != plugin.plugin_id()) {
-                return {CatalogResolution::Status::kConflict, ""};
+                return {ModelLookupStatus::kConflict, ""};
             }
         }
     }
     if (resolvedPluginId.empty()) {
-        return {CatalogResolution::Status::kNotFound, ""};
+        return {ModelLookupStatus::kNotFound, ""};
     }
-    return {CatalogResolution::Status::kResolved, resolvedPluginId};
+    return {ModelLookupStatus::kResolved, resolvedPluginId};
 }
 
-std::vector<std::pair<std::string, int>> WorkerDirectory::ListAlgorithms() const
+std::vector<ModelDescriptor> WorkerDirectory::ListModels() const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    std::unordered_map<int, ModelDescriptor> modelsById;
+    for (const auto& workerEntry : m_workers) {
+        if (!IsFresh(workerEntry.second, now)) {
+            continue;
+        }
+        for (const auto& plugin : workerEntry.second.plugins) {
+            if (plugin.plugin_type() != kModelPluginType) {
+                continue;
+            }
+            modelsById.emplace(plugin.catalog_id(),
+                               ModelDescriptor{plugin.catalog_id(), plugin.plugin_id(), plugin.model_info()});
+        }
+    }
+
+    std::vector<ModelDescriptor> result;
+    result.reserve(modelsById.size());
+    for (auto& modelEntry : modelsById) {
+        result.push_back(std::move(modelEntry.second));
+    }
+    std::sort(result.begin(), result.end(),
+              [](const ModelDescriptor& left, const ModelDescriptor& right) { return left.modelId < right.modelId; });
+    return result;
+}
+
+std::vector<AlgorithmAvailability> WorkerDirectory::ListAlgorithms() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = std::chrono::steady_clock::now();
@@ -162,8 +197,14 @@ std::vector<std::pair<std::string, int>> WorkerDirectory::ListAlgorithms() const
         }
     }
 
-    std::vector<std::pair<std::string, int>> result(workerCounts.begin(), workerCounts.end());
-    std::sort(result.begin(), result.end());
+    std::vector<AlgorithmAvailability> result;
+    result.reserve(workerCounts.size());
+    for (const auto& workerCount : workerCounts) {
+        result.push_back({workerCount.first, workerCount.second});
+    }
+    std::sort(result.begin(), result.end(), [](const AlgorithmAvailability& left, const AlgorithmAvailability& right) {
+        return left.name < right.name;
+    });
     return result;
 }
 
@@ -217,28 +258,43 @@ bool WorkerDirectory::SnapshotsEqual(const std::vector<dcp::v1::PluginInfo>& lef
     return true;
 }
 
-bool WorkerDirectory::HasCatalogConflict(const WorkerPluginSnapshot& snapshot) const
+bool WorkerDirectory::IsValidPlugin(const dcp::v1::PluginInfo& plugin)
 {
-    std::unordered_map<int, std::string> catalogOwners;
+    if (plugin.plugin_id().empty()) {
+        return false;
+    }
+    const std::optional<PluginKind> pluginKind = ParsePluginKind(plugin.plugin_type());
+    if (!pluginKind.has_value()) {
+        return false;
+    }
+    if (*pluginKind == PluginKind::kHost) {
+        return plugin.catalog_id() == -1 && plugin.model_info().empty();
+    }
+    if (plugin.catalog_id() < 0 || plugin.model_info().empty()) {
+        return false;
+    }
+    return !nlohmann::json::parse(plugin.model_info(), nullptr, false).is_discarded();
+}
+
+bool WorkerDirectory::HasModelConflict(const WorkerPluginSnapshot& snapshot) const
+{
+    std::unordered_map<int, std::string> modelOwners;
     const auto now = std::chrono::steady_clock::now();
     for (const auto& workerEntry : m_workers) {
         if (workerEntry.first == snapshot.endpoint || !IsFresh(workerEntry.second, now)) {
             continue;
         }
         for (const auto& plugin : workerEntry.second.plugins) {
-            if (plugin.catalog_id() >= 0) {
-                catalogOwners.emplace(plugin.catalog_id(), plugin.plugin_id());
+            if (plugin.plugin_type() == kModelPluginType) {
+                modelOwners.emplace(plugin.catalog_id(), plugin.plugin_id());
             }
         }
     }
     for (const auto& plugin : snapshot.plugins) {
-        if (plugin.plugin_id().empty()) {
-            return true;
-        }
-        if (plugin.catalog_id() < 0) {
+        if (plugin.plugin_type() != kModelPluginType) {
             continue;
         }
-        auto [ownerIterator, inserted] = catalogOwners.emplace(plugin.catalog_id(), plugin.plugin_id());
+        auto [ownerIterator, inserted] = modelOwners.emplace(plugin.catalog_id(), plugin.plugin_id());
         if (!inserted && ownerIterator->second != plugin.plugin_id()) {
             return true;
         }

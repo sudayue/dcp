@@ -16,15 +16,15 @@ option cc_generic_services = true;
 
 // ==================== 注册 ====================
 
-// 字段语义绑定 model_info.json（ZIP 模型的 plugin_id 为规范化 JSON 的 SHA256 前 16 字节，即 32 个小写十六进制字符）。
-// 当前仅 ZIP 插件填充 model_info 相关字段；源码构建插件不上报 model_info。
+// ModelManager 字段语义绑定 model_info.json（plugin_id 为规范化 JSON 的 SHA256 前 16 字节，
+// 即 32 个小写十六进制字符）；PluginHost 不上报 Model ID 与 model_info。
 message RegisterModelRequest {
     string plugin_id = 1;          // ZIP 模型：SHA256(规范化 model_info.json) 前 16 字节（32 个小写十六进制字符）
     string model_version = 2;      // model_info.json 中的 version
     int32 port = 3;                // 插件 brpc 监听端口
     repeated string functions = 4; // model_info.json 中的 function 列表
     string model_info = 5;         // model_info.json 原文（JSON 字符串）
-    int32 id = 6;                 // catalog JSON models[].id（如 5），无 catalog 时 -1
+    int32 id = 6;                 // ModelManager 从 PROPOGATION.json 匹配的 Model ID；PluginHost 为 -1
     string type = 7;               // 插件类型："host"（源码构建/plugin.yaml）或 "model"（ZIP 算法包/model_info.json）
     string instance_id = 8;        // 插件进程本次启动的唯一实例 ID
     string advertised_endpoint = 9;// Worker 可反连的完整 endpoint

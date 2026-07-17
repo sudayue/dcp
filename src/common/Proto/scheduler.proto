@@ -22,7 +22,7 @@ message ExecuteJobRequest {
     string algorithm = 4;
     oneof route_target {
         string plugin_id = 5;    // SHA256 plugin_id
-        int32 id = 6;            // catalog models[].id
+        int32 id = 6;            // 兼容字段；Master 内部执行链路只发送 plugin_id
     }
 }
 

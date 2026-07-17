@@ -10,11 +10,16 @@
 namespace dcp {
 namespace {
 
-dcp::v1::PluginInfo MakePlugin(const std::string& pluginId, int catalogId, const std::string& algorithm)
+dcp::v1::PluginInfo MakePlugin(const std::string& pluginId, int catalogId, const std::string& algorithm,
+                               const std::string& pluginType = "model")
 {
     dcp::v1::PluginInfo plugin;
     plugin.set_plugin_id(pluginId);
     plugin.set_catalog_id(catalogId);
+    plugin.set_plugin_type(pluginType);
+    if (pluginType == "model") {
+        plugin.set_model_info("{}");
+    }
     plugin.add_algorithms(algorithm);
     return plugin;
 }
@@ -102,8 +107,47 @@ TEST(WorkerDirectoryTest, CatalogConflictIsReportedAndRejectedAtomically)
         directory.ApplySnapshot(MakeSnapshot("worker-b", "instance-b", 1, MakePlugin("plugin-b", 7, "b")));
     EXPECT_EQ(SnapshotApplyStatus::kConflict, conflict.status);
     EXPECT_FALSE(directory.Select("plugin-b").has_value());
-    EXPECT_EQ(CatalogResolution::Status::kResolved, directory.ResolveCatalogId(7).status);
-    EXPECT_EQ("plugin-a", directory.ResolveCatalogId(7).pluginId);
+    EXPECT_EQ(ModelLookupStatus::kResolved, directory.ResolveModel(7).status);
+    EXPECT_EQ("plugin-a", directory.ResolveModel(7).pluginId);
+}
+
+TEST(WorkerDirectoryTest, HostPluginIsExcludedFromModelIndex)
+{
+    WorkerDirectory directory;
+    directory.RegisterWorker("worker-a", "instance-a");
+    ASSERT_TRUE(
+        directory.ApplySnapshot(MakeSnapshot("worker-a", "instance-a", 1, MakePlugin("host-a", -1, "a", "host")))
+            .IsAccepted());
+
+    EXPECT_EQ(ModelLookupStatus::kNotFound, directory.ResolveModel(7).status);
+    EXPECT_TRUE(directory.ListModels().empty());
+    ASSERT_EQ(directory.ListAlgorithms().size(), 1U);
+    EXPECT_EQ(directory.ListAlgorithms().front().name, "a");
+}
+
+TEST(WorkerDirectoryTest, HostPluginCannotDeclareModelIdInSnapshot)
+{
+    WorkerDirectory directory;
+    directory.RegisterWorker("worker-a", "instance-a");
+    const auto invalidSnapshot = MakeSnapshot("worker-a", "instance-a", 1, MakePlugin("host-a", 7, "a", "host"));
+
+    EXPECT_EQ(SnapshotApplyStatus::kInvalid, directory.ApplySnapshot(invalidSnapshot).status);
+    EXPECT_FALSE(directory.Select("host-a").has_value());
+}
+
+TEST(WorkerDirectoryTest, SameModelCanBeAdvertisedByMultipleWorkers)
+{
+    WorkerDirectory directory;
+    directory.RegisterWorker("worker-a", "instance-a");
+    directory.RegisterWorker("worker-b", "instance-b");
+    ASSERT_TRUE(
+        directory.ApplySnapshot(MakeSnapshot("worker-a", "instance-a", 1, MakePlugin("model-a", 7, "a"))).IsAccepted());
+    ASSERT_TRUE(
+        directory.ApplySnapshot(MakeSnapshot("worker-b", "instance-b", 1, MakePlugin("model-a", 7, "a"))).IsAccepted());
+
+    EXPECT_EQ(ModelLookupStatus::kResolved, directory.ResolveModel(7).status);
+    ASSERT_EQ(directory.ListModels().size(), 1U);
+    EXPECT_EQ(directory.ListModels().front().pluginId, "model-a");
 }
 
 TEST(WorkerDirectoryTest, ExpiredSnapshotIsNotSelectableOrListed)
@@ -117,6 +161,7 @@ TEST(WorkerDirectoryTest, ExpiredSnapshotIsNotSelectableOrListed)
     EXPECT_FALSE(directory.Select("plugin-a").has_value());
     EXPECT_TRUE(directory.ListAlgorithms().empty());
     EXPECT_TRUE(directory.ListPlugins().empty());
+    EXPECT_TRUE(directory.ListModels().empty());
 }
 
 }  // namespace

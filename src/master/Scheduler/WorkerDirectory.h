@@ -17,6 +17,8 @@
 
 #include <bthread/mutex.h>
 
+#include "Application/Model/ModelIndex.h"
+#include "Application/Plugin/PluginAvailabilityView.h"
 #include "scheduler.pb.h"
 
 namespace dcp {
@@ -57,27 +59,13 @@ struct WorkerDispatchTarget
     std::uint64_t snapshotRevision = 0;
 };
 
-/** @brief catalog id 解析结果 */
-struct CatalogResolution
-{
-    enum class Status
-    {
-        kResolved,
-        kNotFound,
-        kConflict,
-    };
-
-    Status status = Status::kNotFound;
-    std::string pluginId;
-};
-
 /**
  * @brief 保存最新 Worker 插件快照并提供插件亲和选择
  *
  * 本模块只维护实时可用性，不读取 SQLite 或静态端点文件。旧 revision 不得覆盖
  * 新状态；Worker 实例变化会原子清除旧实例快照。
  */
-class WorkerDirectory
+class WorkerDirectory : public ModelIndex, public PluginAvailabilityView
 {
 public:
     explicit WorkerDirectory(std::chrono::milliseconds snapshotTtl = std::chrono::milliseconds(45000));
@@ -98,11 +86,24 @@ public:
     std::optional<WorkerDispatchTarget> Select(const std::string& pluginId,
                                                const std::unordered_set<std::string>& excludedEndpoints = {});
 
-    /** @brief 解析 catalog id；冲突时不返回任一插件 */
-    CatalogResolution ResolveCatalogId(int catalogId) const;
+    /**
+     * @brief 从有效 Worker 快照解析 ModelManager 的 Model ID
+     * @param modelId 待解析的模型标识
+     * @return 模型解析结果
+     */
+    ModelLookupResult ResolveModel(int modelId) const override;
 
-    /** @brief 聚合算法及有效 Worker 数量 */
-    std::vector<std::pair<std::string, int>> ListAlgorithms() const;
+    /**
+     * @brief 列出有效 Worker 快照中的 ModelManager 模型
+     * @return 当前活动模型描述
+     */
+    std::vector<ModelDescriptor> ListModels() const override;
+
+    /**
+     * @brief 聚合有效 Worker 快照中的算法可用性
+     * @return 算法及其可用 Worker 数
+     */
+    std::vector<AlgorithmAvailability> ListAlgorithms() const override;
 
     /** @brief 聚合实时可用插件描述，按 plugin_id 去重 */
     std::vector<dcp::v1::PluginInfo> ListPlugins() const;
@@ -126,7 +127,8 @@ private:
     bool IsFresh(const WorkerState& state, std::chrono::steady_clock::time_point now) const;
     static bool SnapshotsEqual(const std::vector<dcp::v1::PluginInfo>& left,
                                const std::vector<dcp::v1::PluginInfo>& right);
-    bool HasCatalogConflict(const WorkerPluginSnapshot& snapshot) const;
+    static bool IsValidPlugin(const dcp::v1::PluginInfo& plugin);
+    bool HasModelConflict(const WorkerPluginSnapshot& snapshot) const;
 
     std::chrono::milliseconds m_snapshotTtl;
     mutable bthread::Mutex m_mutex;

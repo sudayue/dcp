@@ -69,7 +69,7 @@ std::optional<std::string> WorkerComponent::FindPluginByFunction(const std::stri
 
 std::optional<std::string> WorkerComponent::FindPluginIdById(int id) const
 {
-    return m_registry->FindPluginById(id);
+    return m_registry->ResolveModelPluginId(id);
 }
 
 // ========== PluginRuntime 接口 ==========
@@ -399,7 +399,7 @@ std::vector<dcp::v1::PluginInfo> WorkerComponent::ListLivePluginInfos() const
         dcp::v1::PluginInfo plugin;
         plugin.set_plugin_id(route.pluginId);
         plugin.set_plugin_version(route.pluginVersion);
-        plugin.set_catalog_id(route.catalogId);
+        plugin.set_catalog_id(route.modelId);
         plugin.set_model_info(route.modelInfo);
         plugin.set_port(route.port);
         plugin.set_instance_id(route.instanceId);

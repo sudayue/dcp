@@ -6,7 +6,7 @@
 
 - **Proto**：`Proto/scheduler.proto`、`Proto/plugin_runtime.proto` 等，由 `protoc` 统一生成 `.pb.cc/.pb.h`
 - **配置**：`Config/` 下 `AppConfig` 配置结构体 + `ConfigLoader` YAML 加载
-- **运行时支持**：`Executor/JobExecutor.h`、安全签名、插件指标、运行时默认值和公共模型
+- **运行时支持**：安全签名、插件指标、运行时默认值和共享插件类型
 - **日志**：`Log/` 下日志宏与初始化配置
 - **工具**：`Uuid/Uuid.h` UUID 生成
 
@@ -22,7 +22,7 @@
 | `Job/JobModel.h` | `JobState`、`ErrorCode` 等公共模型定义 |
 | `Config/AppConfig.h` | YAML 配置结构体（Master / Worker / Standalone / Logging） |
 | `Config/ConfigLoader.h/cpp` | YAML 配置加载器 |
-| `Executor/JobExecutor.h` | 作业执行器抽象接口 |
+| `Plugin/PluginKind.h` | Host/Model 插件类型及协议字符串解析 |
 | `Security/PluginRequestAuth.h/cpp` | 插件与 Worker 控制面 HMAC 签名 |
 | `Observability/PluginMetrics.h/cpp` | 插件注册、路由与执行指标 |
 | `Runtime/RuntimeDefaults.h` | 跨进程运行时默认值 |
