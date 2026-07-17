@@ -131,12 +131,6 @@ bool LoadAppConfig(const std::string& path, AppConfig* config)
             standalone, "allowed_plugin_endpoint_hosts", config->standalone.allowedPluginEndpointHosts);
     }
 
-    if (root["plugin"] && root["plugin"]["security"]) {
-        const auto security = root["plugin"]["security"];
-        config->pluginSecurity.registrationSecret =
-            SafeGet<std::string>(security, "registration_secret", config->pluginSecurity.registrationSecret);
-    }
-
     // ========== 日志配置 ==========
     if (root["logging"]) {
         auto logging = root["logging"];

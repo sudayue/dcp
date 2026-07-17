@@ -59,9 +59,6 @@ plugin:
   # 匹配规则：遍历 catalog models[] 的 fields（id 除外），逐一比对同名字段值。
   # 示例：catalog_path: "PROPOGATION.json"
   catalog_path: "PROPOGATION.json"
-  security:
-    # 生产环境必须由部署系统注入非空值，并确保 Worker 与插件进程一致。
-    registration_secret: ""
 
 # ---------------------------------------------------------------------------
 # 日志配置（所有进程共用；日志文件路径由各进程固定，如 ./logs/master.log）

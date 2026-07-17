@@ -29,9 +29,6 @@ message RegisterModelRequest {
     string instance_id = 8;        // 插件进程本次启动的唯一实例 ID
     string advertised_endpoint = 9;// Worker 可反连的完整 endpoint
     string metadata_digest = 10;   // 插件描述摘要，用于幂等注册校验
-    int64 auth_timestamp_ms = 11;  // 请求签名时间，防止过期请求
-    string auth_nonce = 12;        // 单次随机数，防止重放
-    string auth_tag = 13;          // HMAC-SHA256 十六进制签名
 }
 
 message RegisterModelResponse {
@@ -49,9 +46,6 @@ message UnregisterModelRequest {
     string instance_id = 2;
     uint64 generation = 3;
     string lease_token = 4;
-    int64 auth_timestamp_ms = 5;
-    string auth_nonce = 6;
-    string auth_tag = 7;
 }
 
 message UnregisterModelResponse {
@@ -66,9 +60,6 @@ message RenewModelRequest {
     string instance_id = 2;
     uint64 generation = 3;
     string lease_token = 4;
-    int64 auth_timestamp_ms = 5;
-    string auth_nonce = 6;
-    string auth_tag = 7;
 }
 
 message RenewModelResponse {

@@ -6,7 +6,7 @@
 
 - **Proto**：`Proto/scheduler.proto`、`Proto/plugin_runtime.proto` 等，由 `protoc` 统一生成 `.pb.cc/.pb.h`
 - **配置**：`Config/` 下 `AppConfig` 配置结构体 + `ConfigLoader` YAML 加载
-- **运行时支持**：安全签名、运行时默认值和共享插件类型
+- **运行时支持**：运行时默认值和共享插件类型
 - **日志**：`Log/` 下日志宏与初始化配置
 - **工具**：`Uuid/Uuid.h` UUID 生成
 
@@ -27,7 +27,6 @@
 | `Config/AppConfig.h` | YAML 配置结构体（Master / Worker / Standalone / Logging） |
 | `Config/ConfigLoader.h/cpp` | YAML 配置加载器 |
 | `Plugin/PluginKind.h` | Host/Model 插件类型及协议字符串解析 |
-| `Security/PluginRequestAuth.h/cpp` | 插件与 Worker 控制面 HMAC 签名 |
 | `Runtime/RuntimeDefaults.h` | 跨进程运行时默认值 |
 | `Log/Log.h`、`Uuid/Uuid.h` | 日志宏 / UUID 生成 |
 
@@ -37,7 +36,6 @@
 
 - `dcp::protocol`：四组共享 proto，只公开 protobuf。
 - `dcp::config`：配置结构与 YAML 加载，公开 `dcp::log`，私有依赖 yaml-cpp。
-- `dcp::runtime_support`：共享运行时接口与安全签名，公开协议，私有依赖 OpenSSL。
 - `dcp::log`：日志宏、配置与初始化，公开 spdlog。
 
 ## 文档

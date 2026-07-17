@@ -84,12 +84,6 @@ struct StandaloneConfig
     std::vector<std::string> allowedPluginEndpointHosts;
 };
 
-/** @brief 插件注册平面安全配置 */
-struct PluginSecurityConfig
-{
-    std::string registrationSecret;
-};
-
 /**
  * @brief 统一应用配置
  *
@@ -100,7 +94,6 @@ struct AppConfig
     MasterConfig master;
     WorkerConfig worker;
     StandaloneConfig standalone;
-    PluginSecurityConfig pluginSecurity;
     log::LogConfig logging;
 
     /**
