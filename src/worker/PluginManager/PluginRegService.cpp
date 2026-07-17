@@ -20,7 +20,6 @@
 #include "PluginRegistry.h"
 #include "Log/Log.h"
 #include "Runtime/RuntimeDefaults.h"
-#include "Security/PluginRequestAuth.h"
 #include "plugins/PluginConstants.h"
 #include "plugin_runtime.pb.h"
 
@@ -93,13 +92,6 @@ void PluginRegService::SetAllowedEndpointHosts(std::vector<std::string> allowedH
     m_allowedEndpointHosts = std::move(allowedHosts);
 }
 
-void PluginRegService::SetRegistrationSecret(std::string secret)
-{
-    std::lock_guard<std::mutex> lock(m_authMutex);
-    m_registrationSecret = std::move(secret);
-    m_seenNonces.clear();
-}
-
 void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
                                      const dcp::worker::v1::RegisterModelRequest* request,
                                      dcp::worker::v1::RegisterModelResponse* response, google::protobuf::Closure* done)
@@ -109,12 +101,6 @@ void PluginRegService::RegisterModel(google::protobuf::RpcController* /*cntl*/,
     if (!request) {
         response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("注册请求为空");
-        return;
-    }
-    if (!AcceptAuthenticatedNonce(request->auth_timestamp_ms(), request->auth_nonce(),
-                                  VerifyPluginRequest(m_registrationSecret, *request))) {
-        response->set_code(kPluginErrorRegistrationFailure);
-        response->set_message("插件注册鉴权失败");
         return;
     }
 
@@ -222,12 +208,6 @@ void PluginRegService::UnregisterModel(google::protobuf::RpcController* /*cntl*/
         response->set_message("注销请求为空");
         return;
     }
-    if (!AcceptAuthenticatedNonce(request->auth_timestamp_ms(), request->auth_nonce(),
-                                  VerifyPluginRequest(m_registrationSecret, *request))) {
-        response->set_code(kPluginErrorRegistrationFailure);
-        response->set_message("插件注销鉴权失败");
-        return;
-    }
 
     bool removed = false;
     if (request->instance_id().empty() && request->generation() == 0 && request->lease_token().empty()) {
@@ -269,12 +249,6 @@ void PluginRegService::RenewModel(google::protobuf::RpcController* /*cntl*/,
     if (request == nullptr) {
         response->set_code(kPluginErrorRegistrationFailure);
         response->set_message("续租请求为空");
-        return;
-    }
-    if (!AcceptAuthenticatedNonce(request->auth_timestamp_ms(), request->auth_nonce(),
-                                  VerifyPluginRequest(m_registrationSecret, *request))) {
-        response->set_code(kPluginErrorRegistrationFailure);
-        response->set_message("插件续租鉴权失败");
         return;
     }
 
@@ -371,28 +345,6 @@ bool PluginRegService::IsEndpointAllowed(const std::string& endpoint) const
         }
         return host.size() > rule.size() && host.compare(host.size() - rule.size(), rule.size(), rule) == 0;
     });
-}
-
-bool PluginRegService::AcceptAuthenticatedNonce(std::int64_t timestampMs, const std::string& nonce, bool signatureValid)
-{
-    if (m_registrationSecret.empty()) {
-        return true;
-    }
-    constexpr std::int64_t kAllowedClockSkewMs = 5 * 60 * 1000;
-    const std::int64_t nowMs = CurrentUnixTimeMs();
-    if (!signatureValid || nonce.empty() || timestampMs < nowMs - kAllowedClockSkewMs ||
-        timestampMs > nowMs + kAllowedClockSkewMs) {
-        return false;
-    }
-    std::lock_guard<std::mutex> lock(m_authMutex);
-    for (auto iterator = m_seenNonces.begin(); iterator != m_seenNonces.end();) {
-        if (iterator->second < nowMs - kAllowedClockSkewMs) {
-            iterator = m_seenNonces.erase(iterator);
-        } else {
-            ++iterator;
-        }
-    }
-    return m_seenNonces.emplace(nonce, timestampMs).second;
 }
 
 }  // namespace dcp

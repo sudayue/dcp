@@ -24,7 +24,6 @@
 #ifndef DCP_WORKER_RUNTIME_WORKER_SCHEDULER_CLIENT_H
 #define DCP_WORKER_RUNTIME_WORKER_SCHEDULER_CLIENT_H
 
-#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -79,7 +78,7 @@ public:
      * @return true 初始化成功
      * @return false 初始化失败（地址解析错误等）
      */
-    bool Init(const std::string& masterControlAddress, std::string controlPlaneSecret = {});
+    bool Init(const std::string& masterControlAddress);
 
     // ==================== WorkerSchedulerApi 接口实现 ====================
 
@@ -121,7 +120,6 @@ private:
 
     brpc::Channel m_channel;                                           ///< brpc 通道，线程安全
     std::unique_ptr<dcp::v1::MasterWorkerControlService_Stub> m_stub;  ///< RPC Stub，由 Channel 创建
-    std::string m_controlPlaneSecret;                                  ///< Worker→Master 控制面 HMAC 密钥
 };
 
 // ==================== 模板实现（头文件内，支持跨翻译单元调用） ====================

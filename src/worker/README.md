@@ -29,7 +29,6 @@ Worker 是 DCP 的分布式执行节点，通过 brpc 与 Master 通信，
 
 - `dcp::protocol`：共享 Proto 桩
 - `dcp::config`：Worker 配置结构
-- `dcp::runtime_support`：共享模型、鉴权、指标与执行接口
 - `dcp::log`、`dcp::plugin_sdk`：日志与插件 SDK 头
 - 不依赖 `dcp_master_core`（仅跨模块集成测试例外）
 - `plugin_manager/`（PluginRegistry/PluginRegService/PluginMetaStore/PluginZipExtractor）直接编入 `dcp_worker_core`，非外部依赖

@@ -20,7 +20,6 @@
 #include <google/protobuf/stubs/callback.h>
 
 #include "plugins/PluginConstants.h"
-#include "Security/PluginRequestAuth.h"
 #include "plugin_registry.pb.h"
 #include "plugin_runtime.pb.h"
 #include "PluginManager/PluginRegService.h"
@@ -239,70 +238,6 @@ TEST_F(WorkerComponentTest, RejectsDisallowedEndpointBeforeHandshake)
 
     EXPECT_NE(response.code(), 0);
     EXPECT_FALSE(m_workerComponent->HasPlugin("endpoint-plugin"));
-}
-
-TEST_F(WorkerComponentTest, RegistrationHmacRejectsMissingTagAndReplayedNonce)
-{
-    constexpr const char* kSecret = "unit-test-registration-secret";
-    m_workerComponent->GetRegService()->SetRegistrationSecret(kSecret);
-    m_pluginService->handshakePluginId = "secure-plugin";
-    m_pluginService->handshakePluginVersion = "1.0";
-    m_pluginService->handshakeInstanceId = "secure-instance";
-    m_pluginService->handshakeMetadataDigest = "secure-digest";
-    m_pluginService->handshakeAlgorithms = {"calculate"};
-
-    dcp::worker::v1::RegisterModelRequest request;
-    request.set_plugin_id("secure-plugin");
-    request.set_model_version("1.0");
-    request.set_instance_id("secure-instance");
-    request.set_port(m_pluginPort);
-    request.set_advertised_endpoint("127.0.0.1:" + std::to_string(m_pluginPort));
-    request.set_metadata_digest("secure-digest");
-    request.set_id(-1);
-    request.set_type("host");
-    request.add_functions("calculate");
-
-    dcp::worker::v1::RegisterModelResponse missingTagResponse;
-    m_workerComponent->GetRegService()->RegisterModel(nullptr, &request, &missingTagResponse, nullptr);
-    EXPECT_NE(missingTagResponse.code(), 0);
-
-    SignPluginRequest(kSecret, &request);
-    dcp::worker::v1::RegisterModelResponse acceptedResponse;
-    m_workerComponent->GetRegService()->RegisterModel(nullptr, &request, &acceptedResponse, nullptr);
-    ASSERT_EQ(acceptedResponse.code(), 0);
-
-    dcp::worker::v1::RegisterModelResponse replayedResponse;
-    m_workerComponent->GetRegService()->RegisterModel(nullptr, &request, &replayedResponse, nullptr);
-    EXPECT_NE(replayedResponse.code(), 0);
-
-    dcp::worker::v1::RenewModelRequest renewRequest;
-    renewRequest.set_plugin_id("secure-plugin");
-    renewRequest.set_instance_id("secure-instance");
-    renewRequest.set_generation(acceptedResponse.generation());
-    renewRequest.set_lease_token(acceptedResponse.lease_token());
-    SignPluginRequest(kSecret, &renewRequest);
-    dcp::worker::v1::RenewModelResponse renewResponse;
-    m_workerComponent->GetRegService()->RenewModel(nullptr, &renewRequest, &renewResponse, nullptr);
-    ASSERT_EQ(renewResponse.code(), 0);
-    dcp::worker::v1::RenewModelResponse replayedRenewResponse;
-    m_workerComponent->GetRegService()->RenewModel(nullptr, &renewRequest, &replayedRenewResponse, nullptr);
-    EXPECT_NE(replayedRenewResponse.code(), 0);
-
-    dcp::worker::v1::UnregisterModelRequest unregisterRequest;
-    unregisterRequest.set_plugin_id("secure-plugin");
-    unregisterRequest.set_instance_id("secure-instance");
-    unregisterRequest.set_generation(acceptedResponse.generation());
-    unregisterRequest.set_lease_token(acceptedResponse.lease_token());
-    SignPluginRequest("错误密钥", &unregisterRequest);
-    dcp::worker::v1::UnregisterModelResponse wrongSecretResponse;
-    m_workerComponent->GetRegService()->UnregisterModel(nullptr, &unregisterRequest, &wrongSecretResponse, nullptr);
-    EXPECT_NE(wrongSecretResponse.code(), 0);
-    EXPECT_TRUE(m_workerComponent->HasPlugin("secure-plugin"));
-
-    SignPluginRequest(kSecret, &unregisterRequest);
-    dcp::worker::v1::UnregisterModelResponse unregisterResponse;
-    m_workerComponent->GetRegService()->UnregisterModel(nullptr, &unregisterRequest, &unregisterResponse, nullptr);
-    EXPECT_EQ(unregisterResponse.code(), 0);
 }
 
 TEST_F(WorkerComponentTest, RegisterAndExecuteByCatalogId)

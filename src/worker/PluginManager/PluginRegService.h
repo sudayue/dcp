@@ -14,9 +14,7 @@
 
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include "plugin_registry.pb.h"
@@ -50,9 +48,6 @@ public:
      * @param allowedHosts 精确主机或以点开头的 DNS 后缀；空列表仅允许回环地址
      */
     void SetAllowedEndpointHosts(std::vector<std::string> allowedHosts);
-
-    /** @brief 配置插件注册共享密钥；空值表示兼容期不强制鉴权 */
-    void SetRegistrationSecret(std::string secret);
 
     /**
      * @brief 设置算法变更回调
@@ -108,7 +103,6 @@ private:
     bool VerifyPlugin(const std::string& endpoint, const dcp::worker::v1::RegisterModelRequest& request);
 
     bool IsEndpointAllowed(const std::string& endpoint) const;
-    bool AcceptAuthenticatedNonce(std::int64_t timestampMs, const std::string& nonce, bool signatureValid);
 
     PluginRegistry* m_registry;  // 非拥有
     std::function<void()> m_onAlgorithmsChanged;
@@ -117,9 +111,6 @@ private:
         m_onPersist;
     std::function<void(const std::string&)> m_onRemove;
     std::vector<std::string> m_allowedEndpointHosts;
-    std::string m_registrationSecret;
-    std::mutex m_authMutex;
-    std::unordered_map<std::string, std::int64_t> m_seenNonces;
 };
 
 }  // namespace dcp

@@ -22,7 +22,7 @@ dcp_add_gtest(dcp_worker_service_impl_test
 dcp_add_gtest(dcp_worker_component_test
     SOURCES unit/WorkerComponentTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp::brpc dcp::plugin_sdk dcp::protocol dcp::runtime_support dcp_worker_core
+    LIBS dcp::brpc dcp::plugin_sdk dcp::protocol dcp_worker_core
 )
 
 dcp_add_gtest(dcp_worker_plugin_registry_test
@@ -42,7 +42,7 @@ dcp_add_gtest(dcp_worker_execution_test
     INCLUDES
         ${DCP_WORKER_TEST_INCLUDES}
         ${PROJECT_SOURCE_DIR}/src/master
-    LIBS dcp::protocol dcp::runtime_support dcp_worker_core dcp_master_core
+    LIBS dcp::protocol dcp_worker_core dcp_master_core
 )
 
 dcp_add_gtest(dcp_worker_distributed_plugin_routing_test

@@ -126,7 +126,6 @@ bool StandaloneApp::Start()
     m_workerComponent->GetRegService()->SetRemoveCallback(
         [this](const std::string& pluginId) { m_workerComponent->DeletePlugin(pluginId); });
     m_workerComponent->GetRegService()->SetAllowedEndpointHosts(m_options.allowedPluginEndpointHosts);
-    m_workerComponent->GetRegService()->SetRegistrationSecret(m_options.pluginRegistrationSecret);
 
     // 启动健康探测：清理崩溃且永不重注册的插件残留路由（层 3）
     m_workerComponent->StartHealthProbe();

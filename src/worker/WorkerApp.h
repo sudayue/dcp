@@ -74,7 +74,6 @@ public:
         int maxConcurrency = 4;            ///\< 最大并发作业数，默认 4
         std::string pluginDatabasePath;    ///< 插件描述数据库路径
         std::vector<std::string> allowedPluginEndpointHosts;  ///< 允许反连的插件主机或 DNS 后缀
-        std::string pluginRegistrationSecret;                 ///< 插件注册 HMAC 共享密钥
 
         /**
          * @brief 默认构造函数
@@ -171,7 +170,6 @@ private:
     int m_maxConcurrency = 4;                               ///< 最大并发作业数
     std::string m_pluginDatabasePath;                       ///< 插件描述数据库路径
     std::vector<std::string> m_allowedPluginEndpointHosts;  ///< 允许反连的插件主机
-    std::string m_pluginRegistrationSecret;                 ///< 插件注册 HMAC 共享密钥
 
     WorkerComponent m_workerComponent;                   ///< 插件自注册与执行内核
     WorkerSchedulerClient m_schedulerClient;             ///< 调度客户端（内联创建）

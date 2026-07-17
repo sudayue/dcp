@@ -15,7 +15,6 @@
 #include "Job/JobModel.h"
 #include "Log/Log.h"
 #include "Runtime/RuntimeDefaults.h"
-#include "Security/PluginRequestAuth.h"
 
 namespace dcp {
 namespace {
@@ -39,7 +38,7 @@ WorkerSchedulerClient::WorkerSchedulerClient() {}
  * @param masterControlAddress Master 地址（如 "127.0.0.1:8710"）
  * @return true 初始化成功
  */
-bool WorkerSchedulerClient::Init(const std::string& masterControlAddress, std::string controlPlaneSecret)
+bool WorkerSchedulerClient::Init(const std::string& masterControlAddress)
 {
     brpc::ChannelOptions options;
     options.protocol = kBrpcProtocol;
@@ -56,7 +55,6 @@ bool WorkerSchedulerClient::Init(const std::string& masterControlAddress, std::s
     }
 
     m_stub = std::make_unique<dcp::v1::MasterWorkerControlService_Stub>(&m_channel);
-    m_controlPlaneSecret = std::move(controlPlaneSecret);
 
     INFOLOG("Initialized: master=%s", masterControlAddress.c_str());
     return true;
@@ -65,25 +63,19 @@ bool WorkerSchedulerClient::Init(const std::string& masterControlAddress, std::s
 void WorkerSchedulerClient::RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
                                            dcp::v1::RegisterWorkerResponse* response)
 {
-    dcp::v1::RegisterWorkerRequest signedRequest(request);
-    SignControlPlaneRequest(m_controlPlaneSecret, &signedRequest);
-    CallRpc(&dcp::v1::MasterWorkerControlService_Stub::RegisterWorker, signedRequest, response);
+    CallRpc(&dcp::v1::MasterWorkerControlService_Stub::RegisterWorker, request, response);
 }
 
 void WorkerSchedulerClient::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
                                              dcp::v1::UnregisterWorkerResponse* response)
 {
-    dcp::v1::UnregisterWorkerRequest signedRequest(request);
-    SignControlPlaneRequest(m_controlPlaneSecret, &signedRequest);
-    CallRpc(&dcp::v1::MasterWorkerControlService_Stub::UnregisterWorker, signedRequest, response);
+    CallRpc(&dcp::v1::MasterWorkerControlService_Stub::UnregisterWorker, request, response);
 }
 
 void WorkerSchedulerClient::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
                                                  dcp::v1::ReportWorkerSnapshotResponse* response)
 {
-    dcp::v1::ReportWorkerSnapshotRequest signedRequest(request);
-    SignControlPlaneRequest(m_controlPlaneSecret, &signedRequest);
-    CallRpc(&dcp::v1::MasterWorkerControlService_Stub::ReportWorkerSnapshot, signedRequest, response);
+    CallRpc(&dcp::v1::MasterWorkerControlService_Stub::ReportWorkerSnapshot, request, response);
 }
 
 }  // namespace dcp

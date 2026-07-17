@@ -43,7 +43,6 @@ int main(int argc, char* argv[])
     options.maxCompletedJobs = appConfig.standalone.maxCompletedJobs;
     options.pluginDatabasePath = appConfig.standalone.pluginDatabasePath;
     options.allowedPluginEndpointHosts = appConfig.standalone.allowedPluginEndpointHosts;
-    options.pluginRegistrationSecret = appConfig.pluginSecurity.registrationSecret;
 
     // 步骤 4：启动应用
     dcp::StandaloneApp app(options);

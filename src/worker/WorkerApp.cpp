@@ -34,7 +34,6 @@ WorkerApp::WorkerApp(const Options& options)
       m_maxConcurrency(options.maxConcurrency),
       m_pluginDatabasePath(options.pluginDatabasePath),
       m_allowedPluginEndpointHosts(options.allowedPluginEndpointHosts),
-      m_pluginRegistrationSecret(options.pluginRegistrationSecret),
       m_schedulerClient(),
       m_rpcServer(),
       m_workerService()
@@ -55,7 +54,7 @@ bool WorkerApp::Start()
     }
 
     // 步骤 1：建立到 Master 的 RPC 连接
-    if (!m_schedulerClient.Init(m_masterControlAddress, m_pluginRegistrationSecret)) {
+    if (!m_schedulerClient.Init(m_masterControlAddress)) {
         ERRLOG("Failed to init scheduler client: master=%s", m_masterControlAddress.c_str());
         return false;
     }
@@ -73,7 +72,6 @@ bool WorkerApp::Start()
         [this](const std::string& pluginId) { m_workerComponent.DeletePlugin(pluginId); });
     m_workerComponent.GetRegService()->SetAlgorithmsChangedCallback([this]() { this->NotifyAlgorithmsChanged(); });
     m_workerComponent.GetRegService()->SetAllowedEndpointHosts(m_allowedPluginEndpointHosts);
-    m_workerComponent.GetRegService()->SetRegistrationSecret(m_pluginRegistrationSecret);
 
     // 模型 B 下插件在 Worker 启动后通过 RegisterModel 自注册，因此启动时
     // 尚无算法列表。分布式多 Worker 的 plugin_id -> Worker 路由

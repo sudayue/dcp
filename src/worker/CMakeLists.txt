@@ -27,7 +27,6 @@ target_link_libraries(dcp_worker_core
         dcp::brpc
         dcp::config
         dcp::protocol
-        dcp::runtime_support
     PRIVATE
         dcp::log
         dcp::plugin_sdk
