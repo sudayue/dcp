@@ -21,8 +21,7 @@ dcp_model_manager \
   --catalog=/opt/dcp/conf/PROPOGATION.json \
   --rpc=0.0.0.0:9001 \
   --advertise=model-a.plugins.dcp.internal:9001 \
-  --register_to=worker-a:8720 \
-  --registration_secret='<由部署系统注入>'
+  --register_to=worker-a:8720
 ```
 
 ModelManager 当前仍使用 gflags 处理模型专用参数；Master、Worker、Standalone 使用唯一 `--config=<path>` 参数。两者不要混淆。
@@ -31,7 +30,7 @@ ModelManager 当前仍使用 gflags 处理模型专用参数；Master、Worker�
 
 RegisterModel 上报稳定描述和实例身份：plugin id、version、algorithms、catalog id、model info、instance id、advertised endpoint、metadata digest。成功响应返回 generation、lease token 和 TTL。
 
-Worker 先校验 HMAC 与 endpoint 策略，再反向 Handshake。禁止 endpoint 不会触发反连。注册成功后实时路由立即可用；SQLite 写失败只使展示元数据降级，不中断执行面。
+Worker 先校验 endpoint 策略，再反向 Handshake。禁止 endpoint 不会触发反连。注册成功后实时路由立即可用；SQLite 写失败只使展示元数据降级，不中断执行面。
 
 ## ABI
 
@@ -60,4 +59,4 @@ Worker 先校验 HMAC 与 endpoint 策略，再反向 Handshake。禁止 endpoin
 
 ## 安全与排障
 
-生产环境必须启用非空共享密钥、最小 endpoint 白名单和跨主机 mTLS。查看 brpc `/vars` 中 `dcp_plugin_*` 指标，并按 plugin id、instance id、generation、endpoint 关联日志。详见 [plugin-security.md](plugin-security.md)。
+生产环境须配置最小 endpoint 白名单和跨主机 mTLS（DCP 本身不提供应用层认证）。查看 brpc `/vars` 中 `dcp_plugin_*` 指标，并按 plugin id、instance id、generation、endpoint 关联日志。详见 [plugin-security.md](plugin-security.md)。

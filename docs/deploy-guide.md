@@ -254,8 +254,6 @@ standalone:
 # 插件配置
 plugin:
   catalog_path: "PROPOGATION.json"  # catalog 文件名
-  security:
-    registration_secret: "<由部署系统注入的高熵密钥>"
 
 # 日志配置
 logging:
@@ -299,12 +297,12 @@ Worker/Standalone 不拉起插件。解压完成后必须由 `dcp-plugins`、sys
 
 ### 6.4 跨主机安全
 
-- Master、Worker、Standalone 和插件进程必须使用相同的非空注册密钥。
-- 为 Worker 配置最小 `allowed_plugin_endpoint_hosts`，不要允许云元数据地址或无边界网段。
-- 跨主机链路通过 mTLS sidecar 加密，DCP 进程只监听回环地址；证书轮换使用双信任窗口。
-- 确保节点时钟同步，偏差超过五分钟会导致 HMAC 请求被拒绝。
+DCP 不在应用层提供控制链路认证，跨主机部署须由外部传输代理承担安全责任：
 
-详细配置和轮换流程见 [plugin-security.md](plugin-security.md)。
+- 为 Worker 配置最小 `allowed_plugin_endpoint_hosts`，不要允许云元数据地址或无边界网段。
+- 跨主机链路通过 mTLS sidecar 加密与对端身份校验，DCP 进程只监听回环地址；证书轮换使用双信任窗口。
+
+详细部署前提与 Handshake/endpoint 策略见 [plugin-security.md](plugin-security.md)。
 
 ---
 
