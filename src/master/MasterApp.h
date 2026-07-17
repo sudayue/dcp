@@ -63,7 +63,6 @@ struct MasterAppOptions
 {
     int port = kDefaultMasterPort;
     int workerControlPort = kDefaultMasterWorkerControlPort;
-    std::string controlPlaneSecret;
     MasterInitConfig masterConfig;
 };
 

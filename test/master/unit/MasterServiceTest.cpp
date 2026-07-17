@@ -25,7 +25,6 @@
 #include "Gateway/WorkerControlGateway.h"
 #include "Job/JobModel.h"
 #include "Job/JobManager.h"
-#include "Security/PluginRequestAuth.h"
 #include "TestHelpers.h"
 #include "scheduler.pb.h"
 
@@ -159,30 +158,6 @@ TEST_F(MasterServiceTestFixture, RegisterWorker_Success)
     dcp::v1::RegisterWorkerResponse response;
     controlGateway_.RegisterWorker(request, &response);
     EXPECT_EQ(response.code(), 0);
-}
-
-TEST(MasterControlPlaneAuthTest, RejectsUnsignedAndReplayedWorkerRegistration)
-{
-    WorkerDirectory workerDirectory;
-    WorkerControlGateway controlGateway(workerDirectory);
-    const std::string controlPlaneSecret = "master-worker-secret";
-    controlGateway.Configure(controlPlaneSecret);
-
-    dcp::v1::RegisterWorkerRequest request;
-    request.set_endpoint("127.0.0.1:9080");
-    request.set_worker_instance_id("secure-worker-instance");
-    dcp::v1::RegisterWorkerResponse unsignedResponse;
-    controlGateway.RegisterWorker(request, &unsignedResponse);
-    EXPECT_NE(unsignedResponse.code(), 0);
-
-    SignControlPlaneRequest(controlPlaneSecret, &request);
-    dcp::v1::RegisterWorkerResponse acceptedResponse;
-    controlGateway.RegisterWorker(request, &acceptedResponse);
-    ASSERT_EQ(acceptedResponse.code(), 0);
-
-    dcp::v1::RegisterWorkerResponse replayedResponse;
-    controlGateway.RegisterWorker(request, &replayedResponse);
-    EXPECT_NE(replayedResponse.code(), 0);
 }
 
 TEST_F(MasterServiceTestFixture, RegisterWorker_MissingEndpoint)

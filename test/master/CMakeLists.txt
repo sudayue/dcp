@@ -25,13 +25,13 @@ set(DCP_MASTER_WORKER_TEST_LIBS
 dcp_add_gtest(dcp_master_service_test
     SOURCES unit/MasterServiceTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS ${DCP_MASTER_TEST_LIBS} dcp::protocol dcp::runtime_support
+    LIBS ${DCP_MASTER_TEST_LIBS} dcp::protocol
 )
 
 dcp_add_gtest(dcp_master_job_runtime_test
     SOURCES unit/JobRuntimeTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS ${DCP_MASTER_TEST_LIBS} dcp::protocol dcp::runtime_support
+    LIBS ${DCP_MASTER_TEST_LIBS} dcp::protocol
 )
 
 dcp_add_gtest(dcp_master_channel_manager_test
@@ -61,7 +61,7 @@ dcp_add_gtest(dcp_master_worker_plugin_directory_test
 dcp_add_gtest(dcp_master_scheduler_workflow_test
     SOURCES integration/SchedulerWorkflowTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS ${DCP_MASTER_TEST_LIBS} dcp::protocol dcp::runtime_support
+    LIBS ${DCP_MASTER_TEST_LIBS} dcp::protocol
 )
 
 dcp_add_gtest(dcp_master_http_service_test
@@ -73,13 +73,13 @@ dcp_add_gtest(dcp_master_http_service_test
 dcp_add_gtest(dcp_master_http_payload_migration_test
     SOURCES integration/MasterHttpPayloadMigrationTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS ${DCP_MASTER_TEST_LIBS} dcp::brpc dcp::runtime_support nlohmann_json::nlohmann_json
+    LIBS ${DCP_MASTER_TEST_LIBS} dcp::brpc nlohmann_json::nlohmann_json
 )
 
 dcp_add_gtest(dcp_master_end_to_end_test
     SOURCES system/MasterEndToEndTest.cpp
     INCLUDES ${DCP_MASTER_WORKER_TEST_INCLUDES}
-    LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp::brpc dcp::protocol dcp::runtime_support
+    LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp::brpc dcp::protocol
          nlohmann_json::nlohmann_json
 )
 
@@ -98,13 +98,13 @@ dcp_add_gtest(dcp_master_ha_config_test
 dcp_add_gtest(dcp_master_circuit_breaker_test
     SOURCES integration/CircuitBreakerTest.cpp
     INCLUDES ${DCP_MASTER_WORKER_TEST_INCLUDES}
-    LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp::brpc dcp::protocol dcp::runtime_support
+    LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp::brpc dcp::protocol
 )
 
 dcp_add_gtest(dcp_master_ha_e2e_test
     SOURCES system/HighAvailabilityEndToEndTest.cpp
     INCLUDES ${DCP_MASTER_WORKER_TEST_INCLUDES}
-    LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp::brpc dcp::protocol dcp::runtime_support
+    LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp::brpc dcp::protocol
          nlohmann_json::nlohmann_json
 )
 

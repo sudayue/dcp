@@ -44,7 +44,6 @@ target_link_libraries(dcp_master_core
         dcp::brpc
         dcp::config
         dcp::protocol
-        dcp::runtime_support
         dcp_master_http_protocol
     PRIVATE
         dcp::log

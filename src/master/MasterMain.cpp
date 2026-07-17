@@ -44,7 +44,6 @@ int main(int argc, char* argv[])
     opts.masterConfig.channel = appConfig.master.channel;
     opts.masterConfig.jobManager.calculateTimeoutMs = appConfig.master.calculateTimeoutMs;
     opts.masterConfig.jobManager.maxCompletedJobs = appConfig.master.maxCompletedJobs;
-    opts.controlPlaneSecret = appConfig.pluginSecurity.registrationSecret;
 
     // 步骤 4：启动 Master
     dcp::MasterApp app(opts);

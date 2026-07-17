@@ -104,7 +104,7 @@ master:
 ## CMake
 
 - `dcp_master_core`（静态库）+ `dcp_master`（可执行文件）
-- 公开依赖：`dcp::protocol`、`dcp::config`、`dcp::runtime_support`、brpc 与北向协议目标
+- 公开依赖：`dcp::protocol`、`dcp::config`、brpc 与北向协议目标
 - 私有依赖：`dcp::log`、`dcp::plugin_sdk`、nlohmann-json
 - 详见 [`CMakeLists.txt`](CMakeLists.txt)
 

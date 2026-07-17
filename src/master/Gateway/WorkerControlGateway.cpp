@@ -7,7 +7,6 @@
 #include "Job/JobModel.h"
 #include "Log/Log.h"
 #include "Scheduler/WorkerDirectory.h"
-#include "Security/PluginRequestAuth.h"
 #include "Uuid/Uuid.h"
 
 namespace dcp {
@@ -27,19 +26,9 @@ WorkerControlGateway::WorkerControlGateway(WorkerDirectory& workerDirectory)
 {
 }
 
-void WorkerControlGateway::Configure(std::string controlPlaneSecret)
-{
-    m_controlPlaneSecret = std::move(controlPlaneSecret);
-}
-
 void WorkerControlGateway::RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
                                           dcp::v1::RegisterWorkerResponse* response)
 {
-    if (!AcceptNonce(request.auth_timestamp_ms(), request.auth_nonce(),
-                     VerifyControlPlaneRequest(m_controlPlaneSecret, request))) {
-        WriteResponse(response, ErrorCode::kInvalidArgument, "Worker 注册鉴权失败");
-        return;
-    }
     if (request.endpoint().empty()) {
         WriteResponse(response, ErrorCode::kInvalidArgument, "缺少 Worker endpoint");
         return;
@@ -58,11 +47,6 @@ void WorkerControlGateway::RegisterWorker(const dcp::v1::RegisterWorkerRequest& 
 void WorkerControlGateway::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
                                             dcp::v1::UnregisterWorkerResponse* response)
 {
-    if (!AcceptNonce(request.auth_timestamp_ms(), request.auth_nonce(),
-                     VerifyControlPlaneRequest(m_controlPlaneSecret, request))) {
-        WriteResponse(response, ErrorCode::kInvalidArgument, "Worker 注销鉴权失败");
-        return;
-    }
     if (request.endpoint().empty()) {
         WriteResponse(response, ErrorCode::kInvalidArgument, "缺少 Worker endpoint");
         return;
@@ -80,11 +64,6 @@ void WorkerControlGateway::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnaps
                                                 dcp::v1::ReportWorkerSnapshotResponse* response)
 {
     response->set_master_epoch(m_masterEpoch);
-    if (!AcceptNonce(request.auth_timestamp_ms(), request.auth_nonce(),
-                     VerifyControlPlaneRequest(m_controlPlaneSecret, request))) {
-        WriteResponse(response, ErrorCode::kInvalidArgument, "Worker 快照上报鉴权失败");
-        return;
-    }
     if (request.endpoint().empty() || request.worker_instance_id().empty() || request.revision() == 0) {
         WriteResponse(response, ErrorCode::kInvalidArgument, "Worker 快照缺少身份或 revision");
         return;
@@ -108,29 +87,6 @@ void WorkerControlGateway::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnaps
     const ErrorCode errorCode =
         result.status == SnapshotApplyStatus::kStale ? ErrorCode::kConflict : ErrorCode::kInvalidArgument;
     WriteResponse(response, errorCode, result.message);
-}
-
-bool WorkerControlGateway::AcceptNonce(std::int64_t timestampMs, const std::string& nonce, bool signatureValid)
-{
-    if (m_controlPlaneSecret.empty()) {
-        return true;
-    }
-    constexpr std::int64_t kAllowedClockSkewMs = 5 * 60 * 1000;
-    const std::int64_t nowMs = CurrentUnixTimeMs();
-    if (!signatureValid || nonce.empty() || timestampMs < nowMs - kAllowedClockSkewMs ||
-        timestampMs > nowMs + kAllowedClockSkewMs) {
-        return false;
-    }
-
-    std::lock_guard<std::mutex> lock(m_authMutex);
-    for (auto iterator = m_nonces.begin(); iterator != m_nonces.end();) {
-        if (iterator->second < nowMs - kAllowedClockSkewMs) {
-            iterator = m_nonces.erase(iterator);
-        } else {
-            ++iterator;
-        }
-    }
-    return m_nonces.emplace(nonce, timestampMs).second;
 }
 
 void WorkerControlGateway::RegisterWorker(google::protobuf::RpcController* controller,

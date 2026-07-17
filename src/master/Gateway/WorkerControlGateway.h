@@ -7,9 +7,7 @@
 #define DCP_MASTER_GATEWAY_WORKER_CONTROL_GATEWAY_H
 
 #include <cstdint>
-#include <mutex>
 #include <string>
-#include <unordered_map>
 
 #include "MasterWorkerControl.pb.h"
 #include "Scheduler/WorkerDirectory.h"
@@ -21,9 +19,6 @@ class WorkerControlGateway final : public dcp::v1::MasterWorkerControlService
 {
 public:
     explicit WorkerControlGateway(WorkerDirectory& workerDirectory);
-
-    /** @brief 设置控制面共享密钥；空值表示不校验签名 */
-    void Configure(std::string controlPlaneSecret);
 
     void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response);
     void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request, dcp::v1::UnregisterWorkerResponse* response);
@@ -40,13 +35,8 @@ public:
                               google::protobuf::Closure* done) override;
 
 private:
-    bool AcceptNonce(std::int64_t timestampMs, const std::string& nonce, bool signatureValid);
-
     WorkerDirectory& m_workerDirectory;
-    std::string m_controlPlaneSecret;
     std::string m_masterEpoch;
-    std::mutex m_authMutex;
-    std::unordered_map<std::string, std::int64_t> m_nonces;
 };
 
 }  // namespace dcp

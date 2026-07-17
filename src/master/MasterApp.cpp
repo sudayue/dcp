@@ -99,7 +99,6 @@ bool MasterApp::Start(std::shared_ptr<ExecutionPort> executionPort)
         m_workerControlGateway = std::make_unique<WorkerControlGateway>(*m_workerDirectory);
         m_jobManagerInitialized = true;
     }
-    m_workerControlGateway->Configure(m_opts.controlPlaneSecret);
 
     const auto resetServers = [this]() {
         m_httpServer = std::make_unique<brpc::Server>();
