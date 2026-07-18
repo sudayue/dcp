@@ -43,7 +43,7 @@ class PluginRegService;
  * 负责插件自注册管理和执行路由：
  *   1. 启动 PluginRegService 接收插件注册
  *   2. 维护 PluginRegistry（plugin_id → instance route）
- *   3. 管理 brpc Channel 池（endpoint + instance + generation → Channel + Stub）
+ *   3. 管理 brpc Channel 池（endpoint + instance_id → Channel + Stub）
  *   4. 提供 PluginRuntime::Execute() 入口给 WorkerServiceImpl 调用
  *
  */
@@ -103,7 +103,7 @@ public:
     /** @brief 初始化 SQLite 插件元数据存储 */
     bool InitDatabase(const std::string& databasePath = "data/plugins.db");
 
-    /** @brief 持久化插件信息到 SQLite（RegisterModel 成功后调用） */
+    /** @brief 持久化插件信息到 SQLite（RegisterPlugin 成功后调用） */
     void SavePlugin(const std::string& pluginId, int port, const std::string& version, int catalogId,
                     const std::string& modelInfoJson, const std::vector<std::string>& algorithms,
                     const std::string& type = "");
@@ -133,6 +133,9 @@ private:
      */
     bool EvictPlugin(const PluginRoute& route, const char* reason);
 
+    /** @brief 记录反向 RPC 失败，达到连续失败阈值时清理实例 */
+    bool RecordPluginHealthFailure(const PluginRoute& route, const char* reason);
+
     /** @brief 清理注册表已判定过期的租约路由 */
     void HandleExpiredRoutes(const std::vector<PluginRoute>& expiredRoutes);
 
@@ -149,7 +152,7 @@ private:
     /** 获取或创建到指定插件实例的 Channel */
     std::shared_ptr<ChannelEntry> GetOrCreateChannel(const PluginRoute& route);
 
-    /** 移除指定实例代次的缓存 Channel（驱逐失效插件时调用） */
+    /** 移除指定实例的缓存 Channel（驱逐失效插件时调用） */
     void RemoveChannel(const PluginRoute& route);
 
     static std::string BuildChannelKey(const PluginRoute& route);

@@ -19,7 +19,7 @@ Worker 是 DCP 的分布式执行节点，通过 brpc 与 Master 通信，
 | 组件 | 路径 | 职责 |
 |------|------|------|
 | `PluginMetaStore` | `src/worker/plugin_manager/PluginMetaStore.h/cpp` | ZIP 插件元数据存储 |
-| `PluginRegService` | `src/worker/plugin_manager/PluginRegService.h/cpp` | 接收插件 `RegisterModel` RPC |
+| `PluginRegService` | `src/worker/PluginManager/PluginRegService.h/cpp` | 接收插件 `RegisterPlugin`、`RenewLease`、`UnregisterPlugin` RPC |
 | `PluginRegistry` | `src/worker/plugin_manager/PluginRegistry.h/cpp` | `pluginId → port` 路由表 |
 | `PluginRuntime` | `src/worker/plugin_manager/PluginRuntime.h` | 抽象接口（header-only） |
 

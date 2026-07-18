@@ -7,24 +7,26 @@
  * - WorkerComponent 按 plugin_id / catalog id 路由到 fake 插件执行
  */
 
-#include <gtest/gtest.h>
-
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <thread>
+#include <unordered_map>
 
 #include <brpc/controller.h>
 #include <brpc/server.h>
+#include <gtest/gtest.h>
 #include <google/protobuf/stubs/callback.h>
 
-#include "plugins/PluginConstants.h"
+#include "PluginManager/PluginRegService.h"
+#include "Uuid/Uuid.h"
+#include "WorkerComponent.h"
+#include "operation_status.pb.h"
 #include "plugin_registry.pb.h"
 #include "plugin_runtime.pb.h"
-#include "PluginManager/PluginRegService.h"
-#include "WorkerComponent.h"
-#include <cstdio>
+#include "plugins/PluginConstants.h"
 
 namespace dcp {
 namespace {
@@ -124,38 +126,41 @@ protected:
 
     bool RegisterPluginAt(const std::string& pluginId, const std::string& instanceId, int port, int id,
                           const std::vector<std::string>& functions,
-                          dcp::worker::v1::RegisterModelResponse* registrationResponse = nullptr)
+                          dcp::worker::v1::RegisterPluginResponse* registrationResponse = nullptr)
     {
+        const std::string resolvedInstanceId = ResolveInstanceId(instanceId);
         m_pluginService->handshakePluginId = pluginId;
         m_pluginService->handshakePluginVersion = "1.0";
-        m_pluginService->handshakeInstanceId = instanceId;
-        m_pluginService->handshakeMetadataDigest = "digest-" + instanceId;
+        m_pluginService->handshakeInstanceId = resolvedInstanceId;
+        m_pluginService->handshakeMetadataDigest = "digest-" + pluginId;
         m_pluginService->handshakeAlgorithms = functions;
-        dcp::worker::v1::RegisterModelRequest req;
+        dcp::worker::v1::RegisterPluginRequest req;
+        req.set_route_key(id >= 0 ? "model/" + std::to_string(id) : pluginId);
         req.set_plugin_id(pluginId);
-        req.set_instance_id(instanceId);
-        req.set_port(port);
-        req.set_advertised_endpoint("127.0.0.1:" + std::to_string(port));
-        req.set_metadata_digest("digest-" + instanceId);
-        req.set_model_version("1.0");
-        req.set_id(id);
+        req.set_instance_id(resolvedInstanceId);
+        req.set_rpc_endpoint("127.0.0.1:" + std::to_string(port));
+        req.set_protocol_version(kPluginProtocolVersion);
+        req.set_plugin_version("1.0");
+        req.set_metadata_digest("digest-" + pluginId);
+        auto* compatibilityMetadata = req.mutable_compatibility_metadata();
+        compatibilityMetadata->set_catalog_id(id);
         if (id >= 0) {
-            req.set_type("model");
-            req.set_model_info("{}");
+            compatibilityMetadata->set_plugin_type("model");
+            compatibilityMetadata->set_model_info("{}");
         } else {
-            req.set_type("host");
+            compatibilityMetadata->set_plugin_type("host");
         }
-        for (const auto& f : functions) {
-            req.add_functions(f);
+        for (const auto& function : functions) {
+            compatibilityMetadata->add_algorithms(function);
         }
 
-        dcp::worker::v1::RegisterModelResponse resp;
+        dcp::worker::v1::RegisterPluginResponse resp;
         google::protobuf::Closure* done = google::protobuf::NewCallback([]() {});
-        m_workerComponent->GetRegService()->RegisterModel(nullptr, &req, &resp, done);
+        m_workerComponent->GetRegService()->RegisterPlugin(nullptr, &req, &resp, done);
         if (registrationResponse != nullptr) {
             registrationResponse->CopyFrom(resp);
         }
-        return resp.code() == 0;
+        return resp.status().code() == dcp::v1::OPERATION_CODE_OK;
     }
 
     bool RegisterPlugin(const std::string& pluginId, int id, const std::vector<std::string>& functions)
@@ -163,10 +168,22 @@ protected:
         return RegisterPluginAt(pluginId, "test-instance-" + pluginId, m_pluginPort, id, functions);
     }
 
+    std::string ResolveInstanceId(const std::string& instanceLabel)
+    {
+        const auto existing = m_instanceIds.find(instanceLabel);
+        if (existing != m_instanceIds.end()) {
+            return existing->second;
+        }
+        const std::string instanceId = GenerateUuidV4();
+        m_instanceIds.emplace(instanceLabel, instanceId);
+        return instanceId;
+    }
+
     std::unique_ptr<FakePluginRuntimeService> m_pluginService;
     std::unique_ptr<brpc::Server> m_pluginServer;
     int m_pluginPort = 0;
     std::unique_ptr<WorkerComponent> m_workerComponent;
+    std::unordered_map<std::string, std::string> m_instanceIds;
 };
 
 TEST(WorkerComponentLifecycleTest, StopHealthProbeWakesPeriodicWaitPromptly)
@@ -206,37 +223,42 @@ TEST_F(WorkerComponentTest, RejectsHandshakeIdentityMismatch)
 {
     m_pluginService->handshakePluginId = "伪造插件";
 
-    dcp::worker::v1::RegisterModelRequest request;
+    dcp::worker::v1::RegisterPluginRequest request;
+    request.set_route_key("expected-plugin");
     request.set_plugin_id("expected-plugin");
-    request.set_instance_id("expected-instance");
-    request.set_port(m_pluginPort);
-    request.set_advertised_endpoint("127.0.0.1:" + std::to_string(m_pluginPort));
-    request.set_model_version("1.0");
+    request.set_instance_id(ResolveInstanceId("expected-instance"));
+    request.set_rpc_endpoint("127.0.0.1:" + std::to_string(m_pluginPort));
+    request.set_protocol_version(kPluginProtocolVersion);
+    request.set_plugin_version("1.0");
     request.set_metadata_digest("expected-digest");
-    request.add_functions("calculate");
-    dcp::worker::v1::RegisterModelResponse response;
-    m_workerComponent->GetRegService()->RegisterModel(nullptr, &request, &response, nullptr);
+    request.mutable_compatibility_metadata()->set_catalog_id(-1);
+    request.mutable_compatibility_metadata()->add_algorithms("calculate");
+    dcp::worker::v1::RegisterPluginResponse response;
+    m_workerComponent->GetRegService()->RegisterPlugin(nullptr, &request, &response, nullptr);
 
-    EXPECT_NE(response.code(), 0);
+    EXPECT_NE(response.status().code(), dcp::v1::OPERATION_CODE_OK);
     EXPECT_FALSE(m_workerComponent->HasPlugin("expected-plugin"));
 }
 
 TEST_F(WorkerComponentTest, RejectsDisallowedEndpointBeforeHandshake)
 {
     m_pluginService->handshakePluginId = "endpoint-plugin";
-    m_pluginService->handshakeInstanceId = "endpoint-instance";
+    m_pluginService->handshakeInstanceId = ResolveInstanceId("endpoint-instance");
     m_pluginService->handshakeMetadataDigest = "endpoint-digest";
 
-    dcp::worker::v1::RegisterModelRequest request;
+    dcp::worker::v1::RegisterPluginRequest request;
+    request.set_route_key("endpoint-plugin");
     request.set_plugin_id("endpoint-plugin");
-    request.set_instance_id("endpoint-instance");
-    request.set_port(80);
-    request.set_advertised_endpoint("169.254.169.254:80");
+    request.set_instance_id(ResolveInstanceId("endpoint-instance"));
+    request.set_rpc_endpoint("169.254.169.254:80");
+    request.set_protocol_version(kPluginProtocolVersion);
+    request.set_plugin_version("1.0");
     request.set_metadata_digest("endpoint-digest");
-    dcp::worker::v1::RegisterModelResponse response;
-    m_workerComponent->GetRegService()->RegisterModel(nullptr, &request, &response, nullptr);
+    request.mutable_compatibility_metadata()->set_catalog_id(-1);
+    dcp::worker::v1::RegisterPluginResponse response;
+    m_workerComponent->GetRegService()->RegisterPlugin(nullptr, &request, &response, nullptr);
 
-    EXPECT_NE(response.code(), 0);
+    EXPECT_NE(response.status().code(), dcp::v1::OPERATION_CODE_OK);
     EXPECT_FALSE(m_workerComponent->HasPlugin("endpoint-plugin"));
 }
 
@@ -295,9 +317,8 @@ TEST_F(WorkerComponentTest, LivePluginSnapshotComesFromLeaseDirectory)
     const auto plugins = m_workerComponent->ListLivePluginInfos();
     ASSERT_EQ(1U, plugins.size());
     EXPECT_EQ("snapshot-plugin", plugins[0].plugin_id());
-    EXPECT_EQ("snapshot-instance", plugins[0].instance_id());
+    EXPECT_EQ(ResolveInstanceId("snapshot-instance"), plugins[0].instance_id());
     EXPECT_EQ("127.0.0.1:" + std::to_string(m_pluginPort), plugins[0].advertised_endpoint());
-    EXPECT_GT(plugins[0].generation(), 0U);
     EXPECT_EQ(42, plugins[0].catalog_id());
     ASSERT_EQ(1, plugins[0].algorithms_size());
     EXPECT_EQ("my-func", plugins[0].algorithms(0));
@@ -306,13 +327,12 @@ TEST_F(WorkerComponentTest, LivePluginSnapshotComesFromLeaseDirectory)
 // 层 1：同 pluginId 同 port 重复注册应幂等成功，不破坏既有路由
 TEST_F(WorkerComponentTest, ReRegisterSamePortIsIdempotent)
 {
-    dcp::worker::v1::RegisterModelResponse firstRegistration;
-    dcp::worker::v1::RegisterModelResponse secondRegistration;
+    dcp::worker::v1::RegisterPluginResponse firstRegistration;
+    dcp::worker::v1::RegisterPluginResponse secondRegistration;
     ASSERT_TRUE(RegisterPluginAt("abc123def456", "same-instance", m_pluginPort, -1, {"my-func"}, &firstRegistration));
     EXPECT_TRUE(RegisterPluginAt("abc123def456", "same-instance", m_pluginPort, -1, {"my-func"}, &secondRegistration));
     EXPECT_EQ(1u, m_workerComponent->GetPluginCount());
-    EXPECT_EQ(secondRegistration.generation(), firstRegistration.generation());
-    EXPECT_EQ(secondRegistration.lease_token(), firstRegistration.lease_token());
+    EXPECT_EQ(firstRegistration.lease_ttl_ms(), secondRegistration.lease_ttl_ms());
 
     // 幂等重注册后仍可正常执行
     dcp::plugin::v1::PluginExecuteRequest req;
@@ -324,7 +344,7 @@ TEST_F(WorkerComponentTest, ReRegisterSamePortIsIdempotent)
     EXPECT_EQ(resp.code(), 0);
 }
 
-// 层 2：插件进程死亡后执行应失败并惰性清除死路由，再次执行报 unknown
+// 层 2：插件进程死亡后连续两次执行传输失败才驱逐，避免瞬时网络故障误杀
 TEST_F(WorkerComponentTest, ExecuteEvictsDeadPluginRoute)
 {
     ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));
@@ -339,9 +359,15 @@ TEST_F(WorkerComponentTest, ExecuteEvictsDeadPluginRoute)
     req.set_algorithm("my-func");
     req.set_payload_json("{}");
     dcp::plugin::v1::PluginExecuteResponse resp;
-    // 执行应失败（传输错误）并惰性驱逐该插件路由
+    // 第一次失败只累计失败次数，路由仍保留
     EXPECT_FALSE(m_workerComponent->Execute(&req, &resp));
     EXPECT_EQ(resp.code(), kPluginErrorTransportError);
+    EXPECT_EQ(1u, m_workerComponent->GetPluginCount());
+
+    // 第二次连续失败达到阈值，驱逐该实例
+    dcp::plugin::v1::PluginExecuteResponse secondFailureResponse;
+    EXPECT_FALSE(m_workerComponent->Execute(&req, &secondFailureResponse));
+    EXPECT_EQ(secondFailureResponse.code(), kPluginErrorTransportError);
     EXPECT_EQ(0u, m_workerComponent->GetPluginCount());
 
     // 死路由已清除，再次执行报 unknown algorithm
@@ -378,6 +404,9 @@ TEST_F(WorkerComponentTest, StaleExecuteFailureDoesNotEvictReplacementInstance)
     ASSERT_TRUE(replacementRegistered.load(std::memory_order_acquire));
     EXPECT_TRUE(m_workerComponent->HasPlugin(kPluginId));
 
+    // 旧实例第二次失败后才会被驱逐，新实例随后承接请求。
+    dcp::plugin::v1::PluginExecuteResponse secondOldResponse;
+    EXPECT_FALSE(m_workerComponent->Execute(&request, &secondOldResponse));
     dcp::plugin::v1::PluginExecuteResponse replacementResponse;
     EXPECT_TRUE(m_workerComponent->Execute(&request, &replacementResponse));
     EXPECT_EQ(replacementResponse.result().result().fields().at("value").string_value(), "fake-result");
@@ -423,8 +452,7 @@ TEST_F(WorkerComponentTest, StaleHealthFailureDoesNotEvictReplacementInstance)
 TEST_F(WorkerComponentTest, StaleUnregisterDoesNotRemoveReplacementInstance)
 {
     constexpr const char* kPluginId = "unregister-replaceable-plugin";
-    dcp::worker::v1::RegisterModelResponse oldRegistration;
-    ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-old", m_pluginPort, -1, {"my-func"}, &oldRegistration));
+    ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-old", m_pluginPort, -1, {"my-func"}));
 
     FakePluginRuntimeService replacementService;
     brpc::Server replacementServer;
@@ -435,41 +463,37 @@ TEST_F(WorkerComponentTest, StaleUnregisterDoesNotRemoveReplacementInstance)
     const int replacementPort = replacementServer.listen_address().port;
     ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-new", replacementPort, -1, {"my-func"}));
 
-    dcp::worker::v1::UnregisterModelRequest unregisterRequest;
+    dcp::worker::v1::UnregisterPluginRequest unregisterRequest;
     unregisterRequest.set_plugin_id(kPluginId);
-    unregisterRequest.set_instance_id("instance-old");
-    unregisterRequest.set_generation(oldRegistration.generation());
-    unregisterRequest.set_lease_token(oldRegistration.lease_token());
-    dcp::worker::v1::UnregisterModelResponse unregisterResponse;
-    m_workerComponent->GetRegService()->UnregisterModel(nullptr, &unregisterRequest, &unregisterResponse, nullptr);
+    unregisterRequest.set_instance_id(ResolveInstanceId("instance-old"));
+    dcp::worker::v1::UnregisterPluginResponse unregisterResponse;
+    m_workerComponent->GetRegService()->UnregisterPlugin(nullptr, &unregisterRequest, &unregisterResponse, nullptr);
 
-    EXPECT_NE(unregisterResponse.code(), 0);
+    EXPECT_EQ(unregisterResponse.status().code(), dcp::v1::OPERATION_CODE_OK);
     EXPECT_TRUE(m_workerComponent->HasPlugin(kPluginId));
+    EXPECT_EQ(1U, m_workerComponent->GetPluginCount());
 
     replacementServer.Stop(0);
     replacementServer.Join();
 }
 
-TEST_F(WorkerComponentTest, RenewRequiresCurrentLeaseIdentity)
+TEST_F(WorkerComponentTest, RenewRequiresMatchingPluginAndInstance)
 {
     constexpr const char* kPluginId = "renewable-plugin";
-    dcp::worker::v1::RegisterModelResponse registration;
-    ASSERT_TRUE(RegisterPluginAt(kPluginId, "renewable-instance", m_pluginPort, -1, {"my-func"}, &registration));
+    ASSERT_TRUE(RegisterPluginAt(kPluginId, "renewable-instance", m_pluginPort, -1, {"my-func"}));
 
-    dcp::worker::v1::RenewModelRequest renewRequest;
+    dcp::worker::v1::RenewLeaseRequest renewRequest;
     renewRequest.set_plugin_id(kPluginId);
-    renewRequest.set_instance_id("renewable-instance");
-    renewRequest.set_generation(registration.generation());
-    renewRequest.set_lease_token(registration.lease_token());
-    dcp::worker::v1::RenewModelResponse renewResponse;
-    m_workerComponent->GetRegService()->RenewModel(nullptr, &renewRequest, &renewResponse, nullptr);
-    EXPECT_EQ(renewResponse.code(), 0);
+    renewRequest.set_instance_id(ResolveInstanceId("renewable-instance"));
+    dcp::worker::v1::RenewLeaseResponse renewResponse;
+    m_workerComponent->GetRegService()->RenewLease(nullptr, &renewRequest, &renewResponse, nullptr);
+    EXPECT_EQ(renewResponse.status().code(), dcp::v1::OPERATION_CODE_OK);
     EXPECT_GT(renewResponse.lease_ttl_ms(), 0);
 
-    renewRequest.set_lease_token("stale-token");
-    dcp::worker::v1::RenewModelResponse staleResponse;
-    m_workerComponent->GetRegService()->RenewModel(nullptr, &renewRequest, &staleResponse, nullptr);
-    EXPECT_NE(staleResponse.code(), 0);
+    renewRequest.set_instance_id(GenerateUuidV4());
+    dcp::worker::v1::RenewLeaseResponse staleResponse;
+    m_workerComponent->GetRegService()->RenewLease(nullptr, &renewRequest, &staleResponse, nullptr);
+    EXPECT_EQ(staleResponse.status().code(), dcp::v1::OPERATION_CODE_NOT_FOUND);
     EXPECT_TRUE(m_workerComponent->HasPlugin(kPluginId));
 }
 
@@ -513,7 +537,7 @@ TEST_F(WorkerComponentTest, MetadataDeleteDoesNotRemoveLiveRoute)
     ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));
     ASSERT_EQ(1u, m_workerComponent->GetPluginsInfo().size());
 
-    // 直接从 SQLite 删除（UnregisterModel / EvictPlugin 路径）
+    // 直接从 SQLite 删除（UnregisterPlugin / EvictPlugin 路径）
     m_workerComponent->DeletePlugin("abc123def456");
     EXPECT_EQ(1u, m_workerComponent->GetPluginsInfo().size());
     EXPECT_TRUE(m_workerComponent->HasPlugin("abc123def456"));

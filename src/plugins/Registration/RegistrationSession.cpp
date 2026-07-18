@@ -1,6 +1,6 @@
 /**
  * @file RegistrationSession.cpp
- * @brief 插件注册租约生命周期实现
+ * @brief Plugin 主动注册与续租会话实现
  */
 
 #include "RegistrationSession.h"
@@ -14,20 +14,21 @@
 
 #include "Log/Log.h"
 #include "Runtime/RuntimeDefaults.h"
-#include "plugins/PluginConstants.h"
 
 namespace dcp {
 
 namespace {
 
-constexpr int kRegistrationMaxBackoffMs = 60000;
+constexpr int kPluginRegistrationRpcTimeoutMs = 3000;
+constexpr int kRegistrationMaxBackoffMs = 30000;
+constexpr int kDefaultPluginLeaseTtlMs = 30000;
 
 bool InitRegistryChannel(const std::string& workerEndpoint, brpc::Channel* channel)
 {
     brpc::ChannelOptions options;
     options.protocol = kBrpcProtocol;
-    options.connect_timeout_ms = kPluginConnectTimeoutMs;
-    options.timeout_ms = kPluginConnectTimeoutMs;
+    options.connect_timeout_ms = kPluginRegistrationRpcTimeoutMs;
+    options.timeout_ms = kPluginRegistrationRpcTimeoutMs;
     options.max_retry = 0;
     return channel->Init(workerEndpoint.c_str(), &options) == 0;
 }
@@ -80,19 +81,10 @@ bool RegistrationSession::IsRegistered() const
     return m_registered;
 }
 
-std::uint64_t RegistrationSession::GetGeneration() const
-{
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return m_generation;
-}
-
 void RegistrationSession::Run()
 {
     int retryBackoffMs = static_cast<int>(m_options.initialRetryBackoff.count());
-    while (true) {
-        if (IsStopping()) {
-            break;
-        }
+    while (!IsStopping()) {
         if (IsRegistered()) {
             if (WaitFor(GetRenewInterval())) {
                 break;
@@ -123,56 +115,39 @@ bool RegistrationSession::RegisterOnce()
         return false;
     }
 
-    dcp::worker::v1::ModelRegistryService_Stub stub(&channel);
-    dcp::worker::v1::RegisterModelResponse response;
+    dcp::worker::v1::PluginRegistryService_Stub stub(&channel);
+    dcp::worker::v1::RegisterPluginResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(kPluginRegistrationRpcTimeoutMs);
-    dcp::worker::v1::RegisterModelRequest request(m_options.registrationRequest);
-    stub.RegisterModel(&controller, &request, &response, nullptr);
-    if (controller.Failed() || response.code() != 0) {
+    stub.RegisterPlugin(&controller, &m_options.registrationRequest, &response, nullptr);
+    if (controller.Failed() || response.status().code() != dcp::v1::OPERATION_CODE_OK) {
         return false;
     }
 
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_generation = response.generation();
-    m_leaseToken = response.lease_token();
     m_leaseTtl =
         std::chrono::milliseconds(response.lease_ttl_ms() > 0 ? response.lease_ttl_ms() : kDefaultPluginLeaseTtlMs);
     m_registered = true;
-    INFOLOG("插件注册会话已建立: plugin_id=%s instance_id=%s generation=%llu",
-            m_options.registrationRequest.plugin_id().c_str(), m_options.registrationRequest.instance_id().c_str(),
-            static_cast<unsigned long long>(m_generation));
+    INFOLOG("Plugin 注册会话已建立: plugin_id=%s instance_id=%s", m_options.registrationRequest.plugin_id().c_str(),
+            m_options.registrationRequest.instance_id().c_str());
     return true;
 }
 
 bool RegistrationSession::RenewOnce()
 {
-    std::uint64_t generation = 0;
-    std::string leaseToken;
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        generation = m_generation;
-        leaseToken = m_leaseToken;
-    }
-    if (generation == 0 || leaseToken.empty()) {
-        return false;
-    }
-
     brpc::Channel channel;
     if (!InitRegistryChannel(m_options.workerEndpoint, &channel)) {
         return false;
     }
-    dcp::worker::v1::ModelRegistryService_Stub stub(&channel);
-    dcp::worker::v1::RenewModelRequest request;
+    dcp::worker::v1::PluginRegistryService_Stub stub(&channel);
+    dcp::worker::v1::RenewLeaseRequest request;
     request.set_plugin_id(m_options.registrationRequest.plugin_id());
     request.set_instance_id(m_options.registrationRequest.instance_id());
-    request.set_generation(generation);
-    request.set_lease_token(leaseToken);
-    dcp::worker::v1::RenewModelResponse response;
+    dcp::worker::v1::RenewLeaseResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(kPluginRegistrationRpcTimeoutMs);
-    stub.RenewModel(&controller, &request, &response, nullptr);
-    if (controller.Failed() || response.code() != 0) {
+    stub.RenewLease(&controller, &request, &response, nullptr);
+    if (controller.Failed() || response.status().code() != dcp::v1::OPERATION_CODE_OK) {
         return false;
     }
 
@@ -185,15 +160,11 @@ bool RegistrationSession::RenewOnce()
 
 void RegistrationSession::UnregisterOnce()
 {
-    std::uint64_t generation = 0;
-    std::string leaseToken;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_registered) {
             return;
         }
-        generation = m_generation;
-        leaseToken = m_leaseToken;
     }
 
     brpc::Channel channel;
@@ -201,20 +172,15 @@ void RegistrationSession::UnregisterOnce()
         MarkLeaseInvalid();
         return;
     }
-    dcp::worker::v1::ModelRegistryService_Stub stub(&channel);
-    dcp::worker::v1::UnregisterModelRequest request;
+    dcp::worker::v1::PluginRegistryService_Stub stub(&channel);
+    dcp::worker::v1::UnregisterPluginRequest request;
     request.set_plugin_id(m_options.registrationRequest.plugin_id());
-    if (generation != 0 && !leaseToken.empty()) {
-        request.set_instance_id(m_options.registrationRequest.instance_id());
-        request.set_generation(generation);
-        request.set_lease_token(leaseToken);
-    }
-    dcp::worker::v1::UnregisterModelResponse response;
+    request.set_instance_id(m_options.registrationRequest.instance_id());
+    dcp::worker::v1::UnregisterPluginResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(kPluginRegistrationRpcTimeoutMs);
-    stub.UnregisterModel(&controller, &request, &response, nullptr);
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_registered = false;
+    stub.UnregisterPlugin(&controller, &request, &response, nullptr);
+    MarkLeaseInvalid();
 }
 
 bool RegistrationSession::WaitFor(std::chrono::milliseconds duration)
@@ -229,7 +195,6 @@ std::chrono::milliseconds RegistrationSession::GetRenewInterval() const
     if (m_options.renewIntervalOverride.count() > 0) {
         return m_options.renewIntervalOverride;
     }
-
     const auto baseInterval = std::max(std::chrono::milliseconds(1), m_leaseTtl / 3);
     thread_local std::mt19937 randomEngine(std::random_device{}());
     std::uniform_int_distribution<int> jitterPercent(-10, 10);
@@ -240,8 +205,6 @@ void RegistrationSession::MarkLeaseInvalid()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_registered = false;
-    m_generation = 0;
-    m_leaseToken.clear();
 }
 
 bool RegistrationSession::IsStopping() const

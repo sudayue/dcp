@@ -1,19 +1,12 @@
 /**
  * @file PluginRegService.h
- * @brief Worker 侧插件注册服务 — 接收插件容器的 RegisterModel RPC
- *
- * 实现 ModelRegistryService（plugin_registry.proto），
- * 插件容器启动后调用此服务注册自己。
- *
- * Model ID 仅由 ModelManager 从 PROPOGATION.json 匹配后通过 RegisterModelRequest.id 上报；
- * PluginHost 类型插件必须上报 -1，本服务不解析 catalog 文件。
+ * @brief Worker 侧 Plugin 注册与租约服务
  */
 
 #ifndef DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REG_SERVICE_H
 #define DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REG_SERVICE_H
 
 #include <functional>
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -25,16 +18,9 @@ class PluginRegistry;
 
 /**
  * @class PluginRegService
- * @brief 接收插件注册的 brpc 服务
- *
- * 实现 dcp.standalone.v1.ModelRegistryService。
- * 收到注册请求后反连插件做 Handshake 验证，通过后写入 PluginRegistry（路由）。
- * Model ID 直接取自 request->id()，其类型约束由 PluginRegistry 统一校验。
- *
- * 插件注册/注销成功后触发 m_onAlgorithmsChanged 回调，由 WorkerApp 聚合
- * 插件注册变化由 Worker 的完整快照上报 Master。
+ * @brief 注册成功前反向验证 Plugin Runtime，再原子写入 PluginRegistry
  */
-class PluginRegService : public dcp::worker::v1::ModelRegistryService
+class PluginRegService : public dcp::worker::v1::PluginRegistryService
 {
 public:
     explicit PluginRegService(PluginRegistry* registry);
@@ -43,38 +29,20 @@ public:
     PluginRegService(const PluginRegService&) = delete;
     PluginRegService& operator=(const PluginRegService&) = delete;
 
-    /**
-     * @brief 配置允许反连的插件主机
-     * @param allowedHosts 精确主机或以点开头的 DNS 后缀；空列表仅允许回环地址
-     */
     void SetAllowedEndpointHosts(std::vector<std::string> allowedHosts);
-
-    /**
-     * @brief 设置算法变更回调
-     *
-     * 每次 RegisterModel/UnregisterModel 成功后调用一次，回调内由 WorkerApp
-     * 聚合 PluginRegistry::ListAll() 的 functions 上报 Master。
-     */
     void SetAlgorithmsChangedCallback(std::function<void()> callback) { m_onAlgorithmsChanged = std::move(callback); }
-
-    /// 设置插件持久化回调（RegisterModel 成功时调用，传入完整注册数据）
     void SetPersistCallback(std::function<void(const std::string& pluginId, int port, const std::string& version,
                                                int catalogId, const std::string& modelInfo,
                                                const std::vector<std::string>& algorithms, const std::string& type)>
-                                cb)
+                                callback)
     {
-        m_onPersist = std::move(cb);
+        m_onPersist = std::move(callback);
+    }
+    void SetRemoveCallback(std::function<void(const std::string& pluginId)> callback)
+    {
+        m_onRemove = std::move(callback);
     }
 
-    /// 设置插件移除回调（UnregisterModel/驱逐时调用）
-    void SetRemoveCallback(std::function<void(const std::string& pluginId)> cb) { m_onRemove = std::move(cb); }
-
-    /**
-     * @brief 触发一次算法变更通知
-     *
-     * 供 WorkerComponent 在执行期惰性清理 / 健康探测驱逐失效插件后调用，
-     * 使 WorkerApp 聚合最新算法列表上报 Master（从 ListAlgorithms 移除失效算法）。
-     */
     void NotifyAlgorithmsChanged()
     {
         if (m_onAlgorithmsChanged) {
@@ -82,29 +50,24 @@ public:
         }
     }
 
-    // ========== ModelRegistryService RPC 实现 ==========
+    void RegisterPlugin(google::protobuf::RpcController* controller,
+                        const dcp::worker::v1::RegisterPluginRequest* request,
+                        dcp::worker::v1::RegisterPluginResponse* response, google::protobuf::Closure* done) override;
 
-    void RegisterModel(google::protobuf::RpcController* cntl, const dcp::worker::v1::RegisterModelRequest* request,
-                       dcp::worker::v1::RegisterModelResponse* response, google::protobuf::Closure* done) override;
+    void RenewLease(google::protobuf::RpcController* controller, const dcp::worker::v1::RenewLeaseRequest* request,
+                    dcp::worker::v1::RenewLeaseResponse* response, google::protobuf::Closure* done) override;
 
-    void UnregisterModel(google::protobuf::RpcController* cntl, const dcp::worker::v1::UnregisterModelRequest* request,
-                         dcp::worker::v1::UnregisterModelResponse* response, google::protobuf::Closure* done) override;
-
-    void RenewModel(google::protobuf::RpcController* cntl, const dcp::worker::v1::RenewModelRequest* request,
-                    dcp::worker::v1::RenewModelResponse* response, google::protobuf::Closure* done) override;
+    void UnregisterPlugin(google::protobuf::RpcController* controller,
+                          const dcp::worker::v1::UnregisterPluginRequest* request,
+                          dcp::worker::v1::UnregisterPluginResponse* response,
+                          google::protobuf::Closure* done) override;
 
 private:
-    /**
-     * @brief 反连插件做 Handshake 验证
-     *
-     * @param endpoint 插件对 Worker 发布的反连地址
-     * @return true 验证通过
-     */
-    bool VerifyPlugin(const std::string& endpoint, const dcp::worker::v1::RegisterModelRequest& request);
-
+    bool VerifyPlugin(const dcp::worker::v1::RegisterPluginRequest& request);
     bool IsEndpointAllowed(const std::string& endpoint) const;
+    static int ExtractPort(const std::string& endpoint);
 
-    PluginRegistry* m_registry;  // 非拥有
+    PluginRegistry* m_registry;
     std::function<void()> m_onAlgorithmsChanged;
     std::function<void(const std::string&, int, const std::string&, int, const std::string&,
                        const std::vector<std::string>&, const std::string&)>

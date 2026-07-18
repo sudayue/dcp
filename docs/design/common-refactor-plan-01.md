@@ -432,7 +432,7 @@ Plugin 主动续租不能证明其对外 Runtime endpoint 可用，因此 Worker
 文件：
 
 ```text
-src/common/Protocol/operation_status.proto
+src/common/Proto/operation_status.proto
 ```
 
 定义：
@@ -471,7 +471,7 @@ RPC 传输失败继续使用 brpc Controller 表示，不包装成普通业务�
 文件：
 
 ```text
-src/common/Protocol/WorkerPlugin/plugin_registration.proto
+src/common/Proto/plugin_registry.proto
 ```
 
 ```proto
@@ -479,7 +479,15 @@ syntax = "proto3";
 
 package dcp.worker.v1;
 
-import "Protocol/operation_status.proto";
+import "Proto/operation_status.proto";
+
+// 迁移期仅供旧 HTTP 查询和展示使用，不参与 route_key 调度。
+message PluginCompatibilityMetadata {
+    string plugin_type = 1;
+    int32 catalog_id = 2;
+    string model_info = 3;
+    repeated string algorithms = 4;
+}
 
 message RegisterPluginRequest {
     string route_key = 1;
@@ -489,11 +497,12 @@ message RegisterPluginRequest {
     uint32 protocol_version = 5;
     string plugin_version = 6;
     string metadata_digest = 7;
+    PluginCompatibilityMetadata compatibility_metadata = 8;
 }
 
 message RegisterPluginResponse {
     dcp.v1.OperationStatus status = 1;
-    uint32 lease_ttl_seconds = 2;
+    uint32 lease_ttl_ms = 2;
 }
 
 message RenewLeaseRequest {
@@ -503,7 +512,7 @@ message RenewLeaseRequest {
 
 message RenewLeaseResponse {
     dcp.v1.OperationStatus status = 1;
-    uint32 lease_ttl_seconds = 2;
+    uint32 lease_ttl_ms = 2;
 }
 
 message UnregisterPluginRequest {
@@ -522,9 +531,8 @@ service PluginRegistryService {
 }
 ```
 
-内部协议采用协调升级，不保留旧 `RegisterModel` 线协议兼容。
-
-源码迁移期间可以让新旧 service 同时编译，所有调用方迁移完成后再删除旧 message 和 service。
+内部协议采用协调升级，不保留旧 `RegisterModel` 线协议兼容。`compatibility_metadata` 是旧 HTTP
+查询 Adapter 的迁移数据，不是旧 Proto 分支；新调度核心只能读取 `route_key`、实例身份和运行状态。
 
 ---
 
@@ -794,7 +802,7 @@ Plugin -> Worker RegisterPlugin
     -> 原子写入 PluginRegistry 全部索引
     -> 设置 lease_expires_at
     -> 实例进入 READY
-    -> 返回 lease_ttl_seconds
+    -> 返回 lease_ttl_ms
 ```
 
 Handshake 失败时：

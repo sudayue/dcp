@@ -50,7 +50,7 @@ dcp_add_gtest(dcp_worker_distributed_plugin_routing_test
     INCLUDES
         ${DCP_WORKER_TEST_INCLUDES}
         ${PROJECT_SOURCE_DIR}/src/master
-    LIBS dcp::brpc dcp::protocol dcp_worker_core dcp_master_core
+    LIBS dcp::brpc dcp::plugin_sdk dcp::protocol dcp_worker_core dcp_master_core
 )
 
 add_custom_command(TARGET dcp_worker_execution_test POST_BUILD

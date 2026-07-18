@@ -1,6 +1,6 @@
 /**
  * @file RegistrationSession.h
- * @brief 插件注册、续租和条件注销生命周期
+ * @brief Plugin 主动注册与续租会话
  */
 
 #ifndef DCP_PLUGINS_REGISTRATION_REGISTRATION_SESSION_H
@@ -8,7 +8,6 @@
 
 #include <chrono>
 #include <condition_variable>
-#include <cstdint>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -19,15 +18,15 @@ namespace dcp {
 
 struct RegistrationSessionOptions
 {
-    dcp::worker::v1::RegisterModelRequest registrationRequest;
     std::string workerEndpoint;
+    dcp::worker::v1::RegisterPluginRequest registrationRequest;
     std::chrono::milliseconds renewIntervalOverride{0};
     std::chrono::milliseconds initialRetryBackoff{1000};
 };
 
 /**
  * @class RegistrationSession
- * @brief 管理插件到 Worker 的注册租约生命周期
+ * @brief 使用 plugin_id + instance_id 主动续租，Worker 重启后自动重新注册
  */
 class RegistrationSession
 {
@@ -38,14 +37,9 @@ public:
     RegistrationSession(const RegistrationSession&) = delete;
     RegistrationSession& operator=(const RegistrationSession&) = delete;
 
-    /** @brief 尝试立即注册并启动可 join 的后台续租线程 */
     bool Start();
-
-    /** @brief 中断等待、join 后台线程并尝试条件注销 */
     void Stop();
-
     bool IsRegistered() const;
-    std::uint64_t GetGeneration() const;
 
 private:
     void Run();
@@ -64,8 +58,6 @@ private:
     bool m_started = false;
     bool m_stopping = false;
     bool m_registered = false;
-    std::uint64_t m_generation = 0;
-    std::string m_leaseToken;
     std::chrono::milliseconds m_leaseTtl{30000};
 };
 

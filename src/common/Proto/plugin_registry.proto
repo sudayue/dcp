@@ -1,77 +1,57 @@
 syntax = "proto3";
 
-// dcp.worker.v1 — 插件进程向 Worker 注册的协议
-//
-// 插件容器启动后调用 Worker 的 RegisterModel RPC，
-// Worker 收到后反连插件做 Handshake 验证，通过后加入路由表。
-//
-// 与 plugin_runtime.proto 的关系：
-//   - plugin_runtime.proto 定义 Worker↔Plugin 的 Execute 协议（不修改）
-//   - 本文件定义 Plugin→Worker 的注册协议（新增）
-
 package dcp.worker.v1;
+
+import "Proto/operation_status.proto";
 
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
-// ==================== 注册 ====================
-
-// ModelManager 字段语义绑定 model_info.json（plugin_id 为规范化 JSON 的 SHA256 前 16 字节，
-// 即 32 个小写十六进制字符）；PluginHost 不上报 Model ID 与 model_info。
-message RegisterModelRequest {
-    string plugin_id = 1;          // ZIP 模型：SHA256(规范化 model_info.json) 前 16 字节（32 个小写十六进制字符）
-    string model_version = 2;      // model_info.json 中的 version
-    int32 port = 3;                // 插件 brpc 监听端口
-    repeated string functions = 4; // model_info.json 中的 function 列表
-    string model_info = 5;         // model_info.json 原文（JSON 字符串）
-    int32 id = 6;                 // ModelManager 从 PROPOGATION.json 匹配的 Model ID；PluginHost 为 -1
-    string type = 7;               // 插件类型："host"（源码构建/plugin.yaml）或 "model"（ZIP 算法包/model_info.json）
-    string instance_id = 8;        // 插件进程本次启动的唯一实例 ID
-    string advertised_endpoint = 9;// Worker 可反连的完整 endpoint
-    string metadata_digest = 10;   // 插件描述摘要，用于幂等注册校验
+// 仅供旧 HTTP 查询和展示使用，不参与新 route_key 调度。
+message PluginCompatibilityMetadata {
+    string plugin_type = 1;
+    int32 catalog_id = 2;
+    string model_info = 3;
+    repeated string algorithms = 4;
 }
 
-message RegisterModelResponse {
-    int32 code = 1;
-    string message = 2;
-    uint64 generation = 3;         // Worker 为当前实例分配的单调代次
-    string lease_token = 4;        // 当前实例的条件操作令牌
-    int64 lease_ttl_ms = 5;        // 预留给续租协议的租约时长
+message RegisterPluginRequest {
+    string route_key = 1;
+    string plugin_id = 2;
+    string instance_id = 3;
+    string rpc_endpoint = 4;
+    uint32 protocol_version = 5;
+    string plugin_version = 6;
+    string metadata_digest = 7;
+    PluginCompatibilityMetadata compatibility_metadata = 8;
 }
 
-// ==================== 注销 ====================
+message RegisterPluginResponse {
+    dcp.v1.OperationStatus status = 1;
+    uint32 lease_ttl_ms = 2;
+}
 
-message UnregisterModelRequest {
+message RenewLeaseRequest {
     string plugin_id = 1;
     string instance_id = 2;
-    uint64 generation = 3;
-    string lease_token = 4;
 }
 
-message UnregisterModelResponse {
-    int32 code = 1;
-    string message = 2;
+message RenewLeaseResponse {
+    dcp.v1.OperationStatus status = 1;
+    uint32 lease_ttl_ms = 2;
 }
 
-// ==================== 续租 ====================
-
-message RenewModelRequest {
+message UnregisterPluginRequest {
     string plugin_id = 1;
     string instance_id = 2;
-    uint64 generation = 3;
-    string lease_token = 4;
 }
 
-message RenewModelResponse {
-    int32 code = 1;
-    string message = 2;
-    int64 lease_ttl_ms = 3;
+message UnregisterPluginResponse {
+    dcp.v1.OperationStatus status = 1;
 }
 
-// ==================== 服务 ====================
-
-service ModelRegistryService {
-    rpc RegisterModel(RegisterModelRequest) returns (RegisterModelResponse);
-    rpc RenewModel(RenewModelRequest) returns (RenewModelResponse);
-    rpc UnregisterModel(UnregisterModelRequest) returns (UnregisterModelResponse);
+service PluginRegistryService {
+    rpc RegisterPlugin(RegisterPluginRequest) returns (RegisterPluginResponse);
+    rpc RenewLease(RenewLeaseRequest) returns (RenewLeaseResponse);
+    rpc UnregisterPlugin(UnregisterPluginRequest) returns (UnregisterPluginResponse);
 }

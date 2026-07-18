@@ -2,7 +2,7 @@
  * @file PluginRuntime.h
  * @brief Worker 与插件运行时交互的抽象接口
  *
- * 模型 B（插件自注册）下，Worker 侧通过 RegisterModel RPC 接收插件上报的
+ * 插件自注册模式下，Worker 侧通过 RegisterPlugin RPC 接收插件上报的
  * plugin_id → port 路由信息。PluginRuntime 只保留执行与查询能力，不再承担
  * 插件进程的生命周期管理。
  */

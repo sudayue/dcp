@@ -131,7 +131,7 @@ struct RegistrationContext
 {
     std::string pluginId;
     std::string instanceId;
-    dcp::worker::v1::RegisterModelRequest regReq;
+    dcp::worker::v1::RegisterPluginRequest regReq;
     std::string workerEndpoint;
 };
 
@@ -139,7 +139,7 @@ struct RegistrationContext
  * @brief 准备自注册上下文：字段全部取自 runtimeManifest
  */
 std::unique_ptr<RegistrationContext> PrepareRegistrationContext(const dcp::PluginManifest& runtimeManifest,
-                                                                int actualPort, const std::string& instanceId,
+                                                                const std::string& instanceId,
                                                                 const std::string& advertisedEndpoint)
 {
     // 查找 dcp.yaml 取 standalone.port
@@ -173,16 +173,19 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(const dcp::Plugi
         ctx->instanceId = instanceId;
         ctx->workerEndpoint = workerEndpoint;
 
+        ctx->regReq.set_route_key(runtimeManifest.routeKey.empty() ? runtimeManifest.pluginId
+                                                                   : runtimeManifest.routeKey);
         ctx->regReq.set_plugin_id(runtimeManifest.pluginId);
-        ctx->regReq.set_model_version(runtimeManifest.pluginVersion);
-        ctx->regReq.set_port(actualPort);
         ctx->regReq.set_instance_id(ctx->instanceId);
-        ctx->regReq.set_advertised_endpoint(advertisedEndpoint);
+        ctx->regReq.set_rpc_endpoint(advertisedEndpoint);
+        ctx->regReq.set_protocol_version(static_cast<std::uint32_t>(runtimeManifest.protocolVersion));
+        ctx->regReq.set_plugin_version(runtimeManifest.pluginVersion);
         ctx->regReq.set_metadata_digest(runtimeManifest.pluginId);
-        ctx->regReq.set_id(-1);
-        ctx->regReq.set_type("host");
+        auto* compatibilityMetadata = ctx->regReq.mutable_compatibility_metadata();
+        compatibilityMetadata->set_catalog_id(-1);
+        compatibilityMetadata->set_plugin_type("host");
         for (const auto& algo : runtimeManifest.algorithms) {
-            ctx->regReq.add_functions(algo);
+            compatibilityMetadata->add_algorithms(algo);
         }
 
         return ctx;
@@ -290,7 +293,7 @@ int main(int argc, char* argv[])
     if (advertisedEndpoint.rfind("0.0.0.0:", 0) == 0) {
         advertisedEndpoint = "127.0.0.1:" + std::to_string(actualPort);
     }
-    auto regCtx = PrepareRegistrationContext(runtimeManifest, actualPort, instanceId, advertisedEndpoint);
+    auto regCtx = PrepareRegistrationContext(runtimeManifest, instanceId, advertisedEndpoint);
     if (regCtx) {
         dcp::RegistrationSessionOptions sessionOptions;
         sessionOptions.registrationRequest.CopyFrom(regCtx->regReq);

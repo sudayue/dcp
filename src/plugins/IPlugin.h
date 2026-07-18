@@ -38,6 +38,8 @@ enum class CalcFuncSignature
  */
 struct PluginManifest
 {
+    /** 外部调用方使用的逻辑能力路由；缺失时兼容回退为 pluginId */
+    std::string routeKey;
     /** 与 Handshake 返回的 plugin_id 一致，用于运行时校验 */
     std::string pluginId;
     /** 与 Handshake 返回的 plugin_version 一致 */

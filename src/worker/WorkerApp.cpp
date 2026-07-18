@@ -73,7 +73,7 @@ bool WorkerApp::Start()
     m_workerComponent.GetRegService()->SetAlgorithmsChangedCallback([this]() { this->NotifyAlgorithmsChanged(); });
     m_workerComponent.GetRegService()->SetAllowedEndpointHosts(m_allowedPluginEndpointHosts);
 
-    // 模型 B 下插件在 Worker 启动后通过 RegisterModel 自注册，因此启动时
+    // 插件在 Worker 启动后通过 RegisterPlugin 自注册，因此启动时
     // 尚无算法列表。分布式多 Worker 的 plugin_id -> Worker 路由
     // 后续扩展，当前阶段单 Worker 场景通过 endpoint 即可调度。
     auto makeRegisterRequest = [&](const std::string& endpoint) {

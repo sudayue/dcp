@@ -46,7 +46,6 @@ message PluginInfo {
     int32 port = 6;
     string instance_id = 7;
     string advertised_endpoint = 8;
-    uint64 generation = 9;
     string metadata_digest = 10;
     string plugin_type = 11;
 }

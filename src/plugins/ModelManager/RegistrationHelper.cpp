@@ -5,6 +5,7 @@
 
 #include "RegistrationHelper.h"
 
+#include "plugins/PluginConstants.h"
 #include "Log/Log.h"
 #include "Uuid/Uuid.h"
 
@@ -12,7 +13,7 @@ namespace dcp {
 
 std::unique_ptr<RegistrationContext> PrepareRegistration(const std::string& pluginId, const std::string& pluginVersion,
                                                          const std::string& modelInfoJson, int catalogId,
-                                                         const std::vector<std::string>& algorithms, int actualPort,
+                                                         const std::vector<std::string>& algorithms,
                                                          const std::string& workerEndpoint,
                                                          const std::string& instanceId,
                                                          const std::string& advertisedEndpoint)
@@ -25,21 +26,23 @@ std::unique_ptr<RegistrationContext> PrepareRegistration(const std::string& plug
     context->pluginId = pluginId;
     context->instanceId = instanceId;
     context->workerEndpoint = workerEndpoint;
+    context->regReq.set_route_key("model/" + std::to_string(catalogId));
     context->regReq.set_plugin_id(pluginId);
-    context->regReq.set_model_version(pluginVersion);
-    context->regReq.set_port(actualPort);
     context->regReq.set_instance_id(context->instanceId);
-    context->regReq.set_advertised_endpoint(advertisedEndpoint);
+    context->regReq.set_rpc_endpoint(advertisedEndpoint);
+    context->regReq.set_protocol_version(kPluginProtocolVersion);
+    context->regReq.set_plugin_version(pluginVersion);
     context->regReq.set_metadata_digest(pluginId);
-    context->regReq.set_model_info(modelInfoJson);
-    context->regReq.set_id(catalogId);
-    context->regReq.set_type("model");
+    auto* compatibilityMetadata = context->regReq.mutable_compatibility_metadata();
+    compatibilityMetadata->set_model_info(modelInfoJson);
+    compatibilityMetadata->set_catalog_id(catalogId);
+    compatibilityMetadata->set_plugin_type("model");
     for (const auto& algorithm : algorithms) {
-        context->regReq.add_functions(algorithm);
+        compatibilityMetadata->add_algorithms(algorithm);
     }
 
     INFOLOG("准备插件注册: plugin_id=%s instance_id=%s worker=%s endpoint=%s", pluginId.c_str(),
-            context->instanceId.c_str(), workerEndpoint.c_str(), context->regReq.advertised_endpoint().c_str());
+            context->instanceId.c_str(), workerEndpoint.c_str(), context->regReq.rpc_endpoint().c_str());
     return context;
 }
 

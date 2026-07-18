@@ -1,7 +1,7 @@
 # standalone — 单机模式
 
 单机模式复用 `JobManager` 业务逻辑，将 Master（调度）与 Worker（执行路由）合并为单一进程，
-插件通过 `dcp_model_manager` 或 `dcp_plugin_host` 外部进程加载并以 RegisterModel RPC 自注册。
+插件通过 `dcp_model_manager` 或 `dcp_plugin_host` 外部进程加载并以 RegisterPlugin RPC 自注册，随后主动续租。
 
 ## 架构
 
@@ -33,7 +33,7 @@ PluginHost 容器/进程启动
   │
   ├─ 1. 确定 plugin_id；ModelManager 同时读取 model_info.json 和 PROPOGATION.json 中的 Model ID
   ├─ 2. 读取 dcp.yaml 中 standalone.port，确定注册端点
-  ├─ 3. 向 PluginRegService 发送 RegisterModel(plugin_id, port, functions) RPC
+  ├─ 3. 向 PluginRegService 发送 RegisterPlugin(route_key, plugin_id, instance_id, rpc_endpoint) RPC
   │
   ▼
 PluginRegService
@@ -57,7 +57,7 @@ PluginRegService
 | 算法执行 | Master → Worker brpc → PluginHost brpc | Standalone → PluginHost brpc |
 | 部署复杂度 | 高 | 低 |
 | 横向扩展 | 支持（多 Worker） | 不支持 |
-| 插件注册 | Worker 向 Master 控制端口注册并上报快照 | PluginHost 通过 RegisterModel RPC 自注册 |
+| 插件注册 | Worker 向 Master 控制端口注册并上报快照 | PluginHost 通过 RegisterPlugin RPC 自注册并主动续租 |
 | 适用场景 | 生产环境 | 开发测试 / 轻量部署 / Docker 部署 |
 
 ## 启动

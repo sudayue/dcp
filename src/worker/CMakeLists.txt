@@ -1,5 +1,5 @@
 # worker 使用 dcp_protocol 编译的 RPC 桩代码，并通过 brpc 发起/接收 RPC 调用。
-# 算法通过 brpc 插件进程执行，Worker 通过 RegisterModel RPC 接收插件自注册。
+# 算法通过 brpc 插件进程执行，Worker 通过 RegisterPlugin RPC 接收插件自注册。
 # 北向 MasterHttp.pb.h 不进入共享协议目标，Worker 不依赖 dcp_master_core。
 
 # worker 核心逻辑沉淀为静态库，包含模型 B 自注册内核与 Master 调度接口，
@@ -27,6 +27,7 @@ target_link_libraries(dcp_worker_core
         dcp::brpc
         dcp::config
         dcp::protocol
+        dcp::protocol_validation
     PRIVATE
         dcp::log
         dcp::plugin_sdk

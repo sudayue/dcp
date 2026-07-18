@@ -12,9 +12,12 @@
 #include "Scheduler/RemoteJobExecutor.h"
 #include "PluginManager/PluginRegService.h"
 #include "Service/WorkerServiceImpl.h"
+#include "Uuid/Uuid.h"
 #include "WorkerComponent.h"
+#include "operation_status.pb.h"
 #include "plugin_registry.pb.h"
 #include "plugin_runtime.pb.h"
+#include "plugins/PluginConstants.h"
 
 namespace dcp {
 namespace {
@@ -38,7 +41,10 @@ public:
         response->set_code(0);
         response->set_protocol_version(request->protocol_version());
         response->set_plugin_id(m_pluginId);
-        response->add_algorithms("calculate");
+        response->set_plugin_version(request->expected_plugin_version());
+        response->set_instance_id(request->expected_instance_id());
+        response->set_metadata_digest(request->expected_metadata_digest());
+        response->mutable_algorithms()->CopyFrom(request->expected_algorithms());
     }
 
     void Execute(google::protobuf::RpcController* /*controller*/,
@@ -100,18 +106,27 @@ private:
  */
 bool RegisterPlugin(WorkerComponent& workerComponent, const std::string& pluginId, int port, int catalogId)
 {
-    dcp::worker::v1::RegisterModelRequest request;
+    dcp::worker::v1::RegisterPluginRequest request;
+    request.set_route_key(catalogId >= 0 ? "model/" + std::to_string(catalogId) : pluginId);
     request.set_plugin_id(pluginId);
-    request.set_port(port);
-    request.set_id(catalogId);
+    request.set_instance_id(GenerateUuidV4());
+    request.set_rpc_endpoint("127.0.0.1:" + std::to_string(port));
+    request.set_protocol_version(kPluginProtocolVersion);
+    request.set_plugin_version("1.0");
+    request.set_metadata_digest("digest-" + pluginId);
+    auto* compatibilityMetadata = request.mutable_compatibility_metadata();
+    compatibilityMetadata->set_catalog_id(catalogId);
     if (catalogId >= 0) {
-        request.set_model_info("{}");
+        compatibilityMetadata->set_plugin_type("model");
+        compatibilityMetadata->set_model_info("{}");
+    } else {
+        compatibilityMetadata->set_plugin_type("host");
     }
-    request.add_functions("calculate");
+    compatibilityMetadata->add_algorithms("calculate");
 
-    dcp::worker::v1::RegisterModelResponse response;
-    workerComponent.GetRegService()->RegisterModel(nullptr, &request, &response, nullptr);
-    return response.code() == 0;
+    dcp::worker::v1::RegisterPluginResponse response;
+    workerComponent.GetRegService()->RegisterPlugin(nullptr, &request, &response, nullptr);
+    return response.status().code() == dcp::v1::OPERATION_CODE_OK;
 }
 
 TEST(DistributedPluginRoutingTest, ExplicitPluginIdIsNotOverriddenByDefaultCatalogId)

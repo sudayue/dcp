@@ -14,45 +14,43 @@
 namespace dcp {
 namespace {
 
-class FakeRegistryService final : public dcp::worker::v1::ModelRegistryService
+class FakeRegistryService final : public dcp::worker::v1::PluginRegistryService
 {
 public:
-    void RegisterModel(google::protobuf::RpcController* /*controller*/,
-                       const dcp::worker::v1::RegisterModelRequest* /*request*/,
-                       dcp::worker::v1::RegisterModelResponse* response, google::protobuf::Closure* done) override
+    void RegisterPlugin(google::protobuf::RpcController* /*controller*/,
+                        const dcp::worker::v1::RegisterPluginRequest* /*request*/,
+                        dcp::worker::v1::RegisterPluginResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        const int count = registerCount.fetch_add(1, std::memory_order_relaxed) + 1;
+        registerCount.fetch_add(1, std::memory_order_relaxed);
         hasLease.store(true, std::memory_order_release);
-        response->set_code(0);
-        response->set_generation(static_cast<std::uint64_t>(count));
-        response->set_lease_token("lease-" + std::to_string(count));
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
         response->set_lease_ttl_ms(150);
     }
 
-    void RenewModel(google::protobuf::RpcController* /*controller*/,
-                    const dcp::worker::v1::RenewModelRequest* /*request*/,
-                    dcp::worker::v1::RenewModelResponse* response, google::protobuf::Closure* done) override
+    void RenewLease(google::protobuf::RpcController* /*controller*/,
+                    const dcp::worker::v1::RenewLeaseRequest* /*request*/,
+                    dcp::worker::v1::RenewLeaseResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
         renewCount.fetch_add(1, std::memory_order_relaxed);
         if (!hasLease.load(std::memory_order_acquire)) {
-            response->set_code(409);
-            response->set_message("租约不存在");
+            response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_NOT_FOUND);
+            response->mutable_status()->set_message("租约不存在");
             return;
         }
-        response->set_code(0);
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
         response->set_lease_ttl_ms(150);
     }
 
-    void UnregisterModel(google::protobuf::RpcController* /*controller*/,
-                         const dcp::worker::v1::UnregisterModelRequest* /*request*/,
-                         dcp::worker::v1::UnregisterModelResponse* response, google::protobuf::Closure* done) override
+    void UnregisterPlugin(google::protobuf::RpcController* /*controller*/,
+                          const dcp::worker::v1::UnregisterPluginRequest* /*request*/,
+                          dcp::worker::v1::UnregisterPluginResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
         unregisterCount.fetch_add(1, std::memory_order_relaxed);
         hasLease.store(false, std::memory_order_release);
-        response->set_code(0);
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
     }
 
     std::atomic<int> registerCount{0};
@@ -99,10 +97,12 @@ RegistrationSessionOptions MakeSessionOptions(const std::string& workerEndpoint)
     options.workerEndpoint = workerEndpoint;
     options.renewIntervalOverride = std::chrono::milliseconds(40);
     options.initialRetryBackoff = std::chrono::milliseconds(20);
+    options.registrationRequest.set_route_key("test-plugin");
     options.registrationRequest.set_plugin_id("test-plugin");
-    options.registrationRequest.set_instance_id("test-instance");
-    options.registrationRequest.set_port(9001);
-    options.registrationRequest.set_advertised_endpoint("127.0.0.1:9001");
+    options.registrationRequest.set_instance_id("123e4567-e89b-42d3-a456-426614174000");
+    options.registrationRequest.set_rpc_endpoint("127.0.0.1:9001");
+    options.registrationRequest.set_protocol_version(3);
+    options.registrationRequest.set_plugin_version("1.0");
     options.registrationRequest.set_metadata_digest("test-digest");
     return options;
 }

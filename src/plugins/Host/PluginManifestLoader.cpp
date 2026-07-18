@@ -55,6 +55,11 @@ bool ParseRequiredFields(const YAML::Node& root, PluginManifest* manifest, std::
         }
         return false;
     }
+    if (root["route_key"] && root["route_key"].IsScalar()) {
+        manifest->routeKey = root["route_key"].as<std::string>();
+    } else {
+        manifest->routeKey = manifest->pluginId;
+    }
     return true;
 }
 

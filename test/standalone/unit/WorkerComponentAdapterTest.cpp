@@ -10,7 +10,9 @@
 #include "Adapter/WorkerComponentAdapter.h"
 #include "PluginManager/PluginRegService.h"
 #include "PortUtils.h"
+#include "Uuid/Uuid.h"
 #include "WorkerComponent.h"
+#include "operation_status.pb.h"
 #include "plugins/PluginConstants.h"
 
 namespace dcp {
@@ -79,30 +81,30 @@ protected:
     }
 
     void RegisterPlugin(const std::string& pluginId, const std::string& pluginType, int modelId,
-                        const std::vector<std::string>& algorithms, bool legacy = false)
+                        const std::vector<std::string>& algorithms)
     {
-        dcp::worker::v1::RegisterModelRequest request;
+        dcp::worker::v1::RegisterPluginRequest request;
+        request.set_route_key(modelId >= 0 ? "model/" + std::to_string(modelId) : pluginId);
         request.set_plugin_id(pluginId);
-        if (!legacy) {
-            request.set_instance_id("instance-" + pluginId);
-        }
-        request.set_port(m_pluginPort);
-        request.set_advertised_endpoint("127.0.0.1:" + std::to_string(m_pluginPort));
-        request.set_model_version("1.0");
+        request.set_instance_id(GenerateUuidV4());
+        request.set_rpc_endpoint("127.0.0.1:" + std::to_string(m_pluginPort));
+        request.set_protocol_version(kPluginProtocolVersion);
+        request.set_plugin_version("1.0");
         request.set_metadata_digest("digest-" + pluginId);
-        request.set_type(pluginType);
-        request.set_id(modelId);
+        auto* compatibilityMetadata = request.mutable_compatibility_metadata();
+        compatibilityMetadata->set_plugin_type(pluginType);
+        compatibilityMetadata->set_catalog_id(modelId);
         if (modelId >= 0) {
-            request.set_model_info(R"({"name":"model-a"})");
+            compatibilityMetadata->set_model_info(R"({"name":"model-a"})");
         }
         for (const auto& algorithm : algorithms) {
-            request.add_functions(algorithm);
+            compatibilityMetadata->add_algorithms(algorithm);
         }
 
-        dcp::worker::v1::RegisterModelResponse response;
+        dcp::worker::v1::RegisterPluginResponse response;
         google::protobuf::Closure* done = google::protobuf::NewCallback([]() {});
-        m_workerComponent->GetRegService()->RegisterModel(nullptr, &request, &response, done);
-        ASSERT_EQ(0, response.code()) << response.message();
+        m_workerComponent->GetRegService()->RegisterPlugin(nullptr, &request, &response, done);
+        ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, response.status().code()) << response.status().message();
     }
 
     AdapterPluginRuntimeService m_pluginService;
@@ -162,15 +164,27 @@ TEST_F(WorkerComponentAdapterTest, ExecutesPluginIdThroughWorkerComponent)
     EXPECT_EQ("adapter-job", m_pluginService.lastRequest.request_id());
 }
 
-TEST_F(WorkerComponentAdapterTest, LegacyModelRegistrationPersistsInferredType)
+TEST_F(WorkerComponentAdapterTest, MissingCompatibilityTypeIsRejected)
 {
-    RegisterPlugin("legacy-model", "", 23, {"legacy-algorithm"}, true);
-    WorkerComponentAdapter adapter(m_workerComponent);
+    dcp::worker::v1::RegisterPluginRequest request;
+    request.set_route_key("model/23");
+    request.set_plugin_id("model-without-type");
+    request.set_instance_id(GenerateUuidV4());
+    request.set_rpc_endpoint("127.0.0.1:" + std::to_string(m_pluginPort));
+    request.set_protocol_version(kPluginProtocolVersion);
+    request.set_plugin_version("1.0");
+    request.set_metadata_digest("digest-model-without-type");
+    request.mutable_compatibility_metadata()->set_catalog_id(23);
+    request.mutable_compatibility_metadata()->set_model_info(R"({"name":"model-a"})");
+    request.mutable_compatibility_metadata()->add_algorithms("legacy-algorithm");
 
-    EXPECT_EQ("model", m_persistedPluginType);
-    const ModelLookupResult lookup = adapter.ResolveModel(23);
-    EXPECT_EQ(ModelLookupStatus::kResolved, lookup.status);
-    EXPECT_EQ("legacy-model", lookup.pluginId);
+    dcp::worker::v1::RegisterPluginResponse response;
+    m_workerComponent->GetRegService()->RegisterPlugin(nullptr, &request, &response, nullptr);
+
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
+    EXPECT_TRUE(m_persistedPluginType.empty());
+    WorkerComponentAdapter adapter(m_workerComponent);
+    EXPECT_EQ(ModelLookupStatus::kNotFound, adapter.ResolveModel(23).status);
 }
 
 TEST_F(WorkerComponentAdapterTest, ExecutionPortRejectsModelIdRoute)

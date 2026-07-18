@@ -23,7 +23,7 @@ src/plugins/
     ├── Loader/
     │   ├── ModelLoader.h/cpp       # ZIP 算法包加载器（dlopen + dlsym + ELF 预检）
     │   └── ModelInfoJson.h/cpp     # model_info.json 解析
-    └── RegistrationHelper.h/cpp    # RegisterModel RPC 辅助
+    └── RegistrationHelper.h/cpp    # RegisterPlugin/RenewLease RPC 辅助
 ```
 
 ## 依赖链

@@ -1,6 +1,6 @@
 /**
  * @file PluginRegistry.h
- * @brief Worker 侧插件实例路由表
+ * @brief Worker 侧多实例插件路由表
  */
 
 #ifndef DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REGISTRY_H
@@ -18,22 +18,22 @@
 namespace dcp {
 
 /**
- * @brief 插件路由的不可变实例身份
+ * @brief 后台 RPC 条件更新使用的实例快照
  */
 struct PluginRouteIdentity
 {
     std::string pluginId;
     std::string instanceId;
     std::string advertisedEndpoint;
-    std::uint64_t generation = 0;
-    std::string leaseToken;
+    std::chrono::steady_clock::time_point leaseExpiresAt;
 };
 
 /**
- * @brief 插件进程提交的注册声明
+ * @brief Plugin 进程提交的注册声明
  */
 struct PluginRegistrationClaim
 {
+    std::string routeKey;
     std::string pluginId;
     std::string instanceId;
     std::string advertisedEndpoint;
@@ -41,18 +41,19 @@ struct PluginRegistrationClaim
     std::string pluginType;
     std::string metadataDigest;
     std::string modelInfo;
+    std::uint32_t protocolVersion = 0;
     int port = 0;
     int modelId = -1;
     std::vector<std::string> functions;
-    bool legacy = false;
     std::chrono::milliseconds leaseTtl{30000};
 };
 
 /**
- * @brief 已注册插件实例的完整路由
+ * @brief 已注册 Plugin 实例的完整路由
  */
 struct PluginRoute
 {
+    std::string routeKey;
     std::string pluginId;
     std::string instanceId;
     std::string advertisedEndpoint;
@@ -60,15 +61,14 @@ struct PluginRoute
     std::string pluginType;
     std::string metadataDigest;
     std::string modelInfo;
-    std::uint64_t generation = 0;
-    std::string leaseToken;
+    std::uint32_t protocolVersion = 0;
     int port = 0;
     int modelId = -1;
     std::vector<std::string> functions;
-    bool legacy = false;
     std::chrono::steady_clock::time_point leaseExpiresAt;
+    std::uint32_t consecutiveHealthFailures = 0;
 
-    /** @brief 提取用于条件操作的实例身份 */
+    /** @brief 提取后台条件操作所需的实例快照 */
     PluginRouteIdentity Identity() const;
 };
 
@@ -80,9 +80,6 @@ enum class PluginRegistrationStatus
     kInvalid,
 };
 
-/**
- * @brief 注册结果
- */
 struct PluginRegistrationResult
 {
     PluginRegistrationStatus status = PluginRegistrationStatus::kInvalid;
@@ -95,7 +92,7 @@ struct PluginRegistrationResult
 
 /**
  * @class PluginRegistry
- * @brief 线程安全的插件实例目录
+ * @brief 以 instance_id 为主键并按 route_key 选择实例的线程安全目录
  */
 class PluginRegistry
 {
@@ -106,63 +103,53 @@ public:
     PluginRegistry(const PluginRegistry&) = delete;
     PluginRegistry& operator=(const PluginRegistry&) = delete;
 
-    /**
-     * @brief 注册或原子替换插件实例
-     */
     PluginRegistrationResult Register(const PluginRegistrationClaim& claim);
 
-    /**
-     * @brief 旧注册协议兼容入口
-     *
-     * 旧请求被标记为 legacy，实例身份由 pluginId 与端口确定。
-     */
-    bool Register(const std::string& pluginId, int port, int modelId, const std::vector<std::string>& functions);
+    /** @brief 仅匹配 plugin_id + instance_id 时注销 */
+    bool Unregister(const std::string& pluginId, const std::string& instanceId);
 
-    /**
-     * @brief 按完整身份条件注销
-     * @return 仅当前活动路由完全匹配时返回 true
-     */
-    bool Unregister(const PluginRouteIdentity& identity);
-
-    /**
-     * @brief 按执行或健康检查快照条件驱逐
-     */
+    /** @brief 按后台 RPC 捕获的完整快照条件驱逐 */
     bool CompareAndEvict(const PluginRouteIdentity& identity);
 
-    /** @brief 匹配当前实例身份时延长租约 */
-    bool Renew(const PluginRouteIdentity& identity, std::chrono::milliseconds leaseTtl);
+    /** @brief 匹配实例身份且租约未过期时续租 */
+    bool Renew(const std::string& pluginId, const std::string& instanceId, std::chrono::milliseconds leaseTtl);
 
-    /** @brief 原子移除并返回所有已过期路由 */
+    /** @brief 记录一次健康失败，达到阈值时原子驱逐并返回路由 */
+    std::optional<PluginRoute> RecordHealthFailure(const PluginRouteIdentity& identity, std::uint32_t threshold);
+
+    /** @brief 成功 RPC 清零当前实例的连续健康失败次数 */
+    bool RecordHealthSuccess(const PluginRouteIdentity& identity);
+
     std::vector<PluginRoute> TakeExpiredRoutes();
 
-    /**
-     * @brief 兼容旧版仅 plugin_id 注销，仅允许删除 legacy 路由
-     */
-    bool UnregisterLegacy(const std::string& pluginId);
-
-    /** @brief 根据 plugin_id 获取完整路由快照 */
+    /** @brief 旧 plugin_id 查询兼容入口，返回一个有效实例 */
     std::optional<PluginRoute> FindRoute(const std::string& pluginId) const;
 
-    /** @brief 旧查询接口，仅供迁移期调用 */
+    std::optional<PluginRoute> FindInstance(const std::string& instanceId) const;
+    std::optional<PluginRoute> SelectByRouteKey(const std::string& routeKey);
     std::optional<int> FindPort(const std::string& pluginId) const;
-
     std::optional<std::string> FindPluginByFunction(const std::string& function) const;
-    /** @brief 根据 Model ID 解析模型插件标识 */
     std::optional<std::string> ResolveModelPluginId(int modelId) const;
     std::vector<PluginRoute> ListAll() const;
     size_t Count() const;
     void Clear();
 
 private:
-    bool RemoveIfMatches(const PluginRouteIdentity& identity);
-    void RemoveIndexes(const PluginRoute& route);
-    void AddIndexes(const PluginRoute& route);
+    bool RemoveIfMatches(const PluginRouteIdentity& identity, PluginRoute* removedRoute);
+    void AddRouteIndex(const PluginRoute& route);
+    void RemoveRouteIndex(const PluginRoute& route);
+    void RebuildCompatibilityIndexes();
+    bool HasStableDescriptorConflict(const PluginRegistrationClaim& claim) const;
+    static bool IsSameClaim(const PluginRoute& route, const PluginRegistrationClaim& claim);
+    static bool IsSameIdentity(const PluginRoute& route, const PluginRouteIdentity& identity);
 
     mutable bthread::Mutex m_mutex;
-    std::unordered_map<std::string, PluginRoute> m_routes;
+    std::unordered_map<std::string, PluginRoute> m_instances;
+    std::unordered_map<std::string, std::vector<std::string>> m_routeInstances;
+    std::unordered_map<std::string, std::vector<std::string>> m_pluginInstances;
+    std::unordered_map<std::string, std::size_t> m_routeRoundRobinCursor;
     std::unordered_map<std::string, std::string> m_funcToPlugin;
     std::unordered_map<int, std::string> m_modelIdToPlugin;
-    std::uint64_t m_nextGeneration = 1;
 };
 
 }  // namespace dcp

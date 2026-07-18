@@ -35,7 +35,7 @@ bool StandaloneApp::InitMasterAndWorker()
     m_workerComponent = std::make_shared<WorkerComponent>();
 
     // ZIP 插件元数据（plugin_id/catalog）由 model_manager 进程运行时自注册上报，
-    // PluginMetaStore 在收到 RegisterModel RPC 时填充；框架侧不再启动期预注册。
+    // PluginMetaStore 在收到 RegisterPlugin RPC 时填充；框架侧不再启动期预注册。
 
     m_workerAdapter = std::make_shared<WorkerComponentAdapter>(m_workerComponent);
     m_masterService = std::make_unique<JobManager>(m_workerAdapter, m_workerAdapter, m_workerAdapter);
@@ -95,7 +95,7 @@ void StandaloneApp::LogStartupInfo()
         }
         INFOLOG("Standalone 已在端口 %d 启动，已注册模型：%s", m_options.port, modelStream.str().c_str());
     }
-    INFOLOG("Worker plugin reg service ready — containers can register via RegisterModel RPC");
+    INFOLOG("Worker plugin reg service ready — containers can register via RegisterPlugin RPC");
 }
 
 bool StandaloneApp::Start()
@@ -115,14 +115,14 @@ bool StandaloneApp::Start()
         ERRLOG("无法初始化 SQLite 插件元数据存储");
     }
 
-    // 装配持久化回调：RegisterModel 成功后写入 SQLite（与分布式 WorkerApp::Start() 一致）
+    // 装配持久化回调：RegisterPlugin 成功后写入 SQLite（与分布式 WorkerApp::Start() 一致）
     m_workerComponent->GetRegService()->SetPersistCallback(
         [this](const std::string& pluginId, int port, const std::string& version, int catalogId,
                const std::string& modelInfo, const std::vector<std::string>& algorithms, const std::string& type) {
             m_workerComponent->SavePlugin(pluginId, port, version, catalogId, modelInfo, algorithms, type);
         });
 
-    // 装配移除回调：UnregisterModel / 驱逐时删除 SQLite 记录
+    // 装配移除回调：UnregisterPlugin / 驱逐时删除 SQLite 记录
     m_workerComponent->GetRegService()->SetRemoveCallback(
         [this](const std::string& pluginId) { m_workerComponent->DeletePlugin(pluginId); });
     m_workerComponent->GetRegService()->SetAllowedEndpointHosts(m_options.allowedPluginEndpointHosts);

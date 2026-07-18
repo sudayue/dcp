@@ -3,7 +3,7 @@
 # 统一架构：
 # - 复用 JobManager 的所有业务逻辑
 # - 通过 WorkerComponentAdapter 将 dcp_worker_core 能力适配到 Master 应用接口
-# - 插件通过 RegisterModel RPC 自注册到 WorkerComponent
+# - 插件通过 RegisterPlugin RPC 自注册到 WorkerComponent
 
 # standalone 核心逻辑（仅包含应用管理，业务逻辑复用 dcp_master_core + dcp_worker_core）
 add_library(dcp_standalone_core STATIC

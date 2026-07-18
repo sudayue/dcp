@@ -149,7 +149,7 @@ public:
 
 private:
     /// 通知上报 bthread 有算法变更待上报（去抖合并），调用方立即返回。
-    /// 由插件 RegisterModel/UnregisterModel 回调、执行期驱逐、健康探测驱逐触发。
+    /// 由插件 RegisterPlugin/UnregisterPlugin 回调、执行期驱逐、健康探测驱逐触发。
     void NotifyAlgorithmsChanged();
 
     /// 启动常驻上报 bthread（Start 中调用一次）

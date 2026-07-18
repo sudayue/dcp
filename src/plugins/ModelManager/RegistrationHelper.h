@@ -18,7 +18,7 @@ struct RegistrationContext
 {
     std::string pluginId;
     std::string instanceId;
-    dcp::worker::v1::RegisterModelRequest regReq;
+    dcp::worker::v1::RegisterPluginRequest regReq;
     std::string workerEndpoint;
 };
 
@@ -31,7 +31,7 @@ struct RegistrationContext
  */
 std::unique_ptr<RegistrationContext> PrepareRegistration(const std::string& pluginId, const std::string& pluginVersion,
                                                          const std::string& modelInfoJson, int catalogId,
-                                                         const std::vector<std::string>& algorithms, int actualPort,
+                                                         const std::vector<std::string>& algorithms,
                                                          const std::string& workerEndpoint,
                                                          const std::string& instanceId,
                                                          const std::string& advertisedEndpoint);

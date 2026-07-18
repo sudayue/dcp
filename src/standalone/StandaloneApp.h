@@ -10,7 +10,7 @@
  * StandaloneApp 本质上是 Master + Worker 同进程组合：
  * - 复用 JobManager 的所有业务逻辑
  * - 通过 WorkerComponentAdapter 提供 Master 应用接口
- * - 插件通过 RegisterModel RPC 自注册到 WorkerComponent
+ * - 插件通过 RegisterPlugin RPC 自注册到 WorkerComponent
  *
  * WorkerComponent 以 shared_ptr 共享所有权：StandaloneApp 与 JobDispatcher 各持一份，
  * 引用计数保证在飞 bthread 排空前 WorkerComponent 不会析构，避免关停时序悬垂指针。

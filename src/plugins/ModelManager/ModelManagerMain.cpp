@@ -118,14 +118,13 @@ int main(int argc, char* argv[])
     }
     std::string actualEndpoint = butil::endpoint2str(server.listen_address()).c_str();
 
-    int actualPort = server.listen_address().port;
     INFOLOG("%s v%s listening on %s", pluginId.c_str(), pluginVersion.c_str(), actualEndpoint.c_str());
 
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
 
     // 4. 自注册到 Worker
     const std::string advertisedEndpoint = FLAGS_advertise.empty() ? actualEndpoint : FLAGS_advertise;
-    auto regCtx = dcp::PrepareRegistration(pluginId, pluginVersion, modelInfoJson, catalogId, algorithms, actualPort,
+    auto regCtx = dcp::PrepareRegistration(pluginId, pluginVersion, modelInfoJson, catalogId, algorithms,
                                            FLAGS_register_to, instanceId, advertisedEndpoint);
 
     if (regCtx) {

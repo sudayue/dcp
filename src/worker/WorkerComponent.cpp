@@ -27,6 +27,7 @@ constexpr int64_t kHealthProbeIntervalUs = 30 * 1000 * 1000LL;  // 30s
 constexpr int64_t kLeaseCleanupIntervalUs = 1000 * 1000LL;      // 1s
 /// 健康探测 RPC 超时
 constexpr int kHealthCheckRpcTimeoutMs = 1000;
+constexpr std::uint32_t kHealthFailureThreshold = 2;
 }  // namespace
 
 WorkerComponent::WorkerComponent()
@@ -138,15 +139,37 @@ bool WorkerComponent::EvictPlugin(const PluginRoute& route, const char* reason)
     const bool removed = m_registry->CompareAndEvict(route.Identity());
     RemoveChannel(route);
     if (removed) {
-        DeletePlugin(route.pluginId);
-        WARNLOG("插件实例已驱逐: plugin_id=%s instance_id=%s generation=%llu reason=%s", route.pluginId.c_str(),
-                route.instanceId.c_str(), static_cast<unsigned long long>(route.generation), reason);
+        if (!m_registry->FindRoute(route.pluginId).has_value()) {
+            DeletePlugin(route.pluginId);
+        }
+        WARNLOG("插件实例已驱逐: plugin_id=%s instance_id=%s reason=%s", route.pluginId.c_str(),
+                route.instanceId.c_str(), reason);
         // 通知 WorkerApp 算法列表变更，上报 Master 从 ListAlgorithms 移除
         if (m_regService) {
             m_regService->NotifyAlgorithmsChanged();
         }
     }
     return removed;
+}
+
+bool WorkerComponent::RecordPluginHealthFailure(const PluginRoute& route, const char* reason)
+{
+    const auto removedRoute = m_registry->RecordHealthFailure(route.Identity(), kHealthFailureThreshold);
+    if (!removedRoute.has_value()) {
+        WARNLOG("Plugin 健康探测失败，等待再次确认: plugin_id=%s instance_id=%s reason=%s", route.pluginId.c_str(),
+                route.instanceId.c_str(), reason);
+        return false;
+    }
+    RemoveChannel(*removedRoute);
+    if (!m_registry->FindRoute(removedRoute->pluginId).has_value()) {
+        DeletePlugin(removedRoute->pluginId);
+    }
+    WARNLOG("Plugin 连续健康探测失败，实例已驱逐: plugin_id=%s instance_id=%s reason=%s",
+            removedRoute->pluginId.c_str(), removedRoute->instanceId.c_str(), reason);
+    if (m_regService) {
+        m_regService->NotifyAlgorithmsChanged();
+    }
+    return true;
 }
 
 void WorkerComponent::HandleExpiredRoutes(const std::vector<PluginRoute>& expiredRoutes)
@@ -156,9 +179,10 @@ void WorkerComponent::HandleExpiredRoutes(const std::vector<PluginRoute>& expire
     }
     for (const auto& route : expiredRoutes) {
         RemoveChannel(route);
-        DeletePlugin(route.pluginId);
-        WARNLOG("插件租约已过期: plugin_id=%s instance_id=%s generation=%llu", route.pluginId.c_str(),
-                route.instanceId.c_str(), static_cast<unsigned long long>(route.generation));
+        if (!m_registry->FindRoute(route.pluginId).has_value()) {
+            DeletePlugin(route.pluginId);
+        }
+        WARNLOG("插件租约已过期: plugin_id=%s instance_id=%s", route.pluginId.c_str(), route.instanceId.c_str());
     }
     if (m_regService) {
         m_regService->NotifyAlgorithmsChanged();
@@ -217,7 +241,7 @@ void* WorkerComponent::HealthProbeRoutine(void* arg)
                 }
                 auto entry = self->GetOrCreateChannel(route);
                 if (!entry || !entry->stub) {
-                    self->EvictPlugin(route, "no channel");
+                    self->RecordPluginHealthFailure(route, "no channel");
                     continue;
                 }
                 dcp::plugin::v1::PluginHealthCheckRequest hcReq;
@@ -226,7 +250,9 @@ void* WorkerComponent::HealthProbeRoutine(void* arg)
                 cntl.set_timeout_ms(kHealthCheckRpcTimeoutMs);
                 entry->stub->HealthCheck(&cntl, &hcReq, &hcResp, nullptr);
                 if (cntl.Failed() || hcResp.code() != 0) {
-                    self->EvictPlugin(route, cntl.Failed() ? "rpc failed" : "unhealthy");
+                    self->RecordPluginHealthFailure(route, cntl.Failed() ? "rpc failed" : "unhealthy");
+                } else {
+                    self->m_registry->RecordHealthSuccess(route.Identity());
                 }
             }
             nextHealthProbeUs = kHealthProbeIntervalUs;
@@ -287,16 +313,15 @@ bool WorkerComponent::ExecuteByPluginId(const std::string& pluginId,
     entry->stub->Execute(&cntl, &execRequest, response, nullptr);
 
     if (cntl.Failed()) {
-        WARNLOG("插件执行 RPC 失败: plugin_id=%s instance_id=%s generation=%llu endpoint=%s error=%s", pluginId.c_str(),
-                route->instanceId.c_str(), static_cast<unsigned long long>(route->generation),
-                route->advertisedEndpoint.c_str(), cntl.ErrorText().c_str());
-        // 层 2：传输失败大概率是插件进程已死（崩溃且未重注册）。
-        // 惰性清除死路由，避免后续调度持续命中死 port；清后触发算法变更上报 Master。
-        EvictPlugin(*route, "execute transport failure");
+        WARNLOG("插件执行 RPC 失败: plugin_id=%s instance_id=%s endpoint=%s error=%s", pluginId.c_str(),
+                route->instanceId.c_str(), route->advertisedEndpoint.c_str(), cntl.ErrorText().c_str());
+        RecordPluginHealthFailure(*route, "execute transport failure");
         response->set_code(kPluginErrorTransportError);
         response->set_message(std::string("插件执行 RPC 失败: ") + cntl.ErrorText());
         return false;
     }
+
+    m_registry->RecordHealthSuccess(route->Identity());
 
     return true;
 }
@@ -393,7 +418,6 @@ std::vector<dcp::v1::PluginInfo> WorkerComponent::ListLivePluginInfos() const
         plugin.set_port(route.port);
         plugin.set_instance_id(route.instanceId);
         plugin.set_advertised_endpoint(route.advertisedEndpoint);
-        plugin.set_generation(route.generation);
         plugin.set_metadata_digest(route.metadataDigest);
         plugin.set_plugin_type(route.pluginType);
         for (const auto& function : route.functions) {
@@ -408,7 +432,7 @@ std::vector<dcp::v1::PluginInfo> WorkerComponent::ListLivePluginInfos() const
 
 std::string WorkerComponent::BuildChannelKey(const PluginRoute& route)
 {
-    return route.advertisedEndpoint + "|" + route.instanceId + "|" + std::to_string(route.generation);
+    return route.advertisedEndpoint + "|" + route.instanceId;
 }
 
 std::shared_ptr<WorkerComponent::ChannelEntry> WorkerComponent::GetOrCreateChannel(const PluginRoute& route)
@@ -438,8 +462,8 @@ std::shared_ptr<WorkerComponent::ChannelEntry> WorkerComponent::GetOrCreateChann
     entry->stub = std::make_unique<dcp::plugin::v1::PluginRuntimeService_Stub>(&entry->channel);
     m_channels[channelKey] = entry;
 
-    INFOLOG("插件 Channel 已创建: endpoint=%s instance_id=%s generation=%llu", route.advertisedEndpoint.c_str(),
-            route.instanceId.c_str(), static_cast<unsigned long long>(route.generation));
+    INFOLOG("插件 Channel 已创建: endpoint=%s instance_id=%s", route.advertisedEndpoint.c_str(),
+            route.instanceId.c_str());
     return entry;
 }
 
