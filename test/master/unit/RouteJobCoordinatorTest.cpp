@@ -31,6 +31,15 @@ RouteJobDispatchResult AcceptTask(const WorkerDispatchTarget&, const std::string
     return {dcp::v1::OPERATION_CODE_OK, "ok"};
 }
 
+RouteCalculationDispatchResult CalculateTask(const WorkerDispatchTarget&, const std::string&, const std::string&)
+{
+    RouteCalculationDispatchResult result;
+    result.code = dcp::v1::OPERATION_CODE_OK;
+    result.message = "ok";
+    (*result.result.mutable_fields())["value"].set_string_value("calculated");
+    return result;
+}
+
 TEST(RouteJobCoordinatorTest, DistinguishesMissingRouteFromFullWorkers)
 {
     WorkerDirectory directory;
@@ -163,6 +172,19 @@ TEST(RouteJobCoordinatorTest, WorkerGatewayProjectsEventAndFailsJobOnUnregister)
     const auto record = coordinator.GetJob(started.jobId);
     ASSERT_TRUE(record.has_value());
     EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, record->state);
+}
+
+TEST(RouteJobCoordinatorTest, CalculateUsesRouteSelectionWithoutCreatingJob)
+{
+    WorkerDirectory directory;
+    RegisterWorkerRoute(&directory, "worker-a", "instance-a", "model/7");
+    RouteJobCoordinator coordinator(directory, AcceptTask, CalculateTask);
+
+    const RouteCalculationResult result = coordinator.Calculate("model/7", "{}");
+
+    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, result.code);
+    EXPECT_EQ("calculated", result.result.fields().at("value").string_value());
+    EXPECT_EQ(0U, coordinator.JobCount());
 }
 
 }  // namespace

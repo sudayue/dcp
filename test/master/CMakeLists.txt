@@ -6,6 +6,7 @@ set(DCP_MASTER_TEST_INCLUDES
     ${PROJECT_SOURCE_DIR}/src/master
     ${PROJECT_SOURCE_DIR}/src/worker
     ${PROJECT_SOURCE_DIR}/test/common/integration
+    ${PROJECT_SOURCE_DIR}/test/master/integration
 )
 
 set(DCP_MASTER_WORKER_TEST_INCLUDES

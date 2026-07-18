@@ -36,6 +36,15 @@ struct RouteJobStartResult
     std::string jobId;
 };
 
+struct RouteCalculationDispatchResult
+{
+    dcp::v1::OperationCode code = dcp::v1::OPERATION_CODE_UNAVAILABLE;
+    std::string message;
+    google::protobuf::Struct result;
+};
+
+using RouteCalculationResult = RouteCalculationDispatchResult;
+
 struct MasterJobRecord
 {
     std::string jobId;
@@ -66,8 +75,11 @@ class RouteJobCoordinator
 public:
     using DispatchTaskFunction = std::function<RouteJobDispatchResult(const WorkerDispatchTarget&, const std::string&,
                                                                       const std::string&, const std::string&)>;
+    using CalculateTaskFunction = std::function<RouteCalculationDispatchResult(const WorkerDispatchTarget&,
+                                                                               const std::string&, const std::string&)>;
 
     RouteJobCoordinator(WorkerDirectory& workerDirectory, DispatchTaskFunction dispatchTask,
+                        CalculateTaskFunction calculateTask = {},
                         std::chrono::milliseconds sweepInterval = std::chrono::milliseconds(1000));
     ~RouteJobCoordinator();
 
@@ -75,7 +87,9 @@ public:
     RouteJobCoordinator& operator=(const RouteJobCoordinator&) = delete;
 
     RouteJobStartResult StartJob(const std::string& routeKey, const std::string& payloadJson);
+    RouteCalculationResult Calculate(const std::string& routeKey, const std::string& payloadJson);
     std::optional<MasterJobRecord> GetJob(const std::string& jobId) const;
+    std::size_t JobCount() const;
     JobEventApplyResult ApplyEvent(const dcp::v1::ReportJobEventRequest& request);
     void FailJobsForWorker(const std::string& endpoint, const std::string& workerInstanceId,
                            const std::string& errorMessage);
@@ -92,6 +106,7 @@ private:
 
     WorkerDirectory& m_workerDirectory;
     DispatchTaskFunction m_dispatchTask;
+    CalculateTaskFunction m_calculateTask;
     std::chrono::milliseconds m_sweepInterval;
     mutable bthread::Mutex m_mutex;
     std::unordered_map<std::string, MasterJobRecord> m_jobs;

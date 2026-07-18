@@ -12,17 +12,37 @@
 
 #include <nlohmann/json.hpp>
 
-#include "Protocol/ProtocolValidation.h"
 #include "Base/Uuid.h"
+#include "Protocol/ProtocolValidation.h"
 
 namespace dcp {
 
 RouteJobCoordinator::RouteJobCoordinator(WorkerDirectory& workerDirectory, DispatchTaskFunction dispatchTask,
-                                         std::chrono::milliseconds sweepInterval)
+                                         CalculateTaskFunction calculateTask, std::chrono::milliseconds sweepInterval)
     : m_workerDirectory(workerDirectory),
       m_dispatchTask(std::move(dispatchTask)),
+      m_calculateTask(std::move(calculateTask)),
       m_sweepInterval(std::max(std::chrono::milliseconds(1), sweepInterval))
 {
+}
+
+RouteCalculationResult RouteJobCoordinator::Calculate(const std::string& routeKey, const std::string& payloadJson)
+{
+    const nlohmann::json payload = nlohmann::json::parse(payloadJson, nullptr, false);
+    if (!IsValidRouteKey(routeKey) || payload.is_discarded() || !payload.is_object()) {
+        return {dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "route_key 或 JSON payload 无效", {}};
+    }
+    const WorkerRouteSelectionResult selection = m_workerDirectory.SelectRouteForTask(routeKey);
+    if (!selection.target.has_value()) {
+        const bool isMissing = selection.status == WorkerRouteSelectionStatus::kNotFound;
+        return {isMissing ? dcp::v1::OPERATION_CODE_NOT_FOUND : dcp::v1::OPERATION_CODE_UNAVAILABLE,
+                isMissing ? "route_key 没有可用 Worker" : "支持 route_key 的 Worker 均已满载",
+                {}};
+    }
+    if (!m_calculateTask) {
+        return {dcp::v1::OPERATION_CODE_NOT_SUPPORTED, "同步 route 计算 Adapter 未装配", {}};
+    }
+    return m_calculateTask(*selection.target, routeKey, payloadJson);
 }
 
 RouteJobCoordinator::~RouteJobCoordinator()
@@ -78,6 +98,12 @@ std::optional<MasterJobRecord> RouteJobCoordinator::GetJob(const std::string& jo
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto job = m_jobs.find(jobId);
     return job == m_jobs.end() ? std::nullopt : std::optional<MasterJobRecord>(job->second);
+}
+
+std::size_t RouteJobCoordinator::JobCount() const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    return m_jobs.size();
 }
 
 JobEventApplyResult RouteJobCoordinator::ApplyEvent(const dcp::v1::ReportJobEventRequest& request)

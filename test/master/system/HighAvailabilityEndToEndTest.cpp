@@ -33,6 +33,7 @@
 
 #include "MasterApp.h"
 #include "PortUtils.h"
+#include "RouteWorkerTestServer.h"
 #include "Runtime/WorkerSchedulerClient.h"
 #include "TestHelpers.h"
 #include "scheduler.pb.h"
@@ -131,35 +132,21 @@ TEST_F(HighAvailabilityEndToEndTest, WorkerFailover_Complete)
         GTEST_SKIP() << "Cannot allocate available ports";
     }
 
-    std::string masterControlAddress = "127.0.0.1:" + std::to_string(masterControlPort);
     MasterAppOptions masterOpts;
     masterOpts.port = masterPort;
     masterOpts.workerControlPort = masterControlPort;
     MasterApp app(masterOpts);
-    auto _bundle = MakeStandaloneExecutor();
-    ASSERT_TRUE(app.Start(std::move(_bundle)));
+    ASSERT_TRUE(app.Start());
+    test::RouteWorkerTestServer worker1(worker1Port, masterControlPort);
+    test::RouteWorkerTestServer worker2(worker2Port, masterControlPort);
+    ASSERT_TRUE(worker1.Start("model/0", "bellhop-tl"));
+    ASSERT_TRUE(worker2.Start("model/0", "bellhop-tl"));
 
     fs::path outputDir1 = fs::temp_directory_path() / "dcp_e2e_worker1";
     fs::path outputDir2 = fs::temp_directory_path() / "dcp_e2e_worker2";
     fs::create_directories(outputDir1);
     fs::create_directories(outputDir2);
     std::error_code ec;
-
-    WorkerSchedulerClient client1;
-    ASSERT_TRUE(client1.Init(masterControlAddress));
-    dcp::v1::RegisterWorkerRequest regReq1;
-    regReq1.set_endpoint("127.0.0.1:" + std::to_string(worker1Port));
-    dcp::v1::RegisterWorkerResponse regResp1;
-    client1.RegisterWorker(regReq1, &regResp1);
-    ASSERT_EQ(regResp1.code(), 0);
-
-    WorkerSchedulerClient client2;
-    ASSERT_TRUE(client2.Init(masterControlAddress));
-    dcp::v1::RegisterWorkerRequest regReq2;
-    regReq2.set_endpoint("127.0.0.1:" + std::to_string(worker2Port));
-    dcp::v1::RegisterWorkerResponse regResp2;
-    client2.RegisterWorker(regReq2, &regResp2);
-    ASSERT_EQ(regResp2.code(), 0);
 
     // 等待 Worker 注册完成（实际检查而非盲等）
     ASSERT_TRUE(WaitForWorkerRegistered(app, "127.0.0.1:" + std::to_string(worker1Port)));
@@ -261,8 +248,7 @@ TEST_F(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance)
     masterOpts.port = masterPort;
     masterOpts.workerControlPort = masterControlPort;
     MasterApp app(masterOpts);
-    auto _bundle = MakeStandaloneExecutor();
-    ASSERT_TRUE(app.Start(std::move(_bundle)));
+    ASSERT_TRUE(app.Start());
 
     fs::path outputDir = fs::temp_directory_path() / "dcp_e2e_jitter";
     fs::create_directories(outputDir);
@@ -345,13 +331,17 @@ TEST_F(HighAvailabilityEndToEndTest, MultiWorker_Failover)
         GTEST_SKIP() << "Cannot allocate available ports";
     }
 
-    std::string masterControlAddress = "127.0.0.1:" + std::to_string(masterControlPort);
     MasterAppOptions masterOpts;
     masterOpts.port = masterPort;
     masterOpts.workerControlPort = masterControlPort;
     MasterApp app(masterOpts);
-    auto _bundle = MakeStandaloneExecutor();
-    ASSERT_TRUE(app.Start(std::move(_bundle)));
+    ASSERT_TRUE(app.Start());
+    test::RouteWorkerTestServer worker1(worker1Port, masterControlPort);
+    test::RouteWorkerTestServer worker2(worker2Port, masterControlPort);
+    test::RouteWorkerTestServer worker3(worker3Port, masterControlPort);
+    ASSERT_TRUE(worker1.Start("model/0", "bellhop-tl"));
+    ASSERT_TRUE(worker2.Start("model/0", "bellhop-tl"));
+    ASSERT_TRUE(worker3.Start("model/0", "bellhop-tl"));
 
     fs::path outputDir1 = fs::temp_directory_path() / "dcp_e2e_multi1";
     fs::path outputDir2 = fs::temp_directory_path() / "dcp_e2e_multi2";
@@ -360,23 +350,6 @@ TEST_F(HighAvailabilityEndToEndTest, MultiWorker_Failover)
     fs::create_directories(outputDir2);
     fs::create_directories(outputDir3);
     std::error_code ec;
-
-    WorkerSchedulerClient client1, client2, client3;
-    ASSERT_TRUE(client1.Init(masterControlAddress));
-    ASSERT_TRUE(client2.Init(masterControlAddress));
-    ASSERT_TRUE(client3.Init(masterControlAddress));
-
-    dcp::v1::RegisterWorkerRequest regReq1, regReq2, regReq3;
-    regReq1.set_endpoint("127.0.0.1:" + std::to_string(worker1Port));
-    regReq2.set_endpoint("127.0.0.1:" + std::to_string(worker2Port));
-    regReq3.set_endpoint("127.0.0.1:" + std::to_string(worker3Port));
-    dcp::v1::RegisterWorkerResponse regResp1, regResp2, regResp3;
-    client1.RegisterWorker(regReq1, &regResp1);
-    client2.RegisterWorker(regReq2, &regResp2);
-    client3.RegisterWorker(regReq3, &regResp3);
-    ASSERT_EQ(regResp1.code(), 0);
-    ASSERT_EQ(regResp2.code(), 0);
-    ASSERT_EQ(regResp3.code(), 0);
 
     // 实际检查注册状态（替代盲等200ms + 3个 WaitForWorkerRegistered 盲等 1s）
     ASSERT_TRUE(WaitForWorkerRegistered(app, "127.0.0.1:" + std::to_string(worker1Port)));

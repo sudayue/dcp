@@ -15,12 +15,19 @@
 #include "Adapter/WorkerComponentAdapter.h"
 #include "Gateway/MasterHttpGateway.h"
 #include "Job/JobManager.h"
+#include "Job/RouteJobCoordinator.h"
 #include "Log/Log.h"
 #include "PluginManager/PluginRegService.h"
+#include "Scheduler/WorkerDirectory.h"
 #include "WorkerComponent.h"
 #include "plugins/PluginConstants.h"
 
 namespace dcp {
+
+namespace {
+constexpr char kLocalWorkerEndpoint[] = "standalone-local";
+constexpr char kLocalWorkerInstanceId[] = "standalone-instance";
+}  // namespace
 
 StandaloneApp::StandaloneApp(const Options& options) : m_options(options) {}
 
@@ -46,7 +53,48 @@ bool StandaloneApp::InitMasterAndWorker()
         ERRLOG("无法初始化 Master 作业模块");
         return false;
     }
-    m_httpGateway = std::make_unique<MasterHttpGateway>(*m_masterService);
+    m_workerDirectory = std::make_unique<WorkerDirectory>();
+    m_workerDirectory->RegisterWorker(kLocalWorkerEndpoint, kLocalWorkerInstanceId);
+    m_routeJobCoordinator = std::make_unique<RouteJobCoordinator>(
+        *m_workerDirectory,
+        [this](const WorkerDispatchTarget&, const std::string& jobId, const std::string& routeKey,
+               const std::string& payloadJson) {
+            dcp::v1::StartTaskRequest request;
+            request.set_job_id(jobId);
+            request.set_route_key(routeKey);
+            request.set_payload_json(payloadJson);
+            dcp::v1::StartTaskResponse response;
+            m_workerComponent->StartTask(request, &response);
+            return RouteJobDispatchResult{response.status().code(), response.status().message()};
+        },
+        [this](const WorkerDispatchTarget&, const std::string& routeKey, const std::string& payloadJson) {
+            dcp::v1::CalculateTaskRequest request;
+            request.set_route_key(routeKey);
+            request.set_payload_json(payloadJson);
+            dcp::v1::CalculateTaskResponse response;
+            m_workerComponent->CalculateTask(request, &response);
+            RouteCalculationDispatchResult result;
+            result.code = response.status().code();
+            result.message = response.status().message();
+            result.result.CopyFrom(response.result());
+            return result;
+        });
+    m_workerComponent->GetRegService()->SetAlgorithmsChangedCallback([this]() { RefreshLocalSnapshot(); });
+    m_workerComponent->SetTaskLoadChangedCallback([this]() { RefreshLocalSnapshot(); });
+    m_workerComponent->SetTaskEventCallback([this](const WorkerTaskEvent& event) {
+        dcp::v1::ReportJobEventRequest request;
+        request.set_endpoint(kLocalWorkerEndpoint);
+        request.set_worker_instance_id(kLocalWorkerInstanceId);
+        request.set_job_id(event.jobId);
+        request.set_event_revision(event.eventRevision);
+        request.set_state(event.state);
+        request.set_progress_percent(event.progressPercent);
+        request.mutable_result()->CopyFrom(event.result);
+        request.set_error_message(event.errorMessage);
+        m_routeJobCoordinator->ApplyEvent(request);
+    });
+    RefreshLocalSnapshot();
+    m_httpGateway = std::make_unique<MasterHttpGateway>(*m_masterService, *m_routeJobCoordinator, *m_workerDirectory);
 
     return true;
 }
@@ -128,10 +176,13 @@ bool StandaloneApp::Start()
 
     // 启动健康探测：清理崩溃且永不重注册的插件残留路由（层 3）
     m_workerComponent->StartHealthProbe();
+    m_workerComponent->StartTaskMonitor();
 
     if (!InitServer()) {
         return false;
     }
+
+    m_routeJobCoordinator->Start();
 
     LogStartupInfo();
 
@@ -157,6 +208,9 @@ void StandaloneApp::Stop()
         m_server.reset();
     }
     m_httpGateway.reset();
+    if (m_routeJobCoordinator) {
+        m_routeJobCoordinator->Stop();
+    }
     // 步骤 2：销毁 JobManager，等待所有进行中 bthread 结束。
     if (m_masterService) {
         m_masterService.reset();
@@ -167,14 +221,51 @@ void StandaloneApp::Stop()
         m_workerComponent->StopAll();
         m_workerComponent.reset();
     }
+    m_routeJobCoordinator.reset();
+    m_workerDirectory.reset();
     m_started = false;
     INFOLOG("Standalone stopped");
 }
 
 void StandaloneApp::QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response)
 {
-    if (m_masterService) {
-        m_masterService->QueryJob(jobId, response);
+    if (!m_routeJobCoordinator) {
+        return;
+    }
+    const auto record = m_routeJobCoordinator->GetJob(jobId);
+    if (!record.has_value()) {
+        response->set_code(1002);
+        response->set_message("Job 不存在");
+        return;
+    }
+    response->set_found(true);
+    response->set_job_id(record->jobId);
+    response->set_progress(static_cast<double>(record->progressPercent) / 100.0);
+    response->mutable_result()->CopyFrom(record->result);
+}
+
+void StandaloneApp::RefreshLocalSnapshot()
+{
+    if (!m_workerDirectory || !m_workerComponent) {
+        return;
+    }
+    WorkerPluginSnapshot snapshot;
+    snapshot.endpoint = kLocalWorkerEndpoint;
+    snapshot.workerInstanceId = kLocalWorkerInstanceId;
+    snapshot.revision = ++m_localSnapshotRevision;
+    snapshot.supportedRouteKeys = m_workerComponent->ListSupportedRouteKeys();
+    snapshot.activeTasks = static_cast<std::uint32_t>(m_workerComponent->ActiveTaskCount());
+    snapshot.maxTasks = static_cast<std::uint32_t>(m_workerComponent->MaxTaskCount());
+    snapshot.compatibilityPlugins = m_workerComponent->ListLivePluginInfos();
+    for (const auto& mapping : m_workerComponent->ListLegacyPluginRoutes()) {
+        dcp::v1::LegacyPluginRoute route;
+        route.set_plugin_id(mapping.first);
+        route.set_route_key(mapping.second);
+        snapshot.legacyPluginRoutes.push_back(std::move(route));
+    }
+    const SnapshotApplyResult result = m_workerDirectory->ApplySnapshot(snapshot);
+    if (!result.IsAccepted()) {
+        WARNLOG("Standalone 本地能力快照更新失败：%s", result.message.c_str());
     }
 }
 

@@ -202,5 +202,27 @@ TEST(WorkerDirectoryTest, RejectsInvalidLegacyPluginRoute)
     EXPECT_FALSE(directory.SelectRoute("plugin-a").has_value());
 }
 
+TEST(WorkerDirectoryTest, ResolvesLegacyPluginRouteAndRejectsAmbiguity)
+{
+    WorkerDirectory directory;
+    directory.RegisterWorker("worker-a", "instance-a");
+    directory.RegisterWorker("worker-b", "instance-b");
+    auto first = MakeSnapshot("worker-a", "instance-a", 1, MakePlugin("plugin-a", 1, "a"));
+    first.supportedRouteKeys = {"model/1"};
+    first.legacyPluginRoutes.front().set_route_key("model/1");
+    ASSERT_TRUE(directory.ApplySnapshot(first).IsAccepted());
+
+    const auto resolved = directory.ResolveLegacyPluginRoute("plugin-a");
+    EXPECT_EQ(LegacyRouteLookupStatus::kResolved, resolved.status);
+    EXPECT_EQ("model/1", resolved.routeKey);
+    EXPECT_EQ(LegacyRouteLookupStatus::kNotFound, directory.ResolveLegacyPluginRoute("missing").status);
+
+    auto second = MakeSnapshot("worker-b", "instance-b", 1, MakePlugin("plugin-a", 1, "a"));
+    second.supportedRouteKeys = {"model/2"};
+    second.legacyPluginRoutes.front().set_route_key("model/2");
+    ASSERT_TRUE(directory.ApplySnapshot(second).IsAccepted());
+    EXPECT_EQ(LegacyRouteLookupStatus::kAmbiguous, directory.ResolveLegacyPluginRoute("plugin-a").status);
+}
+
 }  // namespace
 }  // namespace dcp

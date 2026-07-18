@@ -44,4 +44,19 @@ void WorkerExecutionServiceImpl::GetTask(google::protobuf::RpcController* contro
     m_workerComponent->GetTask(*request, response);
 }
 
+void WorkerExecutionServiceImpl::CalculateTask(google::protobuf::RpcController* controller,
+                                               const dcp::v1::CalculateTaskRequest* request,
+                                               dcp::v1::CalculateTaskResponse* response,
+                                               google::protobuf::Closure* done)
+{
+    (void)controller;
+    brpc::ClosureGuard doneGuard(done);
+    if (m_workerComponent == nullptr || request == nullptr) {
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_INTERNAL_ERROR);
+        response->mutable_status()->set_message("WorkerComponent 未初始化");
+        return;
+    }
+    m_workerComponent->CalculateTask(*request, response);
+}
+
 }  // namespace dcp

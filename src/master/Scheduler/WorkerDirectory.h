@@ -77,6 +77,20 @@ struct WorkerRouteSelectionResult
     std::optional<WorkerDispatchTarget> target;
 };
 
+enum class LegacyRouteLookupStatus
+{
+    kResolved,
+    kNotFound,
+    kAmbiguous,
+};
+
+/** @brief 旧 plugin_id 到 route_key 的兼容解析结果 */
+struct LegacyRouteLookupResult
+{
+    LegacyRouteLookupStatus status = LegacyRouteLookupStatus::kNotFound;
+    std::string routeKey;
+};
+
 /**
  * @brief 保存最新 Worker 插件快照并提供插件亲和选择
  *
@@ -111,6 +125,9 @@ public:
     /** @brief 按 route_key 和负载选择 Worker，并区分路由不存在与满载 */
     WorkerRouteSelectionResult SelectRouteForTask(const std::string& routeKey,
                                                   const std::unordered_set<std::string>& excludedEndpoints = {});
+
+    /** @brief 从新鲜快照解析旧 HTTP plugin_id，歧义时拒绝猜测 */
+    LegacyRouteLookupResult ResolveLegacyPluginRoute(const std::string& pluginId) const;
 
     /** @brief 判断指定 Worker 会话是否仍为当前实例且快照新鲜 */
     bool IsWorkerAvailable(const std::string& endpoint, const std::string& workerInstanceId) const;

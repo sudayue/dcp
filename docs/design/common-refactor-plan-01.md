@@ -702,13 +702,26 @@ message GetTaskResponse {
     string error_message = 6;
 }
 
+message CalculateTaskRequest {
+    string route_key = 1;
+    string payload_json = 2;
+}
+
+message CalculateTaskResponse {
+    OperationStatus status = 1;
+    google.protobuf.Struct result = 2;
+}
+
 service WorkerExecutionService {
     rpc StartTask(StartTaskRequest) returns (StartTaskResponse);
     rpc GetTask(GetTaskRequest) returns (GetTaskResponse);
+    rpc CalculateTask(CalculateTaskRequest) returns (CalculateTaskResponse);
 }
 ```
 
 Master 不向 Worker 发送 `plugin_id` 或 `instance_id`。
+
+`CalculateTask` 是同步计算专用调用，不创建 Master Job、Worker TaskBinding 或 Plugin ExecutionRecord。
 
 ---
 

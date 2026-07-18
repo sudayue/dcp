@@ -99,8 +99,9 @@ bool MasterApp::Start(std::shared_ptr<ExecutionPort> executionPort)
             return false;
         }
         m_routeJobCoordinator = std::make_unique<RouteJobCoordinator>(
-            *m_workerDirectory, [this](const WorkerDispatchTarget& target, const std::string& jobId,
-                                       const std::string& routeKey, const std::string& payloadJson) {
+            *m_workerDirectory,
+            [this](const WorkerDispatchTarget& target, const std::string& jobId, const std::string& routeKey,
+                   const std::string& payloadJson) {
                 brpc::Channel* channel = m_workerChannelPool->GetChannel(target.endpoint);
                 if (channel == nullptr) {
                     return RouteJobDispatchResult{dcp::v1::OPERATION_CODE_UNAVAILABLE, "无法连接选定的 Worker"};
@@ -118,8 +119,32 @@ bool MasterApp::Start(std::shared_ptr<ExecutionPort> executionPort)
                                                   "Worker StartTask RPC 失败: " + controller.ErrorText()};
                 }
                 return RouteJobDispatchResult{response.status().code(), response.status().message()};
+            },
+            [this](const WorkerDispatchTarget& target, const std::string& routeKey, const std::string& payloadJson) {
+                brpc::Channel* channel = m_workerChannelPool->GetChannel(target.endpoint);
+                if (channel == nullptr) {
+                    return RouteCalculationDispatchResult{
+                        dcp::v1::OPERATION_CODE_UNAVAILABLE, "无法连接选定的 Worker", {}};
+                }
+                dcp::v1::WorkerExecutionService_Stub stub(channel);
+                brpc::Controller controller;
+                dcp::v1::CalculateTaskRequest request;
+                request.set_route_key(routeKey);
+                request.set_payload_json(payloadJson);
+                dcp::v1::CalculateTaskResponse response;
+                stub.CalculateTask(&controller, &request, &response, nullptr);
+                if (controller.Failed()) {
+                    return RouteCalculationDispatchResult{dcp::v1::OPERATION_CODE_UNAVAILABLE,
+                                                          "Worker CalculateTask RPC 失败: " + controller.ErrorText(),
+                                                          {}};
+                }
+                RouteCalculationDispatchResult result;
+                result.code = response.status().code();
+                result.message = response.status().message();
+                result.result.CopyFrom(response.result());
+                return result;
             });
-        m_httpGateway = std::make_unique<MasterHttpGateway>(*m_jobManager);
+        m_httpGateway = std::make_unique<MasterHttpGateway>(*m_jobManager, *m_routeJobCoordinator, *m_workerDirectory);
         m_workerControlGateway =
             std::make_unique<WorkerControlGateway>(*m_workerDirectory, m_routeJobCoordinator.get());
         m_jobManagerInitialized = true;

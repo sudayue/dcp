@@ -14,10 +14,13 @@
 
 #include <brpc/controller.h>
 #include <bthread/bthread.h>
+#include <nlohmann/json.hpp>
 
-#include "PluginManager/PluginRegService.h"
-#include "plugins/PluginConstants.h"
+#include "Base/Uuid.h"
 #include "Log/Log.h"
+#include "PluginManager/PluginRegService.h"
+#include "Protocol/ProtocolValidation.h"
+#include "plugins/PluginConstants.h"
 
 namespace dcp {
 
@@ -264,6 +267,55 @@ void WorkerComponent::StartTask(const dcp::v1::StartTaskRequest& request, dcp::v
 void WorkerComponent::GetTask(const dcp::v1::GetTaskRequest& request, dcp::v1::GetTaskResponse* response) const
 {
     m_taskCoordinator->GetTask(request, response);
+}
+
+void WorkerComponent::CalculateTask(const dcp::v1::CalculateTaskRequest& request,
+                                    dcp::v1::CalculateTaskResponse* response)
+{
+    const nlohmann::json payload = nlohmann::json::parse(request.payload_json(), nullptr, false);
+    if (!IsValidRouteKey(request.route_key()) || payload.is_discarded() || !payload.is_object()) {
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT);
+        response->mutable_status()->set_message("route_key 或 JSON payload 无效");
+        return;
+    }
+    const auto target = SelectExecutionTarget(request.route_key());
+    if (!target.has_value()) {
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_NOT_FOUND);
+        response->mutable_status()->set_message("route_key 无可用 Plugin 实例");
+        return;
+    }
+    const PluginRoute route = ToPluginRoute(*target);
+    const auto entry = GetOrCreateChannel(route);
+    if (!entry || !entry->stub) {
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
+        response->mutable_status()->set_message("无法连接 Plugin 实例");
+        return;
+    }
+
+    dcp::plugin::v1::PluginExecuteRequest pluginRequest;
+    pluginRequest.set_request_id(GenerateUuidV4());
+    pluginRequest.set_plugin_id(target->pluginId);
+    pluginRequest.set_payload_json(request.payload_json());
+    pluginRequest.set_timeout_ms(static_cast<int32_t>(kDefaultPluginTimeoutMs));
+    dcp::plugin::v1::PluginExecuteResponse pluginResponse;
+    brpc::Controller controller;
+    controller.set_timeout_ms(pluginRequest.timeout_ms());
+    entry->stub->Execute(&controller, &pluginRequest, &pluginResponse, nullptr);
+    if (controller.Failed()) {
+        RecordPluginHealthFailure(route, "calculate transport failure");
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
+        response->mutable_status()->set_message("Plugin 同步执行 RPC 失败: " + controller.ErrorText());
+        return;
+    }
+    m_registry->RecordHealthSuccess(route.Identity());
+    if (pluginResponse.code() != kPluginErrorOk) {
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_INTERNAL_ERROR);
+        response->mutable_status()->set_message(pluginResponse.message());
+        return;
+    }
+    response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
+    response->mutable_status()->set_message(pluginResponse.message());
+    response->mutable_result()->CopyFrom(pluginResponse.result().result());
 }
 
 std::size_t WorkerComponent::ActiveTaskCount() const

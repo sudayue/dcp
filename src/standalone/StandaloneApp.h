@@ -39,8 +39,10 @@ inline constexpr const char* kDefaultStandalonePluginDatabasePath = "data/plugin
 
 class JobManager;
 class MasterHttpGateway;
+class RouteJobCoordinator;
 class WorkerComponent;
 class WorkerComponentAdapter;
+class WorkerDirectory;
 
 /**
  * @class StandaloneApp
@@ -137,14 +139,19 @@ private:
     std::atomic<bool> m_started{false};
     std::unique_ptr<JobManager> m_masterService;
     std::unique_ptr<MasterHttpGateway> m_httpGateway;
+    std::unique_ptr<WorkerDirectory> m_workerDirectory;
+    std::unique_ptr<RouteJobCoordinator> m_routeJobCoordinator;
     std::shared_ptr<WorkerComponent> m_workerComponent;
     std::shared_ptr<WorkerComponentAdapter> m_workerAdapter;
     std::unique_ptr<brpc::Server> m_server;
+    std::uint64_t m_localSnapshotRevision = 0;
 
     /// 创建 JobManager + WorkerComponent 并注入执行器
     bool InitMasterAndWorker();
     /// 创建 brpc Server 并注册服务
     bool InitServer();
+    /// 将本地 Worker 当前能力投影为 Master 可调度快照
+    void RefreshLocalSnapshot();
     /// 输出启动日志信息
     void LogStartupInfo();
 };

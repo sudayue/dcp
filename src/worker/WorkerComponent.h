@@ -105,6 +105,7 @@ public:
     /** @brief 创建并查询绑定到固定 Plugin 实例的异步任务 */
     void StartTask(const dcp::v1::StartTaskRequest& request, dcp::v1::StartTaskResponse* response);
     void GetTask(const dcp::v1::GetTaskRequest& request, dcp::v1::GetTaskResponse* response) const;
+    void CalculateTask(const dcp::v1::CalculateTaskRequest& request, dcp::v1::CalculateTaskResponse* response);
 
     std::size_t ActiveTaskCount() const;
     std::size_t MaxTaskCount() const;

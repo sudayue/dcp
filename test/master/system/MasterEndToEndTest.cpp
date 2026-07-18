@@ -36,7 +36,7 @@
 
 #include "MasterApp.h"
 #include "PortUtils.h"
-#include "Runtime/WorkerSchedulerClient.h"
+#include "RouteWorkerTestServer.h"
 #include "TestHelpers.h"
 #include "scheduler.pb.h"
 
@@ -91,13 +91,6 @@ bool IsValidUuid(const std::string& id)
     return true;
 }
 
-// 创建 TestPluginRuntime 作为本地执行器，用于传给 MasterApp::Start()。
-// TestPluginRuntime 同时实现 ExecutionPort，直接上转型共享所有权。
-std::shared_ptr<dcp::test::TestPluginRuntime> MakeStandaloneExecutor()
-{
-    return std::make_shared<dcp::test::TestPluginRuntime>();
-}
-
 }  // namespace
 
 // ==================== 测试夹具 ====================
@@ -126,17 +119,18 @@ TEST_F(MasterEndToEndTest, Http_SubmitAndQuery_Job)
 {
     const int port = dcp::test::AllocateAvailablePort();
     const int controlPort = dcp::test::AllocateAvailablePort();
-    if (port <= 0 || controlPort <= 0) {
+    const int workerPort = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || controlPort <= 0 || workerPort <= 0) {
         GTEST_SKIP() << "cannot allocate loopback port in current environment";
     }
 
-    const std::string listenAddress = "127.0.0.1:" + std::to_string(port);
     dcp::MasterAppOptions masterOpts;
     masterOpts.port = port;
     masterOpts.workerControlPort = controlPort;
     dcp::MasterApp app(masterOpts);
-    auto executor = MakeStandaloneExecutor();
-    ASSERT_TRUE(app.Start(std::move(executor)));
+    ASSERT_TRUE(app.Start());
+    dcp::test::RouteWorkerTestServer worker(workerPort, controlPort);
+    ASSERT_TRUE(worker.Start("model/0", "bellhop-tl"));
 
     // HTTP 提交作业
     brpc::Channel httpChannel;
@@ -180,18 +174,18 @@ TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd)
 {
     const int port = dcp::test::AllocateAvailablePort();
     const int controlPort = dcp::test::AllocateAvailablePort();
-    if (port <= 0 || controlPort <= 0) {
+    const int workerPort = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || controlPort <= 0 || workerPort <= 0) {
         GTEST_SKIP() << "cannot allocate loopback port in current environment";
     }
 
-    const std::string listenAddress = "127.0.0.1:" + std::to_string(port);
-    const std::string controlAddress = "127.0.0.1:" + std::to_string(controlPort);
     dcp::MasterAppOptions masterOpts;
     masterOpts.port = port;
     masterOpts.workerControlPort = controlPort;
     dcp::MasterApp app(masterOpts);
-    auto executor = MakeStandaloneExecutor();
-    ASSERT_TRUE(app.Start(std::move(executor)));
+    ASSERT_TRUE(app.Start());
+    dcp::test::RouteWorkerTestServer worker(workerPort, controlPort);
+    ASSERT_TRUE(worker.Start("model/0", "bellhop-tl"));
 
     brpc::Channel httpChannel;
     brpc::ChannelOptions httpOptions;
@@ -202,14 +196,6 @@ TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd)
     fs::path outputDir = fs::temp_directory_path() / "dcp_e2e_multi_strategy";
     fs::create_directories(outputDir);
     std::error_code ec;
-
-    // 启动 Worker（用于心跳保活）
-    dcp::WorkerSchedulerClient schedulerClient;
-    ASSERT_TRUE(schedulerClient.Init(controlAddress));
-    dcp::v1::RegisterWorkerRequest regReq;
-    regReq.set_endpoint("127.0.0.1:9204");
-    dcp::v1::RegisterWorkerResponse regResp;
-    schedulerClient.RegisterWorker(regReq, &regResp);
 
     // 提交作业
     brpc::Controller submitCntl;
@@ -248,18 +234,18 @@ TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd)
 {
     const int port = dcp::test::AllocateAvailablePort();
     const int controlPort = dcp::test::AllocateAvailablePort();
-    if (port <= 0 || controlPort <= 0) {
+    const int workerPort = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || controlPort <= 0 || workerPort <= 0) {
         GTEST_SKIP() << "cannot allocate loopback port in current environment";
     }
 
-    const std::string listenAddress = "127.0.0.1:" + std::to_string(port);
-    const std::string controlAddress = "127.0.0.1:" + std::to_string(controlPort);
     dcp::MasterAppOptions masterOpts;
     masterOpts.port = port;
     masterOpts.workerControlPort = controlPort;
     dcp::MasterApp app(masterOpts);
-    auto executor = MakeStandaloneExecutor();
-    ASSERT_TRUE(app.Start(std::move(executor)));
+    ASSERT_TRUE(app.Start());
+    dcp::test::RouteWorkerTestServer worker(workerPort, controlPort);
+    ASSERT_TRUE(worker.Start("model/0", "bellhop-tl"));
 
     brpc::Channel httpChannel;
     brpc::ChannelOptions httpOptions;
@@ -270,14 +256,6 @@ TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd)
     fs::path outputDir = fs::temp_directory_path() / "dcp_e2e_manual";
     fs::create_directories(outputDir);
     std::error_code ec;
-
-    // 启动 Worker（用于心跳保活）
-    dcp::WorkerSchedulerClient schedulerClient;
-    ASSERT_TRUE(schedulerClient.Init(controlAddress));
-    dcp::v1::RegisterWorkerRequest regReq;
-    regReq.set_endpoint("127.0.0.1:9205");
-    dcp::v1::RegisterWorkerResponse regResp;
-    schedulerClient.RegisterWorker(regReq, &regResp);
 
     // 提交手动策略作业
     brpc::Controller submitCntl;

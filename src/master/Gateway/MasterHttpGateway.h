@@ -11,14 +11,19 @@
 namespace dcp {
 
 class JobManager;
+class RouteJobCoordinator;
+class WorkerDirectory;
 
 /** @brief brpc 北向 RESTful 路由映射 */
 inline constexpr const char* kMasterRestfulMapping =
     "/api/dcp/v1/plugins/*/jobs/calculate => Calculate, "
     "/api/dcp/v1/plugins/*/jobs/submit => SubmitJob, "
+    "/api/dcp/v1/plugins/*/calculate => Calculate, "
+    "/api/dcp/v1/plugins/*/jobs => SubmitJob, "
     "/api/dcp/v1/jobs/calculate => Calculate, "
     "/api/dcp/v1/jobs/submit => SubmitJob, "
     "/api/dcp/v1/jobs/status => QueryJob, "
+    "/api/dcp/v1/jobs/* => QueryJob, "
     "/api/dcp/v1/algorithms => ListAlgorithms, "
     "/api/dcp/v1/models => ListModels";
 
@@ -26,7 +31,8 @@ inline constexpr const char* kMasterRestfulMapping =
 class MasterHttpGateway final : public dcp::v1::MasterHttpService
 {
 public:
-    explicit MasterHttpGateway(JobManager& jobManager);
+    MasterHttpGateway(JobManager& jobManager, RouteJobCoordinator& routeJobCoordinator,
+                      WorkerDirectory& workerDirectory);
 
     void SubmitJob(google::protobuf::RpcController* controller, const dcp::v1::JobRequest* request,
                    dcp::v1::JobResponse* response, google::protobuf::Closure* done) override;
@@ -41,6 +47,8 @@ public:
 
 private:
     JobManager& m_jobManager;
+    RouteJobCoordinator& m_routeJobCoordinator;
+    WorkerDirectory& m_workerDirectory;
 };
 
 }  // namespace dcp

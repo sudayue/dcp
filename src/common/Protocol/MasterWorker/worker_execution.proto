@@ -39,7 +39,18 @@ message GetTaskResponse {
     string error_message = 6;
 }
 
+message CalculateTaskRequest {
+    string route_key = 1;
+    string payload_json = 2;
+}
+
+message CalculateTaskResponse {
+    OperationStatus status = 1;
+    google.protobuf.Struct result = 2;
+}
+
 service WorkerExecutionService {
     rpc StartTask(StartTaskRequest) returns (StartTaskResponse);
     rpc GetTask(GetTaskRequest) returns (GetTaskResponse);
+    rpc CalculateTask(CalculateTaskRequest) returns (CalculateTaskResponse);
 }

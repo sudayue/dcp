@@ -21,6 +21,7 @@
 #include <nlohmann/json.hpp>
 
 #include "PortUtils.h"
+#include "RouteWorkerTestServer.h"
 
 namespace {
 
@@ -72,13 +73,18 @@ bool IsValidUuid(const std::string& id)
 TEST(MasterHttpServiceTest, SubmitJob_Post)
 {
     const int port = dcp::test::AllocateAvailablePort();
-    if (port <= 0)
+    const int workerControlPort = dcp::test::AllocateAvailablePort();
+    const int workerPort = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || workerControlPort <= 0 || workerPort <= 0)
         GTEST_SKIP() << "cannot allocate loopback port";
 
     dcp::MasterAppOptions masterOpts;
     masterOpts.port = port;
+    masterOpts.workerControlPort = workerControlPort;
     dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
+    dcp::test::RouteWorkerTestServer worker(workerPort, workerControlPort);
+    ASSERT_TRUE(worker.Start("model/0", "bellhop-tl"));
 
     brpc::Channel ch;
     brpc::ChannelOptions opts;
@@ -164,13 +170,18 @@ TEST(MasterHttpServiceTest, SubmitJob_EmptyPayload)
 TEST(MasterHttpServiceTest, QueryJob_Get)
 {
     const int port = dcp::test::AllocateAvailablePort();
-    if (port <= 0)
+    const int workerControlPort = dcp::test::AllocateAvailablePort();
+    const int workerPort = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || workerControlPort <= 0 || workerPort <= 0)
         GTEST_SKIP();
 
     dcp::MasterAppOptions masterOpts;
     masterOpts.port = port;
+    masterOpts.workerControlPort = workerControlPort;
     dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
+    dcp::test::RouteWorkerTestServer worker(workerPort, workerControlPort);
+    ASSERT_TRUE(worker.Start("model/0", "bellhop-tl"));
 
     brpc::Channel ch;
     brpc::ChannelOptions opts;

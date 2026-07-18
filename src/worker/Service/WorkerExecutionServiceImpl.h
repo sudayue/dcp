@@ -21,6 +21,8 @@ public:
                    dcp::v1::StartTaskResponse* response, google::protobuf::Closure* done) override;
     void GetTask(google::protobuf::RpcController* controller, const dcp::v1::GetTaskRequest* request,
                  dcp::v1::GetTaskResponse* response, google::protobuf::Closure* done) override;
+    void CalculateTask(google::protobuf::RpcController* controller, const dcp::v1::CalculateTaskRequest* request,
+                       dcp::v1::CalculateTaskResponse* response, google::protobuf::Closure* done) override;
 
 private:
     WorkerComponent* m_workerComponent;

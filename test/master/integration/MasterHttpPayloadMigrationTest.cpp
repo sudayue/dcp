@@ -4,67 +4,27 @@
  */
 
 #include <chrono>
-#include <condition_variable>
-#include <memory>
-#include <mutex>
 #include <string>
-#include <vector>
 
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
-#include "Application/Execution/ExecutionPort.h"
 #include "MasterApp.h"
 #include "PortUtils.h"
+#include "RouteWorkerTestServer.h"
 #include "TestHelpers.h"
 
 namespace dcp {
 namespace {
 
-class CapturingExecutionPort final : public ExecutionPort
-{
-public:
-    bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
-                 dcp::plugin::v1::PluginExecuteResponse* response) override
-    {
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            m_lastRequest.CopyFrom(*request);
-            m_wasCalled = true;
-        }
-        m_requestReceived.notify_all();
-        response->set_code(0);
-        response->set_message("ok");
-        (*response->mutable_result()->mutable_result()->mutable_fields())["accepted"].set_bool_value(true);
-        return true;
-    }
-
-    dcp::plugin::v1::PluginExecuteRequest GetLastRequest() const
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        return m_lastRequest;
-    }
-
-    bool WaitForRequest()
-    {
-        std::unique_lock<std::mutex> lock(m_mutex);
-        return m_requestReceived.wait_for(lock, std::chrono::seconds(2), [this]() { return m_wasCalled; });
-    }
-
-private:
-    std::condition_variable m_requestReceived;
-    mutable std::mutex m_mutex;
-    bool m_wasCalled = false;
-    dcp::plugin::v1::PluginExecuteRequest m_lastRequest;
-};
-
 TEST(MasterHttpPayloadMigrationTest, RawCalculateRouteForwardsOriginalBodyAndPathPluginId)
 {
     const int httpPort = dcp::test::AllocateAvailablePort();
     const int workerControlPort = dcp::test::AllocateAvailablePort();
-    if (httpPort <= 0 || workerControlPort <= 0) {
+    const int workerPort = dcp::test::AllocateAvailablePort();
+    if (httpPort <= 0 || workerControlPort <= 0 || workerPort <= 0) {
         GTEST_SKIP() << "无法分配回环端口";
     }
 
@@ -72,8 +32,9 @@ TEST(MasterHttpPayloadMigrationTest, RawCalculateRouteForwardsOriginalBodyAndPat
     options.port = httpPort;
     options.workerControlPort = workerControlPort;
     MasterApp app(options);
-    auto executor = std::make_shared<CapturingExecutionPort>();
-    ASSERT_TRUE(app.Start(executor));
+    ASSERT_TRUE(app.Start());
+    test::RouteWorkerTestServer worker(workerPort, workerControlPort);
+    ASSERT_TRUE(worker.Start("model/0", "abc123def456"));
 
     brpc::Channel channel;
     brpc::ChannelOptions channelOptions;
@@ -90,9 +51,8 @@ TEST(MasterHttpPayloadMigrationTest, RawCalculateRouteForwardsOriginalBodyAndPat
     channel.CallMethod(nullptr, &controller, nullptr, nullptr, nullptr);
 
     ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
-    const auto capturedRequest = executor->GetLastRequest();
-    EXPECT_EQ(capturedRequest.plugin_id(), "abc123def456");
-    EXPECT_EQ(capturedRequest.payload_json(), rawPayload);
+    EXPECT_EQ(worker.LastRouteKey(), "model/0");
+    EXPECT_EQ(worker.LastPayloadJson(), rawPayload);
     const std::string responseBody = controller.response_attachment().to_string();
     const auto responseJson = nlohmann::json::parse(responseBody);
     ASSERT_TRUE(responseJson.contains("result")) << responseBody;
@@ -107,7 +67,8 @@ TEST(MasterHttpPayloadMigrationTest, RawSubmitRouteAcceptsEmptyObject)
 {
     const int httpPort = dcp::test::AllocateAvailablePort();
     const int workerControlPort = dcp::test::AllocateAvailablePort();
-    if (httpPort <= 0 || workerControlPort <= 0) {
+    const int workerPort = dcp::test::AllocateAvailablePort();
+    if (httpPort <= 0 || workerControlPort <= 0 || workerPort <= 0) {
         GTEST_SKIP() << "无法分配回环端口";
     }
 
@@ -115,8 +76,9 @@ TEST(MasterHttpPayloadMigrationTest, RawSubmitRouteAcceptsEmptyObject)
     options.port = httpPort;
     options.workerControlPort = workerControlPort;
     MasterApp app(options);
-    auto executor = std::make_shared<CapturingExecutionPort>();
-    ASSERT_TRUE(app.Start(executor));
+    ASSERT_TRUE(app.Start());
+    test::RouteWorkerTestServer worker(workerPort, workerControlPort);
+    ASSERT_TRUE(worker.Start("model/0", "abc123def456"));
 
     brpc::Channel channel;
     brpc::ChannelOptions channelOptions;
@@ -132,10 +94,8 @@ TEST(MasterHttpPayloadMigrationTest, RawSubmitRouteAcceptsEmptyObject)
     channel.CallMethod(nullptr, &controller, nullptr, nullptr, nullptr);
 
     ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
-    ASSERT_TRUE(executor->WaitForRequest());
-    const auto capturedRequest = executor->GetLastRequest();
-    EXPECT_EQ(capturedRequest.plugin_id(), "abc123def456");
-    EXPECT_EQ(capturedRequest.payload_json(), "{}");
+    EXPECT_EQ(worker.LastRouteKey(), "model/0");
+    EXPECT_EQ(worker.LastPayloadJson(), "{}");
 
     const auto submitResponse = nlohmann::json::parse(controller.response_attachment().to_string());
     ASSERT_TRUE(submitResponse.contains("job_id"));
@@ -179,8 +139,7 @@ TEST(MasterHttpPayloadMigrationTest, LegacySubmitRouteRejectsStringPayload)
     options.port = httpPort;
     options.workerControlPort = workerControlPort;
     MasterApp app(options);
-    auto executor = std::make_shared<CapturingExecutionPort>();
-    ASSERT_TRUE(app.Start(executor));
+    ASSERT_TRUE(app.Start());
 
     brpc::Channel channel;
     brpc::ChannelOptions channelOptions;
@@ -213,8 +172,7 @@ TEST(MasterHttpPayloadMigrationTest, RawCalculateRouteRejectsNonObjectPayload)
     options.port = httpPort;
     options.workerControlPort = workerControlPort;
     MasterApp app(options);
-    auto executor = std::make_shared<CapturingExecutionPort>();
-    ASSERT_TRUE(app.Start(executor));
+    ASSERT_TRUE(app.Start());
 
     brpc::Channel channel;
     brpc::ChannelOptions channelOptions;
@@ -239,7 +197,8 @@ TEST(MasterHttpPayloadMigrationTest, LegacyCalculateRouteAcceptsEmptyObject)
 {
     const int httpPort = dcp::test::AllocateAvailablePort();
     const int workerControlPort = dcp::test::AllocateAvailablePort();
-    if (httpPort <= 0 || workerControlPort <= 0) {
+    const int workerPort = dcp::test::AllocateAvailablePort();
+    if (httpPort <= 0 || workerControlPort <= 0 || workerPort <= 0) {
         GTEST_SKIP() << "无法分配回环端口";
     }
 
@@ -247,8 +206,9 @@ TEST(MasterHttpPayloadMigrationTest, LegacyCalculateRouteAcceptsEmptyObject)
     options.port = httpPort;
     options.workerControlPort = workerControlPort;
     MasterApp app(options);
-    auto executor = std::make_shared<CapturingExecutionPort>();
-    ASSERT_TRUE(app.Start(executor));
+    ASSERT_TRUE(app.Start());
+    test::RouteWorkerTestServer worker(workerPort, workerControlPort);
+    ASSERT_TRUE(worker.Start("model/0", "abc123def456"));
 
     brpc::Channel channel;
     brpc::ChannelOptions channelOptions;
@@ -264,9 +224,61 @@ TEST(MasterHttpPayloadMigrationTest, LegacyCalculateRouteAcceptsEmptyObject)
     channel.CallMethod(nullptr, &controller, nullptr, nullptr, nullptr);
 
     ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
-    const auto capturedRequest = executor->GetLastRequest();
-    EXPECT_EQ(capturedRequest.plugin_id(), "abc123def456");
-    EXPECT_EQ(capturedRequest.payload_json(), "{}");
+    EXPECT_EQ(worker.LastRouteKey(), "model/0");
+    EXPECT_EQ(worker.LastPayloadJson(), "{}");
+
+    app.Stop();
+}
+
+TEST(MasterHttpPayloadMigrationTest, NewMultiSegmentRouteSupportsCalculateCreateAndGet)
+{
+    const int httpPort = dcp::test::AllocateAvailablePort();
+    const int workerControlPort = dcp::test::AllocateAvailablePort();
+    const int workerPort = dcp::test::AllocateAvailablePort();
+    if (httpPort <= 0 || workerControlPort <= 0 || workerPort <= 0) {
+        GTEST_SKIP() << "无法分配回环端口";
+    }
+
+    MasterAppOptions options;
+    options.port = httpPort;
+    options.workerControlPort = workerControlPort;
+    MasterApp app(options);
+    ASSERT_TRUE(app.Start());
+    test::RouteWorkerTestServer worker(workerPort, workerControlPort);
+    ASSERT_TRUE(worker.Start("model/0", "abc123def456"));
+
+    brpc::Channel channel;
+    brpc::ChannelOptions channelOptions;
+    channelOptions.protocol = "http";
+    ASSERT_EQ(channel.Init("127.0.0.1", httpPort, &channelOptions), 0);
+
+    brpc::Controller calculateController;
+    calculateController.http_request().uri() = "/api/dcp/v1/plugins/model/0/calculate";
+    calculateController.http_request().set_method(brpc::HTTP_METHOD_POST);
+    calculateController.request_attachment().append(R"({"mode":"sync"})");
+    channel.CallMethod(nullptr, &calculateController, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(calculateController.Failed()) << calculateController.ErrorText();
+    EXPECT_EQ(worker.LastRouteKey(), "model/0");
+    const auto calculateResponse = nlohmann::json::parse(calculateController.response_attachment().to_string());
+    EXPECT_EQ(true, calculateResponse.at("result").at("accepted"));
+
+    brpc::Controller submitController;
+    submitController.http_request().uri() = "/api/dcp/v1/plugins/model/0/jobs";
+    submitController.http_request().set_method(brpc::HTTP_METHOD_POST);
+    submitController.request_attachment().append(R"({"mode":"async"})");
+    channel.CallMethod(nullptr, &submitController, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(submitController.Failed()) << submitController.ErrorText();
+    const auto submitResponse = nlohmann::json::parse(submitController.response_attachment().to_string());
+    const std::string jobId = submitResponse.at("job_id").get<std::string>();
+
+    brpc::Controller queryController;
+    queryController.http_request().uri() = "/api/dcp/v1/jobs/" + jobId;
+    queryController.http_request().set_method(brpc::HTTP_METHOD_GET);
+    channel.CallMethod(nullptr, &queryController, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(queryController.Failed()) << queryController.ErrorText();
+    const auto queryResponse = nlohmann::json::parse(queryController.response_attachment().to_string());
+    EXPECT_EQ("SUCCESS", queryResponse.at("status"));
+    EXPECT_EQ(true, queryResponse.at("result").at("accepted"));
 
     app.Stop();
 }

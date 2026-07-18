@@ -199,6 +199,30 @@ WorkerRouteSelectionResult WorkerDirectory::SelectRouteForTask(const std::string
     return {WorkerRouteSelectionStatus::kReady, WorkerDispatchTarget{endpoint, state.instanceId, state.revision}};
 }
 
+LegacyRouteLookupResult WorkerDirectory::ResolveLegacyPluginRoute(const std::string& pluginId) const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    std::unordered_set<std::string> routeKeys;
+    for (const auto& workerEntry : m_workers) {
+        if (!IsFresh(workerEntry.second, now)) {
+            continue;
+        }
+        for (const auto& legacyRoute : workerEntry.second.legacyPluginRoutes) {
+            if (legacyRoute.plugin_id() == pluginId) {
+                routeKeys.insert(legacyRoute.route_key());
+            }
+        }
+    }
+    if (routeKeys.empty()) {
+        return {LegacyRouteLookupStatus::kNotFound, ""};
+    }
+    if (routeKeys.size() > 1) {
+        return {LegacyRouteLookupStatus::kAmbiguous, ""};
+    }
+    return {LegacyRouteLookupStatus::kResolved, *routeKeys.begin()};
+}
+
 bool WorkerDirectory::IsWorkerAvailable(const std::string& endpoint, const std::string& workerInstanceId) const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
