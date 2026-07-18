@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package dcp.v1;
+
+import "google/protobuf/struct.proto";
+import "Proto/operation_status.proto";
+
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+enum JobState {
+    JOB_STATE_UNSPECIFIED = 0;
+    JOB_STATE_PENDING = 1;
+    JOB_STATE_RUNNING = 2;
+    JOB_STATE_SUCCEEDED = 3;
+    JOB_STATE_FAILED = 4;
+}
+
+message StartTaskRequest {
+    string job_id = 1;
+    string route_key = 2;
+    string payload_json = 3;
+}
+
+message StartTaskResponse {
+    OperationStatus status = 1;
+}
+
+message GetTaskRequest {
+    string job_id = 1;
+}
+
+message GetTaskResponse {
+    OperationStatus status = 1;
+    string job_id = 2;
+    JobState state = 3;
+    uint32 progress_percent = 4;
+    google.protobuf.Struct result = 5;
+    string error_message = 6;
+}
+
+service WorkerExecutionService {
+    rpc StartTask(StartTaskRequest) returns (StartTaskResponse);
+    rpc GetTask(GetTaskRequest) returns (GetTaskResponse);
+}

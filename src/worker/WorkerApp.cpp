@@ -34,6 +34,7 @@ WorkerApp::WorkerApp(const Options& options)
       m_maxConcurrency(options.maxConcurrency),
       m_pluginDatabasePath(options.pluginDatabasePath),
       m_allowedPluginEndpointHosts(options.allowedPluginEndpointHosts),
+      m_workerComponent(static_cast<std::size_t>(options.maxConcurrency > 0 ? options.maxConcurrency : 4)),
       m_schedulerClient(),
       m_rpcServer(),
       m_workerService()
@@ -71,6 +72,25 @@ bool WorkerApp::Start()
     m_workerComponent.GetRegService()->SetRemoveCallback(
         [this](const std::string& pluginId) { m_workerComponent.DeletePlugin(pluginId); });
     m_workerComponent.GetRegService()->SetAlgorithmsChangedCallback([this]() { this->NotifyAlgorithmsChanged(); });
+    m_workerComponent.SetTaskLoadChangedCallback([this]() { this->NotifyAlgorithmsChanged(); });
+    m_workerComponent.SetTaskEventCallback([this](const WorkerTaskEvent& event) {
+        dcp::v1::ReportJobEventRequest request;
+        request.set_endpoint(m_workerEndpoint);
+        request.set_worker_instance_id(m_workerInstanceId);
+        request.set_job_id(event.jobId);
+        request.set_event_revision(event.eventRevision);
+        request.set_state(event.state);
+        request.set_progress_percent(event.progressPercent);
+        request.mutable_result()->CopyFrom(event.result);
+        request.set_error_message(event.errorMessage);
+        dcp::v1::ReportJobEventResponse response;
+        m_schedulerClient.ReportJobEvent(request, &response);
+        if (response.status().code() != dcp::v1::OPERATION_CODE_OK &&
+            response.status().code() != dcp::v1::OPERATION_CODE_NOT_SUPPORTED) {
+            WARNLOG("任务状态事件上报失败: job_id=%s message=%s", event.jobId.c_str(),
+                    response.status().message().c_str());
+        }
+    });
     m_workerComponent.GetRegService()->SetAllowedEndpointHosts(m_allowedPluginEndpointHosts);
 
     // 插件在 Worker 启动后通过 RegisterPlugin 自注册，因此启动时
@@ -89,9 +109,15 @@ bool WorkerApp::Start()
     // 与 ModelRegistryService（给 PluginHost 自注册）
     m_rpcServer.reset(new brpc::Server());
     m_workerService.reset(new WorkerServiceImpl(&m_workerComponent));
+    m_workerExecutionService.reset(new WorkerExecutionServiceImpl(&m_workerComponent));
 
     if (m_rpcServer->AddService(m_workerService.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("Failed to add WorkerService to RPC server");
+        return false;
+    }
+
+    if (m_rpcServer->AddService(m_workerExecutionService.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+        ERRLOG("Failed to add WorkerExecutionService to RPC server");
         return false;
     }
 
@@ -127,6 +153,7 @@ bool WorkerApp::Start()
 
     // 启动健康探测（层 3）：清理崩溃且永不重注册的插件残留路由
     m_workerComponent.StartHealthProbe();
+    m_workerComponent.StartTaskMonitor();
 
     // 触发一次启动全量补报（覆盖 Master 后启动 / 重启后 Worker 无事件驱动的窗口）
     NotifyAlgorithmsChanged();
@@ -175,6 +202,7 @@ void WorkerApp::Stop()
 
     // 步骤 4：销毁 WorkerServiceImpl
     m_workerService.reset();
+    m_workerExecutionService.reset();
 
     // 步骤 5：清空 WorkerComponent 的路由表与 Channel 池（内含 StopHealthProbe）
     m_workerComponent.StopAll();
@@ -201,7 +229,6 @@ void* WorkerApp::ReportAlgorithmsRoutine(void* arg)
             break;
         }
         self->m_reportPending = false;
-        const std::uint64_t revision = self->m_snapshotRevision;
         lock.unlock();
 
         // 去抖：吸收短时多个注册/注销事件，合并为一次全量上报
@@ -210,18 +237,34 @@ void* WorkerApp::ReportAlgorithmsRoutine(void* arg)
             break;
         }
 
+        lock.lock();
+        const std::uint64_t revision = self->m_snapshotRevision;
+        lock.unlock();
+
         const auto plugins = self->m_workerComponent.ListLivePluginInfos();
+        const auto routeKeys = self->m_workerComponent.ListSupportedRouteKeys();
+        const auto legacyPluginRoutes = self->m_workerComponent.ListLegacyPluginRoutes();
         dcp::v1::ReportWorkerSnapshotRequest req;
         req.set_endpoint(self->m_workerEndpoint);
         req.set_worker_instance_id(self->m_workerInstanceId);
         req.set_revision(revision);
+        for (const auto& routeKey : routeKeys) {
+            req.add_supported_route_keys(routeKey);
+        }
+        req.set_active_tasks(static_cast<std::uint32_t>(self->m_workerComponent.ActiveTaskCount()));
+        req.set_max_tasks(static_cast<std::uint32_t>(self->m_workerComponent.MaxTaskCount()));
+        for (const auto& mapping : legacyPluginRoutes) {
+            auto* legacyRoute = req.add_legacy_plugin_routes();
+            legacyRoute->set_plugin_id(mapping.first);
+            legacyRoute->set_route_key(mapping.second);
+        }
         for (const auto& plugin : plugins) {
-            req.add_plugins()->CopyFrom(plugin);
+            req.add_compatibility_plugins()->CopyFrom(plugin);
         }
 
         dcp::v1::ReportWorkerSnapshotResponse resp;
         self->m_schedulerClient.ReportWorkerSnapshot(req, &resp);
-        if (resp.code() == 0) {
+        if (resp.status().code() == dcp::v1::OPERATION_CODE_OK) {
             if (!resp.master_epoch().empty() && resp.master_epoch() != self->m_masterEpoch) {
                 INFOLOG("检测到 Master epoch 变化，完整快照已重建: old=%s new=%s", self->m_masterEpoch.c_str(),
                         resp.master_epoch().c_str());
@@ -235,7 +278,7 @@ void* WorkerApp::ReportAlgorithmsRoutine(void* arg)
 
         // 失败：指数退避后重试（覆盖 Master 后启动 / 重启 / 持续不可达）
         WARNLOG("Worker 插件快照上报失败: endpoint=%s, msg=%s, retry in %lldms", self->m_workerEndpoint.c_str(),
-                resp.message().c_str(), static_cast<long long>(backoffUs / 1000));
+                resp.status().message().c_str(), static_cast<long long>(backoffUs / 1000));
         bthread_usleep(backoffUs);
         if (self->m_reportStopping) {
             break;

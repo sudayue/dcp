@@ -31,6 +31,12 @@ dcp_add_gtest(dcp_worker_plugin_registry_test
     LIBS dcp_worker_core
 )
 
+dcp_add_gtest(dcp_worker_task_coordinator_test
+    SOURCES unit/TaskCoordinatorTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp::protocol dcp_worker_core
+)
+
 dcp_add_gtest(dcp_worker_plugin_metadata_store_test
     SOURCES unit/PluginMetadataStoreTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}

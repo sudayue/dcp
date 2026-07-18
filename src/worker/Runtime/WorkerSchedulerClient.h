@@ -106,6 +106,9 @@ public:
     void ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
                               dcp::v1::ReportWorkerSnapshotResponse* response);
 
+    /** @brief 上报异步任务状态变化事件 */
+    void ReportJobEvent(const dcp::v1::ReportJobEventRequest& request, dcp::v1::ReportJobEventResponse* response);
+
 private:
     /**
      * @brief RPC 调用通用模板

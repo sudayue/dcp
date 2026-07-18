@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "PluginManager/PluginRuntime.h"
+#include "Service/WorkerExecutionServiceImpl.h"
 #include "Service/WorkerServiceImpl.h"
 #include "WorkerComponent.h"
 #include "plugins/PluginConstants.h"
@@ -11,19 +12,19 @@
 namespace dcp {
 namespace {
 
-class FakePluginRuntime final : public PluginRuntime {
+class FakePluginRuntime final : public PluginRuntime
+{
 public:
     void StopAll() override {}
 
-    std::vector<std::string> ListAlgorithms() const override {
-        return {"test-runtime"};
-    }
+    std::vector<std::string> ListAlgorithms() const override { return {"test-runtime"}; }
 
     /// 最后收到的请求（用于测试验证透传字段）
     dcp::plugin::v1::PluginExecuteRequest lastRequest;
 
     bool Execute(const dcp::plugin::v1::PluginExecuteRequest* pluginReq,
-                 dcp::plugin::v1::PluginExecuteResponse* pluginResp) override {
+                 dcp::plugin::v1::PluginExecuteResponse* pluginResp) override
+    {
         lastRequest.CopyFrom(*pluginReq);
 
         if (pluginReq->algorithm() != "test-runtime") {
@@ -58,12 +59,14 @@ public:
 
 // 将 WorkerComponent::Execute 委托给注入的 PluginRuntime，绕过 brpc 路由，
 // 聚焦测试 WorkerServiceImpl::ExecuteJob 对 Execute 返回值的处理。
-class TestWorkerComponent : public WorkerComponent {
+class TestWorkerComponent : public WorkerComponent
+{
 public:
     explicit TestWorkerComponent(PluginRuntime* runtime) : m_testRuntime(runtime) {}
 
     bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
-                 dcp::plugin::v1::PluginExecuteResponse* response) override {
+                 dcp::plugin::v1::PluginExecuteResponse* response) override
+    {
         return m_testRuntime->Execute(request, response);
     }
 
@@ -188,6 +191,25 @@ TEST(WorkerServiceImplTest, MissingRouteTargetIsRejected)
     EXPECT_EQ(response.code(), kPluginErrorMissingParam);
     EXPECT_EQ(response.message(), "缺少插件路由目标");
     EXPECT_EQ(runtime.lastRequest.route_target_case(), dcp::plugin::v1::PluginExecuteRequest::ROUTE_TARGET_NOT_SET);
+}
+
+TEST(WorkerExecutionServiceImplTest, PublicRpcReturnsStructuredNotFoundStatus)
+{
+    WorkerComponent component;
+    WorkerExecutionServiceImpl service(&component);
+    dcp::v1::StartTaskRequest startRequest;
+    startRequest.set_job_id("job-no-route");
+    startRequest.set_route_key("model/7");
+    startRequest.set_payload_json("{}");
+    dcp::v1::StartTaskResponse startResponse;
+    service.StartTask(nullptr, &startRequest, &startResponse, nullptr);
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, startResponse.status().code());
+
+    dcp::v1::GetTaskRequest getRequest;
+    getRequest.set_job_id("missing-job");
+    dcp::v1::GetTaskResponse getResponse;
+    service.GetTask(nullptr, &getRequest, &getResponse, nullptr);
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, getResponse.status().code());
 }
 
 }  // namespace dcp

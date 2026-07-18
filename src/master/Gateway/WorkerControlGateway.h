@@ -24,6 +24,7 @@ public:
     void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request, dcp::v1::UnregisterWorkerResponse* response);
     void ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
                               dcp::v1::ReportWorkerSnapshotResponse* response);
+    void ReportJobEvent(const dcp::v1::ReportJobEventRequest& request, dcp::v1::ReportJobEventResponse* response);
 
     void RegisterWorker(google::protobuf::RpcController* controller, const dcp::v1::RegisterWorkerRequest* request,
                         dcp::v1::RegisterWorkerResponse* response, google::protobuf::Closure* done) override;
@@ -33,6 +34,8 @@ public:
                               const dcp::v1::ReportWorkerSnapshotRequest* request,
                               dcp::v1::ReportWorkerSnapshotResponse* response,
                               google::protobuf::Closure* done) override;
+    void ReportJobEvent(google::protobuf::RpcController* controller, const dcp::v1::ReportJobEventRequest* request,
+                        dcp::v1::ReportJobEventResponse* response, google::protobuf::Closure* done) override;
 
 private:
     WorkerDirectory& m_workerDirectory;

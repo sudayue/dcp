@@ -75,7 +75,33 @@ void WorkerSchedulerClient::UnregisterWorker(const dcp::v1::UnregisterWorkerRequ
 void WorkerSchedulerClient::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
                                                  dcp::v1::ReportWorkerSnapshotResponse* response)
 {
-    CallRpc(&dcp::v1::MasterWorkerControlService_Stub::ReportWorkerSnapshot, request, response);
+    if (!m_stub) {
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
+        response->mutable_status()->set_message("scheduler client not initialized");
+        return;
+    }
+    brpc::Controller controller;
+    m_stub->ReportWorkerSnapshot(&controller, &request, response, nullptr);
+    if (controller.Failed()) {
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
+        response->mutable_status()->set_message(controller.ErrorText());
+    }
+}
+
+void WorkerSchedulerClient::ReportJobEvent(const dcp::v1::ReportJobEventRequest& request,
+                                           dcp::v1::ReportJobEventResponse* response)
+{
+    if (!m_stub) {
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
+        response->mutable_status()->set_message("scheduler client not initialized");
+        return;
+    }
+    brpc::Controller controller;
+    m_stub->ReportJobEvent(&controller, &request, response, nullptr);
+    if (controller.Failed()) {
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
+        response->mutable_status()->set_message(controller.ErrorText());
+    }
 }
 
 }  // namespace dcp

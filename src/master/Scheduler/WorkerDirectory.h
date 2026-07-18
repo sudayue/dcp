@@ -19,7 +19,7 @@
 
 #include "Application/Model/ModelIndex.h"
 #include "Application/Plugin/PluginAvailabilityView.h"
-#include "scheduler.pb.h"
+#include "MasterWorkerControl.pb.h"
 
 namespace dcp {
 
@@ -29,7 +29,11 @@ struct WorkerPluginSnapshot
     std::string endpoint;
     std::string workerInstanceId;
     std::uint64_t revision = 0;
-    std::vector<dcp::v1::PluginInfo> plugins;
+    std::vector<std::string> supportedRouteKeys;
+    std::uint32_t activeTasks = 0;
+    std::uint32_t maxTasks = 0;
+    std::vector<dcp::v1::LegacyPluginRoute> legacyPluginRoutes;
+    std::vector<dcp::v1::PluginInfo> compatibilityPlugins;
 };
 
 enum class SnapshotApplyStatus
@@ -86,6 +90,10 @@ public:
     std::optional<WorkerDispatchTarget> Select(const std::string& pluginId,
                                                const std::unordered_set<std::string>& excludedEndpoints = {});
 
+    /** @brief 按 route_key 和负载选择新任务 Worker */
+    std::optional<WorkerDispatchTarget> SelectRoute(const std::string& routeKey,
+                                                    const std::unordered_set<std::string>& excludedEndpoints = {});
+
     /**
      * @brief 从有效 Worker 快照解析 ModelManager 的 Model ID
      * @param modelId 待解析的模型标识
@@ -119,15 +127,20 @@ private:
     {
         std::string instanceId;
         std::uint64_t revision = 0;
-        std::vector<dcp::v1::PluginInfo> plugins;
+        std::vector<std::string> supportedRouteKeys;
+        std::uint32_t activeTasks = 0;
+        std::uint32_t maxTasks = 0;
+        std::vector<dcp::v1::LegacyPluginRoute> legacyPluginRoutes;
+        std::vector<dcp::v1::PluginInfo> compatibilityPlugins;
         std::chrono::steady_clock::time_point updatedAt;
         bool hasSnapshot = false;
     };
 
     bool IsFresh(const WorkerState& state, std::chrono::steady_clock::time_point now) const;
-    static bool SnapshotsEqual(const std::vector<dcp::v1::PluginInfo>& left,
-                               const std::vector<dcp::v1::PluginInfo>& right);
+    static bool SnapshotsEqual(const WorkerState& state, const WorkerPluginSnapshot& snapshot);
     static bool IsValidPlugin(const dcp::v1::PluginInfo& plugin);
+    static bool IsValidLegacyRoute(const dcp::v1::LegacyPluginRoute& legacyRoute,
+                                   const std::vector<std::string>& supportedRouteKeys);
     bool HasModelConflict(const WorkerPluginSnapshot& snapshot) const;
 
     std::chrono::milliseconds m_snapshotTtl;

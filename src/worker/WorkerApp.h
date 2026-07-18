@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
@@ -40,6 +41,7 @@
 #include "Config/AppConfig.h"
 #include "Runtime/WorkerSchedulerClient.h"
 #include "Service/WorkerServiceImpl.h"
+#include "Service/WorkerExecutionServiceImpl.h"
 #include "WorkerComponent.h"
 
 namespace dcp {
@@ -171,10 +173,11 @@ private:
     std::string m_pluginDatabasePath;                       ///< 插件描述数据库路径
     std::vector<std::string> m_allowedPluginEndpointHosts;  ///< 允许反连的插件主机
 
-    WorkerComponent m_workerComponent;                   ///< 插件自注册与执行内核
-    WorkerSchedulerClient m_schedulerClient;             ///< 调度客户端（内联创建）
-    std::unique_ptr<brpc::Server> m_rpcServer;           ///< RPC 服务器（拥有）
-    std::unique_ptr<WorkerServiceImpl> m_workerService;  ///< RPC 服务实现（拥有）
+    WorkerComponent m_workerComponent;                                     ///< 插件自注册与执行内核
+    WorkerSchedulerClient m_schedulerClient;                               ///< 调度客户端（内联创建）
+    std::unique_ptr<brpc::Server> m_rpcServer;                             ///< RPC 服务器（拥有）
+    std::unique_ptr<WorkerServiceImpl> m_workerService;                    ///< RPC 服务实现（拥有）
+    std::unique_ptr<WorkerExecutionServiceImpl> m_workerExecutionService;  ///< 异步任务 RPC 服务（拥有）
 
     // 算法上报（常驻 bthread + 条件变量 + 退避）
     bthread::Mutex m_reportMutex;

@@ -10,6 +10,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <utility>
 
 #include <brpc/controller.h>
 #include <bthread/bthread.h>
@@ -30,9 +31,25 @@ constexpr int kHealthCheckRpcTimeoutMs = 1000;
 constexpr std::uint32_t kHealthFailureThreshold = 2;
 }  // namespace
 
-WorkerComponent::WorkerComponent()
+WorkerComponent::WorkerComponent(std::size_t maxTasks)
     : m_registry(std::make_unique<PluginRegistry>()), m_regService(std::make_unique<PluginRegService>(m_registry.get()))
 {
+    TaskCoordinatorOptions options;
+    options.maxTasks = maxTasks;
+    m_taskCoordinator = std::make_unique<TaskCoordinator>(
+        options, [this](const std::string& routeKey) { return SelectExecutionTarget(routeKey); },
+        [this](const PluginExecutionTarget& target, const std::string& jobId, const std::string& payloadJson) {
+            return DispatchStartExecution(target, jobId, payloadJson);
+        },
+        [this](const PluginExecutionTarget& target, const std::string& jobId) {
+            return DispatchGetExecution(target, jobId);
+        });
+    m_taskCoordinator->SetInstanceUnhealthyCallback([this](const PluginExecutionTarget& target) {
+        const auto route = m_registry->FindInstance(target.instanceId);
+        if (route.has_value()) {
+            EvictPlugin(*route, "execution query failure");
+        }
+    });
 }
 
 WorkerComponent::~WorkerComponent()
@@ -126,6 +143,7 @@ std::vector<std::string> WorkerComponent::ListAlgorithms() const
 
 void WorkerComponent::StopAll()
 {
+    StopTaskMonitor();
     StopHealthProbe();
     m_registry->Clear();
     std::lock_guard<bthread::Mutex> lock(m_channelMutex);
@@ -139,6 +157,7 @@ bool WorkerComponent::EvictPlugin(const PluginRoute& route, const char* reason)
     const bool removed = m_registry->CompareAndEvict(route.Identity());
     RemoveChannel(route);
     if (removed) {
+        m_taskCoordinator->FailBindingsForInstance(route.instanceId, "Plugin 实例已失效");
         if (!m_registry->FindRoute(route.pluginId).has_value()) {
             DeletePlugin(route.pluginId);
         }
@@ -161,6 +180,7 @@ bool WorkerComponent::RecordPluginHealthFailure(const PluginRoute& route, const 
         return false;
     }
     RemoveChannel(*removedRoute);
+    m_taskCoordinator->FailBindingsForInstance(removedRoute->instanceId, "Plugin 实例健康检查失败");
     if (!m_registry->FindRoute(removedRoute->pluginId).has_value()) {
         DeletePlugin(removedRoute->pluginId);
     }
@@ -179,6 +199,7 @@ void WorkerComponent::HandleExpiredRoutes(const std::vector<PluginRoute>& expire
     }
     for (const auto& route : expiredRoutes) {
         RemoveChannel(route);
+        m_taskCoordinator->FailBindingsForInstance(route.instanceId, "Plugin 租约已过期");
         if (!m_registry->FindRoute(route.pluginId).has_value()) {
             DeletePlugin(route.pluginId);
         }
@@ -223,6 +244,46 @@ void WorkerComponent::StopHealthProbe()
         bthread_join(m_healthProbeBthread, nullptr);
         m_healthProbeStarted = false;
     }
+}
+
+void WorkerComponent::StartTaskMonitor()
+{
+    m_taskCoordinator->Start();
+}
+
+void WorkerComponent::StopTaskMonitor()
+{
+    m_taskCoordinator->Stop();
+}
+
+void WorkerComponent::StartTask(const dcp::v1::StartTaskRequest& request, dcp::v1::StartTaskResponse* response)
+{
+    m_taskCoordinator->StartTask(request, response);
+}
+
+void WorkerComponent::GetTask(const dcp::v1::GetTaskRequest& request, dcp::v1::GetTaskResponse* response) const
+{
+    m_taskCoordinator->GetTask(request, response);
+}
+
+std::size_t WorkerComponent::ActiveTaskCount() const
+{
+    return m_taskCoordinator->ActiveTaskCount();
+}
+
+std::size_t WorkerComponent::MaxTaskCount() const
+{
+    return m_taskCoordinator->MaxTaskCount();
+}
+
+void WorkerComponent::SetTaskEventCallback(TaskCoordinator::EventCallback callback)
+{
+    m_taskCoordinator->SetEventCallback(std::move(callback));
+}
+
+void WorkerComponent::SetTaskLoadChangedCallback(TaskCoordinator::LoadChangedCallback callback)
+{
+    m_taskCoordinator->SetLoadChangedCallback(std::move(callback));
 }
 
 void* WorkerComponent::HealthProbeRoutine(void* arg)
@@ -428,6 +489,28 @@ std::vector<dcp::v1::PluginInfo> WorkerComponent::ListLivePluginInfos() const
     return result;
 }
 
+std::vector<std::string> WorkerComponent::ListSupportedRouteKeys() const
+{
+    std::vector<std::string> routeKeys;
+    for (const auto& route : m_registry->ListAll()) {
+        routeKeys.push_back(route.routeKey);
+    }
+    std::sort(routeKeys.begin(), routeKeys.end());
+    routeKeys.erase(std::unique(routeKeys.begin(), routeKeys.end()), routeKeys.end());
+    return routeKeys;
+}
+
+std::vector<std::pair<std::string, std::string>> WorkerComponent::ListLegacyPluginRoutes() const
+{
+    std::vector<std::pair<std::string, std::string>> mappings;
+    for (const auto& route : m_registry->ListAll()) {
+        mappings.push_back({route.pluginId, route.routeKey});
+    }
+    std::sort(mappings.begin(), mappings.end());
+    mappings.erase(std::unique(mappings.begin(), mappings.end()), mappings.end());
+    return mappings;
+}
+
 // ========== Channel 池 ==========
 
 std::string WorkerComponent::BuildChannelKey(const PluginRoute& route)
@@ -465,6 +548,85 @@ std::shared_ptr<WorkerComponent::ChannelEntry> WorkerComponent::GetOrCreateChann
     INFOLOG("插件 Channel 已创建: endpoint=%s instance_id=%s", route.advertisedEndpoint.c_str(),
             route.instanceId.c_str());
     return entry;
+}
+
+std::optional<PluginExecutionTarget> WorkerComponent::SelectExecutionTarget(const std::string& routeKey)
+{
+    const auto route = m_registry->SelectByRouteKey(routeKey);
+    if (!route.has_value()) {
+        return std::nullopt;
+    }
+    return PluginExecutionTarget{route->routeKey, route->pluginId, route->instanceId, route->advertisedEndpoint};
+}
+
+ExecutionStartDispatchResult WorkerComponent::DispatchStartExecution(const PluginExecutionTarget& target,
+                                                                     const std::string& jobId,
+                                                                     const std::string& payloadJson)
+{
+    const auto channelEntry = GetOrCreateChannel(ToPluginRoute(target));
+    if (!channelEntry || !channelEntry->stub) {
+        return {ExecutionStartDispatchStatus::kRejected, "无法连接 Plugin 实例"};
+    }
+    dcp::plugin::v1::StartExecutionRequest request;
+    request.set_job_id(jobId);
+    request.set_plugin_id(target.pluginId);
+    request.set_instance_id(target.instanceId);
+    request.set_payload_json(payloadJson);
+    dcp::plugin::v1::StartExecutionResponse response;
+    brpc::Controller controller;
+    channelEntry->stub->StartExecution(&controller, &request, &response, nullptr);
+    if (controller.Failed()) {
+        return {ExecutionStartDispatchStatus::kUncertain, controller.ErrorText()};
+    }
+    if (response.status().code() != dcp::v1::OPERATION_CODE_OK) {
+        return {ExecutionStartDispatchStatus::kRejected, response.status().message()};
+    }
+    return {ExecutionStartDispatchStatus::kAccepted, response.status().message()};
+}
+
+ExecutionQueryResult WorkerComponent::DispatchGetExecution(const PluginExecutionTarget& target,
+                                                           const std::string& jobId)
+{
+    ExecutionQueryResult result;
+    const auto channelEntry = GetOrCreateChannel(ToPluginRoute(target));
+    if (!channelEntry || !channelEntry->stub) {
+        return result;
+    }
+    dcp::plugin::v1::GetExecutionRequest request;
+    request.set_job_id(jobId);
+    request.set_plugin_id(target.pluginId);
+    request.set_instance_id(target.instanceId);
+    dcp::plugin::v1::GetExecutionResponse response;
+    brpc::Controller controller;
+    channelEntry->stub->GetExecution(&controller, &request, &response, nullptr);
+    if (controller.Failed()) {
+        return result;
+    }
+    if (response.status().code() == dcp::v1::OPERATION_CODE_NOT_FOUND) {
+        result.status = ExecutionQueryStatus::kNotFound;
+        return result;
+    }
+    if (response.status().code() != dcp::v1::OPERATION_CODE_OK) {
+        return result;
+    }
+    result.status = ExecutionQueryStatus::kFound;
+    result.state = response.state();
+    result.progressPercent = response.progress_percent();
+    result.result.CopyFrom(response.result());
+    if (response.state() == dcp::plugin::v1::EXECUTION_STATE_FAILED) {
+        result.errorMessage = response.status().message();
+    }
+    return result;
+}
+
+PluginRoute WorkerComponent::ToPluginRoute(const PluginExecutionTarget& target)
+{
+    PluginRoute route;
+    route.routeKey = target.routeKey;
+    route.pluginId = target.pluginId;
+    route.instanceId = target.instanceId;
+    route.advertisedEndpoint = target.rpcEndpoint;
+    return route;
 }
 
 }  // namespace dcp

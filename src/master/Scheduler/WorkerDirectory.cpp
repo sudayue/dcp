@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 
 #include "Plugin/PluginKind.h"
+#include "Protocol/ProtocolValidation.h"
 
 namespace dcp {
 
@@ -64,7 +65,14 @@ SnapshotApplyResult WorkerDirectory::ApplySnapshot(const WorkerPluginSnapshot& s
     if (snapshot.endpoint.empty() || snapshot.workerInstanceId.empty() || snapshot.revision == 0) {
         return {SnapshotApplyStatus::kInvalid, "快照缺少 Worker 身份或 revision"};
     }
-    if (!std::all_of(snapshot.plugins.begin(), snapshot.plugins.end(), &WorkerDirectory::IsValidPlugin)) {
+    if (snapshot.maxTasks == 0 || snapshot.activeTasks > snapshot.maxTasks ||
+        !std::all_of(snapshot.supportedRouteKeys.begin(), snapshot.supportedRouteKeys.end(), &IsValidRouteKey) ||
+        !std::all_of(snapshot.legacyPluginRoutes.begin(), snapshot.legacyPluginRoutes.end(),
+                     [&snapshot](const dcp::v1::LegacyPluginRoute& legacyRoute) {
+                         return IsValidLegacyRoute(legacyRoute, snapshot.supportedRouteKeys);
+                     }) ||
+        !std::all_of(snapshot.compatibilityPlugins.begin(), snapshot.compatibilityPlugins.end(),
+                     &WorkerDirectory::IsValidPlugin)) {
         return {SnapshotApplyStatus::kInvalid, "快照包含无效插件描述"};
     }
 
@@ -79,7 +87,7 @@ SnapshotApplyResult WorkerDirectory::ApplySnapshot(const WorkerPluginSnapshot& s
         return {SnapshotApplyStatus::kStale, "忽略旧 revision 快照"};
     }
     if (state.hasSnapshot && snapshot.revision == state.revision) {
-        if (SnapshotsEqual(state.plugins, snapshot.plugins)) {
+        if (SnapshotsEqual(state, snapshot)) {
             state.updatedAt = std::chrono::steady_clock::now();
             return {SnapshotApplyStatus::kDuplicate, "重复快照"};
         }
@@ -90,7 +98,11 @@ SnapshotApplyResult WorkerDirectory::ApplySnapshot(const WorkerPluginSnapshot& s
     }
 
     state.revision = snapshot.revision;
-    state.plugins = snapshot.plugins;
+    state.supportedRouteKeys = snapshot.supportedRouteKeys;
+    state.activeTasks = snapshot.activeTasks;
+    state.maxTasks = snapshot.maxTasks;
+    state.legacyPluginRoutes = snapshot.legacyPluginRoutes;
+    state.compatibilityPlugins = snapshot.compatibilityPlugins;
     state.updatedAt = std::chrono::steady_clock::now();
     state.hasSnapshot = true;
     return {SnapshotApplyStatus::kApplied, "快照已应用"};
@@ -103,11 +115,12 @@ std::optional<WorkerDispatchTarget> WorkerDirectory::Select(const std::string& p
     const auto now = std::chrono::steady_clock::now();
     std::vector<std::string> candidates;
     for (const auto& workerEntry : m_workers) {
-        if (!IsFresh(workerEntry.second, now) || excludedEndpoints.count(workerEntry.first) != 0) {
+        if (!IsFresh(workerEntry.second, now) || workerEntry.second.activeTasks >= workerEntry.second.maxTasks ||
+            excludedEndpoints.count(workerEntry.first) != 0) {
             continue;
         }
         const bool hasPlugin =
-            std::any_of(workerEntry.second.plugins.begin(), workerEntry.second.plugins.end(),
+            std::any_of(workerEntry.second.compatibilityPlugins.begin(), workerEntry.second.compatibilityPlugins.end(),
                         [&pluginId](const dcp::v1::PluginInfo& plugin) { return plugin.plugin_id() == pluginId; });
         if (hasPlugin) {
             candidates.push_back(workerEntry.first);
@@ -125,6 +138,33 @@ std::optional<WorkerDispatchTarget> WorkerDirectory::Select(const std::string& p
     return WorkerDispatchTarget{endpoint, state.instanceId, state.revision};
 }
 
+std::optional<WorkerDispatchTarget> WorkerDirectory::SelectRoute(
+    const std::string& routeKey, const std::unordered_set<std::string>& excludedEndpoints)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    std::vector<std::string> candidates;
+    for (const auto& workerEntry : m_workers) {
+        const WorkerState& state = workerEntry.second;
+        if (!IsFresh(state, now) || state.activeTasks >= state.maxTasks ||
+            excludedEndpoints.count(workerEntry.first) != 0 ||
+            std::find(state.supportedRouteKeys.begin(), state.supportedRouteKeys.end(), routeKey) ==
+                state.supportedRouteKeys.end()) {
+            continue;
+        }
+        candidates.push_back(workerEntry.first);
+    }
+    if (candidates.empty()) {
+        return std::nullopt;
+    }
+    std::sort(candidates.begin(), candidates.end());
+    std::size_t& cursor = m_roundRobinCursor[routeKey];
+    const std::string& endpoint = candidates[cursor % candidates.size()];
+    ++cursor;
+    const WorkerState& state = m_workers.at(endpoint);
+    return WorkerDispatchTarget{endpoint, state.instanceId, state.revision};
+}
+
 ModelLookupResult WorkerDirectory::ResolveModel(int modelId) const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
@@ -134,7 +174,7 @@ ModelLookupResult WorkerDirectory::ResolveModel(int modelId) const
         if (!IsFresh(workerEntry.second, now)) {
             continue;
         }
-        for (const auto& plugin : workerEntry.second.plugins) {
+        for (const auto& plugin : workerEntry.second.compatibilityPlugins) {
             if (plugin.plugin_type() != kModelPluginType || plugin.catalog_id() != modelId) {
                 continue;
             }
@@ -160,7 +200,7 @@ std::vector<ModelDescriptor> WorkerDirectory::ListModels() const
         if (!IsFresh(workerEntry.second, now)) {
             continue;
         }
-        for (const auto& plugin : workerEntry.second.plugins) {
+        for (const auto& plugin : workerEntry.second.compatibilityPlugins) {
             if (plugin.plugin_type() != kModelPluginType) {
                 continue;
             }
@@ -189,7 +229,7 @@ std::vector<AlgorithmAvailability> WorkerDirectory::ListAlgorithms() const
             continue;
         }
         std::unordered_set<std::string> workerAlgorithms;
-        for (const auto& plugin : workerEntry.second.plugins) {
+        for (const auto& plugin : workerEntry.second.compatibilityPlugins) {
             workerAlgorithms.insert(plugin.algorithms().begin(), plugin.algorithms().end());
         }
         for (const auto& algorithm : workerAlgorithms) {
@@ -217,7 +257,7 @@ std::vector<dcp::v1::PluginInfo> WorkerDirectory::ListPlugins() const
         if (!IsFresh(workerEntry.second, now)) {
             continue;
         }
-        for (const auto& plugin : workerEntry.second.plugins) {
+        for (const auto& plugin : workerEntry.second.compatibilityPlugins) {
             pluginsById.emplace(plugin.plugin_id(), plugin);
         }
     }
@@ -244,14 +284,22 @@ bool WorkerDirectory::IsFresh(const WorkerState& state, std::chrono::steady_cloc
     return state.hasSnapshot && now - state.updatedAt <= m_snapshotTtl;
 }
 
-bool WorkerDirectory::SnapshotsEqual(const std::vector<dcp::v1::PluginInfo>& left,
-                                     const std::vector<dcp::v1::PluginInfo>& right)
+bool WorkerDirectory::SnapshotsEqual(const WorkerState& state, const WorkerPluginSnapshot& snapshot)
 {
-    if (left.size() != right.size()) {
+    if (state.supportedRouteKeys != snapshot.supportedRouteKeys || state.activeTasks != snapshot.activeTasks ||
+        state.maxTasks != snapshot.maxTasks || state.legacyPluginRoutes.size() != snapshot.legacyPluginRoutes.size() ||
+        state.compatibilityPlugins.size() != snapshot.compatibilityPlugins.size()) {
         return false;
     }
-    for (std::size_t index = 0; index < left.size(); ++index) {
-        if (left[index].SerializeAsString() != right[index].SerializeAsString()) {
+    for (std::size_t index = 0; index < state.legacyPluginRoutes.size(); ++index) {
+        if (state.legacyPluginRoutes[index].SerializeAsString() !=
+            snapshot.legacyPluginRoutes[index].SerializeAsString()) {
+            return false;
+        }
+    }
+    for (std::size_t index = 0; index < state.compatibilityPlugins.size(); ++index) {
+        if (state.compatibilityPlugins[index].SerializeAsString() !=
+            snapshot.compatibilityPlugins[index].SerializeAsString()) {
             return false;
         }
     }
@@ -276,6 +324,14 @@ bool WorkerDirectory::IsValidPlugin(const dcp::v1::PluginInfo& plugin)
     return !nlohmann::json::parse(plugin.model_info(), nullptr, false).is_discarded();
 }
 
+bool WorkerDirectory::IsValidLegacyRoute(const dcp::v1::LegacyPluginRoute& legacyRoute,
+                                         const std::vector<std::string>& supportedRouteKeys)
+{
+    return !legacyRoute.plugin_id().empty() && IsValidRouteKey(legacyRoute.route_key()) &&
+           std::find(supportedRouteKeys.begin(), supportedRouteKeys.end(), legacyRoute.route_key()) !=
+               supportedRouteKeys.end();
+}
+
 bool WorkerDirectory::HasModelConflict(const WorkerPluginSnapshot& snapshot) const
 {
     std::unordered_map<int, std::string> modelOwners;
@@ -284,13 +340,13 @@ bool WorkerDirectory::HasModelConflict(const WorkerPluginSnapshot& snapshot) con
         if (workerEntry.first == snapshot.endpoint || !IsFresh(workerEntry.second, now)) {
             continue;
         }
-        for (const auto& plugin : workerEntry.second.plugins) {
+        for (const auto& plugin : workerEntry.second.compatibilityPlugins) {
             if (plugin.plugin_type() == kModelPluginType) {
                 modelOwners.emplace(plugin.catalog_id(), plugin.plugin_id());
             }
         }
     }
-    for (const auto& plugin : snapshot.plugins) {
+    for (const auto& plugin : snapshot.compatibilityPlugins) {
         if (plugin.plugin_type() != kModelPluginType) {
             continue;
         }

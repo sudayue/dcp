@@ -87,6 +87,31 @@ public:
         response->set_code(healthCode);
     }
 
+    void StartExecution(google::protobuf::RpcController* /*controller*/,
+                        const dcp::plugin::v1::StartExecutionRequest* request,
+                        dcp::plugin::v1::StartExecutionResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard guard(done);
+        lastStartRequest.CopyFrom(*request);
+        startExecutionCount.fetch_add(1);
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
+        response->mutable_status()->set_message("ok");
+    }
+
+    void GetExecution(google::protobuf::RpcController* /*controller*/,
+                      const dcp::plugin::v1::GetExecutionRequest* request,
+                      dcp::plugin::v1::GetExecutionResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard guard(done);
+        lastGetRequest.CopyFrom(*request);
+        getExecutionCount.fetch_add(1);
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
+        response->set_job_id(request->job_id());
+        response->set_state(dcp::plugin::v1::EXECUTION_STATE_SUCCEEDED);
+        response->set_progress_percent(100);
+        (*response->mutable_result()->mutable_fields())["value"].set_string_value("async-result");
+    }
+
     dcp::plugin::v1::PluginExecuteRequest lastRequest;
     std::function<void()> onExecute;
     std::function<void()> onHealthCheck;
@@ -97,6 +122,10 @@ public:
     std::string handshakeInstanceId;
     std::string handshakeMetadataDigest;
     std::vector<std::string> handshakeAlgorithms;
+    dcp::plugin::v1::StartExecutionRequest lastStartRequest;
+    dcp::plugin::v1::GetExecutionRequest lastGetRequest;
+    std::atomic<int> startExecutionCount{0};
+    std::atomic<int> getExecutionCount{0};
 };
 
 class WorkerComponentTest : public ::testing::Test
@@ -495,6 +524,56 @@ TEST_F(WorkerComponentTest, RenewRequiresMatchingPluginAndInstance)
     m_workerComponent->GetRegService()->RenewLease(nullptr, &renewRequest, &staleResponse, nullptr);
     EXPECT_EQ(staleResponse.status().code(), dcp::v1::OPERATION_CODE_NOT_FOUND);
     EXPECT_TRUE(m_workerComponent->HasPlugin(kPluginId));
+}
+
+TEST_F(WorkerComponentTest, AsyncTaskRemainsBoundToSelectedInstance)
+{
+    constexpr const char* kPluginId = "async-plugin";
+    ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-a", m_pluginPort, -1, {"calculate"}));
+
+    FakePluginRuntimeService secondService;
+    brpc::Server secondServer;
+    ASSERT_EQ(0, secondServer.AddService(&secondService, brpc::SERVER_DOESNT_OWN_SERVICE));
+    brpc::ServerOptions options;
+    options.idle_timeout_sec = -1;
+    ASSERT_EQ(0, secondServer.Start("127.0.0.1:0", &options));
+    ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-b", secondServer.listen_address().port, -1, {"calculate"}));
+
+    m_workerComponent->StartTaskMonitor();
+    dcp::v1::StartTaskRequest request;
+    request.set_job_id("job-fixed-instance");
+    request.set_route_key(kPluginId);
+    request.set_payload_json("{}");
+    dcp::v1::StartTaskResponse response;
+    m_workerComponent->StartTask(request, &response);
+    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, response.status().code());
+
+    dcp::v1::GetTaskRequest getRequest;
+    getRequest.set_job_id(request.job_id());
+    dcp::v1::GetTaskResponse getResponse;
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        m_workerComponent->GetTask(getRequest, &getResponse);
+        if (getResponse.state() == dcp::v1::JOB_STATE_SUCCEEDED) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    m_workerComponent->StopTaskMonitor();
+
+    ASSERT_EQ(dcp::v1::JOB_STATE_SUCCEEDED, getResponse.state());
+    EXPECT_EQ(1, m_pluginService->startExecutionCount.load() + secondService.startExecutionCount.load());
+    if (m_pluginService->startExecutionCount.load() == 1) {
+        EXPECT_GT(m_pluginService->getExecutionCount.load(), 0);
+        EXPECT_EQ(0, secondService.getExecutionCount.load());
+        EXPECT_EQ(ResolveInstanceId("instance-a"), m_pluginService->lastGetRequest.instance_id());
+    } else {
+        EXPECT_GT(secondService.getExecutionCount.load(), 0);
+        EXPECT_EQ(0, m_pluginService->getExecutionCount.load());
+        EXPECT_EQ(ResolveInstanceId("instance-b"), secondService.lastGetRequest.instance_id());
+    }
+
+    secondServer.Stop(0);
+    secondServer.Join();
 }
 
 // ========== SQLite 持久化测试 ==========

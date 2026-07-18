@@ -184,8 +184,8 @@ public:
                               dcp::v1::ReportWorkerSnapshotResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        response->set_code(0);
-        response->set_message("ok");
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
+        response->mutable_status()->set_message("ok");
         response->set_accepted_revision(request->revision());
     }
 

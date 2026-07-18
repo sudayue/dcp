@@ -15,10 +15,12 @@
 #define DCP_WORKER_WORKER_COMPONENT_H
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <brpc/channel.h>
@@ -28,6 +30,7 @@
 #include "PluginManager/PluginMetadataStore.h"
 #include "PluginManager/PluginRegistry.h"
 #include "PluginManager/PluginRuntime.h"
+#include "Task/TaskCoordinator.h"
 #include "plugin_runtime.pb.h"
 #include "scheduler.pb.h"
 
@@ -50,7 +53,7 @@ class PluginRegService;
 class WorkerComponent : public PluginRuntime
 {
 public:
-    WorkerComponent();
+    explicit WorkerComponent(std::size_t maxTasks = 4);
     ~WorkerComponent() override;
 
     WorkerComponent(const WorkerComponent&) = delete;
@@ -95,6 +98,19 @@ public:
     /** @brief 停止健康探测 bthread 并 join（析构/StopAll 前调用） */
     void StopHealthProbe();
 
+    /** @brief 启动/停止异步 Execution 状态监控 */
+    void StartTaskMonitor();
+    void StopTaskMonitor();
+
+    /** @brief 创建并查询绑定到固定 Plugin 实例的异步任务 */
+    void StartTask(const dcp::v1::StartTaskRequest& request, dcp::v1::StartTaskResponse* response);
+    void GetTask(const dcp::v1::GetTaskRequest& request, dcp::v1::GetTaskResponse* response) const;
+
+    std::size_t ActiveTaskCount() const;
+    std::size_t MaxTaskCount() const;
+    void SetTaskEventCallback(TaskCoordinator::EventCallback callback);
+    void SetTaskLoadChangedCallback(TaskCoordinator::LoadChangedCallback callback);
+
     // ========== 插件管理服务访问 ==========
 
     /** @brief 获取 PluginRegService（注册到 brpc Server） */
@@ -116,6 +132,10 @@ public:
 
     /** @brief 从当前有效租约目录生成 Master 全量快照 */
     std::vector<dcp::v1::PluginInfo> ListLivePluginInfos() const;
+
+    /** @brief 聚合当前有效实例的能力路由与旧 plugin_id 映射 */
+    std::vector<std::string> ListSupportedRouteKeys() const;
+    std::vector<std::pair<std::string, std::string>> ListLegacyPluginRoutes() const;
 
 private:
     /**
@@ -157,8 +177,15 @@ private:
 
     static std::string BuildChannelKey(const PluginRoute& route);
 
+    std::optional<PluginExecutionTarget> SelectExecutionTarget(const std::string& routeKey);
+    ExecutionStartDispatchResult DispatchStartExecution(const PluginExecutionTarget& target, const std::string& jobId,
+                                                        const std::string& payloadJson);
+    ExecutionQueryResult DispatchGetExecution(const PluginExecutionTarget& target, const std::string& jobId);
+    static PluginRoute ToPluginRoute(const PluginExecutionTarget& target);
+
     std::unique_ptr<PluginRegistry> m_registry;
     std::unique_ptr<PluginRegService> m_regService;
+    std::unique_ptr<TaskCoordinator> m_taskCoordinator;
 
     mutable bthread::Mutex m_channelMutex;
     std::unordered_map<std::string, std::shared_ptr<ChannelEntry>> m_channels;

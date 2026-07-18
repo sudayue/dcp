@@ -660,7 +660,7 @@ SUCCEEDED/FAILED：100
 文件：
 
 ```text
-src/common/Protocol/MasterWorker/worker_execution.proto
+src/common/Proto/worker_execution.proto
 ```
 
 ```proto
@@ -699,6 +699,7 @@ message GetTaskResponse {
     JobState state = 3;
     uint32 progress_percent = 4;
     google.protobuf.Struct result = 5;
+    string error_message = 6;
 }
 
 service WorkerExecutionService {
@@ -736,6 +737,7 @@ message ReportWorkerSnapshotRequest {
     uint32 max_tasks = 6;
 
     repeated LegacyPluginRoute legacy_plugin_routes = 7;
+    repeated PluginInfo compatibility_plugins = 8;
 }
 
 message LegacyPluginRoute {
@@ -751,6 +753,9 @@ message ReportWorkerSnapshotResponse {
 ```
 
 `legacy_plugin_routes` 只服务旧 HTTP plugin_id 路由，禁止新的 Job 核心使用。
+
+`compatibility_plugins` 暂时承载旧 HTTP 的插件、模型和算法查询描述；新 route 调度只读取
+`supported_route_keys` 与负载字段。旧 HTTP 删除后与 `legacy_plugin_routes` 一并清理。
 
 旧 HTTP 接口删除后，下一次内部协调升级删除该字段。
 

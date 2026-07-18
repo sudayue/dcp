@@ -19,6 +19,12 @@ void WriteResponse(TResponse* response, ErrorCode code, const std::string& messa
     response->set_message(message);
 }
 
+void WriteOperationStatus(dcp::v1::OperationCode code, const std::string& message, dcp::v1::OperationStatus* status)
+{
+    status->set_code(code);
+    status->set_message(message);
+}
+
 }  // namespace
 
 WorkerControlGateway::WorkerControlGateway(WorkerDirectory& workerDirectory)
@@ -65,7 +71,8 @@ void WorkerControlGateway::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnaps
 {
     response->set_master_epoch(m_masterEpoch);
     if (request.endpoint().empty() || request.worker_instance_id().empty() || request.revision() == 0) {
-        WriteResponse(response, ErrorCode::kInvalidArgument, "Worker 快照缺少身份或 revision");
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "Worker 快照缺少身份或 revision",
+                             response->mutable_status());
         return;
     }
 
@@ -75,18 +82,32 @@ void WorkerControlGateway::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnaps
     snapshot.endpoint = request.endpoint();
     snapshot.workerInstanceId = request.worker_instance_id();
     snapshot.revision = request.revision();
-    snapshot.plugins.assign(request.plugins().begin(), request.plugins().end());
+    snapshot.supportedRouteKeys.assign(request.supported_route_keys().begin(), request.supported_route_keys().end());
+    snapshot.activeTasks = request.active_tasks();
+    snapshot.maxTasks = request.max_tasks();
+    snapshot.legacyPluginRoutes.assign(request.legacy_plugin_routes().begin(), request.legacy_plugin_routes().end());
+    snapshot.compatibilityPlugins.assign(request.compatibility_plugins().begin(),
+                                         request.compatibility_plugins().end());
     const SnapshotApplyResult result = m_workerDirectory.ApplySnapshot(snapshot);
 
     response->set_accepted_revision(request.revision());
     if (result.IsAccepted()) {
-        WriteResponse(response, ErrorCode::kOk, result.message);
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, result.message, response->mutable_status());
         return;
     }
 
-    const ErrorCode errorCode =
-        result.status == SnapshotApplyStatus::kStale ? ErrorCode::kConflict : ErrorCode::kInvalidArgument;
-    WriteResponse(response, errorCode, result.message);
+    const dcp::v1::OperationCode errorCode = result.status == SnapshotApplyStatus::kStale
+                                                 ? dcp::v1::OPERATION_CODE_ALREADY_EXISTS
+                                                 : dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
+    WriteOperationStatus(errorCode, result.message, response->mutable_status());
+}
+
+void WorkerControlGateway::ReportJobEvent(const dcp::v1::ReportJobEventRequest& request,
+                                          dcp::v1::ReportJobEventResponse* response)
+{
+    (void)request;
+    WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_SUPPORTED, "Job 投影将在 Master RouteDirectory 阶段启用",
+                         response->mutable_status());
 }
 
 void WorkerControlGateway::RegisterWorker(google::protobuf::RpcController* controller,
@@ -116,6 +137,15 @@ void WorkerControlGateway::ReportWorkerSnapshot(google::protobuf::RpcController*
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
     ReportWorkerSnapshot(*request, response);
+}
+
+void WorkerControlGateway::ReportJobEvent(google::protobuf::RpcController* controller,
+                                          const dcp::v1::ReportJobEventRequest* request,
+                                          dcp::v1::ReportJobEventResponse* response, google::protobuf::Closure* done)
+{
+    (void)controller;
+    brpc::ClosureGuard doneGuard(done);
+    ReportJobEvent(*request, response);
 }
 
 }  // namespace dcp

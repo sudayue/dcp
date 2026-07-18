@@ -3,6 +3,9 @@ syntax = "proto3";
 package dcp.v1;
 
 import "Proto/scheduler.proto";
+import "Proto/operation_status.proto";
+import "Proto/worker_execution.proto";
+import "google/protobuf/struct.proto";
 
 option cc_enable_arenas = true;
 option cc_generic_services = true;
@@ -12,6 +15,7 @@ service MasterWorkerControlService {
     rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
     rpc UnregisterWorker(UnregisterWorkerRequest) returns (UnregisterWorkerResponse);
     rpc ReportWorkerSnapshot(ReportWorkerSnapshotRequest) returns (ReportWorkerSnapshotResponse);
+    rpc ReportJobEvent(ReportJobEventRequest) returns (ReportJobEventResponse);
 }
 
 message RegisterWorkerRequest {
@@ -42,12 +46,36 @@ message ReportWorkerSnapshotRequest {
     string endpoint = 1;
     string worker_instance_id = 2;
     uint64 revision = 3;
-    repeated PluginInfo plugins = 4;
+    repeated string supported_route_keys = 4;
+    uint32 active_tasks = 5;
+    uint32 max_tasks = 6;
+    repeated LegacyPluginRoute legacy_plugin_routes = 7;
+    repeated PluginInfo compatibility_plugins = 8;
+}
+
+message LegacyPluginRoute {
+    string plugin_id = 1;
+    string route_key = 2;
 }
 
 message ReportWorkerSnapshotResponse {
-    int32 code = 1;
-    string message = 2;
-    string master_epoch = 3;
-    uint64 accepted_revision = 4;
+    OperationStatus status = 1;
+    string master_epoch = 2;
+    uint64 accepted_revision = 3;
+}
+
+message ReportJobEventRequest {
+    string endpoint = 1;
+    string worker_instance_id = 2;
+    string job_id = 3;
+    uint64 event_revision = 4;
+    JobState state = 5;
+    uint32 progress_percent = 6;
+    google.protobuf.Struct result = 7;
+    string error_message = 8;
+}
+
+message ReportJobEventResponse {
+    OperationStatus status = 1;
+    uint64 accepted_revision = 2;
 }

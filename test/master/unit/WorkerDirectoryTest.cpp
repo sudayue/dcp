@@ -2,6 +2,7 @@
 #include <string>
 #include <thread>
 #include <unordered_set>
+#include <utility>
 
 #include <gtest/gtest.h>
 
@@ -31,7 +32,13 @@ WorkerPluginSnapshot MakeSnapshot(const std::string& endpoint, const std::string
     snapshot.endpoint = endpoint;
     snapshot.workerInstanceId = instanceId;
     snapshot.revision = revision;
-    snapshot.plugins.push_back(plugin);
+    snapshot.supportedRouteKeys.push_back(plugin.plugin_id());
+    snapshot.maxTasks = 4;
+    snapshot.compatibilityPlugins.push_back(plugin);
+    dcp::v1::LegacyPluginRoute legacyRoute;
+    legacyRoute.set_plugin_id(plugin.plugin_id());
+    legacyRoute.set_route_key(plugin.plugin_id());
+    snapshot.legacyPluginRoutes.push_back(std::move(legacyRoute));
     return snapshot;
 }
 
@@ -162,6 +169,37 @@ TEST(WorkerDirectoryTest, ExpiredSnapshotIsNotSelectableOrListed)
     EXPECT_TRUE(directory.ListAlgorithms().empty());
     EXPECT_TRUE(directory.ListPlugins().empty());
     EXPECT_TRUE(directory.ListModels().empty());
+}
+
+TEST(WorkerDirectoryTest, SelectRouteExcludesFullWorkerAndDuplicateRefreshesFreshness)
+{
+    WorkerDirectory directory(std::chrono::milliseconds(30));
+    directory.RegisterWorker("worker-full", "instance-full");
+    directory.RegisterWorker("worker-ready", "instance-ready");
+    auto fullSnapshot = MakeSnapshot("worker-full", "instance-full", 1, MakePlugin("plugin-a", 1, "a"));
+    fullSnapshot.activeTasks = fullSnapshot.maxTasks;
+    const auto readySnapshot = MakeSnapshot("worker-ready", "instance-ready", 1, MakePlugin("plugin-a", 1, "a"));
+    ASSERT_TRUE(directory.ApplySnapshot(fullSnapshot).IsAccepted());
+    ASSERT_TRUE(directory.ApplySnapshot(readySnapshot).IsAccepted());
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_EQ(SnapshotApplyStatus::kDuplicate, directory.ApplySnapshot(readySnapshot).status);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+    const auto selected = directory.SelectRoute("plugin-a");
+    ASSERT_TRUE(selected.has_value());
+    EXPECT_EQ("worker-ready", selected->endpoint);
+}
+
+TEST(WorkerDirectoryTest, RejectsInvalidLegacyPluginRoute)
+{
+    WorkerDirectory directory;
+    directory.RegisterWorker("worker-a", "instance-a");
+    auto snapshot = MakeSnapshot("worker-a", "instance-a", 1, MakePlugin("plugin-a", 1, "a"));
+    snapshot.legacyPluginRoutes.front().set_route_key("invalid//route");
+
+    EXPECT_EQ(SnapshotApplyStatus::kInvalid, directory.ApplySnapshot(snapshot).status);
+    EXPECT_FALSE(directory.SelectRoute("plugin-a").has_value());
 }
 
 }  // namespace

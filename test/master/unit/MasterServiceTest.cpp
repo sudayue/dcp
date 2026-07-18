@@ -176,7 +176,9 @@ TEST_F(MasterServiceTestFixture, SnapshotRebuildsWorkerAndResolvesCatalogId)
     snapshot.set_endpoint("127.0.0.1:8801");
     snapshot.set_worker_instance_id("worker-instance-a");
     snapshot.set_revision(1);
-    auto* plugin = snapshot.add_plugins();
+    snapshot.add_supported_route_keys("snapshot-plugin");
+    snapshot.set_max_tasks(4);
+    auto* plugin = snapshot.add_compatibility_plugins();
     plugin->set_plugin_id("snapshot-plugin");
     plugin->set_catalog_id(23);
     plugin->set_plugin_type("model");
@@ -185,7 +187,7 @@ TEST_F(MasterServiceTestFixture, SnapshotRebuildsWorkerAndResolvesCatalogId)
 
     dcp::v1::ReportWorkerSnapshotResponse snapshotResponse;
     controlGateway_.ReportWorkerSnapshot(snapshot, &snapshotResponse);
-    ASSERT_EQ(0, snapshotResponse.code());
+    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, snapshotResponse.status().code());
     EXPECT_FALSE(snapshotResponse.master_epoch().empty());
     EXPECT_TRUE(workerDirectory_->HasWorker("127.0.0.1:8801"));
 
@@ -200,7 +202,9 @@ TEST_F(MasterServiceTestFixture, StaleSnapshotIsRejectedWithoutReplacingCurrentC
     current.set_endpoint("127.0.0.1:8802");
     current.set_worker_instance_id("worker-instance-b");
     current.set_revision(2);
-    current.add_plugins()->CopyFrom([] {
+    current.add_supported_route_keys("current-plugin");
+    current.set_max_tasks(4);
+    current.add_compatibility_plugins()->CopyFrom([] {
         dcp::v1::PluginInfo plugin;
         plugin.set_plugin_id("current-plugin");
         plugin.set_catalog_id(31);
@@ -210,14 +214,14 @@ TEST_F(MasterServiceTestFixture, StaleSnapshotIsRejectedWithoutReplacingCurrentC
     }());
     dcp::v1::ReportWorkerSnapshotResponse currentResponse;
     controlGateway_.ReportWorkerSnapshot(current, &currentResponse);
-    ASSERT_EQ(0, currentResponse.code());
+    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, currentResponse.status().code());
 
     dcp::v1::ReportWorkerSnapshotRequest stale = current;
     stale.set_revision(1);
-    stale.mutable_plugins(0)->set_plugin_id("stale-plugin");
+    stale.mutable_compatibility_plugins(0)->set_plugin_id("stale-plugin");
     dcp::v1::ReportWorkerSnapshotResponse staleResponse;
     controlGateway_.ReportWorkerSnapshot(stale, &staleResponse);
-    EXPECT_EQ(static_cast<int>(ErrorCode::kConflict), staleResponse.code());
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_ALREADY_EXISTS, staleResponse.status().code());
 
     dcp::v1::JobResponse submitResponse;
     master_.SubmitJob(31, "", kDefaultInputPayload, &submitResponse);
@@ -230,7 +234,9 @@ TEST_F(MasterServiceTestFixture, ExecutionPortFailureDoesNotTriggerRetryInsideJo
     snapshot.set_endpoint("127.0.0.1:8803");
     snapshot.set_worker_instance_id("worker-instance-no-retry");
     snapshot.set_revision(1);
-    auto* plugin = snapshot.add_plugins();
+    snapshot.add_supported_route_keys("no-retry-plugin");
+    snapshot.set_max_tasks(4);
+    auto* plugin = snapshot.add_compatibility_plugins();
     plugin->set_plugin_id("no-retry-plugin");
     plugin->set_catalog_id(41);
     plugin->set_plugin_type("model");
@@ -238,7 +244,7 @@ TEST_F(MasterServiceTestFixture, ExecutionPortFailureDoesNotTriggerRetryInsideJo
 
     dcp::v1::ReportWorkerSnapshotResponse snapshotResponse;
     controlGateway_.ReportWorkerSnapshot(snapshot, &snapshotResponse);
-    ASSERT_EQ(snapshotResponse.code(), 0);
+    ASSERT_EQ(snapshotResponse.status().code(), dcp::v1::OPERATION_CODE_OK);
 
     const auto dispatchStartedAt = std::chrono::steady_clock::now();
     dcp::v1::JobResponse submitResponse;
