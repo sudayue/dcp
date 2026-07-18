@@ -11,7 +11,7 @@
 #include <nlohmann/json.hpp>
 
 #include "Log/Log.h"
-#include "Plugin/PluginKind.h"
+#include "PluginManager/PluginKind.h"
 #include "Protocol/ProtocolValidation.h"
 
 namespace dcp {

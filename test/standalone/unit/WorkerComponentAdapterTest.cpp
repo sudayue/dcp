@@ -10,7 +10,7 @@
 #include "Adapter/WorkerComponentAdapter.h"
 #include "PluginManager/PluginRegService.h"
 #include "PortUtils.h"
-#include "Uuid/Uuid.h"
+#include "Base/Uuid.h"
 #include "WorkerComponent.h"
 #include "operation_status.pb.h"
 #include "plugins/PluginConstants.h"

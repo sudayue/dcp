@@ -18,7 +18,7 @@
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
 
-#include "MasterWorkerControl.pb.h"
+#include "worker_control.pb.h"
 #include "Scheduler/WorkerDirectory.h"
 
 namespace dcp {

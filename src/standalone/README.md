@@ -103,7 +103,7 @@ runtime/
 | 文件 | 职责 |
 |------|------|
 | `StandaloneApp.h/cpp` | 应用生命周期：组装所有组件，管理 brpc Server 启停 |
-| `StandaloneMain.cpp` | 入口：解析 `--config` → 加载 AppConfig → 创建 StandaloneApp → RunUntilAskedToQuit |
+| `StandaloneMain.cpp` | 入口：解析 `--config` → 加载模块配置 Adapter → 创建 StandaloneApp → RunUntilAskedToQuit |
 | `Adapter/WorkerComponentAdapter.h/cpp` | 将 WorkerComponent 适配为三个 Master 应用接口 |
 | `../worker/WorkerComponent.h/cpp` | Worker 角色：插件注册、实时查询、执行路由与 Channel 管理 |
 

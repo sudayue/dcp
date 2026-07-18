@@ -34,6 +34,12 @@ dcp_add_gtest(dcp_master_job_runtime_test
     LIBS ${DCP_MASTER_TEST_LIBS} dcp::protocol
 )
 
+dcp_add_gtest(dcp_master_config_test
+    SOURCES unit/MasterConfigTest.cpp unit/ModelValidationTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS} dcp::config
+)
+
 dcp_add_gtest(dcp_master_channel_manager_test
     SOURCES unit/WorkerChannelPoolTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
@@ -123,6 +129,7 @@ add_custom_command(TARGET dcp_master_ha_e2e_test POST_BUILD
 message(STATUS "Master module tests configured:")
 message(STATUS "  - dcp_master_service_test (unit)")
 message(STATUS "  - dcp_master_job_runtime_test (unit)")
+message(STATUS "  - dcp_master_config_test (unit)")
 message(STATUS "  - dcp_master_channel_manager_test (unit)")
 message(STATUS "  - dcp_master_worker_plugin_directory_test (unit)")
 message(STATUS "  - dcp_master_route_job_coordinator_test (unit)")

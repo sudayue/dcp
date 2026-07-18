@@ -38,7 +38,7 @@ MasterApp
 
 | 文件 | 职责 |
 |------|------|
-| `MasterMain.cpp` | 入口：解析 `--config` → 加载 AppConfig → 创建 MasterApp |
+| `MasterMain.cpp` | 入口：解析 `--config` → 加载模块配置 Adapter → 创建 MasterApp |
 | `MasterApp.h/cpp` | 应用生命周期：分别启动北向和 Worker 控制 Server |
 | `Gateway/MasterHttpGateway.*` | 北向协议入口与 RESTful 路由 |
 | `Gateway/WorkerControlGateway.*` | Worker 注册、注销、快照与控制面校验 |

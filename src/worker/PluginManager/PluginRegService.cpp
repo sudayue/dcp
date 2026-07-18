@@ -19,14 +19,15 @@
 #include "PluginRegistry.h"
 #include "Log/Log.h"
 #include "Protocol/ProtocolValidation.h"
-#include "Runtime/RuntimeDefaults.h"
-#include "Uuid/Uuid.h"
+#include "Base/Uuid.h"
 #include "plugin_runtime.pb.h"
 #include "plugins/PluginConstants.h"
 
 namespace dcp {
 
 namespace {
+
+constexpr char kBrpcProtocol[] = "baidu_std";
 
 void WriteStatus(dcp::v1::OperationCode code, const std::string& message, dcp::v1::OperationStatus* status)
 {

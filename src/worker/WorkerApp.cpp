@@ -18,7 +18,7 @@
 #include <bthread/bthread.h>
 
 #include "PluginManager/PluginRegService.h"
-#include "Uuid/Uuid.h"
+#include "Base/Uuid.h"
 #include "scheduler.pb.h"
 #include "Log/Log.h"
 

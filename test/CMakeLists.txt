@@ -28,7 +28,7 @@ if(GTest_FOUND)
 
     dcp_add_gtest(dcp_smoke_test
         SOURCES smoke/SmokeTest.cpp
-        INCLUDES ${PROJECT_SOURCE_DIR}/src/common
+        INCLUDES ${PROJECT_SOURCE_DIR}/src/master
     )
 
     # Algorithm 模块测试（Bellhop 算法）

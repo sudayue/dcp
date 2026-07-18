@@ -7,6 +7,12 @@ set(DCP_WORKER_TEST_INCLUDES
     ${PROJECT_SOURCE_DIR}/test/common/integration
 )
 
+dcp_add_gtest(dcp_worker_config_test
+    SOURCES unit/WorkerConfigTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp_worker_core dcp::config
+)
+
 dcp_add_gtest(dcp_worker_scheduler_client_test
     SOURCES unit/WorkerSchedulerClientTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
@@ -66,6 +72,7 @@ add_custom_command(TARGET dcp_worker_execution_test POST_BUILD
 )
 
 message(STATUS "Worker module tests configured:")
+message(STATUS "  - dcp_worker_config_test (unit)")
 message(STATUS "  - dcp_worker_scheduler_client_test (unit)")
 message(STATUS "  - dcp_worker_service_impl_test (unit)")
 message(STATUS "  - dcp_worker_component_test (unit)")

@@ -432,7 +432,7 @@ Plugin 主动续租不能证明其对外 Runtime endpoint 可用，因此 Worker
 文件：
 
 ```text
-src/common/Proto/operation_status.proto
+src/common/Protocol/operation_status.proto
 ```
 
 定义：
@@ -471,7 +471,7 @@ RPC 传输失败继续使用 brpc Controller 表示，不包装成普通业务�
 文件：
 
 ```text
-src/common/Proto/plugin_registry.proto
+src/common/Protocol/WorkerPlugin/plugin_registration.proto
 ```
 
 ```proto
@@ -479,7 +479,7 @@ syntax = "proto3";
 
 package dcp.worker.v1;
 
-import "Proto/operation_status.proto";
+import "operation_status.proto";
 
 // 迁移期仅供旧 HTTP 查询和展示使用，不参与 route_key 调度。
 message PluginCompatibilityMetadata {
@@ -660,7 +660,7 @@ SUCCEEDED/FAILED：100
 文件：
 
 ```text
-src/common/Proto/worker_execution.proto
+src/common/Protocol/MasterWorker/worker_execution.proto
 ```
 
 ```proto

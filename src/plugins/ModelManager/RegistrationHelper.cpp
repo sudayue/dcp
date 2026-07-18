@@ -7,7 +7,7 @@
 
 #include "plugins/PluginConstants.h"
 #include "Log/Log.h"
-#include "Uuid/Uuid.h"
+#include "Base/Uuid.h"
 
 namespace dcp {
 

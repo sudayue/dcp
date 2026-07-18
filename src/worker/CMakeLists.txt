@@ -6,6 +6,7 @@
 # 供 dcp_worker 与 dcp_standalone_core 共用。
 add_library(dcp_worker_core STATIC
     WorkerApp.cpp
+    WorkerConfig.cpp
     WorkerComponent.cpp
     Runtime/WorkerSchedulerClient.cpp
     Service/WorkerServiceImpl.cpp

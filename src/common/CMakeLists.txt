@@ -9,17 +9,19 @@
 #   生成变量: DCP_<name>_PROTO_SRCS, DCP_<name>_PROTO_HDRS
 #
 macro(dcp_compile_proto _name _proto_file)
-    set(_srcs "${CMAKE_CURRENT_BINARY_DIR}/Proto/${_name}.pb.cc")
-    set(_hdrs "${CMAKE_CURRENT_BINARY_DIR}/Proto/${_name}.pb.h")
+    set(_srcs "${CMAKE_CURRENT_BINARY_DIR}/${_name}.pb.cc")
+    set(_hdrs "${CMAKE_CURRENT_BINARY_DIR}/${_name}.pb.h")
     set(DCP_${_name}_PROTO_SRCS "${_srcs}")
     set(DCP_${_name}_PROTO_HDRS "${_hdrs}")
+    get_filename_component(_proto_dir "${_proto_file}" DIRECTORY)
     add_custom_command(
         OUTPUT "${_srcs}" "${_hdrs}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/Proto"
         COMMAND "${DCP_PROTOC_EXECUTABLE}" ${DCP_PROTOC_EXTRA_ARGS}
                 --cpp_out "${CMAKE_CURRENT_BINARY_DIR}"
-                -I"${CMAKE_CURRENT_SOURCE_DIR}"
-                -I"${CMAKE_SOURCE_DIR}/src"
+                -I"${_proto_dir}"
+                -I"${CMAKE_CURRENT_SOURCE_DIR}/Protocol"
+                -I"${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker"
+                -I"${CMAKE_CURRENT_SOURCE_DIR}/Protocol/WorkerPlugin"
                 "${_proto_file}"
         DEPENDS "${_proto_file}"
         COMMENT "Generating ${_name}.pb from ${_name}.proto"
@@ -28,12 +30,12 @@ endmacro()
 
 # ========== 编译所有 proto 文件 ==========
 
-dcp_compile_proto(scheduler "${CMAKE_CURRENT_SOURCE_DIR}/Proto/scheduler.proto")
-dcp_compile_proto(plugin_runtime "${CMAKE_CURRENT_SOURCE_DIR}/Proto/plugin_runtime.proto")
-dcp_compile_proto(MasterWorkerControl "${CMAKE_CURRENT_SOURCE_DIR}/Proto/MasterWorkerControl.proto")
-dcp_compile_proto(plugin_registry "${CMAKE_CURRENT_SOURCE_DIR}/Proto/plugin_registry.proto")
-dcp_compile_proto(operation_status "${CMAKE_CURRENT_SOURCE_DIR}/Proto/operation_status.proto")
-dcp_compile_proto(worker_execution "${CMAKE_CURRENT_SOURCE_DIR}/Proto/worker_execution.proto")
+dcp_compile_proto(scheduler "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker/scheduler.proto")
+dcp_compile_proto(plugin_runtime "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/WorkerPlugin/plugin_runtime.proto")
+dcp_compile_proto(worker_control "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker/worker_control.proto")
+dcp_compile_proto(plugin_registration "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/WorkerPlugin/plugin_registration.proto")
+dcp_compile_proto(operation_status "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/operation_status.proto")
+dcp_compile_proto(worker_execution "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker/worker_execution.proto")
 # ========== dcp::log — 基础日志组件（Log/Log.h 宏 + Log/LogConfig.{h,cpp} 配置/初始化） ==========
 # 配置、框架进程与插件 SDK（dcp::plugin_sdk）依赖它；插件经 SDK 获得。
 # Log.h 仅宏（轻依赖 spdlog+fmt）；LogConfig.cpp 封装配置/初始化（spdlog 内置 rotating_file_sink）。
@@ -41,15 +43,18 @@ dcp_compile_proto(worker_execution "${CMAKE_CURRENT_SOURCE_DIR}/Proto/worker_exe
 add_library(dcp_log STATIC Log/LogConfig.cpp)
 add_library(dcp::log ALIAS dcp_log)
 target_include_directories(dcp_log PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(dcp_log PUBLIC dcp::spdlog)
+target_link_libraries(dcp_log
+    PUBLIC dcp::spdlog
+    PRIVATE dcp_config
+)
 
 # ========== dcp::protocol — Master、Worker 与插件共享协议 ==========
 
 add_library(dcp_protocol STATIC
     ${DCP_scheduler_PROTO_SRCS}
     ${DCP_plugin_runtime_PROTO_SRCS}
-    ${DCP_MasterWorkerControl_PROTO_SRCS}
-    ${DCP_plugin_registry_PROTO_SRCS}
+    ${DCP_worker_control_PROTO_SRCS}
+    ${DCP_plugin_registration_PROTO_SRCS}
     ${DCP_operation_status_PROTO_SRCS}
     ${DCP_worker_execution_PROTO_SRCS}
 )
@@ -58,7 +63,6 @@ add_library(dcp::protocol ALIAS dcp_protocol)
 target_include_directories(dcp_protocol
     PUBLIC
         ${CMAKE_CURRENT_BINARY_DIR}
-        ${CMAKE_CURRENT_BINARY_DIR}/Proto
 )
 target_link_libraries(dcp_protocol PUBLIC protobuf::libprotobuf)
 
@@ -71,14 +75,11 @@ target_include_directories(dcp_protocol_validation PUBLIC ${CMAKE_CURRENT_SOURCE
 # ========== dcp::config — 类型安全配置与 YAML 加载 ==========
 
 add_library(dcp_config STATIC
-    Config/ConfigLoader.cpp
     Config/YamlReader.cpp
 )
 add_library(dcp::config ALIAS dcp_config)
 
 target_include_directories(dcp_config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(dcp_config
-    PUBLIC
-        dcp::log
-        dcp::yaml_cpp
+    PUBLIC dcp::yaml_cpp
 )

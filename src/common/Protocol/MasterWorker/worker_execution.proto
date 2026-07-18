@@ -3,7 +3,7 @@ syntax = "proto3";
 package dcp.v1;
 
 import "google/protobuf/struct.proto";
-import "Proto/operation_status.proto";
+import "operation_status.proto";
 
 option cc_enable_arenas = true;
 option cc_generic_services = true;

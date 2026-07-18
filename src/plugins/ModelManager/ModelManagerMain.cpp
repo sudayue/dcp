@@ -28,7 +28,7 @@
 #include "ModelLoader.h"
 #include "RegistrationHelper.h"
 #include "RegistrationSession.h"
-#include "Uuid/Uuid.h"
+#include "Base/Uuid.h"
 #include "Log/Log.h"
 
 DEFINE_string(model_dir, "", "Algorithm package directory (containing model_info.json)");

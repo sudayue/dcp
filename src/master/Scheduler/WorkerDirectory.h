@@ -19,7 +19,7 @@
 
 #include "Application/Model/ModelIndex.h"
 #include "Application/Plugin/PluginAvailabilityView.h"
-#include "MasterWorkerControl.pb.h"
+#include "worker_control.pb.h"
 
 namespace dcp {
 

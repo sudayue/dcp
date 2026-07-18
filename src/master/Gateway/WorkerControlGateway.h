@@ -9,7 +9,7 @@
 #include <cstdint>
 #include <string>
 
-#include "MasterWorkerControl.pb.h"
+#include "worker_control.pb.h"
 #include "Job/RouteJobCoordinator.h"
 #include "Scheduler/WorkerDirectory.h"
 

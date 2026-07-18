@@ -16,7 +16,6 @@
 #include <bthread/bthread.h>
 
 #include "PluginManager/PluginRegService.h"
-#include "Runtime/RuntimeDefaults.h"
 #include "plugins/PluginConstants.h"
 #include "Log/Log.h"
 
@@ -29,6 +28,7 @@ constexpr int64_t kLeaseCleanupIntervalUs = 1000 * 1000LL;      // 1s
 /// 健康探测 RPC 超时
 constexpr int kHealthCheckRpcTimeoutMs = 1000;
 constexpr std::uint32_t kHealthFailureThreshold = 2;
+constexpr char kBrpcProtocol[] = "baidu_std";
 }  // namespace
 
 WorkerComponent::WorkerComponent(std::size_t maxTasks)

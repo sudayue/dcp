@@ -5,16 +5,21 @@
 
 #include "WorkerComponentAdapter.h"
 
+#include <string_view>
+
 #include <algorithm>
 #include <set>
 #include <unordered_map>
 #include <utility>
 
-#include "Plugin/PluginKind.h"
 #include "WorkerComponent.h"
 #include "plugins/PluginConstants.h"
 
 namespace dcp {
+
+namespace {
+constexpr std::string_view kModelPluginType = "model";
+}  // namespace
 
 WorkerComponentAdapter::WorkerComponentAdapter(std::shared_ptr<WorkerComponent> workerComponent)
     : m_workerComponent(std::move(workerComponent))

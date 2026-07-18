@@ -9,7 +9,7 @@
 #include <gtest/gtest.h>
 
 #include "RegistrationSession.h"
-#include "plugin_registry.pb.h"
+#include "plugin_registration.pb.h"
 
 namespace dcp {
 namespace {

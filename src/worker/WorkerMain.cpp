@@ -6,7 +6,7 @@
  *
  * 配置加载优先级（从高到低）：
  * 1. YAML 配置文件 (config/dcp.yaml)
- * 2. 代码默认值 (AppConfig.h)
+ * 2. WorkerApp::Options 代码默认值
  *
  * 唯一的 CLI 参数是 --config=<path> 指定 YAML 文件位置。
  */
@@ -16,10 +16,11 @@
 
 #include <brpc/controller.h>
 
-#include "Config/AppConfig.h"
+#include "Config/YamlReader.h"
 #include "Log/Log.h"
 #include "Log/LogConfig.h"
 #include "WorkerApp.h"
+#include "WorkerConfig.h"
 
 namespace fs = std::filesystem;
 
@@ -28,22 +29,22 @@ int main(int argc, char* argv[])
     // 步骤 1：解析 --config 路径
     std::string configPath = dcp::ParseConfigPath(argc, argv, "config/dcp.yaml");
 
-    // 步骤 2：加载 YAML 配置（仅加载可配置字段，路径类由结构体默认值固定）
-    dcp::AppConfig appConfig;
+    // 步骤 2：由 Worker 配置 Adapter 构建类型化选项
+    dcp::WorkerProcessConfig processConfig;
     if (!configPath.empty() && fs::exists(configPath)) {
-        appConfig.LoadFromFile(configPath);
+        try {
+            processConfig = dcp::LoadWorkerProcessConfig(configPath);
+        } catch (const std::exception& error) {
+            ERRLOG("Worker 配置加载失败: %s", error.what());
+            return 1;
+        }
     }
 
     // 初始化日志（等级 + 终端/文件输出），后续日志按此配置
-    dcp::log::Init(appConfig.logging, "./logs/worker.log");
+    dcp::log::Init(processConfig.logging, "./logs/worker.log");
 
     // 步骤 3：构建 Options
-    dcp::WorkerApp::Options options;
-    options.masterControlAddress = appConfig.worker.masterControlAddress;
-    options.workerEndpoint = appConfig.worker.endpoint;
-    options.maxConcurrency = appConfig.worker.maxConcurrency;
-    options.pluginDatabasePath = appConfig.worker.pluginDatabasePath;
-    options.allowedPluginEndpointHosts = appConfig.worker.allowedPluginEndpointHosts;
+    dcp::WorkerApp::Options options = processConfig.appOptions;
 
     // 步骤 4：创建并启动 WorkerApp
     dcp::WorkerApp app(options);

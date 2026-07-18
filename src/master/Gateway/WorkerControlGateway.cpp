@@ -7,7 +7,7 @@
 #include "Job/JobModel.h"
 #include "Log/Log.h"
 #include "Scheduler/WorkerDirectory.h"
-#include "Uuid/Uuid.h"
+#include "Base/Uuid.h"
 
 namespace dcp {
 namespace {

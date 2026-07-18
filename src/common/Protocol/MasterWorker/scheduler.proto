@@ -12,7 +12,7 @@ package dcp.v1;
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
-import "Proto/plugin_runtime.proto";
+import "plugin_runtime.proto";
 
 // ==================== 作业执行 ====================
 

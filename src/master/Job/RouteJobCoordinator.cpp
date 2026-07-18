@@ -13,7 +13,7 @@
 #include <nlohmann/json.hpp>
 
 #include "Protocol/ProtocolValidation.h"
-#include "Uuid/Uuid.h"
+#include "Base/Uuid.h"
 
 namespace dcp {
 

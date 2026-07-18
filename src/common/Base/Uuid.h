@@ -1,5 +1,5 @@
 /**
- * @file Uuid/Uuid.h
+ * @file Base/Uuid.h
  * @brief UUID v4 生成器
  *
  * 提供符合 RFC 4122 的 UUID v4（随机 UUID）生成函数。

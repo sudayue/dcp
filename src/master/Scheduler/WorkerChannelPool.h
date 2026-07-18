@@ -15,16 +15,18 @@
 #include <brpc/channel.h>
 #include <bthread/mutex.h>
 
-#include "Config/AppConfig.h"
-
 namespace dcp {
+
+inline constexpr int kDefaultWorkerChannelConnectTimeoutMs = 3000;
+inline constexpr int kDefaultWorkerChannelTimeoutMs = 120000;
+inline constexpr int kDefaultWorkerChannelMaxRetry = 3;
 
 /// Channel 连接配置选项
 struct WorkerChannelOptions
 {
-    int connectTimeoutMs = kDefaultConnectTimeoutMs;
-    int timeoutMs = kDefaultChannelTimeoutMs;
-    int maxRetry = kDefaultChannelMaxRetry;
+    int connectTimeoutMs = kDefaultWorkerChannelConnectTimeoutMs;
+    int timeoutMs = kDefaultWorkerChannelTimeoutMs;
+    int maxRetry = kDefaultWorkerChannelMaxRetry;
 
     WorkerChannelOptions() = default;
     WorkerChannelOptions(int ct, int t, int mr) : connectTimeoutMs(ct), timeoutMs(t), maxRetry(mr) {}

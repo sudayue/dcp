@@ -13,7 +13,6 @@
 #include <brpc/controller.h>
 
 #include "Log/Log.h"
-#include "Runtime/RuntimeDefaults.h"
 
 namespace dcp {
 
@@ -22,6 +21,7 @@ namespace {
 constexpr int kPluginRegistrationRpcTimeoutMs = 3000;
 constexpr int kRegistrationMaxBackoffMs = 30000;
 constexpr int kDefaultPluginLeaseTtlMs = 30000;
+constexpr char kBrpcProtocol[] = "baidu_std";
 
 bool InitRegistryChannel(const std::string& workerEndpoint, brpc::Channel* channel)
 {

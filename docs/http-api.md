@@ -367,8 +367,8 @@ Standalone 模式下额外注册了 `ModelRegistryService`（定义于 `src/comm
 | 文件 | 说明 |
 |------|------|
 | `src/master/Proto/MasterHttp.proto` | MasterHttpService 北向接口与消息定义 |
-| `src/common/Proto/MasterWorkerControl.proto` | MasterWorkerControlService 南向控制接口定义 |
-| `src/common/Proto/scheduler.proto` | Master → Worker 执行协议与共享插件消息 |
-| `src/common/Proto/plugin_runtime.proto` | Worker ↔ Plugin Process 协议 |
-| `src/common/Proto/plugin_registry.proto` | 插件容器注册协议（Standalone） |
+| `src/common/Protocol/MasterWorker/worker_control.proto` | MasterWorkerControlService 南向控制接口定义 |
+| `src/common/Protocol/MasterWorker/scheduler.proto` | Master → Worker 执行协议与共享插件消息 |
+| `src/common/Protocol/WorkerPlugin/plugin_runtime.proto` | Worker ↔ Plugin Process 协议 |
+| `src/common/Protocol/WorkerPlugin/plugin_registration.proto` | 插件容器注册协议（Standalone） |
 | `src/master/Gateway/MasterHttpGateway.cpp` | 北向服务实现，含 RESTful URL 映射 |

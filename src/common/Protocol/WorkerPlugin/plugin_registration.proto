@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package dcp.worker.v1;
 
-import "Proto/operation_status.proto";
+import "operation_status.proto";
 
 option cc_enable_arenas = true;
 option cc_generic_services = true;

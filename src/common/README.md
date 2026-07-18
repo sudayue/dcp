@@ -1,45 +1,28 @@
-# src/common — 公共模块
+# src/common — 公共基础能力
 
-跨 Master / Worker / 插件协议共享的代码与生成物，按职责输出协议、配置、运行时支持与日志静态库。
+Common 只承载跨 Master、Worker 与 Plugin Process 共享且不包含业务策略的基础能力。
 
-## 职责
-
-- **Proto**：`Proto/scheduler.proto`、`Proto/plugin_runtime.proto` 等，由 `protoc` 统一生成 `.pb.cc/.pb.h`
-- **配置**：`Config/` 下 `AppConfig` 配置结构体 + `ConfigLoader` YAML 加载
-- **运行时支持**：运行时默认值和共享插件类型
-- **日志**：`Log/` 下日志宏与初始化配置
-- **工具**：`Uuid/Uuid.h` UUID 生成
-
-> 插件 SDK 头位于 `src/plugins/`（见 [src/plugins/README.md](../plugins/README.md)），由独立的
-> `dcp::plugin_sdk` 目标提供，不再通过 common 目标传递 include 路径。
-
-> **决策记录（2026-07）：本项目无 Observability（指标 / 监控）业务需求。**
-> 原 `Observability/PluginMetrics.*`（bvar 指标）已删除。请勿重新引入本目录或任何同类
-> 指标模块（bvar / Prometheus 等）。如未来确有需求，须先经架构评审再恢复。
-
-## 关键源文件
+## 目录
 
 | 路径 | 职责 |
 |------|------|
-| `Proto/scheduler.proto` | `dcp.v1` 作业、Worker 注册、`WorkerService` |
-| `Proto/plugin_runtime.proto` | `dcp.plugin.v1` Worker 与插件进程之间的 RPC |
-| `Job/JobModel.h` | `JobState`、`ErrorCode` 等公共模型定义 |
-| `Config/AppConfig.h` | YAML 配置结构体（Master / Worker / Standalone / Logging） |
-| `Config/ConfigLoader.h/cpp` | YAML 配置加载器 |
-| `Plugin/PluginKind.h` | Host/Model 插件类型及协议字符串解析 |
-| `Runtime/RuntimeDefaults.h` | 跨进程运行时默认值 |
-| `Log/Log.h`、`Uuid/Uuid.h` | 日志宏 / UUID 生成 |
+| `Base/Uuid.h` | UUID v4 生成与校验 |
+| `Config/YamlReader.h/cpp` | 通用 YAML 路径读取，不包含业务字段和默认值 |
+| `Log/` | 日志宏、日志配置和初始化 |
+| `Protocol/ProtocolValidation.h/cpp` | 跨协议边界的 route_key、UUID 校验 |
+| `Protocol/MasterWorker/` | Master ↔ Worker 控制与执行协议 |
+| `Protocol/WorkerPlugin/` | Worker ↔ Plugin 注册与运行协议 |
+| `Protocol/operation_status.proto` | 统一内部操作状态 |
 
-更完整的模块对照见 [docs/source-modules.md](../../docs/source-modules.md)。
+具体配置字段及默认值归各可执行模块的配置 Adapter；Master Job 模型归 `src/master/Job/`，Plugin 类型校验归
+`src/worker/PluginManager/`。Common 不保存调度、注册表、Job 或 Execution 状态。
 
-## CMake
+`Protocol/MasterWorker/scheduler.proto` 是旧同步执行协议的迁移期残留，内部调用方切换到
+`worker_execution.proto` 后删除。
 
-- `dcp::protocol`：四组共享 proto，只公开 protobuf。
-- `dcp::config`：配置结构与 YAML 加载，公开 `dcp::log`，私有依赖 yaml-cpp。
-- `dcp::log`：日志宏、配置与初始化，公开 spdlog。
+## CMake 目标
 
-## 文档
-
-- 源码模块总览：[docs/source-modules.md](../../docs/source-modules.md)
-- 架构总览：[docs/architecture.md](../../docs/architecture.md)
-- 开发者指南：[docs/developer-guide.md](../../docs/developer-guide.md)
+- `dcp::protocol`：共享 Proto。
+- `dcp::protocol_validation`：共享协议字段校验。
+- `dcp::config`：基础 YAML Reader。
+- `dcp::log`：日志配置与初始化。

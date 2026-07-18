@@ -29,10 +29,11 @@
 
 #include <brpc/channel.h>
 #include <brpc/controller.h>
-#include "Job/JobModel.h"
-#include "MasterWorkerControl.pb.h"
+#include "worker_control.pb.h"
 
 namespace dcp {
+
+inline constexpr int kLegacySchedulerUnavailableCode = 2002;
 
 /**
  * @class WorkerSchedulerClient
@@ -134,14 +135,14 @@ void WorkerSchedulerClient::CallRpc(
     const Req& request, Resp* response)
 {
     if (!m_stub) {
-        response->set_code(static_cast<int>(ErrorCode::kUnavailable));
+        response->set_code(kLegacySchedulerUnavailableCode);
         response->set_message("scheduler client not initialized");
         return;
     }
     brpc::Controller cntl;
     ((*m_stub).*method)(&cntl, &request, response, nullptr);
     if (cntl.Failed()) {
-        response->set_code(static_cast<int>(ErrorCode::kUnavailable));
+        response->set_code(kLegacySchedulerUnavailableCode);
         response->set_message(cntl.ErrorText());
     }
 }

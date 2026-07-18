@@ -8,6 +8,7 @@
 # standalone 核心逻辑（仅包含应用管理，业务逻辑复用 dcp_master_core + dcp_worker_core）
 add_library(dcp_standalone_core STATIC
     StandaloneApp.cpp
+    StandaloneConfig.cpp
     Adapter/WorkerComponentAdapter.cpp
 )
 

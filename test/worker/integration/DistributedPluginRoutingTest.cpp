@@ -12,10 +12,10 @@
 #include "Scheduler/RemoteJobExecutor.h"
 #include "PluginManager/PluginRegService.h"
 #include "Service/WorkerServiceImpl.h"
-#include "Uuid/Uuid.h"
+#include "Base/Uuid.h"
 #include "WorkerComponent.h"
 #include "operation_status.pb.h"
-#include "plugin_registry.pb.h"
+#include "plugin_registration.pb.h"
 #include "plugin_runtime.pb.h"
 #include "plugins/PluginConstants.h"
 

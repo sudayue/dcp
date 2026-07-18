@@ -12,12 +12,15 @@
 #include <chrono>
 #include <filesystem>
 #include <mutex>
+#include <stdexcept>
 #include <system_error>
 #include <vector>
 
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/rotating_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
+
+#include "Config/YamlReader.h"
 
 namespace dcp::log {
 
@@ -65,8 +68,8 @@ void Init(const LogConfig& config, const std::string& filePath)
                 std::error_code errorCode;
                 std::filesystem::create_directories(logPath.parent_path(), errorCode);
             }
-            sinks.push_back(std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
-                filePath, config.maxSize, config.maxFiles));
+            sinks.push_back(
+                std::make_shared<spdlog::sinks::rotating_file_sink_mt>(filePath, config.maxSize, config.maxFiles));
         }
 
         if (sinks.empty()) {
@@ -88,6 +91,21 @@ void Init(const LogConfig& config, const std::string& filePath)
 void Shutdown()
 {
     spdlog::shutdown();
+}
+
+LogConfig LoadLogConfig(const YamlReader& reader)
+{
+    LogConfig config;
+    config.level = reader.GetOr<std::string>("logging.level", config.level);
+    const int maxSize = reader.GetOr<int>("logging.max_size", static_cast<int>(config.maxSize));
+    const int maxFiles = reader.GetOr<int>("logging.max_files", static_cast<int>(config.maxFiles));
+    if (maxSize <= 0 || maxFiles < 0) {
+        throw std::runtime_error("logging.max_size 必须大于 0，max_files 不能小于 0");
+    }
+    config.maxSize = static_cast<std::size_t>(maxSize);
+    config.maxFiles = static_cast<std::size_t>(maxFiles);
+    config.console = reader.GetOr<bool>("logging.console", config.console);
+    return config;
 }
 
 }  // namespace dcp::log

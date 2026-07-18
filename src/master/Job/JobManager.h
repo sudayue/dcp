@@ -7,19 +7,23 @@
 #ifndef DCP_MASTER_JOB_JOB_MANAGER_H
 #define DCP_MASTER_JOB_JOB_MANAGER_H
 
+#include <cstdint>
 #include <memory>
 #include <string>
 
 #include "Application/Execution/ExecutionPort.h"
 #include "Application/Model/ModelIndex.h"
 #include "Application/Plugin/PluginAvailabilityView.h"
-#include "Config/AppConfig.h"
 #include "Job/JobDispatcher.h"
 #include "Job/JobRuntime.h"
 #include "MasterHttp.pb.h"
 #include "scheduler.pb.h"
 
 namespace dcp {
+
+inline constexpr int kDefaultCalculateTimeoutMs = 120000;
+inline constexpr int kDefaultMaxCompletedJobs = 100;
+inline constexpr std::int64_t kDefaultJobTtlMs = 10 * 60 * 1000;
 
 /** @brief JobManager 作业生命周期配置 */
 struct JobManagerConfig

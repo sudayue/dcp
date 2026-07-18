@@ -22,12 +22,13 @@
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
 
-#include "Config/AppConfig.h"
 #include "Job/JobModel.h"
 #include "MasterHttp.pb.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {
+
+inline constexpr std::size_t kDefaultRuntimeMaxCompletedJobs = 100;
 
 using JobCompletionCallback =
     std::function<void(JobState, const dcp::plugin::v1::AlgorithmResult&, const std::string&)>;
@@ -144,7 +145,7 @@ private:
     // Job 存储
     mutable bthread_rwlock_t m_jobRwMutex;
     std::unordered_map<std::string, JobRecord> m_jobMap;
-    size_t m_maxCompletedJobs = kDefaultMaxCompletedJobs;
+    size_t m_maxCompletedJobs = kDefaultRuntimeMaxCompletedJobs;
     std::deque<std::string> m_completedJobIds;
 
     // 同步作业完成回调

@@ -37,7 +37,6 @@
 
 #include <brpc/server.h>
 
-#include "Config/AppConfig.h"
 #include "Gateway/MasterHttpGateway.h"
 #include "Gateway/WorkerControlGateway.h"
 #include "Job/JobManager.h"
@@ -47,10 +46,13 @@
 
 namespace dcp {
 
+inline constexpr int kDefaultMasterHttpPort = 8710;
+inline constexpr int kDefaultMasterControlPort = 8711;
+
 /** @brief Master 分布式装配配置 */
 struct MasterInitConfig
 {
-    ChannelConfig channel;
+    WorkerChannelOptions channel;
     int dispatchMaxRetries = 2;  ///< 跨 Worker 调度失败时的最大重试次数
     JobManagerConfig jobManager;
 };
@@ -62,8 +64,8 @@ struct MasterInitConfig
  */
 struct MasterAppOptions
 {
-    int port = kDefaultMasterPort;
-    int workerControlPort = kDefaultMasterWorkerControlPort;
+    int port = kDefaultMasterHttpPort;
+    int workerControlPort = kDefaultMasterControlPort;
     MasterInitConfig masterConfig;
 };
 

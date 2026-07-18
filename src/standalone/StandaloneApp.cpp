@@ -13,7 +13,6 @@
 #include <brpc/server.h>
 
 #include "Adapter/WorkerComponentAdapter.h"
-#include "Config/AppConfig.h"
 #include "Gateway/MasterHttpGateway.h"
 #include "Job/JobManager.h"
 #include "Log/Log.h"

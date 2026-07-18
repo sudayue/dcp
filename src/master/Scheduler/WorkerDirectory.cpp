@@ -7,15 +7,20 @@
 
 #include <algorithm>
 #include <mutex>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
 #include <nlohmann/json.hpp>
 
-#include "Plugin/PluginKind.h"
 #include "Protocol/ProtocolValidation.h"
 
 namespace dcp {
+
+namespace {
+constexpr std::string_view kHostPluginType = "host";
+constexpr std::string_view kModelPluginType = "model";
+}  // namespace
 
 bool SnapshotApplyResult::IsAccepted() const
 {
@@ -348,11 +353,10 @@ bool WorkerDirectory::IsValidPlugin(const dcp::v1::PluginInfo& plugin)
     if (plugin.plugin_id().empty()) {
         return false;
     }
-    const std::optional<PluginKind> pluginKind = ParsePluginKind(plugin.plugin_type());
-    if (!pluginKind.has_value()) {
+    if (plugin.plugin_type() != kHostPluginType && plugin.plugin_type() != kModelPluginType) {
         return false;
     }
-    if (*pluginKind == PluginKind::kHost) {
+    if (plugin.plugin_type() == kHostPluginType) {
         return plugin.catalog_id() == -1 && plugin.model_info().empty();
     }
     if (plugin.catalog_id() < 0 || plugin.model_info().empty()) {

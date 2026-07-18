@@ -29,10 +29,13 @@
 
 #include <brpc/server.h>
 
-#include "Config/AppConfig.h"
 #include "MasterHttp.pb.h"
 
 namespace dcp {
+
+inline constexpr int kDefaultStandalonePort = 8710;
+inline constexpr int kDefaultStandaloneMaxCompletedJobs = 100;
+inline constexpr const char* kDefaultStandalonePluginDatabasePath = "data/plugins.db";
 
 class JobManager;
 class MasterHttpGateway;
@@ -61,9 +64,9 @@ public:
         std::vector<std::string> allowedPluginEndpointHosts;  ///< 允许反连的插件主机或 DNS 后缀
 
         Options()
-            : port(kDefaultMasterPort),
-              maxCompletedJobs(kDefaultMaxCompletedJobs),
-              pluginDatabasePath(kDefaultPluginDatabasePath)
+            : port(kDefaultStandalonePort),
+              maxCompletedJobs(kDefaultStandaloneMaxCompletedJobs),
+              pluginDatabasePath(kDefaultStandalonePluginDatabasePath)
         {
         }
     };

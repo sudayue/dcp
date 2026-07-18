@@ -37,11 +37,11 @@
 #include "RegistrationSession.h"
 #include "plugins/IPlugin.h"
 #include "PluginManifestLoader.h"
-#include "plugin_registry.pb.h"
-#include "Config/AppConfig.h"
+#include "plugin_registration.pb.h"
+#include "Config/YamlReader.h"
 #include "Log/Log.h"
 #include "Log/LogConfig.h"
-#include "Uuid/Uuid.h"
+#include "Base/Uuid.h"
 
 namespace fs = std::filesystem;
 
@@ -211,15 +211,20 @@ int main(int argc, char* argv[])
     std::string library = argv[4];
 
     // 初始化日志：读 dcp.yaml 的 logging 段，写 ./logs/plugin_host.log
-    dcp::AppConfig appConfig;
+    dcp::log::LogConfig logging;
     static const char* kCfgPaths[] = {"./Config/dcp.yaml", "/opt/dcp/conf/dcp.yaml"};
     for (const auto* cfgPath : kCfgPaths) {
         if (fs::exists(cfgPath)) {
-            appConfig.LoadFromFile(cfgPath);
+            try {
+                const dcp::YamlReader reader(cfgPath);
+                logging = dcp::log::LoadLogConfig(reader);
+            } catch (const std::exception& error) {
+                WARNLOG("PluginHost 日志配置加载失败，使用默认值: %s", error.what());
+            }
             break;
         }
     }
-    dcp::log::Init(appConfig.logging, "./logs/plugin_host.log");
+    dcp::log::Init(logging, "./logs/plugin_host.log");
 
     if (library.empty()) {
         ERRLOG("library is required");

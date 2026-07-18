@@ -8,6 +8,12 @@ set(DCP_STANDALONE_TEST_INCLUDES
     ${PROJECT_SOURCE_DIR}/test/common/integration
 )
 
+dcp_add_gtest(dcp_standalone_config_test
+    SOURCES unit/StandaloneConfigTest.cpp
+    INCLUDES ${DCP_STANDALONE_TEST_INCLUDES}
+    LIBS dcp_standalone_core dcp::config
+)
+
 dcp_add_gtest(dcp_standalone_worker_component_adapter_test
     SOURCES unit/WorkerComponentAdapterTest.cpp
     INCLUDES ${DCP_STANDALONE_TEST_INCLUDES}
@@ -15,4 +21,5 @@ dcp_add_gtest(dcp_standalone_worker_component_adapter_test
 )
 
 message(STATUS "Standalone module tests configured:")
+message(STATUS "  - dcp_standalone_config_test (unit)")
 message(STATUS "  - dcp_standalone_worker_component_adapter_test (unit)")

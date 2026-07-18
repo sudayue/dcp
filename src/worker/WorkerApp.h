@@ -38,13 +38,17 @@
 #include <bthread/mutex.h>
 #include <bthread/bthread.h>
 
-#include "Config/AppConfig.h"
 #include "Runtime/WorkerSchedulerClient.h"
 #include "Service/WorkerServiceImpl.h"
 #include "Service/WorkerExecutionServiceImpl.h"
 #include "WorkerComponent.h"
 
 namespace dcp {
+
+inline constexpr const char* kDefaultWorkerMasterControlAddress = "127.0.0.1:8711";
+inline constexpr const char* kDefaultWorkerEndpoint = "127.0.0.1:8720";
+inline constexpr int kDefaultWorkerMaxConcurrency = 4;
+inline constexpr const char* kDefaultWorkerPluginDatabasePath = "data/plugins.db";
 
 /**
  * @class WorkerApp
@@ -86,10 +90,10 @@ public:
          * 以 CLI 参数传入，C++ 侧不持有。
          */
         Options()
-            : masterControlAddress(kDefaultMasterWorkerControlAddress),
+            : masterControlAddress(kDefaultWorkerMasterControlAddress),
               workerEndpoint(kDefaultWorkerEndpoint),
-              maxConcurrency(kDefaultMaxConcurrency),
-              pluginDatabasePath(kDefaultPluginDatabasePath)
+              maxConcurrency(kDefaultWorkerMaxConcurrency),
+              pluginDatabasePath(kDefaultWorkerPluginDatabasePath)
         {
         }
     };

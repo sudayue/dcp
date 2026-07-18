@@ -12,9 +12,7 @@
 
 #include <brpc/controller.h>
 
-#include "Job/JobModel.h"
 #include "Log/Log.h"
-#include "Runtime/RuntimeDefaults.h"
 
 namespace dcp {
 namespace {
@@ -24,6 +22,7 @@ constexpr int kMasterRpcTimeoutMs = 3000;
 constexpr int kMasterMaxRetry = 3;
 constexpr int kMasterHealthCheckTimeoutMs = 500;
 constexpr char kMasterHealthCheckPath[] = "/health";
+constexpr char kBrpcProtocol[] = "baidu_std";
 
 }  // namespace
 

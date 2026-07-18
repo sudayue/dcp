@@ -13,7 +13,7 @@ option cc_enable_arenas = true;
 option cc_generic_services = true;
 
 import "google/protobuf/struct.proto";
-import "Proto/operation_status.proto";
+import "operation_status.proto";
 
 // ==================== 通用消息 ====================
 

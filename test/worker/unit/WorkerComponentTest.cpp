@@ -21,10 +21,10 @@
 #include <google/protobuf/stubs/callback.h>
 
 #include "PluginManager/PluginRegService.h"
-#include "Uuid/Uuid.h"
+#include "Base/Uuid.h"
 #include "WorkerComponent.h"
 #include "operation_status.pb.h"
-#include "plugin_registry.pb.h"
+#include "plugin_registration.pb.h"
 #include "plugin_runtime.pb.h"
 #include "plugins/PluginConstants.h"
 

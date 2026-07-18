@@ -17,6 +17,15 @@
 namespace dcp {
 
 /**
+ * @brief 解析 `--config=<path>` 命令行参数
+ * @param argc 参数数量
+ * @param argv 参数数组
+ * @param defaultPath 未提供参数时的默认路径
+ * @return 配置文件路径
+ */
+std::string ParseConfigPath(int argc, char* argv[], const std::string& defaultPath = "config/dcp.yaml");
+
+/**
  * @class YamlReader
  * @brief 提供不包含业务默认值和业务校验的 YAML 基础读取能力
  */

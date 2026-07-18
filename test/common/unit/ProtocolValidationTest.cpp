@@ -8,7 +8,7 @@
 #include <gtest/gtest.h>
 
 #include "Protocol/ProtocolValidation.h"
-#include "Uuid/Uuid.h"
+#include "Base/Uuid.h"
 
 namespace dcp {
 namespace {
