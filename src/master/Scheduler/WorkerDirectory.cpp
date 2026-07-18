@@ -141,28 +141,65 @@ std::optional<WorkerDispatchTarget> WorkerDirectory::Select(const std::string& p
 std::optional<WorkerDispatchTarget> WorkerDirectory::SelectRoute(
     const std::string& routeKey, const std::unordered_set<std::string>& excludedEndpoints)
 {
+    return SelectRouteForTask(routeKey, excludedEndpoints).target;
+}
+
+WorkerRouteSelectionResult WorkerDirectory::SelectRouteForTask(const std::string& routeKey,
+                                                               const std::unordered_set<std::string>& excludedEndpoints)
+{
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = std::chrono::steady_clock::now();
     std::vector<std::string> candidates;
+    bool routeExists = false;
     for (const auto& workerEntry : m_workers) {
         const WorkerState& state = workerEntry.second;
-        if (!IsFresh(state, now) || state.activeTasks >= state.maxTasks ||
-            excludedEndpoints.count(workerEntry.first) != 0 ||
-            std::find(state.supportedRouteKeys.begin(), state.supportedRouteKeys.end(), routeKey) ==
-                state.supportedRouteKeys.end()) {
+        if (!IsFresh(state, now) || std::find(state.supportedRouteKeys.begin(), state.supportedRouteKeys.end(),
+                                              routeKey) == state.supportedRouteKeys.end()) {
+            continue;
+        }
+        routeExists = true;
+        if (state.activeTasks >= state.maxTasks || excludedEndpoints.count(workerEntry.first) != 0) {
             continue;
         }
         candidates.push_back(workerEntry.first);
     }
     if (candidates.empty()) {
-        return std::nullopt;
+        return {routeExists ? WorkerRouteSelectionStatus::kUnavailable : WorkerRouteSelectionStatus::kNotFound,
+                std::nullopt};
     }
-    std::sort(candidates.begin(), candidates.end());
+    std::sort(candidates.begin(), candidates.end(), [this](const std::string& left, const std::string& right) {
+        const WorkerState& leftState = m_workers.at(left);
+        const WorkerState& rightState = m_workers.at(right);
+        const std::uint64_t leftLoad = static_cast<std::uint64_t>(leftState.activeTasks) * rightState.maxTasks;
+        const std::uint64_t rightLoad = static_cast<std::uint64_t>(rightState.activeTasks) * leftState.maxTasks;
+        return leftLoad == rightLoad ? left < right : leftLoad < rightLoad;
+    });
+    const WorkerState& minimumLoadState = m_workers.at(candidates.front());
+    std::size_t equalLoadCount = 1;
+    while (equalLoadCount < candidates.size()) {
+        const WorkerState& candidateState = m_workers.at(candidates[equalLoadCount]);
+        const std::uint64_t candidateLoad =
+            static_cast<std::uint64_t>(candidateState.activeTasks) * minimumLoadState.maxTasks;
+        const std::uint64_t minimumLoad =
+            static_cast<std::uint64_t>(minimumLoadState.activeTasks) * candidateState.maxTasks;
+        if (candidateLoad != minimumLoad) {
+            break;
+        }
+        ++equalLoadCount;
+    }
     std::size_t& cursor = m_roundRobinCursor[routeKey];
-    const std::string& endpoint = candidates[cursor % candidates.size()];
+    const std::string& endpoint = candidates[cursor % equalLoadCount];
     ++cursor;
     const WorkerState& state = m_workers.at(endpoint);
-    return WorkerDispatchTarget{endpoint, state.instanceId, state.revision};
+    return {WorkerRouteSelectionStatus::kReady, WorkerDispatchTarget{endpoint, state.instanceId, state.revision}};
+}
+
+bool WorkerDirectory::IsWorkerAvailable(const std::string& endpoint, const std::string& workerInstanceId) const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto worker = m_workers.find(endpoint);
+    return worker != m_workers.end() && worker->second.instanceId == workerInstanceId &&
+           IsFresh(worker->second, std::chrono::steady_clock::now());
 }
 
 ModelLookupResult WorkerDirectory::ResolveModel(int modelId) const

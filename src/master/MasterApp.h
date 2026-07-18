@@ -41,6 +41,7 @@
 #include "Gateway/MasterHttpGateway.h"
 #include "Gateway/WorkerControlGateway.h"
 #include "Job/JobManager.h"
+#include "Job/RouteJobCoordinator.h"
 #include "Scheduler/WorkerChannelPool.h"
 #include "Scheduler/WorkerDirectory.h"
 
@@ -154,6 +155,7 @@ private:
     std::unique_ptr<WorkerChannelPool> m_workerChannelPool;
     std::shared_ptr<ExecutionPort> m_executionPort;
     std::unique_ptr<JobManager> m_jobManager;
+    std::unique_ptr<RouteJobCoordinator> m_routeJobCoordinator;
     std::unique_ptr<MasterHttpGateway> m_httpGateway;
     std::unique_ptr<WorkerControlGateway> m_workerControlGateway;
     std::unique_ptr<brpc::Server> m_httpServer = std::make_unique<brpc::Server>();           ///< 北向服务器

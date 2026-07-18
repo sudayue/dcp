@@ -58,6 +58,12 @@ dcp_add_gtest(dcp_master_worker_plugin_directory_test
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
 
+dcp_add_gtest(dcp_master_route_job_coordinator_test
+    SOURCES unit/RouteJobCoordinatorTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS}
+)
+
 dcp_add_gtest(dcp_master_scheduler_workflow_test
     SOURCES integration/SchedulerWorkflowTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
@@ -119,6 +125,7 @@ message(STATUS "  - dcp_master_service_test (unit)")
 message(STATUS "  - dcp_master_job_runtime_test (unit)")
 message(STATUS "  - dcp_master_channel_manager_test (unit)")
 message(STATUS "  - dcp_master_worker_plugin_directory_test (unit)")
+message(STATUS "  - dcp_master_route_job_coordinator_test (unit)")
 message(STATUS "  - dcp_master_ha_config_test (unit)")
 message(STATUS "  - dcp_master_scheduler_workflow_test (integration)")
 message(STATUS "  - dcp_master_http_service_test (integration)")

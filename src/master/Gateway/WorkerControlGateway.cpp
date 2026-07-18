@@ -27,8 +27,8 @@ void WriteOperationStatus(dcp::v1::OperationCode code, const std::string& messag
 
 }  // namespace
 
-WorkerControlGateway::WorkerControlGateway(WorkerDirectory& workerDirectory)
-    : m_workerDirectory(workerDirectory), m_masterEpoch(GenerateUuidV4())
+WorkerControlGateway::WorkerControlGateway(WorkerDirectory& workerDirectory, RouteJobCoordinator* routeJobCoordinator)
+    : m_workerDirectory(workerDirectory), m_routeJobCoordinator(routeJobCoordinator), m_masterEpoch(GenerateUuidV4())
 {
 }
 
@@ -43,6 +43,9 @@ void WorkerControlGateway::RegisterWorker(const dcp::v1::RegisterWorkerRequest& 
     const std::string workerInstanceId =
         request.worker_instance_id().empty() ? "legacy:" + request.endpoint() : request.worker_instance_id();
     m_workerDirectory.RegisterWorker(request.endpoint(), workerInstanceId);
+    if (m_routeJobCoordinator != nullptr) {
+        m_routeJobCoordinator->SweepUnavailableWorkers();
+    }
 
     response->set_code(0);
     response->set_message("ok");
@@ -61,6 +64,9 @@ void WorkerControlGateway::UnregisterWorker(const dcp::v1::UnregisterWorkerReque
     if (!m_workerDirectory.UnregisterWorker(request.endpoint(), request.worker_instance_id())) {
         WriteResponse(response, ErrorCode::kNotFound, "Worker 不存在或实例不匹配");
         return;
+    }
+    if (m_routeJobCoordinator != nullptr) {
+        m_routeJobCoordinator->FailJobsForWorker(request.endpoint(), request.worker_instance_id(), "Worker 已注销");
     }
     WriteResponse(response, ErrorCode::kOk, "ok");
     INFOLOG("Worker 已注销：endpoint=%s", request.endpoint().c_str());
@@ -89,6 +95,9 @@ void WorkerControlGateway::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnaps
     snapshot.compatibilityPlugins.assign(request.compatibility_plugins().begin(),
                                          request.compatibility_plugins().end());
     const SnapshotApplyResult result = m_workerDirectory.ApplySnapshot(snapshot);
+    if (m_routeJobCoordinator != nullptr) {
+        m_routeJobCoordinator->SweepUnavailableWorkers();
+    }
 
     response->set_accepted_revision(request.revision());
     if (result.IsAccepted()) {
@@ -105,9 +114,14 @@ void WorkerControlGateway::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnaps
 void WorkerControlGateway::ReportJobEvent(const dcp::v1::ReportJobEventRequest& request,
                                           dcp::v1::ReportJobEventResponse* response)
 {
-    (void)request;
-    WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_SUPPORTED, "Job 投影将在 Master RouteDirectory 阶段启用",
-                         response->mutable_status());
+    if (m_routeJobCoordinator == nullptr) {
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_SUPPORTED, "Master 未装配 route Job 协调器",
+                             response->mutable_status());
+        return;
+    }
+    const JobEventApplyResult result = m_routeJobCoordinator->ApplyEvent(request);
+    WriteOperationStatus(result.code, result.message, response->mutable_status());
+    response->set_accepted_revision(result.acceptedRevision);
 }
 
 void WorkerControlGateway::RegisterWorker(google::protobuf::RpcController* controller,

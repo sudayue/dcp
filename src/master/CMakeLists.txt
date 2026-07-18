@@ -26,6 +26,7 @@ add_library(dcp_master_core STATIC
     Gateway/MasterHttpGateway.cpp
     Gateway/WorkerControlGateway.cpp
     Job/JobManager.cpp
+    Job/RouteJobCoordinator.cpp
     Job/JobDispatcher.cpp
     Scheduler/WorkerDirectory.cpp
     Scheduler/WorkerChannelPool.cpp

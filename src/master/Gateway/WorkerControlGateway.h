@@ -10,6 +10,7 @@
 #include <string>
 
 #include "MasterWorkerControl.pb.h"
+#include "Job/RouteJobCoordinator.h"
 #include "Scheduler/WorkerDirectory.h"
 
 namespace dcp {
@@ -18,7 +19,7 @@ namespace dcp {
 class WorkerControlGateway final : public dcp::v1::MasterWorkerControlService
 {
 public:
-    explicit WorkerControlGateway(WorkerDirectory& workerDirectory);
+    explicit WorkerControlGateway(WorkerDirectory& workerDirectory, RouteJobCoordinator* routeJobCoordinator = nullptr);
 
     void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response);
     void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request, dcp::v1::UnregisterWorkerResponse* response);
@@ -39,6 +40,7 @@ public:
 
 private:
     WorkerDirectory& m_workerDirectory;
+    RouteJobCoordinator* m_routeJobCoordinator;
     std::string m_masterEpoch;
 };
 

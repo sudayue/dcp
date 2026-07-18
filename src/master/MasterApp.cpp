@@ -21,8 +21,11 @@
 #include <memory>
 #include <unordered_set>
 
+#include <brpc/controller.h>
+
 #include "Log/Log.h"
 #include "Scheduler/RemoteJobExecutor.h"
+#include "worker_execution.pb.h"
 
 namespace dcp {
 
@@ -95,8 +98,30 @@ bool MasterApp::Start(std::shared_ptr<ExecutionPort> executionPort)
             ERRLOG("Master 作业模块初始化失败");
             return false;
         }
+        m_routeJobCoordinator = std::make_unique<RouteJobCoordinator>(
+            *m_workerDirectory, [this](const WorkerDispatchTarget& target, const std::string& jobId,
+                                       const std::string& routeKey, const std::string& payloadJson) {
+                brpc::Channel* channel = m_workerChannelPool->GetChannel(target.endpoint);
+                if (channel == nullptr) {
+                    return RouteJobDispatchResult{dcp::v1::OPERATION_CODE_UNAVAILABLE, "无法连接选定的 Worker"};
+                }
+                dcp::v1::WorkerExecutionService_Stub stub(channel);
+                brpc::Controller controller;
+                dcp::v1::StartTaskRequest request;
+                request.set_job_id(jobId);
+                request.set_route_key(routeKey);
+                request.set_payload_json(payloadJson);
+                dcp::v1::StartTaskResponse response;
+                stub.StartTask(&controller, &request, &response, nullptr);
+                if (controller.Failed()) {
+                    return RouteJobDispatchResult{dcp::v1::OPERATION_CODE_UNAVAILABLE,
+                                                  "Worker StartTask RPC 失败: " + controller.ErrorText()};
+                }
+                return RouteJobDispatchResult{response.status().code(), response.status().message()};
+            });
         m_httpGateway = std::make_unique<MasterHttpGateway>(*m_jobManager);
-        m_workerControlGateway = std::make_unique<WorkerControlGateway>(*m_workerDirectory);
+        m_workerControlGateway =
+            std::make_unique<WorkerControlGateway>(*m_workerDirectory, m_routeJobCoordinator.get());
         m_jobManagerInitialized = true;
     }
 
@@ -145,6 +170,7 @@ bool MasterApp::Start(std::shared_ptr<ExecutionPort> executionPort)
     }
 
     m_started = true;
+    m_routeJobCoordinator->Start();
     return true;
 }
 
@@ -190,6 +216,9 @@ void MasterApp::Stop()
     m_workerControlServer->Stop(0);
     m_httpServer->Join();
     m_workerControlServer->Join();
+    if (m_routeJobCoordinator) {
+        m_routeJobCoordinator->Stop();
+    }
     m_started = false;
 }
 

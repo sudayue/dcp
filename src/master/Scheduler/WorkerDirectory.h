@@ -63,6 +63,20 @@ struct WorkerDispatchTarget
     std::uint64_t snapshotRevision = 0;
 };
 
+enum class WorkerRouteSelectionStatus
+{
+    kReady,
+    kNotFound,
+    kUnavailable,
+};
+
+/** @brief route_key 调度选择结果 */
+struct WorkerRouteSelectionResult
+{
+    WorkerRouteSelectionStatus status = WorkerRouteSelectionStatus::kNotFound;
+    std::optional<WorkerDispatchTarget> target;
+};
+
 /**
  * @brief 保存最新 Worker 插件快照并提供插件亲和选择
  *
@@ -93,6 +107,13 @@ public:
     /** @brief 按 route_key 和负载选择新任务 Worker */
     std::optional<WorkerDispatchTarget> SelectRoute(const std::string& routeKey,
                                                     const std::unordered_set<std::string>& excludedEndpoints = {});
+
+    /** @brief 按 route_key 和负载选择 Worker，并区分路由不存在与满载 */
+    WorkerRouteSelectionResult SelectRouteForTask(const std::string& routeKey,
+                                                  const std::unordered_set<std::string>& excludedEndpoints = {});
+
+    /** @brief 判断指定 Worker 会话是否仍为当前实例且快照新鲜 */
+    bool IsWorkerAvailable(const std::string& endpoint, const std::string& workerInstanceId) const;
 
     /**
      * @brief 从有效 Worker 快照解析 ModelManager 的 Model ID
