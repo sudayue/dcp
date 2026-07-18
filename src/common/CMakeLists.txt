@@ -32,6 +32,7 @@ dcp_compile_proto(scheduler "${CMAKE_CURRENT_SOURCE_DIR}/Proto/scheduler.proto")
 dcp_compile_proto(plugin_runtime "${CMAKE_CURRENT_SOURCE_DIR}/Proto/plugin_runtime.proto")
 dcp_compile_proto(MasterWorkerControl "${CMAKE_CURRENT_SOURCE_DIR}/Proto/MasterWorkerControl.proto")
 dcp_compile_proto(plugin_registry "${CMAKE_CURRENT_SOURCE_DIR}/Proto/plugin_registry.proto")
+dcp_compile_proto(operation_status "${CMAKE_CURRENT_SOURCE_DIR}/Proto/operation_status.proto")
 # ========== dcp::log — 基础日志组件（Log/Log.h 宏 + Log/LogConfig.{h,cpp} 配置/初始化） ==========
 # 配置、框架进程与插件 SDK（dcp::plugin_sdk）依赖它；插件经 SDK 获得。
 # Log.h 仅宏（轻依赖 spdlog+fmt）；LogConfig.cpp 封装配置/初始化（spdlog 内置 rotating_file_sink）。
@@ -48,6 +49,7 @@ add_library(dcp_protocol STATIC
     ${DCP_plugin_runtime_PROTO_SRCS}
     ${DCP_MasterWorkerControl_PROTO_SRCS}
     ${DCP_plugin_registry_PROTO_SRCS}
+    ${DCP_operation_status_PROTO_SRCS}
 )
 add_library(dcp::protocol ALIAS dcp_protocol)
 
@@ -58,15 +60,23 @@ target_include_directories(dcp_protocol
 )
 target_link_libraries(dcp_protocol PUBLIC protobuf::libprotobuf)
 
+# ========== dcp::protocol_validation — 跨边界协议字段校验 ==========
+
+add_library(dcp_protocol_validation STATIC Protocol/ProtocolValidation.cpp)
+add_library(dcp::protocol_validation ALIAS dcp_protocol_validation)
+target_include_directories(dcp_protocol_validation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
 # ========== dcp::config — 类型安全配置与 YAML 加载 ==========
 
-add_library(dcp_config STATIC Config/ConfigLoader.cpp)
+add_library(dcp_config STATIC
+    Config/ConfigLoader.cpp
+    Config/YamlReader.cpp
+)
 add_library(dcp::config ALIAS dcp_config)
 
 target_include_directories(dcp_config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(dcp_config
     PUBLIC
         dcp::log
-    PRIVATE
         dcp::yaml_cpp
 )

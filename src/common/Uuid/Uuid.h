@@ -9,13 +9,14 @@
 #ifndef DCP_COMMON_UUID_UUID_H
 #define DCP_COMMON_UUID_UUID_H
 
-#include <string>
+#include <algorithm>
 #include <array>
-#include <random>
 #include <chrono>
 #include <cstdint>
-#include <algorithm>
 #include <functional>
+#include <random>
+#include <string>
+#include <string_view>
 
 namespace dcp {
 
@@ -29,7 +30,8 @@ namespace dcp {
  *
  * @note 线程安全：每个线程拥有独立的随机数引擎
  */
-inline std::string GenerateUuidV4() {
+inline std::string GenerateUuidV4()
+{
     thread_local std::mt19937 engine([]() {
         std::random_device rd;
         std::array<uint32_t, 4> seed_data;
@@ -44,9 +46,15 @@ inline std::string GenerateUuidV4() {
     while (idx < 16) {
         rnd = engine();
         bytes[idx++] = (rnd >> 0) & 0xFF;
-        if (idx < 16) bytes[idx++] = (rnd >> 8) & 0xFF;
-        if (idx < 16) bytes[idx++] = (rnd >> 16) & 0xFF;
-        if (idx < 16) bytes[idx++] = (rnd >> 24) & 0xFF;
+        if (idx < 16) {
+            bytes[idx++] = (rnd >> 8) & 0xFF;
+        }
+        if (idx < 16) {
+            bytes[idx++] = (rnd >> 16) & 0xFF;
+        }
+        if (idx < 16) {
+            bytes[idx++] = (rnd >> 24) & 0xFF;
+        }
     }
 
     bytes[6] = (bytes[6] & 0x0F) | 0x40;  // 版本 4
@@ -65,6 +73,38 @@ inline std::string GenerateUuidV4() {
     return uuid;
 }
 
-} // namespace dcp
+/**
+ * @brief 校验规范化的小写 UUID v4
+ * @param value 待校验的 UUID 字符串
+ * @return 满足 UUID v4 版本、变体和格式约束时返回 true
+ */
+inline bool IsValidUuid(std::string_view value)
+{
+    if (value.size() != 36) {
+        return false;
+    }
 
-#endif // DCP_COMMON_UUID_UUID_H
+    for (std::size_t index = 0; index < value.size(); ++index) {
+        const bool isSeparator = index == 8 || index == 13 || index == 18 || index == 23;
+        if (isSeparator) {
+            if (value[index] != '-') {
+                return false;
+            }
+            continue;
+        }
+
+        const bool isDigit = value[index] >= '0' && value[index] <= '9';
+        const bool isLowercaseHex = value[index] >= 'a' && value[index] <= 'f';
+        if (!isDigit && !isLowercaseHex) {
+            return false;
+        }
+    }
+
+    const bool hasVersionFour = value[14] == '4';
+    const bool hasRfcVariant = value[19] == '8' || value[19] == '9' || value[19] == 'a' || value[19] == 'b';
+    return hasVersionFour && hasRfcVariant;
+}
+
+}  // namespace dcp
+
+#endif  // DCP_COMMON_UUID_UUID_H

@@ -1,0 +1,84 @@
+/**
+ * @file YamlReader.h
+ * @brief YAML 基础路径读取器
+ */
+
+#ifndef DCP_COMMON_CONFIG_YAML_READER_H
+#define DCP_COMMON_CONFIG_YAML_READER_H
+
+#include <filesystem>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include <yaml-cpp/yaml.h>
+
+namespace dcp {
+
+/**
+ * @class YamlReader
+ * @brief 提供不包含业务默认值和业务校验的 YAML 基础读取能力
+ */
+class YamlReader
+{
+public:
+    /**
+     * @brief 加载 YAML 文件
+     * @param path YAML 文件路径
+     * @throws std::runtime_error 文件不可读或根节点不是映射时抛出
+     */
+    explicit YamlReader(const std::filesystem::path& path);
+
+    /**
+     * @brief 判断点分隔路径是否存在
+     * @param path 例如 `worker.endpoint`
+     * @return 路径存在且值非空时返回 true
+     */
+    bool Has(std::string_view path) const;
+
+    /**
+     * @brief 读取指定路径并转换为目标类型
+     * @param path 点分隔配置路径
+     * @return 转换后的值
+     * @throws std::runtime_error 路径缺失或类型不匹配时抛出
+     */
+    template <typename TValue>
+    TValue Get(std::string_view path) const
+    {
+        const YAML::Node node = FindNode(path);
+        if (!node.IsDefined() || node.IsNull()) {
+            throw std::runtime_error("缺少 YAML 配置项: " + std::string(path));
+        }
+        try {
+            return node.as<TValue>();
+        } catch (const YAML::Exception& error) {
+            throw std::runtime_error("YAML 配置项类型错误: " + std::string(path) + ", " + error.what());
+        }
+    }
+
+    /**
+     * @brief 读取指定路径，缺失时返回调用方提供的默认值
+     * @param path 点分隔配置路径
+     * @param defaultValue 路径缺失时使用的默认值
+     * @return 配置值或默认值
+     * @throws std::runtime_error 路径存在但类型不匹配时抛出
+     */
+    template <typename TValue>
+    TValue GetOr(std::string_view path, TValue defaultValue) const
+    {
+        if (!Has(path)) {
+            return defaultValue;
+        }
+        return Get<TValue>(path);
+    }
+
+private:
+    YAML::Node FindNode(std::string_view path) const;
+
+    YAML::Node m_root;
+};
+
+}  // namespace dcp
+
+#endif  // DCP_COMMON_CONFIG_YAML_READER_H

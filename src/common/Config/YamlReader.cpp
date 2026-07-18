@@ -1,0 +1,65 @@
+/**
+ * @file YamlReader.cpp
+ * @brief YAML 基础路径读取器实现
+ */
+
+#include "YamlReader.h"
+
+#include <cstddef>
+
+namespace dcp {
+
+YamlReader::YamlReader(const std::filesystem::path& path)
+{
+    try {
+        m_root = YAML::LoadFile(path.string());
+    } catch (const std::exception& error) {
+        throw std::runtime_error("无法加载 YAML 文件: " + path.string() + ", " + error.what());
+    }
+
+    if (m_root.IsNull()) {
+        m_root = YAML::Node(YAML::NodeType::Map);
+    }
+    if (!m_root.IsMap()) {
+        throw std::runtime_error("YAML 根节点必须是映射: " + path.string());
+    }
+}
+
+bool YamlReader::Has(std::string_view path) const
+{
+    const YAML::Node node = FindNode(path);
+    return node.IsDefined() && !node.IsNull();
+}
+
+YAML::Node YamlReader::FindNode(std::string_view path) const
+{
+    if (path.empty()) {
+        return YAML::Node(YAML::NodeType::Undefined);
+    }
+
+    YAML::Node current;
+    current.reset(m_root);
+    std::size_t segmentStart = 0;
+    while (segmentStart < path.size()) {
+        const std::size_t separator = path.find('.', segmentStart);
+        const std::size_t segmentEnd = separator == std::string_view::npos ? path.size() : separator;
+        if (segmentEnd == segmentStart || !current.IsMap()) {
+            return YAML::Node(YAML::NodeType::Undefined);
+        }
+
+        const std::string segment(path.substr(segmentStart, segmentEnd - segmentStart));
+        const YAML::Node child = current[segment];
+        if (!child.IsDefined()) {
+            return YAML::Node(YAML::NodeType::Undefined);
+        }
+        current.reset(child);
+
+        if (separator == std::string_view::npos) {
+            break;
+        }
+        segmentStart = separator + 1;
+    }
+    return current;
+}
+
+}  // namespace dcp
