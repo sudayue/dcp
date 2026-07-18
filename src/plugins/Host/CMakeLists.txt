@@ -22,6 +22,7 @@ target_link_libraries(dcp_plugin_host
         dcp::protocol
         dcp::yaml_cpp
         dcp_plugin_registration
+        dcp_plugin_execution
         dcp_plugin_result_json
         ${CMAKE_DL_LIBS}
 )

@@ -47,6 +47,8 @@ public:
     const std::vector<std::string>& GetAlgorithms() const { return m_algorithms; }
     size_t GetMaxPayloadBytes() const { return m_maxPayloadBytes; }
     size_t GetMaxResultBytes() const { return m_maxResultBytes; }
+    size_t GetMaxConcurrency() const { return m_maxConcurrency; }
+    size_t GetMaxQueueDepth() const { return m_maxQueueDepth; }
 
     int Execute(const std::string& inputJson, std::string& outputJson);
     bool IsHealthy() const;

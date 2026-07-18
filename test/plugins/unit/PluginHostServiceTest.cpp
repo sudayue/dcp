@@ -11,6 +11,7 @@
 #include <thread>
 #include <vector>
 
+#include <brpc/controller.h>
 #include <gtest/gtest.h>
 
 #include "PluginHostService.h"
@@ -93,6 +94,19 @@ dcp::plugin::v1::PluginExecuteRequest MakeRequest(const std::string& payload = "
     request.set_algorithm("calculate");
     request.set_payload_json(payload);
     return request;
+}
+
+template <typename TPredicate>
+bool WaitUntil(TPredicate predicate, std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (predicate()) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return predicate();
 }
 
 TEST(PluginHostServiceTest, ContainsPluginExceptions)
@@ -212,6 +226,55 @@ TEST(PluginHostServiceTest, DefaultConcurrencyIsSerialized)
         thread.join();
     }
     EXPECT_EQ(plugin->peakExecutions.load(), 1);
+}
+
+TEST(PluginHostServiceTest, StartsAndQueriesExecutionWithMatchingIdentity)
+{
+    TestPlugin* plugin = nullptr;
+    auto service = MakeService(&plugin);
+    plugin->output = R"({"accepted":true})";
+
+    dcp::plugin::v1::StartExecutionRequest startRequest;
+    startRequest.set_job_id("job-1");
+    startRequest.set_plugin_id("host-test-plugin");
+    startRequest.set_instance_id("instance");
+    startRequest.set_payload_json("{}");
+    dcp::plugin::v1::StartExecutionResponse startResponse;
+    brpc::Controller startController;
+    service->StartExecution(&startController, &startRequest, &startResponse, nullptr);
+    EXPECT_FALSE(startController.Failed());
+    ASSERT_EQ(startResponse.status().code(), dcp::v1::OPERATION_CODE_OK);
+
+    dcp::plugin::v1::GetExecutionRequest getRequest;
+    getRequest.set_job_id("job-1");
+    getRequest.set_plugin_id("host-test-plugin");
+    getRequest.set_instance_id("instance");
+    ASSERT_TRUE(WaitUntil(
+        [&]() {
+            dcp::plugin::v1::GetExecutionResponse getResponse;
+            brpc::Controller getController;
+            service->GetExecution(&getController, &getRequest, &getResponse, nullptr);
+            return !getController.Failed() && getResponse.state() == dcp::plugin::v1::EXECUTION_STATE_SUCCEEDED;
+        },
+        std::chrono::seconds(1)));
+}
+
+TEST(PluginHostServiceTest, RejectsExecutionForDifferentInstance)
+{
+    TestPlugin* plugin = nullptr;
+    auto service = MakeService(&plugin);
+
+    dcp::plugin::v1::StartExecutionRequest request;
+    request.set_job_id("job-1");
+    request.set_plugin_id("host-test-plugin");
+    request.set_instance_id("old-instance");
+    request.set_payload_json("{}");
+    dcp::plugin::v1::StartExecutionResponse response;
+    brpc::Controller controller;
+    service->StartExecution(&controller, &request, &response, nullptr);
+
+    EXPECT_FALSE(controller.Failed());
+    EXPECT_EQ(response.status().code(), dcp::v1::OPERATION_CODE_NOT_FOUND);
 }
 
 }  // namespace

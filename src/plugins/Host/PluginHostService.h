@@ -9,10 +9,12 @@
 #ifndef DCP_PLUGIN_HOST_SERVICE_H
 #define DCP_PLUGIN_HOST_SERVICE_H
 
-#include <memory>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
+#include <string>
 
+#include "plugins/Execution/ExecutionStore.h"
 #include "plugins/IPlugin.h"
 #include "plugin_runtime.pb.h"
 
@@ -43,6 +45,15 @@ public:
     void Execute(google::protobuf::RpcController* controller, const dcp::plugin::v1::PluginExecuteRequest* request,
                  dcp::plugin::v1::PluginExecuteResponse* response, google::protobuf::Closure* done) override;
 
+    /** @brief 幂等启动异步 Execution */
+    void StartExecution(google::protobuf::RpcController* controller,
+                        const dcp::plugin::v1::StartExecutionRequest* request,
+                        dcp::plugin::v1::StartExecutionResponse* response, google::protobuf::Closure* done) override;
+
+    /** @brief 查询异步 Execution 状态 */
+    void GetExecution(google::protobuf::RpcController* controller, const dcp::plugin::v1::GetExecutionRequest* request,
+                      dcp::plugin::v1::GetExecutionResponse* response, google::protobuf::Closure* done) override;
+
     /// 健康检查：调用 IPlugin::IsHealthy
     void HealthCheck(google::protobuf::RpcController* controller,
                      const dcp::plugin::v1::PluginHealthCheckRequest* request,
@@ -51,6 +62,7 @@ public:
 private:
     bool AcquireExecutionSlot();
     void ReleaseExecutionSlot();
+    ExecutionOutcome ExecuteAsynchronously(const std::string& jobId, const std::string& payloadJson);
 
     std::unique_ptr<IPlugin, DestroyPluginFunc> m_plugin;
     PluginManifest m_manifest;
@@ -60,6 +72,7 @@ private:
     std::condition_variable m_executionCondition;
     size_t m_activeExecutions = 0;
     size_t m_waitingExecutions = 0;
+    std::unique_ptr<ExecutionStore> m_executionStore;
 };
 
 }  // namespace dcp

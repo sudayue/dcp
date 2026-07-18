@@ -13,6 +13,7 @@ option cc_enable_arenas = true;
 option cc_generic_services = true;
 
 import "google/protobuf/struct.proto";
+import "Proto/operation_status.proto";
 
 // ==================== 通用消息 ====================
 
@@ -62,6 +63,41 @@ message PluginExecuteResponse {
     AlgorithmResult result = 3;    ///< 算法结果
 }
 
+// ==================== 异步 Execution ====================
+
+enum ExecutionState {
+    EXECUTION_STATE_UNSPECIFIED = 0;
+    EXECUTION_STATE_PENDING = 1;
+    EXECUTION_STATE_RUNNING = 2;
+    EXECUTION_STATE_SUCCEEDED = 3;
+    EXECUTION_STATE_FAILED = 4;
+}
+
+message StartExecutionRequest {
+    string job_id = 1;
+    string plugin_id = 2;
+    string instance_id = 3;
+    string payload_json = 4;
+}
+
+message StartExecutionResponse {
+    dcp.v1.OperationStatus status = 1;
+}
+
+message GetExecutionRequest {
+    string job_id = 1;
+    string plugin_id = 2;
+    string instance_id = 3;
+}
+
+message GetExecutionResponse {
+    dcp.v1.OperationStatus status = 1;
+    string job_id = 2;
+    ExecutionState state = 3;
+    uint32 progress_percent = 4;
+    google.protobuf.Struct result = 5;
+}
+
 // ==================== HealthCheck ====================
 
 message PluginHealthCheckRequest {}
@@ -76,5 +112,7 @@ message PluginHealthCheckResponse {
 service PluginRuntimeService {
     rpc Handshake(PluginHandshakeRequest) returns (PluginHandshakeResponse);
     rpc Execute(PluginExecuteRequest) returns (PluginExecuteResponse);
+    rpc StartExecution(StartExecutionRequest) returns (StartExecutionResponse);
+    rpc GetExecution(GetExecutionRequest) returns (GetExecutionResponse);
     rpc HealthCheck(PluginHealthCheckRequest) returns (PluginHealthCheckResponse);
 }

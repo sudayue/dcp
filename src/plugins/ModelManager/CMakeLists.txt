@@ -26,6 +26,7 @@ target_link_libraries(dcp_model_manager
         dcp::plugin_sdk
         dcp::protocol
         dcp_plugin_registration
+        dcp_plugin_execution
         dcp_plugin_result_json
         gflags::gflags
         nlohmann_json::nlohmann_json

@@ -28,6 +28,17 @@ target_include_directories(dcp_plugin_result_json PUBLIC ${PROJECT_SOURCE_DIR}/s
 target_compile_features(dcp_plugin_result_json PUBLIC cxx_std_17)
 target_link_libraries(dcp_plugin_result_json PUBLIC protobuf::libprotobuf)
 
+# Plugin 进程内异步 Execution 状态存储。
+add_library(dcp_plugin_execution STATIC Execution/ExecutionStore.cpp)
+target_include_directories(dcp_plugin_execution PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_compile_features(dcp_plugin_execution PUBLIC cxx_std_17)
+target_link_libraries(dcp_plugin_execution
+    PUBLIC
+        protobuf::libprotobuf
+    PRIVATE
+        nlohmann_json::nlohmann_json
+)
+
 # ===== 安装规则 =====
 # 从本目录（单一事实源）安装公共 SDK 头到 include/plugins/，避免两份拷贝漂移。
 

@@ -13,6 +13,31 @@
 
 namespace dcp {
 
+namespace {
+
+void WriteOperationStatus(dcp::v1::OperationCode code, const std::string& message, dcp::v1::OperationStatus* status)
+{
+    status->set_code(code);
+    status->set_message(message);
+}
+
+dcp::plugin::v1::ExecutionState ToProtoExecutionState(ExecutionState state)
+{
+    switch (state) {
+        case ExecutionState::kPending:
+            return dcp::plugin::v1::EXECUTION_STATE_PENDING;
+        case ExecutionState::kRunning:
+            return dcp::plugin::v1::EXECUTION_STATE_RUNNING;
+        case ExecutionState::kSucceeded:
+            return dcp::plugin::v1::EXECUTION_STATE_SUCCEEDED;
+        case ExecutionState::kFailed:
+            return dcp::plugin::v1::EXECUTION_STATE_FAILED;
+    }
+    return dcp::plugin::v1::EXECUTION_STATE_UNSPECIFIED;
+}
+
+}  // namespace
+
 PluginHostService::PluginHostService(std::unique_ptr<IPlugin, DestroyPluginFunc> plugin, const PluginManifest& manifest,
                                      std::string instanceId, std::string metadataDigest)
     : m_plugin(std::move(plugin)),
@@ -20,6 +45,14 @@ PluginHostService::PluginHostService(std::unique_ptr<IPlugin, DestroyPluginFunc>
       m_instanceId(std::move(instanceId)),
       m_metadataDigest(std::move(metadataDigest))
 {
+    ExecutionStoreOptions executionOptions;
+    executionOptions.maxConcurrency = static_cast<std::size_t>(m_manifest.maxConcurrency);
+    executionOptions.maxQueueDepth = static_cast<std::size_t>(m_manifest.maxQueueDepth);
+    executionOptions.maxPayloadBytes = m_manifest.maxPayloadBytes;
+    m_executionStore = std::make_unique<ExecutionStore>(
+        executionOptions, [this](const std::string& jobId, const std::string& payloadJson) {
+            return ExecuteAsynchronously(jobId, payloadJson);
+        });
 }
 
 void PluginHostService::Handshake(google::protobuf::RpcController* controller,
@@ -138,6 +171,87 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
     response->set_code(kPluginErrorOk);
     response->set_message(execResult.message);
     response->mutable_result()->mutable_result()->CopyFrom(parsedResult);
+}
+
+void PluginHostService::StartExecution(google::protobuf::RpcController* controller,
+                                       const dcp::plugin::v1::StartExecutionRequest* request,
+                                       dcp::plugin::v1::StartExecutionResponse* response,
+                                       google::protobuf::Closure* done)
+{
+    (void)controller;
+    brpc::ClosureGuard guard(done);
+
+    if (request->plugin_id() != m_manifest.pluginId || request->instance_id() != m_instanceId) {
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例身份不匹配", response->mutable_status());
+        return;
+    }
+
+    const ExecutionStartResult startResult = m_executionStore->Start(request->job_id(), request->payload_json());
+    switch (startResult.status) {
+        case ExecutionStartStatus::kStarted:
+        case ExecutionStartStatus::kExisting:
+            WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, startResult.message, response->mutable_status());
+            return;
+        case ExecutionStartStatus::kConflict:
+            WriteOperationStatus(dcp::v1::OPERATION_CODE_ALREADY_EXISTS, startResult.message,
+                                 response->mutable_status());
+            return;
+        case ExecutionStartStatus::kQueueFull:
+            WriteOperationStatus(dcp::v1::OPERATION_CODE_UNAVAILABLE, startResult.message, response->mutable_status());
+            return;
+        case ExecutionStartStatus::kInvalid:
+            WriteOperationStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, startResult.message,
+                                 response->mutable_status());
+            return;
+    }
+}
+
+void PluginHostService::GetExecution(google::protobuf::RpcController* controller,
+                                     const dcp::plugin::v1::GetExecutionRequest* request,
+                                     dcp::plugin::v1::GetExecutionResponse* response, google::protobuf::Closure* done)
+{
+    (void)controller;
+    brpc::ClosureGuard guard(done);
+
+    if (request->plugin_id() != m_manifest.pluginId || request->instance_id() != m_instanceId) {
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例身份不匹配", response->mutable_status());
+        return;
+    }
+
+    const std::optional<ExecutionSnapshot> snapshot = m_executionStore->Get(request->job_id());
+    if (!snapshot.has_value()) {
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Execution 不存在", response->mutable_status());
+        return;
+    }
+
+    WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, snapshot->errorMessage, response->mutable_status());
+    response->set_job_id(snapshot->jobId);
+    response->set_state(ToProtoExecutionState(snapshot->state));
+    response->set_progress_percent(snapshot->progressPercent);
+    if (snapshot->state == ExecutionState::kSucceeded) {
+        response->mutable_result()->CopyFrom(snapshot->result);
+    }
+}
+
+ExecutionOutcome PluginHostService::ExecuteAsynchronously(const std::string& jobId, const std::string& payloadJson)
+{
+    dcp::plugin::v1::PluginExecuteRequest request;
+    request.set_request_id(jobId);
+    request.set_plugin_id(m_manifest.pluginId);
+    request.set_payload_json(payloadJson);
+    request.set_timeout_ms(m_manifest.defaultTimeoutMs);
+
+    dcp::plugin::v1::PluginExecuteResponse response;
+    Execute(nullptr, &request, &response, nullptr);
+
+    ExecutionOutcome outcome;
+    if (response.code() != kPluginErrorOk || !response.has_result()) {
+        outcome.errorMessage = response.message().empty() ? "插件执行失败" : response.message();
+        return outcome;
+    }
+    outcome.success = true;
+    outcome.result.CopyFrom(response.result().result());
+    return outcome;
 }
 
 bool PluginHostService::AcquireExecutionSlot()

@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "plugins/Execution/ExecutionStore.h"
 #include "plugin_runtime.pb.h"
 
 #include "ModelLoader.h"
@@ -29,11 +30,20 @@ public:
     void Execute(google::protobuf::RpcController* controller, const dcp::plugin::v1::PluginExecuteRequest* request,
                  dcp::plugin::v1::PluginExecuteResponse* response, google::protobuf::Closure* done) override;
 
+    void StartExecution(google::protobuf::RpcController* controller,
+                        const dcp::plugin::v1::StartExecutionRequest* request,
+                        dcp::plugin::v1::StartExecutionResponse* response, google::protobuf::Closure* done) override;
+
+    void GetExecution(google::protobuf::RpcController* controller, const dcp::plugin::v1::GetExecutionRequest* request,
+                      dcp::plugin::v1::GetExecutionResponse* response, google::protobuf::Closure* done) override;
+
     void HealthCheck(google::protobuf::RpcController* controller,
                      const dcp::plugin::v1::PluginHealthCheckRequest* request,
                      dcp::plugin::v1::PluginHealthCheckResponse* response, google::protobuf::Closure* done) override;
 
 private:
+    ExecutionOutcome ExecuteAsynchronously(const std::string& jobId, const std::string& payloadJson);
+
     std::unique_ptr<ModelLoader> m_loader;
 
     std::string m_pluginId;
@@ -43,6 +53,7 @@ private:
     std::vector<std::string> m_algorithms;
     std::string m_instanceId;
     std::string m_metadataDigest;
+    std::unique_ptr<ExecutionStore> m_executionStore;
 };
 
 }  // namespace dcp
