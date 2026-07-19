@@ -41,6 +41,7 @@
 #include "Runtime/WorkerSchedulerClient.h"
 #include "Service/WorkerExecutionServiceImpl.h"
 #include "WorkerComponent.h"
+#include "plugins/PluginConstants.h"
 
 namespace dcp {
 
@@ -79,6 +80,8 @@ public:
         int maxConcurrency = 4;            ///\< 最大并发作业数，默认 4
         std::string pluginDatabasePath;    ///< 插件描述数据库路径
         std::vector<std::string> allowedPluginEndpointHosts;  ///< 允许反连的插件主机或 DNS 后缀
+        std::int64_t pluginLeaseTtlMs = kDefaultPluginLeaseTtlMs;        ///< 插件租约 TTL（ms），生产 30s
+        std::int64_t healthProbeIntervalMs = kDefaultWorkerHealthProbeIntervalMs;  ///< 健康探测周期（ms），生产 30s
 
         /**
          * @brief 默认构造函数

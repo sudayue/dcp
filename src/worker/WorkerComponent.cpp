@@ -24,20 +24,22 @@
 namespace dcp {
 
 namespace {
-/// 健康探测周期（层 3）
-constexpr int64_t kHealthProbeIntervalUs = 30 * 1000 * 1000LL;  // 30s
-constexpr int64_t kLeaseCleanupIntervalUs = 1000 * 1000LL;      // 1s
+/// 健康探测周期等待粒度（每次最多睡 1s 后复查停止信号，兼顾停机响应与租约清理轮询）
+constexpr int64_t kLeaseCleanupIntervalUs = 1000 * 1000LL;  // 1s
 /// 健康探测 RPC 超时
 constexpr int kHealthCheckRpcTimeoutMs = 1000;
 constexpr std::uint32_t kHealthFailureThreshold = 2;
 constexpr char kBrpcProtocol[] = "baidu_std";
 }  // namespace
 
-WorkerComponent::WorkerComponent(std::size_t maxTasks)
-    : m_registry(std::make_unique<PluginRegistry>()), m_regService(std::make_unique<PluginRegService>(m_registry.get()))
+WorkerComponent::WorkerComponent(std::size_t maxTasks, std::int64_t pluginLeaseTtlMs,
+                                 std::int64_t healthProbeIntervalMs)
+    : m_registry(std::make_unique<PluginRegistry>()),
+      m_regService(std::make_unique<PluginRegService>(m_registry.get(), pluginLeaseTtlMs)),
+      m_pluginLeaseTtlMs(pluginLeaseTtlMs > 0 ? pluginLeaseTtlMs : kDefaultPluginLeaseTtlMs),
+      m_healthProbeIntervalMs(healthProbeIntervalMs > 0 ? healthProbeIntervalMs : kDefaultWorkerHealthProbeIntervalMs)
 {
-    TaskCoordinatorOptions options;
-    options.maxTasks = maxTasks;
+    TaskCoordinatorOptions options;    options.maxTasks = maxTasks;
     m_taskCoordinator = std::make_unique<TaskCoordinator>(
         options, [this](const std::string& routeKey) { return SelectExecutionTarget(routeKey); },
         [this](const PluginExecutionTarget& target, const std::string& jobId, const std::string& payloadJson) {
@@ -325,7 +327,7 @@ void* WorkerComponent::HealthProbeRoutine(void* arg)
                     self->m_registry->RecordHealthSuccess(route.Identity());
                 }
             }
-            nextHealthProbeUs = kHealthProbeIntervalUs;
+            nextHealthProbeUs = self->m_healthProbeIntervalMs * 1000LL;
         }
         std::unique_lock<bthread::Mutex> waitLock(self->m_healthProbeWaitMutex);
         while (self->m_healthProbeRunning.load(std::memory_order_acquire)) {

@@ -49,6 +49,8 @@ constexpr std::int64_t kDefaultPluginTimeoutMs = 120000;
 constexpr int kPluginConnectTimeoutMs = 3000;
 constexpr int kPluginRegistrationRpcTimeoutMs = 3000;
 constexpr std::int64_t kDefaultPluginLeaseTtlMs = 30000;
+/// Worker 健康探测周期默认值（层 3 主动探测存活插件），生产环境 30s
+constexpr std::int64_t kDefaultWorkerHealthProbeIntervalMs = 30000;
 
 }  // namespace dcp
 

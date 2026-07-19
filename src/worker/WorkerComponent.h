@@ -13,6 +13,7 @@
 #define DCP_WORKER_WORKER_COMPONENT_H
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -29,6 +30,7 @@
 #include "PluginManager/PluginRegistry.h"
 #include "Task/TaskCoordinator.h"
 #include "plugin_runtime.pb.h"
+#include "plugins/PluginConstants.h"
 #include "worker_control.pb.h"
 
 namespace dcp {
@@ -50,7 +52,12 @@ class PluginRegService;
 class WorkerComponent
 {
 public:
-    explicit WorkerComponent(std::size_t maxTasks = 4);
+    /// @param maxTasks 最大并发作业数
+    /// @param pluginLeaseTtlMs 授予插件的租约 TTL（ms），默认 30s；测试可调小以加速失效驱逐
+    /// @param healthProbeIntervalMs 健康探测周期（ms），默认 30s
+    explicit WorkerComponent(std::size_t maxTasks = 4,
+                             std::int64_t pluginLeaseTtlMs = kDefaultPluginLeaseTtlMs,
+                             std::int64_t healthProbeIntervalMs = kDefaultWorkerHealthProbeIntervalMs);
     ~WorkerComponent();
 
     WorkerComponent(const WorkerComponent&) = delete;
@@ -185,6 +192,8 @@ private:
     bthread_t m_healthProbeBthread{};
     bthread::Mutex m_healthProbeWaitMutex;           ///< 保护停止通知与周期等待，避免丢失唤醒
     bthread::ConditionVariable m_healthProbeWaitCv;  ///< 停机时唤醒健康探测 bthread
+    std::int64_t m_pluginLeaseTtlMs;                 ///< 授予插件的租约 TTL（ms），由 Worker 配置注入
+    std::int64_t m_healthProbeIntervalMs;            ///< 健康探测周期（ms），由 Worker 配置注入
 };
 
 }  // namespace dcp

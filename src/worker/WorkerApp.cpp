@@ -33,7 +33,8 @@ WorkerApp::WorkerApp(const Options& options)
       m_maxConcurrency(options.maxConcurrency),
       m_pluginDatabasePath(options.pluginDatabasePath),
       m_allowedPluginEndpointHosts(options.allowedPluginEndpointHosts),
-      m_workerComponent(static_cast<std::size_t>(options.maxConcurrency > 0 ? options.maxConcurrency : 4)),
+      m_workerComponent(static_cast<std::size_t>(options.maxConcurrency > 0 ? options.maxConcurrency : 4),
+                        options.pluginLeaseTtlMs, options.healthProbeIntervalMs),
       m_schedulerClient(),
       m_rpcServer()
 {

@@ -21,6 +21,7 @@
 #define DCP_STANDALONE_STANDALONE_APP_H
 
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -28,6 +29,7 @@
 #include <brpc/server.h>
 
 #include "MasterHttp.pb.h"
+#include "plugins/PluginConstants.h"
 
 namespace dcp {
 
@@ -59,6 +61,8 @@ public:
         int port;                                             ///< HTTP 服务端口
         std::string pluginDatabasePath;                       ///< 插件描述数据库路径
         std::vector<std::string> allowedPluginEndpointHosts;  ///< 允许反连的插件主机或 DNS 后缀
+        std::int64_t pluginLeaseTtlMs = kDefaultPluginLeaseTtlMs;        ///< 插件租约 TTL（ms），生产 30s
+        std::int64_t healthProbeIntervalMs = kDefaultWorkerHealthProbeIntervalMs;  ///< 健康探测周期（ms），生产 30s
 
         Options() : port(kDefaultStandalonePort), pluginDatabasePath(kDefaultStandalonePluginDatabasePath) {}
     };

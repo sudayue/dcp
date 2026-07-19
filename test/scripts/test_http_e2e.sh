@@ -151,6 +151,10 @@ worker:
   max_concurrency: 4
   plugin_database_path: "data/plugins.db"
   allowed_plugin_endpoint_hosts: []
+  # 测试专用：缩短租约 TTL 与健康探测周期，使 kill -KILL 后失效插件在 ~2s 内被驱逐，
+  # 避免 30s 默认值拖慢 wait_algorithm_state absent 轮询。生产默认 30s。
+  plugin_lease_ttl_ms: 2000
+  health_probe_interval_ms: 2000
 standalone:
   # PluginHost 通过该字段确定注册端点；分布式夹具将其指向 Worker。
   port: ${WORKER_PORT}

@@ -21,9 +21,9 @@ target_link_libraries(dcp_standalone_core
         dcp::brpc
         dcp::config
         dcp_master_http_protocol
+        dcp::plugin_sdk
     PRIVATE
         dcp::log
-        dcp::plugin_sdk
         dcp_master_core
         dcp_worker_core
 )

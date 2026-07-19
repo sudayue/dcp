@@ -36,6 +36,10 @@ worker:
   plugin_database_path: "data/plugins.db"
   # 回环地址始终允许；跨容器部署按需增加精确主机或以点开头的 DNS 后缀。
   allowed_plugin_endpoint_hosts: []
+  # 插件租约 TTL 与健康探测周期（ms）。生产默认 30s；插件按 TTL/3 自续租，
+  # 故调小不会误驱逐健康插件，仅加速崩溃插件的回收。测试环境可设 2000 以缩短用例耗时。
+  plugin_lease_ttl_ms: 30000
+  health_probe_interval_ms: 30000
 
 # ---------------------------------------------------------------------------
 # Standalone 进程配置
@@ -44,6 +48,8 @@ standalone:
   port: 8710
   plugin_database_path: "data/plugins.db"
   allowed_plugin_endpoint_hosts: []
+  plugin_lease_ttl_ms: 30000
+  health_probe_interval_ms: 30000
 
 # ---------------------------------------------------------------------------
 # 插件配置

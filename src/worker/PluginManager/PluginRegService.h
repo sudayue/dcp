@@ -6,11 +6,13 @@
 #ifndef DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REG_SERVICE_H
 #define DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REG_SERVICE_H
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
 
 #include "plugin_registration.pb.h"
+#include "plugins/PluginConstants.h"
 
 namespace dcp {
 
@@ -23,7 +25,8 @@ class PluginRegistry;
 class PluginRegService : public dcp::worker::v1::PluginRegistryService
 {
 public:
-    explicit PluginRegService(PluginRegistry* registry);
+    /// @param leaseTtlMs 授予插件的租约 TTL（ms），默认 30s；测试可经配置调小以加速驱逐
+    explicit PluginRegService(PluginRegistry* registry, std::int64_t leaseTtlMs = kDefaultPluginLeaseTtlMs);
     ~PluginRegService() override = default;
 
     PluginRegService(const PluginRegService&) = delete;
@@ -68,6 +71,7 @@ private:
     static int ExtractPort(const std::string& endpoint);
 
     PluginRegistry* m_registry;
+    std::int64_t m_leaseTtlMs;  ///< 授予插件的租约 TTL（ms），由 Worker 配置注入
     std::function<void()> m_onAlgorithmsChanged;
     std::function<void(const std::string&, int, const std::string&, int, const std::string&,
                        const std::vector<std::string>&, const std::string&)>

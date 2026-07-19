@@ -100,7 +100,8 @@ bool IsValidLeaseIdentity(const std::string& pluginId, const std::string& instan
 
 }  // namespace
 
-PluginRegService::PluginRegService(PluginRegistry* registry) : m_registry(registry) {}
+PluginRegService::PluginRegService(PluginRegistry* registry, std::int64_t leaseTtlMs)
+    : m_registry(registry), m_leaseTtlMs(leaseTtlMs > 0 ? leaseTtlMs : kDefaultPluginLeaseTtlMs) {}
 
 void PluginRegService::SetAllowedEndpointHosts(std::vector<std::string> allowedHosts)
 {
@@ -148,7 +149,7 @@ void PluginRegService::RegisterPlugin(google::protobuf::RpcController* controlle
     claim.port = port;
     claim.modelId = hasCompatibilityMetadata ? request->compatibility_metadata().catalog_id() : -1;
     claim.functions = algorithms;
-    claim.leaseTtl = std::chrono::milliseconds(kDefaultPluginLeaseTtlMs);
+    claim.leaseTtl = std::chrono::milliseconds(m_leaseTtlMs);
 
     const PluginRegistrationResult registration = m_registry->Register(claim);
     if (!registration.IsSuccess()) {
@@ -164,7 +165,7 @@ void PluginRegService::RegisterPlugin(google::protobuf::RpcController* controlle
                     registration.route.modelInfo, algorithms, registration.route.pluginType);
     }
     WriteStatus(dcp::v1::OPERATION_CODE_OK, registration.message, response->mutable_status());
-    response->set_lease_ttl_ms(kDefaultPluginLeaseTtlMs);
+    response->set_lease_ttl_ms(m_leaseTtlMs);
     INFOLOG("Plugin 已注册: route_key=%s plugin_id=%s instance_id=%s endpoint=%s", request->route_key().c_str(),
             request->plugin_id().c_str(), request->instance_id().c_str(), request->rpc_endpoint().c_str());
     if (registration.IsChanged() && m_onAlgorithmsChanged) {
@@ -183,12 +184,12 @@ void PluginRegService::RenewLease(google::protobuf::RpcController* controller,
         return;
     }
     if (!m_registry->Renew(request->plugin_id(), request->instance_id(),
-                           std::chrono::milliseconds(kDefaultPluginLeaseTtlMs))) {
+                           std::chrono::milliseconds(m_leaseTtlMs))) {
         WriteStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "租约不存在或已过期，需要重新注册", response->mutable_status());
         return;
     }
     WriteStatus(dcp::v1::OPERATION_CODE_OK, "续租成功", response->mutable_status());
-    response->set_lease_ttl_ms(kDefaultPluginLeaseTtlMs);
+    response->set_lease_ttl_ms(m_leaseTtlMs);
 }
 
 void PluginRegService::UnregisterPlugin(google::protobuf::RpcController* controller,
