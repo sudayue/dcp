@@ -34,7 +34,7 @@ inline constexpr const char* kMasterRestfulMapping =
 class MasterHttpGateway final : public dcp::v1::MasterHttpService
 {
 public:
-    MasterHttpGateway(RouteJobCoordinator& routeJobCoordinator, LegacyRouteResolver& legacyResolver);
+    MasterHttpGateway(RouteJobCoordinator* routeJobCoordinator, LegacyRouteResolver* legacyResolver);
 
     void SubmitJob(google::protobuf::RpcController* controller, const dcp::v1::JobRequest* request,
                    dcp::v1::JobResponse* response, google::protobuf::Closure* done) override;
@@ -48,8 +48,8 @@ public:
                     dcp::v1::ListModelsResponse* response, google::protobuf::Closure* done) override;
 
 private:
-    RouteJobCoordinator& m_routeJobCoordinator;
-    LegacyRouteResolver& m_legacyResolver;
+    RouteJobCoordinator* m_routeJobCoordinator = nullptr;  ///< 借用，不参与所有权
+    LegacyRouteResolver* m_legacyResolver = nullptr;       ///< 借用，不参与所有权
     LegacyHttpAdapter m_legacyAdapter;
 };
 

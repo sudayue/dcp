@@ -45,7 +45,7 @@ protected:
     LegacyRouteResolver resolver;
     LegacyHttpAdapter adapter;
 
-    LegacyHttpAdapterTest() : directory(), resolver(directory), adapter(resolver)
+    LegacyHttpAdapterTest() : directory(), resolver(&directory), adapter(&resolver)
     {
         directory.RegisterWorker("worker-a", "instance-a");
         resolver.ApplySnapshotWithCompat(
@@ -101,8 +101,8 @@ TEST_F(LegacyHttpAdapterTest, RpcWithMissingRouteTargetReturnsInvalidArgument)
 TEST_F(LegacyHttpAdapterTest, AmbiguousPluginIdReturnsConflict)
 {
     WorkerDirectory directory;
-    LegacyRouteResolver resolver(directory);
-    LegacyHttpAdapter adapter(resolver);
+    LegacyRouteResolver resolver(&directory);
+    LegacyHttpAdapter adapter(&resolver);
     directory.RegisterWorker("worker-a", "instance-a");
     directory.RegisterWorker("worker-b", "instance-b");
     ASSERT_TRUE(resolver

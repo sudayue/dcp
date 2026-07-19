@@ -98,7 +98,7 @@ public:
                                                                                const std::string&, const std::string&)>;
 
     /** @brief 构造 route_key 作业协调器并注入 Worker 调用边界 */
-    RouteJobCoordinator(WorkerDirectory& workerDirectory, DispatchTaskFunction dispatchTask,
+    RouteJobCoordinator(WorkerDirectory* workerDirectory, DispatchTaskFunction dispatchTask,
                         CalculateTaskFunction calculateTask = {},
                         RefreshTaskFunction refreshTask = {},
                         std::chrono::milliseconds sweepInterval = std::chrono::milliseconds(1000));
@@ -135,7 +135,7 @@ private:
     static void* SweepRoutine(void* argument);
     void FailJob(const std::string& jobId, const std::string& errorMessage);
 
-    WorkerDirectory& m_workerDirectory;
+    WorkerDirectory* m_workerDirectory = nullptr;  ///< 借用 MasterApp/StandaloneApp 持有的路由表，不参与所有权
     DispatchTaskFunction m_dispatchTask;
     CalculateTaskFunction m_calculateTask;
     RefreshTaskFunction m_refreshTask;

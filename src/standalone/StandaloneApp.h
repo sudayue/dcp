@@ -132,7 +132,7 @@ private:
     std::unique_ptr<WorkerDirectory> m_workerDirectory;
     std::unique_ptr<LegacyRouteResolver> m_legacyResolver;
     std::unique_ptr<RouteJobCoordinator> m_routeJobCoordinator;
-    std::shared_ptr<WorkerComponent> m_workerComponent;
+    std::unique_ptr<WorkerComponent> m_workerComponent;
     std::unique_ptr<brpc::Server> m_server;
     std::uint64_t m_localSnapshotRevision = 0;
 

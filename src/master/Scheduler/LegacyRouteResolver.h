@@ -55,7 +55,7 @@ struct LegacyRouteLookupResult
 class LegacyRouteResolver
 {
 public:
-    explicit LegacyRouteResolver(WorkerDirectory& workerDirectory);
+    explicit LegacyRouteResolver(WorkerDirectory* workerDirectory);
 
     /**
      * @brief 拆分应用 Worker 快照：先校验兼容字段，再应用 route_key 到 WorkerDirectory，
@@ -101,7 +101,7 @@ private:
                                    const std::vector<std::string>& supportedRouteKeys);
     bool HasModelConflict(const WorkerPluginSnapshot& snapshot) const;
 
-    WorkerDirectory& m_workerDirectory;
+    WorkerDirectory* m_workerDirectory = nullptr;  ///< 借用 MasterApp/StandaloneApp 持有的路由表，不参与所有权
     mutable bthread::Mutex m_mutex;
     std::unordered_map<std::string, LegacyWorkerState> m_workers;  ///< endpoint -> 兼容快照
 };

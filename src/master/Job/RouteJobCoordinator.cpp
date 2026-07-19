@@ -17,7 +17,7 @@
 
 namespace dcp {
 
-RouteJobCoordinator::RouteJobCoordinator(WorkerDirectory& workerDirectory, DispatchTaskFunction dispatchTask,
+RouteJobCoordinator::RouteJobCoordinator(WorkerDirectory* workerDirectory, DispatchTaskFunction dispatchTask,
                                          CalculateTaskFunction calculateTask, RefreshTaskFunction refreshTask,
                                          std::chrono::milliseconds sweepInterval)
     : m_workerDirectory(workerDirectory),
@@ -34,7 +34,7 @@ RouteCalculationResult RouteJobCoordinator::Calculate(const std::string& routeKe
     if (!IsValidRouteKey(routeKey) || payload.is_discarded() || !payload.is_object()) {
         return {dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "route_key 或 JSON payload 无效", {}};
     }
-    const WorkerRouteSelectionResult selection = m_workerDirectory.SelectRouteForTask(routeKey);
+    const WorkerRouteSelectionResult selection = m_workerDirectory->SelectRouteForTask(routeKey);
     if (!selection.target.has_value()) {
         const bool isMissing = selection.status == WorkerRouteSelectionStatus::kNotFound;
         return {isMissing ? dcp::v1::OPERATION_CODE_NOT_FOUND : dcp::v1::OPERATION_CODE_UNAVAILABLE,
@@ -68,7 +68,7 @@ RouteJobStartResult RouteJobCoordinator::StartJob(const std::string& routeKey, c
         m_jobs.emplace(record.jobId, record);
     }
 
-    const WorkerRouteSelectionResult selection = m_workerDirectory.SelectRouteForTask(routeKey);
+    const WorkerRouteSelectionResult selection = m_workerDirectory->SelectRouteForTask(routeKey);
     if (!selection.target.has_value()) {
         const dcp::v1::OperationCode code = selection.status == WorkerRouteSelectionStatus::kNotFound
                                                 ? dcp::v1::OPERATION_CODE_NOT_FOUND
@@ -112,7 +112,7 @@ std::optional<MasterJobRecord> RouteJobCoordinator::GetJob(const std::string& jo
         const MasterJobRecord& current = job->second;
         if (m_refreshTask && !IsTerminal(current.state) && !current.workerEndpoint.empty() &&
             (std::chrono::steady_clock::now() - current.updatedAt) >= m_refreshStaleThreshold &&
-            m_workerDirectory.IsWorkerAvailable(current.workerEndpoint, current.workerInstanceId)) {
+            m_workerDirectory->IsWorkerAvailable(current.workerEndpoint, current.workerInstanceId)) {
             needRefresh = true;
             workerEndpoint = current.workerEndpoint;
             workerInstanceId = current.workerInstanceId;
@@ -163,7 +163,7 @@ JobEventApplyResult RouteJobCoordinator::ApplyEvent(const dcp::v1::ReportJobEven
     if (request.event_revision() <= current.acceptedEventRevision || IsTerminal(current.state)) {
         return {dcp::v1::OPERATION_CODE_ALREADY_EXISTS, "事件已处理或 Job 已进入终态", current.acceptedEventRevision};
     }
-    if (!m_workerDirectory.IsWorkerAvailable(request.endpoint(), request.worker_instance_id())) {
+    if (!m_workerDirectory->IsWorkerAvailable(request.endpoint(), request.worker_instance_id())) {
         current.state = dcp::v1::JOB_STATE_FAILED;
         current.progressPercent = 100;
         current.errorMessage = "事件来源 Worker 已失效或快照过期";
@@ -215,7 +215,7 @@ void RouteJobCoordinator::SweepUnavailableWorkers()
         }
     }
     for (const auto& job : activeJobs) {
-        if (!m_workerDirectory.IsWorkerAvailable(job.workerEndpoint, job.workerInstanceId)) {
+        if (!m_workerDirectory->IsWorkerAvailable(job.workerEndpoint, job.workerInstanceId)) {
             FailJob(job.jobId, "绑定 Worker 已失效或快照过期");
         }
     }

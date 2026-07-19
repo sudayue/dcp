@@ -284,7 +284,7 @@ void WriteHttpProtoJsonResponse(brpc::Controller* controller, const google::prot
 
 }  // namespace
 
-MasterHttpGateway::MasterHttpGateway(RouteJobCoordinator& routeJobCoordinator, LegacyRouteResolver& legacyResolver)
+MasterHttpGateway::MasterHttpGateway(RouteJobCoordinator* routeJobCoordinator, LegacyRouteResolver* legacyResolver)
     : m_routeJobCoordinator(routeJobCoordinator), m_legacyResolver(legacyResolver), m_legacyAdapter(legacyResolver)
 {
 }
@@ -320,7 +320,7 @@ void MasterHttpGateway::SubmitJob(google::protobuf::RpcController* controller, c
         payloadJson = legacy.payloadJson;
     }
 
-    const RouteJobStartResult result = m_routeJobCoordinator.StartJob(routeKey, payloadJson);
+    const RouteJobStartResult result = m_routeJobCoordinator->StartJob(routeKey, payloadJson);
     WriteOperationStatus(response, brpcController, result.code, result.message);
     response->set_job_id(result.jobId);
     response->set_status(result.code == dcp::v1::OPERATION_CODE_OK ? "PENDING" : "FAILED");
@@ -358,7 +358,7 @@ void MasterHttpGateway::Calculate(google::protobuf::RpcController* controller, c
         payloadJson = legacy.payloadJson;
     }
 
-    const RouteCalculationResult result = m_routeJobCoordinator.Calculate(routeKey, payloadJson);
+    const RouteCalculationResult result = m_routeJobCoordinator->Calculate(routeKey, payloadJson);
     WriteOperationStatus(response, brpcController, result.code, result.message);
     response->set_status(result.code == dcp::v1::OPERATION_CODE_OK ? "SUCCESS" : "FAILED");
     response->mutable_result()->CopyFrom(result.result);
@@ -391,7 +391,7 @@ void MasterHttpGateway::QueryJob(google::protobuf::RpcController* controller, co
             jobId = *queryJobId;
         }
     }
-    const auto record = m_routeJobCoordinator.GetJob(jobId);
+    const auto record = m_routeJobCoordinator->GetJob(jobId);
     if (!record.has_value()) {
         WriteOperationStatus(response, brpcController, dcp::v1::OPERATION_CODE_NOT_FOUND, "Job 不存在");
         response->set_found(false);
@@ -417,7 +417,7 @@ void MasterHttpGateway::ListAlgorithms(google::protobuf::RpcController* controll
     brpc::ClosureGuard doneGuard(done);
     response->set_code(static_cast<int>(ErrorCode::kOk));
     response->set_message("ok");
-    for (const auto& algorithm : m_legacyResolver.ListAlgorithms()) {
+    for (const auto& algorithm : m_legacyResolver->ListAlgorithms()) {
         auto* info = response->add_algorithms();
         info->set_name(algorithm.name);
         info->set_worker_count(algorithm.workerCount);
@@ -434,7 +434,7 @@ void MasterHttpGateway::ListModels(google::protobuf::RpcController* controller,
     brpc::ClosureGuard doneGuard(done);
     response->set_code(static_cast<int>(ErrorCode::kOk));
     response->set_message("ok");
-    for (const auto& model : m_legacyResolver.ListModels()) {
+    for (const auto& model : m_legacyResolver->ListModels()) {
         auto* info = response->add_models();
         info->set_id(model.modelId);
         info->set_plugin_id(model.pluginId);

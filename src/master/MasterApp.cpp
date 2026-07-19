@@ -36,8 +36,8 @@ namespace dcp {
  * @brief 构造函数
  */
 MasterApp::MasterApp(const MasterAppOptions& opts)
-    : m_opts(opts), m_workerDirectory(std::make_shared<WorkerDirectory>()),
-      m_legacyResolver(std::make_shared<LegacyRouteResolver>(*m_workerDirectory))
+    : m_opts(opts), m_workerDirectory(std::make_unique<WorkerDirectory>()),
+      m_legacyResolver(std::make_unique<LegacyRouteResolver>(m_workerDirectory.get()))
 {
 }
 
@@ -79,7 +79,7 @@ bool MasterApp::Start()
             WorkerChannelOptions{m_opts.masterConfig.channel.connectTimeoutMs, m_opts.masterConfig.channel.timeoutMs,
                                  m_opts.masterConfig.channel.maxRetry});
         m_routeJobCoordinator = std::make_unique<RouteJobCoordinator>(
-            *m_workerDirectory,
+            m_workerDirectory.get(),
             [this](const WorkerDispatchTarget& target, const std::string& jobId, const std::string& routeKey,
                    const std::string& payloadJson) {
                 brpc::Channel* channel = m_workerChannelPool->GetChannel(target.endpoint);
@@ -150,9 +150,9 @@ bool MasterApp::Start()
                 result.errorMessage = response.error_message();
                 return result;
             });
-        m_httpGateway = std::make_unique<MasterHttpGateway>(*m_routeJobCoordinator, *m_legacyResolver);
-        m_workerControlGateway =
-            std::make_unique<WorkerControlGateway>(*m_workerDirectory, *m_legacyResolver, m_routeJobCoordinator.get());
+        m_httpGateway = std::make_unique<MasterHttpGateway>(m_routeJobCoordinator.get(), m_legacyResolver.get());
+        m_workerControlGateway = std::make_unique<WorkerControlGateway>(m_workerDirectory.get(), m_legacyResolver.get(),
+                                                                         m_routeJobCoordinator.get());
         m_componentsInitialized = true;
     }
 

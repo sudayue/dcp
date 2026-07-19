@@ -183,7 +183,7 @@ bool ResolveLegacyRoute(const JobRouteTarget& target, const LegacyRouteResolver&
 
 }  // namespace
 
-LegacyHttpAdapter::LegacyHttpAdapter(LegacyRouteResolver& legacyResolver) : m_legacyResolver(legacyResolver) {}
+LegacyHttpAdapter::LegacyHttpAdapter(LegacyRouteResolver* legacyResolver) : m_legacyResolver(legacyResolver) {}
 
 LegacyRouteResolution LegacyHttpAdapter::TryResolveLegacy(brpc::Controller* controller,
                                                           const dcp::v1::JobRequest& request) const
@@ -202,7 +202,7 @@ LegacyRouteResolution LegacyHttpAdapter::TryResolveLegacy(brpc::Controller* cont
 
     const auto& effectiveRequest = isHttp ? parsedRequest : request;
     const JobRouteTarget routeTarget = GetJobRouteTarget(effectiveRequest);
-    if (!ResolveLegacyRoute(routeTarget, m_legacyResolver, &result.routeKey, &result.error, &result.errorMessage)) {
+    if (!ResolveLegacyRoute(routeTarget, *m_legacyResolver, &result.routeKey, &result.error, &result.errorMessage)) {
         return result;
     }
     result.payloadJson = effectiveRequest.input_payload();

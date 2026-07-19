@@ -34,7 +34,7 @@ void WriteOperationStatus(dcp::v1::OperationCode code, const std::string& messag
 
 }  // namespace
 
-WorkerControlGateway::WorkerControlGateway(WorkerDirectory& workerDirectory, LegacyRouteResolver& legacyResolver,
+WorkerControlGateway::WorkerControlGateway(WorkerDirectory* workerDirectory, LegacyRouteResolver* legacyResolver,
                                            RouteJobCoordinator* routeJobCoordinator)
     : m_workerDirectory(workerDirectory), m_legacyResolver(legacyResolver), m_routeJobCoordinator(routeJobCoordinator),
       m_masterEpoch(GenerateUuidV4())
@@ -49,7 +49,7 @@ void WorkerControlGateway::RegisterWorker(const dcp::v1::RegisterWorkerRequest& 
         return;
     }
 
-    m_workerDirectory.RegisterWorker(request.endpoint(), request.worker_instance_id());
+    m_workerDirectory->RegisterWorker(request.endpoint(), request.worker_instance_id());
     if (m_routeJobCoordinator != nullptr) {
         m_routeJobCoordinator->SweepUnavailableWorkers();
     }
@@ -68,11 +68,11 @@ void WorkerControlGateway::UnregisterWorker(const dcp::v1::UnregisterWorkerReque
         return;
     }
 
-    if (!m_workerDirectory.UnregisterWorker(request.endpoint(), request.worker_instance_id())) {
+    if (!m_workerDirectory->UnregisterWorker(request.endpoint(), request.worker_instance_id())) {
         WriteResponse(response, ErrorCode::kNotFound, "Worker 不存在或实例不匹配");
         return;
     }
-    m_legacyResolver.OnWorkerRemoved(request.endpoint(), request.worker_instance_id());
+    m_legacyResolver->OnWorkerRemoved(request.endpoint(), request.worker_instance_id());
     if (m_routeJobCoordinator != nullptr) {
         m_routeJobCoordinator->FailJobsForWorker(request.endpoint(), request.worker_instance_id(), "Worker 已注销");
     }
@@ -94,8 +94,8 @@ void WorkerControlGateway::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnaps
     // 已存在则交给 ApplySnapshot 按 (endpoint, instance_id) 精确匹配更新，
     // 绝不在快照路径上替换不同实例--避免旧 Worker 覆盖新实例，并防止
     // 重置 hasSnapshot 绕过 revision 旧快照检查。身份建立/替换只走 RegisterWorker RPC。
-    if (!m_workerDirectory.HasWorker(request.endpoint())) {
-        m_workerDirectory.RegisterWorker(request.endpoint(), request.worker_instance_id());
+    if (!m_workerDirectory->HasWorker(request.endpoint())) {
+        m_workerDirectory->RegisterWorker(request.endpoint(), request.worker_instance_id());
     }
 
     WorkerPluginSnapshot snapshot;
@@ -109,7 +109,7 @@ void WorkerControlGateway::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnaps
     snapshot.compatibilityPlugins.assign(request.compatibility_plugins().begin(),
                                          request.compatibility_plugins().end());
     // 拆分应用：兼容字段校验+存储走 LegacyRouteResolver，route_key 核心走 WorkerDirectory。
-    const SnapshotApplyResult result = m_legacyResolver.ApplySnapshotWithCompat(snapshot);
+    const SnapshotApplyResult result = m_legacyResolver->ApplySnapshotWithCompat(snapshot);
     if (m_routeJobCoordinator != nullptr) {
         m_routeJobCoordinator->SweepUnavailableWorkers();
     }

@@ -39,16 +39,16 @@ bool StandaloneApp::InitMasterAndWorker()
 {
     // 单机模式无并发配置项，沿用 WorkerComponent 默认上限 4；租约 TTL 与健康探测周期由配置注入。
     m_workerComponent =
-        std::make_shared<WorkerComponent>(4, m_options.pluginLeaseTtlMs, m_options.healthProbeIntervalMs);
+        std::make_unique<WorkerComponent>(4, m_options.pluginLeaseTtlMs, m_options.healthProbeIntervalMs);
 
     // ZIP 插件元数据（plugin_id/catalog）由 model_manager 进程运行时自注册上报，
     // PluginMetaStore 在收到 RegisterPlugin RPC 时填充；框架侧不再启动期预注册。
 
     m_workerDirectory = std::make_unique<WorkerDirectory>();
     m_workerDirectory->RegisterWorker(kLocalWorkerEndpoint, kLocalWorkerInstanceId);
-    m_legacyResolver = std::make_unique<LegacyRouteResolver>(*m_workerDirectory);
+    m_legacyResolver = std::make_unique<LegacyRouteResolver>(m_workerDirectory.get());
     m_routeJobCoordinator = std::make_unique<RouteJobCoordinator>(
-        *m_workerDirectory,
+        m_workerDirectory.get(),
         [this](const WorkerDispatchTarget&, const std::string& jobId, const std::string& routeKey,
                const std::string& payloadJson) {
             dcp::v1::StartTaskRequest request;
@@ -86,7 +86,7 @@ bool StandaloneApp::InitMasterAndWorker()
         m_routeJobCoordinator->ApplyEvent(request);
     });
     RefreshLocalSnapshot();
-    m_httpGateway = std::make_unique<MasterHttpGateway>(*m_routeJobCoordinator, *m_legacyResolver);
+    m_httpGateway = std::make_unique<MasterHttpGateway>(m_routeJobCoordinator.get(), m_legacyResolver.get());
 
     return true;
 }

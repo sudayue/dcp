@@ -43,7 +43,7 @@ WorkerPluginSnapshot MakeSnapshot(const std::string& endpoint, const std::string
 TEST(LegacyRouteResolverTest, ResolvesPluginRouteAndRejectsAmbiguity)
 {
     WorkerDirectory directory;
-    LegacyRouteResolver resolver(directory);
+    LegacyRouteResolver resolver(&directory);
     directory.RegisterWorker("worker-a", "instance-a");
     directory.RegisterWorker("worker-b", "instance-b");
     auto first = MakeSnapshot("worker-a", "instance-a", 1, MakePlugin("plugin-a", 1, "a"));
@@ -66,7 +66,7 @@ TEST(LegacyRouteResolverTest, ResolvesPluginRouteAndRejectsAmbiguity)
 TEST(LegacyRouteResolverTest, ApplySnapshotWithCompatAppliesRouteKeyCoreOnAccepted)
 {
     WorkerDirectory directory;
-    LegacyRouteResolver resolver(directory);
+    LegacyRouteResolver resolver(&directory);
     directory.RegisterWorker("worker-a", "instance-a");
     ASSERT_TRUE(resolver.ApplySnapshotWithCompat(MakeSnapshot("worker-a", "instance-a", 1, MakePlugin("plugin-a", 1, "a")))
                     .IsAccepted());
@@ -79,7 +79,7 @@ TEST(LegacyRouteResolverTest, ApplySnapshotWithCompatAppliesRouteKeyCoreOnAccept
 TEST(LegacyRouteResolverTest, RejectsInvalidLegacyPluginRoute)
 {
     WorkerDirectory directory;
-    LegacyRouteResolver resolver(directory);
+    LegacyRouteResolver resolver(&directory);
     directory.RegisterWorker("worker-a", "instance-a");
     auto snapshot = MakeSnapshot("worker-a", "instance-a", 1, MakePlugin("plugin-a", 1, "a"));
     snapshot.legacyPluginRoutes.front().set_route_key("invalid//route");
@@ -91,7 +91,7 @@ TEST(LegacyRouteResolverTest, RejectsInvalidLegacyPluginRoute)
 TEST(LegacyRouteResolverTest, CatalogConflictIsReportedAndRejectedAtomically)
 {
     WorkerDirectory directory;
-    LegacyRouteResolver resolver(directory);
+    LegacyRouteResolver resolver(&directory);
     directory.RegisterWorker("worker-a", "instance-a");
     directory.RegisterWorker("worker-b", "instance-b");
     ASSERT_TRUE(resolver.ApplySnapshotWithCompat(MakeSnapshot("worker-a", "instance-a", 1, MakePlugin("plugin-a", 7, "a")))
@@ -106,7 +106,7 @@ TEST(LegacyRouteResolverTest, CatalogConflictIsReportedAndRejectedAtomically)
 TEST(LegacyRouteResolverTest, HostPluginIsExcludedFromModelIndex)
 {
     WorkerDirectory directory;
-    LegacyRouteResolver resolver(directory);
+    LegacyRouteResolver resolver(&directory);
     directory.RegisterWorker("worker-a", "instance-a");
     ASSERT_TRUE(
         resolver.ApplySnapshotWithCompat(MakeSnapshot("worker-a", "instance-a", 1, MakePlugin("host-a", -1, "a", "host")))
@@ -120,7 +120,7 @@ TEST(LegacyRouteResolverTest, HostPluginIsExcludedFromModelIndex)
 TEST(LegacyRouteResolverTest, HostPluginCannotDeclareModelIdInSnapshot)
 {
     WorkerDirectory directory;
-    LegacyRouteResolver resolver(directory);
+    LegacyRouteResolver resolver(&directory);
     directory.RegisterWorker("worker-a", "instance-a");
     const auto invalidSnapshot = MakeSnapshot("worker-a", "instance-a", 1, MakePlugin("host-a", 7, "a", "host"));
 
@@ -131,7 +131,7 @@ TEST(LegacyRouteResolverTest, HostPluginCannotDeclareModelIdInSnapshot)
 TEST(LegacyRouteResolverTest, SameModelCanBeAdvertisedByMultipleWorkers)
 {
     WorkerDirectory directory;
-    LegacyRouteResolver resolver(directory);
+    LegacyRouteResolver resolver(&directory);
     directory.RegisterWorker("worker-a", "instance-a");
     directory.RegisterWorker("worker-b", "instance-b");
     ASSERT_TRUE(
@@ -149,7 +149,7 @@ TEST(LegacyRouteResolverTest, SameModelCanBeAdvertisedByMultipleWorkers)
 TEST(LegacyRouteResolverTest, OnWorkerRemovedClearsCompatData)
 {
     WorkerDirectory directory;
-    LegacyRouteResolver resolver(directory);
+    LegacyRouteResolver resolver(&directory);
     directory.RegisterWorker("worker-a", "instance-a");
     ASSERT_TRUE(resolver.ApplySnapshotWithCompat(MakeSnapshot("worker-a", "instance-a", 1, MakePlugin("plugin-a", 1, "a")))
                     .IsAccepted());
@@ -168,7 +168,7 @@ TEST(LegacyRouteResolverTest, OnWorkerRemovedClearsCompatData)
 TEST(LegacyRouteResolverTest, ExpiredSnapshotExcludedFromLegacyQueries)
 {
     WorkerDirectory directory(std::chrono::milliseconds(10));
-    LegacyRouteResolver resolver(directory);
+    LegacyRouteResolver resolver(&directory);
     directory.RegisterWorker("worker-a", "instance-a");
     ASSERT_TRUE(resolver.ApplySnapshotWithCompat(MakeSnapshot("worker-a", "instance-a", 1, MakePlugin("plugin-a", 1, "a")))
                     .IsAccepted());

@@ -44,7 +44,7 @@ RouteCalculationDispatchResult CalculateTask(const WorkerDispatchTarget&, const 
 TEST(RouteJobCoordinatorTest, DistinguishesMissingRouteFromFullWorkers)
 {
     WorkerDirectory directory;
-    RouteJobCoordinator coordinator(directory, AcceptTask);
+    RouteJobCoordinator coordinator(&directory, AcceptTask);
 
     const RouteJobStartResult missing = coordinator.StartJob("model/7", "{}");
     EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, missing.code);
@@ -61,7 +61,7 @@ TEST(RouteJobCoordinatorTest, SelectsLowerLoadWorkerAndKeepsBinding)
     RegisterWorkerRoute(&directory, "worker-ready", "instance-ready", "model/7", 1, 4);
     std::vector<std::string> dispatchedEndpoints;
     RouteJobCoordinator coordinator(
-        directory, [&](const WorkerDispatchTarget& target, const std::string&, const std::string&, const std::string&) {
+        &directory, [&](const WorkerDispatchTarget& target, const std::string&, const std::string&, const std::string&) {
             dispatchedEndpoints.push_back(target.endpoint);
             return RouteJobDispatchResult{dcp::v1::OPERATION_CODE_OK, "ok"};
         });
@@ -95,7 +95,7 @@ TEST(RouteJobCoordinatorTest, RejectsWrongWorkerAndOldRevisionAndKeepsTerminalSt
 {
     WorkerDirectory directory;
     RegisterWorkerRoute(&directory, "worker-a", "instance-a", "model/7");
-    RouteJobCoordinator coordinator(directory, AcceptTask);
+    RouteJobCoordinator coordinator(&directory, AcceptTask);
     const RouteJobStartResult started = coordinator.StartJob("model/7", "{}");
     ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, started.code);
 
@@ -131,7 +131,7 @@ TEST(RouteJobCoordinatorTest, StaleWorkerSnapshotFailsBoundJob)
 {
     WorkerDirectory directory(std::chrono::milliseconds(10));
     RegisterWorkerRoute(&directory, "worker-a", "instance-a", "model/7");
-    RouteJobCoordinator coordinator(directory, AcceptTask);
+    RouteJobCoordinator coordinator(&directory, AcceptTask);
     const RouteJobStartResult started = coordinator.StartJob("model/7", "{}");
     ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, started.code);
 
@@ -148,9 +148,9 @@ TEST(RouteJobCoordinatorTest, WorkerGatewayProjectsEventAndFailsJobOnUnregister)
 {
     WorkerDirectory directory;
     RegisterWorkerRoute(&directory, "worker-a", "instance-a", "model/7");
-    RouteJobCoordinator coordinator(directory, AcceptTask);
-    LegacyRouteResolver legacyResolver(directory);
-    WorkerControlGateway gateway(directory, legacyResolver, &coordinator);
+    RouteJobCoordinator coordinator(&directory, AcceptTask);
+    LegacyRouteResolver legacyResolver(&directory);
+    WorkerControlGateway gateway(&directory, &legacyResolver, &coordinator);
     const RouteJobStartResult started = coordinator.StartJob("model/7", "{}");
     ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, started.code);
 
@@ -180,7 +180,7 @@ TEST(RouteJobCoordinatorTest, CalculateUsesRouteSelectionWithoutCreatingJob)
 {
     WorkerDirectory directory;
     RegisterWorkerRoute(&directory, "worker-a", "instance-a", "model/7");
-    RouteJobCoordinator coordinator(directory, AcceptTask, CalculateTask);
+    RouteJobCoordinator coordinator(&directory, AcceptTask, CalculateTask);
 
     const RouteCalculationResult result = coordinator.Calculate("model/7", "{}");
 

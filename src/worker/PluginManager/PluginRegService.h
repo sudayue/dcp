@@ -70,8 +70,8 @@ private:
     bool IsEndpointAllowed(const std::string& endpoint) const;
     static int ExtractPort(const std::string& endpoint);
 
-    PluginRegistry* m_registry;
-    std::int64_t m_leaseTtlMs;  ///< 授予插件的租约 TTL（ms），由 Worker 配置注入
+    PluginRegistry* m_registry = nullptr;  ///< 借用 WorkerComponent 持有的注册表，不参与所有权
+    std::int64_t m_leaseTtlMs;             ///< 授予插件的租约 TTL（ms），由 Worker 配置注入
     std::function<void()> m_onAlgorithmsChanged;
     std::function<void(const std::string&, int, const std::string&, int, const std::string&,
                        const std::vector<std::string>&, const std::string&)>

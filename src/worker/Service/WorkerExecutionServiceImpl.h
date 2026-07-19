@@ -25,7 +25,7 @@ public:
                        dcp::v1::CalculateTaskResponse* response, google::protobuf::Closure* done) override;
 
 private:
-    WorkerComponent* m_workerComponent;
+    WorkerComponent* m_workerComponent = nullptr;  ///< 借用 WorkerApp 持有的 WorkerComponent，不参与所有权
 };
 
 }  // namespace dcp

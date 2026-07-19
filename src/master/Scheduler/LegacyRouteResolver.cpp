@@ -21,7 +21,7 @@ constexpr std::string_view kHostPluginType = "host";
 constexpr std::string_view kModelPluginType = "model";
 }  // namespace
 
-LegacyRouteResolver::LegacyRouteResolver(WorkerDirectory& workerDirectory)
+LegacyRouteResolver::LegacyRouteResolver(WorkerDirectory* workerDirectory)
     : m_workerDirectory(workerDirectory)
 {
 }
@@ -36,7 +36,7 @@ SnapshotApplyResult LegacyRouteResolver::ApplySnapshotWithCompat(const WorkerPlu
         return {SnapshotApplyStatus::kConflict, "Model ID 映射冲突"};
     }
 
-    const SnapshotApplyResult result = m_workerDirectory.ApplySnapshot(snapshot);
+    const SnapshotApplyResult result = m_workerDirectory->ApplySnapshot(snapshot);
     if (result.status == SnapshotApplyStatus::kApplied) {
         ApplyCompat(snapshot);
     }
@@ -48,7 +48,7 @@ LegacyRouteLookupResult LegacyRouteResolver::ResolvePluginRoute(const std::strin
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     std::unordered_set<std::string> routeKeys;
     for (const auto& workerEntry : m_workers) {
-        if (!m_workerDirectory.IsWorkerAvailable(workerEntry.first, workerEntry.second.instanceId)) {
+        if (!m_workerDirectory->IsWorkerAvailable(workerEntry.first, workerEntry.second.instanceId)) {
             continue;
         }
         for (const auto& legacyRoute : workerEntry.second.legacyPluginRoutes) {
@@ -71,7 +71,7 @@ std::vector<ModelDescriptor> LegacyRouteResolver::ListModels() const
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     std::unordered_map<int, ModelDescriptor> modelsById;
     for (const auto& workerEntry : m_workers) {
-        if (!m_workerDirectory.IsWorkerAvailable(workerEntry.first, workerEntry.second.instanceId)) {
+        if (!m_workerDirectory->IsWorkerAvailable(workerEntry.first, workerEntry.second.instanceId)) {
             continue;
         }
         for (const auto& plugin : workerEntry.second.compatibilityPlugins) {
@@ -98,7 +98,7 @@ std::vector<AlgorithmAvailability> LegacyRouteResolver::ListAlgorithms() const
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     std::unordered_map<std::string, int> workerCounts;
     for (const auto& workerEntry : m_workers) {
-        if (!m_workerDirectory.IsWorkerAvailable(workerEntry.first, workerEntry.second.instanceId)) {
+        if (!m_workerDirectory->IsWorkerAvailable(workerEntry.first, workerEntry.second.instanceId)) {
             continue;
         }
         std::unordered_set<std::string> workerAlgorithms;
@@ -186,7 +186,7 @@ bool LegacyRouteResolver::HasModelConflict(const WorkerPluginSnapshot& snapshot)
     std::unordered_map<int, std::string> modelOwners;
     for (const auto& workerEntry : m_workers) {
         if (workerEntry.first == snapshot.endpoint ||
-            !m_workerDirectory.IsWorkerAvailable(workerEntry.first, workerEntry.second.instanceId)) {
+            !m_workerDirectory->IsWorkerAvailable(workerEntry.first, workerEntry.second.instanceId)) {
             continue;
         }
         for (const auto& plugin : workerEntry.second.compatibilityPlugins) {

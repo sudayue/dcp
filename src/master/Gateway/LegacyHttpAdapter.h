@@ -44,7 +44,7 @@ struct LegacyRouteResolution
 class LegacyHttpAdapter
 {
 public:
-    explicit LegacyHttpAdapter(LegacyRouteResolver& legacyResolver);
+    explicit LegacyHttpAdapter(LegacyRouteResolver* legacyResolver);
 
     /**
      * @brief 解析旧 HTTP/RPC 作业请求为 route_key + payload
@@ -55,7 +55,7 @@ public:
     LegacyRouteResolution TryResolveLegacy(brpc::Controller* controller, const dcp::v1::JobRequest& request) const;
 
 private:
-    LegacyRouteResolver& m_legacyResolver;
+    LegacyRouteResolver* m_legacyResolver = nullptr;  ///< 借用 MasterApp/StandaloneApp 持有的兼容解析器，不参与所有权
 };
 
 }  // namespace dcp
