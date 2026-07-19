@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -27,7 +28,7 @@ public:
 
     const PluginManifest& GetManifest() const override { return m_manifest; }
 
-    int Execute(const ExecutionContext& /*context*/, ExecutionResult* result) override
+    int Execute(const ExecutionContext& context, ExecutionResult* result) override
     {
         if (throwOnExecute) {
             throw std::runtime_error("测试插件异常");
@@ -35,6 +36,10 @@ public:
         const int active = activeExecutions.fetch_add(1) + 1;
         int peak = peakExecutions.load();
         while (active > peak && !peakExecutions.compare_exchange_weak(peak, active)) {
+        }
+        {
+            std::lock_guard<std::mutex> lock(requestIdsMutex);
+            requestIds.push_back(context.requestId);
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         result->result = output;
@@ -58,6 +63,8 @@ public:
     bool throwOnHealthCheck = false;
     std::atomic<int> activeExecutions{0};
     std::atomic<int> peakExecutions{0};
+    std::mutex requestIdsMutex;
+    std::vector<std::string> requestIds;
 };
 
 void DestroyTestPlugin(IPlugin* plugin)
@@ -131,14 +138,14 @@ TEST(PluginHostServiceTest, HandshakeUsesCurrentProtocolVersion)
     currentRequest.set_protocol_version(kPluginProtocolVersion);
     dcp::plugin::v1::PluginHandshakeResponse currentResponse;
     service->Handshake(nullptr, &currentRequest, &currentResponse, nullptr);
-    EXPECT_EQ(currentResponse.code(), kPluginErrorOk);
+    EXPECT_EQ(currentResponse.status().code(), dcp::v1::OPERATION_CODE_OK);
     EXPECT_EQ(currentResponse.protocol_version(), kPluginProtocolVersion);
 
     dcp::plugin::v1::PluginHandshakeRequest oldRequest;
     oldRequest.set_protocol_version(kPluginProtocolVersion - 1);
     dcp::plugin::v1::PluginHandshakeResponse oldResponse;
     service->Handshake(nullptr, &oldRequest, &oldResponse, nullptr);
-    EXPECT_EQ(oldResponse.code(), kPluginErrorProtocolMismatch);
+    EXPECT_EQ(oldResponse.status().code(), dcp::v1::OPERATION_CODE_NOT_SUPPORTED);
 }
 
 TEST(PluginHostServiceTest, ContainsHealthCheckExceptions)
@@ -149,7 +156,7 @@ TEST(PluginHostServiceTest, ContainsHealthCheckExceptions)
     dcp::plugin::v1::PluginHealthCheckRequest request;
     dcp::plugin::v1::PluginHealthCheckResponse response;
     service->HealthCheck(nullptr, &request, &response, nullptr);
-    EXPECT_NE(response.code(), 0);
+    EXPECT_EQ(response.status().code(), dcp::v1::OPERATION_CODE_UNAVAILABLE);
 }
 
 TEST(PluginHostServiceTest, EnforcesPayloadAndResultLimits)
@@ -209,6 +216,23 @@ TEST(PluginHostServiceTest, ReturnsJsonObjectAsStruct)
     const auto& fields = response.result().fields();
     EXPECT_TRUE(fields.at("accepted").bool_value());
     EXPECT_EQ(fields.at("count").number_value(), 2.0);
+}
+
+TEST(PluginHostServiceTest, AssignsUniqueRequestIdToEachSynchronousExecution)
+{
+    TestPlugin* plugin = nullptr;
+    auto service = MakeService(&plugin);
+    const auto request = MakeRequest();
+
+    dcp::plugin::v1::CalculateExecutionResponse firstResponse;
+    dcp::plugin::v1::CalculateExecutionResponse secondResponse;
+    service->CalculateExecution(nullptr, &request, &firstResponse, nullptr);
+    service->CalculateExecution(nullptr, &request, &secondResponse, nullptr);
+
+    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, firstResponse.status().code());
+    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, secondResponse.status().code());
+    ASSERT_EQ(2U, plugin->requestIds.size());
+    EXPECT_NE(plugin->requestIds[0], plugin->requestIds[1]);
 }
 
 TEST(PluginHostServiceTest, DefaultConcurrencyIsSerialized)

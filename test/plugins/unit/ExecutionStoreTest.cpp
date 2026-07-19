@@ -100,7 +100,7 @@ TEST(ExecutionStoreTest, RejectsInvalidPayloadAndFullQueue)
 TEST(ExecutionStoreTest, PreservesFailureAndCleansExpiredTerminalRecord)
 {
     ExecutionStoreOptions options;
-    options.terminalTtl = std::chrono::milliseconds(1);
+    options.terminalTtl = std::chrono::milliseconds(50);
     ExecutionStore store(options, [](const std::string&, const std::string&) {
         ExecutionOutcome outcome;
         outcome.errorMessage = "算法失败";
@@ -116,8 +116,7 @@ TEST(ExecutionStoreTest, PreservesFailureAndCleansExpiredTerminalRecord)
         std::chrono::seconds(1)));
     ASSERT_EQ(store.Get("job-1")->errorMessage, "算法失败");
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    store.CleanupTerminalRecords();
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
     EXPECT_FALSE(store.Get("job-1").has_value());
 }
 

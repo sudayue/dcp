@@ -49,7 +49,7 @@ WorkerComponent::WorkerComponent(std::size_t maxTasks)
     m_taskCoordinator->SetInstanceUnhealthyCallback([this](const PluginExecutionTarget& target) {
         const auto route = m_registry->FindInstance(target.instanceId);
         if (route.has_value()) {
-            EvictPlugin(*route, "execution query failure");
+            EvictPlugin(*route, "异步执行查询连续失败");
         }
     });
 }
@@ -185,7 +185,7 @@ void WorkerComponent::StartHealthProbe()
     }
     if (bthread_start_background(&m_healthProbeBthread, nullptr, &WorkerComponent::HealthProbeRoutine, this) != 0) {
         m_healthProbeRunning.store(false);
-        ERRLOG("failed to start health probe bthread");
+        ERRLOG("启动健康探测 bthread 失败");
     } else {
         m_healthProbeStarted = true;
     }
@@ -257,7 +257,7 @@ void WorkerComponent::CalculateTask(const dcp::v1::CalculateTaskRequest& request
     controller.set_timeout_ms(kDefaultPluginTimeoutMs);
     entry->stub->CalculateExecution(&controller, &pluginRequest, &pluginResponse, nullptr);
     if (controller.Failed()) {
-        RecordPluginHealthFailure(route, "calculate transport failure");
+        RecordPluginHealthFailure(route, "同步执行传输失败");
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
         response->mutable_status()->set_message("Plugin 同步执行 RPC 失败: " + controller.ErrorText());
         return;
@@ -303,7 +303,7 @@ void* WorkerComponent::HealthProbeRoutine(void* arg)
                 }
                 auto entry = self->GetOrCreateChannel(route);
                 if (!entry || !entry->stub) {
-                    self->RecordPluginHealthFailure(route, "no channel");
+                    self->RecordPluginHealthFailure(route, "无法建立反向通道");
                     continue;
                 }
                 dcp::plugin::v1::PluginHealthCheckRequest hcReq;
@@ -311,8 +311,8 @@ void* WorkerComponent::HealthProbeRoutine(void* arg)
                 brpc::Controller cntl;
                 cntl.set_timeout_ms(kHealthCheckRpcTimeoutMs);
                 entry->stub->HealthCheck(&cntl, &hcReq, &hcResp, nullptr);
-                if (cntl.Failed() || hcResp.code() != 0) {
-                    self->RecordPluginHealthFailure(route, cntl.Failed() ? "rpc failed" : "unhealthy");
+                if (cntl.Failed() || hcResp.status().code() != dcp::v1::OPERATION_CODE_OK) {
+                    self->RecordPluginHealthFailure(route, cntl.Failed() ? "健康检查 RPC 失败" : "健康检查未通过");
                 } else {
                     self->m_registry->RecordHealthSuccess(route.Identity());
                 }
@@ -418,6 +418,9 @@ std::vector<dcp::v1::PluginInfo> WorkerComponent::ListLivePluginInfos() const
     const auto routes = m_registry->ListAll();
     result.reserve(routes.size());
     for (const auto& route : routes) {
+        if (route.pluginType.empty()) {
+            continue;
+        }
         dcp::v1::PluginInfo plugin;
         plugin.set_plugin_id(route.pluginId);
         plugin.set_plugin_version(route.pluginVersion);
@@ -525,6 +528,7 @@ ExecutionStartDispatchResult WorkerComponent::DispatchStartExecution(const Plugi
     if (controller.Failed()) {
         return {ExecutionStartDispatchStatus::kUncertain, controller.ErrorText()};
     }
+    RecordPluginRpcSuccess(target);
     if (response.status().code() != dcp::v1::OPERATION_CODE_OK) {
         return {ExecutionStartDispatchStatus::kRejected, response.status().message()};
     }
@@ -549,6 +553,7 @@ ExecutionQueryResult WorkerComponent::DispatchGetExecution(const PluginExecution
     if (controller.Failed()) {
         return result;
     }
+    RecordPluginRpcSuccess(target);
     if (response.status().code() == dcp::v1::OPERATION_CODE_NOT_FOUND) {
         result.status = ExecutionQueryStatus::kNotFound;
         return result;
@@ -564,6 +569,14 @@ ExecutionQueryResult WorkerComponent::DispatchGetExecution(const PluginExecution
         result.errorMessage = response.status().message();
     }
     return result;
+}
+
+void WorkerComponent::RecordPluginRpcSuccess(const PluginExecutionTarget& target)
+{
+    const auto currentRoute = m_registry->FindInstance(target.instanceId);
+    if (currentRoute.has_value() && currentRoute->pluginId == target.pluginId) {
+        m_registry->RecordHealthSuccess(currentRoute->Identity());
+    }
 }
 
 PluginRoute WorkerComponent::ToPluginRoute(const PluginExecutionTarget& target)

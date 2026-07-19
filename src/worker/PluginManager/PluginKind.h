@@ -3,8 +3,8 @@
  * @brief 插件类型领域定义
  */
 
-#ifndef DCP_COMMON_PLUGIN_PLUGIN_KIND_H
-#define DCP_COMMON_PLUGIN_PLUGIN_KIND_H
+#ifndef DCP_WORKER_PLUGIN_MANAGER_PLUGIN_KIND_H
+#define DCP_WORKER_PLUGIN_MANAGER_PLUGIN_KIND_H
 
 #include <optional>
 #include <string_view>
@@ -39,4 +39,4 @@ inline std::optional<PluginKind> ParsePluginKind(std::string_view pluginType)
 
 }  // namespace dcp
 
-#endif  // DCP_COMMON_PLUGIN_PLUGIN_KIND_H
+#endif  // DCP_WORKER_PLUGIN_MANAGER_PLUGIN_KIND_H

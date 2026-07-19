@@ -105,25 +105,38 @@ public:
     using LoadChangedCallback = std::function<void()>;
     using InstanceUnhealthyCallback = std::function<void(const PluginExecutionTarget&)>;
 
+    /** @brief 构造任务协调器并注入插件选择、启动和查询边界 */
     TaskCoordinator(TaskCoordinatorOptions options, SelectTargetFunction selectTarget,
                     StartExecutionFunction startExecution, QueryExecutionFunction queryExecution);
+    /** @brief 停止监控并释放任务协调器 */
     ~TaskCoordinator();
 
     TaskCoordinator(const TaskCoordinator&) = delete;
     TaskCoordinator& operator=(const TaskCoordinator&) = delete;
 
+    /** @brief 启动异步 Execution 状态监控 */
     void Start();
+    /** @brief 停止异步 Execution 状态监控 */
     void Stop();
+    /** @brief 幂等创建绑定到固定插件实例的任务 */
     void StartTask(const dcp::v1::StartTaskRequest& request, dcp::v1::StartTaskResponse* response);
+    /** @brief 查询 Worker 保存的任务状态 */
     void GetTask(const dcp::v1::GetTaskRequest& request, dcp::v1::GetTaskResponse* response) const;
+    /** @brief 将绑定指定插件实例的未完成任务标记失败 */
     void FailBindingsForInstance(const std::string& instanceId, const std::string& errorMessage);
 
+    /** @brief 查询指定 Job 的插件实例绑定 */
     std::optional<TaskBinding> FindBinding(const std::string& jobId) const;
+    /** @brief 返回当前非终态任务数 */
     std::size_t ActiveTaskCount() const;
+    /** @brief 返回允许的最大并发任务数 */
     std::size_t MaxTaskCount() const;
 
+    /** @brief 设置向 Master 上报状态事件的回调 */
     void SetEventCallback(EventCallback callback);
+    /** @brief 设置任务负载变化回调 */
     void SetLoadChangedCallback(LoadChangedCallback callback);
+    /** @brief 设置插件实例连续查询失败回调 */
     void SetInstanceUnhealthyCallback(InstanceUnhealthyCallback callback);
 
 private:

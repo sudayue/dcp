@@ -25,6 +25,13 @@ std::optional<std::string> ValidateAndNormalizeClaim(const PluginRegistrationCla
     if (!IsValidRouteKey(normalizedClaim->routeKey)) {
         return "route_key 无效";
     }
+    if (normalizedClaim->pluginType.empty()) {
+        if (normalizedClaim->modelId != -1 || !normalizedClaim->modelInfo.empty() ||
+            !normalizedClaim->functions.empty()) {
+            return "缺少兼容元数据类型";
+        }
+        return std::nullopt;
+    }
 
     const std::optional<PluginKind> pluginKind = ParsePluginKind(normalizedClaim->pluginType);
     if (!pluginKind.has_value()) {

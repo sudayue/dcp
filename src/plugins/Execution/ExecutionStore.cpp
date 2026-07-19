@@ -78,9 +78,10 @@ ExecutionStartResult ExecutionStore::Start(const std::string& jobId, const std::
     return {ExecutionStartStatus::kStarted, "Execution 已启动"};
 }
 
-std::optional<ExecutionSnapshot> ExecutionStore::Get(const std::string& jobId) const
+std::optional<ExecutionSnapshot> ExecutionStore::Get(const std::string& jobId)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    CleanupTerminalRecordsLocked(std::chrono::steady_clock::now());
     const auto recordIterator = m_records.find(jobId);
     if (recordIterator == m_records.end()) {
         return std::nullopt;

@@ -49,7 +49,7 @@ int main(int argc, char* argv[])
     // 步骤 4：创建并启动 WorkerApp
     dcp::WorkerApp app(options);
     if (!app.Start()) {
-        ERRLOG("worker start failed. master=%s:%s", options.masterControlAddress.c_str(),
+        ERRLOG("Worker 启动失败：master=%s endpoint=%s", options.masterControlAddress.c_str(),
                options.workerEndpoint.c_str());
         return 1;
     }

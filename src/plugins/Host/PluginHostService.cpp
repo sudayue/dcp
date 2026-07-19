@@ -5,11 +5,14 @@
 
 #include "PluginHostService.h"
 
+#include <cstdint>
+
 #include <brpc/closure_guard.h>
 
-#include "plugins/PluginResultJson.h"
-#include "plugins/PluginConstants.h"
+#include "Base/Uuid.h"
 #include "Log/Log.h"
+#include "plugins/PluginConstants.h"
+#include "plugins/PluginResultJson.h"
 
 namespace dcp {
 
@@ -62,25 +65,23 @@ void PluginHostService::Handshake(google::protobuf::RpcController* controller,
     (void)controller;
     brpc::ClosureGuard guard(done);
 
-    if (request->protocol_version() != m_manifest.protocolVersion) {
-        response->set_code(kPluginErrorProtocolMismatch);
-        response->set_message("协议版本不匹配：收到 " + std::to_string(request->protocol_version()) + "，期望 " +
-                              std::to_string(m_manifest.protocolVersion));
+    if (request->protocol_version() != static_cast<std::uint32_t>(m_manifest.protocolVersion)) {
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_SUPPORTED,
+                             "协议版本不匹配：收到 " + std::to_string(request->protocol_version()) + "，期望 " +
+                                 std::to_string(m_manifest.protocolVersion),
+                             response->mutable_status());
         return;
     }
 
     // 优先使用 IPlugin::GetManifest() 中的运行时信息
     const PluginManifest& runtimeManifest = m_plugin->GetManifest();
 
-    response->set_code(kPluginErrorOk);
+    WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, "Handshake 成功", response->mutable_status());
     response->set_protocol_version(m_manifest.protocolVersion);
     response->set_plugin_id(runtimeManifest.pluginId);
-    response->set_plugin_version(runtimeManifest.pluginVersion);
     response->set_instance_id(m_instanceId);
+    response->set_plugin_version(runtimeManifest.pluginVersion);
     response->set_metadata_digest(m_metadataDigest);
-    for (const auto& algorithm : runtimeManifest.algorithms) {
-        response->add_algorithms(algorithm);
-    }
 }
 
 void PluginHostService::CalculateExecution(google::protobuf::RpcController* controller,
@@ -118,7 +119,7 @@ void PluginHostService::CalculateExecution(google::protobuf::RpcController* cont
 
     // protobuf → ExecutionContext
     ExecutionContext ctx;
-    ctx.requestId = request->plugin_id() + ":sync";
+    ctx.requestId = "req-" + GenerateUuidV4();
     ctx.algorithm = effectiveAlgorithm;
     ctx.payloadJson = request->payload_json();
     ctx.timeoutMs = m_manifest.defaultTimeoutMs;
@@ -285,10 +286,9 @@ void PluginHostService::HealthCheck(google::protobuf::RpcController* controller,
         ERRLOG("插件健康检查发生未知异常");
     }
     if (isHealthy) {
-        response->set_code(kPluginErrorOk);
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, "Plugin 健康", response->mutable_status());
     } else {
-        response->set_code(kPluginErrorBusinessError);
-        response->set_message("plugin unhealthy");
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_UNAVAILABLE, "Plugin 不健康", response->mutable_status());
     }
 }
 

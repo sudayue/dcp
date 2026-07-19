@@ -40,8 +40,8 @@ public:
     {
         brpc::ClosureGuard guard(done);
         // 回填请求的协议版本，通过 PluginRegService::VerifyPlugin 的版本一致性校验
-        response->set_code(0);
-        response->set_message("ok");
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
+        response->mutable_status()->set_message("握手成功");
         response->set_protocol_version(request->protocol_version());
         response->set_plugin_id(handshakePluginId.empty() ? request->expected_plugin_id() : handshakePluginId);
         response->set_plugin_version(handshakePluginVersion.empty() ? request->expected_plugin_version()
@@ -49,13 +49,6 @@ public:
         response->set_instance_id(handshakeInstanceId.empty() ? request->expected_instance_id() : handshakeInstanceId);
         response->set_metadata_digest(handshakeMetadataDigest.empty() ? request->expected_metadata_digest()
                                                                       : handshakeMetadataDigest);
-        if (handshakeAlgorithms.empty()) {
-            response->mutable_algorithms()->CopyFrom(request->expected_algorithms());
-        } else {
-            for (const auto& algorithm : handshakeAlgorithms) {
-                response->add_algorithms(algorithm);
-            }
-        }
     }
 
     void CalculateExecution(google::protobuf::RpcController* cntl,
@@ -86,7 +79,7 @@ public:
         if (onHealthCheck) {
             onHealthCheck();
         }
-        response->set_code(healthCode);
+        response->mutable_status()->set_code(healthCode);
     }
 
     void StartExecution(google::protobuf::RpcController* /*controller*/,
@@ -118,12 +111,11 @@ public:
     std::function<void()> onExecute;
     std::function<void()> onHealthCheck;
     bool failExecute = false;
-    int healthCode = 0;
+    dcp::v1::OperationCode healthCode = dcp::v1::OPERATION_CODE_OK;
     std::string handshakePluginId;
     std::string handshakePluginVersion;
     std::string handshakeInstanceId;
     std::string handshakeMetadataDigest;
-    std::vector<std::string> handshakeAlgorithms;
     dcp::plugin::v1::StartExecutionRequest lastStartRequest;
     dcp::plugin::v1::GetExecutionRequest lastGetRequest;
     std::atomic<int> startExecutionCount{0};
@@ -157,14 +149,14 @@ protected:
 
     bool RegisterPluginAt(const std::string& pluginId, const std::string& instanceId, int port, int id,
                           const std::vector<std::string>& functions,
-                          dcp::worker::v1::RegisterPluginResponse* registrationResponse = nullptr)
+                          dcp::worker::v1::RegisterPluginResponse* registrationResponse = nullptr,
+                          bool includeCompatibilityMetadata = true)
     {
         const std::string resolvedInstanceId = ResolveInstanceId(instanceId);
         m_pluginService->handshakePluginId = pluginId;
         m_pluginService->handshakePluginVersion = "1.0";
         m_pluginService->handshakeInstanceId = resolvedInstanceId;
         m_pluginService->handshakeMetadataDigest = "digest-" + pluginId;
-        m_pluginService->handshakeAlgorithms = functions;
         dcp::worker::v1::RegisterPluginRequest req;
         req.set_route_key(id >= 0 ? "model/" + std::to_string(id) : pluginId);
         req.set_plugin_id(pluginId);
@@ -173,16 +165,18 @@ protected:
         req.set_protocol_version(kPluginProtocolVersion);
         req.set_plugin_version("1.0");
         req.set_metadata_digest("digest-" + pluginId);
-        auto* compatibilityMetadata = req.mutable_compatibility_metadata();
-        compatibilityMetadata->set_catalog_id(id);
-        if (id >= 0) {
-            compatibilityMetadata->set_plugin_type("model");
-            compatibilityMetadata->set_model_info("{}");
-        } else {
-            compatibilityMetadata->set_plugin_type("host");
-        }
-        for (const auto& function : functions) {
-            compatibilityMetadata->add_algorithms(function);
+        if (includeCompatibilityMetadata) {
+            auto* compatibilityMetadata = req.mutable_compatibility_metadata();
+            compatibilityMetadata->set_catalog_id(id);
+            if (id >= 0) {
+                compatibilityMetadata->set_plugin_type("model");
+                compatibilityMetadata->set_model_info("{}");
+            } else {
+                compatibilityMetadata->set_plugin_type("host");
+            }
+            for (const auto& function : functions) {
+                compatibilityMetadata->add_algorithms(function);
+            }
         }
 
         dcp::worker::v1::RegisterPluginResponse resp;
@@ -246,6 +240,25 @@ TEST_F(WorkerComponentTest, CalculateByRouteUsesRegisteredInstanceIdentity)
     EXPECT_EQ(response.result().fields().at("value").string_value(), "fake-result");
     EXPECT_EQ(m_pluginService->lastRequest.plugin_id(), "abc123def456");
     EXPECT_EQ(m_pluginService->lastRequest.instance_id(), ResolveInstanceId("test-instance-abc123def456"));
+}
+
+TEST_F(WorkerComponentTest, RegistersPureRoutePluginWithoutCompatibilityMetadata)
+{
+    constexpr const char* kPluginId = "route-only-plugin";
+    ASSERT_TRUE(RegisterPluginAt(kPluginId, "route-only-instance", m_pluginPort, -1, {}, nullptr, false));
+
+    EXPECT_EQ(std::vector<std::string>{kPluginId}, m_workerComponent->ListSupportedRouteKeys());
+    EXPECT_TRUE(m_workerComponent->ListLivePluginInfos().empty());
+
+    dcp::v1::CalculateTaskRequest request;
+    request.set_route_key(kPluginId);
+    request.set_payload_json("{}");
+    dcp::v1::CalculateTaskResponse response;
+    m_workerComponent->CalculateTask(request, &response);
+
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, response.status().code());
+    EXPECT_EQ(kPluginId, m_pluginService->lastRequest.plugin_id());
+    EXPECT_EQ(ResolveInstanceId("route-only-instance"), m_pluginService->lastRequest.instance_id());
 }
 
 TEST_F(WorkerComponentTest, RejectsHandshakeIdentityMismatch)
@@ -338,7 +351,7 @@ TEST_F(WorkerComponentTest, StaleHealthFailureDoesNotEvictReplacementInstance)
     const int replacementPort = replacementServer.listen_address().port;
 
     std::atomic<bool> healthCheckEntered{false};
-    m_pluginService->healthCode = 1;
+    m_pluginService->healthCode = dcp::v1::OPERATION_CODE_UNAVAILABLE;
     m_pluginService->onHealthCheck = [&]() {
         const bool registered = RegisterPluginAt(kPluginId, "instance-new", replacementPort, -1, {"my-func"});
         healthCheckEntered.store(registered, std::memory_order_release);

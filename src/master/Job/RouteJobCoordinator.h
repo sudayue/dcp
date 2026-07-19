@@ -78,24 +78,35 @@ public:
     using CalculateTaskFunction = std::function<RouteCalculationDispatchResult(const WorkerDispatchTarget&,
                                                                                const std::string&, const std::string&)>;
 
+    /** @brief 构造 route_key 作业协调器并注入 Worker 调用边界 */
     RouteJobCoordinator(WorkerDirectory& workerDirectory, DispatchTaskFunction dispatchTask,
                         CalculateTaskFunction calculateTask = {},
                         std::chrono::milliseconds sweepInterval = std::chrono::milliseconds(1000));
+    /** @brief 停止后台扫描并释放协调器 */
     ~RouteJobCoordinator();
 
     RouteJobCoordinator(const RouteJobCoordinator&) = delete;
     RouteJobCoordinator& operator=(const RouteJobCoordinator&) = delete;
 
+    /** @brief 创建异步 Job 并固定 Worker */
     RouteJobStartResult StartJob(const std::string& routeKey, const std::string& payloadJson);
+    /** @brief 执行不创建 Job 的同步计算 */
     RouteCalculationResult Calculate(const std::string& routeKey, const std::string& payloadJson);
+    /** @brief 查询 Master 保存的 Job 投影 */
     std::optional<MasterJobRecord> GetJob(const std::string& jobId) const;
+    /** @brief 返回当前 Job 投影数量 */
     std::size_t JobCount() const;
+    /** @brief 校验并应用 Worker 上报的 Job 事件 */
     JobEventApplyResult ApplyEvent(const dcp::v1::ReportJobEventRequest& request);
+    /** @brief 将绑定指定 Worker 实例的未完成 Job 标记失败 */
     void FailJobsForWorker(const std::string& endpoint, const std::string& workerInstanceId,
                            const std::string& errorMessage);
+    /** @brief 扫描已失效 Worker 并结束其绑定 Job */
     void SweepUnavailableWorkers();
 
+    /** @brief 启动 Worker 可用性后台扫描 */
     void Start();
+    /** @brief 停止 Worker 可用性后台扫描 */
     void Stop();
 
 private:

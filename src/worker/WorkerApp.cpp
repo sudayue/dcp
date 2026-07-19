@@ -54,7 +54,7 @@ bool WorkerApp::Start()
 
     // 步骤 1：建立到 Master 的 RPC 连接
     if (!m_schedulerClient.Init(m_masterControlAddress)) {
-        ERRLOG("Failed to init scheduler client: master=%s", m_masterControlAddress.c_str());
+        ERRLOG("调度客户端初始化失败：master=%s", m_masterControlAddress.c_str());
         return false;
     }
 
@@ -91,9 +91,7 @@ bool WorkerApp::Start()
     });
     m_workerComponent.GetRegService()->SetAllowedEndpointHosts(m_allowedPluginEndpointHosts);
 
-    // 插件在 Worker 启动后通过 RegisterPlugin 自注册，因此启动时
-    // 尚无算法列表。分布式多 Worker 的 plugin_id -> Worker 路由
-    // 后续扩展，当前阶段单 Worker 场景通过 endpoint 即可调度。
+    // 插件在 Worker 启动后自注册；能力变化通过快照上报，Master 按 route_key 调度。
     auto makeRegisterRequest = [&](const std::string& endpoint) {
         dcp::v1::RegisterWorkerRequest req;
         req.set_endpoint(endpoint);
@@ -108,12 +106,12 @@ bool WorkerApp::Start()
     m_workerExecutionService.reset(new WorkerExecutionServiceImpl(&m_workerComponent));
 
     if (m_rpcServer->AddService(m_workerExecutionService.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        ERRLOG("Failed to add WorkerExecutionService to RPC server");
+        ERRLOG("WorkerExecutionService 注册到 RPC Server 失败");
         return false;
     }
 
     if (m_rpcServer->AddService(m_workerComponent.GetRegService(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        ERRLOG("Failed to add ModelRegistryService to RPC server");
+        ERRLOG("PluginRegistryService 注册到 RPC Server 失败");
         return false;
     }
 
@@ -122,7 +120,7 @@ bool WorkerApp::Start()
     // 绑定到 m_workerEndpoint（端口 0 时由内核原子分配），读回真实监听地址。
     // 固定/动态端口统一此路径，无预分配端口、无 TOCTOU 竞争。
     if (m_rpcServer->Start(m_workerEndpoint.c_str(), &serverOpts) != 0) {
-        ERRLOG("Failed to start RPC server on: %s", m_workerEndpoint.c_str());
+        ERRLOG("Worker RPC Server 启动失败：%s", m_workerEndpoint.c_str());
         return false;
     }
 
@@ -134,7 +132,7 @@ bool WorkerApp::Start()
     dcp::v1::RegisterWorkerResponse regResp;
     m_schedulerClient.RegisterWorker(makeRegisterRequest(m_workerEndpoint), &regResp);
     if (regResp.code() != 0) {
-        ERRLOG("Failed to register worker: endpoint=%s, msg=%s", m_workerEndpoint.c_str(), regResp.message().c_str());
+        ERRLOG("Worker 注册失败：endpoint=%s message=%s", m_workerEndpoint.c_str(), regResp.message().c_str());
         return false;
     }
     m_masterEpoch = regResp.master_epoch();
@@ -170,7 +168,7 @@ void WorkerApp::Stop()
         m_rpcServer->Stop(0);
         m_rpcServer->Join();
         m_rpcServer.reset();
-        INFOLOG("RPC server stopped");
+        INFOLOG("Worker RPC Server 已停止");
     }
 
     // 步骤 2：向 Master 注销 Worker（RPC Server 已停，无新请求抵达）
@@ -181,9 +179,9 @@ void WorkerApp::Stop()
         dcp::v1::UnregisterWorkerResponse unregResp;
         m_schedulerClient.UnregisterWorker(unregReq, &unregResp);
         if (unregResp.code() == 0) {
-            INFOLOG("Worker unregistered successfully");
+            INFOLOG("Worker 注销成功");
         } else {
-            WARNLOG("Failed to unregister worker: %s", unregResp.message().c_str());
+            WARNLOG("Worker 注销失败：%s", unregResp.message().c_str());
         }
     }
 
@@ -198,7 +196,7 @@ void WorkerApp::Stop()
     m_workerComponent.StopAll();
 
     m_started = false;
-    INFOLOG("Stopped successfully");
+    INFOLOG("Worker 已停止");
 }
 
 void* WorkerApp::ReportAlgorithmsRoutine(void* arg)
@@ -267,7 +265,7 @@ void* WorkerApp::ReportAlgorithmsRoutine(void* arg)
         }
 
         // 失败：指数退避后重试（覆盖 Master 后启动 / 重启 / 持续不可达）
-        WARNLOG("Worker 插件快照上报失败: endpoint=%s, msg=%s, retry in %lldms", self->m_workerEndpoint.c_str(),
+        WARNLOG("Worker 插件快照上报失败：endpoint=%s message=%s，将在 %lldms 后重试", self->m_workerEndpoint.c_str(),
                 resp.status().message().c_str(), static_cast<long long>(backoffUs / 1000));
         bthread_usleep(backoffUs);
         if (self->m_reportStopping) {
@@ -289,7 +287,7 @@ void WorkerApp::StartReportBthread()
         return;
     }
     if (bthread_start_background(&m_reportBthread, nullptr, &WorkerApp::ReportAlgorithmsRoutine, this) != 0) {
-        ERRLOG("Failed to start report-algorithms bthread: endpoint=%s", m_workerEndpoint.c_str());
+        ERRLOG("Worker 快照上报 bthread 启动失败：endpoint=%s", m_workerEndpoint.c_str());
         return;
     }
     m_reportStarted = true;

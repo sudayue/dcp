@@ -90,7 +90,7 @@ public:
     ExecutionStartResult Start(const std::string& jobId, const std::string& payloadJson);
 
     /** @brief 查询执行快照 */
-    std::optional<ExecutionSnapshot> Get(const std::string& jobId) const;
+    std::optional<ExecutionSnapshot> Get(const std::string& jobId);
 
     /** @brief 清理超过 TTL 或数量限制的终态记录 */
     void CleanupTerminalRecords();

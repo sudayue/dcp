@@ -76,14 +76,14 @@ void WorkerSchedulerClient::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnap
 {
     if (!m_stub) {
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
-        response->mutable_status()->set_message("scheduler client not initialized");
+        response->mutable_status()->set_message("调度客户端未初始化");
         return;
     }
     brpc::Controller controller;
     m_stub->ReportWorkerSnapshot(&controller, &request, response, nullptr);
     if (controller.Failed()) {
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
-        response->mutable_status()->set_message(controller.ErrorText());
+        response->mutable_status()->set_message("Worker 快照上报 RPC 失败：" + controller.ErrorText());
     }
 }
 
@@ -92,14 +92,14 @@ void WorkerSchedulerClient::ReportJobEvent(const dcp::v1::ReportJobEventRequest&
 {
     if (!m_stub) {
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
-        response->mutable_status()->set_message("scheduler client not initialized");
+        response->mutable_status()->set_message("调度客户端未初始化");
         return;
     }
     brpc::Controller controller;
     m_stub->ReportJobEvent(&controller, &request, response, nullptr);
     if (controller.Failed()) {
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
-        response->mutable_status()->set_message(controller.ErrorText());
+        response->mutable_status()->set_message("Worker 任务事件上报 RPC 失败：" + controller.ErrorText());
     }
 }
 

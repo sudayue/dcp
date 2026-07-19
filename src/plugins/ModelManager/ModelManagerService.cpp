@@ -69,21 +69,19 @@ void ModelManagerService::Handshake(google::protobuf::RpcController* controller,
     brpc::ClosureGuard guard(done);
 
     if (request->protocol_version() != kPluginProtocolVersion) {
-        response->set_code(kPluginErrorProtocolMismatch);
-        response->set_message("协议版本不匹配：收到 " + std::to_string(request->protocol_version()) + "，期望 " +
-                              std::to_string(kPluginProtocolVersion));
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_SUPPORTED,
+                             "协议版本不匹配：收到 " + std::to_string(request->protocol_version()) + "，期望 " +
+                                 std::to_string(kPluginProtocolVersion),
+                             response->mutable_status());
         return;
     }
 
-    response->set_code(kPluginErrorOk);
+    WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, "Handshake 成功", response->mutable_status());
     response->set_protocol_version(kPluginProtocolVersion);
     response->set_plugin_id(m_pluginId);
-    response->set_plugin_version(m_pluginVersion);
     response->set_instance_id(m_instanceId);
+    response->set_plugin_version(m_pluginVersion);
     response->set_metadata_digest(m_metadataDigest);
-    for (const auto& algo : m_algorithms) {
-        response->add_algorithms(algo);
-    }
 }
 
 void ModelManagerService::CalculateExecution(google::protobuf::RpcController* controller,
@@ -241,10 +239,9 @@ void ModelManagerService::HealthCheck(google::protobuf::RpcController* controlle
     brpc::ClosureGuard guard(done);
 
     if (m_loader->IsHealthy()) {
-        response->set_code(kPluginErrorOk);
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, "模型健康", response->mutable_status());
     } else {
-        response->set_code(kPluginErrorBusinessError);
-        response->set_message("模型健康检查失败");
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_UNAVAILABLE, "模型健康检查失败", response->mutable_status());
     }
 }
 

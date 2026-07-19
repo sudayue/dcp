@@ -3,7 +3,7 @@ syntax = "proto3";
 // dcp.plugin.v1 — Worker 进程与独立插件进程之间的 brpc 协议（与 src/algorithm 无直接链接关系）。
 //
 // Worker 侧由 PluginRuntimeManager 建立 Channel；插件可执行文件实现 PluginRuntimeService。
-// Handshake 返回的 plugin_id、algorithms 须与插件包 plugin.yaml 及 manifest 解析结果一致；
+// Handshake 返回的插件和实例身份须与注册声明一致；
 // Execute 的 payload_json、algorithm 由 Worker 从 Master 任务透传。
 // 请求载荷统一使用 string（JSON 原文），响应统一使用 Struct，消除 Any 包裹开销。
 
@@ -18,23 +18,20 @@ import "operation_status.proto";
 // ==================== Handshake ====================
 
 message PluginHandshakeRequest {
-    int32 protocol_version = 1;
+    uint32 protocol_version = 1;
     string expected_plugin_id = 2;
     string expected_instance_id = 3;
     string expected_plugin_version = 4;
-    repeated string expected_algorithms = 5;
-    string expected_metadata_digest = 6;
+    string expected_metadata_digest = 5;
 }
 
 message PluginHandshakeResponse {
-    int32 code = 1;
-    string message = 2;
-    int32 protocol_version = 3;
-    string plugin_id = 4;
+    dcp.v1.OperationStatus status = 1;
+    uint32 protocol_version = 2;
+    string plugin_id = 3;
+    string instance_id = 4;
     string plugin_version = 5;
-    repeated string algorithms = 6;
-    string instance_id = 7;
-    string metadata_digest = 8;
+    string metadata_digest = 6;
 }
 
 // ==================== 同步计算 ====================
@@ -90,8 +87,7 @@ message GetExecutionResponse {
 message PluginHealthCheckRequest {}
 
 message PluginHealthCheckResponse {
-    int32 code = 1;
-    string message = 2;
+    dcp.v1.OperationStatus status = 1;
 }
 
 // ==================== 服务定义 ====================

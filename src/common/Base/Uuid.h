@@ -6,8 +6,8 @@
  * 使用 thread_local 随机引擎，线程安全且无锁竞争。
  */
 
-#ifndef DCP_COMMON_UUID_UUID_H
-#define DCP_COMMON_UUID_UUID_H
+#ifndef DCP_COMMON_BASE_UUID_H
+#define DCP_COMMON_BASE_UUID_H
 
 #include <algorithm>
 #include <array>
@@ -33,44 +33,44 @@ namespace dcp {
 inline std::string GenerateUuidV4()
 {
     thread_local std::mt19937 engine([]() {
-        std::random_device rd;
-        std::array<uint32_t, 4> seed_data;
-        std::generate(seed_data.begin(), seed_data.end(), std::ref(rd));
-        std::seed_seq seed(seed_data.begin(), seed_data.end());
+        std::random_device randomDevice;
+        std::array<std::uint32_t, 4> seedData;
+        std::generate(seedData.begin(), seedData.end(), std::ref(randomDevice));
+        std::seed_seq seed(seedData.begin(), seedData.end());
         return std::mt19937(seed);
     }());
 
-    std::array<uint8_t, 16> bytes;
-    uint32_t rnd;
-    size_t idx = 0;
-    while (idx < 16) {
-        rnd = engine();
-        bytes[idx++] = (rnd >> 0) & 0xFF;
-        if (idx < 16) {
-            bytes[idx++] = (rnd >> 8) & 0xFF;
+    std::array<std::uint8_t, 16> bytes;
+    std::uint32_t randomBits;
+    std::size_t byteIndex = 0;
+    while (byteIndex < bytes.size()) {
+        randomBits = engine();
+        bytes[byteIndex++] = (randomBits >> 0) & 0xFF;
+        if (byteIndex < bytes.size()) {
+            bytes[byteIndex++] = (randomBits >> 8) & 0xFF;
         }
-        if (idx < 16) {
-            bytes[idx++] = (rnd >> 16) & 0xFF;
+        if (byteIndex < bytes.size()) {
+            bytes[byteIndex++] = (randomBits >> 16) & 0xFF;
         }
-        if (idx < 16) {
-            bytes[idx++] = (rnd >> 24) & 0xFF;
+        if (byteIndex < bytes.size()) {
+            bytes[byteIndex++] = (randomBits >> 24) & 0xFF;
         }
     }
 
     bytes[6] = (bytes[6] & 0x0F) | 0x40;  // 版本 4
     bytes[8] = (bytes[8] & 0x3F) | 0x80;  // RFC 4122 变体
 
-    static constexpr char hex[] = "0123456789abcdef";
-    std::string uuid;
-    uuid.reserve(36);
+    static constexpr char hexDigits[] = "0123456789abcdef";
+    std::string uuidValue;
+    uuidValue.reserve(36);
     for (int i = 0; i < 16; ++i) {
         if (i == 4 || i == 6 || i == 8 || i == 10) {
-            uuid += '-';
+            uuidValue += '-';
         }
-        uuid += hex[(bytes[i] >> 4) & 0x0F];
-        uuid += hex[bytes[i] & 0x0F];
+        uuidValue += hexDigits[(bytes[i] >> 4) & 0x0F];
+        uuidValue += hexDigits[bytes[i] & 0x0F];
     }
-    return uuid;
+    return uuidValue;
 }
 
 /**
@@ -107,4 +107,4 @@ inline bool IsValidUuid(std::string_view value)
 
 }  // namespace dcp
 
-#endif  // DCP_COMMON_UUID_UUID_H
+#endif  // DCP_COMMON_BASE_UUID_H

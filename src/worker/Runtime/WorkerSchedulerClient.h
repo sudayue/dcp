@@ -136,14 +136,14 @@ void WorkerSchedulerClient::CallRpc(
 {
     if (!m_stub) {
         response->set_code(kLegacySchedulerUnavailableCode);
-        response->set_message("scheduler client not initialized");
+        response->set_message("调度客户端未初始化");
         return;
     }
     brpc::Controller cntl;
     ((*m_stub).*method)(&cntl, &request, response, nullptr);
     if (cntl.Failed()) {
         response->set_code(kLegacySchedulerUnavailableCode);
-        response->set_message(cntl.ErrorText());
+        response->set_message("Master 控制 RPC 失败：" + cntl.ErrorText());
     }
 }
 

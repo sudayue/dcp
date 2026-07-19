@@ -9,7 +9,6 @@
 #include <charconv>
 #include <chrono>
 #include <cstdint>
-#include <set>
 
 #include <arpa/inet.h>
 #include <brpc/channel.h>
@@ -91,20 +90,24 @@ void PluginRegService::RegisterPlugin(google::protobuf::RpcController* controlle
         return;
     }
 
-    std::vector<std::string> algorithms(request->compatibility_metadata().algorithms().begin(),
-                                        request->compatibility_metadata().algorithms().end());
+    const bool hasCompatibilityMetadata = request->has_compatibility_metadata();
+    std::vector<std::string> algorithms;
+    if (hasCompatibilityMetadata) {
+        algorithms.assign(request->compatibility_metadata().algorithms().begin(),
+                          request->compatibility_metadata().algorithms().end());
+    }
     PluginRegistrationClaim claim;
     claim.routeKey = request->route_key();
     claim.pluginId = request->plugin_id();
     claim.instanceId = request->instance_id();
     claim.advertisedEndpoint = request->rpc_endpoint();
     claim.pluginVersion = request->plugin_version();
-    claim.pluginType = request->compatibility_metadata().plugin_type();
+    claim.pluginType = hasCompatibilityMetadata ? request->compatibility_metadata().plugin_type() : "";
     claim.metadataDigest = request->metadata_digest();
-    claim.modelInfo = request->compatibility_metadata().model_info();
+    claim.modelInfo = hasCompatibilityMetadata ? request->compatibility_metadata().model_info() : "";
     claim.protocolVersion = request->protocol_version();
     claim.port = port;
-    claim.modelId = request->compatibility_metadata().catalog_id();
+    claim.modelId = hasCompatibilityMetadata ? request->compatibility_metadata().catalog_id() : -1;
     claim.functions = algorithms;
     claim.leaseTtl = std::chrono::milliseconds(kDefaultPluginLeaseTtlMs);
 
@@ -117,7 +120,7 @@ void PluginRegService::RegisterPlugin(google::protobuf::RpcController* controlle
         return;
     }
 
-    if (m_onPersist) {
+    if (m_onPersist && hasCompatibilityMetadata) {
         m_onPersist(request->plugin_id(), port, request->plugin_version(), registration.route.modelId,
                     registration.route.modelInfo, algorithms, registration.route.pluginType);
     }
@@ -188,33 +191,24 @@ bool PluginRegService::VerifyPlugin(const dcp::worker::v1::RegisterPluginRequest
 
     dcp::plugin::v1::PluginRuntimeService_Stub stub(&channel);
     dcp::plugin::v1::PluginHandshakeRequest handshakeRequest;
-    handshakeRequest.set_protocol_version(static_cast<int>(request.protocol_version()));
+    handshakeRequest.set_protocol_version(request.protocol_version());
     handshakeRequest.set_expected_plugin_id(request.plugin_id());
     handshakeRequest.set_expected_instance_id(request.instance_id());
     handshakeRequest.set_expected_plugin_version(request.plugin_version());
     handshakeRequest.set_expected_metadata_digest(request.metadata_digest());
-    for (const auto& algorithm : request.compatibility_metadata().algorithms()) {
-        handshakeRequest.add_expected_algorithms(algorithm);
-    }
-
     for (int attempt = 0; attempt < 10; ++attempt) {
         dcp::plugin::v1::PluginHandshakeResponse handshakeResponse;
         brpc::Controller controller;
         controller.set_timeout_ms(2000);
         stub.Handshake(&controller, &handshakeRequest, &handshakeResponse, nullptr);
-        if (controller.Failed() || handshakeResponse.code() != 0) {
+        if (controller.Failed() || handshakeResponse.status().code() != dcp::v1::OPERATION_CODE_OK) {
             continue;
         }
-        const std::set<std::string> registeredAlgorithms(request.compatibility_metadata().algorithms().begin(),
-                                                         request.compatibility_metadata().algorithms().end());
-        const std::set<std::string> runtimeAlgorithms(handshakeResponse.algorithms().begin(),
-                                                      handshakeResponse.algorithms().end());
-        return handshakeResponse.protocol_version() == static_cast<int>(request.protocol_version()) &&
+        return handshakeResponse.protocol_version() == request.protocol_version() &&
                handshakeResponse.plugin_id() == request.plugin_id() &&
                handshakeResponse.instance_id() == request.instance_id() &&
                handshakeResponse.plugin_version() == request.plugin_version() &&
-               handshakeResponse.metadata_digest() == request.metadata_digest() &&
-               runtimeAlgorithms == registeredAlgorithms;
+               handshakeResponse.metadata_digest() == request.metadata_digest();
     }
     return false;
 }

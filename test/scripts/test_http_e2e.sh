@@ -119,7 +119,10 @@ wait_algorithm_state() {
     local deadline=$((SECONDS + TIMEOUT))
     local response=""
     while ((SECONDS < deadline)); do
-        response="$(curl -fsS "http://127.0.0.1:${MASTER_PORT}/api/dcp/v1/algorithms" 2>/dev/null || true)"
+        if ! response="$(curl -fsS "http://127.0.0.1:${MASTER_PORT}/api/dcp/v1/algorithms" 2>/dev/null)"; then
+            sleep 0.2
+            continue
+        fi
         if [[ "${expected}" == "present" ]] && grep -q 'demo_model-tl' <<<"${response}"; then
             return 0
         fi

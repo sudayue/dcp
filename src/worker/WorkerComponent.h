@@ -163,6 +163,8 @@ private:
     ExecutionStartDispatchResult DispatchStartExecution(const PluginExecutionTarget& target, const std::string& jobId,
                                                         const std::string& payloadJson);
     ExecutionQueryResult DispatchGetExecution(const PluginExecutionTarget& target, const std::string& jobId);
+    /** @brief 成功访问当前插件实例后清零连续健康失败计数 */
+    void RecordPluginRpcSuccess(const PluginExecutionTarget& target);
     static PluginRoute ToPluginRoute(const PluginExecutionTarget& target);
 
     std::unique_ptr<PluginRegistry> m_registry;
