@@ -17,7 +17,7 @@
  * @section worker_app_lifecycle 生命周期
  *
  * 1. 构造：初始化配置，创建 WorkerComponent、WorkerSchedulerClient
- * 2. Start()：解压 ZIP 插件包、连接 Master、启动 RPC Server、注册 Worker
+ * 2. Start()：连接 Master、启动 RPC Server、注册 Worker
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
  * 4. Stop()：停止 RPC Server、注销 Worker、清理运行时
  *
@@ -84,9 +84,7 @@ public:
          * @brief 默认构造函数
          *
          * 使用生产默认值初始化所有可配置项。
-         * 路径类配置（pluginDir / pluginZipDir）由安装结构固定于
-         * src/plugin/PluginConstants.h；PluginHost 与 wrapper .so 路径由启动脚本
-         * 以 CLI 参数传入，C++ 侧不持有。
+         * Plugin 进程由部署系统独立启动并主动注册，Worker 不持有其安装路径。
          */
         Options()
             : masterControlAddress(kDefaultWorkerMasterControlAddress),
@@ -120,11 +118,10 @@ public:
      *
      * 执行流程：
      * 1. 幂等检查：避免重复初始化
-     * 2. 解压 ZIP 插件包到 pluginDir
-     * 3. 建立到 Master 的 RPC 连接
-     * 4. 启动 RPC Server（端口 0 时由内核原子分配），读回真实监听地址
-     * 5. 用真实监听地址向 Master 注册 Worker
-     * 6. 装配算法变更回调、启动上报 bthread 与健康探测，触发启动补报
+     * 2. 建立到 Master 的 RPC 连接
+     * 3. 启动 RPC Server（端口 0 时由内核原子分配），读回真实监听地址
+     * 4. 用真实监听地址向 Master 注册 Worker
+     * 5. 装配能力变更回调、启动上报 bthread 与健康探测，触发启动补报
      *
      * @return true 启动成功或重复启动，false 启动失败
      */

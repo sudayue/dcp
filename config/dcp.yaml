@@ -46,9 +46,11 @@ standalone:
   allowed_plugin_endpoint_hosts: []
 
 # ---------------------------------------------------------------------------
-# 插件配置（由插件启动脚本读取，不进 C++ AppConfig）
+# 插件配置
 # ---------------------------------------------------------------------------
 plugin:
+  # PluginHost 主动注册和续租的 Worker 地址；分布式部署时改为 Worker RPC endpoint。
+  worker_endpoint: "127.0.0.1:8710"
   # catalog JSON 文件名（与 dcp.yaml 同目录，即 /opt/dcp/conf/）
   # 由 run-plugin.sh / run-all-plugins.sh / plugin-entrypoint.sh 读取，
   # 经 --catalog 传给 dcp_model_manager，其内部与 model_info.json 做动态字段匹配获取 catalog id。

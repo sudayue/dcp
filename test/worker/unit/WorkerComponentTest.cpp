@@ -304,6 +304,42 @@ TEST_F(WorkerComponentTest, RejectsDisallowedEndpointBeforeHandshake)
     EXPECT_FALSE(m_workerComponent->HasPlugin("endpoint-plugin"));
 }
 
+TEST_F(WorkerComponentTest, RejectsUnsupportedProtocolVersionBeforeHandshake)
+{
+    dcp::worker::v1::RegisterPluginRequest request;
+    request.set_route_key("versioned-plugin");
+    request.set_plugin_id("versioned-plugin");
+    request.set_instance_id(ResolveInstanceId("versioned-instance"));
+    request.set_rpc_endpoint("127.0.0.1:" + std::to_string(m_pluginPort));
+    request.set_protocol_version(kPluginProtocolVersion - 1);
+    request.set_plugin_version("1.0");
+    request.set_metadata_digest("versioned-digest");
+    dcp::worker::v1::RegisterPluginResponse response;
+
+    m_workerComponent->GetRegService()->RegisterPlugin(nullptr, &request, &response, nullptr);
+
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
+    EXPECT_FALSE(m_workerComponent->HasPlugin("versioned-plugin"));
+}
+
+TEST_F(WorkerComponentTest, RejectsOversizedRegistrationFieldBeforeHandshake)
+{
+    dcp::worker::v1::RegisterPluginRequest request;
+    request.set_route_key("bounded-plugin");
+    request.set_plugin_id(std::string(kMaxPluginIdBytes + 1, 'a'));
+    request.set_instance_id(ResolveInstanceId("bounded-instance"));
+    request.set_rpc_endpoint("127.0.0.1:" + std::to_string(m_pluginPort));
+    request.set_protocol_version(kPluginProtocolVersion);
+    request.set_plugin_version("1.0");
+    request.set_metadata_digest("bounded-digest");
+    dcp::worker::v1::RegisterPluginResponse response;
+
+    m_workerComponent->GetRegService()->RegisterPlugin(nullptr, &request, &response, nullptr);
+
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
+    EXPECT_EQ(0U, m_workerComponent->GetPluginCount());
+}
+
 TEST_F(WorkerComponentTest, ListAlgorithmsAfterRegister)
 {
     ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"func-a", "func-b"}));

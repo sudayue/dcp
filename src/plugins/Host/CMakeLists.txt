@@ -3,6 +3,7 @@
 # dlopen 源码插件的 IPlugin .so，包装为 brpc PluginRuntimeService，向 Worker 自注册。
 
 add_executable(dcp_plugin_host
+    PluginHostConfig.cpp
     PluginHostMain.cpp
     PluginHostService.cpp
     PluginManifestLoader.cpp

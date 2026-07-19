@@ -1,4 +1,5 @@
 #include <chrono>
+#include <atomic>
 #include <optional>
 #include <string>
 #include <thread>
@@ -68,6 +69,49 @@ TEST(PluginRegistryTest, SamePluginSupportsMultipleInstances)
     ASSERT_TRUE(first.has_value());
     ASSERT_TRUE(second.has_value());
     EXPECT_NE(first->instanceId, second->instanceId);
+}
+
+TEST(PluginRegistryTest, ConcurrentRegistrationKeepsAllInstancesAndIndexes)
+{
+    constexpr int kInstanceCount = 16;
+    PluginRegistry registry;
+    std::atomic<int> successCount{0};
+    std::vector<std::thread> registrationThreads;
+    registrationThreads.reserve(kInstanceCount);
+
+    for (int index = 0; index < kInstanceCount; ++index) {
+        registrationThreads.emplace_back([&registry, &successCount, index]() {
+            const PluginRegistrationResult result = registry.Register(
+                MakeClaim("pid-a", "instance-" + std::to_string(index), 9000 + index, -1, {"func-a"}));
+            if (result.IsSuccess()) {
+                successCount.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+    }
+    for (auto& registrationThread : registrationThreads) {
+        registrationThread.join();
+    }
+
+    EXPECT_EQ(kInstanceCount, successCount.load(std::memory_order_relaxed));
+    EXPECT_EQ(static_cast<std::size_t>(kInstanceCount), registry.Count());
+    EXPECT_EQ(static_cast<std::size_t>(kInstanceCount), registry.ListAll().size());
+    EXPECT_TRUE(registry.SelectByRouteKey("route/pid-a").has_value());
+    EXPECT_EQ(std::optional<std::string>("pid-a"), registry.FindPluginByFunction("func-a"));
+}
+
+TEST(PluginRegistryTest, RouteRemainsUntilLastInstanceDisappears)
+{
+    PluginRegistry registry;
+    ASSERT_TRUE(registry.Register(MakeClaim("pid-a", "instance-a", 9001, -1, {"func-a"})).IsSuccess());
+    ASSERT_TRUE(registry.Register(MakeClaim("pid-a", "instance-b", 9002, -1, {"func-a"})).IsSuccess());
+
+    ASSERT_TRUE(registry.Unregister("pid-a", "instance-a"));
+    ASSERT_TRUE(registry.SelectByRouteKey("route/pid-a").has_value());
+    EXPECT_EQ(std::optional<std::string>("pid-a"), registry.FindPluginByFunction("func-a"));
+
+    ASSERT_TRUE(registry.Unregister("pid-a", "instance-b"));
+    EXPECT_FALSE(registry.SelectByRouteKey("route/pid-a").has_value());
+    EXPECT_FALSE(registry.FindPluginByFunction("func-a").has_value());
 }
 
 TEST(PluginRegistryTest, ReusingInstanceIdWithDifferentIdentityIsRejected)

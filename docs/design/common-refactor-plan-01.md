@@ -552,7 +552,7 @@ syntax = "proto3";
 package dcp.plugin.v1;
 
 import "google/protobuf/struct.proto";
-import "Protocol/operation_status.proto";
+import "operation_status.proto";
 
 enum ExecutionState {
     EXECUTION_STATE_UNSPECIFIED = 0;
@@ -577,6 +577,17 @@ message PluginHandshakeResponse {
     string instance_id = 4;
     string plugin_version = 5;
     string metadata_digest = 6;
+}
+
+message CalculateExecutionRequest {
+    string plugin_id = 1;
+    string instance_id = 2;
+    string payload_json = 3;
+}
+
+message CalculateExecutionResponse {
+    dcp.v1.OperationStatus status = 1;
+    google.protobuf.Struct result = 2;
 }
 
 message StartExecutionRequest {
@@ -612,6 +623,7 @@ message PluginHealthCheckResponse {
 
 service PluginRuntimeService {
     rpc Handshake(PluginHandshakeRequest) returns (PluginHandshakeResponse);
+    rpc CalculateExecution(CalculateExecutionRequest) returns (CalculateExecutionResponse);
     rpc StartExecution(StartExecutionRequest) returns (StartExecutionResponse);
     rpc GetExecution(GetExecutionRequest) returns (GetExecutionResponse);
     rpc HealthCheck(PluginHealthCheckRequest) returns (PluginHealthCheckResponse);
@@ -671,7 +683,7 @@ syntax = "proto3";
 package dcp.v1;
 
 import "google/protobuf/struct.proto";
-import "Protocol/operation_status.proto";
+import "operation_status.proto";
 
 enum JobState {
     JOB_STATE_UNSPECIFIED = 0;

@@ -104,6 +104,8 @@ standalone:
   port: ${STANDALONE_PORT}
   plugin_database_path: "data/plugins.db"
   allowed_plugin_endpoint_hosts: []
+plugin:
+  worker_endpoint: "127.0.0.1:${STANDALONE_PORT}"
 logging:
   level: "INFO"
   console: false
@@ -122,7 +124,7 @@ YAML
     done
 
     (cd "${RUNTIME_ROOT}" && "${PLUGIN_HOST_BIN}" "127.0.0.1:${PLUGIN_PORT}" -1 "${PLUGIN_DIR}" \
-        "${PLUGIN_LIBRARY}") >"${RUNTIME_ROOT}/plugin.log" 2>&1 &
+        "${PLUGIN_LIBRARY}" --config=Config/dcp.yaml) >"${RUNTIME_ROOT}/plugin.log" 2>&1 &
     PLUGIN_PID=$!
     wait_for_algorithm
 

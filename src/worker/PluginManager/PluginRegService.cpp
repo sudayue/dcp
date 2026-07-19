@@ -57,6 +57,47 @@ bool MatchesIpv4Cidr(const std::string& host, const std::string& rule)
     return (ntohl(hostAddress.s_addr) & mask) == (ntohl(networkAddress.s_addr) & mask);
 }
 
+/**
+ * @brief 校验 Plugin 注册请求的协议版本、身份与字段边界
+ * @param request 注册请求
+ * @return 满足注册边界时返回 true
+ */
+bool IsValidRegistrationRequest(const dcp::worker::v1::RegisterPluginRequest& request)
+{
+    if (!IsValidRouteKey(request.route_key()) || request.plugin_id().empty() ||
+        request.plugin_id().size() > kMaxPluginIdBytes || !IsValidUuid(request.instance_id()) ||
+        request.rpc_endpoint().empty() || request.rpc_endpoint().size() > kMaxPluginEndpointBytes ||
+        request.protocol_version() != kPluginProtocolVersion || request.plugin_version().empty() ||
+        request.plugin_version().size() > kMaxPluginVersionBytes || request.metadata_digest().empty() ||
+        request.metadata_digest().size() > kMaxPluginMetadataDigestBytes) {
+        return false;
+    }
+
+    if (!request.has_compatibility_metadata()) {
+        return true;
+    }
+    const auto& metadata = request.compatibility_metadata();
+    if (metadata.plugin_type().size() > kMaxPluginTypeBytes ||
+        metadata.model_info().size() > kMaxPluginModelInfoBytes ||
+        static_cast<std::size_t>(metadata.algorithms_size()) > kMaxPluginAlgorithms) {
+        return false;
+    }
+    return std::all_of(metadata.algorithms().begin(), metadata.algorithms().end(), [](const std::string& algorithm) {
+        return !algorithm.empty() && algorithm.size() <= kMaxPluginAlgorithmBytes;
+    });
+}
+
+/**
+ * @brief 校验续租或注销使用的 Plugin 实例身份
+ * @param pluginId Plugin 稳定身份
+ * @param instanceId Plugin 进程实例 UUID
+ * @return 身份字段有效时返回 true
+ */
+bool IsValidLeaseIdentity(const std::string& pluginId, const std::string& instanceId)
+{
+    return !pluginId.empty() && pluginId.size() <= kMaxPluginIdBytes && IsValidUuid(instanceId);
+}
+
 }  // namespace
 
 PluginRegService::PluginRegService(PluginRegistry* registry) : m_registry(registry) {}
@@ -73,9 +114,7 @@ void PluginRegService::RegisterPlugin(google::protobuf::RpcController* controlle
 {
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
-    if (request == nullptr || !IsValidRouteKey(request->route_key()) || request->plugin_id().empty() ||
-        !IsValidUuid(request->instance_id()) || request->rpc_endpoint().empty() || request->protocol_version() == 0 ||
-        request->plugin_version().empty() || request->metadata_digest().empty()) {
+    if (request == nullptr || !IsValidRegistrationRequest(*request)) {
         WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "Plugin 注册字段无效", response->mutable_status());
         return;
     }
@@ -139,7 +178,7 @@ void PluginRegService::RenewLease(google::protobuf::RpcController* controller,
 {
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
-    if (request == nullptr || request->plugin_id().empty() || request->instance_id().empty()) {
+    if (request == nullptr || !IsValidLeaseIdentity(request->plugin_id(), request->instance_id())) {
         WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "续租身份不完整", response->mutable_status());
         return;
     }
@@ -159,7 +198,7 @@ void PluginRegService::UnregisterPlugin(google::protobuf::RpcController* control
 {
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
-    if (request == nullptr || request->plugin_id().empty() || request->instance_id().empty()) {
+    if (request == nullptr || !IsValidLeaseIdentity(request->plugin_id(), request->instance_id())) {
         WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "注销身份不完整", response->mutable_status());
         return;
     }

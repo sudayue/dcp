@@ -154,6 +154,8 @@ worker:
 standalone:
   # PluginHost 通过该字段确定注册端点；分布式夹具将其指向 Worker。
   port: ${WORKER_PORT}
+plugin:
+  worker_endpoint: "127.0.0.1:${WORKER_PORT}"
 logging:
   level: "INFO"
   console: false
@@ -176,7 +178,7 @@ start_plugin() {
     local plugin_port="$1"
     local plugin_name="$2"
     (cd "${RUNTIME_ROOT}" && "${PLUGIN_HOST_BIN}" "127.0.0.1:${plugin_port}" -1 "${PLUGIN_DIR}" \
-        "${PLUGIN_LIBRARY}") >"${RUNTIME_ROOT}/${plugin_name}.log" 2>&1 &
+        "${PLUGIN_LIBRARY}" --config=Config/dcp.yaml) >"${RUNTIME_ROOT}/${plugin_name}.log" 2>&1 &
     PLUGIN_PIDS+=("$!")
 }
 

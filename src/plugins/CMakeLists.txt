@@ -37,6 +37,7 @@ target_link_libraries(dcp_plugin_execution
         protobuf::libprotobuf
     PRIVATE
         nlohmann_json::nlohmann_json
+        OpenSSL::Crypto
 )
 
 # ===== 安装规则 =====

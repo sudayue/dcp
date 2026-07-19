@@ -38,7 +38,7 @@ worker:
 
 ## Handshake 身份绑定
 
-Worker 反连后同时核对协议版本、`plugin_id`、`instance_id`、插件版本、算法集合和 `metadata_digest`。任一字段不一致都拒绝注册，不写 SQLite，也不加入实时路由。这是服务能力确认，不等同于身份认证。
+Worker 反连后同时核对协议版本、`plugin_id`、`instance_id`、插件版本和 `metadata_digest`。任一字段不一致都拒绝注册，不写 SQLite，也不加入实时路由。这是服务身份与版本一致性确认，不等同于身份认证。
 
 ## TLS/mTLS 部署
 

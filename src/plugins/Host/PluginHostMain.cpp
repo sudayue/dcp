@@ -2,7 +2,7 @@
  * @file PluginHostMain.cpp
  * @brief 框架插件宿主进程入口（dcp_plugin_host）
  *
- * 用法：dcp_plugin_host <listen_endpoint> <startup_notify_fd> <plugin_dir> <library>
+ * 用法：dcp_plugin_host <listen_endpoint> <startup_notify_fd> <plugin_dir> <library> [--config=<path>]
  *
  * 位置参数（由启动脚本或 Docker entrypoint 传入）：
  *   argv[1] = listen_endpoint   监听地址（如 0.0.0.0:8721）
@@ -32,16 +32,16 @@
 #include <string>
 
 #include <brpc/server.h>
-#include <yaml-cpp/yaml.h>
-#include "PluginHostService.h"
-#include "RegistrationSession.h"
-#include "plugins/IPlugin.h"
-#include "PluginManifestLoader.h"
-#include "plugin_registration.pb.h"
+
+#include "Base/Uuid.h"
 #include "Config/YamlReader.h"
 #include "Log/Log.h"
-#include "Log/LogConfig.h"
-#include "Base/Uuid.h"
+#include "PluginHostConfig.h"
+#include "PluginHostService.h"
+#include "PluginManifestLoader.h"
+#include "RegistrationSession.h"
+#include "plugins/IPlugin.h"
+#include "plugin_registration.pb.h"
 
 namespace fs = std::filesystem;
 
@@ -140,59 +140,30 @@ struct RegistrationContext
  */
 std::unique_ptr<RegistrationContext> PrepareRegistrationContext(const dcp::PluginManifest& runtimeManifest,
                                                                 const std::string& instanceId,
-                                                                const std::string& advertisedEndpoint)
+                                                                const std::string& advertisedEndpoint,
+                                                                const std::string& workerEndpoint)
 {
-    // 查找 dcp.yaml 取 standalone.port
-    static const char* kDcpConfigPaths[] = {"./Config/dcp.yaml", "/opt/dcp/conf/dcp.yaml"};
-    std::string configPath;
-    for (const auto* path : kDcpConfigPaths) {
-        if (fs::exists(path)) {
-            configPath = path;
-            break;
-        }
-    }
-    if (configPath.empty()) {
-        return nullptr;
-    }
+    auto context = std::make_unique<RegistrationContext>();
+    context->pluginId = runtimeManifest.pluginId;
+    context->instanceId = instanceId;
+    context->workerEndpoint = workerEndpoint;
 
-    try {
-        YAML::Node config = YAML::LoadFile(configPath);
-        int workerPort = 0;
-        if (config["standalone"] && config["standalone"]["port"]) {
-            workerPort = config["standalone"]["port"].as<int>();
-        }
-        if (workerPort <= 0) {
-            return nullptr;
-        }
-
-        std::string workerEndpoint = "127.0.0.1:" + std::to_string(workerPort);
-        INFOLOG("Worker endpoint from %s: %s", configPath.c_str(), workerEndpoint.c_str());
-
-        auto ctx = std::make_unique<RegistrationContext>();
-        ctx->pluginId = runtimeManifest.pluginId;
-        ctx->instanceId = instanceId;
-        ctx->workerEndpoint = workerEndpoint;
-
-        ctx->regReq.set_route_key(runtimeManifest.routeKey.empty() ? runtimeManifest.pluginId
+    context->regReq.set_route_key(runtimeManifest.routeKey.empty() ? runtimeManifest.pluginId
                                                                    : runtimeManifest.routeKey);
-        ctx->regReq.set_plugin_id(runtimeManifest.pluginId);
-        ctx->regReq.set_instance_id(ctx->instanceId);
-        ctx->regReq.set_rpc_endpoint(advertisedEndpoint);
-        ctx->regReq.set_protocol_version(static_cast<std::uint32_t>(runtimeManifest.protocolVersion));
-        ctx->regReq.set_plugin_version(runtimeManifest.pluginVersion);
-        ctx->regReq.set_metadata_digest(runtimeManifest.pluginId);
-        auto* compatibilityMetadata = ctx->regReq.mutable_compatibility_metadata();
-        compatibilityMetadata->set_catalog_id(-1);
-        compatibilityMetadata->set_plugin_type("host");
-        for (const auto& algo : runtimeManifest.algorithms) {
-            compatibilityMetadata->add_algorithms(algo);
-        }
-
-        return ctx;
-    } catch (const YAML::Exception& e) {
-        WARNLOG("Failed to parse %s: %s, skipping auto-registration", configPath.c_str(), e.what());
-        return nullptr;
+    context->regReq.set_plugin_id(runtimeManifest.pluginId);
+    context->regReq.set_instance_id(context->instanceId);
+    context->regReq.set_rpc_endpoint(advertisedEndpoint);
+    context->regReq.set_protocol_version(static_cast<std::uint32_t>(runtimeManifest.protocolVersion));
+    context->regReq.set_plugin_version(runtimeManifest.pluginVersion);
+    context->regReq.set_metadata_digest(runtimeManifest.pluginId);
+    auto* compatibilityMetadata = context->regReq.mutable_compatibility_metadata();
+    compatibilityMetadata->set_catalog_id(-1);
+    compatibilityMetadata->set_plugin_type("host");
+    for (const auto& algorithm : runtimeManifest.algorithms) {
+        compatibilityMetadata->add_algorithms(algorithm);
     }
+
+    return context;
 }
 
 }  // namespace
@@ -200,7 +171,7 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(const dcp::Plugi
 int main(int argc, char* argv[])
 {
     if (argc < 5) {
-        ERRLOG("Usage: %s <listen_endpoint> <startup_notify_fd> <plugin_dir> <library>",
+        ERRLOG("用法: %s <listen_endpoint> <startup_notify_fd> <plugin_dir> <library> [--config=<path>]",
                argc > 0 ? argv[0] : "dcp_plugin_host");
         return 1;
     }
@@ -210,28 +181,27 @@ int main(int argc, char* argv[])
     std::string manifestPath = argv[3];
     std::string library = argv[4];
 
-    // 初始化日志：读 dcp.yaml 的 logging 段，写 ./logs/plugin_host.log
-    dcp::log::LogConfig logging;
-    static const char* kCfgPaths[] = {"./Config/dcp.yaml", "/opt/dcp/conf/dcp.yaml"};
-    for (const auto* cfgPath : kCfgPaths) {
-        if (fs::exists(cfgPath)) {
-            try {
-                const dcp::YamlReader reader(cfgPath);
-                logging = dcp::log::LoadLogConfig(reader);
-            } catch (const std::exception& error) {
-                WARNLOG("PluginHost 日志配置加载失败，使用默认值: %s", error.what());
-            }
-            break;
+    std::string configPath = dcp::ParseConfigPath(argc, argv, "config/dcp.yaml");
+    if (!fs::exists(configPath) && configPath == "config/dcp.yaml" && fs::exists("/opt/dcp/conf/dcp.yaml")) {
+        configPath = "/opt/dcp/conf/dcp.yaml";
+    }
+    dcp::PluginHostProcessConfig processConfig;
+    if (fs::exists(configPath)) {
+        try {
+            processConfig = dcp::LoadPluginHostProcessConfig(configPath);
+        } catch (const std::exception& error) {
+            ERRLOG("PluginHost 配置加载失败: %s", error.what());
+            return 1;
         }
     }
-    dcp::log::Init(logging, "./logs/plugin_host.log");
+    dcp::log::Init(processConfig.logging, "./logs/plugin_host.log");
 
     if (library.empty()) {
-        ERRLOG("library is required");
+        ERRLOG("必须提供插件动态库路径");
         return 1;
     }
     if (manifestPath.empty()) {
-        ERRLOG("plugin_dir is required");
+        ERRLOG("必须提供插件目录");
         return 1;
     }
 
@@ -298,7 +268,10 @@ int main(int argc, char* argv[])
     if (advertisedEndpoint.rfind("0.0.0.0:", 0) == 0) {
         advertisedEndpoint = "127.0.0.1:" + std::to_string(actualPort);
     }
-    auto regCtx = PrepareRegistrationContext(runtimeManifest, instanceId, advertisedEndpoint);
+    auto regCtx =
+        processConfig.workerEndpoint.has_value()
+            ? PrepareRegistrationContext(runtimeManifest, instanceId, advertisedEndpoint, *processConfig.workerEndpoint)
+            : nullptr;
     if (regCtx) {
         dcp::RegistrationSessionOptions sessionOptions;
         sessionOptions.registrationRequest.CopyFrom(regCtx->regReq);
@@ -310,7 +283,7 @@ int main(int argc, char* argv[])
         server.RunUntilAskedToQuit();
         registrationSession.Stop();
     } else {
-        INFOLOG("No dcp.yaml found or incomplete config, skipping auto-registration");
+        INFOLOG("未配置 Plugin Worker 注册端点，跳过自动注册");
         server.RunUntilAskedToQuit();
     }
 

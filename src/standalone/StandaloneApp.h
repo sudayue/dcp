@@ -87,9 +87,8 @@ public:
      *
      * 执行流程：
      * 1. 幂等检查：避免重复启动
-     * 2. 解压 ZIP 插件包并扫描元数据
-     * 3. 创建 RouteJobCoordinator 并连接本地 WorkerComponent
-     * 4. 启动 HTTP/RPC Server
+     * 2. 创建 RouteJobCoordinator 并连接本地 WorkerComponent
+     * 3. 启动 HTTP/RPC Server
      *
      * @return true 启动成功，false 启动失败
      */

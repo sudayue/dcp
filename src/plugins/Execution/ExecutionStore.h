@@ -99,12 +99,18 @@ private:
     struct ExecutionRecord
     {
         std::string jobId;
-        std::string payloadJson;
+        std::string payloadDigest;
         ExecutionState state = ExecutionState::kPending;
         std::uint32_t progressPercent = 0;
         google::protobuf::Struct result;
         std::string errorMessage;
         std::chrono::steady_clock::time_point completedAt;
+    };
+
+    struct PendingExecution
+    {
+        std::string jobId;
+        std::string payloadJson;
     };
 
     void WorkerLoop();
@@ -117,7 +123,7 @@ private:
     std::condition_variable m_condition;
     bool m_stopping = false;
     std::size_t m_activeExecutions = 0;
-    std::deque<std::string> m_pendingJobIds;
+    std::deque<PendingExecution> m_pendingExecutions;
     std::unordered_map<std::string, ExecutionRecord> m_records;
     std::vector<std::thread> m_workers;
 };

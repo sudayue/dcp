@@ -1,31 +1,24 @@
 /**
  * @file PluginConstants.h
- * @brief 插件子系统共享常量（错误码 + 协议版本 + 超时）
+ * @brief 插件子系统共享协议版本、SDK 结果码、字段边界与超时常量
  *
  * 集中管理 Worker、PluginHost、ModelManager 与插件进程之间
- * 使用的协议版本号与错误码常量，消除硬编码魔数与三方不一致风险。
- *
- * 错误码分段：
- *   0        — 成功
- *   2001~2004 — 业务层错误
- *   4001     — Handshake 协议版本不匹配
- *   4004     — 未知算法 / 算法未注册
- *   4005     — 缺少必要参数
- *   7001     — 传输层错误
+ * 使用的协议版本号、输入边界与超时常量，消除硬编码魔数与三方不一致风险。
  */
 
-#ifndef DCP_COMMON_PLUGIN_CONSTANTS_H
-#define DCP_COMMON_PLUGIN_CONSTANTS_H
+#ifndef DCP_PLUGINS_PLUGIN_CONSTANTS_H
+#define DCP_PLUGINS_PLUGIN_CONSTANTS_H
 
+#include <cstddef>
 #include <cstdint>
 
 namespace dcp {
 
 // ===== 协议版本 =====
 
-constexpr int kPluginProtocolVersion = 3;
+constexpr std::uint32_t kPluginProtocolVersion = 3;
 
-// ===== 错误码 =====
+// ===== IPlugin SDK 结果码 =====
 
 constexpr int kPluginErrorOk = 0;
 constexpr int kPluginErrorBusinessError = 2001;
@@ -39,14 +32,24 @@ constexpr int kPluginErrorTransportError = 7001;
 constexpr int kPluginErrorInternal = 500;
 constexpr int kPluginErrorRegistrationFailure = 409;
 
+// ===== 注册字段边界 =====
+
+constexpr std::size_t kMaxPluginIdBytes = 128;
+constexpr std::size_t kMaxPluginEndpointBytes = 512;
+constexpr std::size_t kMaxPluginVersionBytes = 64;
+constexpr std::size_t kMaxPluginMetadataDigestBytes = 128;
+constexpr std::size_t kMaxPluginTypeBytes = 32;
+constexpr std::size_t kMaxPluginModelInfoBytes = 1024 * 1024;
+constexpr std::size_t kMaxPluginAlgorithms = 256;
+constexpr std::size_t kMaxPluginAlgorithmBytes = 128;
+
 // ===== 超时 =====
 
-constexpr int64_t kDefaultPluginTimeoutMs = 120000;
+constexpr std::int64_t kDefaultPluginTimeoutMs = 120000;
 constexpr int kPluginConnectTimeoutMs = 3000;
-constexpr int kPluginRegistrationRetryCount = 5;
 constexpr int kPluginRegistrationRpcTimeoutMs = 3000;
-constexpr int64_t kDefaultPluginLeaseTtlMs = 30000;
+constexpr std::int64_t kDefaultPluginLeaseTtlMs = 30000;
 
 }  // namespace dcp
 
-#endif  // DCP_COMMON_PLUGIN_CONSTANTS_H
+#endif  // DCP_PLUGINS_PLUGIN_CONSTANTS_H

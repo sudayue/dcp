@@ -31,5 +31,34 @@ TEST(WorkerConfigTest, BuildsTypedOptionsAndRejectsInvalidConcurrency)
     std::filesystem::remove(path);
 }
 
+TEST(WorkerConfigTest, UsesAppDefaultsWhenFieldsAreMissing)
+{
+    const auto path = std::filesystem::temp_directory_path() / "dcp_worker_config_defaults_test.yaml";
+    {
+        std::ofstream output(path);
+        output << "{}\n";
+    }
+
+    const WorkerProcessConfig config = LoadWorkerProcessConfig(path);
+    const WorkerApp::Options directOptions;
+
+    EXPECT_EQ(directOptions.masterControlAddress, config.appOptions.masterControlAddress);
+    EXPECT_EQ(directOptions.workerEndpoint, config.appOptions.workerEndpoint);
+    EXPECT_EQ(directOptions.maxConcurrency, config.appOptions.maxConcurrency);
+    std::filesystem::remove(path);
+}
+
+TEST(WorkerConfigTest, RejectsYamlTypeError)
+{
+    const auto path = std::filesystem::temp_directory_path() / "dcp_worker_config_type_test.yaml";
+    {
+        std::ofstream output(path);
+        output << "worker:\n  max_concurrency: invalid\n";
+    }
+
+    EXPECT_THROW(LoadWorkerProcessConfig(path), std::runtime_error);
+    std::filesystem::remove(path);
+}
+
 }  // namespace
 }  // namespace dcp

@@ -2,9 +2,9 @@ syntax = "proto3";
 
 // dcp.plugin.v1 — Worker 进程与独立插件进程之间的 brpc 协议（与 src/algorithm 无直接链接关系）。
 //
-// Worker 侧由 PluginRuntimeManager 建立 Channel；插件可执行文件实现 PluginRuntimeService。
+// Worker 侧按已注册实例建立 Channel；插件可执行文件实现 PluginRuntimeService。
 // Handshake 返回的插件和实例身份须与注册声明一致；
-// Execute 的 payload_json、algorithm 由 Worker 从 Master 任务透传。
+// payload_json 由 Worker 从 Master 任务透传。
 // 请求载荷统一使用 string（JSON 原文），响应统一使用 Struct，消除 Any 包裹开销。
 
 package dcp.plugin.v1;

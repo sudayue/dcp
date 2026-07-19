@@ -37,6 +37,14 @@ dcp_add_gtest(dcp_plugin_host_service_test
     LIBS dcp::log dcp::brpc dcp::plugin_sdk dcp::protocol dcp_plugin_execution dcp_plugin_result_json
 )
 
+dcp_add_gtest(dcp_plugin_host_config_test
+    SOURCES unit/PluginHostConfigTest.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/Host/PluginHostConfig.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src
+             ${PROJECT_SOURCE_DIR}/src/plugins
+    LIBS dcp::config dcp::log
+)
+
 dcp_add_gtest(dcp_plugin_execution_store_test
     SOURCES unit/ExecutionStoreTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
@@ -47,4 +55,5 @@ message(STATUS "Plugin module tests configured:")
 message(STATUS "  - dcp_model_loader_test (unit)")
 message(STATUS "  - dcp_plugin_registration_session_test (integration)")
 message(STATUS "  - dcp_plugin_host_service_test (unit)")
+message(STATUS "  - dcp_plugin_host_config_test (unit)")
 message(STATUS "  - dcp_plugin_execution_store_test (unit)")

@@ -10,19 +10,18 @@ ZIP 解析机制（model_info.json 解析 / SHA256 / catalog / dlopen）不在�
 ```
 src/plugins/
 ├── IPlugin.h             # SDK 头：IPlugin 接口 + PluginManifest struct + CalcFuncSignature（单一事实源）
-├── PluginConstants.h     # SDK 头：协议版本 + 错误码 + 安装路径常量
+├── PluginConstants.h     # SDK 头：协议版本 + 结果码 + 注册边界 + 超时常量
 ├── CMakeLists.txt        # 定义 dcp::plugin_sdk + 挂载 host 子目录
 ├── Host/                 # dcp_plugin_host 可执行文件（框架宿主）
-│   ├── PluginHostMain.cpp          # 入口：双模式加载 + 通用注册
+│   ├── PluginHostConfig.h/cpp      # PluginHost YAML 字段映射与业务校验
+│   ├── PluginHostMain.cpp          # 入口：加载插件 + 主动注册
 │   ├── PluginHostService.h/cpp     # brpc PluginRuntimeService 实现
 │   ├── PluginManifestLoader.h/cpp  # plugin.yaml 解析（LoadPluginManifest，host 内部）
-│   └── HostMainHelper.h/cpp        # 端口绑定 / server 启动
 └── ModelManager/         # dcp_model_manager 可执行文件（ZIP 算法包宿主）
     ├── ModelManagerMain.cpp
     ├── ModelManagerService.h/cpp
     ├── Loader/
     │   ├── ModelLoader.h/cpp       # ZIP 算法包加载器（dlopen + dlsym + ELF 预检）
-    │   └── ModelInfoJson.h/cpp     # model_info.json 解析
     └── RegistrationHelper.h/cpp    # RegisterPlugin/RenewLease RPC 辅助
 ```
 
@@ -51,7 +50,7 @@ SDK 头供外部插件作者与内部模块共用，由 `CMakeLists.txt` 定义�
 | 文件 | 职责 |
 |------|------|
 | `IPlugin.h` | 插件接口定义（`IPlugin` + `PluginManifest` struct + `CalcFuncSignature`，经 `DCPCreatePlugin/DCPDestroyPlugin` 暴露） |
-| `PluginConstants.h` | 插件子系统共享常量（协议版本 + 错误码 + 安装路径） |
+| `PluginConstants.h` | 插件子系统共享常量（协议版本 + SDK 结果码 + 注册字段边界 + 超时） |
 
 ## 相关模块
 

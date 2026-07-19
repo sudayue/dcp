@@ -96,7 +96,7 @@ struct ExecutionContext
  */
 struct ExecutionResult
 {
-    /** 结果码：0 成功，非零失败（复用 PluginConstants 错误码） */
+    /** 结果码：0 成功，非零失败（使用 PluginConstants SDK 结果码） */
     int code = 0;
     /** 人类可读的描述信息 */
     std::string message;
@@ -133,7 +133,7 @@ public:
      *
      * @param ctx 执行上下文（算法名、输入 JSON、输出目录等）
      * @param result 执行结果（输出参数，由插件填充）
-     * @return 0 成功，非零失败（复用 PluginConstants 错误码）
+     * @return 0 成功，非零失败（使用 PluginConstants SDK 结果码）
      */
     virtual int Execute(const ExecutionContext& ctx, ExecutionResult* result) = 0;
 

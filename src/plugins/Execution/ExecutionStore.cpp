@@ -6,11 +6,49 @@
 #include "ExecutionStore.h"
 
 #include <algorithm>
+#include <array>
+#include <iomanip>
+#include <memory>
+#include <sstream>
+#include <stdexcept>
 #include <utility>
 
 #include <nlohmann/json.hpp>
+#include <openssl/evp.h>
 
 namespace dcp {
+namespace {
+
+/**
+ * @brief 计算 payload JSON 的 SHA-256 摘要
+ * @param payloadJson 原始 JSON 文本
+ * @return 小写十六进制摘要
+ * @throws std::runtime_error OpenSSL 摘要计算失败时抛出
+ */
+std::string ComputePayloadDigest(const std::string& payloadJson)
+{
+    using DigestContext = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
+    DigestContext context(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+    if (!context || EVP_DigestInit_ex(context.get(), EVP_sha256(), nullptr) != 1 ||
+        EVP_DigestUpdate(context.get(), payloadJson.data(), payloadJson.size()) != 1) {
+        throw std::runtime_error("无法初始化 payload 摘要计算");
+    }
+
+    std::array<unsigned char, EVP_MAX_MD_SIZE> digest{};
+    unsigned int digestLength = 0;
+    if (EVP_DigestFinal_ex(context.get(), digest.data(), &digestLength) != 1) {
+        throw std::runtime_error("无法完成 payload 摘要计算");
+    }
+
+    std::ostringstream digestText;
+    digestText << std::hex << std::setfill('0');
+    for (unsigned int index = 0; index < digestLength; ++index) {
+        digestText << std::setw(2) << static_cast<unsigned int>(digest[index]);
+    }
+    return digestText.str();
+}
+
+}  // namespace
 
 ExecutionStore::ExecutionStore(ExecutionStoreOptions options, ExecutionFunction executionFunction)
     : m_options(std::move(options)), m_executionFunction(std::move(executionFunction))
@@ -50,12 +88,18 @@ ExecutionStartResult ExecutionStore::Start(const std::string& jobId, const std::
     if (payload.is_discarded() || !payload.is_object()) {
         return {ExecutionStartStatus::kInvalid, "payload_json 必须是 JSON object"};
     }
+    std::string payloadDigest;
+    try {
+        payloadDigest = ComputePayloadDigest(payloadJson);
+    } catch (const std::runtime_error& error) {
+        return {ExecutionStartStatus::kInvalid, error.what()};
+    }
 
     std::lock_guard<std::mutex> lock(m_mutex);
     CleanupTerminalRecordsLocked(std::chrono::steady_clock::now());
     const auto existingIterator = m_records.find(jobId);
     if (existingIterator != m_records.end()) {
-        if (existingIterator->second.payloadJson == payloadJson) {
+        if (existingIterator->second.payloadDigest == payloadDigest) {
             return {ExecutionStartStatus::kExisting, "Execution 已存在"};
         }
         return {ExecutionStartStatus::kConflict, "job_id 已被不同 payload 使用"};
@@ -64,16 +108,16 @@ ExecutionStartResult ExecutionStore::Start(const std::string& jobId, const std::
         return {ExecutionStartStatus::kInvalid, "ExecutionStore 正在停止"};
     }
 
-    const std::size_t inFlightExecutions = m_activeExecutions + m_pendingJobIds.size();
+    const std::size_t inFlightExecutions = m_activeExecutions + m_pendingExecutions.size();
     if (inFlightExecutions >= m_options.maxConcurrency + m_options.maxQueueDepth) {
         return {ExecutionStartStatus::kQueueFull, "插件执行队列已满"};
     }
 
     ExecutionRecord record;
     record.jobId = jobId;
-    record.payloadJson = payloadJson;
+    record.payloadDigest = payloadDigest;
     m_records.emplace(jobId, std::move(record));
-    m_pendingJobIds.push_back(jobId);
+    m_pendingExecutions.push_back({jobId, payloadJson});
     m_condition.notify_one();
     return {ExecutionStartStatus::kStarted, "Execution 已启动"};
 }
@@ -104,19 +148,20 @@ void ExecutionStore::WorkerLoop()
         std::string payloadJson;
         {
             std::unique_lock<std::mutex> lock(m_mutex);
-            m_condition.wait(lock, [this]() { return m_stopping || !m_pendingJobIds.empty(); });
-            if (m_stopping && m_pendingJobIds.empty()) {
+            m_condition.wait(lock, [this]() { return m_stopping || !m_pendingExecutions.empty(); });
+            if (m_stopping && m_pendingExecutions.empty()) {
                 return;
             }
 
-            jobId = std::move(m_pendingJobIds.front());
-            m_pendingJobIds.pop_front();
+            PendingExecution pendingExecution = std::move(m_pendingExecutions.front());
+            m_pendingExecutions.pop_front();
+            jobId = std::move(pendingExecution.jobId);
+            payloadJson = std::move(pendingExecution.payloadJson);
             auto recordIterator = m_records.find(jobId);
             if (recordIterator == m_records.end()) {
                 continue;
             }
             recordIterator->second.state = ExecutionState::kRunning;
-            payloadJson = recordIterator->second.payloadJson;
             ++m_activeExecutions;
         }
 

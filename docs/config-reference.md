@@ -28,6 +28,9 @@ standalone:
   plugin_database_path: "data/plugins.db"
   allowed_plugin_endpoint_hosts: []
 
+plugin:
+  worker_endpoint: "127.0.0.1:8710"
+
 logging:
   level: "INFO"
   dir: "./logs"
@@ -63,6 +66,12 @@ logging:
 | `plugin_database_path` | string | `data/plugins.db` | 旧 HTTP 展示元数据数据库 |
 | `allowed_plugin_endpoint_hosts` | string[] | `[]` | 允许插件反连的主机或 DNS 后缀 |
 
+### PluginHost（plugin）
+
+| 字段 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `worker_endpoint` | string | `127.0.0.1:8710` | PluginHost 主动注册和续租的 Worker RPC 地址 |
+
 ### 日志（logging）
 
 | 字段 | 类型 | 默认值 | 说明 |
@@ -70,21 +79,9 @@ logging:
 | `level` | string | `INFO` | 日志级别：DEBUG / INFO / WARNING / ERROR |
 | `dir` | string | `./logs` | 日志输出目录 |
 
-## 安装路径常量
+## 插件进程路径
 
-以下路径由 `src/plugin/PluginConstants.h` 统一定义：
-
-| 常量 | 值 | 说明 |
-|------|-----|------|
-| `kPluginDir` | `./plugins` | 插件包根目录 |
-| `kPluginZipDir` | `./plugin_zips` | ZIP 插件包存放目录 |
-
-> 注：PluginHost 可执行文件（`libexec/dcp_plugin_host`）与 ZIP 算法包宿主
-> （`libexec/dcp_model_manager`）路径不由 C++ 常量定义——前者由启动脚本直接
-> exec，后者由 CLI `--model_dir` 参数指定。
-
-> 以上常量均为 CWD-relative（`./` 前缀）。源码树 dev 运行时，启动脚本 `cd runtime/`
-> 使其解析到 `runtime/` 子树；安装环境 CWD 为 `/opt/dcp`，解析到安装目录。
+PluginHost 可执行文件、模型宿主和插件包路径由部署脚本或 CLI 参数传入，不属于 YAML 配置字段。
 
 ## 启动方式
 
