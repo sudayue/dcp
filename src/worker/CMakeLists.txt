@@ -9,7 +9,6 @@ add_library(dcp_worker_core STATIC
     WorkerConfig.cpp
     WorkerComponent.cpp
     Runtime/WorkerSchedulerClient.cpp
-    Service/WorkerServiceImpl.cpp
     Service/WorkerExecutionServiceImpl.cpp
     PluginManager/PluginRegistry.cpp
     PluginManager/PluginMetadataStore.cpp

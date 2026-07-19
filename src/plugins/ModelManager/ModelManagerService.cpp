@@ -86,73 +86,66 @@ void ModelManagerService::Handshake(google::protobuf::RpcController* controller,
     }
 }
 
-void ModelManagerService::Execute(google::protobuf::RpcController* controller,
-                                  const dcp::plugin::v1::PluginExecuteRequest* request,
-                                  dcp::plugin::v1::PluginExecuteResponse* response, google::protobuf::Closure* done)
+void ModelManagerService::CalculateExecution(google::protobuf::RpcController* controller,
+                                             const dcp::plugin::v1::CalculateExecutionRequest* request,
+                                             dcp::plugin::v1::CalculateExecutionResponse* response,
+                                             google::protobuf::Closure* done)
 {
     (void)controller;
     brpc::ClosureGuard guard(done);
 
-    std::string effectiveAlgorithm = request->algorithm();
-    if (effectiveAlgorithm.empty() && !m_algorithms.empty()) {
-        effectiveAlgorithm = m_algorithms[0];
-    }
-
-    INFOLOG("request_id=%s plugin_id=%s algorithm=%s (effective=%s)", request->request_id().c_str(),
-            request->plugin_id().c_str(), request->algorithm().c_str(), effectiveAlgorithm.c_str());
-
-    bool algoValid = std::find(m_algorithms.begin(), m_algorithms.end(), effectiveAlgorithm) != m_algorithms.end();
-    if (!algoValid) {
-        response->set_code(kPluginErrorUnknownAlgorithm);
-        response->set_message("unknown algorithm: " + effectiveAlgorithm);
+    if (request->plugin_id() != m_pluginId || request->instance_id() != m_instanceId) {
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例身份不匹配", response->mutable_status());
         return;
     }
+    if (m_algorithms.empty()) {
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_SUPPORTED, "模型未声明算法", response->mutable_status());
+        return;
+    }
+    const std::string& effectiveAlgorithm = m_algorithms.front();
 
     if (request->payload_json().empty()) {
-        response->set_code(kPluginErrorMissingParam);
-        response->set_message("payload_json is required");
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "payload_json 不能为空",
+                             response->mutable_status());
         return;
     }
     if (request->payload_json().size() > m_loader->GetMaxPayloadBytes()) {
-        response->set_code(kPluginErrorMissingParam);
-        response->set_message("请求载荷超过插件限制");
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "请求载荷超过插件限制",
+                             response->mutable_status());
         return;
     }
 
-    INFOLOG("algorithm=%s request_id=%s payload_len=%zu", effectiveAlgorithm.c_str(), request->request_id().c_str(),
-            request->payload_json().size());
+    INFOLOG("algorithm=%s payload_len=%zu", effectiveAlgorithm.c_str(), request->payload_json().size());
 
     std::string output;
     int rc = 0;
     try {
         rc = m_loader->Execute(request->payload_json(), output);
     } catch (const std::exception& error) {
-        response->set_code(kPluginErrorAlgorithmRuntime);
-        response->set_message("模型执行异常");
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "模型执行异常", response->mutable_status());
         ERRLOG("模型执行异常: %s", error.what());
         return;
     } catch (...) {
-        response->set_code(kPluginErrorAlgorithmRuntime);
-        response->set_message("模型执行发生未知异常");
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "模型执行发生未知异常",
+                             response->mutable_status());
         ERRLOG("模型执行发生未知异常");
         return;
     }
     if (rc != 0) {
-        response->set_code(kPluginErrorAlgorithmRuntime);
-        response->set_message("algorithm returned error code " + std::to_string(rc));
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "算法返回错误码 " + std::to_string(rc),
+                             response->mutable_status());
         return;
     }
 
     google::protobuf::Struct parsedResult;
     if (!ParsePluginResultJson(output, &parsedResult)) {
-        response->set_code(kPluginErrorAlgorithmOutput);
-        response->set_message("模型结果必须为 JSON object");
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "模型结果必须为 JSON object",
+                             response->mutable_status());
         return;
     }
 
-    response->set_code(kPluginErrorOk);
-    response->set_message("ok");
-    response->mutable_result()->mutable_result()->CopyFrom(parsedResult);
+    WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, "ok", response->mutable_status());
+    response->mutable_result()->CopyFrom(parsedResult);
 
     INFOLOG("Execute succeeded: algorithm=%s", effectiveAlgorithm.c_str());
 }
@@ -219,21 +212,22 @@ void ModelManagerService::GetExecution(google::protobuf::RpcController* controll
 
 ExecutionOutcome ModelManagerService::ExecuteAsynchronously(const std::string& jobId, const std::string& payloadJson)
 {
-    dcp::plugin::v1::PluginExecuteRequest request;
-    request.set_request_id(jobId);
+    (void)jobId;
+    dcp::plugin::v1::CalculateExecutionRequest request;
     request.set_plugin_id(m_pluginId);
+    request.set_instance_id(m_instanceId);
     request.set_payload_json(payloadJson);
 
-    dcp::plugin::v1::PluginExecuteResponse response;
-    Execute(nullptr, &request, &response, nullptr);
+    dcp::plugin::v1::CalculateExecutionResponse response;
+    CalculateExecution(nullptr, &request, &response, nullptr);
 
     ExecutionOutcome outcome;
-    if (response.code() != kPluginErrorOk || !response.has_result()) {
-        outcome.errorMessage = response.message().empty() ? "模型执行失败" : response.message();
+    if (response.status().code() != dcp::v1::OPERATION_CODE_OK || !response.has_result()) {
+        outcome.errorMessage = response.status().message().empty() ? "模型执行失败" : response.status().message();
         return outcome;
     }
     outcome.success = true;
-    outcome.result.CopyFrom(response.result().result());
+    outcome.result.CopyFrom(response.result());
     return outcome;
 }
 

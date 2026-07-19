@@ -27,8 +27,10 @@ public:
     void Handshake(google::protobuf::RpcController* controller, const dcp::plugin::v1::PluginHandshakeRequest* request,
                    dcp::plugin::v1::PluginHandshakeResponse* response, google::protobuf::Closure* done) override;
 
-    void Execute(google::protobuf::RpcController* controller, const dcp::plugin::v1::PluginExecuteRequest* request,
-                 dcp::plugin::v1::PluginExecuteResponse* response, google::protobuf::Closure* done) override;
+    void CalculateExecution(google::protobuf::RpcController* controller,
+                            const dcp::plugin::v1::CalculateExecutionRequest* request,
+                            dcp::plugin::v1::CalculateExecutionResponse* response,
+                            google::protobuf::Closure* done) override;
 
     void StartExecution(google::protobuf::RpcController* controller,
                         const dcp::plugin::v1::StartExecutionRequest* request,

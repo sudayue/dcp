@@ -1,5 +1,9 @@
 # ModelManager 重构设计方案
 
+> **历史文档**：本文描述早期 ModelManager 重构，涉及的 `scheduler.proto`、`WorkerServiceImpl`、`JobManager`
+> 和 `RemoteJobExecutor` 已被 route_key 执行链替代。当前架构以
+> [common-refactor-plan-01.md](common-refactor-plan-01.md) 和 [../architecture.md](../architecture.md) 为准。
+
 > **实施进度**：Phase 1 ✅｜Phase 2 ⚠️ 偏离原设计｜Phase 3 ✅（gRPC 构建选项仍 TODO）｜Phase 4 ✅｜Phase 5 ✅｜Phase 6 ✅。详见第 12 节。
 
 ## 1. 问题陈述

@@ -37,8 +37,6 @@
 #include "MasterApp.h"
 #include "PortUtils.h"
 #include "RouteWorkerTestServer.h"
-#include "TestHelpers.h"
-#include "scheduler.pb.h"
 
 namespace fs = std::filesystem;
 
@@ -97,20 +95,6 @@ bool IsValidUuid(const std::string& id)
 
 class MasterEndToEndTest : public ::testing::Test
 {
-protected:
-    static void SetUpTestSuite()
-    {
-        dcp::test::TestPluginRuntime::Clear();
-        dcp::test::TestPluginRuntime::Register("bellhop-tl", dcp::test::BlockingAlgorithm::Execute);
-    }
-
-    static void TearDownTestSuite() { dcp::test::TestPluginRuntime::Clear(); }
-
-    void TearDown() override
-    {
-        dcp::test::BlockingAlgorithm::Signal();
-        dcp::test::BlockingAlgorithm::Reset();
-    }
 };
 
 // ==================== HTTP 提交 + 查询流程测试 ====================
@@ -162,10 +146,7 @@ TEST_F(MasterEndToEndTest, Http_SubmitAndQuery_Job)
     EXPECT_NE(queryBody.find("\"job_id\":\"" + jobId + "\""), std::string::npos);
     EXPECT_NE(queryBody.find("\"status\":\""), std::string::npos);
 
-    // 释放阻塞的 bthread
-    dcp::test::BlockingAlgorithm::Signal();
     app.Stop();
-    dcp::test::BlockingAlgorithm::Reset();
 }
 
 // ==================== 系统测试 ====================
@@ -222,9 +203,7 @@ TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd)
     std::string queryBody = queryCntl.response_attachment().to_string();
     EXPECT_NE(queryBody.find("\"job_id\":\"" + jobId + "\""), std::string::npos);
 
-    dcp::test::BlockingAlgorithm::Signal();
     app.Stop();
-    dcp::test::BlockingAlgorithm::Reset();
     fs::remove_all(outputDir, ec);
 }
 
@@ -282,8 +261,6 @@ TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd)
     std::string queryBody = queryCntl.response_attachment().to_string();
     EXPECT_NE(queryBody.find("\"job_id\":\"" + jobId + "\""), std::string::npos);
 
-    dcp::test::BlockingAlgorithm::Signal();
     app.Stop();
-    dcp::test::BlockingAlgorithm::Reset();
     fs::remove_all(outputDir, ec);
 }

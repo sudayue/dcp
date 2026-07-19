@@ -58,8 +58,10 @@ public:
         }
     }
 
-    void Execute(google::protobuf::RpcController* cntl, const dcp::plugin::v1::PluginExecuteRequest* request,
-                 dcp::plugin::v1::PluginExecuteResponse* response, google::protobuf::Closure* done) override
+    void CalculateExecution(google::protobuf::RpcController* cntl,
+                            const dcp::plugin::v1::CalculateExecutionRequest* request,
+                            dcp::plugin::v1::CalculateExecutionResponse* response,
+                            google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard guard(done);
         lastRequest.CopyFrom(*request);
@@ -71,9 +73,9 @@ public:
             return;
         }
 
-        response->set_code(0);
-        response->set_message("executed");
-        (*response->mutable_result()->mutable_result()->mutable_fields())["value"].set_string_value("fake-result");
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
+        response->mutable_status()->set_message("executed");
+        (*response->mutable_result()->mutable_fields())["value"].set_string_value("fake-result");
     }
 
     void HealthCheck(google::protobuf::RpcController* /*cntl*/,
@@ -112,7 +114,7 @@ public:
         (*response->mutable_result()->mutable_fields())["value"].set_string_value("async-result");
     }
 
-    dcp::plugin::v1::PluginExecuteRequest lastRequest;
+    dcp::plugin::v1::CalculateExecutionRequest lastRequest;
     std::function<void()> onExecute;
     std::function<void()> onHealthCheck;
     bool failExecute = false;
@@ -229,23 +231,21 @@ TEST(WorkerComponentLifecycleTest, StopHealthProbeWakesPeriodicWaitPromptly)
     EXPECT_LT(stopLatency.count(), 500);
 }
 
-TEST_F(WorkerComponentTest, RegisterAndExecuteByPluginId)
+TEST_F(WorkerComponentTest, CalculateByRouteUsesRegisteredInstanceIdentity)
 {
     ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));
 
-    dcp::plugin::v1::PluginExecuteRequest req;
-    req.set_plugin_id("abc123def456");
-    req.set_algorithm("my-func");
-    req.set_payload_json(R"({"key":"value"})");
-    req.set_request_id("job-1");
+    dcp::v1::CalculateTaskRequest request;
+    request.set_route_key("abc123def456");
+    request.set_payload_json(R"({"key":"value"})");
+    dcp::v1::CalculateTaskResponse response;
 
-    dcp::plugin::v1::PluginExecuteResponse resp;
-    ASSERT_TRUE(m_workerComponent->Execute(&req, &resp));
-    EXPECT_EQ(resp.code(), 0);
-    EXPECT_EQ(resp.result().result().fields().at("value").string_value(), "fake-result");
+    m_workerComponent->CalculateTask(request, &response);
+
+    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, response.status().code());
+    EXPECT_EQ(response.result().fields().at("value").string_value(), "fake-result");
     EXPECT_EQ(m_pluginService->lastRequest.plugin_id(), "abc123def456");
-    EXPECT_EQ(m_pluginService->lastRequest.algorithm(), "my-func");
-    EXPECT_EQ(m_pluginService->lastRequest.request_id(), "job-1");
+    EXPECT_EQ(m_pluginService->lastRequest.instance_id(), ResolveInstanceId("test-instance-abc123def456"));
 }
 
 TEST_F(WorkerComponentTest, RejectsHandshakeIdentityMismatch)
@@ -291,46 +291,6 @@ TEST_F(WorkerComponentTest, RejectsDisallowedEndpointBeforeHandshake)
     EXPECT_FALSE(m_workerComponent->HasPlugin("endpoint-plugin"));
 }
 
-TEST_F(WorkerComponentTest, RegisterAndExecuteByCatalogId)
-{
-    ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ 42, {"my-func"}));
-
-    dcp::plugin::v1::PluginExecuteRequest req;
-    req.set_id(42);
-    req.set_algorithm("my-func");
-    req.set_payload_json("{}");
-
-    dcp::plugin::v1::PluginExecuteResponse resp;
-    ASSERT_TRUE(m_workerComponent->Execute(&req, &resp));
-    EXPECT_EQ(resp.code(), 0);
-    EXPECT_EQ(m_pluginService->lastRequest.plugin_id(), "abc123def456");
-}
-
-TEST_F(WorkerComponentTest, ExecuteUnknownPluginIdFails)
-{
-    dcp::plugin::v1::PluginExecuteRequest req;
-    req.set_plugin_id("not-registered");
-    req.set_algorithm("my-func");
-    req.set_payload_json("{}");
-
-    dcp::plugin::v1::PluginExecuteResponse resp;
-    EXPECT_FALSE(m_workerComponent->Execute(&req, &resp));
-    EXPECT_EQ(resp.code(), kPluginErrorUnknownAlgorithm);
-}
-
-TEST_F(WorkerComponentTest, ExecuteWithoutRouteTargetFailsEvenWhenCatalogZeroExists)
-{
-    ASSERT_TRUE(RegisterPlugin("catalog-zero-plugin", 0, {"my-func"}));
-
-    dcp::plugin::v1::PluginExecuteRequest req;
-    req.set_algorithm("my-func");
-    req.set_payload_json("{}");
-
-    dcp::plugin::v1::PluginExecuteResponse resp;
-    EXPECT_FALSE(m_workerComponent->Execute(&req, &resp));
-    EXPECT_EQ(resp.code(), kPluginErrorMissingParam);
-}
-
 TEST_F(WorkerComponentTest, ListAlgorithmsAfterRegister)
 {
     ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"func-a", "func-b"}));
@@ -362,87 +322,6 @@ TEST_F(WorkerComponentTest, ReRegisterSamePortIsIdempotent)
     EXPECT_TRUE(RegisterPluginAt("abc123def456", "same-instance", m_pluginPort, -1, {"my-func"}, &secondRegistration));
     EXPECT_EQ(1u, m_workerComponent->GetPluginCount());
     EXPECT_EQ(firstRegistration.lease_ttl_ms(), secondRegistration.lease_ttl_ms());
-
-    // 幂等重注册后仍可正常执行
-    dcp::plugin::v1::PluginExecuteRequest req;
-    req.set_plugin_id("abc123def456");
-    req.set_algorithm("my-func");
-    req.set_payload_json("{}");
-    dcp::plugin::v1::PluginExecuteResponse resp;
-    ASSERT_TRUE(m_workerComponent->Execute(&req, &resp));
-    EXPECT_EQ(resp.code(), 0);
-}
-
-// 层 2：插件进程死亡后连续两次执行传输失败才驱逐，避免瞬时网络故障误杀
-TEST_F(WorkerComponentTest, ExecuteEvictsDeadPluginRoute)
-{
-    ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));
-    ASSERT_EQ(1u, m_workerComponent->GetPluginCount());
-
-    // 模拟插件进程崩溃：停掉插件 RPC Server
-    m_pluginServer->Stop(0);
-    m_pluginServer->Join();
-
-    dcp::plugin::v1::PluginExecuteRequest req;
-    req.set_plugin_id("abc123def456");
-    req.set_algorithm("my-func");
-    req.set_payload_json("{}");
-    dcp::plugin::v1::PluginExecuteResponse resp;
-    // 第一次失败只累计失败次数，路由仍保留
-    EXPECT_FALSE(m_workerComponent->Execute(&req, &resp));
-    EXPECT_EQ(resp.code(), kPluginErrorTransportError);
-    EXPECT_EQ(1u, m_workerComponent->GetPluginCount());
-
-    // 第二次连续失败达到阈值，驱逐该实例
-    dcp::plugin::v1::PluginExecuteResponse secondFailureResponse;
-    EXPECT_FALSE(m_workerComponent->Execute(&req, &secondFailureResponse));
-    EXPECT_EQ(secondFailureResponse.code(), kPluginErrorTransportError);
-    EXPECT_EQ(0u, m_workerComponent->GetPluginCount());
-
-    // 死路由已清除，再次执行报 unknown algorithm
-    dcp::plugin::v1::PluginExecuteResponse resp2;
-    EXPECT_FALSE(m_workerComponent->Execute(&req, &resp2));
-    EXPECT_EQ(resp2.code(), kPluginErrorUnknownAlgorithm);
-}
-
-TEST_F(WorkerComponentTest, StaleExecuteFailureDoesNotEvictReplacementInstance)
-{
-    constexpr const char* kPluginId = "replaceable-plugin";
-    ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-old", m_pluginPort, -1, {"my-func"}));
-
-    FakePluginRuntimeService replacementService;
-    brpc::Server replacementServer;
-    ASSERT_EQ(replacementServer.AddService(&replacementService, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
-    brpc::ServerOptions options;
-    options.idle_timeout_sec = -1;
-    ASSERT_EQ(replacementServer.Start("127.0.0.1:0", &options), 0);
-    const int replacementPort = replacementServer.listen_address().port;
-
-    std::atomic<bool> replacementRegistered{false};
-    m_pluginService->failExecute = true;
-    m_pluginService->onExecute = [&]() {
-        replacementRegistered.store(RegisterPluginAt(kPluginId, "instance-new", replacementPort, -1, {"my-func"}),
-                                    std::memory_order_release);
-    };
-
-    dcp::plugin::v1::PluginExecuteRequest request;
-    request.set_plugin_id(kPluginId);
-    request.set_algorithm("my-func");
-    dcp::plugin::v1::PluginExecuteResponse response;
-    EXPECT_FALSE(m_workerComponent->Execute(&request, &response));
-    ASSERT_TRUE(replacementRegistered.load(std::memory_order_acquire));
-    EXPECT_TRUE(m_workerComponent->HasPlugin(kPluginId));
-
-    // 旧实例第二次失败后才会被驱逐，新实例随后承接请求。
-    dcp::plugin::v1::PluginExecuteResponse secondOldResponse;
-    EXPECT_FALSE(m_workerComponent->Execute(&request, &secondOldResponse));
-    dcp::plugin::v1::PluginExecuteResponse replacementResponse;
-    EXPECT_TRUE(m_workerComponent->Execute(&request, &replacementResponse));
-    EXPECT_EQ(replacementResponse.result().result().fields().at("value").string_value(), "fake-result");
-    EXPECT_EQ(replacementService.lastRequest.plugin_id(), kPluginId);
-
-    replacementServer.Stop(0);
-    replacementServer.Join();
 }
 
 TEST_F(WorkerComponentTest, StaleHealthFailureDoesNotEvictReplacementInstance)

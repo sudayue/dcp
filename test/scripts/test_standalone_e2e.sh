@@ -1,54 +1,26 @@
 #!/usr/bin/env bash
-#
-# Standalone 模式 HTTP 端到端测试：
-# 1. 启动 dcp_standalone 单进程
-# 2. 校验 algorithms / calculate / status / cleanup
-#
-# 与分布式 test_http_e2e.sh 的区别：
-# - 仅需启动一个 dcp_standalone 进程（无需 master + worker + plugin）
-#
-# 注意：本脚本当前未接线（未注册到 ctest / run_tests.sh），且 standalone 不会
-# 自动拉起 PluginHost，脚本也未启动插件进程，因此 bellhop-tl 算法无法执行、
-# 跑不通。原「静态链接进程内执行」描述随 LocalJobExecutor + AlgorithmRegistry
-# 架构一并移除。如需恢复单机端到端测试，应基于真实 bellhop 插件进程 +
-# RegisterPlugin RPC 路径重新编写（先拉起插件进程再跑校验）。
+
+# 真实 Standalone + Plugin Process 同步和异步链路。
 
 set -euo pipefail
 
-MODE="debug"
+# 测试只访问本机回环端点，不允许继承开发环境的 HTTP 代理。
+export NO_PROXY="127.0.0.1,localhost"
+export no_proxy="127.0.0.1,localhost"
+
 BUILD_DIR=""
-STANDALONE_PORT="18710"
-TIMEOUT=120
+STANDALONE_PORT=18810
+PLUGIN_PORT=18821
+TIMEOUT=30
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-
-STANDALONE_PID=""
 RUNTIME_ROOT=""
-JOB_ID=""
-RUNTIME_BASE_DIR="${ROOT_DIR}/build/runtime/test-standalone-e2e"
-
-usage() {
-    cat <<'EOF'
-用法:
-  ./test/scripts/test_standalone_e2e.sh --mode debug
-  ./test/scripts/test_standalone_e2e.sh --build-dir /abs/path/to/build/debug
-
-选项:
-  --mode <debug|release>     构建模式，默认 debug
-  --build-dir <dir>          直接指定构建目录，优先级高于 --mode
-  --port <port>              Standalone 端口，默认 18710
-  --timeout <seconds>        总超时，默认 120
-  --help                     显示帮助
-EOF
-}
+STANDALONE_PID=""
+PLUGIN_PID=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --mode)
-            MODE="$2"
-            shift 2
-            ;;
         --build-dir)
             BUILD_DIR="$2"
             shift 2
@@ -61,127 +33,46 @@ while [[ $# -gt 0 ]]; do
             TIMEOUT="$2"
             shift 2
             ;;
-        --help|-h)
-            usage
-            exit 0
-            ;;
         *)
             echo "未知参数: $1" >&2
-            exit 1
+            exit 2
             ;;
     esac
 done
 
-if [[ -z "${BUILD_DIR}" ]]; then
-    BUILD_DIR="${ROOT_DIR}/build/${MODE}"
-fi
-
+BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build/debug}"
 STANDALONE_BIN="${BUILD_DIR}/src/standalone/dcp_standalone"
-
-# ==================== 辅助函数 ====================
-
-require_tool() {
-    if ! command -v "$1" >/dev/null 2>&1; then
-        echo "缺少依赖工具: $1" >&2
-        exit 1
-    fi
-}
-
-require_file() {
-    if [[ ! -e "$1" ]]; then
-        echo "缺少文件: $1" >&2
-        exit 1
-    fi
-}
-
-json_value() {
-    local _default="${2:-}"
-    python3 -c "
-import json, sys
-obj = json.load(sys.stdin)
-keys = '$1'.split('.')
-v = obj
-for k in keys:
-    if isinstance(v, dict) and k in v:
-        v = v[k]
-    else:
-        v = None
-        break
-if v is None:
-    sys.stdout.write('$_default')
-elif isinstance(v, (dict, list)):
-    sys.stdout.write(json.dumps(v))
-else:
-    sys.stdout.write(str(v))
-" "$@"
-}
-
-json_has_field() {
-    python3 -c "
-import json, sys
-obj = json.load(sys.stdin)
-keys = '$1'.split('.')
-v = obj
-for k in keys:
-    if isinstance(v, dict) and k in v:
-        v = v[k]
-    else:
-        sys.exit(1)
-sys.exit(0 if v else 1)
-"
-}
-
-json_contains_value() {
-    python3 -c "
-import json, sys
-obj = json.load(sys.stdin)
-keys = '$1'.split('.')
-v = obj
-for k in keys:
-    if isinstance(v, dict) and k in v:
-        v = v[k]
-    else:
-        sys.exit(1)
-if isinstance(v, list):
-    for item in v:
-        if isinstance(item, dict):
-            if item.get('name') == '$2':
-                sys.exit(0)
-        elif isinstance(item, str) and item == '$2':
-            sys.exit(0)
-    sys.exit(1)
-elif isinstance(v, str):
-    sys.exit(0 if '$2' in v else 1)
-sys.exit(1)
-"
-}
+PLUGIN_HOST_BIN="${BUILD_DIR}/plugin_host/dcp_plugin_host"
+PLUGIN_DIR="${BUILD_DIR}/plugins/demo_model"
+PLUGIN_LIBRARY="${PLUGIN_DIR}/lib/libdcp_demo_model_plugin.so"
 
 cleanup() {
     local exit_code=$?
+    if [[ -n "${PLUGIN_PID}" ]] && kill -0 "${PLUGIN_PID}" >/dev/null 2>&1; then
+        kill "${PLUGIN_PID}" >/dev/null 2>&1 || true
+        wait "${PLUGIN_PID}" >/dev/null 2>&1 || true
+    fi
     if [[ -n "${STANDALONE_PID}" ]] && kill -0 "${STANDALONE_PID}" >/dev/null 2>&1; then
         kill "${STANDALONE_PID}" >/dev/null 2>&1 || true
         wait "${STANDALONE_PID}" >/dev/null 2>&1 || true
     fi
-    if [[ -n "${RUNTIME_ROOT}" ]] && [[ -d "${RUNTIME_ROOT}" ]]; then
+    if [[ -n "${RUNTIME_ROOT}" && "${RUNTIME_ROOT}" == "${ROOT_DIR}/build/runtime/test-standalone-e2e/"* ]]; then
         rm -rf "${RUNTIME_ROOT}"
     fi
     exit "${exit_code}"
 }
 trap cleanup EXIT
 
-allocate_runtime_root() {
-    mkdir -p "${RUNTIME_BASE_DIR}"
-    RUNTIME_ROOT="${RUNTIME_BASE_DIR}/run-${STANDALONE_PORT}-$$"
-    rm -rf "${RUNTIME_ROOT}"
-    mkdir -p "${RUNTIME_ROOT}/logs"
-    mkdir -p "${RUNTIME_ROOT}/outputs"
+json_value() {
+    python3 -c "import json,sys; value=json.load(sys.stdin); print(value.get('$1', ''))"
 }
 
-wait_http_ready() {
-    local url="$1"
-    local retries="$2"
-    for _ in $(seq 1 "${retries}"); do
-        if curl -s -o /dev/null "${url}" 2>/dev/null; then
+wait_for_algorithm() {
+    local deadline=$((SECONDS + TIMEOUT))
+    while ((SECONDS < deadline)); do
+        local response
+        response="$(curl -fsS "http://127.0.0.1:${STANDALONE_PORT}/api/dcp/v1/algorithms" 2>/dev/null || true)"
+        if grep -q 'demo_model-tl' <<<"${response}"; then
             return 0
         fi
         sleep 0.1
@@ -189,124 +80,87 @@ wait_http_ready() {
     return 1
 }
 
-setup_library_path() {
-    # Conan 模式：二进制 RPATH（DT_RPATH，可传递给传递依赖）已内嵌全部 Conan cache
-    # libdir，无需注入 LD_LIBRARY_PATH。仅 source conanrun.sh 兜底（部分环境 RPATH
-    # 解析受限时仍可解析 Conan cache 依赖）。
-    if [[ -f "${BUILD_DIR}/conanrun.sh" ]]; then
-        # shellcheck disable=SC1091
-        source "${BUILD_DIR}/conanrun.sh"
-    fi
-}
-
-start_standalone() {
-    local standalone_log="${RUNTIME_ROOT}/standalone.log"
-
-    (
-        cd "${ROOT_DIR}"
-        "${STANDALONE_BIN}" \
-            --flagfile="${ROOT_DIR}/config/standalone.conf" \
-            --port="${STANDALONE_PORT}" \
-            --logging_dir="${RUNTIME_ROOT}/logs"
-    ) > "${standalone_log}" 2>&1 &
-    STANDALONE_PID=$!
-
-    if ! wait_http_ready "http://127.0.0.1:${STANDALONE_PORT}/api/dcp/v1/algorithms" 100; then
-        echo "Standalone 启动超时" >&2
-        sed -n '1,120p' "${standalone_log}" >&2 || true
-        exit 1
-    fi
-}
-
-assert_http_ok() {
-    local response="$1"
-    local http_code
-    http_code="$(echo "${response}" | tail -1)"
-    if [[ "${http_code}" != "200" ]]; then
-        echo "HTTP 请求失败: ${http_code}" >&2
-        echo "${response}" | sed '$d' >&2
-        exit 1
-    fi
-}
-
-run_http_checks() {
-    local base_url="http://127.0.0.1:${STANDALONE_PORT}"
-
-    # 1. 校验 algorithms 列表包含 bellhop-tl
-    local algorithms_resp
-    algorithms_resp="$(curl -s -w '\n%{http_code}' "${base_url}/api/dcp/v1/algorithms")"
-    assert_http_ok "${algorithms_resp}"
-    local algorithms_body
-    algorithms_body="$(echo "${algorithms_resp}" | sed '$d')"
-    if ! echo "${algorithms_body}" | json_contains_value "algorithms" "bellhop-tl"; then
-        echo "algorithms 列表中未找到 bellhop-tl" >&2
-        echo "${algorithms_body}" >&2
-        exit 1
-    fi
-    echo "[OK] algorithms 列表包含 bellhop-tl"
-
-    # 2. 提交计算作业（使用简化的 bellhop 参数）
-    local payload='{"freq":100,"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[50.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]},"interpType":"cLinear","AttnUnit":"dB/lambda","Thorp":false,"Dim2":{"C2D":[],"Distance":[]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]},"is_outpres":false}'
-    local calculate_resp
-    calculate_resp="$(curl -s -w '\n%{http_code}' \
-        -X POST "${base_url}/api/dcp/v1/plugins/bellhop-tl/jobs/calculate" \
-        -H 'Content-Type: application/json' \
-        -d "${payload}")"
-    assert_http_ok "${calculate_resp}"
-
-    # 3. 解析 job_id
-    local calculate_body
-    calculate_body="$(echo "${calculate_resp}" | sed '$d')"
-    JOB_ID="$(echo "${calculate_body}" | json_value "job_id")"
-    if [[ -z "${JOB_ID}" ]]; then
-        echo "无法从 calculate 响应解析 job_id" >&2
-        echo "${calculate_body}" >&2
-        exit 1
-    fi
-    echo "[OK] 作业已提交: ${JOB_ID}"
-
-    # 4. 轮询作业状态
-    local deadline=$((SECONDS + TIMEOUT))
-    local final_status="UNKNOWN"
-    while (( SECONDS < deadline )); do
-        local status_resp
-        status_resp="$(curl -s -w '\n%{http_code}' "${base_url}/api/dcp/v1/jobs/status?job_id=${JOB_ID}")"
-        assert_http_ok "${status_resp}"
-        local status_body
-        status_body="$(echo "${status_resp}" | sed '$d')"
-        final_status="$(echo "${status_body}" | json_value "status" "UNKNOWN")"
-        if [[ "${final_status}" == "SUCCESS" ]]; then
-            if ! echo "${status_body}" | json_has_field "result"; then
-                echo "作业成功但缺少 result" >&2
-                echo "${status_body}" >&2
-                exit 1
-            fi
-            break
-        fi
-        if [[ "${final_status}" == "FAILED" || "${final_status}" == "REJECTED" ]]; then
-            echo "作业失败" >&2
-            echo "${status_body}" >&2
-            exit 1
-        fi
-        sleep 0.2
-    done
-    if [[ "${final_status}" != "SUCCESS" ]]; then
-        echo "作业状态轮询超时，最终状态: ${final_status}" >&2
-        exit 1
-    fi
-    echo "[OK] 作业执行成功: ${JOB_ID}"
+post_json() {
+    local path="$1"
+    curl -fsS -X POST "http://127.0.0.1:${STANDALONE_PORT}${path}" \
+        -H 'Content-Type: application/json' -d '{"value":9}'
 }
 
 main() {
-    require_tool curl
-    require_tool python3
-    require_file "${STANDALONE_BIN}"
+    command -v curl >/dev/null
+    command -v python3 >/dev/null
+    for required_file in "${STANDALONE_BIN}" "${PLUGIN_HOST_BIN}" "${PLUGIN_DIR}/plugin.yaml" "${PLUGIN_LIBRARY}"; do
+        if [[ ! -f "${required_file}" ]]; then
+            echo "缺少真实进程测试文件: ${required_file}" >&2
+            exit 1
+        fi
+    done
 
-    setup_library_path
-    allocate_runtime_root
+    mkdir -p "${ROOT_DIR}/build/runtime/test-standalone-e2e"
+    RUNTIME_ROOT="$(mktemp -d "${ROOT_DIR}/build/runtime/test-standalone-e2e/run-XXXXXX")"
+    mkdir -p "${RUNTIME_ROOT}/Config" "${RUNTIME_ROOT}/logs" "${RUNTIME_ROOT}/data"
+    cat >"${RUNTIME_ROOT}/Config/dcp.yaml" <<YAML
+standalone:
+  port: ${STANDALONE_PORT}
+  plugin_database_path: "data/plugins.db"
+  allowed_plugin_endpoint_hosts: []
+logging:
+  level: "INFO"
+  console: false
+YAML
 
-    start_standalone
-    run_http_checks
+    (cd "${RUNTIME_ROOT}" && "${STANDALONE_BIN}" --config=Config/dcp.yaml) \
+        >"${RUNTIME_ROOT}/standalone.log" 2>&1 &
+    STANDALONE_PID=$!
+
+    local deadline=$((SECONDS + TIMEOUT))
+    while ((SECONDS < deadline)); do
+        if curl -fsS -o /dev/null "http://127.0.0.1:${STANDALONE_PORT}/status" 2>/dev/null; then
+            break
+        fi
+        sleep 0.1
+    done
+
+    (cd "${RUNTIME_ROOT}" && "${PLUGIN_HOST_BIN}" "127.0.0.1:${PLUGIN_PORT}" -1 "${PLUGIN_DIR}" \
+        "${PLUGIN_LIBRARY}") >"${RUNTIME_ROOT}/plugin.log" 2>&1 &
+    PLUGIN_PID=$!
+    wait_for_algorithm
+
+    local response
+    response="$(post_json '/api/dcp/v1/plugins/demo_model/calculate')"
+    if [[ "$(printf '%s' "${response}" | json_value status)" != "SUCCESS" ]] ||
+        ! grep -q 'DemoModel v1.0' <<<"${response}"; then
+        echo "Standalone 同步计算失败: ${response}" >&2
+        exit 1
+    fi
+
+    response="$(post_json '/api/dcp/v1/plugins/demo_model/jobs')"
+    local job_id
+    job_id="$(printf '%s' "${response}" | json_value job_id)"
+    if [[ -z "${job_id}" ]]; then
+        echo "Standalone 异步创建失败: ${response}" >&2
+        exit 1
+    fi
+
+    deadline=$((SECONDS + TIMEOUT))
+    while ((SECONDS < deadline)); do
+        response="$(curl -fsS "http://127.0.0.1:${STANDALONE_PORT}/api/dcp/v1/jobs/${job_id}")"
+        local status
+        status="$(printf '%s' "${response}" | json_value status)"
+        if [[ "${status}" == "SUCCESS" ]]; then
+            grep -q 'DemoModel v1.0' <<<"${response}"
+            echo "真实 Standalone 进程链路通过"
+            return 0
+        fi
+        if [[ "${status}" == "FAILED" ]]; then
+            echo "Standalone 异步任务失败: ${response}" >&2
+            exit 1
+        fi
+        sleep 0.1
+    done
+
+    echo "Standalone 异步任务查询超时: ${job_id}" >&2
+    exit 1
 }
 
 main "$@"

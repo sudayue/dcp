@@ -26,13 +26,9 @@ add_library(dcp_master_core STATIC
     MasterConfig.cpp
     Gateway/MasterHttpGateway.cpp
     Gateway/WorkerControlGateway.cpp
-    Job/JobManager.cpp
     Job/RouteJobCoordinator.cpp
-    Job/JobDispatcher.cpp
     Scheduler/WorkerDirectory.cpp
     Scheduler/WorkerChannelPool.cpp
-    Scheduler/RemoteJobExecutor.cpp
-    Job/JobRuntime.cpp
 )
 
 target_include_directories(dcp_master_core

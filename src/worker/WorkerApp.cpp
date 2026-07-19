@@ -19,7 +19,6 @@
 
 #include "PluginManager/PluginRegService.h"
 #include "Base/Uuid.h"
-#include "scheduler.pb.h"
 #include "Log/Log.h"
 
 namespace dcp {
@@ -36,8 +35,7 @@ WorkerApp::WorkerApp(const Options& options)
       m_allowedPluginEndpointHosts(options.allowedPluginEndpointHosts),
       m_workerComponent(static_cast<std::size_t>(options.maxConcurrency > 0 ? options.maxConcurrency : 4)),
       m_schedulerClient(),
-      m_rpcServer(),
-      m_workerService()
+      m_rpcServer()
 {
 }
 
@@ -105,16 +103,9 @@ bool WorkerApp::Start()
 
     const int maxConcurrency = m_maxConcurrency > 0 ? m_maxConcurrency : 4;
 
-    // 步骤 2：启动 RPC Server，同时暴露 WorkerService（给 Master）
-    // 与 ModelRegistryService（给 PluginHost 自注册）
+    // 步骤 2：启动 RPC Server，同时暴露任务服务和插件注册服务。
     m_rpcServer.reset(new brpc::Server());
-    m_workerService.reset(new WorkerServiceImpl(&m_workerComponent));
     m_workerExecutionService.reset(new WorkerExecutionServiceImpl(&m_workerComponent));
-
-    if (m_rpcServer->AddService(m_workerService.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        ERRLOG("Failed to add WorkerService to RPC server");
-        return false;
-    }
 
     if (m_rpcServer->AddService(m_workerExecutionService.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("Failed to add WorkerExecutionService to RPC server");
@@ -200,8 +191,7 @@ void WorkerApp::Stop()
     // （必须在销毁成员前完成，避免 UAF）
     StopReportBthread();
 
-    // 步骤 4：销毁 WorkerServiceImpl
-    m_workerService.reset();
+    // 步骤 4：销毁 WorkerExecutionServiceImpl
     m_workerExecutionService.reset();
 
     // 步骤 5：清空 WorkerComponent 的路由表与 Channel 池（内含 StopHealthProbe）

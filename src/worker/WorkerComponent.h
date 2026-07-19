@@ -6,9 +6,7 @@
  *   - PluginRegistry（plugin_id → 插件实例路由）
  *   - PluginRegService（接收插件注册 RPC）
  *   - brpc Channel 缓存
- *   - Execute（执行入口）
- *
- * 实现 PluginRuntime 接口，可直接注入 WorkerServiceImpl。
+ *   - 同步计算与异步任务执行入口
  */
 
 #ifndef DCP_WORKER_WORKER_COMPONENT_H
@@ -29,10 +27,9 @@
 
 #include "PluginManager/PluginMetadataStore.h"
 #include "PluginManager/PluginRegistry.h"
-#include "PluginManager/PluginRuntime.h"
 #include "Task/TaskCoordinator.h"
 #include "plugin_runtime.pb.h"
-#include "scheduler.pb.h"
+#include "worker_control.pb.h"
 
 namespace dcp {
 
@@ -47,14 +44,14 @@ class PluginRegService;
  *   1. 启动 PluginRegService 接收插件注册
  *   2. 维护 PluginRegistry（plugin_id → instance route）
  *   3. 管理 brpc Channel 池（endpoint + instance_id → Channel + Stub）
- *   4. 提供 PluginRuntime::Execute() 入口给 WorkerServiceImpl 调用
+ *   4. 提供 CalculateTask、StartTask 和 GetTask 入口给 WorkerExecutionServiceImpl 调用
  *
  */
-class WorkerComponent : public PluginRuntime
+class WorkerComponent
 {
 public:
     explicit WorkerComponent(std::size_t maxTasks = 4);
-    ~WorkerComponent() override;
+    ~WorkerComponent();
 
     WorkerComponent(const WorkerComponent&) = delete;
     WorkerComponent& operator=(const WorkerComponent&) = delete;
@@ -76,21 +73,11 @@ public:
     /** @brief 根据 catalog id 反向查找 plugin_id */
     std::optional<std::string> FindPluginIdById(int id) const;
 
-    // ========== PluginRuntime 接口 ==========
-
-    /**
-     * @brief 执行插件计算
-     *
-     * 路由目标由 oneof 保证唯一，解析到实例快照后通过 brpc Channel 调用插件进程。
-     */
-    bool Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
-                 dcp::plugin::v1::PluginExecuteResponse* response) override;
-
     /** @brief 列出所有已注册的 function 名 */
-    std::vector<std::string> ListAlgorithms() const override;
+    std::vector<std::string> ListAlgorithms() const;
 
     /** @brief 清空路由表与缓存的 Channel */
-    void StopAll() override;
+    void StopAll();
 
     /** @brief 启动后台健康探测 bthread（层 3：清理崩溃且永不重注册的插件残留） */
     void StartHealthProbe();
@@ -139,12 +126,6 @@ public:
     std::vector<std::pair<std::string, std::string>> ListLegacyPluginRoutes() const;
 
 private:
-    /**
-     * @brief 对指定 plugin_id 执行 RPC 调用
-     */
-    bool ExecuteByPluginId(const std::string& pluginId, const dcp::plugin::v1::PluginExecuteRequest& request,
-                           dcp::plugin::v1::PluginExecuteResponse* response);
-
     /**
      * @brief 驱逐失效插件（层 2 / 层 3 共用）
      *

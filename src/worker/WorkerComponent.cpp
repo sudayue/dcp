@@ -16,7 +16,6 @@
 #include <bthread/bthread.h>
 #include <nlohmann/json.hpp>
 
-#include "Base/Uuid.h"
 #include "Log/Log.h"
 #include "PluginManager/PluginRegService.h"
 #include "Protocol/ProtocolValidation.h"
@@ -90,49 +89,6 @@ std::optional<std::string> WorkerComponent::FindPluginByFunction(const std::stri
 std::optional<std::string> WorkerComponent::FindPluginIdById(int id) const
 {
     return m_registry->ResolveModelPluginId(id);
-}
-
-// ========== PluginRuntime 接口 ==========
-
-bool WorkerComponent::Execute(const dcp::plugin::v1::PluginExecuteRequest* request,
-                              dcp::plugin::v1::PluginExecuteResponse* response)
-{
-    if (!request) {
-        ERRLOG("null request");
-        return false;
-    }
-    if (!response) {
-        ERRLOG("null response");
-        return false;
-    }
-
-    std::string pluginId;
-    switch (request->route_target_case()) {
-        case dcp::plugin::v1::PluginExecuteRequest::kId: {
-            auto foundPluginId = FindPluginIdById(request->id());
-            if (!foundPluginId.has_value()) {
-                response->set_code(kPluginErrorUnknownAlgorithm);
-                response->set_message("未找到 catalog id 对应的插件: " + std::to_string(request->id()));
-                return false;
-            }
-            pluginId = *foundPluginId;
-            break;
-        }
-        case dcp::plugin::v1::PluginExecuteRequest::kPluginId:
-            if (request->plugin_id().empty() || !HasPlugin(request->plugin_id())) {
-                response->set_code(kPluginErrorUnknownAlgorithm);
-                response->set_message("未找到 plugin_id 对应的插件: " + request->plugin_id());
-                return false;
-            }
-            pluginId = request->plugin_id();
-            break;
-        case dcp::plugin::v1::PluginExecuteRequest::ROUTE_TARGET_NOT_SET:
-            response->set_code(kPluginErrorMissingParam);
-            response->set_message("缺少插件路由目标");
-            return false;
-    }
-
-    return ExecuteByPluginId(pluginId, *request, response);
 }
 
 std::vector<std::string> WorkerComponent::ListAlgorithms() const
@@ -292,15 +248,14 @@ void WorkerComponent::CalculateTask(const dcp::v1::CalculateTaskRequest& request
         return;
     }
 
-    dcp::plugin::v1::PluginExecuteRequest pluginRequest;
-    pluginRequest.set_request_id(GenerateUuidV4());
+    dcp::plugin::v1::CalculateExecutionRequest pluginRequest;
     pluginRequest.set_plugin_id(target->pluginId);
+    pluginRequest.set_instance_id(target->instanceId);
     pluginRequest.set_payload_json(request.payload_json());
-    pluginRequest.set_timeout_ms(static_cast<int32_t>(kDefaultPluginTimeoutMs));
-    dcp::plugin::v1::PluginExecuteResponse pluginResponse;
+    dcp::plugin::v1::CalculateExecutionResponse pluginResponse;
     brpc::Controller controller;
-    controller.set_timeout_ms(pluginRequest.timeout_ms());
-    entry->stub->Execute(&controller, &pluginRequest, &pluginResponse, nullptr);
+    controller.set_timeout_ms(kDefaultPluginTimeoutMs);
+    entry->stub->CalculateExecution(&controller, &pluginRequest, &pluginResponse, nullptr);
     if (controller.Failed()) {
         RecordPluginHealthFailure(route, "calculate transport failure");
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
@@ -308,14 +263,8 @@ void WorkerComponent::CalculateTask(const dcp::v1::CalculateTaskRequest& request
         return;
     }
     m_registry->RecordHealthSuccess(route.Identity());
-    if (pluginResponse.code() != kPluginErrorOk) {
-        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_INTERNAL_ERROR);
-        response->mutable_status()->set_message(pluginResponse.message());
-        return;
-    }
-    response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
-    response->mutable_status()->set_message(pluginResponse.message());
-    response->mutable_result()->CopyFrom(pluginResponse.result().result());
+    response->mutable_status()->CopyFrom(pluginResponse.status());
+    response->mutable_result()->CopyFrom(pluginResponse.result());
 }
 
 std::size_t WorkerComponent::ActiveTaskCount() const
@@ -383,60 +332,6 @@ void* WorkerComponent::HealthProbeRoutine(void* arg)
         nextHealthProbeUs -= kLeaseCleanupIntervalUs;
     }
     return nullptr;
-}
-
-// ========== 内部执行 ==========
-
-bool WorkerComponent::ExecuteByPluginId(const std::string& pluginId,
-                                        const dcp::plugin::v1::PluginExecuteRequest& request,
-                                        dcp::plugin::v1::PluginExecuteResponse* response)
-{
-    // ① 查找路由
-    auto route = m_registry->FindRoute(pluginId);
-    if (!route.has_value()) {
-        response->set_code(kPluginErrorUnknownAlgorithm);
-        response->set_message("插件未注册: " + pluginId);
-        ERRLOG("plugin_id '%s' not found", pluginId.c_str());
-        return false;
-    }
-
-    // ② 获取或创建 Channel
-    auto entry = GetOrCreateChannel(*route);
-    if (!entry || !entry->stub) {
-        response->set_code(kPluginErrorTransportError);
-        response->set_message("无法连接插件实例: " + route->advertisedEndpoint);
-        return false;
-    }
-
-    // ③ 构造请求，保留原始 request_id 与超时
-    dcp::plugin::v1::PluginExecuteRequest execRequest;
-    execRequest.set_algorithm(request.algorithm());
-    execRequest.set_payload_json(request.payload_json());
-    execRequest.set_plugin_id(pluginId);
-    execRequest.set_request_id(request.request_id());
-    execRequest.set_timeout_ms(request.timeout_ms() > 0 ? request.timeout_ms()
-                                                        : static_cast<int32_t>(kDefaultPluginTimeoutMs));
-
-    INFOLOG("plugin_id=%s function=%s payload_len=%zu", pluginId.c_str(), request.algorithm().c_str(),
-            request.payload_json().size());
-
-    // ④ 执行 RPC
-    brpc::Controller cntl;
-    cntl.set_timeout_ms(execRequest.timeout_ms());
-    entry->stub->Execute(&cntl, &execRequest, response, nullptr);
-
-    if (cntl.Failed()) {
-        WARNLOG("插件执行 RPC 失败: plugin_id=%s instance_id=%s endpoint=%s error=%s", pluginId.c_str(),
-                route->instanceId.c_str(), route->advertisedEndpoint.c_str(), cntl.ErrorText().c_str());
-        RecordPluginHealthFailure(*route, "execute transport failure");
-        response->set_code(kPluginErrorTransportError);
-        response->set_message(std::string("插件执行 RPC 失败: ") + cntl.ErrorText());
-        return false;
-    }
-
-    m_registry->RecordHealthSuccess(route->Identity());
-
-    return true;
 }
 
 // ========== 插件管理服务访问 ==========

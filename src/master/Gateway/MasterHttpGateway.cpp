@@ -12,8 +12,6 @@
 #include <google/protobuf/util/json_util.h>
 #include <nlohmann/json.hpp>
 
-#include "Job/JobManager.h"
-#include "Job/JobModel.h"
 #include "Job/RouteJobCoordinator.h"
 #include "Log/Log.h"
 #include "Protocol/ProtocolValidation.h"
@@ -21,6 +19,17 @@
 
 namespace dcp {
 namespace {
+
+enum class ErrorCode
+{
+    kOk = 0,
+    kInvalidArgument = 1001,
+    kNotFound = 1002,
+    kConflict = 1003,
+    kInternal = 2001,
+    kUnavailable = 2002,
+    kTimeout = 2003,
+};
 
 struct JobRouteTarget
 {
@@ -436,9 +445,8 @@ void WriteHttpProtoJsonResponse(brpc::Controller* controller, const google::prot
 
 }  // namespace
 
-MasterHttpGateway::MasterHttpGateway(JobManager& jobManager, RouteJobCoordinator& routeJobCoordinator,
-                                     WorkerDirectory& workerDirectory)
-    : m_jobManager(jobManager), m_routeJobCoordinator(routeJobCoordinator), m_workerDirectory(workerDirectory)
+MasterHttpGateway::MasterHttpGateway(RouteJobCoordinator& routeJobCoordinator, WorkerDirectory& workerDirectory)
+    : m_routeJobCoordinator(routeJobCoordinator), m_workerDirectory(workerDirectory)
 {
 }
 
@@ -589,7 +597,14 @@ void MasterHttpGateway::ListAlgorithms(google::protobuf::RpcController* controll
     (void)controller;
     (void)request;
     brpc::ClosureGuard doneGuard(done);
-    m_jobManager.ListAlgorithms(response);
+    response->set_code(static_cast<int>(ErrorCode::kOk));
+    response->set_message("ok");
+    for (const auto& algorithm : m_workerDirectory.ListAlgorithms()) {
+        auto* info = response->add_algorithms();
+        info->set_name(algorithm.name);
+        info->set_worker_count(algorithm.workerCount);
+    }
+    WriteHttpProtoJsonResponse(static_cast<brpc::Controller*>(controller), *response);
 }
 
 void MasterHttpGateway::ListModels(google::protobuf::RpcController* controller,
@@ -599,7 +614,15 @@ void MasterHttpGateway::ListModels(google::protobuf::RpcController* controller,
     (void)controller;
     (void)request;
     brpc::ClosureGuard doneGuard(done);
-    m_jobManager.ListModels(response);
+    response->set_code(static_cast<int>(ErrorCode::kOk));
+    response->set_message("ok");
+    for (const auto& model : m_workerDirectory.ListModels()) {
+        auto* info = response->add_models();
+        info->set_id(model.modelId);
+        info->set_plugin_id(model.pluginId);
+        info->set_model_info(model.modelInfoJson);
+    }
+    WriteHttpProtoJsonResponse(static_cast<brpc::Controller*>(controller), *response);
 }
 
 }  // namespace dcp

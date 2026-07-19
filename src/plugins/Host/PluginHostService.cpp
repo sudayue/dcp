@@ -83,21 +83,25 @@ void PluginHostService::Handshake(google::protobuf::RpcController* controller,
     }
 }
 
-void PluginHostService::Execute(google::protobuf::RpcController* controller,
-                                const dcp::plugin::v1::PluginExecuteRequest* request,
-                                dcp::plugin::v1::PluginExecuteResponse* response, google::protobuf::Closure* done)
+void PluginHostService::CalculateExecution(google::protobuf::RpcController* controller,
+                                           const dcp::plugin::v1::CalculateExecutionRequest* request,
+                                           dcp::plugin::v1::CalculateExecutionResponse* response,
+                                           google::protobuf::Closure* done)
 {
     (void)controller;
     brpc::ClosureGuard guard(done);
 
+    if (request->plugin_id() != m_manifest.pluginId || request->instance_id() != m_instanceId) {
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例身份不匹配", response->mutable_status());
+        return;
+    }
     if (request->payload_json().size() > m_manifest.maxPayloadBytes) {
-        response->set_code(kPluginErrorMissingParam);
-        response->set_message("请求载荷超过插件限制");
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "请求载荷超过插件限制",
+                             response->mutable_status());
         return;
     }
     if (!AcquireExecutionSlot()) {
-        response->set_code(kPluginErrorAlgorithmRuntime);
-        response->set_message("插件执行队列已满");
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_UNAVAILABLE, "插件执行队列已满", response->mutable_status());
         return;
     }
     struct ExecutionSlotGuard
@@ -106,42 +110,30 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
         ~ExecutionSlotGuard() { service->ReleaseExecutionSlot(); }
     } executionSlotGuard{this};
 
-    // 如果 algorithm 为空，自动使用 manifest 中第一个算法
-    std::string effectiveAlgorithm = request->algorithm();
-    if (effectiveAlgorithm.empty() && !m_manifest.algorithms.empty()) {
-        effectiveAlgorithm = m_manifest.algorithms[0];
-    }
-
-    INFOLOG("request_id=%s plugin_id=%s algorithm=%s (effective=%s)", request->request_id().c_str(),
-            request->plugin_id().c_str(), request->algorithm().c_str(), effectiveAlgorithm.c_str());
-
-    // 校验算法名
-    auto it = std::find(m_manifest.algorithms.begin(), m_manifest.algorithms.end(), effectiveAlgorithm);
-    if (it == m_manifest.algorithms.end()) {
-        response->set_code(kPluginErrorUnknownAlgorithm);
-        response->set_message("unknown algorithm: " + effectiveAlgorithm);
+    if (m_manifest.algorithms.empty()) {
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_SUPPORTED, "插件未声明算法", response->mutable_status());
         return;
     }
+    const std::string& effectiveAlgorithm = m_manifest.algorithms.front();
 
     // protobuf → ExecutionContext
     ExecutionContext ctx;
-    ctx.requestId = request->request_id();
+    ctx.requestId = request->plugin_id() + ":sync";
     ctx.algorithm = effectiveAlgorithm;
     ctx.payloadJson = request->payload_json();
-    ctx.timeoutMs = request->timeout_ms();
+    ctx.timeoutMs = m_manifest.defaultTimeoutMs;
 
     ExecutionResult execResult;
     int rc = 0;
     try {
         rc = m_plugin->Execute(ctx, &execResult);
     } catch (const std::exception& error) {
-        response->set_code(kPluginErrorAlgorithmRuntime);
-        response->set_message("插件执行异常");
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "插件执行异常", response->mutable_status());
         ERRLOG("插件执行异常: %s", error.what());
         return;
     } catch (...) {
-        response->set_code(kPluginErrorAlgorithmRuntime);
-        response->set_message("插件执行发生未知异常");
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "插件执行发生未知异常",
+                             response->mutable_status());
         ERRLOG("插件执行发生未知异常");
         return;
     }
@@ -150,27 +142,25 @@ void PluginHostService::Execute(google::protobuf::RpcController* controller,
     }
     const size_t maxResultBytes = static_cast<size_t>(m_manifest.maxResultSizeMb) * 1024 * 1024;
     if (execResult.result.size() > maxResultBytes) {
-        response->set_code(kPluginErrorAlgorithmRuntime);
-        response->set_message("插件结果超过大小限制");
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "插件结果超过大小限制",
+                             response->mutable_status());
         return;
     }
 
     if (execResult.code != 0) {
-        response->set_code(execResult.code);
-        response->set_message(execResult.message);
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, execResult.message, response->mutable_status());
         return;
     }
 
     google::protobuf::Struct parsedResult;
     if (!ParsePluginResultJson(execResult.result, &parsedResult)) {
-        response->set_code(kPluginErrorAlgorithmOutput);
-        response->set_message("插件结果必须为 JSON object");
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "插件结果必须为 JSON object",
+                             response->mutable_status());
         return;
     }
 
-    response->set_code(kPluginErrorOk);
-    response->set_message(execResult.message);
-    response->mutable_result()->mutable_result()->CopyFrom(parsedResult);
+    WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, execResult.message, response->mutable_status());
+    response->mutable_result()->CopyFrom(parsedResult);
 }
 
 void PluginHostService::StartExecution(google::protobuf::RpcController* controller,
@@ -235,22 +225,22 @@ void PluginHostService::GetExecution(google::protobuf::RpcController* controller
 
 ExecutionOutcome PluginHostService::ExecuteAsynchronously(const std::string& jobId, const std::string& payloadJson)
 {
-    dcp::plugin::v1::PluginExecuteRequest request;
-    request.set_request_id(jobId);
+    (void)jobId;
+    dcp::plugin::v1::CalculateExecutionRequest request;
     request.set_plugin_id(m_manifest.pluginId);
+    request.set_instance_id(m_instanceId);
     request.set_payload_json(payloadJson);
-    request.set_timeout_ms(m_manifest.defaultTimeoutMs);
 
-    dcp::plugin::v1::PluginExecuteResponse response;
-    Execute(nullptr, &request, &response, nullptr);
+    dcp::plugin::v1::CalculateExecutionResponse response;
+    CalculateExecution(nullptr, &request, &response, nullptr);
 
     ExecutionOutcome outcome;
-    if (response.code() != kPluginErrorOk || !response.has_result()) {
-        outcome.errorMessage = response.message().empty() ? "插件执行失败" : response.message();
+    if (response.status().code() != dcp::v1::OPERATION_CODE_OK || !response.has_result()) {
+        outcome.errorMessage = response.status().message().empty() ? "插件执行失败" : response.status().message();
         return outcome;
     }
     outcome.success = true;
-    outcome.result.CopyFrom(response.result().result());
+    outcome.result.CopyFrom(response.result());
     return outcome;
 }
 

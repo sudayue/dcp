@@ -94,6 +94,9 @@ message(STATUS "DCP_TARGET_ARCH=${DCP_TARGET_ARCH}")
 # dcp::plugin_sdk 由 src/plugins/CMakeLists.txt 定义，在 worker/runtime 等模块之前可用。
 add_subdirectory(src)
 
+# 提前定义 BUILD_TESTING，使测试构建可加入真实进程插件夹具。
+include(CTest)
+
 # 按需构建源码插件，默认不构建；通过 -DDCP_PLUGIN_DIRECTORIES 指定。
 #
 # 仅支持传统 per-plugin CMakeLists.txt 模式（如 bellhop、demo_model）。
@@ -106,6 +109,10 @@ add_subdirectory(src)
 
 set(DCP_PLUGIN_DIRECTORIES "" CACHE STRING
     "Semicolon-separated plugin directories to build (e.g. plugins/bellhop;plugins/demo_model)")
+set(DCP_E2E_PLUGIN_DIRECTORY "plugins/dcp_model_manager/demo_model")
+if(BUILD_TESTING AND NOT DCP_E2E_PLUGIN_DIRECTORY IN_LIST DCP_PLUGIN_DIRECTORIES)
+    list(APPEND DCP_PLUGIN_DIRECTORIES "${DCP_E2E_PLUGIN_DIRECTORY}")
+endif()
 foreach(plugin_dir IN LISTS DCP_PLUGIN_DIRECTORIES)
     set(plugin_path "${CMAKE_SOURCE_DIR}/${plugin_dir}")
     # 有 CMakeLists.txt → 传统模式（如 bellhop）
@@ -118,8 +125,6 @@ foreach(plugin_dir IN LISTS DCP_PLUGIN_DIRECTORIES)
     endif()
 endforeach()
 
-# 包含 CTest 模块，用于支持 CTest 测试
-include(CTest)
 # 检查是否启用了测试构建选项
 if(BUILD_TESTING)
     add_subdirectory(test)

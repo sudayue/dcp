@@ -39,7 +39,6 @@
 #include <bthread/bthread.h>
 
 #include "Runtime/WorkerSchedulerClient.h"
-#include "Service/WorkerServiceImpl.h"
 #include "Service/WorkerExecutionServiceImpl.h"
 #include "WorkerComponent.h"
 
@@ -180,7 +179,6 @@ private:
     WorkerComponent m_workerComponent;                                     ///< 插件自注册与执行内核
     WorkerSchedulerClient m_schedulerClient;                               ///< 调度客户端（内联创建）
     std::unique_ptr<brpc::Server> m_rpcServer;                             ///< RPC 服务器（拥有）
-    std::unique_ptr<WorkerServiceImpl> m_workerService;                    ///< RPC 服务实现（拥有）
     std::unique_ptr<WorkerExecutionServiceImpl> m_workerExecutionService;  ///< 异步任务 RPC 服务（拥有）
 
     // 算法上报（常驻 bthread + 条件变量 + 退避）

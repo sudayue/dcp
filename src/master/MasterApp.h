@@ -2,13 +2,13 @@
  * @file MasterApp.h
  * @brief Master 进程生命周期管理头文件
  *
- * 负责 Master 进程的启动、运行和停止，装配 JobManager、两个 Gateway 和两个 brpc::Server。
+ * 负责 Master 进程的启动、运行和停止，装配路由作业协调器、两个 Gateway 和两个 brpc::Server。
  * 是 Master 进程的顶层管理类。
  *
  * @section master_app_design 设计原理
  *
  * MasterApp 采用 RAII 模式管理资源：
- * - 构造时创建 JobManager 和 brpc::Server
+ * - 构造时保存配置并创建 WorkerDirectory
  * - Start() 注册服务并启动服务器
  * - RunUntilAskedToQuit() 阻塞等待退出信号
  * - Stop() 优雅停止服务器
@@ -25,7 +25,7 @@
  * - /api/dcp/v1/algorithms -> ListAlgorithms（列出可用算法）
  * - /api/dcp/v1/models -> ListModels（列出 ZIP 插件模型元数据）
  *
- * @see dcp::JobManager
+ * @see dcp::RouteJobCoordinator
  */
 
 #ifndef DCP_MASTER_MASTER_APP_H
@@ -39,7 +39,6 @@
 
 #include "Gateway/MasterHttpGateway.h"
 #include "Gateway/WorkerControlGateway.h"
-#include "Job/JobManager.h"
 #include "Job/RouteJobCoordinator.h"
 #include "Scheduler/WorkerChannelPool.h"
 #include "Scheduler/WorkerDirectory.h"
@@ -53,8 +52,6 @@ inline constexpr int kDefaultMasterControlPort = 8711;
 struct MasterInitConfig
 {
     WorkerChannelOptions channel;
-    int dispatchMaxRetries = 2;  ///< 跨 Worker 调度失败时的最大重试次数
-    JobManagerConfig jobManager;
 };
 
 /**
@@ -76,7 +73,7 @@ struct MasterAppOptions
  * 管理 Master 进程的完整生命周期，包括：
  * - MasterHttpGateway 与北向 Server
  * - WorkerControlGateway 与南向 Server
- * - JobManager 作业模块
+ * - RouteJobCoordinator 路由作业模块
  *
  * @section master_app_usage 使用示例
  *
@@ -95,7 +92,7 @@ public:
     /**
      * @brief 构造函数
      *
-     * 配置从 MasterAppOptions 传入，由组合根分别传递给远程执行器和 JobManager。
+     * 配置从 MasterAppOptions 传入，由组合根传递给 Worker Channel 管理组件。
      *
      * @param opts 启动配置
      */
@@ -113,13 +110,12 @@ public:
      *
      * 分别注册北向服务和 Worker 控制服务，并启动两个 brpc 服务器。
      *
-     * @param executionPort 可选执行端口；不传时由 MasterApp 装配远程执行适配器
      * @return true 表示成功，false 表示失败
      *
      * @note 如果服务已经启动，此方法会直接返回 true（幂等操作）
      * @note 失败可能原因：端口被占用、服务注册失败等
      */
-    bool Start(std::shared_ptr<ExecutionPort> executionPort = nullptr);
+    bool Start();
 
     /**
      * @brief 运行直至收到退出信号
@@ -141,22 +137,15 @@ public:
      */
     void Stop();
 
-    /**
-     * @brief 获取内部服务实例（供测试和内省使用）
-     */
-    JobManager& GetJobManager() { return *m_jobManager; }
-
     /** @brief 检查 Worker 是否已登记，供系统测试与运行时内省 */
     bool IsWorkerRegistered(const std::string& endpoint) const;
 
 private:
     MasterAppOptions m_opts;             ///< 启动配置
     std::atomic<bool> m_started{false};  ///< 启动状态标志
-    bool m_jobManagerInitialized{false};
+    bool m_componentsInitialized{false};
     std::shared_ptr<WorkerDirectory> m_workerDirectory;
     std::unique_ptr<WorkerChannelPool> m_workerChannelPool;
-    std::shared_ptr<ExecutionPort> m_executionPort;
-    std::unique_ptr<JobManager> m_jobManager;
     std::unique_ptr<RouteJobCoordinator> m_routeJobCoordinator;
     std::unique_ptr<MasterHttpGateway> m_httpGateway;
     std::unique_ptr<WorkerControlGateway> m_workerControlGateway;

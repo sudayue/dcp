@@ -247,7 +247,6 @@ sudo chmod +x /opt/dcp/libexec/*
 # Standalone 进程配置
 standalone:
   port: 8710                   # HTTP 服务端口
-  max_completed_jobs: 100      # 已完成作业缓存上限
   plugin_database_path: "data/plugins.db"
   allowed_plugin_endpoint_hosts: []
 

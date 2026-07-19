@@ -25,10 +25,18 @@ if(GTest_FOUND)
         NAME dcp_http_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_http_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
     )
+    set_tests_properties(dcp_http_e2e_test PROPERTIES TIMEOUT 90)
+
+    add_test(
+        NAME dcp_standalone_e2e_test
+        COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_standalone_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
+    )
+    set_tests_properties(dcp_standalone_e2e_test PROPERTIES TIMEOUT 60)
 
     dcp_add_gtest(dcp_smoke_test
         SOURCES smoke/SmokeTest.cpp
-        INCLUDES ${PROJECT_SOURCE_DIR}/src/master
+        INCLUDES ${PROJECT_SOURCE_DIR}/src/common
+        LIBS dcp::protocol
     )
 
     # Algorithm 模块测试（Bellhop 算法）

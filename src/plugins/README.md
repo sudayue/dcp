@@ -1,7 +1,7 @@
 # plugin — 插件子系统框架（SDK 头 + 框架宿主）
 
 本目录收敛插件子系统框架代码：SDK 公共头与框架宿主。Worker 侧插件管理
-（注册/路由/元数据/运行时抽象/ZIP 解压）在 `src/worker/plugin_manager/`，编入 `dcp_worker_core`。
+（注册/路由/元数据/任务协调）在 `src/worker/PluginManager/`，编入 `dcp_worker_core`。
 ZIP 解析机制（model_info.json 解析 / SHA256 / catalog / dlopen）不在本目录，
 由 `src/plugins/ModelManager/`（`dcp_model_manager`）独占。
 
@@ -30,13 +30,13 @@ src/plugins/
 
 ```
 dcp_plugin_host（框架宿主 exe）── dcp::config + dcp::protocol
-dcp_worker_core（含 src/worker/plugin_manager/：PluginRegistry/PluginRegService/PluginMetaStore/PluginRuntime/PluginZipExtractor）→ dcp_worker / dcp_standalone
+dcp_worker_core（含 PluginRegistry、PluginRegService、PluginMetadataStore 和 TaskCoordinator）→ dcp_worker / dcp_standalone
 dcp_model_manager（ZIP 算法包宿主 exe）── dcp::protocol（ZIP 解析 model_info/model_id/catalog 在 src/plugins/ModelManager/Loader/，不在此）
 ```
 
 > 不再有 `dcp_plugin_common` 公共工具库：原三块各归其位——
-> `plugin.yaml` 解析进 `host/PluginManifestLoader`，ZIP 解压进 `worker/plugin_manager/PluginZipExtractor`，
-> Handshake RPC 内联进 `worker/plugin_manager/PluginRegService`。
+> `plugin.yaml` 解析归 `Host/PluginManifestLoader`，ZIP 模型解析归 `ModelManager/Loader`，Handshake RPC 归
+> `worker/PluginManager/PluginRegService`。
 
 ## dcp::plugin_sdk（header-only INTERFACE 库）
 
@@ -59,7 +59,7 @@ SDK 头供外部插件作者与内部模块共用，由 `CMakeLists.txt` 定义�
 |------|------|------|
 | 框架宿主 | `src/plugins/Host/` | `dcp_plugin_host` 可执行文件（dlopen 插件 .so + 通用注册 + plugin.yaml 解析） |
 | ZIP 算法包宿主 | `src/plugins/ModelManager/` | `dcp_model_manager` 可执行文件（直接 dlopen 预编译算法 .so，不经 IPlugin 桥接） |
-| Worker 侧管理 | `src/worker/plugin_manager/` | 编入 `dcp_worker_core`（PluginRegistry/PluginRegService/PluginMetaStore/PluginRuntime/PluginZipExtractor） |
-| Proto 定义 | `src/common/proto/` | `plugin_runtime.proto`、`plugin_registry.proto` |
+| Worker 侧管理 | `src/worker/PluginManager/` | 编入 `dcp_worker_core`（PluginRegistry/PluginRegService/PluginMetadataStore） |
+| Proto 定义 | `src/common/Protocol/WorkerPlugin/` | `plugin_runtime.proto`、`plugin_registration.proto` |
 
 Master 不依赖 `dcp_plugin_host`/`dcp_worker_core`（Master 不直接管理插件）。

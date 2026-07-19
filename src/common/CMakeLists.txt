@@ -30,7 +30,6 @@ endmacro()
 
 # ========== 编译所有 proto 文件 ==========
 
-dcp_compile_proto(scheduler "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker/scheduler.proto")
 dcp_compile_proto(plugin_runtime "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/WorkerPlugin/plugin_runtime.proto")
 dcp_compile_proto(worker_control "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker/worker_control.proto")
 dcp_compile_proto(plugin_registration "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/WorkerPlugin/plugin_registration.proto")
@@ -51,7 +50,6 @@ target_link_libraries(dcp_log
 # ========== dcp::protocol — Master、Worker 与插件共享协议 ==========
 
 add_library(dcp_protocol STATIC
-    ${DCP_scheduler_PROTO_SRCS}
     ${DCP_plugin_runtime_PROTO_SRCS}
     ${DCP_worker_control_PROTO_SRCS}
     ${DCP_plugin_registration_PROTO_SRCS}

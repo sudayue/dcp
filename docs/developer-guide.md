@@ -56,18 +56,21 @@ IPlugin 对象含 C++ 虚表和 STL 类型，只能使用与宿主相同 GCC maj
 
 ## 注册与路由
 
-插件启动时生成新的 instance id。RegistrationSession 完成注册、抖动续租、Worker 重启后的退避重注册和条件注销。注册密钥、advertised endpoint 与 Worker 白名单配置见 [plugin-security.md](plugin-security.md)。
+插件启动时生成新的 instance id。RegistrationSession 使用 `plugin_id + instance_id` 完成注册、抖动续租、
+Worker 重启后的退避重注册和条件注销。advertised endpoint 与 Worker 白名单配置见
+[plugin-security.md](plugin-security.md)。
 
-作业请求使用 oneof 路由目标：稳定 plugin id 或 catalog id。Master 同步解析 catalog id；未知/冲突别名在创建作业前拒绝。下游只传 plugin id。
+新作业请求以 `route_key` 为唯一执行路由。旧 HTTP 的 plugin id 或 catalog id 只在 Master Gateway 中转换；
+未知和歧义映射在创建作业前拒绝，下游只传 `route_key`。
 
 ## 测试要求
 
 改动插件框架时至少覆盖适用路径：
 
-- 协议 presence、未知/冲突路由。
-- instance/generation/token 的旧操作不能删除新实例。
+- 协议字段、未知/冲突路由。
+- 旧 `plugin_id + instance_id` 操作不能删除替代实例。
 - 租约过期、Worker/Master 重启收敛、乱序快照。
-- Handshake 字段不匹配、HMAC 错误/重放、禁止 endpoint。
+- Handshake 字段不匹配和禁止 endpoint。
 - ABI 版本/结构/函数错误、异常、输入/结果/并发限制。
 - SQLite schema、损坏 JSON、并发和陈旧行隔离。
 
@@ -75,4 +78,5 @@ IPlugin 对象含 C++ 虚表和 STL 类型，只能使用与宿主相同 GCC maj
 
 ## 观测
 
-brpc `/vars` 提供 `dcp_plugin_*` 指标。日志不得记录完整 payload、HMAC、nonce 或 lease token。故障排查以 request id、plugin id、instance id、worker instance id、generation、endpoint、revision 和 error code 为关联键。
+brpc `/vars` 提供 `dcp_plugin_*` 指标。日志不得记录完整 payload。故障排查以 job id、route key、plugin id、
+instance id、worker instance id、endpoint、revision 和 error code 为关联键。

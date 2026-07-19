@@ -14,12 +14,10 @@ TEST(StandaloneConfigTest, BuildsTypedOptionsAndRejectsInvalidPort)
     const auto path = std::filesystem::temp_directory_path() / "dcp_standalone_config_test.yaml";
     {
         std::ofstream output(path);
-        output << "standalone:\n  port: 8080\n  max_completed_jobs: 20\n";
+        output << "standalone:\n  port: 8080\n";
     }
     const StandaloneProcessConfig config = LoadStandaloneProcessConfig(path);
     EXPECT_EQ(8080, config.appOptions.port);
-    EXPECT_EQ(20, config.appOptions.maxCompletedJobs);
-
     {
         std::ofstream output(path);
         output << "standalone:\n  port: 70000\n";

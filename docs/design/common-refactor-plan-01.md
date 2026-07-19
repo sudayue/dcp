@@ -297,7 +297,7 @@ YamlReader 不负责业务默认值和字段间校验。
 保持以下依赖方向：
 
 ```text
-Main/YAML Adapter
+模块 Config/YAML Adapter
     -> 类型化 AppOptions
     -> App
 ```
@@ -313,9 +313,11 @@ struct MasterAppOptions
 };
 ```
 
-`MasterMain.cpp` 使用 YamlReader 构建 `MasterAppOptions`，测试直接构造 `MasterAppOptions`。
+`MasterConfig.cpp` 使用 YamlReader 构建 `MasterAppOptions`，`MasterMain.cpp` 只选择配置文件并调用该 Adapter，
+测试直接构造 `MasterAppOptions`。这样具体字段、默认值和字段间校验均归属 Master 模块，而 `MasterApp.cpp`
+只负责组件装配与生命周期。
 
-Worker、Standalone 和 Plugin 使用相同方式。
+Worker、Standalone 和 Plugin 使用相同方式，各自以模块内的 `*Config.cpp` 承担 YAML 字段映射。
 
 最终删除 Common 中的 `AppConfig`、`MasterConfig`、`WorkerConfig` 和 `StandaloneConfig`。
 
@@ -1455,7 +1457,8 @@ Worker 重启后重新注册
 完成：
 
 - Master/Worker/Standalone/Plugin 配置类型下沉到所属模块。
-- Main 使用 YamlReader 构建类型化 AppOptions。
+- 各模块的 `*Config.cpp` 使用 YamlReader 构建类型化 AppOptions。
+- Main 只选择配置文件并调用所属模块的配置 Adapter。
 - App 不直接读取 YAML。
 - 删除 Common AppConfig 和 ConfigLoader。
 - 移动 UUID、Log 和 Protocol 文件。

@@ -28,7 +28,8 @@ ModelManager 当前仍使用 gflags 处理模型专用参数；Master、Worker�
 
 ## 注册字段
 
-RegisterModel 上报稳定描述和实例身份：plugin id、version、algorithms、catalog id、model info、instance id、advertised endpoint、metadata digest。成功响应返回 generation、lease token 和 TTL。
+RegisterPlugin 上报逻辑能力和实例身份：route key、plugin id、instance id、version、RPC endpoint、metadata digest
+及旧 HTTP 展示所需的兼容元数据。成功响应只返回租约 TTL。
 
 Worker 先校验 endpoint 策略，再反向 Handshake。禁止 endpoint 不会触发反连。注册成功后实时路由立即可用；SQLite 写失败只使展示元数据降级，不中断执行面。
 
@@ -54,9 +55,11 @@ Worker 先校验 endpoint 策略，再反向 Handshake。禁止 endpoint 不会�
 - 正常运行：插件每 TTL/3 加抖动续租。
 - Worker 重启：续租失败后插件执行完整重注册，无需重启插件。
 - 插件异常退出：Worker 在租约 TTL 内移除路由。
-- 正常退出：插件使用当前 instance/generation/token 条件注销。
+- 正常退出：插件使用当前 `plugin_id + instance_id` 条件注销。
 - Master 重启：Worker 的周期完整快照重建调度目录。
 
 ## 安全与排障
 
-生产环境须配置最小 endpoint 白名单和跨主机 mTLS（DCP 本身不提供应用层认证）。查看 brpc `/vars` 中 `dcp_plugin_*` 指标，并按 plugin id、instance id、generation、endpoint 关联日志。详见 [plugin-security.md](plugin-security.md)。
+生产环境须配置最小 endpoint 白名单和跨主机 mTLS（DCP 本身不提供应用层认证）。查看 brpc `/vars` 中
+`dcp_plugin_*` 指标，并按 route key、plugin id、instance id、endpoint 关联日志。详见
+[plugin-security.md](plugin-security.md)。

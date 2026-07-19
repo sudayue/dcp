@@ -10,7 +10,6 @@
 
 namespace dcp {
 
-class JobManager;
 class RouteJobCoordinator;
 class WorkerDirectory;
 
@@ -31,8 +30,7 @@ inline constexpr const char* kMasterRestfulMapping =
 class MasterHttpGateway final : public dcp::v1::MasterHttpService
 {
 public:
-    MasterHttpGateway(JobManager& jobManager, RouteJobCoordinator& routeJobCoordinator,
-                      WorkerDirectory& workerDirectory);
+    MasterHttpGateway(RouteJobCoordinator& routeJobCoordinator, WorkerDirectory& workerDirectory);
 
     void SubmitJob(google::protobuf::RpcController* controller, const dcp::v1::JobRequest* request,
                    dcp::v1::JobResponse* response, google::protobuf::Closure* done) override;
@@ -46,7 +44,6 @@ public:
                     dcp::v1::ListModelsResponse* response, google::protobuf::Closure* done) override;
 
 private:
-    JobManager& m_jobManager;
     RouteJobCoordinator& m_routeJobCoordinator;
     WorkerDirectory& m_workerDirectory;
 };

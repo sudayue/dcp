@@ -88,10 +88,11 @@ std::unique_ptr<PluginHostService> MakeService(TestPlugin** plugin)
     return std::make_unique<PluginHostService>(std::move(ownedPlugin), manifest, "instance", "digest");
 }
 
-dcp::plugin::v1::PluginExecuteRequest MakeRequest(const std::string& payload = "{}")
+dcp::plugin::v1::CalculateExecutionRequest MakeRequest(const std::string& payload = "{}")
 {
-    dcp::plugin::v1::PluginExecuteRequest request;
-    request.set_algorithm("calculate");
+    dcp::plugin::v1::CalculateExecutionRequest request;
+    request.set_plugin_id("host-test-plugin");
+    request.set_instance_id("instance");
     request.set_payload_json(payload);
     return request;
 }
@@ -115,10 +116,10 @@ TEST(PluginHostServiceTest, ContainsPluginExceptions)
     auto service = MakeService(&plugin);
     plugin->throwOnExecute = true;
     const auto request = MakeRequest();
-    dcp::plugin::v1::PluginExecuteResponse response;
-    service->Execute(nullptr, &request, &response, nullptr);
-    EXPECT_NE(response.code(), 0);
-    EXPECT_EQ(response.message(), "插件执行异常");
+    dcp::plugin::v1::CalculateExecutionResponse response;
+    service->CalculateExecution(nullptr, &request, &response, nullptr);
+    EXPECT_NE(response.status().code(), dcp::v1::OPERATION_CODE_OK);
+    EXPECT_EQ(response.status().message(), "插件执行异常");
 }
 
 TEST(PluginHostServiceTest, HandshakeUsesCurrentProtocolVersion)
@@ -156,15 +157,15 @@ TEST(PluginHostServiceTest, EnforcesPayloadAndResultLimits)
     TestPlugin* plugin = nullptr;
     auto service = MakeService(&plugin);
     const auto oversizedRequest = MakeRequest("123456789");
-    dcp::plugin::v1::PluginExecuteResponse payloadResponse;
-    service->Execute(nullptr, &oversizedRequest, &payloadResponse, nullptr);
-    EXPECT_NE(payloadResponse.code(), 0);
+    dcp::plugin::v1::CalculateExecutionResponse payloadResponse;
+    service->CalculateExecution(nullptr, &oversizedRequest, &payloadResponse, nullptr);
+    EXPECT_NE(payloadResponse.status().code(), dcp::v1::OPERATION_CODE_OK);
 
     plugin->output.assign(1024 * 1024 + 1, 'x');
     const auto request = MakeRequest();
-    dcp::plugin::v1::PluginExecuteResponse resultResponse;
-    service->Execute(nullptr, &request, &resultResponse, nullptr);
-    EXPECT_NE(resultResponse.code(), 0);
+    dcp::plugin::v1::CalculateExecutionResponse resultResponse;
+    service->CalculateExecution(nullptr, &request, &resultResponse, nullptr);
+    EXPECT_NE(resultResponse.status().code(), dcp::v1::OPERATION_CODE_OK);
     EXPECT_FALSE(resultResponse.has_result());
 }
 
@@ -175,21 +176,21 @@ TEST(PluginHostServiceTest, RejectsResultThatIsNotJsonObject)
     const auto request = MakeRequest();
 
     plugin->output = R"([1,2,3])";
-    dcp::plugin::v1::PluginExecuteResponse arrayResponse;
-    service->Execute(nullptr, &request, &arrayResponse, nullptr);
-    EXPECT_EQ(arrayResponse.code(), kPluginErrorAlgorithmOutput);
+    dcp::plugin::v1::CalculateExecutionResponse arrayResponse;
+    service->CalculateExecution(nullptr, &request, &arrayResponse, nullptr);
+    EXPECT_EQ(arrayResponse.status().code(), dcp::v1::OPERATION_CODE_INTERNAL_ERROR);
     EXPECT_FALSE(arrayResponse.has_result());
 
     plugin->output = "plain text";
-    dcp::plugin::v1::PluginExecuteResponse textResponse;
-    service->Execute(nullptr, &request, &textResponse, nullptr);
-    EXPECT_EQ(textResponse.code(), kPluginErrorAlgorithmOutput);
+    dcp::plugin::v1::CalculateExecutionResponse textResponse;
+    service->CalculateExecution(nullptr, &request, &textResponse, nullptr);
+    EXPECT_EQ(textResponse.status().code(), dcp::v1::OPERATION_CODE_INTERNAL_ERROR);
     EXPECT_FALSE(textResponse.has_result());
 
     plugin->output.clear();
-    dcp::plugin::v1::PluginExecuteResponse emptyResponse;
-    service->Execute(nullptr, &request, &emptyResponse, nullptr);
-    EXPECT_EQ(emptyResponse.code(), kPluginErrorAlgorithmOutput);
+    dcp::plugin::v1::CalculateExecutionResponse emptyResponse;
+    service->CalculateExecution(nullptr, &request, &emptyResponse, nullptr);
+    EXPECT_EQ(emptyResponse.status().code(), dcp::v1::OPERATION_CODE_INTERNAL_ERROR);
     EXPECT_FALSE(emptyResponse.has_result());
 }
 
@@ -200,12 +201,12 @@ TEST(PluginHostServiceTest, ReturnsJsonObjectAsStruct)
     plugin->output = R"({"accepted":true,"count":2})";
 
     const auto request = MakeRequest();
-    dcp::plugin::v1::PluginExecuteResponse response;
-    service->Execute(nullptr, &request, &response, nullptr);
+    dcp::plugin::v1::CalculateExecutionResponse response;
+    service->CalculateExecution(nullptr, &request, &response, nullptr);
 
-    ASSERT_EQ(response.code(), 0);
+    ASSERT_EQ(response.status().code(), dcp::v1::OPERATION_CODE_OK);
     ASSERT_TRUE(response.has_result());
-    const auto& fields = response.result().result().fields();
+    const auto& fields = response.result().fields();
     EXPECT_TRUE(fields.at("accepted").bool_value());
     EXPECT_EQ(fields.at("count").number_value(), 2.0);
 }
@@ -216,10 +217,10 @@ TEST(PluginHostServiceTest, DefaultConcurrencyIsSerialized)
     auto service = MakeService(&plugin);
     const auto request = MakeRequest();
     std::vector<std::thread> threads;
-    std::vector<dcp::plugin::v1::PluginExecuteResponse> responses(8);
+    std::vector<dcp::plugin::v1::CalculateExecutionResponse> responses(8);
     for (int i = 0; i < 8; ++i) {
         threads.emplace_back([&service, &request, &responses, i]() {
-            service->Execute(nullptr, &request, &responses[static_cast<size_t>(i)], nullptr);
+            service->CalculateExecution(nullptr, &request, &responses[static_cast<size_t>(i)], nullptr);
         });
     }
     for (auto& thread : threads) {

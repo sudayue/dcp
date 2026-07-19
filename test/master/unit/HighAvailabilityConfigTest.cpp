@@ -19,7 +19,6 @@
 #include <brpc/channel.h>
 #include <brpc/server.h>
 #include "Runtime/WorkerSchedulerClient.h"
-#include "scheduler.pb.h"
 
 namespace fs = std::filesystem;
 
@@ -32,7 +31,8 @@ namespace dcp {
  * @param filePath 文件路径
  * @param endpoints Worker端点列表
  */
-void CreateWorkerListFile(const std::string& filePath, const std::vector<std::string>& endpoints) {
+void CreateWorkerListFile(const std::string& filePath, const std::vector<std::string>& endpoints)
+{
     std::ofstream file(filePath);
     for (const auto& endpoint : endpoints) {
         file << endpoint << std::endl;
@@ -43,13 +43,15 @@ void CreateWorkerListFile(const std::string& filePath, const std::vector<std::st
 /**
  * @brief 获取临时文件路径
  */
-std::string GetTempWorkerListPath() {
+std::string GetTempWorkerListPath()
+{
     return fs::temp_directory_path() / "dcp_ha_test_workers.list";
 }
 
 // ==================== Dispatch Channel 配置验证测试 ====================
 
-TEST(HighAvailabilityConfigTest, DispatchChannel_InitSuccess_WithHAConfig) {
+TEST(HighAvailabilityConfigTest, DispatchChannel_InitSuccess_WithHAConfig)
+{
     std::string workerFile = GetTempWorkerListPath();
     CreateWorkerListFile(workerFile, {"127.0.0.1:19001", "127.0.0.1:19002"});
 
@@ -68,7 +70,8 @@ TEST(HighAvailabilityConfigTest, DispatchChannel_InitSuccess_WithHAConfig) {
     fs::remove(workerFile);
 }
 
-TEST(HighAvailabilityConfigTest, DispatchChannel_DifferentLoadBalancers) {
+TEST(HighAvailabilityConfigTest, DispatchChannel_DifferentLoadBalancers)
+{
     std::string workerFile = GetTempWorkerListPath();
     CreateWorkerListFile(workerFile, {"127.0.0.1:19003"});
 
@@ -90,7 +93,8 @@ TEST(HighAvailabilityConfigTest, DispatchChannel_DifferentLoadBalancers) {
     fs::remove(workerFile);
 }
 
-TEST(HighAvailabilityConfigTest, DispatchChannel_InitFail_InvalidFile) {
+TEST(HighAvailabilityConfigTest, DispatchChannel_InitFail_InvalidFile)
+{
     brpc::Channel channel;
     brpc::ChannelOptions options;
     options.protocol = "baidu_std";
@@ -105,7 +109,8 @@ TEST(HighAvailabilityConfigTest, DispatchChannel_InitFail_InvalidFile) {
  *
  * 验证：启用了高可用配置后，Channel初始化应成功
  */
-TEST(HighAvailabilityConfigTest, SchedulerClient_InitSuccess_WithHAConfig) {
+TEST(HighAvailabilityConfigTest, SchedulerClient_InitSuccess_WithHAConfig)
+{
     // 注意：这里使用一个实际监听的地址进行测试
     // 在真实测试中应该启动一个mock server
 
@@ -126,7 +131,8 @@ TEST(HighAvailabilityConfigTest, SchedulerClient_InitSuccess_WithHAConfig) {
  *
  * 验证：重复初始化的行为
  */
-TEST(HighAvailabilityConfigTest, SchedulerClient_MultipleInit) {
+TEST(HighAvailabilityConfigTest, SchedulerClient_MultipleInit)
+{
     WorkerSchedulerClient client1;
     WorkerSchedulerClient client2;
 
@@ -142,7 +148,8 @@ TEST(HighAvailabilityConfigTest, SchedulerClient_MultipleInit) {
  *
  * 此测试展示brpc高可用配置参数的预期值
  */
-TEST(HighAvailabilityConfigTest, BrpcChannelOptions_DefaultValues) {
+TEST(HighAvailabilityConfigTest, BrpcChannelOptions_DefaultValues)
+{
     brpc::ChannelOptions options;
 
     // 默认熔断器禁用
@@ -160,7 +167,8 @@ TEST(HighAvailabilityConfigTest, BrpcChannelOptions_DefaultValues) {
  *
  * 此测试展示正确的配置方式
  */
-TEST(HighAvailabilityConfigTest, BrpcChannelOptions_HAConfiguration) {
+TEST(HighAvailabilityConfigTest, BrpcChannelOptions_HAConfiguration)
+{
     brpc::ChannelOptions options;
 
     // 启用熔断器
@@ -189,7 +197,8 @@ TEST(HighAvailabilityConfigTest, BrpcChannelOptions_HAConfiguration) {
  * - 重试发生在连接失败（ECONNREFUSED, ETIMEDOUT等）
  * - 业务错误不触发重试
  */
-TEST(HighAvailabilityConfigTest, RetryPolicy_Configuration) {
+TEST(HighAvailabilityConfigTest, RetryPolicy_Configuration)
+{
     // 预期重试次数
     const int expectedMaxRetry = 3;
 
@@ -210,7 +219,8 @@ TEST(HighAvailabilityConfigTest, RetryPolicy_Configuration) {
  * - 隔离时间：30秒
  * - 隔离期间健康检查持续探测
  */
-TEST(HighAvailabilityConfigTest, CircuitBreaker_Configuration) {
+TEST(HighAvailabilityConfigTest, CircuitBreaker_Configuration)
+{
     brpc::ChannelOptions options;
     options.enable_circuit_breaker = true;
 
@@ -227,7 +237,8 @@ TEST(HighAvailabilityConfigTest, CircuitBreaker_Configuration) {
  * - 通过调用配置的health_check_path验证
  * - 超时时间可配置
  */
-TEST(HighAvailabilityConfigTest, HealthCheck_Configuration) {
+TEST(HighAvailabilityConfigTest, HealthCheck_Configuration)
+{
     brpc::ChannelOptions options;
     options.hc_option.health_check_path = "/health";
     options.hc_option.health_check_timeout_ms = 500;
@@ -243,9 +254,10 @@ TEST(HighAvailabilityConfigTest, HealthCheck_Configuration) {
  * - 不应太短（避免误判）
  * - 不应太长（影响恢复速度）
  */
-TEST(HighAvailabilityConfigTest, HealthCheck_TimeoutRange) {
-    const int32_t minTimeout = 100;   // 最小100ms
-    const int32_t maxTimeout = 5000;  // 最大5秒
+TEST(HighAvailabilityConfigTest, HealthCheck_TimeoutRange)
+{
+    const int32_t minTimeout = 100;         // 最小100ms
+    const int32_t maxTimeout = 5000;        // 最大5秒
     const int32_t configuredTimeout = 500;  // 配置值500ms
 
     EXPECT_GE(configuredTimeout, minTimeout);
@@ -259,7 +271,8 @@ TEST(HighAvailabilityConfigTest, HealthCheck_TimeoutRange) {
  *
  * 综合验证熔断器+重试+健康检查配置
  */
-TEST(HighAvailabilityConfigTest, FullHAConfiguration_Validation) {
+TEST(HighAvailabilityConfigTest, FullHAConfiguration_Validation)
+{
     brpc::ChannelOptions options;
 
     // 基础配置

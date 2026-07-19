@@ -2,7 +2,7 @@
 # =============================================================================
 # DCP 插件宿主启动脚本
 # =============================================================================
-# 启动独立插件进程，通过 RegisterModel RPC 自注册到 Standalone/Worker。
+# 启动独立插件进程，通过 RegisterPlugin RPC 自注册到 Standalone/Worker。
 #
 # - 源码构建插件（有 plugin.yaml，导出 IPlugin）：由 dcp_plugin_host 加载
 # - ZIP 算法包（仅有 model_info.json + 预编译算法 .so）：由 dcp_model_manager 加载
@@ -15,7 +15,7 @@
 #   ./scripts/dev/run-plugin.sh bellhop 8722               # 从源码 plugins/bellhop 启动
 #   ./scripts/dev/run-plugin.sh my_zip_model 8723          # ZIP 算法包（model_info.json）
 #
-# 启动后插件进程会自动发送 RegisterModel RPC 注册自己，失败时后台持续重试（指数退避）。
+# 启动后插件进程会自动发送 RegisterPlugin RPC 注册自己，失败时后台持续重试（指数退避）。
 #
 # ZIP 插件 catalog id 匹配（可选，仅 ZIP 算法包生效）：
 #   dcp_model_manager 启动时用 catalog JSON 与 model_info.json 做字段匹配，

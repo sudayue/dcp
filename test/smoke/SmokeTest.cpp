@@ -5,16 +5,13 @@
  * 验证核心组件可正常工作。
  */
 
-#include "Job/JobModel.h"
-
 #include <gtest/gtest.h>
 
-TEST(SmokeTest, ErrorCodeValues) {
-    EXPECT_EQ(static_cast<int32_t>(dcp::ErrorCode::kInvalidArgument), 1001);
-}
+#include "operation_status.pb.h"
 
-TEST(SmokeTest, JobStateToStringWorks) {
-    EXPECT_EQ(dcp::JobStateToString(dcp::JobState::kRunning), "RUNNING");
-    EXPECT_EQ(dcp::JobStateToString(dcp::JobState::kSuccess), "SUCCESS");
-    EXPECT_EQ(dcp::JobStateToString(dcp::JobState::kFailed), "FAILED");
+TEST(SmokeTest, OperationStatusCanRepresentSuccess)
+{
+    dcp::v1::OperationStatus status;
+    status.set_code(dcp::v1::OPERATION_CODE_OK);
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, status.code());
 }

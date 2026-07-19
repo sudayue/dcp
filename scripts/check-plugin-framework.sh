@@ -15,7 +15,7 @@ if [[ "${mode}" == "--full" ]]; then
     ./scripts/run_tests.sh
 else
     ctest --test-dir build/debug --output-on-failure \
-        -R 'dcp_(common_plugin_route_protocol|common_plugin_metrics|master_worker_plugin_directory|worker_component|worker_plugin_registry|worker_plugin_metadata_store|worker_distributed_plugin_routing|model_loader|plugin_registration_session|plugin_host_service)_test'
+        -R 'dcp_(master_worker_plugin_directory|master_route_job_coordinator|worker_component|worker_plugin_registry|worker_task_coordinator|worker_plugin_metadata_store|model_loader|plugin_registration_session|plugin_host_service|plugin_execution_store)_test'
 fi
 
 if rg -n 'PluginWatcher|PluginRuntimeManager|SHA256 12 位|Worker (扫描|解压|启动|拉起)插件' \

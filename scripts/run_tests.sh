@@ -67,12 +67,12 @@ suite_regex() {
         master) echo '^dcp_master_.*' ;;
         worker) echo '^dcp_worker_.*' ;;
         bellhop) echo '^dcp_bellhop_.*' ;;
-        plugin) echo '^(dcp_common_plugin_runtime_manager_test|dcp_worker_plugin_integration_test|dcp_model_loader_test)$' ;;
+        plugin) echo '^dcp_(model_loader|plugin_registration_session|plugin_host_service|plugin_execution_store)_test$' ;;
         standalone) echo '^dcp_standalone_.*' ;;
         http-e2e) echo '^dcp_http_e2e_test$' ;;
-        unit) echo '^(dcp_smoke_test|dcp_common_model_validation_test|dcp_common_plugin_runtime_manager_test|dcp_common_algorithm_registry_test|dcp_common_local_executor_test|dcp_common_rpc_executor_test|dcp_common_config_loader_test|dcp_master_service_test|dcp_master_job_runtime_test|dcp_master_channel_manager_test|dcp_master_ha_config_test|dcp_worker_scheduler_client_test|dcp_worker_service_impl_test|dcp_bellhop_interface_test|dcp_bellhop_params_test|dcp_model_loader_test)$' ;;
-        integration) echo '^(dcp_master_scheduler_workflow_test|dcp_master_http_service_test|dcp_master_restful_routing_test|dcp_master_circuit_breaker_test|dcp_worker_execution_test|dcp_worker_plugin_integration_test|dcp_bellhop_calculation_test|dcp_standalone_integration_test)$' ;;
-        system) echo '^(dcp_master_end_to_end_test|dcp_master_ha_e2e_test|dcp_bellhop_e2e_test|dcp_http_e2e_test|dcp_standalone_e2e_test|dcp_standalone_system_test)$' ;;
+        unit) echo '^(dcp_smoke_test|dcp_common_(protocol_validation|operation_status|yaml_reader)_test|dcp_master_(config|channel_manager|worker_plugin_directory|route_job_coordinator|ha_config)_test|dcp_worker_(config|scheduler_client|execution_service|component|plugin_registry|task_coordinator|plugin_metadata_store)_test|dcp_(model_loader|plugin_host_service|plugin_execution_store)_test|dcp_standalone_config_test|dcp_bellhop_(interface|params)_test)$' ;;
+        integration) echo '^(dcp_master_(http_service|http_payload_migration)_test|dcp_plugin_registration_session_test|dcp_bellhop_calculation_test)$' ;;
+        system) echo '^(dcp_master_(end_to_end|ha_e2e)_test|dcp_bellhop_e2e_test|dcp_http_e2e_test|dcp_standalone_e2e_test)$' ;;
         *)
             echo "Unknown suite: $1" >&2
             exit 1

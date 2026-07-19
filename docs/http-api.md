@@ -84,10 +84,10 @@ POST /api/dcp/v1/plugins/{plugin_id}/jobs/submit
 ### 2. 同步计算（阻塞）
 
 ```
-POST /api/dcp/v1/plugins/{plugin_id}/jobs/calculate
+POST /api/dcp/v1/plugins/{route_key}/calculate
 ```
 
-提交作业并阻塞等待结果返回，超时时间由 `calculate_timeout_ms` 配置（默认 60000ms）。适合低延迟、短耗时的计算场景。
+直接执行同步计算并返回结果，不创建 Job。Worker RPC 超时由 `master.channel.timeout_ms` 控制。
 
 **请求体（JSON）：**
 
@@ -351,14 +351,16 @@ brpc Server 默认开启以下内置端点（`/status`、`/vars`、`/flags` 等�
 | `UnregisterWorker` | Worker 向 Master 注销 | `{endpoint, worker_instance_id, ...}` | `{code, message}` |
 | `ReportWorkerSnapshot` | Worker 上报插件目录快照 | `{endpoint, worker_instance_id, revision, plugins[], ...}` | `{code, message, master_epoch, accepted_revision}` |
 
-### 插件注册协议（Standalone 模式）
+### 插件注册协议（Worker 与 Standalone）
 
-Standalone 模式下额外注册了 `ModelRegistryService`（定义于 `src/common/proto/plugin_registry.proto`），供插件容器向 Worker 注册模型：
+Worker 和 Standalone 均注册 `PluginRegistryService`，定义于
+`src/common/Protocol/WorkerPlugin/plugin_registration.proto`：
 
 | RPC 方法 | 用途 |
 |----------|------|
-| `RegisterModel` | 插件容器向 Worker 注册模型（含 port、functions、model_info_json） |
-| `UnregisterModel` | 插件容器向 Worker 注销模型 |
+| `RegisterPlugin` | 插件携带 route_key、plugin_id、instance_id 和 endpoint 主动注册 |
+| `RenewLease` | 插件使用 plugin_id + instance_id 主动续租 |
+| `UnregisterPlugin` | 插件使用 plugin_id + instance_id 条件注销 |
 
 这些是 baidu_std RPC 接口，非 HTTP。
 
@@ -368,7 +370,7 @@ Standalone 模式下额外注册了 `ModelRegistryService`（定义于 `src/comm
 |------|------|
 | `src/master/Proto/MasterHttp.proto` | MasterHttpService 北向接口与消息定义 |
 | `src/common/Protocol/MasterWorker/worker_control.proto` | MasterWorkerControlService 南向控制接口定义 |
-| `src/common/Protocol/MasterWorker/scheduler.proto` | Master → Worker 执行协议与共享插件消息 |
+| `src/common/Protocol/MasterWorker/worker_execution.proto` | Master → Worker 同步和异步执行协议 |
 | `src/common/Protocol/WorkerPlugin/plugin_runtime.proto` | Worker ↔ Plugin Process 协议 |
 | `src/common/Protocol/WorkerPlugin/plugin_registration.proto` | 插件容器注册协议（Standalone） |
 | `src/master/Gateway/MasterHttpGateway.cpp` | 北向服务实现，含 RESTful URL 映射 |

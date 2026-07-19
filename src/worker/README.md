@@ -1,34 +1,22 @@
 # Worker 模块
 
-Worker 是 DCP 的分布式执行节点，通过 brpc 与 Master 通信，
-接收作业执行请求并转发给插件进程执行。
+Worker 接收 Plugin Process 主动注册，维护实时租约和多实例路由，并向 Master 暴露
+`WorkerExecutionService`。
 
 ## 核心组件
 
 | 组件 | 文件 | 职责 |
-|------|------|------|
-| `WorkerApp` | `WorkerApp.h/cpp` | 进程入口，组装组件、启动 RPC Server |
-| `WorkerServiceImpl` | `service/WorkerServiceImpl.h/cpp` | 实现 `WorkerService`（接收 Master 的 `ExecuteJob` 等 RPC） |
-| `WorkerComponent` | `WorkerComponent.h/cpp` | 核心编排层，装配插件管理组件并实现 `PluginRuntime` |
-| `WorkerSchedulerClient` | `runtime/WorkerSchedulerClient.h/cpp` | 向 Master 注册/心跳/上报算法列表的 RPC 客户端 |
+|---|---|---|
+| `WorkerApp` | `WorkerApp.*` | 装配组件并启动插件注册和 Worker 执行 RPC |
+| `WorkerExecutionServiceImpl` | `Service/WorkerExecutionServiceImpl.*` | 实现 `StartTask`、`GetTask`、`CalculateTask` |
+| `WorkerComponent` | `WorkerComponent.*` | 插件路由、Channel、同步计算、异步任务和健康探测 |
+| `TaskCoordinator` | `Task/TaskCoordinator.*` | 固定插件实例并轮询 Execution 状态 |
+| `WorkerSchedulerClient` | `Runtime/WorkerSchedulerClient.*` | 注册 Worker、上报完整快照和 Job 事件 |
+| `PluginRegService` | `PluginManager/PluginRegService.*` | 注册、反向 Handshake、续租和注销 |
+| `PluginRegistry` | `PluginManager/PluginRegistry.*` | `route_key` 到未过期插件实例的实时索引 |
+| `PluginMetadataStore` | `PluginManager/PluginMetadataStore.*` | 旧 HTTP 查询和展示元数据 |
 
-## 插件管理组件
+插件使用 `plugin_id + instance_id` 主动续租，不使用 `generation` 或 `lease_token`。Worker 仍执行周期性
+`HealthCheck` 以加速发现不可达实例，但健康成功不延长租约。
 
-插件注册、路由、元数据管理收敛在 `src/worker/plugin_manager/`（编入 `dcp_worker_core` 静态库）：
-
-| 组件 | 路径 | 职责 |
-|------|------|------|
-| `PluginMetaStore` | `src/worker/plugin_manager/PluginMetaStore.h/cpp` | ZIP 插件元数据存储 |
-| `PluginRegService` | `src/worker/PluginManager/PluginRegService.h/cpp` | 接收插件 `RegisterPlugin`、`RenewLease`、`UnregisterPlugin` RPC |
-| `PluginRegistry` | `src/worker/plugin_manager/PluginRegistry.h/cpp` | `pluginId → port` 路由表 |
-| `PluginRuntime` | `src/worker/plugin_manager/PluginRuntime.h` | 抽象接口（header-only） |
-
-这些组件与 `WorkerComponent` 同属 `dcp_worker_core`，直接编译链接。
-
-## 依赖
-
-- `dcp::protocol`：共享 Proto 桩
-- `dcp::config`：Worker 配置结构
-- `dcp::log`、`dcp::plugin_sdk`：日志与插件 SDK 头
-- 不依赖 `dcp_master_core`（仅跨模块集成测试例外）
-- `plugin_manager/`（PluginRegistry/PluginRegService/PluginMetaStore/PluginZipExtractor）直接编入 `dcp_worker_core`，非外部依赖
+Worker 产品代码和测试均不依赖 `dcp_master_core`。

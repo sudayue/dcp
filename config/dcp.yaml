@@ -1,5 +1,5 @@
 # DCP 统一配置文件
-# 配置优先级：YAML 配置 > 代码默认值（AppConfig.h）
+# 配置优先级：YAML 配置 > 各进程 Options 的代码默认值
 #
 # Master / Worker / Standalone 三种进程模式共用此文件，
 # 每个进程按需读取自己对应的配置段。
@@ -25,9 +25,6 @@ master:
     connect_timeout_ms: 3000
     timeout_ms: 120000
     max_retry: 3
-  calculate_timeout_ms: 120000
-  max_completed_jobs: 100
-  job_ttl_ms: 600000  # 已完成作业 TTL（毫秒），超时自动淘汰，默认 10 分钟
 
 # ---------------------------------------------------------------------------
 # Worker 进程配置
@@ -45,7 +42,6 @@ worker:
 # ---------------------------------------------------------------------------
 standalone:
   port: 8710
-  max_completed_jobs: 100
   plugin_database_path: "data/plugins.db"
   allowed_plugin_endpoint_hosts: []
 

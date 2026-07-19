@@ -13,7 +13,8 @@ DCP 不在应用层提供 Master↔Worker、Worker↔Plugin 控制链路的身�
 - **插件反连地址策略**：限制 Worker 可反向连接的插件 endpoint，避免误连或 SSRF。
 - **Handshake 身份绑定**：确认注册声明与插件进程实际服务能力一致。
 
-租约令牌（`lease_token`）与实例身份（`instance_id`、`generation`）用于防止旧插件实例误操作新实例的租约，不是认证凭证。
+租约操作以 `plugin_id + instance_id` 精确匹配当前注册实例。协议不包含 `generation` 或 `lease_token`；这只是
+实例一致性校验，不是身份认证。可信边界仍由网络隔离和外部 mTLS 承担。
 
 ## 插件反连地址策略
 

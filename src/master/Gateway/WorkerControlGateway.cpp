@@ -4,13 +4,19 @@
 
 #include <brpc/closure_guard.h>
 
-#include "Job/JobModel.h"
 #include "Log/Log.h"
 #include "Scheduler/WorkerDirectory.h"
 #include "Base/Uuid.h"
 
 namespace dcp {
 namespace {
+
+enum class ErrorCode
+{
+    kOk = 0,
+    kInvalidArgument = 1001,
+    kNotFound = 1002,
+};
 
 template <typename TResponse>
 void WriteResponse(TResponse* response, ErrorCode code, const std::string& message)
@@ -35,14 +41,12 @@ WorkerControlGateway::WorkerControlGateway(WorkerDirectory& workerDirectory, Rou
 void WorkerControlGateway::RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
                                           dcp::v1::RegisterWorkerResponse* response)
 {
-    if (request.endpoint().empty()) {
-        WriteResponse(response, ErrorCode::kInvalidArgument, "缺少 Worker endpoint");
+    if (request.endpoint().empty() || request.worker_instance_id().empty()) {
+        WriteResponse(response, ErrorCode::kInvalidArgument, "缺少 Worker endpoint 或 instance_id");
         return;
     }
 
-    const std::string workerInstanceId =
-        request.worker_instance_id().empty() ? "legacy:" + request.endpoint() : request.worker_instance_id();
-    m_workerDirectory.RegisterWorker(request.endpoint(), workerInstanceId);
+    m_workerDirectory.RegisterWorker(request.endpoint(), request.worker_instance_id());
     if (m_routeJobCoordinator != nullptr) {
         m_routeJobCoordinator->SweepUnavailableWorkers();
     }

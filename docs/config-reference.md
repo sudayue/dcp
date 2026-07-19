@@ -17,8 +17,6 @@ master:
     connect_timeout_ms: 3000
     timeout_ms: 120000
     max_retry: 3
-  calculate_timeout_ms: 120000
-  max_completed_jobs: 100
 
 worker:
   master_control_address: "127.0.0.1:8711"
@@ -27,7 +25,8 @@ worker:
 
 standalone:
   port: 8710
-  max_completed_jobs: 100
+  plugin_database_path: "data/plugins.db"
+  allowed_plugin_endpoint_hosts: []
 
 logging:
   level: "INFO"
@@ -45,8 +44,6 @@ logging:
 | `channel.connect_timeout_ms` | int | 3000 | brpc Channel 连接超时（毫秒） |
 | `channel.timeout_ms` | int | 120000 | RPC 调用超时（毫秒） |
 | `channel.max_retry` | int | 3 | RPC 失败最大重试次数 |
-| `calculate_timeout_ms` | int | 120000 | 计算作业超时（毫秒） |
-| `max_completed_jobs` | int | 100 | 已完成作业最大缓存数 |
 
 ### Worker（worker）
 
@@ -55,13 +52,16 @@ logging:
 | `master_control_address` | string | `127.0.0.1:8711` | Master Worker 控制地址（ip:port） |
 | `endpoint` | string | `127.0.0.1:8720` | Worker 自身监听地址 |
 | `max_concurrency` | int | 4 | 最大并发执行数 |
+| `plugin_database_path` | string | `data/plugins.db` | 旧 HTTP 展示元数据数据库 |
+| `allowed_plugin_endpoint_hosts` | string[] | `[]` | 允许插件反连的主机或 DNS 后缀 |
 
 ### Standalone（standalone）
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `port` | int | 8710 | HTTP 服务监听端口 |
-| `max_completed_jobs` | int | 100 | 已完成作业最大缓存数（0=不限） |
+| `plugin_database_path` | string | `data/plugins.db` | 旧 HTTP 展示元数据数据库 |
+| `allowed_plugin_endpoint_hosts` | string[] | `[]` | 允许插件反连的主机或 DNS 后缀 |
 
 ### 日志（logging）
 

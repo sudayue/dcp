@@ -6,7 +6,7 @@
  *
  * @section master_app_impl_flow 启动流程
  *
- * 1. 构造 MasterApp：创建 JobManager 和 brpc::Server
+ * 1. 构造 MasterApp：保存配置并创建 WorkerDirectory
  * 2. Start()：注册服务，设置 RESTful 路由，启动服务器
  * 3. RunUntilAskedToQuit()：阻塞等待退出信号
  * 4. Stop()：优雅停止服务器
@@ -19,12 +19,10 @@
 #include "MasterApp.h"
 
 #include <memory>
-#include <unordered_set>
 
 #include <brpc/controller.h>
 
 #include "Log/Log.h"
-#include "Scheduler/RemoteJobExecutor.h"
 #include "worker_execution.pb.h"
 
 namespace dcp {
@@ -60,44 +58,20 @@ MasterApp::~MasterApp()
  * 3. 配置服务器选项（空闲超时等）
  * 4. 启动服务器监听
  *
- * @param executionPort 可选执行端口；未注入时创建 RemoteJobExecutor
  * @return true 表示启动成功，false 表示启动失败（服务已启动或初始化错误）
  * @note 如果服务已经启动，此方法会直接返回 true（幂等操作）
  * @note 失败可能原因：端口被占用、服务注册失败等
  */
-bool MasterApp::Start(std::shared_ptr<ExecutionPort> executionPort)
+bool MasterApp::Start()
 {
     if (m_started) {
         return true;
     }
 
-    if (!m_jobManagerInitialized) {
+    if (!m_componentsInitialized) {
         m_workerChannelPool = std::make_unique<WorkerChannelPool>(
             WorkerChannelOptions{m_opts.masterConfig.channel.connectTimeoutMs, m_opts.masterConfig.channel.timeoutMs,
                                  m_opts.masterConfig.channel.maxRetry});
-        m_executionPort = std::move(executionPort);
-        if (!m_executionPort) {
-            m_executionPort = std::make_shared<RemoteJobExecutor>(
-                [this](const std::string& pluginId,
-                       const std::vector<std::string>& excludedEndpoints) -> std::optional<RemoteWorkerTarget> {
-                    const std::unordered_set<std::string> excluded(excludedEndpoints.begin(), excludedEndpoints.end());
-                    const auto target = m_workerDirectory->Select(pluginId, excluded);
-                    if (!target.has_value()) {
-                        return std::nullopt;
-                    }
-                    brpc::Channel* channel = m_workerChannelPool->GetChannel(target->endpoint);
-                    if (channel == nullptr) {
-                        return std::nullopt;
-                    }
-                    return RemoteWorkerTarget{target->endpoint, channel};
-                },
-                m_opts.masterConfig.dispatchMaxRetries);
-        }
-        m_jobManager = std::make_unique<JobManager>(m_executionPort, m_workerDirectory, m_workerDirectory);
-        if (!m_jobManager->Init(m_opts.masterConfig.jobManager)) {
-            ERRLOG("Master 作业模块初始化失败");
-            return false;
-        }
         m_routeJobCoordinator = std::make_unique<RouteJobCoordinator>(
             *m_workerDirectory,
             [this](const WorkerDispatchTarget& target, const std::string& jobId, const std::string& routeKey,
@@ -144,10 +118,10 @@ bool MasterApp::Start(std::shared_ptr<ExecutionPort> executionPort)
                 result.result.CopyFrom(response.result());
                 return result;
             });
-        m_httpGateway = std::make_unique<MasterHttpGateway>(*m_jobManager, *m_routeJobCoordinator, *m_workerDirectory);
+        m_httpGateway = std::make_unique<MasterHttpGateway>(*m_routeJobCoordinator, *m_workerDirectory);
         m_workerControlGateway =
             std::make_unique<WorkerControlGateway>(*m_workerDirectory, m_routeJobCoordinator.get());
-        m_jobManagerInitialized = true;
+        m_componentsInitialized = true;
     }
 
     const auto resetServers = [this]() {

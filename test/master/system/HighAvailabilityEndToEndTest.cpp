@@ -36,7 +36,6 @@
 #include "RouteWorkerTestServer.h"
 #include "Runtime/WorkerSchedulerClient.h"
 #include "TestHelpers.h"
-#include "scheduler.pb.h"
 
 namespace fs = std::filesystem;
 
@@ -87,37 +86,10 @@ bool InitHttpChannel(brpc::Channel& channel, const std::string& ip, int port)
     return channel.Init(ip.c_str(), port, &options) == 0;
 }
 
-// 创建 TestPluginRuntime 作为本地执行器，用于传给 MasterApp::Start()。
-// TestPluginRuntime 实现 ExecutionPort，直接上转型共享所有权。
-std::shared_ptr<test::TestPluginRuntime> MakeStandaloneExecutor()
-{
-    return std::make_shared<test::TestPluginRuntime>();
-}
-
 // ==================== 测试夹具 ====================
 
 class HighAvailabilityEndToEndTest : public ::testing::Test
 {
-protected:
-    static void SetUpTestSuite()
-    {
-        test::TestPluginRuntime::Clear();
-        test::TestPluginRuntime::Register("bellhop-tl", test::BlockingAlgorithm::Execute);
-    }
-
-    static void TearDownTestSuite() { test::TestPluginRuntime::Clear(); }
-
-    void SetUp() override
-    {
-        // 确保干净的信号状态
-        test::BlockingAlgorithm::Reset();
-    }
-
-    void TearDown() override
-    {
-        // 防御：确保 bthread 被释放（测试体应在 Stop 前已 Signal）
-        test::BlockingAlgorithm::Signal();
-    }
 };
 
 // ==================== 场景1：Worker宕机自动切换 ====================
@@ -166,9 +138,7 @@ TEST_F(HighAvailabilityEndToEndTest, WorkerFailover_Complete)
     std::string jobId;
     ASSERT_TRUE(ExtractJsonStringValue(submitCntl.response_attachment().to_string(), "job_id", &jobId));
 
-    test::BlockingAlgorithm::Signal();
     app.Stop();
-    test::BlockingAlgorithm::Reset();
     fs::remove_all(outputDir1, ec);
     fs::remove_all(outputDir2, ec);
 }
@@ -194,13 +164,13 @@ TEST_F(HighAvailabilityEndToEndTest, MasterFailover_Recovery)
         masterOpts.port = masterPort;
         masterOpts.workerControlPort = masterControlPort;
         MasterApp app(masterOpts);
-        auto _bundle2 = MakeStandaloneExecutor();
-        ASSERT_TRUE(app.Start(std::move(_bundle2)));
+        ASSERT_TRUE(app.Start());
 
         WorkerSchedulerClient client;
         ASSERT_TRUE(client.Init(masterControlAddress));
         dcp::v1::RegisterWorkerRequest regReq;
         regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
+        regReq.set_worker_instance_id("recovery-worker-instance-1");
         dcp::v1::RegisterWorkerResponse regResp;
         client.RegisterWorker(regReq, &regResp);
         ASSERT_EQ(regResp.code(), 0);
@@ -215,13 +185,13 @@ TEST_F(HighAvailabilityEndToEndTest, MasterFailover_Recovery)
         masterOpts.port = masterPort;
         masterOpts.workerControlPort = masterControlPort;
         MasterApp app(masterOpts);
-        auto _bundle2 = MakeStandaloneExecutor();
-        ASSERT_TRUE(app.Start(std::move(_bundle2)));
+        ASSERT_TRUE(app.Start());
 
         WorkerSchedulerClient client;
         ASSERT_TRUE(client.Init(masterControlAddress));
         dcp::v1::RegisterWorkerRequest regReq;
         regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
+        regReq.set_worker_instance_id("recovery-worker-instance-2");
         dcp::v1::RegisterWorkerResponse regResp;
         client.RegisterWorker(regReq, &regResp);
         (void)regResp;
@@ -258,6 +228,7 @@ TEST_F(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance)
     ASSERT_TRUE(client.Init(masterControlAddress));
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
+    regReq.set_worker_instance_id("jitter-worker-instance");
     dcp::v1::RegisterWorkerResponse regResp;
     client.RegisterWorker(regReq, &regResp);
     ASSERT_EQ(regResp.code(), 0);
@@ -285,8 +256,7 @@ TEST_F(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd)
     masterOpts.port = masterPort;
     masterOpts.workerControlPort = masterControlPort;
     MasterApp app(masterOpts);
-    auto _bundle = MakeStandaloneExecutor();
-    ASSERT_TRUE(app.Start(std::move(_bundle)));
+    ASSERT_TRUE(app.Start());
 
     fs::path outputDir = fs::temp_directory_path() / "dcp_e2e_health";
     fs::create_directories(outputDir);
@@ -296,6 +266,7 @@ TEST_F(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd)
     ASSERT_TRUE(client.Init(masterControlAddress));
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
+    regReq.set_worker_instance_id("health-worker-instance");
     dcp::v1::RegisterWorkerResponse regResp;
     client.RegisterWorker(regReq, &regResp);
     ASSERT_EQ(regResp.code(), 0);
@@ -373,9 +344,7 @@ TEST_F(HighAvailabilityEndToEndTest, MultiWorker_Failover)
     EXPECT_TRUE(WaitForWorkerRegistered(app, "127.0.0.1:" + std::to_string(worker2Port)));
     EXPECT_TRUE(WaitForWorkerRegistered(app, "127.0.0.1:" + std::to_string(worker3Port)));
 
-    test::BlockingAlgorithm::Signal();
     app.Stop();
-    test::BlockingAlgorithm::Reset();
     fs::remove_all(outputDir1, ec);
     fs::remove_all(outputDir2, ec);
     fs::remove_all(outputDir3, ec);
@@ -397,15 +366,14 @@ TEST_F(HighAvailabilityEndToEndTest, SchedulerClient_RealMasterInteraction)
     masterOpts.port = masterPort;
     masterOpts.workerControlPort = masterControlPort;
     MasterApp app(masterOpts);
-    auto _bundle = MakeStandaloneExecutor();
-    ASSERT_TRUE(app.Start(std::move(_bundle)));
+    ASSERT_TRUE(app.Start());
 
     WorkerSchedulerClient client;
     ASSERT_TRUE(client.Init(masterControlAddress));
 
     dcp::v1::RegisterWorkerRequest request;
-    request.set_endpoint("127.0.0.1:9000");
     request.set_endpoint("127.0.0.1:19000");
+    request.set_worker_instance_id("interaction-worker-instance");
 
     dcp::v1::RegisterWorkerResponse response;
     client.RegisterWorker(request, &response);
@@ -431,8 +399,7 @@ TEST_F(HighAvailabilityEndToEndTest, CircuitBreaker_IsolationAndRecovery)
     masterOpts.port = masterPort;
     masterOpts.workerControlPort = masterControlPort;
     MasterApp app(masterOpts);
-    auto _bundle = MakeStandaloneExecutor();
-    ASSERT_TRUE(app.Start(std::move(_bundle)));
+    ASSERT_TRUE(app.Start());
 
     fs::path outputDir = fs::temp_directory_path() / "dcp_e2e_cb";
     fs::create_directories(outputDir);
@@ -442,6 +409,7 @@ TEST_F(HighAvailabilityEndToEndTest, CircuitBreaker_IsolationAndRecovery)
     ASSERT_TRUE(client.Init(masterControlAddress));
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
+    regReq.set_worker_instance_id("circuit-worker-instance");
     dcp::v1::RegisterWorkerResponse regResp;
     client.RegisterWorker(regReq, &regResp);
     ASSERT_EQ(regResp.code(), 0);

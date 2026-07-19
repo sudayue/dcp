@@ -2,7 +2,6 @@ syntax = "proto3";
 
 package dcp.v1;
 
-import "scheduler.proto";
 import "operation_status.proto";
 import "worker_execution.proto";
 import "google/protobuf/struct.proto";
@@ -56,6 +55,20 @@ message ReportWorkerSnapshotRequest {
 message LegacyPluginRoute {
     string plugin_id = 1;
     string route_key = 2;
+}
+
+// 迁移期仅供旧 HTTP 查询和展示使用，不参与 route_key 调度。
+message PluginInfo {
+    string plugin_id = 1;
+    string plugin_version = 2;
+    int32 catalog_id = 3;
+    string model_info = 4;
+    repeated string algorithms = 5;
+    int32 port = 6;
+    string instance_id = 7;
+    string advertised_endpoint = 8;
+    string metadata_digest = 10;
+    string plugin_type = 11;
 }
 
 message ReportWorkerSnapshotResponse {

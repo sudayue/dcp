@@ -14,11 +14,9 @@ Common 只承载跨 Master、Worker 与 Plugin Process 共享且不包含业务�
 | `Protocol/WorkerPlugin/` | Worker ↔ Plugin 注册与运行协议 |
 | `Protocol/operation_status.proto` | 统一内部操作状态 |
 
-具体配置字段及默认值归各可执行模块的配置 Adapter；Master Job 模型归 `src/master/Job/`，Plugin 类型校验归
-`src/worker/PluginManager/`。Common 不保存调度、注册表、Job 或 Execution 状态。
-
-`Protocol/MasterWorker/scheduler.proto` 是旧同步执行协议的迁移期残留，内部调用方切换到
-`worker_execution.proto` 后删除。
+具体配置字段、默认值和字段间校验归各可执行模块的 `*Config.cpp`；各 `App.cpp` 只负责组件装配和生命周期。
+Master Job 模型归 `src/master/Job/`，Plugin 类型校验归 `src/worker/PluginManager/`。Common 不保存调度、
+注册表、Job 或 Execution 状态。
 
 ## CMake 目标
 

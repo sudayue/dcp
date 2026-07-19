@@ -2,7 +2,7 @@
  * @file StandaloneApp.cpp
  * @brief 单机模式应用实现（统一架构）
  *
- * 复用 JobManager，通过 WorkerComponentAdapter 实现本地执行与查询。
+ * 复用 Master 路由作业核心，通过进程内回调连接 WorkerComponent。
  */
 
 #include "StandaloneApp.h"
@@ -12,9 +12,7 @@
 
 #include <brpc/server.h>
 
-#include "Adapter/WorkerComponentAdapter.h"
 #include "Gateway/MasterHttpGateway.h"
-#include "Job/JobManager.h"
 #include "Job/RouteJobCoordinator.h"
 #include "Log/Log.h"
 #include "PluginManager/PluginRegService.h"
@@ -43,16 +41,6 @@ bool StandaloneApp::InitMasterAndWorker()
     // ZIP 插件元数据（plugin_id/catalog）由 model_manager 进程运行时自注册上报，
     // PluginMetaStore 在收到 RegisterPlugin RPC 时填充；框架侧不再启动期预注册。
 
-    m_workerAdapter = std::make_shared<WorkerComponentAdapter>(m_workerComponent);
-    m_masterService = std::make_unique<JobManager>(m_workerAdapter, m_workerAdapter, m_workerAdapter);
-
-    // 使用本地 Worker 适配器初始化与部署形态无关的 JobManager。
-    JobManagerConfig initCfg;
-    initCfg.maxCompletedJobs = m_options.maxCompletedJobs;
-    if (!m_masterService->Init(initCfg)) {
-        ERRLOG("无法初始化 Master 作业模块");
-        return false;
-    }
     m_workerDirectory = std::make_unique<WorkerDirectory>();
     m_workerDirectory->RegisterWorker(kLocalWorkerEndpoint, kLocalWorkerInstanceId);
     m_routeJobCoordinator = std::make_unique<RouteJobCoordinator>(
@@ -94,7 +82,7 @@ bool StandaloneApp::InitMasterAndWorker()
         m_routeJobCoordinator->ApplyEvent(request);
     });
     RefreshLocalSnapshot();
-    m_httpGateway = std::make_unique<MasterHttpGateway>(*m_masterService, *m_routeJobCoordinator, *m_workerDirectory);
+    m_httpGateway = std::make_unique<MasterHttpGateway>(*m_routeJobCoordinator, *m_workerDirectory);
 
     return true;
 }
@@ -211,12 +199,7 @@ void StandaloneApp::Stop()
     if (m_routeJobCoordinator) {
         m_routeJobCoordinator->Stop();
     }
-    // 步骤 2：销毁 JobManager，等待所有进行中 bthread 结束。
-    if (m_masterService) {
-        m_masterService.reset();
-    }
-    m_workerAdapter.reset();
-    // 步骤 3：执行排空后再清理 Worker 路由与 Channel。
+    // 步骤 2：停止任务后清理 Worker 路由与 Channel。
     if (m_workerComponent) {
         m_workerComponent->StopAll();
         m_workerComponent.reset();
@@ -267,11 +250,6 @@ void StandaloneApp::RefreshLocalSnapshot()
     if (!result.IsAccepted()) {
         WARNLOG("Standalone 本地能力快照更新失败：%s", result.message.c_str());
     }
-}
-
-JobManager* StandaloneApp::GetMasterService()
-{
-    return m_masterService.get();
 }
 
 }  // namespace dcp

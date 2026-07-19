@@ -2,20 +2,18 @@
  * @file StandaloneApp.h
  * @brief 单机模式应用（统一架构）
  *
- * 复用 JobManager，通过 WorkerComponentAdapter 实现本地执行与查询。
- * 与分布式模式共享完全相同的业务逻辑。
+ * 复用 Master 路由作业核心与 WorkerComponent，实现本地执行与查询。
  *
  * @section standalone_unified 统一架构
  *
  * StandaloneApp 本质上是 Master + Worker 同进程组合：
- * - 复用 JobManager 的所有业务逻辑
- * - 通过 WorkerComponentAdapter 提供 Master 应用接口
+ * - 复用 RouteJobCoordinator 的同步与异步路由语义
+ * - 通过进程内回调将路由请求交给 WorkerComponent
  * - 插件通过 RegisterPlugin RPC 自注册到 WorkerComponent
  *
- * WorkerComponent 以 shared_ptr 共享所有权：StandaloneApp 与 JobDispatcher 各持一份，
- * 引用计数保证在飞 bthread 排空前 WorkerComponent 不会析构，避免关停时序悬垂指针。
+ * WorkerComponent 以 shared_ptr 管理生命周期，保证路由回调存续期间组件有效。
  *
- * @see JobManager
+ * @see RouteJobCoordinator
  * @see WorkerComponent
  */
 
@@ -34,14 +32,11 @@
 namespace dcp {
 
 inline constexpr int kDefaultStandalonePort = 8710;
-inline constexpr int kDefaultStandaloneMaxCompletedJobs = 100;
 inline constexpr const char* kDefaultStandalonePluginDatabasePath = "data/plugins.db";
 
-class JobManager;
 class MasterHttpGateway;
 class RouteJobCoordinator;
 class WorkerComponent;
-class WorkerComponentAdapter;
 class WorkerDirectory;
 
 /**
@@ -49,7 +44,7 @@ class WorkerDirectory;
  * @brief 单机模式应用管理器
  *
  * 管理单机模式进程的完整生命周期。
- * 内部组合 JobManager + WorkerComponent 实现本地执行。
+ * 内部组合 RouteJobCoordinator + WorkerComponent 实现本地执行。
  */
 class StandaloneApp
 {
@@ -61,16 +56,10 @@ public:
     struct Options
     {
         int port;                                             ///< HTTP 服务端口
-        int maxCompletedJobs;                                 ///< 已完成作业最大缓存数（0=不限）
         std::string pluginDatabasePath;                       ///< 插件描述数据库路径
         std::vector<std::string> allowedPluginEndpointHosts;  ///< 允许反连的插件主机或 DNS 后缀
 
-        Options()
-            : port(kDefaultStandalonePort),
-              maxCompletedJobs(kDefaultStandaloneMaxCompletedJobs),
-              pluginDatabasePath(kDefaultStandalonePluginDatabasePath)
-        {
-        }
+        Options() : port(kDefaultStandalonePort), pluginDatabasePath(kDefaultStandalonePluginDatabasePath) {}
     };
 
     /**
@@ -99,7 +88,7 @@ public:
      * 执行流程：
      * 1. 幂等检查：避免重复启动
      * 2. 解压 ZIP 插件包并扫描元数据
-     * 3. 创建 WorkerComponentAdapter 并构造 JobManager
+     * 3. 创建 RouteJobCoordinator 并连接本地 WorkerComponent
      * 4. 启动 HTTP/RPC Server
      *
      * @return true 启动成功，false 启动失败
@@ -132,21 +121,17 @@ public:
     /**
      * @brief 获取内部服务实例（供 StandaloneApp 的子组件或内省使用）
      */
-    JobManager* GetMasterService();
-
 private:
     Options m_options;
     std::atomic<bool> m_started{false};
-    std::unique_ptr<JobManager> m_masterService;
     std::unique_ptr<MasterHttpGateway> m_httpGateway;
     std::unique_ptr<WorkerDirectory> m_workerDirectory;
     std::unique_ptr<RouteJobCoordinator> m_routeJobCoordinator;
     std::shared_ptr<WorkerComponent> m_workerComponent;
-    std::shared_ptr<WorkerComponentAdapter> m_workerAdapter;
     std::unique_ptr<brpc::Server> m_server;
     std::uint64_t m_localSnapshotRevision = 0;
 
-    /// 创建 JobManager + WorkerComponent 并注入执行器
+    /// 创建本地 Master 路由核心与 WorkerComponent
     bool InitMasterAndWorker();
     /// 创建 brpc Server 并注册服务
     bool InitServer();
