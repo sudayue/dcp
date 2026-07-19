@@ -44,6 +44,7 @@ message QueryJobResponse {
     string status = 5;
     double progress = 6;
     google.protobuf.Struct result = 7;
+    string error_message = 8;
 }
 
 message ListAlgorithmsRequest {}

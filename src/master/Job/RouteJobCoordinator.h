@@ -45,6 +45,24 @@ struct RouteCalculationDispatchResult
 
 using RouteCalculationResult = RouteCalculationDispatchResult;
 
+/**
+ * @brief 查询时向绑定 Worker 拉取 Job 最新状态的结果
+ *
+ * fetched=false 表示未能从 Worker 取到状态（通道不可用或 RPC 失败），调用方应保留原投影。
+ */
+struct RefreshTaskResult
+{
+    bool fetched = false;
+    dcp::v1::JobState state = dcp::v1::JOB_STATE_UNSPECIFIED;
+    std::uint32_t progressPercent = 0;
+    google::protobuf::Struct result;
+    std::string errorMessage;
+};
+
+using RefreshTaskFunction = std::function<RefreshTaskResult(const std::string& workerEndpoint,
+                                                            const std::string& workerInstanceId,
+                                                            const std::string& jobId)>;
+
 struct MasterJobRecord
 {
     std::string jobId;
@@ -56,6 +74,7 @@ struct MasterJobRecord
     google::protobuf::Struct result;
     std::string errorMessage;
     std::uint64_t acceptedEventRevision = 0;
+    std::chrono::steady_clock::time_point updatedAt;
 };
 
 struct JobEventApplyResult
@@ -81,6 +100,7 @@ public:
     /** @brief 构造 route_key 作业协调器并注入 Worker 调用边界 */
     RouteJobCoordinator(WorkerDirectory& workerDirectory, DispatchTaskFunction dispatchTask,
                         CalculateTaskFunction calculateTask = {},
+                        RefreshTaskFunction refreshTask = {},
                         std::chrono::milliseconds sweepInterval = std::chrono::milliseconds(1000));
     /** @brief 停止后台扫描并释放协调器 */
     ~RouteJobCoordinator();
@@ -92,8 +112,8 @@ public:
     RouteJobStartResult StartJob(const std::string& routeKey, const std::string& payloadJson);
     /** @brief 执行不创建 Job 的同步计算 */
     RouteCalculationResult Calculate(const std::string& routeKey, const std::string& payloadJson);
-    /** @brief 查询 Master 保存的 Job 投影 */
-    std::optional<MasterJobRecord> GetJob(const std::string& jobId) const;
+    /** @brief 查询 Master 保存的 Job 投影（非终态且陈旧时向绑定 Worker 刷新） */
+    std::optional<MasterJobRecord> GetJob(const std::string& jobId);
     /** @brief 返回当前 Job 投影数量 */
     std::size_t JobCount() const;
     /** @brief 校验并应用 Worker 上报的 Job 事件 */
@@ -118,7 +138,9 @@ private:
     WorkerDirectory& m_workerDirectory;
     DispatchTaskFunction m_dispatchTask;
     CalculateTaskFunction m_calculateTask;
+    RefreshTaskFunction m_refreshTask;
     std::chrono::milliseconds m_sweepInterval;
+    std::chrono::milliseconds m_refreshStaleThreshold{std::chrono::milliseconds(2000)};
     mutable bthread::Mutex m_mutex;
     std::unordered_map<std::string, MasterJobRecord> m_jobs;
 

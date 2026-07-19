@@ -171,6 +171,9 @@ private:
     std::unique_ptr<PluginRegService> m_regService;
     std::unique_ptr<TaskCoordinator> m_taskCoordinator;
 
+    /** @brief 当前进行中的同步计算数量（与异步 active_tasks 共同构成 Worker 执行负载） */
+    std::atomic<std::uint32_t> m_activeSyncCalculations{0};
+
     mutable bthread::Mutex m_channelMutex;
     std::unordered_map<std::string, std::shared_ptr<ChannelEntry>> m_channels;
 

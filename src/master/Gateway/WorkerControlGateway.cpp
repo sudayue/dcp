@@ -86,7 +86,13 @@ void WorkerControlGateway::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnaps
         return;
     }
 
-    m_workerDirectory.RegisterWorker(request.endpoint(), request.worker_instance_id());
+    // 仅在 endpoint 尚未注册时建立会话（首次注册 / Master 重启后自愈）；
+    // 已存在则交给 ApplySnapshot 按 (endpoint, instance_id) 精确匹配更新，
+    // 绝不在快照路径上替换不同实例--避免旧 Worker 覆盖新实例，并防止
+    // 重置 hasSnapshot 绕过 revision 旧快照检查。身份建立/替换只走 RegisterWorker RPC。
+    if (!m_workerDirectory.HasWorker(request.endpoint())) {
+        m_workerDirectory.RegisterWorker(request.endpoint(), request.worker_instance_id());
+    }
 
     WorkerPluginSnapshot snapshot;
     snapshot.endpoint = request.endpoint();

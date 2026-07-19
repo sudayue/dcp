@@ -248,6 +248,14 @@ void WorkerComponent::CalculateTask(const dcp::v1::CalculateTaskRequest& request
         return;
     }
 
+    // 计入同步执行负载：从 RPC 发起到函数返回，确保 Master 调度可见同步占用
+    m_activeSyncCalculations.fetch_add(1, std::memory_order_relaxed);
+    struct SyncLoadGuard
+    {
+        std::atomic<std::uint32_t>& counter;
+        ~SyncLoadGuard() { counter.fetch_sub(1, std::memory_order_relaxed); }
+    } syncLoadGuard{m_activeSyncCalculations};
+
     dcp::plugin::v1::CalculateExecutionRequest pluginRequest;
     pluginRequest.set_plugin_id(target->pluginId);
     pluginRequest.set_instance_id(target->instanceId);
@@ -269,7 +277,7 @@ void WorkerComponent::CalculateTask(const dcp::v1::CalculateTaskRequest& request
 
 std::size_t WorkerComponent::ActiveTaskCount() const
 {
-    return m_taskCoordinator->ActiveTaskCount();
+    return m_taskCoordinator->ActiveTaskCount() + m_activeSyncCalculations.load(std::memory_order_relaxed);
 }
 
 std::size_t WorkerComponent::MaxTaskCount() const

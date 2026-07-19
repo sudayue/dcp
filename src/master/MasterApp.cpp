@@ -25,6 +25,10 @@
 #include "Log/Log.h"
 #include "worker_execution.pb.h"
 
+namespace {
+constexpr int kRefreshTaskTimeoutMs = 1000;  ///< 查询时刷新 Job 状态的 GetTask RPC 超时
+}  // namespace
+
 namespace dcp {
 
 /**
@@ -116,6 +120,32 @@ bool MasterApp::Start()
                 result.code = response.status().code();
                 result.message = response.status().message();
                 result.result.CopyFrom(response.result());
+                return result;
+            },
+            [this](const std::string& workerEndpoint, const std::string& workerInstanceId, const std::string& jobId) {
+                (void)workerInstanceId;
+                // 查询时按需刷新：向绑定 Worker 拉取 Job 最新状态，回填 Master 投影，
+                // 防止 ReportJobEvent 临时丢失导致状态永久停滞。
+                RefreshTaskResult result;
+                brpc::Channel* channel = m_workerChannelPool->GetChannel(workerEndpoint);
+                if (channel == nullptr) {
+                    return result;
+                }
+                dcp::v1::WorkerExecutionService_Stub stub(channel);
+                brpc::Controller controller;
+                controller.set_timeout_ms(kRefreshTaskTimeoutMs);
+                dcp::v1::GetTaskRequest request;
+                request.set_job_id(jobId);
+                dcp::v1::GetTaskResponse response;
+                stub.GetTask(&controller, &request, &response, nullptr);
+                if (controller.Failed()) {
+                    return result;
+                }
+                result.fetched = true;
+                result.state = response.state();
+                result.progressPercent = response.progress_percent();
+                result.result.CopyFrom(response.result());
+                result.errorMessage = response.error_message();
                 return result;
             });
         m_httpGateway = std::make_unique<MasterHttpGateway>(*m_routeJobCoordinator, *m_workerDirectory);

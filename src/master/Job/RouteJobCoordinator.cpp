@@ -18,10 +18,12 @@
 namespace dcp {
 
 RouteJobCoordinator::RouteJobCoordinator(WorkerDirectory& workerDirectory, DispatchTaskFunction dispatchTask,
-                                         CalculateTaskFunction calculateTask, std::chrono::milliseconds sweepInterval)
+                                         CalculateTaskFunction calculateTask, RefreshTaskFunction refreshTask,
+                                         std::chrono::milliseconds sweepInterval)
     : m_workerDirectory(workerDirectory),
       m_dispatchTask(std::move(dispatchTask)),
       m_calculateTask(std::move(calculateTask)),
+      m_refreshTask(std::move(refreshTask)),
       m_sweepInterval(std::max(std::chrono::milliseconds(1), sweepInterval))
 {
 }
@@ -60,6 +62,7 @@ RouteJobStartResult RouteJobCoordinator::StartJob(const std::string& routeKey, c
     MasterJobRecord record;
     record.jobId = GenerateUuidV4();
     record.routeKey = routeKey;
+    record.updatedAt = std::chrono::steady_clock::now();
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         m_jobs.emplace(record.jobId, record);
@@ -93,8 +96,47 @@ RouteJobStartResult RouteJobCoordinator::StartJob(const std::string& routeKey, c
     return {dcp::v1::OPERATION_CODE_OK, "任务已接受", record.jobId};
 }
 
-std::optional<MasterJobRecord> RouteJobCoordinator::GetJob(const std::string& jobId) const
+std::optional<MasterJobRecord> RouteJobCoordinator::GetJob(const std::string& jobId)
 {
+    // 非终态且陈旧的记录：向绑定 Worker 拉取最新状态回填投影，
+    // 防止 ReportJobEvent 临时丢失导致查询永久停留在旧状态（如永远 RUNNING）。
+    std::string workerEndpoint;
+    std::string workerInstanceId;
+    bool needRefresh = false;
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        const auto job = m_jobs.find(jobId);
+        if (job == m_jobs.end()) {
+            return std::nullopt;
+        }
+        const MasterJobRecord& current = job->second;
+        if (m_refreshTask && !IsTerminal(current.state) && !current.workerEndpoint.empty() &&
+            (std::chrono::steady_clock::now() - current.updatedAt) >= m_refreshStaleThreshold &&
+            m_workerDirectory.IsWorkerAvailable(current.workerEndpoint, current.workerInstanceId)) {
+            needRefresh = true;
+            workerEndpoint = current.workerEndpoint;
+            workerInstanceId = current.workerInstanceId;
+        }
+    }
+
+    // 刷新 RPC 在锁外执行，避免阻塞其它 Job 的查询与事件应用。
+    if (needRefresh) {
+        const RefreshTaskResult fresh = m_refreshTask(workerEndpoint, workerInstanceId, jobId);
+        if (fresh.fetched) {
+            std::lock_guard<bthread::Mutex> lock(m_mutex);
+            const auto job = m_jobs.find(jobId);
+            if (job != m_jobs.end() && !IsTerminal(job->second.state) &&
+                IsValidTransition(job->second.state, fresh.state) &&
+                fresh.progressPercent >= job->second.progressPercent) {
+                job->second.state = fresh.state;
+                job->second.progressPercent = fresh.progressPercent;
+                job->second.result.CopyFrom(fresh.result);
+                job->second.errorMessage = fresh.errorMessage;
+                job->second.updatedAt = std::chrono::steady_clock::now();
+            }
+        }
+    }
+
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto job = m_jobs.find(jobId);
     return job == m_jobs.end() ? std::nullopt : std::optional<MasterJobRecord>(job->second);
@@ -125,6 +167,7 @@ JobEventApplyResult RouteJobCoordinator::ApplyEvent(const dcp::v1::ReportJobEven
         current.state = dcp::v1::JOB_STATE_FAILED;
         current.progressPercent = 100;
         current.errorMessage = "事件来源 Worker 已失效或快照过期";
+        current.updatedAt = std::chrono::steady_clock::now();
         return {dcp::v1::OPERATION_CODE_UNAVAILABLE, current.errorMessage, current.acceptedEventRevision};
     }
     if (!IsValidTransition(current.state, request.state()) || request.progress_percent() > 100 ||
@@ -138,6 +181,7 @@ JobEventApplyResult RouteJobCoordinator::ApplyEvent(const dcp::v1::ReportJobEven
     current.result.CopyFrom(request.result());
     current.errorMessage = request.error_message();
     current.acceptedEventRevision = request.event_revision();
+    current.updatedAt = std::chrono::steady_clock::now();
     return {dcp::v1::OPERATION_CODE_OK, "事件已应用", current.acceptedEventRevision};
 }
 
@@ -240,6 +284,7 @@ void RouteJobCoordinator::FailJob(const std::string& jobId, const std::string& e
     job->second.state = dcp::v1::JOB_STATE_FAILED;
     job->second.progressPercent = 100;
     job->second.errorMessage = errorMessage.empty() ? "任务分发失败" : errorMessage;
+    job->second.updatedAt = std::chrono::steady_clock::now();
 }
 
 }  // namespace dcp

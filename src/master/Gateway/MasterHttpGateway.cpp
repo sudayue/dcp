@@ -587,6 +587,7 @@ void MasterHttpGateway::QueryJob(google::protobuf::RpcController* controller, co
     response->set_status(RouteJobStateToString(record->state));
     response->set_progress(static_cast<double>(record->progressPercent) / 100.0);
     response->mutable_result()->CopyFrom(record->result);
+    response->set_error_message(record->errorMessage);
     WriteHttpProtoJsonResponse(brpcController, *response);
 }
 
