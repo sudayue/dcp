@@ -23,6 +23,7 @@
 #include <brpc/controller.h>
 
 #include "Log/Log.h"
+#include "Scheduler/LegacyRouteResolver.h"
 #include "worker_execution.pb.h"
 
 namespace {
@@ -35,7 +36,8 @@ namespace dcp {
  * @brief 构造函数
  */
 MasterApp::MasterApp(const MasterAppOptions& opts)
-    : m_opts(opts), m_workerDirectory(std::make_shared<WorkerDirectory>())
+    : m_opts(opts), m_workerDirectory(std::make_shared<WorkerDirectory>()),
+      m_legacyResolver(std::make_shared<LegacyRouteResolver>(*m_workerDirectory))
 {
 }
 
@@ -148,9 +150,9 @@ bool MasterApp::Start()
                 result.errorMessage = response.error_message();
                 return result;
             });
-        m_httpGateway = std::make_unique<MasterHttpGateway>(*m_routeJobCoordinator, *m_workerDirectory);
+        m_httpGateway = std::make_unique<MasterHttpGateway>(*m_routeJobCoordinator, *m_legacyResolver);
         m_workerControlGateway =
-            std::make_unique<WorkerControlGateway>(*m_workerDirectory, m_routeJobCoordinator.get());
+            std::make_unique<WorkerControlGateway>(*m_workerDirectory, *m_legacyResolver, m_routeJobCoordinator.get());
         m_componentsInitialized = true;
     }
 

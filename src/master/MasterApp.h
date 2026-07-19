@@ -145,6 +145,7 @@ private:
     std::atomic<bool> m_started{false};  ///< 启动状态标志
     bool m_componentsInitialized{false};
     std::shared_ptr<WorkerDirectory> m_workerDirectory;
+    std::shared_ptr<LegacyRouteResolver> m_legacyResolver;
     std::unique_ptr<WorkerChannelPool> m_workerChannelPool;
     std::unique_ptr<RouteJobCoordinator> m_routeJobCoordinator;
     std::unique_ptr<MasterHttpGateway> m_httpGateway;

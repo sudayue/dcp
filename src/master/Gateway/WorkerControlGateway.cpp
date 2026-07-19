@@ -5,6 +5,7 @@
 #include <brpc/closure_guard.h>
 
 #include "Log/Log.h"
+#include "Scheduler/LegacyRouteResolver.h"
 #include "Scheduler/WorkerDirectory.h"
 #include "Base/Uuid.h"
 
@@ -33,8 +34,10 @@ void WriteOperationStatus(dcp::v1::OperationCode code, const std::string& messag
 
 }  // namespace
 
-WorkerControlGateway::WorkerControlGateway(WorkerDirectory& workerDirectory, RouteJobCoordinator* routeJobCoordinator)
-    : m_workerDirectory(workerDirectory), m_routeJobCoordinator(routeJobCoordinator), m_masterEpoch(GenerateUuidV4())
+WorkerControlGateway::WorkerControlGateway(WorkerDirectory& workerDirectory, LegacyRouteResolver& legacyResolver,
+                                           RouteJobCoordinator* routeJobCoordinator)
+    : m_workerDirectory(workerDirectory), m_legacyResolver(legacyResolver), m_routeJobCoordinator(routeJobCoordinator),
+      m_masterEpoch(GenerateUuidV4())
 {
 }
 
@@ -69,6 +72,7 @@ void WorkerControlGateway::UnregisterWorker(const dcp::v1::UnregisterWorkerReque
         WriteResponse(response, ErrorCode::kNotFound, "Worker 不存在或实例不匹配");
         return;
     }
+    m_legacyResolver.OnWorkerRemoved(request.endpoint(), request.worker_instance_id());
     if (m_routeJobCoordinator != nullptr) {
         m_routeJobCoordinator->FailJobsForWorker(request.endpoint(), request.worker_instance_id(), "Worker 已注销");
     }
@@ -104,7 +108,8 @@ void WorkerControlGateway::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnaps
     snapshot.legacyPluginRoutes.assign(request.legacy_plugin_routes().begin(), request.legacy_plugin_routes().end());
     snapshot.compatibilityPlugins.assign(request.compatibility_plugins().begin(),
                                          request.compatibility_plugins().end());
-    const SnapshotApplyResult result = m_workerDirectory.ApplySnapshot(snapshot);
+    // 拆分应用：兼容字段校验+存储走 LegacyRouteResolver，route_key 核心走 WorkerDirectory。
+    const SnapshotApplyResult result = m_legacyResolver.ApplySnapshotWithCompat(snapshot);
     if (m_routeJobCoordinator != nullptr) {
         m_routeJobCoordinator->SweepUnavailableWorkers();
     }

@@ -1,7 +1,5 @@
 #include "MasterHttpGateway.h"
 
-#include <cstdint>
-#include <limits>
 #include <string>
 
 #include <brpc/closure_guard.h>
@@ -15,7 +13,7 @@
 #include "Job/RouteJobCoordinator.h"
 #include "Log/Log.h"
 #include "Protocol/ProtocolValidation.h"
-#include "Scheduler/WorkerDirectory.h"
+#include "Scheduler/LegacyRouteResolver.h"
 
 namespace dcp {
 namespace {
@@ -29,12 +27,6 @@ enum class ErrorCode
     kInternal = 2001,
     kUnavailable = 2002,
     kTimeout = 2003,
-};
-
-struct JobRouteTarget
-{
-    int catalogId = -1;
-    std::string pluginId;
 };
 
 constexpr std::string_view kPluginPathPrefix = "/api/dcp/v1/plugins/";
@@ -75,19 +67,6 @@ bool IsNewQueryPath(std::string_view path)
     }
     const std::string_view jobId = path.substr(kJobPathPrefix.size());
     return jobId != "calculate" && jobId != "submit" && jobId != "status" && jobId.find('/') == std::string::npos;
-}
-
-JobRouteTarget GetJobRouteTarget(const dcp::v1::JobRequest& request)
-{
-    switch (request.route_target_case()) {
-        case dcp::v1::JobRequest::kId:
-            return {request.id(), ""};
-        case dcp::v1::JobRequest::kPluginId:
-            return {-1, request.plugin_id()};
-        case dcp::v1::JobRequest::ROUTE_TARGET_NOT_SET:
-            return {};
-    }
-    return {};
 }
 
 int ErrorCodeToHttpStatus(int code)
@@ -132,6 +111,19 @@ ErrorCode OperationCodeToErrorCode(dcp::v1::OperationCode code)
         default:
             return ErrorCode::kInternal;
     }
+}
+
+ErrorCode MapLegacyRouteError(LegacyRouteError error)
+{
+    switch (error) {
+        case LegacyRouteError::kInvalidArgument:
+            return ErrorCode::kInvalidArgument;
+        case LegacyRouteError::kNotFound:
+            return ErrorCode::kNotFound;
+        case LegacyRouteError::kConflict:
+            return ErrorCode::kConflict;
+    }
+    return ErrorCode::kInvalidArgument;
 }
 
 void SetHttpStatus(brpc::Controller* controller, int code)
@@ -209,39 +201,6 @@ bool ParseProtoHttpRequestBody(brpc::Controller* controller, TRequest* request)
     return true;
 }
 
-/**
- * @brief 解析新路由的原始插件载荷请求
- * @param controller brpc 控制器，URL wildcard 提供 plugin_id
- * @param request 解析后的作业请求
- * @param errorMessage 可选错误信息输出
- * @return 请求合法时返回 true
- */
-bool ParseRawPayloadRequest(brpc::Controller* controller, dcp::v1::JobRequest* request, std::string* errorMessage)
-{
-    const std::string& pluginId = controller->http_request().unresolved_path();
-    if (pluginId.empty() || pluginId.find('/') != std::string::npos) {
-        SetParseError(errorMessage, "URL 中的 plugin_id 无效");
-        return false;
-    }
-
-    const std::string rawBody = controller->request_attachment().to_string();
-    try {
-        const nlohmann::json payload = nlohmann::json::parse(rawBody);
-        if (!payload.is_object()) {
-            SetParseError(errorMessage, "HTTP 请求体必须是 JSON object");
-            return false;
-        }
-    } catch (const nlohmann::json::exception& exception) {
-        WARNLOG("HTTP 插件载荷解析失败：%s", exception.what());
-        SetParseError(errorMessage, "HTTP 插件载荷不是有效 JSON");
-        return false;
-    }
-
-    request->set_plugin_id(pluginId);
-    request->set_input_payload(rawBody);
-    return true;
-}
-
 bool ParseJsonObjectBody(brpc::Controller* controller, std::string* payloadJson, std::string* errorMessage)
 {
     const std::string rawBody = controller->request_attachment().to_string();
@@ -274,33 +233,6 @@ bool ParseNewRouteRequest(brpc::Controller* controller, std::string_view suffix,
     return ParseJsonObjectBody(controller, payloadJson, errorMessage);
 }
 
-bool ResolveLegacyRoute(const JobRouteTarget& target, const WorkerDirectory& workerDirectory, std::string* routeKey,
-                        ErrorCode* errorCode, std::string* errorMessage)
-{
-    if (target.catalogId >= 0) {
-        *routeKey = "model/" + std::to_string(target.catalogId);
-        return true;
-    }
-    if (target.pluginId.empty()) {
-        *errorCode = ErrorCode::kInvalidArgument;
-        *errorMessage = "旧请求缺少 id 或 plugin_id";
-        return false;
-    }
-    const LegacyRouteLookupResult lookup = workerDirectory.ResolveLegacyPluginRoute(target.pluginId);
-    if (lookup.status == LegacyRouteLookupStatus::kNotFound) {
-        *errorCode = ErrorCode::kNotFound;
-        *errorMessage = "旧 plugin_id 没有对应 route_key";
-        return false;
-    }
-    if (lookup.status == LegacyRouteLookupStatus::kAmbiguous) {
-        *errorCode = ErrorCode::kConflict;
-        *errorMessage = "旧 plugin_id 对应多个 route_key";
-        return false;
-    }
-    *routeKey = lookup.routeKey;
-    return true;
-}
-
 const char* RouteJobStateToString(dcp::v1::JobState state)
 {
     switch (state) {
@@ -316,99 +248,6 @@ const char* RouteJobStateToString(dcp::v1::JobState state)
         default:
             return "UNKNOWN";
     }
-}
-
-/**
- * @brief 解析旧 envelope 中的插件路由目标
- * @param envelope 旧版 HTTP envelope
- * @param request 解析后的作业请求
- * @param errorMessage 可选错误信息输出
- * @return 路由字段合法时返回 true
- */
-bool ParseLegacyRouteTarget(const nlohmann::json& envelope, dcp::v1::JobRequest* request, std::string* errorMessage)
-{
-    const auto idIterator = envelope.find("id");
-    const auto pluginIdIterator = envelope.find("plugin_id");
-    if (idIterator != envelope.end() && pluginIdIterator != envelope.end()) {
-        SetParseError(errorMessage, "id 和 plugin_id 不能同时提供");
-        return false;
-    }
-
-    if (idIterator != envelope.end()) {
-        if (!idIterator->is_number_integer()) {
-            SetParseError(errorMessage, "id 必须是 int32 整数");
-            return false;
-        }
-        try {
-            const std::int64_t catalogId = idIterator->get<std::int64_t>();
-            if (catalogId < 0 || catalogId > std::numeric_limits<std::int32_t>::max()) {
-                SetParseError(errorMessage, "id 必须是非负 int32 整数");
-                return false;
-            }
-            request->set_id(static_cast<std::int32_t>(catalogId));
-        } catch (const nlohmann::json::exception&) {
-            SetParseError(errorMessage, "id 超出 int32 范围");
-            return false;
-        }
-    } else if (pluginIdIterator != envelope.end()) {
-        if (!pluginIdIterator->is_string()) {
-            SetParseError(errorMessage, "plugin_id 必须是字符串");
-            return false;
-        }
-        request->set_plugin_id(pluginIdIterator->get<std::string>());
-    }
-
-    return true;
-}
-
-/**
- * @brief 解析旧路由的作业 envelope
- * @param controller brpc 控制器
- * @param request 解析后的作业请求
- * @param errorMessage 可选错误信息输出
- * @return envelope 与 input_payload 合法时返回 true
- */
-bool ParseLegacyJobEnvelope(brpc::Controller* controller, dcp::v1::JobRequest* request, std::string* errorMessage)
-{
-    const std::string rawBody = controller->request_attachment().to_string();
-    try {
-        const nlohmann::json envelope = nlohmann::json::parse(rawBody);
-        if (!envelope.is_object()) {
-            SetParseError(errorMessage, "HTTP 请求体必须是 JSON object");
-            return false;
-        }
-
-        const auto payloadIterator = envelope.find("input_payload");
-        if (payloadIterator == envelope.end() || !payloadIterator->is_object()) {
-            SetParseError(errorMessage, "input_payload 必须是 JSON object");
-            return false;
-        }
-        if (!ParseLegacyRouteTarget(envelope, request, errorMessage)) {
-            return false;
-        }
-
-        request->set_input_payload(payloadIterator->dump());
-        return true;
-    } catch (const nlohmann::json::exception& exception) {
-        WARNLOG("旧版 HTTP 作业 envelope 解析失败：%s", exception.what());
-        SetParseError(errorMessage, "HTTP 请求体不是有效 JSON");
-        return false;
-    }
-}
-
-/**
- * @brief 根据 HTTP 路由选择原始载荷或旧 envelope 解析方式
- * @param controller brpc 控制器
- * @param request 解析后的作业请求
- * @param errorMessage 可选错误信息输出
- * @return 请求合法时返回 true
- */
-bool ParseHttpJobRequest(brpc::Controller* controller, dcp::v1::JobRequest* request, std::string* errorMessage)
-{
-    if (!controller->http_request().unresolved_path().empty()) {
-        return ParseRawPayloadRequest(controller, request, errorMessage);
-    }
-    return ParseLegacyJobEnvelope(controller, request, errorMessage);
 }
 
 /**
@@ -445,8 +284,8 @@ void WriteHttpProtoJsonResponse(brpc::Controller* controller, const google::prot
 
 }  // namespace
 
-MasterHttpGateway::MasterHttpGateway(RouteJobCoordinator& routeJobCoordinator, WorkerDirectory& workerDirectory)
-    : m_routeJobCoordinator(routeJobCoordinator), m_workerDirectory(workerDirectory)
+MasterHttpGateway::MasterHttpGateway(RouteJobCoordinator& routeJobCoordinator, LegacyRouteResolver& legacyResolver)
+    : m_routeJobCoordinator(routeJobCoordinator), m_legacyResolver(legacyResolver), m_legacyAdapter(legacyResolver)
 {
 }
 
@@ -471,25 +310,14 @@ void MasterHttpGateway::SubmitJob(google::protobuf::RpcController* controller, c
             return;
         }
     } else {
-        dcp::v1::JobRequest parsedRequest;
-        std::string parseError;
-        const bool isParsed = !isHttp || ParseHttpJobRequest(brpcController, &parsedRequest, &parseError);
-        if (!isParsed) {
-            WARNLOG("HTTP 作业请求解析失败：%s", parseError.c_str());
-            WriteError(response, brpcController, ErrorCode::kInvalidArgument, parseError);
+        const LegacyRouteResolution legacy = m_legacyAdapter.TryResolveLegacy(brpcController, *request);
+        if (!legacy.ok) {
+            WriteError(response, brpcController, MapLegacyRouteError(legacy.error), legacy.errorMessage);
             WriteHttpProtoJsonResponse(brpcController, *response);
             return;
         }
-
-        const auto& effectiveRequest = isHttp ? parsedRequest : *request;
-        const JobRouteTarget routeTarget = GetJobRouteTarget(effectiveRequest);
-        ErrorCode routeError = ErrorCode::kInvalidArgument;
-        if (!ResolveLegacyRoute(routeTarget, m_workerDirectory, &routeKey, &routeError, &parseError)) {
-            WriteError(response, brpcController, routeError, parseError);
-            WriteHttpProtoJsonResponse(brpcController, *response);
-            return;
-        }
-        payloadJson = effectiveRequest.input_payload();
+        routeKey = legacy.routeKey;
+        payloadJson = legacy.payloadJson;
     }
 
     const RouteJobStartResult result = m_routeJobCoordinator.StartJob(routeKey, payloadJson);
@@ -520,25 +348,14 @@ void MasterHttpGateway::Calculate(google::protobuf::RpcController* controller, c
             return;
         }
     } else {
-        dcp::v1::JobRequest parsedRequest;
-        std::string parseError;
-        const bool isParsed = !isHttp || ParseHttpJobRequest(brpcController, &parsedRequest, &parseError);
-        if (!isParsed) {
-            WARNLOG("HTTP 作业请求解析失败：%s", parseError.c_str());
-            WriteError(response, brpcController, ErrorCode::kInvalidArgument, parseError);
+        const LegacyRouteResolution legacy = m_legacyAdapter.TryResolveLegacy(brpcController, *request);
+        if (!legacy.ok) {
+            WriteError(response, brpcController, MapLegacyRouteError(legacy.error), legacy.errorMessage);
             WriteHttpProtoJsonResponse(brpcController, *response);
             return;
         }
-
-        const auto& effectiveRequest = isHttp ? parsedRequest : *request;
-        const JobRouteTarget routeTarget = GetJobRouteTarget(effectiveRequest);
-        ErrorCode routeError = ErrorCode::kInvalidArgument;
-        if (!ResolveLegacyRoute(routeTarget, m_workerDirectory, &routeKey, &routeError, &parseError)) {
-            WriteError(response, brpcController, routeError, parseError);
-            WriteHttpProtoJsonResponse(brpcController, *response);
-            return;
-        }
-        payloadJson = effectiveRequest.input_payload();
+        routeKey = legacy.routeKey;
+        payloadJson = legacy.payloadJson;
     }
 
     const RouteCalculationResult result = m_routeJobCoordinator.Calculate(routeKey, payloadJson);
@@ -600,7 +417,7 @@ void MasterHttpGateway::ListAlgorithms(google::protobuf::RpcController* controll
     brpc::ClosureGuard doneGuard(done);
     response->set_code(static_cast<int>(ErrorCode::kOk));
     response->set_message("ok");
-    for (const auto& algorithm : m_workerDirectory.ListAlgorithms()) {
+    for (const auto& algorithm : m_legacyResolver.ListAlgorithms()) {
         auto* info = response->add_algorithms();
         info->set_name(algorithm.name);
         info->set_worker_count(algorithm.workerCount);
@@ -617,7 +434,7 @@ void MasterHttpGateway::ListModels(google::protobuf::RpcController* controller,
     brpc::ClosureGuard doneGuard(done);
     response->set_code(static_cast<int>(ErrorCode::kOk));
     response->set_message("ok");
-    for (const auto& model : m_workerDirectory.ListModels()) {
+    for (const auto& model : m_legacyResolver.ListModels()) {
         auto* info = response->add_models();
         info->set_id(model.modelId);
         info->set_plugin_id(model.pluginId);

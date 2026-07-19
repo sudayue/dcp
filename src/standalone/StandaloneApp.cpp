@@ -16,6 +16,7 @@
 #include "Job/RouteJobCoordinator.h"
 #include "Log/Log.h"
 #include "PluginManager/PluginRegService.h"
+#include "Scheduler/LegacyRouteResolver.h"
 #include "Scheduler/WorkerDirectory.h"
 #include "WorkerComponent.h"
 #include "plugins/PluginConstants.h"
@@ -43,6 +44,7 @@ bool StandaloneApp::InitMasterAndWorker()
 
     m_workerDirectory = std::make_unique<WorkerDirectory>();
     m_workerDirectory->RegisterWorker(kLocalWorkerEndpoint, kLocalWorkerInstanceId);
+    m_legacyResolver = std::make_unique<LegacyRouteResolver>(*m_workerDirectory);
     m_routeJobCoordinator = std::make_unique<RouteJobCoordinator>(
         *m_workerDirectory,
         [this](const WorkerDispatchTarget&, const std::string& jobId, const std::string& routeKey,
@@ -82,7 +84,7 @@ bool StandaloneApp::InitMasterAndWorker()
         m_routeJobCoordinator->ApplyEvent(request);
     });
     RefreshLocalSnapshot();
-    m_httpGateway = std::make_unique<MasterHttpGateway>(*m_routeJobCoordinator, *m_workerDirectory);
+    m_httpGateway = std::make_unique<MasterHttpGateway>(*m_routeJobCoordinator, *m_legacyResolver);
 
     return true;
 }
@@ -205,6 +207,7 @@ void StandaloneApp::Stop()
         m_workerComponent.reset();
     }
     m_routeJobCoordinator.reset();
+    m_legacyResolver.reset();
     m_workerDirectory.reset();
     m_started = false;
     INFOLOG("Standalone stopped");
@@ -229,7 +232,7 @@ void StandaloneApp::QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse
 
 void StandaloneApp::RefreshLocalSnapshot()
 {
-    if (!m_workerDirectory || !m_workerComponent) {
+    if (!m_legacyResolver || !m_workerComponent) {
         return;
     }
     WorkerPluginSnapshot snapshot;
@@ -246,7 +249,8 @@ void StandaloneApp::RefreshLocalSnapshot()
         route.set_route_key(mapping.second);
         snapshot.legacyPluginRoutes.push_back(std::move(route));
     }
-    const SnapshotApplyResult result = m_workerDirectory->ApplySnapshot(snapshot);
+    // 拆分应用：兼容字段校验+存储走 LegacyRouteResolver，route_key 核心走 WorkerDirectory。
+    const SnapshotApplyResult result = m_legacyResolver->ApplySnapshotWithCompat(snapshot);
     if (!result.IsAccepted()) {
         WARNLOG("Standalone 本地能力快照更新失败：%s", result.message.c_str());
     }

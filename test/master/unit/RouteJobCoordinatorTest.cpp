@@ -7,6 +7,7 @@
 
 #include "Gateway/WorkerControlGateway.h"
 #include "Job/RouteJobCoordinator.h"
+#include "Scheduler/LegacyRouteResolver.h"
 
 namespace dcp {
 namespace {
@@ -148,7 +149,8 @@ TEST(RouteJobCoordinatorTest, WorkerGatewayProjectsEventAndFailsJobOnUnregister)
     WorkerDirectory directory;
     RegisterWorkerRoute(&directory, "worker-a", "instance-a", "model/7");
     RouteJobCoordinator coordinator(directory, AcceptTask);
-    WorkerControlGateway gateway(directory, &coordinator);
+    LegacyRouteResolver legacyResolver(directory);
+    WorkerControlGateway gateway(directory, legacyResolver, &coordinator);
     const RouteJobStartResult started = coordinator.StartJob("model/7", "{}");
     ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, started.code);
 

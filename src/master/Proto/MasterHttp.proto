@@ -18,6 +18,8 @@ service MasterHttpService {
 
 message JobRequest {
     string input_payload = 1 [json_name = "input_payload"];
+    // [DEPRECATED 迁移期兼容] 旧 plugin_id/id 路由目标，仅 LegacyHttpAdapter 解析；
+    // 新 route_key HTTP 路径不经过本 oneof。外部切流后随旧路由一并删除（2.2）。
     oneof route_target {
         int32 id = 2;
         string plugin_id = 3;
