@@ -3,7 +3,7 @@
  * @brief dcp_model_loader 单元测试
  *
  * 直接编译 ModelLoader.cpp 进测试二进制，以极小 libtest_algo.so 作 fixture，
- * 覆盖：算法名原样、pluginId 32hex + 规范化确定性、Execute(string_ref/cstr)、
+ * 覆盖：算法名原样、pluginId=name 规范化 + metadata_digest 哈希、Execute(string_ref/cstr)、
  *       负例（缺 name / malformed JSON / 缺 .so 不崩溃）、function[] 回退。
  */
 
@@ -86,8 +86,8 @@ TEST(ModelLoaderTest, AlgorithmsAreVerbatimFromFunctionArray)
     EXPECT_EQ(algos[0], "PROPOGATION_TL");
 }
 
-// ===== pluginId = 32 hex（16 字节） =====
-TEST(ModelLoaderTest, PluginIdIs32HexChars)
+// ===== pluginId = name 规范化（小写、_ 分隔），metadata_digest 为 32 hex 且与之不同 =====
+TEST(ModelLoaderTest, PluginIdIsNormalizedNameAndDigestIsHash)
 {
     auto dir = MakeModelDir(kBellhopJson, true);
     TempDirCleaner clean{dir};
@@ -96,11 +96,14 @@ TEST(ModelLoaderTest, PluginIdIs32HexChars)
     ASSERT_NE(loader, nullptr);
 
     const std::string pid = loader->GetPluginId();
-    EXPECT_EQ(pid.size(), 32u);
-    EXPECT_TRUE(IsLowerHex(pid)) << "pluginId=" << pid;
+    EXPECT_EQ(pid, "bellhop_kylin_lib_sysu");
+    const std::string digest = loader->GetMetadataDigest();
+    EXPECT_EQ(digest.size(), 32u);
+    EXPECT_TRUE(IsLowerHex(digest)) << "metadataDigest=" << digest;
+    EXPECT_NE(digest, pid);
 }
 
-// ===== pluginId 对原始空白不敏感（规范化输入） =====
+// ===== plugin_id 与 metadata_digest 对原始空白不敏感（规范化输入） =====
 TEST(ModelLoaderTest, PluginIdInsensitiveToWhitespace)
 {
     const std::string compact = R"({"name":"X","version":"1","dynamic_link_lib_name":"libtest_algo.so",)"
@@ -124,6 +127,28 @@ TEST(ModelLoaderTest, PluginIdInsensitiveToWhitespace)
     ASSERT_NE(loaderB, nullptr);
 
     EXPECT_EQ(loaderA->GetPluginId(), loaderB->GetPluginId());
+    EXPECT_EQ(loaderA->GetMetadataDigest(), loaderB->GetMetadataDigest());
+}
+
+// ===== plugin_id 跨版本稳定，metadata_digest 随元数据变化（身份与摘要分离） =====
+TEST(ModelLoaderTest, PluginIdStableButDigestChangesWithMetadata)
+{
+    const std::string v1 = R"({"name":"SameName","version":"1","dynamic_link_lib_name":"libtest_algo.so",)"
+                           R"("calc_function_name":"SolveTestStringRef","function":["F1"]})";
+    const std::string v2 = R"({"name":"SameName","version":"2","dynamic_link_lib_name":"libtest_algo.so",)"
+                           R"("calc_function_name":"SolveTestStringRef","function":["F1"]})";
+    auto dirA = MakeModelDir(v1, true);
+    auto dirB = MakeModelDir(v2, true);
+    TempDirCleaner ca{dirA};
+    TempDirCleaner cb{dirB};
+
+    auto loaderA = dcp::ModelLoader::Load(dirA.string(), "");
+    auto loaderB = dcp::ModelLoader::Load(dirB.string(), "");
+    ASSERT_NE(loaderA, nullptr);
+    ASSERT_NE(loaderB, nullptr);
+
+    EXPECT_EQ(loaderA->GetPluginId(), loaderB->GetPluginId());
+    EXPECT_NE(loaderA->GetMetadataDigest(), loaderB->GetMetadataDigest());
 }
 
 // ===== Execute（string_ref 约定） =====

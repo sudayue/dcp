@@ -12,6 +12,7 @@
 namespace dcp {
 
 std::unique_ptr<RegistrationContext> PrepareRegistration(const std::string& pluginId, const std::string& pluginVersion,
+                                                         const std::string& metadataDigest,
                                                          const std::string& modelInfoJson, int catalogId,
                                                          const std::vector<std::string>& algorithms,
                                                          const std::string& workerEndpoint,
@@ -32,7 +33,7 @@ std::unique_ptr<RegistrationContext> PrepareRegistration(const std::string& plug
     context->regReq.set_rpc_endpoint(advertisedEndpoint);
     context->regReq.set_protocol_version(kPluginProtocolVersion);
     context->regReq.set_plugin_version(pluginVersion);
-    context->regReq.set_metadata_digest(pluginId);
+    context->regReq.set_metadata_digest(metadataDigest);
     auto* compatibilityMetadata = context->regReq.mutable_compatibility_metadata();
     compatibilityMetadata->set_model_info(modelInfoJson);
     compatibilityMetadata->set_catalog_id(catalogId);

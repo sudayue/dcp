@@ -25,13 +25,17 @@
 
 #include <dlfcn.h>
 #include <unistd.h>
+#include <algorithm>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <brpc/server.h>
+#include <openssl/sha.h>
 
 #include "Base/Uuid.h"
 #include "Config/YamlReader.h"
@@ -136,6 +140,40 @@ struct RegistrationContext
 };
 
 /**
+ * @brief 计算宿主插件元数据摘要
+ *
+ * 对调用契约相关字段（pluginVersion / protocolVersion / routeKey / 排序后的 algorithms）
+ * 的规范化串做 SHA256 前 16 字节 hex。与 pluginId 独立：pluginId 是稳定身份，
+ * metadata_digest 区分同一身份的不同契约版本。
+ */
+std::string ComputeHostMetadataDigest(const dcp::PluginManifest& manifest)
+{
+    std::vector<std::string> algorithms = manifest.algorithms;
+    std::sort(algorithms.begin(), algorithms.end());
+    std::string canonical;
+    canonical.append(manifest.pluginVersion);
+    canonical.push_back('|');
+    canonical.append(std::to_string(manifest.protocolVersion));
+    canonical.push_back('|');
+    canonical.append(manifest.routeKey);
+    canonical.push_back('|');
+    for (const auto& algorithm : algorithms) {
+        canonical.append(algorithm);
+        canonical.push_back(';');
+    }
+    unsigned char hash[SHA256_DIGEST_LENGTH];
+    SHA256(reinterpret_cast<const unsigned char*>(canonical.data()), canonical.size(), hash);
+    char buf[3];
+    std::string hex;
+    hex.reserve(32);
+    for (int i = 0; i < 16; ++i) {
+        std::snprintf(buf, sizeof(buf), "%02x", hash[i]);
+        hex.append(buf, 2);
+    }
+    return hex;
+}
+
+/**
  * @brief 准备自注册上下文：字段全部取自 runtimeManifest
  */
 std::unique_ptr<RegistrationContext> PrepareRegistrationContext(const dcp::PluginManifest& runtimeManifest,
@@ -155,7 +193,7 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(const dcp::Plugi
     context->regReq.set_rpc_endpoint(advertisedEndpoint);
     context->regReq.set_protocol_version(static_cast<std::uint32_t>(runtimeManifest.protocolVersion));
     context->regReq.set_plugin_version(runtimeManifest.pluginVersion);
-    context->regReq.set_metadata_digest(runtimeManifest.pluginId);
+    context->regReq.set_metadata_digest(ComputeHostMetadataDigest(runtimeManifest));
     auto* compatibilityMetadata = context->regReq.mutable_compatibility_metadata();
     compatibilityMetadata->set_catalog_id(-1);
     compatibilityMetadata->set_plugin_type("host");
@@ -225,7 +263,9 @@ int main(int argc, char* argv[])
     const dcp::PluginManifest& runtimeManifest = plugin->GetManifest();
 
     const std::string instanceId = dcp::GenerateUuidV4();
-    const std::string metadataDigest = runtimeManifest.pluginId;
+    // metadata_digest 与注册请求保持同一来源（ComputeHostMetadataDigest），否则 Worker
+    // Handshake 校验（handshakeResponse.metadata_digest == request.metadata_digest）会失败。
+    const std::string metadataDigest = ComputeHostMetadataDigest(runtimeManifest);
 
     // 4. 创建服务、启动 brpc Server、通知父进程
     dcp::PluginHostService service(std::move(plugin), runtimeManifest, instanceId, metadataDigest);

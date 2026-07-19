@@ -35,13 +35,14 @@ namespace {
 
 // ===== 常量 =====
 
-/// pluginId 取 SHA256 前 N 字节（2N hex 字符）。16 字节 = 128 bit，碰撞面足够。
-constexpr int kPluginIdHashBytes = 16;
+/// metadataDigest 取 SHA256 前 N 字节（2N hex 字符）。16 字节 = 128 bit，碰撞面足够。
+constexpr int kMetadataDigestBytes = 16;
 
 // ===== model_info.json 解析 =====
 
 struct ParsedModelInfo
 {
+    std::string name;
     std::string pluginVersion;
     std::string libraryName;
     std::string calcFunctionName;
@@ -55,7 +56,8 @@ struct ParsedModelInfo
 
     bool Parse(const nlohmann::json& modelJson, std::string& error)
     {
-        if (modelJson.value("name", "") == "") {
+        name = modelJson.value("name", "");
+        if (name.empty()) {
             error = "model_info.json missing 'name' field";
             return false;
         }
@@ -131,17 +133,48 @@ bool ReadFileContent(const fs::path& path, std::string& content, std::string& er
     return true;
 }
 
-// ===== pluginId（SHA256 前 16 字节） =====
+// ===== plugin_id（name 规范化：小写、非字母数字转 _、折叠并裁剪首尾下划线） =====
 
-std::string ComputeModelId(const std::string& normalizedJson)
+std::string NormalizePluginId(const std::string& name)
+{
+    std::string expanded;
+    expanded.reserve(name.size());
+    for (char c : name) {
+        if (std::isalnum(static_cast<unsigned char>(c))) {
+            expanded.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        } else {
+            expanded.push_back('_');
+        }
+    }
+    // 折叠连续下划线并裁剪首尾下划线（prevUnderscore 初值 true 用于裁剪前导）
+    std::string result;
+    result.reserve(expanded.size());
+    bool prevUnderscore = true;
+    for (char c : expanded) {
+        if (c == '_') {
+            if (!prevUnderscore) {
+                result.push_back('_');
+                prevUnderscore = true;
+            }
+        } else {
+            result.push_back(c);
+            prevUnderscore = false;
+        }
+    }
+    return result;
+}
+
+// ===== metadataDigest（SHA256 前 16 字节） =====
+
+std::string ComputeMetadataDigest(const std::string& normalizedJson)
 {
     unsigned char hash[SHA256_DIGEST_LENGTH];
     SHA256(reinterpret_cast<const unsigned char*>(normalizedJson.data()), normalizedJson.size(), hash);
 
     std::string hex;
-    hex.reserve(kPluginIdHashBytes * 2);
+    hex.reserve(kMetadataDigestBytes * 2);
     char buf[3];
-    for (int i = 0; i < kPluginIdHashBytes; ++i) {
+    for (int i = 0; i < kMetadataDigestBytes; ++i) {
         std::snprintf(buf, sizeof(buf), "%02x", hash[i]);
         hex.append(buf, 2);
     }
@@ -365,8 +398,13 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir, cons
 
     auto loader = std::unique_ptr<ModelLoader>(new ModelLoader());
 
-    // 4. pluginId（规范化 JSON 的 SHA256 前 16 字节，对原始空白不敏感）
-    loader->m_pluginId = ComputeModelId(normalizedJson);
+    // 4. plugin_id（model_info.json 的 name 规范化，稳定可读）+ metadata_digest（元数据哈希，区分版本）
+    loader->m_pluginId = NormalizePluginId(parsed.name);
+    if (loader->m_pluginId.empty()) {
+        ERRLOG("model_info.json 的 name 规范化后为空，拒绝加载: dir=%s", modelDir.c_str());
+        return nullptr;
+    }
+    loader->m_metadataDigest = ComputeMetadataDigest(normalizedJson);
     loader->m_modelInfoJson = normalizedJson;
     loader->m_pluginVersion = std::move(parsed.pluginVersion);
     loader->m_algorithms = std::move(parsed.algorithms);
@@ -387,12 +425,22 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir, cons
     INFOLOG("pluginId=%s algorithms=%zu", loader->m_pluginId.c_str(), loader->m_algorithms.size());
 
     // 5. catalog 匹配
-    BenchmarkCatalog catalog;
-    if (ParseBenchmarkCatalog(catalogPath, catalog)) {
-        loader->m_catalogId = MatchSingleModel(catalog, modelJson);
-        if (loader->m_catalogId >= 0) {
-            INFOLOG("Catalog matched: pluginId=%s -> id=%d", loader->m_pluginId.c_str(), loader->m_catalogId);
+    //    传入 catalog 路径时必须解析成功且命中，否则启动即失败--避免 catalogId=-1
+    //    产出 route_key=model/-1 被 Worker 永久拒绝、RegistrationSession 后台无限重试。
+    //    catalog 路径为空时跳过匹配（保留库的宽松契约，供单测与一次性执行使用）。
+    if (!catalogPath.empty()) {
+        BenchmarkCatalog catalog;
+        if (!ParseBenchmarkCatalog(catalogPath, catalog)) {
+            ERRLOG("Catalog 解析失败，拒绝启动: dir=%s catalog=%s", modelDir.c_str(), catalogPath.c_str());
+            return nullptr;
         }
+        loader->m_catalogId = MatchSingleModel(catalog, modelJson);
+        if (loader->m_catalogId < 0) {
+            ERRLOG("Catalog 未匹配 model_info.json，拒绝启动: dir=%s catalog=%s", modelDir.c_str(),
+                   catalogPath.c_str());
+            return nullptr;
+        }
+        INFOLOG("Catalog matched: pluginId=%s -> id=%d", loader->m_pluginId.c_str(), loader->m_catalogId);
     }
 
     // 6. 构建 .so 路径（用 fs::path 组合，避免手拼穿越）

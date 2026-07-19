@@ -7,8 +7,11 @@
  * 用于隔离算法 .so 与宿主框架符号。
  *
  * 身份与算法名契约：
- *   - pluginId = SHA256(规范化 model_info.json) 前 16 字节（32 hex）。规范化即
- *     nlohmann::json::dump()，对原始文件空白/排版不敏感。
+ *   - pluginId = model_info.json 的 name 字段规范化（小写、非字母数字转 _、折叠并裁剪
+ *     首尾下划线），稳定可读，版本/描述等字段变化不影响身份。
+ *   - metadataDigest = SHA256(规范化 model_info.json) 前 16 字节（32 hex）。规范化即
+ *     nlohmann::json::dump()，对原始文件空白/排版不敏感；用于区分同一身份的不同元数据
+ *     版本，与 pluginId 是两个独立概念，不得互相赋值。
  *   - algorithms = model_info.json 的 function[] 原样条目；function[] 缺失/空时
  *     回退为 [name]。算法名仅作插件侧"是否在册"校验，不参与 Master/Worker 路由
  *     （路由按 plugin_id），故无需构造可读/带命名空间的名称。
@@ -41,6 +44,7 @@ public:
     ModelLoader& operator=(const ModelLoader&) = delete;
 
     const std::string& GetPluginId() const { return m_pluginId; }
+    const std::string& GetMetadataDigest() const { return m_metadataDigest; }
     const std::string& GetVersion() const { return m_pluginVersion; }
     const std::string& GetModelInfoJson() const { return m_modelInfoJson; }
     int GetCatalogId() const { return m_catalogId; }
@@ -57,6 +61,7 @@ private:
     ModelLoader();
 
     std::string m_pluginId;
+    std::string m_metadataDigest;
     std::string m_pluginVersion;
     std::string m_modelInfoJson;
     int m_catalogId = -1;

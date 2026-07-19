@@ -25,6 +25,7 @@ target_link_libraries(dcp_plugin_host
         dcp_plugin_registration
         dcp_plugin_execution
         dcp_plugin_result_json
+        OpenSSL::Crypto
         ${CMAKE_DL_LIBS}
 )
 

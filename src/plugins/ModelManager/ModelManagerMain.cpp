@@ -66,12 +66,14 @@ int main(int argc, char* argv[])
 
     // 在移交所有权给 Service 前拷贝注册/日志所需字段
     const std::string pluginId = loader->GetPluginId();
+    const std::string metadataDigest = loader->GetMetadataDigest();
     const std::string pluginVersion = loader->GetVersion();
     const std::string modelInfoJson = loader->GetModelInfoJson();
     const std::vector<std::string> algorithms = loader->GetAlgorithms();
     const int catalogId = loader->GetCatalogId();
 
-    INFOLOG("Model loaded: pluginId=%s algorithms=%zu catalogId=%d", pluginId.c_str(), algorithms.size(), catalogId);
+    INFOLOG("Model loaded: pluginId=%s metadataDigest=%s algorithms=%zu catalogId=%d", pluginId.c_str(),
+            metadataDigest.c_str(), algorithms.size(), catalogId);
 
     // 2. 一次性执行模式
     if (!FLAGS_input.empty()) {
@@ -96,7 +98,6 @@ int main(int argc, char* argv[])
     }
 
     const std::string instanceId = dcp::GenerateUuidV4();
-    const std::string metadataDigest = pluginId;
 
     // 构建 Service（接管 loader 所有权）
     dcp::ModelManagerService service(std::move(loader), instanceId, metadataDigest);
@@ -124,8 +125,8 @@ int main(int argc, char* argv[])
 
     // 4. 自注册到 Worker
     const std::string advertisedEndpoint = FLAGS_advertise.empty() ? actualEndpoint : FLAGS_advertise;
-    auto regCtx = dcp::PrepareRegistration(pluginId, pluginVersion, modelInfoJson, catalogId, algorithms,
-                                           FLAGS_register_to, instanceId, advertisedEndpoint);
+    auto regCtx = dcp::PrepareRegistration(pluginId, pluginVersion, metadataDigest, modelInfoJson, catalogId,
+                                           algorithms, FLAGS_register_to, instanceId, advertisedEndpoint);
 
     if (regCtx) {
         dcp::RegistrationSessionOptions sessionOptions;
