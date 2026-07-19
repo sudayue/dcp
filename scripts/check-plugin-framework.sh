@@ -20,19 +20,14 @@ fi
 
 if rg -n 'PluginWatcher|PluginRuntimeManager|SHA256 12 位|Worker (扫描|解压|启动|拉起)插件' \
     docs/architecture.md \
-    docs/source-modules.md \
-    docs/plugin-dynamic-api.md \
-    docs/developer-guide.md \
-    docs/deploy-guide.md; then
+    docs/reference.md; then
     echo "检测到已废弃的插件架构描述，请同步更新文档。" >&2
     exit 1
 fi
 
 if rg -n -i 'SHA-?256.*(前 ?12 位|\[:12\]|12 位.*hex|12 位.*十六进制)' \
     docs/README.md \
-    docs/user-guide.md \
-    docs/http-api.md \
-    docs/design/model-manager-redesign.md \
+    docs/reference.md \
     src/standalone/README.md \
     src/common/Protocol/WorkerPlugin/plugin_registration.proto; then
     echo "检测到已废弃的 12 位 SHA256 plugin_id 描述，ZIP 模型应使用 32 个小写十六进制字符。" >&2

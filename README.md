@@ -168,13 +168,8 @@ dcp/
 
 | 文档 | 说明 |
 |------|------|
-| [使用手册](docs/user-guide.md) | 用户操作指南 |
-| [系统架构](docs/architecture.md) | 整体架构设计 |
-| [源码模块](docs/source-modules.md) | 各模块详细说明 |
-| [开发者指南](docs/developer-guide.md) | 开发规范与新增算法 |
-| [配置参考](docs/config-reference.md) | 配置文件完整说明 |
-| [插件 API](docs/plugin-dynamic-api.md) | 插件动态加载 API |
-| [dlopen 诊断](docs/dylib-loader.md) | ModelLoader 中内联的 dlopen 封装与 SIGILL 崩溃诊断 |
+| [系统架构](docs/architecture.md) | 整体架构、身份与路由、源码模块 |
+| [参考手册](docs/reference.md) | 开发指南、插件子系统、HTTP 接口、配置、部署与提交规范 |
 | [Worker 模块](src/worker/README.md) | Worker 服务详细说明 |
 | [Master 模块](src/master/README.md) | Master 服务详细说明 |
 | [Standalone 模块](src/standalone/README.md) | Standalone 模式说明 |

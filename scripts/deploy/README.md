@@ -165,7 +165,5 @@ multi-user.target
 
 ## 相关文档
 
-- [docs/deploy-guide.md](../../docs/deploy-guide.md) — 完整部署指南（编译 → 打包 → 安装 → 运行）
+- [docs/reference.md](../../docs/reference.md) — 完整部署指南（编译 → 打包 → 安装 → 运行）
 - [docs/architecture.md](../../docs/architecture.md) — 系统架构
-- [docs/config-reference.md](../../docs/config-reference.md) — 配置参考
-- [docs/user-guide.md](../../docs/user-guide.md) — 用户使用指南

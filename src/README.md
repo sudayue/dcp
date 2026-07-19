@@ -9,4 +9,4 @@
 | `algorithm/` | 外部算法树（独立维护）；平台侧不依赖其作为业务入口 |
 | `plugins/` | 插件源码与清单，含 bellhop 参考实现 |
 
-源码模块总览（Proto 与调用链、关键类表）见 [docs/source-modules.md](../docs/source-modules.md)。
+源码模块总览（Proto 与调用链、关键类表）见 [docs/architecture.md](../docs/architecture.md)。

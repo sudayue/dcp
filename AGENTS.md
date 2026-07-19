@@ -325,10 +325,6 @@ chore(cmake): 配置CMake支持C++17
 
 ## 参考文档
 
-- `docs/architecture.md`：系统架构与插件协议
-- `docs/source-modules.md`：源码模块与调用链说明
-- `docs/plugin-architecture.md`：插件包布局与接入步骤
-- `docs/developer-guide.md`：开发者流程
-- `docs/user-guide.md`：用户指南
+- `docs/architecture.md`：系统架构、身份与路由、源码模块与调用链
+- `docs/reference.md`：开发者指南、插件子系统、HTTP 接口、配置参考、部署指南与提交规范
 - `conanfile.py`：Conan 2 依赖声明
-- `docs/adding-dependencies.md`：新增依赖流程
