@@ -96,7 +96,7 @@ void Shutdown()
 LogConfig LoadLogConfig(const YamlReader& reader)
 {
     LogConfig config;
-    config.level = reader.GetOr<std::string>("logging.level", config.level);
+    reader.Fill("logging.level", config.level);
     const int maxSize = reader.GetOr<int>("logging.max_size", static_cast<int>(config.maxSize));
     const int maxFiles = reader.GetOr<int>("logging.max_files", static_cast<int>(config.maxFiles));
     if (maxSize <= 0 || maxFiles < 0) {
@@ -104,7 +104,7 @@ LogConfig LoadLogConfig(const YamlReader& reader)
     }
     config.maxSize = static_cast<std::size_t>(maxSize);
     config.maxFiles = static_cast<std::size_t>(maxFiles);
-    config.console = reader.GetOr<bool>("logging.console", config.console);
+    reader.Fill("logging.console", config.console);
     return config;
 }
 

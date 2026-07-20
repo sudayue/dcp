@@ -82,6 +82,21 @@ public:
         return Get<TValue>(path);
     }
 
+    /**
+     * @brief 读取指定路径并覆盖 target，缺失则保留 target 现有值
+     * @param path 点分隔配置路径
+     * @param target 待填充槽位；路径存在则覆盖，缺失则保留（通常已由 Options 默认初始化）
+     * @throws std::runtime_error 路径存在但类型不匹配时抛出
+     * @note 等价于 `target = GetOr(path, target)`，但槽位只出现一次且无需拷贝默认值
+     */
+    template <typename TValue>
+    void Fill(std::string_view path, TValue& target) const
+    {
+        if (Has(path)) {
+            target = Get<TValue>(path);
+        }
+    }
+
 private:
     YAML::Node FindNode(std::string_view path) const;
 
