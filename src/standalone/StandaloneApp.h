@@ -22,12 +22,14 @@
 
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include <brpc/server.h>
 
+#include "Log/LogConfig.h"
 #include "MasterHttp.pb.h"
 #include "plugins/PluginConstants.h"
 
@@ -145,6 +147,21 @@ private:
     /// 输出启动日志信息
     void LogStartupInfo();
 };
+
+/**
+ * @brief Standalone 进程级配置（应用选项 + 日志配置）
+ *
+ * 由 main() 经 LoadStandaloneProcessConfig 从 YAML 一次性构建，appOptions 传入 StandaloneApp，
+ * logging 传入日志初始化。
+ */
+struct StandaloneProcessConfig
+{
+    StandaloneApp::Options appOptions;
+    log::LogConfig logging;
+};
+
+/** @brief 从 YAML 构建类型化 Standalone 配置 */
+StandaloneProcessConfig LoadStandaloneProcessConfig(const std::filesystem::path& path);
 
 }  // namespace dcp
 

@@ -20,7 +20,6 @@
 #include "Log/Log.h"
 #include "Log/LogConfig.h"
 #include "StandaloneApp.h"
-#include "StandaloneConfig.h"
 
 namespace fs = std::filesystem;
 

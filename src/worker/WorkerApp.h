@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -38,6 +39,7 @@
 #include <bthread/mutex.h>
 #include <bthread/bthread.h>
 
+#include "Log/LogConfig.h"
 #include "Runtime/WorkerSchedulerClient.h"
 #include "Service/WorkerExecutionServiceImpl.h"
 #include "WorkerComponent.h"
@@ -190,6 +192,21 @@ private:
     bthread_t m_reportBthread{};          ///< 上报 bthread 句柄，Stop 时 join
     std::uint64_t m_snapshotRevision{0};  ///< 当前插件快照单调 revision
 };
+
+/**
+ * @brief Worker 进程级配置（应用选项 + 日志配置）
+ *
+ * 由 main() 经 LoadWorkerProcessConfig 从 YAML 一次性构建，appOptions 传入 WorkerApp，
+ * logging 传入日志初始化。
+ */
+struct WorkerProcessConfig
+{
+    WorkerApp::Options appOptions;
+    log::LogConfig logging;
+};
+
+/** @brief 从 YAML 构建类型化 Worker 配置 */
+WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path);
 
 }  // namespace dcp
 

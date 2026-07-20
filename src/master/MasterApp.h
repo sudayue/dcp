@@ -32,6 +32,7 @@
 #define DCP_MASTER_MASTER_APP_H
 
 #include <atomic>
+#include <filesystem>
 #include <memory>
 #include <string>
 
@@ -40,6 +41,7 @@
 #include "Gateway/MasterHttpGateway.h"
 #include "Gateway/WorkerControlGateway.h"
 #include "Job/RouteJobCoordinator.h"
+#include "Log/LogConfig.h"
 #include "Scheduler/WorkerChannelPool.h"
 #include "Scheduler/WorkerDirectory.h"
 
@@ -65,6 +67,21 @@ struct MasterAppOptions
     int workerControlPort = kDefaultMasterControlPort;
     MasterInitConfig masterConfig;
 };
+
+/**
+ * @brief Master 进程级配置（应用选项 + 日志配置）
+ *
+ * 由 main() 经 LoadMasterProcessConfig 从 YAML 一次性构建，appOptions 传入 MasterApp，
+ * logging 传入日志初始化。
+ */
+struct MasterProcessConfig
+{
+    MasterAppOptions appOptions;
+    log::LogConfig logging;
+};
+
+/** @brief 从 YAML 构建类型化 Master 配置 */
+MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path);
 
 /**
  * @class MasterApp

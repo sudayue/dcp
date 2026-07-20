@@ -5,7 +5,7 @@
 
 #include <gtest/gtest.h>
 
-#include "WorkerConfig.h"
+#include "WorkerApp.h"
 
 namespace dcp {
 namespace {
