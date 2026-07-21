@@ -11,7 +11,7 @@
 
 namespace dcp {
 
-std::unique_ptr<RegistrationContext> PrepareRegistration(const std::string& pluginId, const std::string& pluginVersion,
+std::unique_ptr<RegistrationContext> PrepareRegistration(const std::string& modelName, const std::string& pluginVersion,
                                                          const std::string& metadataDigest,
                                                          const std::string& modelInfoJson, int catalogId,
                                                          const std::vector<std::string>& algorithms,
@@ -24,11 +24,10 @@ std::unique_ptr<RegistrationContext> PrepareRegistration(const std::string& plug
     }
 
     auto context = std::make_unique<RegistrationContext>();
-    context->pluginId = pluginId;
+    context->modelName = modelName;
     context->instanceId = instanceId;
     context->workerEndpoint = workerEndpoint;
     context->regReq.set_route_key("model/" + std::to_string(catalogId));
-    context->regReq.set_plugin_id(pluginId);
     context->regReq.set_instance_id(context->instanceId);
     context->regReq.set_rpc_endpoint(advertisedEndpoint);
     context->regReq.set_protocol_version(kPluginProtocolVersion);
@@ -42,8 +41,9 @@ std::unique_ptr<RegistrationContext> PrepareRegistration(const std::string& plug
         compatibilityMetadata->add_algorithms(algorithm);
     }
 
-    INFOLOG("准备插件注册: plugin_id=%s instance_id=%s worker=%s endpoint=%s", pluginId.c_str(),
-            context->instanceId.c_str(), workerEndpoint.c_str(), context->regReq.rpc_endpoint().c_str());
+    INFOLOG("准备插件注册: model=%s route_key=%s instance_id=%s worker=%s endpoint=%s", modelName.c_str(),
+            context->regReq.route_key().c_str(), context->instanceId.c_str(), workerEndpoint.c_str(),
+            context->regReq.rpc_endpoint().c_str());
     return context;
 }
 

@@ -64,16 +64,16 @@ WorkerComponent::~WorkerComponent()
 
 // ========== 查询 ==========
 
-bool WorkerComponent::HasPlugin(const std::string& pluginId) const
+bool WorkerComponent::HasPlugin(const std::string& routeKey) const
 {
-    return m_registry->FindRoute(pluginId).has_value();
+    return m_registry->FindRoute(routeKey).has_value();
 }
 
 std::vector<std::string> WorkerComponent::ListPlugins() const
 {
     std::vector<std::string> result;
     for (const auto& route : m_registry->ListAll()) {
-        result.push_back(route.pluginId);
+        result.push_back(route.routeKey);
     }
     return result;
 }
@@ -83,14 +83,14 @@ size_t WorkerComponent::GetPluginCount() const
     return m_registry->Count();
 }
 
-std::optional<std::string> WorkerComponent::FindPluginByFunction(const std::string& function) const
+std::optional<std::string> WorkerComponent::FindRouteKeyByFunction(const std::string& function) const
 {
-    return m_registry->FindPluginByFunction(function);
+    return m_registry->FindRouteKeyByFunction(function);
 }
 
-std::optional<std::string> WorkerComponent::FindPluginIdById(int id) const
+std::optional<std::string> WorkerComponent::FindRouteKeyByCatalogId(int id) const
 {
-    return m_registry->ResolveModelPluginId(id);
+    return m_registry->ResolveModelRouteKey(id);
 }
 
 std::vector<std::string> WorkerComponent::ListAlgorithms() const
@@ -119,10 +119,10 @@ bool WorkerComponent::EvictPlugin(const PluginRoute& route, const char* reason)
     RemoveChannel(route);
     if (removed) {
         m_taskCoordinator->FailBindingsForInstance(route.instanceId, "Plugin 实例已失效");
-        if (!m_registry->FindRoute(route.pluginId).has_value()) {
-            DeletePlugin(route.pluginId);
+        if (!m_registry->FindRoute(route.routeKey).has_value()) {
+            DeletePlugin(route.routeKey);
         }
-        WARNLOG("插件实例已驱逐: plugin_id=%s instance_id=%s reason=%s", route.pluginId.c_str(),
+        WARNLOG("插件实例已驱逐: route_key=%s instance_id=%s reason=%s", route.routeKey.c_str(),
                 route.instanceId.c_str(), reason);
         // 通知 WorkerApp 算法列表变更，上报 Master 从 ListAlgorithms 移除
         if (m_regService) {
@@ -136,17 +136,17 @@ bool WorkerComponent::RecordPluginHealthFailure(const PluginRoute& route, const 
 {
     const auto removedRoute = m_registry->RecordHealthFailure(route.Identity(), kHealthFailureThreshold);
     if (!removedRoute.has_value()) {
-        WARNLOG("Plugin 健康探测失败，等待再次确认: plugin_id=%s instance_id=%s reason=%s", route.pluginId.c_str(),
+        WARNLOG("Plugin 健康探测失败，等待再次确认: route_key=%s instance_id=%s reason=%s", route.routeKey.c_str(),
                 route.instanceId.c_str(), reason);
         return false;
     }
     RemoveChannel(*removedRoute);
     m_taskCoordinator->FailBindingsForInstance(removedRoute->instanceId, "Plugin 实例健康检查失败");
-    if (!m_registry->FindRoute(removedRoute->pluginId).has_value()) {
-        DeletePlugin(removedRoute->pluginId);
+    if (!m_registry->FindRoute(removedRoute->routeKey).has_value()) {
+        DeletePlugin(removedRoute->routeKey);
     }
-    WARNLOG("Plugin 连续健康探测失败，实例已驱逐: plugin_id=%s instance_id=%s reason=%s",
-            removedRoute->pluginId.c_str(), removedRoute->instanceId.c_str(), reason);
+    WARNLOG("Plugin 连续健康探测失败，实例已驱逐: route_key=%s instance_id=%s reason=%s",
+            removedRoute->routeKey.c_str(), removedRoute->instanceId.c_str(), reason);
     if (m_regService) {
         m_regService->NotifyAlgorithmsChanged();
     }
@@ -161,10 +161,10 @@ void WorkerComponent::HandleExpiredRoutes(const std::vector<PluginRoute>& expire
     for (const auto& route : expiredRoutes) {
         RemoveChannel(route);
         m_taskCoordinator->FailBindingsForInstance(route.instanceId, "Plugin 租约已过期");
-        if (!m_registry->FindRoute(route.pluginId).has_value()) {
-            DeletePlugin(route.pluginId);
+        if (!m_registry->FindRoute(route.routeKey).has_value()) {
+            DeletePlugin(route.routeKey);
         }
-        WARNLOG("插件租约已过期: plugin_id=%s instance_id=%s", route.pluginId.c_str(), route.instanceId.c_str());
+        WARNLOG("插件租约已过期: route_key=%s instance_id=%s", route.routeKey.c_str(), route.instanceId.c_str());
     }
     if (m_regService) {
         m_regService->NotifyAlgorithmsChanged();
@@ -259,7 +259,7 @@ void WorkerComponent::CalculateTask(const dcp::v1::CalculateTaskRequest& request
     } syncLoadGuard{m_activeSyncCalculations};
 
     dcp::plugin::v1::CalculateExecutionRequest pluginRequest;
-    pluginRequest.set_plugin_id(target->pluginId);
+    pluginRequest.set_route_key(target->routeKey);
     pluginRequest.set_instance_id(target->instanceId);
     pluginRequest.set_payload_json(request.payload_json());
     dcp::plugin::v1::CalculateExecutionResponse pluginResponse;
@@ -365,14 +365,14 @@ bool WorkerComponent::InitDatabase(const std::string& databasePath)
     return true;
 }
 
-void WorkerComponent::SavePlugin(const std::string& pluginId, int port, const std::string& version, int catalogId,
+void WorkerComponent::SavePlugin(const std::string& routeKey, int port, const std::string& version, int catalogId,
                                  const std::string& modelInfoJson, const std::vector<std::string>& algorithms,
                                  const std::string& type)
 {
     if (!m_metadataStore)
         return;
     PluginMetadata metadata;
-    metadata.pluginId = pluginId;
+    metadata.routeKey = routeKey;
     metadata.port = port;
     metadata.pluginVersion = version;
     metadata.catalogId = catalogId;
@@ -380,32 +380,32 @@ void WorkerComponent::SavePlugin(const std::string& pluginId, int port, const st
     metadata.algorithms = algorithms;
     metadata.pluginType = type;
     if (!m_metadataStore->Upsert(metadata)) {
-        WARNLOG("插件元数据持久化降级，实时路由保持可用: plugin_id=%s error=%s", pluginId.c_str(),
+        WARNLOG("插件元数据持久化降级，实时路由保持可用: route_key=%s error=%s", routeKey.c_str(),
                 m_metadataStore->LastError().c_str());
     }
 }
 
-void WorkerComponent::DeletePlugin(const std::string& pluginId)
+void WorkerComponent::DeletePlugin(const std::string& routeKey)
 {
-    if (m_metadataStore && !m_metadataStore->Remove(pluginId)) {
-        WARNLOG("删除插件元数据失败: plugin_id=%s error=%s", pluginId.c_str(), m_metadataStore->LastError().c_str());
+    if (m_metadataStore && !m_metadataStore->Remove(routeKey)) {
+        WARNLOG("删除插件元数据失败: route_key=%s error=%s", routeKey.c_str(), m_metadataStore->LastError().c_str());
     }
 }
 
-std::vector<dcp::v1::PluginInfo> WorkerComponent::GetPluginsInfo() const
+std::vector<dcp::v1::PluginDescriptor> WorkerComponent::GetPluginsInfo() const
 {
     auto livePlugins = ListLivePluginInfos();
     if (!m_metadataStore) {
         return livePlugins;
     }
 
-    std::unordered_map<std::string, PluginMetadata> metadataByPluginId;
+    std::unordered_map<std::string, PluginMetadata> metadataByRouteKey;
     for (auto& metadata : m_metadataStore->List()) {
-        metadataByPluginId.emplace(metadata.pluginId, std::move(metadata));
+        metadataByRouteKey.emplace(metadata.routeKey, std::move(metadata));
     }
     for (auto& plugin : livePlugins) {
-        const auto metadataIterator = metadataByPluginId.find(plugin.plugin_id());
-        if (metadataIterator == metadataByPluginId.end()) {
+        const auto metadataIterator = metadataByRouteKey.find(plugin.route_key());
+        if (metadataIterator == metadataByRouteKey.end()) {
             continue;
         }
         const PluginMetadata& metadata = metadataIterator->second;
@@ -422,17 +422,17 @@ std::vector<dcp::v1::PluginInfo> WorkerComponent::GetPluginsInfo() const
     return livePlugins;
 }
 
-std::vector<dcp::v1::PluginInfo> WorkerComponent::ListLivePluginInfos() const
+std::vector<dcp::v1::PluginDescriptor> WorkerComponent::ListLivePluginInfos() const
 {
-    std::vector<dcp::v1::PluginInfo> result;
+    std::vector<dcp::v1::PluginDescriptor> result;
     const auto routes = m_registry->ListAll();
     result.reserve(routes.size());
     for (const auto& route : routes) {
         if (route.pluginType.empty()) {
             continue;
         }
-        dcp::v1::PluginInfo plugin;
-        plugin.set_plugin_id(route.pluginId);
+        dcp::v1::PluginDescriptor plugin;
+        plugin.set_route_key(route.routeKey);
         plugin.set_plugin_version(route.pluginVersion);
         plugin.set_catalog_id(route.modelId);
         plugin.set_model_info(route.modelInfo);
@@ -458,17 +458,6 @@ std::vector<std::string> WorkerComponent::ListSupportedRouteKeys() const
     std::sort(routeKeys.begin(), routeKeys.end());
     routeKeys.erase(std::unique(routeKeys.begin(), routeKeys.end()), routeKeys.end());
     return routeKeys;
-}
-
-std::vector<std::pair<std::string, std::string>> WorkerComponent::ListLegacyPluginRoutes() const
-{
-    std::vector<std::pair<std::string, std::string>> mappings;
-    for (const auto& route : m_registry->ListAll()) {
-        mappings.push_back({route.pluginId, route.routeKey});
-    }
-    std::sort(mappings.begin(), mappings.end());
-    mappings.erase(std::unique(mappings.begin(), mappings.end()), mappings.end());
-    return mappings;
 }
 
 // ========== Channel 池 ==========
@@ -516,7 +505,7 @@ std::optional<PluginExecutionTarget> WorkerComponent::SelectExecutionTarget(cons
     if (!route.has_value()) {
         return std::nullopt;
     }
-    return PluginExecutionTarget{route->routeKey, route->pluginId, route->instanceId, route->advertisedEndpoint};
+    return PluginExecutionTarget{route->routeKey, route->instanceId, route->advertisedEndpoint};
 }
 
 ExecutionStartDispatchResult WorkerComponent::DispatchStartExecution(const PluginExecutionTarget& target,
@@ -529,7 +518,7 @@ ExecutionStartDispatchResult WorkerComponent::DispatchStartExecution(const Plugi
     }
     dcp::plugin::v1::StartExecutionRequest request;
     request.set_job_id(jobId);
-    request.set_plugin_id(target.pluginId);
+    request.set_route_key(target.routeKey);
     request.set_instance_id(target.instanceId);
     request.set_payload_json(payloadJson);
     dcp::plugin::v1::StartExecutionResponse response;
@@ -555,7 +544,7 @@ ExecutionQueryResult WorkerComponent::DispatchGetExecution(const PluginExecution
     }
     dcp::plugin::v1::GetExecutionRequest request;
     request.set_job_id(jobId);
-    request.set_plugin_id(target.pluginId);
+    request.set_route_key(target.routeKey);
     request.set_instance_id(target.instanceId);
     dcp::plugin::v1::GetExecutionResponse response;
     brpc::Controller controller;
@@ -584,7 +573,7 @@ ExecutionQueryResult WorkerComponent::DispatchGetExecution(const PluginExecution
 void WorkerComponent::RecordPluginRpcSuccess(const PluginExecutionTarget& target)
 {
     const auto currentRoute = m_registry->FindInstance(target.instanceId);
-    if (currentRoute.has_value() && currentRoute->pluginId == target.pluginId) {
+    if (currentRoute.has_value() && currentRoute->routeKey == target.routeKey) {
         m_registry->RecordHealthSuccess(currentRoute->Identity());
     }
 }
@@ -593,7 +582,6 @@ PluginRoute WorkerComponent::ToPluginRoute(const PluginExecutionTarget& target)
 {
     PluginRoute route;
     route.routeKey = target.routeKey;
-    route.pluginId = target.pluginId;
     route.instanceId = target.instanceId;
     route.advertisedEndpoint = target.rpcEndpoint;
     return route;

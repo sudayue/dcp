@@ -45,6 +45,7 @@ PluginHostService::PluginHostService(std::unique_ptr<IPlugin, DestroyPluginFunc>
                                      std::string instanceId, std::string metadataDigest)
     : m_plugin(std::move(plugin)),
       m_manifest(manifest),
+      m_routeKey(m_plugin->GetRouteKey()),
       m_instanceId(std::move(instanceId)),
       m_metadataDigest(std::move(metadataDigest))
 {
@@ -78,7 +79,7 @@ void PluginHostService::Handshake(google::protobuf::RpcController* controller,
 
     WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, "Handshake 成功", response->mutable_status());
     response->set_protocol_version(m_manifest.protocolVersion);
-    response->set_plugin_id(runtimeManifest.pluginId);
+    response->set_route_key(m_routeKey);
     response->set_instance_id(m_instanceId);
     response->set_plugin_version(runtimeManifest.pluginVersion);
     response->set_metadata_digest(m_metadataDigest);
@@ -92,7 +93,7 @@ void PluginHostService::CalculateExecution(google::protobuf::RpcController* cont
     (void)controller;
     brpc::ClosureGuard guard(done);
 
-    if (request->plugin_id() != m_manifest.pluginId || request->instance_id() != m_instanceId) {
+    if (request->route_key() != m_routeKey || request->instance_id() != m_instanceId) {
         WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例身份不匹配", response->mutable_status());
         return;
     }
@@ -172,7 +173,7 @@ void PluginHostService::StartExecution(google::protobuf::RpcController* controll
     (void)controller;
     brpc::ClosureGuard guard(done);
 
-    if (request->plugin_id() != m_manifest.pluginId || request->instance_id() != m_instanceId) {
+    if (request->route_key() != m_routeKey || request->instance_id() != m_instanceId) {
         WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例身份不匹配", response->mutable_status());
         return;
     }
@@ -204,7 +205,7 @@ void PluginHostService::GetExecution(google::protobuf::RpcController* controller
     (void)controller;
     brpc::ClosureGuard guard(done);
 
-    if (request->plugin_id() != m_manifest.pluginId || request->instance_id() != m_instanceId) {
+    if (request->route_key() != m_routeKey || request->instance_id() != m_instanceId) {
         WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例身份不匹配", response->mutable_status());
         return;
     }
@@ -228,7 +229,7 @@ ExecutionOutcome PluginHostService::ExecuteAsynchronously(const std::string& job
 {
     (void)jobId;
     dcp::plugin::v1::CalculateExecutionRequest request;
-    request.set_plugin_id(m_manifest.pluginId);
+    request.set_route_key(m_routeKey);
     request.set_instance_id(m_instanceId);
     request.set_payload_json(payloadJson);
 

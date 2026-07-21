@@ -34,7 +34,7 @@ constexpr int kPluginErrorRegistrationFailure = 409;
 
 // ===== 注册字段边界 =====
 
-constexpr std::size_t kMaxPluginIdBytes = 128;
+constexpr std::size_t kMaxRouteKeyBytes = 128;
 constexpr std::size_t kMaxPluginEndpointBytes = 512;
 constexpr std::size_t kMaxPluginVersionBytes = 64;
 constexpr std::size_t kMaxPluginMetadataDigestBytes = 128;

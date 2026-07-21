@@ -1,7 +1,7 @@
 # Plugins 模块测试
 #
 # dcp_model_loader_test：直接编译 ModelLoader.cpp 进测试二进制（不走 dlopen loader.so），
-# 以极小 libtest_algo.so 为 fixture，覆盖算法名原样 / pluginId 规范化 / Execute 双约定 /
+# 以极小 libtest_algo.so 为 fixture，覆盖算法名原样 / modelName 规范化 / Execute 双约定 /
 # 负例不崩溃 / function[] 回退。
 
 # 测试用极小算法 .so（string_ref + cstr 两种调用约定）

@@ -32,7 +32,7 @@ public:
 
     ~RouteWorkerTestServer() override { Stop(); }
 
-    bool Start(const std::string& routeKey, const std::string& legacyPluginId, int catalogId = 0)
+    bool Start(const std::string& routeKey, int catalogId = 0)
     {
         brpc::ServiceOptions serviceOptions;
         serviceOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
@@ -62,15 +62,12 @@ public:
         snapshotRequest.add_supported_route_keys(routeKey);
         snapshotRequest.set_active_tasks(0);
         snapshotRequest.set_max_tasks(4);
-        auto* legacyRoute = snapshotRequest.add_legacy_plugin_routes();
-        legacyRoute->set_plugin_id(legacyPluginId);
-        legacyRoute->set_route_key(routeKey);
-        auto* compatibilityPlugin = snapshotRequest.add_compatibility_plugins();
-        compatibilityPlugin->set_plugin_id(legacyPluginId);
-        compatibilityPlugin->set_catalog_id(catalogId);
-        compatibilityPlugin->set_plugin_type("model");
-        compatibilityPlugin->set_model_info("{}");
-        compatibilityPlugin->add_algorithms("test");
+        auto* plugin = snapshotRequest.add_plugins();
+        plugin->set_route_key(routeKey);
+        plugin->set_catalog_id(catalogId);
+        plugin->set_plugin_type("model");
+        plugin->set_model_info("{}");
+        plugin->add_algorithms("test");
         dcp::v1::ReportWorkerSnapshotResponse snapshotResponse;
         brpc::Controller snapshotController;
         stub.ReportWorkerSnapshot(&snapshotController, &snapshotRequest, &snapshotResponse, nullptr);

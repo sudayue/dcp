@@ -26,7 +26,6 @@
 
 #include "Config/YamlReader.h"
 #include "Log/Log.h"
-#include "Scheduler/LegacyRouteResolver.h"
 #include "worker_execution.pb.h"
 
 namespace {
@@ -39,8 +38,7 @@ namespace dcp {
  * @brief 构造函数
  */
 MasterApp::MasterApp(const MasterAppOptions& opts)
-    : m_opts(opts), m_workerDirectory(std::make_unique<WorkerDirectory>()),
-      m_legacyResolver(std::make_unique<LegacyRouteResolver>(m_workerDirectory.get()))
+    : m_opts(opts), m_workerDirectory(std::make_unique<WorkerDirectory>())
 {
 }
 
@@ -153,8 +151,8 @@ bool MasterApp::Start()
                 result.errorMessage = response.error_message();
                 return result;
             });
-        m_httpGateway = std::make_unique<MasterHttpGateway>(m_routeJobCoordinator.get(), m_legacyResolver.get());
-        m_workerControlGateway = std::make_unique<WorkerControlGateway>(m_workerDirectory.get(), m_legacyResolver.get(),
+        m_httpGateway = std::make_unique<MasterHttpGateway>(m_routeJobCoordinator.get(), m_workerDirectory.get());
+        m_workerControlGateway = std::make_unique<WorkerControlGateway>(m_workerDirectory.get(),
                                                                          m_routeJobCoordinator.get());
         m_componentsInitialized = true;
     }

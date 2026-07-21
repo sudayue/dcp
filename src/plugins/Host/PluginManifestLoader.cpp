@@ -35,7 +35,7 @@ bool ParseCalcFuncSignature(const std::string& sig, PluginManifest* manifest, st
     return false;
 }
 
-/// 解析必填字符串字段：plugin_id, plugin_version, display_name
+/// 解析必填字符串字段：plugin_version, display_name
 bool ParseRequiredFields(const YAML::Node& root, PluginManifest* manifest, std::string* error)
 {
     auto requireString = [&](const char* key, std::string* out) -> bool {
@@ -47,18 +47,12 @@ bool ParseRequiredFields(const YAML::Node& root, PluginManifest* manifest, std::
         return !out->empty();
     };
 
-    if (!requireString("plugin_id", &manifest->pluginId) ||
-        !requireString("plugin_version", &manifest->pluginVersion) ||
+    if (!requireString("plugin_version", &manifest->pluginVersion) ||
         !requireString("display_name", &manifest->displayName)) {
         if (error->empty()) {
             *error = "required manifest field is empty";
         }
         return false;
-    }
-    if (root["route_key"] && root["route_key"].IsScalar()) {
-        manifest->routeKey = root["route_key"].as<std::string>();
-    } else {
-        manifest->routeKey = manifest->pluginId;
     }
     return true;
 }

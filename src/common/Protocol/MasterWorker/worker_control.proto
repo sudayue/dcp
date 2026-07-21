@@ -48,22 +48,12 @@ message ReportWorkerSnapshotRequest {
     repeated string supported_route_keys = 4;
     uint32 active_tasks = 5;
     uint32 max_tasks = 6;
-    // [DEPRECATED 迁移期兼容] 以下两字段仅 LegacyRouteResolver 消费，用于旧 plugin_id
-    // HTTP 路径与 ListModels/ListAlgorithms 展示；route_key 核心不读取。外部调用方
-    // 全部切到 route_key 后随 LegacyRouteResolver 一并删除（2.2）。
-    repeated LegacyPluginRoute legacy_plugin_routes = 7;
-    repeated PluginInfo compatibility_plugins = 8;
+    repeated PluginDescriptor plugins = 8;
 }
 
-// [DEPRECATED 迁移期兼容] 旧 plugin_id -> route_key 映射，仅 LegacyRouteResolver 使用。
-message LegacyPluginRoute {
-    string plugin_id = 1;
-    string route_key = 2;
-}
-
-// 迁移期仅供旧 HTTP 查询和展示使用，不参与 route_key 调度。
-message PluginInfo {
-    string plugin_id = 1;
+// Worker 上报的插件实例描述，以 route_key 为身份，供 Master 侧 ListModels/ListAlgorithms 展示，不参与调度决策。
+message PluginDescriptor {
+    string route_key = 1;
     string plugin_version = 2;
     int32 catalog_id = 3;
     string model_info = 4;

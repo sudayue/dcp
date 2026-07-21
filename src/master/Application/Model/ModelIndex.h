@@ -23,7 +23,7 @@ enum class ModelLookupStatus
 struct ModelDescriptor
 {
     int modelId = -1;
-    std::string pluginId;
+    std::string routeKey;
     std::string modelInfoJson;
 };
 
@@ -31,7 +31,7 @@ struct ModelDescriptor
 struct ModelLookupResult
 {
     ModelLookupStatus status = ModelLookupStatus::kNotFound;
-    std::string pluginId;
+    std::string routeKey;
 };
 
 /**
@@ -44,9 +44,9 @@ public:
     virtual ~ModelIndex() = default;
 
     /**
-     * @brief 将 Model ID 解析为最终 Plugin ID
+     * @brief 将 Model ID 解析为 route_key
      * @param modelId ModelManager 上报的模型标识
-     * @return 当前有效模型的解析状态和 Plugin ID
+     * @return 当前有效模型的解析状态和 route_key
      */
     virtual ModelLookupResult ResolveModel(int modelId) const = 0;
 

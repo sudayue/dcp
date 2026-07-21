@@ -29,12 +29,10 @@ namespace {
 const char* kMinimalBhcPayload =
     R"({"freq":[100,200],"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[50.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]}})";
 
-std::string BuildSubmitRequest(const std::string& payload)
-{
-    return nlohmann::json{
-        {"algorithm", "bellhop-tl"}, {"plugin_id", "bellhop-tl"}, {"input_payload", nlohmann::json::parse(payload)}}
-        .dump();
-}
+// 测试用 route_key（含斜杠，覆盖多段路径解析），与 RouteWorkerTestServer 注册的 route_key 一致
+constexpr const char* kRouteKey = "model/0";
+const std::string kSubmitUri = std::string("/api/dcp/v1/plugins/") + kRouteKey + "/jobs";
+const std::string kCalculateUri = std::string("/api/dcp/v1/plugins/") + kRouteKey + "/calculate";
 
 bool ExtractJsonStringValue(const std::string& json, const std::string& key, std::string* out)
 {
@@ -84,7 +82,7 @@ TEST(MasterHttpServiceTest, SubmitJob_Post)
     dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
     dcp::test::RouteWorkerTestServer worker(workerPort, workerControlPort);
-    ASSERT_TRUE(worker.Start("model/0", "bellhop-tl"));
+    ASSERT_TRUE(worker.Start(kRouteKey));
 
     brpc::Channel ch;
     brpc::ChannelOptions opts;
@@ -92,10 +90,10 @@ TEST(MasterHttpServiceTest, SubmitJob_Post)
     ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
 
     brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/dcp/v1/jobs/submit";
+    cntl.http_request().uri() = kSubmitUri;
     cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     cntl.http_request().set_content_type("application/json");
-    cntl.request_attachment().append(BuildSubmitRequest(kMinimalBhcPayload));
+    cntl.request_attachment().append(kMinimalBhcPayload);
 
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
@@ -126,7 +124,7 @@ TEST(MasterHttpServiceTest, SubmitJob_InvalidJson)
     ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
 
     brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/dcp/v1/jobs/submit";
+    cntl.http_request().uri() = kSubmitUri;
     cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     cntl.http_request().set_content_type("application/json");
     cntl.request_attachment().append("not a valid json");
@@ -154,14 +152,56 @@ TEST(MasterHttpServiceTest, SubmitJob_EmptyPayload)
     ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
 
     brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/dcp/v1/jobs/submit";
+    cntl.http_request().uri() = kSubmitUri;
     cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     cntl.http_request().set_content_type("application/json");
-    cntl.request_attachment().append(R"({"algorithm":"bellhop-tl"})");
+    cntl.request_attachment().append("");
 
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
     ASSERT_TRUE(cntl.Failed()) << "expected empty payload to be rejected";
     ASSERT_GE(cntl.http_response().status_code(), 400);
+    app.Stop();
+}
+
+// ==================== Calculate tests ====================
+
+TEST(MasterHttpServiceTest, Calculate_Post)
+{
+    const int port = dcp::test::AllocateAvailablePort();
+    const int workerControlPort = dcp::test::AllocateAvailablePort();
+    const int workerPort = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || workerControlPort <= 0 || workerPort <= 0)
+        GTEST_SKIP() << "cannot allocate loopback port";
+
+    dcp::MasterAppOptions masterOpts;
+    masterOpts.port = port;
+    masterOpts.workerControlPort = workerControlPort;
+    dcp::MasterApp app(masterOpts);
+    ASSERT_TRUE(app.Start());
+    dcp::test::RouteWorkerTestServer worker(workerPort, workerControlPort);
+    ASSERT_TRUE(worker.Start(kRouteKey));
+
+    brpc::Channel ch;
+    brpc::ChannelOptions opts;
+    opts.protocol = "http";
+    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
+
+    brpc::Controller cntl;
+    cntl.http_request().uri() = kCalculateUri;
+    cntl.http_request().set_method(brpc::HTTP_METHOD_POST);
+    cntl.http_request().set_content_type("application/json");
+    cntl.request_attachment().append(kMinimalBhcPayload);
+
+    ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
+
+    const std::string body = cntl.response_attachment().to_string();
+    const auto responseJson = nlohmann::json::parse(body);
+    ASSERT_TRUE(responseJson.contains("result")) << body;
+    ASSERT_TRUE(responseJson.at("result").is_object()) << body;
+    ASSERT_TRUE(responseJson.at("result").contains("accepted")) << body;
+    EXPECT_EQ(responseJson.at("result").at("accepted"), true);
+
     app.Stop();
 }
 
@@ -181,7 +221,7 @@ TEST(MasterHttpServiceTest, QueryJob_Get)
     dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
     dcp::test::RouteWorkerTestServer worker(workerPort, workerControlPort);
-    ASSERT_TRUE(worker.Start("model/0", "bellhop-tl"));
+    ASSERT_TRUE(worker.Start(kRouteKey));
 
     brpc::Channel ch;
     brpc::ChannelOptions opts;
@@ -190,10 +230,10 @@ TEST(MasterHttpServiceTest, QueryJob_Get)
 
     // 先提交作业
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/dcp/v1/jobs/submit";
+    submitCntl.http_request().uri() = kSubmitUri;
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
-    submitCntl.request_attachment().append(BuildSubmitRequest(kMinimalBhcPayload));
+    submitCntl.request_attachment().append(kMinimalBhcPayload);
 
     ch.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
@@ -294,7 +334,7 @@ TEST(MasterHttpServiceTest, HttpErrorCodes_InvalidMethod)
     ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
 
     brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/dcp/v1/jobs/submit";
+    cntl.http_request().uri() = kSubmitUri;
     cntl.http_request().set_method(brpc::HTTP_METHOD_DELETE);
     cntl.request_attachment().append("{}");
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);

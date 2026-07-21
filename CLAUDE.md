@@ -54,9 +54,9 @@ Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
 ```
 
 - **Master**（`dcp_master`）：接收 HTTP 请求，管理作业生命周期，根据算法选择 Worker，维护 `workers.list` 命名服务。核心类：`MasterApp` → `MasterServiceImpl` → `JobRuntime`。**Master 不直接管理插件**，不持有 `PluginRegService`、`PluginRegistry`，插件注册/元数据/catalog 匹配均由 Worker 侧负责
-- **Worker**（`dcp_worker`）：扫描插件包目录（解压 ZIP、加载元数据）；插件进程自启动后经 `RegisterModel` RPC 向其注册，Worker 反连插件做 Handshake 验证并建立 `pluginId → 端口` 路由（`PluginRegistry`）与元数据（SQLite `plugins` 表，通过 `WorkerComponent::SavePlugin`/`DeletePlugin` 持久化）；接收 Master 下发的 `ExecuteJob` 并通过 Execute RPC 转发给插件执行。核心类：`WorkerApp` → `WorkerServiceImpl` → `PluginRuntime`
+- **Worker**（`dcp_worker`）：扫描插件包目录（解压 ZIP、加载元数据）；插件进程自启动后经 `RegisterModel` RPC 向其注册，Worker 反连插件做 Handshake 验证并建立 `route_key → 端口` 路由（`PluginRegistry`）与元数据（SQLite `plugins` 表，通过 `WorkerComponent::SavePlugin`/`DeletePlugin` 持久化）；接收 Master 下发的 `ExecuteJob` 并通过 Execute RPC 转发给插件执行。核心类：`WorkerApp` → `WorkerServiceImpl` → `PluginRuntime`
 - **Plugin Process**（独立 brpc 进程）：实现 `PluginRuntimeService`（Handshake / Execute / HealthCheck），封装具体算法。启动后通过 `RegisterModel` RPC 向 Worker 侧自注册。框架宿主 `dcp_plugin_host`（`src/plugins/Host/`）dlopen 源码构建插件 .so 并包装为 brpc 服务；ZIP 算法包由 `dcp_model_manager`（`src/plugins/ModelManager/`）直接 dlopen 预编译算法 .so（不经 IPlugin 桥接）
-- **Standalone**（`dcp_standalone`）：单机模式，同进程内组合 Master + Worker 角色。Master 侧复用 `MasterServiceImpl`，并通过 `shared_ptr` 直接注入 `WorkerComponent`（其同时实现 `JobExecutor` 接口，路由到插件容器）；Worker 侧通过 `WorkerComponent` 持有 `PluginRegService`（接收插件注册 RPC）、`PluginRegistry`（`pluginId → port` 路由表），元数据通过 SQLite `plugins` 表持久化（`SavePlugin`/`DeletePlugin`/`GetPluginsInfo`）。算法由模型管理插件通过 `RegisterModel` RPC 注册
+- **Standalone**（`dcp_standalone`）：单机模式，同进程内组合 Master + Worker 角色。Master 侧复用 `MasterServiceImpl`，并通过 `shared_ptr` 直接注入 `WorkerComponent`（其同时实现 `JobExecutor` 接口，路由到插件容器）；Worker 侧通过 `WorkerComponent` 持有 `PluginRegService`（接收插件注册 RPC）、`PluginRegistry`（`route_key → port` 路由表），元数据通过 SQLite `plugins` 表持久化（`SavePlugin`/`DeletePlugin`/`GetPluginsInfo`）。算法由模型管理插件通过 `RegisterModel` RPC 注册
 
 ### 模块库依赖
 
@@ -99,7 +99,7 @@ ZIP 算法包机制（model_info.json 解析 / SHA256 / catalog）由 `src/plugi
 
 ### 插件包结构
 
-每个插件包根目录包含 `plugin.yaml` + `bin/<可执行文件>`，由 `PluginManifest` 解析 `plugin.yaml`。插件进程（`dcp_plugin_host`）由启动脚本/Docker entrypoint 拉起，启动后经 `RegisterModel` RPC 向 Worker 注册——Worker 不负责拉起插件进程。
+每个插件包根目录包含 `plugin.yaml` + `bin/<可执行文件>`，由 `PluginManifest` 解析 `plugin.yaml`。route_key 由 `IPlugin::GetRouteKey()` 在代码中自声明（不放入 plugin.yaml）；`dcp_model_manager` 管理的 ZIP 算法包使用系统生成的 `route_key = model/{catalog_id}`。插件进程（`dcp_plugin_host`）由启动脚本/Docker entrypoint 拉起，启动后经 `RegisterModel` RPC 向 Worker 注册——Worker 不负责拉起插件进程。
 
 ```
 build/debug/plugins/bellhop/
@@ -125,6 +125,6 @@ AGENTS.md 中有完整规范，这里只列关键点：
 
 ## 新增算法
 
-1. 在 `plugins/<name>/` 创建插件包：`plugin.yaml` + 算法源码 + `IPlugin` 实现
+1. 在 `plugins/<name>/` 创建插件包：`plugin.yaml` + 算法源码 + `IPlugin` 实现（必须覆盖 `GetRouteKey()` 自声明 route_key）
 2. 在 `plugins/<name>/CMakeLists.txt` 中定义算法库和插件动态库
 3. 算法注册通过插件进程启动后向 Worker 发送 `RegisterModel` RPC 完成；`plugin.yaml` 声明算法名供 manifest 校验

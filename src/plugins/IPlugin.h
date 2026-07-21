@@ -38,10 +38,6 @@ enum class CalcFuncSignature
  */
 struct PluginManifest
 {
-    /** 外部调用方使用的逻辑能力路由；缺失时兼容回退为 pluginId */
-    std::string routeKey;
-    /** 与 Handshake 返回的 plugin_id 一致，用于运行时校验 */
-    std::string pluginId;
     /** 与 Handshake 返回的 plugin_version 一致 */
     std::string pluginVersion;
     /** 与 Worker、插件双方约定的协议版本号 */
@@ -119,9 +115,17 @@ public:
     virtual ~IPlugin() = default;
 
     /**
+     * @brief 返回插件路由身份 route_key
+     *
+     * route_key 是插件不可配置的身份契约，由各插件派生实现自声明，
+     * 用于 Worker 注册、Handshake 校验与 Master 调度；不放入 plugin.yaml。
+     */
+    virtual std::string GetRouteKey() const = 0;
+
+    /**
      * @brief 返回插件元信息清单
      *
-     * 框架通过此方法获取 plugin_id、version、algorithms 等信息，
+     * 框架通过此方法获取 version、algorithms 等信息，
      * 用于算法索引和 Handshake 校验。
      */
     virtual const PluginManifest& GetManifest() const = 0;

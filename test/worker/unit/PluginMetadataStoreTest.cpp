@@ -27,10 +27,10 @@ protected:
 
     void TearDown() override { fs::remove_all(m_tempDirectory); }
 
-    PluginMetadata MakeMetadata(const std::string& pluginId) const
+    PluginMetadata MakeMetadata(const std::string& routeKey) const
     {
         PluginMetadata metadata;
-        metadata.pluginId = pluginId;
+        metadata.routeKey = routeKey;
         metadata.port = 9001;
         metadata.pluginVersion = "1.2.3";
         metadata.catalogId = 7;
@@ -48,12 +48,12 @@ TEST_F(PluginMetadataStoreTest, InitializesSchemaAndRoundTripsJsonSafely)
 {
     PluginMetadataStore store;
     ASSERT_TRUE(store.Open(m_databasePath));
-    EXPECT_EQ(1, store.SchemaVersion());
+    EXPECT_EQ(2, store.SchemaVersion());
     ASSERT_TRUE(store.Upsert(MakeMetadata("plugin-a")));
 
     const auto plugins = store.List();
     ASSERT_EQ(1U, plugins.size());
-    EXPECT_EQ("plugin-a", plugins[0].pluginId);
+    EXPECT_EQ("plugin-a", plugins[0].routeKey);
     EXPECT_EQ((std::vector<std::string>{"calculate", "quoted\"algorithm"}), plugins[0].algorithms);
 }
 
@@ -86,7 +86,7 @@ TEST_F(PluginMetadataStoreTest, RejectsDatabaseFromNewerSchema)
     EXPECT_FALSE(store.Open(m_databasePath));
 }
 
-TEST_F(PluginMetadataStoreTest, MigratesLegacyUnversionedDatabaseWithoutDroppingRows)
+TEST_F(PluginMetadataStoreTest, ResetsLegacyUnversionedDatabase)
 {
     sqlite3* database = nullptr;
     ASSERT_EQ(SQLITE_OK, sqlite3_open(m_databasePath.c_str(), &database));
@@ -99,12 +99,11 @@ TEST_F(PluginMetadataStoreTest, MigratesLegacyUnversionedDatabaseWithoutDropping
     ASSERT_EQ(SQLITE_OK, sqlite3_exec(database, createSql, nullptr, nullptr, nullptr));
     sqlite3_close(database);
 
+    // schema v2 硬切：旧 plugin_id 主键表直接重建，历史行不保留，运行期由插件注册重填
     PluginMetadataStore store;
     ASSERT_TRUE(store.Open(m_databasePath));
-    EXPECT_EQ(1, store.SchemaVersion());
-    const auto plugins = store.List();
-    ASSERT_EQ(1U, plugins.size());
-    EXPECT_EQ("legacy-plugin", plugins[0].pluginId);
+    EXPECT_EQ(2, store.SchemaVersion());
+    EXPECT_TRUE(store.List().empty());
 }
 
 TEST_F(PluginMetadataStoreTest, DatabasePathThatIsDirectoryFailsCleanly)
@@ -123,8 +122,8 @@ TEST_F(PluginMetadataStoreTest, ConcurrentUpsertAndListAreSerialized)
     for (int threadIndex = 0; threadIndex < 4; ++threadIndex) {
         threads.emplace_back([&, threadIndex] {
             for (int itemIndex = 0; itemIndex < 30; ++itemIndex) {
-                const std::string pluginId = "plugin-" + std::to_string(threadIndex) + "-" + std::to_string(itemIndex);
-                if (!store.Upsert(MakeMetadata(pluginId))) {
+                const std::string routeKey = "plugin-" + std::to_string(threadIndex) + "-" + std::to_string(itemIndex);
+                if (!store.Upsert(MakeMetadata(routeKey))) {
                     allSucceeded = false;
                 }
                 store.List();

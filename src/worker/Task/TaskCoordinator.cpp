@@ -107,7 +107,6 @@ void TaskCoordinator::StartTask(const dcp::v1::StartTaskRequest& request, dcp::v
         TaskBinding binding;
         binding.jobId = request.job_id();
         binding.routeKey = target->routeKey;
-        binding.pluginId = target->pluginId;
         binding.instanceId = target->instanceId;
         binding.rpcEndpoint = target->rpcEndpoint;
         binding.payloadJson = request.payload_json();
@@ -249,7 +248,7 @@ void TaskCoordinator::MonitorOnce()
         for (const auto& binding : m_bindings) {
             if (!IsTerminal(binding.second.state)) {
                 activeBindings.push_back({binding.first,
-                                          {binding.second.routeKey, binding.second.pluginId, binding.second.instanceId,
+                                          {binding.second.routeKey, binding.second.instanceId,
                                            binding.second.rpcEndpoint}});
             }
         }

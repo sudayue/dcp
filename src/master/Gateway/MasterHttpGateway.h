@@ -2,29 +2,24 @@
  * @file MasterHttpGateway.h
  * @brief Master 北向 HTTP/RPC 网关
  *
- * 新 route_key 路径在本网关内直接解析；旧 plugin_id/id envelope 兼容路径经
- * LegacyHttpAdapter -> LegacyRouteResolver 解析，便于外部切流后整体删除（2.2）。
+ * route_key 直接从 URL 路径（HTTP）或 JobRequest.route_key（RPC）解析，
+ * 转发至 RouteJobCoordinator；ListModels/ListAlgorithms 由 WorkerDirectory 提供。
  */
 
 #ifndef DCP_MASTER_GATEWAY_MASTER_HTTP_GATEWAY_H
 #define DCP_MASTER_GATEWAY_MASTER_HTTP_GATEWAY_H
 
-#include "LegacyHttpAdapter.h"
 #include "MasterHttp.pb.h"
 
 namespace dcp {
 
 class RouteJobCoordinator;
-class LegacyRouteResolver;
+class WorkerDirectory;
 
 /** @brief brpc 北向 RESTful 路由映射 */
 inline constexpr const char* kMasterRestfulMapping =
-    "/api/dcp/v1/plugins/*/jobs/calculate => Calculate, "
-    "/api/dcp/v1/plugins/*/jobs/submit => SubmitJob, "
     "/api/dcp/v1/plugins/*/calculate => Calculate, "
     "/api/dcp/v1/plugins/*/jobs => SubmitJob, "
-    "/api/dcp/v1/jobs/calculate => Calculate, "
-    "/api/dcp/v1/jobs/submit => SubmitJob, "
     "/api/dcp/v1/jobs/status => QueryJob, "
     "/api/dcp/v1/jobs/* => QueryJob, "
     "/api/dcp/v1/algorithms => ListAlgorithms, "
@@ -34,7 +29,7 @@ inline constexpr const char* kMasterRestfulMapping =
 class MasterHttpGateway final : public dcp::v1::MasterHttpService
 {
 public:
-    MasterHttpGateway(RouteJobCoordinator* routeJobCoordinator, LegacyRouteResolver* legacyResolver);
+    MasterHttpGateway(RouteJobCoordinator* routeJobCoordinator, WorkerDirectory* workerDirectory);
 
     void SubmitJob(google::protobuf::RpcController* controller, const dcp::v1::JobRequest* request,
                    dcp::v1::JobResponse* response, google::protobuf::Closure* done) override;
@@ -49,8 +44,7 @@ public:
 
 private:
     RouteJobCoordinator* m_routeJobCoordinator = nullptr;  ///< 借用，不参与所有权
-    LegacyRouteResolver* m_legacyResolver = nullptr;       ///< 借用，不参与所有权
-    LegacyHttpAdapter m_legacyAdapter;
+    WorkerDirectory* m_workerDirectory = nullptr;          ///< 借用，不参与所有权
 };
 
 }  // namespace dcp

@@ -64,8 +64,7 @@ bool MatchesIpv4Cidr(const std::string& host, const std::string& rule)
  */
 bool IsValidRegistrationRequest(const dcp::worker::v1::RegisterPluginRequest& request)
 {
-    if (!IsValidRouteKey(request.route_key()) || request.plugin_id().empty() ||
-        request.plugin_id().size() > kMaxPluginIdBytes || !IsValidUuid(request.instance_id()) ||
+    if (!IsValidRouteKey(request.route_key()) || !IsValidUuid(request.instance_id()) ||
         request.rpc_endpoint().empty() || request.rpc_endpoint().size() > kMaxPluginEndpointBytes ||
         request.protocol_version() != kPluginProtocolVersion || request.plugin_version().empty() ||
         request.plugin_version().size() > kMaxPluginVersionBytes || request.metadata_digest().empty() ||
@@ -89,13 +88,13 @@ bool IsValidRegistrationRequest(const dcp::worker::v1::RegisterPluginRequest& re
 
 /**
  * @brief 校验续租或注销使用的 Plugin 实例身份
- * @param pluginId Plugin 稳定身份
+ * @param routeKey Plugin 路由身份
  * @param instanceId Plugin 进程实例 UUID
  * @return 身份字段有效时返回 true
  */
-bool IsValidLeaseIdentity(const std::string& pluginId, const std::string& instanceId)
+bool IsValidLeaseIdentity(const std::string& routeKey, const std::string& instanceId)
 {
-    return !pluginId.empty() && pluginId.size() <= kMaxPluginIdBytes && IsValidUuid(instanceId);
+    return IsValidRouteKey(routeKey) && IsValidUuid(instanceId);
 }
 
 }  // namespace
@@ -138,7 +137,6 @@ void PluginRegService::RegisterPlugin(google::protobuf::RpcController* controlle
     }
     PluginRegistrationClaim claim;
     claim.routeKey = request->route_key();
-    claim.pluginId = request->plugin_id();
     claim.instanceId = request->instance_id();
     claim.advertisedEndpoint = request->rpc_endpoint();
     claim.pluginVersion = request->plugin_version();
@@ -161,13 +159,13 @@ void PluginRegService::RegisterPlugin(google::protobuf::RpcController* controlle
     }
 
     if (m_onPersist && hasCompatibilityMetadata) {
-        m_onPersist(request->plugin_id(), port, request->plugin_version(), registration.route.modelId,
+        m_onPersist(request->route_key(), port, request->plugin_version(), registration.route.modelId,
                     registration.route.modelInfo, algorithms, registration.route.pluginType);
     }
     WriteStatus(dcp::v1::OPERATION_CODE_OK, registration.message, response->mutable_status());
     response->set_lease_ttl_ms(m_leaseTtlMs);
-    INFOLOG("Plugin 已注册: route_key=%s plugin_id=%s instance_id=%s endpoint=%s", request->route_key().c_str(),
-            request->plugin_id().c_str(), request->instance_id().c_str(), request->rpc_endpoint().c_str());
+    INFOLOG("Plugin 已注册: route_key=%s instance_id=%s endpoint=%s", request->route_key().c_str(),
+            request->instance_id().c_str(), request->rpc_endpoint().c_str());
     if (registration.IsChanged() && m_onAlgorithmsChanged) {
         m_onAlgorithmsChanged();
     }
@@ -179,11 +177,11 @@ void PluginRegService::RenewLease(google::protobuf::RpcController* controller,
 {
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
-    if (request == nullptr || !IsValidLeaseIdentity(request->plugin_id(), request->instance_id())) {
+    if (request == nullptr || !IsValidLeaseIdentity(request->route_key(), request->instance_id())) {
         WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "续租身份不完整", response->mutable_status());
         return;
     }
-    if (!m_registry->Renew(request->plugin_id(), request->instance_id(),
+    if (!m_registry->Renew(request->route_key(), request->instance_id(),
                            std::chrono::milliseconds(m_leaseTtlMs))) {
         WriteStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "租约不存在或已过期，需要重新注册", response->mutable_status());
         return;
@@ -199,17 +197,17 @@ void PluginRegService::UnregisterPlugin(google::protobuf::RpcController* control
 {
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
-    if (request == nullptr || !IsValidLeaseIdentity(request->plugin_id(), request->instance_id())) {
+    if (request == nullptr || !IsValidLeaseIdentity(request->route_key(), request->instance_id())) {
         WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "注销身份不完整", response->mutable_status());
         return;
     }
-    if (!m_registry->Unregister(request->plugin_id(), request->instance_id())) {
+    if (!m_registry->Unregister(request->route_key(), request->instance_id())) {
         WriteStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例不存在", response->mutable_status());
         return;
     }
 
-    if (m_onRemove && !m_registry->FindRoute(request->plugin_id()).has_value()) {
-        m_onRemove(request->plugin_id());
+    if (m_onRemove && !m_registry->FindRoute(request->route_key()).has_value()) {
+        m_onRemove(request->route_key());
     }
     WriteStatus(dcp::v1::OPERATION_CODE_OK, "注销成功", response->mutable_status());
     if (m_onAlgorithmsChanged) {
@@ -232,7 +230,7 @@ bool PluginRegService::VerifyPlugin(const dcp::worker::v1::RegisterPluginRequest
     dcp::plugin::v1::PluginRuntimeService_Stub stub(&channel);
     dcp::plugin::v1::PluginHandshakeRequest handshakeRequest;
     handshakeRequest.set_protocol_version(request.protocol_version());
-    handshakeRequest.set_expected_plugin_id(request.plugin_id());
+    handshakeRequest.set_expected_route_key(request.route_key());
     handshakeRequest.set_expected_instance_id(request.instance_id());
     handshakeRequest.set_expected_plugin_version(request.plugin_version());
     handshakeRequest.set_expected_metadata_digest(request.metadata_digest());
@@ -245,7 +243,7 @@ bool PluginRegService::VerifyPlugin(const dcp::worker::v1::RegisterPluginRequest
             continue;
         }
         return handshakeResponse.protocol_version() == request.protocol_version() &&
-               handshakeResponse.plugin_id() == request.plugin_id() &&
+               handshakeResponse.route_key() == request.route_key() &&
                handshakeResponse.instance_id() == request.instance_id() &&
                handshakeResponse.plugin_version() == request.plugin_version() &&
                handshakeResponse.metadata_digest() == request.metadata_digest();

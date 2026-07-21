@@ -253,9 +253,8 @@ main() {
     echo "[OK] 两个同 route Plugin 已注册"
     assert_sync_success '/api/dcp/v1/plugins/demo_model/calculate'
     assert_sync_success '/api/dcp/v1/plugins/demo_model/calculate'
-    assert_sync_success '/api/dcp/v1/plugins/demo_model/jobs/calculate'
     assert_async_success
-    echo "[OK] 新旧同步 HTTP 与新异步 HTTP 已通过"
+    echo "[OK] 同步 HTTP 与异步 HTTP 已通过"
 
     grep -q '\[Demo Algo\] called' "${RUNTIME_ROOT}/plugin-a.log"
     grep -q '\[Demo Algo\] called' "${RUNTIME_ROOT}/plugin-b.log"

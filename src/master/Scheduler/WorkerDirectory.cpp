@@ -7,12 +7,20 @@
 
 #include <algorithm>
 #include <mutex>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+
+#include <nlohmann/json.hpp>
 
 #include "Protocol/ProtocolValidation.h"
 
 namespace dcp {
+
+namespace {
+constexpr std::string_view kHostPluginType = "host";
+constexpr std::string_view kModelPluginType = "model";
+}  // namespace
 
 bool SnapshotApplyResult::IsAccepted() const
 {
@@ -63,7 +71,8 @@ SnapshotApplyResult WorkerDirectory::ApplySnapshot(const WorkerPluginSnapshot& s
         return {SnapshotApplyStatus::kInvalid, "快照缺少 Worker 身份或 revision"};
     }
     if (snapshot.maxTasks == 0 || snapshot.activeTasks > snapshot.maxTasks ||
-        !std::all_of(snapshot.supportedRouteKeys.begin(), snapshot.supportedRouteKeys.end(), &IsValidRouteKey)) {
+        !std::all_of(snapshot.supportedRouteKeys.begin(), snapshot.supportedRouteKeys.end(), &IsValidRouteKey) ||
+        !std::all_of(snapshot.plugins.begin(), snapshot.plugins.end(), &WorkerDirectory::IsValidPlugin)) {
         return {SnapshotApplyStatus::kInvalid, "快照包含无效插件描述"};
     }
 
@@ -71,6 +80,9 @@ SnapshotApplyResult WorkerDirectory::ApplySnapshot(const WorkerPluginSnapshot& s
     auto workerIterator = m_workers.find(snapshot.endpoint);
     if (workerIterator == m_workers.end() || workerIterator->second.instanceId != snapshot.workerInstanceId) {
         return {SnapshotApplyStatus::kInvalid, "Worker 实例未注册或已被替换"};
+    }
+    if (HasModelConflict(snapshot)) {
+        return {SnapshotApplyStatus::kConflict, "Model ID 映射冲突"};
     }
 
     WorkerState& state = workerIterator->second;
@@ -89,6 +101,7 @@ SnapshotApplyResult WorkerDirectory::ApplySnapshot(const WorkerPluginSnapshot& s
     state.supportedRouteKeys = snapshot.supportedRouteKeys;
     state.activeTasks = snapshot.activeTasks;
     state.maxTasks = snapshot.maxTasks;
+    state.plugins = snapshot.plugins;
     state.updatedAt = std::chrono::steady_clock::now();
     state.hasSnapshot = true;
     return {SnapshotApplyStatus::kApplied, "快照已应用"};
@@ -172,7 +185,118 @@ bool WorkerDirectory::IsFresh(const WorkerState& state, std::chrono::steady_cloc
 bool WorkerDirectory::SnapshotsEqual(const WorkerState& state, const WorkerPluginSnapshot& snapshot)
 {
     return state.supportedRouteKeys == snapshot.supportedRouteKeys && state.activeTasks == snapshot.activeTasks &&
-           state.maxTasks == snapshot.maxTasks;
+           state.maxTasks == snapshot.maxTasks && state.plugins.size() == snapshot.plugins.size() &&
+           std::equal(state.plugins.begin(), state.plugins.end(), snapshot.plugins.begin(),
+                       [](const dcp::v1::PluginDescriptor& left, const dcp::v1::PluginDescriptor& right) {
+                           return left.SerializeAsString() == right.SerializeAsString();
+                       });
+}
+
+std::vector<ModelDescriptor> WorkerDirectory::ListModels() const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    std::unordered_map<int, ModelDescriptor> modelsById;
+    for (const auto& workerEntry : m_workers) {
+        const WorkerState& state = workerEntry.second;
+        if (!IsFresh(state, now)) {
+            continue;
+        }
+        for (const auto& plugin : state.plugins) {
+            if (plugin.plugin_type() != kModelPluginType) {
+                continue;
+            }
+            modelsById.emplace(plugin.catalog_id(),
+                               ModelDescriptor{plugin.catalog_id(), plugin.route_key(), plugin.model_info()});
+        }
+    }
+
+    std::vector<ModelDescriptor> result;
+    result.reserve(modelsById.size());
+    for (auto& modelEntry : modelsById) {
+        result.push_back(std::move(modelEntry.second));
+    }
+    std::sort(result.begin(), result.end(),
+              [](const ModelDescriptor& left, const ModelDescriptor& right) { return left.modelId < right.modelId; });
+    return result;
+}
+
+std::vector<AlgorithmAvailability> WorkerDirectory::ListAlgorithms() const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    std::unordered_map<std::string, int> workerCounts;
+    for (const auto& workerEntry : m_workers) {
+        const WorkerState& state = workerEntry.second;
+        if (!IsFresh(state, now)) {
+            continue;
+        }
+        std::unordered_set<std::string> workerAlgorithms;
+        for (const auto& plugin : state.plugins) {
+            workerAlgorithms.insert(plugin.algorithms().begin(), plugin.algorithms().end());
+        }
+        for (const auto& algorithm : workerAlgorithms) {
+            ++workerCounts[algorithm];
+        }
+    }
+
+    std::vector<AlgorithmAvailability> result;
+    result.reserve(workerCounts.size());
+    for (const auto& workerCount : workerCounts) {
+        result.push_back({workerCount.first, workerCount.second});
+    }
+    std::sort(result.begin(), result.end(), [](const AlgorithmAvailability& left, const AlgorithmAvailability& right) {
+        return left.name < right.name;
+    });
+    return result;
+}
+
+bool WorkerDirectory::IsValidPlugin(const dcp::v1::PluginDescriptor& plugin)
+{
+    if (plugin.route_key().empty()) {
+        return false;
+    }
+    if (plugin.plugin_type() != kHostPluginType && plugin.plugin_type() != kModelPluginType) {
+        return false;
+    }
+    if (plugin.plugin_type() == kHostPluginType) {
+        return plugin.catalog_id() == -1 && plugin.model_info().empty();
+    }
+    if (plugin.catalog_id() < 0 || plugin.model_info().empty()) {
+        return false;
+    }
+    return !nlohmann::json::parse(plugin.model_info(), nullptr, false).is_discarded();
+}
+
+bool WorkerDirectory::HasModelConflict(const WorkerPluginSnapshot& snapshot) const
+{
+    // 调用方已持有 m_mutex，直接内联新鲜度判断避免重复加锁
+    const auto now = std::chrono::steady_clock::now();
+    std::unordered_map<int, std::string> modelOwners;
+    for (const auto& workerEntry : m_workers) {
+        if (workerEntry.first == snapshot.endpoint) {
+            continue;
+        }
+        const WorkerState& state = workerEntry.second;
+        if (!IsFresh(state, now)) {
+            continue;
+        }
+        for (const auto& plugin : state.plugins) {
+            if (plugin.plugin_type() == kModelPluginType) {
+                modelOwners.emplace(plugin.catalog_id(), plugin.route_key());
+            }
+        }
+    }
+    for (const auto& plugin : snapshot.plugins) {
+        if (plugin.plugin_type() != kModelPluginType) {
+            continue;
+        }
+        auto [ownerIterator, inserted] = modelOwners.emplace(plugin.catalog_id(), plugin.route_key());
+        if (!inserted && ownerIterator->second != plugin.route_key()) {
+            return true;
+        }
+    }
+    return false;
 }
 
 }  // namespace dcp

@@ -398,9 +398,9 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir, cons
 
     auto loader = std::unique_ptr<ModelLoader>(new ModelLoader());
 
-    // 4. plugin_id（model_info.json 的 name 规范化，稳定可读）+ metadata_digest（元数据哈希，区分版本）
-    loader->m_pluginId = NormalizePluginId(parsed.name);
-    if (loader->m_pluginId.empty()) {
+    // 4. modelName（model_info.json 的 name 规范化，稳定可读的展示名，不参与路由）+ metadata_digest（元数据哈希，区分版本）
+    loader->m_modelName = NormalizePluginId(parsed.name);
+    if (loader->m_modelName.empty()) {
         ERRLOG("model_info.json 的 name 规范化后为空，拒绝加载: dir=%s", modelDir.c_str());
         return nullptr;
     }
@@ -422,7 +422,7 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir, cons
     loader->m_maxConcurrency = parsed.maxConcurrency;
     loader->m_maxQueueDepth = parsed.maxQueueDepth;
 
-    INFOLOG("pluginId=%s algorithms=%zu", loader->m_pluginId.c_str(), loader->m_algorithms.size());
+    INFOLOG("modelName=%s algorithms=%zu", loader->m_modelName.c_str(), loader->m_algorithms.size());
 
     // 5. catalog 匹配
     //    传入 catalog 路径时必须解析成功且命中，否则启动即失败--避免 catalogId=-1
@@ -440,7 +440,7 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir, cons
                    catalogPath.c_str());
             return nullptr;
         }
-        INFOLOG("Catalog matched: pluginId=%s -> id=%d", loader->m_pluginId.c_str(), loader->m_catalogId);
+        INFOLOG("Catalog matched: modelName=%s -> id=%d", loader->m_modelName.c_str(), loader->m_catalogId);
     }
 
     // 6. 构建 .so 路径（用 fs::path 组合，避免手拼穿越）
@@ -514,7 +514,7 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir, cons
         }
     }
 
-    INFOLOG("init complete: pluginId=%s algorithms=%zu catalogId=%d", loader->m_pluginId.c_str(),
+    INFOLOG("init complete: modelName=%s algorithms=%zu catalogId=%d", loader->m_modelName.c_str(),
             loader->m_algorithms.size(), loader->m_catalogId);
 
     return loader;

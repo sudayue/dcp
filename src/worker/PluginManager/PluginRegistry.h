@@ -22,7 +22,7 @@ namespace dcp {
  */
 struct PluginRouteIdentity
 {
-    std::string pluginId;
+    std::string routeKey;
     std::string instanceId;
     std::string advertisedEndpoint;
     std::chrono::steady_clock::time_point leaseExpiresAt;
@@ -34,7 +34,6 @@ struct PluginRouteIdentity
 struct PluginRegistrationClaim
 {
     std::string routeKey;
-    std::string pluginId;
     std::string instanceId;
     std::string advertisedEndpoint;
     std::string pluginVersion;
@@ -54,7 +53,6 @@ struct PluginRegistrationClaim
 struct PluginRoute
 {
     std::string routeKey;
-    std::string pluginId;
     std::string instanceId;
     std::string advertisedEndpoint;
     std::string pluginVersion;
@@ -105,14 +103,14 @@ public:
 
     PluginRegistrationResult Register(const PluginRegistrationClaim& claim);
 
-    /** @brief 仅匹配 plugin_id + instance_id 时注销 */
-    bool Unregister(const std::string& pluginId, const std::string& instanceId);
+    /** @brief 仅匹配 route_key + instance_id 时注销 */
+    bool Unregister(const std::string& routeKey, const std::string& instanceId);
 
     /** @brief 按后台 RPC 捕获的完整快照条件驱逐 */
     bool CompareAndEvict(const PluginRouteIdentity& identity);
 
     /** @brief 匹配实例身份且租约未过期时续租 */
-    bool Renew(const std::string& pluginId, const std::string& instanceId, std::chrono::milliseconds leaseTtl);
+    bool Renew(const std::string& routeKey, const std::string& instanceId, std::chrono::milliseconds leaseTtl);
 
     /** @brief 记录一次健康失败，达到阈值时原子驱逐并返回路由 */
     std::optional<PluginRoute> RecordHealthFailure(const PluginRouteIdentity& identity, std::uint32_t threshold);
@@ -122,14 +120,14 @@ public:
 
     std::vector<PluginRoute> TakeExpiredRoutes();
 
-    /** @brief 旧 plugin_id 查询兼容入口，返回一个有效实例 */
-    std::optional<PluginRoute> FindRoute(const std::string& pluginId) const;
+    /** @brief 按 route_key 查询，返回一个有效实例（不做轮询） */
+    std::optional<PluginRoute> FindRoute(const std::string& routeKey) const;
 
     std::optional<PluginRoute> FindInstance(const std::string& instanceId) const;
     std::optional<PluginRoute> SelectByRouteKey(const std::string& routeKey);
-    std::optional<int> FindPort(const std::string& pluginId) const;
-    std::optional<std::string> FindPluginByFunction(const std::string& function) const;
-    std::optional<std::string> ResolveModelPluginId(int modelId) const;
+    std::optional<int> FindPort(const std::string& routeKey) const;
+    std::optional<std::string> FindRouteKeyByFunction(const std::string& function) const;
+    std::optional<std::string> ResolveModelRouteKey(int modelId) const;
     std::vector<PluginRoute> ListAll() const;
     size_t Count() const;
     void Clear();
@@ -146,10 +144,9 @@ private:
     mutable bthread::Mutex m_mutex;
     std::unordered_map<std::string, PluginRoute> m_instances;
     std::unordered_map<std::string, std::vector<std::string>> m_routeInstances;
-    std::unordered_map<std::string, std::vector<std::string>> m_pluginInstances;
     std::unordered_map<std::string, std::size_t> m_routeRoundRobinCursor;
-    std::unordered_map<std::string, std::string> m_funcToPlugin;
-    std::unordered_map<int, std::string> m_modelIdToPlugin;
+    std::unordered_map<std::string, std::string> m_funcToRoute;
+    std::unordered_map<int, std::string> m_modelIdToRoute;
 };
 
 }  // namespace dcp

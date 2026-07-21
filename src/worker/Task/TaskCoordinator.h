@@ -26,7 +26,6 @@ namespace dcp {
 struct PluginExecutionTarget
 {
     std::string routeKey;
-    std::string pluginId;
     std::string instanceId;
     std::string rpcEndpoint;
 };
@@ -64,7 +63,6 @@ struct TaskBinding
 {
     std::string jobId;
     std::string routeKey;
-    std::string pluginId;
     std::string instanceId;
     std::string rpcEndpoint;
     std::string payloadJson;

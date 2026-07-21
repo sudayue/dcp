@@ -43,7 +43,7 @@ dcp::plugin::v1::ExecutionState ToProtoExecutionState(ExecutionState state)
 ModelManagerService::ModelManagerService(std::unique_ptr<ModelLoader> loader, std::string instanceId,
                                          std::string metadataDigest)
     : m_loader(std::move(loader)),
-      m_pluginId(m_loader->GetPluginId()),
+      m_routeKey("model/" + std::to_string(m_loader->GetCatalogId())),
       m_pluginVersion(m_loader->GetVersion()),
       m_modelInfoJson(m_loader->GetModelInfoJson()),
       m_catalogId(m_loader->GetCatalogId()),
@@ -78,7 +78,7 @@ void ModelManagerService::Handshake(google::protobuf::RpcController* controller,
 
     WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, "Handshake 成功", response->mutable_status());
     response->set_protocol_version(kPluginProtocolVersion);
-    response->set_plugin_id(m_pluginId);
+    response->set_route_key(m_routeKey);
     response->set_instance_id(m_instanceId);
     response->set_plugin_version(m_pluginVersion);
     response->set_metadata_digest(m_metadataDigest);
@@ -92,7 +92,7 @@ void ModelManagerService::CalculateExecution(google::protobuf::RpcController* co
     (void)controller;
     brpc::ClosureGuard guard(done);
 
-    if (request->plugin_id() != m_pluginId || request->instance_id() != m_instanceId) {
+    if (request->route_key() != m_routeKey || request->instance_id() != m_instanceId) {
         WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例身份不匹配", response->mutable_status());
         return;
     }
@@ -156,7 +156,7 @@ void ModelManagerService::StartExecution(google::protobuf::RpcController* contro
     (void)controller;
     brpc::ClosureGuard guard(done);
 
-    if (request->plugin_id() != m_pluginId || request->instance_id() != m_instanceId) {
+    if (request->route_key() != m_routeKey || request->instance_id() != m_instanceId) {
         WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例身份不匹配", response->mutable_status());
         return;
     }
@@ -188,7 +188,7 @@ void ModelManagerService::GetExecution(google::protobuf::RpcController* controll
     (void)controller;
     brpc::ClosureGuard guard(done);
 
-    if (request->plugin_id() != m_pluginId || request->instance_id() != m_instanceId) {
+    if (request->route_key() != m_routeKey || request->instance_id() != m_instanceId) {
         WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例身份不匹配", response->mutable_status());
         return;
     }
@@ -212,7 +212,7 @@ ExecutionOutcome ModelManagerService::ExecuteAsynchronously(const std::string& j
 {
     (void)jobId;
     dcp::plugin::v1::CalculateExecutionRequest request;
-    request.set_plugin_id(m_pluginId);
+    request.set_route_key(m_routeKey);
     request.set_instance_id(m_instanceId);
     request.set_payload_json(payloadJson);
 

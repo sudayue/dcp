@@ -1,9 +1,9 @@
 syntax = "proto3";
 
-// dcp.plugin.v1 — Worker 进程与独立插件进程之间的 brpc 协议（与 src/algorithm 无直接链接关系）。
+// dcp.plugin.v1 - Worker 进程与独立插件进程之间的 brpc 协议（与 src/algorithm 无直接链接关系）。
 //
 // Worker 侧按已注册实例建立 Channel；插件可执行文件实现 PluginRuntimeService。
-// Handshake 返回的插件和实例身份须与注册声明一致；
+// Handshake 返回的 route_key 与 instance_id 须与注册声明一致；
 // payload_json 由 Worker 从 Master 任务透传。
 // 请求载荷统一使用 string（JSON 原文），响应统一使用 Struct，消除 Any 包裹开销。
 
@@ -19,7 +19,7 @@ import "operation_status.proto";
 
 message PluginHandshakeRequest {
     uint32 protocol_version = 1;
-    string expected_plugin_id = 2;
+    string expected_route_key = 2;
     string expected_instance_id = 3;
     string expected_plugin_version = 4;
     string expected_metadata_digest = 5;
@@ -28,7 +28,7 @@ message PluginHandshakeRequest {
 message PluginHandshakeResponse {
     dcp.v1.OperationStatus status = 1;
     uint32 protocol_version = 2;
-    string plugin_id = 3;
+    string route_key = 3;
     string instance_id = 4;
     string plugin_version = 5;
     string metadata_digest = 6;
@@ -37,7 +37,7 @@ message PluginHandshakeResponse {
 // ==================== 同步计算 ====================
 
 message CalculateExecutionRequest {
-    string plugin_id = 1;
+    string route_key = 1;
     string instance_id = 2;
     string payload_json = 3;
 }
@@ -59,7 +59,7 @@ enum ExecutionState {
 
 message StartExecutionRequest {
     string job_id = 1;
-    string plugin_id = 2;
+    string route_key = 2;
     string instance_id = 3;
     string payload_json = 4;
 }
@@ -70,7 +70,7 @@ message StartExecutionResponse {
 
 message GetExecutionRequest {
     string job_id = 1;
-    string plugin_id = 2;
+    string route_key = 2;
     string instance_id = 3;
 }
 

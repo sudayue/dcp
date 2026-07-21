@@ -37,7 +37,7 @@ public:
                       std::string instanceId, std::string metadataDigest);
     ~PluginHostService() override = default;
 
-    /// 握手：返回 pluginId、版本、算法列表
+    /// 握手：返回 route_key、版本、算法列表
     void Handshake(google::protobuf::RpcController* controller, const dcp::plugin::v1::PluginHandshakeRequest* request,
                    dcp::plugin::v1::PluginHandshakeResponse* response, google::protobuf::Closure* done) override;
 
@@ -68,6 +68,7 @@ private:
 
     std::unique_ptr<IPlugin, DestroyPluginFunc> m_plugin;
     PluginManifest m_manifest;
+    std::string m_routeKey;
     std::string m_instanceId;
     std::string m_metadataDigest;
     std::mutex m_executionMutex;

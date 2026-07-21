@@ -17,7 +17,7 @@
 namespace dcp {
 namespace {
 
-constexpr int kCurrentSchemaVersion = 1;
+constexpr int kCurrentSchemaVersion = 2;
 
 class Statement final
 {
@@ -92,8 +92,19 @@ bool PluginMetadataStore::Open(const std::string& databasePath)
         return false;
     }
 
-    if (!ExecuteNoLock("BEGIN IMMEDIATE") || !ExecuteNoLock("CREATE TABLE IF NOT EXISTS plugins ("
-                                                            "plugin_id TEXT PRIMARY KEY,"
+    if (!ExecuteNoLock("BEGIN IMMEDIATE")) {
+        ExecuteNoLock("ROLLBACK");
+        CloseNoLock();
+        return false;
+    }
+    // schema v2：主键由 plugin_id 改为 route_key（硬切，旧缓存表直接重建，运行期由插件注册重填）
+    if (existingVersion < kCurrentSchemaVersion && !ExecuteNoLock("DROP TABLE IF EXISTS plugins")) {
+        ExecuteNoLock("ROLLBACK");
+        CloseNoLock();
+        return false;
+    }
+    if (!ExecuteNoLock("CREATE TABLE IF NOT EXISTS plugins ("
+                                                            "route_key TEXT PRIMARY KEY,"
                                                             "port INTEGER NOT NULL,"
                                                             "plugin_version TEXT NOT NULL DEFAULT '1.0',"
                                                             "catalog_id INTEGER NOT NULL DEFAULT -1,"
@@ -105,7 +116,7 @@ bool PluginMetadataStore::Open(const std::string& databasePath)
         CloseNoLock();
         return false;
     }
-    if (existingVersion < kCurrentSchemaVersion && !ExecuteNoLock("PRAGMA user_version = 1")) {
+    if (existingVersion < kCurrentSchemaVersion && !ExecuteNoLock("PRAGMA user_version = 2")) {
         ExecuteNoLock("ROLLBACK");
         CloseNoLock();
         return false;
@@ -123,7 +134,7 @@ bool PluginMetadataStore::Open(const std::string& databasePath)
 
 bool PluginMetadataStore::Upsert(const PluginMetadata& metadata)
 {
-    if (metadata.pluginId.empty()) {
+    if (metadata.routeKey.empty()) {
         return false;
     }
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -133,7 +144,7 @@ bool PluginMetadataStore::Upsert(const PluginMetadata& metadata)
 
     const char* sql =
         "INSERT OR REPLACE INTO plugins "
-        "(plugin_id, port, plugin_version, catalog_id, model_info_json, algorithms, type, updated_at) "
+        "(route_key, port, plugin_version, catalog_id, model_info_json, algorithms, type, updated_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))";
     Statement statement(m_database, sql);
     if (statement.Get() == nullptr) {
@@ -142,7 +153,7 @@ bool PluginMetadataStore::Upsert(const PluginMetadata& metadata)
     }
 
     const std::string algorithmsJson = nlohmann::json(metadata.algorithms).dump();
-    sqlite3_bind_text(statement.Get(), 1, metadata.pluginId.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement.Get(), 1, metadata.routeKey.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_int(statement.Get(), 2, metadata.port);
     sqlite3_bind_text(statement.Get(), 3, metadata.pluginVersion.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_int(statement.Get(), 4, metadata.catalogId);
@@ -156,18 +167,18 @@ bool PluginMetadataStore::Upsert(const PluginMetadata& metadata)
     return true;
 }
 
-bool PluginMetadataStore::Remove(const std::string& pluginId)
+bool PluginMetadataStore::Remove(const std::string& routeKey)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_database == nullptr) {
         return false;
     }
-    Statement statement(m_database, "DELETE FROM plugins WHERE plugin_id = ?");
+    Statement statement(m_database, "DELETE FROM plugins WHERE route_key = ?");
     if (statement.Get() == nullptr) {
         SetErrorNoLock(sqlite3_errmsg(m_database));
         return false;
     }
-    sqlite3_bind_text(statement.Get(), 1, pluginId.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement.Get(), 1, routeKey.c_str(), -1, SQLITE_TRANSIENT);
     if (sqlite3_step(statement.Get()) != SQLITE_DONE) {
         SetErrorNoLock(sqlite3_errmsg(m_database));
         return false;
@@ -183,8 +194,8 @@ std::vector<PluginMetadata> PluginMetadataStore::List() const
         return result;
     }
     Statement statement(m_database,
-                        "SELECT plugin_id, port, plugin_version, catalog_id, model_info_json, algorithms, type "
-                        "FROM plugins ORDER BY plugin_id");
+                        "SELECT route_key, port, plugin_version, catalog_id, model_info_json, algorithms, type "
+                        "FROM plugins ORDER BY route_key");
     if (statement.Get() == nullptr) {
         SetErrorNoLock(sqlite3_errmsg(m_database));
         return result;
@@ -192,7 +203,7 @@ std::vector<PluginMetadata> PluginMetadataStore::List() const
 
     while (sqlite3_step(statement.Get()) == SQLITE_ROW) {
         PluginMetadata metadata;
-        metadata.pluginId = ColumnText(statement.Get(), 0);
+        metadata.routeKey = ColumnText(statement.Get(), 0);
         metadata.port = sqlite3_column_int(statement.Get(), 1);
         metadata.pluginVersion = ColumnText(statement.Get(), 2);
         metadata.catalogId = sqlite3_column_int(statement.Get(), 3);
@@ -208,7 +219,7 @@ std::vector<PluginMetadata> PluginMetadataStore::List() const
                 }
             }
         } catch (const nlohmann::json::exception& exception) {
-            WARNLOG("插件算法元数据 JSON 损坏，已降级为空列表: plugin_id=%s error=%s", metadata.pluginId.c_str(),
+            WARNLOG("插件算法元数据 JSON 损坏，已降级为空列表: route_key=%s error=%s", metadata.routeKey.c_str(),
                     exception.what());
         }
         result.push_back(std::move(metadata));

@@ -28,7 +28,7 @@ bool WaitUntil(TPredicate predicate, std::chrono::milliseconds timeout)
 
 PluginExecutionTarget MakeTarget(const std::string& instanceId)
 {
-    return {"model/7", "plugin-a", instanceId, "127.0.0.1:9001"};
+    return {"model/7", instanceId, "127.0.0.1:9001"};
 }
 
 TEST(TaskCoordinatorTest, DuplicateStartKeepsOriginalInstanceAndStartsOnlyOnce)

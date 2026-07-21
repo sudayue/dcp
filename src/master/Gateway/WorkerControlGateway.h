@@ -15,13 +15,11 @@
 
 namespace dcp {
 
-class LegacyRouteResolver;
-
 /** @brief 将 Worker 控制协议调用转发到 Master 核心状态 */
 class WorkerControlGateway final : public dcp::v1::MasterWorkerControlService
 {
 public:
-    explicit WorkerControlGateway(WorkerDirectory* workerDirectory, LegacyRouteResolver* legacyResolver,
+    explicit WorkerControlGateway(WorkerDirectory* workerDirectory,
                                   RouteJobCoordinator* routeJobCoordinator = nullptr);
 
     void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response);
@@ -42,8 +40,7 @@ public:
                         dcp::v1::ReportJobEventResponse* response, google::protobuf::Closure* done) override;
 
 private:
-    WorkerDirectory* m_workerDirectory = nullptr;      ///< 借用，不参与所有权
-    LegacyRouteResolver* m_legacyResolver = nullptr;   ///< 借用，不参与所有权
+    WorkerDirectory* m_workerDirectory = nullptr;          ///< 借用，不参与所有权
     RouteJobCoordinator* m_routeJobCoordinator = nullptr;  ///< 可空：启动早期未装配协调器时为 nullptr
     std::string m_masterEpoch;
 };

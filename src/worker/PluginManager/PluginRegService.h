@@ -34,14 +34,14 @@ public:
 
     void SetAllowedEndpointHosts(std::vector<std::string> allowedHosts);
     void SetAlgorithmsChangedCallback(std::function<void()> callback) { m_onAlgorithmsChanged = std::move(callback); }
-    void SetPersistCallback(std::function<void(const std::string& pluginId, int port, const std::string& version,
+    void SetPersistCallback(std::function<void(const std::string& routeKey, int port, const std::string& version,
                                                int catalogId, const std::string& modelInfo,
                                                const std::vector<std::string>& algorithms, const std::string& type)>
                                 callback)
     {
         m_onPersist = std::move(callback);
     }
-    void SetRemoveCallback(std::function<void(const std::string& pluginId)> callback)
+    void SetRemoveCallback(std::function<void(const std::string& routeKey)> callback)
     {
         m_onRemove = std::move(callback);
     }

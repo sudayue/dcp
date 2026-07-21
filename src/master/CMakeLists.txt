@@ -23,11 +23,9 @@ target_link_libraries(dcp_master_http_protocol PUBLIC protobuf::libprotobuf)
 
 add_library(dcp_master_core STATIC
     MasterApp.cpp
-    Gateway/LegacyHttpAdapter.cpp
     Gateway/MasterHttpGateway.cpp
     Gateway/WorkerControlGateway.cpp
     Job/RouteJobCoordinator.cpp
-    Scheduler/LegacyRouteResolver.cpp
     Scheduler/WorkerDirectory.cpp
     Scheduler/WorkerChannelPool.cpp
 )

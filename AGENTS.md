@@ -6,7 +6,7 @@ DCP（Distributed Computing Platform）是基于 brpc 的分布式计算调度�
 采用 Master + Worker + Plugin Process 三层架构。
 
 - **Master**：接收北向 HTTP 请求，管理作业生命周期，调度 Worker 执行
-- **Worker**：加载插件包元数据，接收插件 `RegisterModel` 注册并反连 Handshake 验证，转发算法执行（Worker 不拉起插件进程，插件自启动后向其注册）
+- **Worker**：加载插件包元数据，接收插件 `RegisterModel` 注册并反连 Handshake 验证，维护 `route_key → 端口` 路由表，转发算法执行（Worker 不拉起插件进程，插件自启动后向其注册）
 - **Plugin Process**：独立进程实现 `PluginRuntimeService` brpc 协议，封装具体算法
 - **Standalone**：单机模式，复用 MasterServiceImpl + WorkerComponent，同进程组合 Master+Worker
 

@@ -3,7 +3,7 @@
  * @brief Worker 组件 — 整合插件路由 + 插件注册 + 执行调度
  *
  * Worker 角色核心组件，组合：
- *   - PluginRegistry（plugin_id → 插件实例路由）
+ *   - PluginRegistry（route_key → 插件实例路由）
  *   - PluginRegService（接收插件注册 RPC）
  *   - brpc Channel 缓存
  *   - 同步计算与异步任务执行入口
@@ -44,7 +44,7 @@ class PluginRegService;
  *
  * 负责插件自注册管理和执行路由：
  *   1. 启动 PluginRegService 接收插件注册
- *   2. 维护 PluginRegistry（plugin_id → instance route）
+ *   2. 维护 PluginRegistry（route_key → instance route）
  *   3. 管理 brpc Channel 池（endpoint + instance_id → Channel + Stub）
  *   4. 提供 CalculateTask、StartTask 和 GetTask 入口给 WorkerExecutionServiceImpl 调用
  *
@@ -65,20 +65,20 @@ public:
 
     // ========== 查询 ==========
 
-    /** @brief 检查 plugin_id 是否已注册 */
-    bool HasPlugin(const std::string& pluginId) const;
+    /** @brief 检查 route_key 是否已注册 */
+    bool HasPlugin(const std::string& routeKey) const;
 
-    /** @brief 列出所有已注册的 plugin_id */
+    /** @brief 列出所有已注册的 route_key */
     std::vector<std::string> ListPlugins() const;
 
     /** @brief 获取已注册插件数量 */
     size_t GetPluginCount() const;
 
-    /** @brief 根据 function 名查找对应的 plugin_id */
-    std::optional<std::string> FindPluginByFunction(const std::string& function) const;
+    /** @brief 根据 function 名查找对应的 route_key */
+    std::optional<std::string> FindRouteKeyByFunction(const std::string& function) const;
 
-    /** @brief 根据 catalog id 反向查找 plugin_id */
-    std::optional<std::string> FindPluginIdById(int id) const;
+    /** @brief 根据 catalog id 反向查找 route_key */
+    std::optional<std::string> FindRouteKeyByCatalogId(int id) const;
 
     /** @brief 列出所有已注册的 function 名 */
     std::vector<std::string> ListAlgorithms() const;
@@ -115,28 +115,27 @@ public:
     bool InitDatabase(const std::string& databasePath = "data/plugins.db");
 
     /** @brief 持久化插件信息到 SQLite（RegisterPlugin 成功后调用） */
-    void SavePlugin(const std::string& pluginId, int port, const std::string& version, int catalogId,
+    void SavePlugin(const std::string& routeKey, int port, const std::string& version, int catalogId,
                     const std::string& modelInfoJson, const std::vector<std::string>& algorithms,
                     const std::string& type = "");
 
     /** @brief 从 SQLite 删除插件信息（Unregister/Evict 时调用） */
-    void DeletePlugin(const std::string& pluginId);
+    void DeletePlugin(const std::string& routeKey);
 
     /** @brief 获取所有当前活动插件信息，并使用持久化元数据补充描述 */
-    std::vector<dcp::v1::PluginInfo> GetPluginsInfo() const;
+    std::vector<dcp::v1::PluginDescriptor> GetPluginsInfo() const;
 
     /** @brief 从当前有效租约目录生成 Master 全量快照 */
-    std::vector<dcp::v1::PluginInfo> ListLivePluginInfos() const;
+    std::vector<dcp::v1::PluginDescriptor> ListLivePluginInfos() const;
 
-    /** @brief 聚合当前有效实例的能力路由与旧 plugin_id 映射 */
+    /** @brief 聚合当前有效实例的能力路由 */
     std::vector<std::string> ListSupportedRouteKeys() const;
-    std::vector<std::pair<std::string, std::string>> ListLegacyPluginRoutes() const;
 
 private:
     /**
      * @brief 驱逐失效插件（层 2 / 层 3 共用）
      *
-     * 从 PluginRegistry、Channel 池中清除该 pluginId，
+     * 从 PluginRegistry、Channel 池中清除该 route_key，
      * 并经 PluginRegService 的算法变更回调通知 WorkerApp 上报 Master。
      * @return true 发生了清除（路由原先存在）
      */

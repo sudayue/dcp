@@ -7,14 +7,16 @@
  * 用于隔离算法 .so 与宿主框架符号。
  *
  * 身份与算法名契约：
- *   - pluginId = model_info.json 的 name 字段规范化（小写、非字母数字转 _、折叠并裁剪
- *     首尾下划线），稳定可读，版本/描述等字段变化不影响身份。
+ *   - route_key = "model/" + catalogId（catalog 表主键），系统生成的路由身份，全局唯一，
+ *     由 ModelManager 在注册时写入 RegisterPluginRequest.route_key；Master/Worker 路由均按 route_key。
+ *   - modelName = model_info.json 的 name 字段规范化（小写、非字母数字转 _、折叠并裁剪
+ *     首尾下划线），稳定可读的展示名，不参与路由，版本/描述等字段变化不影响。
  *   - metadataDigest = SHA256(规范化 model_info.json) 前 16 字节（32 hex）。规范化即
- *     nlohmann::json::dump()，对原始文件空白/排版不敏感；用于区分同一身份的不同元数据
- *     版本，与 pluginId 是两个独立概念，不得互相赋值。
+ *     nlohmann::json::dump()，对原始文件空白/排版不敏感；用于区分同一 route_key 的不同元数据
+ *     版本，与 modelName 是两个独立概念，不得互相赋值。
  *   - algorithms = model_info.json 的 function[] 原样条目；function[] 缺失/空时
  *     回退为 [name]。算法名仅作插件侧"是否在册"校验，不参与 Master/Worker 路由
- *     （路由按 plugin_id），故无需构造可读/带命名空间的名称。
+ *     （路由按 route_key），故无需构造可读/带命名空间的名称。
  *
  * 生命周期：
  *   Load() 返回 std::unique_ptr<ModelLoader>，作用域结束自动析构，析构时 dlclose
@@ -43,7 +45,7 @@ public:
     ModelLoader(const ModelLoader&) = delete;
     ModelLoader& operator=(const ModelLoader&) = delete;
 
-    const std::string& GetPluginId() const { return m_pluginId; }
+    const std::string& GetModelName() const { return m_modelName; }
     const std::string& GetMetadataDigest() const { return m_metadataDigest; }
     const std::string& GetVersion() const { return m_pluginVersion; }
     const std::string& GetModelInfoJson() const { return m_modelInfoJson; }
@@ -60,7 +62,7 @@ public:
 private:
     ModelLoader();
 
-    std::string m_pluginId;
+    std::string m_modelName;
     std::string m_metadataDigest;
     std::string m_pluginVersion;
     std::string m_modelInfoJson;

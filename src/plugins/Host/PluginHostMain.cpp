@@ -133,7 +133,7 @@ dcp::IPlugin* LoadAndInitPlugin(const std::string& library, const dcp::PluginMan
 
 struct RegistrationContext
 {
-    std::string pluginId;
+    std::string routeKey;
     std::string instanceId;
     dcp::worker::v1::RegisterPluginRequest regReq;
     std::string workerEndpoint;
@@ -143,10 +143,10 @@ struct RegistrationContext
  * @brief 计算宿主插件元数据摘要
  *
  * 对调用契约相关字段（pluginVersion / protocolVersion / routeKey / 排序后的 algorithms）
- * 的规范化串做 SHA256 前 16 字节 hex。与 pluginId 独立：pluginId 是稳定身份，
- * metadata_digest 区分同一身份的不同契约版本。
+ * 的规范化串做 SHA256 前 16 字节 hex。routeKey 取自 IPlugin::GetRouteKey()，
+ * metadata_digest 区分同一 route_key 的不同契约版本。
  */
-std::string ComputeHostMetadataDigest(const dcp::PluginManifest& manifest)
+std::string ComputeHostMetadataDigest(const dcp::PluginManifest& manifest, const std::string& routeKey)
 {
     std::vector<std::string> algorithms = manifest.algorithms;
     std::sort(algorithms.begin(), algorithms.end());
@@ -155,7 +155,7 @@ std::string ComputeHostMetadataDigest(const dcp::PluginManifest& manifest)
     canonical.push_back('|');
     canonical.append(std::to_string(manifest.protocolVersion));
     canonical.push_back('|');
-    canonical.append(manifest.routeKey);
+    canonical.append(routeKey);
     canonical.push_back('|');
     for (const auto& algorithm : algorithms) {
         canonical.append(algorithm);
@@ -177,23 +177,22 @@ std::string ComputeHostMetadataDigest(const dcp::PluginManifest& manifest)
  * @brief 准备自注册上下文：字段全部取自 runtimeManifest
  */
 std::unique_ptr<RegistrationContext> PrepareRegistrationContext(const dcp::PluginManifest& runtimeManifest,
+                                                                const std::string& routeKey,
                                                                 const std::string& instanceId,
                                                                 const std::string& advertisedEndpoint,
                                                                 const std::string& workerEndpoint)
 {
     auto context = std::make_unique<RegistrationContext>();
-    context->pluginId = runtimeManifest.pluginId;
+    context->routeKey = routeKey;
     context->instanceId = instanceId;
     context->workerEndpoint = workerEndpoint;
 
-    context->regReq.set_route_key(runtimeManifest.routeKey.empty() ? runtimeManifest.pluginId
-                                                                   : runtimeManifest.routeKey);
-    context->regReq.set_plugin_id(runtimeManifest.pluginId);
+    context->regReq.set_route_key(routeKey);
     context->regReq.set_instance_id(context->instanceId);
     context->regReq.set_rpc_endpoint(advertisedEndpoint);
     context->regReq.set_protocol_version(static_cast<std::uint32_t>(runtimeManifest.protocolVersion));
     context->regReq.set_plugin_version(runtimeManifest.pluginVersion);
-    context->regReq.set_metadata_digest(ComputeHostMetadataDigest(runtimeManifest));
+    context->regReq.set_metadata_digest(ComputeHostMetadataDigest(runtimeManifest, routeKey));
     auto* compatibilityMetadata = context->regReq.mutable_compatibility_metadata();
     compatibilityMetadata->set_catalog_id(-1);
     compatibilityMetadata->set_plugin_type("host");
@@ -261,11 +260,14 @@ int main(int argc, char* argv[])
 
     // 3. 取运行时 manifest
     const dcp::PluginManifest& runtimeManifest = plugin->GetManifest();
+    // route_key 是插件身份契约，由 IPlugin::GetRouteKey() 自声明（不来自 plugin.yaml）；
+    // 在 plugin 所有权转移进服务前捕获，供注册与日志复用。
+    const std::string routeKey = plugin->GetRouteKey();
 
     const std::string instanceId = dcp::GenerateUuidV4();
     // metadata_digest 与注册请求保持同一来源（ComputeHostMetadataDigest），否则 Worker
     // Handshake 校验（handshakeResponse.metadata_digest == request.metadata_digest）会失败。
-    const std::string metadataDigest = ComputeHostMetadataDigest(runtimeManifest);
+    const std::string metadataDigest = ComputeHostMetadataDigest(runtimeManifest, routeKey);
 
     // 4. 创建服务、启动 brpc Server、通知父进程
     dcp::PluginHostService service(std::move(plugin), runtimeManifest, instanceId, metadataDigest);
@@ -297,7 +299,7 @@ int main(int argc, char* argv[])
     }
 
     int actualPort = server.listen_address().port;
-    INFOLOG("Plugin %s v%s listening on %s", runtimeManifest.pluginId.c_str(), runtimeManifest.pluginVersion.c_str(),
+    INFOLOG("Plugin %s v%s listening on %s", routeKey.c_str(), runtimeManifest.pluginVersion.c_str(),
             actualEndpoint.c_str());
 
     // brpc 的 RunUntilAskedToQuit 默认仅处理 SIGINT；为 SIGTERM 接入同一优雅退出路径
@@ -310,7 +312,8 @@ int main(int argc, char* argv[])
     }
     auto regCtx =
         processConfig.workerEndpoint.has_value()
-            ? PrepareRegistrationContext(runtimeManifest, instanceId, advertisedEndpoint, *processConfig.workerEndpoint)
+            ? PrepareRegistrationContext(runtimeManifest, routeKey, instanceId, advertisedEndpoint,
+                                         *processConfig.workerEndpoint)
             : nullptr;
     if (regCtx) {
         dcp::RegistrationSessionOptions sessionOptions;
@@ -318,7 +321,7 @@ int main(int argc, char* argv[])
         sessionOptions.workerEndpoint = regCtx->workerEndpoint;
         dcp::RegistrationSession registrationSession(std::move(sessionOptions));
         if (!registrationSession.Start()) {
-            WARNLOG("初始注册失败，将在后台持续重试: plugin_id=%s", regCtx->pluginId.c_str());
+            WARNLOG("初始注册失败，将在后台持续重试: route_key=%s", regCtx->routeKey.c_str());
         }
         server.RunUntilAskedToQuit();
         registrationSession.Stop();

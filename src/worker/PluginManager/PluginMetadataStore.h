@@ -17,7 +17,7 @@ namespace dcp {
 /** @brief 可持久化的稳定插件描述 */
 struct PluginMetadata
 {
-    std::string pluginId;
+    std::string routeKey;
     int port = 0;
     std::string pluginVersion;
     int catalogId = -1;
@@ -48,7 +48,7 @@ public:
     bool Upsert(const PluginMetadata& metadata);
 
     /** @brief 删除插件描述 */
-    bool Remove(const std::string& pluginId);
+    bool Remove(const std::string& routeKey);
 
     /** @brief 列出全部历史描述；损坏 JSON 会降级为空算法列表 */
     std::vector<PluginMetadata> List() const;

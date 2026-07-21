@@ -19,7 +19,6 @@
 #include "Job/RouteJobCoordinator.h"
 #include "Log/Log.h"
 #include "PluginManager/PluginRegService.h"
-#include "Scheduler/LegacyRouteResolver.h"
 #include "Scheduler/WorkerDirectory.h"
 #include "WorkerComponent.h"
 #include "plugins/PluginConstants.h"
@@ -49,7 +48,6 @@ bool StandaloneApp::InitMasterAndWorker()
 
     m_workerDirectory = std::make_unique<WorkerDirectory>();
     m_workerDirectory->RegisterWorker(kLocalWorkerEndpoint, kLocalWorkerInstanceId);
-    m_legacyResolver = std::make_unique<LegacyRouteResolver>(m_workerDirectory.get());
     m_routeJobCoordinator = std::make_unique<RouteJobCoordinator>(
         m_workerDirectory.get(),
         [this](const WorkerDispatchTarget&, const std::string& jobId, const std::string& routeKey,
@@ -89,7 +87,7 @@ bool StandaloneApp::InitMasterAndWorker()
         m_routeJobCoordinator->ApplyEvent(request);
     });
     RefreshLocalSnapshot();
-    m_httpGateway = std::make_unique<MasterHttpGateway>(m_routeJobCoordinator.get(), m_legacyResolver.get());
+    m_httpGateway = std::make_unique<MasterHttpGateway>(m_routeJobCoordinator.get(), m_workerDirectory.get());
 
     return true;
 }
@@ -212,7 +210,6 @@ void StandaloneApp::Stop()
         m_workerComponent.reset();
     }
     m_routeJobCoordinator.reset();
-    m_legacyResolver.reset();
     m_workerDirectory.reset();
     m_started = false;
     INFOLOG("Standalone stopped");
@@ -237,7 +234,7 @@ void StandaloneApp::QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse
 
 void StandaloneApp::RefreshLocalSnapshot()
 {
-    if (!m_legacyResolver || !m_workerComponent) {
+    if (!m_workerDirectory || !m_workerComponent) {
         return;
     }
     WorkerPluginSnapshot snapshot;
@@ -247,15 +244,8 @@ void StandaloneApp::RefreshLocalSnapshot()
     snapshot.supportedRouteKeys = m_workerComponent->ListSupportedRouteKeys();
     snapshot.activeTasks = static_cast<std::uint32_t>(m_workerComponent->ActiveTaskCount());
     snapshot.maxTasks = static_cast<std::uint32_t>(m_workerComponent->MaxTaskCount());
-    snapshot.compatibilityPlugins = m_workerComponent->ListLivePluginInfos();
-    for (const auto& mapping : m_workerComponent->ListLegacyPluginRoutes()) {
-        dcp::v1::LegacyPluginRoute route;
-        route.set_plugin_id(mapping.first);
-        route.set_route_key(mapping.second);
-        snapshot.legacyPluginRoutes.push_back(std::move(route));
-    }
-    // 拆分应用：兼容字段校验+存储走 LegacyRouteResolver，route_key 核心走 WorkerDirectory。
-    const SnapshotApplyResult result = m_legacyResolver->ApplySnapshotWithCompat(snapshot);
+    snapshot.plugins = m_workerComponent->ListLivePluginInfos();
+    const SnapshotApplyResult result = m_workerDirectory->ApplySnapshot(snapshot);
     if (!result.IsAccepted()) {
         WARNLOG("Standalone 本地能力快照更新失败：%s", result.message.c_str());
     }

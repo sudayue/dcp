@@ -28,6 +28,8 @@ public:
 
     const PluginManifest& GetManifest() const override { return m_manifest; }
 
+    std::string GetRouteKey() const override { return "host-test-plugin"; }
+
     int Execute(const ExecutionContext& context, ExecutionResult* result) override
     {
         if (throwOnExecute) {
@@ -75,7 +77,6 @@ void DestroyTestPlugin(IPlugin* plugin)
 PluginManifest MakeManifest()
 {
     PluginManifest manifest;
-    manifest.pluginId = "host-test-plugin";
     manifest.pluginVersion = "1.0";
     manifest.protocolVersion = kPluginProtocolVersion;
     manifest.algorithms = {"calculate"};
@@ -98,7 +99,7 @@ std::unique_ptr<PluginHostService> MakeService(TestPlugin** plugin)
 dcp::plugin::v1::CalculateExecutionRequest MakeRequest(const std::string& payload = "{}")
 {
     dcp::plugin::v1::CalculateExecutionRequest request;
-    request.set_plugin_id("host-test-plugin");
+    request.set_route_key("host-test-plugin");
     request.set_instance_id("instance");
     request.set_payload_json(payload);
     return request;
@@ -261,7 +262,7 @@ TEST(PluginHostServiceTest, StartsAndQueriesExecutionWithMatchingIdentity)
 
     dcp::plugin::v1::StartExecutionRequest startRequest;
     startRequest.set_job_id("job-1");
-    startRequest.set_plugin_id("host-test-plugin");
+    startRequest.set_route_key("host-test-plugin");
     startRequest.set_instance_id("instance");
     startRequest.set_payload_json("{}");
     dcp::plugin::v1::StartExecutionResponse startResponse;
@@ -272,7 +273,7 @@ TEST(PluginHostServiceTest, StartsAndQueriesExecutionWithMatchingIdentity)
 
     dcp::plugin::v1::GetExecutionRequest getRequest;
     getRequest.set_job_id("job-1");
-    getRequest.set_plugin_id("host-test-plugin");
+    getRequest.set_route_key("host-test-plugin");
     getRequest.set_instance_id("instance");
     ASSERT_TRUE(WaitUntil(
         [&]() {
@@ -291,7 +292,7 @@ TEST(PluginHostServiceTest, RejectsExecutionForDifferentInstance)
 
     dcp::plugin::v1::StartExecutionRequest request;
     request.set_job_id("job-1");
-    request.set_plugin_id("host-test-plugin");
+    request.set_route_key("host-test-plugin");
     request.set_instance_id("old-instance");
     request.set_payload_json("{}");
     dcp::plugin::v1::StartExecutionResponse response;

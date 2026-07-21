@@ -68,12 +68,12 @@ bool WorkerApp::Start()
         ERRLOG("插件元数据数据库初始化失败，执行面将以降级模式继续");
     }
     m_workerComponent.GetRegService()->SetPersistCallback(
-        [this](const std::string& pluginId, int port, const std::string& version, int catalogId,
+        [this](const std::string& routeKey, int port, const std::string& version, int catalogId,
                const std::string& modelInfo, const std::vector<std::string>& algorithms, const std::string& type) {
-            m_workerComponent.SavePlugin(pluginId, port, version, catalogId, modelInfo, algorithms, type);
+            m_workerComponent.SavePlugin(routeKey, port, version, catalogId, modelInfo, algorithms, type);
         });
     m_workerComponent.GetRegService()->SetRemoveCallback(
-        [this](const std::string& pluginId) { m_workerComponent.DeletePlugin(pluginId); });
+        [this](const std::string& routeKey) { m_workerComponent.DeletePlugin(routeKey); });
     m_workerComponent.GetRegService()->SetAlgorithmsChangedCallback([this]() { this->NotifyAlgorithmsChanged(); });
     m_workerComponent.SetTaskLoadChangedCallback([this]() { this->NotifyAlgorithmsChanged(); });
     m_workerComponent.SetTaskEventCallback([this](const WorkerTaskEvent& event) {
@@ -236,7 +236,6 @@ void* WorkerApp::ReportAlgorithmsRoutine(void* arg)
 
         const auto plugins = self->m_workerComponent.ListLivePluginInfos();
         const auto routeKeys = self->m_workerComponent.ListSupportedRouteKeys();
-        const auto legacyPluginRoutes = self->m_workerComponent.ListLegacyPluginRoutes();
         dcp::v1::ReportWorkerSnapshotRequest req;
         req.set_endpoint(self->m_workerEndpoint);
         req.set_worker_instance_id(self->m_workerInstanceId);
@@ -246,13 +245,8 @@ void* WorkerApp::ReportAlgorithmsRoutine(void* arg)
         }
         req.set_active_tasks(static_cast<std::uint32_t>(self->m_workerComponent.ActiveTaskCount()));
         req.set_max_tasks(static_cast<std::uint32_t>(self->m_workerComponent.MaxTaskCount()));
-        for (const auto& mapping : legacyPluginRoutes) {
-            auto* legacyRoute = req.add_legacy_plugin_routes();
-            legacyRoute->set_plugin_id(mapping.first);
-            legacyRoute->set_route_key(mapping.second);
-        }
         for (const auto& plugin : plugins) {
-            req.add_compatibility_plugins()->CopyFrom(plugin);
+            req.add_plugins()->CopyFrom(plugin);
         }
 
         dcp::v1::ReportWorkerSnapshotResponse resp;

@@ -41,18 +41,6 @@ dcp_add_gtest(dcp_master_worker_plugin_directory_test
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
 
-dcp_add_gtest(dcp_master_legacy_route_resolver_test
-    SOURCES unit/LegacyRouteResolverTest.cpp
-    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS ${DCP_MASTER_TEST_LIBS}
-)
-
-dcp_add_gtest(dcp_master_legacy_http_adapter_test
-    SOURCES unit/LegacyHttpAdapterTest.cpp
-    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS ${DCP_MASTER_TEST_LIBS} dcp::brpc nlohmann_json::nlohmann_json
-)
-
 dcp_add_gtest(dcp_master_route_job_coordinator_test
     SOURCES unit/RouteJobCoordinatorTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
@@ -61,12 +49,6 @@ dcp_add_gtest(dcp_master_route_job_coordinator_test
 
 dcp_add_gtest(dcp_master_http_service_test
     SOURCES integration/MasterHttpServiceTest.cpp
-    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS ${DCP_MASTER_TEST_LIBS} dcp::brpc nlohmann_json::nlohmann_json
-)
-
-dcp_add_gtest(dcp_master_http_payload_migration_test
-    SOURCES integration/MasterHttpPayloadMigrationTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_TEST_LIBS} dcp::brpc nlohmann_json::nlohmann_json
 )
@@ -107,11 +89,8 @@ message(STATUS "Master module tests configured:")
 message(STATUS "  - dcp_master_config_test (unit)")
 message(STATUS "  - dcp_master_channel_manager_test (unit)")
 message(STATUS "  - dcp_master_worker_plugin_directory_test (unit)")
-message(STATUS "  - dcp_master_legacy_route_resolver_test (unit)")
-message(STATUS "  - dcp_master_legacy_http_adapter_test (unit)")
 message(STATUS "  - dcp_master_route_job_coordinator_test (unit)")
 message(STATUS "  - dcp_master_ha_config_test (unit)")
 message(STATUS "  - dcp_master_http_service_test (integration)")
-message(STATUS "  - dcp_master_http_payload_migration_test (integration)")
 message(STATUS "  - dcp_master_end_to_end_test (system)")
 message(STATUS "  - dcp_master_ha_e2e_test (system)")

@@ -13,17 +13,16 @@
 namespace dcp {
 namespace {
 
-PluginRegistrationClaim MakeClaim(std::string pluginId, std::string instanceId, int port, int modelId,
+PluginRegistrationClaim MakeClaim(std::string routeKey, std::string instanceId, int port, int modelId,
                                   std::vector<std::string> functions)
 {
     PluginRegistrationClaim claim;
-    claim.routeKey = "route/" + pluginId;
-    claim.pluginId = std::move(pluginId);
+    claim.routeKey = std::move(routeKey);
     claim.instanceId = std::move(instanceId);
     claim.advertisedEndpoint = "127.0.0.1:" + std::to_string(port);
     claim.pluginVersion = "1.0.0";
     claim.pluginType = modelId >= 0 ? "model" : "host";
-    claim.metadataDigest = "digest-" + claim.pluginId;
+    claim.metadataDigest = "digest-" + claim.routeKey;
     claim.modelInfo = modelId >= 0 ? "{}" : "";
     claim.port = port;
     claim.modelId = modelId;
@@ -64,8 +63,8 @@ TEST(PluginRegistryTest, SamePluginSupportsMultipleInstances)
     ASSERT_TRUE(registry.Register(MakeClaim("pid-a", "instance-b", 9002, -1, {"func-a"})).IsSuccess());
 
     EXPECT_EQ(registry.Count(), 2U);
-    const auto first = registry.SelectByRouteKey("route/pid-a");
-    const auto second = registry.SelectByRouteKey("route/pid-a");
+    const auto first = registry.SelectByRouteKey("pid-a");
+    const auto second = registry.SelectByRouteKey("pid-a");
     ASSERT_TRUE(first.has_value());
     ASSERT_TRUE(second.has_value());
     EXPECT_NE(first->instanceId, second->instanceId);
@@ -95,8 +94,8 @@ TEST(PluginRegistryTest, ConcurrentRegistrationKeepsAllInstancesAndIndexes)
     EXPECT_EQ(kInstanceCount, successCount.load(std::memory_order_relaxed));
     EXPECT_EQ(static_cast<std::size_t>(kInstanceCount), registry.Count());
     EXPECT_EQ(static_cast<std::size_t>(kInstanceCount), registry.ListAll().size());
-    EXPECT_TRUE(registry.SelectByRouteKey("route/pid-a").has_value());
-    EXPECT_EQ(std::optional<std::string>("pid-a"), registry.FindPluginByFunction("func-a"));
+    EXPECT_TRUE(registry.SelectByRouteKey("pid-a").has_value());
+    EXPECT_EQ(std::optional<std::string>("pid-a"), registry.FindRouteKeyByFunction("func-a"));
 }
 
 TEST(PluginRegistryTest, RouteRemainsUntilLastInstanceDisappears)
@@ -106,12 +105,12 @@ TEST(PluginRegistryTest, RouteRemainsUntilLastInstanceDisappears)
     ASSERT_TRUE(registry.Register(MakeClaim("pid-a", "instance-b", 9002, -1, {"func-a"})).IsSuccess());
 
     ASSERT_TRUE(registry.Unregister("pid-a", "instance-a"));
-    ASSERT_TRUE(registry.SelectByRouteKey("route/pid-a").has_value());
-    EXPECT_EQ(std::optional<std::string>("pid-a"), registry.FindPluginByFunction("func-a"));
+    ASSERT_TRUE(registry.SelectByRouteKey("pid-a").has_value());
+    EXPECT_EQ(std::optional<std::string>("pid-a"), registry.FindRouteKeyByFunction("func-a"));
 
     ASSERT_TRUE(registry.Unregister("pid-a", "instance-b"));
-    EXPECT_FALSE(registry.SelectByRouteKey("route/pid-a").has_value());
-    EXPECT_FALSE(registry.FindPluginByFunction("func-a").has_value());
+    EXPECT_FALSE(registry.SelectByRouteKey("pid-a").has_value());
+    EXPECT_FALSE(registry.FindRouteKeyByFunction("func-a").has_value());
 }
 
 TEST(PluginRegistryTest, ReusingInstanceIdWithDifferentIdentityIsRejected)
@@ -135,8 +134,8 @@ TEST(PluginRegistryTest, SamePluginRequiresStableDescriptorAcrossInstances)
     const PluginRegistrationResult conflict = registry.Register(conflictingClaim);
 
     EXPECT_EQ(conflict.status, PluginRegistrationStatus::kConflict);
-    EXPECT_EQ(registry.ResolveModelPluginId(5), std::optional<std::string>("pid-a"));
-    EXPECT_FALSE(registry.ResolveModelPluginId(8).has_value());
+    EXPECT_EQ(registry.ResolveModelRouteKey(5), std::optional<std::string>("pid-a"));
+    EXPECT_FALSE(registry.ResolveModelRouteKey(8).has_value());
 }
 
 TEST(PluginRegistryTest, RenewedLeaseFencesStaleHealthProbeResult)
@@ -159,7 +158,7 @@ TEST(PluginRegistryTest, MatchingPluginAndInstanceCanUnregister)
 
     EXPECT_TRUE(registry.Unregister("pid-a", "instance-a"));
     EXPECT_FALSE(registry.FindInstance("instance-a").has_value());
-    EXPECT_FALSE(registry.FindPluginByFunction("func-a").has_value());
+    EXPECT_FALSE(registry.FindRouteKeyByFunction("func-a").has_value());
 }
 
 TEST(PluginRegistryTest, CatalogConflictIsRejectedWithoutChangingRoutes)
@@ -171,7 +170,7 @@ TEST(PluginRegistryTest, CatalogConflictIsRejectedWithoutChangingRoutes)
 
     EXPECT_EQ(conflict.status, PluginRegistrationStatus::kConflict);
     EXPECT_FALSE(registry.FindRoute("pid-b").has_value());
-    EXPECT_EQ(registry.ResolveModelPluginId(5), std::optional<std::string>("pid-a"));
+    EXPECT_EQ(registry.ResolveModelRouteKey(5), std::optional<std::string>("pid-a"));
 }
 
 TEST(PluginRegistryTest, RejectsInvalidPluginMetadata)

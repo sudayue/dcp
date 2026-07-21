@@ -57,7 +57,7 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    // 1. 加载模型（解析 model_info.json、算 pluginId、匹配 catalog、dlopen 算法 .so）
+    // 1. 加载模型（解析 model_info.json、算 modelName、匹配 catalog、dlopen 算法 .so）
     auto loader = dcp::ModelLoader::Load(FLAGS_model_dir, FLAGS_catalog);
     if (!loader) {
         ERRLOG("Load failed for dir=%s, catalog=%s", FLAGS_model_dir.c_str(), FLAGS_catalog.c_str());
@@ -65,14 +65,14 @@ int main(int argc, char* argv[])
     }
 
     // 在移交所有权给 Service 前拷贝注册/日志所需字段
-    const std::string pluginId = loader->GetPluginId();
+    const std::string modelName = loader->GetModelName();
     const std::string metadataDigest = loader->GetMetadataDigest();
     const std::string pluginVersion = loader->GetVersion();
     const std::string modelInfoJson = loader->GetModelInfoJson();
     const std::vector<std::string> algorithms = loader->GetAlgorithms();
     const int catalogId = loader->GetCatalogId();
 
-    INFOLOG("Model loaded: pluginId=%s metadataDigest=%s algorithms=%zu catalogId=%d", pluginId.c_str(),
+    INFOLOG("Model loaded: modelName=%s metadataDigest=%s algorithms=%zu catalogId=%d", modelName.c_str(),
             metadataDigest.c_str(), algorithms.size(), catalogId);
 
     // 2. 一次性执行模式
@@ -93,7 +93,7 @@ int main(int argc, char* argv[])
     // 3. RPC/HTTP 服务模式
     if (FLAGS_rpc.empty() && FLAGS_http.empty()) {
         INFOLOG("No --rpc, --http, or --input specified. Model loaded successfully.");
-        INFOLOG("pluginId=%s algorithms=%zu catalogId=%d", pluginId.c_str(), algorithms.size(), catalogId);
+        INFOLOG("modelName=%s algorithms=%zu catalogId=%d", modelName.c_str(), algorithms.size(), catalogId);
         return 0;
     }
 
@@ -119,13 +119,13 @@ int main(int argc, char* argv[])
     }
     std::string actualEndpoint = butil::endpoint2str(server.listen_address()).c_str();
 
-    INFOLOG("%s v%s listening on %s", pluginId.c_str(), pluginVersion.c_str(), actualEndpoint.c_str());
+    INFOLOG("%s v%s listening on %s", modelName.c_str(), pluginVersion.c_str(), actualEndpoint.c_str());
 
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
 
     // 4. 自注册到 Worker
     const std::string advertisedEndpoint = FLAGS_advertise.empty() ? actualEndpoint : FLAGS_advertise;
-    auto regCtx = dcp::PrepareRegistration(pluginId, pluginVersion, metadataDigest, modelInfoJson, catalogId,
+    auto regCtx = dcp::PrepareRegistration(modelName, pluginVersion, metadataDigest, modelInfoJson, catalogId,
                                            algorithms, FLAGS_register_to, instanceId, advertisedEndpoint);
 
     if (regCtx) {
@@ -134,7 +134,7 @@ int main(int argc, char* argv[])
         sessionOptions.workerEndpoint = regCtx->workerEndpoint;
         dcp::RegistrationSession registrationSession(std::move(sessionOptions));
         if (!registrationSession.Start()) {
-            WARNLOG("初始注册失败，将在后台持续重试: plugin_id=%s", regCtx->pluginId.c_str());
+            WARNLOG("初始注册失败，将在后台持续重试: model=%s", regCtx->modelName.c_str());
         }
         server.RunUntilAskedToQuit();
         registrationSession.Stop();

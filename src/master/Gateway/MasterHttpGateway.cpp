@@ -13,7 +13,7 @@
 #include "Job/RouteJobCoordinator.h"
 #include "Log/Log.h"
 #include "Protocol/ProtocolValidation.h"
-#include "Scheduler/LegacyRouteResolver.h"
+#include "Scheduler/WorkerDirectory.h"
 
 namespace dcp {
 namespace {
@@ -32,8 +32,6 @@ enum class ErrorCode
 constexpr std::string_view kPluginPathPrefix = "/api/dcp/v1/plugins/";
 constexpr std::string_view kNewCalculateSuffix = "/calculate";
 constexpr std::string_view kNewJobSuffix = "/jobs";
-constexpr std::string_view kLegacyCalculateSuffix = "/jobs/calculate";
-constexpr std::string_view kLegacySubmitSuffix = "/jobs/submit";
 constexpr std::string_view kJobPathPrefix = "/api/dcp/v1/jobs/";
 
 bool HasPrefixAndSuffix(std::string_view value, std::string_view prefix, std::string_view suffix)
@@ -49,14 +47,12 @@ std::string ExtractPathValue(std::string_view path, std::string_view prefix, std
 
 bool IsNewCalculatePath(std::string_view path)
 {
-    return HasPrefixAndSuffix(path, kPluginPathPrefix, kNewCalculateSuffix) &&
-           !HasPrefixAndSuffix(path, kPluginPathPrefix, kLegacyCalculateSuffix);
+    return HasPrefixAndSuffix(path, kPluginPathPrefix, kNewCalculateSuffix);
 }
 
 bool IsNewSubmitPath(std::string_view path)
 {
-    return HasPrefixAndSuffix(path, kPluginPathPrefix, kNewJobSuffix) &&
-           !HasPrefixAndSuffix(path, kPluginPathPrefix, kLegacySubmitSuffix);
+    return HasPrefixAndSuffix(path, kPluginPathPrefix, kNewJobSuffix);
 }
 
 bool IsNewQueryPath(std::string_view path)
@@ -111,19 +107,6 @@ ErrorCode OperationCodeToErrorCode(dcp::v1::OperationCode code)
         default:
             return ErrorCode::kInternal;
     }
-}
-
-ErrorCode MapLegacyRouteError(LegacyRouteError error)
-{
-    switch (error) {
-        case LegacyRouteError::kInvalidArgument:
-            return ErrorCode::kInvalidArgument;
-        case LegacyRouteError::kNotFound:
-            return ErrorCode::kNotFound;
-        case LegacyRouteError::kConflict:
-            return ErrorCode::kConflict;
-    }
-    return ErrorCode::kInvalidArgument;
 }
 
 void SetHttpStatus(brpc::Controller* controller, int code)
@@ -284,8 +267,8 @@ void WriteHttpProtoJsonResponse(brpc::Controller* controller, const google::prot
 
 }  // namespace
 
-MasterHttpGateway::MasterHttpGateway(RouteJobCoordinator* routeJobCoordinator, LegacyRouteResolver* legacyResolver)
-    : m_routeJobCoordinator(routeJobCoordinator), m_legacyResolver(legacyResolver), m_legacyAdapter(legacyResolver)
+MasterHttpGateway::MasterHttpGateway(RouteJobCoordinator* routeJobCoordinator, WorkerDirectory* workerDirectory)
+    : m_routeJobCoordinator(routeJobCoordinator), m_workerDirectory(workerDirectory)
 {
 }
 
@@ -310,14 +293,13 @@ void MasterHttpGateway::SubmitJob(google::protobuf::RpcController* controller, c
             return;
         }
     } else {
-        const LegacyRouteResolution legacy = m_legacyAdapter.TryResolveLegacy(brpcController, *request);
-        if (!legacy.ok) {
-            WriteError(response, brpcController, MapLegacyRouteError(legacy.error), legacy.errorMessage);
+        routeKey = request->route_key();
+        payloadJson = request->input_payload();
+        if (!IsValidRouteKey(routeKey)) {
+            WriteError(response, brpcController, ErrorCode::kInvalidArgument, "route_key 无效");
             WriteHttpProtoJsonResponse(brpcController, *response);
             return;
         }
-        routeKey = legacy.routeKey;
-        payloadJson = legacy.payloadJson;
     }
 
     const RouteJobStartResult result = m_routeJobCoordinator->StartJob(routeKey, payloadJson);
@@ -348,14 +330,13 @@ void MasterHttpGateway::Calculate(google::protobuf::RpcController* controller, c
             return;
         }
     } else {
-        const LegacyRouteResolution legacy = m_legacyAdapter.TryResolveLegacy(brpcController, *request);
-        if (!legacy.ok) {
-            WriteError(response, brpcController, MapLegacyRouteError(legacy.error), legacy.errorMessage);
+        routeKey = request->route_key();
+        payloadJson = request->input_payload();
+        if (!IsValidRouteKey(routeKey)) {
+            WriteError(response, brpcController, ErrorCode::kInvalidArgument, "route_key 无效");
             WriteHttpProtoJsonResponse(brpcController, *response);
             return;
         }
-        routeKey = legacy.routeKey;
-        payloadJson = legacy.payloadJson;
     }
 
     const RouteCalculationResult result = m_routeJobCoordinator->Calculate(routeKey, payloadJson);
@@ -417,7 +398,7 @@ void MasterHttpGateway::ListAlgorithms(google::protobuf::RpcController* controll
     brpc::ClosureGuard doneGuard(done);
     response->set_code(static_cast<int>(ErrorCode::kOk));
     response->set_message("ok");
-    for (const auto& algorithm : m_legacyResolver->ListAlgorithms()) {
+    for (const auto& algorithm : m_workerDirectory->ListAlgorithms()) {
         auto* info = response->add_algorithms();
         info->set_name(algorithm.name);
         info->set_worker_count(algorithm.workerCount);
@@ -434,10 +415,10 @@ void MasterHttpGateway::ListModels(google::protobuf::RpcController* controller,
     brpc::ClosureGuard doneGuard(done);
     response->set_code(static_cast<int>(ErrorCode::kOk));
     response->set_message("ok");
-    for (const auto& model : m_legacyResolver->ListModels()) {
+    for (const auto& model : m_workerDirectory->ListModels()) {
         auto* info = response->add_models();
         info->set_id(model.modelId);
-        info->set_plugin_id(model.pluginId);
+        info->set_route_key(model.routeKey);
         info->set_model_info(model.modelInfoJson);
     }
     WriteHttpProtoJsonResponse(static_cast<brpc::Controller*>(controller), *response);

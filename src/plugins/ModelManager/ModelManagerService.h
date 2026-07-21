@@ -20,7 +20,7 @@ namespace dcp {
 class ModelManagerService : public dcp::plugin::v1::PluginRuntimeService
 {
 public:
-    /// 接管 loader 所有权；从 loader 读取 pluginId/version/algorithms 等供 Handshake 使用
+    /// 接管 loader 所有权；从 loader 读取 route_key(model/{catalog_id})/version/algorithms 等供 Handshake 使用
     ModelManagerService(std::unique_ptr<ModelLoader> loader, std::string instanceId, std::string metadataDigest);
     ~ModelManagerService() override = default;
 
@@ -48,7 +48,7 @@ private:
 
     std::unique_ptr<ModelLoader> m_loader;
 
-    std::string m_pluginId;
+    std::string m_routeKey;
     std::string m_pluginVersion;
     std::string m_modelInfoJson;
     int m_catalogId;
