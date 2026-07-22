@@ -2,7 +2,7 @@
  * @file MasterApp.h
  * @brief Master 进程生命周期管理头文件
  *
- * 负责 Master 进程的启动、运行和停止，装配路由作业协调器、两个 Gateway 和两个 brpc::Server。
+ * 负责 Master 进程的启动、运行和停止，装配 Worker 路由、Job 管理、两个 Gateway 和两个 brpc::Server。
  * 是 Master 进程的顶层管理类。
  *
  * @section master_app_design 设计原理
@@ -25,7 +25,7 @@
  * - /api/dcp/v1/algorithms -> ListAlgorithms（列出可用算法）
  * - /api/dcp/v1/models -> ListModels（列出 ZIP 插件模型元数据）
  *
- * @see dcp::RouteJobCoordinator
+ * @see dcp::JobManager
  */
 
 #ifndef DCP_MASTER_MASTER_APP_H
@@ -40,12 +40,16 @@
 
 #include "Gateway/MasterHttpGateway.h"
 #include "Gateway/WorkerControlGateway.h"
-#include "Job/RouteJobCoordinator.h"
 #include "Log/LogConfig.h"
 #include "Scheduler/WorkerChannelPool.h"
-#include "Scheduler/WorkerDirectory.h"
 
 namespace dcp {
+
+class JobManager;
+class JobRegistry;
+class WorkerClient;
+class WorkerDirectory;
+class WorkerRouter;
 
 inline constexpr int kDefaultMasterHttpPort = 8710;
 inline constexpr int kDefaultMasterControlPort = 8711;
@@ -90,7 +94,7 @@ MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path);
  * 管理 Master 进程的完整生命周期，包括：
  * - MasterHttpGateway 与北向 Server
  * - WorkerControlGateway 与南向 Server
- * - RouteJobCoordinator 路由作业模块
+ * - WorkerRouter 与 JobManager 路由作业模块
  *
  * @section master_app_usage 使用示例
  *
@@ -163,7 +167,10 @@ private:
     bool m_componentsInitialized{false};
     std::unique_ptr<WorkerDirectory> m_workerDirectory;
     std::unique_ptr<WorkerChannelPool> m_workerChannelPool;
-    std::unique_ptr<RouteJobCoordinator> m_routeJobCoordinator;
+    std::unique_ptr<WorkerClient> m_workerClient;
+    std::unique_ptr<WorkerRouter> m_workerRouter;
+    std::unique_ptr<JobRegistry> m_jobRegistry;
+    std::unique_ptr<JobManager> m_jobManager;
     std::unique_ptr<MasterHttpGateway> m_httpGateway;
     std::unique_ptr<WorkerControlGateway> m_workerControlGateway;
     std::unique_ptr<brpc::Server> m_httpServer = std::make_unique<brpc::Server>();           ///< 北向服务器

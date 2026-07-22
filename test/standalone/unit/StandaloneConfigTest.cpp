@@ -54,5 +54,20 @@ TEST(StandaloneConfigTest, RejectsYamlTypeError)
     std::filesystem::remove(path);
 }
 
+TEST(StandaloneConfigTest, ServerStartFailureCleansPartiallyStartedComponents)
+{
+    const auto databasePath = std::filesystem::temp_directory_path() / "dcp_standalone_start_failure.db";
+    StandaloneApp::Options options;
+    options.port = 70000;
+    options.pluginDatabasePath = databasePath.string();
+    StandaloneApp app(options);
+
+    EXPECT_FALSE(app.Start());
+    app.Stop();
+    app.Stop();
+
+    std::filesystem::remove(databasePath);
+}
+
 }  // namespace
 }  // namespace dcp

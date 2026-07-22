@@ -10,10 +10,11 @@
 #include <google/protobuf/util/json_util.h>
 #include <nlohmann/json.hpp>
 
-#include "Job/RouteJobCoordinator.h"
+#include "Job/JobManager.h"
 #include "Log/Log.h"
 #include "Protocol/ProtocolValidation.h"
-#include "Scheduler/WorkerDirectory.h"
+#include "Worker/WorkerDirectory.h"
+#include "Worker/WorkerRouter.h"
 
 namespace dcp {
 namespace {
@@ -267,8 +268,9 @@ void WriteHttpProtoJsonResponse(brpc::Controller* controller, const google::prot
 
 }  // namespace
 
-MasterHttpGateway::MasterHttpGateway(RouteJobCoordinator* routeJobCoordinator, WorkerDirectory* workerDirectory)
-    : m_routeJobCoordinator(routeJobCoordinator), m_workerDirectory(workerDirectory)
+MasterHttpGateway::MasterHttpGateway(WorkerRouter* workerRouter, JobManager* jobManager,
+                                     WorkerDirectory* workerDirectory)
+    : m_workerRouter(workerRouter), m_jobManager(jobManager), m_workerDirectory(workerDirectory)
 {
 }
 
@@ -302,7 +304,7 @@ void MasterHttpGateway::SubmitJob(google::protobuf::RpcController* controller, c
         }
     }
 
-    const RouteJobStartResult result = m_routeJobCoordinator->StartJob(routeKey, payloadJson);
+    const RouteJobStartResult result = m_jobManager->StartJob(routeKey, payloadJson);
     WriteOperationStatus(response, brpcController, result.code, result.message);
     response->set_job_id(result.jobId);
     response->set_status(result.code == dcp::v1::OPERATION_CODE_OK ? "PENDING" : "FAILED");
@@ -339,7 +341,7 @@ void MasterHttpGateway::Calculate(google::protobuf::RpcController* controller, c
         }
     }
 
-    const RouteCalculationResult result = m_routeJobCoordinator->Calculate(routeKey, payloadJson);
+    const RouteCalculationResult result = m_workerRouter->Calculate(routeKey, payloadJson);
     WriteOperationStatus(response, brpcController, result.code, result.message);
     response->set_status(result.code == dcp::v1::OPERATION_CODE_OK ? "SUCCESS" : "FAILED");
     response->mutable_result()->CopyFrom(result.result);
@@ -372,7 +374,7 @@ void MasterHttpGateway::QueryJob(google::protobuf::RpcController* controller, co
             jobId = *queryJobId;
         }
     }
-    const auto record = m_routeJobCoordinator->GetJob(jobId);
+    const auto record = m_jobManager->GetJob(jobId);
     if (!record.has_value()) {
         WriteOperationStatus(response, brpcController, dcp::v1::OPERATION_CODE_NOT_FOUND, "Job 不存在");
         response->set_found(false);

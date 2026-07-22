@@ -292,8 +292,8 @@ DCP 进程不加密业务载荷。跨主机生产部署必须在每个进程前�
 | 旧健康探测结果晚于实例替换或续租 | 条件比较失败，不驱逐当前实例 | `PluginRegistryTest.cpp`、`WorkerComponentTest.cpp` |
 | Worker 重启而插件仍运行 | 续租失败后执行完整重注册 | `RegistrationSessionTest.cpp` |
 | Master 收到旧或重复快照 | 旧快照被拒绝，重复快照幂等 | `WorkerDirectoryTest.cpp` |
-| Worker 满载或 route_key 不存在 | 分别返回资源耗尽或不存在 | `RouteJobCoordinatorTest.cpp` |
-| Worker 失联或实例替换 | 绑定的未完成 Job 失败，不跨 Worker 重放 | `RouteJobCoordinatorTest.cpp` |
+| Worker 满载或 route_key 不存在 | 分别返回资源耗尽或不存在 | `WorkerRouterTest.cpp`、`JobManagerTest.cpp` |
+| Worker 失联或实例替换 | 绑定的未完成 Job 失败，不跨 Worker 重放 | `JobManagerTest.cpp`、`WorkerControlGatewayTest.cpp` |
 | 插件执行并发或队列达到上限 | 快速返回资源耗尽，不无限堆积 | `PluginHostServiceTest.cpp`、`ExecutionStoreTest.cpp` |
 | 插件模型 ABI 不匹配或抛出异常 | 加载或 ABI 边界处转成稳定错误 | `ModelLoaderTest.cpp` |
 | 展示元数据写入失败 | 实时租约和路由继续工作，元数据标记降级 | `PluginMetadataStoreTest.cpp` |
@@ -330,8 +330,8 @@ GET  /api/dcp/v1/jobs/status?job_id=...
 ```
 
 旧数值 `id` 被严格转换为 `model/{id}`；旧 `plugin_id` 根据 Worker 快照中的兼容映射转换为 `route_key`，映射
-不存在返回 404，存在歧义返回 409。转换后的请求与新接口进入同一个 `RouteJobCoordinator`，不保留第二套
-执行实现。
+不存在返回 404，存在歧义返回 409。转换后的请求与新接口进入同一套 `WorkerRouter` / `JobManager` 执行链，
+不保留第二套执行实现。
 
 删除旧 HTTP 分支前，应确认客户端已完成迁移，并连续一个发布周期未观测到旧路径流量。
 

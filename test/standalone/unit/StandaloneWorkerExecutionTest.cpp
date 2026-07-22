@@ -1,0 +1,203 @@
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <string>
+#include <thread>
+
+#include <brpc/closure_guard.h>
+#include <brpc/server.h>
+#include <gtest/gtest.h>
+#include <google/protobuf/stubs/callback.h>
+
+#include "Base/Uuid.h"
+#include "Job/JobManager.h"
+#include "Job/JobRegistry.h"
+#include "PluginManager/PluginRegService.h"
+#include "StandaloneWorkerExecution.h"
+#include "Worker/WorkerDirectory.h"
+#include "Worker/WorkerRouter.h"
+#include "WorkerComponent.h"
+#include "plugin_registration.pb.h"
+#include "plugin_runtime.pb.h"
+#include "plugins/PluginConstants.h"
+
+namespace dcp {
+namespace {
+
+class BlockingTerminalPluginService final : public dcp::plugin::v1::PluginRuntimeService
+{
+public:
+    void Handshake(google::protobuf::RpcController*, const dcp::plugin::v1::PluginHandshakeRequest* request,
+                   dcp::plugin::v1::PluginHandshakeResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
+        response->set_protocol_version(request->protocol_version());
+        response->set_route_key(request->expected_route_key());
+        response->set_plugin_version(request->expected_plugin_version());
+        response->set_instance_id(request->expected_instance_id());
+        response->set_metadata_digest(request->expected_metadata_digest());
+    }
+
+    void CalculateExecution(google::protobuf::RpcController*, const dcp::plugin::v1::CalculateExecutionRequest*,
+                            dcp::plugin::v1::CalculateExecutionResponse* response,
+                            google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_NOT_SUPPORTED);
+    }
+
+    void StartExecution(google::protobuf::RpcController*, const dcp::plugin::v1::StartExecutionRequest*,
+                        dcp::plugin::v1::StartExecutionResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
+    }
+
+    void GetExecution(google::protobuf::RpcController*, const dcp::plugin::v1::GetExecutionRequest* request,
+                      dcp::plugin::v1::GetExecutionResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        {
+            std::unique_lock<std::mutex> lock(m_mutex);
+            m_getEntered = true;
+            m_condition.notify_all();
+            m_condition.wait(lock, [this]() { return m_allowTerminalResponse; });
+        }
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
+        response->set_job_id(request->job_id());
+        response->set_state(dcp::plugin::v1::EXECUTION_STATE_SUCCEEDED);
+        response->set_progress_percent(100);
+    }
+
+    void HealthCheck(google::protobuf::RpcController*, const dcp::plugin::v1::PluginHealthCheckRequest*,
+                     dcp::plugin::v1::PluginHealthCheckResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
+    }
+
+    bool WaitForGetExecution()
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        return m_condition.wait_for(lock, std::chrono::seconds(2), [this]() { return m_getEntered; });
+    }
+
+    void ReleaseTerminalResponse()
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_allowTerminalResponse = true;
+        }
+        m_condition.notify_all();
+    }
+
+private:
+    std::mutex m_mutex;
+    std::condition_variable m_condition;
+    bool m_getEntered = false;
+    bool m_allowTerminalResponse = false;
+};
+
+TEST(StandaloneWorkerExecutionTest, MapsLocalStartAndCalculateFailures)
+{
+    WorkerComponent workerComponent;
+    StandaloneWorkerExecution workerExecution(workerComponent);
+    const WorkerDispatchTarget target{"standalone-local", "standalone-instance"};
+
+    const RouteJobDispatchResult startResult =
+        workerExecution.StartTask(StartTaskCommand{target, "job-a", "model/missing", "{}"});
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, startResult.code);
+    EXPECT_FALSE(startResult.message.empty());
+
+    const RouteCalculationDispatchResult calculationResult =
+        workerExecution.CalculateTask(CalculateTaskCommand{target, "model/missing", "{}"});
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, calculationResult.code);
+    EXPECT_FALSE(calculationResult.message.empty());
+    EXPECT_TRUE(calculationResult.result.fields().empty());
+}
+
+TEST(StandaloneWorkerExecutionTest, GetTaskPreservesNoActiveRefreshBehavior)
+{
+    WorkerComponent workerComponent;
+    StandaloneWorkerExecution workerExecution(workerComponent);
+
+    const RefreshTaskResult result = workerExecution.GetTask(
+        GetTaskCommand{WorkerDispatchTarget{"standalone-local", "standalone-instance"}, "job-a"});
+
+    EXPECT_FALSE(result.fetched);
+    EXPECT_EQ(dcp::v1::JOB_STATE_UNSPECIFIED, result.state);
+    EXPECT_EQ(0U, result.progressPercent);
+    EXPECT_TRUE(result.result.fields().empty());
+}
+
+TEST(StandaloneWorkerExecutionTest, StopAllDeliversLastTerminalEventBeforeCallbackIsUnbound)
+{
+    constexpr char kRouteKey[] = "standalone-test";
+    constexpr char kWorkerEndpoint[] = "standalone-local";
+    constexpr char kWorkerInstanceId[] = "standalone-instance";
+    BlockingTerminalPluginService pluginService;
+    brpc::Server pluginServer;
+    ASSERT_EQ(0, pluginServer.AddService(&pluginService, brpc::SERVER_DOESNT_OWN_SERVICE));
+    brpc::ServerOptions serverOptions;
+    serverOptions.idle_timeout_sec = -1;
+    ASSERT_EQ(0, pluginServer.Start("127.0.0.1:0", &serverOptions));
+
+    WorkerComponent workerComponent;
+    dcp::worker::v1::RegisterPluginRequest registerRequest;
+    registerRequest.set_route_key(kRouteKey);
+    registerRequest.set_instance_id(GenerateUuidV4());
+    registerRequest.set_rpc_endpoint("127.0.0.1:" + std::to_string(pluginServer.listen_address().port));
+    registerRequest.set_protocol_version(kPluginProtocolVersion);
+    registerRequest.set_plugin_version("1.0");
+    registerRequest.set_metadata_digest("standalone-test-digest");
+    dcp::worker::v1::RegisterPluginResponse registerResponse;
+    workerComponent.GetRegService()->RegisterPlugin(nullptr, &registerRequest, &registerResponse,
+                                                    google::protobuf::NewCallback([]() {}));
+    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, registerResponse.status().code());
+
+    WorkerDirectory directory;
+    directory.RegisterWorker(kWorkerEndpoint, kWorkerInstanceId);
+    WorkerPluginSnapshot snapshot;
+    snapshot.endpoint = kWorkerEndpoint;
+    snapshot.workerInstanceId = kWorkerInstanceId;
+    snapshot.revision = 1;
+    snapshot.supportedRouteKeys.push_back(kRouteKey);
+    snapshot.maxTasks = 4;
+    ASSERT_TRUE(directory.ApplySnapshot(snapshot).IsAccepted());
+    StandaloneWorkerExecution execution(workerComponent);
+    WorkerRouter router(directory, execution);
+    JobRegistry registry;
+    JobManager manager(registry, router);
+    workerComponent.SetTaskEventCallback([&manager](const WorkerTaskEvent& event) {
+        dcp::v1::ReportJobEventRequest request;
+        request.set_endpoint("standalone-local");
+        request.set_worker_instance_id("standalone-instance");
+        request.set_job_id(event.jobId);
+        request.set_event_revision(event.eventRevision);
+        request.set_state(event.state);
+        request.set_progress_percent(event.progressPercent);
+        request.mutable_result()->CopyFrom(event.result);
+        request.set_error_message(event.errorMessage);
+        manager.ApplyEvent(request);
+    });
+    const RouteJobStartResult started = manager.StartJob(kRouteKey, "{}");
+    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, started.code);
+    workerComponent.StartTaskMonitor();
+    ASSERT_TRUE(pluginService.WaitForGetExecution());
+
+    std::thread stopThread([&workerComponent]() { workerComponent.StopAll(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    pluginService.ReleaseTerminalResponse();
+    stopThread.join();
+
+    const auto record = registry.FindJob(started.jobId);
+    ASSERT_TRUE(record.has_value());
+    EXPECT_EQ(dcp::v1::JOB_STATE_SUCCEEDED, record->state);
+    workerComponent.SetTaskEventCallback({});
+    pluginServer.Stop(0);
+    pluginServer.Join();
+}
+
+}  // namespace
+}  // namespace dcp

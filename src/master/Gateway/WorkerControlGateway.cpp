@@ -4,9 +4,10 @@
 
 #include <brpc/closure_guard.h>
 
-#include "Log/Log.h"
-#include "Scheduler/WorkerDirectory.h"
 #include "Base/Uuid.h"
+#include "Job/JobManager.h"
+#include "Log/Log.h"
+#include "Worker/WorkerDirectory.h"
 
 namespace dcp {
 namespace {
@@ -33,9 +34,8 @@ void WriteOperationStatus(dcp::v1::OperationCode code, const std::string& messag
 
 }  // namespace
 
-WorkerControlGateway::WorkerControlGateway(WorkerDirectory* workerDirectory, RouteJobCoordinator* routeJobCoordinator)
-    : m_workerDirectory(workerDirectory), m_routeJobCoordinator(routeJobCoordinator),
-      m_masterEpoch(GenerateUuidV4())
+WorkerControlGateway::WorkerControlGateway(WorkerDirectory* workerDirectory, JobManager* jobManager)
+    : m_workerDirectory(workerDirectory), m_jobManager(jobManager), m_masterEpoch(GenerateUuidV4())
 {
 }
 
@@ -47,9 +47,18 @@ void WorkerControlGateway::RegisterWorker(const dcp::v1::RegisterWorkerRequest& 
         return;
     }
 
-    m_workerDirectory->RegisterWorker(request.endpoint(), request.worker_instance_id());
-    if (m_routeJobCoordinator != nullptr) {
-        m_routeJobCoordinator->SweepUnavailableWorkers();
+    const WorkerRegisterResult registerResult =
+        m_workerDirectory->RegisterWorker(request.endpoint(), request.worker_instance_id());
+    if (!registerResult.accepted) {
+        WriteResponse(response, ErrorCode::kInvalidArgument, "Worker 会话登记失败");
+        return;
+    }
+    if (registerResult.replacedSession.has_value() && m_jobManager != nullptr) {
+        m_jobManager->FailJobsForWorker(registerResult.replacedSession->endpoint,
+                                        registerResult.replacedSession->instanceId, "Worker 实例已替换");
+    }
+    if (m_jobManager != nullptr) {
+        m_jobManager->SweepUnavailableWorkers();
     }
 
     response->set_code(0);
@@ -70,8 +79,8 @@ void WorkerControlGateway::UnregisterWorker(const dcp::v1::UnregisterWorkerReque
         WriteResponse(response, ErrorCode::kNotFound, "Worker 不存在或实例不匹配");
         return;
     }
-    if (m_routeJobCoordinator != nullptr) {
-        m_routeJobCoordinator->FailJobsForWorker(request.endpoint(), request.worker_instance_id(), "Worker 已注销");
+    if (m_jobManager != nullptr) {
+        m_jobManager->FailJobsForWorker(request.endpoint(), request.worker_instance_id(), "Worker 已注销");
     }
     WriteResponse(response, ErrorCode::kOk, "ok");
     INFOLOG("Worker 已注销：endpoint=%s", request.endpoint().c_str());
@@ -87,14 +96,6 @@ void WorkerControlGateway::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnaps
         return;
     }
 
-    // 仅在 endpoint 尚未注册时建立会话（首次注册 / Master 重启后自愈）；
-    // 已存在则交给 ApplySnapshot 按 (endpoint, instance_id) 精确匹配更新，
-    // 绝不在快照路径上替换不同实例--避免旧 Worker 覆盖新实例，并防止
-    // 重置 hasSnapshot 绕过 revision 旧快照检查。身份建立/替换只走 RegisterWorker RPC。
-    if (!m_workerDirectory->HasWorker(request.endpoint())) {
-        m_workerDirectory->RegisterWorker(request.endpoint(), request.worker_instance_id());
-    }
-
     WorkerPluginSnapshot snapshot;
     snapshot.endpoint = request.endpoint();
     snapshot.workerInstanceId = request.worker_instance_id();
@@ -104,11 +105,11 @@ void WorkerControlGateway::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnaps
     snapshot.maxTasks = request.max_tasks();
     snapshot.plugins.assign(request.plugins().begin(), request.plugins().end());
     const SnapshotApplyResult result = m_workerDirectory->ApplySnapshot(snapshot);
-    if (m_routeJobCoordinator != nullptr) {
-        m_routeJobCoordinator->SweepUnavailableWorkers();
+    if (m_jobManager != nullptr) {
+        m_jobManager->SweepUnavailableWorkers();
     }
 
-    response->set_accepted_revision(request.revision());
+    response->set_accepted_revision(m_workerDirectory->GetAcceptedSnapshotRevision(request.endpoint()));
     if (result.IsAccepted()) {
         WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, result.message, response->mutable_status());
         return;
@@ -123,12 +124,12 @@ void WorkerControlGateway::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnaps
 void WorkerControlGateway::ReportJobEvent(const dcp::v1::ReportJobEventRequest& request,
                                           dcp::v1::ReportJobEventResponse* response)
 {
-    if (m_routeJobCoordinator == nullptr) {
-        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_SUPPORTED, "Master 未装配 route Job 协调器",
+    if (m_jobManager == nullptr) {
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_SUPPORTED, "Master 未装配 Job 管理器",
                              response->mutable_status());
         return;
     }
-    const JobEventApplyResult result = m_routeJobCoordinator->ApplyEvent(request);
+    const JobEventApplyResult result = m_jobManager->ApplyEvent(request);
     WriteOperationStatus(result.code, result.message, response->mutable_status());
     response->set_accepted_revision(result.acceptedRevision);
 }

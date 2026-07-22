@@ -35,22 +35,29 @@ bool WorkerDirectory::HasWorker(const std::string& endpoint) const
     return m_workers.find(endpoint) != m_workers.end();
 }
 
-void WorkerDirectory::RegisterWorker(const std::string& endpoint, const std::string& workerInstanceId)
+WorkerRegisterResult WorkerDirectory::RegisterWorker(const std::string& endpoint, const std::string& workerInstanceId)
 {
     if (endpoint.empty() || workerInstanceId.empty()) {
-        return;
+        return {};
     }
 
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     auto workerIterator = m_workers.find(endpoint);
     if (workerIterator != m_workers.end() && workerIterator->second.instanceId == workerInstanceId) {
-        return;
+        return {true, std::nullopt};
+    }
+
+    std::optional<WorkerSession> replacedSession;
+    if (workerIterator != m_workers.end()) {
+        replacedSession = WorkerSession{endpoint, workerIterator->second.instanceId};
+        RemoveWorkerRoutes(endpoint, workerIterator->second);
     }
 
     WorkerState state;
     state.instanceId = workerInstanceId;
     state.updatedAt = std::chrono::steady_clock::now();
     m_workers[endpoint] = std::move(state);
+    return {true, replacedSession};
 }
 
 bool WorkerDirectory::UnregisterWorker(const std::string& endpoint, const std::string& workerInstanceId)
@@ -61,6 +68,7 @@ bool WorkerDirectory::UnregisterWorker(const std::string& endpoint, const std::s
         (!workerInstanceId.empty() && workerIterator->second.instanceId != workerInstanceId)) {
         return false;
     }
+    RemoveWorkerRoutes(endpoint, workerIterator->second);
     m_workers.erase(workerIterator);
     return true;
 }
@@ -78,11 +86,18 @@ SnapshotApplyResult WorkerDirectory::ApplySnapshot(const WorkerPluginSnapshot& s
 
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     auto workerIterator = m_workers.find(snapshot.endpoint);
-    if (workerIterator == m_workers.end() || workerIterator->second.instanceId != snapshot.workerInstanceId) {
+    if (workerIterator != m_workers.end() && workerIterator->second.instanceId != snapshot.workerInstanceId) {
         return {SnapshotApplyStatus::kInvalid, "Worker 实例未注册或已被替换"};
     }
     if (HasModelConflict(snapshot)) {
         return {SnapshotApplyStatus::kConflict, "Model ID 映射冲突"};
+    }
+
+    if (workerIterator == m_workers.end()) {
+        WorkerState newState;
+        newState.instanceId = snapshot.workerInstanceId;
+        newState.updatedAt = std::chrono::steady_clock::now();
+        workerIterator = m_workers.emplace(snapshot.endpoint, std::move(newState)).first;
     }
 
     WorkerState& state = workerIterator->second;
@@ -97,6 +112,7 @@ SnapshotApplyResult WorkerDirectory::ApplySnapshot(const WorkerPluginSnapshot& s
         return {SnapshotApplyStatus::kConflict, "相同 revision 的快照内容不一致"};
     }
 
+    RemoveWorkerRoutes(snapshot.endpoint, state);
     state.revision = snapshot.revision;
     state.supportedRouteKeys = snapshot.supportedRouteKeys;
     state.activeTasks = snapshot.activeTasks;
@@ -104,6 +120,7 @@ SnapshotApplyResult WorkerDirectory::ApplySnapshot(const WorkerPluginSnapshot& s
     state.plugins = snapshot.plugins;
     state.updatedAt = std::chrono::steady_clock::now();
     state.hasSnapshot = true;
+    AddWorkerRoutes(snapshot.endpoint, state);
     return {SnapshotApplyStatus::kApplied, "快照已应用"};
 }
 
@@ -118,19 +135,24 @@ WorkerRouteSelectionResult WorkerDirectory::SelectRouteForTask(const std::string
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = std::chrono::steady_clock::now();
+    const auto routeEndpoints = m_workerEndpointsByRoute.find(routeKey);
+    if (routeEndpoints == m_workerEndpointsByRoute.end() || routeEndpoints->second.empty()) {
+        return {WorkerRouteSelectionStatus::kNotFound, std::nullopt};
+    }
+
     std::vector<std::string> candidates;
     bool routeExists = false;
-    for (const auto& workerEntry : m_workers) {
-        const WorkerState& state = workerEntry.second;
-        if (!IsFresh(state, now) || std::find(state.supportedRouteKeys.begin(), state.supportedRouteKeys.end(),
-                                              routeKey) == state.supportedRouteKeys.end()) {
+    for (const auto& endpoint : routeEndpoints->second) {
+        const auto workerEntry = m_workers.find(endpoint);
+        if (workerEntry == m_workers.end() || !IsFresh(workerEntry->second, now)) {
             continue;
         }
+        const WorkerState& state = workerEntry->second;
         routeExists = true;
-        if (state.activeTasks >= state.maxTasks || excludedEndpoints.count(workerEntry.first) != 0) {
+        if (state.activeTasks >= state.maxTasks || excludedEndpoints.count(endpoint) != 0) {
             continue;
         }
-        candidates.push_back(workerEntry.first);
+        candidates.push_back(endpoint);
     }
     if (candidates.empty()) {
         return {routeExists ? WorkerRouteSelectionStatus::kUnavailable : WorkerRouteSelectionStatus::kNotFound,
@@ -156,11 +178,11 @@ WorkerRouteSelectionResult WorkerDirectory::SelectRouteForTask(const std::string
         }
         ++equalLoadCount;
     }
-    std::size_t& cursor = m_roundRobinCursor[routeKey];
+    std::size_t& cursor = m_roundRobinCursorByRoute[routeKey];
     const std::string& endpoint = candidates[cursor % equalLoadCount];
     ++cursor;
     const WorkerState& state = m_workers.at(endpoint);
-    return {WorkerRouteSelectionStatus::kReady, WorkerDispatchTarget{endpoint, state.instanceId, state.revision}};
+    return {WorkerRouteSelectionStatus::kReady, WorkerDispatchTarget{endpoint, state.instanceId}};
 }
 
 bool WorkerDirectory::IsWorkerAvailable(const std::string& endpoint, const std::string& workerInstanceId) const
@@ -177,6 +199,13 @@ std::size_t WorkerDirectory::WorkerCount() const
     return m_workers.size();
 }
 
+std::uint64_t WorkerDirectory::GetAcceptedSnapshotRevision(const std::string& endpoint) const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto worker = m_workers.find(endpoint);
+    return worker == m_workers.end() || !worker->second.hasSnapshot ? 0 : worker->second.revision;
+}
+
 bool WorkerDirectory::IsFresh(const WorkerState& state, std::chrono::steady_clock::time_point now) const
 {
     return state.hasSnapshot && now - state.updatedAt <= m_snapshotTtl;
@@ -187,9 +216,9 @@ bool WorkerDirectory::SnapshotsEqual(const WorkerState& state, const WorkerPlugi
     return state.supportedRouteKeys == snapshot.supportedRouteKeys && state.activeTasks == snapshot.activeTasks &&
            state.maxTasks == snapshot.maxTasks && state.plugins.size() == snapshot.plugins.size() &&
            std::equal(state.plugins.begin(), state.plugins.end(), snapshot.plugins.begin(),
-                       [](const dcp::v1::PluginDescriptor& left, const dcp::v1::PluginDescriptor& right) {
-                           return left.SerializeAsString() == right.SerializeAsString();
-                       });
+                      [](const dcp::v1::PluginDescriptor& left, const dcp::v1::PluginDescriptor& right) {
+                          return left.SerializeAsString() == right.SerializeAsString();
+                      });
 }
 
 std::vector<ModelDescriptor> WorkerDirectory::ListModels() const
@@ -297,6 +326,28 @@ bool WorkerDirectory::HasModelConflict(const WorkerPluginSnapshot& snapshot) con
         }
     }
     return false;
+}
+
+void WorkerDirectory::AddWorkerRoutes(const std::string& endpoint, const WorkerState& state)
+{
+    for (const auto& routeKey : state.supportedRouteKeys) {
+        m_workerEndpointsByRoute[routeKey].insert(endpoint);
+    }
+}
+
+void WorkerDirectory::RemoveWorkerRoutes(const std::string& endpoint, const WorkerState& state)
+{
+    for (const auto& routeKey : state.supportedRouteKeys) {
+        auto routeEndpoints = m_workerEndpointsByRoute.find(routeKey);
+        if (routeEndpoints == m_workerEndpointsByRoute.end()) {
+            continue;
+        }
+        routeEndpoints->second.erase(endpoint);
+        if (routeEndpoints->second.empty()) {
+            m_workerEndpointsByRoute.erase(routeEndpoints);
+            m_roundRobinCursorByRoute.erase(routeKey);
+        }
+    }
 }
 
 }  // namespace dcp

@@ -10,17 +10,17 @@
 #include <string>
 
 #include "worker_control.pb.h"
-#include "Job/RouteJobCoordinator.h"
-#include "Scheduler/WorkerDirectory.h"
 
 namespace dcp {
+
+class JobManager;
+class WorkerDirectory;
 
 /** @brief 将 Worker 控制协议调用转发到 Master 核心状态 */
 class WorkerControlGateway final : public dcp::v1::MasterWorkerControlService
 {
 public:
-    explicit WorkerControlGateway(WorkerDirectory* workerDirectory,
-                                  RouteJobCoordinator* routeJobCoordinator = nullptr);
+    explicit WorkerControlGateway(WorkerDirectory* workerDirectory, JobManager* jobManager = nullptr);
 
     void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response);
     void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request, dcp::v1::UnregisterWorkerResponse* response);
@@ -40,8 +40,8 @@ public:
                         dcp::v1::ReportJobEventResponse* response, google::protobuf::Closure* done) override;
 
 private:
-    WorkerDirectory* m_workerDirectory = nullptr;          ///< 借用，不参与所有权
-    RouteJobCoordinator* m_routeJobCoordinator = nullptr;  ///< 可空：启动早期未装配协调器时为 nullptr
+    WorkerDirectory* m_workerDirectory = nullptr;  ///< 借用，不参与所有权
+    JobManager* m_jobManager = nullptr;            ///< 可空：仅目录测试可不装配 Job 管理器
     std::string m_masterEpoch;
 };
 

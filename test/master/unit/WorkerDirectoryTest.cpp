@@ -5,7 +5,7 @@
 
 #include <gtest/gtest.h>
 
-#include "Scheduler/WorkerDirectory.h"
+#include "Worker/WorkerDirectory.h"
 
 namespace dcp {
 namespace {
@@ -22,6 +22,37 @@ WorkerPluginSnapshot MakeRouteSnapshot(const std::string& endpoint, const std::s
     snapshot.activeTasks = activeTasks;
     snapshot.maxTasks = maxTasks;
     return snapshot;
+}
+
+TEST(WorkerDirectoryTest, RegisterWorkerReportsIdempotenceAndReplacedSession)
+{
+    WorkerDirectory directory;
+
+    const WorkerRegisterResult first = directory.RegisterWorker("worker-a", "instance-a");
+    EXPECT_TRUE(first.accepted);
+    EXPECT_FALSE(first.replacedSession.has_value());
+
+    const WorkerRegisterResult duplicate = directory.RegisterWorker("worker-a", "instance-a");
+    EXPECT_TRUE(duplicate.accepted);
+    EXPECT_FALSE(duplicate.replacedSession.has_value());
+
+    const WorkerRegisterResult replacement = directory.RegisterWorker("worker-a", "instance-b");
+    ASSERT_TRUE(replacement.accepted);
+    ASSERT_TRUE(replacement.replacedSession.has_value());
+    EXPECT_EQ("worker-a", replacement.replacedSession->endpoint);
+    EXPECT_EQ("instance-a", replacement.replacedSession->instanceId);
+}
+
+TEST(WorkerDirectoryTest, FirstSnapshotRebuildsMissingWorkerSession)
+{
+    WorkerDirectory directory;
+
+    const SnapshotApplyResult result =
+        directory.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/1"));
+
+    EXPECT_EQ(SnapshotApplyStatus::kApplied, result.status);
+    EXPECT_TRUE(directory.IsWorkerAvailable("worker-a", "instance-a"));
+    ASSERT_TRUE(directory.SelectRoute("model/1").has_value());
 }
 
 TEST(WorkerDirectoryTest, ApplySnapshotAppliesFirstAndDuplicatesSameRevision)
@@ -61,6 +92,34 @@ TEST(WorkerDirectoryTest, SameRevisionDifferentContentIsConflict)
     EXPECT_FALSE(directory.SelectRoute("model/2").has_value());
 }
 
+TEST(WorkerDirectoryTest, PluginDirectoryFieldsParticipateInSnapshotAndViews)
+{
+    WorkerDirectory directory;
+    directory.RegisterWorker("worker-a", "instance-a");
+    auto snapshot = MakeRouteSnapshot("worker-a", "instance-a", 1, "model/7");
+    dcp::v1::PluginDescriptor modelPlugin;
+    modelPlugin.set_route_key("model/7");
+    modelPlugin.set_plugin_type("model");
+    modelPlugin.set_catalog_id(7);
+    modelPlugin.set_model_info(R"({"name":"demo"})");
+    modelPlugin.add_algorithms("predict");
+    snapshot.plugins.push_back(modelPlugin);
+    ASSERT_TRUE(directory.ApplySnapshot(snapshot).IsAccepted());
+
+    const auto models = directory.ListModels();
+    ASSERT_EQ(1U, models.size());
+    EXPECT_EQ(7, models.front().modelId);
+    EXPECT_EQ("model/7", models.front().routeKey);
+    EXPECT_EQ(R"({"name":"demo"})", models.front().modelInfoJson);
+    const auto algorithms = directory.ListAlgorithms();
+    ASSERT_EQ(1U, algorithms.size());
+    EXPECT_EQ("predict", algorithms.front().name);
+    EXPECT_EQ(1, algorithms.front().workerCount);
+
+    snapshot.plugins.front().set_model_info(R"({"name":"changed"})");
+    EXPECT_EQ(SnapshotApplyStatus::kConflict, directory.ApplySnapshot(snapshot).status);
+}
+
 TEST(WorkerDirectoryTest, NewWorkerInstanceCanRestartRevisionFromOne)
 {
     WorkerDirectory directory;
@@ -72,6 +131,20 @@ TEST(WorkerDirectoryTest, NewWorkerInstanceCanRestartRevisionFromOne)
 
     EXPECT_FALSE(directory.SelectRoute("model/old").has_value());
     ASSERT_TRUE(directory.SelectRoute("model/new").has_value());
+}
+
+TEST(WorkerDirectoryTest, SnapshotRouteChangeRemovesOldRouteFromSelection)
+{
+    WorkerDirectory directory;
+    directory.RegisterWorker("worker-a", "instance-a");
+    ASSERT_TRUE(directory.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/old")).IsAccepted());
+
+    ASSERT_TRUE(directory.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 2, "model/new")).IsAccepted());
+
+    EXPECT_EQ(WorkerRouteSelectionStatus::kNotFound, directory.SelectRouteForTask("model/old").status);
+    const WorkerRouteSelectionResult selected = directory.SelectRouteForTask("model/new");
+    ASSERT_TRUE(selected.target.has_value());
+    EXPECT_EQ("worker-a", selected.target->endpoint);
 }
 
 TEST(WorkerDirectoryTest, ApplySnapshotRejectsUnregisteredInstance)
@@ -169,6 +242,7 @@ TEST(WorkerDirectoryTest, ExpiredSnapshotIsNotSelectable)
 
     std::this_thread::sleep_for(std::chrono::milliseconds(15));
     EXPECT_FALSE(directory.SelectRoute("model/1").has_value());
+    EXPECT_EQ(WorkerRouteSelectionStatus::kNotFound, directory.SelectRouteForTask("model/1").status);
     EXPECT_FALSE(directory.IsWorkerAvailable("worker-a", "instance-a"));
 }
 

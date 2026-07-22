@@ -6,8 +6,8 @@
  * 用于 ListModels/ListAlgorithms 展示。route_key 为唯一身份，无 plugin_id 兼容层。
  */
 
-#ifndef DCP_MASTER_SCHEDULER_WORKER_DIRECTORY_H
-#define DCP_MASTER_SCHEDULER_WORKER_DIRECTORY_H
+#ifndef DCP_MASTER_WORKER_WORKER_DIRECTORY_H
+#define DCP_MASTER_WORKER_WORKER_DIRECTORY_H
 
 #include <chrono>
 #include <cstdint>
@@ -22,6 +22,8 @@
 
 #include "Application/Model/ModelIndex.h"
 #include "Application/Plugin/PluginAvailabilityView.h"
+#include "WorkerExecutionPort.h"
+#include "WorkerSession.h"
 #include "worker_control.pb.h"
 
 namespace dcp {
@@ -57,14 +59,6 @@ struct SnapshotApplyResult
     bool IsAccepted() const;
 };
 
-/** @brief 插件亲和调度选出的 Worker */
-struct WorkerDispatchTarget
-{
-    std::string endpoint;
-    std::string workerInstanceId;
-    std::uint64_t snapshotRevision = 0;
-};
-
 enum class WorkerRouteSelectionStatus
 {
     kReady,
@@ -77,6 +71,13 @@ struct WorkerRouteSelectionResult
 {
     WorkerRouteSelectionStatus status = WorkerRouteSelectionStatus::kNotFound;
     std::optional<WorkerDispatchTarget> target;
+};
+
+/** @brief Worker 登记结果，实例替换时返回旧会话 */
+struct WorkerRegisterResult
+{
+    bool accepted = false;
+    std::optional<WorkerSession> replacedSession;
 };
 
 /**
@@ -95,7 +96,7 @@ public:
     WorkerDirectory& operator=(const WorkerDirectory&) = delete;
 
     /** @brief 登记 Worker 实例；新实例会清空同 endpoint 的旧快照 */
-    void RegisterWorker(const std::string& endpoint, const std::string& workerInstanceId);
+    WorkerRegisterResult RegisterWorker(const std::string& endpoint, const std::string& workerInstanceId);
 
     /** @brief 仅匹配当前实例时注销 Worker */
     bool UnregisterWorker(const std::string& endpoint, const std::string& workerInstanceId);
@@ -116,6 +117,9 @@ public:
 
     /** @brief 当前 Worker 会话数 */
     std::size_t WorkerCount() const;
+
+    /** @brief 返回 endpoint 当前已接受的快照 revision，尚无快照时返回 0 */
+    std::uint64_t GetAcceptedSnapshotRevision(const std::string& endpoint) const;
 
     /** @brief 判断端点是否存在已登记的 Worker 会话 */
     bool HasWorker(const std::string& endpoint) const;
@@ -143,13 +147,16 @@ private:
     static bool SnapshotsEqual(const WorkerState& state, const WorkerPluginSnapshot& snapshot);
     static bool IsValidPlugin(const dcp::v1::PluginDescriptor& plugin);
     bool HasModelConflict(const WorkerPluginSnapshot& snapshot) const;
+    void AddWorkerRoutes(const std::string& endpoint, const WorkerState& state);
+    void RemoveWorkerRoutes(const std::string& endpoint, const WorkerState& state);
 
     std::chrono::milliseconds m_snapshotTtl;
     mutable bthread::Mutex m_mutex;
     std::unordered_map<std::string, WorkerState> m_workers;
-    std::unordered_map<std::string, std::size_t> m_roundRobinCursor;
+    std::unordered_map<std::string, std::unordered_set<std::string>> m_workerEndpointsByRoute;
+    std::unordered_map<std::string, std::size_t> m_roundRobinCursorByRoute;
 };
 
 }  // namespace dcp
 
-#endif  // DCP_MASTER_SCHEDULER_WORKER_DIRECTORY_H
+#endif  // DCP_MASTER_WORKER_WORKER_DIRECTORY_H

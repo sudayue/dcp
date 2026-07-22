@@ -35,8 +35,8 @@ flowchart LR
 - 注册写入路由前，Worker 反连插件执行 Handshake，严格核对插件和实例身份、协议版本及元数据摘要。
 - Worker 的周期性 `HealthCheck` 是租约之外的故障加速探测；健康成功不会延长租约，续租仍由插件主动完成。
 
-旧 HTTP 的数值 Model ID 和 `plugin_id` 入口只在 Master HTTP Adapter 中转换为 `route_key`。转换后的同步、
-异步执行均进入 `RouteJobCoordinator`；内部 Proto 无滚动兼容要求，发布时必须协调升级 Master、Worker 和插件。
+旧 HTTP 的数值 Model ID 和 `plugin_id` 入口只在 Master HTTP Adapter 中转换为 `route_key`。转换后的同步执行进入
+`WorkerRouter`，异步执行进入 `JobManager`；内部 Proto 无滚动兼容要求，发布时必须协调升级 Master、Worker 和插件。
 
 ## 同步与异步执行
 
@@ -88,8 +88,11 @@ brpc `/vars` 暴露注册、续租、Handshake、健康探测、驱逐、快照�
 
 | 模块 | 路径 | 隐藏的复杂性 |
 |---|---|---|
-| RouteJobCoordinator | `master/Job/RouteJobCoordinator.*` | Worker 固定绑定、事件修订、终态投影和失联失败 |
-| WorkerDirectory | `master/Scheduler/WorkerDirectory.*` | 实例替换、快照 revision/TTL、负载选择和旧 HTTP 路由转换 |
+| JobManager | `master/Job/JobManager.*` | 异步 Job 创建、固定 Worker 分发、刷新和失联收敛 |
+| JobRegistry | `master/Job/JobRegistry.*` | 事件修订、状态迁移、终态保护和并发投影 |
+| WorkerRouter | `master/Worker/WorkerRouter.*` | route_key 选择和固定 Worker 调用 |
+| WorkerClient | `master/Worker/WorkerClient.*` | 远程 Worker RPC、超时和错误映射 |
+| WorkerDirectory | `master/Worker/WorkerDirectory.*` | 实例替换、快照 revision/TTL、负载选择和能力查询 |
 | WorkerChannelPool | `master/Scheduler/WorkerChannelPool.*` | Worker endpoint 直连 Channel 缓存 |
 | PluginRegistry | `worker/PluginManager/PluginRegistry.*` | 多实例租约、route_key 索引和条件健康驱逐 |
 | PluginRegService | `worker/PluginManager/PluginRegService.*` | 注册输入校验、端点策略、反向 Handshake 和续租 |
@@ -103,15 +106,16 @@ brpc `/vars` 暴露注册、续租、Handshake、健康探测、驱逐、快照�
 ```text
 Client
   -> MasterHttpGateway：解析新 route_key 或转换旧 HTTP 路由
-  -> RouteJobCoordinator：选择并固定 Worker
+  -> WorkerRouter / JobManager：选择并固定 Worker，维护 Job 投影
+  -> WorkerClient
   -> WorkerChannelPool
   -> WorkerExecutionService：StartTask / GetTask / CalculateTask
   -> WorkerComponent + TaskCoordinator：选择并固定 Plugin 实例
   -> PluginRuntimeService：StartExecution / GetExecution / CalculateExecution
 ```
 
-Standalone 使用相同的 `MasterHttpGateway` 与 `RouteJobCoordinator`，通过进程内回调调用本地
-`WorkerComponent`，不包含独立的旧执行 Adapter。
+Standalone 使用相同的 `MasterHttpGateway`、`WorkerRouter` 与 `JobManager`，通过
+`StandaloneWorkerExecution` 调用本地 `WorkerComponent`。
 
 ### 配置边界
 
@@ -127,7 +131,7 @@ Standalone 使用相同的 `MasterHttpGateway` 与 `RouteJobCoordinator`，通�
 | Master 调度拓扑 | WorkerDirectory 中未过期完整快照 |
 | 异步插件执行状态 | Plugin ExecutionStore |
 | Worker 任务状态 | Worker TaskCoordinator |
-| 外部 Job 状态 | Master RouteJobCoordinator 投影 |
+| 外部 Job 状态 | Master JobRegistry 投影 |
 | 旧 HTTP 展示描述 | PluginMetadataStore SQLite |
 | 稳定插件身份 | `plugin_id` |
 | 单次进程身份 | `instance_id` |

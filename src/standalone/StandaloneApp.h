@@ -2,18 +2,18 @@
  * @file StandaloneApp.h
  * @brief 单机模式应用（统一架构）
  *
- * 复用 Master 路由作业核心与 WorkerComponent，实现本地执行与查询。
+ * 复用 Master 的 WorkerRouter/JobManager 与 WorkerComponent，实现本地执行与查询。
  *
  * @section standalone_unified 统一架构
  *
  * StandaloneApp 本质上是 Master + Worker 同进程组合：
- * - 复用 RouteJobCoordinator 的同步与异步路由语义
+ * - 复用 WorkerRouter 与 JobManager 的同步、异步路由语义
  * - 通过进程内回调将路由请求交给 WorkerComponent
  * - 插件通过 RegisterPlugin RPC 自注册到 WorkerComponent
  *
- * WorkerComponent 以 shared_ptr 管理生命周期，保证路由回调存续期间组件有效。
+ * StandaloneApp 唯一持有各组件，并保证进程内 Adapter 和事件回调存续期间 WorkerComponent 有效。
  *
- * @see RouteJobCoordinator
+ * @see JobManager
  * @see WorkerComponent
  */
 
@@ -39,16 +39,19 @@ inline constexpr int kDefaultStandalonePort = 8710;
 inline constexpr const char* kDefaultStandalonePluginDatabasePath = "data/plugins.db";
 
 class MasterHttpGateway;
-class RouteJobCoordinator;
+class JobManager;
+class JobRegistry;
+class StandaloneWorkerExecution;
 class WorkerComponent;
 class WorkerDirectory;
+class WorkerRouter;
 
 /**
  * @class StandaloneApp
  * @brief 单机模式应用管理器
  *
  * 管理单机模式进程的完整生命周期。
- * 内部组合 RouteJobCoordinator + WorkerComponent 实现本地执行。
+ * 内部组合 WorkerRouter、JobManager 与 WorkerComponent 实现本地执行。
  */
 class StandaloneApp
 {
@@ -59,10 +62,10 @@ public:
      */
     struct Options
     {
-        int port;                                             ///< HTTP 服务端口
-        std::string pluginDatabasePath;                       ///< 插件描述数据库路径
-        std::vector<std::string> allowedPluginEndpointHosts;  ///< 允许反连的插件主机或 DNS 后缀
-        std::int64_t pluginLeaseTtlMs = kDefaultPluginLeaseTtlMs;        ///< 插件租约 TTL（ms），生产 30s
+        int port;                                                                  ///< HTTP 服务端口
+        std::string pluginDatabasePath;                                            ///< 插件描述数据库路径
+        std::vector<std::string> allowedPluginEndpointHosts;                       ///< 允许反连的插件主机或 DNS 后缀
+        std::int64_t pluginLeaseTtlMs = kDefaultPluginLeaseTtlMs;                  ///< 插件租约 TTL（ms），生产 30s
         std::int64_t healthProbeIntervalMs = kDefaultWorkerHealthProbeIntervalMs;  ///< 健康探测周期（ms），生产 30s
 
         Options() : port(kDefaultStandalonePort), pluginDatabasePath(kDefaultStandalonePluginDatabasePath) {}
@@ -93,7 +96,7 @@ public:
      *
      * 执行流程：
      * 1. 幂等检查：避免重复启动
-     * 2. 创建 RouteJobCoordinator 并连接本地 WorkerComponent
+     * 2. 创建 WorkerRouter、JobManager 并连接本地 WorkerComponent
      * 3. 启动 HTTP/RPC Server
      *
      * @return true 启动成功，false 启动失败
@@ -129,10 +132,13 @@ public:
 private:
     Options m_options;
     std::atomic<bool> m_started{false};
-    std::unique_ptr<MasterHttpGateway> m_httpGateway;
     std::unique_ptr<WorkerDirectory> m_workerDirectory;
-    std::unique_ptr<RouteJobCoordinator> m_routeJobCoordinator;
     std::unique_ptr<WorkerComponent> m_workerComponent;
+    std::unique_ptr<StandaloneWorkerExecution> m_workerExecution;
+    std::unique_ptr<WorkerRouter> m_workerRouter;
+    std::unique_ptr<JobRegistry> m_jobRegistry;
+    std::unique_ptr<JobManager> m_jobManager;
+    std::unique_ptr<MasterHttpGateway> m_httpGateway;
     std::unique_ptr<brpc::Server> m_server;
     std::uint64_t m_localSnapshotRevision = 0;
 

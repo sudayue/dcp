@@ -35,14 +35,38 @@ dcp_add_gtest(dcp_master_channel_manager_test
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
 
-dcp_add_gtest(dcp_master_worker_plugin_directory_test
+dcp_add_gtest(dcp_master_worker_client_test
+    SOURCES unit/WorkerClientTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS}
+)
+
+dcp_add_gtest(dcp_master_worker_directory_test
     SOURCES unit/WorkerDirectoryTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
 
-dcp_add_gtest(dcp_master_route_job_coordinator_test
-    SOURCES unit/RouteJobCoordinatorTest.cpp
+dcp_add_gtest(dcp_master_job_registry_test
+    SOURCES unit/JobRegistryTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS}
+)
+
+dcp_add_gtest(dcp_master_worker_router_test
+    SOURCES unit/WorkerRouterTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS}
+)
+
+dcp_add_gtest(dcp_master_job_manager_test
+    SOURCES unit/JobManagerTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS}
+)
+
+dcp_add_gtest(dcp_master_worker_control_gateway_test
+    SOURCES unit/WorkerControlGatewayTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
@@ -88,8 +112,12 @@ add_custom_command(TARGET dcp_master_ha_e2e_test POST_BUILD
 message(STATUS "Master module tests configured:")
 message(STATUS "  - dcp_master_config_test (unit)")
 message(STATUS "  - dcp_master_channel_manager_test (unit)")
-message(STATUS "  - dcp_master_worker_plugin_directory_test (unit)")
-message(STATUS "  - dcp_master_route_job_coordinator_test (unit)")
+message(STATUS "  - dcp_master_worker_client_test (unit)")
+message(STATUS "  - dcp_master_worker_directory_test (unit)")
+message(STATUS "  - dcp_master_job_registry_test (unit)")
+message(STATUS "  - dcp_master_worker_router_test (unit)")
+message(STATUS "  - dcp_master_job_manager_test (unit)")
+message(STATUS "  - dcp_master_worker_control_gateway_test (unit)")
 message(STATUS "  - dcp_master_ha_config_test (unit)")
 message(STATUS "  - dcp_master_http_service_test (integration)")
 message(STATUS "  - dcp_master_end_to_end_test (system)")

@@ -22,25 +22,20 @@
 #include <memory>
 #include <stdexcept>
 
-#include <brpc/controller.h>
-
 #include "Config/YamlReader.h"
+#include "Job/JobManager.h"
+#include "Job/JobRegistry.h"
 #include "Log/Log.h"
-#include "worker_execution.pb.h"
-
-namespace {
-constexpr int kRefreshTaskTimeoutMs = 1000;  ///< 查询时刷新 Job 状态的 GetTask RPC 超时
-}  // namespace
+#include "Worker/WorkerClient.h"
+#include "Worker/WorkerDirectory.h"
+#include "Worker/WorkerRouter.h"
 
 namespace dcp {
 
 /**
  * @brief 构造函数
  */
-MasterApp::MasterApp(const MasterAppOptions& opts)
-    : m_opts(opts), m_workerDirectory(std::make_unique<WorkerDirectory>())
-{
-}
+MasterApp::MasterApp(const MasterAppOptions& opts) : m_opts(opts) {}
 
 /**
  * @brief 析构函数
@@ -76,84 +71,17 @@ bool MasterApp::Start()
     }
 
     if (!m_componentsInitialized) {
+        m_workerDirectory = std::make_unique<WorkerDirectory>();
         m_workerChannelPool = std::make_unique<WorkerChannelPool>(
             WorkerChannelOptions{m_opts.masterConfig.channel.connectTimeoutMs, m_opts.masterConfig.channel.timeoutMs,
                                  m_opts.masterConfig.channel.maxRetry});
-        m_routeJobCoordinator = std::make_unique<RouteJobCoordinator>(
-            m_workerDirectory.get(),
-            [this](const WorkerDispatchTarget& target, const std::string& jobId, const std::string& routeKey,
-                   const std::string& payloadJson) {
-                brpc::Channel* channel = m_workerChannelPool->GetChannel(target.endpoint);
-                if (channel == nullptr) {
-                    return RouteJobDispatchResult{dcp::v1::OPERATION_CODE_UNAVAILABLE, "无法连接选定的 Worker"};
-                }
-                dcp::v1::WorkerExecutionService_Stub stub(channel);
-                brpc::Controller controller;
-                dcp::v1::StartTaskRequest request;
-                request.set_job_id(jobId);
-                request.set_route_key(routeKey);
-                request.set_payload_json(payloadJson);
-                dcp::v1::StartTaskResponse response;
-                stub.StartTask(&controller, &request, &response, nullptr);
-                if (controller.Failed()) {
-                    return RouteJobDispatchResult{dcp::v1::OPERATION_CODE_UNAVAILABLE,
-                                                  "Worker StartTask RPC 失败: " + controller.ErrorText()};
-                }
-                return RouteJobDispatchResult{response.status().code(), response.status().message()};
-            },
-            [this](const WorkerDispatchTarget& target, const std::string& routeKey, const std::string& payloadJson) {
-                brpc::Channel* channel = m_workerChannelPool->GetChannel(target.endpoint);
-                if (channel == nullptr) {
-                    return RouteCalculationDispatchResult{
-                        dcp::v1::OPERATION_CODE_UNAVAILABLE, "无法连接选定的 Worker", {}};
-                }
-                dcp::v1::WorkerExecutionService_Stub stub(channel);
-                brpc::Controller controller;
-                dcp::v1::CalculateTaskRequest request;
-                request.set_route_key(routeKey);
-                request.set_payload_json(payloadJson);
-                dcp::v1::CalculateTaskResponse response;
-                stub.CalculateTask(&controller, &request, &response, nullptr);
-                if (controller.Failed()) {
-                    return RouteCalculationDispatchResult{dcp::v1::OPERATION_CODE_UNAVAILABLE,
-                                                          "Worker CalculateTask RPC 失败: " + controller.ErrorText(),
-                                                          {}};
-                }
-                RouteCalculationDispatchResult result;
-                result.code = response.status().code();
-                result.message = response.status().message();
-                result.result.CopyFrom(response.result());
-                return result;
-            },
-            [this](const std::string& workerEndpoint, const std::string& workerInstanceId, const std::string& jobId) {
-                (void)workerInstanceId;
-                // 查询时按需刷新：向绑定 Worker 拉取 Job 最新状态，回填 Master 投影，
-                // 防止 ReportJobEvent 临时丢失导致状态永久停滞。
-                RefreshTaskResult result;
-                brpc::Channel* channel = m_workerChannelPool->GetChannel(workerEndpoint);
-                if (channel == nullptr) {
-                    return result;
-                }
-                dcp::v1::WorkerExecutionService_Stub stub(channel);
-                brpc::Controller controller;
-                controller.set_timeout_ms(kRefreshTaskTimeoutMs);
-                dcp::v1::GetTaskRequest request;
-                request.set_job_id(jobId);
-                dcp::v1::GetTaskResponse response;
-                stub.GetTask(&controller, &request, &response, nullptr);
-                if (controller.Failed()) {
-                    return result;
-                }
-                result.fetched = true;
-                result.state = response.state();
-                result.progressPercent = response.progress_percent();
-                result.result.CopyFrom(response.result());
-                result.errorMessage = response.error_message();
-                return result;
-            });
-        m_httpGateway = std::make_unique<MasterHttpGateway>(m_routeJobCoordinator.get(), m_workerDirectory.get());
-        m_workerControlGateway = std::make_unique<WorkerControlGateway>(m_workerDirectory.get(),
-                                                                         m_routeJobCoordinator.get());
+        m_workerClient = std::make_unique<WorkerClient>(*m_workerChannelPool);
+        m_workerRouter = std::make_unique<WorkerRouter>(*m_workerDirectory, *m_workerClient);
+        m_jobRegistry = std::make_unique<JobRegistry>();
+        m_jobManager = std::make_unique<JobManager>(*m_jobRegistry, *m_workerRouter);
+        m_httpGateway =
+            std::make_unique<MasterHttpGateway>(m_workerRouter.get(), m_jobManager.get(), m_workerDirectory.get());
+        m_workerControlGateway = std::make_unique<WorkerControlGateway>(m_workerDirectory.get(), m_jobManager.get());
         m_componentsInitialized = true;
     }
 
@@ -201,8 +129,16 @@ bool MasterApp::Start()
         return false;
     }
 
+    if (!m_jobManager->Start()) {
+        ERRLOG("Job 管理器后台扫描启动失败");
+        m_httpServer->Stop(0);
+        m_workerControlServer->Stop(0);
+        m_httpServer->Join();
+        m_workerControlServer->Join();
+        resetServers();
+        return false;
+    }
     m_started = true;
-    m_routeJobCoordinator->Start();
     return true;
 }
 
@@ -242,16 +178,27 @@ void MasterApp::RunUntilAskedToQuit()
  */
 void MasterApp::Stop()
 {
-    if (!m_started)
+    if (!m_started.exchange(false)) {
         return;
+    }
     m_httpServer->Stop(0);
     m_workerControlServer->Stop(0);
     m_httpServer->Join();
     m_workerControlServer->Join();
-    if (m_routeJobCoordinator) {
-        m_routeJobCoordinator->Stop();
+    if (m_jobManager) {
+        m_jobManager->Stop();
     }
-    m_started = false;
+    m_httpGateway.reset();
+    m_workerControlGateway.reset();
+    m_jobManager.reset();
+    m_jobRegistry.reset();
+    m_workerRouter.reset();
+    m_workerClient.reset();
+    m_workerChannelPool.reset();
+    m_workerDirectory.reset();
+    m_componentsInitialized = false;
+    m_httpServer = std::make_unique<brpc::Server>();
+    m_workerControlServer = std::make_unique<brpc::Server>();
 }
 
 MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path)

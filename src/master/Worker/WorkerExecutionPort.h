@@ -1,0 +1,96 @@
+/**
+ * @file WorkerExecutionPort.h
+ * @brief Master 调用 Worker 执行能力的统一接口
+ */
+
+#ifndef DCP_MASTER_WORKER_WORKER_EXECUTION_PORT_H
+#define DCP_MASTER_WORKER_WORKER_EXECUTION_PORT_H
+
+#include <cstdint>
+#include <string>
+
+#include <google/protobuf/struct.pb.h>
+
+#include "worker_execution.pb.h"
+
+namespace dcp {
+
+/** @brief 一次 Worker 调用的固定目标 */
+struct WorkerDispatchTarget
+{
+    std::string endpoint;
+    std::string workerInstanceId;
+};
+
+/** @brief 异步任务分发命令 */
+struct StartTaskCommand
+{
+    WorkerDispatchTarget target;
+    std::string jobId;
+    std::string routeKey;
+    std::string payloadJson;
+};
+
+/** @brief 同步计算命令 */
+struct CalculateTaskCommand
+{
+    WorkerDispatchTarget target;
+    std::string routeKey;
+    std::string payloadJson;
+};
+
+/** @brief 固定 Worker 任务查询命令 */
+struct GetTaskCommand
+{
+    WorkerDispatchTarget target;
+    std::string jobId;
+};
+
+/** @brief 异步任务分发结果 */
+struct RouteJobDispatchResult
+{
+    dcp::v1::OperationCode code = dcp::v1::OPERATION_CODE_UNAVAILABLE;
+    std::string message;
+};
+
+/** @brief 同步计算分发结果 */
+struct RouteCalculationDispatchResult
+{
+    dcp::v1::OperationCode code = dcp::v1::OPERATION_CODE_UNAVAILABLE;
+    std::string message;
+    google::protobuf::Struct result;
+};
+
+/**
+ * @brief 从绑定 Worker 拉取的任务快照
+ *
+ * fetched=false 表示未取得有效快照，调用方必须保留当前 Job 投影。
+ */
+struct RefreshTaskResult
+{
+    bool fetched = false;
+    dcp::v1::JobState state = dcp::v1::JOB_STATE_UNSPECIFIED;
+    std::uint32_t progressPercent = 0;
+    google::protobuf::Struct result;
+    std::string errorMessage;
+};
+
+/** @brief 隔离远程 RPC 和 Standalone 进程内执行的 Worker 调用接口 */
+class WorkerExecutionPort
+{
+public:
+    virtual ~WorkerExecutionPort() = default;
+
+    /** @brief 将异步任务发送到固定 Worker */
+    virtual RouteJobDispatchResult StartTask(const StartTaskCommand& command) = 0;
+
+    /** @brief 在固定 Worker 执行同步计算 */
+    virtual RouteCalculationDispatchResult CalculateTask(const CalculateTaskCommand& command) = 0;
+
+    /** @brief 从固定 Worker 查询任务快照 */
+    virtual RefreshTaskResult GetTask(const GetTaskCommand& command) = 0;
+};
+
+}  // namespace dcp
+
+#endif  // DCP_MASTER_WORKER_WORKER_EXECUTION_PORT_H

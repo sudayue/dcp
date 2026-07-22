@@ -2,7 +2,7 @@
  * @file StandaloneApp.cpp
  * @brief 单机模式应用实现（统一架构）
  *
- * 复用 Master 路由作业核心，通过进程内回调连接 WorkerComponent。
+ * 复用 Master 路由与 Job 管理核心，通过进程内 Adapter 连接 WorkerComponent。
  */
 
 #include "StandaloneApp.h"
@@ -16,10 +16,13 @@
 
 #include "Config/YamlReader.h"
 #include "Gateway/MasterHttpGateway.h"
-#include "Job/RouteJobCoordinator.h"
+#include "Job/JobManager.h"
+#include "Job/JobRegistry.h"
 #include "Log/Log.h"
 #include "PluginManager/PluginRegService.h"
-#include "Scheduler/WorkerDirectory.h"
+#include "StandaloneWorkerExecution.h"
+#include "Worker/WorkerDirectory.h"
+#include "Worker/WorkerRouter.h"
 #include "WorkerComponent.h"
 #include "plugins/PluginConstants.h"
 
@@ -40,38 +43,18 @@ StandaloneApp::~StandaloneApp()
 bool StandaloneApp::InitMasterAndWorker()
 {
     // 单机模式无并发配置项，沿用 WorkerComponent 默认上限 4；租约 TTL 与健康探测周期由配置注入。
+    m_workerDirectory = std::make_unique<WorkerDirectory>();
     m_workerComponent =
         std::make_unique<WorkerComponent>(4, m_options.pluginLeaseTtlMs, m_options.healthProbeIntervalMs);
 
     // ZIP 插件元数据（plugin_id/catalog）由 model_manager 进程运行时自注册上报，
     // PluginMetaStore 在收到 RegisterPlugin RPC 时填充；框架侧不再启动期预注册。
 
-    m_workerDirectory = std::make_unique<WorkerDirectory>();
     m_workerDirectory->RegisterWorker(kLocalWorkerEndpoint, kLocalWorkerInstanceId);
-    m_routeJobCoordinator = std::make_unique<RouteJobCoordinator>(
-        m_workerDirectory.get(),
-        [this](const WorkerDispatchTarget&, const std::string& jobId, const std::string& routeKey,
-               const std::string& payloadJson) {
-            dcp::v1::StartTaskRequest request;
-            request.set_job_id(jobId);
-            request.set_route_key(routeKey);
-            request.set_payload_json(payloadJson);
-            dcp::v1::StartTaskResponse response;
-            m_workerComponent->StartTask(request, &response);
-            return RouteJobDispatchResult{response.status().code(), response.status().message()};
-        },
-        [this](const WorkerDispatchTarget&, const std::string& routeKey, const std::string& payloadJson) {
-            dcp::v1::CalculateTaskRequest request;
-            request.set_route_key(routeKey);
-            request.set_payload_json(payloadJson);
-            dcp::v1::CalculateTaskResponse response;
-            m_workerComponent->CalculateTask(request, &response);
-            RouteCalculationDispatchResult result;
-            result.code = response.status().code();
-            result.message = response.status().message();
-            result.result.CopyFrom(response.result());
-            return result;
-        });
+    m_workerExecution = std::make_unique<StandaloneWorkerExecution>(*m_workerComponent);
+    m_workerRouter = std::make_unique<WorkerRouter>(*m_workerDirectory, *m_workerExecution);
+    m_jobRegistry = std::make_unique<JobRegistry>();
+    m_jobManager = std::make_unique<JobManager>(*m_jobRegistry, *m_workerRouter);
     m_workerComponent->GetRegService()->SetAlgorithmsChangedCallback([this]() { RefreshLocalSnapshot(); });
     m_workerComponent->SetTaskLoadChangedCallback([this]() { RefreshLocalSnapshot(); });
     m_workerComponent->SetTaskEventCallback([this](const WorkerTaskEvent& event) {
@@ -84,10 +67,11 @@ bool StandaloneApp::InitMasterAndWorker()
         request.set_progress_percent(event.progressPercent);
         request.mutable_result()->CopyFrom(event.result);
         request.set_error_message(event.errorMessage);
-        m_routeJobCoordinator->ApplyEvent(request);
+        m_jobManager->ApplyEvent(request);
     });
     RefreshLocalSnapshot();
-    m_httpGateway = std::make_unique<MasterHttpGateway>(m_routeJobCoordinator.get(), m_workerDirectory.get());
+    m_httpGateway =
+        std::make_unique<MasterHttpGateway>(m_workerRouter.get(), m_jobManager.get(), m_workerDirectory.get());
 
     return true;
 }
@@ -119,7 +103,6 @@ bool StandaloneApp::InitServer()
         return false;
     }
 
-    m_started = true;
     return true;
 }
 
@@ -172,10 +155,16 @@ bool StandaloneApp::Start()
     m_workerComponent->StartTaskMonitor();
 
     if (!InitServer()) {
+        Stop();
         return false;
     }
 
-    m_routeJobCoordinator->Start();
+    if (!m_jobManager->Start()) {
+        ERRLOG("Standalone Job 管理器后台扫描启动失败");
+        Stop();
+        return false;
+    }
+    m_started = true;
 
     LogStartupInfo();
 
@@ -191,36 +180,44 @@ void StandaloneApp::RunUntilAskedToQuit()
 
 void StandaloneApp::Stop()
 {
-    if (!m_started) {
+    if (!m_started && !m_server && !m_workerComponent && !m_jobManager) {
         return;
     }
+    m_started = false;
     // 步骤 1：先停 RPC Server，不再接收新请求
     if (m_server) {
         m_server->Stop(0);
         m_server->Join();
         m_server.reset();
     }
-    m_httpGateway.reset();
-    if (m_routeJobCoordinator) {
-        m_routeJobCoordinator->Stop();
-    }
-    // 步骤 2：停止任务后清理 Worker 路由与 Channel。
+    // WorkerComponent 停止期间仍可能投递最后的 JobEvent，因此保持回调和 JobManager 存活。
     if (m_workerComponent) {
         m_workerComponent->StopAll();
-        m_workerComponent.reset();
+        m_workerComponent->SetTaskEventCallback({});
+        m_workerComponent->SetTaskLoadChangedCallback({});
+        m_workerComponent->GetRegService()->SetAlgorithmsChangedCallback({});
+        m_workerComponent->GetRegService()->SetPersistCallback({});
+        m_workerComponent->GetRegService()->SetRemoveCallback({});
     }
-    m_routeJobCoordinator.reset();
+    if (m_jobManager) {
+        m_jobManager->Stop();
+    }
+    m_httpGateway.reset();
+    m_jobManager.reset();
+    m_jobRegistry.reset();
+    m_workerRouter.reset();
+    m_workerExecution.reset();
+    m_workerComponent.reset();
     m_workerDirectory.reset();
-    m_started = false;
     INFOLOG("Standalone stopped");
 }
 
 void StandaloneApp::QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response)
 {
-    if (!m_routeJobCoordinator) {
+    if (!m_jobManager) {
         return;
     }
-    const auto record = m_routeJobCoordinator->GetJob(jobId);
+    const auto record = m_jobManager->GetJob(jobId);
     if (!record.has_value()) {
         response->set_code(1002);
         response->set_message("Job 不存在");

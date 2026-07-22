@@ -70,7 +70,7 @@ suite_regex() {
         plugin) echo '^dcp_(model_loader|plugin_registration_session|plugin_host_(service|config)|plugin_execution_store)_test$' ;;
         standalone) echo '^dcp_standalone_.*' ;;
         http-e2e) echo '^dcp_http_e2e_test$' ;;
-        unit) echo '^(dcp_smoke_test|dcp_common_(protocol_validation|operation_status|yaml_reader)_test|dcp_master_(config|channel_manager|worker_plugin_directory|route_job_coordinator|ha_config)_test|dcp_worker_(config|scheduler_client|execution_service|component|plugin_registry|task_coordinator|plugin_metadata_store)_test|dcp_(model_loader|plugin_host_(service|config)|plugin_execution_store)_test|dcp_standalone_config_test|dcp_bellhop_(interface|params)_test)$' ;;
+        unit) echo '^(dcp_smoke_test|dcp_common_(protocol_validation|operation_status|yaml_reader)_test|dcp_master_(config|channel_manager|worker_client|worker_directory|job_registry|worker_router|job_manager|worker_control_gateway|ha_config)_test|dcp_worker_(config|scheduler_client|execution_service|component|plugin_registry|task_coordinator|plugin_metadata_store)_test|dcp_(model_loader|plugin_host_(service|config)|plugin_execution_store)_test|dcp_standalone_(config|worker_execution)_test|dcp_bellhop_(interface|params)_test)$' ;;
         integration) echo '^(dcp_master_(http_service|http_payload_migration)_test|dcp_plugin_registration_session_test|dcp_bellhop_calculation_test)$' ;;
         system) echo '^(dcp_master_(end_to_end|ha_e2e)_test|dcp_bellhop_e2e_test|dcp_http_e2e_test|dcp_standalone_e2e_test)$' ;;
         *)
