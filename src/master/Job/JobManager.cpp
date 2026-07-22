@@ -49,8 +49,14 @@ RouteJobStartResult JobManager::StartJob(const std::string& routeKey, const std:
     const WorkerRouteSelectionResult selection = m_workerRouter.ResolveRoute(routeKey);
     if (!selection.target.has_value()) {
         const bool routeNotFound = selection.status == WorkerRouteSelectionStatus::kNotFound;
-        return {routeNotFound ? dcp::v1::OPERATION_CODE_NOT_FOUND : dcp::v1::OPERATION_CODE_UNAVAILABLE,
-                routeNotFound ? "route_key 没有可用 Worker" : "支持 route_key 的 Worker 均已满载", jobId};
+        const dcp::v1::OperationCode errorCode =
+            routeNotFound ? dcp::v1::OPERATION_CODE_NOT_FOUND : dcp::v1::OPERATION_CODE_UNAVAILABLE;
+        const std::string errorMessage =
+            routeNotFound ? "route_key 没有可用 Worker" : "支持 route_key 的 Worker 均已满载";
+        if (!m_jobRegistry.CreateFailedJob(jobId, routeKey, errorMessage)) {
+            return {dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "无法创建 Job 记录", jobId};
+        }
+        return {errorCode, errorMessage, jobId};
     }
 
     JobRecord record;

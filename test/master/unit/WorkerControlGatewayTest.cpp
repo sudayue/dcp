@@ -110,5 +110,21 @@ TEST(WorkerControlGatewayTest, ReplacingWorkerSessionFailsBoundJobs)
     EXPECT_EQ("Worker 实例已替换", record->errorMessage);
 }
 
+TEST(WorkerControlGatewayTest, RejectsUnregisterWithoutInstanceId)
+{
+    WorkerDirectory directory;
+    RegisterGatewayRoute(&directory);
+    WorkerControlGateway gateway(&directory);
+    dcp::v1::UnregisterWorkerRequest request;
+    request.set_endpoint("worker-a");
+    dcp::v1::UnregisterWorkerResponse response;
+
+    gateway.UnregisterWorker(request, &response);
+
+    EXPECT_EQ(1001, response.code());
+    EXPECT_EQ("缺少 Worker endpoint 或 instance_id", response.message());
+    EXPECT_TRUE(directory.HasWorker("worker-a"));
+}
+
 }  // namespace
 }  // namespace dcp

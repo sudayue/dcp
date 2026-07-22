@@ -12,11 +12,31 @@ namespace dcp {
 
 bool JobRegistry::CreatePendingJob(const JobRecord& record)
 {
-    if (record.jobId.empty()) {
+    if (record.jobId.empty() || record.routeKey.empty() || record.workerEndpoint.empty() ||
+        record.workerInstanceId.empty() || record.state != dcp::v1::JOB_STATE_PENDING ||
+        record.acceptedEventRevision != 0) {
         return false;
     }
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     return m_jobs.emplace(record.jobId, record).second;
+}
+
+bool JobRegistry::CreateFailedJob(const std::string& jobId, const std::string& routeKey,
+                                  const std::string& errorMessage)
+{
+    if (jobId.empty() || routeKey.empty() || errorMessage.empty()) {
+        return false;
+    }
+
+    JobRecord record;
+    record.jobId = jobId;
+    record.routeKey = routeKey;
+    record.state = dcp::v1::JOB_STATE_FAILED;
+    record.progressPercent = 100;
+    record.errorMessage = errorMessage;
+    record.updatedAt = std::chrono::steady_clock::now();
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    return m_jobs.emplace(jobId, std::move(record)).second;
 }
 
 std::optional<JobRecord> JobRegistry::FindJob(const std::string& jobId) const
@@ -76,8 +96,7 @@ bool JobRegistry::ApplyWorkerRefresh(const std::string& jobId, const WorkerDispa
     JobRecord& current = job->second;
     if (current.workerEndpoint != worker.endpoint || current.workerInstanceId != worker.workerInstanceId ||
         IsTerminal(current.state) || !IsValidTransition(current.state, refreshResult.state) ||
-        refreshResult.progressPercent > 100 || refreshResult.progressPercent < current.progressPercent ||
-        (refreshResult.state == dcp::v1::JOB_STATE_FAILED && refreshResult.errorMessage.empty())) {
+        refreshResult.progressPercent > 100 || refreshResult.progressPercent < current.progressPercent) {
         return false;
     }
 

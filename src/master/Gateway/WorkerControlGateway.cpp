@@ -70,8 +70,8 @@ void WorkerControlGateway::RegisterWorker(const dcp::v1::RegisterWorkerRequest& 
 void WorkerControlGateway::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
                                             dcp::v1::UnregisterWorkerResponse* response)
 {
-    if (request.endpoint().empty()) {
-        WriteResponse(response, ErrorCode::kInvalidArgument, "缺少 Worker endpoint");
+    if (request.endpoint().empty() || request.worker_instance_id().empty()) {
+        WriteResponse(response, ErrorCode::kInvalidArgument, "缺少 Worker endpoint 或 instance_id");
         return;
     }
 

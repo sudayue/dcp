@@ -2,6 +2,16 @@
 
 ## 会话：2026-07-22
 
+### 阶段 8：审查报告问题修复
+- **状态：** complete
+- 用户要求修复 `docs/DCPMaster模块重构代码审查报告.md` 中发现的问题。
+- 已核实 3 个 P0 与 1 个 P1 均在当前代码中成立；Worker RPC TOCTOU 按报告保留为后续协议任务。
+- 以 JobManager、WorkerDirectory/WorkerControlGateway、JobRegistry 和 Standalone 公开接口作为已确认 TDD seam。
+- 已完成四项修复及回归测试：路由失败 FAILED 记录、Standalone 无限 TTL、精确注销会话、FAILED 空错误主动刷新。
+- TDD 与复审发现极端毫秒 TTL 转换为 `steady_clock` 纳秒精度时可能溢出；WorkerDirectory 已明确非正值语义，并在正值转换前判断时钟可表示上限。
+- 定向测试通过；Debug 构建通过；全量 32/32 测试通过；Release 构建通过且无新增编译警告。
+- Spec 与 Standards 两轴复审均通过；复审指出的 chrono 上下界问题已修复并补充边界测试。
+
 ### 阶段 0：基线与特征测试
 - **状态：** complete
 - 已读取 implement、planning-with-files-zh、tdd、code-review 和 C++ 工程规范。

@@ -64,8 +64,8 @@ bool WorkerDirectory::UnregisterWorker(const std::string& endpoint, const std::s
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     auto workerIterator = m_workers.find(endpoint);
-    if (workerIterator == m_workers.end() ||
-        (!workerInstanceId.empty() && workerIterator->second.instanceId != workerInstanceId)) {
+    if (workerIterator == m_workers.end() || workerInstanceId.empty() ||
+        workerIterator->second.instanceId != workerInstanceId) {
         return false;
     }
     RemoveWorkerRoutes(endpoint, workerIterator->second);
@@ -208,7 +208,18 @@ std::uint64_t WorkerDirectory::GetAcceptedSnapshotRevision(const std::string& en
 
 bool WorkerDirectory::IsFresh(const WorkerState& state, std::chrono::steady_clock::time_point now) const
 {
-    return state.hasSnapshot && now - state.updatedAt <= m_snapshotTtl;
+    if (!state.hasSnapshot) {
+        return false;
+    }
+    if (m_snapshotTtl <= std::chrono::milliseconds::zero()) {
+        return false;
+    }
+    constexpr auto kMaxComparableSnapshotTtl =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::duration::max());
+    if (m_snapshotTtl > kMaxComparableSnapshotTtl) {
+        return true;
+    }
+    return now - state.updatedAt <= std::chrono::duration_cast<std::chrono::steady_clock::duration>(m_snapshotTtl);
 }
 
 bool WorkerDirectory::SnapshotsEqual(const WorkerState& state, const WorkerPluginSnapshot& snapshot)

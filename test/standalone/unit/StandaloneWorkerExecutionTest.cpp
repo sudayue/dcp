@@ -13,6 +13,7 @@
 #include "Job/JobManager.h"
 #include "Job/JobRegistry.h"
 #include "PluginManager/PluginRegService.h"
+#include "StandaloneApp.h"
 #include "StandaloneWorkerExecution.h"
 #include "Worker/WorkerDirectory.h"
 #include "Worker/WorkerRouter.h"
@@ -23,6 +24,55 @@
 
 namespace dcp {
 namespace {
+
+TEST(StandaloneWorkerExecutionTest, LocalWorkerSnapshotDoesNotExpire)
+{
+    WorkerDirectory directory(kStandaloneWorkerSnapshotTtl);
+    directory.RegisterWorker("standalone-local", "standalone-instance");
+    WorkerPluginSnapshot snapshot;
+    snapshot.endpoint = "standalone-local";
+    snapshot.workerInstanceId = "standalone-instance";
+    snapshot.revision = 1;
+    snapshot.supportedRouteKeys.push_back("model/7");
+    snapshot.maxTasks = 4;
+    ASSERT_TRUE(directory.ApplySnapshot(snapshot).IsAccepted());
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+
+    EXPECT_TRUE(directory.IsWorkerAvailable("standalone-local", "standalone-instance"));
+    EXPECT_TRUE(directory.SelectRoute("model/7").has_value());
+}
+
+TEST(StandaloneWorkerExecutionTest, LocalWorkerJobIsNotFailedBySnapshotTtl)
+{
+    WorkerDirectory directory(kStandaloneWorkerSnapshotTtl);
+    directory.RegisterWorker("standalone-local", "standalone-instance");
+    WorkerPluginSnapshot snapshot;
+    snapshot.endpoint = "standalone-local";
+    snapshot.workerInstanceId = "standalone-instance";
+    snapshot.revision = 1;
+    snapshot.supportedRouteKeys.push_back("model/7");
+    snapshot.maxTasks = 4;
+    ASSERT_TRUE(directory.ApplySnapshot(snapshot).IsAccepted());
+    WorkerComponent workerComponent;
+    StandaloneWorkerExecution execution(workerComponent);
+    WorkerRouter router(directory, execution);
+    JobRegistry registry;
+    JobRecord record;
+    record.jobId = "job-a";
+    record.routeKey = "model/7";
+    record.workerEndpoint = "standalone-local";
+    record.workerInstanceId = "standalone-instance";
+    ASSERT_TRUE(registry.CreatePendingJob(record));
+    JobManager manager(registry, router);
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    manager.SweepUnavailableWorkers();
+
+    const auto current = registry.FindJob("job-a");
+    ASSERT_TRUE(current.has_value());
+    EXPECT_EQ(dcp::v1::JOB_STATE_PENDING, current->state);
+}
 
 class BlockingTerminalPluginService final : public dcp::plugin::v1::PluginRuntimeService
 {

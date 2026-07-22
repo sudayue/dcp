@@ -43,7 +43,7 @@ StandaloneApp::~StandaloneApp()
 bool StandaloneApp::InitMasterAndWorker()
 {
     // 单机模式无并发配置项，沿用 WorkerComponent 默认上限 4；租约 TTL 与健康探测周期由配置注入。
-    m_workerDirectory = std::make_unique<WorkerDirectory>();
+    m_workerDirectory = std::make_unique<WorkerDirectory>(kStandaloneWorkerSnapshotTtl);
     m_workerComponent =
         std::make_unique<WorkerComponent>(4, m_options.pluginLeaseTtlMs, m_options.healthProbeIntervalMs);
 

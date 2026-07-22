@@ -21,6 +21,7 @@
 #define DCP_STANDALONE_STANDALONE_APP_H
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -37,6 +38,7 @@ namespace dcp {
 
 inline constexpr int kDefaultStandalonePort = 8710;
 inline constexpr const char* kDefaultStandalonePluginDatabasePath = "data/plugins.db";
+inline constexpr std::chrono::milliseconds kStandaloneWorkerSnapshotTtl = std::chrono::milliseconds::max();
 
 class MasterHttpGateway;
 class JobManager;

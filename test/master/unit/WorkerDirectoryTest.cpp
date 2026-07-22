@@ -246,6 +246,28 @@ TEST(WorkerDirectoryTest, ExpiredSnapshotIsNotSelectable)
     EXPECT_FALSE(directory.IsWorkerAvailable("worker-a", "instance-a"));
 }
 
+TEST(WorkerDirectoryTest, VeryLargeSnapshotTtlDoesNotOverflow)
+{
+    WorkerDirectory directory(std::chrono::milliseconds::max() - std::chrono::milliseconds(1));
+    directory.RegisterWorker("worker-a", "instance-a");
+    ASSERT_TRUE(directory.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/1")).IsAccepted());
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+    EXPECT_TRUE(directory.IsWorkerAvailable("worker-a", "instance-a"));
+    EXPECT_TRUE(directory.SelectRoute("model/1").has_value());
+}
+
+TEST(WorkerDirectoryTest, NonPositiveSnapshotTtlExpiresImmediatelyWithoutOverflow)
+{
+    WorkerDirectory directory(std::chrono::milliseconds::min());
+    directory.RegisterWorker("worker-a", "instance-a");
+    ASSERT_TRUE(directory.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/1")).IsAccepted());
+
+    EXPECT_FALSE(directory.IsWorkerAvailable("worker-a", "instance-a"));
+    EXPECT_FALSE(directory.SelectRoute("model/1").has_value());
+}
+
 TEST(WorkerDirectoryTest, SelectRouteExcludesFullWorkerAndDuplicateRefreshesFreshness)
 {
     WorkerDirectory directory(std::chrono::milliseconds(30));
@@ -287,6 +309,17 @@ TEST(WorkerDirectoryTest, UnregisterWorkerRemovesWorker)
     EXPECT_TRUE(directory.UnregisterWorker("worker-a", "instance-a"));
     EXPECT_FALSE(directory.HasWorker("worker-a"));
     EXPECT_FALSE(directory.SelectRoute("model/1").has_value());
+}
+
+TEST(WorkerDirectoryTest, UnregisterWorkerRejectsEmptyInstanceId)
+{
+    WorkerDirectory directory;
+    directory.RegisterWorker("worker-a", "instance-a");
+    ASSERT_TRUE(directory.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/1")).IsAccepted());
+
+    EXPECT_FALSE(directory.UnregisterWorker("worker-a", ""));
+    EXPECT_TRUE(directory.HasWorker("worker-a"));
+    EXPECT_TRUE(directory.SelectRoute("model/1").has_value());
 }
 
 }  // namespace

@@ -53,6 +53,9 @@ public:
     /** @brief 创建与固定 Worker 绑定的 PENDING Job */
     bool CreatePendingJob(const JobRecord& record);
 
+    /** @brief 创建不带 Worker 绑定的 FAILED Job */
+    bool CreateFailedJob(const std::string& jobId, const std::string& routeKey, const std::string& errorMessage);
+
     /** @brief 返回 Job 投影副本 */
     std::optional<JobRecord> FindJob(const std::string& jobId) const;
 

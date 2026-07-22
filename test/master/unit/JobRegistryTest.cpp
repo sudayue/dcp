@@ -44,6 +44,28 @@ TEST(JobRegistryTest, CreatesFindsAndRejectsDuplicateJobs)
     EXPECT_FALSE(registry.FindJob("missing").has_value());
 }
 
+TEST(JobRegistryTest, RejectsInvalidPendingJobRecords)
+{
+    JobRegistry registry;
+    JobRecord record = MakePendingJob("job-a");
+
+    record.routeKey.clear();
+    EXPECT_FALSE(registry.CreatePendingJob(record));
+    record = MakePendingJob("job-a");
+    record.workerEndpoint.clear();
+    EXPECT_FALSE(registry.CreatePendingJob(record));
+    record = MakePendingJob("job-a");
+    record.workerInstanceId.clear();
+    EXPECT_FALSE(registry.CreatePendingJob(record));
+    record = MakePendingJob("job-a");
+    record.state = dcp::v1::JOB_STATE_RUNNING;
+    EXPECT_FALSE(registry.CreatePendingJob(record));
+    record = MakePendingJob("job-a");
+    record.acceptedEventRevision = 1;
+    EXPECT_FALSE(registry.CreatePendingJob(record));
+    EXPECT_EQ(0U, registry.JobCount());
+}
+
 TEST(JobRegistryTest, RejectsMissingJobAndMismatchedWorkerWithoutMutation)
 {
     JobRegistry registry;
@@ -154,6 +176,27 @@ TEST(JobRegistryTest, AppliesOnlyFetchedValidRefreshWithoutAdvancingEventRevisio
     EXPECT_EQ(dcp::v1::JOB_STATE_SUCCEEDED, record->state);
     EXPECT_EQ(3U, record->acceptedEventRevision);
     EXPECT_EQ("done", record->result.fields().at("value").string_value());
+}
+
+TEST(JobRegistryTest, WorkerRefreshAcceptsFailedStateWithoutErrorText)
+{
+    JobRegistry registry;
+    ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-a")));
+    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK,
+              registry.ApplyWorkerEvent(MakeEvent("job-a", 3, dcp::v1::JOB_STATE_RUNNING, 25), true).code);
+    const WorkerDispatchTarget worker{"worker-a", "instance-a"};
+    RefreshTaskResult refresh;
+    refresh.fetched = true;
+    refresh.state = dcp::v1::JOB_STATE_FAILED;
+    refresh.progressPercent = 100;
+
+    EXPECT_TRUE(registry.ApplyWorkerRefresh("job-a", worker, refresh));
+
+    const auto record = registry.FindJob("job-a");
+    ASSERT_TRUE(record.has_value());
+    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, record->state);
+    EXPECT_TRUE(record->errorMessage.empty());
+    EXPECT_EQ(3U, record->acceptedEventRevision);
 }
 
 TEST(JobRegistryTest, DispatchFailureDoesNotOverwriteTerminalEvent)

@@ -25,6 +25,56 @@ void RegisterManagerRoute(WorkerDirectory* directory)
     ASSERT_TRUE(directory->ApplySnapshot(snapshot).IsAccepted());
 }
 
+TEST(JobManagerTest, MissingRouteCreatesQueryableFailedJob)
+{
+    WorkerDirectory directory;
+    test::FakeWorkerExecutionPort execution;
+    WorkerRouter router(directory, execution);
+    JobRegistry registry;
+    JobManager manager(registry, router);
+
+    const RouteJobStartResult result = manager.StartJob("model/missing", "{}");
+
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, result.code);
+    EXPECT_FALSE(result.jobId.empty());
+    const auto record = manager.GetJob(result.jobId);
+    ASSERT_TRUE(record.has_value());
+    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, record->state);
+    EXPECT_EQ(100U, record->progressPercent);
+    EXPECT_EQ("route_key 没有可用 Worker", record->errorMessage);
+    EXPECT_TRUE(record->workerEndpoint.empty());
+    EXPECT_TRUE(record->workerInstanceId.empty());
+    EXPECT_EQ(0, execution.startCount);
+}
+
+TEST(JobManagerTest, UnavailableRouteCreatesQueryableFailedJob)
+{
+    WorkerDirectory directory;
+    directory.RegisterWorker("worker-a", "instance-a");
+    WorkerPluginSnapshot snapshot;
+    snapshot.endpoint = "worker-a";
+    snapshot.workerInstanceId = "instance-a";
+    snapshot.revision = 1;
+    snapshot.supportedRouteKeys.push_back("model/7");
+    snapshot.activeTasks = 4;
+    snapshot.maxTasks = 4;
+    ASSERT_TRUE(directory.ApplySnapshot(snapshot).IsAccepted());
+    test::FakeWorkerExecutionPort execution;
+    WorkerRouter router(directory, execution);
+    JobRegistry registry;
+    JobManager manager(registry, router);
+
+    const RouteJobStartResult result = manager.StartJob("model/7", "{}");
+
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_UNAVAILABLE, result.code);
+    const auto record = manager.GetJob(result.jobId);
+    ASSERT_TRUE(record.has_value());
+    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, record->state);
+    EXPECT_EQ("支持 route_key 的 Worker 均已满载", record->errorMessage);
+    EXPECT_TRUE(record->workerEndpoint.empty());
+    EXPECT_EQ(0, execution.startCount);
+}
+
 TEST(JobManagerTest, CreatesPendingRecordBeforeDispatch)
 {
     WorkerDirectory directory;
@@ -55,6 +105,9 @@ TEST(JobManagerTest, RegistryInsertFailureDoesNotCallWorker)
     JobRegistry registry;
     JobRecord existingRecord;
     existingRecord.jobId = "fixed-job";
+    existingRecord.routeKey = "model/7";
+    existingRecord.workerEndpoint = "worker-a";
+    existingRecord.workerInstanceId = "instance-a";
     ASSERT_TRUE(registry.CreatePendingJob(existingRecord));
     JobManager manager(registry, router, std::chrono::seconds(1), std::chrono::seconds(2),
                        []() { return "fixed-job"; });

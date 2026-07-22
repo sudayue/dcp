@@ -64,6 +64,15 @@
 - [x] 仅暂存和提交本次重构文件
 - **状态：** complete
 
+### 阶段 8：审查报告问题修复
+- [x] 路由选择失败时创建可查询的 FAILED Job
+- [x] Standalone 本地 Worker 快照不因分布式 TTL 过期
+- [x] Worker 注销严格校验 endpoint + worker_instance_id
+- [x] 主动刷新恢复 FAILED 空错误文本兼容语义
+- [x] 执行定向、Debug、Release、全量测试及两轴复审
+- [x] 仅提交本轮修复文件
+- **状态：** complete
+
 ## 已确认的测试 seam
 
 - `WorkerExecutionPort`：远程 `WorkerClient` 与本地 `StandaloneWorkerExecution` 的统一接口。
@@ -81,6 +90,7 @@
 | 按方案已确认的 seam 执行 TDD | 用户已审阅并要求执行该方案 |
 | 全程强制使用 `cpp-coding-standards` | 用户显式指定；每阶段检查 C++17 兼容、头文件自包含、所有权、并发、错误模型、CMake、格式化及构建测试 |
 | 保留无关工作区改动 | 遵守任务边界，不覆盖用户文件 |
+| 不在本轮修改 Worker RPC Proto | 审查报告将 TOCTOU 定义为独立协议增强，不阻塞本轮修复 |
 
 ## 遇到的错误
 

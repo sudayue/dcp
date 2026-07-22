@@ -6,6 +6,7 @@
 - 保持 HTTP、Proto、Worker、Standalone 和 Job 可观测语义。
 - 每个阶段增加有效测试，并执行构建与测试门禁。
 - 最终删除 `RouteJobCoordinator`，完成两轴代码审查并提交本次改动。
+- 修复后续审查报告确认的四项行为问题：失败 Job 可查询性、Standalone TTL、注销身份校验、主动刷新兼容性。
 
 ## 已知工作区边界
 
@@ -47,8 +48,14 @@
 | Worker 失效扫描先按 WorkerSession 去重 | 每个唯一会话只检查一次目录，再由 Registry 一次遍历失败 Job，复杂度为 O(J+S) |
 | Gateway 不跨越应用服务边界 | MasterHttpGateway 仅依赖 WorkerRouter/JobManager/WorkerDirectory；WorkerControlGateway 仅依赖 JobManager/WorkerDirectory |
 | 组合根按依赖逆序释放 | Server Join 前保留 Gateway；JobManager Stop 前保留 Router/Registry；Standalone StopAll 返回后再解绑事件回调 |
+| 路由选择失败创建无绑定 FAILED 记录 | 保留旧 API 的 jobId 可查询语义，同时不破坏 PENDING 必须固定 WorkerSession 的不变量 |
+| Standalone 使用无限本地快照 TTL | 本地 Worker 与 App 同生命周期，不模拟分布式网络租约，也不新增心跳线程 |
+| UnregisterWorker 精确匹配 WorkerSession | endpoint 与 worker_instance_id 均为协议身份，空 instanceId 不得作为通配符 |
+| 主动刷新与事件校验保持不同错误文本规则 | 旧主动刷新允许 FAILED 空错误文本，事件路径继续要求 FAILED 事件携带错误文本 |
 
 ## 遇到的问题
+
+- 极端 `std::chrono::milliseconds` 直接与 `steady_clock::duration` 比较会在跨精度转换时溢出；非正值应立即过期，超大正值先判断时钟可表示上限再安全转换。
 
 | 问题 | 解决方案 |
 |------|---------|
