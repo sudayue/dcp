@@ -109,7 +109,7 @@ include(CTest)
 
 set(DCP_PLUGIN_DIRECTORIES "" CACHE STRING
     "Semicolon-separated plugin directories to build (e.g. plugins/bellhop;plugins/demo_model)")
-set(DCP_E2E_PLUGIN_DIRECTORY "plugins/dcp_model_manager/demo_model")
+set(DCP_E2E_PLUGIN_DIRECTORY "plugins/demo_model")
 if(BUILD_TESTING AND NOT DCP_E2E_PLUGIN_DIRECTORY IN_LIST DCP_PLUGIN_DIRECTORIES)
     list(APPEND DCP_PLUGIN_DIRECTORIES "${DCP_E2E_PLUGIN_DIRECTORY}")
 endif()

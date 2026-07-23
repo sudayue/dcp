@@ -1,0 +1,10 @@
+# DCP 插件包清单：DemoModel 源码构建插件（手写 IPlugin，无 model_info.json）
+# route_key 由插件 IPlugin::GetRouteKey() 自声明（不在此配置），详见 DemoModelPlugin。
+
+plugin_version: "1.0"
+protocol_version: 3
+display_name: DCP Demo Model
+library: lib/libdcp_demo_model_plugin.so
+algorithms:
+  - demo_model-tl
+default_timeout_ms: 120000
