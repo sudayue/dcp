@@ -16,14 +16,13 @@
  *
  * @section master_app_restful RESTful 路由映射
  *
- * HTTP 请求路径到服务方法的映射（brpc 不限制 HTTP Method，所有 URL 对所有 Method 开放）：
- * - /api/dcp/v1/plugins/{plugin_id}/jobs/calculate -> Calculate（同步原始载荷入口）
- * - /api/dcp/v1/plugins/{plugin_id}/jobs/submit -> SubmitJob（异步原始载荷入口）
- * - /api/dcp/v1/jobs/calculate -> Calculate（同步计算，阻塞直到返回结果）
- * - /api/dcp/v1/jobs/submit -> SubmitJob（异步提交任务）
- * - /api/dcp/v1/jobs/status -> QueryJob（查询任务状态，通过 query string 传 job_id）
- * - /api/dcp/v1/algorithms -> ListAlgorithms（列出可用算法）
- * - /api/dcp/v1/models -> ListModels（列出 ZIP 插件模型元数据）
+ * HTTP 请求路径到服务方法的映射（Gateway 会校验各入口的 HTTP Method）：
+ * - POST /api/dcp/v1/plugins/{route_key}/calculate -> Calculate（同步原始载荷入口）
+ * - POST /api/dcp/v1/plugins/{route_key}/jobs -> SubmitJob（异步原始载荷入口）
+ * - GET /api/dcp/v1/jobs/{job_id} -> QueryJob（查询任务状态）
+ * - GET /api/dcp/v1/jobs/status -> QueryJob（兼容 query string 形式的 job_id）
+ * - GET /api/dcp/v1/algorithms -> ListAlgorithms（列出可用算法）
+ * - GET /api/dcp/v1/models -> ListModels（列出 ZIP 插件模型元数据）
  *
  * @see dcp::JobManager
  */

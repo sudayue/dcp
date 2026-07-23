@@ -361,6 +361,7 @@ void MasterHttpGateway::QueryJob(google::protobuf::RpcController* controller, co
     dcp::v1::QueryJobRequest parsedRequest;
     if (isHttp && !ParseProtoHttpRequestBody(brpcController, &parsedRequest)) {
         WriteError(response, brpcController, ErrorCode::kInvalidArgument, "HTTP 请求体不是有效 JSON");
+        WriteHttpProtoJsonResponse(brpcController, *response);
         return;
     }
 

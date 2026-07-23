@@ -19,28 +19,21 @@ MasterApp
 
 ## HTTP API
 
-新接口：
-
 ```text
 POST /api/dcp/v1/plugins/{route_key}/calculate
 POST /api/dcp/v1/plugins/{route_key}/jobs
 GET  /api/dcp/v1/jobs/{job_id}
-```
-
-计算和创建 Job 的请求体均为插件 JSON 原文。迁移期继续保留以下旧接口，并在 Gateway 内转换后分别进入
-`WorkerRouter` 或 `JobManager`：
-
-```text
-POST /api/dcp/v1/plugins/{plugin_id}/jobs/calculate
-POST /api/dcp/v1/plugins/{plugin_id}/jobs/submit
-POST /api/dcp/v1/jobs/calculate
-POST /api/dcp/v1/jobs/submit
 GET  /api/dcp/v1/jobs/status?job_id=...
+GET  /api/dcp/v1/algorithms
+GET  /api/dcp/v1/models
 ```
+
+计算和创建 Job 的请求体均为插件 JSON 原文。`route_key` 是唯一执行路由；`/jobs/status` 仅保留
+query string 查询形式，不提供旧的提交或计算入口。
 
 ## 配置
 
-`MasterConfig.cpp` 使用公共 `YamlReader` 读取 Master 自己的字段并执行业务校验；`MasterApp.cpp` 不读取文件。
+`MasterApp.cpp::LoadMasterProcessConfig` 使用公共 `YamlReader` 读取 Master 字段并执行业务校验。
 
 ```yaml
 master:
@@ -52,4 +45,4 @@ master:
     max_retry: 3
 ```
 
-内部 Master ↔ Worker Proto 不承诺滚动兼容，相关进程必须协调升级。北向旧 HTTP 分支在迁移窗口内保留。
+内部 Master ↔ Worker Proto 不承诺滚动兼容，相关进程必须协调升级。

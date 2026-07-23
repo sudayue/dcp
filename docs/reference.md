@@ -73,25 +73,25 @@ model/
 
 ### IPlugin
 
-`plugin.yaml` 至少包含 plugin id、version、protocol version、library 和 algorithms。实现 `IPlugin` 并使用 `DCP_EXPORT_PLUGIN` 导出工厂。
+`plugin.yaml` 至少包含 version、protocol version、library 和 algorithms。执行路由由插件声明的 `route_key`
+确定。实现 `IPlugin` 并使用 `DCP_EXPORT_PLUGIN` 导出工厂。
 
 IPlugin 对象含 C++ 虚表和 STL 类型，只能使用与宿主相同 GCC major、libstdc++ major、C++17、目标架构和 `_GLIBCXX_USE_CXX11_ABI` 构建。默认 `max_concurrency=1`；提高该值前必须证明 Execute 可重入。
 
 ### 注册与路由
 
-插件启动时生成新的 instance id。RegistrationSession 使用 `plugin_id + instance_id` 完成注册、抖动续租、
+插件启动时生成新的 instance id。RegistrationSession 使用 `route_key + instance_id` 完成注册、抖动续租、
 Worker 重启后的退避重注册和条件注销。advertised endpoint 与 Worker 白名单配置见
 本文「插件注册与控制面部署安全」一节。
 
-新作业请求以 `route_key` 为唯一执行路由。旧 HTTP 的 plugin id 或 catalog id 只在 Master Gateway 中转换；
-未知和歧义映射在创建作业前拒绝，下游只传 `route_key`。
+新作业请求以 `route_key` 为唯一执行路由，下游只传 `route_key`。
 
 ### 测试要求
 
 改动插件框架时至少覆盖适用路径：
 
 - 协议字段、未知/冲突路由。
-- 旧 `plugin_id + instance_id` 操作不能删除替代实例。
+- 旧 `route_key + instance_id` 操作不能删除替代实例。
 - 租约过期、Worker/Master 重启收敛、乱序快照。
 - Handshake 字段不匹配和禁止 endpoint。
 - ABI 版本/结构/函数错误、异常、输入/结果/并发限制。
@@ -101,7 +101,7 @@ Worker 重启后的退避重注册和条件注销。advertised endpoint 与 Work
 
 ### 观测
 
-brpc `/vars` 提供 `dcp_plugin_*` 指标。日志不得记录完整 payload。故障排查以 job id、route key、plugin id、
+brpc `/vars` 提供 `dcp_plugin_*` 指标。日志不得记录完整 payload。故障排查以 job id、route key、
 instance id、worker instance id、endpoint、revision 和 error code 为关联键。
 
 ---
@@ -121,7 +121,8 @@ model/
     └── libmodel.so
 ```
 
-`dcp_model_manager` 读取规范化 JSON，生成 32 hex `plugin_id`，加载动态库并监听 PluginRuntimeService。它不会由 Worker 拉起；部署脚本或进程监督器启动后，通过 `--register_to` 主动注册。
+`dcp_model_manager` 读取规范化 JSON 和 catalog id，生成 `model/{catalog_id}` 形式的 `route_key`，加载动态库并
+监听 PluginRuntimeService。它不会由 Worker 拉起；部署脚本或进程监督器启动后，通过 `--register_to` 主动注册。
 
 #### 启动
 
@@ -138,8 +139,8 @@ ModelManager 当前仍使用 gflags 处理模型专用参数；Master、Worker�
 
 #### 注册字段
 
-RegisterPlugin 上报逻辑能力和实例身份：route key、plugin id、instance id、version、RPC endpoint、metadata digest
-及旧 HTTP 展示所需的兼容元数据。成功响应只返回租约 TTL。
+RegisterPlugin 上报逻辑能力和实例身份：route key、instance id、version、RPC endpoint、metadata digest
+及列表展示所需的兼容元数据。成功响应只返回租约 TTL。
 
 Worker 先校验 endpoint 策略，再反向 Handshake。禁止 endpoint 不会触发反连。注册成功后实时路由立即可用；SQLite 写失败只使展示元数据降级，不中断执行面。
 
@@ -165,13 +166,13 @@ Worker 先校验 endpoint 策略，再反向 Handshake。禁止 endpoint 不会�
 - 正常运行：插件每 TTL/3 加抖动续租。
 - Worker 重启：续租失败后插件执行完整重注册，无需重启插件。
 - 插件异常退出：Worker 在租约 TTL 内移除路由。
-- 正常退出：插件使用当前 `plugin_id + instance_id` 条件注销。
+- 正常退出：插件使用当前 `route_key + instance_id` 条件注销。
 - Master 重启：Worker 的周期完整快照重建调度目录。
 
 #### 安全与排障
 
 生产环境须配置最小 endpoint 白名单和跨主机 mTLS（DCP 本身不提供应用层认证）。查看 brpc `/vars` 中
-`dcp_plugin_*` 指标，并按 route key、plugin id、instance id、endpoint 关联日志。详见
+`dcp_plugin_*` 指标，并按 route key、instance id、endpoint 关联日志。详见
 本文「插件注册与控制面部署安全」一节。
 
 ### ZIP 模型纯 C ABI v1
@@ -237,7 +238,7 @@ DCP 不在应用层提供 Master↔Worker、Worker↔Plugin 控制链路的身�
 - **插件反连地址策略**：限制 Worker 可反向连接的插件 endpoint，避免误连或 SSRF。
 - **Handshake 身份绑定**：确认注册声明与插件进程实际服务能力一致。
 
-租约操作以 `plugin_id + instance_id` 精确匹配当前注册实例。协议不包含 `generation` 或 `lease_token`；这只是
+租约操作以 `route_key + instance_id` 精确匹配当前注册实例。协议不包含 `generation` 或 `lease_token`；这只是
 实例一致性校验，不是身份认证。可信边界仍由网络隔离和外部 mTLS 承担。
 
 #### 插件反连地址策略
@@ -262,7 +263,8 @@ worker:
 
 #### Handshake 身份绑定
 
-Worker 反连后同时核对协议版本、`plugin_id`、`instance_id`、插件版本和 `metadata_digest`。任一字段不一致都拒绝注册，不写 SQLite，也不加入实时路由。这是服务身份与版本一致性确认，不等同于身份认证。
+Worker 反连后同时核对协议版本、`route_key`、`instance_id`、插件版本和 `metadata_digest`。任一字段不一致都
+拒绝注册，不写 SQLite，也不加入实时路由。这是服务身份与版本一致性确认，不等同于身份认证。
 
 #### TLS/mTLS 部署
 
@@ -298,10 +300,10 @@ DCP 进程不加密业务载荷。跨主机生产部署必须在每个进程前�
 | 插件模型 ABI 不匹配或抛出异常 | 加载或 ABI 边界处转成稳定错误 | `ModelLoaderTest.cpp` |
 | 展示元数据写入失败 | 实时租约和路由继续工作，元数据标记降级 | `PluginMetadataStoreTest.cpp` |
 
-日志记录适用的 `job_id`、`route_key`、`plugin_id`、`instance_id`、`worker_instance_id`、快照 revision 和错误
+日志记录适用的 `job_id`、`route_key`、`instance_id`、`worker_instance_id`、快照 revision 和错误
 分类，不记录完整业务载荷。租约驱逐与快照拒绝持续增长时，应检查进程重启、网络抖动和发布版本是否一致。
 
-### 路由迁移兼容策略
+### 路由与协议兼容策略
 
 #### 内部 Proto
 
@@ -319,21 +321,8 @@ POST /api/dcp/v1/plugins/{route_key}/jobs
 GET  /api/dcp/v1/jobs/{job_id}
 ```
 
-迁移期保留旧分支：
-
-```text
-POST /api/dcp/v1/plugins/{plugin_id}/jobs/calculate
-POST /api/dcp/v1/plugins/{plugin_id}/jobs/submit
-POST /api/dcp/v1/jobs/calculate
-POST /api/dcp/v1/jobs/submit
-GET  /api/dcp/v1/jobs/status?job_id=...
-```
-
-旧数值 `id` 被严格转换为 `model/{id}`；旧 `plugin_id` 根据 Worker 快照中的兼容映射转换为 `route_key`，映射
-不存在返回 404，存在歧义返回 409。转换后的请求与新接口进入同一套 `WorkerRouter` / `JobManager` 执行链，
-不保留第二套执行实现。
-
-删除旧 HTTP 分支前，应确认客户端已完成迁移，并连续一个发布周期未观测到旧路径流量。
+`GET /api/dcp/v1/jobs/status?job_id=...` 作为查询兼容形式继续可用。旧的 `plugin_id` 路由以及
+`/api/dcp/v1/jobs/submit`、`/api/dcp/v1/jobs/calculate` 已删除，不再提供兼容映射。
 
 #### 模型 ABI
 
@@ -691,148 +680,17 @@ build/debug/plugins/
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| `POST` | `/api/dcp/v1/plugins/{plugin_id}/jobs/submit` | 提交异步作业 |
-| `POST` | `/api/dcp/v1/plugins/{plugin_id}/jobs/calculate` | 提交同步计算作业 |
-| `POST` | `/api/dcp/v1/jobs/submit` | 旧版异步兼容入口 |
-| `POST` | `/api/dcp/v1/jobs/calculate` | 旧版同步兼容入口 |
-| `GET` | `/api/dcp/v1/jobs/status` | 查询作业状态 |
+| `POST` | `/api/dcp/v1/plugins/{route_key}/jobs` | 提交异步作业 |
+| `POST` | `/api/dcp/v1/plugins/{route_key}/calculate` | 提交同步计算作业 |
+| `GET` | `/api/dcp/v1/jobs/{job_id}` | 查询作业状态 |
+| `GET` | `/api/dcp/v1/jobs/status?job_id=...` | 兼容 query string 的查询入口 |
 | `GET` | `/api/dcp/v1/algorithms` | 查询可用算法列表 |
 | `GET` | `/api/dcp/v1/models` | 查询 ZIP 插件模型元数据 |
 
-> 新接口以 `route_key` 为路由（`/api/dcp/v1/plugins/{route_key}/calculate`、`/api/dcp/v1/plugins/{route_key}/jobs`、`/api/dcp/v1/jobs/{job_id}`），与上表旧分支共存；完整端点与字段定义见本文「HTTP 接口」一节，迁移策略见「路由迁移兼容策略」一节。
+完整端点与字段定义见本文「HTTP 接口」一节。
 
-> **关于 HTTP Method**：brpc 的 RESTful URL 映射机制不支持声明 HTTP Method，所有映射的 URL 对所有 HTTP Method（GET/POST/PUT/DELETE 等）都是开放的。上表中标注的 Method 仅为推荐使用的客户端约定，服务端不做强制限制。如需 Method 白名单控制，请在 Nginx 等反向代理层配置。
-
-#### POST /api/dcp/v1/plugins/{plugin_id}/jobs/submit
-
-异步提交作业，立即返回 `job_id`，后续通过 `GET /api/dcp/v1/jobs/status` 查询结果。
-
-```bash
-curl -X POST http://127.0.0.1:8710/api/dcp/v1/plugins/0123456789abcdef0123456789abcdef/jobs/submit \
-  -H "Content-Type: application/json" \
-  -d '{
-    "freq": 100,
-    "NumThreads": 2
-  }'
-```
-
-URL 中的 `plugin_id` 是插件稳定标识。ZIP 模型使用规范化 `model_info.json` 的 SHA256 前 16 字节，
-即 32 个小写十六进制字符，可通过 `GET /api/dcp/v1/models` 查询。请求体直接是插件 JSON object，
-允许空对象 `{}`；Master 和 Worker 不解析其中的业务字段。
-
-响应：
-
-```json
-{
-  "code": 0,
-  "message": "ok",
-  "job_id": "job-20240601-001",
-  "status": "accepted"
-}
-```
-
-#### POST /api/dcp/v1/plugins/{plugin_id}/jobs/calculate
-
-同步计算作业，阻塞等待结果返回。
-
-```bash
-curl -X POST http://127.0.0.1:8710/api/dcp/v1/plugins/0123456789abcdef0123456789abcdef/jobs/calculate \
-  -H "Content-Type: application/json" \
-  -d '{
-    "freq": 100,
-    "NumThreads": 2
-  }'
-```
-
-请求体规则与异步接口一致。
-
-旧版 `/api/dcp/v1/jobs/submit` 和 `/api/dcp/v1/jobs/calculate` 在迁移期继续可用，其请求体必须使用 object 类型的 `input_payload`：
-
-```json
-{
-  "plugin_id": "0123456789abcdef0123456789abcdef",
-  "input_payload": {"freq": 100}
-}
-```
-
-响应：
-
-```json
-{
-  "code": 0,
-  "message": "ok",
-  "job_id": "job-20240601-001",
-  "status": "completed",
-  "result": {
-    "output": "插件定义的对象结果"
-  }
-}
-```
-
-#### GET /api/dcp/v1/jobs/status
-
-```bash
-curl "http://127.0.0.1:8710/api/dcp/v1/jobs/status?job_id=<job_id>"
-```
-
-响应：
-
-```json
-{
-  "code": 0,
-  "message": "ok",
-  "found": true,
-  "job_id": "job-20240601-001",
-  "status": "completed",
-  "progress": 1.0
-}
-```
-
-#### GET /api/dcp/v1/algorithms
-
-```bash
-curl http://127.0.0.1:8710/api/dcp/v1/algorithms
-```
-
-响应：
-
-```json
-{
-  "code": 0,
-  "message": "ok",
-  "algorithms": [
-    {"name": "bellhop-tl", "worker_count": 1},
-    {"name": "demo_model-tl", "worker_count": 1}
-  ]
-}
-```
-
-#### GET /api/dcp/v1/models
-
-查询所有 ZIP 插件的 `model_info.json` 元数据。
-
-```bash
-curl http://127.0.0.1:8710/api/dcp/v1/models
-```
-
-响应：
-
-```json
-{
-  "code": 0,
-  "message": "ok",
-  "models": [
-    {
-      "plugin_id": "0123456789abcdef0123456789abcdef",
-      "name": "Bellhop",
-      "version": "V2.0.0",
-      "institution": "Bellhop Acoustic Model",
-      "calc_function_name": "RunBellhop",
-      "function": ["tl", "ray"]
-    }
-  ]
-}
-```
+> **关于 HTTP Method**：brpc 的 RESTful URL 映射本身不声明 Method，`MasterHttpGateway` 会按上表校验。
+> Method 不匹配时返回 HTTP 405。
 
 ### 6. 测试
 
@@ -894,9 +752,8 @@ curl http://127.0.0.1:8710/api/dcp/v1/models
 
 ### 10. 当前约束
 
-- 插件 SDK 版本：`kPluginSdkVersionMajor = 1`，`kPluginSdkVersionMinor = 0`
-- 插件协议版本：`kPluginProtocolVersion = 2`
-- 作业路由通过 `plugin_id`（SHA256）或 catalog `id` 指定目标模型，不再使用 `algorithm` 字段
+- 插件协议版本：`kPluginProtocolVersion = 3`
+- 作业路由统一通过 `route_key` 指定目标模型，不再使用 `plugin_id` 或 `algorithm` 字段
 
 ---
 
@@ -904,41 +761,43 @@ curl http://127.0.0.1:8710/api/dcp/v1/models
 
 ### 概述
 
-DCP 通过 **brpc RESTful mapping** 将 HTTP 请求路由到对应的 Protobuf RPC 方法，使用 **json2pb** 自动完成 JSON ↔ Protobuf 序列化。
+DCP 通过 **brpc RESTful mapping** 将 HTTP 请求路由到对应的 Protobuf RPC 方法。Master 禁用 brpc 自动 body
+转换，由 `MasterHttpGateway` 显式解析请求，并按 Protobuf JSON 映射序列化响应。
 
 | 项目 | 说明 |
 |------|------|
 | **Master 服务端口** | 默认 `8710`（可在 `config/dcp.yaml` 中配置 `port`） |
 | **协议** | HTTP/1.1，请求/响应体均为 JSON |
 | **路径前缀** | `/api/dcp/v1/` |
-| **HTTP Method** | brpc RESTful mapping **不限制** HTTP Method，所有端点对所有 Method 开放，语义由客户端约定 |
-| **序列化** | brpc json2pb 自动处理 JSON ↔ Protobuf 转换 |
+| **HTTP Method** | `MasterHttpGateway` 校验每个入口的 GET/POST 语义 |
+| **序列化** | Gateway 显式解析请求并按 Protobuf JSON 映射输出响应 |
 
 #### 响应 code -> HTTP Status Code 映射
 
 | `code` | HTTP Status | 含义 |
 |--------|-------------|------|
 | 0 | 200 OK | 成功 |
-| 1 | 400 Bad Request | 请求参数无效 |
-| 2 | 404 Not Found | 资源不存在 |
-| 3 | 409 Conflict | 资源冲突 |
-| 4 | 503 Service Unavailable | 服务不可用 |
-| 5 | 504 Gateway Timeout | 计算超时 |
-| 其他 | 500 Internal Server Error | 内部错误 |
+| 1001 | 400 Bad Request | 请求参数无效 |
+| 1002 | 404 Not Found | 资源不存在 |
+| 1003 | 409 Conflict | 资源冲突 |
+| 2002 | 503 Service Unavailable | 服务不可用 |
+| 2003 | 504 Gateway Timeout | 计算超时 |
+| 2001 或其他 | 500 Internal Server Error | 内部错误 |
 
-> **注意**：brpc 的 RESTful mapping 对所有 HTTP Method 开放同一 URL，不区分 GET/POST。读写语义由客户端约定，服务端不做限制。如需强制 Method 白名单，请在 Nginx 等反向代理层配置。
+Method 不匹配时返回 HTTP 405 和结构化 JSON 错误响应。
 
 ### API 端点
 
 #### 1. 提交作业（异步）
 
 ```
-POST /api/dcp/v1/plugins/{plugin_id}/jobs/submit
+POST /api/dcp/v1/plugins/{route_key}/jobs
 ```
 
-提交异步作业，立即返回 `job_id`，客户端后续通过 [`/jobs/status`](#3-查询作业状态) 轮询结果。
+提交异步作业，立即返回 `job_id`，客户端后续通过 [`/jobs/{job_id}`](#3-查询作业状态) 轮询结果。
 
-`plugin_id` 从 URL 获取。请求体直接是插件 JSON object，允许空对象 `{}`。Master 和 Worker 将原始 JSON 文本透传给 Plugin，不解析其中的业务字段。
+`route_key` 从 URL 获取。请求体直接是插件 JSON object，允许空对象 `{}`。Master 和 Worker 将原始 JSON
+文本透传给 Plugin，不解析其中的业务字段。
 
 **请求示例：**
 
@@ -955,7 +814,7 @@ POST /api/dcp/v1/plugins/{plugin_id}/jobs/submit
 | `code` | int32 | 0 = 成功 |
 | `message` | string | 状态描述 |
 | `job_id` | string | 作业唯一 ID |
-| `status` | string | `RUNNING` / `REJECTED` |
+| `status` | string | `PENDING` / `FAILED` |
 
 **成功响应示例：**
 
@@ -964,7 +823,7 @@ POST /api/dcp/v1/plugins/{plugin_id}/jobs/submit
     "code": 0,
     "message": "ok",
     "job_id": "uuid-string",
-    "status": "RUNNING"
+    "status": "PENDING"
 }
 ```
 
@@ -972,10 +831,10 @@ POST /api/dcp/v1/plugins/{plugin_id}/jobs/submit
 
 ```json
 {
-    "code": 2,
-    "message": "no worker supports algorithm: unknown_alg",
-    "job_id": "",
-    "status": "REJECTED"
+    "code": 1002,
+    "message": "route_key 没有可用 Worker",
+    "job_id": "uuid-string",
+    "status": "FAILED"
 }
 ```
 
@@ -991,30 +850,13 @@ POST /api/dcp/v1/plugins/{route_key}/calculate
 
 与异步接口相同：请求体直接是插件 JSON object。
 
-#### 迁移期旧入口
-
-以下入口在上游迁移完成前继续保留：
-
-- `POST /api/dcp/v1/jobs/submit`
-- `POST /api/dcp/v1/jobs/calculate`
-
-旧入口使用 envelope，但 `input_payload` 必须是 JSON object，不接受转义后的 JSON string：
-
-```json
-{
-    "plugin_id": "a1b2c3d4e5f6",
-    "input_payload": {"data": "hello"}
-}
-```
-
 **响应体（JSON）：**
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `code` | int32 | 0 = 成功 |
 | `message` | string | 状态描述 |
-| `job_id` | string | 作业唯一 ID |
-| `status` | string | `SUCCESS` / `FAILED` / `TIMEOUT` |
+| `status` | string | `SUCCESS` / `FAILED` |
 | `result` | object | 插件定义的算法结果，仅 `status=SUCCESS` 时返回 |
 
 **成功响应示例（假设算法返回 `{"output": "hello"}`）：**
@@ -1023,7 +865,6 @@ POST /api/dcp/v1/plugins/{route_key}/calculate
 {
     "code": 0,
     "message": "ok",
-    "job_id": "uuid-string",
     "status": "SUCCESS",
     "result": {
         "output": "hello"
@@ -1035,17 +876,16 @@ POST /api/dcp/v1/plugins/{route_key}/calculate
 
 ```json
 {
-    "code": 5,
+    "code": 2003,
     "message": "calculate timeout",
-    "job_id": "uuid-string",
-    "status": "TIMEOUT"
+    "status": "FAILED"
 }
 ```
 
 #### 3. 查询作业状态
 
 ```
-GET /api/dcp/v1/jobs/status?job_id=<job_id>
+GET /api/dcp/v1/jobs/{job_id}
 ```
 
 通过 `job_id` 查询作业的执行状态和结果。
@@ -1054,9 +894,9 @@ GET /api/dcp/v1/jobs/status?job_id=<job_id>
 
 | 参数 | 位置 | 类型 | 必填 | 说明 |
 |------|------|------|------|------|
-| `job_id` | query string | string | 是 | 由 submit/calculate 返回的作业 ID |
+| `job_id` | URL path | string | 是 | 由异步提交接口返回的作业 ID |
 
-> 同时支持 JSON body 传参 `{"job_id": "..."}`（RPC 兼容），HTTP 请求优先使用 query string。
+> 兼容入口 `GET /api/dcp/v1/jobs/status?job_id=<job_id>` 仍可用。HTTP GET 不需要请求体。
 
 **响应体（JSON）：**
 
@@ -1066,7 +906,7 @@ GET /api/dcp/v1/jobs/status?job_id=<job_id>
 | `message` | string | 状态描述 |
 | `found` | bool | 是否找到该作业 |
 | `job_id` | string | 作业 ID |
-| `status` | string | `PENDING` / `RUNNING` / `SUCCESS` / `FAILED` / `TIMEOUT` |
+| `status` | string | `PENDING` / `RUNNING` / `SUCCESS` / `FAILED` / `UNKNOWN` |
 | `progress` | double | 执行进度（0.0 ~ 1.0） |
 | `result` | object | 算法结果，仅完成后返回 |
 
@@ -1092,12 +932,8 @@ GET /api/dcp/v1/jobs/status?job_id=<job_id>
 
 ```json
 {
-    "code": 2,
-    "message": "job not found",
-    "found": false,
-    "job_id": "",
-    "status": "",
-    "progress": 0.0
+    "code": 1002,
+    "message": "Job 不存在"
 }
 ```
 
@@ -1162,9 +998,9 @@ GET /api/dcp/v1/models
 | `code` | int32 | 0 = 成功 |
 | `message` | string | 状态描述 |
 | `models` | array | 模型列表 |
-| `models[].plugin_id` | string | 插件稳定标识；ZIP 模型为规范化 `model_info.json` 的 SHA256 前 16 字节（32 个小写十六进制字符） |
+| `models[].route_key` | string | 模型的唯一执行路由 |
 | `models[].id` | int32 | catalog `models[].id`，无 catalog 时为 `-1` |
-| `models[].model_info_json` | string | model_info.json 原文 JSON |
+| `models[].model_info` | string | model_info.json 原文 JSON |
 
 **响应示例：**
 
@@ -1174,9 +1010,9 @@ GET /api/dcp/v1/models
     "message": "ok",
     "models": [
         {
-            "plugin_id": "a1b2c3d4e5f6",
+            "route_key": "model/5",
             "id": 5,
-            "model_info_json": "{\"version\":\"1.0\",\"functions\":[\"run\"],\"name\":\"my-model\"}"
+            "model_info": "{\"version\":\"1.0\",\"functions\":[\"run\"],\"name\":\"my-model\"}"
         }
     ]
 }
@@ -1198,17 +1034,17 @@ brpc 框架内置的健康检查端点。Master 启动时用于探测已注册 W
 
 ```bash
 # 提交异步作业
-curl -X POST http://localhost:8710/api/dcp/v1/plugins/a1b2c3d4e5f6/jobs/submit \
+curl -X POST http://localhost:8710/api/dcp/v1/plugins/model/0/jobs \
   -H "Content-Type: application/json" \
   -d '{"data":"hello"}'
 
 # 同步计算
-curl -X POST http://localhost:8710/api/dcp/v1/plugins/a1b2c3d4e5f6/jobs/calculate \
+curl -X POST http://localhost:8710/api/dcp/v1/plugins/model/0/calculate \
   -H "Content-Type: application/json" \
   -d '{"data":"hello"}'
 
 # 查询作业状态
-curl "http://localhost:8710/api/dcp/v1/jobs/status?job_id=xxx"
+curl "http://localhost:8710/api/dcp/v1/jobs/xxx"
 
 # 查询可用算法
 curl http://localhost:8710/api/dcp/v1/algorithms
@@ -1244,9 +1080,9 @@ Worker 和 Standalone 均注册 `PluginRegistryService`，定义于
 
 | RPC 方法 | 用途 |
 |----------|------|
-| `RegisterPlugin` | 插件携带 route_key、plugin_id、instance_id 和 endpoint 主动注册 |
-| `RenewLease` | 插件使用 plugin_id + instance_id 主动续租 |
-| `UnregisterPlugin` | 插件使用 plugin_id + instance_id 条件注销 |
+| `RegisterPlugin` | 插件携带 route_key、instance_id 和 endpoint 主动注册 |
+| `RenewLease` | 插件使用 route_key + instance_id 主动续租 |
+| `UnregisterPlugin` | 插件使用 route_key + instance_id 条件注销 |
 
 这些是 baidu_std RPC 接口，非 HTTP。
 
@@ -1852,7 +1688,7 @@ curl http://127.0.0.1:8710/api/dcp/v1/models
 # 预期：返回 ZIP 插件的 model_info.json 内容
 
 # 提交计算作业
-curl -X POST http://127.0.0.1:8710/api/dcp/v1/plugins/<你的插件ID>/jobs/calculate \
+curl -X POST "http://127.0.0.1:8710/api/dcp/v1/plugins/<route_key>/calculate" \
   -H "Content-Type: application/json" \
   -d '{
     "freq": 100

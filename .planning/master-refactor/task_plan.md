@@ -6,7 +6,7 @@
 
 ## 当前阶段
 
-已完成
+全部阶段已完成
 
 ## 各阶段
 
@@ -73,6 +73,13 @@
 - [x] 仅提交本轮修复文件
 - **状态：** complete
 
+### 阶段 9：最终收尾整改
+- [x] QueryJob 非法 JSON 返回结构化错误响应体
+- [x] 清理 MasterApp 与用户文档中的旧 plugin_id/submit 路由和过期文件描述
+- [x] 执行定向、Debug、Release、全量测试及两轴复审
+- [x] 仅提交本轮收尾文件
+- **状态：** complete
+
 ## 已确认的测试 seam
 
 - `WorkerExecutionPort`：远程 `WorkerClient` 与本地 `StandaloneWorkerExecution` 的统一接口。
@@ -91,8 +98,10 @@
 | 全程强制使用 `cpp-coding-standards` | 用户显式指定；每阶段检查 C++17 兼容、头文件自包含、所有权、并发、错误模型、CMake、格式化及构建测试 |
 | 保留无关工作区改动 | 遵守任务边界，不覆盖用户文件 |
 | 不在本轮修改 Worker RPC Proto | 审查报告将 TOCTOU 定义为独立协议增强，不阻塞本轮修复 |
+| P1/P3 项转入后续任务 | 本轮仅处理最新报告明确建议正式结束前完成的 QueryJob 与文档两项 P2 |
 
 ## 遇到的错误
 
 | 错误 | 尝试次数 | 解决方案 |
 |------|---------:|---------|
+| 真实 brpc GET 客户端不发送请求体，RED 首次得到 404 | 1 | 直接调用 Gateway 的 HTTP Controller seam 覆盖非法 JSON 分支 |

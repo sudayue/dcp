@@ -2,26 +2,31 @@
  * @file MasterHttpServiceTest.cpp
  * @brief Master HTTP 服务集成测试
  *
- * Tests the HTTP API with brpc json2pb automatic serialization.
+ * Tests the HTTP API with Gateway-managed request parsing and Protobuf JSON responses.
  * Request/response JSON fields match protobuf message definitions.
  */
 
-#include <gtest/gtest.h>
-#include "MasterApp.h"
-
+#include <chrono>
 #include <cstring>
+#include <sstream>
 #include <string>
+#include <thread>
 
 #include <brpc/channel.h>
 #include <brpc/controller.h>
-#include <chrono>
-#include <sstream>
-#include <thread>
-
+#include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include "Gateway/MasterHttpGateway.h"
+#include "Job/JobManager.h"
+#include "Job/JobRegistry.h"
+#include "MasterApp.h"
 #include "PortUtils.h"
 #include "RouteWorkerTestServer.h"
+#include "Scheduler/WorkerChannelPool.h"
+#include "Worker/WorkerClient.h"
+#include "Worker/WorkerDirectory.h"
+#include "Worker/WorkerRouter.h"
 
 namespace {
 
@@ -280,6 +285,33 @@ TEST(MasterHttpServiceTest, QueryJob_NotFound)
     ASSERT_EQ(cntl.http_response().status_code(), 404);
 
     app.Stop();
+}
+
+TEST(MasterHttpServiceTest, QueryJob_InvalidJsonReturnsErrorBody)
+{
+    dcp::WorkerDirectory directory;
+    dcp::WorkerChannelPool channelPool(dcp::WorkerChannelOptions{});
+    dcp::WorkerClient workerClient(channelPool);
+    dcp::WorkerRouter workerRouter(directory, workerClient);
+    dcp::JobRegistry jobRegistry;
+    dcp::JobManager jobManager(jobRegistry, workerRouter);
+    dcp::MasterHttpGateway gateway(&workerRouter, &jobManager, &directory);
+    brpc::Controller cntl;
+    cntl.http_request().uri() = "/api/dcp/v1/jobs/status?job_id=job-a";
+    cntl.http_request().set_method(brpc::HTTP_METHOD_GET);
+    cntl.http_request().set_content_type("application/json");
+    cntl.request_attachment().append("{");
+    dcp::v1::QueryJobRequest request;
+    dcp::v1::QueryJobResponse response;
+
+    gateway.QueryJob(&cntl, &request, &response, nullptr);
+
+    ASSERT_EQ(brpc::HTTP_STATUS_BAD_REQUEST, cntl.http_response().status_code());
+    const std::string body = cntl.response_attachment().to_string();
+    ASSERT_FALSE(body.empty());
+    const auto responseJson = nlohmann::json::parse(body);
+    EXPECT_EQ(1001, responseJson.at("code"));
+    EXPECT_EQ("HTTP 请求体不是有效 JSON", responseJson.at("message"));
 }
 
 // ==================== ListAlgorithms tests ====================

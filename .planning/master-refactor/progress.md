@@ -2,6 +2,19 @@
 
 ## 会话：2026-07-22
 
+### 阶段 9：最终收尾整改
+- **状态：** complete
+- 最新审查确认主体重构及上一轮四项整改均正确，本轮仅处理 QueryJob 非法 JSON 响应体与旧路由文档。
+- HTTP Gateway 是计划中已确认的公开 TDD seam；文档以 `kMasterRestfulMapping` 和当前源码为事实来源。
+- Worker RPC 实例校验、SelectRoute 接口收敛、Job ID 冲突处理继续作为后续任务，不在本轮扩大范围。
+- 首次 RED 使用真实 brpc GET 请求发送非法 body，但客户端未传输 GET body，代码进入查询分支并返回 404；测试改为直接调用 Gateway 的 HTTP Controller seam，以精确覆盖解析失败响应。
+- QueryJob 非法 JSON 测试先确认 HTTP 400 但响应 attachment 为空；补写 Protobuf JSON 响应后 GREEN。
+- 已按 `kMasterRestfulMapping`、MasterHttp.proto 和插件注册 Proto 清理 MasterApp.h、Master README、docs README/reference 的旧路由、错误码、字段和配置描述。
+- Standards 复审推动测试使用完整有效依赖装配，并清理文档中的自动 json2pb、旧协议版本、无效 SDK 常量和重复 HTTP 细节；Spec 复审确认两项 P2 均完整落地且没有扩展到后续 P1/P3。
+- Standards 与 Spec 最终复审均无剩余问题，clang-format dry-run 与 `git diff --check` 通过。
+- Master HTTP 集成测试 10/10 通过；最终 Debug、Release 构建通过，32/32 全量测试通过，无新增源码编译警告。
+- Release CMake 配置提示缓存中的 `CMAKE_TOOLCHAIN_FILE` 未被使用，未影响 Conan toolchain、编译或测试，评估为可接受的构建缓存提示。
+
 ### 阶段 8：审查报告问题修复
 - **状态：** complete
 - 用户要求修复 `docs/DCPMaster模块重构代码审查报告.md` 中发现的问题。
