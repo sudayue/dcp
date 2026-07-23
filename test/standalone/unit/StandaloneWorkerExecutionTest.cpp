@@ -40,7 +40,9 @@ TEST(StandaloneWorkerExecutionTest, LocalWorkerSnapshotDoesNotExpire)
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
 
     EXPECT_TRUE(directory.IsWorkerAvailable("standalone-local", "standalone-instance"));
-    EXPECT_TRUE(directory.SelectRoute("model/7").has_value());
+    const WorkerRouteSelectionResult selection = directory.SelectRouteForTask("model/7");
+    EXPECT_EQ(WorkerRouteSelectionStatus::kReady, selection.status);
+    ASSERT_TRUE(selection.target.has_value());
 }
 
 TEST(StandaloneWorkerExecutionTest, LocalWorkerJobIsNotFailedBySnapshotTtl)

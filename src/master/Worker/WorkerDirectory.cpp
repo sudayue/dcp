@@ -124,12 +124,6 @@ SnapshotApplyResult WorkerDirectory::ApplySnapshot(const WorkerPluginSnapshot& s
     return {SnapshotApplyStatus::kApplied, "快照已应用"};
 }
 
-std::optional<WorkerDispatchTarget> WorkerDirectory::SelectRoute(
-    const std::string& routeKey, const std::unordered_set<std::string>& excludedEndpoints)
-{
-    return SelectRouteForTask(routeKey, excludedEndpoints).target;
-}
-
 WorkerRouteSelectionResult WorkerDirectory::SelectRouteForTask(const std::string& routeKey,
                                                                const std::unordered_set<std::string>& excludedEndpoints)
 {

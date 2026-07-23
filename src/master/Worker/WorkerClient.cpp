@@ -29,6 +29,7 @@ RouteJobDispatchResult WorkerClient::StartTask(const StartTaskCommand& command)
     request.set_job_id(command.jobId);
     request.set_route_key(command.routeKey);
     request.set_payload_json(command.payloadJson);
+    request.set_expected_worker_instance_id(command.target.workerInstanceId);
     dcp::v1::StartTaskResponse response;
     stub.StartTask(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
@@ -49,6 +50,7 @@ RouteCalculationDispatchResult WorkerClient::CalculateTask(const CalculateTaskCo
     dcp::v1::CalculateTaskRequest request;
     request.set_route_key(command.routeKey);
     request.set_payload_json(command.payloadJson);
+    request.set_expected_worker_instance_id(command.target.workerInstanceId);
     dcp::v1::CalculateTaskResponse response;
     stub.CalculateTask(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
@@ -75,11 +77,16 @@ RefreshTaskResult WorkerClient::GetTask(const GetTaskCommand& command)
     controller.set_timeout_ms(m_options.getTaskTimeoutMs);
     dcp::v1::GetTaskRequest request;
     request.set_job_id(command.jobId);
+    request.set_expected_worker_instance_id(command.target.workerInstanceId);
     dcp::v1::GetTaskResponse response;
     stub.GetTask(&controller, &request, &response, nullptr);
-    if (controller.Failed() || response.status().code() != dcp::v1::OPERATION_CODE_OK ||
-        response.job_id() != command.jobId || response.state() == dcp::v1::JOB_STATE_UNSPECIFIED ||
-        response.progress_percent() > 100) {
+    if (controller.Failed()) {
+        return result;
+    }
+    result.code = response.status().code();
+    result.message = response.status().message();
+    if (result.code != dcp::v1::OPERATION_CODE_OK || response.job_id() != command.jobId ||
+        response.state() == dcp::v1::JOB_STATE_UNSPECIFIED || response.progress_percent() > 100) {
         return result;
     }
 

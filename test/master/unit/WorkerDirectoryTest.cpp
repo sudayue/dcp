@@ -52,7 +52,9 @@ TEST(WorkerDirectoryTest, FirstSnapshotRebuildsMissingWorkerSession)
 
     EXPECT_EQ(SnapshotApplyStatus::kApplied, result.status);
     EXPECT_TRUE(directory.IsWorkerAvailable("worker-a", "instance-a"));
-    ASSERT_TRUE(directory.SelectRoute("model/1").has_value());
+    const WorkerRouteSelectionResult selection = directory.SelectRouteForTask("model/1");
+    EXPECT_EQ(WorkerRouteSelectionStatus::kReady, selection.status);
+    ASSERT_TRUE(selection.target.has_value());
 }
 
 TEST(WorkerDirectoryTest, ApplySnapshotAppliesFirstAndDuplicatesSameRevision)
@@ -63,7 +65,9 @@ TEST(WorkerDirectoryTest, ApplySnapshotAppliesFirstAndDuplicatesSameRevision)
 
     EXPECT_EQ(SnapshotApplyStatus::kApplied, directory.ApplySnapshot(snapshot).status);
     EXPECT_EQ(SnapshotApplyStatus::kDuplicate, directory.ApplySnapshot(snapshot).status);
-    ASSERT_TRUE(directory.SelectRoute("model/1").has_value());
+    const WorkerRouteSelectionResult selection = directory.SelectRouteForTask("model/1");
+    EXPECT_EQ(WorkerRouteSelectionStatus::kReady, selection.status);
+    ASSERT_TRUE(selection.target.has_value());
 }
 
 TEST(WorkerDirectoryTest, StaleSnapshotDoesNotRollbackState)
@@ -76,8 +80,8 @@ TEST(WorkerDirectoryTest, StaleSnapshotDoesNotRollbackState)
     EXPECT_EQ(SnapshotApplyStatus::kStale,
               directory.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/old")).status);
 
-    ASSERT_TRUE(directory.SelectRoute("model/new").has_value());
-    EXPECT_FALSE(directory.SelectRoute("model/old").has_value());
+    EXPECT_EQ(WorkerRouteSelectionStatus::kReady, directory.SelectRouteForTask("model/new").status);
+    EXPECT_EQ(WorkerRouteSelectionStatus::kNotFound, directory.SelectRouteForTask("model/old").status);
 }
 
 TEST(WorkerDirectoryTest, SameRevisionDifferentContentIsConflict)
@@ -88,8 +92,8 @@ TEST(WorkerDirectoryTest, SameRevisionDifferentContentIsConflict)
               directory.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/1")).status);
     EXPECT_EQ(SnapshotApplyStatus::kConflict,
               directory.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/2")).status);
-    ASSERT_TRUE(directory.SelectRoute("model/1").has_value());
-    EXPECT_FALSE(directory.SelectRoute("model/2").has_value());
+    EXPECT_EQ(WorkerRouteSelectionStatus::kReady, directory.SelectRouteForTask("model/1").status);
+    EXPECT_EQ(WorkerRouteSelectionStatus::kNotFound, directory.SelectRouteForTask("model/2").status);
 }
 
 TEST(WorkerDirectoryTest, PluginDirectoryFieldsParticipateInSnapshotAndViews)
@@ -129,8 +133,8 @@ TEST(WorkerDirectoryTest, NewWorkerInstanceCanRestartRevisionFromOne)
     directory.RegisterWorker("worker-a", "instance-new");
     ASSERT_TRUE(directory.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-new", 1, "model/new")).IsAccepted());
 
-    EXPECT_FALSE(directory.SelectRoute("model/old").has_value());
-    ASSERT_TRUE(directory.SelectRoute("model/new").has_value());
+    EXPECT_EQ(WorkerRouteSelectionStatus::kNotFound, directory.SelectRouteForTask("model/old").status);
+    EXPECT_EQ(WorkerRouteSelectionStatus::kReady, directory.SelectRouteForTask("model/new").status);
 }
 
 TEST(WorkerDirectoryTest, SnapshotRouteChangeRemovesOldRouteFromSelection)
@@ -153,7 +157,7 @@ TEST(WorkerDirectoryTest, ApplySnapshotRejectsUnregisteredInstance)
     directory.RegisterWorker("worker-a", "instance-a");
     EXPECT_EQ(SnapshotApplyStatus::kInvalid,
               directory.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-other", 1, "model/1")).status);
-    EXPECT_FALSE(directory.SelectRoute("model/1").has_value());
+    EXPECT_EQ(WorkerRouteSelectionStatus::kNotFound, directory.SelectRouteForTask("model/1").status);
 }
 
 TEST(WorkerDirectoryTest, ApplySnapshotRejectsInvalidRouteKey)
@@ -164,7 +168,7 @@ TEST(WorkerDirectoryTest, ApplySnapshotRejectsInvalidRouteKey)
     snapshot.supportedRouteKeys.front() = "invalid//route";
 
     EXPECT_EQ(SnapshotApplyStatus::kInvalid, directory.ApplySnapshot(snapshot).status);
-    EXPECT_FALSE(directory.SelectRoute("invalid//route").has_value());
+    EXPECT_EQ(WorkerRouteSelectionStatus::kNotFound, directory.SelectRouteForTask("invalid//route").status);
 }
 
 TEST(WorkerDirectoryTest, ApplySnapshotRejectsBadTaskCounts)
@@ -187,15 +191,17 @@ TEST(WorkerDirectoryTest, SelectRouteHonorsRouteKeyAndExclusion)
     ASSERT_TRUE(directory.ApplySnapshot(MakeRouteSnapshot("worker-y", "instance-y", 1, "route-y")).IsAccepted());
     ASSERT_TRUE(directory.ApplySnapshot(MakeRouteSnapshot("worker-x2", "instance-x2", 1, "route-x")).IsAccepted());
 
-    const auto first = directory.SelectRoute("route-x");
-    ASSERT_TRUE(first.has_value());
-    EXPECT_NE("worker-y", first->endpoint);
+    const WorkerRouteSelectionResult first = directory.SelectRouteForTask("route-x");
+    EXPECT_EQ(WorkerRouteSelectionStatus::kReady, first.status);
+    ASSERT_TRUE(first.target.has_value());
+    EXPECT_NE("worker-y", first.target->endpoint);
 
-    const std::unordered_set<std::string> excluded{first->endpoint};
-    const auto second = directory.SelectRoute("route-x", excluded);
-    ASSERT_TRUE(second.has_value());
-    EXPECT_NE(first->endpoint, second->endpoint);
-    EXPECT_FALSE(directory.SelectRoute("route-y", {"worker-y"}).has_value());
+    const std::unordered_set<std::string> excluded{first.target->endpoint};
+    const WorkerRouteSelectionResult second = directory.SelectRouteForTask("route-x", excluded);
+    EXPECT_EQ(WorkerRouteSelectionStatus::kReady, second.status);
+    ASSERT_TRUE(second.target.has_value());
+    EXPECT_NE(first.target->endpoint, second.target->endpoint);
+    EXPECT_EQ(WorkerRouteSelectionStatus::kUnavailable, directory.SelectRouteForTask("route-y", {"worker-y"}).status);
 }
 
 TEST(WorkerDirectoryTest, SelectRouteRoundRobinsAmongEqualLoadWorkers)
@@ -210,10 +216,11 @@ TEST(WorkerDirectoryTest, SelectRouteRoundRobinsAmongEqualLoadWorkers)
 
     std::unordered_set<std::string> seen;
     for (int requestIndex = 0; requestIndex < 100; ++requestIndex) {
-        const auto target = directory.SelectRoute("route-x");
-        ASSERT_TRUE(target.has_value());
-        EXPECT_NE("worker-y", target->endpoint);
-        seen.insert(target->endpoint);
+        const WorkerRouteSelectionResult selection = directory.SelectRouteForTask("route-x");
+        EXPECT_EQ(WorkerRouteSelectionStatus::kReady, selection.status);
+        ASSERT_TRUE(selection.target.has_value());
+        EXPECT_NE("worker-y", selection.target->endpoint);
+        seen.insert(selection.target->endpoint);
     }
     EXPECT_EQ(2U, seen.size());
 }
@@ -241,7 +248,6 @@ TEST(WorkerDirectoryTest, ExpiredSnapshotIsNotSelectable)
     ASSERT_TRUE(directory.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/1")).IsAccepted());
 
     std::this_thread::sleep_for(std::chrono::milliseconds(15));
-    EXPECT_FALSE(directory.SelectRoute("model/1").has_value());
     EXPECT_EQ(WorkerRouteSelectionStatus::kNotFound, directory.SelectRouteForTask("model/1").status);
     EXPECT_FALSE(directory.IsWorkerAvailable("worker-a", "instance-a"));
 }
@@ -255,7 +261,7 @@ TEST(WorkerDirectoryTest, VeryLargeSnapshotTtlDoesNotOverflow)
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
     EXPECT_TRUE(directory.IsWorkerAvailable("worker-a", "instance-a"));
-    EXPECT_TRUE(directory.SelectRoute("model/1").has_value());
+    EXPECT_EQ(WorkerRouteSelectionStatus::kReady, directory.SelectRouteForTask("model/1").status);
 }
 
 TEST(WorkerDirectoryTest, NonPositiveSnapshotTtlExpiresImmediatelyWithoutOverflow)
@@ -265,7 +271,7 @@ TEST(WorkerDirectoryTest, NonPositiveSnapshotTtlExpiresImmediatelyWithoutOverflo
     ASSERT_TRUE(directory.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/1")).IsAccepted());
 
     EXPECT_FALSE(directory.IsWorkerAvailable("worker-a", "instance-a"));
-    EXPECT_FALSE(directory.SelectRoute("model/1").has_value());
+    EXPECT_EQ(WorkerRouteSelectionStatus::kNotFound, directory.SelectRouteForTask("model/1").status);
 }
 
 TEST(WorkerDirectoryTest, SelectRouteExcludesFullWorkerAndDuplicateRefreshesFreshness)
@@ -282,9 +288,10 @@ TEST(WorkerDirectoryTest, SelectRouteExcludesFullWorkerAndDuplicateRefreshesFres
     EXPECT_EQ(SnapshotApplyStatus::kDuplicate, directory.ApplySnapshot(readySnapshot).status);
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
-    const auto selected = directory.SelectRoute("model/1");
-    ASSERT_TRUE(selected.has_value());
-    EXPECT_EQ("worker-ready", selected->endpoint);
+    const WorkerRouteSelectionResult selected = directory.SelectRouteForTask("model/1");
+    EXPECT_EQ(WorkerRouteSelectionStatus::kReady, selected.status);
+    ASSERT_TRUE(selected.target.has_value());
+    EXPECT_EQ("worker-ready", selected.target->endpoint);
 }
 
 TEST(WorkerDirectoryTest, IsWorkerAvailableReflectsRegistrationAndFreshness)
@@ -308,7 +315,7 @@ TEST(WorkerDirectoryTest, UnregisterWorkerRemovesWorker)
     EXPECT_FALSE(directory.UnregisterWorker("worker-a", "instance-other"));
     EXPECT_TRUE(directory.UnregisterWorker("worker-a", "instance-a"));
     EXPECT_FALSE(directory.HasWorker("worker-a"));
-    EXPECT_FALSE(directory.SelectRoute("model/1").has_value());
+    EXPECT_EQ(WorkerRouteSelectionStatus::kNotFound, directory.SelectRouteForTask("model/1").status);
 }
 
 TEST(WorkerDirectoryTest, UnregisterWorkerRejectsEmptyInstanceId)
@@ -319,7 +326,7 @@ TEST(WorkerDirectoryTest, UnregisterWorkerRejectsEmptyInstanceId)
 
     EXPECT_FALSE(directory.UnregisterWorker("worker-a", ""));
     EXPECT_TRUE(directory.HasWorker("worker-a"));
-    EXPECT_TRUE(directory.SelectRoute("model/1").has_value());
+    EXPECT_EQ(WorkerRouteSelectionStatus::kReady, directory.SelectRouteForTask("model/1").status);
 }
 
 }  // namespace

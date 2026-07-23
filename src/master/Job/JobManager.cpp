@@ -6,6 +6,7 @@
 #include "JobManager.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <mutex>
@@ -20,6 +21,7 @@ namespace dcp {
 namespace {
 
 constexpr auto kMaximumSweepInterval = std::chrono::milliseconds(std::numeric_limits<std::int64_t>::max() / 1000);
+constexpr std::size_t kMaximumJobIdGenerationAttempts = 3;
 
 }  // namespace
 
@@ -45,7 +47,6 @@ RouteJobStartResult JobManager::StartJob(const std::string& routeKey, const std:
         return {dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "route_key 或 JSON payload 无效", ""};
     }
 
-    const std::string jobId = m_jobIdGenerator();
     const WorkerRouteSelectionResult selection = m_workerRouter.ResolveRoute(routeKey);
     if (!selection.target.has_value()) {
         const bool routeNotFound = selection.status == WorkerRouteSelectionStatus::kNotFound;
@@ -53,29 +54,52 @@ RouteJobStartResult JobManager::StartJob(const std::string& routeKey, const std:
             routeNotFound ? dcp::v1::OPERATION_CODE_NOT_FOUND : dcp::v1::OPERATION_CODE_UNAVAILABLE;
         const std::string errorMessage =
             routeNotFound ? "route_key 没有可用 Worker" : "支持 route_key 的 Worker 均已满载";
-        if (!m_jobRegistry.CreateFailedJob(jobId, routeKey, errorMessage)) {
-            return {dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "无法创建 Job 记录", jobId};
+        const std::optional<std::string> jobId = CreateFailedJob(routeKey, errorMessage);
+        if (!jobId.has_value()) {
+            return {dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "无法创建 Job 记录", ""};
         }
-        return {errorCode, errorMessage, jobId};
+        return {errorCode, errorMessage, *jobId};
     }
 
-    JobRecord record;
-    record.jobId = jobId;
-    record.routeKey = routeKey;
-    record.workerEndpoint = selection.target->endpoint;
-    record.workerInstanceId = selection.target->workerInstanceId;
-    record.updatedAt = std::chrono::steady_clock::now();
-    if (!m_jobRegistry.CreatePendingJob(record)) {
-        return {dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "无法创建 Job 记录", jobId};
+    const std::optional<std::string> jobId = CreatePendingJob(*selection.target, routeKey);
+    if (!jobId.has_value()) {
+        return {dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "无法创建 Job 记录", ""};
     }
 
     const RouteJobDispatchResult dispatchResult =
-        m_workerRouter.StartTask(*selection.target, jobId, routeKey, payloadJson);
+        m_workerRouter.StartTask(*selection.target, *jobId, routeKey, payloadJson);
     if (dispatchResult.code != dcp::v1::OPERATION_CODE_OK) {
-        m_jobRegistry.ApplyDispatchFailure(jobId, dispatchResult.message);
-        return {dispatchResult.code, dispatchResult.message, jobId};
+        m_jobRegistry.ApplyDispatchFailure(*jobId, dispatchResult.message);
+        return {dispatchResult.code, dispatchResult.message, *jobId};
     }
-    return {dcp::v1::OPERATION_CODE_OK, "任务已接受", jobId};
+    return {dcp::v1::OPERATION_CODE_OK, "任务已接受", *jobId};
+}
+
+std::optional<std::string> JobManager::CreatePendingJob(const WorkerDispatchTarget& target, const std::string& routeKey)
+{
+    for (std::size_t attempt = 0; attempt < kMaximumJobIdGenerationAttempts; ++attempt) {
+        JobRecord record;
+        record.jobId = m_jobIdGenerator();
+        record.routeKey = routeKey;
+        record.workerEndpoint = target.endpoint;
+        record.workerInstanceId = target.workerInstanceId;
+        record.updatedAt = std::chrono::steady_clock::now();
+        if (m_jobRegistry.CreatePendingJob(record)) {
+            return record.jobId;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> JobManager::CreateFailedJob(const std::string& routeKey, const std::string& errorMessage)
+{
+    for (std::size_t attempt = 0; attempt < kMaximumJobIdGenerationAttempts; ++attempt) {
+        const std::string jobId = m_jobIdGenerator();
+        if (m_jobRegistry.CreateFailedJob(jobId, routeKey, errorMessage)) {
+            return jobId;
+        }
+    }
+    return std::nullopt;
 }
 
 std::optional<MasterJobRecord> JobManager::GetJob(const std::string& jobId)
@@ -93,6 +117,12 @@ std::optional<MasterJobRecord> JobManager::GetJob(const std::string& jobId)
     }
 
     const RefreshTaskResult refreshResult = m_workerRouter.GetTask(target, jobId);
+    if (refreshResult.code == dcp::v1::OPERATION_CODE_UNAVAILABLE) {
+        const std::string errorMessage =
+            refreshResult.message.empty() ? "绑定 Worker 实例已变更" : refreshResult.message;
+        m_jobRegistry.FailJobsForWorker(target.endpoint, target.workerInstanceId, errorMessage);
+        return m_jobRegistry.FindJob(jobId);
+    }
     if (refreshResult.fetched) {
         m_jobRegistry.ApplyWorkerRefresh(jobId, target, refreshResult);
     }

@@ -64,11 +64,14 @@ struct RouteCalculationDispatchResult
 /**
  * @brief 从绑定 Worker 拉取的任务快照
  *
- * fetched=false 表示未取得有效快照，调用方必须保留当前 Job 投影。
+ * fetched=false 表示未取得有效快照；code/message 区分远端业务失败与普通无快照，
+ * 调用方仅在没有明确失败时保留当前 Job 投影。
  */
 struct RefreshTaskResult
 {
     bool fetched = false;
+    dcp::v1::OperationCode code = dcp::v1::OPERATION_CODE_UNSPECIFIED;
+    std::string message;
     dcp::v1::JobState state = dcp::v1::JOB_STATE_UNSPECIFIED;
     std::uint32_t progressPercent = 0;
     google::protobuf::Struct result;

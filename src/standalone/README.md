@@ -23,4 +23,5 @@ StandaloneApp
 Standalone 不扫描、解压或拉起插件。`dcp_model_manager` 或 `dcp_plugin_host` 由部署系统启动后，向
 Standalone 的 `PluginRegService` 注册。
 
-配置字段由 `StandaloneConfig.cpp` 读取和校验，`StandaloneApp.cpp` 只负责组件装配与生命周期。
+配置字段由 `StandaloneApp.cpp::LoadStandaloneProcessConfig` 读取和校验，`StandaloneApp` 同时负责组件装配与
+生命周期。

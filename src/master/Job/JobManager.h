@@ -74,6 +74,12 @@ public:
     void Stop();
 
 private:
+    /** @brief 有限次生成 Job ID，直到成功创建固定 Worker 绑定记录 */
+    std::optional<std::string> CreatePendingJob(const WorkerDispatchTarget& target, const std::string& routeKey);
+
+    /** @brief 有限次生成 Job ID，直到成功创建无 Worker 绑定的失败记录 */
+    std::optional<std::string> CreateFailedJob(const std::string& routeKey, const std::string& errorMessage);
+
     static bool IsTerminal(dcp::v1::JobState state);
     static void* SweepRoutine(void* argument);
 

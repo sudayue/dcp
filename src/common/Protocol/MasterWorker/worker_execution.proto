@@ -20,6 +20,7 @@ message StartTaskRequest {
     string job_id = 1;
     string route_key = 2;
     string payload_json = 3;
+    string expected_worker_instance_id = 4;
 }
 
 message StartTaskResponse {
@@ -28,6 +29,7 @@ message StartTaskResponse {
 
 message GetTaskRequest {
     string job_id = 1;
+    string expected_worker_instance_id = 2;
 }
 
 message GetTaskResponse {
@@ -42,6 +44,7 @@ message GetTaskResponse {
 message CalculateTaskRequest {
     string route_key = 1;
     string payload_json = 2;
+    string expected_worker_instance_id = 3;
 }
 
 message CalculateTaskResponse {

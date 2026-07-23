@@ -115,6 +115,96 @@ TEST(JobManagerTest, RegistryInsertFailureDoesNotCallWorker)
     const RouteJobStartResult result = manager.StartJob("model/7", "{}");
 
     EXPECT_EQ(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, result.code);
+    EXPECT_TRUE(result.jobId.empty());
+    EXPECT_EQ(0, execution.startCount);
+}
+
+TEST(JobManagerTest, PendingJobIdCollisionRetriesWithoutReselectingOrRedispatching)
+{
+    WorkerDirectory directory;
+    RegisterManagerRoute(&directory);
+    directory.RegisterWorker("worker-b", "instance-b");
+    WorkerPluginSnapshot secondSnapshot;
+    secondSnapshot.endpoint = "worker-b";
+    secondSnapshot.workerInstanceId = "instance-b";
+    secondSnapshot.revision = 1;
+    secondSnapshot.supportedRouteKeys.push_back("model/7");
+    secondSnapshot.maxTasks = 4;
+    ASSERT_TRUE(directory.ApplySnapshot(secondSnapshot).IsAccepted());
+    test::FakeWorkerExecutionPort execution;
+    WorkerRouter router(directory, execution);
+    JobRegistry registry;
+    JobRecord existingRecord;
+    existingRecord.jobId = "duplicate-job";
+    existingRecord.routeKey = "model/7";
+    existingRecord.workerEndpoint = "worker-a";
+    existingRecord.workerInstanceId = "instance-a";
+    ASSERT_TRUE(registry.CreatePendingJob(existingRecord));
+    int generationCount = 0;
+    JobManager manager(registry, router, std::chrono::seconds(1), std::chrono::seconds(2), [&generationCount]() {
+        ++generationCount;
+        return generationCount == 1 ? "duplicate-job" : "unique-job";
+    });
+
+    const RouteJobStartResult result = manager.StartJob("model/7", "{}");
+
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, result.code);
+    EXPECT_EQ("unique-job", result.jobId);
+    EXPECT_EQ(2, generationCount);
+    EXPECT_EQ(1, execution.startCount);
+    const auto insertedRecord = registry.FindJob("unique-job");
+    ASSERT_TRUE(insertedRecord.has_value());
+    EXPECT_EQ(execution.lastStartCommand.target.endpoint, insertedRecord->workerEndpoint);
+    const WorkerRouteSelectionResult nextSelection = router.ResolveRoute("model/7");
+    ASSERT_TRUE(nextSelection.target.has_value());
+    EXPECT_NE(execution.lastStartCommand.target.endpoint, nextSelection.target->endpoint);
+}
+
+TEST(JobManagerTest, FailedJobIdCollisionRetriesAndRemainsQueryable)
+{
+    WorkerDirectory directory;
+    test::FakeWorkerExecutionPort execution;
+    WorkerRouter router(directory, execution);
+    JobRegistry registry;
+    ASSERT_TRUE(registry.CreateFailedJob("duplicate-job", "model/existing", "已有失败记录"));
+    int generationCount = 0;
+    JobManager manager(registry, router, std::chrono::seconds(1), std::chrono::seconds(2), [&generationCount]() {
+        ++generationCount;
+        return generationCount == 1 ? "duplicate-job" : "unique-job";
+    });
+
+    const RouteJobStartResult result = manager.StartJob("model/missing", "{}");
+
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, result.code);
+    EXPECT_EQ("unique-job", result.jobId);
+    EXPECT_EQ(2, generationCount);
+    EXPECT_EQ(0, execution.startCount);
+    const auto record = manager.GetJob("unique-job");
+    ASSERT_TRUE(record.has_value());
+    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, record->state);
+    EXPECT_EQ("route_key 没有可用 Worker", record->errorMessage);
+}
+
+TEST(JobManagerTest, FailedJobIdCollisionExhaustionReturnsNoJobId)
+{
+    WorkerDirectory directory;
+    test::FakeWorkerExecutionPort execution;
+    WorkerRouter router(directory, execution);
+    JobRegistry registry;
+    ASSERT_TRUE(registry.CreateFailedJob("duplicate-job", "model/existing", "已有失败记录"));
+    int generationCount = 0;
+    JobManager manager(registry, router, std::chrono::seconds(1), std::chrono::seconds(2), [&generationCount]() {
+        ++generationCount;
+        return "duplicate-job";
+    });
+
+    const RouteJobStartResult result = manager.StartJob("model/missing", "{}");
+
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, result.code);
+    EXPECT_EQ("无法创建 Job 记录", result.message);
+    EXPECT_TRUE(result.jobId.empty());
+    EXPECT_EQ(3, generationCount);
+    EXPECT_EQ(1U, registry.JobCount());
     EXPECT_EQ(0, execution.startCount);
 }
 
@@ -220,6 +310,26 @@ TEST(JobManagerTest, UnavailableBoundWorkerFailsJobOnQuery)
     ASSERT_TRUE(record.has_value());
     EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, record->state);
     EXPECT_EQ(0, execution.getCount);
+}
+
+TEST(JobManagerTest, WorkerRefreshInstanceMismatchFailsBoundJob)
+{
+    WorkerDirectory directory;
+    RegisterManagerRoute(&directory);
+    test::FakeWorkerExecutionPort execution;
+    execution.refreshResult.code = dcp::v1::OPERATION_CODE_UNAVAILABLE;
+    execution.refreshResult.message = "Worker 实例已变更";
+    WorkerRouter router(directory, execution);
+    JobRegistry registry;
+    JobManager manager(registry, router, std::chrono::milliseconds(1000), std::chrono::milliseconds(0));
+    const RouteJobStartResult started = manager.StartJob("model/7", "{}");
+
+    const auto record = manager.GetJob(started.jobId);
+
+    ASSERT_TRUE(record.has_value());
+    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, record->state);
+    EXPECT_EQ("Worker 实例已变更", record->errorMessage);
+    EXPECT_EQ(1, execution.getCount);
 }
 
 TEST(JobManagerTest, LifecycleStartAndStopAreIdempotent)

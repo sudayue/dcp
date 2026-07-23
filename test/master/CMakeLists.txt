@@ -41,6 +41,12 @@ dcp_add_gtest(dcp_master_worker_client_test
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
 
+dcp_add_gtest(dcp_master_worker_instance_routing_test
+    SOURCES integration/WorkerInstanceRoutingTest.cpp
+    INCLUDES ${DCP_MASTER_WORKER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp::brpc dcp::protocol
+)
+
 dcp_add_gtest(dcp_master_worker_directory_test
     SOURCES unit/WorkerDirectoryTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
@@ -113,6 +119,7 @@ message(STATUS "Master module tests configured:")
 message(STATUS "  - dcp_master_config_test (unit)")
 message(STATUS "  - dcp_master_channel_manager_test (unit)")
 message(STATUS "  - dcp_master_worker_client_test (unit)")
+message(STATUS "  - dcp_master_worker_instance_routing_test (integration)")
 message(STATUS "  - dcp_master_worker_directory_test (unit)")
 message(STATUS "  - dcp_master_job_registry_test (unit)")
 message(STATUS "  - dcp_master_worker_router_test (unit)")

@@ -108,7 +108,7 @@ bool WorkerApp::Start()
 
     // 步骤 2：启动 RPC Server，同时暴露任务服务和插件注册服务。
     m_rpcServer.reset(new brpc::Server());
-    m_workerExecutionService.reset(new WorkerExecutionServiceImpl(&m_workerComponent));
+    m_workerExecutionService.reset(new WorkerExecutionServiceImpl(&m_workerComponent, m_workerInstanceId));
 
     if (m_rpcServer->AddService(m_workerExecutionService.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("WorkerExecutionService 注册到 RPC Server 失败");

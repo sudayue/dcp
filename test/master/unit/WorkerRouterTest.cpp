@@ -17,6 +17,7 @@ TEST(WorkerRouterTest, ExecutionResultTypesPreserveDefaultSemantics)
     EXPECT_EQ(dcp::v1::OPERATION_CODE_UNAVAILABLE, calculationResult.code);
     EXPECT_TRUE(calculationResult.result.fields().empty());
     EXPECT_FALSE(refreshResult.fetched);
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_UNSPECIFIED, refreshResult.code);
     EXPECT_EQ(dcp::v1::JOB_STATE_UNSPECIFIED, refreshResult.state);
     EXPECT_TRUE(refreshResult.result.fields().empty());
 }

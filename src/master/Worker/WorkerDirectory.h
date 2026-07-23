@@ -104,10 +104,6 @@ public:
     /** @brief 幂等应用 route_key 快照（含 PluginDescriptor 校验与模型冲突检测） */
     SnapshotApplyResult ApplySnapshot(const WorkerPluginSnapshot& snapshot);
 
-    /** @brief 按 route_key 和负载选择新任务 Worker */
-    std::optional<WorkerDispatchTarget> SelectRoute(const std::string& routeKey,
-                                                    const std::unordered_set<std::string>& excludedEndpoints = {});
-
     /** @brief 按 route_key 和负载选择 Worker，并区分路由不存在与满载 */
     WorkerRouteSelectionResult SelectRouteForTask(const std::string& routeKey,
                                                   const std::unordered_set<std::string>& excludedEndpoints = {});

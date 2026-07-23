@@ -22,6 +22,7 @@ public:
         lastJobId = request->job_id();
         lastRouteKey = request->route_key();
         lastPayloadJson = request->payload_json();
+        lastExpectedWorkerInstanceId = request->expected_worker_instance_id();
         response->mutable_status()->set_code(startCode);
         response->mutable_status()->set_message("start-result");
     }
@@ -32,6 +33,7 @@ public:
         brpc::ClosureGuard doneGuard(done);
         lastRouteKey = request->route_key();
         lastPayloadJson = request->payload_json();
+        lastExpectedWorkerInstanceId = request->expected_worker_instance_id();
         response->mutable_status()->set_code(calculateCode);
         response->mutable_status()->set_message("calculate-result");
         (*response->mutable_result()->mutable_fields())["value"].set_string_value("calculated");
@@ -42,6 +44,7 @@ public:
     {
         brpc::ClosureGuard doneGuard(done);
         lastJobId = request->job_id();
+        lastExpectedWorkerInstanceId = request->expected_worker_instance_id();
         response->mutable_status()->set_code(getCode);
         response->mutable_status()->set_message("get-result");
         response->set_job_id(responseJobId.empty() ? request->job_id() : responseJobId);
@@ -61,6 +64,7 @@ public:
     std::string lastJobId;
     std::string lastRouteKey;
     std::string lastPayloadJson;
+    std::string lastExpectedWorkerInstanceId;
 };
 
 class WorkerClientTest : public ::testing::Test
@@ -110,6 +114,7 @@ TEST_F(WorkerClientTest, MapsStartAndCalculateRequestsAndResponses)
     EXPECT_EQ("start-result", startResult.message);
     EXPECT_EQ("job-a", m_service.lastJobId);
     EXPECT_EQ("model/7", m_service.lastRouteKey);
+    EXPECT_EQ("instance-a", m_service.lastExpectedWorkerInstanceId);
 
     const RouteCalculationDispatchResult calculationResult =
         m_client->CalculateTask(CalculateTaskCommand{Target(), "model/8", R"({"input":2})"});
@@ -118,18 +123,23 @@ TEST_F(WorkerClientTest, MapsStartAndCalculateRequestsAndResponses)
     EXPECT_EQ("calculated", calculationResult.result.fields().at("value").string_value());
     EXPECT_EQ("model/8", m_service.lastRouteKey);
     EXPECT_EQ(R"({"input":2})", m_service.lastPayloadJson);
+    EXPECT_EQ("instance-a", m_service.lastExpectedWorkerInstanceId);
 }
 
 TEST_F(WorkerClientTest, FetchesOnlyValidSuccessfulTaskSnapshots)
 {
     const RefreshTaskResult fetched = m_client->GetTask(GetTaskCommand{Target(), "job-a"});
     ASSERT_TRUE(fetched.fetched);
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, fetched.code);
+    EXPECT_EQ("instance-a", m_service.lastExpectedWorkerInstanceId);
     EXPECT_EQ(dcp::v1::JOB_STATE_SUCCEEDED, fetched.state);
     EXPECT_EQ(100U, fetched.progressPercent);
     EXPECT_EQ("done", fetched.result.fields().at("value").string_value());
 
     m_service.getCode = dcp::v1::OPERATION_CODE_NOT_FOUND;
-    EXPECT_FALSE(m_client->GetTask(GetTaskCommand{Target(), "job-b"}).fetched);
+    const RefreshTaskResult notFound = m_client->GetTask(GetTaskCommand{Target(), "job-b"});
+    EXPECT_FALSE(notFound.fetched);
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, notFound.code);
 
     m_service.getCode = dcp::v1::OPERATION_CODE_OK;
     m_service.getState = dcp::v1::JOB_STATE_UNSPECIFIED;

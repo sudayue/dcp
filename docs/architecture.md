@@ -109,7 +109,7 @@ Client
   -> WorkerRouter / JobManager：选择并固定 Worker，维护 Job 投影
   -> WorkerClient
   -> WorkerChannelPool
-  -> WorkerExecutionService：StartTask / GetTask / CalculateTask
+  -> WorkerExecutionService：校验 expected_worker_instance_id，执行 StartTask / GetTask / CalculateTask
   -> WorkerComponent + TaskCoordinator：选择并固定 Plugin 实例
   -> PluginRuntimeService：StartExecution / GetExecution / CalculateExecution
 ```
@@ -120,8 +120,9 @@ Standalone 使用相同的 `MasterHttpGateway`、`WorkerRouter` 与 `JobManager`
 ### 配置边界
 
 `common/Config/YamlReader` 只负责加载 YAML、路径遍历和基础类型转换。具体字段、默认值和字段间校验分别位于
-`MasterConfig.cpp`、`WorkerConfig.cpp`、`StandaloneConfig.cpp` 及插件进程自己的配置 Adapter；`App.cpp` 仅负责
-组件装配和生命周期。
+`MasterApp.cpp::LoadMasterProcessConfig`、`WorkerApp.cpp::LoadWorkerProcessConfig`、
+`StandaloneApp.cpp::LoadStandaloneProcessConfig` 及插件进程自己的配置 Adapter；各 `App` 同时负责组件装配和
+生命周期，`Main` 只解析启动参数并调用对应加载入口。
 
 ### 状态来源
 
