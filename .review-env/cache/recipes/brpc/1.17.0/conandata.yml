@@ -1,0 +1,5 @@
+sources:
+  "1.17.0":
+    url: "https://github.com/apache/brpc/archive/refs/tags/1.17.0.tar.gz"
+    sha256: "ce4b9f57030c1c24593a6a7397373704b2192521f08741eba132dcba6153214f"
+    # For offline builds, place brpc-1.17.0.tar.gz in recipes/brpc/all/src/

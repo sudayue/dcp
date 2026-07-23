@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# 从项目内离线 Python 目录启动 Conan。
+set -euo pipefail
+
+ENV_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ ! -f "${ENV_DIR}/python-site/conans/__init__.py" ]]; then
+    echo "错误: 项目内 Conan 尚未安装，请先运行 ./.review-env/bootstrap.sh。" >&2
+    exit 1
+fi
+export PYTHONPATH="${ENV_DIR}/python-site${PYTHONPATH:+:${PYTHONPATH}}"
+exec python3 -c 'import sys; from conans.conan import run; sys.argv[0] = "conan"; raise SystemExit(run())' "$@"

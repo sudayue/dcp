@@ -1,0 +1,6 @@
+fmt_version_mapping:
+  1.14.0: 10.2.1
+sources:
+  1.14.0:
+    sha256: 429a6b73ade8285cb21f83bacf89e2821dd1720ea7faa3cb518ffe04b4e00efc
+    url: https://github.com/gabime/spdlog/archive/v1.14.0.tar.gz
