@@ -31,6 +31,7 @@ add_library(dcp_master_core STATIC
     Worker/WorkerDirectory.cpp
     Worker/WorkerClient.cpp
     Worker/WorkerRouter.cpp
+    Worker/WorkerSessionInvalidator.cpp
 )
 
 target_include_directories(dcp_master_core

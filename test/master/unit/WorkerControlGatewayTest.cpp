@@ -8,6 +8,7 @@
 #include "Job/JobRegistry.h"
 #include "Worker/WorkerDirectory.h"
 #include "Worker/WorkerRouter.h"
+#include "Worker/WorkerSessionInvalidator.h"
 
 namespace dcp {
 namespace {
@@ -29,10 +30,11 @@ TEST(WorkerControlGatewayTest, ProjectsEventAndFailsJobOnUnregister)
     WorkerDirectory directory;
     RegisterGatewayRoute(&directory);
     test::FakeWorkerExecutionPort execution;
-    WorkerRouter router(directory, execution);
     JobRegistry registry;
+    WorkerSessionInvalidator invalidator(directory, registry);
+    WorkerRouter router(directory, execution, invalidator);
     JobManager manager(registry, router);
-    WorkerControlGateway gateway(&directory, &manager);
+    WorkerControlGateway gateway(&directory, &manager, &invalidator);
     const RouteJobStartResult started = manager.StartJob("model/7", "{}");
     ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, started.code);
 
@@ -63,6 +65,13 @@ TEST(WorkerControlGatewayTest, ReturnsCurrentAcceptedSnapshotRevision)
     WorkerDirectory directory;
     WorkerControlGateway gateway(&directory);
 
+    dcp::v1::RegisterWorkerRequest registerRequest;
+    registerRequest.set_endpoint("worker-a");
+    registerRequest.set_worker_instance_id("instance-a");
+    dcp::v1::RegisterWorkerResponse registerResponse;
+    gateway.RegisterWorker(registerRequest, &registerResponse);
+    ASSERT_EQ(dcp::v1::REGISTER_WORKER_DISPOSITION_ACCEPTED, registerResponse.disposition());
+
     dcp::v1::ReportWorkerSnapshotRequest request;
     request.set_endpoint("worker-a");
     request.set_worker_instance_id("instance-a");
@@ -82,8 +91,57 @@ TEST(WorkerControlGatewayTest, ReturnsCurrentAcceptedSnapshotRevision)
     request.set_worker_instance_id("instance-old");
     request.set_revision(9);
     gateway.ReportWorkerSnapshot(request, &response);
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_ALREADY_EXISTS, response.status().code());
     EXPECT_EQ(2U, response.accepted_revision());
+}
+
+TEST(WorkerControlGatewayTest, UnregisteredSnapshotReturnsNotFoundWithoutCreatingSession)
+{
+    WorkerDirectory directory;
+    WorkerControlGateway gateway(&directory);
+    dcp::v1::ReportWorkerSnapshotRequest request;
+    request.set_endpoint("worker-a");
+    request.set_worker_instance_id("instance-a");
+    request.set_revision(1);
+    request.add_supported_route_keys("model/7");
+    request.set_max_tasks(4);
+    dcp::v1::ReportWorkerSnapshotResponse response;
+
+    gateway.ReportWorkerSnapshot(request, &response);
+
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, response.status().code());
+    EXPECT_EQ(0U, response.accepted_revision());
+    EXPECT_FALSE(directory.HasWorker("worker-a"));
+}
+
+TEST(WorkerControlGatewayTest, ConditionalRecoveryRegistrationDoesNotReplaceConcurrentInstance)
+{
+    WorkerDirectory directory;
+    WorkerControlGateway gateway(&directory);
+    dcp::v1::RegisterWorkerRequest currentRequest;
+    currentRequest.set_endpoint("worker-a");
+    currentRequest.set_worker_instance_id("instance-b");
+    dcp::v1::RegisterWorkerResponse currentResponse;
+    gateway.RegisterWorker(currentRequest, &currentResponse);
+    ASSERT_EQ(dcp::v1::REGISTER_WORKER_DISPOSITION_ACCEPTED, currentResponse.disposition());
+
+    dcp::v1::RegisterWorkerRequest recoveryRequest;
+    recoveryRequest.set_endpoint("worker-a");
+    recoveryRequest.set_worker_instance_id("instance-a");
+    recoveryRequest.set_only_if_absent(true);
+    dcp::v1::RegisterWorkerResponse recoveryResponse;
+    gateway.RegisterWorker(recoveryRequest, &recoveryResponse);
+
+    EXPECT_NE(0, recoveryResponse.code());
+    EXPECT_EQ(dcp::v1::REGISTER_WORKER_DISPOSITION_ENDPOINT_OCCUPIED, recoveryResponse.disposition());
+    EXPECT_TRUE(directory.HasWorker("worker-a"));
+    WorkerPluginSnapshot staleSnapshot;
+    staleSnapshot.endpoint = "worker-a";
+    staleSnapshot.workerInstanceId = "instance-a";
+    staleSnapshot.revision = 1;
+    staleSnapshot.supportedRouteKeys.push_back("model/7");
+    staleSnapshot.maxTasks = 4;
+    EXPECT_EQ(SnapshotApplyStatus::kInstanceMismatch, directory.ApplySnapshot(staleSnapshot).status);
 }
 
 TEST(WorkerControlGatewayTest, ReplacingWorkerSessionFailsBoundJobs)
@@ -91,10 +149,11 @@ TEST(WorkerControlGatewayTest, ReplacingWorkerSessionFailsBoundJobs)
     WorkerDirectory directory;
     RegisterGatewayRoute(&directory);
     test::FakeWorkerExecutionPort execution;
-    WorkerRouter router(directory, execution);
     JobRegistry registry;
+    WorkerSessionInvalidator invalidator(directory, registry);
+    WorkerRouter router(directory, execution, invalidator);
     JobManager manager(registry, router);
-    WorkerControlGateway gateway(&directory, &manager);
+    WorkerControlGateway gateway(&directory, &manager, &invalidator);
     const RouteJobStartResult started = manager.StartJob("model/7", "{}");
 
     dcp::v1::RegisterWorkerRequest request;

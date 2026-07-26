@@ -43,18 +43,84 @@ TEST(WorkerDirectoryTest, RegisterWorkerReportsIdempotenceAndReplacedSession)
     EXPECT_EQ("instance-a", replacement.replacedSession->instanceId);
 }
 
-TEST(WorkerDirectoryTest, FirstSnapshotRebuildsMissingWorkerSession)
+TEST(WorkerDirectoryTest, FirstSnapshotRejectsMissingWorkerSession)
 {
     WorkerDirectory directory;
 
     const SnapshotApplyResult result =
         directory.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/1"));
 
-    EXPECT_EQ(SnapshotApplyStatus::kApplied, result.status);
-    EXPECT_TRUE(directory.IsWorkerAvailable("worker-a", "instance-a"));
-    const WorkerRouteSelectionResult selection = directory.SelectRouteForTask("model/1");
-    EXPECT_EQ(WorkerRouteSelectionStatus::kReady, selection.status);
-    ASSERT_TRUE(selection.target.has_value());
+    EXPECT_EQ(SnapshotApplyStatus::kUnregistered, result.status);
+    EXPECT_FALSE(directory.HasWorker("worker-a"));
+}
+
+TEST(WorkerDirectoryTest, RecoveryRegistrationNeverReplacesConcurrentInstance)
+{
+    WorkerDirectory directory;
+    ASSERT_TRUE(directory.RegisterWorker("worker-a", "instance-b").accepted);
+
+    const WorkerRegisterResult recovery =
+        directory.RegisterWorker("worker-a", "instance-a", WorkerRegisterMode::kOnlyIfAbsent);
+
+    EXPECT_FALSE(recovery.accepted);
+    EXPECT_EQ(WorkerRegisterStatus::kEndpointOccupied, recovery.status);
+    EXPECT_FALSE(directory.IsWorkerAvailable("worker-a", "instance-a"));
+    EXPECT_TRUE(directory.HasWorker("worker-a"));
+}
+
+TEST(WorkerDirectoryTest, RegisteredWorkerUsesFirstSnapshotGracePeriod)
+{
+    auto now = std::chrono::steady_clock::time_point{};
+    WorkerDirectoryOptions options;
+    options.snapshotTtl = std::chrono::seconds(10);
+    options.firstSnapshotGracePeriod = std::chrono::seconds(5);
+    options.clockNow = [&now]() { return now; };
+    WorkerDirectory directory(options);
+    ASSERT_TRUE(directory.RegisterWorker("worker-a", "instance-a").accepted);
+
+    now += std::chrono::seconds(5);
+    EXPECT_TRUE(directory.RemoveExpiredWorkers().empty());
+    EXPECT_TRUE(directory.HasWorker("worker-a"));
+
+    now += std::chrono::milliseconds(1);
+    const std::vector<WorkerSession> expired = directory.RemoveExpiredWorkers();
+    ASSERT_EQ(1U, expired.size());
+    EXPECT_EQ("instance-a", expired.front().instanceId);
+    EXPECT_FALSE(directory.HasWorker("worker-a"));
+}
+
+TEST(WorkerDirectoryTest, AcceptedSnapshotUsesSnapshotTtlAndRemovesRouteState)
+{
+    auto now = std::chrono::steady_clock::time_point{};
+    WorkerDirectoryOptions options;
+    options.snapshotTtl = std::chrono::seconds(10);
+    options.firstSnapshotGracePeriod = std::chrono::seconds(5);
+    options.clockNow = [&now]() { return now; };
+    WorkerDirectory directory(options);
+    ASSERT_TRUE(directory.RegisterWorker("worker-a", "instance-a").accepted);
+    ASSERT_TRUE(directory.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/1")).IsAccepted());
+
+    now += std::chrono::seconds(10) + std::chrono::milliseconds(1);
+    ASSERT_EQ(1U, directory.RemoveExpiredWorkers().size());
+
+    EXPECT_FALSE(directory.HasWorker("worker-a"));
+    EXPECT_EQ(WorkerRouteSelectionStatus::kNotFound, directory.SelectRouteForTask("model/1").status);
+}
+
+TEST(WorkerDirectoryTest, InfiniteSnapshotTtlSkipsAllExpiration)
+{
+    auto now = std::chrono::steady_clock::time_point{};
+    WorkerDirectoryOptions options;
+    options.snapshotTtl = std::chrono::milliseconds::max();
+    options.firstSnapshotGracePeriod = std::chrono::milliseconds(1);
+    options.clockNow = [&now]() { return now; };
+    WorkerDirectory directory(options);
+    ASSERT_TRUE(directory.RegisterWorker("standalone-local", "standalone-instance").accepted);
+
+    now += std::chrono::hours(24);
+
+    EXPECT_TRUE(directory.RemoveExpiredWorkers().empty());
+    EXPECT_TRUE(directory.HasWorker("standalone-local"));
 }
 
 TEST(WorkerDirectoryTest, ApplySnapshotAppliesFirstAndDuplicatesSameRevision)
@@ -151,11 +217,11 @@ TEST(WorkerDirectoryTest, SnapshotRouteChangeRemovesOldRouteFromSelection)
     EXPECT_EQ("worker-a", selected.target->endpoint);
 }
 
-TEST(WorkerDirectoryTest, ApplySnapshotRejectsUnregisteredInstance)
+TEST(WorkerDirectoryTest, ApplySnapshotReportsInstanceMismatch)
 {
     WorkerDirectory directory;
     directory.RegisterWorker("worker-a", "instance-a");
-    EXPECT_EQ(SnapshotApplyStatus::kInvalid,
+    EXPECT_EQ(SnapshotApplyStatus::kInstanceMismatch,
               directory.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-other", 1, "model/1")).status);
     EXPECT_EQ(WorkerRouteSelectionStatus::kNotFound, directory.SelectRouteForTask("model/1").status);
 }
@@ -272,6 +338,24 @@ TEST(WorkerDirectoryTest, NonPositiveSnapshotTtlExpiresImmediatelyWithoutOverflo
 
     EXPECT_FALSE(directory.IsWorkerAvailable("worker-a", "instance-a"));
     EXPECT_EQ(WorkerRouteSelectionStatus::kNotFound, directory.SelectRouteForTask("model/1").status);
+}
+
+TEST(WorkerDirectoryTest, ZeroSnapshotTtlExpiresOnlyAfterClockAdvances)
+{
+    auto now = std::chrono::steady_clock::time_point{};
+    WorkerDirectoryOptions options;
+    options.snapshotTtl = std::chrono::milliseconds::zero();
+    options.firstSnapshotGracePeriod = std::chrono::milliseconds::zero();
+    options.clockNow = [&now]() { return now; };
+    WorkerDirectory directory(options);
+    directory.RegisterWorker("worker-a", "instance-a");
+    EXPECT_TRUE(directory.RemoveExpiredWorkers().empty());
+    ASSERT_TRUE(directory.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/1")).IsAccepted());
+    EXPECT_TRUE(directory.RemoveExpiredWorkers().empty());
+
+    now += std::chrono::milliseconds(1);
+
+    EXPECT_EQ(1U, directory.RemoveExpiredWorkers().size());
 }
 
 TEST(WorkerDirectoryTest, SelectRouteExcludesFullWorkerAndDuplicateRefreshesFreshness)

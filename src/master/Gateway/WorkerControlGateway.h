@@ -15,12 +15,20 @@ namespace dcp {
 
 class JobManager;
 class WorkerDirectory;
+class WorkerSessionInvalidator;
 
 /** @brief 将 Worker 控制协议调用转发到 Master 核心状态 */
 class WorkerControlGateway final : public dcp::v1::MasterWorkerControlService
 {
 public:
-    explicit WorkerControlGateway(WorkerDirectory* workerDirectory, JobManager* jobManager = nullptr);
+    /**
+     * @brief 构造 Worker 控制网关
+     * @param workerDirectory Worker Session 目录
+     * @param jobManager 可空的 Job 编排器
+     * @param sessionInvalidator 可空的 Session 失效编排器；仅目录测试可不装配
+     */
+    explicit WorkerControlGateway(WorkerDirectory* workerDirectory, JobManager* jobManager = nullptr,
+                                  WorkerSessionInvalidator* sessionInvalidator = nullptr);
 
     void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response);
     void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request, dcp::v1::UnregisterWorkerResponse* response);
@@ -40,8 +48,9 @@ public:
                         dcp::v1::ReportJobEventResponse* response, google::protobuf::Closure* done) override;
 
 private:
-    WorkerDirectory* m_workerDirectory = nullptr;  ///< 借用，不参与所有权
-    JobManager* m_jobManager = nullptr;            ///< 可空：仅目录测试可不装配 Job 管理器
+    WorkerDirectory* m_workerDirectory = nullptr;              ///< 借用，不参与所有权
+    JobManager* m_jobManager = nullptr;                        ///< 可空：仅目录测试可不装配 Job 管理器
+    WorkerSessionInvalidator* m_sessionInvalidator = nullptr;  ///< 可空：兼容窄单元测试
     std::string m_masterEpoch;
 };
 

@@ -8,11 +8,18 @@
 #include <nlohmann/json.hpp>
 
 #include "Protocol/ProtocolValidation.h"
+#include "WorkerSessionInvalidator.h"
 
 namespace dcp {
 
 WorkerRouter::WorkerRouter(WorkerDirectory& workerDirectory, WorkerExecutionPort& executionPort)
     : m_workerDirectory(workerDirectory), m_executionPort(executionPort)
+{
+}
+
+WorkerRouter::WorkerRouter(WorkerDirectory& workerDirectory, WorkerExecutionPort& executionPort,
+                           WorkerSessionInvalidator& sessionInvalidator)
+    : m_workerDirectory(workerDirectory), m_executionPort(executionPort), m_sessionInvalidator(&sessionInvalidator)
 {
 }
 
@@ -36,7 +43,10 @@ RouteCalculationResult WorkerRouter::Calculate(const std::string& routeKey, cons
                 {}};
     }
 
-    return m_executionPort.CalculateTask(CalculateTaskCommand{*selection.target, routeKey, payloadJson});
+    RouteCalculationDispatchResult result =
+        m_executionPort.CalculateTask(CalculateTaskCommand{*selection.target, routeKey, payloadJson});
+    InvalidateOnInstanceMismatch(result.failureReason, *selection.target);
+    return result;
 }
 
 RouteJobDispatchResult WorkerRouter::StartTask(const WorkerDispatchTarget& target, const std::string& jobId,
@@ -45,20 +55,36 @@ RouteJobDispatchResult WorkerRouter::StartTask(const WorkerDispatchTarget& targe
     if (!IsWorkerAvailable(target)) {
         return {dcp::v1::OPERATION_CODE_UNAVAILABLE, "绑定 Worker 已失效或快照过期"};
     }
-    return m_executionPort.StartTask(StartTaskCommand{target, jobId, routeKey, payloadJson});
+    RouteJobDispatchResult result = m_executionPort.StartTask(StartTaskCommand{target, jobId, routeKey, payloadJson});
+    InvalidateOnInstanceMismatch(result.failureReason, target);
+    return result;
 }
 
 RefreshTaskResult WorkerRouter::GetTask(const WorkerDispatchTarget& target, const std::string& jobId)
 {
     if (!IsWorkerAvailable(target)) {
-        return {};
+        RefreshTaskResult result;
+        result.code = dcp::v1::OPERATION_CODE_UNAVAILABLE;
+        result.message = "绑定 Worker 已失效或快照过期";
+        result.failureReason = WorkerCallFailureReason::kUnavailable;
+        return result;
     }
-    return m_executionPort.GetTask(GetTaskCommand{target, jobId});
+    RefreshTaskResult result = m_executionPort.GetTask(GetTaskCommand{target, jobId});
+    InvalidateOnInstanceMismatch(result.failureReason, target);
+    return result;
 }
 
 bool WorkerRouter::IsWorkerAvailable(const WorkerDispatchTarget& target) const
 {
     return m_workerDirectory.IsWorkerAvailable(target.endpoint, target.workerInstanceId);
+}
+
+void WorkerRouter::InvalidateOnInstanceMismatch(WorkerCallFailureReason failureReason,
+                                                const WorkerDispatchTarget& target)
+{
+    if (failureReason == WorkerCallFailureReason::kInstanceMismatch && m_sessionInvalidator != nullptr) {
+        m_sessionInvalidator->Invalidate(target, "Worker 实例已变更");
+    }
 }
 
 }  // namespace dcp

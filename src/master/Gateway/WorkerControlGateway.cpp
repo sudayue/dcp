@@ -8,6 +8,7 @@
 #include "Job/JobManager.h"
 #include "Log/Log.h"
 #include "Worker/WorkerDirectory.h"
+#include "Worker/WorkerSessionInvalidator.h"
 
 namespace dcp {
 namespace {
@@ -17,6 +18,7 @@ enum class ErrorCode
     kOk = 0,
     kInvalidArgument = 1001,
     kNotFound = 1002,
+    kAlreadyExists = 1003,
 };
 
 template <typename TResponse>
@@ -34,8 +36,12 @@ void WriteOperationStatus(dcp::v1::OperationCode code, const std::string& messag
 
 }  // namespace
 
-WorkerControlGateway::WorkerControlGateway(WorkerDirectory* workerDirectory, JobManager* jobManager)
-    : m_workerDirectory(workerDirectory), m_jobManager(jobManager), m_masterEpoch(GenerateUuidV4())
+WorkerControlGateway::WorkerControlGateway(WorkerDirectory* workerDirectory, JobManager* jobManager,
+                                           WorkerSessionInvalidator* sessionInvalidator)
+    : m_workerDirectory(workerDirectory),
+      m_jobManager(jobManager),
+      m_sessionInvalidator(sessionInvalidator),
+      m_masterEpoch(GenerateUuidV4())
 {
 }
 
@@ -47,24 +53,35 @@ void WorkerControlGateway::RegisterWorker(const dcp::v1::RegisterWorkerRequest& 
         return;
     }
 
+    const WorkerRegisterMode registerMode =
+        request.only_if_absent() ? WorkerRegisterMode::kOnlyIfAbsent : WorkerRegisterMode::kReplaceExisting;
     const WorkerRegisterResult registerResult =
-        m_workerDirectory->RegisterWorker(request.endpoint(), request.worker_instance_id());
+        m_workerDirectory->RegisterWorker(request.endpoint(), request.worker_instance_id(), registerMode);
     if (!registerResult.accepted) {
+        if (registerResult.status == WorkerRegisterStatus::kEndpointOccupied) {
+            response->set_disposition(dcp::v1::REGISTER_WORKER_DISPOSITION_ENDPOINT_OCCUPIED);
+            WriteResponse(response, ErrorCode::kAlreadyExists, "Worker endpoint 已由其他实例占用");
+            return;
+        }
         WriteResponse(response, ErrorCode::kInvalidArgument, "Worker 会话登记失败");
         return;
     }
-    if (registerResult.replacedSession.has_value() && m_jobManager != nullptr) {
-        m_jobManager->FailJobsForWorker(registerResult.replacedSession->endpoint,
-                                        registerResult.replacedSession->instanceId, "Worker 实例已替换");
-    }
-    if (m_jobManager != nullptr) {
-        m_jobManager->SweepUnavailableWorkers();
+    if (registerResult.replacedSession.has_value()) {
+        if (m_sessionInvalidator != nullptr) {
+            m_sessionInvalidator->Invalidate(
+                {registerResult.replacedSession->endpoint, registerResult.replacedSession->instanceId},
+                "Worker 实例已替换");
+        } else if (m_jobManager != nullptr) {
+            m_jobManager->FailJobsForWorker(registerResult.replacedSession->endpoint,
+                                            registerResult.replacedSession->instanceId, "Worker 实例已替换");
+        }
     }
 
     response->set_code(0);
     response->set_message("ok");
     response->set_detected_endpoint(request.endpoint());
     response->set_master_epoch(m_masterEpoch);
+    response->set_disposition(dcp::v1::REGISTER_WORKER_DISPOSITION_ACCEPTED);
 }
 
 void WorkerControlGateway::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
@@ -75,11 +92,15 @@ void WorkerControlGateway::UnregisterWorker(const dcp::v1::UnregisterWorkerReque
         return;
     }
 
-    if (!m_workerDirectory->UnregisterWorker(request.endpoint(), request.worker_instance_id())) {
+    const WorkerDispatchTarget target{request.endpoint(), request.worker_instance_id()};
+    const bool removed = m_sessionInvalidator != nullptr
+                             ? m_sessionInvalidator->Invalidate(target, "Worker 已注销")
+                             : m_workerDirectory->UnregisterWorker(request.endpoint(), request.worker_instance_id());
+    if (!removed) {
         WriteResponse(response, ErrorCode::kNotFound, "Worker 不存在或实例不匹配");
         return;
     }
-    if (m_jobManager != nullptr) {
+    if (m_sessionInvalidator == nullptr && m_jobManager != nullptr) {
         m_jobManager->FailJobsForWorker(request.endpoint(), request.worker_instance_id(), "Worker 已注销");
     }
     WriteResponse(response, ErrorCode::kOk, "ok");
@@ -105,19 +126,18 @@ void WorkerControlGateway::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnaps
     snapshot.maxTasks = request.max_tasks();
     snapshot.plugins.assign(request.plugins().begin(), request.plugins().end());
     const SnapshotApplyResult result = m_workerDirectory->ApplySnapshot(snapshot);
-    if (m_jobManager != nullptr) {
-        m_jobManager->SweepUnavailableWorkers();
-    }
-
     response->set_accepted_revision(m_workerDirectory->GetAcceptedSnapshotRevision(request.endpoint()));
     if (result.IsAccepted()) {
         WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, result.message, response->mutable_status());
         return;
     }
 
-    const dcp::v1::OperationCode errorCode = result.status == SnapshotApplyStatus::kStale
-                                                 ? dcp::v1::OPERATION_CODE_ALREADY_EXISTS
-                                                 : dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
+    dcp::v1::OperationCode errorCode = dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
+    if (result.status == SnapshotApplyStatus::kStale || result.status == SnapshotApplyStatus::kInstanceMismatch) {
+        errorCode = dcp::v1::OPERATION_CODE_ALREADY_EXISTS;
+    } else if (result.status == SnapshotApplyStatus::kUnregistered) {
+        errorCode = dcp::v1::OPERATION_CODE_NOT_FOUND;
+    }
     WriteOperationStatus(errorCode, result.message, response->mutable_status());
 }
 

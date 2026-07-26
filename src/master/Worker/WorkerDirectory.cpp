@@ -10,6 +10,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
@@ -27,7 +28,19 @@ bool SnapshotApplyResult::IsAccepted() const
     return status == SnapshotApplyStatus::kApplied || status == SnapshotApplyStatus::kDuplicate;
 }
 
-WorkerDirectory::WorkerDirectory(std::chrono::milliseconds snapshotTtl) : m_snapshotTtl(snapshotTtl) {}
+WorkerDirectory::WorkerDirectory() : WorkerDirectory(WorkerDirectoryOptions{}) {}
+
+WorkerDirectory::WorkerDirectory(std::chrono::milliseconds snapshotTtl)
+    : WorkerDirectory(WorkerDirectoryOptions{snapshotTtl, snapshotTtl, {}})
+{
+}
+
+WorkerDirectory::WorkerDirectory(WorkerDirectoryOptions options) : m_options(std::move(options))
+{
+    if (!m_options.clockNow) {
+        m_options.clockNow = []() { return std::chrono::steady_clock::now(); };
+    }
+}
 
 bool WorkerDirectory::HasWorker(const std::string& endpoint) const
 {
@@ -35,7 +48,8 @@ bool WorkerDirectory::HasWorker(const std::string& endpoint) const
     return m_workers.find(endpoint) != m_workers.end();
 }
 
-WorkerRegisterResult WorkerDirectory::RegisterWorker(const std::string& endpoint, const std::string& workerInstanceId)
+WorkerRegisterResult WorkerDirectory::RegisterWorker(const std::string& endpoint, const std::string& workerInstanceId,
+                                                     WorkerRegisterMode mode)
 {
     if (endpoint.empty() || workerInstanceId.empty()) {
         return {};
@@ -44,7 +58,10 @@ WorkerRegisterResult WorkerDirectory::RegisterWorker(const std::string& endpoint
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     auto workerIterator = m_workers.find(endpoint);
     if (workerIterator != m_workers.end() && workerIterator->second.instanceId == workerInstanceId) {
-        return {true, std::nullopt};
+        return {WorkerRegisterStatus::kAccepted, true, std::nullopt};
+    }
+    if (workerIterator != m_workers.end() && mode == WorkerRegisterMode::kOnlyIfAbsent) {
+        return {WorkerRegisterStatus::kEndpointOccupied, false, std::nullopt};
     }
 
     std::optional<WorkerSession> replacedSession;
@@ -55,20 +72,25 @@ WorkerRegisterResult WorkerDirectory::RegisterWorker(const std::string& endpoint
 
     WorkerState state;
     state.instanceId = workerInstanceId;
-    state.updatedAt = std::chrono::steady_clock::now();
+    state.registeredAt = m_options.clockNow();
     m_workers[endpoint] = std::move(state);
-    return {true, replacedSession};
+    return {WorkerRegisterStatus::kAccepted, true, replacedSession};
 }
 
 bool WorkerDirectory::UnregisterWorker(const std::string& endpoint, const std::string& workerInstanceId)
 {
+    return InvalidateWorkerSession({endpoint, workerInstanceId});
+}
+
+bool WorkerDirectory::InvalidateWorkerSession(const WorkerDispatchTarget& expectedTarget)
+{
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    auto workerIterator = m_workers.find(endpoint);
-    if (workerIterator == m_workers.end() || workerInstanceId.empty() ||
-        workerIterator->second.instanceId != workerInstanceId) {
+    auto workerIterator = m_workers.find(expectedTarget.endpoint);
+    if (workerIterator == m_workers.end() || expectedTarget.workerInstanceId.empty() ||
+        workerIterator->second.instanceId != expectedTarget.workerInstanceId) {
         return false;
     }
-    RemoveWorkerRoutes(endpoint, workerIterator->second);
+    RemoveWorkerRoutes(expectedTarget.endpoint, workerIterator->second);
     m_workers.erase(workerIterator);
     return true;
 }
@@ -86,27 +108,23 @@ SnapshotApplyResult WorkerDirectory::ApplySnapshot(const WorkerPluginSnapshot& s
 
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     auto workerIterator = m_workers.find(snapshot.endpoint);
-    if (workerIterator != m_workers.end() && workerIterator->second.instanceId != snapshot.workerInstanceId) {
-        return {SnapshotApplyStatus::kInvalid, "Worker 实例未注册或已被替换"};
+    if (workerIterator == m_workers.end()) {
+        return {SnapshotApplyStatus::kUnregistered, "Worker 会话未注册"};
+    }
+    if (workerIterator->second.instanceId != snapshot.workerInstanceId) {
+        return {SnapshotApplyStatus::kInstanceMismatch, "Worker 实例未注册或已被替换"};
     }
     if (HasModelConflict(snapshot)) {
         return {SnapshotApplyStatus::kConflict, "Model ID 映射冲突"};
     }
 
-    if (workerIterator == m_workers.end()) {
-        WorkerState newState;
-        newState.instanceId = snapshot.workerInstanceId;
-        newState.updatedAt = std::chrono::steady_clock::now();
-        workerIterator = m_workers.emplace(snapshot.endpoint, std::move(newState)).first;
-    }
-
     WorkerState& state = workerIterator->second;
-    if (state.hasSnapshot && snapshot.revision < state.revision) {
+    if (state.hasAcceptedSnapshot && snapshot.revision < state.revision) {
         return {SnapshotApplyStatus::kStale, "忽略旧 revision 快照"};
     }
-    if (state.hasSnapshot && snapshot.revision == state.revision) {
+    if (state.hasAcceptedSnapshot && snapshot.revision == state.revision) {
         if (SnapshotsEqual(state, snapshot)) {
-            state.updatedAt = std::chrono::steady_clock::now();
+            state.lastSnapshotAt = m_options.clockNow();
             return {SnapshotApplyStatus::kDuplicate, "重复快照"};
         }
         return {SnapshotApplyStatus::kConflict, "相同 revision 的快照内容不一致"};
@@ -118,8 +136,8 @@ SnapshotApplyResult WorkerDirectory::ApplySnapshot(const WorkerPluginSnapshot& s
     state.activeTasks = snapshot.activeTasks;
     state.maxTasks = snapshot.maxTasks;
     state.plugins = snapshot.plugins;
-    state.updatedAt = std::chrono::steady_clock::now();
-    state.hasSnapshot = true;
+    state.lastSnapshotAt = m_options.clockNow();
+    state.hasAcceptedSnapshot = true;
     AddWorkerRoutes(snapshot.endpoint, state);
     return {SnapshotApplyStatus::kApplied, "快照已应用"};
 }
@@ -128,7 +146,7 @@ WorkerRouteSelectionResult WorkerDirectory::SelectRouteForTask(const std::string
                                                                const std::unordered_set<std::string>& excludedEndpoints)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = m_options.clockNow();
     const auto routeEndpoints = m_workerEndpointsByRoute.find(routeKey);
     if (routeEndpoints == m_workerEndpointsByRoute.end() || routeEndpoints->second.empty()) {
         return {WorkerRouteSelectionStatus::kNotFound, std::nullopt};
@@ -184,7 +202,7 @@ bool WorkerDirectory::IsWorkerAvailable(const std::string& endpoint, const std::
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto worker = m_workers.find(endpoint);
     return worker != m_workers.end() && worker->second.instanceId == workerInstanceId &&
-           IsFresh(worker->second, std::chrono::steady_clock::now());
+           IsFresh(worker->second, m_options.clockNow());
 }
 
 std::size_t WorkerDirectory::WorkerCount() const
@@ -197,23 +215,59 @@ std::uint64_t WorkerDirectory::GetAcceptedSnapshotRevision(const std::string& en
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto worker = m_workers.find(endpoint);
-    return worker == m_workers.end() || !worker->second.hasSnapshot ? 0 : worker->second.revision;
+    return worker == m_workers.end() || !worker->second.hasAcceptedSnapshot ? 0 : worker->second.revision;
 }
 
-bool WorkerDirectory::IsFresh(const WorkerState& state, std::chrono::steady_clock::time_point now) const
+std::vector<WorkerSession> WorkerDirectory::RemoveExpiredWorkers()
 {
-    if (!state.hasSnapshot) {
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    std::vector<WorkerSession> expiredSessions;
+    if (m_options.snapshotTtl == std::chrono::milliseconds::max()) {
+        return expiredSessions;
+    }
+
+    const WorkerDirectoryTimePoint now = m_options.clockNow();
+    for (auto workerIterator = m_workers.begin(); workerIterator != m_workers.end();) {
+        if (!IsExpired(workerIterator->second, now)) {
+            ++workerIterator;
+            continue;
+        }
+        expiredSessions.push_back({workerIterator->first, workerIterator->second.instanceId});
+        RemoveWorkerRoutes(workerIterator->first, workerIterator->second);
+        workerIterator = m_workers.erase(workerIterator);
+    }
+    return expiredSessions;
+}
+
+bool WorkerDirectory::IsFresh(const WorkerState& state, WorkerDirectoryTimePoint now) const
+{
+    if (!state.hasAcceptedSnapshot) {
         return false;
     }
-    if (m_snapshotTtl <= std::chrono::milliseconds::zero()) {
-        return false;
-    }
-    constexpr auto kMaxComparableSnapshotTtl =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::duration::max());
-    if (m_snapshotTtl > kMaxComparableSnapshotTtl) {
+    if (m_options.snapshotTtl == std::chrono::milliseconds::max()) {
         return true;
     }
-    return now - state.updatedAt <= std::chrono::duration_cast<std::chrono::steady_clock::duration>(m_snapshotTtl);
+    return !HasElapsed(state.lastSnapshotAt, m_options.snapshotTtl, now);
+}
+
+bool WorkerDirectory::IsExpired(const WorkerState& state, WorkerDirectoryTimePoint now) const
+{
+    return state.hasAcceptedSnapshot ? HasElapsed(state.lastSnapshotAt, m_options.snapshotTtl, now)
+                                     : HasElapsed(state.registeredAt, m_options.firstSnapshotGracePeriod, now);
+}
+
+bool WorkerDirectory::HasElapsed(WorkerDirectoryTimePoint start, std::chrono::milliseconds timeout,
+                                 WorkerDirectoryTimePoint now)
+{
+    if (timeout < std::chrono::milliseconds::zero()) {
+        return true;
+    }
+    constexpr auto kMaxComparableTimeout =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::duration::max());
+    if (timeout > kMaxComparableTimeout) {
+        return false;
+    }
+    return now - start > std::chrono::duration_cast<std::chrono::steady_clock::duration>(timeout);
 }
 
 bool WorkerDirectory::SnapshotsEqual(const WorkerState& state, const WorkerPluginSnapshot& snapshot)
@@ -229,7 +283,7 @@ bool WorkerDirectory::SnapshotsEqual(const WorkerState& state, const WorkerPlugi
 std::vector<ModelDescriptor> WorkerDirectory::ListModels() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = m_options.clockNow();
     std::unordered_map<int, ModelDescriptor> modelsById;
     for (const auto& workerEntry : m_workers) {
         const WorkerState& state = workerEntry.second;
@@ -258,7 +312,7 @@ std::vector<ModelDescriptor> WorkerDirectory::ListModels() const
 std::vector<AlgorithmAvailability> WorkerDirectory::ListAlgorithms() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = m_options.clockNow();
     std::unordered_map<std::string, int> workerCounts;
     for (const auto& workerEntry : m_workers) {
         const WorkerState& state = workerEntry.second;
@@ -305,7 +359,7 @@ bool WorkerDirectory::IsValidPlugin(const dcp::v1::PluginDescriptor& plugin)
 bool WorkerDirectory::HasModelConflict(const WorkerPluginSnapshot& snapshot) const
 {
     // 调用方已持有 m_mutex，直接内联新鲜度判断避免重复加锁
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = m_options.clockNow();
     std::unordered_map<int, std::string> modelOwners;
     for (const auto& workerEntry : m_workers) {
         if (workerEntry.first == snapshot.endpoint) {
