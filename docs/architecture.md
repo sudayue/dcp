@@ -96,8 +96,13 @@ brpc `/vars` 暴露注册、续租、Handshake、健康探测、驱逐、快照�
 | WorkerChannelPool | `master/Scheduler/WorkerChannelPool.*` | Worker endpoint 直连 Channel 缓存 |
 | PluginRegistry | `worker/PluginManager/PluginRegistry.*` | 多实例租约、route_key 索引和条件健康驱逐 |
 | PluginRegService | `worker/PluginManager/PluginRegService.*` | 注册输入校验、端点策略、反向 Handshake 和续租 |
-| TaskCoordinator | `worker/Task/TaskCoordinator.*` | 固定插件实例、Execution 轮询和单调事件 |
-| WorkerComponent | `worker/WorkerComponent.*` | 注册服务、插件 Channel、同步计算、异步任务和健康探测 |
+| PluginRuntimeDirectory | `worker/PluginManager/PluginRuntimeDirectory.*` | 来源 generation、实时路由、Channel 与所有实例失效事务 |
+| ExecutionCapacity | `worker/Task/ExecutionCapacity.*` | 同步/异步执行共享 Permit 与一致负载快照 |
+| TaskCoordinator | `worker/Task/TaskCoordinator.*` | 固定插件实例、任务状态机、有界保留和有限并发轮询 |
+| WorkerComponent | `worker/WorkerComponent.*` | Worker/Standalone 复用的执行内核和有限并发健康探测 |
+| WorkerSnapshotState | `worker/Runtime/WorkerSnapshotState.*` | 插件能力与负载的一致性物化快照 |
+| WorkerSnapshotReporter | `worker/Runtime/WorkerSnapshotReporter.*` | 心跳、退避、条件恢复注册和快照重放 |
+| WorkerJobEventDispatcher | `worker/Runtime/WorkerJobEventDispatcher.*` | 有界、非阻塞、终态优先的 JobEvent 投递 |
 | RegistrationSession | `plugins/Registration/RegistrationSession.*` | 抖动续租、退避重注册和可中断关停 |
 | ExecutionStore | `plugins/Execution/ExecutionStore.*` | Start 幂等、执行状态、并发上限和终态保留 |
 
@@ -116,6 +121,16 @@ Client
 
 Standalone 使用相同的 `MasterHttpGateway`、`WorkerRouter` 与 `JobManager`，通过
 `StandaloneWorkerExecution` 调用本地 `WorkerComponent`。
+
+### Worker 生命周期与后台预算
+
+`WorkerApp` 是 Worker 进程唯一生命周期 owner，状态只允许
+`Created → Starting → Running → Stopping → Stopped`，任一启动阶段失败进入 `Failed` 并按已完成阶段逆序回滚；
+停止中的并发调用等待同一个停止 owner。RPC Server 和状态生产者停止后，Dispatcher 与 Reporter 先 join，最后才向
+Master 注销，因而不会出现注销后的快照恢复注册。
+
+TaskMonitor 每轮先按 Plugin 实例分组并轮转取样，同时受 `max_queries_per_cycle` 和 `max_concurrency` 约束；
+HealthProbe 同样分批执行。停止信号发出后两者不再创建下一批 bthread，只等待当前固定窗口内具有 deadline 的 RPC。
 
 ### 配置边界
 

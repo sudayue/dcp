@@ -8,3 +8,6 @@
 - `GetTask` 返回 Worker 对 Plugin Execution 的当前投影。
 
 路由、租约和任务状态不保存在 Service 层。
+
+同步和异步入口最终都从同一个 `ExecutionCapacity` 获取 Permit，因此 Service 不维护第二套并发计数，也不通过
+错误消息文本推断失败类型。所有失败由 `WorkerExecutionFailureReason` 映射为协议状态。

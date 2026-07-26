@@ -1132,6 +1132,40 @@ worker:
   master_control_address: "127.0.0.1:8711"
   endpoint: "127.0.0.1:8720"
   max_concurrency: 4
+  plugin_lease_ttl_ms: 30000
+  health_probe_interval_ms: 30000
+  control_plane:
+    connect_timeout_ms: 1000
+    rpc_timeout_ms: 3000
+    max_retry: 3
+    health_check_timeout_ms: 500
+  plugin_rpc:
+    connect_timeout_ms: 3000
+    timeout_ms: 120000
+    max_retry: 0
+  handshake:
+    max_attempts: 10
+    attempt_timeout_ms: 2000
+    total_budget_ms: 20000
+    retry_delay_ms: 50
+  task_monitor:
+    poll_interval_ms: 200
+    max_concurrency: 4
+    max_queries_per_cycle: 256
+    query_failure_threshold: 2
+  health_probe:
+    rpc_timeout_ms: 1000
+    max_concurrency: 4
+  snapshot_reporter:
+    debounce_ms: 200
+    heartbeat_interval_ms: 10000
+    initial_backoff_ms: 1000
+    max_backoff_ms: 30000
+  job_event_dispatcher:
+    max_pending_jobs: 1024
+    retry_delay_ms: 200
+    rpc_timeout_ms: 500
+    stop_flush_budget_ms: 500
 
 standalone:
   port: 8710
@@ -1174,6 +1208,33 @@ logging:
 | `max_concurrency` | int | 4 | 最大并发执行数 |
 | `plugin_database_path` | string | `data/plugins.db` | 旧 HTTP 展示元数据数据库 |
 | `allowed_plugin_endpoint_hosts` | string[] | `[]` | 允许插件反连的主机或 DNS 后缀 |
+| `plugin_lease_ttl_ms` | int | 30000 | Plugin 租约 TTL（毫秒） |
+| `health_probe_interval_ms` | int | 30000 | 健康探测轮次间隔（毫秒） |
+| `control_plane.connect_timeout_ms` | int | 1000 | 连接 Master 的超时（毫秒） |
+| `control_plane.rpc_timeout_ms` | int | 3000 | Master 控制 RPC deadline（毫秒） |
+| `control_plane.max_retry` | int | 3 | Master Channel 最大重试次数，必须非负 |
+| `control_plane.health_check_timeout_ms` | int | 500 | Master Channel 健康检查超时（毫秒） |
+| `plugin_rpc.connect_timeout_ms` | int | 3000 | 反向 Plugin Channel 连接超时（毫秒） |
+| `plugin_rpc.timeout_ms` | int | 120000 | Plugin 执行 RPC deadline（毫秒） |
+| `plugin_rpc.max_retry` | int | 0 | Plugin 执行 RPC 最大重试次数，默认禁用以避免重复执行 |
+| `handshake.max_attempts` | int | 10 | 注册前反向 Handshake 最大尝试次数 |
+| `handshake.attempt_timeout_ms` | int | 2000 | 单次 Handshake deadline（毫秒） |
+| `handshake.total_budget_ms` | int | 20000 | 一次注册的 Handshake 总预算（毫秒） |
+| `handshake.retry_delay_ms` | int | 50 | Handshake 可中断重试间隔（毫秒） |
+| `task_monitor.poll_interval_ms` | int | 200 | Execution 状态轮询间隔（毫秒） |
+| `task_monitor.max_concurrency` | int | 4 | 状态查询固定并发窗口 |
+| `task_monitor.max_queries_per_cycle` | int | 256 | 每轮最多查询任务数 |
+| `task_monitor.query_failure_threshold` | int | 2 | 连续查询失败驱逐阈值 |
+| `health_probe.rpc_timeout_ms` | int | 1000 | 单次健康探测 deadline（毫秒） |
+| `health_probe.max_concurrency` | int | 4 | 健康探测固定并发窗口 |
+| `snapshot_reporter.debounce_ms` | int | 200 | 快照变化防抖时间（毫秒） |
+| `snapshot_reporter.heartbeat_interval_ms` | int | 10000 | 无变化快照心跳间隔（毫秒） |
+| `snapshot_reporter.initial_backoff_ms` | int | 1000 | 快照失败初始退避（毫秒） |
+| `snapshot_reporter.max_backoff_ms` | int | 30000 | 快照失败最大退避（毫秒） |
+| `job_event_dispatcher.max_pending_jobs` | int | 1024 | 待投递 Job 数上限，必须大于零 |
+| `job_event_dispatcher.retry_delay_ms` | int | 200 | JobEvent 失败重试间隔（毫秒） |
+| `job_event_dispatcher.rpc_timeout_ms` | int | 500 | 单次 JobEvent RPC deadline，不得大于停机刷新预算 |
+| `job_event_dispatcher.stop_flush_budget_ms` | int | 500 | 停机刷新事件的总预算（毫秒） |
 
 #### Standalone（standalone）
 
