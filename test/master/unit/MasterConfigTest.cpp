@@ -14,15 +14,54 @@ TEST(MasterConfigTest, BuildsTypedOptionsAndRejectsInvalidPort)
     const auto path = std::filesystem::temp_directory_path() / "dcp_master_config_test.yaml";
     {
         std::ofstream output(path);
-        output << "master:\n  port: 9000\n  worker_control_port: 9001\n";
+        output << "master:\n"
+                  "  port: 9000\n"
+                  "  worker_control_port: 9001\n"
+                  "  worker_directory:\n"
+                  "    snapshot_ttl_ms: 12000\n"
+                  "    first_snapshot_grace_period_ms: 13000\n"
+                  "  job_registry:\n"
+                  "    terminal_retention_ms: 14000\n"
+                  "    max_terminal_jobs: 15\n"
+                  "    max_result_bytes_per_job: 16\n"
+                  "    max_total_result_bytes: 32\n"
+                  "    cleanup_batch_size: 17\n";
     }
     const MasterProcessConfig config = LoadMasterProcessConfig(path);
     EXPECT_EQ(9000, config.appOptions.port);
     EXPECT_EQ(9001, config.appOptions.workerControlPort);
+    EXPECT_EQ(std::chrono::milliseconds(12000), config.appOptions.masterConfig.workerDirectory.snapshotTtl);
+    EXPECT_EQ(std::chrono::milliseconds(13000),
+              config.appOptions.masterConfig.workerDirectory.firstSnapshotGracePeriod);
+    EXPECT_EQ(std::chrono::milliseconds(14000), config.appOptions.masterConfig.jobRegistry.terminalRetention);
+    EXPECT_EQ(15U, config.appOptions.masterConfig.jobRegistry.maxTerminalJobs);
+    EXPECT_EQ(16U, config.appOptions.masterConfig.jobRegistry.maxResultBytesPerJob);
+    EXPECT_EQ(32U, config.appOptions.masterConfig.jobRegistry.maxTotalResultBytes);
+    EXPECT_EQ(17U, config.appOptions.masterConfig.jobRegistry.cleanupBatchSize);
 
     {
         std::ofstream output(path);
         output << "master:\n  port: 0\n";
+    }
+    EXPECT_THROW(LoadMasterProcessConfig(path), std::runtime_error);
+    std::filesystem::remove(path);
+}
+
+TEST(MasterConfigTest, RejectsInvalidRetentionAndResultBudgetBoundaries)
+{
+    const auto path = std::filesystem::temp_directory_path() / "dcp_master_config_limits_test.yaml";
+    {
+        std::ofstream output(path);
+        output << "master:\n  worker_directory:\n    snapshot_ttl_ms: 0\n";
+    }
+    EXPECT_THROW(LoadMasterProcessConfig(path), std::runtime_error);
+
+    {
+        std::ofstream output(path);
+        output << "master:\n"
+                  "  job_registry:\n"
+                  "    max_result_bytes_per_job: 64\n"
+                  "    max_total_result_bytes: 32\n";
     }
     EXPECT_THROW(LoadMasterProcessConfig(path), std::runtime_error);
     std::filesystem::remove(path);

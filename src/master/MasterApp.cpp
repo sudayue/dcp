@@ -18,6 +18,8 @@
 
 #include "MasterApp.h"
 
+#include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
@@ -29,6 +31,7 @@
 #include "Worker/WorkerClient.h"
 #include "Worker/WorkerDirectory.h"
 #include "Worker/WorkerRouter.h"
+#include "Worker/WorkerSessionInvalidator.h"
 
 namespace dcp {
 
@@ -71,17 +74,19 @@ bool MasterApp::Start()
     }
 
     if (!m_componentsInitialized) {
-        m_workerDirectory = std::make_unique<WorkerDirectory>();
+        m_workerDirectory = std::make_unique<WorkerDirectory>(m_opts.masterConfig.workerDirectory);
+        m_jobRegistry = std::make_unique<JobRegistry>(m_opts.masterConfig.jobRegistry);
+        m_sessionInvalidator = std::make_unique<WorkerSessionInvalidator>(*m_workerDirectory, *m_jobRegistry);
         m_workerChannelPool = std::make_unique<WorkerChannelPool>(
             WorkerChannelOptions{m_opts.masterConfig.channel.connectTimeoutMs, m_opts.masterConfig.channel.timeoutMs,
                                  m_opts.masterConfig.channel.maxRetry});
         m_workerClient = std::make_unique<WorkerClient>(*m_workerChannelPool);
-        m_workerRouter = std::make_unique<WorkerRouter>(*m_workerDirectory, *m_workerClient);
-        m_jobRegistry = std::make_unique<JobRegistry>();
-        m_jobManager = std::make_unique<JobManager>(*m_jobRegistry, *m_workerRouter);
+        m_workerRouter = std::make_unique<WorkerRouter>(*m_workerDirectory, *m_workerClient, *m_sessionInvalidator);
+        m_jobManager = std::make_unique<JobManager>(*m_jobRegistry, *m_workerRouter, *m_sessionInvalidator);
         m_httpGateway =
             std::make_unique<MasterHttpGateway>(m_workerRouter.get(), m_jobManager.get(), m_workerDirectory.get());
-        m_workerControlGateway = std::make_unique<WorkerControlGateway>(m_workerDirectory.get(), m_jobManager.get());
+        m_workerControlGateway = std::make_unique<WorkerControlGateway>(m_workerDirectory.get(), m_jobManager.get(),
+                                                                        m_sessionInvalidator.get());
         m_componentsInitialized = true;
     }
 
@@ -191,10 +196,11 @@ void MasterApp::Stop()
     m_httpGateway.reset();
     m_workerControlGateway.reset();
     m_jobManager.reset();
-    m_jobRegistry.reset();
     m_workerRouter.reset();
     m_workerClient.reset();
     m_workerChannelPool.reset();
+    m_sessionInvalidator.reset();
+    m_jobRegistry.reset();
     m_workerDirectory.reset();
     m_componentsInitialized = false;
     m_httpServer = std::make_unique<brpc::Server>();
@@ -211,13 +217,35 @@ MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path)
     reader.Fill("master.channel.connect_timeout_ms", appOptions.masterConfig.channel.connectTimeoutMs);
     reader.Fill("master.channel.timeout_ms", appOptions.masterConfig.channel.timeoutMs);
     reader.Fill("master.channel.max_retry", appOptions.masterConfig.channel.maxRetry);
+    std::int64_t snapshotTtlMs = appOptions.masterConfig.workerDirectory.snapshotTtl.count();
+    std::int64_t firstSnapshotGracePeriodMs = appOptions.masterConfig.workerDirectory.firstSnapshotGracePeriod.count();
+    std::int64_t terminalRetentionMs = appOptions.masterConfig.jobRegistry.terminalRetention.count();
+    reader.Fill("master.worker_directory.snapshot_ttl_ms", snapshotTtlMs);
+    reader.Fill("master.worker_directory.first_snapshot_grace_period_ms", firstSnapshotGracePeriodMs);
+    reader.Fill("master.job_registry.terminal_retention_ms", terminalRetentionMs);
+    reader.Fill("master.job_registry.max_terminal_jobs", appOptions.masterConfig.jobRegistry.maxTerminalJobs);
+    reader.Fill("master.job_registry.max_result_bytes_per_job",
+                appOptions.masterConfig.jobRegistry.maxResultBytesPerJob);
+    reader.Fill("master.job_registry.max_total_result_bytes", appOptions.masterConfig.jobRegistry.maxTotalResultBytes);
+    reader.Fill("master.job_registry.cleanup_batch_size", appOptions.masterConfig.jobRegistry.cleanupBatchSize);
     config.logging = log::LoadLogConfig(reader);
 
     if (appOptions.port <= 0 || appOptions.port > 65535 || appOptions.workerControlPort <= 0 ||
         appOptions.workerControlPort > 65535 || appOptions.masterConfig.channel.connectTimeoutMs <= 0 ||
-        appOptions.masterConfig.channel.timeoutMs <= 0 || appOptions.masterConfig.channel.maxRetry < 0) {
+        appOptions.masterConfig.channel.timeoutMs <= 0 || appOptions.masterConfig.channel.maxRetry < 0 ||
+        snapshotTtlMs <= 0 || firstSnapshotGracePeriodMs <= 0 || terminalRetentionMs < 0 ||
+        appOptions.masterConfig.jobRegistry.maxTerminalJobs == 0 ||
+        appOptions.masterConfig.jobRegistry.maxResultBytesPerJob == 0 ||
+        appOptions.masterConfig.jobRegistry.maxTotalResultBytes == 0 ||
+        appOptions.masterConfig.jobRegistry.maxResultBytesPerJob >
+            appOptions.masterConfig.jobRegistry.maxTotalResultBytes ||
+        appOptions.masterConfig.jobRegistry.cleanupBatchSize == 0) {
         throw std::runtime_error("Master 配置值超出允许范围");
     }
+    appOptions.masterConfig.workerDirectory.snapshotTtl = std::chrono::milliseconds(snapshotTtlMs);
+    appOptions.masterConfig.workerDirectory.firstSnapshotGracePeriod =
+        std::chrono::milliseconds(firstSnapshotGracePeriodMs);
+    appOptions.masterConfig.jobRegistry.terminalRetention = std::chrono::milliseconds(terminalRetentionMs);
     return config;
 }
 

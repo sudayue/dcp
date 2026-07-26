@@ -39,16 +39,17 @@
 
 #include "Gateway/MasterHttpGateway.h"
 #include "Gateway/WorkerControlGateway.h"
+#include "Job/JobRegistry.h"
 #include "Log/LogConfig.h"
 #include "Scheduler/WorkerChannelPool.h"
+#include "Worker/WorkerDirectory.h"
 
 namespace dcp {
 
 class JobManager;
-class JobRegistry;
 class WorkerClient;
-class WorkerDirectory;
 class WorkerRouter;
+class WorkerSessionInvalidator;
 
 inline constexpr int kDefaultMasterHttpPort = 8710;
 inline constexpr int kDefaultMasterControlPort = 8711;
@@ -57,6 +58,8 @@ inline constexpr int kDefaultMasterControlPort = 8711;
 struct MasterInitConfig
 {
     WorkerChannelOptions channel;
+    WorkerDirectoryOptions workerDirectory;
+    JobRegistryOptions jobRegistry;
 };
 
 /**
@@ -165,10 +168,11 @@ private:
     std::atomic<bool> m_started{false};  ///< 启动状态标志
     bool m_componentsInitialized{false};
     std::unique_ptr<WorkerDirectory> m_workerDirectory;
+    std::unique_ptr<JobRegistry> m_jobRegistry;
+    std::unique_ptr<WorkerSessionInvalidator> m_sessionInvalidator;
     std::unique_ptr<WorkerChannelPool> m_workerChannelPool;
     std::unique_ptr<WorkerClient> m_workerClient;
     std::unique_ptr<WorkerRouter> m_workerRouter;
-    std::unique_ptr<JobRegistry> m_jobRegistry;
     std::unique_ptr<JobManager> m_jobManager;
     std::unique_ptr<MasterHttpGateway> m_httpGateway;
     std::unique_ptr<WorkerControlGateway> m_workerControlGateway;

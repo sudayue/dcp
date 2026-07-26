@@ -25,6 +25,15 @@ master:
     connect_timeout_ms: 3000
     timeout_ms: 120000
     max_retry: 3
+  worker_directory:
+    snapshot_ttl_ms: 45000
+    first_snapshot_grace_period_ms: 45000
+  job_registry:
+    terminal_retention_ms: 3600000
+    max_terminal_jobs: 10000
+    max_result_bytes_per_job: 8388608
+    max_total_result_bytes: 268435456
+    cleanup_batch_size: 256
 
 # ---------------------------------------------------------------------------
 # Worker 进程配置
