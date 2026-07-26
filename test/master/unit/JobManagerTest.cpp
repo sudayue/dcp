@@ -9,6 +9,7 @@
 #include "Job/JobRegistry.h"
 #include "Worker/WorkerDirectory.h"
 #include "Worker/WorkerRouter.h"
+#include "Worker/WorkerSessionInvalidator.h"
 
 namespace dcp {
 namespace {
@@ -361,6 +362,33 @@ TEST(JobManagerTest, StopInterruptsLongSweepWait)
     const auto stopElapsed = std::chrono::steady_clock::now() - stopStartedAt;
 
     EXPECT_LT(stopElapsed, std::chrono::milliseconds(500));
+}
+
+TEST(JobManagerTest, MaintenanceRemovesExpiredSessionAndFailsItsJobs)
+{
+    auto now = std::chrono::steady_clock::time_point{};
+    WorkerDirectoryOptions directoryOptions;
+    directoryOptions.snapshotTtl = std::chrono::seconds(10);
+    directoryOptions.firstSnapshotGracePeriod = std::chrono::seconds(10);
+    directoryOptions.clockNow = [&now]() { return now; };
+    WorkerDirectory directory(directoryOptions);
+    RegisterManagerRoute(&directory);
+    test::FakeWorkerExecutionPort execution;
+    JobRegistry registry;
+    WorkerSessionInvalidator invalidator(directory, registry);
+    WorkerRouter router(directory, execution, invalidator);
+    JobManager manager(registry, router, invalidator);
+    const RouteJobStartResult started = manager.StartJob("model/7", "{}");
+    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, started.code);
+    now += std::chrono::seconds(11);
+
+    manager.SweepUnavailableWorkers();
+
+    EXPECT_FALSE(directory.HasWorker("worker-a"));
+    const auto record = registry.FindJob(started.jobId);
+    ASSERT_TRUE(record.has_value());
+    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, record->state);
+    EXPECT_EQ("绑定 Worker 快照已过期", record->errorMessage);
 }
 
 }  // namespace

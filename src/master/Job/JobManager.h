@@ -22,6 +22,8 @@
 
 namespace dcp {
 
+class WorkerSessionInvalidator;
+
 /** @brief 创建异步 Job 的结果 */
 struct RouteJobStartResult
 {
@@ -39,6 +41,19 @@ class JobManager
 public:
     /** @brief 构造 Job 管理器；注册表和路由器必须在本对象生命周期内保持有效 */
     JobManager(JobRegistry& jobRegistry, WorkerRouter& workerRouter,
+               std::chrono::milliseconds sweepInterval = std::chrono::milliseconds(1000),
+               std::chrono::milliseconds refreshStaleThreshold = std::chrono::milliseconds(2000),
+               JobIdGenerator jobIdGenerator = {});
+    /**
+     * @brief 构造带 Session 物理回收能力的生产 Job 管理器
+     * @param jobRegistry Job 投影注册表
+     * @param workerRouter Worker 路由器
+     * @param sessionInvalidator Session 失效编排器
+     * @param sweepInterval 周期维护间隔
+     * @param refreshStaleThreshold 查询触发主动刷新的陈旧阈值
+     * @param jobIdGenerator 可选 Job ID 生成器
+     */
+    JobManager(JobRegistry& jobRegistry, WorkerRouter& workerRouter, WorkerSessionInvalidator& sessionInvalidator,
                std::chrono::milliseconds sweepInterval = std::chrono::milliseconds(1000),
                std::chrono::milliseconds refreshStaleThreshold = std::chrono::milliseconds(2000),
                JobIdGenerator jobIdGenerator = {});
@@ -85,6 +100,7 @@ private:
 
     JobRegistry& m_jobRegistry;
     WorkerRouter& m_workerRouter;
+    WorkerSessionInvalidator* m_sessionInvalidator = nullptr;
     std::chrono::milliseconds m_sweepInterval;
     std::chrono::milliseconds m_refreshStaleThreshold;
     JobIdGenerator m_jobIdGenerator;

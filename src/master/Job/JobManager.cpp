@@ -16,6 +16,7 @@
 
 #include "Base/Uuid.h"
 #include "Protocol/ProtocolValidation.h"
+#include "Worker/WorkerSessionInvalidator.h"
 
 namespace dcp {
 namespace {
@@ -29,6 +30,18 @@ JobManager::JobManager(JobRegistry& jobRegistry, WorkerRouter& workerRouter, std
                        std::chrono::milliseconds refreshStaleThreshold, JobIdGenerator jobIdGenerator)
     : m_jobRegistry(jobRegistry),
       m_workerRouter(workerRouter),
+      m_sweepInterval(std::clamp(sweepInterval, std::chrono::milliseconds(1), kMaximumSweepInterval)),
+      m_refreshStaleThreshold(std::max(std::chrono::milliseconds(0), refreshStaleThreshold)),
+      m_jobIdGenerator(jobIdGenerator ? std::move(jobIdGenerator) : JobIdGenerator([]() { return GenerateUuidV4(); }))
+{
+}
+
+JobManager::JobManager(JobRegistry& jobRegistry, WorkerRouter& workerRouter,
+                       WorkerSessionInvalidator& sessionInvalidator, std::chrono::milliseconds sweepInterval,
+                       std::chrono::milliseconds refreshStaleThreshold, JobIdGenerator jobIdGenerator)
+    : m_jobRegistry(jobRegistry),
+      m_workerRouter(workerRouter),
+      m_sessionInvalidator(&sessionInvalidator),
       m_sweepInterval(std::clamp(sweepInterval, std::chrono::milliseconds(1), kMaximumSweepInterval)),
       m_refreshStaleThreshold(std::max(std::chrono::milliseconds(0), refreshStaleThreshold)),
       m_jobIdGenerator(jobIdGenerator ? std::move(jobIdGenerator) : JobIdGenerator([]() { return GenerateUuidV4(); }))
@@ -148,6 +161,11 @@ void JobManager::FailJobsForWorker(const std::string& endpoint, const std::strin
 
 void JobManager::SweepUnavailableWorkers()
 {
+    if (m_sessionInvalidator != nullptr) {
+        m_sessionInvalidator->ExpireSessions();
+        return;
+    }
+
     const WorkerSessionSet activeSessions = m_jobRegistry.ListActiveWorkerSessions();
     WorkerSessionSet unavailableSessions;
     for (const auto& session : activeSessions) {

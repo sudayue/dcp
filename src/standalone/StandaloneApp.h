@@ -47,6 +47,7 @@ class StandaloneWorkerExecution;
 class WorkerComponent;
 class WorkerDirectory;
 class WorkerRouter;
+class WorkerSessionInvalidator;
 
 /**
  * @class StandaloneApp
@@ -135,10 +136,11 @@ private:
     Options m_options;
     std::atomic<bool> m_started{false};
     std::unique_ptr<WorkerDirectory> m_workerDirectory;
+    std::unique_ptr<JobRegistry> m_jobRegistry;
+    std::unique_ptr<WorkerSessionInvalidator> m_sessionInvalidator;
     std::unique_ptr<WorkerComponent> m_workerComponent;
     std::unique_ptr<StandaloneWorkerExecution> m_workerExecution;
     std::unique_ptr<WorkerRouter> m_workerRouter;
-    std::unique_ptr<JobRegistry> m_jobRegistry;
     std::unique_ptr<JobManager> m_jobManager;
     std::unique_ptr<MasterHttpGateway> m_httpGateway;
     std::unique_ptr<brpc::Server> m_server;

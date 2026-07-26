@@ -23,6 +23,7 @@
 #include "StandaloneWorkerExecution.h"
 #include "Worker/WorkerDirectory.h"
 #include "Worker/WorkerRouter.h"
+#include "Worker/WorkerSessionInvalidator.h"
 #include "WorkerComponent.h"
 #include "plugins/PluginConstants.h"
 
@@ -44,6 +45,8 @@ bool StandaloneApp::InitMasterAndWorker()
 {
     // 单机模式无并发配置项，沿用 WorkerComponent 默认上限 4；租约 TTL 与健康探测周期由配置注入。
     m_workerDirectory = std::make_unique<WorkerDirectory>(kStandaloneWorkerSnapshotTtl);
+    m_jobRegistry = std::make_unique<JobRegistry>();
+    m_sessionInvalidator = std::make_unique<WorkerSessionInvalidator>(*m_workerDirectory, *m_jobRegistry);
     m_workerComponent =
         std::make_unique<WorkerComponent>(4, m_options.pluginLeaseTtlMs, m_options.healthProbeIntervalMs);
 
@@ -52,9 +55,8 @@ bool StandaloneApp::InitMasterAndWorker()
 
     m_workerDirectory->RegisterWorker(kLocalWorkerEndpoint, kLocalWorkerInstanceId);
     m_workerExecution = std::make_unique<StandaloneWorkerExecution>(*m_workerComponent);
-    m_workerRouter = std::make_unique<WorkerRouter>(*m_workerDirectory, *m_workerExecution);
-    m_jobRegistry = std::make_unique<JobRegistry>();
-    m_jobManager = std::make_unique<JobManager>(*m_jobRegistry, *m_workerRouter);
+    m_workerRouter = std::make_unique<WorkerRouter>(*m_workerDirectory, *m_workerExecution, *m_sessionInvalidator);
+    m_jobManager = std::make_unique<JobManager>(*m_jobRegistry, *m_workerRouter, *m_sessionInvalidator);
     m_workerComponent->GetRegService()->SetAlgorithmsChangedCallback([this]() { RefreshLocalSnapshot(); });
     m_workerComponent->SetTaskLoadChangedCallback([this]() { RefreshLocalSnapshot(); });
     m_workerComponent->SetTaskEventCallback([this](const WorkerTaskEvent& event) {
@@ -204,10 +206,11 @@ void StandaloneApp::Stop()
     }
     m_httpGateway.reset();
     m_jobManager.reset();
-    m_jobRegistry.reset();
     m_workerRouter.reset();
     m_workerExecution.reset();
     m_workerComponent.reset();
+    m_sessionInvalidator.reset();
+    m_jobRegistry.reset();
     m_workerDirectory.reset();
     INFOLOG("Standalone stopped");
 }
