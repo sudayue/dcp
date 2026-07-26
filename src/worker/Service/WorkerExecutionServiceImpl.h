@@ -36,9 +36,11 @@ private:
      * @brief 校验请求绑定的 Worker 实例
      * @param expectedWorkerInstanceId Master 选择目标时记录的 Worker 实例 ID
      * @param status 校验失败时写入的结构化状态
+     * @param failureReason 校验失败时写入的 Worker 失败原因
      * @return 实例 ID 非空且与当前 Worker 精确匹配时返回 true
      */
-    bool ValidateWorkerInstance(const std::string& expectedWorkerInstanceId, dcp::v1::OperationStatus& status) const;
+    bool ValidateWorkerInstance(const std::string& expectedWorkerInstanceId, dcp::v1::OperationStatus& status,
+                                dcp::v1::WorkerFailureReason* failureReason) const;
 
     WorkerComponent* m_workerComponent = nullptr;  ///< 借用 WorkerApp 持有的 WorkerComponent，不参与所有权
     std::string m_workerInstanceId;                ///< 当前 Worker 进程实例身份

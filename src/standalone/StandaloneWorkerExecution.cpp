@@ -23,7 +23,8 @@ RouteJobDispatchResult StandaloneWorkerExecution::StartTask(const StartTaskComma
     request.set_payload_json(command.payloadJson);
     dcp::v1::StartTaskResponse response;
     m_workerComponent.StartTask(request, &response);
-    return {response.status().code(), response.status().message()};
+    return {response.status().code(), response.status().message(),
+            MapWorkerCallFailureReason(response.failure_reason(), response.status().code())};
 }
 
 RouteCalculationDispatchResult StandaloneWorkerExecution::CalculateTask(const CalculateTaskCommand& command)
@@ -38,6 +39,7 @@ RouteCalculationDispatchResult StandaloneWorkerExecution::CalculateTask(const Ca
     result.code = response.status().code();
     result.message = response.status().message();
     result.result.CopyFrom(response.result());
+    result.failureReason = MapWorkerCallFailureReason(response.failure_reason(), response.status().code());
     return result;
 }
 

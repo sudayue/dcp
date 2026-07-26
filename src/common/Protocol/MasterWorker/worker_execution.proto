@@ -16,6 +16,14 @@ enum JobState {
     JOB_STATE_FAILED = 4;
 }
 
+enum WorkerFailureReason {
+    WORKER_FAILURE_REASON_UNSPECIFIED = 0;
+    WORKER_FAILURE_REASON_INSTANCE_MISMATCH = 1;
+    WORKER_FAILURE_REASON_CAPACITY_EXHAUSTED = 2;
+    WORKER_FAILURE_REASON_REJECTED = 3;
+    WORKER_FAILURE_REASON_INTERNAL = 4;
+}
+
 message StartTaskRequest {
     string job_id = 1;
     string route_key = 2;
@@ -25,6 +33,7 @@ message StartTaskRequest {
 
 message StartTaskResponse {
     OperationStatus status = 1;
+    WorkerFailureReason failure_reason = 2;
 }
 
 message GetTaskRequest {
@@ -39,6 +48,7 @@ message GetTaskResponse {
     uint32 progress_percent = 4;
     google.protobuf.Struct result = 5;
     string error_message = 6;
+    WorkerFailureReason failure_reason = 7;
 }
 
 message CalculateTaskRequest {
@@ -50,6 +60,7 @@ message CalculateTaskRequest {
 message CalculateTaskResponse {
     OperationStatus status = 1;
     google.protobuf.Struct result = 2;
+    WorkerFailureReason failure_reason = 3;
 }
 
 service WorkerExecutionService {

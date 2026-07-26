@@ -25,6 +25,9 @@ public:
     {
         ++calculateCount;
         lastCalculateCommand = command;
+        if (beforeCalculateReturn) {
+            beforeCalculateReturn(command);
+        }
         return calculateResult;
     }
 
@@ -32,13 +35,18 @@ public:
     {
         ++getCount;
         lastGetCommand = command;
+        if (beforeGetReturn) {
+            beforeGetReturn(command);
+        }
         return refreshResult;
     }
 
-    RouteJobDispatchResult startResult{dcp::v1::OPERATION_CODE_OK, "ok"};
+    RouteJobDispatchResult startResult{dcp::v1::OPERATION_CODE_OK, "ok", WorkerCallFailureReason::kNone};
     RouteCalculationDispatchResult calculateResult;
     RefreshTaskResult refreshResult;
     std::function<void(const StartTaskCommand&)> beforeStartReturn;
+    std::function<void(const CalculateTaskCommand&)> beforeCalculateReturn;
+    std::function<void(const GetTaskCommand&)> beforeGetReturn;
     StartTaskCommand lastStartCommand;
     CalculateTaskCommand lastCalculateCommand;
     GetTaskCommand lastGetCommand;

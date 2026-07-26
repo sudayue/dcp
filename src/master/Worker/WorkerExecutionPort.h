@@ -46,11 +46,51 @@ struct GetTaskCommand
     std::string jobId;
 };
 
+/** @brief Master 侧归一化的 Worker 调用失败原因 */
+enum class WorkerCallFailureReason
+{
+    kNone,
+    kInstanceMismatch,
+    kCapacityExhausted,
+    kWorkerRejected,
+    kTransportFailure,
+    kUnavailable,
+    kInternal,
+};
+
+/**
+ * @brief 将协议失败原因映射为 Master 本地域值
+ * @param reason Worker 协议返回的结构化原因
+ * @param code RPC 业务状态码
+ * @return Master 本地失败原因
+ */
+inline WorkerCallFailureReason MapWorkerCallFailureReason(dcp::v1::WorkerFailureReason reason,
+                                                          dcp::v1::OperationCode code)
+{
+    if (code == dcp::v1::OPERATION_CODE_OK) {
+        return WorkerCallFailureReason::kNone;
+    }
+    switch (reason) {
+        case dcp::v1::WORKER_FAILURE_REASON_INSTANCE_MISMATCH:
+            return WorkerCallFailureReason::kInstanceMismatch;
+        case dcp::v1::WORKER_FAILURE_REASON_CAPACITY_EXHAUSTED:
+            return WorkerCallFailureReason::kCapacityExhausted;
+        case dcp::v1::WORKER_FAILURE_REASON_REJECTED:
+            return WorkerCallFailureReason::kWorkerRejected;
+        case dcp::v1::WORKER_FAILURE_REASON_INTERNAL:
+            return WorkerCallFailureReason::kInternal;
+        case dcp::v1::WORKER_FAILURE_REASON_UNSPECIFIED:
+        default:
+            return WorkerCallFailureReason::kUnavailable;
+    }
+}
+
 /** @brief 异步任务分发结果 */
 struct RouteJobDispatchResult
 {
     dcp::v1::OperationCode code = dcp::v1::OPERATION_CODE_UNAVAILABLE;
     std::string message;
+    WorkerCallFailureReason failureReason = WorkerCallFailureReason::kUnavailable;
 };
 
 /** @brief 同步计算分发结果 */
@@ -59,6 +99,7 @@ struct RouteCalculationDispatchResult
     dcp::v1::OperationCode code = dcp::v1::OPERATION_CODE_UNAVAILABLE;
     std::string message;
     google::protobuf::Struct result;
+    WorkerCallFailureReason failureReason = WorkerCallFailureReason::kUnavailable;
 };
 
 /**
@@ -76,6 +117,7 @@ struct RefreshTaskResult
     std::uint32_t progressPercent = 0;
     google::protobuf::Struct result;
     std::string errorMessage;
+    WorkerCallFailureReason failureReason = WorkerCallFailureReason::kUnavailable;
 };
 
 /** @brief 隔离远程 RPC 和 Standalone 进程内执行的 Worker 调用接口 */
