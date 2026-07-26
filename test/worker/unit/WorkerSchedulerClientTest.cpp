@@ -48,7 +48,11 @@ TEST(WorkerSchedulerClientTest, RegisterWorker_WithoutInit)
     request.set_endpoint("127.0.0.1:9000");
     request.set_worker_instance_id("test-worker-instance");
     dcp::v1::RegisterWorkerResponse response;
-    EXPECT_NO_THROW({ client.RegisterWorker(request, &response); });
+    SchedulerRpcResult result;
+    EXPECT_NO_THROW({ result = client.RegisterWorker(request, &response); });
+    EXPECT_FALSE(result.transportSucceeded);
+    EXPECT_EQ(kLegacySchedulerUnavailableCode, result.businessCode);
+    EXPECT_EQ(response.message(), result.message);
 }
 
 TEST(WorkerSchedulerClientTest, UnregisterWorker_WithoutInit)

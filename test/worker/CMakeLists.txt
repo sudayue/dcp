@@ -37,10 +37,52 @@ dcp_add_gtest(dcp_worker_plugin_registry_test
     LIBS dcp_worker_core
 )
 
+dcp_add_gtest(dcp_worker_plugin_runtime_directory_test
+    SOURCES unit/PluginRuntimeDirectoryTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp_worker_core
+)
+
+dcp_add_gtest(dcp_worker_plugin_reg_service_test
+    SOURCES unit/PluginRegServiceTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp::plugin_sdk dcp_worker_core
+)
+
 dcp_add_gtest(dcp_worker_task_coordinator_test
     SOURCES unit/TaskCoordinatorTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
     LIBS dcp::protocol dcp_worker_core
+)
+
+dcp_add_gtest(dcp_worker_execution_capacity_test
+    SOURCES unit/ExecutionCapacityTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp_worker_core
+)
+
+dcp_add_gtest(dcp_worker_snapshot_state_test
+    SOURCES unit/WorkerSnapshotStateTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp_worker_core
+)
+
+dcp_add_gtest(dcp_worker_snapshot_reporter_test
+    SOURCES unit/WorkerSnapshotReporterTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp_worker_core
+)
+
+dcp_add_gtest(dcp_worker_job_event_dispatcher_test
+    SOURCES unit/WorkerJobEventDispatcherTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp_worker_core
+)
+
+dcp_add_gtest(dcp_worker_app_lifecycle_test
+    SOURCES unit/WorkerAppLifecycleTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp::brpc dcp_worker_core
 )
 
 dcp_add_gtest(dcp_worker_plugin_metadata_store_test
@@ -54,3 +96,13 @@ message(STATUS "  - dcp_worker_config_test (unit)")
 message(STATUS "  - dcp_worker_scheduler_client_test (unit)")
 message(STATUS "  - dcp_worker_execution_service_test (unit)")
 message(STATUS "  - dcp_worker_component_test (unit)")
+message(STATUS "  - dcp_worker_plugin_registry_test (unit)")
+message(STATUS "  - dcp_worker_plugin_runtime_directory_test (unit)")
+message(STATUS "  - dcp_worker_plugin_reg_service_test (unit)")
+message(STATUS "  - dcp_worker_task_coordinator_test (unit)")
+message(STATUS "  - dcp_worker_execution_capacity_test (unit)")
+message(STATUS "  - dcp_worker_snapshot_state_test (unit)")
+message(STATUS "  - dcp_worker_snapshot_reporter_test (unit)")
+message(STATUS "  - dcp_worker_job_event_dispatcher_test (unit)")
+message(STATUS "  - dcp_worker_app_lifecycle_test (unit)")
+message(STATUS "  - dcp_worker_plugin_metadata_store_test (unit)")

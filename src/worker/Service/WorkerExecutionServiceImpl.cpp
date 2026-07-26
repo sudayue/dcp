@@ -16,21 +16,22 @@ namespace {
 
 /**
  * @brief 将 Worker 业务状态映射为结构化失败原因
- * @param status WorkerComponent 返回的业务状态
+ * @param reason WorkerComponent 返回的类型化失败原因
  * @return 协议层失败原因；成功状态返回未指定
  */
-dcp::v1::WorkerFailureReason MapFailureReason(const dcp::v1::OperationStatus& status)
+dcp::v1::WorkerFailureReason MapFailureReason(WorkerExecutionFailureReason reason)
 {
-    if (status.code() == dcp::v1::OPERATION_CODE_OK) {
-        return dcp::v1::WORKER_FAILURE_REASON_UNSPECIFIED;
+    switch (reason) {
+        case WorkerExecutionFailureReason::kNone:
+            return dcp::v1::WORKER_FAILURE_REASON_UNSPECIFIED;
+        case WorkerExecutionFailureReason::kCapacityExhausted:
+            return dcp::v1::WORKER_FAILURE_REASON_CAPACITY_EXHAUSTED;
+        case WorkerExecutionFailureReason::kInternal:
+            return dcp::v1::WORKER_FAILURE_REASON_INTERNAL;
+        case WorkerExecutionFailureReason::kRejected:
+            return dcp::v1::WORKER_FAILURE_REASON_REJECTED;
     }
-    if (status.code() == dcp::v1::OPERATION_CODE_INTERNAL_ERROR) {
-        return dcp::v1::WORKER_FAILURE_REASON_INTERNAL;
-    }
-    if (status.code() == dcp::v1::OPERATION_CODE_UNAVAILABLE && status.message() == "Worker 任务容量已满") {
-        return dcp::v1::WORKER_FAILURE_REASON_CAPACITY_EXHAUSTED;
-    }
-    return dcp::v1::WORKER_FAILURE_REASON_REJECTED;
+    return dcp::v1::WORKER_FAILURE_REASON_INTERNAL;
 }
 
 }  // namespace
@@ -57,8 +58,7 @@ void WorkerExecutionServiceImpl::StartTask(google::protobuf::RpcController* cont
         response->set_failure_reason(failureReason);
         return;
     }
-    m_workerComponent->StartTask(*request, response);
-    response->set_failure_reason(MapFailureReason(response->status()));
+    response->set_failure_reason(MapFailureReason(m_workerComponent->StartTask(*request, response)));
 }
 
 void WorkerExecutionServiceImpl::GetTask(google::protobuf::RpcController* controller,
@@ -78,8 +78,7 @@ void WorkerExecutionServiceImpl::GetTask(google::protobuf::RpcController* contro
         response->set_failure_reason(failureReason);
         return;
     }
-    m_workerComponent->GetTask(*request, response);
-    response->set_failure_reason(MapFailureReason(response->status()));
+    response->set_failure_reason(MapFailureReason(m_workerComponent->GetTask(*request, response)));
 }
 
 void WorkerExecutionServiceImpl::CalculateTask(google::protobuf::RpcController* controller,
@@ -100,8 +99,7 @@ void WorkerExecutionServiceImpl::CalculateTask(google::protobuf::RpcController* 
         response->set_failure_reason(failureReason);
         return;
     }
-    m_workerComponent->CalculateTask(*request, response);
-    response->set_failure_reason(MapFailureReason(response->status()));
+    response->set_failure_reason(MapFailureReason(m_workerComponent->CalculateTask(*request, response)));
 }
 
 bool WorkerExecutionServiceImpl::ValidateWorkerInstance(const std::string& expectedWorkerInstanceId,

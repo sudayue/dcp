@@ -49,6 +49,38 @@ worker:
   # 故调小不会误驱逐健康插件，仅加速崩溃插件的回收。测试环境可设 2000 以缩短用例耗时。
   plugin_lease_ttl_ms: 30000
   health_probe_interval_ms: 30000
+  control_plane:
+    connect_timeout_ms: 1000
+    rpc_timeout_ms: 3000
+    max_retry: 3
+    health_check_timeout_ms: 500
+  plugin_rpc:
+    connect_timeout_ms: 3000
+    timeout_ms: 120000
+    max_retry: 0
+  handshake:
+    max_attempts: 10
+    attempt_timeout_ms: 2000
+    total_budget_ms: 20000
+    retry_delay_ms: 50
+  task_monitor:
+    poll_interval_ms: 200
+    max_concurrency: 4
+    max_queries_per_cycle: 256
+    query_failure_threshold: 2
+  health_probe:
+    rpc_timeout_ms: 1000
+    max_concurrency: 4
+  snapshot_reporter:
+    debounce_ms: 200
+    heartbeat_interval_ms: 10000
+    initial_backoff_ms: 1000
+    max_backoff_ms: 30000
+  job_event_dispatcher:
+    max_pending_jobs: 1024
+    retry_delay_ms: 200
+    rpc_timeout_ms: 500
+    stop_flush_budget_ms: 500
 
 # ---------------------------------------------------------------------------
 # Standalone 进程配置

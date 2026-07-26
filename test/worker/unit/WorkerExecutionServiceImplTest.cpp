@@ -28,6 +28,7 @@ TEST(WorkerExecutionServiceImplTest, StartTaskWithoutRouteReturnsStructuredNotFo
     service.StartTask(nullptr, &request, &response, nullptr);
 
     EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, response.status().code());
+    EXPECT_EQ(dcp::v1::WORKER_FAILURE_REASON_REJECTED, response.failure_reason());
 }
 
 TEST(WorkerExecutionServiceImplTest, CalculateTaskWithoutRouteReturnsStructuredNotFound)
@@ -43,6 +44,7 @@ TEST(WorkerExecutionServiceImplTest, CalculateTaskWithoutRouteReturnsStructuredN
     service.CalculateTask(nullptr, &request, &response, nullptr);
 
     EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, response.status().code());
+    EXPECT_EQ(dcp::v1::WORKER_FAILURE_REASON_REJECTED, response.failure_reason());
 }
 
 TEST(WorkerExecutionServiceImplTest, RejectsRequestsWithoutExpectedWorkerInstanceId)

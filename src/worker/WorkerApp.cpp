@@ -5,9 +5,9 @@
  * @section worker_app_impl_flow 启动流程
  *
  * 1. 构造 WorkerApp：创建 WorkerComponent、WorkerSchedulerClient
- * 2. Start()：解压 ZIP 插件包、连接 Master、注册 Worker、启动 RPC Server
+ * 2. Start()：连接 Master、启动 RPC Server、注册 Worker并启动后台上报
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
- * 4. Stop()：停止 RPC Server → 注销 Worker → 清理运行时
+ * 4. Stop()：停止入口与状态生产者 → join 上报组件 → 注销 Worker
  *
  * @see dcp::WorkerApp
  */
@@ -29,6 +29,24 @@
 
 namespace dcp {
 
+namespace {
+
+WorkerComponentOptions MakeWorkerComponentOptions(const WorkerApp::Options& options)
+{
+    WorkerComponentOptions componentOptions;
+    componentOptions.maxTasks = static_cast<std::size_t>(options.maxConcurrency > 0 ? options.maxConcurrency : 4);
+    componentOptions.pluginLeaseTtlMs = options.pluginLeaseTtlMs;
+    componentOptions.healthProbeIntervalMs = options.healthProbeIntervalMs;
+    componentOptions.healthProbeRpcTimeoutMs = options.healthProbeRpcTimeoutMs;
+    componentOptions.maxConcurrentHealthProbes = options.maxConcurrentHealthProbes;
+    componentOptions.pluginChannel = options.pluginChannel;
+    componentOptions.pluginHandshake = options.pluginHandshake;
+    componentOptions.taskCoordinator = options.taskCoordinator;
+    return componentOptions;
+}
+
+}  // namespace
+
 /**
  * @brief 构造函数（使用 Options）
  */
@@ -39,9 +57,11 @@ WorkerApp::WorkerApp(const Options& options)
       m_maxConcurrency(options.maxConcurrency),
       m_pluginDatabasePath(options.pluginDatabasePath),
       m_allowedPluginEndpointHosts(options.allowedPluginEndpointHosts),
-      m_workerComponent(static_cast<std::size_t>(options.maxConcurrency > 0 ? options.maxConcurrency : 4),
-                        options.pluginLeaseTtlMs, options.healthProbeIntervalMs),
-      m_schedulerClient(),
+      m_snapshotReporterOptions(options.snapshotReporter),
+      m_jobEventDispatcherOptions(options.jobEventDispatcher),
+      m_failStartStage(options.failStartStage),
+      m_workerComponent(MakeWorkerComponentOptions(options)),
+      m_schedulerClient(options.schedulerClient),
       m_rpcServer()
 {
 }
@@ -55,13 +75,50 @@ WorkerApp::~WorkerApp()
 
 bool WorkerApp::Start()
 {
-    if (m_started) {
-        return true;
+    {
+        std::unique_lock<bthread::Mutex> lock(m_lifecycleMutex);
+        while (m_state == State::kStarting) {
+            m_lifecycleCondition.wait(lock);
+        }
+        if (m_state == State::kRunning) {
+            return true;
+        }
+        if (m_state != State::kCreated) {
+            return false;
+        }
+        m_state = State::kStarting;
+        m_stopRequested = false;
     }
 
+    StartProgress progress;
+    const bool started = StartImpl(&progress);
+    bool shouldRollback = !started;
+    {
+        std::lock_guard<bthread::Mutex> lock(m_lifecycleMutex);
+        shouldRollback = shouldRollback || m_stopRequested;
+        if (!shouldRollback) {
+            m_state = State::kRunning;
+            m_lifecycleCondition.notify_all();
+            return true;
+        }
+    }
+    RollbackStart(progress);
+    {
+        std::lock_guard<bthread::Mutex> lock(m_lifecycleMutex);
+        m_state = m_stopRequested ? State::kStopped : State::kFailed;
+        m_lifecycleCondition.notify_all();
+    }
+    return false;
+}
+
+bool WorkerApp::StartImpl(StartProgress* progress)
+{
     // 步骤 1：建立到 Master 的 RPC 连接
     if (!m_schedulerClient.Init(m_masterControlAddress)) {
         ERRLOG("调度客户端初始化失败：master=%s", m_masterControlAddress.c_str());
+        return false;
+    }
+    if (IsStopRequested()) {
         return false;
     }
 
@@ -74,26 +131,11 @@ bool WorkerApp::Start()
                const std::string& modelInfo, const std::vector<std::string>& algorithms, const std::string& type) {
             m_workerComponent.SavePlugin(routeKey, port, version, catalogId, modelInfo, algorithms, type);
         });
-    m_workerComponent.GetRegService()->SetRemoveCallback(
-        [this](const std::string& routeKey) { m_workerComponent.DeletePlugin(routeKey); });
-    m_workerComponent.GetRegService()->SetAlgorithmsChangedCallback([this]() { this->NotifyAlgorithmsChanged(); });
-    m_workerComponent.SetTaskLoadChangedCallback([this]() { this->NotifyAlgorithmsChanged(); });
+    m_workerComponent.GetRegService()->SetAlgorithmsChangedCallback([this]() { this->RefreshPluginSnapshot(); });
+    m_workerComponent.SetTaskLoadChangedCallback([this]() { this->RefreshLoadSnapshot(); });
     m_workerComponent.SetTaskEventCallback([this](const WorkerTaskEvent& event) {
-        dcp::v1::ReportJobEventRequest request;
-        request.set_endpoint(m_workerEndpoint);
-        request.set_worker_instance_id(m_workerInstanceId);
-        request.set_job_id(event.jobId);
-        request.set_event_revision(event.eventRevision);
-        request.set_state(event.state);
-        request.set_progress_percent(event.progressPercent);
-        request.mutable_result()->CopyFrom(event.result);
-        request.set_error_message(event.errorMessage);
-        dcp::v1::ReportJobEventResponse response;
-        m_schedulerClient.ReportJobEvent(request, &response);
-        if (response.status().code() != dcp::v1::OPERATION_CODE_OK &&
-            response.status().code() != dcp::v1::OPERATION_CODE_NOT_SUPPORTED) {
-            WARNLOG("任务状态事件上报失败: job_id=%s message=%s", event.jobId.c_str(),
-                    response.status().message().c_str());
+        if (m_jobEventDispatcher) {
+            m_jobEventDispatcher->Enqueue(event);
         }
     });
     m_workerComponent.GetRegService()->SetAllowedEndpointHosts(m_allowedPluginEndpointHosts);
@@ -130,10 +172,43 @@ bool WorkerApp::Start()
         ERRLOG("Worker RPC Server 启动失败：%s", m_workerEndpoint.c_str());
         return false;
     }
+    progress->serverStarted = true;
 
     butil::EndPoint endpoint = m_rpcServer->listen_address();
     m_workerEndpoint = butil::endpoint2str(endpoint).c_str();
     INFOLOG("RPC server started on: %s", m_workerEndpoint.c_str());
+    if (IsStopRequested()) {
+        return false;
+    }
+
+    m_snapshotState = std::make_unique<WorkerSnapshotState>(m_workerEndpoint, m_workerInstanceId);
+    RefreshPluginSnapshot();
+    RefreshLoadSnapshot();
+    m_snapshotReporter = std::make_unique<WorkerSnapshotReporter>(
+        m_workerEndpoint, m_workerInstanceId, m_snapshotReporterOptions,
+        [this]() { return m_snapshotState->Capture(); },
+        [this](const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response) {
+            m_schedulerClient.RegisterWorker(request, response);
+        },
+        [this](const dcp::v1::ReportWorkerSnapshotRequest& request, dcp::v1::ReportWorkerSnapshotResponse* response) {
+            m_schedulerClient.ReportWorkerSnapshot(request, response);
+        });
+    m_snapshotReporter->SetPermanentFailureCallback([this](const std::string& message) {
+        ERRLOG("Worker 快照被永久拒绝: endpoint=%s message=%s", m_workerEndpoint.c_str(), message.c_str());
+        brpc::AskToQuit();
+    });
+    m_snapshotReporter->SetMasterEpochCallback([this](const std::string& masterEpoch) {
+        if (masterEpoch != m_masterEpoch) {
+            INFOLOG("Master epoch 已更新: old=%s new=%s", m_masterEpoch.c_str(), masterEpoch.c_str());
+            m_masterEpoch = masterEpoch;
+        }
+    });
+    m_jobEventDispatcher = std::make_unique<WorkerJobEventDispatcher>(
+        m_workerEndpoint, m_workerInstanceId, m_jobEventDispatcherOptions,
+        [this](const dcp::v1::ReportJobEventRequest& request, dcp::v1::ReportJobEventResponse* response,
+               std::chrono::milliseconds timeout) {
+            m_schedulerClient.ReportJobEvent(request, response, static_cast<int>(timeout.count()));
+        });
 
     // 步骤 3：用真实监听地址向 Master 注册 Worker（server 已 listen，地址必定可达）
     dcp::v1::RegisterWorkerResponse regResp;
@@ -142,44 +217,121 @@ bool WorkerApp::Start()
         ERRLOG("Worker 注册失败：endpoint=%s message=%s", m_workerEndpoint.c_str(), regResp.message().c_str());
         return false;
     }
+    progress->registered = true;
     m_masterEpoch = regResp.master_epoch();
 
-    // 启动常驻上报 bthread（事件驱动 + 去抖 + 指数退避，生命周期受控）
-    StartReportBthread();
+    if (ShouldFailStartStage(StartStage::kSnapshotReporter) || !m_snapshotReporter->Start()) {
+        ERRLOG("Worker 快照上报器启动失败");
+        return false;
+    }
+    progress->snapshotReporterStarted = true;
+    if (ShouldFailStartStage(StartStage::kJobEventDispatcher) || !m_jobEventDispatcher->Start()) {
+        ERRLOG("Worker 任务事件投递器启动失败");
+        return false;
+    }
+    progress->jobEventDispatcherStarted = true;
 
     // 启动健康探测（层 3）：清理崩溃且永不重注册的插件残留路由
-    m_workerComponent.StartHealthProbe();
-    m_workerComponent.StartTaskMonitor();
+    if (ShouldFailStartStage(StartStage::kHealthProbe) || !m_workerComponent.StartHealthProbe()) {
+        return false;
+    }
+    progress->healthProbeStarted = true;
+    if (ShouldFailStartStage(StartStage::kTaskMonitor) || !m_workerComponent.StartTaskMonitor()) {
+        return false;
+    }
+    progress->taskMonitorStarted = true;
 
     // 触发一次启动全量补报（覆盖 Master 后启动 / 重启后 Worker 无事件驱动的窗口）
-    NotifyAlgorithmsChanged();
+    m_snapshotReporter->Notify();
 
-    m_started = true;
     return true;
 }
 
 void WorkerApp::RunUntilAskedToQuit()
 {
-    if (!m_started || !m_rpcServer) {
-        return;
+    std::unique_lock<bthread::Mutex> lock(m_lifecycleMutex);
+    while (m_state == State::kStarting) {
+        m_lifecycleCondition.wait(lock);
     }
-    m_rpcServer->RunUntilAskedToQuit();
+    while (m_state == State::kRunning && !brpc::IsAskedToQuit()) {
+        m_lifecycleCondition.wait_for(lock, 100 * 1000LL);
+    }
+    const bool quitRequested = m_state == State::kRunning && brpc::IsAskedToQuit();
+    lock.unlock();
+    if (quitRequested) {
+        Stop();
+    }
 }
 
 void WorkerApp::Stop()
 {
+    {
+        std::unique_lock<bthread::Mutex> lock(m_lifecycleMutex);
+        if (m_state == State::kCreated) {
+            m_state = State::kStopped;
+            m_lifecycleCondition.notify_all();
+            return;
+        }
+        if (m_state == State::kStarting) {
+            m_stopRequested = true;
+            m_lifecycleCondition.wait(lock, [this]() { return m_state != State::kStarting; });
+            return;
+        }
+        if (m_state == State::kStopping) {
+            m_lifecycleCondition.wait(lock, [this]() { return m_state != State::kStopping; });
+            return;
+        }
+        if (m_state == State::kStopped || m_state == State::kFailed) {
+            return;
+        }
+        m_state = State::kStopping;
+    }
+
+    StartProgress progress;
+    progress.serverStarted = true;
+    progress.registered = true;
+    progress.snapshotReporterStarted = true;
+    progress.jobEventDispatcherStarted = true;
+    progress.healthProbeStarted = true;
+    progress.taskMonitorStarted = true;
+    StopImpl(progress);
+    {
+        std::lock_guard<bthread::Mutex> lock(m_lifecycleMutex);
+        m_state = State::kStopped;
+        m_lifecycleCondition.notify_all();
+    }
+}
+
+void WorkerApp::StopImpl(const StartProgress& progress)
+{
     INFOLOG("Stopping...");
 
     // 步骤 1：停止接收新请求，等待进行中请求完成（先停收口，再注销，避免竞态）
-    if (m_rpcServer) {
+    if (m_rpcServer && progress.serverStarted) {
         m_rpcServer->Stop(0);
         m_rpcServer->Join();
         m_rpcServer.reset();
         INFOLOG("Worker RPC Server 已停止");
+    } else {
+        m_rpcServer.reset();
     }
 
-    // 步骤 2：向 Master 注销 Worker（RPC Server 已停，无新请求抵达）
-    if (m_started) {
+    if (progress.taskMonitorStarted) {
+        m_workerComponent.StopTaskMonitor();
+    }
+    if (progress.healthProbeStarted) {
+        m_workerComponent.StopHealthProbe();
+    }
+    ClearProducerCallbacks();
+    if (m_jobEventDispatcher && progress.jobEventDispatcherStarted) {
+        m_jobEventDispatcher->Stop();
+    }
+    if (m_snapshotReporter && progress.snapshotReporterStarted) {
+        m_snapshotReporter->Stop();
+    }
+
+    // Reporter 已 join，注销之后不会再发生恢复注册或快照上报。
+    if (progress.registered) {
         dcp::v1::UnregisterWorkerRequest unregReq;
         unregReq.set_endpoint(m_workerEndpoint);
         unregReq.set_worker_instance_id(m_workerInstanceId);
@@ -192,177 +344,100 @@ void WorkerApp::Stop()
         }
     }
 
-    // 步骤 3：停止并 join 上报 bthread，确保不再访问 m_workerComponent / m_schedulerClient
-    // （必须在销毁成员前完成，避免 UAF）
-    StopReportBthread();
-
     // 步骤 4：销毁 WorkerExecutionServiceImpl
     m_workerExecutionService.reset();
+    m_jobEventDispatcher.reset();
+    m_snapshotReporter.reset();
+    m_snapshotState.reset();
 
     // 步骤 5：清空 WorkerComponent 的路由表与 Channel 池（内含 StopHealthProbe）
     m_workerComponent.StopAll();
 
-    m_started = false;
     INFOLOG("Worker 已停止");
 }
 
-void* WorkerApp::ReportAlgorithmsRoutine(void* arg)
+WorkerApp::State WorkerApp::GetState() const
 {
-    auto* self = static_cast<WorkerApp*>(arg);
-
-    // 退避参数：失败后指数退避补报，成功后重置
-    constexpr int64_t kDebounceUs = 200 * 1000LL;  // 去抖 200ms，合并短时突发
-    constexpr int64_t kInitBackoffUs = 1 * 1000 * 1000LL;
-    constexpr int64_t kMaxBackoffUs = 30 * 1000 * 1000LL;
-    int64_t backoffUs = kInitBackoffUs;
-
-    while (true) {
-        // 事件触发或每 10 秒周期上报，确保 Master 重启后自动重建目录。
-        std::unique_lock<bthread::Mutex> lock(self->m_reportMutex);
-        self->m_reportCv.wait_for(lock, 10 * 1000 * 1000LL);
-        if (self->m_reportStopping) {
-            break;
-        }
-        self->m_reportPending = false;
-        lock.unlock();
-
-        // 去抖：吸收短时多个注册/注销事件，合并为一次全量上报
-        bthread_usleep(kDebounceUs);
-        if (self->m_reportStopping) {
-            break;
-        }
-
-        lock.lock();
-        const std::uint64_t revision = self->m_snapshotRevision;
-        lock.unlock();
-
-        const auto plugins = self->m_workerComponent.ListLivePluginInfos();
-        const auto routeKeys = self->m_workerComponent.ListSupportedRouteKeys();
-        dcp::v1::ReportWorkerSnapshotRequest req;
-        req.set_endpoint(self->m_workerEndpoint);
-        req.set_worker_instance_id(self->m_workerInstanceId);
-        req.set_revision(revision);
-        for (const auto& routeKey : routeKeys) {
-            req.add_supported_route_keys(routeKey);
-        }
-        req.set_active_tasks(static_cast<std::uint32_t>(self->m_workerComponent.ActiveTaskCount()));
-        req.set_max_tasks(static_cast<std::uint32_t>(self->m_workerComponent.MaxTaskCount()));
-        for (const auto& plugin : plugins) {
-            req.add_plugins()->CopyFrom(plugin);
-        }
-
-        dcp::v1::ReportWorkerSnapshotResponse resp;
-        self->m_schedulerClient.ReportWorkerSnapshot(req, &resp);
-        dcp::v1::ReportWorkerSnapshotResponse retryResponse;
-        const WorkerRegistrationRecoveryResult recovery = RecoverWorkerRegistrationAndReplay(
-            req, resp, self->m_workerEndpoint, self->m_workerInstanceId,
-            [self](const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response) {
-                self->m_schedulerClient.RegisterWorker(request, response);
-            },
-            [self](const dcp::v1::ReportWorkerSnapshotRequest& request,
-                   dcp::v1::ReportWorkerSnapshotResponse* response) {
-                self->m_schedulerClient.ReportWorkerSnapshot(request, response);
-            },
-            [self]() { return self->m_reportStopping.load(); }, &retryResponse);
-        if (recovery.status == WorkerRegistrationRecoveryStatus::kEndpointOccupied) {
-            ERRLOG("Worker 条件恢复注册失败，endpoint 已由其他实例占用：endpoint=%s instance_id=%s",
-                   self->m_workerEndpoint.c_str(), self->m_workerInstanceId.c_str());
-            brpc::AskToQuit();
-            break;
-        }
-        if (recovery.status == WorkerRegistrationRecoveryStatus::kSessionConflict) {
-            ERRLOG("Worker 快照被拒绝，endpoint 已由其他实例占用：endpoint=%s instance_id=%s",
-                   self->m_workerEndpoint.c_str(), self->m_workerInstanceId.c_str());
-            brpc::AskToQuit();
-            break;
-        }
-        if (recovery.status == WorkerRegistrationRecoveryStatus::kInvalidSnapshot) {
-            ERRLOG("Worker 快照字段无效，不再重试：endpoint=%s instance_id=%s message=%s",
-                   self->m_workerEndpoint.c_str(), self->m_workerInstanceId.c_str(), resp.status().message().c_str());
-            brpc::AskToQuit();
-            break;
-        }
-        if (recovery.status == WorkerRegistrationRecoveryStatus::kRecovered) {
-            self->m_masterEpoch = recovery.masterEpoch;
-            if (!recovery.snapshotReplayed) {
-                break;
-            }
-            resp = std::move(retryResponse);
-            if (resp.status().code() == dcp::v1::OPERATION_CODE_ALREADY_EXISTS ||
-                resp.status().code() == dcp::v1::OPERATION_CODE_INVALID_ARGUMENT) {
-                ERRLOG("Worker 恢复注册后的快照重放被永久拒绝：endpoint=%s instance_id=%s message=%s",
-                       self->m_workerEndpoint.c_str(), self->m_workerInstanceId.c_str(),
-                       resp.status().message().c_str());
-                brpc::AskToQuit();
-                break;
-            }
-        }
-        if (resp.status().code() == dcp::v1::OPERATION_CODE_OK) {
-            if (!resp.master_epoch().empty() && resp.master_epoch() != self->m_masterEpoch) {
-                INFOLOG("检测到 Master epoch 变化，完整快照已重建: old=%s new=%s", self->m_masterEpoch.c_str(),
-                        resp.master_epoch().c_str());
-                self->m_masterEpoch = resp.master_epoch();
-            }
-            INFOLOG("Worker 插件快照已上报: endpoint=%s revision=%llu count=%zu", self->m_workerEndpoint.c_str(),
-                    static_cast<unsigned long long>(revision), plugins.size());
-            backoffUs = kInitBackoffUs;
-            continue;
-        }
-
-        // 失败：指数退避后重试（覆盖 Master 后启动 / 重启 / 持续不可达）
-        WARNLOG("Worker 插件快照上报失败：endpoint=%s message=%s，将在 %lldms 后重试", self->m_workerEndpoint.c_str(),
-                resp.status().message().c_str(), static_cast<long long>(backoffUs / 1000));
-        bthread_usleep(backoffUs);
-        if (self->m_reportStopping) {
-            break;
-        }
-        backoffUs = std::min(backoffUs * 2, kMaxBackoffUs);
-        // 标记待上报，使下一轮循环立即进入上报（而非阻塞等新事件）
-        lock.lock();
-        self->m_reportPending = true;
-        lock.unlock();
+    std::lock_guard<bthread::Mutex> lock(m_lifecycleMutex);
+    if (m_state == State::kStarting && m_stopRequested) {
+        return State::kStopping;
     }
-    return nullptr;
+    return m_state;
 }
 
-void WorkerApp::StartReportBthread()
+void WorkerApp::RollbackStart(const StartProgress& progress)
 {
-    std::lock_guard<bthread::Mutex> lock(m_reportMutex);
-    if (m_reportStarted) {
-        return;
+    if (progress.taskMonitorStarted) {
+        m_workerComponent.StopTaskMonitor();
     }
-    if (bthread_start_background(&m_reportBthread, nullptr, &WorkerApp::ReportAlgorithmsRoutine, this) != 0) {
-        ERRLOG("Worker 快照上报 bthread 启动失败：endpoint=%s", m_workerEndpoint.c_str());
-        return;
+    if (progress.healthProbeStarted) {
+        m_workerComponent.StopHealthProbe();
     }
-    m_reportStarted = true;
+    ClearProducerCallbacks();
+    if (m_jobEventDispatcher && progress.jobEventDispatcherStarted) {
+        m_jobEventDispatcher->Stop();
+    }
+    if (m_snapshotReporter && progress.snapshotReporterStarted) {
+        m_snapshotReporter->Stop();
+    }
+    if (progress.registered) {
+        dcp::v1::UnregisterWorkerRequest request;
+        request.set_endpoint(m_workerEndpoint);
+        request.set_worker_instance_id(m_workerInstanceId);
+        dcp::v1::UnregisterWorkerResponse response;
+        m_schedulerClient.UnregisterWorker(request, &response);
+    }
+    if (m_rpcServer && progress.serverStarted) {
+        m_rpcServer->Stop(0);
+        m_rpcServer->Join();
+    }
+    m_rpcServer.reset();
+    m_workerExecutionService.reset();
+    m_jobEventDispatcher.reset();
+    m_snapshotReporter.reset();
+    m_snapshotState.reset();
+    m_workerComponent.StopAll();
 }
 
-void WorkerApp::StopReportBthread()
+bool WorkerApp::ShouldFailStartStage(StartStage stage) const
 {
-    {
-        std::lock_guard<bthread::Mutex> lock(m_reportMutex);
-        if (!m_reportStarted) {
-            return;
-        }
-        m_reportStopping = true;
-        m_reportCv.notify_all();
-    }
-    bthread_join(m_reportBthread, nullptr);
-    m_reportStarted = false;
-    m_reportStopping = false;
+    return m_failStartStage && m_failStartStage(stage);
 }
 
-void WorkerApp::NotifyAlgorithmsChanged()
+bool WorkerApp::IsStopRequested() const
 {
-    std::lock_guard<bthread::Mutex> lock(m_reportMutex);
-    if (m_reportStopping) {
-        // 已停止，不再触发上报
+    std::lock_guard<bthread::Mutex> lock(m_lifecycleMutex);
+    return m_stopRequested;
+}
+
+void WorkerApp::ClearProducerCallbacks()
+{
+    m_workerComponent.GetRegService()->SetAlgorithmsChangedCallback({});
+    m_workerComponent.SetTaskLoadChangedCallback({});
+    m_workerComponent.SetTaskEventCallback({});
+}
+
+void WorkerApp::RefreshPluginSnapshot()
+{
+    if (!m_snapshotState) {
         return;
     }
-    ++m_snapshotRevision;
-    m_reportPending = true;
-    m_reportCv.notify_one();
+    WorkerPluginProjection projection = m_workerComponent.CapturePluginProjection();
+    if (m_snapshotState->UpdatePlugins(projection.sourceGeneration, std::move(projection.plugins),
+                                       std::move(projection.supportedRouteKeys)) &&
+        m_snapshotReporter) {
+        m_snapshotReporter->Notify();
+    }
+}
+
+void WorkerApp::RefreshLoadSnapshot()
+{
+    if (!m_snapshotState) {
+        return;
+    }
+    if (m_snapshotState->UpdateLoad(m_workerComponent.CaptureLoadSnapshot()) && m_snapshotReporter) {
+        m_snapshotReporter->Notify();
+    }
 }
 
 WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
@@ -370,6 +445,11 @@ WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
     const YamlReader reader(path);
     WorkerProcessConfig config;
     auto& appOptions = config.appOptions;
+    const auto fillMilliseconds = [&reader](const std::string& key, std::chrono::milliseconds* duration) {
+        std::int64_t value = duration->count();
+        reader.Fill(key, value);
+        *duration = std::chrono::milliseconds(value);
+    };
     reader.Fill("worker.master_control_address", appOptions.masterControlAddress);
     reader.Fill("worker.endpoint", appOptions.workerEndpoint);
     reader.Fill("worker.max_concurrency", appOptions.maxConcurrency);
@@ -377,11 +457,53 @@ WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
     reader.Fill("worker.allowed_plugin_endpoint_hosts", appOptions.allowedPluginEndpointHosts);
     reader.Fill("worker.plugin_lease_ttl_ms", appOptions.pluginLeaseTtlMs);
     reader.Fill("worker.health_probe_interval_ms", appOptions.healthProbeIntervalMs);
+    reader.Fill("worker.health_probe.rpc_timeout_ms", appOptions.healthProbeRpcTimeoutMs);
+    reader.Fill("worker.health_probe.max_concurrency", appOptions.maxConcurrentHealthProbes);
+    reader.Fill("worker.control_plane.connect_timeout_ms", appOptions.schedulerClient.connectTimeoutMs);
+    reader.Fill("worker.control_plane.rpc_timeout_ms", appOptions.schedulerClient.rpcTimeoutMs);
+    reader.Fill("worker.control_plane.max_retry", appOptions.schedulerClient.maxRetry);
+    reader.Fill("worker.control_plane.health_check_timeout_ms", appOptions.schedulerClient.healthCheckTimeoutMs);
+    reader.Fill("worker.plugin_rpc.connect_timeout_ms", appOptions.pluginChannel.connectTimeoutMs);
+    reader.Fill("worker.plugin_rpc.timeout_ms", appOptions.pluginChannel.rpcTimeoutMs);
+    reader.Fill("worker.plugin_rpc.max_retry", appOptions.pluginChannel.maxRetry);
+    reader.Fill("worker.handshake.max_attempts", appOptions.pluginHandshake.maxAttempts);
+    fillMilliseconds("worker.handshake.attempt_timeout_ms", &appOptions.pluginHandshake.attemptTimeout);
+    fillMilliseconds("worker.handshake.total_budget_ms", &appOptions.pluginHandshake.totalBudget);
+    fillMilliseconds("worker.handshake.retry_delay_ms", &appOptions.pluginHandshake.retryDelay);
+    fillMilliseconds("worker.task_monitor.poll_interval_ms", &appOptions.taskCoordinator.pollInterval);
+    reader.Fill("worker.task_monitor.max_concurrency", appOptions.taskCoordinator.maxConcurrentPolls);
+    reader.Fill("worker.task_monitor.max_queries_per_cycle", appOptions.taskCoordinator.maxPollsPerCycle);
+    reader.Fill("worker.task_monitor.query_failure_threshold", appOptions.taskCoordinator.queryFailureThreshold);
+    fillMilliseconds("worker.snapshot_reporter.debounce_ms", &appOptions.snapshotReporter.debounce);
+    fillMilliseconds("worker.snapshot_reporter.heartbeat_interval_ms", &appOptions.snapshotReporter.heartbeatInterval);
+    fillMilliseconds("worker.snapshot_reporter.initial_backoff_ms", &appOptions.snapshotReporter.initialBackoff);
+    fillMilliseconds("worker.snapshot_reporter.max_backoff_ms", &appOptions.snapshotReporter.maxBackoff);
+    reader.Fill("worker.job_event_dispatcher.max_pending_jobs", appOptions.jobEventDispatcher.maxPendingJobs);
+    fillMilliseconds("worker.job_event_dispatcher.retry_delay_ms", &appOptions.jobEventDispatcher.retryDelay);
+    fillMilliseconds("worker.job_event_dispatcher.rpc_timeout_ms", &appOptions.jobEventDispatcher.rpcTimeout);
+    fillMilliseconds("worker.job_event_dispatcher.stop_flush_budget_ms",
+                     &appOptions.jobEventDispatcher.stopFlushBudget);
     config.logging = log::LoadLogConfig(reader);
 
     if (appOptions.masterControlAddress.empty() || appOptions.workerEndpoint.empty() ||
         appOptions.maxConcurrency <= 0 || appOptions.pluginDatabasePath.empty() || appOptions.pluginLeaseTtlMs <= 0 ||
-        appOptions.healthProbeIntervalMs <= 0) {
+        appOptions.healthProbeIntervalMs <= 0 || appOptions.healthProbeRpcTimeoutMs <= 0 ||
+        appOptions.maxConcurrentHealthProbes == 0 || appOptions.schedulerClient.connectTimeoutMs <= 0 ||
+        appOptions.schedulerClient.rpcTimeoutMs <= 0 || appOptions.schedulerClient.maxRetry < 0 ||
+        appOptions.schedulerClient.healthCheckTimeoutMs <= 0 || appOptions.pluginChannel.connectTimeoutMs <= 0 ||
+        appOptions.pluginChannel.rpcTimeoutMs <= 0 || appOptions.pluginChannel.maxRetry < 0 ||
+        appOptions.pluginHandshake.maxAttempts <= 0 || appOptions.pluginHandshake.attemptTimeout.count() <= 0 ||
+        appOptions.pluginHandshake.totalBudget.count() <= 0 || appOptions.pluginHandshake.retryDelay.count() < 0 ||
+        appOptions.taskCoordinator.pollInterval.count() <= 0 || appOptions.taskCoordinator.maxConcurrentPolls == 0 ||
+        appOptions.taskCoordinator.maxPollsPerCycle == 0 || appOptions.taskCoordinator.queryFailureThreshold == 0 ||
+        appOptions.snapshotReporter.debounce.count() < 0 ||
+        appOptions.snapshotReporter.heartbeatInterval.count() <= 0 ||
+        appOptions.snapshotReporter.initialBackoff.count() <= 0 ||
+        appOptions.snapshotReporter.maxBackoff < appOptions.snapshotReporter.initialBackoff ||
+        appOptions.jobEventDispatcher.maxPendingJobs == 0 || appOptions.jobEventDispatcher.retryDelay.count() <= 0 ||
+        appOptions.jobEventDispatcher.rpcTimeout.count() <= 0 ||
+        appOptions.jobEventDispatcher.stopFlushBudget.count() <= 0 ||
+        appOptions.jobEventDispatcher.rpcTimeout > appOptions.jobEventDispatcher.stopFlushBudget) {
         throw std::runtime_error("Worker 配置值无效");
     }
     return config;

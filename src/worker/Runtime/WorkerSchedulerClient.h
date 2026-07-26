@@ -13,9 +13,9 @@
  *
  * 客户端内置以下高可用机制：
  * - **熔断器**：Master 故障时自动隔离，防止雪崩
- * - **重试机制**：最多重试 3 次，提升请求成功率
+ * - **重试机制**：默认最多重试 3 次，可由 Worker YAML 覆盖
  * - **健康检查**：通过 /health 接口检测 Master 存活状态
- * - **连接超时**：1 秒连接超时，3 秒请求超时
+ * - **连接超时**：默认 1 秒连接超时、3 秒请求超时，可由 Worker YAML 覆盖
  *
  * @see dcp::WorkerSchedulerApi
  * @see dcp::v1::MasterHttpService
@@ -29,11 +29,27 @@
 
 #include <brpc/channel.h>
 #include <brpc/controller.h>
+
 #include "worker_control.pb.h"
 
 namespace dcp {
 
 inline constexpr int kLegacySchedulerUnavailableCode = 2002;
+
+struct WorkerSchedulerClientOptions
+{
+    int connectTimeoutMs = 1000;     ///< Master Channel 建连超时（ms）
+    int rpcTimeoutMs = 3000;         ///< Master 控制 RPC deadline（ms）
+    int maxRetry = 3;                ///< Master Channel 自动重试次数
+    int healthCheckTimeoutMs = 500;  ///< Master Channel 健康检查超时（ms）
+};
+
+struct SchedulerRpcResult
+{
+    bool transportSucceeded = false;  ///< 是否完成本地 RPC 传输
+    int businessCode = 0;             ///< 对端返回的业务状态码
+    std::string message;              ///< 传输或业务错误描述
+};
 
 /**
  * @class WorkerSchedulerClient
@@ -62,18 +78,18 @@ public:
     /**
      * @brief 构造函数
      */
-    WorkerSchedulerClient();
+    explicit WorkerSchedulerClient(WorkerSchedulerClientOptions options = {});
 
     /**
      * @brief 初始化客户端
      *
      * 初始化 brpc Channel 并创建 RPC Stub。配置高可用参数：
      * - 协议：baidu_std
-     * - 连接超时：1000ms
-     * - 请求超时：3000ms
+     * - 连接超时：默认 1000ms，可配置
+     * - 请求超时：默认 3000ms，可配置
      * - 熔断器：启用
-     * - 重试次数：3
-     * - 健康检查：/health 接口，超时 500ms
+     * - 重试次数：默认 3，可配置
+     * - 健康检查：/health 接口，默认超时 500ms，可配置
      *
      * @param masterControlAddress Master 地址（如 "127.0.0.1:8710"）
      * @return true 初始化成功
@@ -91,7 +107,8 @@ public:
      *
      * @note 如果 Stub 未初始化，响应将设置 kUnavailable 错误码
      */
-    void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response);
+    SchedulerRpcResult RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
+                                      dcp::v1::RegisterWorkerResponse* response);
 
     /**
      * @brief 从 Master 注销 Worker
@@ -101,14 +118,16 @@ public:
      *
      * @note 如果 Stub 未初始化，响应将设置 kUnavailable 错误码
      */
-    void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request, dcp::v1::UnregisterWorkerResponse* response);
+    SchedulerRpcResult UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
+                                        dcp::v1::UnregisterWorkerResponse* response);
 
     /** @brief 上报 Worker 当前完整插件快照 */
-    void ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
-                              dcp::v1::ReportWorkerSnapshotResponse* response);
+    SchedulerRpcResult ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
+                                            dcp::v1::ReportWorkerSnapshotResponse* response);
 
     /** @brief 上报异步任务状态变化事件 */
-    void ReportJobEvent(const dcp::v1::ReportJobEventRequest& request, dcp::v1::ReportJobEventResponse* response);
+    SchedulerRpcResult ReportJobEvent(const dcp::v1::ReportJobEventRequest& request,
+                                      dcp::v1::ReportJobEventResponse* response, int timeoutMs = 0);
 
 private:
     /**
@@ -118,18 +137,19 @@ private:
      * 消除 RegisterWorker / UnregisterWorker 的结构重复。
      */
     template <typename Req, typename Resp>
-    void CallRpc(void (dcp::v1::MasterWorkerControlService_Stub::*method)(google::protobuf::RpcController*, const Req*,
+    bool CallRpc(void (dcp::v1::MasterWorkerControlService_Stub::*method)(google::protobuf::RpcController*, const Req*,
                                                                           Resp*, google::protobuf::Closure*),
                  const Req& request, Resp* response);
 
     brpc::Channel m_channel;                                           ///< brpc 通道，线程安全
     std::unique_ptr<dcp::v1::MasterWorkerControlService_Stub> m_stub;  ///< RPC Stub，由 Channel 创建
+    WorkerSchedulerClientOptions m_options;
 };
 
 // ==================== 模板实现（头文件内，支持跨翻译单元调用） ====================
 
 template <typename Req, typename Resp>
-void WorkerSchedulerClient::CallRpc(
+bool WorkerSchedulerClient::CallRpc(
     void (dcp::v1::MasterWorkerControlService_Stub::*method)(google::protobuf::RpcController*, const Req*, Resp*,
                                                              google::protobuf::Closure*),
     const Req& request, Resp* response)
@@ -137,14 +157,17 @@ void WorkerSchedulerClient::CallRpc(
     if (!m_stub) {
         response->set_code(kLegacySchedulerUnavailableCode);
         response->set_message("调度客户端未初始化");
-        return;
+        return false;
     }
     brpc::Controller cntl;
+    cntl.set_timeout_ms(m_options.rpcTimeoutMs);
     ((*m_stub).*method)(&cntl, &request, response, nullptr);
     if (cntl.Failed()) {
         response->set_code(kLegacySchedulerUnavailableCode);
         response->set_message("Master 控制 RPC 失败：" + cntl.ErrorText());
+        return false;
     }
+    return true;
 }
 
 }  // namespace dcp

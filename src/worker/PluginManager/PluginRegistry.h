@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -16,6 +17,13 @@
 #include <bthread/mutex.h>
 
 namespace dcp {
+
+using PluginRegistryClockNow = std::function<std::chrono::steady_clock::time_point()>;
+
+struct PluginRegistryOptions
+{
+    PluginRegistryClockNow clockNow = []() { return std::chrono::steady_clock::now(); };
+};
 
 /**
  * @brief 后台 RPC 条件更新使用的实例快照
@@ -83,6 +91,7 @@ struct PluginRegistrationResult
     PluginRegistrationStatus status = PluginRegistrationStatus::kInvalid;
     PluginRoute route;
     std::string message;
+    std::vector<PluginRoute> removedExpiredRoutes;
 
     bool IsSuccess() const;
     bool IsChanged() const;
@@ -95,7 +104,7 @@ struct PluginRegistrationResult
 class PluginRegistry
 {
 public:
-    PluginRegistry() = default;
+    explicit PluginRegistry(PluginRegistryOptions options = {});
     ~PluginRegistry() = default;
 
     PluginRegistry(const PluginRegistry&) = delete;
@@ -104,10 +113,10 @@ public:
     PluginRegistrationResult Register(const PluginRegistrationClaim& claim);
 
     /** @brief 仅匹配 route_key + instance_id 时注销 */
-    bool Unregister(const std::string& routeKey, const std::string& instanceId);
+    std::optional<PluginRoute> Unregister(const std::string& routeKey, const std::string& instanceId);
 
     /** @brief 按后台 RPC 捕获的完整快照条件驱逐 */
-    bool CompareAndEvict(const PluginRouteIdentity& identity);
+    std::optional<PluginRoute> CompareAndEvict(const PluginRouteIdentity& identity);
 
     /** @brief 匹配实例身份且租约未过期时续租 */
     bool Renew(const std::string& routeKey, const std::string& instanceId, std::chrono::milliseconds leaseTtl);
@@ -133,15 +142,17 @@ public:
     void Clear();
 
 private:
-    bool RemoveIfMatches(const PluginRouteIdentity& identity, PluginRoute* removedRoute);
+    std::optional<PluginRoute> RemoveIfMatches(const PluginRouteIdentity& identity);
     void AddRouteIndex(const PluginRoute& route);
     void RemoveRouteIndex(const PluginRoute& route);
     void RebuildCompatibilityIndexes();
+    bool HasLiveRouteNoLock(const std::string& routeKey, std::chrono::steady_clock::time_point now) const;
     bool HasStableDescriptorConflict(const PluginRegistrationClaim& claim) const;
     static bool IsSameClaim(const PluginRoute& route, const PluginRegistrationClaim& claim);
     static bool IsSameIdentity(const PluginRoute& route, const PluginRouteIdentity& identity);
 
     mutable bthread::Mutex m_mutex;
+    PluginRegistryOptions m_options;
     std::unordered_map<std::string, PluginRoute> m_instances;
     std::unordered_map<std::string, std::vector<std::string>> m_routeInstances;
     std::unordered_map<std::string, std::size_t> m_routeRoundRobinCursor;

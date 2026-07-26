@@ -61,6 +61,13 @@ void EraseInstanceId(std::vector<std::string>* instanceIds, const std::string& i
 
 }  // namespace
 
+PluginRegistry::PluginRegistry(PluginRegistryOptions options) : m_options(std::move(options))
+{
+    if (!m_options.clockNow) {
+        m_options.clockNow = []() { return std::chrono::steady_clock::now(); };
+    }
+}
+
 PluginRouteIdentity PluginRoute::Identity() const
 {
     return {routeKey, instanceId, advertisedEndpoint, leaseExpiresAt};
@@ -80,41 +87,53 @@ PluginRegistrationResult PluginRegistry::Register(const PluginRegistrationClaim&
 {
     if (claim.routeKey.empty() || claim.instanceId.empty() || claim.advertisedEndpoint.empty() || claim.port <= 0 ||
         claim.port > 65535) {
-        return {PluginRegistrationStatus::kInvalid, {}, "插件注册声明不完整"};
+        return {PluginRegistrationStatus::kInvalid, {}, "插件注册声明不完整", {}};
     }
 
     PluginRegistrationClaim normalizedClaim;
     const std::optional<std::string> validationError = ValidateAndNormalizeClaim(claim, &normalizedClaim);
     if (validationError.has_value()) {
-        return {PluginRegistrationStatus::kInvalid, {}, *validationError};
+        return {PluginRegistrationStatus::kInvalid, {}, *validationError, {}};
     }
 
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto now = std::chrono::steady_clock::now();
-    auto existingIterator = m_instances.find(normalizedClaim.instanceId);
-    if (existingIterator != m_instances.end() && existingIterator->second.leaseExpiresAt <= now) {
-        RemoveRouteIndex(existingIterator->second);
-        m_instances.erase(existingIterator);
-        RebuildCompatibilityIndexes();
-        existingIterator = m_instances.end();
+    const auto now = m_options.clockNow();
+    std::vector<PluginRoute> removedExpiredRoutes;
+    for (auto instanceIterator = m_instances.begin(); instanceIterator != m_instances.end();) {
+        if (instanceIterator->second.leaseExpiresAt > now) {
+            ++instanceIterator;
+            continue;
+        }
+        removedExpiredRoutes.push_back(instanceIterator->second);
+        RemoveRouteIndex(instanceIterator->second);
+        instanceIterator = m_instances.erase(instanceIterator);
     }
+    if (!removedExpiredRoutes.empty()) {
+        RebuildCompatibilityIndexes();
+    }
+    auto existingIterator = m_instances.find(normalizedClaim.instanceId);
     if (existingIterator != m_instances.end()) {
         if (!IsSameClaim(existingIterator->second, normalizedClaim)) {
             return {PluginRegistrationStatus::kConflict, existingIterator->second,
-                    "instance_id 已被不同 Plugin 身份使用"};
+                    "instance_id 已被不同 Plugin 身份使用", std::move(removedExpiredRoutes)};
         }
         existingIterator->second.leaseExpiresAt = now + normalizedClaim.leaseTtl;
         existingIterator->second.consecutiveHealthFailures = 0;
-        return {PluginRegistrationStatus::kIdempotent, existingIterator->second, "幂等重复注册"};
+        return {PluginRegistrationStatus::kIdempotent, existingIterator->second, "幂等重复注册",
+                std::move(removedExpiredRoutes)};
     }
 
     if (HasStableDescriptorConflict(normalizedClaim)) {
-        return {PluginRegistrationStatus::kConflict, {}, "同一 route_key 的实例描述不一致"};
+        return {PluginRegistrationStatus::kConflict,
+                {},
+                "同一 route_key 的实例描述不一致",
+                std::move(removedExpiredRoutes)};
     }
     if (normalizedClaim.modelId >= 0) {
         const auto modelIterator = m_modelIdToRoute.find(normalizedClaim.modelId);
         if (modelIterator != m_modelIdToRoute.end() && modelIterator->second != normalizedClaim.routeKey) {
-            return {PluginRegistrationStatus::kConflict, {}, "Model ID 已被其他插件占用"};
+            return {
+                PluginRegistrationStatus::kConflict, {}, "Model ID 已被其他插件占用", std::move(removedExpiredRoutes)};
         }
     }
 
@@ -137,26 +156,26 @@ PluginRegistrationResult PluginRegistry::Register(const PluginRegistrationClaim&
     RebuildCompatibilityIndexes();
     INFOLOG("Plugin 实例已注册: route_key=%s instance_id=%s endpoint=%s", route.routeKey.c_str(),
             route.instanceId.c_str(), route.advertisedEndpoint.c_str());
-    return {PluginRegistrationStatus::kRegistered, std::move(route), "注册成功"};
+    return {PluginRegistrationStatus::kRegistered, std::move(route), "注册成功", std::move(removedExpiredRoutes)};
 }
 
-bool PluginRegistry::Unregister(const std::string& routeKey, const std::string& instanceId)
+std::optional<PluginRoute> PluginRegistry::Unregister(const std::string& routeKey, const std::string& instanceId)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto instanceIterator = m_instances.find(instanceId);
     if (instanceIterator == m_instances.end() || instanceIterator->second.routeKey != routeKey) {
-        return false;
+        return std::nullopt;
     }
-    RemoveRouteIndex(instanceIterator->second);
+    PluginRoute removedRoute = instanceIterator->second;
+    RemoveRouteIndex(removedRoute);
     m_instances.erase(instanceIterator);
     RebuildCompatibilityIndexes();
-    return true;
+    return removedRoute;
 }
 
-bool PluginRegistry::CompareAndEvict(const PluginRouteIdentity& identity)
+std::optional<PluginRoute> PluginRegistry::CompareAndEvict(const PluginRouteIdentity& identity)
 {
-    PluginRoute removedRoute;
-    return RemoveIfMatches(identity, &removedRoute);
+    return RemoveIfMatches(identity);
 }
 
 bool PluginRegistry::Renew(const std::string& routeKey, const std::string& instanceId,
@@ -164,7 +183,7 @@ bool PluginRegistry::Renew(const std::string& routeKey, const std::string& insta
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto instanceIterator = m_instances.find(instanceId);
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = m_options.clockNow();
     if (instanceIterator == m_instances.end() || instanceIterator->second.routeKey != routeKey ||
         instanceIterator->second.leaseExpiresAt <= now) {
         return false;
@@ -207,7 +226,7 @@ bool PluginRegistry::RecordHealthSuccess(const PluginRouteIdentity& identity)
 std::vector<PluginRoute> PluginRegistry::TakeExpiredRoutes()
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = m_options.clockNow();
     std::vector<PluginRoute> expiredRoutes;
     for (auto instanceIterator = m_instances.begin(); instanceIterator != m_instances.end();) {
         if (instanceIterator->second.leaseExpiresAt > now) {
@@ -231,7 +250,7 @@ std::optional<PluginRoute> PluginRegistry::FindRoute(const std::string& routeKey
     if (routeIterator == m_routeInstances.end()) {
         return std::nullopt;
     }
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = m_options.clockNow();
     for (const auto& instanceId : routeIterator->second) {
         const auto instanceIterator = m_instances.find(instanceId);
         if (instanceIterator != m_instances.end() && instanceIterator->second.leaseExpiresAt > now) {
@@ -245,8 +264,7 @@ std::optional<PluginRoute> PluginRegistry::FindInstance(const std::string& insta
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto instanceIterator = m_instances.find(instanceId);
-    if (instanceIterator == m_instances.end() ||
-        instanceIterator->second.leaseExpiresAt <= std::chrono::steady_clock::now()) {
+    if (instanceIterator == m_instances.end() || instanceIterator->second.leaseExpiresAt <= m_options.clockNow()) {
         return std::nullopt;
     }
     return instanceIterator->second;
@@ -260,7 +278,7 @@ std::optional<PluginRoute> PluginRegistry::SelectByRouteKey(const std::string& r
         return std::nullopt;
     }
 
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = m_options.clockNow();
     std::vector<std::string> candidates;
     for (const auto& instanceId : routeIterator->second) {
         const auto instanceIterator = m_instances.find(instanceId);
@@ -288,21 +306,27 @@ std::optional<std::string> PluginRegistry::FindRouteKeyByFunction(const std::str
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto functionIterator = m_funcToRoute.find(function);
-    return functionIterator == m_funcToRoute.end() ? std::nullopt
-                                                    : std::optional<std::string>(functionIterator->second);
+    if (functionIterator == m_funcToRoute.end() ||
+        !HasLiveRouteNoLock(functionIterator->second, m_options.clockNow())) {
+        return std::nullopt;
+    }
+    return functionIterator->second;
 }
 
 std::optional<std::string> PluginRegistry::ResolveModelRouteKey(int modelId) const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto modelIterator = m_modelIdToRoute.find(modelId);
-    return modelIterator == m_modelIdToRoute.end() ? std::nullopt : std::optional<std::string>(modelIterator->second);
+    if (modelIterator == m_modelIdToRoute.end() || !HasLiveRouteNoLock(modelIterator->second, m_options.clockNow())) {
+        return std::nullopt;
+    }
+    return modelIterator->second;
 }
 
 std::vector<PluginRoute> PluginRegistry::ListAll() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = m_options.clockNow();
     std::vector<PluginRoute> result;
     result.reserve(m_instances.size());
     for (const auto& instanceEntry : m_instances) {
@@ -316,7 +340,10 @@ std::vector<PluginRoute> PluginRegistry::ListAll() const
 size_t PluginRegistry::Count() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    return m_instances.size();
+    const auto now = m_options.clockNow();
+    return static_cast<std::size_t>(std::count_if(m_instances.begin(), m_instances.end(), [&now](const auto& entry) {
+        return entry.second.leaseExpiresAt > now;
+    }));
 }
 
 void PluginRegistry::Clear()
@@ -329,18 +356,18 @@ void PluginRegistry::Clear()
     m_modelIdToRoute.clear();
 }
 
-bool PluginRegistry::RemoveIfMatches(const PluginRouteIdentity& identity, PluginRoute* removedRoute)
+std::optional<PluginRoute> PluginRegistry::RemoveIfMatches(const PluginRouteIdentity& identity)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto instanceIterator = m_instances.find(identity.instanceId);
     if (instanceIterator == m_instances.end() || !IsSameIdentity(instanceIterator->second, identity)) {
-        return false;
+        return std::nullopt;
     }
-    *removedRoute = instanceIterator->second;
+    PluginRoute removedRoute = instanceIterator->second;
     RemoveRouteIndex(instanceIterator->second);
     m_instances.erase(instanceIterator);
     RebuildCompatibilityIndexes();
-    return true;
+    return removedRoute;
 }
 
 void PluginRegistry::AddRouteIndex(const PluginRoute& route)
@@ -364,8 +391,12 @@ void PluginRegistry::RebuildCompatibilityIndexes()
 {
     m_funcToRoute.clear();
     m_modelIdToRoute.clear();
+    const auto now = m_options.clockNow();
     for (const auto& instanceEntry : m_instances) {
         const PluginRoute& route = instanceEntry.second;
+        if (route.leaseExpiresAt <= now) {
+            continue;
+        }
         if (route.modelId >= 0) {
             m_modelIdToRoute.emplace(route.modelId, route.routeKey);
         }
@@ -373,6 +404,18 @@ void PluginRegistry::RebuildCompatibilityIndexes()
             m_funcToRoute.emplace(function, route.routeKey);
         }
     }
+}
+
+bool PluginRegistry::HasLiveRouteNoLock(const std::string& routeKey, std::chrono::steady_clock::time_point now) const
+{
+    const auto routeIterator = m_routeInstances.find(routeKey);
+    if (routeIterator == m_routeInstances.end()) {
+        return false;
+    }
+    return std::any_of(routeIterator->second.begin(), routeIterator->second.end(), [&](const std::string& instanceId) {
+        const auto instanceIterator = m_instances.find(instanceId);
+        return instanceIterator != m_instances.end() && instanceIterator->second.leaseExpiresAt > now;
+    });
 }
 
 bool PluginRegistry::HasStableDescriptorConflict(const PluginRegistrationClaim& claim) const
@@ -383,26 +426,24 @@ bool PluginRegistry::HasStableDescriptorConflict(const PluginRegistrationClaim& 
     }
     for (const auto& instanceId : routeIterator->second) {
         const auto instanceIterator = m_instances.find(instanceId);
-        if (instanceIterator == m_instances.end()) {
+        if (instanceIterator == m_instances.end() || instanceIterator->second.leaseExpiresAt <= m_options.clockNow()) {
             continue;
         }
         const PluginRoute& route = instanceIterator->second;
-        return route.pluginVersion != claim.pluginVersion ||
-               route.pluginType != claim.pluginType || route.metadataDigest != claim.metadataDigest ||
-               route.modelInfo != claim.modelInfo || route.modelId != claim.modelId ||
-               route.functions != claim.functions;
+        return route.pluginVersion != claim.pluginVersion || route.pluginType != claim.pluginType ||
+               route.metadataDigest != claim.metadataDigest || route.modelInfo != claim.modelInfo ||
+               route.modelId != claim.modelId || route.functions != claim.functions;
     }
     return false;
 }
 
 bool PluginRegistry::IsSameClaim(const PluginRoute& route, const PluginRegistrationClaim& claim)
 {
-    return route.routeKey == claim.routeKey &&
-           route.instanceId == claim.instanceId && route.advertisedEndpoint == claim.advertisedEndpoint &&
-           route.pluginVersion == claim.pluginVersion && route.pluginType == claim.pluginType &&
-           route.metadataDigest == claim.metadataDigest && route.modelInfo == claim.modelInfo &&
-           route.protocolVersion == claim.protocolVersion && route.port == claim.port &&
-           route.modelId == claim.modelId && route.functions == claim.functions;
+    return route.routeKey == claim.routeKey && route.instanceId == claim.instanceId &&
+           route.advertisedEndpoint == claim.advertisedEndpoint && route.pluginVersion == claim.pluginVersion &&
+           route.pluginType == claim.pluginType && route.metadataDigest == claim.metadataDigest &&
+           route.modelInfo == claim.modelInfo && route.protocolVersion == claim.protocolVersion &&
+           route.port == claim.port && route.modelId == claim.modelId && route.functions == claim.functions;
 }
 
 bool PluginRegistry::IsSameIdentity(const PluginRoute& route, const PluginRouteIdentity& identity)

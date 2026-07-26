@@ -19,7 +19,7 @@
  * 1. 构造：初始化配置，创建 WorkerComponent、WorkerSchedulerClient
  * 2. Start()：连接 Master、启动 RPC Server、注册 Worker
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
- * 4. Stop()：停止 RPC Server、注销 Worker、清理运行时
+ * 4. Stop()：停止入口和生产者、join 上报组件、注销 Worker
  *
  * @see dcp::WorkerSchedulerClient
  * @see dcp::WorkerComponent
@@ -31,6 +31,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -40,7 +41,10 @@
 #include <bthread/bthread.h>
 
 #include "Log/LogConfig.h"
+#include "Runtime/WorkerJobEventDispatcher.h"
 #include "Runtime/WorkerSchedulerClient.h"
+#include "Runtime/WorkerSnapshotReporter.h"
+#include "Runtime/WorkerSnapshotState.h"
 #include "Service/WorkerExecutionServiceImpl.h"
 #include "WorkerComponent.h"
 #include "plugins/PluginConstants.h"
@@ -69,6 +73,24 @@ inline constexpr const char* kDefaultWorkerPluginDatabasePath = "data/plugins.db
 class WorkerApp
 {
 public:
+    enum class State
+    {
+        kCreated,
+        kStarting,
+        kRunning,
+        kStopping,
+        kStopped,
+        kFailed,
+    };
+
+    enum class StartStage
+    {
+        kSnapshotReporter,
+        kJobEventDispatcher,
+        kHealthProbe,
+        kTaskMonitor,
+    };
+
     /**
      * @struct Options
      * @brief Worker 应用配置选项
@@ -84,6 +106,15 @@ public:
         std::vector<std::string> allowedPluginEndpointHosts;                       ///< 允许反连的插件主机或 DNS 后缀
         std::int64_t pluginLeaseTtlMs = kDefaultPluginLeaseTtlMs;                  ///< 插件租约 TTL（ms），生产 30s
         std::int64_t healthProbeIntervalMs = kDefaultWorkerHealthProbeIntervalMs;  ///< 健康探测周期（ms），生产 30s
+        int healthProbeRpcTimeoutMs = 1000;                                        ///< 单次健康探测 deadline（ms）
+        std::size_t maxConcurrentHealthProbes = 4;                                 ///< 健康探测并发窗口
+        WorkerSchedulerClientOptions schedulerClient;                              ///< Master 控制面 Channel 策略
+        PluginChannelPoolOptions pluginChannel;                                    ///< Plugin 执行 RPC Channel 策略
+        PluginHandshakeOptions pluginHandshake;                                    ///< Plugin 注册反向握手策略
+        TaskCoordinatorOptions taskCoordinator;                                    ///< 异步任务轮询与保留策略
+        WorkerSnapshotReporterOptions snapshotReporter;                            ///< 快照心跳与退避策略
+        WorkerJobEventDispatcherOptions jobEventDispatcher;                        ///< JobEvent 队列与停机刷新策略
+        std::function<bool(StartStage)> failStartStage;                            ///< 测试启动故障注入
 
         /**
          * @brief 默认构造函数
@@ -128,7 +159,7 @@ public:
      * 4. 用真实监听地址向 Master 注册 Worker
      * 5. 装配能力变更回调、启动上报 bthread 与健康探测，触发启动补报
      *
-     * @return true 启动成功或重复启动，false 启动失败
+     * @return true 启动成功或已在运行，false 启动失败、已停止或与停止并发
      */
     bool Start();
 
@@ -145,31 +176,48 @@ public:
     /**
      * @brief 停止 Worker 并释放资源
      *
-     * 按顺序停止各组件：
-     * 1. 停止 RPC Server
-     * 2. 向 Master 注销 Worker
+     * 按顺序停止 RPC Server、任务/健康状态生产者、事件与快照上报器，最后向 Master 注销 Worker。
      *
      * @note 可重复调用（幂等操作）
      * @see RunUntilAskedToQuit()
      */
     void Stop();
 
+    /** @brief 在线程安全的生命周期锁下读取应用状态 */
+    State GetState() const;
+
 private:
-    /// 通知上报 bthread 有算法变更待上报（去抖合并），调用方立即返回。
-    /// 由插件 RegisterPlugin/UnregisterPlugin 回调、执行期驱逐、健康探测驱逐触发。
-    void NotifyAlgorithmsChanged();
+    struct StartProgress
+    {
+        bool serverStarted = false;
+        bool registered = false;
+        bool snapshotReporterStarted = false;
+        bool jobEventDispatcherStarted = false;
+        bool healthProbeStarted = false;
+        bool taskMonitorStarted = false;
+    };
 
-    /// 启动常驻上报 bthread（Start 中调用一次）
-    void StartReportBthread();
+    /** @brief 执行唯一启动 owner 的分阶段启动事务 */
+    bool StartImpl(StartProgress* progress);
+    /** @brief 按已完成阶段逆序回滚启动事务 */
+    void RollbackStart(const StartProgress& progress);
+    /** @brief 按固定停机顺序释放完整运行态 */
+    void StopImpl(const StartProgress& progress);
+    /** @brief 判断测试故障注入是否命中指定阶段 */
+    bool ShouldFailStartStage(StartStage stage) const;
+    /** @brief 在线程安全状态锁下读取停止请求 */
+    bool IsStopRequested() const;
+    /** @brief 清空所有向 WorkerApp 发布状态的外部回调 */
+    void ClearProducerCallbacks();
+    /** @brief 捕获并更新 Plugin 一致性投影 */
+    void RefreshPluginSnapshot();
+    /** @brief 捕获并更新负载一致性投影 */
+    void RefreshLoadSnapshot();
 
-    /// 停止并 join 上报 bthread（Stop 中调用，保证不访问已析构成员 → 修 UAF）
-    void StopReportBthread();
-
-    /// 上报 bthread 入口：条件变量阻塞等待事件 → 去抖 → 全量上报，
-    /// 失败按指数退避重试（覆盖 Master 后启动 / 重启 / 持续不可达）。
-    static void* ReportAlgorithmsRoutine(void* arg);
-
-    std::atomic<bool> m_started{false};                     ///< 启动状态标志
+    mutable bthread::Mutex m_lifecycleMutex;
+    bthread::ConditionVariable m_lifecycleCondition;
+    State m_state = State::kCreated;
+    bool m_stopRequested = false;
     std::string m_masterControlAddress;                     ///< Master 地址
     std::string m_workerEndpoint;                           ///< Worker endpoint
     std::string m_workerInstanceId;                         ///< Worker 进程实例标识
@@ -177,20 +225,17 @@ private:
     int m_maxConcurrency = 4;                               ///< 最大并发作业数
     std::string m_pluginDatabasePath;                       ///< 插件描述数据库路径
     std::vector<std::string> m_allowedPluginEndpointHosts;  ///< 允许反连的插件主机
+    WorkerSnapshotReporterOptions m_snapshotReporterOptions;
+    WorkerJobEventDispatcherOptions m_jobEventDispatcherOptions;
+    std::function<bool(StartStage)> m_failStartStage;
 
     WorkerComponent m_workerComponent;                                     ///< 插件自注册与执行内核
     WorkerSchedulerClient m_schedulerClient;                               ///< 调度客户端（内联创建）
     std::unique_ptr<brpc::Server> m_rpcServer;                             ///< RPC 服务器（拥有）
     std::unique_ptr<WorkerExecutionServiceImpl> m_workerExecutionService;  ///< 异步任务 RPC 服务（拥有）
-
-    // 算法上报（常驻 bthread + 条件变量 + 退避）
-    bthread::Mutex m_reportMutex;
-    bthread::ConditionVariable m_reportCv;
-    bool m_reportPending{false};                ///< 有待上报的变更
-    std::atomic<bool> m_reportStopping{false};  ///< Stop 标志，bthread 检测后退出
-    bool m_reportStarted{false};                ///< bthread 是否已启动
-    bthread_t m_reportBthread{};                ///< 上报 bthread 句柄，Stop 时 join
-    std::uint64_t m_snapshotRevision{0};        ///< 当前插件快照单调 revision
+    std::unique_ptr<WorkerSnapshotState> m_snapshotState;
+    std::unique_ptr<WorkerSnapshotReporter> m_snapshotReporter;
+    std::unique_ptr<WorkerJobEventDispatcher> m_jobEventDispatcher;
 };
 
 /**

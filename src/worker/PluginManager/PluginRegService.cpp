@@ -15,10 +15,9 @@
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 
-#include "PluginRegistry.h"
+#include "Base/Uuid.h"
 #include "Log/Log.h"
 #include "Protocol/ProtocolValidation.h"
-#include "Base/Uuid.h"
 #include "plugin_runtime.pb.h"
 #include "plugins/PluginConstants.h"
 
@@ -99,12 +98,27 @@ bool IsValidLeaseIdentity(const std::string& routeKey, const std::string& instan
 
 }  // namespace
 
-PluginRegService::PluginRegService(PluginRegistry* registry, std::int64_t leaseTtlMs)
-    : m_registry(registry), m_leaseTtlMs(leaseTtlMs > 0 ? leaseTtlMs : kDefaultPluginLeaseTtlMs) {}
+PluginRegService::PluginRegService(PluginRegistrationPort* registrationPort, std::int64_t leaseTtlMs,
+                                   PluginHandshakeOptions handshakeOptions)
+    : m_registrationPort(registrationPort),
+      m_leaseTtlMs(leaseTtlMs > 0 ? leaseTtlMs : kDefaultPluginLeaseTtlMs),
+      m_handshakeOptions(std::move(handshakeOptions))
+{
+    m_handshakeOptions.maxAttempts = std::max(1, m_handshakeOptions.maxAttempts);
+    m_handshakeOptions.attemptTimeout = std::max(std::chrono::milliseconds(1), m_handshakeOptions.attemptTimeout);
+    m_handshakeOptions.totalBudget = std::max(std::chrono::milliseconds(1), m_handshakeOptions.totalBudget);
+    m_handshakeOptions.retryDelay = std::max(std::chrono::milliseconds(0), m_handshakeOptions.retryDelay);
+}
 
 void PluginRegService::SetAllowedEndpointHosts(std::vector<std::string> allowedHosts)
 {
     m_allowedEndpointHosts = std::move(allowedHosts);
+}
+
+void PluginRegService::CancelPendingHandshakes()
+{
+    m_handshakeStopping.store(true, std::memory_order_release);
+    m_handshakeWaitCondition.notify_all();
 }
 
 void PluginRegService::RegisterPlugin(google::protobuf::RpcController* controller,
@@ -149,7 +163,7 @@ void PluginRegService::RegisterPlugin(google::protobuf::RpcController* controlle
     claim.functions = algorithms;
     claim.leaseTtl = std::chrono::milliseconds(m_leaseTtlMs);
 
-    const PluginRegistrationResult registration = m_registry->Register(claim);
+    const PluginRegistrationResult registration = m_registrationPort->Register(claim);
     if (!registration.IsSuccess()) {
         const dcp::v1::OperationCode code = registration.status == PluginRegistrationStatus::kConflict
                                                 ? dcp::v1::OPERATION_CODE_ALREADY_EXISTS
@@ -181,8 +195,8 @@ void PluginRegService::RenewLease(google::protobuf::RpcController* controller,
         WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "续租身份不完整", response->mutable_status());
         return;
     }
-    if (!m_registry->Renew(request->route_key(), request->instance_id(),
-                           std::chrono::milliseconds(m_leaseTtlMs))) {
+    if (!m_registrationPort->Renew(request->route_key(), request->instance_id(),
+                                   std::chrono::milliseconds(m_leaseTtlMs))) {
         WriteStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "租约不存在或已过期，需要重新注册", response->mutable_status());
         return;
     }
@@ -201,18 +215,12 @@ void PluginRegService::UnregisterPlugin(google::protobuf::RpcController* control
         WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "注销身份不完整", response->mutable_status());
         return;
     }
-    if (!m_registry->Unregister(request->route_key(), request->instance_id())) {
+    if (!m_registrationPort->Unregister(request->route_key(), request->instance_id())) {
         WriteStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例不存在", response->mutable_status());
         return;
     }
 
-    if (m_onRemove && !m_registry->FindRoute(request->route_key()).has_value()) {
-        m_onRemove(request->route_key());
-    }
     WriteStatus(dcp::v1::OPERATION_CODE_OK, "注销成功", response->mutable_status());
-    if (m_onAlgorithmsChanged) {
-        m_onAlgorithmsChanged();
-    }
 }
 
 bool PluginRegService::VerifyPlugin(const dcp::worker::v1::RegisterPluginRequest& request)
@@ -220,8 +228,8 @@ bool PluginRegService::VerifyPlugin(const dcp::worker::v1::RegisterPluginRequest
     brpc::Channel channel;
     brpc::ChannelOptions options;
     options.protocol = kBrpcProtocol;
-    options.connect_timeout_ms = kPluginConnectTimeoutMs;
-    options.timeout_ms = kPluginConnectTimeoutMs;
+    options.connect_timeout_ms = static_cast<int>(std::max<std::int64_t>(1, m_handshakeOptions.attemptTimeout.count()));
+    options.timeout_ms = options.connect_timeout_ms;
     options.max_retry = 0;
     if (channel.Init(request.rpc_endpoint().c_str(), &options) != 0) {
         return false;
@@ -234,12 +242,28 @@ bool PluginRegService::VerifyPlugin(const dcp::worker::v1::RegisterPluginRequest
     handshakeRequest.set_expected_instance_id(request.instance_id());
     handshakeRequest.set_expected_plugin_version(request.plugin_version());
     handshakeRequest.set_expected_metadata_digest(request.metadata_digest());
-    for (int attempt = 0; attempt < 10; ++attempt) {
+    const auto startedAt = std::chrono::steady_clock::now();
+    const auto deadline = startedAt + m_handshakeOptions.totalBudget;
+    for (int attempt = 0; attempt < m_handshakeOptions.maxAttempts; ++attempt) {
+        if (m_handshakeStopping.load(std::memory_order_acquire)) {
+            return false;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            return false;
+        }
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+        const auto attemptTimeout = std::min(m_handshakeOptions.attemptTimeout, remaining);
         dcp::plugin::v1::PluginHandshakeResponse handshakeResponse;
         brpc::Controller controller;
-        controller.set_timeout_ms(2000);
+        controller.set_timeout_ms(static_cast<int>(std::max<std::int64_t>(1, attemptTimeout.count())));
         stub.Handshake(&controller, &handshakeRequest, &handshakeResponse, nullptr);
         if (controller.Failed() || handshakeResponse.status().code() != dcp::v1::OPERATION_CODE_OK) {
+            std::unique_lock<std::mutex> lock(m_handshakeWaitMutex);
+            const auto retryDeadline =
+                std::min(deadline, std::chrono::steady_clock::now() + m_handshakeOptions.retryDelay);
+            m_handshakeWaitCondition.wait_until(
+                lock, retryDeadline, [this]() { return m_handshakeStopping.load(std::memory_order_acquire); });
             continue;
         }
         return handshakeResponse.protocol_version() == request.protocol_version() &&

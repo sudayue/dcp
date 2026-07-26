@@ -104,14 +104,14 @@ bool PluginMetadataStore::Open(const std::string& databasePath)
         return false;
     }
     if (!ExecuteNoLock("CREATE TABLE IF NOT EXISTS plugins ("
-                                                            "route_key TEXT PRIMARY KEY,"
-                                                            "port INTEGER NOT NULL,"
-                                                            "plugin_version TEXT NOT NULL DEFAULT '1.0',"
-                                                            "catalog_id INTEGER NOT NULL DEFAULT -1,"
-                                                            "model_info_json TEXT NOT NULL DEFAULT '',"
-                                                            "algorithms TEXT NOT NULL DEFAULT '[]',"
-                                                            "type TEXT NOT NULL DEFAULT '',"
-                                                            "updated_at TEXT NOT NULL DEFAULT (datetime('now')))")) {
+                       "route_key TEXT PRIMARY KEY,"
+                       "port INTEGER NOT NULL,"
+                       "plugin_version TEXT NOT NULL DEFAULT '1.0',"
+                       "catalog_id INTEGER NOT NULL DEFAULT -1,"
+                       "model_info_json TEXT NOT NULL DEFAULT '',"
+                       "algorithms TEXT NOT NULL DEFAULT '[]',"
+                       "type TEXT NOT NULL DEFAULT '',"
+                       "updated_at TEXT NOT NULL DEFAULT (datetime('now')))")) {
         ExecuteNoLock("ROLLBACK");
         CloseNoLock();
         return false;

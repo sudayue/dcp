@@ -9,9 +9,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <thread>
 #include <unordered_map>
 
@@ -30,6 +32,19 @@
 
 namespace dcp {
 namespace {
+
+template <typename TPredicate>
+bool WaitUntil(TPredicate predicate, std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (predicate()) {
+            return true;
+        }
+        std::this_thread::yield();
+    }
+    return predicate();
+}
 
 // 模拟插件进程提供的 PluginRuntimeService
 class FakePluginRuntimeService : public dcp::plugin::v1::PluginRuntimeService
@@ -242,6 +257,51 @@ TEST_F(WorkerComponentTest, CalculateByRouteUsesRegisteredInstanceIdentity)
     EXPECT_EQ(m_pluginService->lastRequest.instance_id(), ResolveInstanceId("test-instance-abc123def456"));
 }
 
+TEST_F(WorkerComponentTest, SyncAndAsyncExecutionsShareOneCapacityLimit)
+{
+    m_workerComponent = std::make_unique<WorkerComponent>(1);
+    ASSERT_TRUE(RegisterPlugin("shared-capacity-plugin", -1, {"calculate"}));
+    std::mutex executionMutex;
+    std::condition_variable executionCondition;
+    bool calculateEntered = false;
+    bool allowCalculateToReturn = false;
+    m_pluginService->onExecute = [&]() {
+        std::unique_lock<std::mutex> lock(executionMutex);
+        calculateEntered = true;
+        executionCondition.notify_all();
+        executionCondition.wait(lock, [&]() { return allowCalculateToReturn; });
+    };
+
+    dcp::v1::CalculateTaskRequest calculateRequest;
+    calculateRequest.set_route_key("shared-capacity-plugin");
+    calculateRequest.set_payload_json("{}");
+    dcp::v1::CalculateTaskResponse calculateResponse;
+    std::thread calculateThread([&]() { m_workerComponent->CalculateTask(calculateRequest, &calculateResponse); });
+    {
+        std::unique_lock<std::mutex> lock(executionMutex);
+        executionCondition.wait(lock, [&]() { return calculateEntered; });
+    }
+
+    dcp::v1::StartTaskRequest startRequest;
+    startRequest.set_job_id("job-blocked-by-sync-capacity");
+    startRequest.set_route_key("shared-capacity-plugin");
+    startRequest.set_payload_json("{}");
+    dcp::v1::StartTaskResponse startResponse;
+    const WorkerExecutionFailureReason failureReason = m_workerComponent->StartTask(startRequest, &startResponse);
+
+    EXPECT_EQ(WorkerExecutionFailureReason::kCapacityExhausted, failureReason);
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_UNAVAILABLE, startResponse.status().code());
+    EXPECT_EQ(1U, m_workerComponent->ActiveTaskCount());
+    {
+        std::lock_guard<std::mutex> lock(executionMutex);
+        allowCalculateToReturn = true;
+    }
+    executionCondition.notify_all();
+    calculateThread.join();
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, calculateResponse.status().code());
+    EXPECT_EQ(0U, m_workerComponent->ActiveTaskCount());
+}
+
 TEST_F(WorkerComponentTest, RegistersPureRoutePluginWithoutCompatibilityMetadata)
 {
     constexpr const char* kPluginId = "route-only-plugin";
@@ -402,6 +462,45 @@ TEST_F(WorkerComponentTest, StaleHealthFailureDoesNotEvictReplacementInstance)
     replacementServer.Join();
 }
 
+TEST_F(WorkerComponentTest, HealthProbeNeverExceedsConfiguredConcurrency)
+{
+    WorkerComponentOptions componentOptions;
+    componentOptions.healthProbeIntervalMs = 60000;
+    componentOptions.maxConcurrentHealthProbes = 2;
+    m_workerComponent = std::make_unique<WorkerComponent>(componentOptions);
+    for (int index = 0; index < 6; ++index) {
+        ASSERT_TRUE(RegisterPluginAt("health-plugin-" + std::to_string(index),
+                                     "health-instance-" + std::to_string(index), m_pluginPort, -1, {"calculate"}));
+    }
+
+    std::mutex healthMutex;
+    std::condition_variable healthCondition;
+    bool releaseHealthChecks = false;
+    std::atomic<int> currentHealthChecks{0};
+    std::atomic<int> maximumHealthChecks{0};
+    m_pluginService->onHealthCheck = [&]() {
+        const int concurrentHealthChecks = currentHealthChecks.fetch_add(1) + 1;
+        int observedMaximum = maximumHealthChecks.load();
+        while (observedMaximum < concurrentHealthChecks &&
+               !maximumHealthChecks.compare_exchange_weak(observedMaximum, concurrentHealthChecks)) {
+        }
+        std::unique_lock<std::mutex> lock(healthMutex);
+        healthCondition.wait(lock, [&]() { return releaseHealthChecks; });
+        currentHealthChecks.fetch_sub(1);
+    };
+
+    ASSERT_TRUE(m_workerComponent->StartHealthProbe());
+    ASSERT_TRUE(WaitUntil([&]() { return currentHealthChecks.load() == 2; }, std::chrono::milliseconds(200)));
+    {
+        std::lock_guard<std::mutex> lock(healthMutex);
+        releaseHealthChecks = true;
+    }
+    healthCondition.notify_all();
+    m_workerComponent->StopHealthProbe();
+
+    EXPECT_EQ(2, maximumHealthChecks.load());
+}
+
 TEST_F(WorkerComponentTest, StaleUnregisterDoesNotRemoveReplacementInstance)
 {
     constexpr const char* kPluginId = "unregister-replaceable-plugin";
@@ -428,6 +527,37 @@ TEST_F(WorkerComponentTest, StaleUnregisterDoesNotRemoveReplacementInstance)
 
     replacementServer.Stop(0);
     replacementServer.Join();
+}
+
+TEST_F(WorkerComponentTest, UnregisterImmediatelyFailsTaskBoundToInstance)
+{
+    constexpr const char* kPluginId = "unregister-task-plugin";
+    constexpr const char* kInstanceLabel = "unregister-task-instance";
+    ASSERT_TRUE(RegisterPluginAt(kPluginId, kInstanceLabel, m_pluginPort, -1, {"calculate"}));
+
+    dcp::v1::StartTaskRequest startRequest;
+    startRequest.set_job_id("job-unregister-bound-instance");
+    startRequest.set_route_key(kPluginId);
+    startRequest.set_payload_json("{}");
+    dcp::v1::StartTaskResponse startResponse;
+    m_workerComponent->StartTask(startRequest, &startResponse);
+    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, startResponse.status().code());
+
+    dcp::worker::v1::UnregisterPluginRequest unregisterRequest;
+    unregisterRequest.set_route_key(kPluginId);
+    unregisterRequest.set_instance_id(ResolveInstanceId(kInstanceLabel));
+    dcp::worker::v1::UnregisterPluginResponse unregisterResponse;
+    m_workerComponent->GetRegService()->UnregisterPlugin(nullptr, &unregisterRequest, &unregisterResponse, nullptr);
+    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, unregisterResponse.status().code());
+
+    dcp::v1::GetTaskRequest getRequest;
+    getRequest.set_job_id(startRequest.job_id());
+    dcp::v1::GetTaskResponse getResponse;
+    m_workerComponent->GetTask(getRequest, &getResponse);
+
+    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, getResponse.state());
+    EXPECT_EQ("Plugin 实例已注销", getResponse.error_message());
+    EXPECT_FALSE(m_workerComponent->HasPlugin(kPluginId));
 }
 
 TEST_F(WorkerComponentTest, RenewRequiresMatchingPluginAndInstance)

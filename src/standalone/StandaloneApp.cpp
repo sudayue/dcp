@@ -147,9 +147,6 @@ bool StandaloneApp::Start()
             m_workerComponent->SavePlugin(pluginId, port, version, catalogId, modelInfo, algorithms, type);
         });
 
-    // 装配移除回调：UnregisterPlugin / 驱逐时删除 SQLite 记录
-    m_workerComponent->GetRegService()->SetRemoveCallback(
-        [this](const std::string& pluginId) { m_workerComponent->DeletePlugin(pluginId); });
     m_workerComponent->GetRegService()->SetAllowedEndpointHosts(m_options.allowedPluginEndpointHosts);
 
     // 启动健康探测：清理崩溃且永不重注册的插件残留路由（层 3）
@@ -199,7 +196,6 @@ void StandaloneApp::Stop()
         m_workerComponent->SetTaskLoadChangedCallback({});
         m_workerComponent->GetRegService()->SetAlgorithmsChangedCallback({});
         m_workerComponent->GetRegService()->SetPersistCallback({});
-        m_workerComponent->GetRegService()->SetRemoveCallback({});
     }
     if (m_jobManager) {
         m_jobManager->Stop();

@@ -26,22 +26,39 @@ namespace dcp {
 namespace {
 /// 健康探测周期等待粒度（每次最多睡 1s 后复查停止信号，兼顾停机响应与租约清理轮询）
 constexpr int64_t kLeaseCleanupIntervalUs = 1000 * 1000LL;  // 1s
-/// 健康探测 RPC 超时
-constexpr int kHealthCheckRpcTimeoutMs = 1000;
 constexpr std::uint32_t kHealthFailureThreshold = 2;
-constexpr char kBrpcProtocol[] = "baidu_std";
+
+WorkerComponentOptions MakeWorkerComponentOptions(std::size_t maxTasks, std::int64_t pluginLeaseTtlMs,
+                                                  std::int64_t healthProbeIntervalMs)
+{
+    WorkerComponentOptions options;
+    options.maxTasks = maxTasks;
+    options.pluginLeaseTtlMs = pluginLeaseTtlMs;
+    options.healthProbeIntervalMs = healthProbeIntervalMs;
+    return options;
+}
 }  // namespace
 
 WorkerComponent::WorkerComponent(std::size_t maxTasks, std::int64_t pluginLeaseTtlMs,
                                  std::int64_t healthProbeIntervalMs)
-    : m_registry(std::make_unique<PluginRegistry>()),
-      m_regService(std::make_unique<PluginRegService>(m_registry.get(), pluginLeaseTtlMs)),
-      m_pluginLeaseTtlMs(pluginLeaseTtlMs > 0 ? pluginLeaseTtlMs : kDefaultPluginLeaseTtlMs),
-      m_healthProbeIntervalMs(healthProbeIntervalMs > 0 ? healthProbeIntervalMs : kDefaultWorkerHealthProbeIntervalMs)
+    : WorkerComponent(MakeWorkerComponentOptions(maxTasks, pluginLeaseTtlMs, healthProbeIntervalMs))
 {
-    TaskCoordinatorOptions options;    options.maxTasks = maxTasks;
+}
+
+WorkerComponent::WorkerComponent(WorkerComponentOptions options)
+    : m_pluginDirectory(std::make_unique<PluginRuntimeDirectory>(PluginRegistryOptions{}, options.pluginChannel)),
+      m_regService(std::make_unique<PluginRegService>(m_pluginDirectory.get(), options.pluginLeaseTtlMs,
+                                                      options.pluginHandshake)),
+      m_executionCapacity(options.maxTasks),
+      m_pluginLeaseTtlMs(options.pluginLeaseTtlMs > 0 ? options.pluginLeaseTtlMs : kDefaultPluginLeaseTtlMs),
+      m_healthProbeIntervalMs(options.healthProbeIntervalMs > 0 ? options.healthProbeIntervalMs
+                                                                : kDefaultWorkerHealthProbeIntervalMs),
+      m_healthProbeRpcTimeoutMs(std::max(1, options.healthProbeRpcTimeoutMs)),
+      m_maxConcurrentHealthProbes(std::max<std::size_t>(1, options.maxConcurrentHealthProbes))
+{
     m_taskCoordinator = std::make_unique<TaskCoordinator>(
-        options, [this](const std::string& routeKey) { return SelectExecutionTarget(routeKey); },
+        std::move(options.taskCoordinator), m_executionCapacity,
+        [this](const std::string& routeKey) { return SelectExecutionTarget(routeKey); },
         [this](const PluginExecutionTarget& target, const std::string& jobId, const std::string& payloadJson) {
             return DispatchStartExecution(target, jobId, payloadJson);
         },
@@ -49,11 +66,12 @@ WorkerComponent::WorkerComponent(std::size_t maxTasks, std::int64_t pluginLeaseT
             return DispatchGetExecution(target, jobId);
         });
     m_taskCoordinator->SetInstanceUnhealthyCallback([this](const PluginExecutionTarget& target) {
-        const auto route = m_registry->FindInstance(target.instanceId);
+        const auto route = m_pluginDirectory->FindInstance(target.instanceId);
         if (route.has_value()) {
             EvictPlugin(*route, "异步执行查询连续失败");
         }
     });
+    m_pluginDirectory->SetRemovedCallback([this](const PluginRemovedEvent& event) { HandlePluginRemoved(event); });
 }
 
 WorkerComponent::~WorkerComponent()
@@ -66,13 +84,13 @@ WorkerComponent::~WorkerComponent()
 
 bool WorkerComponent::HasPlugin(const std::string& routeKey) const
 {
-    return m_registry->FindRoute(routeKey).has_value();
+    return m_pluginDirectory->FindRoute(routeKey).has_value();
 }
 
 std::vector<std::string> WorkerComponent::ListPlugins() const
 {
     std::vector<std::string> result;
-    for (const auto& route : m_registry->ListAll()) {
+    for (const auto& route : m_pluginDirectory->ListAll()) {
         result.push_back(route.routeKey);
     }
     return result;
@@ -80,23 +98,23 @@ std::vector<std::string> WorkerComponent::ListPlugins() const
 
 size_t WorkerComponent::GetPluginCount() const
 {
-    return m_registry->Count();
+    return m_pluginDirectory->Count();
 }
 
 std::optional<std::string> WorkerComponent::FindRouteKeyByFunction(const std::string& function) const
 {
-    return m_registry->FindRouteKeyByFunction(function);
+    return m_pluginDirectory->FindRouteKeyByFunction(function);
 }
 
 std::optional<std::string> WorkerComponent::FindRouteKeyByCatalogId(int id) const
 {
-    return m_registry->ResolveModelRouteKey(id);
+    return m_pluginDirectory->ResolveModelRouteKey(id);
 }
 
 std::vector<std::string> WorkerComponent::ListAlgorithms() const
 {
     std::vector<std::string> result;
-    for (const auto& route : m_registry->ListAll()) {
+    for (const auto& route : m_pluginDirectory->ListAll()) {
         result.insert(result.end(), route.functions.begin(), route.functions.end());
     }
     return result;
@@ -104,93 +122,85 @@ std::vector<std::string> WorkerComponent::ListAlgorithms() const
 
 void WorkerComponent::StopAll()
 {
+    m_regService->CancelPendingHandshakes();
+    m_executionCapacity.Close();
     StopTaskMonitor();
     StopHealthProbe();
-    m_registry->Clear();
-    std::lock_guard<bthread::Mutex> lock(m_channelMutex);
-    m_channels.clear();
+    m_pluginDirectory->Clear();
 }
 
 // ========== 失效插件驱逐（层 2 / 层 3 共用） ==========
 
 bool WorkerComponent::EvictPlugin(const PluginRoute& route, const char* reason)
 {
-    const bool removed = m_registry->CompareAndEvict(route.Identity());
-    RemoveChannel(route);
+    const bool removed = m_pluginDirectory->Evict(route.Identity(), PluginRemovalReason::kExecutionQueryFailed);
     if (removed) {
-        m_taskCoordinator->FailBindingsForInstance(route.instanceId, "Plugin 实例已失效");
-        if (!m_registry->FindRoute(route.routeKey).has_value()) {
-            DeletePlugin(route.routeKey);
-        }
         WARNLOG("插件实例已驱逐: route_key=%s instance_id=%s reason=%s", route.routeKey.c_str(),
                 route.instanceId.c_str(), reason);
-        // 通知 WorkerApp 算法列表变更，上报 Master 从 ListAlgorithms 移除
-        if (m_regService) {
-            m_regService->NotifyAlgorithmsChanged();
-        }
     }
     return removed;
 }
 
 bool WorkerComponent::RecordPluginHealthFailure(const PluginRoute& route, const char* reason)
 {
-    const auto removedRoute = m_registry->RecordHealthFailure(route.Identity(), kHealthFailureThreshold);
+    const auto removedRoute = m_pluginDirectory->RecordHealthFailure(route.Identity(), kHealthFailureThreshold);
     if (!removedRoute.has_value()) {
         WARNLOG("Plugin 健康探测失败，等待再次确认: route_key=%s instance_id=%s reason=%s", route.routeKey.c_str(),
                 route.instanceId.c_str(), reason);
         return false;
     }
-    RemoveChannel(*removedRoute);
-    m_taskCoordinator->FailBindingsForInstance(removedRoute->instanceId, "Plugin 实例健康检查失败");
-    if (!m_registry->FindRoute(removedRoute->routeKey).has_value()) {
-        DeletePlugin(removedRoute->routeKey);
-    }
     WARNLOG("Plugin 连续健康探测失败，实例已驱逐: route_key=%s instance_id=%s reason=%s",
             removedRoute->routeKey.c_str(), removedRoute->instanceId.c_str(), reason);
-    if (m_regService) {
-        m_regService->NotifyAlgorithmsChanged();
-    }
     return true;
 }
 
-void WorkerComponent::HandleExpiredRoutes(const std::vector<PluginRoute>& expiredRoutes)
+void WorkerComponent::HandlePluginRemoved(const PluginRemovedEvent& event)
 {
-    if (expiredRoutes.empty()) {
-        return;
+    const char* taskErrorMessage = "Plugin 实例已失效";
+    const char* reason = "实例失效";
+    switch (event.reason) {
+        case PluginRemovalReason::kExplicitUnregister:
+            taskErrorMessage = "Plugin 实例已注销";
+            reason = "主动注销";
+            break;
+        case PluginRemovalReason::kLeaseExpired:
+            taskErrorMessage = "Plugin 租约已过期";
+            reason = "租约过期";
+            break;
+        case PluginRemovalReason::kHealthCheckFailed:
+            taskErrorMessage = "Plugin 实例健康检查失败";
+            reason = "健康检查失败";
+            break;
+        case PluginRemovalReason::kExecutionQueryFailed:
+            taskErrorMessage = "Plugin 实例已失效";
+            reason = "执行查询失败";
+            break;
     }
-    for (const auto& route : expiredRoutes) {
-        RemoveChannel(route);
-        m_taskCoordinator->FailBindingsForInstance(route.instanceId, "Plugin 租约已过期");
-        if (!m_registry->FindRoute(route.routeKey).has_value()) {
-            DeletePlugin(route.routeKey);
-        }
-        WARNLOG("插件租约已过期: route_key=%s instance_id=%s", route.routeKey.c_str(), route.instanceId.c_str());
+    m_taskCoordinator->FailBindingsForInstance(event.route.instanceId, taskErrorMessage);
+    if (!m_pluginDirectory->FindRoute(event.route.routeKey).has_value()) {
+        DeletePlugin(event.route.routeKey);
     }
-    if (m_regService) {
-        m_regService->NotifyAlgorithmsChanged();
-    }
-}
-
-void WorkerComponent::RemoveChannel(const PluginRoute& route)
-{
-    std::lock_guard<bthread::Mutex> lock(m_channelMutex);
-    m_channels.erase(BuildChannelKey(route));
+    INFOLOG("Plugin 实例已移除: route_key=%s instance_id=%s reason=%s", event.route.routeKey.c_str(),
+            event.route.instanceId.c_str(), reason);
+    m_regService->NotifyAlgorithmsChanged();
 }
 
 // ========== 健康探测（层 3） ==========
 
-void WorkerComponent::StartHealthProbe()
+bool WorkerComponent::StartHealthProbe()
 {
     bool expected = false;
     if (!m_healthProbeRunning.compare_exchange_strong(expected, true)) {
-        return;  // 已启动
+        return true;
     }
     if (bthread_start_background(&m_healthProbeBthread, nullptr, &WorkerComponent::HealthProbeRoutine, this) != 0) {
         m_healthProbeRunning.store(false);
         ERRLOG("启动健康探测 bthread 失败");
+        return false;
     } else {
         m_healthProbeStarted = true;
     }
+    return true;
 }
 
 void WorkerComponent::StopHealthProbe()
@@ -207,9 +217,9 @@ void WorkerComponent::StopHealthProbe()
     }
 }
 
-void WorkerComponent::StartTaskMonitor()
+bool WorkerComponent::StartTaskMonitor()
 {
-    m_taskCoordinator->Start();
+    return m_taskCoordinator->Start();
 }
 
 void WorkerComponent::StopTaskMonitor()
@@ -217,46 +227,48 @@ void WorkerComponent::StopTaskMonitor()
     m_taskCoordinator->Stop();
 }
 
-void WorkerComponent::StartTask(const dcp::v1::StartTaskRequest& request, dcp::v1::StartTaskResponse* response)
+WorkerExecutionFailureReason WorkerComponent::StartTask(const dcp::v1::StartTaskRequest& request,
+                                                        dcp::v1::StartTaskResponse* response)
 {
-    m_taskCoordinator->StartTask(request, response);
+    return m_taskCoordinator->StartTask(request, response);
 }
 
-void WorkerComponent::GetTask(const dcp::v1::GetTaskRequest& request, dcp::v1::GetTaskResponse* response) const
+WorkerExecutionFailureReason WorkerComponent::GetTask(const dcp::v1::GetTaskRequest& request,
+                                                      dcp::v1::GetTaskResponse* response)
 {
     m_taskCoordinator->GetTask(request, response);
+    return response->status().code() == dcp::v1::OPERATION_CODE_OK ? WorkerExecutionFailureReason::kNone
+                                                                   : WorkerExecutionFailureReason::kRejected;
 }
 
-void WorkerComponent::CalculateTask(const dcp::v1::CalculateTaskRequest& request,
-                                    dcp::v1::CalculateTaskResponse* response)
+WorkerExecutionFailureReason WorkerComponent::CalculateTask(const dcp::v1::CalculateTaskRequest& request,
+                                                            dcp::v1::CalculateTaskResponse* response)
 {
     const nlohmann::json payload = nlohmann::json::parse(request.payload_json(), nullptr, false);
     if (!IsValidRouteKey(request.route_key()) || payload.is_discarded() || !payload.is_object()) {
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT);
         response->mutable_status()->set_message("route_key 或 JSON payload 无效");
-        return;
+        return WorkerExecutionFailureReason::kRejected;
+    }
+    std::optional<ExecutionPermit> permit = m_executionCapacity.TryAcquire();
+    if (!permit.has_value()) {
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
+        response->mutable_status()->set_message("Worker 任务容量已满");
+        return WorkerExecutionFailureReason::kCapacityExhausted;
     }
     const auto target = SelectExecutionTarget(request.route_key());
     if (!target.has_value()) {
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_NOT_FOUND);
         response->mutable_status()->set_message("route_key 无可用 Plugin 实例");
-        return;
+        return WorkerExecutionFailureReason::kRejected;
     }
     const PluginRoute route = ToPluginRoute(*target);
-    const auto entry = GetOrCreateChannel(route);
+    const auto entry = m_pluginDirectory->GetOrCreateChannel(route);
     if (!entry || !entry->stub) {
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
         response->mutable_status()->set_message("无法连接 Plugin 实例");
-        return;
+        return WorkerExecutionFailureReason::kRejected;
     }
-
-    // 计入同步执行负载：从 RPC 发起到函数返回，确保 Master 调度可见同步占用
-    m_activeSyncCalculations.fetch_add(1, std::memory_order_relaxed);
-    struct SyncLoadGuard
-    {
-        std::atomic<std::uint32_t>& counter;
-        ~SyncLoadGuard() { counter.fetch_sub(1, std::memory_order_relaxed); }
-    } syncLoadGuard{m_activeSyncCalculations};
 
     dcp::plugin::v1::CalculateExecutionRequest pluginRequest;
     pluginRequest.set_route_key(target->routeKey);
@@ -264,27 +276,33 @@ void WorkerComponent::CalculateTask(const dcp::v1::CalculateTaskRequest& request
     pluginRequest.set_payload_json(request.payload_json());
     dcp::plugin::v1::CalculateExecutionResponse pluginResponse;
     brpc::Controller controller;
-    controller.set_timeout_ms(kDefaultPluginTimeoutMs);
     entry->stub->CalculateExecution(&controller, &pluginRequest, &pluginResponse, nullptr);
     if (controller.Failed()) {
         RecordPluginHealthFailure(route, "同步执行传输失败");
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
         response->mutable_status()->set_message("Plugin 同步执行 RPC 失败: " + controller.ErrorText());
-        return;
+        return WorkerExecutionFailureReason::kRejected;
     }
-    m_registry->RecordHealthSuccess(route.Identity());
+    m_pluginDirectory->RecordHealthSuccess(route.Identity());
     response->mutable_status()->CopyFrom(pluginResponse.status());
     response->mutable_result()->CopyFrom(pluginResponse.result());
+    return pluginResponse.status().code() == dcp::v1::OPERATION_CODE_OK ? WorkerExecutionFailureReason::kNone
+                                                                        : WorkerExecutionFailureReason::kRejected;
 }
 
 std::size_t WorkerComponent::ActiveTaskCount() const
 {
-    return m_taskCoordinator->ActiveTaskCount() + m_activeSyncCalculations.load(std::memory_order_relaxed);
+    return m_executionCapacity.Capture().activeTasks;
 }
 
 std::size_t WorkerComponent::MaxTaskCount() const
 {
-    return m_taskCoordinator->MaxTaskCount();
+    return m_executionCapacity.Capture().maxTasks;
+}
+
+LoadSnapshot WorkerComponent::CaptureLoadSnapshot() const
+{
+    return m_executionCapacity.Capture();
 }
 
 void WorkerComponent::SetTaskEventCallback(TaskCoordinator::EventCallback callback)
@@ -292,9 +310,14 @@ void WorkerComponent::SetTaskEventCallback(TaskCoordinator::EventCallback callba
     m_taskCoordinator->SetEventCallback(std::move(callback));
 }
 
-void WorkerComponent::SetTaskLoadChangedCallback(TaskCoordinator::LoadChangedCallback callback)
+void WorkerComponent::SetTaskLoadChangedCallback(std::function<void()> callback)
 {
-    m_taskCoordinator->SetLoadChangedCallback(std::move(callback));
+    if (!callback) {
+        m_executionCapacity.SetChangedCallback({});
+        return;
+    }
+    m_executionCapacity.SetChangedCallback(
+        [callback = std::move(callback)](const LoadSnapshot& /*snapshot*/) { callback(); });
 }
 
 void* WorkerComponent::HealthProbeRoutine(void* arg)
@@ -302,31 +325,10 @@ void* WorkerComponent::HealthProbeRoutine(void* arg)
     auto* self = static_cast<WorkerComponent*>(arg);
     int64_t nextHealthProbeUs = 0;
     while (self->m_healthProbeRunning.load(std::memory_order_acquire)) {
-        self->HandleExpiredRoutes(self->m_registry->TakeExpiredRoutes());
+        self->m_pluginDirectory->RemoveExpired();
 
         if (nextHealthProbeUs <= 0) {
-            // 每轮先快照所有路由（ListAll 内部加锁拷贝），避免持锁发 RPC
-            auto routes = self->m_registry->ListAll();
-            for (const auto& route : routes) {
-                if (!self->m_healthProbeRunning.load(std::memory_order_acquire)) {
-                    break;
-                }
-                auto entry = self->GetOrCreateChannel(route);
-                if (!entry || !entry->stub) {
-                    self->RecordPluginHealthFailure(route, "无法建立反向通道");
-                    continue;
-                }
-                dcp::plugin::v1::PluginHealthCheckRequest hcReq;
-                dcp::plugin::v1::PluginHealthCheckResponse hcResp;
-                brpc::Controller cntl;
-                cntl.set_timeout_ms(kHealthCheckRpcTimeoutMs);
-                entry->stub->HealthCheck(&cntl, &hcReq, &hcResp, nullptr);
-                if (cntl.Failed() || hcResp.status().code() != dcp::v1::OPERATION_CODE_OK) {
-                    self->RecordPluginHealthFailure(route, cntl.Failed() ? "健康检查 RPC 失败" : "健康检查未通过");
-                } else {
-                    self->m_registry->RecordHealthSuccess(route.Identity());
-                }
-            }
+            self->ProbePluginsOnce(true);
             nextHealthProbeUs = self->m_healthProbeIntervalMs * 1000LL;
         }
         std::unique_lock<bthread::Mutex> waitLock(self->m_healthProbeWaitMutex);
@@ -342,6 +344,61 @@ void* WorkerComponent::HealthProbeRoutine(void* arg)
         nextHealthProbeUs -= kLeaseCleanupIntervalUs;
     }
     return nullptr;
+}
+
+void* WorkerComponent::ProbePluginRoutine(void* arg)
+{
+    auto* context = static_cast<HealthProbeContext*>(arg);
+    context->component->ProbePlugin(context->route);
+    return nullptr;
+}
+
+void WorkerComponent::ProbePluginsOnce(bool stopAware)
+{
+    const std::vector<PluginRoute> routes = m_pluginDirectory->ListAll();
+    for (std::size_t windowStart = 0; windowStart < routes.size(); windowStart += m_maxConcurrentHealthProbes) {
+        if (stopAware && !m_healthProbeRunning.load(std::memory_order_acquire)) {
+            break;
+        }
+        const std::size_t windowEnd = std::min(routes.size(), windowStart + m_maxConcurrentHealthProbes);
+        std::vector<HealthProbeContext> contexts(windowEnd - windowStart);
+        std::vector<bthread_t> bthreads(windowEnd - windowStart);
+        std::vector<bool> started(windowEnd - windowStart, false);
+        for (std::size_t index = windowStart; index < windowEnd; ++index) {
+            const std::size_t contextIndex = index - windowStart;
+            contexts[contextIndex] = {this, routes[index]};
+            if (bthread_start_background(&bthreads[contextIndex], nullptr, &WorkerComponent::ProbePluginRoutine,
+                                         &contexts[contextIndex]) == 0) {
+                started[contextIndex] = true;
+            } else {
+                ProbePlugin(routes[index]);
+            }
+        }
+        for (std::size_t index = 0; index < started.size(); ++index) {
+            if (started[index]) {
+                bthread_join(bthreads[index], nullptr);
+            }
+        }
+    }
+}
+
+void WorkerComponent::ProbePlugin(const PluginRoute& route)
+{
+    auto entry = m_pluginDirectory->GetOrCreateChannel(route);
+    if (!entry || !entry->stub) {
+        RecordPluginHealthFailure(route, "无法建立反向通道");
+        return;
+    }
+    dcp::plugin::v1::PluginHealthCheckRequest request;
+    dcp::plugin::v1::PluginHealthCheckResponse response;
+    brpc::Controller controller;
+    controller.set_timeout_ms(m_healthProbeRpcTimeoutMs);
+    entry->stub->HealthCheck(&controller, &request, &response, nullptr);
+    if (controller.Failed() || response.status().code() != dcp::v1::OPERATION_CODE_OK) {
+        RecordPluginHealthFailure(route, controller.Failed() ? "健康检查 RPC 失败" : "健康检查未通过");
+        return;
+    }
+    m_pluginDirectory->RecordHealthSuccess(route.Identity());
 }
 
 // ========== 插件管理服务访问 ==========
@@ -424,10 +481,23 @@ std::vector<dcp::v1::PluginDescriptor> WorkerComponent::GetPluginsInfo() const
 
 std::vector<dcp::v1::PluginDescriptor> WorkerComponent::ListLivePluginInfos() const
 {
-    std::vector<dcp::v1::PluginDescriptor> result;
-    const auto routes = m_registry->ListAll();
-    result.reserve(routes.size());
-    for (const auto& route : routes) {
+    return CapturePluginProjection().plugins;
+}
+
+std::vector<std::string> WorkerComponent::ListSupportedRouteKeys() const
+{
+    return CapturePluginProjection().supportedRouteKeys;
+}
+
+WorkerPluginProjection WorkerComponent::CapturePluginProjection() const
+{
+    const PluginDirectorySnapshot directorySnapshot = m_pluginDirectory->CaptureSnapshot();
+    WorkerPluginProjection projection;
+    projection.sourceGeneration = directorySnapshot.sourceGeneration;
+    projection.plugins.reserve(directorySnapshot.routes.size());
+    projection.supportedRouteKeys.reserve(directorySnapshot.routes.size());
+    for (const auto& route : directorySnapshot.routes) {
+        projection.supportedRouteKeys.push_back(route.routeKey);
         if (route.pluginType.empty()) {
             continue;
         }
@@ -444,64 +514,18 @@ std::vector<dcp::v1::PluginDescriptor> WorkerComponent::ListLivePluginInfos() co
         for (const auto& function : route.functions) {
             plugin.add_algorithms(function);
         }
-        result.push_back(std::move(plugin));
+        projection.plugins.push_back(std::move(plugin));
     }
-    return result;
-}
-
-std::vector<std::string> WorkerComponent::ListSupportedRouteKeys() const
-{
-    std::vector<std::string> routeKeys;
-    for (const auto& route : m_registry->ListAll()) {
-        routeKeys.push_back(route.routeKey);
-    }
-    std::sort(routeKeys.begin(), routeKeys.end());
-    routeKeys.erase(std::unique(routeKeys.begin(), routeKeys.end()), routeKeys.end());
-    return routeKeys;
-}
-
-// ========== Channel 池 ==========
-
-std::string WorkerComponent::BuildChannelKey(const PluginRoute& route)
-{
-    return route.advertisedEndpoint + "|" + route.instanceId;
-}
-
-std::shared_ptr<WorkerComponent::ChannelEntry> WorkerComponent::GetOrCreateChannel(const PluginRoute& route)
-{
-    std::lock_guard<bthread::Mutex> lock(m_channelMutex);
-
-    const std::string channelKey = BuildChannelKey(route);
-    auto it = m_channels.find(channelKey);
-    if (it != m_channels.end()) {
-        return it->second;
-    }
-
-    // 新建 Channel
-    auto entry = std::make_shared<ChannelEntry>();
-
-    brpc::ChannelOptions options;
-    options.protocol = kBrpcProtocol;
-    options.connect_timeout_ms = 3000;
-    options.timeout_ms = kDefaultPluginTimeoutMs;
-    options.max_retry = 0;
-
-    if (entry->channel.Init(route.advertisedEndpoint.c_str(), &options) != 0) {
-        ERRLOG("无法初始化插件 Channel: endpoint=%s", route.advertisedEndpoint.c_str());
-        return nullptr;
-    }
-
-    entry->stub = std::make_unique<dcp::plugin::v1::PluginRuntimeService_Stub>(&entry->channel);
-    m_channels[channelKey] = entry;
-
-    INFOLOG("插件 Channel 已创建: endpoint=%s instance_id=%s", route.advertisedEndpoint.c_str(),
-            route.instanceId.c_str());
-    return entry;
+    std::sort(projection.supportedRouteKeys.begin(), projection.supportedRouteKeys.end());
+    projection.supportedRouteKeys.erase(
+        std::unique(projection.supportedRouteKeys.begin(), projection.supportedRouteKeys.end()),
+        projection.supportedRouteKeys.end());
+    return projection;
 }
 
 std::optional<PluginExecutionTarget> WorkerComponent::SelectExecutionTarget(const std::string& routeKey)
 {
-    const auto route = m_registry->SelectByRouteKey(routeKey);
+    const auto route = m_pluginDirectory->SelectByRouteKey(routeKey);
     if (!route.has_value()) {
         return std::nullopt;
     }
@@ -512,7 +536,7 @@ ExecutionStartDispatchResult WorkerComponent::DispatchStartExecution(const Plugi
                                                                      const std::string& jobId,
                                                                      const std::string& payloadJson)
 {
-    const auto channelEntry = GetOrCreateChannel(ToPluginRoute(target));
+    const auto channelEntry = m_pluginDirectory->GetOrCreateChannel(ToPluginRoute(target));
     if (!channelEntry || !channelEntry->stub) {
         return {ExecutionStartDispatchStatus::kRejected, "无法连接 Plugin 实例"};
     }
@@ -538,7 +562,7 @@ ExecutionQueryResult WorkerComponent::DispatchGetExecution(const PluginExecution
                                                            const std::string& jobId)
 {
     ExecutionQueryResult result;
-    const auto channelEntry = GetOrCreateChannel(ToPluginRoute(target));
+    const auto channelEntry = m_pluginDirectory->GetOrCreateChannel(ToPluginRoute(target));
     if (!channelEntry || !channelEntry->stub) {
         return result;
     }
@@ -572,9 +596,9 @@ ExecutionQueryResult WorkerComponent::DispatchGetExecution(const PluginExecution
 
 void WorkerComponent::RecordPluginRpcSuccess(const PluginExecutionTarget& target)
 {
-    const auto currentRoute = m_registry->FindInstance(target.instanceId);
+    const auto currentRoute = m_pluginDirectory->FindInstance(target.instanceId);
     if (currentRoute.has_value() && currentRoute->routeKey == target.routeKey) {
-        m_registry->RecordHealthSuccess(currentRoute->Identity());
+        m_pluginDirectory->RecordHealthSuccess(currentRoute->Identity());
     }
 }
 
