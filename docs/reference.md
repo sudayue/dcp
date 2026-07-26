@@ -1118,6 +1118,15 @@ master:
     connect_timeout_ms: 3000
     timeout_ms: 120000
     max_retry: 3
+  worker_directory:
+    snapshot_ttl_ms: 45000
+    first_snapshot_grace_period_ms: 45000
+  job_registry:
+    terminal_retention_ms: 3600000
+    max_terminal_jobs: 10000
+    max_result_bytes_per_job: 8388608
+    max_total_result_bytes: 268435456
+    cleanup_batch_size: 256
 
 worker:
   master_control_address: "127.0.0.1:8711"
@@ -1148,6 +1157,13 @@ logging:
 | `channel.connect_timeout_ms` | int | 3000 | brpc Channel 连接超时（毫秒） |
 | `channel.timeout_ms` | int | 120000 | RPC 调用超时（毫秒） |
 | `channel.max_retry` | int | 3 | RPC 失败最大重试次数 |
+| `worker_directory.snapshot_ttl_ms` | int | 45000 | 已接受快照的 Worker Session 过期时间（毫秒） |
+| `worker_directory.first_snapshot_grace_period_ms` | int | 45000 | 新登记 Worker 首次快照宽限期（毫秒） |
+| `job_registry.terminal_retention_ms` | int | 3600000 | 终态 Job 最长保留时间（毫秒） |
+| `job_registry.max_terminal_jobs` | int | 10000 | 最多保留的终态 Job 数量 |
+| `job_registry.max_result_bytes_per_job` | int | 8388608 | 单个 Job 结果最大存储字节数 |
+| `job_registry.max_total_result_bytes` | int | 268435456 | 全部 Job 结果的总存储字节预算 |
+| `job_registry.cleanup_batch_size` | int | 256 | 每个维护周期最多清理的终态 Job 数量 |
 
 #### Worker（worker）
 
