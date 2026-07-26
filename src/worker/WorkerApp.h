@@ -81,8 +81,8 @@ public:
         std::string workerEndpoint;        ///\< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
         int maxConcurrency = 4;            ///\< 最大并发作业数，默认 4
         std::string pluginDatabasePath;    ///< 插件描述数据库路径
-        std::vector<std::string> allowedPluginEndpointHosts;  ///< 允许反连的插件主机或 DNS 后缀
-        std::int64_t pluginLeaseTtlMs = kDefaultPluginLeaseTtlMs;        ///< 插件租约 TTL（ms），生产 30s
+        std::vector<std::string> allowedPluginEndpointHosts;                       ///< 允许反连的插件主机或 DNS 后缀
+        std::int64_t pluginLeaseTtlMs = kDefaultPluginLeaseTtlMs;                  ///< 插件租约 TTL（ms），生产 30s
         std::int64_t healthProbeIntervalMs = kDefaultWorkerHealthProbeIntervalMs;  ///< 健康探测周期（ms），生产 30s
 
         /**
@@ -186,11 +186,11 @@ private:
     // 算法上报（常驻 bthread + 条件变量 + 退避）
     bthread::Mutex m_reportMutex;
     bthread::ConditionVariable m_reportCv;
-    bool m_reportPending{false};          ///< 有待上报的变更
-    bool m_reportStopping{false};         ///< Stop 标志，bthread 检测后退出
-    bool m_reportStarted{false};          ///< bthread 是否已启动
-    bthread_t m_reportBthread{};          ///< 上报 bthread 句柄，Stop 时 join
-    std::uint64_t m_snapshotRevision{0};  ///< 当前插件快照单调 revision
+    bool m_reportPending{false};                ///< 有待上报的变更
+    std::atomic<bool> m_reportStopping{false};  ///< Stop 标志，bthread 检测后退出
+    bool m_reportStarted{false};                ///< bthread 是否已启动
+    bthread_t m_reportBthread{};                ///< 上报 bthread 句柄，Stop 时 join
+    std::uint64_t m_snapshotRevision{0};        ///< 当前插件快照单调 revision
 };
 
 /**

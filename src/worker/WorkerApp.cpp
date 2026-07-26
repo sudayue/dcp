@@ -16,12 +16,14 @@
 
 #include <filesystem>
 #include <stdexcept>
+#include <utility>
 
 #include <brpc/server.h>
 #include <bthread/bthread.h>
 
 #include "Config/YamlReader.h"
 #include "PluginManager/PluginRegService.h"
+#include "Runtime/WorkerRegistrationRecovery.h"
 #include "Base/Uuid.h"
 #include "Log/Log.h"
 
@@ -251,6 +253,50 @@ void* WorkerApp::ReportAlgorithmsRoutine(void* arg)
 
         dcp::v1::ReportWorkerSnapshotResponse resp;
         self->m_schedulerClient.ReportWorkerSnapshot(req, &resp);
+        dcp::v1::ReportWorkerSnapshotResponse retryResponse;
+        const WorkerRegistrationRecoveryResult recovery = RecoverWorkerRegistrationAndReplay(
+            req, resp, self->m_workerEndpoint, self->m_workerInstanceId,
+            [self](const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response) {
+                self->m_schedulerClient.RegisterWorker(request, response);
+            },
+            [self](const dcp::v1::ReportWorkerSnapshotRequest& request,
+                   dcp::v1::ReportWorkerSnapshotResponse* response) {
+                self->m_schedulerClient.ReportWorkerSnapshot(request, response);
+            },
+            [self]() { return self->m_reportStopping.load(); }, &retryResponse);
+        if (recovery.status == WorkerRegistrationRecoveryStatus::kEndpointOccupied) {
+            ERRLOG("Worker 条件恢复注册失败，endpoint 已由其他实例占用：endpoint=%s instance_id=%s",
+                   self->m_workerEndpoint.c_str(), self->m_workerInstanceId.c_str());
+            brpc::AskToQuit();
+            break;
+        }
+        if (recovery.status == WorkerRegistrationRecoveryStatus::kSessionConflict) {
+            ERRLOG("Worker 快照被拒绝，endpoint 已由其他实例占用：endpoint=%s instance_id=%s",
+                   self->m_workerEndpoint.c_str(), self->m_workerInstanceId.c_str());
+            brpc::AskToQuit();
+            break;
+        }
+        if (recovery.status == WorkerRegistrationRecoveryStatus::kInvalidSnapshot) {
+            ERRLOG("Worker 快照字段无效，不再重试：endpoint=%s instance_id=%s message=%s",
+                   self->m_workerEndpoint.c_str(), self->m_workerInstanceId.c_str(), resp.status().message().c_str());
+            brpc::AskToQuit();
+            break;
+        }
+        if (recovery.status == WorkerRegistrationRecoveryStatus::kRecovered) {
+            self->m_masterEpoch = recovery.masterEpoch;
+            if (!recovery.snapshotReplayed) {
+                break;
+            }
+            resp = std::move(retryResponse);
+            if (resp.status().code() == dcp::v1::OPERATION_CODE_ALREADY_EXISTS ||
+                resp.status().code() == dcp::v1::OPERATION_CODE_INVALID_ARGUMENT) {
+                ERRLOG("Worker 恢复注册后的快照重放被永久拒绝：endpoint=%s instance_id=%s message=%s",
+                       self->m_workerEndpoint.c_str(), self->m_workerInstanceId.c_str(),
+                       resp.status().message().c_str());
+                brpc::AskToQuit();
+                break;
+            }
+        }
         if (resp.status().code() == dcp::v1::OPERATION_CODE_OK) {
             if (!resp.master_epoch().empty() && resp.master_epoch() != self->m_masterEpoch) {
                 INFOLOG("检测到 Master epoch 变化，完整快照已重建: old=%s new=%s", self->m_masterEpoch.c_str(),
@@ -334,8 +380,8 @@ WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
     config.logging = log::LoadLogConfig(reader);
 
     if (appOptions.masterControlAddress.empty() || appOptions.workerEndpoint.empty() ||
-        appOptions.maxConcurrency <= 0 || appOptions.pluginDatabasePath.empty() ||
-        appOptions.pluginLeaseTtlMs <= 0 || appOptions.healthProbeIntervalMs <= 0) {
+        appOptions.maxConcurrency <= 0 || appOptions.pluginDatabasePath.empty() || appOptions.pluginLeaseTtlMs <= 0 ||
+        appOptions.healthProbeIntervalMs <= 0) {
         throw std::runtime_error("Worker 配置值无效");
     }
     return config;

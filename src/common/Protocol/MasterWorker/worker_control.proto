@@ -17,11 +17,18 @@ service MasterWorkerControlService {
     rpc ReportJobEvent(ReportJobEventRequest) returns (ReportJobEventResponse);
 }
 
+enum RegisterWorkerDisposition {
+    REGISTER_WORKER_DISPOSITION_UNSPECIFIED = 0;
+    REGISTER_WORKER_DISPOSITION_ACCEPTED = 1;
+    REGISTER_WORKER_DISPOSITION_ENDPOINT_OCCUPIED = 2;
+}
+
 message RegisterWorkerRequest {
     string endpoint = 1;
     reserved 2;
     reserved "supported_algorithms";
     string worker_instance_id = 3;
+    bool only_if_absent = 4;
 }
 
 message RegisterWorkerResponse {
@@ -29,6 +36,7 @@ message RegisterWorkerResponse {
     string message = 2;
     string detected_endpoint = 3;
     string master_epoch = 4;
+    RegisterWorkerDisposition disposition = 5;
 }
 
 message UnregisterWorkerRequest {
