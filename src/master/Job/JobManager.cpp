@@ -163,6 +163,7 @@ void JobManager::SweepUnavailableWorkers()
 {
     if (m_sessionInvalidator != nullptr) {
         m_sessionInvalidator->ExpireSessions();
+        m_jobRegistry.CleanupTerminalJobs();
         return;
     }
 
