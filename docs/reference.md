@@ -37,7 +37,7 @@
 
 | 模式 | 宿主 | 契约 | 适用 |
 |---|---|---|---|
-| ZIP 模型 | dcp_model_manager | DcpModelApiV1 纯 C 函数表 | 跨工具链、预编译算法，推荐 |
+| ZIP 模型 | dcp_model_host | DcpModelApiV1 纯 C 函数表 | 跨工具链、预编译算法，推荐 |
 | IPlugin | dcp_plugin_host | C 工厂 + C++ 虚接口 | 与 DCP 同工具链构建的源码插件 |
 
 两类插件都由外部监督器启动，主动向 Worker 注册。Worker 不创建插件进程。
@@ -121,28 +121,30 @@ model/
     └── libmodel.so
 ```
 
-`dcp_model_manager` 读取规范化 JSON 和 catalog id，生成 `model/{catalog_id}` 形式的 `route_key`，加载动态库并
-监听 PluginRuntimeService。它不会由 Worker 拉起；部署脚本或进程监督器启动后，通过 `--register_to` 主动注册。
+`dcp_model_host` 读取模型元数据，并从只读 `plugin.db` 解析统一的正数 `plugin_id`，生成
+`model/{plugin_id}` 形式的 `route_key`，加载动态库并监听 PluginRuntimeService。它不会由 Worker 拉起；
+部署脚本或进程监督器启动后，通过 `--register_to` 主动注册。
 
 #### 启动
 
 ```bash
-dcp_model_manager \
+dcp_model_host \
   --model_dir=/opt/dcp/plugins/model \
-  --catalog=/opt/dcp/conf/PROPOGATION.json \
+  --plugin_db=/opt/dcp/data/plugin.db \
   --rpc=0.0.0.0:9001 \
   --advertise=model-a.plugins.dcp.internal:9001 \
   --register_to=worker-a:8720
 ```
 
-ModelManager 当前仍使用 gflags 处理模型专用参数；Master、Worker、Standalone 使用唯一 `--config=<path>` 参数。两者不要混淆。
+ModelHost 当前仍使用 gflags 处理模型专用参数；Master、Worker、Standalone 使用唯一 `--config=<path>` 参数。两者不要混淆。
 
 #### 注册字段
 
 RegisterPlugin 上报逻辑能力和实例身份：route key、instance id、version、RPC endpoint、metadata digest
 及列表展示所需的兼容元数据。成功响应只返回租约 TTL。
 
-Worker 先校验 endpoint 策略，再反向 Handshake。禁止 endpoint 不会触发反连。注册成功后实时路由立即可用；SQLite 写失败只使展示元数据降级，不中断执行面。
+Worker 先校验 endpoint、正数 plugin_id 与 `model/<plugin_id>` 路由一致性，再反向 Handshake。禁止 endpoint
+不会触发反连。注册成功后实时路由立即可用；plugin_runtime.db 写失败只影响诊断数据，不中断执行面或快照。
 
 #### ABI
 
@@ -331,7 +333,7 @@ GET  /api/dcp/v1/jobs/{job_id}
 
 ### ModelLoader 安全 dlopen 与崩溃诊断
 
-`ModelLoader`（`src/plugins/ModelManager/Loader/ModelLoader.cpp`）在加载预编译算法 `.so` 时内联了多层诊断，解决
+`ModelLoader`（`src/plugins/ModelHost/Loader/ModelLoader.cpp`）在加载预编译算法 `.so` 时内联了多层诊断，解决
 **「dlopen 崩溃 -> 无任何日志 -> 无法定位」**的死角问题。该功能原由已删除的 `DylibLoader` 类提供，现直接编入 `ModelLoader`。
 
 #### 问题背景
@@ -402,7 +404,7 @@ Core dump will follow.
 在 `dlopen` 前调用，读取 ELF 头并与当前 CPU 架构比对：
 
 ```cpp
-#include "plugins/ModelManager/Loader/ModelLoader.h"
+#include "plugins/ModelHost/Loader/ModelLoader.h"
 
 bool ok = dcp::plugin::ModelLoader::CheckLibArchCompatible(libPath);
 ```
@@ -430,7 +432,7 @@ bool ok = dcp::plugin::ModelLoader::CheckLibArchCompatible(libPath);
 `ModelLoader::Load()` 内部直接完成 dlopen，调用方只需指定算法 `.so` 路径：
 
 ```cpp
-// src/plugins/ModelManager/Loader/ModelLoader.cpp
+// src/plugins/ModelHost/Loader/ModelLoader.cpp
 void* handle = ::dlopen(libPath.c_str(), RTLD_NOW | RTLD_LOCAL);
 ```
 
@@ -1169,7 +1171,7 @@ worker:
 
 standalone:
   port: 8710
-  plugin_database_path: "data/plugins.db"
+  plugin_runtime_database_path: "data/plugin_runtime.db"
   allowed_plugin_endpoint_hosts: []
 
 plugin:
@@ -1206,7 +1208,7 @@ logging:
 | `master_control_address` | string | `127.0.0.1:8711` | Master Worker 控制地址（ip:port） |
 | `endpoint` | string | `127.0.0.1:8720` | Worker 自身监听地址 |
 | `max_concurrency` | int | 4 | 最大并发执行数 |
-| `plugin_database_path` | string | `data/plugins.db` | 旧 HTTP 展示元数据数据库 |
+| `plugin_runtime_database_path` | string | `data/plugin_runtime.db` | 仅用于诊断的插件运行信息数据库 |
 | `allowed_plugin_endpoint_hosts` | string[] | `[]` | 允许插件反连的主机或 DNS 后缀 |
 | `plugin_lease_ttl_ms` | int | 30000 | Plugin 租约 TTL（毫秒） |
 | `health_probe_interval_ms` | int | 30000 | 健康探测轮次间隔（毫秒） |
@@ -1241,7 +1243,7 @@ logging:
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `port` | int | 8710 | HTTP 服务监听端口 |
-| `plugin_database_path` | string | `data/plugins.db` | 旧 HTTP 展示元数据数据库 |
+| `plugin_runtime_database_path` | string | `data/plugin_runtime.db` | 仅用于诊断的插件运行信息数据库 |
 | `allowed_plugin_endpoint_hosts` | string[] | `[]` | 允许插件反连的主机或 DNS 后缀 |
 
 #### PluginHost（plugin）
@@ -1353,7 +1355,7 @@ build/release/
 │   ├── master/dcp_master           # Master 进程
 │   ├── worker/dcp_worker           # Worker 进程
 │   ├── standalone/dcp_standalone   # Standalone 进程
-│   └── plugins/ModelManager/dcp_model_manager  # ZIP 算法包宿主
+│   └── plugins/ModelHost/dcp_model_host  # ZIP 算法包宿主
 └── plugins/
     └── <plugin-name>/           # 各插件产物
         ├── plugin.yaml
@@ -1389,7 +1391,6 @@ ls build/dist/dcp-standalone-*.tar.gz
 dcp-standalone-1.0.0-release-x86_64/
 ├── bin/
 │   ├── dcp_standalone           # Standalone 主程序
-│   ├── extract-plugins.sh       # ZIP 插件预解压脚本
 │   ├── dcp-plugins              # 插件批量管理脚本
 │   ├── start.sh                 # 启动脚本（systemd 环境兜底）
 │   ├── stop.sh                  # 停止脚本
@@ -1402,23 +1403,20 @@ dcp-standalone-1.0.0-release-x86_64/
 │   ├── libleveldb.so.1          # LevelDB 键值存储
 │   ├── libyaml-cpp.so.0.8       # YAML 配置解析
 │   └── libz.so.1                # zlib 压缩
-├── libexec/
-│   ├── dcp_plugin_host           # 插件宿主进程（框架内部使用）
-│   └── dcp_model_manager         # ZIP 算法包宿主
 ├── systemd/
-│   ├── dcp-standalone.service   # Standalone systemd unit
-│   └── dcp-plugins.service      # 插件守护 systemd unit
+│   └── dcp.service              # 按安装模式生成的 systemd unit
 ├── conf/
-│   ├── dcp.yaml                 # 主配置文件
-│   └── PROPOGATION.json         # 插件 catalog（可选）
-├── plugins/                     # 预构建的插件目录
-│   └── <plugin-name>/
-│       ├── plugin.yaml
-│       ├── model_info.json
-│       └── lib/*.so
-├── plugin_zips/                 # 空目录占位（用户放入 ZIP 插件包）
+│   └── dcp.yaml                 # 主配置文件
+├── data/
+│   └── plugin.db                # Model 插件权威身份数据库
+├── plugins/models/
+│   ├── bin/
+│   │   ├── dcp_model_host       # 单模型宿主
+│   │   └── dcp-model-ctl        # 模型进程管理脚本
+│   ├── installed/               # 已安装模型包
+│   ├── logs/
+│   └── run/
 ├── docs/                        # 参考文档
-├── README.txt
 ├── install.sh                   # 安装脚本
 └── uninstall.sh                 # 卸载脚本
 ```
@@ -1486,24 +1484,22 @@ sudo chmod +x /opt/dcp/libexec/*
 /opt/dcp/
 ├── bin/
 │   ├── dcp_standalone
-│   ├── extract-plugins.sh
 │   ├── dcp-plugins
 │   ├── start.sh
 │   ├── stop.sh
 ├── lib/
 │   └── ... (共享库)
-├── libexec/
-│   ├── dcp_plugin_host
-│   └── dcp_model_manager
 ├── systemd/
-│   ├── dcp-standalone.service
-│   └── dcp-plugins.service
+│   └── dcp.service
 ├── conf/
-│   ├── dcp.yaml
-│   └── PROPOGATION.json
-├── plugins/
-│   └── <plugin-name>/
-├── plugin_zips/
+│   └── dcp.yaml
+├── data/
+│   └── plugin.db
+├── plugins/models/
+│   ├── bin/
+│   ├── installed/
+│   ├── logs/
+│   └── run/
 ├── install_manifest.txt          # 安装清单（卸载时使用）
 ├── docs/
 ├── install.sh
@@ -1522,12 +1518,12 @@ sudo chmod +x /opt/dcp/libexec/*
 # Standalone 进程配置
 standalone:
   port: 8710                   # HTTP 服务端口
-  plugin_database_path: "data/plugins.db"
+  plugin_runtime_database_path: "data/plugin_runtime.db"
   allowed_plugin_endpoint_hosts: []
 
 # 插件配置
 plugin:
-  catalog_path: "PROPOGATION.json"  # catalog 文件名
+  worker_endpoint: "127.0.0.1:8710"
 
 # 日志配置
 logging:
@@ -1553,21 +1549,18 @@ sudo systemctl edit dcp-standalone.service
 # Environment="DCP_PORT=8720"
 ```
 
-#### 6.3 添加 ZIP 插件
+#### 6.3 安装模型包
 
-将 `.zip` 插件包放入 `plugin_zips/` 目录，插件会在启动时自动解压：
+由外部发布流程解压并审核模型包，再放入 `plugins/models/installed/`：
 
 ```bash
-cp my-model-v1.0.0.zip /opt/dcp/plugin_zips/
-
-# 手动预解压（无需重启即可验证）
-/opt/dcp/bin/extract-plugins.sh
-
-# 查看解压结果
-ls /opt/dcp/plugins/
+cp -a my-model-v1.0.0 /opt/dcp/plugins/models/installed/
+/opt/dcp/bin/dcp-plugins verify
+/opt/dcp/bin/dcp-plugins restart
 ```
 
-Worker/Standalone 不拉起插件。解压完成后必须由 `dcp-plugins`、systemd 或 Kubernetes 启动 `dcp_model_manager`，插件随后主动注册并续租。
+Worker/Standalone 不直接拉起插件。`start.sh` 统一管理 dcp-model-ctl，后者为每个已安装模型启动
+`dcp_model_host`，插件随后主动注册并续租。
 
 #### 6.4 跨主机安全
 
@@ -1861,7 +1854,8 @@ sudo /opt/dcp/uninstall.sh --prefix /opt/dcp --force
 sudo userdel dcp 2>/dev/null || true
 ```
 
-卸载脚本根据安装时生成的 `install_manifest.txt` 逐文件清理，不会误删用户自行放入的文件（如 `plugin_zips/` 中的 ZIP 包）。
+卸载脚本根据安装时生成的 `install_manifest.txt` 逐文件清理；卸载前应单独备份 `data/plugin.db` 与
+`plugins/models/installed/` 中的业务数据。
 
 ---
 

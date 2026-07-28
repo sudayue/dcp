@@ -5,7 +5,7 @@
 # 启动独立插件进程，通过 RegisterPlugin RPC 自注册到 Standalone/Worker。
 #
 # - 源码构建插件（有 plugin.yaml，导出 IPlugin）：由 dcp_plugin_host 加载
-# - ZIP 算法包（仅有 model_info.json + 预编译算法 .so）：由 dcp_model_manager 加载
+# - ZIP 算法包（仅有 model_info.json + 预编译算法 .so）：由 dcp_model_host 加载
 #
 # 用法：
 #   ./scripts/dev/run-plugin.sh <plugin_dir_name> <port> [build_mode]
@@ -17,13 +17,15 @@
 #
 # 启动后插件进程会自动发送 RegisterPlugin RPC 注册自己，失败时后台持续重试（指数退避）。
 #
-# ZIP 插件 catalog id 匹配（可选，仅 ZIP 算法包生效）：
-#   dcp_model_manager 启动时用 catalog JSON 与 model_info.json 做字段匹配，
-#   得到 catalog id（无匹配则为 -1）。catalog id 用于作业的 id 路由和模型展示。
+# ZIP 算法包身份解析（仅 ZIP 算法包生效）：
+#   dcp_model_host 启动时只读查询插件权威数据库 plugin.db，解析得到
+#   plugin_id（>0），route_key = model/<plugin_id>。
 #
-#   启用：编辑 config/dcp.yaml，添加 plugin.catalog_path: "PROPOGATION.json"
-#        （脚本自动 awk 读取、解析为绝对路径、注入 --catalog 参数）
-#   禁用（默认）：不设置或文件不存在 → 不传 --catalog → catalogId=-1
+#   准备：python3 scripts/build/generate_plugin_db.py \
+#          --schema resources/db/plugin_schema.sql \
+#          --data resources/db/plugin_data.sql \
+#          --output data/plugin.db
+#   脚本检测 data/plugin.db 存在时自动注入 --plugin_db；缺失则 dcp_model_host 启动即失败。
 
 # =============================================================================
 
@@ -66,7 +68,7 @@ MODE="${3:-debug}"
 
 BUILD_DIR="${ROOT_DIR}/build/${MODE}"
 PLUGIN_HOST_BIN="${BUILD_DIR}/plugin_host/dcp_plugin_host"
-MODEL_MANAGER_BIN="${BUILD_DIR}/bin/dcp_model_manager"
+MODEL_HOST_BIN="${BUILD_DIR}/bin/dcp_model_host"
 
 # ------------------------------------------------------------------
 # 1. 查找插件目录
@@ -120,38 +122,38 @@ LOG_FILE="${ROOT_DIR}/runtime/logs/plugins/${PLUGIN_NAME}.log"
 mkdir -p "$(dirname "${LOG_FILE}")"
 
 if [[ -f "${PLUGIN_BASE_DIR}/model_info.json" ]]; then
-    # ZIP 算法包：dcp_model_manager 直接 dlopen 算法 .so（不经 IPlugin 桥接）
-    if [[ ! -f "${MODEL_MANAGER_BIN}" ]]; then
-        echo "[run-plugin] ERROR: dcp_model_manager not found at ${MODEL_MANAGER_BIN}"
+    # ZIP 算法包：dcp_model_host 直接 dlopen 算法 .so（不经 IPlugin 桥接）
+    if [[ ! -f "${MODEL_HOST_BIN}" ]]; then
+        echo "[run-plugin] ERROR: dcp_model_host not found at ${MODEL_HOST_BIN}"
         echo "  Run ./scripts/build.sh ${MODE} first"
         exit 1
     fi
 
-    # dcp_model_manager 不读 dcp.yaml，--register_to 显式指定 Worker 端点。
+    # dcp_model_host 不读 dcp.yaml，--register_to 显式指定 Worker 端点。
     # standalone 模式下 Worker 与 Master 同进程，端点 = 127.0.0.1:<standalone.port>。
     WORKER_PORT=$(awk '/^standalone:/{f=1} f&&/^[[:space:]]*port:/{print $2; exit}' "${ROOT_DIR}/config/dcp.yaml")
     WORKER_PORT="${WORKER_PORT:-8710}"
     WORKER_ENDPOINT="127.0.0.1:${WORKER_PORT}"
 
-    # 可选 catalog（dcp.yaml plugin.catalog_path 指向的文件，与 dcp.yaml 同目录）
-    CATALOG_FLAG=""
-    CATALOG_NAME=$(awk '/^plugin:/{f=1} f&&/catalog_path:/{gsub(/[" ]/,"",$2); print $2; exit}' "${ROOT_DIR}/config/dcp.yaml")
-    if [[ -n "${CATALOG_NAME}" && -f "${ROOT_DIR}/config/${CATALOG_NAME}" ]]; then
-        CATALOG_FLAG="--catalog ${ROOT_DIR}/config/${CATALOG_NAME}"
+    # 插件权威数据库（服务模式必需；缺失时 dcp_model_host 启动即失败）
+    PLUGIN_DB="${ROOT_DIR}/data/plugin.db"
+    if [[ ! -f "${PLUGIN_DB}" ]]; then
+        echo "[run-plugin] ERROR: plugin.db not found at ${PLUGIN_DB}"
+        echo "  先用 scripts/build/generate_plugin_db.py 生成（见脚本头部注释）"
+        exit 1
     fi
 
-    echo "  host:    dcp_model_manager"
+    echo "  host:    dcp_model_host"
     echo "  worker:  ${WORKER_ENDPOINT}"
-    echo "  cmd: ${MODEL_MANAGER_BIN} --model_dir ${PLUGIN_BASE_DIR} --rpc 0.0.0.0:${PLUGIN_PORT} --register_to ${WORKER_ENDPOINT} ${CATALOG_FLAG}"
+    echo "  cmd: ${MODEL_HOST_BIN} --model_dir ${PLUGIN_BASE_DIR} --plugin_db ${PLUGIN_DB} --rpc 0.0.0.0:${PLUGIN_PORT} --register_to ${WORKER_ENDPOINT}"
     echo "  log: ${LOG_FILE}"
     echo ""
 
-    # shellcheck disable=SC2086  # CATALOG_FLAG 需按词分割
-    exec "${MODEL_MANAGER_BIN}" \
+    exec "${MODEL_HOST_BIN}" \
         --model_dir "${PLUGIN_BASE_DIR}" \
+        --plugin_db "${PLUGIN_DB}" \
         --rpc "0.0.0.0:${PLUGIN_PORT}" \
         --register_to "${WORKER_ENDPOINT}" \
-        ${CATALOG_FLAG} \
         > "${LOG_FILE}" 2>&1
 
 elif [[ -f "${PLUGIN_BASE_DIR}/plugin.yaml" ]]; then

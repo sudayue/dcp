@@ -1,7 +1,7 @@
 # Demo Model 插件：源码构建，手写 IPlugin 实现（与 bellhop 同范式）
 #
 # 算法（demo_algo.cpp）直接链接进 IPlugin .so，无需 dlopen。
-# 不使用 model_info.json（ZIP 算法包归 dcp_model_manager，源码插件不经该路径）。
+# 不使用 model_info.json（ZIP 算法包归 dcp_model_host，源码插件不经该路径）。
 
 add_library(dcp_demo_model_plugin SHARED
     src/DemoModelPlugin.cpp

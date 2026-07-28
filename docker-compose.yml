@@ -26,6 +26,7 @@ services:
       - /etc/localtime:/etc/localtime:ro
     environment:
       DCP_PLUGIN_PORT: "8721"
+      DCP_REGISTER_TO: "127.0.0.1:8710"
     restart: unless-stopped
 
   demomodel:
@@ -39,6 +40,7 @@ services:
       - /etc/localtime:/etc/localtime:ro
     environment:
       DCP_PLUGIN_PORT: "8722"
+      DCP_REGISTER_TO: "127.0.0.1:8710"
     restart: unless-stopped
 
 volumes:

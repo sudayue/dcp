@@ -139,6 +139,44 @@ if [[ ! -f "${PREFIX}/conf/dcp.yaml" ]]; then
     echo "请确认 DCP 已正确安装到此目录" >&2
     exit 1
 fi
+CONFIG="${PREFIX}/conf/dcp.yaml"
+
+_read_yaml_value() {
+    local section="$1"
+    local key="$2"
+    awk -v section="${section}" -v key="${key}" '
+        $0 ~ "^" section ":" { in_section=1; next }
+        in_section && $0 ~ "^[[:alnum:]_]+:" { in_section=0 }
+        in_section && $0 ~ "^[[:space:]]*" key ":" {
+            sub(/^[^:]*:[[:space:]]*/, "")
+            gsub(/[\"]/, "")
+            print
+            exit
+        }
+    ' "${CONFIG}"
+}
+
+_start_models() {
+    local register_to="$1"
+    if [[ ! -x "${PREFIX}/bin/dcp-plugins" ]]; then
+        return 0
+    fi
+    DCP_REGISTER_TO="${register_to}" "${PREFIX}/bin/dcp-plugins" start &
+    model_supervisor_pid=$!
+    echo "[start.sh] ModelHost supervisor 已启动，注册目标 ${register_to}"
+}
+
+_stop_models() {
+    if [[ -n "${model_supervisor_pid:-}" ]]; then
+        kill -TERM "${model_supervisor_pid}" 2>/dev/null || true
+    fi
+    if [[ -n "${PLUGIN_SUP_PID:-}" ]]; then
+        kill -TERM "${PLUGIN_SUP_PID}" 2>/dev/null || true
+    fi
+    if [[ -x "${PREFIX}/bin/dcp-plugins" ]]; then
+        "${PREFIX}/bin/dcp-plugins" stop 2>/dev/null || true
+    fi
+}
 
 # ------------------------------------------------------------------
 # 重启参数
@@ -171,20 +209,29 @@ _should_give_up() {
 run_distributed() {
     echo "[start.sh] 分布式模式启动中（崩溃自动重启）"
 
+    local worker_endpoint
+    worker_endpoint="$(_read_yaml_value worker endpoint)"
+    if [[ -z "${worker_endpoint}" ]]; then
+        echo "错误: 配置缺少 worker.endpoint，无法确定 ModelHost 注册目标" >&2
+        exit 1
+    fi
+
     # SIGTERM/SIGINT：转发信号到 master/worker 子进程，确保优雅退出
     trap 'echo "[start.sh] 收到停止信号，关闭分布式服务..."; \
           kill -TERM ${master_pid:-} ${worker_pid:-} 2>/dev/null; \
-          wait; exit 0' INT TERM
+          _stop_models; wait; exit 0' INT TERM
+    trap '_stop_models' EXIT
 
     local restart_count=0
+    _start_models "${worker_endpoint}"
 
     while true; do
         # 启动两个进程
-        "${PREFIX}/bin/dcp_master" &
+        "${PREFIX}/bin/dcp_master" --config="${CONFIG}" &
         local master_pid=$!
         echo "[start.sh] master started (pid=${master_pid})"
 
-        "${PREFIX}/bin/dcp_worker" &
+        "${PREFIX}/bin/dcp_worker" --config="${CONFIG}" &
         local worker_pid=$!
         echo "[start.sh] worker started (pid=${worker_pid})"
 
@@ -234,22 +281,22 @@ run_distributed() {
 # Standalone 模式
 # ------------------------------------------------------------------
 run_standalone() {
-    # 预解压 ZIP 插件包（幂等，已解压的秒级跳过）
-    if [[ -x "${PREFIX}/plugins/model_manager/bin/extract-plugins.sh" ]]; then
-        "${PREFIX}/plugins/model_manager/bin/extract-plugins.sh"
+    local standalone_port
+    standalone_port="$(_read_yaml_value standalone port)"
+    if [[ -z "${standalone_port}" ]]; then
+        echo "错误: 配置缺少 standalone.port，无法确定 ModelHost 注册目标" >&2
+        exit 1
     fi
-
-    local CONFIG="${PREFIX}/conf/dcp.yaml"
 
     # 启动插件 watchdog（随 standalone 生命周期）
     if [[ -x "${PREFIX}/bin/dcp-plugins" ]]; then
         if [[ -n "${JOURNAL_STREAM:-}" ]]; then
             # systemd 环境：后台运行但不脱离进程组（不 daemon 化），
             # 确保 KillMode=mixed 可达，配合 EXIT trap 清理
-            "${PREFIX}/bin/dcp-plugins" start &
+            DCP_REGISTER_TO="127.0.0.1:${standalone_port}" "${PREFIX}/bin/dcp-plugins" start &
             PLUGIN_SUP_PID=$!
         else
-            "${PREFIX}/bin/dcp-plugins" start --daemon
+            DCP_REGISTER_TO="127.0.0.1:${standalone_port}" "${PREFIX}/bin/dcp-plugins" start --daemon
         fi
         echo "[start.sh] 插件 supervisor 已启动"
     fi
@@ -259,7 +306,7 @@ run_standalone() {
         echo "[start.sh] 停止插件 supervisor..."
         # 先杀 supervisor，避免它把插件重新拉起
         local wpid
-        wpid=$(head -1 "${PREFIX}/.plugin_pids/supervisor.pid" 2>/dev/null || true)
+        wpid=$(head -1 "${PREFIX}/plugins/models/run/supervisor.pid" 2>/dev/null || true)
         if [[ -n "$wpid" ]]; then
             kill -TERM "$wpid" 2>/dev/null || true
             sleep 0.5
@@ -286,8 +333,8 @@ run_standalone() {
         # 后台启动以捕获 PID，SIGTERM 时可精准 kill
         "${PREFIX}/bin/dcp_standalone" --config="${CONFIG}" &
         s_pid=$!
-        wait "$s_pid"
-        local rc=$?
+        local rc=0
+        wait "$s_pid" || rc=$?
 
         if _is_clean_exit ${rc}; then
             echo "[start.sh] 退出 rc=${rc}，干净关闭"
@@ -318,8 +365,8 @@ run_single() {
     echo "[start.sh] ${role} 启动中（崩溃自动重启，最多 ${MAX_RESTART:-∞} 次）"
 
     while true; do
-        "${binary}"
-        local rc=$?
+        local rc=0
+        "${binary}" --config="${CONFIG}" || rc=$?
 
         if _is_clean_exit ${rc}; then
             echo "[start.sh] ${role} 退出 rc=${rc}，干净关闭"

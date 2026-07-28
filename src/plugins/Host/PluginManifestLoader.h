@@ -3,7 +3,7 @@
  * @brief plugin.yaml 解析（dcp_plugin_host 内部）
  *
  * LoadPluginManifest 加载单个插件包的 plugin.yaml 并校验 library 文件存在。
- * 仅 dcp_plugin_host 在源码构建插件路径下使用；ZIP 插件不经此路径（由 dcp_model_manager 解析）。
+ * 仅 dcp_plugin_host 在源码构建插件路径下使用；ZIP 插件不经此路径（由 dcp_model_host 解析）。
  */
 
 #ifndef DCP_PLUGIN_HOST_PLUGIN_MANIFEST_LOADER_H

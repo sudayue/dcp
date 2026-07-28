@@ -4,23 +4,20 @@
 # =============================================================================
 # 启动插件进程，自注册到 Standalone/Worker。
 #   - 源码构建插件（plugin.yaml）：dcp_plugin_host
-#   - ZIP 算法包（model_info.json）：dcp_model_manager
+#   - ZIP 算法包（model_info.json）：dcp_model_host
 #
 # 环境变量：
 #   DCP_PLUGIN_PORT        - 监听端口（默认 8721）
 #   DCP_PLUGIN_BASE_DIR    - 插件根目录（默认 /opt/dcp/plugins/model）
-#   DCP_REGISTER_TO        - Worker/Standalone 端点（覆盖 dcp.yaml standalone.port 推导值；
-#                            dcp_model_manager 不读 dcp.yaml，ZIP 包必须显式指定）
-#   DCP_CATALOG            - catalog JSON 文件绝对路径（传 dcp_model_manager --catalog
-#                            做 catalog id 匹配；未设置则回退 dcp.yaml
-#                            plugin.catalog_path；空则匹配关闭）
+#   DCP_REGISTER_TO        - Worker/Standalone RPC 端点（ModelHost 必须显式指定）
+#   DCP_PLUGIN_DB          - 插件权威数据库 plugin.db 绝对路径（默认 /opt/dcp/data/plugin.db，
+#                            传 dcp_model_host --plugin_db 做模型身份解析，服务模式必需）
 # =============================================================================
 
 set -euo pipefail
 
 PLUGIN_PORT="${DCP_PLUGIN_PORT:-8721}"
 PLUGIN_BASE_DIR="${DCP_PLUGIN_BASE_DIR:-/opt/dcp/plugins/model}"
-DCP_CONF="${DCP_CONF:-/opt/dcp/conf/dcp.yaml}"
 
 # 插件 lib/ 目录不再加入 LD_LIBRARY_PATH：ZIP 插件携带的旧版 libstdc++.so.6 会
 # 覆盖系统版本，导致宿主进程启动时找不到 GLIBCXX_3.4.26 / CXXABI_1.3.13 符号。
@@ -29,34 +26,29 @@ DCP_CONF="${DCP_CONF:-/opt/dcp/conf/dcp.yaml}"
 #   export LD_LIBRARY_PATH="${PLUGIN_BASE_DIR}/lib:${LD_LIBRARY_PATH:-}"
 
 if [ -f "${PLUGIN_BASE_DIR}/model_info.json" ]; then
-    # ZIP 算法包：dcp_model_manager 直接 dlopen 算法 .so（不经 IPlugin 桥接）
-    # dcp_model_manager 不读 dcp.yaml，--register_to 显式指定 Worker 端点。
+    # ZIP 算法包：dcp_model_host 直接 dlopen 算法 .so（不经 IPlugin 桥接）
+    # dcp_model_host 不读 dcp.yaml，--register_to 显式指定 Worker 端点。
     if [ -z "${DCP_REGISTER_TO:-}" ]; then
-        WORKER_PORT=$(awk '/^standalone:/{f=1;next} /^[a-zA-Z]/{f=0} f&&/^[[:space:]]*port:/{print $2; exit}' "${DCP_CONF}" 2>/dev/null || true)
-        WORKER_PORT="${WORKER_PORT:-8710}"
-        DCP_REGISTER_TO="127.0.0.1:${WORKER_PORT}"
+        echo "[plugin-entrypoint] ERROR: DCP_REGISTER_TO 未设置" >&2
+        exit 1
     fi
 
-    # 可选 catalog
-    CATALOG_FLAG=""
-    if [ -n "${DCP_CATALOG:-}" ]; then
-        CATALOG_FLAG="--catalog ${DCP_CATALOG}"
-    elif [ -f "${DCP_CONF}" ]; then
-        CATALOG_NAME=$(awk '/^plugin:/{f=1;next} /^[a-zA-Z]/{f=0} f&&/catalog_path:/{gsub(/[" ]/,"",$2); print $2; exit}' "${DCP_CONF}" 2>/dev/null || true)
-        if [ -n "${CATALOG_NAME}" ] && [ -f "$(dirname "${DCP_CONF}")/${CATALOG_NAME}" ]; then
-            CATALOG_FLAG="--catalog $(dirname "${DCP_CONF}")/${CATALOG_NAME}"
-        fi
+    # 插件权威数据库（服务模式必需；缺失时 dcp_model_host 启动即失败）
+    PLUGIN_DB="${DCP_PLUGIN_DB:-/opt/dcp/data/plugin.db}"
+    if [ ! -f "${PLUGIN_DB}" ]; then
+        echo "[plugin-entrypoint] ERROR: plugin.db 不存在: ${PLUGIN_DB}" >&2
+        exit 1
     fi
 
-    echo "[plugin-entrypoint] Starting dcp_model_manager: port=${PLUGIN_PORT}"
+    echo "[plugin-entrypoint] Starting dcp_model_host: port=${PLUGIN_PORT}"
     echo "[plugin-entrypoint]   model_dir:    ${PLUGIN_BASE_DIR}"
+    echo "[plugin-entrypoint]   plugin_db:    ${PLUGIN_DB}"
     echo "[plugin-entrypoint]   register_to:  ${DCP_REGISTER_TO}"
-    # shellcheck disable=SC2086  # CATALOG_FLAG 需按词分割
-    exec /opt/dcp/bin/dcp_model_manager \
+    exec /opt/dcp/bin/dcp_model_host \
         --model_dir "${PLUGIN_BASE_DIR}" \
+        --plugin_db "${PLUGIN_DB}" \
         --rpc "0.0.0.0:${PLUGIN_PORT}" \
-        --register_to "${DCP_REGISTER_TO}" \
-        ${CATALOG_FLAG}
+        --register_to "${DCP_REGISTER_TO}"
 
 elif [ -f "${PLUGIN_BASE_DIR}/plugin.yaml" ]; then
     # 源码构建插件：dcp_plugin_host dlopen IPlugin .so（library 字段指向插件自带 .so）

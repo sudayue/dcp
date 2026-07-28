@@ -56,7 +56,7 @@ Master 调度拓扑以 `WorkerDirectory` 中未过期的完整快照为准。
 
 ## 插件实现模式
 
-1. ModelManager：`dcp_model_manager` 加载 `model_info.json + lib/*.so`，模型动态库使用纯 C ABI v1。
+1. ModelHost：`dcp_model_host` 加载 `model_info.json + lib/*.so`，模型动态库使用纯 C ABI v1。
 2. PluginHost：`dcp_plugin_host` 加载 `plugin.yaml + IPlugin .so`，C++ 对象 ABI 仅支持相同工具链。
 
 两种插件都运行在独立进程，限制执行并发、等待队列、请求载荷和结果大小。RPC 超时不能安全取消已进入第三方
@@ -81,7 +81,7 @@ brpc `/vars` 暴露注册、续租、Handshake、健康探测、驱逐、快照�
 | `src/worker` | `dcp_worker_core` / `dcp_worker` | 插件注册、租约、任务协调和执行转发 |
 | `src/standalone` | `dcp_standalone_core` / `dcp_standalone` | 进程内组合 Master 路由核心与 WorkerComponent |
 | `src/plugins/Registration` | `dcp_plugin_registration` | 注册、续租、重注册和条件注销会话 |
-| `src/plugins/ModelManager` | `dcp_model_manager` | C ABI 模型加载和 Plugin Runtime 宿主 |
+| `src/plugins/ModelHost` | `dcp_model_host` | C ABI 模型加载和 Plugin Runtime 宿主 |
 | `src/plugins/Host` | `dcp_plugin_host` | IPlugin 动态库宿主 |
 
 ### 核心模块

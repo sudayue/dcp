@@ -11,7 +11,7 @@
  *   argv[4] = library           IPlugin 工厂 .so 路径
  *
  * 仅处理 IPlugin 模型插件（plugin.yaml + IPlugin .so）。
- * ZIP 算法包由 dcp_model_manager 专属处理。
+ * ZIP 算法包由 dcp_model_host 专属处理。
  *
  * 流程：
  * 1. 解析位置参数，加载 plugin.yaml → PluginManifest

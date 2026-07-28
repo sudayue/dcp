@@ -3,7 +3,7 @@
  * @brief plugin.yaml 解析实现（dcp_plugin_host 内部）
  *
  * ParseManifest 负责 YAML 必填项与类型；LoadPluginManifest 额外解析绝对路径并校验 library 存在。
- * model_info.json 的解析归 dcp_model_manager（ZIP 算法包不经此路径）。
+ * model_info.json 的解析归 dcp_model_host（ZIP 算法包不经此路径）。
  */
 
 #include "PluginManifestLoader.h"

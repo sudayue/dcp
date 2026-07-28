@@ -155,3 +155,18 @@ Phase 0：本地完成（构建/测试/冒烟/指纹基线）；生产 plugins.d
 - Schema 升级为 3；旧运行态表可重建，但检测到权威 `plugin_info/model_info` 表时拒绝打开，避免误改 plugin.db。
 - 按用户要求不新增测试目标，仅更新既有持久化、Worker 与配置夹具；Worker 14/14、Standalone 3/3 通过。
 - clang-format 与 `git diff --check` 通过；`./scripts/build.sh debug` 无新增警告；全量测试 46/46 通过（10.34s）。
+
+## Phase 5 打包部署与目录收口（2026-07-29）
+
+- 正式包统一为 `plugins/models/{bin,installed,logs,run}`，宿主与控制脚本分别为 `dcp_model_host` 和
+  `dcp-model-ctl`；删除 catalog、extract、zips、sqlite3 CLI、旧目录与可选跳过 ModelHost 的打包逻辑。
+- `dcp-model-ctl` 支持 start/stop/status/restart/verify，启动前校验 plugin.db、宿主、model_info 和 lib 目录；
+  注册目标必须显式传入，模型连续失败采用 5 秒间隔和默认 5 次上限。
+- Standalone/Distributed 的 start.sh 均显式传配置文件，并将 ModelHost 纳入核心进程启停生命周期；分布式模式
+  从 `worker.endpoint` 传递注册地址，不读取 standalone.port。systemd 改为按安装模式生成 Type=simple 入口。
+- 安装脚本的新装路径生成或复制 plugin.db，升级路径即使指定 `--force` 也保留已有数据库；构建树支持显式
+  `--mode` 与 `--build-type`，两种模式均完成临时前缀安装验证。
+- distributed/standalone Debug 正式包均生成成功；内容只含 plugin.db、ModelHost、ctl 和最终目录，不含旧
+  JSON/SQL/ZIP/runtime DB/demo_model/dcp_plugin_host。临时升级后现场新增 plugin_id=100 仍存在且 integrity_check=ok。
+- 按用户要求未增加测试套件，仅同步既有控制脚本回归；bash 语法、clang-format、Debug 构建通过且无新增警告，
+  `./scripts/run_tests.sh` 全量 46/46 通过（10.03s）。

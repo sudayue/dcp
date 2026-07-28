@@ -101,7 +101,7 @@ include(CTest)
 #
 # 仅支持传统 per-plugin CMakeLists.txt 模式（如 bellhop、demo_model）。
 # ZIP 算法包（仅 model_info.json + 预编译算法 .so）不经 CMake 构建，运行时由
-# dcp_model_manager --model_dir <dir> 直接加载。
+# dcp_model_host --model_dir <dir> 直接加载。
 #
 # 示例:
 #   cmake -DDCP_PLUGIN_DIRECTORIES="plugins/bellhop" ..
@@ -121,7 +121,7 @@ foreach(plugin_dir IN LISTS DCP_PLUGIN_DIRECTORIES)
         add_subdirectory("${plugin_path}")
     else()
         message(WARNING "Skipping ${plugin_dir}: no CMakeLists.txt found "
-                        "(ZIP packages are run via dcp_model_manager, not built)")
+                        "(ZIP packages are run via dcp_model_host, not built)")
     endif()
 endforeach()
 

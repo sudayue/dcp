@@ -42,7 +42,7 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 | Phase 2R | ModelLoader 深模块拆分 | 完成 |
 | Phase 3 | 协议与全链路 plugin_id（0301~0305） | 完成 |
 | Phase 4 | plugin_runtime.db 整改（0401~0405） | 完成 |
-| Phase 5 | 打包部署与目录收口（0501~0507） | 未开始 |
+| Phase 5 | 打包部署与目录收口（0501~0507） | 完成 |
 | Phase 6 | 完整测试与历史清理（0601~0606） | 未开始 |
 
 > 每 Phase 完成标准、建议提交拆分见方案文档 §10、§10.1；阶段测试门槛见 §11.3。
@@ -133,3 +133,6 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 | HOST-01 子进程守卫声明删除复制构造后不再隐式生成默认构造函数 | 1 | 显式声明 `ScopedChildProcess() = default` 后重新构建 |
 | brpc Server 不接受 `127.0.0.1:0` 作为动态监听地址 | 1 | 复用测试端口分配器获取显式端口后启动 Worker 注册服务 |
 | Phase 3 全量回归中旧夹具仍使用 `model/0` 或与 plugin_id 不一致的 route_key | 1 | 将既有夹具同步为正数 plugin_id 与 `model/<plugin_id>`，不新增测试目标 |
+| Phase 5 首次构建树安装覆盖了显式 `--build-type debug`，误选 release | 1 | 增加显式参数标记，并补充 `--mode` 以分别验证 Standalone/Distributed |
+| Phase 5 首次全量回归仍引用已重命名的 model-manager-ctl 测试路径 | 1 | 同步重命名既有测试及 CTest 目标，不新增测试套件 |
+| 临时包校验在包目录使用了仓库相对 tar 路径 | 1 | 回到仓库工作目录解压后继续校验，未改变业务实现 |

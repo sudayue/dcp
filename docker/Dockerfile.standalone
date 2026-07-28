@@ -36,17 +36,21 @@ RUN DCP_PLUGIN_DIRECTORIES=plugins/demo_model ./scripts/build.sh prod
 
 # 收集运行时文件 + .so 依赖（.so 收集委托共享脚本）
 COPY docker/scripts/collect_runtime_deps.sh /tmp/collect_runtime_deps.sh
-RUN mkdir -p /opt/dcp/bin /opt/dcp/lib /opt/dcp/conf /opt/dcp/plugins /opt/dcp/plugin_zips /opt/dcp/logs && \
+RUN mkdir -p /opt/dcp/bin /opt/dcp/lib /opt/dcp/conf /opt/dcp/plugins /opt/dcp/data /opt/dcp/logs && \
     chmod +x /tmp/collect_runtime_deps.sh && \
     echo "--- 主程序 ---" && \
     cp build/release/src/standalone/dcp_standalone /opt/dcp/bin/ && \
     strip /opt/dcp/bin/dcp_standalone && \
     echo "--- Model Manager ---" && \
-    if [ -f build/release/bin/dcp_model_manager ]; then \
-        cp build/release/bin/dcp_model_manager /opt/dcp/bin/; \
+    if [ -f build/release/bin/dcp_model_host ]; then \
+        cp build/release/bin/dcp_model_host /opt/dcp/bin/; \
     fi && \
     echo "--- 配置文件 ---" && \
     cp config/dcp.yaml /opt/dcp/conf/ && \
+    python3 scripts/build/generate_plugin_db.py \
+        --schema resources/db/plugin_schema.sql \
+        --data resources/db/plugin_data.sql \
+        --output /opt/dcp/data/plugin.db && \
     echo "--- 插件 ---" && \
     if [ -d build/release/plugins ]; then \
         for plugin_dir in build/release/plugins/*/; do \
@@ -59,7 +63,7 @@ RUN mkdir -p /opt/dcp/bin /opt/dcp/lib /opt/dcp/conf /opt/dcp/plugins /opt/dcp/p
     fi && \
     echo "--- 共享库依赖收集 ---" && \
     /tmp/collect_runtime_deps.sh /opt/dcp/lib build/release/conanrun.sh \
-        /opt/dcp/bin/dcp_standalone /opt/dcp/bin/dcp_model_manager && \
+        /opt/dcp/bin/dcp_standalone /opt/dcp/bin/dcp_model_host && \
     echo "--- 运行时文件清单 ---" && \
     find /opt/dcp -type f -o -type l | sort
 

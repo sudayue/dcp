@@ -4,7 +4,7 @@
 # =============================================================================
 # 扫描 ./plugins/ 目录下所有可用插件，为每个插件启动独立进程：
 # - 源码构建插件（plugin.yaml）：dcp_plugin_host
-# - ZIP 算法包（model_info.json）：dcp_model_manager
+# - ZIP 算法包（model_info.json）：dcp_model_host
 # 端口从 BASE_PORT（默认 8721）开始递增分配。
 #
 # 用法：
@@ -16,18 +16,12 @@
 #   ./scripts/dev/run-all-plugins.sh stop               # 停止所有插件
 #   ./scripts/dev/run-all-plugins.sh status             # 查看所有插件状态
 #
-# ZIP 插件 catalog id 匹配（可选，仅 ZIP 算法包生效）：
-#   dcp_model_manager 启动时用 catalog JSON 与 model_info.json 做字段匹配，
-#   得到 catalog id（无匹配则为 -1）。catalog id 用于作业的 id 路由和模型展示。
-#
-#   启用方法：
-#     1. 将 catalog JSON 放入 config/ 目录（如 config/PROPOGATION.json）
-#     2. 编辑 config/dcp.yaml，添加：
-#          plugin.catalog_path: "PROPOGATION.json"
-#        （脚本自动 awk 读取、解析为绝对路径、注入 --catalog 参数）
-#     3. 正常使用 ./scripts/dev/run-all-plugins.sh start
-#
-#   禁用（默认）：不设置 catalog_path 或文件不存在 → 不传 --catalog → catalogId=-1
+# ZIP 算法包身份解析（仅 ZIP 算法包生效）：
+#   dcp_model_host 启动时只读查询插件权威数据库 data/plugin.db，
+#   解析得到 plugin_id（>0），route_key = model/<plugin_id>。
+#   准备：python3 scripts/build/generate_plugin_db.py --schema resources/db/plugin_schema.sql \
+#          --data resources/db/plugin_data.sql --output data/plugin.db
+#   data/plugin.db 缺失时 dcp_model_host 启动即失败。
 
 # =============================================================================
 
@@ -41,7 +35,7 @@ MODE="${2:-debug}"
 
 BUILD_DIR="${ROOT_DIR}/build/${MODE}"
 PLUGIN_HOST_BIN="${BUILD_DIR}/plugin_host/dcp_plugin_host"
-MODEL_MANAGER_BIN="${BUILD_DIR}/bin/dcp_model_manager"
+MODEL_HOST_BIN="${BUILD_DIR}/bin/dcp_model_host"
 PLUGINS_DIR="${ROOT_DIR}/runtime/plugins"
 PID_DIR="${ROOT_DIR}/runtime/.plugin_pids"
 LOG_DIR="${ROOT_DIR}/runtime/logs/plugins"
@@ -53,12 +47,8 @@ WORKER_PORT=$(awk '/^standalone:/{f=1} f&&/^[[:space:]]*port:/{print $2; exit}' 
 WORKER_PORT="${WORKER_PORT:-8710}"
 WORKER_ENDPOINT="127.0.0.1:${WORKER_PORT}"
 
-# 可选 catalog（dcp.yaml plugin.catalog_path 指向的文件）
-CATALOG_FLAG=""
-CATALOG_NAME=$(awk '/^plugin:/{f=1} f&&/catalog_path:/{gsub(/[" ]/,"",$2); print $2; exit}' "${ROOT_DIR}/config/dcp.yaml")
-if [[ -n "${CATALOG_NAME}" && -f "${ROOT_DIR}/config/${CATALOG_NAME}" ]]; then
-    CATALOG_FLAG="--catalog ${ROOT_DIR}/config/${CATALOG_NAME}"
-fi
+# 插件权威数据库（ZIP 算法包服务模式必需；缺失时 dcp_model_host 启动即失败）
+PLUGIN_DB="${ROOT_DIR}/data/plugin.db"
 
 # ------------------------------------------------------------------
 # 工具函数
@@ -79,7 +69,7 @@ find_plugins() {
         local ptype=""
 
         if [[ -f "$d/model_info.json" ]]; then
-            # ZIP 算法包：dcp_model_manager 直接 dlopen 算法 .so（--model_dir，无需 lib_path）
+            # ZIP 算法包：dcp_model_host 直接 dlopen 算法 .so（--model_dir，无需 lib_path）
             ptype="zip"
             lib_path=""
         elif [[ -f "$d/plugin.yaml" ]]; then
@@ -119,17 +109,16 @@ launch_plugin() {
     local name="$1" base_dir="$2" lib_path="$3" ptype="$4" port="$5" log_file="$6"
 
     if [[ "${ptype}" == "zip" ]]; then
-        if [[ ! -f "${MODEL_MANAGER_BIN}" ]]; then
-            echo "  [skip] $name: dcp_model_manager not found at ${MODEL_MANAGER_BIN}" >&2
+        if [[ ! -f "${MODEL_HOST_BIN}" ]]; then
+            echo "  [skip] $name: dcp_model_host not found at ${MODEL_HOST_BIN}" >&2
             return 1
         fi
-        # shellcheck disable=SC2086  # CATALOG_FLAG 需按词分割
         nohup env LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:${base_dir}/lib" \
-            "${MODEL_MANAGER_BIN}" \
+            "${MODEL_HOST_BIN}" \
             --model_dir "${base_dir}" \
+            --plugin_db "${PLUGIN_DB}" \
             --rpc "0.0.0.0:${port}" \
             --register_to "${WORKER_ENDPOINT}" \
-            ${CATALOG_FLAG} \
             > "${log_file}" 2>&1 &
     else
         if [[ ! -f "${PLUGIN_HOST_BIN}" ]]; then
@@ -155,8 +144,6 @@ do_start() {
     "${SCRIPT_DIR}/setup-host-env.sh" "${MODE}" > /dev/null
 
     # 预解压 ZIP 插件（确保 plugins/ 目录下有已解压的插件）
-    "${SCRIPT_DIR}/extract-plugins.sh"
-
     # LD_LIBRARY_PATH
     # Conan 模式：source conanrun.sh 指向 Conan cache
     if [[ ! -f "${BUILD_DIR}/conanrun.sh" ]]; then
@@ -295,12 +282,12 @@ do_status() {
     echo ""
     echo "  Running: ${running}  Dead: ${dead}"
 
-    # 也列出不在管理中的插件进程（dcp_plugin_host / dcp_model_manager）
+    # 也列出不在管理中的插件进程（dcp_plugin_host / dcp_model_host）
     local orphans
-    orphans=$(pgrep -f "dcp_plugin_host|dcp_model_manager" 2>/dev/null || true)
+    orphans=$(pgrep -f "dcp_plugin_host|dcp_model_host" 2>/dev/null || true)
     if [[ -n "$orphans" ]]; then
         echo ""
-        echo "  All plugin processes (dcp_plugin_host / dcp_model_manager):"
+        echo "  All plugin processes (dcp_plugin_host / dcp_model_host):"
         ps -p $orphans -o pid,args --no-headers 2>/dev/null | while read -r line; do
             echo "    $line"
         done

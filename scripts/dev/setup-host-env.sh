@@ -56,25 +56,25 @@ else
 fi
 
 # ------------------------------------------------------------------
-# 2. runtime/plugins/model_manager/bin/dcp_model_manager
+# 2. runtime/plugins/models/bin/dcp_model_host
 # ------------------------------------------------------------------
-MODEL_MANAGER_SRC="${BUILD_DIR}/bin/dcp_model_manager"
-MODEL_MANAGER_LINK="${RUNTIME_DIR}/plugins/model_manager/bin/dcp_model_manager"
+MODEL_HOST_SRC="${BUILD_DIR}/bin/dcp_model_host"
+MODEL_HOST_LINK="${RUNTIME_DIR}/plugins/models/bin/dcp_model_host"
 
-mkdir -p "$(dirname "${MODEL_MANAGER_LINK}")"
-# 同时创建 dcp_model_manager 的运行时子目录
-mkdir -p "${RUNTIME_DIR}/plugins/model_manager"/{conf,data,logs,models}
-if [[ -f "${MODEL_MANAGER_SRC}" ]]; then
-    if [[ -L "${MODEL_MANAGER_LINK}" ]]; then
-        echo "  [skip] runtime/plugins/model_manager/bin/dcp_model_manager already linked"
-    elif [[ -e "${MODEL_MANAGER_LINK}" ]]; then
-        echo "  [skip] runtime/plugins/model_manager/bin/dcp_model_manager exists (not a symlink)"
+mkdir -p "$(dirname "${MODEL_HOST_LINK}")"
+# 同时创建 dcp_model_host 的运行时子目录。
+mkdir -p "${RUNTIME_DIR}/plugins/models"/{bin,installed,logs,run}
+if [[ -f "${MODEL_HOST_SRC}" ]]; then
+    if [[ -L "${MODEL_HOST_LINK}" ]]; then
+        echo "  [skip] runtime/plugins/models/bin/dcp_model_host already linked"
+    elif [[ -e "${MODEL_HOST_LINK}" ]]; then
+        echo "  [skip] runtime/plugins/models/bin/dcp_model_host exists (not a symlink)"
     else
-        ln -sf "${MODEL_MANAGER_SRC}" "${MODEL_MANAGER_LINK}"
-        echo "  [ok] runtime/plugins/model_manager/bin/dcp_model_manager -> build/${MODE}/bin/dcp_model_manager"
+        ln -sf "${MODEL_HOST_SRC}" "${MODEL_HOST_LINK}"
+        echo "  [ok] runtime/plugins/models/bin/dcp_model_host -> build/${MODE}/bin/dcp_model_host"
     fi
 else
-    echo "  [warn] dcp_model_manager not found at ${MODEL_MANAGER_SRC}"
+    echo "  [warn] dcp_model_host not found at ${MODEL_HOST_SRC}"
 fi
 
 # ------------------------------------------------------------------
@@ -82,10 +82,9 @@ fi
 # ------------------------------------------------------------------
 # 仅处理源码算法插件（build 目录含 plugin.yaml）。dcp_plugin_host
 # 是宿主可执行文件（无 plugin.yaml），由 runtime/libexec 单独持有；
-# dcp_model_manager 作为独立插件置于 runtime/plugins/model_manager/bin/。
+# dcp_model_host 作为独立插件置于 runtime/plugins/models/bin/。
 # 每个插件以真实目录 + 干净符号链接呈现（plugin.yaml + lib/*.so），不含
-# CMakeFiles/ 等构建中间文件。extract-plugins.sh 解压的 ZIP 插件同样以真实目录
-# 位于 runtime/plugins/，互不冲突。
+# CMakeFiles/ 等构建中间文件。模型包由运维流程放入 plugins/models/installed/。
 # ------------------------------------------------------------------
 BUILD_PLUGINS_DIR="${BUILD_DIR}/plugins"
 RUNTIME_PLUGINS_DIR="${RUNTIME_DIR}/plugins"
@@ -137,9 +136,8 @@ fi
 # ------------------------------------------------------------------
 # 5. 预创建运行时子目录
 # ------------------------------------------------------------------
-# logs/ 与 plugin_zips/ 用户可见，预创建方便；dcp_debug/ 与 .plugin_pids/ 由二进制
-# /脚本按需创建。
-mkdir -p "${RUNTIME_DIR}/logs" "${RUNTIME_DIR}/plugin_zips"
+# logs/ 用户可见，预创建方便；dcp_debug/ 由二进制按需创建。
+mkdir -p "${RUNTIME_DIR}/logs"
 
 # ------------------------------------------------------------------
 # 6. 输出运行时环境变量

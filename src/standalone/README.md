@@ -20,7 +20,7 @@ StandaloneApp
 分布式模式由 `WorkerClient` 通过 brpc 调用 Worker；Standalone 由 `StandaloneWorkerExecution` 进程内调用本地
 `WorkerComponent`。两种模式共享 HTTP、新旧路由转换、Worker 选择和 Job 投影视图。
 
-Standalone 不扫描、解压或拉起插件。`dcp_model_manager` 或 `dcp_plugin_host` 由部署系统启动后，向
+Standalone 不扫描、解压或拉起插件。`dcp_model_host` 或 `dcp_plugin_host` 由部署系统启动后，向
 Standalone 的 `PluginRegService` 注册。
 
 配置字段由 `StandaloneApp.cpp::LoadStandaloneProcessConfig` 读取和校验，`StandaloneApp` 同时负责组件装配与

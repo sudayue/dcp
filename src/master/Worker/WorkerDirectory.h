@@ -166,7 +166,7 @@ public:
     /** @brief 原子删除超过首次快照宽限或快照 TTL 的会话并返回其身份 */
     std::vector<WorkerSession> RemoveExpiredWorkers();
 
-    /** @brief 列出有效 Worker 快照中的 ModelManager 模型 */
+    /** @brief 列出有效 Worker 快照中的 ModelHost 模型 */
     std::vector<ModelDescriptor> ListModels() const;
 
     /** @brief 聚合有效 Worker 快照中的算法可用性 */

@@ -24,6 +24,7 @@ PREFIX="/usr/local/dcp"
 FORCE=false
 INSTALL_MODE=""             # 自动检测（standalone | distributed）
 BUILD_MODE="release"        # debug | release
+BUILD_MODE_EXPLICIT=false
 SOURCE_TYPE=""              # build-tree | pkgdir
 
 # ---------------------------------------------------------------------------
@@ -38,6 +39,7 @@ usage() {
 
 选项:
   --prefix <dir>           安装前缀（默认 /usr/local/dcp）
+  --mode standalone|distributed  从构建树安装时指定部署模式
   --build-type debug|release  从构建树安装时指定构建类型（默认 release）
   --force                  覆盖已存在文件，不提示确认
   -h, --help               显示此帮助
@@ -100,6 +102,19 @@ install_file() {
     fi
 
     return 0
+}
+
+# 安装权威插件数据库。升级时无条件保留现有 plugin.db，避免覆盖现场业务记录。
+install_plugin_database() {
+    local source_path="$1"
+    local target_path="${PREFIX}/data/plugin.db"
+
+    if [[ -e "${target_path}" ]]; then
+        info "plugin.db 已存在，升级安装保留现有数据库: ${target_path}"
+        return 0
+    fi
+    install_file "${source_path}" "${target_path}"
+    info "plugin.db 已安装: ${target_path}"
 }
 
 # 获取文件的 SONAME
@@ -181,7 +196,7 @@ install_from_build_tree() {
     make_dir "${PREFIX}/lib"
     make_dir "${PREFIX}/conf"
     make_dir "${PREFIX}/plugins"
-    mkdir -p "${PREFIX}/plugins/model_manager"/{conf,data,logs,models,zips}
+    mkdir -p "${PREFIX}/plugins/models"/{bin,installed,logs,run}
 
     make_dir "${PREFIX}/data"
 
@@ -191,62 +206,26 @@ install_from_build_tree() {
         distributed)
             install_file "${BUILD_DIR}/src/master/dcp_master"  "${PREFIX}/bin/dcp_master"  "755"
             install_file "${BUILD_DIR}/src/worker/dcp_worker"  "${PREFIX}/bin/dcp_worker"  "755"
-            if [[ -f "${BUILD_DIR}/bin/dcp_model_manager" ]]; then
-                mkdir -p "${PREFIX}/plugins/model_manager"/{bin,conf,data,logs,models,zips}
-                install_file "${BUILD_DIR}/bin/dcp_model_manager" "${PREFIX}/plugins/model_manager/bin/dcp_model_manager" "755"
-            else
-                warn "dcp_model_manager 未构建，跳过"
-            fi
+            [[ -f "${BUILD_DIR}/bin/dcp_model_host" ]] || die "dcp_model_host 未构建"
+            install_file "${BUILD_DIR}/bin/dcp_model_host" "${PREFIX}/plugins/models/bin/dcp_model_host" "755"
             ;;
         standalone)
             install_file "${BUILD_DIR}/src/standalone/dcp_standalone" "${PREFIX}/bin/dcp_standalone" "755"
-            if [[ -f "${BUILD_DIR}/bin/dcp_model_manager" ]]; then
-                mkdir -p "${PREFIX}/plugins/model_manager"/{bin,conf,data,logs,models,zips}
-                install_file "${BUILD_DIR}/bin/dcp_model_manager" "${PREFIX}/plugins/model_manager/bin/dcp_model_manager" "755"
-            else
-                warn "dcp_model_manager 未构建，跳过"
-            fi
+            [[ -f "${BUILD_DIR}/bin/dcp_model_host" ]] || die "dcp_model_host 未构建"
+            install_file "${BUILD_DIR}/bin/dcp_model_host" "${PREFIX}/plugins/models/bin/dcp_model_host" "755"
             ;;
     esac
+    install_file "${ROOT_DIR}/scripts/deploy/dcp-model-ctl" "${PREFIX}/plugins/models/bin/dcp-model-ctl" "755"
 
-    # --- 插件 ---
-    info "--- 插件 ---"
-    while IFS= read -r manifest; do
-        [[ -z "${manifest}" ]] && continue
-        local plugin_dir
-        plugin_dir="$(dirname "${manifest}")"
-        local plugin_id
-        plugin_id="$(basename "${plugin_dir}")"
-        local plugin_target="${PREFIX}/plugins/${plugin_id}"
-
-        make_dir "${plugin_target}"
-
-        # plugin.yaml
-        install_file "${manifest}" "${plugin_target}/plugin.yaml"
-
-        # model_info.json（如果存在）
-        if [[ -f "${plugin_dir}/model_info.json" ]]; then
-            install_file "${plugin_dir}/model_info.json" "${plugin_target}/model_info.json"
-        fi
-
-        # lib/ 目录（保持子目录结构，Worker/Standalone 均期待 plugins/<id>/lib/*.so）
-        if [[ -d "${plugin_dir}/lib" ]]; then
-            make_dir "${plugin_target}/lib"
-            while IFS= read -r sofile; do
-                install_file "${sofile}" "${plugin_target}/lib/$(basename "${sofile}")"
-            done < <(find "${plugin_dir}/lib" -maxdepth 1 -name '*.so*' -type f 2>/dev/null || true)
-        fi
-
-        # bin/ 目录（分布式模式可能需要独立插件进程）
-        if [[ "${INSTALL_MODE}" == "distributed" && -d "${plugin_dir}/bin" ]]; then
-            make_dir "${plugin_target}/bin"
-            while IFS= read -r plugbin; do
-                install_file "${plugbin}" "${plugin_target}/bin/$(basename "${plugbin}")" "755"
-            done < <(find "${plugin_dir}/bin" -maxdepth 1 -type f 2>/dev/null || true)
-        fi
-
-        info "  ${plugin_id}"
-    done < <(find "${BUILD_DIR}/plugins" -name 'plugin.yaml' -type f 2>/dev/null || true)
+    # 新安装从受审 SQL 生成权威数据库；升级时保留目标数据库。
+    if [[ -e "${PREFIX}/data/plugin.db" ]]; then
+        info "plugin.db 已存在，升级安装保留现有数据库: ${PREFIX}/data/plugin.db"
+    else
+        python3 "${ROOT_DIR}/scripts/build/generate_plugin_db.py" \
+            --schema "${ROOT_DIR}/resources/db/plugin_schema.sql" \
+            --data "${ROOT_DIR}/resources/db/plugin_data.sql" \
+            --output "${PREFIX}/data/plugin.db"
+    fi
 
     # --- 共享库依赖 ---
     info "--- 共享库依赖 ---"
@@ -256,11 +235,11 @@ install_from_build_tree() {
             resolve_bins+=("${BUILD_DIR}/src/master/dcp_master")
             resolve_bins+=("${BUILD_DIR}/src/worker/dcp_worker")
 
-            [[ -f "${BUILD_DIR}/bin/dcp_model_manager" ]] && resolve_bins+=("${BUILD_DIR}/bin/dcp_model_manager")
+            [[ -f "${BUILD_DIR}/bin/dcp_model_host" ]] && resolve_bins+=("${BUILD_DIR}/bin/dcp_model_host")
             ;;
         standalone)
             resolve_bins+=("${BUILD_DIR}/src/standalone/dcp_standalone")
-            [[ -f "${BUILD_DIR}/bin/dcp_model_manager" ]] && resolve_bins+=("${BUILD_DIR}/bin/dcp_model_manager")
+            [[ -f "${BUILD_DIR}/bin/dcp_model_host" ]] && resolve_bins+=("${BUILD_DIR}/bin/dcp_model_host")
             ;;
     esac
 
@@ -274,14 +253,6 @@ install_from_build_tree() {
             | grep -v '^not$' \
             | sort -u >> "${tmpfile}" || true
     done
-
-    # 也解析插件 .so 的依赖
-    while IFS= read -r sofile; do
-        ldd "${sofile}" 2>/dev/null \
-            | awk '/=>/ {print $3}' \
-            | grep -v '^$' \
-            | grep -v '^not$' >> "${tmpfile}" || true
-    done < <(find "${BUILD_DIR}/plugins" -name '*.so*' -type f 2>/dev/null || true)
 
     sort -u -o "${tmpfile}" "${tmpfile}"
     while IFS= read -r dep; do
@@ -297,19 +268,6 @@ install_from_build_tree() {
 
     # SONAME 符号链接处理
     resolve_soname_symlinks "${PREFIX}/lib"
-
-    # --- 运维工具（从 Conan cache 提取 sqlite3 CLI） ---
-    info "--- 运维工具 ---"
-    make_dir "${PREFIX}/tools"
-    local sqlite3_bin
-    local conan_home="${CONAN_HOME:-${HOME}/.conan2}"
-    sqlite3_bin=$(find "${conan_home}" -path '*/sqlit*/bin/sqlite3' -type f 2>/dev/null | head -1)
-    if [[ -n "${sqlite3_bin}" && -f "${sqlite3_bin}" ]]; then
-        install_file "${sqlite3_bin}" "${PREFIX}/tools/sqlite3" "755"
-        info "  sqlite3"
-    else
-        warn "sqlite3 CLI 未找到（Conan cache 中不存在），跳过"
-    fi
 
     # --- 配置文件 ---
     info "--- 配置文件 ---"
@@ -334,7 +292,7 @@ install_from_build_tree() {
 
     # --- 启停脚本（两种模式通用） ---
     info "--- 启停脚本 ---"
-    for util in start.sh stop.sh dcpctl; do
+    for util in start.sh stop.sh dcpctl dcp-plugins; do
         local src="${ROOT_DIR}/scripts/deploy/${util}"
         if [[ -f "${src}" ]]; then
             install_file "${src}" "${PREFIX}/bin/${util}" "755"
@@ -352,7 +310,7 @@ install_from_build_tree() {
         local src="${ROOT_DIR}/scripts/deploy/${unit}"
         if [[ -f "${src}" ]]; then
             local dst="${PREFIX}/systemd/${unit}"
-            local dcp_mode="-s"
+            local dcp_mode="${INSTALL_MODE}"
             sed -e "s|@PREFIX@|${PREFIX}|g" \
                 -e "s|@DCP_USER@|${svc_user}|g" \
                 -e "s|@DCP_GROUP@|${svc_group}|g" \
@@ -414,7 +372,7 @@ install_from_pkgdir() {
     make_dir "${PREFIX}/lib"
     make_dir "${PREFIX}/conf"
     make_dir "${PREFIX}/plugins"
-    mkdir -p "${PREFIX}/plugins/model_manager"/{conf,data,logs,models,zips}
+    mkdir -p "${PREFIX}/plugins/models"/{bin,installed,logs,run}
 
     make_dir "${PREFIX}/data"
 
@@ -427,18 +385,6 @@ install_from_pkgdir() {
             install_file "${bin}" "${PREFIX}/bin/${name}" "755"
         done < <(find "${PKG_DIR}/bin" -maxdepth 1 -type f 2>/dev/null || true)
     fi
-    # --- 映射安装：tools/ -> tools/（运维工具，如 sqlite3） ---
-    info "--- 运维工具 ---"
-    if [[ -d "${PKG_DIR}/tools" ]]; then
-        make_dir "${PREFIX}/tools"
-        while IFS= read -r tool; do
-            local name
-            name="$(basename "${tool}")"
-            install_file "${tool}" "${PREFIX}/tools/${name}" "755"
-            info "  ${name}"
-        done < <(find "${PKG_DIR}/tools" -maxdepth 1 -type f 2>/dev/null || true)
-    fi
-
     # --- 映射安装：lib/ -> lib/ ---
     info "--- 共享库 ---"
     if [[ -d "${PKG_DIR}/lib" ]]; then
@@ -474,6 +420,9 @@ install_from_pkgdir() {
         done
     fi
 
+    [[ -f "${PKG_DIR}/data/plugin.db" ]] || die "发布包缺少 data/plugin.db"
+    install_plugin_database "${PKG_DIR}/data/plugin.db"
+
     # --- 映射安装：conf/ -> conf/ ---
     info "--- 配置文件 ---"
     if [[ -d "${PKG_DIR}/conf" ]]; then
@@ -493,7 +442,7 @@ install_from_pkgdir() {
             local name
             name="$(basename "${unit}")"
             local dst="${PREFIX}/systemd/${name}"
-            local dcp_mode="-s"
+            local dcp_mode="${INSTALL_MODE}"
             sed -e "s|@PREFIX@|${PREFIX}|g" \
                 -e "s|@DCP_USER@|${svc_user}|g" \
                 -e "s|@DCP_GROUP@|${svc_group}|g" \
@@ -631,9 +580,18 @@ parse_args() {
                 ;;
             --build-type)
                 BUILD_MODE="$2"
+                BUILD_MODE_EXPLICIT=true
                 case "${BUILD_MODE}" in
                     debug|release) ;;
                     *) die "无效构建类型: ${BUILD_MODE}，可选 debug | release" ;;
+                esac
+                shift 2
+                ;;
+            --mode)
+                INSTALL_MODE="$2"
+                case "${INSTALL_MODE}" in
+                    standalone|distributed) ;;
+                    *) die "无效安装模式: ${INSTALL_MODE}，可选 standalone | distributed" ;;
                 esac
                 shift 2
                 ;;
@@ -664,20 +622,24 @@ parse_args() {
     # 其次：从构建树安装（自动检测模式和构建类型）
     if [[ -z "${SOURCE_TYPE}" ]]; then
         SOURCE_TYPE="build-tree"
-        # 自动检测构建类型：release 优先，debug 其次
-        for bt in release debug; do
-            if [[ -d "${ROOT_DIR}/build/${bt}" ]]; then
-                BUILD_MODE="${bt}"
-                break
-            fi
-        done
+        if [[ "${BUILD_MODE_EXPLICIT}" != "true" ]]; then
+            # 自动检测构建类型：release 优先，debug 其次。
+            for build_type in release debug; do
+                if [[ -d "${ROOT_DIR}/build/${build_type}" ]]; then
+                    BUILD_MODE="${build_type}"
+                    break
+                fi
+            done
+        fi
         # 自动检测安装模式：standalone 优先，distributed 其次
-        if [[ -f "${ROOT_DIR}/build/${BUILD_MODE}/src/standalone/dcp_standalone" ]]; then
-            INSTALL_MODE="standalone"
-        elif [[ -f "${ROOT_DIR}/build/${BUILD_MODE}/src/master/dcp_master" ]]; then
-            INSTALL_MODE="distributed"
-        else
-            die "未找到构建产物，请先运行 ./scripts/build.sh ${BUILD_MODE}"
+        if [[ -z "${INSTALL_MODE}" ]]; then
+            if [[ -f "${ROOT_DIR}/build/${BUILD_MODE}/src/standalone/dcp_standalone" ]]; then
+                INSTALL_MODE="standalone"
+            elif [[ -f "${ROOT_DIR}/build/${BUILD_MODE}/src/master/dcp_master" ]]; then
+                INSTALL_MODE="distributed"
+            else
+                die "未找到构建产物，请先运行 ./scripts/build.sh ${BUILD_MODE}"
+            fi
         fi
         echo "自动检测: 模式=${INSTALL_MODE}, 构建类型=${BUILD_MODE}"
     fi

@@ -118,24 +118,23 @@ dcpctl 内部调用的底层脚本，也可直接使用。start.sh 支持 `--dae
 
 ### dcp.service
 
-统一 systemd unit 模板。单文件替代旧的两文件方案，通过 `dcpctl start -s` 一个入口管理 Standalone + 插件。
+统一 systemd unit 模板。安装时按 Standalone/Distributed 模式写入启动参数，由 `start.sh` 管理核心进程和 ModelHost。
 
 ```
 [Unit]
-Description=DCP Service（Standalone + 插件）
+Description=DCP Service
 After=network.target
 
 [Service]
-ExecStartPre=@PREFIX@/bin/extract-plugins.sh
-ExecStart=@PREFIX@/bin/dcpctl start -s
+Type=simple
+ExecStart=@PREFIX@/bin/start.sh @DCP_MODE@
 Restart=always
 ```
 
 关键设计：
-- `Type=simple`：dcpctl 前台运行，systemd 管理生命周期
-- `Restart=always`：dcpctl 自身崩溃后 systemd 兜底重启
-- `ExecStartPre`：启动前幂等解压插件 ZIP 包
-- dcpctl 内置重启循环处理 standalone 崩溃，systemd 只做最外层兜底
+- `Type=simple`：start.sh 前台运行，systemd 管理生命周期
+- `Restart=always`：start.sh 自身崩溃后 systemd 兜底重启
+- start.sh 内置重启循环处理核心进程崩溃，systemd 只做最外层兜底
 
 ---
 
@@ -144,10 +143,10 @@ Restart=always
 ```
 multi-user.target
   └── dcp.service  (Restart=always)
-        └── dcpctl start -s
+        └── start.sh standalone
               ├── dcp_standalone  (while 重启循环)
-              └── dcp-plugins watch --daemon
-                    ├── dcp_model_manager (plugin-1, port 8721)
+              └── dcp-plugins start
+                    ├── dcp_model_host (plugin-1, port 8721)
                     ├── dcp_plugin_host (plugin-2, port 8722)
                     └── ...
 ```

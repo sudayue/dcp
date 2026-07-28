@@ -37,7 +37,7 @@ struct ModelLookupResult
 
 /**
  * @class ModelIndex
- * @brief ModelManager 模型的只读运行时索引
+ * @brief ModelHost 模型的只读运行时索引
  */
 class ModelIndex
 {
@@ -46,7 +46,7 @@ public:
 
     /**
      * @brief 将 Model ID 解析为 route_key
-     * @param pluginId ModelManager 上报的模型标识
+     * @param pluginId ModelHost 上报的模型标识
      * @return 当前有效模型的解析状态和 route_key
      */
     virtual ModelLookupResult ResolveModel(std::int64_t pluginId) const = 0;

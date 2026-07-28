@@ -48,7 +48,7 @@ echo ""
 # ==========================================================================
 # Step 1: 构建共享运行时基础镜像（仅一次）
 # ==========================================================================
-# 基础镜像包含所有插件共用的 dcp_plugin_host、dcp_model_manager、
+# 基础镜像包含所有插件共用的 dcp_plugin_host、dcp_model_host、
 # 运行时 .so 依赖（brpc、protobuf、ssl 等），编译一次即可。
 PLUGIN_BASE_IMAGE="dcp-plugin-base:${VERSION}-${ARCH}"
 
@@ -200,6 +200,7 @@ for ZIP_FILE in "${ZIP_DIR}"/*.zip "${ZIP_DIR}"/*.ZIP; do
       - /etc/localtime:/etc/localtime:ro
     environment:
       DCP_PLUGIN_PORT: "${PORT}"
+      DCP_REGISTER_TO: "127.0.0.1:8710"
     restart: unless-stopped
 
 SERVICE

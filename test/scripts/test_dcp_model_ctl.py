@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""model-manager-ctl 参数传递回归测试。"""
+"""dcp-model-ctl 参数传递回归测试。"""
 
 import json
 import os
@@ -11,29 +11,30 @@ import unittest
 
 
 ROOT_DIRECTORY = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-CONTROL_SCRIPT = os.path.join(ROOT_DIRECTORY, "scripts", "deploy", "model-manager-ctl")
+CONTROL_SCRIPT = os.path.join(ROOT_DIRECTORY, "scripts", "deploy", "dcp-model-ctl")
 
 
-class ModelManagerControlTest(unittest.TestCase):
+class ModelControlTest(unittest.TestCase):
     """通过控制脚本公开命令验证 ModelHost argv。"""
 
     def setUp(self):
         self.temporary_directory = tempfile.TemporaryDirectory(prefix="dcp ctl test ")
         self.addCleanup(self.temporary_directory.cleanup)
         self.install_root = os.path.join(self.temporary_directory.name, "install root")
-        self.control_directory = os.path.join(self.install_root, "plugins", "model_manager", "bin")
+        self.control_directory = os.path.join(self.install_root, "plugins", "models", "bin")
         self.model_directory = os.path.join(
-            self.install_root, "plugins", "model_manager", "models", "sample model"
+            self.install_root, "plugins", "models", "installed", "sample model"
         )
         os.makedirs(self.control_directory)
         os.makedirs(self.model_directory)
         os.makedirs(os.path.join(self.install_root, "conf"))
         os.makedirs(os.path.join(self.install_root, "data"))
-        shutil.copy2(CONTROL_SCRIPT, os.path.join(self.control_directory, "model-manager-ctl"))
+        os.makedirs(os.path.join(self.model_directory, "lib"))
+        shutil.copy2(CONTROL_SCRIPT, os.path.join(self.control_directory, "dcp-model-ctl"))
         with open(os.path.join(self.model_directory, "model_info.json"), "w", encoding="utf-8") as model_file:
             model_file.write("{}")
-        with open(os.path.join(self.install_root, "conf", "dcp.yaml"), "w", encoding="utf-8") as config_file:
-            config_file.write("standalone:\n  port: 18720\n")
+        with open(os.path.join(self.install_root, "data", "plugin.db"), "wb"):
+            pass
         self.arguments_path = os.path.join(self.temporary_directory.name, "captured arguments.json")
         self._write_fake_model_host()
 
@@ -50,6 +51,9 @@ import time
 with open(os.environ["DCP_CTL_ARGS_FILE"], "w", encoding="utf-8") as output_file:
     json.dump(sys.argv[1:], output_file)
 
+if "--verify" in sys.argv:
+    sys.exit(0)
+
 signal.signal(signal.SIGTERM, lambda _signal, _frame: sys.exit(0))
 while True:
     time.sleep(0.1)
@@ -62,7 +66,8 @@ while True:
         """安装根目录包含空格时，plugin.db 路径仍作为单个 argv 传递。"""
         environment = os.environ.copy()
         environment["DCP_CTL_ARGS_FILE"] = self.arguments_path
-        control_script = os.path.join(self.control_directory, "model-manager-ctl")
+        environment["DCP_REGISTER_TO"] = "127.0.0.1:18720"
+        control_script = os.path.join(self.control_directory, "dcp-model-ctl")
         supervisor = subprocess.Popen(
             ["bash", control_script, "start", "sample model"],
             env=environment,

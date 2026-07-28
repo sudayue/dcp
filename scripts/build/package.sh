@@ -29,8 +29,8 @@ usage() {
   ./scripts/build/package.sh standalone  [debug|release]
 
 模式:
-  distributed  分布式部署（Master + Worker + PluginHost）
-  standalone   单机部署（Standalone 进程 + 本地插件加载）
+  distributed  分布式部署（Master + Worker + ModelHost 运行环境）
+  standalone   单机部署（Standalone + ModelHost 运行环境）
 
 示例:
   ./scripts/build/package.sh distributed release
@@ -130,12 +130,6 @@ collect_and_copy_deps() {
     rm -f "${tmpfile}"
 }
 
-# 从 Conan cache 找到 sqlite3 CLI 二进制
-_find_sqlite3_cli() {
-    local conan_home="${CONAN_HOME:-${HOME}/.conan2}"
-    find "${conan_home}" -path '*/sqlit*/bin/sqlite3' -type f 2>/dev/null | head -1
-}
-
 # 打包公共运维脚本（两种模式共用）
 package_scripts() {
     local STAGE_DIR="$1"
@@ -191,43 +185,23 @@ package_scripts() {
 # 公共打包步骤
 # ---------------------------------------------------------------------------
 
-# 打包 dcp_model_host 到 plugins/model_manager/
-_package_model_manager() {
+# 打包 dcp_model_host 到 plugins/models/
+_package_models() {
     local STAGE_DIR="$1"
-    local MODEL_MANAGER_BIN="${BUILD_DIR}/bin/dcp_model_host"
+    local MODEL_HOST_BIN="${BUILD_DIR}/bin/dcp_model_host"
 
-    echo "--- model_manager ---"
-    if [[ -f "${MODEL_MANAGER_BIN}" ]]; then
-        local MM_DIR="${STAGE_DIR}/plugins/model_manager"
-        mkdir -p "${MM_DIR}"/{bin,conf,data,logs,models,zips}
+    echo "--- models ---"
+    require_file "${MODEL_HOST_BIN}" "dcp_model_host"
+    require_file "${ROOT_DIR}/scripts/deploy/dcp-model-ctl" "dcp-model-ctl"
 
-        # 二进制 + 管理脚本
-        cp "${MODEL_MANAGER_BIN}" "${MM_DIR}/bin/"
-        echo "  dcp_model_host"
-        cp "${ROOT_DIR}/scripts/deploy/model-manager-ctl" "${MM_DIR}/bin/"
-        chmod +x "${MM_DIR}/bin/model-manager-ctl"
-        echo "  model-manager-ctl"
-
-        # ZIP 预解压脚本
-        local extract_src="${ROOT_DIR}/scripts/dev/extract-plugins.sh"
-        if [[ -f "${extract_src}" ]]; then
-            cp "${extract_src}" "${MM_DIR}/bin/"
-            chmod +x "${MM_DIR}/bin/extract-plugins.sh"
-            echo "  extract-plugins.sh"
-        fi
-
-        # catalog JSON
-        if [[ -f "${ROOT_DIR}/config/PROPOGATION.json" ]]; then
-            cp "${ROOT_DIR}/config/PROPOGATION.json" "${MM_DIR}/conf/"
-            echo "  PROPOGATION.json (catalog)"
-        fi
-
-        echo "  zips/ (empty)"
-        return 0
-    else
-        echo "  注意: dcp_model_host 未构建，跳过"
-        return 1
-    fi
+    local MODELS_DIR="${STAGE_DIR}/plugins/models"
+    mkdir -p "${MODELS_DIR}"/{bin,installed,logs,run}
+    cp "${MODEL_HOST_BIN}" "${MODELS_DIR}/bin/"
+    cp "${ROOT_DIR}/scripts/deploy/dcp-model-ctl" "${MODELS_DIR}/bin/"
+    chmod +x "${MODELS_DIR}/bin/dcp_model_host" "${MODELS_DIR}/bin/dcp-model-ctl"
+    echo "  dcp_model_host"
+    echo "  dcp-model-ctl"
+    echo "  installed/ logs/ run/"
 }
 
 # 在 staging 的 data/ 下生成插件权威数据库 plugin.db
@@ -259,34 +233,14 @@ _generate_plugin_db() {
     echo "  data/plugin.db"
 }
 
-# 打包 sqlite3 CLI 运维工具
-_package_sqlite3() {
-    local STAGE_DIR="$1"
-
-    echo "--- 运维工具 ---"
-    mkdir -p "${STAGE_DIR}/tools"
-    local SQLITE3_CLI
-    SQLITE3_CLI="$(_find_sqlite3_cli)"
-    if [[ -n "${SQLITE3_CLI}" && -f "${SQLITE3_CLI}" ]]; then
-        cp "${SQLITE3_CLI}" "${STAGE_DIR}/tools/sqlite3"
-        chmod +x "${STAGE_DIR}/tools/sqlite3"
-        echo "  sqlite3"
-    else
-        echo "  警告: 未找到 sqlite3 CLI（Conan cache 中不存在），跳过"
-    fi
-}
-
 # 打包文档和 README
 _package_docs() {
     local STAGE_DIR="$1"
 
-    if [[ -d "${ROOT_DIR}/docs" ]]; then
-        cp -r "${ROOT_DIR}/docs" "${STAGE_DIR}/"
-        echo "  docs/ (参考文档)"
-    fi
-    if [[ -f "${ROOT_DIR}/config/README.txt" ]]; then
-        cp "${ROOT_DIR}/config/README.txt" "${STAGE_DIR}/README.txt"
-    fi
+    mkdir -p "${STAGE_DIR}/docs"
+    cp "${ROOT_DIR}/docs/architecture.md" "${ROOT_DIR}/docs/reference.md" "${STAGE_DIR}/docs/"
+    echo "  docs/architecture.md"
+    echo "  docs/reference.md"
 }
 
 # 收尾：tar 打包 + 摘要输出
@@ -347,13 +301,12 @@ package_distributed() {
     echo "  dcp_master"
     echo "  dcp_worker"
 
-    _package_model_manager "${STAGE_DIR}"
+    _package_models "${STAGE_DIR}"
     # --- 共享库依赖 ---
     echo "--- 共享库依赖 ---"
     local -a all_bins=("${MASTER_BIN}" "${WORKER_BIN}" "${BUILD_DIR}/bin/dcp_model_host")
     collect_and_copy_deps "${STAGE_DIR}/lib" "${all_bins[@]}"
 
-    _package_sqlite3 "${STAGE_DIR}"
     _generate_plugin_db "${STAGE_DIR}"
     _package_configs "${STAGE_DIR}" "dcp.yaml"
 
@@ -365,7 +318,7 @@ package_distributed() {
 
     # --- 打包 ---
     local bin_count
-    bin_count="$(ls "${STAGE_DIR}/bin/" "${STAGE_DIR}/plugins/model_manager/bin/" 2>/dev/null | wc -l)"
+    bin_count="$(ls "${STAGE_DIR}/bin/" "${STAGE_DIR}/plugins/models/bin/" 2>/dev/null | wc -l)"
     _finalize_package "${STAGE_DIR}" "${PACKAGE_NAME}" "分布式"
     echo "  二进制: ${bin_count} 个"
 }
@@ -375,7 +328,6 @@ package_distributed() {
 # ---------------------------------------------------------------------------
 package_standalone() {
     local STANDALONE_BIN="${BUILD_DIR}/src/standalone/dcp_standalone"
-    local GENERIC_PLUGIN="${BUILD_DIR}/plugins/model_manager/bin/libdcp_model_loader.so"
 
     echo "=== 打包：单机模式 (${MODE}) ==="
     require_file "${STANDALONE_BIN}" "dcp_standalone"
@@ -390,23 +342,13 @@ package_standalone() {
     cp "${STANDALONE_BIN}" "${STAGE_DIR}/bin/"
     echo "  dcp_standalone"
 
-    _package_model_manager "${STAGE_DIR}"
-
-    # --- Generic Plugin 库 ---
-    if [[ -f "${GENERIC_PLUGIN}" ]]; then
-        cp "${GENERIC_PLUGIN}" "${STAGE_DIR}/lib/"
-        echo "  libdcp_model_loader.so"
-    fi
+    _package_models "${STAGE_DIR}"
 
     # --- 共享库依赖 ---
     echo "--- 共享库依赖 ---"
     local -a all_bins=("${STANDALONE_BIN}" "${BUILD_DIR}/bin/dcp_model_host")
-    if [[ -f "${GENERIC_PLUGIN}" ]]; then
-        all_bins+=("${GENERIC_PLUGIN}")
-    fi
     collect_and_copy_deps "${STAGE_DIR}/lib" "${all_bins[@]}"
 
-    _package_sqlite3 "${STAGE_DIR}"
     _generate_plugin_db "${STAGE_DIR}"
     _package_configs "${STAGE_DIR}" "dcp.yaml"
 

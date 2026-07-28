@@ -7,7 +7,6 @@
 #
 # 以下路径由安装结构固定，唯一定义在 src/plugin/PluginConstants.h：
 #   kPluginDir             = "./plugins"
-#   kPluginZipDir          = "./plugin_zips"
 # 注：PluginHost 可执行文件（libexec/dcp_plugin_host）与 ZIP 算法包宿主
 # （libexec/dcp_model_host）由启动脚本以 CLI 参数传入，不在本文件定义。
 #
@@ -98,12 +97,6 @@ standalone:
 plugin:
   # PluginHost 主动注册和续租的 Worker 地址；分布式部署时改为 Worker RPC endpoint。
   worker_endpoint: "127.0.0.1:8710"
-  # catalog JSON 文件名（与 dcp.yaml 同目录，即 /opt/dcp/conf/）
-  # 由 run-plugin.sh / run-all-plugins.sh / plugin-entrypoint.sh 读取，
-  # 经 --catalog 传给 dcp_model_manager，其内部与 model_info.json 做动态字段匹配获取 catalog id。
-  # 匹配规则：遍历 catalog models[] 的 fields（id 除外），逐一比对同名字段值。
-  # 示例：catalog_path: "PROPOGATION.json"
-  catalog_path: "PROPOGATION.json"
 
 # ---------------------------------------------------------------------------
 # 日志配置（所有进程共用；日志文件路径由各进程固定，如 ./logs/master.log）

@@ -5,19 +5,14 @@ After=network.target network-online.target
 Wants=network-online.target
 
 [Service]
-Type=forking
+Type=simple
 User=@DCP_USER@
 Group=@DCP_GROUP@
 WorkingDirectory=@PREFIX@
 Environment="LD_LIBRARY_PATH=@PREFIX@/lib"
 
-# PIDFile 指向 daemon 入口写入的 supervisor PID，systemd 据此追踪服务状态
-PIDFile=@PREFIX@/.run/dcp-supervisor.pid
-
-# 启动：dcpctl -d → start.sh daemon fork → parent 写 PID 退出 → systemd 接管 child
-# child（--daemon-internal）进入重启循环，崩溃指数退避自动拉起
-ExecStartPre=-@PREFIX@/plugins/model_manager/bin/extract-plugins.sh
-ExecStart=@PREFIX@/bin/dcpctl start @DCP_MODE@ -d
+# 启动：start.sh 在前台管理核心进程与 ModelHost 生命周期，systemd 作为外层守护。
+ExecStart=@PREFIX@/bin/start.sh @DCP_MODE@
 
 # 停止：SIGTERM → start.sh trap 杀 dcp 子进程 → EXIT trap 清理插件
 # systemctl stop 直接生效，无需额外 ExecStop

@@ -5,7 +5,7 @@
 #
 # 三层清理策略（由精确到模糊）：
 #   1. PID 文件 → .run/dcp-supervisor.pid（daemon supervisor）
-#                  .plugin_pids/supervisor.pid（插件 supervisor）
+#                  plugins/models/run/supervisor.pid（ModelHost supervisor）
 #      先 SIGTERM 等 15s 优雅退出，超时 SIGKILL，最后删 PID 文件
 #   2. systemctl → 如果 systemd 管理 dcp.service，优先走 systemctl stop
 #   3. pkill     → 兜底扫残留进程（处理非 daemon 模式 / PID 文件丢失）
@@ -83,7 +83,7 @@ _stop_supervisor() {
 # 清理插件 supervisor（dcp-plugins start --daemon 写入）
 # ------------------------------------------------------------------
 _stop_watchdog() {
-    _kill_by_pidfile "${PREFIX}/.plugin_pids/supervisor.pid" "plugin-supervisor"
+    _kill_by_pidfile "${PREFIX}/plugins/models/run/supervisor.pid" "model-supervisor"
 }
 
 # ------------------------------------------------------------------
@@ -124,7 +124,7 @@ case "${TARGET}" in
         # 兜底：pkill 杀所有 DCP 进程（含直接启动的、未被 PID 文件覆盖的）
         _pkill_dcp "${PREFIX}/bin/dcp_" "dcp"
 
-        _pkill_dcp "${PREFIX}/plugins/model_manager/bin/dcp_model_manager" "dcp-model-manager"
+        _pkill_dcp "${PREFIX}/plugins/models/bin/dcp_model_host" "dcp-model-host"
         echo "DCP 已停止"
         ;;
     standalone)

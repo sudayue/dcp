@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # =============================================================================
-# model-manager-ctl — dcp_model_host 模型管理脚本
+# dcp-model-ctl — dcp_model_host 模型管理脚本
 # =============================================================================
 #
-# 由 dcp-plugins 调用，管理 plugins/model_manager/models/ 下的所有模型。
+# 由 dcp-plugins 调用，管理 plugins/models/installed/ 下的所有模型。
 # 每个模型（model_info.json）对应一个独立的 dcp_model_host 进程。
 #
 # start 即 supervisor：启动全部模型后持续监控，崩溃自动重拉。
 # --daemon 使其后台运行并写 PID 文件，由 stop 精确清理。
 #
-# PID 文件格式（.plugin_pids/<name>.pid）：
+# PID 文件格式（plugins/models/run/<name>.pid）：
 #   <pid>
 #   port=<port>
 #   started_at=<unix_ts>
@@ -19,21 +19,22 @@
 #   exited_at=<unix_ts>
 #
 # 用法:
-#   model-manager-ctl start  [-d] [name]   启动模型（可指定单个）
-#   model-manager-ctl stop   [name]         停止模型（可指定单个）
-#   model-manager-ctl status [name]         查看状态（可指定单个）
-#   model-manager-ctl restart [name]        stop + start
+#   dcp-model-ctl start  [-d] [name]   启动模型（可指定单个）
+#   dcp-model-ctl stop   [name]         停止模型（可指定单个）
+#   dcp-model-ctl status [name]         查看状态（可指定单个）
+#   dcp-model-ctl restart [name]        stop + start
+#   dcp-model-ctl verify  [name]        离线校验模型身份与动态库
 #
 # =============================================================================
 
 set -euo pipefail
 
 # ---- 自检测安装位置 ----
-# 脚本位于 plugins/model_manager/bin/model-manager-ctl
+# 脚本位于 plugins/models/bin/dcp-model-ctl
 SELF_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-MODEL_MGR_DIR="$(cd "${SELF_DIR}/.." && pwd)"   # plugins/model_manager/
-DCP_HOME="$(cd "${MODEL_MGR_DIR}/../.." && pwd)" # DCP 安装根目录
-MODELS_DIR="${MODEL_MGR_DIR}/models"
+MODELS_ROOT="$(cd "${SELF_DIR}/.." && pwd)"   # plugins/models/
+DCP_HOME="$(cd "${MODELS_ROOT}/../.." && pwd)" # DCP 安装根目录
+MODELS_DIR="${MODELS_ROOT}/installed"
 MODEL_HOST_BIN="${SELF_DIR}/dcp_model_host"
 
 cd "${DCP_HOME}"
@@ -41,14 +42,10 @@ export LD_LIBRARY_PATH="${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}"
 
 # ---- 常量 ----
 BASE_PORT=8721
-PID_DIR="${DCP_HOME}/.plugin_pids"
-LOG_DIR="${MODEL_MGR_DIR}/logs"
-DCP_CONF="${DCP_HOME}/conf/dcp.yaml"
-
-# Worker 端点（模型自注册目标），从 dcp.yaml 推导
-WORKER_PORT=$(awk '/^standalone:/{f=1;next} /^[a-zA-Z]/{f=0} f&&/^[[:space:]]*port:/{print $2; exit}' "${DCP_CONF}" 2>/dev/null || true)
-WORKER_PORT="${WORKER_PORT:-8710}"
-DCP_REGISTER_TO="127.0.0.1:${WORKER_PORT}"
+PID_DIR="${MODELS_ROOT}/run"
+LOG_DIR="${MODELS_ROOT}/logs"
+DCP_REGISTER_TO="${DCP_REGISTER_TO:-}"
+MODEL_RESTART_LIMIT="${DCP_MODEL_RESTART_LIMIT:-5}"
 
 # 插件权威数据库（模型身份解析必需；服务模式缺失时 dcp_model_host 启动即失败）
 PLUGIN_DB="${DCP_HOME}/data/plugin.db"
@@ -70,16 +67,21 @@ ACTION="${1:-status}"
 if [[ "${ACTION}" == "-h" ]] || [[ "${ACTION}" == "--help" ]]; then
     cat <<'EOF'
 用法:
-    model-manager-ctl <操作> [选项] [模型名]
+    dcp-model-ctl <操作> [选项] [模型名]
 
 操作:
     start  [name] [-d]  启动模型并持续监控，崩溃自动重拉
     stop   [name]        停止模型（可指定单个）
     status [name]        查看状态（可指定单个）
     restart [name]       stop + start
+    verify [name]        离线校验模型身份与动态库
 
 选项:
     -d, --daemon    守护模式：后台运行（仅 start）
+
+环境变量:
+    DCP_REGISTER_TO          Worker/Standalone RPC 端点（start/restart 必需）
+    DCP_MODEL_RESTART_LIMIT  单模型连续重启上限（默认 5）
 EOF
     exit 0
 fi
@@ -99,6 +101,32 @@ find_models() {
         local name=$(basename "$d")
         echo "${name}|${d%/}"
     done
+}
+
+validate_model() {
+    local name="$1"
+    local base_dir="$2"
+
+    if [[ ! -x "${MODEL_HOST_BIN}" ]]; then
+        echo "  [失败] ${name}: dcp_model_host 不可执行: ${MODEL_HOST_BIN}" >&2
+        return 1
+    fi
+    if [[ ! -f "${PLUGIN_DB}" ]]; then
+        echo "  [失败] ${name}: plugin.db 不存在: ${PLUGIN_DB}" >&2
+        return 1
+    fi
+    if [[ ! -f "${base_dir}/model_info.json" ]]; then
+        echo "  [失败] ${name}: 缺少 model_info.json" >&2
+        return 1
+    fi
+    if [[ ! -d "${base_dir}/lib" ]]; then
+        echo "  [失败] ${name}: 缺少模型动态库目录 lib/" >&2
+        return 1
+    fi
+    if ! "${MODEL_HOST_BIN}" --model_dir "${base_dir}" --plugin_db "${PLUGIN_DB}" --verify; then
+        echo "  [失败] ${name}: 离线预检未通过" >&2
+        return 1
+    fi
 }
 
 launch_model() {
@@ -170,6 +198,9 @@ _collect_models() {
 _launch_models() {
     local port=${BASE_PORT}
     for name in "${!MODEL_BASE[@]}"; do
+        if ! validate_model "${name}" "${MODEL_BASE[${name}]}"; then
+            continue
+        fi
         local pid_file="${PID_DIR}/${name}.pid"
         if [[ -f "$pid_file" ]]; then
             local old_pid=$(head -1 "$pid_file")
@@ -189,6 +220,7 @@ _launch_models() {
             echo "started_at=$(date +%s)"
             echo "base_dir=${MODEL_BASE[${name}]}"
             echo "type=model"
+            echo "restart_count=0"
         } > "${pid_file}"
         echo "  ${name} port=${port} pid=${pid}"
         port=$((port + 1))
@@ -202,6 +234,10 @@ _launch_models() {
 do_start() {
     local target="${1:-}"
     mkdir -p "${PID_DIR}" "${LOG_DIR}"
+    if [[ -z "${DCP_REGISTER_TO}" ]]; then
+        echo "错误: start/restart 必须通过 DCP_REGISTER_TO 明确指定 Worker/Standalone RPC 端点" >&2
+        exit 1
+    fi
 
     local sup_file="${PID_DIR}/supervisor.pid"
     if [[ -f "$sup_file" ]]; then
@@ -236,7 +272,7 @@ do_start() {
     # 监控循环：每 15s 扫描 PID 文件，崩溃自动重拉
     # SIGTERM/SIGINT：转发信号到所有模型子进程，确保优雅退出
     trap '
-        echo "model-manager-ctl stopped, cleaning up model processes..."
+        echo "dcp-model-ctl stopped, cleaning up model processes..."
         for _pf in "${PID_DIR}"/*.pid; do
             [[ -f "$_pf" ]] || continue
             [[ "$(basename "$_pf" .pid)" == "supervisor" ]] && continue
@@ -260,11 +296,15 @@ do_start() {
             if kill -0 "$pid" 2>/dev/null; then
                 continue
             fi
+            if grep -q '^suspended=1$' "$pid_file" 2>/dev/null; then
+                continue
+            fi
 
             # 进程死亡 → 从 PID 文件读取启动参数
-            local old_port base_dir rc
+            local old_port base_dir rc restart_count
             old_port=$(grep -oP 'port=\K\d+' "$pid_file" 2>/dev/null || echo "0")
             base_dir=$(grep -oP 'base_dir=\K.*' "$pid_file" 2>/dev/null || true)
+            restart_count=$(grep -oP 'restart_count=\K\d+' "$pid_file" 2>/dev/null || echo "0")
 
             # 孤儿清理
             if [[ -z "$base_dir" || ! -d "$base_dir" ]]; then
@@ -274,7 +314,8 @@ do_start() {
                 continue
             fi
 
-            wait "$pid" 2>/dev/null && rc=$? || rc="signal"
+            rc=0
+            wait "$pid" 2>/dev/null || rc=$?
             local now
             now=$(date +%s)
             {
@@ -287,7 +328,22 @@ do_start() {
                 echo "type=model"
             } > "${pid_file}"
 
-            # 重新拉起
+            restart_count=$((restart_count + 1))
+            if [[ ${restart_count} -gt ${MODEL_RESTART_LIMIT} ]]; then
+                {
+                    echo "${pid}"
+                    echo "port=${old_port}"
+                    echo "base_dir=${base_dir}"
+                    echo "type=model"
+                    echo "restart_count=${restart_count}"
+                    echo "suspended=1"
+                } > "${pid_file}"
+                echo "  [停止重试] ${name}: 连续失败 ${restart_count} 次" >&2
+                continue
+            fi
+
+            # 固定间隔后重新拉起，避免模型身份错误导致高速重启。
+            sleep 5
             launch_model "${name}" "${base_dir}" "${old_port}"
             local new_pid=$!
             {
@@ -296,10 +352,41 @@ do_start() {
                 echo "started_at=$(date +%s)"
                 echo "base_dir=${base_dir}"
                 echo "type=model"
+                echo "restart_count=${restart_count}"
             } > "${pid_file}"
             echo "  [restart] ${name} (Exited ${rc}) → pid=${new_pid} port=${old_port}"
         done
     done
+}
+
+# ============================================================================
+# do_verify — 离线校验模型身份与动态库
+# ============================================================================
+do_verify() {
+    local target="${1:-}"
+    local failed=0
+    _collect_models "${target}"
+    if [[ ${_model_count} -eq 0 ]]; then
+        if [[ -n "${target}" ]]; then
+            echo "未找到待校验模型: ${target}" >&2
+            return 1
+        fi
+        echo "没有已安装模型，跳过校验"
+        return 0
+    fi
+    for name in "${!MODEL_BASE[@]}"; do
+        echo "校验模型: ${name}"
+        if validate_model "${name}" "${MODEL_BASE[${name}]}"; then
+            echo "  [通过] ${name}"
+        else
+            failed=$((failed + 1))
+        fi
+    done
+    if [[ ${failed} -ne 0 ]]; then
+        echo "模型校验失败: ${failed}/${_model_count}" >&2
+        return 1
+    fi
+    echo "模型校验通过: ${_model_count}/${_model_count}"
 }
 
 # ============================================================================
@@ -438,7 +525,7 @@ case "${ACTION}" in
 
             nohup "$0" --daemon-internal start "${@:2}" >> "${SUP_LOG}" 2>&1 &
             echo $! > "$SUP_PID_FILE"
-            echo "  model-manager supervisor 已启动 (pid=$!)"
+            echo "  ModelHost supervisor 已启动 (pid=$!)"
             echo "  日志: ${SUP_LOG}"
             exit 0
         fi
@@ -452,15 +539,16 @@ case "${ACTION}" in
         ;;
     stop)    do_stop "${2:-}" ;;
     status)  do_status "${2:-}" ;;
+    verify)  do_verify "${2:-}" ;;
     restart)
         if [[ -z "${2:-}" ]]; then
             do_stop; sleep 1; do_start
         else
-            do_stop "${2}"; sleep 1; _collect_models "${2}"; _launch_models
+            do_stop "${2}"; sleep 1; do_start "${2}"
         fi
         ;;
     *)
-        echo "用法: $0 {start|stop|status|restart} [-d] [模型名]" >&2
+        echo "用法: $0 {start|stop|status|restart|verify} [-d] [模型名]" >&2
         exit 1
         ;;
 esac
