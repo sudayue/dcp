@@ -38,7 +38,7 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 | Phase 1 | 数据库基线与打包生成（0101~0105） | 完成 |
 | Phase 1R | 评审整改与阶段收口 | 完成 |
 | Phase 1R.1 | `adfdbad` 提交后规范补漏 | 完成 |
-| Phase 2 | ModelHost 与 ModelRegistry（0201~0207） | 核心实现及 REG-05 完成；HOST-01 验收待补 |
+| Phase 2 | ModelHost 与 ModelRegistry（0201~0207） | 完成（含 REG-05 与 HOST-01） |
 | Phase 2R | ModelLoader 深模块拆分 | 待执行（P1，不阻塞 Phase 2 功能验收） |
 | Phase 3 | 协议与全链路 plugin_id（0301~0305） | 未开始 |
 | Phase 4 | plugin_runtime.db 整改（0401~0405） | 未开始 |
@@ -130,3 +130,5 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 | 清理 ModelHostService 未使用成员时补丁受格式化后上下文变化影响 | 2 | 缩小补丁上下文后应用 |
 | plugin suite 中 RegistrationSessionTest 两例无法监听 `127.0.0.1:0`，同测试稍早通过 | 1 | 单独重跑并检查残留进程/测试隔离；不重复整套命令 |
 | 新增 ModelLoader 安全测试的 JSON fixture 多写一个引号，导致用例在路径校验前失败 | 1 | 修正 fixture 后重跑，确认绝对路径、符号链接越界和环境恢复均实际命中目标分支 |
+| HOST-01 子进程守卫声明删除复制构造后不再隐式生成默认构造函数 | 1 | 显式声明 `ScopedChildProcess() = default` 后重新构建 |
+| brpc Server 不接受 `127.0.0.1:0` 作为动态监听地址 | 1 | 复用测试端口分配器获取显式端口后启动 Worker 注册服务 |

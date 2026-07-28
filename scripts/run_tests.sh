@@ -68,12 +68,12 @@ suite_regex() {
         master) echo '^dcp_master_.*' ;;
         worker) echo '^dcp_worker_.*' ;;
         bellhop) echo '^dcp_bellhop_.*' ;;
-        plugin) echo '^dcp_(model_(loader|registry|registration_helper|host_cli)|plugin_registration_session|plugin_host_(service|config)|plugin_execution_store)_test$' ;;
+        plugin) echo '^dcp_(model_(loader|registry|registration_helper|host_cli|host_worker_registration)|plugin_registration_session|plugin_host_(service|config)|plugin_execution_store)_test$' ;;
         standalone) echo '^dcp_standalone_.*' ;;
         scripts) echo '^dcp_scripts_.*' ;;
         http-e2e) echo '^dcp_http_e2e_test$' ;;
         unit) echo '^(dcp_smoke_test|dcp_common_(protocol_validation|operation_status|yaml_reader)_test|dcp_master_(config|channel_manager|worker_client|worker_directory|job_registry|worker_router|job_manager|worker_control_gateway|ha_config)_test|dcp_worker_(config|scheduler_client|execution_service|component|plugin_registry|task_coordinator|plugin_metadata_store)_test|dcp_(model_(loader|registry|registration_helper)|plugin_host_(service|config)|plugin_execution_store)_test|dcp_standalone_(config|worker_execution)_test|dcp_bellhop_(interface|params)_test)$' ;;
-        integration) echo '^(dcp_master_(http_service|http_payload_migration|worker_instance_routing)_test|dcp_(model_host_cli|plugin_registration_session)_test|dcp_bellhop_calculation_test)$' ;;
+        integration) echo '^(dcp_master_(http_service|http_payload_migration|worker_instance_routing)_test|dcp_(model_host_(cli|worker_registration)|plugin_registration_session)_test|dcp_bellhop_calculation_test)$' ;;
         system) echo '^(dcp_master_(end_to_end|ha_e2e)_test|dcp_bellhop_e2e_test|dcp_http_e2e_test|dcp_standalone_e2e_test)$' ;;
         *)
             echo "Unknown suite: $1" >&2

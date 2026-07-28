@@ -1,0 +1,309 @@
+/**
+ * @file ModelHostWorkerRegistrationTest.cpp
+ * @brief ModelHost 进程接入真实 Worker 注册入口的集成测试
+ */
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <optional>
+#include <spawn.h>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <brpc/server.h>
+#include <gtest/gtest.h>
+#include <signal.h>
+#include <sqlite3.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "Base/Uuid.h"
+#include "PluginManager/PluginRegService.h"
+#include "PluginManager/PluginRuntimeDirectory.h"
+#include "PortUtils.h"
+
+extern char** environ;
+
+namespace dcp {
+namespace {
+
+#ifndef DCP_MODEL_HOST_PATH
+#error "DCP_MODEL_HOST_PATH must be defined by CMake"
+#endif
+
+#ifndef DCP_TEST_ALGO_SO_PATH
+#error "DCP_TEST_ALGO_SO_PATH must be defined by CMake"
+#endif
+
+/**
+ * @class ScopedChildProcess
+ * @brief 管理测试启动的 ModelHost 子进程
+ */
+class ScopedChildProcess
+{
+public:
+    /** @brief 创建尚未启动子进程的守卫。 */
+    ScopedChildProcess() = default;
+
+    /** @brief 析构时确保子进程退出并被回收。 */
+    ~ScopedChildProcess() { Stop(); }
+
+    ScopedChildProcess(const ScopedChildProcess&) = delete;
+    ScopedChildProcess& operator=(const ScopedChildProcess&) = delete;
+
+    /**
+     * @brief 启动指定程序
+     * @param arguments argv，首项必须是可执行文件路径
+     * @return 启动成功时返回 true
+     */
+    bool Start(std::vector<std::string> arguments)
+    {
+        if (arguments.empty() || m_processId > 0) {
+            return false;
+        }
+        std::vector<char*> rawArguments;
+        rawArguments.reserve(arguments.size() + 1);
+        for (std::string& argument : arguments) {
+            rawArguments.push_back(argument.data());
+        }
+        rawArguments.push_back(nullptr);
+        return posix_spawn(&m_processId, rawArguments.front(), nullptr, nullptr, rawArguments.data(), environ) == 0;
+    }
+
+    /** @brief 请求子进程优雅退出，超时后强制终止。 */
+    void Stop()
+    {
+        if (m_processId <= 0) {
+            return;
+        }
+        if (kill(m_processId, SIGTERM) != 0) {
+            waitpid(m_processId, nullptr, WNOHANG);
+            m_processId = -1;
+            return;
+        }
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (std::chrono::steady_clock::now() < deadline) {
+            const pid_t waitResult = waitpid(m_processId, nullptr, WNOHANG);
+            if (waitResult == m_processId) {
+                m_processId = -1;
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        kill(m_processId, SIGKILL);
+        waitpid(m_processId, nullptr, 0);
+        m_processId = -1;
+    }
+
+private:
+    pid_t m_processId = -1;
+};
+
+/**
+ * @class WorkerRegistrationServer
+ * @brief 在动态回环端口暴露真实 Worker 注册服务
+ */
+class WorkerRegistrationServer
+{
+public:
+    /**
+     * @brief 创建注册服务
+     * @param registrationPort Worker 实时目录写入端口
+     */
+    explicit WorkerRegistrationServer(PluginRegistrationPort* registrationPort)
+        : m_service(registrationPort, 5000, FastHandshakeOptions())
+    {
+    }
+
+    /** @brief 析构时停止 Worker 注册服务。 */
+    ~WorkerRegistrationServer() { Stop(); }
+
+    WorkerRegistrationServer(const WorkerRegistrationServer&) = delete;
+    WorkerRegistrationServer& operator=(const WorkerRegistrationServer&) = delete;
+
+    /**
+     * @brief 启动 Worker 注册服务
+     * @return 启动成功时返回 true
+     */
+    bool Start()
+    {
+        if (m_server.AddService(&m_service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+            return false;
+        }
+        m_port = dcp::test::AllocateAvailablePort();
+        if (m_port <= 0) {
+            return false;
+        }
+        brpc::ServerOptions serverOptions;
+        serverOptions.idle_timeout_sec = -1;
+        return m_server.Start(m_port, &serverOptions) == 0;
+    }
+
+    /** @brief 停止 Worker 注册服务。 */
+    void Stop()
+    {
+        m_service.CancelPendingHandshakes();
+        if (m_server.IsRunning()) {
+            m_server.Stop(0);
+            m_server.Join();
+        }
+    }
+
+    /**
+     * @brief 获取 Worker 注册端点
+     * @return 回环地址与实际监听端口
+     */
+    std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_port); }
+
+private:
+    /**
+     * @brief 构造快速失败的测试 Handshake 策略
+     * @return Handshake 策略
+     */
+    static PluginHandshakeOptions FastHandshakeOptions()
+    {
+        PluginHandshakeOptions options;
+        options.maxAttempts = 20;
+        options.attemptTimeout = std::chrono::milliseconds(100);
+        options.totalBudget = std::chrono::seconds(3);
+        options.retryDelay = std::chrono::milliseconds(20);
+        return options;
+    }
+
+    PluginRegService m_service;
+    brpc::Server m_server;
+    int m_port = -1;
+};
+
+/**
+ * @brief 在限定时间内轮询条件
+ * @tparam TPredicate 无参数条件函数类型
+ * @param predicate 条件函数
+ * @param timeout 最大等待时间
+ * @return 条件在截止前成立时返回 true
+ */
+template <typename TPredicate>
+bool WaitUntil(TPredicate predicate, std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (predicate()) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return predicate();
+}
+
+/**
+ * @class ModelHostWorkerRegistrationTest
+ * @brief 创建真实模型包和权威数据库的集成测试夹具
+ */
+class ModelHostWorkerRegistrationTest : public ::testing::Test
+{
+protected:
+    /** @brief 创建临时模型包和 plugin.db。 */
+    void SetUp() override
+    {
+        m_temporaryDirectory = std::filesystem::temp_directory_path() /
+                               ("dcp-model-host-worker-" + std::to_string(static_cast<long long>(getpid())));
+        std::filesystem::remove_all(m_temporaryDirectory);
+        m_modelDirectory = m_temporaryDirectory / "model";
+        std::filesystem::create_directories(m_modelDirectory / "lib");
+        std::filesystem::copy_file(DCP_TEST_ALGO_SO_PATH, m_modelDirectory / "lib" / "libtest_algo.so");
+        WriteModelInfo();
+        CreatePluginDatabase();
+    }
+
+    /** @brief 删除测试临时目录。 */
+    void TearDown() override
+    {
+        std::error_code removeError;
+        std::filesystem::remove_all(m_temporaryDirectory, removeError);
+    }
+
+    /** @brief 写入使用稳定 C ABI 的模型元数据。 */
+    void WriteModelInfo()
+    {
+        std::ofstream modelInfoFile(m_modelDirectory / "model_info.json");
+        ASSERT_TRUE(modelInfoFile.is_open());
+        modelInfoFile << R"({
+            "name":"known_model",
+            "model_version":"V1.5",
+            "version":"V1.1",
+            "function_type":"PROPOGATION",
+            "theory":["RAYS"],
+            "institution":"研究所",
+            "operating_system":"KYLIN",
+            "dynamic_link_lib_name":"libtest_algo.so",
+            "calc_function_name":"DcpGetModelApiV1",
+            "calc_func_signature":"dcp_model_api_v1",
+            "function":["PROPOGATION_TL"]
+        })";
+    }
+
+    /** @brief 创建包含 plugin_id=7 的权威插件数据库。 */
+    void CreatePluginDatabase()
+    {
+        m_databasePath = m_temporaryDirectory / "plugin.db";
+        sqlite3* database = nullptr;
+        ASSERT_EQ(sqlite3_open(m_databasePath.c_str(), &database), SQLITE_OK);
+        constexpr const char* kDatabaseSql =
+            "CREATE TABLE plugin_info(id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);"
+            "CREATE TABLE model_info(plugin_id INTEGER PRIMARY KEY,function_type TEXT,theory TEXT,institution TEXT,"
+            "operating_system TEXT);"
+            "PRAGMA user_version=1;"
+            "INSERT INTO plugin_info VALUES(7,'model','known_model','1.5',1);"
+            "INSERT INTO model_info VALUES(7,'PROPOGATION','RAYS','研究所','KYLIN');";
+        char* errorMessage = nullptr;
+        const int executeResult = sqlite3_exec(database, kDatabaseSql, nullptr, nullptr, &errorMessage);
+        EXPECT_EQ(executeResult, SQLITE_OK) << (errorMessage == nullptr ? "" : errorMessage);
+        sqlite3_free(errorMessage);
+        EXPECT_EQ(sqlite3_close(database), SQLITE_OK);
+    }
+
+    std::filesystem::path m_temporaryDirectory;
+    std::filesystem::path m_modelDirectory;
+    std::filesystem::path m_databasePath;
+};
+
+TEST_F(ModelHostWorkerRegistrationTest, StartKnownModelRegistersThroughWorker)
+{
+    PluginRuntimeDirectory runtimeDirectory;
+    WorkerRegistrationServer workerServer(&runtimeDirectory);
+    ASSERT_TRUE(workerServer.Start());
+
+    const int modelHostPort = dcp::test::AllocateAvailablePort();
+    ASSERT_GT(modelHostPort, 0);
+    const std::string modelHostEndpoint = "127.0.0.1:" + std::to_string(modelHostPort);
+    ScopedChildProcess modelHostProcess;
+    ASSERT_TRUE(
+        modelHostProcess.Start({DCP_MODEL_HOST_PATH, "--model_dir=" + m_modelDirectory.string(),
+                                "--plugin_db=" + m_databasePath.string(), "--rpc=" + modelHostEndpoint,
+                                "--advertise=" + modelHostEndpoint, "--register_to=" + workerServer.Endpoint()}));
+
+    ASSERT_TRUE(WaitUntil([&runtimeDirectory]() { return runtimeDirectory.FindRoute("model/7").has_value(); },
+                          std::chrono::seconds(5)));
+    const std::optional<PluginRoute> route = runtimeDirectory.FindRoute("model/7");
+    ASSERT_TRUE(route.has_value());
+    EXPECT_EQ(route->routeKey, "model/7");
+    EXPECT_EQ(route->modelId, 7);
+    EXPECT_TRUE(IsValidUuid(route->instanceId));
+    EXPECT_EQ(route->advertisedEndpoint, modelHostEndpoint);
+    EXPECT_EQ(route->pluginVersion, "1.1");
+    EXPECT_EQ(route->pluginType, "model");
+    EXPECT_FALSE(route->metadataDigest.empty());
+    EXPECT_FALSE(route->modelInfo.empty());
+    ASSERT_EQ(route->functions.size(), 1U);
+    EXPECT_EQ(route->functions.front(), "PROPOGATION_TL");
+
+    modelHostProcess.Stop();
+    EXPECT_TRUE(WaitUntil([&runtimeDirectory]() { return runtimeDirectory.Count() == 0; }, std::chrono::seconds(2)));
+}
+
+}  // namespace
+}  // namespace dcp

@@ -49,6 +49,20 @@ dcp_add_gtest(dcp_model_registration_helper_test
     LIBS dcp::log dcp_plugin_registration
 )
 
+dcp_add_gtest(dcp_model_host_worker_registration_test
+    SOURCES integration/ModelHostWorkerRegistrationTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src
+             ${PROJECT_SOURCE_DIR}/src/worker
+             ${PROJECT_SOURCE_DIR}/test/common/integration
+    LIBS dcp::brpc dcp_worker_core SQLite::SQLite3
+)
+add_dependencies(dcp_model_host_worker_registration_test dcp_model_host dcp_test_algo)
+target_compile_definitions(dcp_model_host_worker_registration_test PRIVATE
+    DCP_MODEL_HOST_PATH="$<TARGET_FILE:dcp_model_host>"
+    DCP_TEST_ALGO_SO_PATH="$<TARGET_FILE:dcp_test_algo>"
+)
+set_tests_properties(dcp_model_host_worker_registration_test PROPERTIES TIMEOUT 30)
+
 dcp_add_gtest(dcp_plugin_registration_session_test
     SOURCES integration/RegistrationSessionTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/plugins/Registration
@@ -82,6 +96,7 @@ message(STATUS "  - dcp_model_loader_test (unit)")
 message(STATUS "  - dcp_model_registry_test (unit)")
 message(STATUS "  - dcp_model_registration_helper_test (unit)")
 message(STATUS "  - dcp_model_host_cli_test (integration)")
+message(STATUS "  - dcp_model_host_worker_registration_test (integration)")
 message(STATUS "  - dcp_plugin_registration_session_test (integration)")
 message(STATUS "  - dcp_plugin_host_service_test (unit)")
 message(STATUS "  - dcp_plugin_host_config_test (unit)")

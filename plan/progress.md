@@ -112,3 +112,13 @@ Phase 0：本地完成（构建/测试/冒烟/指纹基线）；生产 plugins.d
   operatingSystem，并断言结构化 actual/baseline 差异。
 - 增加五字段同时不匹配用例，确认 `Resolve` 一次返回完整、有稳定顺序的差异集合。
 - `dcp_model_registry_test` 12/12 通过；Debug 构建无新增警告；全量测试 45/45 通过（10.15s）。
+
+## Phase 2 HOST-01 真实 Worker 注册验收（2026-07-29）
+
+- 新增 `ModelHostWorkerRegistrationTest`：子进程启动真实 `dcp_model_host`，连接测试内真实 Worker
+  `PluginRegService`，并由 Worker 反向调用 ModelHost Handshake。
+- 断言 `route_key=model/7`、权威 modelId、实例 UUID、监听端点、运行版本、类型、摘要、模型元数据和算法列表。
+- 终止 ModelHost 后确认 `PluginRuntimeDirectory` 清空；子进程、服务、端口和临时模型包均由测试夹具回收。
+- 更新 plugin/integration suite 过滤规则；plugin suite 9/9 通过。
+- `./scripts/build.sh debug` 通过且无新增警告；`./scripts/run_tests.sh` 全量 46/46 通过（10.32s）。
+- Phase 2 的 REG-05 与 HOST-01 验收项全部关闭；下一阶段为 P1 的 Phase 2R 深模块纯重构。

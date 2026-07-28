@@ -39,12 +39,11 @@
 - institution 按研制单位区分（声学所/中山大学/中安/中海潮/哈工程），6 字段区分度有效。
 - 基线无包的 5 条旧记录（wb_range、_check、wb、-1、kraken_ioa）已随新 catalog 消失，无需决策。
 
-## 待办/遗留问题（不属当前范围，待用户确认）
+## 已关闭的 Phase 2 验收问题
 
-- Phase 2 的 HOST-01 要求用真实 Worker 注册入口验证完整 ModelHost 进程注册。目前已有
-  `RegistrationHelperTest`、`RegistrationSessionTest` 与 ModelHost CLI HOST-02 失败顺序测试分别覆盖请求构造、
-  注册会话和未知模型监听前失败，但尚缺一个把 ModelHost 进程与真实 Worker 注册入口串联起来的集成用例；
-  该项不影响 Phase 1R 收口，但在宣告 Phase 2 完成前必须补齐。
+- HOST-01 已由 `ModelHostWorkerRegistrationTest` 关闭：真实 `dcp_model_host` 子进程连接真实 Worker
+  `PluginRegService`，Worker 完成反向 Handshake 后写入 `PluginRuntimeDirectory`；ModelHost 退出后注册记录被清理。
+- REG-05 已覆盖五个可变身份字段逐项不匹配和多字段同时不匹配，确认返回完整、稳定顺序的结构化差异。
 
 ## 2026-07-29 `adfdbad` 提交后复审
 
@@ -52,8 +51,7 @@
   函数未按仓库规则写中文 Doxygen。
 - Standards 设计判断：ModelLoader 同时承担 JSON 解析、路径/ELF、动态加载、ABI 和并发控制，属于
   Divergent Change；列入 Phase 2R，不阻塞 Phase 2 功能验收。
-- Spec 缺口：REG-05 只覆盖 identityVersion，不足以证明 function_type/theory/institution/os 任一不匹配均拒绝。
-- Spec 缺口：HOST-01 仍缺真实 ModelHost 进程 → Worker `PluginRegService` → 反向 Handshake → Registry 的全链路测试。
+- 已关闭：REG-05 五字段差异矩阵及 HOST-01 真实注册全链路均已补齐并纳入回归测试。
 - 当前未提交的 config/Docker/install/stop/dev 修改是 Phase 4/5 的半成品；不能在 Phase 2 收口提交中混入，且
   现有内容仍保留 `plugins/model_manager/` 等过渡目录，必须按 Phase 5 最终结构重新审查。
 
