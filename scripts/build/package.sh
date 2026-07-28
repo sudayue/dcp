@@ -238,9 +238,11 @@ _package_docs() {
     local STAGE_DIR="$1"
 
     mkdir -p "${STAGE_DIR}/docs"
-    cp "${ROOT_DIR}/docs/architecture.md" "${ROOT_DIR}/docs/reference.md" "${STAGE_DIR}/docs/"
+    cp "${ROOT_DIR}/docs/architecture.md" "${ROOT_DIR}/docs/reference.md" \
+        "${ROOT_DIR}/docs/release-notes-2.1.1.md" "${STAGE_DIR}/docs/"
     echo "  docs/architecture.md"
     echo "  docs/reference.md"
+    echo "  docs/release-notes-2.1.1.md"
 }
 
 # 收尾：tar 打包 + 摘要输出
