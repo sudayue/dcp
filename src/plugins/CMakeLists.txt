@@ -62,10 +62,10 @@ install(EXPORT dcp_plugin_sdkTargets
     DESTINATION lib/cmake/dcp_plugin_sdk
 )
 
-# ========== ModelManager 可执行文件 ==========
+# ========== ModelHost 可执行文件 ==========
 
 add_subdirectory(Registration)
-add_subdirectory(ModelManager)
+add_subdirectory(ModelHost)
 
 # ========== 框架宿主 ==========
 

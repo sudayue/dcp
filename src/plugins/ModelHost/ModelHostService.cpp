@@ -1,9 +1,9 @@
 /**
- * @file ModelManagerService.cpp
- * @brief ModelManager 的 PluginRuntimeService 实现
+ * @file ModelHostService.cpp
+ * @brief ModelHost 的 PluginRuntimeService 实现
  */
 
-#include "ModelManagerService.h"
+#include "ModelHostService.h"
 
 #include <string>
 
@@ -40,13 +40,11 @@ dcp::plugin::v1::ExecutionState ToProtoExecutionState(ExecutionState state)
 
 }  // namespace
 
-ModelManagerService::ModelManagerService(std::unique_ptr<ModelLoader> loader, std::string instanceId,
-                                         std::string metadataDigest)
+ModelHostService::ModelHostService(std::unique_ptr<ModelLoader> loader, std::int64_t pluginId, std::string instanceId,
+                                   std::string metadataDigest)
     : m_loader(std::move(loader)),
-      m_routeKey("model/" + std::to_string(m_loader->GetCatalogId())),
-      m_pluginVersion(m_loader->GetVersion()),
-      m_modelInfoJson(m_loader->GetModelInfoJson()),
-      m_catalogId(m_loader->GetCatalogId()),
+      m_routeKey("model/" + std::to_string(pluginId)),
+      m_pluginVersion(m_loader->GetRuntimeVersion()),
       m_algorithms(m_loader->GetAlgorithms()),
       m_instanceId(std::move(instanceId)),
       m_metadataDigest(std::move(metadataDigest))
@@ -61,9 +59,19 @@ ModelManagerService::ModelManagerService(std::unique_ptr<ModelLoader> loader, st
         });
 }
 
-void ModelManagerService::Handshake(google::protobuf::RpcController* controller,
-                                    const dcp::plugin::v1::PluginHandshakeRequest* request,
-                                    dcp::plugin::v1::PluginHandshakeResponse* response, google::protobuf::Closure* done)
+bool ModelHostService::ValidateInstance(const std::string& routeKey, const std::string& instanceId,
+                                        dcp::v1::OperationStatus* status) const
+{
+    if (routeKey == m_routeKey && instanceId == m_instanceId) {
+        return true;
+    }
+    WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例身份不匹配", status);
+    return false;
+}
+
+void ModelHostService::Handshake(google::protobuf::RpcController* controller,
+                                 const dcp::plugin::v1::PluginHandshakeRequest* request,
+                                 dcp::plugin::v1::PluginHandshakeResponse* response, google::protobuf::Closure* done)
 {
     (void)controller;
     brpc::ClosureGuard guard(done);
@@ -84,16 +92,15 @@ void ModelManagerService::Handshake(google::protobuf::RpcController* controller,
     response->set_metadata_digest(m_metadataDigest);
 }
 
-void ModelManagerService::CalculateExecution(google::protobuf::RpcController* controller,
-                                             const dcp::plugin::v1::CalculateExecutionRequest* request,
-                                             dcp::plugin::v1::CalculateExecutionResponse* response,
-                                             google::protobuf::Closure* done)
+void ModelHostService::CalculateExecution(google::protobuf::RpcController* controller,
+                                          const dcp::plugin::v1::CalculateExecutionRequest* request,
+                                          dcp::plugin::v1::CalculateExecutionResponse* response,
+                                          google::protobuf::Closure* done)
 {
     (void)controller;
     brpc::ClosureGuard guard(done);
 
-    if (request->route_key() != m_routeKey || request->instance_id() != m_instanceId) {
-        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例身份不匹配", response->mutable_status());
+    if (!ValidateInstance(request->route_key(), request->instance_id(), response->mutable_status())) {
         return;
     }
     if (m_algorithms.empty()) {
@@ -116,9 +123,9 @@ void ModelManagerService::CalculateExecution(google::protobuf::RpcController* co
     INFOLOG("algorithm=%s payload_len=%zu", effectiveAlgorithm.c_str(), request->payload_json().size());
 
     std::string output;
-    int rc = 0;
+    int executionResult = 0;
     try {
-        rc = m_loader->Execute(request->payload_json(), output);
+        executionResult = m_loader->Execute(request->payload_json(), output);
     } catch (const std::exception& error) {
         WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "模型执行异常", response->mutable_status());
         ERRLOG("模型执行异常: %s", error.what());
@@ -129,9 +136,9 @@ void ModelManagerService::CalculateExecution(google::protobuf::RpcController* co
         ERRLOG("模型执行发生未知异常");
         return;
     }
-    if (rc != 0) {
-        WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "算法返回错误码 " + std::to_string(rc),
-                             response->mutable_status());
+    if (executionResult != 0) {
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR,
+                             "算法返回错误码 " + std::to_string(executionResult), response->mutable_status());
         return;
     }
 
@@ -148,16 +155,15 @@ void ModelManagerService::CalculateExecution(google::protobuf::RpcController* co
     INFOLOG("Execute succeeded: algorithm=%s", effectiveAlgorithm.c_str());
 }
 
-void ModelManagerService::StartExecution(google::protobuf::RpcController* controller,
-                                         const dcp::plugin::v1::StartExecutionRequest* request,
-                                         dcp::plugin::v1::StartExecutionResponse* response,
-                                         google::protobuf::Closure* done)
+void ModelHostService::StartExecution(google::protobuf::RpcController* controller,
+                                      const dcp::plugin::v1::StartExecutionRequest* request,
+                                      dcp::plugin::v1::StartExecutionResponse* response,
+                                      google::protobuf::Closure* done)
 {
     (void)controller;
     brpc::ClosureGuard guard(done);
 
-    if (request->route_key() != m_routeKey || request->instance_id() != m_instanceId) {
-        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例身份不匹配", response->mutable_status());
+    if (!ValidateInstance(request->route_key(), request->instance_id(), response->mutable_status())) {
         return;
     }
 
@@ -181,15 +187,14 @@ void ModelManagerService::StartExecution(google::protobuf::RpcController* contro
     }
 }
 
-void ModelManagerService::GetExecution(google::protobuf::RpcController* controller,
-                                       const dcp::plugin::v1::GetExecutionRequest* request,
-                                       dcp::plugin::v1::GetExecutionResponse* response, google::protobuf::Closure* done)
+void ModelHostService::GetExecution(google::protobuf::RpcController* controller,
+                                    const dcp::plugin::v1::GetExecutionRequest* request,
+                                    dcp::plugin::v1::GetExecutionResponse* response, google::protobuf::Closure* done)
 {
     (void)controller;
     brpc::ClosureGuard guard(done);
 
-    if (request->route_key() != m_routeKey || request->instance_id() != m_instanceId) {
-        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例身份不匹配", response->mutable_status());
+    if (!ValidateInstance(request->route_key(), request->instance_id(), response->mutable_status())) {
         return;
     }
 
@@ -208,7 +213,7 @@ void ModelManagerService::GetExecution(google::protobuf::RpcController* controll
     }
 }
 
-ExecutionOutcome ModelManagerService::ExecuteAsynchronously(const std::string& jobId, const std::string& payloadJson)
+ExecutionOutcome ModelHostService::ExecuteAsynchronously(const std::string& jobId, const std::string& payloadJson)
 {
     (void)jobId;
     dcp::plugin::v1::CalculateExecutionRequest request;
@@ -229,10 +234,10 @@ ExecutionOutcome ModelManagerService::ExecuteAsynchronously(const std::string& j
     return outcome;
 }
 
-void ModelManagerService::HealthCheck(google::protobuf::RpcController* controller,
-                                      const dcp::plugin::v1::PluginHealthCheckRequest* request,
-                                      dcp::plugin::v1::PluginHealthCheckResponse* response,
-                                      google::protobuf::Closure* done)
+void ModelHostService::HealthCheck(google::protobuf::RpcController* controller,
+                                   const dcp::plugin::v1::PluginHealthCheckRequest* request,
+                                   dcp::plugin::v1::PluginHealthCheckResponse* response,
+                                   google::protobuf::Closure* done)
 {
     (void)controller;
     (void)request;

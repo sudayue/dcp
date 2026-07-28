@@ -1,53 +1,90 @@
-# DCP Master 后续整改方案进度
+# Model 插件与插件数据库整改 — 进度日志
 
-## 2026-07-23
+## 会话：2026-07-28（方案评审与基线确认）
 
-- 已根据最新代码审查结论确定四项后续整改范围。
-- 已核对当前 Worker 执行 Proto、WorkerRouter、WorkerClient、WorkerExecutionServiceImpl、WorkerApp、WorkerDirectory 和 JobManager。
-- 已确认实例身份可直接来自现有 `WorkerDispatchTarget::workerInstanceId`。
-- 已确认 Worker 进程已有 `WorkerApp::m_workerInstanceId`，可注入 RPC 服务进行端到端校验。
-- 已确认 `SelectRoute()` 没有生产调用方，但多个测试仍需迁移。
-- 已确认 `JobIdGenerator` 已支持注入，可稳定覆盖冲突恢复与耗尽路径。
-- 已将整改拆分为七个可验证 Phase（Phase 0–6），并为每阶段定义测试、完成条件和建议提交。
+- 评审《DCP_Model插件与插件数据库整体整改可执行计划.md》：逐条核实文档断言与源码一致（catalog_id 扩散、
+  proto 字段、route_key 主键、ctl 推导地址错误、dcp.yaml 配置、18 条 models）。
+- 提出并落实三点补齐：
+  1. 基线从 54ae88b 重核至 51c780a（package.sh 有变更；发现 `_package_docs` 残留 README.txt 引用）；
+  2. Normalizer 职责任务化（DCP-PDB-0203 扩展）；
+  3. 新增 verify 离线预检（DCP-PDB-0207、§6.5、HOST-04、CI/发布顺序/风险表/DoD 同步）。
+- 用户提供最新 catalog（V1.5 × 14 条，提交 d554927），重新验证：13/13 模型包匹配成功。
+- 用户决议：id=14 为测试占桩剔除；ID 全量以当前 catalog 为准；catalog 已提交；更新计划文档。
+- 文档同步 15 处（基线 13 条、ID 重映射说明、ModelPackageInfo、Normalizer 语义、dcp-plugins verify 白名单）。
+- 加载 cpp-coding-standards 技能：后续 C++ 工作按仓库规范 + 技能优先级执行。
+- 加载 planning-with-files-zh 技能：归档上一任务（Master 整改，已完成）规划文件至
+  `plan/archive/master-refactor-2026-07/`，新建本任务规划文件。
 
 ## 当前状态
 
 ```text
-整改方案编写：complete
-源码实施：complete
+方案文档：已确认 / 可执行（与 51c780a + d554927 基线一致）
+Phase 0：本地完成（构建/测试/冒烟/指纹基线）；生产 plugins.db 与二进制采集待运维回填
+下一步：Phase 1（数据库基线与生成，DCP-PDB-0101~0105）
 ```
 
 ## 验证记录
 
-本次仅输出整改方案，未修改 DCP 源码，未运行构建或测试。正式实施必须从 Phase 0 基线门禁开始。
+- 本阶段仅文档与调研工作，未修改源码，未运行构建/测试。
+- catalog 匹配验证脚本结果见 findings.md「catalog 与模型包匹配验证」。
 
-## 实施会话：2026-07-23
+## Phase 0 基线（2026-07-28，HEAD=d554927）
 
-- 用户已纠正方案存放位置，`plan/` 已移动到 DCP 当前工作区。
-- 已读取 implement、TDD、C++ 编码规范及相关测试/兼容性参考。
-- 已确认测试 seam：WorkerClient、WorkerExecutionServiceImpl、WorkerDirectory、JobManager 和现有 Master 集成测试。
-- Phase 0 完成：基线 HEAD 为 `7dc7083`，Debug 构建通过，32/32 全量测试通过（8.24 秒）。
-- 已记录并隔离用户原有 `.gitignore`、配置和审查报告文件；新增 `plan/` 属于本任务。
-- Phase 1 TDD RED：Worker 服务与 WorkerClient 测试因缺少 Proto 字段和新服务构造参数而按预期编译失败。
-- Phase 2 GREEN：Proto 追加字段，WorkerClient 传递固定实例 ID，WorkerExecutionServiceImpl 在调用组件前拒绝空 ID 和错实例，WorkerApp 注入当前实例。
-- Worker 服务 9/9、WorkerClient 3/3 定向测试通过。
-- Phase 2 Debug 完整构建通过，32/32 全量测试通过（8.32 秒），无新增编译警告。
-- Phase 3 已删除 `SelectRoute()` 声明与实现，测试全部改为显式断言 Ready/NotFound/Unavailable。
-- WorkerDirectory 21/21、StandaloneWorkerExecution 5/5 定向测试通过；Debug 构建及 32/32 全量测试通过（8.50 秒）。
-- Phase 4 TDD RED 由四个冲突行为测试稳定复现；GREEN 后 JobManager 14/14 定向测试通过。
-- PENDING 与 FAILED 记录均最多尝试生成三次；选路只执行一次，插入成功后只分发一次，耗尽返回空 Job ID。
-- Phase 4 Debug 构建及 32/32 全量测试通过（8.28 秒）。
-- Phase 5 已同步配置加载入口与 Worker 执行实例校验职责，并清理 `src/standalone/README.md` 中同类遗留。
-- Phase 5 Debug 构建及 32/32 全量测试通过（8.11 秒）。
-- Phase 6 最终格式化、Debug/Release、全量测试与两轴审查进行中。
-- 首轮 Spec 复审发现缺少 `WorkerClient → RPC → 新 Worker 实例` 完整链路测试；已新增
-  `dcp_master_worker_instance_routing_test`，覆盖同 endpoint 新实例拒绝旧绑定的三类请求。
-- 首轮 Standards 复审发现 GetTask 实例不匹配被折叠为普通未刷新；`RefreshTaskResult` 现传播远端 code/message，
-  JobManager 会立即失败旧实例绑定 Job。
-- 同步将必需 `OperationStatus` 输出改为引用、明确可空 WorkerComponent 语义，并合并重复的三入口服务测试。
-- 审查整改 TDD RED 因 RefreshTaskResult 尚无 code/message 编译失败；GREEN 后实例集成 1/1、JobManager 15/15、
-  WorkerClient 3/3、WorkerRouter 4/4、WorkerExecutionService 5/5 通过。
-- 新集成目标已加入 `run_tests.sh --suite integration`，integration suite 3/3 通过。
-- 最终 Debug、Release 构建通过，33/33 全量测试通过（8.22 秒），无新增编译警告。
-- clang-format dry-run、`bash -n scripts/run_tests.sh` 与 `git diff --check` 通过。
-- Standards 与 Spec 最终复审均无剩余问题；四项整改全部完成。
+- Debug 构建通过（exit=0，无编译警告）：`plan/baseline/build_debug_2026-07-28.log`
+- 全量测试 40/40 通过（11.05s）：`plan/baseline/tests_2026-07-28.log`
+- Standalone e2e 通过、分布式 http e2e 通过：`plan/baseline/e2e_smoke_2026-07-28.log`
+  （首次相对路径调用失败，改用绝对路径 `--build-dir "$PWD/build/debug"` 后通过，错误已记录）
+- 二进制 SHA256（debug）：dcp_master f2560075…、dcp_worker cd7d58cc…、
+  dcp_standalone dbc2644b…、dcp_model_manager 6d8a4a4e…（全量见 plan/baseline/production_collection.md）
+- 本地无 plugins.db；生产采集命令与判定规则已备妥：`plan/baseline/production_collection.md`
+- Conan sqlite3 CLI 3.45.0 可用（需 LD_LIBRARY_PATH 指向其 lib 目录）
+
+## Phase 1 数据库基线与生成（2026-07-28，DCP-PDB-0101~0105）
+
+- 新增 `resources/db/plugin_schema.sql`（Schema v1，按方案 §5.1 原文）；
+  `resources/db/plugin_data.sql`（13 条正式模型，id 1-13，版本去 V 前缀，id=14 占桩剔除）。
+- 新增 `scripts/build/generate_plugin_db.py`：临时文件 + os.replace 原子落位，校验 V-DB-01~09，
+  `--expect-model-count 13` 数量门禁，失败中文报错非零退出。
+- `scripts/build/package.sh` 新增 `_generate_plugin_db()`，distributed/standalone 两模式 staging/data/ 生成 plugin.db。
+- 新增 `test/scripts/test_generate_plugin_db.py`（14 用例：DB-01~05、DATA-01~04 + 生成器失败用例），
+  注册为 CTest `dcp_scripts_plugin_db_test`；`run_tests.sh` 新增 `scripts` suite。
+- AGENTS.md 目录结构补充 `resources/db/`。
+- 验证：生成器成功；新测试 14/14；`--suite scripts` 1/1；Debug 构建通过；
+  distributed/standalone 打包成功且包内含 data/plugin.db（13 条，user_version=1，integrity ok）；
+  全量测试 41/41 通过。
+- 实测结论：`PRAGMA user_version = 1` 在事务内生效（SQLite 3.46.1），§5.1 无需调整。
+- 现状留待 Phase 5：包内仍含 plugins/model_manager/conf/PROPOGATION.json（旧 `_package_model_manager` 逻辑）。
+- 建议提交（待用户确认）：`database: add plugin schema, baseline data and generator`
+- 用户行宽反馈：120 列才换行（非 80）。Phase 1 四个新增/修改文件已按 120 列重排（决策 R-06），
+  重排后生成器、14 用例、`--suite scripts` 全部通过；四个文件无超 120 列行。
+
+## Phase 1R 评审整改（2026-07-28）
+
+- 用户确认执行代码评审整改。
+- 聚焦测试缝：数据库生成器 CLI、ModelRegistry 公共解析接口、注册请求构造接口、ModelHost CLI。
+- 复现当前阻断：`./scripts/build.sh debug` 在 CMake 生成阶段失败，原因是测试仍引用已删除的
+  `src/plugins/ModelManager/Loader/ModelLoader.cpp`。
+- 数据库 Python 测试当前 14/14 通过，但未覆盖非连续 ID；ModelHost 新源码 clang-format dry-run 失败。
+- 数据库生成器改为默认严格校验 13 条及 ID 全集 1-13，新增非连续 ID 失败用例；15/15 通过。
+- 新增独立 `ModelPackageInfo` 身份领域类型，显式区分 identityVersion 与 runtimeVersion。
+- ModelRegistry 改为单次返回结构化 `ModelResolutionResult`，SQLite open/exec/prepare/bind/step 均检查返回值。
+- RegistrationHelper 改用 `ModelRegistrationInput`，区分未请求注册、非法参数和 int32 兼容范围错误。
+- 修复测试 CMake 的旧 ModelManager 路径，新增 Registry 与 RegistrationHelper 测试。
+- Debug 全量构建通过；plugin suite 7/7 通过。
+- 新增 dcp_model_host CLI 集成测试，覆盖 input 无 DB、服务缺 DB、注册无监听、已知/未知/禁用/字段差异、
+  plugin.db 只读不变；ModelHost 聚焦测试 4/4 目标通过。
+- CLI 参数组合集中校验：input/verify/listener 互斥，register_to 必须有 listener，advertise 必须有 register_to。
+- clang-format dry-run、Python 编译、bash 语法、git diff check 通过；scripts suite 1/1 通过。
+- plugin suite 首次质量门禁为 7/8，既有 RegistrationSessionTest 因 `127.0.0.1:0` 监听失败，待单独复核。
+- RegistrationSessionTest 单独重跑通过；integration suite 4/4 通过。
+- `./scripts/build.sh debug` 通过，无新增编译警告；`./scripts/run_tests.sh` 全量 44/44 通过。
+- distributed/standalone debug 打包均成功，两个 staging 均原子生成含 13 条连续 ID 的 data/plugin.db；
+  旧 model_manager/Catalog/ZIP 内容按修订计划明确留待 Phase 5，不作为本阶段正式发布验收。
+- 终审整改：生成器删除可绕过固定基线的数量参数，始终强制 13 条且 ID 集合为 1-13。
+- ModelLoader 将算法库严格限制在模型包 `lib/` 内，拒绝绝对路径、任意父目录组件和符号链接越界；文件系统
+  错误均转为受控失败。移除无效的运行期 `LD_LIBRARY_PATH` 注入，要求算法库使用 `$ORIGIN` RUNPATH。
+- 稳定 C ABI 与遗留 cstr ABI 返回缓冲区均在取得指针后立即交由 RAII 守卫，异常路径不再泄漏插件内存。
+- plugin_id 的 Phase 2 int32 兼容检查前移到监听启动前；新增公共边界测试与 CLI 启动顺序测试。
+- ModelHostService 抽取实例身份校验，补齐新公共 C++ 接口的中文 Doxygen 注释并统一语义命名。
+- 新增 HOST-02 失败顺序测试：未知模型以 `--rpc` 服务模式在出现任何监听日志前退出。
+- 最终 Debug 构建通过且无编译警告；`./scripts/run_tests.sh` 全量 44/44 通过（9.79s）。

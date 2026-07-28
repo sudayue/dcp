@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # =============================================================================
-# model-manager-ctl — dcp_model_manager 模型管理脚本
+# model-manager-ctl — dcp_model_host 模型管理脚本
 # =============================================================================
 #
 # 由 dcp-plugins 调用，管理 plugins/model_manager/models/ 下的所有模型。
-# 每个模型（model_info.json）对应一个独立的 dcp_model_manager 进程。
+# 每个模型（model_info.json）对应一个独立的 dcp_model_host 进程。
 #
 # start 即 supervisor：启动全部模型后持续监控，崩溃自动重拉。
 # --daemon 使其后台运行并写 PID 文件，由 stop 精确清理。
@@ -34,7 +34,7 @@ SELF_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 MODEL_MGR_DIR="$(cd "${SELF_DIR}/.." && pwd)"   # plugins/model_manager/
 DCP_HOME="$(cd "${MODEL_MGR_DIR}/../.." && pwd)" # DCP 安装根目录
 MODELS_DIR="${MODEL_MGR_DIR}/models"
-MODEL_MANAGER_BIN="${SELF_DIR}/dcp_model_manager"
+MODEL_HOST_BIN="${SELF_DIR}/dcp_model_host"
 
 cd "${DCP_HOME}"
 export LD_LIBRARY_PATH="${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}"
@@ -50,12 +50,9 @@ WORKER_PORT=$(awk '/^standalone:/{f=1;next} /^[a-zA-Z]/{f=0} f&&/^[[:space:]]*po
 WORKER_PORT="${WORKER_PORT:-8710}"
 DCP_REGISTER_TO="127.0.0.1:${WORKER_PORT}"
 
-# 可选 catalog（plugins/model_manager/conf/PROPOGATION.json）
-CATALOG_FLAG=""
-catalog_file="${MODEL_MGR_DIR}/conf/PROPOGATION.json"
-if [[ -f "${catalog_file}" ]]; then
-    CATALOG_FLAG="--catalog ${catalog_file}"
-fi
+# 插件权威数据库（模型身份解析必需；服务模式缺失时 dcp_model_host 启动即失败）
+PLUGIN_DB="${DCP_HOME}/data/plugin.db"
+PLUGIN_DB_FLAG="--plugin_db ${PLUGIN_DB}"
 
 # ---- 参数解析 ----
 DAEMON=false
@@ -110,11 +107,11 @@ launch_model() {
 
     # shellcheck disable=SC2086
     nohup env LD_LIBRARY_PATH="${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}" \
-        "${MODEL_MANAGER_BIN}" \
+        "${MODEL_HOST_BIN}" \
         --model_dir "${base_dir}" \
         --rpc "0.0.0.0:${port}" \
         --register_to "${DCP_REGISTER_TO}" \
-        ${CATALOG_FLAG} \
+        ${PLUGIN_DB_FLAG} \
         > "${LOG_DIR}/${name}.log" 2>&1 &
 }
 

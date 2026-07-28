@@ -204,8 +204,7 @@ class TestGeneratePluginDbFailures(PluginDbTestBase):
         with open(data_path, "w", encoding="utf-8") as f:
             f.write(data_text)
         return subprocess.run(
-            [sys.executable, GENERATOR, "--schema", schema_path, "--data", data_path, "--output", output_path,
-             "--expect-model-count", "1"],
+            [sys.executable, GENERATOR, "--schema", schema_path, "--data", data_path, "--output", output_path],
             capture_output=True, text=True)
 
     def test_broken_schema_fails(self):
@@ -252,12 +251,27 @@ class TestGeneratePluginDbFailures(PluginDbTestBase):
         result = self.run_generator(read_text(SCHEMA_SQL), data_sql_two)
         self.assertNotEqual(result.returncode, 0)
 
+    def test_non_contiguous_model_ids_fail(self):
+        """Model 数量正确但 ID 不是连续的 1..N 时生成器非零退出。"""
+        statements = ["BEGIN IMMEDIATE;"]
+        for model_id in range(2, 15):
+            statements.append(
+                "INSERT INTO plugin_info (id, type, name, version, enabled) "
+                f"VALUES ({model_id}, 'model', 'm{model_id}', '1.0', 1);")
+            statements.append(
+                "INSERT INTO model_info (plugin_id, function_type) "
+                f"VALUES ({model_id}, 'PROPOGATION');")
+        statements.append("COMMIT;")
+        data_sql = "\n".join(statements)
+        result = self.run_generator(read_text(SCHEMA_SQL), data_sql)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ID 集合", result.stderr)
+
     def test_baseline_generation_succeeds(self):
         """使用仓库基线 SQL 时生成器成功，且产物通过完整性校验。"""
         output_path = os.path.join(self._tmp.name, "baseline", "plugin.db")
         result = subprocess.run(
-            [sys.executable, GENERATOR, "--schema", SCHEMA_SQL, "--data", DATA_SQL, "--output", output_path,
-             "--expect-model-count", str(EXPECTED_MODEL_COUNT)],
+            [sys.executable, GENERATOR, "--schema", SCHEMA_SQL, "--data", DATA_SQL, "--output", output_path],
             capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         conn = sqlite3.connect(output_path)

@@ -1,43 +1,63 @@
-# DCP Master 后续整改调研记录
+# Model 插件与插件数据库整改 — 调研发现
 
-## 当前事实
+## 代码现状（已核实，基线 51c780a）
 
-- 当前基线提交：`7dc7083 fix(master): 补齐查询错误响应并同步文档`。
-- `worker_execution.proto` 的 `StartTaskRequest`、`CalculateTaskRequest`、`GetTaskRequest` 尚未携带预期 Worker 实例 ID。
-- `WorkerRouter` 在发起调用前通过 `WorkerDirectory::IsWorkerAvailable(endpoint, instanceId)` 检查会话，但检查与 RPC 之间仍存在 endpoint 被新实例接管的窗口。
-- `WorkerClient` 已经持有包含 `endpoint + workerInstanceId` 的 `WorkerDispatchTarget`，无需增加新的 Master 侧身份来源。
-- `WorkerExecutionServiceImpl` 当前只持有 `WorkerComponent*`，需要由 `WorkerApp` 注入其已有的 `m_workerInstanceId`。
-- Master ↔ Worker 内部 Proto 不承诺滚动升级兼容，因此可以对空 `expected_worker_instance_id` 采用拒绝语义。
-- `WorkerDirectory::SelectRoute()` 生产代码无调用方，现有调用集中在 WorkerDirectory 与 Standalone 测试；生产路径使用可区分 `kNotFound`、`kUnavailable` 的 `SelectRouteForTask()`。
-- `JobManager::StartJob()` 在 Registry 插入失败时返回刚生成的 Job ID；注入重复生成器时，该 ID 可能属于已有任务。
-- `JobIdGenerator` 已可注入，能够编写无随机性的冲突测试。
-- `docs/architecture.md` 仍提及当前不存在的 `MasterConfig.cpp`、`WorkerConfig.cpp`、`StandaloneConfig.cpp`。
+- `catalog_id` 全链路扩散：src 下 19 个文件、52 处（ModelManager、Worker、Master、Standalone、两个 proto）。
+- Proto 字段：`plugin_registration.proto:13` 为 `int32 catalog_id = 2`；
+  `worker_control.proto:66` 为 `int32 catalog_id = 3`。int32→int64 保字段号 wire 兼容（同为 varint）。
+- `PluginMetadataStore.cpp:106` 以 `route_key TEXT PRIMARY KEY` 建表，同路由多实例互相覆盖。
+- `model-manager-ctl:49-51` 从 `standalone.port`（默认 8710）推导注册地址，
+  而 Worker endpoint 是 8720 —— 分布式注册目标错误属实。
+- `dcp.yaml:45,90` 配置 `plugin_database_path: data/plugins.db`；`dcp.yaml:106` 配置 `plugin.catalog_path`。
+- `ModelLoader.h:52,69`：`m_catalogId = -1`、`GetCatalogId()`；
+  `ModelLoader.cpp:208,219,267`：ExtractModelField / ParseBenchmarkCatalog / MatchSingleModel。
+- ModelLoader 只暴露规范化展示名（小写、非字母数字转 `_`）、version、原始 modelInfoJson；
+  **不暴露** theory/institution/operating_system 原始字段 → 需新增 ModelPackageInfo。
+- `ModelManagerService.cpp:46` 现行 route_key 已是 `"model/" + catalogId` 形式，与目标 `model/<plugin_id>` 一致。
+- sqlite3/3.45.0 已是 Conan 依赖（`conanfile.py:42`）；
+  PluginMetadataStore 使用裸 sqlite3 C API，ModelRegistry 可复用（dcp_model_host 目标需增加链接）。
+- package.sh（51c780a 后）`_package_model_manager` 仍打包 PROPOGATION.json、extract-plugins.sh、zips/；
+  `_package_docs` 残留对已删除 `config/README.txt` 的引用（有 -f 守卫不报错）。
+- config/ 目录现仅剩 `PROPOGATION.json` 与 `dcp.yaml`
+  （README.txt、bellhop_default.json、model_info.json 已于 51c780a 删除）。
 
-## 推荐错误语义
+## 控制链路（已核实）
 
-| 场景 | OperationCode | 原因 |
-|------|---------------|------|
-| expected ID 为空 | `INVALID_ARGUMENT` | 请求缺少必需身份约束 |
-| expected ID 与当前实例不匹配 | `UNAVAILABLE` | 固定目标会话已失效，不应由新实例执行 |
-| Job ID 冲突重试耗尽 | `INTERNAL_ERROR` | 服务端无法建立唯一 Job 记录 |
+- `dcpctl -p` → `dcp-plugins` → `model-manager-ctl` → `dcp_model_manager`（dcpctl:130,156,170；dcp-plugins:21）。
+- `dcp-plugins:36` 白名单仅 `start|stop|status|restart`，verify 需加入白名单才能经代理直达。
 
-## 必须保持的既有语义
+## catalog 与模型包匹配验证（2026-07-28，脚本实测）
 
-- StartTask 失败不跨 Worker 重试。
-- Job 创建前先建立固定 `WorkerBinding`，成功插入后才分发。
-- 路由不存在返回 `NOT_FOUND`，存在可用能力但满载返回 `UNAVAILABLE`。
-- 提前到达的终态事件不被后续分发失败覆盖。
-- 主动刷新不修改 accepted event revision。
-- Standalone 本地 Worker 不受分布式快照 TTL 影响。
-- 同负载 Worker 轮询策略不变。
+- 旧 catalog（V1.4 × 18 条）下 13 个模型包（全 V1.5）**全部匹配失败**，现行动态匹配同样是 -1。
+- 新 catalog（d554927，V1.5 × 14 条）下 **13/13 全部匹配成功**，一一命中 id 1-13。
+- id=14 为测试占桩（name 字段即字符串 "14"，中国船舶715所），无对应包，不导入基线。
+- ID 与历史 catalog 全量重映射（例：am_bellhop_kylin_lib_IOA 旧 id=16 → 新 id=1），
+  升级后 route_key 随之变化，需写入发布说明。
+- 匹配字段语义：name / model_version（去 V/v 前缀）/ function_type / theory / institution / operating_system；
+  包内 theory 为单元素数组（`["RAYS"]`），按现行 ExtractFieldValue 语义取首元素；
+  model_info.json 的 `_memo` 注明"列表表示可多选/没有限制"。
+- institution 按研制单位区分（声学所/中山大学/中安/中海潮/哈工程），6 字段区分度有效。
+- 基线无包的 5 条旧记录（wb_range、_check、wb、-1、kraken_ioa）已随新 catalog 消失，无需决策。
 
-## 工作区边界
+## 待办/遗留问题（不属当前范围，待用户确认）
 
-实施前必须重新执行 `git status --short`。当前 DCP 工作区仍有用户未提交内容，至少包括：
+- Phase 2 的 HOST-01 要求用真实 Worker 注册入口验证完整 ModelHost 进程注册。目前已有
+  `RegistrationHelperTest`、`RegistrationSessionTest` 与 ModelHost CLI HOST-02 失败顺序测试分别覆盖请求构造、
+  注册会话和未知模型监听前失败，但尚缺一个把 ModelHost 进程与真实 Worker 注册入口串联起来的集成用例；
+  该项不影响 Phase 1R 收口，但在宣告 Phase 2 完成前必须补齐。
 
-- `.gitignore`
-- `config/PROPOGATION.json`
-- `config/model_info.json`
-- `docs/DCPMaster模块重构代码审查报告.md`
+## 2026-07-28 Phase 1/2 代码评审结论
 
-不得覆盖、格式化、暂存或提交这些无关文件。
+- Phase 1 的生成器没有严格校验 ID 全集为 1-13，数量校验还是可选项；DATA-03 仅抽查 1、5、13。
+- DCP-PDB-0104 与 Phase 5 存在阶段冲突：Phase 1 声称正式包只有 plugin.db，但旧 Catalog/ZIP 清理由 Phase 5 承担。
+- 当前工作区已经进入 Phase 2，测试 CMake 仍引用已删除的 ModelManager 路径，Debug 配置失败。
+- ModelRegistry 忽略 SQLite bind/exec/step 错误；ModelLoader 对错误 JSON 字段类型缺少异常边界。
+- RegistrationHelper 的九参数接口形成数据泥团，并存在 int64 pluginId 未检查窄化到 int32 catalog_id。
+- `version` 与 `model_version` 分别表示运行协议版本和模型身份版本，方案需要明确两者不是同一领域字段。
+- 现有 model_info 样本中 `model_version=V1.5`、`version=V1.1`；前者参与 plugin.db 身份解析，后者被上报为
+  `plugin_version` 并参与 Handshake。Phase 1R 将在类型和文档中显式区分 identityVersion/runtimeVersion。
+- 终审发现 ModelLoader 原先允许 `dynamic_link_lib_name` 通过绝对路径、父目录或符号链接逃逸模型包；同时，
+  glibc 不保证运行期修改 `LD_LIBRARY_PATH` 会影响后续 `dlopen`。Phase 1R 已将算法库严格约束在模型包 `lib/`
+  内，并拒绝 `ld_library_path`，要求第三方算法库使用基于 `$ORIGIN` 的 RUNPATH 声明传递依赖。
+- Phase 2 兼容字段 `catalog_id` 仍为 int32；权威 plugin_id 超界检查必须发生在 `brpc::Server::Start` 前，
+  不能等监听成功后构造注册请求时再失败。现已暴露统一兼容性判定并在监听前调用。

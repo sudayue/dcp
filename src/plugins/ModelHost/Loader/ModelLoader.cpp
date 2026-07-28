@@ -9,14 +9,13 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <unistd.h>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -38,16 +37,82 @@ namespace {
 /// metadataDigest 取 SHA256 前 N 字节（2N hex 字符）。16 字节 = 128 bit，碰撞面足够。
 constexpr int kMetadataDigestBytes = 16;
 
+/**
+ * @brief 解析模型包内路径并拒绝绝对路径、父目录穿越及符号链接越界
+ * @param packageRoot 已存在的模型包根目录
+ * @param relativePath model_info.json 声明的相对路径
+ * @param resolvedPath 输出规范化后的真实路径
+ * @param error 输出中文错误信息
+ * @return 路径存在且位于模型包内时返回 true
+ */
+bool ResolveContainedPath(const fs::path& packageRoot, const fs::path& relativePath, fs::path& resolvedPath,
+                          std::string& error)
+{
+    if (relativePath.empty() || relativePath.is_absolute()) {
+        error = "模型包路径必须是非空相对路径: " + relativePath.string();
+        return false;
+    }
+    for (const auto& pathComponent : relativePath) {
+        if (pathComponent == "..") {
+            error = "模型包路径禁止包含父目录组件: " + relativePath.string();
+            return false;
+        }
+    }
+
+    std::error_code filesystemError;
+    const fs::path canonicalRoot = fs::canonical(packageRoot, filesystemError);
+    if (filesystemError) {
+        error = "无法解析模型包目录: " + packageRoot.string() + ": " + filesystemError.message();
+        return false;
+    }
+    resolvedPath = fs::canonical(canonicalRoot / relativePath, filesystemError);
+    if (filesystemError) {
+        error = "无法解析模型包内路径: " + relativePath.string() + ": " + filesystemError.message();
+        return false;
+    }
+
+    auto rootComponent = canonicalRoot.begin();
+    auto candidateComponent = resolvedPath.begin();
+    for (; rootComponent != canonicalRoot.end(); ++rootComponent, ++candidateComponent) {
+        if (candidateComponent == resolvedPath.end() || *candidateComponent != *rootComponent) {
+            error = "模型包路径越界: " + relativePath.string();
+            return false;
+        }
+    }
+    return true;
+}
+
 // ===== model_info.json 解析 =====
+
+/// 提取字段原始字符串：字符串原样返回；数组取首个字符串元素原样返回；其余返回空串
+std::string ExtractRawField(const nlohmann::json& modelJson, const char* key)
+{
+    if (!modelJson.contains(key)) {
+        return "";
+    }
+    const auto& value = modelJson[key];
+    if (value.is_string()) {
+        return value.get<std::string>();
+    }
+    if (value.is_array()) {
+        for (const auto& element : value) {
+            if (element.is_string()) {
+                return element.get<std::string>();
+            }
+        }
+    }
+    return "";
+}
 
 struct ParsedModelInfo
 {
     std::string name;
-    std::string pluginVersion;
+    std::string runtimeVersion;
     std::string libraryName;
     std::string calcFunctionName;
     std::string signature;
     std::string ldLibraryPath;
+    ModelPackageInfo packageInfo;
     std::vector<std::string> algorithms;
     size_t maxPayloadBytes = 16 * 1024 * 1024;
     size_t maxResultBytes = 32 * 1024 * 1024;
@@ -58,7 +123,7 @@ struct ParsedModelInfo
     {
         name = modelJson.value("name", "");
         if (name.empty()) {
-            error = "model_info.json missing 'name' field";
+            error = "model_info.json 缺少 name 字段";
             return false;
         }
 
@@ -66,15 +131,27 @@ struct ParsedModelInfo
         if (!version.empty() && (version[0] == 'V' || version[0] == 'v')) {
             version = version.substr(1);
         }
-        pluginVersion = version;
+        runtimeVersion = version;
+
+        // 身份解析原始 6 字段（未规范化）：version 取 model_version，缺失时回退 version
+        // （与历史 catalog 匹配契约一致）；规范化统一由 ModelRegistry 执行。
+        packageInfo.name = name;
+        packageInfo.identityVersion = ExtractRawField(modelJson, "model_version");
+        if (packageInfo.identityVersion.empty()) {
+            packageInfo.identityVersion = ExtractRawField(modelJson, "version");
+        }
+        packageInfo.functionType = ExtractRawField(modelJson, "function_type");
+        packageInfo.theory = ExtractRawField(modelJson, "theory");
+        packageInfo.institution = ExtractRawField(modelJson, "institution");
+        packageInfo.operatingSystem = ExtractRawField(modelJson, "operating_system");
 
         // function[] 原样作为算法名；缺失/空则回退 [name]。
         // 算法名仅作插件侧"是否在册"校验，不参与 Master/Worker 路由（路由按 plugin_id），
         // 故无需构造可读/带命名空间的名称。
         if (modelJson.contains("function") && modelJson["function"].is_array()) {
-            for (const auto& func : modelJson["function"]) {
-                if (func.is_string())
-                    algorithms.push_back(func.get<std::string>());
+            for (const auto& functionEntry : modelJson["function"]) {
+                if (functionEntry.is_string())
+                    algorithms.push_back(functionEntry.get<std::string>());
             }
         }
         if (algorithms.empty()) {
@@ -119,29 +196,33 @@ bool ReadFileContent(const fs::path& path, std::string& content, std::string& er
 {
     std::ifstream fileStream(path, std::ios::ate | std::ios::binary);
     if (!fileStream.is_open()) {
-        error = "failed to open: " + path.string();
+        error = "无法打开文件: " + path.string();
         return false;
     }
-    std::ifstream::pos_type pos = fileStream.tellg();
-    if (pos < 0) {
-        error = "tellg failed: " + path.string();
+    const std::ifstream::pos_type fileSize = fileStream.tellg();
+    if (fileSize < 0) {
+        error = "无法读取文件长度: " + path.string();
         return false;
     }
-    content.resize(static_cast<size_t>(pos));
+    content.resize(static_cast<size_t>(fileSize));
     fileStream.seekg(0);
-    fileStream.read(&content[0], static_cast<std::streamsize>(content.size()));
+    fileStream.read(content.data(), static_cast<std::streamsize>(content.size()));
+    if (!fileStream && !content.empty()) {
+        error = "读取文件内容失败: " + path.string();
+        return false;
+    }
     return true;
 }
 
-// ===== plugin_id（name 规范化：小写、非字母数字转 _、折叠并裁剪首尾下划线） =====
+// ===== modelName（name 规范化：小写、非字母数字转 _、折叠并裁剪首尾下划线） =====
 
-std::string NormalizePluginId(const std::string& name)
+std::string NormalizeModelName(const std::string& name)
 {
     std::string expanded;
     expanded.reserve(name.size());
-    for (char c : name) {
-        if (std::isalnum(static_cast<unsigned char>(c))) {
-            expanded.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    for (char character : name) {
+        if (std::isalnum(static_cast<unsigned char>(character))) {
+            expanded.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(character))));
         } else {
             expanded.push_back('_');
         }
@@ -150,14 +231,14 @@ std::string NormalizePluginId(const std::string& name)
     std::string result;
     result.reserve(expanded.size());
     bool prevUnderscore = true;
-    for (char c : expanded) {
-        if (c == '_') {
+    for (char character : expanded) {
+        if (character == '_') {
             if (!prevUnderscore) {
                 result.push_back('_');
                 prevUnderscore = true;
             }
         } else {
-            result.push_back(c);
+            result.push_back(character);
             prevUnderscore = false;
         }
     }
@@ -171,117 +252,14 @@ std::string ComputeMetadataDigest(const std::string& normalizedJson)
     unsigned char hash[SHA256_DIGEST_LENGTH];
     SHA256(reinterpret_cast<const unsigned char*>(normalizedJson.data()), normalizedJson.size(), hash);
 
-    std::string hex;
-    hex.reserve(kMetadataDigestBytes * 2);
-    char buf[3];
+    std::string digestHex;
+    digestHex.reserve(kMetadataDigestBytes * 2);
+    char hexByteBuffer[3];
     for (int i = 0; i < kMetadataDigestBytes; ++i) {
-        std::snprintf(buf, sizeof(buf), "%02x", hash[i]);
-        hex.append(buf, 2);
+        std::snprintf(hexByteBuffer, sizeof(hexByteBuffer), "%02x", hash[i]);
+        digestHex.append(hexByteBuffer, 2);
     }
-    return hex;
-}
-
-// ===== catalog 解析与匹配 =====
-
-struct BenchmarkModel
-{
-    int id = -1;
-    std::unordered_map<std::string, std::string> fields;
-};
-
-struct BenchmarkCatalog
-{
-    std::string sourceFile;
-    std::vector<BenchmarkModel> models;
-};
-
-/// 提取 json 值的可比较字符串：数组取首元素 dump，标量直接 dump
-std::string ExtractFieldValue(const nlohmann::json& value)
-{
-    if (value.is_array() && !value.empty()) {
-        return value[0].dump();
-    }
-    return value.dump();
-}
-
-/// 从 modelJson 取字段值；model_version 缺失时回退到 version（与旧版契约一致）
-std::string ExtractModelField(const nlohmann::json& modelJson, const std::string& key)
-{
-    if (modelJson.contains(key)) {
-        return ExtractFieldValue(modelJson[key]);
-    }
-    if (key == "model_version" && modelJson.contains("version")) {
-        return ExtractFieldValue(modelJson["version"]);
-    }
-    return std::string();
-}
-
-bool ParseBenchmarkCatalog(const std::string& jsonPath, BenchmarkCatalog& catalog)
-{
-    std::ifstream fileStream(jsonPath);
-    if (!fileStream.is_open()) {
-        ERRLOG("failed to open %s", jsonPath.c_str());
-        return false;
-    }
-
-    nlohmann::json catalogJson;
-    try {
-        catalogJson = nlohmann::json::parse(fileStream);
-    } catch (const std::exception& e) {
-        ERRLOG("invalid JSON in %s: %s", jsonPath.c_str(), e.what());
-        return false;
-    }
-
-    catalog.sourceFile = jsonPath.substr(jsonPath.rfind('/') + 1);
-
-    if (!catalogJson.contains("models") || !catalogJson["models"].is_array()) {
-        ERRLOG("missing 'models' array in %s", jsonPath.c_str());
-        return false;
-    }
-
-    for (const auto& modelEntry : catalogJson["models"]) {
-        BenchmarkModel model;
-        std::string idStr = modelEntry.value("id", "");
-        try {
-            model.id = std::stoi(idStr);
-        } catch (const std::exception&) {
-            model.id = -1;
-        }
-
-        for (auto fieldIter = modelEntry.begin(); fieldIter != modelEntry.end(); ++fieldIter) {
-            if (fieldIter.key() == "id")
-                continue;
-            model.fields[fieldIter.key()] = ExtractFieldValue(fieldIter.value());
-        }
-        catalog.models.push_back(std::move(model));
-    }
-
-    if (catalog.models.empty()) {
-        ERRLOG("empty models in %s", jsonPath.c_str());
-        return false;
-    }
-    INFOLOG("loaded %s - %zu models", catalog.sourceFile.c_str(), catalog.models.size());
-    return true;
-}
-
-int MatchSingleModel(const BenchmarkCatalog& catalog, const nlohmann::json& modelJson)
-{
-    for (const auto& model : catalog.models) {
-        if (model.id < 0 || model.fields.empty())
-            continue;
-        bool matchFailed = false;
-        for (const auto& field : model.fields) {
-            if (ExtractModelField(modelJson, field.first) != field.second) {
-                matchFailed = true;
-                break;
-            }
-        }
-        if (!matchFailed) {
-            INFOLOG("matched -> catalog id=%d (catalog=%s)", model.id, catalog.sourceFile.c_str());
-            return model.id;
-        }
-    }
-    return -1;
+    return digestHex;
 }
 
 // ===== ELF 架构 preflight =====
@@ -302,24 +280,25 @@ constexpr const char* kHostArchName = "unknown";
 /// 读取 .so 的 ELF class 与 e_machine
 bool ReadElfHeader(const std::string& libPath, int& elfClass, int& elfMachine)
 {
-    int fd = ::open(libPath.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
+    const int fileDescriptor = ::open(libPath.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fileDescriptor < 0)
         return false;
 
     // 用 Elf64_Ehdr 而非 unsigned char[]：EI_CLASS 与 e_machine 偏移在 32/64 位
     // ELF 中一致，统一按 64 位读取即可；ARM 平台要求对齐（-Wcast-align）。
-    Elf64_Ehdr ehdr;
-    ssize_t n = ::read(fd, &ehdr, sizeof(ehdr));
-    ::close(fd);
-    if (n < static_cast<ssize_t>(sizeof(ehdr)))
+    Elf64_Ehdr elfHeader;
+    const ssize_t bytesRead = ::read(fileDescriptor, &elfHeader, sizeof(elfHeader));
+    ::close(fileDescriptor);
+    if (bytesRead < static_cast<ssize_t>(sizeof(elfHeader)))
         return false;
 
-    const auto* raw = reinterpret_cast<const unsigned char*>(&ehdr);
-    if (raw[EI_MAG0] != ELFMAG0 || raw[EI_MAG1] != ELFMAG1 || raw[EI_MAG2] != ELFMAG2 || raw[EI_MAG3] != ELFMAG3) {
+    const auto* rawHeader = reinterpret_cast<const unsigned char*>(&elfHeader);
+    if (rawHeader[EI_MAG0] != ELFMAG0 || rawHeader[EI_MAG1] != ELFMAG1 || rawHeader[EI_MAG2] != ELFMAG2 ||
+        rawHeader[EI_MAG3] != ELFMAG3) {
         return false;
     }
-    elfClass = static_cast<int>(raw[EI_CLASS]);
-    elfMachine = static_cast<int>(ehdr.e_machine);
+    elfClass = static_cast<int>(rawHeader[EI_CLASS]);
+    elfMachine = static_cast<int>(elfHeader.e_machine);
     return true;
 }
 
@@ -333,7 +312,7 @@ bool CheckLibArchCompatible(const std::string& libPath)
     int elfClass = 0;
     int elfMachine = 0;
     if (!ReadElfHeader(libPath, elfClass, elfMachine)) {
-        WARNLOG("preflight: cannot read ELF header, fallback to dlopen: %s", libPath.c_str());
+        WARNLOG("无法读取 ELF 头，回退到 dlopen 检查: %s", libPath.c_str());
         return true;
     }
 
@@ -342,8 +321,8 @@ bool CheckLibArchCompatible(const std::string& libPath)
             kHostArchName, kHostElfMachine);
 
     if (kHostElfMachine != 0 && elfMachine != kHostElfMachine) {
-        ERRLOG("ARCH MISMATCH: library e_machine=%d but host=%s(%d), skip dlopen: %s", elfMachine, kHostArchName,
-               kHostElfMachine, libPath.c_str());
+        ERRLOG("算法库架构不兼容: library_machine=%d host=%s(%d) path=%s", elfMachine, kHostArchName, kHostElfMachine,
+               libPath.c_str());
         return false;
     }
 #else
@@ -365,10 +344,10 @@ ModelLoader::~ModelLoader()
     }
 }
 
-std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir, const std::string& catalogPath)
+std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir)
 {
-    fs::path dir(modelDir);
-    fs::path jsonPath = dir / "model_info.json";
+    const fs::path modelDirectory(modelDir);
+    const fs::path jsonPath = modelDirectory / "model_info.json";
 
     // 1. 读取 model_info.json
     std::string rawContent;
@@ -382,8 +361,8 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir, cons
     nlohmann::json modelJson;
     try {
         modelJson = nlohmann::json::parse(rawContent);
-    } catch (const std::exception& e) {
-        ERRLOG("invalid JSON in %s: %s", jsonPath.c_str(), e.what());
+    } catch (const std::exception& error) {
+        ERRLOG("model_info.json 格式无效: path=%s error=%s", jsonPath.c_str(), error.what());
         return nullptr;
     }
     const std::string normalizedJson = modelJson.dump();
@@ -391,22 +370,29 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir, cons
     // 3. 解析字段
     ParsedModelInfo parsed;
     std::string parseError;
-    if (!parsed.Parse(modelJson, parseError)) {
-        ERRLOG("%s", parseError.c_str());
+    try {
+        if (!parsed.Parse(modelJson, parseError)) {
+            ERRLOG("模型信息解析失败: %s", parseError.c_str());
+            return nullptr;
+        }
+    } catch (const nlohmann::json::exception& error) {
+        ERRLOG("模型信息字段类型无效: %s", error.what());
         return nullptr;
     }
 
     auto loader = std::unique_ptr<ModelLoader>(new ModelLoader());
 
-    // 4. modelName（model_info.json 的 name 规范化，稳定可读的展示名，不参与路由）+ metadata_digest（元数据哈希，区分版本）
-    loader->m_modelName = NormalizePluginId(parsed.name);
+    // 4. modelName（model_info.json 的 name 规范化，稳定可读的展示名，不参与路由与身份匹配）
+    //    + metadata_digest（元数据哈希，区分版本）
+    loader->m_modelName = NormalizeModelName(parsed.name);
     if (loader->m_modelName.empty()) {
         ERRLOG("model_info.json 的 name 规范化后为空，拒绝加载: dir=%s", modelDir.c_str());
         return nullptr;
     }
     loader->m_metadataDigest = ComputeMetadataDigest(normalizedJson);
     loader->m_modelInfoJson = normalizedJson;
-    loader->m_pluginVersion = std::move(parsed.pluginVersion);
+    loader->m_runtimeVersion = std::move(parsed.runtimeVersion);
+    loader->m_packageInfo = std::move(parsed.packageInfo);
     loader->m_algorithms = std::move(parsed.algorithms);
     if (parsed.signature == "dcp_model_api_v1") {
         loader->m_abiKind = ModelLoader::AbiKind::kModelApiV1;
@@ -424,76 +410,44 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir, cons
 
     INFOLOG("modelName=%s algorithms=%zu", loader->m_modelName.c_str(), loader->m_algorithms.size());
 
-    // 5. catalog 匹配
-    //    传入 catalog 路径时必须解析成功且命中，否则启动即失败--避免 catalogId=-1
-    //    产出 route_key=model/-1 被 Worker 永久拒绝、RegistrationSession 后台无限重试。
-    //    catalog 路径为空时跳过匹配（保留库的宽松契约，供单测与一次性执行使用）。
-    if (!catalogPath.empty()) {
-        BenchmarkCatalog catalog;
-        if (!ParseBenchmarkCatalog(catalogPath, catalog)) {
-            ERRLOG("Catalog 解析失败，拒绝启动: dir=%s catalog=%s", modelDir.c_str(), catalogPath.c_str());
-            return nullptr;
-        }
-        loader->m_catalogId = MatchSingleModel(catalog, modelJson);
-        if (loader->m_catalogId < 0) {
-            ERRLOG("Catalog 未匹配 model_info.json，拒绝启动: dir=%s catalog=%s", modelDir.c_str(),
-                   catalogPath.c_str());
-            return nullptr;
-        }
-        INFOLOG("Catalog matched: modelName=%s -> id=%d", loader->m_modelName.c_str(), loader->m_catalogId);
-    }
-
-    // 6. 构建 .so 路径（用 fs::path 组合，避免手拼穿越）
-    std::error_code pathError;
-    fs::path pluginBaseDir = fs::canonical(dir, pathError);
-    if (pathError)
-        pluginBaseDir = fs::absolute(dir);
-
+    // 5. 构建 .so 路径，并拒绝绝对路径、父目录穿越和符号链接越界。
     if (parsed.libraryName.empty()) {
-        ERRLOG("dynamic_link_lib_name is empty");
+        ERRLOG("dynamic_link_lib_name 不能为空");
         return nullptr;
     }
-    fs::path libPath = pluginBaseDir / "lib" / parsed.libraryName;
-    std::string libPathStr = libPath.string();
+    fs::path libraryPath;
+    std::string pathResolutionError;
+    if (!ResolveContainedPath(modelDirectory / "lib", parsed.libraryName, libraryPath, pathResolutionError)) {
+        ERRLOG("算法动态库路径无效: %s", pathResolutionError.c_str());
+        return nullptr;
+    }
+    const std::string libraryPathString = libraryPath.string();
 
-    // 7. ld_library_path 注入：插件可声明额外的库搜索路径（相对插件根目录），
-    // 在 dlopen 前注入 LD_LIBRARY_PATH，解决算法 .so 传递依赖（如嵌入式 Python）
-    // 无法通过 RUNPATH 传导的问题。未声明则跳过，不影响其他插件。
+    // 6. glibc 在进程启动时缓存 LD_LIBRARY_PATH，运行期 setenv 无法可靠改变 dlopen 搜索路径。
+    // 模型动态库必须使用 $ORIGIN 相对 RUNPATH 声明传递依赖，避免进程级环境污染和加载行为不确定。
     if (!parsed.ldLibraryPath.empty()) {
-        fs::path extraLibPath = pluginBaseDir / parsed.ldLibraryPath;
-        std::string extraLibPathStr = extraLibPath.string();
-        const char* existing = getenv("LD_LIBRARY_PATH");
-        std::string newPath = extraLibPathStr;
-        if (existing && existing[0] != '\0') {
-            newPath += ":";
-            newPath += existing;
-        }
-        setenv("LD_LIBRARY_PATH", newPath.c_str(), 1);
-        INFOLOG("ld_library_path injected: %s", extraLibPathStr.c_str());
-    }
-
-    // 8. preflight 架构检查 -> dlopen
-    if (!fs::exists(libPath)) {
-        ERRLOG("algorithm .so not found: %s", libPathStr.c_str());
+        ERRLOG("不支持运行期 ld_library_path，请为算法库配置基于 $ORIGIN 的 RUNPATH");
         return nullptr;
     }
-    if (!CheckLibArchCompatible(libPathStr)) {
+
+    // 7. preflight 架构检查 -> dlopen
+    if (!CheckLibArchCompatible(libraryPathString)) {
         return nullptr;  // 架构不匹配，已记日志，避免 dlopen 触发 SIGILL
     }
-    loader->m_dlHandle = dlopen(libPathStr.c_str(), RTLD_NOW | RTLD_LOCAL);
+    loader->m_dlHandle = dlopen(libraryPathString.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!loader->m_dlHandle) {
-        ERRLOG("dlopen failed: %s - %s", libPathStr.c_str(), dlerror());
+        ERRLOG("dlopen 加载失败: path=%s error=%s", libraryPathString.c_str(), dlerror());
         return nullptr;
     }
 
-    // 9. dlsym
+    // 8. dlsym
     if (parsed.calcFunctionName.empty()) {
-        ERRLOG("calc_function_name not set");
+        ERRLOG("calc_function_name 不能为空");
         return nullptr;
     }
     loader->m_funcPtr = dlsym(loader->m_dlHandle, parsed.calcFunctionName.c_str());
     if (!loader->m_funcPtr) {
-        ERRLOG("dlsym failed: %s - %s", parsed.calcFunctionName.c_str(), dlerror());
+        ERRLOG("dlsym 查找函数失败: function=%s error=%s", parsed.calcFunctionName.c_str(), dlerror());
         return nullptr;
     }
     INFOLOG("dlsym OK: %s", parsed.calcFunctionName.c_str());
@@ -514,8 +468,7 @@ std::unique_ptr<ModelLoader> ModelLoader::Load(const std::string& modelDir, cons
         }
     }
 
-    INFOLOG("init complete: modelName=%s algorithms=%zu catalogId=%d", loader->m_modelName.c_str(),
-            loader->m_algorithms.size(), loader->m_catalogId);
+    INFOLOG("init complete: modelName=%s algorithms=%zu", loader->m_modelName.c_str(), loader->m_algorithms.size());
 
     return loader;
 }
@@ -559,20 +512,32 @@ int ModelLoader::Execute(const std::string& inputJson, std::string& outputJson)
             size_t outputSize = 0;
             const int returnCode = m_modelApi->execute(reinterpret_cast<const uint8_t*>(inputJson.data()),
                                                        inputJson.size(), &rawOutput, &outputSize);
+            struct ModelApiOutputGuard
+            {
+                const DcpModelApiV1* modelApi;
+                uint8_t* output;
+                size_t outputSize;
+                ~ModelApiOutputGuard()
+                {
+                    if (output != nullptr) {
+                        try {
+                            modelApi->free_result(output, outputSize);
+                        } catch (const std::exception& error) {
+                            ERRLOG("模型结果释放函数越过 C ABI 抛出异常: %s", error.what());
+                        } catch (...) {
+                            ERRLOG("模型结果释放函数越过 C ABI 抛出未知异常");
+                        }
+                    }
+                }
+            } outputGuard{m_modelApi, rawOutput, outputSize};
             if (outputSize > 0 && rawOutput == nullptr) {
                 return -5;
             }
             if (outputSize > m_maxResultBytes) {
-                if (rawOutput != nullptr) {
-                    m_modelApi->free_result(rawOutput, outputSize);
-                }
                 return -4;
             }
             if (returnCode == 0 && rawOutput != nullptr) {
                 outputJson.assign(reinterpret_cast<const char*>(rawOutput), outputSize);
-            }
-            if (rawOutput != nullptr) {
-                m_modelApi->free_result(rawOutput, outputSize);
             }
             return returnCode;
         }
@@ -580,11 +545,11 @@ int ModelLoader::Execute(const std::string& inputJson, std::string& outputJson)
             char* rawOutput = nullptr;
             const int returnCode =
                 reinterpret_cast<int (*)(const char*, char**)>(m_funcPtr)(inputJson.c_str(), &rawOutput);
+            const std::unique_ptr<char, decltype(&std::free)> outputGuard(rawOutput, &std::free);
             if (rawOutput) {
                 if (returnCode == 0) {
                     outputJson.assign(rawOutput);
                 }
-                free(rawOutput);
             }
             if (outputJson.size() > m_maxResultBytes) {
                 outputJson.clear();

@@ -16,6 +16,7 @@ import tempfile
 
 # Schema 版本（与 plugin_schema.sql 中 PRAGMA user_version 保持一致）
 EXPECTED_USER_VERSION = 1
+EXPECTED_MODEL_COUNT = 13
 
 
 def parse_args():
@@ -26,8 +27,6 @@ def parse_args():
     parser.add_argument("--schema", required=True, help="plugin_schema.sql 路径")
     parser.add_argument("--data", required=True, help="plugin_data.sql 路径")
     parser.add_argument("--output", required=True, help="输出 plugin.db 路径")
-    parser.add_argument("--expect-model-count", type=int, default=None,
-                        help="期望的 type='model' 记录数量，给定才校验")
     return parser.parse_args()
 
 
@@ -62,7 +61,7 @@ def fail(message):
     sys.exit(1)
 
 
-def validate_database(db_path, expect_model_count):
+def validate_database(db_path):
     """执行生成后校验（对应整改方案 V-DB-01~09）。"""
     conn = sqlite3.connect(db_path)
     try:
@@ -83,10 +82,10 @@ def validate_database(db_path, expect_model_count):
         if user_version != EXPECTED_USER_VERSION:
             fail(f"user_version={user_version}，期望 {EXPECTED_USER_VERSION}")
 
-        # V-DB-04：Model 数量（仅在给定期望值时校验）
+        # V-DB-04：Model 数量
         model_count = conn.execute("SELECT COUNT(*) FROM plugin_info WHERE type = 'model';").fetchone()[0]
-        if expect_model_count is not None and model_count != expect_model_count:
-            fail(f"type='model' 数量为 {model_count}，期望 {expect_model_count}")
+        if model_count != EXPECTED_MODEL_COUNT:
+            fail(f"type='model' 数量为 {model_count}，期望 {EXPECTED_MODEL_COUNT}")
 
         # V-DB-05：所有 Model 都必须有 model_info
         missing = conn.execute(
@@ -104,10 +103,12 @@ def validate_database(db_path, expect_model_count):
         if orphans:
             fail(f"存在 {orphans} 条孤立 model_info（无对应 plugin_info）")
 
-        # V-DB-07：所有 ID > 0
-        invalid_ids = conn.execute("SELECT COUNT(*) FROM plugin_info WHERE id <= 0;").fetchone()[0]
-        if invalid_ids:
-            fail(f"存在 {invalid_ids} 条 id <= 0 的 plugin_info 记录")
+        # V-DB-07：Model ID 必须严格为 1..13
+        actual_model_ids = [row[0] for row in conn.execute(
+            "SELECT id FROM plugin_info WHERE type = 'model' ORDER BY id;")]
+        expected_model_ids = list(range(1, EXPECTED_MODEL_COUNT + 1))
+        if actual_model_ids != expected_model_ids:
+            fail(f"type='model' ID 集合为 {actual_model_ids}，期望 {expected_model_ids}")
 
         # V-DB-08：不存在重复 type/name/version
         duplicates = conn.execute(
@@ -141,7 +142,7 @@ def main():
     os.close(tmp_fd)
     try:
         execute_sql_scripts(tmp_path, schema_sql, data_sql)
-        validate_database(tmp_path, args.expect_model_count)
+        validate_database(tmp_path)
         os.replace(tmp_path, args.output)
     except BaseException:
         # 失败时清理临时文件，不留下半成品
@@ -149,10 +150,7 @@ def main():
             os.remove(tmp_path)
         raise
 
-    model_count = ""
-    if args.expect_model_count is not None:
-        model_count = f"，Model 数量 {args.expect_model_count}"
-    print(f"plugin.db 生成成功: {args.output}{model_count}")
+    print(f"plugin.db 生成成功: {args.output}，Model 数量 {EXPECTED_MODEL_COUNT}")
 
 
 if __name__ == "__main__":

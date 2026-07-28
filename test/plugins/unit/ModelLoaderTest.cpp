@@ -8,15 +8,15 @@
  */
 
 #include <algorithm>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <thread>
 
 #include <gtest/gtest.h>
+#include <unistd.h>
 
-#include "ModelLoader.h"
+#include "plugins/ModelHost/Loader/ModelLoader.h"
 
 namespace fs = std::filesystem;
 
@@ -64,10 +64,11 @@ struct TempDirCleaner
     }
 };
 
-bool IsLowerHex(const std::string& s)
+bool IsLowerHex(const std::string& value)
 {
-    return !s.empty() &&
-           std::all_of(s.begin(), s.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+    return !value.empty() && std::all_of(value.begin(), value.end(), [](char character) {
+        return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f');
+    });
 }
 
 }  // namespace
@@ -78,12 +79,12 @@ TEST(ModelLoaderTest, AlgorithmsAreVerbatimFromFunctionArray)
     auto dir = MakeModelDir(kBellhopJson, true);
     TempDirCleaner clean{dir};
 
-    auto loader = dcp::ModelLoader::Load(dir.string(), "");
+    auto loader = dcp::ModelLoader::Load(dir.string());
     ASSERT_NE(loader, nullptr);
 
-    const auto& algos = loader->GetAlgorithms();
-    ASSERT_EQ(algos.size(), 1u);
-    EXPECT_EQ(algos[0], "PROPOGATION_TL");
+    const auto& algorithms = loader->GetAlgorithms();
+    ASSERT_EQ(algorithms.size(), 1u);
+    EXPECT_EQ(algorithms[0], "PROPOGATION_TL");
 }
 
 // ===== modelName = name 规范化（小写、_ 分隔），metadata_digest 为 32 hex 且与之不同 =====
@@ -92,7 +93,7 @@ TEST(ModelLoaderTest, ModelNameIsNormalizedNameAndDigestIsHash)
     auto dir = MakeModelDir(kBellhopJson, true);
     TempDirCleaner clean{dir};
 
-    auto loader = dcp::ModelLoader::Load(dir.string(), "");
+    auto loader = dcp::ModelLoader::Load(dir.string());
     ASSERT_NE(loader, nullptr);
 
     const std::string modelName = loader->GetModelName();
@@ -118,11 +119,11 @@ TEST(ModelLoaderTest, ModelNameInsensitiveToWhitespace)
 
     auto dirA = MakeModelDir(compact, true);
     auto dirB = MakeModelDir(pretty, true);
-    TempDirCleaner ca{dirA};
-    TempDirCleaner cb{dirB};
+    TempDirCleaner cleanerA{dirA};
+    TempDirCleaner cleanerB{dirB};
 
-    auto loaderA = dcp::ModelLoader::Load(dirA.string(), "");
-    auto loaderB = dcp::ModelLoader::Load(dirB.string(), "");
+    auto loaderA = dcp::ModelLoader::Load(dirA.string());
+    auto loaderB = dcp::ModelLoader::Load(dirB.string());
     ASSERT_NE(loaderA, nullptr);
     ASSERT_NE(loaderB, nullptr);
 
@@ -139,11 +140,11 @@ TEST(ModelLoaderTest, ModelNameStableButDigestChangesWithMetadata)
                            R"("calc_function_name":"SolveTestStringRef","function":["F1"]})";
     auto dirA = MakeModelDir(v1, true);
     auto dirB = MakeModelDir(v2, true);
-    TempDirCleaner ca{dirA};
-    TempDirCleaner cb{dirB};
+    TempDirCleaner cleanerA{dirA};
+    TempDirCleaner cleanerB{dirB};
 
-    auto loaderA = dcp::ModelLoader::Load(dirA.string(), "");
-    auto loaderB = dcp::ModelLoader::Load(dirB.string(), "");
+    auto loaderA = dcp::ModelLoader::Load(dirA.string());
+    auto loaderB = dcp::ModelLoader::Load(dirB.string());
     ASSERT_NE(loaderA, nullptr);
     ASSERT_NE(loaderB, nullptr);
 
@@ -157,7 +158,7 @@ TEST(ModelLoaderTest, ExecuteStringRef)
     auto dir = MakeModelDir(kBellhopJson, true);
     TempDirCleaner clean{dir};
 
-    auto loader = dcp::ModelLoader::Load(dir.string(), "");
+    auto loader = dcp::ModelLoader::Load(dir.string());
     ASSERT_NE(loader, nullptr);
 
     const std::string input = R"({"freq":100})";
@@ -180,7 +181,7 @@ TEST(ModelLoaderTest, ExecuteCstr)
     auto dir = MakeModelDir(json, true);
     TempDirCleaner clean{dir};
 
-    auto loader = dcp::ModelLoader::Load(dir.string(), "");
+    auto loader = dcp::ModelLoader::Load(dir.string());
     ASSERT_NE(loader, nullptr);
 
     const std::string input = R"({"x":1})";
@@ -201,11 +202,27 @@ TEST(ModelLoaderTest, ExecuteStableCAbiV1)
     })";
     auto dir = MakeModelDir(json, true);
     TempDirCleaner clean{dir};
-    auto loader = dcp::ModelLoader::Load(dir.string(), "");
+    auto loader = dcp::ModelLoader::Load(dir.string());
     ASSERT_NE(loader, nullptr);
     std::string output;
     EXPECT_EQ(loader->Execute(R"({"x":1})", output), 0);
     EXPECT_EQ(output, R"({"echo":{"x":1}})");
+}
+
+TEST(ModelLoaderTest, ContainsExceptionFromCAbiResultCleanup)
+{
+    const std::string json = R"({"name":"ThrowingFree","version":"1",)"
+                             R"("dynamic_link_lib_name":"libtest_algo.so",)"
+                             R"("calc_function_name":"GetThrowingFreeModelApi",)"
+                             R"("calc_func_signature":"dcp_model_api_v1","function":["F"]})";
+    auto modelDirectory = MakeModelDir(json, true);
+    TempDirCleaner directoryCleaner{modelDirectory};
+    auto loader = dcp::ModelLoader::Load(modelDirectory.string());
+    ASSERT_NE(loader, nullptr);
+
+    std::string output;
+    EXPECT_NO_THROW({ EXPECT_EQ(loader->Execute("{}", output), 0); });
+    EXPECT_EQ(output, R"({"echo":{}})");
 }
 
 TEST(ModelLoaderTest, RejectsUnsupportedOrIncompleteCAbi)
@@ -217,7 +234,7 @@ TEST(ModelLoaderTest, RejectsUnsupportedOrIncompleteCAbi)
                                  "\"calc_function_name\":\"" + getter + "\"}";
         auto dir = MakeModelDir(json, true);
         TempDirCleaner clean{dir};
-        EXPECT_EQ(dcp::ModelLoader::Load(dir.string(), ""), nullptr);
+        EXPECT_EQ(dcp::ModelLoader::Load(dir.string()), nullptr);
     }
 }
 
@@ -229,7 +246,7 @@ TEST(ModelLoaderTest, RejectsUnknownAbiName)
                              R"("calc_func_signature":"invented_abi","function":["F"]})";
     auto dir = MakeModelDir(json, true);
     TempDirCleaner clean{dir};
-    EXPECT_EQ(dcp::ModelLoader::Load(dir.string(), ""), nullptr);
+    EXPECT_EQ(dcp::ModelLoader::Load(dir.string()), nullptr);
 }
 
 TEST(ModelLoaderTest, LegacyAbiExceptionIsContained)
@@ -239,7 +256,7 @@ TEST(ModelLoaderTest, LegacyAbiExceptionIsContained)
                              R"("calc_function_name":"SolveThrowingStringRef","function":["F"]})";
     auto dir = MakeModelDir(json, true);
     TempDirCleaner clean{dir};
-    auto loader = dcp::ModelLoader::Load(dir.string(), "");
+    auto loader = dcp::ModelLoader::Load(dir.string());
     ASSERT_NE(loader, nullptr);
     std::string output;
     EXPECT_NE(loader->Execute("{}", output), 0);
@@ -255,7 +272,7 @@ TEST(ModelLoaderTest, EnforcesPayloadAndResultLimits)
                              R"("max_payload_bytes":2,"max_result_bytes":4})";
     auto dir = MakeModelDir(json, true);
     TempDirCleaner clean{dir};
-    auto loader = dcp::ModelLoader::Load(dir.string(), "");
+    auto loader = dcp::ModelLoader::Load(dir.string());
     ASSERT_NE(loader, nullptr);
     std::string output;
     EXPECT_NE(loader->Execute("abc", output), 0);
@@ -271,7 +288,7 @@ TEST(ModelLoaderTest, DefaultConcurrencyIsSerialized)
                              R"("calc_func_signature":"dcp_model_api_v1","function":["F"]})";
     auto dir = MakeModelDir(json, true);
     TempDirCleaner clean{dir};
-    auto loader = dcp::ModelLoader::Load(dir.string(), "");
+    auto loader = dcp::ModelLoader::Load(dir.string());
     ASSERT_NE(loader, nullptr);
 
     std::vector<std::thread> threads;
@@ -293,7 +310,7 @@ TEST(ModelLoaderTest, MissingNameFails)
                              R"("calc_function_name":"SolveTestStringRef","function":["F"]})";
     auto dir = MakeModelDir(json, true);
     TempDirCleaner clean{dir};
-    EXPECT_EQ(dcp::ModelLoader::Load(dir.string(), ""), nullptr);
+    EXPECT_EQ(dcp::ModelLoader::Load(dir.string()), nullptr);
 }
 
 // ===== 负例：malformed JSON -> null 且不崩溃（验证 #2 异常捕获） =====
@@ -302,7 +319,17 @@ TEST(ModelLoaderTest, MalformedJsonFailsWithoutCrash)
     const std::string json = R"({ this is not valid json <<<)";
     auto dir = MakeModelDir(json, true);
     TempDirCleaner clean{dir};
-    EXPECT_EQ(dcp::ModelLoader::Load(dir.string(), ""), nullptr);
+    EXPECT_EQ(dcp::ModelLoader::Load(dir.string()), nullptr);
+}
+
+TEST(ModelLoaderTest, InvalidFieldTypeFailsWithoutException)
+{
+    const std::string json = R"({"name":["wrong-type"],"version":"1",)"
+                             R"("dynamic_link_lib_name":"libtest_algo.so",)"
+                             R"("calc_function_name":"SolveTestStringRef","function":["F"]})";
+    auto dir = MakeModelDir(json, true);
+    TempDirCleaner clean{dir};
+    EXPECT_NO_THROW({ EXPECT_EQ(dcp::ModelLoader::Load(dir.string()), nullptr); });
 }
 
 // ===== 负例：缺 .so -> null =====
@@ -312,7 +339,52 @@ TEST(ModelLoaderTest, MissingLibraryFails)
                              R"("calc_function_name":"SolveTestStringRef","function":["F"]})";
     auto dir = MakeModelDir(json, false);
     TempDirCleaner clean{dir};
-    EXPECT_EQ(dcp::ModelLoader::Load(dir.string(), ""), nullptr);
+    EXPECT_EQ(dcp::ModelLoader::Load(dir.string()), nullptr);
+}
+
+TEST(ModelLoaderTest, RejectsAbsoluteDynamicLibraryPath)
+{
+    const std::string json = std::string(R"({"name":"Escape","version":"1",)") + "\"dynamic_link_lib_name\":\"" +
+                             DCP_TEST_ALGO_SO_PATH + R"(","calc_function_name":"SolveTestStringRef","function":["F"]})";
+    auto modelDirectory = MakeModelDir(json, false);
+    TempDirCleaner directoryCleaner{modelDirectory};
+
+    EXPECT_EQ(dcp::ModelLoader::Load(modelDirectory.string()), nullptr);
+}
+
+TEST(ModelLoaderTest, RejectsDynamicLibrarySymlinkOutsideModelPackage)
+{
+    const std::string json = R"({"name":"Escape","version":"1",)"
+                             R"("dynamic_link_lib_name":"escape.so",)"
+                             R"("calc_function_name":"SolveTestStringRef","function":["F"]})";
+    auto modelDirectory = MakeModelDir(json, false);
+    TempDirCleaner directoryCleaner{modelDirectory};
+    fs::create_directories(modelDirectory / "lib");
+    fs::create_symlink(DCP_TEST_ALGO_SO_PATH, modelDirectory / "lib" / "escape.so");
+
+    EXPECT_EQ(dcp::ModelLoader::Load(modelDirectory.string()), nullptr);
+}
+
+TEST(ModelLoaderTest, RejectsParentDirectoryComponentEvenWhenTargetStaysInPackage)
+{
+    const std::string json = R"({"name":"Escape","version":"1",)"
+                             R"("dynamic_link_lib_name":"nested/../libtest_algo.so",)"
+                             R"("calc_function_name":"SolveTestStringRef","function":["F"]})";
+    auto modelDirectory = MakeModelDir(json, true);
+    TempDirCleaner directoryCleaner{modelDirectory};
+
+    EXPECT_EQ(dcp::ModelLoader::Load(modelDirectory.string()), nullptr);
+}
+
+TEST(ModelLoaderTest, RejectsRuntimeDynamicLibrarySearchPath)
+{
+    const std::string json = R"({"name":"EnvModel","version":"1",)"
+                             R"("dynamic_link_lib_name":"libtest_algo.so","ld_library_path":"lib",)"
+                             R"("calc_function_name":"SolveTestStringRef","function":["F"]})";
+    auto modelDirectory = MakeModelDir(json, true);
+    TempDirCleaner directoryCleaner{modelDirectory};
+
+    EXPECT_EQ(dcp::ModelLoader::Load(modelDirectory.string()), nullptr);
 }
 
 // ===== 回退：缺 function[] -> 算法名 == [name] =====
@@ -323,9 +395,9 @@ TEST(ModelLoaderTest, EmptyFunctionFallsBackToName)
     auto dir = MakeModelDir(json, true);
     TempDirCleaner clean{dir};
 
-    auto loader = dcp::ModelLoader::Load(dir.string(), "");
+    auto loader = dcp::ModelLoader::Load(dir.string());
     ASSERT_NE(loader, nullptr);
-    const auto& algos = loader->GetAlgorithms();
-    ASSERT_EQ(algos.size(), 1u);
-    EXPECT_EQ(algos[0], "NoFuncModel");
+    const auto& algorithms = loader->GetAlgorithms();
+    ASSERT_EQ(algorithms.size(), 1u);
+    EXPECT_EQ(algorithms[0], "NoFuncModel");
 }

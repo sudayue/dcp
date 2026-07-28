@@ -1,6 +1,19 @@
 # ------------------------
 # 测试目标（gtest）
 # ------------------------
+# 插件数据库 Schema / 基线数据 / 生成器测试（Python unittest，仅标准库）
+find_program(DCP_PYTHON3_EXECUTABLE NAMES python3)
+if(DCP_PYTHON3_EXECUTABLE)
+    add_test(
+        NAME dcp_scripts_plugin_db_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/test/scripts/test_generate_plugin_db.py
+    )
+    set_tests_properties(dcp_scripts_plugin_db_test PROPERTIES TIMEOUT 60)
+else()
+    message(WARNING "python3 not found. dcp_scripts_plugin_db_test will not be registered.")
+endif()
+
 find_package(GTest QUIET)
 if(GTest_FOUND)
     function(dcp_add_gtest target_name)
@@ -32,19 +45,6 @@ if(GTest_FOUND)
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_standalone_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
     )
     set_tests_properties(dcp_standalone_e2e_test PROPERTIES TIMEOUT 60)
-
-    # 插件数据库 Schema / 基线数据 / 生成器测试（Python unittest，仅标准库）
-    find_program(DCP_PYTHON3_EXECUTABLE NAMES python3)
-    if(DCP_PYTHON3_EXECUTABLE)
-        add_test(
-            NAME dcp_scripts_plugin_db_test
-            COMMAND ${DCP_PYTHON3_EXECUTABLE}
-                    ${PROJECT_SOURCE_DIR}/test/scripts/test_generate_plugin_db.py
-        )
-        set_tests_properties(dcp_scripts_plugin_db_test PROPERTIES TIMEOUT 60)
-    else()
-        message(WARNING "python3 not found. dcp_scripts_plugin_db_test will not be registered.")
-    endif()
 
     dcp_add_gtest(dcp_smoke_test
         SOURCES smoke/SmokeTest.cpp

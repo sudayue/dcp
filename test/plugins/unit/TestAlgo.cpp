@@ -72,6 +72,12 @@ void FreeApiV1Result(uint8_t* output, std::size_t /*outputSize*/)
     std::free(output);
 }
 
+void FreeThrowingApiV1Result(uint8_t* output, std::size_t /*outputSize*/)
+{
+    std::free(output);
+    throw std::runtime_error("测试释放异常");
+}
+
 int HealthCheckApiV1()
 {
     return 0;
@@ -103,6 +109,8 @@ int ExecuteTrackedApiV1(const uint8_t* /*input*/, std::size_t /*inputSize*/, uin
 
 const DcpModelApiV1 kTrackedApi = {DCP_MODEL_ABI_VERSION_1, sizeof(DcpModelApiV1), 0,
                                    &ExecuteTrackedApiV1,    &FreeApiV1Result,      &HealthCheckApiV1};
+const DcpModelApiV1 kThrowingFreeApi = {DCP_MODEL_ABI_VERSION_1, sizeof(DcpModelApiV1),    0,
+                                        &ExecuteApiV1,           &FreeThrowingApiV1Result, &HealthCheckApiV1};
 
 }  // namespace
 
@@ -124,4 +132,9 @@ extern "C" const DcpModelApiV1* GetIncompleteModelApi()
 extern "C" const DcpModelApiV1* GetTrackedModelApi()
 {
     return &kTrackedApi;
+}
+
+extern "C" const DcpModelApiV1* GetThrowingFreeModelApi()
+{
+    return &kThrowingFreeApi;
 }

@@ -191,10 +191,10 @@ package_scripts() {
 # 公共打包步骤
 # ---------------------------------------------------------------------------
 
-# 打包 dcp_model_manager 到 plugins/model_manager/
+# 打包 dcp_model_host 到 plugins/model_manager/
 _package_model_manager() {
     local STAGE_DIR="$1"
-    local MODEL_MANAGER_BIN="${BUILD_DIR}/bin/dcp_model_manager"
+    local MODEL_MANAGER_BIN="${BUILD_DIR}/bin/dcp_model_host"
 
     echo "--- model_manager ---"
     if [[ -f "${MODEL_MANAGER_BIN}" ]]; then
@@ -203,7 +203,7 @@ _package_model_manager() {
 
         # 二进制 + 管理脚本
         cp "${MODEL_MANAGER_BIN}" "${MM_DIR}/bin/"
-        echo "  dcp_model_manager"
+        echo "  dcp_model_host"
         cp "${ROOT_DIR}/scripts/deploy/model-manager-ctl" "${MM_DIR}/bin/"
         chmod +x "${MM_DIR}/bin/model-manager-ctl"
         echo "  model-manager-ctl"
@@ -225,7 +225,7 @@ _package_model_manager() {
         echo "  zips/ (empty)"
         return 0
     else
-        echo "  注意: dcp_model_manager 未构建，跳过"
+        echo "  注意: dcp_model_host 未构建，跳过"
         return 1
     fi
 }
@@ -252,8 +252,7 @@ _generate_plugin_db() {
     if ! python3 "${GENERATOR}" \
             --schema "${SCHEMA_SQL}" \
             --data "${DATA_SQL}" \
-            --output "${STAGE_DIR}/data/plugin.db" \
-            --expect-model-count 13; then
+            --output "${STAGE_DIR}/data/plugin.db"; then
         echo "错误: plugin.db 生成或校验失败，终止打包" >&2
         exit 1
     fi
@@ -351,7 +350,7 @@ package_distributed() {
     _package_model_manager "${STAGE_DIR}"
     # --- 共享库依赖 ---
     echo "--- 共享库依赖 ---"
-    local -a all_bins=("${MASTER_BIN}" "${WORKER_BIN}" "${BUILD_DIR}/bin/dcp_model_manager")
+    local -a all_bins=("${MASTER_BIN}" "${WORKER_BIN}" "${BUILD_DIR}/bin/dcp_model_host")
     collect_and_copy_deps "${STAGE_DIR}/lib" "${all_bins[@]}"
 
     _package_sqlite3 "${STAGE_DIR}"
@@ -401,7 +400,7 @@ package_standalone() {
 
     # --- 共享库依赖 ---
     echo "--- 共享库依赖 ---"
-    local -a all_bins=("${STANDALONE_BIN}" "${BUILD_DIR}/bin/dcp_model_manager")
+    local -a all_bins=("${STANDALONE_BIN}" "${BUILD_DIR}/bin/dcp_model_host")
     if [[ -f "${GENERIC_PLUGIN}" ]]; then
         all_bins+=("${GENERIC_PLUGIN}")
     fi

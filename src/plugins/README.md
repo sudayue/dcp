@@ -2,8 +2,8 @@
 
 本目录收敛插件子系统框架代码：SDK 公共头与框架宿主。Worker 侧插件管理
 （注册/路由/元数据/任务协调）在 `src/worker/PluginManager/`，编入 `dcp_worker_core`。
-ZIP 解析机制（model_info.json 解析 / SHA256 / catalog / dlopen）不在本目录，
-由 `src/plugins/ModelManager/`（`dcp_model_manager`）独占。
+ZIP 解析机制（model_info.json 解析 / SHA256 / dlopen）不在本目录，
+由 `src/plugins/ModelHost/`（`dcp_model_host`）独占。
 
 ## 结构
 
@@ -17,11 +17,13 @@ src/plugins/
 │   ├── PluginHostMain.cpp          # 入口：加载插件 + 主动注册
 │   ├── PluginHostService.h/cpp     # brpc PluginRuntimeService 实现
 │   ├── PluginManifestLoader.h/cpp  # plugin.yaml 解析（LoadPluginManifest，host 内部）
-└── ModelManager/         # dcp_model_manager 可执行文件（ZIP 算法包宿主）
-    ├── ModelManagerMain.cpp
-    ├── ModelManagerService.h/cpp
+└── ModelHost/            # dcp_model_host 可执行文件（ZIP 算法包单模型宿主）
+    ├── ModelHostMain.cpp
+    ├── ModelHostService.h/cpp
     ├── Loader/
     │   ├── ModelLoader.h/cpp       # ZIP 算法包加载器（dlopen + dlsym + ELF 预检）
+    ├── Registry/
+    │   ├── ModelRegistry.h/cpp     # 模型身份解析（只读查询 plugin.db + 字段规范化）
     └── RegistrationHelper.h/cpp    # RegisterPlugin/RenewLease RPC 辅助
 ```
 
@@ -30,11 +32,11 @@ src/plugins/
 ```
 dcp_plugin_host（框架宿主 exe）── dcp::config + dcp::protocol
 dcp_worker_core（含 PluginRegistry、PluginRegService、PluginMetadataStore 和 TaskCoordinator）→ dcp_worker / dcp_standalone
-dcp_model_manager（ZIP 算法包宿主 exe）── dcp::protocol（ZIP 解析 model_info/model_id/catalog 在 src/plugins/ModelManager/Loader/，不在此）
+dcp_model_host（ZIP 算法包宿主 exe）── dcp::protocol（ZIP 解析 model_info 在 src/plugins/ModelHost/Loader/，身份解析在同目录 Registry/，不在此）
 ```
 
 > 不再有 `dcp_plugin_common` 公共工具库：原三块各归其位——
-> `plugin.yaml` 解析归 `Host/PluginManifestLoader`，ZIP 模型解析归 `ModelManager/Loader`，Handshake RPC 归
+> `plugin.yaml` 解析归 `Host/PluginManifestLoader`，ZIP 模型解析归 `ModelHost/Loader`，Handshake RPC 归
 > `worker/PluginManager/PluginRegService`。
 
 ## dcp::plugin_sdk（header-only INTERFACE 库）
@@ -57,7 +59,7 @@ SDK 头供外部插件作者与内部模块共用，由 `CMakeLists.txt` 定义�
 | 模块 | 路径 | 说明 |
 |------|------|------|
 | 框架宿主 | `src/plugins/Host/` | `dcp_plugin_host` 可执行文件（dlopen 插件 .so + 通用注册 + plugin.yaml 解析） |
-| ZIP 算法包宿主 | `src/plugins/ModelManager/` | `dcp_model_manager` 可执行文件（直接 dlopen 预编译算法 .so，不经 IPlugin 桥接） |
+| ZIP 算法包宿主 | `src/plugins/ModelHost/` | `dcp_model_host` 可执行文件（直接 dlopen 预编译算法 .so，不经 IPlugin 桥接） |
 | Worker 侧管理 | `src/worker/PluginManager/` | 编入 `dcp_worker_core`（PluginRegistry/PluginRegService/PluginMetadataStore） |
 | Proto 定义 | `src/common/Protocol/WorkerPlugin/` | `plugin_runtime.proto`、`plugin_registration.proto` |
 

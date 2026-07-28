@@ -12,15 +12,41 @@ target_compile_features(dcp_test_algo PRIVATE cxx_std_17)
 
 dcp_add_gtest(dcp_model_loader_test
     SOURCES unit/ModelLoaderTest.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/ModelManager/Loader/ModelLoader.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/ModelHost/Loader/ModelLoader.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/common
              ${PROJECT_SOURCE_DIR}/src
-             ${PROJECT_SOURCE_DIR}/src/plugins/ModelManager/Loader
     LIBS spdlog::spdlog nlohmann_json::nlohmann_json OpenSSL::Crypto dl pthread
 )
 add_dependencies(dcp_model_loader_test dcp_test_algo)
 target_compile_definitions(dcp_model_loader_test PRIVATE
     DCP_TEST_ALGO_SO_PATH="$<TARGET_FILE:dcp_test_algo>"
+)
+
+if(DCP_PYTHON3_EXECUTABLE)
+    add_test(
+        NAME dcp_model_host_cli_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/test/scripts/test_model_host_cli.py
+                --model-host $<TARGET_FILE:dcp_model_host>
+                --test-algorithm $<TARGET_FILE:dcp_test_algo>
+    )
+    set_tests_properties(dcp_model_host_cli_test PROPERTIES TIMEOUT 60)
+endif()
+
+dcp_add_gtest(dcp_model_registry_test
+    SOURCES unit/ModelRegistryTest.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/ModelHost/Registry/ModelRegistry.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src
+             ${PROJECT_SOURCE_DIR}/src/plugins/ModelHost/Registry
+    LIBS SQLite::SQLite3
+)
+
+dcp_add_gtest(dcp_model_registration_helper_test
+    SOURCES unit/RegistrationHelperTest.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/ModelHost/RegistrationHelper.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src
+             ${PROJECT_SOURCE_DIR}/src/plugins/ModelHost
+    LIBS dcp::log dcp_plugin_registration
 )
 
 dcp_add_gtest(dcp_plugin_registration_session_test
@@ -53,6 +79,9 @@ dcp_add_gtest(dcp_plugin_execution_store_test
 
 message(STATUS "Plugin module tests configured:")
 message(STATUS "  - dcp_model_loader_test (unit)")
+message(STATUS "  - dcp_model_registry_test (unit)")
+message(STATUS "  - dcp_model_registration_helper_test (unit)")
+message(STATUS "  - dcp_model_host_cli_test (integration)")
 message(STATUS "  - dcp_plugin_registration_session_test (integration)")
 message(STATUS "  - dcp_plugin_host_service_test (unit)")
 message(STATUS "  - dcp_plugin_host_config_test (unit)")
