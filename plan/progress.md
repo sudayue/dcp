@@ -105,3 +105,10 @@ Phase 0：本地完成（构建/测试/冒烟/指纹基线）；生产 plugins.d
 - 删除组合字符串 `PLUGIN_DB_FLAG`，改为 `--plugin_db "${PLUGIN_DB}"` 直接传参；回归测试转绿。
 - 为 ModelLoader、ModelRegistry、ModelHostService、RegistrationHelper 补齐直接依赖头文件及内部函数中文 Doxygen。
 - `./scripts/build.sh debug` 通过且无新增警告；scripts suite 2/2、全量测试 45/45 通过（10.19s）。
+
+## Phase 2 REG-05 测试矩阵（2026-07-29）
+
+- 将单一版本差异测试扩展为参数化身份字段矩阵，逐项覆盖 identityVersion、functionType、theory、institution、
+  operatingSystem，并断言结构化 actual/baseline 差异。
+- 增加五字段同时不匹配用例，确认 `Resolve` 一次返回完整、有稳定顺序的差异集合。
+- `dcp_model_registry_test` 12/12 通过；Debug 构建无新增警告；全量测试 45/45 通过（10.15s）。

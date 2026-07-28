@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <sqlite3.h>
@@ -95,19 +96,66 @@ TEST_F(ModelRegistryTest, RejectDisabledModel)
     EXPECT_FALSE(result.identity.has_value());
 }
 
-TEST_F(ModelRegistryTest, ReportIdentityVersionMismatch)
+struct FieldMismatchCase
 {
+    const char* testName;
+    std::string dcp::ModelPackageInfo::* field;
+    const char* fieldName;
+    const char* actualValue;
+    const char* baselineValue;
+};
+
+class ModelRegistryFieldMismatchTest : public ModelRegistryTest, public ::testing::WithParamInterface<FieldMismatchCase>
+{
+};
+
+TEST_P(ModelRegistryFieldMismatchTest, RejectSingleFieldMismatchAndReportDifference)
+{
+    const FieldMismatchCase& mismatchCase = GetParam();
     CreateDatabase();
     dcp::ModelPackageInfo packageInfo = KnownPackage();
-    packageInfo.identityVersion = "V2.0";
+    packageInfo.*(mismatchCase.field) = mismatchCase.actualValue;
 
     const dcp::ModelResolutionResult result = dcp::ModelRegistry(m_databasePath.string()).Resolve(packageInfo);
 
     ASSERT_EQ(result.status, dcp::ModelResolutionStatus::kFieldMismatch);
     ASSERT_EQ(result.differences.size(), 1U);
-    EXPECT_EQ(result.differences.front().fieldName, "identity_version");
-    EXPECT_EQ(result.differences.front().actualValue, "2.0");
-    EXPECT_EQ(result.differences.front().baselineValue, "1.5");
+    EXPECT_EQ(result.differences.front().fieldName, mismatchCase.fieldName);
+    EXPECT_EQ(result.differences.front().actualValue, mismatchCase.actualValue);
+    EXPECT_EQ(result.differences.front().baselineValue, mismatchCase.baselineValue);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    IdentityFields, ModelRegistryFieldMismatchTest,
+    ::testing::Values(
+        FieldMismatchCase{"IdentityVersion", &dcp::ModelPackageInfo::identityVersion, "identity_version", "2.0", "1.5"},
+        FieldMismatchCase{"FunctionType", &dcp::ModelPackageInfo::functionType, "function_type", "REFLECTION",
+                          "PROPOGATION"},
+        FieldMismatchCase{"Theory", &dcp::ModelPackageInfo::theory, "theory", "NORMAL_MODE", "RAYS"},
+        FieldMismatchCase{"Institution", &dcp::ModelPackageInfo::institution, "institution", "其他研究所", "研究所"},
+        FieldMismatchCase{"OperatingSystem", &dcp::ModelPackageInfo::operatingSystem, "operating_system", "LINUX",
+                          "KYLIN"}),
+    [](const ::testing::TestParamInfo<FieldMismatchCase>& testInfo) { return testInfo.param.testName; });
+
+TEST_F(ModelRegistryTest, ReportAllFieldDifferencesTogether)
+{
+    CreateDatabase();
+    dcp::ModelPackageInfo packageInfo = KnownPackage();
+    packageInfo.identityVersion = "2.0";
+    packageInfo.functionType = "REFLECTION";
+    packageInfo.theory = "NORMAL_MODE";
+    packageInfo.institution = "其他研究所";
+    packageInfo.operatingSystem = "LINUX";
+
+    const dcp::ModelResolutionResult result = dcp::ModelRegistry(m_databasePath.string()).Resolve(packageInfo);
+
+    ASSERT_EQ(result.status, dcp::ModelResolutionStatus::kFieldMismatch);
+    ASSERT_EQ(result.differences.size(), 5U);
+    const std::vector<std::string> expectedFieldNames = {"identity_version", "function_type", "theory", "institution",
+                                                         "operating_system"};
+    for (std::size_t i = 0; i < expectedFieldNames.size(); ++i) {
+        EXPECT_EQ(result.differences[i].fieldName, expectedFieldNames[i]);
+    }
 }
 
 TEST_F(ModelRegistryTest, RejectMissingDatabaseWithoutCreatingIt)

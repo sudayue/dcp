@@ -38,7 +38,7 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 | Phase 1 | 数据库基线与打包生成（0101~0105） | 完成 |
 | Phase 1R | 评审整改与阶段收口 | 完成 |
 | Phase 1R.1 | `adfdbad` 提交后规范补漏 | 完成 |
-| Phase 2 | ModelHost 与 ModelRegistry（0201~0207） | 核心实现完成；REG-05、HOST-01 验收待补 |
+| Phase 2 | ModelHost 与 ModelRegistry（0201~0207） | 核心实现及 REG-05 完成；HOST-01 验收待补 |
 | Phase 2R | ModelLoader 深模块拆分 | 待执行（P1，不阻塞 Phase 2 功能验收） |
 | Phase 3 | 协议与全链路 plugin_id（0301~0305） | 未开始 |
 | Phase 4 | plugin_runtime.db 整改（0401~0405） | 未开始 |
