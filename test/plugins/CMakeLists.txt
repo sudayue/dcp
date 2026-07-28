@@ -13,6 +13,9 @@ target_compile_features(dcp_test_algo PRIVATE cxx_std_17)
 dcp_add_gtest(dcp_model_loader_test
     SOURCES unit/ModelLoaderTest.cpp
             ${PROJECT_SOURCE_DIR}/src/plugins/ModelHost/Loader/ModelLoader.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/ModelHost/Loader/ModelExecutionRuntime.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/ModelHost/Loader/ModelPackageParser.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/ModelHost/Loader/SharedLibraryHandle.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/common
              ${PROJECT_SOURCE_DIR}/src
     LIBS spdlog::spdlog nlohmann_json::nlohmann_json OpenSSL::Crypto dl pthread

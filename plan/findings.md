@@ -50,7 +50,8 @@
 - Standards 硬问题：`model-manager-ctl` 使用未引用的组合参数；新增 C++ 实现存在直接 include 缺失；部分内部
   函数未按仓库规则写中文 Doxygen。
 - Standards 设计判断：ModelLoader 同时承担 JSON 解析、路径/ELF、动态加载、ABI 和并发控制，属于
-  Divergent Change；列入 Phase 2R，不阻塞 Phase 2 功能验收。
+  Divergent Change；Phase 2R 已拆为 ModelPackageParser、SharedLibraryHandle、ModelExecutionRuntime 三个深模块，
+  ModelLoader 仅保留组合职责。
 - 已关闭：REG-05 五字段差异矩阵及 HOST-01 真实注册全链路均已补齐并纳入回归测试。
 - 当前未提交的 config/Docker/install/stop/dev 修改是 Phase 4/5 的半成品；不能在 Phase 2 收口提交中混入，且
   现有内容仍保留 `plugins/model_manager/` 等过渡目录，必须按 Phase 5 最终结构重新审查。

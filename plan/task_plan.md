@@ -39,7 +39,7 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 | Phase 1R | 评审整改与阶段收口 | 完成 |
 | Phase 1R.1 | `adfdbad` 提交后规范补漏 | 完成 |
 | Phase 2 | ModelHost 与 ModelRegistry（0201~0207） | 完成（含 REG-05 与 HOST-01） |
-| Phase 2R | ModelLoader 深模块拆分 | 待执行（P1，不阻塞 Phase 2 功能验收） |
+| Phase 2R | ModelLoader 深模块拆分 | 完成 |
 | Phase 3 | 协议与全链路 plugin_id（0301~0305） | 未开始 |
 | Phase 4 | plugin_runtime.db 整改（0401~0405） | 未开始 |
 | Phase 5 | 打包部署与目录收口（0501~0507） | 未开始 |
@@ -101,7 +101,7 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
    - `SharedLibraryHandle`：仅负责 `<model>/lib` 路径约束、ELF 预检、dlopen/dlsym 和句柄 RAII。
 2. `refactor(plugin): 收敛模型执行与并发控制`
    - `ModelLoader` 只组合已解析元数据、ABI 调用和执行容量控制。
-   - 先保留现有 ModelLoader 行为测试，再为两个新深模块补针对公开行为的测试；不为头文件本身写测试。
+   - 保留现有 ModelLoader 行为测试；按用户要求，新增扩展测试推迟到业务 Phase 完成后统一处理。
 3. 门禁：公共接口参数不增加，`ModelHostMain` 不感知 dlopen/ELF 细节，既有 loader/CLI 测试全部保持通过。
 
 ### E. 未提交 Phase 4/5 工作区修改的处理（P0，按阶段隔离）

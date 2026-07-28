@@ -32,16 +32,16 @@
 #ifndef DCP_PLUGINS_MODEL_HOST_LOADER_MODEL_LOADER_H
 #define DCP_PLUGINS_MODEL_HOST_LOADER_MODEL_LOADER_H
 
-#include <condition_variable>
+#include <cstddef>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <vector>
 
 #include "plugins/ModelHost/ModelPackageInfo.h"
-#include "plugins/sdk/DcpModelApi.h"
 
 namespace dcp {
+
+class ModelExecutionRuntime;
 
 class ModelLoader
 {
@@ -70,13 +70,13 @@ public:
     /** @brief 获取模型声明的算法集合。 */
     const std::vector<std::string>& GetAlgorithms() const { return m_algorithms; }
     /** @brief 获取单次请求载荷上限。 */
-    size_t GetMaxPayloadBytes() const { return m_maxPayloadBytes; }
+    size_t GetMaxPayloadBytes() const;
     /** @brief 获取单次执行结果上限。 */
-    size_t GetMaxResultBytes() const { return m_maxResultBytes; }
+    size_t GetMaxResultBytes() const;
     /** @brief 获取最大并发执行数。 */
-    size_t GetMaxConcurrency() const { return m_maxConcurrency; }
+    size_t GetMaxConcurrency() const;
     /** @brief 获取最大等待队列深度。 */
-    size_t GetMaxQueueDepth() const { return m_maxQueueDepth; }
+    size_t GetMaxQueueDepth() const;
 
     /**
      * @brief 执行一次模型计算
@@ -89,6 +89,7 @@ public:
     bool IsHealthy() const;
 
 private:
+    /** @brief 创建尚未绑定模型包的组合对象。 */
     ModelLoader();
 
     std::string m_modelName;
@@ -98,24 +99,7 @@ private:
     ModelPackageInfo m_packageInfo;
     std::vector<std::string> m_algorithms;
 
-    void* m_dlHandle = nullptr;
-    void* m_funcPtr = nullptr;
-    enum class AbiKind
-    {
-        kStringRef,
-        kCstr,
-        kModelApiV1
-    };
-    AbiKind m_abiKind = AbiKind::kStringRef;
-    const DcpModelApiV1* m_modelApi = nullptr;
-    size_t m_maxPayloadBytes = 16 * 1024 * 1024;
-    size_t m_maxResultBytes = 32 * 1024 * 1024;
-    size_t m_maxConcurrency = 1;
-    size_t m_maxQueueDepth = 64;
-    std::mutex m_executionMutex;
-    std::condition_variable m_executionCondition;
-    size_t m_activeExecutions = 0;
-    size_t m_waitingExecutions = 0;
+    std::unique_ptr<ModelExecutionRuntime> m_executionRuntime;
 };
 
 }  // namespace dcp

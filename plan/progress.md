@@ -122,3 +122,13 @@ Phase 0：本地完成（构建/测试/冒烟/指纹基线）；生产 plugins.d
 - 更新 plugin/integration suite 过滤规则；plugin suite 9/9 通过。
 - `./scripts/build.sh debug` 通过且无新增警告；`./scripts/run_tests.sh` 全量 46/46 通过（10.32s）。
 - Phase 2 的 REG-05 与 HOST-01 验收项全部关闭；下一阶段为 P1 的 Phase 2R 深模块纯重构。
+
+## Phase 2R ModelLoader 深模块拆分（2026-07-29）
+
+- 新增 `ModelPackageParser`，集中处理文件读取、JSON 类型边界、身份字段、执行限制、展示名和元数据摘要。
+- 新增 `SharedLibraryHandle`，集中处理模型包路径约束、ELF 架构预检、`dlopen/dlsym` 和句柄 RAII。
+- 新增 `ModelExecutionRuntime`，集中处理稳定/遗留 ABI、结果释放、载荷与结果边界、并发及等待队列。
+- `ModelLoader` 从 600 余行收敛为组合层，对外接口、JSON 契约和三种 ABI 均保持不变；创建接口使用请求/结果对象，
+  避免继续扩散多参数和错误输出参数。
+- 用户要求优先完成业务实现，因此本阶段不新增测试目标，复用既有 22 项 ModelLoader 行为回归。
+- `dcp_model_loader_test` 22/22 通过；Debug 全量构建无新增警告；全量测试 46/46 通过（10.51s）。
