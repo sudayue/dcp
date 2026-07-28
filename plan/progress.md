@@ -170,3 +170,16 @@ Phase 0：本地完成（构建/测试/冒烟/指纹基线）；生产 plugins.d
   JSON/SQL/ZIP/runtime DB/demo_model/dcp_plugin_host。临时升级后现场新增 plugin_id=100 仍存在且 integrity_check=ok。
 - 按用户要求未增加测试套件，仅同步既有控制脚本回归；bash 语法、clang-format、Debug 构建通过且无新增警告，
   `./scripts/run_tests.sh` 全量 46/46 通过（10.03s）。
+
+## Phase 6 完整测试与历史清理（2026-07-29）
+
+- 新增发布说明并纳入两种正式包；删除旧 `extract-plugins.sh`，正式包历史目录与旧身份关键词扫描通过。
+- scripts 发布验收覆盖分布式/单机打包、必需与禁止内容、安装、`--force` 升级保留现场 plugin.db，以及
+  Standalone 启动前后 `plugin_runtime.db` 创建时机；4/4 通过。
+- Standalone 真实进程链路增加 ModelHost：已知 `model/7` 成功注册，未知模型被拒绝且不影响主进程。
+- Distributed 真实进程链路增加 ModelHost：模型经 Worker 出现在 Master 模型目录，Worker 重启后自动重注册。
+- `dcp-model-ctl verify` 遍历 installed 模型离线校验；PID 文件操作前逐 argv 核验真实宿主和模型目录，避免
+  PID 复用导致跳过启动或误停无关进程。
+- `PluginMetadataStore` 将权威表探测改为三态结果，SQLite 查询错误不再被误判为“表不存在”。
+- clang-format、bash 语法、行宽和 diff 检查通过；Debug 构建通过且无新增警告；最终全量测试 47/47 通过
+  （26.64s）。

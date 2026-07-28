@@ -32,8 +32,8 @@ struct PluginMetadata
 /**
  * @brief 线程安全的 SQLite 元数据 Adapter
  *
- * 数据库行只表示历史/展示描述，不表示插件当前在线。实时可用性由 PluginRegistry
- * 租约和 Master 快照目录决定。
+ * 数据库行只用于运行态诊断，不表示插件当前在线。实时可用性由 PluginRegistry
+ * 租约和 Master 快照目录决定，也不允许该存储打开权威 plugin.db。
  */
 class PluginMetadataStore
 {
@@ -53,7 +53,7 @@ public:
     /** @brief 按实例 ID 删除插件描述 */
     bool Remove(const std::string& instanceId);
 
-    /** @brief 列出全部历史描述；损坏 JSON 会降级为空算法列表 */
+    /** @brief 列出全部运行态诊断记录；损坏 JSON 会降级为空算法列表 */
     std::vector<PluginMetadata> List() const;
 
     /** @brief 当前 schema 版本，未打开时返回 0 */
@@ -63,8 +63,15 @@ public:
     std::string LastError() const;
 
 private:
+    enum class TablePresence
+    {
+        kAbsent,
+        kPresent,
+        kError,
+    };
+
     bool ExecuteNoLock(const char* sql);
-    bool TableExistsNoLock(const char* tableName) const;
+    TablePresence GetTablePresenceNoLock(const char* tableName) const;
     int SchemaVersionNoLock() const;
     void SetErrorNoLock(const std::string& error) const;
     void CloseNoLock();

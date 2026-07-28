@@ -14,6 +14,7 @@ WORKER_CONTROL_PORT=18711
 WORKER_PORT=18720
 PLUGIN_PORT_A=18721
 PLUGIN_PORT_B=18722
+MODEL_PORT=18723
 TIMEOUT=60
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -58,6 +59,8 @@ WORKER_BIN="${BUILD_DIR}/src/worker/dcp_worker"
 PLUGIN_HOST_BIN="${BUILD_DIR}/plugin_host/dcp_plugin_host"
 PLUGIN_DIR="${BUILD_DIR}/plugins/demo_model"
 PLUGIN_LIBRARY="${PLUGIN_DIR}/lib/libdcp_demo_model_plugin.so"
+MODEL_HOST_BIN="${BUILD_DIR}/bin/dcp_model_host"
+TEST_ALGO_LIBRARY="${BUILD_DIR}/test/plugins/libtest_algo.so"
 
 cleanup() {
     local exit_code=$?
@@ -135,6 +138,47 @@ wait_algorithm_state() {
     return 1
 }
 
+wait_model_state() {
+    local deadline=$((SECONDS + TIMEOUT))
+    local response=""
+    while ((SECONDS < deadline)); do
+        response="$(curl -fsS "http://127.0.0.1:${MASTER_PORT}/api/dcp/v1/models" 2>/dev/null || true)"
+        if grep -q 'model/7' <<<"${response}"; then
+            return 0
+        fi
+        sleep 0.2
+    done
+    echo "等待模型注册超时，最后响应: ${response}" >&2
+    return 1
+}
+
+prepare_model_fixture() {
+    local model_dir="${RUNTIME_ROOT}/models/known_model"
+    mkdir -p "${model_dir}/lib"
+    cp "${TEST_ALGO_LIBRARY}" "${model_dir}/lib/libtest_algo.so"
+    cat >"${model_dir}/model_info.json" <<'JSON'
+{
+  "name":"known_model", "model_version":"V1.5", "version":"V1.1", "function_type":"PROPOGATION",
+  "theory":["RAYS"], "institution":"研究所", "operating_system":"KYLIN",
+  "dynamic_link_lib_name":"libtest_algo.so", "calc_function_name":"DcpGetModelApiV1",
+  "calc_func_signature":"dcp_model_api_v1", "function":["PROPOGATION_TL"]
+}
+JSON
+    python3 - "${RUNTIME_ROOT}/data/plugin.db" <<'PY'
+import sqlite3
+import sys
+database = sqlite3.connect(sys.argv[1])
+database.executescript("""CREATE TABLE plugin_info(
+    id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);
+CREATE TABLE model_info(
+    plugin_id INTEGER PRIMARY KEY,function_type TEXT,theory TEXT,institution TEXT,operating_system TEXT);
+PRAGMA user_version=1;
+INSERT INTO plugin_info VALUES(7,'model','known_model','1.5',1);
+INSERT INTO model_info VALUES(7,'PROPOGATION','RAYS','研究所','KYLIN');""")
+database.close()
+PY
+}
+
 write_config() {
     mkdir -p "${RUNTIME_ROOT}/Config" "${RUNTIME_ROOT}/logs" "${RUNTIME_ROOT}/data"
     cat >"${RUNTIME_ROOT}/Config/dcp.yaml" <<YAML
@@ -183,6 +227,13 @@ start_plugin() {
     local plugin_name="$2"
     (cd "${RUNTIME_ROOT}" && "${PLUGIN_HOST_BIN}" "127.0.0.1:${plugin_port}" -1 "${PLUGIN_DIR}" \
         "${PLUGIN_LIBRARY}" --config=Config/dcp.yaml) >"${RUNTIME_ROOT}/${plugin_name}.log" 2>&1 &
+    PLUGIN_PIDS+=("$!")
+}
+
+start_model() {
+    (cd "${RUNTIME_ROOT}" && "${MODEL_HOST_BIN}" --model_dir="${RUNTIME_ROOT}/models/known_model" \
+        --plugin_db="${RUNTIME_ROOT}/data/plugin.db" --rpc="127.0.0.1:${MODEL_PORT}" \
+        --register_to="127.0.0.1:${WORKER_PORT}") >"${RUNTIME_ROOT}/model.log" 2>&1 &
     PLUGIN_PIDS+=("$!")
 }
 
@@ -240,16 +291,21 @@ main() {
     require_file "${PLUGIN_HOST_BIN}"
     require_file "${PLUGIN_DIR}/plugin.yaml"
     require_file "${PLUGIN_LIBRARY}"
+    require_file "${MODEL_HOST_BIN}"
+    require_file "${TEST_ALGO_LIBRARY}"
 
     mkdir -p "${ROOT_DIR}/build/runtime/test-http-e2e"
     RUNTIME_ROOT="$(mktemp -d "${ROOT_DIR}/build/runtime/test-http-e2e/run-XXXXXX")"
     write_config
+    prepare_model_fixture
     start_master
     start_worker
     start_plugin "${PLUGIN_PORT_A}" plugin-a
     start_plugin "${PLUGIN_PORT_B}" plugin-b
+    start_model
 
     wait_algorithm_state present
+    wait_model_state
     echo "[OK] 两个同 route Plugin 已注册"
     assert_sync_success '/api/dcp/v1/plugins/demo_model/calculate'
     assert_sync_success '/api/dcp/v1/plugins/demo_model/calculate'
@@ -265,8 +321,9 @@ main() {
     WORKER_PID=""
     start_worker
     wait_algorithm_state present
+    wait_model_state
     assert_sync_success '/api/dcp/v1/plugins/demo_model/calculate'
-    echo "[OK] Worker 重启后 Plugin 已完成重新注册"
+    echo "[OK] Worker 重启后 Plugin 与 ModelHost 已完成重新注册"
 
     # 模拟崩溃，跳过正常 Unregister；租约 TTL 到期应从 Worker 快照和 Master 目录消失。
     for plugin_pid in "${PLUGIN_PIDS[@]}"; do

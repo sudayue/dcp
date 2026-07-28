@@ -129,6 +129,50 @@ validate_model() {
     fi
 }
 
+_read_process_arguments() {
+    local pid="$1"
+    if [[ ! "${pid}" =~ ^[0-9]+$ ]] || [[ ! -r "/proc/${pid}/cmdline" ]]; then
+        return 1
+    fi
+    mapfile -d '' -t PROCESS_ARGUMENTS < "/proc/${pid}/cmdline"
+    [[ ${#PROCESS_ARGUMENTS[@]} -gt 0 ]]
+}
+
+_is_model_process() {
+    local pid="$1"
+    local base_dir="$2"
+    local -a PROCESS_ARGUMENTS=()
+    _read_process_arguments "${pid}" || return 1
+    local index has_model_host=0
+    for ((index = 0; index < ${#PROCESS_ARGUMENTS[@]}; ++index)); do
+        if [[ "${PROCESS_ARGUMENTS[index]}" == "${MODEL_HOST_BIN}" ]]; then
+            has_model_host=1
+            break
+        fi
+    done
+    [[ "${has_model_host}" -eq 1 ]] || return 1
+    for ((index = 1; index + 1 < ${#PROCESS_ARGUMENTS[@]}; ++index)); do
+        if [[ "${PROCESS_ARGUMENTS[index]}" == "--model_dir" ]] && \
+            [[ "${PROCESS_ARGUMENTS[index + 1]}" == "${base_dir}" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+_is_supervisor_process() {
+    local pid="$1"
+    local -a PROCESS_ARGUMENTS=()
+    _read_process_arguments "${pid}" || return 1
+    local argument
+    for argument in "${PROCESS_ARGUMENTS[@]}"; do
+        if [[ "${argument}" == "${SELF_DIR}/dcp-model-ctl" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 launch_model() {
     local name="$1" base_dir="$2" port="$3"
 
@@ -204,7 +248,7 @@ _launch_models() {
         local pid_file="${PID_DIR}/${name}.pid"
         if [[ -f "$pid_file" ]]; then
             local old_pid=$(head -1 "$pid_file")
-            if kill -0 "$old_pid" 2>/dev/null; then
+            if _is_model_process "${old_pid}" "${MODEL_BASE[${name}]}"; then
                 echo "  [skip] ${name} (pid=${old_pid})"
                 port=$((port + 1)); continue
             fi
@@ -243,7 +287,7 @@ do_start() {
     if [[ -f "$sup_file" ]]; then
         local spid
         spid=$(head -1 "$sup_file")
-        if [[ $$ -ne "$spid" ]] && kill -0 "$spid" 2>/dev/null; then
+        if [[ $$ -ne "$spid" ]] && _is_supervisor_process "${spid}"; then
             if [[ -n "$target" ]]; then
                 _collect_models "$target"
                 if [[ $_model_count -eq 0 ]]; then
@@ -267,6 +311,7 @@ do_start() {
         exit 0
     fi
 
+    echo $$ > "${sup_file}"
     _launch_models
 
     # 监控循环：每 15s 扫描 PID 文件，崩溃自动重拉
@@ -276,10 +321,14 @@ do_start() {
         for _pf in "${PID_DIR}"/*.pid; do
             [[ -f "$_pf" ]] || continue
             [[ "$(basename "$_pf" .pid)" == "supervisor" ]] && continue
-            local _mp
+            local _mp _base_dir
             _mp=$(head -1 "$_pf")
-            kill -TERM "$_mp" 2>/dev/null || true
+            _base_dir=$(grep -oP "base_dir=\K.*" "$_pf" 2>/dev/null || true)
+            if _is_model_process "$_mp" "$_base_dir"; then
+                kill -TERM "$_mp" 2>/dev/null || true
+            fi
         done
+        rm -f "${PID_DIR}/supervisor.pid"
         sleep 1
         exit 0
     ' INT TERM
@@ -293,7 +342,9 @@ do_start() {
 
             local pid
             pid=$(head -1 "$pid_file")
-            if kill -0 "$pid" 2>/dev/null; then
+            local base_dir
+            base_dir=$(grep -oP 'base_dir=\K.*' "$pid_file" 2>/dev/null || true)
+            if _is_model_process "${pid}" "${base_dir}"; then
                 continue
             fi
             if grep -q '^suspended=1$' "$pid_file" 2>/dev/null; then
@@ -301,9 +352,8 @@ do_start() {
             fi
 
             # 进程死亡 → 从 PID 文件读取启动参数
-            local old_port base_dir rc restart_count
+            local old_port rc restart_count
             old_port=$(grep -oP 'port=\K\d+' "$pid_file" 2>/dev/null || echo "0")
-            base_dir=$(grep -oP 'base_dir=\K.*' "$pid_file" 2>/dev/null || true)
             restart_count=$(grep -oP 'restart_count=\K\d+' "$pid_file" 2>/dev/null || echo "0")
 
             # 孤儿清理
@@ -400,7 +450,7 @@ do_stop() {
         if [[ -f "$sup_file" ]]; then
             local spid
             spid=$(head -1 "$sup_file")
-            if kill -0 "$spid" 2>/dev/null; then
+            if _is_supervisor_process "${spid}"; then
                 echo "  stopping supervisor (pid=${spid})..."
                 kill -TERM "$spid" 2>/dev/null || true
                 sleep 0.5
@@ -417,7 +467,9 @@ do_stop() {
         [[ "$name" == "supervisor" ]] && continue
         [[ -n "$target" && "$name" != "$target" ]] && continue
         local pid=$(head -1 "$pid_file")
-        if kill -0 "$pid" 2>/dev/null; then
+        local base_dir
+        base_dir=$(grep -oP 'base_dir=\K.*' "$pid_file" 2>/dev/null || true)
+        if _is_model_process "${pid}" "${base_dir}"; then
             echo "  stopping ${name} (pid=${pid})..."
             kill -TERM "$pid" 2>/dev/null || true
             sleep 0.5
@@ -453,7 +505,7 @@ do_status() {
             local pid port status
             pid=$(head -1 "$pid_file")
             port=$(grep -oP 'port=\K\d+' "$pid_file" 2>/dev/null || echo "-")
-            if kill -0 "$pid" 2>/dev/null; then
+            if _is_model_process "${pid}" "${base_dir}"; then
                 status="Up $(_model_uptime "$pid_file" "$pid")"
                 lines+=("ALIVE|${name}|model|${status}|${pid}|${port}")
                 running=$((running + 1))

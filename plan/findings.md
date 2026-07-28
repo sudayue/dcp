@@ -71,3 +71,12 @@
   内，并拒绝 `ld_library_path`，要求第三方算法库使用基于 `$ORIGIN` 的 RUNPATH 声明传递依赖。
 - Phase 2 兼容字段 `catalog_id` 仍为 int32；权威 plugin_id 超界检查必须发生在 `brpc::Server::Start` 前，
   不能等监听成功后构造注册请求时再失败。现已暴露统一兼容性判定并在监听前调用。
+
+## 2026-07-29 最终双轴复审关闭项
+
+- Spec 复审指出正式验收缺少真实 ModelHost 的 Standalone/Distributed 进程链路、Worker 重启恢复、运行库
+  创建时机、ctl verify 遍历和历史关键词自动扫描；均已扩展到既有 E2E/scripts 测试，没有新增泛化测试框架。
+- Standards 复审指出控制脚本只凭 PID 与 `kill -0` 可能误认复用 PID；现逐 argv 精确验证宿主路径、模型目录和
+  supervisor 脚本路径后才执行跳过、状态展示或终止。
+- Standards 复审指出权威表探测把 SQLite 查询失败当成表不存在；现使用 absent/present/error 三态结果，错误时
+  保留 SQLite 诊断并拒绝打开数据库。

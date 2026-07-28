@@ -103,6 +103,17 @@ while True:
         supervisor.terminate()
         supervisor.communicate(timeout=5)
 
+    def test_verify_checks_installed_model_offline(self):
+        """verify 遍历 installed 模型并调用 ModelHost 离线预检。"""
+        environment = os.environ.copy()
+        environment["DCP_CTL_ARGS_FILE"] = self.arguments_path
+        control_script = os.path.join(self.control_directory, "dcp-model-ctl")
+        subprocess.run(["bash", control_script, "verify"], env=environment, check=True, capture_output=True, text=True)
+        with open(self.arguments_path, "r", encoding="utf-8") as arguments_file:
+            arguments = json.load(arguments_file)
+        self.assertIn("--verify", arguments)
+        self.assertIn("--plugin_db", arguments)
+
 
 if __name__ == "__main__":
     unittest.main()

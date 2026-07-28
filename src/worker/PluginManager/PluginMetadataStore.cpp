@@ -85,7 +85,13 @@ bool PluginMetadataStore::Open(const std::string& databasePath)
     }
     sqlite3_busy_timeout(m_database, 3000);
 
-    if (TableExistsNoLock("plugin_info") || TableExistsNoLock("model_info")) {
+    const TablePresence pluginInfoPresence = GetTablePresenceNoLock("plugin_info");
+    const TablePresence modelInfoPresence = GetTablePresenceNoLock("model_info");
+    if (pluginInfoPresence == TablePresence::kError || modelInfoPresence == TablePresence::kError) {
+        CloseNoLock();
+        return false;
+    }
+    if (pluginInfoPresence == TablePresence::kPresent || modelInfoPresence == TablePresence::kPresent) {
         SetErrorNoLock("拒绝将权威 plugin.db 作为 plugin_runtime.db 使用");
         CloseNoLock();
         return false;
@@ -283,14 +289,26 @@ bool PluginMetadataStore::ExecuteNoLock(const char* sql)
     return false;
 }
 
-bool PluginMetadataStore::TableExistsNoLock(const char* tableName) const
+PluginMetadataStore::TablePresence PluginMetadataStore::GetTablePresenceNoLock(const char* tableName) const
 {
     Statement statement(m_database, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1");
-    if (statement.Get() == nullptr ||
-        sqlite3_bind_text(statement.Get(), 1, tableName, -1, SQLITE_TRANSIENT) != SQLITE_OK) {
-        return false;
+    if (statement.Get() == nullptr) {
+        SetErrorNoLock(sqlite3_errmsg(m_database));
+        return TablePresence::kError;
     }
-    return sqlite3_step(statement.Get()) == SQLITE_ROW;
+    if (sqlite3_bind_text(statement.Get(), 1, tableName, -1, SQLITE_TRANSIENT) != SQLITE_OK) {
+        SetErrorNoLock(sqlite3_errmsg(m_database));
+        return TablePresence::kError;
+    }
+    const int stepResult = sqlite3_step(statement.Get());
+    if (stepResult == SQLITE_ROW) {
+        return TablePresence::kPresent;
+    }
+    if (stepResult == SQLITE_DONE) {
+        return TablePresence::kAbsent;
+    }
+    SetErrorNoLock(sqlite3_errmsg(m_database));
+    return TablePresence::kError;
 }
 
 int PluginMetadataStore::SchemaVersionNoLock() const

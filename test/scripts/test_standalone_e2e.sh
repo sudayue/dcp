@@ -9,8 +9,9 @@ export NO_PROXY="127.0.0.1,localhost"
 export no_proxy="127.0.0.1,localhost"
 
 BUILD_DIR=""
-STANDALONE_PORT=18810
-PLUGIN_PORT=18821
+STANDALONE_PORT=""
+PLUGIN_PORT=""
+MODEL_PORT=""
 TIMEOUT=30
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,6 +19,7 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 RUNTIME_ROOT=""
 STANDALONE_PID=""
 PLUGIN_PID=""
+MODEL_PID=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -45,9 +47,15 @@ STANDALONE_BIN="${BUILD_DIR}/src/standalone/dcp_standalone"
 PLUGIN_HOST_BIN="${BUILD_DIR}/plugin_host/dcp_plugin_host"
 PLUGIN_DIR="${BUILD_DIR}/plugins/demo_model"
 PLUGIN_LIBRARY="${PLUGIN_DIR}/lib/libdcp_demo_model_plugin.so"
+MODEL_HOST_BIN="${BUILD_DIR}/bin/dcp_model_host"
+TEST_ALGO_LIBRARY="${BUILD_DIR}/test/plugins/libtest_algo.so"
 
 cleanup() {
     local exit_code=$?
+    if [[ -n "${MODEL_PID}" ]] && kill -0 "${MODEL_PID}" >/dev/null 2>&1; then
+        kill "${MODEL_PID}" >/dev/null 2>&1 || true
+        wait "${MODEL_PID}" >/dev/null 2>&1 || true
+    fi
     if [[ -n "${PLUGIN_PID}" ]] && kill -0 "${PLUGIN_PID}" >/dev/null 2>&1; then
         kill "${PLUGIN_PID}" >/dev/null 2>&1 || true
         wait "${PLUGIN_PID}" >/dev/null 2>&1 || true
@@ -86,10 +94,63 @@ post_json() {
         -H 'Content-Type: application/json' -d '{"value":9}'
 }
 
+find_free_port() {
+    python3 - <<'PY'
+import socket
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", 0))
+    print(listener.getsockname()[1])
+PY
+}
+
+prepare_model_fixture() {
+    local model_dir="${RUNTIME_ROOT}/models/known_model"
+    mkdir -p "${model_dir}/lib"
+    cp "${TEST_ALGO_LIBRARY}" "${model_dir}/lib/libtest_algo.so"
+    cat >"${model_dir}/model_info.json" <<'JSON'
+{
+  "name":"known_model", "model_version":"V1.5", "version":"V1.1", "function_type":"PROPOGATION",
+  "theory":["RAYS"], "institution":"研究所", "operating_system":"KYLIN",
+  "dynamic_link_lib_name":"libtest_algo.so", "calc_function_name":"DcpGetModelApiV1",
+  "calc_func_signature":"dcp_model_api_v1", "function":["PROPOGATION_TL"]
+}
+JSON
+    python3 - "${RUNTIME_ROOT}/data/plugin.db" <<'PY'
+import sqlite3
+import sys
+database = sqlite3.connect(sys.argv[1])
+database.executescript("""CREATE TABLE plugin_info(
+    id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);
+CREATE TABLE model_info(
+    plugin_id INTEGER PRIMARY KEY,function_type TEXT,theory TEXT,institution TEXT,operating_system TEXT);
+PRAGMA user_version=1;
+INSERT INTO plugin_info VALUES(7,'model','known_model','1.5',1);
+INSERT INTO model_info VALUES(7,'PROPOGATION','RAYS','研究所','KYLIN');""")
+database.close()
+PY
+}
+
+wait_for_model() {
+    local deadline=$((SECONDS + TIMEOUT))
+    while ((SECONDS < deadline)); do
+        local response
+        response="$(curl -fsS "http://127.0.0.1:${STANDALONE_PORT}/api/dcp/v1/models" 2>/dev/null || true)"
+        if grep -q 'model/7' <<<"${response}"; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    return 1
+}
+
 main() {
     command -v curl >/dev/null
     command -v python3 >/dev/null
-    for required_file in "${STANDALONE_BIN}" "${PLUGIN_HOST_BIN}" "${PLUGIN_DIR}/plugin.yaml" "${PLUGIN_LIBRARY}"; do
+    STANDALONE_PORT="${STANDALONE_PORT:-$(find_free_port)}"
+    PLUGIN_PORT="$(find_free_port)"
+    MODEL_PORT="$(find_free_port)"
+    for required_file in "${STANDALONE_BIN}" "${PLUGIN_HOST_BIN}" "${PLUGIN_DIR}/plugin.yaml" "${PLUGIN_LIBRARY}" \
+        "${MODEL_HOST_BIN}" "${TEST_ALGO_LIBRARY}"; do
         if [[ ! -f "${required_file}" ]]; then
             echo "缺少真实进程测试文件: ${required_file}" >&2
             exit 1
@@ -99,6 +160,7 @@ main() {
     mkdir -p "${ROOT_DIR}/build/runtime/test-standalone-e2e"
     RUNTIME_ROOT="$(mktemp -d "${ROOT_DIR}/build/runtime/test-standalone-e2e/run-XXXXXX")"
     mkdir -p "${RUNTIME_ROOT}/Config" "${RUNTIME_ROOT}/logs" "${RUNTIME_ROOT}/data"
+    prepare_model_fixture
     cat >"${RUNTIME_ROOT}/Config/dcp.yaml" <<YAML
 standalone:
   port: ${STANDALONE_PORT}
@@ -127,6 +189,31 @@ YAML
         "${PLUGIN_LIBRARY}" --config=Config/dcp.yaml) >"${RUNTIME_ROOT}/plugin.log" 2>&1 &
     PLUGIN_PID=$!
     wait_for_algorithm
+
+    (cd "${RUNTIME_ROOT}" && "${MODEL_HOST_BIN}" --model_dir="${RUNTIME_ROOT}/models/known_model" \
+        --plugin_db="${RUNTIME_ROOT}/data/plugin.db" --rpc="127.0.0.1:${MODEL_PORT}" \
+        --register_to="127.0.0.1:${STANDALONE_PORT}") >"${RUNTIME_ROOT}/model.log" 2>&1 &
+    MODEL_PID=$!
+    wait_for_model
+
+    local unknown_model_dir="${RUNTIME_ROOT}/models/unknown_model"
+    cp -a "${RUNTIME_ROOT}/models/known_model" "${unknown_model_dir}"
+    sed -i 's/known_model/unknown_model/' "${unknown_model_dir}/model_info.json"
+    "${MODEL_HOST_BIN}" --model_dir="${unknown_model_dir}" --plugin_db="${RUNTIME_ROOT}/data/plugin.db" \
+        --rpc="127.0.0.1:$((MODEL_PORT + 1))" --register_to="127.0.0.1:${STANDALONE_PORT}" \
+        >"${RUNTIME_ROOT}/unknown-model.log" 2>&1 &
+    local unknown_model_pid=$!
+    local unknown_deadline=$((SECONDS + 5))
+    while kill -0 "${unknown_model_pid}" 2>/dev/null && ((SECONDS < unknown_deadline)); do
+        sleep 0.1
+    done
+    if kill -0 "${unknown_model_pid}" 2>/dev/null; then
+        kill "${unknown_model_pid}" 2>/dev/null || true
+        echo "未知模型未按预期退出" >&2
+        exit 1
+    fi
+    wait "${unknown_model_pid}" || true
+    curl -fsS -o /dev/null "http://127.0.0.1:${STANDALONE_PORT}/status"
 
     local response
     response="$(post_json '/api/dcp/v1/plugins/demo_model/calculate')"

@@ -3,10 +3,12 @@
 
 import os
 import pathlib
+import socket
 import sqlite3
 import subprocess
 import tarfile
 import tempfile
+import time
 import unittest
 
 
@@ -107,6 +109,73 @@ class PackageInstallTest(unittest.TestCase):
         with sqlite3.connect(authority_database) as database:
             self.assertEqual("现场模型", database.execute("SELECT name FROM plugin_info WHERE id=100").fetchone()[0])
             self.assertEqual("ok", database.execute("PRAGMA integrity_check").fetchone()[0])
+
+    def test_runtime_database_is_created_only_after_standalone_starts(self):
+        """安装不预创建运行库，Standalone 启动后才创建。"""
+        package_root = self._extract_package(self._find_package("dcp-standalone-1.0.0-debug-"))
+        install_prefix = self.temp_path / "runtime install"
+        subprocess.run(
+            [str(package_root / "install.sh"), "--prefix", str(install_prefix)], cwd=package_root, check=True
+        )
+        runtime_database = install_prefix / "data" / "plugin_runtime.db"
+        self.assertFalse(runtime_database.exists())
+
+        with socket.socket() as port_socket:
+            port_socket.bind(("127.0.0.1", 0))
+            standalone_port = port_socket.getsockname()[1]
+        config_path = install_prefix / "conf" / "dcp.yaml"
+        config_text = config_path.read_text(encoding="utf-8")
+        config_text = config_text.replace("standalone:\n  port: 8710", f"standalone:\n  port: {standalone_port}")
+        config_path.write_text(config_text, encoding="utf-8")
+
+        process = subprocess.Popen(
+            [str(install_prefix / "bin" / "dcp_standalone"), f"--config={config_path}"],
+            cwd=install_prefix,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(lambda: process.poll() is None and process.kill())
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not runtime_database.exists() and process.poll() is None:
+            time.sleep(0.05)
+        self.assertTrue(runtime_database.is_file())
+        process.terminate()
+        process.wait(timeout=5)
+
+    def test_formal_runtime_has_no_legacy_identity_or_directory_names(self):
+        """正式运行代码不再引用 catalog 身份与旧 ModelManager 目录。"""
+        forbidden_patterns = (
+            "catalog" + "_id",
+            "catalog" + "Id",
+            "--" + "catalog",
+            "catalog" + "_path",
+            "dcp_model_" + "manager",
+            "model-" + "manager-ctl",
+            "plugins/model_" + "manager",
+            "plugin_database" + "_path",
+            "data/plugins" + ".db",
+            "PROPOGATION" + ".json",
+        )
+        scan_roots = (
+            ROOT_DIRECTORY / "src",
+            ROOT_DIRECTORY / "plugins",
+            ROOT_DIRECTORY / "scripts" / "deploy",
+            ROOT_DIRECTORY / "scripts" / "dev",
+            ROOT_DIRECTORY / "docker",
+        )
+        violations = []
+        for scan_root in scan_roots:
+            for path in scan_root.rglob("*"):
+                if not path.is_file() or path.suffix in {".so", ".zip", ".db"}:
+                    continue
+                try:
+                    content = path.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    continue
+                for pattern in forbidden_patterns:
+                    if pattern in content:
+                        violations.append(f"{path.relative_to(ROOT_DIRECTORY)}: {pattern}")
+        self.assertEqual([], violations)
 
 
 if __name__ == "__main__":

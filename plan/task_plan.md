@@ -43,7 +43,7 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 | Phase 3 | 协议与全链路 plugin_id（0301~0305） | 完成 |
 | Phase 4 | plugin_runtime.db 整改（0401~0405） | 完成 |
 | Phase 5 | 打包部署与目录收口（0501~0507） | 完成 |
-| Phase 6 | 完整测试与历史清理（0601~0606） | 未开始 |
+| Phase 6 | 完整测试与历史清理（0601~0606） | 完成 |
 
 > 每 Phase 完成标准、建议提交拆分见方案文档 §10、§10.1；阶段测试门槛见 §11.3。
 > 每 Phase 必须：构建通过（`./scripts/build.sh`）、全量测试通过（`./scripts/run_tests.sh`）、clang-format、无新增警告。
@@ -136,3 +136,14 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 | Phase 5 首次构建树安装覆盖了显式 `--build-type debug`，误选 release | 1 | 增加显式参数标记，并补充 `--mode` 以分别验证 Standalone/Distributed |
 | Phase 5 首次全量回归仍引用已重命名的 model-manager-ctl 测试路径 | 1 | 同步重命名既有测试及 CTest 目标，不新增测试套件 |
 | 临时包校验在包目录使用了仓库相对 tar 路径 | 1 | 回到仓库工作目录解压后继续校验，未改变业务实现 |
+| 最终 Standalone E2E 首次运行固定端口被占用 | 1 | Standalone E2E 改为运行时分配回环端口，真实 ModelHost 链路通过 |
+
+## 7. Phase 6 收口结论（2026-07-29）
+
+1. PACKAGE-01~04、INSTALL-01~03 已纳入既有 scripts 发布验收：两种模式正式包内容、安装、升级保库及
+   Standalone 首次启动生成 `plugin_runtime.db` 均通过。
+2. Standalone E2E 使用真实 ModelHost 验证已知模型注册与未知模型隔离；Distributed E2E 验证真实 ModelHost
+   经 Worker 上报 Master，并在 Worker 重启后自动重新注册。
+3. `dcp-model-ctl verify` 已验证遍历 installed 模型并执行离线预检；正式运行目录历史身份与旧目录关键词扫描通过。
+4. 终审问题已关闭：运行库表探测区分“不存在”和 SQLite 查询错误；控制脚本逐 argv 核验 PID 对应的
+   ModelHost、模型目录和 supervisor，避免 PID 复用误停无关进程。
