@@ -188,8 +188,7 @@ void PluginRegService::RegisterPlugin(google::protobuf::RpcController* controlle
     }
 
     if (m_onPersist && hasCompatibilityMetadata) {
-        m_onPersist(request->route_key(), port, request->plugin_version(), registration.route.pluginId,
-                    registration.route.modelInfo, algorithms, registration.route.pluginType);
+        m_onPersist(registration.route);
     }
     WriteStatus(dcp::v1::OPERATION_CODE_OK, registration.message, response->mutable_status());
     response->set_lease_ttl_ms(m_leaseTtlMs);

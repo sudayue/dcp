@@ -41,7 +41,7 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 | Phase 2 | ModelHost 与 ModelRegistry（0201~0207） | 完成（含 REG-05 与 HOST-01） |
 | Phase 2R | ModelLoader 深模块拆分 | 完成 |
 | Phase 3 | 协议与全链路 plugin_id（0301~0305） | 完成 |
-| Phase 4 | plugin_runtime.db 整改（0401~0405） | 未开始 |
+| Phase 4 | plugin_runtime.db 整改（0401~0405） | 完成 |
 | Phase 5 | 打包部署与目录收口（0501~0507） | 未开始 |
 | Phase 6 | 完整测试与历史清理（0601~0606） | 未开始 |
 

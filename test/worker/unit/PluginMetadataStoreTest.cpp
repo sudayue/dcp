@@ -22,7 +22,7 @@ protected:
         m_tempDirectory = fs::temp_directory_path() / "dcp_plugin_metadata_store_test";
         fs::remove_all(m_tempDirectory);
         fs::create_directories(m_tempDirectory);
-        m_databasePath = (m_tempDirectory / "plugins.db").string();
+        m_databasePath = (m_tempDirectory / "plugin_runtime.db").string();
     }
 
     void TearDown() override { fs::remove_all(m_tempDirectory); }
@@ -30,10 +30,12 @@ protected:
     PluginMetadata MakeMetadata(const std::string& routeKey) const
     {
         PluginMetadata metadata;
+        metadata.instanceId = routeKey + "-instance";
         metadata.routeKey = routeKey;
-        metadata.port = 9001;
-        metadata.pluginVersion = "1.2.3";
         metadata.pluginId = 7;
+        metadata.rpcEndpoint = "127.0.0.1:9001";
+        metadata.pluginVersion = "1.2.3";
+        metadata.metadataDigest = "digest";
         metadata.modelInfoJson = R"({"name":"模型"})";
         metadata.algorithms = {"calculate", "quoted\"algorithm"};
         metadata.pluginType = "model";
@@ -48,12 +50,15 @@ TEST_F(PluginMetadataStoreTest, InitializesSchemaAndRoundTripsJsonSafely)
 {
     PluginMetadataStore store;
     ASSERT_TRUE(store.Open(m_databasePath));
-    EXPECT_EQ(2, store.SchemaVersion());
+    EXPECT_EQ(3, store.SchemaVersion());
     ASSERT_TRUE(store.Upsert(MakeMetadata("plugin-a")));
 
     const auto plugins = store.List();
     ASSERT_EQ(1U, plugins.size());
+    EXPECT_EQ("plugin-a-instance", plugins[0].instanceId);
     EXPECT_EQ("plugin-a", plugins[0].routeKey);
+    EXPECT_EQ("127.0.0.1:9001", plugins[0].rpcEndpoint);
+    EXPECT_EQ("digest", plugins[0].metadataDigest);
     EXPECT_EQ((std::vector<std::string>{"calculate", "quoted\"algorithm"}), plugins[0].algorithms);
 }
 
@@ -65,8 +70,8 @@ TEST_F(PluginMetadataStoreTest, CorruptAlgorithmsJsonDoesNotEscapeAsException)
 
     sqlite3* database = nullptr;
     ASSERT_EQ(SQLITE_OK, sqlite3_open(m_databasePath.c_str(), &database));
-    ASSERT_EQ(SQLITE_OK,
-              sqlite3_exec(database, "UPDATE plugins SET algorithms = '{broken'", nullptr, nullptr, nullptr));
+    ASSERT_EQ(SQLITE_OK, sqlite3_exec(database, "UPDATE plugin_runtime SET algorithms_json = '{broken'", nullptr,
+                                      nullptr, nullptr));
     sqlite3_close(database);
 
     std::vector<PluginMetadata> plugins;
@@ -99,10 +104,10 @@ TEST_F(PluginMetadataStoreTest, ResetsLegacyUnversionedDatabase)
     ASSERT_EQ(SQLITE_OK, sqlite3_exec(database, createSql, nullptr, nullptr, nullptr));
     sqlite3_close(database);
 
-    // schema v2 硬切：旧 plugin_id 主键表直接重建，历史行不保留，运行期由插件注册重填
+    // schema v3 硬切：旧 plugins 表直接重建，历史行不保留，运行期由插件注册重填
     PluginMetadataStore store;
     ASSERT_TRUE(store.Open(m_databasePath));
-    EXPECT_EQ(2, store.SchemaVersion());
+    EXPECT_EQ(3, store.SchemaVersion());
     EXPECT_TRUE(store.List().empty());
 }
 
@@ -122,8 +127,9 @@ TEST_F(PluginMetadataStoreTest, ConcurrentUpsertAndListAreSerialized)
     for (int threadIndex = 0; threadIndex < 4; ++threadIndex) {
         threads.emplace_back([&, threadIndex] {
             for (int itemIndex = 0; itemIndex < 30; ++itemIndex) {
-                const std::string routeKey = "plugin-" + std::to_string(threadIndex) + "-" + std::to_string(itemIndex);
-                if (!store.Upsert(MakeMetadata(routeKey))) {
+                PluginMetadata metadata = MakeMetadata("shared-route");
+                metadata.instanceId = "instance-" + std::to_string(threadIndex) + "-" + std::to_string(itemIndex);
+                if (!store.Upsert(metadata)) {
                     allSucceeded = false;
                 }
                 store.List();

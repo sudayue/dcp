@@ -177,9 +177,7 @@ void WorkerComponent::HandlePluginRemoved(const PluginRemovedEvent& event)
             break;
     }
     m_taskCoordinator->FailBindingsForInstance(event.route.instanceId, taskErrorMessage);
-    if (!m_pluginDirectory->FindRoute(event.route.routeKey).has_value()) {
-        DeletePlugin(event.route.routeKey);
-    }
+    DeletePlugin(event.route.instanceId);
     INFOLOG("Plugin 实例已移除: route_key=%s instance_id=%s reason=%s", event.route.routeKey.c_str(),
             event.route.instanceId.c_str(), reason);
     m_regService->NotifyAlgorithmsChanged();
@@ -422,61 +420,38 @@ bool WorkerComponent::InitDatabase(const std::string& databasePath)
     return true;
 }
 
-void WorkerComponent::SavePlugin(const std::string& routeKey, int port, const std::string& version,
-                                 std::int64_t pluginId, const std::string& modelInfoJson,
-                                 const std::vector<std::string>& algorithms, const std::string& type)
+void WorkerComponent::SavePlugin(const PluginRoute& route)
 {
-    if (!m_metadataStore)
+    if (!m_metadataStore) {
         return;
+    }
     PluginMetadata metadata;
-    metadata.routeKey = routeKey;
-    metadata.port = port;
-    metadata.pluginVersion = version;
-    metadata.pluginId = pluginId;
-    metadata.modelInfoJson = modelInfoJson;
-    metadata.algorithms = algorithms;
-    metadata.pluginType = type;
+    metadata.instanceId = route.instanceId;
+    metadata.routeKey = route.routeKey;
+    metadata.pluginId = route.pluginId;
+    metadata.rpcEndpoint = route.advertisedEndpoint;
+    metadata.pluginVersion = route.pluginVersion;
+    metadata.metadataDigest = route.metadataDigest;
+    metadata.modelInfoJson = route.modelInfo;
+    metadata.algorithms = route.functions;
+    metadata.pluginType = route.pluginType;
     if (!m_metadataStore->Upsert(metadata)) {
-        WARNLOG("插件元数据持久化降级，实时路由保持可用: route_key=%s error=%s", routeKey.c_str(),
+        WARNLOG("插件运行信息持久化降级，实时路由保持可用: instance_id=%s error=%s", route.instanceId.c_str(),
                 m_metadataStore->LastError().c_str());
     }
 }
 
-void WorkerComponent::DeletePlugin(const std::string& routeKey)
+void WorkerComponent::DeletePlugin(const std::string& instanceId)
 {
-    if (m_metadataStore && !m_metadataStore->Remove(routeKey)) {
-        WARNLOG("删除插件元数据失败: route_key=%s error=%s", routeKey.c_str(), m_metadataStore->LastError().c_str());
+    if (m_metadataStore && !m_metadataStore->Remove(instanceId)) {
+        WARNLOG("删除插件运行信息失败: instance_id=%s error=%s", instanceId.c_str(),
+                m_metadataStore->LastError().c_str());
     }
 }
 
 std::vector<dcp::v1::PluginDescriptor> WorkerComponent::GetPluginsInfo() const
 {
-    auto livePlugins = ListLivePluginInfos();
-    if (!m_metadataStore) {
-        return livePlugins;
-    }
-
-    std::unordered_map<std::string, PluginMetadata> metadataByRouteKey;
-    for (auto& metadata : m_metadataStore->List()) {
-        metadataByRouteKey.emplace(metadata.routeKey, std::move(metadata));
-    }
-    for (auto& plugin : livePlugins) {
-        const auto metadataIterator = metadataByRouteKey.find(plugin.route_key());
-        if (metadataIterator == metadataByRouteKey.end()) {
-            continue;
-        }
-        const PluginMetadata& metadata = metadataIterator->second;
-        plugin.set_port(metadata.port);
-        plugin.set_plugin_version(metadata.pluginVersion);
-        plugin.set_plugin_id(metadata.pluginId);
-        plugin.set_model_info(metadata.modelInfoJson);
-        plugin.set_plugin_type(metadata.pluginType);
-        plugin.clear_algorithms();
-        for (const auto& algorithm : metadata.algorithms) {
-            plugin.add_algorithms(algorithm);
-        }
-    }
-    return livePlugins;
+    return ListLivePluginInfos();
 }
 
 std::vector<dcp::v1::PluginDescriptor> WorkerComponent::ListLivePluginInfos() const

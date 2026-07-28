@@ -152,17 +152,15 @@ public:
     PluginRegService* GetRegService();
 
     /** @brief 初始化 SQLite 插件元数据存储 */
-    bool InitDatabase(const std::string& databasePath = "data/plugins.db");
+    bool InitDatabase(const std::string& databasePath = "data/plugin_runtime.db");
 
-    /** @brief 持久化插件信息到 SQLite（RegisterPlugin 成功后调用） */
-    void SavePlugin(const std::string& routeKey, int port, const std::string& version, std::int64_t pluginId,
-                    const std::string& modelInfoJson, const std::vector<std::string>& algorithms,
-                    const std::string& type = "");
+    /** @brief 持久化插件实例诊断信息到 SQLite（RegisterPlugin 成功后调用） */
+    void SavePlugin(const PluginRoute& route);
 
-    /** @brief 从 SQLite 删除插件信息（Unregister/Evict 时调用） */
-    void DeletePlugin(const std::string& routeKey);
+    /** @brief 按实例 ID 从 SQLite 删除插件信息（Unregister/Evict 时调用） */
+    void DeletePlugin(const std::string& instanceId);
 
-    /** @brief 获取所有当前活动插件信息，并使用持久化元数据补充描述 */
+    /** @brief 获取所有当前活动插件信息；运行数据库不得覆盖实时目录 */
     std::vector<dcp::v1::PluginDescriptor> GetPluginsInfo() const;
 
     /** @brief 从当前有效租约目录生成 Master 全量快照 */

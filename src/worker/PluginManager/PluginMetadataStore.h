@@ -18,10 +18,12 @@ namespace dcp {
 /** @brief 可持久化的稳定插件描述 */
 struct PluginMetadata
 {
+    std::string instanceId;
     std::string routeKey;
-    int port = 0;
+    std::int64_t pluginId = 0;
+    std::string rpcEndpoint;
     std::string pluginVersion;
-    std::int64_t pluginId = -1;
+    std::string metadataDigest;
     std::string modelInfoJson;
     std::vector<std::string> algorithms;
     std::string pluginType;
@@ -48,8 +50,8 @@ public:
     /** @brief 写入或替换插件描述 */
     bool Upsert(const PluginMetadata& metadata);
 
-    /** @brief 删除插件描述 */
-    bool Remove(const std::string& routeKey);
+    /** @brief 按实例 ID 删除插件描述 */
+    bool Remove(const std::string& instanceId);
 
     /** @brief 列出全部历史描述；损坏 JSON 会降级为空算法列表 */
     std::vector<PluginMetadata> List() const;
@@ -62,6 +64,7 @@ public:
 
 private:
     bool ExecuteNoLock(const char* sql);
+    bool TableExistsNoLock(const char* tableName) const;
     int SchemaVersionNoLock() const;
     void SetErrorNoLock(const std::string& error) const;
     void CloseNoLock();

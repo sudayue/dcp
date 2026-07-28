@@ -640,10 +640,7 @@ TEST_F(WorkerComponentTest, PluginsInfoFromSqlite)
     // 初始化 SQLite 并绑定 persist 回调（模拟 WorkerApp / StandaloneApp 行为）
     ASSERT_TRUE(m_workerComponent->InitDatabase());
     m_workerComponent->GetRegService()->SetPersistCallback(
-        [this](const std::string& routeKey, int port, const std::string& version, std::int64_t pluginId,
-               const std::string& modelInfo, const std::vector<std::string>& algorithms, const std::string& type) {
-            m_workerComponent->SavePlugin(routeKey, port, version, pluginId, modelInfo, algorithms, type);
-        });
+        [this](const PluginRoute& route) { m_workerComponent->SavePlugin(route); });
 
     ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ 42, {"func-a", "func-b"}));
 
@@ -658,28 +655,25 @@ TEST_F(WorkerComponentTest, PluginsInfoFromSqlite)
 
     // 清理测试产生的 SQLite 文件
     m_workerComponent.reset();
-    std::remove("data/plugins.db");
+    std::remove("data/plugin_runtime.db");
 }
 
 TEST_F(WorkerComponentTest, MetadataDeleteDoesNotRemoveLiveRoute)
 {
     ASSERT_TRUE(m_workerComponent->InitDatabase());
     m_workerComponent->GetRegService()->SetPersistCallback(
-        [this](const std::string& routeKey, int port, const std::string& version, std::int64_t pluginId,
-               const std::string& modelInfo, const std::vector<std::string>& algorithms, const std::string& type) {
-            m_workerComponent->SavePlugin(routeKey, port, version, pluginId, modelInfo, algorithms, type);
-        });
+        [this](const PluginRoute& route) { m_workerComponent->SavePlugin(route); });
 
     ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));
     ASSERT_EQ(1u, m_workerComponent->GetPluginsInfo().size());
 
     // 直接从 SQLite 删除（UnregisterPlugin / EvictPlugin 路径）
-    m_workerComponent->DeletePlugin("abc123def456");
+    m_workerComponent->DeletePlugin(ResolveInstanceId("test-instance-abc123def456"));
     EXPECT_EQ(1u, m_workerComponent->GetPluginsInfo().size());
     EXPECT_TRUE(m_workerComponent->HasPlugin("abc123def456"));
 
     m_workerComponent.reset();
-    std::remove("data/plugins.db");
+    std::remove("data/plugin_runtime.db");
 }
 
 TEST_F(WorkerComponentTest, StaleDatabaseRowIsNotReportedAsLivePlugin)
@@ -687,7 +681,17 @@ TEST_F(WorkerComponentTest, StaleDatabaseRowIsNotReportedAsLivePlugin)
     const auto databasePath = (std::filesystem::temp_directory_path() / "dcp_stale_plugin_metadata.db").string();
     std::filesystem::remove(databasePath);
     ASSERT_TRUE(m_workerComponent->InitDatabase(databasePath));
-    m_workerComponent->SavePlugin("stale-plugin", 9001, "1.0", 77, "{}", {"calculate"}, "model");
+    PluginRoute staleRoute;
+    staleRoute.instanceId = "stale-instance";
+    staleRoute.routeKey = "model/77";
+    staleRoute.pluginId = 77;
+    staleRoute.advertisedEndpoint = "127.0.0.1:9001";
+    staleRoute.pluginVersion = "1.0";
+    staleRoute.metadataDigest = "stale-digest";
+    staleRoute.modelInfo = "{}";
+    staleRoute.functions = {"calculate"};
+    staleRoute.pluginType = "model";
+    m_workerComponent->SavePlugin(staleRoute);
 
     EXPECT_TRUE(m_workerComponent->GetPluginsInfo().empty());
     EXPECT_FALSE(m_workerComponent->HasPlugin("stale-plugin"));

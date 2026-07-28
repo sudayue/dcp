@@ -102,7 +102,7 @@ main() {
     cat >"${RUNTIME_ROOT}/Config/dcp.yaml" <<YAML
 standalone:
   port: ${STANDALONE_PORT}
-  plugin_database_path: "data/plugins.db"
+  plugin_runtime_database_path: "data/plugin_runtime.db"
   allowed_plugin_endpoint_hosts: []
 plugin:
   worker_endpoint: "127.0.0.1:${STANDALONE_PORT}"

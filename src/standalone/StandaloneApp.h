@@ -37,7 +37,7 @@
 namespace dcp {
 
 inline constexpr int kDefaultStandalonePort = 8710;
-inline constexpr const char* kDefaultStandalonePluginDatabasePath = "data/plugins.db";
+inline constexpr const char* kDefaultStandalonePluginRuntimeDatabasePath = "data/plugin_runtime.db";
 inline constexpr std::chrono::milliseconds kStandaloneWorkerSnapshotTtl = std::chrono::milliseconds::max();
 
 class MasterHttpGateway;
@@ -66,12 +66,14 @@ public:
     struct Options
     {
         int port;                                                                  ///< HTTP 服务端口
-        std::string pluginDatabasePath;                                            ///< 插件描述数据库路径
+        std::string pluginRuntimeDatabasePath;                                     ///< 插件运行诊断数据库路径
         std::vector<std::string> allowedPluginEndpointHosts;                       ///< 允许反连的插件主机或 DNS 后缀
         std::int64_t pluginLeaseTtlMs = kDefaultPluginLeaseTtlMs;                  ///< 插件租约 TTL（ms），生产 30s
         std::int64_t healthProbeIntervalMs = kDefaultWorkerHealthProbeIntervalMs;  ///< 健康探测周期（ms），生产 30s
 
-        Options() : port(kDefaultStandalonePort), pluginDatabasePath(kDefaultStandalonePluginDatabasePath) {}
+        Options() : port(kDefaultStandalonePort), pluginRuntimeDatabasePath(kDefaultStandalonePluginRuntimeDatabasePath)
+        {
+        }
     };
 
     /**

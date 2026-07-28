@@ -144,3 +144,14 @@ Phase 0：本地完成（构建/测试/冒烟/指纹基线）；生产 plugins.d
 - Standalone 及既有测试夹具清理 catalogId/modelId 历史变量；旧 `model/0` 夹具迁移为 `model/1`。
 - 首次全量回归的 4 个失败均由旧夹具违反新 ID 规则导致，更新既有夹具后恢复；未新增测试目标。
 - `./scripts/build.sh debug` 通过且无新增警告；`./scripts/run_tests.sh` 全量 46/46 通过（10.41s）。
+
+## Phase 4 plugin_runtime.db 整改（2026-07-29）
+
+- Worker 与 Standalone 配置统一为 `plugin_runtime_database_path: data/plugin_runtime.db`，明确该库只用于运行态诊断。
+- `plugin_runtime` 以 `instance_id` 为主键，完整保存 route_key、int64 plugin_id、RPC 端点、版本、摘要、
+  model_info、算法和插件类型；同一 route_key 的多个实例可独立写入与删除。
+- 持久化回调改为传递 `PluginRoute` 请求对象，删除七参数回调；插件注销按 instance_id 清理运行态记录。
+- Worker 的插件查询只读取实时目录，运行态数据库不再覆盖或补充实时快照。
+- Schema 升级为 3；旧运行态表可重建，但检测到权威 `plugin_info/model_info` 表时拒绝打开，避免误改 plugin.db。
+- 按用户要求不新增测试目标，仅更新既有持久化、Worker 与配置夹具；Worker 14/14、Standalone 3/3 通过。
+- clang-format 与 `git diff --check` 通过；`./scripts/build.sh debug` 无新增警告；全量测试 46/46 通过（10.34s）。

@@ -17,7 +17,7 @@
 namespace dcp {
 namespace {
 
-constexpr int kCurrentSchemaVersion = 2;
+constexpr int kCurrentSchemaVersion = 3;
 
 class Statement final
 {
@@ -85,6 +85,12 @@ bool PluginMetadataStore::Open(const std::string& databasePath)
     }
     sqlite3_busy_timeout(m_database, 3000);
 
+    if (TableExistsNoLock("plugin_info") || TableExistsNoLock("model_info")) {
+        SetErrorNoLock("拒绝将权威 plugin.db 作为 plugin_runtime.db 使用");
+        CloseNoLock();
+        return false;
+    }
+
     const int existingVersion = SchemaVersionNoLock();
     if (existingVersion > kCurrentSchemaVersion) {
         SetErrorNoLock("插件数据库 schema 版本高于当前程序");
@@ -97,26 +103,34 @@ bool PluginMetadataStore::Open(const std::string& databasePath)
         CloseNoLock();
         return false;
     }
-    // schema v2：主键由 plugin_id 改为 route_key（硬切，旧缓存表直接重建，运行期由插件注册重填）
-    if (existingVersion < kCurrentSchemaVersion && !ExecuteNoLock("DROP TABLE IF EXISTS plugins")) {
+    // 运行数据可由实时注册重建，旧 plugins 表和早期 plugin_runtime 表不执行数据迁移。
+    if (existingVersion < kCurrentSchemaVersion &&
+        (!ExecuteNoLock("DROP TABLE IF EXISTS plugins") || !ExecuteNoLock("DROP TABLE IF EXISTS plugin_runtime"))) {
         ExecuteNoLock("ROLLBACK");
         CloseNoLock();
         return false;
     }
-    if (!ExecuteNoLock("CREATE TABLE IF NOT EXISTS plugins ("
-                       "route_key TEXT PRIMARY KEY,"
-                       "port INTEGER NOT NULL,"
-                       "plugin_version TEXT NOT NULL DEFAULT '1.0',"
-                       "catalog_id INTEGER NOT NULL DEFAULT -1,"
+    if (!ExecuteNoLock("CREATE TABLE IF NOT EXISTS plugin_runtime ("
+                       "instance_id TEXT PRIMARY KEY,"
+                       "route_key TEXT NOT NULL,"
+                       "plugin_id INTEGER NOT NULL DEFAULT 0,"
+                       "rpc_endpoint TEXT NOT NULL,"
+                       "plugin_version TEXT NOT NULL DEFAULT '',"
+                       "metadata_digest TEXT NOT NULL DEFAULT '',"
                        "model_info_json TEXT NOT NULL DEFAULT '',"
-                       "algorithms TEXT NOT NULL DEFAULT '[]',"
-                       "type TEXT NOT NULL DEFAULT '',"
-                       "updated_at TEXT NOT NULL DEFAULT (datetime('now')))")) {
+                       "algorithms_json TEXT NOT NULL DEFAULT '[]',"
+                       "plugin_type TEXT NOT NULL DEFAULT '',"
+                       "updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")) {
         ExecuteNoLock("ROLLBACK");
         CloseNoLock();
         return false;
     }
-    if (existingVersion < kCurrentSchemaVersion && !ExecuteNoLock("PRAGMA user_version = 2")) {
+    if (!ExecuteNoLock("CREATE INDEX IF NOT EXISTS idx_plugin_runtime_route_key ON plugin_runtime(route_key)")) {
+        ExecuteNoLock("ROLLBACK");
+        CloseNoLock();
+        return false;
+    }
+    if (existingVersion < kCurrentSchemaVersion && !ExecuteNoLock("PRAGMA user_version = 3")) {
         ExecuteNoLock("ROLLBACK");
         CloseNoLock();
         return false;
@@ -128,13 +142,13 @@ bool PluginMetadataStore::Open(const std::string& databasePath)
     }
 
     m_lastError.clear();
-    INFOLOG("插件元数据数据库已初始化: path=%s schema=%d", databasePath.c_str(), kCurrentSchemaVersion);
+    INFOLOG("插件运行数据库已初始化: path=%s schema=%d", databasePath.c_str(), kCurrentSchemaVersion);
     return true;
 }
 
 bool PluginMetadataStore::Upsert(const PluginMetadata& metadata)
 {
-    if (metadata.routeKey.empty()) {
+    if (metadata.instanceId.empty() || metadata.routeKey.empty() || metadata.rpcEndpoint.empty()) {
         return false;
     }
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -143,9 +157,15 @@ bool PluginMetadataStore::Upsert(const PluginMetadata& metadata)
     }
 
     const char* sql =
-        "INSERT OR REPLACE INTO plugins "
-        "(route_key, port, plugin_version, catalog_id, model_info_json, algorithms, type, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))";
+        "INSERT INTO plugin_runtime "
+        "(instance_id, route_key, plugin_id, rpc_endpoint, plugin_version, metadata_digest, "
+        "model_info_json, algorithms_json, plugin_type, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) "
+        "ON CONFLICT(instance_id) DO UPDATE SET route_key=excluded.route_key, "
+        "plugin_id=excluded.plugin_id, rpc_endpoint=excluded.rpc_endpoint, "
+        "plugin_version=excluded.plugin_version, metadata_digest=excluded.metadata_digest, "
+        "model_info_json=excluded.model_info_json, algorithms_json=excluded.algorithms_json, "
+        "plugin_type=excluded.plugin_type, updated_at=CURRENT_TIMESTAMP";
     Statement statement(m_database, sql);
     if (statement.Get() == nullptr) {
         SetErrorNoLock(sqlite3_errmsg(m_database));
@@ -153,13 +173,20 @@ bool PluginMetadataStore::Upsert(const PluginMetadata& metadata)
     }
 
     const std::string algorithmsJson = nlohmann::json(metadata.algorithms).dump();
-    sqlite3_bind_text(statement.Get(), 1, metadata.routeKey.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(statement.Get(), 2, metadata.port);
-    sqlite3_bind_text(statement.Get(), 3, metadata.pluginVersion.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(statement.Get(), 4, metadata.pluginId);
-    sqlite3_bind_text(statement.Get(), 5, metadata.modelInfoJson.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(statement.Get(), 6, algorithmsJson.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(statement.Get(), 7, metadata.pluginType.c_str(), -1, SQLITE_TRANSIENT);
+    const bool bindSucceeded =
+        sqlite3_bind_text(statement.Get(), 1, metadata.instanceId.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+        sqlite3_bind_text(statement.Get(), 2, metadata.routeKey.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+        sqlite3_bind_int64(statement.Get(), 3, metadata.pluginId) == SQLITE_OK &&
+        sqlite3_bind_text(statement.Get(), 4, metadata.rpcEndpoint.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+        sqlite3_bind_text(statement.Get(), 5, metadata.pluginVersion.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+        sqlite3_bind_text(statement.Get(), 6, metadata.metadataDigest.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+        sqlite3_bind_text(statement.Get(), 7, metadata.modelInfoJson.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+        sqlite3_bind_text(statement.Get(), 8, algorithmsJson.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+        sqlite3_bind_text(statement.Get(), 9, metadata.pluginType.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK;
+    if (!bindSucceeded) {
+        SetErrorNoLock(sqlite3_errmsg(m_database));
+        return false;
+    }
     if (sqlite3_step(statement.Get()) != SQLITE_DONE) {
         SetErrorNoLock(sqlite3_errmsg(m_database));
         return false;
@@ -167,18 +194,21 @@ bool PluginMetadataStore::Upsert(const PluginMetadata& metadata)
     return true;
 }
 
-bool PluginMetadataStore::Remove(const std::string& routeKey)
+bool PluginMetadataStore::Remove(const std::string& instanceId)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_database == nullptr) {
         return false;
     }
-    Statement statement(m_database, "DELETE FROM plugins WHERE route_key = ?");
+    Statement statement(m_database, "DELETE FROM plugin_runtime WHERE instance_id = ?");
     if (statement.Get() == nullptr) {
         SetErrorNoLock(sqlite3_errmsg(m_database));
         return false;
     }
-    sqlite3_bind_text(statement.Get(), 1, routeKey.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_bind_text(statement.Get(), 1, instanceId.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK) {
+        SetErrorNoLock(sqlite3_errmsg(m_database));
+        return false;
+    }
     if (sqlite3_step(statement.Get()) != SQLITE_DONE) {
         SetErrorNoLock(sqlite3_errmsg(m_database));
         return false;
@@ -193,9 +223,10 @@ std::vector<PluginMetadata> PluginMetadataStore::List() const
     if (m_database == nullptr) {
         return result;
     }
-    Statement statement(m_database,
-                        "SELECT route_key, port, plugin_version, catalog_id, model_info_json, algorithms, type "
-                        "FROM plugins ORDER BY route_key");
+    Statement statement(
+        m_database,
+        "SELECT instance_id, route_key, plugin_id, rpc_endpoint, plugin_version, metadata_digest, model_info_json, "
+        "algorithms_json, plugin_type FROM plugin_runtime ORDER BY route_key, instance_id");
     if (statement.Get() == nullptr) {
         SetErrorNoLock(sqlite3_errmsg(m_database));
         return result;
@@ -203,14 +234,16 @@ std::vector<PluginMetadata> PluginMetadataStore::List() const
 
     while (sqlite3_step(statement.Get()) == SQLITE_ROW) {
         PluginMetadata metadata;
-        metadata.routeKey = ColumnText(statement.Get(), 0);
-        metadata.port = sqlite3_column_int(statement.Get(), 1);
-        metadata.pluginVersion = ColumnText(statement.Get(), 2);
-        metadata.pluginId = sqlite3_column_int64(statement.Get(), 3);
-        metadata.modelInfoJson = ColumnText(statement.Get(), 4);
-        metadata.pluginType = ColumnText(statement.Get(), 6);
+        metadata.instanceId = ColumnText(statement.Get(), 0);
+        metadata.routeKey = ColumnText(statement.Get(), 1);
+        metadata.pluginId = sqlite3_column_int64(statement.Get(), 2);
+        metadata.rpcEndpoint = ColumnText(statement.Get(), 3);
+        metadata.pluginVersion = ColumnText(statement.Get(), 4);
+        metadata.metadataDigest = ColumnText(statement.Get(), 5);
+        metadata.modelInfoJson = ColumnText(statement.Get(), 6);
+        metadata.pluginType = ColumnText(statement.Get(), 8);
         try {
-            const auto algorithms = nlohmann::json::parse(ColumnText(statement.Get(), 5));
+            const auto algorithms = nlohmann::json::parse(ColumnText(statement.Get(), 7));
             if (algorithms.is_array()) {
                 for (const auto& algorithm : algorithms) {
                     if (algorithm.is_string()) {
@@ -248,6 +281,16 @@ bool PluginMetadataStore::ExecuteNoLock(const char* sql)
     SetErrorNoLock(errorMessage == nullptr ? sqlite3_errmsg(m_database) : errorMessage);
     sqlite3_free(errorMessage);
     return false;
+}
+
+bool PluginMetadataStore::TableExistsNoLock(const char* tableName) const
+{
+    Statement statement(m_database, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1");
+    if (statement.Get() == nullptr ||
+        sqlite3_bind_text(statement.Get(), 1, tableName, -1, SQLITE_TRANSIENT) != SQLITE_OK) {
+        return false;
+    }
+    return sqlite3_step(statement.Get()) == SQLITE_ROW;
 }
 
 int PluginMetadataStore::SchemaVersionNoLock() const

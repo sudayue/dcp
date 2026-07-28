@@ -56,7 +56,7 @@ WorkerApp::WorkerApp(const Options& options)
       m_workerEndpoint(options.workerEndpoint),
       m_workerInstanceId(GenerateUuidV4()),
       m_maxConcurrency(options.maxConcurrency),
-      m_pluginDatabasePath(options.pluginDatabasePath),
+      m_pluginRuntimeDatabasePath(options.pluginRuntimeDatabasePath),
       m_allowedPluginEndpointHosts(options.allowedPluginEndpointHosts),
       m_snapshotReporterOptions(options.snapshotReporter),
       m_jobEventDispatcherOptions(options.jobEventDispatcher),
@@ -123,15 +123,12 @@ bool WorkerApp::StartImpl(StartProgress* progress)
         return false;
     }
 
-    // 在 Server 监听前完成元数据 Adapter 和回调装配，关闭注册成功但未持久化的竞态窗口。
-    if (!m_workerComponent.InitDatabase(m_pluginDatabasePath)) {
-        ERRLOG("插件元数据数据库初始化失败，执行面将以降级模式继续");
+    // 在 Server 监听前完成运行信息存储和回调装配，关闭注册成功但未持久化的竞态窗口。
+    if (!m_workerComponent.InitDatabase(m_pluginRuntimeDatabasePath)) {
+        ERRLOG("插件运行数据库初始化失败，执行面将以降级模式继续");
     }
     m_workerComponent.GetRegService()->SetPersistCallback(
-        [this](const std::string& routeKey, int port, const std::string& version, std::int64_t pluginId,
-               const std::string& modelInfo, const std::vector<std::string>& algorithms, const std::string& type) {
-            m_workerComponent.SavePlugin(routeKey, port, version, pluginId, modelInfo, algorithms, type);
-        });
+        [this](const PluginRoute& route) { m_workerComponent.SavePlugin(route); });
     m_workerComponent.GetRegService()->SetAlgorithmsChangedCallback([this]() { this->RefreshPluginSnapshot(); });
     m_workerComponent.SetTaskLoadChangedCallback([this]() { this->RefreshLoadSnapshot(); });
     m_workerComponent.SetTaskEventCallback([this](const WorkerTaskEvent& event) {
@@ -454,7 +451,7 @@ WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
     reader.Fill("worker.master_control_address", appOptions.masterControlAddress);
     reader.Fill("worker.endpoint", appOptions.workerEndpoint);
     reader.Fill("worker.max_concurrency", appOptions.maxConcurrency);
-    reader.Fill("worker.plugin_database_path", appOptions.pluginDatabasePath);
+    reader.Fill("worker.plugin_runtime_database_path", appOptions.pluginRuntimeDatabasePath);
     reader.Fill("worker.allowed_plugin_endpoint_hosts", appOptions.allowedPluginEndpointHosts);
     reader.Fill("worker.plugin_lease_ttl_ms", appOptions.pluginLeaseTtlMs);
     reader.Fill("worker.health_probe_interval_ms", appOptions.healthProbeIntervalMs);
@@ -487,17 +484,17 @@ WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
     config.logging = log::LoadLogConfig(reader);
 
     if (appOptions.masterControlAddress.empty() || appOptions.workerEndpoint.empty() ||
-        appOptions.maxConcurrency <= 0 || appOptions.pluginDatabasePath.empty() || appOptions.pluginLeaseTtlMs <= 0 ||
-        appOptions.healthProbeIntervalMs <= 0 || appOptions.healthProbeRpcTimeoutMs <= 0 ||
-        appOptions.maxConcurrentHealthProbes == 0 || appOptions.schedulerClient.connectTimeoutMs <= 0 ||
-        appOptions.schedulerClient.rpcTimeoutMs <= 0 || appOptions.schedulerClient.maxRetry < 0 ||
-        appOptions.schedulerClient.healthCheckTimeoutMs <= 0 || appOptions.pluginChannel.connectTimeoutMs <= 0 ||
-        appOptions.pluginChannel.rpcTimeoutMs <= 0 || appOptions.pluginChannel.maxRetry < 0 ||
-        appOptions.pluginHandshake.maxAttempts <= 0 || appOptions.pluginHandshake.attemptTimeout.count() <= 0 ||
-        appOptions.pluginHandshake.totalBudget.count() <= 0 || appOptions.pluginHandshake.retryDelay.count() < 0 ||
-        appOptions.taskCoordinator.pollInterval.count() <= 0 || appOptions.taskCoordinator.maxConcurrentPolls == 0 ||
-        appOptions.taskCoordinator.maxPollsPerCycle == 0 || appOptions.taskCoordinator.queryFailureThreshold == 0 ||
-        appOptions.snapshotReporter.debounce.count() < 0 ||
+        appOptions.maxConcurrency <= 0 || appOptions.pluginRuntimeDatabasePath.empty() ||
+        appOptions.pluginLeaseTtlMs <= 0 || appOptions.healthProbeIntervalMs <= 0 ||
+        appOptions.healthProbeRpcTimeoutMs <= 0 || appOptions.maxConcurrentHealthProbes == 0 ||
+        appOptions.schedulerClient.connectTimeoutMs <= 0 || appOptions.schedulerClient.rpcTimeoutMs <= 0 ||
+        appOptions.schedulerClient.maxRetry < 0 || appOptions.schedulerClient.healthCheckTimeoutMs <= 0 ||
+        appOptions.pluginChannel.connectTimeoutMs <= 0 || appOptions.pluginChannel.rpcTimeoutMs <= 0 ||
+        appOptions.pluginChannel.maxRetry < 0 || appOptions.pluginHandshake.maxAttempts <= 0 ||
+        appOptions.pluginHandshake.attemptTimeout.count() <= 0 || appOptions.pluginHandshake.totalBudget.count() <= 0 ||
+        appOptions.pluginHandshake.retryDelay.count() < 0 || appOptions.taskCoordinator.pollInterval.count() <= 0 ||
+        appOptions.taskCoordinator.maxConcurrentPolls == 0 || appOptions.taskCoordinator.maxPollsPerCycle == 0 ||
+        appOptions.taskCoordinator.queryFailureThreshold == 0 || appOptions.snapshotReporter.debounce.count() < 0 ||
         appOptions.snapshotReporter.heartbeatInterval.count() <= 0 ||
         appOptions.snapshotReporter.initialBackoff.count() <= 0 ||
         appOptions.snapshotReporter.maxBackoff < appOptions.snapshotReporter.initialBackoff ||

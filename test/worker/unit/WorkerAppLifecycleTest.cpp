@@ -160,7 +160,7 @@ protected:
         WorkerApp::Options options;
         options.masterControlAddress = "127.0.0.1:" + std::to_string(m_masterServer.listen_address().port);
         options.workerEndpoint = workerEndpoint;
-        options.pluginDatabasePath = ":memory:";
+        options.pluginRuntimeDatabasePath = ":memory:";
         options.healthProbeIntervalMs = 20;
         return options;
     }

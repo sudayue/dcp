@@ -134,19 +134,16 @@ bool StandaloneApp::Start()
         return false;
     }
 
-    // 初始化 SQLite 插件元数据存储（Worker 查询接口的展示数据源）。
+    // 初始化 SQLite 插件运行信息存储，仅用于故障诊断，不参与实时路由与快照生成。
     // 放在 InitServer 之前确保插件注册时即可持久化到 SQLite。
-    // 失败不阻止启动：插件注册、实时模型查询与执行仍可用，仅持久化展示信息降级。
-    if (!m_workerComponent->InitDatabase(m_options.pluginDatabasePath)) {
+    // 失败不阻止启动：插件注册、实时模型查询与执行仍可用，仅运行信息持久化降级。
+    if (!m_workerComponent->InitDatabase(m_options.pluginRuntimeDatabasePath)) {
         ERRLOG("无法初始化 SQLite 插件元数据存储");
     }
 
-    // 装配持久化回调：RegisterPlugin 成功后写入 SQLite（与分布式 WorkerApp::Start() 一致）
+    // 装配持久化回调：RegisterPlugin 成功后写入运行信息（与分布式 WorkerApp::Start() 一致）。
     m_workerComponent->GetRegService()->SetPersistCallback(
-        [this](const std::string& routeKey, int port, const std::string& version, std::int64_t pluginId,
-               const std::string& modelInfo, const std::vector<std::string>& algorithms, const std::string& type) {
-            m_workerComponent->SavePlugin(routeKey, port, version, pluginId, modelInfo, algorithms, type);
-        });
+        [this](const PluginRoute& route) { m_workerComponent->SavePlugin(route); });
 
     m_workerComponent->GetRegService()->SetAllowedEndpointHosts(m_options.allowedPluginEndpointHosts);
 
@@ -254,13 +251,13 @@ StandaloneProcessConfig LoadStandaloneProcessConfig(const std::filesystem::path&
     StandaloneProcessConfig config;
     auto& appOptions = config.appOptions;
     reader.Fill("standalone.port", appOptions.port);
-    reader.Fill("standalone.plugin_database_path", appOptions.pluginDatabasePath);
+    reader.Fill("standalone.plugin_runtime_database_path", appOptions.pluginRuntimeDatabasePath);
     reader.Fill("standalone.allowed_plugin_endpoint_hosts", appOptions.allowedPluginEndpointHosts);
     reader.Fill("standalone.plugin_lease_ttl_ms", appOptions.pluginLeaseTtlMs);
     reader.Fill("standalone.health_probe_interval_ms", appOptions.healthProbeIntervalMs);
     config.logging = log::LoadLogConfig(reader);
 
-    if (appOptions.port <= 0 || appOptions.port > 65535 || appOptions.pluginDatabasePath.empty() ||
+    if (appOptions.port <= 0 || appOptions.port > 65535 || appOptions.pluginRuntimeDatabasePath.empty() ||
         appOptions.pluginLeaseTtlMs <= 0 || appOptions.healthProbeIntervalMs <= 0) {
         throw std::runtime_error("Standalone 配置值无效");
     }

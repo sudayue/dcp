@@ -54,7 +54,7 @@ namespace dcp {
 inline constexpr const char* kDefaultWorkerMasterControlAddress = "127.0.0.1:8711";
 inline constexpr const char* kDefaultWorkerEndpoint = "127.0.0.1:8720";
 inline constexpr int kDefaultWorkerMaxConcurrency = 4;
-inline constexpr const char* kDefaultWorkerPluginDatabasePath = "data/plugins.db";
+inline constexpr const char* kDefaultWorkerPluginRuntimeDatabasePath = "data/plugin_runtime.db";
 
 /**
  * @class WorkerApp
@@ -102,7 +102,7 @@ public:
         std::string masterControlAddress;  ///\< Master 南向地址，格式 "ip:port"，默认 "127.0.0.1:8710"
         std::string workerEndpoint;        ///\< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
         int maxConcurrency = 4;            ///\< 最大并发作业数，默认 4
-        std::string pluginDatabasePath;    ///< 插件描述数据库路径
+        std::string pluginRuntimeDatabasePath;                                     ///< 插件运行诊断数据库路径
         std::vector<std::string> allowedPluginEndpointHosts;                       ///< 允许反连的插件主机或 DNS 后缀
         std::int64_t pluginLeaseTtlMs = kDefaultPluginLeaseTtlMs;                  ///< 插件租约 TTL（ms），生产 30s
         std::int64_t healthProbeIntervalMs = kDefaultWorkerHealthProbeIntervalMs;  ///< 健康探测周期（ms），生产 30s
@@ -126,7 +126,7 @@ public:
             : masterControlAddress(kDefaultWorkerMasterControlAddress),
               workerEndpoint(kDefaultWorkerEndpoint),
               maxConcurrency(kDefaultWorkerMaxConcurrency),
-              pluginDatabasePath(kDefaultWorkerPluginDatabasePath)
+              pluginRuntimeDatabasePath(kDefaultWorkerPluginRuntimeDatabasePath)
         {
         }
     };
@@ -223,7 +223,7 @@ private:
     std::string m_workerInstanceId;                         ///< Worker 进程实例标识
     std::string m_masterEpoch;                              ///< 最近确认的 Master 进程标识
     int m_maxConcurrency = 4;                               ///< 最大并发作业数
-    std::string m_pluginDatabasePath;                       ///< 插件描述数据库路径
+    std::string m_pluginRuntimeDatabasePath;                ///< 插件运行诊断数据库路径
     std::vector<std::string> m_allowedPluginEndpointHosts;  ///< 允许反连的插件主机
     WorkerSnapshotReporterOptions m_snapshotReporterOptions;
     WorkerJobEventDispatcherOptions m_jobEventDispatcherOptions;
