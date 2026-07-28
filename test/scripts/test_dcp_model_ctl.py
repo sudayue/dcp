@@ -62,7 +62,7 @@ while True:
             executable_file.write(script)
         os.chmod(executable_path, 0o755)
 
-    def test_plugin_database_path_is_passed_as_one_argument(self):
+    def test_authority_database_path_is_passed_as_one_argument(self):
         """安装根目录包含空格时，plugin.db 路径仍作为单个 argv 传递。"""
         environment = os.environ.copy()
         environment["DCP_CTL_ARGS_FILE"] = self.arguments_path
