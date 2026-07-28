@@ -139,16 +139,20 @@ wait_algorithm_state() {
 }
 
 wait_model_state() {
+    local expected="$1"
     local deadline=$((SECONDS + TIMEOUT))
     local response=""
     while ((SECONDS < deadline)); do
         response="$(curl -fsS "http://127.0.0.1:${MASTER_PORT}/api/dcp/v1/models" 2>/dev/null || true)"
-        if grep -q 'model/7' <<<"${response}"; then
+        if [[ "${expected}" == "present" ]] && grep -q 'model/7' <<<"${response}"; then
+            return 0
+        fi
+        if [[ "${expected}" == "absent" ]] && ! grep -q 'model/7' <<<"${response}"; then
             return 0
         fi
         sleep 0.2
     done
-    echo "等待模型注册超时，最后响应: ${response}" >&2
+    echo "等待模型状态 ${expected} 超时，最后响应: ${response}" >&2
     return 1
 }
 
@@ -305,7 +309,7 @@ main() {
     start_model
 
     wait_algorithm_state present
-    wait_model_state
+    wait_model_state present
     echo "[OK] 两个同 route Plugin 已注册"
     assert_sync_success '/api/dcp/v1/plugins/demo_model/calculate'
     assert_sync_success '/api/dcp/v1/plugins/demo_model/calculate'
@@ -319,9 +323,10 @@ main() {
     kill "${WORKER_PID}"
     wait "${WORKER_PID}" || true
     WORKER_PID=""
+    wait_model_state absent
     start_worker
     wait_algorithm_state present
-    wait_model_state
+    wait_model_state present
     assert_sync_success '/api/dcp/v1/plugins/demo_model/calculate'
     echo "[OK] Worker 重启后 Plugin 与 ModelHost 已完成重新注册"
 

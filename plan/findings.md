@@ -77,6 +77,8 @@
 - Spec 复审指出正式验收缺少真实 ModelHost 的 Standalone/Distributed 进程链路、Worker 重启恢复、运行库
   创建时机、ctl verify 遍历和历史关键词自动扫描；均已扩展到既有 E2E/scripts 测试，没有新增泛化测试框架。
 - Standards 复审指出控制脚本只凭 PID 与 `kill -0` 可能误认复用 PID；现逐 argv 精确验证宿主路径、模型目录和
-  supervisor 脚本路径后才执行跳过、状态展示或终止。
+  supervisor 脚本路径后才执行跳过、状态展示或终止，并在 TERM 等待后的 KILL 前再次验证身份。
 - Standards 复审指出权威表探测把 SQLite 查询失败当成表不存在；现使用 absent/present/error 三态结果，错误时
   保留 SQLite 诊断并拒绝打开数据库。
+- Spec 复核指出 Worker 重启后直接等待模型存在可能命中 Master 旧快照；现先等待旧模型目录项消失，再启动
+  Worker 并等待 ModelHost 重新注册，确保 DIST-03 验收观测到完整状态迁移。

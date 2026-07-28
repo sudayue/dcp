@@ -454,7 +454,9 @@ do_stop() {
                 echo "  stopping supervisor (pid=${spid})..."
                 kill -TERM "$spid" 2>/dev/null || true
                 sleep 0.5
-                kill -KILL "$spid" 2>/dev/null || true
+                if _is_supervisor_process "${spid}"; then
+                    kill -KILL "$spid" 2>/dev/null || true
+                fi
             fi
             rm -f "$sup_file"
         fi
@@ -473,7 +475,9 @@ do_stop() {
             echo "  stopping ${name} (pid=${pid})..."
             kill -TERM "$pid" 2>/dev/null || true
             sleep 0.5
-            kill -KILL "$pid" 2>/dev/null || true
+            if _is_model_process "${pid}" "${base_dir}"; then
+                kill -KILL "$pid" 2>/dev/null || true
+            fi
             stopped=$((stopped + 1))
         fi
         rm -f "$pid_file"

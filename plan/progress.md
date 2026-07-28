@@ -179,7 +179,9 @@ Phase 0：本地完成（构建/测试/冒烟/指纹基线）；生产 plugins.d
 - Standalone 真实进程链路增加 ModelHost：已知 `model/7` 成功注册，未知模型被拒绝且不影响主进程。
 - Distributed 真实进程链路增加 ModelHost：模型经 Worker 出现在 Master 模型目录，Worker 重启后自动重注册。
 - `dcp-model-ctl verify` 遍历 installed 模型离线校验；PID 文件操作前逐 argv 核验真实宿主和模型目录，避免
-  PID 复用导致跳过启动或误停无关进程。
+  PID 复用导致跳过启动或误停无关进程；TERM 等待后的 KILL 前再次复核进程身份，关闭等待窗口竞态。
 - `PluginMetadataStore` 将权威表探测改为三态结果，SQLite 查询错误不再被误判为“表不存在”。
 - clang-format、bash 语法、行宽和 diff 检查通过；Debug 构建通过且无新增警告；最终全量测试 47/47 通过
-  （26.64s）。
+  （终审修正后 26.92s）。
+- 最终 Spec 复核后强化 Worker 重启场景：先确认 Master 中旧 `model/7` 消失，再启动新 Worker 并等待
+  ModelHost 重注册，避免旧快照造成假阳性；聚焦真实进程 E2E 通过。
