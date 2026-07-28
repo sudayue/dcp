@@ -6,6 +6,7 @@
 #include "RegistrationHelper.h"
 
 #include <limits>
+#include <utility>
 
 #include "Log/Log.h"
 #include "plugins/PluginConstants.h"

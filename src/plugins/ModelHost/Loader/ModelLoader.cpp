@@ -7,9 +7,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <dlfcn.h>
+#include <exception>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
@@ -84,7 +86,12 @@ bool ResolveContainedPath(const fs::path& packageRoot, const fs::path& relativeP
 
 // ===== model_info.json 解析 =====
 
-/// 提取字段原始字符串：字符串原样返回；数组取首个字符串元素原样返回；其余返回空串
+/**
+ * @brief 提取模型字段的原始字符串
+ * @param modelJson 模型元数据对象
+ * @param key 字段名
+ * @return 字符串原值；数组中的首个字符串；其他类型返回空串
+ */
 std::string ExtractRawField(const nlohmann::json& modelJson, const char* key)
 {
     if (!modelJson.contains(key)) {
@@ -119,6 +126,12 @@ struct ParsedModelInfo
     size_t maxConcurrency = 1;
     size_t maxQueueDepth = 64;
 
+    /**
+     * @brief 解析模型元数据及执行限制
+     * @param modelJson 模型元数据对象
+     * @param error 失败时写入中文错误信息
+     * @return 解析成功时返回 true
+     */
     bool Parse(const nlohmann::json& modelJson, std::string& error)
     {
         name = modelJson.value("name", "");
@@ -192,6 +205,13 @@ struct ParsedModelInfo
 
 // ===== 文件读取 =====
 
+/**
+ * @brief 读取完整二进制文件内容
+ * @param path 文件路径
+ * @param content 输出文件内容
+ * @param error 失败时写入中文错误信息
+ * @return 读取成功时返回 true
+ */
 bool ReadFileContent(const fs::path& path, std::string& content, std::string& error)
 {
     std::ifstream fileStream(path, std::ios::ate | std::ios::binary);
@@ -216,6 +236,11 @@ bool ReadFileContent(const fs::path& path, std::string& content, std::string& er
 
 // ===== modelName（name 规范化：小写、非字母数字转 _、折叠并裁剪首尾下划线） =====
 
+/**
+ * @brief 将模型展示名规范化为小写下划线形式
+ * @param name 原始模型名
+ * @return 规范化后的展示名
+ */
 std::string NormalizeModelName(const std::string& name)
 {
     std::string expanded;
@@ -247,6 +272,11 @@ std::string NormalizeModelName(const std::string& name)
 
 // ===== metadataDigest（SHA256 前 16 字节） =====
 
+/**
+ * @brief 计算规范化模型元数据的截断 SHA256 摘要
+ * @param normalizedJson 规范化 JSON
+ * @return 32 位小写十六进制摘要
+ */
 std::string ComputeMetadataDigest(const std::string& normalizedJson)
 {
     unsigned char hash[SHA256_DIGEST_LENGTH];

@@ -26,6 +26,9 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 | R-04 | dcp-plugins 白名单放行 verify；dcpctl 本期不新增动词，verify 经 `dcp-plugins verify` 直达 |
 | R-05 | Phase 2 仅实现 dcp_model_host `--verify` 单模型接口；Phase 5 的 dcp-model-ctl 负责遍历和汇总 |
 | R-06 | 行宽约定：120 列才换行（C++ 已有 .clang-format 120；SQL/Python/脚本同样适用） |
+| R-07 | `adfdbad` 后续整改使用独立小提交，不 amend，不把未提交的 Phase 4/5 文件混入 Phase 2 收口 |
+| R-08 | Phase 2 完成必须同时满足 REG-05 六字段差异矩阵和 HOST-01 真实 Worker 注册验收 |
+| R-09 | ModelLoader 深模块拆分属于 Phase 2R 的 P1 维护性工作，先用现有行为测试锁定契约，再做纯重构 |
 
 ## 4. 阶段状态
 
@@ -34,7 +37,9 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 | Phase 0 | 基线冻结与诊断（DCP-PDB-0001~0003） | 本地完成；生产采集待回填 |
 | Phase 1 | 数据库基线与打包生成（0101~0105） | 完成 |
 | Phase 1R | 评审整改与阶段收口 | 完成 |
-| Phase 2 | ModelHost 与 ModelRegistry（0201~0207） | 核心实现及阶段测试完成；HOST-01 全进程注册验收待补 |
+| Phase 1R.1 | `adfdbad` 提交后规范补漏 | 完成 |
+| Phase 2 | ModelHost 与 ModelRegistry（0201~0207） | 核心实现完成；REG-05、HOST-01 验收待补 |
+| Phase 2R | ModelLoader 深模块拆分 | 待执行（P1，不阻塞 Phase 2 功能验收） |
 | Phase 3 | 协议与全链路 plugin_id（0301~0305） | 未开始 |
 | Phase 4 | plugin_runtime.db 整改（0401~0405） | 未开始 |
 | Phase 5 | 打包部署与目录收口（0501~0507） | 未开始 |
@@ -51,6 +56,63 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 4. 用注册输入结构替代九参数接口，检查 Phase 2 的 int64 到 int32 兼容边界。
 5. 增加 ModelRegistry、RegistrationHelper 与 ModelHost CLI 的阶段测试。
 6. 修正文档中的阶段依赖和当前状态，完成格式化、构建、全量测试与代码复审。
+
+## 4.2 剩余问题执行顺序（2026-07-29）
+
+### A. Phase 1R.1：提交后规范补漏（P0，单独提交）
+
+建议提交：`fix(plugin): 修复ModelHost收口规范问题`
+
+1. `model-manager-ctl` 删除拼接式 `PLUGIN_DB_FLAG`，直接使用 `--plugin_db "${PLUGIN_DB}"`，避免安装路径含空格时拆参。
+2. 补齐直接依赖头文件：ModelLoader 的 `<cstdint>/<exception>`、ModelHostService 的 `<optional>/<utility>`、
+   RegistrationHelper 的 `<utility>`；不依赖传递 include。
+3. 为本次新增的 Loader、Registry、Service 内部函数补齐中文 Doxygen（`@brief/@param/@return`）。
+4. 增加控制脚本参数边界测试，至少验证含空格的 plugin.db 路径作为单个 argv 传入。
+5. 门禁：clang-format、`bash -n`、plugin/scripts suite、Debug 全量构建与 44 项以上全量测试。
+
+### B. Phase 2 测试矩阵补齐（P0，测试提交）
+
+建议提交：`test(plugin): 补齐ModelRegistry身份差异矩阵`
+
+1. 将 REG-05 写成表驱动/参数化测试，分别修改 `identityVersion`、`functionType`、`theory`、`institution`、
+   `operatingSystem`，逐项断言 `kFieldMismatch`、差异字段名、actual/baseline。
+2. 增加多字段同时不匹配用例，确认一次 Resolve 返回完整差异集合而非首错即停。
+3. 保留 REG-01~08 现有正向、禁用、缺库、错误 Schema、规范化测试。
+4. 门禁：`dcp_model_registry_test`、plugin suite、Debug 全量构建与全量测试。
+
+### C. HOST-01 真实 Worker 注册验收（P0，Phase 2 关闭提交）
+
+建议提交：`test(plugin): 验证ModelHost真实Worker注册链路`
+
+1. 新增 `ModelHostWorkerRegistrationTest` 集成测试：测试内启动真实 `PluginRegService` 和真实
+   `PluginRegistry/PluginRegistrationPort`，由 brpc 监听动态端口。
+2. 子进程启动真实 `dcp_model_host`，传临时 model package、只读 plugin.db、动态插件监听端口和 Worker endpoint。
+3. 等待 Worker 注册目录出现实例，并断言 `route_key=model/7`、正数模型 ID、实例 UUID、算法、版本和摘要。
+4. 必须经过 Worker 对 ModelHost 的反向 Handshake；仅捕获 RegisterPlugin 请求的 fake service 不算 HOST-01。
+5. 终止 ModelHost 后等待 UnregisterPlugin/租约失效，确认目录不残留实例；所有进程、端口和临时目录由 RAII 清理。
+6. 将测试注册到 plugin/integration suite；通过后 Phase 2 方可标记完成。
+
+### D. ModelLoader 深模块拆分（P1，Phase 2R）
+
+建议拆为两个纯重构提交，不改变 CLI、JSON 或 ABI 契约：
+
+1. `refactor(plugin): 分离模型包解析与动态库加载`
+   - `ModelPackageParser`：仅负责 JSON 字段和限制解析。
+   - `SharedLibraryHandle`：仅负责 `<model>/lib` 路径约束、ELF 预检、dlopen/dlsym 和句柄 RAII。
+2. `refactor(plugin): 收敛模型执行与并发控制`
+   - `ModelLoader` 只组合已解析元数据、ABI 调用和执行容量控制。
+   - 先保留现有 ModelLoader 行为测试，再为两个新深模块补针对公开行为的测试；不为头文件本身写测试。
+3. 门禁：公共接口参数不增加，`ModelHostMain` 不感知 dlopen/ELF 细节，既有 loader/CLI 测试全部保持通过。
+
+### E. 未提交 Phase 4/5 工作区修改的处理（P0，按阶段隔离）
+
+1. 暂不提交当前 `.gitignore`、`config/dcp.yaml`、Docker、install/stop、dev 脚本修改。
+2. Phase 3 完成协议 `plugin_id` 改造后，再执行 Phase 4 的 `config/dcp.yaml` 运行库改名。
+3. Phase 4 完成后，对当前 Docker/deploy/dev 修改逐文件重放到 Phase 5 目标目录 `plugins/models/`；禁止保留
+   `plugins/model_manager/`、`model-manager-ctl` 等过渡命名。
+4. Phase 5 必须同时完成 0501~0507，不能只改二进制名：包括 dcp-model-ctl verify、明确 Worker endpoint、
+   plugin.db 升级保护、代理白名单、旧目录清理和文档更新。
+5. Phase 6 增加 PACKAGE-01~04、INSTALL-01~03、Standalone/Distributed 冒烟及历史关键词扫描后再发布。
 
 ## 5. 范围边界（违者停止并请示）
 

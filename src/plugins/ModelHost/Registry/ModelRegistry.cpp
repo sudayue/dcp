@@ -5,7 +5,9 @@
 
 #include "ModelRegistry.h"
 
+#include <string>
 #include <utility>
+#include <vector>
 
 #include <sqlite3.h>
 
@@ -49,6 +51,12 @@ public:
     DatabaseConnection(const DatabaseConnection&) = delete;
     DatabaseConnection& operator=(const DatabaseConnection&) = delete;
 
+    /**
+     * @brief 只读打开插件数据库并启用外键约束
+     * @param databasePath 数据库路径
+     * @param errorMessage 失败时写入中文错误信息
+     * @return 打开成功时返回 true
+     */
     bool OpenReadonly(const std::string& databasePath, std::string& errorMessage)
     {
         const int openResult = sqlite3_open_v2(databasePath.c_str(), &m_database, SQLITE_OPEN_READONLY, nullptr);
@@ -66,6 +74,7 @@ public:
         return true;
     }
 
+    /** @brief 获取借用的 SQLite 连接。 */
     sqlite3* Get() const { return m_database; }
 
 private:
@@ -87,6 +96,13 @@ public:
     Statement(const Statement&) = delete;
     Statement& operator=(const Statement&) = delete;
 
+    /**
+     * @brief 准备 SQLite 查询语句
+     * @param database 数据库连接
+     * @param sql SQL 文本
+     * @param errorMessage 失败时写入中文错误信息
+     * @return 准备成功时返回 true
+     */
     bool Prepare(sqlite3* database, const char* sql, std::string& errorMessage)
     {
         const int prepareResult = sqlite3_prepare_v2(database, sql, -1, &m_statement, nullptr);
@@ -97,6 +113,13 @@ public:
         return true;
     }
 
+    /**
+     * @brief 绑定一个文本查询参数
+     * @param index 从 1 开始的参数序号
+     * @param value 参数值
+     * @param errorMessage 失败时写入中文错误信息
+     * @return 绑定成功时返回 true
+     */
     bool BindText(int index, const std::string& value, std::string& errorMessage)
     {
         const int bindResult = sqlite3_bind_text(m_statement, index, value.c_str(), -1, SQLITE_TRANSIENT);
@@ -107,6 +130,7 @@ public:
         return true;
     }
 
+    /** @brief 获取借用的 SQLite 语句。 */
     sqlite3_stmt* Get() const { return m_statement; }
 
 private:
@@ -123,6 +147,11 @@ struct BaselineCandidate
     std::string operatingSystem;
 };
 
+/**
+ * @brief 去除身份字段首尾 ASCII 空白
+ * @param value 原始字段值
+ * @return 规范化后的字段值
+ */
 std::string NormalizeField(const std::string& value)
 {
     const auto isSpace = [](char character) {
@@ -142,6 +171,11 @@ std::string NormalizeField(const std::string& value)
     return value.substr(begin, end - begin);
 }
 
+/**
+ * @brief 规范化版本字段并移除前导 V/v
+ * @param value 原始版本
+ * @return 规范化后的版本
+ */
 std::string NormalizeVersion(const std::string& value)
 {
     std::string normalized = NormalizeField(value);
@@ -151,6 +185,11 @@ std::string NormalizeVersion(const std::string& value)
     return normalized;
 }
 
+/**
+ * @brief 统一规范化模型包的六个身份字段
+ * @param packageInfo 原始模型包身份
+ * @return 规范化后的模型包身份
+ */
 ModelPackageInfo NormalizePackageInfo(const ModelPackageInfo& packageInfo)
 {
     ModelPackageInfo normalized;
@@ -163,12 +202,25 @@ ModelPackageInfo NormalizePackageInfo(const ModelPackageInfo& packageInfo)
     return normalized;
 }
 
+/**
+ * @brief 读取 SQLite 文本列并将 NULL 转为空串
+ * @param statement 当前结果行
+ * @param columnIndex 从 0 开始的列序号
+ * @return 列文本
+ */
 std::string ReadColumnText(sqlite3_stmt* statement, int columnIndex)
 {
     const auto* text = sqlite3_column_text(statement, columnIndex);
     return text == nullptr ? "" : reinterpret_cast<const char*>(text);
 }
 
+/**
+ * @brief 按固定顺序绑定模型包六字段
+ * @param statement 查询语句
+ * @param packageInfo 规范化模型包身份
+ * @param errorMessage 失败时写入中文错误信息
+ * @return 全部绑定成功时返回 true
+ */
 bool BindPackageInfo(Statement& statement, const ModelPackageInfo& packageInfo, std::string& errorMessage)
 {
     return statement.BindText(1, packageInfo.name, errorMessage) &&
@@ -179,6 +231,13 @@ bool BindPackageInfo(Statement& statement, const ModelPackageInfo& packageInfo, 
            statement.BindText(6, packageInfo.operatingSystem, errorMessage);
 }
 
+/**
+ * @brief 当字段值不同时追加一条差异
+ * @param differences 差异集合
+ * @param fieldName 字段名
+ * @param actualValue 模型包实际值
+ * @param baselineValue 数据库基线值
+ */
 void AddDifference(std::vector<ModelFieldDifference>& differences, const std::string& fieldName,
                    const std::string& actualValue, const std::string& baselineValue)
 {
@@ -187,6 +246,12 @@ void AddDifference(std::vector<ModelFieldDifference>& differences, const std::st
     }
 }
 
+/**
+ * @brief 构造身份解析失败结果
+ * @param status 失败状态
+ * @param message 中文错误信息
+ * @return 结构化失败结果
+ */
 ModelResolutionResult MakeFailure(ModelResolutionStatus status, std::string message)
 {
     ModelResolutionResult result;
@@ -195,6 +260,13 @@ ModelResolutionResult MakeFailure(ModelResolutionStatus status, std::string mess
     return result;
 }
 
+/**
+ * @brief 检查插件数据库版本和查询所需结构
+ * @param database 数据库连接
+ * @param databasePath 数据库路径
+ * @param failure 失败时写入结构化结果
+ * @return Schema 兼容时返回 true
+ */
 bool CheckSchema(sqlite3* database, const std::string& databasePath, ModelResolutionResult& failure)
 {
     std::string statementError;
@@ -229,6 +301,12 @@ bool CheckSchema(sqlite3* database, const std::string& databasePath, ModelResolu
     return true;
 }
 
+/**
+ * @brief 查询同名模型并生成禁用或字段差异诊断
+ * @param database 数据库连接
+ * @param packageInfo 规范化模型包身份
+ * @return 结构化诊断结果
+ */
 ModelResolutionResult DiagnoseMismatch(sqlite3* database, const ModelPackageInfo& packageInfo)
 {
     std::string statementError;

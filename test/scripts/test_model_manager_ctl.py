@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""model-manager-ctl 参数传递回归测试。"""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+
+
+ROOT_DIRECTORY = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+CONTROL_SCRIPT = os.path.join(ROOT_DIRECTORY, "scripts", "deploy", "model-manager-ctl")
+
+
+class ModelManagerControlTest(unittest.TestCase):
+    """通过控制脚本公开命令验证 ModelHost argv。"""
+
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory(prefix="dcp ctl test ")
+        self.addCleanup(self.temporary_directory.cleanup)
+        self.install_root = os.path.join(self.temporary_directory.name, "install root")
+        self.control_directory = os.path.join(self.install_root, "plugins", "model_manager", "bin")
+        self.model_directory = os.path.join(
+            self.install_root, "plugins", "model_manager", "models", "sample model"
+        )
+        os.makedirs(self.control_directory)
+        os.makedirs(self.model_directory)
+        os.makedirs(os.path.join(self.install_root, "conf"))
+        os.makedirs(os.path.join(self.install_root, "data"))
+        shutil.copy2(CONTROL_SCRIPT, os.path.join(self.control_directory, "model-manager-ctl"))
+        with open(os.path.join(self.model_directory, "model_info.json"), "w", encoding="utf-8") as model_file:
+            model_file.write("{}")
+        with open(os.path.join(self.install_root, "conf", "dcp.yaml"), "w", encoding="utf-8") as config_file:
+            config_file.write("standalone:\n  port: 18720\n")
+        self.arguments_path = os.path.join(self.temporary_directory.name, "captured arguments.json")
+        self._write_fake_model_host()
+
+    def _write_fake_model_host(self):
+        """写入持续运行并记录 argv 的假 ModelHost。"""
+        executable_path = os.path.join(self.control_directory, "dcp_model_host")
+        script = """#!/usr/bin/env python3
+import json
+import os
+import signal
+import sys
+import time
+
+with open(os.environ["DCP_CTL_ARGS_FILE"], "w", encoding="utf-8") as output_file:
+    json.dump(sys.argv[1:], output_file)
+
+signal.signal(signal.SIGTERM, lambda _signal, _frame: sys.exit(0))
+while True:
+    time.sleep(0.1)
+"""
+        with open(executable_path, "w", encoding="utf-8") as executable_file:
+            executable_file.write(script)
+        os.chmod(executable_path, 0o755)
+
+    def test_plugin_database_path_is_passed_as_one_argument(self):
+        """安装根目录包含空格时，plugin.db 路径仍作为单个 argv 传递。"""
+        environment = os.environ.copy()
+        environment["DCP_CTL_ARGS_FILE"] = self.arguments_path
+        control_script = os.path.join(self.control_directory, "model-manager-ctl")
+        supervisor = subprocess.Popen(
+            ["bash", control_script, "start", "sample model"],
+            env=environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+        def stop_supervisor():
+            if supervisor.poll() is None:
+                supervisor.terminate()
+            try:
+                supervisor.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                supervisor.kill()
+                supervisor.communicate()
+
+        self.addCleanup(stop_supervisor)
+
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not os.path.exists(self.arguments_path):
+            if supervisor.poll() is not None:
+                standard_output, standard_error = supervisor.communicate()
+                self.fail(standard_output + standard_error)
+            time.sleep(0.05)
+
+        self.assertTrue(os.path.exists(self.arguments_path))
+        with open(self.arguments_path, "r", encoding="utf-8") as arguments_file:
+            arguments = json.load(arguments_file)
+        plugin_database_index = arguments.index("--plugin_db")
+        self.assertEqual(arguments[plugin_database_index + 1], os.path.join(self.install_root, "data", "plugin.db"))
+
+        supervisor.terminate()
+        supervisor.communicate(timeout=5)
+
+
+if __name__ == "__main__":
+    unittest.main()

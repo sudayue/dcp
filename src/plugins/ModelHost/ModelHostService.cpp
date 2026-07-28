@@ -5,7 +5,10 @@
 
 #include "ModelHostService.h"
 
+#include <exception>
+#include <optional>
 #include <string>
+#include <utility>
 
 #include <brpc/closure_guard.h>
 
@@ -17,12 +20,23 @@ namespace dcp {
 
 namespace {
 
+/**
+ * @brief 写入统一操作状态
+ * @param code 操作状态码
+ * @param message 状态说明
+ * @param status 待写入的状态对象
+ */
 void WriteOperationStatus(dcp::v1::OperationCode code, const std::string& message, dcp::v1::OperationStatus* status)
 {
     status->set_code(code);
     status->set_message(message);
 }
 
+/**
+ * @brief 将执行存储状态转换为 RPC 枚举
+ * @param state 执行存储状态
+ * @return 对应的 RPC 执行状态
+ */
 dcp::plugin::v1::ExecutionState ToProtoExecutionState(ExecutionState state)
 {
     switch (state) {

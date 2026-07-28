@@ -88,3 +88,20 @@ Phase 0：本地完成（构建/测试/冒烟/指纹基线）；生产 plugins.d
 - ModelHostService 抽取实例身份校验，补齐新公共 C++ 接口的中文 Doxygen 注释并统一语义命名。
 - 新增 HOST-02 失败顺序测试：未知模型以 `--rpc` 服务模式在出现任何监听日志前退出。
 - 最终 Debug 构建通过且无编译警告；`./scripts/run_tests.sh` 全量 44/44 通过（9.79s）。
+
+## 会话：2026-07-29（剩余问题规划）
+
+- 以 `cf18d94...adfdbad` 重新执行 Standards/Spec 双轴复审，确认核心安全和接口问题已整改，但发现规范补漏、
+  REG-05 测试矩阵及 HOST-01 全进程验收仍未完成。
+- 将剩余工作拆为 Phase 1R.1、Phase 2 测试收口、HOST-01、Phase 2R 深模块拆分，以及 Phase 4/5 工作区重放。
+- 明确提交边界：先用三个小提交关闭 Phase 1R.1 与 Phase 2；当前未提交的 config/Docker/deploy/dev 修改保持
+  原状，等待 Phase 3/4 完成后按 Phase 5 最终目录和完整验收要求处理。
+- 本次只更新规划文件，未修改源码，未运行构建与测试。
+
+## Phase 1R.1 提交后规范补漏（2026-07-29）
+
+- TDD 红灯：在包含空格的临时安装根目录运行真实 `model-manager-ctl`，捕获到 plugin.db 参数被拆成
+  `"/tmp/dcp"` 等多个 argv。
+- 删除组合字符串 `PLUGIN_DB_FLAG`，改为 `--plugin_db "${PLUGIN_DB}"` 直接传参；回归测试转绿。
+- 为 ModelLoader、ModelRegistry、ModelHostService、RegistrationHelper 补齐直接依赖头文件及内部函数中文 Doxygen。
+- `./scripts/build.sh debug` 通过且无新增警告；scripts suite 2/2、全量测试 45/45 通过（10.19s）。

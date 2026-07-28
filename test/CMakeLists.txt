@@ -10,6 +10,12 @@ if(DCP_PYTHON3_EXECUTABLE)
                 ${PROJECT_SOURCE_DIR}/test/scripts/test_generate_plugin_db.py
     )
     set_tests_properties(dcp_scripts_plugin_db_test PROPERTIES TIMEOUT 60)
+    add_test(
+        NAME dcp_scripts_model_manager_ctl_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/test/scripts/test_model_manager_ctl.py
+    )
+    set_tests_properties(dcp_scripts_model_manager_ctl_test PROPERTIES TIMEOUT 30)
 else()
     message(WARNING "python3 not found. dcp_scripts_plugin_db_test will not be registered.")
 endif()

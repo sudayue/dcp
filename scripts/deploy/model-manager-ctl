@@ -52,7 +52,6 @@ DCP_REGISTER_TO="127.0.0.1:${WORKER_PORT}"
 
 # 插件权威数据库（模型身份解析必需；服务模式缺失时 dcp_model_host 启动即失败）
 PLUGIN_DB="${DCP_HOME}/data/plugin.db"
-PLUGIN_DB_FLAG="--plugin_db ${PLUGIN_DB}"
 
 # ---- 参数解析 ----
 DAEMON=false
@@ -105,13 +104,12 @@ find_models() {
 launch_model() {
     local name="$1" base_dir="$2" port="$3"
 
-    # shellcheck disable=SC2086
     nohup env LD_LIBRARY_PATH="${DCP_HOME}/lib:${LD_LIBRARY_PATH:-}" \
         "${MODEL_HOST_BIN}" \
         --model_dir "${base_dir}" \
+        --plugin_db "${PLUGIN_DB}" \
         --rpc "0.0.0.0:${port}" \
         --register_to "${DCP_REGISTER_TO}" \
-        ${PLUGIN_DB_FLAG} \
         > "${LOG_DIR}/${name}.log" 2>&1 &
 }
 
