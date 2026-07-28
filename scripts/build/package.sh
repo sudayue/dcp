@@ -270,7 +270,7 @@ _finalize_package() {
     local TARBALL="${DIST_ROOT}/${PACKAGE_NAME}.tar.gz"
     rm -f "${TARBALL}"
     tar -czf "${TARBALL}" -C "${DIST_ROOT}/stage" "${PACKAGE_NAME}"
-    rm -rf "${STAGE_DIR}"
+    rm -rf "${STAGE_DIR}" "${DIST_ROOT}/stage"
 
     echo ""
     echo "打包完成: ${TARBALL}"
@@ -390,43 +390,46 @@ package_standalone() {
 # ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
+main() {
+    # 解析模式参数
+    if [[ $# -lt 1 ]]; then
+        usage
+    fi
 
-# 解析模式参数
-if [[ $# -lt 1 ]]; then
-    usage
-fi
+    PACKAGE_MODE="$1"
+    shift
 
-PACKAGE_MODE="$1"
-shift
+    case "${PACKAGE_MODE}" in
+        distributed|standalone) ;;
+        *) usage ;;
+    esac
 
-case "${PACKAGE_MODE}" in
-    distributed|standalone) ;;
-    *) usage ;;
-esac
+    # 解析构建类型
+    MODE="${1:-release}"
+    MODE="$(echo "${MODE}" | tr '[:upper:]' '[:lower:]')"
+    case "${MODE}" in
+        debug|release) ;;
+        *) usage ;;
+    esac
 
-# 解析构建类型
-MODE="${1:-release}"
-MODE="$(echo "${MODE}" | tr '[:upper:]' '[:lower:]')"
-case "${MODE}" in
-    debug|release) ;;
-    *) usage ;;
-esac
+    BUILD_DIR="${ROOT_DIR}/build/${MODE}"
 
-BUILD_DIR="${ROOT_DIR}/build/${MODE}"
+    # 读取版本号
+    PACKAGE_VERSION="dev"
+    PACKAGE_VERSION="$(cat "${ROOT_DIR}/VERSION" 2>/dev/null | tr -d '[:space:]' || echo 'dev')"
 
-# 读取版本号
-PACKAGE_VERSION="dev"
-PACKAGE_VERSION="$(cat "${ROOT_DIR}/VERSION" 2>/dev/null | tr -d '[:space:]' || echo 'dev')"
+    # 检查构建目录
+    if [[ ! -d "${BUILD_DIR}" ]]; then
+        echo "错误: 构建目录不存在: ${BUILD_DIR}" >&2
+        echo "请先运行 ./scripts/build.sh ${MODE}" >&2
+        exit 1
+    fi
 
-# 检查构建目录
-if [[ ! -d "${BUILD_DIR}" ]]; then
-    echo "错误: 构建目录不存在: ${BUILD_DIR}" >&2
-    echo "请先运行 ./scripts/build.sh ${MODE}" >&2
-    exit 1
-fi
+    # 分发到对应打包函数
+    case "${PACKAGE_MODE}" in
+        distributed) package_distributed ;;
+        standalone)  package_standalone ;;
+    esac
+}
 
-# 分发到对应打包函数
-case "${PACKAGE_MODE}" in
-    distributed) package_distributed ;;
-    standalone)  package_standalone ;;
-esac
+main "$@"
