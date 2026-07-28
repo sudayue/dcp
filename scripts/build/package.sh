@@ -230,6 +230,36 @@ _package_model_manager() {
     fi
 }
 
+# 在 staging 的 data/ 下生成插件权威数据库 plugin.db
+# 由 resources/db 的 Schema 与基线 SQL 生成；生成失败直接终止打包。
+# SQL 源文件不复制进 staging。
+_generate_plugin_db() {
+    local STAGE_DIR="$1"
+    local GENERATOR="${ROOT_DIR}/scripts/build/generate_plugin_db.py"
+    local SCHEMA_SQL="${ROOT_DIR}/resources/db/plugin_schema.sql"
+    local DATA_SQL="${ROOT_DIR}/resources/db/plugin_data.sql"
+
+    echo "--- 插件数据库 ---"
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "错误: 未找到 python3，无法生成 plugin.db" >&2
+        exit 1
+    fi
+    require_file "${GENERATOR}" "plugin.db 生成脚本"
+    require_file "${SCHEMA_SQL}" "plugin_schema.sql"
+    require_file "${DATA_SQL}" "plugin_data.sql"
+
+    mkdir -p "${STAGE_DIR}/data"
+    if ! python3 "${GENERATOR}" \
+            --schema "${SCHEMA_SQL}" \
+            --data "${DATA_SQL}" \
+            --output "${STAGE_DIR}/data/plugin.db" \
+            --expect-model-count 13; then
+        echo "错误: plugin.db 生成或校验失败，终止打包" >&2
+        exit 1
+    fi
+    echo "  data/plugin.db"
+}
+
 # 打包 sqlite3 CLI 运维工具
 _package_sqlite3() {
     local STAGE_DIR="$1"
@@ -325,6 +355,7 @@ package_distributed() {
     collect_and_copy_deps "${STAGE_DIR}/lib" "${all_bins[@]}"
 
     _package_sqlite3 "${STAGE_DIR}"
+    _generate_plugin_db "${STAGE_DIR}"
     _package_configs "${STAGE_DIR}" "dcp.yaml"
 
     # --- 运维脚本 ---
@@ -377,6 +408,7 @@ package_standalone() {
     collect_and_copy_deps "${STAGE_DIR}/lib" "${all_bins[@]}"
 
     _package_sqlite3 "${STAGE_DIR}"
+    _generate_plugin_db "${STAGE_DIR}"
     _package_configs "${STAGE_DIR}" "dcp.yaml"
 
     # --- 运维脚本 ---

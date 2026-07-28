@@ -44,6 +44,8 @@ dcp/
 │   └── bellhop/       # Bellhop 插件示例
 ├── test/              # 测试（按模块+层级组织）
 ├── config/            # 运行时配置文件
+├── resources/         # 版本化资源
+│   └── db/            # 插件权威数据库基线（plugin_schema.sql + plugin_data.sql）
 ├── cmake/             # CMake 模块（DcpDependencies.cmake）
 ├── conanfile.py       # Conan 2 依赖声明
 ├── conan/             # Conan 资产（profiles + 自建 recipes）
