@@ -33,7 +33,7 @@ protected:
         metadata.routeKey = routeKey;
         metadata.port = 9001;
         metadata.pluginVersion = "1.2.3";
-        metadata.catalogId = 7;
+        metadata.pluginId = 7;
         metadata.modelInfoJson = R"({"name":"模型"})";
         metadata.algorithms = {"calculate", "quoted\"algorithm"};
         metadata.pluginType = "model";

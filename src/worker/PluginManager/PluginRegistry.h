@@ -50,7 +50,7 @@ struct PluginRegistrationClaim
     std::string modelInfo;
     std::uint32_t protocolVersion = 0;
     int port = 0;
-    int modelId = -1;
+    std::int64_t pluginId = -1;
     std::vector<std::string> functions;
     std::chrono::milliseconds leaseTtl{30000};
 };
@@ -69,7 +69,7 @@ struct PluginRoute
     std::string modelInfo;
     std::uint32_t protocolVersion = 0;
     int port = 0;
-    int modelId = -1;
+    std::int64_t pluginId = -1;
     std::vector<std::string> functions;
     std::chrono::steady_clock::time_point leaseExpiresAt;
     std::uint32_t consecutiveHealthFailures = 0;
@@ -136,7 +136,7 @@ public:
     std::optional<PluginRoute> SelectByRouteKey(const std::string& routeKey);
     std::optional<int> FindPort(const std::string& routeKey) const;
     std::optional<std::string> FindRouteKeyByFunction(const std::string& function) const;
-    std::optional<std::string> ResolveModelRouteKey(int modelId) const;
+    std::optional<std::string> ResolveModelRouteKey(std::int64_t pluginId) const;
     std::vector<PluginRoute> ListAll() const;
     size_t Count() const;
     void Clear();
@@ -157,7 +157,7 @@ private:
     std::unordered_map<std::string, std::vector<std::string>> m_routeInstances;
     std::unordered_map<std::string, std::size_t> m_routeRoundRobinCursor;
     std::unordered_map<std::string, std::string> m_funcToRoute;
-    std::unordered_map<int, std::string> m_modelIdToRoute;
+    std::unordered_map<std::int64_t, std::string> m_pluginIdToRoute;
 };
 
 }  // namespace dcp

@@ -113,7 +113,7 @@ TEST_F(MasterEndToEndTest, Http_SubmitAndQuery_Job)
     dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
     dcp::test::RouteWorkerTestServer worker(workerPort, controlPort);
-    ASSERT_TRUE(worker.Start("model/0"));
+    ASSERT_TRUE(worker.Start("model/1"));
 
     // HTTP 提交作业
     brpc::Channel httpChannel;
@@ -122,7 +122,7 @@ TEST_F(MasterEndToEndTest, Http_SubmitAndQuery_Job)
     ASSERT_EQ(httpChannel.Init("127.0.0.1", port, &httpOptions), 0);
 
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/dcp/v1/plugins/model/0/jobs";
+    submitCntl.http_request().uri() = "/api/dcp/v1/plugins/model/1/jobs";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(BuildSubmitRequest(kMinimalBhcPayload));
@@ -165,7 +165,7 @@ TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd)
     dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
     dcp::test::RouteWorkerTestServer worker(workerPort, controlPort);
-    ASSERT_TRUE(worker.Start("model/0"));
+    ASSERT_TRUE(worker.Start("model/1"));
 
     brpc::Channel httpChannel;
     brpc::ChannelOptions httpOptions;
@@ -179,7 +179,7 @@ TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd)
 
     // 提交作业
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/dcp/v1/plugins/model/0/jobs";
+    submitCntl.http_request().uri() = "/api/dcp/v1/plugins/model/1/jobs";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(BuildSubmitRequest(kMinimalBhcPayload));
@@ -223,7 +223,7 @@ TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd)
     dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
     dcp::test::RouteWorkerTestServer worker(workerPort, controlPort);
-    ASSERT_TRUE(worker.Start("model/0"));
+    ASSERT_TRUE(worker.Start("model/1"));
 
     brpc::Channel httpChannel;
     brpc::ChannelOptions httpOptions;
@@ -237,7 +237,7 @@ TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd)
 
     // 提交手动策略作业
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/dcp/v1/plugins/model/0/jobs";
+    submitCntl.http_request().uri() = "/api/dcp/v1/plugins/model/1/jobs";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(BuildSubmitRequest(kMinimalBhcPayload));

@@ -195,12 +195,6 @@ int main(int argc, char* argv[])
     INFOLOG("模型身份解析成功: modelName=%s plugin_id=%lld route_key=model/%lld", modelName.c_str(),
             static_cast<long long>(pluginId), static_cast<long long>(pluginId));
 
-    if (!FLAGS_register_to.empty() && !dcp::IsPluginIdCompatibleWithRegistrationProtocol(pluginId)) {
-        ERRLOG("plugin_id 超出 Phase 2 兼容注册协议范围，拒绝启动监听: plugin_id=%lld",
-               static_cast<long long>(pluginId));
-        return 1;
-    }
-
     const std::string instanceId = dcp::GenerateUuidV4();
 
     // 构建 Service（接管 loader 所有权）

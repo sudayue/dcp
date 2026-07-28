@@ -14,6 +14,7 @@
 
 #include "WorkerApp.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <stdexcept>
 #include <utility>
@@ -127,9 +128,9 @@ bool WorkerApp::StartImpl(StartProgress* progress)
         ERRLOG("插件元数据数据库初始化失败，执行面将以降级模式继续");
     }
     m_workerComponent.GetRegService()->SetPersistCallback(
-        [this](const std::string& routeKey, int port, const std::string& version, int catalogId,
+        [this](const std::string& routeKey, int port, const std::string& version, std::int64_t pluginId,
                const std::string& modelInfo, const std::vector<std::string>& algorithms, const std::string& type) {
-            m_workerComponent.SavePlugin(routeKey, port, version, catalogId, modelInfo, algorithms, type);
+            m_workerComponent.SavePlugin(routeKey, port, version, pluginId, modelInfo, algorithms, type);
         });
     m_workerComponent.GetRegService()->SetAlgorithmsChangedCallback([this]() { this->RefreshPluginSnapshot(); });
     m_workerComponent.SetTaskLoadChangedCallback([this]() { this->RefreshLoadSnapshot(); });

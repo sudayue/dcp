@@ -194,7 +194,7 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(const dcp::Plugi
     context->regReq.set_plugin_version(runtimeManifest.pluginVersion);
     context->regReq.set_metadata_digest(ComputeHostMetadataDigest(runtimeManifest, routeKey));
     auto* compatibilityMetadata = context->regReq.mutable_compatibility_metadata();
-    compatibilityMetadata->set_catalog_id(-1);
+    compatibilityMetadata->set_plugin_id(-1);
     compatibilityMetadata->set_plugin_type("host");
     for (const auto& algorithm : runtimeManifest.algorithms) {
         compatibilityMetadata->add_algorithms(algorithm);

@@ -169,21 +169,14 @@ class ModelHostCliTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("模型已禁用", result.stdout)
 
-    def test_incompatible_plugin_id_is_rejected_before_listener_start(self):
+    def test_verify_preserves_plugin_id_beyond_int32_range(self):
         self.write_model_info()
         self.create_database(plugin_id=2**31)
 
-        result = self.run_host(
-            "--plugin_db",
-            self.database_path,
-            "--rpc",
-            "127.0.0.1:0",
-            "--register_to",
-            "127.0.0.1:8720",
-        )
+        result = self.run_host("--plugin_db", self.database_path, "--verify")
 
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("拒绝启动监听", result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"plugin_id={2**31}", result.stdout)
 
 
 if __name__ == "__main__":

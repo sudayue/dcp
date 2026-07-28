@@ -6,6 +6,7 @@
 #include "WorkerDirectory.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <mutex>
 #include <string_view>
 #include <unordered_map>
@@ -284,7 +285,7 @@ std::vector<ModelDescriptor> WorkerDirectory::ListModels() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = m_options.clockNow();
-    std::unordered_map<int, ModelDescriptor> modelsById;
+    std::unordered_map<std::int64_t, ModelDescriptor> modelsById;
     for (const auto& workerEntry : m_workers) {
         const WorkerState& state = workerEntry.second;
         if (!IsFresh(state, now)) {
@@ -294,8 +295,8 @@ std::vector<ModelDescriptor> WorkerDirectory::ListModels() const
             if (plugin.plugin_type() != kModelPluginType) {
                 continue;
             }
-            modelsById.emplace(plugin.catalog_id(),
-                               ModelDescriptor{plugin.catalog_id(), plugin.route_key(), plugin.model_info()});
+            modelsById.emplace(plugin.plugin_id(),
+                               ModelDescriptor{plugin.plugin_id(), plugin.route_key(), plugin.model_info()});
         }
     }
 
@@ -305,7 +306,7 @@ std::vector<ModelDescriptor> WorkerDirectory::ListModels() const
         result.push_back(std::move(modelEntry.second));
     }
     std::sort(result.begin(), result.end(),
-              [](const ModelDescriptor& left, const ModelDescriptor& right) { return left.modelId < right.modelId; });
+              [](const ModelDescriptor& left, const ModelDescriptor& right) { return left.pluginId < right.pluginId; });
     return result;
 }
 
@@ -348,9 +349,10 @@ bool WorkerDirectory::IsValidPlugin(const dcp::v1::PluginDescriptor& plugin)
         return false;
     }
     if (plugin.plugin_type() == kHostPluginType) {
-        return plugin.catalog_id() == -1 && plugin.model_info().empty();
+        return plugin.plugin_id() == -1 && plugin.model_info().empty();
     }
-    if (plugin.catalog_id() < 0 || plugin.model_info().empty()) {
+    if (plugin.plugin_id() <= 0 || plugin.model_info().empty() ||
+        plugin.route_key() != "model/" + std::to_string(plugin.plugin_id())) {
         return false;
     }
     return !nlohmann::json::parse(plugin.model_info(), nullptr, false).is_discarded();
@@ -360,7 +362,7 @@ bool WorkerDirectory::HasModelConflict(const WorkerPluginSnapshot& snapshot) con
 {
     // 调用方已持有 m_mutex，直接内联新鲜度判断避免重复加锁
     const auto now = m_options.clockNow();
-    std::unordered_map<int, std::string> modelOwners;
+    std::unordered_map<std::int64_t, std::string> modelOwners;
     for (const auto& workerEntry : m_workers) {
         if (workerEntry.first == snapshot.endpoint) {
             continue;
@@ -371,7 +373,7 @@ bool WorkerDirectory::HasModelConflict(const WorkerPluginSnapshot& snapshot) con
         }
         for (const auto& plugin : state.plugins) {
             if (plugin.plugin_type() == kModelPluginType) {
-                modelOwners.emplace(plugin.catalog_id(), plugin.route_key());
+                modelOwners.emplace(plugin.plugin_id(), plugin.route_key());
             }
         }
     }
@@ -379,7 +381,7 @@ bool WorkerDirectory::HasModelConflict(const WorkerPluginSnapshot& snapshot) con
         if (plugin.plugin_type() != kModelPluginType) {
             continue;
         }
-        auto [ownerIterator, inserted] = modelOwners.emplace(plugin.catalog_id(), plugin.route_key());
+        auto [ownerIterator, inserted] = modelOwners.emplace(plugin.plugin_id(), plugin.route_key());
         if (!inserted && ownerIterator->second != plugin.route_key()) {
             return true;
         }

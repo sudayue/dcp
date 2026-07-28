@@ -129,9 +129,9 @@ std::optional<std::string> PluginRuntimeDirectory::FindRouteKeyByFunction(const 
     return m_registry.FindRouteKeyByFunction(function);
 }
 
-std::optional<std::string> PluginRuntimeDirectory::ResolveModelRouteKey(int modelId) const
+std::optional<std::string> PluginRuntimeDirectory::ResolveModelRouteKey(std::int64_t pluginId) const
 {
-    return m_registry.ResolveModelRouteKey(modelId);
+    return m_registry.ResolveModelRouteKey(pluginId);
 }
 
 std::vector<PluginRoute> PluginRuntimeDirectory::ListAll() const

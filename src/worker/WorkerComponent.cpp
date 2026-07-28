@@ -106,9 +106,9 @@ std::optional<std::string> WorkerComponent::FindRouteKeyByFunction(const std::st
     return m_pluginDirectory->FindRouteKeyByFunction(function);
 }
 
-std::optional<std::string> WorkerComponent::FindRouteKeyByCatalogId(int id) const
+std::optional<std::string> WorkerComponent::FindRouteKeyByPluginId(std::int64_t pluginId) const
 {
-    return m_pluginDirectory->ResolveModelRouteKey(id);
+    return m_pluginDirectory->ResolveModelRouteKey(pluginId);
 }
 
 std::vector<std::string> WorkerComponent::ListAlgorithms() const
@@ -422,9 +422,9 @@ bool WorkerComponent::InitDatabase(const std::string& databasePath)
     return true;
 }
 
-void WorkerComponent::SavePlugin(const std::string& routeKey, int port, const std::string& version, int catalogId,
-                                 const std::string& modelInfoJson, const std::vector<std::string>& algorithms,
-                                 const std::string& type)
+void WorkerComponent::SavePlugin(const std::string& routeKey, int port, const std::string& version,
+                                 std::int64_t pluginId, const std::string& modelInfoJson,
+                                 const std::vector<std::string>& algorithms, const std::string& type)
 {
     if (!m_metadataStore)
         return;
@@ -432,7 +432,7 @@ void WorkerComponent::SavePlugin(const std::string& routeKey, int port, const st
     metadata.routeKey = routeKey;
     metadata.port = port;
     metadata.pluginVersion = version;
-    metadata.catalogId = catalogId;
+    metadata.pluginId = pluginId;
     metadata.modelInfoJson = modelInfoJson;
     metadata.algorithms = algorithms;
     metadata.pluginType = type;
@@ -468,7 +468,7 @@ std::vector<dcp::v1::PluginDescriptor> WorkerComponent::GetPluginsInfo() const
         const PluginMetadata& metadata = metadataIterator->second;
         plugin.set_port(metadata.port);
         plugin.set_plugin_version(metadata.pluginVersion);
-        plugin.set_catalog_id(metadata.catalogId);
+        plugin.set_plugin_id(metadata.pluginId);
         plugin.set_model_info(metadata.modelInfoJson);
         plugin.set_plugin_type(metadata.pluginType);
         plugin.clear_algorithms();
@@ -504,7 +504,7 @@ WorkerPluginProjection WorkerComponent::CapturePluginProjection() const
         dcp::v1::PluginDescriptor plugin;
         plugin.set_route_key(route.routeKey);
         plugin.set_plugin_version(route.pluginVersion);
-        plugin.set_catalog_id(route.modelId);
+        plugin.set_plugin_id(route.pluginId);
         plugin.set_model_info(route.modelInfo);
         plugin.set_port(route.port);
         plugin.set_instance_id(route.instanceId);

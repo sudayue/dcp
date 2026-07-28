@@ -6,6 +6,7 @@
 #ifndef DCP_WORKER_PLUGIN_MANAGER_PLUGIN_METADATA_STORE_H
 #define DCP_WORKER_PLUGIN_MANAGER_PLUGIN_METADATA_STORE_H
 
+#include <cstdint>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -20,7 +21,7 @@ struct PluginMetadata
     std::string routeKey;
     int port = 0;
     std::string pluginVersion;
-    int catalogId = -1;
+    std::int64_t pluginId = -1;
     std::string modelInfoJson;
     std::vector<std::string> algorithms;
     std::string pluginType;

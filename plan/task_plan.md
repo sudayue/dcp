@@ -40,7 +40,7 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 | Phase 1R.1 | `adfdbad` 提交后规范补漏 | 完成 |
 | Phase 2 | ModelHost 与 ModelRegistry（0201~0207） | 完成（含 REG-05 与 HOST-01） |
 | Phase 2R | ModelLoader 深模块拆分 | 完成 |
-| Phase 3 | 协议与全链路 plugin_id（0301~0305） | 未开始 |
+| Phase 3 | 协议与全链路 plugin_id（0301~0305） | 完成 |
 | Phase 4 | plugin_runtime.db 整改（0401~0405） | 未开始 |
 | Phase 5 | 打包部署与目录收口（0501~0507） | 未开始 |
 | Phase 6 | 完整测试与历史清理（0601~0606） | 未开始 |
@@ -132,3 +132,4 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 | 新增 ModelLoader 安全测试的 JSON fixture 多写一个引号，导致用例在路径校验前失败 | 1 | 修正 fixture 后重跑，确认绝对路径、符号链接越界和环境恢复均实际命中目标分支 |
 | HOST-01 子进程守卫声明删除复制构造后不再隐式生成默认构造函数 | 1 | 显式声明 `ScopedChildProcess() = default` 后重新构建 |
 | brpc Server 不接受 `127.0.0.1:0` 作为动态监听地址 | 1 | 复用测试端口分配器获取显式端口后启动 Worker 注册服务 |
+| Phase 3 全量回归中旧夹具仍使用 `model/0` 或与 plugin_id 不一致的 route_key | 1 | 将既有夹具同步为正数 plugin_id 与 `model/<plugin_id>`，不新增测试目标 |

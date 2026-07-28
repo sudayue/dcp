@@ -52,16 +52,8 @@ enum class RegistrationPreparationStatus
 {
     kPrepared,
     kNotRequested,
-    kInvalidArgument,
-    kIncompatiblePluginId
+    kInvalidArgument
 };
-
-/**
- * @brief 判断权威插件 ID 是否可写入 Phase 2 兼容注册字段
- * @param pluginId plugin.db 中的权威插件 ID
- * @return ID 为正数且不超过 int32 上限时返回 true
- */
-bool IsPluginIdCompatibleWithRegistrationProtocol(std::int64_t pluginId);
 
 /**
  * @struct RegistrationPreparationResult
@@ -83,7 +75,7 @@ struct RegistrationPreparationResult
 /**
  * @brief 构造带权威插件身份和实例身份的注册请求
  * @param input 模型元数据、实例信息和 Worker 目标
- * @return 明确区分成功、未请求注册、参数错误和协议兼容范围错误的结果
+ * @return 明确区分成功、未请求注册和参数错误的结果
  */
 RegistrationPreparationResult PrepareRegistration(const ModelRegistrationInput& input);
 

@@ -291,7 +291,7 @@ TEST_F(ModelHostWorkerRegistrationTest, StartKnownModelRegistersThroughWorker)
     const std::optional<PluginRoute> route = runtimeDirectory.FindRoute("model/7");
     ASSERT_TRUE(route.has_value());
     EXPECT_EQ(route->routeKey, "model/7");
-    EXPECT_EQ(route->modelId, 7);
+    EXPECT_EQ(route->pluginId, 7);
     EXPECT_TRUE(IsValidUuid(route->instanceId));
     EXPECT_EQ(route->advertisedEndpoint, modelHostEndpoint);
     EXPECT_EQ(route->pluginVersion, "1.1");

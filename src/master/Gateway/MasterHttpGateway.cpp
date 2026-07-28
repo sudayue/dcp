@@ -420,7 +420,7 @@ void MasterHttpGateway::ListModels(google::protobuf::RpcController* controller,
     response->set_message("ok");
     for (const auto& model : m_workerDirectory->ListModels()) {
         auto* info = response->add_models();
-        info->set_id(model.modelId);
+        info->set_id(model.pluginId);
         info->set_route_key(model.routeKey);
         info->set_model_info(model.modelInfoJson);
     }

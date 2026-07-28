@@ -7,6 +7,7 @@
 
 #include "StandaloneApp.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <sstream>
@@ -50,7 +51,7 @@ bool StandaloneApp::InitMasterAndWorker()
     m_workerComponent =
         std::make_unique<WorkerComponent>(4, m_options.pluginLeaseTtlMs, m_options.healthProbeIntervalMs);
 
-    // ZIP 插件元数据（plugin_id/catalog）由 model_manager 进程运行时自注册上报，
+    // ZIP 插件元数据由 ModelHost 进程运行时使用 plugin_id 自注册上报，
     // PluginMetaStore 在收到 RegisterPlugin RPC 时填充；框架侧不再启动期预注册。
 
     m_workerDirectory->RegisterWorker(kLocalWorkerEndpoint, kLocalWorkerInstanceId);
@@ -142,9 +143,9 @@ bool StandaloneApp::Start()
 
     // 装配持久化回调：RegisterPlugin 成功后写入 SQLite（与分布式 WorkerApp::Start() 一致）
     m_workerComponent->GetRegService()->SetPersistCallback(
-        [this](const std::string& pluginId, int port, const std::string& version, int catalogId,
+        [this](const std::string& routeKey, int port, const std::string& version, std::int64_t pluginId,
                const std::string& modelInfo, const std::vector<std::string>& algorithms, const std::string& type) {
-            m_workerComponent->SavePlugin(pluginId, port, version, catalogId, modelInfo, algorithms, type);
+            m_workerComponent->SavePlugin(routeKey, port, version, pluginId, modelInfo, algorithms, type);
         });
 
     m_workerComponent->GetRegService()->SetAllowedEndpointHosts(m_options.allowedPluginEndpointHosts);

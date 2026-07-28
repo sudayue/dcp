@@ -6,6 +6,7 @@
 #ifndef DCP_MASTER_APPLICATION_MODEL_MODEL_INDEX_H
 #define DCP_MASTER_APPLICATION_MODEL_MODEL_INDEX_H
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -22,7 +23,7 @@ enum class ModelLookupStatus
 /** @brief 当前有效模型的只读描述 */
 struct ModelDescriptor
 {
-    int modelId = -1;
+    std::int64_t pluginId = -1;
     std::string routeKey;
     std::string modelInfoJson;
 };
@@ -45,10 +46,10 @@ public:
 
     /**
      * @brief 将 Model ID 解析为 route_key
-     * @param modelId ModelManager 上报的模型标识
+     * @param pluginId ModelManager 上报的模型标识
      * @return 当前有效模型的解析状态和 route_key
      */
-    virtual ModelLookupResult ResolveModel(int modelId) const = 0;
+    virtual ModelLookupResult ResolveModel(std::int64_t pluginId) const = 0;
 
     /**
      * @brief 列出当前有效模型

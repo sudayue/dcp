@@ -4,6 +4,7 @@
  */
 
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <thread>
@@ -17,18 +18,18 @@
 namespace dcp {
 namespace {
 
-PluginRegistrationClaim MakeClaim(std::string routeKey, std::string instanceId, int port, int modelId = -1)
+PluginRegistrationClaim MakeClaim(std::string routeKey, std::string instanceId, int port, std::int64_t pluginId = -1)
 {
     PluginRegistrationClaim claim;
     claim.routeKey = std::move(routeKey);
     claim.instanceId = std::move(instanceId);
     claim.advertisedEndpoint = "127.0.0.1:" + std::to_string(port);
     claim.pluginVersion = "1.0.0";
-    claim.pluginType = modelId >= 0 ? "model" : "host";
+    claim.pluginType = pluginId >= 0 ? "model" : "host";
     claim.metadataDigest = "digest-" + claim.routeKey;
-    claim.modelInfo = modelId >= 0 ? "{}" : "";
+    claim.modelInfo = pluginId >= 0 ? "{}" : "";
     claim.port = port;
-    claim.modelId = modelId;
+    claim.pluginId = pluginId;
     claim.functions = {"calculate"};
     claim.leaseTtl = std::chrono::milliseconds(10);
     return claim;

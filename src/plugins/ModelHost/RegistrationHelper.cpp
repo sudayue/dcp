@@ -5,7 +5,6 @@
 
 #include "RegistrationHelper.h"
 
-#include <limits>
 #include <utility>
 
 #include "Log/Log.h"
@@ -16,11 +15,6 @@ namespace dcp {
 bool RegistrationPreparationResult::IsPrepared() const
 {
     return status == RegistrationPreparationStatus::kPrepared && context.has_value();
-}
-
-bool IsPluginIdCompatibleWithRegistrationProtocol(std::int64_t pluginId)
-{
-    return pluginId > 0 && pluginId <= std::numeric_limits<std::int32_t>::max();
 }
 
 RegistrationPreparationResult PrepareRegistration(const ModelRegistrationInput& input)
@@ -37,12 +31,6 @@ RegistrationPreparationResult PrepareRegistration(const ModelRegistrationInput& 
         result.message = "注册参数不完整或 plugin_id 非法";
         return result;
     }
-    if (!IsPluginIdCompatibleWithRegistrationProtocol(input.pluginId)) {
-        result.status = RegistrationPreparationStatus::kIncompatiblePluginId;
-        result.message = "plugin_id 超出 Phase 2 兼容协议的 int32 范围";
-        return result;
-    }
-
     RegistrationContext context;
     context.modelName = input.modelName;
     context.instanceId = input.instanceId;
@@ -56,7 +44,7 @@ RegistrationPreparationResult PrepareRegistration(const ModelRegistrationInput& 
 
     auto* compatibilityMetadata = context.registrationRequest.mutable_compatibility_metadata();
     compatibilityMetadata->set_model_info(input.modelInfoJson);
-    compatibilityMetadata->set_catalog_id(static_cast<std::int32_t>(input.pluginId));
+    compatibilityMetadata->set_plugin_id(input.pluginId);
     compatibilityMetadata->set_plugin_type("model");
     for (const auto& algorithm : input.algorithms) {
         compatibilityMetadata->add_algorithms(algorithm);

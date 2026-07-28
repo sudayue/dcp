@@ -103,7 +103,7 @@ public:
     /** @brief 由兼容 function 名解析 route_key */
     std::optional<std::string> FindRouteKeyByFunction(const std::string& function) const;
     /** @brief 由兼容 model ID 解析 route_key */
-    std::optional<std::string> ResolveModelRouteKey(int modelId) const;
+    std::optional<std::string> ResolveModelRouteKey(std::int64_t pluginId) const;
     /** @brief 列出全部有效实例 */
     std::vector<PluginRoute> ListAll() const;
     /** @brief 在目录来源锁内捕获 generation 与有效路由的一致投影 */

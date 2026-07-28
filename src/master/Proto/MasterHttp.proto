@@ -60,7 +60,7 @@ message ListAlgorithmsResponse {
 message ModelInfo {
     string route_key = 1;
     string model_info = 2;
-    int32 id = 3;
+    int64 id = 3;
 }
 
 message ListModelsRequest {}

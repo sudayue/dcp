@@ -56,7 +56,7 @@ public:
     void SetAlgorithmsChangedCallback(std::function<void()> callback) { m_onAlgorithmsChanged = std::move(callback); }
     /** @brief 设置兼容描述持久化回调 */
     void SetPersistCallback(std::function<void(const std::string& routeKey, int port, const std::string& version,
-                                               int catalogId, const std::string& modelInfo,
+                                               std::int64_t pluginId, const std::string& modelInfo,
                                                const std::vector<std::string>& algorithms, const std::string& type)>
                                 callback)
     {
@@ -100,7 +100,7 @@ private:
     std::mutex m_handshakeWaitMutex;
     std::condition_variable m_handshakeWaitCondition;
     std::function<void()> m_onAlgorithmsChanged;
-    std::function<void(const std::string&, int, const std::string&, int, const std::string&,
+    std::function<void(const std::string&, int, const std::string&, std::int64_t, const std::string&,
                        const std::vector<std::string>&, const std::string&)>
         m_onPersist;
     std::vector<std::string> m_allowedEndpointHosts;

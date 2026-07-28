@@ -17,6 +17,7 @@
 
 #include "Base/Uuid.h"
 #include "Log/Log.h"
+#include "PluginManager/PluginKind.h"
 #include "Protocol/ProtocolValidation.h"
 #include "plugin_runtime.pb.h"
 #include "plugins/PluginConstants.h"
@@ -80,9 +81,23 @@ bool IsValidRegistrationRequest(const dcp::worker::v1::RegisterPluginRequest& re
         static_cast<std::size_t>(metadata.algorithms_size()) > kMaxPluginAlgorithms) {
         return false;
     }
-    return std::all_of(metadata.algorithms().begin(), metadata.algorithms().end(), [](const std::string& algorithm) {
-        return !algorithm.empty() && algorithm.size() <= kMaxPluginAlgorithmBytes;
-    });
+    const bool algorithmsValid =
+        std::all_of(metadata.algorithms().begin(), metadata.algorithms().end(), [](const std::string& algorithm) {
+            return !algorithm.empty() && algorithm.size() <= kMaxPluginAlgorithmBytes;
+        });
+    if (!algorithmsValid) {
+        return false;
+    }
+
+    const std::optional<PluginKind> pluginKind = ParsePluginKind(metadata.plugin_type());
+    if (!pluginKind.has_value()) {
+        return false;
+    }
+    if (*pluginKind == PluginKind::kHost) {
+        return metadata.plugin_id() == -1 && metadata.model_info().empty();
+    }
+    return metadata.plugin_id() > 0 && !metadata.model_info().empty() &&
+           request.route_key() == "model/" + std::to_string(metadata.plugin_id());
 }
 
 /**
@@ -159,7 +174,7 @@ void PluginRegService::RegisterPlugin(google::protobuf::RpcController* controlle
     claim.modelInfo = hasCompatibilityMetadata ? request->compatibility_metadata().model_info() : "";
     claim.protocolVersion = request->protocol_version();
     claim.port = port;
-    claim.modelId = hasCompatibilityMetadata ? request->compatibility_metadata().catalog_id() : -1;
+    claim.pluginId = hasCompatibilityMetadata ? request->compatibility_metadata().plugin_id() : -1;
     claim.functions = algorithms;
     claim.leaseTtl = std::chrono::milliseconds(m_leaseTtlMs);
 
@@ -173,7 +188,7 @@ void PluginRegService::RegisterPlugin(google::protobuf::RpcController* controlle
     }
 
     if (m_onPersist && hasCompatibilityMetadata) {
-        m_onPersist(request->route_key(), port, request->plugin_version(), registration.route.modelId,
+        m_onPersist(request->route_key(), port, request->plugin_version(), registration.route.pluginId,
                     registration.route.modelInfo, algorithms, registration.route.pluginType);
     }
     WriteStatus(dcp::v1::OPERATION_CODE_OK, registration.message, response->mutable_status());

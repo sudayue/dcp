@@ -1,4 +1,5 @@
 #include <chrono>
+#include <cstdint>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -170,7 +171,7 @@ TEST(WorkerDirectoryTest, PluginDirectoryFieldsParticipateInSnapshotAndViews)
     dcp::v1::PluginDescriptor modelPlugin;
     modelPlugin.set_route_key("model/7");
     modelPlugin.set_plugin_type("model");
-    modelPlugin.set_catalog_id(7);
+    modelPlugin.set_plugin_id(7);
     modelPlugin.set_model_info(R"({"name":"demo"})");
     modelPlugin.add_algorithms("predict");
     snapshot.plugins.push_back(modelPlugin);
@@ -178,7 +179,7 @@ TEST(WorkerDirectoryTest, PluginDirectoryFieldsParticipateInSnapshotAndViews)
 
     const auto models = directory.ListModels();
     ASSERT_EQ(1U, models.size());
-    EXPECT_EQ(7, models.front().modelId);
+    EXPECT_EQ(7, models.front().pluginId);
     EXPECT_EQ("model/7", models.front().routeKey);
     EXPECT_EQ(R"({"name":"demo"})", models.front().modelInfoJson);
     const auto algorithms = directory.ListAlgorithms();

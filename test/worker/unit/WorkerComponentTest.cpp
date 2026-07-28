@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <functional>
@@ -162,13 +163,13 @@ protected:
         m_pluginService.reset();
     }
 
-    bool RegisterPluginAt(const std::string& declaredRouteKey, const std::string& instanceId, int port, int id,
-                          const std::vector<std::string>& functions,
+    bool RegisterPluginAt(const std::string& declaredRouteKey, const std::string& instanceId, int port,
+                          std::int64_t pluginId, const std::vector<std::string>& functions,
                           dcp::worker::v1::RegisterPluginResponse* registrationResponse = nullptr,
                           bool includeCompatibilityMetadata = true)
     {
         const std::string resolvedInstanceId = ResolveInstanceId(instanceId);
-        const std::string routeKey = id >= 0 ? "model/" + std::to_string(id) : declaredRouteKey;
+        const std::string routeKey = pluginId > 0 ? "model/" + std::to_string(pluginId) : declaredRouteKey;
         m_pluginService->handshakeRouteKey = routeKey;
         m_pluginService->handshakePluginVersion = "1.0";
         m_pluginService->handshakeInstanceId = resolvedInstanceId;
@@ -182,8 +183,8 @@ protected:
         req.set_metadata_digest("digest-" + routeKey);
         if (includeCompatibilityMetadata) {
             auto* compatibilityMetadata = req.mutable_compatibility_metadata();
-            compatibilityMetadata->set_catalog_id(id);
-            if (id >= 0) {
+            compatibilityMetadata->set_plugin_id(pluginId);
+            if (pluginId > 0) {
                 compatibilityMetadata->set_plugin_type("model");
                 compatibilityMetadata->set_model_info("{}");
             } else {
@@ -203,9 +204,11 @@ protected:
         return resp.status().code() == dcp::v1::OPERATION_CODE_OK;
     }
 
-    bool RegisterPlugin(const std::string& declaredRouteKey, int id, const std::vector<std::string>& functions)
+    bool RegisterPlugin(const std::string& declaredRouteKey, std::int64_t pluginId,
+                        const std::vector<std::string>& functions)
     {
-        return RegisterPluginAt(declaredRouteKey, "test-instance-" + declaredRouteKey, m_pluginPort, id, functions);
+        return RegisterPluginAt(declaredRouteKey, "test-instance-" + declaredRouteKey, m_pluginPort, pluginId,
+                                functions);
     }
 
     std::string ResolveInstanceId(const std::string& instanceLabel)
@@ -332,7 +335,7 @@ TEST_F(WorkerComponentTest, RejectsHandshakeIdentityMismatch)
     request.set_protocol_version(kPluginProtocolVersion);
     request.set_plugin_version("1.0");
     request.set_metadata_digest("expected-digest");
-    request.mutable_compatibility_metadata()->set_catalog_id(-1);
+    request.mutable_compatibility_metadata()->set_plugin_id(-1);
     request.mutable_compatibility_metadata()->add_algorithms("calculate");
     dcp::worker::v1::RegisterPluginResponse response;
     m_workerComponent->GetRegService()->RegisterPlugin(nullptr, &request, &response, nullptr);
@@ -354,7 +357,7 @@ TEST_F(WorkerComponentTest, RejectsDisallowedEndpointBeforeHandshake)
     request.set_protocol_version(kPluginProtocolVersion);
     request.set_plugin_version("1.0");
     request.set_metadata_digest("endpoint-digest");
-    request.mutable_compatibility_metadata()->set_catalog_id(-1);
+    request.mutable_compatibility_metadata()->set_plugin_id(-1);
     dcp::worker::v1::RegisterPluginResponse response;
     m_workerComponent->GetRegService()->RegisterPlugin(nullptr, &request, &response, nullptr);
 
@@ -413,7 +416,7 @@ TEST_F(WorkerComponentTest, LivePluginSnapshotComesFromLeaseDirectory)
     EXPECT_EQ("model/42", plugins[0].route_key());
     EXPECT_EQ(ResolveInstanceId("snapshot-instance"), plugins[0].instance_id());
     EXPECT_EQ("127.0.0.1:" + std::to_string(m_pluginPort), plugins[0].advertised_endpoint());
-    EXPECT_EQ(42, plugins[0].catalog_id());
+    EXPECT_EQ(42, plugins[0].plugin_id());
     ASSERT_EQ(1, plugins[0].algorithms_size());
     EXPECT_EQ("my-func", plugins[0].algorithms(0));
 }
@@ -637,9 +640,9 @@ TEST_F(WorkerComponentTest, PluginsInfoFromSqlite)
     // 初始化 SQLite 并绑定 persist 回调（模拟 WorkerApp / StandaloneApp 行为）
     ASSERT_TRUE(m_workerComponent->InitDatabase());
     m_workerComponent->GetRegService()->SetPersistCallback(
-        [this](const std::string& routeKey, int port, const std::string& version, int catalogId,
+        [this](const std::string& routeKey, int port, const std::string& version, std::int64_t pluginId,
                const std::string& modelInfo, const std::vector<std::string>& algorithms, const std::string& type) {
-            m_workerComponent->SavePlugin(routeKey, port, version, catalogId, modelInfo, algorithms, type);
+            m_workerComponent->SavePlugin(routeKey, port, version, pluginId, modelInfo, algorithms, type);
         });
 
     ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ 42, {"func-a", "func-b"}));
@@ -647,7 +650,7 @@ TEST_F(WorkerComponentTest, PluginsInfoFromSqlite)
     auto plugins = m_workerComponent->GetPluginsInfo();
     ASSERT_EQ(1u, plugins.size());
     EXPECT_EQ("model/42", plugins[0].route_key());
-    EXPECT_EQ(42, plugins[0].catalog_id());
+    EXPECT_EQ(42, plugins[0].plugin_id());
     EXPECT_EQ("{}", plugins[0].model_info());
     EXPECT_EQ(2, plugins[0].algorithms_size());
     EXPECT_EQ("func-a", plugins[0].algorithms(0));
@@ -662,9 +665,9 @@ TEST_F(WorkerComponentTest, MetadataDeleteDoesNotRemoveLiveRoute)
 {
     ASSERT_TRUE(m_workerComponent->InitDatabase());
     m_workerComponent->GetRegService()->SetPersistCallback(
-        [this](const std::string& routeKey, int port, const std::string& version, int catalogId,
+        [this](const std::string& routeKey, int port, const std::string& version, std::int64_t pluginId,
                const std::string& modelInfo, const std::vector<std::string>& algorithms, const std::string& type) {
-            m_workerComponent->SavePlugin(routeKey, port, version, catalogId, modelInfo, algorithms, type);
+            m_workerComponent->SavePlugin(routeKey, port, version, pluginId, modelInfo, algorithms, type);
         });
 
     ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));

@@ -98,8 +98,8 @@ public:
     /** @brief 根据 function 名查找对应的 route_key */
     std::optional<std::string> FindRouteKeyByFunction(const std::string& function) const;
 
-    /** @brief 根据 catalog id 反向查找 route_key */
-    std::optional<std::string> FindRouteKeyByCatalogId(int id) const;
+    /** @brief 根据 plugin_id 反向查找 route_key */
+    std::optional<std::string> FindRouteKeyByPluginId(std::int64_t pluginId) const;
 
     /** @brief 列出所有已注册的 function 名 */
     std::vector<std::string> ListAlgorithms() const;
@@ -155,7 +155,7 @@ public:
     bool InitDatabase(const std::string& databasePath = "data/plugins.db");
 
     /** @brief 持久化插件信息到 SQLite（RegisterPlugin 成功后调用） */
-    void SavePlugin(const std::string& routeKey, int port, const std::string& version, int catalogId,
+    void SavePlugin(const std::string& routeKey, int port, const std::string& version, std::int64_t pluginId,
                     const std::string& modelInfoJson, const std::vector<std::string>& algorithms,
                     const std::string& type = "");
 

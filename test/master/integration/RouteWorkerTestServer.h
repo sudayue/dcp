@@ -32,7 +32,7 @@ public:
 
     ~RouteWorkerTestServer() override { Stop(); }
 
-    bool Start(const std::string& routeKey, int catalogId = 0)
+    bool Start(const std::string& routeKey, std::int64_t pluginId = 1)
     {
         brpc::ServiceOptions serviceOptions;
         serviceOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
@@ -64,7 +64,7 @@ public:
         snapshotRequest.set_max_tasks(4);
         auto* plugin = snapshotRequest.add_plugins();
         plugin->set_route_key(routeKey);
-        plugin->set_catalog_id(catalogId);
+        plugin->set_plugin_id(pluginId);
         plugin->set_plugin_type("model");
         plugin->set_model_info("{}");
         plugin->add_algorithms("test");

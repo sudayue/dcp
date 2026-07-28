@@ -63,7 +63,7 @@ message ReportWorkerSnapshotRequest {
 message PluginDescriptor {
     string route_key = 1;
     string plugin_version = 2;
-    int32 catalog_id = 3;
+    int64 plugin_id = 3;
     string model_info = 4;
     repeated string algorithms = 5;
     int32 port = 6;

@@ -110,8 +110,8 @@ TEST_F(HighAvailabilityEndToEndTest, WorkerFailover_Complete)
     ASSERT_TRUE(app.Start());
     test::RouteWorkerTestServer worker1(worker1Port, masterControlPort);
     test::RouteWorkerTestServer worker2(worker2Port, masterControlPort);
-    ASSERT_TRUE(worker1.Start("model/0"));
-    ASSERT_TRUE(worker2.Start("model/0"));
+    ASSERT_TRUE(worker1.Start("model/1"));
+    ASSERT_TRUE(worker2.Start("model/1"));
 
     fs::path outputDir1 = fs::temp_directory_path() / "dcp_e2e_worker1";
     fs::path outputDir2 = fs::temp_directory_path() / "dcp_e2e_worker2";
@@ -127,7 +127,7 @@ TEST_F(HighAvailabilityEndToEndTest, WorkerFailover_Complete)
     ASSERT_TRUE(InitHttpChannel(httpChannel, "127.0.0.1", masterPort));
 
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/dcp/v1/plugins/model/0/jobs";
+    submitCntl.http_request().uri() = "/api/dcp/v1/plugins/model/1/jobs";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(BuildSubmitRequest(kMinimalBhcPayload));
@@ -309,9 +309,9 @@ TEST_F(HighAvailabilityEndToEndTest, MultiWorker_Failover)
     test::RouteWorkerTestServer worker1(worker1Port, masterControlPort);
     test::RouteWorkerTestServer worker2(worker2Port, masterControlPort);
     test::RouteWorkerTestServer worker3(worker3Port, masterControlPort);
-    ASSERT_TRUE(worker1.Start("model/0"));
-    ASSERT_TRUE(worker2.Start("model/0"));
-    ASSERT_TRUE(worker3.Start("model/0"));
+    ASSERT_TRUE(worker1.Start("model/1"));
+    ASSERT_TRUE(worker2.Start("model/1"));
+    ASSERT_TRUE(worker3.Start("model/1"));
 
     fs::path outputDir1 = fs::temp_directory_path() / "dcp_e2e_multi1";
     fs::path outputDir2 = fs::temp_directory_path() / "dcp_e2e_multi2";
@@ -330,7 +330,7 @@ TEST_F(HighAvailabilityEndToEndTest, MultiWorker_Failover)
     ASSERT_TRUE(InitHttpChannel(httpChannel, "127.0.0.1", masterPort));
 
     brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/dcp/v1/plugins/model/0/jobs";
+    submitCntl.http_request().uri() = "/api/dcp/v1/plugins/model/1/jobs";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
     submitCntl.request_attachment().append(BuildSubmitRequest(kMinimalBhcPayload));

@@ -132,3 +132,15 @@ Phase 0：本地完成（构建/测试/冒烟/指纹基线）；生产 plugins.d
   避免继续扩散多参数和错误输出参数。
 - 用户要求优先完成业务实现，因此本阶段不新增测试目标，复用既有 22 项 ModelLoader 行为回归。
 - `dcp_model_loader_test` 22/22 通过；Debug 全量构建无新增警告；全量测试 46/46 通过（10.51s）。
+
+## Phase 3 协议与全链路 plugin_id（2026-07-29）
+
+- `PluginCompatibilityMetadata.plugin_id`、`PluginDescriptor.plugin_id` 与北向 `ModelInfo.id` 保留字段号并升级为
+  int64；ModelHost 注册不再执行 Phase 2 的 int32 窄化与范围拒绝。
+- Worker 的注册声明、实时路由、兼容索引、持久化回调及快照统一使用 `std::int64_t pluginId`。
+- Worker 在反向 Handshake 前校验 Model 的 `plugin_id > 0`、非空模型描述和
+  `route_key=model/<plugin_id>`；PluginRegistry 再执行相同领域不变量校验。
+- Master 的 ModelIndex、冲突索引和 ListModels 统一使用 int64 pluginId，并对 Worker 快照执行正数 ID 与路由一致性校验。
+- Standalone 及既有测试夹具清理 catalogId/modelId 历史变量；旧 `model/0` 夹具迁移为 `model/1`。
+- 首次全量回归的 4 个失败均由旧夹具违反新 ID 规则导致，更新既有夹具后恢复；未新增测试目标。
+- `./scripts/build.sh debug` 通过且无新增警告；`./scripts/run_tests.sh` 全量 46/46 通过（10.41s）。

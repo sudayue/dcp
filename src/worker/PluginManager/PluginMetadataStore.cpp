@@ -156,7 +156,7 @@ bool PluginMetadataStore::Upsert(const PluginMetadata& metadata)
     sqlite3_bind_text(statement.Get(), 1, metadata.routeKey.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_int(statement.Get(), 2, metadata.port);
     sqlite3_bind_text(statement.Get(), 3, metadata.pluginVersion.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(statement.Get(), 4, metadata.catalogId);
+    sqlite3_bind_int64(statement.Get(), 4, metadata.pluginId);
     sqlite3_bind_text(statement.Get(), 5, metadata.modelInfoJson.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(statement.Get(), 6, algorithmsJson.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(statement.Get(), 7, metadata.pluginType.c_str(), -1, SQLITE_TRANSIENT);
@@ -206,7 +206,7 @@ std::vector<PluginMetadata> PluginMetadataStore::List() const
         metadata.routeKey = ColumnText(statement.Get(), 0);
         metadata.port = sqlite3_column_int(statement.Get(), 1);
         metadata.pluginVersion = ColumnText(statement.Get(), 2);
-        metadata.catalogId = sqlite3_column_int(statement.Get(), 3);
+        metadata.pluginId = sqlite3_column_int64(statement.Get(), 3);
         metadata.modelInfoJson = ColumnText(statement.Get(), 4);
         metadata.pluginType = ColumnText(statement.Get(), 6);
         try {

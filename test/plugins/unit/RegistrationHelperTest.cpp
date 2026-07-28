@@ -32,7 +32,7 @@ TEST(RegistrationHelperTest, BuildRegistrationFromStructuredInput)
     EXPECT_EQ(request.instance_id(), "instance-1");
     EXPECT_EQ(request.rpc_endpoint(), "127.0.0.1:8721");
     EXPECT_EQ(request.plugin_version(), "1.1");
-    EXPECT_EQ(request.compatibility_metadata().catalog_id(), 7);
+    EXPECT_EQ(request.compatibility_metadata().plugin_id(), 7);
     ASSERT_EQ(request.compatibility_metadata().algorithms_size(), 1);
     EXPECT_EQ(request.compatibility_metadata().algorithms(0), "PROPOGATION_TL");
 }
@@ -58,24 +58,15 @@ TEST(RegistrationHelperTest, RejectNonPositivePluginId)
     EXPECT_EQ(result.status, dcp::RegistrationPreparationStatus::kInvalidArgument);
 }
 
-TEST(RegistrationHelperTest, RejectPluginIdOutsidePhaseTwoProtocolRange)
+TEST(RegistrationHelperTest, PreservePluginIdBeyondInt32Range)
 {
     dcp::ModelRegistrationInput input = ValidRegistrationInput();
     input.pluginId = static_cast<std::int64_t>(std::numeric_limits<std::int32_t>::max()) + 1;
 
     const dcp::RegistrationPreparationResult result = dcp::PrepareRegistration(input);
 
-    EXPECT_EQ(result.status, dcp::RegistrationPreparationStatus::kIncompatiblePluginId);
-    EXPECT_FALSE(result.context.has_value());
-}
-
-TEST(RegistrationHelperTest, ExposesProtocolCompatibilityCheckForPreListenValidation)
-{
-    EXPECT_TRUE(dcp::IsPluginIdCompatibleWithRegistrationProtocol(1));
-    EXPECT_TRUE(dcp::IsPluginIdCompatibleWithRegistrationProtocol(std::numeric_limits<std::int32_t>::max()));
-    EXPECT_FALSE(dcp::IsPluginIdCompatibleWithRegistrationProtocol(0));
-    EXPECT_FALSE(dcp::IsPluginIdCompatibleWithRegistrationProtocol(
-        static_cast<std::int64_t>(std::numeric_limits<std::int32_t>::max()) + 1));
+    ASSERT_TRUE(result.IsPrepared());
+    EXPECT_EQ(result.context->registrationRequest.compatibility_metadata().plugin_id(), input.pluginId);
 }
 
 }  // namespace

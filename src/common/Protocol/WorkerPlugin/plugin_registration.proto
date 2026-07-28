@@ -10,7 +10,7 @@ option cc_generic_services = true;
 // 插件兼容性元数据：承载 ListModels/ListAlgorithms 展示所需的模型信息，不参与 route_key 调度决策。
 message PluginCompatibilityMetadata {
     string plugin_type = 1;
-    int32 catalog_id = 2;
+    int64 plugin_id = 2;
     string model_info = 3;
     repeated string algorithms = 4;
 }
