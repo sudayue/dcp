@@ -102,16 +102,19 @@ class TestPluginSchema(PluginDbTestBase):
         finally:
             conn.close()
 
-    def test_db03_reject_invalid_id(self):
-        """DB-03：id=0 或负数插入 plugin_info 失败。"""
+    def test_db03_reject_invalid_plugin_id(self):
+        """DB-03：plugin_id=0 或负数插入 plugin_info 失败。"""
         self.execute_schema()
-        for invalid_id in (0, -1):
+        for invalid_plugin_id in (0, -1):
             conn = self.connect()
             try:
-                with self.assertRaises(sqlite3.IntegrityError, msg=f"id={invalid_id} 应被拒绝"):
+                with self.assertRaises(
+                    sqlite3.IntegrityError, msg=f"plugin_id={invalid_plugin_id} 应被拒绝"
+                ):
                     conn.execute(
-                        "INSERT INTO plugin_info (id, type, name, version) VALUES (?, 'model', 'm', '1.0');",
-                        (invalid_id,))
+                        "INSERT INTO plugin_info (plugin_id, type, name, version) VALUES (?, 'model', 'm', '1.0');",
+                        (invalid_plugin_id,),
+                    )
             finally:
                 conn.close()
 
@@ -131,9 +134,11 @@ class TestPluginSchema(PluginDbTestBase):
         self.execute_schema()
         conn = self.connect()
         try:
-            conn.execute("INSERT INTO plugin_info (id, type, name, version) VALUES (1, 'model', 'm', '1.0');")
+            conn.execute(
+                "INSERT INTO plugin_info (plugin_id, type, name, version) VALUES (1, 'model', 'm', '1.0');"
+            )
             conn.execute("INSERT INTO model_info (plugin_id, function_type) VALUES (1, 'PROPOGATION');")
-            conn.execute("DELETE FROM plugin_info WHERE id = 1;")
+            conn.execute("DELETE FROM plugin_info WHERE plugin_id = 1;")
             remaining = conn.execute("SELECT COUNT(*) FROM model_info;").fetchone()[0]
             self.assertEqual(remaining, 0)
         finally:
@@ -158,22 +163,24 @@ class TestPluginBaselineData(PluginDbTestBase):
         finally:
             conn.close()
 
-    def test_data03_keep_legacy_ids(self):
-        """DATA-03：代表性 ID 1、5、13 的 name/version 与当前 catalog 一致。"""
+    def test_data03_keep_baseline_plugin_ids(self):
+        """DATA-03：代表性 plugin_id 1、5、13 的 name/version 与当前基线一致。"""
         with open(CATALOG_JSON, "r", encoding="utf-8") as f:
             catalog = json.load(f)
-        expected = {int(m["id"]): m for m in catalog["models"]}
+        expected = {int(model["plugin_id"]): model for model in catalog["models"]}
 
         self.execute_schema_and_data()
         conn = self.connect()
         try:
-            for model_id in (1, 5, 13):
-                row = conn.execute("SELECT name, version FROM plugin_info WHERE id = ?;", (model_id,)).fetchone()
-                self.assertIsNotNone(row, f"catalog id={model_id} 应存在于 plugin_info")
-                self.assertEqual(row[0], expected[model_id]["name"].strip())
-                self.assertEqual(row[1], normalize_version(expected[model_id]["model_version"]))
-            # id=14 为测试占桩，不得导入
-            row = conn.execute("SELECT COUNT(*) FROM plugin_info WHERE id = 14;").fetchone()
+            for plugin_id in (1, 5, 13):
+                row = conn.execute(
+                    "SELECT name, version FROM plugin_info WHERE plugin_id = ?;", (plugin_id,)
+                ).fetchone()
+                self.assertIsNotNone(row, f"plugin_id={plugin_id} 应存在于 plugin_info")
+                self.assertEqual(row[0], expected[plugin_id]["name"].strip())
+                self.assertEqual(row[1], normalize_version(expected[plugin_id]["model_version"]))
+            # plugin_id=14 为测试占桩，不得导入
+            row = conn.execute("SELECT COUNT(*) FROM plugin_info WHERE plugin_id = 14;").fetchone()
             self.assertEqual(row[0], 0)
         finally:
             conn.close()
@@ -216,7 +223,8 @@ class TestGeneratePluginDbFailures(PluginDbTestBase):
         """数据缺少 model_info（Model 无扩展信息）时生成器非零退出。"""
         data_sql = (
             "BEGIN IMMEDIATE;\n"
-            "INSERT INTO plugin_info (id, type, name, version, enabled) VALUES (1, 'model', 'm', '1.0', 1);\n"
+            "INSERT INTO plugin_info (plugin_id, type, name, version, enabled) "
+            "VALUES (1, 'model', 'm', '1.0', 1);\n"
             "COMMIT;\n"
         )
         result = self.run_generator(read_text(SCHEMA_SQL), data_sql)
@@ -227,7 +235,8 @@ class TestGeneratePluginDbFailures(PluginDbTestBase):
         data_sql = (
             "PRAGMA foreign_keys = OFF;\n"
             "BEGIN IMMEDIATE;\n"
-            "INSERT INTO plugin_info (id, type, name, version, enabled) VALUES (1, 'model', 'm', '1.0', 1);\n"
+            "INSERT INTO plugin_info (plugin_id, type, name, version, enabled) "
+            "VALUES (1, 'model', 'm', '1.0', 1);\n"
             "INSERT INTO model_info (plugin_id, function_type) VALUES (999, 'PROPOGATION');\n"
             "COMMIT;\n"
         )
@@ -238,34 +247,36 @@ class TestGeneratePluginDbFailures(PluginDbTestBase):
         """Model 数量与 --expect-model-count 不一致时生成器非零退出。"""
         data_sql = (
             "BEGIN IMMEDIATE;\n"
-            "INSERT INTO plugin_info (id, type, name, version, enabled) VALUES (1, 'model', 'm', '1.0', 1);\n"
+            "INSERT INTO plugin_info (plugin_id, type, name, version, enabled) "
+            "VALUES (1, 'model', 'm', '1.0', 1);\n"
             "INSERT INTO model_info (plugin_id, function_type) VALUES (1, 'PROPOGATION');\n"
             "COMMIT;\n"
         )
         # 期望 1 条但提供 2 条完整记录
         data_sql_two = data_sql.replace(
             "COMMIT;",
-            "INSERT INTO plugin_info (id, type, name, version, enabled) VALUES (2, 'model', 'm2', '1.0', 1);\n"
+            "INSERT INTO plugin_info (plugin_id, type, name, version, enabled) "
+            "VALUES (2, 'model', 'm2', '1.0', 1);\n"
             "INSERT INTO model_info (plugin_id, function_type) VALUES (2, 'PROPOGATION');\n"
             "COMMIT;")
         result = self.run_generator(read_text(SCHEMA_SQL), data_sql_two)
         self.assertNotEqual(result.returncode, 0)
 
-    def test_non_contiguous_model_ids_fail(self):
-        """Model 数量正确但 ID 不是连续的 1..N 时生成器非零退出。"""
+    def test_non_contiguous_plugin_ids_fail(self):
+        """Model 数量正确但 plugin_id 不是连续的 1..N 时生成器非零退出。"""
         statements = ["BEGIN IMMEDIATE;"]
-        for model_id in range(2, 15):
+        for plugin_id in range(2, 15):
             statements.append(
-                "INSERT INTO plugin_info (id, type, name, version, enabled) "
-                f"VALUES ({model_id}, 'model', 'm{model_id}', '1.0', 1);")
+                "INSERT INTO plugin_info (plugin_id, type, name, version, enabled) "
+                f"VALUES ({plugin_id}, 'model', 'm{plugin_id}', '1.0', 1);")
             statements.append(
                 "INSERT INTO model_info (plugin_id, function_type) "
-                f"VALUES ({model_id}, 'PROPOGATION');")
+                f"VALUES ({plugin_id}, 'PROPOGATION');")
         statements.append("COMMIT;")
         data_sql = "\n".join(statements)
         result = self.run_generator(read_text(SCHEMA_SQL), data_sql)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("ID 集合", result.stderr)
+        self.assertIn("plugin_id 集合", result.stderr)
 
     def test_baseline_generation_succeeds(self):
         """使用仓库基线 SQL 时生成器成功，且产物通过完整性校验。"""

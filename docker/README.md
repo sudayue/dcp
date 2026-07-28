@@ -31,7 +31,7 @@ DCP 采用 **多容器部署** 架构，Master（含 Worker 组件）和每个�
 
 关键特性：
 - **自注册**：插件容器启动后自动向 Worker 发送 `RegisterModel` RPC，无需静态配置
-- **model_id**：由 `model_info.json` 的 SHA256 前 12 位 hex 生成，内容寻址，唯一且确定性
+- **package_digest**：由 `model_info.json` 的 SHA256 前 12 位 hex 生成，仅用于构建目录定位
 - **网络**：所有容器使用 `network_mode: host`，通过 127.0.0.1 通信
 - **Master 透传**：Master 不感知具体插件，根据 `plugin_id`/`function` 路由到对应插件端口
 
@@ -156,8 +156,8 @@ curl http://127.0.0.1:8710/api/dcp/v1/algorithms
 
 **工作流程**：
 1. 扫描 `plugin_zips/` 目录下所有 `.zip` 文件
-2. 读取 ZIP 内的 `model_info.json`，计算 `model_id = SHA256(json)[:12]`
-3. 为每个 ZIP 构建独立 Docker 镜像 `dcp-model-<model_id>:latest`
+2. 读取 ZIP 内的 `model_info.json`，计算 `package_digest = SHA256(json)[:12]`
+3. 为每个 ZIP 构建独立 Docker 镜像，摘要只用于隔离构建目录
 4. 自动分配端口（从 8721 开始递增）
 5. 生成 `docker-compose.yml`（Master + N 个插件 service，全部 `network_mode: host`）
 6. 如果存在 `plugins/<name>/CMakeLists.txt`，则从源码编译插件 .so 文件，覆盖 ZIP 内同名文件
@@ -183,7 +183,7 @@ bellhop.zip
 PluginHost 容器启动
   │
   ├─ 1. plugin-entrypoint.sh 读取 plugin.yaml（或 model_info.json）
-  ├─ 2. 读取 model_info.json，SHA256 → model_id（12 位 hex）
+  ├─ 2. 读取 model_info.json，SHA256 → package_digest（12 位 hex）
   ├─ 3. 启动 brpc Server，监听 DCP_PLUGIN_PORT（默认 8721）
   ├─ 4. 读取 dcp.yaml 中 standalone.port → WORKER_ENDPOINT
   ├─ 5. 向 Worker 发送 RegisterModel(plugin_id, port, functions) RPC（重试最多 5 次）
@@ -282,7 +282,7 @@ ubuntu:20.04 (基础系统)
 │   └── libprotobuf.so.32
 └── plugins/model/
     ├── plugin.yaml            # 插件清单（library 指向算法 .so）
-    ├── model_info.json        # 模型元信息（用于计算 model_id 和自注册）
+    ├── model_info.json        # 模型元信息（用于计算 package_digest 和自注册）
     └── lib/
         └── lib<name>_model.so # 算法动态库
 ```

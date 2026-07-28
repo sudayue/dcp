@@ -1001,7 +1001,7 @@ GET /api/dcp/v1/models
 | `message` | string | 状态描述 |
 | `models` | array | 模型列表 |
 | `models[].route_key` | string | 模型的唯一执行路由 |
-| `models[].id` | int32 | catalog `models[].id`，无 catalog 时为 `-1` |
+| `models[].plugin_id` | int64 | `plugin.db` 分配的持久插件身份，必须为正数 |
 | `models[].model_info` | string | model_info.json 原文 JSON |
 
 **响应示例：**
@@ -1013,7 +1013,7 @@ GET /api/dcp/v1/models
     "models": [
         {
             "route_key": "model/5",
-            "id": 5,
+            "plugin_id": 5,
             "model_info": "{\"version\":\"1.0\",\"functions\":[\"run\"],\"name\":\"my-model\"}"
         }
     ]

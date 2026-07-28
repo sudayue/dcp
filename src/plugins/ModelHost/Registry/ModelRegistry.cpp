@@ -17,9 +17,9 @@ namespace {
 constexpr int kSupportedSchemaVersion = 1;
 
 constexpr const char* kResolveSql =
-    "SELECT p.id "
+    "SELECT p.plugin_id "
     "FROM plugin_info AS p "
-    "JOIN model_info AS m ON m.plugin_id = p.id "
+    "JOIN model_info AS m ON m.plugin_id = p.plugin_id "
     "WHERE p.type = 'model' "
     "AND p.enabled = 1 "
     "AND p.name = ? "
@@ -32,9 +32,9 @@ constexpr const char* kResolveSql =
 constexpr const char* kCandidateSql =
     "SELECT p.enabled, p.version, m.function_type, m.theory, m.institution, m.operating_system "
     "FROM plugin_info AS p "
-    "JOIN model_info AS m ON m.plugin_id = p.id "
+    "JOIN model_info AS m ON m.plugin_id = p.plugin_id "
     "WHERE p.type = 'model' AND p.name = ? "
-    "ORDER BY p.id;";
+    "ORDER BY p.plugin_id;";
 
 class DatabaseConnection
 {

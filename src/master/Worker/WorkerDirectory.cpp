@@ -116,7 +116,7 @@ SnapshotApplyResult WorkerDirectory::ApplySnapshot(const WorkerPluginSnapshot& s
         return {SnapshotApplyStatus::kInstanceMismatch, "Worker 实例未注册或已被替换"};
     }
     if (HasModelConflict(snapshot)) {
-        return {SnapshotApplyStatus::kConflict, "Model ID 映射冲突"};
+        return {SnapshotApplyStatus::kConflict, "plugin_id 映射冲突"};
     }
 
     WorkerState& state = workerIterator->second;
@@ -285,7 +285,7 @@ std::vector<ModelDescriptor> WorkerDirectory::ListModels() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = m_options.clockNow();
-    std::unordered_map<std::int64_t, ModelDescriptor> modelsById;
+    std::unordered_map<std::int64_t, ModelDescriptor> modelsByPluginId;
     for (const auto& workerEntry : m_workers) {
         const WorkerState& state = workerEntry.second;
         if (!IsFresh(state, now)) {
@@ -295,15 +295,15 @@ std::vector<ModelDescriptor> WorkerDirectory::ListModels() const
             if (plugin.plugin_type() != kModelPluginType) {
                 continue;
             }
-            modelsById.emplace(plugin.plugin_id(),
-                               ModelDescriptor{plugin.plugin_id(), plugin.route_key(), plugin.model_info()});
+            modelsByPluginId.emplace(plugin.plugin_id(),
+                                     ModelDescriptor{plugin.plugin_id(), plugin.route_key(), plugin.model_info()});
         }
     }
 
     std::vector<ModelDescriptor> result;
-    result.reserve(modelsById.size());
-    for (auto& modelEntry : modelsById) {
-        result.push_back(std::move(modelEntry.second));
+    result.reserve(modelsByPluginId.size());
+    for (auto& pluginEntry : modelsByPluginId) {
+        result.push_back(std::move(pluginEntry.second));
     }
     std::sort(result.begin(), result.end(),
               [](const ModelDescriptor& left, const ModelDescriptor& right) { return left.pluginId < right.pluginId; });

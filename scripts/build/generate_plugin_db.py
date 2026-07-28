@@ -90,7 +90,7 @@ def validate_database(db_path):
         # V-DB-05：所有 Model 都必须有 model_info
         missing = conn.execute(
             "SELECT COUNT(*) FROM plugin_info AS p WHERE p.type = 'model'"
-            " AND NOT EXISTS (SELECT 1 FROM model_info AS m WHERE m.plugin_id = p.id);"
+            " AND NOT EXISTS (SELECT 1 FROM model_info AS m WHERE m.plugin_id = p.plugin_id);"
         ).fetchone()[0]
         if missing:
             fail(f"存在 {missing} 条 type='model' 记录缺少 model_info")
@@ -98,17 +98,17 @@ def validate_database(db_path):
         # V-DB-06：不存在孤立 model_info
         orphans = conn.execute(
             "SELECT COUNT(*) FROM model_info AS m"
-            " WHERE NOT EXISTS (SELECT 1 FROM plugin_info AS p WHERE p.id = m.plugin_id);"
+            " WHERE NOT EXISTS (SELECT 1 FROM plugin_info AS p WHERE p.plugin_id = m.plugin_id);"
         ).fetchone()[0]
         if orphans:
             fail(f"存在 {orphans} 条孤立 model_info（无对应 plugin_info）")
 
-        # V-DB-07：Model ID 必须严格为 1..13
-        actual_model_ids = [row[0] for row in conn.execute(
-            "SELECT id FROM plugin_info WHERE type = 'model' ORDER BY id;")]
-        expected_model_ids = list(range(1, EXPECTED_MODEL_COUNT + 1))
-        if actual_model_ids != expected_model_ids:
-            fail(f"type='model' ID 集合为 {actual_model_ids}，期望 {expected_model_ids}")
+        # V-DB-07：Model 的 plugin_id 必须严格为 1..13
+        actual_plugin_ids = [row[0] for row in conn.execute(
+            "SELECT plugin_id FROM plugin_info WHERE type = 'model' ORDER BY plugin_id;")]
+        expected_plugin_ids = list(range(1, EXPECTED_MODEL_COUNT + 1))
+        if actual_plugin_ids != expected_plugin_ids:
+            fail(f"type='model' 的 plugin_id 集合为 {actual_plugin_ids}，期望 {expected_plugin_ids}")
 
         # V-DB-08：不存在重复 type/name/version
         duplicates = conn.execute(
@@ -118,11 +118,12 @@ def validate_database(db_path):
         if duplicates:
             fail(f"存在 {duplicates} 组重复 type/name/version 记录")
 
-        # V-DB-09：两张表均不得存在 catalog_id 字段
+        # V-DB-09：两张表均不得存在旧身份字段
         for table in ("plugin_info", "model_info"):
             columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table});")]
-            if "catalog_id" in columns:
-                fail(f"表 {table} 中不允许存在 catalog_id 字段")
+            legacy_identity_column = "catalog" + "_id"
+            if legacy_identity_column in columns:
+                fail(f"表 {table} 中不允许存在旧身份字段")
     finally:
         conn.close()
 

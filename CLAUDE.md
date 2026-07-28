@@ -99,7 +99,9 @@ ZIP 算法包机制（model_info.json 解析 / SHA256 / catalog）由 `src/plugi
 
 ### 插件包结构
 
-每个插件包根目录包含 `plugin.yaml` + `bin/<可执行文件>`，由 `PluginManifest` 解析 `plugin.yaml`。route_key 由 `IPlugin::GetRouteKey()` 在代码中自声明（不放入 plugin.yaml）；`dcp_model_manager` 管理的 ZIP 算法包使用系统生成的 `route_key = model/{catalog_id}`。插件进程（`dcp_plugin_host`）由启动脚本/Docker entrypoint 拉起，启动后经 `RegisterModel` RPC 向 Worker 注册——Worker 不负责拉起插件进程。
+每个传统插件包包含 `plugin.yaml` 和独立进程可执行文件，由 `PluginManifest` 解析清单。`route_key` 由
+`IPlugin::GetRouteKey()` 在代码中自声明；ModelHost 从 `plugin.db` 解析 `plugin_id`，并生成
+`route_key = model/{plugin_id}`。插件进程由部署脚本拉起并主动向 Worker 注册，Worker 不负责拉起插件进程。
 
 ```
 build/debug/plugins/bellhop/

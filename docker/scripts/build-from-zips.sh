@@ -11,7 +11,7 @@
 # 产出：
 #   dcp-plugin-base:<ver>-<arch>   ← 共享运行时基础镜像（仅一次编译）
 #   docker-compose.yml             ← 自动生成（Master + N 个插件 service）
-#   dcp-model-<model_id>.tar       ← 每个插件的 Docker 镜像
+#   dcp-model-<package_digest>.tar ← 每个插件的 Docker 镜像
 # =============================================================================
 
 set -euo pipefail
@@ -114,8 +114,8 @@ for ZIP_FILE in "${ZIP_DIR}"/*.zip "${ZIP_DIR}"/*.ZIP; do
         exit 1
     fi
 
-    # 计算 model_id = SHA256[:12]（内容寻址，算法注册/路由用）
-    MODEL_ID=$(echo -n "${MODEL_JSON}" | sha256sum | awk '{print substr($1,1,12)}')
+    # 计算包内容摘要，仅用于构建临时目录，不作为插件身份或调度路由。
+    PACKAGE_DIGEST=$(echo -n "${MODEL_JSON}" | sha256sum | awk '{print substr($1,1,12)}')
 
     # 从 model_info.json 提取镜像名（name 字段）和版本（version 字段）
     RAW_NAME=$(echo "${MODEL_JSON}" | python3 -c "import sys,json; print(json.load(sys.stdin).get('name',''))") || true
@@ -140,13 +140,13 @@ for ZIP_FILE in "${ZIP_DIR}"/*.zip "${ZIP_DIR}"/*.ZIP; do
     IMAGE="dcp-model-${IMG_NAME}:${IMG_VERSION}"
     CONTAINER_NAME="${IMG_NAME}-${INSTANCE}"
 
-    echo "  model_id:  ${MODEL_ID}"
+    echo "  package_digest: ${PACKAGE_DIGEST}"
     echo "  name:      ${RAW_NAME}"
     echo "  image:     ${IMAGE}"
     echo "  container: ${CONTAINER_NAME}"
 
     # ① 宿主机解压 ZIP 到临时目录
-    EXTRACT_DIR="${TMP_DIR}/${MODEL_ID}"
+    EXTRACT_DIR="${TMP_DIR}/${PACKAGE_DIGEST}"
     mkdir -p "${EXTRACT_DIR}"
     echo "  解压 ${ZIP_NAME}.zip → ${EXTRACT_DIR}"
     if ! unzip -o "${ZIP_FILE}" -d "${EXTRACT_DIR}"; then
@@ -176,7 +176,7 @@ for ZIP_FILE in "${ZIP_DIR}"/*.zip "${ZIP_DIR}"/*.ZIP; do
         --platform "linux/${ARCH}" \
         -f "${SCRIPT_DIR}/../Dockerfile.plugin" \
         --build-arg "RUNTIME_BASE=${PLUGIN_BASE_IMAGE}" \
-        --build-arg "MODEL_DIR=.tmp/${MODEL_ID}" \
+        --build-arg "MODEL_DIR=.tmp/${PACKAGE_DIGEST}" \
         -t "${IMAGE}" \
         "${PROJECT_DIR}"; then
         echo "  ❌ Docker 镜像构建失败: ${IMAGE}"

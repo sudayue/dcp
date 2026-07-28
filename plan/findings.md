@@ -82,3 +82,10 @@
   保留 SQLite 诊断并拒绝打开数据库。
 - Spec 复核指出 Worker 重启后直接等待模型存在可能命中 Master 旧快照；现先等待旧模型目录项消失，再启动
   Worker 并等待 ModelHost 重新注册，确保 DIST-03 验收观测到完整状态迁移。
+
+## 2026-07-29 插件身份术语结论
+
+- 正式身份概念只有持久身份 `plugin_id`、调度路由 `route_key`、运行实例 `instance_id`。
+- `model_info.json` 不分配持久身份；ModelRegistry 通过六个身份字段匹配 `plugin.db` 后读取 `plugin_id`。
+- `plugin_type` 是分类而非身份；摘要、文件名和编号区间均不得承担插件身份语义。
+- 传统 PluginHost 尚未接入权威数据库，只能视为兼容路径，不能作为后续插件类型的身份设计模板。

@@ -12,7 +12,7 @@
 
 namespace dcp {
 
-/** @brief Model ID 查询状态 */
+/** @brief plugin_id 查询状态 */
 enum class ModelLookupStatus
 {
     kResolved,
@@ -28,7 +28,7 @@ struct ModelDescriptor
     std::string modelInfoJson;
 };
 
-/** @brief Model ID 解析结果 */
+/** @brief plugin_id 解析结果 */
 struct ModelLookupResult
 {
     ModelLookupStatus status = ModelLookupStatus::kNotFound;
@@ -45,7 +45,7 @@ public:
     virtual ~ModelIndex() = default;
 
     /**
-     * @brief 将 Model ID 解析为 route_key
+     * @brief 将 plugin_id 解析为 route_key
      * @param pluginId ModelHost 上报的模型标识
      * @return 当前有效模型的解析状态和 route_key
      */
@@ -53,7 +53,7 @@ public:
 
     /**
      * @brief 列出当前有效模型
-     * @return 按 Model ID 排序的模型描述
+     * @return 按 plugin_id 排序的模型描述
      */
     virtual std::vector<ModelDescriptor> ListModels() const = 0;
 };

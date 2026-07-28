@@ -120,7 +120,7 @@ import sqlite3
 import sys
 database = sqlite3.connect(sys.argv[1])
 database.executescript("""CREATE TABLE plugin_info(
-    id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);
+    plugin_id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);
 CREATE TABLE model_info(
     plugin_id INTEGER PRIMARY KEY,function_type TEXT,theory TEXT,institution TEXT,operating_system TEXT);
 PRAGMA user_version=1;
@@ -135,7 +135,7 @@ wait_for_model() {
     while ((SECONDS < deadline)); do
         local response
         response="$(curl -fsS "http://127.0.0.1:${STANDALONE_PORT}/api/dcp/v1/models" 2>/dev/null || true)"
-        if grep -q 'model/7' <<<"${response}"; then
+        if grep -q 'model/7' <<<"${response}" && grep -q 'plugin_id' <<<"${response}"; then
             return 0
         fi
         sleep 0.1

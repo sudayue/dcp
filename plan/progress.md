@@ -185,3 +185,12 @@ Phase 0：本地完成（构建/测试/冒烟/指纹基线）；生产 plugins.d
   （终审修正后 26.92s）。
 - 最终 Spec 复核后强化 Worker 重启场景：先确认 Master 中旧 `model/7` 消失，再启动新 Worker 并等待
   ModelHost 重注册，避免旧快照造成假阳性；聚焦真实进程 E2E 通过。
+
+## 插件身份术语统一（2026-07-29）
+
+- 用户确认插件身份域只允许 `plugin_id`、`route_key`、`instance_id` 三个术语。
+- `plugin_info` 主键、ModelRegistry SQL、配置基线与测试夹具统一为 `plugin_id`。
+- HTTP `ListModels` 字段统一为 `models[].plugin_id`，保留 Proto 字段号 3；真实 HTTP E2E 验证新 JSON 字段。
+- Docker 构建使用的 SHA 摘要改称 `package_digest`，明确不作为插件身份或路由。
+- 原 900 余行实施计划收敛为完成态正式规范，实施历史保留在 `plan/` 与 Git 历史。
+- 术语门禁覆盖源码、数据库、配置、脚本、测试和正式文档；全量测试 47/47 通过（26.93s）。

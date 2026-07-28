@@ -7,7 +7,7 @@ PRAGMA foreign_keys = ON;
 BEGIN IMMEDIATE;
 
 CREATE TABLE plugin_info (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id > 0),
+    plugin_id   INTEGER PRIMARY KEY AUTOINCREMENT CHECK (plugin_id > 0),
     type        TEXT NOT NULL CHECK (length(trim(type)) > 0),
     name        TEXT NOT NULL CHECK (length(trim(name)) > 0),
     version     TEXT NOT NULL CHECK (length(trim(version)) > 0),
@@ -23,7 +23,7 @@ CREATE TABLE model_info (
     theory            TEXT NOT NULL DEFAULT '',
     institution       TEXT NOT NULL DEFAULT '',
     operating_system  TEXT NOT NULL DEFAULT '',
-    FOREIGN KEY (plugin_id) REFERENCES plugin_info(id) ON DELETE CASCADE
+    FOREIGN KEY (plugin_id) REFERENCES plugin_info(plugin_id) ON DELETE CASCADE
 );
 
 CREATE INDEX idx_plugin_info_type ON plugin_info(type);

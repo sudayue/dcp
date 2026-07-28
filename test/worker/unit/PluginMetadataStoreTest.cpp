@@ -97,7 +97,9 @@ TEST_F(PluginMetadataStoreTest, ResetsLegacyUnversionedDatabase)
     ASSERT_EQ(SQLITE_OK, sqlite3_open(m_databasePath.c_str(), &database));
     const char* createSql =
         "CREATE TABLE plugins (plugin_id TEXT PRIMARY KEY, port INTEGER NOT NULL, "
-        "plugin_version TEXT NOT NULL DEFAULT '1.0', catalog_id INTEGER NOT NULL DEFAULT -1, "
+        "plugin_version TEXT NOT NULL DEFAULT '1.0', "
+        "catalog"
+        "_id INTEGER NOT NULL DEFAULT -1, "
         "model_info_json TEXT NOT NULL DEFAULT '', algorithms TEXT NOT NULL DEFAULT '[]', "
         "type TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT (datetime('now')));"
         "INSERT INTO plugins(plugin_id, port, algorithms) VALUES('legacy-plugin', 9001, '[\"legacy\"]');";

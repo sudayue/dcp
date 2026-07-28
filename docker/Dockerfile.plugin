@@ -5,7 +5,7 @@
 #
 # 前置条件：
 #   1. 已构建 dcp-plugin-base:<ver>-<arch> 镜像（docker/scripts/build-from-zips.sh 自动完成）
-#   2. 插件 ZIP 已解压到临时目录（如 .tmp/<model_id>/）
+#   2. 插件 ZIP 已解压到临时目录（如 .tmp/<package_digest>/）
 #
 # 用法：
 #   docker build -f docker/Dockerfile.plugin \

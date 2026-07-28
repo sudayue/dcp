@@ -101,13 +101,17 @@ class PackageInstallTest(unittest.TestCase):
         with sqlite3.connect(authority_database) as database:
             self.assertEqual(13, database.execute("SELECT COUNT(*) FROM model_info").fetchone()[0])
             database.execute(
-                "INSERT INTO plugin_info(id, type, name, version) VALUES(100, 'model', '现场模型', '1.0')"
+                "INSERT INTO plugin_info(plugin_id, type, name, version) "
+                "VALUES(100, 'model', '现场模型', '1.0')"
             )
             database.execute("INSERT INTO model_info(plugin_id, function_type) VALUES(100, 'CUSTOM')")
 
         subprocess.run(install_command + ["--force"], cwd=package_root, check=True)
         with sqlite3.connect(authority_database) as database:
-            self.assertEqual("现场模型", database.execute("SELECT name FROM plugin_info WHERE id=100").fetchone()[0])
+            self.assertEqual(
+                "现场模型",
+                database.execute("SELECT name FROM plugin_info WHERE plugin_id=100").fetchone()[0],
+            )
             self.assertEqual("ok", database.execute("PRAGMA integrity_check").fetchone()[0])
 
     def test_runtime_database_is_created_only_after_standalone_starts(self):
@@ -156,25 +160,60 @@ class PackageInstallTest(unittest.TestCase):
             "data/plugins" + ".db",
             "PROPOGATION" + ".json",
         )
-        scan_roots = (
+        runtime_roots = (
             ROOT_DIRECTORY / "src",
             ROOT_DIRECTORY / "plugins",
             ROOT_DIRECTORY / "scripts" / "deploy",
             ROOT_DIRECTORY / "scripts" / "dev",
             ROOT_DIRECTORY / "docker",
         )
-        violations = []
-        for scan_root in scan_roots:
-            for path in scan_root.rglob("*"):
+        identity_forbidden_patterns = (
+            "catalog" + "_id",
+            "catalog" + "Id",
+            "model" + "_id",
+            "model" + "Id",
+            "models[]." + "id",
+            "plugin_info." + "id",
+            "plugin_info (" + "id",
+            "plugin_info(" + "id",
+        )
+        formal_roots = (
+            ROOT_DIRECTORY / "src",
+            ROOT_DIRECTORY / "plugins",
+            ROOT_DIRECTORY / "resources",
+            ROOT_DIRECTORY / "config",
+            ROOT_DIRECTORY / "docs",
+            ROOT_DIRECTORY / "scripts",
+            ROOT_DIRECTORY / "docker",
+            ROOT_DIRECTORY / "test",
+        )
+
+        def scan(patterns, roots, files=()):
+            """扫描正式文本文件并返回命中的禁用术语。"""
+            paths = list(files)
+            for root in roots:
+                paths.extend(root.rglob("*"))
+            found = []
+            for path in paths:
                 if not path.is_file() or path.suffix in {".so", ".zip", ".db"}:
+                    continue
+                relative_path = path.relative_to(ROOT_DIRECTORY)
+                if relative_path.parts[:2] == ("docs", "model_info"):
                     continue
                 try:
                     content = path.read_text(encoding="utf-8")
                 except UnicodeDecodeError:
                     continue
-                for pattern in forbidden_patterns:
+                for pattern in patterns:
                     if pattern in content:
-                        violations.append(f"{path.relative_to(ROOT_DIRECTORY)}: {pattern}")
+                        found.append(f"{relative_path}: {pattern}")
+            return found
+
+        violations = []
+        violations.extend(scan(forbidden_patterns, runtime_roots))
+        violations.extend(
+            scan(identity_forbidden_patterns, formal_roots, (ROOT_DIRECTORY / "CLAUDE.md",))
+        )
         self.assertEqual([], violations)
 
 

@@ -253,7 +253,7 @@ protected:
         sqlite3* database = nullptr;
         ASSERT_EQ(sqlite3_open(m_databasePath.c_str(), &database), SQLITE_OK);
         constexpr const char* kDatabaseSql =
-            "CREATE TABLE plugin_info(id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);"
+            "CREATE TABLE plugin_info(plugin_id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);"
             "CREATE TABLE model_info(plugin_id INTEGER PRIMARY KEY,function_type TEXT,theory TEXT,institution TEXT,"
             "operating_system TEXT);"
             "PRAGMA user_version=1;"
