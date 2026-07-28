@@ -16,7 +16,7 @@ macro(dcp_compile_proto _name _proto_file)
     add_custom_command(
         OUTPUT "${_srcs}" "${_hdrs}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/proto"
-        COMMAND "${DCP_PROTOC_EXECUTABLE}" ${DCP_PROTOC_EXTRA_ARGS}
+        COMMAND ${DCP_PROTOC_COMMAND} ${DCP_PROTOC_EXTRA_ARGS}
                 --cpp_out "${CMAKE_CURRENT_BINARY_DIR}"
                 -I"${CMAKE_CURRENT_SOURCE_DIR}"
                 -I"${CMAKE_SOURCE_DIR}/src"

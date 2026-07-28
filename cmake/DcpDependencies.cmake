@@ -77,14 +77,32 @@ if(NOT EXISTS "${DCP_PROTOC_EXECUTABLE}")
     message(FATAL_ERROR "protoc not found at ${DCP_PROTOC_EXECUTABLE}; copy protoc to third_party/tools/${DCP_TARGET_ARCH}/")
 endif()
 
+# 托管的 protoc 动态依赖同架构 protobuf 目录中的 libprotoc 与 libprotobuf。
+# 通过统一命令注入加载路径，确保配置探测和构建期代码生成使用相同运行环境。
+set(DCP_PROTOC_RUNTIME_LIBRARY_DIR "${DCP_THIRD_PARTY_LIBDIR}/protobuf")
+set(DCP_PROTOC_LIBRARY_PATH "${DCP_PROTOC_RUNTIME_LIBRARY_DIR}")
+if(DEFINED ENV{LD_LIBRARY_PATH} AND NOT "$ENV{LD_LIBRARY_PATH}" STREQUAL "")
+    string(APPEND DCP_PROTOC_LIBRARY_PATH ":$ENV{LD_LIBRARY_PATH}")
+endif()
+set(DCP_PROTOC_COMMAND
+    "${CMAKE_COMMAND}" -E env
+    "LD_LIBRARY_PATH=${DCP_PROTOC_LIBRARY_PATH}"
+    "${DCP_PROTOC_EXECUTABLE}"
+)
+
 # protoc 版本兼容性：Ubuntu 22.04 protoc 3.12 需要 --experimental_allow_proto3_optional
 set(DCP_PROTOC_EXTRA_ARGS "")
 execute_process(
-    COMMAND "${DCP_PROTOC_EXECUTABLE}" --version
+    COMMAND ${DCP_PROTOC_COMMAND} --version
     OUTPUT_VARIABLE _PROTOC_VERSION_OUTPUT
     OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET
+    ERROR_VARIABLE _PROTOC_VERSION_ERROR
+    ERROR_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE _PROTOC_VERSION_RESULT
 )
+if(NOT _PROTOC_VERSION_RESULT EQUAL 0)
+    message(FATAL_ERROR "protoc 执行失败：${_PROTOC_VERSION_ERROR}")
+endif()
 if(_PROTOC_VERSION_OUTPUT MATCHES "libprotoc ([0-9]+\\.[0-9]+)")
     set(_PROTOC_VERSION "${CMAKE_MATCH_1}")
     if(_PROTOC_VERSION VERSION_LESS "3.15.0")

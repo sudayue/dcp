@@ -70,3 +70,11 @@ plugin_zips/
 /logs/
 /.plugin_pids/
 /dcp_debug/
+
+.agents/
+.cache/
+.claude/
+.codegraph/
+.planning/
+.review-env/
+runtime/
