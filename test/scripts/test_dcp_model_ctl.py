@@ -3,6 +3,7 @@
 
 import json
 import os
+import signal
 import shutil
 import sqlite3
 import subprocess
@@ -64,30 +65,42 @@ while True:
             executable_file.write(script)
         os.chmod(executable_path, 0o755)
 
-    def test_authority_database_path_is_passed_as_one_argument(self):
-        """安装根目录包含空格时，plugin.db 路径仍作为单个 argv 传递。"""
-        environment = os.environ.copy()
-        environment["DCP_CTL_ARGS_FILE"] = self.arguments_path
-        environment["DCP_REGISTER_TO"] = "127.0.0.1:18720"
-        control_script = os.path.join(self.control_directory, "dcp-model-ctl")
+    def _start_supervisor(self, control_script, environment):
+        """在独立进程组中启动控制脚本，确保测试清理覆盖全部子进程。"""
         supervisor = subprocess.Popen(
             ["bash", control_script, "start", "sample model"],
             env=environment,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            start_new_session=True,
         )
+        self.addCleanup(self._stop_supervisor, supervisor)
+        return supervisor
 
-        def stop_supervisor():
-            if supervisor.poll() is None:
-                supervisor.terminate()
+    @staticmethod
+    def _stop_supervisor(supervisor):
+        """终止 supervisor 所在进程组，避免假 ModelHost 成为孤儿进程。"""
+        try:
+            os.killpg(supervisor.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            supervisor.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
             try:
-                supervisor.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                supervisor.kill()
-                supervisor.communicate()
+                os.killpg(supervisor.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            supervisor.communicate()
 
-        self.addCleanup(stop_supervisor)
+    def test_authority_database_path_is_passed_as_one_argument(self):
+        """安装根目录包含空格时，plugin.db 路径仍作为单个 argv 传递。"""
+        environment = os.environ.copy()
+        environment["DCP_CTL_ARGS_FILE"] = self.arguments_path
+        environment["DCP_REGISTER_TO"] = "127.0.0.1:18720"
+        control_script = os.path.join(self.control_directory, "dcp-model-ctl")
+        supervisor = self._start_supervisor(control_script, environment)
 
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and not os.path.exists(self.arguments_path):
@@ -102,8 +115,7 @@ while True:
         plugin_database_index = arguments.index("--plugin_db")
         self.assertEqual(arguments[plugin_database_index + 1], os.path.join(self.install_root, "data", "plugin.db"))
 
-        supervisor.terminate()
-        supervisor.communicate(timeout=5)
+        self._stop_supervisor(supervisor)
 
     def test_verify_checks_installed_model_offline(self):
         """verify 遍历 installed 模型并调用 ModelHost 离线预检。"""
@@ -122,24 +134,7 @@ while True:
         environment["DCP_CTL_ARGS_FILE"] = self.arguments_path
         environment["DCP_REGISTER_TO"] = "127.0.0.1:18720"
         control_script = os.path.join(self.control_directory, "dcp-model-ctl")
-        supervisor = subprocess.Popen(
-            ["bash", control_script, "start", "sample model"],
-            env=environment,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-
-        def stop_supervisor():
-            if supervisor.poll() is None:
-                supervisor.terminate()
-            try:
-                supervisor.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                supervisor.kill()
-                supervisor.communicate()
-
-        self.addCleanup(stop_supervisor)
+        supervisor = self._start_supervisor(control_script, environment)
         pid_file = os.path.join(self.install_root, "plugins", "models", "run", "sample model.pid")
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and not os.path.exists(pid_file):
