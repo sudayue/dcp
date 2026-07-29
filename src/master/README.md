@@ -21,7 +21,7 @@ MasterApp
 
 ```text
 POST /api/dcp/v1/plugins/{route_key}/calculate
-POST /api/dcp/v1/jobs/calculate              # 兼容旧顶层 id
+POST /api/dcp/v1/jobs/calculate              # 兼容旧 id + input_payload envelope
 POST /api/dcp/v1/plugins/{route_key}/jobs
 GET  /api/dcp/v1/jobs/{job_id}
 GET  /api/dcp/v1/jobs/status?job_id=...

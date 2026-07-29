@@ -238,13 +238,13 @@ TEST(MasterHttpServiceTest, Calculate_LegacyIdRequest)
     controller.http_request().uri() = kLegacyCalculateUri;
     controller.http_request().set_method(brpc::HTTP_METHOD_POST);
     controller.http_request().set_content_type("application/json");
-    controller.request_attachment().append(R"({"id":7,"freq":[100,200]})");
+    controller.request_attachment().append(R"({"id":7,"input_payload":{"freq":[100,200]}})");
 
     channel.CallMethod(nullptr, &controller, nullptr, nullptr, nullptr);
     ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
     EXPECT_EQ(worker.LastRouteKey(), "model/7");
     const auto forwardedPayload = nlohmann::json::parse(worker.LastPayloadJson());
-    EXPECT_FALSE(forwardedPayload.contains("id"));
+    EXPECT_EQ(forwardedPayload.size(), 1);
     EXPECT_EQ(forwardedPayload.at("freq"), nlohmann::json::array({100, 200}));
 
     const auto responseJson = nlohmann::json::parse(controller.response_attachment().to_string());
@@ -283,11 +283,19 @@ TEST(MasterHttpServiceTest, Calculate_LegacyIdValidation)
                               nlohmann::json::parse(controller.response_attachment().to_string()));
     };
 
-    const auto invalidIdResponse = sendLegacyCalculate(R"({"id":0,"freq":[100,200]})");
+    const auto flatPayloadResponse = sendLegacyCalculate(R"({"id":7,"freq":[100,200]})");
+    EXPECT_EQ(flatPayloadResponse.first, brpc::HTTP_STATUS_BAD_REQUEST);
+    EXPECT_EQ(flatPayloadResponse.second.at("code"), 1001);
+
+    const auto invalidIdResponse = sendLegacyCalculate(R"({"id":0,"input_payload":{"freq":[100,200]}})");
     EXPECT_EQ(invalidIdResponse.first, brpc::HTTP_STATUS_BAD_REQUEST);
     EXPECT_EQ(invalidIdResponse.second.at("code"), 1001);
 
-    const auto unavailablePluginResponse = sendLegacyCalculate(R"({"id":7,"freq":[100,200]})");
+    const auto invalidPayloadResponse = sendLegacyCalculate(R"({"id":7,"input_payload":[100,200]})");
+    EXPECT_EQ(invalidPayloadResponse.first, brpc::HTTP_STATUS_BAD_REQUEST);
+    EXPECT_EQ(invalidPayloadResponse.second.at("code"), 1001);
+
+    const auto unavailablePluginResponse = sendLegacyCalculate(R"({"id":7,"input_payload":{"freq":[100,200]}})");
     EXPECT_EQ(unavailablePluginResponse.first, brpc::HTTP_STATUS_NOT_FOUND);
     EXPECT_EQ(unavailablePluginResponse.second.at("code"), 1002);
 

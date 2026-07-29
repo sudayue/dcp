@@ -233,29 +233,35 @@ struct LegacyCalculateResolution
  * @brief 将旧同步 HTTP 请求转换为 route_key 与插件载荷
  * @param controller brpc 控制器
  * @param modelIndex 当前有效模型索引
- * @return 转换结果，成功时包含 route_key 和剥离旧 id 后的插件载荷
+ * @return 转换结果，成功时包含 route_key 和解包后的插件载荷
  */
 LegacyCalculateResolution ParseLegacyCalculateRequest(brpc::Controller* controller, const ModelIndex& modelIndex)
 {
     LegacyCalculateResolution resolution;
     const std::string rawBody = controller->request_attachment().to_string();
-    nlohmann::json payload = nlohmann::json::parse(rawBody, nullptr, false);
-    if (payload.is_discarded()) {
+    const nlohmann::json envelope = nlohmann::json::parse(rawBody, nullptr, false);
+    if (envelope.is_discarded()) {
         resolution.errorMessage = "HTTP 请求体不是有效 JSON";
         return resolution;
     }
-    if (!payload.is_object()) {
+    if (!envelope.is_object()) {
         resolution.errorMessage = "HTTP 请求体必须是 JSON object";
         return resolution;
     }
 
-    const auto idIterator = payload.find("id");
-    if (idIterator == payload.end()) {
+    const auto idIterator = envelope.find("id");
+    if (idIterator == envelope.end()) {
         resolution.errorMessage = "旧 HTTP 请求缺少 id";
         return resolution;
     }
     if (!idIterator->is_number_integer()) {
         resolution.errorMessage = "旧 HTTP 请求的 id 必须是正整数";
+        return resolution;
+    }
+
+    const auto inputPayloadIterator = envelope.find("input_payload");
+    if (inputPayloadIterator == envelope.end() || !inputPayloadIterator->is_object()) {
+        resolution.errorMessage = "旧 HTTP 请求的 input_payload 必须是 JSON object";
         return resolution;
     }
 
@@ -283,10 +289,9 @@ LegacyCalculateResolution ParseLegacyCalculateRequest(brpc::Controller* controll
         return resolution;
     }
 
-    payload.erase(idIterator);
     resolution.ok = true;
     resolution.routeKey = lookup.routeKey;
-    resolution.payloadJson = payload.dump();
+    resolution.payloadJson = inputPayloadIterator->dump();
     return resolution;
 }
 

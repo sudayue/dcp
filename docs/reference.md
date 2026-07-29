@@ -324,7 +324,8 @@ GET  /api/dcp/v1/jobs/{job_id}
 ```
 
 `GET /api/dcp/v1/jobs/status?job_id=...` 作为查询兼容形式继续可用。`POST /api/dcp/v1/jobs/calculate`
-兼容旧顶层 `id` 参数；`id` 仅在 HTTP 边界解释为 `plugin_id`，解析为 `route_key` 后剥离。旧的
+兼容旧 `id + input_payload` envelope；`id` 仅在 HTTP 边界解释为 `plugin_id`，解析为 `route_key` 后解包
+`input_payload`。旧的
 `plugin_id` URL 路由与 `/api/dcp/v1/jobs/submit` 不再提供。
 
 #### 模型 ABI
@@ -685,7 +686,7 @@ build/debug/plugins/
 |------|------|------|
 | `POST` | `/api/dcp/v1/plugins/{route_key}/jobs` | 提交异步作业 |
 | `POST` | `/api/dcp/v1/plugins/{route_key}/calculate` | 提交同步计算作业 |
-| `POST` | `/api/dcp/v1/jobs/calculate` | 兼容顶层 `id` 的旧同步计算调用 |
+| `POST` | `/api/dcp/v1/jobs/calculate` | 兼容 `id + input_payload` 的旧同步计算调用 |
 | `GET` | `/api/dcp/v1/jobs/{job_id}` | 查询作业状态 |
 | `GET` | `/api/dcp/v1/jobs/status?job_id=...` | 兼容 query string 的查询入口 |
 | `GET` | `/api/dcp/v1/algorithms` | 查询可用算法列表 |
@@ -862,12 +863,14 @@ Content-Type: application/json
 
 {
     "id": 7,
-    "freq": [100, 200]
+    "input_payload": {
+        "freq": [100, 200]
+    }
 }
 ```
 
 其中 `id` 是 `plugin_id` 的旧 HTTP 参数名，必须是正整数。Master 通过当前有效模型目录将其解析为
-`route_key`，剥离 `id` 后把其余字段作为插件载荷；模型当前不可用时返回 HTTP 404。该兼容只适用于同步入口。
+`route_key`，并只把 `input_payload` object 作为插件载荷；模型当前不可用时返回 HTTP 404。该兼容只适用于同步入口。
 
 **响应体（JSON）：**
 
