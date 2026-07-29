@@ -11,9 +11,11 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include <brpc/channel.h>
 #include <brpc/controller.h>
+#include <brpc/http_status_code.h>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
@@ -38,6 +40,7 @@ const char* kMinimalBhcPayload =
 constexpr const char* kRouteKey = "model/1";
 const std::string kSubmitUri = std::string("/api/dcp/v1/plugins/") + kRouteKey + "/jobs";
 const std::string kCalculateUri = std::string("/api/dcp/v1/plugins/") + kRouteKey + "/calculate";
+const std::string kLegacyCalculateUri = "/api/dcp/v1/jobs/calculate";
 
 bool ExtractJsonStringValue(const std::string& json, const std::string& key, std::string* out)
 {
@@ -206,6 +209,87 @@ TEST(MasterHttpServiceTest, Calculate_Post)
     ASSERT_TRUE(responseJson.at("result").is_object()) << body;
     ASSERT_TRUE(responseJson.at("result").contains("accepted")) << body;
     EXPECT_EQ(responseJson.at("result").at("accepted"), true);
+
+    app.Stop();
+}
+
+TEST(MasterHttpServiceTest, Calculate_LegacyIdRequest)
+{
+    const int port = dcp::test::AllocateAvailablePort();
+    const int workerControlPort = dcp::test::AllocateAvailablePort();
+    const int workerPort = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || workerControlPort <= 0 || workerPort <= 0)
+        GTEST_SKIP() << "cannot allocate loopback port";
+
+    dcp::MasterAppOptions masterOptions;
+    masterOptions.port = port;
+    masterOptions.workerControlPort = workerControlPort;
+    dcp::MasterApp app(masterOptions);
+    ASSERT_TRUE(app.Start());
+    dcp::test::RouteWorkerTestServer worker(workerPort, workerControlPort);
+    ASSERT_TRUE(worker.Start("model/7", 7));
+
+    brpc::Channel channel;
+    brpc::ChannelOptions channelOptions;
+    channelOptions.protocol = "http";
+    ASSERT_EQ(channel.Init("127.0.0.1", port, &channelOptions), 0);
+
+    brpc::Controller controller;
+    controller.http_request().uri() = kLegacyCalculateUri;
+    controller.http_request().set_method(brpc::HTTP_METHOD_POST);
+    controller.http_request().set_content_type("application/json");
+    controller.request_attachment().append(R"({"id":7,"freq":[100,200]})");
+
+    channel.CallMethod(nullptr, &controller, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
+    EXPECT_EQ(worker.LastRouteKey(), "model/7");
+    const auto forwardedPayload = nlohmann::json::parse(worker.LastPayloadJson());
+    EXPECT_FALSE(forwardedPayload.contains("id"));
+    EXPECT_EQ(forwardedPayload.at("freq"), nlohmann::json::array({100, 200}));
+
+    const auto responseJson = nlohmann::json::parse(controller.response_attachment().to_string());
+    ASSERT_TRUE(responseJson.contains("result"));
+    EXPECT_EQ(responseJson.at("result").at("accepted"), true);
+
+    app.Stop();
+}
+
+TEST(MasterHttpServiceTest, Calculate_LegacyIdValidation)
+{
+    const int port = dcp::test::AllocateAvailablePort();
+    const int workerControlPort = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || workerControlPort <= 0)
+        GTEST_SKIP() << "cannot allocate loopback port";
+
+    dcp::MasterAppOptions masterOptions;
+    masterOptions.port = port;
+    masterOptions.workerControlPort = workerControlPort;
+    dcp::MasterApp app(masterOptions);
+    ASSERT_TRUE(app.Start());
+
+    brpc::Channel channel;
+    brpc::ChannelOptions channelOptions;
+    channelOptions.protocol = "http";
+    ASSERT_EQ(channel.Init("127.0.0.1", port, &channelOptions), 0);
+
+    const auto sendLegacyCalculate = [&channel](const std::string& requestBody) {
+        brpc::Controller controller;
+        controller.http_request().uri() = kLegacyCalculateUri;
+        controller.http_request().set_method(brpc::HTTP_METHOD_POST);
+        controller.http_request().set_content_type("application/json");
+        controller.request_attachment().append(requestBody);
+        channel.CallMethod(nullptr, &controller, nullptr, nullptr, nullptr);
+        return std::make_pair(controller.http_response().status_code(),
+                              nlohmann::json::parse(controller.response_attachment().to_string()));
+    };
+
+    const auto invalidIdResponse = sendLegacyCalculate(R"({"id":0,"freq":[100,200]})");
+    EXPECT_EQ(invalidIdResponse.first, brpc::HTTP_STATUS_BAD_REQUEST);
+    EXPECT_EQ(invalidIdResponse.second.at("code"), 1001);
+
+    const auto unavailablePluginResponse = sendLegacyCalculate(R"({"id":7,"freq":[100,200]})");
+    EXPECT_EQ(unavailablePluginResponse.first, brpc::HTTP_STATUS_NOT_FOUND);
+    EXPECT_EQ(unavailablePluginResponse.second.at("code"), 1002);
 
     app.Stop();
 }

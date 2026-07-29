@@ -21,6 +21,7 @@ MasterApp
 
 ```text
 POST /api/dcp/v1/plugins/{route_key}/calculate
+POST /api/dcp/v1/jobs/calculate              # 兼容旧顶层 id
 POST /api/dcp/v1/plugins/{route_key}/jobs
 GET  /api/dcp/v1/jobs/{job_id}
 GET  /api/dcp/v1/jobs/status?job_id=...
@@ -28,8 +29,8 @@ GET  /api/dcp/v1/algorithms
 GET  /api/dcp/v1/models
 ```
 
-计算和创建 Job 的请求体均为插件 JSON 原文。`route_key` 是唯一执行路由；`/jobs/status` 仅保留
-query string 查询形式，不提供旧的提交或计算入口。
+新计算和创建 Job 的请求体均为插件 JSON 原文。`route_key` 是唯一执行路由；旧同步入口只在 HTTP 边界将
+顶层 `id` 解释为 `plugin_id`，解析 `route_key` 并剥离该字段，不恢复旧异步提交入口。
 
 ## 配置
 

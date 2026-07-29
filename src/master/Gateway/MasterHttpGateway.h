@@ -2,8 +2,9 @@
  * @file MasterHttpGateway.h
  * @brief Master 北向 HTTP/RPC 网关
  *
- * route_key 直接从 URL 路径（HTTP）或 JobRequest.route_key（RPC）解析，
- * 同步计算转发至 WorkerRouter，异步任务转发至 JobManager；目录查询由 WorkerDirectory 提供。
+ * route_key 直接从 URL 路径（HTTP）或 JobRequest.route_key（RPC）解析；旧同步计算入口的顶层 id
+ * 仅在本网关转换为 plugin_id 并解析 route_key。同步计算转发至 WorkerRouter，异步任务转发至 JobManager；
+ * 目录查询由 WorkerDirectory 提供。
  */
 
 #ifndef DCP_MASTER_GATEWAY_MASTER_HTTP_GATEWAY_H
@@ -21,6 +22,7 @@ class WorkerRouter;
 inline constexpr const char* kMasterRestfulMapping =
     "/api/dcp/v1/plugins/*/calculate => Calculate, "
     "/api/dcp/v1/plugins/*/jobs => SubmitJob, "
+    "/api/dcp/v1/jobs/calculate => Calculate, "
     "/api/dcp/v1/jobs/status => QueryJob, "
     "/api/dcp/v1/jobs/* => QueryJob, "
     "/api/dcp/v1/algorithms => ListAlgorithms, "

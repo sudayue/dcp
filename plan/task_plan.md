@@ -45,6 +45,7 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 | Phase 5 | 打包部署与目录收口（0501~0507） | 完成 |
 | Phase 6 | 完整测试与历史清理（0601~0606） | 完成 |
 | Phase 7 | 外部 Catalog 边界修复与默认配置精简 | 完成 |
+| Phase 8 | 旧 HTTP 同步计算参数兼容 | 完成 |
 
 > 每 Phase 完成标准、建议提交拆分见方案文档 §10、§10.1；阶段测试门槛见 §11.3。
 > 每 Phase 必须：构建通过（`./scripts/build.sh`）、全量测试通过（`./scripts/run_tests.sh`）、clang-format、无新增警告。
@@ -163,3 +164,10 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 2. `plugin.db` 继续只由已审核的 `plugin_data.sql` 生成；测试不要求外部 Catalog 使用 DCP 内部字段名。
 3. `config/dcp.yaml` 只展示用户常用的网络、并发和日志项；高级参数继续使用代码默认值，加载能力保留。
 4. 执行配置单测、脚本测试、构建与全量回归后提交。
+
+## 10. Phase 8 旧 HTTP 同步计算参数兼容（2026-07-29）
+
+1. 恢复 `POST /api/dcp/v1/jobs/calculate` 映射，接受旧顶层数值 `id`。
+2. `id` 仅在 HTTP Adapter 边界解释为 `plugin_id` 兼容别名，通过实时模型索引解析 `route_key` 后剥离。
+3. 复用现有同步计算链路；更新既有 HTTP 集成测试与正式接口文档，不扩展测试框架。
+4. 完成 clang-format、构建、全量测试和双轴代码复审后独立提交。

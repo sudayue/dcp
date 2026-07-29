@@ -212,3 +212,14 @@ Phase 0：本地完成（构建/测试/冒烟/指纹基线）；生产 plugins.d
 - `dcp.yaml` 从 108 行精简为 23 行；按用户确认同时移除默认白名单展示，只保留常用部署项。
 - 数据库生成测试 15/15、Master/Worker/Standalone/PluginHost 配置测试 4/4 通过。
 - `./scripts/build.sh` 通过且无新增警告；`./scripts/run_tests.sh` 全量 47/47 通过（28.45s）。
+
+## Phase 8 旧 HTTP 同步计算参数兼容（2026-07-29）
+
+- 已确认回归原因：REST 映射缺少 `/api/dcp/v1/jobs/calculate`，通配查询路由会截获旧调用。
+- 已确认兼容语义：顶层 `id` 作为 `plugin_id` 的旧 HTTP 别名，剥离后将其余 JSON 作为插件载荷。
+- 开始接入 `WorkerDirectory` 实时模型索引并复用现有 `WorkerRouter::Calculate` 链路。
+- 已恢复精确 REST 映射，实现 `ModelIndex::ResolveModel`，并在 HTTP Adapter 中校验、解析和剥离旧 `id`。
+- 既有 HTTP 集成测试新增用户原始请求回归；新旧同步入口聚焦测试 2/2 通过。
+- 双轴复审的规格轴通过；规范轴指出的测试变量缩写、多输出参数与必要边界覆盖均已整改。
+- 旧请求解析改为返回 `LegacyCalculateResolution`，不再传递四个输出参数；现有测试补充非法 id 与 404。
+- clang-format、`git diff --check` 和 Debug 全量构建通过且无新增警告；全量测试 47/47 通过（28.23s）。

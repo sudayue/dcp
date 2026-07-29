@@ -1,5 +1,6 @@
 #include "MasterHttpGateway.h"
 
+#include <cstdint>
 #include <string>
 
 #include <brpc/closure_guard.h>
@@ -34,6 +35,7 @@ constexpr std::string_view kPluginPathPrefix = "/api/dcp/v1/plugins/";
 constexpr std::string_view kNewCalculateSuffix = "/calculate";
 constexpr std::string_view kNewJobSuffix = "/jobs";
 constexpr std::string_view kJobPathPrefix = "/api/dcp/v1/jobs/";
+constexpr std::string_view kLegacyCalculatePath = "/api/dcp/v1/jobs/calculate";
 
 bool HasPrefixAndSuffix(std::string_view value, std::string_view prefix, std::string_view suffix)
 {
@@ -217,6 +219,77 @@ bool ParseNewRouteRequest(brpc::Controller* controller, std::string_view suffix,
     return ParseJsonObjectBody(controller, payloadJson, errorMessage);
 }
 
+/** @brief 旧同步 HTTP 请求的边界转换结果 */
+struct LegacyCalculateResolution
+{
+    bool ok = false;
+    std::string routeKey;
+    std::string payloadJson;
+    ErrorCode errorCode = ErrorCode::kInvalidArgument;
+    std::string errorMessage;
+};
+
+/**
+ * @brief 将旧同步 HTTP 请求转换为 route_key 与插件载荷
+ * @param controller brpc 控制器
+ * @param modelIndex 当前有效模型索引
+ * @return 转换结果，成功时包含 route_key 和剥离旧 id 后的插件载荷
+ */
+LegacyCalculateResolution ParseLegacyCalculateRequest(brpc::Controller* controller, const ModelIndex& modelIndex)
+{
+    LegacyCalculateResolution resolution;
+    const std::string rawBody = controller->request_attachment().to_string();
+    nlohmann::json payload = nlohmann::json::parse(rawBody, nullptr, false);
+    if (payload.is_discarded()) {
+        resolution.errorMessage = "HTTP 请求体不是有效 JSON";
+        return resolution;
+    }
+    if (!payload.is_object()) {
+        resolution.errorMessage = "HTTP 请求体必须是 JSON object";
+        return resolution;
+    }
+
+    const auto idIterator = payload.find("id");
+    if (idIterator == payload.end()) {
+        resolution.errorMessage = "旧 HTTP 请求缺少 id";
+        return resolution;
+    }
+    if (!idIterator->is_number_integer()) {
+        resolution.errorMessage = "旧 HTTP 请求的 id 必须是正整数";
+        return resolution;
+    }
+
+    std::int64_t pluginId = -1;
+    try {
+        pluginId = idIterator->get<std::int64_t>();
+    } catch (const nlohmann::json::exception&) {
+        resolution.errorMessage = "旧 HTTP 请求的 id 超出 int64 范围";
+        return resolution;
+    }
+    if (pluginId <= 0) {
+        resolution.errorMessage = "旧 HTTP 请求的 id 必须是正整数";
+        return resolution;
+    }
+
+    const ModelLookupResult lookup = modelIndex.ResolveModel(pluginId);
+    if (lookup.status == ModelLookupStatus::kNotFound) {
+        resolution.errorCode = ErrorCode::kNotFound;
+        resolution.errorMessage = "id 对应的 plugin_id 当前不可用";
+        return resolution;
+    }
+    if (lookup.status == ModelLookupStatus::kConflict) {
+        resolution.errorCode = ErrorCode::kConflict;
+        resolution.errorMessage = "plugin_id 对应多个 route_key";
+        return resolution;
+    }
+
+    payload.erase(idIterator);
+    resolution.ok = true;
+    resolution.routeKey = lookup.routeKey;
+    resolution.payloadJson = payload.dump();
+    return resolution;
+}
+
 const char* RouteJobStateToString(dcp::v1::JobState state)
 {
     switch (state) {
@@ -324,13 +397,23 @@ void MasterHttpGateway::Calculate(google::protobuf::RpcController* controller, c
 
     std::string routeKey;
     std::string payloadJson;
-    if (isHttp && IsNewCalculatePath(brpcController->http_request().uri().path())) {
+    const std::string path = isHttp ? brpcController->http_request().uri().path() : "";
+    if (isHttp && IsNewCalculatePath(path)) {
         std::string parseError;
         if (!ParseNewRouteRequest(brpcController, kNewCalculateSuffix, &routeKey, &payloadJson, &parseError)) {
             WriteError(response, brpcController, ErrorCode::kInvalidArgument, parseError);
             WriteHttpProtoJsonResponse(brpcController, *response);
             return;
         }
+    } else if (isHttp && path == kLegacyCalculatePath) {
+        const LegacyCalculateResolution resolution = ParseLegacyCalculateRequest(brpcController, *m_workerDirectory);
+        if (!resolution.ok) {
+            WriteError(response, brpcController, resolution.errorCode, resolution.errorMessage);
+            WriteHttpProtoJsonResponse(brpcController, *response);
+            return;
+        }
+        routeKey = resolution.routeKey;
+        payloadJson = resolution.payloadJson;
     } else {
         routeKey = request->route_key();
         payloadJson = request->input_payload();

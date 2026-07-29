@@ -18,6 +18,7 @@
  *
  * HTTP 请求路径到服务方法的映射（Gateway 会校验各入口的 HTTP Method）：
  * - POST /api/dcp/v1/plugins/{route_key}/calculate -> Calculate（同步原始载荷入口）
+ * - POST /api/dcp/v1/jobs/calculate -> Calculate（兼容顶层 id 的旧同步入口）
  * - POST /api/dcp/v1/plugins/{route_key}/jobs -> SubmitJob（异步原始载荷入口）
  * - GET /api/dcp/v1/jobs/{job_id} -> QueryJob（查询任务状态）
  * - GET /api/dcp/v1/jobs/status -> QueryJob（兼容 query string 形式的 job_id）

@@ -3,7 +3,7 @@
  * @brief Master 侧 Worker route_key 快照目录（核心）
  *
  * 维护 route_key 维度的实时可用性与负载，并存储 Worker 上报的 PluginDescriptor
- * 用于 ListModels/ListAlgorithms 展示。route_key 只承担调度路由，无 plugin_id 兼容层。
+ * 用于 plugin_id 解析及 ListModels/ListAlgorithms 展示。旧 HTTP 的 id 别名不进入本模块。
  */
 
 #ifndef DCP_MASTER_WORKER_WORKER_DIRECTORY_H
@@ -115,7 +115,7 @@ struct WorkerDirectoryOptions
  * 不读取 SQLite 或静态端点文件。旧 revision 不得覆盖新状态；Worker 实例变化会原子
  * 清除旧实例快照。
  */
-class WorkerDirectory
+class WorkerDirectory final : public ModelIndex
 {
 public:
     /** @brief 使用生产默认 TTL 与单调时钟构造目录 */
@@ -166,8 +166,11 @@ public:
     /** @brief 原子删除超过首次快照宽限或快照 TTL 的会话并返回其身份 */
     std::vector<WorkerSession> RemoveExpiredWorkers();
 
+    /** @brief 将有效 Worker 快照中的 plugin_id 解析为 route_key */
+    ModelLookupResult ResolveModel(std::int64_t pluginId) const override;
+
     /** @brief 列出有效 Worker 快照中的 ModelHost 模型 */
-    std::vector<ModelDescriptor> ListModels() const;
+    std::vector<ModelDescriptor> ListModels() const override;
 
     /** @brief 聚合有效 Worker 快照中的算法可用性 */
     std::vector<AlgorithmAvailability> ListAlgorithms() const;

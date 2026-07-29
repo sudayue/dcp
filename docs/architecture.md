@@ -35,8 +35,9 @@ flowchart LR
 - 注册写入路由前，Worker 反连插件执行 Handshake，严格核对 `route_key`、`instance_id`、协议版本及元数据摘要。
 - Worker 的周期性 `HealthCheck` 是租约之外的故障加速探测；健康成功不会延长租约，续租仍由插件主动完成。
 
-HTTP 的 `plugin_id` 入口只在 Master HTTP Adapter 中转换为 `route_key`。转换后的同步执行进入
-`WorkerRouter`，异步执行进入 `JobManager`；内部 Proto 无滚动兼容要求，发布时必须协调升级 Master、Worker 和插件。
+旧同步 HTTP 入口的顶层 `id` 只在 Master HTTP Adapter 中解释为 `plugin_id`，并通过实时模型索引转换为
+`route_key`。转换后的同步执行进入 `WorkerRouter`；异步执行进入 `JobManager`。内部 Proto 无滚动兼容要求，
+发布时必须协调升级 Master、Worker 和插件。
 
 ## 同步与异步执行
 

@@ -105,3 +105,11 @@
 - 运行时、打包和安装均不读取该 Catalog；`plugin.db` 由 `plugin_schema.sql + plugin_data.sql` 生成。
 - `dcp.yaml` 中所有高级策略字段均由 Options 提供生产默认值，加载器使用 `YamlReader::Fill`，字段缺失时保留默认值。
 - 模板应保留部署拓扑和常用运维项，移除数据库固定路径、白名单、租约、重试、超时、队列和容量等默认参数展示。
+
+## 2026-07-29 旧 HTTP 同步计算兼容影响域
+
+- 当前 REST 映射删除了 `/api/dcp/v1/jobs/calculate`，因此请求会被 `/api/dcp/v1/jobs/*` 错误路由到查询接口。
+- 当前 `WorkerDirectory` 已维护实时 `plugin_id -> route_key` 模型描述，但 `ModelIndex::ResolveModel` 尚未接入实现。
+- 旧版本曾将数值 `id` 直接拼接为 `model/<id>`；当前恢复应通过实时模型索引解析，避免绕过插件存在性与路由事实。
+- 用户要求的旧请求是扁平 JSON（`id` 与算法参数同级），不是后来短暂使用的 `input_payload` envelope。
+- 兼容字段 `id` 只允许存在于 HTTP Adapter 输入边界；转发前剥离，内部继续只使用 `plugin_id` 和 `route_key`。

@@ -310,6 +310,33 @@ std::vector<ModelDescriptor> WorkerDirectory::ListModels() const
     return result;
 }
 
+ModelLookupResult WorkerDirectory::ResolveModel(std::int64_t pluginId) const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto now = m_options.clockNow();
+    std::string routeKey;
+    for (const auto& workerEntry : m_workers) {
+        const WorkerState& state = workerEntry.second;
+        if (!IsFresh(state, now)) {
+            continue;
+        }
+        for (const auto& plugin : state.plugins) {
+            if (plugin.plugin_type() != kModelPluginType || plugin.plugin_id() != pluginId) {
+                continue;
+            }
+            if (routeKey.empty()) {
+                routeKey = plugin.route_key();
+            } else if (routeKey != plugin.route_key()) {
+                return {ModelLookupStatus::kConflict, ""};
+            }
+        }
+    }
+    if (routeKey.empty()) {
+        return {ModelLookupStatus::kNotFound, ""};
+    }
+    return {ModelLookupStatus::kResolved, routeKey};
+}
+
 std::vector<AlgorithmAvailability> WorkerDirectory::ListAlgorithms() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
