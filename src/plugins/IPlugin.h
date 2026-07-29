@@ -115,9 +115,9 @@ public:
     virtual ~IPlugin() = default;
 
     /**
-     * @brief 返回插件路由身份 route_key
+     * @brief 返回插件调度路由 route_key
      *
-     * route_key 是插件不可配置的身份契约，由各插件派生实现自声明，
+     * route_key 是插件不可配置的调度契约，由各插件派生实现自声明，
      * 用于 Worker 注册、Handshake 校验与 Master 调度；不放入 plugin.yaml。
      */
     virtual std::string GetRouteKey() const = 0;

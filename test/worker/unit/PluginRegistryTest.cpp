@@ -114,7 +114,7 @@ TEST(PluginRegistryTest, RouteRemainsUntilLastInstanceDisappears)
     EXPECT_FALSE(registry.FindRouteKeyByFunction("func-a").has_value());
 }
 
-TEST(PluginRegistryTest, ReusingInstanceIdWithDifferentIdentityIsRejected)
+TEST(PluginRegistryTest, ReusingInstanceIdWithDifferentRouteKeyIsRejected)
 {
     PluginRegistry registry;
     ASSERT_TRUE(registry.Register(MakeClaim("pid-a", "instance-a", 9001, -1, {"func-a"})).IsSuccess());
@@ -145,10 +145,10 @@ TEST(PluginRegistryTest, RenewedLeaseFencesStaleHealthProbeResult)
     const PluginRegistrationResult registration =
         registry.Register(MakeClaim("pid-a", "instance-a", 9001, -1, {"func-a"}));
     ASSERT_TRUE(registration.IsSuccess());
-    const PluginRouteIdentity staleProbeIdentity = registration.route.Identity();
+    const PluginInstanceSnapshot staleInstanceSnapshot = registration.route.Snapshot();
 
     ASSERT_TRUE(registry.Renew("pid-a", "instance-a", std::chrono::milliseconds(50)));
-    EXPECT_FALSE(registry.CompareAndEvict(staleProbeIdentity));
+    EXPECT_FALSE(registry.CompareAndEvict(staleInstanceSnapshot));
     EXPECT_TRUE(registry.FindInstance("instance-a").has_value());
 }
 
@@ -231,10 +231,10 @@ TEST(PluginRegistryTest, EvictsOnlyAfterConfiguredHealthFailureThreshold)
         registry.Register(MakeClaim("pid-a", "instance-a", 9001, -1, {"func-a"}));
     ASSERT_TRUE(registration.IsSuccess());
 
-    EXPECT_FALSE(registry.RecordHealthFailure(registration.route.Identity(), 2).has_value());
+    EXPECT_FALSE(registry.RecordHealthFailure(registration.route.Snapshot(), 2).has_value());
     const auto currentRoute = registry.FindInstance("instance-a");
     ASSERT_TRUE(currentRoute.has_value());
-    const auto evictedRoute = registry.RecordHealthFailure(currentRoute->Identity(), 2);
+    const auto evictedRoute = registry.RecordHealthFailure(currentRoute->Snapshot(), 2);
     ASSERT_TRUE(evictedRoute.has_value());
     EXPECT_EQ(evictedRoute->instanceId, "instance-a");
     EXPECT_EQ(registry.Count(), 0U);
@@ -247,13 +247,13 @@ TEST(PluginRegistryTest, HealthSuccessClearsFailureCount)
         registry.Register(MakeClaim("pid-a", "instance-a", 9001, -1, {"func-a"}));
     ASSERT_TRUE(registration.IsSuccess());
 
-    EXPECT_FALSE(registry.RecordHealthFailure(registration.route.Identity(), 2).has_value());
+    EXPECT_FALSE(registry.RecordHealthFailure(registration.route.Snapshot(), 2).has_value());
     const auto failedOnce = registry.FindInstance("instance-a");
     ASSERT_TRUE(failedOnce.has_value());
-    EXPECT_TRUE(registry.RecordHealthSuccess(failedOnce->Identity()));
+    EXPECT_TRUE(registry.RecordHealthSuccess(failedOnce->Snapshot()));
     const auto healthy = registry.FindInstance("instance-a");
     ASSERT_TRUE(healthy.has_value());
-    EXPECT_FALSE(registry.RecordHealthFailure(healthy->Identity(), 2).has_value());
+    EXPECT_FALSE(registry.RecordHealthFailure(healthy->Snapshot(), 2).has_value());
     EXPECT_EQ(registry.Count(), 1U);
 }
 
@@ -266,7 +266,7 @@ TEST(PluginRegistryTest, HealthSuccessDoesNotExtendLease)
     ASSERT_TRUE(registration.IsSuccess());
 
     std::this_thread::sleep_for(std::chrono::milliseconds(35));
-    ASSERT_TRUE(registry.RecordHealthSuccess(registration.route.Identity()));
+    ASSERT_TRUE(registry.RecordHealthSuccess(registration.route.Snapshot()));
     std::this_thread::sleep_for(std::chrono::milliseconds(25));
 
     const auto expiredRoutes = registry.TakeExpiredRoutes();

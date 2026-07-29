@@ -194,3 +194,11 @@ Phase 0：本地完成（构建/测试/冒烟/指纹基线）；生产 plugins.d
 - Docker 构建使用的 SHA 摘要改称 `package_digest`，明确不作为插件身份或路由。
 - 原 900 余行实施计划收敛为完成态正式规范，实施历史保留在 `plan/` 与 Git 历史。
 - 术语门禁覆盖源码、数据库、配置、脚本、测试和正式文档；全量测试 47/47 通过（26.93s）。
+
+## 插件术语终审修正（2026-07-29）
+
+- 删除 `ModelIdentity` 包装类型，解析结果直接返回 `pluginId`；`identityVersion` 更名为 `modelVersion`。
+- Worker 条件驱逐值类型从 `PluginRouteIdentity` 更名为 `PluginInstanceSnapshot`，明确它是并发快照而非第四种身份。
+- plugin.db Schema 从 v1 提升为 v2，生成器、ModelRegistry、安装验收与发布说明同步；v1 被明确拒绝。
+- 更新 CLAUDE 与正式文档中的过时 ModelManager/RegisterModel 描述，术语门禁覆盖相关别名。
+- `./scripts/build.sh` 通过且无新增警告；`./scripts/run_tests.sh` 全量 47/47 通过（34.23s）。

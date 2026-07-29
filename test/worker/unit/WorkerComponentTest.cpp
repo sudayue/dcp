@@ -243,7 +243,7 @@ TEST(WorkerComponentLifecycleTest, StopHealthProbeWakesPeriodicWaitPromptly)
     EXPECT_LT(stopLatency.count(), 500);
 }
 
-TEST_F(WorkerComponentTest, CalculateByRouteUsesRegisteredInstanceIdentity)
+TEST_F(WorkerComponentTest, CalculateByRouteUsesRegisteredInstanceId)
 {
     ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));
 
@@ -324,7 +324,7 @@ TEST_F(WorkerComponentTest, RegistersPureRoutePluginWithoutCompatibilityMetadata
     EXPECT_EQ(ResolveInstanceId("route-only-instance"), m_pluginService->lastRequest.instance_id());
 }
 
-TEST_F(WorkerComponentTest, RejectsHandshakeIdentityMismatch)
+TEST_F(WorkerComponentTest, RejectsHandshakeRouteKeyOrInstanceIdMismatch)
 {
     m_pluginService->handshakeRouteKey = "伪造插件";
 

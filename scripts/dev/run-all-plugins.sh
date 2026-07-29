@@ -16,7 +16,7 @@
 #   ./scripts/dev/run-all-plugins.sh stop               # 停止所有插件
 #   ./scripts/dev/run-all-plugins.sh status             # 查看所有插件状态
 #
-# ZIP 算法包身份解析（仅 ZIP 算法包生效）：
+# ZIP 算法包 plugin_id 解析（仅 ZIP 算法包生效）：
 #   dcp_model_host 启动时只读查询插件权威数据库 data/plugin.db，
 #   解析得到 plugin_id（>0），route_key = model/<plugin_id>。
 #   准备：python3 scripts/build/generate_plugin_db.py --schema resources/db/plugin_schema.sql \

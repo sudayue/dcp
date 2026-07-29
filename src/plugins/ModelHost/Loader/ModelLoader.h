@@ -6,13 +6,13 @@
  * 唯一保留的 dlopen 是 Load() 内部加载第三方预编译算法 .so（RTLD_NOW | RTLD_LOCAL），
  * 用于隔离算法 .so 与宿主框架符号。
  *
- * 身份与算法名契约：
+ * plugin_id 与算法名契约：
  *   - plugin_id 由 ModelRegistry 查询插件权威数据库（data/plugin.db）得到，ModelLoader
- *     本身不承担任何身份匹配职责，也不暴露插件 ID 接口。
- *   - route_key = "model/" + pluginId（plugin.db 主键），系统生成的路由身份，全局唯一，
+ *     本身不承担任何 plugin_id 匹配职责，也不暴露 plugin_id 接口。
+ *   - route_key = "model/" + plugin_id（plugin.db 主键），系统生成的调度路由，全局唯一，
  *     由 ModelHost 在注册时写入 RegisterPluginRequest.route_key；Master/Worker 路由均按 route_key。
  *   - modelName = model_info.json 的 name 字段规范化（小写、非字母数字转 _、折叠并裁剪
- *     首尾下划线），稳定可读的展示名，不参与路由与身份匹配，版本/描述等字段变化不影响。
+ *     首尾下划线），稳定可读的展示名，不参与路由与 plugin_id 匹配，版本/描述等字段变化不影响。
  *   - metadataDigest = SHA256(规范化 model_info.json) 前 16 字节（32 hex）。规范化即
  *     nlohmann::json::dump()，对原始文件空白/排版不敏感；用于区分同一 route_key 的不同元数据
  *     版本，与 modelName 是两个独立概念，不得互相赋值。
@@ -20,8 +20,8 @@
  *     回退为 [name]。算法名仅作插件侧"是否在册"校验，不参与 Master/Worker 路由
  *     （路由按 route_key），故无需构造可读/带命名空间的名称。
  *
- * 身份字段：Load() 解析 model_info.json 时同步暴露未规范化的原始 6 字段
- * （ModelPackageInfo：name/identityVersion/function_type/theory/institution/operating_system），
+ * 数据库匹配字段：Load() 解析 model_info.json 时同步暴露未规范化的原始 6 字段
+ * （ModelPackageInfo：name/modelVersion/function_type/theory/institution/operating_system），
  * 供 ModelRegistry 统一规范化后查询 plugin.db；GetModelName() 返回的展示名不得用于匹配。
  *
  * 生命周期：
@@ -65,7 +65,7 @@ public:
     const std::string& GetRuntimeVersion() const { return m_runtimeVersion; }
     /** @brief 获取规范化后的模型元数据 JSON。 */
     const std::string& GetModelInfoJson() const { return m_modelInfoJson; }
-    /** @brief 获取用于权威数据库匹配的模型包身份。 */
+    /** @brief 获取用于权威数据库匹配的模型包字段。 */
     const ModelPackageInfo& GetPackageInfo() const { return m_packageInfo; }
     /** @brief 获取模型声明的算法集合。 */
     const std::vector<std::string>& GetAlgorithms() const { return m_algorithms; }

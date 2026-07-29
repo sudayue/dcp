@@ -211,7 +211,7 @@ private:
     ExecutionQueryResult DispatchGetExecution(const PluginExecutionTarget& target, const std::string& jobId);
     /** @brief 成功访问当前插件实例后清零连续健康失败计数 */
     void RecordPluginRpcSuccess(const PluginExecutionTarget& target);
-    /** @brief 将任务绑定目标转换为精确目录路由身份 */
+    /** @brief 将任务绑定目标转换为精确的 route_key 与 instance_id */
     static PluginRoute ToPluginRoute(const PluginExecutionTarget& target);
 
     std::unique_ptr<PluginRuntimeDirectory> m_pluginDirectory;

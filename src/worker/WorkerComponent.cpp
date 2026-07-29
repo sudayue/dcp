@@ -133,7 +133,7 @@ void WorkerComponent::StopAll()
 
 bool WorkerComponent::EvictPlugin(const PluginRoute& route, const char* reason)
 {
-    const bool removed = m_pluginDirectory->Evict(route.Identity(), PluginRemovalReason::kExecutionQueryFailed);
+    const bool removed = m_pluginDirectory->Evict(route.Snapshot(), PluginRemovalReason::kExecutionQueryFailed);
     if (removed) {
         WARNLOG("插件实例已驱逐: route_key=%s instance_id=%s reason=%s", route.routeKey.c_str(),
                 route.instanceId.c_str(), reason);
@@ -143,7 +143,7 @@ bool WorkerComponent::EvictPlugin(const PluginRoute& route, const char* reason)
 
 bool WorkerComponent::RecordPluginHealthFailure(const PluginRoute& route, const char* reason)
 {
-    const auto removedRoute = m_pluginDirectory->RecordHealthFailure(route.Identity(), kHealthFailureThreshold);
+    const auto removedRoute = m_pluginDirectory->RecordHealthFailure(route.Snapshot(), kHealthFailureThreshold);
     if (!removedRoute.has_value()) {
         WARNLOG("Plugin 健康探测失败，等待再次确认: route_key=%s instance_id=%s reason=%s", route.routeKey.c_str(),
                 route.instanceId.c_str(), reason);
@@ -281,7 +281,7 @@ WorkerExecutionFailureReason WorkerComponent::CalculateTask(const dcp::v1::Calcu
         response->mutable_status()->set_message("Plugin 同步执行 RPC 失败: " + controller.ErrorText());
         return WorkerExecutionFailureReason::kRejected;
     }
-    m_pluginDirectory->RecordHealthSuccess(route.Identity());
+    m_pluginDirectory->RecordHealthSuccess(route.Snapshot());
     response->mutable_status()->CopyFrom(pluginResponse.status());
     response->mutable_result()->CopyFrom(pluginResponse.result());
     return pluginResponse.status().code() == dcp::v1::OPERATION_CODE_OK ? WorkerExecutionFailureReason::kNone
@@ -396,7 +396,7 @@ void WorkerComponent::ProbePlugin(const PluginRoute& route)
         RecordPluginHealthFailure(route, controller.Failed() ? "健康检查 RPC 失败" : "健康检查未通过");
         return;
     }
-    m_pluginDirectory->RecordHealthSuccess(route.Identity());
+    m_pluginDirectory->RecordHealthSuccess(route.Snapshot());
 }
 
 // ========== 插件管理服务访问 ==========
@@ -573,7 +573,7 @@ void WorkerComponent::RecordPluginRpcSuccess(const PluginExecutionTarget& target
 {
     const auto currentRoute = m_pluginDirectory->FindInstance(target.instanceId);
     if (currentRoute.has_value() && currentRoute->routeKey == target.routeKey) {
-        m_pluginDirectory->RecordHealthSuccess(currentRoute->Identity());
+        m_pluginDirectory->RecordHealthSuccess(currentRoute->Snapshot());
     }
 }
 

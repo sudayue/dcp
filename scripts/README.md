@@ -58,7 +58,7 @@ sudo ./install.sh --prefix /opt/dcp
 cp -a my-model /opt/dcp/plugins/models/installed/
 
 # 启动
-/opt/dcp/bin/dcp-plugins verify       # 离线校验模型身份与动态库
+/opt/dcp/bin/dcp-plugins verify       # 离线校验 plugin_id 与动态库
 /opt/dcp/bin/start.sh standalone      # Standalone 与 ModelHost 统一生命周期
 ```
 

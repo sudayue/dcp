@@ -260,7 +260,7 @@ int main(int argc, char* argv[])
 
     // 3. 取运行时 manifest
     const dcp::PluginManifest& runtimeManifest = plugin->GetManifest();
-    // route_key 是插件身份契约，由 IPlugin::GetRouteKey() 自声明（不来自 plugin.yaml）；
+    // route_key 是插件调度契约，由 IPlugin::GetRouteKey() 自声明（不来自 plugin.yaml）；
     // 在 plugin 所有权转移进服务前捕获，供注册与日志复用。
     const std::string routeKey = plugin->GetRouteKey();
 
@@ -310,11 +310,10 @@ int main(int argc, char* argv[])
     if (advertisedEndpoint.rfind("0.0.0.0:", 0) == 0) {
         advertisedEndpoint = "127.0.0.1:" + std::to_string(actualPort);
     }
-    auto regCtx =
-        processConfig.workerEndpoint.has_value()
-            ? PrepareRegistrationContext(runtimeManifest, routeKey, instanceId, advertisedEndpoint,
-                                         *processConfig.workerEndpoint)
-            : nullptr;
+    auto regCtx = processConfig.workerEndpoint.has_value()
+                      ? PrepareRegistrationContext(runtimeManifest, routeKey, instanceId, advertisedEndpoint,
+                                                   *processConfig.workerEndpoint)
+                      : nullptr;
     if (regCtx) {
         dcp::RegistrationSessionOptions sessionOptions;
         sessionOptions.registrationRequest.CopyFrom(regCtx->regReq);

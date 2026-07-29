@@ -11,7 +11,7 @@
 #   DCP_PLUGIN_BASE_DIR    - 插件根目录（默认 /opt/dcp/plugins/model）
 #   DCP_REGISTER_TO        - Worker/Standalone RPC 端点（ModelHost 必须显式指定）
 #   DCP_PLUGIN_DB          - 插件权威数据库 plugin.db 绝对路径（默认 /opt/dcp/data/plugin.db，
-#                            传 dcp_model_host --plugin_db 做模型身份解析，服务模式必需）
+#                            传 dcp_model_host --plugin_db 解析 plugin_id，服务模式必需）
 # =============================================================================
 
 set -euo pipefail

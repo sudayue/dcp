@@ -94,7 +94,7 @@ void PluginHostService::CalculateExecution(google::protobuf::RpcController* cont
     brpc::ClosureGuard guard(done);
 
     if (request->route_key() != m_routeKey || request->instance_id() != m_instanceId) {
-        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例身份不匹配", response->mutable_status());
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "instance_id 不匹配", response->mutable_status());
         return;
     }
     if (request->payload_json().size() > m_manifest.maxPayloadBytes) {
@@ -174,7 +174,7 @@ void PluginHostService::StartExecution(google::protobuf::RpcController* controll
     brpc::ClosureGuard guard(done);
 
     if (request->route_key() != m_routeKey || request->instance_id() != m_instanceId) {
-        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例身份不匹配", response->mutable_status());
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "instance_id 不匹配", response->mutable_status());
         return;
     }
 
@@ -206,7 +206,7 @@ void PluginHostService::GetExecution(google::protobuf::RpcController* controller
     brpc::ClosureGuard guard(done);
 
     if (request->route_key() != m_routeKey || request->instance_id() != m_instanceId) {
-        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例身份不匹配", response->mutable_status());
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "instance_id 不匹配", response->mutable_status());
         return;
     }
 

@@ -73,7 +73,7 @@ struct RegistrationPreparationResult
 };
 
 /**
- * @brief 构造带权威插件身份和实例身份的注册请求
+ * @brief 构造带 plugin_id、route_key 和 instance_id 的注册请求
  * @param input 模型元数据、实例信息和 Worker 目标
  * @return 明确区分成功、未请求注册和参数错误的结果
  */

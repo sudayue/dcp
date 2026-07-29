@@ -29,10 +29,10 @@ flowchart LR
 ## 身份、路由与租约
 
 - `route_key` 是外部可见的逻辑能力标识，也是新执行链唯一的调度键。
-- `plugin_id` 是插件包的持久身份，用于注册身份核对和模型目录展示，不承担逻辑能力路由。
+- `plugin_id` 是插件包的持久身份，用于注册时核对和模型目录展示，不承担逻辑能力路由。
 - `instance_id` 标识一次插件进程启动。同一 `plugin_id` 可同时存在多个实例。
 - 插件使用 `route_key + instance_id` 主动续租；协议不使用 `generation` 或 `lease_token`。
-- 注册写入路由前，Worker 反连插件执行 Handshake，严格核对插件和实例身份、协议版本及元数据摘要。
+- 注册写入路由前，Worker 反连插件执行 Handshake，严格核对 `route_key`、`instance_id`、协议版本及元数据摘要。
 - Worker 的周期性 `HealthCheck` 是租约之外的故障加速探测；健康成功不会延长租约，续租仍由插件主动完成。
 
 HTTP 的 `plugin_id` 入口只在 Master HTTP Adapter 中转换为 `route_key`。转换后的同步执行进入
@@ -149,7 +149,7 @@ HealthProbe 同样分批执行。停止信号发出后两者不再创建下一�
 | Worker 任务状态 | Worker TaskCoordinator |
 | 外部 Job 状态 | Master JobRegistry 投影 |
 | 旧 HTTP 展示描述 | PluginMetadataStore SQLite |
-| 稳定插件身份 | `plugin_id` |
+| 持久身份 | `plugin_id` |
 | 单次进程身份 | `instance_id` |
 
 不要从 SQLite 或静态端点文件恢复路由。

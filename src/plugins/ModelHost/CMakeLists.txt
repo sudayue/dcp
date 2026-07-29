@@ -3,7 +3,7 @@
 # 直接编译 ModelLoader 进本可执行文件（不再单独成 libdcp_model_loader.so、不经 dlopen），
 # 由 ModelLoader::Load 内部 dlopen(RTLD_NOW | RTLD_LOCAL) 加载第三方预编译算法 .so，
 # 直接实现 PluginRuntimeService（不经过 IPlugin 桥接）。
-# 身份由 ModelRegistry 只读查询插件权威数据库（plugin.db，SQLite）解析得到 plugin_id。
+# plugin_id 由 ModelRegistry 只读查询插件权威数据库（plugin.db，SQLite）得到。
 # 当前固定 brpc 构建。
 # TODO(gRPC): 增加构建选项（-DDCP_RPC_BACKEND=grpc），切换 proto 代码生成与链接库。
 

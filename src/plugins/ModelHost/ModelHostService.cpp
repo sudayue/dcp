@@ -79,7 +79,7 @@ bool ModelHostService::ValidateInstance(const std::string& routeKey, const std::
     if (routeKey == m_routeKey && instanceId == m_instanceId) {
         return true;
     }
-    WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "Plugin 实例身份不匹配", status);
+    WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "instance_id 不匹配", status);
     return false;
 }
 

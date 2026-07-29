@@ -23,7 +23,7 @@
 #   dcp-model-ctl stop   [name]         停止模型（可指定单个）
 #   dcp-model-ctl status [name]         查看状态（可指定单个）
 #   dcp-model-ctl restart [name]        stop + start
-#   dcp-model-ctl verify  [name]        离线校验模型身份与动态库
+#   dcp-model-ctl verify  [name]        离线校验 plugin_id 与动态库
 #
 # =============================================================================
 
@@ -47,7 +47,7 @@ LOG_DIR="${MODELS_ROOT}/logs"
 DCP_REGISTER_TO="${DCP_REGISTER_TO:-}"
 MODEL_RESTART_LIMIT="${DCP_MODEL_RESTART_LIMIT:-5}"
 
-# 插件权威数据库（模型身份解析必需；服务模式缺失时 dcp_model_host 启动即失败）
+# 插件权威数据库（plugin_id 解析必需；服务模式缺失时 dcp_model_host 启动即失败）
 PLUGIN_DB="${DCP_HOME}/data/plugin.db"
 
 # ---- 参数解析 ----
@@ -74,7 +74,7 @@ if [[ "${ACTION}" == "-h" ]] || [[ "${ACTION}" == "--help" ]]; then
     stop   [name]        停止模型（可指定单个）
     status [name]        查看状态（可指定单个）
     restart [name]       stop + start
-    verify [name]        离线校验模型身份与动态库
+    verify [name]        离线校验 plugin_id 与动态库
 
 选项:
     -d, --daemon    守护模式：后台运行（仅 start）
@@ -392,7 +392,7 @@ do_start() {
                 continue
             fi
 
-            # 固定间隔后重新拉起，避免模型身份错误导致高速重启。
+            # 固定间隔后重新拉起，避免 plugin_id 错误导致高速重启。
             sleep 5
             launch_model "${name}" "${base_dir}" "${old_port}"
             local new_pid=$!
@@ -410,7 +410,7 @@ do_start() {
 }
 
 # ============================================================================
-# do_verify — 离线校验模型身份与动态库
+# do_verify — 离线校验 plugin_id 与动态库
 # ============================================================================
 do_verify() {
     local target="${1:-}"

@@ -36,7 +36,7 @@ protected:
             "CREATE TABLE plugin_info(plugin_id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);"
             "CREATE TABLE model_info(plugin_id INTEGER PRIMARY KEY,function_type TEXT,theory TEXT,institution TEXT,"
             "operating_system TEXT);"
-            "PRAGMA user_version=1;"
+            "PRAGMA user_version=2;"
             "INSERT INTO plugin_info VALUES(" +
             std::to_string(pluginId) + ", 'model', 'known_model', '1.5', " + (isEnabled ? "1" : "0") +
             ");"
@@ -53,7 +53,7 @@ protected:
     {
         dcp::ModelPackageInfo packageInfo;
         packageInfo.name = " known_model ";
-        packageInfo.identityVersion = " V1.5 ";
+        packageInfo.modelVersion = " V1.5 ";
         packageInfo.functionType = " PROPOGATION ";
         packageInfo.theory = " RAYS ";
         packageInfo.institution = " 研究所 ";
@@ -71,7 +71,7 @@ TEST_F(ModelRegistryTest, ResolveKnownNormalizedModel)
     const dcp::ModelResolutionResult result = dcp::ModelRegistry(m_databasePath.string()).Resolve(KnownPackage());
 
     ASSERT_TRUE(result.IsResolved());
-    EXPECT_EQ(result.identity->pluginId, 7);
+    EXPECT_EQ(*result.pluginId, 7);
     EXPECT_TRUE(result.differences.empty());
 }
 
@@ -84,7 +84,7 @@ TEST_F(ModelRegistryTest, RejectUnknownModel)
     const dcp::ModelResolutionResult result = dcp::ModelRegistry(m_databasePath.string()).Resolve(packageInfo);
 
     EXPECT_EQ(result.status, dcp::ModelResolutionStatus::kNotRegistered);
-    EXPECT_FALSE(result.identity.has_value());
+    EXPECT_FALSE(result.pluginId.has_value());
 }
 
 TEST_F(ModelRegistryTest, RejectDisabledModel)
@@ -93,7 +93,7 @@ TEST_F(ModelRegistryTest, RejectDisabledModel)
     const dcp::ModelResolutionResult result = dcp::ModelRegistry(m_databasePath.string()).Resolve(KnownPackage());
 
     EXPECT_EQ(result.status, dcp::ModelResolutionStatus::kDisabled);
-    EXPECT_FALSE(result.identity.has_value());
+    EXPECT_FALSE(result.pluginId.has_value());
 }
 
 struct FieldMismatchCase
@@ -126,9 +126,9 @@ TEST_P(ModelRegistryFieldMismatchTest, RejectSingleFieldMismatchAndReportDiffere
 }
 
 INSTANTIATE_TEST_SUITE_P(
-    IdentityFields, ModelRegistryFieldMismatchTest,
+    DatabaseFields, ModelRegistryFieldMismatchTest,
     ::testing::Values(
-        FieldMismatchCase{"IdentityVersion", &dcp::ModelPackageInfo::identityVersion, "identity_version", "2.0", "1.5"},
+        FieldMismatchCase{"ModelVersion", &dcp::ModelPackageInfo::modelVersion, "model_version", "2.0", "1.5"},
         FieldMismatchCase{"FunctionType", &dcp::ModelPackageInfo::functionType, "function_type", "REFLECTION",
                           "PROPOGATION"},
         FieldMismatchCase{"Theory", &dcp::ModelPackageInfo::theory, "theory", "NORMAL_MODE", "RAYS"},
@@ -141,7 +141,7 @@ TEST_F(ModelRegistryTest, ReportAllFieldDifferencesTogether)
 {
     CreateDatabase();
     dcp::ModelPackageInfo packageInfo = KnownPackage();
-    packageInfo.identityVersion = "2.0";
+    packageInfo.modelVersion = "2.0";
     packageInfo.functionType = "REFLECTION";
     packageInfo.theory = "NORMAL_MODE";
     packageInfo.institution = "其他研究所";
@@ -151,7 +151,7 @@ TEST_F(ModelRegistryTest, ReportAllFieldDifferencesTogether)
 
     ASSERT_EQ(result.status, dcp::ModelResolutionStatus::kFieldMismatch);
     ASSERT_EQ(result.differences.size(), 5U);
-    const std::vector<std::string> expectedFieldNames = {"identity_version", "function_type", "theory", "institution",
+    const std::vector<std::string> expectedFieldNames = {"model_version", "function_type", "theory", "institution",
                                                          "operating_system"};
     for (std::size_t i = 0; i < expectedFieldNames.size(); ++i) {
         EXPECT_EQ(result.differences[i].fieldName, expectedFieldNames[i]);
@@ -170,7 +170,7 @@ TEST_F(ModelRegistryTest, RejectInvalidSchemaVersion)
 {
     sqlite3* database = nullptr;
     ASSERT_EQ(sqlite3_open(m_databasePath.c_str(), &database), SQLITE_OK);
-    ASSERT_EQ(sqlite3_exec(database, "PRAGMA user_version=2;", nullptr, nullptr, nullptr), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(database, "PRAGMA user_version=1;", nullptr, nullptr, nullptr), SQLITE_OK);
     ASSERT_EQ(sqlite3_close(database), SQLITE_OK);
 
     const dcp::ModelResolutionResult result = dcp::ModelRegistry(m_databasePath.string()).Resolve(KnownPackage());

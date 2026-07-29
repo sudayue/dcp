@@ -46,7 +46,7 @@ public:
 
     /**
      * @brief 将 plugin_id 解析为 route_key
-     * @param pluginId ModelHost 上报的模型标识
+     * @param pluginId ModelHost 上报的 plugin_id
      * @return 当前有效模型的解析状态和 route_key
      */
     virtual ModelLookupResult ResolveModel(std::int64_t pluginId) const = 0;

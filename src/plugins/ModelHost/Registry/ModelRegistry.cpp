@@ -1,6 +1,6 @@
 /**
  * @file ModelRegistry.cpp
- * @brief 模型身份只读解析实现
+ * @brief plugin_id 只读解析实现
  */
 
 #include "ModelRegistry.h"
@@ -14,7 +14,7 @@
 namespace dcp {
 namespace {
 
-constexpr int kSupportedSchemaVersion = 1;
+constexpr int kSupportedSchemaVersion = 2;
 
 constexpr const char* kResolveSql =
     "SELECT p.plugin_id "
@@ -140,7 +140,7 @@ private:
 struct BaselineCandidate
 {
     bool isEnabled = false;
-    std::string identityVersion;
+    std::string modelVersion;
     std::string functionType;
     std::string theory;
     std::string institution;
@@ -148,7 +148,7 @@ struct BaselineCandidate
 };
 
 /**
- * @brief 去除身份字段首尾 ASCII 空白
+ * @brief 去除数据库匹配字段首尾 ASCII 空白
  * @param value 原始字段值
  * @return 规范化后的字段值
  */
@@ -186,15 +186,15 @@ std::string NormalizeVersion(const std::string& value)
 }
 
 /**
- * @brief 统一规范化模型包的六个身份字段
- * @param packageInfo 原始模型包身份
- * @return 规范化后的模型包身份
+ * @brief 统一规范化模型包的六个数据库匹配字段
+ * @param packageInfo 原始模型包字段
+ * @return 规范化后的模型包字段
  */
 ModelPackageInfo NormalizePackageInfo(const ModelPackageInfo& packageInfo)
 {
     ModelPackageInfo normalized;
     normalized.name = NormalizeField(packageInfo.name);
-    normalized.identityVersion = NormalizeVersion(packageInfo.identityVersion);
+    normalized.modelVersion = NormalizeVersion(packageInfo.modelVersion);
     normalized.functionType = NormalizeField(packageInfo.functionType);
     normalized.theory = NormalizeField(packageInfo.theory);
     normalized.institution = NormalizeField(packageInfo.institution);
@@ -217,14 +217,14 @@ std::string ReadColumnText(sqlite3_stmt* statement, int columnIndex)
 /**
  * @brief 按固定顺序绑定模型包六字段
  * @param statement 查询语句
- * @param packageInfo 规范化模型包身份
+ * @param packageInfo 规范化模型包字段
  * @param errorMessage 失败时写入中文错误信息
  * @return 全部绑定成功时返回 true
  */
 bool BindPackageInfo(Statement& statement, const ModelPackageInfo& packageInfo, std::string& errorMessage)
 {
     return statement.BindText(1, packageInfo.name, errorMessage) &&
-           statement.BindText(2, packageInfo.identityVersion, errorMessage) &&
+           statement.BindText(2, packageInfo.modelVersion, errorMessage) &&
            statement.BindText(3, packageInfo.functionType, errorMessage) &&
            statement.BindText(4, packageInfo.theory, errorMessage) &&
            statement.BindText(5, packageInfo.institution, errorMessage) &&
@@ -247,7 +247,7 @@ void AddDifference(std::vector<ModelFieldDifference>& differences, const std::st
 }
 
 /**
- * @brief 构造身份解析失败结果
+ * @brief 构造 plugin_id 解析失败结果
  * @param status 失败状态
  * @param message 中文错误信息
  * @return 结构化失败结果
@@ -304,7 +304,7 @@ bool CheckSchema(sqlite3* database, const std::string& databasePath, ModelResolu
 /**
  * @brief 查询同名模型并生成禁用或字段差异诊断
  * @param database 数据库连接
- * @param packageInfo 规范化模型包身份
+ * @param packageInfo 规范化模型包字段
  * @return 结构化诊断结果
  */
 ModelResolutionResult DiagnoseMismatch(sqlite3* database, const ModelPackageInfo& packageInfo)
@@ -323,7 +323,7 @@ ModelResolutionResult DiagnoseMismatch(sqlite3* database, const ModelPackageInfo
     while ((stepResult = sqlite3_step(statement.Get())) == SQLITE_ROW) {
         BaselineCandidate candidate;
         candidate.isEnabled = sqlite3_column_int(statement.Get(), 0) == 1;
-        candidate.identityVersion = ReadColumnText(statement.Get(), 1);
+        candidate.modelVersion = ReadColumnText(statement.Get(), 1);
         candidate.functionType = ReadColumnText(statement.Get(), 2);
         candidate.theory = ReadColumnText(statement.Get(), 3);
         candidate.institution = ReadColumnText(statement.Get(), 4);
@@ -340,15 +340,14 @@ ModelResolutionResult DiagnoseMismatch(sqlite3* database, const ModelPackageInfo
 
     const BaselineCandidate* selectedCandidate = &candidates.front();
     for (const auto& candidate : candidates) {
-        if (candidate.identityVersion == packageInfo.identityVersion) {
+        if (candidate.modelVersion == packageInfo.modelVersion) {
             selectedCandidate = &candidate;
             break;
         }
     }
 
     ModelResolutionResult result;
-    AddDifference(result.differences, "identity_version", packageInfo.identityVersion,
-                  selectedCandidate->identityVersion);
+    AddDifference(result.differences, "model_version", packageInfo.modelVersion, selectedCandidate->modelVersion);
     AddDifference(result.differences, "function_type", packageInfo.functionType, selectedCandidate->functionType);
     AddDifference(result.differences, "theory", packageInfo.theory, selectedCandidate->theory);
     AddDifference(result.differences, "institution", packageInfo.institution, selectedCandidate->institution);
@@ -357,13 +356,12 @@ ModelResolutionResult DiagnoseMismatch(sqlite3* database, const ModelPackageInfo
 
     if (!selectedCandidate->isEnabled) {
         result.status = ModelResolutionStatus::kDisabled;
-        result.message =
-            "模型已禁用: name=" + packageInfo.name + " identity_version=" + selectedCandidate->identityVersion;
+        result.message = "模型已禁用: name=" + packageInfo.name + " model_version=" + selectedCandidate->modelVersion;
         return result;
     }
 
     result.status = ModelResolutionStatus::kFieldMismatch;
-    result.message = "模型身份字段与数据库基线不一致: name=" + packageInfo.name;
+    result.message = "模型字段与数据库基线不一致: name=" + packageInfo.name;
     return result;
 }
 
@@ -371,7 +369,7 @@ ModelResolutionResult DiagnoseMismatch(sqlite3* database, const ModelPackageInfo
 
 bool ModelResolutionResult::IsResolved() const
 {
-    return status == ModelResolutionStatus::kResolved && identity.has_value();
+    return status == ModelResolutionStatus::kResolved && pluginId.has_value();
 }
 
 ModelRegistry::ModelRegistry(std::string databasePath) : m_databasePath(std::move(databasePath)) {}
@@ -406,17 +404,17 @@ ModelResolutionResult ModelRegistry::Resolve(const ModelPackageInfo& packageInfo
     }
     if (firstStepResult != SQLITE_ROW) {
         return MakeFailure(ModelResolutionStatus::kQueryFailed,
-                           "插件数据库身份查询失败: " + std::string(sqlite3_errmsg(databaseConnection.Get())));
+                           "插件数据库 plugin_id 查询失败: " + std::string(sqlite3_errmsg(databaseConnection.Get())));
     }
 
     const std::int64_t pluginId = sqlite3_column_int64(statement.Get(), 0);
     const int finalStepResult = sqlite3_step(statement.Get());
     if (finalStepResult == SQLITE_ROW) {
-        return MakeFailure(ModelResolutionStatus::kQueryFailed, "插件数据库返回了重复的模型身份记录");
+        return MakeFailure(ModelResolutionStatus::kQueryFailed, "插件数据库返回了重复的 plugin_id 记录");
     }
     if (finalStepResult != SQLITE_DONE) {
         return MakeFailure(ModelResolutionStatus::kQueryFailed,
-                           "插件数据库身份查询失败: " + std::string(sqlite3_errmsg(databaseConnection.Get())));
+                           "插件数据库 plugin_id 查询失败: " + std::string(sqlite3_errmsg(databaseConnection.Get())));
     }
     if (pluginId <= 0) {
         return MakeFailure(ModelResolutionStatus::kInvalidPluginId,
@@ -425,7 +423,7 @@ ModelResolutionResult ModelRegistry::Resolve(const ModelPackageInfo& packageInfo
 
     ModelResolutionResult result;
     result.status = ModelResolutionStatus::kResolved;
-    result.identity = ModelIdentity{pluginId};
+    result.pluginId = pluginId;
     return result;
 }
 

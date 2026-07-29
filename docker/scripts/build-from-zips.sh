@@ -114,7 +114,7 @@ for ZIP_FILE in "${ZIP_DIR}"/*.zip "${ZIP_DIR}"/*.ZIP; do
         exit 1
     fi
 
-    # 计算包内容摘要，仅用于构建临时目录，不作为插件身份或调度路由。
+    # 计算包内容摘要，仅用于构建临时目录，不作为 plugin_id 或 route_key。
     PACKAGE_DIGEST=$(echo -n "${MODEL_JSON}" | sha256sum | awk '{print substr($1,1,12)}')
 
     # 从 model_info.json 提取镜像名（name 字段）和版本（version 字段）

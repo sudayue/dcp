@@ -237,9 +237,9 @@ class PluginRuntimeDirectory
 {
 public:
     PluginRegistrationResult Register(const PluginRegistrationClaim& claim);
-    bool Renew(const PluginInstanceIdentity& identity, std::chrono::milliseconds ttl);
-    PluginRemovalResult Unregister(const PluginInstanceIdentity& identity);
-    PluginRemovalResult Evict(const PluginRouteIdentity& identity, PluginRemovalReason reason);
+    bool Renew(const std::string& routeKey, const std::string& instanceId, std::chrono::milliseconds ttl);
+    PluginRemovalResult Unregister(const std::string& routeKey, const std::string& instanceId);
+    PluginRemovalResult Evict(const PluginInstanceSnapshot& instanceSnapshot, PluginRemovalReason reason);
     std::vector<PluginRemovalResult> RemoveExpired();
     std::optional<PluginExecutionTarget> Select(const std::string& routeKey);
     PluginSnapshotData Capture() const;
@@ -258,7 +258,7 @@ public:
 
 Registry 内所有公开视图必须使用同一个“有效实例”定义。推荐在每次写操作内先惰性清除过期实例，并让 Count、索引和 Snapshot 都基于有效集合。不可把 SQLite 行恢复为可执行 Route。
 
-ChannelPool 采用锁外初始化、锁内二次检查插入。失败创建不得污染缓存，移除必须按实例身份精确匹配。
+ChannelPool 采用锁外初始化、锁内二次检查插入。失败创建不得污染缓存，移除必须按 `instance_id` 精确匹配。
 
 ### 5.6 WorkerSnapshotState 与 Reporter
 

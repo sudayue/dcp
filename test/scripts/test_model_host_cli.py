@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dcp_model_host CLI 与离线身份校验测试。"""
+"""dcp_model_host CLI 与离线 plugin_id 校验测试。"""
 
 import argparse
 import hashlib
@@ -25,7 +25,7 @@ TEST_ARGUMENTS, UNITTEST_ARGUMENTS = parse_test_arguments()
 
 
 class ModelHostCliTest(unittest.TestCase):
-    """通过进程公开接口验证加载、身份解析和退出语义。"""
+    """通过进程公开接口验证加载、plugin_id 解析和退出语义。"""
 
     def setUp(self):
         self.temporary_directory = tempfile.TemporaryDirectory()
@@ -37,11 +37,11 @@ class ModelHostCliTest(unittest.TestCase):
                      os.path.join(self.library_directory, "libtest_algo.so"))
         self.database_path = os.path.join(self.temporary_directory.name, "plugin.db")
 
-    def write_model_info(self, name="known_model", identity_version="V1.5"):
+    def write_model_info(self, name="known_model", model_version="V1.5"):
         """写入使用稳定 C ABI 的最小模型包。"""
         model_info = {
             "name": name,
-            "model_version": identity_version,
+            "model_version": model_version,
             "version": "V1.1",
             "function_type": "PROPOGATION",
             "theory": ["RAYS"],
@@ -56,7 +56,7 @@ class ModelHostCliTest(unittest.TestCase):
             json.dump(model_info, model_file, ensure_ascii=False)
 
     def create_database(self, enabled=1, plugin_id=7):
-        """创建一条已知模型身份记录。"""
+        """创建一条已知模型 plugin_id 记录。"""
         connection = sqlite3.connect(self.database_path)
         try:
             connection.executescript(
@@ -64,7 +64,7 @@ class ModelHostCliTest(unittest.TestCase):
                 "plugin_id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);"
                 "CREATE TABLE model_info("
                 "plugin_id INTEGER PRIMARY KEY,function_type TEXT,theory TEXT,institution TEXT,operating_system TEXT);"
-                "PRAGMA user_version=1;"
+                "PRAGMA user_version=2;"
             )
             connection.execute(
                 "INSERT INTO plugin_info VALUES(?,'model','known_model','1.5',?)",
@@ -109,7 +109,7 @@ class ModelHostCliTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("--rpc", result.stdout + result.stderr)
 
-    def test_verify_known_model_reports_identity_without_modifying_database(self):
+    def test_verify_known_model_reports_plugin_id_without_modifying_database(self):
         self.write_model_info()
         self.create_database()
         with open(self.database_path, "rb") as database_file:
@@ -146,17 +146,17 @@ class ModelHostCliTest(unittest.TestCase):
 
         combined_output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("模型身份解析失败", combined_output)
+        self.assertIn("plugin_id 解析失败", combined_output)
         self.assertNotIn("listening on", combined_output)
 
     def test_verify_field_mismatch_reports_difference(self):
-        self.write_model_info(identity_version="V2.0")
+        self.write_model_info(model_version="V2.0")
         self.create_database()
 
         result = self.run_host("--plugin_db", self.database_path, "--verify")
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("diff.identity_version", result.stdout)
+        self.assertIn("diff.model_version", result.stdout)
         self.assertIn("actual=2.0", result.stdout)
         self.assertIn("baseline=1.5", result.stdout)
 

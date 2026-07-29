@@ -118,7 +118,7 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 
 - 不实现模型新增/卸载/启停/import/export API；不实现 ZIP 管理；不动 PROPOGATION 拼写。
 - 正式包排除源码插件与 demo_model。
-- plugin.db 为首个 Schema 版本（user_version=1），不实现迁移框架。
+- plugin.db 当前正式 Schema 为 v2；v1 显式拒绝并要求部署前离线迁移，不在本阶段实现迁移框架。
 - 额外发现的问题先记录到 findings.md，由用户确认后再处理。
 
 ## 6. 遇到的错误
@@ -147,3 +147,11 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 3. `dcp-model-ctl verify` 已验证遍历 installed 模型并执行离线预检；正式运行目录历史身份与旧目录关键词扫描通过。
 4. 终审问题已关闭：运行库表探测区分“不存在”和 SQLite 查询错误；控制脚本逐 argv 核验 PID 对应的
    ModelHost、模型目录和 supervisor，避免 PID 复用误停无关进程。
+
+## 8. 插件术语终审结论（2026-07-29）
+
+1. 正式代码、协议、数据库、配置与文档只使用 `plugin_id`、`route_key`、`instance_id` 表达插件身份域概念。
+2. `PluginRouteIdentity` 已改为描述并发条件状态的 `PluginInstanceSnapshot`；模型版本字段改为 `modelVersion`，
+   不再制造额外身份别名。
+3. plugin.db 提升为 Schema v2；ModelRegistry 明确拒绝 v1，发布说明要求部署前离线迁移。
+4. 术语门禁、Debug 构建和全量 47 项测试均通过，本计划完成。

@@ -18,7 +18,7 @@ class WorkerExecutionServiceImpl final : public dcp::v1::WorkerExecutionService
 {
 public:
     /**
-     * @brief 构造执行服务，借用 WorkerComponent 并保存当前 Worker 实例身份
+     * @brief 构造执行服务，借用 WorkerComponent 并保存当前 Worker instance_id
      * @param workerComponent 可空的非拥有组件指针；为空时所有请求返回内部错误
      * @param workerInstanceId 当前 Worker 进程实例 ID
      */
@@ -43,7 +43,7 @@ private:
                                 dcp::v1::WorkerFailureReason* failureReason) const;
 
     WorkerComponent* m_workerComponent = nullptr;  ///< 借用 WorkerApp 持有的 WorkerComponent，不参与所有权
-    std::string m_workerInstanceId;                ///< 当前 Worker 进程实例身份
+    std::string m_workerInstanceId;                ///< 当前 Worker 进程 instance_id
 };
 
 }  // namespace dcp

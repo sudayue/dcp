@@ -15,7 +15,7 @@ import sys
 import tempfile
 
 # Schema 版本（与 plugin_schema.sql 中 PRAGMA user_version 保持一致）
-EXPECTED_USER_VERSION = 1
+EXPECTED_USER_VERSION = 2
 EXPECTED_MODEL_COUNT = 13
 
 
@@ -118,12 +118,12 @@ def validate_database(db_path):
         if duplicates:
             fail(f"存在 {duplicates} 组重复 type/name/version 记录")
 
-        # V-DB-09：两张表均不得存在旧身份字段
+        # V-DB-09：两张表均不得存在旧 plugin_id 字段别名
         for table in ("plugin_info", "model_info"):
             columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table});")]
-            legacy_identity_column = "catalog" + "_id"
-            if legacy_identity_column in columns:
-                fail(f"表 {table} 中不允许存在旧身份字段")
+            legacy_plugin_id_column = "catalog" + "_id"
+            if legacy_plugin_id_column in columns:
+                fail(f"表 {table} 中不允许存在旧 plugin_id 字段别名")
     finally:
         conn.close()
 

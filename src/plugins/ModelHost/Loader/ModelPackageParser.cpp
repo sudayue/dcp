@@ -162,9 +162,9 @@ bool ParseDescriptor(const nlohmann::json& modelJson, const std::string& normali
     }
 
     descriptor.packageInfo.name = name;
-    descriptor.packageInfo.identityVersion = ExtractRawField(modelJson, "model_version");
-    if (descriptor.packageInfo.identityVersion.empty()) {
-        descriptor.packageInfo.identityVersion = ExtractRawField(modelJson, "version");
+    descriptor.packageInfo.modelVersion = ExtractRawField(modelJson, "model_version");
+    if (descriptor.packageInfo.modelVersion.empty()) {
+        descriptor.packageInfo.modelVersion = ExtractRawField(modelJson, "version");
     }
     descriptor.packageInfo.functionType = ExtractRawField(modelJson, "function_type");
     descriptor.packageInfo.theory = ExtractRawField(modelJson, "theory");

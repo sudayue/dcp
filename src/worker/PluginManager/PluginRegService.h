@@ -83,7 +83,7 @@ public:
                           google::protobuf::Closure* done) override;
 
 private:
-    /** @brief 在总预算内反向验证 Plugin 身份 */
+    /** @brief 在总预算内反向验证 route_key 与 instance_id */
     bool VerifyPlugin(const dcp::worker::v1::RegisterPluginRequest& request);
     /** @brief 在不发起连接前校验反连 endpoint 策略 */
     bool IsEndpointAllowed(const std::string& endpoint) const;

@@ -146,8 +146,8 @@ class PackageInstallTest(unittest.TestCase):
         process.terminate()
         process.wait(timeout=5)
 
-    def test_formal_runtime_has_no_legacy_identity_or_directory_names(self):
-        """正式运行代码不再引用 catalog 身份与旧 ModelManager 目录。"""
+    def test_formal_runtime_has_no_legacy_plugin_terms_or_directory_names(self):
+        """正式运行代码不再引用旧字段与旧 ModelManager 目录。"""
         forbidden_patterns = (
             "catalog" + "_id",
             "catalog" + "Id",
@@ -167,7 +167,7 @@ class PackageInstallTest(unittest.TestCase):
             ROOT_DIRECTORY / "scripts" / "dev",
             ROOT_DIRECTORY / "docker",
         )
-        identity_forbidden_patterns = (
+        plugin_term_forbidden_patterns = (
             "catalog" + "_id",
             "catalog" + "Id",
             "model" + "_id",
@@ -176,6 +176,14 @@ class PackageInstallTest(unittest.TestCase):
             "plugin_info." + "id",
             "plugin_info (" + "id",
             "plugin_info(" + "id",
+            "Model" + "Identity",
+            "ResolveModel" + "Identity",
+            "PluginRoute" + "Identity",
+            "identity" + "Version",
+            "identity" + "_version",
+            "model " + "ID",
+            "Model " + "ID",
+            "历史身份" + "编号",
         )
         formal_roots = (
             ROOT_DIRECTORY / "src",
@@ -212,7 +220,7 @@ class PackageInstallTest(unittest.TestCase):
         violations = []
         violations.extend(scan(forbidden_patterns, runtime_roots))
         violations.extend(
-            scan(identity_forbidden_patterns, formal_roots, (ROOT_DIRECTORY / "CLAUDE.md",))
+            scan(plugin_term_forbidden_patterns, formal_roots, (ROOT_DIRECTORY / "CLAUDE.md",))
         )
         self.assertEqual([], violations)
 

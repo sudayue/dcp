@@ -77,7 +77,7 @@ class TestPluginSchema(PluginDbTestBase):
     """Schema 结构约束测试（DB-01~05）。"""
 
     def test_db01_create_plugin_db(self):
-        """DB-01：执行 Schema 后只存在 plugin_info/model_info 两张表，user_version=1。"""
+        """DB-01：执行 Schema 后只存在 plugin_info/model_info 两张表，user_version=2。"""
         self.execute_schema()
         conn = self.connect()
         try:
@@ -88,7 +88,7 @@ class TestPluginSchema(PluginDbTestBase):
                 "SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%';")}
             self.assertEqual(indexes, {"idx_plugin_info_type", "idx_plugin_info_enabled"})
             user_version = conn.execute("PRAGMA user_version;").fetchone()[0]
-            self.assertEqual(user_version, 1)
+            self.assertEqual(user_version, 2)
         finally:
             conn.close()
 
@@ -166,8 +166,8 @@ class TestPluginBaselineData(PluginDbTestBase):
     def test_data03_keep_baseline_plugin_ids(self):
         """DATA-03：代表性 plugin_id 1、5、13 的 name/version 与当前基线一致。"""
         with open(CATALOG_JSON, "r", encoding="utf-8") as f:
-            catalog = json.load(f)
-        expected = {int(model["plugin_id"]): model for model in catalog["models"]}
+            propagation_config = json.load(f)
+        expected = {int(model["plugin_id"]): model for model in propagation_config["models"]}
 
         self.execute_schema_and_data()
         conn = self.connect()
@@ -288,7 +288,7 @@ class TestGeneratePluginDbFailures(PluginDbTestBase):
         conn = sqlite3.connect(output_path)
         try:
             self.assertEqual(conn.execute("PRAGMA integrity_check;").fetchone()[0], "ok")
-            self.assertEqual(conn.execute("PRAGMA user_version;").fetchone()[0], 1)
+            self.assertEqual(conn.execute("PRAGMA user_version;").fetchone()[0], 2)
         finally:
             conn.close()
 

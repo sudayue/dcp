@@ -28,7 +28,7 @@ struct PluginRegistryOptions
 /**
  * @brief 后台 RPC 条件更新使用的实例快照
  */
-struct PluginRouteIdentity
+struct PluginInstanceSnapshot
 {
     std::string routeKey;
     std::string instanceId;
@@ -75,7 +75,7 @@ struct PluginRoute
     std::uint32_t consecutiveHealthFailures = 0;
 
     /** @brief 提取后台条件操作所需的实例快照 */
-    PluginRouteIdentity Identity() const;
+    PluginInstanceSnapshot Snapshot() const;
 };
 
 enum class PluginRegistrationStatus
@@ -116,16 +116,17 @@ public:
     std::optional<PluginRoute> Unregister(const std::string& routeKey, const std::string& instanceId);
 
     /** @brief 按后台 RPC 捕获的完整快照条件驱逐 */
-    std::optional<PluginRoute> CompareAndEvict(const PluginRouteIdentity& identity);
+    std::optional<PluginRoute> CompareAndEvict(const PluginInstanceSnapshot& instanceSnapshot);
 
-    /** @brief 匹配实例身份且租约未过期时续租 */
+    /** @brief 匹配 route_key 和 instance_id 且租约未过期时续租 */
     bool Renew(const std::string& routeKey, const std::string& instanceId, std::chrono::milliseconds leaseTtl);
 
     /** @brief 记录一次健康失败，达到阈值时原子驱逐并返回路由 */
-    std::optional<PluginRoute> RecordHealthFailure(const PluginRouteIdentity& identity, std::uint32_t threshold);
+    std::optional<PluginRoute> RecordHealthFailure(const PluginInstanceSnapshot& instanceSnapshot,
+                                                   std::uint32_t threshold);
 
     /** @brief 成功 RPC 清零当前实例的连续健康失败次数 */
-    bool RecordHealthSuccess(const PluginRouteIdentity& identity);
+    bool RecordHealthSuccess(const PluginInstanceSnapshot& instanceSnapshot);
 
     std::vector<PluginRoute> TakeExpiredRoutes();
 
@@ -142,14 +143,14 @@ public:
     void Clear();
 
 private:
-    std::optional<PluginRoute> RemoveIfMatches(const PluginRouteIdentity& identity);
+    std::optional<PluginRoute> RemoveIfMatches(const PluginInstanceSnapshot& instanceSnapshot);
     void AddRouteIndex(const PluginRoute& route);
     void RemoveRouteIndex(const PluginRoute& route);
     void RebuildCompatibilityIndexes();
     bool HasLiveRouteNoLock(const std::string& routeKey, std::chrono::steady_clock::time_point now) const;
     bool HasStableDescriptorConflict(const PluginRegistrationClaim& claim) const;
     static bool IsSameClaim(const PluginRoute& route, const PluginRegistrationClaim& claim);
-    static bool IsSameIdentity(const PluginRoute& route, const PluginRouteIdentity& identity);
+    static bool IsSameSnapshot(const PluginRoute& route, const PluginInstanceSnapshot& instanceSnapshot);
 
     mutable bthread::Mutex m_mutex;
     PluginRegistryOptions m_options;

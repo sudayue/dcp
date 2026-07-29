@@ -254,7 +254,7 @@ TEST(PluginHostServiceTest, DefaultConcurrencyIsSerialized)
     EXPECT_EQ(plugin->peakExecutions.load(), 1);
 }
 
-TEST(PluginHostServiceTest, StartsAndQueriesExecutionWithMatchingIdentity)
+TEST(PluginHostServiceTest, StartsAndQueriesExecutionWithMatchingInstanceId)
 {
     TestPlugin* plugin = nullptr;
     auto service = MakeService(&plugin);

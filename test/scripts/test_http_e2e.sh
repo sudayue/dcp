@@ -177,7 +177,7 @@ database.executescript("""CREATE TABLE plugin_info(
     plugin_id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);
 CREATE TABLE model_info(
     plugin_id INTEGER PRIMARY KEY,function_type TEXT,theory TEXT,institution TEXT,operating_system TEXT);
-PRAGMA user_version=1;
+PRAGMA user_version=2;
 INSERT INTO plugin_info VALUES(7,'model','known_model','1.5',1);
 INSERT INTO model_info VALUES(7,'PROPOGATION','RAYS','研究所','KYLIN');""")
 database.close()

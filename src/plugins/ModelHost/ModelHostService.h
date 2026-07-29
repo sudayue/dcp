@@ -24,8 +24,8 @@ public:
     /**
      * @brief 创建模型 RPC 服务并接管加载器所有权
      * @param loader 已成功加载的模型加载器
-     * @param pluginId 权威插件 ID
-     * @param instanceId 本次进程实例 ID
+     * @param pluginId 权威 plugin_id
+     * @param instanceId 本次进程 instance_id
      * @param metadataDigest 模型元数据摘要
      */
     ModelHostService(std::unique_ptr<ModelLoader> loader, std::int64_t pluginId, std::string instanceId,
@@ -90,7 +90,7 @@ private:
     /**
      * @brief 校验请求是否指向当前插件实例
      * @param routeKey 请求路由键
-     * @param instanceId 请求实例 ID
+     * @param instanceId 请求 instance_id
      * @param status 身份不匹配时写入的操作状态
      * @return 身份匹配时返回 true
      */

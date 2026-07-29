@@ -23,7 +23,7 @@ src/plugins/
     ├── Loader/
     │   ├── ModelLoader.h/cpp       # ZIP 算法包加载器（dlopen + dlsym + ELF 预检）
     ├── Registry/
-    │   ├── ModelRegistry.h/cpp     # 模型身份解析（只读查询 plugin.db + 字段规范化）
+    │   ├── ModelRegistry.h/cpp     # plugin_id 解析（只读查询 plugin.db + 字段规范化）
     └── RegistrationHelper.h/cpp    # RegisterPlugin/RenewLease RPC 辅助
 ```
 
@@ -32,7 +32,7 @@ src/plugins/
 ```
 dcp_plugin_host（框架宿主 exe）── dcp::config + dcp::protocol
 dcp_worker_core（含 PluginRegistry、PluginRegService、PluginMetadataStore 和 TaskCoordinator）→ dcp_worker / dcp_standalone
-dcp_model_host（ZIP 算法包宿主 exe）── dcp::protocol（ZIP 解析 model_info 在 src/plugins/ModelHost/Loader/，身份解析在同目录 Registry/，不在此）
+dcp_model_host（ZIP 算法包宿主 exe）── dcp::protocol（ZIP 解析 model_info 在 src/plugins/ModelHost/Loader/，plugin_id 解析在同目录 Registry/，不在此）
 ```
 
 > 不再有 `dcp_plugin_common` 公共工具库：原三块各归其位——

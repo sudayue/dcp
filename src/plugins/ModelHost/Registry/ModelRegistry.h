@@ -1,6 +1,6 @@
 /**
  * @file ModelRegistry.h
- * @brief 模型身份只读解析接口
+ * @brief plugin_id 只读解析接口
  */
 
 #ifndef DCP_PLUGINS_MODEL_HOST_REGISTRY_MODEL_REGISTRY_H
@@ -16,17 +16,8 @@
 namespace dcp {
 
 /**
- * @struct ModelIdentity
- * @brief 权威插件数据库解析出的模型身份
- */
-struct ModelIdentity
-{
-    std::int64_t pluginId = 0;
-};
-
-/**
  * @struct ModelFieldDifference
- * @brief 模型包身份字段与数据库基线的差异
+ * @brief 模型包字段与数据库基线的差异
  */
 struct ModelFieldDifference
 {
@@ -37,7 +28,7 @@ struct ModelFieldDifference
 
 /**
  * @enum ModelResolutionStatus
- * @brief 模型身份解析结果分类
+ * @brief plugin_id 解析结果分类
  */
 enum class ModelResolutionStatus
 {
@@ -53,18 +44,18 @@ enum class ModelResolutionStatus
 
 /**
  * @struct ModelResolutionResult
- * @brief 一次身份解析的完整结果
+ * @brief 一次 plugin_id 解析的完整结果
  */
 struct ModelResolutionResult
 {
     ModelResolutionStatus status = ModelResolutionStatus::kQueryFailed;
-    std::optional<ModelIdentity> identity;
+    std::optional<std::int64_t> pluginId;
     std::vector<ModelFieldDifference> differences;
     std::string message;
 
     /**
-     * @brief 判断是否成功解析到合法身份
-     * @return 仅 status 为 kResolved 且 identity 存在时返回 true
+     * @brief 判断是否成功解析到合法 plugin_id
+     * @return 仅 status 为 kResolved 且 plugin_id 存在时返回 true
      */
     bool IsResolved() const;
 };
@@ -73,15 +64,15 @@ class ModelRegistry
 {
 public:
     /**
-     * @brief 创建只读模型身份解析器
+     * @brief 创建只读 plugin_id 解析器
      * @param databasePath plugin.db 路径
      */
     explicit ModelRegistry(std::string databasePath);
 
     /**
-     * @brief 规范化身份字段并从 plugin.db 解析唯一正数 plugin_id
-     * @param packageInfo 模型包中的原始身份字段
-     * @return 包含状态、身份、字段差异和错误信息的解析结果
+     * @brief 规范化模型字段并从 plugin.db 解析唯一正数 plugin_id
+     * @param packageInfo 模型包中的原始字段
+     * @return 包含状态、plugin_id、字段差异和错误信息的解析结果
      */
     ModelResolutionResult Resolve(const ModelPackageInfo& packageInfo) const;
 

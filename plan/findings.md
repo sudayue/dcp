@@ -89,3 +89,11 @@
 - `model_info.json` 不分配持久身份；ModelRegistry 通过六个身份字段匹配 `plugin.db` 后读取 `plugin_id`。
 - `plugin_type` 是分类而非身份；摘要、文件名和编号区间均不得承担插件身份语义。
 - 传统 PluginHost 尚未接入权威数据库，只能视为兼容路径，不能作为后续插件类型的身份设计模板。
+
+## 2026-07-29 插件术语终审发现
+
+- `plugin_info.id` 改为 `plugin_info.plugin_id` 属于持久 Schema 变更，继续使用 user_version=1 会让旧数据库通过
+  版本检查后在查询阶段失败；正式版本必须提升为 v2，并显式拒绝 v1。
+- `ModelIdentity`、`identityVersion` 和 `PluginRouteIdentity` 会让代码继续形成额外身份词汇；前两者分别收敛为
+  直接 `pluginId` 结果和 `modelVersion`，后者按真实用途命名为 `PluginInstanceSnapshot`。
+- `PluginInstanceSnapshot` 只承载后台 RPC 的乐观并发条件，不是对外协议字段，也不构成新的身份概念。

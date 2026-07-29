@@ -54,12 +54,12 @@ bool PluginRuntimeDirectory::Unregister(const std::string& routeKey, const std::
     return true;
 }
 
-bool PluginRuntimeDirectory::Evict(const PluginRouteIdentity& identity, PluginRemovalReason reason)
+bool PluginRuntimeDirectory::Evict(const PluginInstanceSnapshot& instanceSnapshot, PluginRemovalReason reason)
 {
     std::optional<PluginRoute> removedRoute;
     {
         std::lock_guard<bthread::Mutex> lock(m_projectionMutex);
-        removedRoute = m_registry.CompareAndEvict(identity);
+        removedRoute = m_registry.CompareAndEvict(instanceSnapshot);
         if (removedRoute.has_value()) {
             ++m_sourceGeneration;
         }
@@ -71,13 +71,13 @@ bool PluginRuntimeDirectory::Evict(const PluginRouteIdentity& identity, PluginRe
     return true;
 }
 
-std::optional<PluginRoute> PluginRuntimeDirectory::RecordHealthFailure(const PluginRouteIdentity& identity,
+std::optional<PluginRoute> PluginRuntimeDirectory::RecordHealthFailure(const PluginInstanceSnapshot& instanceSnapshot,
                                                                        std::uint32_t threshold)
 {
     std::optional<PluginRoute> removedRoute;
     {
         std::lock_guard<bthread::Mutex> lock(m_projectionMutex);
-        removedRoute = m_registry.RecordHealthFailure(identity, threshold);
+        removedRoute = m_registry.RecordHealthFailure(instanceSnapshot, threshold);
         if (removedRoute.has_value()) {
             ++m_sourceGeneration;
         }
@@ -88,9 +88,9 @@ std::optional<PluginRoute> PluginRuntimeDirectory::RecordHealthFailure(const Plu
     return removedRoute;
 }
 
-bool PluginRuntimeDirectory::RecordHealthSuccess(const PluginRouteIdentity& identity)
+bool PluginRuntimeDirectory::RecordHealthSuccess(const PluginInstanceSnapshot& instanceSnapshot)
 {
-    return m_registry.RecordHealthSuccess(identity);
+    return m_registry.RecordHealthSuccess(instanceSnapshot);
 }
 
 std::vector<PluginRoute> PluginRuntimeDirectory::RemoveExpired()

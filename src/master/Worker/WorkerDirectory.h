@@ -3,7 +3,7 @@
  * @brief Master 侧 Worker route_key 快照目录（核心）
  *
  * 维护 route_key 维度的实时可用性与负载，并存储 Worker 上报的 PluginDescriptor
- * 用于 ListModels/ListAlgorithms 展示。route_key 为唯一身份，无 plugin_id 兼容层。
+ * 用于 ListModels/ListAlgorithms 展示。route_key 只承担调度路由，无 plugin_id 兼容层。
  */
 
 #ifndef DCP_MASTER_WORKER_WORKER_DIRECTORY_H

@@ -29,7 +29,8 @@ instance_id = 550e8400-e29b-41d4-a716-446655440000
 
 ## 3. 权威数据库
 
-`data/plugin.db` 是插件持久身份的唯一权威来源。ModelHost 只读打开该数据库。
+`data/plugin.db` 是 `plugin_id` 的唯一权威来源。ModelHost 只读打开 Schema v2 数据库；Schema v1 必须被
+显式拒绝，并在部署前离线迁移。
 
 ```sql
 CREATE TABLE plugin_info (
@@ -122,7 +123,7 @@ Proto 字段改名时保留原字段编号，保证二进制 wire tag 稳定；H
 ## 7. 后续插件类型扩展
 
 所有正式插件类型共享 `plugin_info.plugin_id` 的全局正数空间，不按类型划分编号区间，也不从文件名、JSON、摘要
-或 `route_key` 推导身份。
+或 `route_key` 推导 `plugin_id`。
 
 新增插件类型时：
 
@@ -132,7 +133,7 @@ Proto 字段改名时保留原字段编号，保证二进制 wire tag 稳定；H
 4. 注册时同时声明 `plugin_type`、`plugin_id`、`route_key` 和 `instance_id`。
 5. Worker 依据 `plugin_type` 执行类型约束，不依据编号范围判断类型。
 
-传统 PluginHost 尚未接入权威数据库时只能作为兼容运行路径，不得作为新插件类型的身份设计模板。
+传统 PluginHost 尚未接入权威数据库时只能作为兼容运行路径，不得作为新插件类型的 `plugin_id` 设计模板。
 
 ## 8. 发布目录
 

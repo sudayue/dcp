@@ -17,7 +17,7 @@
 #
 # 启动后插件进程会自动发送 RegisterPlugin RPC 注册自己，失败时后台持续重试（指数退避）。
 #
-# ZIP 算法包身份解析（仅 ZIP 算法包生效）：
+# ZIP 算法包 plugin_id 解析（仅 ZIP 算法包生效）：
 #   dcp_model_host 启动时只读查询插件权威数据库 plugin.db，解析得到
 #   plugin_id（>0），route_key = model/<plugin_id>。
 #

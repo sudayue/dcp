@@ -29,5 +29,5 @@ CREATE TABLE model_info (
 CREATE INDEX idx_plugin_info_type ON plugin_info(type);
 CREATE INDEX idx_plugin_info_enabled ON plugin_info(enabled);
 
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 COMMIT;

@@ -4,7 +4,7 @@
  *
  * 直接编译进来的 ModelLoader 加载算法包（model_info.json + 第三方预编译 .so），
  * 直接实现 PluginRuntimeService（不经过 IPlugin 桥接）。
- * 身份由 ModelRegistry 只读查询插件权威数据库（plugin.db）解析得到 plugin_id，
+ * plugin_id 由 ModelRegistry 只读查询插件权威数据库（plugin.db）得到，
  * route_key = model/<plugin_id>。
  *
  * 使用模式：
@@ -14,7 +14,7 @@
  *   离线校验：  --model_dir ./my_model/ --plugin_db ./data/plugin.db --verify
  *   调试：     gdb --args dcp_model_host --model_dir ./my_model/ --input '...'
  *
- * 启动顺序约束：身份解析成功后才启动 RPC 监听；未知/禁用模型必须在端口对外监听前失败。
+ * 启动顺序约束：plugin_id 解析成功后才启动 RPC 监听；未知/禁用模型必须在端口对外监听前失败。
  */
 
 #include <csignal>
@@ -42,7 +42,7 @@ DEFINE_string(rpc, "", "RPC listen endpoint (e.g., 0.0.0.0:8721 or :0 for auto-p
 DEFINE_string(register_to, "", "Worker endpoint for auto-registration (e.g., 127.0.0.1:8720)");
 DEFINE_string(http, "", "HTTP listen endpoint (e.g., 0.0.0.0:8080)");
 DEFINE_string(input, "", "Input JSON for one-shot execution (outputs to stdout, then exit)");
-DEFINE_bool(verify, false, "离线校验模式：仅加载模型并解析身份，输出 plugin_id 或逐字段差异后退出");
+DEFINE_bool(verify, false, "离线校验模式：仅加载模型并解析 plugin_id，输出结果或逐字段差异后退出");
 DEFINE_string(advertise, "", "Worker 可反连的插件 endpoint；默认使用实际监听地址");
 
 namespace {
@@ -85,25 +85,25 @@ bool ValidateCommandLine()
 }
 
 /**
- * @brief 身份解析（ModelRegistry 查询 plugin.db）
- * @param loader 已加载的模型（提供未规范化原始身份字段）
- * @return 包含身份、状态、字段差异和错误信息的解析结果
+ * @brief 解析 plugin_id（ModelRegistry 查询 plugin.db）
+ * @param loader 已加载的模型（提供未规范化原始字段）
+ * @return 包含 plugin_id、状态、字段差异和错误信息的解析结果
  */
-dcp::ModelResolutionResult ResolveModelIdentity(const dcp::ModelLoader& loader)
+dcp::ModelResolutionResult ResolvePluginId(const dcp::ModelLoader& loader)
 {
     dcp::ModelRegistry registry(FLAGS_plugin_db);
     return registry.Resolve(loader.GetPackageInfo());
 }
 
 /**
- * @brief --verify 离线校验：加载模型 + 解析身份，输出结果后由调用方退出
+ * @brief --verify 离线校验：加载模型并解析 plugin_id，输出结果后由调用方退出
  * @return 解析成功返回 0，失败返回 1
  */
 int RunVerify(const dcp::ModelLoader& loader)
 {
-    const dcp::ModelResolutionResult resolution = ResolveModelIdentity(loader);
+    const dcp::ModelResolutionResult resolution = ResolvePluginId(loader);
     if (resolution.IsResolved()) {
-        const std::int64_t pluginId = resolution.identity->pluginId;
+        const std::int64_t pluginId = *resolution.pluginId;
         fprintf(stdout, "model_dir=%s\n", FLAGS_model_dir.c_str());
         fprintf(stdout, "plugin_id=%lld\n", static_cast<long long>(pluginId));
         fprintf(stdout, "route_key=model/%lld\n", static_cast<long long>(pluginId));
@@ -141,7 +141,7 @@ int main(int argc, char* argv[])
 
     const bool isServiceMode = !FLAGS_rpc.empty() || !FLAGS_http.empty();
 
-    // 1. 加载模型（解析 model_info.json、算 modelName、暴露身份原始字段、dlopen 算法 .so）
+    // 1. 加载模型（解析 model_info.json、计算 modelName、暴露数据库匹配字段、dlopen 算法 .so）
     auto loader = dcp::ModelLoader::Load(FLAGS_model_dir);
     if (!loader) {
         ERRLOG("模型加载失败: dir=%s", FLAGS_model_dir.c_str());
@@ -178,21 +178,21 @@ int main(int argc, char* argv[])
         return RunVerify(*loader);
     }
 
-    // 4. 服务/注册模式：身份解析成功后才启动 RPC 监听（未知/禁用模型在端口对外监听前失败）
+    // 4. 服务/注册模式：plugin_id 解析成功后才启动 RPC 监听（未知/禁用模型在端口对外监听前失败）
     if (!isServiceMode) {
         INFOLOG("未指定执行、校验或服务模式，模型加载成功后退出");
         INFOLOG("modelName=%s algorithms=%zu", modelName.c_str(), algorithms.size());
         return 0;
     }
 
-    const dcp::ModelResolutionResult resolution = ResolveModelIdentity(*loader);
+    const dcp::ModelResolutionResult resolution = ResolvePluginId(*loader);
     if (!resolution.IsResolved()) {
-        ERRLOG("模型身份解析失败: model_dir=%s plugin_db=%s error=%s", FLAGS_model_dir.c_str(), FLAGS_plugin_db.c_str(),
-               resolution.message.c_str());
+        ERRLOG("plugin_id 解析失败: model_dir=%s plugin_db=%s error=%s", FLAGS_model_dir.c_str(),
+               FLAGS_plugin_db.c_str(), resolution.message.c_str());
         return 1;
     }
-    const std::int64_t pluginId = resolution.identity->pluginId;
-    INFOLOG("模型身份解析成功: modelName=%s plugin_id=%lld route_key=model/%lld", modelName.c_str(),
+    const std::int64_t pluginId = *resolution.pluginId;
+    INFOLOG("plugin_id 解析成功: modelName=%s plugin_id=%lld route_key=model/%lld", modelName.c_str(),
             static_cast<long long>(pluginId), static_cast<long long>(pluginId));
 
     const std::string instanceId = dcp::GenerateUuidV4();

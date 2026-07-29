@@ -52,10 +52,10 @@ public:
 
     /** @brief 原子注册实例 @param claim 已校验前的注册声明 @return 类型化注册结果 */
     virtual PluginRegistrationResult Register(const PluginRegistrationClaim& claim) = 0;
-    /** @brief 续租精确实例 @return 身份仍匹配时返回 true */
+    /** @brief 续租精确实例 @return route_key 和 instance_id 仍匹配时返回 true */
     virtual bool Renew(const std::string& routeKey, const std::string& instanceId,
                        std::chrono::milliseconds leaseTtl) = 0;
-    /** @brief 注销精确实例 @return 实例存在且身份匹配时返回 true */
+    /** @brief 注销精确实例 @return route_key 和 instance_id 匹配时返回 true */
     virtual bool Unregister(const std::string& routeKey, const std::string& instanceId) = 0;
 };
 
@@ -80,17 +80,18 @@ public:
 
     /** @brief 注册实例并推进内容 generation @return 类型化注册结果 */
     PluginRegistrationResult Register(const PluginRegistrationClaim& claim) override;
-    /** @brief 续租精确实例 @return 身份匹配时返回 true */
+    /** @brief 续租精确实例 @return route_key 和 instance_id 匹配时返回 true */
     bool Renew(const std::string& routeKey, const std::string& instanceId, std::chrono::milliseconds leaseTtl) override;
     /** @brief 注销并完成统一失效事务 @return 实际删除时返回 true */
     bool Unregister(const std::string& routeKey, const std::string& instanceId) override;
 
-    /** @brief 条件驱逐精确实例 @return 身份仍匹配并删除时返回 true */
-    bool Evict(const PluginRouteIdentity& identity, PluginRemovalReason reason);
+    /** @brief 条件驱逐精确实例 @return 实例快照仍匹配并删除时返回 true */
+    bool Evict(const PluginInstanceSnapshot& instanceSnapshot, PluginRemovalReason reason);
     /** @brief 累加健康失败并在阈值处驱逐 @return 被驱逐的路由 */
-    std::optional<PluginRoute> RecordHealthFailure(const PluginRouteIdentity& identity, std::uint32_t threshold);
-    /** @brief 清零精确实例健康失败计数 @return 身份仍匹配时返回 true */
-    bool RecordHealthSuccess(const PluginRouteIdentity& identity);
+    std::optional<PluginRoute> RecordHealthFailure(const PluginInstanceSnapshot& instanceSnapshot,
+                                                   std::uint32_t threshold);
+    /** @brief 清零精确实例健康失败计数 @return 实例快照仍匹配时返回 true */
+    bool RecordHealthSuccess(const PluginInstanceSnapshot& instanceSnapshot);
     /** @brief 删除所有过期实例并发布失效事件 @return 被删除路由 */
     std::vector<PluginRoute> RemoveExpired();
 
@@ -102,7 +103,7 @@ public:
     std::optional<PluginRoute> SelectByRouteKey(const std::string& routeKey);
     /** @brief 由兼容 function 名解析 route_key */
     std::optional<std::string> FindRouteKeyByFunction(const std::string& function) const;
-    /** @brief 由兼容 model ID 解析 route_key */
+    /** @brief 由兼容 plugin_id 解析 route_key */
     std::optional<std::string> ResolveModelRouteKey(std::int64_t pluginId) const;
     /** @brief 列出全部有效实例 */
     std::vector<PluginRoute> ListAll() const;

@@ -80,7 +80,7 @@ IPlugin 对象含 C++ 虚表和 STL 类型，只能使用与宿主相同 GCC maj
 
 ### 注册与路由
 
-插件启动时生成新的 instance id。RegistrationSession 使用 `route_key + instance_id` 完成注册、抖动续租、
+插件启动时生成新的 `instance_id`。RegistrationSession 使用 `route_key + instance_id` 完成注册、抖动续租、
 Worker 重启后的退避重注册和条件注销。advertised endpoint 与 Worker 白名单配置见
 本文「插件注册与控制面部署安全」一节。
 
@@ -101,8 +101,8 @@ Worker 重启后的退避重注册和条件注销。advertised endpoint 与 Work
 
 ### 观测
 
-brpc `/vars` 提供 `dcp_plugin_*` 指标。日志不得记录完整 payload。故障排查以 job id、route key、
-instance id、worker instance id、endpoint、revision 和 error code 为关联键。
+brpc `/vars` 提供 `dcp_plugin_*` 指标。日志不得记录完整 payload。插件故障排查以 `route_key`、`plugin_id`、
+`instance_id`、endpoint、revision 和 error code 为关联键。
 
 ---
 
@@ -140,7 +140,7 @@ ModelHost 当前仍使用 gflags 处理模型专用参数；Master、Worker、St
 
 #### 注册字段
 
-RegisterPlugin 上报逻辑能力和实例身份：route key、instance id、version、RPC endpoint、metadata digest
+RegisterPlugin 上报调度与运行实例字段：`route_key`、`instance_id`、version、RPC endpoint、metadata digest
 及列表展示所需的兼容元数据。成功响应只返回租约 TTL。
 
 Worker 先校验 endpoint、正数 plugin_id 与 `model/<plugin_id>` 路由一致性，再反向 Handshake。禁止 endpoint
@@ -174,7 +174,7 @@ Worker 先校验 endpoint、正数 plugin_id 与 `model/<plugin_id>` 路由一�
 #### 安全与排障
 
 生产环境须配置最小 endpoint 白名单和跨主机 mTLS（DCP 本身不提供应用层认证）。查看 brpc `/vars` 中
-`dcp_plugin_*` 指标，并按 route key、instance id、endpoint 关联日志。详见
+`dcp_plugin_*` 指标，并按 `route_key`、`instance_id`、endpoint 关联日志。详见
 本文「插件注册与控制面部署安全」一节。
 
 ### ZIP 模型纯 C ABI v1
@@ -1001,7 +1001,7 @@ GET /api/dcp/v1/models
 | `message` | string | 状态描述 |
 | `models` | array | 模型列表 |
 | `models[].route_key` | string | 模型的唯一执行路由 |
-| `models[].plugin_id` | int64 | `plugin.db` 分配的持久插件身份，必须为正数 |
+| `models[].plugin_id` | int64 | `plugin.db` 分配的持久身份，必须为正数 |
 | `models[].model_info` | string | model_info.json 原文 JSON |
 
 **响应示例：**

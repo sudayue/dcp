@@ -101,12 +101,12 @@ bool IsValidRegistrationRequest(const dcp::worker::v1::RegisterPluginRequest& re
 }
 
 /**
- * @brief 校验续租或注销使用的 Plugin 实例身份
- * @param routeKey Plugin 路由身份
+ * @brief 校验续租或注销使用的 route_key 与 instance_id
+ * @param routeKey route_key
  * @param instanceId Plugin 进程实例 UUID
- * @return 身份字段有效时返回 true
+ * @return route_key 与 instance_id 有效时返回 true
  */
-bool IsValidLeaseIdentity(const std::string& routeKey, const std::string& instanceId)
+bool IsValidRouteAndInstance(const std::string& routeKey, const std::string& instanceId)
 {
     return IsValidRouteKey(routeKey) && IsValidUuid(instanceId);
 }
@@ -205,8 +205,9 @@ void PluginRegService::RenewLease(google::protobuf::RpcController* controller,
 {
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
-    if (request == nullptr || !IsValidLeaseIdentity(request->route_key(), request->instance_id())) {
-        WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "续租身份不完整", response->mutable_status());
+    if (request == nullptr || !IsValidRouteAndInstance(request->route_key(), request->instance_id())) {
+        WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "续租缺少 route_key 或 instance_id",
+                    response->mutable_status());
         return;
     }
     if (!m_registrationPort->Renew(request->route_key(), request->instance_id(),
@@ -225,8 +226,9 @@ void PluginRegService::UnregisterPlugin(google::protobuf::RpcController* control
 {
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
-    if (request == nullptr || !IsValidLeaseIdentity(request->route_key(), request->instance_id())) {
-        WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "注销身份不完整", response->mutable_status());
+    if (request == nullptr || !IsValidRouteAndInstance(request->route_key(), request->instance_id())) {
+        WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "注销缺少 route_key 或 instance_id",
+                    response->mutable_status());
         return;
     }
     if (!m_registrationPort->Unregister(request->route_key(), request->instance_id())) {
