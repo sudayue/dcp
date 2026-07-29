@@ -22,10 +22,11 @@
 
 ```bash
 # 从发布包安装（推荐）
-sudo ./scripts/deploy/install.sh --package build/dist/dcp-standalone-*.tar.gz --prefix /opt/dcp --force
+sudo ./scripts/deploy/install.sh --package build/dist/dcp-standalone-*.tar.gz --prefix /opt --force
 
 # 从构建树安装（开发机）
 ./scripts/deploy/install.sh standalone release --prefix /tmp/dcp-test
+# 实际安装目录为 /tmp/dcp-test/dcp
 ```
 
 ### 手动启停（非 systemd 环境）
@@ -65,7 +66,7 @@ sudo systemctl stop dcp 2>/dev/null || true
 sudo systemctl disable dcp 2>/dev/null || true
 sudo rm -f /etc/systemd/system/dcp.service
 sudo systemctl daemon-reload
-sudo /opt/dcp/uninstall.sh --prefix /opt/dcp --force
+sudo /opt/dcp/uninstall.sh --prefix /opt --force
 ```
 
 ---

@@ -40,7 +40,7 @@ scripts/
 
 | 脚本 | 用途 | 用法 |
 |------|------|------|
-| `install.sh` | 安装到指定前缀（从构建树或 tarball） | `./install.sh --package <tarball> --prefix /opt/dcp` |
+| `install.sh` | 安装到父前缀下的 `dcp/`（从构建树或 tarball） | `./install.sh --prefix /opt` |
 | `uninstall.sh` | 根据安装清单卸载 | `./uninstall.sh --prefix /opt/dcp` |
 | `start.sh` | 启动脚本（自检测位置、预解压、Standalone 自动重启） | `$PREFIX/bin/start.sh s` |
 | `stop.sh` | 停止脚本 | `$PREFIX/bin/stop.sh` |
@@ -52,7 +52,7 @@ scripts/
 # 目标机上
 tar xzf start.sh-x.x.x-release-x86_64.tar.gz
 cd start.sh-x.x.x-release-x86_64
-sudo ./install.sh --prefix /opt/dcp
+sudo ./install.sh --prefix /opt
 
 # 放入已审核并解压的模型包
 cp -a my-model /opt/dcp/plugins/models/installed/

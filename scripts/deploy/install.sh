@@ -9,7 +9,7 @@
 #   ./scripts/deploy/install.sh standalone  [debug|release] [选项]
 #
 # 选项:
-#   --prefix <dir>   安装前缀（默认 /usr/local/dcp）
+#   --prefix <dir>   父前缀（默认 /usr/local，实际安装到 <dir>/dcp）
 #   --dry-run        预览模式，不实际操作
 #   --force          覆盖已存在文件，不提示确认
 #   -h, --help       显示帮助
@@ -20,7 +20,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ARCH="$(uname -m)"
 
 # 全局状态
-PREFIX="/usr/local/dcp"
+PREFIX="/usr/local"
 FORCE=false
 INSTALL_MODE=""             # 自动检测（standalone | distributed）
 BUILD_MODE="release"        # debug | release
@@ -38,7 +38,8 @@ usage() {
   ./install.sh [选项]                           # 在已解压的发布包目录内运行（自动检测）
 
 选项:
-  --prefix <dir>           安装前缀（默认 /usr/local/dcp）
+  --prefix <dir>           父前缀（默认 /usr/local，实际安装到 <dir>/dcp）
+                           兼容直接传入以 dcp 结尾的最终安装目录
   --mode standalone|distributed  从构建树安装时指定部署模式
   --build-type debug|release  从构建树安装时指定构建类型（默认 release）
   --force                  覆盖已存在文件，不提示确认
@@ -48,8 +49,8 @@ usage() {
 
 示例:
   ./install.sh                                           # 构建树 release 安装
-  ./install.sh --build-type debug --prefix /opt/dcp      # 构建树 debug 安装
-  cd dcp-standalone-*/ && ./install.sh --prefix /opt/dcp # 解压后直接安装
+  ./install.sh --build-type debug --prefix /opt          # 安装到 /opt/dcp
+  cd dcp-standalone-*/ && ./install.sh --prefix /opt/dcp # 兼容显式最终目录
 EOF
     exit 0
 }
@@ -575,6 +576,7 @@ parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --prefix)
+                [[ $# -ge 2 && -n "${2:-}" ]] || die "--prefix 需要非空目录参数"
                 PREFIX="$2"
                 shift 2
                 ;;
@@ -644,8 +646,17 @@ parse_args() {
         echo "自动检测: 模式=${INSTALL_MODE}, 构建类型=${BUILD_MODE}"
     fi
 
-    # 规范化前缀路径
-    PREFIX="$(cd "${PREFIX}" 2>/dev/null && pwd || echo "${PREFIX}")"
+    # --prefix 表示父前缀；兼容历史调用方直接传入以 dcp 结尾的最终目录。
+    local requestedPrefix="${PREFIX}"
+    if [[ "${requestedPrefix}" != "/" ]]; then
+        requestedPrefix="${requestedPrefix%/}"
+    fi
+    if [[ "$(basename "${requestedPrefix}")" == "dcp" ]]; then
+        PREFIX="${requestedPrefix}"
+    else
+        PREFIX="${requestedPrefix}/dcp"
+    fi
+    PREFIX="$(readlink -m "${PREFIX}")"
 }
 
 parse_args "$@"

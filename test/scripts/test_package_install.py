@@ -91,10 +91,12 @@ class PackageInstallTest(unittest.TestCase):
     def test_fresh_install_preserves_authority_database_on_upgrade(self):
         """新装复制权威库，升级保留现场记录且不预创建运行库。"""
         package_root = self._extract_package(self._find_package("dcp-standalone-1.0.0-debug-"))
-        install_prefix = self.temp_path / "install prefix"
-        install_command = [str(package_root / "install.sh"), "--prefix", str(install_prefix)]
+        install_root = self.temp_path / "install root"
+        install_prefix = install_root / "dcp"
+        install_command = [str(package_root / "install.sh"), "--prefix", str(install_root)]
         subprocess.run(install_command, cwd=package_root, check=True)
 
+        self.assertFalse((install_root / "bin").exists())
         authority_database = install_prefix / "data" / "plugin.db"
         self.assertTrue(authority_database.is_file())
         self.assertFalse((install_prefix / "data" / "plugin_runtime.db").exists())
@@ -106,7 +108,11 @@ class PackageInstallTest(unittest.TestCase):
             )
             database.execute("INSERT INTO model_info(plugin_id, function_type) VALUES(100, 'CUSTOM')")
 
-        subprocess.run(install_command + ["--force"], cwd=package_root, check=True)
+        subprocess.run(
+            [str(package_root / "install.sh"), "--prefix", str(install_prefix), "--force"],
+            cwd=package_root,
+            check=True,
+        )
         with sqlite3.connect(authority_database) as database:
             self.assertEqual(
                 "现场模型",
@@ -114,12 +120,21 @@ class PackageInstallTest(unittest.TestCase):
             )
             self.assertEqual("ok", database.execute("PRAGMA integrity_check").fetchone()[0])
 
+        subprocess.run(
+            [str(install_prefix / "uninstall.sh"), "--prefix", str(install_root), "--force"],
+            cwd=package_root,
+            check=True,
+        )
+        self.assertTrue(install_root.is_dir())
+        self.assertFalse(install_prefix.exists())
+
     def test_runtime_database_is_created_only_after_standalone_starts(self):
         """安装不预创建运行库，Standalone 启动后才创建。"""
         package_root = self._extract_package(self._find_package("dcp-standalone-1.0.0-debug-"))
-        install_prefix = self.temp_path / "runtime install"
+        install_root = self.temp_path / "runtime root"
+        install_prefix = install_root / "dcp"
         subprocess.run(
-            [str(package_root / "install.sh"), "--prefix", str(install_prefix)], cwd=package_root, check=True
+            [str(package_root / "install.sh"), "--prefix", str(install_root)], cwd=package_root, check=True
         )
         runtime_database = install_prefix / "data" / "plugin_runtime.db"
         self.assertFalse(runtime_database.exists())

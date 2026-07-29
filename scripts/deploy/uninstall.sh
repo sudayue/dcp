@@ -7,7 +7,7 @@
 #   dcpctl uninstall [--force]
 #
 # 选项:
-#   --prefix <dir>   安装前缀（默认自动检测）
+#   --prefix <dir>   父前缀或最终 DCP 目录（默认自动检测）
 #   --force          跳过确认提示，直接卸载
 #   -h, --help       显示帮助
 #
@@ -28,13 +28,13 @@ usage() {
 执行 rm -rf 彻底删除。
 
 选项:
-  --prefix <dir>   安装前缀（默认自动检测）
+  --prefix <dir>   父前缀或最终 DCP 目录（默认自动检测）
   --force          跳过确认提示，直接卸载
   -h, --help       显示帮助
 
 示例:
   dcpctl uninstall                   # 交互式卸载
-  dcpctl uninstall --prefix /opt/dcp --force
+  dcpctl uninstall --prefix /opt --force
 EOF
     exit 0
 }
@@ -141,9 +141,13 @@ uninstall() {
     fi
 
     # === 删除 dcpctl 符号链接 ===
-    if [[ -L "/usr/local/bin/dcpctl" ]]; then
-        rm -f /usr/local/bin/dcpctl
-        echo "  已移除 /usr/local/bin/dcpctl"
+    if [[ -L "/usr/local/bin/dcpctl" ]] &&
+        [[ "$(readlink -f /usr/local/bin/dcpctl 2>/dev/null || true)" == "${PREFIX}/bin/dcpctl" ]]; then
+        if rm -f /usr/local/bin/dcpctl 2>/dev/null; then
+            echo "  已移除 /usr/local/bin/dcpctl"
+        else
+            warn "无法移除 /usr/local/bin/dcpctl，请手动检查"
+        fi
     fi
 
     # === 删除安装目录 ===
@@ -166,6 +170,7 @@ auto_detect_prefix
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --prefix)
+            [[ $# -ge 2 && -n "${2:-}" ]] || die "--prefix 需要非空目录参数"
             PREFIX="$2"
             shift 2
             ;;
@@ -182,7 +187,18 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# 规范化前缀
-PREFIX="${PREFIX%/}"
+# 规范化安装目录。自动检测和显式 dcp 目录保持不变，父前缀自动追加 dcp。
+REQUESTED_PREFIX="${PREFIX}"
+if [[ "${REQUESTED_PREFIX}" != "/" ]]; then
+    REQUESTED_PREFIX="${REQUESTED_PREFIX%/}"
+fi
+if [[ "$(basename "${REQUESTED_PREFIX}")" == "dcp" ]]; then
+    PREFIX="${REQUESTED_PREFIX}"
+elif [[ -f "${REQUESTED_PREFIX}/conf/dcp.yaml" ]]; then
+    die "检测到 DCP 被旧版安装器直接铺到共享目录 ${REQUESTED_PREFIX}；为避免误删其他软件，请按迁移说明精确清理"
+else
+    PREFIX="${REQUESTED_PREFIX}/dcp"
+fi
+PREFIX="$(readlink -m "${PREFIX}")"
 
 uninstall

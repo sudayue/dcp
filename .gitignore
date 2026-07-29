@@ -97,4 +97,5 @@ docs/paper.md
 .agents/
 .claude/
 .planning/
+plan/
 skills-lock.json
