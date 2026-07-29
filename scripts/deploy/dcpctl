@@ -184,6 +184,9 @@ cmd_restart() {
 # PID 从 pgrep 获取，端口从 ss 获取，uptime 从 ps etime 获取。
 # standalone 在线时隐藏分布式行。
 cmd_status() {
+    local service_width=12
+    local status_width=16
+
     if [[ -n "$SVC" ]] && [[ "$SVC" == "plugins" ]]; then
         exec "${PREFIX}/bin/dcp-plugins" status "${EXTRA[@]}"
     fi
@@ -224,13 +227,14 @@ cmd_status() {
         local name="$1" pid="$2" port="$3"
         if [[ -n "$pid" && "$pid" != "-" ]]; then
             local uptime; uptime=$(_get_uptime "$pid")
-            printf "%-20s \033[32m%-28s\033[0m %-8s %s\n" "$name" "$uptime" "$pid" "$port"
+            printf "%-${service_width}s \033[32m%-${status_width}s\033[0m %-8s %s\n" \
+                "$name" "$uptime" "$pid" "$port"
         else
-            printf "\033[2m%-20s %-28s %-8s %s\033[0m\n" "$name" "Down" "-" "-"
+            printf "\033[2m%-${service_width}s %-${status_width}s %-8s %s\033[0m\n" "$name" "Down" "-" "-"
         fi
     }
 
-    printf "%-20s %-28s %-8s %s\n" "SERVICE" "STATUS" "PID" "PORT"
+    printf "%-${service_width}s %-${status_width}s %-8s %s\n" "SERVICE" "STATUS" "PID" "PORT"
 
     # --- Standalone ---
     if [[ -z "$SVC" ]] || [[ "$SVC" == "standalone" ]]; then

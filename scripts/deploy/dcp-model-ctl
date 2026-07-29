@@ -542,6 +542,7 @@ do_status() {
 
     local -a lines=()
     local max_name_width=4
+    local max_status_width=6
 
     while IFS='|' read -r name base_dir; do
         [[ -z "$name" ]] && continue
@@ -558,6 +559,7 @@ do_status() {
                 instance_id=$(grep -oP 'instance_id=\K[0-9a-fA-F-]{36}' "${LOG_DIR}/${name}.log" 2>/dev/null | tail -1 || true)
                 plugin_id=$(_registered_plugin_id "${port}" "${instance_id}")
                 status="Up $(_model_uptime "$pid_file" "$pid")"
+                [[ ${#status} -gt ${max_status_width} ]] && max_status_width=${#status}
                 lines+=("ALIVE|${name}|model|${status}|${pid}|${port}|${plugin_id}")
                 running=$((running + 1))
             else
@@ -569,6 +571,7 @@ do_status() {
                 else
                     status="Exited (${exit_code})"
                 fi
+                [[ ${#status} -gt ${max_status_width} ]] && max_status_width=${#status}
                 lines+=("DEAD|${name}|model|${status}|${pid}|${port}|-")
                 dead=$((dead + 1))
             fi
@@ -579,7 +582,7 @@ do_status() {
     done < <(find_models)
 
     local name_width=$((max_name_width + 4))
-    local status_width=32
+    local status_width=$((max_status_width + 2))
 
     printf "%-${name_width}s %-6s %-${status_width}s %-8s %-6s %s\n" \
         "NAME" "TYPE" "STATUS" "PID" "PORT" "PLUGINID"
