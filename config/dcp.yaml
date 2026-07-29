@@ -1,108 +1,23 @@
-# DCP 统一配置文件
-# 配置优先级：YAML 配置 > 各进程 Options 的代码默认值
-#
-# Master / Worker / Standalone 三种进程模式共用此文件，
-# 每个进程按需读取自己对应的配置段。
-# 唯一的 CLI 参数是 --config=<path> 指定此文件的位置。
-#
-# 以下路径由安装结构固定，唯一定义在 src/plugin/PluginConstants.h：
-#   kPluginDir             = "./plugins"
-# 注：PluginHost 可执行文件（libexec/dcp_plugin_host）与 ZIP 算法包宿主
-# （libexec/dcp_model_host）由启动脚本以 CLI 参数传入，不在本文件定义。
-#
-# 端口同步警告：
-#   standalone.port 的值与 docker-compose / .env 中 DCP_PORT 必须一致。
-#   修改端口时同步更新 docker-compose 的 DCP_PORT 变量或 .env 文件。
+# DCP 用户配置
+# 未列出的超时、重试、租约、队列、容量和数据库路径均使用代码内生产默认值。
+# Master / Worker / Standalone 共用此文件，各进程只读取自己的配置段。
 
-# ---------------------------------------------------------------------------
-# Master 进程配置
-# ---------------------------------------------------------------------------
 master:
   port: 8710
   worker_control_port: 8711
-  channel:
-    connect_timeout_ms: 3000
-    timeout_ms: 120000
-    max_retry: 3
-  worker_directory:
-    snapshot_ttl_ms: 45000
-    first_snapshot_grace_period_ms: 45000
-  job_registry:
-    terminal_retention_ms: 3600000
-    max_terminal_jobs: 10000
-    max_result_bytes_per_job: 8388608
-    max_total_result_bytes: 268435456
-    cleanup_batch_size: 256
 
-# ---------------------------------------------------------------------------
-# Worker 进程配置
-# ---------------------------------------------------------------------------
 worker:
   master_control_address: "127.0.0.1:8711"
   endpoint: "127.0.0.1:8720"
   max_concurrency: 4
-  plugin_runtime_database_path: "data/plugin_runtime.db"
-  # 回环地址始终允许；跨容器部署按需增加精确主机或以点开头的 DNS 后缀。
-  allowed_plugin_endpoint_hosts: []
-  # 插件租约 TTL 与健康探测周期（ms）。生产默认 30s；插件按 TTL/3 自续租，
-  # 故调小不会误驱逐健康插件，仅加速崩溃插件的回收。测试环境可设 2000 以缩短用例耗时。
-  plugin_lease_ttl_ms: 30000
-  health_probe_interval_ms: 30000
-  control_plane:
-    connect_timeout_ms: 1000
-    rpc_timeout_ms: 3000
-    max_retry: 3
-    health_check_timeout_ms: 500
-  plugin_rpc:
-    connect_timeout_ms: 3000
-    timeout_ms: 120000
-    max_retry: 0
-  handshake:
-    max_attempts: 10
-    attempt_timeout_ms: 2000
-    total_budget_ms: 20000
-    retry_delay_ms: 50
-  task_monitor:
-    poll_interval_ms: 200
-    max_concurrency: 4
-    max_queries_per_cycle: 256
-    query_failure_threshold: 2
-  health_probe:
-    rpc_timeout_ms: 1000
-    max_concurrency: 4
-  snapshot_reporter:
-    debounce_ms: 200
-    heartbeat_interval_ms: 10000
-    initial_backoff_ms: 1000
-    max_backoff_ms: 30000
-  job_event_dispatcher:
-    max_pending_jobs: 1024
-    retry_delay_ms: 200
-    rpc_timeout_ms: 500
-    stop_flush_budget_ms: 500
 
-# ---------------------------------------------------------------------------
-# Standalone 进程配置
-# ---------------------------------------------------------------------------
 standalone:
   port: 8710
-  plugin_runtime_database_path: "data/plugin_runtime.db"
-  allowed_plugin_endpoint_hosts: []
-  plugin_lease_ttl_ms: 30000
-  health_probe_interval_ms: 30000
 
-# ---------------------------------------------------------------------------
-# 插件配置
-# ---------------------------------------------------------------------------
 plugin:
-  # PluginHost 主动注册和续租的 Worker 地址；分布式部署时改为 Worker RPC endpoint。
+  # 传统 PluginHost 的注册目标；ModelHost 由启动脚本显式传入。
   worker_endpoint: "127.0.0.1:8710"
 
-# ---------------------------------------------------------------------------
-# 日志配置（所有进程共用；日志文件路径由各进程固定，如 ./logs/master.log）
-# ---------------------------------------------------------------------------
 logging:
   level: "INFO"
-  max_size: 52428800    # 单文件最大字节（50MB），超限轮转
-  max_files: 5          # 保留归档份数（明文轮转）
-  console: false        # 默认仅文件；前台调试时设 true 同时输出终端
+  console: false

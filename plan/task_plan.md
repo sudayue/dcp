@@ -44,6 +44,7 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 | Phase 4 | plugin_runtime.db 整改（0401~0405） | 完成 |
 | Phase 5 | 打包部署与目录收口（0501~0507） | 完成 |
 | Phase 6 | 完整测试与历史清理（0601~0606） | 完成 |
+| Phase 7 | 外部 Catalog 边界修复与默认配置精简 | 完成 |
 
 > 每 Phase 完成标准、建议提交拆分见方案文档 §10、§10.1；阶段测试门槛见 §11.3。
 > 每 Phase 必须：构建通过（`./scripts/build.sh`）、全量测试通过（`./scripts/run_tests.sh`）、clang-format、无新增警告。
@@ -155,3 +156,10 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
    不再制造额外身份别名。
 3. plugin.db 提升为 Schema v2；ModelRegistry 明确拒绝 v1，发布说明要求部署前离线迁移。
 4. 术语门禁、Debug 构建和全量 47 项测试均通过，本计划完成。
+
+## 9. Phase 7 外部 Catalog 边界与配置模板（2026-07-29）
+
+1. 将 `config/PROPOGATION.json` 精确恢复到外部提交 `d554927` 的字段格式，不再修改外部契约。
+2. `plugin.db` 继续只由已审核的 `plugin_data.sql` 生成；测试不要求外部 Catalog 使用 DCP 内部字段名。
+3. `config/dcp.yaml` 只展示用户常用的网络、并发和日志项；高级参数继续使用代码默认值，加载能力保留。
+4. 执行配置单测、脚本测试、构建与全量回归后提交。

@@ -1,6 +1,6 @@
 -- DCP 插件权威数据库基线数据（对应整改方案 §5.2）
--- 来源：config/PROPOGATION.json 的 models 中 plugin_id 1-13 共 13 条正式模型。
--- plugin_id=14 为测试占桩（name 为字符串 "14"），不导入。
+-- 来源：外部 config/PROPOGATION.json 的 models 中 id 1-13 共 13 条正式模型。
+-- 外部 id=14 为测试占桩（name 为字符串 "14"），不导入。
 -- 版本号统一去除前导 V/v（如 V1.5 -> 1.5）；plugin_id 使用已审核的显式基线值。
 -- 不导入 freqs / datas / bathy_depths（不参与 plugin_id 分配）。
 

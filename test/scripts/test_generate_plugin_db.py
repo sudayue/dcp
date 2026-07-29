@@ -167,7 +167,7 @@ class TestPluginBaselineData(PluginDbTestBase):
         """DATA-03：代表性 plugin_id 1、5、13 的 name/version 与当前基线一致。"""
         with open(CATALOG_JSON, "r", encoding="utf-8") as f:
             propagation_config = json.load(f)
-        expected = {int(model["plugin_id"]): model for model in propagation_config["models"]}
+        expected = {int(model["id"]): model for model in propagation_config["models"]}
 
         self.execute_schema_and_data()
         conn = self.connect()

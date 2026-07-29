@@ -208,6 +208,8 @@ class PackageInstallTest(unittest.TestCase):
                 relative_path = path.relative_to(ROOT_DIRECTORY)
                 if relative_path.parts[:2] == ("docs", "model_info"):
                     continue
+                if relative_path == pathlib.Path("config/PROPOGATION.json"):
+                    continue
                 try:
                     content = path.read_text(encoding="utf-8")
                 except UnicodeDecodeError:

@@ -97,3 +97,11 @@
 - `ModelIdentity`、`identityVersion` 和 `PluginRouteIdentity` 会让代码继续形成额外身份词汇；前两者分别收敛为
   直接 `pluginId` 结果和 `modelVersion`，后者按真实用途命名为 `PluginInstanceSnapshot`。
 - `PluginInstanceSnapshot` 只承载后台 RPC 的乐观并发条件，不是对外协议字段，也不构成新的身份概念。
+
+## 2026-07-29 外部 Catalog 与配置模板影响域
+
+- `config/PROPOGATION.json` 是外部提供的 Catalog，`d554927` 原始字段为 `models[].id` 与
+  `datas[].model_id`；它不属于 DCP 正式协议，不能反向改名。
+- 运行时、打包和安装均不读取该 Catalog；`plugin.db` 由 `plugin_schema.sql + plugin_data.sql` 生成。
+- `dcp.yaml` 中所有高级策略字段均由 Options 提供生产默认值，加载器使用 `YamlReader::Fill`，字段缺失时保留默认值。
+- 模板应保留部署拓扑和常用运维项，移除数据库固定路径、白名单、租约、重试、超时、队列和容量等默认参数展示。

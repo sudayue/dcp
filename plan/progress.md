@@ -202,3 +202,13 @@ Phase 0：本地完成（构建/测试/冒烟/指纹基线）；生产 plugins.d
 - plugin.db Schema 从 v1 提升为 v2，生成器、ModelRegistry、安装验收与发布说明同步；v1 被明确拒绝。
 - 更新 CLAUDE 与正式文档中的过时 ModelManager/RegisterModel 描述，术语门禁覆盖相关别名。
 - `./scripts/build.sh` 通过且无新增警告；`./scripts/run_tests.sh` 全量 47/47 通过（34.23s）。
+
+## Phase 7 外部 Catalog 与配置模板收敛（2026-07-29）
+
+- 已确认 `PROPOGATION.json` 被错误纳入内部术语改名范围；开始恢复外部原始字段。
+- 已核对 Master、Worker、Standalone、PluginHost 和日志加载器：缺失字段均使用 Options 默认值。
+- 配置模板目标收敛为网络拓扑、并发及日志常用项，不删除高级配置加载能力。
+- `PROPOGATION.json` 已逐字节恢复到 `d554927`：`models[].id` 14 处、`datas[].model_id` 114 处。
+- `dcp.yaml` 从 108 行精简为 23 行；按用户确认同时移除默认白名单展示，只保留常用部署项。
+- 数据库生成测试 15/15、Master/Worker/Standalone/PluginHost 配置测试 4/4 通过。
+- `./scripts/build.sh` 通过且无新增警告；`./scripts/run_tests.sh` 全量 47/47 通过（28.45s）。
