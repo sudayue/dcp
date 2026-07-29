@@ -220,6 +220,51 @@ _model_uptime() {
     fi
 }
 
+_registered_plugin_id() {
+    local port="$1"
+    local instance_id="$2"
+    local runtime_database="${DCP_HOME}/data/plugin_runtime.db"
+    if [[ ! "${port}" =~ ^[0-9]+$ ]] || [[ ! "${instance_id}" =~ ^[0-9a-fA-F-]{36}$ ]] || \
+        [[ ! -f "${runtime_database}" ]]; then
+        echo "-"
+        return
+    fi
+
+    local plugin_id=""
+    if command -v sqlite3 >/dev/null 2>&1; then
+        plugin_id=$(sqlite3 -readonly -cmd ".timeout 200" "${runtime_database}" \
+            "SELECT plugin_id FROM plugin_runtime WHERE plugin_id > 0 AND instance_id = '${instance_id}' AND rpc_endpoint IN ('0.0.0.0:${port}', '127.0.0.1:${port}') LIMIT 1;" \
+            2>/dev/null || true)
+    elif command -v python3 >/dev/null 2>&1; then
+        plugin_id=$(python3 - "${runtime_database}" "${port}" "${instance_id}" 2>/dev/null <<'PY' || true
+import sqlite3
+import sys
+
+database_path = sys.argv[1]
+port = sys.argv[2]
+instance_id = sys.argv[3]
+connection = sqlite3.connect(f"file:{database_path}?mode=ro", uri=True, timeout=0.2)
+try:
+    row = connection.execute(
+        "SELECT plugin_id FROM plugin_runtime "
+        "WHERE plugin_id > 0 AND instance_id = ? AND rpc_endpoint IN (?, ?) LIMIT 1",
+        (instance_id, f"0.0.0.0:{port}", f"127.0.0.1:{port}"),
+    ).fetchone()
+    if row is not None:
+        print(row[0])
+finally:
+    connection.close()
+PY
+        )
+    fi
+
+    if [[ "${plugin_id}" =~ ^[1-9][0-9]*$ ]]; then
+        echo "${plugin_id}"
+    else
+        echo "-"
+    fi
+}
+
 # ============================================================================
 # _collect_models — 收集模型信息到关联数组
 # ============================================================================
@@ -506,12 +551,14 @@ do_status() {
 
         local pid_file="${PID_DIR}/${name}.pid"
         if [[ -f "$pid_file" ]]; then
-            local pid port status
+            local pid port instance_id plugin_id status
             pid=$(head -1 "$pid_file")
             port=$(grep -oP 'port=\K\d+' "$pid_file" 2>/dev/null || echo "-")
             if _is_model_process "${pid}" "${base_dir}"; then
+                instance_id=$(grep -oP 'instance_id=\K[0-9a-fA-F-]{36}' "${LOG_DIR}/${name}.log" 2>/dev/null | tail -1 || true)
+                plugin_id=$(_registered_plugin_id "${port}" "${instance_id}")
                 status="Up $(_model_uptime "$pid_file" "$pid")"
-                lines+=("ALIVE|${name}|model|${status}|${pid}|${port}")
+                lines+=("ALIVE|${name}|model|${status}|${pid}|${port}|${plugin_id}")
                 running=$((running + 1))
             else
                 local exit_code exited_at
@@ -522,11 +569,11 @@ do_status() {
                 else
                     status="Exited (${exit_code})"
                 fi
-                lines+=("DEAD|${name}|model|${status}|${pid}|${port}")
+                lines+=("DEAD|${name}|model|${status}|${pid}|${port}|-")
                 dead=$((dead + 1))
             fi
         else
-            lines+=("UNKNOWN|${name}|model|-|-|-")
+            lines+=("UNKNOWN|${name}|model|-|-|-|-")
             unknown=$((unknown + 1))
         fi
     done < <(find_models)
@@ -534,23 +581,23 @@ do_status() {
     local name_width=$((max_name_width + 4))
     local status_width=32
 
-    printf "%-${name_width}s %-6s %-${status_width}s %-8s %-6s\n" \
-        "NAME" "TYPE" "STATUS" "PID" "PORT"
+    printf "%-${name_width}s %-6s %-${status_width}s %-8s %-6s %s\n" \
+        "NAME" "TYPE" "STATUS" "PID" "PORT" "PLUGINID"
 
     for line_data in "${lines[@]}"; do
-        IFS='|' read -r ltype name mtype status pid port <<< "$line_data"
+        IFS='|' read -r ltype name mtype status pid port plugin_id <<< "$line_data"
         case "$ltype" in
             ALIVE)
-                printf "%-${name_width}s %-6s \033[32m%-${status_width}s\033[0m %-8s %-6s\n" \
-                    "$name" "$mtype" "$status" "$pid" "$port"
+                printf "%-${name_width}s %-6s \033[32m%-${status_width}s\033[0m %-8s %-6s %s\n" \
+                    "$name" "$mtype" "$status" "$pid" "$port" "$plugin_id"
                 ;;
             DEAD)
-                printf "%-${name_width}s %-6s \033[31m%-${status_width}s\033[0m %-8s %-6s\n" \
-                    "$name" "$mtype" "$status" "$pid" "$port"
+                printf "%-${name_width}s %-6s \033[31m%-${status_width}s\033[0m %-8s %-6s %s\n" \
+                    "$name" "$mtype" "$status" "$pid" "$port" "$plugin_id"
                 ;;
             *)
-                printf "\033[2m%-${name_width}s %-6s %-${status_width}s %-8s %-6s\033[0m\n" \
-                    "$name" "$mtype" "$status" "$pid" "$port"
+                printf "\033[2m%-${name_width}s %-6s %-${status_width}s %-8s %-6s %s\033[0m\n" \
+                    "$name" "$mtype" "$status" "$pid" "$port" "$plugin_id"
                 ;;
         esac
     done

@@ -4,6 +4,7 @@
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -54,6 +55,7 @@ with open(os.environ["DCP_CTL_ARGS_FILE"], "w", encoding="utf-8") as output_file
 if "--verify" in sys.argv:
     sys.exit(0)
 
+print("准备插件注册: instance_id=123e4567-e89b-42d3-a456-426614174000", flush=True)
 signal.signal(signal.SIGTERM, lambda _signal, _frame: sys.exit(0))
 while True:
     time.sleep(0.1)
@@ -113,6 +115,78 @@ while True:
             arguments = json.load(arguments_file)
         self.assertIn("--verify", arguments)
         self.assertIn("--plugin_db", arguments)
+
+    def test_status_displays_registered_plugin_id(self):
+        """status 从运行态数据库显示已注册插件的 plugin_id。"""
+        environment = os.environ.copy()
+        environment["DCP_CTL_ARGS_FILE"] = self.arguments_path
+        environment["DCP_REGISTER_TO"] = "127.0.0.1:18720"
+        control_script = os.path.join(self.control_directory, "dcp-model-ctl")
+        supervisor = subprocess.Popen(
+            ["bash", control_script, "start", "sample model"],
+            env=environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+        def stop_supervisor():
+            if supervisor.poll() is None:
+                supervisor.terminate()
+            try:
+                supervisor.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                supervisor.kill()
+                supervisor.communicate()
+
+        self.addCleanup(stop_supervisor)
+        pid_file = os.path.join(self.install_root, "plugins", "models", "run", "sample model.pid")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not os.path.exists(pid_file):
+            if supervisor.poll() is not None:
+                standard_output, standard_error = supervisor.communicate()
+                self.fail(standard_output + standard_error)
+            time.sleep(0.05)
+        self.assertTrue(os.path.exists(pid_file))
+
+        runtime_database = os.path.join(self.install_root, "data", "plugin_runtime.db")
+        with sqlite3.connect(runtime_database) as connection:
+            connection.execute(
+                "CREATE TABLE plugin_runtime ("
+                "instance_id TEXT PRIMARY KEY, plugin_id INTEGER NOT NULL, "
+                "rpc_endpoint TEXT NOT NULL, updated_at TEXT NOT NULL)"
+            )
+            connection.execute(
+                "INSERT INTO plugin_runtime VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
+                ("123e4567-e89b-42d3-a456-426614174999", 99, "0.0.0.0:8721"),
+            )
+
+        stale_status = subprocess.run(
+            ["bash", control_script, "status", "sample model"],
+            env=environment,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertIn("PLUGINID", stale_status.stdout)
+        stale_plugin_row = next(line for line in stale_status.stdout.splitlines() if "sample model" in line)
+        self.assertEqual(stale_plugin_row.split()[-1], "-")
+
+        with sqlite3.connect(runtime_database) as connection:
+            connection.execute(
+                "INSERT INTO plugin_runtime VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
+                ("123e4567-e89b-42d3-a456-426614174000", 7, "0.0.0.0:8721"),
+            )
+
+        registered_status = subprocess.run(
+            ["bash", control_script, "status", "sample model"],
+            env=environment,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        plugin_row = next(line for line in registered_status.stdout.splitlines() if "sample model" in line)
+        self.assertEqual(plugin_row.split()[-1], "7")
 
 
 if __name__ == "__main__":

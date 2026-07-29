@@ -46,6 +46,8 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 | Phase 6 | 完整测试与历史清理（0601~0606） | 完成 |
 | Phase 7 | 外部 Catalog 边界修复与默认配置精简 | 完成 |
 | Phase 8 | 旧 HTTP 同步计算参数兼容 | 完成 |
+| Phase 9 | 安装前缀与遗留卸载修复 | 完成 |
+| Phase 10 | dcpctl 注册态 plugin_id 展示 | 完成 |
 
 > 每 Phase 完成标准、建议提交拆分见方案文档 §10、§10.1；阶段测试门槛见 §11.3。
 > 每 Phase 必须：构建通过（`./scripts/build.sh`）、全量测试通过（`./scripts/run_tests.sh`）、clang-format、无新增警告。
@@ -139,6 +141,9 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 | Phase 5 首次全量回归仍引用已重命名的 model-manager-ctl 测试路径 | 1 | 同步重命名既有测试及 CTest 目标，不新增测试套件 |
 | 临时包校验在包目录使用了仓库相对 tar 路径 | 1 | 回到仓库工作目录解压后继续校验，未改变业务实现 |
 | 最终 Standalone E2E 首次运行固定端口被占用 | 1 | Standalone E2E 改为运行时分配回环端口，真实 ModelHost 链路通过 |
+| Python unittest 模块路径被标准库 `test` 包遮蔽，无法导入 `test.scripts` | 1 | 改用测试脚本路径和类方法直接运行 |
+| 卸载临时安装时无条件删除其他安装的全局 dcpctl 软链 | 1 | 仅在软链目标属于当前待卸载目录时删除 |
+| 直接运行完整发布测试时沙箱禁止创建 socket | 1 | 不修改业务；使用项目标准全量测试门禁复核 |
 
 ## 7. Phase 6 收口结论（2026-07-29）
 
@@ -171,3 +176,17 @@ Model 插件启动前只读解析统一 `plugin_id > 0`，并以 plugin_id 完�
 2. `id` 仅在 HTTP Adapter 边界解释为 `plugin_id` 兼容别名，通过实时模型索引解析 `route_key` 后剥离。
 3. 复用现有同步计算链路；更新既有 HTTP 集成测试与正式接口文档，不扩展测试框架。
 4. 完成 clang-format、构建、全量测试和双轴代码复审后独立提交。
+
+## 11. Phase 9 安装前缀与遗留卸载修复（2026-07-29）
+
+1. `--prefix` 恢复为父前缀语义：`/opt` 安装到 `/opt/dcp`；显式 `/opt/dcp` 保持兼容。
+2. 更新既有正式包安装验收，锁定父前缀下不得直接出现 DCP 的 `bin/conf/lib`。
+3. 给出当前错误铺到 `/opt` 的精确卸载步骤，严禁删除 `/opt` 或影响 `/opt/containerd`。
+4. 完成脚本语法、安装验收、全量构建测试、双轴复审与独立提交。
+
+## 12. Phase 10 dcpctl 注册态 plugin_id 展示（2026-07-29）
+
+1. `dcpctl status` 与 `dcpctl status plugins` 的插件表增加 `PLUGINID` 列。
+2. 按当前进程的 `instance_id` 与监听端口读取 `plugin_runtime.db` 中成功注册的 `plugin_id`；无注册记录时显示 `-`。
+3. 更新既有控制脚本回归测试，不新增测试框架。
+4. 完成脚本语法、针对性测试、全量构建测试、双轴复审与独立提交。

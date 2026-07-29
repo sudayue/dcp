@@ -223,3 +223,19 @@ Phase 0：本地完成（构建/测试/冒烟/指纹基线）；生产 plugins.d
 - 双轴复审的规格轴通过；规范轴指出的测试变量缩写、多输出参数与必要边界覆盖均已整改。
 - 旧请求解析改为返回 `LegacyCalculateResolution`，不再传递四个输出参数；现有测试补充非法 id 与 404。
 - clang-format、`git diff --check` 和 Debug 全量构建通过且无新增警告；全量测试 47/47 通过（28.23s）。
+
+## Phase 9 安装前缀与遗留卸载修复（2026-07-29）
+
+- 已复现 `uninstall.sh --prefix /opt --force` 稳定返回“系统保留目录，拒绝执行”。
+- 已确认根因是安装端允许共享前缀直铺，加上卸载端删除整个前缀；不是 dcpctl 软链解析错误。
+- 开始先修改既有发布安装验收，使父前缀下直接铺设 DCP 文件的当前行为失败。
+- `--prefix` 已恢复父前缀语义，显式以 `dcp` 结尾的最终目录保持兼容；安装升级卸载聚焦验收通过。
+- 卸载只在全局 dcpctl 软链指向当前安装时删除，避免影响并存安装。
+
+## Phase 10 dcpctl 注册态 plugin_id 展示（2026-07-29）
+
+- 已确认插件状态表由 `dcp-model-ctl` 统一输出，`dcpctl status` 和 `dcpctl status plugins` 均复用该入口。
+- 已增加 `PLUGINID` 列，只从 `plugin_runtime.db` 按当前 `instance_id` 与运行端口读取成功注册的正数 `plugin_id`。
+- 已更新既有脚本测试，覆盖同端口旧实例显示 `-`、当前实例注册后显示 `plugin_id=7`。
+- 终审修复仅按端口查询的旧实例误报窗口；SQLite 两种读取路径均设置 200ms 锁等待。
+- `bash -n`、脚本测试、Debug 构建通过；`./scripts/run_tests.sh` 全量 47/47 通过（28.13s），双轴复审无剩余阻塞问题。

@@ -113,3 +113,17 @@
 - 旧版本曾将数值 `id` 直接拼接为 `model/<id>`；当前恢复应通过实时模型索引解析，避免绕过插件存在性与路由事实。
 - 用户要求的旧请求是扁平 JSON（`id` 与算法参数同级），不是后来短暂使用的 `input_payload` envelope。
 - 兼容字段 `id` 只允许存在于 HTTP Adapter 输入边界；转发前剥离，内部继续只使用 `plugin_id` 和 `route_key`。
+
+## 2026-07-29 安装前缀与遗留卸载影响域
+
+- 当前现场 `/usr/local/bin/dcpctl -> /opt/bin/dcpctl`，DCP 被直接铺到 `/opt`；`/opt/containerd` 是非 DCP 内容。
+- 安装脚本把 `--prefix` 直接作为最终目录且不拒绝共享系统目录，传 `/opt` 即写入 `/opt/bin`、`/opt/lib`。
+- `b1a3f6c` 删除 `install_manifest.txt` 并将卸载改为 `rm -rf PREFIX`；安全检查因而正确拒绝 `/opt`。
+- 官方文档与 Docker 布局均以 `/opt/dcp` 为最终目录；修复需兼容调用方已显式传 `/opt/dcp` 的形式。
+- 现存错误安装没有权威文件清单，不能自动递归删除共享前缀；只能按已核实的 DCP 相对路径精确清理。
+
+## 2026-07-29 dcpctl 注册态 plugin_id 展示影响域
+
+- `dcpctl status` 的插件表由 `dcp-model-ctl status` 生成，无需修改 dcpctl 的服务状态逻辑。
+- 成功注册记录的权威本地来源是 `data/plugin_runtime.db`；必须同时匹配当前 ModelHost 的 `instance_id` 与监听端点，避免端口复用时命中旧实例。
+- `model_info.json` 不包含 `plugin_id`，离线 `--verify` 的解析结果也不能代表已经向 Worker 注册成功。

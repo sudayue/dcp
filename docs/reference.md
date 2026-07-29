@@ -719,7 +719,7 @@ build/debug/plugins/
 
 ```bash
 # 安装
-./scripts/deploy/install.sh --package ./build/dist/dcp-<version>-<arch>.tar.gz --prefix /opt/dcp
+./scripts/deploy/install.sh --package ./build/dist/dcp-<version>-<arch>.tar.gz --prefix /opt
 
 # 启动
 /opt/dcp/bin/start.sh       # 本机 Master + Worker
@@ -731,7 +731,7 @@ build/debug/plugins/
 /opt/dcp/bin/stop.sh
 
 # 卸载
-./scripts/deploy/uninstall.sh --prefix /opt/dcp
+./scripts/deploy/uninstall.sh --prefix /opt
 ```
 
 ### 9. 排障
@@ -1477,10 +1477,10 @@ sudo useradd -r -s /sbin/nologin -d /opt/dcp dcp
 #### 5.3 执行安装
 
 ```bash
-# 安装到 /opt/dcp（默认）
-sudo ./install.sh --package /tmp/dcp-standalone-1.0.0-release-x86_64.tar.gz --prefix /opt/dcp --force
+# 以 /opt 为父前缀，安装到 /opt/dcp
+sudo ./install.sh --package /tmp/dcp-standalone-1.0.0-release-x86_64.tar.gz --prefix /opt --force
 
-# 安装到自定义路径
+# 以 /home/dcp/app 为父前缀，安装到 /home/dcp/app/dcp
 sudo ./install.sh --package /tmp/dcp-standalone-1.0.0-release-x86_64.tar.gz --prefix /home/dcp/app --force
 ```
 
@@ -1626,6 +1626,8 @@ DCP 不在应用层提供控制链路认证，跨主机部署须由外部传输�
 /opt/dcp/bin/dcp-plugins restart   # 重启所有插件
 /opt/dcp/bin/dcp-plugins watch     # 守护模式：持续监控，异常自动重启
 ```
+
+`status` 输出的 `PLUGINID` 通过当前进程的 `instance_id` 从 `data/plugin_runtime.db` 读取；插件尚未注册或运行态记录不可读时显示 `-`。
 
 ---
 
