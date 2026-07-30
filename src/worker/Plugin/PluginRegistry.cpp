@@ -129,6 +129,15 @@ PluginRegistrationResult PluginRegistry::Register(const PluginRegistrationClaim&
                 "同一 route_key 的实例描述不一致",
                 std::move(removedExpiredRoutes)};
     }
+    for (const auto& capability : normalizedClaim.functions) {
+        const auto capabilityIterator = m_funcToRoute.find(capability);
+        if (capabilityIterator != m_funcToRoute.end() && capabilityIterator->second != normalizedClaim.routeKey) {
+            return {PluginRegistrationStatus::kConflict,
+                    {},
+                    "capability 已被其他 route_key 占用",
+                    std::move(removedExpiredRoutes)};
+        }
+    }
     if (normalizedClaim.pluginId >= 0) {
         const auto modelIterator = m_pluginIdToRoute.find(normalizedClaim.pluginId);
         if (modelIterator != m_pluginIdToRoute.end() && modelIterator->second != normalizedClaim.routeKey) {

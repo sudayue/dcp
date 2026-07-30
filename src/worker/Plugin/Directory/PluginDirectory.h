@@ -1,23 +1,21 @@
 /**
- * @file PluginRuntimeDirectory.h
+ * @file PluginDirectory.h
  * @brief Worker 实时 Plugin 实例目录
  */
 
-#ifndef DCP_WORKER_PLUGIN_MANAGER_PLUGIN_RUNTIME_DIRECTORY_H
-#define DCP_WORKER_PLUGIN_MANAGER_PLUGIN_RUNTIME_DIRECTORY_H
+#ifndef DCP_WORKER_PLUGIN_DIRECTORY_PLUGIN_DIRECTORY_H
+#define DCP_WORKER_PLUGIN_DIRECTORY_PLUGIN_DIRECTORY_H
 
 #include <chrono>
 #include <cstdint>
 #include <functional>
-#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include <bthread/mutex.h>
 
-#include "Client/PluginChannelPool.h"
-#include "PluginRegistry.h"
+#include "Plugin/PluginRegistry.h"
 
 namespace dcp {
 
@@ -60,23 +58,22 @@ public:
 };
 
 /**
- * @brief 统一管理实时路由、租约、兼容索引和反向 Channel 生命周期
+ * @brief 统一管理实时路由、租约、兼容索引和内容 generation
  */
-class PluginRuntimeDirectory final : public PluginRegistrationPort
+class PluginDirectory final : public PluginRegistrationPort
 {
 public:
     using RemovedCallback = std::function<void(const PluginRemovedEvent&)>;
 
-    /** @brief 创建实时目录 @param registryOptions 路由索引策略 @param channelOptions Channel 策略 */
-    explicit PluginRuntimeDirectory(PluginRegistryOptions registryOptions = {},
-                                    PluginChannelPoolOptions channelOptions = {});
-    /** @brief 销毁实时目录及 Channel 池 */
-    ~PluginRuntimeDirectory() override = default;
+    /** @brief 创建实时目录 @param registryOptions 路由索引策略 */
+    explicit PluginDirectory(PluginRegistryOptions registryOptions = {});
+    /** @brief 销毁实时目录 */
+    ~PluginDirectory() override = default;
 
     /** @brief 禁止复制实时目录 */
-    PluginRuntimeDirectory(const PluginRuntimeDirectory&) = delete;
+    PluginDirectory(const PluginDirectory&) = delete;
     /** @brief 禁止复制赋值实时目录 */
-    PluginRuntimeDirectory& operator=(const PluginRuntimeDirectory&) = delete;
+    PluginDirectory& operator=(const PluginDirectory&) = delete;
 
     /** @brief 注册实例并推进内容 generation @return 类型化注册结果 */
     PluginRegistrationResult Register(const PluginRegistrationClaim& claim) override;
@@ -112,22 +109,17 @@ public:
     /** @brief 返回有效实例数量 */
     std::size_t Count() const;
 
-    /** @brief 获取或创建精确实例 Channel */
-    std::shared_ptr<PluginChannelEntry> GetOrCreateChannel(const PluginRoute& route);
-    /** @brief 返回缓存 Channel 数量 */
-    std::size_t ChannelCount() const;
-    /** @brief 清空实时路由与 Channel；仅用于停机 */
+    /** @brief 清空实时路由；仅用于停机 */
     void Clear();
 
     /** @brief 设置锁外实例移除回调 */
     void SetRemovedCallback(RemovedCallback callback);
 
 private:
-    /** @brief 在目录锁外完成 Channel 清理和实例移除通知 */
+    /** @brief 在目录锁外完成实例移除通知 */
     void CompleteRemoval(const PluginRoute& route, PluginRemovalReason reason);
 
     PluginRegistry m_registry;
-    PluginChannelPool m_channelPool;
     mutable bthread::Mutex m_projectionMutex;
     std::uint64_t m_sourceGeneration = 0;
     mutable bthread::Mutex m_callbackMutex;
@@ -136,4 +128,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_WORKER_PLUGIN_MANAGER_PLUGIN_RUNTIME_DIRECTORY_H
+#endif  // DCP_WORKER_PLUGIN_DIRECTORY_PLUGIN_DIRECTORY_H

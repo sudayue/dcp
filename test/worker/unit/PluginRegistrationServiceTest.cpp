@@ -1,5 +1,5 @@
 /**
- * @file PluginRegServiceTest.cpp
+ * @file PluginRegistrationServiceTest.cpp
  * @brief Plugin 单次注册握手合同测试
  */
 
@@ -12,7 +12,7 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "Plugin/PluginRegService.h"
+#include "Plugin/Registration/PluginRegistrationService.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {
@@ -85,14 +85,14 @@ dcp::worker::v1::RegisterPluginRequest MakeRequest()
     return request;
 }
 
-TEST(PluginRegServiceTest, DefaultHandshakeTimeoutIsThreeSeconds)
+TEST(PluginRegistrationServiceTest, DefaultHandshakeTimeoutIsThreeSeconds)
 {
     const PluginHandshakeOptions options;
 
     EXPECT_EQ(std::chrono::seconds(3), options.timeout);
 }
 
-TEST(PluginRegServiceTest, RegisterPluginAttemptsHandshakeOnlyOnce)
+TEST(PluginRegistrationServiceTest, RegisterPluginAttemptsHandshakeOnlyOnce)
 {
     RejectingPluginRuntimeService runtimeService;
     brpc::Server server;
@@ -102,9 +102,11 @@ TEST(PluginRegServiceTest, RegisterPluginAttemptsHandshakeOnlyOnce)
     ASSERT_EQ(0, server.Start("127.0.0.1:0", &serverOptions));
 
     RecordingRegistrationPort registrationPort;
+    PluginChannelPool channelPool;
+    PluginClient client(channelPool);
     PluginHandshakeOptions options;
     options.timeout = std::chrono::milliseconds(100);
-    PluginRegService service(&registrationPort, kDefaultPluginLeaseTtlMs, options);
+    PluginRegistrationService service(&registrationPort, client, kDefaultPluginLeaseTtlMs, options);
     auto request = MakeRequest();
     request.set_rpc_endpoint("127.0.0.1:" + std::to_string(server.listen_address().port));
     dcp::worker::v1::RegisterPluginResponse response;
@@ -118,7 +120,7 @@ TEST(PluginRegServiceTest, RegisterPluginAttemptsHandshakeOnlyOnce)
     server.Join();
 }
 
-TEST(PluginRegServiceTest, HandshakeReturnsUnavailableAtConfiguredDeadline)
+TEST(PluginRegistrationServiceTest, HandshakeReturnsUnavailableAtConfiguredDeadline)
 {
     SlowPluginRuntimeService runtimeService;
     brpc::Server server;
@@ -128,9 +130,11 @@ TEST(PluginRegServiceTest, HandshakeReturnsUnavailableAtConfiguredDeadline)
     ASSERT_EQ(0, server.Start("127.0.0.1:0", &serverOptions));
 
     RecordingRegistrationPort registrationPort;
+    PluginChannelPool channelPool;
+    PluginClient client(channelPool);
     PluginHandshakeOptions options;
     options.timeout = std::chrono::milliseconds(50);
-    PluginRegService service(&registrationPort, kDefaultPluginLeaseTtlMs, options);
+    PluginRegistrationService service(&registrationPort, client, kDefaultPluginLeaseTtlMs, options);
     auto request = MakeRequest();
     request.set_rpc_endpoint("127.0.0.1:" + std::to_string(server.listen_address().port));
     dcp::worker::v1::RegisterPluginResponse response;
@@ -147,12 +151,14 @@ TEST(PluginRegServiceTest, HandshakeReturnsUnavailableAtConfiguredDeadline)
     server.Join();
 }
 
-TEST(PluginRegServiceTest, HostNegativeOnePluginIdIsRejectedByValidation)
+TEST(PluginRegistrationServiceTest, HostNegativeOnePluginIdIsRejectedByValidation)
 {
     RecordingRegistrationPort registrationPort;
+    PluginChannelPool channelPool;
+    PluginClient client(channelPool);
     PluginHandshakeOptions options;
     options.timeout = std::chrono::milliseconds(10);
-    PluginRegService service(&registrationPort, kDefaultPluginLeaseTtlMs, options);
+    PluginRegistrationService service(&registrationPort, client, kDefaultPluginLeaseTtlMs, options);
 
     auto request = MakeRequest();
     request.mutable_plugin_descriptor()->set_plugin_id(-1);
@@ -164,12 +170,14 @@ TEST(PluginRegServiceTest, HostNegativeOnePluginIdIsRejectedByValidation)
     EXPECT_EQ(0, registrationPort.registerCount);
 }
 
-TEST(PluginRegServiceTest, HostPositivePluginIdAndCanonicalRoutePassValidation)
+TEST(PluginRegistrationServiceTest, HostPositivePluginIdAndCanonicalRoutePassValidation)
 {
     RecordingRegistrationPort registrationPort;
+    PluginChannelPool channelPool;
+    PluginClient client(channelPool);
     PluginHandshakeOptions options;
     options.timeout = std::chrono::milliseconds(10);
-    PluginRegService service(&registrationPort, kDefaultPluginLeaseTtlMs, options);
+    PluginRegistrationService service(&registrationPort, client, kDefaultPluginLeaseTtlMs, options);
 
     auto request = MakeRequest();
     request.set_route_key("host/20");

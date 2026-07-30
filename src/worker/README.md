@@ -12,16 +12,20 @@ Worker 接收 Plugin Process 主动注册，维护实时租约和多实例路由
 |---|---|---|
 | `WorkerApp` | `WorkerApp.*` | 生命周期状态机、阶段启动/逆序回滚和进程装配 |
 | `WorkerExecutionServiceImpl` | `Service/WorkerExecutionServiceImpl.*` | 实现 `StartTask`、`GetTask`、`CalculateTask` |
-| `WorkerComponent` | `WorkerComponent.*` | 组合插件目录、共享容量、任务协调和有限并发健康探测 |
+| `WorkerComponent` | `WorkerComponent.*` | R05 前的插件子组件组合、共享容量与任务协调 |
 | `ExecutionCapacity` | `Task/ExecutionCapacity.*` | 同步与异步执行共享的 Permit 准入和负载快照 |
 | `TaskCoordinator` | `Task/TaskCoordinator.*` | 固定插件实例、任务状态机、有界终态保留和有限并发轮询 |
-| `PluginRuntimeDirectory` | `Plugin/PluginRuntimeDirectory.*` | 实时路由、来源 generation、Channel 与实例失效事务 |
-| `PluginRegService` | `Plugin/PluginRegService.*` | 注册、反向 Handshake、续租和注销 |
+| `PluginDirectory` | `Plugin/Directory/PluginDirectory.*` | 实时路由、租约、来源 generation 与实例失效事务 |
+| `PluginChannelPool` | `Plugin/Client/PluginChannelPool.*` | 精确实例 Channel 缓存与失效 |
+| `PluginClient` | `Plugin/Client/PluginClient.*` | 调用已选定实例的 Runtime RPC |
+| `PluginHealthMonitor` | `Plugin/Health/PluginHealthMonitor.*` | 健康循环、并发窗口和状态反馈 |
+| `PluginRegistrationService` | `Plugin/Registration/PluginRegistrationService.*` | 注册协议适配、反向 Handshake、续租和注销 |
+| `PluginRuntimeStore` | `Plugin/Store/PluginRuntimeStore.*` | 非权威诊断投影、错误和失败指标 |
+| `PluginSnapshotBuilder` | `Plugin/Snapshot/PluginSnapshotBuilder.*` | 从 Directory 一致性捕获生成快照 |
 | `WorkerSnapshotState` | `Runtime/WorkerSnapshotState.*` | 可重放的一致性物化快照 |
 | `WorkerSnapshotReporter` | `Runtime/WorkerSnapshotReporter.*` | 快照心跳、退避和条件恢复注册 |
 | `WorkerJobEventDispatcher` | `Runtime/WorkerJobEventDispatcher.*` | 有界、非阻塞、按 Job 合并的事件投递 |
 | `WorkerSchedulerClient` | `Runtime/WorkerSchedulerClient.*` | Master 控制面 RPC Adapter |
-| `PluginMetadataStore` | `Plugin/PluginMetadataStore.*` | 最后已知描述缓存，不恢复实时路由 |
 
 插件使用 `plugin_id + instance_id` 主动续租，不使用 `generation` 或 `lease_token`。Worker 仍执行周期性
 `HealthCheck` 以加速发现不可达实例，但健康成功不延长租约。

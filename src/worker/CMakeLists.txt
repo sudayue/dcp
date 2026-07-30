@@ -14,11 +14,13 @@ add_library(dcp_worker_core STATIC
     Runtime/WorkerSnapshotReporter.cpp
     Service/WorkerExecutionServiceImpl.cpp
     Plugin/Client/PluginChannelPool.cpp
+    Plugin/Client/PluginClient.cpp
+    Plugin/Health/PluginHealthMonitor.cpp
     Plugin/PluginRegistry.cpp
-    Plugin/PluginRuntimeDirectory.cpp
+    Plugin/Directory/PluginDirectory.cpp
     Plugin/Snapshot/PluginSnapshotBuilder.cpp
     Plugin/Store/PluginRuntimeStore.cpp
-    Plugin/PluginRegService.cpp
+    Plugin/Registration/PluginRegistrationService.cpp
     Plugin/Registration/PluginRegistrationValidator.cpp
     Task/ExecutionCapacity.cpp
     Task/TaskCoordinator.cpp
@@ -30,8 +32,7 @@ target_include_directories(dcp_worker_core
 )
 
 # bellhop_core 不直接链接到 worker，算法执行通过独立插件进程完成。
-# Plugin/ 子目录内含 PluginRegistry/PluginRegService/PluginRuntime，
-# 均为 Worker 侧插件管理职责。
+# Plugin/ 子目录按 Directory/Client/Health/Store/Snapshot/Registration 拆分 Worker 插件职责。
 target_link_libraries(dcp_worker_core
     PUBLIC
         dcp::brpc

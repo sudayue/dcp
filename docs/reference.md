@@ -302,7 +302,7 @@ DCP 进程不加密业务载荷。跨主机生产部署必须在每个进程前�
 | Worker 失联或实例替换 | 绑定的未完成 Job 失败，不跨 Worker 重放 | `JobManagerTest.cpp`、`WorkerControlGatewayTest.cpp` |
 | 插件执行并发或队列达到上限 | 快速返回资源耗尽，不无限堆积 | `PluginHostServiceTest.cpp`、`ExecutionStoreTest.cpp` |
 | 插件模型 ABI 不匹配或抛出异常 | 加载或 ABI 边界处转成稳定错误 | `ModelLoaderTest.cpp` |
-| 展示元数据写入失败 | 实时租约和路由继续工作，元数据标记降级 | `PluginMetadataStoreTest.cpp` |
+| 诊断投影写入失败 | 实时租约和路由继续工作，记录错误和失败指标 | `PluginRuntimeStoreTest.cpp` |
 
 日志记录适用的 `job_id`、`route_key`、`instance_id`、`worker_instance_id`、快照 revision 和错误
 分类，不记录完整业务载荷。租约驱逐与快照拒绝持续增长时，应检查进程重启、网络抖动和发布版本是否一致。

@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-#include "Plugin/PluginRuntimeDirectory.h"
+#include "Plugin/Directory/PluginDirectory.h"
 #include "worker_control.pb.h"
 
 namespace dcp {

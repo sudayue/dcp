@@ -1,19 +1,17 @@
 /**
- * @file PluginRuntimeDirectoryTest.cpp
+ * @file PluginDirectoryTest.cpp
  * @brief Plugin 实时目录单元测试
  */
 
 #include <chrono>
 #include <cstdint>
-#include <memory>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
-#include "Plugin/PluginRuntimeDirectory.h"
+#include "Plugin/Directory/PluginDirectory.h"
 
 namespace dcp {
 namespace {
@@ -36,28 +34,24 @@ PluginRegistrationClaim MakeClaim(std::string routeKey, std::string instanceId, 
     return claim;
 }
 
-TEST(PluginRuntimeDirectoryTest, UnregisterRemovesExactChannelAndPublishesEvent)
+TEST(PluginDirectoryTest, UnregisterPublishesExactRemovalEvent)
 {
-    PluginRuntimeDirectory directory;
+    PluginDirectory directory;
     const PluginRegistrationResult registration = directory.Register(MakeClaim("host/1001", "instance-a", 9001));
     ASSERT_TRUE(registration.IsSuccess());
-    ASSERT_NE(nullptr, directory.GetOrCreateChannel(registration.route));
-    ASSERT_EQ(1U, directory.ChannelCount());
-
     std::vector<PluginRemovedEvent> removedEvents;
     directory.SetRemovedCallback([&removedEvents](const PluginRemovedEvent& event) { removedEvents.push_back(event); });
 
     ASSERT_TRUE(directory.Unregister("host/1001", "instance-a"));
-    EXPECT_EQ(0U, directory.ChannelCount());
     ASSERT_EQ(1U, removedEvents.size());
     EXPECT_EQ("instance-a", removedEvents.front().route.instanceId);
     EXPECT_EQ(PluginRemovalReason::kExplicitUnregister, removedEvents.front().reason);
 }
 
-TEST(PluginRuntimeDirectoryTest, ExpiredInstanceIsAbsentFromCountAndIndexes)
+TEST(PluginDirectoryTest, ExpiredInstanceIsAbsentFromCountAndIndexes)
 {
     auto currentTime = std::chrono::steady_clock::time_point{};
-    PluginRuntimeDirectory directory({[&currentTime]() { return currentTime; }});
+    PluginDirectory directory({[&currentTime]() { return currentTime; }});
     ASSERT_TRUE(directory.Register(MakeClaim("model/7", "instance-a", 9001, 7)).IsSuccess());
 
     currentTime += std::chrono::milliseconds(11);
@@ -68,10 +62,10 @@ TEST(PluginRuntimeDirectoryTest, ExpiredInstanceIsAbsentFromCountAndIndexes)
     EXPECT_FALSE(directory.ResolveModelRouteKey(7).has_value());
 }
 
-TEST(PluginRuntimeDirectoryTest, ExpiredDescriptorDoesNotBlockFreshRegistration)
+TEST(PluginDirectoryTest, ExpiredDescriptorDoesNotBlockFreshRegistration)
 {
     auto currentTime = std::chrono::steady_clock::time_point{};
-    PluginRuntimeDirectory directory({[&currentTime]() { return currentTime; }});
+    PluginDirectory directory({[&currentTime]() { return currentTime; }});
     ASSERT_TRUE(directory.Register(MakeClaim("host/1001", "instance-old", 9001)).IsSuccess());
     std::vector<PluginRemovedEvent> removedEvents;
     directory.SetRemovedCallback([&removedEvents](const PluginRemovedEvent& event) { removedEvents.push_back(event); });
@@ -88,9 +82,9 @@ TEST(PluginRuntimeDirectoryTest, ExpiredDescriptorDoesNotBlockFreshRegistration)
     EXPECT_EQ(PluginRemovalReason::kLeaseExpired, removedEvents.front().reason);
 }
 
-TEST(PluginRuntimeDirectoryTest, RemovingOneInstanceKeepsSharedRoute)
+TEST(PluginDirectoryTest, RemovingOneInstanceKeepsSharedRoute)
 {
-    PluginRuntimeDirectory directory;
+    PluginDirectory directory;
     ASSERT_TRUE(directory.Register(MakeClaim("host/1001", "instance-a", 9001)).IsSuccess());
     ASSERT_TRUE(directory.Register(MakeClaim("host/1001", "instance-b", 9002)).IsSuccess());
 
@@ -103,9 +97,9 @@ TEST(PluginRuntimeDirectoryTest, RemovingOneInstanceKeepsSharedRoute)
     EXPECT_EQ(std::optional<std::string>("host/1001"), directory.FindRouteKeyByFunction("calculate"));
 }
 
-TEST(PluginRuntimeDirectoryTest, SnapshotGenerationAdvancesOnlyWithDirectoryContent)
+TEST(PluginDirectoryTest, SnapshotGenerationAdvancesOnlyWithDirectoryContent)
 {
-    PluginRuntimeDirectory directory;
+    PluginDirectory directory;
     const PluginDirectorySnapshot emptySnapshot = directory.RefreshAndCaptureSnapshot();
     EXPECT_TRUE(emptySnapshot.routes.empty());
 
@@ -122,32 +116,6 @@ TEST(PluginRuntimeDirectoryTest, SnapshotGenerationAdvancesOnlyWithDirectoryCont
     const PluginDirectorySnapshot removedSnapshot = directory.RefreshAndCaptureSnapshot();
     EXPECT_TRUE(removedSnapshot.routes.empty());
     EXPECT_GT(removedSnapshot.sourceGeneration, registeredSnapshot.sourceGeneration);
-}
-
-TEST(PluginRuntimeDirectoryTest, ConcurrentChannelCreationPublishesSingleEntry)
-{
-    constexpr int kThreadCount = 16;
-    PluginRuntimeDirectory directory;
-    const PluginRegistrationResult registration = directory.Register(MakeClaim("host/1001", "instance-a", 9001));
-    ASSERT_TRUE(registration.IsSuccess());
-    std::vector<std::shared_ptr<PluginChannelEntry>> channels(kThreadCount);
-    std::vector<std::thread> threads;
-    threads.reserve(kThreadCount);
-
-    for (int index = 0; index < kThreadCount; ++index) {
-        threads.emplace_back([&directory, &registration, &channels, index]() {
-            channels[index] = directory.GetOrCreateChannel(registration.route);
-        });
-    }
-    for (auto& thread : threads) {
-        thread.join();
-    }
-
-    ASSERT_NE(nullptr, channels.front());
-    for (const auto& channel : channels) {
-        EXPECT_EQ(channels.front(), channel);
-    }
-    EXPECT_EQ(1U, directory.ChannelCount());
 }
 
 }  // namespace

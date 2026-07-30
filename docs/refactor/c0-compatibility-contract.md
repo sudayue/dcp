@@ -144,7 +144,7 @@ model_info 为空推断 Host
 
 ### P00-02 Host 身份拒绝合同测试
 
-`test/worker/unit/PluginRegServiceTest.cpp` 已随 R03-B 翻转为目标行为：
+`test/worker/unit/PluginRegistrationServiceTest.cpp` 已随 R03-B 翻转为目标行为：
 
 ```text
 HostNegativeOnePluginIdIsRejectedByValidation   -1 在反连前被拒绝

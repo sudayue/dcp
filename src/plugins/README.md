@@ -31,13 +31,13 @@ src/plugins/
 
 ```
 dcp_plugin_host（框架宿主 exe）── dcp::config + dcp::protocol
-dcp_worker_core（含 PluginRegistry、PluginRegService、PluginMetadataStore 和 TaskCoordinator）→ dcp_worker / dcp_standalone
+dcp_worker_core（含 PluginDirectory、PluginClient、PluginRegistrationService 和 TaskCoordinator）→ dcp_worker / dcp_standalone
 dcp_model_host（ZIP 算法包宿主 exe）── dcp::protocol（ZIP 解析 model_info 在 src/plugins/Model/Package/ + Runtime/，plugin_id 解析在同目录 Registry/，不在此）
 ```
 
 > 不再有 `dcp_plugin_common` 公共工具库：原三块各归其位——
 > `plugin.yaml` 解析归 `Host/PluginManifestLoader`，ZIP 模型解析归 `Model/Loader`，Handshake RPC 归
-> `worker/Plugin/PluginRegService`。
+> `worker/Plugin/Registration/PluginRegistrationService` 经 `PluginClient` 完成。
 
 ## dcp::plugin_sdk（header-only INTERFACE 库）
 
@@ -60,7 +60,7 @@ SDK 头供外部插件作者与内部模块共用，由 `CMakeLists.txt` 定义�
 |------|------|------|
 | 框架宿主 | `src/plugins/Host/` | `dcp_plugin_host` 可执行文件（dlopen 插件 .so + 通用注册 + plugin.yaml 解析） |
 | ZIP 算法包宿主 | `src/plugins/Model/` | `dcp_model_host` 可执行文件（直接 dlopen 预编译算法 .so，不经 IPlugin 桥接） |
-| Worker 侧管理 | `src/worker/Plugin/` | 编入 `dcp_worker_core`（PluginRegistry/PluginRegService/PluginMetadataStore） |
+| Worker 侧管理 | `src/worker/Plugin/` | 编入 `dcp_worker_core`（Directory/Client/Health/Store/Snapshot/Registration） |
 | Proto 定义 | `src/common/Protocol/WorkerPlugin/` | `plugin_runtime.proto`、`plugin_registration.proto` |
 
 Master 不依赖 `dcp_plugin_host`/`dcp_worker_core`（Master 不直接管理插件）。

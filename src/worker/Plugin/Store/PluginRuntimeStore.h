@@ -3,11 +3,13 @@
  * @brief SQLite 插件描述元数据存储
  */
 
-#ifndef DCP_WORKER_PLUGIN_MANAGER_PLUGIN_METADATA_STORE_H
-#define DCP_WORKER_PLUGIN_MANAGER_PLUGIN_METADATA_STORE_H
+#ifndef DCP_WORKER_PLUGIN_STORE_PLUGIN_RUNTIME_STORE_H
+#define DCP_WORKER_PLUGIN_STORE_PLUGIN_RUNTIME_STORE_H
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,7 +34,7 @@ struct PluginMetadata
 /**
  * @brief 线程安全的 SQLite 元数据 Adapter
  *
- * 数据库行只用于运行态诊断，不表示插件当前在线。实时可用性由 PluginRegistry
+ * 数据库行只用于运行态诊断，不表示插件当前在线。实时可用性由 PluginDirectory
  * 租约和 Master 快照目录决定，也不允许该存储打开权威 plugin.db。
  */
 class PluginRuntimeStore
@@ -62,6 +64,9 @@ public:
     /** @brief 最近一次错误信息 */
     std::string LastError() const;
 
+    /** @brief 累计存储失败次数，供运行态指标采集 */
+    std::uint64_t FailureCount() const;
+
 private:
     enum class TablePresence
     {
@@ -72,15 +77,16 @@ private:
 
     bool ExecuteNoLock(const char* sql);
     TablePresence GetTablePresenceNoLock(const char* tableName) const;
-    int SchemaVersionNoLock() const;
+    std::optional<int> SchemaVersionNoLock() const;
     void SetErrorNoLock(const std::string& error) const;
     void CloseNoLock();
 
     mutable std::mutex m_mutex;
     sqlite3* m_database = nullptr;
     mutable std::string m_lastError;
+    mutable std::atomic<std::uint64_t> m_failureCount{0};
 };
 
 }  // namespace dcp
 
-#endif  // DCP_WORKER_PLUGIN_MANAGER_PLUGIN_METADATA_STORE_H
+#endif  // DCP_WORKER_PLUGIN_STORE_PLUGIN_RUNTIME_STORE_H

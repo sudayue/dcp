@@ -118,6 +118,31 @@ TEST_F(PluginRuntimeStoreTest, DatabasePathThatIsDirectoryFailsCleanly)
     PluginRuntimeStore store;
     EXPECT_FALSE(store.Open(m_tempDirectory.string()));
     EXPECT_FALSE(store.LastError().empty());
+    EXPECT_EQ(1U, store.FailureCount());
+}
+
+TEST_F(PluginRuntimeStoreTest, RejectedWritesAreReportedByErrorAndMetric)
+{
+    PluginRuntimeStore store;
+
+    EXPECT_FALSE(store.Upsert(MakeMetadata("plugin-a")));
+    EXPECT_FALSE(store.Remove("plugin-a-instance"));
+    EXPECT_EQ(2U, store.FailureCount());
+    EXPECT_FALSE(store.LastError().empty());
+}
+
+TEST_F(PluginRuntimeStoreTest, ReadFailureIsReportedByErrorAndMetric)
+{
+    PluginRuntimeStore store;
+    ASSERT_TRUE(store.Open(m_databasePath));
+    sqlite3* database = nullptr;
+    ASSERT_EQ(SQLITE_OK, sqlite3_open(m_databasePath.c_str(), &database));
+    ASSERT_EQ(SQLITE_OK, sqlite3_exec(database, "DROP TABLE plugin_runtime", nullptr, nullptr, nullptr));
+    sqlite3_close(database);
+
+    EXPECT_TRUE(store.List().empty());
+    EXPECT_EQ(1U, store.FailureCount());
+    EXPECT_FALSE(store.LastError().empty());
 }
 
 TEST_F(PluginRuntimeStoreTest, ConcurrentUpsertAndListAreSerialized)

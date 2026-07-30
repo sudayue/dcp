@@ -45,7 +45,7 @@ const dcp::v1::PluginInstanceSnapshot* FindPlugin(const WorkerPluginProjection& 
 
 TEST(PluginSnapshotBuilderTest, BuildsTypedModelAndHostProjectionFromOneDirectoryCapture)
 {
-    PluginRuntimeDirectory directory;
+    PluginDirectory directory;
     ASSERT_TRUE(directory.Register(MakeClaim("model/7", "model-instance", 7, {"predict"})).IsSuccess());
     ASSERT_TRUE(
         directory.Register(MakeClaim("host/1001", "host-instance", 1001, {"calculate", "simulate"})).IsSuccess());
@@ -87,7 +87,7 @@ TEST(PluginSnapshotBuilderTest, PublishesExpiredRemovalWithNewGeneration)
     auto now = std::chrono::steady_clock::now();
     PluginRegistryOptions registryOptions;
     registryOptions.clockNow = [&now]() { return now; };
-    PluginRuntimeDirectory directory(registryOptions);
+    PluginDirectory directory(registryOptions);
     std::size_t removedCount = 0;
     directory.SetRemovedCallback([&removedCount](const auto&) { ++removedCount; });
     ASSERT_TRUE(directory.Register(MakeClaim("model/7", "model-instance", 7, {"predict"})).IsSuccess());

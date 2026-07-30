@@ -25,7 +25,7 @@
 | R01 物理结构迁移 | DONE | Model/Core/Worker Plugin/Gateway/Proto 迁移 | 无 |
 | R02 Common 与 UUID | DONE | Identity、stduuid、target/alias、调用迁移 | 无 |
 | R03 Plugin 身份 | DONE | Model 结构、Host 正数身份、共享 PluginDescriptor、单次 3 秒 Handshake | 无 |
-| R04 Worker Plugin 子组件 | DOING | Store、ChannelPool、Validator、SnapshotBuilder | Directory、Client、Health、RegistrationService、失败策略、capability 冲突 |
+| R04 Worker Plugin 子组件 | DONE | Store、Directory、ChannelPool、Client、Health、Snapshot、Validator、RegistrationService | 无 |
 | R05 PluginManager | TODO | 无 | 全部 |
 | R06 Worker Task | TODO | 既有 TaskCoordinator | TaskExecutor、TaskService、TaskCapacity、删除 WorkerComponent |
 | R07 Execution 调度 | TODO | 既有混合 ExecutionStore | Scheduler/Store 分离、AdmissionTicket、关闭语义 |
@@ -46,5 +46,6 @@
 R03-D 已重新验收：Worker 只执行一次默认 3 秒 Handshake，brpc 重试关闭；Plugin `RegistrationSession`
 唯一负责注册重试。Debug 构建及全量 50/50 测试通过，Standards/Spec 双轴审查无剩余发现。
 
-R04-08 已实现：Directory 在单一来源锁内原子维护过期租约并捕获 live routes，`PluginSnapshotBuilder`
-从该不可变捕获构建 Worker 插件投影；Builder 不反查 SQLite，不管理 Channel 或线程。
+R04 已完成：Directory 是实时权威；Client 只调用显式实例；Health 独占探测循环；Store 失败可观测且不影响路由；
+Snapshot 只消费 Directory 捕获；Validator 集中静态校验；RegistrationService 只做协议适配和协调。
+最终 Debug 构建通过、全量测试 54/54 通过，Standards/Spec 双轴复审无剩余 findings。

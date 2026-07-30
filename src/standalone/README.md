@@ -11,8 +11,8 @@ StandaloneApp
   ├── StandaloneWorkerExecution
   ├── WorkerDirectory（本地 Worker 快照）
   ├── WorkerComponent
-  │   ├── PluginRegService
-  │   ├── PluginRegistry
+  │   ├── PluginRegistrationService
+  │   ├── PluginDirectory / PluginClient / PluginHealthMonitor
   │   └── TaskCoordinator
   └── brpc::Server（HTTP、插件注册和执行共用端口）
 ```
@@ -21,7 +21,7 @@ StandaloneApp
 `WorkerComponent`。两种模式共享 HTTP、新旧路由转换、Worker 选择和 Job 投影视图。
 
 Standalone 不扫描、解压或拉起插件。`dcp_model_host` 或 `dcp_plugin_host` 由部署系统启动后，向
-Standalone 的 `PluginRegService` 注册。
+Standalone 的 `PluginRegistrationService` 注册。
 
 配置字段由 `StandaloneApp.cpp::LoadStandaloneProcessConfig` 读取和校验，`StandaloneApp` 同时负责组件装配与
 生命周期。

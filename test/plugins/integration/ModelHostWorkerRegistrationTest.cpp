@@ -21,8 +21,8 @@
 #include <unistd.h>
 
 #include "Identity/Uuid.h"
-#include "Plugin/PluginRegService.h"
-#include "Plugin/PluginRuntimeDirectory.h"
+#include "Plugin/Registration/PluginRegistrationService.h"
+#include "Plugin/Directory/PluginDirectory.h"
 #include "PortUtils.h"
 
 extern char** environ;
@@ -115,7 +115,7 @@ public:
      * @param registrationPort Worker 实时目录写入端口
      */
     explicit WorkerRegistrationServer(PluginRegistrationPort* registrationPort)
-        : m_service(registrationPort, 5000, FastHandshakeOptions())
+        : m_client(m_channelPool), m_service(registrationPort, m_client, 5000, FastHandshakeOptions())
     {
     }
 
@@ -170,7 +170,9 @@ private:
         return options;
     }
 
-    PluginRegService m_service;
+    PluginChannelPool m_channelPool;
+    PluginClient m_client;
+    PluginRegistrationService m_service;
     brpc::Server m_server;
     int m_port = -1;
 };
@@ -269,7 +271,7 @@ protected:
 
 TEST_F(ModelHostWorkerRegistrationTest, StartKnownModelRegistersThroughWorker)
 {
-    PluginRuntimeDirectory runtimeDirectory;
+    PluginDirectory runtimeDirectory;
     WorkerRegistrationServer workerServer(&runtimeDirectory);
     ASSERT_TRUE(workerServer.Start());
 

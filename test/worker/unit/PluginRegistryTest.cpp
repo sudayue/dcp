@@ -163,6 +163,20 @@ TEST(PluginRegistryTest, SamePluginRequiresStableDescriptorAcrossInstances)
     EXPECT_FALSE(registry.ResolveModelRouteKey(8).has_value());
 }
 
+TEST(PluginRegistryTest, DifferentRoutesCannotClaimSameCapability)
+{
+    PluginRegistry registry;
+    ASSERT_TRUE(registry.Register(MakeClaim("host/1001", "instance-a", 9001, 1001, {"calculate"})).IsSuccess());
+
+    const PluginRegistrationResult conflict =
+        registry.Register(MakeClaim("host/1002", "instance-b", 9002, 1002, {"calculate"}));
+
+    EXPECT_EQ(PluginRegistrationStatus::kConflict, conflict.status);
+    EXPECT_EQ("capability 已被其他 route_key 占用", conflict.message);
+    EXPECT_FALSE(registry.FindRoute("host/1002").has_value());
+    EXPECT_EQ(std::optional<std::string>("host/1001"), registry.FindRouteKeyByFunction("calculate"));
+}
+
 TEST(PluginRegistryTest, RenewedLeaseFencesStaleHealthProbeResult)
 {
     PluginRegistry registry;

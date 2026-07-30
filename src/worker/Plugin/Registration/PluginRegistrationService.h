@@ -1,10 +1,10 @@
 /**
- * @file PluginRegService.h
+ * @file PluginRegistrationService.h
  * @brief Worker 侧 Plugin 注册与租约服务
  */
 
-#ifndef DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REG_SERVICE_H
-#define DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REG_SERVICE_H
+#ifndef DCP_WORKER_PLUGIN_REGISTRATION_PLUGIN_REGISTRATION_SERVICE_H
+#define DCP_WORKER_PLUGIN_REGISTRATION_PLUGIN_REGISTRATION_SERVICE_H
 
 #include <chrono>
 #include <cstdint>
@@ -12,8 +12,9 @@
 #include <string>
 #include <vector>
 
-#include "PluginRuntimeDirectory.h"
-#include "Registration/RegistrationOptions.h"
+#include "RegistrationOptions.h"
+#include "Plugin/Client/PluginClient.h"
+#include "Plugin/Directory/PluginDirectory.h"
 #include "plugin_registration.pb.h"
 #include "plugins/PluginConstants.h"
 
@@ -25,23 +26,23 @@ struct PluginHandshakeOptions
 };
 
 /**
- * @class PluginRegService
- * @brief 注册成功前反向验证 Plugin Runtime，再原子写入 PluginRegistry
+ * @class PluginRegistrationService
+ * @brief 适配注册协议、协调反向验证与 Directory 提交
  */
-class PluginRegService : public dcp::worker::v1::PluginRegistryService
+class PluginRegistrationService : public dcp::worker::v1::PluginRegistryService
 {
 public:
     /// @param leaseTtlMs 授予插件的租约 TTL（ms），默认 30s；测试可经配置调小以加速驱逐
-    explicit PluginRegService(PluginRegistrationPort* registrationPort,
+    PluginRegistrationService(PluginRegistrationPort* registrationPort, PluginClient& pluginClient,
                               std::int64_t leaseTtlMs = kDefaultPluginLeaseTtlMs,
                               PluginHandshakeOptions handshakeOptions = {});
     /** @brief 销毁注册服务 */
-    ~PluginRegService() override = default;
+    ~PluginRegistrationService() override = default;
 
     /** @brief 禁止复制注册服务 */
-    PluginRegService(const PluginRegService&) = delete;
+    PluginRegistrationService(const PluginRegistrationService&) = delete;
     /** @brief 禁止复制赋值注册服务 */
-    PluginRegService& operator=(const PluginRegService&) = delete;
+    PluginRegistrationService& operator=(const PluginRegistrationService&) = delete;
 
     /** @brief 设置反连地址白名单 @param allowedHosts 精确主机、CIDR 或 DNS 后缀 */
     void SetAllowedEndpointHosts(std::vector<std::string> allowedHosts);
@@ -80,10 +81,8 @@ private:
     bool VerifyPlugin(const dcp::worker::v1::RegisterPluginRequest& request);
     /** @brief 在不发起连接前校验反连 endpoint 策略 */
     bool IsEndpointAllowed(const std::string& endpoint) const;
-    /** @brief 从 endpoint 提取端口 @return 非法时返回 -1 */
-    static int ExtractPort(const std::string& endpoint);
-
     PluginRegistrationPort* m_registrationPort = nullptr;  ///< 借用 WorkerComponent 持有的目录写入端口
+    PluginClient& m_pluginClient;                          ///< 借用 WorkerComponent 持有的显式实例 Client
     std::int64_t m_leaseTtlMs;                             ///< 授予插件的租约 TTL（ms），由 Worker 配置注入
     PluginHandshakeOptions m_handshakeOptions;
     std::function<void()> m_onAlgorithmsChanged;
@@ -93,4 +92,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REG_SERVICE_H
+#endif  // DCP_WORKER_PLUGIN_REGISTRATION_PLUGIN_REGISTRATION_SERVICE_H

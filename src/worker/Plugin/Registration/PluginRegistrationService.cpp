@@ -1,9 +1,9 @@
 /**
- * @file PluginRegService.cpp
+ * @file PluginRegistrationService.cpp
  * @brief Worker 侧 Plugin 注册与租约服务实现
  */
 
-#include "PluginRegService.h"
+#include "PluginRegistrationService.h"
 
 #include <algorithm>
 #include <charconv>
@@ -11,24 +11,19 @@
 #include <cstdint>
 
 #include <arpa/inet.h>
-#include <brpc/channel.h>
 #include <brpc/closure_guard.h>
-#include <brpc/controller.h>
 
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
 #include "Plugin/PluginKind.h"
 #include "Protocol/PluginDescriptorValidation.h"
 #include "Protocol/ProtocolValidation.h"
-#include "Registration/PluginRegistrationValidator.h"
-#include "plugin_runtime.pb.h"
+#include "PluginRegistrationValidator.h"
 #include "plugins/PluginConstants.h"
 
 namespace dcp {
 
 namespace {
-
-constexpr char kBrpcProtocol[] = "baidu_std";
 
 void WriteStatus(dcp::v1::OperationCode code, const std::string& message, dcp::v1::OperationStatus* status)
 {
@@ -61,24 +56,26 @@ bool MatchesIpv4Cidr(const std::string& host, const std::string& rule)
 
 }  // namespace
 
-PluginRegService::PluginRegService(PluginRegistrationPort* registrationPort, std::int64_t leaseTtlMs,
-                                   PluginHandshakeOptions handshakeOptions)
+PluginRegistrationService::PluginRegistrationService(PluginRegistrationPort* registrationPort,
+                                                     PluginClient& pluginClient, std::int64_t leaseTtlMs,
+                                                     PluginHandshakeOptions handshakeOptions)
     : m_registrationPort(registrationPort),
+      m_pluginClient(pluginClient),
       m_leaseTtlMs(leaseTtlMs > 0 ? leaseTtlMs : kDefaultPluginLeaseTtlMs),
       m_handshakeOptions(std::move(handshakeOptions))
 {
     m_handshakeOptions.timeout = std::max(std::chrono::milliseconds(1), m_handshakeOptions.timeout);
 }
 
-void PluginRegService::SetAllowedEndpointHosts(std::vector<std::string> allowedHosts)
+void PluginRegistrationService::SetAllowedEndpointHosts(std::vector<std::string> allowedHosts)
 {
     m_allowedEndpointHosts = std::move(allowedHosts);
 }
 
-void PluginRegService::RegisterPlugin(google::protobuf::RpcController* controller,
-                                      const dcp::worker::v1::RegisterPluginRequest* request,
-                                      dcp::worker::v1::RegisterPluginResponse* response,
-                                      google::protobuf::Closure* done)
+void PluginRegistrationService::RegisterPlugin(google::protobuf::RpcController* controller,
+                                               const dcp::worker::v1::RegisterPluginRequest* request,
+                                               dcp::worker::v1::RegisterPluginResponse* response,
+                                               google::protobuf::Closure* done)
 {
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
@@ -86,8 +83,8 @@ void PluginRegService::RegisterPlugin(google::protobuf::RpcController* controlle
         WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "Plugin 注册字段无效", response->mutable_status());
         return;
     }
-    const int port = ExtractPort(request->rpc_endpoint());
-    if (port <= 0 || !IsEndpointAllowed(request->rpc_endpoint())) {
+    const int port = *ExtractValidPluginEndpointPort(request->rpc_endpoint());
+    if (!IsEndpointAllowed(request->rpc_endpoint())) {
         WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "Plugin 发布地址无效或不在允许范围内",
                     response->mutable_status());
         return;
@@ -135,9 +132,10 @@ void PluginRegService::RegisterPlugin(google::protobuf::RpcController* controlle
     }
 }
 
-void PluginRegService::RenewLease(google::protobuf::RpcController* controller,
-                                  const dcp::worker::v1::RenewLeaseRequest* request,
-                                  dcp::worker::v1::RenewLeaseResponse* response, google::protobuf::Closure* done)
+void PluginRegistrationService::RenewLease(google::protobuf::RpcController* controller,
+                                           const dcp::worker::v1::RenewLeaseRequest* request,
+                                           dcp::worker::v1::RenewLeaseResponse* response,
+                                           google::protobuf::Closure* done)
 {
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
@@ -155,10 +153,10 @@ void PluginRegService::RenewLease(google::protobuf::RpcController* controller,
     response->set_lease_ttl_ms(m_leaseTtlMs);
 }
 
-void PluginRegService::UnregisterPlugin(google::protobuf::RpcController* controller,
-                                        const dcp::worker::v1::UnregisterPluginRequest* request,
-                                        dcp::worker::v1::UnregisterPluginResponse* response,
-                                        google::protobuf::Closure* done)
+void PluginRegistrationService::UnregisterPlugin(google::protobuf::RpcController* controller,
+                                                 const dcp::worker::v1::UnregisterPluginRequest* request,
+                                                 dcp::worker::v1::UnregisterPluginResponse* response,
+                                                 google::protobuf::Closure* done)
 {
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
@@ -175,30 +173,18 @@ void PluginRegService::UnregisterPlugin(google::protobuf::RpcController* control
     WriteStatus(dcp::v1::OPERATION_CODE_OK, "注销成功", response->mutable_status());
 }
 
-bool PluginRegService::VerifyPlugin(const dcp::worker::v1::RegisterPluginRequest& request)
+bool PluginRegistrationService::VerifyPlugin(const dcp::worker::v1::RegisterPluginRequest& request)
 {
-    brpc::Channel channel;
-    brpc::ChannelOptions options;
-    options.protocol = kBrpcProtocol;
-    options.connect_timeout_ms = static_cast<int>(std::max<std::int64_t>(1, m_handshakeOptions.timeout.count()));
-    options.timeout_ms = options.connect_timeout_ms;
-    options.max_retry = 0;
-    if (channel.Init(request.rpc_endpoint().c_str(), &options) != 0) {
-        return false;
-    }
-
-    dcp::plugin::v1::PluginRuntimeService_Stub stub(&channel);
-    dcp::plugin::v1::PluginHandshakeRequest handshakeRequest;
-    handshakeRequest.set_protocol_version(request.protocol_version());
-    handshakeRequest.set_expected_route_key(request.route_key());
-    handshakeRequest.set_expected_instance_id(request.instance_id());
-    handshakeRequest.set_expected_plugin_version(request.plugin_version());
-    handshakeRequest.set_expected_metadata_digest(request.metadata_digest());
+    PluginRoute route;
+    route.routeKey = request.route_key();
+    route.instanceId = request.instance_id();
+    route.advertisedEndpoint = request.rpc_endpoint();
+    route.pluginVersion = request.plugin_version();
+    route.metadataDigest = request.metadata_digest();
+    route.protocolVersion = request.protocol_version();
     dcp::plugin::v1::PluginHandshakeResponse handshakeResponse;
-    brpc::Controller controller;
-    controller.set_timeout_ms(static_cast<int>(std::max<std::int64_t>(1, m_handshakeOptions.timeout.count())));
-    stub.Handshake(&controller, &handshakeRequest, &handshakeResponse, nullptr);
-    if (controller.Failed() || handshakeResponse.status().code() != dcp::v1::OPERATION_CODE_OK) {
+    const PluginRpcResult result = m_pluginClient.Handshake(route, m_handshakeOptions.timeout, &handshakeResponse);
+    if (!result.succeeded || handshakeResponse.status().code() != dcp::v1::OPERATION_CODE_OK) {
         return false;
     }
     return handshakeResponse.protocol_version() == request.protocol_version() &&
@@ -208,7 +194,7 @@ bool PluginRegService::VerifyPlugin(const dcp::worker::v1::RegisterPluginRequest
            handshakeResponse.metadata_digest() == request.metadata_digest();
 }
 
-bool PluginRegService::IsEndpointAllowed(const std::string& endpoint) const
+bool PluginRegistrationService::IsEndpointAllowed(const std::string& endpoint) const
 {
     const std::size_t separator = endpoint.rfind(':');
     if (separator == std::string::npos || separator == 0 || separator + 1 >= endpoint.size()) {
@@ -236,22 +222,6 @@ bool PluginRegService::IsEndpointAllowed(const std::string& endpoint) const
         }
         return host.size() > rule.size() && host.compare(host.size() - rule.size(), rule.size(), rule) == 0;
     });
-}
-
-int PluginRegService::ExtractPort(const std::string& endpoint)
-{
-    const std::size_t separator = endpoint.rfind(':');
-    if (separator == std::string::npos || separator + 1 >= endpoint.size()) {
-        return -1;
-    }
-    int port = -1;
-    const std::string portText = endpoint.substr(separator + 1);
-    const auto parseResult = std::from_chars(portText.data(), portText.data() + portText.size(), port);
-    if (parseResult.ec != std::errc{} || parseResult.ptr != portText.data() + portText.size() || port <= 0 ||
-        port > 65535) {
-        return -1;
-    }
-    return port;
 }
 
 }  // namespace dcp

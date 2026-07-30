@@ -3,7 +3,7 @@
  * @brief WorkerComponent 单元测试
  *
  * 验证模型 B 下插件自注册到 WorkerComponent 后的执行路由：
- * - 通过 PluginRegService 注册一个 fake 插件（含 Handshake 验证）
+ * - 通过 PluginRegistrationService 注册一个 fake 插件（含 Handshake 验证）
  * - WorkerComponent 按 route_key 路由到 fake 插件执行
  */
 
@@ -23,7 +23,7 @@
 #include <gtest/gtest.h>
 #include <google/protobuf/stubs/callback.h>
 
-#include "Plugin/PluginRegService.h"
+#include "Plugin/Registration/PluginRegistrationService.h"
 #include "Identity/Uuid.h"
 #include "WorkerComponent.h"
 #include "operation_status.pb.h"
@@ -55,7 +55,7 @@ public:
                    dcp::plugin::v1::PluginHandshakeResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard guard(done);
-        // 回填请求的协议版本，通过 PluginRegService::VerifyPlugin 的版本一致性校验
+        // 回填请求的协议版本，通过 PluginRegistrationService::VerifyPlugin 的版本一致性校验
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
         response->mutable_status()->set_message("握手成功");
         response->set_protocol_version(request->protocol_version());
@@ -201,7 +201,7 @@ protected:
 
         dcp::worker::v1::RegisterPluginResponse resp;
         google::protobuf::Closure* done = google::protobuf::NewCallback([]() {});
-        m_workerComponent->GetRegService()->RegisterPlugin(nullptr, &req, &resp, done);
+        m_workerComponent->GetRegistrationService()->RegisterPlugin(nullptr, &req, &resp, done);
         if (registrationResponse != nullptr) {
             registrationResponse->CopyFrom(resp);
         }
@@ -333,7 +333,7 @@ TEST_F(WorkerComponentTest, RejectsHandshakeRouteKeyOrInstanceIdMismatch)
     descriptor->set_type(dcp::v1::PLUGIN_TYPE_HOST);
     descriptor->mutable_host()->add_capabilities("calculate");
     dcp::worker::v1::RegisterPluginResponse response;
-    m_workerComponent->GetRegService()->RegisterPlugin(nullptr, &request, &response, nullptr);
+    m_workerComponent->GetRegistrationService()->RegisterPlugin(nullptr, &request, &response, nullptr);
 
     EXPECT_NE(response.status().code(), dcp::v1::OPERATION_CODE_OK);
     EXPECT_FALSE(m_workerComponent->HasPlugin("expected-plugin"));
@@ -357,7 +357,7 @@ TEST_F(WorkerComponentTest, RejectsDisallowedEndpointBeforeHandshake)
     descriptor->set_type(dcp::v1::PLUGIN_TYPE_HOST);
     descriptor->mutable_host()->add_capabilities("calculate");
     dcp::worker::v1::RegisterPluginResponse response;
-    m_workerComponent->GetRegService()->RegisterPlugin(nullptr, &request, &response, nullptr);
+    m_workerComponent->GetRegistrationService()->RegisterPlugin(nullptr, &request, &response, nullptr);
 
     EXPECT_NE(response.status().code(), dcp::v1::OPERATION_CODE_OK);
     EXPECT_FALSE(m_workerComponent->HasPlugin("endpoint-plugin"));
@@ -365,7 +365,7 @@ TEST_F(WorkerComponentTest, RejectsDisallowedEndpointBeforeHandshake)
 
 TEST_F(WorkerComponentTest, RejectsWildcardAdvertiseEndpointEvenWhenAllowlisted)
 {
-    m_workerComponent->GetRegService()->SetAllowedEndpointHosts({"0.0.0.0"});
+    m_workerComponent->GetRegistrationService()->SetAllowedEndpointHosts({"0.0.0.0"});
     dcp::worker::v1::RegisterPluginRequest request;
     request.set_route_key("host/1001");
     request.set_instance_id(ResolveInstanceId("wildcard-instance"));
@@ -379,7 +379,7 @@ TEST_F(WorkerComponentTest, RejectsWildcardAdvertiseEndpointEvenWhenAllowlisted)
     descriptor->mutable_host()->add_capabilities("calculate");
     dcp::worker::v1::RegisterPluginResponse response;
 
-    m_workerComponent->GetRegService()->RegisterPlugin(nullptr, &request, &response, nullptr);
+    m_workerComponent->GetRegistrationService()->RegisterPlugin(nullptr, &request, &response, nullptr);
 
     EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
     EXPECT_FALSE(m_workerComponent->HasPlugin("host/1001"));
@@ -396,7 +396,7 @@ TEST_F(WorkerComponentTest, RejectsUnsupportedProtocolVersionBeforeHandshake)
     request.set_metadata_digest("versioned-digest");
     dcp::worker::v1::RegisterPluginResponse response;
 
-    m_workerComponent->GetRegService()->RegisterPlugin(nullptr, &request, &response, nullptr);
+    m_workerComponent->GetRegistrationService()->RegisterPlugin(nullptr, &request, &response, nullptr);
 
     EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
     EXPECT_FALSE(m_workerComponent->HasPlugin("versioned-plugin"));
@@ -413,7 +413,7 @@ TEST_F(WorkerComponentTest, RejectsOversizedRegistrationFieldBeforeHandshake)
     request.set_metadata_digest("bounded-digest");
     dcp::worker::v1::RegisterPluginResponse response;
 
-    m_workerComponent->GetRegService()->RegisterPlugin(nullptr, &request, &response, nullptr);
+    m_workerComponent->GetRegistrationService()->RegisterPlugin(nullptr, &request, &response, nullptr);
 
     EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
     EXPECT_EQ(0U, m_workerComponent->GetPluginCount());
@@ -494,7 +494,7 @@ TEST_F(WorkerComponentTest, HealthProbeNeverExceedsConfiguredConcurrency)
     for (int index = 0; index < 6; ++index) {
         const std::int64_t pluginId = 1001 + index;
         ASSERT_TRUE(RegisterPluginAt("host/" + std::to_string(pluginId), "health-instance-" + std::to_string(index),
-                                     m_pluginPort, pluginId, {"calculate"}));
+                                     m_pluginPort, pluginId, {"calculate-" + std::to_string(index)}));
     }
 
     std::mutex healthMutex;
@@ -543,7 +543,8 @@ TEST_F(WorkerComponentTest, StaleUnregisterDoesNotRemoveReplacementInstance)
     unregisterRequest.set_route_key(kPluginId);
     unregisterRequest.set_instance_id(ResolveInstanceId("instance-old"));
     dcp::worker::v1::UnregisterPluginResponse unregisterResponse;
-    m_workerComponent->GetRegService()->UnregisterPlugin(nullptr, &unregisterRequest, &unregisterResponse, nullptr);
+    m_workerComponent->GetRegistrationService()->UnregisterPlugin(nullptr, &unregisterRequest, &unregisterResponse,
+                                                                  nullptr);
 
     EXPECT_EQ(unregisterResponse.status().code(), dcp::v1::OPERATION_CODE_OK);
     EXPECT_TRUE(m_workerComponent->HasPlugin(kPluginId));
@@ -571,7 +572,8 @@ TEST_F(WorkerComponentTest, UnregisterImmediatelyFailsTaskBoundToInstance)
     unregisterRequest.set_route_key(kPluginId);
     unregisterRequest.set_instance_id(ResolveInstanceId(kInstanceLabel));
     dcp::worker::v1::UnregisterPluginResponse unregisterResponse;
-    m_workerComponent->GetRegService()->UnregisterPlugin(nullptr, &unregisterRequest, &unregisterResponse, nullptr);
+    m_workerComponent->GetRegistrationService()->UnregisterPlugin(nullptr, &unregisterRequest, &unregisterResponse,
+                                                                  nullptr);
     ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, unregisterResponse.status().code());
 
     dcp::v1::GetTaskRequest getRequest;
@@ -593,13 +595,13 @@ TEST_F(WorkerComponentTest, RenewRequiresMatchingPluginAndInstance)
     renewRequest.set_route_key(kPluginId);
     renewRequest.set_instance_id(ResolveInstanceId("renewable-instance"));
     dcp::worker::v1::RenewLeaseResponse renewResponse;
-    m_workerComponent->GetRegService()->RenewLease(nullptr, &renewRequest, &renewResponse, nullptr);
+    m_workerComponent->GetRegistrationService()->RenewLease(nullptr, &renewRequest, &renewResponse, nullptr);
     EXPECT_EQ(renewResponse.status().code(), dcp::v1::OPERATION_CODE_OK);
     EXPECT_GT(renewResponse.lease_ttl_ms(), 0);
 
     renewRequest.set_instance_id(GenerateUuidV4());
     dcp::worker::v1::RenewLeaseResponse staleResponse;
-    m_workerComponent->GetRegService()->RenewLease(nullptr, &renewRequest, &staleResponse, nullptr);
+    m_workerComponent->GetRegistrationService()->RenewLease(nullptr, &renewRequest, &staleResponse, nullptr);
     EXPECT_EQ(staleResponse.status().code(), dcp::v1::OPERATION_CODE_NOT_FOUND);
     EXPECT_TRUE(m_workerComponent->HasPlugin(kPluginId));
 }
@@ -660,7 +662,7 @@ TEST_F(WorkerComponentTest, PluginsInfoFromSqlite)
 {
     // 初始化 SQLite 并绑定 persist 回调（模拟 WorkerApp / StandaloneApp 行为）
     ASSERT_TRUE(m_workerComponent->InitDatabase());
-    m_workerComponent->GetRegService()->SetPersistCallback(
+    m_workerComponent->GetRegistrationService()->SetPersistCallback(
         [this](const PluginRoute& route) { m_workerComponent->SavePlugin(route); });
 
     ASSERT_TRUE(RegisterPlugin("host/42", /*id*/ 42, {"func-a", "func-b"}));
@@ -682,7 +684,7 @@ TEST_F(WorkerComponentTest, PluginsInfoFromSqlite)
 TEST_F(WorkerComponentTest, MetadataDeleteDoesNotRemoveLiveRoute)
 {
     ASSERT_TRUE(m_workerComponent->InitDatabase());
-    m_workerComponent->GetRegService()->SetPersistCallback(
+    m_workerComponent->GetRegistrationService()->SetPersistCallback(
         [this](const PluginRoute& route) { m_workerComponent->SavePlugin(route); });
 
     ASSERT_TRUE(RegisterPlugin("host/1001", /*id*/ 1001, {"my-func"}));

@@ -23,7 +23,7 @@
 #include <bthread/bthread.h>
 
 #include "Config/YamlReader.h"
-#include "Plugin/PluginRegService.h"
+#include "Plugin/Registration/PluginRegistrationService.h"
 #include "Runtime/WorkerRegistrationRecovery.h"
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
@@ -127,16 +127,17 @@ bool WorkerApp::StartImpl(StartProgress* progress)
     if (!m_workerComponent.InitDatabase(m_pluginRuntimeDatabasePath)) {
         ERRLOG("插件运行数据库初始化失败，执行面将以降级模式继续");
     }
-    m_workerComponent.GetRegService()->SetPersistCallback(
+    m_workerComponent.GetRegistrationService()->SetPersistCallback(
         [this](const PluginRoute& route) { m_workerComponent.SavePlugin(route); });
-    m_workerComponent.GetRegService()->SetAlgorithmsChangedCallback([this]() { this->RefreshPluginSnapshot(); });
+    m_workerComponent.GetRegistrationService()->SetAlgorithmsChangedCallback(
+        [this]() { this->RefreshPluginSnapshot(); });
     m_workerComponent.SetTaskLoadChangedCallback([this]() { this->RefreshLoadSnapshot(); });
     m_workerComponent.SetTaskEventCallback([this](const WorkerTaskEvent& event) {
         if (m_jobEventDispatcher) {
             m_jobEventDispatcher->Enqueue(event);
         }
     });
-    m_workerComponent.GetRegService()->SetAllowedEndpointHosts(m_allowedPluginEndpointHosts);
+    m_workerComponent.GetRegistrationService()->SetAllowedEndpointHosts(m_allowedPluginEndpointHosts);
 
     // 插件在 Worker 启动后自注册；能力变化通过快照上报，Master 按 route_key 调度。
     auto makeRegisterRequest = [&](const std::string& endpoint) {
@@ -157,7 +158,7 @@ bool WorkerApp::StartImpl(StartProgress* progress)
         return false;
     }
 
-    if (m_rpcServer->AddService(m_workerComponent.GetRegService(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    if (m_rpcServer->AddService(m_workerComponent.GetRegistrationService(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("PluginRegistryService 注册到 RPC Server 失败");
         return false;
     }
@@ -365,6 +366,11 @@ WorkerApp::State WorkerApp::GetState() const
 
 void WorkerApp::RollbackStart(const StartProgress& progress)
 {
+    // 先关闭 RPC 入口并等待在途注册完成，再清理其回调目标，避免回滚期间并发访问已销毁状态。
+    if (m_rpcServer && progress.serverStarted) {
+        m_rpcServer->Stop(0);
+        m_rpcServer->Join();
+    }
     if (progress.taskMonitorStarted) {
         m_workerComponent.StopTaskMonitor();
     }
@@ -384,10 +390,6 @@ void WorkerApp::RollbackStart(const StartProgress& progress)
         request.set_worker_instance_id(m_workerInstanceId);
         dcp::v1::UnregisterWorkerResponse response;
         m_schedulerClient.UnregisterWorker(request, &response);
-    }
-    if (m_rpcServer && progress.serverStarted) {
-        m_rpcServer->Stop(0);
-        m_rpcServer->Join();
     }
     m_rpcServer.reset();
     m_workerExecutionService.reset();
@@ -410,7 +412,7 @@ bool WorkerApp::IsStopRequested() const
 
 void WorkerApp::ClearProducerCallbacks()
 {
-    m_workerComponent.GetRegService()->SetAlgorithmsChangedCallback({});
+    m_workerComponent.GetRegistrationService()->SetAlgorithmsChangedCallback({});
     m_workerComponent.SetTaskLoadChangedCallback({});
     m_workerComponent.SetTaskEventCallback({});
 }

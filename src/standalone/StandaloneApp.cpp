@@ -20,7 +20,7 @@
 #include "Job/JobManager.h"
 #include "Job/JobRegistry.h"
 #include "Log/Log.h"
-#include "Plugin/PluginRegService.h"
+#include "Plugin/Registration/PluginRegistrationService.h"
 #include "StandaloneWorkerExecution.h"
 #include "Worker/WorkerDirectory.h"
 #include "Worker/WorkerRouter.h"
@@ -58,7 +58,7 @@ bool StandaloneApp::InitMasterAndWorker()
     m_workerExecution = std::make_unique<StandaloneWorkerExecution>(*m_workerComponent);
     m_workerRouter = std::make_unique<WorkerRouter>(*m_workerDirectory, *m_workerExecution, *m_sessionInvalidator);
     m_jobManager = std::make_unique<JobManager>(*m_jobRegistry, *m_workerRouter, *m_sessionInvalidator);
-    m_workerComponent->GetRegService()->SetAlgorithmsChangedCallback([this]() { RefreshLocalSnapshot(); });
+    m_workerComponent->GetRegistrationService()->SetAlgorithmsChangedCallback([this]() { RefreshLocalSnapshot(); });
     m_workerComponent->SetTaskLoadChangedCallback([this]() { RefreshLocalSnapshot(); });
     m_workerComponent->SetTaskEventCallback([this](const WorkerTaskEvent& event) {
         dcp::v1::ReportJobEventRequest request;
@@ -73,8 +73,7 @@ bool StandaloneApp::InitMasterAndWorker()
         m_jobManager->ApplyEvent(request);
     });
     RefreshLocalSnapshot();
-    m_httpGateway =
-        std::make_unique<HttpGateway>(m_workerRouter.get(), m_jobManager.get(), m_workerDirectory.get());
+    m_httpGateway = std::make_unique<HttpGateway>(m_workerRouter.get(), m_jobManager.get(), m_workerDirectory.get());
 
     return true;
 }
@@ -93,7 +92,7 @@ bool StandaloneApp::InitServer()
         return false;
     }
 
-    if (m_server->AddService(m_workerComponent->GetRegService(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    if (m_server->AddService(m_workerComponent->GetRegistrationService(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("无法注册插件注册服务");
         return false;
     }
@@ -142,10 +141,10 @@ bool StandaloneApp::Start()
     }
 
     // 装配持久化回调：RegisterPlugin 成功后写入运行信息（与分布式 WorkerApp::Start() 一致）。
-    m_workerComponent->GetRegService()->SetPersistCallback(
+    m_workerComponent->GetRegistrationService()->SetPersistCallback(
         [this](const PluginRoute& route) { m_workerComponent->SavePlugin(route); });
 
-    m_workerComponent->GetRegService()->SetAllowedEndpointHosts(m_options.allowedPluginEndpointHosts);
+    m_workerComponent->GetRegistrationService()->SetAllowedEndpointHosts(m_options.allowedPluginEndpointHosts);
 
     // 启动健康探测：清理崩溃且永不重注册的插件残留路由（层 3）
     m_workerComponent->StartHealthProbe();
@@ -192,8 +191,8 @@ void StandaloneApp::Stop()
         m_workerComponent->StopAll();
         m_workerComponent->SetTaskEventCallback({});
         m_workerComponent->SetTaskLoadChangedCallback({});
-        m_workerComponent->GetRegService()->SetAlgorithmsChangedCallback({});
-        m_workerComponent->GetRegService()->SetPersistCallback({});
+        m_workerComponent->GetRegistrationService()->SetAlgorithmsChangedCallback({});
+        m_workerComponent->GetRegistrationService()->SetPersistCallback({});
     }
     if (m_jobManager) {
         m_jobManager->Stop();

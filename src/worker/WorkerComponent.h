@@ -3,8 +3,8 @@
  * @brief Worker 组件 — 整合插件路由 + 插件注册 + 执行调度
  *
  * Worker 角色核心组件，组合：
- *   - PluginRegistry（route_key → 插件实例路由）
- *   - PluginRegService（接收插件注册 RPC）
+ *   - PluginDirectory（route_key → 插件实例路由）
+ *   - PluginRegistrationService（接收插件注册 RPC）
  *   - brpc Channel 缓存
  *   - 同步计算与异步任务执行入口
  */
@@ -12,7 +12,6 @@
 #ifndef DCP_WORKER_WORKER_COMPONENT_H
 #define DCP_WORKER_WORKER_COMPONENT_H
 
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -22,11 +21,11 @@
 #include <utility>
 #include <vector>
 
-#include <bthread/condition_variable.h>
-#include <bthread/mutex.h>
-
-#include "Plugin/PluginRegService.h"
-#include "Plugin/PluginRuntimeDirectory.h"
+#include "Plugin/Client/PluginChannelPool.h"
+#include "Plugin/Client/PluginClient.h"
+#include "Plugin/Health/PluginHealthMonitor.h"
+#include "Plugin/Registration/PluginRegistrationService.h"
+#include "Plugin/Directory/PluginDirectory.h"
 #include "Plugin/Snapshot/PluginSnapshotBuilder.h"
 #include "Plugin/Store/PluginRuntimeStore.h"
 #include "Task/ExecutionCapacity.h"
@@ -54,8 +53,8 @@ struct WorkerComponentOptions
  * @brief Worker 侧插件自注册与执行组件
  *
  * 负责插件自注册管理和执行路由：
- *   1. 启动 PluginRegService 接收插件注册
- *   2. 维护 PluginRegistry（route_key → instance route）
+ *   1. 启动 PluginRegistrationService 接收插件注册
+ *   2. 维护 PluginDirectory（route_key → instance route）
  *   3. 管理 brpc Channel 池（endpoint + instance_id → Channel + Stub）
  *   4. 提供 CalculateTask、StartTask 和 GetTask 入口给 WorkerExecutionServiceImpl 调用
  *
@@ -142,8 +141,8 @@ public:
 
     // ========== 插件管理服务访问 ==========
 
-    /** @brief 获取 PluginRegService（注册到 brpc Server） */
-    PluginRegService* GetRegService();
+    /** @brief 获取 PluginRegistrationService（注册到 brpc Server） */
+    PluginRegistrationService* GetRegistrationService();
 
     /** @brief 初始化 SQLite 插件元数据存储 */
     bool InitDatabase(const std::string& databasePath = "data/plugin_runtime.db");
@@ -166,17 +165,11 @@ public:
     WorkerPluginProjection CapturePluginProjection();
 
 private:
-    struct HealthProbeContext
-    {
-        WorkerComponent* component = nullptr;
-        PluginRoute route;
-    };
-
     /**
      * @brief 驱逐失效插件（层 2 / 层 3 共用）
      *
-     * 从 PluginRegistry、Channel 池中清除该 route_key，
-     * 并经 PluginRegService 的算法变更回调通知 WorkerApp 上报 Master。
+     * 从 PluginDirectory、Channel 池中清除该精确实例，
+     * 并经 PluginRegistrationService 的算法变更回调通知 WorkerApp 上报 Master。
      * @return true 发生了清除（路由原先存在）
      */
     bool EvictPlugin(const PluginRoute& route, const char* reason);
@@ -186,15 +179,6 @@ private:
 
     /** @brief 统一处理目录发布的插件实例移除事件 */
     void HandlePluginRemoved(const PluginRemovedEvent& event);
-
-    /** @brief 健康探测 bthread 入口 */
-    static void* HealthProbeRoutine(void* arg);
-    /** @brief 单个 Plugin 健康探测 bthread 入口 */
-    static void* ProbePluginRoutine(void* arg);
-    /** @brief 以固定窗口执行一轮健康探测 */
-    void ProbePluginsOnce(bool stopAware);
-    /** @brief 对一个精确 Plugin 实例执行带 deadline 的健康探测 */
-    void ProbePlugin(const PluginRoute& route);
 
     /** @brief 为 route_key 选择并固定一个有效 Plugin 实例 */
     std::optional<PluginExecutionTarget> SelectExecutionTarget(const std::string& routeKey);
@@ -208,24 +192,18 @@ private:
     /** @brief 将任务绑定目标转换为精确的 route_key 与 instance_id */
     static PluginRoute ToPluginRoute(const PluginExecutionTarget& target);
 
-    std::unique_ptr<PluginRuntimeDirectory> m_pluginDirectory;
+    std::unique_ptr<PluginDirectory> m_pluginDirectory;
+    PluginChannelPool m_pluginChannelPool;
+    PluginClient m_pluginClient;
+    PluginHealthMonitor m_pluginHealthMonitor;
     PluginSnapshotBuilder m_pluginSnapshotBuilder;
-    std::unique_ptr<PluginRegService> m_regService;
+    std::unique_ptr<PluginRegistrationService> m_registrationService;
     ExecutionCapacity m_executionCapacity;
     std::unique_ptr<TaskCoordinator> m_taskCoordinator;
 
     std::unique_ptr<PluginRuntimeStore> m_metadataStore;
 
-    // 健康探测（层 3）
-    std::atomic<bool> m_healthProbeRunning{false};
-    bool m_healthProbeStarted{false};
-    bthread_t m_healthProbeBthread{};
-    bthread::Mutex m_healthProbeWaitMutex;           ///< 保护停止通知与周期等待，避免丢失唤醒
-    bthread::ConditionVariable m_healthProbeWaitCv;  ///< 停机时唤醒健康探测 bthread
-    std::int64_t m_pluginLeaseTtlMs;                 ///< 授予插件的租约 TTL（ms），由 Worker 配置注入
-    std::int64_t m_healthProbeIntervalMs;            ///< 健康探测周期（ms），由 Worker 配置注入
-    int m_healthProbeRpcTimeoutMs;                   ///< 单次健康探测 RPC deadline（ms）
-    std::size_t m_maxConcurrentHealthProbes;         ///< 同时执行的健康探测上限
+    std::int64_t m_pluginLeaseTtlMs;  ///< 授予插件的租约 TTL（ms），由 Worker 配置注入
 };
 
 }  // namespace dcp

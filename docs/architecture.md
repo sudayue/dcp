@@ -101,13 +101,16 @@ brpc `/vars` 暴露注册、续租、Handshake、健康探测、驱逐、快照�
 | WorkerClient | `master/Worker/WorkerClient.*` | 远程 Worker RPC、超时和错误映射 |
 | WorkerDirectory | `master/Worker/WorkerDirectory.*` | 实例替换、快照 revision/TTL、负载选择和能力查询 |
 | WorkerChannelPool | `master/Scheduler/WorkerChannelPool.*` | Worker endpoint 直连 Channel 缓存 |
-| PluginRegistry | `worker/PluginManager/PluginRegistry.*` | 多实例租约、route_key 索引和条件健康驱逐 |
-| PluginRegService | `worker/PluginManager/PluginRegService.*` | 注册输入校验、端点策略、反向 Handshake 和续租 |
-| PluginRuntimeDirectory | `worker/PluginManager/PluginRuntimeDirectory.*` | 来源 generation、实时路由、Channel 与所有实例失效事务 |
+| PluginDirectory | `worker/Plugin/Directory/PluginDirectory.*` | 实时索引、租约、副本选择、健康状态和 generation |
+| PluginRegistrationService | `worker/Plugin/Registration/PluginRegistrationService.*` | 注册协议适配、端点策略、反向 Handshake 和续租协调 |
+| PluginClient | `worker/Plugin/Client/PluginClient.*` | 对已选定实例发起 Runtime RPC |
+| PluginChannelPool | `worker/Plugin/Client/PluginChannelPool.*` | 精确实例 Channel 缓存和失效 |
+| PluginHealthMonitor | `worker/Plugin/Health/PluginHealthMonitor.*` | 有限并发健康循环和 Directory 状态反馈 |
+| PluginRuntimeStore | `worker/Plugin/Store/PluginRuntimeStore.*` | 非权威 SQLite 诊断投影、错误与失败指标 |
 | PluginSnapshotBuilder | `worker/Plugin/Snapshot/PluginSnapshotBuilder.*` | 从实时 Directory 的一次捕获构建 Worker 插件投影 |
 | ExecutionCapacity | `worker/Task/ExecutionCapacity.*` | 同步/异步执行共享 Permit 与一致负载快照 |
 | TaskCoordinator | `worker/Task/TaskCoordinator.*` | 固定插件实例、任务状态机、有界保留和有限并发轮询 |
-| WorkerComponent | `worker/WorkerComponent.*` | Worker/Standalone 复用的执行内核和有限并发健康探测 |
+| WorkerComponent | `worker/WorkerComponent.*` | R05 前的插件子组件组合与 Worker/Standalone 复用执行内核 |
 | WorkerSnapshotState | `worker/Runtime/WorkerSnapshotState.*` | 插件能力与负载的一致性物化快照 |
 | WorkerSnapshotReporter | `worker/Runtime/WorkerSnapshotReporter.*` | 心跳、退避、条件恢复注册和快照重放 |
 | WorkerJobEventDispatcher | `worker/Runtime/WorkerJobEventDispatcher.*` | 有界、非阻塞、终态优先的 JobEvent 投递 |
@@ -151,12 +154,12 @@ HealthProbe 同样分批执行。停止信号发出后两者不再创建下一�
 
 | 数据 | 单一事实源 |
 |---|---|
-| 插件当前可执行性 | Worker PluginRegistry 中未过期租约 |
+| 插件当前可执行性 | Worker PluginDirectory 中未过期租约 |
 | Master 调度拓扑 | WorkerDirectory 中未过期完整快照 |
 | 异步插件执行状态 | Plugin ExecutionStore |
 | Worker 任务状态 | Worker TaskCoordinator |
 | 外部 Job 状态 | Master JobRegistry 投影 |
-| 旧 HTTP 展示描述 | PluginMetadataStore SQLite |
+| 运行态诊断描述 | PluginRuntimeStore SQLite（非路由权威） |
 | 持久身份 | `plugin_id` |
 | 单次进程身份 | `instance_id` |
 

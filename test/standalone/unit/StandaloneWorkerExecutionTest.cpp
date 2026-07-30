@@ -12,7 +12,7 @@
 #include "Identity/Uuid.h"
 #include "Job/JobManager.h"
 #include "Job/JobRegistry.h"
-#include "Plugin/PluginRegService.h"
+#include "Plugin/Registration/PluginRegistrationService.h"
 #include "StandaloneApp.h"
 #include "StandaloneWorkerExecution.h"
 #include "Worker/WorkerDirectory.h"
@@ -208,8 +208,8 @@ TEST(StandaloneWorkerExecutionTest, StopAllDeliversLastTerminalEventBeforeCallba
     descriptor->set_plugin_id(1001);
     descriptor->mutable_host()->add_capabilities("calculate");
     dcp::worker::v1::RegisterPluginResponse registerResponse;
-    workerComponent.GetRegService()->RegisterPlugin(nullptr, &registerRequest, &registerResponse,
-                                                    google::protobuf::NewCallback([]() {}));
+    workerComponent.GetRegistrationService()->RegisterPlugin(nullptr, &registerRequest, &registerResponse,
+                                                             google::protobuf::NewCallback([]() {}));
     ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, registerResponse.status().code());
 
     WorkerDirectory directory;

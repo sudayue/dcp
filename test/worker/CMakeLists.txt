@@ -37,16 +37,34 @@ dcp_add_gtest(dcp_worker_plugin_registry_test
     LIBS dcp_worker_core
 )
 
-dcp_add_gtest(dcp_worker_plugin_runtime_directory_test
-    SOURCES unit/PluginRuntimeDirectoryTest.cpp
+dcp_add_gtest(dcp_worker_plugin_directory_test
+    SOURCES unit/PluginDirectoryTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
     LIBS dcp_worker_core
 )
 
-dcp_add_gtest(dcp_worker_plugin_reg_service_test
-    SOURCES unit/PluginRegServiceTest.cpp
+dcp_add_gtest(dcp_worker_plugin_client_test
+    SOURCES unit/PluginClientTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp::brpc dcp::plugin_sdk dcp_worker_core
+)
+
+dcp_add_gtest(dcp_worker_plugin_health_monitor_test
+    SOURCES unit/PluginHealthMonitorTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp_worker_core
+)
+
+dcp_add_gtest(dcp_worker_plugin_registration_service_test
+    SOURCES unit/PluginRegistrationServiceTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
     LIBS dcp::plugin_sdk dcp_worker_core
+)
+
+dcp_add_gtest(dcp_worker_plugin_registration_validator_test
+    SOURCES unit/PluginRegistrationValidatorTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp_worker_core
 )
 
 dcp_add_gtest(dcp_worker_task_coordinator_test
@@ -103,8 +121,11 @@ message(STATUS "  - dcp_worker_scheduler_client_test (unit)")
 message(STATUS "  - dcp_worker_execution_service_test (unit)")
 message(STATUS "  - dcp_worker_component_test (unit)")
 message(STATUS "  - dcp_worker_plugin_registry_test (unit)")
-message(STATUS "  - dcp_worker_plugin_runtime_directory_test (unit)")
-message(STATUS "  - dcp_worker_plugin_reg_service_test (unit)")
+message(STATUS "  - dcp_worker_plugin_directory_test (unit)")
+message(STATUS "  - dcp_worker_plugin_client_test (unit)")
+message(STATUS "  - dcp_worker_plugin_health_monitor_test (unit)")
+message(STATUS "  - dcp_worker_plugin_registration_service_test (unit)")
+message(STATUS "  - dcp_worker_plugin_registration_validator_test (unit)")
 message(STATUS "  - dcp_worker_task_coordinator_test (unit)")
 message(STATUS "  - dcp_worker_execution_capacity_test (unit)")
 message(STATUS "  - dcp_worker_snapshot_state_test (unit)")

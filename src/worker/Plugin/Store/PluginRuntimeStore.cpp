@@ -61,11 +61,12 @@ PluginRuntimeStore::~PluginRuntimeStore()
 
 bool PluginRuntimeStore::Open(const std::string& databasePath)
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
     if (databasePath.empty()) {
+        SetErrorNoLock("插件数据库路径为空");
         return false;
     }
 
-    std::lock_guard<std::mutex> lock(m_mutex);
     CloseNoLock();
     try {
         const std::filesystem::path path(databasePath);
@@ -97,7 +98,12 @@ bool PluginRuntimeStore::Open(const std::string& databasePath)
         return false;
     }
 
-    const int existingVersion = SchemaVersionNoLock();
+    const std::optional<int> existingVersionResult = SchemaVersionNoLock();
+    if (!existingVersionResult.has_value()) {
+        CloseNoLock();
+        return false;
+    }
+    const int existingVersion = *existingVersionResult;
     if (existingVersion > kCurrentSchemaVersion) {
         SetErrorNoLock("插件数据库 schema 版本高于当前程序");
         CloseNoLock();
@@ -154,11 +160,13 @@ bool PluginRuntimeStore::Open(const std::string& databasePath)
 
 bool PluginRuntimeStore::Upsert(const PluginMetadata& metadata)
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
     if (metadata.instanceId.empty() || metadata.routeKey.empty() || metadata.rpcEndpoint.empty()) {
+        SetErrorNoLock("插件元数据缺少 instance_id、route_key 或 rpc_endpoint");
         return false;
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
     if (m_database == nullptr) {
+        SetErrorNoLock("插件运行数据库尚未打开，无法写入");
         return false;
     }
 
@@ -203,7 +211,12 @@ bool PluginRuntimeStore::Upsert(const PluginMetadata& metadata)
 bool PluginRuntimeStore::Remove(const std::string& instanceId)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    if (instanceId.empty()) {
+        SetErrorNoLock("删除插件元数据时 instance_id 为空");
+        return false;
+    }
     if (m_database == nullptr) {
+        SetErrorNoLock("插件运行数据库尚未打开，无法删除");
         return false;
     }
     Statement statement(m_database, "DELETE FROM plugin_runtime WHERE instance_id = ?");
@@ -238,7 +251,8 @@ std::vector<PluginMetadata> PluginRuntimeStore::List() const
         return result;
     }
 
-    while (sqlite3_step(statement.Get()) == SQLITE_ROW) {
+    int stepResult = SQLITE_ROW;
+    while ((stepResult = sqlite3_step(statement.Get())) == SQLITE_ROW) {
         PluginMetadata metadata;
         metadata.instanceId = ColumnText(statement.Get(), 0);
         metadata.routeKey = ColumnText(statement.Get(), 1);
@@ -263,19 +277,27 @@ std::vector<PluginMetadata> PluginRuntimeStore::List() const
         }
         result.push_back(std::move(metadata));
     }
+    if (stepResult != SQLITE_DONE) {
+        SetErrorNoLock(sqlite3_errmsg(m_database));
+    }
     return result;
 }
 
 int PluginRuntimeStore::SchemaVersion() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return SchemaVersionNoLock();
+    return SchemaVersionNoLock().value_or(0);
 }
 
 std::string PluginRuntimeStore::LastError() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_lastError;
+}
+
+std::uint64_t PluginRuntimeStore::FailureCount() const
+{
+    return m_failureCount.load(std::memory_order_relaxed);
 }
 
 bool PluginRuntimeStore::ExecuteNoLock(const char* sql)
@@ -311,14 +333,19 @@ PluginRuntimeStore::TablePresence PluginRuntimeStore::GetTablePresenceNoLock(con
     return TablePresence::kError;
 }
 
-int PluginRuntimeStore::SchemaVersionNoLock() const
+std::optional<int> PluginRuntimeStore::SchemaVersionNoLock() const
 {
     if (m_database == nullptr) {
         return 0;
     }
     Statement statement(m_database, "PRAGMA user_version");
-    if (statement.Get() == nullptr || sqlite3_step(statement.Get()) != SQLITE_ROW) {
-        return 0;
+    if (statement.Get() == nullptr) {
+        SetErrorNoLock(sqlite3_errmsg(m_database));
+        return std::nullopt;
+    }
+    if (sqlite3_step(statement.Get()) != SQLITE_ROW) {
+        SetErrorNoLock(sqlite3_errmsg(m_database));
+        return std::nullopt;
     }
     return sqlite3_column_int(statement.Get(), 0);
 }
@@ -326,6 +353,7 @@ int PluginRuntimeStore::SchemaVersionNoLock() const
 void PluginRuntimeStore::SetErrorNoLock(const std::string& error) const
 {
     m_lastError = error;
+    m_failureCount.fetch_add(1, std::memory_order_relaxed);
     ERRLOG("插件元数据存储失败: %s", error.c_str());
 }
 
