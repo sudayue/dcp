@@ -636,7 +636,7 @@ git diff --check
 ./scripts/build.sh release
 ./scripts/run_tests.sh release
 
-rg --files scripts .review-env -g '*.sh' \
+rg --files scripts .offline-env -g '*.sh' \
     | xargs -n1 bash -n
 
 ./scripts/check-version-consistency.sh

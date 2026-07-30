@@ -1,4 +1,4 @@
-# DCP 离线审查环境
+# DCP 离线构建环境
 
 该目录用于在无网络的新对话容器中恢复 DCP 的 Python/Conan 源码构建环境。它不携带
 Conan binary package 或构建中间产物，也不包含凭据、认证信息或远程仓库配置。
@@ -15,7 +15,7 @@ Conan binary package 或构建中间产物，也不包含凭据、认证信息�
 ## 使用
 
 ```bash
-./.review-env/bootstrap.sh
+./.offline-env/bootstrap.sh
 
 ./scripts/build.sh debug
 ./scripts/run_tests.sh debug
@@ -27,26 +27,26 @@ Conan binary package 或构建中间产物，也不包含凭据、认证信息�
 bootstrap 会：
 
 1. 检查 Python、CMake、Ninja 和 GCC/G++；
-2. 使用 `conan/` 离线安装到 `.review-env/python-site`，不依赖系统 `python3-venv`；
+2. 使用 `conan/` 离线安装到 `.offline-env/python-site`，不依赖系统 `python3-venv`；
 3. 校验并用 Conan 原生格式恢复 `cache/sources/*.tgz`；
 4. 检测当前编译器生成 Conan `default` profile；
 5. 从项目源码重新导出 brpc recipe；
 6. 禁用 ConanCenter，并导出 `DCP_OFFLINE=1`。
 
 `scripts/build.sh` 会自动发现已恢复的环境，并设置 `CONAN_HOME` 与 `DCP_OFFLINE=1`。
-也可以通过 `source .review-env/bootstrap.sh` 在当前 shell 中载入变量。
-如需临时使用其他 Conan home，可设置 `DCP_USE_REVIEW_ENV=0`。
+也可以通过 `source .offline-env/bootstrap.sh` 在当前 shell 中载入变量。
+如需临时使用其他 Conan home，可设置 `DCP_USE_OFFLINE_ENV=0`。
 
 重复执行 bootstrap 是幂等的。需要强制重建运行时 cache 时：
 
 ```bash
-DCP_REVIEW_RESET=1 source .review-env/bootstrap.sh
+DCP_OFFLINE_RESET=1 source .offline-env/bootstrap.sh
 ```
 
 ## 完整性校验
 
 ```bash
-.review-env/verify.sh
+.offline-env/verify.sh
 ```
 
 该命令会检查必需文件、SHA-256 以及禁止分发的 Conan 配置文件。
@@ -70,5 +70,5 @@ DCP_REVIEW_RESET=1 source .review-env/bootstrap.sh
 - `remotes.json`
 - 远程仓库 Token、用户名或密码
 
-更新任何分发资产后必须重新生成根目录 `SHA256SUMS`，并再次运行 `verify.sh`。整个 `.review-env`
+更新任何分发资产后必须重新生成根目录 `SHA256SUMS`，并再次运行 `verify.sh`。整个 `.offline-env`
 应保持小于 512 MiB。

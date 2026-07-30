@@ -5,14 +5,14 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_ROOT="${ROOT_DIR}/build"
-REVIEW_ENV_DIR="${ROOT_DIR}/.review-env"
+OFFLINE_ENV_DIR="${ROOT_DIR}/.offline-env"
 
-# bootstrap 直接执行时无法向父 shell 导出变量，因此构建入口默认复用已恢复的审查环境。
-if [[ "${DCP_USE_REVIEW_ENV:-1}" == "1" &&
-      -x "${REVIEW_ENV_DIR}/bin/conan" &&
-      -d "${REVIEW_ENV_DIR}/conan-home" ]]; then
-    export PATH="${REVIEW_ENV_DIR}/bin:${PATH}"
-    export CONAN_HOME="${REVIEW_ENV_DIR}/conan-home"
+# bootstrap 直接执行时无法向父 shell 导出变量，因此构建入口默认复用已恢复的离线环境。
+if [[ "${DCP_USE_OFFLINE_ENV:-1}" == "1" &&
+      -x "${OFFLINE_ENV_DIR}/bin/conan" &&
+      -d "${OFFLINE_ENV_DIR}/conan-home" ]]; then
+    export PATH="${OFFLINE_ENV_DIR}/bin:${PATH}"
+    export CONAN_HOME="${OFFLINE_ENV_DIR}/conan-home"
     export DCP_OFFLINE=1
 fi
 
@@ -35,7 +35,7 @@ usage() {
   DCP_PLUGIN_DIRECTORIES  指定要构建的插件目录
   DCP_OFFLINE=1           离线模式：conan install 添加 --no-remote，禁止网络访问
                           （离线服务器建议持久化设置：export DCP_OFFLINE=1）
-  DCP_USE_REVIEW_ENV=0    不自动使用已恢复的 .review-env（默认自动使用）
+  DCP_USE_OFFLINE_ENV=0    不自动使用已恢复的 .offline-env（默认自动使用）
 
 说明:
   prod 模式与 release 等同，额外关闭 BUILD_TESTING 并添加 -pthread 链接标志。

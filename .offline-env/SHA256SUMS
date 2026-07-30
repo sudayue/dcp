@@ -1,7 +1,7 @@
 4ee9ecf086fcb6f7e0050f693730012b9905ed24722b4884e91b433b58da3304  ./.gitignore
-bf3f3cf7886b5cd58e91f005b0d611c133715da4ecec779e0d72a28605eced77  ./README.md
-3e250bafd680d463b12240ab6e8382147b748f9bb3a57260e46dc1d12706b04f  ./bin/conan
-c81658ace4e36fc606d589175d560ed210e9d83afd88bb3fb0110627005c22d0  ./bootstrap.sh
+7621c5ef43eba8e7f5e92dc654a7e2ac5fa7889a52d41951078dfdcced0a5e29  ./README.md
+f5f63a279d1e35e56e40c9f89a121c1e558176edb39f69af1bdef3647975c12e  ./bin/conan
+ff91e37e64c00dd60ae1353a78f9417fca16f0b5002dfbfbc150ca267a4ba205  ./bootstrap.sh
 e64c1380c6fc104c08f009ba92333389969d3743c52ccd1183b2d9feb530093c  ./cache/recipes/brpc/1.17.0/conandata.yml
 bd2069cdbd28d84fe23e0e81dab3a8adbe4bc1e774162570b1198278efdf1846  ./cache/recipes/brpc/1.17.0/conanfile.py
 a98ea41798f1a0d8980b7ccbf9cf27657caacb619db7e4bdfd3ecfcc3328ed77  ./cache/recipes/brpc/1.17.0/conanmanifest.txt
@@ -55,6 +55,7 @@ f596068e217cce32bb59cb56f204cdd17daaabdcf170a38e725d9c94b85e48f4  ./cache/source
 c11ec9da3a489b8bbda620d632de33538f6c840290cde0a7bd2d7b109111fa75  ./cache/sources/protobuf-3.21.12.tgz
 312755fd2584da17ccb58cded280ee9c80b17216178ebb4ef172bc51272492f5  ./cache/sources/spdlog-1.14.0.tgz
 c0beec9d98961d7e860ee2dd50f7a312ebd3d0d2891758586180fb1285748fae  ./cache/sources/sqlite3-3.45.0.tgz
+6059b7c34150c8ab15be05554038f8953f19c1edcfaa27da71508feee728bad0  ./cache/sources/stduuid-1.2.3.tgz
 e7f342d5ceacc68a8e194883416486885b1abc674a9e8cccd167590edec08326  ./cache/sources/yaml-cpp-0.8.0.tgz
 da5238ea9a7f1bfedae0dcb90b85ab5de8ade9ed22cb7d2678a1ba2484be0e9d  ./cache/sources/zlib-1.3.2.tgz
 9e5bf69e2782f456019a9ff4ae5282cfa6068159c5139f299c3db441232135dc  ./conan/conan-2.29.1-py3-none-any.whl
@@ -86,4 +87,4 @@ c458b6d084f9b935061bc36216e8a69a7e293a2f1e68bf956dcd9e6cbcd143f5  ./conan/python
 9fb4c81ebbb1ce9531cce37674bbc6f1360472bc18ca9a553ede278ef7276897  ./conan/python-deps/urllib3-2.7.0-py3-none-any.whl
 747fa735a00c8c20ee814d4625b0d396feded62edb314a12bcca9bf71596c347  ./profiles/linux-gcc
 8701d3c664fc07142ad236e8a583335cbfc78dc62b456da4b59a728456091a40  ./profiles/linux-gcc-release
-86f134af08bc6ff1e948d12ddb5297266eae03c82da378091648e4f0bd4ea295  ./verify.sh
+fdfdb7a6830d0595f959b324b7eb6375b5a755b1eca48a565e995bdaa979b076  ./verify.sh

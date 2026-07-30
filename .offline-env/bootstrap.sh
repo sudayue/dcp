@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# DCP 离线审查环境自举脚本。
+# DCP 离线构建环境自举脚本。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ENV_DIR="${ROOT_DIR}/.review-env"
+ENV_DIR="${ROOT_DIR}/.offline-env"
 PYTHON_SITE_DIR="${ENV_DIR}/python-site"
 CONAN_COMMAND="${ENV_DIR}/bin/conan"
-REVIEW_CONAN_HOME="${ENV_DIR}/conan-home"
+OFFLINE_CONAN_HOME="${ENV_DIR}/conan-home"
 SOURCE_CACHE_DIR="${ENV_DIR}/cache/sources"
 ENV_CHECKSUM="${ENV_DIR}/SHA256SUMS"
-CACHE_MARKER="${REVIEW_CONAN_HOME}/.review-env-cache.sha256"
+CACHE_MARKER="${OFFLINE_CONAN_HOME}/.offline-env-cache.sha256"
 EXPECTED_CONAN_VERSION="2.29.1"
 
 for requiredCommand in python3 cmake ninja gcc g++; do
@@ -69,10 +69,10 @@ if [[ -f "${CACHE_MARKER}" ]]; then
     INSTALLED_CACHE_SHA256="$(tr -d '[:space:]' < "${CACHE_MARKER}")"
 fi
 
-if [[ "${DCP_REVIEW_RESET:-0}" == "1" ||
+if [[ "${DCP_OFFLINE_RESET:-0}" == "1" ||
       "${CACHE_SHA256}" != "${INSTALLED_CACHE_SHA256}" ||
-      ! -f "${REVIEW_CONAN_HOME}/p/cache.sqlite3" ||
-      ! -d "${REVIEW_CONAN_HOME}/p" ]]; then
+      ! -f "${OFFLINE_CONAN_HOME}/p/cache.sqlite3" ||
+      ! -d "${OFFLINE_CONAN_HOME}/p" ]]; then
     CACHE_STAGING_DIR="${ENV_DIR}/conan-home.staging.$$"
     CACHE_OLD_DIR="${ENV_DIR}/conan-home.old.$$"
 
@@ -99,22 +99,22 @@ if [[ "${DCP_REVIEW_RESET:-0}" == "1" ||
         return 1 2>/dev/null || exit 1
     fi
 
-    if [[ -L "${REVIEW_CONAN_HOME}" ]]; then
-        echo "错误: Conan home 不允许是符号链接: ${REVIEW_CONAN_HOME}" >&2
+    if [[ -L "${OFFLINE_CONAN_HOME}" ]]; then
+        echo "错误: Conan home 不允许是符号链接: ${OFFLINE_CONAN_HOME}" >&2
         return 1 2>/dev/null || exit 1
     fi
-    if [[ -e "${REVIEW_CONAN_HOME}" ]]; then
-        mv "${REVIEW_CONAN_HOME}" "${CACHE_OLD_DIR}"
+    if [[ -e "${OFFLINE_CONAN_HOME}" ]]; then
+        mv "${OFFLINE_CONAN_HOME}" "${CACHE_OLD_DIR}"
     fi
-    mv "${CACHE_STAGING_DIR}" "${REVIEW_CONAN_HOME}"
+    mv "${CACHE_STAGING_DIR}" "${OFFLINE_CONAN_HOME}"
     if [[ -e "${CACHE_OLD_DIR}" ]]; then
         rm -rf "${CACHE_OLD_DIR}"
     fi
-    printf '%s\n' "${CACHE_SHA256}" > "${REVIEW_CONAN_HOME}/.review-env-cache.sha256"
+    printf '%s\n' "${CACHE_SHA256}" > "${OFFLINE_CONAN_HOME}/.offline-env-cache.sha256"
 fi
 
 export PATH="${ENV_DIR}/bin:${PATH}"
-export CONAN_HOME="${REVIEW_CONAN_HOME}"
+export CONAN_HOME="${OFFLINE_CONAN_HOME}"
 export DCP_OFFLINE=1
 
 conan profile detect --force --name=default >/dev/null
@@ -123,7 +123,7 @@ if conan remote list | grep '^conancenter:' >/dev/null; then
     conan remote disable conancenter >/dev/null
 fi
 
-echo "=== DCP 离线审查环境已就绪 ==="
+echo "=== DCP 离线构建环境已就绪 ==="
 conan --version
 conan profile list
 cmake --version | head -n 1
