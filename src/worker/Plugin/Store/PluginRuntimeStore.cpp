@@ -1,9 +1,9 @@
 /**
- * @file PluginMetadataStore.cpp
+ * @file PluginRuntimeStore.cpp
  * @brief SQLite 插件描述元数据存储实现
  */
 
-#include "PluginMetadataStore.h"
+#include "PluginRuntimeStore.h"
 
 #include <filesystem>
 #include <memory>
@@ -53,13 +53,13 @@ std::string ColumnText(sqlite3_stmt* statement, int column)
 
 }  // namespace
 
-PluginMetadataStore::~PluginMetadataStore()
+PluginRuntimeStore::~PluginRuntimeStore()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     CloseNoLock();
 }
 
-bool PluginMetadataStore::Open(const std::string& databasePath)
+bool PluginRuntimeStore::Open(const std::string& databasePath)
 {
     if (databasePath.empty()) {
         return false;
@@ -152,7 +152,7 @@ bool PluginMetadataStore::Open(const std::string& databasePath)
     return true;
 }
 
-bool PluginMetadataStore::Upsert(const PluginMetadata& metadata)
+bool PluginRuntimeStore::Upsert(const PluginMetadata& metadata)
 {
     if (metadata.instanceId.empty() || metadata.routeKey.empty() || metadata.rpcEndpoint.empty()) {
         return false;
@@ -200,7 +200,7 @@ bool PluginMetadataStore::Upsert(const PluginMetadata& metadata)
     return true;
 }
 
-bool PluginMetadataStore::Remove(const std::string& instanceId)
+bool PluginRuntimeStore::Remove(const std::string& instanceId)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_database == nullptr) {
@@ -222,7 +222,7 @@ bool PluginMetadataStore::Remove(const std::string& instanceId)
     return true;
 }
 
-std::vector<PluginMetadata> PluginMetadataStore::List() const
+std::vector<PluginMetadata> PluginRuntimeStore::List() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<PluginMetadata> result;
@@ -266,19 +266,19 @@ std::vector<PluginMetadata> PluginMetadataStore::List() const
     return result;
 }
 
-int PluginMetadataStore::SchemaVersion() const
+int PluginRuntimeStore::SchemaVersion() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return SchemaVersionNoLock();
 }
 
-std::string PluginMetadataStore::LastError() const
+std::string PluginRuntimeStore::LastError() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_lastError;
 }
 
-bool PluginMetadataStore::ExecuteNoLock(const char* sql)
+bool PluginRuntimeStore::ExecuteNoLock(const char* sql)
 {
     char* errorMessage = nullptr;
     if (sqlite3_exec(m_database, sql, nullptr, nullptr, &errorMessage) == SQLITE_OK) {
@@ -289,7 +289,7 @@ bool PluginMetadataStore::ExecuteNoLock(const char* sql)
     return false;
 }
 
-PluginMetadataStore::TablePresence PluginMetadataStore::GetTablePresenceNoLock(const char* tableName) const
+PluginRuntimeStore::TablePresence PluginRuntimeStore::GetTablePresenceNoLock(const char* tableName) const
 {
     Statement statement(m_database, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1");
     if (statement.Get() == nullptr) {
@@ -311,7 +311,7 @@ PluginMetadataStore::TablePresence PluginMetadataStore::GetTablePresenceNoLock(c
     return TablePresence::kError;
 }
 
-int PluginMetadataStore::SchemaVersionNoLock() const
+int PluginRuntimeStore::SchemaVersionNoLock() const
 {
     if (m_database == nullptr) {
         return 0;
@@ -323,13 +323,13 @@ int PluginMetadataStore::SchemaVersionNoLock() const
     return sqlite3_column_int(statement.Get(), 0);
 }
 
-void PluginMetadataStore::SetErrorNoLock(const std::string& error) const
+void PluginRuntimeStore::SetErrorNoLock(const std::string& error) const
 {
     m_lastError = error;
     ERRLOG("插件元数据存储失败: %s", error.c_str());
 }
 
-void PluginMetadataStore::CloseNoLock()
+void PluginRuntimeStore::CloseNoLock()
 {
     if (m_database != nullptr) {
         sqlite3_close(m_database);

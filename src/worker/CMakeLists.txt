@@ -13,11 +13,12 @@ add_library(dcp_worker_core STATIC
     Runtime/WorkerSnapshotState.cpp
     Runtime/WorkerSnapshotReporter.cpp
     Service/WorkerExecutionServiceImpl.cpp
-    Plugin/PluginChannelPool.cpp
+    Plugin/Client/PluginChannelPool.cpp
     Plugin/PluginRegistry.cpp
     Plugin/PluginRuntimeDirectory.cpp
-    Plugin/PluginMetadataStore.cpp
+    Plugin/Store/PluginRuntimeStore.cpp
     Plugin/PluginRegService.cpp
+    Plugin/Registration/PluginRegistrationValidator.cpp
     Task/ExecutionCapacity.cpp
     Task/TaskCoordinator.cpp
 )

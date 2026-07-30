@@ -7,14 +7,14 @@
 #include <gtest/gtest.h>
 #include <sqlite3.h>
 
-#include "Plugin/PluginMetadataStore.h"
+#include "Plugin/Store/PluginRuntimeStore.h"
 
 namespace dcp {
 namespace {
 
 namespace fs = std::filesystem;
 
-class PluginMetadataStoreTest : public ::testing::Test
+class PluginRuntimeStoreTest : public ::testing::Test
 {
 protected:
     void SetUp() override
@@ -46,9 +46,9 @@ protected:
     std::string m_databasePath;
 };
 
-TEST_F(PluginMetadataStoreTest, InitializesSchemaAndRoundTripsJsonSafely)
+TEST_F(PluginRuntimeStoreTest, InitializesSchemaAndRoundTripsJsonSafely)
 {
-    PluginMetadataStore store;
+    PluginRuntimeStore store;
     ASSERT_TRUE(store.Open(m_databasePath));
     EXPECT_EQ(3, store.SchemaVersion());
     ASSERT_TRUE(store.Upsert(MakeMetadata("plugin-a")));
@@ -62,9 +62,9 @@ TEST_F(PluginMetadataStoreTest, InitializesSchemaAndRoundTripsJsonSafely)
     EXPECT_EQ((std::vector<std::string>{"calculate", "quoted\"algorithm"}), plugins[0].algorithms);
 }
 
-TEST_F(PluginMetadataStoreTest, CorruptAlgorithmsJsonDoesNotEscapeAsException)
+TEST_F(PluginRuntimeStoreTest, CorruptAlgorithmsJsonDoesNotEscapeAsException)
 {
-    PluginMetadataStore store;
+    PluginRuntimeStore store;
     ASSERT_TRUE(store.Open(m_databasePath));
     ASSERT_TRUE(store.Upsert(MakeMetadata("plugin-a")));
 
@@ -80,18 +80,18 @@ TEST_F(PluginMetadataStoreTest, CorruptAlgorithmsJsonDoesNotEscapeAsException)
     EXPECT_TRUE(plugins[0].algorithms.empty());
 }
 
-TEST_F(PluginMetadataStoreTest, RejectsDatabaseFromNewerSchema)
+TEST_F(PluginRuntimeStoreTest, RejectsDatabaseFromNewerSchema)
 {
     sqlite3* database = nullptr;
     ASSERT_EQ(SQLITE_OK, sqlite3_open(m_databasePath.c_str(), &database));
     ASSERT_EQ(SQLITE_OK, sqlite3_exec(database, "PRAGMA user_version = 99", nullptr, nullptr, nullptr));
     sqlite3_close(database);
 
-    PluginMetadataStore store;
+    PluginRuntimeStore store;
     EXPECT_FALSE(store.Open(m_databasePath));
 }
 
-TEST_F(PluginMetadataStoreTest, ResetsLegacyUnversionedDatabase)
+TEST_F(PluginRuntimeStoreTest, ResetsLegacyUnversionedDatabase)
 {
     sqlite3* database = nullptr;
     ASSERT_EQ(SQLITE_OK, sqlite3_open(m_databasePath.c_str(), &database));
@@ -107,22 +107,22 @@ TEST_F(PluginMetadataStoreTest, ResetsLegacyUnversionedDatabase)
     sqlite3_close(database);
 
     // schema v3 硬切：旧 plugins 表直接重建，历史行不保留，运行期由插件注册重填
-    PluginMetadataStore store;
+    PluginRuntimeStore store;
     ASSERT_TRUE(store.Open(m_databasePath));
     EXPECT_EQ(3, store.SchemaVersion());
     EXPECT_TRUE(store.List().empty());
 }
 
-TEST_F(PluginMetadataStoreTest, DatabasePathThatIsDirectoryFailsCleanly)
+TEST_F(PluginRuntimeStoreTest, DatabasePathThatIsDirectoryFailsCleanly)
 {
-    PluginMetadataStore store;
+    PluginRuntimeStore store;
     EXPECT_FALSE(store.Open(m_tempDirectory.string()));
     EXPECT_FALSE(store.LastError().empty());
 }
 
-TEST_F(PluginMetadataStoreTest, ConcurrentUpsertAndListAreSerialized)
+TEST_F(PluginRuntimeStoreTest, ConcurrentUpsertAndListAreSerialized)
 {
-    PluginMetadataStore store;
+    PluginRuntimeStore store;
     ASSERT_TRUE(store.Open(m_databasePath));
     std::atomic<bool> allSucceeded{true};
     std::vector<std::thread> threads;

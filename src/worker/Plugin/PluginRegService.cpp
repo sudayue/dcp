@@ -18,6 +18,7 @@
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
 #include "Plugin/PluginKind.h"
+#include "Registration/PluginRegistrationValidator.h"
 #include "Protocol/ProtocolValidation.h"
 #include "plugin_runtime.pb.h"
 #include "plugins/PluginConstants.h"
@@ -55,60 +56,6 @@ bool MatchesIpv4Cidr(const std::string& host, const std::string& rule)
     }
     const std::uint32_t mask = prefixLength == 0 ? 0U : 0xFFFFFFFFU << (32 - prefixLength);
     return (ntohl(hostAddress.s_addr) & mask) == (ntohl(networkAddress.s_addr) & mask);
-}
-
-/**
- * @brief 校验 Plugin 注册请求的协议版本、身份与字段边界
- * @param request 注册请求
- * @return 满足注册边界时返回 true
- */
-bool IsValidRegistrationRequest(const dcp::worker::v1::RegisterPluginRequest& request)
-{
-    if (!IsValidRouteKey(request.route_key()) || !IsValidUuid(request.instance_id()) ||
-        request.rpc_endpoint().empty() || request.rpc_endpoint().size() > kMaxPluginEndpointBytes ||
-        request.protocol_version() != kPluginProtocolVersion || request.plugin_version().empty() ||
-        request.plugin_version().size() > kMaxPluginVersionBytes || request.metadata_digest().empty() ||
-        request.metadata_digest().size() > kMaxPluginMetadataDigestBytes) {
-        return false;
-    }
-
-    if (!request.has_compatibility_metadata()) {
-        return true;
-    }
-    const auto& metadata = request.compatibility_metadata();
-    if (metadata.plugin_type().size() > kMaxPluginTypeBytes ||
-        metadata.model_info().size() > kMaxPluginModelInfoBytes ||
-        static_cast<std::size_t>(metadata.algorithms_size()) > kMaxPluginAlgorithms) {
-        return false;
-    }
-    const bool algorithmsValid =
-        std::all_of(metadata.algorithms().begin(), metadata.algorithms().end(), [](const std::string& algorithm) {
-            return !algorithm.empty() && algorithm.size() <= kMaxPluginAlgorithmBytes;
-        });
-    if (!algorithmsValid) {
-        return false;
-    }
-
-    const std::optional<PluginKind> pluginKind = ParsePluginKind(metadata.plugin_type());
-    if (!pluginKind.has_value()) {
-        return false;
-    }
-    if (*pluginKind == PluginKind::kHost) {
-        return metadata.plugin_id() == -1 && metadata.model_info().empty();
-    }
-    return metadata.plugin_id() > 0 && !metadata.model_info().empty() &&
-           request.route_key() == "model/" + std::to_string(metadata.plugin_id());
-}
-
-/**
- * @brief 校验续租或注销使用的 route_key 与 instance_id
- * @param routeKey route_key
- * @param instanceId Plugin 进程实例 UUID
- * @return route_key 与 instance_id 有效时返回 true
- */
-bool IsValidRouteAndInstance(const std::string& routeKey, const std::string& instanceId)
-{
-    return IsValidRouteKey(routeKey) && IsValidUuid(instanceId);
 }
 
 }  // namespace

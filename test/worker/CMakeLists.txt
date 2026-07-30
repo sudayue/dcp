@@ -85,8 +85,8 @@ dcp_add_gtest(dcp_worker_app_lifecycle_test
     LIBS dcp::brpc dcp_worker_core
 )
 
-dcp_add_gtest(dcp_worker_plugin_metadata_store_test
-    SOURCES unit/PluginMetadataStoreTest.cpp
+dcp_add_gtest(dcp_worker_plugin_runtime_store_test
+    SOURCES unit/PluginRuntimeStoreTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
     LIBS dcp_worker_core SQLite::SQLite3
 )
@@ -105,4 +105,4 @@ message(STATUS "  - dcp_worker_snapshot_state_test (unit)")
 message(STATUS "  - dcp_worker_snapshot_reporter_test (unit)")
 message(STATUS "  - dcp_worker_job_event_dispatcher_test (unit)")
 message(STATUS "  - dcp_worker_app_lifecycle_test (unit)")
-message(STATUS "  - dcp_worker_plugin_metadata_store_test (unit)")
+message(STATUS "  - dcp_worker_plugin_runtime_store_test (unit)")

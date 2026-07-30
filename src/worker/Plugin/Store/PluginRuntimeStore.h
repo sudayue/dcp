@@ -1,5 +1,5 @@
 /**
- * @file PluginMetadataStore.h
+ * @file PluginRuntimeStore.h
  * @brief SQLite 插件描述元数据存储
  */
 
@@ -35,14 +35,14 @@ struct PluginMetadata
  * 数据库行只用于运行态诊断，不表示插件当前在线。实时可用性由 PluginRegistry
  * 租约和 Master 快照目录决定，也不允许该存储打开权威 plugin.db。
  */
-class PluginMetadataStore
+class PluginRuntimeStore
 {
 public:
-    PluginMetadataStore() = default;
-    ~PluginMetadataStore();
+    PluginRuntimeStore() = default;
+    ~PluginRuntimeStore();
 
-    PluginMetadataStore(const PluginMetadataStore&) = delete;
-    PluginMetadataStore& operator=(const PluginMetadataStore&) = delete;
+    PluginRuntimeStore(const PluginRuntimeStore&) = delete;
+    PluginRuntimeStore& operator=(const PluginRuntimeStore&) = delete;
 
     /** @brief 打开数据库并执行幂等 schema 迁移 */
     bool Open(const std::string& databasePath);

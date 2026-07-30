@@ -25,7 +25,7 @@
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
 
-#include "Plugin/PluginMetadataStore.h"
+#include "Plugin/Store/PluginRuntimeStore.h"
 #include "Plugin/PluginRegService.h"
 #include "Plugin/PluginRuntimeDirectory.h"
 #include "Task/ExecutionCapacity.h"
@@ -219,7 +219,7 @@ private:
     ExecutionCapacity m_executionCapacity;
     std::unique_ptr<TaskCoordinator> m_taskCoordinator;
 
-    std::unique_ptr<PluginMetadataStore> m_metadataStore;
+    std::unique_ptr<PluginRuntimeStore> m_metadataStore;
 
     // 健康探测（层 3）
     std::atomic<bool> m_healthProbeRunning{false};

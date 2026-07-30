@@ -16,7 +16,7 @@
 
 #include <bthread/mutex.h>
 
-#include "PluginChannelPool.h"
+#include "Client/PluginChannelPool.h"
 #include "PluginRegistry.h"
 
 namespace dcp {

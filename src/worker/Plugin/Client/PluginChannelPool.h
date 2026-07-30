@@ -13,7 +13,7 @@
 #include <brpc/channel.h>
 #include <bthread/mutex.h>
 
-#include "PluginRegistry.h"
+#include "Plugin/PluginRegistry.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {

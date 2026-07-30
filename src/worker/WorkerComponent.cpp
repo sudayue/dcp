@@ -410,7 +410,7 @@ PluginRegService* WorkerComponent::GetRegService()
 
 bool WorkerComponent::InitDatabase(const std::string& databasePath)
 {
-    auto metadataStore = std::make_unique<PluginMetadataStore>();
+    auto metadataStore = std::make_unique<PluginRuntimeStore>();
     if (!metadataStore->Open(databasePath)) {
         ERRLOG("插件元数据数据库初始化失败: path=%s error=%s", databasePath.c_str(),
                metadataStore->LastError().c_str());
