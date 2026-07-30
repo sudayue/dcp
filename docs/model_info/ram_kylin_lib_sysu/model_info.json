@@ -1,0 +1,41 @@
+{
+    "author": "中山大学",
+    "bathy_type": [],
+    "bottom_type": [],
+    "calc_function_name": "SolveRamPropagationModel",
+    "call_method": "DYNAMIC_LINK_LIB",
+    "cpu_arch": "ARM",
+    "dynamic_link_lib_name": "libRamPropagationModelSYSU.so",
+    "env_type": [
+        "RANGE_INDEPENDENT",
+        "RANGE_DEPENDENT"
+    ],
+    "executable_name": "BellhopPropagationModelSYSU",
+    "freq_type": [
+        "SINGLE_FREQ"
+    ],
+    "fun_calc": "",
+    "fun_clear": "",
+    "fun_input": "",
+    "fun_output": "",
+    "function": [
+        "PROPOGATION_TL"
+    ],
+    "function_type": "PROPOGATION",
+    "header_file_name": "RamPropagationModelSYSUInterface.h",
+    "institution": "中山大学",
+    "intro": "基于抛物方程理论的声场计算程序",
+    "manual": "manual.pdf",
+    "model_type": "VERIFIED",
+    "model_version": "V1.5",
+    "name": "Ram_kylin_lib_SYSU",
+    "operating_system": "KYLIN_10_SP1",
+    "parallel_type": "PROGRESS",
+    "sea_depth_type": [],
+    "sound_speed_profile_type": [],
+    "testing_report": "",
+    "theory": [
+        "PARABOLIC_EQUATION"
+    ],
+    "version": "V1.1"
+}

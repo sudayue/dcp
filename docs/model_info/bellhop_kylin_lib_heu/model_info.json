@@ -1,0 +1,40 @@
+{
+    "_memo": "模型描述。用列表的，表示可以多选。表示没有限制。",
+    "author": "",
+    "bathy_type": [],
+    "bottom_type": [],
+    "calc_function_name": "SolveBellhopPropogationModel_HEU",
+    "call_method": "DYNAMIC_LINK_LIB",
+    "cpu_arch": "Aarrch64",
+    "dynamic_link_lib_name": "libBellhopPropogationModel_HEU.so",
+    "env_type": [
+        "RANGE_INDEPENDENT",
+        "RANGE_DEPENDENT"
+    ],
+    "executable_name": "BellhopPropogationModel_HEU",
+    "freq_type": [
+        "SINGLE_FREQ"
+    ],
+    "fun_calc": "fun_calc.py",
+    "fun_clear": "fun_clear.py",
+    "fun_input": "fun_input.py",
+    "fun_output": "fun_output.py",
+    "function": [
+        "PROPOGATION_TL"
+    ],
+    "function_type": "PROPOGATION",
+    "institution": "哈工程",
+    "intro": "基于射线理论的声场计算程序",
+    "manual": "manual.pdf",
+    "model_type": "ORIGINAL",
+    "model_version": "V1.5",
+    "name": "Bellhop_kylin_lib_HEU",
+    "operating_system": "KYLIN_10_SP1",
+    "sea_depth_type": [],
+    "sound_speed_profile_type": [],
+    "testing_report": "",
+    "theory": [
+        "RAYS"
+    ],
+    "version": "V1.1"
+}

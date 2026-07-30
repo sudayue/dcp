@@ -1,0 +1,41 @@
+{
+    "author": "中山大学",
+    "bathy_type": [],
+    "bottom_type": [],
+    "calc_function_name": "SolveBellhopPropagationModel",
+    "call_method": "DYNAMIC_LINK_LIB",
+    "cpu_arch": "ARM",
+    "dynamic_link_lib_name": "libBellhopPropagationModelSYSU.so",
+    "env_type": [
+        "RANGE_INDEPENDENT",
+        "RANGE_DEPENDENT"
+    ],
+    "executable_name": "BellhopPropagationModelSYSU",
+    "freq_type": [
+        "SINGLE_FREQ"
+    ],
+    "fun_calc": "",
+    "fun_clear": "",
+    "fun_input": "",
+    "fun_output": "",
+    "function": [
+        "PROPOGATION_TL"
+    ],
+    "function_type": "PROPOGATION",
+    "header_file_name": "BellhopPropagationModelSYSUInterface.h",
+    "institution": "中山大学",
+    "intro": "基于射线理论的声场计算程序",
+    "manual": "manual.pdf",
+    "model_type": "VERIFIED",
+    "model_version": "V1.5",
+    "name": "Bellhop_kylin_lib_SYSU",
+    "operating_system": "KYLIN_10_SP1",
+    "parallel_type": "PROGRESS",
+    "sea_depth_type": [],
+    "sound_speed_profile_type": [],
+    "testing_report": "",
+    "theory": [
+        "RAYS"
+    ],
+    "version": "V1.1"
+}

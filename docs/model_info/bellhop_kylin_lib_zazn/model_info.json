@@ -1,0 +1,41 @@
+{
+    "_memo": "模型描述。用列表的，表示可以多选。表示没有限制。",
+    "author": "中安",
+    "bathy_type": [],
+    "bottom_type": [],
+    "calc_function_name": "SolveBellhopPropogationModel",
+    "call_method": "DYNAMIC_LINK_LIB",
+    "cpu_arch": "Aarrch64",
+    "dynamic_link_lib_name": "libBellhopPropogationModel_ZAZN.so",
+    "env_type": [
+        "RANGE_INDEPENDENT",
+        "RANGE_DEPENDENT"
+    ],
+    "executable_name": "BellhopPropogationModel_ZAZN",
+    "freq_type": [
+        "SINGLE_FREQ"
+    ],
+    "fun_calc": "fun_calc.py",
+    "fun_clear": "fun_clear.py",
+    "fun_input": "fun_input.py",
+    "fun_output": "fun_output.py",
+    "function": [
+        "PROPOGATION_TL"
+    ],
+    "function_type": "PROPOGATION",
+    "institution": "中安",
+    "intro": "射线模型-中安",
+    "manual": "manual.pdf",
+    "model_type": "ORIGINAL",
+    "model_version": "V1.5",
+    "name": "Bellhop_kylin_lib_ZAZN",
+    "operating_system": "KYLIN_10_SP1",
+    "parallel_type": "PROGRESS",
+    "sea_depth_type": [],
+    "sound_speed_profile_type": [],
+    "testing_report": "",
+    "theory": [
+        "RAYS"
+    ],
+    "version": "V1.1"
+}

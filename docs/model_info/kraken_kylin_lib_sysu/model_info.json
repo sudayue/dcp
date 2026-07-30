@@ -1,0 +1,40 @@
+{
+    "author": "中山大学",
+    "bathy_type": [],
+    "bottom_type": [],
+    "calc_function_name": "SolveKrakenPropagationModel",
+    "call_method": "DYNAMIC_LINK_LIB",
+    "cpu_arch": "ARM",
+    "dynamic_link_lib_name": "libKrakenPropagationModelSYSU.so",
+    "env_type": [
+        "RANGE_INDEPENDENT"
+    ],
+    "executable_name": "KrakenPropagationModelSYSU",
+    "freq_type": [
+        "SINGLE_FREQ"
+    ],
+    "fun_calc": "",
+    "fun_clear": "",
+    "fun_input": "",
+    "fun_output": "",
+    "function": [
+        "PROPOGATION_TL"
+    ],
+    "function_type": "PROPOGATION",
+    "header_file_name": "KrakenPropagationModelSYSUInterface.h",
+    "institution": "中山大学",
+    "intro": "基于简正波理论的声场计算程序",
+    "manual": "manual.pdf",
+    "model_type": "VERIFIED",
+    "model_version": "V1.5",
+    "name": "Kraken_kylin_lib_SYSU",
+    "operating_system": "KYLIN_10_SP1",
+    "parallel_type": "PROGRESS",
+    "sea_depth_type": [],
+    "sound_speed_profile_type": [],
+    "testing_report": "",
+    "theory": [
+        "NORMAL_MODES"
+    ],
+    "version": "V1.1"
+}
