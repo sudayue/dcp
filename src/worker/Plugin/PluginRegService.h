@@ -6,12 +6,9 @@
 #ifndef DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REG_SERVICE_H
 #define DCP_WORKER_PLUGIN_MANAGER_PLUGIN_REG_SERVICE_H
 
-#include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <functional>
-#include <mutex>
 #include <string>
 #include <vector>
 
@@ -24,10 +21,7 @@ namespace dcp {
 
 struct PluginHandshakeOptions
 {
-    int maxAttempts = kDefaultPluginHandshakeMaxAttempts;
-    std::chrono::milliseconds attemptTimeout = kDefaultPluginHandshakeAttemptTimeout;
-    std::chrono::milliseconds totalBudget = kDefaultPluginHandshakeTotalBudget;
-    std::chrono::milliseconds retryDelay = kDefaultPluginHandshakeRetryDelay;
+    std::chrono::milliseconds timeout = kDefaultPluginHandshakeTimeout;
 };
 
 /**
@@ -41,7 +35,7 @@ public:
     explicit PluginRegService(PluginRegistrationPort* registrationPort,
                               std::int64_t leaseTtlMs = kDefaultPluginLeaseTtlMs,
                               PluginHandshakeOptions handshakeOptions = {});
-    /** @brief 销毁注册服务；调用方应先取消在途 Handshake */
+    /** @brief 销毁注册服务 */
     ~PluginRegService() override = default;
 
     /** @brief 禁止复制注册服务 */
@@ -51,8 +45,6 @@ public:
 
     /** @brief 设置反连地址白名单 @param allowedHosts 精确主机、CIDR 或 DNS 后缀 */
     void SetAllowedEndpointHosts(std::vector<std::string> allowedHosts);
-    /** @brief 取消正在重试或等待的注册 Handshake */
-    void CancelPendingHandshakes();
     /** @brief 设置对外能力变化回调 */
     void SetAlgorithmsChangedCallback(std::function<void()> callback) { m_onAlgorithmsChanged = std::move(callback); }
     /** @brief 设置插件运行信息持久化回调 */
@@ -84,7 +76,7 @@ public:
                           google::protobuf::Closure* done) override;
 
 private:
-    /** @brief 在总预算内反向验证 route_key 与 instance_id */
+    /** @brief 通过单次反向 Handshake 验证 route_key 与 instance_id */
     bool VerifyPlugin(const dcp::worker::v1::RegisterPluginRequest& request);
     /** @brief 在不发起连接前校验反连 endpoint 策略 */
     bool IsEndpointAllowed(const std::string& endpoint) const;
@@ -94,9 +86,6 @@ private:
     PluginRegistrationPort* m_registrationPort = nullptr;  ///< 借用 WorkerComponent 持有的目录写入端口
     std::int64_t m_leaseTtlMs;                             ///< 授予插件的租约 TTL（ms），由 Worker 配置注入
     PluginHandshakeOptions m_handshakeOptions;
-    std::atomic<bool> m_handshakeStopping{false};
-    std::mutex m_handshakeWaitMutex;
-    std::condition_variable m_handshakeWaitCondition;
     std::function<void()> m_onAlgorithmsChanged;
     std::function<void(const PluginRoute&)> m_onPersist;
     std::vector<std::string> m_allowedEndpointHosts;

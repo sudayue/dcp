@@ -146,7 +146,6 @@ public:
     /** @brief 停止 Worker 注册服务。 */
     void Stop()
     {
-        m_service.CancelPendingHandshakes();
         if (m_server.IsRunning()) {
             m_server.Stop(0);
             m_server.Join();
@@ -167,10 +166,7 @@ private:
     static PluginHandshakeOptions FastHandshakeOptions()
     {
         PluginHandshakeOptions options;
-        options.maxAttempts = 20;
-        options.attemptTimeout = std::chrono::milliseconds(100);
-        options.totalBudget = std::chrono::seconds(3);
-        options.retryDelay = std::chrono::milliseconds(20);
+        options.timeout = std::chrono::milliseconds(100);
         return options;
     }
 

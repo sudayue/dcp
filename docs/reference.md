@@ -1172,10 +1172,7 @@ worker:
     timeout_ms: 120000
     max_retry: 0
   handshake:
-    max_attempts: 10
-    attempt_timeout_ms: 2000
-    total_budget_ms: 20000
-    retry_delay_ms: 50
+    timeout_ms: 3000
   task_monitor:
     poll_interval_ms: 200
     max_concurrency: 4
@@ -1245,10 +1242,7 @@ logging:
 | `plugin_rpc.connect_timeout_ms` | int | 3000 | 反向 Plugin Channel 连接超时（毫秒） |
 | `plugin_rpc.timeout_ms` | int | 120000 | Plugin 执行 RPC deadline（毫秒） |
 | `plugin_rpc.max_retry` | int | 0 | Plugin 执行 RPC 最大重试次数，默认禁用以避免重复执行 |
-| `handshake.max_attempts` | int | 10 | 注册前反向 Handshake 最大尝试次数 |
-| `handshake.attempt_timeout_ms` | int | 2000 | 单次 Handshake deadline（毫秒） |
-| `handshake.total_budget_ms` | int | 20000 | 一次注册的 Handshake 总预算（毫秒） |
-| `handshake.retry_delay_ms` | int | 50 | Handshake 可中断重试间隔（毫秒） |
+| `handshake.timeout_ms` | int | 3000 | 注册前单次反向 Handshake deadline；Worker 不重试 |
 | `task_monitor.poll_interval_ms` | int | 200 | Execution 状态轮询间隔（毫秒） |
 | `task_monitor.max_concurrency` | int | 4 | 状态查询固定并发窗口 |
 | `task_monitor.max_queries_per_cycle` | int | 256 | 每轮最多查询任务数 |

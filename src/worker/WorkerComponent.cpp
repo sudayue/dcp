@@ -123,7 +123,6 @@ std::vector<std::string> WorkerComponent::ListAlgorithms() const
 
 void WorkerComponent::StopAll()
 {
-    m_regService->CancelPendingHandshakes();
     m_executionCapacity.Close();
     StopTaskMonitor();
     StopHealthProbe();

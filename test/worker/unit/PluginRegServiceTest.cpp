@@ -1,16 +1,19 @@
 /**
  * @file PluginRegServiceTest.cpp
- * @brief Plugin 注册握手预算与取消测试
+ * @brief Plugin 单次注册握手合同测试
  */
 
+#include <atomic>
 #include <chrono>
-#include <future>
 #include <string>
 #include <thread>
 
+#include <brpc/closure_guard.h>
+#include <brpc/server.h>
 #include <gtest/gtest.h>
 
 #include "Plugin/PluginRegService.h"
+#include "plugin_runtime.pb.h"
 
 namespace dcp {
 namespace {
@@ -35,6 +38,37 @@ public:
     int registerCount = 0;
 };
 
+class RejectingPluginRuntimeService final : public dcp::plugin::v1::PluginRuntimeService
+{
+public:
+    void Handshake(google::protobuf::RpcController* /*controller*/,
+                   const dcp::plugin::v1::PluginHandshakeRequest* /*request*/,
+                   dcp::plugin::v1::PluginHandshakeResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        handshakeCount.fetch_add(1, std::memory_order_relaxed);
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
+    }
+
+    std::atomic<int> handshakeCount{0};
+};
+
+class SlowPluginRuntimeService final : public dcp::plugin::v1::PluginRuntimeService
+{
+public:
+    void Handshake(google::protobuf::RpcController* /*controller*/,
+                   const dcp::plugin::v1::PluginHandshakeRequest* /*request*/,
+                   dcp::plugin::v1::PluginHandshakeResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        handshakeCount.fetch_add(1, std::memory_order_relaxed);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
+    }
+
+    std::atomic<int> handshakeCount{0};
+};
+
 dcp::worker::v1::RegisterPluginRequest MakeRequest()
 {
     dcp::worker::v1::RegisterPluginRequest request;
@@ -51,16 +85,54 @@ dcp::worker::v1::RegisterPluginRequest MakeRequest()
     return request;
 }
 
-TEST(PluginRegServiceTest, HandshakeStopsAtConfiguredTotalBudget)
+TEST(PluginRegServiceTest, DefaultHandshakeTimeoutIsThreeSeconds)
 {
+    const PluginHandshakeOptions options;
+
+    EXPECT_EQ(std::chrono::seconds(3), options.timeout);
+}
+
+TEST(PluginRegServiceTest, RegisterPluginAttemptsHandshakeOnlyOnce)
+{
+    RejectingPluginRuntimeService runtimeService;
+    brpc::Server server;
+    ASSERT_EQ(0, server.AddService(&runtimeService, brpc::SERVER_DOESNT_OWN_SERVICE));
+    brpc::ServerOptions serverOptions;
+    serverOptions.idle_timeout_sec = -1;
+    ASSERT_EQ(0, server.Start("127.0.0.1:0", &serverOptions));
+
     RecordingRegistrationPort registrationPort;
     PluginHandshakeOptions options;
-    options.maxAttempts = 100;
-    options.attemptTimeout = std::chrono::milliseconds(20);
-    options.totalBudget = std::chrono::milliseconds(80);
-    options.retryDelay = std::chrono::milliseconds(10);
+    options.timeout = std::chrono::milliseconds(100);
     PluginRegService service(&registrationPort, kDefaultPluginLeaseTtlMs, options);
-    const auto request = MakeRequest();
+    auto request = MakeRequest();
+    request.set_rpc_endpoint("127.0.0.1:" + std::to_string(server.listen_address().port));
+    dcp::worker::v1::RegisterPluginResponse response;
+
+    service.RegisterPlugin(nullptr, &request, &response, nullptr);
+
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_UNAVAILABLE, response.status().code());
+    EXPECT_EQ(1, runtimeService.handshakeCount.load(std::memory_order_relaxed));
+    EXPECT_EQ(0, registrationPort.registerCount);
+    server.Stop(0);
+    server.Join();
+}
+
+TEST(PluginRegServiceTest, HandshakeReturnsUnavailableAtConfiguredDeadline)
+{
+    SlowPluginRuntimeService runtimeService;
+    brpc::Server server;
+    ASSERT_EQ(0, server.AddService(&runtimeService, brpc::SERVER_DOESNT_OWN_SERVICE));
+    brpc::ServerOptions serverOptions;
+    serverOptions.idle_timeout_sec = -1;
+    ASSERT_EQ(0, server.Start("127.0.0.1:0", &serverOptions));
+
+    RecordingRegistrationPort registrationPort;
+    PluginHandshakeOptions options;
+    options.timeout = std::chrono::milliseconds(50);
+    PluginRegService service(&registrationPort, kDefaultPluginLeaseTtlMs, options);
+    auto request = MakeRequest();
+    request.set_rpc_endpoint("127.0.0.1:" + std::to_string(server.listen_address().port));
     dcp::worker::v1::RegisterPluginResponse response;
 
     const auto startedAt = std::chrono::steady_clock::now();
@@ -68,42 +140,18 @@ TEST(PluginRegServiceTest, HandshakeStopsAtConfiguredTotalBudget)
     const auto elapsed = std::chrono::steady_clock::now() - startedAt;
 
     EXPECT_EQ(dcp::v1::OPERATION_CODE_UNAVAILABLE, response.status().code());
+    EXPECT_EQ(1, runtimeService.handshakeCount.load(std::memory_order_relaxed));
     EXPECT_EQ(0, registrationPort.registerCount);
-    EXPECT_LT(elapsed, std::chrono::milliseconds(400));
-}
-
-TEST(PluginRegServiceTest, CancelInterruptsHandshakeRetryWait)
-{
-    RecordingRegistrationPort registrationPort;
-    PluginHandshakeOptions options;
-    options.maxAttempts = 100;
-    options.attemptTimeout = std::chrono::milliseconds(20);
-    options.totalBudget = std::chrono::seconds(10);
-    options.retryDelay = std::chrono::seconds(5);
-    PluginRegService service(&registrationPort, kDefaultPluginLeaseTtlMs, options);
-    const auto request = MakeRequest();
-    dcp::worker::v1::RegisterPluginResponse response;
-
-    auto registration = std::async(std::launch::async, [&service, &request, &response]() {
-        service.RegisterPlugin(nullptr, &request, &response, nullptr);
-    });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    service.CancelPendingHandshakes();
-
-    EXPECT_EQ(std::future_status::ready, registration.wait_for(std::chrono::milliseconds(400)));
-    registration.get();
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_UNAVAILABLE, response.status().code());
-    EXPECT_EQ(0, registrationPort.registerCount);
+    EXPECT_LT(elapsed, std::chrono::milliseconds(250));
+    server.Stop(0);
+    server.Join();
 }
 
 TEST(PluginRegServiceTest, HostNegativeOnePluginIdIsRejectedByValidation)
 {
     RecordingRegistrationPort registrationPort;
     PluginHandshakeOptions options;
-    options.maxAttempts = 1;
-    options.attemptTimeout = std::chrono::milliseconds(10);
-    options.totalBudget = std::chrono::milliseconds(10);
-    options.retryDelay = std::chrono::milliseconds(0);
+    options.timeout = std::chrono::milliseconds(10);
     PluginRegService service(&registrationPort, kDefaultPluginLeaseTtlMs, options);
 
     auto request = MakeRequest();
@@ -120,10 +168,7 @@ TEST(PluginRegServiceTest, HostPositivePluginIdAndCanonicalRoutePassValidation)
 {
     RecordingRegistrationPort registrationPort;
     PluginHandshakeOptions options;
-    options.maxAttempts = 1;
-    options.attemptTimeout = std::chrono::milliseconds(10);
-    options.totalBudget = std::chrono::milliseconds(10);
-    options.retryDelay = std::chrono::milliseconds(0);
+    options.timeout = std::chrono::milliseconds(10);
     PluginRegService service(&registrationPort, kDefaultPluginLeaseTtlMs, options);
 
     auto request = MakeRequest();

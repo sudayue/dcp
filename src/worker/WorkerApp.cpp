@@ -464,10 +464,7 @@ WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
     reader.Fill("worker.plugin_rpc.connect_timeout_ms", appOptions.pluginChannel.connectTimeoutMs);
     reader.Fill("worker.plugin_rpc.timeout_ms", appOptions.pluginChannel.rpcTimeoutMs);
     reader.Fill("worker.plugin_rpc.max_retry", appOptions.pluginChannel.maxRetry);
-    reader.Fill("worker.handshake.max_attempts", appOptions.pluginHandshake.maxAttempts);
-    fillMilliseconds("worker.handshake.attempt_timeout_ms", &appOptions.pluginHandshake.attemptTimeout);
-    fillMilliseconds("worker.handshake.total_budget_ms", &appOptions.pluginHandshake.totalBudget);
-    fillMilliseconds("worker.handshake.retry_delay_ms", &appOptions.pluginHandshake.retryDelay);
+    fillMilliseconds("worker.handshake.timeout_ms", &appOptions.pluginHandshake.timeout);
     fillMilliseconds("worker.task_monitor.poll_interval_ms", &appOptions.taskCoordinator.pollInterval);
     reader.Fill("worker.task_monitor.max_concurrency", appOptions.taskCoordinator.maxConcurrentPolls);
     reader.Fill("worker.task_monitor.max_queries_per_cycle", appOptions.taskCoordinator.maxPollsPerCycle);
@@ -490,11 +487,10 @@ WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
         appOptions.schedulerClient.connectTimeoutMs <= 0 || appOptions.schedulerClient.rpcTimeoutMs <= 0 ||
         appOptions.schedulerClient.maxRetry < 0 || appOptions.schedulerClient.healthCheckTimeoutMs <= 0 ||
         appOptions.pluginChannel.connectTimeoutMs <= 0 || appOptions.pluginChannel.rpcTimeoutMs <= 0 ||
-        appOptions.pluginChannel.maxRetry < 0 || appOptions.pluginHandshake.maxAttempts <= 0 ||
-        appOptions.pluginHandshake.attemptTimeout.count() <= 0 || appOptions.pluginHandshake.totalBudget.count() <= 0 ||
-        appOptions.pluginHandshake.retryDelay.count() < 0 || appOptions.taskCoordinator.pollInterval.count() <= 0 ||
-        appOptions.taskCoordinator.maxConcurrentPolls == 0 || appOptions.taskCoordinator.maxPollsPerCycle == 0 ||
-        appOptions.taskCoordinator.queryFailureThreshold == 0 || appOptions.snapshotReporter.debounce.count() < 0 ||
+        appOptions.pluginChannel.maxRetry < 0 || appOptions.pluginHandshake.timeout.count() <= 0 ||
+        appOptions.taskCoordinator.pollInterval.count() <= 0 || appOptions.taskCoordinator.maxConcurrentPolls == 0 ||
+        appOptions.taskCoordinator.maxPollsPerCycle == 0 || appOptions.taskCoordinator.queryFailureThreshold == 0 ||
+        appOptions.snapshotReporter.debounce.count() < 0 ||
         appOptions.snapshotReporter.heartbeatInterval.count() <= 0 ||
         appOptions.snapshotReporter.initialBackoff.count() <= 0 ||
         appOptions.snapshotReporter.maxBackoff < appOptions.snapshotReporter.initialBackoff ||

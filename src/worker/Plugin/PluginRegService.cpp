@@ -67,21 +67,12 @@ PluginRegService::PluginRegService(PluginRegistrationPort* registrationPort, std
       m_leaseTtlMs(leaseTtlMs > 0 ? leaseTtlMs : kDefaultPluginLeaseTtlMs),
       m_handshakeOptions(std::move(handshakeOptions))
 {
-    m_handshakeOptions.maxAttempts = std::max(1, m_handshakeOptions.maxAttempts);
-    m_handshakeOptions.attemptTimeout = std::max(std::chrono::milliseconds(1), m_handshakeOptions.attemptTimeout);
-    m_handshakeOptions.totalBudget = std::max(std::chrono::milliseconds(1), m_handshakeOptions.totalBudget);
-    m_handshakeOptions.retryDelay = std::max(std::chrono::milliseconds(0), m_handshakeOptions.retryDelay);
+    m_handshakeOptions.timeout = std::max(std::chrono::milliseconds(1), m_handshakeOptions.timeout);
 }
 
 void PluginRegService::SetAllowedEndpointHosts(std::vector<std::string> allowedHosts)
 {
     m_allowedEndpointHosts = std::move(allowedHosts);
-}
-
-void PluginRegService::CancelPendingHandshakes()
-{
-    m_handshakeStopping.store(true, std::memory_order_release);
-    m_handshakeWaitCondition.notify_all();
 }
 
 void PluginRegService::RegisterPlugin(google::protobuf::RpcController* controller,
@@ -189,7 +180,7 @@ bool PluginRegService::VerifyPlugin(const dcp::worker::v1::RegisterPluginRequest
     brpc::Channel channel;
     brpc::ChannelOptions options;
     options.protocol = kBrpcProtocol;
-    options.connect_timeout_ms = static_cast<int>(std::max<std::int64_t>(1, m_handshakeOptions.attemptTimeout.count()));
+    options.connect_timeout_ms = static_cast<int>(std::max<std::int64_t>(1, m_handshakeOptions.timeout.count()));
     options.timeout_ms = options.connect_timeout_ms;
     options.max_retry = 0;
     if (channel.Init(request.rpc_endpoint().c_str(), &options) != 0) {
@@ -203,37 +194,18 @@ bool PluginRegService::VerifyPlugin(const dcp::worker::v1::RegisterPluginRequest
     handshakeRequest.set_expected_instance_id(request.instance_id());
     handshakeRequest.set_expected_plugin_version(request.plugin_version());
     handshakeRequest.set_expected_metadata_digest(request.metadata_digest());
-    const auto startedAt = std::chrono::steady_clock::now();
-    const auto deadline = startedAt + m_handshakeOptions.totalBudget;
-    for (int attempt = 0; attempt < m_handshakeOptions.maxAttempts; ++attempt) {
-        if (m_handshakeStopping.load(std::memory_order_acquire)) {
-            return false;
-        }
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= deadline) {
-            return false;
-        }
-        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
-        const auto attemptTimeout = std::min(m_handshakeOptions.attemptTimeout, remaining);
-        dcp::plugin::v1::PluginHandshakeResponse handshakeResponse;
-        brpc::Controller controller;
-        controller.set_timeout_ms(static_cast<int>(std::max<std::int64_t>(1, attemptTimeout.count())));
-        stub.Handshake(&controller, &handshakeRequest, &handshakeResponse, nullptr);
-        if (controller.Failed() || handshakeResponse.status().code() != dcp::v1::OPERATION_CODE_OK) {
-            std::unique_lock<std::mutex> lock(m_handshakeWaitMutex);
-            const auto retryDeadline =
-                std::min(deadline, std::chrono::steady_clock::now() + m_handshakeOptions.retryDelay);
-            m_handshakeWaitCondition.wait_until(
-                lock, retryDeadline, [this]() { return m_handshakeStopping.load(std::memory_order_acquire); });
-            continue;
-        }
-        return handshakeResponse.protocol_version() == request.protocol_version() &&
-               handshakeResponse.route_key() == request.route_key() &&
-               handshakeResponse.instance_id() == request.instance_id() &&
-               handshakeResponse.plugin_version() == request.plugin_version() &&
-               handshakeResponse.metadata_digest() == request.metadata_digest();
+    dcp::plugin::v1::PluginHandshakeResponse handshakeResponse;
+    brpc::Controller controller;
+    controller.set_timeout_ms(static_cast<int>(std::max<std::int64_t>(1, m_handshakeOptions.timeout.count())));
+    stub.Handshake(&controller, &handshakeRequest, &handshakeResponse, nullptr);
+    if (controller.Failed() || handshakeResponse.status().code() != dcp::v1::OPERATION_CODE_OK) {
+        return false;
     }
-    return false;
+    return handshakeResponse.protocol_version() == request.protocol_version() &&
+           handshakeResponse.route_key() == request.route_key() &&
+           handshakeResponse.instance_id() == request.instance_id() &&
+           handshakeResponse.plugin_version() == request.plugin_version() &&
+           handshakeResponse.metadata_digest() == request.metadata_digest();
 }
 
 bool PluginRegService::IsEndpointAllowed(const std::string& endpoint) const

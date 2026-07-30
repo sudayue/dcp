@@ -23,6 +23,12 @@ public:
     {
         brpc::ClosureGuard doneGuard(done);
         registerCount.fetch_add(1, std::memory_order_relaxed);
+        const int failuresRemaining = registerFailuresRemaining.load(std::memory_order_relaxed);
+        if (failuresRemaining > 0) {
+            registerFailuresRemaining.fetch_sub(1, std::memory_order_relaxed);
+            response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
+            return;
+        }
         hasLease.store(true, std::memory_order_release);
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
         response->set_lease_ttl_ms(150);
@@ -56,6 +62,7 @@ public:
     std::atomic<int> registerCount{0};
     std::atomic<int> renewCount{0};
     std::atomic<int> unregisterCount{0};
+    std::atomic<int> registerFailuresRemaining{0};
     std::atomic<bool> hasLease{false};
 };
 
@@ -157,6 +164,23 @@ TEST(RegistrationSessionTest, WorkerRestartTriggersFullReregistration)
     EXPECT_TRUE(session.IsRegistered());
     session.Stop();
     EXPECT_EQ(replacementService.unregisterCount.load(), 1);
+}
+
+TEST(RegistrationSessionTest, RetriesRegistrationAfterWorkerRejectsInitialAttempts)
+{
+    FakeRegistryService service;
+    service.registerFailuresRemaining.store(2);
+    RegistryServer server(&service);
+    ASSERT_TRUE(server.Start("127.0.0.1:0"));
+    auto options = MakeSessionOptions(server.Endpoint());
+    options.initialRetryBackoff = std::chrono::milliseconds(20);
+
+    RegistrationSession session(std::move(options));
+    EXPECT_FALSE(session.Start());
+
+    EXPECT_TRUE(WaitUntil([&]() { return service.registerCount.load() >= 3; }, std::chrono::seconds(2)));
+    EXPECT_TRUE(session.IsRegistered());
+    session.Stop();
 }
 
 }  // namespace
