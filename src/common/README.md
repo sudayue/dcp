@@ -6,7 +6,7 @@ Common 只承载跨 Master、Worker 与 Plugin Process 共享且不包含业务�
 
 | 路径 | 职责 |
 |------|------|
-| `Base/Uuid.h` | UUID v4 生成与校验 |
+| `Identity/Uuid.h` | UUID v4 生成与校验（stduuid 适配，第三方头只在 Uuid.cpp） |
 | `Config/YamlReader.h/cpp` | 通用 YAML 路径读取，不包含业务字段和默认值 |
 | `Log/` | 日志宏、日志配置和初始化 |
 | `Protocol/ProtocolValidation.h/cpp` | 跨协议边界的 route_key、UUID 校验 |

@@ -28,6 +28,7 @@ target_link_libraries(dcp_model_host
     PRIVATE
         dcp::brpc
         dcp::log
+        dcp::identity
         dcp::plugin_sdk
         dcp::protocol
         dcp_plugin_registration

@@ -15,7 +15,7 @@
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 
-#include "Base/Uuid.h"
+#include "Identity/Uuid.h"
 #include "Log/Log.h"
 #include "Plugin/PluginKind.h"
 #include "Protocol/ProtocolValidation.h"

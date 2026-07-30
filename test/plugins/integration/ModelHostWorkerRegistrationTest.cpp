@@ -20,7 +20,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "Base/Uuid.h"
+#include "Identity/Uuid.h"
 #include "Plugin/PluginRegService.h"
 #include "Plugin/PluginRuntimeDirectory.h"
 #include "PortUtils.h"

@@ -9,7 +9,7 @@
 
 #include <brpc/closure_guard.h>
 
-#include "Base/Uuid.h"
+#include "Identity/Uuid.h"
 #include "Log/Log.h"
 #include "plugins/PluginConstants.h"
 #include "plugins/Core/Execution/PluginResultJson.h"

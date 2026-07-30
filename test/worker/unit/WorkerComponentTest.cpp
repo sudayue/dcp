@@ -24,7 +24,7 @@
 #include <google/protobuf/stubs/callback.h>
 
 #include "Plugin/PluginRegService.h"
-#include "Base/Uuid.h"
+#include "Identity/Uuid.h"
 #include "WorkerComponent.h"
 #include "operation_status.pb.h"
 #include "plugin_registration.pb.h"

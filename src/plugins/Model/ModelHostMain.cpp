@@ -30,7 +30,7 @@
 
 #include "ModelHostService.h"
 #include "RegistrationHelper.h"
-#include "Base/Uuid.h"
+#include "Identity/Uuid.h"
 #include "Log/Log.h"
 #include "plugins/Model/Loader/ModelLoader.h"
 #include "plugins/Model/Registry/ModelRegistry.h"

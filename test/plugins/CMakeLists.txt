@@ -57,7 +57,7 @@ dcp_add_gtest(dcp_model_host_worker_registration_test
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/worker
              ${PROJECT_SOURCE_DIR}/test/common/integration
-    LIBS dcp::brpc dcp_worker_core SQLite::SQLite3
+    LIBS dcp::brpc dcp_worker_core SQLite::SQLite3 dcp::identity
 )
 add_dependencies(dcp_model_host_worker_registration_test dcp_model_host dcp_test_algo)
 target_compile_definitions(dcp_model_host_worker_registration_test PRIVATE
@@ -77,7 +77,7 @@ dcp_add_gtest(dcp_plugin_host_service_test
             ${PROJECT_SOURCE_DIR}/src/plugins/Host/PluginHostService.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/plugins/Host
-    LIBS dcp::log dcp::brpc dcp::plugin_sdk dcp::protocol dcp_plugin_execution dcp_plugin_result_json
+    LIBS dcp::log dcp::brpc dcp::plugin_sdk dcp::protocol dcp_plugin_execution dcp_plugin_result_json dcp::identity
 )
 
 dcp_add_gtest(dcp_plugin_host_config_test

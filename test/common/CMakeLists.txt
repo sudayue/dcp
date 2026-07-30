@@ -8,7 +8,7 @@ set(DCP_COMMON_TEST_INCLUDES
 dcp_add_gtest(dcp_common_protocol_validation_test
     SOURCES unit/ProtocolValidationTest.cpp
     INCLUDES ${DCP_COMMON_TEST_INCLUDES}
-    LIBS dcp::protocol_validation
+    LIBS dcp::protocol_validation dcp::identity
 )
 
 dcp_add_gtest(dcp_common_operation_status_test

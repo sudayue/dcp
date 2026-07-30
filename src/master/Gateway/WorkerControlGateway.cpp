@@ -4,7 +4,7 @@
 
 #include <brpc/closure_guard.h>
 
-#include "Base/Uuid.h"
+#include "Identity/Uuid.h"
 #include "Job/JobManager.h"
 #include "Log/Log.h"
 #include "Worker/WorkerDirectory.h"

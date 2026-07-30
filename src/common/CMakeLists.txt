@@ -81,3 +81,11 @@ target_include_directories(dcp_config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(dcp_config
     PUBLIC dcp::yaml_cpp
 )
+
+# ========== dcp::identity - UUID 生成与校验（stduuid 适配） ==========
+# 业务代码只依赖 Identity/Uuid.h；第三方 stduuid 仅出现在 Identity/Uuid.cpp（PRIVATE），
+# 不渗透业务层。接口名与 namespace 保持与旧 Base/Uuid.h 一致，namespace 迁移留待 R11。
+add_library(dcp_identity STATIC Identity/Uuid.cpp)
+add_library(dcp::identity ALIAS dcp_identity)
+target_include_directories(dcp_identity PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(dcp_identity PRIVATE stduuid::stduuid)

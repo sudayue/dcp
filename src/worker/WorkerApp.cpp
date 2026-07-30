@@ -25,7 +25,7 @@
 #include "Config/YamlReader.h"
 #include "Plugin/PluginRegService.h"
 #include "Runtime/WorkerRegistrationRecovery.h"
-#include "Base/Uuid.h"
+#include "Identity/Uuid.h"
 #include "Log/Log.h"
 
 namespace dcp {

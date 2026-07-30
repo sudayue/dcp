@@ -19,6 +19,7 @@ target_link_libraries(dcp_plugin_host
         dcp::brpc
         dcp::config
         dcp::log
+        dcp::identity
         dcp::plugin_sdk
         dcp::protocol
         dcp::yaml_cpp

@@ -39,6 +39,7 @@ target_link_libraries(dcp_worker_core
         dcp::plugin_sdk
     PRIVATE
         dcp::log
+        dcp::identity
         nlohmann_json::nlohmann_json
         SQLite::SQLite3
 )

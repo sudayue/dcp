@@ -14,7 +14,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "Base/Uuid.h"
+#include "Identity/Uuid.h"
 #include "Protocol/ProtocolValidation.h"
 #include "Worker/WorkerSessionInvalidator.h"
 

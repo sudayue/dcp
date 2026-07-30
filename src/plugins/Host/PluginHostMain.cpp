@@ -37,7 +37,7 @@
 #include <brpc/server.h>
 #include <openssl/sha.h>
 
-#include "Base/Uuid.h"
+#include "Identity/Uuid.h"
 #include "Config/YamlReader.h"
 #include "Log/Log.h"
 #include "PluginHostConfig.h"

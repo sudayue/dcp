@@ -49,6 +49,7 @@ target_link_libraries(dcp_master_core
         dcp_master_http_protocol
     PRIVATE
         dcp::log
+        dcp::identity
         dcp::plugin_sdk
         nlohmann_json::nlohmann_json
 )

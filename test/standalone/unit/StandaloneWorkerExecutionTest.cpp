@@ -9,7 +9,7 @@
 #include <gtest/gtest.h>
 #include <google/protobuf/stubs/callback.h>
 
-#include "Base/Uuid.h"
+#include "Identity/Uuid.h"
 #include "Job/JobManager.h"
 #include "Job/JobRegistry.h"
 #include "Plugin/PluginRegService.h"
