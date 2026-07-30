@@ -185,7 +185,7 @@ TEST(StandaloneWorkerExecutionTest, GetTaskPreservesNoActiveRefreshBehavior)
 
 TEST(StandaloneWorkerExecutionTest, StopAllDeliversLastTerminalEventBeforeCallbackIsUnbound)
 {
-    constexpr char kRouteKey[] = "standalone-test";
+    constexpr char kRouteKey[] = "host/1001";
     constexpr char kWorkerEndpoint[] = "standalone-local";
     constexpr char kWorkerInstanceId[] = "standalone-instance";
     BlockingTerminalPluginService pluginService;
@@ -203,6 +203,9 @@ TEST(StandaloneWorkerExecutionTest, StopAllDeliversLastTerminalEventBeforeCallba
     registerRequest.set_protocol_version(kPluginProtocolVersion);
     registerRequest.set_plugin_version("1.0");
     registerRequest.set_metadata_digest("standalone-test-digest");
+    auto* compatibilityMetadata = registerRequest.mutable_compatibility_metadata();
+    compatibilityMetadata->set_plugin_type("host");
+    compatibilityMetadata->set_plugin_id(1001);
     dcp::worker::v1::RegisterPluginResponse registerResponse;
     workerComponent.GetRegService()->RegisterPlugin(nullptr, &registerRequest, &registerResponse,
                                                     google::protobuf::NewCallback([]() {}));

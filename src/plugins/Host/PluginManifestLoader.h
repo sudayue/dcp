@@ -19,10 +19,12 @@ namespace dcp {
  * 从 pluginBaseDir/plugin.yaml 加载清单并校验 library 文件存在。
  * @param pluginBaseDir 插件包根目录（plugin.yaml 所在目录）
  * @param manifest 成功时写入解析结果（含 pluginBaseDir、libraryPath）
+ * @param pluginName 成功时写入 plugin.db 使用的稳定 Host 包名
  * @param error 失败时人类可读原因
  * @return manifest/error 非空指针且文件合法时返回 true
  */
-bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manifest, std::string* error);
+bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manifest, std::string* pluginName,
+                        std::string* error);
 
 }  // namespace dcp
 

@@ -64,7 +64,7 @@ class ModelHostCliTest(unittest.TestCase):
                 "plugin_id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);"
                 "CREATE TABLE model_info("
                 "plugin_id INTEGER PRIMARY KEY,function_type TEXT,theory TEXT,institution TEXT,operating_system TEXT);"
-                "PRAGMA user_version=2;"
+                "PRAGMA user_version=3;"
             )
             connection.execute(
                 "INSERT INTO plugin_info VALUES(?,'model','known_model','1.5',?)",

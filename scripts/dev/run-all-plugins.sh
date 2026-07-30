@@ -16,12 +16,12 @@
 #   ./scripts/dev/run-all-plugins.sh stop               # 停止所有插件
 #   ./scripts/dev/run-all-plugins.sh status             # 查看所有插件状态
 #
-# ZIP 算法包 plugin_id 解析（仅 ZIP 算法包生效）：
-#   dcp_model_host 启动时只读查询插件权威数据库 data/plugin.db，
-#   解析得到 plugin_id（>0），route_key = model/<plugin_id>。
+# Plugin 权威身份解析（两类插件均生效）：
+#   dcp_model_host 解析正数 Model 身份并生成 model/<plugin_id>；
+#   dcp_plugin_host 解析正数 Host 身份并生成 host/<plugin_id>。
 #   准备：python3 scripts/build/generate_plugin_db.py --schema resources/db/plugin_schema.sql \
 #          --data resources/db/plugin_data.sql --output data/plugin.db
-#   data/plugin.db 缺失时 dcp_model_host 启动即失败。
+#   data/plugin.db 缺失时两类宿主均启动失败。
 
 # =============================================================================
 
@@ -47,7 +47,7 @@ WORKER_PORT=$(awk '/^standalone:/{f=1} f&&/^[[:space:]]*port:/{print $2; exit}' 
 WORKER_PORT="${WORKER_PORT:-8710}"
 WORKER_ENDPOINT="127.0.0.1:${WORKER_PORT}"
 
-# 插件权威数据库（ZIP 算法包服务模式必需；缺失时 dcp_model_host 启动即失败）
+# 插件权威数据库（ModelHost 与 PluginHost 均必需）
 PLUGIN_DB="${ROOT_DIR}/data/plugin.db"
 
 # ------------------------------------------------------------------
@@ -131,6 +131,7 @@ launch_plugin() {
             -1 \
             "${base_dir}" \
             "${lib_path}" \
+            "--plugin_db=${PLUGIN_DB}" \
             > "${log_file}" 2>&1 &
     fi
     return 0

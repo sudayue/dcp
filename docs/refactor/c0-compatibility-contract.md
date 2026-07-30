@@ -124,12 +124,9 @@ route != host/<plugin_id>
 model_info 为空推断 Host
 ```
 
-**当前代码（与目标相反，R03-B04 将翻转）**：
-- `src/worker/PluginManager/PluginRegService.cpp:96-97`：`if (kHost) return metadata.plugin_id() == -1 && metadata.model_info().empty();` — **当前 -1 + 空 model_info 被接受为合法 Host**
-- `src/master/Worker/WorkerDirectory.cpp:379`：同样 `plugin_id() == -1 && model_info().empty()` 判定 Host
-- `PluginRegService.cpp:177`：`claim.pluginId = ... plugin_id() : -1` — Host claim 携带 -1
-
-即当前 Host 身份权威是“-1 + 空 model_info”，R03-B04 将改为“正数 plugin_id + route=host/<plugin_id>”。
+**当前实现**：Worker 注册校验、Worker 路由表与 Master 快照入口均要求正数 `plugin_id`、空 Model 扩展字段，
+且路由严格等于 `host/<plugin_id>`。`dcp_plugin_host` 从只读 `plugin.db` 查询 Host 权威身份，不再接受旧 `-1`
+注册路径。
 
 ### C0-09 迁移前置清单
 
@@ -145,16 +142,14 @@ model_info 为空推断 Host
 
 二进制 + plugin.db 整体回滚，不保留 -1 兼容路径。
 
-### P00-02 Host -1 基线测试（本批补）
+### P00-02 Host 身份拒绝合同测试
 
-新增 `test/worker/unit/PluginRegServiceTest.cpp` 两个 characterization 测试，锁定当前行为，供 R03-B04 翻转预期：
+`test/worker/unit/PluginRegServiceTest.cpp` 已随 R03-B 翻转为目标行为：
 
 ```text
-HostNegativeOnePluginIdCurrentlyAcceptedByValidation   当前 -1 通过校验（到达 handshake）
-HostPositivePluginIdCurrentlyRejectedByValidation      当前正数 plugin_id 被 Host 校验拒绝
+HostNegativeOnePluginIdIsRejectedByValidation   -1 在反连前被拒绝
+HostPositiveCanonicalIdentityPassesStaticValidation   正数 ID 与 host/<id> 通过静态校验
 ```
-
-R03-B04 实施时，将前者的预期改为 INVALID_ARGUMENT、后者改为通过，即完成翻转。
 
 ---
 
@@ -165,8 +160,8 @@ R03-B04 实施时，将前者的预期改为 INVALID_ARGUMENT、后者改为通�
 后续下线门禁已定义，本轮不删除旧格式
 所有外部可调用 Model id 迁移核对清单已定义（C0-06）
 Model 新身份迁移清单完整（已落地，仅回归）
-Host 正数身份迁移清单完整（C0-09，R03-B04 执行）
-Host -1 当前行为基线测试已补（P00-02）
+Host 正数身份迁移清单完整（C0-09，R03-B 已执行）
+Host 身份拒绝合同测试已翻转（P00-02）
 ```
 
 > 注：C0-03 deprecated 观测为唯一未落地的小代码项，已记录为收尾任务，不阻塞后续。

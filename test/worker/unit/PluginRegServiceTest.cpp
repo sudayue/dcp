@@ -92,10 +92,8 @@ TEST(PluginRegServiceTest, CancelInterruptsHandshakeRetryWait)
     EXPECT_EQ(0, registrationPort.registerCount);
 }
 
-TEST(PluginRegServiceTest, HostNegativeOnePluginIdCurrentlyAcceptedByValidation)
+TEST(PluginRegServiceTest, HostNegativeOnePluginIdIsRejectedByValidation)
 {
-    // P00-02 基线：当前 Host 用 plugin_id=-1 + 空 model_info 通过字段校验（R03-B04 将改为拒绝）。
-    // 到达 handshake（127.0.0.1:1 不可达）后失败，故响应非 INVALID_ARGUMENT 即证明校验通过。
     RecordingRegistrationPort registrationPort;
     PluginHandshakeOptions options;
     options.maxAttempts = 1;
@@ -113,12 +111,12 @@ TEST(PluginRegServiceTest, HostNegativeOnePluginIdCurrentlyAcceptedByValidation)
     dcp::worker::v1::RegisterPluginResponse response;
     service.RegisterPlugin(nullptr, &request, &response, nullptr);
 
-    EXPECT_NE(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
+    EXPECT_EQ(0, registrationPort.registerCount);
 }
 
-TEST(PluginRegServiceTest, HostPositivePluginIdCurrentlyRejectedByValidation)
+TEST(PluginRegServiceTest, HostPositivePluginIdAndCanonicalRoutePassValidation)
 {
-    // P00-02 基线：当前 Host 要求 plugin_id==-1，正数 plugin_id 被字段校验拒绝（R03-B04 将改为要求正数）。
     RecordingRegistrationPort registrationPort;
     PluginHandshakeOptions options;
     options.maxAttempts = 1;
@@ -128,6 +126,7 @@ TEST(PluginRegServiceTest, HostPositivePluginIdCurrentlyRejectedByValidation)
     PluginRegService service(&registrationPort, kDefaultPluginLeaseTtlMs, options);
 
     auto request = MakeRequest();
+    request.set_route_key("host/20");
     auto* metadata = request.mutable_compatibility_metadata();
     metadata->set_plugin_type("host");
     metadata->set_plugin_id(20);
@@ -136,7 +135,7 @@ TEST(PluginRegServiceTest, HostPositivePluginIdCurrentlyRejectedByValidation)
     dcp::worker::v1::RegisterPluginResponse response;
     service.RegisterPlugin(nullptr, &request, &response, nullptr);
 
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
+    EXPECT_NE(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
     EXPECT_EQ(0, registrationPort.registerCount);
 }
 

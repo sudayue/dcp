@@ -7,12 +7,16 @@
  */
 
 #include "PluginManifestLoader.h"
+
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <utility>
+
 #include <yaml-cpp/yaml.h>
-#include "plugins/PluginConstants.h"
+
 #include "Log/Log.h"
+#include "plugins/PluginConstants.h"
 
 namespace fs = std::filesystem;
 
@@ -35,8 +39,8 @@ bool ParseCalcFuncSignature(const std::string& sig, PluginManifest* manifest, st
     return false;
 }
 
-/// 解析必填字符串字段：plugin_version, display_name
-bool ParseRequiredFields(const YAML::Node& root, PluginManifest* manifest, std::string* error)
+/// 解析必填字符串字段：name、plugin_version、display_name
+bool ParseRequiredFields(const YAML::Node& root, PluginManifest* manifest, std::string* pluginName, std::string* error)
 {
     auto requireString = [&](const char* key, std::string* out) -> bool {
         if (!root[key] || !root[key].IsScalar()) {
@@ -47,7 +51,7 @@ bool ParseRequiredFields(const YAML::Node& root, PluginManifest* manifest, std::
         return !out->empty();
     };
 
-    if (!requireString("plugin_version", &manifest->pluginVersion) ||
+    if (!requireString("name", pluginName) || !requireString("plugin_version", &manifest->pluginVersion) ||
         !requireString("display_name", &manifest->displayName)) {
         if (error->empty()) {
             *error = "required manifest field is empty";
@@ -173,7 +177,7 @@ bool ParseOptionalFields(const YAML::Node& root, PluginManifest* manifest, std::
     return true;
 }
 
-bool ParseManifest(const fs::path& manifestPath, PluginManifest* manifest, std::string* error)
+bool ParseManifest(const fs::path& manifestPath, PluginManifest* manifest, std::string* pluginName, std::string* error)
 {
     YAML::Node root;
     try {
@@ -183,7 +187,7 @@ bool ParseManifest(const fs::path& manifestPath, PluginManifest* manifest, std::
         return false;
     }
 
-    if (!ParseRequiredFields(root, manifest, error))
+    if (!ParseRequiredFields(root, manifest, pluginName, error))
         return false;
     if (!ParseLibrary(root, manifest, error))
         return false;
@@ -215,9 +219,10 @@ std::vector<std::string> NormalizeAlgorithms(const std::vector<std::string>& alg
 
 }  // namespace
 
-bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manifest, std::string* error)
+bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manifest, std::string* pluginName,
+                        std::string* error)
 {
-    if (manifest == nullptr || error == nullptr)
+    if (manifest == nullptr || pluginName == nullptr || error == nullptr)
         return false;
 
     const fs::path dir(pluginBaseDir);
@@ -228,7 +233,8 @@ bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manife
     }
 
     PluginManifest parsed;
-    if (!ParseManifest(manifestPath, &parsed, error)) {
+    std::string parsedPluginName;
+    if (!ParseManifest(manifestPath, &parsed, &parsedPluginName, error)) {
         return false;
     }
 
@@ -256,7 +262,8 @@ bool LoadPluginManifest(const std::string& pluginBaseDir, PluginManifest* manife
     // 预规范化 algorithms，加载后即为有序去重状态，Handshake 对比时无需重复排序。
     parsed.algorithms = NormalizeAlgorithms(parsed.algorithms);
 
-    *manifest = parsed;
+    *manifest = std::move(parsed);
+    *pluginName = std::move(parsedPluginName);
     return true;
 }
 

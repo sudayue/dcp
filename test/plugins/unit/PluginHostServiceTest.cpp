@@ -93,13 +93,13 @@ std::unique_ptr<PluginHostService> MakeService(TestPlugin** plugin)
     auto* rawPlugin = new TestPlugin(manifest);
     *plugin = rawPlugin;
     std::unique_ptr<IPlugin, DestroyPluginFunc> ownedPlugin(rawPlugin, &DestroyTestPlugin);
-    return std::make_unique<PluginHostService>(std::move(ownedPlugin), manifest, "instance", "digest");
+    return std::make_unique<PluginHostService>(std::move(ownedPlugin), manifest, "host/1001", "instance", "digest");
 }
 
 dcp::plugin::v1::CalculateExecutionRequest MakeRequest(const std::string& payload = "{}")
 {
     dcp::plugin::v1::CalculateExecutionRequest request;
-    request.set_route_key("host-test-plugin");
+    request.set_route_key("host/1001");
     request.set_instance_id("instance");
     request.set_payload_json(payload);
     return request;
@@ -262,7 +262,7 @@ TEST(PluginHostServiceTest, StartsAndQueriesExecutionWithMatchingInstanceId)
 
     dcp::plugin::v1::StartExecutionRequest startRequest;
     startRequest.set_job_id("job-1");
-    startRequest.set_route_key("host-test-plugin");
+    startRequest.set_route_key("host/1001");
     startRequest.set_instance_id("instance");
     startRequest.set_payload_json("{}");
     dcp::plugin::v1::StartExecutionResponse startResponse;
@@ -273,7 +273,7 @@ TEST(PluginHostServiceTest, StartsAndQueriesExecutionWithMatchingInstanceId)
 
     dcp::plugin::v1::GetExecutionRequest getRequest;
     getRequest.set_job_id("job-1");
-    getRequest.set_route_key("host-test-plugin");
+    getRequest.set_route_key("host/1001");
     getRequest.set_instance_id("instance");
     ASSERT_TRUE(WaitUntil(
         [&]() {
@@ -292,7 +292,7 @@ TEST(PluginHostServiceTest, RejectsExecutionForDifferentInstance)
 
     dcp::plugin::v1::StartExecutionRequest request;
     request.set_job_id("job-1");
-    request.set_route_key("host-test-plugin");
+    request.set_route_key("host/1001");
     request.set_instance_id("old-instance");
     request.set_payload_json("{}");
     dcp::plugin::v1::StartExecutionResponse response;

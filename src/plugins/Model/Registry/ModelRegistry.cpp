@@ -14,7 +14,7 @@
 namespace dcp {
 namespace {
 
-constexpr int kSupportedSchemaVersion = 2;
+constexpr int kSupportedSchemaVersion = 3;
 
 constexpr const char* kResolveSql =
     "SELECT p.plugin_id "

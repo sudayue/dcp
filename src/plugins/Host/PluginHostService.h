@@ -21,7 +21,7 @@
 namespace dcp {
 
 /**
- * @brief 模型管理服务
+ * @brief 源码 Host 插件运行时服务
  *
  * 持有 IPlugin 实例，将 brpc PluginRuntimeService 的 Handshake/Execute/HealthCheck
  * 调用转发到 IPlugin 的对应方法。
@@ -30,11 +30,15 @@ class PluginHostService : public dcp::plugin::v1::PluginRuntimeService
 {
 public:
     /**
+     * @brief 创建使用权威 Host 路由的运行时服务
      * @param plugin 插件实例（所有权转移）
      * @param manifest 插件清单（从 plugin.yaml 加载）
+     * @param routeKey 宿主根据权威 plugin_id 生成的正式路由
+     * @param instanceId 本次插件进程启动的实例身份
+     * @param metadataDigest 插件调用契约摘要
      */
     PluginHostService(std::unique_ptr<IPlugin, DestroyPluginFunc> plugin, const PluginManifest& manifest,
-                      std::string instanceId, std::string metadataDigest);
+                      std::string routeKey, std::string instanceId, std::string metadataDigest);
     ~PluginHostService() override = default;
 
     /// 握手：返回 route_key、版本、算法列表

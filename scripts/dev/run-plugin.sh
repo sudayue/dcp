@@ -17,15 +17,15 @@
 #
 # 启动后插件进程会自动发送 RegisterPlugin RPC 注册自己，失败时后台持续重试（指数退避）。
 #
-# ZIP 算法包 plugin_id 解析（仅 ZIP 算法包生效）：
-#   dcp_model_host 启动时只读查询插件权威数据库 plugin.db，解析得到
-#   plugin_id（>0），route_key = model/<plugin_id>。
+# Plugin 权威身份解析（两类插件均生效）：
+#   dcp_model_host 解析正数 Model 身份并生成 model/<plugin_id>；
+#   dcp_plugin_host 解析正数 Host 身份并生成 host/<plugin_id>。
 #
 #   准备：python3 scripts/build/generate_plugin_db.py \
 #          --schema resources/db/plugin_schema.sql \
 #          --data resources/db/plugin_data.sql \
 #          --output data/plugin.db
-#   脚本检测 data/plugin.db 存在时自动注入 --plugin_db；缺失则 dcp_model_host 启动即失败。
+#   脚本自动注入 --plugin_db；数据库缺失时两类宿主均启动失败。
 
 # =============================================================================
 
@@ -180,9 +180,15 @@ elif [[ -f "${PLUGIN_BASE_DIR}/plugin.yaml" ]]; then
         exit 1
     fi
 
+    PLUGIN_DB="${ROOT_DIR}/data/plugin.db"
+    if [[ ! -f "${PLUGIN_DB}" ]]; then
+        echo "[run-plugin] ERROR: plugin.db not found at ${PLUGIN_DB}"
+        exit 1
+    fi
+
     echo "  host:    dcp_plugin_host"
     echo "  library: ${LIB_PATH}"
-    echo "  cmd: ${PLUGIN_HOST_BIN} 0.0.0.0:${PLUGIN_PORT} -1 ${PLUGIN_BASE_DIR} ${LIB_PATH}"
+    echo "  cmd: ${PLUGIN_HOST_BIN} 0.0.0.0:${PLUGIN_PORT} -1 ${PLUGIN_BASE_DIR} ${LIB_PATH} --plugin_db=${PLUGIN_DB}"
     echo "  log: ${LOG_FILE}"
     echo ""
 
@@ -191,6 +197,7 @@ elif [[ -f "${PLUGIN_BASE_DIR}/plugin.yaml" ]]; then
         -1 \
         "${PLUGIN_BASE_DIR}" \
         "${LIB_PATH}" \
+        "--plugin_db=${PLUGIN_DB}" \
         > "${LOG_FILE}" 2>&1
 else
     echo "[run-plugin] ERROR: Neither plugin.yaml nor model_info.json found in ${PLUGIN_BASE_DIR}"

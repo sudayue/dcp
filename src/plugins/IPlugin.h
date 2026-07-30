@@ -117,8 +117,8 @@ public:
     /**
      * @brief 返回插件调度路由 route_key
      *
-     * route_key 是插件不可配置的调度契约，由各插件派生实现自声明，
-     * 用于 Worker 注册、Handshake 校验与 Master 调度；不放入 plugin.yaml。
+     * 该接口保留给插件内部诊断；正式 Host 注册路由由宿主根据 plugin.db 身份生成，
+     * 不接受插件自定义路由。
      */
     virtual std::string GetRouteKey() const = 0;
 

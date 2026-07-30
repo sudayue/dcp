@@ -376,7 +376,8 @@ bool WorkerDirectory::IsValidPlugin(const dcp::v1::PluginDescriptor& plugin)
         return false;
     }
     if (plugin.plugin_type() == kHostPluginType) {
-        return plugin.plugin_id() == -1 && plugin.model_info().empty();
+        return plugin.plugin_id() > 0 && plugin.model_info().empty() &&
+               plugin.route_key() == "host/" + std::to_string(plugin.plugin_id());
     }
     if (plugin.plugin_id() <= 0 || plugin.model_info().empty() ||
         plugin.route_key() != "model/" + std::to_string(plugin.plugin_id())) {

@@ -1,4 +1,4 @@
--- DCP 插件权威数据库 Schema v1（对应整改方案 §5.1）
+-- DCP 插件权威数据库 Schema v3（对应整改方案 §5.1）
 -- 仅定义结构，不包含基线数据；基线数据见 plugin_data.sql。
 -- 注意：PRAGMA foreign_keys 为连接级设置，任何组件打开数据库后都必须重新执行。
 
@@ -8,7 +8,7 @@ BEGIN IMMEDIATE;
 
 CREATE TABLE plugin_info (
     plugin_id   INTEGER PRIMARY KEY AUTOINCREMENT CHECK (plugin_id > 0),
-    type        TEXT NOT NULL CHECK (length(trim(type)) > 0),
+    type        TEXT NOT NULL CHECK (type IN ('model', 'host')),
     name        TEXT NOT NULL CHECK (length(trim(name)) > 0),
     version     TEXT NOT NULL CHECK (length(trim(version)) > 0),
     enabled     INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
@@ -29,5 +29,5 @@ CREATE TABLE model_info (
 CREATE INDEX idx_plugin_info_type ON plugin_info(type);
 CREATE INDEX idx_plugin_info_enabled ON plugin_info(enabled);
 
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 COMMIT;

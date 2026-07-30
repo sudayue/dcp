@@ -522,7 +522,6 @@ src/plugins/Model/
 │   ├── ModelLibrary.h
 │   └── ModelLibrary.cpp
 ├── Registry/
-│   ├── ModelIdentity.h
 │   ├── ModelRegistry.h
 │   └── ModelRegistry.cpp
 ├── Registration/

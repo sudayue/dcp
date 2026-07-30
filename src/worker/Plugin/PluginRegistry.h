@@ -50,7 +50,7 @@ struct PluginRegistrationClaim
     std::string modelInfo;
     std::uint32_t protocolVersion = 0;
     int port = 0;
-    std::int64_t pluginId = -1;
+    std::int64_t pluginId = 0;
     std::vector<std::string> functions;
     std::chrono::milliseconds leaseTtl{30000};
 };
@@ -69,7 +69,7 @@ struct PluginRoute
     std::string modelInfo;
     std::uint32_t protocolVersion = 0;
     int port = 0;
-    std::int64_t pluginId = -1;
+    std::int64_t pluginId = 0;
     std::vector<std::string> functions;
     std::chrono::steady_clock::time_point leaseExpiresAt;
     std::uint32_t consecutiveHealthFailures = 0;

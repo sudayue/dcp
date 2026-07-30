@@ -18,16 +18,17 @@
 namespace dcp {
 namespace {
 
-PluginRegistrationClaim MakeClaim(std::string routeKey, std::string instanceId, int port, std::int64_t pluginId = -1)
+PluginRegistrationClaim MakeClaim(std::string routeKey, std::string instanceId, int port, std::int64_t pluginId = 1001)
 {
     PluginRegistrationClaim claim;
     claim.routeKey = std::move(routeKey);
     claim.instanceId = std::move(instanceId);
     claim.advertisedEndpoint = "127.0.0.1:" + std::to_string(port);
     claim.pluginVersion = "1.0.0";
-    claim.pluginType = pluginId >= 0 ? "model" : "host";
+    const bool isHost = claim.routeKey.rfind("host/", 0) == 0;
+    claim.pluginType = isHost ? "host" : "model";
     claim.metadataDigest = "digest-" + claim.routeKey;
-    claim.modelInfo = pluginId >= 0 ? "{}" : "";
+    claim.modelInfo = isHost ? "" : "{}";
     claim.port = port;
     claim.pluginId = pluginId;
     claim.functions = {"calculate"};
@@ -38,7 +39,7 @@ PluginRegistrationClaim MakeClaim(std::string routeKey, std::string instanceId, 
 TEST(PluginRuntimeDirectoryTest, UnregisterRemovesExactChannelAndPublishesEvent)
 {
     PluginRuntimeDirectory directory;
-    const PluginRegistrationResult registration = directory.Register(MakeClaim("plugin-a", "instance-a", 9001));
+    const PluginRegistrationResult registration = directory.Register(MakeClaim("host/1001", "instance-a", 9001));
     ASSERT_TRUE(registration.IsSuccess());
     ASSERT_NE(nullptr, directory.GetOrCreateChannel(registration.route));
     ASSERT_EQ(1U, directory.ChannelCount());
@@ -46,7 +47,7 @@ TEST(PluginRuntimeDirectoryTest, UnregisterRemovesExactChannelAndPublishesEvent)
     std::vector<PluginRemovedEvent> removedEvents;
     directory.SetRemovedCallback([&removedEvents](const PluginRemovedEvent& event) { removedEvents.push_back(event); });
 
-    ASSERT_TRUE(directory.Unregister("plugin-a", "instance-a"));
+    ASSERT_TRUE(directory.Unregister("host/1001", "instance-a"));
     EXPECT_EQ(0U, directory.ChannelCount());
     ASSERT_EQ(1U, removedEvents.size());
     EXPECT_EQ("instance-a", removedEvents.front().route.instanceId);
@@ -71,12 +72,12 @@ TEST(PluginRuntimeDirectoryTest, ExpiredDescriptorDoesNotBlockFreshRegistration)
 {
     auto currentTime = std::chrono::steady_clock::time_point{};
     PluginRuntimeDirectory directory({[&currentTime]() { return currentTime; }});
-    ASSERT_TRUE(directory.Register(MakeClaim("plugin-a", "instance-old", 9001)).IsSuccess());
+    ASSERT_TRUE(directory.Register(MakeClaim("host/1001", "instance-old", 9001)).IsSuccess());
     std::vector<PluginRemovedEvent> removedEvents;
     directory.SetRemovedCallback([&removedEvents](const PluginRemovedEvent& event) { removedEvents.push_back(event); });
 
     currentTime += std::chrono::milliseconds(11);
-    PluginRegistrationClaim replacement = MakeClaim("plugin-a", "instance-new", 9002);
+    PluginRegistrationClaim replacement = MakeClaim("host/1001", "instance-new", 9002);
     replacement.pluginVersion = "2.0.0";
     replacement.metadataDigest = "replacement-digest";
     const PluginRegistrationResult registration = directory.Register(replacement);
@@ -90,16 +91,16 @@ TEST(PluginRuntimeDirectoryTest, ExpiredDescriptorDoesNotBlockFreshRegistration)
 TEST(PluginRuntimeDirectoryTest, RemovingOneInstanceKeepsSharedRoute)
 {
     PluginRuntimeDirectory directory;
-    ASSERT_TRUE(directory.Register(MakeClaim("plugin-a", "instance-a", 9001)).IsSuccess());
-    ASSERT_TRUE(directory.Register(MakeClaim("plugin-a", "instance-b", 9002)).IsSuccess());
+    ASSERT_TRUE(directory.Register(MakeClaim("host/1001", "instance-a", 9001)).IsSuccess());
+    ASSERT_TRUE(directory.Register(MakeClaim("host/1001", "instance-b", 9002)).IsSuccess());
 
-    ASSERT_TRUE(directory.Unregister("plugin-a", "instance-a"));
+    ASSERT_TRUE(directory.Unregister("host/1001", "instance-a"));
 
     EXPECT_EQ(1U, directory.Count());
-    const auto route = directory.FindRoute("plugin-a");
+    const auto route = directory.FindRoute("host/1001");
     ASSERT_TRUE(route.has_value());
     EXPECT_EQ("instance-b", route->instanceId);
-    EXPECT_EQ(std::optional<std::string>("plugin-a"), directory.FindRouteKeyByFunction("calculate"));
+    EXPECT_EQ(std::optional<std::string>("host/1001"), directory.FindRouteKeyByFunction("calculate"));
 }
 
 TEST(PluginRuntimeDirectoryTest, SnapshotGenerationAdvancesOnlyWithDirectoryContent)
@@ -108,7 +109,7 @@ TEST(PluginRuntimeDirectoryTest, SnapshotGenerationAdvancesOnlyWithDirectoryCont
     const PluginDirectorySnapshot emptySnapshot = directory.CaptureSnapshot();
     EXPECT_TRUE(emptySnapshot.routes.empty());
 
-    const PluginRegistrationClaim claim = MakeClaim("plugin-a", "instance-a", 9001);
+    const PluginRegistrationClaim claim = MakeClaim("host/1001", "instance-a", 9001);
     ASSERT_EQ(PluginRegistrationStatus::kRegistered, directory.Register(claim).status);
     const PluginDirectorySnapshot registeredSnapshot = directory.CaptureSnapshot();
     ASSERT_EQ(1U, registeredSnapshot.routes.size());
@@ -117,7 +118,7 @@ TEST(PluginRuntimeDirectoryTest, SnapshotGenerationAdvancesOnlyWithDirectoryCont
     ASSERT_EQ(PluginRegistrationStatus::kIdempotent, directory.Register(claim).status);
     EXPECT_EQ(registeredSnapshot.sourceGeneration, directory.CaptureSnapshot().sourceGeneration);
 
-    ASSERT_TRUE(directory.Unregister("plugin-a", "instance-a"));
+    ASSERT_TRUE(directory.Unregister("host/1001", "instance-a"));
     const PluginDirectorySnapshot removedSnapshot = directory.CaptureSnapshot();
     EXPECT_TRUE(removedSnapshot.routes.empty());
     EXPECT_GT(removedSnapshot.sourceGeneration, registeredSnapshot.sourceGeneration);
@@ -127,7 +128,7 @@ TEST(PluginRuntimeDirectoryTest, ConcurrentChannelCreationPublishesSingleEntry)
 {
     constexpr int kThreadCount = 16;
     PluginRuntimeDirectory directory;
-    const PluginRegistrationResult registration = directory.Register(MakeClaim("plugin-a", "instance-a", 9001));
+    const PluginRegistrationResult registration = directory.Register(MakeClaim("host/1001", "instance-a", 9001));
     ASSERT_TRUE(registration.IsSuccess());
     std::vector<std::shared_ptr<PluginChannelEntry>> channels(kThreadCount);
     std::vector<std::thread> threads;

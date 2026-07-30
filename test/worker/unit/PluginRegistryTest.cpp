@@ -22,9 +22,10 @@ PluginRegistrationClaim MakeClaim(std::string routeKey, std::string instanceId, 
     claim.instanceId = std::move(instanceId);
     claim.advertisedEndpoint = "127.0.0.1:" + std::to_string(port);
     claim.pluginVersion = "1.0.0";
-    claim.pluginType = pluginId >= 0 ? "model" : "host";
+    const bool isHost = claim.routeKey.rfind("host/", 0) == 0;
+    claim.pluginType = isHost ? "host" : "model";
     claim.metadataDigest = "digest-" + claim.routeKey;
-    claim.modelInfo = pluginId >= 0 ? "{}" : "";
+    claim.modelInfo = isHost ? "" : "{}";
     claim.port = port;
     claim.pluginId = pluginId;
     claim.functions = std::move(functions);
@@ -35,7 +36,7 @@ TEST(PluginRegistryTest, RegistersInstanceWithoutGenerationOrLeaseToken)
 {
     PluginRegistry registry;
     const PluginRegistrationResult registration =
-        registry.Register(MakeClaim("pid-a", "instance-a", 9001, -1, {"func-a"}));
+        registry.Register(MakeClaim("host/1001", "instance-a", 9001, 1001, {"func-a"}));
 
     ASSERT_TRUE(registration.IsSuccess());
     EXPECT_TRUE(registration.IsChanged());
@@ -46,7 +47,7 @@ TEST(PluginRegistryTest, RegistersInstanceWithoutGenerationOrLeaseToken)
 TEST(PluginRegistryTest, ExactRegistrationIsIdempotent)
 {
     PluginRegistry registry;
-    const PluginRegistrationClaim claim = MakeClaim("pid-a", "instance-a", 9001, -1, {"func-a"});
+    const PluginRegistrationClaim claim = MakeClaim("host/1001", "instance-a", 9001, 1001, {"func-a"});
     const PluginRegistrationResult firstRegistration = registry.Register(claim);
     const PluginRegistrationResult secondRegistration = registry.Register(claim);
 
@@ -60,12 +61,12 @@ TEST(PluginRegistryTest, ExactRegistrationIsIdempotent)
 TEST(PluginRegistryTest, SamePluginSupportsMultipleInstances)
 {
     PluginRegistry registry;
-    ASSERT_TRUE(registry.Register(MakeClaim("pid-a", "instance-a", 9001, -1, {"func-a"})).IsSuccess());
-    ASSERT_TRUE(registry.Register(MakeClaim("pid-a", "instance-b", 9002, -1, {"func-a"})).IsSuccess());
+    ASSERT_TRUE(registry.Register(MakeClaim("host/1001", "instance-a", 9001, 1001, {"func-a"})).IsSuccess());
+    ASSERT_TRUE(registry.Register(MakeClaim("host/1001", "instance-b", 9002, 1001, {"func-a"})).IsSuccess());
 
     EXPECT_EQ(registry.Count(), 2U);
-    const auto first = registry.SelectByRouteKey("pid-a");
-    const auto second = registry.SelectByRouteKey("pid-a");
+    const auto first = registry.SelectByRouteKey("host/1001");
+    const auto second = registry.SelectByRouteKey("host/1001");
     ASSERT_TRUE(first.has_value());
     ASSERT_TRUE(second.has_value());
     EXPECT_NE(first->instanceId, second->instanceId);
@@ -82,7 +83,7 @@ TEST(PluginRegistryTest, ConcurrentRegistrationKeepsAllInstancesAndIndexes)
     for (int index = 0; index < kInstanceCount; ++index) {
         registrationThreads.emplace_back([&registry, &successCount, index]() {
             const PluginRegistrationResult result = registry.Register(
-                MakeClaim("pid-a", "instance-" + std::to_string(index), 9000 + index, -1, {"func-a"}));
+                MakeClaim("host/1001", "instance-" + std::to_string(index), 9000 + index, 1001, {"func-a"}));
             if (result.IsSuccess()) {
                 successCount.fetch_add(1, std::memory_order_relaxed);
             }
@@ -95,34 +96,35 @@ TEST(PluginRegistryTest, ConcurrentRegistrationKeepsAllInstancesAndIndexes)
     EXPECT_EQ(kInstanceCount, successCount.load(std::memory_order_relaxed));
     EXPECT_EQ(static_cast<std::size_t>(kInstanceCount), registry.Count());
     EXPECT_EQ(static_cast<std::size_t>(kInstanceCount), registry.ListAll().size());
-    EXPECT_TRUE(registry.SelectByRouteKey("pid-a").has_value());
-    EXPECT_EQ(std::optional<std::string>("pid-a"), registry.FindRouteKeyByFunction("func-a"));
+    EXPECT_TRUE(registry.SelectByRouteKey("host/1001").has_value());
+    EXPECT_EQ(std::optional<std::string>("host/1001"), registry.FindRouteKeyByFunction("func-a"));
 }
 
 TEST(PluginRegistryTest, RouteRemainsUntilLastInstanceDisappears)
 {
     PluginRegistry registry;
-    ASSERT_TRUE(registry.Register(MakeClaim("pid-a", "instance-a", 9001, -1, {"func-a"})).IsSuccess());
-    ASSERT_TRUE(registry.Register(MakeClaim("pid-a", "instance-b", 9002, -1, {"func-a"})).IsSuccess());
+    ASSERT_TRUE(registry.Register(MakeClaim("host/1001", "instance-a", 9001, 1001, {"func-a"})).IsSuccess());
+    ASSERT_TRUE(registry.Register(MakeClaim("host/1001", "instance-b", 9002, 1001, {"func-a"})).IsSuccess());
 
-    ASSERT_TRUE(registry.Unregister("pid-a", "instance-a"));
-    ASSERT_TRUE(registry.SelectByRouteKey("pid-a").has_value());
-    EXPECT_EQ(std::optional<std::string>("pid-a"), registry.FindRouteKeyByFunction("func-a"));
+    ASSERT_TRUE(registry.Unregister("host/1001", "instance-a"));
+    ASSERT_TRUE(registry.SelectByRouteKey("host/1001").has_value());
+    EXPECT_EQ(std::optional<std::string>("host/1001"), registry.FindRouteKeyByFunction("func-a"));
 
-    ASSERT_TRUE(registry.Unregister("pid-a", "instance-b"));
-    EXPECT_FALSE(registry.SelectByRouteKey("pid-a").has_value());
+    ASSERT_TRUE(registry.Unregister("host/1001", "instance-b"));
+    EXPECT_FALSE(registry.SelectByRouteKey("host/1001").has_value());
     EXPECT_FALSE(registry.FindRouteKeyByFunction("func-a").has_value());
 }
 
 TEST(PluginRegistryTest, ReusingInstanceIdWithDifferentRouteKeyIsRejected)
 {
     PluginRegistry registry;
-    ASSERT_TRUE(registry.Register(MakeClaim("pid-a", "instance-a", 9001, -1, {"func-a"})).IsSuccess());
+    ASSERT_TRUE(registry.Register(MakeClaim("host/1001", "instance-a", 9001, 1001, {"func-a"})).IsSuccess());
 
-    const PluginRegistrationResult conflict = registry.Register(MakeClaim("pid-b", "instance-a", 9002, -1, {"func-b"}));
+    const PluginRegistrationResult conflict =
+        registry.Register(MakeClaim("host/1002", "instance-a", 9002, 1002, {"func-b"}));
 
     EXPECT_EQ(conflict.status, PluginRegistrationStatus::kConflict);
-    EXPECT_FALSE(registry.FindRoute("pid-b").has_value());
+    EXPECT_FALSE(registry.FindRoute("host/1002").has_value());
     EXPECT_EQ(registry.Count(), 1U);
 }
 
@@ -143,11 +145,11 @@ TEST(PluginRegistryTest, RenewedLeaseFencesStaleHealthProbeResult)
 {
     PluginRegistry registry;
     const PluginRegistrationResult registration =
-        registry.Register(MakeClaim("pid-a", "instance-a", 9001, -1, {"func-a"}));
+        registry.Register(MakeClaim("host/1001", "instance-a", 9001, 1001, {"func-a"}));
     ASSERT_TRUE(registration.IsSuccess());
     const PluginInstanceSnapshot staleInstanceSnapshot = registration.route.Snapshot();
 
-    ASSERT_TRUE(registry.Renew("pid-a", "instance-a", std::chrono::milliseconds(50)));
+    ASSERT_TRUE(registry.Renew("host/1001", "instance-a", std::chrono::milliseconds(50)));
     EXPECT_FALSE(registry.CompareAndEvict(staleInstanceSnapshot));
     EXPECT_TRUE(registry.FindInstance("instance-a").has_value());
 }
@@ -155,9 +157,9 @@ TEST(PluginRegistryTest, RenewedLeaseFencesStaleHealthProbeResult)
 TEST(PluginRegistryTest, MatchingPluginAndInstanceCanUnregister)
 {
     PluginRegistry registry;
-    ASSERT_TRUE(registry.Register(MakeClaim("pid-a", "instance-a", 9001, -1, {"func-a"})).IsSuccess());
+    ASSERT_TRUE(registry.Register(MakeClaim("host/1001", "instance-a", 9001, 1001, {"func-a"})).IsSuccess());
 
-    EXPECT_TRUE(registry.Unregister("pid-a", "instance-a"));
+    EXPECT_TRUE(registry.Unregister("host/1001", "instance-a"));
     EXPECT_FALSE(registry.FindInstance("instance-a").has_value());
     EXPECT_FALSE(registry.FindRouteKeyByFunction("func-a").has_value());
 }
@@ -183,7 +185,7 @@ TEST(PluginRegistryTest, RejectsInvalidPluginMetadata)
     hostWithModel.modelInfo.clear();
     PluginRegistrationClaim modelWithoutDescription = MakeClaim("model-a", "instance-b", 9002, 8, {"func-b"});
     modelWithoutDescription.modelInfo.clear();
-    PluginRegistrationClaim unknownType = MakeClaim("unknown-a", "instance-c", 9003, -1, {"func-c"});
+    PluginRegistrationClaim unknownType = MakeClaim("unknown-a", "instance-c", 9003, 1001, {"func-c"});
     unknownType.pluginType = "unknown";
 
     EXPECT_EQ(registry.Register(hostWithModel).status, PluginRegistrationStatus::kInvalid);
@@ -195,12 +197,12 @@ TEST(PluginRegistryTest, RejectsInvalidPluginMetadata)
 TEST(PluginRegistryTest, RenewDelaysExpiration)
 {
     PluginRegistry registry;
-    PluginRegistrationClaim claim = MakeClaim("pid-a", "instance-a", 9001, -1, {"func-a"});
+    PluginRegistrationClaim claim = MakeClaim("host/1001", "instance-a", 9001, 1001, {"func-a"});
     claim.leaseTtl = std::chrono::milliseconds(20);
     ASSERT_TRUE(registry.Register(claim).IsSuccess());
 
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    ASSERT_TRUE(registry.Renew("pid-a", "instance-a", std::chrono::milliseconds(50)));
+    ASSERT_TRUE(registry.Renew("host/1001", "instance-a", std::chrono::milliseconds(50)));
     std::this_thread::sleep_for(std::chrono::milliseconds(25));
     EXPECT_TRUE(registry.TakeExpiredRoutes().empty());
 
@@ -213,12 +215,12 @@ TEST(PluginRegistryTest, RenewDelaysExpiration)
 TEST(PluginRegistryTest, ExpiredInstanceCannotRenewButCanReregister)
 {
     PluginRegistry registry;
-    PluginRegistrationClaim claim = MakeClaim("pid-a", "instance-a", 9001, -1, {"func-a"});
+    PluginRegistrationClaim claim = MakeClaim("host/1001", "instance-a", 9001, 1001, {"func-a"});
     claim.leaseTtl = std::chrono::milliseconds(5);
     ASSERT_TRUE(registry.Register(claim).IsSuccess());
 
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    EXPECT_FALSE(registry.Renew("pid-a", "instance-a", std::chrono::milliseconds(50)));
+    EXPECT_FALSE(registry.Renew("host/1001", "instance-a", std::chrono::milliseconds(50)));
     const PluginRegistrationResult registration = registry.Register(claim);
     EXPECT_TRUE(registration.IsSuccess());
     EXPECT_TRUE(registration.IsChanged());
@@ -228,7 +230,7 @@ TEST(PluginRegistryTest, EvictsOnlyAfterConfiguredHealthFailureThreshold)
 {
     PluginRegistry registry;
     const PluginRegistrationResult registration =
-        registry.Register(MakeClaim("pid-a", "instance-a", 9001, -1, {"func-a"}));
+        registry.Register(MakeClaim("host/1001", "instance-a", 9001, 1001, {"func-a"}));
     ASSERT_TRUE(registration.IsSuccess());
 
     EXPECT_FALSE(registry.RecordHealthFailure(registration.route.Snapshot(), 2).has_value());
@@ -244,7 +246,7 @@ TEST(PluginRegistryTest, HealthSuccessClearsFailureCount)
 {
     PluginRegistry registry;
     const PluginRegistrationResult registration =
-        registry.Register(MakeClaim("pid-a", "instance-a", 9001, -1, {"func-a"}));
+        registry.Register(MakeClaim("host/1001", "instance-a", 9001, 1001, {"func-a"}));
     ASSERT_TRUE(registration.IsSuccess());
 
     EXPECT_FALSE(registry.RecordHealthFailure(registration.route.Snapshot(), 2).has_value());
@@ -260,7 +262,7 @@ TEST(PluginRegistryTest, HealthSuccessClearsFailureCount)
 TEST(PluginRegistryTest, HealthSuccessDoesNotExtendLease)
 {
     PluginRegistry registry;
-    PluginRegistrationClaim claim = MakeClaim("pid-a", "instance-a", 9001, -1, {"func-a"});
+    PluginRegistrationClaim claim = MakeClaim("host/1001", "instance-a", 9001, 1001, {"func-a"});
     claim.leaseTtl = std::chrono::milliseconds(50);
     const PluginRegistrationResult registration = registry.Register(claim);
     ASSERT_TRUE(registration.IsSuccess());

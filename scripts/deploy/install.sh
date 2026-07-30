@@ -105,17 +105,43 @@ install_file() {
     return 0
 }
 
-# 安装权威插件数据库。升级时无条件保留现有 plugin.db，避免覆盖现场业务记录。
+# 安装权威插件数据库。升级时迁移现有 plugin.db，并保留迁移前备份。
 install_plugin_database() {
     local source_path="$1"
+    local migrator_path="$2"
+    local migration_path="$3"
     local target_path="${PREFIX}/data/plugin.db"
 
     if [[ -e "${target_path}" ]]; then
-        info "plugin.db 已存在，升级安装保留现有数据库: ${target_path}"
+        [[ -f "${migrator_path}" ]] || die "plugin.db 迁移脚本不存在: ${migrator_path}"
+        [[ -f "${migration_path}" ]] || die "plugin.db 版本化迁移 SQL 不存在: ${migration_path}"
+        python3 "${migrator_path}" --database "${target_path}" --migration "${migration_path}" || \
+            die "plugin.db 升级失败"
+        info "plugin.db 已校验或迁移: ${target_path}"
         return 0
     fi
     install_file "${source_path}" "${target_path}"
     info "plugin.db 已安装: ${target_path}"
+}
+
+# 已有安装必须显式覆盖整套二进制，禁止只迁移数据库后继续运行旧程序。
+require_force_for_database_upgrade() {
+    if [[ -e "${PREFIX}/data/plugin.db" && "${FORCE}" != "true" ]]; then
+        die "检测到已有安装；升级必须使用 --force，确保二进制与 plugin.db 同版本切换"
+    fi
+}
+
+# 在覆盖任何已安装文件前，于一致性副本上完整演练数据库迁移。
+preflight_plugin_database_upgrade() {
+    local migrator_path="$1"
+    local migration_path="$2"
+    if [[ ! -e "${PREFIX}/data/plugin.db" ]]; then
+        return 0
+    fi
+    [[ -f "${migrator_path}" ]] || die "plugin.db 迁移脚本不存在: ${migrator_path}"
+    [[ -f "${migration_path}" ]] || die "plugin.db 版本化迁移 SQL 不存在: ${migration_path}"
+    python3 "${migrator_path}" --database "${PREFIX}/data/plugin.db" --migration "${migration_path}" \
+        --check-only || die "plugin.db 升级预检失败，尚未覆盖已安装文件"
 }
 
 # 获取文件的 SONAME
@@ -191,6 +217,9 @@ install_from_build_tree() {
     echo ""
 
     check_prefix_writable
+    require_force_for_database_upgrade
+    preflight_plugin_database_upgrade "${ROOT_DIR}/scripts/deploy/migrate-plugin-db.py" \
+        "${ROOT_DIR}/resources/db/migrations/002_to_003.sql"
 
     # --- 创建目录结构 ---
     make_dir "${PREFIX}/bin"
@@ -218,9 +247,12 @@ install_from_build_tree() {
     esac
     install_file "${ROOT_DIR}/scripts/deploy/dcp-model-ctl" "${PREFIX}/plugins/models/bin/dcp-model-ctl" "755"
 
-    # 新安装从受审 SQL 生成权威数据库；升级时保留目标数据库。
+    # 新安装从受审 SQL 生成权威数据库；升级时迁移并保留现场记录。
     if [[ -e "${PREFIX}/data/plugin.db" ]]; then
-        info "plugin.db 已存在，升级安装保留现有数据库: ${PREFIX}/data/plugin.db"
+        python3 "${ROOT_DIR}/scripts/deploy/migrate-plugin-db.py" \
+            --database "${PREFIX}/data/plugin.db" \
+            --migration "${ROOT_DIR}/resources/db/migrations/002_to_003.sql" || die "plugin.db 升级失败"
+        info "plugin.db 已校验或迁移: ${PREFIX}/data/plugin.db"
     else
         python3 "${ROOT_DIR}/scripts/build/generate_plugin_db.py" \
             --schema "${ROOT_DIR}/resources/db/plugin_schema.sql" \
@@ -368,6 +400,9 @@ install_from_pkgdir() {
     echo "检测到模式: ${INSTALL_MODE} (${PKG_NAME})"
     echo ""
 
+    require_force_for_database_upgrade
+    preflight_plugin_database_upgrade "${PKG_DIR}/migrate-plugin-db.py" "${PKG_DIR}/migrations/002_to_003.sql"
+
     # --- 创建目录结构 ---
     make_dir "${PREFIX}/bin"
     make_dir "${PREFIX}/lib"
@@ -422,7 +457,8 @@ install_from_pkgdir() {
     fi
 
     [[ -f "${PKG_DIR}/data/plugin.db" ]] || die "发布包缺少 data/plugin.db"
-    install_plugin_database "${PKG_DIR}/data/plugin.db"
+    install_plugin_database "${PKG_DIR}/data/plugin.db" "${PKG_DIR}/migrate-plugin-db.py" \
+        "${PKG_DIR}/migrations/002_to_003.sql"
 
     # --- 映射安装：conf/ -> conf/ ---
     info "--- 配置文件 ---"

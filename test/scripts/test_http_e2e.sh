@@ -177,8 +177,9 @@ database.executescript("""CREATE TABLE plugin_info(
     plugin_id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);
 CREATE TABLE model_info(
     plugin_id INTEGER PRIMARY KEY,function_type TEXT,theory TEXT,institution TEXT,operating_system TEXT);
-PRAGMA user_version=2;
+PRAGMA user_version=3;
 INSERT INTO plugin_info VALUES(7,'model','known_model','1.5',1);
+INSERT INTO plugin_info VALUES(1001,'host','demo_model','1.0',1);
 INSERT INTO model_info VALUES(7,'PROPOGATION','RAYS','研究所','KYLIN');""")
 database.close()
 PY
@@ -231,7 +232,8 @@ start_plugin() {
     local plugin_port="$1"
     local plugin_name="$2"
     (cd "${RUNTIME_ROOT}" && "${PLUGIN_HOST_BIN}" "127.0.0.1:${plugin_port}" -1 "${PLUGIN_DIR}" \
-        "${PLUGIN_LIBRARY}" --config=Config/dcp.yaml) >"${RUNTIME_ROOT}/${plugin_name}.log" 2>&1 &
+        "${PLUGIN_LIBRARY}" --plugin_db="${RUNTIME_ROOT}/data/plugin.db" \
+        --config=Config/dcp.yaml) >"${RUNTIME_ROOT}/${plugin_name}.log" 2>&1 &
     PLUGIN_PIDS+=("$!")
 }
 
@@ -261,7 +263,7 @@ assert_sync_success() {
 
 assert_async_success() {
     local response
-    response="$(post_json '/api/dcp/v1/plugins/demo_model/jobs')"
+    response="$(post_json '/api/dcp/v1/plugins/host/1001/jobs')"
     local job_id
     job_id="$(printf '%s' "${response}" | json_value job_id)"
     if [[ -z "${job_id}" ]]; then
@@ -312,8 +314,8 @@ main() {
     wait_algorithm_state present
     wait_model_state present
     echo "[OK] 两个同 route Plugin 已注册"
-    assert_sync_success '/api/dcp/v1/plugins/demo_model/calculate'
-    assert_sync_success '/api/dcp/v1/plugins/demo_model/calculate'
+    assert_sync_success '/api/dcp/v1/plugins/host/1001/calculate'
+    assert_sync_success '/api/dcp/v1/plugins/host/1001/calculate'
     assert_async_success
     echo "[OK] 同步 HTTP 与异步 HTTP 已通过"
 
@@ -328,7 +330,7 @@ main() {
     start_worker
     wait_algorithm_state present
     wait_model_state present
-    assert_sync_success '/api/dcp/v1/plugins/demo_model/calculate'
+    assert_sync_success '/api/dcp/v1/plugins/host/1001/calculate'
     echo "[OK] Worker 重启后 Plugin 与 ModelHost 已完成重新注册"
 
     # 模拟崩溃，跳过正常 Unregister；租约 TTL 到期应从 Worker 快照和 Master 目录消失。

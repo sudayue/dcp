@@ -6,6 +6,7 @@
 #include "PluginHostService.h"
 
 #include <cstdint>
+#include <utility>
 
 #include <brpc/closure_guard.h>
 
@@ -42,10 +43,10 @@ dcp::plugin::v1::ExecutionState ToProtoExecutionState(ExecutionState state)
 }  // namespace
 
 PluginHostService::PluginHostService(std::unique_ptr<IPlugin, DestroyPluginFunc> plugin, const PluginManifest& manifest,
-                                     std::string instanceId, std::string metadataDigest)
+                                     std::string routeKey, std::string instanceId, std::string metadataDigest)
     : m_plugin(std::move(plugin)),
       m_manifest(manifest),
-      m_routeKey(m_plugin->GetRouteKey()),
+      m_routeKey(std::move(routeKey)),
       m_instanceId(std::move(instanceId)),
       m_metadataDigest(std::move(metadataDigest))
 {

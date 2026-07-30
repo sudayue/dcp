@@ -170,6 +170,15 @@ package_scripts() {
         fi
     done
 
+    local MIGRATOR_SRC="${ROOT_DIR}/scripts/deploy/migrate-plugin-db.py"
+    require_file "${MIGRATOR_SRC}" "plugin.db 迁移脚本"
+    cp "${MIGRATOR_SRC}" "${STAGE_DIR}/"
+    chmod +x "${STAGE_DIR}/migrate-plugin-db.py"
+    echo "  migrate-plugin-db.py"
+    mkdir -p "${STAGE_DIR}/migrations"
+    cp "${ROOT_DIR}/resources/db/migrations/002_to_003.sql" "${STAGE_DIR}/migrations/"
+    echo "  migrations/002_to_003.sql"
+
     # --- systemd 服务文件 ---
     mkdir -p "${STAGE_DIR}/systemd"
     for unit in dcp.service; do

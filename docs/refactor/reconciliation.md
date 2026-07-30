@@ -4,6 +4,7 @@
 > 基线：`2.1.1` @ `a1972d6`，src 哈希 `e0da3779…`
 > 原则：以当前 `src/` 代码为唯一证据，不信任旧 `progress.md` 的“已完成”标记。
 > 状态：DONE=已存在且符合目标 / PARTIAL=存在但位置/命名/职责不符 / NOT_STARTED=不存在 / REVERTED=曾存在已被删 / NOT_PRESENT=目标项在本仓库不适用。
+> 本文是起始基线快照，不随实施过程逐项改写；当前状态以 `docs/refactor/progress.md` 为准。
 
 ---
 

@@ -71,4 +71,8 @@ VALUES (13, 'model', 'Bellhop_kylin_lib_HEU', '1.5', 1);
 INSERT INTO model_info (plugin_id, function_type, theory, institution, operating_system)
 VALUES (13, 'PROPOGATION', 'RAYS', '哈工程', 'KYLIN_10_SP1');
 
+-- 源码构建 Demo Host：由 dcp_plugin_host 查询该权威身份并注册为 host/1001。
+INSERT INTO plugin_info (plugin_id, type, name, version, enabled)
+VALUES (1001, 'host', 'demo_model', '1.0', 1);
+
 COMMIT;

@@ -36,7 +36,7 @@ protected:
             "CREATE TABLE plugin_info(plugin_id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);"
             "CREATE TABLE model_info(plugin_id INTEGER PRIMARY KEY,function_type TEXT,theory TEXT,institution TEXT,"
             "operating_system TEXT);"
-            "PRAGMA user_version=2;"
+            "PRAGMA user_version=3;"
             "INSERT INTO plugin_info VALUES(" +
             std::to_string(pluginId) + ", 'model', 'known_model', '1.5', " + (isEnabled ? "1" : "0") +
             ");"

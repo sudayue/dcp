@@ -1,6 +1,7 @@
 # DCP 插件包清单：DemoModel 源码构建插件（手写 IPlugin，无 model_info.json）
-# route_key 由插件 IPlugin::GetRouteKey() 自声明（不在此配置），详见 DemoModelPlugin。
+# 正式 route_key 由 Host 从 plugin.db 查询 name/version 对应的 plugin_id 后生成。
 
+name: demo_model
 plugin_version: "1.0"
 protocol_version: 3
 display_name: DCP Demo Model

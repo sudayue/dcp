@@ -26,11 +26,7 @@ std::optional<std::string> ValidateAndNormalizeClaim(const PluginRegistrationCla
         return "route_key 无效";
     }
     if (normalizedClaim->pluginType.empty()) {
-        if (normalizedClaim->pluginId != -1 || !normalizedClaim->modelInfo.empty() ||
-            !normalizedClaim->functions.empty()) {
-            return "缺少兼容元数据类型";
-        }
-        return std::nullopt;
+        return "缺少兼容元数据类型";
     }
 
     const std::optional<PluginKind> pluginKind = ParsePluginKind(normalizedClaim->pluginType);
@@ -38,8 +34,9 @@ std::optional<std::string> ValidateAndNormalizeClaim(const PluginRegistrationCla
         return "插件类型无效";
     }
     if (*pluginKind == PluginKind::kHost) {
-        if (normalizedClaim->pluginId != -1 || !normalizedClaim->modelInfo.empty()) {
-            return "Host 插件不能声明 plugin_id 或模型描述";
+        if (normalizedClaim->pluginId <= 0 || !normalizedClaim->modelInfo.empty() ||
+            normalizedClaim->routeKey != "host/" + std::to_string(normalizedClaim->pluginId)) {
+            return "Host 插件必须声明正数 plugin_id、规范 route 且不能携带模型描述";
         }
         return std::nullopt;
     }

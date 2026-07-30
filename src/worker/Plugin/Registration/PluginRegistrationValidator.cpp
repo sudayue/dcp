@@ -48,7 +48,8 @@ bool IsValidRegistrationRequest(const dcp::worker::v1::RegisterPluginRequest& re
         return false;
     }
     if (*pluginKind == PluginKind::kHost) {
-        return metadata.plugin_id() == -1 && metadata.model_info().empty();
+        return metadata.plugin_id() > 0 && metadata.model_info().empty() &&
+               request.route_key() == "host/" + std::to_string(metadata.plugin_id());
     }
     return metadata.plugin_id() > 0 && !metadata.model_info().empty() &&
            request.route_key() == "model/" + std::to_string(metadata.plugin_id());

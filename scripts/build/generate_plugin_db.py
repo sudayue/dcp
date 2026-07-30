@@ -15,8 +15,9 @@ import sys
 import tempfile
 
 # Schema 版本（与 plugin_schema.sql 中 PRAGMA user_version 保持一致）
-EXPECTED_USER_VERSION = 2
+EXPECTED_USER_VERSION = 3
 EXPECTED_MODEL_COUNT = 13
+EXPECTED_HOST_COUNT = 1
 
 
 def parse_args():
@@ -110,7 +111,17 @@ def validate_database(db_path):
         if actual_plugin_ids != expected_plugin_ids:
             fail(f"type='model' 的 plugin_id 集合为 {actual_plugin_ids}，期望 {expected_plugin_ids}")
 
-        # V-DB-08：不存在重复 type/name/version
+        # V-DB-08：正式基线必须包含一个可运行的源码 Host 身份
+        host_count = conn.execute("SELECT COUNT(*) FROM plugin_info WHERE type = 'host';").fetchone()[0]
+        if host_count != EXPECTED_HOST_COUNT:
+            fail(f"type='host' 数量为 {host_count}，期望 {EXPECTED_HOST_COUNT}")
+        host_row = conn.execute(
+            "SELECT plugin_id, name, version, enabled FROM plugin_info WHERE type = 'host';"
+        ).fetchone()
+        if host_row != (1001, "demo_model", "1.0", 1):
+            fail(f"Host 基线身份为 {host_row}，期望 (1001, 'demo_model', '1.0', 1)")
+
+        # V-DB-09：不存在重复 type/name/version
         duplicates = conn.execute(
             "SELECT COUNT(*) FROM (SELECT type, name, version FROM plugin_info"
             " GROUP BY type, name, version HAVING COUNT(*) > 1);"
@@ -118,7 +129,7 @@ def validate_database(db_path):
         if duplicates:
             fail(f"存在 {duplicates} 组重复 type/name/version 记录")
 
-        # V-DB-09：两张表均不得存在旧 plugin_id 字段别名
+        # V-DB-10：两张表均不得存在旧 plugin_id 字段别名
         for table in ("plugin_info", "model_info"):
             columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table});")]
             legacy_plugin_id_column = "catalog" + "_id"
@@ -151,7 +162,9 @@ def main():
             os.remove(tmp_path)
         raise
 
-    print(f"plugin.db 生成成功: {args.output}，Model 数量 {EXPECTED_MODEL_COUNT}")
+    print(
+        f"plugin.db 生成成功: {args.output}，Model 数量 {EXPECTED_MODEL_COUNT}，Host 数量 {EXPECTED_HOST_COUNT}"
+    )
 
 
 if __name__ == "__main__":

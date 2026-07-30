@@ -34,6 +34,14 @@ if(DCP_PYTHON3_EXECUTABLE)
                 --test-algorithm $<TARGET_FILE:dcp_test_algo>
     )
     set_tests_properties(dcp_model_host_cli_test PROPERTIES TIMEOUT 60)
+
+    add_test(
+        NAME dcp_plugin_host_cli_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/test/scripts/test_plugin_host_cli.py
+                --plugin-host $<TARGET_FILE:dcp_plugin_host>
+    )
+    set_tests_properties(dcp_plugin_host_cli_test PROPERTIES TIMEOUT 60)
 endif()
 
 dcp_add_gtest(dcp_model_registry_test
@@ -88,6 +96,12 @@ dcp_add_gtest(dcp_plugin_host_config_test
     LIBS dcp::config dcp::log
 )
 
+dcp_add_gtest(dcp_plugin_host_registry_test
+    SOURCES unit/HostRegistryTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src
+    LIBS dcp_host_registry SQLite::SQLite3
+)
+
 dcp_add_gtest(dcp_plugin_execution_store_test
     SOURCES unit/ExecutionStoreTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
@@ -99,8 +113,10 @@ message(STATUS "  - dcp_model_loader_test (unit)")
 message(STATUS "  - dcp_model_registry_test (unit)")
 message(STATUS "  - dcp_model_registration_helper_test (unit)")
 message(STATUS "  - dcp_model_host_cli_test (integration)")
+message(STATUS "  - dcp_plugin_host_cli_test (integration)")
 message(STATUS "  - dcp_model_host_worker_registration_test (integration)")
 message(STATUS "  - dcp_plugin_registration_session_test (integration)")
 message(STATUS "  - dcp_plugin_host_service_test (unit)")
 message(STATUS "  - dcp_plugin_host_config_test (unit)")
+message(STATUS "  - dcp_plugin_host_registry_test (unit)")
 message(STATUS "  - dcp_plugin_execution_store_test (unit)")

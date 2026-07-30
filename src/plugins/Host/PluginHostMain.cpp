@@ -2,13 +2,15 @@
  * @file PluginHostMain.cpp
  * @brief 框架插件宿主进程入口（dcp_plugin_host）
  *
- * 用法：dcp_plugin_host <listen_endpoint> <startup_notify_fd> <plugin_dir> <library> [--config=<path>]
+ * 用法：dcp_plugin_host <listen_endpoint> <startup_notify_fd> <plugin_dir> <library>
+ *       --plugin_db=<path> [--config=<path>]
  *
  * 位置参数（由启动脚本或 Docker entrypoint 传入）：
  *   argv[1] = listen_endpoint   监听地址（如 0.0.0.0:8721）
  *   argv[2] = startup_notify_fd 启动通知管道写端 fd（-1 表示不需要通知）
  *   argv[3] = plugin_dir        插件包根目录（含 plugin.yaml 或 model_info.json）
  *   argv[4] = library           IPlugin 工厂 .so 路径
+ *   --plugin_db                 插件权威数据库路径
  *
  * 仅处理 IPlugin 模型插件（plugin.yaml + IPlugin .so）。
  * ZIP 算法包由 dcp_model_host 专属处理。
@@ -16,11 +18,12 @@
  * 流程：
  * 1. 解析位置参数，加载 plugin.yaml → PluginManifest
  * 2. dlopen IPlugin .so，通过 DCPCreatePlugin 构造实例
- * 3. 取 runtimeManifest = GetManifest()
- * 4. 创建 PluginHostService 注册到 brpc Server
- * 5. 动态端口绑定 → 通知父进程
- * 6. 自注册到 Worker，并持续续租；Worker 重启后自动重注册
- * 7. 阻塞服务
+ * 3. 取 runtimeManifest = GetManifest()，并从 plugin.db 解析 Host 正数身份
+ * 4. 生成 host/<plugin_id> 正式路由
+ * 5. 创建 PluginHostService 注册到 brpc Server
+ * 6. 动态端口绑定 → 通知父进程
+ * 7. 自注册到 Worker，并持续续租；Worker 重启后自动重注册
+ * 8. 阻塞服务
  */
 
 #include <dlfcn.h>
@@ -32,6 +35,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <brpc/server.h>
@@ -43,6 +47,7 @@
 #include "PluginHostConfig.h"
 #include "PluginHostService.h"
 #include "PluginManifestLoader.h"
+#include "Registry/HostRegistry.h"
 #include "RegistrationSession.h"
 #include "plugins/IPlugin.h"
 #include "plugin_registration.pb.h"
@@ -55,9 +60,9 @@ namespace {
  * @brief 从 plugin.yaml 加载 PluginManifest
  */
 bool LoadManifestFromPath(const std::string& manifestPath, const std::string& /*library*/,
-                          dcp::PluginManifest* manifest, std::string* error)
+                          dcp::PluginManifest* manifest, std::string* pluginName, std::string* error)
 {
-    return dcp::LoadPluginManifest(manifestPath, manifest, error);
+    return dcp::LoadPluginManifest(manifestPath, manifest, pluginName, error);
 }
 
 /**
@@ -143,8 +148,8 @@ struct RegistrationContext
  * @brief 计算宿主插件元数据摘要
  *
  * 对调用契约相关字段（pluginVersion / protocolVersion / routeKey / 排序后的 algorithms）
- * 的规范化串做 SHA256 前 16 字节 hex。routeKey 取自 IPlugin::GetRouteKey()，
- * metadata_digest 区分同一 route_key 的不同契约版本。
+ * 的规范化串做 SHA256 前 16 字节 hex。routeKey 由权威 plugin_id 生成，
+ * metadata_digest 区分同一正式路由的不同契约版本。
  */
 std::string ComputeHostMetadataDigest(const dcp::PluginManifest& manifest, const std::string& routeKey)
 {
@@ -177,7 +182,7 @@ std::string ComputeHostMetadataDigest(const dcp::PluginManifest& manifest, const
  * @brief 准备自注册上下文：字段全部取自 runtimeManifest
  */
 std::unique_ptr<RegistrationContext> PrepareRegistrationContext(const dcp::PluginManifest& runtimeManifest,
-                                                                const std::string& routeKey,
+                                                                std::int64_t pluginId, const std::string& routeKey,
                                                                 const std::string& instanceId,
                                                                 const std::string& advertisedEndpoint,
                                                                 const std::string& workerEndpoint)
@@ -194,7 +199,7 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(const dcp::Plugi
     context->regReq.set_plugin_version(runtimeManifest.pluginVersion);
     context->regReq.set_metadata_digest(ComputeHostMetadataDigest(runtimeManifest, routeKey));
     auto* compatibilityMetadata = context->regReq.mutable_compatibility_metadata();
-    compatibilityMetadata->set_plugin_id(-1);
+    compatibilityMetadata->set_plugin_id(pluginId);
     compatibilityMetadata->set_plugin_type("host");
     for (const auto& algorithm : runtimeManifest.algorithms) {
         compatibilityMetadata->add_algorithms(algorithm);
@@ -208,8 +213,10 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(const dcp::Plugi
 int main(int argc, char* argv[])
 {
     if (argc < 5) {
-        ERRLOG("用法: %s <listen_endpoint> <startup_notify_fd> <plugin_dir> <library> [--config=<path>]",
-               argc > 0 ? argv[0] : "dcp_plugin_host");
+        ERRLOG(
+            "用法: %s <listen_endpoint> <startup_notify_fd> <plugin_dir> <library> "
+            "--plugin_db=<path> [--config=<path>]",
+            argc > 0 ? argv[0] : "dcp_plugin_host");
         return 1;
     }
 
@@ -217,6 +224,19 @@ int main(int argc, char* argv[])
     int startupNotifyFd = std::stoi(argv[2]);
     std::string manifestPath = argv[3];
     std::string library = argv[4];
+
+    std::string pluginDatabasePath;
+    for (int argumentIndex = 5; argumentIndex < argc; ++argumentIndex) {
+        const std::string argument = argv[argumentIndex];
+        constexpr std::string_view kPluginDatabasePrefix = "--plugin_db=";
+        if (argument.rfind(kPluginDatabasePrefix, 0) == 0) {
+            pluginDatabasePath = argument.substr(kPluginDatabasePrefix.size());
+        }
+    }
+    if (pluginDatabasePath.empty()) {
+        ERRLOG("必须通过 --plugin_db=<path> 提供插件权威数据库");
+        return 1;
+    }
 
     std::string configPath = dcp::ParseConfigPath(argc, argv, "config/dcp.yaml");
     if (!fs::exists(configPath) && configPath == "config/dcp.yaml" && fs::exists("/opt/dcp/conf/dcp.yaml")) {
@@ -244,9 +264,18 @@ int main(int argc, char* argv[])
 
     // 1. 加载 manifest（模式 A 完整 / 模式 B 最小）
     dcp::PluginManifest manifest;
+    std::string pluginName;
     std::string error;
-    if (!LoadManifestFromPath(manifestPath, library, &manifest, &error)) {
+    if (!LoadManifestFromPath(manifestPath, library, &manifest, &pluginName, &error)) {
         ERRLOG("Failed to load manifest from %s: %s", manifestPath.c_str(), error.c_str());
+        return 1;
+    }
+
+    const dcp::HostResolutionResult identity =
+        dcp::HostRegistry(pluginDatabasePath).Resolve(pluginName, manifest.pluginVersion);
+    if (!identity.IsResolved()) {
+        ERRLOG("Host plugin_id 解析失败: name=%s version=%s error=%s", pluginName.c_str(),
+               manifest.pluginVersion.c_str(), identity.message.c_str());
         return 1;
     }
 
@@ -260,9 +289,14 @@ int main(int argc, char* argv[])
 
     // 3. 取运行时 manifest
     const dcp::PluginManifest& runtimeManifest = plugin->GetManifest();
-    // route_key 是插件调度契约，由 IPlugin::GetRouteKey() 自声明（不来自 plugin.yaml）；
-    // 在 plugin 所有权转移进服务前捕获，供注册与日志复用。
-    const std::string routeKey = plugin->GetRouteKey();
+    if (runtimeManifest.pluginVersion != manifest.pluginVersion ||
+        runtimeManifest.protocolVersion != manifest.protocolVersion) {
+        ERRLOG("Host 运行时清单与包清单不一致: name=%s", pluginName.c_str());
+        return 1;
+    }
+    const dcp::HostIdentity& hostIdentity = *identity.identity;
+    const std::int64_t pluginId = hostIdentity.pluginId;
+    const std::string& routeKey = hostIdentity.routeKey;
 
     const std::string instanceId = dcp::GenerateUuidV4();
     // metadata_digest 与注册请求保持同一来源（ComputeHostMetadataDigest），否则 Worker
@@ -270,7 +304,7 @@ int main(int argc, char* argv[])
     const std::string metadataDigest = ComputeHostMetadataDigest(runtimeManifest, routeKey);
 
     // 4. 创建服务、启动 brpc Server、通知父进程
-    dcp::PluginHostService service(std::move(plugin), runtimeManifest, instanceId, metadataDigest);
+    dcp::PluginHostService service(std::move(plugin), runtimeManifest, routeKey, instanceId, metadataDigest);
 
     brpc::Server server;
     if (server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
@@ -311,7 +345,7 @@ int main(int argc, char* argv[])
         advertisedEndpoint = "127.0.0.1:" + std::to_string(actualPort);
     }
     auto regCtx = processConfig.workerEndpoint.has_value()
-                      ? PrepareRegistrationContext(runtimeManifest, routeKey, instanceId, advertisedEndpoint,
+                      ? PrepareRegistrationContext(runtimeManifest, pluginId, routeKey, instanceId, advertisedEndpoint,
                                                    *processConfig.workerEndpoint)
                       : nullptr;
     if (regCtx) {

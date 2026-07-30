@@ -74,6 +74,8 @@ class PackageInstallTest(unittest.TestCase):
         self.assertIn("data/plugin.db", member_strings)
         self.assertIn("plugins/models/bin/dcp_model_host", member_strings)
         self.assertIn("plugins/models/bin/dcp-model-ctl", member_strings)
+        self.assertIn("migrate-plugin-db.py", member_strings)
+        self.assertIn("migrations/002_to_003.sql", member_strings)
         self.assertIn("plugins/models/installed", member_strings)
         self.assertIn("plugins/models/logs", member_strings)
         self.assertIn("plugins/models/run", member_strings)
@@ -88,8 +90,8 @@ class PackageInstallTest(unittest.TestCase):
             self._find_package("dcp-standalone-1.0.0-debug-"), {"dcp_standalone"}
         )
 
-    def test_fresh_install_preserves_authority_database_on_upgrade(self):
-        """新装复制权威库，升级保留现场记录且不预创建运行库。"""
+    def test_fresh_install_migrates_v2_authority_database_on_upgrade(self):
+        """新装复制权威库，升级从 v2 迁移并保留现场记录。"""
         package_root = self._extract_package(self._find_package("dcp-standalone-1.0.0-debug-"))
         install_root = self.temp_path / "install root"
         install_prefix = install_root / "dcp"
@@ -107,6 +109,35 @@ class PackageInstallTest(unittest.TestCase):
                 "VALUES(100, 'model', '现场模型', '1.0')"
             )
             database.execute("INSERT INTO model_info(plugin_id, function_type) VALUES(100, 'CUSTOM')")
+            database.execute("DELETE FROM plugin_info WHERE plugin_id=1001")
+            database.execute("PRAGMA user_version=2")
+
+        rejected_upgrade = subprocess.run(install_command, cwd=package_root, capture_output=True, text=True)
+        self.assertNotEqual(0, rejected_upgrade.returncode)
+        self.assertIn("升级必须使用 --force", rejected_upgrade.stderr)
+        with sqlite3.connect(authority_database) as database:
+            self.assertEqual(2, database.execute("PRAGMA user_version").fetchone()[0])
+
+        standalone_binary = install_prefix / "bin" / "dcp_standalone"
+        standalone_binary.write_bytes(b"preflight-sentinel")
+        with sqlite3.connect(authority_database) as database:
+            database.execute(
+                "INSERT INTO plugin_info(plugin_id, type, name, version) "
+                "VALUES(1001, 'model', '冲突模型', '1.0')"
+            )
+            database.execute("INSERT INTO model_info(plugin_id, function_type) VALUES(1001, 'CUSTOM')")
+        failed_force_upgrade = subprocess.run(
+            [str(package_root / "install.sh"), "--prefix", str(install_prefix), "--force"],
+            cwd=package_root,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(0, failed_force_upgrade.returncode)
+        self.assertIn("升级预检失败", failed_force_upgrade.stderr)
+        self.assertEqual(b"preflight-sentinel", standalone_binary.read_bytes())
+        with sqlite3.connect(authority_database) as database:
+            database.execute("DELETE FROM model_info WHERE plugin_id=1001")
+            database.execute("DELETE FROM plugin_info WHERE plugin_id=1001")
 
         subprocess.run(
             [str(package_root / "install.sh"), "--prefix", str(install_prefix), "--force"],
@@ -114,11 +145,19 @@ class PackageInstallTest(unittest.TestCase):
             check=True,
         )
         with sqlite3.connect(authority_database) as database:
+            self.assertEqual(3, database.execute("PRAGMA user_version").fetchone()[0])
             self.assertEqual(
                 "现场模型",
                 database.execute("SELECT name FROM plugin_info WHERE plugin_id=100").fetchone()[0],
             )
+            self.assertEqual(
+                ("host", "demo_model", "1.0", 1),
+                database.execute(
+                    "SELECT type, name, version, enabled FROM plugin_info WHERE plugin_id=1001"
+                ).fetchone(),
+            )
             self.assertEqual("ok", database.execute("PRAGMA integrity_check").fetchone()[0])
+        self.assertTrue(pathlib.Path(f"{authority_database}.v2.bak").is_file())
 
         subprocess.run(
             [str(install_prefix / "uninstall.sh"), "--prefix", str(install_root), "--force"],

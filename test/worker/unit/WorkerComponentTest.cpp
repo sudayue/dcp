@@ -169,7 +169,8 @@ protected:
                           bool includeCompatibilityMetadata = true)
     {
         const std::string resolvedInstanceId = ResolveInstanceId(instanceId);
-        const std::string routeKey = pluginId > 0 ? "model/" + std::to_string(pluginId) : declaredRouteKey;
+        const bool isHost = declaredRouteKey.rfind("host/", 0) == 0;
+        const std::string routeKey = isHost ? declaredRouteKey : "model/" + std::to_string(pluginId);
         m_pluginService->handshakeRouteKey = routeKey;
         m_pluginService->handshakePluginVersion = "1.0";
         m_pluginService->handshakeInstanceId = resolvedInstanceId;
@@ -184,11 +185,11 @@ protected:
         if (includeCompatibilityMetadata) {
             auto* compatibilityMetadata = req.mutable_compatibility_metadata();
             compatibilityMetadata->set_plugin_id(pluginId);
-            if (pluginId > 0) {
+            if (isHost) {
+                compatibilityMetadata->set_plugin_type("host");
+            } else {
                 compatibilityMetadata->set_plugin_type("model");
                 compatibilityMetadata->set_model_info("{}");
-            } else {
-                compatibilityMetadata->set_plugin_type("host");
             }
             for (const auto& function : functions) {
                 compatibilityMetadata->add_algorithms(function);
@@ -245,10 +246,10 @@ TEST(WorkerComponentLifecycleTest, StopHealthProbeWakesPeriodicWaitPromptly)
 
 TEST_F(WorkerComponentTest, CalculateByRouteUsesRegisteredInstanceId)
 {
-    ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));
+    ASSERT_TRUE(RegisterPlugin("host/1001", /*id*/ 1001, {"my-func"}));
 
     dcp::v1::CalculateTaskRequest request;
-    request.set_route_key("abc123def456");
+    request.set_route_key("host/1001");
     request.set_payload_json(R"({"key":"value"})");
     dcp::v1::CalculateTaskResponse response;
 
@@ -256,14 +257,14 @@ TEST_F(WorkerComponentTest, CalculateByRouteUsesRegisteredInstanceId)
 
     ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, response.status().code());
     EXPECT_EQ(response.result().fields().at("value").string_value(), "fake-result");
-    EXPECT_EQ(m_pluginService->lastRequest.route_key(), "abc123def456");
-    EXPECT_EQ(m_pluginService->lastRequest.instance_id(), ResolveInstanceId("test-instance-abc123def456"));
+    EXPECT_EQ(m_pluginService->lastRequest.route_key(), "host/1001");
+    EXPECT_EQ(m_pluginService->lastRequest.instance_id(), ResolveInstanceId("test-instance-host/1001"));
 }
 
 TEST_F(WorkerComponentTest, SyncAndAsyncExecutionsShareOneCapacityLimit)
 {
     m_workerComponent = std::make_unique<WorkerComponent>(1);
-    ASSERT_TRUE(RegisterPlugin("shared-capacity-plugin", -1, {"calculate"}));
+    ASSERT_TRUE(RegisterPlugin("host/1001", 1001, {"calculate"}));
     std::mutex executionMutex;
     std::condition_variable executionCondition;
     bool calculateEntered = false;
@@ -276,7 +277,7 @@ TEST_F(WorkerComponentTest, SyncAndAsyncExecutionsShareOneCapacityLimit)
     };
 
     dcp::v1::CalculateTaskRequest calculateRequest;
-    calculateRequest.set_route_key("shared-capacity-plugin");
+    calculateRequest.set_route_key("host/1001");
     calculateRequest.set_payload_json("{}");
     dcp::v1::CalculateTaskResponse calculateResponse;
     std::thread calculateThread([&]() { m_workerComponent->CalculateTask(calculateRequest, &calculateResponse); });
@@ -287,7 +288,7 @@ TEST_F(WorkerComponentTest, SyncAndAsyncExecutionsShareOneCapacityLimit)
 
     dcp::v1::StartTaskRequest startRequest;
     startRequest.set_job_id("job-blocked-by-sync-capacity");
-    startRequest.set_route_key("shared-capacity-plugin");
+    startRequest.set_route_key("host/1001");
     startRequest.set_payload_json("{}");
     dcp::v1::StartTaskResponse startResponse;
     const WorkerExecutionFailureReason failureReason = m_workerComponent->StartTask(startRequest, &startResponse);
@@ -305,23 +306,12 @@ TEST_F(WorkerComponentTest, SyncAndAsyncExecutionsShareOneCapacityLimit)
     EXPECT_EQ(0U, m_workerComponent->ActiveTaskCount());
 }
 
-TEST_F(WorkerComponentTest, RegistersPureRoutePluginWithoutCompatibilityMetadata)
+TEST_F(WorkerComponentTest, RejectsPluginWithoutCompatibilityMetadata)
 {
     constexpr const char* kPluginId = "route-only-plugin";
-    ASSERT_TRUE(RegisterPluginAt(kPluginId, "route-only-instance", m_pluginPort, -1, {}, nullptr, false));
-
-    EXPECT_EQ(std::vector<std::string>{kPluginId}, m_workerComponent->ListSupportedRouteKeys());
+    ASSERT_FALSE(RegisterPluginAt(kPluginId, "route-only-instance", m_pluginPort, 1001, {}, nullptr, false));
+    EXPECT_TRUE(m_workerComponent->ListSupportedRouteKeys().empty());
     EXPECT_TRUE(m_workerComponent->ListLivePluginInfos().empty());
-
-    dcp::v1::CalculateTaskRequest request;
-    request.set_route_key(kPluginId);
-    request.set_payload_json("{}");
-    dcp::v1::CalculateTaskResponse response;
-    m_workerComponent->CalculateTask(request, &response);
-
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, response.status().code());
-    EXPECT_EQ(kPluginId, m_pluginService->lastRequest.route_key());
-    EXPECT_EQ(ResolveInstanceId("route-only-instance"), m_pluginService->lastRequest.instance_id());
 }
 
 TEST_F(WorkerComponentTest, RejectsHandshakeRouteKeyOrInstanceIdMismatch)
@@ -401,7 +391,7 @@ TEST_F(WorkerComponentTest, RejectsOversizedRegistrationFieldBeforeHandshake)
 
 TEST_F(WorkerComponentTest, ListAlgorithmsAfterRegister)
 {
-    ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"func-a", "func-b"}));
+    ASSERT_TRUE(RegisterPlugin("host/1001", /*id*/ 1001, {"func-a", "func-b"}));
 
     auto algorithms = m_workerComponent->ListAlgorithms();
     EXPECT_EQ(algorithms.size(), 2u);
@@ -426,16 +416,16 @@ TEST_F(WorkerComponentTest, ReRegisterSamePortIsIdempotent)
 {
     dcp::worker::v1::RegisterPluginResponse firstRegistration;
     dcp::worker::v1::RegisterPluginResponse secondRegistration;
-    ASSERT_TRUE(RegisterPluginAt("abc123def456", "same-instance", m_pluginPort, -1, {"my-func"}, &firstRegistration));
-    EXPECT_TRUE(RegisterPluginAt("abc123def456", "same-instance", m_pluginPort, -1, {"my-func"}, &secondRegistration));
+    ASSERT_TRUE(RegisterPluginAt("host/1001", "same-instance", m_pluginPort, 1001, {"my-func"}, &firstRegistration));
+    EXPECT_TRUE(RegisterPluginAt("host/1001", "same-instance", m_pluginPort, 1001, {"my-func"}, &secondRegistration));
     EXPECT_EQ(1u, m_workerComponent->GetPluginCount());
     EXPECT_EQ(firstRegistration.lease_ttl_ms(), secondRegistration.lease_ttl_ms());
 }
 
 TEST_F(WorkerComponentTest, StaleHealthFailureDoesNotEvictReplacementInstance)
 {
-    constexpr const char* kPluginId = "health-replaceable-plugin";
-    ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-old", m_pluginPort, -1, {"my-func"}));
+    constexpr const char* kPluginId = "host/1001";
+    ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-old", m_pluginPort, 1001, {"my-func"}));
 
     FakePluginRuntimeService replacementService;
     brpc::Server replacementServer;
@@ -448,7 +438,7 @@ TEST_F(WorkerComponentTest, StaleHealthFailureDoesNotEvictReplacementInstance)
     std::atomic<bool> healthCheckEntered{false};
     m_pluginService->healthCode = dcp::v1::OPERATION_CODE_UNAVAILABLE;
     m_pluginService->onHealthCheck = [&]() {
-        const bool registered = RegisterPluginAt(kPluginId, "instance-new", replacementPort, -1, {"my-func"});
+        const bool registered = RegisterPluginAt(kPluginId, "instance-new", replacementPort, 1001, {"my-func"});
         healthCheckEntered.store(registered, std::memory_order_release);
     };
 
@@ -472,8 +462,9 @@ TEST_F(WorkerComponentTest, HealthProbeNeverExceedsConfiguredConcurrency)
     componentOptions.maxConcurrentHealthProbes = 2;
     m_workerComponent = std::make_unique<WorkerComponent>(componentOptions);
     for (int index = 0; index < 6; ++index) {
-        ASSERT_TRUE(RegisterPluginAt("health-plugin-" + std::to_string(index),
-                                     "health-instance-" + std::to_string(index), m_pluginPort, -1, {"calculate"}));
+        const std::int64_t pluginId = 1001 + index;
+        ASSERT_TRUE(RegisterPluginAt("host/" + std::to_string(pluginId), "health-instance-" + std::to_string(index),
+                                     m_pluginPort, pluginId, {"calculate"}));
     }
 
     std::mutex healthMutex;
@@ -506,8 +497,8 @@ TEST_F(WorkerComponentTest, HealthProbeNeverExceedsConfiguredConcurrency)
 
 TEST_F(WorkerComponentTest, StaleUnregisterDoesNotRemoveReplacementInstance)
 {
-    constexpr const char* kPluginId = "unregister-replaceable-plugin";
-    ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-old", m_pluginPort, -1, {"my-func"}));
+    constexpr const char* kPluginId = "host/1001";
+    ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-old", m_pluginPort, 1001, {"my-func"}));
 
     FakePluginRuntimeService replacementService;
     brpc::Server replacementServer;
@@ -516,7 +507,7 @@ TEST_F(WorkerComponentTest, StaleUnregisterDoesNotRemoveReplacementInstance)
     options.idle_timeout_sec = -1;
     ASSERT_EQ(replacementServer.Start("127.0.0.1:0", &options), 0);
     const int replacementPort = replacementServer.listen_address().port;
-    ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-new", replacementPort, -1, {"my-func"}));
+    ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-new", replacementPort, 1001, {"my-func"}));
 
     dcp::worker::v1::UnregisterPluginRequest unregisterRequest;
     unregisterRequest.set_route_key(kPluginId);
@@ -534,9 +525,9 @@ TEST_F(WorkerComponentTest, StaleUnregisterDoesNotRemoveReplacementInstance)
 
 TEST_F(WorkerComponentTest, UnregisterImmediatelyFailsTaskBoundToInstance)
 {
-    constexpr const char* kPluginId = "unregister-task-plugin";
+    constexpr const char* kPluginId = "host/1001";
     constexpr const char* kInstanceLabel = "unregister-task-instance";
-    ASSERT_TRUE(RegisterPluginAt(kPluginId, kInstanceLabel, m_pluginPort, -1, {"calculate"}));
+    ASSERT_TRUE(RegisterPluginAt(kPluginId, kInstanceLabel, m_pluginPort, 1001, {"calculate"}));
 
     dcp::v1::StartTaskRequest startRequest;
     startRequest.set_job_id("job-unregister-bound-instance");
@@ -565,8 +556,8 @@ TEST_F(WorkerComponentTest, UnregisterImmediatelyFailsTaskBoundToInstance)
 
 TEST_F(WorkerComponentTest, RenewRequiresMatchingPluginAndInstance)
 {
-    constexpr const char* kPluginId = "renewable-plugin";
-    ASSERT_TRUE(RegisterPluginAt(kPluginId, "renewable-instance", m_pluginPort, -1, {"my-func"}));
+    constexpr const char* kPluginId = "host/1001";
+    ASSERT_TRUE(RegisterPluginAt(kPluginId, "renewable-instance", m_pluginPort, 1001, {"my-func"}));
 
     dcp::worker::v1::RenewLeaseRequest renewRequest;
     renewRequest.set_route_key(kPluginId);
@@ -585,8 +576,8 @@ TEST_F(WorkerComponentTest, RenewRequiresMatchingPluginAndInstance)
 
 TEST_F(WorkerComponentTest, AsyncTaskRemainsBoundToSelectedInstance)
 {
-    constexpr const char* kPluginId = "async-plugin";
-    ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-a", m_pluginPort, -1, {"calculate"}));
+    constexpr const char* kPluginId = "host/1001";
+    ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-a", m_pluginPort, 1001, {"calculate"}));
 
     FakePluginRuntimeService secondService;
     brpc::Server secondServer;
@@ -594,7 +585,7 @@ TEST_F(WorkerComponentTest, AsyncTaskRemainsBoundToSelectedInstance)
     brpc::ServerOptions options;
     options.idle_timeout_sec = -1;
     ASSERT_EQ(0, secondServer.Start("127.0.0.1:0", &options));
-    ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-b", secondServer.listen_address().port, -1, {"calculate"}));
+    ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-b", secondServer.listen_address().port, 1001, {"calculate"}));
 
     m_workerComponent->StartTaskMonitor();
     dcp::v1::StartTaskRequest request;
@@ -642,7 +633,7 @@ TEST_F(WorkerComponentTest, PluginsInfoFromSqlite)
     m_workerComponent->GetRegService()->SetPersistCallback(
         [this](const PluginRoute& route) { m_workerComponent->SavePlugin(route); });
 
-    ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ 42, {"func-a", "func-b"}));
+    ASSERT_TRUE(RegisterPlugin("model/42", /*id*/ 42, {"func-a", "func-b"}));
 
     auto plugins = m_workerComponent->GetPluginsInfo();
     ASSERT_EQ(1u, plugins.size());
@@ -664,13 +655,13 @@ TEST_F(WorkerComponentTest, MetadataDeleteDoesNotRemoveLiveRoute)
     m_workerComponent->GetRegService()->SetPersistCallback(
         [this](const PluginRoute& route) { m_workerComponent->SavePlugin(route); });
 
-    ASSERT_TRUE(RegisterPlugin("abc123def456", /*id*/ -1, {"my-func"}));
+    ASSERT_TRUE(RegisterPlugin("host/1001", /*id*/ 1001, {"my-func"}));
     ASSERT_EQ(1u, m_workerComponent->GetPluginsInfo().size());
 
     // 直接从 SQLite 删除（UnregisterPlugin / EvictPlugin 路径）
-    m_workerComponent->DeletePlugin(ResolveInstanceId("test-instance-abc123def456"));
+    m_workerComponent->DeletePlugin(ResolveInstanceId("test-instance-host/1001"));
     EXPECT_EQ(1u, m_workerComponent->GetPluginsInfo().size());
-    EXPECT_TRUE(m_workerComponent->HasPlugin("abc123def456"));
+    EXPECT_TRUE(m_workerComponent->HasPlugin("host/1001"));
 
     m_workerComponent.reset();
     std::remove("data/plugin_runtime.db");

@@ -123,8 +123,9 @@ database.executescript("""CREATE TABLE plugin_info(
     plugin_id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);
 CREATE TABLE model_info(
     plugin_id INTEGER PRIMARY KEY,function_type TEXT,theory TEXT,institution TEXT,operating_system TEXT);
-PRAGMA user_version=2;
+PRAGMA user_version=3;
 INSERT INTO plugin_info VALUES(7,'model','known_model','1.5',1);
+INSERT INTO plugin_info VALUES(1001,'host','demo_model','1.0',1);
 INSERT INTO model_info VALUES(7,'PROPOGATION','RAYS','研究所','KYLIN');""")
 database.close()
 PY
@@ -186,7 +187,8 @@ YAML
     done
 
     (cd "${RUNTIME_ROOT}" && "${PLUGIN_HOST_BIN}" "127.0.0.1:${PLUGIN_PORT}" -1 "${PLUGIN_DIR}" \
-        "${PLUGIN_LIBRARY}" --config=Config/dcp.yaml) >"${RUNTIME_ROOT}/plugin.log" 2>&1 &
+        "${PLUGIN_LIBRARY}" --plugin_db="${RUNTIME_ROOT}/data/plugin.db" \
+        --config=Config/dcp.yaml) >"${RUNTIME_ROOT}/plugin.log" 2>&1 &
     PLUGIN_PID=$!
     wait_for_algorithm
 
@@ -216,14 +218,14 @@ YAML
     curl -fsS -o /dev/null "http://127.0.0.1:${STANDALONE_PORT}/status"
 
     local response
-    response="$(post_json '/api/dcp/v1/plugins/demo_model/calculate')"
+    response="$(post_json '/api/dcp/v1/plugins/host/1001/calculate')"
     if [[ "$(printf '%s' "${response}" | json_value status)" != "SUCCESS" ]] ||
         ! grep -q 'DemoModel v1.0' <<<"${response}"; then
         echo "Standalone 同步计算失败: ${response}" >&2
         exit 1
     fi
 
-    response="$(post_json '/api/dcp/v1/plugins/demo_model/jobs')"
+    response="$(post_json '/api/dcp/v1/plugins/host/1001/jobs')"
     local job_id
     job_id="$(printf '%s' "${response}" | json_value job_id)"
     if [[ -z "${job_id}" ]]; then

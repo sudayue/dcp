@@ -58,7 +58,8 @@ Master 调度拓扑以 `WorkerDirectory` 中未过期的完整快照为准。
 ## 插件实现模式
 
 1. ModelHost：`dcp_model_host` 加载 `model_info.json + lib/*.so`，模型动态库使用纯 C ABI v1。
-2. PluginHost：`dcp_plugin_host` 加载 `plugin.yaml + IPlugin .so`，C++ 对象 ABI 仅支持相同工具链。
+2. PluginHost：`dcp_plugin_host` 加载 `plugin.yaml + IPlugin .so`，从 `plugin.db` 解析正数 Host 身份并使用
+   `host/<plugin_id>` 注册；C++ 对象 ABI 仅支持相同工具链。
 
 两种插件都运行在独立进程，限制执行并发、等待队列、请求载荷和结果大小。RPC 超时不能安全取消已进入第三方
 本地代码的线程；永久阻塞由进程监督器探测并重启。

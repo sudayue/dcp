@@ -73,8 +73,9 @@ model/
 
 ### IPlugin
 
-`plugin.yaml` 至少包含 version、protocol version、library 和 algorithms。执行路由由插件声明的 `route_key`
-确定。实现 `IPlugin` 并使用 `DCP_EXPORT_PLUGIN` 导出工厂。
+`plugin.yaml` 至少包含 name、version、protocol version、library 和 algorithms。`dcp_plugin_host` 使用
+name/version 从只读 `plugin.db` 查询启用的正数 `plugin_id`，并生成 `host/{plugin_id}` 正式路由；插件返回的
+自定义 route 仅可用于内部诊断，不参与注册和调度。实现 `IPlugin` 并使用 `DCP_EXPORT_PLUGIN` 导出工厂。
 
 IPlugin 对象含 C++ 虚表和 STL 类型，只能使用与宿主相同 GCC major、libstdc++ major、C++17、目标架构和 `_GLIBCXX_USE_CXX11_ABI` 构建。默认 `max_concurrency=1`；提高该值前必须证明 Execute 可重入。
 
@@ -670,13 +671,16 @@ Worker 根据 `dcp.yaml` 中的 `worker.master_control_address` 和 `worker.endp
 
 Worker 不扫描或拉起插件进程；插件由 systemd、Kubernetes 或部署脚本启动后主动向 Worker 注册。PluginHost 源码插件包布局为：
 
-```
+```text
 build/debug/plugins/
 └── bellhop/
     ├── plugin.yaml
     └── bin/
         └── dcp_plugin_bellhop
 ```
+
+源码 Host 启动时必须额外传入 `--plugin_db=/opt/dcp/data/plugin.db`。清单中的 name/version 必须在
+`plugin_info` 中存在启用的 `type='host'` 记录；否则进程在监听和注册前快速失败。
 
 ### 5. API 参考
 

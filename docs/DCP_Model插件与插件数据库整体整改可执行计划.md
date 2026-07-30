@@ -31,8 +31,8 @@ instance_id = 550e8400-e29b-41d4-a716-446655440000
 
 ## 3. 权威数据库
 
-`data/plugin.db` 是 `plugin_id` 的唯一权威来源。ModelHost 只读打开 Schema v2 数据库；Schema v1 必须被
-显式拒绝，并在部署前离线迁移。
+`data/plugin.db` 是 `plugin_id` 的唯一权威来源。ModelHost 只读打开当前 Schema v3 数据库；Schema v2 由
+安装迁移器升级，其他版本必须被显式拒绝并先离线迁移。
 
 ```sql
 CREATE TABLE plugin_info (
