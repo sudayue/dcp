@@ -67,6 +67,12 @@ dcp_add_gtest(dcp_worker_snapshot_state_test
     LIBS dcp_worker_core
 )
 
+dcp_add_gtest(dcp_worker_plugin_snapshot_builder_test
+    SOURCES unit/PluginSnapshotBuilderTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp_worker_core
+)
+
 dcp_add_gtest(dcp_worker_snapshot_reporter_test
     SOURCES unit/WorkerSnapshotReporterTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
@@ -102,6 +108,7 @@ message(STATUS "  - dcp_worker_plugin_reg_service_test (unit)")
 message(STATUS "  - dcp_worker_task_coordinator_test (unit)")
 message(STATUS "  - dcp_worker_execution_capacity_test (unit)")
 message(STATUS "  - dcp_worker_snapshot_state_test (unit)")
+message(STATUS "  - dcp_worker_plugin_snapshot_builder_test (unit)")
 message(STATUS "  - dcp_worker_snapshot_reporter_test (unit)")
 message(STATUS "  - dcp_worker_job_event_dispatcher_test (unit)")
 message(STATUS "  - dcp_worker_app_lifecycle_test (unit)")

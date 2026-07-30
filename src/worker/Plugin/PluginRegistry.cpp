@@ -109,7 +109,7 @@ PluginRegistrationResult PluginRegistry::Register(const PluginRegistrationClaim&
         instanceIterator = m_instances.erase(instanceIterator);
     }
     if (!removedExpiredRoutes.empty()) {
-        RebuildCompatibilityIndexes();
+        RebuildCompatibilityIndexes(now);
     }
     auto existingIterator = m_instances.find(normalizedClaim.instanceId);
     if (existingIterator != m_instances.end()) {
@@ -153,7 +153,7 @@ PluginRegistrationResult PluginRegistry::Register(const PluginRegistrationClaim&
 
     m_instances.emplace(route.instanceId, route);
     AddRouteIndex(route);
-    RebuildCompatibilityIndexes();
+    RebuildCompatibilityIndexes(now);
     INFOLOG("Plugin 实例已注册: route_key=%s instance_id=%s endpoint=%s", route.routeKey.c_str(),
             route.instanceId.c_str(), route.advertisedEndpoint.c_str());
     return {PluginRegistrationStatus::kRegistered, std::move(route), "注册成功", std::move(removedExpiredRoutes)};
@@ -169,7 +169,7 @@ std::optional<PluginRoute> PluginRegistry::Unregister(const std::string& routeKe
     PluginRoute removedRoute = instanceIterator->second;
     RemoveRouteIndex(removedRoute);
     m_instances.erase(instanceIterator);
-    RebuildCompatibilityIndexes();
+    RebuildCompatibilityIndexes(m_options.clockNow());
     return removedRoute;
 }
 
@@ -208,7 +208,7 @@ std::optional<PluginRoute> PluginRegistry::RecordHealthFailure(const PluginInsta
     PluginRoute removedRoute = instanceIterator->second;
     RemoveRouteIndex(removedRoute);
     m_instances.erase(instanceIterator);
-    RebuildCompatibilityIndexes();
+    RebuildCompatibilityIndexes(m_options.clockNow());
     return removedRoute;
 }
 
@@ -225,22 +225,31 @@ bool PluginRegistry::RecordHealthSuccess(const PluginInstanceSnapshot& instanceS
 
 std::vector<PluginRoute> PluginRegistry::TakeExpiredRoutes()
 {
+    return RefreshRoutes().expiredRoutes;
+}
+
+PluginRegistryRefreshResult PluginRegistry::RefreshRoutes()
+{
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = m_options.clockNow();
-    std::vector<PluginRoute> expiredRoutes;
+    PluginRegistryRefreshResult result;
     for (auto instanceIterator = m_instances.begin(); instanceIterator != m_instances.end();) {
         if (instanceIterator->second.leaseExpiresAt > now) {
             ++instanceIterator;
             continue;
         }
-        expiredRoutes.push_back(instanceIterator->second);
+        result.expiredRoutes.push_back(instanceIterator->second);
         RemoveRouteIndex(instanceIterator->second);
         instanceIterator = m_instances.erase(instanceIterator);
     }
-    if (!expiredRoutes.empty()) {
-        RebuildCompatibilityIndexes();
+    if (!result.expiredRoutes.empty()) {
+        RebuildCompatibilityIndexes(now);
     }
-    return expiredRoutes;
+    result.liveRoutes.reserve(m_instances.size());
+    for (const auto& instanceEntry : m_instances) {
+        result.liveRoutes.push_back(instanceEntry.second);
+    }
+    return result;
 }
 
 std::optional<PluginRoute> PluginRegistry::FindRoute(const std::string& routeKey) const
@@ -366,7 +375,7 @@ std::optional<PluginRoute> PluginRegistry::RemoveIfMatches(const PluginInstanceS
     PluginRoute removedRoute = instanceIterator->second;
     RemoveRouteIndex(instanceIterator->second);
     m_instances.erase(instanceIterator);
-    RebuildCompatibilityIndexes();
+    RebuildCompatibilityIndexes(m_options.clockNow());
     return removedRoute;
 }
 
@@ -387,11 +396,10 @@ void PluginRegistry::RemoveRouteIndex(const PluginRoute& route)
     }
 }
 
-void PluginRegistry::RebuildCompatibilityIndexes()
+void PluginRegistry::RebuildCompatibilityIndexes(std::chrono::steady_clock::time_point now)
 {
     m_funcToRoute.clear();
     m_pluginIdToRoute.clear();
-    const auto now = m_options.clockNow();
     for (const auto& instanceEntry : m_instances) {
         const PluginRoute& route = instanceEntry.second;
         if (route.leaseExpiresAt <= now) {

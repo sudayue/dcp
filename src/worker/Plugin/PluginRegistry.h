@@ -97,6 +97,12 @@ struct PluginRegistrationResult
     bool IsChanged() const;
 };
 
+struct PluginRegistryRefreshResult
+{
+    std::vector<PluginRoute> expiredRoutes;  ///< 本次维护删除的过期实例
+    std::vector<PluginRoute> liveRoutes;     ///< 与本次维护使用同一时刻判定的有效实例
+};
+
 /**
  * @class PluginRegistry
  * @brief 以 instance_id 为主键并按 route_key 选择实例的线程安全目录
@@ -129,6 +135,8 @@ public:
     bool RecordHealthSuccess(const PluginInstanceSnapshot& instanceSnapshot);
 
     std::vector<PluginRoute> TakeExpiredRoutes();
+    /** @brief 使用同一时刻原子删除过期实例并捕获剩余有效路由 */
+    PluginRegistryRefreshResult RefreshRoutes();
 
     /** @brief 按 route_key 查询，返回一个有效实例（不做轮询） */
     std::optional<PluginRoute> FindRoute(const std::string& routeKey) const;
@@ -146,7 +154,7 @@ private:
     std::optional<PluginRoute> RemoveIfMatches(const PluginInstanceSnapshot& instanceSnapshot);
     void AddRouteIndex(const PluginRoute& route);
     void RemoveRouteIndex(const PluginRoute& route);
-    void RebuildCompatibilityIndexes();
+    void RebuildCompatibilityIndexes(std::chrono::steady_clock::time_point now);
     bool HasLiveRouteNoLock(const std::string& routeKey, std::chrono::steady_clock::time_point now) const;
     bool HasStableDescriptorConflict(const PluginRegistrationClaim& claim) const;
     static bool IsSameClaim(const PluginRoute& route, const PluginRegistrationClaim& claim);

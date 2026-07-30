@@ -106,20 +106,20 @@ TEST(PluginRuntimeDirectoryTest, RemovingOneInstanceKeepsSharedRoute)
 TEST(PluginRuntimeDirectoryTest, SnapshotGenerationAdvancesOnlyWithDirectoryContent)
 {
     PluginRuntimeDirectory directory;
-    const PluginDirectorySnapshot emptySnapshot = directory.CaptureSnapshot();
+    const PluginDirectorySnapshot emptySnapshot = directory.RefreshAndCaptureSnapshot();
     EXPECT_TRUE(emptySnapshot.routes.empty());
 
     const PluginRegistrationClaim claim = MakeClaim("host/1001", "instance-a", 9001);
     ASSERT_EQ(PluginRegistrationStatus::kRegistered, directory.Register(claim).status);
-    const PluginDirectorySnapshot registeredSnapshot = directory.CaptureSnapshot();
+    const PluginDirectorySnapshot registeredSnapshot = directory.RefreshAndCaptureSnapshot();
     ASSERT_EQ(1U, registeredSnapshot.routes.size());
     EXPECT_GT(registeredSnapshot.sourceGeneration, emptySnapshot.sourceGeneration);
 
     ASSERT_EQ(PluginRegistrationStatus::kIdempotent, directory.Register(claim).status);
-    EXPECT_EQ(registeredSnapshot.sourceGeneration, directory.CaptureSnapshot().sourceGeneration);
+    EXPECT_EQ(registeredSnapshot.sourceGeneration, directory.RefreshAndCaptureSnapshot().sourceGeneration);
 
     ASSERT_TRUE(directory.Unregister("host/1001", "instance-a"));
-    const PluginDirectorySnapshot removedSnapshot = directory.CaptureSnapshot();
+    const PluginDirectorySnapshot removedSnapshot = directory.RefreshAndCaptureSnapshot();
     EXPECT_TRUE(removedSnapshot.routes.empty());
     EXPECT_GT(removedSnapshot.sourceGeneration, registeredSnapshot.sourceGeneration);
 }

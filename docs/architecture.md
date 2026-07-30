@@ -54,6 +54,8 @@ flowchart LR
 Worker 周期性上报完整快照，包括 `worker_instance_id`、单调 `revision`、支持的 `route_key`、任务负载及
 `PluginInstanceSnapshot`。实例快照嵌入共享 `PluginDescriptor`，并单独携带 endpoint、版本、实例身份和展示字段。
 Master 对重复 revision 幂等处理，拒绝旧 revision；Worker 实例变化时原子替换旧会话。过期快照不参与调度。
+Worker 由 Directory 在单一来源锁内原子维护过期租约并捕获 live routes，再由 `PluginSnapshotBuilder`
+基于该不可变捕获生成插件投影，不读取 SQLite 诊断投影。
 
 SQLite 只保存旧 HTTP 展示所需的投影元数据，不能恢复实时路由。实时可执行性以 Worker 内未过期的插件租约为准，
 Master 调度拓扑以 `WorkerDirectory` 中未过期的完整快照为准。
@@ -102,6 +104,7 @@ brpc `/vars` 暴露注册、续租、Handshake、健康探测、驱逐、快照�
 | PluginRegistry | `worker/PluginManager/PluginRegistry.*` | 多实例租约、route_key 索引和条件健康驱逐 |
 | PluginRegService | `worker/PluginManager/PluginRegService.*` | 注册输入校验、端点策略、反向 Handshake 和续租 |
 | PluginRuntimeDirectory | `worker/PluginManager/PluginRuntimeDirectory.*` | 来源 generation、实时路由、Channel 与所有实例失效事务 |
+| PluginSnapshotBuilder | `worker/Plugin/Snapshot/PluginSnapshotBuilder.*` | 从实时 Directory 的一次捕获构建 Worker 插件投影 |
 | ExecutionCapacity | `worker/Task/ExecutionCapacity.*` | 同步/异步执行共享 Permit 与一致负载快照 |
 | TaskCoordinator | `worker/Task/TaskCoordinator.*` | 固定插件实例、任务状态机、有界保留和有限并发轮询 |
 | WorkerComponent | `worker/WorkerComponent.*` | Worker/Standalone 复用的执行内核和有限并发健康探测 |

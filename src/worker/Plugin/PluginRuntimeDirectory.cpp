@@ -139,19 +139,19 @@ std::vector<PluginRoute> PluginRuntimeDirectory::ListAll() const
     return m_registry.ListAll();
 }
 
-PluginDirectorySnapshot PluginRuntimeDirectory::CaptureSnapshot()
+PluginDirectorySnapshot PluginRuntimeDirectory::RefreshAndCaptureSnapshot()
 {
-    std::vector<PluginRoute> expiredRoutes;
+    PluginRegistryRefreshResult refreshResult;
     PluginDirectorySnapshot snapshot;
     {
         std::lock_guard<bthread::Mutex> lock(m_projectionMutex);
-        expiredRoutes = m_registry.TakeExpiredRoutes();
-        if (!expiredRoutes.empty()) {
+        refreshResult = m_registry.RefreshRoutes();
+        if (!refreshResult.expiredRoutes.empty()) {
             ++m_sourceGeneration;
         }
-        snapshot = {m_sourceGeneration, m_registry.ListAll()};
+        snapshot = {m_sourceGeneration, std::move(refreshResult.liveRoutes)};
     }
-    for (const auto& route : expiredRoutes) {
+    for (const auto& route : refreshResult.expiredRoutes) {
         CompleteRemoval(route, PluginRemovalReason::kLeaseExpired);
     }
     return snapshot;

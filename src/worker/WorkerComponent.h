@@ -25,9 +25,10 @@
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
 
-#include "Plugin/Store/PluginRuntimeStore.h"
 #include "Plugin/PluginRegService.h"
 #include "Plugin/PluginRuntimeDirectory.h"
+#include "Plugin/Snapshot/PluginSnapshotBuilder.h"
+#include "Plugin/Store/PluginRuntimeStore.h"
 #include "Task/ExecutionCapacity.h"
 #include "Task/TaskCoordinator.h"
 #include "plugin_runtime.pb.h"
@@ -46,13 +47,6 @@ struct WorkerComponentOptions
     PluginChannelPoolOptions pluginChannel;                                    ///< Plugin RPC Channel 策略
     PluginHandshakeOptions pluginHandshake;                                    ///< 注册反向握手策略
     TaskCoordinatorOptions taskCoordinator;                                    ///< 异步任务协调策略
-};
-
-struct WorkerPluginProjection
-{
-    std::uint64_t sourceGeneration = 0;                    ///< Plugin 目录来源代次
-    std::vector<dcp::v1::PluginInstanceSnapshot> plugins;  ///< 当前有效 Plugin 实例快照
-    std::vector<std::string> supportedRouteKeys;           ///< 当前支持的 route_key 集合
 };
 
 /**
@@ -161,15 +155,15 @@ public:
     void DeletePlugin(const std::string& instanceId);
 
     /** @brief 获取所有当前活动插件信息；运行数据库不得覆盖实时目录 */
-    std::vector<dcp::v1::PluginInstanceSnapshot> GetPluginsInfo() const;
+    std::vector<dcp::v1::PluginInstanceSnapshot> GetPluginsInfo();
 
     /** @brief 从当前有效租约目录生成 Master 全量快照 */
-    std::vector<dcp::v1::PluginInstanceSnapshot> ListLivePluginInfos() const;
+    std::vector<dcp::v1::PluginInstanceSnapshot> ListLivePluginInfos();
 
     /** @brief 聚合当前有效实例的能力路由 */
-    std::vector<std::string> ListSupportedRouteKeys() const;
-    /** @brief 从 Plugin 目录来源锁内的一次捕获构造不可变能力投影 */
-    WorkerPluginProjection CapturePluginProjection() const;
+    std::vector<std::string> ListSupportedRouteKeys();
+    /** @brief 委托 Plugin 目录原子维护并捕获，再构造能力投影 */
+    WorkerPluginProjection CapturePluginProjection();
 
 private:
     struct HealthProbeContext
@@ -215,6 +209,7 @@ private:
     static PluginRoute ToPluginRoute(const PluginExecutionTarget& target);
 
     std::unique_ptr<PluginRuntimeDirectory> m_pluginDirectory;
+    PluginSnapshotBuilder m_pluginSnapshotBuilder;
     std::unique_ptr<PluginRegService> m_regService;
     ExecutionCapacity m_executionCapacity;
     std::unique_ptr<TaskCoordinator> m_taskCoordinator;

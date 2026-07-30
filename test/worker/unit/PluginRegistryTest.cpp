@@ -72,6 +72,28 @@ TEST(PluginRegistryTest, SamePluginSupportsMultipleInstances)
     EXPECT_NE(first->instanceId, second->instanceId);
 }
 
+TEST(PluginRegistryTest, RefreshRoutesUsesOneClockSampleForCleanupAndCapture)
+{
+    auto now = std::chrono::steady_clock::now();
+    int clockReadCount = 0;
+    PluginRegistryOptions options;
+    options.clockNow = [&now, &clockReadCount]() {
+        ++clockReadCount;
+        return now;
+    };
+    PluginRegistry registry(options);
+    ASSERT_TRUE(registry.Register(MakeClaim("host/1001", "instance-a", 9001, 1001, {"func-a"})).IsSuccess());
+    now += std::chrono::seconds(31);
+    clockReadCount = 0;
+
+    const PluginRegistryRefreshResult refreshResult = registry.RefreshRoutes();
+
+    EXPECT_EQ(1, clockReadCount);
+    ASSERT_EQ(1U, refreshResult.expiredRoutes.size());
+    EXPECT_EQ("instance-a", refreshResult.expiredRoutes.front().instanceId);
+    EXPECT_TRUE(refreshResult.liveRoutes.empty());
+}
+
 TEST(PluginRegistryTest, ConcurrentRegistrationKeepsAllInstancesAndIndexes)
 {
     constexpr int kInstanceCount = 16;

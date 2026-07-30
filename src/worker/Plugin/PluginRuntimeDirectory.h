@@ -107,8 +107,8 @@ public:
     std::optional<std::string> ResolveModelRouteKey(std::int64_t pluginId) const;
     /** @brief 列出全部有效实例 */
     std::vector<PluginRoute> ListAll() const;
-    /** @brief 在目录来源锁内捕获 generation 与有效路由的一致投影 */
-    PluginDirectorySnapshot CaptureSnapshot();
+    /** @brief 在目录来源锁内原子清理过期实例并捕获同 generation 的有效路由 */
+    PluginDirectorySnapshot RefreshAndCaptureSnapshot();
     /** @brief 返回有效实例数量 */
     std::size_t Count() const;
 
