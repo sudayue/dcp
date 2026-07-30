@@ -14,7 +14,7 @@
 #include "plugins/Core/Execution/ExecutionStore.h"
 #include "plugin_runtime.pb.h"
 
-#include "plugins/Model/Loader/ModelLoader.h"
+#include "plugins/Model/Runtime/ModelLoader.h"
 
 namespace dcp {
 

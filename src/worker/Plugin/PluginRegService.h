@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "PluginRuntimeDirectory.h"
+#include "Registration/RegistrationOptions.h"
 #include "plugin_registration.pb.h"
 #include "plugins/PluginConstants.h"
 
@@ -23,10 +24,10 @@ namespace dcp {
 
 struct PluginHandshakeOptions
 {
-    int maxAttempts = 10;
-    std::chrono::milliseconds attemptTimeout{2000};
-    std::chrono::milliseconds totalBudget{20000};
-    std::chrono::milliseconds retryDelay{50};
+    int maxAttempts = kDefaultPluginHandshakeMaxAttempts;
+    std::chrono::milliseconds attemptTimeout = kDefaultPluginHandshakeAttemptTimeout;
+    std::chrono::milliseconds totalBudget = kDefaultPluginHandshakeTotalBudget;
+    std::chrono::milliseconds retryDelay = kDefaultPluginHandshakeRetryDelay;
 };
 
 /**

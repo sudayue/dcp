@@ -29,10 +29,10 @@
 #include <gflags/gflags.h>
 
 #include "ModelHostService.h"
-#include "RegistrationHelper.h"
+#include "Registration/RegistrationHelper.h"
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
-#include "plugins/Model/Loader/ModelLoader.h"
+#include "plugins/Model/Runtime/ModelLoader.h"
 #include "plugins/Model/Registry/ModelRegistry.h"
 #include "plugins/Core/Registration/RegistrationSession.h"
 

@@ -32,7 +32,7 @@ src/plugins/
 ```
 dcp_plugin_host（框架宿主 exe）── dcp::config + dcp::protocol
 dcp_worker_core（含 PluginRegistry、PluginRegService、PluginMetadataStore 和 TaskCoordinator）→ dcp_worker / dcp_standalone
-dcp_model_host（ZIP 算法包宿主 exe）── dcp::protocol（ZIP 解析 model_info 在 src/plugins/Model/Loader/，plugin_id 解析在同目录 Registry/，不在此）
+dcp_model_host（ZIP 算法包宿主 exe）── dcp::protocol（ZIP 解析 model_info 在 src/plugins/Model/Package/ + Runtime/，plugin_id 解析在同目录 Registry/，不在此）
 ```
 
 > 不再有 `dcp_plugin_common` 公共工具库：原三块各归其位——

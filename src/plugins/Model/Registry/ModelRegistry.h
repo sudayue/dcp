@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-#include "plugins/Model/ModelPackageInfo.h"
+#include "plugins/Model/Package/ModelPackageInfo.h"
 
 namespace dcp {
 

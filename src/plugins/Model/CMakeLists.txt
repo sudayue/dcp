@@ -10,11 +10,11 @@
 add_executable(dcp_model_host
     ModelHostMain.cpp
     ModelHostService.cpp
-    RegistrationHelper.cpp
-    Loader/ModelLoader.cpp
-    Loader/ModelExecutionRuntime.cpp
-    Loader/ModelPackageParser.cpp
-    Loader/SharedLibraryHandle.cpp
+    Registration/RegistrationHelper.cpp
+    Runtime/ModelLoader.cpp
+    Runtime/ModelExecutionRuntime.cpp
+    Package/ModelPackageParser.cpp
+    Package/SharedLibraryHandle.cpp
     Registry/ModelRegistry.cpp
 )
 

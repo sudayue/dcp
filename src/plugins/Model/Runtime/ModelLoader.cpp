@@ -11,8 +11,8 @@
 
 #include "Log/Log.h"
 #include "ModelExecutionRuntime.h"
-#include "ModelPackageParser.h"
-#include "SharedLibraryHandle.h"
+#include "plugins/Model/Package/ModelPackageParser.h"
+#include "plugins/Model/Package/SharedLibraryHandle.h"
 
 namespace dcp {
 

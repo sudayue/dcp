@@ -12,7 +12,7 @@
 #include <mutex>
 #include <string>
 
-#include "SharedLibraryHandle.h"
+#include "plugins/Model/Package/SharedLibraryHandle.h"
 
 struct DcpModelApiV1;
 

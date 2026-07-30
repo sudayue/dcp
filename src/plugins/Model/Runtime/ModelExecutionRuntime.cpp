@@ -13,7 +13,7 @@
 #include <utility>
 
 #include "Log/Log.h"
-#include "SharedLibraryHandle.h"
+#include "plugins/Model/Package/SharedLibraryHandle.h"
 #include "plugins/sdk/DcpModelApi.h"
 
 namespace dcp {
