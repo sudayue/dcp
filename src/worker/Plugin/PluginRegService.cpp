@@ -18,8 +18,9 @@
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
 #include "Plugin/PluginKind.h"
-#include "Registration/PluginRegistrationValidator.h"
+#include "Protocol/PluginDescriptorValidation.h"
 #include "Protocol/ProtocolValidation.h"
+#include "Registration/PluginRegistrationValidator.h"
 #include "plugin_runtime.pb.h"
 #include "plugins/PluginConstants.h"
 
@@ -105,24 +106,21 @@ void PluginRegService::RegisterPlugin(google::protobuf::RpcController* controlle
         return;
     }
 
-    const bool hasCompatibilityMetadata = request->has_compatibility_metadata();
-    std::vector<std::string> algorithms;
-    if (hasCompatibilityMetadata) {
-        algorithms.assign(request->compatibility_metadata().algorithms().begin(),
-                          request->compatibility_metadata().algorithms().end());
-    }
+    const auto& descriptor = request->plugin_descriptor();
+    const std::vector<std::string> capabilities = ListPluginCapabilities(descriptor);
     PluginRegistrationClaim claim;
     claim.routeKey = request->route_key();
     claim.instanceId = request->instance_id();
     claim.advertisedEndpoint = request->rpc_endpoint();
     claim.pluginVersion = request->plugin_version();
-    claim.pluginType = hasCompatibilityMetadata ? request->compatibility_metadata().plugin_type() : "";
+    claim.pluginType =
+        descriptor.type() == dcp::v1::PLUGIN_TYPE_MODEL ? std::string(kModelPluginType) : std::string(kHostPluginType);
     claim.metadataDigest = request->metadata_digest();
-    claim.modelInfo = hasCompatibilityMetadata ? request->compatibility_metadata().model_info() : "";
+    claim.modelInfo = request->model_info_json();
     claim.protocolVersion = request->protocol_version();
     claim.port = port;
-    claim.pluginId = hasCompatibilityMetadata ? request->compatibility_metadata().plugin_id() : -1;
-    claim.functions = algorithms;
+    claim.pluginId = descriptor.plugin_id();
+    claim.functions = capabilities;
     claim.leaseTtl = std::chrono::milliseconds(m_leaseTtlMs);
 
     const PluginRegistrationResult registration = m_registrationPort->Register(claim);
@@ -134,7 +132,7 @@ void PluginRegService::RegisterPlugin(google::protobuf::RpcController* controlle
         return;
     }
 
-    if (m_onPersist && hasCompatibilityMetadata) {
+    if (m_onPersist) {
         m_onPersist(registration.route);
     }
     WriteStatus(dcp::v1::OPERATION_CODE_OK, registration.message, response->mutable_status());
@@ -247,6 +245,9 @@ bool PluginRegService::IsEndpointAllowed(const std::string& endpoint) const
     std::string host = endpoint.substr(0, separator);
     if (host.front() == '[' && host.back() == ']') {
         host = host.substr(1, host.size() - 2);
+    }
+    if (host == "0.0.0.0" || host == "::") {
+        return false;
     }
     if (host == "127.0.0.1" || host == "localhost" || host == "::1") {
         return true;

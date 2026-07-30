@@ -24,7 +24,7 @@ public:
     WorkerSnapshotState(std::string endpoint, std::string workerInstanceId);
 
     /** @brief 按来源代次更新插件投影 @return 内容发生变化时返回 true */
-    bool UpdatePlugins(std::uint64_t sourceGeneration, std::vector<dcp::v1::PluginDescriptor> plugins,
+    bool UpdatePlugins(std::uint64_t sourceGeneration, std::vector<dcp::v1::PluginInstanceSnapshot> plugins,
                        std::vector<std::string> supportedRouteKeys);
     /** @brief 按来源代次更新负载投影 @return 内容发生变化时返回 true */
     bool UpdateLoad(const LoadSnapshot& loadSnapshot);
@@ -40,7 +40,7 @@ private:
     std::uint64_t m_loadSourceGeneration = 0;
     bool m_pluginSourceInitialized = false;
     bool m_loadSourceInitialized = false;
-    std::vector<dcp::v1::PluginDescriptor> m_plugins;
+    std::vector<dcp::v1::PluginInstanceSnapshot> m_plugins;
     std::vector<std::string> m_supportedRouteKeys;
     std::size_t m_activeTasks = 0;
     std::size_t m_maxTasks = 0;

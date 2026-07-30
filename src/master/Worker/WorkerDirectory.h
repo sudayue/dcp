@@ -38,7 +38,7 @@ struct WorkerPluginSnapshot
     std::vector<std::string> supportedRouteKeys;
     std::uint32_t activeTasks = 0;
     std::uint32_t maxTasks = 0;
-    std::vector<dcp::v1::PluginDescriptor> plugins;
+    std::vector<dcp::v1::PluginInstanceSnapshot> plugins;
 };
 
 enum class SnapshotApplyStatus
@@ -183,7 +183,7 @@ private:
         std::vector<std::string> supportedRouteKeys;
         std::uint32_t activeTasks = 0;
         std::uint32_t maxTasks = 0;
-        std::vector<dcp::v1::PluginDescriptor> plugins;
+        std::vector<dcp::v1::PluginInstanceSnapshot> plugins;
         WorkerDirectoryTimePoint registeredAt;
         WorkerDirectoryTimePoint lastSnapshotAt;
         bool hasAcceptedSnapshot = false;
@@ -213,7 +213,7 @@ private:
     static bool HasElapsed(WorkerDirectoryTimePoint start, std::chrono::milliseconds timeout,
                            WorkerDirectoryTimePoint now);
     static bool SnapshotsEqual(const WorkerState& state, const WorkerPluginSnapshot& snapshot);
-    static bool IsValidPlugin(const dcp::v1::PluginDescriptor& plugin);
+    static bool IsValidPlugin(const dcp::v1::PluginInstanceSnapshot& plugin);
     bool HasModelConflict(const WorkerPluginSnapshot& snapshot) const;
     void AddWorkerRoutes(const std::string& endpoint, const WorkerState& state);
     void RemoveWorkerRoutes(const std::string& endpoint, const WorkerState& state);

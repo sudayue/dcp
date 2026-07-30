@@ -3,17 +3,10 @@ syntax = "proto3";
 package dcp.worker.v1;
 
 import "operation_status.proto";
+import "plugin_descriptor.proto";
 
 option cc_enable_arenas = true;
 option cc_generic_services = true;
-
-// 插件兼容性元数据：承载 ListModels/ListAlgorithms 展示所需的模型信息，不参与 route_key 调度决策。
-message PluginCompatibilityMetadata {
-    string plugin_type = 1;
-    int64 plugin_id = 2;
-    string model_info = 3;
-    repeated string algorithms = 4;
-}
 
 message RegisterPluginRequest {
     string route_key = 1;
@@ -22,7 +15,8 @@ message RegisterPluginRequest {
     uint32 protocol_version = 5;
     string plugin_version = 6;
     string metadata_digest = 7;
-    PluginCompatibilityMetadata compatibility_metadata = 8;
+    dcp.v1.PluginDescriptor plugin_descriptor = 8;
+    string model_info_json = 9;
 }
 
 message RegisterPluginResponse {

@@ -64,10 +64,11 @@ public:
         snapshotRequest.set_max_tasks(4);
         auto* plugin = snapshotRequest.add_plugins();
         plugin->set_route_key(routeKey);
-        plugin->set_plugin_id(pluginId);
-        plugin->set_plugin_type("model");
-        plugin->set_model_info("{}");
-        plugin->add_algorithms("test");
+        plugin->set_model_info_json("{}");
+        auto* descriptor = plugin->mutable_plugin_descriptor();
+        descriptor->set_plugin_id(pluginId);
+        descriptor->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
+        descriptor->mutable_model()->set_algorithm("test");
         dcp::v1::ReportWorkerSnapshotResponse snapshotResponse;
         brpc::Controller snapshotController;
         stub.ReportWorkerSnapshot(&snapshotController, &snapshotRequest, &snapshotResponse, nullptr);

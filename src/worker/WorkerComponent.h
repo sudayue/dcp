@@ -50,9 +50,9 @@ struct WorkerComponentOptions
 
 struct WorkerPluginProjection
 {
-    std::uint64_t sourceGeneration = 0;              ///< Plugin 目录来源代次
-    std::vector<dcp::v1::PluginDescriptor> plugins;  ///< 当前有效 Plugin 描述
-    std::vector<std::string> supportedRouteKeys;     ///< 当前支持的 route_key 集合
+    std::uint64_t sourceGeneration = 0;                    ///< Plugin 目录来源代次
+    std::vector<dcp::v1::PluginInstanceSnapshot> plugins;  ///< 当前有效 Plugin 实例快照
+    std::vector<std::string> supportedRouteKeys;           ///< 当前支持的 route_key 集合
 };
 
 /**
@@ -161,10 +161,10 @@ public:
     void DeletePlugin(const std::string& instanceId);
 
     /** @brief 获取所有当前活动插件信息；运行数据库不得覆盖实时目录 */
-    std::vector<dcp::v1::PluginDescriptor> GetPluginsInfo() const;
+    std::vector<dcp::v1::PluginInstanceSnapshot> GetPluginsInfo() const;
 
     /** @brief 从当前有效租约目录生成 Master 全量快照 */
-    std::vector<dcp::v1::PluginDescriptor> ListLivePluginInfos() const;
+    std::vector<dcp::v1::PluginInstanceSnapshot> ListLivePluginInfos() const;
 
     /** @brief 聚合当前有效实例的能力路由 */
     std::vector<std::string> ListSupportedRouteKeys() const;

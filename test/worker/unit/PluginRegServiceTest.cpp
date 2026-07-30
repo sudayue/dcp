@@ -38,12 +38,16 @@ public:
 dcp::worker::v1::RegisterPluginRequest MakeRequest()
 {
     dcp::worker::v1::RegisterPluginRequest request;
-    request.set_route_key("unavailable-plugin");
+    request.set_route_key("host/20");
     request.set_instance_id("11111111-1111-4111-8111-111111111111");
     request.set_rpc_endpoint("127.0.0.1:1");
     request.set_protocol_version(kPluginProtocolVersion);
     request.set_plugin_version("1.0.0");
     request.set_metadata_digest("digest-unavailable-plugin");
+    auto* descriptor = request.mutable_plugin_descriptor();
+    descriptor->set_plugin_id(20);
+    descriptor->set_type(dcp::v1::PLUGIN_TYPE_HOST);
+    descriptor->mutable_host()->add_capabilities("calculate");
     return request;
 }
 
@@ -103,10 +107,7 @@ TEST(PluginRegServiceTest, HostNegativeOnePluginIdIsRejectedByValidation)
     PluginRegService service(&registrationPort, kDefaultPluginLeaseTtlMs, options);
 
     auto request = MakeRequest();
-    auto* metadata = request.mutable_compatibility_metadata();
-    metadata->set_plugin_type("host");
-    metadata->set_plugin_id(-1);
-    metadata->set_model_info("");
+    request.mutable_plugin_descriptor()->set_plugin_id(-1);
 
     dcp::worker::v1::RegisterPluginResponse response;
     service.RegisterPlugin(nullptr, &request, &response, nullptr);
@@ -127,10 +128,7 @@ TEST(PluginRegServiceTest, HostPositivePluginIdAndCanonicalRoutePassValidation)
 
     auto request = MakeRequest();
     request.set_route_key("host/20");
-    auto* metadata = request.mutable_compatibility_metadata();
-    metadata->set_plugin_type("host");
-    metadata->set_plugin_id(20);
-    metadata->set_model_info("");
+    request.mutable_plugin_descriptor()->set_plugin_id(20);
 
     dcp::worker::v1::RegisterPluginResponse response;
     service.RegisterPlugin(nullptr, &request, &response, nullptr);

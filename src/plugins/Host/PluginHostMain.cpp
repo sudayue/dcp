@@ -198,11 +198,11 @@ std::unique_ptr<RegistrationContext> PrepareRegistrationContext(const dcp::Plugi
     context->regReq.set_protocol_version(static_cast<std::uint32_t>(runtimeManifest.protocolVersion));
     context->regReq.set_plugin_version(runtimeManifest.pluginVersion);
     context->regReq.set_metadata_digest(ComputeHostMetadataDigest(runtimeManifest, routeKey));
-    auto* compatibilityMetadata = context->regReq.mutable_compatibility_metadata();
-    compatibilityMetadata->set_plugin_id(pluginId);
-    compatibilityMetadata->set_plugin_type("host");
+    auto* descriptor = context->regReq.mutable_plugin_descriptor();
+    descriptor->set_plugin_id(pluginId);
+    descriptor->set_type(dcp::v1::PLUGIN_TYPE_HOST);
     for (const auto& algorithm : runtimeManifest.algorithms) {
-        compatibilityMetadata->add_algorithms(algorithm);
+        descriptor->mutable_host()->add_capabilities(algorithm);
     }
 
     return context;

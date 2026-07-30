@@ -32,9 +32,12 @@ TEST(RegistrationHelperTest, BuildRegistrationFromStructuredInput)
     EXPECT_EQ(request.instance_id(), "instance-1");
     EXPECT_EQ(request.rpc_endpoint(), "127.0.0.1:8721");
     EXPECT_EQ(request.plugin_version(), "1.1");
-    EXPECT_EQ(request.compatibility_metadata().plugin_id(), 7);
-    ASSERT_EQ(request.compatibility_metadata().algorithms_size(), 1);
-    EXPECT_EQ(request.compatibility_metadata().algorithms(0), "PROPOGATION_TL");
+    ASSERT_TRUE(request.has_plugin_descriptor());
+    EXPECT_EQ(request.plugin_descriptor().plugin_id(), 7);
+    EXPECT_EQ(request.plugin_descriptor().type(), dcp::v1::PLUGIN_TYPE_MODEL);
+    ASSERT_TRUE(request.plugin_descriptor().has_model());
+    EXPECT_EQ(request.plugin_descriptor().model().algorithm(), "PROPOGATION_TL");
+    EXPECT_EQ(request.model_info_json(), R"({"name":"known_model"})");
 }
 
 TEST(RegistrationHelperTest, KeepMissingWorkerTargetDistinctFromInvalidInput)
@@ -66,7 +69,17 @@ TEST(RegistrationHelperTest, PreservePluginIdBeyondInt32Range)
     const dcp::RegistrationPreparationResult result = dcp::PrepareRegistration(input);
 
     ASSERT_TRUE(result.IsPrepared());
-    EXPECT_EQ(result.context->registrationRequest.compatibility_metadata().plugin_id(), input.pluginId);
+    EXPECT_EQ(result.context->registrationRequest.plugin_descriptor().plugin_id(), input.pluginId);
+}
+
+TEST(RegistrationHelperTest, RejectModelWithoutExactlyOneAlgorithm)
+{
+    dcp::ModelRegistrationInput input = ValidRegistrationInput();
+    input.algorithms.clear();
+    EXPECT_EQ(dcp::RegistrationPreparationStatus::kInvalidArgument, dcp::PrepareRegistration(input).status);
+
+    input.algorithms = {"first", "second"};
+    EXPECT_EQ(dcp::RegistrationPreparationStatus::kInvalidArgument, dcp::PrepareRegistration(input).status);
 }
 
 }  // namespace

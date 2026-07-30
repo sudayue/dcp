@@ -11,7 +11,7 @@
 namespace dcp {
 namespace {
 
-void CanonicalizePlugins(std::vector<dcp::v1::PluginDescriptor>* plugins)
+void CanonicalizePlugins(std::vector<dcp::v1::PluginInstanceSnapshot>* plugins)
 {
     std::sort(plugins->begin(), plugins->end(), [](const auto& left, const auto& right) {
         if (left.route_key() != right.route_key()) {
@@ -21,8 +21,8 @@ void CanonicalizePlugins(std::vector<dcp::v1::PluginDescriptor>* plugins)
     });
 }
 
-bool PluginsEqual(const std::vector<dcp::v1::PluginDescriptor>& left,
-                  const std::vector<dcp::v1::PluginDescriptor>& right)
+bool PluginsEqual(const std::vector<dcp::v1::PluginInstanceSnapshot>& left,
+                  const std::vector<dcp::v1::PluginInstanceSnapshot>& right)
 {
     if (left.size() != right.size()) {
         return false;
@@ -42,7 +42,8 @@ WorkerSnapshotState::WorkerSnapshotState(std::string endpoint, std::string worke
 {
 }
 
-bool WorkerSnapshotState::UpdatePlugins(std::uint64_t sourceGeneration, std::vector<dcp::v1::PluginDescriptor> plugins,
+bool WorkerSnapshotState::UpdatePlugins(std::uint64_t sourceGeneration,
+                                        std::vector<dcp::v1::PluginInstanceSnapshot> plugins,
                                         std::vector<std::string> supportedRouteKeys)
 {
     CanonicalizePlugins(&plugins);

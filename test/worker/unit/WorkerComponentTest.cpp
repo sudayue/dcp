@@ -166,7 +166,7 @@ protected:
     bool RegisterPluginAt(const std::string& declaredRouteKey, const std::string& instanceId, int port,
                           std::int64_t pluginId, const std::vector<std::string>& functions,
                           dcp::worker::v1::RegisterPluginResponse* registrationResponse = nullptr,
-                          bool includeCompatibilityMetadata = true)
+                          bool includePluginDescriptor = true)
     {
         const std::string resolvedInstanceId = ResolveInstanceId(instanceId);
         const bool isHost = declaredRouteKey.rfind("host/", 0) == 0;
@@ -182,17 +182,20 @@ protected:
         req.set_protocol_version(kPluginProtocolVersion);
         req.set_plugin_version("1.0");
         req.set_metadata_digest("digest-" + routeKey);
-        if (includeCompatibilityMetadata) {
-            auto* compatibilityMetadata = req.mutable_compatibility_metadata();
-            compatibilityMetadata->set_plugin_id(pluginId);
+        if (includePluginDescriptor) {
+            auto* descriptor = req.mutable_plugin_descriptor();
+            descriptor->set_plugin_id(pluginId);
             if (isHost) {
-                compatibilityMetadata->set_plugin_type("host");
+                descriptor->set_type(dcp::v1::PLUGIN_TYPE_HOST);
+                for (const auto& function : functions) {
+                    descriptor->mutable_host()->add_capabilities(function);
+                }
             } else {
-                compatibilityMetadata->set_plugin_type("model");
-                compatibilityMetadata->set_model_info("{}");
-            }
-            for (const auto& function : functions) {
-                compatibilityMetadata->add_algorithms(function);
+                descriptor->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
+                if (!functions.empty()) {
+                    descriptor->mutable_model()->set_algorithm(functions.front());
+                }
+                req.set_model_info_json("{}");
             }
         }
 
@@ -306,7 +309,7 @@ TEST_F(WorkerComponentTest, SyncAndAsyncExecutionsShareOneCapacityLimit)
     EXPECT_EQ(0U, m_workerComponent->ActiveTaskCount());
 }
 
-TEST_F(WorkerComponentTest, RejectsPluginWithoutCompatibilityMetadata)
+TEST_F(WorkerComponentTest, RejectsPluginWithoutDescriptor)
 {
     constexpr const char* kPluginId = "route-only-plugin";
     ASSERT_FALSE(RegisterPluginAt(kPluginId, "route-only-instance", m_pluginPort, 1001, {}, nullptr, false));
@@ -325,8 +328,10 @@ TEST_F(WorkerComponentTest, RejectsHandshakeRouteKeyOrInstanceIdMismatch)
     request.set_protocol_version(kPluginProtocolVersion);
     request.set_plugin_version("1.0");
     request.set_metadata_digest("expected-digest");
-    request.mutable_compatibility_metadata()->set_plugin_id(-1);
-    request.mutable_compatibility_metadata()->add_algorithms("calculate");
+    auto* descriptor = request.mutable_plugin_descriptor();
+    descriptor->set_plugin_id(-1);
+    descriptor->set_type(dcp::v1::PLUGIN_TYPE_HOST);
+    descriptor->mutable_host()->add_capabilities("calculate");
     dcp::worker::v1::RegisterPluginResponse response;
     m_workerComponent->GetRegService()->RegisterPlugin(nullptr, &request, &response, nullptr);
 
@@ -347,12 +352,37 @@ TEST_F(WorkerComponentTest, RejectsDisallowedEndpointBeforeHandshake)
     request.set_protocol_version(kPluginProtocolVersion);
     request.set_plugin_version("1.0");
     request.set_metadata_digest("endpoint-digest");
-    request.mutable_compatibility_metadata()->set_plugin_id(-1);
+    auto* descriptor = request.mutable_plugin_descriptor();
+    descriptor->set_plugin_id(-1);
+    descriptor->set_type(dcp::v1::PLUGIN_TYPE_HOST);
+    descriptor->mutable_host()->add_capabilities("calculate");
     dcp::worker::v1::RegisterPluginResponse response;
     m_workerComponent->GetRegService()->RegisterPlugin(nullptr, &request, &response, nullptr);
 
     EXPECT_NE(response.status().code(), dcp::v1::OPERATION_CODE_OK);
     EXPECT_FALSE(m_workerComponent->HasPlugin("endpoint-plugin"));
+}
+
+TEST_F(WorkerComponentTest, RejectsWildcardAdvertiseEndpointEvenWhenAllowlisted)
+{
+    m_workerComponent->GetRegService()->SetAllowedEndpointHosts({"0.0.0.0"});
+    dcp::worker::v1::RegisterPluginRequest request;
+    request.set_route_key("host/1001");
+    request.set_instance_id(ResolveInstanceId("wildcard-instance"));
+    request.set_rpc_endpoint("0.0.0.0:9001");
+    request.set_protocol_version(kPluginProtocolVersion);
+    request.set_plugin_version("1.0");
+    request.set_metadata_digest("wildcard-digest");
+    auto* descriptor = request.mutable_plugin_descriptor();
+    descriptor->set_plugin_id(1001);
+    descriptor->set_type(dcp::v1::PLUGIN_TYPE_HOST);
+    descriptor->mutable_host()->add_capabilities("calculate");
+    dcp::worker::v1::RegisterPluginResponse response;
+
+    m_workerComponent->GetRegService()->RegisterPlugin(nullptr, &request, &response, nullptr);
+
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
+    EXPECT_FALSE(m_workerComponent->HasPlugin("host/1001"));
 }
 
 TEST_F(WorkerComponentTest, RejectsUnsupportedProtocolVersionBeforeHandshake)
@@ -406,9 +436,9 @@ TEST_F(WorkerComponentTest, LivePluginSnapshotComesFromLeaseDirectory)
     EXPECT_EQ("model/42", plugins[0].route_key());
     EXPECT_EQ(ResolveInstanceId("snapshot-instance"), plugins[0].instance_id());
     EXPECT_EQ("127.0.0.1:" + std::to_string(m_pluginPort), plugins[0].advertised_endpoint());
-    EXPECT_EQ(42, plugins[0].plugin_id());
-    ASSERT_EQ(1, plugins[0].algorithms_size());
-    EXPECT_EQ("my-func", plugins[0].algorithms(0));
+    EXPECT_EQ(42, plugins[0].plugin_descriptor().plugin_id());
+    EXPECT_EQ(dcp::v1::PLUGIN_TYPE_MODEL, plugins[0].plugin_descriptor().type());
+    EXPECT_EQ("my-func", plugins[0].plugin_descriptor().model().algorithm());
 }
 
 // 层 1：同 route_key 同 port 重复注册应幂等成功，不破坏既有路由
@@ -633,16 +663,16 @@ TEST_F(WorkerComponentTest, PluginsInfoFromSqlite)
     m_workerComponent->GetRegService()->SetPersistCallback(
         [this](const PluginRoute& route) { m_workerComponent->SavePlugin(route); });
 
-    ASSERT_TRUE(RegisterPlugin("model/42", /*id*/ 42, {"func-a", "func-b"}));
+    ASSERT_TRUE(RegisterPlugin("host/42", /*id*/ 42, {"func-a", "func-b"}));
 
     auto plugins = m_workerComponent->GetPluginsInfo();
     ASSERT_EQ(1u, plugins.size());
-    EXPECT_EQ("model/42", plugins[0].route_key());
-    EXPECT_EQ(42, plugins[0].plugin_id());
-    EXPECT_EQ("{}", plugins[0].model_info());
-    EXPECT_EQ(2, plugins[0].algorithms_size());
-    EXPECT_EQ("func-a", plugins[0].algorithms(0));
-    EXPECT_EQ("func-b", plugins[0].algorithms(1));
+    EXPECT_EQ("host/42", plugins[0].route_key());
+    EXPECT_EQ(42, plugins[0].plugin_descriptor().plugin_id());
+    EXPECT_TRUE(plugins[0].model_info_json().empty());
+    ASSERT_EQ(2, plugins[0].plugin_descriptor().host().capabilities_size());
+    EXPECT_EQ("func-a", plugins[0].plugin_descriptor().host().capabilities(0));
+    EXPECT_EQ("func-b", plugins[0].plugin_descriptor().host().capabilities(1));
 
     // 清理测试产生的 SQLite 文件
     m_workerComponent.reset();

@@ -8,9 +8,10 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "Identity/Uuid.h"
-#include "Plugin/PluginKind.h"
+#include "Protocol/PluginDescriptorValidation.h"
 #include "Protocol/ProtocolValidation.h"
 #include "plugins/PluginConstants.h"
 
@@ -26,33 +27,25 @@ bool IsValidRegistrationRequest(const dcp::worker::v1::RegisterPluginRequest& re
         return false;
     }
 
-    if (!request.has_compatibility_metadata()) {
-        return true;
-    }
-    const auto& metadata = request.compatibility_metadata();
-    if (metadata.plugin_type().size() > kMaxPluginTypeBytes ||
-        metadata.model_info().size() > kMaxPluginModelInfoBytes ||
-        static_cast<std::size_t>(metadata.algorithms_size()) > kMaxPluginAlgorithms) {
+    if (!request.has_plugin_descriptor() || !IsValidPluginDescriptor(request.plugin_descriptor()) ||
+        request.model_info_json().size() > kMaxPluginModelInfoBytes) {
         return false;
     }
-    const bool algorithmsValid =
-        std::all_of(metadata.algorithms().begin(), metadata.algorithms().end(), [](const std::string& algorithm) {
-            return !algorithm.empty() && algorithm.size() <= kMaxPluginAlgorithmBytes;
-        });
-    if (!algorithmsValid) {
+    const auto& descriptor = request.plugin_descriptor();
+    const std::vector<std::string> capabilities = ListPluginCapabilities(descriptor);
+    if (capabilities.size() > kMaxPluginAlgorithms) {
         return false;
     }
-
-    const std::optional<PluginKind> pluginKind = ParsePluginKind(metadata.plugin_type());
-    if (!pluginKind.has_value()) {
+    if (!std::all_of(capabilities.begin(), capabilities.end(),
+                     [](const std::string& capability) { return capability.size() <= kMaxPluginAlgorithmBytes; })) {
         return false;
     }
-    if (*pluginKind == PluginKind::kHost) {
-        return metadata.plugin_id() > 0 && metadata.model_info().empty() &&
-               request.route_key() == "host/" + std::to_string(metadata.plugin_id());
+    const std::optional<std::string> expectedRouteKey = BuildPluginRouteKey(descriptor);
+    if (!expectedRouteKey.has_value() || request.route_key() != *expectedRouteKey) {
+        return false;
     }
-    return metadata.plugin_id() > 0 && !metadata.model_info().empty() &&
-           request.route_key() == "model/" + std::to_string(metadata.plugin_id());
+    return descriptor.type() == dcp::v1::PLUGIN_TYPE_HOST ? request.model_info_json().empty()
+                                                          : !request.model_info_json().empty();
 }
 
 bool IsValidRouteAndInstance(const std::string& routeKey, const std::string& instanceId)

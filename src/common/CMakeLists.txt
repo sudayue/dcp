@@ -23,7 +23,7 @@ macro(dcp_compile_proto _name _proto_file)
                 -I"${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker"
                 -I"${CMAKE_CURRENT_SOURCE_DIR}/Protocol/WorkerPlugin"
                 "${_proto_file}"
-        DEPENDS "${_proto_file}"
+        DEPENDS "${_proto_file}" ${ARGN}
         COMMENT "Generating ${_name}.pb from ${_name}.proto"
     )
 endmacro()
@@ -31,8 +31,11 @@ endmacro()
 # ========== 编译所有 proto 文件 ==========
 
 dcp_compile_proto(plugin_runtime "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/WorkerPlugin/plugin_runtime.proto")
-dcp_compile_proto(worker_control "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker/worker_control.proto")
-dcp_compile_proto(plugin_registration "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/WorkerPlugin/plugin_registration.proto")
+dcp_compile_proto(plugin_descriptor "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/plugin_descriptor.proto")
+dcp_compile_proto(worker_control "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker/worker_control.proto"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/plugin_descriptor.proto")
+dcp_compile_proto(plugin_registration "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/WorkerPlugin/plugin_registration.proto"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/plugin_descriptor.proto")
 dcp_compile_proto(operation_status "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/operation_status.proto")
 dcp_compile_proto(worker_execution "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker/worker_execution.proto")
 # ========== dcp::log — 基础日志组件（Log/Log.h 宏 + Log/LogConfig.{h,cpp} 配置/初始化） ==========
@@ -51,6 +54,7 @@ target_link_libraries(dcp_log
 
 add_library(dcp_protocol STATIC
     ${DCP_plugin_runtime_PROTO_SRCS}
+    ${DCP_plugin_descriptor_PROTO_SRCS}
     ${DCP_worker_control_PROTO_SRCS}
     ${DCP_plugin_registration_PROTO_SRCS}
     ${DCP_operation_status_PROTO_SRCS}
@@ -66,9 +70,13 @@ target_link_libraries(dcp_protocol PUBLIC protobuf::libprotobuf)
 
 # ========== dcp::protocol_validation — 跨边界协议字段校验 ==========
 
-add_library(dcp_protocol_validation STATIC Protocol/ProtocolValidation.cpp)
+add_library(dcp_protocol_validation STATIC
+    Protocol/PluginDescriptorValidation.cpp
+    Protocol/ProtocolValidation.cpp
+)
 add_library(dcp::protocol_validation ALIAS dcp_protocol_validation)
 target_include_directories(dcp_protocol_validation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(dcp_protocol_validation PUBLIC dcp::protocol)
 
 # ========== dcp::config — 类型安全配置与 YAML 加载 ==========
 

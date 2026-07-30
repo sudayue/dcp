@@ -203,9 +203,10 @@ TEST(StandaloneWorkerExecutionTest, StopAllDeliversLastTerminalEventBeforeCallba
     registerRequest.set_protocol_version(kPluginProtocolVersion);
     registerRequest.set_plugin_version("1.0");
     registerRequest.set_metadata_digest("standalone-test-digest");
-    auto* compatibilityMetadata = registerRequest.mutable_compatibility_metadata();
-    compatibilityMetadata->set_plugin_type("host");
-    compatibilityMetadata->set_plugin_id(1001);
+    auto* descriptor = registerRequest.mutable_plugin_descriptor();
+    descriptor->set_type(dcp::v1::PLUGIN_TYPE_HOST);
+    descriptor->set_plugin_id(1001);
+    descriptor->mutable_host()->add_capabilities("calculate");
     dcp::worker::v1::RegisterPluginResponse registerResponse;
     workerComponent.GetRegService()->RegisterPlugin(nullptr, &registerRequest, &registerResponse,
                                                     google::protobuf::NewCallback([]() {}));

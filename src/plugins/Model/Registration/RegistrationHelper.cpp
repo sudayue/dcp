@@ -26,7 +26,8 @@ RegistrationPreparationResult PrepareRegistration(const ModelRegistrationInput& 
         return result;
     }
     if (input.pluginId <= 0 || input.instanceId.empty() || input.advertisedEndpoint.empty() ||
-        input.runtimeVersion.empty() || input.metadataDigest.empty()) {
+        input.runtimeVersion.empty() || input.metadataDigest.empty() || input.modelInfoJson.empty() ||
+        input.algorithms.size() != 1 || input.algorithms.front().empty()) {
         result.status = RegistrationPreparationStatus::kInvalidArgument;
         result.message = "注册参数不完整或 plugin_id 非法";
         return result;
@@ -42,13 +43,11 @@ RegistrationPreparationResult PrepareRegistration(const ModelRegistrationInput& 
     context.registrationRequest.set_plugin_version(input.runtimeVersion);
     context.registrationRequest.set_metadata_digest(input.metadataDigest);
 
-    auto* compatibilityMetadata = context.registrationRequest.mutable_compatibility_metadata();
-    compatibilityMetadata->set_model_info(input.modelInfoJson);
-    compatibilityMetadata->set_plugin_id(input.pluginId);
-    compatibilityMetadata->set_plugin_type("model");
-    for (const auto& algorithm : input.algorithms) {
-        compatibilityMetadata->add_algorithms(algorithm);
-    }
+    auto* descriptor = context.registrationRequest.mutable_plugin_descriptor();
+    descriptor->set_plugin_id(input.pluginId);
+    descriptor->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
+    descriptor->mutable_model()->set_algorithm(input.algorithms.front());
+    context.registrationRequest.set_model_info_json(input.modelInfoJson);
 
     INFOLOG("准备插件注册: model=%s route_key=%s instance_id=%s worker=%s endpoint=%s", input.modelName.c_str(),
             context.registrationRequest.route_key().c_str(), input.instanceId.c_str(), input.workerEndpoint.c_str(),

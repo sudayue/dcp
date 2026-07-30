@@ -13,9 +13,9 @@
 namespace dcp {
 namespace {
 
-dcp::v1::PluginDescriptor MakePlugin(const std::string& routeKey, const std::string& instanceId)
+dcp::v1::PluginInstanceSnapshot MakePlugin(const std::string& routeKey, const std::string& instanceId)
 {
-    dcp::v1::PluginDescriptor plugin;
+    dcp::v1::PluginInstanceSnapshot plugin;
     plugin.set_route_key(routeKey);
     plugin.set_instance_id(instanceId);
     plugin.set_advertised_endpoint("127.0.0.1:9001");

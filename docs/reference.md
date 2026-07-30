@@ -141,8 +141,9 @@ ModelHost 当前仍使用 gflags 处理模型专用参数；Master、Worker、St
 
 #### 注册字段
 
-RegisterPlugin 上报调度与运行实例字段：`route_key`、`instance_id`、version、RPC endpoint、metadata digest
-及列表展示所需的兼容元数据。成功响应只返回租约 TTL。
+RegisterPlugin 上报调度与运行实例字段：`route_key`、`instance_id`、version、RPC endpoint、metadata digest，
+并嵌入共享 `PluginDescriptor`。Model 描述符包含唯一算法，Host 描述符包含能力列表；模型展示 JSON 使用外层
+`model_info_json` 字段，不能参与身份或路由决策。成功响应只返回租约 TTL。
 
 Worker 先校验 endpoint、正数 plugin_id 与 `model/<plugin_id>` 路由一致性，再反向 Handshake。禁止 endpoint
 不会触发反连。注册成功后实时路由立即可用；plugin_runtime.db 写失败只影响诊断数据，不中断执行面或快照。
@@ -311,7 +312,8 @@ DCP 进程不加密业务载荷。跨主机生产部署必须在每个进程前�
 #### 内部 Proto
 
 Master、Worker 与 Plugin Process 由 DCP 统一发布，内部 Proto 不提供跨版本滚动兼容。涉及
-`worker_control.proto`、`worker_execution.proto`、`plugin_registration.proto` 或 `plugin_runtime.proto` 的变更时，
+`worker_control.proto`、`worker_execution.proto`、`plugin_descriptor.proto`、`plugin_registration.proto` 或
+`plugin_runtime.proto` 的变更时，
 必须协调升级并重启全部 DCP 进程。删除的字段号仍应按 protobuf 规则保留或 `reserved`，避免后续误复用。
 
 #### 北向 HTTP

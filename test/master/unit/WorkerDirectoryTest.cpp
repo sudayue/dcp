@@ -168,12 +168,13 @@ TEST(WorkerDirectoryTest, PluginDirectoryFieldsParticipateInSnapshotAndViews)
     WorkerDirectory directory;
     directory.RegisterWorker("worker-a", "instance-a");
     auto snapshot = MakeRouteSnapshot("worker-a", "instance-a", 1, "model/7");
-    dcp::v1::PluginDescriptor modelPlugin;
+    dcp::v1::PluginInstanceSnapshot modelPlugin;
     modelPlugin.set_route_key("model/7");
-    modelPlugin.set_plugin_type("model");
-    modelPlugin.set_plugin_id(7);
-    modelPlugin.set_model_info(R"({"name":"demo"})");
-    modelPlugin.add_algorithms("predict");
+    modelPlugin.set_model_info_json(R"({"name":"demo"})");
+    auto* descriptor = modelPlugin.mutable_plugin_descriptor();
+    descriptor->set_plugin_id(7);
+    descriptor->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
+    descriptor->mutable_model()->set_algorithm("predict");
     snapshot.plugins.push_back(modelPlugin);
     ASSERT_TRUE(directory.ApplySnapshot(snapshot).IsAccepted());
 
@@ -187,8 +188,56 @@ TEST(WorkerDirectoryTest, PluginDirectoryFieldsParticipateInSnapshotAndViews)
     EXPECT_EQ("predict", algorithms.front().name);
     EXPECT_EQ(1, algorithms.front().workerCount);
 
-    snapshot.plugins.front().set_model_info(R"({"name":"changed"})");
+    snapshot.plugins.front().set_model_info_json(R"({"name":"changed"})");
     EXPECT_EQ(SnapshotApplyStatus::kConflict, directory.ApplySnapshot(snapshot).status);
+}
+
+TEST(WorkerDirectoryTest, RejectsMismatchedPluginDescriptorDetail)
+{
+    WorkerDirectory directory;
+    directory.RegisterWorker("worker-a", "instance-a");
+    auto snapshot = MakeRouteSnapshot("worker-a", "instance-a", 1, "model/7");
+    auto& plugin = snapshot.plugins.emplace_back();
+    plugin.set_route_key("model/7");
+    plugin.set_model_info_json("{}");
+    auto* descriptor = plugin.mutable_plugin_descriptor();
+    descriptor->set_plugin_id(7);
+    descriptor->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
+    descriptor->mutable_host()->add_capabilities("predict");
+
+    EXPECT_EQ(SnapshotApplyStatus::kInvalid, directory.ApplySnapshot(snapshot).status);
+}
+
+TEST(WorkerDirectoryTest, RejectsDescriptorWhoseCanonicalRouteDoesNotMatchSnapshot)
+{
+    WorkerDirectory directory;
+    directory.RegisterWorker("worker-a", "instance-a");
+    auto snapshot = MakeRouteSnapshot("worker-a", "instance-a", 1, "model/8");
+    auto& plugin = snapshot.plugins.emplace_back();
+    plugin.set_route_key("model/8");
+    plugin.set_model_info_json("{}");
+    auto* descriptor = plugin.mutable_plugin_descriptor();
+    descriptor->set_plugin_id(7);
+    descriptor->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
+    descriptor->mutable_model()->set_algorithm("predict");
+
+    EXPECT_EQ(SnapshotApplyStatus::kInvalid, directory.ApplySnapshot(snapshot).status);
+}
+
+TEST(WorkerDirectoryTest, RejectsHostSnapshotWithModelPresentationData)
+{
+    WorkerDirectory directory;
+    directory.RegisterWorker("worker-a", "instance-a");
+    auto snapshot = MakeRouteSnapshot("worker-a", "instance-a", 1, "host/1001");
+    auto& plugin = snapshot.plugins.emplace_back();
+    plugin.set_route_key("host/1001");
+    plugin.set_model_info_json("{}");
+    auto* descriptor = plugin.mutable_plugin_descriptor();
+    descriptor->set_plugin_id(1001);
+    descriptor->set_type(dcp::v1::PLUGIN_TYPE_HOST);
+    descriptor->mutable_host()->add_capabilities("calculate");
+
+    EXPECT_EQ(SnapshotApplyStatus::kInvalid, directory.ApplySnapshot(snapshot).status);
 }
 
 TEST(WorkerDirectoryTest, NewWorkerInstanceCanRestartRevisionFromOne)

@@ -17,6 +17,7 @@
 #include <nlohmann/json.hpp>
 
 #include "Log/Log.h"
+#include "Plugin/PluginKind.h"
 #include "Plugin/PluginRegService.h"
 #include "Protocol/ProtocolValidation.h"
 #include "plugins/PluginConstants.h"
@@ -449,12 +450,12 @@ void WorkerComponent::DeletePlugin(const std::string& instanceId)
     }
 }
 
-std::vector<dcp::v1::PluginDescriptor> WorkerComponent::GetPluginsInfo() const
+std::vector<dcp::v1::PluginInstanceSnapshot> WorkerComponent::GetPluginsInfo() const
 {
     return ListLivePluginInfos();
 }
 
-std::vector<dcp::v1::PluginDescriptor> WorkerComponent::ListLivePluginInfos() const
+std::vector<dcp::v1::PluginInstanceSnapshot> WorkerComponent::ListLivePluginInfos() const
 {
     return CapturePluginProjection().plugins;
 }
@@ -476,18 +477,24 @@ WorkerPluginProjection WorkerComponent::CapturePluginProjection() const
         if (route.pluginType.empty()) {
             continue;
         }
-        dcp::v1::PluginDescriptor plugin;
+        dcp::v1::PluginInstanceSnapshot plugin;
         plugin.set_route_key(route.routeKey);
         plugin.set_plugin_version(route.pluginVersion);
-        plugin.set_plugin_id(route.pluginId);
-        plugin.set_model_info(route.modelInfo);
         plugin.set_port(route.port);
         plugin.set_instance_id(route.instanceId);
         plugin.set_advertised_endpoint(route.advertisedEndpoint);
         plugin.set_metadata_digest(route.metadataDigest);
-        plugin.set_plugin_type(route.pluginType);
-        for (const auto& function : route.functions) {
-            plugin.add_algorithms(function);
+        auto* descriptor = plugin.mutable_plugin_descriptor();
+        descriptor->set_plugin_id(route.pluginId);
+        if (route.pluginType == kModelPluginType && !route.functions.empty()) {
+            descriptor->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
+            descriptor->mutable_model()->set_algorithm(route.functions.front());
+            plugin.set_model_info_json(route.modelInfo);
+        } else if (route.pluginType == kHostPluginType) {
+            descriptor->set_type(dcp::v1::PLUGIN_TYPE_HOST);
+            for (const auto& function : route.functions) {
+                descriptor->mutable_host()->add_capabilities(function);
+            }
         }
         projection.plugins.push_back(std::move(plugin));
     }

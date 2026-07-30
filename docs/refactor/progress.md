@@ -24,7 +24,7 @@
 |---|---|---|---|
 | R01 物理结构迁移 | DONE | Model/Core/Worker Plugin/Gateway/Proto 迁移 | 无 |
 | R02 Common 与 UUID | DONE | Identity、stduuid、target/alias、调用迁移 | 无 |
-| R03 Plugin 身份 | DOING | R03-A Model 结构；R03-B Host 正数身份；R03-D 超时权威 | R03-C Proto 收敛 |
+| R03 Plugin 身份 | DONE | Model 结构、Host 正数身份、共享 PluginDescriptor、超时权威 | 无 |
 | R04 Worker Plugin 子组件 | DOING | Store、ChannelPool、Validator | Directory、Client、Health、Snapshot、RegistrationService、失败策略 |
 | R05 PluginManager | TODO | 无 | 全部 |
 | R06 Worker Task | TODO | 既有 TaskCoordinator | TaskExecutor、TaskService、TaskCapacity、删除 WorkerComponent |
@@ -43,5 +43,6 @@
 
 ## 当前实施增量
 
-R03-B 已完成：Host 使用正数权威身份和 `host/<plugin_id>` 路由，v2 数据库可备份迁移至 v3，旧
-`plugin_id=-1` 注册路径已删除。Debug 构建及全量 49/49 测试通过。R03-C 保持独立后续阶段。
+R03-C 已完成：注册与快照统一复用 `plugin_descriptor.proto`，Model/Host 类型及 detail 由 Proto 强类型表达，
+模型展示 JSON 与身份描述符分离。Debug 构建及全量 50/50 测试通过；Standards/Spec 双轴审查无硬违规、
+无规格缺失、越界或实现错误。
