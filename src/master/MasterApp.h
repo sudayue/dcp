@@ -38,7 +38,7 @@
 
 #include <brpc/server.h>
 
-#include "Gateway/MasterHttpGateway.h"
+#include "Gateway/HttpGateway.h"
 #include "Gateway/WorkerControlGateway.h"
 #include "Job/JobRegistry.h"
 #include "Log/LogConfig.h"
@@ -95,7 +95,7 @@ MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path);
  * @brief Master 进程生命周期管理器
  *
  * 管理 Master 进程的完整生命周期，包括：
- * - MasterHttpGateway 与北向 Server
+ * - HttpGateway 与北向 Server
  * - WorkerControlGateway 与南向 Server
  * - WorkerRouter 与 JobManager 路由作业模块
  *
@@ -175,7 +175,7 @@ private:
     std::unique_ptr<WorkerClient> m_workerClient;
     std::unique_ptr<WorkerRouter> m_workerRouter;
     std::unique_ptr<JobManager> m_jobManager;
-    std::unique_ptr<MasterHttpGateway> m_httpGateway;
+    std::unique_ptr<HttpGateway> m_httpGateway;
     std::unique_ptr<WorkerControlGateway> m_workerControlGateway;
     std::unique_ptr<brpc::Server> m_httpServer = std::make_unique<brpc::Server>();           ///< 北向服务器
     std::unique_ptr<brpc::Server> m_workerControlServer = std::make_unique<brpc::Server>();  ///< Worker 控制服务器

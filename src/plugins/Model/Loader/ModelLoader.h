@@ -37,7 +37,7 @@
 #include <string>
 #include <vector>
 
-#include "plugins/ModelHost/ModelPackageInfo.h"
+#include "plugins/Model/ModelPackageInfo.h"
 
 namespace dcp {
 

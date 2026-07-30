@@ -12,7 +12,7 @@
 
 #include <brpc/closure_guard.h>
 
-#include "plugins/PluginResultJson.h"
+#include "plugins/Core/Execution/PluginResultJson.h"
 #include "plugins/PluginConstants.h"
 #include "Log/Log.h"
 

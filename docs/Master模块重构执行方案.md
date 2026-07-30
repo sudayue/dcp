@@ -1,5 +1,7 @@
 # DCP Master 模块重构执行方案
 
+> ⚠️ **SUPERSEDED**（P-1 对账 2026-07-30）：本文档主体已落地（master-refactor 9 阶段），6 个 Worker 组件 + Job + RouteJobCoordinator 删除均 DONE；剩余收尾归 v3.1 R10。权威状态见 `docs/refactor/historical-plans.md`。保留作历史参考，不作为当前实施依据。
+
 ## 1. 任务目标
 
 在不改变现有 HTTP、Proto、Worker、Standalone 和任务状态语义的前提下，对 Master 模块进行职责拆分。

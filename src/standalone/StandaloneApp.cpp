@@ -16,11 +16,11 @@
 #include <brpc/server.h>
 
 #include "Config/YamlReader.h"
-#include "Gateway/MasterHttpGateway.h"
+#include "Gateway/HttpGateway.h"
 #include "Job/JobManager.h"
 #include "Job/JobRegistry.h"
 #include "Log/Log.h"
-#include "PluginManager/PluginRegService.h"
+#include "Plugin/PluginRegService.h"
 #include "StandaloneWorkerExecution.h"
 #include "Worker/WorkerDirectory.h"
 #include "Worker/WorkerRouter.h"
@@ -74,7 +74,7 @@ bool StandaloneApp::InitMasterAndWorker()
     });
     RefreshLocalSnapshot();
     m_httpGateway =
-        std::make_unique<MasterHttpGateway>(m_workerRouter.get(), m_jobManager.get(), m_workerDirectory.get());
+        std::make_unique<HttpGateway>(m_workerRouter.get(), m_jobManager.get(), m_workerDirectory.get());
 
     return true;
 }
@@ -83,7 +83,7 @@ bool StandaloneApp::InitServer()
 {
     m_server = std::make_unique<brpc::Server>();
 
-    // allow_http_body_to_pb = false：与 MasterApp 保持一致，由 MasterHttpGateway 解析 HTTP body。
+    // allow_http_body_to_pb = false：与 MasterApp 保持一致，由 HttpGateway 解析 HTTP body。
     brpc::ServiceOptions svcOpts;
     svcOpts.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
     svcOpts.restful_mappings = kMasterRestfulMapping;

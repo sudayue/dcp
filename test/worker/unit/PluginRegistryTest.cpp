@@ -9,7 +9,7 @@
 
 #include <gtest/gtest.h>
 
-#include "PluginManager/PluginRegistry.h"
+#include "Plugin/PluginRegistry.h"
 
 namespace dcp {
 namespace {

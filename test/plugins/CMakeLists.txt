@@ -12,10 +12,10 @@ target_compile_features(dcp_test_algo PRIVATE cxx_std_17)
 
 dcp_add_gtest(dcp_model_loader_test
     SOURCES unit/ModelLoaderTest.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/ModelHost/Loader/ModelLoader.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/ModelHost/Loader/ModelExecutionRuntime.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/ModelHost/Loader/ModelPackageParser.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/ModelHost/Loader/SharedLibraryHandle.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/Model/Loader/ModelLoader.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/Model/Loader/ModelExecutionRuntime.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/Model/Loader/ModelPackageParser.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/Model/Loader/SharedLibraryHandle.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/common
              ${PROJECT_SOURCE_DIR}/src
     LIBS spdlog::spdlog nlohmann_json::nlohmann_json OpenSSL::Crypto dl pthread
@@ -38,15 +38,15 @@ endif()
 
 dcp_add_gtest(dcp_model_registry_test
     SOURCES unit/ModelRegistryTest.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/ModelHost/Registry/ModelRegistry.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/Model/Registry/ModelRegistry.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
-             ${PROJECT_SOURCE_DIR}/src/plugins/ModelHost/Registry
+             ${PROJECT_SOURCE_DIR}/src/plugins/Model/Registry
     LIBS SQLite::SQLite3
 )
 
 dcp_add_gtest(dcp_model_registration_helper_test
     SOURCES unit/RegistrationHelperTest.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/ModelHost/RegistrationHelper.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/Model/RegistrationHelper.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/plugins/ModelHost
     LIBS dcp::log dcp_plugin_registration

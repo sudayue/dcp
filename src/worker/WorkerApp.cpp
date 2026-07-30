@@ -23,7 +23,7 @@
 #include <bthread/bthread.h>
 
 #include "Config/YamlReader.h"
-#include "PluginManager/PluginRegService.h"
+#include "Plugin/PluginRegService.h"
 #include "Runtime/WorkerRegistrationRecovery.h"
 #include "Base/Uuid.h"
 #include "Log/Log.h"

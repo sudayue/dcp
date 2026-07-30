@@ -17,7 +17,7 @@
 #include <nlohmann/json.hpp>
 
 #include "Log/Log.h"
-#include "PluginManager/PluginRegService.h"
+#include "Plugin/PluginRegService.h"
 #include "Protocol/ProtocolValidation.h"
 #include "plugins/PluginConstants.h"
 

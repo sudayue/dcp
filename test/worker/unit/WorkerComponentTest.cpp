@@ -23,7 +23,7 @@
 #include <gtest/gtest.h>
 #include <google/protobuf/stubs/callback.h>
 
-#include "PluginManager/PluginRegService.h"
+#include "Plugin/PluginRegService.h"
 #include "Base/Uuid.h"
 #include "WorkerComponent.h"
 #include "operation_status.pb.h"

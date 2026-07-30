@@ -31,7 +31,7 @@
 #include <brpc/server.h>
 
 #include "Log/LogConfig.h"
-#include "MasterHttp.pb.h"
+#include "master_http.pb.h"
 #include "plugins/PluginConstants.h"
 
 namespace dcp {
@@ -40,7 +40,7 @@ inline constexpr int kDefaultStandalonePort = 8710;
 inline constexpr const char* kDefaultStandalonePluginRuntimeDatabasePath = "data/plugin_runtime.db";
 inline constexpr std::chrono::milliseconds kStandaloneWorkerSnapshotTtl = std::chrono::milliseconds::max();
 
-class MasterHttpGateway;
+class HttpGateway;
 class JobManager;
 class JobRegistry;
 class StandaloneWorkerExecution;
@@ -144,7 +144,7 @@ private:
     std::unique_ptr<StandaloneWorkerExecution> m_workerExecution;
     std::unique_ptr<WorkerRouter> m_workerRouter;
     std::unique_ptr<JobManager> m_jobManager;
-    std::unique_ptr<MasterHttpGateway> m_httpGateway;
+    std::unique_ptr<HttpGateway> m_httpGateway;
     std::unique_ptr<brpc::Server> m_server;
     std::uint64_t m_localSnapshotRevision = 0;
 

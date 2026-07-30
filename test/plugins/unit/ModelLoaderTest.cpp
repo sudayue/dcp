@@ -16,7 +16,7 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
-#include "plugins/ModelHost/Loader/ModelLoader.h"
+#include "plugins/Model/Loader/ModelLoader.h"
 
 namespace fs = std::filesystem;
 

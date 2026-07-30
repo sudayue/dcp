@@ -25,9 +25,9 @@
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
 
-#include "PluginManager/PluginMetadataStore.h"
-#include "PluginManager/PluginRegService.h"
-#include "PluginManager/PluginRuntimeDirectory.h"
+#include "Plugin/PluginMetadataStore.h"
+#include "Plugin/PluginRegService.h"
+#include "Plugin/PluginRuntimeDirectory.h"
 #include "Task/ExecutionCapacity.h"
 #include "Task/TaskCoordinator.h"
 #include "plugin_runtime.pb.h"

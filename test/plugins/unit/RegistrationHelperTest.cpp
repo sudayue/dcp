@@ -3,7 +3,7 @@
 
 #include <gtest/gtest.h>
 
-#include "plugins/ModelHost/RegistrationHelper.h"
+#include "plugins/Model/RegistrationHelper.h"
 
 namespace {
 

@@ -7,7 +7,7 @@ Worker。可执行文件为 `dcp_master`。
 
 ```text
 MasterApp
-  ├── MasterHttpGateway       北向 HTTP，新旧路由 Adapter
+  ├── HttpGateway       北向 HTTP，新旧路由 Adapter
   ├── WorkerControlGateway    Worker 注册、快照和 Job 事件
   ├── JobManager              异步 Job 生命周期与 Worker 失效收敛
   ├── JobRegistry             Job 状态投影与并发不变量

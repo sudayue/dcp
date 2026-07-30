@@ -12,7 +12,7 @@
 
 #include <gtest/gtest.h>
 
-#include "plugins/Execution/ExecutionStore.h"
+#include "plugins/Core/Execution/ExecutionStore.h"
 
 namespace dcp {
 namespace {

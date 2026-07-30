@@ -1,4 +1,4 @@
-#include "MasterHttpGateway.h"
+#include "HttpGateway.h"
 
 #include <cstdint>
 #include <string>
@@ -346,13 +346,13 @@ void WriteHttpProtoJsonResponse(brpc::Controller* controller, const google::prot
 
 }  // namespace
 
-MasterHttpGateway::MasterHttpGateway(WorkerRouter* workerRouter, JobManager* jobManager,
+HttpGateway::HttpGateway(WorkerRouter* workerRouter, JobManager* jobManager,
                                      WorkerDirectory* workerDirectory)
     : m_workerRouter(workerRouter), m_jobManager(jobManager), m_workerDirectory(workerDirectory)
 {
 }
 
-void MasterHttpGateway::SubmitJob(google::protobuf::RpcController* controller, const dcp::v1::JobRequest* request,
+void HttpGateway::SubmitJob(google::protobuf::RpcController* controller, const dcp::v1::JobRequest* request,
                                   dcp::v1::JobResponse* response, google::protobuf::Closure* done)
 {
     brpc::ClosureGuard doneGuard(done);
@@ -389,7 +389,7 @@ void MasterHttpGateway::SubmitJob(google::protobuf::RpcController* controller, c
     WriteHttpProtoJsonResponse(brpcController, *response);
 }
 
-void MasterHttpGateway::Calculate(google::protobuf::RpcController* controller, const dcp::v1::JobRequest* request,
+void HttpGateway::Calculate(google::protobuf::RpcController* controller, const dcp::v1::JobRequest* request,
                                   dcp::v1::JobResponse* response, google::protobuf::Closure* done)
 {
     brpc::ClosureGuard doneGuard(done);
@@ -436,7 +436,7 @@ void MasterHttpGateway::Calculate(google::protobuf::RpcController* controller, c
     WriteHttpProtoJsonResponse(brpcController, *response);
 }
 
-void MasterHttpGateway::QueryJob(google::protobuf::RpcController* controller, const dcp::v1::QueryJobRequest* request,
+void HttpGateway::QueryJob(google::protobuf::RpcController* controller, const dcp::v1::QueryJobRequest* request,
                                  dcp::v1::QueryJobResponse* response, google::protobuf::Closure* done)
 {
     brpc::ClosureGuard doneGuard(done);
@@ -480,7 +480,7 @@ void MasterHttpGateway::QueryJob(google::protobuf::RpcController* controller, co
     WriteHttpProtoJsonResponse(brpcController, *response);
 }
 
-void MasterHttpGateway::ListAlgorithms(google::protobuf::RpcController* controller,
+void HttpGateway::ListAlgorithms(google::protobuf::RpcController* controller,
                                        const dcp::v1::ListAlgorithmsRequest* request,
                                        dcp::v1::ListAlgorithmsResponse* response, google::protobuf::Closure* done)
 {
@@ -497,7 +497,7 @@ void MasterHttpGateway::ListAlgorithms(google::protobuf::RpcController* controll
     WriteHttpProtoJsonResponse(static_cast<brpc::Controller*>(controller), *response);
 }
 
-void MasterHttpGateway::ListModels(google::protobuf::RpcController* controller,
+void HttpGateway::ListModels(google::protobuf::RpcController* controller,
                                    const dcp::v1::ListModelsRequest* request, dcp::v1::ListModelsResponse* response,
                                    google::protobuf::Closure* done)
 {

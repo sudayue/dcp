@@ -17,7 +17,7 @@
 
 #include "Base/Uuid.h"
 #include "Log/Log.h"
-#include "PluginManager/PluginKind.h"
+#include "Plugin/PluginKind.h"
 #include "Protocol/ProtocolValidation.h"
 #include "plugin_runtime.pb.h"
 #include "plugins/PluginConstants.h"

@@ -12,7 +12,7 @@
 #include "Base/Uuid.h"
 #include "Log/Log.h"
 #include "plugins/PluginConstants.h"
-#include "plugins/PluginResultJson.h"
+#include "plugins/Core/Execution/PluginResultJson.h"
 
 namespace dcp {
 

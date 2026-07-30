@@ -7,7 +7,7 @@
 #include <gtest/gtest.h>
 #include <sqlite3.h>
 
-#include "PluginManager/PluginMetadataStore.h"
+#include "Plugin/PluginMetadataStore.h"
 
 namespace dcp {
 namespace {

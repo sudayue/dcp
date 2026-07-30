@@ -1,5 +1,7 @@
 # DCP Model 插件与插件数据库整改完成规范
 
+> ⚠️ **SUPERSEDED**（P-1 对账 2026-07-30）：Model 身份语义（plugin_id>0、route=model/<plugin_id>、metadata_digest、ModelRegistry）已落地并经代码核实 DONE，v3.1 取代本文档作为权威。状态见 `docs/refactor/historical-plans.md`。保留作完成约束参考。
+
 ## 1. 状态
 
 Model 插件、权威插件数据库、运行态数据库、注册协议和发布链路整改已经完成。

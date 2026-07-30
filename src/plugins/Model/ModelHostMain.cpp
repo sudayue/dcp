@@ -32,9 +32,9 @@
 #include "RegistrationHelper.h"
 #include "Base/Uuid.h"
 #include "Log/Log.h"
-#include "plugins/ModelHost/Loader/ModelLoader.h"
-#include "plugins/ModelHost/Registry/ModelRegistry.h"
-#include "plugins/Registration/RegistrationSession.h"
+#include "plugins/Model/Loader/ModelLoader.h"
+#include "plugins/Model/Registry/ModelRegistry.h"
+#include "plugins/Core/Registration/RegistrationSession.h"
 
 DEFINE_string(model_dir, "", "Algorithm package directory (containing model_info.json)");
 DEFINE_string(plugin_db, "", "插件权威数据库（plugin.db）路径；服务/注册/校验模式必传");

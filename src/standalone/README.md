@@ -5,7 +5,7 @@ Standalone 在一个进程内组合 Master 的 HTTP/路由核心和 WorkerCompon
 
 ```text
 StandaloneApp
-  ├── MasterHttpGateway
+  ├── HttpGateway
   ├── JobManager + JobRegistry
   ├── WorkerRouter
   ├── StandaloneWorkerExecution

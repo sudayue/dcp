@@ -12,7 +12,7 @@
 #include "Base/Uuid.h"
 #include "Job/JobManager.h"
 #include "Job/JobRegistry.h"
-#include "PluginManager/PluginRegService.h"
+#include "Plugin/PluginRegService.h"
 #include "StandaloneApp.h"
 #include "StandaloneWorkerExecution.h"
 #include "Worker/WorkerDirectory.h"

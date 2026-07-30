@@ -13,7 +13,7 @@
 
 #include <gtest/gtest.h>
 
-#include "PluginManager/PluginRuntimeDirectory.h"
+#include "Plugin/PluginRuntimeDirectory.h"
 
 namespace dcp {
 namespace {

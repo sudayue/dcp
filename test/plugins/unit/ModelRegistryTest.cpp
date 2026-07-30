@@ -8,7 +8,7 @@
 #include <sqlite3.h>
 #include <unistd.h>
 
-#include "plugins/ModelHost/Registry/ModelRegistry.h"
+#include "plugins/Model/Registry/ModelRegistry.h"
 
 namespace {
 

@@ -1,5 +1,5 @@
 /**
- * @file MasterHttpGateway.h
+ * @file HttpGateway.h
  * @brief Master 北向 HTTP/RPC 网关
  *
  * route_key 直接从 URL 路径（HTTP）或 JobRequest.route_key（RPC）解析；旧同步计算入口的顶层 id
@@ -10,7 +10,7 @@
 #ifndef DCP_MASTER_GATEWAY_MASTER_HTTP_GATEWAY_H
 #define DCP_MASTER_GATEWAY_MASTER_HTTP_GATEWAY_H
 
-#include "MasterHttp.pb.h"
+#include "master_http.pb.h"
 
 namespace dcp {
 
@@ -29,10 +29,10 @@ inline constexpr const char* kMasterRestfulMapping =
     "/api/dcp/v1/models => ListModels";
 
 /** @brief 将北向协议调用转发到作业管理模块 */
-class MasterHttpGateway final : public dcp::v1::MasterHttpService
+class HttpGateway final : public dcp::v1::MasterHttpService
 {
 public:
-    MasterHttpGateway(WorkerRouter* workerRouter, JobManager* jobManager, WorkerDirectory* workerDirectory);
+    HttpGateway(WorkerRouter* workerRouter, JobManager* jobManager, WorkerDirectory* workerDirectory);
 
     void SubmitJob(google::protobuf::RpcController* controller, const dcp::v1::JobRequest* request,
                    dcp::v1::JobResponse* response, google::protobuf::Closure* done) override;

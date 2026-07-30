@@ -23,13 +23,13 @@ target_compile_features(dcp_plugin_sdk INTERFACE cxx_std_11)
 target_link_libraries(dcp_plugin_sdk INTERFACE $<BUILD_INTERFACE:dcp::log>)
 
 # 插件算法 JSON 输出到协议 Struct 的唯一转换点；Master/Worker 不依赖其实现。
-add_library(dcp_plugin_result_json STATIC PluginResultJson.cpp)
+add_library(dcp_plugin_result_json STATIC Core/Execution/PluginResultJson.cpp)
 target_include_directories(dcp_plugin_result_json PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_compile_features(dcp_plugin_result_json PUBLIC cxx_std_17)
 target_link_libraries(dcp_plugin_result_json PUBLIC protobuf::libprotobuf)
 
 # Plugin 进程内异步 Execution 状态存储。
-add_library(dcp_plugin_execution STATIC Execution/ExecutionStore.cpp)
+add_library(dcp_plugin_execution STATIC Core/Execution/ExecutionStore.cpp)
 target_include_directories(dcp_plugin_execution PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_compile_features(dcp_plugin_execution PUBLIC cxx_std_17)
 target_link_libraries(dcp_plugin_execution
@@ -64,8 +64,8 @@ install(EXPORT dcp_plugin_sdkTargets
 
 # ========== ModelHost 可执行文件 ==========
 
-add_subdirectory(Registration)
-add_subdirectory(ModelHost)
+add_subdirectory(Core/Registration)
+add_subdirectory(Model)
 
 # ========== 框架宿主 ==========
 

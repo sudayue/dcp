@@ -19,7 +19,7 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
-#include "Gateway/MasterHttpGateway.h"
+#include "Gateway/HttpGateway.h"
 #include "Job/JobManager.h"
 #include "Job/JobRegistry.h"
 #include "MasterApp.h"
@@ -387,7 +387,7 @@ TEST(MasterHttpServiceTest, QueryJob_InvalidJsonReturnsErrorBody)
     dcp::WorkerRouter workerRouter(directory, workerClient);
     dcp::JobRegistry jobRegistry;
     dcp::JobManager jobManager(jobRegistry, workerRouter);
-    dcp::MasterHttpGateway gateway(&workerRouter, &jobManager, &directory);
+    dcp::HttpGateway gateway(&workerRouter, &jobManager, &directory);
     brpc::Controller cntl;
     cntl.http_request().uri() = "/api/dcp/v1/jobs/status?job_id=job-a";
     cntl.http_request().set_method(brpc::HTTP_METHOD_GET);

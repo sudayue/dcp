@@ -21,8 +21,8 @@
 #include <unistd.h>
 
 #include "Base/Uuid.h"
-#include "PluginManager/PluginRegService.h"
-#include "PluginManager/PluginRuntimeDirectory.h"
+#include "Plugin/PluginRegService.h"
+#include "Plugin/PluginRuntimeDirectory.h"
 #include "PortUtils.h"
 
 extern char** environ;

@@ -1,5 +1,7 @@
 # DCP Worker 模块重构整改方案
 
+> ⚠️ **PARTIALLY_MERGED**（P-1 对账 2026-07-30）：本文档识别的 Worker 问题有效，但 WorkerComponent 仍在、Task 未提取，R04/R05/R06 待做。权威实施依据为 v3.1/v2.1，状态见 `docs/refactor/historical-plans.md`。本文保留作问题清单参考。
+
 ## 1. 文档定位
 
 本文针对 `src/worker` 当前实现给出可直接执行的整改基线。审查基于 2026-07-26 的 `HEAD dcc41a7`，并结合已经完成一轮重构的 common、master 现状核对协议和调用语义。

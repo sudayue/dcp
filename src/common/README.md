@@ -15,7 +15,7 @@ Common 只承载跨 Master、Worker 与 Plugin Process 共享且不包含业务�
 | `Protocol/operation_status.proto` | 统一内部操作状态 |
 
 具体配置字段、默认值和字段间校验归各可执行模块的 `*Config.cpp`；各 `App.cpp` 只负责组件装配和生命周期。
-Master Job 模型归 `src/master/Job/`，Plugin 类型校验归 `src/worker/PluginManager/`。Common 不保存调度、
+Master Job 模型归 `src/master/Job/`，Plugin 类型校验归 `src/worker/Plugin/`。Common 不保存调度、
 注册表、Job 或 Execution 状态。
 
 ## CMake 目标

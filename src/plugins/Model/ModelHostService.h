@@ -11,10 +11,10 @@
 #include <string>
 #include <vector>
 
-#include "plugins/Execution/ExecutionStore.h"
+#include "plugins/Core/Execution/ExecutionStore.h"
 #include "plugin_runtime.pb.h"
 
-#include "plugins/ModelHost/Loader/ModelLoader.h"
+#include "plugins/Model/Loader/ModelLoader.h"
 
 namespace dcp {
 

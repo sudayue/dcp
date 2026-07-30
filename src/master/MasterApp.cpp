@@ -12,7 +12,7 @@
  * 4. Stop()：优雅停止服务器
  *
  * @see MasterApp.h
- * @see dcp::MasterHttpGateway
+ * @see dcp::HttpGateway
  * @see dcp::WorkerControlGateway
  */
 
@@ -84,7 +84,7 @@ bool MasterApp::Start()
         m_workerRouter = std::make_unique<WorkerRouter>(*m_workerDirectory, *m_workerClient, *m_sessionInvalidator);
         m_jobManager = std::make_unique<JobManager>(*m_jobRegistry, *m_workerRouter, *m_sessionInvalidator);
         m_httpGateway =
-            std::make_unique<MasterHttpGateway>(m_workerRouter.get(), m_jobManager.get(), m_workerDirectory.get());
+            std::make_unique<HttpGateway>(m_workerRouter.get(), m_jobManager.get(), m_workerDirectory.get());
         m_workerControlGateway = std::make_unique<WorkerControlGateway>(m_workerDirectory.get(), m_jobManager.get(),
                                                                         m_sessionInvalidator.get());
         m_componentsInitialized = true;
@@ -97,7 +97,7 @@ bool MasterApp::Start()
 
     // 注册北向 HTTP 服务。
     // allow_http_body_to_pb = false：禁用自动 json2pb，HTTP body 保留在 attachment 中，
-    // 由 MasterHttpGateway 按新旧 HTTP 路由解析，内部作业链路只接收不透明 JSON 文本。
+    // 由 HttpGateway 按新旧 HTTP 路由解析，内部作业链路只接收不透明 JSON 文本。
     brpc::ServiceOptions svcOpts;
     svcOpts.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
     svcOpts.restful_mappings = kMasterRestfulMapping;
