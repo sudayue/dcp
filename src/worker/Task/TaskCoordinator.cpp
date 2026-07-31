@@ -129,11 +129,19 @@ WorkerExecutionFailureReason TaskCoordinator::StartTask(const dcp::v1::StartTask
         CleanupTerminalNoLock(m_options.clockNow());
         auto existing = m_bindings.find(request.job_id());
         while (existing != m_bindings.end() && existing->second.snapshot.phase == TaskBindingPhase::kDispatching) {
+            permit.reset();  // 等待期间释放未提交容量，避免同 job 重试额外占用
             m_bindingCondition.wait(lock);
             existing = m_bindings.find(request.job_id());
         }
         if (existing != m_bindings.end()) {
             return writeExistingResult(existing->second);
+        }
+        if (!permit.has_value()) {
+            permit = m_capacity.TryAcquire();
+            if (!permit.has_value()) {
+                WriteStatus(dcp::v1::OPERATION_CODE_UNAVAILABLE, "Worker 任务容量已满", response->mutable_status());
+                return WorkerExecutionFailureReason::kCapacityExhausted;
+            }
         }
         OwnedTaskBinding binding;
         binding.snapshot.jobId = request.job_id();
