@@ -4,6 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 构建与测试
 
+> **行为规范**：所有编译、测试与打包操作必须通过 `scripts/` 下的脚本完成（`build.sh`、`run_tests.sh`、`build/package.sh`），禁止直接调用 `cmake`/`ninja`/`ctest` 等底层命令；脚本内部已封装 Conan 安装、依赖解析与生成器配置。跑单个用例也用 `run_tests.sh --regex`，不要 `cd build/ && ctest`。
+
 ```bash
 # 构建（默认 debug）
 ./scripts/build.sh [debug|release|clean]
