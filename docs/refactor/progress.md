@@ -28,7 +28,7 @@
 | R04 Worker Plugin 子组件 | DONE | Store、Directory、ChannelPool、Client、Health、Snapshot、Validator、RegistrationService | 无 |
 | R05 PluginManager | DONE | 子组件所有权、生命周期、统一调用与快照入口已收口 | 无 |
 | R06 Worker Task | DONE | TaskService/TaskExecutor/TaskCapacity/TaskCoordinator 落位，Control 目录收敛，WorkerComponent 已删除 | 无 |
-| R07 Execution 调度 | TODO | 既有混合 ExecutionStore | Scheduler/Store 分离、AdmissionTicket、关闭语义 |
+| R07 Execution 调度 | TODO | 既有混合 ExecutionStore | B01/B02 Proto 解耦前置；Scheduler/Store 分离、AdmissionTicket、关闭语义 |
 | R08 RuntimeService | TODO | 两套既有 Service | 公共 RuntimeService 与参数化测试 |
 | R09 App/Config | TODO | LogConfig、PluginHostConfig | 其余 Config/App 与薄 Main |
 | R10 Master 收尾 | TODO | Gateway/Proto 已由 R01 完成 | WorkerChannelPool 归位、Application 空层收敛 |
@@ -59,3 +59,26 @@ Worker/Standalone 由 App 组合根分别持有 PluginManager 与 TaskExecutor�
 原 `worker/Service`、`worker/Runtime` 和 `WorkerComponent` 均已删除，控制面组件迁入 `worker/Control`；
 实例移除回调支持同步注销并等待在途调用，避免 TaskExecutor 析构竞态。最终 Debug 构建通过、全量测试 55/55 通过，
 Standards/Spec 双轴复审无剩余 findings。
+
+## 审查报告整改（批次 A）
+
+依据 `docs/DCP_R01-R06已完成模块专项审查报告_073101_v2.md`（核查 2 P0 + 18 P1/P2 全部属实），对 R01-R06 遗留问题整改。批次 A（R07 前可靠性修复）已完成：
+
+| 项 | 内容 | commit |
+|---|---|---|
+| C01 | `InvokeCallbackNoThrow` 公共回调安全模板（catch... + ERRLOG，供 R03-R06 复用） | `4a13343` |
+| A01 | ms-gsl 离线依赖闭包（stduuid 传递依赖 ms-gsl/4.0.0，补 source archive；空 CONAN_HOME 验证待离线环境） | `77f048d` |
+| A02 | TaskService Ready Gate（P0：启动期 RPC 已监听但子模块未 Ready 的竞态） | `98aa7bb` |
+| A03 | PluginManager 实例移除回调 RAII + 异常隔离（P0 死锁：异常致计数不减永久等待） | `64c590f` |
+| A04 | TaskCapacity Acquire/Release 回调 noexcept（析构路径异常致 std::terminate） | `64c590f` |
+| A05 | TaskCoordinator startExecution/event/unhealthy 回调隔离（startExecution 异常 FailTask+释放 permit+notify） | `64c590f` |
+| A06 | 同 job 并发 single-flight 容量（重试不再额外占容量槽） | `f5a9e27` |
+| A07 | 删 WorkerApp 重复 TaskExecutor.Stop | `cf8c50d` |
+| A08 | 测试 CMake 旧 include 路径（ModelHost/Registration） | `cf8c50d` |
+| R03-02/R04-03 | PluginRegistrationService/PluginDirectory 回调异常隔离 | `64c590f` |
+
+全量 56/56 通过（`ModelHostWorkerRegistrationTest` flaky 待稳定）。R01-R06 阻断 R07 的 P0/P1 问题已清除。
+
+剩余（R07 前置 / 收尾）：
+- **批次 B（Proto 解耦，R07 前置）**：B01 Task 内部类型（TaskExecutor 不依赖 worker_execution.pb.h）、B02 PluginManager 内部类型（不暴露 Plugin Proto）。
+- **C 收尾（并入 R10/R11）**：C02 活跃文档旧名、C03 SDK 归属、C04 Host ID 冲突迁移、C05 身份收口（capabilities 去重/pluginId>0/ResolveModelRouteKey）、C06 版本号单一权威、C07 回调 setter 冻结、C08 PluginManager 生命周期、C09 Stop 终态事件、C10 C0 状态。
