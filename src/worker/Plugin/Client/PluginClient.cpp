@@ -10,10 +10,59 @@
 
 #include <brpc/controller.h>
 
+#include "Protocol/StructJson.h"
+
 namespace dcp {
 namespace {
 
 constexpr char kBrpcProtocol[] = "baidu_std";
+
+/**
+ * @brief 将 Plugin 协议 ExecutionState 映射为内部 TaskExecutionState
+ */
+TaskExecutionState MapExecutionState(dcp::plugin::v1::ExecutionState state)
+{
+    switch (state) {
+        case dcp::plugin::v1::EXECUTION_STATE_PENDING:
+            return TaskExecutionState::kPending;
+        case dcp::plugin::v1::EXECUTION_STATE_RUNNING:
+            return TaskExecutionState::kRunning;
+        case dcp::plugin::v1::EXECUTION_STATE_SUCCEEDED:
+            return TaskExecutionState::kSucceeded;
+        case dcp::plugin::v1::EXECUTION_STATE_FAILED:
+            return TaskExecutionState::kFailed;
+        case dcp::plugin::v1::EXECUTION_STATE_UNSPECIFIED:
+        default:
+            return TaskExecutionState::kUnspecified;
+    }
+}
+
+/**
+ * @brief 将协议 OperationCode 映射为内部 ResultCode
+ */
+ResultCode MapResultCode(dcp::v1::OperationCode code)
+{
+    switch (code) {
+        case dcp::v1::OPERATION_CODE_OK:
+            return ResultCode::kOk;
+        case dcp::v1::OPERATION_CODE_INVALID_ARGUMENT:
+            return ResultCode::kInvalidArgument;
+        case dcp::v1::OPERATION_CODE_NOT_FOUND:
+            return ResultCode::kNotFound;
+        case dcp::v1::OPERATION_CODE_ALREADY_EXISTS:
+            return ResultCode::kAlreadyExists;
+        case dcp::v1::OPERATION_CODE_UNAVAILABLE:
+            return ResultCode::kUnavailable;
+        case dcp::v1::OPERATION_CODE_TIMEOUT:
+            return ResultCode::kTimeout;
+        case dcp::v1::OPERATION_CODE_INTERNAL_ERROR:
+            return ResultCode::kInternalError;
+        case dcp::v1::OPERATION_CODE_NOT_SUPPORTED:
+            return ResultCode::kNotSupported;
+        default:
+            return ResultCode::kInternalError;
+    }
+}
 
 }  // namespace
 
@@ -44,57 +93,80 @@ PluginRpcResult PluginClient::Handshake(const PluginRoute& route, std::chrono::m
     return ControllerResult(controller);
 }
 
-PluginRpcResult PluginClient::CalculateExecution(const PluginRoute& route, const std::string& payloadJson,
-                                                 dcp::plugin::v1::CalculateExecutionResponse* response)
+PluginCalculationResult PluginClient::CalculateExecution(const PluginRoute& route, const std::string& payloadJson)
 {
-    PluginRpcResult result;
-    const auto channelEntry = GetChannel(route, &result);
+    PluginRpcResult rpc;
+    const auto channelEntry = GetChannel(route, &rpc);
     if (!channelEntry) {
-        return result;
+        return {PluginInvocationStatus::kTransportFailure, {ResultCode::kUnavailable, rpc.errorMessage}, {}};
     }
     dcp::plugin::v1::CalculateExecutionRequest request;
     request.set_route_key(route.routeKey);
     request.set_instance_id(route.instanceId);
     request.set_payload_json(payloadJson);
+    dcp::plugin::v1::CalculateExecutionResponse response;
     brpc::Controller controller;
-    channelEntry->stub->CalculateExecution(&controller, &request, response, nullptr);
-    return ControllerResult(controller);
+    channelEntry->stub->CalculateExecution(&controller, &request, &response, nullptr);
+    if (controller.Failed()) {
+        return {PluginInvocationStatus::kTransportFailure, {ResultCode::kUnavailable, controller.ErrorText()}, {}};
+    }
+    const PluginInvocationStatus status =
+        response.status().code() == dcp::v1::OPERATION_CODE_OK ? PluginInvocationStatus::kSucceeded
+                                                                : PluginInvocationStatus::kRejected;
+    return {status, {MapResultCode(response.status().code()), response.status().message()},
+            StructToJsonString(response.result())};
 }
 
-PluginRpcResult PluginClient::StartExecution(const PluginRoute& route, const std::string& jobId,
-                                             const std::string& payloadJson,
-                                             dcp::plugin::v1::StartExecutionResponse* response)
+PluginStartResult PluginClient::StartExecution(const PluginRoute& route, const std::string& jobId,
+                                               const std::string& payloadJson)
 {
-    PluginRpcResult result;
-    const auto channelEntry = GetChannel(route, &result);
+    PluginRpcResult rpc;
+    const auto channelEntry = GetChannel(route, &rpc);
     if (!channelEntry) {
-        return result;
+        return {false, rpc.errorMessage, {}};
     }
     dcp::plugin::v1::StartExecutionRequest request;
     request.set_job_id(jobId);
     request.set_route_key(route.routeKey);
     request.set_instance_id(route.instanceId);
     request.set_payload_json(payloadJson);
+    dcp::plugin::v1::StartExecutionResponse response;
     brpc::Controller controller;
-    channelEntry->stub->StartExecution(&controller, &request, response, nullptr);
-    return ControllerResult(controller);
+    channelEntry->stub->StartExecution(&controller, &request, &response, nullptr);
+    if (controller.Failed()) {
+        return {false, controller.ErrorText(), {}};
+    }
+    return {true, {}, {MapResultCode(response.status().code()), response.status().message()}};
 }
 
-PluginRpcResult PluginClient::GetExecution(const PluginRoute& route, const std::string& jobId,
-                                           dcp::plugin::v1::GetExecutionResponse* response)
+PluginQueryResult PluginClient::GetExecution(const PluginRoute& route, const std::string& jobId)
 {
-    PluginRpcResult result;
-    const auto channelEntry = GetChannel(route, &result);
+    PluginRpcResult rpc;
+    const auto channelEntry = GetChannel(route, &rpc);
     if (!channelEntry) {
-        return result;
+        return {false, rpc.errorMessage, {}, {}, TaskExecutionState::kUnspecified, 0, {}, {}};
     }
     dcp::plugin::v1::GetExecutionRequest request;
     request.set_job_id(jobId);
     request.set_route_key(route.routeKey);
     request.set_instance_id(route.instanceId);
+    dcp::plugin::v1::GetExecutionResponse response;
     brpc::Controller controller;
-    channelEntry->stub->GetExecution(&controller, &request, response, nullptr);
-    return ControllerResult(controller);
+    channelEntry->stub->GetExecution(&controller, &request, &response, nullptr);
+    if (controller.Failed()) {
+        return {false, controller.ErrorText(), {}, {}, TaskExecutionState::kUnspecified, 0, {}, {}};
+    }
+    PluginQueryResult result;
+    result.rpcSucceeded = true;
+    result.status = {MapResultCode(response.status().code()), response.status().message()};
+    result.jobId = response.job_id();
+    result.state = MapExecutionState(response.state());
+    result.progressPercent = response.progress_percent();
+    result.resultJson = StructToJsonString(response.result());
+    if (result.state == TaskExecutionState::kFailed) {
+        result.errorMessage = response.status().message();
+    }
+    return result;
 }
 
 PluginRpcResult PluginClient::HealthCheck(const PluginRoute& route, std::chrono::milliseconds timeout,

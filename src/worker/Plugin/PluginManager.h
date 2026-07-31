@@ -22,6 +22,7 @@
 #include "Plugin/Client/PluginClient.h"
 #include "Plugin/Directory/PluginDirectory.h"
 #include "Plugin/Health/PluginHealthMonitor.h"
+#include "Plugin/PluginExecutionTypes.h"
 #include "Plugin/Registration/PluginRegistrationService.h"
 #include "Plugin/Snapshot/PluginSnapshotBuilder.h"
 #include "Plugin/Store/PluginRuntimeStore.h"
@@ -35,20 +36,6 @@ struct PluginManagerOptions
     PluginHealthMonitorOptions health;                   ///< 健康循环策略
     std::int64_t leaseTtlMs = kDefaultPluginLeaseTtlMs;  ///< 注册租约 TTL
     PluginHandshakeOptions handshake;                    ///< 单次反向 Handshake 策略
-};
-
-enum class PluginInvocationStatus
-{
-    kSucceeded,
-    kRouteNotFound,
-    kTransportFailure,
-    kRejected,
-};
-
-struct PluginInvocationResult
-{
-    PluginInvocationStatus status = PluginInvocationStatus::kRejected;
-    std::string message;
 };
 
 /**
@@ -110,14 +97,11 @@ public:
     /** @brief 为 route_key 选择一个精确实例，供异步 Task 固定绑定 */
     std::optional<PluginRoute> SelectRoute(std::string_view routeKey);
     /** @brief 选择 route_key 实例并执行同步计算 */
-    PluginInvocationResult Calculate(std::string_view routeKey, const std::string& payloadJson,
-                                     dcp::plugin::v1::CalculateExecutionResponse* response);
+    PluginCalculationResult Calculate(std::string_view routeKey, const std::string& payloadJson);
     /** @brief 对已固定实例启动异步执行 */
-    PluginRpcResult StartExecution(const PluginRoute& route, const std::string& jobId, const std::string& payloadJson,
-                                   dcp::plugin::v1::StartExecutionResponse* response);
+    PluginStartResult StartExecution(const PluginRoute& route, const std::string& jobId, const std::string& payloadJson);
     /** @brief 对已固定实例查询异步执行 */
-    PluginRpcResult GetExecution(const PluginRoute& route, const std::string& jobId,
-                                 dcp::plugin::v1::GetExecutionResponse* response);
+    PluginQueryResult GetExecution(const PluginRoute& route, const std::string& jobId);
     /** @brief 按固定任务绑定驱逐当前仍匹配的实例 */
     bool Evict(std::string_view routeKey, std::string_view instanceId, const char* reason);
 

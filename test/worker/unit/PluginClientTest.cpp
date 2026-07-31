@@ -103,15 +103,15 @@ TEST_F(PluginClientTest, CallsOnlyTheExplicitTargetAndPopulatesIdentityFields)
     PluginChannelPool channelPool;
     PluginClient client(channelPool);
     dcp::plugin::v1::PluginHandshakeResponse handshakeResponse;
-    dcp::plugin::v1::CalculateExecutionResponse calculateResponse;
-    dcp::plugin::v1::StartExecutionResponse startResponse;
-    dcp::plugin::v1::GetExecutionResponse getResponse;
     dcp::plugin::v1::PluginHealthCheckResponse healthResponse;
 
     EXPECT_TRUE(client.Handshake(m_route, std::chrono::milliseconds(300), &handshakeResponse).succeeded);
-    EXPECT_TRUE(client.CalculateExecution(m_route, R"({"input":1})", &calculateResponse).succeeded);
-    EXPECT_TRUE(client.StartExecution(m_route, "job-1", R"({"input":2})", &startResponse).succeeded);
-    EXPECT_TRUE(client.GetExecution(m_route, "job-1", &getResponse).succeeded);
+    const PluginCalculationResult calculateResult = client.CalculateExecution(m_route, R"({"input":1})");
+    EXPECT_EQ(PluginInvocationStatus::kSucceeded, calculateResult.status);
+    const PluginStartResult startResult = client.StartExecution(m_route, "job-1", R"({"input":2})");
+    EXPECT_TRUE(startResult.rpcSucceeded);
+    const PluginQueryResult getResult = client.GetExecution(m_route, "job-1");
+    EXPECT_TRUE(getResult.rpcSucceeded);
     EXPECT_TRUE(client.HealthCheck(m_route, std::chrono::milliseconds(300), &healthResponse).succeeded);
 
     EXPECT_EQ("host/1001", m_service.handshakeRequest.expected_route_key());

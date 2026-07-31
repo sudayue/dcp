@@ -13,6 +13,7 @@
 #include <brpc/controller.h>
 
 #include "PluginChannelPool.h"
+#include "Plugin/PluginExecutionTypes.h"
 #include "plugin_runtime.pb.h"
 
 namespace dcp {
@@ -37,14 +38,11 @@ public:
     PluginRpcResult Handshake(const PluginRoute& route, std::chrono::milliseconds timeout,
                               dcp::plugin::v1::PluginHandshakeResponse* response);
     /** @brief 对显式实例执行同步计算 */
-    PluginRpcResult CalculateExecution(const PluginRoute& route, const std::string& payloadJson,
-                                       dcp::plugin::v1::CalculateExecutionResponse* response);
+    PluginCalculationResult CalculateExecution(const PluginRoute& route, const std::string& payloadJson);
     /** @brief 对显式实例启动异步 Execution */
-    PluginRpcResult StartExecution(const PluginRoute& route, const std::string& jobId, const std::string& payloadJson,
-                                   dcp::plugin::v1::StartExecutionResponse* response);
+    PluginStartResult StartExecution(const PluginRoute& route, const std::string& jobId, const std::string& payloadJson);
     /** @brief 从显式实例查询异步 Execution */
-    PluginRpcResult GetExecution(const PluginRoute& route, const std::string& jobId,
-                                 dcp::plugin::v1::GetExecutionResponse* response);
+    PluginQueryResult GetExecution(const PluginRoute& route, const std::string& jobId);
     /** @brief 对显式实例执行健康探测 */
     PluginRpcResult HealthCheck(const PluginRoute& route, std::chrono::milliseconds timeout,
                                 dcp::plugin::v1::PluginHealthCheckResponse* response);

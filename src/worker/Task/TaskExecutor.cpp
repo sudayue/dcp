@@ -11,8 +11,66 @@
 #include <nlohmann/json.hpp>
 
 #include "Protocol/ProtocolValidation.h"
+#include "Protocol/StructJson.h"
 
 namespace dcp {
+namespace {
+
+/**
+ * @brief 将内部 ResultCode 映射回协议层 OperationCode
+ */
+dcp::v1::OperationCode MapToProtoOperationCode(ResultCode code)
+{
+    switch (code) {
+        case ResultCode::kOk:
+            return dcp::v1::OPERATION_CODE_OK;
+        case ResultCode::kInvalidArgument:
+            return dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
+        case ResultCode::kNotFound:
+            return dcp::v1::OPERATION_CODE_NOT_FOUND;
+        case ResultCode::kAlreadyExists:
+            return dcp::v1::OPERATION_CODE_ALREADY_EXISTS;
+        case ResultCode::kUnavailable:
+            return dcp::v1::OPERATION_CODE_UNAVAILABLE;
+        case ResultCode::kTimeout:
+            return dcp::v1::OPERATION_CODE_TIMEOUT;
+        case ResultCode::kInternalError:
+            return dcp::v1::OPERATION_CODE_INTERNAL_ERROR;
+        case ResultCode::kNotSupported:
+            return dcp::v1::OPERATION_CODE_NOT_SUPPORTED;
+    }
+    return dcp::v1::OPERATION_CODE_INTERNAL_ERROR;
+}
+
+/**
+ * @brief 将内部 TaskExecutionState 映射回 Plugin 协议 ExecutionState
+ *
+ * B02 过渡期：ExecutionQueryResult 仍持有 Plugin Proto 枚举，B01 内部化后此映射删除。
+ */
+dcp::plugin::v1::ExecutionState MapToProtoExecutionState(TaskExecutionState state)
+{
+    switch (state) {
+        case TaskExecutionState::kPending:
+            return dcp::plugin::v1::EXECUTION_STATE_PENDING;
+        case TaskExecutionState::kRunning:
+            return dcp::plugin::v1::EXECUTION_STATE_RUNNING;
+        case TaskExecutionState::kSucceeded:
+            return dcp::plugin::v1::EXECUTION_STATE_SUCCEEDED;
+        case TaskExecutionState::kFailed:
+            return dcp::plugin::v1::EXECUTION_STATE_FAILED;
+        case TaskExecutionState::kUnspecified:
+        default:
+            return dcp::plugin::v1::EXECUTION_STATE_UNSPECIFIED;
+    }
+}
+
+void WriteProtoStatus(const ResultStatus& status, dcp::v1::OperationStatus* out)
+{
+    out->set_code(MapToProtoOperationCode(status.code));
+    out->set_message(status.message);
+}
+
+}  // namespace
 
 TaskExecutor::TaskExecutor(PluginManager& pluginManager, TaskExecutorOptions options)
     : m_pluginManager(pluginManager), m_taskCapacity(options.maxTasks)
@@ -98,24 +156,14 @@ WorkerExecutionFailureReason TaskExecutor::CalculateTask(const dcp::v1::Calculat
         response->mutable_status()->set_message("Worker 任务容量已满");
         return WorkerExecutionFailureReason::kCapacityExhausted;
     }
-    dcp::plugin::v1::CalculateExecutionResponse pluginResponse;
-    const PluginInvocationResult result =
-        m_pluginManager.Calculate(request.route_key(), request.payload_json(), &pluginResponse);
-    switch (result.status) {
-        case PluginInvocationStatus::kRouteNotFound:
-            response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_NOT_FOUND);
-            response->mutable_status()->set_message(result.message);
-            return WorkerExecutionFailureReason::kRejected;
-        case PluginInvocationStatus::kTransportFailure:
-            response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
-            response->mutable_status()->set_message("Plugin 同步执行 RPC 失败: " + result.message);
-            return WorkerExecutionFailureReason::kRejected;
-        case PluginInvocationStatus::kRejected:
-        case PluginInvocationStatus::kSucceeded:
-            break;
+    const PluginCalculationResult result = m_pluginManager.Calculate(request.route_key(), request.payload_json());
+    if (result.status == PluginInvocationStatus::kTransportFailure) {
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
+        response->mutable_status()->set_message("Plugin 同步执行 RPC 失败: " + result.pluginStatus.message);
+        return WorkerExecutionFailureReason::kRejected;
     }
-    response->mutable_status()->CopyFrom(pluginResponse.status());
-    response->mutable_result()->CopyFrom(pluginResponse.result());
+    WriteProtoStatus(result.pluginStatus, response->mutable_status());
+    ParseJsonToStruct(result.resultJson, response->mutable_result());
     return result.status == PluginInvocationStatus::kSucceeded ? WorkerExecutionFailureReason::kNone
                                                                : WorkerExecutionFailureReason::kRejected;
 }
@@ -163,39 +211,36 @@ ExecutionStartDispatchResult TaskExecutor::DispatchStartExecution(const PluginEx
                                                                   const std::string& jobId,
                                                                   const std::string& payloadJson)
 {
-    dcp::plugin::v1::StartExecutionResponse response;
-    const PluginRpcResult rpcResult =
-        m_pluginManager.StartExecution(ToPluginRoute(target), jobId, payloadJson, &response);
-    if (!rpcResult.succeeded) {
-        return {ExecutionStartDispatchStatus::kUncertain, rpcResult.errorMessage};
+    const PluginStartResult result = m_pluginManager.StartExecution(ToPluginRoute(target), jobId, payloadJson);
+    if (!result.rpcSucceeded) {
+        return {ExecutionStartDispatchStatus::kUncertain, result.rpcErrorMessage};
     }
-    if (response.status().code() != dcp::v1::OPERATION_CODE_OK) {
-        return {ExecutionStartDispatchStatus::kRejected, response.status().message()};
+    if (result.status.code != ResultCode::kOk) {
+        return {ExecutionStartDispatchStatus::kRejected, result.status.message};
     }
-    return {ExecutionStartDispatchStatus::kAccepted, response.status().message()};
+    return {ExecutionStartDispatchStatus::kAccepted, result.status.message};
 }
 
 ExecutionQueryResult TaskExecutor::DispatchGetExecution(const PluginExecutionTarget& target, const std::string& jobId)
 {
+    const PluginQueryResult plugin = m_pluginManager.GetExecution(ToPluginRoute(target), jobId);
     ExecutionQueryResult result;
-    dcp::plugin::v1::GetExecutionResponse response;
-    const PluginRpcResult rpcResult = m_pluginManager.GetExecution(ToPluginRoute(target), jobId, &response);
-    if (!rpcResult.succeeded) {
+    if (!plugin.rpcSucceeded) {
         return result;
     }
-    if (response.status().code() == dcp::v1::OPERATION_CODE_NOT_FOUND) {
+    if (plugin.status.code == ResultCode::kNotFound) {
         result.status = ExecutionQueryStatus::kNotFound;
         return result;
     }
-    if (response.status().code() != dcp::v1::OPERATION_CODE_OK) {
+    if (plugin.status.code != ResultCode::kOk) {
         return result;
     }
     result.status = ExecutionQueryStatus::kFound;
-    result.state = response.state();
-    result.progressPercent = response.progress_percent();
-    result.result.CopyFrom(response.result());
-    if (response.state() == dcp::plugin::v1::EXECUTION_STATE_FAILED) {
-        result.errorMessage = response.status().message();
+    result.state = MapToProtoExecutionState(plugin.state);
+    result.progressPercent = plugin.progressPercent;
+    ParseJsonToStruct(plugin.resultJson, &result.result);
+    if (plugin.state == TaskExecutionState::kFailed) {
+        result.errorMessage = plugin.status.message;
     }
     return result;
 }

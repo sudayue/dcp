@@ -151,44 +151,35 @@ std::optional<PluginRoute> PluginManager::SelectRoute(std::string_view routeKey)
     return m_directory.SelectByRouteKey(std::string(routeKey));
 }
 
-PluginInvocationResult PluginManager::Calculate(std::string_view routeKey, const std::string& payloadJson,
-                                                dcp::plugin::v1::CalculateExecutionResponse* response)
+PluginCalculationResult PluginManager::Calculate(std::string_view routeKey, const std::string& payloadJson)
 {
-    if (response == nullptr) {
-        return {PluginInvocationStatus::kRejected, "Plugin 同步执行响应不能为空"};
-    }
     const auto route = SelectRoute(routeKey);
     if (!route.has_value()) {
-        return {PluginInvocationStatus::kRouteNotFound, "route_key 无可用 Plugin 实例"};
+        return {PluginInvocationStatus::kRouteNotFound, {ResultCode::kNotFound, "route_key 无可用 Plugin 实例"}, {}};
     }
-    const PluginRpcResult rpcResult = m_client.CalculateExecution(*route, payloadJson, response);
-    if (!rpcResult.succeeded) {
+    PluginCalculationResult result = m_client.CalculateExecution(*route, payloadJson);
+    if (result.status == PluginInvocationStatus::kTransportFailure) {
         m_directory.RecordHealthFailure(route->Snapshot(), m_failureThreshold);
-        return {PluginInvocationStatus::kTransportFailure, rpcResult.errorMessage};
+    } else {
+        m_directory.RecordHealthSuccess(route->Snapshot());
     }
-    m_directory.RecordHealthSuccess(route->Snapshot());
-    if (response->status().code() != dcp::v1::OPERATION_CODE_OK) {
-        return {PluginInvocationStatus::kRejected, response->status().message()};
-    }
-    return {PluginInvocationStatus::kSucceeded, response->status().message()};
+    return result;
 }
 
-PluginRpcResult PluginManager::StartExecution(const PluginRoute& route, const std::string& jobId,
-                                              const std::string& payloadJson,
-                                              dcp::plugin::v1::StartExecutionResponse* response)
+PluginStartResult PluginManager::StartExecution(const PluginRoute& route, const std::string& jobId,
+                                                const std::string& payloadJson)
 {
-    const PluginRpcResult result = m_client.StartExecution(route, jobId, payloadJson, response);
-    if (result.succeeded) {
+    PluginStartResult result = m_client.StartExecution(route, jobId, payloadJson);
+    if (result.rpcSucceeded) {
         m_directory.RecordHealthSuccess(route.Snapshot());
     }
     return result;
 }
 
-PluginRpcResult PluginManager::GetExecution(const PluginRoute& route, const std::string& jobId,
-                                            dcp::plugin::v1::GetExecutionResponse* response)
+PluginQueryResult PluginManager::GetExecution(const PluginRoute& route, const std::string& jobId)
 {
-    const PluginRpcResult result = m_client.GetExecution(route, jobId, response);
-    if (result.succeeded) {
+    PluginQueryResult result = m_client.GetExecution(route, jobId);
+    if (result.rpcSucceeded) {
         m_directory.RecordHealthSuccess(route.Snapshot());
     }
     return result;

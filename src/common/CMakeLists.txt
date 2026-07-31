@@ -73,6 +73,7 @@ target_link_libraries(dcp_protocol PUBLIC protobuf::libprotobuf)
 add_library(dcp_protocol_validation STATIC
     Protocol/PluginDescriptorValidation.cpp
     Protocol/ProtocolValidation.cpp
+    Protocol/StructJson.cpp
 )
 add_library(dcp::protocol_validation ALIAS dcp_protocol_validation)
 target_include_directories(dcp_protocol_validation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

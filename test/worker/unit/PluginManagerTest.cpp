@@ -18,6 +18,7 @@
 
 #include "Identity/Uuid.h"
 #include "Plugin/PluginManager.h"
+#include "Protocol/StructJson.h"
 #include "plugins/PluginConstants.h"
 
 namespace dcp {
@@ -156,10 +157,11 @@ TEST(PluginManagerTest, OwnsRegistrationExecutionSnapshotAndStopLifecycle)
     manager.RegistrationService().RegisterPlugin(nullptr, &request, &registerResponse, nullptr);
 
     ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, registerResponse.status().code());
-    dcp::plugin::v1::CalculateExecutionResponse calculateResponse;
-    const PluginInvocationResult invocation = manager.Calculate("host/1001", R"({"value":7})", &calculateResponse);
+    const PluginCalculationResult invocation = manager.Calculate("host/1001", R"({"value":7})");
     EXPECT_EQ(PluginInvocationStatus::kSucceeded, invocation.status);
-    EXPECT_EQ(R"({"value":7})", calculateResponse.result().fields().at("payload").string_value());
+    google::protobuf::Struct invocationResult;
+    ASSERT_TRUE(ParseJsonToStruct(invocation.resultJson, &invocationResult));
+    EXPECT_EQ(R"({"value":7})", invocationResult.fields().at("payload").string_value());
     const WorkerPluginProjection projection = manager.CaptureProjection();
     ASSERT_EQ(1U, projection.plugins.size());
     EXPECT_EQ("host/1001", projection.plugins.front().route_key());
