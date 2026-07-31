@@ -1,22 +1,22 @@
 /**
- * @file WorkerExecutionServiceImpl.cpp
+ * @file TaskService.cpp
  * @brief Master 到 Worker 的异步任务 RPC 适配层实现
  */
 
-#include "WorkerExecutionServiceImpl.h"
+#include "TaskService.h"
 
 #include <utility>
 
 #include <brpc/closure_guard.h>
 
-#include "WorkerComponent.h"
+#include "Task/TaskExecutor.h"
 
 namespace dcp {
 namespace {
 
 /**
  * @brief 将 Worker 业务状态映射为结构化失败原因
- * @param reason WorkerComponent 返回的类型化失败原因
+ * @param reason TaskExecutor 返回的类型化失败原因
  * @return 协议层失败原因；成功状态返回未指定
  */
 dcp::v1::WorkerFailureReason MapFailureReason(WorkerExecutionFailureReason reason)
@@ -36,20 +36,19 @@ dcp::v1::WorkerFailureReason MapFailureReason(WorkerExecutionFailureReason reaso
 
 }  // namespace
 
-WorkerExecutionServiceImpl::WorkerExecutionServiceImpl(WorkerComponent* workerComponent, std::string workerInstanceId)
-    : m_workerComponent(workerComponent), m_workerInstanceId(std::move(workerInstanceId))
+TaskService::TaskService(TaskExecutor* taskExecutor, std::string workerInstanceId)
+    : m_taskExecutor(taskExecutor), m_workerInstanceId(std::move(workerInstanceId))
 {
 }
 
-void WorkerExecutionServiceImpl::StartTask(google::protobuf::RpcController* controller,
-                                           const dcp::v1::StartTaskRequest* request,
-                                           dcp::v1::StartTaskResponse* response, google::protobuf::Closure* done)
+void TaskService::StartTask(google::protobuf::RpcController* controller, const dcp::v1::StartTaskRequest* request,
+                            dcp::v1::StartTaskResponse* response, google::protobuf::Closure* done)
 {
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
-    if (m_workerComponent == nullptr || request == nullptr) {
+    if (m_taskExecutor == nullptr || request == nullptr) {
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_INTERNAL_ERROR);
-        response->mutable_status()->set_message("WorkerComponent 未初始化");
+        response->mutable_status()->set_message("TaskExecutor 未初始化");
         response->set_failure_reason(dcp::v1::WORKER_FAILURE_REASON_INTERNAL);
         return;
     }
@@ -58,18 +57,17 @@ void WorkerExecutionServiceImpl::StartTask(google::protobuf::RpcController* cont
         response->set_failure_reason(failureReason);
         return;
     }
-    response->set_failure_reason(MapFailureReason(m_workerComponent->StartTask(*request, response)));
+    response->set_failure_reason(MapFailureReason(m_taskExecutor->StartTask(*request, response)));
 }
 
-void WorkerExecutionServiceImpl::GetTask(google::protobuf::RpcController* controller,
-                                         const dcp::v1::GetTaskRequest* request, dcp::v1::GetTaskResponse* response,
-                                         google::protobuf::Closure* done)
+void TaskService::GetTask(google::protobuf::RpcController* controller, const dcp::v1::GetTaskRequest* request,
+                          dcp::v1::GetTaskResponse* response, google::protobuf::Closure* done)
 {
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
-    if (m_workerComponent == nullptr || request == nullptr) {
+    if (m_taskExecutor == nullptr || request == nullptr) {
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_INTERNAL_ERROR);
-        response->mutable_status()->set_message("WorkerComponent 未初始化");
+        response->mutable_status()->set_message("TaskExecutor 未初始化");
         response->set_failure_reason(dcp::v1::WORKER_FAILURE_REASON_INTERNAL);
         return;
     }
@@ -78,19 +76,18 @@ void WorkerExecutionServiceImpl::GetTask(google::protobuf::RpcController* contro
         response->set_failure_reason(failureReason);
         return;
     }
-    response->set_failure_reason(MapFailureReason(m_workerComponent->GetTask(*request, response)));
+    response->set_failure_reason(MapFailureReason(m_taskExecutor->GetTask(*request, response)));
 }
 
-void WorkerExecutionServiceImpl::CalculateTask(google::protobuf::RpcController* controller,
-                                               const dcp::v1::CalculateTaskRequest* request,
-                                               dcp::v1::CalculateTaskResponse* response,
-                                               google::protobuf::Closure* done)
+void TaskService::CalculateTask(google::protobuf::RpcController* controller,
+                                const dcp::v1::CalculateTaskRequest* request, dcp::v1::CalculateTaskResponse* response,
+                                google::protobuf::Closure* done)
 {
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
-    if (m_workerComponent == nullptr || request == nullptr) {
+    if (m_taskExecutor == nullptr || request == nullptr) {
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_INTERNAL_ERROR);
-        response->mutable_status()->set_message("WorkerComponent 未初始化");
+        response->mutable_status()->set_message("TaskExecutor 未初始化");
         response->set_failure_reason(dcp::v1::WORKER_FAILURE_REASON_INTERNAL);
         return;
     }
@@ -99,12 +96,11 @@ void WorkerExecutionServiceImpl::CalculateTask(google::protobuf::RpcController* 
         response->set_failure_reason(failureReason);
         return;
     }
-    response->set_failure_reason(MapFailureReason(m_workerComponent->CalculateTask(*request, response)));
+    response->set_failure_reason(MapFailureReason(m_taskExecutor->CalculateTask(*request, response)));
 }
 
-bool WorkerExecutionServiceImpl::ValidateWorkerInstance(const std::string& expectedWorkerInstanceId,
-                                                        dcp::v1::OperationStatus& status,
-                                                        dcp::v1::WorkerFailureReason* failureReason) const
+bool TaskService::ValidateWorkerInstance(const std::string& expectedWorkerInstanceId, dcp::v1::OperationStatus& status,
+                                         dcp::v1::WorkerFailureReason* failureReason) const
 {
     if (expectedWorkerInstanceId.empty()) {
         status.set_code(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT);

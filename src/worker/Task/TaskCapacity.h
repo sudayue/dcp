@@ -1,10 +1,10 @@
 /**
- * @file ExecutionCapacity.h
+ * @file TaskCapacity.h
  * @brief Worker 同步与异步执行共享容量
  */
 
-#ifndef DCP_WORKER_TASK_EXECUTION_CAPACITY_H
-#define DCP_WORKER_TASK_EXECUTION_CAPACITY_H
+#ifndef DCP_WORKER_TASK_TASK_CAPACITY_H
+#define DCP_WORKER_TASK_TASK_CAPACITY_H
 
 #include <cstddef>
 #include <cstdint>
@@ -25,20 +25,20 @@ struct LoadSnapshot
 
 class ExecutionPermit;
 
-class ExecutionCapacity
+class TaskCapacity
 {
 public:
     using LoadChangedCallback = std::function<void(const LoadSnapshot&)>;
 
     /** @brief 创建固定上限的共享执行容量 @param maxTasks 最大同时执行任务数 */
-    explicit ExecutionCapacity(std::size_t maxTasks);
+    explicit TaskCapacity(std::size_t maxTasks);
     /** @brief 销毁容量句柄；已发 Permit 通过共享控制块继续安全释放 */
-    ~ExecutionCapacity() = default;
+    ~TaskCapacity() = default;
 
     /** @brief 禁止复制容量所有权 */
-    ExecutionCapacity(const ExecutionCapacity&) = delete;
+    TaskCapacity(const TaskCapacity&) = delete;
     /** @brief 禁止复制赋值容量所有权 */
-    ExecutionCapacity& operator=(const ExecutionCapacity&) = delete;
+    TaskCapacity& operator=(const TaskCapacity&) = delete;
 
     /** @brief 尝试获取一个执行 Permit @return 容量不足或关闭时返回空 */
     std::optional<ExecutionPermit> TryAcquire();
@@ -94,14 +94,14 @@ public:
     void Release();
 
 private:
-    /** @brief 由 ExecutionCapacity 创建有效 Permit */
-    explicit ExecutionPermit(std::shared_ptr<ExecutionCapacity::ControlBlock> control);
+    /** @brief 由 TaskCapacity 创建有效 Permit */
+    explicit ExecutionPermit(std::shared_ptr<TaskCapacity::ControlBlock> control);
 
-    std::shared_ptr<ExecutionCapacity::ControlBlock> m_control;
+    std::shared_ptr<TaskCapacity::ControlBlock> m_control;
 
-    friend class ExecutionCapacity;
+    friend class TaskCapacity;
 };
 
 }  // namespace dcp
 
-#endif  // DCP_WORKER_TASK_EXECUTION_CAPACITY_H
+#endif  // DCP_WORKER_TASK_TASK_CAPACITY_H

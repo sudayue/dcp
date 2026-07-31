@@ -9,7 +9,7 @@ DCP 使用 Master + Worker + Plugin Process 三层架构：
 | Master | 接收北向 HTTP 请求，维护外部 Job 投影，按 `route_key` 选择 Worker |
 | Worker | 接收插件注册，反向 Handshake，维护租约与实例路由，协调同步和异步执行 |
 | Plugin Process | 实现 `PluginRuntimeService`，封装算法并主动注册、续租和注销 |
-| Standalone | 同进程组合 Master 路由核心与 WorkerComponent，插件仍是外部进程 |
+| Standalone | 同进程组合 Master 路由核心、PluginManager 与 TaskExecutor，插件仍是外部进程 |
 
 Worker 不扫描、解压或拉起插件进程；插件由 systemd、Kubernetes 或部署脚本管理。
 
@@ -86,7 +86,7 @@ brpc `/vars` 暴露注册、续租、Handshake、健康探测、驱逐、快照�
 | `src/common` | `dcp_protocol`、`dcp_config`、`dcp_log` 等 | 公共 Proto、无业务语义的 YAML 读取和日志 |
 | `src/master` | `dcp_master_core` / `dcp_master` | HTTP Adapter、Worker 目录、作业投影与路由 |
 | `src/worker` | `dcp_worker_core` / `dcp_worker` | 插件注册、租约、任务协调和执行转发 |
-| `src/standalone` | `dcp_standalone_core` / `dcp_standalone` | 进程内组合 Master 路由核心与 WorkerComponent |
+| `src/standalone` | `dcp_standalone_core` / `dcp_standalone` | 进程内组合 Master 路由核心、PluginManager 与 TaskExecutor |
 | `src/plugins/Registration` | `dcp_plugin_registration` | 注册、续租、重注册和条件注销会话 |
 | `src/plugins/ModelHost` | `dcp_model_host` | C ABI 模型加载和 Plugin Runtime 宿主 |
 | `src/plugins/Host` | `dcp_plugin_host` | IPlugin 动态库宿主 |
@@ -109,12 +109,14 @@ brpc `/vars` 暴露注册、续租、Handshake、健康探测、驱逐、快照�
 | PluginRuntimeStore | `worker/Plugin/Store/PluginRuntimeStore.*` | 非权威 SQLite 诊断投影、错误与失败指标 |
 | PluginSnapshotBuilder | `worker/Plugin/Snapshot/PluginSnapshotBuilder.*` | 从实时 Directory 的一次捕获构建 Worker 插件投影 |
 | PluginManager | `worker/Plugin/PluginManager.*` | Plugin 子组件所有权、生命周期、失效事务和统一 Runtime 调用入口 |
-| ExecutionCapacity | `worker/Task/ExecutionCapacity.*` | 同步/异步执行共享 Permit 与一致负载快照 |
+| TaskCapacity | `worker/Task/TaskCapacity.*` | 同步/异步执行共享 Permit 与一致负载快照 |
 | TaskCoordinator | `worker/Task/TaskCoordinator.*` | 固定插件实例、任务状态机、有界保留和有限并发轮询 |
-| WorkerComponent | `worker/WorkerComponent.*` | R06 前组合 PluginManager 与 TaskCoordinator 的兼容门面 |
-| WorkerSnapshotState | `worker/Runtime/WorkerSnapshotState.*` | 插件能力与负载的一致性物化快照 |
-| WorkerSnapshotReporter | `worker/Runtime/WorkerSnapshotReporter.*` | 心跳、退避、条件恢复注册和快照重放 |
-| WorkerJobEventDispatcher | `worker/Runtime/WorkerJobEventDispatcher.*` | 有界、非阻塞、终态优先的 JobEvent 投递 |
+| TaskExecutor | `worker/Task/TaskExecutor.*` | 借用 PluginManager，组合容量、同步调用与异步任务协调 |
+| TaskService | `worker/Task/TaskService.*` | Worker 实例校验和任务 RPC 协议映射的无状态 Adapter |
+| MasterControlClient | `worker/Control/MasterControlClient.*` | Worker 到 Master 的控制面 RPC Adapter |
+| SnapshotState | `worker/Control/SnapshotState.*` | 插件能力与负载的一致性物化快照 |
+| SnapshotReporter | `worker/Control/SnapshotReporter.*` | 心跳、退避、条件恢复注册和快照重放 |
+| JobEventDispatcher | `worker/Control/JobEventDispatcher.*` | 有界、非阻塞、终态优先的 JobEvent 投递 |
 | RegistrationSession | `plugins/Registration/RegistrationSession.*` | 抖动续租、退避重注册和可中断关停 |
 | ExecutionStore | `plugins/Execution/ExecutionStore.*` | Start 幂等、执行状态、并发上限和终态保留 |
 
@@ -126,14 +128,14 @@ Client
   -> WorkerRouter / JobManager：选择并固定 Worker，维护 Job 投影
   -> WorkerClient
   -> WorkerChannelPool
-  -> WorkerExecutionService：校验 expected_worker_instance_id，执行 StartTask / GetTask / CalculateTask
-  -> WorkerComponent + TaskCoordinator：维护容量与固定任务绑定（R06 前兼容门面）
+  -> TaskService：校验 expected_worker_instance_id，执行 StartTask / GetTask / CalculateTask
+  -> TaskExecutor + TaskCoordinator：维护容量与固定任务绑定
   -> PluginManager：选择精确 Plugin 实例并统一调用 Runtime
   -> PluginRuntimeService：StartExecution / GetExecution / CalculateExecution
 ```
 
 Standalone 使用相同的 `MasterHttpGateway`、`WorkerRouter` 与 `JobManager`，通过
-`StandaloneWorkerExecution` 调用本地 `WorkerComponent`。
+`StandaloneWorkerExecution` 调用本地 `TaskExecutor`，其借用由 `StandaloneApp` 独立持有的 `PluginManager`。
 
 ### Worker 生命周期与后台预算
 

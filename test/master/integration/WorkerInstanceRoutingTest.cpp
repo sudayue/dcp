@@ -4,10 +4,11 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "Plugin/PluginManager.h"
 #include "Scheduler/WorkerChannelPool.h"
-#include "Service/WorkerExecutionServiceImpl.h"
+#include "Task/TaskExecutor.h"
+#include "Task/TaskService.h"
 #include "Worker/WorkerClient.h"
-#include "WorkerComponent.h"
 
 namespace dcp {
 namespace {
@@ -45,8 +46,9 @@ protected:
         return {"127.0.0.1:" + std::to_string(m_server.listen_address().port), "worker-instance-a"};
     }
 
-    WorkerComponent m_workerComponent;
-    WorkerExecutionServiceImpl m_service{&m_workerComponent, "worker-instance-b"};
+    PluginManager m_pluginManager;
+    TaskExecutor m_taskExecutor{m_pluginManager};
+    TaskService m_service{&m_taskExecutor, "worker-instance-b"};
     brpc::Server m_server;
     std::unique_ptr<WorkerChannelPool> m_channelPool;
     std::unique_ptr<WorkerClient> m_workerClient;

@@ -1,9 +1,9 @@
 /**
- * @file WorkerSnapshotReporter.cpp
+ * @file SnapshotReporter.cpp
  * @brief Worker 一致性快照后台上报器实现
  */
 
-#include "WorkerSnapshotReporter.h"
+#include "SnapshotReporter.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -13,10 +13,9 @@
 
 namespace dcp {
 
-WorkerSnapshotReporter::WorkerSnapshotReporter(std::string endpoint, std::string workerInstanceId,
-                                               WorkerSnapshotReporterOptions options, CaptureFunction capture,
-                                               RegisterWorkerFunction registerWorker,
-                                               ReportWorkerSnapshotFunction reportSnapshot)
+SnapshotReporter::SnapshotReporter(std::string endpoint, std::string workerInstanceId, SnapshotReporterOptions options,
+                                   CaptureFunction capture, RegisterWorkerFunction registerWorker,
+                                   ReportWorkerSnapshotFunction reportSnapshot)
     : m_endpoint(std::move(endpoint)),
       m_workerInstanceId(std::move(workerInstanceId)),
       m_options(std::move(options)),
@@ -30,26 +29,26 @@ WorkerSnapshotReporter::WorkerSnapshotReporter(std::string endpoint, std::string
     m_options.maxBackoff = std::max(m_options.initialBackoff, m_options.maxBackoff);
 }
 
-WorkerSnapshotReporter::~WorkerSnapshotReporter()
+SnapshotReporter::~SnapshotReporter()
 {
     Stop();
 }
 
-bool WorkerSnapshotReporter::Start()
+bool SnapshotReporter::Start()
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     if (m_started) {
         return true;
     }
     m_stopping = false;
-    if (bthread_start_background(&m_bthread, nullptr, &WorkerSnapshotReporter::ReporterRoutine, this) != 0) {
+    if (bthread_start_background(&m_bthread, nullptr, &SnapshotReporter::ReporterRoutine, this) != 0) {
         return false;
     }
     m_started = true;
     return true;
 }
 
-void WorkerSnapshotReporter::Notify()
+void SnapshotReporter::Notify()
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     if (m_stopping) {
@@ -59,7 +58,7 @@ void WorkerSnapshotReporter::Notify()
     m_condition.notify_one();
 }
 
-void WorkerSnapshotReporter::Stop()
+void SnapshotReporter::Stop()
 {
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
@@ -75,25 +74,25 @@ void WorkerSnapshotReporter::Stop()
     m_pending = false;
 }
 
-void WorkerSnapshotReporter::SetPermanentFailureCallback(PermanentFailureCallback callback)
+void SnapshotReporter::SetPermanentFailureCallback(PermanentFailureCallback callback)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     m_permanentFailureCallback = std::move(callback);
 }
 
-void WorkerSnapshotReporter::SetMasterEpochCallback(MasterEpochCallback callback)
+void SnapshotReporter::SetMasterEpochCallback(MasterEpochCallback callback)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     m_masterEpochCallback = std::move(callback);
 }
 
-void* WorkerSnapshotReporter::ReporterRoutine(void* argument)
+void* SnapshotReporter::ReporterRoutine(void* argument)
 {
-    static_cast<WorkerSnapshotReporter*>(argument)->Run();
+    static_cast<SnapshotReporter*>(argument)->Run();
     return nullptr;
 }
 
-void WorkerSnapshotReporter::Run()
+void SnapshotReporter::Run()
 {
     std::optional<dcp::v1::ReportWorkerSnapshotRequest> retrySnapshot;
     std::chrono::milliseconds backoff = m_options.initialBackoff;
@@ -126,14 +125,14 @@ void WorkerSnapshotReporter::Run()
         dcp::v1::ReportWorkerSnapshotResponse response;
         m_reportSnapshot(*retrySnapshot, &response);
         dcp::v1::ReportWorkerSnapshotResponse replayResponse;
-        const WorkerRegistrationRecoveryResult recovery = RecoverWorkerRegistrationAndReplay(
+        const RegistrationRecoveryResult recovery = RecoverRegistrationAndReplay(
             *retrySnapshot, response, m_endpoint, m_workerInstanceId, m_registerWorker, m_reportSnapshot,
             [this]() {
                 std::lock_guard<bthread::Mutex> lock(m_mutex);
                 return m_stopping;
             },
             &replayResponse);
-        if (recovery.status == WorkerRegistrationRecoveryStatus::kRecovered) {
+        if (recovery.status == RegistrationRecoveryStatus::kRecovered) {
             PublishMasterEpoch(recovery.masterEpoch);
             if (!recovery.snapshotReplayed) {
                 return;
@@ -145,9 +144,9 @@ void WorkerSnapshotReporter::Run()
                 return;
             }
         }
-        if (recovery.status == WorkerRegistrationRecoveryStatus::kEndpointOccupied ||
-            recovery.status == WorkerRegistrationRecoveryStatus::kSessionConflict ||
-            recovery.status == WorkerRegistrationRecoveryStatus::kInvalidSnapshot) {
+        if (recovery.status == RegistrationRecoveryStatus::kEndpointOccupied ||
+            recovery.status == RegistrationRecoveryStatus::kSessionConflict ||
+            recovery.status == RegistrationRecoveryStatus::kInvalidSnapshot) {
             PublishPermanentFailure(response.status().message());
             return;
         }
@@ -166,7 +165,7 @@ void WorkerSnapshotReporter::Run()
     }
 }
 
-bool WorkerSnapshotReporter::WaitInterruptibly(std::chrono::milliseconds duration)
+bool SnapshotReporter::WaitInterruptibly(std::chrono::milliseconds duration)
 {
     if (duration <= std::chrono::milliseconds(0)) {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
@@ -180,7 +179,7 @@ bool WorkerSnapshotReporter::WaitInterruptibly(std::chrono::milliseconds duratio
     return m_stopping;
 }
 
-void WorkerSnapshotReporter::PublishPermanentFailure(const std::string& message)
+void SnapshotReporter::PublishPermanentFailure(const std::string& message)
 {
     PermanentFailureCallback callback;
     {
@@ -192,7 +191,7 @@ void WorkerSnapshotReporter::PublishPermanentFailure(const std::string& message)
     }
 }
 
-void WorkerSnapshotReporter::PublishMasterEpoch(const std::string& masterEpoch)
+void SnapshotReporter::PublishMasterEpoch(const std::string& masterEpoch)
 {
     if (masterEpoch.empty()) {
         return;

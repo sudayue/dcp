@@ -2,19 +2,20 @@
  * @file StandaloneApp.h
  * @brief 单机模式应用（统一架构）
  *
- * 复用 Master 的 WorkerRouter/JobManager 与 WorkerComponent，实现本地执行与查询。
+ * 复用 Master 的 WorkerRouter/JobManager 与 TaskExecutor，实现本地执行与查询。
  *
  * @section standalone_unified 统一架构
  *
  * StandaloneApp 本质上是 Master + Worker 同进程组合：
  * - 复用 WorkerRouter 与 JobManager 的同步、异步路由语义
- * - 通过进程内回调将路由请求交给 WorkerComponent
- * - 插件通过 RegisterPlugin RPC 自注册到 WorkerComponent
+ * - 通过进程内回调将路由请求交给 TaskExecutor
+ * - 插件通过 RegisterPlugin RPC 自注册到 PluginManager
  *
- * StandaloneApp 唯一持有各组件，并保证进程内 Adapter 和事件回调存续期间 WorkerComponent 有效。
+ * StandaloneApp 唯一持有各组件，并保证进程内 Adapter 和事件回调存续期间 PluginManager 与 TaskExecutor 有效。
  *
  * @see JobManager
- * @see WorkerComponent
+ * @see PluginManager
+ * @see TaskExecutor
  */
 
 #ifndef DCP_STANDALONE_STANDALONE_APP_H
@@ -43,8 +44,9 @@ inline constexpr std::chrono::milliseconds kStandaloneWorkerSnapshotTtl = std::c
 class HttpGateway;
 class JobManager;
 class JobRegistry;
+class PluginManager;
 class StandaloneWorkerExecution;
-class WorkerComponent;
+class TaskExecutor;
 class WorkerDirectory;
 class WorkerRouter;
 class WorkerSessionInvalidator;
@@ -54,7 +56,7 @@ class WorkerSessionInvalidator;
  * @brief 单机模式应用管理器
  *
  * 管理单机模式进程的完整生命周期。
- * 内部组合 WorkerRouter、JobManager 与 WorkerComponent 实现本地执行。
+ * 内部组合 WorkerRouter、JobManager 与 TaskExecutor 实现本地执行。
  */
 class StandaloneApp
 {
@@ -101,7 +103,7 @@ public:
      *
      * 执行流程：
      * 1. 幂等检查：避免重复启动
-     * 2. 创建 WorkerRouter、JobManager 并连接本地 WorkerComponent
+     * 2. 创建 WorkerRouter、JobManager 并连接本地 TaskExecutor
      * 3. 启动 HTTP/RPC Server
      *
      * @return true 启动成功，false 启动失败
@@ -140,7 +142,8 @@ private:
     std::unique_ptr<WorkerDirectory> m_workerDirectory;
     std::unique_ptr<JobRegistry> m_jobRegistry;
     std::unique_ptr<WorkerSessionInvalidator> m_sessionInvalidator;
-    std::unique_ptr<WorkerComponent> m_workerComponent;
+    std::unique_ptr<PluginManager> m_pluginManager;
+    std::unique_ptr<TaskExecutor> m_taskExecutor;
     std::unique_ptr<StandaloneWorkerExecution> m_workerExecution;
     std::unique_ptr<WorkerRouter> m_workerRouter;
     std::unique_ptr<JobManager> m_jobManager;
@@ -148,7 +151,7 @@ private:
     std::unique_ptr<brpc::Server> m_server;
     std::uint64_t m_localSnapshotRevision = 0;
 
-    /// 创建本地 Master 路由核心与 WorkerComponent
+    /// 创建本地 Master 路由核心与 TaskExecutor
     bool InitMasterAndWorker();
     /// 创建 brpc Server 并注册服务
     bool InitServer();

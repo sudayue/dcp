@@ -95,6 +95,13 @@ void PluginManager::SetInstanceRemovedCallback(InstanceRemovedCallback callback)
     m_instanceRemovedCallback = std::move(callback);
 }
 
+void PluginManager::ClearInstanceRemovedCallbackAndWait()
+{
+    std::unique_lock<bthread::Mutex> lock(m_callbackMutex);
+    m_instanceRemovedCallback = {};
+    m_callbackCondition.wait(lock, [this]() { return m_activeInstanceRemovedCallbacks == 0; });
+}
+
 bool PluginManager::HasPlugin(std::string_view routeKey) const
 {
     return m_directory.FindRoute(std::string(routeKey)).has_value();
@@ -208,9 +215,15 @@ void PluginManager::HandlePluginRemoved(const PluginRemovedEvent& event)
     {
         std::lock_guard<bthread::Mutex> lock(m_callbackMutex);
         callback = m_instanceRemovedCallback;
+        if (callback) {
+            ++m_activeInstanceRemovedCallbacks;
+        }
     }
     if (callback) {
         callback(event);
+        std::lock_guard<bthread::Mutex> lock(m_callbackMutex);
+        --m_activeInstanceRemovedCallbacks;
+        m_callbackCondition.notify_all();
     }
     m_registrationService.NotifyAlgorithmsChanged();
 }

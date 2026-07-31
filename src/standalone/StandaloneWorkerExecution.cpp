@@ -5,15 +5,30 @@
 
 #include "StandaloneWorkerExecution.h"
 
-#include "WorkerComponent.h"
+#include "Task/TaskExecutor.h"
 #include "worker_execution.pb.h"
 
 namespace dcp {
+namespace {
 
-StandaloneWorkerExecution::StandaloneWorkerExecution(WorkerComponent& workerComponent)
-    : m_workerComponent(workerComponent)
+WorkerCallFailureReason MapTaskFailureReason(WorkerExecutionFailureReason reason)
 {
+    switch (reason) {
+        case WorkerExecutionFailureReason::kNone:
+            return WorkerCallFailureReason::kNone;
+        case WorkerExecutionFailureReason::kCapacityExhausted:
+            return WorkerCallFailureReason::kCapacityExhausted;
+        case WorkerExecutionFailureReason::kRejected:
+            return WorkerCallFailureReason::kWorkerRejected;
+        case WorkerExecutionFailureReason::kInternal:
+            return WorkerCallFailureReason::kInternal;
+    }
+    return WorkerCallFailureReason::kInternal;
 }
+
+}  // namespace
+
+StandaloneWorkerExecution::StandaloneWorkerExecution(TaskExecutor& taskExecutor) : m_taskExecutor(taskExecutor) {}
 
 RouteJobDispatchResult StandaloneWorkerExecution::StartTask(const StartTaskCommand& command)
 {
@@ -22,9 +37,8 @@ RouteJobDispatchResult StandaloneWorkerExecution::StartTask(const StartTaskComma
     request.set_route_key(command.routeKey);
     request.set_payload_json(command.payloadJson);
     dcp::v1::StartTaskResponse response;
-    m_workerComponent.StartTask(request, &response);
-    return {response.status().code(), response.status().message(),
-            MapWorkerCallFailureReason(response.failure_reason(), response.status().code())};
+    const WorkerExecutionFailureReason failureReason = m_taskExecutor.StartTask(request, &response);
+    return {response.status().code(), response.status().message(), MapTaskFailureReason(failureReason)};
 }
 
 RouteCalculationDispatchResult StandaloneWorkerExecution::CalculateTask(const CalculateTaskCommand& command)
@@ -33,20 +47,37 @@ RouteCalculationDispatchResult StandaloneWorkerExecution::CalculateTask(const Ca
     request.set_route_key(command.routeKey);
     request.set_payload_json(command.payloadJson);
     dcp::v1::CalculateTaskResponse response;
-    m_workerComponent.CalculateTask(request, &response);
+    const WorkerExecutionFailureReason failureReason = m_taskExecutor.CalculateTask(request, &response);
 
     RouteCalculationDispatchResult result;
     result.code = response.status().code();
     result.message = response.status().message();
     result.result.CopyFrom(response.result());
-    result.failureReason = MapWorkerCallFailureReason(response.failure_reason(), response.status().code());
+    result.failureReason = MapTaskFailureReason(failureReason);
     return result;
 }
 
 RefreshTaskResult StandaloneWorkerExecution::GetTask(const GetTaskCommand& command)
 {
-    (void)command;
-    return {};
+    dcp::v1::GetTaskRequest request;
+    request.set_job_id(command.jobId);
+    dcp::v1::GetTaskResponse response;
+    const WorkerExecutionFailureReason failureReason = m_taskExecutor.GetTask(request, &response);
+
+    RefreshTaskResult result;
+    result.code = response.status().code();
+    result.message = response.status().message();
+    result.failureReason = MapTaskFailureReason(failureReason);
+    if (result.code != dcp::v1::OPERATION_CODE_OK || response.job_id() != command.jobId ||
+        response.state() == dcp::v1::JOB_STATE_UNSPECIFIED || response.progress_percent() > 100) {
+        return result;
+    }
+    result.fetched = true;
+    result.state = response.state();
+    result.progressPercent = response.progress_percent();
+    result.result.CopyFrom(response.result());
+    result.errorMessage = response.error_message();
+    return result;
 }
 
 }  // namespace dcp

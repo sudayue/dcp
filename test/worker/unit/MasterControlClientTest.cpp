@@ -1,8 +1,8 @@
 /**
- * @file WorkerSchedulerClientTest.cpp
- * @brief WorkerSchedulerClient unit tests
+ * @file MasterControlClientTest.cpp
+ * @brief MasterControlClient unit tests
  *
- * Tests core WorkerSchedulerClient functionality:
+ * Tests core MasterControlClient functionality:
  * - Construction/destruction
  * - Init parameter validation (empty address rejection, valid address no-crash)
  * - API call safety (calls without Init should not crash)
@@ -13,70 +13,70 @@
 
 #include <string>
 
-#include "Runtime/WorkerRegistrationRecovery.h"
-#include "Runtime/WorkerSchedulerClient.h"
+#include "Control/RegistrationRecovery.h"
+#include "Control/MasterControlClient.h"
 
 namespace dcp {
 
-TEST(WorkerSchedulerClientTest, Constructor_NoThrow)
+TEST(MasterControlClientTest, Constructor_NoThrow)
 {
-    EXPECT_NO_THROW(WorkerSchedulerClient client);
+    EXPECT_NO_THROW(MasterControlClient client);
 }
 
-TEST(WorkerSchedulerClientTest, Init_ValidAddress)
+TEST(MasterControlClientTest, Init_ValidAddress)
 {
-    WorkerSchedulerClient client;
+    MasterControlClient client;
     EXPECT_NO_THROW({ client.Init("127.0.0.1:8710"); });
 }
 
-TEST(WorkerSchedulerClientTest, Init_EmptyAddress)
+TEST(MasterControlClientTest, Init_EmptyAddress)
 {
-    WorkerSchedulerClient client;
+    MasterControlClient client;
     EXPECT_FALSE(client.Init(""));
 }
 
-TEST(WorkerSchedulerClientTest, Init_InvalidAddressFormat)
+TEST(MasterControlClientTest, Init_InvalidAddressFormat)
 {
-    WorkerSchedulerClient client;
+    MasterControlClient client;
     EXPECT_NO_THROW({ client.Init("invalid-address"); });
 }
 
-TEST(WorkerSchedulerClientTest, RegisterWorker_WithoutInit)
+TEST(MasterControlClientTest, RegisterWorker_WithoutInit)
 {
-    WorkerSchedulerClient client;
+    MasterControlClient client;
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint("127.0.0.1:9000");
     request.set_worker_instance_id("test-worker-instance");
     dcp::v1::RegisterWorkerResponse response;
-    SchedulerRpcResult result;
+    ControlRpcResult result;
     EXPECT_NO_THROW({ result = client.RegisterWorker(request, &response); });
     EXPECT_FALSE(result.transportSucceeded);
     EXPECT_EQ(kLegacySchedulerUnavailableCode, result.businessCode);
     EXPECT_EQ(response.message(), result.message);
 }
 
-TEST(WorkerSchedulerClientTest, UnregisterWorker_WithoutInit)
+TEST(MasterControlClientTest, UnregisterWorker_WithoutInit)
 {
-    WorkerSchedulerClient client;
+    MasterControlClient client;
     dcp::v1::UnregisterWorkerRequest request;
     request.set_endpoint("127.0.0.1:9000");
     dcp::v1::UnregisterWorkerResponse response;
     EXPECT_NO_THROW({ client.UnregisterWorker(request, &response); });
 }
 
-TEST(WorkerSchedulerClientTest, MultipleClients_Independent)
+TEST(MasterControlClientTest, MultipleClients_Independent)
 {
-    WorkerSchedulerClient client1;
-    WorkerSchedulerClient client2;
+    MasterControlClient client1;
+    MasterControlClient client2;
     EXPECT_NO_THROW({
         client1.Init("127.0.0.1:8711");
         client2.Init("127.0.0.1:8712");
     });
 }
 
-TEST(WorkerSchedulerClientTest, Init_MultipleTimes)
+TEST(MasterControlClientTest, Init_MultipleTimes)
 {
-    WorkerSchedulerClient client;
+    MasterControlClient client;
     EXPECT_NO_THROW({
         client.Init("127.0.0.1:8710");
         client.Init("127.0.0.1:8711");
@@ -84,13 +84,13 @@ TEST(WorkerSchedulerClientTest, Init_MultipleTimes)
     });
 }
 
-TEST(WorkerRegistrationRecoveryTest, NotFoundUsesConditionalRegistration)
+TEST(RegistrationRecoveryTest, NotFoundUsesConditionalRegistration)
 {
     dcp::v1::ReportWorkerSnapshotResponse snapshotResponse;
     snapshotResponse.mutable_status()->set_code(dcp::v1::OPERATION_CODE_NOT_FOUND);
     snapshotResponse.set_master_epoch("master-new");
     dcp::v1::RegisterWorkerRequest capturedRequest;
-    const WorkerRegistrationRecoveryResult result = RecoverWorkerRegistration(
+    const RegistrationRecoveryResult result = RecoverRegistration(
         snapshotResponse, "worker-a", "instance-a",
         [&capturedRequest](const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response) {
             capturedRequest = request;
@@ -99,19 +99,19 @@ TEST(WorkerRegistrationRecoveryTest, NotFoundUsesConditionalRegistration)
             response->set_disposition(dcp::v1::REGISTER_WORKER_DISPOSITION_ACCEPTED);
         });
 
-    EXPECT_EQ(WorkerRegistrationRecoveryStatus::kRecovered, result.status);
+    EXPECT_EQ(RegistrationRecoveryStatus::kRecovered, result.status);
     EXPECT_EQ("master-new", result.masterEpoch);
     EXPECT_EQ("worker-a", capturedRequest.endpoint());
     EXPECT_EQ("instance-a", capturedRequest.worker_instance_id());
     EXPECT_TRUE(capturedRequest.only_if_absent());
 }
 
-TEST(WorkerRegistrationRecoveryTest, ConcurrentReplacementIsNeverOverwritten)
+TEST(RegistrationRecoveryTest, ConcurrentReplacementIsNeverOverwritten)
 {
     dcp::v1::ReportWorkerSnapshotResponse snapshotResponse;
     snapshotResponse.mutable_status()->set_code(dcp::v1::OPERATION_CODE_NOT_FOUND);
     int registerCount = 0;
-    const WorkerRegistrationRecoveryResult result = RecoverWorkerRegistration(
+    const RegistrationRecoveryResult result = RecoverRegistration(
         snapshotResponse, "worker-a", "instance-a",
         [&registerCount](const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response) {
             ++registerCount;
@@ -121,51 +121,51 @@ TEST(WorkerRegistrationRecoveryTest, ConcurrentReplacementIsNeverOverwritten)
         });
 
     EXPECT_EQ(1, registerCount);
-    EXPECT_EQ(WorkerRegistrationRecoveryStatus::kEndpointOccupied, result.status);
+    EXPECT_EQ(RegistrationRecoveryStatus::kEndpointOccupied, result.status);
 }
 
-TEST(WorkerRegistrationRecoveryTest, NonNotFoundResponseDoesNotRegister)
+TEST(RegistrationRecoveryTest, NonNotFoundResponseDoesNotRegister)
 {
     dcp::v1::ReportWorkerSnapshotResponse snapshotResponse;
     snapshotResponse.mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
     int registerCount = 0;
-    const WorkerRegistrationRecoveryResult result = RecoverWorkerRegistration(
+    const RegistrationRecoveryResult result = RecoverRegistration(
         snapshotResponse, "worker-a", "instance-a",
         [&registerCount](const dcp::v1::RegisterWorkerRequest&, dcp::v1::RegisterWorkerResponse*) { ++registerCount; });
 
     EXPECT_EQ(0, registerCount);
-    EXPECT_EQ(WorkerRegistrationRecoveryStatus::kNotRequired, result.status);
+    EXPECT_EQ(RegistrationRecoveryStatus::kNotRequired, result.status);
 }
 
-TEST(WorkerRegistrationRecoveryTest, ClassifiesSnapshotSessionConflictWithoutRegistering)
+TEST(RegistrationRecoveryTest, ClassifiesSnapshotSessionConflictWithoutRegistering)
 {
     dcp::v1::ReportWorkerSnapshotResponse snapshotResponse;
     snapshotResponse.mutable_status()->set_code(dcp::v1::OPERATION_CODE_ALREADY_EXISTS);
     int registerCount = 0;
 
-    const auto result = RecoverWorkerRegistration(
+    const auto result = RecoverRegistration(
         snapshotResponse, "worker-a", "instance-a",
         [&registerCount](const dcp::v1::RegisterWorkerRequest&, dcp::v1::RegisterWorkerResponse*) { ++registerCount; });
 
-    EXPECT_EQ(WorkerRegistrationRecoveryStatus::kSessionConflict, result.status);
+    EXPECT_EQ(RegistrationRecoveryStatus::kSessionConflict, result.status);
     EXPECT_EQ(0, registerCount);
 }
 
-TEST(WorkerRegistrationRecoveryTest, ClassifiesInvalidSnapshotWithoutRegistering)
+TEST(RegistrationRecoveryTest, ClassifiesInvalidSnapshotWithoutRegistering)
 {
     dcp::v1::ReportWorkerSnapshotResponse snapshotResponse;
     snapshotResponse.mutable_status()->set_code(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT);
     int registerCount = 0;
 
-    const auto result = RecoverWorkerRegistration(
+    const auto result = RecoverRegistration(
         snapshotResponse, "worker-a", "instance-a",
         [&registerCount](const dcp::v1::RegisterWorkerRequest&, dcp::v1::RegisterWorkerResponse*) { ++registerCount; });
 
-    EXPECT_EQ(WorkerRegistrationRecoveryStatus::kInvalidSnapshot, result.status);
+    EXPECT_EQ(RegistrationRecoveryStatus::kInvalidSnapshot, result.status);
     EXPECT_EQ(0, registerCount);
 }
 
-TEST(WorkerRegistrationRecoveryTest, MasterRestartReregistersAndImmediatelyReplaysSameSnapshot)
+TEST(RegistrationRecoveryTest, MasterRestartReregistersAndImmediatelyReplaysSameSnapshot)
 {
     dcp::v1::ReportWorkerSnapshotRequest snapshotRequest;
     snapshotRequest.set_endpoint("worker-a");
@@ -182,7 +182,7 @@ TEST(WorkerRegistrationRecoveryTest, MasterRestartReregistersAndImmediatelyRepla
     int registerCount = 0;
     int replayCount = 0;
 
-    const auto result = RecoverWorkerRegistrationAndReplay(
+    const auto result = RecoverRegistrationAndReplay(
         snapshotRequest, snapshotResponse, "worker-a", "instance-a",
         [&registerCount](const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response) {
             ++registerCount;
@@ -199,7 +199,7 @@ TEST(WorkerRegistrationRecoveryTest, MasterRestartReregistersAndImmediatelyRepla
         },
         []() { return false; }, &replayResponse);
 
-    EXPECT_EQ(WorkerRegistrationRecoveryStatus::kRecovered, result.status);
+    EXPECT_EQ(RegistrationRecoveryStatus::kRecovered, result.status);
     EXPECT_TRUE(result.snapshotReplayed);
     EXPECT_EQ(1, registerCount);
     EXPECT_EQ(1, replayCount);
@@ -207,7 +207,7 @@ TEST(WorkerRegistrationRecoveryTest, MasterRestartReregistersAndImmediatelyRepla
     EXPECT_EQ(42U, replayedRequest.revision());
 }
 
-TEST(WorkerRegistrationRecoveryTest, StopRequestPreventsRegistrationAndSnapshotReplay)
+TEST(RegistrationRecoveryTest, StopRequestPreventsRegistrationAndSnapshotReplay)
 {
     dcp::v1::ReportWorkerSnapshotRequest snapshotRequest;
     snapshotRequest.set_endpoint("worker-a");
@@ -219,7 +219,7 @@ TEST(WorkerRegistrationRecoveryTest, StopRequestPreventsRegistrationAndSnapshotR
     int registerCount = 0;
     int replayCount = 0;
 
-    const auto result = RecoverWorkerRegistrationAndReplay(
+    const auto result = RecoverRegistrationAndReplay(
         snapshotRequest, snapshotResponse, "worker-a", "instance-a",
         [&registerCount](const dcp::v1::RegisterWorkerRequest&, dcp::v1::RegisterWorkerResponse*) { ++registerCount; },
         [&replayCount](const dcp::v1::ReportWorkerSnapshotRequest&, dcp::v1::ReportWorkerSnapshotResponse*) {
@@ -227,7 +227,7 @@ TEST(WorkerRegistrationRecoveryTest, StopRequestPreventsRegistrationAndSnapshotR
         },
         []() { return true; }, &replayResponse);
 
-    EXPECT_EQ(WorkerRegistrationRecoveryStatus::kFailed, result.status);
+    EXPECT_EQ(RegistrationRecoveryStatus::kFailed, result.status);
     EXPECT_FALSE(result.snapshotReplayed);
     EXPECT_EQ(0, registerCount);
     EXPECT_EQ(0, replayCount);

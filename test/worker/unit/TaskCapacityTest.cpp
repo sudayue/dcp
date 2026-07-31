@@ -1,5 +1,5 @@
 /**
- * @file ExecutionCapacityTest.cpp
+ * @file TaskCapacityTest.cpp
  * @brief Worker 共享执行容量单元测试
  */
 
@@ -10,14 +10,14 @@
 
 #include <gtest/gtest.h>
 
-#include "Task/ExecutionCapacity.h"
+#include "Task/TaskCapacity.h"
 
 namespace dcp {
 namespace {
 
-TEST(ExecutionCapacityTest, AcquireAndReleaseEachAdvanceGenerationAndNotifyOnce)
+TEST(TaskCapacityTest, AcquireAndReleaseEachAdvanceGenerationAndNotifyOnce)
 {
-    ExecutionCapacity capacity(2);
+    TaskCapacity capacity(2);
     std::vector<LoadSnapshot> notifications;
     capacity.SetChangedCallback([&notifications](const LoadSnapshot& snapshot) { notifications.push_back(snapshot); });
 
@@ -32,9 +32,9 @@ TEST(ExecutionCapacityTest, AcquireAndReleaseEachAdvanceGenerationAndNotifyOnce)
     EXPECT_EQ(2U, notifications[1].sourceGeneration);
 }
 
-TEST(ExecutionCapacityTest, CloseRejectsNewPermitsButExistingPermitCanRelease)
+TEST(TaskCapacityTest, CloseRejectsNewPermitsButExistingPermitCanRelease)
 {
-    ExecutionCapacity capacity(1);
+    TaskCapacity capacity(1);
     std::optional<ExecutionPermit> permit = capacity.TryAcquire();
     ASSERT_TRUE(permit.has_value());
 
@@ -44,11 +44,11 @@ TEST(ExecutionCapacityTest, CloseRejectsNewPermitsButExistingPermitCanRelease)
     EXPECT_EQ(0U, capacity.Capture().activeTasks);
 }
 
-TEST(ExecutionCapacityTest, ConcurrentAcquisitionNeverExceedsConfiguredMaximum)
+TEST(TaskCapacityTest, ConcurrentAcquisitionNeverExceedsConfiguredMaximum)
 {
     constexpr std::size_t kMaxTasks = 4;
     constexpr int kThreadCount = 32;
-    ExecutionCapacity capacity(kMaxTasks);
+    TaskCapacity capacity(kMaxTasks);
     std::atomic<std::size_t> observedMaximum{0};
     std::atomic<bool> releasePermits{false};
     std::vector<std::thread> threads;

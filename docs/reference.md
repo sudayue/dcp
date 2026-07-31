@@ -292,10 +292,10 @@ DCP 进程不加密业务载荷。跨主机生产部署必须在每个进程前�
 
 | 故障场景 | 预期行为 | 回归测试 |
 |---|---|---|
-| 注册字段或反向 Handshake 身份不一致 | 注册失败，不写入路由表 | `WorkerComponentTest.cpp` |
-| 插件通告地址越权 | Handshake 前拒绝注册 | `WorkerComponentTest.cpp` |
-| 插件停止主动续租 | 租约到期后驱逐并从 Worker 快照消失 | `PluginRegistryTest.cpp`、`WorkerComponentTest.cpp` |
-| 旧健康探测结果晚于实例替换或续租 | 条件比较失败，不驱逐当前实例 | `PluginRegistryTest.cpp`、`WorkerComponentTest.cpp` |
+| 注册字段或反向 Handshake 身份不一致 | 注册失败，不写入路由表 | `TaskExecutorTest.cpp` |
+| 插件通告地址越权 | Handshake 前拒绝注册 | `TaskExecutorTest.cpp` |
+| 插件停止主动续租 | 租约到期后驱逐并从 Worker 快照消失 | `PluginRegistryTest.cpp`、`TaskExecutorTest.cpp` |
+| 旧健康探测结果晚于实例替换或续租 | 条件比较失败，不驱逐当前实例 | `PluginRegistryTest.cpp`、`TaskExecutorTest.cpp` |
 | Worker 重启而插件仍运行 | 续租失败后执行完整重注册 | `RegistrationSessionTest.cpp` |
 | Master 收到旧或重复快照 | 旧快照被拒绝，重复快照幂等 | `WorkerDirectoryTest.cpp` |
 | Worker 满载或 route_key 不存在 | 分别返回资源耗尽或不存在 | `WorkerRouterTest.cpp`、`JobManagerTest.cpp` |

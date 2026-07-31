@@ -1,10 +1,10 @@
 /**
- * @file WorkerExecutionServiceImpl.h
+ * @file TaskService.h
  * @brief Master 到 Worker 的异步任务 RPC 适配层
  */
 
-#ifndef DCP_WORKER_SERVICE_WORKER_EXECUTION_SERVICE_IMPL_H
-#define DCP_WORKER_SERVICE_WORKER_EXECUTION_SERVICE_IMPL_H
+#ifndef DCP_WORKER_TASK_TASK_SERVICE_H
+#define DCP_WORKER_TASK_TASK_SERVICE_H
 
 #include <string>
 
@@ -12,17 +12,17 @@
 
 namespace dcp {
 
-class WorkerComponent;
+class TaskExecutor;
 
-class WorkerExecutionServiceImpl final : public dcp::v1::WorkerExecutionService
+class TaskService final : public dcp::v1::WorkerExecutionService
 {
 public:
     /**
-     * @brief 构造执行服务，借用 WorkerComponent 并保存当前 Worker instance_id
-     * @param workerComponent 可空的非拥有组件指针；为空时所有请求返回内部错误
+     * @brief 构造执行服务，借用 TaskExecutor 并保存当前 Worker instance_id
+     * @param taskExecutor 可空的非拥有组件指针；为空时所有请求返回内部错误
      * @param workerInstanceId 当前 Worker 进程实例 ID
      */
-    WorkerExecutionServiceImpl(WorkerComponent* workerComponent, std::string workerInstanceId);
+    TaskService(TaskExecutor* taskExecutor, std::string workerInstanceId);
 
     void StartTask(google::protobuf::RpcController* controller, const dcp::v1::StartTaskRequest* request,
                    dcp::v1::StartTaskResponse* response, google::protobuf::Closure* done) override;
@@ -42,10 +42,10 @@ private:
     bool ValidateWorkerInstance(const std::string& expectedWorkerInstanceId, dcp::v1::OperationStatus& status,
                                 dcp::v1::WorkerFailureReason* failureReason) const;
 
-    WorkerComponent* m_workerComponent = nullptr;  ///< 借用 WorkerApp 持有的 WorkerComponent，不参与所有权
-    std::string m_workerInstanceId;                ///< 当前 Worker 进程 instance_id
+    TaskExecutor* m_taskExecutor = nullptr;  ///< 借用 WorkerApp 持有的 TaskExecutor，不参与所有权
+    std::string m_workerInstanceId;          ///< 当前 Worker 进程 instance_id
 };
 
 }  // namespace dcp
 
-#endif  // DCP_WORKER_SERVICE_WORKER_EXECUTION_SERVICE_IMPL_H
+#endif  // DCP_WORKER_TASK_TASK_SERVICE_H

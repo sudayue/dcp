@@ -1,5 +1,5 @@
 /**
- * @file WorkerSnapshotStateTest.cpp
+ * @file SnapshotStateTest.cpp
  * @brief Worker 一致性快照状态单元测试
  */
 
@@ -8,7 +8,7 @@
 
 #include <gtest/gtest.h>
 
-#include "Runtime/WorkerSnapshotState.h"
+#include "Control/SnapshotState.h"
 
 namespace dcp {
 namespace {
@@ -22,9 +22,9 @@ dcp::v1::PluginInstanceSnapshot MakePlugin(const std::string& routeKey, const st
     return plugin;
 }
 
-TEST(WorkerSnapshotStateTest, SameRevisionAlwaysSerializesSameSnapshot)
+TEST(SnapshotStateTest, SameRevisionAlwaysSerializesSameSnapshot)
 {
-    WorkerSnapshotState state("worker-a", "instance-a");
+    SnapshotState state("worker-a", "instance-a");
     ASSERT_TRUE(state.UpdateLoad({1, 4, 1}));
     ASSERT_TRUE(state.UpdatePlugins(1, {MakePlugin("model/7", "plugin-a")}, {"model/7"}));
 
@@ -35,9 +35,9 @@ TEST(WorkerSnapshotStateTest, SameRevisionAlwaysSerializesSameSnapshot)
     EXPECT_EQ(first.SerializeAsString(), second.SerializeAsString());
 }
 
-TEST(WorkerSnapshotStateTest, ContentChangeAdvancesRevisionExactlyOnce)
+TEST(SnapshotStateTest, ContentChangeAdvancesRevisionExactlyOnce)
 {
-    WorkerSnapshotState state("worker-a", "instance-a");
+    SnapshotState state("worker-a", "instance-a");
     ASSERT_TRUE(state.UpdateLoad({0, 4, 1}));
     const std::uint64_t initialRevision = state.Capture().revision();
 
@@ -47,9 +47,9 @@ TEST(WorkerSnapshotStateTest, ContentChangeAdvancesRevisionExactlyOnce)
     EXPECT_EQ(initialRevision + 1, state.Capture().revision());
 }
 
-TEST(WorkerSnapshotStateTest, LateSourceGenerationCannotRollbackProjection)
+TEST(SnapshotStateTest, LateSourceGenerationCannotRollbackProjection)
 {
-    WorkerSnapshotState state("worker-a", "instance-a");
+    SnapshotState state("worker-a", "instance-a");
     ASSERT_TRUE(state.UpdatePlugins(2, {MakePlugin("model/8", "plugin-new")}, {"model/8"}));
 
     EXPECT_FALSE(state.UpdatePlugins(1, {MakePlugin("model/7", "plugin-old")}, {"model/7"}));
@@ -61,9 +61,9 @@ TEST(WorkerSnapshotStateTest, LateSourceGenerationCannotRollbackProjection)
     EXPECT_EQ("model/8", snapshot.supported_route_keys(0));
 }
 
-TEST(WorkerSnapshotStateTest, CanonicalOrderingAvoidsSpuriousRevision)
+TEST(SnapshotStateTest, CanonicalOrderingAvoidsSpuriousRevision)
 {
-    WorkerSnapshotState state("worker-a", "instance-a");
+    SnapshotState state("worker-a", "instance-a");
     ASSERT_TRUE(state.UpdatePlugins(1, {MakePlugin("model/8", "plugin-b"), MakePlugin("model/7", "plugin-a")},
                                     {"model/8", "model/7"}));
     const std::uint64_t revision = state.Capture().revision();

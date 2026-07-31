@@ -1,5 +1,5 @@
 /**
- * @file WorkerSnapshotReporterTest.cpp
+ * @file SnapshotReporterTest.cpp
  * @brief Worker 快照上报器单元测试
  */
 
@@ -12,7 +12,7 @@
 
 #include <gtest/gtest.h>
 
-#include "Runtime/WorkerSnapshotReporter.h"
+#include "Control/SnapshotReporter.h"
 
 namespace dcp {
 namespace {
@@ -30,9 +30,9 @@ bool WaitUntil(TPredicate predicate, std::chrono::milliseconds timeout)
     return predicate();
 }
 
-WorkerSnapshotReporterOptions FastOptions()
+SnapshotReporterOptions FastOptions()
 {
-    WorkerSnapshotReporterOptions options;
+    SnapshotReporterOptions options;
     options.debounce = std::chrono::milliseconds(1);
     options.heartbeatInterval = std::chrono::seconds(10);
     options.initialBackoff = std::chrono::milliseconds(5);
@@ -50,10 +50,10 @@ dcp::v1::ReportWorkerSnapshotRequest MakeSnapshot(std::uint64_t revision)
     return request;
 }
 
-TEST(WorkerSnapshotReporterTest, PendingNotificationSkipsHeartbeatWait)
+TEST(SnapshotReporterTest, PendingNotificationSkipsHeartbeatWait)
 {
     std::atomic<int> reportCount{0};
-    WorkerSnapshotReporter reporter(
+    SnapshotReporter reporter(
         "worker-a", "instance-a", FastOptions(), []() { return MakeSnapshot(1); }, {},
         [&reportCount](const auto&, dcp::v1::ReportWorkerSnapshotResponse* response) {
             reportCount.fetch_add(1);
@@ -67,12 +67,12 @@ TEST(WorkerSnapshotReporterTest, PendingNotificationSkipsHeartbeatWait)
     reporter.Stop();
 }
 
-TEST(WorkerSnapshotReporterTest, RetryReusesCapturedSnapshot)
+TEST(SnapshotReporterTest, RetryReusesCapturedSnapshot)
 {
     std::atomic<int> captureCount{0};
     std::mutex requestMutex;
     std::vector<std::string> serializedRequests;
-    WorkerSnapshotReporter reporter(
+    SnapshotReporter reporter(
         "worker-a", "instance-a", FastOptions(),
         [&captureCount]() { return MakeSnapshot(static_cast<std::uint64_t>(captureCount.fetch_add(1) + 1)); }, {},
         [&](const auto& request, dcp::v1::ReportWorkerSnapshotResponse* response) {
@@ -97,13 +97,13 @@ TEST(WorkerSnapshotReporterTest, RetryReusesCapturedSnapshot)
     EXPECT_EQ(1, captureCount.load());
 }
 
-TEST(WorkerSnapshotReporterTest, StopInterruptsMaximumBackoff)
+TEST(SnapshotReporterTest, StopInterruptsMaximumBackoff)
 {
-    WorkerSnapshotReporterOptions options = FastOptions();
+    SnapshotReporterOptions options = FastOptions();
     options.initialBackoff = std::chrono::seconds(30);
     options.maxBackoff = std::chrono::seconds(30);
     std::atomic<int> reportCount{0};
-    WorkerSnapshotReporter reporter(
+    SnapshotReporter reporter(
         "worker-a", "instance-a", options, []() { return MakeSnapshot(1); }, {},
         [&reportCount](const auto&, dcp::v1::ReportWorkerSnapshotResponse* response) {
             reportCount.fetch_add(1);
@@ -120,12 +120,12 @@ TEST(WorkerSnapshotReporterTest, StopInterruptsMaximumBackoff)
     EXPECT_LT(stopElapsed, std::chrono::milliseconds(200));
 }
 
-TEST(WorkerSnapshotReporterTest, NotFoundReregistersAndReplaysSameSnapshot)
+TEST(SnapshotReporterTest, NotFoundReregistersAndReplaysSameSnapshot)
 {
     std::mutex requestMutex;
     std::vector<std::string> reportedRequests;
     std::atomic<int> registerCount{0};
-    WorkerSnapshotReporter reporter(
+    SnapshotReporter reporter(
         "worker-a", "instance-a", FastOptions(), []() { return MakeSnapshot(42); },
         [&registerCount](const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response) {
             EXPECT_TRUE(request.only_if_absent());
@@ -156,11 +156,11 @@ TEST(WorkerSnapshotReporterTest, NotFoundReregistersAndReplaysSameSnapshot)
     EXPECT_EQ(reportedRequests[0], reportedRequests[1]);
 }
 
-TEST(WorkerSnapshotReporterTest, InvalidSnapshotTriggersPermanentFailureWithoutRetry)
+TEST(SnapshotReporterTest, InvalidSnapshotTriggersPermanentFailureWithoutRetry)
 {
     std::atomic<int> reportCount{0};
     std::atomic<bool> permanentFailure{false};
-    WorkerSnapshotReporter reporter(
+    SnapshotReporter reporter(
         "worker-a", "instance-a", FastOptions(), []() { return MakeSnapshot(1); }, {},
         [&reportCount](const auto&, dcp::v1::ReportWorkerSnapshotResponse* response) {
             reportCount.fetch_add(1);
@@ -175,11 +175,11 @@ TEST(WorkerSnapshotReporterTest, InvalidSnapshotTriggersPermanentFailureWithoutR
     EXPECT_EQ(1, reportCount.load());
 }
 
-TEST(WorkerSnapshotReporterTest, InvalidReplayTriggersPermanentFailureWithoutRetryLoop)
+TEST(SnapshotReporterTest, InvalidReplayTriggersPermanentFailureWithoutRetryLoop)
 {
     std::atomic<int> reportCount{0};
     std::atomic<bool> permanentFailure{false};
-    WorkerSnapshotReporter reporter(
+    SnapshotReporter reporter(
         "worker-a", "instance-a", FastOptions(), []() { return MakeSnapshot(7); },
         [](const dcp::v1::RegisterWorkerRequest&, dcp::v1::RegisterWorkerResponse* response) {
             response->set_code(0);

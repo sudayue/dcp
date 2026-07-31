@@ -1,9 +1,9 @@
 /**
- * @file WorkerJobEventDispatcher.cpp
+ * @file JobEventDispatcher.cpp
  * @brief Worker 有界异步任务事件投递器实现
  */
 
-#include "WorkerJobEventDispatcher.h"
+#include "JobEventDispatcher.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -13,8 +13,8 @@
 
 namespace dcp {
 
-WorkerJobEventDispatcher::WorkerJobEventDispatcher(std::string endpoint, std::string workerInstanceId,
-                                                   WorkerJobEventDispatcherOptions options, SendFunction send)
+JobEventDispatcher::JobEventDispatcher(std::string endpoint, std::string workerInstanceId,
+                                       JobEventDispatcherOptions options, SendFunction send)
     : m_endpoint(std::move(endpoint)),
       m_workerInstanceId(std::move(workerInstanceId)),
       m_options(std::move(options)),
@@ -27,26 +27,26 @@ WorkerJobEventDispatcher::WorkerJobEventDispatcher(std::string endpoint, std::st
         std::min(std::max(std::chrono::milliseconds(1), m_options.rpcTimeout), m_options.stopFlushBudget);
 }
 
-WorkerJobEventDispatcher::~WorkerJobEventDispatcher()
+JobEventDispatcher::~JobEventDispatcher()
 {
     Stop();
 }
 
-bool WorkerJobEventDispatcher::Start()
+bool JobEventDispatcher::Start()
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     if (m_started) {
         return true;
     }
     m_stopping = false;
-    if (bthread_start_background(&m_bthread, nullptr, &WorkerJobEventDispatcher::DispatchRoutine, this) != 0) {
+    if (bthread_start_background(&m_bthread, nullptr, &JobEventDispatcher::DispatchRoutine, this) != 0) {
         return false;
     }
     m_started = true;
     return true;
 }
 
-void WorkerJobEventDispatcher::Enqueue(const WorkerTaskEvent& event)
+void JobEventDispatcher::Enqueue(const WorkerTaskEvent& event)
 {
     WorkerTaskEvent candidate = event;
     std::lock_guard<bthread::Mutex> lock(m_mutex);
@@ -75,7 +75,7 @@ void WorkerJobEventDispatcher::Enqueue(const WorkerTaskEvent& event)
     m_condition.notify_one();
 }
 
-void WorkerJobEventDispatcher::Stop()
+void JobEventDispatcher::Stop()
 {
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
@@ -97,24 +97,24 @@ void WorkerJobEventDispatcher::Stop()
     m_started = false;
 }
 
-WorkerJobEventDispatcherStats WorkerJobEventDispatcher::CaptureStats() const
+JobEventDispatcherStats JobEventDispatcher::CaptureStats() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     return {m_coalescedEvents, m_droppedEvents, m_pendingByJob.size()};
 }
 
-bool WorkerJobEventDispatcher::IsTerminal(dcp::v1::JobState state)
+bool JobEventDispatcher::IsTerminal(dcp::v1::JobState state)
 {
     return state == dcp::v1::JOB_STATE_SUCCEEDED || state == dcp::v1::JOB_STATE_FAILED;
 }
 
-void* WorkerJobEventDispatcher::DispatchRoutine(void* argument)
+void* JobEventDispatcher::DispatchRoutine(void* argument)
 {
-    static_cast<WorkerJobEventDispatcher*>(argument)->Run();
+    static_cast<JobEventDispatcher*>(argument)->Run();
     return nullptr;
 }
 
-void WorkerJobEventDispatcher::Run()
+void JobEventDispatcher::Run()
 {
     while (true) {
         WorkerTaskEvent event;
@@ -172,7 +172,7 @@ void WorkerJobEventDispatcher::Run()
     }
 }
 
-bool WorkerJobEventDispatcher::TryMakeRoomNoLock(bool incomingTerminal)
+bool JobEventDispatcher::TryMakeRoomNoLock(bool incomingTerminal)
 {
     if (m_pendingByJob.size() < m_options.maxPendingJobs) {
         return true;
@@ -192,7 +192,7 @@ bool WorkerJobEventDispatcher::TryMakeRoomNoLock(bool incomingTerminal)
     return false;
 }
 
-dcp::v1::ReportJobEventRequest WorkerJobEventDispatcher::BuildRequest(const WorkerTaskEvent& event) const
+dcp::v1::ReportJobEventRequest JobEventDispatcher::BuildRequest(const WorkerTaskEvent& event) const
 {
     dcp::v1::ReportJobEventRequest request;
     request.set_endpoint(m_endpoint);

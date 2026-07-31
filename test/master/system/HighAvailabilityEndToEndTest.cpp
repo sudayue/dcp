@@ -34,7 +34,7 @@
 #include "MasterApp.h"
 #include "PortUtils.h"
 #include "RouteWorkerTestServer.h"
-#include "Runtime/WorkerSchedulerClient.h"
+#include "Control/MasterControlClient.h"
 #include "TestHelpers.h"
 
 namespace fs = std::filesystem;
@@ -165,7 +165,7 @@ TEST_F(HighAvailabilityEndToEndTest, MasterFailover_Recovery)
         MasterApp app(masterOpts);
         ASSERT_TRUE(app.Start());
 
-        WorkerSchedulerClient client;
+        MasterControlClient client;
         ASSERT_TRUE(client.Init(masterControlAddress));
         dcp::v1::RegisterWorkerRequest regReq;
         regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
@@ -186,7 +186,7 @@ TEST_F(HighAvailabilityEndToEndTest, MasterFailover_Recovery)
         MasterApp app(masterOpts);
         ASSERT_TRUE(app.Start());
 
-        WorkerSchedulerClient client;
+        MasterControlClient client;
         ASSERT_TRUE(client.Init(masterControlAddress));
         dcp::v1::RegisterWorkerRequest regReq;
         regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
@@ -223,7 +223,7 @@ TEST_F(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance)
     fs::create_directories(outputDir);
     std::error_code ec;
 
-    WorkerSchedulerClient client;
+    MasterControlClient client;
     ASSERT_TRUE(client.Init(masterControlAddress));
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
@@ -261,7 +261,7 @@ TEST_F(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd)
     fs::create_directories(outputDir);
     std::error_code ec;
 
-    WorkerSchedulerClient client;
+    MasterControlClient client;
     ASSERT_TRUE(client.Init(masterControlAddress));
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
@@ -349,7 +349,7 @@ TEST_F(HighAvailabilityEndToEndTest, MultiWorker_Failover)
     fs::remove_all(outputDir3, ec);
 }
 
-// ==================== WorkerSchedulerClient 与真实 Master 交互 ====================
+// ==================== MasterControlClient 与真实 Master 交互 ====================
 
 TEST_F(HighAvailabilityEndToEndTest, SchedulerClient_RealMasterInteraction)
 {
@@ -367,7 +367,7 @@ TEST_F(HighAvailabilityEndToEndTest, SchedulerClient_RealMasterInteraction)
     MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
 
-    WorkerSchedulerClient client;
+    MasterControlClient client;
     ASSERT_TRUE(client.Init(masterControlAddress));
 
     dcp::v1::RegisterWorkerRequest request;
@@ -404,7 +404,7 @@ TEST_F(HighAvailabilityEndToEndTest, CircuitBreaker_IsolationAndRecovery)
     fs::create_directories(outputDir);
     std::error_code ec;
 
-    WorkerSchedulerClient client;
+    MasterControlClient client;
     ASSERT_TRUE(client.Init(masterControlAddress));
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));

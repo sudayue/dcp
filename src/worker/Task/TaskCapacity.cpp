@@ -1,21 +1,21 @@
 /**
- * @file ExecutionCapacity.cpp
+ * @file TaskCapacity.cpp
  * @brief Worker 共享执行容量实现
  */
 
-#include "ExecutionCapacity.h"
+#include "TaskCapacity.h"
 
 #include <algorithm>
 #include <utility>
 
 namespace dcp {
 
-ExecutionCapacity::ExecutionCapacity(std::size_t maxTasks) : m_control(std::make_shared<ControlBlock>())
+TaskCapacity::TaskCapacity(std::size_t maxTasks) : m_control(std::make_shared<ControlBlock>())
 {
     m_control->maxTasks = std::max<std::size_t>(1, maxTasks);
 }
 
-std::optional<ExecutionPermit> ExecutionCapacity::TryAcquire()
+std::optional<ExecutionPermit> TaskCapacity::TryAcquire()
 {
     LoadChangedCallback callback;
     LoadSnapshot snapshot;
@@ -35,33 +35,30 @@ std::optional<ExecutionPermit> ExecutionCapacity::TryAcquire()
     return ExecutionPermit(m_control);
 }
 
-LoadSnapshot ExecutionCapacity::Capture() const
+LoadSnapshot TaskCapacity::Capture() const
 {
     std::lock_guard<bthread::Mutex> lock(m_control->mutex);
     return CaptureNoLock(*m_control);
 }
 
-void ExecutionCapacity::SetChangedCallback(LoadChangedCallback callback)
+void TaskCapacity::SetChangedCallback(LoadChangedCallback callback)
 {
     std::lock_guard<bthread::Mutex> lock(m_control->mutex);
     m_control->changedCallback = std::move(callback);
 }
 
-void ExecutionCapacity::Close()
+void TaskCapacity::Close()
 {
     std::lock_guard<bthread::Mutex> lock(m_control->mutex);
     m_control->closed = true;
 }
 
-LoadSnapshot ExecutionCapacity::CaptureNoLock(const ControlBlock& control)
+LoadSnapshot TaskCapacity::CaptureNoLock(const ControlBlock& control)
 {
     return {control.activeTasks, control.maxTasks, control.sourceGeneration};
 }
 
-ExecutionPermit::ExecutionPermit(std::shared_ptr<ExecutionCapacity::ControlBlock> control)
-    : m_control(std::move(control))
-{
-}
+ExecutionPermit::ExecutionPermit(std::shared_ptr<TaskCapacity::ControlBlock> control) : m_control(std::move(control)) {}
 
 ExecutionPermit::~ExecutionPermit()
 {
@@ -84,8 +81,8 @@ void ExecutionPermit::Release()
     if (!m_control) {
         return;
     }
-    std::shared_ptr<ExecutionCapacity::ControlBlock> control = std::move(m_control);
-    ExecutionCapacity::LoadChangedCallback callback;
+    std::shared_ptr<TaskCapacity::ControlBlock> control = std::move(m_control);
+    TaskCapacity::LoadChangedCallback callback;
     LoadSnapshot snapshot;
     {
         std::lock_guard<bthread::Mutex> lock(control->mutex);
@@ -95,7 +92,7 @@ void ExecutionPermit::Release()
         --control->activeTasks;
         ++control->sourceGeneration;
         callback = control->changedCallback;
-        snapshot = ExecutionCapacity::CaptureNoLock(*control);
+        snapshot = TaskCapacity::CaptureNoLock(*control);
     }
     if (callback) {
         callback(snapshot);

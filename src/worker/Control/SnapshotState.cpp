@@ -1,9 +1,9 @@
 /**
- * @file WorkerSnapshotState.cpp
+ * @file SnapshotState.cpp
  * @brief Worker 可重放一致性快照状态实现
  */
 
-#include "WorkerSnapshotState.h"
+#include "SnapshotState.h"
 
 #include <algorithm>
 #include <utility>
@@ -37,14 +37,13 @@ bool PluginsEqual(const std::vector<dcp::v1::PluginInstanceSnapshot>& left,
 
 }  // namespace
 
-WorkerSnapshotState::WorkerSnapshotState(std::string endpoint, std::string workerInstanceId)
+SnapshotState::SnapshotState(std::string endpoint, std::string workerInstanceId)
     : m_endpoint(std::move(endpoint)), m_workerInstanceId(std::move(workerInstanceId))
 {
 }
 
-bool WorkerSnapshotState::UpdatePlugins(std::uint64_t sourceGeneration,
-                                        std::vector<dcp::v1::PluginInstanceSnapshot> plugins,
-                                        std::vector<std::string> supportedRouteKeys)
+bool SnapshotState::UpdatePlugins(std::uint64_t sourceGeneration, std::vector<dcp::v1::PluginInstanceSnapshot> plugins,
+                                  std::vector<std::string> supportedRouteKeys)
 {
     CanonicalizePlugins(&plugins);
     std::sort(supportedRouteKeys.begin(), supportedRouteKeys.end());
@@ -65,7 +64,7 @@ bool WorkerSnapshotState::UpdatePlugins(std::uint64_t sourceGeneration,
     return true;
 }
 
-bool WorkerSnapshotState::UpdateLoad(const LoadSnapshot& loadSnapshot)
+bool SnapshotState::UpdateLoad(const LoadSnapshot& loadSnapshot)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     if (m_loadSourceInitialized && loadSnapshot.sourceGeneration <= m_loadSourceGeneration) {
@@ -82,7 +81,7 @@ bool WorkerSnapshotState::UpdateLoad(const LoadSnapshot& loadSnapshot)
     return true;
 }
 
-dcp::v1::ReportWorkerSnapshotRequest WorkerSnapshotState::Capture() const
+dcp::v1::ReportWorkerSnapshotRequest SnapshotState::Capture() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     dcp::v1::ReportWorkerSnapshotRequest request;

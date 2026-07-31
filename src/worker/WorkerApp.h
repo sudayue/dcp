@@ -16,13 +16,14 @@
  *
  * @section worker_app_lifecycle 生命周期
  *
- * 1. 构造：初始化配置，创建 WorkerComponent、WorkerSchedulerClient
+ * 1. 构造：初始化配置，创建 PluginManager、TaskExecutor、MasterControlClient
  * 2. Start()：连接 Master、启动 RPC Server、注册 Worker
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
  * 4. Stop()：停止入口和生产者、join 上报组件、注销 Worker
  *
- * @see dcp::WorkerSchedulerClient
- * @see dcp::WorkerComponent
+ * @see dcp::PluginManager
+ * @see dcp::MasterControlClient
+ * @see dcp::TaskExecutor
  */
 
 #ifndef DCP_WORKER_WORKER_APP_H
@@ -41,12 +42,13 @@
 #include <bthread/bthread.h>
 
 #include "Log/LogConfig.h"
-#include "Runtime/WorkerJobEventDispatcher.h"
-#include "Runtime/WorkerSchedulerClient.h"
-#include "Runtime/WorkerSnapshotReporter.h"
-#include "Runtime/WorkerSnapshotState.h"
-#include "Service/WorkerExecutionServiceImpl.h"
-#include "WorkerComponent.h"
+#include "Plugin/PluginManager.h"
+#include "Control/JobEventDispatcher.h"
+#include "Control/MasterControlClient.h"
+#include "Control/SnapshotReporter.h"
+#include "Control/SnapshotState.h"
+#include "Task/TaskService.h"
+#include "Task/TaskExecutor.h"
 #include "plugins/PluginConstants.h"
 
 namespace dcp {
@@ -108,12 +110,12 @@ public:
         std::int64_t healthProbeIntervalMs = kDefaultWorkerHealthProbeIntervalMs;  ///< 健康探测周期（ms），生产 30s
         int healthProbeRpcTimeoutMs = 1000;                                        ///< 单次健康探测 deadline（ms）
         std::size_t maxConcurrentHealthProbes = 4;                                 ///< 健康探测并发窗口
-        WorkerSchedulerClientOptions schedulerClient;                              ///< Master 控制面 Channel 策略
+        MasterControlClientOptions masterControlClient;                            ///< Master 控制面 Channel 策略
         PluginChannelPoolOptions pluginChannel;                                    ///< Plugin 执行 RPC Channel 策略
         PluginHandshakeOptions pluginHandshake;                                    ///< Plugin 注册反向握手策略
         TaskCoordinatorOptions taskCoordinator;                                    ///< 异步任务轮询与保留策略
-        WorkerSnapshotReporterOptions snapshotReporter;                            ///< 快照心跳与退避策略
-        WorkerJobEventDispatcherOptions jobEventDispatcher;                        ///< JobEvent 队列与停机刷新策略
+        SnapshotReporterOptions snapshotReporter;                                  ///< 快照心跳与退避策略
+        JobEventDispatcherOptions jobEventDispatcher;                              ///< JobEvent 队列与停机刷新策略
         std::function<bool(StartStage)> failStartStage;                            ///< 测试启动故障注入
 
         /**
@@ -225,17 +227,18 @@ private:
     int m_maxConcurrency = 4;                               ///< 最大并发作业数
     std::string m_pluginRuntimeDatabasePath;                ///< 插件运行诊断数据库路径
     std::vector<std::string> m_allowedPluginEndpointHosts;  ///< 允许反连的插件主机
-    WorkerSnapshotReporterOptions m_snapshotReporterOptions;
-    WorkerJobEventDispatcherOptions m_jobEventDispatcherOptions;
+    SnapshotReporterOptions m_snapshotReporterOptions;
+    JobEventDispatcherOptions m_jobEventDispatcherOptions;
     std::function<bool(StartStage)> m_failStartStage;
 
-    WorkerComponent m_workerComponent;                                     ///< 插件自注册与执行内核
-    WorkerSchedulerClient m_schedulerClient;                               ///< 调度客户端（内联创建）
-    std::unique_ptr<brpc::Server> m_rpcServer;                             ///< RPC 服务器（拥有）
-    std::unique_ptr<WorkerExecutionServiceImpl> m_workerExecutionService;  ///< 异步任务 RPC 服务（拥有）
-    std::unique_ptr<WorkerSnapshotState> m_snapshotState;
-    std::unique_ptr<WorkerSnapshotReporter> m_snapshotReporter;
-    std::unique_ptr<WorkerJobEventDispatcher> m_jobEventDispatcher;
+    PluginManager m_pluginManager;               ///< Plugin 子模块统一管理入口
+    TaskExecutor m_taskExecutor;                 ///< Task 业务执行入口
+    MasterControlClient m_masterControlClient;   ///< 调度客户端（内联创建）
+    std::unique_ptr<brpc::Server> m_rpcServer;   ///< RPC 服务器（拥有）
+    std::unique_ptr<TaskService> m_taskService;  ///< 异步任务 RPC 服务（拥有）
+    std::unique_ptr<SnapshotState> m_snapshotState;
+    std::unique_ptr<SnapshotReporter> m_snapshotReporter;
+    std::unique_ptr<JobEventDispatcher> m_jobEventDispatcher;
 };
 
 /**

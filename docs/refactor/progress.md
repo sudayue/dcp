@@ -27,7 +27,7 @@
 | R03 Plugin 身份 | DONE | Model 结构、Host 正数身份、共享 PluginDescriptor、单次 3 秒 Handshake | 无 |
 | R04 Worker Plugin 子组件 | DONE | Store、Directory、ChannelPool、Client、Health、Snapshot、Validator、RegistrationService | 无 |
 | R05 PluginManager | DONE | 子组件所有权、生命周期、统一调用与快照入口已收口 | 无 |
-| R06 Worker Task | TODO | 既有 TaskCoordinator | TaskExecutor、TaskService、TaskCapacity、删除 WorkerComponent |
+| R06 Worker Task | DONE | TaskService/TaskExecutor/TaskCapacity/TaskCoordinator 落位，Control 目录收敛，WorkerComponent 已删除 | 无 |
 | R07 Execution 调度 | TODO | 既有混合 ExecutionStore | Scheduler/Store 分离、AdmissionTicket、关闭语义 |
 | R08 RuntimeService | TODO | 两套既有 Service | 公共 RuntimeService 与参数化测试 |
 | R09 App/Config | TODO | LogConfig、PluginHostConfig | 其余 Config/App 与薄 Main |
@@ -53,3 +53,9 @@ Snapshot 只消费 Directory 捕获；Validator 集中静态校验；Registratio
 R05 已完成：`PluginManager` 统一拥有 Registration、Directory、ChannelPool、Client、Health、Store 与 Snapshot；
 Worker/Standalone 不再直接装配 Plugin 子组件，`WorkerComponent` 仅作为 R06 前的 Task 兼容门面。Manager 启动失败可回滚并重试，
 完整 Stop 与并发 Start 串行化。最终 Debug 构建通过、全量测试 55/55 通过，Standards/Spec 双轴复审无剩余 findings。
+
+R06 已完成：Worker Task 收敛为 `TaskService`、`TaskExecutor`、`TaskCoordinator` 与 `TaskCapacity`；
+Worker/Standalone 由 App 组合根分别持有 PluginManager 与 TaskExecutor，Standalone 的异步 Get 路径已闭环。
+原 `worker/Service`、`worker/Runtime` 和 `WorkerComponent` 均已删除，控制面组件迁入 `worker/Control`；
+实例移除回调支持同步注销并等待在途调用，避免 TaskExecutor 析构竞态。最终 Debug 构建通过、全量测试 55/55 通过，
+Standards/Spec 双轴复审无剩余 findings。

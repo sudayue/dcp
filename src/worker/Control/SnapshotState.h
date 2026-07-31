@@ -1,10 +1,10 @@
 /**
- * @file WorkerSnapshotState.h
+ * @file SnapshotState.h
  * @brief Worker 可重放一致性快照状态
  */
 
-#ifndef DCP_WORKER_RUNTIME_WORKER_SNAPSHOT_STATE_H
-#define DCP_WORKER_RUNTIME_WORKER_SNAPSHOT_STATE_H
+#ifndef DCP_WORKER_CONTROL_SNAPSHOT_STATE_H
+#define DCP_WORKER_CONTROL_SNAPSHOT_STATE_H
 
 #include <cstdint>
 #include <string>
@@ -12,16 +12,16 @@
 
 #include <bthread/mutex.h>
 
-#include "Task/ExecutionCapacity.h"
+#include "Task/TaskCapacity.h"
 #include "worker_control.pb.h"
 
 namespace dcp {
 
-class WorkerSnapshotState
+class SnapshotState
 {
 public:
     /** @brief 创建快照物化状态 @param endpoint Worker endpoint @param workerInstanceId Worker 进程实例 ID */
-    WorkerSnapshotState(std::string endpoint, std::string workerInstanceId);
+    SnapshotState(std::string endpoint, std::string workerInstanceId);
 
     /** @brief 按来源代次更新插件投影 @return 内容发生变化时返回 true */
     bool UpdatePlugins(std::uint64_t sourceGeneration, std::vector<dcp::v1::PluginInstanceSnapshot> plugins,
@@ -48,4 +48,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_WORKER_RUNTIME_WORKER_SNAPSHOT_STATE_H
+#endif  // DCP_WORKER_CONTROL_SNAPSHOT_STATE_H

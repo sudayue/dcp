@@ -1,10 +1,10 @@
 /**
- * @file WorkerJobEventDispatcher.h
+ * @file JobEventDispatcher.h
  * @brief Worker 有界异步任务事件投递器
  */
 
-#ifndef DCP_WORKER_RUNTIME_WORKER_JOB_EVENT_DISPATCHER_H
-#define DCP_WORKER_RUNTIME_WORKER_JOB_EVENT_DISPATCHER_H
+#ifndef DCP_WORKER_CONTROL_JOB_EVENT_DISPATCHER_H
+#define DCP_WORKER_CONTROL_JOB_EVENT_DISPATCHER_H
 
 #include <chrono>
 #include <cstddef>
@@ -23,7 +23,7 @@
 
 namespace dcp {
 
-struct WorkerJobEventDispatcherOptions
+struct JobEventDispatcherOptions
 {
     std::size_t maxPendingJobs = 1024;               ///< 待投递 Job 数量上限
     std::chrono::milliseconds retryDelay{200};       ///< 失败后的可中断重试间隔
@@ -31,29 +31,29 @@ struct WorkerJobEventDispatcherOptions
     std::chrono::milliseconds stopFlushBudget{500};  ///< 停机有限刷新总预算
 };
 
-struct WorkerJobEventDispatcherStats
+struct JobEventDispatcherStats
 {
     std::uint64_t coalescedEvents = 0;
     std::uint64_t droppedEvents = 0;
     std::size_t pendingJobs = 0;
 };
 
-class WorkerJobEventDispatcher
+class JobEventDispatcher
 {
 public:
     using SendFunction = std::function<void(const dcp::v1::ReportJobEventRequest&, dcp::v1::ReportJobEventResponse*,
                                             std::chrono::milliseconds)>;
 
     /** @brief 创建有界事件投递器；SendFunction 必须遵守传入的 RPC deadline */
-    WorkerJobEventDispatcher(std::string endpoint, std::string workerInstanceId,
-                             WorkerJobEventDispatcherOptions options, SendFunction send);
+    JobEventDispatcher(std::string endpoint, std::string workerInstanceId, JobEventDispatcherOptions options,
+                       SendFunction send);
     /** @brief 停止并销毁事件投递器 */
-    ~WorkerJobEventDispatcher();
+    ~JobEventDispatcher();
 
     /** @brief 禁止复制事件投递器 */
-    WorkerJobEventDispatcher(const WorkerJobEventDispatcher&) = delete;
+    JobEventDispatcher(const JobEventDispatcher&) = delete;
     /** @brief 禁止复制赋值事件投递器 */
-    WorkerJobEventDispatcher& operator=(const WorkerJobEventDispatcher&) = delete;
+    JobEventDispatcher& operator=(const JobEventDispatcher&) = delete;
 
     /** @brief 启动后台投递 bthread @return 启动成功或已启动 */
     bool Start();
@@ -62,7 +62,7 @@ public:
     /** @brief 在配置预算内有限刷新并 join 后台 bthread */
     void Stop();
     /** @brief 捕获队列计数 @return 合并、丢弃和待投递统计 */
-    WorkerJobEventDispatcherStats CaptureStats() const;
+    JobEventDispatcherStats CaptureStats() const;
 
 private:
     /** @brief 判断事件状态是否为终态 */
@@ -78,7 +78,7 @@ private:
 
     std::string m_endpoint;
     std::string m_workerInstanceId;
-    WorkerJobEventDispatcherOptions m_options;
+    JobEventDispatcherOptions m_options;
     SendFunction m_send;
 
     mutable bthread::Mutex m_mutex;
@@ -95,4 +95,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_WORKER_RUNTIME_WORKER_JOB_EVENT_DISPATCHER_H
+#endif  // DCP_WORKER_CONTROL_JOB_EVENT_DISPATCHER_H

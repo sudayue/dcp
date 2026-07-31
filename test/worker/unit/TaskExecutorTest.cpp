@@ -1,10 +1,10 @@
 /**
- * @file WorkerComponentTest.cpp
- * @brief WorkerComponent 单元测试
+ * @file TaskExecutorTest.cpp
+ * @brief TaskExecutor 单元测试
  *
- * 验证模型 B 下插件自注册到 WorkerComponent 后的执行路由：
+ * 验证模型 B 下插件自注册到 TaskExecutor 后的执行路由：
  * - 通过 PluginRegistrationService 注册一个 fake 插件（含 Handshake 验证）
- * - WorkerComponent 按 route_key 路由到 fake 插件执行
+ * - TaskExecutor 按 route_key 路由到 fake 插件执行
  */
 
 #include <atomic>
@@ -26,7 +26,7 @@
 #include "Plugin/Registration/PluginRegistrationService.h"
 #include "Plugin/Store/PluginRuntimeStore.h"
 #include "Identity/Uuid.h"
-#include "WorkerComponent.h"
+#include "Task/TaskExecutor.h"
 #include "operation_status.pb.h"
 #include "plugin_registration.pb.h"
 #include "plugin_runtime.pb.h"
@@ -139,7 +139,16 @@ public:
     std::atomic<int> getExecutionCount{0};
 };
 
-class WorkerComponentTest : public ::testing::Test
+TEST(TaskExecutorConstructionTest, BorrowsPluginManagerWithoutOwningPluginLifecycle)
+{
+    PluginManager pluginManager;
+    TaskExecutor taskExecutor(pluginManager);
+
+    EXPECT_EQ(0U, taskExecutor.ActiveTaskCount());
+    EXPECT_EQ(4U, taskExecutor.MaxTaskCount());
+}
+
+class TaskExecutorTest : public ::testing::Test
 {
 protected:
     void SetUp() override
@@ -152,12 +161,14 @@ protected:
         ASSERT_EQ(0, m_pluginServer->Start("127.0.0.1:0", &opts));
         m_pluginPort = m_pluginServer->listen_address().port;
 
-        m_workerComponent = std::make_unique<WorkerComponent>();
+        m_pluginManager = std::make_unique<PluginManager>();
+        m_taskExecutor = std::make_unique<TaskExecutor>(*m_pluginManager);
     }
 
     void TearDown() override
     {
-        m_workerComponent.reset();
+        m_taskExecutor.reset();
+        m_pluginManager.reset();
         m_pluginServer->Stop(0);
         m_pluginServer->Join();
         m_pluginServer.reset();
@@ -202,7 +213,7 @@ protected:
 
         dcp::worker::v1::RegisterPluginResponse resp;
         google::protobuf::Closure* done = google::protobuf::NewCallback([]() {});
-        m_workerComponent->GetRegistrationService()->RegisterPlugin(nullptr, &req, &resp, done);
+        m_pluginManager->RegistrationService().RegisterPlugin(nullptr, &req, &resp, done);
         if (registrationResponse != nullptr) {
             registrationResponse->CopyFrom(resp);
         }
@@ -230,25 +241,26 @@ protected:
     std::unique_ptr<FakePluginRuntimeService> m_pluginService;
     std::unique_ptr<brpc::Server> m_pluginServer;
     int m_pluginPort = 0;
-    std::unique_ptr<WorkerComponent> m_workerComponent;
+    std::unique_ptr<PluginManager> m_pluginManager;
+    std::unique_ptr<TaskExecutor> m_taskExecutor;
     std::unordered_map<std::string, std::string> m_instanceIds;
 };
 
-TEST(WorkerComponentLifecycleTest, StopHealthProbeWakesPeriodicWaitPromptly)
+TEST(TaskExecutorLifecycleTest, StopHealthProbeWakesPeriodicWaitPromptly)
 {
-    WorkerComponent workerComponent;
-    workerComponent.StartHealthProbe();
+    PluginManager pluginManager;
+    pluginManager.Start();
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     const auto stopStartedAt = std::chrono::steady_clock::now();
-    workerComponent.StopHealthProbe();
+    pluginManager.StopMonitoring();
     const auto stopLatency =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - stopStartedAt);
 
     EXPECT_LT(stopLatency.count(), 500);
 }
 
-TEST_F(WorkerComponentTest, CalculateByRouteUsesRegisteredInstanceId)
+TEST_F(TaskExecutorTest, CalculateByRouteUsesRegisteredInstanceId)
 {
     ASSERT_TRUE(RegisterPlugin("host/1001", /*id*/ 1001, {"my-func"}));
 
@@ -257,7 +269,7 @@ TEST_F(WorkerComponentTest, CalculateByRouteUsesRegisteredInstanceId)
     request.set_payload_json(R"({"key":"value"})");
     dcp::v1::CalculateTaskResponse response;
 
-    m_workerComponent->CalculateTask(request, &response);
+    m_taskExecutor->CalculateTask(request, &response);
 
     ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, response.status().code());
     EXPECT_EQ(response.result().fields().at("value").string_value(), "fake-result");
@@ -265,9 +277,11 @@ TEST_F(WorkerComponentTest, CalculateByRouteUsesRegisteredInstanceId)
     EXPECT_EQ(m_pluginService->lastRequest.instance_id(), ResolveInstanceId("test-instance-host/1001"));
 }
 
-TEST_F(WorkerComponentTest, SyncAndAsyncExecutionsShareOneCapacityLimit)
+TEST_F(TaskExecutorTest, SyncAndAsyncExecutionsShareOneCapacityLimit)
 {
-    m_workerComponent = std::make_unique<WorkerComponent>(1);
+    TaskExecutorOptions executorOptions;
+    executorOptions.maxTasks = 1;
+    m_taskExecutor = std::make_unique<TaskExecutor>(*m_pluginManager, executorOptions);
     ASSERT_TRUE(RegisterPlugin("host/1001", 1001, {"calculate"}));
     std::mutex executionMutex;
     std::condition_variable executionCondition;
@@ -284,7 +298,7 @@ TEST_F(WorkerComponentTest, SyncAndAsyncExecutionsShareOneCapacityLimit)
     calculateRequest.set_route_key("host/1001");
     calculateRequest.set_payload_json("{}");
     dcp::v1::CalculateTaskResponse calculateResponse;
-    std::thread calculateThread([&]() { m_workerComponent->CalculateTask(calculateRequest, &calculateResponse); });
+    std::thread calculateThread([&]() { m_taskExecutor->CalculateTask(calculateRequest, &calculateResponse); });
     {
         std::unique_lock<std::mutex> lock(executionMutex);
         executionCondition.wait(lock, [&]() { return calculateEntered; });
@@ -295,11 +309,11 @@ TEST_F(WorkerComponentTest, SyncAndAsyncExecutionsShareOneCapacityLimit)
     startRequest.set_route_key("host/1001");
     startRequest.set_payload_json("{}");
     dcp::v1::StartTaskResponse startResponse;
-    const WorkerExecutionFailureReason failureReason = m_workerComponent->StartTask(startRequest, &startResponse);
+    const WorkerExecutionFailureReason failureReason = m_taskExecutor->StartTask(startRequest, &startResponse);
 
     EXPECT_EQ(WorkerExecutionFailureReason::kCapacityExhausted, failureReason);
     EXPECT_EQ(dcp::v1::OPERATION_CODE_UNAVAILABLE, startResponse.status().code());
-    EXPECT_EQ(1U, m_workerComponent->ActiveTaskCount());
+    EXPECT_EQ(1U, m_taskExecutor->ActiveTaskCount());
     {
         std::lock_guard<std::mutex> lock(executionMutex);
         allowCalculateToReturn = true;
@@ -307,18 +321,18 @@ TEST_F(WorkerComponentTest, SyncAndAsyncExecutionsShareOneCapacityLimit)
     executionCondition.notify_all();
     calculateThread.join();
     EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, calculateResponse.status().code());
-    EXPECT_EQ(0U, m_workerComponent->ActiveTaskCount());
+    EXPECT_EQ(0U, m_taskExecutor->ActiveTaskCount());
 }
 
-TEST_F(WorkerComponentTest, RejectsPluginWithoutDescriptor)
+TEST_F(TaskExecutorTest, RejectsPluginWithoutDescriptor)
 {
     constexpr const char* kPluginId = "route-only-plugin";
     ASSERT_FALSE(RegisterPluginAt(kPluginId, "route-only-instance", m_pluginPort, 1001, {}, nullptr, false));
-    EXPECT_TRUE(m_workerComponent->ListSupportedRouteKeys().empty());
-    EXPECT_TRUE(m_workerComponent->ListLivePluginInfos().empty());
+    EXPECT_TRUE(m_pluginManager->CaptureProjection().supportedRouteKeys.empty());
+    EXPECT_TRUE(m_pluginManager->CaptureProjection().plugins.empty());
 }
 
-TEST_F(WorkerComponentTest, RejectsHandshakeRouteKeyOrInstanceIdMismatch)
+TEST_F(TaskExecutorTest, RejectsHandshakeRouteKeyOrInstanceIdMismatch)
 {
     m_pluginService->handshakeRouteKey = "伪造插件";
 
@@ -334,13 +348,13 @@ TEST_F(WorkerComponentTest, RejectsHandshakeRouteKeyOrInstanceIdMismatch)
     descriptor->set_type(dcp::v1::PLUGIN_TYPE_HOST);
     descriptor->mutable_host()->add_capabilities("calculate");
     dcp::worker::v1::RegisterPluginResponse response;
-    m_workerComponent->GetRegistrationService()->RegisterPlugin(nullptr, &request, &response, nullptr);
+    m_pluginManager->RegistrationService().RegisterPlugin(nullptr, &request, &response, nullptr);
 
     EXPECT_NE(response.status().code(), dcp::v1::OPERATION_CODE_OK);
-    EXPECT_FALSE(m_workerComponent->HasPlugin("expected-plugin"));
+    EXPECT_FALSE(m_pluginManager->HasPlugin("expected-plugin"));
 }
 
-TEST_F(WorkerComponentTest, RejectsDisallowedEndpointBeforeHandshake)
+TEST_F(TaskExecutorTest, RejectsDisallowedEndpointBeforeHandshake)
 {
     m_pluginService->handshakeRouteKey = "endpoint-plugin";
     m_pluginService->handshakeInstanceId = ResolveInstanceId("endpoint-instance");
@@ -358,15 +372,15 @@ TEST_F(WorkerComponentTest, RejectsDisallowedEndpointBeforeHandshake)
     descriptor->set_type(dcp::v1::PLUGIN_TYPE_HOST);
     descriptor->mutable_host()->add_capabilities("calculate");
     dcp::worker::v1::RegisterPluginResponse response;
-    m_workerComponent->GetRegistrationService()->RegisterPlugin(nullptr, &request, &response, nullptr);
+    m_pluginManager->RegistrationService().RegisterPlugin(nullptr, &request, &response, nullptr);
 
     EXPECT_NE(response.status().code(), dcp::v1::OPERATION_CODE_OK);
-    EXPECT_FALSE(m_workerComponent->HasPlugin("endpoint-plugin"));
+    EXPECT_FALSE(m_pluginManager->HasPlugin("endpoint-plugin"));
 }
 
-TEST_F(WorkerComponentTest, RejectsWildcardAdvertiseEndpointEvenWhenAllowlisted)
+TEST_F(TaskExecutorTest, RejectsWildcardAdvertiseEndpointEvenWhenAllowlisted)
 {
-    m_workerComponent->GetRegistrationService()->SetAllowedEndpointHosts({"0.0.0.0"});
+    m_pluginManager->RegistrationService().SetAllowedEndpointHosts({"0.0.0.0"});
     dcp::worker::v1::RegisterPluginRequest request;
     request.set_route_key("host/1001");
     request.set_instance_id(ResolveInstanceId("wildcard-instance"));
@@ -380,13 +394,13 @@ TEST_F(WorkerComponentTest, RejectsWildcardAdvertiseEndpointEvenWhenAllowlisted)
     descriptor->mutable_host()->add_capabilities("calculate");
     dcp::worker::v1::RegisterPluginResponse response;
 
-    m_workerComponent->GetRegistrationService()->RegisterPlugin(nullptr, &request, &response, nullptr);
+    m_pluginManager->RegistrationService().RegisterPlugin(nullptr, &request, &response, nullptr);
 
     EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
-    EXPECT_FALSE(m_workerComponent->HasPlugin("host/1001"));
+    EXPECT_FALSE(m_pluginManager->HasPlugin("host/1001"));
 }
 
-TEST_F(WorkerComponentTest, RejectsUnsupportedProtocolVersionBeforeHandshake)
+TEST_F(TaskExecutorTest, RejectsUnsupportedProtocolVersionBeforeHandshake)
 {
     dcp::worker::v1::RegisterPluginRequest request;
     request.set_route_key("versioned-plugin");
@@ -397,13 +411,13 @@ TEST_F(WorkerComponentTest, RejectsUnsupportedProtocolVersionBeforeHandshake)
     request.set_metadata_digest("versioned-digest");
     dcp::worker::v1::RegisterPluginResponse response;
 
-    m_workerComponent->GetRegistrationService()->RegisterPlugin(nullptr, &request, &response, nullptr);
+    m_pluginManager->RegistrationService().RegisterPlugin(nullptr, &request, &response, nullptr);
 
     EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
-    EXPECT_FALSE(m_workerComponent->HasPlugin("versioned-plugin"));
+    EXPECT_FALSE(m_pluginManager->HasPlugin("versioned-plugin"));
 }
 
-TEST_F(WorkerComponentTest, RejectsOversizedRegistrationFieldBeforeHandshake)
+TEST_F(TaskExecutorTest, RejectsOversizedRegistrationFieldBeforeHandshake)
 {
     dcp::worker::v1::RegisterPluginRequest request;
     request.set_route_key(std::string(kMaxRouteKeyBytes + 1, 'a'));
@@ -414,25 +428,25 @@ TEST_F(WorkerComponentTest, RejectsOversizedRegistrationFieldBeforeHandshake)
     request.set_metadata_digest("bounded-digest");
     dcp::worker::v1::RegisterPluginResponse response;
 
-    m_workerComponent->GetRegistrationService()->RegisterPlugin(nullptr, &request, &response, nullptr);
+    m_pluginManager->RegistrationService().RegisterPlugin(nullptr, &request, &response, nullptr);
 
     EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
-    EXPECT_EQ(0U, m_workerComponent->GetPluginCount());
+    EXPECT_EQ(0U, m_pluginManager->PluginCount());
 }
 
-TEST_F(WorkerComponentTest, ListAlgorithmsAfterRegister)
+TEST_F(TaskExecutorTest, ListAlgorithmsAfterRegister)
 {
     ASSERT_TRUE(RegisterPlugin("host/1001", /*id*/ 1001, {"func-a", "func-b"}));
 
-    auto algorithms = m_workerComponent->ListAlgorithms();
+    auto algorithms = m_pluginManager->ListAlgorithms();
     EXPECT_EQ(algorithms.size(), 2u);
 }
 
-TEST_F(WorkerComponentTest, LivePluginSnapshotComesFromLeaseDirectory)
+TEST_F(TaskExecutorTest, LivePluginSnapshotComesFromLeaseDirectory)
 {
     ASSERT_TRUE(RegisterPluginAt("snapshot-plugin", "snapshot-instance", m_pluginPort, 42, {"my-func"}));
 
-    const auto plugins = m_workerComponent->ListLivePluginInfos();
+    const auto plugins = m_pluginManager->CaptureProjection().plugins;
     ASSERT_EQ(1U, plugins.size());
     EXPECT_EQ("model/42", plugins[0].route_key());
     EXPECT_EQ(ResolveInstanceId("snapshot-instance"), plugins[0].instance_id());
@@ -443,17 +457,17 @@ TEST_F(WorkerComponentTest, LivePluginSnapshotComesFromLeaseDirectory)
 }
 
 // 层 1：同 route_key 同 port 重复注册应幂等成功，不破坏既有路由
-TEST_F(WorkerComponentTest, ReRegisterSamePortIsIdempotent)
+TEST_F(TaskExecutorTest, ReRegisterSamePortIsIdempotent)
 {
     dcp::worker::v1::RegisterPluginResponse firstRegistration;
     dcp::worker::v1::RegisterPluginResponse secondRegistration;
     ASSERT_TRUE(RegisterPluginAt("host/1001", "same-instance", m_pluginPort, 1001, {"my-func"}, &firstRegistration));
     EXPECT_TRUE(RegisterPluginAt("host/1001", "same-instance", m_pluginPort, 1001, {"my-func"}, &secondRegistration));
-    EXPECT_EQ(1u, m_workerComponent->GetPluginCount());
+    EXPECT_EQ(1u, m_pluginManager->PluginCount());
     EXPECT_EQ(firstRegistration.lease_ttl_ms(), secondRegistration.lease_ttl_ms());
 }
 
-TEST_F(WorkerComponentTest, StaleHealthFailureDoesNotEvictReplacementInstance)
+TEST_F(TaskExecutorTest, StaleHealthFailureDoesNotEvictReplacementInstance)
 {
     constexpr const char* kPluginId = "host/1001";
     ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-old", m_pluginPort, 1001, {"my-func"}));
@@ -473,25 +487,27 @@ TEST_F(WorkerComponentTest, StaleHealthFailureDoesNotEvictReplacementInstance)
         healthCheckEntered.store(registered, std::memory_order_release);
     };
 
-    m_workerComponent->StartHealthProbe();
+    m_pluginManager->Start();
     for (int attempt = 0; attempt < 100 && !healthCheckEntered.load(std::memory_order_acquire); ++attempt) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    m_workerComponent->StopHealthProbe();
+    m_pluginManager->StopMonitoring();
 
     ASSERT_TRUE(healthCheckEntered.load(std::memory_order_acquire));
-    EXPECT_TRUE(m_workerComponent->HasPlugin(kPluginId));
+    EXPECT_TRUE(m_pluginManager->HasPlugin(kPluginId));
 
     replacementServer.Stop(0);
     replacementServer.Join();
 }
 
-TEST_F(WorkerComponentTest, HealthProbeNeverExceedsConfiguredConcurrency)
+TEST_F(TaskExecutorTest, HealthProbeNeverExceedsConfiguredConcurrency)
 {
-    WorkerComponentOptions componentOptions;
-    componentOptions.healthProbeIntervalMs = 60000;
-    componentOptions.maxConcurrentHealthProbes = 2;
-    m_workerComponent = std::make_unique<WorkerComponent>(componentOptions);
+    PluginManagerOptions managerOptions;
+    managerOptions.health.probeInterval = std::chrono::seconds(60);
+    managerOptions.health.maxConcurrency = 2;
+    m_taskExecutor.reset();
+    m_pluginManager = std::make_unique<PluginManager>(managerOptions);
+    m_taskExecutor = std::make_unique<TaskExecutor>(*m_pluginManager);
     for (int index = 0; index < 6; ++index) {
         const std::int64_t pluginId = 1001 + index;
         ASSERT_TRUE(RegisterPluginAt("host/" + std::to_string(pluginId), "health-instance-" + std::to_string(index),
@@ -514,19 +530,19 @@ TEST_F(WorkerComponentTest, HealthProbeNeverExceedsConfiguredConcurrency)
         currentHealthChecks.fetch_sub(1);
     };
 
-    ASSERT_TRUE(m_workerComponent->StartHealthProbe());
+    ASSERT_TRUE(m_pluginManager->Start());
     ASSERT_TRUE(WaitUntil([&]() { return currentHealthChecks.load() == 2; }, std::chrono::milliseconds(200)));
     {
         std::lock_guard<std::mutex> lock(healthMutex);
         releaseHealthChecks = true;
     }
     healthCondition.notify_all();
-    m_workerComponent->StopHealthProbe();
+    m_pluginManager->StopMonitoring();
 
     EXPECT_EQ(2, maximumHealthChecks.load());
 }
 
-TEST_F(WorkerComponentTest, StaleUnregisterDoesNotRemoveReplacementInstance)
+TEST_F(TaskExecutorTest, StaleUnregisterDoesNotRemoveReplacementInstance)
 {
     constexpr const char* kPluginId = "host/1001";
     ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-old", m_pluginPort, 1001, {"my-func"}));
@@ -544,18 +560,17 @@ TEST_F(WorkerComponentTest, StaleUnregisterDoesNotRemoveReplacementInstance)
     unregisterRequest.set_route_key(kPluginId);
     unregisterRequest.set_instance_id(ResolveInstanceId("instance-old"));
     dcp::worker::v1::UnregisterPluginResponse unregisterResponse;
-    m_workerComponent->GetRegistrationService()->UnregisterPlugin(nullptr, &unregisterRequest, &unregisterResponse,
-                                                                  nullptr);
+    m_pluginManager->RegistrationService().UnregisterPlugin(nullptr, &unregisterRequest, &unregisterResponse, nullptr);
 
     EXPECT_EQ(unregisterResponse.status().code(), dcp::v1::OPERATION_CODE_OK);
-    EXPECT_TRUE(m_workerComponent->HasPlugin(kPluginId));
-    EXPECT_EQ(1U, m_workerComponent->GetPluginCount());
+    EXPECT_TRUE(m_pluginManager->HasPlugin(kPluginId));
+    EXPECT_EQ(1U, m_pluginManager->PluginCount());
 
     replacementServer.Stop(0);
     replacementServer.Join();
 }
 
-TEST_F(WorkerComponentTest, UnregisterImmediatelyFailsTaskBoundToInstance)
+TEST_F(TaskExecutorTest, UnregisterImmediatelyFailsTaskBoundToInstance)
 {
     constexpr const char* kPluginId = "host/1001";
     constexpr const char* kInstanceLabel = "unregister-task-instance";
@@ -566,28 +581,27 @@ TEST_F(WorkerComponentTest, UnregisterImmediatelyFailsTaskBoundToInstance)
     startRequest.set_route_key(kPluginId);
     startRequest.set_payload_json("{}");
     dcp::v1::StartTaskResponse startResponse;
-    m_workerComponent->StartTask(startRequest, &startResponse);
+    m_taskExecutor->StartTask(startRequest, &startResponse);
     ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, startResponse.status().code());
 
     dcp::worker::v1::UnregisterPluginRequest unregisterRequest;
     unregisterRequest.set_route_key(kPluginId);
     unregisterRequest.set_instance_id(ResolveInstanceId(kInstanceLabel));
     dcp::worker::v1::UnregisterPluginResponse unregisterResponse;
-    m_workerComponent->GetRegistrationService()->UnregisterPlugin(nullptr, &unregisterRequest, &unregisterResponse,
-                                                                  nullptr);
+    m_pluginManager->RegistrationService().UnregisterPlugin(nullptr, &unregisterRequest, &unregisterResponse, nullptr);
     ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, unregisterResponse.status().code());
 
     dcp::v1::GetTaskRequest getRequest;
     getRequest.set_job_id(startRequest.job_id());
     dcp::v1::GetTaskResponse getResponse;
-    m_workerComponent->GetTask(getRequest, &getResponse);
+    m_taskExecutor->GetTask(getRequest, &getResponse);
 
     EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, getResponse.state());
     EXPECT_EQ("Plugin 实例已注销", getResponse.error_message());
-    EXPECT_FALSE(m_workerComponent->HasPlugin(kPluginId));
+    EXPECT_FALSE(m_pluginManager->HasPlugin(kPluginId));
 }
 
-TEST_F(WorkerComponentTest, RenewRequiresMatchingPluginAndInstance)
+TEST_F(TaskExecutorTest, RenewRequiresMatchingPluginAndInstance)
 {
     constexpr const char* kPluginId = "host/1001";
     ASSERT_TRUE(RegisterPluginAt(kPluginId, "renewable-instance", m_pluginPort, 1001, {"my-func"}));
@@ -596,18 +610,18 @@ TEST_F(WorkerComponentTest, RenewRequiresMatchingPluginAndInstance)
     renewRequest.set_route_key(kPluginId);
     renewRequest.set_instance_id(ResolveInstanceId("renewable-instance"));
     dcp::worker::v1::RenewLeaseResponse renewResponse;
-    m_workerComponent->GetRegistrationService()->RenewLease(nullptr, &renewRequest, &renewResponse, nullptr);
+    m_pluginManager->RegistrationService().RenewLease(nullptr, &renewRequest, &renewResponse, nullptr);
     EXPECT_EQ(renewResponse.status().code(), dcp::v1::OPERATION_CODE_OK);
     EXPECT_GT(renewResponse.lease_ttl_ms(), 0);
 
     renewRequest.set_instance_id(GenerateUuidV4());
     dcp::worker::v1::RenewLeaseResponse staleResponse;
-    m_workerComponent->GetRegistrationService()->RenewLease(nullptr, &renewRequest, &staleResponse, nullptr);
+    m_pluginManager->RegistrationService().RenewLease(nullptr, &renewRequest, &staleResponse, nullptr);
     EXPECT_EQ(staleResponse.status().code(), dcp::v1::OPERATION_CODE_NOT_FOUND);
-    EXPECT_TRUE(m_workerComponent->HasPlugin(kPluginId));
+    EXPECT_TRUE(m_pluginManager->HasPlugin(kPluginId));
 }
 
-TEST_F(WorkerComponentTest, AsyncTaskRemainsBoundToSelectedInstance)
+TEST_F(TaskExecutorTest, AsyncTaskRemainsBoundToSelectedInstance)
 {
     constexpr const char* kPluginId = "host/1001";
     ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-a", m_pluginPort, 1001, {"calculate"}));
@@ -620,26 +634,26 @@ TEST_F(WorkerComponentTest, AsyncTaskRemainsBoundToSelectedInstance)
     ASSERT_EQ(0, secondServer.Start("127.0.0.1:0", &options));
     ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-b", secondServer.listen_address().port, 1001, {"calculate"}));
 
-    m_workerComponent->StartTaskMonitor();
+    m_taskExecutor->Start();
     dcp::v1::StartTaskRequest request;
     request.set_job_id("job-fixed-instance");
     request.set_route_key(kPluginId);
     request.set_payload_json("{}");
     dcp::v1::StartTaskResponse response;
-    m_workerComponent->StartTask(request, &response);
+    m_taskExecutor->StartTask(request, &response);
     ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, response.status().code());
 
     dcp::v1::GetTaskRequest getRequest;
     getRequest.set_job_id(request.job_id());
     dcp::v1::GetTaskResponse getResponse;
     for (int attempt = 0; attempt < 100; ++attempt) {
-        m_workerComponent->GetTask(getRequest, &getResponse);
+        m_taskExecutor->GetTask(getRequest, &getResponse);
         if (getResponse.state() == dcp::v1::JOB_STATE_SUCCEEDED) {
             break;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
-    m_workerComponent->StopTaskMonitor();
+    m_taskExecutor->Stop();
 
     ASSERT_EQ(dcp::v1::JOB_STATE_SUCCEEDED, getResponse.state());
     EXPECT_EQ(1, m_pluginService->startExecutionCount.load() + secondService.startExecutionCount.load());
@@ -659,14 +673,14 @@ TEST_F(WorkerComponentTest, AsyncTaskRemainsBoundToSelectedInstance)
 
 // ========== SQLite 持久化测试 ==========
 
-TEST_F(WorkerComponentTest, PluginsInfoFromSqlite)
+TEST_F(TaskExecutorTest, PluginsInfoFromSqlite)
 {
     // PluginManager 在内部装配持久化回调，调用方只需配置诊断 Store。
-    ASSERT_TRUE(m_workerComponent->InitDatabase());
+    ASSERT_TRUE(m_pluginManager->OpenRuntimeStore("data/plugin_runtime.db"));
 
     ASSERT_TRUE(RegisterPlugin("host/42", /*id*/ 42, {"func-a", "func-b"}));
 
-    auto plugins = m_workerComponent->GetPluginsInfo();
+    auto plugins = m_pluginManager->CaptureProjection().plugins;
     ASSERT_EQ(1u, plugins.size());
     EXPECT_EQ("host/42", plugins[0].route_key());
     EXPECT_EQ(42, plugins[0].plugin_descriptor().plugin_id());
@@ -676,11 +690,11 @@ TEST_F(WorkerComponentTest, PluginsInfoFromSqlite)
     EXPECT_EQ("func-b", plugins[0].plugin_descriptor().host().capabilities(1));
 
     // 清理测试产生的 SQLite 文件
-    m_workerComponent.reset();
+    m_taskExecutor.reset();
     std::remove("data/plugin_runtime.db");
 }
 
-TEST_F(WorkerComponentTest, StaleDatabaseRowIsNotReportedAsLivePlugin)
+TEST_F(TaskExecutorTest, StaleDatabaseRowIsNotReportedAsLivePlugin)
 {
     const auto databasePath = (std::filesystem::temp_directory_path() / "dcp_stale_plugin_metadata.db").string();
     std::filesystem::remove(databasePath);
@@ -698,11 +712,11 @@ TEST_F(WorkerComponentTest, StaleDatabaseRowIsNotReportedAsLivePlugin)
     staleMetadata.pluginType = "model";
     ASSERT_TRUE(runtimeStore.Upsert(staleMetadata));
 
-    ASSERT_TRUE(m_workerComponent->InitDatabase(databasePath));
+    ASSERT_TRUE(m_pluginManager->OpenRuntimeStore(databasePath));
 
-    EXPECT_TRUE(m_workerComponent->GetPluginsInfo().empty());
-    EXPECT_FALSE(m_workerComponent->HasPlugin("stale-plugin"));
-    m_workerComponent.reset();
+    EXPECT_TRUE(m_pluginManager->CaptureProjection().plugins.empty());
+    EXPECT_FALSE(m_pluginManager->HasPlugin("stale-plugin"));
+    m_taskExecutor.reset();
     std::filesystem::remove(databasePath);
 }
 

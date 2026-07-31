@@ -38,7 +38,7 @@ TEST(TaskCoordinatorTest, DuplicateStartKeepsOriginalInstanceAndStartsOnlyOnce)
     std::atomic<int> startCount{0};
     TaskCoordinatorOptions options;
     options.pollInterval = std::chrono::milliseconds(5);
-    ExecutionCapacity capacity(4);
+    TaskCapacity capacity(4);
     TaskCoordinator coordinator(
         options, capacity,
         [&](const std::string&) {
@@ -81,7 +81,7 @@ TEST(TaskCoordinatorTest, UncertainStartQueriesOnlyBoundInstance)
     std::vector<std::string> queriedInstances;
     TaskCoordinatorOptions options;
     options.pollInterval = std::chrono::milliseconds(5);
-    ExecutionCapacity capacity(4);
+    TaskCapacity capacity(4);
     TaskCoordinator coordinator(
         options, capacity,
         [](const std::string&) { return std::optional<PluginExecutionTarget>(MakeTarget("instance-a")); },
@@ -125,7 +125,7 @@ TEST(TaskCoordinatorTest, StateEventsUseMonotonicRevisionAndTerminalStateIsStabl
     std::vector<WorkerTaskEvent> events;
     TaskCoordinatorOptions options;
     options.pollInterval = std::chrono::milliseconds(5);
-    ExecutionCapacity capacity(4);
+    TaskCapacity capacity(4);
     TaskCoordinator coordinator(
         options, capacity,
         [](const std::string&) { return std::optional<PluginExecutionTarget>(MakeTarget("instance-a")); },
@@ -167,7 +167,7 @@ TEST(TaskCoordinatorTest, StateEventsUseMonotonicRevisionAndTerminalStateIsStabl
 
 TEST(TaskCoordinatorTest, FailingBoundInstanceFailsOnlyItsActiveTasks)
 {
-    ExecutionCapacity capacity(4);
+    TaskCapacity capacity(4);
     TaskCoordinator coordinator(
         {}, capacity, [](const std::string&) { return std::optional<PluginExecutionTarget>(MakeTarget("instance-a")); },
         [](const PluginExecutionTarget&, const std::string&, const std::string&) {
@@ -199,7 +199,7 @@ TEST(TaskCoordinatorTest, PollDoesNotQueryWhileStartDispatchIsInFlight)
     bool dispatchEntered = false;
     bool allowDispatchToReturn = false;
     std::atomic<int> queryCount{0};
-    ExecutionCapacity capacity(4);
+    TaskCapacity capacity(4);
     TaskCoordinator coordinator(
         {}, capacity, [](const std::string&) { return std::optional<PluginExecutionTarget>(MakeTarget("instance-a")); },
         [&](const PluginExecutionTarget&, const std::string&, const std::string&) {
@@ -243,7 +243,7 @@ TEST(TaskCoordinatorTest, AcceptedDispatchCannotOverrideConcurrentInstanceFailur
     std::condition_variable dispatchCondition;
     bool dispatchEntered = false;
     bool allowDispatchToReturn = false;
-    ExecutionCapacity capacity(4);
+    TaskCapacity capacity(4);
     TaskCoordinator coordinator(
         {}, capacity, [](const std::string&) { return std::optional<PluginExecutionTarget>(MakeTarget("instance-a")); },
         [&](const PluginExecutionTarget&, const std::string&, const std::string&) {
@@ -288,7 +288,7 @@ TEST(TaskCoordinatorTest, InvalidPluginStateAndProgressCannotCorruptBinding)
     std::atomic<int> queryCount{0};
     TaskCoordinatorOptions options;
     options.queryFailureThreshold = 10;
-    ExecutionCapacity capacity(4);
+    TaskCapacity capacity(4);
     TaskCoordinator coordinator(
         options, capacity,
         [](const std::string&) { return std::optional<PluginExecutionTarget>(MakeTarget("instance-a")); },
@@ -334,7 +334,7 @@ TEST(TaskCoordinatorTest, TaskPollingNeverExceedsConfiguredConcurrencyOrCycleBud
     TaskCoordinatorOptions options;
     options.maxConcurrentPolls = 3;
     options.maxPollsPerCycle = 5;
-    ExecutionCapacity capacity(8);
+    TaskCapacity capacity(8);
     TaskCoordinator coordinator(
         options, capacity,
         [](const std::string&) { return std::optional<PluginExecutionTarget>(MakeTarget("instance-a")); },
@@ -392,7 +392,7 @@ TEST(TaskCoordinatorTest, StopWaitsOnlyForBoundedInFlightRpc)
     options.pollInterval = std::chrono::milliseconds(1);
     options.maxConcurrentPolls = 2;
     options.maxPollsPerCycle = 20;
-    ExecutionCapacity capacity(6);
+    TaskCapacity capacity(6);
     TaskCoordinator coordinator(
         options, capacity,
         [](const std::string&) { return std::optional<PluginExecutionTarget>(MakeTarget("instance-a")); },
@@ -434,7 +434,7 @@ TEST(TaskCoordinatorTest, StopWaitsOnlyForBoundedInFlightRpc)
 TEST(TaskCoordinatorTest, CapacityExhaustionReturnsTypedReason)
 {
     TaskCoordinatorOptions options;
-    ExecutionCapacity capacity(1);
+    TaskCapacity capacity(1);
     TaskCoordinator coordinator(
         options, capacity,
         [](const std::string&) { return std::optional<PluginExecutionTarget>(MakeTarget("instance-a")); },
@@ -458,7 +458,7 @@ TEST(TaskCoordinatorTest, CapacityExhaustionReturnsTypedReason)
 
 TEST(TaskCoordinatorTest, RejectedStartReleasesPermitExactlyOnce)
 {
-    ExecutionCapacity capacity(1);
+    TaskCapacity capacity(1);
     TaskCoordinator coordinator(
         {}, capacity, [](const std::string&) { return std::optional<PluginExecutionTarget>(MakeTarget("instance-a")); },
         [](const PluginExecutionTarget&, const std::string&, const std::string&) {
@@ -478,7 +478,7 @@ TEST(TaskCoordinatorTest, RejectedStartReleasesPermitExactlyOnce)
 
 TEST(TaskCoordinatorTest, DuplicateJobDoesNotRetainSecondPermit)
 {
-    ExecutionCapacity capacity(2);
+    TaskCapacity capacity(2);
     TaskCoordinator coordinator(
         {}, capacity, [](const std::string&) { return std::optional<PluginExecutionTarget>(MakeTarget("instance-a")); },
         [](const PluginExecutionTarget&, const std::string&, const std::string&) {
@@ -499,7 +499,7 @@ TEST(TaskCoordinatorTest, DuplicateJobDoesNotRetainSecondPermit)
 
 TEST(TaskCoordinatorTest, StopReleasesAllActivePermits)
 {
-    ExecutionCapacity capacity(2);
+    TaskCapacity capacity(2);
     TaskCoordinator coordinator(
         {}, capacity, [](const std::string&) { return std::optional<PluginExecutionTarget>(MakeTarget("instance-a")); },
         [](const PluginExecutionTarget&, const std::string&, const std::string&) {
@@ -526,7 +526,7 @@ TEST(TaskCoordinatorTest, TerminalTaskExpiresAfterRetention)
     TaskCoordinatorOptions options;
     options.terminalRetention = std::chrono::milliseconds(10);
     options.clockNow = [&currentTime]() { return currentTime; };
-    ExecutionCapacity capacity(1);
+    TaskCapacity capacity(1);
     TaskCoordinator coordinator(
         options, capacity,
         [](const std::string&) { return std::optional<PluginExecutionTarget>(MakeTarget("instance-a")); },
@@ -564,7 +564,7 @@ TEST(TaskCoordinatorTest, TerminalTaskCountRemainsBounded)
 {
     TaskCoordinatorOptions options;
     options.maxTerminalTasks = 2;
-    ExecutionCapacity capacity(1);
+    TaskCapacity capacity(1);
     TaskCoordinator coordinator(
         options, capacity,
         [](const std::string&) { return std::optional<PluginExecutionTarget>(MakeTarget("instance-a")); },
@@ -603,7 +603,7 @@ TEST(TaskCoordinatorTest, TerminalResultByteBudgetEvictsOldestRecord)
 {
     TaskCoordinatorOptions options;
     options.maxTotalResultBytes = 1;
-    ExecutionCapacity capacity(1);
+    TaskCapacity capacity(1);
     TaskCoordinator coordinator(
         options, capacity,
         [](const std::string&) { return std::optional<PluginExecutionTarget>(MakeTarget("instance-a")); },
@@ -638,7 +638,7 @@ TEST(TaskCoordinatorTest, ActiveTaskIsNeverEvictedByTerminalBudgets)
     TaskCoordinatorOptions options;
     options.maxTerminalTasks = 0;
     options.maxTotalResultBytes = 0;
-    ExecutionCapacity capacity(1);
+    TaskCapacity capacity(1);
     TaskCoordinator coordinator(
         options, capacity,
         [](const std::string&) { return std::optional<PluginExecutionTarget>(MakeTarget("instance-a")); },
@@ -665,7 +665,7 @@ TEST(TaskCoordinatorTest, OversizedResultFailsWithoutRetainingResult)
 {
     TaskCoordinatorOptions options;
     options.maxResultBytesPerTask = 8;
-    ExecutionCapacity capacity(1);
+    TaskCapacity capacity(1);
     TaskCoordinator coordinator(
         options, capacity,
         [](const std::string&) { return std::optional<PluginExecutionTarget>(MakeTarget("instance-a")); },

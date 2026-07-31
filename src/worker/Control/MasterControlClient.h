@@ -1,13 +1,13 @@
 /**
- * @file WorkerSchedulerClient.h
- * @brief Worker 调度客户端头文件
+ * @file MasterControlClient.h
+ * @brief Worker 到 Master 的控制面客户端头文件
  *
  * Worker 通过本客户端与 Master 进行 RPC 通信，直接使用 protobuf 类型。
  *
  * @section design 设计概述
  *
- * WorkerSchedulerClient 实现 WorkerSchedulerApi 接口，通过 brpc 框架与 Master 的
- * MasterHttpService 进行 RPC 通信。采用 baidu_std 协议，支持高可用特性。
+ * MasterControlClient 通过 brpc 框架与 MasterWorkerControlService 通信，
+ * 采用 baidu_std 协议并封装控制面 RPC 的本地结果。
  *
  * @section ha 高可用配置
  *
@@ -17,12 +17,11 @@
  * - **健康检查**：通过 /health 接口检测 Master 存活状态
  * - **连接超时**：默认 1 秒连接超时、3 秒请求超时，可由 Worker YAML 覆盖
  *
- * @see dcp::WorkerSchedulerApi
- * @see dcp::v1::MasterHttpService
+ * @see dcp::v1::MasterWorkerControlService
  */
 
-#ifndef DCP_WORKER_RUNTIME_WORKER_SCHEDULER_CLIENT_H
-#define DCP_WORKER_RUNTIME_WORKER_SCHEDULER_CLIENT_H
+#ifndef DCP_WORKER_CONTROL_MASTER_CONTROL_CLIENT_H
+#define DCP_WORKER_CONTROL_MASTER_CONTROL_CLIENT_H
 
 #include <memory>
 #include <string>
@@ -36,7 +35,7 @@ namespace dcp {
 
 inline constexpr int kLegacySchedulerUnavailableCode = 2002;
 
-struct WorkerSchedulerClientOptions
+struct MasterControlClientOptions
 {
     int connectTimeoutMs = 1000;     ///< Master Channel 建连超时（ms）
     int rpcTimeoutMs = 3000;         ///< Master 控制 RPC deadline（ms）
@@ -44,7 +43,7 @@ struct WorkerSchedulerClientOptions
     int healthCheckTimeoutMs = 500;  ///< Master Channel 健康检查超时（ms）
 };
 
-struct SchedulerRpcResult
+struct ControlRpcResult
 {
     bool transportSucceeded = false;  ///< 是否完成本地 RPC 传输
     int businessCode = 0;             ///< 对端返回的业务状态码
@@ -52,10 +51,10 @@ struct SchedulerRpcResult
 };
 
 /**
- * @class WorkerSchedulerClient
- * @brief Worker 调度客户端
+ * @class MasterControlClient
+ * @brief Worker 到 Master 的控制面 RPC Adapter
  *
- * 通过 baidu_std RPC 与 Master 的 MasterHttpService 通信。
+ * 通过 baidu_std RPC 与 Master 的 MasterWorkerControlService 通信。
  *
  * @section thread_safety 线程安全
  *
@@ -64,7 +63,7 @@ struct SchedulerRpcResult
  * @section usage 使用示例
  *
  * @code
- * WorkerSchedulerClient client;
+ * MasterControlClient client;
  * if (client.Init("127.0.0.1:8710")) {
  *     RegisterWorkerRequest request;
  *     RegisterWorkerResponse response;
@@ -72,13 +71,13 @@ struct SchedulerRpcResult
  * }
  * @endcode
  */
-class WorkerSchedulerClient
+class MasterControlClient
 {
 public:
     /**
      * @brief 构造函数
      */
-    explicit WorkerSchedulerClient(WorkerSchedulerClientOptions options = {});
+    explicit MasterControlClient(MasterControlClientOptions options = {});
 
     /**
      * @brief 初始化客户端
@@ -97,8 +96,6 @@ public:
      */
     bool Init(const std::string& masterControlAddress);
 
-    // ==================== WorkerSchedulerApi 接口实现 ====================
-
     /**
      * @brief 注册 Worker 到 Master
      *
@@ -107,8 +104,8 @@ public:
      *
      * @note 如果 Stub 未初始化，响应将设置 kUnavailable 错误码
      */
-    SchedulerRpcResult RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
-                                      dcp::v1::RegisterWorkerResponse* response);
+    ControlRpcResult RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
+                                    dcp::v1::RegisterWorkerResponse* response);
 
     /**
      * @brief 从 Master 注销 Worker
@@ -118,16 +115,16 @@ public:
      *
      * @note 如果 Stub 未初始化，响应将设置 kUnavailable 错误码
      */
-    SchedulerRpcResult UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
-                                        dcp::v1::UnregisterWorkerResponse* response);
+    ControlRpcResult UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
+                                      dcp::v1::UnregisterWorkerResponse* response);
 
     /** @brief 上报 Worker 当前完整插件快照 */
-    SchedulerRpcResult ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
-                                            dcp::v1::ReportWorkerSnapshotResponse* response);
+    ControlRpcResult ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
+                                          dcp::v1::ReportWorkerSnapshotResponse* response);
 
     /** @brief 上报异步任务状态变化事件 */
-    SchedulerRpcResult ReportJobEvent(const dcp::v1::ReportJobEventRequest& request,
-                                      dcp::v1::ReportJobEventResponse* response, int timeoutMs = 0);
+    ControlRpcResult ReportJobEvent(const dcp::v1::ReportJobEventRequest& request,
+                                    dcp::v1::ReportJobEventResponse* response, int timeoutMs = 0);
 
 private:
     /**
@@ -143,16 +140,15 @@ private:
 
     brpc::Channel m_channel;                                           ///< brpc 通道，线程安全
     std::unique_ptr<dcp::v1::MasterWorkerControlService_Stub> m_stub;  ///< RPC Stub，由 Channel 创建
-    WorkerSchedulerClientOptions m_options;
+    MasterControlClientOptions m_options;
 };
 
 // ==================== 模板实现（头文件内，支持跨翻译单元调用） ====================
 
 template <typename Req, typename Resp>
-bool WorkerSchedulerClient::CallRpc(
-    void (dcp::v1::MasterWorkerControlService_Stub::*method)(google::protobuf::RpcController*, const Req*, Resp*,
-                                                             google::protobuf::Closure*),
-    const Req& request, Resp* response)
+bool MasterControlClient::CallRpc(void (dcp::v1::MasterWorkerControlService_Stub::*method)(
+                                      google::protobuf::RpcController*, const Req*, Resp*, google::protobuf::Closure*),
+                                  const Req& request, Resp* response)
 {
     if (!m_stub) {
         response->set_code(kLegacySchedulerUnavailableCode);
@@ -172,4 +168,4 @@ bool WorkerSchedulerClient::CallRpc(
 
 }  // namespace dcp
 
-#endif  // DCP_WORKER_RUNTIME_WORKER_SCHEDULER_CLIENT_H
+#endif  // DCP_WORKER_CONTROL_MASTER_CONTROL_CLIENT_H

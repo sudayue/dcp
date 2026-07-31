@@ -1,10 +1,10 @@
 /**
- * @file WorkerRegistrationRecovery.h
+ * @file RegistrationRecovery.h
  * @brief Worker 快照未登记后的条件注册恢复
  */
 
-#ifndef DCP_WORKER_RUNTIME_WORKER_REGISTRATION_RECOVERY_H
-#define DCP_WORKER_RUNTIME_WORKER_REGISTRATION_RECOVERY_H
+#ifndef DCP_WORKER_CONTROL_REGISTRATION_RECOVERY_H
+#define DCP_WORKER_CONTROL_REGISTRATION_RECOVERY_H
 
 #include <functional>
 #include <string>
@@ -13,7 +13,7 @@
 
 namespace dcp {
 
-enum class WorkerRegistrationRecoveryStatus
+enum class RegistrationRecoveryStatus
 {
     kNotRequired,
     kRecovered,
@@ -23,9 +23,9 @@ enum class WorkerRegistrationRecoveryStatus
     kFailed,
 };
 
-struct WorkerRegistrationRecoveryResult
+struct RegistrationRecoveryResult
 {
-    WorkerRegistrationRecoveryStatus status = WorkerRegistrationRecoveryStatus::kNotRequired;
+    RegistrationRecoveryStatus status = RegistrationRecoveryStatus::kNotRequired;
     std::string masterEpoch;
     bool snapshotReplayed = false;
 };
@@ -44,9 +44,9 @@ using ReporterStopRequestedFunction = std::function<bool()>;
  * @param registerWorker 注册 RPC Adapter
  * @return 恢复结果及成功确认的 Master epoch
  */
-WorkerRegistrationRecoveryResult RecoverWorkerRegistration(
-    const dcp::v1::ReportWorkerSnapshotResponse& snapshotResponse, const std::string& endpoint,
-    const std::string& workerInstanceId, const RegisterWorkerFunction& registerWorker);
+RegistrationRecoveryResult RecoverRegistration(const dcp::v1::ReportWorkerSnapshotResponse& snapshotResponse,
+                                               const std::string& endpoint, const std::string& workerInstanceId,
+                                               const RegisterWorkerFunction& registerWorker);
 
 /**
  * @brief 在 NOT_FOUND 后条件注册，并立即重放同一份完整快照
@@ -60,13 +60,15 @@ WorkerRegistrationRecoveryResult RecoverWorkerRegistration(
  * @param replayResponse 成功发起重放时接收响应
  * @return 注册恢复状态、Master epoch 和是否实际重放
  */
-WorkerRegistrationRecoveryResult RecoverWorkerRegistrationAndReplay(
-    const dcp::v1::ReportWorkerSnapshotRequest& snapshotRequest,
-    const dcp::v1::ReportWorkerSnapshotResponse& snapshotResponse, const std::string& endpoint,
-    const std::string& workerInstanceId, const RegisterWorkerFunction& registerWorker,
-    const ReportWorkerSnapshotFunction& reportSnapshot, const ReporterStopRequestedFunction& stopRequested,
-    dcp::v1::ReportWorkerSnapshotResponse* replayResponse);
+RegistrationRecoveryResult RecoverRegistrationAndReplay(const dcp::v1::ReportWorkerSnapshotRequest& snapshotRequest,
+                                                        const dcp::v1::ReportWorkerSnapshotResponse& snapshotResponse,
+                                                        const std::string& endpoint,
+                                                        const std::string& workerInstanceId,
+                                                        const RegisterWorkerFunction& registerWorker,
+                                                        const ReportWorkerSnapshotFunction& reportSnapshot,
+                                                        const ReporterStopRequestedFunction& stopRequested,
+                                                        dcp::v1::ReportWorkerSnapshotResponse* replayResponse);
 
 }  // namespace dcp
 
-#endif  // DCP_WORKER_RUNTIME_WORKER_REGISTRATION_RECOVERY_H
+#endif  // DCP_WORKER_CONTROL_REGISTRATION_RECOVERY_H

@@ -87,9 +87,9 @@ TEST(WorkerConfigTest, LoadsControlPlaneAndPluginTimeouts)
     }
 
     const WorkerProcessConfig config = LoadWorkerProcessConfig(path);
-    EXPECT_EQ(321, config.appOptions.schedulerClient.connectTimeoutMs);
-    EXPECT_EQ(654, config.appOptions.schedulerClient.rpcTimeoutMs);
-    EXPECT_EQ(2, config.appOptions.schedulerClient.maxRetry);
+    EXPECT_EQ(321, config.appOptions.masterControlClient.connectTimeoutMs);
+    EXPECT_EQ(654, config.appOptions.masterControlClient.rpcTimeoutMs);
+    EXPECT_EQ(2, config.appOptions.masterControlClient.maxRetry);
     EXPECT_EQ(333, config.appOptions.pluginChannel.rpcTimeoutMs);
     EXPECT_EQ(1, config.appOptions.pluginChannel.maxRetry);
     EXPECT_EQ(std::chrono::milliseconds(444), config.appOptions.pluginHandshake.timeout);

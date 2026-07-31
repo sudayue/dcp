@@ -13,20 +13,20 @@ dcp_add_gtest(dcp_worker_config_test
     LIBS dcp_worker_core dcp::config
 )
 
-dcp_add_gtest(dcp_worker_scheduler_client_test
-    SOURCES unit/WorkerSchedulerClientTest.cpp
+dcp_add_gtest(dcp_worker_master_control_client_test
+    SOURCES unit/MasterControlClientTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
     LIBS dcp::protocol dcp_worker_core
 )
 
-dcp_add_gtest(dcp_worker_execution_service_test
-    SOURCES unit/WorkerExecutionServiceImplTest.cpp
+dcp_add_gtest(dcp_worker_task_service_test
+    SOURCES unit/TaskServiceTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
     LIBS dcp::plugin_sdk dcp_worker_core
 )
 
-dcp_add_gtest(dcp_worker_component_test
-    SOURCES unit/WorkerComponentTest.cpp
+dcp_add_gtest(dcp_worker_task_executor_test
+    SOURCES unit/TaskExecutorTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
     LIBS dcp::brpc dcp::plugin_sdk dcp::protocol dcp_worker_core dcp::identity
 )
@@ -79,14 +79,14 @@ dcp_add_gtest(dcp_worker_task_coordinator_test
     LIBS dcp::protocol dcp_worker_core
 )
 
-dcp_add_gtest(dcp_worker_execution_capacity_test
-    SOURCES unit/ExecutionCapacityTest.cpp
+dcp_add_gtest(dcp_worker_task_capacity_test
+    SOURCES unit/TaskCapacityTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
     LIBS dcp_worker_core
 )
 
 dcp_add_gtest(dcp_worker_snapshot_state_test
-    SOURCES unit/WorkerSnapshotStateTest.cpp
+    SOURCES unit/SnapshotStateTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
     LIBS dcp_worker_core
 )
@@ -98,13 +98,13 @@ dcp_add_gtest(dcp_worker_plugin_snapshot_builder_test
 )
 
 dcp_add_gtest(dcp_worker_snapshot_reporter_test
-    SOURCES unit/WorkerSnapshotReporterTest.cpp
+    SOURCES unit/SnapshotReporterTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
     LIBS dcp_worker_core
 )
 
 dcp_add_gtest(dcp_worker_job_event_dispatcher_test
-    SOURCES unit/WorkerJobEventDispatcherTest.cpp
+    SOURCES unit/JobEventDispatcherTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
     LIBS dcp_worker_core
 )
@@ -123,9 +123,9 @@ dcp_add_gtest(dcp_worker_plugin_runtime_store_test
 
 message(STATUS "Worker module tests configured:")
 message(STATUS "  - dcp_worker_config_test (unit)")
-message(STATUS "  - dcp_worker_scheduler_client_test (unit)")
-message(STATUS "  - dcp_worker_execution_service_test (unit)")
-message(STATUS "  - dcp_worker_component_test (unit)")
+message(STATUS "  - dcp_worker_master_control_client_test (unit)")
+message(STATUS "  - dcp_worker_task_service_test (unit)")
+message(STATUS "  - dcp_worker_task_executor_test (unit)")
 message(STATUS "  - dcp_worker_plugin_registry_test (unit)")
 message(STATUS "  - dcp_worker_plugin_directory_test (unit)")
 message(STATUS "  - dcp_worker_plugin_client_test (unit)")
@@ -134,7 +134,7 @@ message(STATUS "  - dcp_worker_plugin_registration_service_test (unit)")
 message(STATUS "  - dcp_worker_plugin_registration_validator_test (unit)")
 message(STATUS "  - dcp_worker_plugin_manager_test (unit)")
 message(STATUS "  - dcp_worker_task_coordinator_test (unit)")
-message(STATUS "  - dcp_worker_execution_capacity_test (unit)")
+message(STATUS "  - dcp_worker_task_capacity_test (unit)")
 message(STATUS "  - dcp_worker_snapshot_state_test (unit)")
 message(STATUS "  - dcp_worker_plugin_snapshot_builder_test (unit)")
 message(STATUS "  - dcp_worker_snapshot_reporter_test (unit)")

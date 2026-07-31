@@ -15,6 +15,7 @@
 #include <string_view>
 #include <vector>
 
+#include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
 
 #include "Plugin/Client/PluginChannelPool.h"
@@ -88,6 +89,8 @@ public:
     void SetAllowedEndpointHosts(std::vector<std::string> allowedHosts);
     /** @brief 设置实例移除后的锁外通知 */
     void SetInstanceRemovedCallback(InstanceRemovedCallback callback);
+    /** @brief 清空实例移除通知，并等待已经开始的回调全部返回 */
+    void ClearInstanceRemovedCallbackAndWait();
 
     /** @brief 检查 route_key 是否存在有效实例 */
     bool HasPlugin(std::string_view routeKey) const;
@@ -136,7 +139,9 @@ private:
     PluginRegistrationService m_registrationService;
     std::unique_ptr<PluginRuntimeStore> m_runtimeStore;
     mutable bthread::Mutex m_callbackMutex;
+    bthread::ConditionVariable m_callbackCondition;
     InstanceRemovedCallback m_instanceRemovedCallback;
+    std::size_t m_activeInstanceRemovedCallbacks = 0;
     mutable bthread::Mutex m_lifecycleMutex;
     bool m_started = false;
     std::uint32_t m_failureThreshold = 1;

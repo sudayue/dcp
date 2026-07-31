@@ -21,7 +21,7 @@
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
 
-#include "ExecutionCapacity.h"
+#include "TaskCapacity.h"
 #include "plugin_runtime.pb.h"
 #include "worker_execution.pb.h"
 
@@ -138,7 +138,7 @@ public:
     using InstanceUnhealthyCallback = std::function<void(const PluginExecutionTarget&)>;
 
     /** @brief 构造任务协调器并注入插件选择、启动和查询边界 */
-    TaskCoordinator(TaskCoordinatorOptions options, ExecutionCapacity& capacity, SelectTargetFunction selectTarget,
+    TaskCoordinator(TaskCoordinatorOptions options, TaskCapacity& capacity, SelectTargetFunction selectTarget,
                     StartExecutionFunction startExecution, QueryExecutionFunction queryExecution);
     /** @brief 停止监控并释放任务协调器 */
     ~TaskCoordinator();
@@ -228,7 +228,7 @@ private:
     void MarkTerminalNoLock(OwnedTaskBinding* binding, BindingUpdate* update);
 
     TaskCoordinatorOptions m_options;
-    ExecutionCapacity& m_capacity;
+    TaskCapacity& m_capacity;
     SelectTargetFunction m_selectTarget;
     StartExecutionFunction m_startExecution;
     QueryExecutionFunction m_queryExecution;

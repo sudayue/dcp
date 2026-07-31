@@ -1,12 +1,12 @@
 /**
- * @file WorkerSchedulerClient.cpp
- * @brief Worker 调度客户端实现
+ * @file MasterControlClient.cpp
+ * @brief Worker 到 Master 的控制面客户端实现
  *
- * 通过 brpc Channel + MasterHttpService_Stub 与 Master 通信，
+ * 通过 brpc Channel + MasterWorkerControlService_Stub 与 Master 通信，
  * 启用熔断器、重试、健康检查等高可用特性。
  */
 
-#include "WorkerSchedulerClient.h"
+#include "MasterControlClient.h"
 
 #include <algorithm>
 #include <memory>
@@ -24,7 +24,7 @@ constexpr char kBrpcProtocol[] = "baidu_std";
 
 }  // namespace
 
-WorkerSchedulerClient::WorkerSchedulerClient(WorkerSchedulerClientOptions options) : m_options(std::move(options))
+MasterControlClient::MasterControlClient(MasterControlClientOptions options) : m_options(std::move(options))
 {
     m_options.connectTimeoutMs = std::max(1, m_options.connectTimeoutMs);
     m_options.rpcTimeoutMs = std::max(1, m_options.rpcTimeoutMs);
@@ -41,7 +41,7 @@ WorkerSchedulerClient::WorkerSchedulerClient(WorkerSchedulerClientOptions option
  * @param masterControlAddress Master 地址（如 "127.0.0.1:8710"）
  * @return true 初始化成功
  */
-bool WorkerSchedulerClient::Init(const std::string& masterControlAddress)
+bool MasterControlClient::Init(const std::string& masterControlAddress)
 {
     brpc::ChannelOptions options;
     options.protocol = kBrpcProtocol;
@@ -63,22 +63,22 @@ bool WorkerSchedulerClient::Init(const std::string& masterControlAddress)
     return true;
 }
 
-SchedulerRpcResult WorkerSchedulerClient::RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
-                                                         dcp::v1::RegisterWorkerResponse* response)
+ControlRpcResult MasterControlClient::RegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
+                                                     dcp::v1::RegisterWorkerResponse* response)
 {
     const bool transported = CallRpc(&dcp::v1::MasterWorkerControlService_Stub::RegisterWorker, request, response);
     return {transported, response->code(), response->message()};
 }
 
-SchedulerRpcResult WorkerSchedulerClient::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
-                                                           dcp::v1::UnregisterWorkerResponse* response)
+ControlRpcResult MasterControlClient::UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
+                                                       dcp::v1::UnregisterWorkerResponse* response)
 {
     const bool transported = CallRpc(&dcp::v1::MasterWorkerControlService_Stub::UnregisterWorker, request, response);
     return {transported, response->code(), response->message()};
 }
 
-SchedulerRpcResult WorkerSchedulerClient::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
-                                                               dcp::v1::ReportWorkerSnapshotResponse* response)
+ControlRpcResult MasterControlClient::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
+                                                           dcp::v1::ReportWorkerSnapshotResponse* response)
 {
     if (!m_stub) {
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
@@ -95,8 +95,8 @@ SchedulerRpcResult WorkerSchedulerClient::ReportWorkerSnapshot(const dcp::v1::Re
     return {!controller.Failed(), static_cast<int>(response->status().code()), response->status().message()};
 }
 
-SchedulerRpcResult WorkerSchedulerClient::ReportJobEvent(const dcp::v1::ReportJobEventRequest& request,
-                                                         dcp::v1::ReportJobEventResponse* response, int timeoutMs)
+ControlRpcResult MasterControlClient::ReportJobEvent(const dcp::v1::ReportJobEventRequest& request,
+                                                     dcp::v1::ReportJobEventResponse* response, int timeoutMs)
 {
     if (!m_stub) {
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);

@@ -6,13 +6,13 @@
 # 供 dcp_worker 与 dcp_standalone_core 共用。
 add_library(dcp_worker_core STATIC
     WorkerApp.cpp
-    WorkerComponent.cpp
-    Runtime/WorkerSchedulerClient.cpp
-    Runtime/WorkerRegistrationRecovery.cpp
-    Runtime/WorkerJobEventDispatcher.cpp
-    Runtime/WorkerSnapshotState.cpp
-    Runtime/WorkerSnapshotReporter.cpp
-    Service/WorkerExecutionServiceImpl.cpp
+    Task/TaskExecutor.cpp
+    Control/MasterControlClient.cpp
+    Control/RegistrationRecovery.cpp
+    Control/JobEventDispatcher.cpp
+    Control/SnapshotState.cpp
+    Control/SnapshotReporter.cpp
+    Task/TaskService.cpp
     Plugin/Client/PluginChannelPool.cpp
     Plugin/Client/PluginClient.cpp
     Plugin/Health/PluginHealthMonitor.cpp
@@ -23,7 +23,7 @@ add_library(dcp_worker_core STATIC
     Plugin/Store/PluginRuntimeStore.cpp
     Plugin/Registration/PluginRegistrationService.cpp
     Plugin/Registration/PluginRegistrationValidator.cpp
-    Task/ExecutionCapacity.cpp
+    Task/TaskCapacity.cpp
     Task/TaskCoordinator.cpp
 )
 

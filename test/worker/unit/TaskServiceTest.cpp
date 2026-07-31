@@ -2,8 +2,9 @@
 
 #include <gtest/gtest.h>
 
-#include "Service/WorkerExecutionServiceImpl.h"
-#include "WorkerComponent.h"
+#include "Plugin/PluginManager.h"
+#include "Task/TaskExecutor.h"
+#include "Task/TaskService.h"
 
 namespace dcp {
 namespace {
@@ -14,10 +15,11 @@ void ExpectStatus(const dcp::v1::OperationStatus& status, dcp::v1::OperationCode
     EXPECT_EQ(message, status.message());
 }
 
-TEST(WorkerExecutionServiceImplTest, StartTaskWithoutRouteReturnsStructuredNotFound)
+TEST(TaskServiceTest, StartTaskWithoutRouteReturnsStructuredNotFound)
 {
-    WorkerComponent component;
-    WorkerExecutionServiceImpl service(&component, "worker-instance-a");
+    PluginManager pluginManager;
+    TaskExecutor taskExecutor(pluginManager);
+    TaskService service(&taskExecutor, "worker-instance-a");
     dcp::v1::StartTaskRequest request;
     request.set_job_id("job-1");
     request.set_route_key("model/7");
@@ -31,10 +33,11 @@ TEST(WorkerExecutionServiceImplTest, StartTaskWithoutRouteReturnsStructuredNotFo
     EXPECT_EQ(dcp::v1::WORKER_FAILURE_REASON_REJECTED, response.failure_reason());
 }
 
-TEST(WorkerExecutionServiceImplTest, CalculateTaskWithoutRouteReturnsStructuredNotFound)
+TEST(TaskServiceTest, CalculateTaskWithoutRouteReturnsStructuredNotFound)
 {
-    WorkerComponent component;
-    WorkerExecutionServiceImpl service(&component, "worker-instance-a");
+    PluginManager pluginManager;
+    TaskExecutor taskExecutor(pluginManager);
+    TaskService service(&taskExecutor, "worker-instance-a");
     dcp::v1::CalculateTaskRequest request;
     request.set_route_key("model/7");
     request.set_payload_json("{}");
@@ -47,10 +50,11 @@ TEST(WorkerExecutionServiceImplTest, CalculateTaskWithoutRouteReturnsStructuredN
     EXPECT_EQ(dcp::v1::WORKER_FAILURE_REASON_REJECTED, response.failure_reason());
 }
 
-TEST(WorkerExecutionServiceImplTest, RejectsRequestsWithoutExpectedWorkerInstanceId)
+TEST(TaskServiceTest, RejectsRequestsWithoutExpectedWorkerInstanceId)
 {
-    WorkerComponent component;
-    WorkerExecutionServiceImpl service(&component, "worker-instance-a");
+    PluginManager pluginManager;
+    TaskExecutor taskExecutor(pluginManager);
+    TaskService service(&taskExecutor, "worker-instance-a");
     dcp::v1::StartTaskRequest startRequest;
     dcp::v1::StartTaskResponse startResponse;
     dcp::v1::CalculateTaskRequest calculateRequest;
@@ -73,9 +77,9 @@ TEST(WorkerExecutionServiceImplTest, RejectsRequestsWithoutExpectedWorkerInstanc
     EXPECT_EQ(dcp::v1::WORKER_FAILURE_REASON_REJECTED, getResponse.failure_reason());
 }
 
-TEST(WorkerExecutionServiceImplTest, MissingComponentReturnsStructuredInternalFailure)
+TEST(TaskServiceTest, MissingComponentReturnsStructuredInternalFailure)
 {
-    WorkerExecutionServiceImpl service(nullptr, "worker-instance-a");
+    TaskService service(nullptr, "worker-instance-a");
     dcp::v1::StartTaskRequest startRequest;
     dcp::v1::StartTaskResponse startResponse;
     dcp::v1::CalculateTaskRequest calculateRequest;
@@ -92,10 +96,11 @@ TEST(WorkerExecutionServiceImplTest, MissingComponentReturnsStructuredInternalFa
     EXPECT_EQ(dcp::v1::WORKER_FAILURE_REASON_INTERNAL, getResponse.failure_reason());
 }
 
-TEST(WorkerExecutionServiceImplTest, RejectsRequestsForDifferentWorkerInstance)
+TEST(TaskServiceTest, RejectsRequestsForDifferentWorkerInstance)
 {
-    WorkerComponent component;
-    WorkerExecutionServiceImpl service(&component, "worker-instance-b");
+    PluginManager pluginManager;
+    TaskExecutor taskExecutor(pluginManager);
+    TaskService service(&taskExecutor, "worker-instance-b");
     dcp::v1::StartTaskRequest startRequest;
     startRequest.set_expected_worker_instance_id("worker-instance-a");
     dcp::v1::StartTaskResponse startResponse;
@@ -118,10 +123,11 @@ TEST(WorkerExecutionServiceImplTest, RejectsRequestsForDifferentWorkerInstance)
     EXPECT_EQ(dcp::v1::WORKER_FAILURE_REASON_INSTANCE_MISMATCH, getResponse.failure_reason());
 }
 
-TEST(WorkerExecutionServiceImplTest, GetTaskForMatchingWorkerInstanceReachesComponent)
+TEST(TaskServiceTest, GetTaskForMatchingWorkerInstanceReachesComponent)
 {
-    WorkerComponent component;
-    WorkerExecutionServiceImpl service(&component, "worker-instance-a");
+    PluginManager pluginManager;
+    TaskExecutor taskExecutor(pluginManager);
+    TaskService service(&taskExecutor, "worker-instance-a");
     dcp::v1::GetTaskRequest request;
     request.set_job_id("job-1");
     request.set_expected_worker_instance_id("worker-instance-a");

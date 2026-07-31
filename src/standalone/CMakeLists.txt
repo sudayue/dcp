@@ -1,9 +1,9 @@
-# Standalone 模式：单进程，复用 Master 路由作业核心 + WorkerComponent
+# Standalone 模式：单进程，复用 Master 路由作业核心 + TaskExecutor
 #
 # 统一架构：
 # - 复用 WorkerRouter 与 JobManager 的同步、异步路由语义
 # - 通过进程内 Adapter 将 dcp_worker_core 能力接入路由核心
-# - 插件通过 RegisterPlugin RPC 自注册到 WorkerComponent
+# - 插件通过 RegisterPlugin RPC 自注册到 PluginManager
 
 # standalone 核心逻辑（仅包含应用管理，业务逻辑复用 dcp_master_core + dcp_worker_core）
 add_library(dcp_standalone_core STATIC

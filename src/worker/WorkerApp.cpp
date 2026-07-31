@@ -4,7 +4,7 @@
  *
  * @section worker_app_impl_flow 启动流程
  *
- * 1. 构造 WorkerApp：创建 WorkerComponent、WorkerSchedulerClient
+ * 1. 构造 WorkerApp：创建 TaskExecutor、MasterControlClient
  * 2. Start()：连接 Master、启动 RPC Server、注册 Worker并启动后台上报
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
  * 4. Stop()：停止入口与状态生产者 → join 上报组件 → 注销 Worker
@@ -14,6 +14,7 @@
 
 #include "WorkerApp.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <stdexcept>
@@ -23,27 +24,33 @@
 #include <bthread/bthread.h>
 
 #include "Config/YamlReader.h"
-#include "Plugin/Registration/PluginRegistrationService.h"
-#include "Runtime/WorkerRegistrationRecovery.h"
+#include "Control/RegistrationRecovery.h"
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
+#include "Plugin/Registration/PluginRegistrationService.h"
 
 namespace dcp {
 
 namespace {
 
-WorkerComponentOptions MakeWorkerComponentOptions(const WorkerApp::Options& options)
+TaskExecutorOptions MakeTaskExecutorOptions(const WorkerApp::Options& options)
 {
-    WorkerComponentOptions componentOptions;
-    componentOptions.maxTasks = static_cast<std::size_t>(options.maxConcurrency > 0 ? options.maxConcurrency : 4);
-    componentOptions.pluginLeaseTtlMs = options.pluginLeaseTtlMs;
-    componentOptions.healthProbeIntervalMs = options.healthProbeIntervalMs;
-    componentOptions.healthProbeRpcTimeoutMs = options.healthProbeRpcTimeoutMs;
-    componentOptions.maxConcurrentHealthProbes = options.maxConcurrentHealthProbes;
-    componentOptions.pluginChannel = options.pluginChannel;
-    componentOptions.pluginHandshake = options.pluginHandshake;
-    componentOptions.taskCoordinator = options.taskCoordinator;
-    return componentOptions;
+    TaskExecutorOptions executorOptions;
+    executorOptions.maxTasks = static_cast<std::size_t>(options.maxConcurrency > 0 ? options.maxConcurrency : 4);
+    executorOptions.taskCoordinator = options.taskCoordinator;
+    return executorOptions;
+}
+
+PluginManagerOptions MakePluginManagerOptions(const WorkerApp::Options& options)
+{
+    PluginManagerOptions managerOptions;
+    managerOptions.channel = options.pluginChannel;
+    managerOptions.health.probeInterval = std::chrono::milliseconds(options.healthProbeIntervalMs);
+    managerOptions.health.rpcTimeout = std::chrono::milliseconds(std::max(1, options.healthProbeRpcTimeoutMs));
+    managerOptions.health.maxConcurrency = options.maxConcurrentHealthProbes;
+    managerOptions.leaseTtlMs = options.pluginLeaseTtlMs;
+    managerOptions.handshake = options.pluginHandshake;
+    return managerOptions;
 }
 
 }  // namespace
@@ -61,8 +68,9 @@ WorkerApp::WorkerApp(const Options& options)
       m_snapshotReporterOptions(options.snapshotReporter),
       m_jobEventDispatcherOptions(options.jobEventDispatcher),
       m_failStartStage(options.failStartStage),
-      m_workerComponent(MakeWorkerComponentOptions(options)),
-      m_schedulerClient(options.schedulerClient),
+      m_pluginManager(MakePluginManagerOptions(options)),
+      m_taskExecutor(m_pluginManager, MakeTaskExecutorOptions(options)),
+      m_masterControlClient(options.masterControlClient),
       m_rpcServer()
 {
 }
@@ -70,7 +78,7 @@ WorkerApp::WorkerApp(const Options& options)
 WorkerApp::~WorkerApp()
 {
     // 兜底：确保异常退出路径（栈展开 / 忘记显式调 Stop()）也能向 Master 注销
-    // Stop() 内部检查 m_started 和 m_rpcServer，幂等安全
+    // Stop() 内部通过生命周期状态机保证幂等
     Stop();
 }
 
@@ -115,7 +123,7 @@ bool WorkerApp::Start()
 bool WorkerApp::StartImpl(StartProgress* progress)
 {
     // 步骤 1：建立到 Master 的 RPC 连接
-    if (!m_schedulerClient.Init(m_masterControlAddress)) {
+    if (!m_masterControlClient.Init(m_masterControlAddress)) {
         ERRLOG("调度客户端初始化失败：master=%s", m_masterControlAddress.c_str());
         return false;
     }
@@ -124,17 +132,17 @@ bool WorkerApp::StartImpl(StartProgress* progress)
     }
 
     // 在 Server 监听前完成运行信息存储和回调装配，关闭注册成功但未持久化的竞态窗口。
-    if (!m_workerComponent.InitDatabase(m_pluginRuntimeDatabasePath)) {
+    if (!m_pluginManager.OpenRuntimeStore(m_pluginRuntimeDatabasePath)) {
         ERRLOG("插件运行数据库初始化失败，执行面将以降级模式继续");
     }
-    m_workerComponent.SetPluginAlgorithmsChangedCallback([this]() { this->RefreshPluginSnapshot(); });
-    m_workerComponent.SetTaskLoadChangedCallback([this]() { this->RefreshLoadSnapshot(); });
-    m_workerComponent.SetTaskEventCallback([this](const WorkerTaskEvent& event) {
+    m_pluginManager.SetAlgorithmsChangedCallback([this]() { this->RefreshPluginSnapshot(); });
+    m_taskExecutor.SetTaskLoadChangedCallback([this]() { this->RefreshLoadSnapshot(); });
+    m_taskExecutor.SetTaskEventCallback([this](const WorkerTaskEvent& event) {
         if (m_jobEventDispatcher) {
             m_jobEventDispatcher->Enqueue(event);
         }
     });
-    m_workerComponent.SetAllowedPluginEndpointHosts(m_allowedPluginEndpointHosts);
+    m_pluginManager.SetAllowedEndpointHosts(m_allowedPluginEndpointHosts);
 
     // 插件在 Worker 启动后自注册；能力变化通过快照上报，Master 按 route_key 调度。
     auto makeRegisterRequest = [&](const std::string& endpoint) {
@@ -148,14 +156,14 @@ bool WorkerApp::StartImpl(StartProgress* progress)
 
     // 步骤 2：启动 RPC Server，同时暴露任务服务和插件注册服务。
     m_rpcServer.reset(new brpc::Server());
-    m_workerExecutionService.reset(new WorkerExecutionServiceImpl(&m_workerComponent, m_workerInstanceId));
+    m_taskService.reset(new TaskService(&m_taskExecutor, m_workerInstanceId));
 
-    if (m_rpcServer->AddService(m_workerExecutionService.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        ERRLOG("WorkerExecutionService 注册到 RPC Server 失败");
+    if (m_rpcServer->AddService(m_taskService.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+        ERRLOG("TaskService 注册到 RPC Server 失败");
         return false;
     }
 
-    if (m_rpcServer->AddService(m_workerComponent.GetRegistrationService(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    if (m_rpcServer->AddService(&m_pluginManager.RegistrationService(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("PluginRegistryService 注册到 RPC Server 失败");
         return false;
     }
@@ -177,17 +185,17 @@ bool WorkerApp::StartImpl(StartProgress* progress)
         return false;
     }
 
-    m_snapshotState = std::make_unique<WorkerSnapshotState>(m_workerEndpoint, m_workerInstanceId);
+    m_snapshotState = std::make_unique<SnapshotState>(m_workerEndpoint, m_workerInstanceId);
     RefreshPluginSnapshot();
     RefreshLoadSnapshot();
-    m_snapshotReporter = std::make_unique<WorkerSnapshotReporter>(
+    m_snapshotReporter = std::make_unique<SnapshotReporter>(
         m_workerEndpoint, m_workerInstanceId, m_snapshotReporterOptions,
         [this]() { return m_snapshotState->Capture(); },
         [this](const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response) {
-            m_schedulerClient.RegisterWorker(request, response);
+            m_masterControlClient.RegisterWorker(request, response);
         },
         [this](const dcp::v1::ReportWorkerSnapshotRequest& request, dcp::v1::ReportWorkerSnapshotResponse* response) {
-            m_schedulerClient.ReportWorkerSnapshot(request, response);
+            m_masterControlClient.ReportWorkerSnapshot(request, response);
         });
     m_snapshotReporter->SetPermanentFailureCallback([this](const std::string& message) {
         ERRLOG("Worker 快照被永久拒绝: endpoint=%s message=%s", m_workerEndpoint.c_str(), message.c_str());
@@ -199,16 +207,16 @@ bool WorkerApp::StartImpl(StartProgress* progress)
             m_masterEpoch = masterEpoch;
         }
     });
-    m_jobEventDispatcher = std::make_unique<WorkerJobEventDispatcher>(
+    m_jobEventDispatcher = std::make_unique<JobEventDispatcher>(
         m_workerEndpoint, m_workerInstanceId, m_jobEventDispatcherOptions,
         [this](const dcp::v1::ReportJobEventRequest& request, dcp::v1::ReportJobEventResponse* response,
                std::chrono::milliseconds timeout) {
-            m_schedulerClient.ReportJobEvent(request, response, static_cast<int>(timeout.count()));
+            m_masterControlClient.ReportJobEvent(request, response, static_cast<int>(timeout.count()));
         });
 
     // 步骤 3：用真实监听地址向 Master 注册 Worker（server 已 listen，地址必定可达）
     dcp::v1::RegisterWorkerResponse regResp;
-    m_schedulerClient.RegisterWorker(makeRegisterRequest(m_workerEndpoint), &regResp);
+    m_masterControlClient.RegisterWorker(makeRegisterRequest(m_workerEndpoint), &regResp);
     if (regResp.code() != 0) {
         ERRLOG("Worker 注册失败：endpoint=%s message=%s", m_workerEndpoint.c_str(), regResp.message().c_str());
         return false;
@@ -228,11 +236,11 @@ bool WorkerApp::StartImpl(StartProgress* progress)
     progress->jobEventDispatcherStarted = true;
 
     // 启动健康探测（层 3）：清理崩溃且永不重注册的插件残留路由
-    if (ShouldFailStartStage(StartStage::kHealthProbe) || !m_workerComponent.StartHealthProbe()) {
+    if (ShouldFailStartStage(StartStage::kHealthProbe) || !m_pluginManager.Start()) {
         return false;
     }
     progress->healthProbeStarted = true;
-    if (ShouldFailStartStage(StartStage::kTaskMonitor) || !m_workerComponent.StartTaskMonitor()) {
+    if (ShouldFailStartStage(StartStage::kTaskMonitor) || !m_taskExecutor.Start()) {
         return false;
     }
     progress->taskMonitorStarted = true;
@@ -313,10 +321,10 @@ void WorkerApp::StopImpl(const StartProgress& progress)
     }
 
     if (progress.taskMonitorStarted) {
-        m_workerComponent.StopTaskMonitor();
+        m_taskExecutor.Stop();
     }
     if (progress.healthProbeStarted) {
-        m_workerComponent.StopHealthProbe();
+        m_pluginManager.StopMonitoring();
     }
     ClearProducerCallbacks();
     if (m_jobEventDispatcher && progress.jobEventDispatcherStarted) {
@@ -332,7 +340,7 @@ void WorkerApp::StopImpl(const StartProgress& progress)
         unregReq.set_endpoint(m_workerEndpoint);
         unregReq.set_worker_instance_id(m_workerInstanceId);
         dcp::v1::UnregisterWorkerResponse unregResp;
-        m_schedulerClient.UnregisterWorker(unregReq, &unregResp);
+        m_masterControlClient.UnregisterWorker(unregReq, &unregResp);
         if (unregResp.code() == 0) {
             INFOLOG("Worker 注销成功");
         } else {
@@ -340,14 +348,15 @@ void WorkerApp::StopImpl(const StartProgress& progress)
         }
     }
 
-    // 步骤 4：销毁 WorkerExecutionServiceImpl
-    m_workerExecutionService.reset();
+    // 步骤 4：销毁 TaskService
+    m_taskService.reset();
     m_jobEventDispatcher.reset();
     m_snapshotReporter.reset();
     m_snapshotState.reset();
 
-    // 步骤 5：清空 WorkerComponent 的路由表与 Channel 池（内含 StopHealthProbe）
-    m_workerComponent.StopAll();
+    // 步骤 5：停止 Task 子模块，再由 PluginManager 清空实时目录与 Channel 池
+    m_taskExecutor.Stop();
+    m_pluginManager.Stop();
 
     INFOLOG("Worker 已停止");
 }
@@ -369,10 +378,10 @@ void WorkerApp::RollbackStart(const StartProgress& progress)
         m_rpcServer->Join();
     }
     if (progress.taskMonitorStarted) {
-        m_workerComponent.StopTaskMonitor();
+        m_taskExecutor.Stop();
     }
     if (progress.healthProbeStarted) {
-        m_workerComponent.StopHealthProbe();
+        m_pluginManager.StopMonitoring();
     }
     ClearProducerCallbacks();
     if (m_jobEventDispatcher && progress.jobEventDispatcherStarted) {
@@ -386,14 +395,15 @@ void WorkerApp::RollbackStart(const StartProgress& progress)
         request.set_endpoint(m_workerEndpoint);
         request.set_worker_instance_id(m_workerInstanceId);
         dcp::v1::UnregisterWorkerResponse response;
-        m_schedulerClient.UnregisterWorker(request, &response);
+        m_masterControlClient.UnregisterWorker(request, &response);
     }
     m_rpcServer.reset();
-    m_workerExecutionService.reset();
+    m_taskService.reset();
     m_jobEventDispatcher.reset();
     m_snapshotReporter.reset();
     m_snapshotState.reset();
-    m_workerComponent.StopAll();
+    m_taskExecutor.Stop();
+    m_pluginManager.Stop();
 }
 
 bool WorkerApp::ShouldFailStartStage(StartStage stage) const
@@ -409,9 +419,9 @@ bool WorkerApp::IsStopRequested() const
 
 void WorkerApp::ClearProducerCallbacks()
 {
-    m_workerComponent.SetPluginAlgorithmsChangedCallback({});
-    m_workerComponent.SetTaskLoadChangedCallback({});
-    m_workerComponent.SetTaskEventCallback({});
+    m_pluginManager.SetAlgorithmsChangedCallback({});
+    m_taskExecutor.SetTaskLoadChangedCallback({});
+    m_taskExecutor.SetTaskEventCallback({});
 }
 
 void WorkerApp::RefreshPluginSnapshot()
@@ -419,7 +429,7 @@ void WorkerApp::RefreshPluginSnapshot()
     if (!m_snapshotState) {
         return;
     }
-    WorkerPluginProjection projection = m_workerComponent.CapturePluginProjection();
+    WorkerPluginProjection projection = m_pluginManager.CaptureProjection();
     if (m_snapshotState->UpdatePlugins(projection.sourceGeneration, std::move(projection.plugins),
                                        std::move(projection.supportedRouteKeys)) &&
         m_snapshotReporter) {
@@ -432,7 +442,7 @@ void WorkerApp::RefreshLoadSnapshot()
     if (!m_snapshotState) {
         return;
     }
-    if (m_snapshotState->UpdateLoad(m_workerComponent.CaptureLoadSnapshot()) && m_snapshotReporter) {
+    if (m_snapshotState->UpdateLoad(m_taskExecutor.CaptureLoadSnapshot()) && m_snapshotReporter) {
         m_snapshotReporter->Notify();
     }
 }
@@ -456,10 +466,10 @@ WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
     reader.Fill("worker.health_probe_interval_ms", appOptions.healthProbeIntervalMs);
     reader.Fill("worker.health_probe.rpc_timeout_ms", appOptions.healthProbeRpcTimeoutMs);
     reader.Fill("worker.health_probe.max_concurrency", appOptions.maxConcurrentHealthProbes);
-    reader.Fill("worker.control_plane.connect_timeout_ms", appOptions.schedulerClient.connectTimeoutMs);
-    reader.Fill("worker.control_plane.rpc_timeout_ms", appOptions.schedulerClient.rpcTimeoutMs);
-    reader.Fill("worker.control_plane.max_retry", appOptions.schedulerClient.maxRetry);
-    reader.Fill("worker.control_plane.health_check_timeout_ms", appOptions.schedulerClient.healthCheckTimeoutMs);
+    reader.Fill("worker.control_plane.connect_timeout_ms", appOptions.masterControlClient.connectTimeoutMs);
+    reader.Fill("worker.control_plane.rpc_timeout_ms", appOptions.masterControlClient.rpcTimeoutMs);
+    reader.Fill("worker.control_plane.max_retry", appOptions.masterControlClient.maxRetry);
+    reader.Fill("worker.control_plane.health_check_timeout_ms", appOptions.masterControlClient.healthCheckTimeoutMs);
     reader.Fill("worker.plugin_rpc.connect_timeout_ms", appOptions.pluginChannel.connectTimeoutMs);
     reader.Fill("worker.plugin_rpc.timeout_ms", appOptions.pluginChannel.rpcTimeoutMs);
     reader.Fill("worker.plugin_rpc.max_retry", appOptions.pluginChannel.maxRetry);
@@ -483,8 +493,8 @@ WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
         appOptions.maxConcurrency <= 0 || appOptions.pluginRuntimeDatabasePath.empty() ||
         appOptions.pluginLeaseTtlMs <= 0 || appOptions.healthProbeIntervalMs <= 0 ||
         appOptions.healthProbeRpcTimeoutMs <= 0 || appOptions.maxConcurrentHealthProbes == 0 ||
-        appOptions.schedulerClient.connectTimeoutMs <= 0 || appOptions.schedulerClient.rpcTimeoutMs <= 0 ||
-        appOptions.schedulerClient.maxRetry < 0 || appOptions.schedulerClient.healthCheckTimeoutMs <= 0 ||
+        appOptions.masterControlClient.connectTimeoutMs <= 0 || appOptions.masterControlClient.rpcTimeoutMs <= 0 ||
+        appOptions.masterControlClient.maxRetry < 0 || appOptions.masterControlClient.healthCheckTimeoutMs <= 0 ||
         appOptions.pluginChannel.connectTimeoutMs <= 0 || appOptions.pluginChannel.rpcTimeoutMs <= 0 ||
         appOptions.pluginChannel.maxRetry < 0 || appOptions.pluginHandshake.timeout.count() <= 0 ||
         appOptions.taskCoordinator.pollInterval.count() <= 0 || appOptions.taskCoordinator.maxConcurrentPolls == 0 ||

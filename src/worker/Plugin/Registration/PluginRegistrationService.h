@@ -81,8 +81,8 @@ private:
     bool VerifyPlugin(const dcp::worker::v1::RegisterPluginRequest& request);
     /** @brief 在不发起连接前校验反连 endpoint 策略 */
     bool IsEndpointAllowed(const std::string& endpoint) const;
-    PluginRegistrationPort* m_registrationPort = nullptr;  ///< 借用 WorkerComponent 持有的目录写入端口
-    PluginClient& m_pluginClient;                          ///< 借用 WorkerComponent 持有的显式实例 Client
+    PluginRegistrationPort* m_registrationPort = nullptr;  ///< 借用 PluginManager 持有的目录写入端口
+    PluginClient& m_pluginClient;                          ///< 借用 PluginManager 持有的显式实例 Client
     std::int64_t m_leaseTtlMs;                             ///< 授予插件的租约 TTL（ms），由 Worker 配置注入
     PluginHandshakeOptions m_handshakeOptions;
     std::function<void()> m_onAlgorithmsChanged;

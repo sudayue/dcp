@@ -12,7 +12,7 @@
 #include <gtest/gtest.h>
 
 #include "Plugin/Snapshot/PluginSnapshotBuilder.h"
-#include "Runtime/WorkerSnapshotState.h"
+#include "Control/SnapshotState.h"
 
 namespace dcp {
 namespace {
@@ -92,7 +92,7 @@ TEST(PluginSnapshotBuilderTest, PublishesExpiredRemovalWithNewGeneration)
     directory.SetRemovedCallback([&removedCount](const auto&) { ++removedCount; });
     ASSERT_TRUE(directory.Register(MakeClaim("model/7", "model-instance", 7, {"predict"})).IsSuccess());
     PluginSnapshotBuilder builder;
-    WorkerSnapshotState snapshotState("127.0.0.1:8010", "worker-instance");
+    SnapshotState snapshotState("127.0.0.1:8010", "worker-instance");
     WorkerPluginProjection initialProjection = builder.Build(directory.RefreshAndCaptureSnapshot());
     const std::uint64_t registeredGeneration = initialProjection.sourceGeneration;
     ASSERT_TRUE(snapshotState.UpdatePlugins(initialProjection.sourceGeneration, std::move(initialProjection.plugins),

@@ -1,10 +1,10 @@
 /**
- * @file WorkerSnapshotReporter.h
+ * @file SnapshotReporter.h
  * @brief Worker 一致性快照后台上报器
  */
 
-#ifndef DCP_WORKER_RUNTIME_WORKER_SNAPSHOT_REPORTER_H
-#define DCP_WORKER_RUNTIME_WORKER_SNAPSHOT_REPORTER_H
+#ifndef DCP_WORKER_CONTROL_SNAPSHOT_REPORTER_H
+#define DCP_WORKER_CONTROL_SNAPSHOT_REPORTER_H
 
 #include <chrono>
 #include <functional>
@@ -15,12 +15,12 @@
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
 
-#include "Runtime/WorkerRegistrationRecovery.h"
+#include "Control/RegistrationRecovery.h"
 #include "worker_control.pb.h"
 
 namespace dcp {
 
-struct WorkerSnapshotReporterOptions
+struct SnapshotReporterOptions
 {
     std::chrono::milliseconds debounce{200};
     std::chrono::milliseconds heartbeatInterval{10000};
@@ -28,7 +28,7 @@ struct WorkerSnapshotReporterOptions
     std::chrono::milliseconds maxBackoff{30000};
 };
 
-class WorkerSnapshotReporter
+class SnapshotReporter
 {
 public:
     using CaptureFunction = std::function<dcp::v1::ReportWorkerSnapshotRequest()>;
@@ -36,16 +36,16 @@ public:
     using MasterEpochCallback = std::function<void(const std::string&)>;
 
     /** @brief 创建快照上报器；所有回调均由后台 bthread 调用 */
-    WorkerSnapshotReporter(std::string endpoint, std::string workerInstanceId, WorkerSnapshotReporterOptions options,
-                           CaptureFunction capture, RegisterWorkerFunction registerWorker,
-                           ReportWorkerSnapshotFunction reportSnapshot);
+    SnapshotReporter(std::string endpoint, std::string workerInstanceId, SnapshotReporterOptions options,
+                     CaptureFunction capture, RegisterWorkerFunction registerWorker,
+                     ReportWorkerSnapshotFunction reportSnapshot);
     /** @brief 停止并销毁快照上报器 */
-    ~WorkerSnapshotReporter();
+    ~SnapshotReporter();
 
     /** @brief 禁止复制后台上报器 */
-    WorkerSnapshotReporter(const WorkerSnapshotReporter&) = delete;
+    SnapshotReporter(const SnapshotReporter&) = delete;
     /** @brief 禁止复制赋值后台上报器 */
-    WorkerSnapshotReporter& operator=(const WorkerSnapshotReporter&) = delete;
+    SnapshotReporter& operator=(const SnapshotReporter&) = delete;
 
     /** @brief 启动后台上报 bthread @return 启动成功或已启动 */
     bool Start();
@@ -72,7 +72,7 @@ private:
 
     std::string m_endpoint;
     std::string m_workerInstanceId;
-    WorkerSnapshotReporterOptions m_options;
+    SnapshotReporterOptions m_options;
     CaptureFunction m_capture;
     RegisterWorkerFunction m_registerWorker;
     ReportWorkerSnapshotFunction m_reportSnapshot;
@@ -89,4 +89,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_WORKER_RUNTIME_WORKER_SNAPSHOT_REPORTER_H
+#endif  // DCP_WORKER_CONTROL_SNAPSHOT_REPORTER_H

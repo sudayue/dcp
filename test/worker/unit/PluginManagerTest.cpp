@@ -171,5 +171,53 @@ TEST(PluginManagerTest, OwnsRegistrationExecutionSnapshotAndStopLifecycle)
     pluginServer.Join();
 }
 
+TEST(PluginManagerTest, ClearInstanceRemovedCallbackWaitsForInFlightCallback)
+{
+    ManagerTestPluginService pluginService;
+    brpc::Server pluginServer;
+    ASSERT_EQ(0, pluginServer.AddService(&pluginService, brpc::SERVER_DOESNT_OWN_SERVICE));
+    ASSERT_EQ(0, pluginServer.Start("127.0.0.1:0", nullptr));
+    PluginManager manager;
+    auto request = MakeRegistrationRequest(pluginServer.listen_address().port);
+    dcp::worker::v1::RegisterPluginResponse registerResponse;
+    manager.RegistrationService().RegisterPlugin(nullptr, &request, &registerResponse, nullptr);
+    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, registerResponse.status().code());
+
+    std::mutex callbackMutex;
+    std::condition_variable callbackCondition;
+    bool callbackEntered = false;
+    bool releaseCallback = false;
+    manager.SetInstanceRemovedCallback([&](const PluginRemovedEvent&) {
+        std::unique_lock<std::mutex> lock(callbackMutex);
+        callbackEntered = true;
+        callbackCondition.notify_all();
+        callbackCondition.wait(lock, [&]() { return releaseCallback; });
+    });
+    std::thread evictionThread([&]() { manager.Evict(request.route_key(), request.instance_id(), "测试同步注销"); });
+    {
+        std::unique_lock<std::mutex> lock(callbackMutex);
+        callbackCondition.wait(lock, [&]() { return callbackEntered; });
+    }
+
+    std::atomic<bool> clearReturned{false};
+    std::thread clearThread([&]() {
+        manager.ClearInstanceRemovedCallbackAndWait();
+        clearReturned.store(true, std::memory_order_release);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    EXPECT_FALSE(clearReturned.load(std::memory_order_acquire));
+    {
+        std::lock_guard<std::mutex> lock(callbackMutex);
+        releaseCallback = true;
+    }
+    callbackCondition.notify_all();
+    evictionThread.join();
+    clearThread.join();
+    EXPECT_TRUE(clearReturned.load(std::memory_order_acquire));
+
+    pluginServer.Stop(0);
+    pluginServer.Join();
+}
+
 }  // namespace
 }  // namespace dcp

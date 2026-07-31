@@ -12,12 +12,13 @@
 #include "Identity/Uuid.h"
 #include "Job/JobManager.h"
 #include "Job/JobRegistry.h"
+#include "Plugin/PluginManager.h"
 #include "Plugin/Registration/PluginRegistrationService.h"
 #include "StandaloneApp.h"
 #include "StandaloneWorkerExecution.h"
 #include "Worker/WorkerDirectory.h"
 #include "Worker/WorkerRouter.h"
-#include "WorkerComponent.h"
+#include "Task/TaskExecutor.h"
 #include "plugin_registration.pb.h"
 #include "plugin_runtime.pb.h"
 #include "plugins/PluginConstants.h"
@@ -56,8 +57,9 @@ TEST(StandaloneWorkerExecutionTest, LocalWorkerJobIsNotFailedBySnapshotTtl)
     snapshot.supportedRouteKeys.push_back("model/7");
     snapshot.maxTasks = 4;
     ASSERT_TRUE(directory.ApplySnapshot(snapshot).IsAccepted());
-    WorkerComponent workerComponent;
-    StandaloneWorkerExecution execution(workerComponent);
+    PluginManager pluginManager;
+    TaskExecutor taskExecutor(pluginManager);
+    StandaloneWorkerExecution execution(taskExecutor);
     WorkerRouter router(directory, execution);
     JobRegistry registry;
     JobRecord record;
@@ -153,8 +155,9 @@ private:
 
 TEST(StandaloneWorkerExecutionTest, MapsLocalStartAndCalculateFailures)
 {
-    WorkerComponent workerComponent;
-    StandaloneWorkerExecution workerExecution(workerComponent);
+    PluginManager pluginManager;
+    TaskExecutor taskExecutor(pluginManager);
+    StandaloneWorkerExecution workerExecution(taskExecutor);
     const WorkerDispatchTarget target{"standalone-local", "standalone-instance"};
 
     const RouteJobDispatchResult startResult =
@@ -169,21 +172,25 @@ TEST(StandaloneWorkerExecutionTest, MapsLocalStartAndCalculateFailures)
     EXPECT_TRUE(calculationResult.result.fields().empty());
 }
 
-TEST(StandaloneWorkerExecutionTest, GetTaskPreservesNoActiveRefreshBehavior)
+TEST(StandaloneWorkerExecutionTest, GetTaskMapsMissingLocalTaskFailure)
 {
-    WorkerComponent workerComponent;
-    StandaloneWorkerExecution workerExecution(workerComponent);
+    PluginManager pluginManager;
+    TaskExecutor taskExecutor(pluginManager);
+    StandaloneWorkerExecution workerExecution(taskExecutor);
 
     const RefreshTaskResult result = workerExecution.GetTask(
         GetTaskCommand{WorkerDispatchTarget{"standalone-local", "standalone-instance"}, "job-a"});
 
     EXPECT_FALSE(result.fetched);
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, result.code);
+    EXPECT_FALSE(result.message.empty());
+    EXPECT_EQ(WorkerCallFailureReason::kWorkerRejected, result.failureReason);
     EXPECT_EQ(dcp::v1::JOB_STATE_UNSPECIFIED, result.state);
     EXPECT_EQ(0U, result.progressPercent);
     EXPECT_TRUE(result.result.fields().empty());
 }
 
-TEST(StandaloneWorkerExecutionTest, StopAllDeliversLastTerminalEventBeforeCallbackIsUnbound)
+TEST(StandaloneWorkerExecutionTest, StopDeliversLastTerminalEventBeforeCallbackIsUnbound)
 {
     constexpr char kRouteKey[] = "host/1001";
     constexpr char kWorkerEndpoint[] = "standalone-local";
@@ -195,7 +202,8 @@ TEST(StandaloneWorkerExecutionTest, StopAllDeliversLastTerminalEventBeforeCallba
     serverOptions.idle_timeout_sec = -1;
     ASSERT_EQ(0, pluginServer.Start("127.0.0.1:0", &serverOptions));
 
-    WorkerComponent workerComponent;
+    PluginManager pluginManager;
+    TaskExecutor taskExecutor(pluginManager);
     dcp::worker::v1::RegisterPluginRequest registerRequest;
     registerRequest.set_route_key(kRouteKey);
     registerRequest.set_instance_id(GenerateUuidV4());
@@ -208,8 +216,8 @@ TEST(StandaloneWorkerExecutionTest, StopAllDeliversLastTerminalEventBeforeCallba
     descriptor->set_plugin_id(1001);
     descriptor->mutable_host()->add_capabilities("calculate");
     dcp::worker::v1::RegisterPluginResponse registerResponse;
-    workerComponent.GetRegistrationService()->RegisterPlugin(nullptr, &registerRequest, &registerResponse,
-                                                             google::protobuf::NewCallback([]() {}));
+    pluginManager.RegistrationService().RegisterPlugin(nullptr, &registerRequest, &registerResponse,
+                                                       google::protobuf::NewCallback([]() {}));
     ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, registerResponse.status().code());
 
     WorkerDirectory directory;
@@ -221,11 +229,11 @@ TEST(StandaloneWorkerExecutionTest, StopAllDeliversLastTerminalEventBeforeCallba
     snapshot.supportedRouteKeys.push_back(kRouteKey);
     snapshot.maxTasks = 4;
     ASSERT_TRUE(directory.ApplySnapshot(snapshot).IsAccepted());
-    StandaloneWorkerExecution execution(workerComponent);
+    StandaloneWorkerExecution execution(taskExecutor);
     WorkerRouter router(directory, execution);
     JobRegistry registry;
     JobManager manager(registry, router);
-    workerComponent.SetTaskEventCallback([&manager](const WorkerTaskEvent& event) {
+    taskExecutor.SetTaskEventCallback([&manager](const WorkerTaskEvent& event) {
         dcp::v1::ReportJobEventRequest request;
         request.set_endpoint("standalone-local");
         request.set_worker_instance_id("standalone-instance");
@@ -239,10 +247,15 @@ TEST(StandaloneWorkerExecutionTest, StopAllDeliversLastTerminalEventBeforeCallba
     });
     const RouteJobStartResult started = manager.StartJob(kRouteKey, "{}");
     ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, started.code);
-    workerComponent.StartTaskMonitor();
+    const RefreshTaskResult pending =
+        execution.GetTask(GetTaskCommand{{kWorkerEndpoint, kWorkerInstanceId}, started.jobId});
+    EXPECT_TRUE(pending.fetched);
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, pending.code);
+    EXPECT_EQ(dcp::v1::JOB_STATE_PENDING, pending.state);
+    ASSERT_TRUE(taskExecutor.Start());
     ASSERT_TRUE(pluginService.WaitForGetExecution());
 
-    std::thread stopThread([&workerComponent]() { workerComponent.StopAll(); });
+    std::thread stopThread([&taskExecutor]() { taskExecutor.Stop(); });
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
     pluginService.ReleaseTerminalResponse();
     stopThread.join();
@@ -250,7 +263,7 @@ TEST(StandaloneWorkerExecutionTest, StopAllDeliversLastTerminalEventBeforeCallba
     const auto record = registry.FindJob(started.jobId);
     ASSERT_TRUE(record.has_value());
     EXPECT_EQ(dcp::v1::JOB_STATE_SUCCEEDED, record->state);
-    workerComponent.SetTaskEventCallback({});
+    taskExecutor.SetTaskEventCallback({});
     pluginServer.Stop(0);
     pluginServer.Join();
 }

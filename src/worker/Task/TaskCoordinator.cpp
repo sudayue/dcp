@@ -17,7 +17,7 @@
 
 namespace dcp {
 
-TaskCoordinator::TaskCoordinator(TaskCoordinatorOptions options, ExecutionCapacity& capacity,
+TaskCoordinator::TaskCoordinator(TaskCoordinatorOptions options, TaskCapacity& capacity,
                                  SelectTargetFunction selectTarget, StartExecutionFunction startExecution,
                                  QueryExecutionFunction queryExecution)
     : m_options(std::move(options)),
