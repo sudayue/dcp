@@ -20,6 +20,7 @@ TEST(TaskServiceTest, StartTaskWithoutRouteReturnsStructuredNotFound)
     PluginManager pluginManager;
     TaskExecutor taskExecutor(pluginManager);
     TaskService service(&taskExecutor, "worker-instance-a");
+    service.SetReady(true);
     dcp::v1::StartTaskRequest request;
     request.set_job_id("job-1");
     request.set_route_key("model/7");
@@ -38,6 +39,7 @@ TEST(TaskServiceTest, CalculateTaskWithoutRouteReturnsStructuredNotFound)
     PluginManager pluginManager;
     TaskExecutor taskExecutor(pluginManager);
     TaskService service(&taskExecutor, "worker-instance-a");
+    service.SetReady(true);
     dcp::v1::CalculateTaskRequest request;
     request.set_route_key("model/7");
     request.set_payload_json("{}");
@@ -55,6 +57,7 @@ TEST(TaskServiceTest, RejectsRequestsWithoutExpectedWorkerInstanceId)
     PluginManager pluginManager;
     TaskExecutor taskExecutor(pluginManager);
     TaskService service(&taskExecutor, "worker-instance-a");
+    service.SetReady(true);
     dcp::v1::StartTaskRequest startRequest;
     dcp::v1::StartTaskResponse startResponse;
     dcp::v1::CalculateTaskRequest calculateRequest;
@@ -101,6 +104,7 @@ TEST(TaskServiceTest, RejectsRequestsForDifferentWorkerInstance)
     PluginManager pluginManager;
     TaskExecutor taskExecutor(pluginManager);
     TaskService service(&taskExecutor, "worker-instance-b");
+    service.SetReady(true);
     dcp::v1::StartTaskRequest startRequest;
     startRequest.set_expected_worker_instance_id("worker-instance-a");
     dcp::v1::StartTaskResponse startResponse;
@@ -128,6 +132,7 @@ TEST(TaskServiceTest, GetTaskForMatchingWorkerInstanceReachesComponent)
     PluginManager pluginManager;
     TaskExecutor taskExecutor(pluginManager);
     TaskService service(&taskExecutor, "worker-instance-a");
+    service.SetReady(true);
     dcp::v1::GetTaskRequest request;
     request.set_job_id("job-1");
     request.set_expected_worker_instance_id("worker-instance-a");

@@ -18,6 +18,7 @@ class WorkerInstanceRoutingTest : public ::testing::Test
 protected:
     void SetUp() override
     {
+        m_service.SetReady(true);
         ASSERT_EQ(0, m_server.AddService(&m_service, brpc::SERVER_DOESNT_OWN_SERVICE));
         brpc::ServerOptions serverOptions;
         serverOptions.idle_timeout_sec = -1;

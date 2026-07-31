@@ -41,6 +41,11 @@ TaskService::TaskService(TaskExecutor* taskExecutor, std::string workerInstanceI
 {
 }
 
+void TaskService::SetReady(bool ready)
+{
+    m_ready.store(ready, std::memory_order_release);
+}
+
 void TaskService::StartTask(google::protobuf::RpcController* controller, const dcp::v1::StartTaskRequest* request,
                             dcp::v1::StartTaskResponse* response, google::protobuf::Closure* done)
 {
@@ -50,6 +55,12 @@ void TaskService::StartTask(google::protobuf::RpcController* controller, const d
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_INTERNAL_ERROR);
         response->mutable_status()->set_message("TaskExecutor 未初始化");
         response->set_failure_reason(dcp::v1::WORKER_FAILURE_REASON_INTERNAL);
+        return;
+    }
+    if (!IsReady()) {
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
+        response->mutable_status()->set_message("Worker 尚未就绪");
+        response->set_failure_reason(dcp::v1::WORKER_FAILURE_REASON_REJECTED);
         return;
     }
     dcp::v1::WorkerFailureReason failureReason = dcp::v1::WORKER_FAILURE_REASON_UNSPECIFIED;
@@ -71,6 +82,12 @@ void TaskService::GetTask(google::protobuf::RpcController* controller, const dcp
         response->set_failure_reason(dcp::v1::WORKER_FAILURE_REASON_INTERNAL);
         return;
     }
+    if (!IsReady()) {
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
+        response->mutable_status()->set_message("Worker 尚未就绪");
+        response->set_failure_reason(dcp::v1::WORKER_FAILURE_REASON_REJECTED);
+        return;
+    }
     dcp::v1::WorkerFailureReason failureReason = dcp::v1::WORKER_FAILURE_REASON_UNSPECIFIED;
     if (!ValidateWorkerInstance(request->expected_worker_instance_id(), *response->mutable_status(), &failureReason)) {
         response->set_failure_reason(failureReason);
@@ -89,6 +106,12 @@ void TaskService::CalculateTask(google::protobuf::RpcController* controller,
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_INTERNAL_ERROR);
         response->mutable_status()->set_message("TaskExecutor 未初始化");
         response->set_failure_reason(dcp::v1::WORKER_FAILURE_REASON_INTERNAL);
+        return;
+    }
+    if (!IsReady()) {
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
+        response->mutable_status()->set_message("Worker 尚未就绪");
+        response->set_failure_reason(dcp::v1::WORKER_FAILURE_REASON_REJECTED);
         return;
     }
     dcp::v1::WorkerFailureReason failureReason = dcp::v1::WORKER_FAILURE_REASON_UNSPECIFIED;

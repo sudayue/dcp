@@ -6,6 +6,7 @@
 #ifndef DCP_WORKER_TASK_TASK_SERVICE_H
 #define DCP_WORKER_TASK_TASK_SERVICE_H
 
+#include <atomic>
 #include <string>
 
 #include "worker_execution.pb.h"
@@ -31,7 +32,11 @@ public:
     void CalculateTask(google::protobuf::RpcController* controller, const dcp::v1::CalculateTaskRequest* request,
                        dcp::v1::CalculateTaskResponse* response, google::protobuf::Closure* done) override;
 
+    /** @brief 切换 Ready 状态：未 Ready 时所有 Task RPC 返回 UNAVAILABLE，不建绑定不占容量 */
+    void SetReady(bool ready);
+
 private:
+    bool IsReady() const { return m_ready.load(std::memory_order_acquire); }
     /**
      * @brief 校验请求绑定的 Worker 实例
      * @param expectedWorkerInstanceId Master 选择目标时记录的 Worker 实例 ID
@@ -44,6 +49,7 @@ private:
 
     TaskExecutor* m_taskExecutor = nullptr;  ///< 借用 WorkerApp 持有的 TaskExecutor，不参与所有权
     std::string m_workerInstanceId;          ///< 当前 Worker 进程 instance_id
+    std::atomic<bool> m_ready{false};        ///< Ready Gate：全部子模块就绪并注册后才置 true
 };
 
 }  // namespace dcp

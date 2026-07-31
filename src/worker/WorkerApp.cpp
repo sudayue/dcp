@@ -248,6 +248,8 @@ bool WorkerApp::StartImpl(StartProgress* progress)
     // 触发一次启动全量补报（覆盖 Master 后启动 / 重启后 Worker 无事件驱动的窗口）
     m_snapshotReporter->Notify();
 
+    // 全部子模块就绪并注册后，才放行 Task RPC
+    m_taskService->SetReady(true);
     return true;
 }
 
@@ -310,6 +312,11 @@ void WorkerApp::StopImpl(const StartProgress& progress)
 {
     INFOLOG("Stopping...");
 
+    // 步骤 0：关闭 Task RPC 准入，避免停止期间接受新任务
+    if (m_taskService) {
+        m_taskService->SetReady(false);
+    }
+
     // 步骤 1：停止接收新请求，等待进行中请求完成（先停收口，再注销，避免竞态）
     if (m_rpcServer && progress.serverStarted) {
         m_rpcServer->Stop(0);
@@ -371,6 +378,10 @@ WorkerApp::State WorkerApp::GetState() const
 
 void WorkerApp::RollbackStart(const StartProgress& progress)
 {
+    // 关闭 Task RPC 准入，避免回滚期间接受新任务
+    if (m_taskService) {
+        m_taskService->SetReady(false);
+    }
     // 先关闭 RPC 入口并等待在途注册完成，再清理其回调目标，避免回滚期间并发访问已销毁状态。
     if (m_rpcServer && progress.serverStarted) {
         m_rpcServer->Stop(0);
