@@ -28,7 +28,7 @@
 | R04 Worker Plugin 子组件 | DONE | Store、Directory、ChannelPool、Client、Health、Snapshot、Validator、RegistrationService | 无 |
 | R05 PluginManager | DONE | 子组件所有权、生命周期、统一调用与快照入口已收口 | 无 |
 | R06 Worker Task | DONE | TaskService/TaskExecutor/TaskCapacity/TaskCoordinator 落位，Control 目录收敛，WorkerComponent 已删除 | 无 |
-| R07 Execution 调度 | TODO | 既有混合 ExecutionStore | Scheduler/Store 分离、AdmissionTicket、关闭语义（B01/B02 Proto 解耦前置已完成） |
+| R07 Execution 调度 | TODO | 既有混合 ExecutionStore、R07 准入门禁已通过 | Scheduler/Store 分离、AdmissionTicket、关闭语义（准入 Gate 见下章） |
 | R08 RuntimeService | TODO | 两套既有 Service | 公共 RuntimeService 与参数化测试 |
 | R09 App/Config | TODO | LogConfig、PluginHostConfig | 其余 Config/App 与薄 Main |
 | R10 Master 收尾 | TODO | Gateway/Proto 已由 R01 完成 | WorkerChannelPool 归位、Application 空层收敛 |
@@ -93,14 +93,14 @@ Standards/Spec 双轴复审无剩余 findings。
 
 ## R07 准入门禁（依据 `DCP_073102_R07准入专项审查报告.md` 二次核查）
 
-R07 ENTRY：NOT READY。阻断范围（GATE-01 已撤销，当前环境 15 次未复现且原归因不准确）：
+R07 ENTRY：**READY**。门禁项已全部完成（GATE-01 撤销；GATE-02/03/04 修复；GATE-05 已修正）：
 
-| Gate | 结论 | 阻断 |
+| Gate | 结论 | 修复 commit |
 |---|---|---|
-| GATE-01 model_ctl | NOT REPRODUCED；原"日志解析致稳定失败"归因不准确（测试用直接 sqlite 插入） | 否 |
-| GATE-02 注销测试 | 存在；20 次失败 5 次，固定 2 秒等待所致 | 是 |
-| GATE-03 same-job single-flight | 存在；TaskCoordinator::StartTask 首次检查后释放锁，锁外选 Plugin+申请容量，并发同 job 可返回 CapacityExhausted 而非等待/幂等 | 强 |
-| GATE-04 NotReady 测试 | 实现已修复，仅缺直接测试 | 轻度 |
-| GATE-05 progress 漂移 | 已修正（C0=DONE、测试记录改为"56 项含 1 注销 flaky"） | 流程（本提交修正） |
+| GATE-01 model_ctl | NOT REPRODUCED（原"日志解析致稳定失败"归因不准，测试用直接 sqlite 插入；当前环境 15 次未复现） | 撤销 |
+| GATE-02 注销测试 | 改为停进程后 in-process 显式 UnregisterPlugin 确定性清空，不再依赖 graceful 注销/租约时序；连续 50 次通过 | `33558f1` |
+| GATE-03 same-job single-flight | StartTask 锁内先建 dispatch reservation，owner 锁外选 Plugin+申请容量，其他同 job 等待同一结果；新增确定性并发测试 | `9d4a8be` |
+| GATE-04 NotReady 测试 | 补 TaskService NotReady 直接行为测试（三 RPC 拒绝、不触达 TaskExecutor、Ready 切换恢复） | `1aed931` |
+| GATE-05 progress 漂移 | C0=DONE、测试记录改为"56 项含 1 flaky→已稳定"、补 R07 准入章节 | `5c65e08` |
 
-完成标准：same-job 并发确定性测试通过；注销测试连续 50 次通过；全量 56 项连续 5 轮通过；progress.md 与代码事实、业务决策一致。
+完成标准达成：same-job 并发确定性测试通过；注销测试连续 50 次通过；全量 56 项连续 5 轮通过；progress.md 与代码事实、业务决策一致。可进入 R07 本体。
