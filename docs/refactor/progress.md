@@ -16,7 +16,7 @@
 | 文档权威清理 | DONE | `historical-plans.md` | 无 |
 | P-1 历史成果对账 | DONE | `reconciliation.md`、`scope-baseline.md` | 无 |
 | C0 兼容合同冻结 | DOING | `c0-compatibility-contract.md`、HTTP 回归测试 | 补 deprecated 观测；补外部 Model id 的 Owner/证据记录 |
-| P00 当前安全网 | DOING | `p00-safety-net.md`、Host 旧行为特征测试 | R07 前补关闭状态机；R08 前补 ModelHost Service 特征测试 |
+| P00 当前安全网 | DOING | `p00-safety-net.md`、Host 旧行为特征测试 | R08 前补 ModelHost Service 特征测试（P00-04 关闭状态机已补） |
 
 ## Track R
 

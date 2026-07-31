@@ -64,8 +64,16 @@ ExecutionStore::ExecutionStore(ExecutionStoreOptions options, ExecutionFunction 
 
 ExecutionStore::~ExecutionStore()
 {
+    Shutdown();
+}
+
+void ExecutionStore::Shutdown()
+{
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_stopping) {
+            return;
+        }
         m_stopping = true;
     }
     m_condition.notify_all();

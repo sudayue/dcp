@@ -95,6 +95,9 @@ public:
     /** @brief 清理超过 TTL 或数量限制的终态记录 */
     void CleanupTerminalRecords();
 
+    /** @brief 主动关闭：停止接收新任务并等待在途任务结束，可重复调用 */
+    void Shutdown();
+
 private:
     struct ExecutionRecord
     {

@@ -18,7 +18,7 @@
 | P00-02 | Host 正数身份拒绝合同 | `PluginRegistrationServiceTest.cpp` | COVERED | R03-B 已翻转为目标行为 |
 | P00-02 | Handshake/租约/注销 | `PluginRegistrationServiceTest.cpp`（单次 deadline）、`PluginRegistryTest.cpp`、`RegistrationSessionTest.cpp` | COVERED | 仅回归 |
 | P00-03 | 同步/异步/容量/Plugin 不可用/Job 事件 | `WorkerExecutionServiceImplTest.cpp`、`TaskCoordinatorTest.cpp`、`ExecutionCapacityTest.cpp`、`WorkerComponentTest.cpp`、`WorkerJobEventDispatcherTest.cpp` | COVERED | 仅回归（R06 拆分时再细化） |
-| P00-04 | ExecutionStore 线程/队列/状态/TTL/关闭 | `ExecutionStoreTest.cpp` | COVERED（需确认关闭场景） | R07 前补关闭状态机测试 |
+| P00-04 | ExecutionStore 线程/队列/状态/TTL/关闭 | `ExecutionStoreTest.cpp`（含 5 个关闭场景） | COVERED | 仅回归 |
 | P00-05 | PluginHost Service 行为 | `PluginHostServiceTest.cpp`（Handshake/限额/并发/异步/健康/实例校验） | COVERED | 仅回归 |
 | P00-05 | ModelHost Service 行为 | 无 `ModelHostServiceTest.cpp` | **GAP** | R08 前补 characterization（见下） |
 | P00-06 | dcp-model-ctl start/stop/status/restart | `test/scripts/test_dcp_model_ctl.py` | COVERED | 仅回归（Track S 替换后更新） |
@@ -47,8 +47,8 @@ cmake --build build/debug --target dcp_worker_plugin_registration_service_test -
 
 ## 待补（R 阶段前置，非本批）
 
-### P00-04 ExecutionStore 关闭状态机（R07 前补）
-`ExecutionStoreTest.cpp` 需确认覆盖：Stopping 后拒绝、CancelPending、WaitRunning、重复 Shutdown 安全、任务异常后容量释放。R07 拆分前必须先锁定当前关闭语义（v3.1 §7.5 方案 B 的基线）。
+### P00-04 ExecutionStore 关闭状态机（已完成）
+`ExecutionStore` 已提取显式 `Shutdown()`（幂等，析构调用，语义不变 = drain + wait-running）；`ExecutionStoreTest.cpp` 新增 5 个基线测试锁定当前关闭语义：`ShutdownRejectsNewStarts`、`ShutdownDrainsPendingTasks`（drain 排干）、`ShutdownWaitsForRunningTask`、`RepeatedShutdownIsSafe`、`ExceptionReleasesConcurrency`。R07 可在此基础上拆分 ExecutionScheduler/ExecutionStore 并改为方案 B。
 
 ### P00-05 ModelHost Service characterization（R08 前补）
 当前无 `ModelHostServiceTest.cpp`。R08 合并 RuntimeService 前，必须先锁定 `ModelHostService` 的：同步执行、异步启动/查询、健康检查、错误码、超时、异常、结果大小限制。以 `PluginHostServiceTest.cpp` 为模板，参数化对比两套 Service 行为差异（v2.1 §11.1 差异表）。
