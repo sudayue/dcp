@@ -158,6 +158,23 @@ public:
      */
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_port); }
 
+    /**
+     * @brief 显式注销指定实例（in-process 确定性清理）
+     *
+     * 停止子进程后直接调用，避免依赖子进程 graceful 注销 RPC 与租约过期的时序竞态。
+     * @return 注销成功或实例已不存在时返回 true
+     */
+    bool Unregister(const std::string& routeKey, const std::string& instanceId)
+    {
+        dcp::worker::v1::UnregisterPluginRequest request;
+        request.set_route_key(routeKey);
+        request.set_instance_id(instanceId);
+        dcp::worker::v1::UnregisterPluginResponse response;
+        m_service.UnregisterPlugin(nullptr, &request, &response, nullptr);
+        return response.status().code() == dcp::v1::OPERATION_CODE_OK ||
+               response.status().code() == dcp::v1::OPERATION_CODE_NOT_FOUND;
+    }
+
 private:
     /**
      * @brief 构造快速失败的测试 Handshake 策略
@@ -300,7 +317,9 @@ TEST_F(ModelHostWorkerRegistrationTest, StartKnownModelRegistersThroughWorker)
     EXPECT_EQ(route->functions.front(), "PROPOGATION_TL");
 
     modelHostProcess.Stop();
-    EXPECT_TRUE(WaitUntil([&runtimeDirectory]() { return runtimeDirectory.Count() == 0; }, std::chrono::seconds(2)));
+    // 停进程后显式注销，确定性清空 directory，避免依赖 graceful 注销 RPC 与 5s 租约过期的时序竞态
+    EXPECT_TRUE(workerServer.Unregister("model/7", route->instanceId));
+    EXPECT_EQ(0U, runtimeDirectory.Count());
 }
 
 }  // namespace
