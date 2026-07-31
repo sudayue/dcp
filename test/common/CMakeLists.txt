@@ -29,8 +29,15 @@ dcp_add_gtest(dcp_common_yaml_reader_test
     LIBS dcp::config
 )
 
+dcp_add_gtest(dcp_common_callback_test
+    SOURCES unit/CallbackTest.cpp
+    INCLUDES ${DCP_COMMON_TEST_INCLUDES}
+    LIBS dcp::log
+)
+
 message(STATUS "Common module tests configured:")
 message(STATUS "  - dcp_common_protocol_validation_test (unit)")
 message(STATUS "  - dcp_common_operation_status_test (unit)")
 message(STATUS "  - dcp_common_plugin_descriptor_test (unit)")
 message(STATUS "  - dcp_common_yaml_reader_test (unit)")
+message(STATUS "  - dcp_common_callback_test (unit)")
