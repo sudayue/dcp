@@ -15,7 +15,7 @@
 #include <nlohmann/json.hpp>
 
 #include "Protocol/ProtocolValidation.h"
-#include "Util/Callback.h"
+#include "Callback.h"
 
 namespace dcp {
 

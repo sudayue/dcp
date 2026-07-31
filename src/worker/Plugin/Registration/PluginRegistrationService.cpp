@@ -14,7 +14,7 @@
 #include <brpc/closure_guard.h>
 
 #include "Identity/Uuid.h"
-#include "Util/Callback.h"
+#include "Callback.h"
 #include "Log/Log.h"
 #include "Plugin/PluginKind.h"
 #include "Protocol/PluginDescriptorValidation.h"

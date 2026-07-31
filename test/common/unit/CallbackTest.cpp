@@ -9,7 +9,7 @@
 
 #include <gtest/gtest.h>
 
-#include "Util/Callback.h"
+#include "Callback.h"
 
 namespace dcp {
 namespace {
