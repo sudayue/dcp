@@ -15,7 +15,7 @@
 |---|---|---|---|
 | 文档权威清理 | DONE | `historical-plans.md` | 无 |
 | P-1 历史成果对账 | DONE | `reconciliation.md`、`scope-baseline.md` | 无 |
-| C0 兼容合同冻结 | DOING | `c0-compatibility-contract.md`、HTTP 回归测试 | 补 deprecated 观测；补外部 Model id 的 Owner/证据记录 |
+| C0 兼容合同冻结 | DONE | `c0-compatibility-contract.md`、HTTP 回归测试 | 无（旧 HTTP envelope 为当前正式兼容接口，无需 deprecated 观测或下线指标） |
 | P00 当前安全网 | DOING | `p00-safety-net.md`、Host 旧行为特征测试 | R08 前补 ModelHost Service 特征测试（P00-04 关闭状态机已补） |
 
 ## Track R
@@ -77,7 +77,7 @@ Standards/Spec 双轴复审无剩余 findings。
 | A08 | 测试 CMake 旧 include 路径（ModelHost/Registration） | `cf8c50d` |
 | R03-02/R04-03 | PluginRegistrationService/PluginDirectory 回调异常隔离 | `64c590f` |
 
-全量 56/56 通过（`ModelHostWorkerRegistrationTest` flaky 待稳定）。R01-R06 阻断 R07 的 P0/P1 问题已清除。
+全量测试总数 56；当前存在 1 项注销时序 flaky（`ModelHostWorkerRegistrationTest`，20 次约失败 5 次，固定 2 秒等待所致，见 GATE-02），不可表述为“稳定 56/56”。R01-R06 阻断 R07 的 P0/P1 问题已清除。
 
 批次 B（Proto 解耦，R07 前置）已完成：
 
@@ -86,7 +86,21 @@ Standards/Spec 双轴复审无剩余 findings。
 | B02 | PluginManager.Calculate/StartExecution/GetExecution 改返回内部结果（PluginCalculationResult/PluginStartResult/PluginQueryResult），不再以 Plugin Proto Response 出参；PluginClient 作 Proto 适配层；TaskExecutor 分发路径不再构造 Plugin Proto | `fef5d52` |
 | B01 | TaskCoordinator/TaskExecutor 解耦 Worker Proto：内部类型 TaskExecutionState/ResultStatus/序列化 JSON result；StartTask/GetTask/CalculateTask 改内部命令/结果；TaskExecutor.h 前向声明 PluginManager、去 proto；TaskService/Standalone/JobEventDispatcher 作 Proto 适配边界 | `3ed9e1f` |
 
-新增共享内部类型：`ExecutionTypes.h`（TaskExecutionState/ResultCode/ResultStatus）、`Task/TaskTypes.h`、`Plugin/PluginExecutionTypes.h`、`common/Protocol/StructJson.{h,cpp}`（Struct↔JSON 文本）。`rg` 验证 `TaskExecutor.h`/`TaskCoordinator.h` 无 proto 头与 `dcp::v1::`/`dcp::plugin::v1::`/`google::protobuf::Struct`。全量 56/56 通过。
+新增共享内部类型：`ExecutionTypes.h`（TaskExecutionState/ResultCode/ResultStatus）、`Task/TaskTypes.h`、`Plugin/PluginExecutionTypes.h`、`common/Protocol/StructJson.{h,cpp}`（Struct↔JSON 文本）。`rg` 验证 `TaskExecutor.h`/`TaskCoordinator.h` 无 proto 头与 `dcp::v1::`/`dcp::plugin::v1::`/`google::protobuf::Struct`。测试总数 56（同上，注销时序 flaky 待 GATE-02 稳定）。
 
 剩余（收尾，并入 R10/R11）：
-- **C 收尾**：C02 活跃文档旧名、C03 SDK 归属、C04 Host ID 冲突迁移、C05 身份收口（capabilities 去重/pluginId>0/ResolveModelRouteKey）、C06 版本号单一权威、C07 回调 setter 冻结、C08 PluginManager 生命周期、C09 Stop 终态事件、C10 C0 状态。
+- **C 收尾**：C02 活跃文档旧名、C03 SDK 归属、C04 Host ID 冲突迁移（注：生产代码无硬编码 1001，仅为部署 remap 设计讨论）、C05 身份收口（capabilities 去重/pluginId>0/ResolveModelRouteKey）、C06 版本号单一权威（分支 2.1.1 / conanfile 2.1.0 / VERSION 1.0.0 三处不一致）、C07 回调 setter 冻结、C08 PluginManager 生命周期（仅 bool m_started，缺 Created/Running/Stopping/Stopped）、C09 Stop 终态事件（TaskCoordinator::Stop 直接清空 binding，无逐 Task 终态，须与 R07 关闭语义共同决策）、C10 C0 状态（已修正为 DONE）。
+
+## R07 准入门禁（依据 `DCP_073102_R07准入专项审查报告.md` 二次核查）
+
+R07 ENTRY：NOT READY。阻断范围（GATE-01 已撤销，当前环境 15 次未复现且原归因不准确）：
+
+| Gate | 结论 | 阻断 |
+|---|---|---|
+| GATE-01 model_ctl | NOT REPRODUCED；原"日志解析致稳定失败"归因不准确（测试用直接 sqlite 插入） | 否 |
+| GATE-02 注销测试 | 存在；20 次失败 5 次，固定 2 秒等待所致 | 是 |
+| GATE-03 same-job single-flight | 存在；TaskCoordinator::StartTask 首次检查后释放锁，锁外选 Plugin+申请容量，并发同 job 可返回 CapacityExhausted 而非等待/幂等 | 强 |
+| GATE-04 NotReady 测试 | 实现已修复，仅缺直接测试 | 轻度 |
+| GATE-05 progress 漂移 | 已修正（C0=DONE、测试记录改为"56 项含 1 注销 flaky"） | 流程（本提交修正） |
+
+完成标准：same-job 并发确定性测试通过；注销测试连续 50 次通过；全量 56 项连续 5 轮通过；progress.md 与代码事实、业务决策一致。
