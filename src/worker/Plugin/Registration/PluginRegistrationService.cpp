@@ -14,6 +14,7 @@
 #include <brpc/closure_guard.h>
 
 #include "Identity/Uuid.h"
+#include "Util/Callback.h"
 #include "Log/Log.h"
 #include "Plugin/PluginKind.h"
 #include "Protocol/PluginDescriptorValidation.h"
@@ -120,15 +121,13 @@ void PluginRegistrationService::RegisterPlugin(google::protobuf::RpcController* 
         return;
     }
 
-    if (m_onPersist) {
-        m_onPersist(registration.route);
-    }
+    InvokeCallbackNoThrow("PluginRegistration.Persist", m_onPersist, registration.route);
     WriteStatus(dcp::v1::OPERATION_CODE_OK, registration.message, response->mutable_status());
     response->set_lease_ttl_ms(m_leaseTtlMs);
     INFOLOG("Plugin 已注册: route_key=%s instance_id=%s endpoint=%s", request->route_key().c_str(),
             request->instance_id().c_str(), request->rpc_endpoint().c_str());
-    if (registration.IsChanged() && m_onAlgorithmsChanged) {
-        m_onAlgorithmsChanged();
+    if (registration.IsChanged()) {
+        InvokeCallbackNoThrow("PluginRegistration.AlgorithmsChanged", m_onAlgorithmsChanged);
     }
 }
 

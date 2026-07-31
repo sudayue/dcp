@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <optional>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -41,6 +42,18 @@ TEST(TaskCapacityTest, CloseRejectsNewPermitsButExistingPermitCanRelease)
     capacity.Close();
     EXPECT_FALSE(capacity.TryAcquire().has_value());
     permit.reset();
+    EXPECT_EQ(0U, capacity.Capture().activeTasks);
+}
+
+TEST(TaskCapacityTest, ChangedCallbackThrowingDoesNotPropagateFromAcquireOrRelease)
+{
+    TaskCapacity capacity(1);
+    capacity.SetChangedCallback([](const LoadSnapshot&) { throw std::runtime_error("callback boom"); });
+
+    std::optional<ExecutionPermit> permit;
+    EXPECT_NO_THROW(permit = capacity.TryAcquire());
+    ASSERT_TRUE(permit.has_value());
+    EXPECT_NO_THROW(permit.reset());
     EXPECT_EQ(0U, capacity.Capture().activeTasks);
 }
 

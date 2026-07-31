@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <utility>
 
+#include "Util/Callback.h"
+
 namespace dcp {
 
 TaskCapacity::TaskCapacity(std::size_t maxTasks) : m_control(std::make_shared<ControlBlock>())
@@ -29,9 +31,7 @@ std::optional<ExecutionPermit> TaskCapacity::TryAcquire()
         callback = m_control->changedCallback;
         snapshot = CaptureNoLock(*m_control);
     }
-    if (callback) {
-        callback(snapshot);
-    }
+    InvokeCallbackNoThrow("TaskCapacity.Acquire", callback, snapshot);
     return ExecutionPermit(m_control);
 }
 
@@ -94,9 +94,7 @@ void ExecutionPermit::Release()
         callback = control->changedCallback;
         snapshot = TaskCapacity::CaptureNoLock(*control);
     }
-    if (callback) {
-        callback(snapshot);
-    }
+    InvokeCallbackNoThrow("TaskCapacity.Release", callback, snapshot);
 }
 
 }  // namespace dcp

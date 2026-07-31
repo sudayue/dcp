@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <map>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -14,6 +15,7 @@
 #include <nlohmann/json.hpp>
 
 #include "Protocol/ProtocolValidation.h"
+#include "Util/Callback.h"
 
 namespace dcp {
 
@@ -143,8 +145,18 @@ WorkerExecutionFailureReason TaskCoordinator::StartTask(const dcp::v1::StartTask
         m_bindings.emplace(binding.snapshot.jobId, std::move(binding));
     }
 
-    const ExecutionStartDispatchResult startResult =
-        m_startExecution(*target, request.job_id(), request.payload_json());
+    ExecutionStartDispatchResult startResult;
+    try {
+        startResult = m_startExecution(*target, request.job_id(), request.payload_json());
+    } catch (const std::exception& error) {
+        PublishUpdate(FailTask(request.job_id(), std::string("执行分发异常: ") + error.what()));
+        WriteStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "执行分发异常", response->mutable_status());
+        return WorkerExecutionFailureReason::kInternal;
+    } catch (...) {
+        PublishUpdate(FailTask(request.job_id(), "执行分发未知异常"));
+        WriteStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "执行分发异常", response->mutable_status());
+        return WorkerExecutionFailureReason::kInternal;
+    }
     if (startResult.status == ExecutionStartDispatchStatus::kRejected) {
         const std::string rejectionMessage = startResult.message.empty() ? "Plugin 拒绝启动任务" : startResult.message;
         PublishUpdate(FailTask(request.job_id(), rejectionMessage));
@@ -398,9 +410,7 @@ void TaskCoordinator::HandleQueryFailure(const std::string& jobId, const PluginE
     if (!reachedThreshold) {
         return;
     }
-    if (unhealthyCallback) {
-        unhealthyCallback(target);
-    }
+    InvokeCallbackNoThrow("TaskCoordinator.InstanceUnhealthy", unhealthyCallback, target);
     PublishUpdate(FailTask(jobId, "查询 Plugin Execution 连续失败"));
 }
 
@@ -494,8 +504,8 @@ void TaskCoordinator::PublishUpdate(BindingUpdate update)
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         eventCallback = m_eventCallback;
     }
-    if (update.event.has_value() && eventCallback) {
-        eventCallback(*update.event);
+    if (update.event.has_value()) {
+        InvokeCallbackNoThrow("TaskCoordinator.TaskEvent", eventCallback, *update.event);
     }
 }
 

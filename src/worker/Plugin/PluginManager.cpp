@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "Log/Log.h"
+#include "Util/Callback.h"
 
 namespace dcp {
 
@@ -220,7 +221,7 @@ void PluginManager::HandlePluginRemoved(const PluginRemovedEvent& event)
         }
     }
     if (callback) {
-        callback(event);
+        InvokeCallbackNoThrow("PluginManager.InstanceRemoved", callback, event);
         std::lock_guard<bthread::Mutex> lock(m_callbackMutex);
         --m_activeInstanceRemovedCallbacks;
         m_callbackCondition.notify_all();

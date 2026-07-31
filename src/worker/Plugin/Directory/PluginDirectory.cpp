@@ -7,6 +7,8 @@
 
 #include <utility>
 
+#include "Util/Callback.h"
+
 namespace dcp {
 
 PluginDirectory::PluginDirectory(PluginRegistryOptions registryOptions) : m_registry(std::move(registryOptions)) {}
@@ -182,9 +184,7 @@ void PluginDirectory::CompleteRemoval(const PluginRoute& route, PluginRemovalRea
         std::lock_guard<bthread::Mutex> lock(m_callbackMutex);
         callback = m_removedCallback;
     }
-    if (callback) {
-        callback({route, reason});
-    }
+    InvokeCallbackNoThrow("PluginDirectory.Removed", callback, PluginRemovedEvent{route, reason});
 }
 
 }  // namespace dcp
