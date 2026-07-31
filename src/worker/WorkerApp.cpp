@@ -354,8 +354,7 @@ void WorkerApp::StopImpl(const StartProgress& progress)
     m_snapshotReporter.reset();
     m_snapshotState.reset();
 
-    // 步骤 5：停止 Task 子模块，再由 PluginManager 清空实时目录与 Channel 池
-    m_taskExecutor.Stop();
+    // 步骤 5：由 PluginManager 清空实时目录与 Channel 池（TaskExecutor 已在步骤 2 停止）
     m_pluginManager.Stop();
 
     INFOLOG("Worker 已停止");
@@ -402,7 +401,6 @@ void WorkerApp::RollbackStart(const StartProgress& progress)
     m_jobEventDispatcher.reset();
     m_snapshotReporter.reset();
     m_snapshotState.reset();
-    m_taskExecutor.Stop();
     m_pluginManager.Stop();
 }
 

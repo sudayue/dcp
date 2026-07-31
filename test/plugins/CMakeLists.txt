@@ -56,7 +56,7 @@ dcp_add_gtest(dcp_model_registration_helper_test
     SOURCES unit/RegistrationHelperTest.cpp
             ${PROJECT_SOURCE_DIR}/src/plugins/Model/Registration/RegistrationHelper.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
-             ${PROJECT_SOURCE_DIR}/src/plugins/ModelHost
+             ${PROJECT_SOURCE_DIR}/src/plugins/Model
     LIBS dcp::log dcp_plugin_registration
 )
 
@@ -76,7 +76,7 @@ set_tests_properties(dcp_model_host_worker_registration_test PROPERTIES TIMEOUT 
 
 dcp_add_gtest(dcp_plugin_registration_session_test
     SOURCES integration/RegistrationSessionTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src/plugins/Registration
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/plugins/Core/Registration
     LIBS dcp::brpc dcp_plugin_registration
 )
 
