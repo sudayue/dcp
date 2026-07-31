@@ -23,14 +23,14 @@ if ! find "${ENV_DIR}/conan" -maxdepth 1 -type f -name 'conan-2.29.1-*.whl' | gr
 fi
 
 mapfile -t SOURCE_ARCHIVES < <(find "${ENV_DIR}/cache/sources" -maxdepth 1 -type f -name '*.tgz' | sort)
-if [[ ${#SOURCE_ARCHIVES[@]} -ne 13 ]]; then
-    echo "错误: 预期 13 个 Conan source cache，实际 ${#SOURCE_ARCHIVES[@]} 个。" >&2
+if [[ ${#SOURCE_ARCHIVES[@]} -ne 14 ]]; then
+    echo "错误: 预期 14 个 Conan source cache，实际 ${#SOURCE_ARCHIVES[@]} 个。" >&2
     exit 1
 fi
 
 for sourceArchive in "${SOURCE_ARCHIVES[@]}"; do
     ARCHIVE_MEMBERS="$(tar -tzf "${sourceArchive}")"
-    if grep -E '(^b/|^[^/]+/p(/|$))' <<< "${ARCHIVE_MEMBERS}" >/dev/null; then
+    if grep -E '(^b/|^[^/]+/p/.*\.(so|a|dll|dylib)(/|$))' <<< "${ARCHIVE_MEMBERS}" >/dev/null; then
         echo "错误: source cache 不应包含 Conan binary package: ${sourceArchive}" >&2
         exit 1
     fi

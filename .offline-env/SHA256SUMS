@@ -50,6 +50,7 @@ e03b7e44524150d22e5f6d826ac168d1053d8fc9b738ac6fa472afef583f8b19  ./cache/source
 d0b17553ce32d45997efe0ee010bbe7cd5a15bd752454a2c8786674d3ed3b8ad  ./cache/sources/gflags-2.2.2.tgz
 15740ea96099dca7cd3a785308e92e84393cd1eebf5713cb1ba67bb9f2b3b424  ./cache/sources/gtest-1.14.0.tgz
 f596068e217cce32bb59cb56f204cdd17daaabdcf170a38e725d9c94b85e48f4  ./cache/sources/leveldb-1.23.tgz
+bf11050c58396b987fe4a8b38fed108e13b97e394d851651ab7b47bc732c5f9e  ./cache/sources/ms-gsl-4.0.0.tgz
 53b120685f3e72432a70d7af4d98ae445a4511a188163aecb232efc960f560f2  ./cache/sources/nlohmann_json-3.12.0.tgz
 9ff855928104151f4ae99d2f58e6d98e86f6695405e25ee6a8eb1a86348318cb  ./cache/sources/openssl-3.0.14.tgz
 c11ec9da3a489b8bbda620d632de33538f6c840290cde0a7bd2d7b109111fa75  ./cache/sources/protobuf-3.21.12.tgz
@@ -87,4 +88,4 @@ c458b6d084f9b935061bc36216e8a69a7e293a2f1e68bf956dcd9e6cbcd143f5  ./conan/python
 9fb4c81ebbb1ce9531cce37674bbc6f1360472bc18ca9a553ede278ef7276897  ./conan/python-deps/urllib3-2.7.0-py3-none-any.whl
 747fa735a00c8c20ee814d4625b0d396feded62edb314a12bcca9bf71596c347  ./profiles/linux-gcc
 8701d3c664fc07142ad236e8a583335cbfc78dc62b456da4b59a728456091a40  ./profiles/linux-gcc-release
-fdfdb7a6830d0595f959b324b7eb6375b5a755b1eca48a565e995bdaa979b076  ./verify.sh
+cfa18d8517470d2d65e81ea3283563d155e3e1e5ad96688a72ee9179f2d49869  ./verify.sh
