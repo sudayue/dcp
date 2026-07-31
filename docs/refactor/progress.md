@@ -28,7 +28,7 @@
 | R04 Worker Plugin 子组件 | DONE | Store、Directory、ChannelPool、Client、Health、Snapshot、Validator、RegistrationService | 无 |
 | R05 PluginManager | DONE | 子组件所有权、生命周期、统一调用与快照入口已收口 | 无 |
 | R06 Worker Task | DONE | TaskService/TaskExecutor/TaskCapacity/TaskCoordinator 落位，Control 目录收敛，WorkerComponent 已删除 | 无 |
-| R07 Execution 调度 | TODO | 既有混合 ExecutionStore | B01/B02 Proto 解耦前置；Scheduler/Store 分离、AdmissionTicket、关闭语义 |
+| R07 Execution 调度 | TODO | 既有混合 ExecutionStore | Scheduler/Store 分离、AdmissionTicket、关闭语义（B01/B02 Proto 解耦前置已完成） |
 | R08 RuntimeService | TODO | 两套既有 Service | 公共 RuntimeService 与参数化测试 |
 | R09 App/Config | TODO | LogConfig、PluginHostConfig | 其余 Config/App 与薄 Main |
 | R10 Master 收尾 | TODO | Gateway/Proto 已由 R01 完成 | WorkerChannelPool 归位、Application 空层收敛 |
@@ -60,7 +60,7 @@ Worker/Standalone 由 App 组合根分别持有 PluginManager 与 TaskExecutor�
 实例移除回调支持同步注销并等待在途调用，避免 TaskExecutor 析构竞态。最终 Debug 构建通过、全量测试 55/55 通过，
 Standards/Spec 双轴复审无剩余 findings。
 
-## 审查报告整改（批次 A）
+## 审查报告整改（批次 A/B）
 
 依据 `docs/DCP_R01-R06已完成模块专项审查报告_073101_v2.md`（核查 2 P0 + 18 P1/P2 全部属实），对 R01-R06 遗留问题整改。批次 A（R07 前可靠性修复）已完成：
 
@@ -79,6 +79,14 @@ Standards/Spec 双轴复审无剩余 findings。
 
 全量 56/56 通过（`ModelHostWorkerRegistrationTest` flaky 待稳定）。R01-R06 阻断 R07 的 P0/P1 问题已清除。
 
-剩余（R07 前置 / 收尾）：
-- **批次 B（Proto 解耦，R07 前置）**：B01 Task 内部类型（TaskExecutor 不依赖 worker_execution.pb.h）、B02 PluginManager 内部类型（不暴露 Plugin Proto）。
-- **C 收尾（并入 R10/R11）**：C02 活跃文档旧名、C03 SDK 归属、C04 Host ID 冲突迁移、C05 身份收口（capabilities 去重/pluginId>0/ResolveModelRouteKey）、C06 版本号单一权威、C07 回调 setter 冻结、C08 PluginManager 生命周期、C09 Stop 终态事件、C10 C0 状态。
+批次 B（Proto 解耦，R07 前置）已完成：
+
+| 项 | 内容 | commit |
+|---|---|---|
+| B02 | PluginManager.Calculate/StartExecution/GetExecution 改返回内部结果（PluginCalculationResult/PluginStartResult/PluginQueryResult），不再以 Plugin Proto Response 出参；PluginClient 作 Proto 适配层；TaskExecutor 分发路径不再构造 Plugin Proto | `fef5d52` |
+| B01 | TaskCoordinator/TaskExecutor 解耦 Worker Proto：内部类型 TaskExecutionState/ResultStatus/序列化 JSON result；StartTask/GetTask/CalculateTask 改内部命令/结果；TaskExecutor.h 前向声明 PluginManager、去 proto；TaskService/Standalone/JobEventDispatcher 作 Proto 适配边界 | `3ed9e1f` |
+
+新增共享内部类型：`ExecutionTypes.h`（TaskExecutionState/ResultCode/ResultStatus）、`Task/TaskTypes.h`、`Plugin/PluginExecutionTypes.h`、`common/Protocol/StructJson.{h,cpp}`（Struct↔JSON 文本）。`rg` 验证 `TaskExecutor.h`/`TaskCoordinator.h` 无 proto 头与 `dcp::v1::`/`dcp::plugin::v1::`/`google::protobuf::Struct`。全量 56/56 通过。
+
+剩余（收尾，并入 R10/R11）：
+- **C 收尾**：C02 活跃文档旧名、C03 SDK 归属、C04 Host ID 冲突迁移、C05 身份收口（capabilities 去重/pluginId>0/ResolveModelRouteKey）、C06 版本号单一权威、C07 回调 setter 冻结、C08 PluginManager 生命周期、C09 Stop 终态事件、C10 C0 状态。
