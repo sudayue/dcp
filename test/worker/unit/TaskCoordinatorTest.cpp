@@ -602,5 +602,89 @@ TEST(TaskCoordinatorTest, OversizedResultFailsWithoutRetainingResult)
     EXPECT_EQ(0U, capacity.Capture().activeTasks);
 }
 
+TEST(TaskCoordinatorTest, SameJobConcurrentRequestsShareSingleReservation)
+{
+    std::mutex selectMutex;
+    std::condition_variable selectCondition;
+    bool selectEntered = false;
+    bool releaseSelect = false;
+    std::atomic<int> selectCount{0};
+    std::atomic<int> startCount{0};
+    TaskCoordinatorOptions options;
+    options.pollInterval = std::chrono::milliseconds(5);
+    TaskCapacity capacity(1);  // maxTasks=1：旧实现下并发同 job 会返回 CapacityExhausted
+    TaskCoordinator coordinator(
+        options, capacity,
+        [&](const std::string&) {
+            // owner 在此阻塞，确保另一同 job 请求到达时 reservation 已存在并等待
+            selectCount.fetch_add(1);
+            std::unique_lock<std::mutex> lock(selectMutex);
+            selectEntered = true;
+            selectCondition.notify_all();
+            selectCondition.wait(lock, [&]() { return releaseSelect; });
+            return std::optional<PluginExecutionTarget>(MakeTarget("instance-a"));
+        },
+        [&](const PluginExecutionTarget&, const std::string&, const std::string&) {
+            startCount.fetch_add(1);
+            return ExecutionStartDispatchResult{ExecutionStartDispatchStatus::kAccepted, "ok"};
+        },
+        [](const PluginExecutionTarget&, const std::string&) {
+            ExecutionQueryResult result;
+            result.status = ExecutionQueryStatus::kFound;
+            result.state = TaskExecutionState::kSucceeded;
+            result.progressPercent = 100;
+            return result;
+        });
+
+    std::mutex barrierMutex;
+    std::condition_variable barrierCondition;
+    int arrivals = 0;
+    auto awaitBarrier = [&]() {
+        std::unique_lock<std::mutex> lock(barrierMutex);
+        if (++arrivals == 2) {
+            barrierCondition.notify_all();
+        } else {
+            barrierCondition.wait(lock, [&]() { return arrivals == 2; });
+        }
+    };
+
+    TaskStartResult resultA;
+    TaskStartResult resultB;
+    std::thread threadA([&]() {
+        awaitBarrier();
+        resultA = coordinator.StartTask(MakeStartCommand("job-single-flight"));
+    });
+    std::thread threadB([&]() {
+        awaitBarrier();
+        resultB = coordinator.StartTask(MakeStartCommand("job-single-flight"));
+    });
+
+    {
+        std::unique_lock<std::mutex> lock(selectMutex);
+        selectCondition.wait(lock, [&]() { return selectEntered; });
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    {
+        std::lock_guard<std::mutex> lock(selectMutex);
+        releaseSelect = true;
+    }
+    selectCondition.notify_all();
+    threadA.join();
+    threadB.join();
+
+    // 只有一个请求成为 reservation owner 调用 Plugin Start；另一个等待并返回同一幂等结果
+    EXPECT_EQ(1, selectCount.load());
+    EXPECT_EQ(1, startCount.load());
+    EXPECT_EQ(ResultCode::kOk, resultA.status.code);
+    EXPECT_EQ(ResultCode::kOk, resultB.status.code);
+    EXPECT_NE(WorkerExecutionFailureReason::kCapacityExhausted, resultA.failureReason);
+    EXPECT_NE(WorkerExecutionFailureReason::kCapacityExhausted, resultB.failureReason);
+    EXPECT_EQ(1U, capacity.Capture().activeTasks);
+
+    // 任务终态后 permit 归零
+    coordinator.PollOnce();
+    EXPECT_TRUE(WaitUntil([&]() { return capacity.Capture().activeTasks == 0; }, std::chrono::milliseconds(200)));
+}
+
 }  // namespace
 }  // namespace dcp

@@ -115,51 +115,53 @@ TaskStartResult TaskCoordinator::StartTask(const TaskStartCommand& command)
             writeExistingResult(existing->second);
             return result;
         }
+        // 锁内创建 dispatch reservation（kDispatching 占位）：并发同 job 请求在此等待同一结果，
+        // 不再在锁外申请容量而返回 CapacityExhausted。target 与 permit 由 owner 在锁外获取后回填。
+        OwnedTaskBinding binding;
+        binding.snapshot.jobId = command.jobId;
+        binding.snapshot.routeKey = command.routeKey;
+        binding.requestFingerprint = requestFingerprint;
+        m_bindings.emplace(command.jobId, std::move(binding));
     }
 
+    // 仅 reservation owner：选择 Plugin 实例（锁外，避免持锁跨子系统）
     const std::optional<PluginExecutionTarget> target = m_selectTarget(command.routeKey);
     if (!target.has_value()) {
-        WriteStatus(ResultCode::kNotFound, "route_key 无可用 Plugin 实例", result.status);
+        const ResultStatus status{ResultCode::kNotFound, "route_key 无可用 Plugin 实例"};
+        FailReservation(command.jobId, status, WorkerExecutionFailureReason::kRejected);
+        result.status = status;
         result.failureReason = WorkerExecutionFailureReason::kRejected;
         return result;
     }
 
+    // 仅 reservation owner：申请共享容量（锁外）
     std::optional<ExecutionPermit> permit = m_capacity.TryAcquire();
     if (!permit.has_value()) {
-        WriteStatus(ResultCode::kUnavailable, "Worker 任务容量已满", result.status);
+        const ResultStatus status{ResultCode::kUnavailable, "Worker 任务容量已满"};
+        FailReservation(command.jobId, status, WorkerExecutionFailureReason::kCapacityExhausted);
+        result.status = status;
         result.failureReason = WorkerExecutionFailureReason::kCapacityExhausted;
         return result;
     }
 
     {
-        std::unique_lock<bthread::Mutex> lock(m_mutex);
-        CleanupTerminalNoLock(m_options.clockNow());
-        auto existing = m_bindings.find(command.jobId);
-        while (existing != m_bindings.end() && existing->second.snapshot.phase == TaskBindingPhase::kDispatching) {
-            permit.reset();  // 等待期间释放未提交容量，避免同 job 重试额外占用
-            m_bindingCondition.wait(lock);
-            existing = m_bindings.find(command.jobId);
-        }
-        if (existing != m_bindings.end()) {
-            writeExistingResult(existing->second);
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        const auto binding = m_bindings.find(command.jobId);
+        if (binding == m_bindings.end() || binding->second.snapshot.phase == TaskBindingPhase::kTerminal) {
+            // reservation 在回填前已丢失或被终结（防御性）
+            if (binding != m_bindings.end()) {
+                result.status = binding->second.snapshot.startStatus;
+                result.failureReason = binding->second.snapshot.startFailureReason;
+            } else {
+                WriteStatus(ResultCode::kInternalError, "任务绑定在分发期间丢失", result.status);
+                result.failureReason = WorkerExecutionFailureReason::kInternal;
+            }
+            m_bindingCondition.notify_all();
             return result;
         }
-        if (!permit.has_value()) {
-            permit = m_capacity.TryAcquire();
-            if (!permit.has_value()) {
-                WriteStatus(ResultCode::kUnavailable, "Worker 任务容量已满", result.status);
-                result.failureReason = WorkerExecutionFailureReason::kCapacityExhausted;
-                return result;
-            }
-        }
-        OwnedTaskBinding binding;
-        binding.snapshot.jobId = command.jobId;
-        binding.snapshot.routeKey = target->routeKey;
-        binding.snapshot.instanceId = target->instanceId;
-        binding.snapshot.rpcEndpoint = target->rpcEndpoint;
-        binding.requestFingerprint = requestFingerprint;
-        binding.permit = std::move(*permit);
-        m_bindings.emplace(binding.snapshot.jobId, std::move(binding));
+        binding->second.snapshot.instanceId = target->instanceId;
+        binding->second.snapshot.rpcEndpoint = target->rpcEndpoint;
+        binding->second.permit = std::move(*permit);
     }
 
     ExecutionStartDispatchResult startResult;
@@ -498,6 +500,24 @@ TaskCoordinator::BindingUpdate TaskCoordinator::FailTask(const std::string& jobI
         m_bindingCondition.notify_all();
     }
     return update;
+}
+
+void TaskCoordinator::FailReservation(const std::string& jobId, const ResultStatus& status,
+                                      WorkerExecutionFailureReason failureReason)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto binding = m_bindings.find(jobId);
+    if (binding == m_bindings.end() || binding->second.snapshot.phase != TaskBindingPhase::kDispatching) {
+        return;
+    }
+    binding->second.snapshot.phase = TaskBindingPhase::kTerminal;
+    binding->second.snapshot.state = TaskExecutionState::kFailed;
+    binding->second.snapshot.progressPercent = 100;
+    binding->second.snapshot.startStatus = status;
+    binding->second.snapshot.startFailureReason = failureReason;
+    binding->second.terminalAt = m_options.clockNow();
+    m_terminalOrder.push_back(jobId);
+    m_bindingCondition.notify_all();
 }
 
 void TaskCoordinator::PublishUpdate(BindingUpdate update)

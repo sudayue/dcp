@@ -208,6 +208,8 @@ private:
     void HandleQueryFailure(const std::string& jobId, const PluginExecutionTarget& target);
     BindingUpdate ApplyQueryResult(const std::string& jobId, const ExecutionQueryResult& queryResult);
     BindingUpdate FailTask(const std::string& jobId, const std::string& errorMessage);
+    /** @brief 将 dispatch reservation 标记为终态失败并唤醒等待者（owner 选 Plugin/申请容量失败时调用） */
+    void FailReservation(const std::string& jobId, const ResultStatus& status, WorkerExecutionFailureReason failureReason);
     void PublishUpdate(BindingUpdate update);
     void CleanupTerminalNoLock(std::chrono::steady_clock::time_point now);
     void MarkTerminalNoLock(OwnedTaskBinding* binding, BindingUpdate* update);
