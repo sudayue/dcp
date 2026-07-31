@@ -79,72 +79,81 @@ void TaskCoordinator::Stop()
     m_bindingCondition.notify_all();
 }
 
-WorkerExecutionFailureReason TaskCoordinator::StartTask(const dcp::v1::StartTaskRequest& request,
-                                                        dcp::v1::StartTaskResponse* response)
+TaskStartResult TaskCoordinator::StartTask(const TaskStartCommand& command)
 {
-    const nlohmann::json payload = nlohmann::json::parse(request.payload_json(), nullptr, false);
-    if (request.job_id().empty() || !IsValidRouteKey(request.route_key()) || payload.is_discarded() ||
+    TaskStartResult result;
+    const nlohmann::json payload = nlohmann::json::parse(command.payloadJson, nullptr, false);
+    if (command.jobId.empty() || !IsValidRouteKey(command.routeKey) || payload.is_discarded() ||
         !payload.is_object()) {
-        WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "任务字段无效", response->mutable_status());
-        return WorkerExecutionFailureReason::kRejected;
+        WriteStatus(ResultCode::kInvalidArgument, "任务字段无效", result.status);
+        result.failureReason = WorkerExecutionFailureReason::kRejected;
+        return result;
     }
 
-    const RequestFingerprint requestFingerprint = FingerprintRequest(request.route_key(), request.payload_json());
+    const RequestFingerprint requestFingerprint = FingerprintRequest(command.routeKey, command.payloadJson);
     const auto writeExistingResult = [&](const OwnedTaskBinding& existing) {
         const bool isSameTask =
-            existing.snapshot.routeKey == request.route_key() && existing.requestFingerprint == requestFingerprint;
-        WriteStatus(isSameTask ? existing.snapshot.startStatusCode : dcp::v1::OPERATION_CODE_ALREADY_EXISTS,
-                    isSameTask ? existing.snapshot.startStatusMessage : "job_id 已绑定不同任务",
-                    response->mutable_status());
-        return isSameTask ? existing.snapshot.startFailureReason : WorkerExecutionFailureReason::kRejected;
+            existing.snapshot.routeKey == command.routeKey && existing.requestFingerprint == requestFingerprint;
+        if (isSameTask) {
+            result.status = existing.snapshot.startStatus;
+            result.failureReason = existing.snapshot.startFailureReason;
+        } else {
+            WriteStatus(ResultCode::kAlreadyExists, "job_id 已绑定不同任务", result.status);
+            result.failureReason = WorkerExecutionFailureReason::kRejected;
+        }
     };
 
     {
         std::unique_lock<bthread::Mutex> lock(m_mutex);
         CleanupTerminalNoLock(m_options.clockNow());
-        auto existing = m_bindings.find(request.job_id());
+        auto existing = m_bindings.find(command.jobId);
         while (existing != m_bindings.end() && existing->second.snapshot.phase == TaskBindingPhase::kDispatching) {
             m_bindingCondition.wait(lock);
-            existing = m_bindings.find(request.job_id());
+            existing = m_bindings.find(command.jobId);
         }
         if (existing != m_bindings.end()) {
-            return writeExistingResult(existing->second);
+            writeExistingResult(existing->second);
+            return result;
         }
     }
 
-    const std::optional<PluginExecutionTarget> target = m_selectTarget(request.route_key());
+    const std::optional<PluginExecutionTarget> target = m_selectTarget(command.routeKey);
     if (!target.has_value()) {
-        WriteStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "route_key 无可用 Plugin 实例", response->mutable_status());
-        return WorkerExecutionFailureReason::kRejected;
+        WriteStatus(ResultCode::kNotFound, "route_key 无可用 Plugin 实例", result.status);
+        result.failureReason = WorkerExecutionFailureReason::kRejected;
+        return result;
     }
 
     std::optional<ExecutionPermit> permit = m_capacity.TryAcquire();
     if (!permit.has_value()) {
-        WriteStatus(dcp::v1::OPERATION_CODE_UNAVAILABLE, "Worker 任务容量已满", response->mutable_status());
-        return WorkerExecutionFailureReason::kCapacityExhausted;
+        WriteStatus(ResultCode::kUnavailable, "Worker 任务容量已满", result.status);
+        result.failureReason = WorkerExecutionFailureReason::kCapacityExhausted;
+        return result;
     }
 
     {
         std::unique_lock<bthread::Mutex> lock(m_mutex);
         CleanupTerminalNoLock(m_options.clockNow());
-        auto existing = m_bindings.find(request.job_id());
+        auto existing = m_bindings.find(command.jobId);
         while (existing != m_bindings.end() && existing->second.snapshot.phase == TaskBindingPhase::kDispatching) {
             permit.reset();  // 等待期间释放未提交容量，避免同 job 重试额外占用
             m_bindingCondition.wait(lock);
-            existing = m_bindings.find(request.job_id());
+            existing = m_bindings.find(command.jobId);
         }
         if (existing != m_bindings.end()) {
-            return writeExistingResult(existing->second);
+            writeExistingResult(existing->second);
+            return result;
         }
         if (!permit.has_value()) {
             permit = m_capacity.TryAcquire();
             if (!permit.has_value()) {
-                WriteStatus(dcp::v1::OPERATION_CODE_UNAVAILABLE, "Worker 任务容量已满", response->mutable_status());
-                return WorkerExecutionFailureReason::kCapacityExhausted;
+                WriteStatus(ResultCode::kUnavailable, "Worker 任务容量已满", result.status);
+                result.failureReason = WorkerExecutionFailureReason::kCapacityExhausted;
+                return result;
             }
         }
         OwnedTaskBinding binding;
-        binding.snapshot.jobId = request.job_id();
+        binding.snapshot.jobId = command.jobId;
         binding.snapshot.routeKey = target->routeKey;
         binding.snapshot.instanceId = target->instanceId;
         binding.snapshot.rpcEndpoint = target->rpcEndpoint;
@@ -155,63 +164,69 @@ WorkerExecutionFailureReason TaskCoordinator::StartTask(const dcp::v1::StartTask
 
     ExecutionStartDispatchResult startResult;
     try {
-        startResult = m_startExecution(*target, request.job_id(), request.payload_json());
+        startResult = m_startExecution(*target, command.jobId, command.payloadJson);
     } catch (const std::exception& error) {
-        PublishUpdate(FailTask(request.job_id(), std::string("执行分发异常: ") + error.what()));
-        WriteStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "执行分发异常", response->mutable_status());
-        return WorkerExecutionFailureReason::kInternal;
+        PublishUpdate(FailTask(command.jobId, std::string("执行分发异常: ") + error.what()));
+        WriteStatus(ResultCode::kInternalError, "执行分发异常", result.status);
+        result.failureReason = WorkerExecutionFailureReason::kInternal;
+        return result;
     } catch (...) {
-        PublishUpdate(FailTask(request.job_id(), "执行分发未知异常"));
-        WriteStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "执行分发异常", response->mutable_status());
-        return WorkerExecutionFailureReason::kInternal;
+        PublishUpdate(FailTask(command.jobId, "执行分发未知异常"));
+        WriteStatus(ResultCode::kInternalError, "执行分发异常", result.status);
+        result.failureReason = WorkerExecutionFailureReason::kInternal;
+        return result;
     }
     if (startResult.status == ExecutionStartDispatchStatus::kRejected) {
         const std::string rejectionMessage = startResult.message.empty() ? "Plugin 拒绝启动任务" : startResult.message;
-        PublishUpdate(FailTask(request.job_id(), rejectionMessage));
-        WriteStatus(dcp::v1::OPERATION_CODE_UNAVAILABLE, rejectionMessage, response->mutable_status());
-        return WorkerExecutionFailureReason::kRejected;
+        PublishUpdate(FailTask(command.jobId, rejectionMessage));
+        WriteStatus(ResultCode::kUnavailable, rejectionMessage, result.status);
+        result.failureReason = WorkerExecutionFailureReason::kRejected;
+        return result;
     }
     const std::string message =
         startResult.status == ExecutionStartDispatchStatus::kUncertain ? "任务已绑定，等待原实例确认" : "任务已接受";
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
-        const auto binding = m_bindings.find(request.job_id());
+        const auto binding = m_bindings.find(command.jobId);
         if (binding == m_bindings.end()) {
-            WriteStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "任务绑定在分发期间丢失", response->mutable_status());
+            WriteStatus(ResultCode::kInternalError, "任务绑定在分发期间丢失", result.status);
+            result.failureReason = WorkerExecutionFailureReason::kInternal;
             m_bindingCondition.notify_all();
-            return WorkerExecutionFailureReason::kInternal;
+            return result;
         }
         if (binding->second.snapshot.phase == TaskBindingPhase::kTerminal) {
-            WriteStatus(binding->second.snapshot.startStatusCode, binding->second.snapshot.startStatusMessage,
-                        response->mutable_status());
+            result.status = binding->second.snapshot.startStatus;
+            result.failureReason = binding->second.snapshot.startFailureReason;
             m_bindingCondition.notify_all();
-            return binding->second.snapshot.startFailureReason;
+            return result;
         }
         binding->second.snapshot.phase = TaskBindingPhase::kQuerying;
-        binding->second.snapshot.startStatusCode = dcp::v1::OPERATION_CODE_OK;
-        binding->second.snapshot.startStatusMessage = message;
+        WriteStatus(ResultCode::kOk, message, binding->second.snapshot.startStatus);
         binding->second.snapshot.startFailureReason = WorkerExecutionFailureReason::kNone;
     }
     m_bindingCondition.notify_all();
-    WriteStatus(dcp::v1::OPERATION_CODE_OK, message, response->mutable_status());
-    return WorkerExecutionFailureReason::kNone;
+    WriteStatus(ResultCode::kOk, message, result.status);
+    result.failureReason = WorkerExecutionFailureReason::kNone;
+    return result;
 }
 
-void TaskCoordinator::GetTask(const dcp::v1::GetTaskRequest& request, dcp::v1::GetTaskResponse* response)
+TaskQueryResult TaskCoordinator::GetTask(const TaskQuery& query)
 {
+    TaskQueryResult result;
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     CleanupTerminalNoLock(m_options.clockNow());
-    const auto binding = m_bindings.find(request.job_id());
+    const auto binding = m_bindings.find(query.jobId);
     if (binding == m_bindings.end()) {
-        WriteStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "任务不存在", response->mutable_status());
-        return;
+        WriteStatus(ResultCode::kNotFound, "任务不存在", result.status);
+        return result;
     }
-    WriteStatus(dcp::v1::OPERATION_CODE_OK, "ok", response->mutable_status());
-    response->set_job_id(binding->second.snapshot.jobId);
-    response->set_state(binding->second.snapshot.state);
-    response->set_progress_percent(binding->second.snapshot.progressPercent);
-    response->mutable_result()->CopyFrom(binding->second.snapshot.result);
-    response->set_error_message(binding->second.snapshot.errorMessage);
+    WriteStatus(ResultCode::kOk, "ok", result.status);
+    result.jobId = binding->second.snapshot.jobId;
+    result.state = binding->second.snapshot.state;
+    result.progressPercent = binding->second.snapshot.progressPercent;
+    result.resultJson = binding->second.snapshot.result;
+    result.errorMessage = binding->second.snapshot.errorMessage;
+    return result;
 }
 
 void TaskCoordinator::FailBindingsForInstance(const std::string& instanceId, const std::string& errorMessage)
@@ -249,9 +264,9 @@ void TaskCoordinator::SetInstanceUnhealthyCallback(InstanceUnhealthyCallback cal
     m_instanceUnhealthyCallback = std::move(callback);
 }
 
-bool TaskCoordinator::IsTerminal(dcp::v1::JobState state)
+bool TaskCoordinator::IsTerminal(TaskExecutionState state)
 {
-    return state == dcp::v1::JOB_STATE_SUCCEEDED || state == dcp::v1::JOB_STATE_FAILED;
+    return state == TaskExecutionState::kSucceeded || state == TaskExecutionState::kFailed;
 }
 
 TaskCoordinator::RequestFingerprint TaskCoordinator::FingerprintRequest(const std::string& routeKey,
@@ -275,29 +290,10 @@ TaskCoordinator::RequestFingerprint TaskCoordinator::FingerprintRequest(const st
     return fingerprint;
 }
 
-dcp::v1::JobState TaskCoordinator::MapExecutionState(dcp::plugin::v1::ExecutionState state)
+void TaskCoordinator::WriteStatus(ResultCode code, const std::string& message, ResultStatus& status)
 {
-    switch (state) {
-        case dcp::plugin::v1::EXECUTION_STATE_PENDING:
-            return dcp::v1::JOB_STATE_PENDING;
-        case dcp::plugin::v1::EXECUTION_STATE_RUNNING:
-            return dcp::v1::JOB_STATE_RUNNING;
-        case dcp::plugin::v1::EXECUTION_STATE_SUCCEEDED:
-            return dcp::v1::JOB_STATE_SUCCEEDED;
-        case dcp::plugin::v1::EXECUTION_STATE_FAILED:
-            return dcp::v1::JOB_STATE_FAILED;
-        case dcp::plugin::v1::EXECUTION_STATE_UNSPECIFIED:
-            return dcp::v1::JOB_STATE_UNSPECIFIED;
-        default:
-            return dcp::v1::JOB_STATE_UNSPECIFIED;
-    }
-}
-
-void TaskCoordinator::WriteStatus(dcp::v1::OperationCode code, const std::string& message,
-                                  dcp::v1::OperationStatus* status)
-{
-    status->set_code(code);
-    status->set_message(message);
+    status.code = code;
+    status.message = message;
 }
 
 void* TaskCoordinator::MonitorRoutine(void* argument)
@@ -432,15 +428,15 @@ TaskCoordinator::BindingUpdate TaskCoordinator::ApplyQueryResult(const std::stri
     }
     OwnedTaskBinding& ownedBinding = binding->second;
     TaskBindingSnapshot& current = ownedBinding.snapshot;
-    const dcp::v1::JobState nextState = MapExecutionState(queryResult.state);
-    const bool validTransition = current.state == dcp::v1::JOB_STATE_PENDING
-                                     ? nextState == dcp::v1::JOB_STATE_PENDING ||
-                                           nextState == dcp::v1::JOB_STATE_RUNNING || IsTerminal(nextState)
-                                     : current.state == dcp::v1::JOB_STATE_RUNNING &&
-                                           (nextState == dcp::v1::JOB_STATE_RUNNING || IsTerminal(nextState));
+    const TaskExecutionState nextState = queryResult.state;
+    const bool validTransition = current.state == TaskExecutionState::kPending
+                                     ? nextState == TaskExecutionState::kPending ||
+                                           nextState == TaskExecutionState::kRunning || IsTerminal(nextState)
+                                     : current.state == TaskExecutionState::kRunning &&
+                                           (nextState == TaskExecutionState::kRunning || IsTerminal(nextState));
     if (!validTransition || queryResult.progressPercent > 100 ||
         queryResult.progressPercent < current.progressPercent ||
-        (nextState == dcp::v1::JOB_STATE_FAILED && queryResult.errorMessage.empty())) {
+        (nextState == TaskExecutionState::kFailed && queryResult.errorMessage.empty())) {
         BindingUpdate update;
         update.invalidResult = true;
         return update;
@@ -449,16 +445,16 @@ TaskCoordinator::BindingUpdate TaskCoordinator::ApplyQueryResult(const std::stri
     if (nextState == current.state && queryResult.progressPercent == current.progressPercent) {
         return {};
     }
-    const std::size_t resultBytes = queryResult.result.ByteSizeLong();
+    const std::size_t resultBytes = queryResult.result.size();
     const bool oversizedResult = resultBytes > m_options.maxResultBytesPerTask;
-    current.state = oversizedResult ? dcp::v1::JOB_STATE_FAILED : nextState;
+    current.state = oversizedResult ? TaskExecutionState::kFailed : nextState;
     current.progressPercent = queryResult.progressPercent;
     if (oversizedResult) {
         current.progressPercent = 100;
-        current.result.Clear();
+        current.result.clear();
         current.errorMessage = "任务结果超过 Worker 保留上限";
     } else {
-        current.result.CopyFrom(queryResult.result);
+        current.result = queryResult.result;
         current.errorMessage = queryResult.errorMessage;
     }
     WorkerTaskEvent event{current.jobId,  current.state,        current.progressPercent,
@@ -466,7 +462,7 @@ TaskCoordinator::BindingUpdate TaskCoordinator::ApplyQueryResult(const std::stri
     BindingUpdate update;
     update.event = std::move(event);
     if (IsTerminal(current.state)) {
-        ownedBinding.resultBytes = current.result.ByteSizeLong();
+        ownedBinding.resultBytes = current.result.size();
         MarkTerminalNoLock(&ownedBinding, &update);
         CleanupTerminalNoLock(m_options.clockNow());
     }
@@ -483,13 +479,12 @@ TaskCoordinator::BindingUpdate TaskCoordinator::FailTask(const std::string& jobI
     OwnedTaskBinding& ownedBinding = binding->second;
     TaskBindingSnapshot& current = ownedBinding.snapshot;
     const bool completedDispatch = current.phase == TaskBindingPhase::kDispatching;
-    current.state = dcp::v1::JOB_STATE_FAILED;
+    current.state = TaskExecutionState::kFailed;
     current.progressPercent = 100;
-    current.result.Clear();
+    current.result.clear();
     current.errorMessage = errorMessage;
     if (completedDispatch) {
-        current.startStatusCode = dcp::v1::OPERATION_CODE_UNAVAILABLE;
-        current.startStatusMessage = errorMessage;
+        WriteStatus(ResultCode::kUnavailable, errorMessage, current.startStatus);
         current.startFailureReason = WorkerExecutionFailureReason::kRejected;
     }
     WorkerTaskEvent event{current.jobId,  current.state,        current.progressPercent,

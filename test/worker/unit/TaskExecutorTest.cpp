@@ -25,7 +25,9 @@
 
 #include "Plugin/Registration/PluginRegistrationService.h"
 #include "Plugin/Store/PluginRuntimeStore.h"
+#include "Plugin/PluginManager.h"
 #include "Identity/Uuid.h"
+#include "Protocol/StructJson.h"
 #include "Task/TaskExecutor.h"
 #include "operation_status.pb.h"
 #include "plugin_registration.pb.h"
@@ -264,15 +266,12 @@ TEST_F(TaskExecutorTest, CalculateByRouteUsesRegisteredInstanceId)
 {
     ASSERT_TRUE(RegisterPlugin("host/1001", /*id*/ 1001, {"my-func"}));
 
-    dcp::v1::CalculateTaskRequest request;
-    request.set_route_key("host/1001");
-    request.set_payload_json(R"({"key":"value"})");
-    dcp::v1::CalculateTaskResponse response;
+    const TaskCalculateResult result = m_taskExecutor->CalculateTask({"host/1001", R"({"key":"value"})"});
 
-    m_taskExecutor->CalculateTask(request, &response);
-
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, response.status().code());
-    EXPECT_EQ(response.result().fields().at("value").string_value(), "fake-result");
+    ASSERT_EQ(ResultCode::kOk, result.status.code);
+    google::protobuf::Struct resultStruct;
+    ASSERT_TRUE(ParseJsonToStruct(result.resultJson, &resultStruct));
+    EXPECT_EQ("fake-result", resultStruct.fields().at("value").string_value());
     EXPECT_EQ(m_pluginService->lastRequest.route_key(), "host/1001");
     EXPECT_EQ(m_pluginService->lastRequest.instance_id(), ResolveInstanceId("test-instance-host/1001"));
 }
@@ -294,25 +293,17 @@ TEST_F(TaskExecutorTest, SyncAndAsyncExecutionsShareOneCapacityLimit)
         executionCondition.wait(lock, [&]() { return allowCalculateToReturn; });
     };
 
-    dcp::v1::CalculateTaskRequest calculateRequest;
-    calculateRequest.set_route_key("host/1001");
-    calculateRequest.set_payload_json("{}");
-    dcp::v1::CalculateTaskResponse calculateResponse;
-    std::thread calculateThread([&]() { m_taskExecutor->CalculateTask(calculateRequest, &calculateResponse); });
+    TaskCalculateResult calculateResult;
+    std::thread calculateThread([&]() { calculateResult = m_taskExecutor->CalculateTask({"host/1001", "{}"}); });
     {
         std::unique_lock<std::mutex> lock(executionMutex);
         executionCondition.wait(lock, [&]() { return calculateEntered; });
     }
 
-    dcp::v1::StartTaskRequest startRequest;
-    startRequest.set_job_id("job-blocked-by-sync-capacity");
-    startRequest.set_route_key("host/1001");
-    startRequest.set_payload_json("{}");
-    dcp::v1::StartTaskResponse startResponse;
-    const WorkerExecutionFailureReason failureReason = m_taskExecutor->StartTask(startRequest, &startResponse);
+    const TaskStartResult startResult = m_taskExecutor->StartTask({"job-blocked-by-sync-capacity", "host/1001", "{}"});
 
-    EXPECT_EQ(WorkerExecutionFailureReason::kCapacityExhausted, failureReason);
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_UNAVAILABLE, startResponse.status().code());
+    EXPECT_EQ(WorkerExecutionFailureReason::kCapacityExhausted, startResult.failureReason);
+    EXPECT_EQ(ResultCode::kUnavailable, startResult.status.code);
     EXPECT_EQ(1U, m_taskExecutor->ActiveTaskCount());
     {
         std::lock_guard<std::mutex> lock(executionMutex);
@@ -320,7 +311,7 @@ TEST_F(TaskExecutorTest, SyncAndAsyncExecutionsShareOneCapacityLimit)
     }
     executionCondition.notify_all();
     calculateThread.join();
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, calculateResponse.status().code());
+    EXPECT_EQ(ResultCode::kOk, calculateResult.status.code);
     EXPECT_EQ(0U, m_taskExecutor->ActiveTaskCount());
 }
 
@@ -576,13 +567,9 @@ TEST_F(TaskExecutorTest, UnregisterImmediatelyFailsTaskBoundToInstance)
     constexpr const char* kInstanceLabel = "unregister-task-instance";
     ASSERT_TRUE(RegisterPluginAt(kPluginId, kInstanceLabel, m_pluginPort, 1001, {"calculate"}));
 
-    dcp::v1::StartTaskRequest startRequest;
-    startRequest.set_job_id("job-unregister-bound-instance");
-    startRequest.set_route_key(kPluginId);
-    startRequest.set_payload_json("{}");
-    dcp::v1::StartTaskResponse startResponse;
-    m_taskExecutor->StartTask(startRequest, &startResponse);
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, startResponse.status().code());
+    const std::string jobId = "job-unregister-bound-instance";
+    const TaskStartResult startResult = m_taskExecutor->StartTask({jobId, kPluginId, "{}"});
+    ASSERT_EQ(ResultCode::kOk, startResult.status.code);
 
     dcp::worker::v1::UnregisterPluginRequest unregisterRequest;
     unregisterRequest.set_route_key(kPluginId);
@@ -591,13 +578,10 @@ TEST_F(TaskExecutorTest, UnregisterImmediatelyFailsTaskBoundToInstance)
     m_pluginManager->RegistrationService().UnregisterPlugin(nullptr, &unregisterRequest, &unregisterResponse, nullptr);
     ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, unregisterResponse.status().code());
 
-    dcp::v1::GetTaskRequest getRequest;
-    getRequest.set_job_id(startRequest.job_id());
-    dcp::v1::GetTaskResponse getResponse;
-    m_taskExecutor->GetTask(getRequest, &getResponse);
+    const TaskQueryResult getResponse = m_taskExecutor->GetTask({jobId});
 
-    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, getResponse.state());
-    EXPECT_EQ("Plugin 实例已注销", getResponse.error_message());
+    EXPECT_EQ(TaskExecutionState::kFailed, getResponse.state);
+    EXPECT_EQ("Plugin 实例已注销", getResponse.errorMessage);
     EXPECT_FALSE(m_pluginManager->HasPlugin(kPluginId));
 }
 
@@ -635,27 +619,20 @@ TEST_F(TaskExecutorTest, AsyncTaskRemainsBoundToSelectedInstance)
     ASSERT_TRUE(RegisterPluginAt(kPluginId, "instance-b", secondServer.listen_address().port, 1001, {"calculate"}));
 
     m_taskExecutor->Start();
-    dcp::v1::StartTaskRequest request;
-    request.set_job_id("job-fixed-instance");
-    request.set_route_key(kPluginId);
-    request.set_payload_json("{}");
-    dcp::v1::StartTaskResponse response;
-    m_taskExecutor->StartTask(request, &response);
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, response.status().code());
+    const TaskStartResult startResult = m_taskExecutor->StartTask({"job-fixed-instance", kPluginId, "{}"});
+    ASSERT_EQ(ResultCode::kOk, startResult.status.code);
 
-    dcp::v1::GetTaskRequest getRequest;
-    getRequest.set_job_id(request.job_id());
-    dcp::v1::GetTaskResponse getResponse;
+    TaskQueryResult getResponse;
     for (int attempt = 0; attempt < 100; ++attempt) {
-        m_taskExecutor->GetTask(getRequest, &getResponse);
-        if (getResponse.state() == dcp::v1::JOB_STATE_SUCCEEDED) {
+        getResponse = m_taskExecutor->GetTask({"job-fixed-instance"});
+        if (getResponse.state == TaskExecutionState::kSucceeded) {
             break;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     m_taskExecutor->Stop();
 
-    ASSERT_EQ(dcp::v1::JOB_STATE_SUCCEEDED, getResponse.state());
+    ASSERT_EQ(TaskExecutionState::kSucceeded, getResponse.state);
     EXPECT_EQ(1, m_pluginService->startExecutionCount.load() + secondService.startExecutionCount.load());
     if (m_pluginService->startExecutionCount.load() == 1) {
         EXPECT_GT(m_pluginService->getExecutionCount.load(), 0);

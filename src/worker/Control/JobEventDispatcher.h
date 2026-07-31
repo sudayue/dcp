@@ -66,7 +66,7 @@ public:
 
 private:
     /** @brief 判断事件状态是否为终态 */
-    static bool IsTerminal(dcp::v1::JobState state);
+    static bool IsTerminal(TaskExecutionState state);
     /** @brief bthread 静态入口 */
     static void* DispatchRoutine(void* argument);
     /** @brief 执行出队、发送、重试和停机刷新状态机 */

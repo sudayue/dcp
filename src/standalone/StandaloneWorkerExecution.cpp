@@ -5,8 +5,8 @@
 
 #include "StandaloneWorkerExecution.h"
 
+#include "Protocol/StructJson.h"
 #include "Task/TaskExecutor.h"
-#include "worker_execution.pb.h"
 
 namespace dcp {
 namespace {
@@ -26,58 +26,97 @@ WorkerCallFailureReason MapTaskFailureReason(WorkerExecutionFailureReason reason
     return WorkerCallFailureReason::kInternal;
 }
 
+/**
+ * @brief 将内部 ResultCode 映射为协议层 OperationCode
+ */
+dcp::v1::OperationCode MapToProtoOperationCode(ResultCode code)
+{
+    switch (code) {
+        case ResultCode::kOk:
+            return dcp::v1::OPERATION_CODE_OK;
+        case ResultCode::kInvalidArgument:
+            return dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
+        case ResultCode::kNotFound:
+            return dcp::v1::OPERATION_CODE_NOT_FOUND;
+        case ResultCode::kAlreadyExists:
+            return dcp::v1::OPERATION_CODE_ALREADY_EXISTS;
+        case ResultCode::kUnavailable:
+            return dcp::v1::OPERATION_CODE_UNAVAILABLE;
+        case ResultCode::kTimeout:
+            return dcp::v1::OPERATION_CODE_TIMEOUT;
+        case ResultCode::kInternalError:
+            return dcp::v1::OPERATION_CODE_INTERNAL_ERROR;
+        case ResultCode::kNotSupported:
+            return dcp::v1::OPERATION_CODE_NOT_SUPPORTED;
+    }
+    return dcp::v1::OPERATION_CODE_INTERNAL_ERROR;
+}
+
+/**
+ * @brief 将内部 TaskExecutionState 映射为协议层 JobState
+ */
+dcp::v1::JobState MapToProtoJobState(TaskExecutionState state)
+{
+    switch (state) {
+        case TaskExecutionState::kPending:
+            return dcp::v1::JOB_STATE_PENDING;
+        case TaskExecutionState::kRunning:
+            return dcp::v1::JOB_STATE_RUNNING;
+        case TaskExecutionState::kSucceeded:
+            return dcp::v1::JOB_STATE_SUCCEEDED;
+        case TaskExecutionState::kFailed:
+            return dcp::v1::JOB_STATE_FAILED;
+        case TaskExecutionState::kUnspecified:
+        default:
+            return dcp::v1::JOB_STATE_UNSPECIFIED;
+    }
+}
+
 }  // namespace
 
 StandaloneWorkerExecution::StandaloneWorkerExecution(TaskExecutor& taskExecutor) : m_taskExecutor(taskExecutor) {}
 
 RouteJobDispatchResult StandaloneWorkerExecution::StartTask(const StartTaskCommand& command)
 {
-    dcp::v1::StartTaskRequest request;
-    request.set_job_id(command.jobId);
-    request.set_route_key(command.routeKey);
-    request.set_payload_json(command.payloadJson);
-    dcp::v1::StartTaskResponse response;
-    const WorkerExecutionFailureReason failureReason = m_taskExecutor.StartTask(request, &response);
-    return {response.status().code(), response.status().message(), MapTaskFailureReason(failureReason)};
+    const TaskStartCommand taskCommand{command.jobId, command.routeKey, command.payloadJson};
+    const TaskStartResult result = m_taskExecutor.StartTask(taskCommand);
+    return {MapToProtoOperationCode(result.status.code), result.status.message,
+            MapTaskFailureReason(result.failureReason)};
 }
 
 RouteCalculationDispatchResult StandaloneWorkerExecution::CalculateTask(const CalculateTaskCommand& command)
 {
-    dcp::v1::CalculateTaskRequest request;
-    request.set_route_key(command.routeKey);
-    request.set_payload_json(command.payloadJson);
-    dcp::v1::CalculateTaskResponse response;
-    const WorkerExecutionFailureReason failureReason = m_taskExecutor.CalculateTask(request, &response);
+    const TaskCalculateCommand taskCommand{command.routeKey, command.payloadJson};
+    const TaskCalculateResult result = m_taskExecutor.CalculateTask(taskCommand);
 
-    RouteCalculationDispatchResult result;
-    result.code = response.status().code();
-    result.message = response.status().message();
-    result.result.CopyFrom(response.result());
-    result.failureReason = MapTaskFailureReason(failureReason);
-    return result;
+    RouteCalculationDispatchResult dispatch;
+    dispatch.code = MapToProtoOperationCode(result.status.code);
+    dispatch.message = result.status.message;
+    ParseJsonToStruct(result.resultJson, &dispatch.result);
+    dispatch.failureReason = MapTaskFailureReason(result.failureReason);
+    return dispatch;
 }
 
 RefreshTaskResult StandaloneWorkerExecution::GetTask(const GetTaskCommand& command)
 {
-    dcp::v1::GetTaskRequest request;
-    request.set_job_id(command.jobId);
-    dcp::v1::GetTaskResponse response;
-    const WorkerExecutionFailureReason failureReason = m_taskExecutor.GetTask(request, &response);
+    const TaskQuery query{command.jobId};
+    const TaskQueryResult result = m_taskExecutor.GetTask(query);
 
-    RefreshTaskResult result;
-    result.code = response.status().code();
-    result.message = response.status().message();
-    result.failureReason = MapTaskFailureReason(failureReason);
-    if (result.code != dcp::v1::OPERATION_CODE_OK || response.job_id() != command.jobId ||
-        response.state() == dcp::v1::JOB_STATE_UNSPECIFIED || response.progress_percent() > 100) {
-        return result;
+    RefreshTaskResult refresh;
+    refresh.code = MapToProtoOperationCode(result.status.code);
+    refresh.message = result.status.message;
+    refresh.failureReason = result.status.code == ResultCode::kOk ? WorkerCallFailureReason::kNone
+                                                                  : WorkerCallFailureReason::kWorkerRejected;
+    if (refresh.code != dcp::v1::OPERATION_CODE_OK || result.jobId != command.jobId ||
+        MapToProtoJobState(result.state) == dcp::v1::JOB_STATE_UNSPECIFIED || result.progressPercent > 100) {
+        return refresh;
     }
-    result.fetched = true;
-    result.state = response.state();
-    result.progressPercent = response.progress_percent();
-    result.result.CopyFrom(response.result());
-    result.errorMessage = response.error_message();
-    return result;
+    refresh.fetched = true;
+    refresh.state = MapToProtoJobState(result.state);
+    refresh.progressPercent = result.progressPercent;
+    ParseJsonToStruct(result.resultJson, &refresh.result);
+    refresh.errorMessage = result.errorMessage;
+    return refresh;
 }
 
 }  // namespace dcp

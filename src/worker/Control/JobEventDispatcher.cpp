@@ -10,8 +10,32 @@
 #include <utility>
 
 #include "Log/Log.h"
+#include "Protocol/StructJson.h"
 
 namespace dcp {
+namespace {
+
+/**
+ * @brief 将内部 TaskExecutionState 映射为协议层 JobState
+ */
+dcp::v1::JobState MapToProtoJobState(TaskExecutionState state)
+{
+    switch (state) {
+        case TaskExecutionState::kPending:
+            return dcp::v1::JOB_STATE_PENDING;
+        case TaskExecutionState::kRunning:
+            return dcp::v1::JOB_STATE_RUNNING;
+        case TaskExecutionState::kSucceeded:
+            return dcp::v1::JOB_STATE_SUCCEEDED;
+        case TaskExecutionState::kFailed:
+            return dcp::v1::JOB_STATE_FAILED;
+        case TaskExecutionState::kUnspecified:
+        default:
+            return dcp::v1::JOB_STATE_UNSPECIFIED;
+    }
+}
+
+}  // namespace
 
 JobEventDispatcher::JobEventDispatcher(std::string endpoint, std::string workerInstanceId,
                                        JobEventDispatcherOptions options, SendFunction send)
@@ -103,9 +127,9 @@ JobEventDispatcherStats JobEventDispatcher::CaptureStats() const
     return {m_coalescedEvents, m_droppedEvents, m_pendingByJob.size()};
 }
 
-bool JobEventDispatcher::IsTerminal(dcp::v1::JobState state)
+bool JobEventDispatcher::IsTerminal(TaskExecutionState state)
 {
-    return state == dcp::v1::JOB_STATE_SUCCEEDED || state == dcp::v1::JOB_STATE_FAILED;
+    return state == TaskExecutionState::kSucceeded || state == TaskExecutionState::kFailed;
 }
 
 void* JobEventDispatcher::DispatchRoutine(void* argument)
@@ -199,9 +223,9 @@ dcp::v1::ReportJobEventRequest JobEventDispatcher::BuildRequest(const WorkerTask
     request.set_worker_instance_id(m_workerInstanceId);
     request.set_job_id(event.jobId);
     request.set_event_revision(event.eventRevision);
-    request.set_state(event.state);
+    request.set_state(MapToProtoJobState(event.state));
     request.set_progress_percent(event.progressPercent);
-    request.mutable_result()->CopyFrom(event.result);
+    ParseJsonToStruct(event.result, request.mutable_result());
     request.set_error_message(event.errorMessage);
     return request;
 }

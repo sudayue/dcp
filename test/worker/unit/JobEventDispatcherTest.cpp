@@ -32,7 +32,7 @@ bool WaitUntil(TPredicate predicate, std::chrono::milliseconds timeout)
     return predicate();
 }
 
-WorkerTaskEvent MakeEvent(std::string jobId, std::uint64_t revision, dcp::v1::JobState state)
+WorkerTaskEvent MakeEvent(std::string jobId, std::uint64_t revision, TaskExecutionState state)
 {
     WorkerTaskEvent event;
     event.jobId = std::move(jobId);
@@ -51,8 +51,8 @@ TEST(JobEventDispatcherTest, CoalescesByJobAndRevision)
             sentRevision.store(request.event_revision());
             response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
         });
-    dispatcher.Enqueue(MakeEvent("job-a", 1, dcp::v1::JOB_STATE_RUNNING));
-    dispatcher.Enqueue(MakeEvent("job-a", 2, dcp::v1::JOB_STATE_RUNNING));
+    dispatcher.Enqueue(MakeEvent("job-a", 1, TaskExecutionState::kRunning));
+    dispatcher.Enqueue(MakeEvent("job-a", 2, TaskExecutionState::kRunning));
     ASSERT_TRUE(dispatcher.Start());
 
     EXPECT_TRUE(WaitUntil([&]() { return sentRevision.load() == 2; }, std::chrono::milliseconds(200)));
@@ -76,14 +76,14 @@ TEST(JobEventDispatcherTest, ProducerDoesNotBlockOnMasterRpc)
                                       response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
                                   });
     ASSERT_TRUE(dispatcher.Start());
-    dispatcher.Enqueue(MakeEvent("job-blocking", 1, dcp::v1::JOB_STATE_RUNNING));
+    dispatcher.Enqueue(MakeEvent("job-blocking", 1, TaskExecutionState::kRunning));
     {
         std::unique_lock<std::mutex> lock(sendMutex);
         sendCondition.wait(lock, [&]() { return sendEntered; });
     }
 
     const auto enqueueStartedAt = std::chrono::steady_clock::now();
-    dispatcher.Enqueue(MakeEvent("job-other", 1, dcp::v1::JOB_STATE_RUNNING));
+    dispatcher.Enqueue(MakeEvent("job-other", 1, TaskExecutionState::kRunning));
     const auto enqueueElapsed = std::chrono::steady_clock::now() - enqueueStartedAt;
 
     EXPECT_LT(enqueueElapsed, std::chrono::milliseconds(20));
@@ -109,7 +109,7 @@ TEST(JobEventDispatcherTest, StopFlushPropagatesBoundedRpcDeadline)
                                       response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
                                   });
     ASSERT_TRUE(dispatcher.Start());
-    dispatcher.Enqueue(MakeEvent("job-deadline", 1, dcp::v1::JOB_STATE_RUNNING));
+    dispatcher.Enqueue(MakeEvent("job-deadline", 1, TaskExecutionState::kRunning));
     ASSERT_TRUE(WaitUntil([&]() { return sendEntered.load(); }, std::chrono::milliseconds(100)));
 
     const auto stopStartedAt = std::chrono::steady_clock::now();
@@ -141,8 +141,8 @@ TEST(JobEventDispatcherTest, StopFlushUsesRemainingBudgetForLaterRpc)
                                       }
                                       response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
                                   });
-    dispatcher.Enqueue(MakeEvent("job-first", 1, dcp::v1::JOB_STATE_RUNNING));
-    dispatcher.Enqueue(MakeEvent("job-second", 1, dcp::v1::JOB_STATE_RUNNING));
+    dispatcher.Enqueue(MakeEvent("job-first", 1, TaskExecutionState::kRunning));
+    dispatcher.Enqueue(MakeEvent("job-second", 1, TaskExecutionState::kRunning));
     ASSERT_TRUE(dispatcher.Start());
     ASSERT_TRUE(WaitUntil([&]() { return firstSendEntered.load(); }, std::chrono::milliseconds(100)));
 
@@ -165,7 +165,7 @@ TEST(JobEventDispatcherTest, QueueRemainsBoundedDuringMasterOutage)
            std::chrono::milliseconds) { response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE); });
     ASSERT_TRUE(dispatcher.Start());
     for (int index = 0; index < 20; ++index) {
-        dispatcher.Enqueue(MakeEvent("job-" + std::to_string(index), 1, dcp::v1::JOB_STATE_RUNNING));
+        dispatcher.Enqueue(MakeEvent("job-" + std::to_string(index), 1, TaskExecutionState::kRunning));
     }
 
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
@@ -188,9 +188,9 @@ TEST(JobEventDispatcherTest, TerminalEventEvictsNonTerminalWhenQueueIsFull)
                                       sentJobs.push_back(request.job_id());
                                       response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
                                   });
-    dispatcher.Enqueue(MakeEvent("job-running-a", 1, dcp::v1::JOB_STATE_RUNNING));
-    dispatcher.Enqueue(MakeEvent("job-running-b", 1, dcp::v1::JOB_STATE_RUNNING));
-    dispatcher.Enqueue(MakeEvent("job-terminal", 1, dcp::v1::JOB_STATE_SUCCEEDED));
+    dispatcher.Enqueue(MakeEvent("job-running-a", 1, TaskExecutionState::kRunning));
+    dispatcher.Enqueue(MakeEvent("job-running-b", 1, TaskExecutionState::kRunning));
+    dispatcher.Enqueue(MakeEvent("job-terminal", 1, TaskExecutionState::kSucceeded));
     ASSERT_TRUE(dispatcher.Start());
     ASSERT_TRUE(WaitUntil(
         [&]() {

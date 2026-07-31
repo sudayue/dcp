@@ -1,6 +1,9 @@
 /**
  * @file TaskService.cpp
  * @brief Master 到 Worker 的异步任务 RPC 适配层实现
+ *
+ * 本文件是 Worker Proto 与 Task 内部类型之间的唯一边界：请求拆解为内部命令，
+ * 内部结果写回 Proto 响应。TaskExecutor/TaskCoordinator 不经手 protobuf。
  */
 
 #include "TaskService.h"
@@ -9,6 +12,7 @@
 
 #include <brpc/closure_guard.h>
 
+#include "Protocol/StructJson.h"
 #include "Task/TaskExecutor.h"
 
 namespace dcp {
@@ -16,8 +20,6 @@ namespace {
 
 /**
  * @brief 将 Worker 业务状态映射为结构化失败原因
- * @param reason TaskExecutor 返回的类型化失败原因
- * @return 协议层失败原因；成功状态返回未指定
  */
 dcp::v1::WorkerFailureReason MapFailureReason(WorkerExecutionFailureReason reason)
 {
@@ -32,6 +34,58 @@ dcp::v1::WorkerFailureReason MapFailureReason(WorkerExecutionFailureReason reaso
             return dcp::v1::WORKER_FAILURE_REASON_REJECTED;
     }
     return dcp::v1::WORKER_FAILURE_REASON_INTERNAL;
+}
+
+/**
+ * @brief 将内部 ResultCode 映射为协议层 OperationCode
+ */
+dcp::v1::OperationCode MapToProtoOperationCode(ResultCode code)
+{
+    switch (code) {
+        case ResultCode::kOk:
+            return dcp::v1::OPERATION_CODE_OK;
+        case ResultCode::kInvalidArgument:
+            return dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
+        case ResultCode::kNotFound:
+            return dcp::v1::OPERATION_CODE_NOT_FOUND;
+        case ResultCode::kAlreadyExists:
+            return dcp::v1::OPERATION_CODE_ALREADY_EXISTS;
+        case ResultCode::kUnavailable:
+            return dcp::v1::OPERATION_CODE_UNAVAILABLE;
+        case ResultCode::kTimeout:
+            return dcp::v1::OPERATION_CODE_TIMEOUT;
+        case ResultCode::kInternalError:
+            return dcp::v1::OPERATION_CODE_INTERNAL_ERROR;
+        case ResultCode::kNotSupported:
+            return dcp::v1::OPERATION_CODE_NOT_SUPPORTED;
+    }
+    return dcp::v1::OPERATION_CODE_INTERNAL_ERROR;
+}
+
+/**
+ * @brief 将内部 TaskExecutionState 映射为协议层 JobState
+ */
+dcp::v1::JobState MapToProtoJobState(TaskExecutionState state)
+{
+    switch (state) {
+        case TaskExecutionState::kPending:
+            return dcp::v1::JOB_STATE_PENDING;
+        case TaskExecutionState::kRunning:
+            return dcp::v1::JOB_STATE_RUNNING;
+        case TaskExecutionState::kSucceeded:
+            return dcp::v1::JOB_STATE_SUCCEEDED;
+        case TaskExecutionState::kFailed:
+            return dcp::v1::JOB_STATE_FAILED;
+        case TaskExecutionState::kUnspecified:
+        default:
+            return dcp::v1::JOB_STATE_UNSPECIFIED;
+    }
+}
+
+void WriteProtoStatus(const ResultStatus& status, dcp::v1::OperationStatus* out)
+{
+    out->set_code(MapToProtoOperationCode(status.code));
+    out->set_message(status.message);
 }
 
 }  // namespace
@@ -68,7 +122,10 @@ void TaskService::StartTask(google::protobuf::RpcController* controller, const d
         response->set_failure_reason(failureReason);
         return;
     }
-    response->set_failure_reason(MapFailureReason(m_taskExecutor->StartTask(*request, response)));
+    const TaskStartCommand command{request->job_id(), request->route_key(), request->payload_json()};
+    const TaskStartResult result = m_taskExecutor->StartTask(command);
+    WriteProtoStatus(result.status, response->mutable_status());
+    response->set_failure_reason(MapFailureReason(result.failureReason));
 }
 
 void TaskService::GetTask(google::protobuf::RpcController* controller, const dcp::v1::GetTaskRequest* request,
@@ -93,7 +150,18 @@ void TaskService::GetTask(google::protobuf::RpcController* controller, const dcp
         response->set_failure_reason(failureReason);
         return;
     }
-    response->set_failure_reason(MapFailureReason(m_taskExecutor->GetTask(*request, response)));
+    const TaskQuery query{request->job_id()};
+    const TaskQueryResult result = m_taskExecutor->GetTask(query);
+    WriteProtoStatus(result.status, response->mutable_status());
+    response->set_failure_reason(result.status.code == ResultCode::kOk ? dcp::v1::WORKER_FAILURE_REASON_UNSPECIFIED
+                                                                       : dcp::v1::WORKER_FAILURE_REASON_REJECTED);
+    if (result.status.code == ResultCode::kOk) {
+        response->set_job_id(result.jobId);
+        response->set_state(MapToProtoJobState(result.state));
+        response->set_progress_percent(result.progressPercent);
+        ParseJsonToStruct(result.resultJson, response->mutable_result());
+        response->set_error_message(result.errorMessage);
+    }
 }
 
 void TaskService::CalculateTask(google::protobuf::RpcController* controller,
@@ -119,7 +187,11 @@ void TaskService::CalculateTask(google::protobuf::RpcController* controller,
         response->set_failure_reason(failureReason);
         return;
     }
-    response->set_failure_reason(MapFailureReason(m_taskExecutor->CalculateTask(*request, response)));
+    const TaskCalculateCommand command{request->route_key(), request->payload_json()};
+    const TaskCalculateResult result = m_taskExecutor->CalculateTask(command);
+    WriteProtoStatus(result.status, response->mutable_status());
+    ParseJsonToStruct(result.resultJson, response->mutable_result());
+    response->set_failure_reason(MapFailureReason(result.failureReason));
 }
 
 bool TaskService::ValidateWorkerInstance(const std::string& expectedWorkerInstanceId, dcp::v1::OperationStatus& status,

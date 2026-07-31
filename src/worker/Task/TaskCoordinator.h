@@ -22,8 +22,7 @@
 #include <bthread/mutex.h>
 
 #include "TaskCapacity.h"
-#include "plugin_runtime.pb.h"
-#include "worker_execution.pb.h"
+#include "TaskTypes.h"
 
 namespace dcp {
 
@@ -57,21 +56,10 @@ enum class ExecutionQueryStatus
 struct ExecutionQueryResult
 {
     ExecutionQueryStatus status = ExecutionQueryStatus::kUnavailable;
-    dcp::plugin::v1::ExecutionState state = dcp::plugin::v1::EXECUTION_STATE_UNSPECIFIED;
+    TaskExecutionState state = TaskExecutionState::kUnspecified;
     std::uint32_t progressPercent = 0;
-    google::protobuf::Struct result;
+    std::string result;
     std::string errorMessage;
-};
-
-/**
- * @brief Worker 执行入口返回给协议 Adapter 的类型化失败原因
- */
-enum class WorkerExecutionFailureReason
-{
-    kNone,
-    kCapacityExhausted,
-    kRejected,
-    kInternal,
 };
 
 /**
@@ -91,23 +79,22 @@ struct TaskBindingSnapshot
     std::string instanceId;
     std::string rpcEndpoint;
     TaskBindingPhase phase = TaskBindingPhase::kDispatching;
-    dcp::v1::JobState state = dcp::v1::JOB_STATE_PENDING;
+    TaskExecutionState state = TaskExecutionState::kPending;
     std::uint32_t progressPercent = 0;
-    google::protobuf::Struct result;
+    std::string result;
     std::string errorMessage;
     std::uint64_t nextEventRevision = 1;
     std::uint32_t consecutiveQueryFailures = 0;
-    dcp::v1::OperationCode startStatusCode = dcp::v1::OPERATION_CODE_UNAVAILABLE;
-    std::string startStatusMessage = "任务正在分发";
+    ResultStatus startStatus{ResultCode::kUnavailable, "任务正在分发"};
     WorkerExecutionFailureReason startFailureReason = WorkerExecutionFailureReason::kRejected;
 };
 
 struct WorkerTaskEvent
 {
     std::string jobId;
-    dcp::v1::JobState state = dcp::v1::JOB_STATE_UNSPECIFIED;
+    TaskExecutionState state = TaskExecutionState::kUnspecified;
     std::uint32_t progressPercent = 0;
-    google::protobuf::Struct result;
+    std::string result;
     std::string errorMessage;
     std::uint64_t eventRevision = 0;
 };
@@ -152,12 +139,11 @@ public:
     void Stop();
     /**
      * @brief 幂等创建绑定到固定插件实例的任务
-     * @return 供协议 Adapter 映射的类型化失败原因
+     * @return 任务启动结果（状态 + 类型化失败原因）
      */
-    WorkerExecutionFailureReason StartTask(const dcp::v1::StartTaskRequest& request,
-                                           dcp::v1::StartTaskResponse* response);
+    TaskStartResult StartTask(const TaskStartCommand& command);
     /** @brief 查询 Worker 保存的任务状态 */
-    void GetTask(const dcp::v1::GetTaskRequest& request, dcp::v1::GetTaskResponse* response);
+    TaskQueryResult GetTask(const TaskQuery& query);
     /** @brief 将绑定指定插件实例的未完成任务标记失败 */
     void FailBindingsForInstance(const std::string& instanceId, const std::string& errorMessage);
 
@@ -212,10 +198,9 @@ private:
         std::size_t resultBytes = 0;
     };
 
-    static bool IsTerminal(dcp::v1::JobState state);
+    static bool IsTerminal(TaskExecutionState state);
     static RequestFingerprint FingerprintRequest(const std::string& routeKey, const std::string& payloadJson);
-    static dcp::v1::JobState MapExecutionState(dcp::plugin::v1::ExecutionState state);
-    static void WriteStatus(dcp::v1::OperationCode code, const std::string& message, dcp::v1::OperationStatus* status);
+    static void WriteStatus(ResultCode code, const std::string& message, ResultStatus& status);
     static void* MonitorRoutine(void* argument);
     static void* PollBindingRoutine(void* argument);
     void PollOnceImpl(bool stopAware);

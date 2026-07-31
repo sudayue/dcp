@@ -12,12 +12,15 @@
 #include <optional>
 #include <string>
 
-#include "Plugin/PluginManager.h"
+#include "Plugin/Directory/PluginDirectory.h"
+#include "Plugin/PluginRegistry.h"
+#include "Task/TaskCoordinator.h"
 #include "TaskCapacity.h"
-#include "TaskCoordinator.h"
-#include "worker_execution.pb.h"
+#include "TaskTypes.h"
 
 namespace dcp {
+
+class PluginManager;
 
 struct TaskExecutorOptions
 {
@@ -54,13 +57,11 @@ public:
     void Stop();
 
     /** @brief 创建绑定到固定 Plugin 实例的异步 Task */
-    WorkerExecutionFailureReason StartTask(const dcp::v1::StartTaskRequest& request,
-                                           dcp::v1::StartTaskResponse* response);
+    TaskStartResult StartTask(const TaskStartCommand& command);
     /** @brief 查询 Worker 保存的异步 Task 状态 */
-    WorkerExecutionFailureReason GetTask(const dcp::v1::GetTaskRequest& request, dcp::v1::GetTaskResponse* response);
+    TaskQueryResult GetTask(const TaskQuery& query);
     /** @brief 在共享容量内同步调用指定 route_key */
-    WorkerExecutionFailureReason CalculateTask(const dcp::v1::CalculateTaskRequest& request,
-                                               dcp::v1::CalculateTaskResponse* response);
+    TaskCalculateResult CalculateTask(const TaskCalculateCommand& command);
 
     /** @brief 返回当前共享执行数 */
     std::size_t ActiveTaskCount() const;
