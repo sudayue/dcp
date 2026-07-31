@@ -28,6 +28,12 @@ PluginHealthMonitor::PluginHealthMonitor(PluginDirectory& directory, PluginClien
     m_options.rpcTimeout = std::max(std::chrono::milliseconds(1), m_options.rpcTimeout);
     m_options.maxConcurrency = std::max<std::size_t>(1, m_options.maxConcurrency);
     m_options.failureThreshold = std::max<std::uint32_t>(1, m_options.failureThreshold);
+    if (!m_options.threadStarter) {
+        m_options.threadStarter = [](bthread_t* thread, PluginHealthMonitorOptions::ThreadRoutine routine,
+                                     void* argument) {
+            return bthread_start_background(thread, nullptr, routine, argument);
+        };
+    }
 }
 
 PluginHealthMonitor::~PluginHealthMonitor()
@@ -41,7 +47,7 @@ bool PluginHealthMonitor::Start()
     if (!m_running.compare_exchange_strong(expected, true)) {
         return true;
     }
-    if (bthread_start_background(&m_bthread, nullptr, &PluginHealthMonitor::MonitorRoutine, this) != 0) {
+    if (m_options.threadStarter(&m_bthread, &PluginHealthMonitor::MonitorRoutine, this) != 0) {
         m_running.store(false);
         return false;
     }

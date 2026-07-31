@@ -58,7 +58,7 @@ bool StandaloneApp::InitMasterAndWorker()
     m_workerExecution = std::make_unique<StandaloneWorkerExecution>(*m_workerComponent);
     m_workerRouter = std::make_unique<WorkerRouter>(*m_workerDirectory, *m_workerExecution, *m_sessionInvalidator);
     m_jobManager = std::make_unique<JobManager>(*m_jobRegistry, *m_workerRouter, *m_sessionInvalidator);
-    m_workerComponent->GetRegistrationService()->SetAlgorithmsChangedCallback([this]() { RefreshLocalSnapshot(); });
+    m_workerComponent->SetPluginAlgorithmsChangedCallback([this]() { RefreshLocalSnapshot(); });
     m_workerComponent->SetTaskLoadChangedCallback([this]() { RefreshLocalSnapshot(); });
     m_workerComponent->SetTaskEventCallback([this](const WorkerTaskEvent& event) {
         dcp::v1::ReportJobEventRequest request;
@@ -140,11 +140,7 @@ bool StandaloneApp::Start()
         ERRLOG("无法初始化 SQLite 插件元数据存储");
     }
 
-    // 装配持久化回调：RegisterPlugin 成功后写入运行信息（与分布式 WorkerApp::Start() 一致）。
-    m_workerComponent->GetRegistrationService()->SetPersistCallback(
-        [this](const PluginRoute& route) { m_workerComponent->SavePlugin(route); });
-
-    m_workerComponent->GetRegistrationService()->SetAllowedEndpointHosts(m_options.allowedPluginEndpointHosts);
+    m_workerComponent->SetAllowedPluginEndpointHosts(m_options.allowedPluginEndpointHosts);
 
     // 启动健康探测：清理崩溃且永不重注册的插件残留路由（层 3）
     m_workerComponent->StartHealthProbe();
@@ -191,8 +187,7 @@ void StandaloneApp::Stop()
         m_workerComponent->StopAll();
         m_workerComponent->SetTaskEventCallback({});
         m_workerComponent->SetTaskLoadChangedCallback({});
-        m_workerComponent->GetRegistrationService()->SetAlgorithmsChangedCallback({});
-        m_workerComponent->GetRegistrationService()->SetPersistCallback({});
+        m_workerComponent->SetPluginAlgorithmsChangedCallback({});
     }
     if (m_jobManager) {
         m_jobManager->Stop();

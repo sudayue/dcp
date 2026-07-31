@@ -16,6 +16,7 @@ add_library(dcp_worker_core STATIC
     Plugin/Client/PluginChannelPool.cpp
     Plugin/Client/PluginClient.cpp
     Plugin/Health/PluginHealthMonitor.cpp
+    Plugin/PluginManager.cpp
     Plugin/PluginRegistry.cpp
     Plugin/Directory/PluginDirectory.cpp
     Plugin/Snapshot/PluginSnapshotBuilder.cpp

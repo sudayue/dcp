@@ -24,6 +24,7 @@
 #include <google/protobuf/stubs/callback.h>
 
 #include "Plugin/Registration/PluginRegistrationService.h"
+#include "Plugin/Store/PluginRuntimeStore.h"
 #include "Identity/Uuid.h"
 #include "WorkerComponent.h"
 #include "operation_status.pb.h"
@@ -660,10 +661,8 @@ TEST_F(WorkerComponentTest, AsyncTaskRemainsBoundToSelectedInstance)
 
 TEST_F(WorkerComponentTest, PluginsInfoFromSqlite)
 {
-    // 初始化 SQLite 并绑定 persist 回调（模拟 WorkerApp / StandaloneApp 行为）
+    // PluginManager 在内部装配持久化回调，调用方只需配置诊断 Store。
     ASSERT_TRUE(m_workerComponent->InitDatabase());
-    m_workerComponent->GetRegistrationService()->SetPersistCallback(
-        [this](const PluginRoute& route) { m_workerComponent->SavePlugin(route); });
 
     ASSERT_TRUE(RegisterPlugin("host/42", /*id*/ 42, {"func-a", "func-b"}));
 
@@ -681,40 +680,25 @@ TEST_F(WorkerComponentTest, PluginsInfoFromSqlite)
     std::remove("data/plugin_runtime.db");
 }
 
-TEST_F(WorkerComponentTest, MetadataDeleteDoesNotRemoveLiveRoute)
-{
-    ASSERT_TRUE(m_workerComponent->InitDatabase());
-    m_workerComponent->GetRegistrationService()->SetPersistCallback(
-        [this](const PluginRoute& route) { m_workerComponent->SavePlugin(route); });
-
-    ASSERT_TRUE(RegisterPlugin("host/1001", /*id*/ 1001, {"my-func"}));
-    ASSERT_EQ(1u, m_workerComponent->GetPluginsInfo().size());
-
-    // 直接从 SQLite 删除（UnregisterPlugin / EvictPlugin 路径）
-    m_workerComponent->DeletePlugin(ResolveInstanceId("test-instance-host/1001"));
-    EXPECT_EQ(1u, m_workerComponent->GetPluginsInfo().size());
-    EXPECT_TRUE(m_workerComponent->HasPlugin("host/1001"));
-
-    m_workerComponent.reset();
-    std::remove("data/plugin_runtime.db");
-}
-
 TEST_F(WorkerComponentTest, StaleDatabaseRowIsNotReportedAsLivePlugin)
 {
     const auto databasePath = (std::filesystem::temp_directory_path() / "dcp_stale_plugin_metadata.db").string();
     std::filesystem::remove(databasePath);
+    PluginRuntimeStore runtimeStore;
+    ASSERT_TRUE(runtimeStore.Open(databasePath));
+    PluginMetadata staleMetadata;
+    staleMetadata.instanceId = "stale-instance";
+    staleMetadata.routeKey = "model/77";
+    staleMetadata.pluginId = 77;
+    staleMetadata.rpcEndpoint = "127.0.0.1:9001";
+    staleMetadata.pluginVersion = "1.0";
+    staleMetadata.metadataDigest = "stale-digest";
+    staleMetadata.modelInfoJson = "{}";
+    staleMetadata.algorithms = {"calculate"};
+    staleMetadata.pluginType = "model";
+    ASSERT_TRUE(runtimeStore.Upsert(staleMetadata));
+
     ASSERT_TRUE(m_workerComponent->InitDatabase(databasePath));
-    PluginRoute staleRoute;
-    staleRoute.instanceId = "stale-instance";
-    staleRoute.routeKey = "model/77";
-    staleRoute.pluginId = 77;
-    staleRoute.advertisedEndpoint = "127.0.0.1:9001";
-    staleRoute.pluginVersion = "1.0";
-    staleRoute.metadataDigest = "stale-digest";
-    staleRoute.modelInfo = "{}";
-    staleRoute.functions = {"calculate"};
-    staleRoute.pluginType = "model";
-    m_workerComponent->SavePlugin(staleRoute);
 
     EXPECT_TRUE(m_workerComponent->GetPluginsInfo().empty());
     EXPECT_FALSE(m_workerComponent->HasPlugin("stale-plugin"));

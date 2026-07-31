@@ -1,12 +1,9 @@
 /**
  * @file WorkerComponent.h
- * @brief Worker 组件 — 整合插件路由 + 插件注册 + 执行调度
+ * @brief Worker 兼容执行门面
  *
- * Worker 角色核心组件，组合：
- *   - PluginDirectory（route_key → 插件实例路由）
- *   - PluginRegistrationService（接收插件注册 RPC）
- *   - brpc Channel 缓存
- *   - 同步计算与异步任务执行入口
+ * R05 过渡阶段由该门面组合 PluginManager 与 TaskCoordinator；
+ * Plugin 子系统的所有权、生命周期和跨组件调用统一收口到 PluginManager。
  */
 
 #ifndef DCP_WORKER_WORKER_COMPONENT_H
@@ -21,13 +18,7 @@
 #include <utility>
 #include <vector>
 
-#include "Plugin/Client/PluginChannelPool.h"
-#include "Plugin/Client/PluginClient.h"
-#include "Plugin/Health/PluginHealthMonitor.h"
-#include "Plugin/Registration/PluginRegistrationService.h"
-#include "Plugin/Directory/PluginDirectory.h"
-#include "Plugin/Snapshot/PluginSnapshotBuilder.h"
-#include "Plugin/Store/PluginRuntimeStore.h"
+#include "Plugin/PluginManager.h"
 #include "Task/ExecutionCapacity.h"
 #include "Task/TaskCoordinator.h"
 #include "plugin_runtime.pb.h"
@@ -50,13 +41,9 @@ struct WorkerComponentOptions
 
 /**
  * @class WorkerComponent
- * @brief Worker 侧插件自注册与执行组件
+ * @brief Worker Plugin 与 Task 子模块的兼容门面
  *
- * 负责插件自注册管理和执行路由：
- *   1. 启动 PluginRegistrationService 接收插件注册
- *   2. 维护 PluginDirectory（route_key → instance route）
- *   3. 管理 brpc Channel 池（endpoint + instance_id → Channel + Stub）
- *   4. 提供 CalculateTask、StartTask 和 GetTask 入口给 WorkerExecutionServiceImpl 调用
+ * Plugin 相关职责全部委托 PluginManager；本类仅保留 R06 前的 Task 组合与协议兼容入口。
  *
  */
 class WorkerComponent
@@ -147,11 +134,11 @@ public:
     /** @brief 初始化 SQLite 插件元数据存储 */
     bool InitDatabase(const std::string& databasePath = "data/plugin_runtime.db");
 
-    /** @brief 持久化插件实例诊断信息到 SQLite（RegisterPlugin 成功后调用） */
-    void SavePlugin(const PluginRoute& route);
+    /** @brief 设置 Plugin 能力变化回调 */
+    void SetPluginAlgorithmsChangedCallback(std::function<void()> callback);
 
-    /** @brief 按实例 ID 从 SQLite 删除插件信息（Unregister/Evict 时调用） */
-    void DeletePlugin(const std::string& instanceId);
+    /** @brief 设置允许 Plugin 反连的主机规则 */
+    void SetAllowedPluginEndpointHosts(std::vector<std::string> allowedHosts);
 
     /** @brief 获取所有当前活动插件信息；运行数据库不得覆盖实时目录 */
     std::vector<dcp::v1::PluginInstanceSnapshot> GetPluginsInfo();
@@ -165,19 +152,7 @@ public:
     WorkerPluginProjection CapturePluginProjection();
 
 private:
-    /**
-     * @brief 驱逐失效插件（层 2 / 层 3 共用）
-     *
-     * 从 PluginDirectory、Channel 池中清除该精确实例，
-     * 并经 PluginRegistrationService 的算法变更回调通知 WorkerApp 上报 Master。
-     * @return true 发生了清除（路由原先存在）
-     */
-    bool EvictPlugin(const PluginRoute& route, const char* reason);
-
-    /** @brief 记录反向 RPC 失败，达到连续失败阈值时清理实例 */
-    bool RecordPluginHealthFailure(const PluginRoute& route, const char* reason);
-
-    /** @brief 统一处理目录发布的插件实例移除事件 */
+    /** @brief 将 Plugin 实例移除事件映射为 Task 绑定失败 */
     void HandlePluginRemoved(const PluginRemovedEvent& event);
 
     /** @brief 为 route_key 选择并固定一个有效 Plugin 实例 */
@@ -187,23 +162,12 @@ private:
                                                         const std::string& payloadJson);
     /** @brief 向固定实例查询异步 Execution 状态 */
     ExecutionQueryResult DispatchGetExecution(const PluginExecutionTarget& target, const std::string& jobId);
-    /** @brief 成功访问当前插件实例后清零连续健康失败计数 */
-    void RecordPluginRpcSuccess(const PluginExecutionTarget& target);
     /** @brief 将任务绑定目标转换为精确的 route_key 与 instance_id */
     static PluginRoute ToPluginRoute(const PluginExecutionTarget& target);
 
-    std::unique_ptr<PluginDirectory> m_pluginDirectory;
-    PluginChannelPool m_pluginChannelPool;
-    PluginClient m_pluginClient;
-    PluginHealthMonitor m_pluginHealthMonitor;
-    PluginSnapshotBuilder m_pluginSnapshotBuilder;
-    std::unique_ptr<PluginRegistrationService> m_registrationService;
+    PluginManager m_pluginManager;
     ExecutionCapacity m_executionCapacity;
     std::unique_ptr<TaskCoordinator> m_taskCoordinator;
-
-    std::unique_ptr<PluginRuntimeStore> m_metadataStore;
-
-    std::int64_t m_pluginLeaseTtlMs;  ///< 授予插件的租约 TTL（ms），由 Worker 配置注入
 };
 
 }  // namespace dcp

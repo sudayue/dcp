@@ -67,6 +67,12 @@ dcp_add_gtest(dcp_worker_plugin_registration_validator_test
     LIBS dcp_worker_core
 )
 
+dcp_add_gtest(dcp_worker_plugin_manager_test
+    SOURCES unit/PluginManagerTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp::brpc dcp::plugin_sdk dcp_worker_core dcp::identity
+)
+
 dcp_add_gtest(dcp_worker_task_coordinator_test
     SOURCES unit/TaskCoordinatorTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
@@ -126,6 +132,7 @@ message(STATUS "  - dcp_worker_plugin_client_test (unit)")
 message(STATUS "  - dcp_worker_plugin_health_monitor_test (unit)")
 message(STATUS "  - dcp_worker_plugin_registration_service_test (unit)")
 message(STATUS "  - dcp_worker_plugin_registration_validator_test (unit)")
+message(STATUS "  - dcp_worker_plugin_manager_test (unit)")
 message(STATUS "  - dcp_worker_task_coordinator_test (unit)")
 message(STATUS "  - dcp_worker_execution_capacity_test (unit)")
 message(STATUS "  - dcp_worker_snapshot_state_test (unit)")

@@ -108,9 +108,10 @@ brpc `/vars` 暴露注册、续租、Handshake、健康探测、驱逐、快照�
 | PluginHealthMonitor | `worker/Plugin/Health/PluginHealthMonitor.*` | 有限并发健康循环和 Directory 状态反馈 |
 | PluginRuntimeStore | `worker/Plugin/Store/PluginRuntimeStore.*` | 非权威 SQLite 诊断投影、错误与失败指标 |
 | PluginSnapshotBuilder | `worker/Plugin/Snapshot/PluginSnapshotBuilder.*` | 从实时 Directory 的一次捕获构建 Worker 插件投影 |
+| PluginManager | `worker/Plugin/PluginManager.*` | Plugin 子组件所有权、生命周期、失效事务和统一 Runtime 调用入口 |
 | ExecutionCapacity | `worker/Task/ExecutionCapacity.*` | 同步/异步执行共享 Permit 与一致负载快照 |
 | TaskCoordinator | `worker/Task/TaskCoordinator.*` | 固定插件实例、任务状态机、有界保留和有限并发轮询 |
-| WorkerComponent | `worker/WorkerComponent.*` | R05 前的插件子组件组合与 Worker/Standalone 复用执行内核 |
+| WorkerComponent | `worker/WorkerComponent.*` | R06 前组合 PluginManager 与 TaskCoordinator 的兼容门面 |
 | WorkerSnapshotState | `worker/Runtime/WorkerSnapshotState.*` | 插件能力与负载的一致性物化快照 |
 | WorkerSnapshotReporter | `worker/Runtime/WorkerSnapshotReporter.*` | 心跳、退避、条件恢复注册和快照重放 |
 | WorkerJobEventDispatcher | `worker/Runtime/WorkerJobEventDispatcher.*` | 有界、非阻塞、终态优先的 JobEvent 投递 |
@@ -126,7 +127,8 @@ Client
   -> WorkerClient
   -> WorkerChannelPool
   -> WorkerExecutionService：校验 expected_worker_instance_id，执行 StartTask / GetTask / CalculateTask
-  -> WorkerComponent + TaskCoordinator：选择并固定 Plugin 实例
+  -> WorkerComponent + TaskCoordinator：维护容量与固定任务绑定（R06 前兼容门面）
+  -> PluginManager：选择精确 Plugin 实例并统一调用 Runtime
   -> PluginRuntimeService：StartExecution / GetExecution / CalculateExecution
 ```
 

@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
@@ -22,10 +23,14 @@ namespace dcp {
 
 struct PluginHealthMonitorOptions
 {
+    using ThreadRoutine = void* (*)(void*);
+    using ThreadStarter = std::function<int(bthread_t*, ThreadRoutine, void*)>;
+
     std::chrono::milliseconds probeInterval{30000};  ///< 完整健康探测周期
     std::chrono::milliseconds rpcTimeout{1000};      ///< 单次 HealthCheck deadline
     std::size_t maxConcurrency = 4;                  ///< 固定并发窗口
     std::uint32_t failureThreshold = 2;              ///< 连续失败驱逐阈值
+    ThreadStarter threadStarter;                     ///< 后台线程创建边界；空值使用 bthread 默认实现
 };
 
 /**

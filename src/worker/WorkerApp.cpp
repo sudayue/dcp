@@ -127,17 +127,14 @@ bool WorkerApp::StartImpl(StartProgress* progress)
     if (!m_workerComponent.InitDatabase(m_pluginRuntimeDatabasePath)) {
         ERRLOG("插件运行数据库初始化失败，执行面将以降级模式继续");
     }
-    m_workerComponent.GetRegistrationService()->SetPersistCallback(
-        [this](const PluginRoute& route) { m_workerComponent.SavePlugin(route); });
-    m_workerComponent.GetRegistrationService()->SetAlgorithmsChangedCallback(
-        [this]() { this->RefreshPluginSnapshot(); });
+    m_workerComponent.SetPluginAlgorithmsChangedCallback([this]() { this->RefreshPluginSnapshot(); });
     m_workerComponent.SetTaskLoadChangedCallback([this]() { this->RefreshLoadSnapshot(); });
     m_workerComponent.SetTaskEventCallback([this](const WorkerTaskEvent& event) {
         if (m_jobEventDispatcher) {
             m_jobEventDispatcher->Enqueue(event);
         }
     });
-    m_workerComponent.GetRegistrationService()->SetAllowedEndpointHosts(m_allowedPluginEndpointHosts);
+    m_workerComponent.SetAllowedPluginEndpointHosts(m_allowedPluginEndpointHosts);
 
     // 插件在 Worker 启动后自注册；能力变化通过快照上报，Master 按 route_key 调度。
     auto makeRegisterRequest = [&](const std::string& endpoint) {
@@ -412,7 +409,7 @@ bool WorkerApp::IsStopRequested() const
 
 void WorkerApp::ClearProducerCallbacks()
 {
-    m_workerComponent.GetRegistrationService()->SetAlgorithmsChangedCallback({});
+    m_workerComponent.SetPluginAlgorithmsChangedCallback({});
     m_workerComponent.SetTaskLoadChangedCallback({});
     m_workerComponent.SetTaskEventCallback({});
 }
