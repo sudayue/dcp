@@ -23,6 +23,7 @@ message PluginHandshakeRequest {
     string expected_instance_id = 3;
     string expected_plugin_version = 4;
     string expected_metadata_digest = 5;
+    string expected_contract_digest = 7;
 }
 
 message PluginHandshakeResponse {
@@ -32,6 +33,7 @@ message PluginHandshakeResponse {
     string instance_id = 4;
     string plugin_version = 5;
     string metadata_digest = 6;
+    string contract_digest = 7;
 }
 
 // ==================== 同步计算 ====================

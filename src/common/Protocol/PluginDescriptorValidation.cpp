@@ -45,4 +45,23 @@ std::vector<std::string> ListPluginCapabilities(const dcp::v1::PluginDescriptor&
     return {descriptor.host().capabilities().begin(), descriptor.host().capabilities().end()};
 }
 
+std::optional<std::string> ExtractContractDigest(const dcp::v1::PluginDescriptor& descriptor)
+{
+    if (!IsValidPluginDescriptor(descriptor)) {
+        return std::nullopt;
+    }
+    return descriptor.contract_digest();
+}
+
+std::optional<std::string> ExtractModelInfoJson(const dcp::v1::PluginDescriptor& descriptor)
+{
+    if (!IsValidPluginDescriptor(descriptor)) {
+        return std::nullopt;
+    }
+    if (descriptor.type() != dcp::v1::PLUGIN_TYPE_MODEL) {
+        return std::nullopt;
+    }
+    return descriptor.model().model_info_json();
+}
+
 }  // namespace dcp

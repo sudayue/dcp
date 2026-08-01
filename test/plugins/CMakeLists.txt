@@ -108,6 +108,12 @@ dcp_add_gtest(dcp_plugin_execution_store_test
     LIBS dcp_plugin_execution
 )
 
+dcp_add_gtest(dcp_plugins_core_types_test
+    SOURCES unit/PluginTypesTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src
+    LIBS
+)
+
 message(STATUS "Plugin module tests configured:")
 message(STATUS "  - dcp_model_loader_test (unit)")
 message(STATUS "  - dcp_model_registry_test (unit)")
@@ -120,3 +126,4 @@ message(STATUS "  - dcp_plugin_host_service_test (unit)")
 message(STATUS "  - dcp_plugin_host_config_test (unit)")
 message(STATUS "  - dcp_plugin_host_registry_test (unit)")
 message(STATUS "  - dcp_plugin_execution_store_test (unit)")
+message(STATUS "  - dcp_plugins_core_types_test (unit)")

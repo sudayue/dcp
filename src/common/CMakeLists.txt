@@ -71,7 +71,9 @@ target_link_libraries(dcp_protocol PUBLIC protobuf::libprotobuf)
 # ========== dcp::protocol_validation — 跨边界协议字段校验 ==========
 
 add_library(dcp_protocol_validation STATIC
+    Protocol/PluginDescriptorValidation.h
     Protocol/PluginDescriptorValidation.cpp
+    Protocol/ProtocolValidation.h
     Protocol/ProtocolValidation.cpp
     Protocol/StructJson.cpp
 )

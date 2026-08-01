@@ -49,6 +49,11 @@ install(FILES
     DESTINATION include/plugins
 )
 install(FILES
+    ${CMAKE_CURRENT_SOURCE_DIR}/Core/PluginTypes.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/Core/PluginExecutor.h
+    DESTINATION include/plugins/Core
+)
+install(FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/sdk/DcpModelApi.h
     DESTINATION include/plugins/sdk
 )

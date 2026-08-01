@@ -121,6 +121,12 @@ dcp_add_gtest(dcp_worker_plugin_runtime_store_test
     LIBS dcp_worker_core SQLite::SQLite3
 )
 
+dcp_add_gtest(dcp_worker_plugin_types_test
+    SOURCES unit/PluginTypesTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp_worker_core
+)
+
 message(STATUS "Worker module tests configured:")
 message(STATUS "  - dcp_worker_config_test (unit)")
 message(STATUS "  - dcp_worker_master_control_client_test (unit)")
@@ -141,3 +147,4 @@ message(STATUS "  - dcp_worker_snapshot_reporter_test (unit)")
 message(STATUS "  - dcp_worker_job_event_dispatcher_test (unit)")
 message(STATUS "  - dcp_worker_app_lifecycle_test (unit)")
 message(STATUS "  - dcp_worker_plugin_runtime_store_test (unit)")
+message(STATUS "  - dcp_worker_plugin_types_test (unit)")

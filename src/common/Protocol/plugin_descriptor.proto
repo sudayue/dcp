@@ -12,6 +12,7 @@ enum PluginType {
 
 message ModelDescriptor {
     string algorithm = 1;
+    string model_info_json = 2;
 }
 
 message HostDescriptor {
@@ -21,6 +22,7 @@ message HostDescriptor {
 message PluginDescriptor {
     int64 plugin_id = 1;
     PluginType type = 2;
+    string contract_digest = 3;
 
     oneof detail {
         ModelDescriptor model = 10;

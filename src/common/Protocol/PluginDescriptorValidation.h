@@ -35,6 +35,20 @@ std::optional<std::string> BuildPluginRouteKey(const dcp::v1::PluginDescriptor& 
  */
 std::vector<std::string> ListPluginCapabilities(const dcp::v1::PluginDescriptor& descriptor);
 
+/**
+ * @brief 提取描述符中的 contract_digest
+ * @param descriptor Plugin 描述符
+ * @return 合法描述符返回 contract_digest（可能为空串），非法返回 nullopt
+ */
+std::optional<std::string> ExtractContractDigest(const dcp::v1::PluginDescriptor& descriptor);
+
+/**
+ * @brief 提取 Model 描述符中的 model_info_json
+ * @param descriptor Plugin 描述符
+ * @return 合法 Model 描述符返回 model_info_json（可能为空串），非 Model 或非法返回 nullopt
+ */
+std::optional<std::string> ExtractModelInfoJson(const dcp::v1::PluginDescriptor& descriptor);
+
 }  // namespace dcp
 
 #endif  // DCP_COMMON_PROTOCOL_PLUGIN_DESCRIPTOR_VALIDATION_H

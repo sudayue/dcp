@@ -17,6 +17,7 @@ message RegisterPluginRequest {
     string metadata_digest = 7;
     dcp.v1.PluginDescriptor plugin_descriptor = 8;
     string model_info_json = 9;
+    int64 process_id = 10;
 }
 
 message RegisterPluginResponse {

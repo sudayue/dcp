@@ -43,4 +43,9 @@ bool IsValidRouteKey(std::string_view routeKey)
     return segmentLength != 0;
 }
 
+bool IsValidProcessId(std::int64_t processId)
+{
+    return processId > 0;
+}
+
 }  // namespace dcp

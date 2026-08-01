@@ -115,6 +115,12 @@ add_custom_command(TARGET dcp_master_ha_e2e_test POST_BUILD
     $<TARGET_FILE_DIR:dcp_master_ha_e2e_test>/config
 )
 
+dcp_add_gtest(dcp_master_worker_types_test
+    SOURCES unit/WorkerTypesTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS}
+)
+
 message(STATUS "Master module tests configured:")
 message(STATUS "  - dcp_master_config_test (unit)")
 message(STATUS "  - dcp_master_channel_manager_test (unit)")
@@ -129,3 +135,4 @@ message(STATUS "  - dcp_master_ha_config_test (unit)")
 message(STATUS "  - dcp_master_http_service_test (integration)")
 message(STATUS "  - dcp_master_end_to_end_test (system)")
 message(STATUS "  - dcp_master_ha_e2e_test (system)")
+message(STATUS "  - dcp_master_worker_types_test (unit)")

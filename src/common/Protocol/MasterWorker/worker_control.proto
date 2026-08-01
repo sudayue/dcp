@@ -74,6 +74,7 @@ message PluginInstanceSnapshot {
     string metadata_digest = 10;
     reserved 11;
     reserved "plugin_type";
+    int64 process_id = 12;
 }
 
 message ReportWorkerSnapshotResponse {

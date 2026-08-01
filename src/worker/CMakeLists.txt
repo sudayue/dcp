@@ -18,6 +18,7 @@ add_library(dcp_worker_core STATIC
     Plugin/Health/PluginHealthMonitor.cpp
     Plugin/PluginManager.cpp
     Plugin/PluginRegistry.cpp
+    Plugin/PluginTypes.h
     Plugin/Directory/PluginDirectory.cpp
     Plugin/Snapshot/PluginSnapshotBuilder.cpp
     Plugin/Store/PluginRuntimeStore.cpp

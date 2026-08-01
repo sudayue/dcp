@@ -35,9 +35,16 @@ dcp_add_gtest(dcp_common_callback_test
     LIBS dcp::log
 )
 
+dcp_add_gtest(dcp_common_protocol_v12_contract_test
+    SOURCES unit/ProtocolV12ContractTest.cpp
+    INCLUDES ${DCP_COMMON_TEST_INCLUDES}
+    LIBS dcp::protocol_validation
+)
+
 message(STATUS "Common module tests configured:")
 message(STATUS "  - dcp_common_protocol_validation_test (unit)")
 message(STATUS "  - dcp_common_operation_status_test (unit)")
 message(STATUS "  - dcp_common_plugin_descriptor_test (unit)")
 message(STATUS "  - dcp_common_yaml_reader_test (unit)")
 message(STATUS "  - dcp_common_callback_test (unit)")
+message(STATUS "  - dcp_common_protocol_v12_contract_test (unit)")

@@ -27,11 +27,13 @@ add_library(dcp_master_core STATIC
     Gateway/WorkerControlGateway.cpp
     Job/JobManager.cpp
     Job/JobRegistry.cpp
+    Job/JobTypes.h
     Scheduler/WorkerChannelPool.cpp
     Worker/WorkerDirectory.cpp
     Worker/WorkerClient.cpp
     Worker/WorkerRouter.cpp
     Worker/WorkerSessionInvalidator.cpp
+    Worker/WorkerTypes.h
 )
 
 target_include_directories(dcp_master_core
