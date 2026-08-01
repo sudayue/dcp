@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the cumulative tracked-file set for a DCP V1.2 phase."""
+"""校验 DCP V1.2 指定阶段的累计文件集合。"""
 
 from __future__ import annotations
 
@@ -27,26 +27,26 @@ def expected_files(snapshot: Path) -> set[str]:
         fence_start = lines.index(FENCE, section + 1)
         fence_end = lines.index("```", fence_start + 1)
     except ValueError as error:
-        raise RuntimeError(f"invalid snapshot format: {snapshot}") from error
+        raise RuntimeError(f"目录快照格式无效：{snapshot}") from error
     return {line.strip() for line in lines[fence_start + 1:fence_end] if line.strip()}
 
 
 def actual_files() -> set[str]:
-    # Include cached and untracked non-ignored files so pre-commit checks work.
+    # 同时包含索引和非忽略未跟踪文件，以支持提交前检查。
     output = git("ls-files", "--cached", "--others", "--exclude-standard")
     return {line.strip() for line in output.splitlines() if line.strip()}
 
 
 def main() -> int:
     if len(sys.argv) != 2:
-        print("usage: check-remediation-tree.py Fxx", file=sys.stderr)
+        print("用法：check-remediation-tree.py Fxx", file=sys.stderr)
         return 2
 
     phase = sys.argv[1].upper()
     root = repository_root()
     snapshot = root / f"docs/remediation/v1.2/trees/{phase}.txt"
     if not snapshot.is_file():
-        print(f"[FAIL] snapshot not found: {snapshot}", file=sys.stderr)
+        print(f"[FAIL] 未找到目录快照：{snapshot}", file=sys.stderr)
         return 2
 
     expected = expected_files(snapshot)
@@ -55,18 +55,18 @@ def main() -> int:
     missing = sorted(expected - actual)
     extra = sorted(actual - expected)
     if missing or extra:
-        print(f"[FAIL] {phase}: file-tree mismatch")
+        print(f"[FAIL] {phase}: 文件集合与目录快照不一致")
         if missing:
-            print("  missing:")
+            print("  缺失文件：")
             for path in missing:
                 print(f"    {path}")
         if extra:
-            print("  extra:")
+            print("  额外文件：")
             for path in extra:
                 print(f"    {path}")
         return 1
 
-    print(f"[PASS] {phase}: {len(actual)} files match the cumulative snapshot")
+    print(f"[PASS] {phase}: {len(actual)} 个文件与累计目录快照一致")
     return 0
 
 

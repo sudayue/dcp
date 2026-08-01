@@ -12,7 +12,7 @@ e85abe966a3cceb24bf2f8bbdf26fcbd5e603d31e8cbe330f2f62fafe1e74e17  ./DCP目标源
 f43a7ae141e7b7f52ad469b6079dea305a10567160b2a3739656816c229349a2  ./DCP阶段验收矩阵_V1.2.csv
 d1e68be4969aebda553b48ba5f8b4b5edba74d361de481427c20454b7e1b8a0e  ./README.md
 e526c82a4ff65c9ff0fc75f0d17800bb5a10cf5d2c4c36bcbabe0ee0e6fd67ec  ./工具模板/check-remediation-scope.py
-e8aca9c69cbc3be81c46feffaf1c08546f81948e127a009d136d5df3775632ac  ./工具模板/check-remediation-tree.py
+afaac99ec572812758457a8dd737e67f3a6dc7f7dfd707a33180e0c17457f966  ./工具模板/check-remediation-tree.py
 163543f994a39c77fc6dd71b4f435f2c63d65eec5d93174549c884ad439cc448  ./工具模板/progress.md
 a2e658d6344a297ab0fef434d97c56acee3e31e9fa1f2f1f97bcd114e78c776f  ./阶段执行指令/F00.md
 aa38f6ce2a1192e86e7709bc49c5e2874196d56d95abc56ddd9615290d0aa7a8  ./阶段执行指令/F01.md
