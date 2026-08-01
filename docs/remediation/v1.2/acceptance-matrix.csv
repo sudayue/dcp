@@ -1,0 +1,14 @@
+﻿phase,goal,deliverables,acceptance,hard_gate
+F00,执行门禁,V1.2 文件复制；Start HEAD scope/tree checker；Git blob 基线,Debug/Release 实际数量记录；提交后越界与缺失动作测试失败,无 src 修改且 checker 后续冻结
+F01,协议和类型,新增字段；四组内部类型,协议兼容测试；类型不变量；全量构建,不删除旧字段
+F02,身份和 Executor,Resolver；ModelExecutor；HostExecutor,DB/包/ABI/执行/析构测试,无 Catalog/Registry/Loader
+F03,PluginRuntime,统一 RPC/容量/队列/记录；RegistrationSession,同步异步、FIFO、Stop、SIGTERM,无 Service/Store/Scheduler 公开类
+F04,Worker Plugin,Directory/Service/Client/RegistrationRpc,注册、租约、健康、竞态、多实例、Store 迁移,无 Manager/Registry/PluginRuntimeStore/HealthMonitor
+F05,Worker Task,TaskService/TaskRpc,并发/顺序重试 single-flight、冲突、异常、Stop、Ready,响应丢失重试和关键并发各 100 次
+F06,MasterSession,注册、Snapshot、JobEvent、flush,重试、epoch、顺序、Stop,Control 目录删除
+F07,Master Worker,WorkerService/ReportRpc/TaskClient,会话、revision、TTL、选择、RPC,无 Directory/Router/Port/ChannelPool
+F08,Master Job/Runtime,JobService/Registry、RuntimeDb、Http,Job 终态、Start 不确定态对账、DB 投影、HTTP,Core 头无 Proto且超时不错误 FAILED
+F09,App/Standalone,App/Config/Main、localhost RPC,配置、回滚、Stop、Standalone E2E,根目录结构一致
+F10,部署,薄 dcpctl/start/stop、systemd,PID、状态三态、多实例、JSON,无 supervisor/端口扫描
+F11,协议/CMake/文档,reserved、字段名原位改名、target、SDK、版本、文档,两端 accessor 编译、依赖检查、搜索门禁、包内 sqlite3,最终树一致且 field number=8
+F12,发布验收,离线、稳定性、E2E、安装升级、双模式 Release 包,全部矩阵 PASS 且 distributed/standalone 打包成功,生产代码零修改

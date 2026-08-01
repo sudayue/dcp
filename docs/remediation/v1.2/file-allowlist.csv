@@ -1,0 +1,465 @@
+﻿phase,action,source_path,target_path,purpose
+F00,ADD,docs/remediation/v1.2/design.md,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/interface-contract.md,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/plan.md,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/progress.md,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/issues.csv,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/file-allowlist.csv,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/acceptance-matrix.csv,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/baseline.txt,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/AGENT_RULES.md,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/trees/F00.txt,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/trees/F01.txt,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/trees/F02.txt,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/trees/F03.txt,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/trees/F04.txt,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/trees/F05.txt,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/trees/F06.txt,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/trees/F07.txt,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/trees/F08.txt,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/trees/F09.txt,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/trees/F10.txt,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/trees/F11.txt,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,docs/remediation/v1.2/trees/F12.txt,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,scripts/ci/check-remediation-scope.py,,建立 V1.2 文档、白名单与机器门禁
+F00,ADD,scripts/ci/check-remediation-tree.py,,建立 V1.2 文档、白名单与机器门禁
+F01,MODIFY,docs/remediation/v1.2/progress.md,,记录阶段 Start HEAD、验收结果和 End HEAD
+F01,ADD,src/master/Job/JobTypes.h,,建立最终进程内类型和协议增量测试
+F01,ADD,src/master/Worker/WorkerTypes.h,,建立最终进程内类型和协议增量测试
+F01,ADD,src/worker/Plugin/PluginTypes.h,,建立最终进程内类型和协议增量测试
+F01,ADD,src/plugins/Core/PluginTypes.h,,建立最终进程内类型和协议增量测试
+F01,ADD,src/plugins/Core/PluginExecutor.h,,建立最终进程内类型和协议增量测试
+F01,ADD,test/common/unit/ProtocolV12ContractTest.cpp,,建立最终进程内类型和协议增量测试
+F01,ADD,test/master/unit/WorkerTypesTest.cpp,,建立最终进程内类型和协议增量测试
+F01,ADD,test/worker/unit/PluginTypesTest.cpp,,建立最终进程内类型和协议增量测试
+F01,ADD,test/plugins/unit/PluginTypesTest.cpp,,建立最终进程内类型和协议增量测试
+F01,MODIFY,src/common/Protocol/plugin_descriptor.proto,,增加兼容字段并接入内部类型测试
+F01,MODIFY,src/common/Protocol/MasterWorker/worker_control.proto,,增加兼容字段并接入内部类型测试
+F01,MODIFY,src/common/Protocol/WorkerPlugin/plugin_registration.proto,,增加兼容字段并接入内部类型测试
+F01,MODIFY,src/common/Protocol/WorkerPlugin/plugin_runtime.proto,,增加兼容字段并接入内部类型测试
+F01,MODIFY,src/common/Protocol/PluginDescriptorValidation.h,,增加兼容字段并接入内部类型测试
+F01,MODIFY,src/common/Protocol/PluginDescriptorValidation.cpp,,增加兼容字段并接入内部类型测试
+F01,MODIFY,src/common/Protocol/ProtocolValidation.h,,增加兼容字段并接入内部类型测试
+F01,MODIFY,src/common/Protocol/ProtocolValidation.cpp,,增加兼容字段并接入内部类型测试
+F01,MODIFY,src/common/CMakeLists.txt,,增加兼容字段并接入内部类型测试
+F01,MODIFY,src/master/CMakeLists.txt,,增加兼容字段并接入内部类型测试
+F01,MODIFY,src/worker/CMakeLists.txt,,增加兼容字段并接入内部类型测试
+F01,MODIFY,src/plugins/CMakeLists.txt,,增加兼容字段并接入内部类型测试
+F01,MODIFY,test/common/CMakeLists.txt,,增加兼容字段并接入内部类型测试
+F01,MODIFY,test/master/CMakeLists.txt,,增加兼容字段并接入内部类型测试
+F01,MODIFY,test/worker/CMakeLists.txt,,增加兼容字段并接入内部类型测试
+F01,MODIFY,test/plugins/CMakeLists.txt,,增加兼容字段并接入内部类型测试
+F02,MODIFY,docs/remediation/v1.2/progress.md,,记录阶段 Start HEAD、验收结果和 End HEAD
+F02,ADD,src/plugins/Identity/PluginIdentityResolver.h,,基于当前已删除 Catalog 的基线建立静态身份解析器
+F02,ADD,src/plugins/Identity/PluginIdentityResolver.cpp,,基于当前已删除 Catalog 的基线建立静态身份解析器
+F02,ADD,src/plugins/Model/Executor/ModelExecutor.h,,建立统一身份解析和两类具体执行器
+F02,ADD,src/plugins/Model/Executor/ModelExecutor.cpp,,建立统一身份解析和两类具体执行器
+F02,ADD,src/plugins/Host/Executor/HostExecutor.h,,建立统一身份解析和两类具体执行器
+F02,ADD,src/plugins/Host/Executor/HostExecutor.cpp,,建立统一身份解析和两类具体执行器
+F02,ADD,test/plugins/unit/PluginIdentityResolverTest.cpp,,建立统一身份解析和两类具体执行器
+F02,ADD,test/plugins/unit/ModelExecutorTest.cpp,,建立统一身份解析和两类具体执行器
+F02,ADD,test/plugins/unit/HostExecutorTest.cpp,,建立统一身份解析和两类具体执行器
+F02,MODIFY,src/plugins/Model/ModelHostService.h,,临时迁移现有调用到 Resolver 和 Executor
+F02,MODIFY,src/plugins/Model/ModelHostService.cpp,,临时迁移现有调用到 Resolver 和 Executor
+F02,MODIFY,src/plugins/Host/PluginHostService.h,,临时迁移现有调用到 Resolver 和 Executor
+F02,MODIFY,src/plugins/Host/PluginHostService.cpp,,临时迁移现有调用到 Resolver 和 Executor
+F02,MODIFY,src/plugins/Model/Registration/RegistrationHelper.h,,临时迁移现有调用到 Resolver 和 Executor
+F02,MODIFY,src/plugins/Model/Registration/RegistrationHelper.cpp,,临时迁移现有调用到 Resolver 和 Executor
+F02,MODIFY,src/plugins/Model/ModelHostMain.cpp,,临时迁移现有调用到 Resolver 和 Executor
+F02,MODIFY,src/plugins/Host/PluginHostMain.cpp,,临时迁移现有调用到 Resolver 和 Executor
+F02,MODIFY,src/plugins/Host/PluginHostConfig.h,,临时迁移现有调用到 Resolver 和 Executor
+F02,MODIFY,src/plugins/Host/PluginHostConfig.cpp,,临时迁移现有调用到 Resolver 和 Executor
+F02,MODIFY,src/plugins/CMakeLists.txt,,临时迁移现有调用到 Resolver 和 Executor
+F02,MODIFY,src/plugins/Model/CMakeLists.txt,,临时迁移现有调用到 Resolver 和 Executor
+F02,MODIFY,src/plugins/Host/CMakeLists.txt,,临时迁移现有调用到 Resolver 和 Executor
+F02,MODIFY,test/plugins/CMakeLists.txt,,临时迁移现有调用到 Resolver 和 Executor
+F02,MODIFY,test/plugins/unit/PluginHostServiceTest.cpp,,临时迁移现有调用到 Resolver 和 Executor
+F02,MODIFY,test/plugins/unit/RegistrationHelperTest.cpp,,临时迁移现有调用到 Resolver 和 Executor
+F02,MODIFY,resources/db/plugin_schema.sql,,临时迁移现有调用到 Resolver 和 Executor
+F02,MODIFY,scripts/deploy/migrate-plugin-db.py,,临时迁移现有调用到 Resolver 和 Executor
+F02,DELETE,src/plugins/Model/Registry/ModelRegistry.h,,删除重复身份、包解析和动态库加载层
+F02,DELETE,src/plugins/Model/Registry/ModelRegistry.cpp,,删除重复身份、包解析和动态库加载层
+F02,DELETE,src/plugins/Model/Package/ModelPackageInfo.h,,删除重复身份、包解析和动态库加载层
+F02,DELETE,src/plugins/Model/Package/ModelPackageParser.h,,删除重复身份、包解析和动态库加载层
+F02,DELETE,src/plugins/Model/Package/ModelPackageParser.cpp,,删除重复身份、包解析和动态库加载层
+F02,DELETE,src/plugins/Model/Package/SharedLibraryHandle.h,,删除重复身份、包解析和动态库加载层
+F02,DELETE,src/plugins/Model/Package/SharedLibraryHandle.cpp,,删除重复身份、包解析和动态库加载层
+F02,DELETE,src/plugins/Model/Runtime/ModelLoader.h,,删除重复身份、包解析和动态库加载层
+F02,DELETE,src/plugins/Model/Runtime/ModelLoader.cpp,,删除重复身份、包解析和动态库加载层
+F02,DELETE,src/plugins/Model/Runtime/ModelExecutionRuntime.h,,删除重复身份、包解析和动态库加载层
+F02,DELETE,src/plugins/Model/Runtime/ModelExecutionRuntime.cpp,,删除重复身份、包解析和动态库加载层
+F02,DELETE,src/plugins/Host/Registry/HostIdentity.h,,删除重复身份、包解析和动态库加载层
+F02,DELETE,src/plugins/Host/Registry/HostRegistry.h,,删除重复身份、包解析和动态库加载层
+F02,DELETE,src/plugins/Host/Registry/HostRegistry.cpp,,删除重复身份、包解析和动态库加载层
+F02,DELETE,src/plugins/Host/PluginManifestLoader.h,,删除重复身份、包解析和动态库加载层
+F02,DELETE,src/plugins/Host/PluginManifestLoader.cpp,,删除重复身份、包解析和动态库加载层
+F02,DELETE,test/plugins/unit/ModelRegistryTest.cpp,,删除重复身份、包解析和动态库加载层
+F02,DELETE,test/plugins/unit/HostRegistryTest.cpp,,删除重复身份、包解析和动态库加载层
+F02,DELETE,test/plugins/unit/ModelLoaderTest.cpp,,删除重复身份、包解析和动态库加载层
+F03,MODIFY,docs/remediation/v1.2/progress.md,,记录阶段 Start HEAD、验收结果和 End HEAD
+F03,MOVE,src/plugins/Core/Registration/RegistrationSession.h,src/plugins/Core/RegistrationSession.h,RegistrationSession 提升为 Core 直接模块
+F03,MOVE,src/plugins/Core/Registration/RegistrationSession.cpp,src/plugins/Core/RegistrationSession.cpp,RegistrationSession 提升为 Core 直接模块
+F03,ADD,src/plugins/Core/PluginRuntime.h,,建立共享 Plugin Runtime
+F03,ADD,src/plugins/Core/PluginRuntime.cpp,,建立共享 Plugin Runtime
+F03,ADD,test/plugins/unit/PluginRuntimeTest.cpp,,建立共享 Plugin Runtime
+F03,MODIFY,src/plugins/Model/ModelHostMain.cpp,,迁移 ModelHost/PluginHost 到共享 Runtime 和新注册合同
+F03,MODIFY,src/plugins/Host/PluginHostMain.cpp,,迁移 ModelHost/PluginHost 到共享 Runtime 和新注册合同
+F03,MODIFY,src/plugins/Core/RegistrationSession.h,,迁移 ModelHost/PluginHost 到共享 Runtime 和新注册合同
+F03,MODIFY,src/plugins/Core/RegistrationSession.cpp,,迁移 ModelHost/PluginHost 到共享 Runtime 和新注册合同
+F03,MODIFY,src/plugins/CMakeLists.txt,,迁移 ModelHost/PluginHost 到共享 Runtime 和新注册合同
+F03,MODIFY,src/plugins/Model/CMakeLists.txt,,迁移 ModelHost/PluginHost 到共享 Runtime 和新注册合同
+F03,MODIFY,src/plugins/Host/CMakeLists.txt,,迁移 ModelHost/PluginHost 到共享 Runtime 和新注册合同
+F03,MODIFY,test/plugins/CMakeLists.txt,,迁移 ModelHost/PluginHost 到共享 Runtime 和新注册合同
+F03,MODIFY,test/plugins/integration/RegistrationSessionTest.cpp,,迁移 ModelHost/PluginHost 到共享 Runtime 和新注册合同
+F03,MODIFY,test/plugins/integration/ModelHostWorkerRegistrationTest.cpp,,迁移 ModelHost/PluginHost 到共享 Runtime 和新注册合同
+F03,DELETE,src/plugins/Core/Registration/CMakeLists.txt,,删除两套 Service、执行 Store 和注册 Helper
+F03,DELETE,src/plugins/Core/Execution/ExecutionStore.h,,删除两套 Service、执行 Store 和注册 Helper
+F03,DELETE,src/plugins/Core/Execution/ExecutionStore.cpp,,删除两套 Service、执行 Store 和注册 Helper
+F03,DELETE,src/plugins/Core/Execution/PluginResultJson.h,,删除两套 Service、执行 Store 和注册 Helper
+F03,DELETE,src/plugins/Core/Execution/PluginResultJson.cpp,,删除两套 Service、执行 Store 和注册 Helper
+F03,DELETE,src/plugins/Model/ModelHostService.h,,删除两套 Service、执行 Store 和注册 Helper
+F03,DELETE,src/plugins/Model/ModelHostService.cpp,,删除两套 Service、执行 Store 和注册 Helper
+F03,DELETE,src/plugins/Host/PluginHostService.h,,删除两套 Service、执行 Store 和注册 Helper
+F03,DELETE,src/plugins/Host/PluginHostService.cpp,,删除两套 Service、执行 Store 和注册 Helper
+F03,DELETE,src/plugins/Model/Registration/RegistrationHelper.h,,删除两套 Service、执行 Store 和注册 Helper
+F03,DELETE,src/plugins/Model/Registration/RegistrationHelper.cpp,,删除两套 Service、执行 Store 和注册 Helper
+F03,DELETE,test/plugins/unit/ExecutionStoreTest.cpp,,删除两套 Service、执行 Store 和注册 Helper
+F03,DELETE,test/plugins/unit/PluginHostServiceTest.cpp,,删除两套 Service、执行 Store 和注册 Helper
+F03,DELETE,test/plugins/unit/RegistrationHelperTest.cpp,,删除两套 Service、执行 Store 和注册 Helper
+F04,MODIFY,docs/remediation/v1.2/progress.md,,记录阶段 Start HEAD、验收结果和 End HEAD
+F04,MOVE,src/worker/Plugin/Directory/PluginDirectory.h,src/worker/Plugin/PluginDirectory.h,扁平化 Worker Plugin 模块
+F04,MOVE,src/worker/Plugin/Directory/PluginDirectory.cpp,src/worker/Plugin/PluginDirectory.cpp,扁平化 Worker Plugin 模块
+F04,MOVE,src/worker/Plugin/Client/PluginClient.h,src/worker/Plugin/PluginClient.h,扁平化并保留唯一 RPC Client
+F04,MOVE,src/worker/Plugin/Client/PluginClient.cpp,src/worker/Plugin/PluginClient.cpp,扁平化并保留唯一 RPC Client
+F04,RENAME,src/worker/Plugin/Registration/PluginRegistrationService.h,src/worker/Plugin/PluginRegistrationRpc.h,明确为 RPC Adapter
+F04,RENAME,src/worker/Plugin/Registration/PluginRegistrationService.cpp,src/worker/Plugin/PluginRegistrationRpc.cpp,明确为 RPC Adapter
+F04,ADD,src/worker/Plugin/PluginService.h,,建立 Worker Plugin 统一业务入口
+F04,ADD,src/worker/Plugin/PluginService.cpp,,建立 Worker Plugin 统一业务入口
+F04,ADD,test/worker/unit/PluginServiceTest.cpp,,建立 Worker Plugin 统一业务入口
+F04,ADD,test/worker/unit/PluginRegistrationRpcTest.cpp,,建立 Worker Plugin 统一业务入口
+F04,MODIFY,src/worker/Plugin/PluginDirectory.h,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,src/worker/Plugin/PluginDirectory.cpp,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,src/worker/Plugin/PluginClient.h,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,src/worker/Plugin/PluginClient.cpp,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,src/worker/Plugin/PluginRegistrationRpc.h,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,src/worker/Plugin/PluginRegistrationRpc.cpp,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,src/worker/WorkerApp.h,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,src/worker/WorkerApp.cpp,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,src/worker/Task/TaskExecutor.h,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,src/worker/Task/TaskExecutor.cpp,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,src/worker/Control/SnapshotReporter.h,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,src/worker/Control/SnapshotReporter.cpp,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,src/worker/Control/SnapshotState.h,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,src/worker/Control/SnapshotState.cpp,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,src/worker/CMakeLists.txt,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,test/worker/CMakeLists.txt,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,test/worker/unit/PluginDirectoryTest.cpp,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,test/worker/unit/PluginClientTest.cpp,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,test/worker/unit/SnapshotStateTest.cpp,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,test/worker/unit/WorkerAppLifecycleTest.cpp,,迁移调用到 Directory/Service/Client/Rpc
+F04,DELETE,src/worker/Plugin/PluginRegistry.h,,删除平行状态、独立健康和重复校验层
+F04,DELETE,src/worker/Plugin/PluginRegistry.cpp,,删除平行状态、独立健康和重复校验层
+F04,DELETE,src/worker/Plugin/PluginManager.h,,删除平行状态、独立健康和重复校验层
+F04,DELETE,src/worker/Plugin/PluginManager.cpp,,删除平行状态、独立健康和重复校验层
+F04,DELETE,src/worker/Plugin/Store/PluginRuntimeStore.h,,删除当前基线新增的第二份 Plugin 运行态权威
+F04,DELETE,src/worker/Plugin/Store/PluginRuntimeStore.cpp,,删除当前基线新增的第二份 Plugin 运行态权威
+F04,DELETE,test/worker/unit/PluginRuntimeStoreTest.cpp,,删除第二份 Plugin 运行态 Store 测试
+F04,DELETE,src/worker/Plugin/PluginKind.h,,删除平行状态、独立健康和重复校验层
+F04,DELETE,src/worker/Plugin/PluginExecutionTypes.h,,删除平行状态、独立健康和重复校验层
+F04,DELETE,src/worker/Plugin/Client/PluginChannelPool.h,,删除平行状态、独立健康和重复校验层
+F04,DELETE,src/worker/Plugin/Client/PluginChannelPool.cpp,,删除平行状态、独立健康和重复校验层
+F04,DELETE,src/worker/Plugin/Health/PluginHealthMonitor.h,,删除平行状态、独立健康和重复校验层
+F04,DELETE,src/worker/Plugin/Health/PluginHealthMonitor.cpp,,删除平行状态、独立健康和重复校验层
+F04,DELETE,src/worker/Plugin/Registration/PluginRegistrationValidator.h,,删除平行状态、独立健康和重复校验层
+F04,DELETE,src/worker/Plugin/Registration/PluginRegistrationValidator.cpp,,删除平行状态、独立健康和重复校验层
+F04,DELETE,src/worker/Plugin/Registration/RegistrationOptions.h,,删除平行状态、独立健康和重复校验层
+F04,DELETE,src/worker/Plugin/Snapshot/PluginSnapshotBuilder.h,,删除平行状态、独立健康和重复校验层
+F04,DELETE,src/worker/Plugin/Snapshot/PluginSnapshotBuilder.cpp,,删除平行状态、独立健康和重复校验层
+F04,DELETE,test/worker/unit/PluginRegistryTest.cpp,,删除平行状态、独立健康和重复校验层
+F04,DELETE,test/worker/unit/PluginManagerTest.cpp,,删除平行状态、独立健康和重复校验层
+F04,DELETE,test/worker/unit/PluginHealthMonitorTest.cpp,,删除平行状态、独立健康和重复校验层
+F04,DELETE,test/worker/unit/PluginRegistrationValidatorTest.cpp,,删除平行状态、独立健康和重复校验层
+F04,DELETE,test/worker/unit/PluginRegistrationServiceTest.cpp,,删除平行状态、独立健康和重复校验层
+F04,DELETE,test/worker/unit/PluginSnapshotBuilderTest.cpp,,删除平行状态、独立健康和重复校验层
+F05,MODIFY,docs/remediation/v1.2/progress.md,,记录阶段 Start HEAD、验收结果和 End HEAD
+F05,MOVE,src/worker/Task/TaskService.h,src/worker/Task/TaskRpc.h,旧 TaskService 实际是 RPC Adapter
+F05,MOVE,src/worker/Task/TaskService.cpp,src/worker/Task/TaskRpc.cpp,旧 TaskService 实际是 RPC Adapter
+F05,MOVE,test/worker/unit/TaskServiceTest.cpp,test/worker/unit/TaskRpcTest.cpp,旧测试对应 RPC Adapter
+F05,ADD,src/worker/Task/TaskService.h,,建立 Task 状态、容量和执行唯一业务模块
+F05,ADD,src/worker/Task/TaskService.cpp,,建立 Task 状态、容量和执行唯一业务模块
+F05,ADD,test/worker/unit/TaskServiceTest.cpp,,建立 Task 状态、容量和执行唯一业务模块
+F05,MODIFY,src/worker/Task/TaskTypes.h,,迁移到 TaskService 和 TaskRpc
+F05,MODIFY,src/worker/Task/TaskRpc.h,,迁移到 TaskService 和 TaskRpc
+F05,MODIFY,src/worker/Task/TaskRpc.cpp,,迁移到 TaskService 和 TaskRpc
+F05,MODIFY,src/worker/WorkerApp.h,,迁移到 TaskService 和 TaskRpc
+F05,MODIFY,src/worker/WorkerApp.cpp,,迁移到 TaskService 和 TaskRpc
+F05,MODIFY,src/worker/Control/JobEventDispatcher.h,,迁移到 TaskService 和 TaskRpc
+F05,MODIFY,src/worker/Control/JobEventDispatcher.cpp,,迁移到 TaskService 和 TaskRpc
+F05,MODIFY,src/worker/Control/SnapshotReporter.h,,迁移到 TaskService 和 TaskRpc
+F05,MODIFY,src/worker/Control/SnapshotReporter.cpp,,迁移到 TaskService 和 TaskRpc
+F05,MODIFY,src/worker/Control/SnapshotState.h,,迁移到 TaskService 和 TaskRpc
+F05,MODIFY,src/worker/Control/SnapshotState.cpp,,迁移到 TaskService 和 TaskRpc
+F05,MODIFY,src/worker/CMakeLists.txt,,迁移到 TaskService 和 TaskRpc
+F05,MODIFY,test/worker/CMakeLists.txt,,迁移到 TaskService 和 TaskRpc
+F05,MODIFY,test/worker/unit/TaskRpcTest.cpp,,迁移到 TaskService 和 TaskRpc
+F05,MODIFY,test/worker/unit/WorkerAppLifecycleTest.cpp,,迁移到 TaskService 和 TaskRpc
+F05,DELETE,src/worker/ExecutionTypes.h,,删除分散的容量、状态和执行组件
+F05,DELETE,src/worker/Task/TaskCapacity.h,,删除分散的容量、状态和执行组件
+F05,DELETE,src/worker/Task/TaskCapacity.cpp,,删除分散的容量、状态和执行组件
+F05,DELETE,src/worker/Task/TaskCoordinator.h,,删除分散的容量、状态和执行组件
+F05,DELETE,src/worker/Task/TaskCoordinator.cpp,,删除分散的容量、状态和执行组件
+F05,DELETE,src/worker/Task/TaskExecutor.h,,删除分散的容量、状态和执行组件
+F05,DELETE,src/worker/Task/TaskExecutor.cpp,,删除分散的容量、状态和执行组件
+F05,DELETE,test/worker/unit/TaskCapacityTest.cpp,,删除分散的容量、状态和执行组件
+F05,DELETE,test/worker/unit/TaskCoordinatorTest.cpp,,删除分散的容量、状态和执行组件
+F05,DELETE,test/worker/unit/TaskExecutorTest.cpp,,删除分散的容量、状态和执行组件
+F06,MODIFY,docs/remediation/v1.2/progress.md,,记录阶段 Start HEAD、验收结果和 End HEAD
+F06,ADD,src/worker/Master/MasterSession.h,,建立 Worker 到 Master 的完整会话
+F06,ADD,src/worker/Master/MasterSession.cpp,,建立 Worker 到 Master 的完整会话
+F06,ADD,test/worker/unit/MasterSessionTest.cpp,,建立 Worker 到 Master 的完整会话
+F06,MODIFY,src/worker/WorkerApp.h,,接入 MasterSession 和固定停机顺序
+F06,MODIFY,src/worker/WorkerApp.cpp,,接入 MasterSession 和固定停机顺序
+F06,MODIFY,src/worker/Task/TaskService.h,,接入 MasterSession 和固定停机顺序
+F06,MODIFY,src/worker/Task/TaskService.cpp,,接入 MasterSession 和固定停机顺序
+F06,MODIFY,src/worker/Plugin/PluginService.h,,接入 MasterSession 和固定停机顺序
+F06,MODIFY,src/worker/Plugin/PluginService.cpp,,接入 MasterSession 和固定停机顺序
+F06,MODIFY,src/worker/CMakeLists.txt,,接入 MasterSession 和固定停机顺序
+F06,MODIFY,test/worker/CMakeLists.txt,,接入 MasterSession 和固定停机顺序
+F06,MODIFY,test/worker/unit/WorkerAppLifecycleTest.cpp,,接入 MasterSession 和固定停机顺序
+F06,DELETE,src/worker/Control/MasterControlClient.h,,删除分散的控制面 Client/Reporter/Dispatcher
+F06,DELETE,src/worker/Control/MasterControlClient.cpp,,删除分散的控制面 Client/Reporter/Dispatcher
+F06,DELETE,src/worker/Control/RegistrationRecovery.h,,删除分散的控制面 Client/Reporter/Dispatcher
+F06,DELETE,src/worker/Control/RegistrationRecovery.cpp,,删除分散的控制面 Client/Reporter/Dispatcher
+F06,DELETE,src/worker/Control/SnapshotReporter.h,,删除分散的控制面 Client/Reporter/Dispatcher
+F06,DELETE,src/worker/Control/SnapshotReporter.cpp,,删除分散的控制面 Client/Reporter/Dispatcher
+F06,DELETE,src/worker/Control/SnapshotState.h,,删除分散的控制面 Client/Reporter/Dispatcher
+F06,DELETE,src/worker/Control/SnapshotState.cpp,,删除分散的控制面 Client/Reporter/Dispatcher
+F06,DELETE,src/worker/Control/JobEventDispatcher.h,,删除分散的控制面 Client/Reporter/Dispatcher
+F06,DELETE,src/worker/Control/JobEventDispatcher.cpp,,删除分散的控制面 Client/Reporter/Dispatcher
+F06,DELETE,src/worker/Control/README.md,,删除分散的控制面 Client/Reporter/Dispatcher
+F06,DELETE,test/worker/unit/MasterControlClientTest.cpp,,删除分散的控制面 Client/Reporter/Dispatcher
+F06,DELETE,test/worker/unit/SnapshotReporterTest.cpp,,删除分散的控制面 Client/Reporter/Dispatcher
+F06,DELETE,test/worker/unit/SnapshotStateTest.cpp,,删除分散的控制面 Client/Reporter/Dispatcher
+F06,DELETE,test/worker/unit/JobEventDispatcherTest.cpp,,删除分散的控制面 Client/Reporter/Dispatcher
+F07,MODIFY,docs/remediation/v1.2/progress.md,,记录阶段 Start HEAD、验收结果和 End HEAD
+F07,ADD,src/master/Worker/WorkerService.h,,建立 Master Worker 集群深模块和真实 RPC 测试支撑
+F07,ADD,src/master/Worker/WorkerService.cpp,,建立 Master Worker 集群深模块和真实 RPC 测试支撑
+F07,ADD,test/master/unit/WorkerServiceTest.cpp,,建立 Master Worker 集群深模块和真实 RPC 测试支撑
+F07,ADD,test/master/support/WorkerTaskTestServer.h,,建立 Master Worker 集群深模块和真实 RPC 测试支撑
+F07,MOVE,src/master/Gateway/WorkerControlGateway.h,src/master/Worker/WorkerReportRpc.h,明确 Worker 主动注册和上报入口
+F07,MOVE,src/master/Gateway/WorkerControlGateway.cpp,src/master/Worker/WorkerReportRpc.cpp,明确 Worker 主动注册和上报入口
+F07,RENAME,src/master/Worker/WorkerClient.h,src/master/Worker/WorkerTaskClient.h,具体 Master→Worker Task Client
+F07,RENAME,src/master/Worker/WorkerClient.cpp,src/master/Worker/WorkerTaskClient.cpp,具体 Master→Worker Task Client
+F07,RENAME,test/master/unit/WorkerClientTest.cpp,test/master/unit/WorkerTaskClientTest.cpp,测试名称与最终类一致
+F07,RENAME,test/master/unit/WorkerControlGatewayTest.cpp,test/master/unit/WorkerReportRpcTest.cpp,测试名称与最终类一致
+F07,MODIFY,src/master/Worker/WorkerTaskClient.h,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,MODIFY,src/master/Worker/WorkerTaskClient.cpp,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,MODIFY,src/master/Worker/WorkerReportRpc.h,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,MODIFY,src/master/Worker/WorkerReportRpc.cpp,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,MODIFY,src/master/Job/JobManager.h,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,MODIFY,src/master/Job/JobManager.cpp,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,MODIFY,src/master/MasterApp.h,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,MODIFY,src/master/MasterApp.cpp,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,MODIFY,src/master/CMakeLists.txt,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,MODIFY,test/master/CMakeLists.txt,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,MODIFY,test/master/unit/WorkerTaskClientTest.cpp,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,MODIFY,test/master/unit/WorkerReportRpcTest.cpp,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,MODIFY,test/master/integration/WorkerInstanceRoutingTest.cpp,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,MODIFY,test/master/integration/MasterHttpServiceTest.cpp,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,MODIFY,test/master/system/MasterEndToEndTest.cpp,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,MODIFY,test/master/system/HighAvailabilityEndToEndTest.cpp,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,DELETE,src/master/Worker/WorkerDirectory.h,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
+F07,DELETE,src/master/Worker/WorkerDirectory.cpp,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
+F07,DELETE,src/master/Worker/WorkerRouter.h,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
+F07,DELETE,src/master/Worker/WorkerRouter.cpp,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
+F07,DELETE,src/master/Worker/WorkerExecutionPort.h,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
+F07,DELETE,src/master/Worker/WorkerSession.h,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
+F07,DELETE,src/master/Worker/WorkerSessionInvalidator.h,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
+F07,DELETE,src/master/Worker/WorkerSessionInvalidator.cpp,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
+F07,DELETE,src/master/Scheduler/WorkerChannelPool.h,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
+F07,DELETE,src/master/Scheduler/WorkerChannelPool.cpp,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
+F07,DELETE,src/master/Application/Model/ModelIndex.h,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
+F07,DELETE,src/master/Application/Plugin/PluginAvailabilityView.h,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
+F07,DELETE,test/master/unit/FakeWorkerExecutionPort.h,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
+F07,DELETE,test/master/unit/WorkerDirectoryTest.cpp,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
+F07,DELETE,test/master/unit/WorkerRouterTest.cpp,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
+F07,DELETE,test/master/unit/WorkerChannelPoolTest.cpp,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
+F08,MODIFY,docs/remediation/v1.2/progress.md,,记录阶段 Start HEAD、验收结果和 End HEAD
+F08,RENAME,src/master/Job/JobManager.h,src/master/Job/JobService.h,使用明确的业务入口命名
+F08,RENAME,src/master/Job/JobManager.cpp,src/master/Job/JobService.cpp,使用明确的业务入口命名
+F08,RENAME,test/master/unit/JobManagerTest.cpp,test/master/unit/JobServiceTest.cpp,测试名称与最终类一致
+F08,MOVE,src/master/Gateway/HttpGateway.h,src/master/Http/HttpGateway.h,北向 HTTP 独立目录
+F08,MOVE,src/master/Gateway/HttpGateway.cpp,src/master/Http/HttpGateway.cpp,北向 HTTP 独立目录
+F08,ADD,src/master/Runtime/RuntimeDb.h,,增加本机只读运维投影
+F08,ADD,src/master/Runtime/RuntimeDb.cpp,,增加本机只读运维投影
+F08,ADD,test/master/unit/RuntimeDbTest.cpp,,增加本机只读运维投影
+F08,MODIFY,src/master/Job/JobRegistry.h,,Master Core 去 Proto并接入 RuntimeDb
+F08,MODIFY,src/master/Job/JobRegistry.cpp,,Master Core 去 Proto并接入 RuntimeDb
+F08,MODIFY,src/master/Job/JobService.h,,Master Core 去 Proto并接入 RuntimeDb
+F08,MODIFY,src/master/Job/JobService.cpp,,Master Core 去 Proto并接入 RuntimeDb
+F08,MODIFY,src/master/Worker/WorkerService.h,,Master Core 去 Proto并接入 RuntimeDb
+F08,MODIFY,src/master/Worker/WorkerService.cpp,,Master Core 去 Proto并接入 RuntimeDb
+F08,MODIFY,src/master/Worker/WorkerReportRpc.h,,Master Core 去 Proto并接入 RuntimeDb
+F08,MODIFY,src/master/Worker/WorkerReportRpc.cpp,,Master Core 去 Proto并接入 RuntimeDb
+F08,MODIFY,src/master/Http/HttpGateway.h,,Master Core 去 Proto并接入 RuntimeDb
+F08,MODIFY,src/master/Http/HttpGateway.cpp,,Master Core 去 Proto并接入 RuntimeDb
+F08,MODIFY,src/master/MasterApp.h,,Master Core 去 Proto并接入 RuntimeDb
+F08,MODIFY,src/master/MasterApp.cpp,,Master Core 去 Proto并接入 RuntimeDb
+F08,MODIFY,src/master/Protocol/master_http.proto,,Master Core 去 Proto并接入 RuntimeDb
+F08,MODIFY,src/master/CMakeLists.txt,,Master Core 去 Proto并接入 RuntimeDb
+F08,MODIFY,test/master/CMakeLists.txt,,Master Core 去 Proto并接入 RuntimeDb
+F08,MODIFY,test/master/unit/JobRegistryTest.cpp,,Master Core 去 Proto并接入 RuntimeDb
+F08,MODIFY,test/master/unit/JobServiceTest.cpp,,Master Core 去 Proto并接入 RuntimeDb
+F08,MODIFY,test/master/unit/MasterConfigTest.cpp,,Master Core 去 Proto并接入 RuntimeDb
+F08,MODIFY,test/master/integration/MasterHttpServiceTest.cpp,,Master Core 去 Proto并接入 RuntimeDb
+F08,MODIFY,test/master/system/MasterEndToEndTest.cpp,,Master Core 去 Proto并接入 RuntimeDb
+F09,MODIFY,docs/remediation/v1.2/progress.md,,记录阶段 Start HEAD、验收结果和 End HEAD
+F09,MOVE,src/master/MasterApp.h,src/master/App/MasterApp.h,配置和进程生命周期统一放入 App
+F09,MOVE,src/master/MasterApp.cpp,src/master/App/MasterApp.cpp,配置和进程生命周期统一放入 App
+F09,MOVE,src/worker/WorkerApp.h,src/worker/App/WorkerApp.h,配置和进程生命周期统一放入 App
+F09,MOVE,src/worker/WorkerApp.cpp,src/worker/App/WorkerApp.cpp,配置和进程生命周期统一放入 App
+F09,MOVE,src/standalone/StandaloneApp.h,src/standalone/App/StandaloneApp.h,配置和进程生命周期统一放入 App
+F09,MOVE,src/standalone/StandaloneApp.cpp,src/standalone/App/StandaloneApp.cpp,配置和进程生命周期统一放入 App
+F09,MOVE,src/plugins/Host/PluginHostConfig.h,src/plugins/Core/PluginProcessConfig.h,Model/Host 共用进程配置
+F09,MOVE,src/plugins/Host/PluginHostConfig.cpp,src/plugins/Core/PluginProcessConfig.cpp,Model/Host 共用进程配置
+F09,RENAME,test/plugins/unit/PluginHostConfigTest.cpp,test/plugins/unit/PluginProcessConfigTest.cpp,测试共享配置
+F09,ADD,src/master/App/MasterConfig.h,,建立各进程强类型配置和 App
+F09,ADD,src/master/App/MasterConfig.cpp,,建立各进程强类型配置和 App
+F09,ADD,src/worker/App/WorkerConfig.h,,建立各进程强类型配置和 App
+F09,ADD,src/worker/App/WorkerConfig.cpp,,建立各进程强类型配置和 App
+F09,ADD,src/standalone/App/StandaloneConfig.h,,建立各进程强类型配置和 App
+F09,ADD,src/standalone/App/StandaloneConfig.cpp,,建立各进程强类型配置和 App
+F09,ADD,src/plugins/Model/App/ModelHostApp.h,,建立各进程强类型配置和 App
+F09,ADD,src/plugins/Model/App/ModelHostApp.cpp,,建立各进程强类型配置和 App
+F09,ADD,src/plugins/Host/App/PluginHostApp.h,,建立各进程强类型配置和 App
+F09,ADD,src/plugins/Host/App/PluginHostApp.cpp,,建立各进程强类型配置和 App
+F09,ADD,test/plugins/unit/ModelHostAppTest.cpp,,建立各进程强类型配置和 App
+F09,ADD,test/plugins/unit/PluginHostAppTest.cpp,,建立各进程强类型配置和 App
+F09,MODIFY,src/master/App/MasterApp.h,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,src/master/App/MasterApp.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,src/master/MasterMain.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,src/worker/App/WorkerApp.h,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,src/worker/App/WorkerApp.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,src/worker/WorkerMain.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,src/standalone/App/StandaloneApp.h,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,src/standalone/App/StandaloneApp.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,src/standalone/StandaloneMain.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,src/plugins/Core/PluginProcessConfig.h,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,src/plugins/Core/PluginProcessConfig.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,src/plugins/Model/ModelHostMain.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,src/plugins/Host/PluginHostMain.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,config/dcp.yaml,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,src/master/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,src/worker/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,src/standalone/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,src/plugins/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,src/plugins/Model/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,src/plugins/Host/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,test/master/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,test/master/unit/MasterConfigTest.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,test/worker/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,test/worker/unit/WorkerConfigTest.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,test/worker/unit/WorkerAppLifecycleTest.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,test/standalone/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,test/standalone/unit/StandaloneConfigTest.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,test/plugins/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,test/plugins/unit/PluginProcessConfigTest.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,DELETE,src/standalone/StandaloneWorkerExecution.h,,删除 Standalone 本地特殊任务路径
+F09,DELETE,src/standalone/StandaloneWorkerExecution.cpp,,删除 Standalone 本地特殊任务路径
+F09,DELETE,test/standalone/unit/StandaloneWorkerExecutionTest.cpp,,删除 Standalone 本地特殊任务路径
+F10,MODIFY,docs/remediation/v1.2/progress.md,,记录阶段 Start HEAD、验收结果和 End HEAD
+F10,ADD,config/plugins/models/.gitkeep,,增加固定 Plugin 实例配置目录、systemd 和运维测试
+F10,ADD,config/plugins/hosts/.gitkeep,,增加固定 Plugin 实例配置目录、systemd 和运维测试
+F10,ADD,scripts/deploy/systemd/dcp-master.service,,增加固定 Plugin 实例配置目录、systemd 和运维测试
+F10,ADD,scripts/deploy/systemd/dcp-worker.service,,增加固定 Plugin 实例配置目录、systemd 和运维测试
+F10,ADD,scripts/deploy/systemd/dcp-standalone.service,,增加固定 Plugin 实例配置目录、systemd 和运维测试
+F10,ADD,scripts/deploy/systemd/dcp-model@.service,,增加固定 Plugin 实例配置目录、systemd 和运维测试
+F10,ADD,scripts/deploy/systemd/dcp-host@.service,,增加固定 Plugin 实例配置目录、systemd 和运维测试
+F10,ADD,test/scripts/test_dcpctl_status.py,,增加固定 Plugin 实例配置目录、systemd 和运维测试
+F10,ADD,test/scripts/test_start_stop.py,,增加固定 Plugin 实例配置目录、systemd 和运维测试
+F10,MODIFY,scripts/deploy/dcpctl,,收敛部署脚本并统一 dcpctl/前台入口
+F10,MODIFY,scripts/deploy/start.sh,,收敛部署脚本并统一 dcpctl/前台入口
+F10,MODIFY,scripts/deploy/stop.sh,,收敛部署脚本并统一 dcpctl/前台入口
+F10,MODIFY,scripts/deploy/install.sh,,收敛部署脚本并统一 dcpctl/前台入口
+F10,MODIFY,scripts/deploy/uninstall.sh,,收敛部署脚本并统一 dcpctl/前台入口
+F10,MODIFY,scripts/deploy/README.md,,收敛部署脚本并统一 dcpctl/前台入口
+F10,MODIFY,scripts/build/package.sh,,收敛部署脚本并统一 dcpctl/前台入口
+F10,MODIFY,scripts/dev/run-all-plugins.sh,,收敛部署脚本并统一 dcpctl/前台入口
+F10,MODIFY,scripts/dev/run-plugin.sh,,收敛部署脚本并统一 dcpctl/前台入口
+F10,MODIFY,scripts/dev/run-standalone.sh,,收敛部署脚本并统一 dcpctl/前台入口
+F10,MODIFY,docker/scripts/dcp-ctl.sh,,收敛部署脚本并统一 dcpctl/前台入口
+F10,MODIFY,docker/scripts/plugin-entrypoint.sh,,收敛部署脚本并统一 dcpctl/前台入口
+F10,MODIFY,docker/docker-compose.standalone.yml,,收敛部署脚本并统一 dcpctl/前台入口
+F10,MODIFY,test/CMakeLists.txt,,收敛部署脚本并统一 dcpctl/前台入口
+F10,MODIFY,test/scripts/test_package_install.py,,收敛部署脚本并统一 dcpctl/前台入口
+F10,MODIFY,test/scripts/test_model_host_cli.py,,收敛部署脚本并统一 dcpctl/前台入口
+F10,MODIFY,test/scripts/test_plugin_host_cli.py,,收敛部署脚本并统一 dcpctl/前台入口
+F10,MODIFY,test/scripts/test_standalone_e2e.sh,,收敛部署脚本并统一 dcpctl/前台入口
+F10,MODIFY,test/scripts/test_http_e2e.sh,,收敛部署脚本并统一 dcpctl/前台入口
+F10,DELETE,scripts/deploy/dcp-model-ctl,,删除 Shell Plugin 业务、旧 unit 和源码目录运行脚本
+F10,DELETE,scripts/deploy/dcp-plugins,,删除 Shell Plugin 业务、旧 unit 和源码目录运行脚本
+F10,DELETE,scripts/deploy/dcp.service,,删除 Shell Plugin 业务、旧 unit 和源码目录运行脚本
+F10,DELETE,test/scripts/test_dcp_model_ctl.py,,删除 Shell Plugin 业务、旧 unit 和源码目录运行脚本
+F10,DELETE,src/master/run.sh,,删除 Shell Plugin 业务、旧 unit 和源码目录运行脚本
+F10,DELETE,src/worker/run.sh,,删除 Shell Plugin 业务、旧 unit 和源码目录运行脚本
+F11,MODIFY,docs/remediation/v1.2/progress.md,,记录阶段 Start HEAD、验收结果和 End HEAD
+F11,ADD,cmake/DcpWarnings.cmake,,增加统一 warning 和依赖方向门禁
+F11,ADD,scripts/ci/check-target-dependencies.py,,增加统一 warning 和依赖方向门禁
+F11,MOVE,src/common/Protocol/operation_status.proto,src/common/Protocol/Common/operation_status.proto,按协议关系固定 Common 子目录
+F11,MOVE,src/common/Protocol/plugin_descriptor.proto,src/common/Protocol/Common/plugin_descriptor.proto,按协议关系固定 Common 子目录并完成最终字段清理
+F11,MODIFY,src/common/Protocol/MasterWorker/worker_control.proto,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,src/common/Protocol/MasterWorker/worker_execution.proto,,更新 Common Proto import 路径
+F11,MODIFY,src/common/Protocol/WorkerPlugin/plugin_registration.proto,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,src/common/Protocol/WorkerPlugin/plugin_runtime.proto,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,src/worker/Master/MasterSession.cpp,,同步 PluginInstanceSnapshot 字段名原位改名
+F11,MODIFY,src/master/Worker/WorkerReportRpc.cpp,,同步 PluginInstanceSnapshot 字段名原位改名
+F11,MODIFY,test/worker/unit/MasterSessionTest.cpp,,验证字段名原位改名后的 Snapshot 发送
+F11,MODIFY,test/master/unit/WorkerReportRpcTest.cpp,,验证字段名原位改名后的 Snapshot 接收
+F11,MODIFY,src/common/Protocol/PluginDescriptorValidation.h,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,src/common/Protocol/PluginDescriptorValidation.cpp,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,cmake/DcpDependencies.cmake,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,src/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,src/common/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,src/master/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,src/worker/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,src/plugins/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,src/plugins/Model/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,src/plugins/Host/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,src/standalone/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,test/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,test/common/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,test/master/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,test/worker/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,test/plugins/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,test/standalone/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,VERSION,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,conanfile.py,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,scripts/build/package.sh,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,AGENTS.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,CLAUDE.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,CONTEXT.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,src/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,src/common/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,src/master/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,src/worker/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,src/plugins/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,src/standalone/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,scripts/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,scripts/deploy/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,docker/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,docs/architecture.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,docs/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,MODIFY,docs/reference.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
+F11,ADD,docs/release-notes-2.1.1.md,,基于当前已删除旧发布说明的基线创建最终发布说明
+F11,DELETE,src/common/Callback.h,,删除只服务旧 Worker callback 的公共工具
+F11,DELETE,test/common/unit/CallbackTest.cpp,,删除只服务旧 Worker callback 的公共工具
+F12,MODIFY,docs/remediation/v1.2/progress.md,,记录最终验收和补充验收测试；禁止生产代码修改
+F12,MODIFY,docs/release-notes-2.1.1.md,,记录最终验收和补充验收测试；禁止生产代码修改
+F12,MODIFY,test/smoke/SmokeTest.cpp,,记录最终验收和补充验收测试；禁止生产代码修改
+F12,MODIFY,test/scripts/test_dcpctl_status.py,,记录最终验收和补充验收测试；禁止生产代码修改
+F12,MODIFY,test/scripts/test_start_stop.py,,记录最终验收和补充验收测试；禁止生产代码修改
+F12,MODIFY,test/scripts/test_package_install.py,,记录最终验收和补充验收测试；禁止生产代码修改
+F12,MODIFY,test/scripts/test_http_e2e.sh,,记录最终验收和补充验收测试；禁止生产代码修改
+F12,MODIFY,test/scripts/test_standalone_e2e.sh,,记录最终验收和补充验收测试；禁止生产代码修改
