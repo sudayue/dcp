@@ -1,0 +1,254 @@
+# DCP V1.2 最终源码目录
+
+最终 src tracked files：105
+
+```text
+└── src
+    ├── CMakeLists.txt
+    ├── README.md
+    ├── common
+    │   ├── CMakeLists.txt
+    │   ├── Config
+    │   │   ├── YamlReader.cpp
+    │   │   └── YamlReader.h
+    │   ├── Identity
+    │   │   ├── Uuid.cpp
+    │   │   └── Uuid.h
+    │   ├── Log
+    │   │   ├── Log.h
+    │   │   ├── LogConfig.cpp
+    │   │   └── LogConfig.h
+    │   ├── Protocol
+    │   │   ├── Common
+    │   │   │   ├── operation_status.proto
+    │   │   │   └── plugin_descriptor.proto
+    │   │   ├── MasterWorker
+    │   │   │   ├── worker_control.proto
+    │   │   │   └── worker_execution.proto
+    │   │   ├── PluginDescriptorValidation.cpp
+    │   │   ├── PluginDescriptorValidation.h
+    │   │   ├── ProtocolValidation.cpp
+    │   │   ├── ProtocolValidation.h
+    │   │   ├── StructJson.cpp
+    │   │   ├── StructJson.h
+    │   │   └── WorkerPlugin
+    │   │       ├── plugin_registration.proto
+    │   │       └── plugin_runtime.proto
+    │   └── README.md
+    ├── master
+    │   ├── App
+    │   │   ├── MasterApp.cpp
+    │   │   ├── MasterApp.h
+    │   │   ├── MasterConfig.cpp
+    │   │   └── MasterConfig.h
+    │   ├── CMakeLists.txt
+    │   ├── Http
+    │   │   ├── HttpGateway.cpp
+    │   │   └── HttpGateway.h
+    │   ├── Job
+    │   │   ├── JobRegistry.cpp
+    │   │   ├── JobRegistry.h
+    │   │   ├── JobService.cpp
+    │   │   ├── JobService.h
+    │   │   └── JobTypes.h
+    │   ├── MasterMain.cpp
+    │   ├── Protocol
+    │   │   └── master_http.proto
+    │   ├── README.md
+    │   ├── Runtime
+    │   │   ├── RuntimeDb.cpp
+    │   │   └── RuntimeDb.h
+    │   └── Worker
+    │       ├── WorkerReportRpc.cpp
+    │       ├── WorkerReportRpc.h
+    │       ├── WorkerService.cpp
+    │       ├── WorkerService.h
+    │       ├── WorkerTaskClient.cpp
+    │       ├── WorkerTaskClient.h
+    │       └── WorkerTypes.h
+    ├── plugins
+    │   ├── CMakeLists.txt
+    │   ├── Core
+    │   │   ├── PluginExecutor.h
+    │   │   ├── PluginProcessConfig.cpp
+    │   │   ├── PluginProcessConfig.h
+    │   │   ├── PluginRuntime.cpp
+    │   │   ├── PluginRuntime.h
+    │   │   ├── PluginTypes.h
+    │   │   ├── RegistrationSession.cpp
+    │   │   └── RegistrationSession.h
+    │   ├── Host
+    │   │   ├── App
+    │   │   │   ├── PluginHostApp.cpp
+    │   │   │   └── PluginHostApp.h
+    │   │   ├── CMakeLists.txt
+    │   │   ├── Executor
+    │   │   │   ├── HostExecutor.cpp
+    │   │   │   └── HostExecutor.h
+    │   │   └── PluginHostMain.cpp
+    │   ├── IPlugin.h
+    │   ├── Identity
+    │   │   ├── PluginIdentityResolver.cpp
+    │   │   └── PluginIdentityResolver.h
+    │   ├── Model
+    │   │   ├── App
+    │   │   │   ├── ModelHostApp.cpp
+    │   │   │   └── ModelHostApp.h
+    │   │   ├── CMakeLists.txt
+    │   │   ├── Executor
+    │   │   │   ├── ModelExecutor.cpp
+    │   │   │   └── ModelExecutor.h
+    │   │   └── ModelHostMain.cpp
+    │   ├── PluginConstants.h
+    │   ├── README.md
+    │   └── sdk
+    │       └── DcpModelApi.h
+    ├── standalone
+    │   ├── App
+    │   │   ├── StandaloneApp.cpp
+    │   │   ├── StandaloneApp.h
+    │   │   ├── StandaloneConfig.cpp
+    │   │   └── StandaloneConfig.h
+    │   ├── CMakeLists.txt
+    │   ├── README.md
+    │   └── StandaloneMain.cpp
+    └── worker
+        ├── App
+        │   ├── WorkerApp.cpp
+        │   ├── WorkerApp.h
+        │   ├── WorkerConfig.cpp
+        │   └── WorkerConfig.h
+        ├── CMakeLists.txt
+        ├── Master
+        │   ├── MasterSession.cpp
+        │   └── MasterSession.h
+        ├── Plugin
+        │   ├── PluginClient.cpp
+        │   ├── PluginClient.h
+        │   ├── PluginDirectory.cpp
+        │   ├── PluginDirectory.h
+        │   ├── PluginRegistrationRpc.cpp
+        │   ├── PluginRegistrationRpc.h
+        │   ├── PluginService.cpp
+        │   ├── PluginService.h
+        │   └── PluginTypes.h
+        ├── README.md
+        ├── Task
+        │   ├── README.md
+        │   ├── TaskRpc.cpp
+        │   ├── TaskRpc.h
+        │   ├── TaskService.cpp
+        │   ├── TaskService.h
+        │   └── TaskTypes.h
+        └── WorkerMain.cpp
+```
+
+## 完整文件清单
+
+```text
+src/CMakeLists.txt
+src/README.md
+src/common/CMakeLists.txt
+src/common/Config/YamlReader.cpp
+src/common/Config/YamlReader.h
+src/common/Identity/Uuid.cpp
+src/common/Identity/Uuid.h
+src/common/Log/Log.h
+src/common/Log/LogConfig.cpp
+src/common/Log/LogConfig.h
+src/common/Protocol/Common/operation_status.proto
+src/common/Protocol/Common/plugin_descriptor.proto
+src/common/Protocol/MasterWorker/worker_control.proto
+src/common/Protocol/MasterWorker/worker_execution.proto
+src/common/Protocol/PluginDescriptorValidation.cpp
+src/common/Protocol/PluginDescriptorValidation.h
+src/common/Protocol/ProtocolValidation.cpp
+src/common/Protocol/ProtocolValidation.h
+src/common/Protocol/StructJson.cpp
+src/common/Protocol/StructJson.h
+src/common/Protocol/WorkerPlugin/plugin_registration.proto
+src/common/Protocol/WorkerPlugin/plugin_runtime.proto
+src/common/README.md
+src/master/App/MasterApp.cpp
+src/master/App/MasterApp.h
+src/master/App/MasterConfig.cpp
+src/master/App/MasterConfig.h
+src/master/CMakeLists.txt
+src/master/Http/HttpGateway.cpp
+src/master/Http/HttpGateway.h
+src/master/Job/JobRegistry.cpp
+src/master/Job/JobRegistry.h
+src/master/Job/JobService.cpp
+src/master/Job/JobService.h
+src/master/Job/JobTypes.h
+src/master/MasterMain.cpp
+src/master/Protocol/master_http.proto
+src/master/README.md
+src/master/Runtime/RuntimeDb.cpp
+src/master/Runtime/RuntimeDb.h
+src/master/Worker/WorkerReportRpc.cpp
+src/master/Worker/WorkerReportRpc.h
+src/master/Worker/WorkerService.cpp
+src/master/Worker/WorkerService.h
+src/master/Worker/WorkerTaskClient.cpp
+src/master/Worker/WorkerTaskClient.h
+src/master/Worker/WorkerTypes.h
+src/plugins/CMakeLists.txt
+src/plugins/Core/PluginExecutor.h
+src/plugins/Core/PluginProcessConfig.cpp
+src/plugins/Core/PluginProcessConfig.h
+src/plugins/Core/PluginRuntime.cpp
+src/plugins/Core/PluginRuntime.h
+src/plugins/Core/PluginTypes.h
+src/plugins/Core/RegistrationSession.cpp
+src/plugins/Core/RegistrationSession.h
+src/plugins/Host/App/PluginHostApp.cpp
+src/plugins/Host/App/PluginHostApp.h
+src/plugins/Host/CMakeLists.txt
+src/plugins/Host/Executor/HostExecutor.cpp
+src/plugins/Host/Executor/HostExecutor.h
+src/plugins/Host/PluginHostMain.cpp
+src/plugins/IPlugin.h
+src/plugins/Identity/PluginIdentityResolver.cpp
+src/plugins/Identity/PluginIdentityResolver.h
+src/plugins/Model/App/ModelHostApp.cpp
+src/plugins/Model/App/ModelHostApp.h
+src/plugins/Model/CMakeLists.txt
+src/plugins/Model/Executor/ModelExecutor.cpp
+src/plugins/Model/Executor/ModelExecutor.h
+src/plugins/Model/ModelHostMain.cpp
+src/plugins/PluginConstants.h
+src/plugins/README.md
+src/plugins/sdk/DcpModelApi.h
+src/standalone/App/StandaloneApp.cpp
+src/standalone/App/StandaloneApp.h
+src/standalone/App/StandaloneConfig.cpp
+src/standalone/App/StandaloneConfig.h
+src/standalone/CMakeLists.txt
+src/standalone/README.md
+src/standalone/StandaloneMain.cpp
+src/worker/App/WorkerApp.cpp
+src/worker/App/WorkerApp.h
+src/worker/App/WorkerConfig.cpp
+src/worker/App/WorkerConfig.h
+src/worker/CMakeLists.txt
+src/worker/Master/MasterSession.cpp
+src/worker/Master/MasterSession.h
+src/worker/Plugin/PluginClient.cpp
+src/worker/Plugin/PluginClient.h
+src/worker/Plugin/PluginDirectory.cpp
+src/worker/Plugin/PluginDirectory.h
+src/worker/Plugin/PluginRegistrationRpc.cpp
+src/worker/Plugin/PluginRegistrationRpc.h
+src/worker/Plugin/PluginService.cpp
+src/worker/Plugin/PluginService.h
+src/worker/Plugin/PluginTypes.h
+src/worker/README.md
+src/worker/Task/README.md
+src/worker/Task/TaskRpc.cpp
+src/worker/Task/TaskRpc.h
+src/worker/Task/TaskService.cpp
+src/worker/Task/TaskService.h
+src/worker/Task/TaskTypes.h
+src/worker/WorkerMain.cpp
+```

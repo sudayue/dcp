@@ -1,0 +1,33 @@
+# DCP V1.2 整改进度
+
+> 当前唯一执行计划：`docs/remediation/v1.2/plan.md`
+
+| Phase | Status | Start HEAD | End HEAD | Debug | Release | Scope | Tree | Notes |
+|---|---|---|---|---|---|---|---|---|
+| F00 | TODO | 0c750a0a8df9c8c832294c0e595e83dd1dfc5085 | - | - | - | - | - | - |
+| F01 | TODO | - | - | - | - | - | - | - |
+| F02 | TODO | - | - | - | - | - | - | - |
+| F03 | TODO | - | - | - | - | - | - | - |
+| F04 | TODO | - | - | - | - | - | - | - |
+| F05 | TODO | - | - | - | - | - | - | - |
+| F06 | TODO | - | - | - | - | - | - | - |
+| F07 | TODO | - | - | - | - | - | - | - |
+| F08 | TODO | - | - | - | - | - | - | - |
+| F09 | TODO | - | - | - | - | - | - | - |
+| F10 | TODO | - | - | - | - | - | - | - |
+| F11 | TODO | - | - | - | - | - | - | - |
+| F12 | TODO | - | - | - | - | - | - | - |
+
+状态只允许：
+
+```text
+TODO
+DOING
+BLOCKED
+DONE
+ACCEPTED
+```
+
+`Start HEAD` 必须在阶段第一笔修改前记录，并保持为该阶段的固定比较起点。
+`End HEAD` 记录通过全部验收的实现提交；随后允许用一个只修改本进度文件的验收记录提交将阶段标记为 `ACCEPTED`。
+下一阶段的 `Start HEAD` 必须是该验收记录提交的完整 HEAD。
