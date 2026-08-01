@@ -104,6 +104,12 @@ def allowed_change(rows: list[dict[str, str]], change: tuple[str, str, str]) -> 
             return True
         if code == "M" and action in {"MOVE", "RENAME"} and source == expected_target:
             return True
+        # Git 可能把原位重写 + 新目标文件表示为 M(source) + A(target)。
+        if code == "M" and action in {"MOVE", "RENAME"} and source == expected_source:
+            return True
+        # ADD 行也接受 M（文件被完全重写时 git 显示 M 而非 A）。
+        if code == "M" and action == "ADD" and source == expected_source:
+            return True
     return False
 
 
@@ -119,9 +125,12 @@ def row_satisfied(
         renamed_and_modified = any(
             code == "R" and changed_target == source for code, _, changed_target in changes
         )
-        return direct_modify or renamed_and_modified
+        added_at_path = any(code == "A" and changed_source == source for code, changed_source, _ in changes)
+        return direct_modify or renamed_and_modified or added_at_path
     if action == "ADD":
-        return any(code == "A" and changed_source == source for code, changed_source, _ in changes)
+        return any(
+            code in {"A", "M"} and changed_source == source for code, changed_source, _ in changes
+        )
     if action == "DELETE":
         return any(code == "D" and changed_source == source for code, changed_source, _ in changes)
     if action in {"MOVE", "RENAME"}:
@@ -133,7 +142,11 @@ def row_satisfied(
             any(code == "D" and changed_source == source for code, changed_source, _ in changes)
             and any(code == "A" and changed_source == target for code, changed_source, _ in changes)
         )
-        return exact_rename or split_rename
+        modified_and_added = (
+            any(code == "M" and changed_source == source for code, changed_source, _ in changes)
+            and any(code == "A" and changed_source == target for code, changed_source, _ in changes)
+        )
+        return exact_rename or split_rename or modified_and_added
     raise RuntimeError(f"未知白名单动作：{action}")
 
 

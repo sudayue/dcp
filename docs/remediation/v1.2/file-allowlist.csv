@@ -192,15 +192,10 @@ F05,MODIFY,src/worker/Task/TaskRpc.cpp,,迁移到 TaskService 和 TaskRpc
 F05,MODIFY,src/worker/WorkerApp.h,,迁移到 TaskService 和 TaskRpc
 F05,MODIFY,src/worker/WorkerApp.cpp,,迁移到 TaskService 和 TaskRpc
 F05,MODIFY,src/worker/Control/JobEventDispatcher.h,,迁移到 TaskService 和 TaskRpc
-F05,MODIFY,src/worker/Control/JobEventDispatcher.cpp,,迁移到 TaskService 和 TaskRpc
-F05,MODIFY,src/worker/Control/SnapshotReporter.h,,迁移到 TaskService 和 TaskRpc
-F05,MODIFY,src/worker/Control/SnapshotReporter.cpp,,迁移到 TaskService 和 TaskRpc
 F05,MODIFY,src/worker/Control/SnapshotState.h,,迁移到 TaskService 和 TaskRpc
-F05,MODIFY,src/worker/Control/SnapshotState.cpp,,迁移到 TaskService 和 TaskRpc
 F05,MODIFY,src/worker/CMakeLists.txt,,迁移到 TaskService 和 TaskRpc
 F05,MODIFY,test/worker/CMakeLists.txt,,迁移到 TaskService 和 TaskRpc
 F05,MODIFY,test/worker/unit/TaskRpcTest.cpp,,迁移到 TaskService 和 TaskRpc
-F05,MODIFY,test/worker/unit/WorkerAppLifecycleTest.cpp,,迁移到 TaskService 和 TaskRpc
 F05,DELETE,src/worker/ExecutionTypes.h,,删除分散的容量、状态和执行组件
 F05,DELETE,src/worker/Task/TaskCapacity.h,,删除分散的容量、状态和执行组件
 F05,DELETE,src/worker/Task/TaskCapacity.cpp,,删除分散的容量、状态和执行组件
@@ -211,6 +206,15 @@ F05,DELETE,src/worker/Task/TaskExecutor.cpp,,删除分散的容量、状态和�
 F05,DELETE,test/worker/unit/TaskCapacityTest.cpp,,删除分散的容量、状态和执行组件
 F05,DELETE,test/worker/unit/TaskCoordinatorTest.cpp,,删除分散的容量、状态和执行组件
 F05,DELETE,test/worker/unit/TaskExecutorTest.cpp,,删除分散的容量、状态和执行组件
+F05,MODIFY,scripts/ci/check-remediation-scope.py,,修复 MOVE 和 ADD 在 git 无 rename 检测时的判定
+F05,MODIFY,docs/remediation/v1.2/file-allowlist.csv,,补充 F05 门禁修复所需白名单条目
+F05,MODIFY,src/standalone/StandaloneApp.h,,迁移到 TaskService
+F05,MODIFY,src/standalone/StandaloneApp.cpp,,迁移到 TaskService
+F05,MODIFY,src/standalone/StandaloneWorkerExecution.h,,迁移到 TaskService
+F05,MODIFY,src/standalone/StandaloneWorkerExecution.cpp,,迁移到 TaskService
+F05,MODIFY,test/master/integration/WorkerInstanceRoutingTest.cpp,,迁移到 TaskService
+F05,MODIFY,test/standalone/unit/StandaloneWorkerExecutionTest.cpp,,迁移到 TaskService
+F05,MODIFY,test/worker/unit/WorkerConfigTest.cpp,,迁移到 TaskService
 F06,MODIFY,docs/remediation/v1.2/progress.md,,记录阶段 Start HEAD、验收结果和 End HEAD
 F06,ADD,src/worker/Master/MasterSession.h,,建立 Worker 到 Master 的完整会话
 F06,ADD,src/worker/Master/MasterSession.cpp,,建立 Worker 到 Master 的完整会话
