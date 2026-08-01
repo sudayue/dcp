@@ -3,144 +3,130 @@
 # DCP 停止脚本（dcpctl 内部调用，也可直接使用）
 # =============================================================================
 #
-# 三层清理策略（由精确到模糊）：
-#   1. PID 文件 → .run/dcp-supervisor.pid（daemon supervisor）
-#                  plugins/models/run/supervisor.pid（ModelHost supervisor）
-#      先 SIGTERM 等 15s 优雅退出，超时 SIGKILL，最后删 PID 文件
-#   2. systemctl → 如果 systemd 管理 dcp.service，优先走 systemctl stop
-#   3. pkill     → 兜底扫残留进程（处理非 daemon 模式 / PID 文件丢失）
+# 纯 PID 文件策略：
+#   1. 读取纯数字 PID
+#   2. 验证 /proc/<pid>/exe 匹配预期二进制（可选，不匹配仍继续）
+#   3. SIGTERM
+#   4. 等待（带超时）
+#   5. 超时则 SIGKILL
+#   6. 删除 PID 文件
+#
+# 不使用 pgrep/pkill。
 #
 # 用法:
-#   stop.sh [all]          停止所有 DCP 进程（默认）
-#   stop.sh standalone     仅停止 Standalone
-#   stop.sh master         仅停止 Master
-#   stop.sh worker         仅停止 Worker
-#
+#   stop.sh standalone|master|worker
+#   stop.sh plugin <name> [expected_binary]
+# =============================================================================
+
 set -euo pipefail
 
-# --help
-if [[ "${1:-}" == "-h" ]] || [[ "${1:-}" == "--help" ]]; then
-    cat <<'EOF'
-用法: dcpctl stop [服务名]
+# ------------------------------------------------------------------
+# 自检测安装位置
+# ------------------------------------------------------------------
+PREFIX="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 
-停止 DCP 进程。指定服务名则仅停止对应服务。
+RUN_DIR="${PREFIX}/run"
 
-服务名:
-  (无参数)    停止所有 DCP 进程
-  standalone  仅停止 Standalone
-  master      仅停止 Master
-  worker      仅停止 Worker
+# ------------------------------------------------------------------
+# 参数解析
+# ------------------------------------------------------------------
+TARGET="${1:-}"
+ARG2="${2:-}"
+ARG3="${3:-}"
 
-示例:
-  dcpctl stop                # 停止全部
-  dcpctl standalone stop     # 仅停止 Standalone
-EOF
-    exit 0
+if [[ -z "${TARGET}" ]]; then
+    echo "用法: stop.sh standalone|master|worker" >&2
+    echo "      stop.sh plugin <name> [expected_binary]" >&2
+    exit 1
 fi
 
-PREFIX="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-TARGET="${1:-all}"
+# ------------------------------------------------------------------
+# 停止超时（秒）
+# ------------------------------------------------------------------
+STOP_TIMEOUT="${DCP_STOP_TIMEOUT:-15}"
 
 # ------------------------------------------------------------------
-# 辅助函数
+# 核心停止逻辑
 # ------------------------------------------------------------------
+# 参数: pid_file  label  [expected_binary_name]
+_stop_by_pidfile() {
+    local pid_file="$1"
+    local label="$2"
+    local expected_binary="${3:-}"
 
-# 通过 PID 文件停止进程（无 PID 文件时静默跳过，避免 set -e 触发退出）
-# 参数: pid_file  label
-_kill_by_pidfile() {
-    local pid_file="$1" label="$2"
-    if [[ ! -f "$pid_file" ]]; then
+    if [[ ! -f "${pid_file}" ]]; then
+        echo "[stop.sh] ${label}: PID 文件不存在，无需停止"
         return 0
     fi
+
     local pid
-    pid=$(head -1 "$pid_file")
-    if [[ -z "$pid" ]] || ! kill -0 "$pid" 2>/dev/null; then
-        rm -f "$pid_file"
+    pid="$(head -1 "${pid_file}" 2>/dev/null | tr -d '[:space:]')"
+
+    # 验证 PID 为纯数字
+    if [[ ! "${pid}" =~ ^[0-9]+$ ]]; then
+        echo "[stop.sh] ${label}: PID 文件内容无效 (${pid})，清理"
+        rm -f "${pid_file}"
         return 0
     fi
-    echo "  停止 ${label} (pid=${pid})..."
-    kill -TERM "$pid" 2>/dev/null || true
-    # 等待优雅退出
+
+    # 检查进程是否存活
+    if ! kill -0 "${pid}" 2>/dev/null; then
+        echo "[stop.sh] ${label}: 进程 (pid=${pid}) 已不存在，清理 PID 文件"
+        rm -f "${pid_file}"
+        return 0
+    fi
+
+    # 验证 /proc/<pid>/exe 是否匹配预期二进制（防止 PID 复用误杀）
+    if [[ -n "${expected_binary}" ]] && [[ -L "/proc/${pid}/exe" ]]; then
+        local actual_binary
+        actual_binary="$(readlink "/proc/${pid}/exe" 2>/dev/null || true)"
+        if [[ -n "${actual_binary}" ]] && [[ "$(basename "${actual_binary}")" != "${expected_binary}" ]]; then
+            echo "[stop.sh] ${label}: PID 复用 detected — pid=${pid} 对应 $(basename "${actual_binary}")，非预期 ${expected_binary}，拒绝误杀"
+            rm -f "${pid_file}"
+            return 0
+        fi
+    fi
+
+    # 发送 SIGTERM
+    echo "[stop.sh] ${label}: 发送 SIGTERM (pid=${pid})"
+    kill -TERM "${pid}" 2>/dev/null || true
+
+    # 等待进程退出
     local waited=0
-    while kill -0 "$pid" 2>/dev/null && [[ $waited -lt 30 ]]; do
-        sleep 0.5
+    while kill -0 "${pid}" 2>/dev/null && [[ ${waited} -lt ${STOP_TIMEOUT} ]]; do
+        sleep 1
         waited=$((waited + 1))
     done
-    kill -KILL "$pid" 2>/dev/null || true
-    rm -f "$pid_file"
-    echo "  ${label} 已停止"
-    return 0
-}
 
-# ------------------------------------------------------------------
-# 清理 daemon supervisor（start.sh --daemon 写入）
-# ------------------------------------------------------------------
-_stop_supervisor() {
-    _kill_by_pidfile "${PREFIX}/.run/dcp-supervisor.pid" "supervisor"
-}
-
-# ------------------------------------------------------------------
-# 清理插件 supervisor（dcp-plugins start --daemon 写入）
-# ------------------------------------------------------------------
-_stop_watchdog() {
-    _kill_by_pidfile "${PREFIX}/plugins/models/run/supervisor.pid" "model-supervisor"
-}
-
-# ------------------------------------------------------------------
-# pkill 兜底
-# ------------------------------------------------------------------
-_pkill_dcp() {
-    local pattern="$1"
-    local label="$2"
-    local pids
-    pids=$(pgrep -f "$pattern" 2>/dev/null || true)
-    if [[ -n "$pids" ]]; then
-        echo "  停止残留 ${label} 进程: $pids"
-        # shellcheck disable=SC2086
-        kill -TERM $pids 2>/dev/null || true
-        sleep 1
-        # shellcheck disable=SC2086
-        kill -KILL $pids 2>/dev/null || true
+    # 超时则 SIGKILL
+    if kill -0 "${pid}" 2>/dev/null; then
+        echo "[stop.sh] ${label}: 超时 (${STOP_TIMEOUT}s)，发送 SIGKILL"
+        kill -KILL "${pid}" 2>/dev/null || true
+        sleep 0.5
     fi
+
+    # 删除 PID 文件
+    rm -f "${pid_file}"
+    echo "[stop.sh] ${label}: 已停止"
+    return 0
 }
 
 # ------------------------------------------------------------------
 # 入口
 # ------------------------------------------------------------------
-
-echo "=== DCP 停止 ==="
-
 case "${TARGET}" in
-    all)
-        # 如果 systemd 正在管理这些服务，优先使用 systemctl 优雅停止
-        if command -v systemctl &>/dev/null; then
-            systemctl stop dcp.service 2>/dev/null || true
+    standalone|master|worker)
+        _stop_by_pidfile "${RUN_DIR}/${TARGET}.pid" "${TARGET}" "dcp_${TARGET}"
+        ;;
+    plugin)
+        if [[ -z "${ARG2}" ]]; then
+            echo "错误: stop.sh plugin 需要指定插件名" >&2
+            exit 1
         fi
-
-        # 清理 daemon 模式的 supervisor / watchdog
-        _stop_supervisor
-        _stop_watchdog
-
-        # 兜底：pkill 杀所有 DCP 进程（含直接启动的、未被 PID 文件覆盖的）
-        _pkill_dcp "${PREFIX}/bin/dcp_" "dcp"
-
-        _pkill_dcp "${PREFIX}/plugins/models/bin/dcp_model_host" "dcp-model-host"
-        echo "DCP 已停止"
-        ;;
-    standalone)
-        _stop_supervisor
-        _pkill_dcp "${PREFIX}/bin/dcp_standalone" "standalone"
-        ;;
-    master)
-        _stop_supervisor
-        _pkill_dcp "${PREFIX}/bin/dcp_master" "master"
-        ;;
-    worker)
-        _stop_supervisor
-        _pkill_dcp "${PREFIX}/bin/dcp_worker" "worker"
+        _stop_by_pidfile "${RUN_DIR}/plugins/${ARG2}.pid" "plugin/${ARG2}" "${ARG3}"
         ;;
     *)
-        echo "错误: 未知服务 '${TARGET}'（支持: all, standalone, master, worker）" >&2
+        echo "错误: 未知目标 '${TARGET}'（支持: standalone, master, worker, plugin）" >&2
         exit 1
         ;;
 esac

@@ -1,0 +1,38 @@
+[Unit]
+Description=DCP Model Plugin Instance %i
+Documentation=https://github.com/your-org/dcp
+After=network.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@DCP_USER@
+Group=@DCP_GROUP@
+WorkingDirectory=@PREFIX@
+Environment="LD_LIBRARY_PATH=@PREFIX@/lib"
+
+# 模板单元：dcp-model@<name>.service 启动 conf/plugins/models/<name>.yaml 描述的实例。
+# dcpctl --foreground 读取实例配置并前台 exec dcp_model_host，systemd 负责守护。
+ExecStart=@PREFIX@/bin/dcpctl start plugin %i --foreground
+
+# 停止：dcpctl 按 PID 文件 + /proc/exe 校验停止实例。
+ExecStop=@PREFIX@/bin/dcpctl stop plugin %i
+
+Restart=always
+RestartSec=5s
+StartLimitBurst=5
+StartLimitInterval=60s
+
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dcp-model-%i
+
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

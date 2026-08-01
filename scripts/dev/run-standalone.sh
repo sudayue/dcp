@@ -83,32 +83,11 @@ fi
 mkdir -p "${ROOT_DIR}/runtime/logs"
 
 # ------------------------------------------------------------------
-# 7. 启动（异常崩溃自动重启，DCP_NO_AUTO_RESTART=1 禁用）
+# 7. 启动（前台运行，重启由 systemd 或调用方负责）
 # ------------------------------------------------------------------
 echo ""
 echo "  binary: ${STANDALONE_BIN}"
 echo "  CWD:    $(pwd)"
 echo ""
 
-MAX_RESTART="${DCP_MAX_RESTART:-5}"
-BASE_DELAY="${DCP_RESTART_DELAY_S:-1}"
-restart_count=0
-
-while true; do
-    "${STANDALONE_BIN}" "${EXTRA_ARGS[@]}"
-    rc=$?
-    if [[ "${DCP_NO_AUTO_RESTART:-0}" == "1" ]]; then
-        echo "[run-standalone] exited with rc=${rc}, auto-restart disabled"; exit ${rc}
-    fi
-    if [[ ${rc} -eq 0 ]] || [[ ${rc} -eq 130 ]] || [[ ${rc} -eq 143 ]]; then
-        echo "[run-standalone] exited with rc=${rc}, clean shutdown"; exit ${rc}
-    fi
-    restart_count=$((restart_count + 1))
-    if [[ ${restart_count} -gt ${MAX_RESTART} ]]; then
-        echo "[run-standalone] crashed ${restart_count} times, giving up"; exit ${rc}
-    fi
-    delay=$((BASE_DELAY * (2 ** (restart_count - 1))))
-    [[ ${delay} -gt 60 ]] && delay=60
-    echo "[run-standalone] crashed (rc=${rc}), restarting in ${delay}s (${restart_count}/${MAX_RESTART})"
-    sleep ${delay}
-done
+exec "${STANDALONE_BIN}" "${EXTRA_ARGS[@]}"

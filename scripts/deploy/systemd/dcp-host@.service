@@ -1,5 +1,5 @@
 [Unit]
-Description=DCP Service
+Description=DCP Host Plugin Instance %i
 Documentation=https://github.com/your-org/dcp
 After=network.target network-online.target
 Wants=network-online.target
@@ -11,26 +11,24 @@ Group=@DCP_GROUP@
 WorkingDirectory=@PREFIX@
 Environment="LD_LIBRARY_PATH=@PREFIX@/lib"
 
-# 启动：start.sh 在前台管理核心进程与 ModelHost 生命周期，systemd 作为外层守护。
-ExecStart=@PREFIX@/bin/start.sh @DCP_MODE@
+# 模板单元：dcp-host@<name>.service 启动 conf/plugins/hosts/<name>.yaml 描述的实例。
+# dcpctl --foreground 读取实例配置并前台 exec dcp_plugin_host，systemd 负责守护。
+ExecStart=@PREFIX@/bin/dcpctl start plugin %i --foreground
 
-# 停止：SIGTERM → start.sh trap 杀 dcp 子进程 → EXIT trap 清理插件
-# systemctl stop 直接生效，无需额外 ExecStop
+ExecStop=@PREFIX@/bin/dcpctl stop plugin %i
 
-# dcpctl supervisor 自身崩溃由 systemd 兜底（双层守护）
 Restart=always
 RestartSec=5s
 StartLimitBurst=5
 StartLimitInterval=60s
 
-# 信号：先 SIGTERM 优雅退出，超时后 SIGKILL 清理 cgroup 残留
 KillMode=mixed
 KillSignal=SIGTERM
 TimeoutStopSec=30s
 
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=dcp
+SyslogIdentifier=dcp-host-%i
 
 NoNewPrivileges=true
 PrivateTmp=true

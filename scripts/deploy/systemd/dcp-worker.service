@@ -1,0 +1,34 @@
+[Unit]
+Description=DCP Worker
+Documentation=https://github.com/your-org/dcp
+After=network.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@DCP_USER@
+Group=@DCP_GROUP@
+WorkingDirectory=@PREFIX@
+Environment="LD_LIBRARY_PATH=@PREFIX@/lib"
+
+# start.sh --foreground 前台 exec dcp_worker，systemd 直接管理进程生命周期。
+ExecStart=@PREFIX@/bin/start.sh worker --foreground
+
+Restart=always
+RestartSec=5s
+StartLimitBurst=5
+StartLimitInterval=60s
+
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dcp-worker
+
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

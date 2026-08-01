@@ -229,6 +229,8 @@ install_from_build_tree() {
     mkdir -p "${PREFIX}/plugins/models"/{bin,installed,logs,run}
 
     make_dir "${PREFIX}/data"
+    make_dir "${PREFIX}/config/plugins/models"
+    make_dir "${PREFIX}/config/plugins/hosts"
 
     # --- 二进制 ---
     info "--- 二进制 ---"
@@ -245,7 +247,6 @@ install_from_build_tree() {
             install_file "${BUILD_DIR}/bin/dcp_model_host" "${PREFIX}/plugins/models/bin/dcp_model_host" "755"
             ;;
     esac
-    install_file "${ROOT_DIR}/scripts/deploy/dcp-model-ctl" "${PREFIX}/plugins/models/bin/dcp-model-ctl" "755"
 
     # 新安装从受审 SQL 生成权威数据库；升级时迁移并保留现场记录。
     if [[ -e "${PREFIX}/data/plugin.db" ]]; then
@@ -325,7 +326,7 @@ install_from_build_tree() {
 
     # --- 启停脚本（两种模式通用） ---
     info "--- 启停脚本 ---"
-    for util in start.sh stop.sh dcpctl dcp-plugins; do
+    for util in start.sh stop.sh dcpctl; do
         local src="${ROOT_DIR}/scripts/deploy/${util}"
         if [[ -f "${src}" ]]; then
             install_file "${src}" "${PREFIX}/bin/${util}" "755"
@@ -338,19 +339,22 @@ install_from_build_tree() {
     make_dir "${PREFIX}/systemd"
     # 检测运行用户：sudo 场景取 SUDO_USER，否则取当前用户
     local svc_user="${SUDO_USER:-$(whoami)}"
-    local svc_group="$(id -gn "${svc_user}")"
-    for unit in dcp.service; do
-        local src="${ROOT_DIR}/scripts/deploy/${unit}"
-        if [[ -f "${src}" ]]; then
-            local dst="${PREFIX}/systemd/${unit}"
-            local dcp_mode="${INSTALL_MODE}"
+    local svc_group
+    svc_group="$(id -gn "${svc_user}")"
+    local systemd_src_dir="${ROOT_DIR}/scripts/deploy/systemd"
+    if [[ -d "${systemd_src_dir}" ]]; then
+        for unit in "${systemd_src_dir}"/*.service; do
+            [[ -f "${unit}" ]] || continue
+            local unit_name
+            unit_name="$(basename "${unit}")"
+            # 替换占位符后安装，确保单元文件可直接被 systemd 加载。
             sed -e "s|@PREFIX@|${PREFIX}|g" \
                 -e "s|@DCP_USER@|${svc_user}|g" \
                 -e "s|@DCP_GROUP@|${svc_group}|g" \
-                -e "s|@DCP_MODE@|${dcp_mode}|g" \
-                "${src}" > "${dst}"
-        fi
-    done
+                "${unit}" > "${PREFIX}/systemd/${unit_name}"
+            info "  ${unit_name}"
+        done
+    fi
 
     # --- dcpctl 统一入口 ---
     info "--- dcpctl 统一入口 ---"
@@ -549,10 +553,15 @@ register_systemd() {
     systemctl daemon-reload
     info "  systemctl daemon-reload"
 
-    for unit in "${PREFIX}"/systemd/*.service; do
-        [[ -f "${unit}" ]] || continue
-        local name
-        name="$(basename "${unit}")"
+    # 仅 enable 与安装模式匹配的核心单元；模板单元（dcp-model@ / dcp-host@）
+    # 需要实例名，由运维按需 enable（如 systemctl enable dcp-model@bellhop）。
+    local -a enable_units=()
+    case "${INSTALL_MODE}" in
+        standalone)   enable_units=("dcp-standalone.service") ;;
+        distributed)  enable_units=("dcp-master.service" "dcp-worker.service") ;;
+    esac
+    for name in "${enable_units[@]}"; do
+        [[ -f "/etc/systemd/system/${name}" ]] || continue
         systemctl enable "${name}"
         info "  systemctl enable ${name}"
     done
@@ -574,33 +583,44 @@ print_summary() {
     echo ""
     echo "  运维命令 (dcpctl):"
     echo ""
-    echo "    dcpctl start standalone    # 启动 Standalone"
-    echo "    dcpctl start master        # 启动 Master"
-    echo "    dcpctl start worker        # 启动 Worker"
-    echo "    dcpctl stop                # 停止所有进程"
-    echo "    dcpctl plugins status      # 查看插件状态"
-    echo "    dcpctl uninstall --force   # 卸载 DCP"
-    echo "    dcpctl --help              # 查看完整帮助"
+    echo "    dcpctl start standalone        # 启动 Standalone"
+    echo "    dcpctl start master            # 启动 Master"
+    echo "    dcpctl start worker            # 启动 Worker"
+    echo "    dcpctl start plugin <name>     # 启动插件实例"
+    echo "    dcpctl stop standalone         # 停止指定服务"
+    echo "    dcpctl status                  # 查看全部状态"
+    echo "    dcpctl status plugins          # 查看插件状态"
+    echo "    dcpctl uninstall --force       # 卸载 DCP"
+    echo "    dcpctl --help                  # 查看完整帮助"
     echo ""
+
+    # 按安装模式给出对应的 systemd 单元名。
+    local core_unit="dcp-standalone"
+    [[ "${INSTALL_MODE}" == "distributed" ]] && core_unit="dcp-master dcp-worker"
 
     if ${SYSTEMD_REGISTERED:-false}; then
         echo "  systemd: 已自动注册并 enable，启动命令:"
         echo ""
-        echo "    sudo systemctl start dcp"
+        for _u in ${core_unit}; do
+            echo "    sudo systemctl start ${_u}"
+        done
         echo ""
         echo "  常用 systemd 命令:"
-        echo "    systemctl status dcp"
-        echo "    journalctl -u dcp -f"
+        echo "    systemctl status ${core_unit%% *}"
+        echo "    journalctl -u ${core_unit%% *} -f"
+        echo "    sudo systemctl enable --now dcp-model@<name>   # 插件实例"
     else
         echo "  systemd 启用方式:"
         echo ""
         echo "    sudo cp ${PREFIX}/systemd/*.service /etc/systemd/system/"
         echo "    sudo systemctl daemon-reload"
-        echo "    sudo systemctl enable --now dcp"
+        for _u in ${core_unit}; do
+            echo "    sudo systemctl enable --now ${_u}"
+        done
         echo ""
         echo "  常用 systemd 命令:"
-        echo "    systemctl status dcp"
-        echo "    journalctl -u dcp -f"
+        echo "    systemctl status ${core_unit%% *}"
+        echo "    journalctl -u ${core_unit%% *} -f"
     fi
 }
 

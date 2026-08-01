@@ -42,24 +42,29 @@ scripts/
 |------|------|------|
 | `install.sh` | 安装到父前缀下的 `dcp/`（从构建树或 tarball） | `./install.sh --prefix /opt` |
 | `uninstall.sh` | 根据安装清单卸载 | `./uninstall.sh --prefix /opt/dcp` |
-| `start.sh` | 启动脚本（自检测位置、预解压、Standalone 自动重启） | `$PREFIX/bin/start.sh s` |
-| `stop.sh` | 停止脚本 | `$PREFIX/bin/stop.sh` |
-| `dcp-plugins` | 插件批量管理（start/stop/status/watch） | `/opt/dcp/bin/dcp-plugins {start\|stop\|status\|restart\|watch}` |
+| `dcpctl` | 统一运维入口（薄封装） | `dcpctl start\|stop\|restart\|status` |
+| `start.sh` | 启动脚本（写 PID 文件） | `$PREFIX/bin/start.sh standalone` |
+| `stop.sh` | 停止脚本（PID 文件策略） | `$PREFIX/bin/stop.sh standalone` |
+| `systemd/` | systemd 服务单元文件 | 见 deploy/README.md |
 
 ### 典型流程
 
 ```bash
 # 目标机上
-tar xzf start.sh-x.x.x-release-x86_64.tar.gz
-cd start.sh-x.x.x-release-x86_64
+tar xzf dcp-standalone-x.x.x-release-x86_64.tar.gz
+cd dcp-standalone-x.x.x-release-x86_64
 sudo ./install.sh --prefix /opt
 
-# 放入已审核并解压的模型包
-cp -a my-model /opt/dcp/plugins/models/installed/
-
 # 启动
-/opt/dcp/bin/dcp-plugins verify       # 离线校验 plugin_id 与动态库
-/opt/dcp/bin/start.sh standalone      # Standalone 与 ModelHost 统一生命周期
+dcpctl start standalone
+
+# 查看状态
+dcpctl status
+
+# systemd 方式（生产推荐）
+sudo cp /opt/dcp/systemd/dcp-standalone.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now dcp-standalone
 ```
 
 ---
@@ -102,9 +107,9 @@ build/package.sh ──tar.gz──►  deploy/ ──► /opt/dcp/bin/
        │                         │
        │                    ┌────┴────┐
        ▼                    │         │
-dev/run-*.sh           start.sh    dcp-plugins
+dev/run-*.sh           dcpctl    systemd/
        │                    │              │
-       │                    │    start/stop/status/verify
+       │                    │    start/stop/status
        ▼                    ▼
   源码树直接运行          安装后生产运行
 ```

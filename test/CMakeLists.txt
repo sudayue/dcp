@@ -11,11 +11,17 @@ if(DCP_PYTHON3_EXECUTABLE)
     )
     set_tests_properties(dcp_scripts_plugin_db_test PROPERTIES TIMEOUT 60)
     add_test(
-        NAME dcp_scripts_model_ctl_test
+        NAME dcp_scripts_dcpctl_status_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/test/scripts/test_dcp_model_ctl.py
+                ${PROJECT_SOURCE_DIR}/test/scripts/test_dcpctl_status.py
     )
-    set_tests_properties(dcp_scripts_model_ctl_test PROPERTIES TIMEOUT 30)
+    set_tests_properties(dcp_scripts_dcpctl_status_test PROPERTIES TIMEOUT 30)
+    add_test(
+        NAME dcp_scripts_start_stop_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/test/scripts/test_start_stop.py
+    )
+    set_tests_properties(dcp_scripts_start_stop_test PROPERTIES TIMEOUT 30)
     add_test(
         NAME dcp_scripts_package_install_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE}

@@ -23,10 +23,10 @@ services:
     volumes:
       # 配置文件（只读挂载，端口等配置以此文件为准）
       - ./config/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro
-      # 插件目录（读写挂载，支持 ZIP 自动解压和热加载）
+      # 插件固定配置目录（只读挂载）
+      - ./config/plugins:/opt/dcp/config/plugins:ro
+      # 插件目录（读写挂载）
       - ./runtime/plugins:/opt/dcp/plugins:rw
-      # ZIP 插件包目录（读写挂载，inotify 监控自动加载）
-      - ./runtime/plugin_zips:/opt/dcp/plugin_zips:rw
       # 日志持久化
       - dcp-logs:/opt/dcp/logs
       # 时区（使用宿主机时区）

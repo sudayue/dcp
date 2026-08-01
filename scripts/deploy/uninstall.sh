@@ -111,12 +111,15 @@ uninstall() {
     # === 停止服务 ===
     if command -v systemctl &>/dev/null; then
         echo "停止 systemd 服务..."
-        systemctl stop dcp-plugins.service 2>/dev/null || true
-        systemctl stop dcp-standalone.service 2>/dev/null || true
-        systemctl disable dcp-plugins.service 2>/dev/null || true
-        systemctl disable dcp-standalone.service 2>/dev/null || true
-        rm -f /etc/systemd/system/dcp-standalone.service 2>/dev/null || true
-        rm -f /etc/systemd/system/dcp-plugins.service 2>/dev/null || true
+        for unit in dcp-master dcp-worker dcp-standalone; do
+            systemctl stop "${unit}.service" 2>/dev/null || true
+            systemctl disable "${unit}.service" 2>/dev/null || true
+            rm -f "/etc/systemd/system/${unit}.service" 2>/dev/null || true
+        done
+        # 模板单元（插件实例）
+        for unit in "dcp-model@" "dcp-host@"; do
+            rm -f "/etc/systemd/system/${unit}.service" 2>/dev/null || true
+        done
         systemctl daemon-reload 2>/dev/null || true
     fi
 

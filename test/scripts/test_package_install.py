@@ -24,6 +24,8 @@ FORBIDDEN_NAMES = {
     "dcp_plugin_host",
     "dcp_model_manager",
     "model-manager-ctl",
+    "dcp-model-ctl",
+    "dcp-plugins",
     "demo_model",
 }
 
@@ -73,7 +75,6 @@ class PackageInstallTest(unittest.TestCase):
             self.assertIn(f"bin/{binary}", member_strings)
         self.assertIn("data/plugin.db", member_strings)
         self.assertIn("plugins/models/bin/dcp_model_host", member_strings)
-        self.assertIn("plugins/models/bin/dcp-model-ctl", member_strings)
         self.assertIn("migrate-plugin-db.py", member_strings)
         self.assertIn("migrations/002_to_003.sql", member_strings)
         self.assertIn("plugins/models/installed", member_strings)

@@ -183,11 +183,6 @@ do_start() {
             fi
         fi
 
-        # 确保端口不冲突
-        while ss -tlnp 2>/dev/null | grep -q ":${port} " || netstat -tlnp 2>/dev/null | grep -q ":${port} "; do
-            port=$((port + 1))
-        done
-
         local log_file="${LOG_DIR}/${name}.log"
 
         echo "  [$((started + 1))] Starting ${name} on port ${port} (type=${ptype})..."

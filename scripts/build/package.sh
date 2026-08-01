@@ -142,14 +142,6 @@ package_scripts() {
         echo "  dcpctl"
     fi
 
-    # --- 插件管理脚本 ---
-    local PLUGINS_SRC="${ROOT_DIR}/scripts/deploy/dcp-plugins"
-    if [[ -f "${PLUGINS_SRC}" ]]; then
-        cp "${PLUGINS_SRC}" "${STAGE_DIR}/bin/"
-        chmod +x "${STAGE_DIR}/bin/dcp-plugins"
-        echo "  dcp-plugins"
-    fi
-
     # --- 启停脚本 ---
     for util in start.sh stop.sh; do
         local src="${ROOT_DIR}/scripts/deploy/${util}"
@@ -181,13 +173,14 @@ package_scripts() {
 
     # --- systemd 服务文件 ---
     mkdir -p "${STAGE_DIR}/systemd"
-    for unit in dcp.service; do
-        local src="${ROOT_DIR}/scripts/deploy/${unit}"
-        if [[ -f "${src}" ]]; then
-            cp "${src}" "${STAGE_DIR}/systemd/"
-            echo "  ${unit}"
-        fi
-    done
+    local systemd_src_dir="${ROOT_DIR}/scripts/deploy/systemd"
+    if [[ -d "${systemd_src_dir}" ]]; then
+        for unit in "${systemd_src_dir}"/*.service; do
+            [[ -f "${unit}" ]] || continue
+            cp "${unit}" "${STAGE_DIR}/systemd/"
+            echo "  $(basename "${unit}")"
+        done
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -201,15 +194,12 @@ _package_models() {
 
     echo "--- models ---"
     require_file "${MODEL_HOST_BIN}" "dcp_model_host"
-    require_file "${ROOT_DIR}/scripts/deploy/dcp-model-ctl" "dcp-model-ctl"
 
     local MODELS_DIR="${STAGE_DIR}/plugins/models"
     mkdir -p "${MODELS_DIR}"/{bin,installed,logs,run}
     cp "${MODEL_HOST_BIN}" "${MODELS_DIR}/bin/"
-    cp "${ROOT_DIR}/scripts/deploy/dcp-model-ctl" "${MODELS_DIR}/bin/"
-    chmod +x "${MODELS_DIR}/bin/dcp_model_host" "${MODELS_DIR}/bin/dcp-model-ctl"
+    chmod +x "${MODELS_DIR}/bin/dcp_model_host"
     echo "  dcp_model_host"
-    echo "  dcp-model-ctl"
     echo "  installed/ logs/ run/"
 }
 
@@ -321,6 +311,9 @@ package_distributed() {
     _generate_plugin_db "${STAGE_DIR}"
     _package_configs "${STAGE_DIR}" "dcp.yaml"
 
+    # --- 插件固定配置目录 ---
+    mkdir -p "${STAGE_DIR}/config/plugins/models" "${STAGE_DIR}/config/plugins/hosts"
+
     # --- 运维脚本 ---
     echo "--- 运维脚本 ---"
     package_scripts "${STAGE_DIR}"
@@ -362,6 +355,9 @@ package_standalone() {
 
     _generate_plugin_db "${STAGE_DIR}"
     _package_configs "${STAGE_DIR}" "dcp.yaml"
+
+    # --- 插件固定配置目录 ---
+    mkdir -p "${STAGE_DIR}/config/plugins/models" "${STAGE_DIR}/config/plugins/hosts"
 
     # --- 运维脚本 ---
     echo "--- 运维脚本 ---"

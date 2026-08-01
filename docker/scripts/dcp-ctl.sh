@@ -1,11 +1,18 @@
-#!/bin/bash
-# DCP Standalone 运维脚本（模板，安装时由 install.sh 通过 envsubst 生成）
-# 安装目录: ${PREFIX}
-# 服务端口: ${PORT}
+#!/usr/bin/env bash
+# =============================================================================
+# DCP Standalone Docker 运维脚本（薄封装）
+# =============================================================================
+# 与 dcpctl 接口对齐，管理 Docker 容器生命周期。
+# 不包含 Plugin 业务逻辑。
+#
+# 用法: dcp-ctl {start|stop|restart|status|logs|install|uninstall}
+# =============================================================================
 
-PREFIX="${PREFIX}"
-PORT="${PORT}"
-IMAGE_TAG="${IMAGE_TAG}"
+set -euo pipefail
+
+PREFIX="${PREFIX:-/opt/dcp}"
+PORT="${PORT:-8710}"
+IMAGE_TAG="${IMAGE_TAG:-dcp-standalone:latest}"
 CONTAINER="dcp-standalone"
 
 usage() {
@@ -22,7 +29,6 @@ usage() {
 }
 
 case "${1:-}" in
-    # === 生命周期管理 ===
     start)
         if docker ps --filter name="${CONTAINER}" --format '{{.Names}}' | grep -q "${CONTAINER}"; then
             echo "服务已在运行中"
@@ -41,7 +47,6 @@ case "${1:-}" in
     restart)
         docker restart "${CONTAINER}" && echo "已重启" || echo "重启失败"
         ;;
-    # === 状态查看 ===
     status)
         if command -v python3 &>/dev/null; then
             curl -s "http://localhost:${PORT}/status" | python3 -m json.tool 2>/dev/null
@@ -49,30 +54,27 @@ case "${1:-}" in
             curl -s "http://localhost:${PORT}/status"
         fi
         ;;
-    # === 日志 ===
     logs)
         shift
         docker logs "${@:--n 50}" "${CONTAINER}"
         ;;
-    # === 安装 / 卸载 ===
     install)
         echo "重新安装容器..."
         docker rm -f "${CONTAINER}" 2>/dev/null || true
         docker run -d \
             --name "${CONTAINER}" \
             --restart unless-stopped \
-            -p "${PORT}:8710" \
+            -p "${PORT}:${PORT}" \
             -v "${PREFIX}/conf/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro" \
-            -v "${PREFIX}/plugins:/opt/dcp/plugins:rw" \
-            -v "${PREFIX}/plugin_zips:/opt/dcp/plugin_zips:rw" \
+            -v "${PREFIX}/config/plugins:/opt/dcp/config/plugins:ro" \
             -v "${PREFIX}/logs:/opt/dcp/logs" \
             -v /etc/localtime:/etc/localtime:ro \
             "${IMAGE_TAG}"
         sleep 2
         if docker ps --filter name="${CONTAINER}" --format '{{.Names}}' | grep -q "${CONTAINER}"; then
-            echo "✅ 容器已启动，端口: ${PORT} -> 8710"
+            echo "容器已启动，端口: ${PORT}"
         else
-            echo "❌ 容器启动失败，查看日志:"
+            echo "容器启动失败，查看日志:"
             docker logs "${CONTAINER}" 2>/dev/null || true
         fi
         ;;
