@@ -221,13 +221,14 @@ F06,ADD,src/worker/Master/MasterSession.cpp,,建立 Worker 到 Master 的完整�
 F06,ADD,test/worker/unit/MasterSessionTest.cpp,,建立 Worker 到 Master 的完整会话
 F06,MODIFY,src/worker/WorkerApp.h,,接入 MasterSession 和固定停机顺序
 F06,MODIFY,src/worker/WorkerApp.cpp,,接入 MasterSession 和固定停机顺序
-F06,MODIFY,src/worker/Task/TaskService.h,,接入 MasterSession 和固定停机顺序
-F06,MODIFY,src/worker/Task/TaskService.cpp,,接入 MasterSession 和固定停机顺序
-F06,MODIFY,src/worker/Plugin/PluginService.h,,接入 MasterSession 和固定停机顺序
-F06,MODIFY,src/worker/Plugin/PluginService.cpp,,接入 MasterSession 和固定停机顺序
 F06,MODIFY,src/worker/CMakeLists.txt,,接入 MasterSession 和固定停机顺序
 F06,MODIFY,test/worker/CMakeLists.txt,,接入 MasterSession 和固定停机顺序
 F06,MODIFY,test/worker/unit/WorkerAppLifecycleTest.cpp,,接入 MasterSession 和固定停机顺序
+F06,MODIFY,src/worker/README.md,,更新模块说明
+F06,MODIFY,test/master/system/HighAvailabilityEndToEndTest.cpp,,移除 MasterControlClient 依赖
+F06,MODIFY,test/master/unit/HighAvailabilityConfigTest.cpp,,移除 MasterControlClient 依赖
+F06,MODIFY,test/worker/unit/WorkerConfigTest.cpp,,迁移到 MasterSessionOptions
+F06,MODIFY,docs/remediation/v1.2/file-allowlist.csv,,补充 F06 门禁修复所需白名单条目
 F06,DELETE,src/worker/Control/MasterControlClient.h,,删除分散的控制面 Client/Reporter/Dispatcher
 F06,DELETE,src/worker/Control/MasterControlClient.cpp,,删除分散的控制面 Client/Reporter/Dispatcher
 F06,DELETE,src/worker/Control/RegistrationRecovery.h,,删除分散的控制面 Client/Reporter/Dispatcher

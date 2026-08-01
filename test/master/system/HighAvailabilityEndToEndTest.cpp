@@ -34,7 +34,7 @@
 #include "MasterApp.h"
 #include "PortUtils.h"
 #include "RouteWorkerTestServer.h"
-#include "Control/MasterControlClient.h"
+#include "worker_control.pb.h"
 #include "TestHelpers.h"
 
 namespace fs = std::filesystem;
@@ -84,6 +84,48 @@ bool InitHttpChannel(brpc::Channel& channel, const std::string& ip, int port)
 
     return channel.Init(ip.c_str(), port, &options) == 0;
 }
+
+/**
+ * @brief 测试用最小 Worker→Master 控制面客户端
+ *
+ * F06 后 Worker 侧控制面客户端收敛进 MasterSession；本系统测试仅需
+ * 直接发起 RegisterWorker RPC，故以 Channel + Stub 最小封装替代。
+ */
+class MasterControlTestClient
+{
+public:
+    bool Init(const std::string& address)
+    {
+        brpc::ChannelOptions options;
+        options.protocol = "baidu_std";
+        options.timeout_ms = 3000;
+        options.connect_timeout_ms = 1000;
+        options.enable_circuit_breaker = true;
+        options.max_retry = 3;
+        options.hc_option.health_check_path = "/health";
+        options.hc_option.health_check_timeout_ms = 500;
+        if (m_channel.Init(address.c_str(), &options) != 0) {
+            return false;
+        }
+        m_stub = std::make_unique<dcp::v1::MasterWorkerControlService_Stub>(&m_channel);
+        return true;
+    }
+
+    void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response)
+    {
+        brpc::Controller controller;
+        controller.set_timeout_ms(3000);
+        m_stub->RegisterWorker(&controller, &request, response, nullptr);
+        if (controller.Failed()) {
+            response->set_code(2002);
+            response->set_message("Master 控制 RPC 失败：" + controller.ErrorText());
+        }
+    }
+
+private:
+    brpc::Channel m_channel;
+    std::unique_ptr<dcp::v1::MasterWorkerControlService_Stub> m_stub;
+};
 
 // ==================== 测试夹具 ====================
 
@@ -165,7 +207,7 @@ TEST_F(HighAvailabilityEndToEndTest, MasterFailover_Recovery)
         MasterApp app(masterOpts);
         ASSERT_TRUE(app.Start());
 
-        MasterControlClient client;
+        MasterControlTestClient client;
         ASSERT_TRUE(client.Init(masterControlAddress));
         dcp::v1::RegisterWorkerRequest regReq;
         regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
@@ -186,7 +228,7 @@ TEST_F(HighAvailabilityEndToEndTest, MasterFailover_Recovery)
         MasterApp app(masterOpts);
         ASSERT_TRUE(app.Start());
 
-        MasterControlClient client;
+        MasterControlTestClient client;
         ASSERT_TRUE(client.Init(masterControlAddress));
         dcp::v1::RegisterWorkerRequest regReq;
         regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
@@ -223,7 +265,7 @@ TEST_F(HighAvailabilityEndToEndTest, NetworkJitter_Tolerance)
     fs::create_directories(outputDir);
     std::error_code ec;
 
-    MasterControlClient client;
+    MasterControlTestClient client;
     ASSERT_TRUE(client.Init(masterControlAddress));
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
@@ -261,7 +303,7 @@ TEST_F(HighAvailabilityEndToEndTest, HealthCheck_EndToEnd)
     fs::create_directories(outputDir);
     std::error_code ec;
 
-    MasterControlClient client;
+    MasterControlTestClient client;
     ASSERT_TRUE(client.Init(masterControlAddress));
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));
@@ -349,7 +391,7 @@ TEST_F(HighAvailabilityEndToEndTest, MultiWorker_Failover)
     fs::remove_all(outputDir3, ec);
 }
 
-// ==================== MasterControlClient 与真实 Master 交互 ====================
+// ==================== 控制面客户端与真实 Master 交互 ====================
 
 TEST_F(HighAvailabilityEndToEndTest, SchedulerClient_RealMasterInteraction)
 {
@@ -367,7 +409,7 @@ TEST_F(HighAvailabilityEndToEndTest, SchedulerClient_RealMasterInteraction)
     MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
 
-    MasterControlClient client;
+    MasterControlTestClient client;
     ASSERT_TRUE(client.Init(masterControlAddress));
 
     dcp::v1::RegisterWorkerRequest request;
@@ -404,7 +446,7 @@ TEST_F(HighAvailabilityEndToEndTest, CircuitBreaker_IsolationAndRecovery)
     fs::create_directories(outputDir);
     std::error_code ec;
 
-    MasterControlClient client;
+    MasterControlTestClient client;
     ASSERT_TRUE(client.Init(masterControlAddress));
     dcp::v1::RegisterWorkerRequest regReq;
     regReq.set_endpoint("127.0.0.1:" + std::to_string(workerPort));

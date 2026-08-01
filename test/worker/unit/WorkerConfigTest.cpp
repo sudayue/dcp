@@ -67,10 +67,12 @@ TEST(WorkerConfigTest, LoadsControlPlaneAndPluginTimeouts)
         std::ofstream output(path);
         output << "worker:\n"
                   "  control_plane:\n"
-                  "    connect_timeout_ms: 321\n"
                   "    rpc_timeout_ms: 654\n"
-                  "    max_retry: 2\n"
-                  "    health_check_timeout_ms: 111\n"
+                  "  master_session:\n"
+                  "    snapshot_interval_ms: 1234\n"
+                  "    event_flush_deadline_ms: 2222\n"
+                  "    event_queue_capacity: 77\n"
+                  "    event_retry_interval_ms: 88\n"
                   "  plugin_rpc:\n"
                   "    connect_timeout_ms: 222\n"
                   "    timeout_ms: 333\n"
@@ -87,9 +89,11 @@ TEST(WorkerConfigTest, LoadsControlPlaneAndPluginTimeouts)
     }
 
     const WorkerProcessConfig config = LoadWorkerProcessConfig(path);
-    EXPECT_EQ(321, config.appOptions.masterControlClient.connectTimeoutMs);
-    EXPECT_EQ(654, config.appOptions.masterControlClient.rpcTimeoutMs);
-    EXPECT_EQ(2, config.appOptions.masterControlClient.maxRetry);
+    EXPECT_EQ(654, config.appOptions.masterSession.rpcTimeoutMs);
+    EXPECT_EQ(std::chrono::milliseconds(1234), config.appOptions.masterSession.snapshotInterval);
+    EXPECT_EQ(std::chrono::milliseconds(2222), config.appOptions.masterSession.eventFlushDeadline);
+    EXPECT_EQ(77U, config.appOptions.masterSession.eventQueueCapacity);
+    EXPECT_EQ(std::chrono::milliseconds(88), config.appOptions.masterSession.eventRetryInterval);
     EXPECT_EQ(333, config.appOptions.pluginChannel.rpcTimeoutMs);
     EXPECT_EQ(1, config.appOptions.pluginChannel.maxRetry);
     EXPECT_EQ(std::chrono::milliseconds(444), config.appOptions.pluginHandshake.timeout);
@@ -105,13 +109,13 @@ TEST(WorkerConfigTest, RejectsInvalidRetryAndQueueLimits)
     const auto path = std::filesystem::temp_directory_path() / "dcp_worker_invalid_policy_test.yaml";
     {
         std::ofstream output(path);
-        output << "worker:\n  control_plane:\n    max_retry: -1\n";
+        output << "worker:\n  control_plane:\n    rpc_timeout_ms: 0\n";
     }
     EXPECT_THROW(LoadWorkerProcessConfig(path), std::runtime_error);
 
     {
         std::ofstream output(path);
-        output << "worker:\n  job_event_dispatcher:\n    max_pending_jobs: 0\n";
+        output << "worker:\n  master_session:\n    event_queue_capacity: 0\n";
     }
     EXPECT_THROW(LoadWorkerProcessConfig(path), std::runtime_error);
     std::filesystem::remove(path);

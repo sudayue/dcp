@@ -22,10 +22,7 @@ Worker 接收 Plugin Process 主动注册，维护实时租约和多实例路由
 | `PluginRegistrationService` | `Plugin/Registration/PluginRegistrationService.*` | 注册协议适配、反向 Handshake、续租和注销 |
 | `PluginRuntimeStore` | `Plugin/Store/PluginRuntimeStore.*` | 非权威诊断投影、错误和失败指标 |
 | `PluginSnapshotBuilder` | `Plugin/Snapshot/PluginSnapshotBuilder.*` | 从 Directory 一致性捕获生成快照 |
-| `SnapshotState` | `Control/SnapshotState.*` | 可重放的一致性物化快照 |
-| `SnapshotReporter` | `Control/SnapshotReporter.*` | 快照心跳、退避和条件恢复注册 |
-| `JobEventDispatcher` | `Control/JobEventDispatcher.*` | 有界、非阻塞、按 Job 合并的事件投递 |
-| `MasterControlClient` | `Control/MasterControlClient.*` | Master 控制面 RPC Adapter |
+| `MasterSession` | `Master/MasterSession.*` | Worker→Master 统一会话：注册/注销、快照心跳与恢复、有界事件投递 |
 
 插件使用 `plugin_id + instance_id` 主动续租，不使用 `generation` 或 `lease_token`。Worker 仍执行周期性
 `HealthCheck` 以加速发现不可达实例，但健康成功不延长租约。
@@ -36,8 +33,8 @@ Worker 产品代码和测试均不依赖 `dcp_master_core`。
 
 - TaskMonitor 按插件实例轮转选择任务，受单轮查询预算和固定并发窗口约束。
 - HealthProbe 使用固定并发窗口；Stop 设置停止标志后只等待当前窗口内、具有 deadline 的 RPC。
-- 任务事件回调只写入有界 Dispatcher，不在 TaskCoordinator 线程内同步访问 Master。
-- 停机先停止 RPC 入口和状态生产者，再 join Dispatcher/Reporter，最后注销 Worker，避免注销后恢复注册。
+- 任务事件回调只写入 MasterSession 的有界队列，不在 TaskCoordinator 线程内同步访问 Master。
+- 停机先停止 RPC 入口和状态生产者，再由 MasterSession 按固定顺序停机（快照线程 → 事件刷新 → 注销 → 事件线程），避免注销后恢复注册。
 
 所有控制面、Plugin RPC、Handshake、Reporter 退避和事件队列参数均从 `worker` YAML 段加载；字段与默认值见
 `docs/reference.md`。

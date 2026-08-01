@@ -7,11 +7,7 @@
 add_library(dcp_worker_core STATIC
     WorkerApp.cpp
     Task/TaskService.cpp
-    Control/MasterControlClient.cpp
-    Control/RegistrationRecovery.cpp
-    Control/JobEventDispatcher.cpp
-    Control/SnapshotState.cpp
-    Control/SnapshotReporter.cpp
+    Master/MasterSession.cpp
     Task/TaskRpc.cpp
     Plugin/PluginTypes.h
     Plugin/PluginDirectory.cpp

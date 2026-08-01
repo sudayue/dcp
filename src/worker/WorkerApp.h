@@ -16,13 +16,13 @@
  *
  * @section worker_app_lifecycle 生命周期
  *
- * 1. 构造：初始化配置，创建 PluginService、TaskExecutor、MasterControlClient
+ * 1. 构造：初始化配置，创建 PluginService、TaskExecutor、MasterSession
  * 2. Start()：连接 Master、启动 RPC Server、注册 Worker
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
  * 4. Stop()：停止入口和生产者、join 上报组件、注销 Worker
  *
  * @see dcp::PluginService
- * @see dcp::MasterControlClient
+ * @see dcp::MasterSession
  * @see dcp::TaskExecutor
  */
 
@@ -47,10 +47,7 @@
 #include "Plugin/PluginClient.h"
 #include "Plugin/PluginService.h"
 #include "Plugin/PluginRegistrationRpc.h"
-#include "Control/JobEventDispatcher.h"
-#include "Control/MasterControlClient.h"
-#include "Control/SnapshotReporter.h"
-#include "Control/SnapshotState.h"
+#include "Master/MasterSession.h"
 #include "Task/TaskRpc.h"
 #include "Task/TaskService.h"
 #include "plugins/PluginConstants.h"
@@ -105,8 +102,7 @@ public:
 
     enum class StartStage
     {
-        kSnapshotReporter,
-        kJobEventDispatcher,
+        kMasterSession,
         kHealthProbe,
         kTaskMonitor,
     };
@@ -128,12 +124,10 @@ public:
         std::int64_t healthProbeIntervalMs = kDefaultWorkerHealthProbeIntervalMs;  ///< 健康探测周期（ms），生产 30s
         int healthProbeRpcTimeoutMs = 1000;                                        ///< 单次健康探测 deadline（ms）
         std::size_t maxConcurrentHealthProbes = 4;                                 ///< 健康探测并发窗口
-        MasterControlClientOptions masterControlClient;                            ///< Master 控制面 Channel 策略
+        MasterSessionOptions masterSession;                                        ///< Master 控制面会话策略
         PluginChannelPoolOptions pluginChannel;                                    ///< Plugin 执行 RPC Channel 策略
         PluginHandshakeOptions pluginHandshake;                                    ///< Plugin 注册反向握手策略
         TaskServiceOptions taskService;                                            ///< Task 容量、轮询与保留策略
-        SnapshotReporterOptions snapshotReporter;                                  ///< 快照心跳与退避策略
-        JobEventDispatcherOptions jobEventDispatcher;                              ///< JobEvent 队列与停机刷新策略
         std::function<bool(StartStage)> failStartStage;                            ///< 测试启动故障注入
 
         /**
@@ -210,9 +204,7 @@ private:
     struct StartProgress
     {
         bool serverStarted = false;
-        bool registered = false;
-        bool snapshotReporterStarted = false;
-        bool jobEventDispatcherStarted = false;
+        bool masterSessionStarted = false;
         bool healthProbeStarted = false;
         bool taskMonitorStarted = false;
     };
@@ -227,12 +219,6 @@ private:
     bool ShouldFailStartStage(StartStage stage) const;
     /** @brief 在线程安全状态锁下读取停止请求 */
     bool IsStopRequested() const;
-    /** @brief 清空所有向 WorkerApp 发布状态的外部回调 */
-    void ClearProducerCallbacks();
-    /** @brief 捕获并更新 Plugin 一致性投影 */
-    void RefreshPluginSnapshot();
-    /** @brief 捕获并更新负载一致性投影 */
-    void RefreshLoadSnapshot();
 
     mutable bthread::Mutex m_lifecycleMutex;
     bthread::ConditionVariable m_lifecycleCondition;
@@ -240,26 +226,20 @@ private:
     bool m_stopRequested = false;
     std::string m_masterControlAddress;                     ///< Master 地址
     std::string m_workerEndpoint;                           ///< Worker endpoint
-    std::string m_workerInstanceId;                         ///< Worker 进程实例标识
-    std::string m_masterEpoch;                              ///< 最近确认的 Master 进程标识
     int m_maxConcurrency = 4;                               ///< 最大并发作业数
     std::string m_pluginRuntimeDatabasePath;                ///< 插件运行诊断数据库路径
     std::vector<std::string> m_allowedPluginEndpointHosts;  ///< 允许反连的插件主机
-    SnapshotReporterOptions m_snapshotReporterOptions;
-    JobEventDispatcherOptions m_jobEventDispatcherOptions;
+    MasterSessionOptions m_masterSessionOptions;
     std::function<bool(StartStage)> m_failStartStage;
 
-    PluginDirectory m_pluginDirectory;                      ///< Plugin 实例状态权威
-    PluginClient m_pluginClient;                            ///< Plugin RPC 客户端
-    PluginService m_pluginService;                          ///< Plugin 统一业务入口
+    PluginDirectory m_pluginDirectory;                         ///< Plugin 实例状态权威
+    PluginClient m_pluginClient;                               ///< Plugin RPC 客户端
+    PluginService m_pluginService;                             ///< Plugin 统一业务入口
     std::unique_ptr<PluginRegistrationRpc> m_registrationRpc;  ///< Plugin 注册 RPC 适配器
-    std::unique_ptr<TaskService> m_taskService;            ///< Task 统一业务服务（拥有）
-    MasterControlClient m_masterControlClient;   ///< 调度客户端（内联创建）
-    std::unique_ptr<brpc::Server> m_rpcServer;   ///< RPC 服务器（拥有）
-    std::unique_ptr<TaskRpc> m_taskRpc;          ///< 异步任务 RPC 适配层（拥有）
-    std::unique_ptr<SnapshotState> m_snapshotState;
-    std::unique_ptr<SnapshotReporter> m_snapshotReporter;
-    std::unique_ptr<JobEventDispatcher> m_jobEventDispatcher;
+    std::unique_ptr<TaskService> m_taskService;                ///< Task 统一业务服务（拥有）
+    std::unique_ptr<MasterSession> m_masterSession;            ///< Worker 到 Master 的统一控制面会话（拥有）
+    std::unique_ptr<brpc::Server> m_rpcServer;                 ///< RPC 服务器（拥有）
+    std::unique_ptr<TaskRpc> m_taskRpc;                        ///< 异步任务 RPC 适配层（拥有）
 };
 
 /**

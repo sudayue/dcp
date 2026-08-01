@@ -9,7 +9,7 @@
  *
  * 测试范围：
  * - brpc::Channel (Master -> Worker): 分发通道配置
- * - MasterControlClient (Worker -> Master): 调度客户端配置
+ * - brpc::Channel (Worker -> Master): MasterSession 内置控制面通道配置
  */
 
 #include <gtest/gtest.h>
@@ -18,7 +18,7 @@
 #include <string>
 #include <brpc/channel.h>
 #include <brpc/server.h>
-#include "Control/MasterControlClient.h"
+#include "worker_control.pb.h"
 
 namespace fs = std::filesystem;
 
@@ -102,10 +102,30 @@ TEST(HighAvailabilityConfigTest, DispatchChannel_InitFail_InvalidFile)
     EXPECT_NE(0, channel.Init("file:///nonexistent/path/workers.list", "rr", &options));
 }
 
-// ==================== MasterControlClient 配置验证测试 ====================
+// ==================== Worker→Master 控制面通道配置验证测试 ====================
+
+namespace {
 
 /**
- * @brief 测试MasterControlClient初始化成功
+ * @brief 按 MasterSession 内置策略构建 Worker→Master 控制面通道
+ */
+bool InitMasterControlChannel(brpc::Channel& channel, const std::string& address)
+{
+    brpc::ChannelOptions options;
+    options.protocol = "baidu_std";
+    options.timeout_ms = 3000;
+    options.connect_timeout_ms = 1000;
+    options.enable_circuit_breaker = true;
+    options.max_retry = 3;
+    options.hc_option.health_check_path = "/health";
+    options.hc_option.health_check_timeout_ms = 500;
+    return channel.Init(address.c_str(), &options) == 0;
+}
+
+}  // namespace
+
+/**
+ * @brief 测试控制面通道初始化成功
  *
  * 验证：启用了高可用配置后，Channel初始化应成功
  */
@@ -118,27 +138,31 @@ TEST(HighAvailabilityConfigTest, SchedulerClient_InitSuccess_WithHAConfig)
     // 由于没有实际启动Master服务，这里预期失败
     // 但可以验证配置参数不会导致初始化错误
 
-    MasterControlClient client;
+    brpc::Channel channel;
     // 尝试连接到一个不存在的地址
-    (void)client.Init("127.0.0.1:19999");  // 使用一个不太可能被占用的端口
+    (void)InitMasterControlChannel(channel, "127.0.0.1:19999");  // 使用一个不太可能被占用的端口
 
     // brpc Channel.Init对单点地址可能会成功（延迟连接）
     // 这里主要验证配置参数的语法正确性
 }
 
 /**
- * @brief 测试MasterControlClient多次初始化
+ * @brief 测试控制面通道多次初始化
  *
  * 验证：重复初始化的行为
  */
 TEST(HighAvailabilityConfigTest, SchedulerClient_MultipleInit)
 {
-    MasterControlClient client1;
-    MasterControlClient client2;
+    brpc::Channel channel1;
+    brpc::Channel channel2;
 
-    // 两个客户端可以独立初始化
-    client1.Init("127.0.0.1:19991");
-    client2.Init("127.0.0.1:19992");
+    // 两个通道可以独立初始化
+    ASSERT_TRUE(InitMasterControlChannel(channel1, "127.0.0.1:19991"));
+    ASSERT_TRUE(InitMasterControlChannel(channel2, "127.0.0.1:19992"));
+
+    // 初始化成功后即可创建 RPC Stub
+    dcp::v1::MasterWorkerControlService_Stub stub1(&channel1);
+    dcp::v1::MasterWorkerControlService_Stub stub2(&channel2);
 }
 
 // ==================== 配置参数验证测试 ====================

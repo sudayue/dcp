@@ -165,7 +165,7 @@ protected:
         return options;
     }
 
-    void ExpectInjectedStageRollback(WorkerApp::StartStage failedStage)
+    void ExpectInjectedStageRollback(WorkerApp::StartStage failedStage, bool expectRegistration)
     {
         WorkerApp::Options options = MakeOptions();
         options.failStartStage = [failedStage](WorkerApp::StartStage stage) { return stage == failedStage; };
@@ -175,8 +175,9 @@ protected:
 
         EXPECT_FALSE(app.Start());
         EXPECT_EQ(WorkerApp::State::kFailed, app.GetState());
-        EXPECT_EQ(registrationsBefore + 1, m_masterService.registerCount.load());
-        EXPECT_EQ(unregistersBefore + 1, m_masterService.unregisterCount.load());
+        const int expectedDelta = expectRegistration ? 1 : 0;
+        EXPECT_EQ(registrationsBefore + expectedDelta, m_masterService.registerCount.load());
+        EXPECT_EQ(unregistersBefore + expectedDelta, m_masterService.unregisterCount.load());
         EXPECT_FALSE(app.Start());
     }
 
@@ -211,24 +212,19 @@ TEST_F(WorkerAppLifecycleTest, ServerStartFailureLeavesFailedAppWithoutRegistrat
     occupiedServer.Join();
 }
 
-TEST_F(WorkerAppLifecycleTest, ReporterStartFailureUnregistersAndStopsServer)
+TEST_F(WorkerAppLifecycleTest, MasterSessionStartFailureSkipsRegistration)
 {
-    ExpectInjectedStageRollback(WorkerApp::StartStage::kSnapshotReporter);
-}
-
-TEST_F(WorkerAppLifecycleTest, EventDispatcherStartFailureRollsBackReporter)
-{
-    ExpectInjectedStageRollback(WorkerApp::StartStage::kJobEventDispatcher);
+    ExpectInjectedStageRollback(WorkerApp::StartStage::kMasterSession, false);
 }
 
 TEST_F(WorkerAppLifecycleTest, HealthProbeStartFailureRollsBackEarlierStages)
 {
-    ExpectInjectedStageRollback(WorkerApp::StartStage::kHealthProbe);
+    ExpectInjectedStageRollback(WorkerApp::StartStage::kHealthProbe, true);
 }
 
 TEST_F(WorkerAppLifecycleTest, TaskMonitorStartFailureRollsBackEarlierStages)
 {
-    ExpectInjectedStageRollback(WorkerApp::StartStage::kTaskMonitor);
+    ExpectInjectedStageRollback(WorkerApp::StartStage::kTaskMonitor, true);
 }
 
 TEST_F(WorkerAppLifecycleTest, StopWhileRunIsBlockedWakesPromptly)
@@ -263,7 +259,7 @@ TEST_F(WorkerAppLifecycleTest, ConcurrentStopHasSingleUnregisterOwner)
     EXPECT_FALSE(app.Start());
 }
 
-TEST_F(WorkerAppLifecycleTest, UnregisterOccursAfterSnapshotReporterJoin)
+TEST_F(WorkerAppLifecycleTest, UnregisterOccursAfterSnapshotThreadJoin)
 {
     m_masterService.blockSnapshot = true;
     WorkerApp app(MakeOptions());

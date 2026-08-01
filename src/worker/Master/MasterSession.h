@@ -1,0 +1,245 @@
+/**
+ * @file MasterSession.h
+ * @brief Worker 到 Master 的统一控制面会话
+ *
+ * MasterSession 收敛 Worker 与 Master 之间的全部南向通信：
+ * - RegisterWorker / UnregisterWorker 生命周期 RPC
+ * - 周期性插件能力与负载快照上报（含会话丢失后的条件恢复注册）
+ * - 有界、非阻塞、按 Job 合并的任务事件异步投递
+ *
+ * 本类取代原 Control/ 目录下分散的 MasterControlClient、RegistrationRecovery、
+ * SnapshotState、SnapshotReporter 与 JobEventDispatcher，是 Worker 侧唯一的
+ * Master 通信入口。
+ *
+ * @section lifecycle 生命周期
+ *
+ * 1. 构造：生成 Worker 实例 ID，归一化配置（不触发网络请求）
+ * 2. Start()：建立 Channel、注册 Worker、启动事件与快照后台 bthread
+ * 3. Publish()：仅入队事件，绝不在调用方线程执行同步 RPC
+ * 4. Stop()：固定顺序停机（快照线程 → 事件刷新 → 注销 → 事件线程）
+ *
+ * @section threading 线程模型
+ *
+ * 后台上报与投递均由 bthread 承载；所有共享状态由单一 bthread::Mutex 保护，
+ * RPC 调用一律在锁外执行。Stop() 幂等，析构兜底调用 Stop()。
+ */
+
+#ifndef DCP_WORKER_MASTER_MASTER_SESSION_H
+#define DCP_WORKER_MASTER_MASTER_SESSION_H
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <string>
+#include <unordered_map>
+
+#include <brpc/channel.h>
+#include <bthread/bthread.h>
+#include <bthread/condition_variable.h>
+#include <bthread/mutex.h>
+
+#include "Task/TaskTypes.h"
+#include "worker_control.pb.h"
+
+namespace dcp {
+
+class PluginService;
+class TaskService;
+
+/**
+ * @brief MasterSession 配置选项
+ */
+struct MasterSessionOptions
+{
+    std::string masterAddress;                           ///< Master 南向地址（如 "127.0.0.1:8711"）
+    std::string workerEndpoint;                          ///< Worker 自身 endpoint（唯一标识）
+    int maxConcurrency = 4;                              ///< 最大并发作业数
+    std::chrono::milliseconds snapshotInterval{5000};    ///< 快照上报周期
+    std::chrono::milliseconds eventFlushDeadline{3000};  ///< Stop 时事件刷新截止预算
+    std::size_t eventQueueCapacity = 1024;               ///< 事件队列上限（按 Job 计）
+    std::chrono::milliseconds eventRetryInterval{500};   ///< 事件失败重试间隔
+    std::uint32_t maxEventRetries = 3;                   ///< 单事件最大重试次数
+    int rpcTimeoutMs = 3000;                             ///< 控制面 RPC 超时（ms）
+};
+
+/**
+ * @class MasterSession
+ * @brief Worker 到 Master 的统一控制面会话
+ *
+ * @section thread_safety 线程安全
+ *
+ * Publish() 可被任意线程并发调用；Start()/Stop() 由 WorkerApp 在生命周期锁下
+ * 串行调用。后台 bthread 通过条件变量驱动，等待均可被 Stop() 唤醒。
+ */
+class MasterSession
+{
+public:
+    /**
+     * @brief 创建会话并生成 Worker 实例 ID
+     * @param options 会话配置；非法时长/容量在内部归一化为最小合法值
+     */
+    explicit MasterSession(MasterSessionOptions options);
+
+    /**
+     * @brief 析构会话，兜底调用 Stop()
+     */
+    ~MasterSession();
+
+    /** @brief 禁止复制会话 */
+    MasterSession(const MasterSession&) = delete;
+    /** @brief 禁止复制赋值会话 */
+    MasterSession& operator=(const MasterSession&) = delete;
+
+    /**
+     * @brief 建立到 Master 的连接并完成注册，启动后台上报线程
+     *
+     * 执行流程：
+     * 1. 初始化 brpc Channel（baidu_std + 熔断 + 健康检查）
+     * 2. RegisterWorker RPC，记录 master_epoch
+     * 3. 装配 PluginService/TaskService 状态变更回调
+     * 4. 启动事件投递 bthread 与快照上报 bthread
+     *
+     * @param plugins 必须比本会话长寿的 Plugin 业务入口
+     * @param tasks 必须比本会话长寿的 Task 业务服务
+     * @return true 注册成功且后台线程已启动；false 连接/注册失败或线程启动失败
+     */
+    bool Start(PluginService& plugins, TaskService& tasks);
+
+    /**
+     * @brief 非阻塞发布任务事件
+     *
+     * 仅入队（或按 Job 合并），绝不在调用方线程执行同步 RPC。
+     * 同一 Job 的旧修订或终态后的非终态事件被丢弃；队列满时终态事件
+     * 可驱逐最旧非终态事件，非终态事件被拒绝。
+     *
+     * @param event 不可变任务事件
+     */
+    void Publish(const WorkerTaskEvent& event);
+
+    /**
+     * @brief 按固定顺序停止会话（幂等）
+     *
+     * 顺序：
+     * 1. 停止快照线程并 join
+     * 2. （调用方已停止 TaskService 并发布终态事件）
+     * 3. 在 eventFlushDeadline 预算内刷新事件队列
+     * 4. UnregisterWorker RPC
+     * 5. 停止事件线程并 join
+     */
+    void Stop();
+
+    /** @brief 返回当前 Worker 进程实例 ID（构造时生成，终生不变） */
+    const std::string& InstanceId() const noexcept;
+
+    /** @brief 返回最近一次 Master 确认的 epoch（线程安全拷贝） */
+    std::string MasterEpoch() const;
+
+    /**
+     * @brief 更新 Worker 真实监听地址
+     *
+     * 供 RPC Server 以端口 0 启动后、Start() 前回填内核分配的真实地址。
+     */
+    void SetWorkerEndpoint(std::string endpoint);
+
+    /**
+     * @brief 设置快照永久拒绝回调
+     *
+     * 快照被 Master 永久拒绝（会话冲突、非法快照、端点被占用）时在上报线程锁外调用。
+     * 未设置时默认记录错误并请求进程退出（brpc::AskToQuit）。
+     */
+    void SetPermanentFailureCallback(std::function<void(const std::string&)> callback);
+
+private:
+    /** @brief 判断任务状态是否为终态 */
+    static bool IsTerminal(TaskExecutionState state);
+
+    // ----- RPC 适配 -----
+
+    /** @brief 初始化到 Master 的 brpc Channel 与 Stub */
+    bool InitChannel();
+    /** @brief 注册 RPC；传输失败时响应写入不可用业务码 */
+    void CallRegisterWorker(const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response);
+    /** @brief 注销 RPC；传输失败时响应写入不可用业务码 */
+    void CallUnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
+                              dcp::v1::UnregisterWorkerResponse* response);
+    /** @brief 快照上报 RPC；传输失败时状态写入 UNAVAILABLE */
+    void CallReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
+                                  dcp::v1::ReportWorkerSnapshotResponse* response);
+    /** @brief 事件上报 RPC；传输失败时状态写入 UNAVAILABLE */
+    void CallReportJobEvent(const dcp::v1::ReportJobEventRequest& request, dcp::v1::ReportJobEventResponse* response,
+                            std::chrono::milliseconds timeout);
+
+    // ----- 快照上报 -----
+
+    /** @brief 快照 bthread 静态入口 */
+    static void* SnapshotRoutine(void* argument);
+    /** @brief 快照捕获、上报、退避与恢复注册状态机 */
+    void RunSnapshotLoop();
+    /** @brief 等待 duration 或被 Stop 唤醒 @return 是否已停止 */
+    bool WaitSnapshotInterruptibly(std::chrono::milliseconds duration);
+    /** @brief 在单一锁域内捕获可重放快照，内容变化时递增 revision */
+    dcp::v1::ReportWorkerSnapshotRequest CaptureSnapshot();
+    /** @brief NOT_FOUND 后条件注册并重放快照 @return 是否恢复成功 */
+    bool RecoverRegistrationAndReplay(const dcp::v1::ReportWorkerSnapshotRequest& request,
+                                      const dcp::v1::ReportWorkerSnapshotResponse& response);
+    /** @brief 非阻塞通知快照内容可能变化 */
+    void NotifySnapshot();
+    /** @brief 在锁外发布 Master epoch 变化 */
+    void UpdateMasterEpoch(const std::string& masterEpoch);
+    /** @brief 在锁外发布永久失败（默认请求进程退出） */
+    void PublishPermanentFailure(const std::string& message);
+
+    // ----- 事件投递 -----
+
+    /** @brief 事件 bthread 静态入口 */
+    static void* EventRoutine(void* argument);
+    /** @brief 出队、发送、重试与停机刷新状态机 */
+    void RunEventLoop();
+    /** @brief 为新事件按终态优先规则腾出队列空间（持锁调用） */
+    bool TryMakeRoomNoLock(bool incomingTerminal);
+    /** @brief 将内部事件转换为 Master RPC 请求 */
+    dcp::v1::ReportJobEventRequest BuildEventRequest(const WorkerTaskEvent& event) const;
+
+    MasterSessionOptions m_options;
+    std::string m_instanceId;  ///< Worker 进程实例 ID（构造时生成）
+
+    brpc::Channel m_channel;                                           ///< brpc 通道，线程安全
+    std::unique_ptr<dcp::v1::MasterWorkerControlService_Stub> m_stub;  ///< RPC Stub，由 Channel 创建
+
+    PluginService* m_plugins = nullptr;  ///< 借用的 Plugin 业务入口
+    TaskService* m_tasks = nullptr;      ///< 借用的 Task 业务服务
+
+    mutable bthread::Mutex m_mutex;  ///< 保护以下全部共享状态
+    bthread::ConditionVariable m_eventCondition;
+    bthread::ConditionVariable m_snapshotCondition;
+    bthread::ConditionVariable m_flushCondition;
+    bool m_started = false;   ///< 会话已进入运行态
+    bool m_stopping = false;  ///< Stop 已请求（同时禁止重启）
+    bool m_registered = false;
+    bool m_flushDone = false;
+    bthread_t m_eventThread{};
+    bthread_t m_snapshotThread{};
+    std::chrono::steady_clock::time_point m_flushDeadline;
+    std::string m_masterEpoch;  ///< 最近确认的 Master 进程标识
+
+    // 事件队列（按 Job 合并，FIFO 顺序）
+    std::unordered_map<std::string, WorkerTaskEvent> m_pendingByJob;
+    std::deque<std::string> m_eventOrder;
+    std::unordered_map<std::string, std::uint32_t> m_retryCountByJob;
+    std::uint64_t m_coalescedEvents = 0;
+    std::uint64_t m_droppedEvents = 0;
+
+    // 快照物化状态
+    bool m_snapshotNotify = false;
+    std::uint64_t m_revision = 0;
+    std::string m_lastSnapshotFingerprint;  ///< revision 归零的快照序列化指纹
+
+    std::function<void(const std::string&)> m_permanentFailureCallback;
+};
+
+}  // namespace dcp
+
+#endif  // DCP_WORKER_MASTER_MASTER_SESSION_H

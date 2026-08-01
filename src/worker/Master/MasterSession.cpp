@@ -1,0 +1,733 @@
+/**
+ * @file MasterSession.cpp
+ * @brief Worker 到 Master 的统一控制面会话实现
+ *
+ * 收敛注册、快照上报与任务事件投递三条链路：
+ * - 注册/注销在 Start()/Stop() 中同步执行
+ * - 快照由独立 bthread 周期捕获并上报，NOT_FOUND 时条件恢复注册
+ * - 事件由独立 bthread 异步投递，Publish 调用方永不阻塞于 RPC
+ */
+
+#include "MasterSession.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <utility>
+
+#include <brpc/controller.h>
+
+#include "Identity/Uuid.h"
+#include "Log/Log.h"
+#include "Plugin/PluginDirectory.h"
+#include "Plugin/PluginService.h"
+#include "Protocol/StructJson.h"
+#include "Task/TaskService.h"
+
+namespace dcp {
+namespace {
+
+constexpr char kMasterHealthCheckPath[] = "/health";
+constexpr char kBrpcProtocol[] = "baidu_std";
+constexpr int kChannelConnectTimeoutMs = 1000;               ///< Master Channel 建连超时
+constexpr int kChannelMaxRetry = 3;                          ///< Master Channel 自动重试次数
+constexpr int kHealthCheckTimeoutMs = 500;                   ///< Master Channel 健康检查超时
+constexpr int kSchedulerUnavailableCode = 2002;              ///< 传输失败时的兼容业务码
+constexpr int kSnapshotBackoffMultiplier = 8;                ///< 快照退避相对上报周期的倍数上限
+constexpr std::chrono::milliseconds kFlushPollInterval{20};  ///< 停机刷新等待轮询间隔
+
+/**
+ * @brief 将内部 TaskExecutionState 映射为协议层 JobState
+ */
+dcp::v1::JobState MapToProtoJobState(TaskExecutionState state)
+{
+    switch (state) {
+        case TaskExecutionState::kPending:
+            return dcp::v1::JOB_STATE_PENDING;
+        case TaskExecutionState::kRunning:
+            return dcp::v1::JOB_STATE_RUNNING;
+        case TaskExecutionState::kSucceeded:
+            return dcp::v1::JOB_STATE_SUCCEEDED;
+        case TaskExecutionState::kFailed:
+            return dcp::v1::JOB_STATE_FAILED;
+        case TaskExecutionState::kUnspecified:
+        default:
+            return dcp::v1::JOB_STATE_UNSPECIFIED;
+    }
+}
+
+}  // namespace
+
+MasterSession::MasterSession(MasterSessionOptions options)
+    : m_options(std::move(options)), m_instanceId(GenerateUuidV4())
+{
+    m_options.maxConcurrency = std::max(1, m_options.maxConcurrency);
+    m_options.snapshotInterval = std::max(std::chrono::milliseconds(1), m_options.snapshotInterval);
+    m_options.eventFlushDeadline = std::max(std::chrono::milliseconds(1), m_options.eventFlushDeadline);
+    m_options.eventQueueCapacity = std::max<std::size_t>(1, m_options.eventQueueCapacity);
+    m_options.eventRetryInterval = std::max(std::chrono::milliseconds(1), m_options.eventRetryInterval);
+    m_options.rpcTimeoutMs = std::max(1, m_options.rpcTimeoutMs);
+}
+
+MasterSession::~MasterSession()
+{
+    Stop();
+}
+
+const std::string& MasterSession::InstanceId() const noexcept
+{
+    return m_instanceId;
+}
+
+std::string MasterSession::MasterEpoch() const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    return m_masterEpoch;
+}
+
+void MasterSession::SetWorkerEndpoint(std::string endpoint)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    m_options.workerEndpoint = std::move(endpoint);
+}
+
+void MasterSession::SetPermanentFailureCallback(std::function<void(const std::string&)> callback)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    m_permanentFailureCallback = std::move(callback);
+}
+
+bool MasterSession::Start(PluginService& plugins, TaskService& tasks)
+{
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        if (m_started || m_stopping) {
+            return false;
+        }
+    }
+    m_plugins = &plugins;
+    m_tasks = &tasks;
+
+    // 步骤 1：建立到 Master 的 RPC 连接
+    if (!InitChannel()) {
+        ERRLOG("MasterSession 无法初始化到 Master 的 brpc Channel：%s", m_options.masterAddress.c_str());
+        return false;
+    }
+
+    // 步骤 2：注册 Worker，记录 Master epoch
+    dcp::v1::RegisterWorkerRequest request;
+    request.set_endpoint(m_options.workerEndpoint);
+    request.set_worker_instance_id(m_instanceId);
+    dcp::v1::RegisterWorkerResponse response;
+    CallRegisterWorker(request, &response);
+    if (response.code() != 0) {
+        ERRLOG("Worker 注册失败：endpoint=%s message=%s", m_options.workerEndpoint.c_str(), response.message().c_str());
+        return false;
+    }
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        m_registered = true;
+        m_masterEpoch = response.master_epoch();
+    }
+    INFOLOG("Worker 已注册：endpoint=%s instance=%s master_epoch=%s", m_options.workerEndpoint.c_str(),
+            m_instanceId.c_str(), response.master_epoch().c_str());
+
+    // 步骤 3：装配状态变更回调（锁外）
+    plugins.SetAlgorithmsChangedCallback([this]() { this->NotifySnapshot(); });
+    tasks.SetTaskLoadChangedCallback([this]() { this->NotifySnapshot(); });
+    tasks.SetTaskEventCallback([this](const WorkerTaskEvent& event) { this->Publish(event); });
+
+    // 步骤 4：启动事件投递与快照上报后台 bthread
+    bool eventStarted = false;
+    bool snapshotStarted = false;
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        eventStarted = bthread_start_background(&m_eventThread, nullptr, &MasterSession::EventRoutine, this) == 0;
+        if (eventStarted) {
+            snapshotStarted =
+                bthread_start_background(&m_snapshotThread, nullptr, &MasterSession::SnapshotRoutine, this) == 0;
+            if (snapshotStarted) {
+                m_started = true;
+                m_snapshotCondition.notify_all();
+            } else {
+                // 唤醒事件线程进入停机刷新（队列为空，立即退出）以便锁外 join
+                m_stopping = true;
+                m_flushDeadline = std::chrono::steady_clock::now();
+                m_eventCondition.notify_all();
+            }
+        }
+    }
+    if (snapshotStarted) {
+        return true;
+    }
+
+    // 失败路径：回滚已启动线程、回调与注册
+    if (!eventStarted) {
+        ERRLOG("MasterSession 事件投递线程启动失败");
+    } else {
+        ERRLOG("MasterSession 快照上报线程启动失败");
+        bthread_join(m_eventThread, nullptr);
+    }
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        m_droppedEvents += m_pendingByJob.size();
+        m_pendingByJob.clear();
+        m_eventOrder.clear();
+        m_retryCountByJob.clear();
+        m_registered = false;
+        m_stopping = false;
+    }
+    plugins.SetAlgorithmsChangedCallback({});
+    tasks.SetTaskLoadChangedCallback({});
+    tasks.SetTaskEventCallback({});
+    dcp::v1::UnregisterWorkerRequest unregisterRequest;
+    unregisterRequest.set_endpoint(m_options.workerEndpoint);
+    unregisterRequest.set_worker_instance_id(m_instanceId);
+    dcp::v1::UnregisterWorkerResponse unregisterResponse;
+    CallUnregisterWorker(unregisterRequest, &unregisterResponse);
+    return false;
+}
+
+void MasterSession::Publish(const WorkerTaskEvent& event)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    if (!m_started || m_stopping) {
+        ++m_droppedEvents;
+        return;
+    }
+    const auto existing = m_pendingByJob.find(event.jobId);
+    if (existing != m_pendingByJob.end()) {
+        // 按 Job 合并：丢弃旧修订与终态后的非终态事件
+        if (event.eventRevision <= existing->second.eventRevision ||
+            (IsTerminal(existing->second.state) && !IsTerminal(event.state))) {
+            ++m_droppedEvents;
+            return;
+        }
+        existing->second = event;
+        ++m_coalescedEvents;
+        m_eventCondition.notify_one();
+        return;
+    }
+    if (!TryMakeRoomNoLock(IsTerminal(event.state))) {
+        ++m_droppedEvents;
+        return;
+    }
+    m_eventOrder.push_back(event.jobId);
+    m_pendingByJob.emplace(event.jobId, event);
+    m_eventCondition.notify_one();
+}
+
+void MasterSession::Stop()
+{
+    bthread_t snapshotThread = 0;
+    bthread_t eventThread = 0;
+    bool registered = false;
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        if (!m_started) {
+            return;
+        }
+        m_started = false;
+        m_stopping = true;
+        m_flushDeadline = std::chrono::steady_clock::now() + m_options.eventFlushDeadline;
+        m_flushDone = false;
+        snapshotThread = m_snapshotThread;
+        eventThread = m_eventThread;
+        registered = m_registered;
+        m_registered = false;
+        m_snapshotCondition.notify_all();
+        m_eventCondition.notify_all();
+    }
+
+    // 步骤 1：停止快照线程
+    bthread_join(snapshotThread, nullptr);
+
+    // 步骤 2 由调用方保证：TaskService 已停止并发布终态事件。
+    // 解绑生产者回调，杜绝停止期间的新事件与新快照通知。
+    if (m_plugins) {
+        m_plugins->SetAlgorithmsChangedCallback({});
+    }
+    if (m_tasks) {
+        m_tasks->SetTaskLoadChangedCallback({});
+        m_tasks->SetTaskEventCallback({});
+    }
+
+    // 步骤 3：在刷新预算内等待事件队列排空
+    {
+        std::unique_lock<bthread::Mutex> lock(m_mutex);
+        const auto hardDeadline = m_flushDeadline + std::chrono::milliseconds(m_options.rpcTimeoutMs);
+        while (!m_flushDone && std::chrono::steady_clock::now() < hardDeadline) {
+            m_flushCondition.wait_for(lock, kFlushPollInterval.count() * 1000);
+        }
+        if (!m_pendingByJob.empty()) {
+            WARNLOG("MasterSession 停止时仍有 %zu 个任务事件未投递", m_pendingByJob.size());
+            m_droppedEvents += m_pendingByJob.size();
+            m_pendingByJob.clear();
+            m_eventOrder.clear();
+            m_retryCountByJob.clear();
+        }
+    }
+
+    // 步骤 4：注销 Worker（快照线程已 join，不会再发生恢复注册）
+    if (registered) {
+        dcp::v1::UnregisterWorkerRequest request;
+        request.set_endpoint(m_options.workerEndpoint);
+        request.set_worker_instance_id(m_instanceId);
+        dcp::v1::UnregisterWorkerResponse response;
+        CallUnregisterWorker(request, &response);
+        if (response.code() == 0) {
+            INFOLOG("Worker 注销成功");
+        } else {
+            WARNLOG("Worker 注销失败：%s", response.message().c_str());
+        }
+    }
+
+    // 步骤 5：停止事件线程
+    bthread_join(eventThread, nullptr);
+    INFOLOG("MasterSession 已停止");
+}
+
+bool MasterSession::IsTerminal(TaskExecutionState state)
+{
+    return state == TaskExecutionState::kSucceeded || state == TaskExecutionState::kFailed;
+}
+
+// ==================== RPC 适配 ====================
+
+bool MasterSession::InitChannel()
+{
+    brpc::ChannelOptions options;
+    options.protocol = kBrpcProtocol;
+    options.timeout_ms = m_options.rpcTimeoutMs;
+    options.connect_timeout_ms = kChannelConnectTimeoutMs;
+    options.enable_circuit_breaker = true;
+    options.max_retry = kChannelMaxRetry;
+    options.hc_option.health_check_path = kMasterHealthCheckPath;
+    options.hc_option.health_check_timeout_ms = kHealthCheckTimeoutMs;
+
+    if (m_channel.Init(m_options.masterAddress.c_str(), &options) != 0) {
+        return false;
+    }
+    m_stub = std::make_unique<dcp::v1::MasterWorkerControlService_Stub>(&m_channel);
+    return true;
+}
+
+void MasterSession::CallRegisterWorker(const dcp::v1::RegisterWorkerRequest& request,
+                                       dcp::v1::RegisterWorkerResponse* response)
+{
+    if (!m_stub) {
+        response->set_code(kSchedulerUnavailableCode);
+        response->set_message("MasterSession 未初始化");
+        return;
+    }
+    brpc::Controller controller;
+    controller.set_timeout_ms(m_options.rpcTimeoutMs);
+    m_stub->RegisterWorker(&controller, &request, response, nullptr);
+    if (controller.Failed()) {
+        response->set_code(kSchedulerUnavailableCode);
+        response->set_message("Master 注册 RPC 失败：" + controller.ErrorText());
+    }
+}
+
+void MasterSession::CallUnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
+                                         dcp::v1::UnregisterWorkerResponse* response)
+{
+    if (!m_stub) {
+        response->set_code(kSchedulerUnavailableCode);
+        response->set_message("MasterSession 未初始化");
+        return;
+    }
+    brpc::Controller controller;
+    controller.set_timeout_ms(m_options.rpcTimeoutMs);
+    m_stub->UnregisterWorker(&controller, &request, response, nullptr);
+    if (controller.Failed()) {
+        response->set_code(kSchedulerUnavailableCode);
+        response->set_message("Master 注销 RPC 失败：" + controller.ErrorText());
+    }
+}
+
+void MasterSession::CallReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
+                                             dcp::v1::ReportWorkerSnapshotResponse* response)
+{
+    if (!m_stub) {
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
+        response->mutable_status()->set_message("MasterSession 未初始化");
+        return;
+    }
+    brpc::Controller controller;
+    controller.set_timeout_ms(m_options.rpcTimeoutMs);
+    m_stub->ReportWorkerSnapshot(&controller, &request, response, nullptr);
+    if (controller.Failed()) {
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
+        response->mutable_status()->set_message("Worker 快照上报 RPC 失败：" + controller.ErrorText());
+    }
+}
+
+void MasterSession::CallReportJobEvent(const dcp::v1::ReportJobEventRequest& request,
+                                       dcp::v1::ReportJobEventResponse* response, std::chrono::milliseconds timeout)
+{
+    if (!m_stub) {
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
+        response->mutable_status()->set_message("MasterSession 未初始化");
+        return;
+    }
+    brpc::Controller controller;
+    controller.set_timeout_ms(static_cast<int>(std::max(std::chrono::milliseconds(1), timeout).count()));
+    m_stub->ReportJobEvent(&controller, &request, response, nullptr);
+    if (controller.Failed()) {
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
+        response->mutable_status()->set_message("Worker 任务事件上报 RPC 失败：" + controller.ErrorText());
+    }
+}
+
+// ==================== 快照上报 ====================
+
+void* MasterSession::SnapshotRoutine(void* argument)
+{
+    static_cast<MasterSession*>(argument)->RunSnapshotLoop();
+    return nullptr;
+}
+
+void MasterSession::RunSnapshotLoop()
+{
+    const std::chrono::milliseconds maxBackoff = m_options.snapshotInterval * kSnapshotBackoffMultiplier;
+    std::chrono::milliseconds waitDuration{0};  // 首轮立即捕获上报
+    while (true) {
+        if (waitDuration > std::chrono::milliseconds(0) && WaitSnapshotInterruptibly(waitDuration)) {
+            return;
+        }
+        {
+            std::lock_guard<bthread::Mutex> lock(m_mutex);
+            m_snapshotNotify = false;
+        }
+
+        const dcp::v1::ReportWorkerSnapshotRequest request = CaptureSnapshot();
+        dcp::v1::ReportWorkerSnapshotResponse response;
+        CallReportWorkerSnapshot(request, &response);
+
+        const dcp::v1::OperationCode code = response.status().code();
+        if (code == dcp::v1::OPERATION_CODE_OK) {
+            UpdateMasterEpoch(response.master_epoch());
+            waitDuration = m_options.snapshotInterval;
+            continue;
+        }
+        if (code == dcp::v1::OPERATION_CODE_NOT_FOUND) {
+            // 会话丢失：条件恢复注册并立即重放同一份快照
+            if (RecoverRegistrationAndReplay(request, response)) {
+                waitDuration = m_options.snapshotInterval;
+                continue;
+            }
+            {
+                std::lock_guard<bthread::Mutex> lock(m_mutex);
+                if (m_stopping) {
+                    return;
+                }
+            }
+            WARNLOG("Worker 快照会话恢复失败：revision=%llu", static_cast<unsigned long long>(request.revision()));
+            waitDuration =
+                std::min(waitDuration > std::chrono::milliseconds(0) ? waitDuration * 2 : m_options.snapshotInterval,
+                         maxBackoff);
+            continue;
+        }
+        if (code == dcp::v1::OPERATION_CODE_ALREADY_EXISTS || code == dcp::v1::OPERATION_CODE_INVALID_ARGUMENT) {
+            PublishPermanentFailure(response.status().message());
+            return;
+        }
+        WARNLOG("Worker 快照上报失败: revision=%llu message=%s", static_cast<unsigned long long>(request.revision()),
+                response.status().message().c_str());
+        waitDuration = std::min(
+            waitDuration > std::chrono::milliseconds(0) ? waitDuration * 2 : m_options.snapshotInterval, maxBackoff);
+    }
+}
+
+bool MasterSession::WaitSnapshotInterruptibly(std::chrono::milliseconds duration)
+{
+    std::unique_lock<bthread::Mutex> lock(m_mutex);
+    while (!m_stopping && !m_snapshotNotify) {
+        if (m_snapshotCondition.wait_for(lock, duration.count() * 1000) == ETIMEDOUT) {
+            break;
+        }
+    }
+    return m_stopping;
+}
+
+dcp::v1::ReportWorkerSnapshotRequest MasterSession::CaptureSnapshot()
+{
+    // 在锁外捕获投影，避免持锁执行目录遍历
+    worker::PluginProjection projection = m_plugins->CaptureProjection();
+    const LoadSnapshot loadSnapshot = m_tasks->CaptureLoadSnapshot();
+
+    dcp::v1::ReportWorkerSnapshotRequest request;
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        request.set_endpoint(m_options.workerEndpoint);
+        request.set_worker_instance_id(m_instanceId);
+    }
+    request.set_active_tasks(static_cast<std::uint32_t>(loadSnapshot.activeTasks));
+    request.set_max_tasks(static_cast<std::uint32_t>(loadSnapshot.maxTasks));
+
+    std::vector<std::string> routeKeys;
+    routeKeys.reserve(projection.plugins.size());
+    for (const auto& instance : projection.plugins) {
+        dcp::v1::PluginInstanceSnapshot snapshot;
+        const std::string routeKey = PluginDirectory::BuildRouteKey(instance.descriptor);
+        snapshot.set_route_key(routeKey);
+        snapshot.set_instance_id(instance.instanceId);
+        snapshot.set_advertised_endpoint(instance.rpcEndpoint);
+        snapshot.set_process_id(instance.processId);
+        snapshot.mutable_plugin_descriptor()->set_plugin_id(instance.descriptor.pluginId);
+        snapshot.mutable_plugin_descriptor()->set_contract_digest(instance.descriptor.contractDigest);
+        if (instance.descriptor.kind == worker::PluginKind::kHost) {
+            snapshot.mutable_plugin_descriptor()->set_type(dcp::v1::PLUGIN_TYPE_HOST);
+            for (const auto& capability : instance.descriptor.capabilities) {
+                snapshot.mutable_plugin_descriptor()->mutable_host()->add_capabilities(capability);
+            }
+        } else {
+            snapshot.mutable_plugin_descriptor()->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
+            if (!instance.descriptor.modelInfoJson.empty()) {
+                snapshot.mutable_plugin_descriptor()->mutable_model()->set_model_info_json(
+                    instance.descriptor.modelInfoJson);
+            }
+        }
+        if (!instance.descriptor.modelInfoJson.empty()) {
+            snapshot.set_model_info_json(instance.descriptor.modelInfoJson);
+        }
+        request.add_plugins()->CopyFrom(snapshot);
+        routeKeys.push_back(routeKey);
+    }
+    std::sort(routeKeys.begin(), routeKeys.end());
+    routeKeys.erase(std::unique(routeKeys.begin(), routeKeys.end()), routeKeys.end());
+    for (const auto& routeKey : routeKeys) {
+        request.add_supported_route_keys(routeKey);
+    }
+
+    // 内容指纹（revision 归零）变化时递增 revision，保证可重放且幂等
+    const std::string fingerprint = request.SerializeAsString();
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    if (fingerprint != m_lastSnapshotFingerprint) {
+        m_lastSnapshotFingerprint = fingerprint;
+        ++m_revision;
+    }
+    request.set_revision(m_revision);
+    return request;
+}
+
+bool MasterSession::RecoverRegistrationAndReplay(const dcp::v1::ReportWorkerSnapshotRequest& request,
+                                                 const dcp::v1::ReportWorkerSnapshotResponse& response)
+{
+    std::string endpoint;
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        if (m_stopping) {
+            return false;
+        }
+        endpoint = m_options.workerEndpoint;
+    }
+
+    dcp::v1::RegisterWorkerRequest registerRequest;
+    registerRequest.set_endpoint(endpoint);
+    registerRequest.set_worker_instance_id(m_instanceId);
+    registerRequest.set_only_if_absent(true);
+    dcp::v1::RegisterWorkerResponse registerResponse;
+    CallRegisterWorker(registerRequest, &registerResponse);
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        if (m_stopping) {
+            return false;
+        }
+    }
+
+    if (registerResponse.disposition() == dcp::v1::REGISTER_WORKER_DISPOSITION_ENDPOINT_OCCUPIED) {
+        PublishPermanentFailure(registerResponse.message());
+        return false;
+    }
+    if (registerResponse.code() != 0 ||
+        registerResponse.disposition() != dcp::v1::REGISTER_WORKER_DISPOSITION_ACCEPTED) {
+        return false;
+    }
+    const std::string masterEpoch =
+        registerResponse.master_epoch().empty() ? response.master_epoch() : registerResponse.master_epoch();
+    UpdateMasterEpoch(masterEpoch);
+
+    // 恢复注册成功后立即重放同一份完整快照
+    dcp::v1::ReportWorkerSnapshotResponse replayResponse;
+    CallReportWorkerSnapshot(request, &replayResponse);
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        if (m_stopping) {
+            return false;
+        }
+    }
+    const dcp::v1::OperationCode replayCode = replayResponse.status().code();
+    if (replayCode == dcp::v1::OPERATION_CODE_OK) {
+        UpdateMasterEpoch(replayResponse.master_epoch());
+        INFOLOG("Worker 快照会话已恢复：endpoint=%s", endpoint.c_str());
+        return true;
+    }
+    if (replayCode == dcp::v1::OPERATION_CODE_ALREADY_EXISTS ||
+        replayCode == dcp::v1::OPERATION_CODE_INVALID_ARGUMENT) {
+        PublishPermanentFailure(replayResponse.status().message());
+    }
+    return false;
+}
+
+void MasterSession::NotifySnapshot()
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    if (m_stopping || !m_started) {
+        return;
+    }
+    m_snapshotNotify = true;
+    m_snapshotCondition.notify_one();
+}
+
+void MasterSession::UpdateMasterEpoch(const std::string& masterEpoch)
+{
+    if (masterEpoch.empty()) {
+        return;
+    }
+    std::string previousEpoch;
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        previousEpoch = m_masterEpoch;
+        m_masterEpoch = masterEpoch;
+    }
+    if (previousEpoch != masterEpoch) {
+        INFOLOG("Master epoch 已更新: old=%s new=%s", previousEpoch.c_str(), masterEpoch.c_str());
+    }
+}
+
+void MasterSession::PublishPermanentFailure(const std::string& message)
+{
+    std::function<void(const std::string&)> callback;
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        callback = m_permanentFailureCallback;
+    }
+    if (callback) {
+        callback(message);
+        return;
+    }
+    ERRLOG("Worker 快照被永久拒绝: endpoint=%s message=%s", m_options.workerEndpoint.c_str(), message.c_str());
+    brpc::AskToQuit();
+}
+
+// ==================== 事件投递 ====================
+
+void* MasterSession::EventRoutine(void* argument)
+{
+    static_cast<MasterSession*>(argument)->RunEventLoop();
+    return nullptr;
+}
+
+void MasterSession::RunEventLoop()
+{
+    while (true) {
+        WorkerTaskEvent event;
+        std::chrono::milliseconds sendTimeout{m_options.rpcTimeoutMs};
+        {
+            std::unique_lock<bthread::Mutex> lock(m_mutex);
+            while (m_eventOrder.empty() && !m_stopping) {
+                m_eventCondition.wait(lock);
+            }
+            if (m_stopping) {
+                // 停机刷新：队列排空或超出预算即完成
+                if (m_eventOrder.empty() || std::chrono::steady_clock::now() >= m_flushDeadline) {
+                    m_flushDone = true;
+                    m_flushCondition.notify_all();
+                    return;
+                }
+                const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    m_flushDeadline - std::chrono::steady_clock::now());
+                sendTimeout = std::min(sendTimeout, std::max(remaining, std::chrono::milliseconds(1)));
+            }
+            const std::string jobId = std::move(m_eventOrder.front());
+            m_eventOrder.pop_front();
+            const auto pending = m_pendingByJob.find(jobId);
+            if (pending == m_pendingByJob.end()) {
+                continue;
+            }
+            event = std::move(pending->second);
+            m_pendingByJob.erase(pending);
+        }
+
+        dcp::v1::ReportJobEventResponse response;
+        CallReportJobEvent(BuildEventRequest(event), &response, sendTimeout);
+        const dcp::v1::OperationCode code = response.status().code();
+        if (code == dcp::v1::OPERATION_CODE_OK || code == dcp::v1::OPERATION_CODE_NOT_SUPPORTED) {
+            std::lock_guard<bthread::Mutex> lock(m_mutex);
+            m_retryCountByJob.erase(event.jobId);
+            continue;
+        }
+
+        std::unique_lock<bthread::Mutex> lock(m_mutex);
+        if (m_stopping) {
+            // 刷新阶段失败不重试，避免阻塞停机
+            ++m_droppedEvents;
+            m_retryCountByJob.erase(event.jobId);
+            if (m_eventOrder.empty() || std::chrono::steady_clock::now() >= m_flushDeadline) {
+                m_flushDone = true;
+                m_flushCondition.notify_all();
+                return;
+            }
+            continue;
+        }
+        const std::uint32_t retryCount = ++m_retryCountByJob[event.jobId];
+        if (retryCount > m_options.maxEventRetries) {
+            WARNLOG("Worker 任务事件超过最大重试次数，丢弃：job=%s retries=%u", event.jobId.c_str(), retryCount);
+            ++m_droppedEvents;
+            m_retryCountByJob.erase(event.jobId);
+        } else if (m_pendingByJob.find(event.jobId) == m_pendingByJob.end()) {
+            // 无更新事件到达：队首重排等待重试
+            if (TryMakeRoomNoLock(IsTerminal(event.state))) {
+                m_eventOrder.push_front(event.jobId);
+                m_pendingByJob.emplace(event.jobId, std::move(event));
+            } else {
+                ++m_droppedEvents;
+                m_retryCountByJob.erase(event.jobId);
+            }
+        } else {
+            // 更新事件已入队，本次失败结果被合并取代
+            ++m_coalescedEvents;
+            m_retryCountByJob.erase(event.jobId);
+        }
+        m_eventCondition.wait_for(lock, m_options.eventRetryInterval.count() * 1000);
+    }
+}
+
+bool MasterSession::TryMakeRoomNoLock(bool incomingTerminal)
+{
+    if (m_pendingByJob.size() < m_options.eventQueueCapacity) {
+        return true;
+    }
+    if (!incomingTerminal) {
+        return false;
+    }
+    // 终态事件优先：驱逐最旧的非终态事件
+    for (auto order = m_eventOrder.begin(); order != m_eventOrder.end(); ++order) {
+        const auto pending = m_pendingByJob.find(*order);
+        if (pending != m_pendingByJob.end() && !IsTerminal(pending->second.state)) {
+            m_retryCountByJob.erase(pending->first);
+            m_pendingByJob.erase(pending);
+            m_eventOrder.erase(order);
+            ++m_droppedEvents;
+            return true;
+        }
+    }
+    return false;
+}
+
+dcp::v1::ReportJobEventRequest MasterSession::BuildEventRequest(const WorkerTaskEvent& event) const
+{
+    dcp::v1::ReportJobEventRequest request;
+    request.set_endpoint(m_options.workerEndpoint);
+    request.set_worker_instance_id(m_instanceId);
+    request.set_job_id(event.jobId);
+    request.set_event_revision(event.eventRevision);
+    request.set_state(MapToProtoJobState(event.state));
+    request.set_progress_percent(event.progressPercent);
+    ParseJsonToStruct(event.result, request.mutable_result());
+    request.set_error_message(event.errorMessage);
+    return request;
+}
+
+}  // namespace dcp

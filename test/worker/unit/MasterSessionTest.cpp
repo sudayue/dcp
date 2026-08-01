@@ -1,0 +1,510 @@
+/**
+ * @file MasterSessionTest.cpp
+ * @brief MasterSession 统一控制面会话单元测试
+ *
+ * 以真实 brpc Server 承载 FakeMaster 控制服务，配合真实 PluginService/TaskService
+ * （不启动后台线程）验证：注册/注销、周期快照与恢复注册、永久失败回调、
+ * 事件异步投递/合并/停机刷新与丢弃语义。
+ */
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <brpc/closure_guard.h>
+#include <brpc/server.h>
+#include <gtest/gtest.h>
+
+#include "Master/MasterSession.h"
+#include "Plugin/PluginClient.h"
+#include "Plugin/PluginDirectory.h"
+#include "Plugin/PluginService.h"
+#include "Task/TaskService.h"
+#include "worker_control.pb.h"
+
+namespace dcp {
+namespace {
+
+template <typename TPredicate>
+bool WaitUntil(TPredicate predicate, std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (predicate()) {
+            return true;
+        }
+        std::this_thread::yield();
+    }
+    return predicate();
+}
+
+/**
+ * @brief 可编程的 Master 控制面伪服务
+ *
+ * 记录调用顺序与各 RPC 计数，支持按 Job 阻塞事件 RPC、按序号返回快照错误码。
+ */
+class FakeMaster final : public dcp::v1::MasterWorkerControlService
+{
+public:
+    void RegisterWorker(google::protobuf::RpcController*, const dcp::v1::RegisterWorkerRequest* request,
+                        dcp::v1::RegisterWorkerResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_sequence.push_back("register");
+        ++registerCount;
+        lastOnlyIfAbsent = request->only_if_absent();
+        lastRegisterInstance = request->worker_instance_id();
+        response->set_code(registerCode);
+        response->set_message(registerCode == 0 ? "ok" : "注册失败");
+        response->set_master_epoch(registerEpoch);
+        response->set_disposition(registerCode == 0 ? dcp::v1::REGISTER_WORKER_DISPOSITION_ACCEPTED
+                                                    : dcp::v1::REGISTER_WORKER_DISPOSITION_UNSPECIFIED);
+    }
+
+    void UnregisterWorker(google::protobuf::RpcController*, const dcp::v1::UnregisterWorkerRequest*,
+                          dcp::v1::UnregisterWorkerResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_sequence.push_back("unregister");
+        ++unregisterCount;
+        response->set_code(0);
+        response->set_message("ok");
+    }
+
+    void ReportWorkerSnapshot(google::protobuf::RpcController*, const dcp::v1::ReportWorkerSnapshotRequest* request,
+                              dcp::v1::ReportWorkerSnapshotResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        dcp::v1::OperationCode code = dcp::v1::OPERATION_CODE_OK;
+        {
+            std::unique_lock<std::mutex> lock(m_mutex);
+            ++snapshotCount;
+            m_sequence.push_back("snapshot");
+            lastSnapshotRevision = request->revision();
+            lastSnapshotEndpoint = request->endpoint();
+            lastSnapshotInstance = request->worker_instance_id();
+            if (snapshotCount == 1) {
+                code = firstSnapshotCode;
+            }
+            snapshotEntered = true;
+            snapshotCondition.notify_all();
+            if (blockSnapshot) {
+                snapshotCondition.wait(lock, [this]() { return allowSnapshotToReturn; });
+            }
+        }
+        response->mutable_status()->set_code(code);
+        response->mutable_status()->set_message(code == dcp::v1::OPERATION_CODE_OK ? "ok" : "快照拒绝");
+        response->set_master_epoch(snapshotEpoch);
+        response->set_accepted_revision(request->revision());
+    }
+
+    void ReportJobEvent(google::protobuf::RpcController*, const dcp::v1::ReportJobEventRequest* request,
+                        dcp::v1::ReportJobEventResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        std::unique_lock<std::mutex> lock(m_mutex);
+        m_sequence.push_back("event:" + request->job_id());
+        if (!blockJobId.empty() && request->job_id() == blockJobId) {
+            eventEntered = true;
+            eventCondition.notify_all();
+            eventCondition.wait(lock, [this]() { return allowEventsToReturn; });
+        }
+        ++eventCount;
+        recordedEvents.push_back(*request);
+        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
+        response->set_accepted_revision(request->event_revision());
+    }
+
+    void WaitForSnapshotEntry()
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        snapshotCondition.wait(lock, [this]() { return snapshotEntered; });
+    }
+
+    void ReleaseSnapshot()
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            allowSnapshotToReturn = true;
+        }
+        snapshotCondition.notify_all();
+    }
+
+    void WaitForEventEntry()
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        eventCondition.wait(lock, [this]() { return eventEntered; });
+    }
+
+    void ReleaseEvents()
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            allowEventsToReturn = true;
+        }
+        eventCondition.notify_all();
+    }
+
+    std::vector<std::string> Sequence()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_sequence;
+    }
+
+    std::vector<dcp::v1::ReportJobEventRequest> RecordedEvents()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return recordedEvents;
+    }
+
+    int SnapshotCount()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return snapshotCount;
+    }
+
+    std::mutex m_mutex;
+    std::condition_variable snapshotCondition;
+    std::condition_variable eventCondition;
+    std::atomic<int> registerCount{0};
+    std::atomic<int> unregisterCount{0};
+    std::atomic<int> eventCount{0};
+    int snapshotCount = 0;
+    int registerCode = 0;
+    std::string registerEpoch = "epoch-register";
+    std::string snapshotEpoch = "epoch-snapshot";
+    dcp::v1::OperationCode firstSnapshotCode = dcp::v1::OPERATION_CODE_OK;
+    bool lastOnlyIfAbsent = false;
+    std::string lastRegisterInstance;
+    std::uint64_t lastSnapshotRevision = 0;
+    std::string lastSnapshotEndpoint;
+    std::string lastSnapshotInstance;
+    bool blockSnapshot = false;
+    bool allowSnapshotToReturn = false;
+    bool snapshotEntered = false;
+    std::string blockJobId;
+    bool allowEventsToReturn = false;
+    bool eventEntered = false;
+
+private:
+    std::vector<std::string> m_sequence;
+    std::vector<dcp::v1::ReportJobEventRequest> recordedEvents;
+};
+
+class MasterSessionTest : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        ASSERT_EQ(0, m_masterServer.AddService(&m_master, brpc::SERVER_DOESNT_OWN_SERVICE));
+        brpc::ServerOptions options;
+        options.idle_timeout_sec = -1;
+        ASSERT_EQ(0, m_masterServer.Start("127.0.0.1:0", &options));
+    }
+
+    void TearDown() override
+    {
+        m_master.ReleaseSnapshot();
+        m_master.ReleaseEvents();
+        m_masterServer.Stop(0);
+        m_masterServer.Join();
+    }
+
+    MasterSessionOptions MakeOptions() const
+    {
+        MasterSessionOptions options;
+        options.masterAddress = "127.0.0.1:" + std::to_string(m_masterServer.listen_address().port);
+        options.workerEndpoint = "127.0.0.1:18720";
+        options.snapshotInterval = std::chrono::milliseconds(50);
+        options.eventFlushDeadline = std::chrono::milliseconds(2000);
+        options.eventRetryInterval = std::chrono::milliseconds(20);
+        options.rpcTimeoutMs = 1000;
+        return options;
+    }
+
+    FakeMaster m_master;
+    brpc::Server m_masterServer;
+    PluginDirectory m_directory{PluginDirectoryOptions{}};
+    PluginClient m_client{PluginClientOptions{}};
+    PluginService m_plugins{PluginServiceOptions{}, m_directory, m_client};
+    TaskService m_tasks{TaskServiceOptions{}, m_plugins};
+};
+
+TEST_F(MasterSessionTest, InstanceIdIsStableAndUnique)
+{
+    MasterSession sessionA(MakeOptions());
+    MasterSession sessionB(MakeOptions());
+
+    EXPECT_FALSE(sessionA.InstanceId().empty());
+    EXPECT_FALSE(sessionB.InstanceId().empty());
+    EXPECT_NE(sessionA.InstanceId(), sessionB.InstanceId());
+    EXPECT_EQ(sessionA.InstanceId(), sessionA.InstanceId());
+}
+
+TEST_F(MasterSessionTest, StartRegistersAndStopUnregisters)
+{
+    MasterSession session(MakeOptions());
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+
+    EXPECT_EQ(1, m_master.registerCount.load());
+    EXPECT_EQ("epoch-register", session.MasterEpoch());
+    EXPECT_TRUE(WaitUntil([this]() { return m_master.SnapshotCount() >= 1; }, std::chrono::milliseconds(2000)));
+    EXPECT_EQ(session.InstanceId(), m_master.lastSnapshotInstance);
+    EXPECT_EQ("127.0.0.1:18720", m_master.lastSnapshotEndpoint);
+
+    session.Stop();
+    EXPECT_EQ(1, m_master.unregisterCount.load());
+
+    // 幂等停机
+    session.Stop();
+    EXPECT_EQ(1, m_master.unregisterCount.load());
+}
+
+TEST_F(MasterSessionTest, StartFailsWhenMasterRejectsRegistration)
+{
+    m_master.registerCode = 7;
+    MasterSession session(MakeOptions());
+
+    EXPECT_FALSE(session.Start(m_plugins, m_tasks));
+    EXPECT_EQ(1, m_master.registerCount.load());
+    EXPECT_EQ(0, m_master.unregisterCount.load());
+
+    // 启动失败后 Stop 为空操作
+    session.Stop();
+    EXPECT_EQ(0, m_master.unregisterCount.load());
+}
+
+TEST_F(MasterSessionTest, StartFailsWhenMasterUnreachable)
+{
+    MasterSessionOptions options = MakeOptions();
+    options.masterAddress = "127.0.0.1:1";  // 拒绝连接
+    options.rpcTimeoutMs = 200;
+    MasterSession session(options);
+
+    EXPECT_FALSE(session.Start(m_plugins, m_tasks));
+    EXPECT_EQ(0, m_master.registerCount.load());
+}
+
+TEST_F(MasterSessionTest, SnapshotRepeatsPeriodicallyWithMonotonicRevision)
+{
+    MasterSession session(MakeOptions());
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+
+    ASSERT_TRUE(WaitUntil([this]() { return m_master.SnapshotCount() >= 3; }, std::chrono::milliseconds(3000)));
+    EXPECT_GE(m_master.lastSnapshotRevision, 1U);
+    EXPECT_EQ("epoch-snapshot", session.MasterEpoch());
+
+    session.Stop();
+}
+
+TEST_F(MasterSessionTest, SnapshotNotFoundTriggersConditionalReRegistration)
+{
+    m_master.firstSnapshotCode = dcp::v1::OPERATION_CODE_NOT_FOUND;
+    MasterSession session(MakeOptions());
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+
+    // 首次快照 NOT_FOUND → only-if-absent 恢复注册 → 重放快照成功
+    ASSERT_TRUE(WaitUntil(
+        [this]() {
+            std::lock_guard<std::mutex> lock(m_master.m_mutex);
+            return m_master.registerCount.load() >= 2 && m_master.snapshotCount >= 2;
+        },
+        std::chrono::milliseconds(3000)));
+    EXPECT_TRUE(m_master.lastOnlyIfAbsent);
+    EXPECT_EQ(session.InstanceId(), m_master.lastRegisterInstance);
+
+    session.Stop();
+    EXPECT_EQ(1, m_master.unregisterCount.load());
+}
+
+TEST_F(MasterSessionTest, PermanentSnapshotRejectionInvokesCallback)
+{
+    m_master.firstSnapshotCode = dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
+    MasterSession session(MakeOptions());
+
+    std::mutex failureMutex;
+    std::condition_variable failureCondition;
+    std::string failureMessage;
+    session.SetPermanentFailureCallback([&](const std::string& message) {
+        {
+            std::lock_guard<std::mutex> lock(failureMutex);
+            failureMessage = message;
+        }
+        failureCondition.notify_all();
+    });
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+
+    std::unique_lock<std::mutex> lock(failureMutex);
+    ASSERT_TRUE(failureCondition.wait_for(lock, std::chrono::seconds(3), [&]() { return !failureMessage.empty(); }));
+    EXPECT_EQ("快照拒绝", failureMessage);
+
+    // 快照线程已自行退出，Stop 仍应干净完成
+    lock.unlock();
+    session.Stop();
+    EXPECT_EQ(1, m_master.unregisterCount.load());
+}
+
+TEST_F(MasterSessionTest, PublishNeverBlocksOnSlowMaster)
+{
+    m_master.blockJobId = "slow-job";
+    MasterSession session(MakeOptions());
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+
+    WorkerTaskEvent slowEvent;
+    slowEvent.jobId = "slow-job";
+    slowEvent.state = TaskExecutionState::kRunning;
+    slowEvent.eventRevision = 1;
+    session.Publish(slowEvent);
+    m_master.WaitForEventEntry();
+
+    // 事件线程阻塞在 slow-job 的 RPC 上；其余 Publish 必须立即返回
+    const auto publishStartedAt = std::chrono::steady_clock::now();
+    for (int index = 0; index < 16; ++index) {
+        WorkerTaskEvent event;
+        event.jobId = "job-" + std::to_string(index);
+        event.state = TaskExecutionState::kRunning;
+        event.eventRevision = 1;
+        session.Publish(event);
+    }
+    const auto publishElapsed = std::chrono::steady_clock::now() - publishStartedAt;
+    EXPECT_LT(publishElapsed, std::chrono::milliseconds(100));
+
+    m_master.ReleaseEvents();
+    ASSERT_TRUE(WaitUntil([this]() { return m_master.eventCount.load() >= 17; }, std::chrono::milliseconds(3000)));
+    session.Stop();
+}
+
+TEST_F(MasterSessionTest, PublishCoalescesSameJobKeepingLatestRevision)
+{
+    m_master.blockJobId = "blocker";
+    MasterSession session(MakeOptions());
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+
+    WorkerTaskEvent blocker;
+    blocker.jobId = "blocker";
+    blocker.state = TaskExecutionState::kRunning;
+    blocker.eventRevision = 1;
+    session.Publish(blocker);
+    m_master.WaitForEventEntry();
+
+    // 事件线程被 blocker 占用，coalesce-job 的两次事件在队列内合并
+    WorkerTaskEvent stale;
+    stale.jobId = "coalesce-job";
+    stale.state = TaskExecutionState::kRunning;
+    stale.progressPercent = 10;
+    stale.eventRevision = 1;
+    session.Publish(stale);
+
+    WorkerTaskEvent terminal;
+    terminal.jobId = "coalesce-job";
+    terminal.state = TaskExecutionState::kSucceeded;
+    terminal.progressPercent = 100;
+    terminal.eventRevision = 2;
+    session.Publish(terminal);
+
+    m_master.ReleaseEvents();
+    ASSERT_TRUE(WaitUntil([this]() { return m_master.eventCount.load() >= 2; }, std::chrono::milliseconds(3000)));
+    session.Stop();
+
+    const auto events = m_master.RecordedEvents();
+    int coalescedDeliveries = 0;
+    for (const auto& event : events) {
+        if (event.job_id() == "coalesce-job") {
+            ++coalescedDeliveries;
+            EXPECT_EQ(2U, event.event_revision());
+            EXPECT_EQ(dcp::v1::JOB_STATE_SUCCEEDED, event.state());
+            EXPECT_EQ(100U, event.progress_percent());
+        }
+    }
+    EXPECT_EQ(1, coalescedDeliveries);
+}
+
+TEST_F(MasterSessionTest, StopFlushesQueuedEventsBeforeUnregister)
+{
+    m_master.blockJobId = "blocker";
+    MasterSessionOptions options = MakeOptions();
+    options.eventFlushDeadline = std::chrono::milliseconds(3000);
+    MasterSession session(options);
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+
+    WorkerTaskEvent blocker;
+    blocker.jobId = "blocker";
+    blocker.state = TaskExecutionState::kRunning;
+    blocker.eventRevision = 1;
+    session.Publish(blocker);
+    m_master.WaitForEventEntry();
+
+    WorkerTaskEvent terminal;
+    terminal.jobId = "flush-job";
+    terminal.state = TaskExecutionState::kFailed;
+    terminal.errorMessage = "执行失败";
+    terminal.eventRevision = 5;
+    session.Publish(terminal);
+
+    std::thread stopThread([&session]() { session.Stop(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_EQ(0, m_master.unregisterCount.load());
+    m_master.ReleaseEvents();
+    stopThread.join();
+
+    EXPECT_EQ(1, m_master.unregisterCount.load());
+    EXPECT_EQ(2, m_master.eventCount.load());
+    const auto sequence = m_master.Sequence();
+    const auto flushPosition = std::find(sequence.begin(), sequence.end(), "event:flush-job");
+    const auto unregisterPosition = std::find(sequence.begin(), sequence.end(), "unregister");
+    ASSERT_NE(sequence.end(), flushPosition);
+    ASSERT_NE(sequence.end(), unregisterPosition);
+    EXPECT_LT(flushPosition, unregisterPosition);
+}
+
+TEST_F(MasterSessionTest, StopHonorsFlushDeadlineUnderBlockedMaster)
+{
+    m_master.blockJobId = "stuck-job";
+    MasterSessionOptions options = MakeOptions();
+    options.eventFlushDeadline = std::chrono::milliseconds(100);
+    options.rpcTimeoutMs = 300;
+    MasterSession session(options);
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+
+    WorkerTaskEvent stuckEvent;
+    stuckEvent.jobId = "stuck-job";
+    stuckEvent.state = TaskExecutionState::kRunning;
+    stuckEvent.eventRevision = 1;
+    session.Publish(stuckEvent);
+    m_master.WaitForEventEntry();
+
+    const auto stopStartedAt = std::chrono::steady_clock::now();
+    session.Stop();
+    const auto stopElapsed = std::chrono::steady_clock::now() - stopStartedAt;
+
+    // 刷新预算 + 在途 RPC 超时后必须放弃刷新并完成注销
+    EXPECT_LT(stopElapsed, std::chrono::milliseconds(2000));
+    EXPECT_EQ(1, m_master.unregisterCount.load());
+    m_master.ReleaseEvents();
+}
+
+TEST_F(MasterSessionTest, PublishAfterStopIsRejected)
+{
+    MasterSession session(MakeOptions());
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+    session.Stop();
+
+    WorkerTaskEvent event;
+    event.jobId = "late-job";
+    event.state = TaskExecutionState::kSucceeded;
+    event.eventRevision = 1;
+    session.Publish(event);
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_EQ(0, m_master.eventCount.load());
+}
+
+}  // namespace
+}  // namespace dcp
