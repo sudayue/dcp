@@ -382,6 +382,7 @@ F09,DELETE,src/standalone/StandaloneWorkerExecution.h,,删除 Standalone 本地�
 F09,DELETE,src/standalone/StandaloneWorkerExecution.cpp,,删除 Standalone 本地特殊任务路径
 F09,DELETE,test/standalone/unit/StandaloneWorkerExecutionTest.cpp,,删除 Standalone 本地特殊任务路径
 F10,MODIFY,docs/remediation/v1.2/progress.md,,记录阶段 Start HEAD、验收结果和 End HEAD
+F10,MODIFY,docs/remediation/v1.2/file-allowlist.csv,,记录阶段 Start HEAD、验收结果和 End HEAD
 F10,ADD,config/plugins/models/.gitkeep,,增加固定 Plugin 实例配置目录、systemd 和运维测试
 F10,ADD,config/plugins/hosts/.gitkeep,,增加固定 Plugin 实例配置目录、systemd 和运维测试
 F10,ADD,scripts/deploy/systemd/dcp-master.service,,增加固定 Plugin 实例配置目录、systemd 和运维测试
@@ -399,17 +400,13 @@ F10,MODIFY,scripts/deploy/uninstall.sh,,收敛部署脚本并统一 dcpctl/前�
 F10,MODIFY,scripts/deploy/README.md,,收敛部署脚本并统一 dcpctl/前台入口
 F10,MODIFY,scripts/build/package.sh,,收敛部署脚本并统一 dcpctl/前台入口
 F10,MODIFY,scripts/dev/run-all-plugins.sh,,收敛部署脚本并统一 dcpctl/前台入口
-F10,MODIFY,scripts/dev/run-plugin.sh,,收敛部署脚本并统一 dcpctl/前台入口
+F10,MODIFY,scripts/README.md,,收敛部署脚本并统一 dcpctl/前台入口
 F10,MODIFY,scripts/dev/run-standalone.sh,,收敛部署脚本并统一 dcpctl/前台入口
 F10,MODIFY,docker/scripts/dcp-ctl.sh,,收敛部署脚本并统一 dcpctl/前台入口
 F10,MODIFY,docker/scripts/plugin-entrypoint.sh,,收敛部署脚本并统一 dcpctl/前台入口
 F10,MODIFY,docker/docker-compose.standalone.yml,,收敛部署脚本并统一 dcpctl/前台入口
 F10,MODIFY,test/CMakeLists.txt,,收敛部署脚本并统一 dcpctl/前台入口
 F10,MODIFY,test/scripts/test_package_install.py,,收敛部署脚本并统一 dcpctl/前台入口
-F10,MODIFY,test/scripts/test_model_host_cli.py,,收敛部署脚本并统一 dcpctl/前台入口
-F10,MODIFY,test/scripts/test_plugin_host_cli.py,,收敛部署脚本并统一 dcpctl/前台入口
-F10,MODIFY,test/scripts/test_standalone_e2e.sh,,收敛部署脚本并统一 dcpctl/前台入口
-F10,MODIFY,test/scripts/test_http_e2e.sh,,收敛部署脚本并统一 dcpctl/前台入口
 F10,DELETE,scripts/deploy/dcp-model-ctl,,删除 Shell Plugin 业务、旧 unit 和源码目录运行脚本
 F10,DELETE,scripts/deploy/dcp-plugins,,删除 Shell Plugin 业务、旧 unit 和源码目录运行脚本
 F10,DELETE,scripts/deploy/dcp.service,,删除 Shell Plugin 业务、旧 unit 和源码目录运行脚本

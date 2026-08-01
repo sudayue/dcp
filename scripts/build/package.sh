@@ -237,11 +237,16 @@ _package_docs() {
     local STAGE_DIR="$1"
 
     mkdir -p "${STAGE_DIR}/docs"
-    cp "${ROOT_DIR}/docs/architecture.md" "${ROOT_DIR}/docs/reference.md" \
-        "${ROOT_DIR}/docs/release-notes-2.1.1.md" "${STAGE_DIR}/docs/"
-    echo "  docs/architecture.md"
-    echo "  docs/reference.md"
-    echo "  docs/release-notes-2.1.1.md"
+    # 仅打包实际存在的文档，缺失的跳过（避免个别文档被清理后中断打包）。
+    local doc
+    for doc in architecture.md reference.md release-notes-2.1.1.md; do
+        if [[ -f "${ROOT_DIR}/docs/${doc}" ]]; then
+            cp "${ROOT_DIR}/docs/${doc}" "${STAGE_DIR}/docs/"
+            echo "  docs/${doc}"
+        else
+            echo "  警告: 文档不存在，跳过: docs/${doc}" >&2
+        fi
+    done
 }
 
 # 收尾：tar 打包 + 摘要输出
