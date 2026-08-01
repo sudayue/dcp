@@ -22,7 +22,8 @@ target_include_directories(dcp_master_http_protocol PUBLIC
 target_link_libraries(dcp_master_http_protocol PUBLIC protobuf::libprotobuf)
 
 add_library(dcp_master_core STATIC
-    MasterApp.cpp
+    App/MasterApp.cpp
+    App/MasterConfig.cpp
     Http/HttpGateway.cpp
     Job/JobService.cpp
     Job/JobRegistry.cpp

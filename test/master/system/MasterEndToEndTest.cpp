@@ -34,7 +34,7 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
-#include "MasterApp.h"
+#include "App/MasterApp.h"
 #include "PortUtils.h"
 #include "RouteWorkerTestServer.h"
 

@@ -24,7 +24,7 @@
 #include "Http/HttpGateway.h"
 #include "Job/JobService.h"
 #include "Job/JobRegistry.h"
-#include "MasterApp.h"
+#include "App/MasterApp.h"
 #include "PortUtils.h"
 #include "RouteWorkerTestServer.h"
 #include "Runtime/RuntimeDb.h"

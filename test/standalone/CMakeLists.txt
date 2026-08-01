@@ -14,12 +14,5 @@ dcp_add_gtest(dcp_standalone_config_test
     LIBS dcp_standalone_core dcp::config
 )
 
-dcp_add_gtest(dcp_standalone_worker_execution_test
-    SOURCES unit/StandaloneWorkerExecutionTest.cpp
-    INCLUDES ${DCP_STANDALONE_TEST_INCLUDES}
-    LIBS dcp_standalone_core dcp_worker_core dcp_master_core dcp::identity
-)
-
 message(STATUS "Standalone module tests configured:")
 message(STATUS "  - dcp_standalone_config_test (unit)")
-message(STATUS "  - dcp_standalone_worker_execution_test (unit)")

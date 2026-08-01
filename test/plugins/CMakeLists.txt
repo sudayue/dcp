@@ -47,9 +47,9 @@ dcp_add_gtest(dcp_plugin_runtime_test
     LIBS dcp::brpc dcp::log dcp_plugin_runtime protobuf::libprotobuf pthread
 )
 
-dcp_add_gtest(dcp_plugin_host_config_test
-    SOURCES unit/PluginHostConfigTest.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Host/PluginHostConfig.cpp
+dcp_add_gtest(dcp_plugin_process_config_test
+    SOURCES unit/PluginProcessConfigTest.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/Core/PluginProcessConfig.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/plugins
     LIBS dcp::config dcp::log
@@ -59,6 +59,36 @@ dcp_add_gtest(dcp_plugins_core_types_test
     SOURCES unit/PluginTypesTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
     LIBS
+)
+
+dcp_add_gtest(dcp_model_host_app_test
+    SOURCES unit/ModelHostAppTest.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/Model/App/ModelHostApp.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/Model/Executor/ModelExecutor.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src
+             ${PROJECT_SOURCE_DIR}/src/common
+    LIBS dcp::brpc dcp::log dcp::identity dcp::plugin_sdk dcp::protocol dcp_plugin_runtime
+         nlohmann_json::nlohmann_json OpenSSL::Crypto SQLite::SQLite3 dl pthread
+)
+add_dependencies(dcp_model_host_app_test dcp_test_algo)
+target_compile_definitions(dcp_model_host_app_test PRIVATE
+    DCP_TEST_ALGO_SO_PATH="$<TARGET_FILE:dcp_test_algo>"
+)
+
+dcp_add_gtest(dcp_plugin_host_app_test
+    SOURCES unit/PluginHostAppTest.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/Host/App/PluginHostApp.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/Host/Executor/HostExecutor.cpp
+            ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src
+             ${PROJECT_SOURCE_DIR}/src/common
+    LIBS dcp::brpc dcp::log dcp::identity dcp::plugin_sdk dcp::protocol dcp::yaml_cpp
+         dcp_plugin_runtime OpenSSL::Crypto SQLite::SQLite3 dl pthread
+)
+add_dependencies(dcp_plugin_host_app_test dcp_demo_model_plugin)
+target_compile_definitions(dcp_plugin_host_app_test PRIVATE
+    DCP_TEST_HOST_PLUGIN_DIR="${PROJECT_BINARY_DIR}/plugins/demo_model"
 )
 
 # ===== 集成测试 =====
@@ -107,8 +137,10 @@ message(STATUS "  - dcp_plugin_identity_resolver_test (unit)")
 message(STATUS "  - dcp_model_executor_test (unit)")
 message(STATUS "  - dcp_host_executor_test (unit)")
 message(STATUS "  - dcp_plugin_runtime_test (unit)")
-message(STATUS "  - dcp_plugin_host_config_test (unit)")
+message(STATUS "  - dcp_plugin_process_config_test (unit)")
 message(STATUS "  - dcp_plugins_core_types_test (unit)")
+message(STATUS "  - dcp_model_host_app_test (unit)")
+message(STATUS "  - dcp_plugin_host_app_test (unit)")
 message(STATUS "  - dcp_model_host_cli_test (integration)")
 message(STATUS "  - dcp_plugin_host_cli_test (integration)")
 message(STATUS "  - dcp_model_host_worker_registration_test (integration)")

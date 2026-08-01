@@ -18,15 +18,10 @@
 
 #include "MasterApp.h"
 
-#include <chrono>
-#include <cstdint>
-#include <filesystem>
 #include <memory>
-#include <stdexcept>
 
 #include <unistd.h>
 
-#include "Config/YamlReader.h"
 #include "Job/JobService.h"
 #include "Log/Log.h"
 
@@ -167,53 +162,6 @@ void MasterApp::Stop()
     m_componentsInitialized = false;
     m_httpServer = std::make_unique<brpc::Server>();
     m_workerControlServer = std::make_unique<brpc::Server>();
-}
-
-MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path)
-{
-    const YamlReader reader(path);
-    MasterProcessConfig config;
-    auto& appOptions = config.appOptions;
-    reader.Fill("master.port", appOptions.port);
-    reader.Fill("master.worker_control_port", appOptions.workerControlPort);
-    reader.Fill("master.channel.connect_timeout_ms", appOptions.masterConfig.channel.connectTimeoutMs);
-    reader.Fill("master.channel.timeout_ms", appOptions.masterConfig.channel.timeoutMs);
-    reader.Fill("master.channel.max_retry", appOptions.masterConfig.channel.maxRetry);
-    std::int64_t snapshotTtlMs = appOptions.masterConfig.workerService.snapshotTtl.count();
-    std::int64_t firstSnapshotGracePeriodMs = appOptions.masterConfig.workerService.firstSnapshotGracePeriod.count();
-    std::int64_t terminalRetentionMs = appOptions.masterConfig.jobRegistry.terminalRetention.count();
-    reader.Fill("master.worker_directory.snapshot_ttl_ms", snapshotTtlMs);
-    reader.Fill("master.worker_directory.first_snapshot_grace_period_ms", firstSnapshotGracePeriodMs);
-    reader.Fill("master.job_registry.terminal_retention_ms", terminalRetentionMs);
-    reader.Fill("master.job_registry.max_terminal_jobs", appOptions.masterConfig.jobRegistry.maxTerminalJobs);
-    reader.Fill("master.job_registry.max_result_bytes_per_job",
-                appOptions.masterConfig.jobRegistry.maxResultBytesPerJob);
-    reader.Fill("master.job_registry.max_total_result_bytes", appOptions.masterConfig.jobRegistry.maxTotalResultBytes);
-    reader.Fill("master.job_registry.cleanup_batch_size", appOptions.masterConfig.jobRegistry.cleanupBatchSize);
-    std::string runtimeDbPath;
-    reader.Fill("master.runtime_db.path", runtimeDbPath);
-    if (!runtimeDbPath.empty()) {
-        appOptions.masterConfig.runtimeDb.dbPath = runtimeDbPath;
-    }
-    config.logging = log::LoadLogConfig(reader);
-
-    if (appOptions.port <= 0 || appOptions.port > 65535 || appOptions.workerControlPort <= 0 ||
-        appOptions.workerControlPort > 65535 || appOptions.masterConfig.channel.connectTimeoutMs <= 0 ||
-        appOptions.masterConfig.channel.timeoutMs <= 0 || appOptions.masterConfig.channel.maxRetry < 0 ||
-        snapshotTtlMs <= 0 || firstSnapshotGracePeriodMs <= 0 || terminalRetentionMs < 0 ||
-        appOptions.masterConfig.jobRegistry.maxTerminalJobs == 0 ||
-        appOptions.masterConfig.jobRegistry.maxResultBytesPerJob == 0 ||
-        appOptions.masterConfig.jobRegistry.maxTotalResultBytes == 0 ||
-        appOptions.masterConfig.jobRegistry.maxResultBytesPerJob >
-            appOptions.masterConfig.jobRegistry.maxTotalResultBytes ||
-        appOptions.masterConfig.jobRegistry.cleanupBatchSize == 0) {
-        throw std::runtime_error("Master 配置值超出允许范围");
-    }
-    appOptions.masterConfig.workerService.snapshotTtl = std::chrono::milliseconds(snapshotTtlMs);
-    appOptions.masterConfig.workerService.firstSnapshotGracePeriod =
-        std::chrono::milliseconds(firstSnapshotGracePeriodMs);
-    appOptions.masterConfig.jobRegistry.terminalRetention = std::chrono::milliseconds(terminalRetentionMs);
-    return config;
 }
 
 }  // namespace dcp

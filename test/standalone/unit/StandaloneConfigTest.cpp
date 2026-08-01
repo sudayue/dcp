@@ -4,7 +4,8 @@
 
 #include <gtest/gtest.h>
 
-#include "StandaloneApp.h"
+#include "App/StandaloneApp.h"
+#include "App/StandaloneConfig.h"
 
 namespace dcp {
 namespace {

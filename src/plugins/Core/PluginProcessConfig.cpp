@@ -1,9 +1,9 @@
 /**
- * @file PluginHostConfig.cpp
- * @brief PluginHost 进程 YAML 配置适配器实现
+ * @file PluginProcessConfig.cpp
+ * @brief 插件进程（Model/Host）共用 YAML 配置适配器实现
  */
 
-#include "PluginHostConfig.h"
+#include "plugins/Core/PluginProcessConfig.h"
 
 #include <charconv>
 #include <stdexcept>
@@ -34,10 +34,10 @@ bool IsValidEndpoint(const std::string& endpoint)
 
 }  // namespace
 
-PluginHostProcessConfig LoadPluginHostProcessConfig(const std::filesystem::path& path)
+PluginProcessConfig LoadPluginProcessConfig(const std::filesystem::path& path)
 {
     const YamlReader reader(path);
-    PluginHostProcessConfig config;
+    PluginProcessConfig config;
     config.logging = log::LoadLogConfig(reader);
 
     if (reader.Has("plugin.worker_endpoint")) {
@@ -49,7 +49,7 @@ PluginHostProcessConfig LoadPluginHostProcessConfig(const std::filesystem::path&
     }
 
     if (config.workerEndpoint.has_value() && !IsValidEndpoint(*config.workerEndpoint)) {
-        throw std::runtime_error("PluginHost 配置中的 plugin.worker_endpoint 无效");
+        throw std::runtime_error("插件进程配置中的 plugin.worker_endpoint 无效");
     }
     return config;
 }

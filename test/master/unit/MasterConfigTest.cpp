@@ -4,7 +4,7 @@
 
 #include <gtest/gtest.h>
 
-#include "MasterApp.h"
+#include "App/MasterConfig.h"
 
 namespace dcp {
 namespace {

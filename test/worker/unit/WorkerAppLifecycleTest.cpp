@@ -16,7 +16,7 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "WorkerApp.h"
+#include "App/WorkerApp.h"
 #include "worker_control.pb.h"
 
 namespace dcp {

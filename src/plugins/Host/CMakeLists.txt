@@ -4,8 +4,9 @@
 # 包装为 brpc PluginRuntimeService，向 Worker 自注册。
 
 add_executable(dcp_plugin_host
-    PluginHostConfig.cpp
+    ${PROJECT_SOURCE_DIR}/src/plugins/Core/PluginProcessConfig.cpp
     PluginHostMain.cpp
+    App/PluginHostApp.cpp
     Executor/HostExecutor.cpp
     ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
 )

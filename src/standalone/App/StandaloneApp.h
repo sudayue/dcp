@@ -8,7 +8,7 @@
  *
  * StandaloneApp 本质上是 Master + Worker 同进程组合：
  * - 复用 WorkerService 与 JobManager 的同步、异步路由语义
- * - 通过进程内 StandaloneWorkerExecution（继承 WorkerTaskClient）将调用交给 TaskService
+ * - 通过进程内 WorkerTaskClient Adapter 将调用交给 TaskService
  * - 插件通过 RegisterPlugin RPC 自注册到 PluginService
  *
  * StandaloneApp 唯一持有各组件，并保证进程内 Adapter 和事件回调存续期间 PluginService 与 TaskService 有效。
@@ -18,20 +18,18 @@
  * @see TaskService
  */
 
-#ifndef DCP_STANDALONE_STANDALONE_APP_H
-#define DCP_STANDALONE_STANDALONE_APP_H
+#ifndef DCP_STANDALONE_APP_STANDALONE_APP_H
+#define DCP_STANDALONE_APP_STANDALONE_APP_H
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include <brpc/server.h>
 
-#include "Log/LogConfig.h"
 #include "master_http.pb.h"
 #include "plugins/PluginConstants.h"
 
@@ -49,9 +47,9 @@ class PluginClient;
 class PluginService;
 class PluginRegistrationRpc;
 class RuntimeDb;
-class StandaloneWorkerExecution;
 class TaskService;
 class WorkerService;
+class WorkerTaskClient;
 
 /**
  * @class StandaloneApp
@@ -135,9 +133,6 @@ public:
      */
     void QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response);
 
-    /**
-     * @brief 获取内部服务实例（供 StandaloneApp 的子组件或内省使用）
-     */
 private:
     Options m_options;
     std::atomic<bool> m_started{false};
@@ -148,7 +143,7 @@ private:
     std::unique_ptr<PluginService> m_pluginService;
     std::unique_ptr<PluginRegistrationRpc> m_registrationRpc;
     std::unique_ptr<TaskService> m_taskService;
-    std::unique_ptr<StandaloneWorkerExecution> m_workerExecution;
+    std::unique_ptr<WorkerTaskClient> m_workerExecution;
     std::unique_ptr<JobService> m_jobService;
     std::unique_ptr<RuntimeDb> m_runtimeDb;
     std::unique_ptr<HttpGateway> m_httpGateway;
@@ -165,21 +160,6 @@ private:
     void LogStartupInfo();
 };
 
-/**
- * @brief Standalone 进程级配置（应用选项 + 日志配置）
- *
- * 由 main() 经 LoadStandaloneProcessConfig 从 YAML 一次性构建，appOptions 传入 StandaloneApp，
- * logging 传入日志初始化。
- */
-struct StandaloneProcessConfig
-{
-    StandaloneApp::Options appOptions;
-    log::LogConfig logging;
-};
-
-/** @brief 从 YAML 构建类型化 Standalone 配置 */
-StandaloneProcessConfig LoadStandaloneProcessConfig(const std::filesystem::path& path);
-
 }  // namespace dcp
 
-#endif  // DCP_STANDALONE_STANDALONE_APP_H
+#endif  // DCP_STANDALONE_APP_STANDALONE_APP_H

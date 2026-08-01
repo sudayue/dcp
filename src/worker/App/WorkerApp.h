@@ -26,13 +26,12 @@
  * @see dcp::TaskExecutor
  */
 
-#ifndef DCP_WORKER_WORKER_APP_H
-#define DCP_WORKER_WORKER_APP_H
+#ifndef DCP_WORKER_APP_WORKER_APP_H
+#define DCP_WORKER_APP_WORKER_APP_H
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -42,7 +41,6 @@
 #include <bthread/mutex.h>
 #include <bthread/bthread.h>
 
-#include "Log/LogConfig.h"
 #include "Plugin/PluginDirectory.h"
 #include "Plugin/PluginClient.h"
 #include "Plugin/PluginService.h"
@@ -242,21 +240,6 @@ private:
     std::unique_ptr<TaskRpc> m_taskRpc;                        ///< 异步任务 RPC 适配层（拥有）
 };
 
-/**
- * @brief Worker 进程级配置（应用选项 + 日志配置）
- *
- * 由 main() 经 LoadWorkerProcessConfig 从 YAML 一次性构建，appOptions 传入 WorkerApp，
- * logging 传入日志初始化。
- */
-struct WorkerProcessConfig
-{
-    WorkerApp::Options appOptions;
-    log::LogConfig logging;
-};
-
-/** @brief 从 YAML 构建类型化 Worker 配置 */
-WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path);
-
 }  // namespace dcp
 
-#endif  // DCP_WORKER_WORKER_APP_H
+#endif  // DCP_WORKER_APP_WORKER_APP_H

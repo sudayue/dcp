@@ -7,6 +7,7 @@
 
 add_executable(dcp_model_host
     ModelHostMain.cpp
+    App/ModelHostApp.cpp
     Executor/ModelExecutor.cpp
     ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
 )

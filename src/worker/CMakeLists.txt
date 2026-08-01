@@ -5,7 +5,8 @@
 # worker 核心逻辑沉淀为静态库，包含模型 B 自注册内核与 Master 调度接口，
 # 供 dcp_worker 与 dcp_standalone_core 共用。
 add_library(dcp_worker_core STATIC
-    WorkerApp.cpp
+    App/WorkerApp.cpp
+    App/WorkerConfig.cpp
     Task/TaskService.cpp
     Master/MasterSession.cpp
     Task/TaskRpc.cpp
