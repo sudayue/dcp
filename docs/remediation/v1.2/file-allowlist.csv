@@ -414,6 +414,7 @@ F10,DELETE,test/scripts/test_dcp_model_ctl.py,,删除 Shell Plugin 业务、旧 
 F10,DELETE,src/master/run.sh,,删除 Shell Plugin 业务、旧 unit 和源码目录运行脚本
 F10,DELETE,src/worker/run.sh,,删除 Shell Plugin 业务、旧 unit 和源码目录运行脚本
 F11,MODIFY,docs/remediation/v1.2/progress.md,,记录阶段 Start HEAD、验收结果和 End HEAD
+F11,MODIFY,docs/remediation/v1.2/file-allowlist.csv,,记录阶段 Start HEAD、验收结果和 End HEAD
 F11,ADD,cmake/DcpWarnings.cmake,,增加统一 warning 和依赖方向门禁
 F11,ADD,scripts/ci/check-target-dependencies.py,,增加统一 warning 和依赖方向门禁
 F11,MOVE,src/common/Protocol/operation_status.proto,src/common/Protocol/Common/operation_status.proto,按协议关系固定 Common 子目录
@@ -424,45 +425,15 @@ F11,MODIFY,src/common/Protocol/WorkerPlugin/plugin_registration.proto,,最终 re
 F11,MODIFY,src/common/Protocol/WorkerPlugin/plugin_runtime.proto,,最终 reserved、构建边界、版本、SDK 和活跃文档
 F11,MODIFY,src/worker/Master/MasterSession.cpp,,同步 PluginInstanceSnapshot 字段名原位改名
 F11,MODIFY,src/master/Worker/WorkerReportRpc.cpp,,同步 PluginInstanceSnapshot 字段名原位改名
-F11,MODIFY,test/worker/unit/MasterSessionTest.cpp,,验证字段名原位改名后的 Snapshot 发送
 F11,MODIFY,test/master/unit/WorkerReportRpcTest.cpp,,验证字段名原位改名后的 Snapshot 接收
-F11,MODIFY,src/common/Protocol/PluginDescriptorValidation.h,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,src/common/Protocol/PluginDescriptorValidation.cpp,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,cmake/DcpDependencies.cmake,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,src/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
 F11,MODIFY,src/common/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,src/master/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,src/worker/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,src/plugins/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,src/plugins/Model/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,src/plugins/Host/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,src/standalone/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,test/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
 F11,MODIFY,test/common/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,test/master/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,test/worker/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,test/plugins/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,test/standalone/CMakeLists.txt,,最终 reserved、构建边界、版本、SDK 和活跃文档
 F11,MODIFY,VERSION,,最终 reserved、构建边界、版本、SDK 和活跃文档
 F11,MODIFY,conanfile.py,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,scripts/build/package.sh,,最终 reserved、构建边界、版本、SDK 和活跃文档
 F11,MODIFY,AGENTS.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
 F11,MODIFY,CLAUDE.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,CONTEXT.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,src/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
 F11,MODIFY,src/common/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,src/master/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,src/worker/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,src/plugins/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,src/standalone/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,scripts/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,scripts/deploy/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,docker/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
 F11,MODIFY,docs/architecture.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,docs/README.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
-F11,MODIFY,docs/reference.md,,最终 reserved、构建边界、版本、SDK 和活跃文档
 F11,ADD,docs/release-notes-2.1.1.md,,基于当前已删除旧发布说明的基线创建最终发布说明
 F11,DELETE,src/common/Callback.h,,删除只服务旧 Worker callback 的公共工具
 F11,DELETE,test/common/unit/CallbackTest.cpp,,删除只服务旧 Worker callback 的公共工具
@@ -481,3 +452,23 @@ F04,MODIFY,test/master/integration/WorkerInstanceRoutingTest.cpp,,迁移到 Plug
 F04,MODIFY,docs/remediation/v1.2/file-allowlist.csv,,补充 F04 门禁修复所需白名单条目
 F04,MODIFY,test/plugins/integration/ModelHostWorkerRegistrationTest.cpp,,迁移到 PluginRegistrationRpc
 F04,MODIFY,test/standalone/unit/StandaloneWorkerExecutionTest.cpp,,修复变量名冲突
+F11,MODIFY,src/master/Worker/WorkerService.cpp,,同步 Proto reserved 字段清理后的 C++ 调用
+F11,MODIFY,src/master/Worker/WorkerTaskClient.cpp,,同步 Proto reserved 字段清理后的 C++ 调用
+F11,MODIFY,src/plugins/Core/PluginRuntime.cpp,,同步 Proto reserved 字段清理后的 C++ 调用
+F11,MODIFY,src/plugins/Core/RegistrationSession.cpp,,同步 Proto reserved 字段清理后的 C++ 调用
+F11,MODIFY,src/plugins/Host/App/PluginHostApp.cpp,,同步 Proto reserved 字段清理后的 C++ 调用
+F11,MODIFY,src/plugins/Model/App/ModelHostApp.cpp,,同步 Proto reserved 字段清理后的 C++ 调用
+F11,MODIFY,src/plugins/Model/ModelHostMain.cpp,,同步 Proto reserved 字段清理后的 C++ 调用
+F11,MODIFY,src/standalone/App/StandaloneApp.cpp,,同步 Proto reserved 字段清理后的 C++ 调用
+F11,MODIFY,src/worker/Plugin/PluginRegistrationRpc.cpp,,同步 Proto reserved 字段清理后的 C++ 调用
+F11,MODIFY,src/worker/Plugin/PluginService.cpp,,同步 Proto reserved 字段清理后的 C++ 调用
+F11,MODIFY,src/worker/Task/TaskRpc.cpp,,同步 Proto reserved 字段清理后的 C++ 调用
+F11,MODIFY,src/worker/Task/TaskService.cpp,,同步 Proto reserved 字段清理后的 C++ 调用
+F11,MODIFY,test/common/unit/ProtocolV12ContractTest.cpp,,同步 Proto reserved 字段清理后的测试
+F11,MODIFY,test/master/integration/MasterHttpServiceTest.cpp,,同步 Proto reserved 字段清理后的测试
+F11,MODIFY,test/master/integration/RouteWorkerTestServer.h,,同步 Proto reserved 字段清理后的测试
+F11,MODIFY,test/master/support/WorkerTaskTestServer.h,,同步 Proto reserved 字段清理后的测试
+F11,MODIFY,test/master/unit/WorkerTaskClientTest.cpp,,同步 Proto reserved 字段清理后的测试
+F11,MODIFY,test/plugins/integration/RegistrationSessionTest.cpp,,同步 Proto reserved 字段清理后的测试
+F11,MODIFY,test/plugins/unit/PluginRuntimeTest.cpp,,同步 Proto reserved 字段清理后的测试
+F11,MODIFY,test/worker/unit/TaskRpcTest.cpp,,同步 Proto reserved 字段清理后的测试
