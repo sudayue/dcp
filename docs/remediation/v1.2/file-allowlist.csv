@@ -361,24 +361,23 @@ F09,MODIFY,src/standalone/App/StandaloneApp.cpp,,迁移所有 Main/App/Config �
 F09,MODIFY,src/standalone/StandaloneMain.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
 F09,MODIFY,src/plugins/Core/PluginProcessConfig.h,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
 F09,MODIFY,src/plugins/Core/PluginProcessConfig.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
-F09,MODIFY,src/plugins/Model/ModelHostMain.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
 F09,MODIFY,src/plugins/Host/PluginHostMain.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
-F09,MODIFY,config/dcp.yaml,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
 F09,MODIFY,src/master/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
 F09,MODIFY,src/worker/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
 F09,MODIFY,src/standalone/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
-F09,MODIFY,src/plugins/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
 F09,MODIFY,src/plugins/Model/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
 F09,MODIFY,src/plugins/Host/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
-F09,MODIFY,test/master/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
 F09,MODIFY,test/master/unit/MasterConfigTest.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
-F09,MODIFY,test/worker/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
 F09,MODIFY,test/worker/unit/WorkerConfigTest.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
 F09,MODIFY,test/worker/unit/WorkerAppLifecycleTest.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
 F09,MODIFY,test/standalone/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
 F09,MODIFY,test/standalone/unit/StandaloneConfigTest.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
 F09,MODIFY,test/plugins/CMakeLists.txt,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
 F09,MODIFY,test/plugins/unit/PluginProcessConfigTest.cpp,,迁移所有 Main/App/Config 和 Standalone 正式 RPC 链
+F09,MODIFY,test/master/integration/MasterHttpServiceTest.cpp,,迁移到 App/ 路径
+F09,MODIFY,test/master/system/HighAvailabilityEndToEndTest.cpp,,迁移到 App/ 路径
+F09,MODIFY,test/master/system/MasterEndToEndTest.cpp,,迁移到 App/ 路径
+F09,MODIFY,docs/remediation/v1.2/file-allowlist.csv,,补充 F09 门禁修复所需白名单条目
 F09,DELETE,src/standalone/StandaloneWorkerExecution.h,,删除 Standalone 本地特殊任务路径
 F09,DELETE,src/standalone/StandaloneWorkerExecution.cpp,,删除 Standalone 本地特殊任务路径
 F09,DELETE,test/standalone/unit/StandaloneWorkerExecutionTest.cpp,,删除 Standalone 本地特殊任务路径
