@@ -82,4 +82,38 @@ TEST(RegistrationHelperTest, RejectModelWithoutExactlyOneAlgorithm)
     EXPECT_EQ(dcp::RegistrationPreparationStatus::kInvalidArgument, dcp::PrepareRegistration(input).status);
 }
 
+TEST(RegistrationHelperTest, MakeRegistrationInputFromDescriptor)
+{
+    dcp::plugin::PluginDescriptor descriptor;
+    descriptor.identity.pluginId = 42;
+    descriptor.identity.kind = dcp::plugin::PluginKind::kModel;
+    descriptor.identity.name = "test_model";
+    descriptor.identity.packageVersion = "2.0";
+    descriptor.contractDigest = "abcdef0123456789";
+    descriptor.modelInfoJson = R"({"name":"test_model"})";
+    descriptor.capabilities = {"ALGO_A"};
+
+    dcp::RegistrationEndpointContext endpointContext;
+    endpointContext.workerEndpoint = "127.0.0.1:8720";
+    endpointContext.instanceId = "inst-1";
+    endpointContext.advertisedEndpoint = "127.0.0.1:9000";
+
+    const dcp::ModelRegistrationInput input = dcp::MakeRegistrationInput(descriptor, endpointContext);
+
+    EXPECT_EQ(input.pluginId, 42);
+    EXPECT_EQ(input.modelName, "test_model");
+    EXPECT_EQ(input.runtimeVersion, "2.0");
+    EXPECT_EQ(input.metadataDigest, "abcdef0123456789");
+    EXPECT_EQ(input.modelInfoJson, R"({"name":"test_model"})");
+    ASSERT_EQ(input.algorithms.size(), 1U);
+    EXPECT_EQ(input.algorithms.front(), "ALGO_A");
+    EXPECT_EQ(input.workerEndpoint, "127.0.0.1:8720");
+    EXPECT_EQ(input.instanceId, "inst-1");
+    EXPECT_EQ(input.advertisedEndpoint, "127.0.0.1:9000");
+
+    const dcp::RegistrationPreparationResult result = dcp::PrepareRegistration(input);
+    ASSERT_TRUE(result.IsPrepared());
+    EXPECT_EQ(result.context->registrationRequest.route_key(), "model/42");
+}
+
 }  // namespace

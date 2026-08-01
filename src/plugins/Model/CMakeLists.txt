@@ -1,21 +1,16 @@
 # dcp_model_host - ZIP 算法包（函数指针 + JSON in/out）单模型宿主
 #
-# 直接编译 ModelLoader 进本可执行文件（不再单独成 libdcp_model_loader.so、不经 dlopen），
-# 由 ModelLoader::Load 内部 dlopen(RTLD_NOW | RTLD_LOCAL) 加载第三方预编译算法 .so，
+# 直接编译 ModelExecutor 进本可执行文件，
+# 由 ModelExecutor::Load 内部 dlopen(RTLD_NOW | RTLD_LOCAL) 加载第三方预编译算法 .so，
 # 直接实现 PluginRuntimeService（不经过 IPlugin 桥接）。
-# plugin_id 由 ModelRegistry 只读查询插件权威数据库（plugin.db，SQLite）得到。
-# 当前固定 brpc 构建。
-# TODO(gRPC): 增加构建选项（-DDCP_RPC_BACKEND=grpc），切换 proto 代码生成与链接库。
+# plugin_id 由 PluginIdentityResolver 只读查询插件权威数据库（plugin.db，SQLite）得到。
 
 add_executable(dcp_model_host
     ModelHostMain.cpp
     ModelHostService.cpp
     Registration/RegistrationHelper.cpp
-    Runtime/ModelLoader.cpp
-    Runtime/ModelExecutionRuntime.cpp
-    Package/ModelPackageParser.cpp
-    Package/SharedLibraryHandle.cpp
-    Registry/ModelRegistry.cpp
+    Executor/ModelExecutor.cpp
+    ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
 )
 
 target_include_directories(dcp_model_host

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """将 DCP 插件权威数据库安全迁移到当前 Schema 版本。"""
 
+# 迁移后的 v3 Schema 由 PluginIdentityResolver（src/plugins/Identity/）以只读方式消费，
+# 通过 UNIQUE(type, name, version) 约束完成 plugin_id 解析。
+
 import argparse
 import os
 import shutil

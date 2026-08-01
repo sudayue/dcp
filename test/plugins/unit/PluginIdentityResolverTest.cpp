@@ -1,0 +1,141 @@
+/**
+ * @file PluginIdentityResolverTest.cpp
+ * @brief PluginIdentityResolver 单元测试
+ */
+
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+#include <gtest/gtest.h>
+#include <sqlite3.h>
+
+#include "plugins/Identity/PluginIdentityResolver.h"
+
+namespace dcp::plugin {
+namespace {
+
+namespace fs = std::filesystem;
+
+class PluginIdentityResolverTest : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        m_tempDir = fs::temp_directory_path() / "dcp_resolver_test";
+        fs::create_directories(m_tempDir);
+        m_dbPath = m_tempDir / "plugin.db";
+        CreateDatabase();
+    }
+
+    void TearDown() override { fs::remove_all(m_tempDir); }
+
+    void CreateDatabase()
+    {
+        sqlite3* database = nullptr;
+        ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
+        const char* schema =
+            "CREATE TABLE plugin_info("
+            "plugin_id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);"
+            "CREATE TABLE model_info("
+            "plugin_id INTEGER PRIMARY KEY,function_type TEXT,theory TEXT,institution TEXT,operating_system TEXT);"
+            "PRAGMA user_version=3;";
+        ASSERT_EQ(SQLITE_OK, sqlite3_exec(database, schema, nullptr, nullptr, nullptr));
+        sqlite3_exec(database,
+                     "INSERT INTO plugin_info VALUES(7,'model','test_model','1.5',1);"
+                     "INSERT INTO plugin_info VALUES(8,'host','test_host','2.0',1);"
+                     "INSERT INTO plugin_info VALUES(9,'model','disabled_model','1.0',0);"
+                     "INSERT INTO model_info VALUES(7,'PROPOGATION','RAYS','研究所','KYLIN');",
+                     nullptr, nullptr, nullptr);
+        sqlite3_close(database);
+    }
+
+    fs::path m_tempDir;
+    fs::path m_dbPath;
+};
+
+TEST_F(PluginIdentityResolverTest, ResolvesKnownModelIdentity)
+{
+    PluginIdentityResolver resolver(m_dbPath);
+    const auto result = resolver.Resolve(PluginKind::kModel, "test_model", "1.5");
+
+    ASSERT_EQ(result.status, IdentityResolveStatus::kFound);
+    ASSERT_TRUE(result.identity.has_value());
+    EXPECT_EQ(result.identity->pluginId, 7);
+    EXPECT_EQ(result.identity->kind, PluginKind::kModel);
+    EXPECT_EQ(result.identity->name, "test_model");
+    EXPECT_EQ(result.identity->packageVersion, "1.5");
+}
+
+TEST_F(PluginIdentityResolverTest, ResolvesKnownHostIdentity)
+{
+    PluginIdentityResolver resolver(m_dbPath);
+    const auto result = resolver.Resolve(PluginKind::kHost, "test_host", "2.0");
+
+    ASSERT_EQ(result.status, IdentityResolveStatus::kFound);
+    ASSERT_TRUE(result.identity.has_value());
+    EXPECT_EQ(result.identity->pluginId, 8);
+    EXPECT_EQ(result.identity->kind, PluginKind::kHost);
+}
+
+TEST_F(PluginIdentityResolverTest, ReturnsNotFoundForUnknownName)
+{
+    PluginIdentityResolver resolver(m_dbPath);
+    const auto result = resolver.Resolve(PluginKind::kModel, "unknown_model", "1.0");
+
+    EXPECT_EQ(result.status, IdentityResolveStatus::kNotFound);
+    EXPECT_FALSE(result.identity.has_value());
+    EXPECT_FALSE(result.message.empty());
+}
+
+TEST_F(PluginIdentityResolverTest, ReturnsNotFoundForWrongVersion)
+{
+    PluginIdentityResolver resolver(m_dbPath);
+    const auto result = resolver.Resolve(PluginKind::kModel, "test_model", "9.9");
+
+    EXPECT_EQ(result.status, IdentityResolveStatus::kNotFound);
+}
+
+TEST_F(PluginIdentityResolverTest, ReturnsDisabledForDisabledPlugin)
+{
+    PluginIdentityResolver resolver(m_dbPath);
+    const auto result = resolver.Resolve(PluginKind::kModel, "disabled_model", "1.0");
+
+    EXPECT_EQ(result.status, IdentityResolveStatus::kDisabled);
+    EXPECT_FALSE(result.identity.has_value());
+}
+
+TEST_F(PluginIdentityResolverTest, ReturnsDatabaseErrorForMissingDatabase)
+{
+    PluginIdentityResolver resolver(m_tempDir / "nonexistent.db");
+    const auto result = resolver.Resolve(PluginKind::kModel, "test_model", "1.5");
+
+    EXPECT_EQ(result.status, IdentityResolveStatus::kDatabaseError);
+}
+
+TEST_F(PluginIdentityResolverTest, ReturnsNotFoundForWrongKind)
+{
+    PluginIdentityResolver resolver(m_dbPath);
+    const auto result = resolver.Resolve(PluginKind::kHost, "test_model", "1.5");
+
+    EXPECT_EQ(result.status, IdentityResolveStatus::kNotFound);
+}
+
+TEST_F(PluginIdentityResolverTest, PreservesPluginIdBeyondInt32Range)
+{
+    sqlite3* database = nullptr;
+    ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
+    sqlite3_exec(database, "INSERT INTO plugin_info VALUES(2147483648,'model','big_model','1.0',1);", nullptr,
+                 nullptr, nullptr);
+    sqlite3_close(database);
+
+    PluginIdentityResolver resolver(m_dbPath);
+    const auto result = resolver.Resolve(PluginKind::kModel, "big_model", "1.0");
+
+    ASSERT_EQ(result.status, IdentityResolveStatus::kFound);
+    EXPECT_EQ(result.identity->pluginId, INT64_C(2147483648));
+}
+
+}  // namespace
+}  // namespace dcp::plugin

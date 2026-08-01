@@ -44,6 +44,10 @@ PluginHostProcessConfig LoadPluginHostProcessConfig(const std::filesystem::path&
         config.workerEndpoint = reader.Get<std::string>("plugin.worker_endpoint");
     }
 
+    if (reader.Has("plugin.db_path")) {
+        config.pluginDbPath = reader.Get<std::string>("plugin.db_path");
+    }
+
     if (config.workerEndpoint.has_value() && !IsValidEndpoint(*config.workerEndpoint)) {
         throw std::runtime_error("PluginHost 配置中的 plugin.worker_endpoint 无效");
     }

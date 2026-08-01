@@ -10,7 +10,6 @@
 
 #include <brpc/closure_guard.h>
 
-#include "Identity/Uuid.h"
 #include "Log/Log.h"
 #include "plugins/PluginConstants.h"
 #include "plugins/Core/Execution/PluginResultJson.h"
@@ -42,18 +41,15 @@ dcp::plugin::v1::ExecutionState ToProtoExecutionState(ExecutionState state)
 
 }  // namespace
 
-PluginHostService::PluginHostService(std::unique_ptr<IPlugin, DestroyPluginFunc> plugin, const PluginManifest& manifest,
-                                     std::string routeKey, std::string instanceId, std::string metadataDigest)
-    : m_plugin(std::move(plugin)),
-      m_manifest(manifest),
-      m_routeKey(std::move(routeKey)),
-      m_instanceId(std::move(instanceId)),
-      m_metadataDigest(std::move(metadataDigest))
+PluginHostService::PluginHostService(std::unique_ptr<dcp::plugin::HostExecutor> executor, std::string instanceId)
+    : m_executor(std::move(executor)),
+      m_routeKey("host/" + std::to_string(m_executor->Descriptor().identity.pluginId)),
+      m_instanceId(std::move(instanceId))
 {
     ExecutionStoreOptions executionOptions;
-    executionOptions.maxConcurrency = static_cast<std::size_t>(m_manifest.maxConcurrency);
-    executionOptions.maxQueueDepth = static_cast<std::size_t>(m_manifest.maxQueueDepth);
-    executionOptions.maxPayloadBytes = m_manifest.maxPayloadBytes;
+    executionOptions.maxConcurrency = static_cast<std::size_t>(m_executor->MaxConcurrency());
+    executionOptions.maxQueueDepth = static_cast<std::size_t>(m_executor->MaxQueueDepth());
+    executionOptions.maxPayloadBytes = m_executor->MaxPayloadBytes();
     m_executionStore = std::make_unique<ExecutionStore>(
         executionOptions, [this](const std::string& jobId, const std::string& payloadJson) {
             return ExecuteAsynchronously(jobId, payloadJson);
@@ -67,23 +63,22 @@ void PluginHostService::Handshake(google::protobuf::RpcController* controller,
     (void)controller;
     brpc::ClosureGuard guard(done);
 
-    if (request->protocol_version() != static_cast<std::uint32_t>(m_manifest.protocolVersion)) {
+    const int protocolVersion = m_executor->ProtocolVersion();
+    if (request->protocol_version() != static_cast<std::uint32_t>(protocolVersion)) {
         WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_SUPPORTED,
                              "协议版本不匹配：收到 " + std::to_string(request->protocol_version()) + "，期望 " +
-                                 std::to_string(m_manifest.protocolVersion),
+                                 std::to_string(protocolVersion),
                              response->mutable_status());
         return;
     }
 
-    // 优先使用 IPlugin::GetManifest() 中的运行时信息
-    const PluginManifest& runtimeManifest = m_plugin->GetManifest();
-
+    const auto& descriptor = m_executor->Descriptor();
     WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, "Handshake 成功", response->mutable_status());
-    response->set_protocol_version(m_manifest.protocolVersion);
+    response->set_protocol_version(protocolVersion);
     response->set_route_key(m_routeKey);
     response->set_instance_id(m_instanceId);
-    response->set_plugin_version(runtimeManifest.pluginVersion);
-    response->set_metadata_digest(m_metadataDigest);
+    response->set_plugin_version(m_executor->PluginVersion());
+    response->set_metadata_digest(descriptor.contractDigest);
 }
 
 void PluginHostService::CalculateExecution(google::protobuf::RpcController* controller,
@@ -98,71 +93,23 @@ void PluginHostService::CalculateExecution(google::protobuf::RpcController* cont
         WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "instance_id 不匹配", response->mutable_status());
         return;
     }
-    if (request->payload_json().size() > m_manifest.maxPayloadBytes) {
-        WriteOperationStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "请求载荷超过插件限制",
+
+    const dcp::plugin::PluginExecuteResult executeResult = m_executor->Execute(request->payload_json());
+    if (!executeResult.success) {
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR,
+                             executeResult.errorMessage.empty() ? "插件执行失败" : executeResult.errorMessage,
                              response->mutable_status());
-        return;
-    }
-    if (!AcquireExecutionSlot()) {
-        WriteOperationStatus(dcp::v1::OPERATION_CODE_UNAVAILABLE, "插件执行队列已满", response->mutable_status());
-        return;
-    }
-    struct ExecutionSlotGuard
-    {
-        PluginHostService* service;
-        ~ExecutionSlotGuard() { service->ReleaseExecutionSlot(); }
-    } executionSlotGuard{this};
-
-    if (m_manifest.algorithms.empty()) {
-        WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_SUPPORTED, "插件未声明算法", response->mutable_status());
-        return;
-    }
-    const std::string& effectiveAlgorithm = m_manifest.algorithms.front();
-
-    // protobuf → ExecutionContext
-    ExecutionContext ctx;
-    ctx.requestId = "req-" + GenerateUuidV4();
-    ctx.algorithm = effectiveAlgorithm;
-    ctx.payloadJson = request->payload_json();
-    ctx.timeoutMs = m_manifest.defaultTimeoutMs;
-
-    ExecutionResult execResult;
-    int rc = 0;
-    try {
-        rc = m_plugin->Execute(ctx, &execResult);
-    } catch (const std::exception& error) {
-        WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "插件执行异常", response->mutable_status());
-        ERRLOG("插件执行异常: %s", error.what());
-        return;
-    } catch (...) {
-        WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "插件执行发生未知异常",
-                             response->mutable_status());
-        ERRLOG("插件执行发生未知异常");
-        return;
-    }
-    if (rc != 0 && execResult.code == 0) {
-        execResult.code = rc;
-    }
-    const size_t maxResultBytes = static_cast<size_t>(m_manifest.maxResultSizeMb) * 1024 * 1024;
-    if (execResult.result.size() > maxResultBytes) {
-        WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "插件结果超过大小限制",
-                             response->mutable_status());
-        return;
-    }
-
-    if (execResult.code != 0) {
-        WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, execResult.message, response->mutable_status());
         return;
     }
 
     google::protobuf::Struct parsedResult;
-    if (!ParsePluginResultJson(execResult.result, &parsedResult)) {
+    if (!ParsePluginResultJson(executeResult.resultJson, &parsedResult)) {
         WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "插件结果必须为 JSON object",
                              response->mutable_status());
         return;
     }
 
-    WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, execResult.message, response->mutable_status());
+    WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, "ok", response->mutable_status());
     response->mutable_result()->CopyFrom(parsedResult);
 }
 
@@ -247,29 +194,6 @@ ExecutionOutcome PluginHostService::ExecuteAsynchronously(const std::string& job
     return outcome;
 }
 
-bool PluginHostService::AcquireExecutionSlot()
-{
-    std::unique_lock<std::mutex> lock(m_executionMutex);
-    if (m_activeExecutions >= static_cast<size_t>(m_manifest.maxConcurrency)) {
-        if (m_waitingExecutions >= static_cast<size_t>(m_manifest.maxQueueDepth)) {
-            return false;
-        }
-        ++m_waitingExecutions;
-        m_executionCondition.wait(
-            lock, [this]() { return m_activeExecutions < static_cast<size_t>(m_manifest.maxConcurrency); });
-        --m_waitingExecutions;
-    }
-    ++m_activeExecutions;
-    return true;
-}
-
-void PluginHostService::ReleaseExecutionSlot()
-{
-    std::lock_guard<std::mutex> lock(m_executionMutex);
-    --m_activeExecutions;
-    m_executionCondition.notify_one();
-}
-
 void PluginHostService::HealthCheck(google::protobuf::RpcController* controller,
                                     const dcp::plugin::v1::PluginHealthCheckRequest* request,
                                     dcp::plugin::v1::PluginHealthCheckResponse* response,
@@ -279,15 +203,8 @@ void PluginHostService::HealthCheck(google::protobuf::RpcController* controller,
     (void)request;
     brpc::ClosureGuard guard(done);
 
-    bool isHealthy = false;
-    try {
-        isHealthy = m_plugin->IsHealthy();
-    } catch (const std::exception& error) {
-        ERRLOG("插件健康检查异常: %s", error.what());
-    } catch (...) {
-        ERRLOG("插件健康检查发生未知异常");
-    }
-    if (isHealthy) {
+    std::string healthError;
+    if (m_executor->Healthy(healthError)) {
         WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, "Plugin 健康", response->mutable_status());
     } else {
         WriteOperationStatus(dcp::v1::OPERATION_CODE_UNAVAILABLE, "Plugin 不健康", response->mutable_status());

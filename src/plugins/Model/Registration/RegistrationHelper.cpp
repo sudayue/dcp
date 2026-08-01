@@ -58,4 +58,20 @@ RegistrationPreparationResult PrepareRegistration(const ModelRegistrationInput& 
     return result;
 }
 
+ModelRegistrationInput MakeRegistrationInput(const dcp::plugin::PluginDescriptor& descriptor,
+                                             const RegistrationEndpointContext& endpointContext)
+{
+    ModelRegistrationInput input;
+    input.pluginId = descriptor.identity.pluginId;
+    input.modelName = descriptor.identity.name;
+    input.runtimeVersion = descriptor.identity.packageVersion;
+    input.metadataDigest = descriptor.contractDigest;
+    input.modelInfoJson = descriptor.modelInfoJson;
+    input.algorithms = descriptor.capabilities;
+    input.workerEndpoint = endpointContext.workerEndpoint;
+    input.instanceId = endpointContext.instanceId;
+    input.advertisedEndpoint = endpointContext.advertisedEndpoint;
+    return input;
+}
+
 }  // namespace dcp

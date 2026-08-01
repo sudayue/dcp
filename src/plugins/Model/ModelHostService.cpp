@@ -20,23 +20,12 @@ namespace dcp {
 
 namespace {
 
-/**
- * @brief 写入统一操作状态
- * @param code 操作状态码
- * @param message 状态说明
- * @param status 待写入的状态对象
- */
 void WriteOperationStatus(dcp::v1::OperationCode code, const std::string& message, dcp::v1::OperationStatus* status)
 {
     status->set_code(code);
     status->set_message(message);
 }
 
-/**
- * @brief 将执行存储状态转换为 RPC 枚举
- * @param state 执行存储状态
- * @return 对应的 RPC 执行状态
- */
 dcp::plugin::v1::ExecutionState ToProtoExecutionState(ExecutionState state)
 {
     switch (state) {
@@ -54,19 +43,15 @@ dcp::plugin::v1::ExecutionState ToProtoExecutionState(ExecutionState state)
 
 }  // namespace
 
-ModelHostService::ModelHostService(std::unique_ptr<ModelLoader> loader, std::int64_t pluginId, std::string instanceId,
-                                   std::string metadataDigest)
-    : m_loader(std::move(loader)),
-      m_routeKey("model/" + std::to_string(pluginId)),
-      m_pluginVersion(m_loader->GetRuntimeVersion()),
-      m_algorithms(m_loader->GetAlgorithms()),
-      m_instanceId(std::move(instanceId)),
-      m_metadataDigest(std::move(metadataDigest))
+ModelHostService::ModelHostService(std::unique_ptr<dcp::plugin::ModelExecutor> executor, std::string instanceId)
+    : m_executor(std::move(executor)),
+      m_routeKey("model/" + std::to_string(m_executor->Descriptor().identity.pluginId)),
+      m_instanceId(std::move(instanceId))
 {
     ExecutionStoreOptions executionOptions;
-    executionOptions.maxConcurrency = m_loader->GetMaxConcurrency();
-    executionOptions.maxQueueDepth = m_loader->GetMaxQueueDepth();
-    executionOptions.maxPayloadBytes = m_loader->GetMaxPayloadBytes();
+    executionOptions.maxConcurrency = m_executor->MaxConcurrency();
+    executionOptions.maxQueueDepth = m_executor->MaxQueueDepth();
+    executionOptions.maxPayloadBytes = m_executor->MaxPayloadBytes();
     m_executionStore = std::make_unique<ExecutionStore>(
         executionOptions, [this](const std::string& jobId, const std::string& payloadJson) {
             return ExecuteAsynchronously(jobId, payloadJson);
@@ -98,12 +83,13 @@ void ModelHostService::Handshake(google::protobuf::RpcController* controller,
         return;
     }
 
+    const auto& descriptor = m_executor->Descriptor();
     WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, "Handshake 成功", response->mutable_status());
     response->set_protocol_version(kPluginProtocolVersion);
     response->set_route_key(m_routeKey);
     response->set_instance_id(m_instanceId);
-    response->set_plugin_version(m_pluginVersion);
-    response->set_metadata_digest(m_metadataDigest);
+    response->set_plugin_version(m_executor->RuntimeVersion());
+    response->set_metadata_digest(descriptor.contractDigest);
 }
 
 void ModelHostService::CalculateExecution(google::protobuf::RpcController* controller,
@@ -117,47 +103,32 @@ void ModelHostService::CalculateExecution(google::protobuf::RpcController* contr
     if (!ValidateInstance(request->route_key(), request->instance_id(), response->mutable_status())) {
         return;
     }
-    if (m_algorithms.empty()) {
+
+    const auto& descriptor = m_executor->Descriptor();
+    if (descriptor.capabilities.empty()) {
         WriteOperationStatus(dcp::v1::OPERATION_CODE_NOT_SUPPORTED, "模型未声明算法", response->mutable_status());
         return;
     }
-    const std::string& effectiveAlgorithm = m_algorithms.front();
 
     if (request->payload_json().empty()) {
         WriteOperationStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "payload_json 不能为空",
                              response->mutable_status());
         return;
     }
-    if (request->payload_json().size() > m_loader->GetMaxPayloadBytes()) {
-        WriteOperationStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "请求载荷超过插件限制",
-                             response->mutable_status());
-        return;
-    }
 
-    INFOLOG("algorithm=%s payload_len=%zu", effectiveAlgorithm.c_str(), request->payload_json().size());
+    INFOLOG("algorithm=%s payload_len=%zu", descriptor.capabilities.front().c_str(),
+            request->payload_json().size());
 
-    std::string output;
-    int executionResult = 0;
-    try {
-        executionResult = m_loader->Execute(request->payload_json(), output);
-    } catch (const std::exception& error) {
-        WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "模型执行异常", response->mutable_status());
-        ERRLOG("模型执行异常: %s", error.what());
-        return;
-    } catch (...) {
-        WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "模型执行发生未知异常",
-                             response->mutable_status());
-        ERRLOG("模型执行发生未知异常");
-        return;
-    }
-    if (executionResult != 0) {
+    const dcp::plugin::PluginExecuteResult executeResult = m_executor->Execute(request->payload_json());
+    if (!executeResult.success) {
         WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR,
-                             "算法返回错误码 " + std::to_string(executionResult), response->mutable_status());
+                             executeResult.errorMessage.empty() ? "模型执行失败" : executeResult.errorMessage,
+                             response->mutable_status());
         return;
     }
 
     google::protobuf::Struct parsedResult;
-    if (!ParsePluginResultJson(output, &parsedResult)) {
+    if (!ParsePluginResultJson(executeResult.resultJson, &parsedResult)) {
         WriteOperationStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "模型结果必须为 JSON object",
                              response->mutable_status());
         return;
@@ -166,7 +137,7 @@ void ModelHostService::CalculateExecution(google::protobuf::RpcController* contr
     WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, "ok", response->mutable_status());
     response->mutable_result()->CopyFrom(parsedResult);
 
-    INFOLOG("Execute succeeded: algorithm=%s", effectiveAlgorithm.c_str());
+    INFOLOG("Execute succeeded: algorithm=%s", descriptor.capabilities.front().c_str());
 }
 
 void ModelHostService::StartExecution(google::protobuf::RpcController* controller,
@@ -257,7 +228,8 @@ void ModelHostService::HealthCheck(google::protobuf::RpcController* controller,
     (void)request;
     brpc::ClosureGuard guard(done);
 
-    if (m_loader->IsHealthy()) {
+    std::string healthError;
+    if (m_executor->Healthy(healthError)) {
         WriteOperationStatus(dcp::v1::OPERATION_CODE_OK, "模型健康", response->mutable_status());
     } else {
         WriteOperationStatus(dcp::v1::OPERATION_CODE_UNAVAILABLE, "模型健康检查失败", response->mutable_status());

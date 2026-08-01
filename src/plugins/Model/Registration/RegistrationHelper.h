@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "plugin_registration.pb.h"
+#include "plugins/Core/PluginTypes.h"
 
 namespace dcp {
 
@@ -78,6 +79,26 @@ struct RegistrationPreparationResult
  * @return 明确区分成功、未请求注册和参数错误的结果
  */
 RegistrationPreparationResult PrepareRegistration(const ModelRegistrationInput& input);
+
+/**
+ * @struct RegistrationEndpointContext
+ * @brief 注册时的网络与实例上下文
+ */
+struct RegistrationEndpointContext
+{
+    std::string workerEndpoint;      ///< Worker 注册目标
+    std::string instanceId;          ///< 本次进程实例 ID
+    std::string advertisedEndpoint;  ///< 对外可达的 RPC endpoint
+};
+
+/**
+ * @brief 从 PluginDescriptor 和端点上下文构造 ModelRegistrationInput
+ * @param descriptor ModelExecutor 加载后的插件描述符
+ * @param endpointContext 注册目标与实例信息
+ * @return 填充完毕的 ModelRegistrationInput
+ */
+ModelRegistrationInput MakeRegistrationInput(const dcp::plugin::PluginDescriptor& descriptor,
+                                             const RegistrationEndpointContext& endpointContext);
 
 }  // namespace dcp
 

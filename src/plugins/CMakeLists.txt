@@ -54,6 +54,10 @@ install(FILES
     DESTINATION include/plugins/Core
 )
 install(FILES
+    ${CMAKE_CURRENT_SOURCE_DIR}/Identity/PluginIdentityResolver.h
+    DESTINATION include/plugins/Identity
+)
+install(FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/sdk/DcpModelApi.h
     DESTINATION include/plugins/sdk
 )

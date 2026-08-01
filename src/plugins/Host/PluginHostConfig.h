@@ -17,6 +17,7 @@ namespace dcp {
 struct PluginHostProcessConfig
 {
     std::optional<std::string> workerEndpoint;
+    std::optional<std::string> pluginDbPath;
     log::LogConfig logging;
 };
 

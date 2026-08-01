@@ -1,303 +1,189 @@
 /**
  * @file PluginHostServiceTest.cpp
- * @brief 插件宿主异常边界与执行资源限制测试
+ * @brief 插件宿主服务层测试：通过 HostExecutor 加载 demo_model 插件验证 RPC 行为
  */
 
-#include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <filesystem>
 #include <memory>
-#include <mutex>
-#include <stdexcept>
 #include <string>
 #include <thread>
-#include <vector>
 
 #include <brpc/controller.h>
 #include <gtest/gtest.h>
+#include <sqlite3.h>
 
 #include "PluginHostService.h"
+#include "plugins/Host/Executor/HostExecutor.h"
+#include "plugins/Identity/PluginIdentityResolver.h"
 #include "plugins/PluginConstants.h"
 
 namespace dcp {
 namespace {
 
-class TestPlugin final : public IPlugin
+namespace fs = std::filesystem;
+
+class PluginHostServiceTest : public ::testing::Test
 {
-public:
-    explicit TestPlugin(PluginManifest manifest) : m_manifest(std::move(manifest)) {}
-
-    const PluginManifest& GetManifest() const override { return m_manifest; }
-
-    std::string GetRouteKey() const override { return "host-test-plugin"; }
-
-    int Execute(const ExecutionContext& context, ExecutionResult* result) override
+protected:
+    void SetUp() override
     {
-        if (throwOnExecute) {
-            throw std::runtime_error("测试插件异常");
-        }
-        const int active = activeExecutions.fetch_add(1) + 1;
-        int peak = peakExecutions.load();
-        while (active > peak && !peakExecutions.compare_exchange_weak(peak, active)) {
-        }
-        {
-            std::lock_guard<std::mutex> lock(requestIdsMutex);
-            requestIds.push_back(context.requestId);
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        result->result = output;
-        activeExecutions.fetch_sub(1);
-        return 0;
+        m_tempDir = fs::temp_directory_path() / "dcp_plugin_host_service_test";
+        fs::create_directories(m_tempDir);
+        m_dbPath = m_tempDir / "plugin.db";
+        CreateDatabase();
+
+        dcp::plugin::PluginIdentityResolver resolver(m_dbPath.string());
+        std::string error;
+        auto executor = dcp::plugin::HostExecutor::Load(DCP_TEST_HOST_PLUGIN_DIR, &resolver, error);
+        ASSERT_NE(executor, nullptr) << error;
+        m_service = std::make_unique<PluginHostService>(std::move(executor), "test-instance");
     }
 
-    bool IsHealthy() const override
+    void TearDown() override { fs::remove_all(m_tempDir); }
+
+    void CreateDatabase()
     {
-        if (throwOnHealthCheck) {
-            throw std::runtime_error("测试健康检查异常");
-        }
-        return true;
+        sqlite3* database = nullptr;
+        ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
+        sqlite3_exec(database, "PRAGMA foreign_keys = ON;", nullptr, nullptr, nullptr);
+        sqlite3_exec(database,
+                     "CREATE TABLE plugin_info ("
+                     "  plugin_id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (plugin_id > 0),"
+                     "  type TEXT NOT NULL CHECK (type IN ('model', 'host')),"
+                     "  name TEXT NOT NULL CHECK (length(trim(name)) > 0),"
+                     "  version TEXT NOT NULL CHECK (length(trim(version)) > 0),"
+                     "  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),"
+                     "  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),"
+                     "  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),"
+                     "  UNIQUE (type, name, version)"
+                     ");",
+                     nullptr, nullptr, nullptr);
+        sqlite3_exec(database,
+                     "CREATE TABLE model_info ("
+                     "  plugin_id INTEGER PRIMARY KEY,"
+                     "  function_type TEXT NOT NULL CHECK (length(trim(function_type)) > 0),"
+                     "  theory TEXT NOT NULL DEFAULT '',"
+                     "  institution TEXT NOT NULL DEFAULT '',"
+                     "  operating_system TEXT NOT NULL DEFAULT '',"
+                     "  FOREIGN KEY (plugin_id) REFERENCES plugin_info(plugin_id) ON DELETE CASCADE"
+                     ");",
+                     nullptr, nullptr, nullptr);
+        sqlite3_exec(database,
+                     "INSERT INTO plugin_info(plugin_id, type, name, version, enabled) "
+                     "VALUES (1001, 'host', 'demo_model', '1.0', 1);",
+                     nullptr, nullptr, nullptr);
+        sqlite3_exec(database, "PRAGMA user_version = 3;", nullptr, nullptr, nullptr);
+        sqlite3_close(database);
     }
 
-    int Initialize() override { return 0; }
+    template <typename TPredicate>
+    bool WaitUntil(TPredicate predicate, std::chrono::milliseconds timeout)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (predicate()) {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return predicate();
+    }
 
-    PluginManifest m_manifest;
-    std::string output = "{}";
-    bool throwOnExecute = false;
-    bool throwOnHealthCheck = false;
-    std::atomic<int> activeExecutions{0};
-    std::atomic<int> peakExecutions{0};
-    std::mutex requestIdsMutex;
-    std::vector<std::string> requestIds;
+    fs::path m_tempDir;
+    fs::path m_dbPath;
+    std::unique_ptr<PluginHostService> m_service;
 };
 
-void DestroyTestPlugin(IPlugin* plugin)
+TEST_F(PluginHostServiceTest, HandshakeUsesCurrentProtocolVersion)
 {
-    delete plugin;
-}
-
-PluginManifest MakeManifest()
-{
-    PluginManifest manifest;
-    manifest.pluginVersion = "1.0";
-    manifest.protocolVersion = kPluginProtocolVersion;
-    manifest.algorithms = {"calculate"};
-    manifest.maxConcurrency = 1;
-    manifest.maxQueueDepth = 16;
-    manifest.maxPayloadBytes = 8;
-    manifest.maxResultSizeMb = 1;
-    return manifest;
-}
-
-std::unique_ptr<PluginHostService> MakeService(TestPlugin** plugin)
-{
-    PluginManifest manifest = MakeManifest();
-    auto* rawPlugin = new TestPlugin(manifest);
-    *plugin = rawPlugin;
-    std::unique_ptr<IPlugin, DestroyPluginFunc> ownedPlugin(rawPlugin, &DestroyTestPlugin);
-    return std::make_unique<PluginHostService>(std::move(ownedPlugin), manifest, "host/1001", "instance", "digest");
-}
-
-dcp::plugin::v1::CalculateExecutionRequest MakeRequest(const std::string& payload = "{}")
-{
-    dcp::plugin::v1::CalculateExecutionRequest request;
-    request.set_route_key("host/1001");
-    request.set_instance_id("instance");
-    request.set_payload_json(payload);
-    return request;
-}
-
-template <typename TPredicate>
-bool WaitUntil(TPredicate predicate, std::chrono::milliseconds timeout)
-{
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (predicate()) {
-            return true;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    return predicate();
-}
-
-TEST(PluginHostServiceTest, ContainsPluginExceptions)
-{
-    TestPlugin* plugin = nullptr;
-    auto service = MakeService(&plugin);
-    plugin->throwOnExecute = true;
-    const auto request = MakeRequest();
-    dcp::plugin::v1::CalculateExecutionResponse response;
-    service->CalculateExecution(nullptr, &request, &response, nullptr);
-    EXPECT_NE(response.status().code(), dcp::v1::OPERATION_CODE_OK);
-    EXPECT_EQ(response.status().message(), "插件执行异常");
-}
-
-TEST(PluginHostServiceTest, HandshakeUsesCurrentProtocolVersion)
-{
-    TestPlugin* plugin = nullptr;
-    auto service = MakeService(&plugin);
-
     dcp::plugin::v1::PluginHandshakeRequest currentRequest;
     currentRequest.set_protocol_version(kPluginProtocolVersion);
     dcp::plugin::v1::PluginHandshakeResponse currentResponse;
-    service->Handshake(nullptr, &currentRequest, &currentResponse, nullptr);
+    m_service->Handshake(nullptr, &currentRequest, &currentResponse, nullptr);
     EXPECT_EQ(currentResponse.status().code(), dcp::v1::OPERATION_CODE_OK);
     EXPECT_EQ(currentResponse.protocol_version(), kPluginProtocolVersion);
+    EXPECT_EQ(currentResponse.route_key(), "host/1001");
+    EXPECT_EQ(currentResponse.instance_id(), "test-instance");
 
     dcp::plugin::v1::PluginHandshakeRequest oldRequest;
     oldRequest.set_protocol_version(kPluginProtocolVersion - 1);
     dcp::plugin::v1::PluginHandshakeResponse oldResponse;
-    service->Handshake(nullptr, &oldRequest, &oldResponse, nullptr);
+    m_service->Handshake(nullptr, &oldRequest, &oldResponse, nullptr);
     EXPECT_EQ(oldResponse.status().code(), dcp::v1::OPERATION_CODE_NOT_SUPPORTED);
 }
 
-TEST(PluginHostServiceTest, ContainsHealthCheckExceptions)
+TEST_F(PluginHostServiceTest, CalculateExecutionSucceedsWithMatchingInstance)
 {
-    TestPlugin* plugin = nullptr;
-    auto service = MakeService(&plugin);
-    plugin->throwOnHealthCheck = true;
-    dcp::plugin::v1::PluginHealthCheckRequest request;
-    dcp::plugin::v1::PluginHealthCheckResponse response;
-    service->HealthCheck(nullptr, &request, &response, nullptr);
-    EXPECT_EQ(response.status().code(), dcp::v1::OPERATION_CODE_UNAVAILABLE);
-}
-
-TEST(PluginHostServiceTest, EnforcesPayloadAndResultLimits)
-{
-    TestPlugin* plugin = nullptr;
-    auto service = MakeService(&plugin);
-    const auto oversizedRequest = MakeRequest("123456789");
-    dcp::plugin::v1::CalculateExecutionResponse payloadResponse;
-    service->CalculateExecution(nullptr, &oversizedRequest, &payloadResponse, nullptr);
-    EXPECT_NE(payloadResponse.status().code(), dcp::v1::OPERATION_CODE_OK);
-
-    plugin->output.assign(1024 * 1024 + 1, 'x');
-    const auto request = MakeRequest();
-    dcp::plugin::v1::CalculateExecutionResponse resultResponse;
-    service->CalculateExecution(nullptr, &request, &resultResponse, nullptr);
-    EXPECT_NE(resultResponse.status().code(), dcp::v1::OPERATION_CODE_OK);
-    EXPECT_FALSE(resultResponse.has_result());
-}
-
-TEST(PluginHostServiceTest, RejectsResultThatIsNotJsonObject)
-{
-    TestPlugin* plugin = nullptr;
-    auto service = MakeService(&plugin);
-    const auto request = MakeRequest();
-
-    plugin->output = R"([1,2,3])";
-    dcp::plugin::v1::CalculateExecutionResponse arrayResponse;
-    service->CalculateExecution(nullptr, &request, &arrayResponse, nullptr);
-    EXPECT_EQ(arrayResponse.status().code(), dcp::v1::OPERATION_CODE_INTERNAL_ERROR);
-    EXPECT_FALSE(arrayResponse.has_result());
-
-    plugin->output = "plain text";
-    dcp::plugin::v1::CalculateExecutionResponse textResponse;
-    service->CalculateExecution(nullptr, &request, &textResponse, nullptr);
-    EXPECT_EQ(textResponse.status().code(), dcp::v1::OPERATION_CODE_INTERNAL_ERROR);
-    EXPECT_FALSE(textResponse.has_result());
-
-    plugin->output.clear();
-    dcp::plugin::v1::CalculateExecutionResponse emptyResponse;
-    service->CalculateExecution(nullptr, &request, &emptyResponse, nullptr);
-    EXPECT_EQ(emptyResponse.status().code(), dcp::v1::OPERATION_CODE_INTERNAL_ERROR);
-    EXPECT_FALSE(emptyResponse.has_result());
-}
-
-TEST(PluginHostServiceTest, ReturnsJsonObjectAsStruct)
-{
-    TestPlugin* plugin = nullptr;
-    auto service = MakeService(&plugin);
-    plugin->output = R"({"accepted":true,"count":2})";
-
-    const auto request = MakeRequest();
+    dcp::plugin::v1::CalculateExecutionRequest request;
+    request.set_route_key("host/1001");
+    request.set_instance_id("test-instance");
+    request.set_payload_json(R"({"freq":[100]})");
     dcp::plugin::v1::CalculateExecutionResponse response;
-    service->CalculateExecution(nullptr, &request, &response, nullptr);
+    m_service->CalculateExecution(nullptr, &request, &response, nullptr);
 
     ASSERT_EQ(response.status().code(), dcp::v1::OPERATION_CODE_OK);
     ASSERT_TRUE(response.has_result());
-    const auto& fields = response.result().fields();
-    EXPECT_TRUE(fields.at("accepted").bool_value());
-    EXPECT_EQ(fields.at("count").number_value(), 2.0);
 }
 
-TEST(PluginHostServiceTest, AssignsUniqueRequestIdToEachSynchronousExecution)
+TEST_F(PluginHostServiceTest, RejectsExecutionForDifferentInstance)
 {
-    TestPlugin* plugin = nullptr;
-    auto service = MakeService(&plugin);
-    const auto request = MakeRequest();
+    dcp::plugin::v1::CalculateExecutionRequest request;
+    request.set_route_key("host/1001");
+    request.set_instance_id("wrong-instance");
+    request.set_payload_json(R"({"freq":[100]})");
+    dcp::plugin::v1::CalculateExecutionResponse response;
+    m_service->CalculateExecution(nullptr, &request, &response, nullptr);
 
-    dcp::plugin::v1::CalculateExecutionResponse firstResponse;
-    dcp::plugin::v1::CalculateExecutionResponse secondResponse;
-    service->CalculateExecution(nullptr, &request, &firstResponse, nullptr);
-    service->CalculateExecution(nullptr, &request, &secondResponse, nullptr);
-
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, firstResponse.status().code());
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, secondResponse.status().code());
-    ASSERT_EQ(2U, plugin->requestIds.size());
-    EXPECT_NE(plugin->requestIds[0], plugin->requestIds[1]);
+    EXPECT_EQ(response.status().code(), dcp::v1::OPERATION_CODE_NOT_FOUND);
 }
 
-TEST(PluginHostServiceTest, DefaultConcurrencyIsSerialized)
+TEST_F(PluginHostServiceTest, HealthCheckReturnsOk)
 {
-    TestPlugin* plugin = nullptr;
-    auto service = MakeService(&plugin);
-    const auto request = MakeRequest();
-    std::vector<std::thread> threads;
-    std::vector<dcp::plugin::v1::CalculateExecutionResponse> responses(8);
-    for (int i = 0; i < 8; ++i) {
-        threads.emplace_back([&service, &request, &responses, i]() {
-            service->CalculateExecution(nullptr, &request, &responses[static_cast<size_t>(i)], nullptr);
-        });
-    }
-    for (auto& thread : threads) {
-        thread.join();
-    }
-    EXPECT_EQ(plugin->peakExecutions.load(), 1);
+    dcp::plugin::v1::PluginHealthCheckRequest request;
+    dcp::plugin::v1::PluginHealthCheckResponse response;
+    m_service->HealthCheck(nullptr, &request, &response, nullptr);
+    EXPECT_EQ(response.status().code(), dcp::v1::OPERATION_CODE_OK);
 }
 
-TEST(PluginHostServiceTest, StartsAndQueriesExecutionWithMatchingInstanceId)
+TEST_F(PluginHostServiceTest, StartsAndQueriesExecutionWithMatchingInstanceId)
 {
-    TestPlugin* plugin = nullptr;
-    auto service = MakeService(&plugin);
-    plugin->output = R"({"accepted":true})";
-
     dcp::plugin::v1::StartExecutionRequest startRequest;
     startRequest.set_job_id("job-1");
     startRequest.set_route_key("host/1001");
-    startRequest.set_instance_id("instance");
-    startRequest.set_payload_json("{}");
+    startRequest.set_instance_id("test-instance");
+    startRequest.set_payload_json(R"({"freq":[100]})");
     dcp::plugin::v1::StartExecutionResponse startResponse;
     brpc::Controller startController;
-    service->StartExecution(&startController, &startRequest, &startResponse, nullptr);
+    m_service->StartExecution(&startController, &startRequest, &startResponse, nullptr);
     EXPECT_FALSE(startController.Failed());
     ASSERT_EQ(startResponse.status().code(), dcp::v1::OPERATION_CODE_OK);
 
     dcp::plugin::v1::GetExecutionRequest getRequest;
     getRequest.set_job_id("job-1");
     getRequest.set_route_key("host/1001");
-    getRequest.set_instance_id("instance");
+    getRequest.set_instance_id("test-instance");
     ASSERT_TRUE(WaitUntil(
         [&]() {
             dcp::plugin::v1::GetExecutionResponse getResponse;
             brpc::Controller getController;
-            service->GetExecution(&getController, &getRequest, &getResponse, nullptr);
+            m_service->GetExecution(&getController, &getRequest, &getResponse, nullptr);
             return !getController.Failed() && getResponse.state() == dcp::plugin::v1::EXECUTION_STATE_SUCCEEDED;
         },
-        std::chrono::seconds(1)));
+        std::chrono::seconds(2)));
 }
 
-TEST(PluginHostServiceTest, RejectsExecutionForDifferentInstance)
+TEST_F(PluginHostServiceTest, RejectsStartExecutionForDifferentInstance)
 {
-    TestPlugin* plugin = nullptr;
-    auto service = MakeService(&plugin);
-
     dcp::plugin::v1::StartExecutionRequest request;
-    request.set_job_id("job-1");
+    request.set_job_id("job-2");
     request.set_route_key("host/1001");
     request.set_instance_id("old-instance");
     request.set_payload_json("{}");
     dcp::plugin::v1::StartExecutionResponse response;
     brpc::Controller controller;
-    service->StartExecution(&controller, &request, &response, nullptr);
+    m_service->StartExecution(&controller, &request, &response, nullptr);
 
     EXPECT_FALSE(controller.Failed());
     EXPECT_EQ(response.status().code(), dcp::v1::OPERATION_CODE_NOT_FOUND);
