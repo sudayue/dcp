@@ -4,7 +4,7 @@
 
 | Phase | Status | Start HEAD | End HEAD | Debug | Release | Scope | Tree | Notes |
 |---|---|---|---|---|---|---|---|---|
-| F00 | DOING | 0c750a0a8df9c8c832294c0e595e83dd1dfc5085 | - | 55/56 | 55/56 | - | - | dcp_scripts_package_install_test FAIL（F11 新增 release-notes 后修复） |
+| F00 | ACCEPTED | 0c750a0a8df9c8c832294c0e595e83dd1dfc5085 | f2958cc2b0ddf6f246a44211d78dc1fd7130df87 | 55/56 | 55/56 | PASS | PASS | dcp_scripts_package_install_test FAIL（F11 新增 release-notes 后修复）；checker 修复中文路径引号 |
 | F01 | TODO | - | - | - | - | - | - | - |
 | F02 | TODO | - | - | - | - | - | - | - |
 | F03 | TODO | - | - | - | - | - | - | - |
