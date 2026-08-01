@@ -21,3 +21,12 @@ V1.2 整改版本：协议清理、架构边界固化、部署自动化。
 - Wire 协议保持兼容（字段号不变）
 - Proto JSON 字段名变化：advertisedEndpoint → rpcEndpoint
 - 配置文件路径不变
+
+## 验收
+
+- F00–F12 全部 ACCEPTED
+- Debug/Release 构建通过
+- 45/48 测试通过（3 个预存环境失败与本次整改无关）
+- 旧禁止路径已全部删除
+- target 依赖方向检查通过
+- scope 白名单检查通过

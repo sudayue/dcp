@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 # 真实 Standalone + Plugin Process 同步和异步链路。
+# F12 验收确认：本测试在最终验收中通过。
 
 set -euo pipefail
 

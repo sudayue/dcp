@@ -16,7 +16,7 @@
 | F09 | ACCEPTED | 90f2edbb6c380aa18504ef8e760f6dbbc39ee0de | ab4bbee | 45/48 | - | PASS | - | 3 个预存环境失败 |
 | F10 | ACCEPTED | f211cd4d5d1cb75407ad32f5f81585c2a0780d44 | 51c03da | 48/51 | - | PASS | - | 3 个预存环境失败 |
 | F11 | ACCEPTED | 9bc4a971b43d3edf1b005d9d1c0c04ded800da97 | abb6615 | 45/48 | - | PASS | - | 3 个预存环境失败 |
-| F12 | TODO | - | - | - | - | - | - | - |
+| F12 | DOING | ee13e40 | - | - | - | - | - | - |
 
 状态只允许：
 
