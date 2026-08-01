@@ -93,8 +93,8 @@ TEST(WorkerConfigTest, LoadsControlPlaneAndPluginTimeouts)
     EXPECT_EQ(333, config.appOptions.pluginChannel.rpcTimeoutMs);
     EXPECT_EQ(1, config.appOptions.pluginChannel.maxRetry);
     EXPECT_EQ(std::chrono::milliseconds(444), config.appOptions.pluginHandshake.timeout);
-    EXPECT_EQ(3U, config.appOptions.taskCoordinator.maxConcurrentPolls);
-    EXPECT_EQ(17U, config.appOptions.taskCoordinator.maxPollsPerCycle);
+    EXPECT_EQ(3U, config.appOptions.taskService.maxConcurrentPolls);
+    EXPECT_EQ(17U, config.appOptions.taskService.maxPollsPerCycle);
     EXPECT_EQ(555, config.appOptions.healthProbeRpcTimeoutMs);
     EXPECT_EQ(6U, config.appOptions.maxConcurrentHealthProbes);
     std::filesystem::remove(path);

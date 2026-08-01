@@ -51,8 +51,8 @@
 #include "Control/MasterControlClient.h"
 #include "Control/SnapshotReporter.h"
 #include "Control/SnapshotState.h"
+#include "Task/TaskRpc.h"
 #include "Task/TaskService.h"
-#include "Task/TaskExecutor.h"
 #include "plugins/PluginConstants.h"
 
 namespace dcp {
@@ -131,7 +131,7 @@ public:
         MasterControlClientOptions masterControlClient;                            ///< Master 控制面 Channel 策略
         PluginChannelPoolOptions pluginChannel;                                    ///< Plugin 执行 RPC Channel 策略
         PluginHandshakeOptions pluginHandshake;                                    ///< Plugin 注册反向握手策略
-        TaskCoordinatorOptions taskCoordinator;                                    ///< 异步任务轮询与保留策略
+        TaskServiceOptions taskService;                                            ///< Task 容量、轮询与保留策略
         SnapshotReporterOptions snapshotReporter;                                  ///< 快照心跳与退避策略
         JobEventDispatcherOptions jobEventDispatcher;                              ///< JobEvent 队列与停机刷新策略
         std::function<bool(StartStage)> failStartStage;                            ///< 测试启动故障注入
@@ -253,10 +253,10 @@ private:
     PluginClient m_pluginClient;                            ///< Plugin RPC 客户端
     PluginService m_pluginService;                          ///< Plugin 统一业务入口
     std::unique_ptr<PluginRegistrationRpc> m_registrationRpc;  ///< Plugin 注册 RPC 适配器
-    TaskExecutor m_taskExecutor;                 ///< Task 业务执行入口
+    std::unique_ptr<TaskService> m_taskService;            ///< Task 统一业务服务（拥有）
     MasterControlClient m_masterControlClient;   ///< 调度客户端（内联创建）
     std::unique_ptr<brpc::Server> m_rpcServer;   ///< RPC 服务器（拥有）
-    std::unique_ptr<TaskService> m_taskService;  ///< 异步任务 RPC 服务（拥有）
+    std::unique_ptr<TaskRpc> m_taskRpc;          ///< 异步任务 RPC 适配层（拥有）
     std::unique_ptr<SnapshotState> m_snapshotState;
     std::unique_ptr<SnapshotReporter> m_snapshotReporter;
     std::unique_ptr<JobEventDispatcher> m_jobEventDispatcher;

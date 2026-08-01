@@ -6,7 +6,7 @@
 #include "StandaloneWorkerExecution.h"
 
 #include "Protocol/StructJson.h"
-#include "Task/TaskExecutor.h"
+#include "Task/TaskService.h"
 
 namespace dcp {
 namespace {
@@ -74,12 +74,12 @@ dcp::v1::JobState MapToProtoJobState(TaskExecutionState state)
 
 }  // namespace
 
-StandaloneWorkerExecution::StandaloneWorkerExecution(TaskExecutor& taskExecutor) : m_taskExecutor(taskExecutor) {}
+StandaloneWorkerExecution::StandaloneWorkerExecution(TaskService& taskService) : m_taskService(taskService) {}
 
 RouteJobDispatchResult StandaloneWorkerExecution::StartTask(const StartTaskCommand& command)
 {
     const TaskStartCommand taskCommand{command.jobId, command.routeKey, command.payloadJson};
-    const TaskStartResult result = m_taskExecutor.StartTask(taskCommand);
+    const TaskStartResult result = m_taskService.StartTask(taskCommand);
     return {MapToProtoOperationCode(result.status.code), result.status.message,
             MapTaskFailureReason(result.failureReason)};
 }
@@ -87,7 +87,7 @@ RouteJobDispatchResult StandaloneWorkerExecution::StartTask(const StartTaskComma
 RouteCalculationDispatchResult StandaloneWorkerExecution::CalculateTask(const CalculateTaskCommand& command)
 {
     const TaskCalculateCommand taskCommand{command.routeKey, command.payloadJson};
-    const TaskCalculateResult result = m_taskExecutor.CalculateTask(taskCommand);
+    const TaskCalculateResult result = m_taskService.Calculate(taskCommand);
 
     RouteCalculationDispatchResult dispatch;
     dispatch.code = MapToProtoOperationCode(result.status.code);
@@ -100,7 +100,7 @@ RouteCalculationDispatchResult StandaloneWorkerExecution::CalculateTask(const Ca
 RefreshTaskResult StandaloneWorkerExecution::GetTask(const GetTaskCommand& command)
 {
     const TaskQuery query{command.jobId};
-    const TaskQueryResult result = m_taskExecutor.GetTask(query);
+    const TaskQueryResult result = m_taskService.GetTask(query);
 
     RefreshTaskResult refresh;
     refresh.code = MapToProtoOperationCode(result.status.code);

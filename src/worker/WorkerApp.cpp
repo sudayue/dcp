@@ -32,12 +32,11 @@ namespace dcp {
 
 namespace {
 
-TaskExecutorOptions MakeTaskExecutorOptions(const WorkerApp::Options& options)
+TaskServiceOptions MakeTaskServiceOptions(const WorkerApp::Options& options)
 {
-    TaskExecutorOptions executorOptions;
-    executorOptions.maxTasks = static_cast<std::size_t>(options.maxConcurrency > 0 ? options.maxConcurrency : 4);
-    executorOptions.taskCoordinator = options.taskCoordinator;
-    return executorOptions;
+    TaskServiceOptions serviceOptions = options.taskService;
+    serviceOptions.maxTasks = static_cast<std::size_t>(options.maxConcurrency > 0 ? options.maxConcurrency : 4);
+    return serviceOptions;
 }
 
 PluginClientOptions MakePluginClientOptions(const WorkerApp::Options& options)
@@ -79,7 +78,7 @@ WorkerApp::WorkerApp(const Options& options)
       m_pluginClient(MakePluginClientOptions(options)),
       m_pluginService(MakePluginServiceOptions(options), m_pluginDirectory, m_pluginClient),
       m_registrationRpc(std::make_unique<PluginRegistrationRpc>(m_pluginService, options.pluginLeaseTtlMs)),
-      m_taskExecutor(m_pluginService, MakeTaskExecutorOptions(options)),
+      m_taskService(std::make_unique<TaskService>(MakeTaskServiceOptions(options), m_pluginService)),
       m_masterControlClient(options.masterControlClient),
       m_rpcServer()
 {
@@ -143,8 +142,8 @@ bool WorkerApp::StartImpl(StartProgress* progress)
 
     // 装配回调
     m_pluginService.SetAlgorithmsChangedCallback([this]() { this->RefreshPluginSnapshot(); });
-    m_taskExecutor.SetTaskLoadChangedCallback([this]() { this->RefreshLoadSnapshot(); });
-    m_taskExecutor.SetTaskEventCallback([this](const WorkerTaskEvent& event) {
+    m_taskService->SetTaskLoadChangedCallback([this]() { this->RefreshLoadSnapshot(); });
+    m_taskService->SetTaskEventCallback([this](const WorkerTaskEvent& event) {
         if (m_jobEventDispatcher) {
             m_jobEventDispatcher->Enqueue(event);
         }
@@ -163,10 +162,10 @@ bool WorkerApp::StartImpl(StartProgress* progress)
 
     // 步骤 2：启动 RPC Server，同时暴露任务服务和插件注册服务。
     m_rpcServer.reset(new brpc::Server());
-    m_taskService.reset(new TaskService(&m_taskExecutor, m_workerInstanceId));
+    m_taskRpc.reset(new TaskRpc(m_taskService.get(), m_workerInstanceId));
 
-    if (m_rpcServer->AddService(m_taskService.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        ERRLOG("TaskService 注册到 RPC Server 失败");
+    if (m_rpcServer->AddService(m_taskRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+        ERRLOG("TaskRpc 注册到 RPC Server 失败");
         return false;
     }
 
@@ -247,7 +246,7 @@ bool WorkerApp::StartImpl(StartProgress* progress)
         return false;
     }
     progress->healthProbeStarted = true;
-    if (ShouldFailStartStage(StartStage::kTaskMonitor) || !m_taskExecutor.Start()) {
+    if (ShouldFailStartStage(StartStage::kTaskMonitor) || !m_taskService->Start()) {
         return false;
     }
     progress->taskMonitorStarted = true;
@@ -256,7 +255,7 @@ bool WorkerApp::StartImpl(StartProgress* progress)
     m_snapshotReporter->Notify();
 
     // 全部子模块就绪并注册后，才放行 Task RPC
-    m_taskService->SetReady(true);
+    m_taskRpc->SetReady(true);
     return true;
 }
 
@@ -320,8 +319,8 @@ void WorkerApp::StopImpl(const StartProgress& progress)
     INFOLOG("Stopping...");
 
     // 步骤 0：关闭 Task RPC 准入，避免停止期间接受新任务
-    if (m_taskService) {
-        m_taskService->SetReady(false);
+    if (m_taskRpc) {
+        m_taskRpc->SetReady(false);
     }
 
     // 步骤 1：停止接收新请求，等待进行中请求完成（先停收口，再注销，避免竞态）
@@ -335,7 +334,7 @@ void WorkerApp::StopImpl(const StartProgress& progress)
     }
 
     if (progress.taskMonitorStarted) {
-        m_taskExecutor.Stop();
+        m_taskService->Stop();
     }
     ClearProducerCallbacks();
     if (m_jobEventDispatcher && progress.jobEventDispatcherStarted) {
@@ -359,7 +358,8 @@ void WorkerApp::StopImpl(const StartProgress& progress)
         }
     }
 
-    // 步骤 4：销毁 TaskService
+    // 步骤 4：销毁 TaskRpc
+    m_taskRpc.reset();
     m_taskService.reset();
     m_jobEventDispatcher.reset();
     m_snapshotReporter.reset();
@@ -385,8 +385,8 @@ WorkerApp::State WorkerApp::GetState() const
 void WorkerApp::RollbackStart(const StartProgress& progress)
 {
     // 关闭 Task RPC 准入，避免回滚期间接受新任务
-    if (m_taskService) {
-        m_taskService->SetReady(false);
+    if (m_taskRpc) {
+        m_taskRpc->SetReady(false);
     }
     // 先关闭 RPC 入口并等待在途注册完成，再清理其回调目标，避免回滚期间并发访问已销毁状态。
     if (m_rpcServer && progress.serverStarted) {
@@ -394,7 +394,7 @@ void WorkerApp::RollbackStart(const StartProgress& progress)
         m_rpcServer->Join();
     }
     if (progress.taskMonitorStarted) {
-        m_taskExecutor.Stop();
+        m_taskService->Stop();
     }
     ClearProducerCallbacks();
     if (m_jobEventDispatcher && progress.jobEventDispatcherStarted) {
@@ -411,6 +411,7 @@ void WorkerApp::RollbackStart(const StartProgress& progress)
         m_masterControlClient.UnregisterWorker(request, &response);
     }
     m_rpcServer.reset();
+    m_taskRpc.reset();
     m_taskService.reset();
     m_jobEventDispatcher.reset();
     m_snapshotReporter.reset();
@@ -435,8 +436,10 @@ void WorkerApp::ClearProducerCallbacks()
 {
     m_pluginService.SetAlgorithmsChangedCallback({});
     m_pluginService.SetRemovedCallback({});
-    m_taskExecutor.SetTaskLoadChangedCallback({});
-    m_taskExecutor.SetTaskEventCallback({});
+    if (m_taskService) {
+        m_taskService->SetTaskLoadChangedCallback({});
+        m_taskService->SetTaskEventCallback({});
+    }
 }
 
 void WorkerApp::RefreshPluginSnapshot()
@@ -487,7 +490,7 @@ void WorkerApp::RefreshLoadSnapshot()
     if (!m_snapshotState) {
         return;
     }
-    if (m_snapshotState->UpdateLoad(m_taskExecutor.CaptureLoadSnapshot()) && m_snapshotReporter) {
+    if (m_snapshotState->UpdateLoad(m_taskService->CaptureLoadSnapshot()) && m_snapshotReporter) {
         m_snapshotReporter->Notify();
     }
 }
@@ -519,10 +522,10 @@ WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
     reader.Fill("worker.plugin_rpc.timeout_ms", appOptions.pluginChannel.rpcTimeoutMs);
     reader.Fill("worker.plugin_rpc.max_retry", appOptions.pluginChannel.maxRetry);
     fillMilliseconds("worker.handshake.timeout_ms", &appOptions.pluginHandshake.timeout);
-    fillMilliseconds("worker.task_monitor.poll_interval_ms", &appOptions.taskCoordinator.pollInterval);
-    reader.Fill("worker.task_monitor.max_concurrency", appOptions.taskCoordinator.maxConcurrentPolls);
-    reader.Fill("worker.task_monitor.max_queries_per_cycle", appOptions.taskCoordinator.maxPollsPerCycle);
-    reader.Fill("worker.task_monitor.query_failure_threshold", appOptions.taskCoordinator.queryFailureThreshold);
+    fillMilliseconds("worker.task_monitor.poll_interval_ms", &appOptions.taskService.pollInterval);
+    reader.Fill("worker.task_monitor.max_concurrency", appOptions.taskService.maxConcurrentPolls);
+    reader.Fill("worker.task_monitor.max_queries_per_cycle", appOptions.taskService.maxPollsPerCycle);
+    reader.Fill("worker.task_monitor.query_failure_threshold", appOptions.taskService.queryFailureThreshold);
     fillMilliseconds("worker.snapshot_reporter.debounce_ms", &appOptions.snapshotReporter.debounce);
     fillMilliseconds("worker.snapshot_reporter.heartbeat_interval_ms", &appOptions.snapshotReporter.heartbeatInterval);
     fillMilliseconds("worker.snapshot_reporter.initial_backoff_ms", &appOptions.snapshotReporter.initialBackoff);
@@ -542,8 +545,8 @@ WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
         appOptions.masterControlClient.maxRetry < 0 || appOptions.masterControlClient.healthCheckTimeoutMs <= 0 ||
         appOptions.pluginChannel.connectTimeoutMs <= 0 || appOptions.pluginChannel.rpcTimeoutMs <= 0 ||
         appOptions.pluginChannel.maxRetry < 0 || appOptions.pluginHandshake.timeout.count() <= 0 ||
-        appOptions.taskCoordinator.pollInterval.count() <= 0 || appOptions.taskCoordinator.maxConcurrentPolls == 0 ||
-        appOptions.taskCoordinator.maxPollsPerCycle == 0 || appOptions.taskCoordinator.queryFailureThreshold == 0 ||
+        appOptions.taskService.pollInterval.count() <= 0 || appOptions.taskService.maxConcurrentPolls == 0 ||
+        appOptions.taskService.maxPollsPerCycle == 0 || appOptions.taskService.queryFailureThreshold == 0 ||
         appOptions.snapshotReporter.debounce.count() < 0 ||
         appOptions.snapshotReporter.heartbeatInterval.count() <= 0 ||
         appOptions.snapshotReporter.initialBackoff.count() <= 0 ||

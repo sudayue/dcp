@@ -10,24 +10,24 @@
 
 namespace dcp {
 
-class TaskExecutor;
+class TaskService;
 
-/** @brief 将统一 Worker 执行接口映射到进程内 TaskExecutor */
+/** @brief 将统一 Worker 执行接口映射到进程内 TaskService */
 class StandaloneWorkerExecution final : public WorkerExecutionPort
 {
 public:
     /**
      * @brief 构造 Standalone Worker Adapter
-     * @param taskExecutor 必须比本 Adapter 长寿的进程内 TaskExecutor
+     * @param taskService 必须比本 Adapter 长寿的进程内 TaskService
      */
-    explicit StandaloneWorkerExecution(TaskExecutor& taskExecutor);
+    explicit StandaloneWorkerExecution(TaskService& taskService);
 
     RouteJobDispatchResult StartTask(const StartTaskCommand& command) override;
     RouteCalculationDispatchResult CalculateTask(const CalculateTaskCommand& command) override;
     RefreshTaskResult GetTask(const GetTaskCommand& command) override;
 
 private:
-    TaskExecutor& m_taskExecutor;
+    TaskService& m_taskService;
 };
 
 }  // namespace dcp

@@ -1,215 +1,1000 @@
 /**
  * @file TaskService.cpp
- * @brief Master 到 Worker 的异步任务 RPC 适配层实现
+ * @brief Worker 统一 Task 业务服务实现
  *
- * 本文件是 Worker Proto 与 Task 内部类型之间的唯一边界：请求拆解为内部命令，
- * 内部结果写回 Proto 响应。TaskExecutor/TaskCoordinator 不经手 protobuf。
+ * 吸收原 TaskCapacity（RAII Permit 共享容量）、TaskCoordinator（异步绑定与轮询）
+ * 与 TaskExecutor（Plugin 调用边界）的全部逻辑。
  */
 
 #include "TaskService.h"
 
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <deque>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
-#include <brpc/closure_guard.h>
+#include <bthread/bthread.h>
+#include <bthread/condition_variable.h>
+#include <bthread/mutex.h>
+#include <nlohmann/json.hpp>
 
-#include "Protocol/StructJson.h"
-#include "Task/TaskExecutor.h"
+#include "Callback.h"
+#include "Protocol/ProtocolValidation.h"
 
 namespace dcp {
+
+// ===========================================================================
+// 内部类型（匿名命名空间）
+// ===========================================================================
 namespace {
 
-/**
- * @brief 将 Worker 业务状态映射为结构化失败原因
- */
-dcp::v1::WorkerFailureReason MapFailureReason(WorkerExecutionFailureReason reason)
+// ----- 容量控制块（原 TaskCapacity） -----
+
+struct CapacityControl
 {
-    switch (reason) {
-        case WorkerExecutionFailureReason::kNone:
-            return dcp::v1::WORKER_FAILURE_REASON_UNSPECIFIED;
-        case WorkerExecutionFailureReason::kCapacityExhausted:
-            return dcp::v1::WORKER_FAILURE_REASON_CAPACITY_EXHAUSTED;
-        case WorkerExecutionFailureReason::kInternal:
-            return dcp::v1::WORKER_FAILURE_REASON_INTERNAL;
-        case WorkerExecutionFailureReason::kRejected:
-            return dcp::v1::WORKER_FAILURE_REASON_REJECTED;
-    }
-    return dcp::v1::WORKER_FAILURE_REASON_INTERNAL;
+    mutable bthread::Mutex mutex;
+    std::size_t activeTasks = 0;
+    std::size_t maxTasks = 0;
+    std::uint64_t sourceGeneration = 0;
+    bool closed = false;
+    std::function<void(const LoadSnapshot&)> changedCallback;
+};
+
+LoadSnapshot CaptureNoLock(const CapacityControl& control)
+{
+    return {control.activeTasks, control.maxTasks, control.sourceGeneration};
 }
 
-/**
- * @brief 将内部 ResultCode 映射为协议层 OperationCode
- */
-dcp::v1::OperationCode MapToProtoOperationCode(ResultCode code)
+/** @brief 一次执行准入的 move-only 所有权凭证 */
+class Permit
 {
-    switch (code) {
-        case ResultCode::kOk:
-            return dcp::v1::OPERATION_CODE_OK;
-        case ResultCode::kInvalidArgument:
-            return dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
-        case ResultCode::kNotFound:
-            return dcp::v1::OPERATION_CODE_NOT_FOUND;
-        case ResultCode::kAlreadyExists:
-            return dcp::v1::OPERATION_CODE_ALREADY_EXISTS;
-        case ResultCode::kUnavailable:
-            return dcp::v1::OPERATION_CODE_UNAVAILABLE;
-        case ResultCode::kTimeout:
-            return dcp::v1::OPERATION_CODE_TIMEOUT;
-        case ResultCode::kInternalError:
-            return dcp::v1::OPERATION_CODE_INTERNAL_ERROR;
-        case ResultCode::kNotSupported:
-            return dcp::v1::OPERATION_CODE_NOT_SUPPORTED;
+public:
+    Permit() = default;
+    explicit Permit(std::shared_ptr<CapacityControl> control) : m_control(std::move(control)) {}
+    ~Permit() { Release(); }
+
+    Permit(const Permit&) = delete;
+    Permit& operator=(const Permit&) = delete;
+    Permit(Permit&& other) noexcept : m_control(std::move(other.m_control)) {}
+    Permit& operator=(Permit&& other) noexcept
+    {
+        if (this != &other) {
+            Release();
+            m_control = std::move(other.m_control);
+        }
+        return *this;
     }
-    return dcp::v1::OPERATION_CODE_INTERNAL_ERROR;
+
+    explicit operator bool() const { return m_control != nullptr; }
+
+    void Release()
+    {
+        if (!m_control) {
+            return;
+        }
+        std::shared_ptr<CapacityControl> control = std::move(m_control);
+        std::function<void(const LoadSnapshot&)> callback;
+        LoadSnapshot snapshot;
+        {
+            std::lock_guard<bthread::Mutex> lock(control->mutex);
+            if (control->activeTasks == 0) {
+                return;
+            }
+            --control->activeTasks;
+            ++control->sourceGeneration;
+            callback = control->changedCallback;
+            snapshot = CaptureNoLock(*control);
+        }
+        InvokeCallbackNoThrow("TaskService.PermitRelease", callback, snapshot);
+    }
+
+private:
+    std::shared_ptr<CapacityControl> m_control;
+};
+
+// ----- 插件执行目标 -----
+
+struct PluginExecutionTarget
+{
+    std::string routeKey;
+    std::string instanceId;
+    std::string rpcEndpoint;
+};
+
+// ----- 分发与查询结果 -----
+
+enum class DispatchStatus
+{
+    kAccepted,
+    kRejected,
+    kUncertain,
+};
+
+struct DispatchResult
+{
+    DispatchStatus status = DispatchStatus::kRejected;
+    std::string message;
+};
+
+enum class QueryStatus
+{
+    kFound,
+    kNotFound,
+    kUnavailable,
+};
+
+struct QueryResult
+{
+    QueryStatus status = QueryStatus::kUnavailable;
+    TaskExecutionState state = TaskExecutionState::kUnspecified;
+    std::uint32_t progressPercent = 0;
+    std::string result;
+    std::string errorMessage;
+};
+
+// ----- 绑定阶段与快照 -----
+
+enum class BindingPhase
+{
+    kDispatching,
+    kQuerying,
+    kTerminal,
+};
+
+struct BindingSnapshot
+{
+    std::string jobId;
+    std::string routeKey;
+    std::string instanceId;
+    std::string rpcEndpoint;
+    BindingPhase phase = BindingPhase::kDispatching;
+    TaskExecutionState state = TaskExecutionState::kPending;
+    std::uint32_t progressPercent = 0;
+    std::string result;
+    std::string errorMessage;
+    std::uint64_t nextEventRevision = 1;
+    std::uint32_t consecutiveQueryFailures = 0;
+    ResultStatus startStatus{ResultCode::kUnavailable, "任务正在分发"};
+    WorkerExecutionFailureReason startFailureReason = WorkerExecutionFailureReason::kRejected;
+};
+
+// ----- 请求指纹 -----
+
+struct RequestFingerprint
+{
+    std::array<std::uint64_t, 2> values{};
+    std::size_t payloadBytes = 0;
+
+    bool operator==(const RequestFingerprint& other) const
+    {
+        return values == other.values && payloadBytes == other.payloadBytes;
+    }
+};
+
+RequestFingerprint FingerprintRequest(const std::string& routeKey, const std::string& payloadJson)
+{
+    constexpr std::uint64_t kFnvPrime = 1099511628211ULL;
+    constexpr std::array<std::uint64_t, 2> kSeeds = {1469598103934665603ULL, 7809847782465536322ULL};
+    RequestFingerprint fingerprint;
+    fingerprint.values = kSeeds;
+    fingerprint.payloadBytes = payloadJson.size();
+    const auto append = [&](std::string_view value) {
+        for (const unsigned char byte : value) {
+            fingerprint.values[0] = (fingerprint.values[0] ^ byte) * kFnvPrime;
+            fingerprint.values[1] = (fingerprint.values[1] + byte) * kFnvPrime;
+        }
+    };
+    append(routeKey);
+    fingerprint.values[0] = (fingerprint.values[0] ^ 0U) * kFnvPrime;
+    fingerprint.values[1] = (fingerprint.values[1] + 0U) * kFnvPrime;
+    append(payloadJson);
+    return fingerprint;
 }
 
-/**
- * @brief 将内部 TaskExecutionState 映射为协议层 JobState
- */
-dcp::v1::JobState MapToProtoJobState(TaskExecutionState state)
+// ----- 绑定更新 -----
+
+struct BindingUpdate
 {
-    switch (state) {
-        case TaskExecutionState::kPending:
-            return dcp::v1::JOB_STATE_PENDING;
-        case TaskExecutionState::kRunning:
-            return dcp::v1::JOB_STATE_RUNNING;
-        case TaskExecutionState::kSucceeded:
-            return dcp::v1::JOB_STATE_SUCCEEDED;
-        case TaskExecutionState::kFailed:
-            return dcp::v1::JOB_STATE_FAILED;
-        case TaskExecutionState::kUnspecified:
-        default:
-            return dcp::v1::JOB_STATE_UNSPECIFIED;
-    }
+    std::optional<WorkerTaskEvent> event;
+    bool invalidResult = false;
+    std::optional<Permit> releasedPermit;
+};
+
+// ----- 拥有绑定 -----
+
+struct OwnedBinding
+{
+    BindingSnapshot snapshot;
+    RequestFingerprint requestFingerprint;
+    Permit permit;
+    std::chrono::steady_clock::time_point terminalAt;
+    std::size_t resultBytes = 0;
+};
+
+// ----- 轮询目标 -----
+
+struct PollTarget
+{
+    std::string jobId;
+    PluginExecutionTarget target;
+};
+
+bool IsTerminal(TaskExecutionState state)
+{
+    return state == TaskExecutionState::kSucceeded || state == TaskExecutionState::kFailed;
 }
 
-void WriteProtoStatus(const ResultStatus& status, dcp::v1::OperationStatus* out)
+void WriteStatus(ResultCode code, const std::string& message, ResultStatus& status)
 {
-    out->set_code(MapToProtoOperationCode(status.code));
-    out->set_message(status.message);
+    status.code = code;
+    status.message = message;
 }
 
 }  // namespace
 
-TaskService::TaskService(TaskExecutor* taskExecutor, std::string workerInstanceId)
-    : m_taskExecutor(taskExecutor), m_workerInstanceId(std::move(workerInstanceId))
+// ===========================================================================
+// TaskService::Impl
+// ===========================================================================
+
+struct TaskService::Impl
+{
+    // ----- 配置 -----
+    TaskServiceOptions options;
+    PluginService& plugins;
+
+    // ----- 容量（原 TaskCapacity） -----
+    std::shared_ptr<CapacityControl> capacity;
+
+    // ----- 绑定表（原 TaskCoordinator） -----
+    mutable bthread::Mutex mutex;
+    bthread::ConditionVariable bindingCondition;
+    std::unordered_map<std::string, OwnedBinding> bindings;
+    std::deque<std::string> terminalOrder;
+    std::size_t totalResultBytes = 0;
+    std::function<void(const WorkerTaskEvent&)> eventCallback;
+
+    // ----- 后台轮询 -----
+    std::atomic<bool> running{false};
+    bool monitorStarted = false;
+    bthread_t monitorBthread{};
+    bthread::Mutex waitMutex;
+    bthread::ConditionVariable waitCondition;
+
+    // ----- 时钟（可注入） -----
+    std::function<std::chrono::steady_clock::time_point()> clockNow = []() {
+        return std::chrono::steady_clock::now();
+    };
+
+    // ----- 构造 -----
+    Impl(TaskServiceOptions opts, PluginService& pluginService)
+        : options(std::move(opts)), plugins(pluginService), capacity(std::make_shared<CapacityControl>())
+    {
+        capacity->maxTasks = std::max<std::size_t>(1, options.maxTasks);
+        options.pollInterval = std::max(std::chrono::milliseconds(1), options.pollInterval);
+        options.maxConcurrentPolls = std::max<std::size_t>(1, options.maxConcurrentPolls);
+        options.maxPollsPerCycle = std::max<std::size_t>(1, options.maxPollsPerCycle);
+        options.queryFailureThreshold = std::max<std::uint32_t>(1, options.queryFailureThreshold);
+        options.terminalRetention = std::max(std::chrono::milliseconds(0), options.terminalRetention);
+        options.cleanupBatchSize = std::max<std::size_t>(1, options.cleanupBatchSize);
+
+        // 注册 Plugin 移除回调
+        plugins.SetRemovedCallback([this](const worker::PluginRemoved& removed) { HandlePluginRemoved(removed); });
+    }
+
+    ~Impl()
+    {
+        Stop();
+        plugins.SetRemovedCallback(nullptr);
+    }
+
+    // ----- 容量操作 -----
+
+    std::optional<Permit> TryAcquire()
+    {
+        std::function<void(const LoadSnapshot&)> callback;
+        LoadSnapshot snapshot;
+        {
+            std::lock_guard<bthread::Mutex> lock(capacity->mutex);
+            if (capacity->closed || capacity->activeTasks >= capacity->maxTasks) {
+                return std::nullopt;
+            }
+            ++capacity->activeTasks;
+            ++capacity->sourceGeneration;
+            callback = capacity->changedCallback;
+            snapshot = CaptureNoLock(*capacity);
+        }
+        InvokeCallbackNoThrow("TaskService.Acquire", callback, snapshot);
+        return Permit(capacity);
+    }
+
+    LoadSnapshot CaptureCapacity() const
+    {
+        std::lock_guard<bthread::Mutex> lock(capacity->mutex);
+        return CaptureNoLock(*capacity);
+    }
+
+    void CloseCapacity()
+    {
+        std::lock_guard<bthread::Mutex> lock(capacity->mutex);
+        capacity->closed = true;
+    }
+
+    // ----- 生命周期 -----
+
+    bool Start()
+    {
+        bool expected = false;
+        if (!running.compare_exchange_strong(expected, true)) {
+            return true;
+        }
+        if (bthread_start_background(&monitorBthread, nullptr, &Impl::MonitorRoutine, this) != 0) {
+            running.store(false);
+            return false;
+        }
+        monitorStarted = true;
+        return true;
+    }
+
+    void Stop()
+    {
+        {
+            std::lock_guard<bthread::Mutex> lock(waitMutex);
+            running.store(false, std::memory_order_release);
+        }
+        waitCondition.notify_all();
+        if (monitorStarted) {
+            bthread_join(monitorBthread, nullptr);
+            monitorStarted = false;
+        }
+        CloseCapacity();
+        // 释放所有绑定
+        std::unordered_map<std::string, OwnedBinding> releasedBindings;
+        {
+            std::lock_guard<bthread::Mutex> lock(mutex);
+            releasedBindings.swap(bindings);
+            terminalOrder.clear();
+            totalResultBytes = 0;
+        }
+        bindingCondition.notify_all();
+    }
+
+    // ----- 同步计算 -----
+
+    TaskCalculateResult Calculate(const TaskCalculateCommand& command)
+    {
+        TaskCalculateResult result;
+        const nlohmann::json payload = nlohmann::json::parse(command.payloadJson, nullptr, false);
+        if (!IsValidRouteKey(command.routeKey) || payload.is_discarded() || !payload.is_object()) {
+            result.status = {ResultCode::kInvalidArgument, "route_key 或 JSON payload 无效"};
+            result.failureReason = WorkerExecutionFailureReason::kRejected;
+            return result;
+        }
+        std::optional<Permit> permit = TryAcquire();
+        if (!permit.has_value()) {
+            result.status = {ResultCode::kUnavailable, "Worker 任务容量已满"};
+            result.failureReason = WorkerExecutionFailureReason::kCapacityExhausted;
+            return result;
+        }
+        if (!SelectTarget(command.routeKey).has_value()) {
+            result.status = {ResultCode::kNotFound, "route_key 无可用 Plugin 实例"};
+            result.failureReason = WorkerExecutionFailureReason::kRejected;
+            return result;
+        }
+        const PluginCalculationResult plugin = plugins.Calculate(command.routeKey, command.payloadJson);
+        if (plugin.status == PluginRpcStatus::kTransportFailure) {
+            result.status = {ResultCode::kUnavailable, "Plugin 同步执行 RPC 失败: " + plugin.errorMessage};
+            result.failureReason = WorkerExecutionFailureReason::kRejected;
+            return result;
+        }
+        if (plugin.status == PluginRpcStatus::kRejected) {
+            result.status = {ResultCode::kUnavailable, plugin.errorMessage};
+            result.failureReason = WorkerExecutionFailureReason::kRejected;
+            return result;
+        }
+        result.status = {ResultCode::kOk, ""};
+        result.resultJson = plugin.resultJson;
+        result.failureReason = WorkerExecutionFailureReason::kNone;
+        return result;
+    }
+
+    // ----- 异步启动 -----
+
+    TaskStartResult StartTask(const TaskStartCommand& command)
+    {
+        TaskStartResult result;
+        const nlohmann::json payload = nlohmann::json::parse(command.payloadJson, nullptr, false);
+        if (command.jobId.empty() || !IsValidRouteKey(command.routeKey) || payload.is_discarded() ||
+            !payload.is_object()) {
+            WriteStatus(ResultCode::kInvalidArgument, "任务字段无效", result.status);
+            result.failureReason = WorkerExecutionFailureReason::kRejected;
+            return result;
+        }
+
+        const RequestFingerprint requestFingerprint = FingerprintRequest(command.routeKey, command.payloadJson);
+        const auto writeExistingResult = [&](const OwnedBinding& existing) {
+            const bool isSameTask =
+                existing.snapshot.routeKey == command.routeKey && existing.requestFingerprint == requestFingerprint;
+            if (isSameTask) {
+                result.status = existing.snapshot.startStatus;
+                result.failureReason = existing.snapshot.startFailureReason;
+            } else {
+                WriteStatus(ResultCode::kAlreadyExists, "job_id 已绑定不同任务", result.status);
+                result.failureReason = WorkerExecutionFailureReason::kRejected;
+            }
+        };
+
+        {
+            std::unique_lock<bthread::Mutex> lock(mutex);
+            CleanupTerminalNoLock(clockNow());
+            auto existing = bindings.find(command.jobId);
+            while (existing != bindings.end() && existing->second.snapshot.phase == BindingPhase::kDispatching) {
+                bindingCondition.wait(lock);
+                existing = bindings.find(command.jobId);
+            }
+            if (existing != bindings.end()) {
+                writeExistingResult(existing->second);
+                return result;
+            }
+            // 锁内创建 dispatch reservation（kDispatching 占位）
+            OwnedBinding binding;
+            binding.snapshot.jobId = command.jobId;
+            binding.snapshot.routeKey = command.routeKey;
+            binding.requestFingerprint = requestFingerprint;
+            bindings.emplace(command.jobId, std::move(binding));
+        }
+
+        // 仅 reservation owner：选择 Plugin 实例（锁外）
+        const std::optional<PluginExecutionTarget> target = SelectTarget(command.routeKey);
+        if (!target.has_value()) {
+            const ResultStatus status{ResultCode::kNotFound, "route_key 无可用 Plugin 实例"};
+            FailReservation(command.jobId, status, WorkerExecutionFailureReason::kRejected);
+            result.status = status;
+            result.failureReason = WorkerExecutionFailureReason::kRejected;
+            return result;
+        }
+
+        // 仅 reservation owner：申请共享容量（锁外）
+        std::optional<Permit> permit = TryAcquire();
+        if (!permit.has_value()) {
+            const ResultStatus status{ResultCode::kUnavailable, "Worker 任务容量已满"};
+            FailReservation(command.jobId, status, WorkerExecutionFailureReason::kCapacityExhausted);
+            result.status = status;
+            result.failureReason = WorkerExecutionFailureReason::kCapacityExhausted;
+            return result;
+        }
+
+        {
+            std::lock_guard<bthread::Mutex> lock(mutex);
+            const auto binding = bindings.find(command.jobId);
+            if (binding == bindings.end() || binding->second.snapshot.phase == BindingPhase::kTerminal) {
+                if (binding != bindings.end()) {
+                    result.status = binding->second.snapshot.startStatus;
+                    result.failureReason = binding->second.snapshot.startFailureReason;
+                } else {
+                    WriteStatus(ResultCode::kInternalError, "任务绑定在分发期间丢失", result.status);
+                    result.failureReason = WorkerExecutionFailureReason::kInternal;
+                }
+                bindingCondition.notify_all();
+                return result;
+            }
+            binding->second.snapshot.instanceId = target->instanceId;
+            binding->second.snapshot.rpcEndpoint = target->rpcEndpoint;
+            binding->second.permit = std::move(*permit);
+        }
+
+        DispatchResult startResult;
+        try {
+            startResult = DispatchStartExecution(*target, command.jobId, command.payloadJson);
+        } catch (const std::exception& error) {
+            PublishUpdate(FailTask(command.jobId, std::string("执行分发异常: ") + error.what()));
+            WriteStatus(ResultCode::kInternalError, "执行分发异常", result.status);
+            result.failureReason = WorkerExecutionFailureReason::kInternal;
+            return result;
+        } catch (...) {
+            PublishUpdate(FailTask(command.jobId, "执行分发未知异常"));
+            WriteStatus(ResultCode::kInternalError, "执行分发异常", result.status);
+            result.failureReason = WorkerExecutionFailureReason::kInternal;
+            return result;
+        }
+        if (startResult.status == DispatchStatus::kRejected) {
+            const std::string rejectionMessage =
+                startResult.message.empty() ? "Plugin 拒绝启动任务" : startResult.message;
+            PublishUpdate(FailTask(command.jobId, rejectionMessage));
+            WriteStatus(ResultCode::kUnavailable, rejectionMessage, result.status);
+            result.failureReason = WorkerExecutionFailureReason::kRejected;
+            return result;
+        }
+        const std::string message = startResult.status == DispatchStatus::kUncertain ? "任务已绑定，等待原实例确认"
+                                                                                     : "任务已接受";
+        {
+            std::lock_guard<bthread::Mutex> lock(mutex);
+            const auto binding = bindings.find(command.jobId);
+            if (binding == bindings.end()) {
+                WriteStatus(ResultCode::kInternalError, "任务绑定在分发期间丢失", result.status);
+                result.failureReason = WorkerExecutionFailureReason::kInternal;
+                bindingCondition.notify_all();
+                return result;
+            }
+            if (binding->second.snapshot.phase == BindingPhase::kTerminal) {
+                result.status = binding->second.snapshot.startStatus;
+                result.failureReason = binding->second.snapshot.startFailureReason;
+                bindingCondition.notify_all();
+                return result;
+            }
+            binding->second.snapshot.phase = BindingPhase::kQuerying;
+            WriteStatus(ResultCode::kOk, message, binding->second.snapshot.startStatus);
+            binding->second.snapshot.startFailureReason = WorkerExecutionFailureReason::kNone;
+        }
+        bindingCondition.notify_all();
+        WriteStatus(ResultCode::kOk, message, result.status);
+        result.failureReason = WorkerExecutionFailureReason::kNone;
+        return result;
+    }
+
+    // ----- 查询 -----
+
+    TaskQueryResult GetTask(const TaskQuery& query)
+    {
+        TaskQueryResult result;
+        std::lock_guard<bthread::Mutex> lock(mutex);
+        CleanupTerminalNoLock(clockNow());
+        const auto binding = bindings.find(query.jobId);
+        if (binding == bindings.end()) {
+            WriteStatus(ResultCode::kNotFound, "任务不存在", result.status);
+            return result;
+        }
+        WriteStatus(ResultCode::kOk, "ok", result.status);
+        result.jobId = binding->second.snapshot.jobId;
+        result.state = binding->second.snapshot.state;
+        result.progressPercent = binding->second.snapshot.progressPercent;
+        result.resultJson = binding->second.snapshot.result;
+        result.errorMessage = binding->second.snapshot.errorMessage;
+        return result;
+    }
+
+    // ----- 实例失效 -----
+
+    void FailBindingsForInstance(const std::string& instanceId, const std::string& errorMessage)
+    {
+        std::vector<std::string> jobIds;
+        {
+            std::lock_guard<bthread::Mutex> lock(mutex);
+            for (const auto& binding : bindings) {
+                if (binding.second.snapshot.instanceId == instanceId && !IsTerminal(binding.second.snapshot.state)) {
+                    jobIds.push_back(binding.first);
+                }
+            }
+        }
+        for (const auto& jobId : jobIds) {
+            PublishUpdate(FailTask(jobId, errorMessage));
+        }
+    }
+
+    // ----- Plugin 调用边界（原 TaskExecutor 私有方法） -----
+
+    std::optional<PluginExecutionTarget> SelectTarget(const std::string& routeKey)
+    {
+        const auto target = plugins.Select(routeKey);
+        if (!target.has_value()) {
+            return std::nullopt;
+        }
+        return PluginExecutionTarget{routeKey, target->instanceId, target->rpcEndpoint};
+    }
+
+    DispatchResult DispatchStartExecution(const PluginExecutionTarget& target, const std::string& jobId,
+                                          const std::string& payloadJson)
+    {
+        const worker::PluginTarget pluginTarget{target.instanceId, target.rpcEndpoint};
+        const PluginStartResult startResult = plugins.StartExecution(pluginTarget, jobId, payloadJson);
+        if (!startResult.rpcSucceeded) {
+            return {DispatchStatus::kUncertain, startResult.rpcErrorMessage};
+        }
+        if (!startResult.accepted) {
+            return {DispatchStatus::kRejected, startResult.pluginErrorMessage};
+        }
+        return {DispatchStatus::kAccepted, {}};
+    }
+
+    QueryResult DispatchGetExecution(const PluginExecutionTarget& target, const std::string& jobId)
+    {
+        const worker::PluginTarget pluginTarget{target.instanceId, target.rpcEndpoint};
+        const PluginQueryResult plugin = plugins.GetExecution(pluginTarget, jobId);
+        QueryResult result;
+        if (!plugin.rpcSucceeded) {
+            return result;
+        }
+        if (!plugin.found) {
+            result.status = QueryStatus::kNotFound;
+            return result;
+        }
+        result.status = QueryStatus::kFound;
+        result.state = static_cast<TaskExecutionState>(plugin.state);
+        result.progressPercent = plugin.progressPercent;
+        result.result = plugin.resultJson;
+        if (result.state == TaskExecutionState::kFailed) {
+            result.errorMessage = plugin.errorMessage;
+        }
+        return result;
+    }
+
+    void HandlePluginRemoved(const worker::PluginRemoved& removed)
+    {
+        const char* taskErrorMessage = "Plugin 实例已失效";
+        switch (removed.reason) {
+            case worker::PluginRemovalReason::kExplicitUnregister:
+                taskErrorMessage = "Plugin 实例已注销";
+                break;
+            case worker::PluginRemovalReason::kLeaseExpired:
+                taskErrorMessage = "Plugin 租约已过期";
+                break;
+            case worker::PluginRemovalReason::kHealthCheckFailed:
+                taskErrorMessage = "Plugin 实例健康检查失败";
+                break;
+            case worker::PluginRemovalReason::kExecutionQueryFailed:
+                taskErrorMessage = "Plugin 实例已失效";
+                break;
+            case worker::PluginRemovalReason::kWorkerStopping:
+                taskErrorMessage = "Worker 正在停止";
+                break;
+        }
+        FailBindingsForInstance(removed.instance.instanceId, taskErrorMessage);
+    }
+
+    // ----- 后台轮询 -----
+
+    static void* MonitorRoutine(void* argument)
+    {
+        auto* impl = static_cast<Impl*>(argument);
+        while (impl->running.load(std::memory_order_acquire)) {
+            impl->PollOnceImpl(true);
+            std::unique_lock<bthread::Mutex> lock(impl->waitMutex);
+            impl->waitCondition.wait_for(lock,
+                                         static_cast<int64_t>(impl->options.pollInterval.count()) * 1000);
+        }
+        return nullptr;
+    }
+
+    void PollOnce()
+    {
+        PollOnceImpl(false);
+    }
+
+    void PollOnceImpl(bool stopAware)
+    {
+        std::map<std::string, std::deque<PollTarget>> bindingsByInstance;
+        {
+            std::lock_guard<bthread::Mutex> lock(mutex);
+            for (const auto& binding : bindings) {
+                if (binding.second.snapshot.phase == BindingPhase::kQuerying) {
+                    PollTarget pollTarget{binding.first,
+                                          {binding.second.snapshot.routeKey, binding.second.snapshot.instanceId,
+                                           binding.second.snapshot.rpcEndpoint}};
+                    bindingsByInstance[pollTarget.target.instanceId].push_back(std::move(pollTarget));
+                }
+            }
+        }
+
+        std::vector<PollTarget> selectedTargets;
+        selectedTargets.reserve(options.maxPollsPerCycle);
+        while (!bindingsByInstance.empty() && selectedTargets.size() < options.maxPollsPerCycle) {
+            for (auto instance = bindingsByInstance.begin(); instance != bindingsByInstance.end();) {
+                selectedTargets.push_back(std::move(instance->second.front()));
+                instance->second.pop_front();
+                if (instance->second.empty()) {
+                    instance = bindingsByInstance.erase(instance);
+                } else {
+                    ++instance;
+                }
+                if (selectedTargets.size() >= options.maxPollsPerCycle) {
+                    break;
+                }
+            }
+        }
+
+        for (std::size_t windowStart = 0; windowStart < selectedTargets.size();
+             windowStart += options.maxConcurrentPolls) {
+            if (stopAware && !running.load(std::memory_order_acquire)) {
+                break;
+            }
+            const std::size_t windowEnd =
+                std::min(selectedTargets.size(), windowStart + options.maxConcurrentPolls);
+            std::vector<PollContext> contexts(windowEnd - windowStart);
+            std::vector<bthread_t> bthreads(windowEnd - windowStart);
+            std::vector<bool> started(windowEnd - windowStart, false);
+            for (std::size_t index = windowStart; index < windowEnd; ++index) {
+                const std::size_t contextIndex = index - windowStart;
+                contexts[contextIndex] = {this, selectedTargets[index]};
+                if (bthread_start_background(&bthreads[contextIndex], nullptr, &Impl::PollBindingRoutine,
+                                             &contexts[contextIndex]) == 0) {
+                    started[contextIndex] = true;
+                } else {
+                    PollBinding(selectedTargets[index]);
+                }
+            }
+            for (std::size_t index = 0; index < started.size(); ++index) {
+                if (started[index]) {
+                    bthread_join(bthreads[index], nullptr);
+                }
+            }
+        }
+    }
+
+    struct PollContext
+    {
+        Impl* impl = nullptr;
+        PollTarget pollTarget;
+    };
+
+    static void* PollBindingRoutine(void* argument)
+    {
+        auto* context = static_cast<PollContext*>(argument);
+        context->impl->PollBinding(context->pollTarget);
+        return nullptr;
+    }
+
+    void PollBinding(const PollTarget& pollTarget)
+    {
+        const QueryResult queryResult = DispatchGetExecution(pollTarget.target, pollTarget.jobId);
+        if (queryResult.status == QueryStatus::kFound) {
+            BindingUpdate update = ApplyQueryResult(pollTarget.jobId, queryResult);
+            if (update.invalidResult) {
+                HandleQueryFailure(pollTarget.jobId, pollTarget.target);
+            } else {
+                PublishUpdate(std::move(update));
+            }
+            return;
+        }
+        if (queryResult.status == QueryStatus::kNotFound) {
+            PublishUpdate(FailTask(pollTarget.jobId, "原 Plugin 实例中不存在 Execution"));
+            return;
+        }
+        HandleQueryFailure(pollTarget.jobId, pollTarget.target);
+    }
+
+    void HandleQueryFailure(const std::string& jobId, const PluginExecutionTarget& target)
+    {
+        bool reachedThreshold = false;
+        {
+            std::lock_guard<bthread::Mutex> lock(mutex);
+            const auto binding = bindings.find(jobId);
+            if (binding != bindings.end() && binding->second.snapshot.phase == BindingPhase::kQuerying) {
+                ++binding->second.snapshot.consecutiveQueryFailures;
+                reachedThreshold =
+                    binding->second.snapshot.consecutiveQueryFailures >= options.queryFailureThreshold;
+            }
+        }
+        if (!reachedThreshold) {
+            return;
+        }
+        // 驱逐不健康实例
+        plugins.Evict(target.instanceId, target.rpcEndpoint, worker::PluginRemovalReason::kExecutionQueryFailed);
+        PublishUpdate(FailTask(jobId, "查询 Plugin Execution 连续失败"));
+    }
+
+    BindingUpdate ApplyQueryResult(const std::string& jobId, const QueryResult& queryResult)
+    {
+        std::lock_guard<bthread::Mutex> lock(mutex);
+        const auto binding = bindings.find(jobId);
+        if (binding == bindings.end() || binding->second.snapshot.phase != BindingPhase::kQuerying) {
+            return {};
+        }
+        OwnedBinding& ownedBinding = binding->second;
+        BindingSnapshot& current = ownedBinding.snapshot;
+        const TaskExecutionState nextState = queryResult.state;
+        const bool validTransition =
+            current.state == TaskExecutionState::kPending
+                ? nextState == TaskExecutionState::kPending || nextState == TaskExecutionState::kRunning ||
+                      IsTerminal(nextState)
+                : current.state == TaskExecutionState::kRunning &&
+                      (nextState == TaskExecutionState::kRunning || IsTerminal(nextState));
+        if (!validTransition || queryResult.progressPercent > 100 ||
+            queryResult.progressPercent < current.progressPercent ||
+            (nextState == TaskExecutionState::kFailed && queryResult.errorMessage.empty())) {
+            BindingUpdate update;
+            update.invalidResult = true;
+            return update;
+        }
+        current.consecutiveQueryFailures = 0;
+        if (nextState == current.state && queryResult.progressPercent == current.progressPercent) {
+            return {};
+        }
+        const std::size_t resultBytes = queryResult.result.size();
+        const bool oversizedResult = resultBytes > options.maxResultBytesPerTask;
+        current.state = oversizedResult ? TaskExecutionState::kFailed : nextState;
+        current.progressPercent = queryResult.progressPercent;
+        if (oversizedResult) {
+            current.progressPercent = 100;
+            current.result.clear();
+            current.errorMessage = "任务结果超过 Worker 保留上限";
+        } else {
+            current.result = queryResult.result;
+            current.errorMessage = queryResult.errorMessage;
+        }
+        WorkerTaskEvent event{current.jobId,  current.state,        current.progressPercent,
+                              current.result, current.errorMessage, current.nextEventRevision++};
+        BindingUpdate update;
+        update.event = std::move(event);
+        if (IsTerminal(current.state)) {
+            ownedBinding.resultBytes = current.result.size();
+            MarkTerminalNoLock(&ownedBinding, &update);
+            CleanupTerminalNoLock(clockNow());
+        }
+        return update;
+    }
+
+    BindingUpdate FailTask(const std::string& jobId, const std::string& errorMessage)
+    {
+        std::unique_lock<bthread::Mutex> lock(mutex);
+        const auto binding = bindings.find(jobId);
+        if (binding == bindings.end() || binding->second.snapshot.phase == BindingPhase::kTerminal) {
+            return {};
+        }
+        OwnedBinding& ownedBinding = binding->second;
+        BindingSnapshot& current = ownedBinding.snapshot;
+        const bool completedDispatch = current.phase == BindingPhase::kDispatching;
+        current.state = TaskExecutionState::kFailed;
+        current.progressPercent = 100;
+        current.result.clear();
+        current.errorMessage = errorMessage;
+        if (completedDispatch) {
+            WriteStatus(ResultCode::kUnavailable, errorMessage, current.startStatus);
+            current.startFailureReason = WorkerExecutionFailureReason::kRejected;
+        }
+        WorkerTaskEvent event{current.jobId,  current.state,        current.progressPercent,
+                              current.result, current.errorMessage, current.nextEventRevision++};
+        BindingUpdate update;
+        update.event = std::move(event);
+        MarkTerminalNoLock(&ownedBinding, &update);
+        CleanupTerminalNoLock(clockNow());
+        lock.unlock();
+        if (completedDispatch) {
+            bindingCondition.notify_all();
+        }
+        return update;
+    }
+
+    void FailReservation(const std::string& jobId, const ResultStatus& status,
+                         WorkerExecutionFailureReason failureReason)
+    {
+        std::lock_guard<bthread::Mutex> lock(mutex);
+        const auto binding = bindings.find(jobId);
+        if (binding == bindings.end() || binding->second.snapshot.phase != BindingPhase::kDispatching) {
+            return;
+        }
+        binding->second.snapshot.phase = BindingPhase::kTerminal;
+        binding->second.snapshot.state = TaskExecutionState::kFailed;
+        binding->second.snapshot.progressPercent = 100;
+        binding->second.snapshot.startStatus = status;
+        binding->second.snapshot.startFailureReason = failureReason;
+        binding->second.terminalAt = clockNow();
+        terminalOrder.push_back(jobId);
+        bindingCondition.notify_all();
+    }
+
+    void PublishUpdate(BindingUpdate update)
+    {
+        std::function<void(const WorkerTaskEvent&)> callback;
+        {
+            std::lock_guard<bthread::Mutex> lock(mutex);
+            callback = eventCallback;
+        }
+        if (update.event.has_value()) {
+            InvokeCallbackNoThrow("TaskService.TaskEvent", callback, *update.event);
+        }
+    }
+
+    void CleanupTerminalNoLock(std::chrono::steady_clock::time_point now)
+    {
+        std::size_t removedCount = 0;
+        while (!terminalOrder.empty() && removedCount < options.cleanupBatchSize) {
+            const auto binding = bindings.find(terminalOrder.front());
+            if (binding == bindings.end() || binding->second.snapshot.phase != BindingPhase::kTerminal) {
+                terminalOrder.pop_front();
+                continue;
+            }
+            const bool retentionExpired = binding->second.terminalAt + options.terminalRetention <= now;
+            const bool countExceeded = terminalOrder.size() > options.maxTerminalTasks;
+            const bool bytesExceeded = totalResultBytes > options.maxTotalResultBytes;
+            if (!retentionExpired && !countExceeded && !bytesExceeded) {
+                break;
+            }
+            totalResultBytes -= binding->second.resultBytes;
+            bindings.erase(binding);
+            terminalOrder.pop_front();
+            ++removedCount;
+        }
+    }
+
+    void MarkTerminalNoLock(OwnedBinding* binding, BindingUpdate* update)
+    {
+        binding->snapshot.phase = BindingPhase::kTerminal;
+        binding->terminalAt = clockNow();
+        totalResultBytes += binding->resultBytes;
+        terminalOrder.push_back(binding->snapshot.jobId);
+        update->releasedPermit.emplace(std::move(binding->permit));
+    }
+};
+
+// ===========================================================================
+// TaskService 公共接口
+// ===========================================================================
+
+TaskService::TaskService(TaskServiceOptions options, PluginService& plugins)
+    : m_impl(std::make_unique<Impl>(std::move(options), plugins))
 {
 }
 
-void TaskService::SetReady(bool ready)
+TaskService::~TaskService() = default;
+
+bool TaskService::Start()
 {
-    m_ready.store(ready, std::memory_order_release);
+    return m_impl->Start();
 }
 
-void TaskService::StartTask(google::protobuf::RpcController* controller, const dcp::v1::StartTaskRequest* request,
-                            dcp::v1::StartTaskResponse* response, google::protobuf::Closure* done)
+void TaskService::Stop()
 {
-    (void)controller;
-    brpc::ClosureGuard doneGuard(done);
-    if (m_taskExecutor == nullptr || request == nullptr) {
-        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_INTERNAL_ERROR);
-        response->mutable_status()->set_message("TaskExecutor 未初始化");
-        response->set_failure_reason(dcp::v1::WORKER_FAILURE_REASON_INTERNAL);
-        return;
-    }
-    if (!IsReady()) {
-        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
-        response->mutable_status()->set_message("Worker 尚未就绪");
-        response->set_failure_reason(dcp::v1::WORKER_FAILURE_REASON_REJECTED);
-        return;
-    }
-    dcp::v1::WorkerFailureReason failureReason = dcp::v1::WORKER_FAILURE_REASON_UNSPECIFIED;
-    if (!ValidateWorkerInstance(request->expected_worker_instance_id(), *response->mutable_status(), &failureReason)) {
-        response->set_failure_reason(failureReason);
-        return;
-    }
-    const TaskStartCommand command{request->job_id(), request->route_key(), request->payload_json()};
-    const TaskStartResult result = m_taskExecutor->StartTask(command);
-    WriteProtoStatus(result.status, response->mutable_status());
-    response->set_failure_reason(MapFailureReason(result.failureReason));
+    m_impl->Stop();
 }
 
-void TaskService::GetTask(google::protobuf::RpcController* controller, const dcp::v1::GetTaskRequest* request,
-                          dcp::v1::GetTaskResponse* response, google::protobuf::Closure* done)
+TaskCalculateResult TaskService::Calculate(const TaskCalculateCommand& command)
 {
-    (void)controller;
-    brpc::ClosureGuard doneGuard(done);
-    if (m_taskExecutor == nullptr || request == nullptr) {
-        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_INTERNAL_ERROR);
-        response->mutable_status()->set_message("TaskExecutor 未初始化");
-        response->set_failure_reason(dcp::v1::WORKER_FAILURE_REASON_INTERNAL);
-        return;
-    }
-    if (!IsReady()) {
-        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
-        response->mutable_status()->set_message("Worker 尚未就绪");
-        response->set_failure_reason(dcp::v1::WORKER_FAILURE_REASON_REJECTED);
-        return;
-    }
-    dcp::v1::WorkerFailureReason failureReason = dcp::v1::WORKER_FAILURE_REASON_UNSPECIFIED;
-    if (!ValidateWorkerInstance(request->expected_worker_instance_id(), *response->mutable_status(), &failureReason)) {
-        response->set_failure_reason(failureReason);
-        return;
-    }
-    const TaskQuery query{request->job_id()};
-    const TaskQueryResult result = m_taskExecutor->GetTask(query);
-    WriteProtoStatus(result.status, response->mutable_status());
-    response->set_failure_reason(result.status.code == ResultCode::kOk ? dcp::v1::WORKER_FAILURE_REASON_UNSPECIFIED
-                                                                       : dcp::v1::WORKER_FAILURE_REASON_REJECTED);
-    if (result.status.code == ResultCode::kOk) {
-        response->set_job_id(result.jobId);
-        response->set_state(MapToProtoJobState(result.state));
-        response->set_progress_percent(result.progressPercent);
-        ParseJsonToStruct(result.resultJson, response->mutable_result());
-        response->set_error_message(result.errorMessage);
-    }
+    return m_impl->Calculate(command);
 }
 
-void TaskService::CalculateTask(google::protobuf::RpcController* controller,
-                                const dcp::v1::CalculateTaskRequest* request, dcp::v1::CalculateTaskResponse* response,
-                                google::protobuf::Closure* done)
+TaskStartResult TaskService::StartTask(const TaskStartCommand& command)
 {
-    (void)controller;
-    brpc::ClosureGuard doneGuard(done);
-    if (m_taskExecutor == nullptr || request == nullptr) {
-        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_INTERNAL_ERROR);
-        response->mutable_status()->set_message("TaskExecutor 未初始化");
-        response->set_failure_reason(dcp::v1::WORKER_FAILURE_REASON_INTERNAL);
-        return;
-    }
-    if (!IsReady()) {
-        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
-        response->mutable_status()->set_message("Worker 尚未就绪");
-        response->set_failure_reason(dcp::v1::WORKER_FAILURE_REASON_REJECTED);
-        return;
-    }
-    dcp::v1::WorkerFailureReason failureReason = dcp::v1::WORKER_FAILURE_REASON_UNSPECIFIED;
-    if (!ValidateWorkerInstance(request->expected_worker_instance_id(), *response->mutable_status(), &failureReason)) {
-        response->set_failure_reason(failureReason);
-        return;
-    }
-    const TaskCalculateCommand command{request->route_key(), request->payload_json()};
-    const TaskCalculateResult result = m_taskExecutor->CalculateTask(command);
-    WriteProtoStatus(result.status, response->mutable_status());
-    ParseJsonToStruct(result.resultJson, response->mutable_result());
-    response->set_failure_reason(MapFailureReason(result.failureReason));
+    return m_impl->StartTask(command);
 }
 
-bool TaskService::ValidateWorkerInstance(const std::string& expectedWorkerInstanceId, dcp::v1::OperationStatus& status,
-                                         dcp::v1::WorkerFailureReason* failureReason) const
+TaskQueryResult TaskService::GetTask(const TaskQuery& query)
 {
-    if (expectedWorkerInstanceId.empty()) {
-        status.set_code(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT);
-        status.set_message("expected_worker_instance_id 不能为空");
-        *failureReason = dcp::v1::WORKER_FAILURE_REASON_REJECTED;
-        return false;
+    return m_impl->GetTask(query);
+}
+
+LoadSnapshot TaskService::CaptureLoadSnapshot() const
+{
+    return m_impl->CaptureCapacity();
+}
+
+std::size_t TaskService::ActiveTaskCount() const
+{
+    return m_impl->CaptureCapacity().activeTasks;
+}
+
+std::size_t TaskService::MaxTaskCount() const
+{
+    return m_impl->CaptureCapacity().maxTasks;
+}
+
+void TaskService::SetTaskEventCallback(std::function<void(const WorkerTaskEvent&)> callback)
+{
+    std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
+    m_impl->eventCallback = std::move(callback);
+}
+
+void TaskService::SetTaskLoadChangedCallback(std::function<void()> callback)
+{
+    std::lock_guard<bthread::Mutex> lock(m_impl->capacity->mutex);
+    if (!callback) {
+        m_impl->capacity->changedCallback = {};
+        return;
     }
-    if (expectedWorkerInstanceId != m_workerInstanceId) {
-        status.set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
-        status.set_message("Worker 实例已变更");
-        *failureReason = dcp::v1::WORKER_FAILURE_REASON_INSTANCE_MISMATCH;
-        return false;
-    }
-    return true;
+    m_impl->capacity->changedCallback = [callback = std::move(callback)](const LoadSnapshot& /*snapshot*/) {
+        callback();
+    };
+}
+
+void TaskService::PollOnce()
+{
+    m_impl->PollOnce();
 }
 
 }  // namespace dcp

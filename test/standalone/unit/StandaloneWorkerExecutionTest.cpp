@@ -19,7 +19,7 @@
 #include "StandaloneWorkerExecution.h"
 #include "Worker/WorkerDirectory.h"
 #include "Worker/WorkerRouter.h"
-#include "Task/TaskExecutor.h"
+#include "Task/TaskService.h"
 #include "plugin_runtime.pb.h"
 #include "plugins/PluginConstants.h"
 
@@ -79,8 +79,8 @@ TEST(StandaloneWorkerExecutionTest, LocalWorkerJobIsNotFailedBySnapshotTtl)
     PluginServiceOptions serviceOptions;
     serviceOptions.probeInterval = std::chrono::milliseconds(60000);
     PluginService pluginService(serviceOptions, pluginDirectory, pluginClient);
-    TaskExecutor taskExecutor(pluginService);
-    StandaloneWorkerExecution execution(taskExecutor);
+    TaskService taskService(TaskServiceOptions{}, pluginService);
+    StandaloneWorkerExecution execution(taskService);
     WorkerRouter router(directory, execution);
     JobRegistry registry;
     JobRecord record;
@@ -181,8 +181,8 @@ TEST(StandaloneWorkerExecutionTest, MapsLocalStartAndCalculateFailures)
     PluginServiceOptions serviceOptions;
     serviceOptions.probeInterval = std::chrono::milliseconds(60000);
     PluginService pluginService(serviceOptions, pluginDirectory, pluginClient);
-    TaskExecutor taskExecutor(pluginService);
-    StandaloneWorkerExecution workerExecution(taskExecutor);
+    TaskService taskService(TaskServiceOptions{}, pluginService);
+    StandaloneWorkerExecution workerExecution(taskService);
     const WorkerDispatchTarget target{"standalone-local", "standalone-instance"};
 
     const RouteJobDispatchResult startResult =
@@ -204,8 +204,8 @@ TEST(StandaloneWorkerExecutionTest, GetTaskMapsMissingLocalTaskFailure)
     PluginServiceOptions serviceOptions;
     serviceOptions.probeInterval = std::chrono::milliseconds(60000);
     PluginService pluginService(serviceOptions, pluginDirectory, pluginClient);
-    TaskExecutor taskExecutor(pluginService);
-    StandaloneWorkerExecution workerExecution(taskExecutor);
+    TaskService taskService(TaskServiceOptions{}, pluginService);
+    StandaloneWorkerExecution workerExecution(taskService);
 
     const RefreshTaskResult result = workerExecution.GetTask(
         GetTaskCommand{WorkerDispatchTarget{"standalone-local", "standalone-instance"}, "job-a"});
@@ -236,7 +236,7 @@ TEST(StandaloneWorkerExecutionTest, StopDeliversLastTerminalEventBeforeCallbackI
     PluginServiceOptions serviceOptions;
     serviceOptions.probeInterval = std::chrono::milliseconds(60000);
     PluginService pluginService(serviceOptions, pluginDirectory, pluginClient);
-    TaskExecutor taskExecutor(pluginService);
+    TaskService taskService(TaskServiceOptions{}, pluginService);
     worker::RegisterPluginCommand command;
     command.instanceId = GenerateUuidV4();
     command.rpcEndpoint = "127.0.0.1:" + std::to_string(pluginServer.listen_address().port);
@@ -257,11 +257,11 @@ TEST(StandaloneWorkerExecutionTest, StopDeliversLastTerminalEventBeforeCallbackI
     snapshot.supportedRouteKeys.push_back(kRouteKey);
     snapshot.maxTasks = 4;
     ASSERT_TRUE(directory.ApplySnapshot(snapshot).IsAccepted());
-    StandaloneWorkerExecution execution(taskExecutor);
+    StandaloneWorkerExecution execution(taskService);
     WorkerRouter router(directory, execution);
     JobRegistry registry;
     JobManager manager(registry, router);
-    taskExecutor.SetTaskEventCallback([&manager](const WorkerTaskEvent& event) {
+    taskService.SetTaskEventCallback([&manager](const WorkerTaskEvent& event) {
         dcp::v1::ReportJobEventRequest request;
         request.set_endpoint("standalone-local");
         request.set_worker_instance_id("standalone-instance");
@@ -280,10 +280,10 @@ TEST(StandaloneWorkerExecutionTest, StopDeliversLastTerminalEventBeforeCallbackI
     EXPECT_TRUE(pending.fetched);
     EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, pending.code);
     EXPECT_EQ(dcp::v1::JOB_STATE_PENDING, pending.state);
-    ASSERT_TRUE(taskExecutor.Start());
+    ASSERT_TRUE(taskService.Start());
     ASSERT_TRUE(fakeRuntime.WaitForGetExecution());
 
-    std::thread stopThread([&taskExecutor]() { taskExecutor.Stop(); });
+    std::thread stopThread([&taskService]() { taskService.Stop(); });
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
     fakeRuntime.ReleaseTerminalResponse();
     stopThread.join();
@@ -291,7 +291,7 @@ TEST(StandaloneWorkerExecutionTest, StopDeliversLastTerminalEventBeforeCallbackI
     const auto record = registry.FindJob(started.jobId);
     ASSERT_TRUE(record.has_value());
     EXPECT_EQ(dcp::v1::JOB_STATE_SUCCEEDED, record->state);
-    taskExecutor.SetTaskEventCallback({});
+    taskService.SetTaskEventCallback({});
     pluginServer.Stop(0);
     pluginServer.Join();
 }

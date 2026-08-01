@@ -2,7 +2,7 @@
  * @file StandaloneApp.cpp
  * @brief 单机模式应用实现（统一架构）
  *
- * 复用 Master 路由与 Job 管理核心，通过进程内 Adapter 连接 TaskExecutor。
+ * 复用 Master 路由与 Job 管理核心，通过进程内 Adapter 连接 TaskService。
  */
 
 #include "StandaloneApp.h"
@@ -28,7 +28,7 @@
 #include "Plugin/PluginRegistrationRpc.h"
 #include "Protocol/StructJson.h"
 #include "StandaloneWorkerExecution.h"
-#include "Task/TaskExecutor.h"
+#include "Task/TaskService.h"
 #include "Worker/WorkerDirectory.h"
 #include "Worker/WorkerRouter.h"
 #include "Worker/WorkerSessionInvalidator.h"
@@ -67,7 +67,7 @@ StandaloneApp::~StandaloneApp()
 
 bool StandaloneApp::InitMasterAndWorker()
 {
-    // 单机模式无并发配置项，沿用 TaskExecutor 默认上限 4；Plugin 生命周期策略由 Service 接管。
+    // 单机模式无并发配置项，沿用 TaskService 默认上限 4；Plugin 生命周期策略由 Service 接管。
     m_workerDirectory = std::make_unique<WorkerDirectory>(kStandaloneWorkerSnapshotTtl);
     m_jobRegistry = std::make_unique<JobRegistry>();
     m_sessionInvalidator = std::make_unique<WorkerSessionInvalidator>(*m_workerDirectory, *m_jobRegistry);
@@ -83,15 +83,15 @@ bool StandaloneApp::InitMasterAndWorker()
     serviceOptions.leaseTtlMs = m_options.pluginLeaseTtlMs;
     m_pluginService = std::make_unique<PluginService>(std::move(serviceOptions), *m_pluginDirectory, *m_pluginClient);
     m_registrationRpc = std::make_unique<PluginRegistrationRpc>(*m_pluginService, m_options.pluginLeaseTtlMs);
-    m_taskExecutor = std::make_unique<TaskExecutor>(*m_pluginService);
+    m_taskService = std::make_unique<TaskService>(TaskServiceOptions{}, *m_pluginService);
 
     m_workerDirectory->RegisterWorker(kLocalWorkerEndpoint, kLocalWorkerInstanceId);
-    m_workerExecution = std::make_unique<StandaloneWorkerExecution>(*m_taskExecutor);
+    m_workerExecution = std::make_unique<StandaloneWorkerExecution>(*m_taskService);
     m_workerRouter = std::make_unique<WorkerRouter>(*m_workerDirectory, *m_workerExecution, *m_sessionInvalidator);
     m_jobManager = std::make_unique<JobManager>(*m_jobRegistry, *m_workerRouter, *m_sessionInvalidator);
     m_pluginService->SetAlgorithmsChangedCallback([this]() { RefreshLocalSnapshot(); });
-    m_taskExecutor->SetTaskLoadChangedCallback([this]() { RefreshLocalSnapshot(); });
-    m_taskExecutor->SetTaskEventCallback([this](const WorkerTaskEvent& event) {
+    m_taskService->SetTaskLoadChangedCallback([this]() { RefreshLocalSnapshot(); });
+    m_taskService->SetTaskEventCallback([this](const WorkerTaskEvent& event) {
         dcp::v1::ReportJobEventRequest request;
         request.set_endpoint(kLocalWorkerEndpoint);
         request.set_worker_instance_id(kLocalWorkerInstanceId);
@@ -163,7 +163,7 @@ bool StandaloneApp::Start()
     m_registrationRpc->SetAllowedEndpointHosts(m_options.allowedPluginEndpointHosts);
 
     // 启动健康探测：清理崩溃且永不重注册的插件残留路由（层 3）
-    if (!m_pluginService->Start() || !m_taskExecutor->Start()) {
+    if (!m_pluginService->Start() || !m_taskService->Start()) {
         ERRLOG("Standalone Worker 子模块启动失败");
         Stop();
         return false;
@@ -195,7 +195,7 @@ void StandaloneApp::RunUntilAskedToQuit()
 
 void StandaloneApp::Stop()
 {
-    if (!m_started && !m_server && !m_taskExecutor && !m_pluginService && !m_jobManager) {
+    if (!m_started && !m_server && !m_taskService && !m_pluginService && !m_jobManager) {
         return;
     }
     m_started = false;
@@ -205,11 +205,11 @@ void StandaloneApp::Stop()
         m_server->Join();
         m_server.reset();
     }
-    // TaskExecutor 停止期间仍可能投递最后的 JobEvent，因此保持回调和 JobManager 存活。
-    if (m_taskExecutor) {
-        m_taskExecutor->Stop();
-        m_taskExecutor->SetTaskEventCallback({});
-        m_taskExecutor->SetTaskLoadChangedCallback({});
+    // TaskService 停止期间仍可能投递最后的 JobEvent，因此保持回调和 JobManager 存活。
+    if (m_taskService) {
+        m_taskService->Stop();
+        m_taskService->SetTaskEventCallback({});
+        m_taskService->SetTaskLoadChangedCallback({});
     }
     if (m_pluginService) {
         m_pluginService->SetAlgorithmsChangedCallback({});
@@ -222,7 +222,7 @@ void StandaloneApp::Stop()
     m_jobManager.reset();
     m_workerRouter.reset();
     m_workerExecution.reset();
-    m_taskExecutor.reset();
+    m_taskService.reset();
     m_registrationRpc.reset();
     m_pluginService.reset();
     m_pluginClient.reset();
@@ -252,7 +252,7 @@ void StandaloneApp::QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse
 
 void StandaloneApp::RefreshLocalSnapshot()
 {
-    if (!m_workerDirectory || !m_taskExecutor || !m_pluginService) {
+    if (!m_workerDirectory || !m_taskService || !m_pluginService) {
         return;
     }
     WorkerPluginSnapshot snapshot;
@@ -293,8 +293,8 @@ void StandaloneApp::RefreshLocalSnapshot()
         std::unique(snapshot.supportedRouteKeys.begin(), snapshot.supportedRouteKeys.end()),
         snapshot.supportedRouteKeys.end());
 
-    snapshot.activeTasks = static_cast<std::uint32_t>(m_taskExecutor->ActiveTaskCount());
-    snapshot.maxTasks = static_cast<std::uint32_t>(m_taskExecutor->MaxTaskCount());
+    snapshot.activeTasks = static_cast<std::uint32_t>(m_taskService->ActiveTaskCount());
+    snapshot.maxTasks = static_cast<std::uint32_t>(m_taskService->MaxTaskCount());
     const SnapshotApplyResult result = m_workerDirectory->ApplySnapshot(snapshot);
     if (!result.IsAccepted()) {
         WARNLOG("Standalone 本地能力快照更新失败：%s", result.message.c_str());

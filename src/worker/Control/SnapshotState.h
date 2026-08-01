@@ -12,7 +12,7 @@
 
 #include <bthread/mutex.h>
 
-#include "Task/TaskCapacity.h"
+#include "Task/TaskTypes.h"
 #include "worker_control.pb.h"
 
 namespace dcp {

@@ -18,7 +18,7 @@
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
 
-#include "Task/TaskCoordinator.h"
+#include "Task/TaskTypes.h"
 #include "worker_control.pb.h"
 
 namespace dcp {

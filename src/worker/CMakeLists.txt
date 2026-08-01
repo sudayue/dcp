@@ -6,20 +6,18 @@
 # 供 dcp_worker 与 dcp_standalone_core 共用。
 add_library(dcp_worker_core STATIC
     WorkerApp.cpp
-    Task/TaskExecutor.cpp
+    Task/TaskService.cpp
     Control/MasterControlClient.cpp
     Control/RegistrationRecovery.cpp
     Control/JobEventDispatcher.cpp
     Control/SnapshotState.cpp
     Control/SnapshotReporter.cpp
-    Task/TaskService.cpp
+    Task/TaskRpc.cpp
     Plugin/PluginTypes.h
     Plugin/PluginDirectory.cpp
     Plugin/PluginClient.cpp
     Plugin/PluginService.cpp
     Plugin/PluginRegistrationRpc.cpp
-    Task/TaskCapacity.cpp
-    Task/TaskCoordinator.cpp
 )
 
 target_include_directories(dcp_worker_core

@@ -8,7 +8,7 @@
 #include "Plugin/PluginClient.h"
 #include "Plugin/PluginService.h"
 #include "Scheduler/WorkerChannelPool.h"
-#include "Task/TaskExecutor.h"
+#include "Task/TaskRpc.h"
 #include "Task/TaskService.h"
 #include "Worker/WorkerClient.h"
 
@@ -52,8 +52,8 @@ protected:
     PluginDirectory m_pluginDirectory;
     PluginClient m_pluginClient;
     PluginService m_pluginService{{}, m_pluginDirectory, m_pluginClient};
-    TaskExecutor m_taskExecutor{m_pluginService};
-    TaskService m_service{&m_taskExecutor, "worker-instance-b"};
+    TaskService m_taskService{TaskServiceOptions{}, m_pluginService};
+    TaskRpc m_service{&m_taskService, "worker-instance-b"};
     brpc::Server m_server;
     std::unique_ptr<WorkerChannelPool> m_channelPool;
     std::unique_ptr<WorkerClient> m_workerClient;
