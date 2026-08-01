@@ -12,7 +12,7 @@
 | F05 | ACCEPTED | 9130224523009a1d44a5ec7b36c598d69f1c004a | 4636cdb | 48/51 | - | PASS | - | 3 个预存环境失败；scope checker 修复 M+A 判定 |
 | F06 | ACCEPTED | be798cd8fb10b1a71c802af49fbfc7e6983e92de | 28173c3 | 48/51 | - | PASS | - | 3 个预存环境失败 |
 | F07 | ACCEPTED | ba4914ebb180d0d03da01e9e79792ebf474d69be | d516e94 | 48/51 | - | PASS | - | 3 个预存环境失败 |
-| F08 | TODO | - | - | - | - | - | - | - |
+| F08 | ACCEPTED | 364aaabca171a61ac6bc55d3013263893c27509d | 9367f12 | 44/47 | - | PASS | - | 3 个预存环境失败 |
 | F09 | TODO | - | - | - | - | - | - | - |
 | F10 | TODO | - | - | - | - | - | - | - |
 | F11 | TODO | - | - | - | - | - | - | - |

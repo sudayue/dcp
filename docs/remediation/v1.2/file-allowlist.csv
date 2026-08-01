@@ -311,20 +311,23 @@ F08,MODIFY,src/master/Job/JobService.h,,Master Core 去 Proto并接入 RuntimeDb
 F08,MODIFY,src/master/Job/JobService.cpp,,Master Core 去 Proto并接入 RuntimeDb
 F08,MODIFY,src/master/Worker/WorkerService.h,,Master Core 去 Proto并接入 RuntimeDb
 F08,MODIFY,src/master/Worker/WorkerService.cpp,,Master Core 去 Proto并接入 RuntimeDb
-F08,MODIFY,src/master/Worker/WorkerReportRpc.h,,Master Core 去 Proto并接入 RuntimeDb
 F08,MODIFY,src/master/Worker/WorkerReportRpc.cpp,,Master Core 去 Proto并接入 RuntimeDb
 F08,MODIFY,src/master/Http/HttpGateway.h,,Master Core 去 Proto并接入 RuntimeDb
 F08,MODIFY,src/master/Http/HttpGateway.cpp,,Master Core 去 Proto并接入 RuntimeDb
 F08,MODIFY,src/master/MasterApp.h,,Master Core 去 Proto并接入 RuntimeDb
 F08,MODIFY,src/master/MasterApp.cpp,,Master Core 去 Proto并接入 RuntimeDb
-F08,MODIFY,src/master/Protocol/master_http.proto,,Master Core 去 Proto并接入 RuntimeDb
 F08,MODIFY,src/master/CMakeLists.txt,,Master Core 去 Proto并接入 RuntimeDb
 F08,MODIFY,test/master/CMakeLists.txt,,Master Core 去 Proto并接入 RuntimeDb
 F08,MODIFY,test/master/unit/JobRegistryTest.cpp,,Master Core 去 Proto并接入 RuntimeDb
 F08,MODIFY,test/master/unit/JobServiceTest.cpp,,Master Core 去 Proto并接入 RuntimeDb
-F08,MODIFY,test/master/unit/MasterConfigTest.cpp,,Master Core 去 Proto并接入 RuntimeDb
 F08,MODIFY,test/master/integration/MasterHttpServiceTest.cpp,,Master Core 去 Proto并接入 RuntimeDb
-F08,MODIFY,test/master/system/MasterEndToEndTest.cpp,,Master Core 去 Proto并接入 RuntimeDb
+F08,ADD,src/master/Worker/WorkerSessionTypes.h,,Worker 会话 proto-free 共享类型
+F08,MODIFY,src/standalone/StandaloneApp.h,,接入 RuntimeDb 和 JobService
+F08,MODIFY,src/standalone/StandaloneApp.cpp,,接入 RuntimeDb 和 JobService
+F08,MODIFY,test/master/unit/WorkerReportRpcTest.cpp,,接入 JobService 和 RuntimeDb
+F08,MODIFY,test/master/unit/WorkerServiceTest.cpp,,接入 RuntimeDb 三参数构造
+F08,MODIFY,test/standalone/unit/StandaloneWorkerExecutionTest.cpp,,接入 JobService 和 RuntimeDb
+F08,MODIFY,docs/remediation/v1.2/file-allowlist.csv,,补充 F08 门禁修复所需白名单条目
 F09,MODIFY,docs/remediation/v1.2/progress.md,,记录阶段 Start HEAD、验收结果和 End HEAD
 F09,MOVE,src/master/MasterApp.h,src/master/App/MasterApp.h,配置和进程生命周期统一放入 App
 F09,MOVE,src/master/MasterApp.cpp,src/master/App/MasterApp.cpp,配置和进程生命周期统一放入 App
