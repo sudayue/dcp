@@ -33,7 +33,7 @@ def expected_files(snapshot: Path) -> set[str]:
 
 def actual_files() -> set[str]:
     # 同时包含索引和非忽略未跟踪文件，以支持提交前检查。
-    output = git("ls-files", "--cached", "--others", "--exclude-standard")
+    output = git("-c", "core.quotePath=false", "ls-files", "--cached", "--others", "--exclude-standard")
     return {line.strip() for line in output.splitlines() if line.strip()}
 
 

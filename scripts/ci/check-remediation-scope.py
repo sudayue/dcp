@@ -75,7 +75,7 @@ def actual_changes(start_head: str) -> list[tuple[str, str, str]]:
             changes.append((code[0], fields[1], ""))
 
     # 非忽略的未跟踪文件也属于本阶段变化。
-    for path in git("ls-files", "--others", "--exclude-standard").splitlines():
+    for path in git("-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard").splitlines():
         changes.append(("A", path, ""))
     return changes
 
