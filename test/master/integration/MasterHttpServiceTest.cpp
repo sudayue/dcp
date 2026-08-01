@@ -13,18 +13,21 @@
 #include <thread>
 #include <utility>
 
+#include <unistd.h>
+
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <brpc/http_status_code.h>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
-#include "Gateway/HttpGateway.h"
-#include "Job/JobManager.h"
+#include "Http/HttpGateway.h"
+#include "Job/JobService.h"
 #include "Job/JobRegistry.h"
 #include "MasterApp.h"
 #include "PortUtils.h"
 #include "RouteWorkerTestServer.h"
+#include "Runtime/RuntimeDb.h"
 #include "Worker/WorkerService.h"
 #include "Worker/WorkerTaskClient.h"
 
@@ -380,10 +383,12 @@ TEST(MasterHttpServiceTest, QueryJob_NotFound)
 TEST(MasterHttpServiceTest, QueryJob_InvalidJsonReturnsErrorBody)
 {
     dcp::JobRegistry jobRegistry;
-    dcp::WorkerService workerService({}, jobRegistry);
+    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway.db", "master"});
+    runtimeDb.Initialize(getpid());
+    dcp::WorkerService workerService({}, jobRegistry, runtimeDb);
     dcp::WorkerTaskClient taskClient;
-    dcp::JobManager jobManager(jobRegistry, workerService, taskClient);
-    dcp::HttpGateway gateway(workerService, taskClient, jobManager);
+    dcp::JobService jobService(jobRegistry, workerService, taskClient);
+    dcp::HttpGateway gateway(workerService, taskClient, jobService);
     brpc::Controller cntl;
     cntl.http_request().uri() = "/api/dcp/v1/jobs/status?job_id=job-a";
     cntl.http_request().set_method(brpc::HTTP_METHOD_GET);

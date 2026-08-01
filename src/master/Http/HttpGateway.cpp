@@ -1,3 +1,8 @@
+/**
+ * @file HttpGateway.cpp
+ * @brief Master 北向 HTTP/RPC 网关实现
+ */
+
 #include "HttpGateway.h"
 
 #include <cstdint>
@@ -11,7 +16,7 @@
 #include <google/protobuf/util/json_util.h>
 #include <nlohmann/json.hpp>
 
-#include "Job/JobManager.h"
+#include "Job/JobService.h"
 #include "Log/Log.h"
 #include "Protocol/ProtocolValidation.h"
 #include "Worker/WorkerService.h"
@@ -89,6 +94,25 @@ int ErrorCodeToHttpStatus(int code)
     }
 }
 
+ErrorCode JobEventCodeToErrorCode(JobEventCode code)
+{
+    switch (code) {
+        case JobEventCode::kOk:
+            return ErrorCode::kOk;
+        case JobEventCode::kInvalidArgument:
+            return ErrorCode::kInvalidArgument;
+        case JobEventCode::kNotFound:
+            return ErrorCode::kNotFound;
+        case JobEventCode::kAlreadyExists:
+            return ErrorCode::kConflict;
+        case JobEventCode::kUnavailable:
+            return ErrorCode::kUnavailable;
+        case JobEventCode::kInternalError:
+        default:
+            return ErrorCode::kInternal;
+    }
+}
+
 ErrorCode OperationCodeToErrorCode(dcp::v1::OperationCode code)
 {
     switch (code) {
@@ -124,6 +148,16 @@ void WriteOperationStatus(TResponse* response, brpc::Controller* controller, dcp
                           const std::string& message)
 {
     const ErrorCode errorCode = OperationCodeToErrorCode(code);
+    response->set_code(static_cast<int>(errorCode));
+    response->set_message(message);
+    SetHttpStatus(controller, response->code());
+}
+
+template <typename TResponse>
+void WriteJobEventStatus(TResponse* response, brpc::Controller* controller, JobEventCode code,
+                         const std::string& message)
+{
+    const ErrorCode errorCode = JobEventCodeToErrorCode(code);
     response->set_code(static_cast<int>(errorCode));
     response->set_message(message);
     SetHttpStatus(controller, response->code());
@@ -296,18 +330,17 @@ LegacyCalculateResolution ParseLegacyCalculateRequest(brpc::Controller* controll
     return resolution;
 }
 
-const char* RouteJobStateToString(dcp::v1::JobState state)
+const char* InternalJobStateToString(JobState state)
 {
     switch (state) {
-        case dcp::v1::JOB_STATE_PENDING:
+        case JobState::kPending:
             return "PENDING";
-        case dcp::v1::JOB_STATE_RUNNING:
+        case JobState::kRunning:
             return "RUNNING";
-        case dcp::v1::JOB_STATE_SUCCEEDED:
+        case JobState::kSucceeded:
             return "SUCCESS";
-        case dcp::v1::JOB_STATE_FAILED:
+        case JobState::kFailed:
             return "FAILED";
-        case dcp::v1::JOB_STATE_UNSPECIFIED:
         default:
             return "UNKNOWN";
     }
@@ -347,8 +380,8 @@ void WriteHttpProtoJsonResponse(brpc::Controller* controller, const google::prot
 
 }  // namespace
 
-HttpGateway::HttpGateway(WorkerService& workerService, WorkerTaskClient& taskClient, JobManager& jobManager)
-    : m_workerService(workerService), m_taskClient(taskClient), m_jobManager(jobManager)
+HttpGateway::HttpGateway(WorkerService& workerService, WorkerTaskClient& taskClient, JobService& jobService)
+    : m_workerService(workerService), m_taskClient(taskClient), m_jobService(jobService)
 {
 }
 
@@ -382,10 +415,10 @@ void HttpGateway::SubmitJob(google::protobuf::RpcController* controller, const d
         }
     }
 
-    const RouteJobStartResult result = m_jobManager.StartJob(routeKey, payloadJson);
-    WriteOperationStatus(response, brpcController, result.code, result.message);
+    const RouteJobStartResult result = m_jobService.StartJob(routeKey, payloadJson);
+    WriteJobEventStatus(response, brpcController, result.code, result.message);
     response->set_job_id(result.jobId);
-    response->set_status(result.code == dcp::v1::OPERATION_CODE_OK ? "PENDING" : "FAILED");
+    response->set_status(result.code == JobEventCode::kOk ? "PENDING" : "FAILED");
     WriteHttpProtoJsonResponse(brpcController, *response);
 }
 
@@ -487,7 +520,7 @@ void HttpGateway::QueryJob(google::protobuf::RpcController* controller, const dc
             jobId = *queryJobId;
         }
     }
-    const auto record = m_jobManager.GetJob(jobId);
+    const auto record = m_jobService.GetJob(jobId);
     if (!record.has_value()) {
         WriteOperationStatus(response, brpcController, dcp::v1::OPERATION_CODE_NOT_FOUND, "Job 不存在");
         response->set_found(false);
@@ -497,9 +530,12 @@ void HttpGateway::QueryJob(google::protobuf::RpcController* controller, const dc
     WriteOperationStatus(response, brpcController, dcp::v1::OPERATION_CODE_OK, "查询成功");
     response->set_found(true);
     response->set_job_id(record->jobId);
-    response->set_status(RouteJobStateToString(record->state));
+    response->set_status(InternalJobStateToString(record->state));
     response->set_progress(static_cast<double>(record->progressPercent) / 100.0);
-    response->mutable_result()->CopyFrom(record->result);
+    // 将 JSON 字符串结果解析回 protobuf Struct
+    if (!record->resultJson.empty()) {
+        google::protobuf::util::JsonStringToMessage(record->resultJson, response->mutable_result());
+    }
     response->set_error_message(record->errorMessage);
     WriteHttpProtoJsonResponse(brpcController, *response);
 }

@@ -7,12 +7,16 @@
 
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_set>
+
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 
 #include "Job/JobRegistry.h"
+#include "Runtime/RuntimeDb.h"
 #include "Worker/WorkerService.h"
 
 namespace dcp {
@@ -35,13 +39,28 @@ WorkerPluginSnapshot MakeRouteSnapshot(const std::string& endpoint, const std::s
 class WorkerServiceTest : public ::testing::Test
 {
 protected:
+    void SetUp() override
+    {
+        RuntimeDbOptions dbOptions;
+        dbOptions.dbPath = "/tmp/dcp_test_worker_service.db";
+        m_runtimeDb = std::make_unique<RuntimeDb>(dbOptions);
+        m_runtimeDb->Initialize(getpid());
+    }
+
+    void TearDown() override
+    {
+        m_runtimeDb->Close();
+        m_runtimeDb.reset();
+    }
+
     WorkerServiceOptions m_options;
     JobRegistry m_registry;
+    std::unique_ptr<RuntimeDb> m_runtimeDb;
 };
 
 TEST_F(WorkerServiceTest, RegisterWorkerReportsIdempotenceAndReplacedSession)
 {
-    WorkerService service(m_options, m_registry);
+    WorkerService service(m_options, m_registry, *m_runtimeDb);
 
     const WorkerRegisterResult first = service.RegisterWorker("worker-a", "instance-a");
     EXPECT_TRUE(first.accepted);
@@ -60,14 +79,14 @@ TEST_F(WorkerServiceTest, RegisterWorkerReportsIdempotenceAndReplacedSession)
 
 TEST_F(WorkerServiceTest, SnapshotRejectsUnregisteredWorker)
 {
-    WorkerService service(m_options, m_registry);
+    WorkerService service(m_options, m_registry, *m_runtimeDb);
     const auto result = service.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/7"));
     EXPECT_EQ(SnapshotApplyStatus::kUnregistered, result.status);
 }
 
 TEST_F(WorkerServiceTest, SnapshotAppliesAndSelects)
 {
-    WorkerService service(m_options, m_registry);
+    WorkerService service(m_options, m_registry, *m_runtimeDb);
     service.RegisterWorker("worker-a", "instance-a");
     const auto applyResult = service.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/7"));
     ASSERT_TRUE(applyResult.IsAccepted());
@@ -81,7 +100,7 @@ TEST_F(WorkerServiceTest, SnapshotAppliesAndSelects)
 
 TEST_F(WorkerServiceTest, SelectWorkerReturnsNotFoundForMissingRoute)
 {
-    WorkerService service(m_options, m_registry);
+    WorkerService service(m_options, m_registry, *m_runtimeDb);
     const auto selection = service.SelectWorker("model/missing");
     EXPECT_EQ(WorkerRouteSelectionStatus::kNotFound, selection.status);
     EXPECT_FALSE(selection.target.has_value());
@@ -89,7 +108,7 @@ TEST_F(WorkerServiceTest, SelectWorkerReturnsNotFoundForMissingRoute)
 
 TEST_F(WorkerServiceTest, SelectWorkerReturnsUnavailableWhenAllFull)
 {
-    WorkerService service(m_options, m_registry);
+    WorkerService service(m_options, m_registry, *m_runtimeDb);
     service.RegisterWorker("worker-a", "instance-a");
     service.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/7", 4, 4));
 
@@ -100,7 +119,7 @@ TEST_F(WorkerServiceTest, SelectWorkerReturnsUnavailableWhenAllFull)
 
 TEST_F(WorkerServiceTest, StaleSnapshotRejected)
 {
-    WorkerService service(m_options, m_registry);
+    WorkerService service(m_options, m_registry, *m_runtimeDb);
     service.RegisterWorker("worker-a", "instance-a");
     service.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 5, "model/7"));
 
@@ -111,7 +130,7 @@ TEST_F(WorkerServiceTest, StaleSnapshotRejected)
 
 TEST_F(WorkerServiceTest, InvalidateSessionRemovesWorkerAndFailsJobs)
 {
-    WorkerService service(m_options, m_registry);
+    WorkerService service(m_options, m_registry, *m_runtimeDb);
     service.RegisterWorker("worker-a", "instance-a");
     service.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/7"));
 
@@ -130,13 +149,13 @@ TEST_F(WorkerServiceTest, InvalidateSessionRemovesWorkerAndFailsJobs)
 
     const auto job = m_registry.FindJob("job-1");
     ASSERT_TRUE(job.has_value());
-    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, job->state);
+    EXPECT_EQ(JobState::kFailed, job->state);
     EXPECT_EQ("Worker 实例已变更", job->errorMessage);
 }
 
 TEST_F(WorkerServiceTest, InvalidateSessionRejectsMismatchedInstance)
 {
-    WorkerService service(m_options, m_registry);
+    WorkerService service(m_options, m_registry, *m_runtimeDb);
     service.RegisterWorker("worker-a", "instance-b");
 
     const bool removed = service.InvalidateSession({"worker-a", "instance-a"}, "不应成功");
@@ -146,7 +165,7 @@ TEST_F(WorkerServiceTest, InvalidateSessionRejectsMismatchedInstance)
 
 TEST_F(WorkerServiceTest, UnregisterWorkerRemovesAndFailsJobs)
 {
-    WorkerService service(m_options, m_registry);
+    WorkerService service(m_options, m_registry, *m_runtimeDb);
     service.RegisterWorker("worker-a", "instance-a");
     service.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/7"));
 
@@ -160,7 +179,7 @@ TEST_F(WorkerServiceTest, UnregisterWorkerRemovesAndFailsJobs)
 
     EXPECT_TRUE(service.UnregisterWorker("worker-a", "instance-a"));
     EXPECT_FALSE(service.HasWorker("worker-a"));
-    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, m_registry.FindJob("job-1")->state);
+    EXPECT_EQ(JobState::kFailed, m_registry.FindJob("job-1")->state);
 }
 
 TEST_F(WorkerServiceTest, ExpireSessionsRemovesStaleWorkers)
@@ -169,7 +188,7 @@ TEST_F(WorkerServiceTest, ExpireSessionsRemovesStaleWorkers)
     m_options.snapshotTtl = std::chrono::seconds(10);
     m_options.firstSnapshotGracePeriod = std::chrono::seconds(10);
     m_options.clockNow = [&now]() { return now; };
-    WorkerService service(m_options, m_registry);
+    WorkerService service(m_options, m_registry, *m_runtimeDb);
     service.RegisterWorker("worker-a", "instance-a");
     service.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/7"));
 
@@ -190,13 +209,13 @@ TEST_F(WorkerServiceTest, ExpireSessionsRemovesStaleWorkers)
     now += std::chrono::seconds(6);
     EXPECT_EQ(1U, service.ExpireSessions());
     EXPECT_FALSE(service.HasWorker("worker-a"));
-    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, m_registry.FindJob("job-1")->state);
+    EXPECT_EQ(JobState::kFailed, m_registry.FindJob("job-1")->state);
     EXPECT_EQ("绑定 Worker 快照已过期", m_registry.FindJob("job-1")->errorMessage);
 }
 
 TEST_F(WorkerServiceTest, RegisterReplacementFailsOldSessionJobs)
 {
-    WorkerService service(m_options, m_registry);
+    WorkerService service(m_options, m_registry, *m_runtimeDb);
     service.RegisterWorker("worker-a", "instance-a");
     service.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/7"));
 
@@ -216,13 +235,13 @@ TEST_F(WorkerServiceTest, RegisterReplacementFailsOldSessionJobs)
     // 旧实例的 Job 被收敛
     const auto job = m_registry.FindJob("job-1");
     ASSERT_TRUE(job.has_value());
-    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, job->state);
+    EXPECT_EQ(JobState::kFailed, job->state);
     EXPECT_EQ("Worker 实例已替换", job->errorMessage);
 }
 
 TEST_F(WorkerServiceTest, ConditionalRegistrationDoesNotReplace)
 {
-    WorkerService service(m_options, m_registry);
+    WorkerService service(m_options, m_registry, *m_runtimeDb);
     service.RegisterWorker("worker-a", "instance-b");
 
     const auto result = service.RegisterWorker("worker-a", "instance-a", WorkerRegisterMode::kOnlyIfAbsent);
@@ -237,7 +256,7 @@ TEST_F(WorkerServiceTest, IsWorkerAvailableChecksFreshness)
     m_options.snapshotTtl = std::chrono::seconds(10);
     m_options.firstSnapshotGracePeriod = std::chrono::seconds(10);
     m_options.clockNow = [&now]() { return now; };
-    WorkerService service(m_options, m_registry);
+    WorkerService service(m_options, m_registry, *m_runtimeDb);
     service.RegisterWorker("worker-a", "instance-a");
 
     // 无快照时不可用
@@ -253,7 +272,7 @@ TEST_F(WorkerServiceTest, IsWorkerAvailableChecksFreshness)
 
 TEST_F(WorkerServiceTest, RoundRobinDistributesAcrossEqualLoadWorkers)
 {
-    WorkerService service(m_options, m_registry);
+    WorkerService service(m_options, m_registry, *m_runtimeDb);
     service.RegisterWorker("worker-a", "instance-a");
     service.RegisterWorker("worker-b", "instance-b");
     service.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/7"));
@@ -270,7 +289,7 @@ TEST_F(WorkerServiceTest, RoundRobinDistributesAcrossEqualLoadWorkers)
 
 TEST_F(WorkerServiceTest, ExcludedEndpointsAreSkipped)
 {
-    WorkerService service(m_options, m_registry);
+    WorkerService service(m_options, m_registry, *m_runtimeDb);
     service.RegisterWorker("worker-a", "instance-a");
     service.RegisterWorker("worker-b", "instance-b");
     service.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/7"));

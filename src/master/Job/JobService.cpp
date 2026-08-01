@@ -1,9 +1,9 @@
 /**
- * @file JobManager.cpp
+ * @file JobService.cpp
  * @brief Master Job 生命周期编排实现
  */
 
-#include "JobManager.h"
+#include "JobService.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -13,6 +13,7 @@
 #include <utility>
 
 #include <nlohmann/json.hpp>
+#include <google/protobuf/util/json_util.h>
 
 #include "Identity/Uuid.h"
 #include "Protocol/ProtocolValidation.h"
@@ -23,9 +24,26 @@ namespace {
 constexpr auto kMaximumSweepInterval = std::chrono::milliseconds(std::numeric_limits<std::int64_t>::max() / 1000);
 constexpr std::size_t kMaximumJobIdGenerationAttempts = 3;
 
+/** @brief 将 Proto JobState 转换为内部 JobState */
+JobState ProtoJobStateToInternal(dcp::v1::JobState state)
+{
+    switch (state) {
+        case dcp::v1::JOB_STATE_PENDING:
+            return JobState::kPending;
+        case dcp::v1::JOB_STATE_RUNNING:
+            return JobState::kRunning;
+        case dcp::v1::JOB_STATE_SUCCEEDED:
+            return JobState::kSucceeded;
+        case dcp::v1::JOB_STATE_FAILED:
+            return JobState::kFailed;
+        default:
+            return JobState::kPending;
+    }
+}
+
 }  // namespace
 
-JobManager::JobManager(JobRegistry& jobRegistry, WorkerService& workerService, WorkerTaskClient& taskClient,
+JobService::JobService(JobRegistry& jobRegistry, WorkerService& workerService, WorkerTaskClient& taskClient,
                        std::chrono::milliseconds sweepInterval, std::chrono::milliseconds refreshStaleThreshold,
                        JobIdGenerator jobIdGenerator)
     : m_jobRegistry(jobRegistry),
@@ -37,35 +55,34 @@ JobManager::JobManager(JobRegistry& jobRegistry, WorkerService& workerService, W
 {
 }
 
-JobManager::~JobManager()
+JobService::~JobService()
 {
     Stop();
 }
 
-RouteJobStartResult JobManager::StartJob(const std::string& routeKey, const std::string& payloadJson)
+RouteJobStartResult JobService::StartJob(const std::string& routeKey, const std::string& payloadJson)
 {
     const nlohmann::json payload = nlohmann::json::parse(payloadJson, nullptr, false);
     if (!IsValidRouteKey(routeKey) || payload.is_discarded() || !payload.is_object()) {
-        return {dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "route_key 或 JSON payload 无效", ""};
+        return {JobEventCode::kInvalidArgument, "route_key 或 JSON payload 无效", ""};
     }
 
     const WorkerRouteSelectionResult selection = m_workerService.SelectWorker(routeKey);
     if (!selection.target.has_value()) {
         const bool routeNotFound = selection.status == WorkerRouteSelectionStatus::kNotFound;
-        const dcp::v1::OperationCode errorCode =
-            routeNotFound ? dcp::v1::OPERATION_CODE_NOT_FOUND : dcp::v1::OPERATION_CODE_UNAVAILABLE;
+        const JobEventCode errorCode = routeNotFound ? JobEventCode::kNotFound : JobEventCode::kUnavailable;
         const std::string errorMessage =
             routeNotFound ? "route_key 没有可用 Worker" : "支持 route_key 的 Worker 均已满载";
         const std::optional<std::string> jobId = CreateFailedJob(routeKey, errorMessage);
         if (!jobId.has_value()) {
-            return {dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "无法创建 Job 记录", ""};
+            return {JobEventCode::kInternalError, "无法创建 Job 记录", ""};
         }
         return {errorCode, errorMessage, *jobId};
     }
 
     const std::optional<std::string> jobId = CreatePendingJob(*selection.target, routeKey);
     if (!jobId.has_value()) {
-        return {dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "无法创建 Job 记录", ""};
+        return {JobEventCode::kInternalError, "无法创建 Job 记录", ""};
     }
 
     const RouteJobDispatchResult dispatchResult =
@@ -73,12 +90,17 @@ RouteJobStartResult JobManager::StartJob(const std::string& routeKey, const std:
     if (dispatchResult.code != dcp::v1::OPERATION_CODE_OK) {
         InvalidateOnInstanceMismatch(dispatchResult.failureReason, *selection.target);
         m_jobRegistry.ApplyDispatchFailure(*jobId, dispatchResult.message);
-        return {dispatchResult.code, dispatchResult.message, *jobId};
+        const JobEventCode mappedCode =
+            dispatchResult.code == dcp::v1::OPERATION_CODE_NOT_FOUND ? JobEventCode::kNotFound
+            : dispatchResult.code == dcp::v1::OPERATION_CODE_UNAVAILABLE ? JobEventCode::kUnavailable
+            : dispatchResult.code == dcp::v1::OPERATION_CODE_INVALID_ARGUMENT ? JobEventCode::kInvalidArgument
+            : JobEventCode::kInternalError;
+        return {mappedCode, dispatchResult.message, *jobId};
     }
-    return {dcp::v1::OPERATION_CODE_OK, "任务已接受", *jobId};
+    return {JobEventCode::kOk, "任务已接受", *jobId};
 }
 
-std::optional<std::string> JobManager::CreatePendingJob(const WorkerDispatchTarget& target, const std::string& routeKey)
+std::optional<std::string> JobService::CreatePendingJob(const WorkerDispatchTarget& target, const std::string& routeKey)
 {
     for (std::size_t attempt = 0; attempt < kMaximumJobIdGenerationAttempts; ++attempt) {
         JobRecord record;
@@ -94,7 +116,7 @@ std::optional<std::string> JobManager::CreatePendingJob(const WorkerDispatchTarg
     return std::nullopt;
 }
 
-std::optional<std::string> JobManager::CreateFailedJob(const std::string& routeKey, const std::string& errorMessage)
+std::optional<std::string> JobService::CreateFailedJob(const std::string& routeKey, const std::string& errorMessage)
 {
     for (std::size_t attempt = 0; attempt < kMaximumJobIdGenerationAttempts; ++attempt) {
         const std::string jobId = m_jobIdGenerator();
@@ -105,7 +127,7 @@ std::optional<std::string> JobManager::CreateFailedJob(const std::string& routeK
     return std::nullopt;
 }
 
-std::optional<MasterJobRecord> JobManager::GetJob(const std::string& jobId)
+std::optional<MasterJobRecord> JobService::GetJob(const std::string& jobId)
 {
     const auto current = m_jobRegistry.FindJob(jobId);
     if (!current.has_value() || IsTerminal(current->state) || current->workerEndpoint.empty() ||
@@ -128,43 +150,56 @@ std::optional<MasterJobRecord> JobManager::GetJob(const std::string& jobId)
         return m_jobRegistry.FindJob(jobId);
     }
     if (refreshResult.fetched) {
-        m_jobRegistry.ApplyWorkerRefresh(jobId, target, refreshResult);
+        // 将 Proto 结果转换为 JSON 字符串
+        std::string resultJson;
+        if (refreshResult.result.fields().size() > 0) {
+            google::protobuf::util::JsonPrintOptions jsonOptions;
+            jsonOptions.preserve_proto_field_names = true;
+            google::protobuf::util::MessageToJsonString(refreshResult.result, &resultJson, jsonOptions);
+        }
+        JobRefreshData refreshData;
+        refreshData.fetched = true;
+        refreshData.state = ProtoJobStateToInternal(refreshResult.state);
+        refreshData.progressPercent = refreshResult.progressPercent;
+        refreshData.resultJson = resultJson;
+        refreshData.errorMessage = refreshResult.errorMessage;
+        m_jobRegistry.ApplyWorkerRefresh(jobId, target, refreshData);
     }
     return m_jobRegistry.FindJob(jobId);
 }
 
-std::size_t JobManager::JobCount() const
+std::size_t JobService::JobCount() const
 {
     return m_jobRegistry.JobCount();
 }
 
-JobEventApplyResult JobManager::ApplyEvent(const dcp::v1::ReportJobEventRequest& request)
+JobEventApplyResult JobService::ApplyEvent(const WorkerJobEvent& event)
 {
-    const WorkerDispatchTarget target{request.endpoint(), request.worker_instance_id()};
-    return m_jobRegistry.ApplyWorkerEvent(request, m_workerService.IsWorkerAvailable(target.endpoint,
-                                                                                     target.workerInstanceId));
+    const WorkerDispatchTarget target{event.endpoint, event.workerInstanceId};
+    return m_jobRegistry.ApplyWorkerEvent(event, m_workerService.IsWorkerAvailable(target.endpoint,
+                                                                                   target.workerInstanceId));
 }
 
-void JobManager::FailJobsForWorker(const std::string& endpoint, const std::string& workerInstanceId,
+void JobService::FailJobsForWorker(const std::string& endpoint, const std::string& workerInstanceId,
                                    const std::string& errorMessage)
 {
     m_jobRegistry.FailJobsForWorker(endpoint, workerInstanceId, errorMessage);
 }
 
-void JobManager::SweepUnavailableWorkers()
+void JobService::SweepUnavailableWorkers()
 {
     m_workerService.ExpireSessions();
     m_jobRegistry.CleanupTerminalJobs();
 }
 
-bool JobManager::Start()
+bool JobService::Start()
 {
     std::lock_guard<bthread::Mutex> lifecycleLock(m_lifecycleMutex);
     if (m_sweepStarted) {
         return true;
     }
     m_running.store(true, std::memory_order_release);
-    if (bthread_start_background(&m_sweepBthread, nullptr, &JobManager::SweepRoutine, this) != 0) {
+    if (bthread_start_background(&m_sweepBthread, nullptr, &JobService::SweepRoutine, this) != 0) {
         m_running.store(false, std::memory_order_release);
         return false;
     }
@@ -172,7 +207,7 @@ bool JobManager::Start()
     return true;
 }
 
-void JobManager::Stop()
+void JobService::Stop()
 {
     std::lock_guard<bthread::Mutex> lifecycleLock(m_lifecycleMutex);
     if (!m_sweepStarted) {
@@ -188,7 +223,7 @@ void JobManager::Stop()
     m_sweepStarted = false;
 }
 
-void JobManager::InvalidateOnInstanceMismatch(WorkerCallFailureReason failureReason,
+void JobService::InvalidateOnInstanceMismatch(WorkerCallFailureReason failureReason,
                                               const WorkerDispatchTarget& target)
 {
     if (failureReason == WorkerCallFailureReason::kInstanceMismatch) {
@@ -196,21 +231,21 @@ void JobManager::InvalidateOnInstanceMismatch(WorkerCallFailureReason failureRea
     }
 }
 
-bool JobManager::IsTerminal(dcp::v1::JobState state)
+bool JobService::IsTerminal(JobState state)
 {
-    return state == dcp::v1::JOB_STATE_SUCCEEDED || state == dcp::v1::JOB_STATE_FAILED;
+    return state == JobState::kSucceeded || state == JobState::kFailed;
 }
 
-void* JobManager::SweepRoutine(void* argument)
+void* JobService::SweepRoutine(void* argument)
 {
-    auto* manager = static_cast<JobManager*>(argument);
-    while (manager->m_running.load(std::memory_order_acquire)) {
-        manager->SweepUnavailableWorkers();
-        std::unique_lock<bthread::Mutex> waitLock(manager->m_waitMutex);
-        if (!manager->m_running.load(std::memory_order_acquire)) {
+    auto* service = static_cast<JobService*>(argument);
+    while (service->m_running.load(std::memory_order_acquire)) {
+        service->SweepUnavailableWorkers();
+        std::unique_lock<bthread::Mutex> waitLock(service->m_waitMutex);
+        if (!service->m_running.load(std::memory_order_acquire)) {
             break;
         }
-        manager->m_waitCondition.wait_for(waitLock, static_cast<int64_t>(manager->m_sweepInterval.count()) * 1000);
+        service->m_waitCondition.wait_for(waitLock, static_cast<int64_t>(service->m_sweepInterval.count()) * 1000);
     }
     return nullptr;
 }

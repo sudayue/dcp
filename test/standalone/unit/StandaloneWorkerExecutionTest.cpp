@@ -4,17 +4,20 @@
 #include <string>
 #include <thread>
 
+#include <unistd.h>
+
 #include <brpc/closure_guard.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
 #include "Identity/Uuid.h"
-#include "Job/JobManager.h"
+#include "Job/JobService.h"
 #include "Job/JobRegistry.h"
 #include "Plugin/PluginClient.h"
 #include "Plugin/PluginDirectory.h"
 #include "Plugin/PluginService.h"
 #include "Protocol/StructJson.h"
+#include "Runtime/RuntimeDb.h"
 #include "StandaloneApp.h"
 #include "StandaloneWorkerExecution.h"
 #include "Worker/WorkerService.h"
@@ -25,30 +28,32 @@
 namespace dcp {
 namespace {
 
-dcp::v1::JobState MapToProtoJobState(TaskExecutionState state)
+JobState MapToInternalJobState(TaskExecutionState state)
 {
     switch (state) {
         case TaskExecutionState::kPending:
-            return dcp::v1::JOB_STATE_PENDING;
+            return JobState::kPending;
         case TaskExecutionState::kRunning:
-            return dcp::v1::JOB_STATE_RUNNING;
+            return JobState::kRunning;
         case TaskExecutionState::kSucceeded:
-            return dcp::v1::JOB_STATE_SUCCEEDED;
+            return JobState::kSucceeded;
         case TaskExecutionState::kFailed:
-            return dcp::v1::JOB_STATE_FAILED;
+            return JobState::kFailed;
         case TaskExecutionState::kUnspecified:
         default:
-            return dcp::v1::JOB_STATE_UNSPECIFIED;
+            return JobState::kPending;
     }
 }
 
 TEST(StandaloneWorkerExecutionTest, LocalWorkerSnapshotDoesNotExpire)
 {
     JobRegistry registry;
+    RuntimeDb runtimeDb(RuntimeDbOptions{"/tmp/dcp_test_standalone_1.db", "standalone"});
+    runtimeDb.Initialize(getpid());
     WorkerServiceOptions options;
     options.snapshotTtl = kStandaloneWorkerSnapshotTtl;
     options.firstSnapshotGracePeriod = kStandaloneWorkerSnapshotTtl;
-    WorkerService workerService(std::move(options), registry);
+    WorkerService workerService(std::move(options), registry, runtimeDb);
     workerService.RegisterWorker("standalone-local", "standalone-instance");
     WorkerPluginSnapshot snapshot;
     snapshot.endpoint = "standalone-local";
@@ -69,10 +74,12 @@ TEST(StandaloneWorkerExecutionTest, LocalWorkerSnapshotDoesNotExpire)
 TEST(StandaloneWorkerExecutionTest, LocalWorkerJobIsNotFailedBySnapshotTtl)
 {
     JobRegistry registry;
+    RuntimeDb runtimeDb(RuntimeDbOptions{"/tmp/dcp_test_standalone_2.db", "standalone"});
+    runtimeDb.Initialize(getpid());
     WorkerServiceOptions options;
     options.snapshotTtl = kStandaloneWorkerSnapshotTtl;
     options.firstSnapshotGracePeriod = kStandaloneWorkerSnapshotTtl;
-    WorkerService workerService(std::move(options), registry);
+    WorkerService workerService(std::move(options), registry, runtimeDb);
     workerService.RegisterWorker("standalone-local", "standalone-instance");
     WorkerPluginSnapshot snapshot;
     snapshot.endpoint = "standalone-local";
@@ -88,7 +95,7 @@ TEST(StandaloneWorkerExecutionTest, LocalWorkerJobIsNotFailedBySnapshotTtl)
     PluginService pluginService(serviceOptions, pluginDirectory, pluginClient);
     TaskService taskService(TaskServiceOptions{}, pluginService);
     StandaloneWorkerExecution execution(taskService);
-    JobManager manager(registry, workerService, execution);
+    JobService manager(registry, workerService, execution);
     JobRecord record;
     record.jobId = "job-a";
     record.routeKey = "model/7";
@@ -101,7 +108,7 @@ TEST(StandaloneWorkerExecutionTest, LocalWorkerJobIsNotFailedBySnapshotTtl)
 
     const auto current = registry.FindJob("job-a");
     ASSERT_TRUE(current.has_value());
-    EXPECT_EQ(dcp::v1::JOB_STATE_PENDING, current->state);
+    EXPECT_EQ(JobState::kPending, current->state);
 }
 
 class BlockingTerminalPluginService final : public dcp::plugin::v1::PluginRuntimeService
@@ -257,7 +264,9 @@ TEST(StandaloneWorkerExecutionTest, StopDeliversLastTerminalEventBeforeCallbackI
     workerServiceOptions.snapshotTtl = kStandaloneWorkerSnapshotTtl;
     workerServiceOptions.firstSnapshotGracePeriod = kStandaloneWorkerSnapshotTtl;
     JobRegistry registry;
-    WorkerService workerService(std::move(workerServiceOptions), registry);
+    RuntimeDb runtimeDb(RuntimeDbOptions{"/tmp/dcp_test_standalone_3.db", "standalone"});
+    runtimeDb.Initialize(getpid());
+    WorkerService workerService(std::move(workerServiceOptions), registry, runtimeDb);
     workerService.RegisterWorker(kWorkerEndpoint, kWorkerInstanceId);
     WorkerPluginSnapshot snapshot;
     snapshot.endpoint = kWorkerEndpoint;
@@ -267,21 +276,21 @@ TEST(StandaloneWorkerExecutionTest, StopDeliversLastTerminalEventBeforeCallbackI
     snapshot.maxTasks = 4;
     ASSERT_TRUE(workerService.ApplySnapshot(snapshot).IsAccepted());
     StandaloneWorkerExecution execution(taskService);
-    JobManager manager(registry, workerService, execution);
+    JobService manager(registry, workerService, execution);
     taskService.SetTaskEventCallback([&manager](const WorkerTaskEvent& event) {
-        dcp::v1::ReportJobEventRequest request;
-        request.set_endpoint("standalone-local");
-        request.set_worker_instance_id("standalone-instance");
-        request.set_job_id(event.jobId);
-        request.set_event_revision(event.eventRevision);
-        request.set_state(MapToProtoJobState(event.state));
-        request.set_progress_percent(event.progressPercent);
-        ParseJsonToStruct(event.result, request.mutable_result());
-        request.set_error_message(event.errorMessage);
-        manager.ApplyEvent(request);
+        WorkerJobEvent internalEvent;
+        internalEvent.endpoint = "standalone-local";
+        internalEvent.workerInstanceId = "standalone-instance";
+        internalEvent.jobId = event.jobId;
+        internalEvent.revision = event.eventRevision;
+        internalEvent.state = MapToInternalJobState(event.state);
+        internalEvent.progressPercent = event.progressPercent;
+        internalEvent.resultJson = event.result;
+        internalEvent.errorMessage = event.errorMessage;
+        manager.ApplyEvent(internalEvent);
     });
     const RouteJobStartResult started = manager.StartJob(kRouteKey, "{}");
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, started.code);
+    ASSERT_EQ(JobEventCode::kOk, started.code);
     const RefreshTaskResult pending =
         execution.GetTask(GetTaskCommand{{kWorkerEndpoint, kWorkerInstanceId}, started.jobId});
     EXPECT_TRUE(pending.fetched);
@@ -297,7 +306,7 @@ TEST(StandaloneWorkerExecutionTest, StopDeliversLastTerminalEventBeforeCallbackI
 
     const auto record = registry.FindJob(started.jobId);
     ASSERT_TRUE(record.has_value());
-    EXPECT_EQ(dcp::v1::JOB_STATE_SUCCEEDED, record->state);
+    EXPECT_EQ(JobState::kSucceeded, record->state);
     taskService.SetTaskEventCallback({});
     pluginServer.Stop(0);
     pluginServer.Join();

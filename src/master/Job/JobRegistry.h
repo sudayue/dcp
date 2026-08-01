@@ -1,6 +1,8 @@
 /**
  * @file JobRegistry.h
  * @brief Master Job 投影与并发不变量
+ *
+ * 不依赖任何 Proto 头文件，所有结果以 JSON 字符串存储。
  */
 
 #ifndef DCP_MASTER_JOB_JOB_REGISTRY_H
@@ -17,13 +19,81 @@
 #include <vector>
 
 #include <bthread/mutex.h>
-#include <google/protobuf/struct.pb.h>
 
-#include "Worker/WorkerService.h"
-#include "Worker/WorkerTaskClient.h"
-#include "worker_control.pb.h"
+#include "Worker/WorkerSessionTypes.h"
 
 namespace dcp {
+
+// ==================== Job 状态与记录类型 ====================
+
+/** @brief Master 内部 Job 状态枚举 */
+enum class JobState
+{
+    kPending,
+    kRunning,
+    kSucceeded,
+    kFailed,
+};
+
+/** @brief Master 保存的外部 Job 状态投影 */
+struct JobRecord
+{
+    std::string jobId;
+    std::string routeKey;
+    std::string workerEndpoint;
+    std::string workerInstanceId;
+    JobState state = JobState::kPending;
+    std::uint32_t progressPercent = 0;
+    std::string resultJson;
+    std::string errorMessage;
+    std::uint64_t acceptedEventRevision = 0;
+    std::chrono::steady_clock::time_point updatedAt;
+    std::optional<std::chrono::steady_clock::time_point> finishedAt;
+};
+
+/** @brief Worker 上报的 Job 状态事件（Proto 无关） */
+struct WorkerJobEvent
+{
+    std::string endpoint;
+    std::string workerInstanceId;
+    std::string jobId;
+    std::uint64_t revision = 0;
+    JobState state = JobState::kPending;
+    std::uint32_t progressPercent = 0;
+    std::string resultJson;
+    std::string errorMessage;
+};
+
+/** @brief Worker 刷新拉取的结果（Proto 无关） */
+struct JobRefreshData
+{
+    bool fetched = false;
+    JobState state = JobState::kPending;
+    std::uint32_t progressPercent = 0;
+    std::string resultJson;
+    std::string errorMessage;
+};
+
+/** @brief Job 事件应用结果码 */
+enum class JobEventCode
+{
+    kOk,
+    kNotFound,
+    kInvalidArgument,
+    kAlreadyExists,
+    kUnavailable,
+    kInternalError,
+};
+
+/** @brief Worker JobEvent 应用结果 */
+struct JobEventApplyResult
+{
+    JobEventCode code = JobEventCode::kInternalError;
+    std::string message;
+    std::uint64_t acceptedRevision = 0;
+};
+
+// ==================== JobRegistry 配置与实现 ====================
 
 using JobRegistryClockNow = std::function<std::chrono::steady_clock::time_point()>;
 
@@ -36,30 +106,6 @@ struct JobRegistryOptions
     std::size_t maxTotalResultBytes = 256 * 1024 * 1024;
     std::size_t cleanupBatchSize = 256;
     JobRegistryClockNow clockNow = []() { return std::chrono::steady_clock::now(); };
-};
-
-/** @brief Master 保存的外部 Job 状态投影 */
-struct JobRecord
-{
-    std::string jobId;
-    std::string routeKey;
-    std::string workerEndpoint;
-    std::string workerInstanceId;
-    dcp::v1::JobState state = dcp::v1::JOB_STATE_PENDING;
-    std::uint32_t progressPercent = 0;
-    google::protobuf::Struct result;
-    std::string errorMessage;
-    std::uint64_t acceptedEventRevision = 0;
-    std::chrono::steady_clock::time_point updatedAt;
-    std::optional<std::chrono::steady_clock::time_point> finishedAt;
-};
-
-/** @brief Worker JobEvent 应用结果 */
-struct JobEventApplyResult
-{
-    dcp::v1::OperationCode code = dcp::v1::OPERATION_CODE_INTERNAL_ERROR;
-    std::string message;
-    std::uint64_t acceptedRevision = 0;
 };
 
 /** @brief 在单一临界区维护 Job 绑定、状态、progress 和 event revision */
@@ -85,11 +131,11 @@ public:
     std::optional<JobRecord> FindJob(const std::string& jobId) const;
 
     /** @brief 按固定顺序校验并原子应用 Worker 事件 */
-    JobEventApplyResult ApplyWorkerEvent(const dcp::v1::ReportJobEventRequest& request, bool workerAvailable);
+    JobEventApplyResult ApplyWorkerEvent(const WorkerJobEvent& event, bool workerAvailable);
 
     /** @brief 将主动拉取的 Worker 快照应用到非终态 Job */
     bool ApplyWorkerRefresh(const std::string& jobId, const WorkerDispatchTarget& worker,
-                            const RefreshTaskResult& refreshResult);
+                            const JobRefreshData& refreshData);
 
     /** @brief 在分发失败时结束尚未终态的 Job */
     bool ApplyDispatchFailure(const std::string& jobId, const std::string& errorMessage);
@@ -118,15 +164,15 @@ public:
 
     /**
      * @brief 返回当前保存的结果总字节数，供验证与监控使用
-     * @return 所有已存储 protobuf 结果的序列化字节总数
+     * @return 所有已存储 JSON 结果的字节总数
      */
     std::size_t TotalResultBytes() const;
 
 private:
     using TerminalIndexKey = std::pair<std::chrono::steady_clock::time_point, std::string>;
 
-    static bool IsTerminal(dcp::v1::JobState state);
-    static bool IsValidTransition(dcp::v1::JobState currentState, dcp::v1::JobState nextState);
+    static bool IsTerminal(JobState state);
+    static bool IsValidTransition(JobState currentState, JobState nextState);
     /**
      * @brief 将非终态记录转换为失败并首次登记完成时间
      * @param record 待转换的 Job 记录
@@ -141,10 +187,10 @@ private:
     /**
      * @brief 在硬预算内原子替换 Job 结果
      * @param record 当前 Job 记录
-     * @param result 新结果
+     * @param resultJson 新结果 JSON 字符串
      * @return 结果符合单 Job 与总字节预算时返回 true
      */
-    bool StoreResultLocked(JobRecord* record, const google::protobuf::Struct& result);
+    bool StoreResultLocked(JobRecord* record, const std::string& resultJson);
     /**
      * @brief 淘汰最旧终态 Job，为结果写入同步回收总字节预算
      * @param requiredAdditionalBytes 本次写入所需增量字节

@@ -26,36 +26,12 @@
 
 #include "worker_control.pb.h"
 
+#include "Worker/WorkerSessionTypes.h"
+
 namespace dcp {
 
 class JobRegistry;
-
-// ==================== 会话身份类型 ====================
-
-/** @brief 由 endpoint 和不可复用 instanceId 共同标识的 Worker 会话 */
-struct WorkerSession
-{
-    std::string endpoint;
-    std::string instanceId;
-
-    bool operator==(const WorkerSession& other) const
-    {
-        return endpoint == other.endpoint && instanceId == other.instanceId;
-    }
-};
-
-/** @brief WorkerSession 哈希函数 */
-struct WorkerSessionHash
-{
-    std::size_t operator()(const WorkerSession& session) const noexcept
-    {
-        const auto endpointHash = std::hash<std::string>{}(session.endpoint);
-        const auto instanceIdHash = std::hash<std::string>{}(session.instanceId);
-        return endpointHash ^ (instanceIdHash << 1U);
-    }
-};
-
-using WorkerSessionSet = std::unordered_set<WorkerSession, WorkerSessionHash>;
+class RuntimeDb;
 
 // ==================== 模型与算法查询类型 ====================
 
@@ -131,13 +107,6 @@ enum class WorkerRouteSelectionStatus
     kUnavailable,
 };
 
-/** @brief 一次 Worker 调用的固定目标 */
-struct WorkerDispatchTarget
-{
-    std::string endpoint;
-    std::string workerInstanceId;
-};
-
 /** @brief route_key 调度选择结果 */
 struct WorkerRouteSelectionResult
 {
@@ -193,8 +162,9 @@ public:
      * @brief 构造 WorkerService
      * @param options TTL、宽限期、扫描间隔和单调时钟配置
      * @param jobs Job 投影注册表，用于会话失效时收敛关联 Job
+     * @param runtimeDb 运行时运维投影数据库
      */
-    WorkerService(WorkerServiceOptions options, JobRegistry& jobs);
+    WorkerService(WorkerServiceOptions options, JobRegistry& jobs, RuntimeDb& runtimeDb);
 
     WorkerService(const WorkerService&) = delete;
     WorkerService& operator=(const WorkerService&) = delete;
@@ -292,6 +262,7 @@ private:
 
     WorkerServiceOptions m_options;
     JobRegistry& m_jobs;
+    RuntimeDb& m_runtimeDb;
     mutable bthread::Mutex m_mutex;
     std::unordered_map<std::string, WorkerState> m_workers;
     std::unordered_map<std::string, std::unordered_set<std::string>> m_workerEndpointsByRoute;

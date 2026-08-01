@@ -19,24 +19,22 @@ JobRecord MakePendingJob(const std::string& jobId, const std::string& endpoint =
     return record;
 }
 
-dcp::v1::ReportJobEventRequest MakeEvent(const std::string& jobId, std::uint64_t revision, dcp::v1::JobState state,
-                                         std::uint32_t progressPercent)
+WorkerJobEvent MakeEvent(const std::string& jobId, std::uint64_t revision, JobState state,
+                         std::uint32_t progressPercent)
 {
-    dcp::v1::ReportJobEventRequest event;
-    event.set_endpoint("worker-a");
-    event.set_worker_instance_id("instance-a");
-    event.set_job_id(jobId);
-    event.set_event_revision(revision);
-    event.set_state(state);
-    event.set_progress_percent(progressPercent);
+    WorkerJobEvent event;
+    event.endpoint = "worker-a";
+    event.workerInstanceId = "instance-a";
+    event.jobId = jobId;
+    event.revision = revision;
+    event.state = state;
+    event.progressPercent = progressPercent;
     return event;
 }
 
-google::protobuf::Struct MakeResult(const std::string& value)
+std::string MakeResult(const std::string& value)
 {
-    google::protobuf::Struct result;
-    (*result.mutable_fields())["value"].set_string_value(value);
-    return result;
+    return R"({"value":")" + value + R"("})";
 }
 
 TEST(JobRegistryTest, CreatesFindsAndRejectsDuplicateJobs)
@@ -47,7 +45,7 @@ TEST(JobRegistryTest, CreatesFindsAndRejectsDuplicateJobs)
 
     const auto record = registry.FindJob("job-a");
     ASSERT_TRUE(record.has_value());
-    EXPECT_EQ(dcp::v1::JOB_STATE_PENDING, record->state);
+    EXPECT_EQ(JobState::kPending, record->state);
     EXPECT_FALSE(registry.FindJob("missing").has_value());
 }
 
@@ -65,7 +63,7 @@ TEST(JobRegistryTest, RejectsInvalidPendingJobRecords)
     record.workerInstanceId.clear();
     EXPECT_FALSE(registry.CreatePendingJob(record));
     record = MakePendingJob("job-a");
-    record.state = dcp::v1::JOB_STATE_RUNNING;
+    record.state = JobState::kRunning;
     EXPECT_FALSE(registry.CreatePendingJob(record));
     record = MakePendingJob("job-a");
     record.acceptedEventRevision = 1;
@@ -76,36 +74,36 @@ TEST(JobRegistryTest, RejectsInvalidPendingJobRecords)
 TEST(JobRegistryTest, RejectsMissingJobAndMismatchedWorkerWithoutMutation)
 {
     JobRegistry registry;
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND,
-              registry.ApplyWorkerEvent(MakeEvent("missing", 1, dcp::v1::JOB_STATE_RUNNING, 10), true).code);
+    EXPECT_EQ(JobEventCode::kNotFound,
+              registry.ApplyWorkerEvent(MakeEvent("missing", 1, JobState::kRunning, 10), true).code);
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-a")));
 
-    auto event = MakeEvent("job-a", 1, dcp::v1::JOB_STATE_RUNNING, 10);
-    event.set_worker_instance_id("instance-old");
+    auto event = MakeEvent("job-a", 1, JobState::kRunning, 10);
+    event.workerInstanceId = "instance-old";
     const JobEventApplyResult result = registry.ApplyWorkerEvent(event, true);
 
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, result.code);
+    EXPECT_EQ(JobEventCode::kInvalidArgument, result.code);
     EXPECT_EQ(0U, result.acceptedRevision);
     const auto record = registry.FindJob("job-a");
     ASSERT_TRUE(record.has_value());
-    EXPECT_EQ(dcp::v1::JOB_STATE_PENDING, record->state);
+    EXPECT_EQ(JobState::kPending, record->state);
 }
 
 TEST(JobRegistryTest, HandlesDuplicateBeforeUnavailableWorker)
 {
     JobRegistry registry;
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-a")));
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK,
-              registry.ApplyWorkerEvent(MakeEvent("job-a", 5, dcp::v1::JOB_STATE_RUNNING, 20), true).code);
+    ASSERT_EQ(JobEventCode::kOk,
+              registry.ApplyWorkerEvent(MakeEvent("job-a", 5, JobState::kRunning, 20), true).code);
 
     const JobEventApplyResult duplicate =
-        registry.ApplyWorkerEvent(MakeEvent("job-a", 5, dcp::v1::JOB_STATE_RUNNING, 20), false);
+        registry.ApplyWorkerEvent(MakeEvent("job-a", 5, JobState::kRunning, 20), false);
 
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_ALREADY_EXISTS, duplicate.code);
+    EXPECT_EQ(JobEventCode::kAlreadyExists, duplicate.code);
     EXPECT_EQ(5U, duplicate.acceptedRevision);
     const auto record = registry.FindJob("job-a");
     ASSERT_TRUE(record.has_value());
-    EXPECT_EQ(dcp::v1::JOB_STATE_RUNNING, record->state);
+    EXPECT_EQ(JobState::kRunning, record->state);
     EXPECT_EQ(20U, record->progressPercent);
 }
 
@@ -113,16 +111,16 @@ TEST(JobRegistryTest, PreservesTerminalJobBeforeUnavailableWorkerCheck)
 {
     JobRegistry registry;
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-a")));
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK,
-              registry.ApplyWorkerEvent(MakeEvent("job-a", 1, dcp::v1::JOB_STATE_SUCCEEDED, 100), true).code);
+    ASSERT_EQ(JobEventCode::kOk,
+              registry.ApplyWorkerEvent(MakeEvent("job-a", 1, JobState::kSucceeded, 100), true).code);
 
     const JobEventApplyResult result =
-        registry.ApplyWorkerEvent(MakeEvent("job-a", 2, dcp::v1::JOB_STATE_RUNNING, 50), false);
+        registry.ApplyWorkerEvent(MakeEvent("job-a", 2, JobState::kRunning, 50), false);
 
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_ALREADY_EXISTS, result.code);
+    EXPECT_EQ(JobEventCode::kAlreadyExists, result.code);
     const auto record = registry.FindJob("job-a");
     ASSERT_TRUE(record.has_value());
-    EXPECT_EQ(dcp::v1::JOB_STATE_SUCCEEDED, record->state);
+    EXPECT_EQ(JobState::kSucceeded, record->state);
     EXPECT_EQ(1U, record->acceptedEventRevision);
 }
 
@@ -132,13 +130,13 @@ TEST(JobRegistryTest, NewEventFromUnavailableWorkerFailsWithoutAdvancingRevision
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-a")));
 
     const JobEventApplyResult result =
-        registry.ApplyWorkerEvent(MakeEvent("job-a", 1, dcp::v1::JOB_STATE_RUNNING, 10), false);
+        registry.ApplyWorkerEvent(MakeEvent("job-a", 1, JobState::kRunning, 10), false);
 
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_UNAVAILABLE, result.code);
+    EXPECT_EQ(JobEventCode::kUnavailable, result.code);
     EXPECT_EQ(0U, result.acceptedRevision);
     const auto record = registry.FindJob("job-a");
     ASSERT_TRUE(record.has_value());
-    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, record->state);
+    EXPECT_EQ(JobState::kFailed, record->state);
     EXPECT_EQ(100U, record->progressPercent);
     EXPECT_EQ(0U, record->acceptedEventRevision);
 }
@@ -147,15 +145,15 @@ TEST(JobRegistryTest, RejectsInvalidTransitionAndProgressRegression)
 {
     JobRegistry registry;
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-a")));
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK,
-              registry.ApplyWorkerEvent(MakeEvent("job-a", 1, dcp::v1::JOB_STATE_RUNNING, 50), true).code);
+    ASSERT_EQ(JobEventCode::kOk,
+              registry.ApplyWorkerEvent(MakeEvent("job-a", 1, JobState::kRunning, 50), true).code);
 
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT,
-              registry.ApplyWorkerEvent(MakeEvent("job-a", 2, dcp::v1::JOB_STATE_RUNNING, 49), true).code);
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT,
-              registry.ApplyWorkerEvent(MakeEvent("job-a", 2, dcp::v1::JOB_STATE_RUNNING, 101), true).code);
-    auto failedEvent = MakeEvent("job-a", 2, dcp::v1::JOB_STATE_FAILED, 100);
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, registry.ApplyWorkerEvent(failedEvent, true).code);
+    EXPECT_EQ(JobEventCode::kInvalidArgument,
+              registry.ApplyWorkerEvent(MakeEvent("job-a", 2, JobState::kRunning, 49), true).code);
+    EXPECT_EQ(JobEventCode::kInvalidArgument,
+              registry.ApplyWorkerEvent(MakeEvent("job-a", 2, JobState::kRunning, 101), true).code);
+    auto failedEvent = MakeEvent("job-a", 2, JobState::kFailed, 100);
+    EXPECT_EQ(JobEventCode::kInvalidArgument, registry.ApplyWorkerEvent(failedEvent, true).code);
     const auto record = registry.FindJob("job-a");
     ASSERT_TRUE(record.has_value());
     EXPECT_EQ(1U, record->acceptedEventRevision);
@@ -166,42 +164,42 @@ TEST(JobRegistryTest, AppliesOnlyFetchedValidRefreshWithoutAdvancingEventRevisio
 {
     JobRegistry registry;
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-a")));
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK,
-              registry.ApplyWorkerEvent(MakeEvent("job-a", 3, dcp::v1::JOB_STATE_RUNNING, 25), true).code);
+    ASSERT_EQ(JobEventCode::kOk,
+              registry.ApplyWorkerEvent(MakeEvent("job-a", 3, JobState::kRunning, 25), true).code);
     const WorkerDispatchTarget worker{"worker-a", "instance-a"};
 
-    EXPECT_FALSE(registry.ApplyWorkerRefresh("job-a", worker, RefreshTaskResult{}));
-    RefreshTaskResult refresh;
+    EXPECT_FALSE(registry.ApplyWorkerRefresh("job-a", worker, JobRefreshData{}));
+    JobRefreshData refresh;
     refresh.fetched = true;
-    refresh.state = dcp::v1::JOB_STATE_SUCCEEDED;
+    refresh.state = JobState::kSucceeded;
     refresh.progressPercent = 100;
-    (*refresh.result.mutable_fields())["value"].set_string_value("done");
+    refresh.resultJson = MakeResult("done");
     EXPECT_TRUE(registry.ApplyWorkerRefresh("job-a", worker, refresh));
 
     const auto record = registry.FindJob("job-a");
     ASSERT_TRUE(record.has_value());
-    EXPECT_EQ(dcp::v1::JOB_STATE_SUCCEEDED, record->state);
+    EXPECT_EQ(JobState::kSucceeded, record->state);
     EXPECT_EQ(3U, record->acceptedEventRevision);
-    EXPECT_EQ("done", record->result.fields().at("value").string_value());
+    EXPECT_EQ(MakeResult("done"), record->resultJson);
 }
 
 TEST(JobRegistryTest, WorkerRefreshAcceptsFailedStateWithoutErrorText)
 {
     JobRegistry registry;
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-a")));
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK,
-              registry.ApplyWorkerEvent(MakeEvent("job-a", 3, dcp::v1::JOB_STATE_RUNNING, 25), true).code);
+    ASSERT_EQ(JobEventCode::kOk,
+              registry.ApplyWorkerEvent(MakeEvent("job-a", 3, JobState::kRunning, 25), true).code);
     const WorkerDispatchTarget worker{"worker-a", "instance-a"};
-    RefreshTaskResult refresh;
+    JobRefreshData refresh;
     refresh.fetched = true;
-    refresh.state = dcp::v1::JOB_STATE_FAILED;
+    refresh.state = JobState::kFailed;
     refresh.progressPercent = 100;
 
     EXPECT_TRUE(registry.ApplyWorkerRefresh("job-a", worker, refresh));
 
     const auto record = registry.FindJob("job-a");
     ASSERT_TRUE(record.has_value());
-    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, record->state);
+    EXPECT_EQ(JobState::kFailed, record->state);
     EXPECT_TRUE(record->errorMessage.empty());
     EXPECT_EQ(3U, record->acceptedEventRevision);
 }
@@ -210,13 +208,13 @@ TEST(JobRegistryTest, DispatchFailureDoesNotOverwriteTerminalEvent)
 {
     JobRegistry registry;
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-a")));
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK,
-              registry.ApplyWorkerEvent(MakeEvent("job-a", 1, dcp::v1::JOB_STATE_SUCCEEDED, 100), true).code);
+    ASSERT_EQ(JobEventCode::kOk,
+              registry.ApplyWorkerEvent(MakeEvent("job-a", 1, JobState::kSucceeded, 100), true).code);
 
     EXPECT_FALSE(registry.ApplyDispatchFailure("job-a", "late dispatch failure"));
     const auto record = registry.FindJob("job-a");
     ASSERT_TRUE(record.has_value());
-    EXPECT_EQ(dcp::v1::JOB_STATE_SUCCEEDED, record->state);
+    EXPECT_EQ(JobState::kSucceeded, record->state);
 }
 
 TEST(JobRegistryTest, FailsJobsForUnavailableWorkerSessionsInOneBatch)
@@ -231,9 +229,9 @@ TEST(JobRegistryTest, FailsJobsForUnavailableWorkerSessionsInOneBatch)
     const WorkerSessionSet unavailable{{"worker-a", "instance-a"}};
     EXPECT_EQ(2U, registry.FailJobsForWorkers(unavailable, "Worker expired"));
 
-    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, registry.FindJob("job-a")->state);
-    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, registry.FindJob("job-b")->state);
-    EXPECT_EQ(dcp::v1::JOB_STATE_PENDING, registry.FindJob("job-c")->state);
+    EXPECT_EQ(JobState::kFailed, registry.FindJob("job-a")->state);
+    EXPECT_EQ(JobState::kFailed, registry.FindJob("job-b")->state);
+    EXPECT_EQ(JobState::kPending, registry.FindJob("job-c")->state);
     EXPECT_EQ(1U, registry.ListActiveJobs().size());
 }
 
@@ -245,8 +243,8 @@ TEST(JobRegistryTest, TerminalTransitionSetsFinishedAtOnce)
     JobRegistry registry(options);
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-a")));
 
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK,
-              registry.ApplyWorkerEvent(MakeEvent("job-a", 1, dcp::v1::JOB_STATE_SUCCEEDED, 100), true).code);
+    ASSERT_EQ(JobEventCode::kOk,
+              registry.ApplyWorkerEvent(MakeEvent("job-a", 1, JobState::kSucceeded, 100), true).code);
     const auto firstFinishedAt = registry.FindJob("job-a")->finishedAt;
     now += std::chrono::hours(1);
     EXPECT_FALSE(registry.ApplyDispatchFailure("job-a", "迟到的失败"));
@@ -293,18 +291,18 @@ TEST(JobRegistryTest, OversizedResultFailsJobWithoutStoringPayload)
     options.maxResultBytesPerJob = 8;
     JobRegistry registry(options);
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-a")));
-    auto event = MakeEvent("job-a", 1, dcp::v1::JOB_STATE_SUCCEEDED, 100);
-    event.mutable_result()->CopyFrom(MakeResult(std::string(64, 'x')));
+    auto event = MakeEvent("job-a", 1, JobState::kSucceeded, 100);
+    event.resultJson = MakeResult(std::string(64, 'x'));
 
     const auto result = registry.ApplyWorkerEvent(event, true);
 
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, result.code);
+    EXPECT_EQ(JobEventCode::kInvalidArgument, result.code);
     EXPECT_EQ(1U, result.acceptedRevision);
     const auto record = registry.FindJob("job-a");
     ASSERT_TRUE(record.has_value());
-    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, record->state);
+    EXPECT_EQ(JobState::kFailed, record->state);
     EXPECT_EQ("任务结果超过 Master 存储限制", record->errorMessage);
-    EXPECT_EQ(0, record->result.ByteSizeLong());
+    EXPECT_TRUE(record->resultJson.empty());
     EXPECT_EQ(0U, registry.TotalResultBytes());
 }
 
@@ -313,23 +311,23 @@ TEST(JobRegistryTest, TotalResultBudgetEvictsOldTerminalJobs)
     auto now = std::chrono::steady_clock::time_point{};
     const auto storedResult = MakeResult(std::string(32, 'x'));
     JobRegistryOptions options;
-    options.maxResultBytesPerJob = storedResult.ByteSizeLong();
-    options.maxTotalResultBytes = storedResult.ByteSizeLong();
+    options.maxResultBytesPerJob = storedResult.size();
+    options.maxTotalResultBytes = storedResult.size();
     options.clockNow = [&now]() { return now; };
     JobRegistry registry(options);
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-old")));
-    auto oldEvent = MakeEvent("job-old", 1, dcp::v1::JOB_STATE_SUCCEEDED, 100);
-    oldEvent.mutable_result()->CopyFrom(storedResult);
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, registry.ApplyWorkerEvent(oldEvent, true).code);
+    auto oldEvent = MakeEvent("job-old", 1, JobState::kSucceeded, 100);
+    oldEvent.resultJson = storedResult;
+    ASSERT_EQ(JobEventCode::kOk, registry.ApplyWorkerEvent(oldEvent, true).code);
     now += std::chrono::seconds(1);
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-new")));
-    auto newEvent = MakeEvent("job-new", 1, dcp::v1::JOB_STATE_SUCCEEDED, 100);
-    newEvent.mutable_result()->CopyFrom(storedResult);
+    auto newEvent = MakeEvent("job-new", 1, JobState::kSucceeded, 100);
+    newEvent.resultJson = storedResult;
 
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, registry.ApplyWorkerEvent(newEvent, true).code);
+    EXPECT_EQ(JobEventCode::kOk, registry.ApplyWorkerEvent(newEvent, true).code);
     EXPECT_FALSE(registry.FindJob("job-old").has_value());
     EXPECT_TRUE(registry.FindJob("job-new").has_value());
-    EXPECT_EQ(storedResult.ByteSizeLong(), registry.TotalResultBytes());
+    EXPECT_EQ(storedResult.size(), registry.TotalResultBytes());
 }
 
 TEST(JobRegistryTest, ReplacingResultUsesOnlyByteDelta)
@@ -337,18 +335,18 @@ TEST(JobRegistryTest, ReplacingResultUsesOnlyByteDelta)
     const auto largeResult = MakeResult(std::string(32, 'x'));
     const auto smallResult = MakeResult("x");
     JobRegistryOptions options;
-    options.maxResultBytesPerJob = largeResult.ByteSizeLong();
-    options.maxTotalResultBytes = largeResult.ByteSizeLong();
+    options.maxResultBytesPerJob = largeResult.size();
+    options.maxTotalResultBytes = largeResult.size();
     JobRegistry registry(options);
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-a")));
-    auto runningEvent = MakeEvent("job-a", 1, dcp::v1::JOB_STATE_RUNNING, 50);
-    runningEvent.mutable_result()->CopyFrom(largeResult);
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, registry.ApplyWorkerEvent(runningEvent, true).code);
-    auto succeededEvent = MakeEvent("job-a", 2, dcp::v1::JOB_STATE_SUCCEEDED, 100);
-    succeededEvent.mutable_result()->CopyFrom(smallResult);
+    auto runningEvent = MakeEvent("job-a", 1, JobState::kRunning, 50);
+    runningEvent.resultJson = largeResult;
+    ASSERT_EQ(JobEventCode::kOk, registry.ApplyWorkerEvent(runningEvent, true).code);
+    auto succeededEvent = MakeEvent("job-a", 2, JobState::kSucceeded, 100);
+    succeededEvent.resultJson = smallResult;
 
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, registry.ApplyWorkerEvent(succeededEvent, true).code);
-    EXPECT_EQ(smallResult.ByteSizeLong(), registry.TotalResultBytes());
+    EXPECT_EQ(JobEventCode::kOk, registry.ApplyWorkerEvent(succeededEvent, true).code);
+    EXPECT_EQ(smallResult.size(), registry.TotalResultBytes());
 }
 
 TEST(JobRegistryTest, RepeatedTerminalEventDoesNotChangeResultByteAccounting)
@@ -356,14 +354,14 @@ TEST(JobRegistryTest, RepeatedTerminalEventDoesNotChangeResultByteAccounting)
     const auto storedResult = MakeResult(std::string(32, 'x'));
     JobRegistry registry;
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-a")));
-    auto event = MakeEvent("job-a", 1, dcp::v1::JOB_STATE_SUCCEEDED, 100);
-    event.mutable_result()->CopyFrom(storedResult);
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, registry.ApplyWorkerEvent(event, true).code);
+    auto event = MakeEvent("job-a", 1, JobState::kSucceeded, 100);
+    event.resultJson = storedResult;
+    ASSERT_EQ(JobEventCode::kOk, registry.ApplyWorkerEvent(event, true).code);
     const std::size_t bytesAfterSuccess = registry.TotalResultBytes();
-    event.set_event_revision(2);
-    event.mutable_result()->CopyFrom(MakeResult(std::string(64, 'y')));
+    event.revision = 2;
+    event.resultJson = MakeResult(std::string(64, 'y'));
 
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_ALREADY_EXISTS, registry.ApplyWorkerEvent(event, true).code);
+    EXPECT_EQ(JobEventCode::kAlreadyExists, registry.ApplyWorkerEvent(event, true).code);
     EXPECT_EQ(bytesAfterSuccess, registry.TotalResultBytes());
 }
 
@@ -371,21 +369,21 @@ TEST(JobRegistryTest, ResultBudgetNeverEvictsActiveJob)
 {
     const auto storedResult = MakeResult(std::string(32, 'x'));
     JobRegistryOptions options;
-    options.maxResultBytesPerJob = storedResult.ByteSizeLong();
-    options.maxTotalResultBytes = storedResult.ByteSizeLong();
+    options.maxResultBytesPerJob = storedResult.size();
+    options.maxTotalResultBytes = storedResult.size();
     JobRegistry registry(options);
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-a")));
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-b")));
-    auto firstEvent = MakeEvent("job-a", 1, dcp::v1::JOB_STATE_RUNNING, 50);
-    firstEvent.mutable_result()->CopyFrom(storedResult);
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, registry.ApplyWorkerEvent(firstEvent, true).code);
-    auto secondEvent = MakeEvent("job-b", 1, dcp::v1::JOB_STATE_RUNNING, 50);
-    secondEvent.mutable_result()->CopyFrom(storedResult);
+    auto firstEvent = MakeEvent("job-a", 1, JobState::kRunning, 50);
+    firstEvent.resultJson = storedResult;
+    ASSERT_EQ(JobEventCode::kOk, registry.ApplyWorkerEvent(firstEvent, true).code);
+    auto secondEvent = MakeEvent("job-b", 1, JobState::kRunning, 50);
+    secondEvent.resultJson = storedResult;
 
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, registry.ApplyWorkerEvent(secondEvent, true).code);
-    EXPECT_EQ(dcp::v1::JOB_STATE_RUNNING, registry.FindJob("job-a")->state);
-    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, registry.FindJob("job-b")->state);
-    EXPECT_EQ(storedResult.ByteSizeLong(), registry.TotalResultBytes());
+    EXPECT_EQ(JobEventCode::kInvalidArgument, registry.ApplyWorkerEvent(secondEvent, true).code);
+    EXPECT_EQ(JobState::kRunning, registry.FindJob("job-a")->state);
+    EXPECT_EQ(JobState::kFailed, registry.FindJob("job-b")->state);
+    EXPECT_EQ(storedResult.size(), registry.TotalResultBytes());
 }
 
 }  // namespace

@@ -54,8 +54,14 @@ dcp_add_gtest(dcp_master_job_registry_test
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
 
-dcp_add_gtest(dcp_master_job_manager_test
-    SOURCES unit/JobManagerTest.cpp
+dcp_add_gtest(dcp_master_job_service_test
+    SOURCES unit/JobServiceTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS}
+)
+
+dcp_add_gtest(dcp_master_runtime_db_test
+    SOURCES unit/RuntimeDbTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
@@ -116,7 +122,8 @@ message(STATUS "  - dcp_master_worker_task_client_test (unit)")
 message(STATUS "  - dcp_master_worker_instance_routing_test (integration)")
 message(STATUS "  - dcp_master_worker_service_test (unit)")
 message(STATUS "  - dcp_master_job_registry_test (unit)")
-message(STATUS "  - dcp_master_job_manager_test (unit)")
+message(STATUS "  - dcp_master_job_service_test (unit)")
+message(STATUS "  - dcp_master_runtime_db_test (unit)")
 message(STATUS "  - dcp_master_worker_report_rpc_test (unit)")
 message(STATUS "  - dcp_master_ha_config_test (unit)")
 message(STATUS "  - dcp_master_http_service_test (integration)")

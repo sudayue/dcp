@@ -17,6 +17,7 @@
 #include "Job/JobRegistry.h"
 #include "Protocol/PluginDescriptorValidation.h"
 #include "Protocol/ProtocolValidation.h"
+#include "Runtime/RuntimeDb.h"
 
 namespace dcp {
 
@@ -25,8 +26,8 @@ bool SnapshotApplyResult::IsAccepted() const
     return status == SnapshotApplyStatus::kApplied || status == SnapshotApplyStatus::kDuplicate;
 }
 
-WorkerService::WorkerService(WorkerServiceOptions options, JobRegistry& jobs)
-    : m_options(std::move(options)), m_jobs(jobs)
+WorkerService::WorkerService(WorkerServiceOptions options, JobRegistry& jobs, RuntimeDb& runtimeDb)
+    : m_options(std::move(options)), m_jobs(jobs), m_runtimeDb(runtimeDb)
 {
     if (!m_options.clockNow) {
         m_options.clockNow = []() { return std::chrono::steady_clock::now(); };

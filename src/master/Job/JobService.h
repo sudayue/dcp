@@ -1,10 +1,10 @@
 /**
- * @file JobManager.h
+ * @file JobService.h
  * @brief Master Job 生命周期编排
  */
 
-#ifndef DCP_MASTER_JOB_JOB_MANAGER_H
-#define DCP_MASTER_JOB_JOB_MANAGER_H
+#ifndef DCP_MASTER_JOB_JOB_SERVICE_H
+#define DCP_MASTER_JOB_JOB_SERVICE_H
 
 #include <atomic>
 #include <chrono>
@@ -26,7 +26,7 @@ namespace dcp {
 /** @brief 创建异步 Job 的结果 */
 struct RouteJobStartResult
 {
-    dcp::v1::OperationCode code = dcp::v1::OPERATION_CODE_INTERNAL_ERROR;
+    JobEventCode code = JobEventCode::kInternalError;
     std::string message;
     std::string jobId;
 };
@@ -35,11 +35,11 @@ using MasterJobRecord = JobRecord;
 using JobIdGenerator = std::function<std::string()>;
 
 /** @brief 编排 Job 创建、固定 Worker 分发、状态刷新与失效收敛 */
-class JobManager
+class JobService
 {
 public:
     /**
-     * @brief 构造 Job 管理器
+     * @brief 构造 Job 服务
      * @param jobRegistry Job 投影注册表
      * @param workerService Worker 状态权威
      * @param taskClient Worker 任务 RPC 客户端
@@ -47,16 +47,16 @@ public:
      * @param refreshStaleThreshold 查询触发主动刷新的陈旧阈值
      * @param jobIdGenerator 可选 Job ID 生成器
      */
-    JobManager(JobRegistry& jobRegistry, WorkerService& workerService, WorkerTaskClient& taskClient,
+    JobService(JobRegistry& jobRegistry, WorkerService& workerService, WorkerTaskClient& taskClient,
                std::chrono::milliseconds sweepInterval = std::chrono::milliseconds(1000),
                std::chrono::milliseconds refreshStaleThreshold = std::chrono::milliseconds(2000),
                JobIdGenerator jobIdGenerator = {});
 
-    /** @brief 停止后台扫描并释放管理器 */
-    ~JobManager();
+    /** @brief 停止后台扫描并释放服务 */
+    ~JobService();
 
-    JobManager(const JobManager&) = delete;
-    JobManager& operator=(const JobManager&) = delete;
+    JobService(const JobService&) = delete;
+    JobService& operator=(const JobService&) = delete;
 
     /** @brief 创建异步 Job，并在分发前写入固定 Worker 绑定 */
     RouteJobStartResult StartJob(const std::string& routeKey, const std::string& payloadJson);
@@ -68,7 +68,7 @@ public:
     std::size_t JobCount() const;
 
     /** @brief 校验事件来源 Worker 并应用状态事件 */
-    JobEventApplyResult ApplyEvent(const dcp::v1::ReportJobEventRequest& request);
+    JobEventApplyResult ApplyEvent(const WorkerJobEvent& event);
 
     /** @brief 将绑定指定 Worker 会话的非终态 Job 标记失败 */
     void FailJobsForWorker(const std::string& endpoint, const std::string& workerInstanceId,
@@ -97,7 +97,7 @@ private:
      */
     void InvalidateOnInstanceMismatch(WorkerCallFailureReason failureReason, const WorkerDispatchTarget& target);
 
-    static bool IsTerminal(dcp::v1::JobState state);
+    static bool IsTerminal(JobState state);
     static void* SweepRoutine(void* argument);
 
     JobRegistry& m_jobRegistry;
@@ -117,4 +117,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_MASTER_JOB_JOB_MANAGER_H
+#endif  // DCP_MASTER_JOB_JOB_SERVICE_H

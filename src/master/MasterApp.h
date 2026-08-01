@@ -3,7 +3,7 @@
  * @brief Master 进程生命周期管理头文件
  *
  * 负责 Master 进程的启动、运行和停止，装配 WorkerService、WorkerTaskClient、
- * WorkerReportRpc、HttpGateway、JobManager 和两个 brpc::Server。
+ * WorkerReportRpc、HttpGateway、JobService 和两个 brpc::Server。
  * 是 Master 进程的顶层管理类。
  *
  * @section master_app_design 设计原理
@@ -26,7 +26,7 @@
  * - GET /api/dcp/v1/algorithms -> ListAlgorithms（列出可用算法）
  * - GET /api/dcp/v1/models -> ListModels（列出 ZIP 插件模型元数据）
  *
- * @see dcp::JobManager
+ * @see dcp::JobService
  */
 
 #ifndef DCP_MASTER_MASTER_APP_H
@@ -39,16 +39,17 @@
 
 #include <brpc/server.h>
 
-#include "Gateway/HttpGateway.h"
+#include "Http/HttpGateway.h"
 #include "Job/JobRegistry.h"
 #include "Log/LogConfig.h"
+#include "Runtime/RuntimeDb.h"
 #include "Worker/WorkerReportRpc.h"
 #include "Worker/WorkerService.h"
 #include "Worker/WorkerTaskClient.h"
 
 namespace dcp {
 
-class JobManager;
+class JobService;
 
 inline constexpr int kDefaultMasterHttpPort = 8710;
 inline constexpr int kDefaultMasterControlPort = 8711;
@@ -59,6 +60,7 @@ struct MasterInitConfig
     WorkerTaskClientOptions channel;
     WorkerServiceOptions workerService;
     JobRegistryOptions jobRegistry;
+    RuntimeDbOptions runtimeDb;
 };
 
 /**
@@ -95,7 +97,8 @@ MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path);
  * 管理 Master 进程的完整生命周期，包括：
  * - HttpGateway 与北向 Server
  * - WorkerReportRpc 与南向 Server
- * - WorkerService + WorkerTaskClient + JobManager 路由作业模块
+ * - WorkerService + WorkerTaskClient + JobService 路由作业模块
+ * - RuntimeDb 运维投影
  *
  * @section master_app_usage 使用示例
  *
@@ -166,10 +169,11 @@ private:
     MasterAppOptions m_opts;             ///< 启动配置
     std::atomic<bool> m_started{false};  ///< 启动状态标志
     bool m_componentsInitialized{false};
+    std::unique_ptr<RuntimeDb> m_runtimeDb;
     std::unique_ptr<JobRegistry> m_jobRegistry;
     std::unique_ptr<WorkerService> m_workerService;
     std::unique_ptr<WorkerTaskClient> m_taskClient;
-    std::unique_ptr<JobManager> m_jobManager;
+    std::unique_ptr<JobService> m_jobService;
     std::unique_ptr<HttpGateway> m_httpGateway;
     std::unique_ptr<WorkerReportRpc> m_workerReportRpc;
     std::unique_ptr<brpc::Server> m_httpServer = std::make_unique<brpc::Server>();           ///< 北向服务器

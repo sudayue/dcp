@@ -4,17 +4,17 @@
  *
  * route_key 直接从 URL 路径（HTTP）或 JobRequest.route_key（RPC）解析；旧同步计算入口的顶层 id
  * 仅在本网关转换为 plugin_id 并解析 route_key。同步计算转发至 WorkerService + WorkerTaskClient，
- * 异步任务转发至 JobManager；目录查询由 WorkerService 提供。
+ * 异步任务转发至 JobService；目录查询由 WorkerService 提供。
  */
 
-#ifndef DCP_MASTER_GATEWAY_MASTER_HTTP_GATEWAY_H
-#define DCP_MASTER_GATEWAY_MASTER_HTTP_GATEWAY_H
+#ifndef DCP_MASTER_HTTP_HTTP_GATEWAY_H
+#define DCP_MASTER_HTTP_HTTP_GATEWAY_H
 
 #include "master_http.pb.h"
 
 namespace dcp {
 
-class JobManager;
+class JobService;
 class WorkerService;
 class WorkerTaskClient;
 
@@ -32,7 +32,7 @@ inline constexpr const char* kMasterRestfulMapping =
 class HttpGateway final : public dcp::v1::MasterHttpService
 {
 public:
-    HttpGateway(WorkerService& workerService, WorkerTaskClient& taskClient, JobManager& jobManager);
+    HttpGateway(WorkerService& workerService, WorkerTaskClient& taskClient, JobService& jobService);
 
     void SubmitJob(google::protobuf::RpcController* controller, const dcp::v1::JobRequest* request,
                    dcp::v1::JobResponse* response, google::protobuf::Closure* done) override;
@@ -48,9 +48,9 @@ public:
 private:
     WorkerService& m_workerService;
     WorkerTaskClient& m_taskClient;
-    JobManager& m_jobManager;
+    JobService& m_jobService;
 };
 
 }  // namespace dcp
 
-#endif  // DCP_MASTER_GATEWAY_MASTER_HTTP_GATEWAY_H
+#endif  // DCP_MASTER_HTTP_HTTP_GATEWAY_H

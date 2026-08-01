@@ -24,8 +24,10 @@
 #include <memory>
 #include <stdexcept>
 
+#include <unistd.h>
+
 #include "Config/YamlReader.h"
-#include "Job/JobManager.h"
+#include "Job/JobService.h"
 #include "Log/Log.h"
 
 namespace dcp {
@@ -44,11 +46,14 @@ bool MasterApp::Start()
     }
 
     if (!m_componentsInitialized) {
+        m_runtimeDb = std::make_unique<RuntimeDb>(m_opts.masterConfig.runtimeDb);
+        m_runtimeDb->Initialize(static_cast<int>(getpid()));
         m_jobRegistry = std::make_unique<JobRegistry>(m_opts.masterConfig.jobRegistry);
-        m_workerService = std::make_unique<WorkerService>(m_opts.masterConfig.workerService, *m_jobRegistry);
+        m_workerService = std::make_unique<WorkerService>(m_opts.masterConfig.workerService, *m_jobRegistry,
+                                                          *m_runtimeDb);
         m_taskClient = std::make_unique<WorkerTaskClient>(m_opts.masterConfig.channel);
-        m_jobManager = std::make_unique<JobManager>(*m_jobRegistry, *m_workerService, *m_taskClient);
-        m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_taskClient, *m_jobManager);
+        m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, *m_taskClient);
+        m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_taskClient, *m_jobService);
         m_workerReportRpc = std::make_unique<WorkerReportRpc>(*m_workerService, *m_jobRegistry);
         m_componentsInitialized = true;
     }
@@ -107,8 +112,8 @@ bool MasterApp::Start()
         return false;
     }
 
-    if (!m_jobManager->Start()) {
-        ERRLOG("Job 管理器后台扫描启动失败");
+    if (!m_jobService->Start()) {
+        ERRLOG("Job 服务后台扫描启动失败");
         m_workerService->Stop();
         m_httpServer->Stop(0);
         m_workerControlServer->Stop(0);
@@ -143,18 +148,22 @@ void MasterApp::Stop()
     m_workerControlServer->Stop(0);
     m_httpServer->Join();
     m_workerControlServer->Join();
-    if (m_jobManager) {
-        m_jobManager->Stop();
+    if (m_jobService) {
+        m_jobService->Stop();
     }
     if (m_workerService) {
         m_workerService->Stop();
     }
     m_httpGateway.reset();
     m_workerReportRpc.reset();
-    m_jobManager.reset();
+    m_jobService.reset();
     m_taskClient.reset();
     m_workerService.reset();
     m_jobRegistry.reset();
+    if (m_runtimeDb) {
+        m_runtimeDb->Close();
+        m_runtimeDb.reset();
+    }
     m_componentsInitialized = false;
     m_httpServer = std::make_unique<brpc::Server>();
     m_workerControlServer = std::make_unique<brpc::Server>();
@@ -181,6 +190,11 @@ MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path)
                 appOptions.masterConfig.jobRegistry.maxResultBytesPerJob);
     reader.Fill("master.job_registry.max_total_result_bytes", appOptions.masterConfig.jobRegistry.maxTotalResultBytes);
     reader.Fill("master.job_registry.cleanup_batch_size", appOptions.masterConfig.jobRegistry.cleanupBatchSize);
+    std::string runtimeDbPath;
+    reader.Fill("master.runtime_db.path", runtimeDbPath);
+    if (!runtimeDbPath.empty()) {
+        appOptions.masterConfig.runtimeDb.dbPath = runtimeDbPath;
+    }
     config.logging = log::LoadLogConfig(reader);
 
     if (appOptions.port <= 0 || appOptions.port > 65535 || appOptions.workerControlPort <= 0 ||

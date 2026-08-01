@@ -23,11 +23,13 @@ target_link_libraries(dcp_master_http_protocol PUBLIC protobuf::libprotobuf)
 
 add_library(dcp_master_core STATIC
     MasterApp.cpp
-    Gateway/HttpGateway.cpp
-    Job/JobManager.cpp
+    Http/HttpGateway.cpp
+    Job/JobService.cpp
     Job/JobRegistry.cpp
     Job/JobTypes.h
+    Runtime/RuntimeDb.cpp
     Worker/WorkerService.cpp
+    Worker/WorkerSessionTypes.h
     Worker/WorkerTaskClient.cpp
     Worker/WorkerReportRpc.cpp
     Worker/WorkerTypes.h
@@ -46,6 +48,7 @@ target_link_libraries(dcp_master_core
         dcp::protocol
         dcp::protocol_validation
         dcp_master_http_protocol
+        SQLite::SQLite3
     PRIVATE
         dcp::log
         dcp::identity

@@ -29,8 +29,8 @@ JobRegistry::JobRegistry(JobRegistryOptions options) : m_options(std::move(optio
 bool JobRegistry::CreatePendingJob(const JobRecord& record)
 {
     if (record.jobId.empty() || record.routeKey.empty() || record.workerEndpoint.empty() ||
-        record.workerInstanceId.empty() || record.state != dcp::v1::JOB_STATE_PENDING ||
-        record.acceptedEventRevision != 0 || !record.result.fields().empty() || record.finishedAt.has_value()) {
+        record.workerInstanceId.empty() || record.state != JobState::kPending ||
+        record.acceptedEventRevision != 0 || !record.resultJson.empty() || record.finishedAt.has_value()) {
         return false;
     }
     std::lock_guard<bthread::Mutex> lock(m_mutex);
@@ -47,7 +47,7 @@ bool JobRegistry::CreateFailedJob(const std::string& jobId, const std::string& r
     JobRecord record;
     record.jobId = jobId;
     record.routeKey = routeKey;
-    record.state = dcp::v1::JOB_STATE_FAILED;
+    record.state = JobState::kFailed;
     record.progressPercent = 100;
     record.errorMessage = errorMessage;
     record.updatedAt = m_options.clockNow();
@@ -67,51 +67,51 @@ std::optional<JobRecord> JobRegistry::FindJob(const std::string& jobId) const
     return job == m_jobs.end() ? std::nullopt : std::optional<JobRecord>(job->second);
 }
 
-JobEventApplyResult JobRegistry::ApplyWorkerEvent(const dcp::v1::ReportJobEventRequest& request, bool workerAvailable)
+JobEventApplyResult JobRegistry::ApplyWorkerEvent(const WorkerJobEvent& event, bool workerAvailable)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto job = m_jobs.find(request.job_id());
+    const auto job = m_jobs.find(event.jobId);
     if (job == m_jobs.end()) {
-        return {dcp::v1::OPERATION_CODE_NOT_FOUND, "Job 不存在", 0};
+        return {JobEventCode::kNotFound, "Job 不存在", 0};
     }
 
     JobRecord& current = job->second;
-    if (current.workerEndpoint != request.endpoint() || current.workerInstanceId != request.worker_instance_id()) {
-        return {dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "事件 Worker 实例与 Job 绑定不一致",
+    if (current.workerEndpoint != event.endpoint || current.workerInstanceId != event.workerInstanceId) {
+        return {JobEventCode::kInvalidArgument, "事件 Worker 实例与 Job 绑定不一致",
                 current.acceptedEventRevision};
     }
-    if (request.event_revision() <= current.acceptedEventRevision || IsTerminal(current.state)) {
-        return {dcp::v1::OPERATION_CODE_ALREADY_EXISTS, "事件已处理或 Job 已进入终态", current.acceptedEventRevision};
+    if (event.revision <= current.acceptedEventRevision || IsTerminal(current.state)) {
+        return {JobEventCode::kAlreadyExists, "事件已处理或 Job 已进入终态", current.acceptedEventRevision};
     }
     if (!workerAvailable) {
         FailRecord(&current, "事件来源 Worker 已失效或快照过期");
-        return {dcp::v1::OPERATION_CODE_UNAVAILABLE, current.errorMessage, current.acceptedEventRevision};
+        return {JobEventCode::kUnavailable, current.errorMessage, current.acceptedEventRevision};
     }
-    if (!IsValidTransition(current.state, request.state()) || request.progress_percent() > 100 ||
-        request.progress_percent() < current.progressPercent ||
-        (request.state() == dcp::v1::JOB_STATE_FAILED && request.error_message().empty())) {
-        return {dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "Job 状态事件无效", current.acceptedEventRevision};
+    if (!IsValidTransition(current.state, event.state) || event.progressPercent > 100 ||
+        event.progressPercent < current.progressPercent ||
+        (event.state == JobState::kFailed && event.errorMessage.empty())) {
+        return {JobEventCode::kInvalidArgument, "Job 状态事件无效", current.acceptedEventRevision};
     }
 
-    if (!StoreResultLocked(&current, request.result())) {
-        current.acceptedEventRevision = request.event_revision();
+    if (!StoreResultLocked(&current, event.resultJson)) {
+        current.acceptedEventRevision = event.revision;
         FailRecord(&current, kResultStorageLimitMessage);
-        return {dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, current.errorMessage, current.acceptedEventRevision};
+        return {JobEventCode::kInvalidArgument, current.errorMessage, current.acceptedEventRevision};
     }
 
-    current.state = request.state();
-    current.progressPercent = request.progress_percent();
-    current.errorMessage = request.error_message();
-    current.acceptedEventRevision = request.event_revision();
+    current.state = event.state;
+    current.progressPercent = event.progressPercent;
+    current.errorMessage = event.errorMessage;
+    current.acceptedEventRevision = event.revision;
     current.updatedAt = m_options.clockNow();
     MarkTerminalLocked(&current);
-    return {dcp::v1::OPERATION_CODE_OK, "事件已应用", current.acceptedEventRevision};
+    return {JobEventCode::kOk, "事件已应用", current.acceptedEventRevision};
 }
 
 bool JobRegistry::ApplyWorkerRefresh(const std::string& jobId, const WorkerDispatchTarget& worker,
-                                     const RefreshTaskResult& refreshResult)
+                                     const JobRefreshData& refreshData)
 {
-    if (!refreshResult.fetched) {
+    if (!refreshData.fetched) {
         return false;
     }
 
@@ -122,19 +122,19 @@ bool JobRegistry::ApplyWorkerRefresh(const std::string& jobId, const WorkerDispa
     }
     JobRecord& current = job->second;
     if (current.workerEndpoint != worker.endpoint || current.workerInstanceId != worker.workerInstanceId ||
-        IsTerminal(current.state) || !IsValidTransition(current.state, refreshResult.state) ||
-        refreshResult.progressPercent > 100 || refreshResult.progressPercent < current.progressPercent) {
+        IsTerminal(current.state) || !IsValidTransition(current.state, refreshData.state) ||
+        refreshData.progressPercent > 100 || refreshData.progressPercent < current.progressPercent) {
         return false;
     }
 
-    if (!StoreResultLocked(&current, refreshResult.result)) {
+    if (!StoreResultLocked(&current, refreshData.resultJson)) {
         FailRecord(&current, kResultStorageLimitMessage);
         return true;
     }
 
-    current.state = refreshResult.state;
-    current.progressPercent = refreshResult.progressPercent;
-    current.errorMessage = refreshResult.errorMessage;
+    current.state = refreshData.state;
+    current.progressPercent = refreshData.progressPercent;
+    current.errorMessage = refreshData.errorMessage;
     current.updatedAt = m_options.clockNow();
     MarkTerminalLocked(&current);
     return true;
@@ -234,27 +234,25 @@ std::size_t JobRegistry::TotalResultBytes() const
     return m_totalResultBytes;
 }
 
-bool JobRegistry::IsTerminal(dcp::v1::JobState state)
+bool JobRegistry::IsTerminal(JobState state)
 {
-    return state == dcp::v1::JOB_STATE_SUCCEEDED || state == dcp::v1::JOB_STATE_FAILED;
+    return state == JobState::kSucceeded || state == JobState::kFailed;
 }
 
-bool JobRegistry::IsValidTransition(dcp::v1::JobState currentState, dcp::v1::JobState nextState)
+bool JobRegistry::IsValidTransition(JobState currentState, JobState nextState)
 {
-    if (nextState == dcp::v1::JOB_STATE_UNSPECIFIED || IsTerminal(currentState)) {
+    if (IsTerminal(currentState)) {
         return false;
     }
-    if (currentState == dcp::v1::JOB_STATE_PENDING) {
-        return nextState == dcp::v1::JOB_STATE_PENDING || nextState == dcp::v1::JOB_STATE_RUNNING ||
-               IsTerminal(nextState);
+    if (currentState == JobState::kPending) {
+        return nextState == JobState::kPending || nextState == JobState::kRunning || IsTerminal(nextState);
     }
-    return currentState == dcp::v1::JOB_STATE_RUNNING &&
-           (nextState == dcp::v1::JOB_STATE_RUNNING || IsTerminal(nextState));
+    return currentState == JobState::kRunning && (nextState == JobState::kRunning || IsTerminal(nextState));
 }
 
 void JobRegistry::FailRecord(JobRecord* record, const std::string& errorMessage)
 {
-    record->state = dcp::v1::JOB_STATE_FAILED;
+    record->state = JobState::kFailed;
     record->progressPercent = 100;
     record->errorMessage = errorMessage.empty() ? "任务分发失败" : errorMessage;
     record->updatedAt = m_options.clockNow();
@@ -270,10 +268,10 @@ void JobRegistry::MarkTerminalLocked(JobRecord* record)
     m_terminalJobs.emplace(*record->finishedAt, record->jobId);
 }
 
-bool JobRegistry::StoreResultLocked(JobRecord* record, const google::protobuf::Struct& result)
+bool JobRegistry::StoreResultLocked(JobRecord* record, const std::string& resultJson)
 {
-    const std::size_t newResultBytes = result.ByteSizeLong();
-    const std::size_t oldResultBytes = record->result.ByteSizeLong();
+    const std::size_t newResultBytes = resultJson.size();
+    const std::size_t oldResultBytes = record->resultJson.size();
     if (newResultBytes > m_options.maxResultBytesPerJob) {
         ClearResultLocked(record);
         return false;
@@ -285,7 +283,7 @@ bool JobRegistry::StoreResultLocked(JobRecord* record, const google::protobuf::S
         return false;
     }
 
-    record->result.CopyFrom(result);
+    record->resultJson = resultJson;
     if (newResultBytes >= oldResultBytes) {
         m_totalResultBytes += newResultBytes - oldResultBytes;
     } else {
@@ -316,9 +314,9 @@ bool JobRegistry::ReclaimResultBudgetLocked(std::size_t requiredAdditionalBytes,
 
 void JobRegistry::ClearResultLocked(JobRecord* record)
 {
-    const std::size_t oldResultBytes = record->result.ByteSizeLong();
+    const std::size_t oldResultBytes = record->resultJson.size();
     m_totalResultBytes -= std::min(m_totalResultBytes, oldResultBytes);
-    record->result.Clear();
+    record->resultJson.clear();
 }
 
 void JobRegistry::RemoveJobLocked(const std::string& jobId)

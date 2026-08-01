@@ -42,12 +42,13 @@ inline constexpr const char* kDefaultStandalonePluginRuntimeDatabasePath = "data
 inline constexpr std::chrono::milliseconds kStandaloneWorkerSnapshotTtl = std::chrono::milliseconds::max();
 
 class HttpGateway;
-class JobManager;
+class JobService;
 class JobRegistry;
 class PluginDirectory;
 class PluginClient;
 class PluginService;
 class PluginRegistrationRpc;
+class RuntimeDb;
 class StandaloneWorkerExecution;
 class TaskService;
 class WorkerService;
@@ -148,7 +149,8 @@ private:
     std::unique_ptr<PluginRegistrationRpc> m_registrationRpc;
     std::unique_ptr<TaskService> m_taskService;
     std::unique_ptr<StandaloneWorkerExecution> m_workerExecution;
-    std::unique_ptr<JobManager> m_jobManager;
+    std::unique_ptr<JobService> m_jobService;
+    std::unique_ptr<RuntimeDb> m_runtimeDb;
     std::unique_ptr<HttpGateway> m_httpGateway;
     std::unique_ptr<brpc::Server> m_server;
     std::uint64_t m_localSnapshotRevision = 0;

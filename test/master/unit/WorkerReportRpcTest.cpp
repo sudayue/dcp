@@ -5,12 +5,16 @@
  * 验证 Register/Unregister/Snapshot/JobEvent 协议适配逻辑。
  */
 
+#include <memory>
 #include <string>
+
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 
-#include "Job/JobManager.h"
+#include "Job/JobService.h"
 #include "Job/JobRegistry.h"
+#include "Runtime/RuntimeDb.h"
 #include "Worker/WorkerReportRpc.h"
 #include "Worker/WorkerService.h"
 #include "Worker/WorkerTaskClient.h"
@@ -37,17 +41,19 @@ TEST(WorkerReportRpcTest, ProjectsEventAndFailsJobOnUnregister)
     ASSERT_TRUE(taskServer.Start());
     const std::string endpoint = taskServer.Endpoint();
     JobRegistry registry;
-    WorkerService service({}, registry);
+    RuntimeDb runtimeDb(RuntimeDbOptions{"/tmp/dcp_test_report_rpc_1.db", "master"});
+    runtimeDb.Initialize(getpid());
+    WorkerService service({}, registry, runtimeDb);
     RegisterRoute(service, endpoint);
     WorkerTaskClientOptions clientOptions;
     clientOptions.connectTimeoutMs = 100;
     clientOptions.timeoutMs = 100;
     clientOptions.maxRetry = 0;
     WorkerTaskClient taskClient(clientOptions);
-    JobManager manager(registry, service, taskClient);
+    JobService manager(registry, service, taskClient);
     WorkerReportRpc rpc(service, registry);
     const RouteJobStartResult started = manager.StartJob("model/7", "{}");
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, started.code);
+    ASSERT_EQ(JobEventCode::kOk, started.code);
 
     dcp::v1::ReportJobEventRequest event;
     event.set_endpoint(endpoint);
@@ -68,14 +74,16 @@ TEST(WorkerReportRpcTest, ProjectsEventAndFailsJobOnUnregister)
     ASSERT_EQ(0, unregisterResponse.code());
     const auto record = manager.GetJob(started.jobId);
     ASSERT_TRUE(record.has_value());
-    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, record->state);
+    EXPECT_EQ(JobState::kFailed, record->state);
     taskServer.Stop();
 }
 
 TEST(WorkerReportRpcTest, ReturnsCurrentAcceptedSnapshotRevision)
 {
     JobRegistry registry;
-    WorkerService service({}, registry);
+    RuntimeDb runtimeDb(RuntimeDbOptions{"/tmp/dcp_test_report_rpc_2.db", "master"});
+    runtimeDb.Initialize(getpid());
+    WorkerService service({}, registry, runtimeDb);
     WorkerReportRpc rpc(service, registry);
 
     dcp::v1::RegisterWorkerRequest registerRequest;
@@ -111,7 +119,9 @@ TEST(WorkerReportRpcTest, ReturnsCurrentAcceptedSnapshotRevision)
 TEST(WorkerReportRpcTest, UnregisteredSnapshotReturnsNotFoundWithoutCreatingSession)
 {
     JobRegistry registry;
-    WorkerService service({}, registry);
+    RuntimeDb runtimeDb(RuntimeDbOptions{"/tmp/dcp_test_report_rpc_3.db", "master"});
+    runtimeDb.Initialize(getpid());
+    WorkerService service({}, registry, runtimeDb);
     WorkerReportRpc rpc(service, registry);
     dcp::v1::ReportWorkerSnapshotRequest request;
     request.set_endpoint("worker-a");
@@ -131,7 +141,9 @@ TEST(WorkerReportRpcTest, UnregisteredSnapshotReturnsNotFoundWithoutCreatingSess
 TEST(WorkerReportRpcTest, ConditionalRecoveryRegistrationDoesNotReplaceConcurrentInstance)
 {
     JobRegistry registry;
-    WorkerService service({}, registry);
+    RuntimeDb runtimeDb(RuntimeDbOptions{"/tmp/dcp_test_report_rpc_4.db", "master"});
+    runtimeDb.Initialize(getpid());
+    WorkerService service({}, registry, runtimeDb);
     WorkerReportRpc rpc(service, registry);
     dcp::v1::RegisterWorkerRequest currentRequest;
     currentRequest.set_endpoint("worker-a");
@@ -165,17 +177,19 @@ TEST(WorkerReportRpcTest, ReplacingWorkerSessionFailsBoundJobs)
     ASSERT_TRUE(taskServer.Start());
     const std::string endpoint = taskServer.Endpoint();
     JobRegistry registry;
-    WorkerService service({}, registry);
+    RuntimeDb runtimeDb(RuntimeDbOptions{"/tmp/dcp_test_report_rpc_5.db", "master"});
+    runtimeDb.Initialize(getpid());
+    WorkerService service({}, registry, runtimeDb);
     RegisterRoute(service, endpoint);
     WorkerTaskClientOptions clientOptions;
     clientOptions.connectTimeoutMs = 100;
     clientOptions.timeoutMs = 100;
     clientOptions.maxRetry = 0;
     WorkerTaskClient taskClient(clientOptions);
-    JobManager manager(registry, service, taskClient);
+    JobService manager(registry, service, taskClient);
     WorkerReportRpc rpc(service, registry);
     const RouteJobStartResult started = manager.StartJob("model/7", "{}");
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, started.code);
+    ASSERT_EQ(JobEventCode::kOk, started.code);
 
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint(endpoint);
@@ -186,7 +200,7 @@ TEST(WorkerReportRpcTest, ReplacingWorkerSessionFailsBoundJobs)
     ASSERT_EQ(0, response.code());
     const auto record = manager.GetJob(started.jobId);
     ASSERT_TRUE(record.has_value());
-    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, record->state);
+    EXPECT_EQ(JobState::kFailed, record->state);
     EXPECT_EQ("Worker 实例已替换", record->errorMessage);
     taskServer.Stop();
 }
@@ -194,7 +208,9 @@ TEST(WorkerReportRpcTest, ReplacingWorkerSessionFailsBoundJobs)
 TEST(WorkerReportRpcTest, RejectsUnregisterWithoutInstanceId)
 {
     JobRegistry registry;
-    WorkerService service({}, registry);
+    RuntimeDb runtimeDb(RuntimeDbOptions{"/tmp/dcp_test_report_rpc_6.db", "master"});
+    runtimeDb.Initialize(getpid());
+    WorkerService service({}, registry, runtimeDb);
     RegisterRoute(service);
     WorkerReportRpc rpc(service, registry);
     dcp::v1::UnregisterWorkerRequest request;

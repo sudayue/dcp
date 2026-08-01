@@ -15,11 +15,13 @@
 #include <stdexcept>
 #include <utility>
 
+#include <unistd.h>
+
 #include <brpc/server.h>
 
 #include "Config/YamlReader.h"
-#include "Gateway/HttpGateway.h"
-#include "Job/JobManager.h"
+#include "Http/HttpGateway.h"
+#include "Job/JobService.h"
 #include "Job/JobRegistry.h"
 #include "Log/Log.h"
 #include "Plugin/PluginDirectory.h"
@@ -27,10 +29,13 @@
 #include "Plugin/PluginService.h"
 #include "Plugin/PluginRegistrationRpc.h"
 #include "Protocol/StructJson.h"
+#include "Runtime/RuntimeDb.h"
 #include "StandaloneWorkerExecution.h"
 #include "Task/TaskService.h"
 #include "Worker/WorkerService.h"
 #include "plugins/PluginConstants.h"
+
+#include <google/protobuf/util/json_util.h>
 
 namespace dcp {
 
@@ -38,20 +43,20 @@ namespace {
 constexpr char kLocalWorkerEndpoint[] = "standalone-local";
 constexpr char kLocalWorkerInstanceId[] = "standalone-instance";
 
-dcp::v1::JobState MapToProtoJobState(TaskExecutionState state)
+JobState MapToInternalJobState(TaskExecutionState state)
 {
     switch (state) {
         case TaskExecutionState::kPending:
-            return dcp::v1::JOB_STATE_PENDING;
+            return JobState::kPending;
         case TaskExecutionState::kRunning:
-            return dcp::v1::JOB_STATE_RUNNING;
+            return JobState::kRunning;
         case TaskExecutionState::kSucceeded:
-            return dcp::v1::JOB_STATE_SUCCEEDED;
+            return JobState::kSucceeded;
         case TaskExecutionState::kFailed:
-            return dcp::v1::JOB_STATE_FAILED;
+            return JobState::kFailed;
         case TaskExecutionState::kUnspecified:
         default:
-            return dcp::v1::JOB_STATE_UNSPECIFIED;
+            return JobState::kPending;
     }
 }
 }  // namespace
@@ -68,10 +73,16 @@ bool StandaloneApp::InitMasterAndWorker()
     // 单机模式无并发配置项，沿用 TaskService 默认上限 4；Plugin 生命周期策略由 Service 接管。
     m_jobRegistry = std::make_unique<JobRegistry>();
 
+    RuntimeDbOptions runtimeDbOptions;
+    runtimeDbOptions.dbPath = m_options.pluginRuntimeDatabasePath;
+    runtimeDbOptions.mode = "standalone";
+    m_runtimeDb = std::make_unique<RuntimeDb>(runtimeDbOptions);
+    m_runtimeDb->Initialize(static_cast<int>(getpid()));
+
     WorkerServiceOptions workerServiceOptions;
     workerServiceOptions.snapshotTtl = kStandaloneWorkerSnapshotTtl;
     workerServiceOptions.firstSnapshotGracePeriod = kStandaloneWorkerSnapshotTtl;
-    m_workerService = std::make_unique<WorkerService>(std::move(workerServiceOptions), *m_jobRegistry);
+    m_workerService = std::make_unique<WorkerService>(std::move(workerServiceOptions), *m_jobRegistry, *m_runtimeDb);
 
     PluginDirectoryOptions directoryOptions;
     directoryOptions.defaultLeaseTtl = std::chrono::milliseconds(m_options.pluginLeaseTtlMs);
@@ -88,23 +99,23 @@ bool StandaloneApp::InitMasterAndWorker()
 
     m_workerService->RegisterWorker(kLocalWorkerEndpoint, kLocalWorkerInstanceId);
     m_workerExecution = std::make_unique<StandaloneWorkerExecution>(*m_taskService);
-    m_jobManager = std::make_unique<JobManager>(*m_jobRegistry, *m_workerService, *m_workerExecution);
+    m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, *m_workerExecution);
     m_pluginService->SetAlgorithmsChangedCallback([this]() { RefreshLocalSnapshot(); });
     m_taskService->SetTaskLoadChangedCallback([this]() { RefreshLocalSnapshot(); });
     m_taskService->SetTaskEventCallback([this](const WorkerTaskEvent& event) {
-        dcp::v1::ReportJobEventRequest request;
-        request.set_endpoint(kLocalWorkerEndpoint);
-        request.set_worker_instance_id(kLocalWorkerInstanceId);
-        request.set_job_id(event.jobId);
-        request.set_event_revision(event.eventRevision);
-        request.set_state(MapToProtoJobState(event.state));
-        request.set_progress_percent(event.progressPercent);
-        ParseJsonToStruct(event.result, request.mutable_result());
-        request.set_error_message(event.errorMessage);
-        m_jobManager->ApplyEvent(request);
+        WorkerJobEvent internalEvent;
+        internalEvent.endpoint = kLocalWorkerEndpoint;
+        internalEvent.workerInstanceId = kLocalWorkerInstanceId;
+        internalEvent.jobId = event.jobId;
+        internalEvent.revision = event.eventRevision;
+        internalEvent.state = MapToInternalJobState(event.state);
+        internalEvent.progressPercent = event.progressPercent;
+        internalEvent.resultJson = event.result;
+        internalEvent.errorMessage = event.errorMessage;
+        m_jobService->ApplyEvent(internalEvent);
     });
     RefreshLocalSnapshot();
-    m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_workerExecution, *m_jobManager);
+    m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_workerExecution, *m_jobService);
 
     return true;
 }
@@ -174,7 +185,7 @@ bool StandaloneApp::Start()
         return false;
     }
 
-    if (!m_jobManager->Start()) {
+    if (!m_jobService->Start()) {
         ERRLOG("Standalone Job 管理器后台扫描启动失败");
         Stop();
         return false;
@@ -195,7 +206,7 @@ void StandaloneApp::RunUntilAskedToQuit()
 
 void StandaloneApp::Stop()
 {
-    if (!m_started && !m_server && !m_taskService && !m_pluginService && !m_jobManager) {
+    if (!m_started && !m_server && !m_taskService && !m_pluginService && !m_jobService) {
         return;
     }
     m_started = false;
@@ -205,7 +216,7 @@ void StandaloneApp::Stop()
         m_server->Join();
         m_server.reset();
     }
-    // TaskService 停止期间仍可能投递最后的 JobEvent，因此保持回调和 JobManager 存活。
+    // TaskService 停止期间仍可能投递最后的 JobEvent，因此保持回调和 JobService 存活。
     if (m_taskService) {
         m_taskService->Stop();
         m_taskService->SetTaskEventCallback({});
@@ -215,11 +226,11 @@ void StandaloneApp::Stop()
         m_pluginService->SetAlgorithmsChangedCallback({});
         m_pluginService->Stop();
     }
-    if (m_jobManager) {
-        m_jobManager->Stop();
+    if (m_jobService) {
+        m_jobService->Stop();
     }
     m_httpGateway.reset();
-    m_jobManager.reset();
+    m_jobService.reset();
     m_workerExecution.reset();
     m_taskService.reset();
     m_registrationRpc.reset();
@@ -228,15 +239,19 @@ void StandaloneApp::Stop()
     m_pluginDirectory.reset();
     m_workerService.reset();
     m_jobRegistry.reset();
+    if (m_runtimeDb) {
+        m_runtimeDb->Close();
+        m_runtimeDb.reset();
+    }
     INFOLOG("Standalone stopped");
 }
 
 void StandaloneApp::QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response)
 {
-    if (!m_jobManager) {
+    if (!m_jobService) {
         return;
     }
-    const auto record = m_jobManager->GetJob(jobId);
+    const auto record = m_jobService->GetJob(jobId);
     if (!record.has_value()) {
         response->set_code(1002);
         response->set_message("Job 不存在");
@@ -245,7 +260,9 @@ void StandaloneApp::QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse
     response->set_found(true);
     response->set_job_id(record->jobId);
     response->set_progress(static_cast<double>(record->progressPercent) / 100.0);
-    response->mutable_result()->CopyFrom(record->result);
+    if (!record->resultJson.empty()) {
+        google::protobuf::util::JsonStringToMessage(record->resultJson, response->mutable_result());
+    }
 }
 
 void StandaloneApp::RefreshLocalSnapshot()

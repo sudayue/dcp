@@ -6,6 +6,7 @@
 #include "WorkerReportRpc.h"
 
 #include <brpc/closure_guard.h>
+#include <google/protobuf/util/json_util.h>
 
 #include "Identity/Uuid.h"
 #include "Job/JobRegistry.h"
@@ -34,6 +35,43 @@ void WriteOperationStatus(dcp::v1::OperationCode code, const std::string& messag
 {
     status->set_code(code);
     status->set_message(message);
+}
+
+/** @brief 将 Proto JobState 转换为内部 JobState */
+JobState ProtoJobStateToInternal(dcp::v1::JobState state)
+{
+    switch (state) {
+        case dcp::v1::JOB_STATE_PENDING:
+            return JobState::kPending;
+        case dcp::v1::JOB_STATE_RUNNING:
+            return JobState::kRunning;
+        case dcp::v1::JOB_STATE_SUCCEEDED:
+            return JobState::kSucceeded;
+        case dcp::v1::JOB_STATE_FAILED:
+            return JobState::kFailed;
+        default:
+            return JobState::kPending;
+    }
+}
+
+/** @brief 将内部 JobEventCode 转换为 Proto OperationCode */
+dcp::v1::OperationCode JobEventCodeToProto(JobEventCode code)
+{
+    switch (code) {
+        case JobEventCode::kOk:
+            return dcp::v1::OPERATION_CODE_OK;
+        case JobEventCode::kNotFound:
+            return dcp::v1::OPERATION_CODE_NOT_FOUND;
+        case JobEventCode::kInvalidArgument:
+            return dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
+        case JobEventCode::kAlreadyExists:
+            return dcp::v1::OPERATION_CODE_ALREADY_EXISTS;
+        case JobEventCode::kUnavailable:
+            return dcp::v1::OPERATION_CODE_UNAVAILABLE;
+        case JobEventCode::kInternalError:
+        default:
+            return dcp::v1::OPERATION_CODE_INTERNAL_ERROR;
+    }
 }
 
 }  // namespace
@@ -126,10 +164,26 @@ void WorkerReportRpc::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRe
 void WorkerReportRpc::ReportJobEvent(const dcp::v1::ReportJobEventRequest& request,
                                      dcp::v1::ReportJobEventResponse* response)
 {
-    const WorkerDispatchTarget target{request.endpoint(), request.worker_instance_id()};
+    // 将 Proto 请求转换为内部 WorkerJobEvent
+    WorkerJobEvent event;
+    event.endpoint = request.endpoint();
+    event.workerInstanceId = request.worker_instance_id();
+    event.jobId = request.job_id();
+    event.revision = request.event_revision();
+    event.state = ProtoJobStateToInternal(request.state());
+    event.progressPercent = request.progress_percent();
+    event.errorMessage = request.error_message();
+    // 将 protobuf Struct 结果序列化为 JSON 字符串
+    if (request.result().fields().size() > 0) {
+        google::protobuf::util::JsonPrintOptions jsonOptions;
+        jsonOptions.preserve_proto_field_names = true;
+        google::protobuf::util::MessageToJsonString(request.result(), &event.resultJson, jsonOptions);
+    }
+
+    const WorkerDispatchTarget target{event.endpoint, event.workerInstanceId};
     const bool workerAvailable = m_workerService.IsWorkerAvailable(target.endpoint, target.workerInstanceId);
-    const JobEventApplyResult result = m_jobRegistry.ApplyWorkerEvent(request, workerAvailable);
-    WriteOperationStatus(result.code, result.message, response->mutable_status());
+    const JobEventApplyResult result = m_jobRegistry.ApplyWorkerEvent(event, workerAvailable);
+    WriteOperationStatus(JobEventCodeToProto(result.code), result.message, response->mutable_status());
     response->set_accepted_revision(result.acceptedRevision);
 }
 
