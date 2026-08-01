@@ -149,16 +149,12 @@ F04,MODIFY,src/worker/WorkerApp.h,,迁移调用到 Directory/Service/Client/Rpc
 F04,MODIFY,src/worker/WorkerApp.cpp,,迁移调用到 Directory/Service/Client/Rpc
 F04,MODIFY,src/worker/Task/TaskExecutor.h,,迁移调用到 Directory/Service/Client/Rpc
 F04,MODIFY,src/worker/Task/TaskExecutor.cpp,,迁移调用到 Directory/Service/Client/Rpc
-F04,MODIFY,src/worker/Control/SnapshotReporter.h,,迁移调用到 Directory/Service/Client/Rpc
-F04,MODIFY,src/worker/Control/SnapshotReporter.cpp,,迁移调用到 Directory/Service/Client/Rpc
-F04,MODIFY,src/worker/Control/SnapshotState.h,,迁移调用到 Directory/Service/Client/Rpc
-F04,MODIFY,src/worker/Control/SnapshotState.cpp,,迁移调用到 Directory/Service/Client/Rpc
 F04,MODIFY,src/worker/CMakeLists.txt,,迁移调用到 Directory/Service/Client/Rpc
 F04,MODIFY,test/worker/CMakeLists.txt,,迁移调用到 Directory/Service/Client/Rpc
 F04,MODIFY,test/worker/unit/PluginDirectoryTest.cpp,,迁移调用到 Directory/Service/Client/Rpc
 F04,MODIFY,test/worker/unit/PluginClientTest.cpp,,迁移调用到 Directory/Service/Client/Rpc
-F04,MODIFY,test/worker/unit/SnapshotStateTest.cpp,,迁移调用到 Directory/Service/Client/Rpc
-F04,MODIFY,test/worker/unit/WorkerAppLifecycleTest.cpp,,迁移调用到 Directory/Service/Client/Rpc
+F04,MODIFY,test/worker/unit/TaskExecutorTest.cpp,,迁移调用到 PluginService
+F04,MODIFY,test/worker/unit/TaskServiceTest.cpp,,迁移调用到 PluginService
 F04,DELETE,src/worker/Plugin/PluginRegistry.h,,删除平行状态、独立健康和重复校验层
 F04,DELETE,src/worker/Plugin/PluginRegistry.cpp,,删除平行状态、独立健康和重复校验层
 F04,DELETE,src/worker/Plugin/PluginManager.h,,删除平行状态、独立健康和重复校验层
@@ -465,6 +461,8 @@ F12,MODIFY,test/scripts/test_start_stop.py,,记录最终验收和补充验收测
 F12,MODIFY,test/scripts/test_package_install.py,,记录最终验收和补充验收测试；禁止生产代码修改
 F12,MODIFY,test/scripts/test_http_e2e.sh,,记录最终验收和补充验收测试；禁止生产代码修改
 F12,MODIFY,test/scripts/test_standalone_e2e.sh,,记录最终验收和补充验收测试；禁止生产代码修改
+F04,MODIFY,scripts/ci/check-remediation-scope.py,,修复 MODIFY 行在 git rename 检测下无法满足的问题
+F04,MODIFY,src/standalone/StandaloneApp.h,,迁移到 PluginService
 F04,MODIFY,src/standalone/StandaloneApp.cpp,,删除已移除的 PluginManager 头文件引用并修复 Proto 字段
 F04,MODIFY,test/master/integration/WorkerInstanceRoutingTest.cpp,,迁移到 PluginService
 F04,MODIFY,docs/remediation/v1.2/file-allowlist.csv,,补充 F04 门禁修复所需白名单条目
