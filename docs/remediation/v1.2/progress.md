@@ -6,7 +6,7 @@
 |---|---|---|---|---|---|---|---|---|
 | F00 | ACCEPTED | 0c750a0a8df9c8c832294c0e595e83dd1dfc5085 | f2958cc2b0ddf6f246a44211d78dc1fd7130df87 | 55/56 | 55/56 | PASS | PASS | dcp_scripts_package_install_test FAIL（F11 新增 release-notes 后修复）；checker 修复中文路径引号 |
 | F01 | ACCEPTED | ffc22d39fa3ce9b79767a62cbcdb5ca114757bd5 | 518c36439c14446e894bb4e6a9d672eaffb69835 | 59/60 | 59/60 | PASS | PASS | dcp_scripts_package_install_test FAIL（同 F00，F11 修复） |
-| F02 | TODO | - | - | - | - | - | - | - |
+| F02 | ACCEPTED | c92d2de325b5c64010011f9a6f14da55d95e0c33 | 6a4ad97db90eea4449981278709fabb63ac1f6e0 | 59/60 | 59/60 | PASS | PASS | dcp_scripts_package_install_test FAIL（同 F00，F11 修复） |
 | F03 | TODO | - | - | - | - | - | - | - |
 | F04 | TODO | - | - | - | - | - | - | - |
 | F05 | TODO | - | - | - | - | - | - | - |
