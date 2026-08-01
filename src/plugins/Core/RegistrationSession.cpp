@@ -3,7 +3,7 @@
  * @brief Plugin 主动注册与续租会话实现
  */
 
-#include "RegistrationSession.h"
+#include "plugins/Core/RegistrationSession.h"
 
 #include <algorithm>
 #include <random>

@@ -30,13 +30,14 @@
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
 
-#include "ModelHostService.h"
-#include "Registration/RegistrationHelper.h"
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
-#include "plugins/Model/Executor/ModelExecutor.h"
+#include "plugin_registration.pb.h"
+#include "plugins/Core/PluginRuntime.h"
+#include "plugins/Core/RegistrationSession.h"
 #include "plugins/Identity/PluginIdentityResolver.h"
-#include "plugins/Core/Registration/RegistrationSession.h"
+#include "plugins/Model/Executor/ModelExecutor.h"
+#include "plugins/PluginConstants.h"
 
 DEFINE_string(model_dir, "", "Algorithm package directory (containing model_info.json)");
 DEFINE_string(plugin_db, "", "插件权威数据库（plugin.db）路径；服务/注册/校验模式必传");
@@ -414,11 +415,19 @@ int main(int argc, char* argv[])
             static_cast<long long>(pluginId), static_cast<long long>(pluginId));
 
     const std::string instanceId = dcp::GenerateUuidV4();
+    const std::string routeKey = "model/" + std::to_string(pluginId);
 
-    dcp::ModelHostService service(std::move(executor), instanceId);
+    dcp::plugin::PluginRuntimeOptions runtimeOptions;
+    runtimeOptions.routeKey = routeKey;
+    runtimeOptions.instanceId = instanceId;
+    runtimeOptions.pluginVersion = runtimeVersion;
+    runtimeOptions.maxRunning = executor->MaxConcurrency();
+    runtimeOptions.maxQueued = executor->MaxQueueDepth();
+    runtimeOptions.maxPayloadBytes = executor->MaxPayloadBytes();
+    dcp::plugin::PluginRuntime runtime(std::move(executor), std::move(runtimeOptions));
 
     brpc::Server server;
-    if (server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    if (server.AddService(&runtime, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("向 brpc Server 添加模型服务失败");
         return 1;
     }
@@ -440,36 +449,37 @@ int main(int argc, char* argv[])
 
     // 自注册到 Worker
     const std::string advertisedEndpoint = FLAGS_advertise.empty() ? actualEndpoint : FLAGS_advertise;
-    dcp::ModelRegistrationInput registrationInput;
-    registrationInput.pluginId = pluginId;
-    registrationInput.modelName = modelName;
-    registrationInput.runtimeVersion = runtimeVersion;
-    registrationInput.metadataDigest = metadataDigest;
-    registrationInput.modelInfoJson = modelInfoJson;
-    registrationInput.algorithms = algorithms;
-    registrationInput.workerEndpoint = FLAGS_register_to;
-    registrationInput.instanceId = instanceId;
-    registrationInput.advertisedEndpoint = advertisedEndpoint;
-    dcp::RegistrationPreparationResult registrationResult = dcp::PrepareRegistration(registrationInput);
 
-    if (registrationResult.IsPrepared()) {
-        const dcp::RegistrationContext& registrationContext = *registrationResult.context;
+    if (!FLAGS_register_to.empty()) {
+        dcp::worker::v1::RegisterPluginRequest registrationRequest;
+        registrationRequest.set_route_key(routeKey);
+        registrationRequest.set_instance_id(instanceId);
+        registrationRequest.set_rpc_endpoint(advertisedEndpoint);
+        registrationRequest.set_protocol_version(dcp::kPluginProtocolVersion);
+        registrationRequest.set_plugin_version(runtimeVersion);
+        registrationRequest.set_metadata_digest(metadataDigest);
+        auto* pluginDescriptorProto = registrationRequest.mutable_plugin_descriptor();
+        pluginDescriptorProto->set_plugin_id(pluginId);
+        pluginDescriptorProto->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
+        if (!algorithms.empty()) {
+            pluginDescriptorProto->mutable_model()->set_algorithm(algorithms.front());
+        }
+        registrationRequest.set_model_info_json(modelInfoJson);
+
         dcp::RegistrationSessionOptions sessionOptions;
-        sessionOptions.registrationRequest.CopyFrom(registrationContext.registrationRequest);
-        sessionOptions.workerEndpoint = registrationContext.workerEndpoint;
+        sessionOptions.registrationRequest.CopyFrom(registrationRequest);
+        sessionOptions.workerEndpoint = FLAGS_register_to;
         dcp::RegistrationSession registrationSession(std::move(sessionOptions));
         if (!registrationSession.Start()) {
-            WARNLOG("初始注册失败，将在后台持续重试: model=%s", registrationContext.modelName.c_str());
+            WARNLOG("初始注册失败，将在后台持续重试: model=%s", modelName.c_str());
         }
         server.RunUntilAskedToQuit();
         registrationSession.Stop();
-    } else if (registrationResult.status == dcp::RegistrationPreparationStatus::kNotRequested) {
+    } else {
         INFOLOG("未配置 Worker 注册目标，以独立服务模式运行");
         server.RunUntilAskedToQuit();
-    } else {
-        ERRLOG("插件注册请求构造失败: %s", registrationResult.message.c_str());
-        return 1;
     }
 
+    runtime.Stop();
     return 0;
 }

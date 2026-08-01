@@ -1,6 +1,6 @@
 /**
  * @file ModelHostWorkerRegistrationTest.cpp
- * @brief ModelHost 进程接入真实 Worker 注册入口的集成测试
+ * @brief ModelHost 进程（PluginRuntime）接入真实 Worker 注册入口的集成测试
  */
 
 #include <chrono>

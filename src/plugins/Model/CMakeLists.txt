@@ -7,8 +7,6 @@
 
 add_executable(dcp_model_host
     ModelHostMain.cpp
-    ModelHostService.cpp
-    Registration/RegistrationHelper.cpp
     Executor/ModelExecutor.cpp
     ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
 )
@@ -26,9 +24,7 @@ target_link_libraries(dcp_model_host
         dcp::identity
         dcp::plugin_sdk
         dcp::protocol
-        dcp_plugin_registration
-        dcp_plugin_execution
-        dcp_plugin_result_json
+        dcp_plugin_runtime
         gflags::gflags
         nlohmann_json::nlohmann_json
         OpenSSL::Crypto

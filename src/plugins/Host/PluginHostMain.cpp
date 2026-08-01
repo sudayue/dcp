@@ -15,7 +15,7 @@
  * 流程：
  * 1. 解析位置参数
  * 2. HostExecutor::Load 完成 plugin.yaml 解析、身份解析、dlopen、IPlugin 初始化
- * 3. 创建 PluginHostService 注册到 brpc Server
+ * 3. 创建 PluginRuntime 注册到 brpc Server
  * 4. 动态端口绑定 → 通知父进程
  * 5. 自注册到 Worker，并持续续租
  * 6. 阻塞服务
@@ -37,8 +37,8 @@
 #include "Config/YamlReader.h"
 #include "Log/Log.h"
 #include "PluginHostConfig.h"
-#include "PluginHostService.h"
-#include "RegistrationSession.h"
+#include "plugins/Core/PluginRuntime.h"
+#include "plugins/Core/RegistrationSession.h"
 #include "plugins/Host/Executor/HostExecutor.h"
 #include "plugins/Identity/PluginIdentityResolver.h"
 #include "plugin_registration.pb.h"
@@ -110,11 +110,18 @@ int main(int argc, char* argv[])
     const int protocolVersion = executor->ProtocolVersion();
     const std::vector<std::string> capabilities = executor->Descriptor().capabilities;
 
-    // 创建服务并启动 brpc Server
-    dcp::PluginHostService service(std::move(executor), instanceId);
+    // 创建 PluginRuntime 并启动 brpc Server
+    dcp::plugin::PluginRuntimeOptions runtimeOptions;
+    runtimeOptions.routeKey = routeKey;
+    runtimeOptions.instanceId = instanceId;
+    runtimeOptions.pluginVersion = pluginVersion;
+    runtimeOptions.maxRunning = static_cast<std::size_t>(executor->MaxConcurrency());
+    runtimeOptions.maxQueued = static_cast<std::size_t>(executor->MaxQueueDepth());
+    runtimeOptions.maxPayloadBytes = executor->MaxPayloadBytes();
+    dcp::plugin::PluginRuntime runtime(std::move(executor), std::move(runtimeOptions));
 
     brpc::Server server;
-    if (server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    if (server.AddService(&runtime, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("Failed to add service");
         return 1;
     }
@@ -179,6 +186,7 @@ int main(int argc, char* argv[])
         server.RunUntilAskedToQuit();
     }
 
+    runtime.Stop();
     dcp::log::Shutdown();
     return 0;
 }

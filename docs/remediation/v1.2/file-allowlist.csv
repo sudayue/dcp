@@ -126,6 +126,8 @@ F03,DELETE,src/plugins/Model/Registration/RegistrationHelper.cpp,,删除两套 S
 F03,DELETE,test/plugins/unit/ExecutionStoreTest.cpp,,删除两套 Service、执行 Store 和注册 Helper
 F03,DELETE,test/plugins/unit/PluginHostServiceTest.cpp,,删除两套 Service、执行 Store 和注册 Helper
 F03,DELETE,test/plugins/unit/RegistrationHelperTest.cpp,,删除两套 Service、执行 Store 和注册 Helper
+F03,MODIFY,scripts/ci/check-remediation-scope.py,,修复 MOVE+MODIFY 同文件时 git rename 检测导致 MODIFY 行无法满足的问题
+F03,MODIFY,docs/remediation/v1.2/file-allowlist.csv,,补充 F03 门禁修复所需白名单条目
 F04,MODIFY,docs/remediation/v1.2/progress.md,,记录阶段 Start HEAD、验收结果和 End HEAD
 F04,MOVE,src/worker/Plugin/Directory/PluginDirectory.h,src/worker/Plugin/PluginDirectory.h,扁平化 Worker Plugin 模块
 F04,MOVE,src/worker/Plugin/Directory/PluginDirectory.cpp,src/worker/Plugin/PluginDirectory.cpp,扁平化 Worker Plugin 模块

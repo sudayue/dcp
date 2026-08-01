@@ -8,7 +8,7 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "RegistrationSession.h"
+#include "plugins/Core/RegistrationSession.h"
 #include "plugin_registration.pb.h"
 
 namespace dcp {
@@ -163,9 +163,8 @@ TEST(RegistrationSessionTest, WorkerRestartTriggersFullReregistration)
     // registerCount 在服务端入口即自增（早于客户端收到响应置位 m_registered），
     // 故须同时等待 session.IsRegistered() 以消除“服务端已计数、客户端未完成”的竞态；
     // 保留 registerCount 检查可排除 Worker 重启后 m_registered 仍为旧注册 true 的误报。
-    ASSERT_TRUE(WaitUntil(
-        [&]() { return replacementService.registerCount.load() >= 1 && session.IsRegistered(); },
-        std::chrono::seconds(2)));
+    ASSERT_TRUE(WaitUntil([&]() { return replacementService.registerCount.load() >= 1 && session.IsRegistered(); },
+                          std::chrono::seconds(2)));
     EXPECT_TRUE(session.IsRegistered());
     session.Stop();
     EXPECT_EQ(replacementService.unregisterCount.load(), 1);
@@ -184,9 +183,8 @@ TEST(RegistrationSessionTest, RetriesRegistrationAfterWorkerRejectsInitialAttemp
     EXPECT_FALSE(session.Start());
 
     // 同上，兼等客户端完成注册，避免服务端入口计数早于 m_registered 置位的竞态。
-    EXPECT_TRUE(WaitUntil(
-        [&]() { return service.registerCount.load() >= 3 && session.IsRegistered(); },
-        std::chrono::seconds(2)));
+    EXPECT_TRUE(WaitUntil([&]() { return service.registerCount.load() >= 3 && session.IsRegistered(); },
+                          std::chrono::seconds(2)));
     EXPECT_TRUE(session.IsRegistered());
     session.Stop();
 }

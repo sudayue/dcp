@@ -3,8 +3,8 @@
  * @brief Plugin 主动注册与续租会话
  */
 
-#ifndef DCP_PLUGINS_REGISTRATION_REGISTRATION_SESSION_H
-#define DCP_PLUGINS_REGISTRATION_REGISTRATION_SESSION_H
+#ifndef DCP_PLUGINS_CORE_REGISTRATION_SESSION_H
+#define DCP_PLUGINS_CORE_REGISTRATION_SESSION_H
 
 #include <chrono>
 #include <condition_variable>
@@ -63,4 +63,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_PLUGINS_REGISTRATION_REGISTRATION_SESSION_H
+#endif  // DCP_PLUGINS_CORE_REGISTRATION_SESSION_H

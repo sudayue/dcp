@@ -115,7 +115,11 @@ def row_satisfied(
     source = row["source_path"]
     target = row["target_path"]
     if action == "MODIFY":
-        return any(code == "M" and changed_source == source for code, changed_source, _ in changes)
+        direct_modify = any(code == "M" and changed_source == source for code, changed_source, _ in changes)
+        renamed_and_modified = any(
+            code == "R" and changed_target == source for code, _, changed_target in changes
+        )
+        return direct_modify or renamed_and_modified
     if action == "ADD":
         return any(code == "A" and changed_source == source for code, changed_source, _ in changes)
     if action == "DELETE":

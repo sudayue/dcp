@@ -6,7 +6,6 @@
 add_executable(dcp_plugin_host
     PluginHostConfig.cpp
     PluginHostMain.cpp
-    PluginHostService.cpp
     Executor/HostExecutor.cpp
     ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
 )
@@ -26,9 +25,7 @@ target_link_libraries(dcp_plugin_host
         dcp::plugin_sdk
         dcp::protocol
         dcp::yaml_cpp
-        dcp_plugin_registration
-        dcp_plugin_execution
-        dcp_plugin_result_json
+        dcp_plugin_runtime
         OpenSSL::Crypto
         SQLite::SQLite3
         ${CMAKE_DL_LIBS}

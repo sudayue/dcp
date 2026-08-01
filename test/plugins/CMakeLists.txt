@@ -41,28 +41,10 @@ target_compile_definitions(dcp_host_executor_test PRIVATE
     DCP_TEST_HOST_PLUGIN_DIR="${PROJECT_BINARY_DIR}/plugins/demo_model"
 )
 
-dcp_add_gtest(dcp_plugin_host_service_test
-    SOURCES unit/PluginHostServiceTest.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Host/PluginHostService.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Host/Executor/HostExecutor.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
+dcp_add_gtest(dcp_plugin_runtime_test
+    SOURCES unit/PluginRuntimeTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
-             ${PROJECT_SOURCE_DIR}/src/common
-             ${PROJECT_SOURCE_DIR}/src/plugins/Host
-    LIBS dcp::log dcp::brpc dcp::plugin_sdk dcp::protocol dcp::yaml_cpp
-         dcp_plugin_execution dcp_plugin_result_json OpenSSL::Crypto SQLite::SQLite3 dl pthread
-)
-add_dependencies(dcp_plugin_host_service_test dcp_demo_model_plugin)
-target_compile_definitions(dcp_plugin_host_service_test PRIVATE
-    DCP_TEST_HOST_PLUGIN_DIR="${PROJECT_BINARY_DIR}/plugins/demo_model"
-)
-
-dcp_add_gtest(dcp_model_registration_helper_test
-    SOURCES unit/RegistrationHelperTest.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Model/Registration/RegistrationHelper.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src
-             ${PROJECT_SOURCE_DIR}/src/plugins/Model
-    LIBS dcp::log dcp_plugin_registration
+    LIBS dcp::brpc dcp::log dcp_plugin_runtime protobuf::libprotobuf pthread
 )
 
 dcp_add_gtest(dcp_plugin_host_config_test
@@ -71,12 +53,6 @@ dcp_add_gtest(dcp_plugin_host_config_test
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/plugins
     LIBS dcp::config dcp::log
-)
-
-dcp_add_gtest(dcp_plugin_execution_store_test
-    SOURCES unit/ExecutionStoreTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src
-    LIBS dcp_plugin_execution
 )
 
 dcp_add_gtest(dcp_plugins_core_types_test
@@ -122,16 +98,16 @@ set_tests_properties(dcp_model_host_worker_registration_test PROPERTIES TIMEOUT 
 
 dcp_add_gtest(dcp_plugin_registration_session_test
     SOURCES integration/RegistrationSessionTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src/plugins/Core/Registration
-    LIBS dcp::brpc dcp_plugin_registration
+    INCLUDES ${PROJECT_SOURCE_DIR}/src
+    LIBS dcp::brpc dcp_plugin_runtime
 )
 
 message(STATUS "Plugin module tests configured:")
 message(STATUS "  - dcp_plugin_identity_resolver_test (unit)")
 message(STATUS "  - dcp_model_executor_test (unit)")
-message(STATUS "  - dcp_model_registration_helper_test (unit)")
+message(STATUS "  - dcp_host_executor_test (unit)")
+message(STATUS "  - dcp_plugin_runtime_test (unit)")
 message(STATUS "  - dcp_plugin_host_config_test (unit)")
-message(STATUS "  - dcp_plugin_execution_store_test (unit)")
 message(STATUS "  - dcp_plugins_core_types_test (unit)")
 message(STATUS "  - dcp_model_host_cli_test (integration)")
 message(STATUS "  - dcp_plugin_host_cli_test (integration)")
