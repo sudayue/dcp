@@ -465,14 +465,10 @@ dcp::v1::ReportWorkerSnapshotRequest MasterSession::CaptureSnapshot()
     request.set_active_tasks(static_cast<std::uint32_t>(loadSnapshot.activeTasks));
     request.set_max_tasks(static_cast<std::uint32_t>(loadSnapshot.maxTasks));
 
-    std::vector<std::string> routeKeys;
-    routeKeys.reserve(projection.plugins.size());
     for (const auto& instance : projection.plugins) {
         dcp::v1::PluginInstanceSnapshot snapshot;
-        const std::string routeKey = PluginDirectory::BuildRouteKey(instance.descriptor);
-        snapshot.set_route_key(routeKey);
         snapshot.set_instance_id(instance.instanceId);
-        snapshot.set_advertised_endpoint(instance.rpcEndpoint);
+        snapshot.set_rpc_endpoint(instance.rpcEndpoint);
         snapshot.set_process_id(instance.processId);
         snapshot.mutable_plugin_descriptor()->set_plugin_id(instance.descriptor.pluginId);
         snapshot.mutable_plugin_descriptor()->set_contract_digest(instance.descriptor.contractDigest);
@@ -488,16 +484,7 @@ dcp::v1::ReportWorkerSnapshotRequest MasterSession::CaptureSnapshot()
                     instance.descriptor.modelInfoJson);
             }
         }
-        if (!instance.descriptor.modelInfoJson.empty()) {
-            snapshot.set_model_info_json(instance.descriptor.modelInfoJson);
-        }
         request.add_plugins()->CopyFrom(snapshot);
-        routeKeys.push_back(routeKey);
-    }
-    std::sort(routeKeys.begin(), routeKeys.end());
-    routeKeys.erase(std::unique(routeKeys.begin(), routeKeys.end()), routeKeys.end());
-    for (const auto& routeKey : routeKeys) {
-        request.add_supported_route_keys(routeKey);
     }
 
     // 内容指纹（revision 归零）变化时递增 revision，保证可重放且幂等

@@ -28,7 +28,6 @@ public:
     {
         brpc::ClosureGuard doneGuard(done);
         lastJobId = request->job_id();
-        lastRouteKey = request->route_key();
         lastPayloadJson = request->payload_json();
         lastExpectedWorkerInstanceId = request->expected_worker_instance_id();
         response->mutable_status()->set_code(startCode);
@@ -40,7 +39,6 @@ public:
                        dcp::v1::CalculateTaskResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        lastRouteKey = request->route_key();
         lastPayloadJson = request->payload_json();
         lastExpectedWorkerInstanceId = request->expected_worker_instance_id();
         response->mutable_status()->set_code(calculateCode);

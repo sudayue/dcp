@@ -19,27 +19,28 @@ import "operation_status.proto";
 
 message PluginHandshakeRequest {
     uint32 protocol_version = 1;
-    string expected_route_key = 2;
+    reserved 2, 4, 5;
+    reserved "expected_route_key",
+             "expected_plugin_version",
+             "expected_metadata_digest";
     string expected_instance_id = 3;
-    string expected_plugin_version = 4;
-    string expected_metadata_digest = 5;
     string expected_contract_digest = 7;
 }
 
 message PluginHandshakeResponse {
     dcp.v1.OperationStatus status = 1;
     uint32 protocol_version = 2;
-    string route_key = 3;
+    reserved 3, 5, 6;
+    reserved "route_key", "plugin_version", "metadata_digest";
     string instance_id = 4;
-    string plugin_version = 5;
-    string metadata_digest = 6;
     string contract_digest = 7;
 }
 
 // ==================== 同步计算 ====================
 
 message CalculateExecutionRequest {
-    string route_key = 1;
+    reserved 1;
+    reserved "route_key";
     string instance_id = 2;
     string payload_json = 3;
 }
@@ -61,7 +62,8 @@ enum ExecutionState {
 
 message StartExecutionRequest {
     string job_id = 1;
-    string route_key = 2;
+    reserved 2;
+    reserved "route_key";
     string instance_id = 3;
     string payload_json = 4;
 }
@@ -72,7 +74,8 @@ message StartExecutionResponse {
 
 message GetExecutionRequest {
     string job_id = 1;
-    string route_key = 2;
+    reserved 2;
+    reserved "route_key";
     string instance_id = 3;
 }
 

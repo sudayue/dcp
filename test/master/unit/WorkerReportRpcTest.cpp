@@ -97,8 +97,13 @@ TEST(WorkerReportRpcTest, ReturnsCurrentAcceptedSnapshotRevision)
     request.set_endpoint("worker-a");
     request.set_worker_instance_id("instance-a");
     request.set_revision(2);
-    request.add_supported_route_keys("model/7");
     request.set_max_tasks(4);
+    auto* plugin = request.add_plugins();
+    plugin->set_instance_id("inst-1");
+    plugin->mutable_plugin_descriptor()->set_plugin_id(7);
+    plugin->mutable_plugin_descriptor()->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
+    plugin->mutable_plugin_descriptor()->mutable_model()->set_algorithm("test");
+    plugin->mutable_plugin_descriptor()->mutable_model()->set_model_info_json("{}");
     dcp::v1::ReportWorkerSnapshotResponse response;
     rpc.ReportWorkerSnapshot(request, &response);
     ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, response.status().code());
@@ -127,8 +132,13 @@ TEST(WorkerReportRpcTest, UnregisteredSnapshotReturnsNotFoundWithoutCreatingSess
     request.set_endpoint("worker-a");
     request.set_worker_instance_id("instance-a");
     request.set_revision(1);
-    request.add_supported_route_keys("model/7");
     request.set_max_tasks(4);
+    auto* plugin = request.add_plugins();
+    plugin->set_instance_id("inst-1");
+    plugin->mutable_plugin_descriptor()->set_plugin_id(7);
+    plugin->mutable_plugin_descriptor()->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
+    plugin->mutable_plugin_descriptor()->mutable_model()->set_algorithm("test");
+    plugin->mutable_plugin_descriptor()->mutable_model()->set_model_info_json("{}");
     dcp::v1::ReportWorkerSnapshotResponse response;
 
     rpc.ReportWorkerSnapshot(request, &response);

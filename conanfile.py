@@ -1,4 +1,12 @@
+from pathlib import Path
+
 from conan import ConanFile
+
+
+def _read_version() -> str:
+    """从项目根目录 VERSION 文件读取版本号"""
+    version_file = Path(__file__).parent / "VERSION"
+    return version_file.read_text(encoding="utf-8").strip()
 
 
 class DcpConan(ConanFile):
@@ -16,7 +24,7 @@ class DcpConan(ConanFile):
     """
 
     name = "dcp"
-    version = "2.1.0"
+    version = _read_version()
     package_type = "application"
 
     settings = "os", "arch", "compiler", "build_type"

@@ -9,14 +9,14 @@ option cc_enable_arenas = true;
 option cc_generic_services = true;
 
 message RegisterPluginRequest {
-    string route_key = 1;
+    reserved 1, 6, 7, 9;
+    reserved "route_key", "plugin_version",
+             "metadata_digest", "model_info_json";
+
     string instance_id = 3;
     string rpc_endpoint = 4;
     uint32 protocol_version = 5;
-    string plugin_version = 6;
-    string metadata_digest = 7;
     dcp.v1.PluginDescriptor plugin_descriptor = 8;
-    string model_info_json = 9;
     int64 process_id = 10;
 }
 
@@ -26,7 +26,8 @@ message RegisterPluginResponse {
 }
 
 message RenewLeaseRequest {
-    string route_key = 1;
+    reserved 1;
+    reserved "route_key";
     string instance_id = 2;
 }
 
@@ -36,7 +37,8 @@ message RenewLeaseResponse {
 }
 
 message UnregisterPluginRequest {
-    string route_key = 1;
+    reserved 1;
+    reserved "route_key";
     string instance_id = 2;
 }
 

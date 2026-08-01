@@ -311,22 +311,8 @@ std::optional<worker::RegisterPluginCommand> PluginRegistrationRpc::BuildCommand
         return std::nullopt;
     }
 
-    if (command.descriptor.contractDigest.empty() && !request.metadata_digest().empty()) {
-        command.descriptor.contractDigest = request.metadata_digest();
-    }
-
-    if (command.descriptor.modelInfoJson.empty() && !request.model_info_json().empty()) {
-        command.descriptor.modelInfoJson = request.model_info_json();
-    }
-
     if (command.descriptor.pluginId <= 0) {
         *error = "plugin_id 必须为正数";
-        return std::nullopt;
-    }
-
-    const std::string expectedRouteKey = PluginDirectory::BuildRouteKey(command.descriptor);
-    if (!request.route_key().empty() && request.route_key() != expectedRouteKey) {
-        *error = "route_key 与 plugin_descriptor 不一致";
         return std::nullopt;
     }
 

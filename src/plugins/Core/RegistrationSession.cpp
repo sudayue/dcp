@@ -128,7 +128,7 @@ bool RegistrationSession::RegisterOnce()
     m_leaseTtl =
         std::chrono::milliseconds(response.lease_ttl_ms() > 0 ? response.lease_ttl_ms() : kDefaultPluginLeaseTtlMs);
     m_registered = true;
-    INFOLOG("Plugin 注册会话已建立: route_key=%s instance_id=%s", m_options.registrationRequest.route_key().c_str(),
+    INFOLOG("Plugin 注册会话已建立: instance_id=%s",
             m_options.registrationRequest.instance_id().c_str());
     return true;
 }
@@ -141,7 +141,6 @@ bool RegistrationSession::RenewOnce()
     }
     dcp::worker::v1::PluginRegistryService_Stub stub(&channel);
     dcp::worker::v1::RenewLeaseRequest request;
-    request.set_route_key(m_options.registrationRequest.route_key());
     request.set_instance_id(m_options.registrationRequest.instance_id());
     dcp::worker::v1::RenewLeaseResponse response;
     brpc::Controller controller;
@@ -174,7 +173,6 @@ void RegistrationSession::UnregisterOnce()
     }
     dcp::worker::v1::PluginRegistryService_Stub stub(&channel);
     dcp::worker::v1::UnregisterPluginRequest request;
-    request.set_route_key(m_options.registrationRequest.route_key());
     request.set_instance_id(m_options.registrationRequest.instance_id());
     dcp::worker::v1::UnregisterPluginResponse response;
     brpc::Controller controller;

@@ -6,12 +6,34 @@
 #include "PluginService.h"
 
 #include <algorithm>
+#include <type_traits>
 #include <utility>
 
 #include <bthread/bthread.h>
 
-#include "Callback.h"
 #include "Log/Log.h"
+
+namespace {
+
+/// 安全调用回调：捕获所有异常并记录日志，绝不向调用方传播
+template <typename Callback, typename... Args>
+void InvokeCallbackNoThrow(const char* callbackName, Callback&& callback, Args&&... args)
+{
+    try {
+        if constexpr (std::is_constructible_v<bool, std::decay_t<Callback>>) {
+            if (!static_cast<bool>(callback)) {
+                return;
+            }
+        }
+        std::forward<Callback>(callback)(std::forward<Args>(args)...);
+    } catch (const std::exception& error) {
+        ERRLOG("回调 [%s] 抛出异常: %s", callbackName, error.what());
+    } catch (...) {
+        ERRLOG("回调 [%s] 抛出未知异常", callbackName);
+    }
+}
+
+}  // namespace
 
 namespace dcp {
 

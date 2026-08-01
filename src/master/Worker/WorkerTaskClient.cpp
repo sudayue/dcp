@@ -57,7 +57,6 @@ RouteJobDispatchResult WorkerTaskClient::StartTask(const StartTaskCommand& comma
     brpc::Controller controller;
     dcp::v1::StartTaskRequest request;
     request.set_job_id(command.jobId);
-    request.set_route_key(command.routeKey);
     request.set_payload_json(command.payloadJson);
     request.set_expected_worker_instance_id(command.target.workerInstanceId);
     dcp::v1::StartTaskResponse response;
@@ -83,7 +82,6 @@ RouteCalculationDispatchResult WorkerTaskClient::CalculateTask(const CalculateTa
     dcp::v1::WorkerExecutionService_Stub stub(channel);
     brpc::Controller controller;
     dcp::v1::CalculateTaskRequest request;
-    request.set_route_key(command.routeKey);
     request.set_payload_json(command.payloadJson);
     request.set_expected_worker_instance_id(command.target.workerInstanceId);
     dcp::v1::CalculateTaskResponse response;

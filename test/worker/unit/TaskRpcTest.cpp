@@ -35,14 +35,13 @@ TEST(TaskRpcTest, StartTaskWithoutRouteReturnsStructuredNotFound)
     rpc.SetReady(true);
     dcp::v1::StartTaskRequest request;
     request.set_job_id("job-1");
-    request.set_route_key("model/7");
     request.set_payload_json("{}");
     request.set_expected_worker_instance_id("worker-instance-a");
     dcp::v1::StartTaskResponse response;
 
     rpc.StartTask(nullptr, &request, &response, nullptr);
 
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, response.status().code());
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
     EXPECT_EQ(dcp::v1::WORKER_FAILURE_REASON_REJECTED, response.failure_reason());
 }
 
@@ -57,14 +56,13 @@ TEST(TaskRpcTest, CalculateTaskWithoutRouteReturnsStructuredNotFound)
     TaskRpc rpc(&taskService, "worker-instance-a");
     rpc.SetReady(true);
     dcp::v1::CalculateTaskRequest request;
-    request.set_route_key("model/7");
     request.set_payload_json("{}");
     request.set_expected_worker_instance_id("worker-instance-a");
     dcp::v1::CalculateTaskResponse response;
 
     rpc.CalculateTask(nullptr, &request, &response, nullptr);
 
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, response.status().code());
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
     EXPECT_EQ(dcp::v1::WORKER_FAILURE_REASON_REJECTED, response.failure_reason());
 }
 
@@ -186,12 +184,10 @@ TEST(TaskRpcTest, NotReadyRejectsAllRpcsWithoutReachingTaskService)
 
     dcp::v1::StartTaskRequest startRequest;
     startRequest.set_job_id("job-1");
-    startRequest.set_route_key("model/7");
     startRequest.set_payload_json("{}");
     startRequest.set_expected_worker_instance_id("worker-instance-a");
     dcp::v1::StartTaskResponse startResponse;
     dcp::v1::CalculateTaskRequest calculateRequest;
-    calculateRequest.set_route_key("model/7");
     calculateRequest.set_payload_json("{}");
     calculateRequest.set_expected_worker_instance_id("worker-instance-a");
     dcp::v1::CalculateTaskResponse calculateResponse;
@@ -214,11 +210,11 @@ TEST(TaskRpcTest, NotReadyRejectsAllRpcsWithoutReachingTaskService)
     // 未触达 TaskService：无容量占用、无 binding
     EXPECT_EQ(0U, taskService.ActiveTaskCount());
 
-    // SetReady(true) 后恢复：CalculateTask 触达 TaskService，无注册 route 返回 NOT_FOUND
+    // SetReady(true) 后恢复：CalculateTask 触达 TaskService，空 route_key 返回 INVALID_ARGUMENT
     rpc.SetReady(true);
     dcp::v1::CalculateTaskResponse recoveredResponse;
     rpc.CalculateTask(nullptr, &calculateRequest, &recoveredResponse, nullptr);
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, recoveredResponse.status().code());
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, recoveredResponse.status().code());
     EXPECT_EQ(0U, taskService.ActiveTaskCount());
 
     // SetReady(false) 后再次拒绝

@@ -20,6 +20,7 @@ macro(dcp_compile_proto _name _proto_file)
                 --cpp_out "${CMAKE_CURRENT_BINARY_DIR}"
                 -I"${_proto_dir}"
                 -I"${CMAKE_CURRENT_SOURCE_DIR}/Protocol"
+                -I"${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common"
                 -I"${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker"
                 -I"${CMAKE_CURRENT_SOURCE_DIR}/Protocol/WorkerPlugin"
                 "${_proto_file}"
@@ -31,12 +32,12 @@ endmacro()
 # ========== 编译所有 proto 文件 ==========
 
 dcp_compile_proto(plugin_runtime "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/WorkerPlugin/plugin_runtime.proto")
-dcp_compile_proto(plugin_descriptor "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/plugin_descriptor.proto")
+dcp_compile_proto(plugin_descriptor "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/plugin_descriptor.proto")
 dcp_compile_proto(worker_control "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker/worker_control.proto"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/plugin_descriptor.proto")
+    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/plugin_descriptor.proto")
 dcp_compile_proto(plugin_registration "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/WorkerPlugin/plugin_registration.proto"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/plugin_descriptor.proto")
-dcp_compile_proto(operation_status "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/operation_status.proto")
+    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/plugin_descriptor.proto")
+dcp_compile_proto(operation_status "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/operation_status.proto")
 dcp_compile_proto(worker_execution "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker/worker_execution.proto")
 # ========== dcp::log — 基础日志组件（Log/Log.h 宏 + Log/LogConfig.{h,cpp} 配置/初始化） ==========
 # 配置、框架进程与插件 SDK（dcp::plugin_sdk）依赖它；插件经 SDK 获得。

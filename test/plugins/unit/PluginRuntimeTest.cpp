@@ -82,7 +82,6 @@ PluginRuntimeOptions MakeOptions(std::size_t maxRunning = 2, std::size_t maxQueu
 dcp::plugin::v1::CalculateExecutionRequest MakeCalcRequest(const std::string& payload = R"({"freq":100})")
 {
     dcp::plugin::v1::CalculateExecutionRequest request;
-    request.set_route_key("model/42");
     request.set_instance_id("test-instance-001");
     request.set_payload_json(payload);
     return request;
@@ -93,7 +92,6 @@ dcp::plugin::v1::StartExecutionRequest MakeStartRequest(const std::string& jobId
 {
     dcp::plugin::v1::StartExecutionRequest request;
     request.set_job_id(jobId);
-    request.set_route_key("model/42");
     request.set_instance_id("test-instance-001");
     request.set_payload_json(payload);
     return request;
@@ -103,7 +101,6 @@ dcp::plugin::v1::GetExecutionRequest MakeGetRequest(const std::string& jobId)
 {
     dcp::plugin::v1::GetExecutionRequest request;
     request.set_job_id(jobId);
-    request.set_route_key("model/42");
     request.set_instance_id("test-instance-001");
     return request;
 }
@@ -120,10 +117,8 @@ TEST(PluginRuntimeTest, HandshakeReturnsRouteAndDigest)
 
     EXPECT_EQ(response.status().code(), dcp::v1::OPERATION_CODE_OK);
     EXPECT_EQ(response.protocol_version(), 3U);
-    EXPECT_EQ(response.route_key(), "model/42");
     EXPECT_EQ(response.instance_id(), "test-instance-001");
-    EXPECT_EQ(response.plugin_version(), "1.0");
-    EXPECT_EQ(response.metadata_digest(), "sha256:abc123");
+    EXPECT_EQ(response.contract_digest(), "sha256:abc123");
     runtime.Stop();
 }
 
@@ -177,7 +172,6 @@ TEST(PluginRuntimeTest, CalculateExecutionRejectsWrongInstance)
     PluginRuntime runtime(std::move(executor), MakeOptions());
 
     dcp::plugin::v1::CalculateExecutionRequest request;
-    request.set_route_key("model/42");
     request.set_instance_id("wrong-instance");
     request.set_payload_json(R"({"freq":100})");
     dcp::plugin::v1::CalculateExecutionResponse response;

@@ -5,12 +5,15 @@
 
 #include "WorkerReportRpc.h"
 
+#include <algorithm>
+
 #include <brpc/closure_guard.h>
 #include <google/protobuf/util/json_util.h>
 
 #include "Identity/Uuid.h"
 #include "Job/JobRegistry.h"
 #include "Log/Log.h"
+#include "Protocol/PluginDescriptorValidation.h"
 #include "Worker/WorkerService.h"
 
 namespace dcp {
@@ -141,7 +144,17 @@ void WorkerReportRpc::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRe
     snapshot.endpoint = request.endpoint();
     snapshot.workerInstanceId = request.worker_instance_id();
     snapshot.revision = request.revision();
-    snapshot.supportedRouteKeys.assign(request.supported_route_keys().begin(), request.supported_route_keys().end());
+    // 从插件描述符派生 route_key（proto 中 supported_route_keys 已 reserved）
+    for (const auto& plugin : request.plugins()) {
+        auto routeKey = BuildPluginRouteKey(plugin.plugin_descriptor());
+        if (routeKey.has_value()) {
+            snapshot.supportedRouteKeys.push_back(std::move(*routeKey));
+        }
+    }
+    std::sort(snapshot.supportedRouteKeys.begin(), snapshot.supportedRouteKeys.end());
+    snapshot.supportedRouteKeys.erase(
+        std::unique(snapshot.supportedRouteKeys.begin(), snapshot.supportedRouteKeys.end()),
+        snapshot.supportedRouteKeys.end());
     snapshot.activeTasks = request.active_tasks();
     snapshot.maxTasks = request.max_tasks();
     snapshot.plugins.assign(request.plugins().begin(), request.plugins().end());

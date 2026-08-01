@@ -80,7 +80,7 @@ Model 包的 `model_info.json` 解析、数据库匹配和动态库加载由 `sr
 `#include "plugins/xxx.h"` 经 include 路径 `src/` 解析到 `src/plugins/`。
 
 关键约束：
-- 所有 Proto 文件在 `src/common/proto/` 由 `dcp_common` 统一编译，避免重复符号
+- 所有 Proto 文件在 `src/common/Protocol/` 由 `dcp_common` 统一编译，避免重复符号
 - 算法源码在 `plugins/<name>/`，不直接链接到 master/worker；通过独立插件进程接入
 - Worker 不依赖 `dcp_master_core`（仅跨模块集成测试可例外）
 - **Master 不直接管理插件**：`dcp_master` / `dcp_master_core` 不依赖插件宿主或 `dcp_worker_core`。插件通过 `RegisterPlugin` 向 Worker 注册；`dcp_standalone` 仅因同进程组合 Master 与 Worker 而同时装配这些组件。
@@ -89,8 +89,11 @@ Model 包的 `model_info.json` 解析、数据库匹配和动态库加载由 `sr
 
 | Proto 文件 | Package | 用途 |
 |---|---|---|
-| `src/common/Protocol/MasterWorker/worker_control.proto` | `dcp.master.v1` | Worker 注册、心跳与快照协议 |
-| `src/master/Proto/MasterHttp.proto` | `dcp.v1` | Master 北向 HTTP 协议 |
+| `src/common/Protocol/Common/operation_status.proto` | `dcp.v1` | 通用操作状态码 |
+| `src/common/Protocol/Common/plugin_descriptor.proto` | `dcp.v1` | 插件描述符 |
+| `src/common/Protocol/MasterWorker/worker_control.proto` | `dcp.v1` | Worker 注册、快照协议 |
+| `src/common/Protocol/MasterWorker/worker_execution.proto` | `dcp.v1` | Master → Worker 任务执行 |
+| `src/master/Protocol/master_http.proto` | `dcp.v1` | Master 北向 HTTP 协议 |
 | `src/common/Protocol/WorkerPlugin/plugin_runtime.proto` | `dcp.plugin.v1` | Worker ↔ Plugin Process 执行协议 |
 | `src/common/Protocol/WorkerPlugin/plugin_registration.proto` | `dcp.worker.v1` | Plugin → Worker 注册、续租与注销协议 |
 

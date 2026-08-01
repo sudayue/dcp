@@ -112,19 +112,19 @@ bool ModelHostApp::Start()
             m_impl->options.advertiseEndpoint.empty() ? m_impl->actualEndpoint : m_impl->options.advertiseEndpoint;
 
         dcp::worker::v1::RegisterPluginRequest registrationRequest;
-        registrationRequest.set_route_key(routeKey);
         registrationRequest.set_instance_id(instanceId);
         registrationRequest.set_rpc_endpoint(advertisedEndpoint);
         registrationRequest.set_protocol_version(kPluginProtocolVersion);
-        registrationRequest.set_plugin_version(runtimeVersion);
-        registrationRequest.set_metadata_digest(metadataDigest);
         auto* pluginDescriptorProto = registrationRequest.mutable_plugin_descriptor();
         pluginDescriptorProto->set_plugin_id(pluginId);
         pluginDescriptorProto->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
+        pluginDescriptorProto->set_contract_digest(metadataDigest);
         if (!algorithms.empty()) {
             pluginDescriptorProto->mutable_model()->set_algorithm(algorithms.front());
         }
-        registrationRequest.set_model_info_json(modelInfoJson);
+        if (!modelInfoJson.empty()) {
+            pluginDescriptorProto->mutable_model()->set_model_info_json(modelInfoJson);
+        }
 
         RegistrationSessionOptions sessionOptions;
         sessionOptions.registrationRequest.CopyFrom(registrationRequest);

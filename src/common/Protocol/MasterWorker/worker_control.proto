@@ -54,7 +54,8 @@ message ReportWorkerSnapshotRequest {
     string endpoint = 1;
     string worker_instance_id = 2;
     uint64 revision = 3;
-    repeated string supported_route_keys = 4;
+    reserved 4;
+    reserved "supported_route_keys";
     uint32 active_tasks = 5;
     uint32 max_tasks = 6;
     repeated PluginInstanceSnapshot plugins = 8;
@@ -62,18 +63,13 @@ message ReportWorkerSnapshotRequest {
 
 // Worker 上报的插件实例快照；静态身份复用共享 PluginDescriptor，运行态字段留在快照层。
 message PluginInstanceSnapshot {
-    string route_key = 1;
-    string plugin_version = 2;
+    reserved 1, 2, 4, 5, 6, 10, 11;
+    reserved "route_key", "plugin_version", "model_info_json",
+             "algorithms", "port", "metadata_digest", "plugin_type";
+
     dcp.v1.PluginDescriptor plugin_descriptor = 3;
-    string model_info_json = 4;
-    reserved 5;
-    reserved "algorithms";
-    int32 port = 6;
     string instance_id = 7;
-    string advertised_endpoint = 8;
-    string metadata_digest = 10;
-    reserved 11;
-    reserved "plugin_type";
+    string rpc_endpoint = 8;
     int64 process_id = 12;
 }
 

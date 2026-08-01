@@ -384,9 +384,8 @@ void StandaloneApp::RefreshLocalSnapshot()
     for (const auto& instance : projection.plugins) {
         dcp::v1::PluginInstanceSnapshot pluginSnapshot;
         const std::string routeKey = PluginDirectory::BuildRouteKey(instance.descriptor);
-        pluginSnapshot.set_route_key(routeKey);
         pluginSnapshot.set_instance_id(instance.instanceId);
-        pluginSnapshot.set_advertised_endpoint(instance.rpcEndpoint);
+        pluginSnapshot.set_rpc_endpoint(instance.rpcEndpoint);
         pluginSnapshot.set_process_id(instance.processId);
         pluginSnapshot.mutable_plugin_descriptor()->set_plugin_id(instance.descriptor.pluginId);
         pluginSnapshot.mutable_plugin_descriptor()->set_contract_digest(instance.descriptor.contractDigest);
@@ -401,9 +400,6 @@ void StandaloneApp::RefreshLocalSnapshot()
                 pluginSnapshot.mutable_plugin_descriptor()->mutable_model()->set_model_info_json(
                     instance.descriptor.modelInfoJson);
             }
-        }
-        if (!instance.descriptor.modelInfoJson.empty()) {
-            pluginSnapshot.set_model_info_json(instance.descriptor.modelInfoJson);
         }
         snapshot.plugins.push_back(std::move(pluginSnapshot));
         snapshot.supportedRouteKeys.push_back(routeKey);

@@ -104,27 +104,27 @@ TEST(ProtocolV12Contract, HandshakeContractDigestRoundTrip)
     EXPECT_EQ(parsedResponse.contract_digest(), "sha256:def456");
 }
 
-TEST(ProtocolV12Contract, OldFieldsStillCompileAndRead)
+TEST(ProtocolV12Contract, ReservedFieldsRemovedFromRegisterAndHandshake)
 {
+    // 旧字段已 reserved，验证新合约字段正常工作
     dcp::worker::v1::RegisterPluginRequest request;
-    request.set_route_key("model/1");
-    request.set_plugin_version("1.0.0");
-    request.set_metadata_digest("md5:old");
-    request.set_model_info_json(R"({"legacy":true})");
+    request.set_instance_id("inst-001");
+    request.set_rpc_endpoint("127.0.0.1:9000");
+    request.set_protocol_version(3);
+    request.mutable_plugin_descriptor()->set_plugin_id(1);
+    request.mutable_plugin_descriptor()->set_contract_digest("sha256:new");
 
-    EXPECT_EQ(request.route_key(), "model/1");
-    EXPECT_EQ(request.plugin_version(), "1.0.0");
-    EXPECT_EQ(request.metadata_digest(), "md5:old");
-    EXPECT_EQ(request.model_info_json(), R"({"legacy":true})");
+    EXPECT_EQ(request.instance_id(), "inst-001");
+    EXPECT_EQ(request.rpc_endpoint(), "127.0.0.1:9000");
+    EXPECT_EQ(request.plugin_descriptor().contract_digest(), "sha256:new");
 
     dcp::plugin::v1::PluginHandshakeRequest handshake;
-    handshake.set_expected_route_key("model/1");
-    handshake.set_expected_plugin_version("1.0.0");
-    handshake.set_expected_metadata_digest("md5:old");
+    handshake.set_protocol_version(3);
+    handshake.set_expected_instance_id("inst-001");
+    handshake.set_expected_contract_digest("sha256:new");
 
-    EXPECT_EQ(handshake.expected_route_key(), "model/1");
-    EXPECT_EQ(handshake.expected_plugin_version(), "1.0.0");
-    EXPECT_EQ(handshake.expected_metadata_digest(), "md5:old");
+    EXPECT_EQ(handshake.expected_instance_id(), "inst-001");
+    EXPECT_EQ(handshake.expected_contract_digest(), "sha256:new");
 }
 
 TEST(ProtocolV12Contract, ExtractContractDigestFromValidDescriptor)

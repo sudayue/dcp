@@ -113,10 +113,10 @@ struct PluginRuntime::Impl
         }
     }
 
-    bool ValidateInstance(const std::string& routeKey, const std::string& instanceId,
+    bool ValidateInstance(const std::string& instanceId,
                           dcp::v1::OperationStatus* status) const
     {
-        if (routeKey == options.routeKey && instanceId == options.instanceId) {
+        if (instanceId == options.instanceId) {
             return true;
         }
         WriteStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "instance_id 不匹配", status);
@@ -241,10 +241,7 @@ void PluginRuntime::Handshake(google::protobuf::RpcController* controller,
     const auto& descriptor = m_impl->executor->Descriptor();
     WriteStatus(dcp::v1::OPERATION_CODE_OK, "Handshake 成功", response->mutable_status());
     response->set_protocol_version(kPluginProtocolVersion);
-    response->set_route_key(m_impl->options.routeKey);
     response->set_instance_id(m_impl->options.instanceId);
-    response->set_plugin_version(m_impl->options.pluginVersion);
-    response->set_metadata_digest(descriptor.contractDigest);
     response->set_contract_digest(descriptor.contractDigest);
 }
 
@@ -256,7 +253,7 @@ void PluginRuntime::CalculateExecution(google::protobuf::RpcController* controll
     (void)controller;
     brpc::ClosureGuard guard(done);
 
-    if (!m_impl->ValidateInstance(request->route_key(), request->instance_id(), response->mutable_status())) {
+    if (!m_impl->ValidateInstance(request->instance_id(), response->mutable_status())) {
         return;
     }
 
@@ -306,7 +303,7 @@ void PluginRuntime::StartExecution(google::protobuf::RpcController* controller,
     (void)controller;
     brpc::ClosureGuard guard(done);
 
-    if (!m_impl->ValidateInstance(request->route_key(), request->instance_id(), response->mutable_status())) {
+    if (!m_impl->ValidateInstance(request->instance_id(), response->mutable_status())) {
         return;
     }
 
@@ -353,7 +350,7 @@ void PluginRuntime::GetExecution(google::protobuf::RpcController* controller,
     (void)controller;
     brpc::ClosureGuard guard(done);
 
-    if (!m_impl->ValidateInstance(request->route_key(), request->instance_id(), response->mutable_status())) {
+    if (!m_impl->ValidateInstance(request->instance_id(), response->mutable_status())) {
         return;
     }
 

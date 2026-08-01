@@ -36,6 +36,7 @@ DCP（Distributed Computing Platform）是基于 brpc 的分布式计算调度�
 dcp/
 ├── src/
 │   ├── common/        # 共享库 dcp_common（Proto、模型、插件、执行器）
+│   │   └── Protocol/  # Proto 定义（Common/ + MasterWorker/ + WorkerPlugin/）
 │   ├── master/        # Master 进程（dcp_master_core + dcp_master）
 │   ├── worker/        # Worker 进程（dcp_worker_core + dcp_worker）
 │   ├── standalone/    # 单机模式（dcp_standalone_core + dcp_standalone）
@@ -46,23 +47,29 @@ dcp/
 ├── config/            # 运行时配置文件
 ├── resources/         # 版本化资源
 │   └── db/            # 插件权威数据库基线（plugin_schema.sql + plugin_data.sql）
-├── cmake/             # CMake 模块（DcpDependencies.cmake）
+├── cmake/             # CMake 模块（DcpDependencies.cmake、DcpWarnings.cmake）
 ├── conanfile.py       # Conan 2 依赖声明
 ├── conan/             # Conan 资产（profiles + 自建 recipes）
 │   ├── profiles/      # Conan profile（amd64/aarch64）
 │   └── recipes/       # 自建 Conan recipe（brpc）
-├── scripts/          # 构建、测试、部署脚本
+├── scripts/           # 构建、测试、部署脚本
+│   ├── ci/            # CI 校验脚本
+│   └── deploy/        # systemd 部署单元与 dcpctl
 ├── docs/              # 项目文档
-└── scripts/           # 部署与辅助脚本
+└── VERSION            # 统一版本号（当前 2.1.1）
 ```
 
 ### Proto 定义
 
 | 文件 | Package | 用途 |
 |------|---------|------|
-| `src/common/proto/scheduler.proto` | `dcp.v1` | Master/Worker 共用消息、WorkerService 定义 |
-| `src/common/proto/MasterHttp.proto` | `dcp.v1` | MasterHttpService（北向 HTTP + 南向 RPC） |
-| `src/common/proto/plugin_runtime.proto` | `dcp.plugin.v1` | Worker ↔ Plugin Process 协议 |
+| `src/common/Protocol/Common/operation_status.proto` | `dcp.v1` | 通用操作状态码 |
+| `src/common/Protocol/Common/plugin_descriptor.proto` | `dcp.v1` | 插件描述符（类型、合约、模型/Host 详情） |
+| `src/common/Protocol/MasterWorker/worker_control.proto` | `dcp.v1` | Master ↔ Worker 控制面（注册、快照上报） |
+| `src/common/Protocol/MasterWorker/worker_execution.proto` | `dcp.v1` | Master → Worker 任务执行 |
+| `src/common/Protocol/WorkerPlugin/plugin_registration.proto` | `dcp.worker.v1` | Plugin → Worker 注册与租约 |
+| `src/common/Protocol/WorkerPlugin/plugin_runtime.proto` | `dcp.plugin.v1` | Worker ↔ Plugin Process 执行协议 |
+| `src/master/Protocol/master_http.proto` | `dcp.v1` | MasterHttpService（北向 HTTP + 南向 RPC） |
 
 ## 编码风格规范
 

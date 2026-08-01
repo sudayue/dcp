@@ -104,12 +104,13 @@ RegistrationSessionOptions MakeSessionOptions(const std::string& workerEndpoint)
     options.workerEndpoint = workerEndpoint;
     options.renewIntervalOverride = std::chrono::milliseconds(40);
     options.initialRetryBackoff = std::chrono::milliseconds(20);
-    options.registrationRequest.set_route_key("test-plugin");
     options.registrationRequest.set_instance_id("123e4567-e89b-42d3-a456-426614174000");
     options.registrationRequest.set_rpc_endpoint("127.0.0.1:9001");
     options.registrationRequest.set_protocol_version(3);
-    options.registrationRequest.set_plugin_version("1.0");
-    options.registrationRequest.set_metadata_digest("test-digest");
+    options.registrationRequest.mutable_plugin_descriptor()->set_plugin_id(1);
+    options.registrationRequest.mutable_plugin_descriptor()->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
+    options.registrationRequest.mutable_plugin_descriptor()->set_contract_digest("test-digest");
+    options.registrationRequest.mutable_plugin_descriptor()->mutable_model()->set_algorithm("test");
     return options;
 }
 

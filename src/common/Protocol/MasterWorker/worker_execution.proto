@@ -26,7 +26,8 @@ enum WorkerFailureReason {
 
 message StartTaskRequest {
     string job_id = 1;
-    string route_key = 2;
+    reserved 2;
+    reserved "route_key";
     string payload_json = 3;
     string expected_worker_instance_id = 4;
 }
@@ -52,7 +53,8 @@ message GetTaskResponse {
 }
 
 message CalculateTaskRequest {
-    string route_key = 1;
+    reserved 1;
+    reserved "route_key";
     string payload_json = 2;
     string expected_worker_instance_id = 3;
 }

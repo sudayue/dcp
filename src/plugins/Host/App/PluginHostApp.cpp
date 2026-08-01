@@ -118,15 +118,13 @@ bool PluginHostApp::Start()
         }
 
         dcp::worker::v1::RegisterPluginRequest registrationRequest;
-        registrationRequest.set_route_key(routeKey);
         registrationRequest.set_instance_id(instanceId);
         registrationRequest.set_rpc_endpoint(advertisedEndpoint);
         registrationRequest.set_protocol_version(static_cast<std::uint32_t>(protocolVersion));
-        registrationRequest.set_plugin_version(pluginVersion);
-        registrationRequest.set_metadata_digest(contractDigest);
         auto* pluginDescriptorProto = registrationRequest.mutable_plugin_descriptor();
         pluginDescriptorProto->set_plugin_id(pluginId);
         pluginDescriptorProto->set_type(dcp::v1::PLUGIN_TYPE_HOST);
+        pluginDescriptorProto->set_contract_digest(contractDigest);
         for (const auto& algorithm : capabilities) {
             pluginDescriptorProto->mutable_host()->add_capabilities(algorithm);
         }

@@ -243,7 +243,6 @@ TEST(MasterHttpServiceTest, Calculate_LegacyIdRequest)
 
     channel.CallMethod(nullptr, &controller, nullptr, nullptr, nullptr);
     ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
-    EXPECT_EQ(worker.LastRouteKey(), "model/7");
     const auto forwardedPayload = nlohmann::json::parse(worker.LastPayloadJson());
     EXPECT_EQ(forwardedPayload.size(), 1);
     EXPECT_EQ(forwardedPayload.at("freq"), nlohmann::json::array({100, 200}));

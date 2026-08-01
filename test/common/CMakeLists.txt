@@ -29,12 +29,6 @@ dcp_add_gtest(dcp_common_yaml_reader_test
     LIBS dcp::config
 )
 
-dcp_add_gtest(dcp_common_callback_test
-    SOURCES unit/CallbackTest.cpp
-    INCLUDES ${DCP_COMMON_TEST_INCLUDES}
-    LIBS dcp::log
-)
-
 dcp_add_gtest(dcp_common_protocol_v12_contract_test
     SOURCES unit/ProtocolV12ContractTest.cpp
     INCLUDES ${DCP_COMMON_TEST_INCLUDES}

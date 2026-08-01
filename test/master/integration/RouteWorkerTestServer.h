@@ -59,16 +59,15 @@ public:
         snapshotRequest.set_endpoint(Endpoint());
         snapshotRequest.set_worker_instance_id(m_workerInstanceId);
         snapshotRequest.set_revision(1);
-        snapshotRequest.add_supported_route_keys(routeKey);
         snapshotRequest.set_active_tasks(0);
         snapshotRequest.set_max_tasks(4);
         auto* plugin = snapshotRequest.add_plugins();
-        plugin->set_route_key(routeKey);
-        plugin->set_model_info_json("{}");
+        plugin->set_instance_id("test-instance");
         auto* descriptor = plugin->mutable_plugin_descriptor();
         descriptor->set_plugin_id(pluginId);
         descriptor->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
         descriptor->mutable_model()->set_algorithm("test");
+        descriptor->mutable_model()->set_model_info_json("{}");
         dcp::v1::ReportWorkerSnapshotResponse snapshotResponse;
         brpc::Controller snapshotController;
         stub.ReportWorkerSnapshot(&snapshotController, &snapshotRequest, &snapshotResponse, nullptr);
@@ -99,7 +98,7 @@ public:
                    dcp::v1::StartTaskResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        Capture(request->route_key(), request->payload_json());
+        Capture({}, request->payload_json());
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
         response->mutable_status()->set_message("任务已接受");
         ReportSucceeded(*request);
@@ -117,7 +116,7 @@ public:
                        dcp::v1::CalculateTaskResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        Capture(request->route_key(), request->payload_json());
+        Capture({}, request->payload_json());
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
         response->mutable_status()->set_message("计算成功");
         (*response->mutable_result()->mutable_fields())["accepted"].set_bool_value(true);
