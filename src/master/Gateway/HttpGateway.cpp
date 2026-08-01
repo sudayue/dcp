@@ -14,8 +14,8 @@
 #include "Job/JobManager.h"
 #include "Log/Log.h"
 #include "Protocol/ProtocolValidation.h"
-#include "Worker/WorkerDirectory.h"
-#include "Worker/WorkerRouter.h"
+#include "Worker/WorkerService.h"
+#include "Worker/WorkerTaskClient.h"
 
 namespace dcp {
 namespace {
@@ -232,10 +232,11 @@ struct LegacyCalculateResolution
 /**
  * @brief 将旧同步 HTTP 请求转换为 route_key 与插件载荷
  * @param controller brpc 控制器
- * @param modelIndex 当前有效模型索引
+ * @param workerService Worker 状态权威（提供模型索引）
  * @return 转换结果，成功时包含 route_key 和解包后的插件载荷
  */
-LegacyCalculateResolution ParseLegacyCalculateRequest(brpc::Controller* controller, const ModelIndex& modelIndex)
+LegacyCalculateResolution ParseLegacyCalculateRequest(brpc::Controller* controller,
+                                                      const WorkerService& workerService)
 {
     LegacyCalculateResolution resolution;
     const std::string rawBody = controller->request_attachment().to_string();
@@ -277,7 +278,7 @@ LegacyCalculateResolution ParseLegacyCalculateRequest(brpc::Controller* controll
         return resolution;
     }
 
-    const ModelLookupResult lookup = modelIndex.ResolveModel(pluginId);
+    const ModelLookupResult lookup = workerService.ResolveModel(pluginId);
     if (lookup.status == ModelLookupStatus::kNotFound) {
         resolution.errorCode = ErrorCode::kNotFound;
         resolution.errorMessage = "id 对应的 plugin_id 当前不可用";
@@ -346,9 +347,8 @@ void WriteHttpProtoJsonResponse(brpc::Controller* controller, const google::prot
 
 }  // namespace
 
-HttpGateway::HttpGateway(WorkerRouter* workerRouter, JobManager* jobManager,
-                                     WorkerDirectory* workerDirectory)
-    : m_workerRouter(workerRouter), m_jobManager(jobManager), m_workerDirectory(workerDirectory)
+HttpGateway::HttpGateway(WorkerService& workerService, WorkerTaskClient& taskClient, JobManager& jobManager)
+    : m_workerService(workerService), m_taskClient(taskClient), m_jobManager(jobManager)
 {
 }
 
@@ -382,7 +382,7 @@ void HttpGateway::SubmitJob(google::protobuf::RpcController* controller, const d
         }
     }
 
-    const RouteJobStartResult result = m_jobManager->StartJob(routeKey, payloadJson);
+    const RouteJobStartResult result = m_jobManager.StartJob(routeKey, payloadJson);
     WriteOperationStatus(response, brpcController, result.code, result.message);
     response->set_job_id(result.jobId);
     response->set_status(result.code == dcp::v1::OPERATION_CODE_OK ? "PENDING" : "FAILED");
@@ -411,7 +411,7 @@ void HttpGateway::Calculate(google::protobuf::RpcController* controller, const d
             return;
         }
     } else if (isHttp && path == kLegacyCalculatePath) {
-        const LegacyCalculateResolution resolution = ParseLegacyCalculateRequest(brpcController, *m_workerDirectory);
+        const LegacyCalculateResolution resolution = ParseLegacyCalculateRequest(brpcController, m_workerService);
         if (!resolution.ok) {
             WriteError(response, brpcController, resolution.errorCode, resolution.errorMessage);
             WriteHttpProtoJsonResponse(brpcController, *response);
@@ -429,7 +429,31 @@ void HttpGateway::Calculate(google::protobuf::RpcController* controller, const d
         }
     }
 
-    const RouteCalculationResult result = m_workerRouter->Calculate(routeKey, payloadJson);
+    // 选择 Worker 并执行同步计算
+    const nlohmann::json payload = nlohmann::json::parse(payloadJson, nullptr, false);
+    if (!IsValidRouteKey(routeKey) || payload.is_discarded() || !payload.is_object()) {
+        WriteOperationStatus(response, brpcController, dcp::v1::OPERATION_CODE_INVALID_ARGUMENT,
+                             "route_key 或 JSON payload 无效");
+        WriteHttpProtoJsonResponse(brpcController, *response);
+        return;
+    }
+
+    const WorkerRouteSelectionResult selection = m_workerService.SelectWorker(routeKey);
+    if (!selection.target.has_value()) {
+        const bool routeNotFound = selection.status == WorkerRouteSelectionStatus::kNotFound;
+        WriteOperationStatus(response, brpcController,
+                             routeNotFound ? dcp::v1::OPERATION_CODE_NOT_FOUND : dcp::v1::OPERATION_CODE_UNAVAILABLE,
+                             routeNotFound ? "route_key 没有可用 Worker" : "支持 route_key 的 Worker 均已满载");
+        response->set_status("FAILED");
+        WriteHttpProtoJsonResponse(brpcController, *response);
+        return;
+    }
+
+    RouteCalculationDispatchResult result =
+        m_taskClient.CalculateTask(CalculateTaskCommand{*selection.target, routeKey, payloadJson});
+    if (result.failureReason == WorkerCallFailureReason::kInstanceMismatch) {
+        m_workerService.InvalidateSession(*selection.target, "Worker 实例已变更");
+    }
     WriteOperationStatus(response, brpcController, result.code, result.message);
     response->set_status(result.code == dcp::v1::OPERATION_CODE_OK ? "SUCCESS" : "FAILED");
     response->mutable_result()->CopyFrom(result.result);
@@ -463,7 +487,7 @@ void HttpGateway::QueryJob(google::protobuf::RpcController* controller, const dc
             jobId = *queryJobId;
         }
     }
-    const auto record = m_jobManager->GetJob(jobId);
+    const auto record = m_jobManager.GetJob(jobId);
     if (!record.has_value()) {
         WriteOperationStatus(response, brpcController, dcp::v1::OPERATION_CODE_NOT_FOUND, "Job 不存在");
         response->set_found(false);
@@ -489,7 +513,7 @@ void HttpGateway::ListAlgorithms(google::protobuf::RpcController* controller,
     brpc::ClosureGuard doneGuard(done);
     response->set_code(static_cast<int>(ErrorCode::kOk));
     response->set_message("ok");
-    for (const auto& algorithm : m_workerDirectory->ListAlgorithms()) {
+    for (const auto& algorithm : m_workerService.ListAlgorithms()) {
         auto* info = response->add_algorithms();
         info->set_name(algorithm.name);
         info->set_worker_count(algorithm.workerCount);
@@ -506,7 +530,7 @@ void HttpGateway::ListModels(google::protobuf::RpcController* controller,
     brpc::ClosureGuard doneGuard(done);
     response->set_code(static_cast<int>(ErrorCode::kOk));
     response->set_message("ok");
-    for (const auto& model : m_workerDirectory->ListModels()) {
+    for (const auto& model : m_workerService.ListModels()) {
         auto* info = response->add_models();
         info->set_plugin_id(model.pluginId);
         info->set_route_key(model.routeKey);

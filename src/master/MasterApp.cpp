@@ -6,14 +6,14 @@
  *
  * @section master_app_impl_flow 启动流程
  *
- * 1. 构造 MasterApp：保存配置并创建 WorkerDirectory
- * 2. Start()：注册服务，设置 RESTful 路由，启动服务器
+ * 1. 构造 MasterApp：保存配置
+ * 2. Start()：创建组件、注册服务，设置 RESTful 路由，启动服务器
  * 3. RunUntilAskedToQuit()：阻塞等待退出信号
  * 4. Stop()：优雅停止服务器
  *
  * @see MasterApp.h
  * @see dcp::HttpGateway
- * @see dcp::WorkerControlGateway
+ * @see dcp::WorkerReportRpc
  */
 
 #include "MasterApp.h"
@@ -26,47 +26,17 @@
 
 #include "Config/YamlReader.h"
 #include "Job/JobManager.h"
-#include "Job/JobRegistry.h"
 #include "Log/Log.h"
-#include "Worker/WorkerClient.h"
-#include "Worker/WorkerDirectory.h"
-#include "Worker/WorkerRouter.h"
-#include "Worker/WorkerSessionInvalidator.h"
 
 namespace dcp {
 
-/**
- * @brief 构造函数
- */
 MasterApp::MasterApp(const MasterAppOptions& opts) : m_opts(opts) {}
 
-/**
- * @brief 析构函数
- *
- * 停止 Master 服务并释放资源。
- *
- * @note 会调用 Stop() 确保服务已停止
- */
 MasterApp::~MasterApp()
 {
     Stop();
 }
 
-/**
- * @brief 启动 Master 服务
- *
- * 初始化作业模块，分别注册并启动北向服务和 Worker 控制服务。
- *
- * 执行流程：
- * 1. 检查是否已启动（幂等）
- * 2. 注册北向 Gateway 与 Worker 控制 Gateway
- * 3. 配置服务器选项（空闲超时等）
- * 4. 启动服务器监听
- *
- * @return true 表示启动成功，false 表示启动失败（服务已启动或初始化错误）
- * @note 如果服务已经启动，此方法会直接返回 true（幂等操作）
- * @note 失败可能原因：端口被占用、服务注册失败等
- */
 bool MasterApp::Start()
 {
     if (m_started) {
@@ -74,19 +44,12 @@ bool MasterApp::Start()
     }
 
     if (!m_componentsInitialized) {
-        m_workerDirectory = std::make_unique<WorkerDirectory>(m_opts.masterConfig.workerDirectory);
         m_jobRegistry = std::make_unique<JobRegistry>(m_opts.masterConfig.jobRegistry);
-        m_sessionInvalidator = std::make_unique<WorkerSessionInvalidator>(*m_workerDirectory, *m_jobRegistry);
-        m_workerChannelPool = std::make_unique<WorkerChannelPool>(
-            WorkerChannelOptions{m_opts.masterConfig.channel.connectTimeoutMs, m_opts.masterConfig.channel.timeoutMs,
-                                 m_opts.masterConfig.channel.maxRetry});
-        m_workerClient = std::make_unique<WorkerClient>(*m_workerChannelPool);
-        m_workerRouter = std::make_unique<WorkerRouter>(*m_workerDirectory, *m_workerClient, *m_sessionInvalidator);
-        m_jobManager = std::make_unique<JobManager>(*m_jobRegistry, *m_workerRouter, *m_sessionInvalidator);
-        m_httpGateway =
-            std::make_unique<HttpGateway>(m_workerRouter.get(), m_jobManager.get(), m_workerDirectory.get());
-        m_workerControlGateway = std::make_unique<WorkerControlGateway>(m_workerDirectory.get(), m_jobManager.get(),
-                                                                        m_sessionInvalidator.get());
+        m_workerService = std::make_unique<WorkerService>(m_opts.masterConfig.workerService, *m_jobRegistry);
+        m_taskClient = std::make_unique<WorkerTaskClient>(m_opts.masterConfig.channel);
+        m_jobManager = std::make_unique<JobManager>(*m_jobRegistry, *m_workerService, *m_taskClient);
+        m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_taskClient, *m_jobManager);
+        m_workerReportRpc = std::make_unique<WorkerReportRpc>(*m_workerService, *m_jobRegistry);
         m_componentsInitialized = true;
     }
 
@@ -110,7 +73,7 @@ bool MasterApp::Start()
 
     brpc::ServiceOptions workerControlServiceOptions;
     workerControlServiceOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-    if (m_workerControlServer->AddService(m_workerControlGateway.get(), workerControlServiceOptions) != 0) {
+    if (m_workerControlServer->AddService(m_workerReportRpc.get(), workerControlServiceOptions) != 0) {
         ERRLOG("Worker 控制服务注册失败");
         resetServers();
         return false;
@@ -134,8 +97,19 @@ bool MasterApp::Start()
         return false;
     }
 
+    if (!m_workerService->Start()) {
+        ERRLOG("WorkerService 后台过期扫描启动失败");
+        m_httpServer->Stop(0);
+        m_workerControlServer->Stop(0);
+        m_httpServer->Join();
+        m_workerControlServer->Join();
+        resetServers();
+        return false;
+    }
+
     if (!m_jobManager->Start()) {
         ERRLOG("Job 管理器后台扫描启动失败");
+        m_workerService->Stop();
         m_httpServer->Stop(0);
         m_workerControlServer->Stop(0);
         m_httpServer->Join();
@@ -149,17 +123,9 @@ bool MasterApp::Start()
 
 bool MasterApp::IsWorkerRegistered(const std::string& endpoint) const
 {
-    return m_workerDirectory && m_workerDirectory->HasWorker(endpoint);
+    return m_workerService && m_workerService->HasWorker(endpoint);
 }
 
-/**
- * @brief 运行服务直到收到退出信号
- *
- * 阻塞当前线程，持续处理请求直到接收到退出信号（SIGINT/SIGTERM）。
- *
- * @note 必须先调用 Start() 成功后才可调用此方法
- * @see Stop()
- */
 void MasterApp::RunUntilAskedToQuit()
 {
     if (!m_started) {
@@ -168,19 +134,6 @@ void MasterApp::RunUntilAskedToQuit()
     m_httpServer->RunUntilAskedToQuit();
 }
 
-/**
- * @brief 停止 Master 服务
- *
- * 优雅停止 brpc 服务器，等待所有进行中的请求处理完成。
- *
- * 执行流程：
- * 1. 检查是否已启动
- * 2. 调用 Stop(0) 开始停止
- * 3. 调用 Join() 等待所有请求完成
- *
- * @note 多次调用是安全的
- * @see RunUntilAskedToQuit()
- */
 void MasterApp::Stop()
 {
     if (!m_started.exchange(false)) {
@@ -193,15 +146,15 @@ void MasterApp::Stop()
     if (m_jobManager) {
         m_jobManager->Stop();
     }
+    if (m_workerService) {
+        m_workerService->Stop();
+    }
     m_httpGateway.reset();
-    m_workerControlGateway.reset();
+    m_workerReportRpc.reset();
     m_jobManager.reset();
-    m_workerRouter.reset();
-    m_workerClient.reset();
-    m_workerChannelPool.reset();
-    m_sessionInvalidator.reset();
+    m_taskClient.reset();
+    m_workerService.reset();
     m_jobRegistry.reset();
-    m_workerDirectory.reset();
     m_componentsInitialized = false;
     m_httpServer = std::make_unique<brpc::Server>();
     m_workerControlServer = std::make_unique<brpc::Server>();
@@ -217,8 +170,8 @@ MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path)
     reader.Fill("master.channel.connect_timeout_ms", appOptions.masterConfig.channel.connectTimeoutMs);
     reader.Fill("master.channel.timeout_ms", appOptions.masterConfig.channel.timeoutMs);
     reader.Fill("master.channel.max_retry", appOptions.masterConfig.channel.maxRetry);
-    std::int64_t snapshotTtlMs = appOptions.masterConfig.workerDirectory.snapshotTtl.count();
-    std::int64_t firstSnapshotGracePeriodMs = appOptions.masterConfig.workerDirectory.firstSnapshotGracePeriod.count();
+    std::int64_t snapshotTtlMs = appOptions.masterConfig.workerService.snapshotTtl.count();
+    std::int64_t firstSnapshotGracePeriodMs = appOptions.masterConfig.workerService.firstSnapshotGracePeriod.count();
     std::int64_t terminalRetentionMs = appOptions.masterConfig.jobRegistry.terminalRetention.count();
     reader.Fill("master.worker_directory.snapshot_ttl_ms", snapshotTtlMs);
     reader.Fill("master.worker_directory.first_snapshot_grace_period_ms", firstSnapshotGracePeriodMs);
@@ -242,8 +195,8 @@ MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path)
         appOptions.masterConfig.jobRegistry.cleanupBatchSize == 0) {
         throw std::runtime_error("Master 配置值超出允许范围");
     }
-    appOptions.masterConfig.workerDirectory.snapshotTtl = std::chrono::milliseconds(snapshotTtlMs);
-    appOptions.masterConfig.workerDirectory.firstSnapshotGracePeriod =
+    appOptions.masterConfig.workerService.snapshotTtl = std::chrono::milliseconds(snapshotTtlMs);
+    appOptions.masterConfig.workerService.firstSnapshotGracePeriod =
         std::chrono::milliseconds(firstSnapshotGracePeriodMs);
     appOptions.masterConfig.jobRegistry.terminalRetention = std::chrono::milliseconds(terminalRetentionMs);
     return config;

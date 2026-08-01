@@ -24,15 +24,12 @@ target_link_libraries(dcp_master_http_protocol PUBLIC protobuf::libprotobuf)
 add_library(dcp_master_core STATIC
     MasterApp.cpp
     Gateway/HttpGateway.cpp
-    Gateway/WorkerControlGateway.cpp
     Job/JobManager.cpp
     Job/JobRegistry.cpp
     Job/JobTypes.h
-    Scheduler/WorkerChannelPool.cpp
-    Worker/WorkerDirectory.cpp
-    Worker/WorkerClient.cpp
-    Worker/WorkerRouter.cpp
-    Worker/WorkerSessionInvalidator.cpp
+    Worker/WorkerService.cpp
+    Worker/WorkerTaskClient.cpp
+    Worker/WorkerReportRpc.cpp
     Worker/WorkerTypes.h
 )
 

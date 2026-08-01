@@ -1,3 +1,10 @@
+/**
+ * @file WorkerInstanceRoutingTest.cpp
+ * @brief Worker 实例路由集成测试
+ *
+ * 验证当 Worker endpoint 被新实例复用后，绑定旧实例的请求被正确拒绝。
+ */
+
 #include <memory>
 #include <string>
 
@@ -7,10 +14,9 @@
 #include "Plugin/PluginDirectory.h"
 #include "Plugin/PluginClient.h"
 #include "Plugin/PluginService.h"
-#include "Scheduler/WorkerChannelPool.h"
 #include "Task/TaskRpc.h"
 #include "Task/TaskService.h"
-#include "Worker/WorkerClient.h"
+#include "Worker/WorkerTaskClient.h"
 
 namespace dcp {
 namespace {
@@ -26,20 +32,17 @@ protected:
         serverOptions.idle_timeout_sec = -1;
         ASSERT_EQ(0, m_server.Start("127.0.0.1:0", &serverOptions));
 
-        WorkerChannelOptions channelOptions;
-        channelOptions.connectTimeoutMs = 100;
-        channelOptions.timeoutMs = 100;
-        channelOptions.maxRetry = 0;
-        m_channelPool = std::make_unique<WorkerChannelPool>(channelOptions);
-        WorkerClientOptions clientOptions;
+        WorkerTaskClientOptions clientOptions;
+        clientOptions.connectTimeoutMs = 100;
+        clientOptions.timeoutMs = 100;
+        clientOptions.maxRetry = 0;
         clientOptions.getTaskTimeoutMs = 100;
-        m_workerClient = std::make_unique<WorkerClient>(*m_channelPool, clientOptions);
+        m_taskClient = std::make_unique<WorkerTaskClient>(clientOptions);
     }
 
     void TearDown() override
     {
-        m_workerClient.reset();
-        m_channelPool.reset();
+        m_taskClient.reset();
         m_server.Stop(0);
         m_server.Join();
     }
@@ -55,8 +58,7 @@ protected:
     TaskService m_taskService{TaskServiceOptions{}, m_pluginService};
     TaskRpc m_service{&m_taskService, "worker-instance-b"};
     brpc::Server m_server;
-    std::unique_ptr<WorkerChannelPool> m_channelPool;
-    std::unique_ptr<WorkerClient> m_workerClient;
+    std::unique_ptr<WorkerTaskClient> m_taskClient;
 };
 
 TEST_F(WorkerInstanceRoutingTest, ReusedEndpointRejectsRequestsBoundToPreviousWorkerInstance)
@@ -64,16 +66,16 @@ TEST_F(WorkerInstanceRoutingTest, ReusedEndpointRejectsRequestsBoundToPreviousWo
     const WorkerDispatchTarget target = PreviousInstanceTarget();
 
     const RouteJobDispatchResult startResult =
-        m_workerClient->StartTask(StartTaskCommand{target, "job-a", "model/7", "{}"});
+        m_taskClient->StartTask(StartTaskCommand{target, "job-a", "model/7", "{}"});
     EXPECT_EQ(dcp::v1::OPERATION_CODE_UNAVAILABLE, startResult.code);
     EXPECT_EQ("Worker 实例已变更", startResult.message);
 
     const RouteCalculationDispatchResult calculationResult =
-        m_workerClient->CalculateTask(CalculateTaskCommand{target, "model/7", "{}"});
+        m_taskClient->CalculateTask(CalculateTaskCommand{target, "model/7", "{}"});
     EXPECT_EQ(dcp::v1::OPERATION_CODE_UNAVAILABLE, calculationResult.code);
     EXPECT_EQ("Worker 实例已变更", calculationResult.message);
 
-    const RefreshTaskResult refreshResult = m_workerClient->GetTask(GetTaskCommand{target, "job-a"});
+    const RefreshTaskResult refreshResult = m_taskClient->GetTask(GetTaskCommand{target, "job-a"});
     EXPECT_FALSE(refreshResult.fetched);
     EXPECT_EQ(dcp::v1::OPERATION_CODE_UNAVAILABLE, refreshResult.code);
     EXPECT_EQ("Worker 实例已变更", refreshResult.message);

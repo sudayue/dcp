@@ -30,9 +30,9 @@ TEST(MasterConfigTest, BuildsTypedOptionsAndRejectsInvalidPort)
     const MasterProcessConfig config = LoadMasterProcessConfig(path);
     EXPECT_EQ(9000, config.appOptions.port);
     EXPECT_EQ(9001, config.appOptions.workerControlPort);
-    EXPECT_EQ(std::chrono::milliseconds(12000), config.appOptions.masterConfig.workerDirectory.snapshotTtl);
+    EXPECT_EQ(std::chrono::milliseconds(12000), config.appOptions.masterConfig.workerService.snapshotTtl);
     EXPECT_EQ(std::chrono::milliseconds(13000),
-              config.appOptions.masterConfig.workerDirectory.firstSnapshotGracePeriod);
+              config.appOptions.masterConfig.workerService.firstSnapshotGracePeriod);
     EXPECT_EQ(std::chrono::milliseconds(14000), config.appOptions.masterConfig.jobRegistry.terminalRetention);
     EXPECT_EQ(15U, config.appOptions.masterConfig.jobRegistry.maxTerminalJobs);
     EXPECT_EQ(16U, config.appOptions.masterConfig.jobRegistry.maxResultBytesPerJob);

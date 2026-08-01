@@ -19,8 +19,8 @@
 #include <bthread/mutex.h>
 #include <google/protobuf/struct.pb.h>
 
-#include "Worker/WorkerExecutionPort.h"
-#include "Worker/WorkerSession.h"
+#include "Worker/WorkerService.h"
+#include "Worker/WorkerTaskClient.h"
 #include "worker_control.pb.h"
 
 namespace dcp {

@@ -25,10 +25,8 @@
 #include "MasterApp.h"
 #include "PortUtils.h"
 #include "RouteWorkerTestServer.h"
-#include "Scheduler/WorkerChannelPool.h"
-#include "Worker/WorkerClient.h"
-#include "Worker/WorkerDirectory.h"
-#include "Worker/WorkerRouter.h"
+#include "Worker/WorkerService.h"
+#include "Worker/WorkerTaskClient.h"
 
 namespace {
 
@@ -381,13 +379,11 @@ TEST(MasterHttpServiceTest, QueryJob_NotFound)
 
 TEST(MasterHttpServiceTest, QueryJob_InvalidJsonReturnsErrorBody)
 {
-    dcp::WorkerDirectory directory;
-    dcp::WorkerChannelPool channelPool(dcp::WorkerChannelOptions{});
-    dcp::WorkerClient workerClient(channelPool);
-    dcp::WorkerRouter workerRouter(directory, workerClient);
     dcp::JobRegistry jobRegistry;
-    dcp::JobManager jobManager(jobRegistry, workerRouter);
-    dcp::HttpGateway gateway(&workerRouter, &jobManager, &directory);
+    dcp::WorkerService workerService({}, jobRegistry);
+    dcp::WorkerTaskClient taskClient;
+    dcp::JobManager jobManager(jobRegistry, workerService, taskClient);
+    dcp::HttpGateway gateway(workerService, taskClient, jobManager);
     brpc::Controller cntl;
     cntl.http_request().uri() = "/api/dcp/v1/jobs/status?job_id=job-a";
     cntl.http_request().set_method(brpc::HTTP_METHOD_GET);

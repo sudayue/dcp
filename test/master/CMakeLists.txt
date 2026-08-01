@@ -1,11 +1,12 @@
 # Master 模块测试构建配置
-# 测试 Master 配置、Worker 目录、路由作业、HTTP 和高可用场景。
+# 测试 Master 配置、Worker 状态权威、任务客户端、路由作业、HTTP 和高可用场景。
 
 set(DCP_MASTER_TEST_INCLUDES
     ${PROJECT_SOURCE_DIR}/src/common
     ${PROJECT_SOURCE_DIR}/src/master
     ${PROJECT_SOURCE_DIR}/src/worker
     ${PROJECT_SOURCE_DIR}/test/common/integration
+    ${PROJECT_SOURCE_DIR}/test/master
     ${PROJECT_SOURCE_DIR}/test/master/integration
 )
 
@@ -29,14 +30,8 @@ dcp_add_gtest(dcp_master_config_test
     LIBS ${DCP_MASTER_TEST_LIBS} dcp::config
 )
 
-dcp_add_gtest(dcp_master_channel_manager_test
-    SOURCES unit/WorkerChannelPoolTest.cpp
-    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS ${DCP_MASTER_TEST_LIBS}
-)
-
-dcp_add_gtest(dcp_master_worker_client_test
-    SOURCES unit/WorkerClientTest.cpp
+dcp_add_gtest(dcp_master_worker_task_client_test
+    SOURCES unit/WorkerTaskClientTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
@@ -47,8 +42,8 @@ dcp_add_gtest(dcp_master_worker_instance_routing_test
     LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp::brpc dcp::protocol
 )
 
-dcp_add_gtest(dcp_master_worker_directory_test
-    SOURCES unit/WorkerDirectoryTest.cpp
+dcp_add_gtest(dcp_master_worker_service_test
+    SOURCES unit/WorkerServiceTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
@@ -59,20 +54,14 @@ dcp_add_gtest(dcp_master_job_registry_test
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
 
-dcp_add_gtest(dcp_master_worker_router_test
-    SOURCES unit/WorkerRouterTest.cpp
-    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS ${DCP_MASTER_TEST_LIBS}
-)
-
 dcp_add_gtest(dcp_master_job_manager_test
     SOURCES unit/JobManagerTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
 
-dcp_add_gtest(dcp_master_worker_control_gateway_test
-    SOURCES unit/WorkerControlGatewayTest.cpp
+dcp_add_gtest(dcp_master_worker_report_rpc_test
+    SOURCES unit/WorkerReportRpcTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
@@ -123,14 +112,12 @@ dcp_add_gtest(dcp_master_worker_types_test
 
 message(STATUS "Master module tests configured:")
 message(STATUS "  - dcp_master_config_test (unit)")
-message(STATUS "  - dcp_master_channel_manager_test (unit)")
-message(STATUS "  - dcp_master_worker_client_test (unit)")
+message(STATUS "  - dcp_master_worker_task_client_test (unit)")
 message(STATUS "  - dcp_master_worker_instance_routing_test (integration)")
-message(STATUS "  - dcp_master_worker_directory_test (unit)")
+message(STATUS "  - dcp_master_worker_service_test (unit)")
 message(STATUS "  - dcp_master_job_registry_test (unit)")
-message(STATUS "  - dcp_master_worker_router_test (unit)")
 message(STATUS "  - dcp_master_job_manager_test (unit)")
-message(STATUS "  - dcp_master_worker_control_gateway_test (unit)")
+message(STATUS "  - dcp_master_worker_report_rpc_test (unit)")
 message(STATUS "  - dcp_master_ha_config_test (unit)")
 message(STATUS "  - dcp_master_http_service_test (integration)")
 message(STATUS "  - dcp_master_end_to_end_test (system)")

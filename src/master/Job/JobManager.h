@@ -18,11 +18,10 @@
 #include <bthread/mutex.h>
 
 #include "JobRegistry.h"
-#include "Worker/WorkerRouter.h"
+#include "Worker/WorkerService.h"
+#include "Worker/WorkerTaskClient.h"
 
 namespace dcp {
-
-class WorkerSessionInvalidator;
 
 /** @brief 创建异步 Job 的结果 */
 struct RouteJobStartResult
@@ -39,24 +38,20 @@ using JobIdGenerator = std::function<std::string()>;
 class JobManager
 {
 public:
-    /** @brief 构造 Job 管理器；注册表和路由器必须在本对象生命周期内保持有效 */
-    JobManager(JobRegistry& jobRegistry, WorkerRouter& workerRouter,
-               std::chrono::milliseconds sweepInterval = std::chrono::milliseconds(1000),
-               std::chrono::milliseconds refreshStaleThreshold = std::chrono::milliseconds(2000),
-               JobIdGenerator jobIdGenerator = {});
     /**
-     * @brief 构造带 Session 物理回收能力的生产 Job 管理器
+     * @brief 构造 Job 管理器
      * @param jobRegistry Job 投影注册表
-     * @param workerRouter Worker 路由器
-     * @param sessionInvalidator Session 失效编排器
+     * @param workerService Worker 状态权威
+     * @param taskClient Worker 任务 RPC 客户端
      * @param sweepInterval 周期维护间隔
      * @param refreshStaleThreshold 查询触发主动刷新的陈旧阈值
      * @param jobIdGenerator 可选 Job ID 生成器
      */
-    JobManager(JobRegistry& jobRegistry, WorkerRouter& workerRouter, WorkerSessionInvalidator& sessionInvalidator,
+    JobManager(JobRegistry& jobRegistry, WorkerService& workerService, WorkerTaskClient& taskClient,
                std::chrono::milliseconds sweepInterval = std::chrono::milliseconds(1000),
                std::chrono::milliseconds refreshStaleThreshold = std::chrono::milliseconds(2000),
                JobIdGenerator jobIdGenerator = {});
+
     /** @brief 停止后台扫描并释放管理器 */
     ~JobManager();
 
@@ -95,12 +90,19 @@ private:
     /** @brief 有限次生成 Job ID，直到成功创建无 Worker 绑定的失败记录 */
     std::optional<std::string> CreateFailedJob(const std::string& routeKey, const std::string& errorMessage);
 
+    /**
+     * @brief 仅在 Worker 明确报告实例不匹配时收敛目标 Session
+     * @param failureReason Worker 调用的结构化失败原因
+     * @param target 本次调用固定绑定的 Worker Session
+     */
+    void InvalidateOnInstanceMismatch(WorkerCallFailureReason failureReason, const WorkerDispatchTarget& target);
+
     static bool IsTerminal(dcp::v1::JobState state);
     static void* SweepRoutine(void* argument);
 
     JobRegistry& m_jobRegistry;
-    WorkerRouter& m_workerRouter;
-    WorkerSessionInvalidator* m_sessionInvalidator = nullptr;
+    WorkerService& m_workerService;
+    WorkerTaskClient& m_taskClient;
     std::chrono::milliseconds m_sweepInterval;
     std::chrono::milliseconds m_refreshStaleThreshold;
     JobIdGenerator m_jobIdGenerator;

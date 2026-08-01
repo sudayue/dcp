@@ -6,14 +6,14 @@
 #ifndef DCP_STANDALONE_STANDALONE_WORKER_EXECUTION_H
 #define DCP_STANDALONE_STANDALONE_WORKER_EXECUTION_H
 
-#include "Worker/WorkerExecutionPort.h"
+#include "Worker/WorkerTaskClient.h"
 
 namespace dcp {
 
 class TaskService;
 
 /** @brief 将统一 Worker 执行接口映射到进程内 TaskService */
-class StandaloneWorkerExecution final : public WorkerExecutionPort
+class StandaloneWorkerExecution final : public WorkerTaskClient
 {
 public:
     /**

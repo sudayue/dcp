@@ -2,13 +2,13 @@
  * @file StandaloneApp.h
  * @brief 单机模式应用（统一架构）
  *
- * 复用 Master 的 WorkerRouter/JobManager 与 TaskService，实现本地执行与查询。
+ * 复用 Master 的 WorkerService/JobManager 与 TaskService，实现本地执行与查询。
  *
  * @section standalone_unified 统一架构
  *
  * StandaloneApp 本质上是 Master + Worker 同进程组合：
- * - 复用 WorkerRouter 与 JobManager 的同步、异步路由语义
- * - 通过进程内回调将路由请求交给 TaskService
+ * - 复用 WorkerService 与 JobManager 的同步、异步路由语义
+ * - 通过进程内 StandaloneWorkerExecution（继承 WorkerTaskClient）将调用交给 TaskService
  * - 插件通过 RegisterPlugin RPC 自注册到 PluginService
  *
  * StandaloneApp 唯一持有各组件，并保证进程内 Adapter 和事件回调存续期间 PluginService 与 TaskService 有效。
@@ -50,16 +50,14 @@ class PluginService;
 class PluginRegistrationRpc;
 class StandaloneWorkerExecution;
 class TaskService;
-class WorkerDirectory;
-class WorkerRouter;
-class WorkerSessionInvalidator;
+class WorkerService;
 
 /**
  * @class StandaloneApp
  * @brief 单机模式应用管理器
  *
  * 管理单机模式进程的完整生命周期。
- * 内部组合 WorkerRouter、JobManager 与 TaskService 实现本地执行。
+ * 内部组合 WorkerService、JobManager 与 TaskService 实现本地执行。
  */
 class StandaloneApp
 {
@@ -106,7 +104,7 @@ public:
      *
      * 执行流程：
      * 1. 幂等检查：避免重复启动
-     * 2. 创建 WorkerRouter、JobManager 并连接本地 TaskService
+     * 2. 创建 WorkerService、JobManager 并连接本地 TaskService
      * 3. 启动 HTTP/RPC Server
      *
      * @return true 启动成功，false 启动失败
@@ -142,16 +140,14 @@ public:
 private:
     Options m_options;
     std::atomic<bool> m_started{false};
-    std::unique_ptr<WorkerDirectory> m_workerDirectory;
     std::unique_ptr<JobRegistry> m_jobRegistry;
-    std::unique_ptr<WorkerSessionInvalidator> m_sessionInvalidator;
+    std::unique_ptr<WorkerService> m_workerService;
     std::unique_ptr<PluginDirectory> m_pluginDirectory;
     std::unique_ptr<PluginClient> m_pluginClient;
     std::unique_ptr<PluginService> m_pluginService;
     std::unique_ptr<PluginRegistrationRpc> m_registrationRpc;
     std::unique_ptr<TaskService> m_taskService;
     std::unique_ptr<StandaloneWorkerExecution> m_workerExecution;
-    std::unique_ptr<WorkerRouter> m_workerRouter;
     std::unique_ptr<JobManager> m_jobManager;
     std::unique_ptr<HttpGateway> m_httpGateway;
     std::unique_ptr<brpc::Server> m_server;

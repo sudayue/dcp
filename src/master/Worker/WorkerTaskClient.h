@@ -1,26 +1,29 @@
 /**
- * @file WorkerExecutionPort.h
- * @brief Master 调用 Worker 执行能力的统一接口
+ * @file WorkerTaskClient.h
+ * @brief Master→Worker 具体 RPC 客户端
+ *
+ * 收敛原 WorkerClient、WorkerChannelPool 和 WorkerExecutionPort 为单一具体类。
+ * 管理按 endpoint 缓存的直连 Channel，并提供 StartTask/CalculateTask/GetTask 远程调用。
  */
 
-#ifndef DCP_MASTER_WORKER_WORKER_EXECUTION_PORT_H
-#define DCP_MASTER_WORKER_WORKER_EXECUTION_PORT_H
+#ifndef DCP_MASTER_WORKER_WORKER_TASK_CLIENT_H
+#define DCP_MASTER_WORKER_WORKER_TASK_CLIENT_H
 
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <unordered_map>
 
+#include <brpc/channel.h>
+#include <bthread/mutex.h>
 #include <google/protobuf/struct.pb.h>
 
+#include "Worker/WorkerService.h"
 #include "worker_execution.pb.h"
 
 namespace dcp {
 
-/** @brief 一次 Worker 调用的固定目标 */
-struct WorkerDispatchTarget
-{
-    std::string endpoint;
-    std::string workerInstanceId;
-};
+// ==================== 调用命令与结果类型 ====================
 
 /** @brief 异步任务分发命令 */
 struct StartTaskCommand
@@ -120,22 +123,56 @@ struct RefreshTaskResult
     WorkerCallFailureReason failureReason = WorkerCallFailureReason::kUnavailable;
 };
 
-/** @brief 隔离远程 RPC 和 Standalone 进程内执行的 Worker 调用接口 */
-class WorkerExecutionPort
+// ==================== WorkerTaskClient 配置与实现 ====================
+
+inline constexpr int kDefaultWorkerConnectTimeoutMs = 3000;
+inline constexpr int kDefaultWorkerTimeoutMs = 120000;
+inline constexpr int kDefaultWorkerMaxRetry = 3;
+inline constexpr int kDefaultGetTaskTimeoutMs = 1000;
+
+/** @brief WorkerTaskClient 配置选项 */
+struct WorkerTaskClientOptions
+{
+    int connectTimeoutMs = kDefaultWorkerConnectTimeoutMs;
+    int timeoutMs = kDefaultWorkerTimeoutMs;
+    int maxRetry = kDefaultWorkerMaxRetry;
+    int getTaskTimeoutMs = kDefaultGetTaskTimeoutMs;
+};
+
+/**
+ * @brief Master→Worker 具体 RPC 客户端
+ *
+ * 管理按 endpoint 缓存的直连 Channel，提供 StartTask/CalculateTask/GetTask 远程调用。
+ * 测试使用本地 fake Worker RPC 服务器验证，不设抽象接口。
+ * Standalone 模式通过继承覆写三个调用方法实现进程内执行。
+ */
+class WorkerTaskClient
 {
 public:
-    virtual ~WorkerExecutionPort() = default;
+    explicit WorkerTaskClient(const WorkerTaskClientOptions& options = WorkerTaskClientOptions());
+    virtual ~WorkerTaskClient() = default;
+
+    WorkerTaskClient(const WorkerTaskClient&) = delete;
+    WorkerTaskClient& operator=(const WorkerTaskClient&) = delete;
 
     /** @brief 将异步任务发送到固定 Worker */
-    virtual RouteJobDispatchResult StartTask(const StartTaskCommand& command) = 0;
+    virtual RouteJobDispatchResult StartTask(const StartTaskCommand& command);
 
     /** @brief 在固定 Worker 执行同步计算 */
-    virtual RouteCalculationDispatchResult CalculateTask(const CalculateTaskCommand& command) = 0;
+    virtual RouteCalculationDispatchResult CalculateTask(const CalculateTaskCommand& command);
 
     /** @brief 从固定 Worker 查询任务快照 */
-    virtual RefreshTaskResult GetTask(const GetTaskCommand& command) = 0;
+    virtual RefreshTaskResult GetTask(const GetTaskCommand& command);
+
+private:
+    /** @brief 获取或创建到指定 Worker endpoint 的直连 Channel */
+    brpc::Channel* GetChannel(const std::string& endpoint);
+
+    WorkerTaskClientOptions m_options;
+    bthread::Mutex m_mutex;
+    std::unordered_map<std::string, std::unique_ptr<brpc::Channel>> m_endpointChannels;
 };
 
 }  // namespace dcp
 
-#endif  // DCP_MASTER_WORKER_WORKER_EXECUTION_PORT_H
+#endif  // DCP_MASTER_WORKER_WORKER_TASK_CLIENT_H

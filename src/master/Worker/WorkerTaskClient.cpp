@@ -1,24 +1,53 @@
 /**
- * @file WorkerClient.cpp
- * @brief 远程 Worker 执行 Adapter 实现
+ * @file WorkerTaskClient.cpp
+ * @brief Master→Worker 具体 RPC 客户端实现
  */
 
-#include "WorkerClient.h"
+#include "WorkerTaskClient.h"
+
+#include <memory>
+#include <mutex>
 
 #include <brpc/controller.h>
 
-#include "worker_execution.pb.h"
+#include "Log/Log.h"
 
 namespace dcp {
 
-WorkerClient::WorkerClient(WorkerChannelPool& channelPool, const WorkerClientOptions& options)
-    : m_channelPool(channelPool), m_options(options)
+WorkerTaskClient::WorkerTaskClient(const WorkerTaskClientOptions& options) : m_options(options) {}
+
+brpc::Channel* WorkerTaskClient::GetChannel(const std::string& endpoint)
 {
+    if (endpoint.empty()) {
+        return nullptr;
+    }
+
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    auto channelIterator = m_endpointChannels.find(endpoint);
+    if (channelIterator != m_endpointChannels.end()) {
+        return channelIterator->second.get();
+    }
+
+    auto channel = std::make_unique<brpc::Channel>();
+    brpc::ChannelOptions channelOptions;
+    channelOptions.connection_type = brpc::CONNECTION_TYPE_POOLED;
+    channelOptions.hc_option.health_check_path = "/health";
+    channelOptions.enable_circuit_breaker = true;
+    channelOptions.connect_timeout_ms = m_options.connectTimeoutMs;
+    channelOptions.timeout_ms = m_options.timeoutMs;
+    channelOptions.max_retry = m_options.maxRetry;
+    if (channel->Init(endpoint.c_str(), &channelOptions) != 0) {
+        ERRLOG("无法初始化 Worker 直连 Channel: endpoint=%s", endpoint.c_str());
+        return nullptr;
+    }
+    brpc::Channel* result = channel.get();
+    m_endpointChannels.emplace(endpoint, std::move(channel));
+    return result;
 }
 
-RouteJobDispatchResult WorkerClient::StartTask(const StartTaskCommand& command)
+RouteJobDispatchResult WorkerTaskClient::StartTask(const StartTaskCommand& command)
 {
-    brpc::Channel* channel = m_channelPool.GetChannel(command.target.endpoint);
+    brpc::Channel* channel = GetChannel(command.target.endpoint);
     if (channel == nullptr) {
         return {dcp::v1::OPERATION_CODE_UNAVAILABLE, "无法连接选定的 Worker",
                 WorkerCallFailureReason::kTransportFailure};
@@ -41,9 +70,9 @@ RouteJobDispatchResult WorkerClient::StartTask(const StartTaskCommand& command)
             MapWorkerCallFailureReason(response.failure_reason(), response.status().code())};
 }
 
-RouteCalculationDispatchResult WorkerClient::CalculateTask(const CalculateTaskCommand& command)
+RouteCalculationDispatchResult WorkerTaskClient::CalculateTask(const CalculateTaskCommand& command)
 {
-    brpc::Channel* channel = m_channelPool.GetChannel(command.target.endpoint);
+    brpc::Channel* channel = GetChannel(command.target.endpoint);
     if (channel == nullptr) {
         return {dcp::v1::OPERATION_CODE_UNAVAILABLE,
                 "无法连接选定的 Worker",
@@ -74,10 +103,10 @@ RouteCalculationDispatchResult WorkerClient::CalculateTask(const CalculateTaskCo
     return result;
 }
 
-RefreshTaskResult WorkerClient::GetTask(const GetTaskCommand& command)
+RefreshTaskResult WorkerTaskClient::GetTask(const GetTaskCommand& command)
 {
     RefreshTaskResult result;
-    brpc::Channel* channel = m_channelPool.GetChannel(command.target.endpoint);
+    brpc::Channel* channel = GetChannel(command.target.endpoint);
     if (channel == nullptr) {
         result.code = dcp::v1::OPERATION_CODE_UNAVAILABLE;
         result.message = "无法连接选定的 Worker";

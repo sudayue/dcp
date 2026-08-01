@@ -16,7 +16,6 @@
 
 #include "Identity/Uuid.h"
 #include "Protocol/ProtocolValidation.h"
-#include "Worker/WorkerSessionInvalidator.h"
 
 namespace dcp {
 namespace {
@@ -26,22 +25,12 @@ constexpr std::size_t kMaximumJobIdGenerationAttempts = 3;
 
 }  // namespace
 
-JobManager::JobManager(JobRegistry& jobRegistry, WorkerRouter& workerRouter, std::chrono::milliseconds sweepInterval,
-                       std::chrono::milliseconds refreshStaleThreshold, JobIdGenerator jobIdGenerator)
+JobManager::JobManager(JobRegistry& jobRegistry, WorkerService& workerService, WorkerTaskClient& taskClient,
+                       std::chrono::milliseconds sweepInterval, std::chrono::milliseconds refreshStaleThreshold,
+                       JobIdGenerator jobIdGenerator)
     : m_jobRegistry(jobRegistry),
-      m_workerRouter(workerRouter),
-      m_sweepInterval(std::clamp(sweepInterval, std::chrono::milliseconds(1), kMaximumSweepInterval)),
-      m_refreshStaleThreshold(std::max(std::chrono::milliseconds(0), refreshStaleThreshold)),
-      m_jobIdGenerator(jobIdGenerator ? std::move(jobIdGenerator) : JobIdGenerator([]() { return GenerateUuidV4(); }))
-{
-}
-
-JobManager::JobManager(JobRegistry& jobRegistry, WorkerRouter& workerRouter,
-                       WorkerSessionInvalidator& sessionInvalidator, std::chrono::milliseconds sweepInterval,
-                       std::chrono::milliseconds refreshStaleThreshold, JobIdGenerator jobIdGenerator)
-    : m_jobRegistry(jobRegistry),
-      m_workerRouter(workerRouter),
-      m_sessionInvalidator(&sessionInvalidator),
+      m_workerService(workerService),
+      m_taskClient(taskClient),
       m_sweepInterval(std::clamp(sweepInterval, std::chrono::milliseconds(1), kMaximumSweepInterval)),
       m_refreshStaleThreshold(std::max(std::chrono::milliseconds(0), refreshStaleThreshold)),
       m_jobIdGenerator(jobIdGenerator ? std::move(jobIdGenerator) : JobIdGenerator([]() { return GenerateUuidV4(); }))
@@ -60,7 +49,7 @@ RouteJobStartResult JobManager::StartJob(const std::string& routeKey, const std:
         return {dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "route_key 或 JSON payload 无效", ""};
     }
 
-    const WorkerRouteSelectionResult selection = m_workerRouter.ResolveRoute(routeKey);
+    const WorkerRouteSelectionResult selection = m_workerService.SelectWorker(routeKey);
     if (!selection.target.has_value()) {
         const bool routeNotFound = selection.status == WorkerRouteSelectionStatus::kNotFound;
         const dcp::v1::OperationCode errorCode =
@@ -80,8 +69,9 @@ RouteJobStartResult JobManager::StartJob(const std::string& routeKey, const std:
     }
 
     const RouteJobDispatchResult dispatchResult =
-        m_workerRouter.StartTask(*selection.target, *jobId, routeKey, payloadJson);
+        m_taskClient.StartTask(StartTaskCommand{*selection.target, *jobId, routeKey, payloadJson});
     if (dispatchResult.code != dcp::v1::OPERATION_CODE_OK) {
+        InvalidateOnInstanceMismatch(dispatchResult.failureReason, *selection.target);
         m_jobRegistry.ApplyDispatchFailure(*jobId, dispatchResult.message);
         return {dispatchResult.code, dispatchResult.message, *jobId};
     }
@@ -124,12 +114,13 @@ std::optional<MasterJobRecord> JobManager::GetJob(const std::string& jobId)
     }
 
     const WorkerDispatchTarget target{current->workerEndpoint, current->workerInstanceId};
-    if (!m_workerRouter.IsWorkerAvailable(target)) {
+    if (!m_workerService.IsWorkerAvailable(target.endpoint, target.workerInstanceId)) {
         m_jobRegistry.FailJobsForWorker(target.endpoint, target.workerInstanceId, "绑定 Worker 已失效或快照过期");
         return m_jobRegistry.FindJob(jobId);
     }
 
-    const RefreshTaskResult refreshResult = m_workerRouter.GetTask(target, jobId);
+    const RefreshTaskResult refreshResult = m_taskClient.GetTask(GetTaskCommand{target, jobId});
+    InvalidateOnInstanceMismatch(refreshResult.failureReason, target);
     if (refreshResult.code == dcp::v1::OPERATION_CODE_UNAVAILABLE) {
         const std::string errorMessage =
             refreshResult.message.empty() ? "绑定 Worker 实例已变更" : refreshResult.message;
@@ -150,7 +141,8 @@ std::size_t JobManager::JobCount() const
 JobEventApplyResult JobManager::ApplyEvent(const dcp::v1::ReportJobEventRequest& request)
 {
     const WorkerDispatchTarget target{request.endpoint(), request.worker_instance_id()};
-    return m_jobRegistry.ApplyWorkerEvent(request, m_workerRouter.IsWorkerAvailable(target));
+    return m_jobRegistry.ApplyWorkerEvent(request, m_workerService.IsWorkerAvailable(target.endpoint,
+                                                                                     target.workerInstanceId));
 }
 
 void JobManager::FailJobsForWorker(const std::string& endpoint, const std::string& workerInstanceId,
@@ -161,20 +153,8 @@ void JobManager::FailJobsForWorker(const std::string& endpoint, const std::strin
 
 void JobManager::SweepUnavailableWorkers()
 {
-    if (m_sessionInvalidator != nullptr) {
-        m_sessionInvalidator->ExpireSessions();
-        m_jobRegistry.CleanupTerminalJobs();
-        return;
-    }
-
-    const WorkerSessionSet activeSessions = m_jobRegistry.ListActiveWorkerSessions();
-    WorkerSessionSet unavailableSessions;
-    for (const auto& session : activeSessions) {
-        if (!m_workerRouter.IsWorkerAvailable({session.endpoint, session.instanceId})) {
-            unavailableSessions.insert(session);
-        }
-    }
-    m_jobRegistry.FailJobsForWorkers(unavailableSessions, "绑定 Worker 已失效或快照过期");
+    m_workerService.ExpireSessions();
+    m_jobRegistry.CleanupTerminalJobs();
 }
 
 bool JobManager::Start()
@@ -206,6 +186,14 @@ void JobManager::Stop()
     m_waitCondition.notify_all();
     bthread_join(m_sweepBthread, nullptr);
     m_sweepStarted = false;
+}
+
+void JobManager::InvalidateOnInstanceMismatch(WorkerCallFailureReason failureReason,
+                                              const WorkerDispatchTarget& target)
+{
+    if (failureReason == WorkerCallFailureReason::kInstanceMismatch) {
+        m_workerService.InvalidateSession(target, "Worker 实例已变更");
+    }
 }
 
 bool JobManager::IsTerminal(dcp::v1::JobState state)

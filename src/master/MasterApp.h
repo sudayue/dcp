@@ -2,14 +2,15 @@
  * @file MasterApp.h
  * @brief Master 进程生命周期管理头文件
  *
- * 负责 Master 进程的启动、运行和停止，装配 Worker 路由、Job 管理、两个 Gateway 和两个 brpc::Server。
+ * 负责 Master 进程的启动、运行和停止，装配 WorkerService、WorkerTaskClient、
+ * WorkerReportRpc、HttpGateway、JobManager 和两个 brpc::Server。
  * 是 Master 进程的顶层管理类。
  *
  * @section master_app_design 设计原理
  *
  * MasterApp 采用 RAII 模式管理资源：
- * - 构造时保存配置并创建 WorkerDirectory
- * - Start() 注册服务并启动服务器
+ * - 构造时保存配置
+ * - Start() 创建组件、注册服务并启动服务器
  * - RunUntilAskedToQuit() 阻塞等待退出信号
  * - Stop() 优雅停止服务器
  * - 析构时自动调用 Stop()
@@ -39,18 +40,15 @@
 #include <brpc/server.h>
 
 #include "Gateway/HttpGateway.h"
-#include "Gateway/WorkerControlGateway.h"
 #include "Job/JobRegistry.h"
 #include "Log/LogConfig.h"
-#include "Scheduler/WorkerChannelPool.h"
-#include "Worker/WorkerDirectory.h"
+#include "Worker/WorkerReportRpc.h"
+#include "Worker/WorkerService.h"
+#include "Worker/WorkerTaskClient.h"
 
 namespace dcp {
 
 class JobManager;
-class WorkerClient;
-class WorkerRouter;
-class WorkerSessionInvalidator;
 
 inline constexpr int kDefaultMasterHttpPort = 8710;
 inline constexpr int kDefaultMasterControlPort = 8711;
@@ -58,8 +56,8 @@ inline constexpr int kDefaultMasterControlPort = 8711;
 /** @brief Master 分布式装配配置 */
 struct MasterInitConfig
 {
-    WorkerChannelOptions channel;
-    WorkerDirectoryOptions workerDirectory;
+    WorkerTaskClientOptions channel;
+    WorkerServiceOptions workerService;
     JobRegistryOptions jobRegistry;
 };
 
@@ -96,8 +94,8 @@ MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path);
  *
  * 管理 Master 进程的完整生命周期，包括：
  * - HttpGateway 与北向 Server
- * - WorkerControlGateway 与南向 Server
- * - WorkerRouter 与 JobManager 路由作业模块
+ * - WorkerReportRpc 与南向 Server
+ * - WorkerService + WorkerTaskClient + JobManager 路由作业模块
  *
  * @section master_app_usage 使用示例
  *
@@ -168,15 +166,12 @@ private:
     MasterAppOptions m_opts;             ///< 启动配置
     std::atomic<bool> m_started{false};  ///< 启动状态标志
     bool m_componentsInitialized{false};
-    std::unique_ptr<WorkerDirectory> m_workerDirectory;
     std::unique_ptr<JobRegistry> m_jobRegistry;
-    std::unique_ptr<WorkerSessionInvalidator> m_sessionInvalidator;
-    std::unique_ptr<WorkerChannelPool> m_workerChannelPool;
-    std::unique_ptr<WorkerClient> m_workerClient;
-    std::unique_ptr<WorkerRouter> m_workerRouter;
+    std::unique_ptr<WorkerService> m_workerService;
+    std::unique_ptr<WorkerTaskClient> m_taskClient;
     std::unique_ptr<JobManager> m_jobManager;
     std::unique_ptr<HttpGateway> m_httpGateway;
-    std::unique_ptr<WorkerControlGateway> m_workerControlGateway;
+    std::unique_ptr<WorkerReportRpc> m_workerReportRpc;
     std::unique_ptr<brpc::Server> m_httpServer = std::make_unique<brpc::Server>();           ///< 北向服务器
     std::unique_ptr<brpc::Server> m_workerControlServer = std::make_unique<brpc::Server>();  ///< Worker 控制服务器
 };

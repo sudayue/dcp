@@ -17,8 +17,7 @@
 #include "Protocol/StructJson.h"
 #include "StandaloneApp.h"
 #include "StandaloneWorkerExecution.h"
-#include "Worker/WorkerDirectory.h"
-#include "Worker/WorkerRouter.h"
+#include "Worker/WorkerService.h"
 #include "Task/TaskService.h"
 #include "plugin_runtime.pb.h"
 #include "plugins/PluginConstants.h"
@@ -45,35 +44,43 @@ dcp::v1::JobState MapToProtoJobState(TaskExecutionState state)
 
 TEST(StandaloneWorkerExecutionTest, LocalWorkerSnapshotDoesNotExpire)
 {
-    WorkerDirectory directory(kStandaloneWorkerSnapshotTtl);
-    directory.RegisterWorker("standalone-local", "standalone-instance");
+    JobRegistry registry;
+    WorkerServiceOptions options;
+    options.snapshotTtl = kStandaloneWorkerSnapshotTtl;
+    options.firstSnapshotGracePeriod = kStandaloneWorkerSnapshotTtl;
+    WorkerService workerService(std::move(options), registry);
+    workerService.RegisterWorker("standalone-local", "standalone-instance");
     WorkerPluginSnapshot snapshot;
     snapshot.endpoint = "standalone-local";
     snapshot.workerInstanceId = "standalone-instance";
     snapshot.revision = 1;
     snapshot.supportedRouteKeys.push_back("model/7");
     snapshot.maxTasks = 4;
-    ASSERT_TRUE(directory.ApplySnapshot(snapshot).IsAccepted());
+    ASSERT_TRUE(workerService.ApplySnapshot(snapshot).IsAccepted());
 
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
 
-    EXPECT_TRUE(directory.IsWorkerAvailable("standalone-local", "standalone-instance"));
-    const WorkerRouteSelectionResult selection = directory.SelectRouteForTask("model/7");
+    EXPECT_TRUE(workerService.IsWorkerAvailable("standalone-local", "standalone-instance"));
+    const WorkerRouteSelectionResult selection = workerService.SelectWorker("model/7");
     EXPECT_EQ(WorkerRouteSelectionStatus::kReady, selection.status);
     ASSERT_TRUE(selection.target.has_value());
 }
 
 TEST(StandaloneWorkerExecutionTest, LocalWorkerJobIsNotFailedBySnapshotTtl)
 {
-    WorkerDirectory directory(kStandaloneWorkerSnapshotTtl);
-    directory.RegisterWorker("standalone-local", "standalone-instance");
+    JobRegistry registry;
+    WorkerServiceOptions options;
+    options.snapshotTtl = kStandaloneWorkerSnapshotTtl;
+    options.firstSnapshotGracePeriod = kStandaloneWorkerSnapshotTtl;
+    WorkerService workerService(std::move(options), registry);
+    workerService.RegisterWorker("standalone-local", "standalone-instance");
     WorkerPluginSnapshot snapshot;
     snapshot.endpoint = "standalone-local";
     snapshot.workerInstanceId = "standalone-instance";
     snapshot.revision = 1;
     snapshot.supportedRouteKeys.push_back("model/7");
     snapshot.maxTasks = 4;
-    ASSERT_TRUE(directory.ApplySnapshot(snapshot).IsAccepted());
+    ASSERT_TRUE(workerService.ApplySnapshot(snapshot).IsAccepted());
     PluginDirectory pluginDirectory;
     PluginClient pluginClient;
     PluginServiceOptions serviceOptions;
@@ -81,15 +88,13 @@ TEST(StandaloneWorkerExecutionTest, LocalWorkerJobIsNotFailedBySnapshotTtl)
     PluginService pluginService(serviceOptions, pluginDirectory, pluginClient);
     TaskService taskService(TaskServiceOptions{}, pluginService);
     StandaloneWorkerExecution execution(taskService);
-    WorkerRouter router(directory, execution);
-    JobRegistry registry;
+    JobManager manager(registry, workerService, execution);
     JobRecord record;
     record.jobId = "job-a";
     record.routeKey = "model/7";
     record.workerEndpoint = "standalone-local";
     record.workerInstanceId = "standalone-instance";
     ASSERT_TRUE(registry.CreatePendingJob(record));
-    JobManager manager(registry, router);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
     manager.SweepUnavailableWorkers();
@@ -248,19 +253,21 @@ TEST(StandaloneWorkerExecutionTest, StopDeliversLastTerminalEventBeforeCallbackI
     command.descriptor.capabilities = {"calculate"};
     ASSERT_EQ(RegisterStatus::kRegistered, pluginDirectory.Register(command).status);
 
-    WorkerDirectory directory;
-    directory.RegisterWorker(kWorkerEndpoint, kWorkerInstanceId);
+    WorkerServiceOptions workerServiceOptions;
+    workerServiceOptions.snapshotTtl = kStandaloneWorkerSnapshotTtl;
+    workerServiceOptions.firstSnapshotGracePeriod = kStandaloneWorkerSnapshotTtl;
+    JobRegistry registry;
+    WorkerService workerService(std::move(workerServiceOptions), registry);
+    workerService.RegisterWorker(kWorkerEndpoint, kWorkerInstanceId);
     WorkerPluginSnapshot snapshot;
     snapshot.endpoint = kWorkerEndpoint;
     snapshot.workerInstanceId = kWorkerInstanceId;
     snapshot.revision = 1;
     snapshot.supportedRouteKeys.push_back(kRouteKey);
     snapshot.maxTasks = 4;
-    ASSERT_TRUE(directory.ApplySnapshot(snapshot).IsAccepted());
+    ASSERT_TRUE(workerService.ApplySnapshot(snapshot).IsAccepted());
     StandaloneWorkerExecution execution(taskService);
-    WorkerRouter router(directory, execution);
-    JobRegistry registry;
-    JobManager manager(registry, router);
+    JobManager manager(registry, workerService, execution);
     taskService.SetTaskEventCallback([&manager](const WorkerTaskEvent& event) {
         dcp::v1::ReportJobEventRequest request;
         request.set_endpoint("standalone-local");

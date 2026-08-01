@@ -29,9 +29,7 @@
 #include "Protocol/StructJson.h"
 #include "StandaloneWorkerExecution.h"
 #include "Task/TaskService.h"
-#include "Worker/WorkerDirectory.h"
-#include "Worker/WorkerRouter.h"
-#include "Worker/WorkerSessionInvalidator.h"
+#include "Worker/WorkerService.h"
 #include "plugins/PluginConstants.h"
 
 namespace dcp {
@@ -68,9 +66,12 @@ StandaloneApp::~StandaloneApp()
 bool StandaloneApp::InitMasterAndWorker()
 {
     // 单机模式无并发配置项，沿用 TaskService 默认上限 4；Plugin 生命周期策略由 Service 接管。
-    m_workerDirectory = std::make_unique<WorkerDirectory>(kStandaloneWorkerSnapshotTtl);
     m_jobRegistry = std::make_unique<JobRegistry>();
-    m_sessionInvalidator = std::make_unique<WorkerSessionInvalidator>(*m_workerDirectory, *m_jobRegistry);
+
+    WorkerServiceOptions workerServiceOptions;
+    workerServiceOptions.snapshotTtl = kStandaloneWorkerSnapshotTtl;
+    workerServiceOptions.firstSnapshotGracePeriod = kStandaloneWorkerSnapshotTtl;
+    m_workerService = std::make_unique<WorkerService>(std::move(workerServiceOptions), *m_jobRegistry);
 
     PluginDirectoryOptions directoryOptions;
     directoryOptions.defaultLeaseTtl = std::chrono::milliseconds(m_options.pluginLeaseTtlMs);
@@ -85,10 +86,9 @@ bool StandaloneApp::InitMasterAndWorker()
     m_registrationRpc = std::make_unique<PluginRegistrationRpc>(*m_pluginService, m_options.pluginLeaseTtlMs);
     m_taskService = std::make_unique<TaskService>(TaskServiceOptions{}, *m_pluginService);
 
-    m_workerDirectory->RegisterWorker(kLocalWorkerEndpoint, kLocalWorkerInstanceId);
+    m_workerService->RegisterWorker(kLocalWorkerEndpoint, kLocalWorkerInstanceId);
     m_workerExecution = std::make_unique<StandaloneWorkerExecution>(*m_taskService);
-    m_workerRouter = std::make_unique<WorkerRouter>(*m_workerDirectory, *m_workerExecution, *m_sessionInvalidator);
-    m_jobManager = std::make_unique<JobManager>(*m_jobRegistry, *m_workerRouter, *m_sessionInvalidator);
+    m_jobManager = std::make_unique<JobManager>(*m_jobRegistry, *m_workerService, *m_workerExecution);
     m_pluginService->SetAlgorithmsChangedCallback([this]() { RefreshLocalSnapshot(); });
     m_taskService->SetTaskLoadChangedCallback([this]() { RefreshLocalSnapshot(); });
     m_taskService->SetTaskEventCallback([this](const WorkerTaskEvent& event) {
@@ -104,7 +104,7 @@ bool StandaloneApp::InitMasterAndWorker()
         m_jobManager->ApplyEvent(request);
     });
     RefreshLocalSnapshot();
-    m_httpGateway = std::make_unique<HttpGateway>(m_workerRouter.get(), m_jobManager.get(), m_workerDirectory.get());
+    m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_workerExecution, *m_jobManager);
 
     return true;
 }
@@ -220,16 +220,14 @@ void StandaloneApp::Stop()
     }
     m_httpGateway.reset();
     m_jobManager.reset();
-    m_workerRouter.reset();
     m_workerExecution.reset();
     m_taskService.reset();
     m_registrationRpc.reset();
     m_pluginService.reset();
     m_pluginClient.reset();
     m_pluginDirectory.reset();
-    m_sessionInvalidator.reset();
+    m_workerService.reset();
     m_jobRegistry.reset();
-    m_workerDirectory.reset();
     INFOLOG("Standalone stopped");
 }
 
@@ -252,7 +250,7 @@ void StandaloneApp::QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse
 
 void StandaloneApp::RefreshLocalSnapshot()
 {
-    if (!m_workerDirectory || !m_taskService || !m_pluginService) {
+    if (!m_workerService || !m_taskService || !m_pluginService) {
         return;
     }
     WorkerPluginSnapshot snapshot;
@@ -295,7 +293,7 @@ void StandaloneApp::RefreshLocalSnapshot()
 
     snapshot.activeTasks = static_cast<std::uint32_t>(m_taskService->ActiveTaskCount());
     snapshot.maxTasks = static_cast<std::uint32_t>(m_taskService->MaxTaskCount());
-    const SnapshotApplyResult result = m_workerDirectory->ApplySnapshot(snapshot);
+    const SnapshotApplyResult result = m_workerService->ApplySnapshot(snapshot);
     if (!result.IsAccepted()) {
         WARNLOG("Standalone 本地能力快照更新失败：%s", result.message.c_str());
     }
