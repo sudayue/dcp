@@ -9,12 +9,12 @@
  * StandaloneApp 本质上是 Master + Worker 同进程组合：
  * - 复用 WorkerRouter 与 JobManager 的同步、异步路由语义
  * - 通过进程内回调将路由请求交给 TaskExecutor
- * - 插件通过 RegisterPlugin RPC 自注册到 PluginManager
+ * - 插件通过 RegisterPlugin RPC 自注册到 PluginService
  *
- * StandaloneApp 唯一持有各组件，并保证进程内 Adapter 和事件回调存续期间 PluginManager 与 TaskExecutor 有效。
+ * StandaloneApp 唯一持有各组件，并保证进程内 Adapter 和事件回调存续期间 PluginService 与 TaskExecutor 有效。
  *
  * @see JobManager
- * @see PluginManager
+ * @see PluginService
  * @see TaskExecutor
  */
 
@@ -44,7 +44,10 @@ inline constexpr std::chrono::milliseconds kStandaloneWorkerSnapshotTtl = std::c
 class HttpGateway;
 class JobManager;
 class JobRegistry;
-class PluginManager;
+class PluginDirectory;
+class PluginClient;
+class PluginService;
+class PluginRegistrationRpc;
 class StandaloneWorkerExecution;
 class TaskExecutor;
 class WorkerDirectory;
@@ -142,7 +145,10 @@ private:
     std::unique_ptr<WorkerDirectory> m_workerDirectory;
     std::unique_ptr<JobRegistry> m_jobRegistry;
     std::unique_ptr<WorkerSessionInvalidator> m_sessionInvalidator;
-    std::unique_ptr<PluginManager> m_pluginManager;
+    std::unique_ptr<PluginDirectory> m_pluginDirectory;
+    std::unique_ptr<PluginClient> m_pluginClient;
+    std::unique_ptr<PluginService> m_pluginService;
+    std::unique_ptr<PluginRegistrationRpc> m_registrationRpc;
     std::unique_ptr<TaskExecutor> m_taskExecutor;
     std::unique_ptr<StandaloneWorkerExecution> m_workerExecution;
     std::unique_ptr<WorkerRouter> m_workerRouter;

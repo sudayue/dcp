@@ -7,20 +7,19 @@
 #include <brpc/closure_guard.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>
-#include <google/protobuf/stubs/callback.h>
 
 #include "Identity/Uuid.h"
 #include "Job/JobManager.h"
 #include "Job/JobRegistry.h"
-#include "Plugin/PluginManager.h"
-#include "Plugin/Registration/PluginRegistrationService.h"
+#include "Plugin/PluginClient.h"
+#include "Plugin/PluginDirectory.h"
+#include "Plugin/PluginService.h"
 #include "Protocol/StructJson.h"
 #include "StandaloneApp.h"
 #include "StandaloneWorkerExecution.h"
 #include "Worker/WorkerDirectory.h"
 #include "Worker/WorkerRouter.h"
 #include "Task/TaskExecutor.h"
-#include "plugin_registration.pb.h"
 #include "plugin_runtime.pb.h"
 #include "plugins/PluginConstants.h"
 
@@ -75,8 +74,12 @@ TEST(StandaloneWorkerExecutionTest, LocalWorkerJobIsNotFailedBySnapshotTtl)
     snapshot.supportedRouteKeys.push_back("model/7");
     snapshot.maxTasks = 4;
     ASSERT_TRUE(directory.ApplySnapshot(snapshot).IsAccepted());
-    PluginManager pluginManager;
-    TaskExecutor taskExecutor(pluginManager);
+    PluginDirectory pluginDirectory;
+    PluginClient pluginClient;
+    PluginServiceOptions serviceOptions;
+    serviceOptions.probeInterval = std::chrono::milliseconds(60000);
+    PluginService pluginService(serviceOptions, pluginDirectory, pluginClient);
+    TaskExecutor taskExecutor(pluginService);
     StandaloneWorkerExecution execution(taskExecutor);
     WorkerRouter router(directory, execution);
     JobRegistry registry;
@@ -173,8 +176,12 @@ private:
 
 TEST(StandaloneWorkerExecutionTest, MapsLocalStartAndCalculateFailures)
 {
-    PluginManager pluginManager;
-    TaskExecutor taskExecutor(pluginManager);
+    PluginDirectory pluginDirectory;
+    PluginClient pluginClient;
+    PluginServiceOptions serviceOptions;
+    serviceOptions.probeInterval = std::chrono::milliseconds(60000);
+    PluginService pluginService(serviceOptions, pluginDirectory, pluginClient);
+    TaskExecutor taskExecutor(pluginService);
     StandaloneWorkerExecution workerExecution(taskExecutor);
     const WorkerDispatchTarget target{"standalone-local", "standalone-instance"};
 
@@ -192,8 +199,12 @@ TEST(StandaloneWorkerExecutionTest, MapsLocalStartAndCalculateFailures)
 
 TEST(StandaloneWorkerExecutionTest, GetTaskMapsMissingLocalTaskFailure)
 {
-    PluginManager pluginManager;
-    TaskExecutor taskExecutor(pluginManager);
+    PluginDirectory pluginDirectory;
+    PluginClient pluginClient;
+    PluginServiceOptions serviceOptions;
+    serviceOptions.probeInterval = std::chrono::milliseconds(60000);
+    PluginService pluginService(serviceOptions, pluginDirectory, pluginClient);
+    TaskExecutor taskExecutor(pluginService);
     StandaloneWorkerExecution workerExecution(taskExecutor);
 
     const RefreshTaskResult result = workerExecution.GetTask(
@@ -213,30 +224,29 @@ TEST(StandaloneWorkerExecutionTest, StopDeliversLastTerminalEventBeforeCallbackI
     constexpr char kRouteKey[] = "host/1001";
     constexpr char kWorkerEndpoint[] = "standalone-local";
     constexpr char kWorkerInstanceId[] = "standalone-instance";
-    BlockingTerminalPluginService pluginService;
+    BlockingTerminalPluginService fakeRuntime;
     brpc::Server pluginServer;
-    ASSERT_EQ(0, pluginServer.AddService(&pluginService, brpc::SERVER_DOESNT_OWN_SERVICE));
+    ASSERT_EQ(0, pluginServer.AddService(&fakeRuntime, brpc::SERVER_DOESNT_OWN_SERVICE));
     brpc::ServerOptions serverOptions;
     serverOptions.idle_timeout_sec = -1;
     ASSERT_EQ(0, pluginServer.Start("127.0.0.1:0", &serverOptions));
 
-    PluginManager pluginManager;
-    TaskExecutor taskExecutor(pluginManager);
-    dcp::worker::v1::RegisterPluginRequest registerRequest;
-    registerRequest.set_route_key(kRouteKey);
-    registerRequest.set_instance_id(GenerateUuidV4());
-    registerRequest.set_rpc_endpoint("127.0.0.1:" + std::to_string(pluginServer.listen_address().port));
-    registerRequest.set_protocol_version(kPluginProtocolVersion);
-    registerRequest.set_plugin_version("1.0");
-    registerRequest.set_metadata_digest("standalone-test-digest");
-    auto* descriptor = registerRequest.mutable_plugin_descriptor();
-    descriptor->set_type(dcp::v1::PLUGIN_TYPE_HOST);
-    descriptor->set_plugin_id(1001);
-    descriptor->mutable_host()->add_capabilities("calculate");
-    dcp::worker::v1::RegisterPluginResponse registerResponse;
-    pluginManager.RegistrationService().RegisterPlugin(nullptr, &registerRequest, &registerResponse,
-                                                       google::protobuf::NewCallback([]() {}));
-    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, registerResponse.status().code());
+    PluginDirectory pluginDirectory;
+    PluginClient pluginClient;
+    PluginServiceOptions serviceOptions;
+    serviceOptions.probeInterval = std::chrono::milliseconds(60000);
+    PluginService pluginService(serviceOptions, pluginDirectory, pluginClient);
+    TaskExecutor taskExecutor(pluginService);
+    worker::RegisterPluginCommand command;
+    command.instanceId = GenerateUuidV4();
+    command.rpcEndpoint = "127.0.0.1:" + std::to_string(pluginServer.listen_address().port);
+    command.processId = 12345;
+    command.protocolVersion = kPluginProtocolVersion;
+    command.descriptor.pluginId = 1001;
+    command.descriptor.kind = worker::PluginKind::kHost;
+    command.descriptor.contractDigest = "standalone-test-digest";
+    command.descriptor.capabilities = {"calculate"};
+    ASSERT_EQ(RegisterStatus::kRegistered, pluginDirectory.Register(command).status);
 
     WorkerDirectory directory;
     directory.RegisterWorker(kWorkerEndpoint, kWorkerInstanceId);
@@ -271,11 +281,11 @@ TEST(StandaloneWorkerExecutionTest, StopDeliversLastTerminalEventBeforeCallbackI
     EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, pending.code);
     EXPECT_EQ(dcp::v1::JOB_STATE_PENDING, pending.state);
     ASSERT_TRUE(taskExecutor.Start());
-    ASSERT_TRUE(pluginService.WaitForGetExecution());
+    ASSERT_TRUE(fakeRuntime.WaitForGetExecution());
 
     std::thread stopThread([&taskExecutor]() { taskExecutor.Stop(); });
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    pluginService.ReleaseTerminalResponse();
+    fakeRuntime.ReleaseTerminalResponse();
     stopThread.join();
 
     const auto record = registry.FindJob(started.jobId);

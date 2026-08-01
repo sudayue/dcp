@@ -10,13 +10,12 @@
 
 #include <nlohmann/json.hpp>
 
-#include "Plugin/PluginManager.h"
 #include "Protocol/ProtocolValidation.h"
 
 namespace dcp {
 
-TaskExecutor::TaskExecutor(PluginManager& pluginManager, TaskExecutorOptions options)
-    : m_pluginManager(pluginManager), m_taskCapacity(options.maxTasks)
+TaskExecutor::TaskExecutor(PluginService& pluginService, TaskExecutorOptions options)
+    : m_pluginService(pluginService), m_taskCapacity(options.maxTasks)
 {
     m_taskCoordinator = std::make_unique<TaskCoordinator>(
         std::move(options.taskCoordinator), m_taskCapacity,
@@ -28,15 +27,16 @@ TaskExecutor::TaskExecutor(PluginManager& pluginManager, TaskExecutorOptions opt
             return DispatchGetExecution(target, jobId);
         });
     m_taskCoordinator->SetInstanceUnhealthyCallback([this](const PluginExecutionTarget& target) {
-        m_pluginManager.Evict(target.routeKey, target.instanceId, "异步执行查询连续失败");
+        m_pluginService.Evict(target.instanceId, target.rpcEndpoint,
+                              worker::PluginRemovalReason::kExecutionQueryFailed);
     });
-    m_pluginManager.SetInstanceRemovedCallback([this](const PluginRemovedEvent& event) { HandlePluginRemoved(event); });
+    m_pluginService.SetRemovedCallback([this](const worker::PluginRemoved& removed) { HandlePluginRemoved(removed); });
 }
 
 TaskExecutor::~TaskExecutor()
 {
     Stop();
-    m_pluginManager.ClearInstanceRemovedCallbackAndWait();
+    m_pluginService.SetRemovedCallback(nullptr);
 }
 
 bool TaskExecutor::Start()
@@ -50,24 +50,27 @@ void TaskExecutor::Stop()
     m_taskCoordinator->Stop();
 }
 
-void TaskExecutor::HandlePluginRemoved(const PluginRemovedEvent& event)
+void TaskExecutor::HandlePluginRemoved(const worker::PluginRemoved& removed)
 {
     const char* taskErrorMessage = "Plugin 实例已失效";
-    switch (event.reason) {
-        case PluginRemovalReason::kExplicitUnregister:
+    switch (removed.reason) {
+        case worker::PluginRemovalReason::kExplicitUnregister:
             taskErrorMessage = "Plugin 实例已注销";
             break;
-        case PluginRemovalReason::kLeaseExpired:
+        case worker::PluginRemovalReason::kLeaseExpired:
             taskErrorMessage = "Plugin 租约已过期";
             break;
-        case PluginRemovalReason::kHealthCheckFailed:
+        case worker::PluginRemovalReason::kHealthCheckFailed:
             taskErrorMessage = "Plugin 实例健康检查失败";
             break;
-        case PluginRemovalReason::kExecutionQueryFailed:
+        case worker::PluginRemovalReason::kExecutionQueryFailed:
             taskErrorMessage = "Plugin 实例已失效";
             break;
+        case worker::PluginRemovalReason::kWorkerStopping:
+            taskErrorMessage = "Worker 正在停止";
+            break;
     }
-    m_taskCoordinator->FailBindingsForInstance(event.route.instanceId, taskErrorMessage);
+    m_taskCoordinator->FailBindingsForInstance(removed.instance.instanceId, taskErrorMessage);
 }
 
 TaskStartResult TaskExecutor::StartTask(const TaskStartCommand& command)
@@ -95,17 +98,25 @@ TaskCalculateResult TaskExecutor::CalculateTask(const TaskCalculateCommand& comm
         result.failureReason = WorkerExecutionFailureReason::kCapacityExhausted;
         return result;
     }
-    const PluginCalculationResult plugin = m_pluginManager.Calculate(command.routeKey, command.payloadJson);
-    if (plugin.status == PluginInvocationStatus::kTransportFailure) {
-        result.status = {ResultCode::kUnavailable, "Plugin 同步执行 RPC 失败: " + plugin.pluginStatus.message};
+    if (!SelectExecutionTarget(command.routeKey).has_value()) {
+        result.status = {ResultCode::kNotFound, "route_key 无可用 Plugin 实例"};
         result.failureReason = WorkerExecutionFailureReason::kRejected;
         return result;
     }
-    result.status = plugin.pluginStatus;
+    const PluginCalculationResult plugin = m_pluginService.Calculate(command.routeKey, command.payloadJson);
+    if (plugin.status == PluginRpcStatus::kTransportFailure) {
+        result.status = {ResultCode::kUnavailable, "Plugin 同步执行 RPC 失败: " + plugin.errorMessage};
+        result.failureReason = WorkerExecutionFailureReason::kRejected;
+        return result;
+    }
+    if (plugin.status == PluginRpcStatus::kRejected) {
+        result.status = {ResultCode::kUnavailable, plugin.errorMessage};
+        result.failureReason = WorkerExecutionFailureReason::kRejected;
+        return result;
+    }
+    result.status = {ResultCode::kOk, ""};
     result.resultJson = plugin.resultJson;
-    result.failureReason = plugin.status == PluginInvocationStatus::kSucceeded
-                               ? WorkerExecutionFailureReason::kNone
-                               : WorkerExecutionFailureReason::kRejected;
+    result.failureReason = WorkerExecutionFailureReason::kNone;
     return result;
 }
 
@@ -141,58 +152,48 @@ void TaskExecutor::SetTaskLoadChangedCallback(std::function<void()> callback)
 
 std::optional<PluginExecutionTarget> TaskExecutor::SelectExecutionTarget(const std::string& routeKey)
 {
-    const auto route = m_pluginManager.SelectRoute(routeKey);
-    if (!route.has_value()) {
+    const auto target = m_pluginService.Select(routeKey);
+    if (!target.has_value()) {
         return std::nullopt;
     }
-    return PluginExecutionTarget{route->routeKey, route->instanceId, route->advertisedEndpoint};
+    return PluginExecutionTarget{routeKey, target->instanceId, target->rpcEndpoint};
 }
 
 ExecutionStartDispatchResult TaskExecutor::DispatchStartExecution(const PluginExecutionTarget& target,
                                                                   const std::string& jobId,
                                                                   const std::string& payloadJson)
 {
-    const PluginStartResult result = m_pluginManager.StartExecution(ToPluginRoute(target), jobId, payloadJson);
+    const worker::PluginTarget pluginTarget{target.instanceId, target.rpcEndpoint};
+    const PluginStartResult result = m_pluginService.StartExecution(pluginTarget, jobId, payloadJson);
     if (!result.rpcSucceeded) {
         return {ExecutionStartDispatchStatus::kUncertain, result.rpcErrorMessage};
     }
-    if (result.status.code != ResultCode::kOk) {
-        return {ExecutionStartDispatchStatus::kRejected, result.status.message};
+    if (!result.accepted) {
+        return {ExecutionStartDispatchStatus::kRejected, result.pluginErrorMessage};
     }
-    return {ExecutionStartDispatchStatus::kAccepted, result.status.message};
+    return {ExecutionStartDispatchStatus::kAccepted, {}};
 }
 
 ExecutionQueryResult TaskExecutor::DispatchGetExecution(const PluginExecutionTarget& target, const std::string& jobId)
 {
-    const PluginQueryResult plugin = m_pluginManager.GetExecution(ToPluginRoute(target), jobId);
+    const worker::PluginTarget pluginTarget{target.instanceId, target.rpcEndpoint};
+    const PluginQueryResult plugin = m_pluginService.GetExecution(pluginTarget, jobId);
     ExecutionQueryResult result;
     if (!plugin.rpcSucceeded) {
         return result;
     }
-    if (plugin.status.code == ResultCode::kNotFound) {
+    if (!plugin.found) {
         result.status = ExecutionQueryStatus::kNotFound;
         return result;
     }
-    if (plugin.status.code != ResultCode::kOk) {
-        return result;
-    }
     result.status = ExecutionQueryStatus::kFound;
-    result.state = plugin.state;
+    result.state = static_cast<TaskExecutionState>(plugin.state);
     result.progressPercent = plugin.progressPercent;
     result.result = plugin.resultJson;
-    if (plugin.state == TaskExecutionState::kFailed) {
-        result.errorMessage = plugin.status.message;
+    if (result.state == TaskExecutionState::kFailed) {
+        result.errorMessage = plugin.errorMessage;
     }
     return result;
-}
-
-PluginRoute TaskExecutor::ToPluginRoute(const PluginExecutionTarget& target)
-{
-    PluginRoute route;
-    route.routeKey = target.routeKey;
-    route.instanceId = target.instanceId;
-    route.advertisedEndpoint = target.rpcEndpoint;
-    return route;
 }
 
 }  // namespace dcp

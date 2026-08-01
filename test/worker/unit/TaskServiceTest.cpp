@@ -1,8 +1,11 @@
+#include <chrono>
 #include <string>
 
 #include <gtest/gtest.h>
 
-#include "Plugin/PluginManager.h"
+#include "Plugin/PluginClient.h"
+#include "Plugin/PluginDirectory.h"
+#include "Plugin/PluginService.h"
 #include "Task/TaskExecutor.h"
 #include "Task/TaskService.h"
 
@@ -17,8 +20,12 @@ void ExpectStatus(const dcp::v1::OperationStatus& status, dcp::v1::OperationCode
 
 TEST(TaskServiceTest, StartTaskWithoutRouteReturnsStructuredNotFound)
 {
-    PluginManager pluginManager;
-    TaskExecutor taskExecutor(pluginManager);
+    PluginDirectory directory;
+    PluginClient client;
+    PluginServiceOptions serviceOptions;
+    serviceOptions.probeInterval = std::chrono::milliseconds(60000);
+    PluginService pluginService(serviceOptions, directory, client);
+    TaskExecutor taskExecutor(pluginService);
     TaskService service(&taskExecutor, "worker-instance-a");
     service.SetReady(true);
     dcp::v1::StartTaskRequest request;
@@ -36,8 +43,12 @@ TEST(TaskServiceTest, StartTaskWithoutRouteReturnsStructuredNotFound)
 
 TEST(TaskServiceTest, CalculateTaskWithoutRouteReturnsStructuredNotFound)
 {
-    PluginManager pluginManager;
-    TaskExecutor taskExecutor(pluginManager);
+    PluginDirectory directory;
+    PluginClient client;
+    PluginServiceOptions serviceOptions;
+    serviceOptions.probeInterval = std::chrono::milliseconds(60000);
+    PluginService pluginService(serviceOptions, directory, client);
+    TaskExecutor taskExecutor(pluginService);
     TaskService service(&taskExecutor, "worker-instance-a");
     service.SetReady(true);
     dcp::v1::CalculateTaskRequest request;
@@ -54,8 +65,12 @@ TEST(TaskServiceTest, CalculateTaskWithoutRouteReturnsStructuredNotFound)
 
 TEST(TaskServiceTest, RejectsRequestsWithoutExpectedWorkerInstanceId)
 {
-    PluginManager pluginManager;
-    TaskExecutor taskExecutor(pluginManager);
+    PluginDirectory directory;
+    PluginClient client;
+    PluginServiceOptions serviceOptions;
+    serviceOptions.probeInterval = std::chrono::milliseconds(60000);
+    PluginService pluginService(serviceOptions, directory, client);
+    TaskExecutor taskExecutor(pluginService);
     TaskService service(&taskExecutor, "worker-instance-a");
     service.SetReady(true);
     dcp::v1::StartTaskRequest startRequest;
@@ -101,8 +116,12 @@ TEST(TaskServiceTest, MissingComponentReturnsStructuredInternalFailure)
 
 TEST(TaskServiceTest, RejectsRequestsForDifferentWorkerInstance)
 {
-    PluginManager pluginManager;
-    TaskExecutor taskExecutor(pluginManager);
+    PluginDirectory directory;
+    PluginClient client;
+    PluginServiceOptions serviceOptions;
+    serviceOptions.probeInterval = std::chrono::milliseconds(60000);
+    PluginService pluginService(serviceOptions, directory, client);
+    TaskExecutor taskExecutor(pluginService);
     TaskService service(&taskExecutor, "worker-instance-b");
     service.SetReady(true);
     dcp::v1::StartTaskRequest startRequest;
@@ -129,8 +148,12 @@ TEST(TaskServiceTest, RejectsRequestsForDifferentWorkerInstance)
 
 TEST(TaskServiceTest, GetTaskForMatchingWorkerInstanceReachesComponent)
 {
-    PluginManager pluginManager;
-    TaskExecutor taskExecutor(pluginManager);
+    PluginDirectory directory;
+    PluginClient client;
+    PluginServiceOptions serviceOptions;
+    serviceOptions.probeInterval = std::chrono::milliseconds(60000);
+    PluginService pluginService(serviceOptions, directory, client);
+    TaskExecutor taskExecutor(pluginService);
     TaskService service(&taskExecutor, "worker-instance-a");
     service.SetReady(true);
     dcp::v1::GetTaskRequest request;
@@ -145,10 +168,14 @@ TEST(TaskServiceTest, GetTaskForMatchingWorkerInstanceReachesComponent)
 
 TEST(TaskServiceTest, NotReadyRejectsAllRpcsWithoutReachingTaskExecutor)
 {
-    PluginManager pluginManager;
+    PluginDirectory directory;
+    PluginClient client;
+    PluginServiceOptions serviceOptions;
+    serviceOptions.probeInterval = std::chrono::milliseconds(60000);
+    PluginService pluginService(serviceOptions, directory, client);
     TaskExecutorOptions executorOptions;
     executorOptions.maxTasks = 1;
-    TaskExecutor taskExecutor(pluginManager, executorOptions);
+    TaskExecutor taskExecutor(pluginService, executorOptions);
     TaskService service(&taskExecutor, "worker-instance-a");
     // 默认 NotReady，未调用 SetReady
 

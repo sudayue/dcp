@@ -27,7 +27,6 @@
 #include "Control/RegistrationRecovery.h"
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
-#include "Plugin/Registration/PluginRegistrationService.h"
 
 namespace dcp {
 
@@ -41,16 +40,24 @@ TaskExecutorOptions MakeTaskExecutorOptions(const WorkerApp::Options& options)
     return executorOptions;
 }
 
-PluginManagerOptions MakePluginManagerOptions(const WorkerApp::Options& options)
+PluginClientOptions MakePluginClientOptions(const WorkerApp::Options& options)
 {
-    PluginManagerOptions managerOptions;
-    managerOptions.channel = options.pluginChannel;
-    managerOptions.health.probeInterval = std::chrono::milliseconds(options.healthProbeIntervalMs);
-    managerOptions.health.rpcTimeout = std::chrono::milliseconds(std::max(1, options.healthProbeRpcTimeoutMs));
-    managerOptions.health.maxConcurrency = options.maxConcurrentHealthProbes;
-    managerOptions.leaseTtlMs = options.pluginLeaseTtlMs;
-    managerOptions.handshake = options.pluginHandshake;
-    return managerOptions;
+    PluginClientOptions clientOptions;
+    clientOptions.connectTimeoutMs = options.pluginChannel.connectTimeoutMs;
+    clientOptions.rpcTimeoutMs = options.pluginChannel.rpcTimeoutMs;
+    clientOptions.maxRetry = options.pluginChannel.maxRetry;
+    clientOptions.handshakeTimeout = options.pluginHandshake.timeout;
+    clientOptions.healthTimeout = std::chrono::milliseconds(std::max(1, options.healthProbeRpcTimeoutMs));
+    return clientOptions;
+}
+
+PluginServiceOptions MakePluginServiceOptions(const WorkerApp::Options& options)
+{
+    PluginServiceOptions serviceOptions;
+    serviceOptions.probeInterval = std::chrono::milliseconds(options.healthProbeIntervalMs);
+    serviceOptions.failureThreshold = 2;
+    serviceOptions.leaseTtlMs = options.pluginLeaseTtlMs;
+    return serviceOptions;
 }
 
 }  // namespace
@@ -68,8 +75,11 @@ WorkerApp::WorkerApp(const Options& options)
       m_snapshotReporterOptions(options.snapshotReporter),
       m_jobEventDispatcherOptions(options.jobEventDispatcher),
       m_failStartStage(options.failStartStage),
-      m_pluginManager(MakePluginManagerOptions(options)),
-      m_taskExecutor(m_pluginManager, MakeTaskExecutorOptions(options)),
+      m_pluginDirectory(PluginDirectoryOptions{std::chrono::milliseconds(options.pluginLeaseTtlMs), {}}),
+      m_pluginClient(MakePluginClientOptions(options)),
+      m_pluginService(MakePluginServiceOptions(options), m_pluginDirectory, m_pluginClient),
+      m_registrationRpc(std::make_unique<PluginRegistrationRpc>(m_pluginService, options.pluginLeaseTtlMs)),
+      m_taskExecutor(m_pluginService, MakeTaskExecutorOptions(options)),
       m_masterControlClient(options.masterControlClient),
       m_rpcServer()
 {
@@ -131,18 +141,15 @@ bool WorkerApp::StartImpl(StartProgress* progress)
         return false;
     }
 
-    // 在 Server 监听前完成运行信息存储和回调装配，关闭注册成功但未持久化的竞态窗口。
-    if (!m_pluginManager.OpenRuntimeStore(m_pluginRuntimeDatabasePath)) {
-        ERRLOG("插件运行数据库初始化失败，执行面将以降级模式继续");
-    }
-    m_pluginManager.SetAlgorithmsChangedCallback([this]() { this->RefreshPluginSnapshot(); });
+    // 装配回调
+    m_pluginService.SetAlgorithmsChangedCallback([this]() { this->RefreshPluginSnapshot(); });
     m_taskExecutor.SetTaskLoadChangedCallback([this]() { this->RefreshLoadSnapshot(); });
     m_taskExecutor.SetTaskEventCallback([this](const WorkerTaskEvent& event) {
         if (m_jobEventDispatcher) {
             m_jobEventDispatcher->Enqueue(event);
         }
     });
-    m_pluginManager.SetAllowedEndpointHosts(m_allowedPluginEndpointHosts);
+    m_registrationRpc->SetAllowedEndpointHosts(m_allowedPluginEndpointHosts);
 
     // 插件在 Worker 启动后自注册；能力变化通过快照上报，Master 按 route_key 调度。
     auto makeRegisterRequest = [&](const std::string& endpoint) {
@@ -163,7 +170,7 @@ bool WorkerApp::StartImpl(StartProgress* progress)
         return false;
     }
 
-    if (m_rpcServer->AddService(&m_pluginManager.RegistrationService(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    if (m_rpcServer->AddService(m_registrationRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("PluginRegistryService 注册到 RPC Server 失败");
         return false;
     }
@@ -236,7 +243,7 @@ bool WorkerApp::StartImpl(StartProgress* progress)
     progress->jobEventDispatcherStarted = true;
 
     // 启动健康探测（层 3）：清理崩溃且永不重注册的插件残留路由
-    if (ShouldFailStartStage(StartStage::kHealthProbe) || !m_pluginManager.Start()) {
+    if (ShouldFailStartStage(StartStage::kHealthProbe) || !m_pluginService.Start()) {
         return false;
     }
     progress->healthProbeStarted = true;
@@ -330,9 +337,6 @@ void WorkerApp::StopImpl(const StartProgress& progress)
     if (progress.taskMonitorStarted) {
         m_taskExecutor.Stop();
     }
-    if (progress.healthProbeStarted) {
-        m_pluginManager.StopMonitoring();
-    }
     ClearProducerCallbacks();
     if (m_jobEventDispatcher && progress.jobEventDispatcherStarted) {
         m_jobEventDispatcher->Stop();
@@ -361,8 +365,10 @@ void WorkerApp::StopImpl(const StartProgress& progress)
     m_snapshotReporter.reset();
     m_snapshotState.reset();
 
-    // 步骤 5：由 PluginManager 清空实时目录与 Channel 池（TaskExecutor 已在步骤 2 停止）
-    m_pluginManager.Stop();
+    // 步骤 5：由 PluginService 清空实时目录与 Channel 池（TaskExecutor 已在步骤 2 停止）
+    if (progress.healthProbeStarted) {
+        m_pluginService.Stop();
+    }
 
     INFOLOG("Worker 已停止");
 }
@@ -390,9 +396,6 @@ void WorkerApp::RollbackStart(const StartProgress& progress)
     if (progress.taskMonitorStarted) {
         m_taskExecutor.Stop();
     }
-    if (progress.healthProbeStarted) {
-        m_pluginManager.StopMonitoring();
-    }
     ClearProducerCallbacks();
     if (m_jobEventDispatcher && progress.jobEventDispatcherStarted) {
         m_jobEventDispatcher->Stop();
@@ -412,7 +415,9 @@ void WorkerApp::RollbackStart(const StartProgress& progress)
     m_jobEventDispatcher.reset();
     m_snapshotReporter.reset();
     m_snapshotState.reset();
-    m_pluginManager.Stop();
+    if (progress.healthProbeStarted) {
+        m_pluginService.Stop();
+    }
 }
 
 bool WorkerApp::ShouldFailStartStage(StartStage stage) const
@@ -428,7 +433,8 @@ bool WorkerApp::IsStopRequested() const
 
 void WorkerApp::ClearProducerCallbacks()
 {
-    m_pluginManager.SetAlgorithmsChangedCallback({});
+    m_pluginService.SetAlgorithmsChangedCallback({});
+    m_pluginService.SetRemovedCallback({});
     m_taskExecutor.SetTaskLoadChangedCallback({});
     m_taskExecutor.SetTaskEventCallback({});
 }
@@ -438,9 +444,39 @@ void WorkerApp::RefreshPluginSnapshot()
     if (!m_snapshotState) {
         return;
     }
-    WorkerPluginProjection projection = m_pluginManager.CaptureProjection();
-    if (m_snapshotState->UpdatePlugins(projection.sourceGeneration, std::move(projection.plugins),
-                                       std::move(projection.supportedRouteKeys)) &&
+    auto projection = m_pluginService.CaptureProjection();
+    std::vector<dcp::v1::PluginInstanceSnapshot> plugins;
+    std::vector<std::string> routeKeys;
+    for (const auto& instance : projection.plugins) {
+        dcp::v1::PluginInstanceSnapshot snapshot;
+        const std::string routeKey = PluginDirectory::BuildRouteKey(instance.descriptor);
+        snapshot.set_route_key(routeKey);
+        snapshot.set_instance_id(instance.instanceId);
+        snapshot.set_advertised_endpoint(instance.rpcEndpoint);
+        snapshot.set_process_id(instance.processId);
+        snapshot.mutable_plugin_descriptor()->set_plugin_id(instance.descriptor.pluginId);
+        snapshot.mutable_plugin_descriptor()->set_contract_digest(instance.descriptor.contractDigest);
+        if (instance.descriptor.kind == worker::PluginKind::kHost) {
+            snapshot.mutable_plugin_descriptor()->set_type(dcp::v1::PLUGIN_TYPE_HOST);
+            for (const auto& cap : instance.descriptor.capabilities) {
+                snapshot.mutable_plugin_descriptor()->mutable_host()->add_capabilities(cap);
+            }
+        } else {
+            snapshot.mutable_plugin_descriptor()->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
+            if (!instance.descriptor.modelInfoJson.empty()) {
+                snapshot.mutable_plugin_descriptor()->mutable_model()->set_model_info_json(
+                    instance.descriptor.modelInfoJson);
+            }
+        }
+        if (!instance.descriptor.modelInfoJson.empty()) {
+            snapshot.set_model_info_json(instance.descriptor.modelInfoJson);
+        }
+        plugins.push_back(std::move(snapshot));
+        routeKeys.push_back(routeKey);
+    }
+    std::sort(routeKeys.begin(), routeKeys.end());
+    routeKeys.erase(std::unique(routeKeys.begin(), routeKeys.end()), routeKeys.end());
+    if (m_snapshotState->UpdatePlugins(projection.generation, std::move(plugins), std::move(routeKeys)) &&
         m_snapshotReporter) {
         m_snapshotReporter->Notify();
     }

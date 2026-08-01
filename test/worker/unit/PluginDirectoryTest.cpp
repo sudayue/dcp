@@ -1,6 +1,6 @@
 /**
  * @file PluginDirectoryTest.cpp
- * @brief Plugin 实时目录单元测试
+ * @brief Plugin 唯一状态权威单元测试
  */
 
 #include <chrono>
@@ -11,111 +11,257 @@
 
 #include <gtest/gtest.h>
 
-#include "Plugin/Directory/PluginDirectory.h"
+#include "Plugin/PluginDirectory.h"
 
 namespace dcp {
 namespace {
 
-PluginRegistrationClaim MakeClaim(std::string routeKey, std::string instanceId, int port, std::int64_t pluginId = 1001)
+worker::RegisterPluginCommand MakeCommand(const std::string& instanceId, const std::string& endpoint,
+                                          std::int64_t pluginId = 1001,
+                                          worker::PluginKind kind = worker::PluginKind::kHost)
 {
-    PluginRegistrationClaim claim;
-    claim.routeKey = std::move(routeKey);
-    claim.instanceId = std::move(instanceId);
-    claim.advertisedEndpoint = "127.0.0.1:" + std::to_string(port);
-    claim.pluginVersion = "1.0.0";
-    const bool isHost = claim.routeKey.rfind("host/", 0) == 0;
-    claim.pluginType = isHost ? "host" : "model";
-    claim.metadataDigest = "digest-" + claim.routeKey;
-    claim.modelInfo = isHost ? "" : "{}";
-    claim.port = port;
-    claim.pluginId = pluginId;
-    claim.functions = {"calculate"};
-    claim.leaseTtl = std::chrono::milliseconds(10);
-    return claim;
+    worker::RegisterPluginCommand command;
+    command.instanceId = instanceId;
+    command.rpcEndpoint = endpoint;
+    command.processId = 12345;
+    command.protocolVersion = 3;
+    command.descriptor.pluginId = pluginId;
+    command.descriptor.kind = kind;
+    command.descriptor.contractDigest = "digest-" + std::to_string(pluginId);
+    command.descriptor.capabilities = {"calculate"};
+    if (kind == worker::PluginKind::kModel) {
+        command.descriptor.modelInfoJson = R"({"name":"test-model"})";
+    }
+    return command;
 }
 
-TEST(PluginDirectoryTest, UnregisterPublishesExactRemovalEvent)
+TEST(PluginDirectoryTest, RegisterSucceedsWithValidCommand)
 {
     PluginDirectory directory;
-    const PluginRegistrationResult registration = directory.Register(MakeClaim("host/1001", "instance-a", 9001));
-    ASSERT_TRUE(registration.IsSuccess());
-    std::vector<PluginRemovedEvent> removedEvents;
-    directory.SetRemovedCallback([&removedEvents](const PluginRemovedEvent& event) { removedEvents.push_back(event); });
+    const RegisterResult result = directory.Register(MakeCommand("instance-a", "127.0.0.1:9001"));
 
-    ASSERT_TRUE(directory.Unregister("host/1001", "instance-a"));
-    ASSERT_EQ(1U, removedEvents.size());
-    EXPECT_EQ("instance-a", removedEvents.front().route.instanceId);
-    EXPECT_EQ(PluginRemovalReason::kExplicitUnregister, removedEvents.front().reason);
+    ASSERT_EQ(RegisterStatus::kRegistered, result.status);
+    EXPECT_EQ("instance-a", result.instance.instanceId);
+    EXPECT_EQ("127.0.0.1:9001", result.instance.rpcEndpoint);
+    EXPECT_EQ(1U, directory.Count());
 }
 
-TEST(PluginDirectoryTest, ExpiredInstanceIsAbsentFromCountAndIndexes)
+TEST(PluginDirectoryTest, RegisterIdempotentWithSameCommand)
 {
-    auto currentTime = std::chrono::steady_clock::time_point{};
-    PluginDirectory directory({[&currentTime]() { return currentTime; }});
-    ASSERT_TRUE(directory.Register(MakeClaim("model/7", "instance-a", 9001, 7)).IsSuccess());
+    PluginDirectory directory;
+    const auto command = MakeCommand("instance-a", "127.0.0.1:9001");
+    ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(command).status);
+
+    const RegisterResult second = directory.Register(command);
+    ASSERT_EQ(RegisterStatus::kIdempotent, second.status);
+    EXPECT_EQ(1U, directory.Count());
+}
+
+TEST(PluginDirectoryTest, RegisterConflictSameInstanceDifferentDescriptor)
+{
+    PluginDirectory directory;
+    ASSERT_EQ(RegisterStatus::kRegistered,
+              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001", 1001)).status);
+
+    auto conflicting = MakeCommand("instance-a", "127.0.0.1:9002", 2002);
+    const RegisterResult result = directory.Register(conflicting);
+    EXPECT_EQ(RegisterStatus::kConflict, result.status);
+}
+
+TEST(PluginDirectoryTest, RegisterConflictSameEndpoint)
+{
+    PluginDirectory directory;
+    ASSERT_EQ(RegisterStatus::kRegistered,
+              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001", 1001)).status);
+
+    auto conflicting = MakeCommand("instance-b", "127.0.0.1:9001", 2002);
+    const RegisterResult result = directory.Register(conflicting);
+    EXPECT_EQ(RegisterStatus::kConflict, result.status);
+}
+
+TEST(PluginDirectoryTest, RenewSucceedsForLiveInstance)
+{
+    PluginDirectory directory;
+    ASSERT_EQ(RegisterStatus::kRegistered,
+              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+
+    EXPECT_TRUE(directory.Renew("instance-a"));
+}
+
+TEST(PluginDirectoryTest, RenewFailsForUnknownInstance)
+{
+    PluginDirectory directory;
+    EXPECT_FALSE(directory.Renew("nonexistent"));
+}
+
+TEST(PluginDirectoryTest, UnregisterSucceedsAndReturnsRemoved)
+{
+    PluginDirectory directory;
+    ASSERT_EQ(RegisterStatus::kRegistered,
+              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+
+    auto removed = directory.Unregister("instance-a", worker::PluginRemovalReason::kExplicitUnregister);
+    ASSERT_TRUE(removed.has_value());
+    EXPECT_EQ("instance-a", removed->instance.instanceId);
+    EXPECT_EQ(worker::PluginRemovalReason::kExplicitUnregister, removed->reason);
+    EXPECT_EQ(0U, directory.Count());
+}
+
+TEST(PluginDirectoryTest, UnregisterFailsForUnknownInstance)
+{
+    PluginDirectory directory;
+    auto removed = directory.Unregister("nonexistent", worker::PluginRemovalReason::kExplicitUnregister);
+    EXPECT_FALSE(removed.has_value());
+}
+
+TEST(PluginDirectoryTest, EvictWithMatchingToken)
+{
+    PluginDirectory directory;
+    ASSERT_EQ(RegisterStatus::kRegistered,
+              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+
+    auto instance = directory.Find("instance-a");
+    ASSERT_TRUE(instance.has_value());
+    worker::PluginLeaseToken token{instance->instanceId, instance->rpcEndpoint, instance->leaseDeadline};
+
+    auto removed = directory.Evict(token, worker::PluginRemovalReason::kHealthCheckFailed);
+    ASSERT_TRUE(removed.has_value());
+    EXPECT_EQ("instance-a", removed->instance.instanceId);
+    EXPECT_EQ(worker::PluginRemovalReason::kHealthCheckFailed, removed->reason);
+    EXPECT_EQ(0U, directory.Count());
+}
+
+TEST(PluginDirectoryTest, EvictWithMismatchingTokenFails)
+{
+    PluginDirectory directory;
+    ASSERT_EQ(RegisterStatus::kRegistered,
+              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+
+    worker::PluginLeaseToken badToken{"instance-a", "127.0.0.1:9999", worker::TimePoint{}};
+    auto removed = directory.Evict(badToken, worker::PluginRemovalReason::kHealthCheckFailed);
+    EXPECT_FALSE(removed.has_value());
+    EXPECT_EQ(1U, directory.Count());
+}
+
+TEST(PluginDirectoryTest, RecordHealthSuccessResetsFailures)
+{
+    PluginDirectory directory;
+    ASSERT_EQ(RegisterStatus::kRegistered,
+              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+
+    auto instance = directory.Find("instance-a");
+    ASSERT_TRUE(instance.has_value());
+    worker::PluginLeaseToken token{instance->instanceId, instance->rpcEndpoint, instance->leaseDeadline};
+
+    EXPECT_TRUE(directory.RecordHealthSuccess(token));
+}
+
+TEST(PluginDirectoryTest, RecordHealthFailureRemovesAtThreshold)
+{
+    PluginDirectory directory;
+    ASSERT_EQ(RegisterStatus::kRegistered,
+              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+
+    auto instance = directory.Find("instance-a");
+    ASSERT_TRUE(instance.has_value());
+    worker::PluginLeaseToken token{instance->instanceId, instance->rpcEndpoint, instance->leaseDeadline};
+
+    // 第一次失败不触发移除（阈值 2）
+    auto firstFailure = directory.RecordHealthFailure(token, 2);
+    EXPECT_FALSE(firstFailure.has_value());
+    EXPECT_EQ(1U, directory.Count());
+
+    // 第二次失败触发移除
+    auto secondFailure = directory.RecordHealthFailure(token, 2);
+    ASSERT_TRUE(secondFailure.has_value());
+    EXPECT_EQ(worker::PluginRemovalReason::kHealthCheckFailed, secondFailure->reason);
+    EXPECT_EQ(0U, directory.Count());
+}
+
+TEST(PluginDirectoryTest, SelectRoundRobin)
+{
+    PluginDirectory directory;
+    ASSERT_EQ(RegisterStatus::kRegistered,
+              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered,
+              directory.Register(MakeCommand("instance-b", "127.0.0.1:9002")).status);
+
+    auto first = directory.Select("host/1001");
+    auto second = directory.Select("host/1001");
+    ASSERT_TRUE(first.has_value());
+    ASSERT_TRUE(second.has_value());
+    EXPECT_NE(first->instanceId, second->instanceId);
+}
+
+TEST(PluginDirectoryTest, SelectReturnsNulloptForUnknownRoute)
+{
+    PluginDirectory directory;
+    EXPECT_FALSE(directory.Select("host/9999").has_value());
+}
+
+TEST(PluginDirectoryTest, CaptureGenerationTracking)
+{
+    PluginDirectory directory;
+    const auto emptyProjection = directory.Capture();
+    EXPECT_EQ(0U, emptyProjection.generation);
+    EXPECT_TRUE(emptyProjection.plugins.empty());
+
+    ASSERT_EQ(RegisterStatus::kRegistered,
+              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    const auto afterRegister = directory.Capture();
+    EXPECT_GT(afterRegister.generation, emptyProjection.generation);
+    EXPECT_EQ(1U, afterRegister.plugins.size());
+
+    ASSERT_TRUE(directory.Unregister("instance-a", worker::PluginRemovalReason::kExplicitUnregister).has_value());
+    const auto afterUnregister = directory.Capture();
+    EXPECT_GT(afterUnregister.generation, afterRegister.generation);
+    EXPECT_TRUE(afterUnregister.plugins.empty());
+}
+
+TEST(PluginDirectoryTest, ClearReturnsAllRemoved)
+{
+    PluginDirectory directory;
+    ASSERT_EQ(RegisterStatus::kRegistered,
+              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered,
+              directory.Register(MakeCommand("instance-b", "127.0.0.1:9002")).status);
+
+    auto removed = directory.Clear(worker::PluginRemovalReason::kWorkerStopping);
+    EXPECT_EQ(2U, removed.size());
+    EXPECT_EQ(0U, directory.Count());
+    for (const auto& entry : removed) {
+        EXPECT_EQ(worker::PluginRemovalReason::kWorkerStopping, entry.reason);
+    }
+}
+
+TEST(PluginDirectoryTest, ExpiredInstanceIsAbsentFromCountAndSelect)
+{
+    auto currentTime = worker::TimePoint{};
+    PluginDirectoryOptions options;
+    options.defaultLeaseTtl = std::chrono::milliseconds(10);
+    options.clockNow = [&currentTime]() { return currentTime; };
+    PluginDirectory directory(std::move(options));
+
+    ASSERT_EQ(RegisterStatus::kRegistered,
+              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
 
     currentTime += std::chrono::milliseconds(11);
 
     EXPECT_EQ(0U, directory.Count());
-    EXPECT_TRUE(directory.ListAll().empty());
-    EXPECT_FALSE(directory.FindRouteKeyByFunction("calculate").has_value());
-    EXPECT_FALSE(directory.ResolveModelRouteKey(7).has_value());
+    EXPECT_FALSE(directory.Select("host/1001").has_value());
 }
 
-TEST(PluginDirectoryTest, ExpiredDescriptorDoesNotBlockFreshRegistration)
+TEST(PluginDirectoryTest, BuildRouteKeyFormats)
 {
-    auto currentTime = std::chrono::steady_clock::time_point{};
-    PluginDirectory directory({[&currentTime]() { return currentTime; }});
-    ASSERT_TRUE(directory.Register(MakeClaim("host/1001", "instance-old", 9001)).IsSuccess());
-    std::vector<PluginRemovedEvent> removedEvents;
-    directory.SetRemovedCallback([&removedEvents](const PluginRemovedEvent& event) { removedEvents.push_back(event); });
+    worker::PluginDescriptor hostDescriptor;
+    hostDescriptor.pluginId = 1001;
+    hostDescriptor.kind = worker::PluginKind::kHost;
+    EXPECT_EQ("host/1001", PluginDirectory::BuildRouteKey(hostDescriptor));
 
-    currentTime += std::chrono::milliseconds(11);
-    PluginRegistrationClaim replacement = MakeClaim("host/1001", "instance-new", 9002);
-    replacement.pluginVersion = "2.0.0";
-    replacement.metadataDigest = "replacement-digest";
-    const PluginRegistrationResult registration = directory.Register(replacement);
-
-    ASSERT_TRUE(registration.IsSuccess());
-    EXPECT_EQ("instance-new", registration.route.instanceId);
-    ASSERT_EQ(1U, removedEvents.size());
-    EXPECT_EQ(PluginRemovalReason::kLeaseExpired, removedEvents.front().reason);
-}
-
-TEST(PluginDirectoryTest, RemovingOneInstanceKeepsSharedRoute)
-{
-    PluginDirectory directory;
-    ASSERT_TRUE(directory.Register(MakeClaim("host/1001", "instance-a", 9001)).IsSuccess());
-    ASSERT_TRUE(directory.Register(MakeClaim("host/1001", "instance-b", 9002)).IsSuccess());
-
-    ASSERT_TRUE(directory.Unregister("host/1001", "instance-a"));
-
-    EXPECT_EQ(1U, directory.Count());
-    const auto route = directory.FindRoute("host/1001");
-    ASSERT_TRUE(route.has_value());
-    EXPECT_EQ("instance-b", route->instanceId);
-    EXPECT_EQ(std::optional<std::string>("host/1001"), directory.FindRouteKeyByFunction("calculate"));
-}
-
-TEST(PluginDirectoryTest, SnapshotGenerationAdvancesOnlyWithDirectoryContent)
-{
-    PluginDirectory directory;
-    const PluginDirectorySnapshot emptySnapshot = directory.RefreshAndCaptureSnapshot();
-    EXPECT_TRUE(emptySnapshot.routes.empty());
-
-    const PluginRegistrationClaim claim = MakeClaim("host/1001", "instance-a", 9001);
-    ASSERT_EQ(PluginRegistrationStatus::kRegistered, directory.Register(claim).status);
-    const PluginDirectorySnapshot registeredSnapshot = directory.RefreshAndCaptureSnapshot();
-    ASSERT_EQ(1U, registeredSnapshot.routes.size());
-    EXPECT_GT(registeredSnapshot.sourceGeneration, emptySnapshot.sourceGeneration);
-
-    ASSERT_EQ(PluginRegistrationStatus::kIdempotent, directory.Register(claim).status);
-    EXPECT_EQ(registeredSnapshot.sourceGeneration, directory.RefreshAndCaptureSnapshot().sourceGeneration);
-
-    ASSERT_TRUE(directory.Unregister("host/1001", "instance-a"));
-    const PluginDirectorySnapshot removedSnapshot = directory.RefreshAndCaptureSnapshot();
-    EXPECT_TRUE(removedSnapshot.routes.empty());
-    EXPECT_GT(removedSnapshot.sourceGeneration, registeredSnapshot.sourceGeneration);
+    worker::PluginDescriptor modelDescriptor;
+    modelDescriptor.pluginId = 7;
+    modelDescriptor.kind = worker::PluginKind::kModel;
+    EXPECT_EQ("model/7", PluginDirectory::BuildRouteKey(modelDescriptor));
 }
 
 }  // namespace

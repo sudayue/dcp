@@ -11,7 +11,8 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "Plugin/Client/PluginClient.h"
+#include "Plugin/PluginClient.h"
+#include "plugin_runtime.pb.h"
 
 namespace dcp {
 namespace {
@@ -26,10 +27,8 @@ public:
         handshakeRequest.CopyFrom(*request);
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
         response->set_protocol_version(request->protocol_version());
-        response->set_route_key(request->expected_route_key());
         response->set_instance_id(request->expected_instance_id());
-        response->set_plugin_version(request->expected_plugin_version());
-        response->set_metadata_digest(request->expected_metadata_digest());
+        response->set_contract_digest(request->expected_contract_digest());
     }
 
     void CalculateExecution(google::protobuf::RpcController*, const dcp::plugin::v1::CalculateExecutionRequest* request,
@@ -55,6 +54,9 @@ public:
         brpc::ClosureGuard guard(done);
         getRequest.CopyFrom(*request);
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
+        response->set_job_id(request->job_id());
+        response->set_state(dcp::plugin::v1::EXECUTION_STATE_RUNNING);
+        response->set_progress_percent(50);
     }
 
     void HealthCheck(google::protobuf::RpcController*, const dcp::plugin::v1::PluginHealthCheckRequest*,
@@ -78,13 +80,9 @@ protected:
     void SetUp() override
     {
         ASSERT_EQ(0, m_server.AddService(&m_service, brpc::SERVER_DOESNT_OWN_SERVICE));
-        ASSERT_EQ(0, m_server.Start(0, nullptr));
-        m_route.routeKey = "host/1001";
-        m_route.instanceId = "instance-a";
-        m_route.advertisedEndpoint = "127.0.0.1:" + std::to_string(m_server.listen_address().port);
-        m_route.pluginVersion = "1.0.0";
-        m_route.metadataDigest = "digest-a";
-        m_route.protocolVersion = 3;
+        ASSERT_EQ(0, m_server.Start("127.0.0.1:0", nullptr));
+        m_endpoint = "127.0.0.1:" + std::to_string(m_server.listen_address().port);
+        m_target = {"instance-a", m_endpoint};
     }
 
     void TearDown() override
@@ -95,78 +93,84 @@ protected:
 
     RecordingPluginService m_service;
     brpc::Server m_server;
-    PluginRoute m_route;
+    std::string m_endpoint;
+    worker::PluginTarget m_target;
 };
 
-TEST_F(PluginClientTest, CallsOnlyTheExplicitTargetAndPopulatesIdentityFields)
+TEST_F(PluginClientTest, HandshakeSucceeds)
 {
-    PluginChannelPool channelPool;
-    PluginClient client(channelPool);
-    dcp::plugin::v1::PluginHandshakeResponse handshakeResponse;
-    dcp::plugin::v1::PluginHealthCheckResponse healthResponse;
+    PluginClient client;
+    worker::RegisterPluginCommand command;
+    command.instanceId = "instance-a";
+    command.rpcEndpoint = m_endpoint;
+    command.protocolVersion = 3;
+    command.descriptor.contractDigest = "digest-a";
 
-    EXPECT_TRUE(client.Handshake(m_route, std::chrono::milliseconds(300), &handshakeResponse).succeeded);
-    const PluginCalculationResult calculateResult = client.CalculateExecution(m_route, R"({"input":1})");
-    EXPECT_EQ(PluginInvocationStatus::kSucceeded, calculateResult.status);
-    const PluginStartResult startResult = client.StartExecution(m_route, "job-1", R"({"input":2})");
-    EXPECT_TRUE(startResult.rpcSucceeded);
-    const PluginQueryResult getResult = client.GetExecution(m_route, "job-1");
-    EXPECT_TRUE(getResult.rpcSucceeded);
-    EXPECT_TRUE(client.HealthCheck(m_route, std::chrono::milliseconds(300), &healthResponse).succeeded);
-
-    EXPECT_EQ("host/1001", m_service.handshakeRequest.expected_route_key());
+    const HandshakeResult result = client.Handshake(command);
+    EXPECT_TRUE(result.succeeded);
     EXPECT_EQ("instance-a", m_service.handshakeRequest.expected_instance_id());
-    EXPECT_EQ("host/1001", m_service.calculateRequest.route_key());
+    EXPECT_EQ("digest-a", m_service.handshakeRequest.expected_contract_digest());
+}
+
+TEST_F(PluginClientTest, CalculateSucceeds)
+{
+    PluginClient client;
+    const PluginCalculationResult result = client.Calculate(m_target, R"({"input":1})");
+
+    EXPECT_EQ(PluginRpcStatus::kSucceeded, result.status);
     EXPECT_EQ("instance-a", m_service.calculateRequest.instance_id());
     EXPECT_EQ(R"({"input":1})", m_service.calculateRequest.payload_json());
+}
+
+TEST_F(PluginClientTest, StartSucceeds)
+{
+    PluginClient client;
+    const PluginStartResult result = client.Start(m_target, "job-1", R"({"input":2})");
+
+    EXPECT_TRUE(result.rpcSucceeded);
+    EXPECT_TRUE(result.accepted);
     EXPECT_EQ("job-1", m_service.startRequest.job_id());
-    EXPECT_EQ("host/1001", m_service.getRequest.route_key());
+    EXPECT_EQ("instance-a", m_service.startRequest.instance_id());
+}
+
+TEST_F(PluginClientTest, QuerySucceeds)
+{
+    PluginClient client;
+    const PluginQueryResult result = client.Query(m_target, "job-1");
+
+    EXPECT_TRUE(result.rpcSucceeded);
+    EXPECT_TRUE(result.found);
+    EXPECT_EQ("job-1", result.jobId);
+    EXPECT_EQ(50U, result.progressPercent);
+    EXPECT_EQ("job-1", m_service.getRequest.job_id());
     EXPECT_EQ("instance-a", m_service.getRequest.instance_id());
+}
+
+TEST_F(PluginClientTest, HealthyReturnsTrue)
+{
+    PluginClient client;
+    worker::PluginLeaseToken token{"instance-a", m_endpoint, worker::TimePoint{}};
+
+    EXPECT_TRUE(client.Healthy(token));
     EXPECT_EQ(1, m_service.healthCheckCount);
-    EXPECT_EQ(1U, channelPool.Count());
 }
 
-TEST(PluginClientFailureTest, ReportsChannelCreationFailureWithoutSelectingAnotherInstance)
+TEST(PluginClientFailureTest, ReportsChannelCreationFailure)
 {
-    PluginChannelPool channelPool;
-    PluginClient client(channelPool);
-    PluginRoute invalidRoute;
-    invalidRoute.routeKey = "host/1001";
-    invalidRoute.instanceId = "instance-a";
-    invalidRoute.advertisedEndpoint = "invalid-endpoint";
-    dcp::plugin::v1::PluginHealthCheckResponse response;
+    PluginClient client;
+    worker::PluginTarget invalidTarget{"instance-a", "invalid-endpoint"};
 
-    const PluginRpcResult result = client.HealthCheck(invalidRoute, std::chrono::milliseconds(10), &response);
-
-    EXPECT_FALSE(result.succeeded);
+    const PluginCalculationResult result = client.Calculate(invalidTarget, R"({"input":1})");
+    EXPECT_EQ(PluginRpcStatus::kTransportFailure, result.status);
     EXPECT_FALSE(result.errorMessage.empty());
-    EXPECT_EQ(0U, channelPool.Count());
 }
 
-TEST(PluginChannelPoolTest, ConcurrentCreationPublishesSingleEntry)
+TEST(PluginClientFailureTest, HealthyReturnsFalseForUnreachable)
 {
-    constexpr int kThreadCount = 16;
-    PluginChannelPool channelPool;
-    PluginRoute route;
-    route.instanceId = "instance-a";
-    route.advertisedEndpoint = "127.0.0.1:9001";
-    std::vector<std::shared_ptr<PluginChannelEntry>> channels(kThreadCount);
-    std::vector<std::thread> threads;
-    threads.reserve(kThreadCount);
+    PluginClient client;
+    worker::PluginLeaseToken token{"instance-a", "127.0.0.1:1", worker::TimePoint{}};
 
-    for (int index = 0; index < kThreadCount; ++index) {
-        threads.emplace_back(
-            [&channelPool, &route, &channels, index]() { channels[index] = channelPool.GetOrCreate(route); });
-    }
-    for (auto& thread : threads) {
-        thread.join();
-    }
-
-    ASSERT_NE(nullptr, channels.front());
-    for (const auto& channel : channels) {
-        EXPECT_EQ(channels.front(), channel);
-    }
-    EXPECT_EQ(1U, channelPool.Count());
+    EXPECT_FALSE(client.Healthy(token));
 }
 
 }  // namespace

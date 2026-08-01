@@ -7,6 +7,7 @@
 
 #include "StandaloneApp.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -21,8 +22,10 @@
 #include "Job/JobManager.h"
 #include "Job/JobRegistry.h"
 #include "Log/Log.h"
-#include "Plugin/PluginManager.h"
-#include "Plugin/Registration/PluginRegistrationService.h"
+#include "Plugin/PluginDirectory.h"
+#include "Plugin/PluginClient.h"
+#include "Plugin/PluginService.h"
+#include "Plugin/PluginRegistrationRpc.h"
 #include "Protocol/StructJson.h"
 #include "StandaloneWorkerExecution.h"
 #include "Task/TaskExecutor.h"
@@ -64,24 +67,29 @@ StandaloneApp::~StandaloneApp()
 
 bool StandaloneApp::InitMasterAndWorker()
 {
-    // 单机模式无并发配置项，沿用 TaskExecutor 默认上限 4；Plugin 生命周期策略由 Manager 接管。
+    // 单机模式无并发配置项，沿用 TaskExecutor 默认上限 4；Plugin 生命周期策略由 Service 接管。
     m_workerDirectory = std::make_unique<WorkerDirectory>(kStandaloneWorkerSnapshotTtl);
     m_jobRegistry = std::make_unique<JobRegistry>();
     m_sessionInvalidator = std::make_unique<WorkerSessionInvalidator>(*m_workerDirectory, *m_jobRegistry);
-    PluginManagerOptions managerOptions;
-    managerOptions.leaseTtlMs = m_options.pluginLeaseTtlMs;
-    managerOptions.health.probeInterval = std::chrono::milliseconds(m_options.healthProbeIntervalMs);
-    m_pluginManager = std::make_unique<PluginManager>(managerOptions);
-    m_taskExecutor = std::make_unique<TaskExecutor>(*m_pluginManager);
 
-    // ZIP 插件元数据由 ModelHost 进程运行时使用 plugin_id 自注册上报，
-    // PluginMetaStore 在收到 RegisterPlugin RPC 时填充；框架侧不再启动期预注册。
+    PluginDirectoryOptions directoryOptions;
+    directoryOptions.defaultLeaseTtl = std::chrono::milliseconds(m_options.pluginLeaseTtlMs);
+    m_pluginDirectory = std::make_unique<PluginDirectory>(std::move(directoryOptions));
+    m_pluginClient = std::make_unique<PluginClient>();
+
+    PluginServiceOptions serviceOptions;
+    serviceOptions.probeInterval = std::chrono::milliseconds(m_options.healthProbeIntervalMs);
+    serviceOptions.failureThreshold = 2;
+    serviceOptions.leaseTtlMs = m_options.pluginLeaseTtlMs;
+    m_pluginService = std::make_unique<PluginService>(std::move(serviceOptions), *m_pluginDirectory, *m_pluginClient);
+    m_registrationRpc = std::make_unique<PluginRegistrationRpc>(*m_pluginService, m_options.pluginLeaseTtlMs);
+    m_taskExecutor = std::make_unique<TaskExecutor>(*m_pluginService);
 
     m_workerDirectory->RegisterWorker(kLocalWorkerEndpoint, kLocalWorkerInstanceId);
     m_workerExecution = std::make_unique<StandaloneWorkerExecution>(*m_taskExecutor);
     m_workerRouter = std::make_unique<WorkerRouter>(*m_workerDirectory, *m_workerExecution, *m_sessionInvalidator);
     m_jobManager = std::make_unique<JobManager>(*m_jobRegistry, *m_workerRouter, *m_sessionInvalidator);
-    m_pluginManager->SetAlgorithmsChangedCallback([this]() { RefreshLocalSnapshot(); });
+    m_pluginService->SetAlgorithmsChangedCallback([this]() { RefreshLocalSnapshot(); });
     m_taskExecutor->SetTaskLoadChangedCallback([this]() { RefreshLocalSnapshot(); });
     m_taskExecutor->SetTaskEventCallback([this](const WorkerTaskEvent& event) {
         dcp::v1::ReportJobEventRequest request;
@@ -115,7 +123,7 @@ bool StandaloneApp::InitServer()
         return false;
     }
 
-    if (m_server->AddService(&m_pluginManager->RegistrationService(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    if (m_server->AddService(m_registrationRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("无法注册插件注册服务");
         return false;
     }
@@ -133,15 +141,11 @@ bool StandaloneApp::InitServer()
 
 void StandaloneApp::LogStartupInfo()
 {
-    auto models = m_pluginManager->ListPlugins();
-    if (models.empty()) {
+    const std::size_t pluginCount = m_pluginService->PluginCount();
+    if (pluginCount == 0) {
         INFOLOG("Standalone 已在端口 %d 启动，Worker 注册服务使用同一端口，当前尚无插件注册", m_options.port);
     } else {
-        std::ostringstream modelStream;
-        for (const auto& model : models) {
-            modelStream << model << " ";
-        }
-        INFOLOG("Standalone 已在端口 %d 启动，已注册模型：%s", m_options.port, modelStream.str().c_str());
+        INFOLOG("Standalone 已在端口 %d 启动，已注册 %zu 个插件实例", m_options.port, pluginCount);
     }
     INFOLOG("Worker plugin reg service ready — containers can register via RegisterPlugin RPC");
 }
@@ -156,17 +160,10 @@ bool StandaloneApp::Start()
         return false;
     }
 
-    // 初始化 SQLite 插件运行信息存储，仅用于故障诊断，不参与实时路由与快照生成。
-    // 放在 InitServer 之前确保插件注册时即可持久化到 SQLite。
-    // 失败不阻止启动：插件注册、实时模型查询与执行仍可用，仅运行信息持久化降级。
-    if (!m_pluginManager->OpenRuntimeStore(m_options.pluginRuntimeDatabasePath)) {
-        ERRLOG("无法初始化 SQLite 插件元数据存储");
-    }
-
-    m_pluginManager->SetAllowedEndpointHosts(m_options.allowedPluginEndpointHosts);
+    m_registrationRpc->SetAllowedEndpointHosts(m_options.allowedPluginEndpointHosts);
 
     // 启动健康探测：清理崩溃且永不重注册的插件残留路由（层 3）
-    if (!m_pluginManager->Start() || !m_taskExecutor->Start()) {
+    if (!m_pluginService->Start() || !m_taskExecutor->Start()) {
         ERRLOG("Standalone Worker 子模块启动失败");
         Stop();
         return false;
@@ -198,7 +195,7 @@ void StandaloneApp::RunUntilAskedToQuit()
 
 void StandaloneApp::Stop()
 {
-    if (!m_started && !m_server && !m_taskExecutor && !m_pluginManager && !m_jobManager) {
+    if (!m_started && !m_server && !m_taskExecutor && !m_pluginService && !m_jobManager) {
         return;
     }
     m_started = false;
@@ -214,9 +211,9 @@ void StandaloneApp::Stop()
         m_taskExecutor->SetTaskEventCallback({});
         m_taskExecutor->SetTaskLoadChangedCallback({});
     }
-    if (m_pluginManager) {
-        m_pluginManager->SetAlgorithmsChangedCallback({});
-        m_pluginManager->Stop();
+    if (m_pluginService) {
+        m_pluginService->SetAlgorithmsChangedCallback({});
+        m_pluginService->Stop();
     }
     if (m_jobManager) {
         m_jobManager->Stop();
@@ -226,7 +223,10 @@ void StandaloneApp::Stop()
     m_workerRouter.reset();
     m_workerExecution.reset();
     m_taskExecutor.reset();
-    m_pluginManager.reset();
+    m_registrationRpc.reset();
+    m_pluginService.reset();
+    m_pluginClient.reset();
+    m_pluginDirectory.reset();
     m_sessionInvalidator.reset();
     m_jobRegistry.reset();
     m_workerDirectory.reset();
@@ -252,18 +252,49 @@ void StandaloneApp::QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse
 
 void StandaloneApp::RefreshLocalSnapshot()
 {
-    if (!m_workerDirectory || !m_taskExecutor || !m_pluginManager) {
+    if (!m_workerDirectory || !m_taskExecutor || !m_pluginService) {
         return;
     }
     WorkerPluginSnapshot snapshot;
     snapshot.endpoint = kLocalWorkerEndpoint;
     snapshot.workerInstanceId = kLocalWorkerInstanceId;
     snapshot.revision = ++m_localSnapshotRevision;
-    WorkerPluginProjection projection = m_pluginManager->CaptureProjection();
-    snapshot.supportedRouteKeys = std::move(projection.supportedRouteKeys);
+
+    auto projection = m_pluginService->CaptureProjection();
+    for (const auto& instance : projection.plugins) {
+        dcp::v1::PluginInstanceSnapshot pluginSnapshot;
+        const std::string routeKey = PluginDirectory::BuildRouteKey(instance.descriptor);
+        pluginSnapshot.set_route_key(routeKey);
+        pluginSnapshot.set_instance_id(instance.instanceId);
+        pluginSnapshot.set_advertised_endpoint(instance.rpcEndpoint);
+        pluginSnapshot.set_process_id(instance.processId);
+        pluginSnapshot.mutable_plugin_descriptor()->set_plugin_id(instance.descriptor.pluginId);
+        pluginSnapshot.mutable_plugin_descriptor()->set_contract_digest(instance.descriptor.contractDigest);
+        if (instance.descriptor.kind == worker::PluginKind::kHost) {
+            pluginSnapshot.mutable_plugin_descriptor()->set_type(dcp::v1::PLUGIN_TYPE_HOST);
+            for (const auto& cap : instance.descriptor.capabilities) {
+                pluginSnapshot.mutable_plugin_descriptor()->mutable_host()->add_capabilities(cap);
+            }
+        } else {
+            pluginSnapshot.mutable_plugin_descriptor()->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
+            if (!instance.descriptor.modelInfoJson.empty()) {
+                pluginSnapshot.mutable_plugin_descriptor()->mutable_model()->set_model_info_json(
+                    instance.descriptor.modelInfoJson);
+            }
+        }
+        if (!instance.descriptor.modelInfoJson.empty()) {
+            pluginSnapshot.set_model_info_json(instance.descriptor.modelInfoJson);
+        }
+        snapshot.plugins.push_back(std::move(pluginSnapshot));
+        snapshot.supportedRouteKeys.push_back(routeKey);
+    }
+    std::sort(snapshot.supportedRouteKeys.begin(), snapshot.supportedRouteKeys.end());
+    snapshot.supportedRouteKeys.erase(
+        std::unique(snapshot.supportedRouteKeys.begin(), snapshot.supportedRouteKeys.end()),
+        snapshot.supportedRouteKeys.end());
+
     snapshot.activeTasks = static_cast<std::uint32_t>(m_taskExecutor->ActiveTaskCount());
     snapshot.maxTasks = static_cast<std::uint32_t>(m_taskExecutor->MaxTaskCount());
-    snapshot.plugins = std::move(projection.plugins);
     const SnapshotApplyResult result = m_workerDirectory->ApplySnapshot(snapshot);
     if (!result.IsAccepted()) {
         WARNLOG("Standalone 本地能力快照更新失败：%s", result.message.c_str());

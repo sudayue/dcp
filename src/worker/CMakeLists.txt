@@ -13,17 +13,11 @@ add_library(dcp_worker_core STATIC
     Control/SnapshotState.cpp
     Control/SnapshotReporter.cpp
     Task/TaskService.cpp
-    Plugin/Client/PluginChannelPool.cpp
-    Plugin/Client/PluginClient.cpp
-    Plugin/Health/PluginHealthMonitor.cpp
-    Plugin/PluginManager.cpp
-    Plugin/PluginRegistry.cpp
     Plugin/PluginTypes.h
-    Plugin/Directory/PluginDirectory.cpp
-    Plugin/Snapshot/PluginSnapshotBuilder.cpp
-    Plugin/Store/PluginRuntimeStore.cpp
-    Plugin/Registration/PluginRegistrationService.cpp
-    Plugin/Registration/PluginRegistrationValidator.cpp
+    Plugin/PluginDirectory.cpp
+    Plugin/PluginClient.cpp
+    Plugin/PluginService.cpp
+    Plugin/PluginRegistrationRpc.cpp
     Task/TaskCapacity.cpp
     Task/TaskCoordinator.cpp
 )
@@ -34,7 +28,7 @@ target_include_directories(dcp_worker_core
 )
 
 # bellhop_core 不直接链接到 worker，算法执行通过独立插件进程完成。
-# Plugin/ 子目录按 Directory/Client/Health/Store/Snapshot/Registration 拆分 Worker 插件职责。
+# Plugin/ 子目录按 Directory/Client/Service/RegistrationRpc 拆分 Worker 插件职责。
 target_link_libraries(dcp_worker_core
     PUBLIC
         dcp::brpc
@@ -46,7 +40,6 @@ target_link_libraries(dcp_worker_core
         dcp::log
         dcp::identity
         nlohmann_json::nlohmann_json
-        SQLite::SQLite3
 )
 
 target_compile_options(dcp_worker_core PRIVATE -Wno-error)

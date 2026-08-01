@@ -16,12 +16,12 @@
  *
  * @section worker_app_lifecycle 生命周期
  *
- * 1. 构造：初始化配置，创建 PluginManager、TaskExecutor、MasterControlClient
+ * 1. 构造：初始化配置，创建 PluginService、TaskExecutor、MasterControlClient
  * 2. Start()：连接 Master、启动 RPC Server、注册 Worker
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
  * 4. Stop()：停止入口和生产者、join 上报组件、注销 Worker
  *
- * @see dcp::PluginManager
+ * @see dcp::PluginService
  * @see dcp::MasterControlClient
  * @see dcp::TaskExecutor
  */
@@ -30,6 +30,7 @@
 #define DCP_WORKER_WORKER_APP_H
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -42,7 +43,10 @@
 #include <bthread/bthread.h>
 
 #include "Log/LogConfig.h"
-#include "Plugin/PluginManager.h"
+#include "Plugin/PluginDirectory.h"
+#include "Plugin/PluginClient.h"
+#include "Plugin/PluginService.h"
+#include "Plugin/PluginRegistrationRpc.h"
 #include "Control/JobEventDispatcher.h"
 #include "Control/MasterControlClient.h"
 #include "Control/SnapshotReporter.h"
@@ -57,6 +61,20 @@ inline constexpr const char* kDefaultWorkerMasterControlAddress = "127.0.0.1:871
 inline constexpr const char* kDefaultWorkerEndpoint = "127.0.0.1:8720";
 inline constexpr int kDefaultWorkerMaxConcurrency = 4;
 inline constexpr const char* kDefaultWorkerPluginRuntimeDatabasePath = "data/plugin_runtime.db";
+
+/// Plugin 执行 RPC Channel 策略
+struct PluginChannelPoolOptions
+{
+    int connectTimeoutMs = 3000;
+    int rpcTimeoutMs = 120000;
+    int maxRetry = 0;
+};
+
+/// Plugin 注册反向握手策略
+struct PluginHandshakeOptions
+{
+    std::chrono::milliseconds timeout{3000};
+};
 
 /**
  * @class WorkerApp
@@ -231,7 +249,10 @@ private:
     JobEventDispatcherOptions m_jobEventDispatcherOptions;
     std::function<bool(StartStage)> m_failStartStage;
 
-    PluginManager m_pluginManager;               ///< Plugin 子模块统一管理入口
+    PluginDirectory m_pluginDirectory;                      ///< Plugin 实例状态权威
+    PluginClient m_pluginClient;                            ///< Plugin RPC 客户端
+    PluginService m_pluginService;                          ///< Plugin 统一业务入口
+    std::unique_ptr<PluginRegistrationRpc> m_registrationRpc;  ///< Plugin 注册 RPC 适配器
     TaskExecutor m_taskExecutor;                 ///< Task 业务执行入口
     MasterControlClient m_masterControlClient;   ///< 调度客户端（内联创建）
     std::unique_ptr<brpc::Server> m_rpcServer;   ///< RPC 服务器（拥有）

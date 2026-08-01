@@ -465,3 +465,8 @@ F12,MODIFY,test/scripts/test_start_stop.py,,记录最终验收和补充验收测
 F12,MODIFY,test/scripts/test_package_install.py,,记录最终验收和补充验收测试；禁止生产代码修改
 F12,MODIFY,test/scripts/test_http_e2e.sh,,记录最终验收和补充验收测试；禁止生产代码修改
 F12,MODIFY,test/scripts/test_standalone_e2e.sh,,记录最终验收和补充验收测试；禁止生产代码修改
+F04,MODIFY,src/standalone/StandaloneApp.cpp,,删除已移除的 PluginManager 头文件引用并修复 Proto 字段
+F04,MODIFY,test/master/integration/WorkerInstanceRoutingTest.cpp,,迁移到 PluginService
+F04,MODIFY,docs/remediation/v1.2/file-allowlist.csv,,补充 F04 门禁修复所需白名单条目
+F04,MODIFY,test/plugins/integration/ModelHostWorkerRegistrationTest.cpp,,迁移到 PluginRegistrationRpc
+F04,MODIFY,test/standalone/unit/StandaloneWorkerExecutionTest.cpp,,修复变量名冲突

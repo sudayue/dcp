@@ -12,15 +12,12 @@
 #include <optional>
 #include <string>
 
-#include "Plugin/Directory/PluginDirectory.h"
-#include "Plugin/PluginRegistry.h"
+#include "Plugin/PluginService.h"
 #include "Task/TaskCoordinator.h"
 #include "TaskCapacity.h"
 #include "TaskTypes.h"
 
 namespace dcp {
-
-class PluginManager;
 
 struct TaskExecutorOptions
 {
@@ -30,19 +27,19 @@ struct TaskExecutorOptions
 
 /**
  * @class TaskExecutor
- * @brief 组合 TaskCapacity、TaskCoordinator 与 PluginManager 调用边界
+ * @brief 组合 TaskCapacity、TaskCoordinator 与 PluginService 调用边界
  *
- * 本类借用 PluginManager，不拥有 Plugin 生命周期，也不接触 Channel 或实时路由实现。
+ * 本类借用 PluginService，不拥有 Plugin 生命周期，也不接触 Channel 或实时路由实现。
  */
 class TaskExecutor
 {
 public:
     /**
      * @brief 创建 Task 执行入口
-     * @param pluginManager 必须比本对象长寿的 Plugin 管理入口
+     * @param pluginService 必须比本对象长寿的 Plugin 业务入口
      * @param options Task 容量与协调策略
      */
-    explicit TaskExecutor(PluginManager& pluginManager, TaskExecutorOptions options = {});
+    explicit TaskExecutor(PluginService& pluginService, TaskExecutorOptions options = {});
     /** @brief 停止 Task 后台协调并解除 Plugin 失效回调 */
     ~TaskExecutor();
 
@@ -76,7 +73,7 @@ public:
 
 private:
     /** @brief 将 Plugin 实例移除映射为 Task 绑定失败 */
-    void HandlePluginRemoved(const PluginRemovedEvent& event);
+    void HandlePluginRemoved(const worker::PluginRemoved& removed);
     /** @brief 为 route_key 选择并固定一个 Plugin 实例 */
     std::optional<PluginExecutionTarget> SelectExecutionTarget(const std::string& routeKey);
     /** @brief 向固定实例分发异步执行启动 */
@@ -84,10 +81,8 @@ private:
                                                         const std::string& payloadJson);
     /** @brief 向固定实例查询异步执行状态 */
     ExecutionQueryResult DispatchGetExecution(const PluginExecutionTarget& target, const std::string& jobId);
-    /** @brief 将 Task 绑定目标转换为 Plugin 精确路由 */
-    static PluginRoute ToPluginRoute(const PluginExecutionTarget& target);
 
-    PluginManager& m_pluginManager;
+    PluginService& m_pluginService;
     TaskCapacity m_taskCapacity;
     std::unique_ptr<TaskCoordinator> m_taskCoordinator;
 };

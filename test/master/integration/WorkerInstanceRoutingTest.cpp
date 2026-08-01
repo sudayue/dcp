@@ -4,7 +4,9 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "Plugin/PluginManager.h"
+#include "Plugin/PluginDirectory.h"
+#include "Plugin/PluginClient.h"
+#include "Plugin/PluginService.h"
 #include "Scheduler/WorkerChannelPool.h"
 #include "Task/TaskExecutor.h"
 #include "Task/TaskService.h"
@@ -47,8 +49,10 @@ protected:
         return {"127.0.0.1:" + std::to_string(m_server.listen_address().port), "worker-instance-a"};
     }
 
-    PluginManager m_pluginManager;
-    TaskExecutor m_taskExecutor{m_pluginManager};
+    PluginDirectory m_pluginDirectory;
+    PluginClient m_pluginClient;
+    PluginService m_pluginService{{}, m_pluginDirectory, m_pluginClient};
+    TaskExecutor m_taskExecutor{m_pluginService};
     TaskService m_service{&m_taskExecutor, "worker-instance-b"};
     brpc::Server m_server;
     std::unique_ptr<WorkerChannelPool> m_channelPool;
