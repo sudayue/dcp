@@ -886,6 +886,8 @@ PollLoop
 ```text
 RAII permit
 same-job single-flight
+same-job 顺序重试结果回放
+同 jobId 不同命令冲突拒绝
 select 异常收敛
 start 异常收敛
 query 异常不杀线程
@@ -921,6 +923,9 @@ Task Core 头文件无 Proto
 同步容量
 异步容量
 32 个同 jobId 并发
+Start 已分发但响应丢失后的顺序重试只分发一次
+任务终态后的同 jobId Start 回放首次结果
+同 jobId 不同 route/payload 拒绝且不重新分发
 Select 抛 std::exception
 Select 抛非 std::exception
 Start 抛异常

@@ -948,18 +948,24 @@ PollThread
 ```text
 1. 同步与异步共享 Worker Task maxConcurrency。
 2. Permit 必须 RAII。
-3. 同 jobId 并发 Start 只允许一个调用真正分发。
-4. 其他调用等待 Reservation 终态并返回相同结果。
-5. Select 抛异常必须 FailReservation。
-6. StartExecution 抛异常必须释放 Permit并发布 FAILED。
-7. Query 抛异常按 unavailable 计数，不终止轮询线程。
-8. 每个状态变化 revision 单调增加。
-9. Stop 拒绝新请求。
-10. Stop 把所有未终态任务变成 FAILED：
+3. 同 jobId 的并发或后续顺序 Start 只允许第一个调用真正执行 Select 和 StartExecution。
+4. 并发重复调用等待 Reservation 首次 Start 结果；顺序重复调用从 Reservation、Binding 或终态记录回放同一
+   StartTaskResult，不得再次分发。
+5. jobId 相同但 routeKey 或 payloadJson 不同属于确定的 kInvalidArgument 冲突，不得覆盖原命令或再次分发。
+6. 首次 Start 结果、命令指纹和任务记录至少保留到 TaskService.Stop；即使任务已终态也不得提前删除幂等记录。
+7. Select 抛异常必须 FailReservation。
+8. StartExecution 抛异常必须释放 Permit并发布 FAILED。
+9. Query 抛异常按 unavailable 计数，不终止轮询线程。
+10. 每个状态变化 revision 单调增加。
+11. Stop 拒绝新请求。
+12. Stop 把所有未终态任务变成 FAILED：
     errorMessage = "Worker stopping"
-11. 每个未终态任务恰好发布一个停止终态事件。
-12. eventHandler 抛异常只记录日志，不反向改变任务状态。
+13. 每个未终态任务恰好发布一个停止终态事件。
+14. eventHandler 抛异常只记录日志，不反向改变任务状态。
 ```
+
+上述幂等记录是 Master 对 `kIndeterminate` 结果使用同一 WorkerSession、同一 jobId 对账的 Worker 侧闭环。
+RPC 响应丢失后再次调用 Start 必须只回放首次结果；任务当前状态只能通过 Query 或 TaskEvent 获得。
 
 `TaskRpc` 是生成 Proto Service 的唯一实现，包含 Ready Gate；`TaskService` 不依赖 Proto。
 

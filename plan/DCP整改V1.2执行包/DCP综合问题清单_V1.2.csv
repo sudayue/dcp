@@ -53,7 +53,7 @@ WPLUGIN-011,Worker Plugin,R04,route 选择和 Client 选择职责混淆,Director
 WPLUGIN-012,Worker Plugin,R05,算法/能力旧兼容入口仍存在,Descriptor/capabilities 统一语义,F04/F11,无 ListAlgorithms/ResolveModelRouteKey 兼容方法
 WPLUGIN-013,Worker Plugin,当前基线,PluginRuntimeStore 新增第二份运行态表并与 Registry/Manager 并存,状态迁入 PluginDirectory 后删除 Store,F04,源码和测试无 PluginRuntimeStore
 WTASK-001,Worker Task,R06,TaskCapacity/Coordinator/Executor/Service 状态分散,核心合入 TaskService，RPC 改 TaskRpc,F05,Task 目录只有 Types/Service/Rpc
-WTASK-002,Worker Task,R06/GATE-03,same-job single-flight 曾不稳定,固定 Reservation 状态机,F05,32 并发只分发一次
+WTASK-002,Worker Task,R06/GATE-03,same-job single-flight 未覆盖响应丢失后的顺序重试,固定 Reservation 状态机并保留首次结果到 Stop,F05,32 并发和响应丢失后顺序重试均只分发一次
 WTASK-003,Worker Task,R06,SelectTarget 抛异常会残留 dispatching,捕获并 FailReservation,F05,异常测试无残留
 WTASK-004,Worker Task,R06,StartExecution 抛异常可能泄漏容量,RAII Permit,F05,容量恢复
 WTASK-005,Worker Task,R06,Query 抛异常可能退出轮询线程,按 unavailable 处理并继续线程,F05,后续任务仍被轮询
