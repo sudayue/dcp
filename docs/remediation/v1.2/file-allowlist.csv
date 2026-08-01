@@ -251,7 +251,6 @@ F07,ADD,test/master/unit/WorkerServiceTest.cpp,,建立 Master Worker 集群深�
 F07,ADD,test/master/support/WorkerTaskTestServer.h,,建立 Master Worker 集群深模块和真实 RPC 测试支撑
 F07,MOVE,src/master/Gateway/WorkerControlGateway.h,src/master/Worker/WorkerReportRpc.h,明确 Worker 主动注册和上报入口
 F07,MOVE,src/master/Gateway/WorkerControlGateway.cpp,src/master/Worker/WorkerReportRpc.cpp,明确 Worker 主动注册和上报入口
-F07,RENAME,src/master/Worker/WorkerClient.h,src/master/Worker/WorkerTaskClient.h,具体 Master→Worker Task Client
 F07,RENAME,src/master/Worker/WorkerClient.cpp,src/master/Worker/WorkerTaskClient.cpp,具体 Master→Worker Task Client
 F07,RENAME,test/master/unit/WorkerClientTest.cpp,test/master/unit/WorkerTaskClientTest.cpp,测试名称与最终类一致
 F07,RENAME,test/master/unit/WorkerControlGatewayTest.cpp,test/master/unit/WorkerReportRpcTest.cpp,测试名称与最终类一致
@@ -269,10 +268,20 @@ F07,MODIFY,test/master/unit/WorkerTaskClientTest.cpp,,迁移 Master Worker 调�
 F07,MODIFY,test/master/unit/WorkerReportRpcTest.cpp,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
 F07,MODIFY,test/master/integration/WorkerInstanceRoutingTest.cpp,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
 F07,MODIFY,test/master/integration/MasterHttpServiceTest.cpp,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
-F07,MODIFY,test/master/system/MasterEndToEndTest.cpp,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
-F07,MODIFY,test/master/system/HighAvailabilityEndToEndTest.cpp,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,MODIFY,src/master/Gateway/HttpGateway.h,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,MODIFY,src/master/Gateway/HttpGateway.cpp,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,MODIFY,src/master/Job/JobRegistry.h,,迁移 Master Worker 调用到 Service/ReportRpc/TaskClient
+F07,MODIFY,src/standalone/StandaloneApp.h,,迁移到 WorkerTaskClient
+F07,MODIFY,src/standalone/StandaloneApp.cpp,,迁移到 WorkerTaskClient
+F07,MODIFY,src/standalone/StandaloneWorkerExecution.h,,迁移到 WorkerTaskClient
+F07,MODIFY,test/master/unit/JobManagerTest.cpp,,迁移到 WorkerService
+F07,MODIFY,test/master/unit/MasterConfigTest.cpp,,迁移到 WorkerService
+F07,MODIFY,test/standalone/unit/StandaloneWorkerExecutionTest.cpp,,迁移到 WorkerTaskClient
+F07,MODIFY,scripts/ci/check-remediation-scope.py,,修复 R 状态对 ADD/DELETE 行的判定
+F07,MODIFY,docs/remediation/v1.2/file-allowlist.csv,,补充 F07 门禁修复所需白名单条目
 F07,DELETE,src/master/Worker/WorkerDirectory.h,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
 F07,DELETE,src/master/Worker/WorkerDirectory.cpp,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
+F07,DELETE,src/master/Worker/WorkerClient.h,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
 F07,DELETE,src/master/Worker/WorkerRouter.h,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
 F07,DELETE,src/master/Worker/WorkerRouter.cpp,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool
 F07,DELETE,src/master/Worker/WorkerExecutionPort.h,,删除 Master Worker 平行状态、Port 和单使用者 ChannelPool

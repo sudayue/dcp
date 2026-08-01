@@ -11,7 +11,7 @@
 | F04 | ACCEPTED | 2c092c93039c580ebaf4e76f1b04a776c129548d | 20deb8a4d8f9b896a81f3229284adee7e54e9e51 | 49/53 | - | PASS | PASS | 3 个预存环境失败 + 1 个已知 flaky；scope checker 修复 A-for-MODIFY 判定 |
 | F05 | ACCEPTED | 9130224523009a1d44a5ec7b36c598d69f1c004a | 4636cdb | 48/51 | - | PASS | - | 3 个预存环境失败；scope checker 修复 M+A 判定 |
 | F06 | ACCEPTED | be798cd8fb10b1a71c802af49fbfc7e6983e92de | 28173c3 | 48/51 | - | PASS | - | 3 个预存环境失败 |
-| F07 | TODO | - | - | - | - | - | - | - |
+| F07 | ACCEPTED | ba4914ebb180d0d03da01e9e79792ebf474d69be | d516e94 | 48/51 | - | PASS | - | 3 个预存环境失败 |
 | F08 | TODO | - | - | - | - | - | - | - |
 | F09 | TODO | - | - | - | - | - | - | - |
 | F10 | TODO | - | - | - | - | - | - | - |

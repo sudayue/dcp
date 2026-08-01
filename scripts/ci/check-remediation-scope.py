@@ -110,6 +110,11 @@ def allowed_change(rows: list[dict[str, str]], change: tuple[str, str, str]) -> 
         # ADD 行也接受 M（文件被完全重写时 git 显示 M 而非 A）。
         if code == "M" and action == "ADD" and source == expected_source:
             return True
+        # Git 可能把新增文件表示为 R（从其他文件重命名而来）。
+        if code == "R" and action == "ADD" and source == expected_source:
+            return True
+        if code == "R" and action == "DELETE" and source == expected_source:
+            return True
     return False
 
 
@@ -130,9 +135,11 @@ def row_satisfied(
     if action == "ADD":
         return any(
             code in {"A", "M"} and changed_source == source for code, changed_source, _ in changes
-        )
+        ) or any(code == "R" and changed_target == source for code, _, changed_target in changes)
     if action == "DELETE":
-        return any(code == "D" and changed_source == source for code, changed_source, _ in changes)
+        return any(
+            code == "D" and changed_source == source for code, changed_source, _ in changes
+        ) or any(code == "R" and changed_source == source for code, changed_source, _ in changes)
     if action in {"MOVE", "RENAME"}:
         exact_rename = any(
             code == "R" and changed_source == source and changed_target == target
