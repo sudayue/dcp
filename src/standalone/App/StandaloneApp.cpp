@@ -77,17 +77,20 @@ WorkerCallStatus MapResultCodeToCallStatus(ResultCode code)
     return WorkerCallStatus::kInternal;
 }
 
-WorkerCallStatus MapFailureReasonToCallStatus(WorkerExecutionFailureReason reason)
+WorkerCallStatus MapExecutionResultToCallStatus(ResultCode code, WorkerExecutionFailureReason reason)
 {
+    if (code != ResultCode::kUnavailable) {
+        return MapResultCodeToCallStatus(code);
+    }
     switch (reason) {
-        case WorkerExecutionFailureReason::kNone:
-            return WorkerCallStatus::kOk;
         case WorkerExecutionFailureReason::kCapacityExhausted:
             return WorkerCallStatus::kCapacityExhausted;
         case WorkerExecutionFailureReason::kRejected:
             return WorkerCallStatus::kRejected;
         case WorkerExecutionFailureReason::kInternal:
             return WorkerCallStatus::kInternal;
+        case WorkerExecutionFailureReason::kNone:
+            return WorkerCallStatus::kUnavailable;
     }
     return WorkerCallStatus::kInternal;
 }
@@ -99,17 +102,13 @@ JobExecutionPort BuildLocalExecutionPort(TaskService& taskService)
     port.startTask = [&taskService](const WorkerDispatchTarget&, const StartTaskCommand& command) {
         const TaskStartCommand taskCommand{command.jobId, command.routeKey, command.payloadJson};
         const TaskStartResult result = taskService.StartTask(taskCommand);
-        const WorkerCallStatus status = result.status.code == ResultCode::kOk
-                                            ? WorkerCallStatus::kOk
-                                            : MapFailureReasonToCallStatus(result.failureReason);
+        const WorkerCallStatus status = MapExecutionResultToCallStatus(result.status.code, result.failureReason);
         return StartTaskResult{status, result.status.message};
     };
     port.calculate = [&taskService](const WorkerDispatchTarget&, const CalculateCommand& command) {
         const TaskCalculateCommand taskCommand{command.routeKey, command.payloadJson};
         const TaskCalculateResult result = taskService.Calculate(taskCommand);
-        const WorkerCallStatus status = result.status.code == ResultCode::kOk
-                                            ? WorkerCallStatus::kOk
-                                            : MapFailureReasonToCallStatus(result.failureReason);
+        const WorkerCallStatus status = MapExecutionResultToCallStatus(result.status.code, result.failureReason);
         return CalculateResult{status, result.resultJson, result.status.message};
     };
     port.getTask = [&taskService](const WorkerDispatchTarget&, const QueryTaskCommand& command) {
@@ -198,8 +197,8 @@ bool StandaloneApp::InitMasterAndWorker()
     m_taskService = std::make_unique<TaskService>(TaskServiceOptions{}, *m_pluginService, std::move(taskCallbacks));
 
     m_workerService->RegisterWorker(kLocalWorkerEndpoint, kLocalWorkerInstanceId);
-    m_executionPort = BuildLocalExecutionPort(*m_taskService);
-    m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, m_executionPort);
+    m_jobService =
+        std::make_unique<JobService>(*m_jobRegistry, *m_workerService, BuildLocalExecutionPort(*m_taskService));
     RefreshLocalSnapshot();
     m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_jobService);
 
@@ -266,13 +265,19 @@ bool StandaloneApp::Start()
         return false;
     }
 
-    if (!InitServer()) {
+    if (!m_workerService->Start()) {
+        ERRLOG("Standalone WorkerService 后台扫描启动失败");
         Stop();
         return false;
     }
 
     if (!m_jobService->Start()) {
         ERRLOG("Standalone Job 管理器后台扫描启动失败");
+        Stop();
+        return false;
+    }
+
+    if (!InitServer()) {
         Stop();
         return false;
     }
@@ -307,11 +312,14 @@ void StandaloneApp::Stop()
     if (m_taskService) {
         m_taskService->Stop();
     }
-    if (m_pluginService) {
-        m_pluginService->Stop();
-    }
     if (m_jobService) {
         m_jobService->Stop();
+    }
+    if (m_workerService) {
+        m_workerService->Stop();
+    }
+    if (m_pluginService) {
+        m_pluginService->Stop();
     }
     m_httpGateway.reset();
     m_jobService.reset();
@@ -353,7 +361,7 @@ void StandaloneApp::RefreshLocalSnapshot()
     if (!m_workerService || !m_taskService || !m_pluginService) {
         return;
     }
-    WorkerPluginSnapshot snapshot;
+    WorkerSnapshot snapshot;
     snapshot.endpoint = kLocalWorkerEndpoint;
     snapshot.workerInstanceId = kLocalWorkerInstanceId;
     snapshot.revision = ++m_localSnapshotRevision;

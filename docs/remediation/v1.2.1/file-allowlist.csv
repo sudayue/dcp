@@ -73,6 +73,7 @@ C03,MODIFY,test/worker/unit/WorkerAppLifecycleTest.cpp,,覆盖停机顺序
 C03,MODIFY,test/worker/unit/PluginServiceTest.cpp,,覆盖固定依赖
 C03,MODIFY,test/worker/unit/TaskServiceTest.cpp,,覆盖固定事件处理器
 C04,MODIFY,docs/remediation/v1.2.1/progress.md,,记录阶段验收
+C04,MODIFY,docs/remediation/v1.2.1/file-allowlist.csv,,补录审查确认的必要适配文件
 C04,MODIFY,task_plan.md,,同步执行阶段状态
 C04,MODIFY,findings.md,,记录阶段发现
 C04,MODIFY,progress.md,,记录命令与验证结果
@@ -93,17 +94,15 @@ C04,MODIFY,src/master/Http/HttpGateway.h,,删除 TaskClient 依赖
 C04,MODIFY,src/master/Http/HttpGateway.cpp,,统一调用 JobService
 C04,MODIFY,src/master/App/MasterApp.cpp,,接入统一 JobService
 C04,MODIFY,src/standalone/App/StandaloneApp.cpp,,适配统一 Master 类型
+C04,MODIFY,src/standalone/App/StandaloneApp.h,,移除旧 WorkerTaskClient 成员并同步调用链说明
 C04,MODIFY,test/master/unit/WorkerTypesTest.cpp,,验证生产内部类型
-C04,MODIFY,test/master/unit/WorkerServiceTest.cpp,,覆盖内部快照和会话
+C04,MODIFY,test/master/unit/WorkerServiceTest.cpp,,适配统一 WorkerSnapshot 类型
 C04,MODIFY,test/master/unit/WorkerReportRpcTest.cpp,,覆盖 Proto 边界
 C04,MODIFY,test/master/unit/WorkerTaskClientTest.cpp,,覆盖不确定 Start 分类
-C04,MODIFY,test/master/unit/JobRegistryTest.cpp,,覆盖状态不变量
 C04,MODIFY,test/master/unit/JobServiceTest.cpp,,覆盖对账和查询分类
 C04,MODIFY,test/master/integration/MasterHttpServiceTest.cpp,,覆盖统一 Gateway seam
+C04,MODIFY,test/master/integration/WorkerInstanceRoutingTest.cpp,,适配具体 WorkerTaskClient 结果类型
 C04,MODIFY,test/master/support/WorkerTaskTestServer.h,,支持响应丢失和重试观测
-C04,MODIFY,test/master/integration/RouteWorkerTestServer.h,,适配统一类型
-C04,MODIFY,test/master/system/MasterEndToEndTest.cpp,,覆盖正式调用链
-C04,MODIFY,test/master/system/HighAvailabilityEndToEndTest.cpp,,覆盖会话替换
 C04,MODIFY,src/master/CMakeLists.txt,,删除WorkerSessionTypes.h构建条目
 C05,MODIFY,docs/remediation/v1.2.1/progress.md,,记录阶段验收
 C05,MODIFY,task_plan.md,,同步执行阶段状态

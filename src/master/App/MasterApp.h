@@ -156,7 +156,6 @@ private:
     std::unique_ptr<JobRegistry> m_jobRegistry;
     std::unique_ptr<WorkerService> m_workerService;
     std::unique_ptr<WorkerTaskClient> m_taskClient;
-    JobExecutionPort m_executionPort;
     std::unique_ptr<JobService> m_jobService;
     std::unique_ptr<HttpGateway> m_httpGateway;
     std::unique_ptr<WorkerReportRpc> m_workerReportRpc;

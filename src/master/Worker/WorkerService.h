@@ -31,108 +31,6 @@ namespace dcp {
 class JobRegistry;
 class RuntimeDb;
 
-// ==================== 模型与算法查询类型 ====================
-
-/** @brief plugin_id 查询状态 */
-enum class ModelLookupStatus
-{
-    kResolved,
-    kNotFound,
-    kConflict,
-};
-
-/** @brief 当前有效模型的只读描述 */
-struct ModelDescriptor
-{
-    std::int64_t pluginId = -1;
-    std::string routeKey;
-    std::string modelInfoJson;
-};
-
-/** @brief plugin_id 解析结果 */
-struct ModelLookupResult
-{
-    ModelLookupStatus status = ModelLookupStatus::kNotFound;
-    std::string routeKey;
-};
-
-/** @brief 算法当前可用性 */
-struct AlgorithmAvailability
-{
-    std::string name;
-    int workerCount = 0;
-};
-
-// ==================== 快照与注册类型 ====================
-
-/** @brief Worker 上报的完整插件快照 */
-struct WorkerPluginSnapshot
-{
-    std::string endpoint;
-    std::string workerInstanceId;
-    std::uint64_t revision = 0;
-    std::vector<std::string> supportedRouteKeys;
-    std::uint32_t activeTasks = 0;
-    std::uint32_t maxTasks = 0;
-    std::vector<PluginView> plugins;
-};
-
-enum class SnapshotApplyStatus
-{
-    kApplied,
-    kDuplicate,
-    kStale,
-    kConflict,
-    kUnregistered,
-    kInstanceMismatch,
-    kInvalid,
-};
-
-/** @brief 快照应用结果 */
-struct SnapshotApplyResult
-{
-    SnapshotApplyStatus status = SnapshotApplyStatus::kInvalid;
-    std::string message;
-
-    /** @brief 是否接受该快照 */
-    bool IsAccepted() const;
-};
-
-enum class WorkerRouteSelectionStatus
-{
-    kReady,
-    kNotFound,
-    kUnavailable,
-};
-
-/** @brief route_key 调度选择结果 */
-struct WorkerRouteSelectionResult
-{
-    WorkerRouteSelectionStatus status = WorkerRouteSelectionStatus::kNotFound;
-    std::optional<WorkerDispatchTarget> target;
-};
-
-enum class WorkerRegisterStatus
-{
-    kAccepted,
-    kEndpointOccupied,
-    kInvalid,
-};
-
-enum class WorkerRegisterMode
-{
-    kReplaceExisting,
-    kOnlyIfAbsent,
-};
-
-/** @brief Worker 登记结果，实例替换时返回旧会话 */
-struct WorkerRegisterResult
-{
-    WorkerRegisterStatus status = WorkerRegisterStatus::kInvalid;
-    bool accepted = false;
-    std::optional<WorkerSession> replacedSession;
-};
-
 // ==================== WorkerService 配置与实现 ====================
 
 using WorkerServiceTimePoint = std::chrono::steady_clock::time_point;
@@ -185,7 +83,7 @@ public:
     // ==================== 快照管理 ====================
 
     /** @brief 幂等应用 route_key 快照（含 PluginDescriptor 校验与模型冲突检测） */
-    SnapshotApplyResult ApplySnapshot(const WorkerPluginSnapshot& snapshot);
+    SnapshotApplyResult ApplySnapshot(const WorkerSnapshot& snapshot);
 
     /** @brief 返回 endpoint 当前已接受的快照 revision，尚无快照时返回 0 */
     std::uint64_t GetAcceptedSnapshotRevision(const std::string& endpoint) const;
@@ -249,9 +147,9 @@ private:
     bool IsFresh(const WorkerState& state, WorkerServiceTimePoint now) const;
     bool IsExpired(const WorkerState& state, WorkerServiceTimePoint now) const;
     static bool HasElapsed(WorkerServiceTimePoint start, std::chrono::milliseconds timeout, WorkerServiceTimePoint now);
-    static bool SnapshotsEqual(const WorkerState& state, const WorkerPluginSnapshot& snapshot);
+    static bool SnapshotsEqual(const WorkerState& state, const WorkerSnapshot& snapshot);
     static bool IsValidPlugin(const PluginView& plugin);
-    bool HasModelConflict(const WorkerPluginSnapshot& snapshot) const;
+    bool HasModelConflict(const WorkerSnapshot& snapshot) const;
     void AddWorkerRoutes(const std::string& endpoint, const WorkerState& state);
     void RemoveWorkerRoutes(const std::string& endpoint, const WorkerState& state);
     std::vector<WorkerSession> RemoveExpiredWorkersLocked();

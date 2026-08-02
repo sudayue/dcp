@@ -26,7 +26,7 @@ namespace {
 void RegisterRoute(WorkerService& service, const std::string& endpoint = "worker-a")
 {
     service.RegisterWorker(endpoint, "instance-a");
-    WorkerPluginSnapshot snapshot;
+    WorkerSnapshot snapshot;
     snapshot.endpoint = endpoint;
     snapshot.workerInstanceId = "instance-a";
     snapshot.revision = 1;
@@ -66,6 +66,7 @@ TEST(WorkerReportRpcTest, ProjectsEventAndFailsJobOnUnregister)
     clientOptions.maxRetry = 0;
     WorkerTaskClient taskClient(clientOptions);
     JobService manager(registry, service, MakePort(taskClient));
+    ASSERT_TRUE(manager.Start());
     WorkerReportRpc rpc(service, manager);
     const RouteJobStartResult started = manager.StartJob("model/7", "{}");
     ASSERT_EQ(JobEventCode::kOk, started.code);
@@ -167,6 +168,82 @@ TEST(WorkerReportRpcTest, UnregisteredSnapshotReturnsNotFoundWithoutCreatingSess
     EXPECT_FALSE(service.HasWorker("worker-a"));
 }
 
+TEST(WorkerReportRpcTest, InvalidPluginRejectsWholeSnapshotAndKeepsAcceptedRevision)
+{
+    JobRegistry registry;
+    RuntimeDb runtimeDb(RuntimeDbOptions{"/tmp/dcp_test_report_rpc_invalid_plugin.db", "master"});
+    runtimeDb.Initialize(getpid());
+    WorkerService service({}, registry, runtimeDb);
+    WorkerTaskClient taskClient;
+    JobService jobService(registry, service, MakePort(taskClient));
+    WorkerReportRpc rpc(service, jobService);
+
+    dcp::v1::RegisterWorkerRequest registerRequest;
+    registerRequest.set_endpoint("worker-a");
+    registerRequest.set_worker_instance_id("instance-a");
+    dcp::v1::RegisterWorkerResponse registerResponse;
+    rpc.RegisterWorker(registerRequest, &registerResponse);
+    ASSERT_EQ(dcp::v1::REGISTER_WORKER_DISPOSITION_ACCEPTED, registerResponse.disposition());
+
+    dcp::v1::ReportWorkerSnapshotRequest validRequest;
+    validRequest.set_endpoint("worker-a");
+    validRequest.set_worker_instance_id("instance-a");
+    validRequest.set_revision(1);
+    validRequest.set_max_tasks(4);
+    dcp::v1::ReportWorkerSnapshotResponse validResponse;
+    rpc.ReportWorkerSnapshot(validRequest, &validResponse);
+    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, validResponse.status().code());
+
+    dcp::v1::ReportWorkerSnapshotRequest invalidRequest = validRequest;
+    invalidRequest.set_revision(2);
+    invalidRequest.add_plugins()->set_instance_id("invalid-plugin");
+    dcp::v1::ReportWorkerSnapshotResponse invalidResponse;
+    rpc.ReportWorkerSnapshot(invalidRequest, &invalidResponse);
+
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, invalidResponse.status().code());
+    EXPECT_EQ(1U, invalidResponse.accepted_revision());
+    EXPECT_EQ(1U, service.GetAcceptedSnapshotRevision("worker-a"));
+}
+
+TEST(WorkerReportRpcTest, UnspecifiedJobEventDoesNotConvergeIndeterminateStart)
+{
+    test::WorkerTaskTestServer taskServer;
+    ASSERT_TRUE(taskServer.Start());
+    taskServer.dropStartResponse.store(true);
+    JobRegistry registry;
+    RuntimeDb runtimeDb(RuntimeDbOptions{"/tmp/dcp_test_report_rpc_invalid_event.db", "master"});
+    runtimeDb.Initialize(getpid());
+    WorkerService service({}, registry, runtimeDb);
+    RegisterRoute(service, taskServer.Endpoint());
+    WorkerTaskClientOptions clientOptions;
+    clientOptions.connectTimeoutMs = 100;
+    clientOptions.timeoutMs = 100;
+    clientOptions.maxRetry = 0;
+    WorkerTaskClient taskClient(clientOptions);
+    JobService manager(registry, service, MakePort(taskClient));
+    ASSERT_TRUE(manager.Start());
+    WorkerReportRpc rpc(service, manager);
+    const RouteJobStartResult started = manager.StartJob("model/7", "{}");
+    ASSERT_EQ(JobEventCode::kUnavailable, started.code);
+    ASSERT_EQ(1U, manager.ReconcileItemCount());
+
+    dcp::v1::ReportJobEventRequest event;
+    event.set_endpoint(taskServer.Endpoint());
+    event.set_worker_instance_id("instance-a");
+    event.set_job_id(started.jobId);
+    event.set_event_revision(1);
+    event.set_state(dcp::v1::JOB_STATE_UNSPECIFIED);
+    dcp::v1::ReportJobEventResponse response;
+    rpc.ReportJobEvent(event, &response);
+
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
+    EXPECT_EQ(1U, manager.ReconcileItemCount());
+    const auto record = registry.FindJob(started.jobId);
+    ASSERT_TRUE(record.has_value());
+    EXPECT_EQ(JobState::kPending, record->state);
+    taskServer.Stop();
+}
+
 TEST(WorkerReportRpcTest, ConditionalRecoveryRegistrationDoesNotReplaceConcurrentInstance)
 {
     JobRegistry registry;
@@ -193,7 +270,7 @@ TEST(WorkerReportRpcTest, ConditionalRecoveryRegistrationDoesNotReplaceConcurren
     EXPECT_NE(0, recoveryResponse.code());
     EXPECT_EQ(dcp::v1::REGISTER_WORKER_DISPOSITION_ENDPOINT_OCCUPIED, recoveryResponse.disposition());
     EXPECT_TRUE(service.HasWorker("worker-a"));
-    WorkerPluginSnapshot staleSnapshot;
+    WorkerSnapshot staleSnapshot;
     staleSnapshot.endpoint = "worker-a";
     staleSnapshot.workerInstanceId = "instance-a";
     staleSnapshot.revision = 1;
@@ -218,6 +295,7 @@ TEST(WorkerReportRpcTest, ReplacingWorkerSessionFailsBoundJobs)
     clientOptions.maxRetry = 0;
     WorkerTaskClient taskClient(clientOptions);
     JobService manager(registry, service, MakePort(taskClient));
+    ASSERT_TRUE(manager.Start());
     WorkerReportRpc rpc(service, manager);
     const RouteJobStartResult started = manager.StartJob("model/7", "{}");
     ASSERT_EQ(JobEventCode::kOk, started.code);

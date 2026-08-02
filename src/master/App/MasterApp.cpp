@@ -19,6 +19,7 @@
 #include "MasterApp.h"
 
 #include <memory>
+#include <utility>
 
 #include <unistd.h>
 
@@ -48,16 +49,17 @@ bool MasterApp::Start()
             std::make_unique<WorkerService>(m_opts.masterConfig.workerService, *m_jobRegistry, *m_runtimeDb);
         m_taskClient = std::make_unique<WorkerTaskClient>(m_opts.masterConfig.channel);
         auto* taskClientPtr = m_taskClient.get();
-        m_executionPort.startTask = [taskClientPtr](const WorkerDispatchTarget& target, const StartTaskCommand& cmd) {
+        JobExecutionPort executionPort;
+        executionPort.startTask = [taskClientPtr](const WorkerDispatchTarget& target, const StartTaskCommand& cmd) {
             return taskClientPtr->StartTask(target, cmd);
         };
-        m_executionPort.calculate = [taskClientPtr](const WorkerDispatchTarget& target, const CalculateCommand& cmd) {
+        executionPort.calculate = [taskClientPtr](const WorkerDispatchTarget& target, const CalculateCommand& cmd) {
             return taskClientPtr->CalculateTask(target, cmd);
         };
-        m_executionPort.getTask = [taskClientPtr](const WorkerDispatchTarget& target, const QueryTaskCommand& cmd) {
+        executionPort.getTask = [taskClientPtr](const WorkerDispatchTarget& target, const QueryTaskCommand& cmd) {
             return taskClientPtr->GetTask(target, cmd);
         };
-        m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, m_executionPort);
+        m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, std::move(executionPort));
         m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_jobService);
         m_workerReportRpc = std::make_unique<WorkerReportRpc>(*m_workerService, *m_jobService);
         m_componentsInitialized = true;
@@ -93,8 +95,23 @@ bool MasterApp::Start()
     brpc::ServerOptions options;
     options.idle_timeout_sec = 60;  // 空闲连接超时 60 秒
 
+    if (!m_workerService->Start()) {
+        ERRLOG("WorkerService 后台过期扫描启动失败");
+        resetServers();
+        return false;
+    }
+
+    if (!m_jobService->Start()) {
+        ERRLOG("Job 服务后台扫描启动失败");
+        m_workerService->Stop();
+        resetServers();
+        return false;
+    }
+
     if (m_workerControlServer->Start(m_opts.workerControlPort, &options) != 0) {
         ERRLOG("Worker 控制服务启动失败，端口可能被占用：%d", m_opts.workerControlPort);
+        m_jobService->Stop();
+        m_workerService->Stop();
         resetServers();
         return false;
     }
@@ -103,27 +120,8 @@ bool MasterApp::Start()
         ERRLOG("北向 HTTP 服务启动失败，端口可能被占用：%d", m_opts.port);
         m_workerControlServer->Stop(0);
         m_workerControlServer->Join();
-        resetServers();
-        return false;
-    }
-
-    if (!m_workerService->Start()) {
-        ERRLOG("WorkerService 后台过期扫描启动失败");
-        m_httpServer->Stop(0);
-        m_workerControlServer->Stop(0);
-        m_httpServer->Join();
-        m_workerControlServer->Join();
-        resetServers();
-        return false;
-    }
-
-    if (!m_jobService->Start()) {
-        ERRLOG("Job 服务后台扫描启动失败");
+        m_jobService->Stop();
         m_workerService->Stop();
-        m_httpServer->Stop(0);
-        m_workerControlServer->Stop(0);
-        m_httpServer->Join();
-        m_workerControlServer->Join();
         resetServers();
         return false;
     }

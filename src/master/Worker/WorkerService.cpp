@@ -105,7 +105,7 @@ bool WorkerService::UnregisterWorker(const std::string& endpoint, const std::str
     return InvalidateSession({endpoint, workerInstanceId}, "Worker 已注销");
 }
 
-SnapshotApplyResult WorkerService::ApplySnapshot(const WorkerPluginSnapshot& snapshot)
+SnapshotApplyResult WorkerService::ApplySnapshot(const WorkerSnapshot& snapshot)
 {
     if (snapshot.endpoint.empty() || snapshot.workerInstanceId.empty() || snapshot.revision == 0) {
         return {SnapshotApplyStatus::kInvalid, "快照缺少 Worker 身份或 revision"};
@@ -385,7 +385,7 @@ bool WorkerService::HasElapsed(WorkerServiceTimePoint start, std::chrono::millis
     return now - start > std::chrono::duration_cast<std::chrono::steady_clock::duration>(timeout);
 }
 
-bool WorkerService::SnapshotsEqual(const WorkerState& state, const WorkerPluginSnapshot& snapshot)
+bool WorkerService::SnapshotsEqual(const WorkerState& state, const WorkerSnapshot& snapshot)
 {
     return state.supportedRouteKeys == snapshot.supportedRouteKeys && state.activeTasks == snapshot.activeTasks &&
            state.maxTasks == snapshot.maxTasks && state.plugins.size() == snapshot.plugins.size() &&
@@ -406,7 +406,7 @@ bool WorkerService::IsValidPlugin(const PluginView& plugin)
     return !nlohmann::json::parse(plugin.modelInfoJson, nullptr, false).is_discarded();
 }
 
-bool WorkerService::HasModelConflict(const WorkerPluginSnapshot& snapshot) const
+bool WorkerService::HasModelConflict(const WorkerSnapshot& snapshot) const
 {
     // 调用方已持有 m_mutex，直接内联新鲜度判断避免重复加锁
     const auto now = m_options.clockNow();

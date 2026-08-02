@@ -2,18 +2,18 @@
  * @file StandaloneApp.h
  * @brief 单机模式应用（统一架构）
  *
- * 复用 Master 的 WorkerService/JobManager 与 TaskService，实现本地执行与查询。
+ * 复用 Master 的 WorkerService/JobService 与 TaskService，实现本地执行与查询。
  *
  * @section standalone_unified 统一架构
  *
  * StandaloneApp 本质上是 Master + Worker 同进程组合：
- * - 复用 WorkerService 与 JobManager 的同步、异步路由语义
- * - 通过进程内 WorkerTaskClient Adapter 将调用交给 TaskService
+ * - 复用 WorkerService 与 JobService 的同步、异步路由语义
+ * - 通过进程内 JobExecutionPort Adapter 将调用交给 TaskService
  * - 插件通过 RegisterPlugin RPC 自注册到 PluginService
  *
  * StandaloneApp 唯一持有各组件，并保证进程内 Adapter 和事件回调存续期间 PluginService 与 TaskService 有效。
  *
- * @see JobManager
+ * @see JobService
  * @see PluginService
  * @see TaskService
  */
@@ -30,7 +30,6 @@
 
 #include <brpc/server.h>
 
-#include "Job/JobTypes.h"
 #include "master_http.pb.h"
 #include "plugins/PluginConstants.h"
 
@@ -56,7 +55,7 @@ class WorkerService;
  * @brief 单机模式应用管理器
  *
  * 管理单机模式进程的完整生命周期。
- * 内部组合 WorkerService、JobManager 与 TaskService 实现本地执行。
+ * 内部组合 WorkerService、JobService 与 TaskService 实现本地执行。
  */
 class StandaloneApp
 {
@@ -143,7 +142,6 @@ private:
     std::unique_ptr<PluginService> m_pluginService;
     std::unique_ptr<PluginRegistrationRpc> m_registrationRpc;
     std::unique_ptr<TaskService> m_taskService;
-    JobExecutionPort m_executionPort;
     std::unique_ptr<JobService> m_jobService;
     std::unique_ptr<RuntimeDb> m_runtimeDb;
     std::unique_ptr<HttpGateway> m_httpGateway;

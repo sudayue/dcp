@@ -22,11 +22,10 @@
 namespace dcp {
 namespace {
 
-WorkerPluginSnapshot MakeRouteSnapshot(const std::string& endpoint, const std::string& instanceId,
-                                       std::uint64_t revision, const std::string& routeKey,
-                                       std::uint32_t activeTasks = 0, std::uint32_t maxTasks = 4)
+WorkerSnapshot MakeRouteSnapshot(const std::string& endpoint, const std::string& instanceId, std::uint64_t revision,
+                                 const std::string& routeKey, std::uint32_t activeTasks = 0, std::uint32_t maxTasks = 4)
 {
-    WorkerPluginSnapshot snapshot;
+    WorkerSnapshot snapshot;
     snapshot.endpoint = endpoint;
     snapshot.workerInstanceId = instanceId;
     snapshot.revision = revision;

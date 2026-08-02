@@ -140,7 +140,7 @@ void WorkerReportRpc::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRe
         return;
     }
 
-    WorkerPluginSnapshot snapshot;
+    WorkerSnapshot snapshot;
     snapshot.endpoint = request.endpoint();
     snapshot.workerInstanceId = request.worker_instance_id();
     snapshot.revision = request.revision();
@@ -151,7 +151,10 @@ void WorkerReportRpc::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRe
         const auto& descriptor = protoPlugin.plugin_descriptor();
         auto routeKey = BuildPluginRouteKey(descriptor);
         if (!routeKey.has_value()) {
-            continue;
+            WriteOperationStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "Worker 快照包含无效插件描述符",
+                                 response->mutable_status());
+            response->set_accepted_revision(m_workerService.GetAcceptedSnapshotRevision(request.endpoint()));
+            return;
         }
 
         PluginView plugin;
@@ -193,12 +196,21 @@ void WorkerReportRpc::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRe
 void WorkerReportRpc::ReportJobEvent(const dcp::v1::ReportJobEventRequest& request,
                                      dcp::v1::ReportJobEventResponse* response)
 {
+    const auto protoState = request.state();
+    if (request.endpoint().empty() || request.worker_instance_id().empty() || request.job_id().empty() ||
+        request.event_revision() == 0 || !dcp::v1::JobState_IsValid(static_cast<int>(protoState)) ||
+        protoState == dcp::v1::JOB_STATE_UNSPECIFIED || request.progress_percent() > 100) {
+        WriteOperationStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "Job 事件缺少身份、revision 或有效状态",
+                             response->mutable_status());
+        return;
+    }
+
     WorkerJobEvent event;
     event.endpoint = request.endpoint();
     event.workerInstanceId = request.worker_instance_id();
     event.jobId = request.job_id();
     event.revision = request.event_revision();
-    event.state = ProtoJobStateToInternal(request.state());
+    event.state = ProtoJobStateToInternal(protoState);
     event.progressPercent = request.progress_percent();
     event.errorMessage = request.error_message();
     if (request.result().fields().size() > 0) {

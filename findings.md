@@ -102,3 +102,6 @@
 - 收口设计：SessionPhase 五态（Created/Running/PreparingStop/Draining/Stopped）；deadline 仅在 kDraining 设置，事件线程仅在 kDraining 按 deadline 退出；PendingEvent.inFlight 使在途事件始终计入容量与合并模型（成功遇新修订清 inFlight 重发，失败清 inFlight 原队首重试，无需重新准入）；驱逐跳过 inFlight；PrepareStop/Stop owner-waiter（快照 join 与停机完成经 phaseCondition 等待）。
 - C04 调研关键结论：dcp::master 类型零生产引用（WorkerTypesTest 为假测试）；WorkerService/WorkerTaskClient/JobService 存在 Proto 泄漏，JobRegistry 已 proto-free；Start 响应丢失现被错误 FAILED（JobService.cpp:90-99），GetJob UNAVAILABLE 批量失败（:146-151）；LocalWorkerExecution 是唯一子类，C04 改用 JobExecutionSink 构造期固定注入；对账收敛支点是 C02 的 Worker single-flight。
 - 治理机制确认：C04 白名单遗漏 src/master/CMakeLists.txt:33（列有 WorkerSessionTypes.h），以基线勘误在 C04 Start HEAD 前补入；新增文档须同步 C04～C09 目录快照，否则 Tree 门禁失败。
+- C04 实现审查未通过：jobId 占位忽略插入结果会误删既有对账项；accepting 初值和 Stop 锁边界允许半启动/停机穿透；无效快照被无条件收敛；Master/Standalone 先开放 Server 后启动 JobService；Worker 调用结果映射错误地让 failure_reason 覆盖结构化 OperationCode。
+- C04 补充整改边界：优先修复生产业务不变量；只增加能证明碰撞、停机、无效刷新、状态映射和响应丢失对账的最小测试；同时补齐四个既有越界适配文件的阶段白名单及验收记录。
+- C04 最终复核确认 Proto3 未知 `JobState` 不能依赖 `UNSPECIFIED` 检查；传输适配层必须同时使用 `JobState_IsValid` 校验，否则默认映射为 Pending 会错误收敛对账项。

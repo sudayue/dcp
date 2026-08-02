@@ -8,6 +8,7 @@
 #ifndef DCP_TEST_MASTER_SUPPORT_WORKER_TASK_TEST_SERVER_H
 #define DCP_TEST_MASTER_SUPPORT_WORKER_TASK_TEST_SERVER_H
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -23,10 +24,11 @@ namespace test {
 class WorkerTaskTestServer final : public dcp::v1::WorkerExecutionService
 {
 public:
-    void StartTask(google::protobuf::RpcController*, const dcp::v1::StartTaskRequest* request,
+    void StartTask(google::protobuf::RpcController* controller, const dcp::v1::StartTaskRequest* request,
                    dcp::v1::StartTaskResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
+        startCallCount.fetch_add(1, std::memory_order_relaxed);
         lastJobId = request->job_id();
         lastRouteKey = request->route_key();
         lastPayloadJson = request->payload_json();
@@ -34,6 +36,9 @@ public:
         response->mutable_status()->set_code(startCode);
         response->mutable_status()->set_message("start-result");
         response->set_failure_reason(startFailureReason);
+        if (dropStartResponse.load(std::memory_order_acquire)) {
+            controller->SetFailed("模拟 StartTask 响应丢失");
+        }
     }
 
     void CalculateTask(google::protobuf::RpcController*, const dcp::v1::CalculateTaskRequest* request,
@@ -96,6 +101,8 @@ public:
     std::uint32_t getProgressPercent = 100;
     std::string getErrorMessage;
     std::string responseJobId;
+    std::atomic<bool> dropStartResponse{false};
+    std::atomic<std::uint32_t> startCallCount{0};
 
     // 最后收到的请求字段
     std::string lastJobId;

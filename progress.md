@@ -59,3 +59,12 @@
 - C03 第四轮补充：SessionPhase 五态取代六布尔；flush 预算仅在 kDraining 起算（PrepareStop 阶段事件线程不因超时退出）；PendingEvent.inFlight 使在途事件计入容量与合并模型（驱逐跳过在途、失败原队首重试无需重新准入、成功遇新修订清标重发）；PrepareStop/Stop 并发 owner-waiter。新增 SlowPrepare/InFlightRetry 两场景，MasterSessionTest 22/22，双模式全量 49/49，业务提交 `148bd63`。
 - 已输出 `docs/C04详细执行方案.md`（现状调研、D1-D7 设计决策、S1-S6 切片、9.5 测试矩阵落位、验收清单）；同步治理勘误：C04 白名单补 `src/master/CMakeLists.txt` MODIFY，C04～C09 目录快照补入方案文档，C00～C03 快照未动。
 - C04 方案经外部修订升级：新增全局业务不变式、WorkerCallStatus 单一状态、JobExecutionPort seam、D5 对账相位/时序/转移表、15 条验收矩阵与静态边界检查；修订已核对与白名单文件集一致，提交固化。
+- C04 实现审查结论为未完成；用户已授权直接修复。当前进入补充整改，先处理 jobId 占位、启停原子性、刷新收敛、快照完整性和状态分类，再做最小业务验证与阶段门禁。
+- C04 补充整改首轮 Debug 构建通过；直接运行 Master 定向测试时受限环境禁止 fake brpc Server 绑定 `127.0.0.1:0`，11 项均在 SetUp 失败，属于环境性失败，改用已批准的测试执行权限复核。
+- C04 首次 Scope 在补录 Start HEAD 后发现 5 个原白名单 MODIFY 动作从未发生；这些文件无需为类型迁移制造无意义改动，已从阶段动作清单移除，相关既有行为改由回归执行验证。
+- C04 补充整改完成生产修复与最小业务回归：JobServiceTest 17/17、WorkerTaskClientTest 5/5、WorkerReportRpcTest 7/7；Debug/Release 构建均通过，全量测试各 49/49；静态 Proto/继承边界、Scope 31/31、Tree 452 均 PASS。进入最终双轴代码审查。
+- C04 最终复审补充修复畸形 JobEvent、Gateway 状态映射和 D1 类型收敛；新增 Gateway 回归首次编译误用不存在的 `CalculateRequest/CalculateResponse`，已改为服务真实签名 `JobRequest/JobResponse`。用户要求测试到此收口，不再扩展测试矩阵。
+- WorkerTaskClient 重试验证确认 brpc 不会因服务端 `SetFailed` 自动重试 Calculate/Get，该注入不能证明 Channel 配置继承；已删除无效断言，仅保留稳定的 Start 方法级 `max_retry=0` 验证，不继续扩展测试 seam。
+- Gateway 定向测试首次断言误用了南向 `OperationCode` 数值 5；北向 `JobResponse` 合同使用应用错误码 `2002` 表示 unavailable，已按现有 HTTP 合同修正断言，生产映射无需调整。
+- C04 最终业务复核修复两个协议边界：Stop 与“无可用 Worker”失败 Job 创建现在共享 accepting 线性化临界区；WorkerReportRpc/WorkerTaskClient 在应用事件或将查询标记为 fetched 前拒绝未知 JobState 枚举值。
+- C04 最终验证：Debug/Release 最新业务代码编译通过；本轮已有 Debug/Release 全量测试各 49/49 PASS；Scope 32/32、Tree 452、目标依赖方向均 PASS；Standards/Spec 双轴复核无剩余阻塞。按用户要求不再扩展测试矩阵。

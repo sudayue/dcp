@@ -417,6 +417,43 @@ TEST(MasterHttpServiceTest, QueryJob_InvalidJsonReturnsErrorBody)
     EXPECT_EQ("HTTP 请求体不是有效 JSON", responseJson.at("message"));
 }
 
+TEST(MasterHttpServiceTest, CalculateTransportFailureMapsToUnavailableThroughJobService)
+{
+    dcp::JobRegistry jobRegistry;
+    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_transport.db", "master"});
+    runtimeDb.Initialize(getpid());
+    dcp::WorkerService workerService({}, jobRegistry, runtimeDb);
+    workerService.RegisterWorker("worker-a", "instance-a");
+    dcp::WorkerSnapshot snapshot;
+    snapshot.endpoint = "worker-a";
+    snapshot.workerInstanceId = "instance-a";
+    snapshot.revision = 1;
+    snapshot.supportedRouteKeys.push_back("model/7");
+    snapshot.maxTasks = 1;
+    ASSERT_TRUE(workerService.ApplySnapshot(snapshot).IsAccepted());
+    dcp::JobExecutionPort port;
+    port.startTask = [](const dcp::WorkerDispatchTarget&, const dcp::StartTaskCommand&) {
+        return dcp::StartTaskResult{};
+    };
+    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::CalculateCommand&) {
+        return dcp::CalculateResult{dcp::WorkerCallStatus::kTransportFailure, "", "传输失败"};
+    };
+    port.getTask = [](const dcp::WorkerDispatchTarget&, const dcp::QueryTaskCommand&) {
+        return dcp::QueryTaskResult{};
+    };
+    dcp::JobService jobService(jobRegistry, workerService, std::move(port));
+    dcp::HttpGateway gateway(workerService, jobService);
+    brpc::Controller controller;
+    dcp::v1::JobRequest request;
+    request.set_route_key("model/7");
+    request.set_input_payload("{}");
+    dcp::v1::JobResponse response;
+
+    gateway.Calculate(&controller, &request, &response, nullptr);
+
+    EXPECT_EQ(2002, response.code());
+}
+
 // ==================== ListAlgorithms tests ====================
 
 TEST(MasterHttpServiceTest, ListAlgorithms_Get)

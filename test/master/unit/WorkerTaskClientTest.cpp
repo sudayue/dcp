@@ -110,5 +110,32 @@ TEST_F(WorkerTaskClientTest, MapsInstanceMismatchFailureReason)
     EXPECT_EQ(WorkerCallStatus::kInstanceMismatch, result.status);
 }
 
+TEST_F(WorkerTaskClientTest, StructuredOperationCodeTakesPriorityOverRejectedReason)
+{
+    m_server.startFailureReason = dcp::v1::WORKER_FAILURE_REASON_REJECTED;
+    m_server.startCode = dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
+    EXPECT_EQ(WorkerCallStatus::kInvalidArgument,
+              m_client->StartTask(Target(), StartTaskCommand{"job-a", "model/7", "{}"}).status);
+
+    m_server.getFailureReason = dcp::v1::WORKER_FAILURE_REASON_REJECTED;
+    m_server.getCode = dcp::v1::OPERATION_CODE_NOT_FOUND;
+    EXPECT_EQ(WorkerCallStatus::kNotFound, m_client->GetTask(Target(), QueryTaskCommand{"job-a"}).status);
+}
+
+TEST_F(WorkerTaskClientTest, StartDisablesConfiguredChannelRetry)
+{
+    WorkerTaskClientOptions options;
+    options.connectTimeoutMs = 100;
+    options.timeoutMs = 100;
+    options.maxRetry = 2;
+    options.getTaskTimeoutMs = 100;
+    WorkerTaskClient retryingClient(options);
+
+    m_server.dropStartResponse.store(true);
+    EXPECT_EQ(WorkerCallStatus::kIndeterminate,
+              retryingClient.StartTask(Target(), StartTaskCommand{"job-a", "model/7", "{}"}).status);
+    EXPECT_EQ(1U, m_server.startCallCount.load());
+}
+
 }  // namespace
 }  // namespace dcp

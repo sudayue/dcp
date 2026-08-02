@@ -23,19 +23,6 @@ WorkerCallStatus MapProtoToCallStatus(dcp::v1::OperationCode code, dcp::v1::Work
     if (code == dcp::v1::OPERATION_CODE_OK) {
         return WorkerCallStatus::kOk;
     }
-    switch (reason) {
-        case dcp::v1::WORKER_FAILURE_REASON_INSTANCE_MISMATCH:
-            return WorkerCallStatus::kInstanceMismatch;
-        case dcp::v1::WORKER_FAILURE_REASON_CAPACITY_EXHAUSTED:
-            return WorkerCallStatus::kCapacityExhausted;
-        case dcp::v1::WORKER_FAILURE_REASON_REJECTED:
-            return WorkerCallStatus::kRejected;
-        case dcp::v1::WORKER_FAILURE_REASON_INTERNAL:
-            return WorkerCallStatus::kInternal;
-        case dcp::v1::WORKER_FAILURE_REASON_UNSPECIFIED:
-        default:
-            break;
-    }
     switch (code) {
         case dcp::v1::OPERATION_CODE_NOT_FOUND:
             return WorkerCallStatus::kNotFound;
@@ -44,7 +31,26 @@ WorkerCallStatus MapProtoToCallStatus(dcp::v1::OperationCode code, dcp::v1::Work
         case dcp::v1::OPERATION_CODE_ALREADY_EXISTS:
             return WorkerCallStatus::kAlreadyExists;
         case dcp::v1::OPERATION_CODE_UNAVAILABLE:
+            switch (reason) {
+                case dcp::v1::WORKER_FAILURE_REASON_INSTANCE_MISMATCH:
+                    return WorkerCallStatus::kInstanceMismatch;
+                case dcp::v1::WORKER_FAILURE_REASON_CAPACITY_EXHAUSTED:
+                    return WorkerCallStatus::kCapacityExhausted;
+                case dcp::v1::WORKER_FAILURE_REASON_REJECTED:
+                    return WorkerCallStatus::kRejected;
+                case dcp::v1::WORKER_FAILURE_REASON_INTERNAL:
+                    return WorkerCallStatus::kInternal;
+                case dcp::v1::WORKER_FAILURE_REASON_UNSPECIFIED:
+                default:
+                    return WorkerCallStatus::kUnavailable;
+            }
+        case dcp::v1::OPERATION_CODE_TIMEOUT:
             return WorkerCallStatus::kUnavailable;
+        case dcp::v1::OPERATION_CODE_NOT_SUPPORTED:
+            return WorkerCallStatus::kInvalidArgument;
+        case dcp::v1::OPERATION_CODE_INTERNAL_ERROR:
+            return WorkerCallStatus::kInternal;
+        case dcp::v1::OPERATION_CODE_UNSPECIFIED:
         default:
             return WorkerCallStatus::kInternal;
     }
@@ -190,13 +196,15 @@ QueryTaskResult WorkerTaskClient::GetTask(const WorkerDispatchTarget& target, co
     QueryTaskResult result;
     result.status = MapProtoToCallStatus(response.status().code(), response.failure_reason());
     result.message = response.status().message();
+    const auto protoState = response.state();
     if (result.status != WorkerCallStatus::kOk || response.job_id() != command.jobId ||
-        response.state() == dcp::v1::JOB_STATE_UNSPECIFIED || response.progress_percent() > 100) {
+        !dcp::v1::JobState_IsValid(static_cast<int>(protoState)) || protoState == dcp::v1::JOB_STATE_UNSPECIFIED ||
+        response.progress_percent() > 100) {
         return result;
     }
 
     result.fetched = true;
-    result.state = ProtoJobStateToInternal(response.state());
+    result.state = ProtoJobStateToInternal(protoState);
     result.progressPercent = response.progress_percent();
     result.resultJson = StructToJson(response.result());
     result.errorMessage = response.error_message();

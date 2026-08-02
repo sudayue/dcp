@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -77,6 +78,108 @@ struct PluginView
     }
 
     bool operator!=(const PluginView& other) const { return !(*this == other); }
+};
+
+/** @brief Worker 上报的完整插件快照 */
+struct WorkerSnapshot
+{
+    std::string endpoint;
+    std::string workerInstanceId;
+    std::uint64_t revision = 0;
+    std::vector<std::string> supportedRouteKeys;
+    std::uint32_t activeTasks = 0;
+    std::uint32_t maxTasks = 0;
+    std::vector<PluginView> plugins;
+};
+
+/** @brief Worker 快照应用状态 */
+enum class SnapshotApplyStatus
+{
+    kApplied,
+    kDuplicate,
+    kStale,
+    kConflict,
+    kUnregistered,
+    kInstanceMismatch,
+    kInvalid,
+};
+
+/** @brief Worker 快照应用结果 */
+struct SnapshotApplyResult
+{
+    SnapshotApplyStatus status = SnapshotApplyStatus::kInvalid;
+    std::string message;
+
+    /** @brief 是否接受该快照 */
+    bool IsAccepted() const;
+};
+
+/** @brief route_key 调度选择状态 */
+enum class WorkerRouteSelectionStatus
+{
+    kReady,
+    kNotFound,
+    kUnavailable,
+};
+
+/** @brief route_key 调度选择结果 */
+struct WorkerRouteSelectionResult
+{
+    WorkerRouteSelectionStatus status = WorkerRouteSelectionStatus::kNotFound;
+    std::optional<WorkerDispatchTarget> target;
+};
+
+/** @brief Worker 登记状态 */
+enum class WorkerRegisterStatus
+{
+    kAccepted,
+    kEndpointOccupied,
+    kInvalid,
+};
+
+/** @brief Worker 登记模式 */
+enum class WorkerRegisterMode
+{
+    kReplaceExisting,
+    kOnlyIfAbsent,
+};
+
+/** @brief Worker 登记结果，实例替换时返回旧会话 */
+struct WorkerRegisterResult
+{
+    WorkerRegisterStatus status = WorkerRegisterStatus::kInvalid;
+    bool accepted = false;
+    std::optional<WorkerSession> replacedSession;
+};
+
+/** @brief plugin_id 查询状态 */
+enum class ModelLookupStatus
+{
+    kResolved,
+    kNotFound,
+    kConflict,
+};
+
+/** @brief 当前有效模型的只读描述 */
+struct ModelDescriptor
+{
+    std::int64_t pluginId = -1;
+    std::string routeKey;
+    std::string modelInfoJson;
+};
+
+/** @brief plugin_id 解析结果 */
+struct ModelLookupResult
+{
+    ModelLookupStatus status = ModelLookupStatus::kNotFound;
+    std::string routeKey;
+};
+
+/** @brief 算法当前可用性 */
+struct AlgorithmAvailability
+{
+    std::string name;
+    int workerCount = 0;
 };
 
 /** @brief Master→Worker 调用归一化状态（唯一内部失败分类） */

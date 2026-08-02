@@ -6,7 +6,7 @@
 | C01 | ACCEPTED | c14651abae3c58e464af5abd0ce82cf242ce10f2 | 3e51daf | 49/49 | 49/49 | PASS | PASS | RAII Permit、Stop 终态收敛、异常归一化、失败原因贯通 |
 | C02 | ACCEPTED | 8a894bd69c5004d7a1427f8dbbd19a3128b7a7f5 | 79440fab6272b4294a65d50333ddca0f1d308cb8 | 49/49 | 49/49 | PASS | PASS | Descriptor 路由、single-flight、异常收敛、Stop 终态、租约精确驱逐 |
 | C03 | ACCEPTED | 36d463a66513b647c8a66f53d1157d65c5e02757 | 5abc5a088b3c9319f5e3dda11020d90037bb2830 | 49/49 | 49/49 | PASS | PASS | 回调构造期固定、endpoint 构造前确定、异常隔离；审查补充：flush 有限重试、硬上限 + 停机保留区、SessionPhase 状态机、在途容量模型、Draining 起算、旧响应不影响新修订 |
-| C04 | TODO | - | - | - | - | - | - | Master 类型、Job 与调用链（用户要求暂停，C03 补充整改关闭后启动） |
+| C04 | IN_PROGRESS | e2b55f1f0e2ffa54de47e189fc5e341f6d04890e | - | 49/49 | 49/49 | PASS | PASS | 审查补充整改完成，等待双轴代码审查与验收提交 |
 | C05 | TODO | - | - | - | - | - | - | RuntimeDb 权威投影 |
 | C06 | TODO | - | - | - | - | - | - | App、Config、Main 与 Standalone |
 | C07 | TODO | - | - | - | - | - | - | Schema v4、dcpctl 与部署 |

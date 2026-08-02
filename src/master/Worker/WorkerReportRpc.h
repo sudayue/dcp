@@ -2,7 +2,7 @@
  * @file WorkerReportRpc.h
  * @brief Master 南向 Worker 上报 RPC 适配器
  *
- * 纯协议适配层：Register/Unregister/Snapshot → WorkerService，JobEvent → JobRegistry。
+ * 纯协议适配层：Register/Unregister/Snapshot → WorkerService，JobEvent → JobService。
  * 所有生产依赖通过引用传入，不持有状态。
  */
 

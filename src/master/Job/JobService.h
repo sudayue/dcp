@@ -129,7 +129,15 @@ public:
     std::size_t ReconcileItemCount() const;
 
 private:
-    std::optional<std::string> CreatePendingJob(const WorkerDispatchTarget& target, const std::string& routeKey);
+    /** @brief 后台线程生命周期，由 m_lifecycleMutex 串行化 */
+    enum class LifecycleState
+    {
+        kStopped,
+        kStarting,
+        kRunning,
+        kStopping,
+    };
+
     std::optional<std::string> CreateFailedJob(const std::string& routeKey, const std::string& errorMessage);
     void InvalidateOnInstanceMismatch(WorkerCallStatus status, const WorkerDispatchTarget& target);
 
@@ -156,11 +164,12 @@ private:
     JobIdGenerator m_jobIdGenerator;
 
     std::atomic<bool> m_running{false};
-    std::atomic<bool> m_accepting{true};
-    bool m_threadsStarted = false;
+    bool m_accepting = false;
+    LifecycleState m_lifecycleState = LifecycleState::kStopped;
     bthread_t m_sweepBthread{};
     bthread_t m_reconcileBthread{};
     bthread::Mutex m_lifecycleMutex;
+    bthread::ConditionVariable m_lifecycleCondition;
     bthread::Mutex m_waitMutex;
     bthread::ConditionVariable m_waitCondition;
 

@@ -74,6 +74,12 @@ RouteJobStartResult JobService::StartJob(const std::string& routeKey, const std:
     if (!IsValidRouteKey(routeKey) || payload.is_discarded() || !payload.is_object()) {
         return {JobEventCode::kInvalidArgument, "route_key 或 JSON payload 无效", ""};
     }
+    {
+        std::lock_guard<bthread::Mutex> lock(m_reconcileMutex);
+        if (!m_accepting) {
+            return {JobEventCode::kUnavailable, "服务尚未启动或正在停止，不接受新任务", ""};
+        }
+    }
 
     // D5.1-2: 选择 Worker
     const WorkerRouteSelectionResult selection = m_workerService.SelectWorker(routeKey);
@@ -82,23 +88,24 @@ RouteJobStartResult JobService::StartJob(const std::string& routeKey, const std:
         const JobEventCode errorCode = routeNotFound ? JobEventCode::kNotFound : JobEventCode::kUnavailable;
         const std::string errorMessage =
             routeNotFound ? "route_key 没有可用 Worker" : "支持 route_key 的 Worker 均已满载";
-        const std::optional<std::string> jobId = CreateFailedJob(routeKey, errorMessage);
+        std::optional<std::string> jobId;
+        {
+            std::lock_guard<bthread::Mutex> lock(m_reconcileMutex);
+            if (!m_accepting) {
+                return {JobEventCode::kUnavailable, "服务正在停止，不接受新任务", ""};
+            }
+            jobId = CreateFailedJob(routeKey, errorMessage);
+        }
         if (!jobId.has_value()) {
             return {JobEventCode::kInternalError, "无法创建 Job 记录", ""};
         }
         return {errorCode, errorMessage, *jobId};
     }
 
-    // D5.1-3/4: 生成 jobId，锁内检查 accepting/容量，插入 kFirstCallInFlight 对账项
+    // D5.1-3/4/5: 生成 jobId，原子预留对账项并创建绑定 Job；碰撞时只回滚本次预留。
     std::string jobId;
-    {
-        std::lock_guard<bthread::Mutex> lock(m_reconcileMutex);
-        if (!m_accepting.load(std::memory_order_acquire)) {
-            return {JobEventCode::kUnavailable, "服务正在停止，不接受新任务", ""};
-        }
-        if (m_reconcileItems.size() >= m_options.maxReconcileSlots) {
-            return {JobEventCode::kUnavailable, "对账队列已满，请稍后重试", ""};
-        }
+    bool jobCreated = false;
+    for (std::size_t attempt = 0; attempt < kMaximumJobIdGenerationAttempts; ++attempt) {
         jobId = m_jobIdGenerator();
         ReconcileItem item;
         item.jobId = jobId;
@@ -106,18 +113,33 @@ RouteJobStartResult JobService::StartJob(const std::string& routeKey, const std:
         item.command = StartTaskCommand{jobId, routeKey, payloadJson};
         item.phase = ReconcilePhase::kFirstCallInFlight;
         item.nextAttemptAt = std::chrono::steady_clock::now() + ComputeBackoff(0);
-        m_reconcileItems.emplace(jobId, std::move(item));
-    }
 
-    // D5.1-5: 创建已绑定 target 的 kPending Job
-    JobRecord record;
-    record.jobId = jobId;
-    record.routeKey = routeKey;
-    record.workerEndpoint = selection.target->endpoint;
-    record.workerInstanceId = selection.target->workerInstanceId;
-    record.updatedAt = std::chrono::steady_clock::now();
-    if (!m_jobRegistry.CreatePendingJob(record)) {
+        {
+            std::lock_guard<bthread::Mutex> lock(m_reconcileMutex);
+            if (!m_accepting) {
+                return {JobEventCode::kUnavailable, "服务正在停止，不接受新任务", ""};
+            }
+            if (m_reconcileItems.size() >= m_options.maxReconcileSlots) {
+                return {JobEventCode::kUnavailable, "对账队列已满，请稍后重试", ""};
+            }
+            if (!m_reconcileItems.emplace(jobId, std::move(item)).second) {
+                continue;
+            }
+        }
+
+        JobRecord record;
+        record.jobId = jobId;
+        record.routeKey = routeKey;
+        record.workerEndpoint = selection.target->endpoint;
+        record.workerInstanceId = selection.target->workerInstanceId;
+        record.updatedAt = std::chrono::steady_clock::now();
+        if (m_jobRegistry.CreatePendingJob(record)) {
+            jobCreated = true;
+            break;
+        }
         RemoveReconcileItem(jobId);
+    }
+    if (!jobCreated) {
         return {JobEventCode::kInternalError, "无法创建 Job 记录", ""};
     }
 
@@ -134,16 +156,17 @@ RouteJobStartResult JobService::StartJob(const std::string& routeKey, const std:
     if (dispatchResult.status == WorkerCallStatus::kIndeterminate) {
         return {JobEventCode::kUnavailable, "接收结果待确认", jobId};
     }
-    const JobEventCode mappedCode = dispatchResult.status == WorkerCallStatus::kNotFound ? JobEventCode::kNotFound
-                                    : dispatchResult.status == WorkerCallStatus::kInvalidArgument
-                                        ? JobEventCode::kInvalidArgument
-                                    : (dispatchResult.status == WorkerCallStatus::kUnavailable ||
-                                       dispatchResult.status == WorkerCallStatus::kCapacityExhausted ||
-                                       dispatchResult.status == WorkerCallStatus::kRejected ||
-                                       dispatchResult.status == WorkerCallStatus::kInstanceMismatch ||
-                                       dispatchResult.status == WorkerCallStatus::kTransportFailure)
-                                        ? JobEventCode::kUnavailable
-                                        : JobEventCode::kInternalError;
+    const JobEventCode mappedCode =
+        dispatchResult.status == WorkerCallStatus::kNotFound          ? JobEventCode::kNotFound
+        : dispatchResult.status == WorkerCallStatus::kInvalidArgument ? JobEventCode::kInvalidArgument
+        : dispatchResult.status == WorkerCallStatus::kAlreadyExists   ? JobEventCode::kInvalidArgument
+        : (dispatchResult.status == WorkerCallStatus::kUnavailable ||
+           dispatchResult.status == WorkerCallStatus::kCapacityExhausted ||
+           dispatchResult.status == WorkerCallStatus::kRejected ||
+           dispatchResult.status == WorkerCallStatus::kInstanceMismatch ||
+           dispatchResult.status == WorkerCallStatus::kTransportFailure)
+            ? JobEventCode::kUnavailable
+            : JobEventCode::kInternalError;
     return {mappedCode, dispatchResult.message, jobId};
 }
 
@@ -224,26 +247,16 @@ void JobService::RemoveReconcileItemsForTarget(const WorkerDispatchTarget& targe
 std::chrono::milliseconds JobService::ComputeBackoff(std::uint32_t attempts) const
 {
     std::int64_t backoffMs = m_options.reconcileInitialBackoff.count();
+    const std::int64_t maxBackoffMs = m_options.reconcileMaxBackoff.count();
+    const std::int64_t multiplier = m_options.reconcileBackoffMultiplier;
     for (std::uint32_t i = 0; i < attempts && backoffMs < m_options.reconcileMaxBackoff.count(); ++i) {
-        backoffMs *= m_options.reconcileBackoffMultiplier;
-    }
-    return std::chrono::milliseconds(std::min(backoffMs, m_options.reconcileMaxBackoff.count()));
-}
-
-std::optional<std::string> JobService::CreatePendingJob(const WorkerDispatchTarget& target, const std::string& routeKey)
-{
-    for (std::size_t attempt = 0; attempt < kMaximumJobIdGenerationAttempts; ++attempt) {
-        JobRecord record;
-        record.jobId = m_jobIdGenerator();
-        record.routeKey = routeKey;
-        record.workerEndpoint = target.endpoint;
-        record.workerInstanceId = target.workerInstanceId;
-        record.updatedAt = std::chrono::steady_clock::now();
-        if (m_jobRegistry.CreatePendingJob(record)) {
-            return record.jobId;
+        if (backoffMs > maxBackoffMs / multiplier) {
+            backoffMs = maxBackoffMs;
+            break;
         }
+        backoffMs *= multiplier;
     }
-    return std::nullopt;
+    return std::chrono::milliseconds(std::min(backoffMs, maxBackoffMs));
 }
 
 std::optional<std::string> JobService::CreateFailedJob(const std::string& routeKey, const std::string& errorMessage)
@@ -287,8 +300,9 @@ std::optional<MasterJobRecord> JobService::GetJob(const std::string& jobId)
         refreshData.progressPercent = refreshResult.progressPercent;
         refreshData.resultJson = refreshResult.resultJson;
         refreshData.errorMessage = refreshResult.errorMessage;
-        m_jobRegistry.ApplyWorkerRefresh(jobId, target, refreshData);
-        RemoveReconcileItem(jobId);
+        if (m_jobRegistry.ApplyWorkerRefresh(jobId, target, refreshData)) {
+            RemoveReconcileItem(jobId);
+        }
         return m_jobRegistry.FindJob(jobId);
     }
 
@@ -328,43 +342,79 @@ void JobService::SweepUnavailableWorkers()
 
 bool JobService::Start()
 {
-    std::lock_guard<bthread::Mutex> lifecycleLock(m_lifecycleMutex);
-    if (m_threadsStarted) {
-        return true;
+    {
+        std::unique_lock<bthread::Mutex> lifecycleLock(m_lifecycleMutex);
+        while (m_lifecycleState == LifecycleState::kStarting || m_lifecycleState == LifecycleState::kStopping) {
+            m_lifecycleCondition.wait(lifecycleLock);
+        }
+        if (m_lifecycleState == LifecycleState::kRunning) {
+            return true;
+        }
+        m_lifecycleState = LifecycleState::kStarting;
     }
-    m_running.store(true, std::memory_order_release);
-    m_accepting.store(false, std::memory_order_release);
+    {
+        std::lock_guard<bthread::Mutex> reconcileLock(m_reconcileMutex);
+        m_running.store(true, std::memory_order_release);
+        m_accepting = false;
+    }
 
     if (bthread_start_background(&m_sweepBthread, nullptr, &JobService::SweepRoutine, this) != 0) {
         m_running.store(false, std::memory_order_release);
+        std::lock_guard<bthread::Mutex> lifecycleLock(m_lifecycleMutex);
+        m_lifecycleState = LifecycleState::kStopped;
+        m_lifecycleCondition.notify_all();
         return false;
     }
     if (bthread_start_background(&m_reconcileBthread, nullptr, &JobService::ReconcileRoutine, this) != 0) {
         m_running.store(false, std::memory_order_release);
         m_waitCondition.notify_all();
         bthread_join(m_sweepBthread, nullptr);
+        std::lock_guard<bthread::Mutex> lifecycleLock(m_lifecycleMutex);
+        m_lifecycleState = LifecycleState::kStopped;
+        m_lifecycleCondition.notify_all();
         return false;
     }
-    m_accepting.store(true, std::memory_order_release);
-    m_threadsStarted = true;
+    {
+        std::lock_guard<bthread::Mutex> reconcileLock(m_reconcileMutex);
+        m_accepting = true;
+    }
+    {
+        std::lock_guard<bthread::Mutex> lifecycleLock(m_lifecycleMutex);
+        m_lifecycleState = LifecycleState::kRunning;
+        m_lifecycleCondition.notify_all();
+    }
     return true;
 }
 
 void JobService::Stop()
 {
-    std::lock_guard<bthread::Mutex> lifecycleLock(m_lifecycleMutex);
-    if (!m_threadsStarted) {
-        m_running.store(false, std::memory_order_release);
-        m_accepting.store(false, std::memory_order_release);
-        return;
+    {
+        std::unique_lock<bthread::Mutex> lifecycleLock(m_lifecycleMutex);
+        while (m_lifecycleState == LifecycleState::kStarting || m_lifecycleState == LifecycleState::kStopping) {
+            m_lifecycleCondition.wait(lifecycleLock);
+        }
+        if (m_lifecycleState == LifecycleState::kStopped) {
+            std::lock_guard<bthread::Mutex> reconcileLock(m_reconcileMutex);
+            m_accepting = false;
+            m_running.store(false, std::memory_order_release);
+            return;
+        }
+        m_lifecycleState = LifecycleState::kStopping;
     }
-    m_accepting.store(false, std::memory_order_release);
-    m_running.store(false, std::memory_order_release);
+    {
+        std::lock_guard<bthread::Mutex> reconcileLock(m_reconcileMutex);
+        m_accepting = false;
+        m_running.store(false, std::memory_order_release);
+    }
     m_waitCondition.notify_all();
     m_reconcileCondition.notify_all();
     bthread_join(m_sweepBthread, nullptr);
     bthread_join(m_reconcileBthread, nullptr);
-    m_threadsStarted = false;
+    {
+        std::lock_guard<bthread::Mutex> lifecycleLock(m_lifecycleMutex);
+        m_lifecycleState = LifecycleState::kStopped;
+        m_lifecycleCondition.notify_all();
+    }
 }
 
 std::size_t JobService::ReconcileItemCount() const

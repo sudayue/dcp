@@ -25,6 +25,30 @@
 namespace dcp {
 namespace {
 
+/** @brief 将内部 Worker 调用状态映射为北向协议状态 */
+dcp::v1::OperationCode MapWorkerCallStatusToOperationCode(WorkerCallStatus status)
+{
+    switch (status) {
+        case WorkerCallStatus::kOk:
+            return dcp::v1::OPERATION_CODE_OK;
+        case WorkerCallStatus::kNotFound:
+            return dcp::v1::OPERATION_CODE_NOT_FOUND;
+        case WorkerCallStatus::kInvalidArgument:
+        case WorkerCallStatus::kAlreadyExists:
+            return dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
+        case WorkerCallStatus::kCapacityExhausted:
+        case WorkerCallStatus::kRejected:
+        case WorkerCallStatus::kUnavailable:
+        case WorkerCallStatus::kTransportFailure:
+        case WorkerCallStatus::kInstanceMismatch:
+        case WorkerCallStatus::kIndeterminate:
+            return dcp::v1::OPERATION_CODE_UNAVAILABLE;
+        case WorkerCallStatus::kInternal:
+        default:
+            return dcp::v1::OPERATION_CODE_INTERNAL_ERROR;
+    }
+}
+
 enum class ErrorCode
 {
     kOk = 0,
@@ -463,14 +487,7 @@ void HttpGateway::Calculate(google::protobuf::RpcController* controller, const d
 
     // D7: 同步计算经 JobService 统一路由
     const CalculateResult result = m_jobService.Calculate(routeKey, payloadJson);
-    const dcp::v1::OperationCode responseCode =
-        result.status == WorkerCallStatus::kOk                  ? dcp::v1::OPERATION_CODE_OK
-        : result.status == WorkerCallStatus::kNotFound          ? dcp::v1::OPERATION_CODE_NOT_FOUND
-        : result.status == WorkerCallStatus::kInvalidArgument   ? dcp::v1::OPERATION_CODE_INVALID_ARGUMENT
-        : result.status == WorkerCallStatus::kCapacityExhausted ? dcp::v1::OPERATION_CODE_UNAVAILABLE
-        : result.status == WorkerCallStatus::kRejected          ? dcp::v1::OPERATION_CODE_UNAVAILABLE
-        : result.status == WorkerCallStatus::kUnavailable       ? dcp::v1::OPERATION_CODE_UNAVAILABLE
-                                                                : dcp::v1::OPERATION_CODE_INTERNAL_ERROR;
+    const dcp::v1::OperationCode responseCode = MapWorkerCallStatusToOperationCode(result.status);
     WriteOperationStatus(response, brpcController, responseCode, result.message);
     response->set_status(result.status == WorkerCallStatus::kOk ? "SUCCESS" : "FAILED");
     if (!result.resultJson.empty()) {
