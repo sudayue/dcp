@@ -128,6 +128,12 @@ public:
             response->mutable_status()->set_message("注入的临时传输失败");
             return;
         }
+        if (nextEventCode != dcp::v1::OPERATION_CODE_OK) {
+            response->mutable_status()->set_code(nextEventCode);
+            response->mutable_status()->set_message("注入的确定事件失败");
+            nextEventCode = dcp::v1::OPERATION_CODE_OK;
+            return;
+        }
         ++eventCount;
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
         response->set_accepted_revision(request->event_revision());
@@ -210,7 +216,8 @@ public:
     std::string blockJobId;
     bool allowEventsToReturn = false;
     bool eventEntered = false;
-    int failEventTimes = 0;  ///< 前 N 次事件 RPC 注入 UNAVAILABLE 临时失败
+    int failEventTimes = 0;                                             ///< 前 N 次事件 RPC 注入 UNAVAILABLE 临时失败
+    dcp::v1::OperationCode nextEventCode = dcp::v1::OPERATION_CODE_OK;  ///< 下一次事件 RPC 的确定失败码
 
 private:
     std::vector<std::string> m_sequence;
@@ -878,6 +885,54 @@ TEST_F(MasterSessionTest, InFlightRetryNeverExceedsCapacityOrDuplicatesOrder)
         }
     }
     EXPECT_EQ(1, jobXDeliveries);
+}
+
+TEST_F(MasterSessionTest, OldRevisionPermanentFailureDoesNotDropNewTerminalRevision)
+{
+    m_master.blockJobId = "job-updated";
+    m_master.nextEventCode = dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
+    MasterSessionOptions options = MakeOptions();
+    options.eventFlushDeadline = std::chrono::milliseconds(3000);
+    MasterSession session(options);
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+
+    WorkerTaskEvent running;
+    running.jobId = "job-updated";
+    running.state = TaskExecutionState::kRunning;
+    running.eventRevision = 1;
+    ASSERT_EQ(MasterSession::PublishAdmission::kAccepted, session.Publish(running));
+    m_master.WaitForEventEntry();
+
+    // 旧修订 RPC 在途期间进入停机准备，并合并同 Job 的新终态修订。
+    session.PrepareStop();
+    WorkerTaskEvent terminal;
+    terminal.jobId = "job-updated";
+    terminal.state = TaskExecutionState::kFailed;
+    terminal.errorMessage = "Worker stopping";
+    terminal.eventRevision = 2;
+    ASSERT_EQ(MasterSession::PublishAdmission::kCoalesced, session.Publish(terminal));
+
+    // 旧 rev1 返回确定失败时，不得删除尚未发送的 terminal rev2。
+    std::thread stopThread([&session]() { session.Stop(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    m_master.ReleaseEvents();
+    stopThread.join();
+
+    EXPECT_EQ(1, m_master.unregisterCount.load());
+    EXPECT_EQ(2, m_master.EventAttempts("job-updated"));
+    EXPECT_EQ(1, m_master.eventCount.load());
+    const auto events = m_master.RecordedEvents();
+    ASSERT_EQ(2U, events.size());
+    EXPECT_EQ(1U, events[0].event_revision());
+    EXPECT_EQ(2U, events[1].event_revision());
+    EXPECT_EQ(dcp::v1::JOB_STATE_FAILED, events[1].state());
+
+    const auto sequence = m_master.Sequence();
+    const auto terminalPosition = std::find(sequence.rbegin(), sequence.rend(), "event:job-updated");
+    const auto unregisterPosition = std::find(sequence.begin(), sequence.end(), "unregister");
+    ASSERT_NE(sequence.rend(), terminalPosition);
+    ASSERT_NE(sequence.end(), unregisterPosition);
+    EXPECT_LT(std::prev(terminalPosition.base()), unregisterPosition);
 }
 
 TEST_F(MasterSessionTest, StopConcurrentWithPublishersDeliversAcceptedTerminals)

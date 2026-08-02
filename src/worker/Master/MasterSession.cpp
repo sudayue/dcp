@@ -696,15 +696,17 @@ void MasterSession::RunEventLoop()
 
         std::unique_lock<bthread::Mutex> lock(m_mutex);
         auto pending = m_pendingByJob.find(event.jobId);
+        if (pending != m_pendingByJob.end() && pending->second.event.eventRevision > event.eventRevision) {
+            // 在途期间已合并更高修订：旧 RPC 响应只属于发送时的修订，
+            // 不得成功删除或失败消耗新修订的重试预算；保留队首并立即发送最新修订。
+            pending->second.inFlight = false;
+            m_retryCountByJob.erase(event.jobId);
+            continue;
+        }
         if (code == dcp::v1::OPERATION_CODE_OK || code == dcp::v1::OPERATION_CODE_NOT_SUPPORTED) {
             if (pending != m_pendingByJob.end()) {
-                if (pending->second.event.eventRevision > event.eventRevision) {
-                    // 在途期间到达新修订：清除在途标记，立即按新修订重发
-                    pending->second.inFlight = false;
-                } else {
-                    RemoveFromQueueNoLock(event.jobId);
-                    m_retryCountByJob.erase(event.jobId);
-                }
+                RemoveFromQueueNoLock(event.jobId);
+                m_retryCountByJob.erase(event.jobId);
             } else {
                 if (!m_eventOrder.empty() && m_eventOrder.front() == event.jobId) {
                     m_eventOrder.pop_front();
