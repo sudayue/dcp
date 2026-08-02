@@ -52,3 +52,4 @@
 - C04 暂停：用户审查 C03 发现 1 高 2 中 1 低问题（停机 flush 无重试丢终态、终态队列容量静默丢弃、失败路径测试缺失、<exception> 传递包含），先做 C03 补充整改再关闭。
 - C03 补充 TDD：FakeMaster 增加 UNAVAILABLE 注入与逐 Job 尝试计数；新增 3 个失败路径用例（flush 重试保序、重试耗尽确定失败、终态突破容量）先 RED 后 GREEN，MasterSessionTest 17/17。
 - C03 补充验证：Debug 构建与全量 49/49 通过；clang-format 通过；C03 Scope 17/17 PASS、Tree 452 PASS；Release 验证进行中。
+- C03 补充整改业务提交 `a387395`、验收提交 `f42799d`；Release 全量 49/49 复核通过；C03 验收记录 End HEAD 已更新为补充提交；C04 保持 pending 等待用户指示。
