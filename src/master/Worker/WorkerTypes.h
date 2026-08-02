@@ -7,9 +7,11 @@
 #define DCP_MASTER_WORKER_WORKER_TYPES_H
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <unordered_set>
+#include <vector>
 
 namespace dcp {
 
@@ -45,6 +47,36 @@ struct WorkerDispatchTarget
 {
     std::string endpoint;
     std::string workerInstanceId;
+};
+
+/** @brief 插件类型 */
+enum class PluginKind
+{
+    kModel,
+    kHost,
+};
+
+/** @brief 内部插件视图（Proto 无关，由 WorkerReportRpc 逐字段转换） */
+struct PluginView
+{
+    std::string instanceId;
+    std::string rpcEndpoint;
+    std::int64_t processId = 0;
+    std::int64_t pluginId = 0;
+    std::string contractDigest;
+    PluginKind kind = PluginKind::kModel;
+    std::vector<std::string> capabilities;
+    std::string modelInfoJson;
+    std::string routeKey;
+
+    bool operator==(const PluginView& other) const
+    {
+        return instanceId == other.instanceId && rpcEndpoint == other.rpcEndpoint && processId == other.processId &&
+               pluginId == other.pluginId && contractDigest == other.contractDigest && kind == other.kind &&
+               capabilities == other.capabilities && modelInfoJson == other.modelInfoJson && routeKey == other.routeKey;
+    }
+
+    bool operator!=(const PluginView& other) const { return !(*this == other); }
 };
 
 }  // namespace dcp

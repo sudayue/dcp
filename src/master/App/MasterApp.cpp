@@ -44,12 +44,12 @@ bool MasterApp::Start()
         m_runtimeDb = std::make_unique<RuntimeDb>(m_opts.masterConfig.runtimeDb);
         m_runtimeDb->Initialize(static_cast<int>(getpid()));
         m_jobRegistry = std::make_unique<JobRegistry>(m_opts.masterConfig.jobRegistry);
-        m_workerService = std::make_unique<WorkerService>(m_opts.masterConfig.workerService, *m_jobRegistry,
-                                                          *m_runtimeDb);
+        m_workerService =
+            std::make_unique<WorkerService>(m_opts.masterConfig.workerService, *m_jobRegistry, *m_runtimeDb);
         m_taskClient = std::make_unique<WorkerTaskClient>(m_opts.masterConfig.channel);
         m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, *m_taskClient);
         m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_taskClient, *m_jobService);
-        m_workerReportRpc = std::make_unique<WorkerReportRpc>(*m_workerService, *m_jobRegistry);
+        m_workerReportRpc = std::make_unique<WorkerReportRpc>(*m_workerService, *m_jobService);
         m_componentsInitialized = true;
     }
 

@@ -15,19 +15,19 @@
 
 namespace dcp {
 
-class JobRegistry;
+class JobService;
 class WorkerService;
 
-/** @brief 将 Worker 控制协议调用转发到 WorkerService 和 JobRegistry */
+/** @brief 将 Worker 控制协议调用转发到 WorkerService 和 JobService */
 class WorkerReportRpc final : public dcp::v1::MasterWorkerControlService
 {
 public:
     /**
      * @brief 构造 Worker 上报 RPC 适配器
      * @param workerService Worker 状态权威
-     * @param jobRegistry Job 投影注册表
+     * @param jobService Job 生命周期编排
      */
-    WorkerReportRpc(WorkerService& workerService, JobRegistry& jobRegistry);
+    WorkerReportRpc(WorkerService& workerService, JobService& jobService);
 
     void RegisterWorker(google::protobuf::RpcController* controller, const dcp::v1::RegisterWorkerRequest* request,
                         dcp::v1::RegisterWorkerResponse* response, google::protobuf::Closure* done) override;
@@ -42,15 +42,14 @@ public:
 
     /** @brief 无 RPC 控制器版本，供单元测试直接调用 */
     void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response);
-    void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
-                          dcp::v1::UnregisterWorkerResponse* response);
+    void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request, dcp::v1::UnregisterWorkerResponse* response);
     void ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
                               dcp::v1::ReportWorkerSnapshotResponse* response);
     void ReportJobEvent(const dcp::v1::ReportJobEventRequest& request, dcp::v1::ReportJobEventResponse* response);
 
 private:
     WorkerService& m_workerService;
-    JobRegistry& m_jobRegistry;
+    JobService& m_jobService;
     std::string m_masterEpoch;
 };
 

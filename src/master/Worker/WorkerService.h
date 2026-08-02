@@ -24,8 +24,6 @@
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
 
-#include "worker_control.pb.h"
-
 #include "Worker/WorkerTypes.h"
 
 namespace dcp {
@@ -76,7 +74,7 @@ struct WorkerPluginSnapshot
     std::vector<std::string> supportedRouteKeys;
     std::uint32_t activeTasks = 0;
     std::uint32_t maxTasks = 0;
-    std::vector<dcp::v1::PluginInstanceSnapshot> plugins;
+    std::vector<PluginView> plugins;
 };
 
 enum class SnapshotApplyStatus
@@ -242,7 +240,7 @@ private:
         std::vector<std::string> supportedRouteKeys;
         std::uint32_t activeTasks = 0;
         std::uint32_t maxTasks = 0;
-        std::vector<dcp::v1::PluginInstanceSnapshot> plugins;
+        std::vector<PluginView> plugins;
         WorkerServiceTimePoint registeredAt;
         WorkerServiceTimePoint lastSnapshotAt;
         bool hasAcceptedSnapshot = false;
@@ -252,7 +250,7 @@ private:
     bool IsExpired(const WorkerState& state, WorkerServiceTimePoint now) const;
     static bool HasElapsed(WorkerServiceTimePoint start, std::chrono::milliseconds timeout, WorkerServiceTimePoint now);
     static bool SnapshotsEqual(const WorkerState& state, const WorkerPluginSnapshot& snapshot);
-    static bool IsValidPlugin(const dcp::v1::PluginInstanceSnapshot& plugin);
+    static bool IsValidPlugin(const PluginView& plugin);
     bool HasModelConflict(const WorkerPluginSnapshot& snapshot) const;
     void AddWorkerRoutes(const std::string& endpoint, const WorkerState& state);
     void RemoveWorkerRoutes(const std::string& endpoint, const WorkerState& state);

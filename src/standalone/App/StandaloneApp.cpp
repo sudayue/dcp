@@ -392,30 +392,20 @@ void StandaloneApp::RefreshLocalSnapshot()
 
     auto projection = m_pluginService->CaptureProjection();
     for (const auto& instance : projection.plugins) {
-        dcp::v1::PluginInstanceSnapshot pluginSnapshot;
         const std::string routeKey = PluginDirectory::BuildRouteKey(instance.descriptor);
-        pluginSnapshot.set_instance_id(instance.instanceId);
-        pluginSnapshot.set_rpc_endpoint(instance.rpcEndpoint);
-        pluginSnapshot.set_process_id(instance.processId);
-        pluginSnapshot.mutable_plugin_descriptor()->set_plugin_id(instance.descriptor.pluginId);
-        pluginSnapshot.mutable_plugin_descriptor()->set_contract_digest(instance.descriptor.contractDigest);
-        if (instance.descriptor.kind == worker::PluginKind::kHost) {
-            pluginSnapshot.mutable_plugin_descriptor()->set_type(dcp::v1::PLUGIN_TYPE_HOST);
-            for (const auto& cap : instance.descriptor.capabilities) {
-                pluginSnapshot.mutable_plugin_descriptor()->mutable_host()->add_capabilities(cap);
-            }
-        } else {
-            pluginSnapshot.mutable_plugin_descriptor()->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
-            if (!instance.descriptor.capabilities.empty()) {
-                pluginSnapshot.mutable_plugin_descriptor()->mutable_model()->set_algorithm(
-                    instance.descriptor.capabilities.front());
-            }
-            if (!instance.descriptor.modelInfoJson.empty()) {
-                pluginSnapshot.mutable_plugin_descriptor()->mutable_model()->set_model_info_json(
-                    instance.descriptor.modelInfoJson);
-            }
-        }
-        snapshot.plugins.push_back(std::move(pluginSnapshot));
+
+        PluginView plugin;
+        plugin.instanceId = instance.instanceId;
+        plugin.rpcEndpoint = instance.rpcEndpoint;
+        plugin.processId = instance.processId;
+        plugin.pluginId = instance.descriptor.pluginId;
+        plugin.contractDigest = instance.descriptor.contractDigest;
+        plugin.kind = instance.descriptor.kind == worker::PluginKind::kHost ? PluginKind::kHost : PluginKind::kModel;
+        plugin.capabilities = instance.descriptor.capabilities;
+        plugin.modelInfoJson = instance.descriptor.modelInfoJson;
+        plugin.routeKey = routeKey;
+
+        snapshot.plugins.push_back(std::move(plugin));
         snapshot.supportedRouteKeys.push_back(routeKey);
     }
     std::sort(snapshot.supportedRouteKeys.begin(), snapshot.supportedRouteKeys.end());

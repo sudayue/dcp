@@ -11,7 +11,7 @@
 #include <google/protobuf/util/json_util.h>
 
 #include "Identity/Uuid.h"
-#include "Job/JobRegistry.h"
+#include "Job/JobService.h"
 #include "Log/Log.h"
 #include "Protocol/PluginDescriptorValidation.h"
 #include "Worker/WorkerService.h"
@@ -79,8 +79,8 @@ dcp::v1::OperationCode JobEventCodeToProto(JobEventCode code)
 
 }  // namespace
 
-WorkerReportRpc::WorkerReportRpc(WorkerService& workerService, JobRegistry& jobRegistry)
-    : m_workerService(workerService), m_jobRegistry(jobRegistry), m_masterEpoch(GenerateUuidV4())
+WorkerReportRpc::WorkerReportRpc(WorkerService& workerService, JobService& jobService)
+    : m_workerService(workerService), m_jobService(jobService), m_masterEpoch(GenerateUuidV4())
 {
 }
 
@@ -144,20 +144,36 @@ void WorkerReportRpc::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRe
     snapshot.endpoint = request.endpoint();
     snapshot.workerInstanceId = request.worker_instance_id();
     snapshot.revision = request.revision();
-    // 从插件描述符派生 route_key（proto 中 supported_route_keys 已 reserved）
-    for (const auto& plugin : request.plugins()) {
-        auto routeKey = BuildPluginRouteKey(plugin.plugin_descriptor());
-        if (routeKey.has_value()) {
-            snapshot.supportedRouteKeys.push_back(std::move(*routeKey));
+    snapshot.activeTasks = request.active_tasks();
+    snapshot.maxTasks = request.max_tasks();
+
+    for (const auto& protoPlugin : request.plugins()) {
+        const auto& descriptor = protoPlugin.plugin_descriptor();
+        auto routeKey = BuildPluginRouteKey(descriptor);
+        if (!routeKey.has_value()) {
+            continue;
         }
+
+        PluginView plugin;
+        plugin.instanceId = protoPlugin.instance_id();
+        plugin.rpcEndpoint = protoPlugin.rpc_endpoint();
+        plugin.processId = protoPlugin.process_id();
+        plugin.pluginId = descriptor.plugin_id();
+        plugin.contractDigest = ExtractContractDigest(descriptor).value_or("");
+        plugin.kind = descriptor.type() == dcp::v1::PLUGIN_TYPE_HOST ? PluginKind::kHost : PluginKind::kModel;
+        plugin.capabilities = ListPluginCapabilities(descriptor);
+        plugin.modelInfoJson = ExtractModelInfoJson(descriptor).value_or("");
+        plugin.routeKey = *routeKey;
+
+        snapshot.supportedRouteKeys.push_back(plugin.routeKey);
+        snapshot.plugins.push_back(std::move(plugin));
     }
+
     std::sort(snapshot.supportedRouteKeys.begin(), snapshot.supportedRouteKeys.end());
     snapshot.supportedRouteKeys.erase(
         std::unique(snapshot.supportedRouteKeys.begin(), snapshot.supportedRouteKeys.end()),
         snapshot.supportedRouteKeys.end());
-    snapshot.activeTasks = request.active_tasks();
-    snapshot.maxTasks = request.max_tasks();
-    snapshot.plugins.assign(request.plugins().begin(), request.plugins().end());
+
     const SnapshotApplyResult result = m_workerService.ApplySnapshot(snapshot);
     response->set_accepted_revision(m_workerService.GetAcceptedSnapshotRevision(request.endpoint()));
     if (result.IsAccepted()) {
@@ -177,7 +193,6 @@ void WorkerReportRpc::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRe
 void WorkerReportRpc::ReportJobEvent(const dcp::v1::ReportJobEventRequest& request,
                                      dcp::v1::ReportJobEventResponse* response)
 {
-    // 将 Proto 请求转换为内部 WorkerJobEvent
     WorkerJobEvent event;
     event.endpoint = request.endpoint();
     event.workerInstanceId = request.worker_instance_id();
@@ -186,16 +201,13 @@ void WorkerReportRpc::ReportJobEvent(const dcp::v1::ReportJobEventRequest& reque
     event.state = ProtoJobStateToInternal(request.state());
     event.progressPercent = request.progress_percent();
     event.errorMessage = request.error_message();
-    // 将 protobuf Struct 结果序列化为 JSON 字符串
     if (request.result().fields().size() > 0) {
         google::protobuf::util::JsonPrintOptions jsonOptions;
         jsonOptions.preserve_proto_field_names = true;
         google::protobuf::util::MessageToJsonString(request.result(), &event.resultJson, jsonOptions);
     }
 
-    const WorkerDispatchTarget target{event.endpoint, event.workerInstanceId};
-    const bool workerAvailable = m_workerService.IsWorkerAvailable(target.endpoint, target.workerInstanceId);
-    const JobEventApplyResult result = m_jobRegistry.ApplyWorkerEvent(event, workerAvailable);
+    const JobEventApplyResult result = m_jobService.ApplyEvent(event);
     WriteOperationStatus(JobEventCodeToProto(result.code), result.message, response->mutable_status());
     response->set_accepted_revision(result.acceptedRevision);
 }

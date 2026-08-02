@@ -15,7 +15,6 @@
 #include <nlohmann/json.hpp>
 
 #include "Job/JobRegistry.h"
-#include "Protocol/PluginDescriptorValidation.h"
 #include "Protocol/ProtocolValidation.h"
 #include "Runtime/RuntimeDb.h"
 
@@ -278,17 +277,12 @@ ModelLookupResult WorkerService::ResolveModel(std::int64_t pluginId) const
             continue;
         }
         for (const auto& plugin : state.plugins) {
-            const auto& descriptor = plugin.plugin_descriptor();
-            if (descriptor.type() != dcp::v1::PLUGIN_TYPE_MODEL || descriptor.plugin_id() != pluginId) {
-                continue;
-            }
-            const auto derivedRouteKey = BuildPluginRouteKey(descriptor);
-            if (!derivedRouteKey.has_value()) {
+            if (plugin.kind != PluginKind::kModel || plugin.pluginId != pluginId) {
                 continue;
             }
             if (routeKey.empty()) {
-                routeKey = *derivedRouteKey;
-            } else if (routeKey != *derivedRouteKey) {
+                routeKey = plugin.routeKey;
+            } else if (routeKey != plugin.routeKey) {
                 return {ModelLookupStatus::kConflict, ""};
             }
         }
@@ -310,16 +304,11 @@ std::vector<ModelDescriptor> WorkerService::ListModels() const
             continue;
         }
         for (const auto& plugin : state.plugins) {
-            const auto& descriptor = plugin.plugin_descriptor();
-            if (descriptor.type() != dcp::v1::PLUGIN_TYPE_MODEL) {
+            if (plugin.kind != PluginKind::kModel) {
                 continue;
             }
-            const auto derivedRouteKey = BuildPluginRouteKey(descriptor);
-            const auto modelInfoJson = ExtractModelInfoJson(descriptor);
-            modelsByPluginId.emplace(descriptor.plugin_id(),
-                                     ModelDescriptor{descriptor.plugin_id(),
-                                                     derivedRouteKey.value_or(""),
-                                                     modelInfoJson.value_or("")});
+            modelsByPluginId.emplace(plugin.pluginId,
+                                     ModelDescriptor{plugin.pluginId, plugin.routeKey, plugin.modelInfoJson});
         }
     }
 
@@ -345,8 +334,7 @@ std::vector<AlgorithmAvailability> WorkerService::ListAlgorithms() const
         }
         std::unordered_set<std::string> workerAlgorithms;
         for (const auto& plugin : state.plugins) {
-            const auto capabilities = ListPluginCapabilities(plugin.plugin_descriptor());
-            workerAlgorithms.insert(capabilities.begin(), capabilities.end());
+            workerAlgorithms.insert(plugin.capabilities.begin(), plugin.capabilities.end());
         }
         for (const auto& algorithm : workerAlgorithms) {
             ++workerCounts[algorithm];
@@ -401,27 +389,21 @@ bool WorkerService::SnapshotsEqual(const WorkerState& state, const WorkerPluginS
 {
     return state.supportedRouteKeys == snapshot.supportedRouteKeys && state.activeTasks == snapshot.activeTasks &&
            state.maxTasks == snapshot.maxTasks && state.plugins.size() == snapshot.plugins.size() &&
-           std::equal(state.plugins.begin(), state.plugins.end(), snapshot.plugins.begin(),
-                      [](const dcp::v1::PluginInstanceSnapshot& left, const dcp::v1::PluginInstanceSnapshot& right) {
-                          return left.SerializeAsString() == right.SerializeAsString();
-                      });
+           std::equal(state.plugins.begin(), state.plugins.end(), snapshot.plugins.begin());
 }
 
-bool WorkerService::IsValidPlugin(const dcp::v1::PluginInstanceSnapshot& plugin)
+bool WorkerService::IsValidPlugin(const PluginView& plugin)
 {
-    const auto& descriptor = plugin.plugin_descriptor();
-    const auto expectedRouteKey = BuildPluginRouteKey(descriptor);
-    if (!expectedRouteKey.has_value()) {
+    if (!IsValidRouteKey(plugin.routeKey)) {
         return false;
     }
-    if (descriptor.type() == dcp::v1::PLUGIN_TYPE_HOST) {
+    if (plugin.kind == PluginKind::kHost) {
         return true;
     }
-    const auto modelInfoJson = ExtractModelInfoJson(descriptor);
-    if (!modelInfoJson.has_value() || modelInfoJson->empty()) {
+    if (plugin.modelInfoJson.empty()) {
         return false;
     }
-    return !nlohmann::json::parse(*modelInfoJson, nullptr, false).is_discarded();
+    return !nlohmann::json::parse(plugin.modelInfoJson, nullptr, false).is_discarded();
 }
 
 bool WorkerService::HasModelConflict(const WorkerPluginSnapshot& snapshot) const
@@ -438,21 +420,17 @@ bool WorkerService::HasModelConflict(const WorkerPluginSnapshot& snapshot) const
             continue;
         }
         for (const auto& plugin : state.plugins) {
-            const auto& descriptor = plugin.plugin_descriptor();
-            if (descriptor.type() == dcp::v1::PLUGIN_TYPE_MODEL) {
-                const auto derivedRouteKey = BuildPluginRouteKey(descriptor);
-                modelOwners.emplace(descriptor.plugin_id(), derivedRouteKey.value_or(""));
+            if (plugin.kind == PluginKind::kModel) {
+                modelOwners.emplace(plugin.pluginId, plugin.routeKey);
             }
         }
     }
     for (const auto& plugin : snapshot.plugins) {
-        const auto& descriptor = plugin.plugin_descriptor();
-        if (descriptor.type() != dcp::v1::PLUGIN_TYPE_MODEL) {
+        if (plugin.kind != PluginKind::kModel) {
             continue;
         }
-        const auto derivedRouteKey = BuildPluginRouteKey(descriptor);
-        auto [ownerIterator, inserted] = modelOwners.emplace(descriptor.plugin_id(), derivedRouteKey.value_or(""));
-        if (!inserted && ownerIterator->second != derivedRouteKey.value_or("")) {
+        auto [ownerIterator, inserted] = modelOwners.emplace(plugin.pluginId, plugin.routeKey);
+        if (!inserted && ownerIterator->second != plugin.routeKey) {
             return true;
         }
     }
