@@ -172,7 +172,7 @@ worker::PluginProjection PluginService::CaptureProjection()
 }
 
 std::optional<worker::PluginRemoved> PluginService::Evict(std::string_view instanceId,
-                                                          std::string_view endpoint,
+                                                          std::string_view /*endpoint*/,
                                                           worker::PluginRemovalReason reason)
 {
     auto instance = m_directory.Find(instanceId);

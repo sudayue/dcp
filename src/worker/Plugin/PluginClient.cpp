@@ -137,7 +137,9 @@ PluginQueryResult PluginClient::Query(const worker::PluginTarget& target, std::s
 {
     auto channelEntry = GetOrCreateChannel(target.rpcEndpoint);
     if (!channelEntry) {
-        return {false, "无法连接到插件端点: " + target.rpcEndpoint};
+        PluginQueryResult failed;
+        failed.rpcErrorMessage = "无法连接到插件端点: " + target.rpcEndpoint;
+        return failed;
     }
 
     brpc::Controller controller;
@@ -151,7 +153,9 @@ PluginQueryResult PluginClient::Query(const worker::PluginTarget& target, std::s
     channelEntry->stub->GetExecution(&controller, &request, &response, nullptr);
 
     if (controller.Failed()) {
-        return {false, controller.ErrorText()};
+        PluginQueryResult failed;
+        failed.rpcErrorMessage = controller.ErrorText();
+        return failed;
     }
 
     PluginQueryResult result;
