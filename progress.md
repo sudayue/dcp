@@ -44,3 +44,7 @@
 - C01 业务提交 `3e51daf`、验收提交 `8a894bd`；C02 Start HEAD 固定为 `8a894bd`，转入 Worker Plugin/Task 业务整改。
 - C02 已完成 Worker Plugin/Task 业务整改：删除旧路由索引、统一静态身份冲突、固定实例计算与租约精确驱逐；Task single-flight 保留首次响应和幂等键，异常统一收敛，Stop 发布终态并等待分发/容量排空。
 - C02 按用户要求控制测试投入，仅调整关键合同用例；Debug/Release 构建通过，全量测试各 49/49。
+- C02 验收提交 `36d463a`；C03 Start HEAD 固定为该提交，转入 MasterSession 事件 flush 与停机闭环。
+- C03 TDD RED：四个 Worker 测试文件迁移到构造期固定回调 API 并新增异常隔离/100 轮停机刷新/endpoint 解析用例，编译按预期失败（新 API 未实现）。
+- C03 已实现：PluginService/TaskService/MasterSession 回调全部构造期固定并异常隔离；MasterSession 在 WorkerApp 解析真实 endpoint 后构造，删除 SetWorkerEndpoint/SetPermanentFailureCallback；TaskService::OnPluginRemoved 成为 Plugin 移除联动公共入口；WorkerApp/StandaloneApp 停机顺序调整为先停健康线程再释放 TaskService。
+- C03 验证：Debug/Release 构建通过，全量测试各 49/49；clang-format 通过；Tree 452 文件 PASS。

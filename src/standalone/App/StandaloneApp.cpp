@@ -198,16 +198,23 @@ bool StandaloneApp::InitMasterAndWorker()
     serviceOptions.probeInterval = std::chrono::milliseconds(m_options.healthProbeIntervalMs);
     serviceOptions.failureThreshold = 2;
     serviceOptions.leaseTtlMs = m_options.pluginLeaseTtlMs;
+    // 构造期固定接线：能力变化刷新本地快照，插件移除联动 TaskService
+    serviceOptions.algorithmsChangedCallback = [this]() { RefreshLocalSnapshot(); };
+    serviceOptions.removedCallback = [this](const worker::PluginRemoved& removed) {
+        if (m_taskService) {
+            m_taskService->OnPluginRemoved(removed);
+        }
+    };
     m_pluginService = std::make_unique<PluginService>(std::move(serviceOptions), *m_pluginDirectory, *m_pluginClient);
     m_registrationRpc = std::make_unique<PluginRegistrationRpc>(*m_pluginService, m_options.pluginLeaseTtlMs);
-    m_taskService = std::make_unique<TaskService>(TaskServiceOptions{}, *m_pluginService);
 
-    m_workerService->RegisterWorker(kLocalWorkerEndpoint, kLocalWorkerInstanceId);
-    m_workerExecution = std::make_unique<LocalWorkerExecution>(*m_taskService);
-    m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, *m_workerExecution);
-    m_pluginService->SetAlgorithmsChangedCallback([this]() { RefreshLocalSnapshot(); });
-    m_taskService->SetTaskLoadChangedCallback([this]() { RefreshLocalSnapshot(); });
-    m_taskService->SetTaskEventCallback([this](const WorkerTaskEvent& event) {
+    // 构造期固定接线：负载变化刷新本地快照，任务事件转发 JobService
+    TaskServiceCallbacks taskCallbacks;
+    taskCallbacks.taskLoadChanged = [this]() { RefreshLocalSnapshot(); };
+    taskCallbacks.taskEvent = [this](const WorkerTaskEvent& event) {
+        if (!m_jobService) {
+            return;
+        }
         WorkerJobEvent internalEvent;
         internalEvent.endpoint = kLocalWorkerEndpoint;
         internalEvent.workerInstanceId = kLocalWorkerInstanceId;
@@ -218,7 +225,12 @@ bool StandaloneApp::InitMasterAndWorker()
         internalEvent.resultJson = event.result;
         internalEvent.errorMessage = event.errorMessage;
         m_jobService->ApplyEvent(internalEvent);
-    });
+    };
+    m_taskService = std::make_unique<TaskService>(TaskServiceOptions{}, *m_pluginService, std::move(taskCallbacks));
+
+    m_workerService->RegisterWorker(kLocalWorkerEndpoint, kLocalWorkerInstanceId);
+    m_workerExecution = std::make_unique<LocalWorkerExecution>(*m_taskService);
+    m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, *m_workerExecution);
     RefreshLocalSnapshot();
     m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_workerExecution, *m_jobService);
 
@@ -321,14 +333,12 @@ void StandaloneApp::Stop()
         m_server->Join();
         m_server.reset();
     }
-    // TaskService 停止期间仍可能投递最后的 JobEvent，因此保持回调和 JobService 存活。
+    // TaskService 停止期间仍可能投递最后的 JobEvent，因此保持 JobService 存活。
+    // 事件与快照回调均为构造期固定接线，无需运行期解绑。
     if (m_taskService) {
         m_taskService->Stop();
-        m_taskService->SetTaskEventCallback({});
-        m_taskService->SetTaskLoadChangedCallback({});
     }
     if (m_pluginService) {
-        m_pluginService->SetAlgorithmsChangedCallback({});
         m_pluginService->Stop();
     }
     if (m_jobService) {

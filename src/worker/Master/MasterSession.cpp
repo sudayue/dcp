@@ -58,7 +58,8 @@ dcp::v1::JobState MapToProtoJobState(TaskExecutionState state)
 }  // namespace
 
 MasterSession::MasterSession(MasterSessionOptions options)
-    : m_options(std::move(options)), m_instanceId(GenerateUuidV4())
+    : m_options(std::move(options)),
+      m_instanceId(m_options.workerInstanceId.empty() ? GenerateUuidV4() : m_options.workerInstanceId)
 {
     m_options.maxConcurrency = std::max(1, m_options.maxConcurrency);
     m_options.snapshotInterval = std::max(std::chrono::milliseconds(1), m_options.snapshotInterval);
@@ -82,18 +83,6 @@ std::string MasterSession::MasterEpoch() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     return m_masterEpoch;
-}
-
-void MasterSession::SetWorkerEndpoint(std::string endpoint)
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    m_options.workerEndpoint = std::move(endpoint);
-}
-
-void MasterSession::SetPermanentFailureCallback(std::function<void(const std::string&)> callback)
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    m_permanentFailureCallback = std::move(callback);
 }
 
 bool MasterSession::Start(PluginService& plugins, TaskService& tasks)
@@ -131,10 +120,7 @@ bool MasterSession::Start(PluginService& plugins, TaskService& tasks)
     INFOLOG("Worker 已注册：endpoint=%s instance=%s master_epoch=%s", m_options.workerEndpoint.c_str(),
             m_instanceId.c_str(), response.master_epoch().c_str());
 
-    // 步骤 3：装配状态变更回调（锁外）
-    plugins.SetAlgorithmsChangedCallback([this]() { this->NotifySnapshot(); });
-    tasks.SetTaskLoadChangedCallback([this]() { this->NotifySnapshot(); });
-    tasks.SetTaskEventCallback([this](const WorkerTaskEvent& event) { this->Publish(event); });
+    // 步骤 3：业务侧回调由 WorkerApp 在服务构造期固定接线，此处仅保存快照数据源
 
     // 步骤 4：启动事件投递与快照上报后台 bthread
     bool eventStarted = false;
@@ -160,7 +146,7 @@ bool MasterSession::Start(PluginService& plugins, TaskService& tasks)
         return true;
     }
 
-    // 失败路径：回滚已启动线程、回调与注册
+    // 失败路径：回滚已启动线程与注册
     if (!eventStarted) {
         ERRLOG("MasterSession 事件投递线程启动失败");
     } else {
@@ -176,9 +162,6 @@ bool MasterSession::Start(PluginService& plugins, TaskService& tasks)
         m_registered = false;
         m_stopping = false;
     }
-    plugins.SetAlgorithmsChangedCallback({});
-    tasks.SetTaskLoadChangedCallback({});
-    tasks.SetTaskEventCallback({});
     dcp::v1::UnregisterWorkerRequest unregisterRequest;
     unregisterRequest.set_endpoint(m_options.workerEndpoint);
     unregisterRequest.set_worker_instance_id(m_instanceId);
@@ -242,14 +225,8 @@ void MasterSession::Stop()
     bthread_join(snapshotThread, nullptr);
 
     // 步骤 2 由调用方保证：TaskService 已停止并发布终态事件。
-    // 解绑生产者回调，杜绝停止期间的新事件与新快照通知。
-    if (m_plugins) {
-        m_plugins->SetAlgorithmsChangedCallback({});
-    }
-    if (m_tasks) {
-        m_tasks->SetTaskLoadChangedCallback({});
-        m_tasks->SetTaskEventCallback({});
-    }
+    // 业务回调为构造期固定接线，停止期间的新事件与快照通知由
+    // Publish/NotifySnapshot 的停止态检查统一丢弃。
 
     // 步骤 3：在刷新预算内等待事件队列排空
     {
@@ -589,13 +566,15 @@ void MasterSession::UpdateMasterEpoch(const std::string& masterEpoch)
 
 void MasterSession::PublishPermanentFailure(const std::string& message)
 {
-    std::function<void(const std::string&)> callback;
-    {
-        std::lock_guard<bthread::Mutex> lock(m_mutex);
-        callback = m_permanentFailureCallback;
-    }
-    if (callback) {
-        callback(message);
+    if (m_options.permanentFailureCallback) {
+        // 回调为构造期固定的上层通知 seam：异常隔离，绝不终止快照线程
+        try {
+            m_options.permanentFailureCallback(message);
+        } catch (const std::exception& error) {
+            ERRLOG("Worker 快照永久拒绝回调抛出异常: %s", error.what());
+        } catch (...) {
+            ERRLOG("Worker 快照永久拒绝回调抛出未知异常");
+        }
         return;
     }
     ERRLOG("Worker 快照被永久拒绝: endpoint=%s message=%s", m_options.workerEndpoint.c_str(), message.c_str());

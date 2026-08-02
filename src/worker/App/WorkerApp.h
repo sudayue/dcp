@@ -168,8 +168,11 @@ public:
      * 1. 幂等检查：避免重复初始化
      * 2. 建立到 Master 的 RPC 连接
      * 3. 启动 RPC Server（端口 0 时由内核原子分配），读回真实监听地址
-     * 4. 用真实监听地址向 Master 注册 Worker
-     * 5. 装配能力变更回调、启动上报 bthread 与健康探测，触发启动补报
+     * 4. 以解析后的固定 endpoint 构造 MasterSession 并向 Master 注册 Worker
+     * 5. 启动上报 bthread 与健康探测，触发启动补报
+     *
+     * Plugin/Task 的事件与快照通知回调在服务构造期固定接线，转发目标为
+     * MasterSession 原子指针；会话构造前的通知被安全丢弃（首份快照自动补齐）。
      *
      * @return true 启动成功或已在运行，false 启动失败、已停止或与停止并发
      */
@@ -217,6 +220,10 @@ private:
     bool ShouldFailStartStage(StartStage stage) const;
     /** @brief 在线程安全状态锁下读取停止请求 */
     bool IsStopRequested() const;
+    /** @brief 组装构造期固定回调的 PluginService 配置 */
+    PluginServiceOptions BuildPluginServiceOptions(const Options& options);
+    /** @brief 组装构造期固定回调的 TaskService 通知集 */
+    TaskServiceCallbacks BuildTaskServiceCallbacks();
 
     mutable bthread::Mutex m_lifecycleMutex;
     bthread::ConditionVariable m_lifecycleCondition;
@@ -224,6 +231,7 @@ private:
     bool m_stopRequested = false;
     std::string m_masterControlAddress;                     ///< Master 地址
     std::string m_workerEndpoint;                           ///< Worker endpoint
+    std::string m_workerInstanceId;                         ///< Worker 实例 ID（构造时生成，终生不变）
     int m_maxConcurrency = 4;                               ///< 最大并发作业数
     std::string m_pluginRuntimeDatabasePath;                ///< 插件运行诊断数据库路径
     std::vector<std::string> m_allowedPluginEndpointHosts;  ///< 允许反连的插件主机
@@ -236,6 +244,7 @@ private:
     std::unique_ptr<PluginRegistrationRpc> m_registrationRpc;  ///< Plugin 注册 RPC 适配器
     std::unique_ptr<TaskService> m_taskService;                ///< Task 统一业务服务（拥有）
     std::unique_ptr<MasterSession> m_masterSession;            ///< Worker 到 Master 的统一控制面会话（拥有）
+    std::atomic<MasterSession*> m_sessionTarget{nullptr};      ///< 业务回调转发目标（StartImpl 装配，Stop 后置空）
     std::unique_ptr<brpc::Server> m_rpcServer;                 ///< RPC 服务器（拥有）
     std::unique_ptr<TaskRpc> m_taskRpc;                        ///< 异步任务 RPC 适配层（拥有）
 };

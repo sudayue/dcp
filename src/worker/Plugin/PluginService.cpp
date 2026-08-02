@@ -179,18 +179,6 @@ std::optional<worker::PluginRemoved> PluginService::Evict(const worker::PluginLe
     return removed;
 }
 
-void PluginService::SetRemovedCallback(std::function<void(const worker::PluginRemoved&)> callback)
-{
-    std::lock_guard<bthread::Mutex> lock(m_callbackMutex);
-    m_removedCallback = std::move(callback);
-}
-
-void PluginService::SetAlgorithmsChangedCallback(std::function<void()> callback)
-{
-    std::lock_guard<bthread::Mutex> lock(m_callbackMutex);
-    m_algorithmsChangedCallback = std::move(callback);
-}
-
 PluginServiceState PluginService::GetState() const
 {
     return m_state.load();
@@ -256,26 +244,13 @@ void PluginService::ProbeTarget(const worker::PluginLeaseToken& token)
 
 void PluginService::HandleRemoval(const worker::PluginRemoved& removed)
 {
-    std::function<void(const worker::PluginRemoved&)> callback;
-    {
-        std::lock_guard<bthread::Mutex> lock(m_callbackMutex);
-        callback = m_removedCallback;
-    }
-    if (callback) {
-        InvokeCallbackNoThrow("PluginRemoved", callback, removed);
-    }
+    // 回调在构造期固定（m_options 不可变），无需锁保护
+    InvokeCallbackNoThrow("PluginRemoved", m_options.removedCallback, removed);
 }
 
 void PluginService::NotifyAlgorithmsChanged()
 {
-    std::function<void()> callback;
-    {
-        std::lock_guard<bthread::Mutex> lock(m_callbackMutex);
-        callback = m_algorithmsChangedCallback;
-    }
-    if (callback) {
-        InvokeCallbackNoThrow("AlgorithmsChanged", callback);
-    }
+    InvokeCallbackNoThrow("AlgorithmsChanged", m_options.algorithmsChangedCallback);
 }
 
 }  // namespace dcp

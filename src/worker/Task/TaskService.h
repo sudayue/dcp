@@ -21,6 +21,18 @@
 namespace dcp {
 
 /**
+ * @struct TaskServiceCallbacks
+ * @brief TaskService 构造期固定的事件与负载通知回调
+ *
+ * 回调在构造时注入且之后不可替换；所有调用均在锁外执行并做异常隔离。
+ */
+struct TaskServiceCallbacks
+{
+    std::function<void(const WorkerTaskEvent&)> taskEvent;  ///< Task 状态事件（锁外调用）
+    std::function<void()> taskLoadChanged;                  ///< 共享负载变化（锁外调用）
+};
+
+/**
  * @class TaskService
  * @brief Worker 统一 Task 业务服务
  *
@@ -35,8 +47,9 @@ public:
      * @brief 创建统一 Task 业务服务
      * @param options 容量、轮询与保留策略
      * @param plugins 必须比本对象长寿的 Plugin 业务入口
+     * @param callbacks 构造期固定的事件/负载通知回调，之后不可替换
      */
-    TaskService(TaskServiceOptions options, PluginService& plugins);
+    TaskService(TaskServiceOptions options, PluginService& plugins, TaskServiceCallbacks callbacks = {});
     /** @brief 停止后台协调并释放全部绑定 */
     ~TaskService();
 
@@ -68,12 +81,15 @@ public:
     /** @brief 返回共享执行容量上限 */
     std::size_t MaxTaskCount() const;
 
-    // ----- 回调 -----
+    // ----- Plugin 移除联动 -----
 
-    /** @brief 设置锁外 Task 事件回调 */
-    void SetTaskEventCallback(std::function<void(const WorkerTaskEvent&)> callback);
-    /** @brief 设置锁外负载变化回调 */
-    void SetTaskLoadChangedCallback(std::function<void()> callback);
+    /**
+     * @brief 处理 Plugin 实例移除：将绑定到该实例的未终态任务置为失败
+     *
+     * 由上层（WorkerApp/StandaloneApp）经 PluginService 构造期固定的
+     * removedCallback 调用；对已停止服务为安全空操作。
+     */
+    void OnPluginRemoved(const worker::PluginRemoved& removed);
 
     // ----- 测试辅助 -----
 

@@ -13,10 +13,13 @@
  *
  * @section lifecycle 生命周期
  *
- * 1. 构造：生成 Worker 实例 ID，归一化配置（不触发网络请求）
+ * 1. 构造：endpoint 与实例 ID 由固定配置确定（不触发网络请求），之后不可修改
  * 2. Start()：建立 Channel、注册 Worker、启动事件与快照后台 bthread
- * 3. Publish()：仅入队事件，绝不在调用方线程执行同步 RPC
+ * 3. Publish()/NotifySnapshot()：仅入队/置位，绝不在调用方线程执行同步 RPC
  * 4. Stop()：固定顺序停机（快照线程 → 事件刷新 → 注销 → 事件线程）
+ *
+ * PluginService/TaskService 的快照与事件通知由 WorkerApp 在服务构造期固定接线，
+ * MasterSession 不在运行期装配或替换任何业务回调。
  *
  * @section threading 线程模型
  *
@@ -55,7 +58,8 @@ class TaskService;
 struct MasterSessionOptions
 {
     std::string masterAddress;                           ///< Master 南向地址（如 "127.0.0.1:8711"）
-    std::string workerEndpoint;                          ///< Worker 自身 endpoint（唯一标识）
+    std::string workerEndpoint;                          ///< Worker 自身 endpoint（唯一标识，构造后不可修改）
+    std::string workerInstanceId;                        ///< Worker 实例 ID；为空时构造期自动生成
     int maxConcurrency = 4;                              ///< 最大并发作业数
     std::chrono::milliseconds snapshotInterval{5000};    ///< 快照上报周期
     std::chrono::milliseconds eventFlushDeadline{3000};  ///< Stop 时事件刷新截止预算
@@ -63,6 +67,9 @@ struct MasterSessionOptions
     std::chrono::milliseconds eventRetryInterval{500};   ///< 事件失败重试间隔
     std::uint32_t maxEventRetries = 3;                   ///< 单事件最大重试次数
     int rpcTimeoutMs = 3000;                             ///< 控制面 RPC 超时（ms）
+    /// 快照被 Master 永久拒绝（会话冲突、非法快照、端点被占用）时在上报线程锁外调用；
+    /// 构造期固定且异常隔离，未设置时默认记录错误并请求进程退出（brpc::AskToQuit）
+    std::function<void(const std::string&)> permanentFailureCallback;
 };
 
 /**
@@ -99,7 +106,7 @@ public:
      * 执行流程：
      * 1. 初始化 brpc Channel（baidu_std + 熔断 + 健康检查）
      * 2. RegisterWorker RPC，记录 master_epoch
-     * 3. 装配 PluginService/TaskService 状态变更回调
+     * 3. 绑定 PluginService/TaskService 快照数据源（一次性会话绑定，不装配回调）
      * 4. 启动事件投递 bthread 与快照上报 bthread
      *
      * @param plugins 必须比本会话长寿的 Plugin 业务入口
@@ -131,26 +138,19 @@ public:
      */
     void Stop();
 
-    /** @brief 返回当前 Worker 进程实例 ID（构造时生成，终生不变） */
+    /** @brief 返回当前 Worker 进程实例 ID（构造时确定，终生不变） */
     const std::string& InstanceId() const noexcept;
 
     /** @brief 返回最近一次 Master 确认的 epoch（线程安全拷贝） */
     std::string MasterEpoch() const;
 
     /**
-     * @brief 更新 Worker 真实监听地址
+     * @brief 非阻塞通知快照内容可能变化
      *
-     * 供 RPC Server 以端口 0 启动后、Start() 前回填内核分配的真实地址。
+     * 供 Plugin/Task 业务侧的构造期固定回调调用；仅置位唤醒快照线程，
+     * 绝不在调用方线程执行 RPC。停止后为安全空操作。
      */
-    void SetWorkerEndpoint(std::string endpoint);
-
-    /**
-     * @brief 设置快照永久拒绝回调
-     *
-     * 快照被 Master 永久拒绝（会话冲突、非法快照、端点被占用）时在上报线程锁外调用。
-     * 未设置时默认记录错误并请求进程退出（brpc::AskToQuit）。
-     */
-    void SetPermanentFailureCallback(std::function<void(const std::string&)> callback);
+    void NotifySnapshot();
 
 private:
     /** @brief 判断任务状态是否为终态 */
@@ -185,8 +185,6 @@ private:
     /** @brief NOT_FOUND 后条件注册并重放快照 @return 是否恢复成功 */
     bool RecoverRegistrationAndReplay(const dcp::v1::ReportWorkerSnapshotRequest& request,
                                       const dcp::v1::ReportWorkerSnapshotResponse& response);
-    /** @brief 非阻塞通知快照内容可能变化 */
-    void NotifySnapshot();
     /** @brief 在锁外发布 Master epoch 变化 */
     void UpdateMasterEpoch(const std::string& masterEpoch);
     /** @brief 在锁外发布永久失败（默认请求进程退出） */
@@ -236,8 +234,6 @@ private:
     bool m_snapshotNotify = false;
     std::uint64_t m_revision = 0;
     std::string m_lastSnapshotFingerprint;  ///< revision 归零的快照序列化指纹
-
-    std::function<void(const std::string&)> m_permanentFailureCallback;
 };
 
 }  // namespace dcp

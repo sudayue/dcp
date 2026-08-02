@@ -321,7 +321,7 @@ struct TaskService::Impl
     std::function<std::chrono::steady_clock::time_point()> clockNow = []() { return std::chrono::steady_clock::now(); };
 
     // ----- 构造 -----
-    Impl(TaskServiceOptions opts, PluginService& pluginService)
+    Impl(TaskServiceOptions opts, PluginService& pluginService, TaskServiceCallbacks callbacks)
         : options(std::move(opts)), plugins(pluginService), capacity(std::make_shared<CapacityControl>())
     {
         capacity->maxTasks = std::max<std::size_t>(1, options.maxTasks);
@@ -332,15 +332,15 @@ struct TaskService::Impl
         options.terminalRetention = std::max(std::chrono::milliseconds(0), options.terminalRetention);
         options.cleanupBatchSize = std::max<std::size_t>(1, options.cleanupBatchSize);
 
-        // 注册 Plugin 移除回调
-        plugins.SetRemovedCallback([this](const worker::PluginRemoved& removed) { HandlePluginRemoved(removed); });
+        // 事件与负载回调构造期固定，之后不可替换
+        eventCallback = std::move(callbacks.taskEvent);
+        if (callbacks.taskLoadChanged) {
+            capacity->changedCallback =
+                [callback = std::move(callbacks.taskLoadChanged)](const LoadSnapshot& /*snapshot*/) { callback(); };
+        }
     }
 
-    ~Impl()
-    {
-        Stop();
-        plugins.SetRemovedCallback(nullptr);
-    }
+    ~Impl() { Stop(); }
 
     // ----- 容量操作 -----
 
@@ -1071,8 +1071,8 @@ struct TaskService::Impl
 // TaskService 公共接口
 // ===========================================================================
 
-TaskService::TaskService(TaskServiceOptions options, PluginService& plugins)
-    : m_impl(std::make_unique<Impl>(std::move(options), plugins))
+TaskService::TaskService(TaskServiceOptions options, PluginService& plugins, TaskServiceCallbacks callbacks)
+    : m_impl(std::make_unique<Impl>(std::move(options), plugins, std::move(callbacks)))
 {
 }
 
@@ -1123,22 +1123,9 @@ std::size_t TaskService::MaxTaskCount() const
     return m_impl->CaptureCapacity().maxTasks;
 }
 
-void TaskService::SetTaskEventCallback(std::function<void(const WorkerTaskEvent&)> callback)
+void TaskService::OnPluginRemoved(const worker::PluginRemoved& removed)
 {
-    std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
-    m_impl->eventCallback = std::move(callback);
-}
-
-void TaskService::SetTaskLoadChangedCallback(std::function<void()> callback)
-{
-    std::lock_guard<bthread::Mutex> lock(m_impl->capacity->mutex);
-    if (!callback) {
-        m_impl->capacity->changedCallback = {};
-        return;
-    }
-    m_impl->capacity->changedCallback = [callback = std::move(callback)](const LoadSnapshot& /*snapshot*/) {
-        callback();
-    };
+    m_impl->HandlePluginRemoved(removed);
 }
 
 void TaskService::PollOnce()

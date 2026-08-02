@@ -85,3 +85,9 @@
 - TaskService 原终态清理会直接擦除 binding，导致幂等键和首次 Start 响应随 retention/数量/字节清理一同丢失；现仅清理结果正文并保留最小终态。
 - TaskService 原 Stop 直接 swap 全部 binding，既不发布 `Worker stopping` 终态，也无法等待分发 owner/同步容量退出；C02 改为先发布事件、再释放 Permit 并等待排空。
 - 按 instance_id 重新查找后驱逐会误删同名重注册实例；Task 绑定现保存选中时的 endpoint 与 leaseDeadline，并用完整租约令牌精确驱逐。
+- C03 现状：MasterSession 停机顺序（快照 join → flush → 注销 → 事件 join）已具备；缺口在运行期可替换依赖：SetWorkerEndpoint、SetPermanentFailureCallback、PluginService/TaskService 四个 callback setter、TaskService 构造内自注册 SetRemovedCallback。
+- C03 设计：回调全部改为构造期固定（PluginServiceOptions/MasterSessionOptions 增加字段；TaskService 新增 TaskServiceCallbacks 聚合，避免改动不在白名单的 TaskTypes.h）；WorkerApp 在 RPC Server 启动并解析真实 endpoint 后再构造 MasterSession，回调经原子指针 m_sessionTarget 转发；TaskService::OnPluginRemoved 提升为公共方法由 WorkerApp/StandaloneApp 接线。
+- C03 停机顺序约束：pluginService.Stop()（join 健康线程）必须先于 m_taskService.reset()，否则健康线程回调与 unique_ptr 重置竞争；~WorkerApp 前 m_sessionTarget 置空保证成员逆序析构安全。
+- Master 侧旧 instance/revision 拒绝属既有行为，C03 白名单不含 Master 文件，由既有 Master 测试覆盖。
+- C03 实施确认：TaskServiceOptions 位于 TaskTypes.h（不在 C03 白名单），故 TaskService 回调采用 TaskService.h 内的 TaskServiceCallbacks 聚合注入，未触碰 TaskTypes.h。
+- WorkerApp 在 StartImpl 解析真实 endpoint 后才构造 MasterSession；业务回调经 std::atomic<MasterSession*> m_sessionTarget 转发，Stop/析构时置空，避免会话构造前通知竞态与析构悬空。

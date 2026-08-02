@@ -38,13 +38,14 @@ bool WaitUntil(TPredicate predicate, std::chrono::milliseconds timeout)
 class FakeMasterControlService final : public dcp::v1::MasterWorkerControlService
 {
 public:
-    void RegisterWorker(google::protobuf::RpcController*, const dcp::v1::RegisterWorkerRequest*,
+    void RegisterWorker(google::protobuf::RpcController*, const dcp::v1::RegisterWorkerRequest* request,
                         dcp::v1::RegisterWorkerResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
         registerCount.fetch_add(1);
         {
             std::unique_lock<std::mutex> lock(registerMutex);
+            lastRegisterEndpoint = request->endpoint();
             registerEntered = true;
             registerCondition.notify_all();
             registerCondition.wait(lock, [this]() { return !blockRegister || allowRegisterToReturn; });
@@ -119,11 +120,18 @@ public:
         snapshotCondition.notify_all();
     }
 
+    std::string LastRegisterEndpoint()
+    {
+        std::lock_guard<std::mutex> lock(registerMutex);
+        return lastRegisterEndpoint;
+    }
+
     std::atomic<int> registerCount{0};
     std::atomic<int> unregisterCount{0};
     std::atomic<int> snapshotCount{0};
     std::atomic<int> snapshotCountAtUnregister{0};
     int registerCode = 0;
+    std::string lastRegisterEndpoint;
     bool blockRegister = false;
     std::mutex registerMutex;
     std::condition_variable registerCondition;
@@ -296,6 +304,23 @@ TEST_F(WorkerAppLifecycleTest, StopDuringStartingRequestsRollback)
     EXPECT_TRUE(stopObserved);
     EXPECT_FALSE(startResult.load());
     EXPECT_EQ(WorkerApp::State::kStopped, app.GetState());
+    EXPECT_EQ(1, m_masterService.unregisterCount.load());
+}
+
+TEST_F(WorkerAppLifecycleTest, SessionRegistersWithResolvedNonZeroEndpoint)
+{
+    // workerEndpoint 配置为端口 0：RPC Server 启动后解析真实地址，
+    // MasterSession 必须以解析后的固定 endpoint 注册，而非 ":0" 占位
+    WorkerApp app(MakeOptions("127.0.0.1:0"));
+    ASSERT_TRUE(app.Start());
+
+    const std::string registeredEndpoint = m_masterService.LastRegisterEndpoint();
+    EXPECT_NE("127.0.0.1:0", registeredEndpoint);
+    const std::size_t colonPosition = registeredEndpoint.rfind(':');
+    ASSERT_NE(std::string::npos, colonPosition);
+    EXPECT_GT(std::stoi(registeredEndpoint.substr(colonPosition + 1)), 0);
+
+    app.Stop();
     EXPECT_EQ(1, m_masterService.unregisterCount.load());
 }
 

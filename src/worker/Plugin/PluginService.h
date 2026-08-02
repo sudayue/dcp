@@ -31,6 +31,10 @@ struct PluginServiceOptions
     std::uint32_t failureThreshold = 2;
     std::int64_t leaseTtlMs = 30000;
     std::vector<std::string> allowedEndpointHosts;
+    /// 插件实例被移除时在锁外调用；构造期固定且异常隔离，不得运行期替换
+    std::function<void(const worker::PluginRemoved&)> removedCallback;
+    /// 算法集合发生变化时在锁外调用；构造期固定且异常隔离，不得运行期替换
+    std::function<void()> algorithmsChangedCallback;
 };
 
 enum class PluginServiceState
@@ -75,9 +79,6 @@ public:
     std::optional<worker::PluginRemoved> Evict(const worker::PluginLeaseToken& expected,
                                                worker::PluginRemovalReason reason);
 
-    void SetRemovedCallback(std::function<void(const worker::PluginRemoved&)> callback);
-    void SetAlgorithmsChangedCallback(std::function<void()> callback);
-
     PluginServiceState GetState() const;
     std::size_t PluginCount() const;
 
@@ -97,10 +98,6 @@ private:
     bthread_t m_healthThread = 0;
     bthread::Mutex m_waitMutex;
     bthread::ConditionVariable m_waitCondition;
-
-    bthread::Mutex m_callbackMutex;
-    std::function<void(const worker::PluginRemoved&)> m_removedCallback;
-    std::function<void()> m_algorithmsChangedCallback;
 };
 
 }  // namespace dcp

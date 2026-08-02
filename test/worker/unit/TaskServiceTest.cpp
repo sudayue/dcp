@@ -172,6 +172,12 @@ protected:
         serviceOptions.probeInterval = std::chrono::milliseconds(60000);
         serviceOptions.failureThreshold = 3;
         serviceOptions.leaseTtlMs = 30000;
+        // 与生产一致：构造期固定接线，插件移除联动 TaskService
+        serviceOptions.removedCallback = [this](const worker::PluginRemoved& removed) {
+            if (m_taskService) {
+                m_taskService->OnPluginRemoved(removed);
+            }
+        };
         m_directory = std::make_unique<PluginDirectory>();
         m_client = std::make_unique<PluginClient>();
         m_pluginService = std::make_unique<PluginService>(serviceOptions, *m_directory, *m_client);
@@ -322,10 +328,10 @@ TEST(TaskServiceCapacityTest, AcquireAndReleaseAdvanceGeneration)
     PluginService service(options, directory, client);
     TaskServiceOptions taskOptions;
     taskOptions.maxTasks = 2;
-    TaskService taskService(taskOptions, service);
-
     std::atomic<int> notificationCount{0};
-    taskService.SetTaskLoadChangedCallback([&notificationCount]() { notificationCount.fetch_add(1); });
+    TaskServiceCallbacks callbacks;
+    callbacks.taskLoadChanged = [&notificationCount]() { notificationCount.fetch_add(1); };
+    TaskService taskService(taskOptions, service, callbacks);
 
     EXPECT_EQ(0U, taskService.ActiveTaskCount());
     EXPECT_EQ(2U, taskService.MaxTaskCount());
@@ -487,9 +493,10 @@ TEST(TaskServiceCoordinatorTest, StopReleasesAllActivePermits)
 
     TaskServiceOptions taskOptions;
     taskOptions.maxTasks = 2;
-    TaskService taskService(taskOptions, service);
     std::vector<WorkerTaskEvent> events;
-    taskService.SetTaskEventCallback([&events](const WorkerTaskEvent& event) { events.push_back(event); });
+    TaskServiceCallbacks callbacks;
+    callbacks.taskEvent = [&events](const WorkerTaskEvent& event) { events.push_back(event); };
+    TaskService taskService(taskOptions, service, callbacks);
     for (int index = 0; index < 2; ++index) {
         const TaskStartResult result = taskService.StartTask({"job-stop-" + std::to_string(index), "host/1001", "{}"});
         ASSERT_EQ(WorkerExecutionFailureReason::kNone, result.failureReason);
@@ -548,13 +555,14 @@ TEST(TaskServiceCoordinatorTest, EventCallbackReceivesMonotonicRevisions)
     command.descriptor.capabilities = {"calculate"};
     ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(command).status);
 
-    TaskService taskService(TaskServiceOptions{}, service);
     std::mutex eventMutex;
     std::vector<WorkerTaskEvent> events;
-    taskService.SetTaskEventCallback([&](const WorkerTaskEvent& event) {
+    TaskServiceCallbacks callbacks;
+    callbacks.taskEvent = [&](const WorkerTaskEvent& event) {
         std::lock_guard<std::mutex> lock(eventMutex);
         events.push_back(event);
-    });
+    };
+    TaskService taskService(TaskServiceOptions{}, service, callbacks);
 
     // StartTask 成功但 Plugin RPC 不可达（无真实 server），会被轮询标记失败
     const TaskStartResult startResult = taskService.StartTask({"job-events", "host/1001", "{}"});
@@ -592,8 +600,9 @@ TEST(TaskServiceCoordinatorTest, EventHandlerExceptionDoesNotChangeTaskState)
     command.descriptor.capabilities = {"calculate"};
     ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(command).status);
 
-    TaskService taskService(TaskServiceOptions{}, service);
-    taskService.SetTaskEventCallback([](const WorkerTaskEvent&) { throw std::runtime_error("callback boom"); });
+    TaskServiceCallbacks callbacks;
+    callbacks.taskEvent = [](const WorkerTaskEvent&) { throw std::runtime_error("callback boom"); };
+    TaskService taskService(TaskServiceOptions{}, service, callbacks);
 
     const TaskStartResult startResult = taskService.StartTask({"job-exception", "host/1001", "{}"});
     ASSERT_EQ(ResultCode::kOk, startResult.status.code);

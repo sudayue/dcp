@@ -12,6 +12,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -327,18 +328,19 @@ TEST_F(MasterSessionTest, SnapshotNotFoundTriggersConditionalReRegistration)
 TEST_F(MasterSessionTest, PermanentSnapshotRejectionInvokesCallback)
 {
     m_master.firstSnapshotCode = dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
-    MasterSession session(MakeOptions());
 
     std::mutex failureMutex;
     std::condition_variable failureCondition;
     std::string failureMessage;
-    session.SetPermanentFailureCallback([&](const std::string& message) {
+    MasterSessionOptions options = MakeOptions();
+    options.permanentFailureCallback = [&](const std::string& message) {
         {
             std::lock_guard<std::mutex> lock(failureMutex);
             failureMessage = message;
         }
         failureCondition.notify_all();
-    });
+    };
+    MasterSession session(options);
     ASSERT_TRUE(session.Start(m_plugins, m_tasks));
 
     std::unique_lock<std::mutex> lock(failureMutex);
@@ -349,6 +351,49 @@ TEST_F(MasterSessionTest, PermanentSnapshotRejectionInvokesCallback)
     lock.unlock();
     session.Stop();
     EXPECT_EQ(1, m_master.unregisterCount.load());
+}
+
+TEST_F(MasterSessionTest, PermanentFailureCallbackExceptionDoesNotKillSession)
+{
+    m_master.firstSnapshotCode = dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
+
+    std::atomic<int> callbackCount{0};
+    MasterSessionOptions options = MakeOptions();
+    options.permanentFailureCallback = [&callbackCount](const std::string&) {
+        callbackCount.fetch_add(1);
+        throw std::runtime_error("permanent failure callback boom");
+    };
+    MasterSession session(options);
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+
+    // 回调抛异常不得终止会话：快照线程自行退出后 Stop 仍能完成注销
+    ASSERT_TRUE(WaitUntil([&callbackCount]() { return callbackCount.load() >= 1; }, std::chrono::milliseconds(3000)));
+    session.Stop();
+    EXPECT_EQ(1, m_master.unregisterCount.load());
+}
+
+TEST_F(MasterSessionTest, StopFlushLoopRepeatedlyStable)
+{
+    constexpr int kRounds = 100;
+    for (int round = 0; round < kRounds; ++round) {
+        MasterSessionOptions options = MakeOptions();
+        options.eventFlushDeadline = std::chrono::milliseconds(1000);
+        MasterSession session(options);
+        ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+
+        WorkerTaskEvent terminal;
+        terminal.jobId = "flush-job-" + std::to_string(round);
+        terminal.state = TaskExecutionState::kFailed;
+        terminal.errorMessage = "Worker stopping";
+        terminal.eventRevision = 1;
+        session.Publish(terminal);
+        session.Stop();
+    }
+
+    // 每轮一次注册/注销，全部终态事件均完成投递
+    EXPECT_EQ(kRounds, m_master.registerCount.load());
+    EXPECT_EQ(kRounds, m_master.unregisterCount.load());
+    EXPECT_EQ(kRounds, m_master.eventCount.load());
 }
 
 TEST_F(MasterSessionTest, PublishNeverBlocksOnSlowMaster)
