@@ -21,7 +21,7 @@
 | C01 | completed | PluginRuntime 停止、Permit、容量和失败语义 |
 | C02 | completed | Worker Plugin/Task 幂等、异常和停止语义 |
 | C03 | completed | MasterSession 事件 flush 与停机闭环 |
-| C04 | in_progress | 修复审查发现的 Job 对账、生命周期、状态映射、快照边界与验收缺口 |
+| C04 | completed | 修复审查发现的 Job 对账、生命周期、状态映射、快照边界与验收缺口 |
 | C05 | pending | RuntimeDb 权威投影与 ready 生命周期 |
 | C06 | pending | App、Config、Main、固定 endpoint 与 Standalone |
 | C07 | pending | plugin.db Schema v4、dcpctl 与部署 |

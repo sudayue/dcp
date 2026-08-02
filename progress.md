@@ -68,3 +68,4 @@
 - Gateway 定向测试首次断言误用了南向 `OperationCode` 数值 5；北向 `JobResponse` 合同使用应用错误码 `2002` 表示 unavailable，已按现有 HTTP 合同修正断言，生产映射无需调整。
 - C04 最终业务复核修复两个协议边界：Stop 与“无可用 Worker”失败 Job 创建现在共享 accepting 线性化临界区；WorkerReportRpc/WorkerTaskClient 在应用事件或将查询标记为 fetched 前拒绝未知 JobState 枚举值。
 - C04 最终验证：Debug/Release 最新业务代码编译通过；本轮已有 Debug/Release 全量测试各 49/49 PASS；Scope 32/32、Tree 452、目标依赖方向均 PASS；Standards/Spec 双轴复核无剩余阻塞。按用户要求不再扩展测试矩阵。
+- C04 业务整改提交为 `a6b8012ec0ac98ab5aab1d6aa7f59444b5d16b91`；阶段记录更新为 ACCEPTED，C04 已收口。
