@@ -55,7 +55,7 @@ protected:
     fs::path m_dbPath;
 };
 
-TEST_F(PluginIdentityResolverTest, ResolvesKnownModelIdentity)
+TEST_F(PluginIdentityResolverTest, ResolvesKnownModelPluginId)
 {
     PluginIdentityResolver resolver(m_dbPath);
     const auto result = resolver.Resolve(PluginKind::kModel, "test_model", "1.5");

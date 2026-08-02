@@ -18,6 +18,7 @@ import unittest
 ROOT_DIRECTORY = pathlib.Path(__file__).resolve().parents[2]
 BUILD_DIRECTORY = ROOT_DIRECTORY / "build" / "debug"
 DIST_DIRECTORY = ROOT_DIRECTORY / "build" / "dist"
+DCP_VERSION = (ROOT_DIRECTORY / "VERSION").read_text().strip()
 FORBIDDEN_NAMES = {
     "PROPOGATION.json",
     "plugin_schema.sql",
@@ -89,14 +90,14 @@ class PackageInstallTest(unittest.TestCase):
 
     def test_release_packages_contain_only_final_model_runtime(self):
         """两种包均包含最终 ModelHost 结构且排除旧内容。"""
-        self._assert_package_contract(self._find_package("dcp-1.0.0-debug-"), {"dcp_master", "dcp_worker"})
+        self._assert_package_contract(self._find_package(f"dcp-{DCP_VERSION}-debug-"), {"dcp_master", "dcp_worker"})
         self._assert_package_contract(
-            self._find_package("dcp-standalone-1.0.0-debug-"), {"dcp_standalone"}
+            self._find_package(f"dcp-standalone-{DCP_VERSION}-debug-"), {"dcp_standalone"}
         )
 
     def test_fresh_install_migrates_v2_authority_database_on_upgrade(self):
         """新装复制权威库，升级从 v2 迁移并保留现场记录。"""
-        package_root = self._extract_package(self._find_package("dcp-standalone-1.0.0-debug-"))
+        package_root = self._extract_package(self._find_package(f"dcp-standalone-{DCP_VERSION}-debug-"))
         install_root = self.temp_path / "install root"
         install_prefix = install_root / "dcp"
         install_command = [str(package_root / "install.sh"), "--prefix", str(install_root)]
@@ -173,7 +174,7 @@ class PackageInstallTest(unittest.TestCase):
 
     def test_runtime_database_is_created_only_after_standalone_starts(self):
         """安装不预创建运行库，Standalone 启动后才创建。"""
-        package_root = self._extract_package(self._find_package("dcp-standalone-1.0.0-debug-"))
+        package_root = self._extract_package(self._find_package(f"dcp-standalone-{DCP_VERSION}-debug-"))
         install_root = self.temp_path / "runtime root"
         install_prefix = install_root / "dcp"
         subprocess.run(

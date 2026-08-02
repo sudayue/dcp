@@ -479,6 +479,10 @@ dcp::v1::ReportWorkerSnapshotRequest MasterSession::CaptureSnapshot()
             }
         } else {
             snapshot.mutable_plugin_descriptor()->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
+            if (!instance.descriptor.capabilities.empty()) {
+                snapshot.mutable_plugin_descriptor()->mutable_model()->set_algorithm(
+                    instance.descriptor.capabilities.front());
+            }
             if (!instance.descriptor.modelInfoJson.empty()) {
                 snapshot.mutable_plugin_descriptor()->mutable_model()->set_model_info_json(
                     instance.descriptor.modelInfoJson);
