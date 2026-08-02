@@ -2,7 +2,7 @@
 
 | Phase | Status | Start HEAD | End HEAD | Debug | Release | Scope | Tree | Notes |
 |---|---|---|---|---|---|---|---|---|
-| C00 | DONE | 346fd6c914f7055a0e8629d2cae52a14971cf15b | - | 49/49 | 49/49 | PASS | PASS | checker 5/5；修复测试端口自碰撞；待记录实现提交 |
+| C00 | ACCEPTED | 346fd6c914f7055a0e8629d2cae52a14971cf15b | c5d87b2935b62b62dcb045ae6f88a6531b4ef83f | 49/49 | 49/49 | PASS | PASS | checker 6/6；修复测试端口自碰撞；实现提交已固化 |
 | C01 | TODO | - | - | - | - | - | - | PluginRuntime 正确性 |
 | C02 | TODO | - | - | - | - | - | - | Worker Plugin/Task 正确性 |
 | C03 | TODO | - | - | - | - | - | - | MasterSession 停机闭环 |
