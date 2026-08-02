@@ -54,3 +54,4 @@
 - C03 补充验证：Debug 构建与全量 49/49 通过；clang-format 通过；C03 Scope 17/17 PASS、Tree 452 PASS；Release 验证进行中。
 - C03 补充整改业务提交 `a387395`、验收提交 `f42799d`；Release 全量 49/49 复核通过；C03 验收记录 End HEAD 已更新为补充提交；C04 保持 pending 等待用户指示。
 - C03 第二轮审查：无界终态队列不符合规格，改为硬上限 + WorkerApp 容量归一化（≥ maxTasks + maxTerminalTasks），并补 TaskService.Stop 多终态集成用例。
+- C03 第二轮补充：TerminalEventsAdmittedBeyondQueueCapacity 替换为硬上限+驱逐优先级用例（先 RED 后 GREEN），新增 TaskService.Stop 产生 8 终态且容量恰为 8 的集成用例；WorkerApp 归一化 eventQueueCapacity ≥ maxTasks + maxTerminalTasks；MasterSessionTest 18/18，Debug/Release 全量各 49/49，Scope/Tree PASS，业务提交 `35c94e4`。
