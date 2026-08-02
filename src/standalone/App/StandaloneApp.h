@@ -30,6 +30,7 @@
 
 #include <brpc/server.h>
 
+#include "Job/JobTypes.h"
 #include "master_http.pb.h"
 #include "plugins/PluginConstants.h"
 
@@ -49,7 +50,6 @@ class PluginRegistrationRpc;
 class RuntimeDb;
 class TaskService;
 class WorkerService;
-class WorkerTaskClient;
 
 /**
  * @class StandaloneApp
@@ -143,7 +143,7 @@ private:
     std::unique_ptr<PluginService> m_pluginService;
     std::unique_ptr<PluginRegistrationRpc> m_registrationRpc;
     std::unique_ptr<TaskService> m_taskService;
-    std::unique_ptr<WorkerTaskClient> m_workerExecution;
+    JobExecutionPort m_executionPort;
     std::unique_ptr<JobService> m_jobService;
     std::unique_ptr<RuntimeDb> m_runtimeDb;
     std::unique_ptr<HttpGateway> m_httpGateway;

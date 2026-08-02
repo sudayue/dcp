@@ -387,8 +387,18 @@ TEST(MasterHttpServiceTest, QueryJob_InvalidJsonReturnsErrorBody)
     runtimeDb.Initialize(getpid());
     dcp::WorkerService workerService({}, jobRegistry, runtimeDb);
     dcp::WorkerTaskClient taskClient;
-    dcp::JobService jobService(jobRegistry, workerService, taskClient);
-    dcp::HttpGateway gateway(workerService, taskClient, jobService);
+    dcp::JobExecutionPort port;
+    port.startTask = [&taskClient](const dcp::WorkerDispatchTarget& t, const dcp::StartTaskCommand& c) {
+        return taskClient.StartTask(t, c);
+    };
+    port.calculate = [&taskClient](const dcp::WorkerDispatchTarget& t, const dcp::CalculateCommand& c) {
+        return taskClient.CalculateTask(t, c);
+    };
+    port.getTask = [&taskClient](const dcp::WorkerDispatchTarget& t, const dcp::QueryTaskCommand& c) {
+        return taskClient.GetTask(t, c);
+    };
+    dcp::JobService jobService(jobRegistry, workerService, port);
+    dcp::HttpGateway gateway(workerService, jobService);
     brpc::Controller cntl;
     cntl.http_request().uri() = "/api/dcp/v1/jobs/status?job_id=job-a";
     cntl.http_request().set_method(brpc::HTTP_METHOD_GET);

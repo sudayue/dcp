@@ -47,8 +47,18 @@ bool MasterApp::Start()
         m_workerService =
             std::make_unique<WorkerService>(m_opts.masterConfig.workerService, *m_jobRegistry, *m_runtimeDb);
         m_taskClient = std::make_unique<WorkerTaskClient>(m_opts.masterConfig.channel);
-        m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, *m_taskClient);
-        m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_taskClient, *m_jobService);
+        auto* taskClientPtr = m_taskClient.get();
+        m_executionPort.startTask = [taskClientPtr](const WorkerDispatchTarget& target, const StartTaskCommand& cmd) {
+            return taskClientPtr->StartTask(target, cmd);
+        };
+        m_executionPort.calculate = [taskClientPtr](const WorkerDispatchTarget& target, const CalculateCommand& cmd) {
+            return taskClientPtr->CalculateTask(target, cmd);
+        };
+        m_executionPort.getTask = [taskClientPtr](const WorkerDispatchTarget& target, const QueryTaskCommand& cmd) {
+            return taskClientPtr->GetTask(target, cmd);
+        };
+        m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, m_executionPort);
+        m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_jobService);
         m_workerReportRpc = std::make_unique<WorkerReportRpc>(*m_workerService, *m_jobService);
         m_componentsInitialized = true;
     }

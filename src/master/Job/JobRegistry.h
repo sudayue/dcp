@@ -72,6 +72,23 @@ public:
     /** @brief 在分发失败时结束尚未终态的 Job */
     bool ApplyDispatchFailure(const std::string& jobId, const std::string& errorMessage);
 
+    /**
+     * @brief 幂等确认分发接受：kPending→kRunning，已 kRunning/终态不改写
+     * @param jobId Job 标识
+     * @param target 原始绑定的 Worker 会话
+     * @return kOk 表示成功迁移或已处于 kRunning；kNotFound 无此 Job；
+     *         kInvalidArgument target 不一致；kAlreadyExists 已终态
+     */
+    JobEventCode ApplyDispatchAccepted(const std::string& jobId, const WorkerDispatchTarget& target);
+
+    /**
+     * @brief 仅从 kPending 进入 kFailed；已 kRunning/终态幂等无操作
+     * @param jobId Job 标识
+     * @param errorMessage 失败原因
+     * @return true 表示实际发生了 kPending→kFailed 迁移
+     */
+    bool ApplyDispatchFailureIfPending(const std::string& jobId, const std::string& errorMessage);
+
     /** @brief 结束绑定单个 Worker 会话的所有非终态 Job */
     std::size_t FailJobsForWorker(const std::string& endpoint, const std::string& workerInstanceId,
                                   const std::string& errorMessage);

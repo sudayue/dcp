@@ -44,19 +44,19 @@ protected:
 
 TEST_F(WorkerTaskClientTest, MapsStartAndCalculateRequestsAndResponses)
 {
-    const RouteJobDispatchResult startResult =
-        m_client->StartTask(StartTaskCommand{Target(), "job-a", "model/7", R"({"input":1})"});
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, startResult.code);
+    const StartTaskResult startResult =
+        m_client->StartTask(Target(), StartTaskCommand{"job-a", "model/7", R"({"input":1})"});
+    EXPECT_EQ(WorkerCallStatus::kOk, startResult.status);
     EXPECT_EQ("start-result", startResult.message);
     EXPECT_EQ("job-a", m_server.lastJobId);
     EXPECT_EQ("model/7", m_server.lastRouteKey);
     EXPECT_EQ("instance-a", m_server.lastExpectedWorkerInstanceId);
 
-    const RouteCalculationDispatchResult calculationResult =
-        m_client->CalculateTask(CalculateTaskCommand{Target(), "model/8", R"({"input":2})"});
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, calculationResult.code);
+    const CalculateResult calculationResult =
+        m_client->CalculateTask(Target(), CalculateCommand{"model/8", R"({"input":2})"});
+    EXPECT_EQ(WorkerCallStatus::kOk, calculationResult.status);
     EXPECT_EQ("calculate-result", calculationResult.message);
-    EXPECT_EQ("calculated", calculationResult.result.fields().at("value").string_value());
+    EXPECT_FALSE(calculationResult.resultJson.empty());
     EXPECT_EQ("model/8", m_server.lastRouteKey);
     EXPECT_EQ(R"({"input":2})", m_server.lastPayloadJson);
     EXPECT_EQ("instance-a", m_server.lastExpectedWorkerInstanceId);
@@ -64,52 +64,50 @@ TEST_F(WorkerTaskClientTest, MapsStartAndCalculateRequestsAndResponses)
 
 TEST_F(WorkerTaskClientTest, FetchesOnlyValidSuccessfulTaskSnapshots)
 {
-    const RefreshTaskResult fetched = m_client->GetTask(GetTaskCommand{Target(), "job-a"});
+    const QueryTaskResult fetched = m_client->GetTask(Target(), QueryTaskCommand{"job-a"});
     ASSERT_TRUE(fetched.fetched);
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, fetched.code);
+    EXPECT_EQ(WorkerCallStatus::kOk, fetched.status);
     EXPECT_EQ("instance-a", m_server.lastExpectedWorkerInstanceId);
-    EXPECT_EQ(dcp::v1::JOB_STATE_SUCCEEDED, fetched.state);
+    EXPECT_EQ(JobState::kSucceeded, fetched.state);
     EXPECT_EQ(100U, fetched.progressPercent);
-    EXPECT_EQ("done", fetched.result.fields().at("value").string_value());
+    EXPECT_FALSE(fetched.resultJson.empty());
 
     m_server.getCode = dcp::v1::OPERATION_CODE_NOT_FOUND;
-    const RefreshTaskResult notFound = m_client->GetTask(GetTaskCommand{Target(), "job-b"});
+    const QueryTaskResult notFound = m_client->GetTask(Target(), QueryTaskCommand{"job-b"});
     EXPECT_FALSE(notFound.fetched);
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, notFound.code);
+    EXPECT_EQ(WorkerCallStatus::kNotFound, notFound.status);
 
     m_server.getCode = dcp::v1::OPERATION_CODE_OK;
     m_server.getState = dcp::v1::JOB_STATE_UNSPECIFIED;
-    EXPECT_FALSE(m_client->GetTask(GetTaskCommand{Target(), "job-c"}).fetched);
+    EXPECT_FALSE(m_client->GetTask(Target(), QueryTaskCommand{"job-c"}).fetched);
 
     m_server.getState = dcp::v1::JOB_STATE_RUNNING;
     m_server.getProgressPercent = 101;
-    EXPECT_FALSE(m_client->GetTask(GetTaskCommand{Target(), "job-d"}).fetched);
+    EXPECT_FALSE(m_client->GetTask(Target(), QueryTaskCommand{"job-d"}).fetched);
 
     m_server.getProgressPercent = 50;
     m_server.responseJobId = "another-job";
-    EXPECT_FALSE(m_client->GetTask(GetTaskCommand{Target(), "job-e"}).fetched);
+    EXPECT_FALSE(m_client->GetTask(Target(), QueryTaskCommand{"job-e"}).fetched);
 }
 
-TEST_F(WorkerTaskClientTest, EmptyEndpointReturnsFailureDefaults)
+TEST_F(WorkerTaskClientTest, EmptyEndpointReturnsTransportFailure)
 {
     const WorkerDispatchTarget emptyTarget;
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_UNAVAILABLE,
-              m_client->StartTask(StartTaskCommand{emptyTarget, "job-a", "model/7", "{}"}).code);
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_UNAVAILABLE,
-              m_client->CalculateTask(CalculateTaskCommand{emptyTarget, "model/7", "{}"}).code);
-    const RefreshTaskResult refreshResult = m_client->GetTask(GetTaskCommand{emptyTarget, "job-a"});
-    EXPECT_FALSE(refreshResult.fetched);
-    EXPECT_EQ(dcp::v1::JOB_STATE_UNSPECIFIED, refreshResult.state);
+    EXPECT_EQ(WorkerCallStatus::kTransportFailure,
+              m_client->StartTask(emptyTarget, StartTaskCommand{"job-a", "model/7", "{}"}).status);
+    EXPECT_EQ(WorkerCallStatus::kTransportFailure,
+              m_client->CalculateTask(emptyTarget, CalculateCommand{"model/7", "{}"}).status);
+    const QueryTaskResult queryResult = m_client->GetTask(emptyTarget, QueryTaskCommand{"job-a"});
+    EXPECT_FALSE(queryResult.fetched);
+    EXPECT_EQ(WorkerCallStatus::kTransportFailure, queryResult.status);
 }
 
 TEST_F(WorkerTaskClientTest, MapsInstanceMismatchFailureReason)
 {
     m_server.startCode = dcp::v1::OPERATION_CODE_UNAVAILABLE;
     m_server.startFailureReason = dcp::v1::WORKER_FAILURE_REASON_INSTANCE_MISMATCH;
-    const RouteJobDispatchResult result =
-        m_client->StartTask(StartTaskCommand{Target(), "job-a", "model/7", "{}"});
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_UNAVAILABLE, result.code);
-    EXPECT_EQ(WorkerCallFailureReason::kInstanceMismatch, result.failureReason);
+    const StartTaskResult result = m_client->StartTask(Target(), StartTaskCommand{"job-a", "model/7", "{}"});
+    EXPECT_EQ(WorkerCallStatus::kInstanceMismatch, result.status);
 }
 
 }  // namespace

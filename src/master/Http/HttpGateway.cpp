@@ -20,7 +20,7 @@
 #include "Log/Log.h"
 #include "Protocol/ProtocolValidation.h"
 #include "Worker/WorkerService.h"
-#include "Worker/WorkerTaskClient.h"
+#include "operation_status.pb.h"
 
 namespace dcp {
 namespace {
@@ -269,8 +269,7 @@ struct LegacyCalculateResolution
  * @param workerService Worker 状态权威（提供模型索引）
  * @return 转换结果，成功时包含 route_key 和解包后的插件载荷
  */
-LegacyCalculateResolution ParseLegacyCalculateRequest(brpc::Controller* controller,
-                                                      const WorkerService& workerService)
+LegacyCalculateResolution ParseLegacyCalculateRequest(brpc::Controller* controller, const WorkerService& workerService)
 {
     LegacyCalculateResolution resolution;
     const std::string rawBody = controller->request_attachment().to_string();
@@ -380,13 +379,13 @@ void WriteHttpProtoJsonResponse(brpc::Controller* controller, const google::prot
 
 }  // namespace
 
-HttpGateway::HttpGateway(WorkerService& workerService, WorkerTaskClient& taskClient, JobService& jobService)
-    : m_workerService(workerService), m_taskClient(taskClient), m_jobService(jobService)
+HttpGateway::HttpGateway(WorkerService& workerService, JobService& jobService)
+    : m_workerService(workerService), m_jobService(jobService)
 {
 }
 
 void HttpGateway::SubmitJob(google::protobuf::RpcController* controller, const dcp::v1::JobRequest* request,
-                                  dcp::v1::JobResponse* response, google::protobuf::Closure* done)
+                            dcp::v1::JobResponse* response, google::protobuf::Closure* done)
 {
     brpc::ClosureGuard doneGuard(done);
     auto* brpcController = static_cast<brpc::Controller*>(controller);
@@ -423,7 +422,7 @@ void HttpGateway::SubmitJob(google::protobuf::RpcController* controller, const d
 }
 
 void HttpGateway::Calculate(google::protobuf::RpcController* controller, const dcp::v1::JobRequest* request,
-                                  dcp::v1::JobResponse* response, google::protobuf::Closure* done)
+                            dcp::v1::JobResponse* response, google::protobuf::Closure* done)
 {
     brpc::ClosureGuard doneGuard(done);
     auto* brpcController = static_cast<brpc::Controller*>(controller);
@@ -462,39 +461,26 @@ void HttpGateway::Calculate(google::protobuf::RpcController* controller, const d
         }
     }
 
-    // 选择 Worker 并执行同步计算
-    const nlohmann::json payload = nlohmann::json::parse(payloadJson, nullptr, false);
-    if (!IsValidRouteKey(routeKey) || payload.is_discarded() || !payload.is_object()) {
-        WriteOperationStatus(response, brpcController, dcp::v1::OPERATION_CODE_INVALID_ARGUMENT,
-                             "route_key 或 JSON payload 无效");
-        WriteHttpProtoJsonResponse(brpcController, *response);
-        return;
+    // D7: 同步计算经 JobService 统一路由
+    const CalculateResult result = m_jobService.Calculate(routeKey, payloadJson);
+    const dcp::v1::OperationCode responseCode =
+        result.status == WorkerCallStatus::kOk                  ? dcp::v1::OPERATION_CODE_OK
+        : result.status == WorkerCallStatus::kNotFound          ? dcp::v1::OPERATION_CODE_NOT_FOUND
+        : result.status == WorkerCallStatus::kInvalidArgument   ? dcp::v1::OPERATION_CODE_INVALID_ARGUMENT
+        : result.status == WorkerCallStatus::kCapacityExhausted ? dcp::v1::OPERATION_CODE_UNAVAILABLE
+        : result.status == WorkerCallStatus::kRejected          ? dcp::v1::OPERATION_CODE_UNAVAILABLE
+        : result.status == WorkerCallStatus::kUnavailable       ? dcp::v1::OPERATION_CODE_UNAVAILABLE
+                                                                : dcp::v1::OPERATION_CODE_INTERNAL_ERROR;
+    WriteOperationStatus(response, brpcController, responseCode, result.message);
+    response->set_status(result.status == WorkerCallStatus::kOk ? "SUCCESS" : "FAILED");
+    if (!result.resultJson.empty()) {
+        google::protobuf::util::JsonStringToMessage(result.resultJson, response->mutable_result());
     }
-
-    const WorkerRouteSelectionResult selection = m_workerService.SelectWorker(routeKey);
-    if (!selection.target.has_value()) {
-        const bool routeNotFound = selection.status == WorkerRouteSelectionStatus::kNotFound;
-        WriteOperationStatus(response, brpcController,
-                             routeNotFound ? dcp::v1::OPERATION_CODE_NOT_FOUND : dcp::v1::OPERATION_CODE_UNAVAILABLE,
-                             routeNotFound ? "route_key 没有可用 Worker" : "支持 route_key 的 Worker 均已满载");
-        response->set_status("FAILED");
-        WriteHttpProtoJsonResponse(brpcController, *response);
-        return;
-    }
-
-    RouteCalculationDispatchResult result =
-        m_taskClient.CalculateTask(CalculateTaskCommand{*selection.target, routeKey, payloadJson});
-    if (result.failureReason == WorkerCallFailureReason::kInstanceMismatch) {
-        m_workerService.InvalidateSession(*selection.target, "Worker 实例已变更");
-    }
-    WriteOperationStatus(response, brpcController, result.code, result.message);
-    response->set_status(result.code == dcp::v1::OPERATION_CODE_OK ? "SUCCESS" : "FAILED");
-    response->mutable_result()->CopyFrom(result.result);
     WriteHttpProtoJsonResponse(brpcController, *response);
 }
 
 void HttpGateway::QueryJob(google::protobuf::RpcController* controller, const dcp::v1::QueryJobRequest* request,
-                                 dcp::v1::QueryJobResponse* response, google::protobuf::Closure* done)
+                           dcp::v1::QueryJobResponse* response, google::protobuf::Closure* done)
 {
     brpc::ClosureGuard doneGuard(done);
     auto* brpcController = static_cast<brpc::Controller*>(controller);
@@ -541,8 +527,8 @@ void HttpGateway::QueryJob(google::protobuf::RpcController* controller, const dc
 }
 
 void HttpGateway::ListAlgorithms(google::protobuf::RpcController* controller,
-                                       const dcp::v1::ListAlgorithmsRequest* request,
-                                       dcp::v1::ListAlgorithmsResponse* response, google::protobuf::Closure* done)
+                                 const dcp::v1::ListAlgorithmsRequest* request,
+                                 dcp::v1::ListAlgorithmsResponse* response, google::protobuf::Closure* done)
 {
     (void)controller;
     (void)request;
@@ -557,9 +543,8 @@ void HttpGateway::ListAlgorithms(google::protobuf::RpcController* controller,
     WriteHttpProtoJsonResponse(static_cast<brpc::Controller*>(controller), *response);
 }
 
-void HttpGateway::ListModels(google::protobuf::RpcController* controller,
-                                   const dcp::v1::ListModelsRequest* request, dcp::v1::ListModelsResponse* response,
-                                   google::protobuf::Closure* done)
+void HttpGateway::ListModels(google::protobuf::RpcController* controller, const dcp::v1::ListModelsRequest* request,
+                             dcp::v1::ListModelsResponse* response, google::protobuf::Closure* done)
 {
     (void)controller;
     (void)request;

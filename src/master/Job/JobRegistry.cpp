@@ -29,8 +29,8 @@ JobRegistry::JobRegistry(JobRegistryOptions options) : m_options(std::move(optio
 bool JobRegistry::CreatePendingJob(const JobRecord& record)
 {
     if (record.jobId.empty() || record.routeKey.empty() || record.workerEndpoint.empty() ||
-        record.workerInstanceId.empty() || record.state != JobState::kPending ||
-        record.acceptedEventRevision != 0 || !record.resultJson.empty() || record.finishedAt.has_value()) {
+        record.workerInstanceId.empty() || record.state != JobState::kPending || record.acceptedEventRevision != 0 ||
+        !record.resultJson.empty() || record.finishedAt.has_value()) {
         return false;
     }
     std::lock_guard<bthread::Mutex> lock(m_mutex);
@@ -77,8 +77,7 @@ JobEventApplyResult JobRegistry::ApplyWorkerEvent(const WorkerJobEvent& event, b
 
     JobRecord& current = job->second;
     if (current.workerEndpoint != event.endpoint || current.workerInstanceId != event.workerInstanceId) {
-        return {JobEventCode::kInvalidArgument, "事件 Worker 实例与 Job 绑定不一致",
-                current.acceptedEventRevision};
+        return {JobEventCode::kInvalidArgument, "事件 Worker 实例与 Job 绑定不一致", current.acceptedEventRevision};
     }
     if (event.revision <= current.acceptedEventRevision || IsTerminal(current.state)) {
         return {JobEventCode::kAlreadyExists, "事件已处理或 Job 已进入终态", current.acceptedEventRevision};
@@ -145,6 +144,39 @@ bool JobRegistry::ApplyDispatchFailure(const std::string& jobId, const std::stri
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto job = m_jobs.find(jobId);
     if (job == m_jobs.end() || IsTerminal(job->second.state)) {
+        return false;
+    }
+    FailRecord(&job->second, errorMessage);
+    return true;
+}
+
+JobEventCode JobRegistry::ApplyDispatchAccepted(const std::string& jobId, const WorkerDispatchTarget& target)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto job = m_jobs.find(jobId);
+    if (job == m_jobs.end()) {
+        return JobEventCode::kNotFound;
+    }
+    JobRecord& record = job->second;
+    if (record.workerEndpoint != target.endpoint || record.workerInstanceId != target.workerInstanceId) {
+        return JobEventCode::kInvalidArgument;
+    }
+    if (IsTerminal(record.state)) {
+        return JobEventCode::kAlreadyExists;
+    }
+    if (record.state == JobState::kRunning) {
+        return JobEventCode::kOk;
+    }
+    record.state = JobState::kRunning;
+    record.updatedAt = m_options.clockNow();
+    return JobEventCode::kOk;
+}
+
+bool JobRegistry::ApplyDispatchFailureIfPending(const std::string& jobId, const std::string& errorMessage)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto job = m_jobs.find(jobId);
+    if (job == m_jobs.end() || job->second.state != JobState::kPending) {
         return false;
     }
     FailRecord(&job->second, errorMessage);

@@ -9,9 +9,11 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
+#include <unordered_map>
 
 #include <bthread/bthread.h>
 #include <bthread/condition_variable.h>
@@ -19,7 +21,6 @@
 
 #include "JobRegistry.h"
 #include "Worker/WorkerService.h"
-#include "Worker/WorkerTaskClient.h"
 
 namespace dcp {
 
@@ -34,6 +35,38 @@ struct RouteJobStartResult
 using MasterJobRecord = JobRecord;
 using JobIdGenerator = std::function<std::string()>;
 
+// ==================== D5 对账队列类型 ====================
+
+/** @brief 对账项生命周期阶段 */
+enum class ReconcilePhase
+{
+    kFirstCallInFlight,
+    kWaiting,
+    kReconcileCallInFlight,
+};
+
+/** @brief 单个 Job 的对账状态 */
+struct ReconcileItem
+{
+    std::string jobId;
+    WorkerDispatchTarget target;
+    StartTaskCommand command;
+    ReconcilePhase phase = ReconcilePhase::kFirstCallInFlight;
+    std::uint32_t reconcileAttempts = 0;
+    std::chrono::steady_clock::time_point nextAttemptAt;
+};
+
+/** @brief JobService 配置选项 */
+struct JobServiceOptions
+{
+    std::chrono::milliseconds sweepInterval{1000};
+    std::chrono::milliseconds refreshStaleThreshold{2000};
+    std::size_t maxReconcileSlots = 1024;
+    std::chrono::milliseconds reconcileInitialBackoff{500};
+    std::uint32_t reconcileBackoffMultiplier = 2;
+    std::chrono::milliseconds reconcileMaxBackoff{4000};
+};
+
 /** @brief 编排 Job 创建、固定 Worker 分发、状态刷新与失效收敛 */
 class JobService
 {
@@ -42,13 +75,19 @@ public:
      * @brief 构造 Job 服务
      * @param jobRegistry Job 投影注册表
      * @param workerService Worker 状态权威
-     * @param taskClient Worker 任务 RPC 客户端
-     * @param sweepInterval 周期维护间隔
-     * @param refreshStaleThreshold 查询触发主动刷新的陈旧阈值
+     * @param executionPort 执行端口（StartTask/Calculate/GetTask 回调）
+     * @param options 配置选项
      * @param jobIdGenerator 可选 Job ID 生成器
+     * @throws std::invalid_argument 当执行端口任一回调为空或选项非法时
      */
-    JobService(JobRegistry& jobRegistry, WorkerService& workerService, WorkerTaskClient& taskClient,
-               std::chrono::milliseconds sweepInterval = std::chrono::milliseconds(1000),
+    JobService(JobRegistry& jobRegistry, WorkerService& workerService, JobExecutionPort executionPort,
+               JobServiceOptions options = {}, JobIdGenerator jobIdGenerator = {});
+
+    /**
+     * @brief 兼容旧签名（sweepInterval + refreshStaleThreshold）
+     */
+    JobService(JobRegistry& jobRegistry, WorkerService& workerService, JobExecutionPort executionPort,
+               std::chrono::milliseconds sweepInterval,
                std::chrono::milliseconds refreshStaleThreshold = std::chrono::milliseconds(2000),
                JobIdGenerator jobIdGenerator = {});
 
@@ -60,6 +99,9 @@ public:
 
     /** @brief 创建异步 Job，并在分发前写入固定 Worker 绑定 */
     RouteJobStartResult StartJob(const std::string& routeKey, const std::string& payloadJson);
+
+    /** @brief 同步计算：校验→选 Worker→执行→实例失效收敛 */
+    CalculateResult Calculate(const std::string& routeKey, const std::string& payloadJson);
 
     /** @brief 查询 Job 投影；陈旧非终态记录会尝试从固定 Worker 刷新 */
     std::optional<MasterJobRecord> GetJob(const std::string& jobId);
@@ -77,44 +119,56 @@ public:
     /** @brief 扫描非终态 Job 的绑定 Worker，并批量收敛失效会话 */
     void SweepUnavailableWorkers();
 
-    /** @brief 幂等启动 Worker 可用性后台扫描 */
+    /** @brief 幂等启动后台扫描与对账线程 */
     bool Start();
 
-    /** @brief 幂等停止 Worker 可用性后台扫描 */
+    /** @brief 幂等停止后台线程，拒绝新 StartJob */
     void Stop();
 
+    /** @brief 返回当前对账项数量（测试/监控用） */
+    std::size_t ReconcileItemCount() const;
+
 private:
-    /** @brief 有限次生成 Job ID，直到成功创建固定 Worker 绑定记录 */
     std::optional<std::string> CreatePendingJob(const WorkerDispatchTarget& target, const std::string& routeKey);
-
-    /** @brief 有限次生成 Job ID，直到成功创建无 Worker 绑定的失败记录 */
     std::optional<std::string> CreateFailedJob(const std::string& routeKey, const std::string& errorMessage);
+    void InvalidateOnInstanceMismatch(WorkerCallStatus status, const WorkerDispatchTarget& target);
 
-    /**
-     * @brief 仅在 Worker 明确报告实例不匹配时收敛目标 Session
-     * @param failureReason Worker 调用的结构化失败原因
-     * @param target 本次调用固定绑定的 Worker Session
-     */
-    void InvalidateOnInstanceMismatch(WorkerCallFailureReason failureReason, const WorkerDispatchTarget& target);
+    /** @brief 处理首次/对账 StartTask 返回结果 */
+    void HandleStartResult(const std::string& jobId, const WorkerDispatchTarget& target, const StartTaskResult& result);
+
+    /** @brief 删除指定 jobId 的对账项（如存在） */
+    void RemoveReconcileItem(const std::string& jobId);
+
+    /** @brief 删除绑定指定 target 的全部对账项 */
+    void RemoveReconcileItemsForTarget(const WorkerDispatchTarget& target);
+
+    /** @brief 计算第 attempts 次对账的退避时间 */
+    std::chrono::milliseconds ComputeBackoff(std::uint32_t attempts) const;
 
     static bool IsTerminal(JobState state);
     static void* SweepRoutine(void* argument);
+    static void* ReconcileRoutine(void* argument);
 
     JobRegistry& m_jobRegistry;
     WorkerService& m_workerService;
-    WorkerTaskClient& m_taskClient;
-    std::chrono::milliseconds m_sweepInterval;
-    std::chrono::milliseconds m_refreshStaleThreshold;
+    JobExecutionPort m_executionPort;
+    JobServiceOptions m_options;
     JobIdGenerator m_jobIdGenerator;
 
     std::atomic<bool> m_running{false};
-    bool m_sweepStarted = false;
+    std::atomic<bool> m_accepting{true};
+    bool m_threadsStarted = false;
     bthread_t m_sweepBthread{};
+    bthread_t m_reconcileBthread{};
     bthread::Mutex m_lifecycleMutex;
     bthread::Mutex m_waitMutex;
     bthread::ConditionVariable m_waitCondition;
+
+    mutable bthread::Mutex m_reconcileMutex;
+    bthread::ConditionVariable m_reconcileCondition;
+    std::unordered_map<std::string, ReconcileItem> m_reconcileItems;
 };
 
 }  // namespace dcp
 
-#endif  // DCP_MASTER_JOB_JOB_SERVICE_H
+#endif  // DCP_MASTER_JOB_SERVICE_H

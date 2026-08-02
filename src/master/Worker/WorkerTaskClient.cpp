@@ -9,10 +9,78 @@
 #include <mutex>
 
 #include <brpc/controller.h>
+#include <google/protobuf/util/json_util.h>
 
 #include "Log/Log.h"
+#include "worker_execution.pb.h"
 
 namespace dcp {
+namespace {
+
+/** @brief 将 Proto 业务响应映射为内部 WorkerCallStatus */
+WorkerCallStatus MapProtoToCallStatus(dcp::v1::OperationCode code, dcp::v1::WorkerFailureReason reason)
+{
+    if (code == dcp::v1::OPERATION_CODE_OK) {
+        return WorkerCallStatus::kOk;
+    }
+    switch (reason) {
+        case dcp::v1::WORKER_FAILURE_REASON_INSTANCE_MISMATCH:
+            return WorkerCallStatus::kInstanceMismatch;
+        case dcp::v1::WORKER_FAILURE_REASON_CAPACITY_EXHAUSTED:
+            return WorkerCallStatus::kCapacityExhausted;
+        case dcp::v1::WORKER_FAILURE_REASON_REJECTED:
+            return WorkerCallStatus::kRejected;
+        case dcp::v1::WORKER_FAILURE_REASON_INTERNAL:
+            return WorkerCallStatus::kInternal;
+        case dcp::v1::WORKER_FAILURE_REASON_UNSPECIFIED:
+        default:
+            break;
+    }
+    switch (code) {
+        case dcp::v1::OPERATION_CODE_NOT_FOUND:
+            return WorkerCallStatus::kNotFound;
+        case dcp::v1::OPERATION_CODE_INVALID_ARGUMENT:
+            return WorkerCallStatus::kInvalidArgument;
+        case dcp::v1::OPERATION_CODE_ALREADY_EXISTS:
+            return WorkerCallStatus::kAlreadyExists;
+        case dcp::v1::OPERATION_CODE_UNAVAILABLE:
+            return WorkerCallStatus::kUnavailable;
+        default:
+            return WorkerCallStatus::kInternal;
+    }
+}
+
+/** @brief 将 Proto JobState 转换为内部 JobState */
+JobState ProtoJobStateToInternal(dcp::v1::JobState state)
+{
+    switch (state) {
+        case dcp::v1::JOB_STATE_PENDING:
+            return JobState::kPending;
+        case dcp::v1::JOB_STATE_RUNNING:
+            return JobState::kRunning;
+        case dcp::v1::JOB_STATE_SUCCEEDED:
+            return JobState::kSucceeded;
+        case dcp::v1::JOB_STATE_FAILED:
+            return JobState::kFailed;
+        default:
+            return JobState::kPending;
+    }
+}
+
+/** @brief 将 protobuf Struct 序列化为 JSON 字符串 */
+std::string StructToJson(const google::protobuf::Struct& protoStruct)
+{
+    if (protoStruct.fields().empty()) {
+        return {};
+    }
+    std::string json;
+    google::protobuf::util::JsonPrintOptions options;
+    options.preserve_proto_field_names = true;
+    google::protobuf::util::MessageToJsonString(protoStruct, &json, options);
+    return json;
+}
+
+}  // namespace
 
 WorkerTaskClient::WorkerTaskClient(const WorkerTaskClientOptions& options) : m_options(options) {}
 
@@ -45,39 +113,34 @@ brpc::Channel* WorkerTaskClient::GetChannel(const std::string& endpoint)
     return result;
 }
 
-RouteJobDispatchResult WorkerTaskClient::StartTask(const StartTaskCommand& command)
+StartTaskResult WorkerTaskClient::StartTask(const WorkerDispatchTarget& target, const StartTaskCommand& command)
 {
-    brpc::Channel* channel = GetChannel(command.target.endpoint);
+    brpc::Channel* channel = GetChannel(target.endpoint);
     if (channel == nullptr) {
-        return {dcp::v1::OPERATION_CODE_UNAVAILABLE, "无法连接选定的 Worker",
-                WorkerCallFailureReason::kTransportFailure};
+        return {WorkerCallStatus::kTransportFailure, "无法连接选定的 Worker"};
     }
 
     dcp::v1::WorkerExecutionService_Stub stub(channel);
     brpc::Controller controller;
+    controller.set_max_retry(0);
     dcp::v1::StartTaskRequest request;
     request.set_job_id(command.jobId);
     request.set_route_key(command.routeKey);
     request.set_payload_json(command.payloadJson);
-    request.set_expected_worker_instance_id(command.target.workerInstanceId);
+    request.set_expected_worker_instance_id(target.workerInstanceId);
     dcp::v1::StartTaskResponse response;
     stub.StartTask(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
-        return {dcp::v1::OPERATION_CODE_UNAVAILABLE, "Worker StartTask RPC 失败: " + controller.ErrorText(),
-                WorkerCallFailureReason::kTransportFailure};
+        return {WorkerCallStatus::kIndeterminate, "Worker StartTask RPC 传输未知: " + controller.ErrorText()};
     }
-    return {response.status().code(), response.status().message(),
-            MapWorkerCallFailureReason(response.failure_reason(), response.status().code())};
+    return {MapProtoToCallStatus(response.status().code(), response.failure_reason()), response.status().message()};
 }
 
-RouteCalculationDispatchResult WorkerTaskClient::CalculateTask(const CalculateTaskCommand& command)
+CalculateResult WorkerTaskClient::CalculateTask(const WorkerDispatchTarget& target, const CalculateCommand& command)
 {
-    brpc::Channel* channel = GetChannel(command.target.endpoint);
+    brpc::Channel* channel = GetChannel(target.endpoint);
     if (channel == nullptr) {
-        return {dcp::v1::OPERATION_CODE_UNAVAILABLE,
-                "无法连接选定的 Worker",
-                {},
-                WorkerCallFailureReason::kTransportFailure};
+        return {WorkerCallStatus::kTransportFailure, {}, "无法连接选定的 Worker"};
     }
 
     dcp::v1::WorkerExecutionService_Stub stub(channel);
@@ -85,33 +148,25 @@ RouteCalculationDispatchResult WorkerTaskClient::CalculateTask(const CalculateTa
     dcp::v1::CalculateTaskRequest request;
     request.set_route_key(command.routeKey);
     request.set_payload_json(command.payloadJson);
-    request.set_expected_worker_instance_id(command.target.workerInstanceId);
+    request.set_expected_worker_instance_id(target.workerInstanceId);
     dcp::v1::CalculateTaskResponse response;
     stub.CalculateTask(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
-        return {dcp::v1::OPERATION_CODE_UNAVAILABLE,
-                "Worker CalculateTask RPC 失败: " + controller.ErrorText(),
-                {},
-                WorkerCallFailureReason::kTransportFailure};
+        return {WorkerCallStatus::kTransportFailure, {}, "Worker CalculateTask RPC 失败: " + controller.ErrorText()};
     }
 
-    RouteCalculationDispatchResult result;
-    result.code = response.status().code();
+    CalculateResult result;
+    result.status = MapProtoToCallStatus(response.status().code(), response.failure_reason());
     result.message = response.status().message();
-    result.result.CopyFrom(response.result());
-    result.failureReason = MapWorkerCallFailureReason(response.failure_reason(), response.status().code());
+    result.resultJson = StructToJson(response.result());
     return result;
 }
 
-RefreshTaskResult WorkerTaskClient::GetTask(const GetTaskCommand& command)
+QueryTaskResult WorkerTaskClient::GetTask(const WorkerDispatchTarget& target, const QueryTaskCommand& command)
 {
-    RefreshTaskResult result;
-    brpc::Channel* channel = GetChannel(command.target.endpoint);
+    brpc::Channel* channel = GetChannel(target.endpoint);
     if (channel == nullptr) {
-        result.code = dcp::v1::OPERATION_CODE_UNAVAILABLE;
-        result.message = "无法连接选定的 Worker";
-        result.failureReason = WorkerCallFailureReason::kTransportFailure;
-        return result;
+        return {WorkerCallStatus::kTransportFailure, false, JobState::kPending, 0, {}, {}, "无法连接选定的 Worker"};
     }
 
     dcp::v1::WorkerExecutionService_Stub stub(channel);
@@ -119,27 +174,31 @@ RefreshTaskResult WorkerTaskClient::GetTask(const GetTaskCommand& command)
     controller.set_timeout_ms(m_options.getTaskTimeoutMs);
     dcp::v1::GetTaskRequest request;
     request.set_job_id(command.jobId);
-    request.set_expected_worker_instance_id(command.target.workerInstanceId);
+    request.set_expected_worker_instance_id(target.workerInstanceId);
     dcp::v1::GetTaskResponse response;
     stub.GetTask(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
-        result.code = dcp::v1::OPERATION_CODE_UNAVAILABLE;
-        result.message = "Worker GetTask RPC 失败: " + controller.ErrorText();
-        result.failureReason = WorkerCallFailureReason::kTransportFailure;
-        return result;
+        return {WorkerCallStatus::kTransportFailure,
+                false,
+                JobState::kPending,
+                0,
+                {},
+                {},
+                "Worker GetTask RPC 失败: " + controller.ErrorText()};
     }
-    result.code = response.status().code();
+
+    QueryTaskResult result;
+    result.status = MapProtoToCallStatus(response.status().code(), response.failure_reason());
     result.message = response.status().message();
-    result.failureReason = MapWorkerCallFailureReason(response.failure_reason(), response.status().code());
-    if (result.code != dcp::v1::OPERATION_CODE_OK || response.job_id() != command.jobId ||
+    if (result.status != WorkerCallStatus::kOk || response.job_id() != command.jobId ||
         response.state() == dcp::v1::JOB_STATE_UNSPECIFIED || response.progress_percent() > 100) {
         return result;
     }
 
     result.fetched = true;
-    result.state = response.state();
+    result.state = ProtoJobStateToInternal(response.state());
     result.progressPercent = response.progress_percent();
-    result.result.CopyFrom(response.result());
+    result.resultJson = StructToJson(response.result());
     result.errorMessage = response.error_message();
     return result;
 }

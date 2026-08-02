@@ -79,6 +79,22 @@ struct PluginView
     bool operator!=(const PluginView& other) const { return !(*this == other); }
 };
 
+/** @brief Master→Worker 调用归一化状态（唯一内部失败分类） */
+enum class WorkerCallStatus
+{
+    kOk,
+    kAlreadyExists,
+    kNotFound,
+    kInvalidArgument,
+    kCapacityExhausted,
+    kRejected,
+    kUnavailable,
+    kTransportFailure,
+    kInstanceMismatch,
+    kIndeterminate,
+    kInternal,
+};
+
 }  // namespace dcp
 
 #endif  // DCP_MASTER_WORKER_WORKER_TYPES_H

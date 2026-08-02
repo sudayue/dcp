@@ -16,6 +16,8 @@
 
 #include <brpc/server.h>
 
+#include <google/protobuf/util/json_util.h>
+
 #include "Http/HttpGateway.h"
 #include "Job/JobService.h"
 #include "Job/JobRegistry.h"
@@ -24,14 +26,10 @@
 #include "Plugin/PluginClient.h"
 #include "Plugin/PluginService.h"
 #include "Plugin/PluginRegistrationRpc.h"
-#include "Protocol/StructJson.h"
 #include "Runtime/RuntimeDb.h"
 #include "Task/TaskService.h"
 #include "Worker/WorkerService.h"
-#include "Worker/WorkerTaskClient.h"
 #include "plugins/PluginConstants.h"
-
-#include <google/protobuf/util/json_util.h>
 
 namespace dcp {
 
@@ -56,113 +54,84 @@ JobState MapToInternalJobState(TaskExecutionState state)
     }
 }
 
-WorkerCallFailureReason MapTaskFailureReason(WorkerExecutionFailureReason reason)
-{
-    switch (reason) {
-        case WorkerExecutionFailureReason::kNone:
-            return WorkerCallFailureReason::kNone;
-        case WorkerExecutionFailureReason::kCapacityExhausted:
-            return WorkerCallFailureReason::kCapacityExhausted;
-        case WorkerExecutionFailureReason::kRejected:
-            return WorkerCallFailureReason::kWorkerRejected;
-        case WorkerExecutionFailureReason::kInternal:
-            return WorkerCallFailureReason::kInternal;
-    }
-    return WorkerCallFailureReason::kInternal;
-}
-
-dcp::v1::OperationCode MapToProtoOperationCode(ResultCode code)
+WorkerCallStatus MapResultCodeToCallStatus(ResultCode code)
 {
     switch (code) {
         case ResultCode::kOk:
-            return dcp::v1::OPERATION_CODE_OK;
+            return WorkerCallStatus::kOk;
         case ResultCode::kInvalidArgument:
-            return dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
+            return WorkerCallStatus::kInvalidArgument;
         case ResultCode::kNotFound:
-            return dcp::v1::OPERATION_CODE_NOT_FOUND;
+            return WorkerCallStatus::kNotFound;
         case ResultCode::kAlreadyExists:
-            return dcp::v1::OPERATION_CODE_ALREADY_EXISTS;
+            return WorkerCallStatus::kAlreadyExists;
         case ResultCode::kUnavailable:
-            return dcp::v1::OPERATION_CODE_UNAVAILABLE;
+            return WorkerCallStatus::kUnavailable;
         case ResultCode::kTimeout:
-            return dcp::v1::OPERATION_CODE_TIMEOUT;
+            return WorkerCallStatus::kUnavailable;
         case ResultCode::kInternalError:
-            return dcp::v1::OPERATION_CODE_INTERNAL_ERROR;
+            return WorkerCallStatus::kInternal;
         case ResultCode::kNotSupported:
-            return dcp::v1::OPERATION_CODE_NOT_SUPPORTED;
+            return WorkerCallStatus::kInvalidArgument;
     }
-    return dcp::v1::OPERATION_CODE_INTERNAL_ERROR;
+    return WorkerCallStatus::kInternal;
 }
 
-dcp::v1::JobState MapToProtoJobState(TaskExecutionState state)
+WorkerCallStatus MapFailureReasonToCallStatus(WorkerExecutionFailureReason reason)
 {
-    switch (state) {
-        case TaskExecutionState::kPending:
-            return dcp::v1::JOB_STATE_PENDING;
-        case TaskExecutionState::kRunning:
-            return dcp::v1::JOB_STATE_RUNNING;
-        case TaskExecutionState::kSucceeded:
-            return dcp::v1::JOB_STATE_SUCCEEDED;
-        case TaskExecutionState::kFailed:
-            return dcp::v1::JOB_STATE_FAILED;
-        case TaskExecutionState::kUnspecified:
-        default:
-            return dcp::v1::JOB_STATE_UNSPECIFIED;
+    switch (reason) {
+        case WorkerExecutionFailureReason::kNone:
+            return WorkerCallStatus::kOk;
+        case WorkerExecutionFailureReason::kCapacityExhausted:
+            return WorkerCallStatus::kCapacityExhausted;
+        case WorkerExecutionFailureReason::kRejected:
+            return WorkerCallStatus::kRejected;
+        case WorkerExecutionFailureReason::kInternal:
+            return WorkerCallStatus::kInternal;
     }
+    return WorkerCallStatus::kInternal;
 }
 
-/** @brief 将统一 Worker 执行接口映射到进程内 TaskService */
-class LocalWorkerExecution final : public WorkerTaskClient
+/** @brief 构建进程内执行端口，将 JobExecutionPort 调用转发到 TaskService */
+JobExecutionPort BuildLocalExecutionPort(TaskService& taskService)
 {
-public:
-    explicit LocalWorkerExecution(TaskService& taskService) : m_taskService(taskService) {}
-
-    RouteJobDispatchResult StartTask(const StartTaskCommand& command) override
-    {
+    JobExecutionPort port;
+    port.startTask = [&taskService](const WorkerDispatchTarget&, const StartTaskCommand& command) {
         const TaskStartCommand taskCommand{command.jobId, command.routeKey, command.payloadJson};
-        const TaskStartResult result = m_taskService.StartTask(taskCommand);
-        return {MapToProtoOperationCode(result.status.code), result.status.message,
-                MapTaskFailureReason(result.failureReason)};
-    }
-
-    RouteCalculationDispatchResult CalculateTask(const CalculateTaskCommand& command) override
-    {
+        const TaskStartResult result = taskService.StartTask(taskCommand);
+        const WorkerCallStatus status = result.status.code == ResultCode::kOk
+                                            ? WorkerCallStatus::kOk
+                                            : MapFailureReasonToCallStatus(result.failureReason);
+        return StartTaskResult{status, result.status.message};
+    };
+    port.calculate = [&taskService](const WorkerDispatchTarget&, const CalculateCommand& command) {
         const TaskCalculateCommand taskCommand{command.routeKey, command.payloadJson};
-        const TaskCalculateResult result = m_taskService.Calculate(taskCommand);
-
-        RouteCalculationDispatchResult dispatch;
-        dispatch.code = MapToProtoOperationCode(result.status.code);
-        dispatch.message = result.status.message;
-        ParseJsonToStruct(result.resultJson, &dispatch.result);
-        dispatch.failureReason = MapTaskFailureReason(result.failureReason);
-        return dispatch;
-    }
-
-    RefreshTaskResult GetTask(const GetTaskCommand& command) override
-    {
+        const TaskCalculateResult result = taskService.Calculate(taskCommand);
+        const WorkerCallStatus status = result.status.code == ResultCode::kOk
+                                            ? WorkerCallStatus::kOk
+                                            : MapFailureReasonToCallStatus(result.failureReason);
+        return CalculateResult{status, result.resultJson, result.status.message};
+    };
+    port.getTask = [&taskService](const WorkerDispatchTarget&, const QueryTaskCommand& command) {
         const TaskQuery query{command.jobId};
-        const TaskQueryResult result = m_taskService.GetTask(query);
+        const TaskQueryResult result = taskService.GetTask(query);
 
-        RefreshTaskResult refresh;
-        refresh.code = MapToProtoOperationCode(result.status.code);
-        refresh.message = result.status.message;
-        refresh.failureReason = result.status.code == ResultCode::kOk ? WorkerCallFailureReason::kNone
-                                                                      : WorkerCallFailureReason::kWorkerRejected;
-        if (refresh.code != dcp::v1::OPERATION_CODE_OK || result.jobId != command.jobId ||
-            MapToProtoJobState(result.state) == dcp::v1::JOB_STATE_UNSPECIFIED || result.progressPercent > 100) {
-            return refresh;
+        QueryTaskResult queryResult;
+        queryResult.status = MapResultCodeToCallStatus(result.status.code);
+        queryResult.message = result.status.message;
+        if (result.status.code != ResultCode::kOk || result.jobId != command.jobId ||
+            result.state == TaskExecutionState::kUnspecified || result.progressPercent > 100) {
+            return queryResult;
         }
-        refresh.fetched = true;
-        refresh.state = MapToProtoJobState(result.state);
-        refresh.progressPercent = result.progressPercent;
-        ParseJsonToStruct(result.resultJson, &refresh.result);
-        refresh.errorMessage = result.errorMessage;
-        return refresh;
-    }
-
-private:
-    TaskService& m_taskService;
-};
+        queryResult.fetched = true;
+        queryResult.state = MapToInternalJobState(result.state);
+        queryResult.progressPercent = result.progressPercent;
+        queryResult.resultJson = result.resultJson;
+        queryResult.errorMessage = result.errorMessage;
+        return queryResult;
+    };
+    return port;
+}
 
 }  // namespace
 
@@ -229,10 +198,10 @@ bool StandaloneApp::InitMasterAndWorker()
     m_taskService = std::make_unique<TaskService>(TaskServiceOptions{}, *m_pluginService, std::move(taskCallbacks));
 
     m_workerService->RegisterWorker(kLocalWorkerEndpoint, kLocalWorkerInstanceId);
-    m_workerExecution = std::make_unique<LocalWorkerExecution>(*m_taskService);
-    m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, *m_workerExecution);
+    m_executionPort = BuildLocalExecutionPort(*m_taskService);
+    m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, m_executionPort);
     RefreshLocalSnapshot();
-    m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_workerExecution, *m_jobService);
+    m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_jobService);
 
     return true;
 }
@@ -346,7 +315,6 @@ void StandaloneApp::Stop()
     }
     m_httpGateway.reset();
     m_jobService.reset();
-    m_workerExecution.reset();
     m_taskService.reset();
     m_registrationRpc.reset();
     m_pluginService.reset();

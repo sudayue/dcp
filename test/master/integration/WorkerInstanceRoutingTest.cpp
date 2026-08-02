@@ -65,20 +65,18 @@ TEST_F(WorkerInstanceRoutingTest, ReusedEndpointRejectsRequestsBoundToPreviousWo
 {
     const WorkerDispatchTarget target = PreviousInstanceTarget();
 
-    const RouteJobDispatchResult startResult =
-        m_taskClient->StartTask(StartTaskCommand{target, "job-a", "model/7", "{}"});
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_UNAVAILABLE, startResult.code);
+    const StartTaskResult startResult = m_taskClient->StartTask(target, StartTaskCommand{"job-a", "model/7", "{}"});
+    EXPECT_EQ(WorkerCallStatus::kInstanceMismatch, startResult.status);
     EXPECT_EQ("Worker 实例已变更", startResult.message);
 
-    const RouteCalculationDispatchResult calculationResult =
-        m_taskClient->CalculateTask(CalculateTaskCommand{target, "model/7", "{}"});
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_UNAVAILABLE, calculationResult.code);
+    const CalculateResult calculationResult = m_taskClient->CalculateTask(target, CalculateCommand{"model/7", "{}"});
+    EXPECT_EQ(WorkerCallStatus::kInstanceMismatch, calculationResult.status);
     EXPECT_EQ("Worker 实例已变更", calculationResult.message);
 
-    const RefreshTaskResult refreshResult = m_taskClient->GetTask(GetTaskCommand{target, "job-a"});
-    EXPECT_FALSE(refreshResult.fetched);
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_UNAVAILABLE, refreshResult.code);
-    EXPECT_EQ("Worker 实例已变更", refreshResult.message);
+    const QueryTaskResult queryResult = m_taskClient->GetTask(target, QueryTaskCommand{"job-a"});
+    EXPECT_FALSE(queryResult.fetched);
+    EXPECT_EQ(WorkerCallStatus::kInstanceMismatch, queryResult.status);
+    EXPECT_EQ("Worker 实例已变更", queryResult.message);
 }
 
 }  // namespace

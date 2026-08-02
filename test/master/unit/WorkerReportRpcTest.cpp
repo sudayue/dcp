@@ -35,6 +35,21 @@ void RegisterRoute(WorkerService& service, const std::string& endpoint = "worker
     ASSERT_TRUE(service.ApplySnapshot(snapshot).IsAccepted());
 }
 
+JobExecutionPort MakePort(WorkerTaskClient& client)
+{
+    JobExecutionPort port;
+    port.startTask = [&client](const WorkerDispatchTarget& target, const StartTaskCommand& cmd) {
+        return client.StartTask(target, cmd);
+    };
+    port.calculate = [&client](const WorkerDispatchTarget& target, const CalculateCommand& cmd) {
+        return client.CalculateTask(target, cmd);
+    };
+    port.getTask = [&client](const WorkerDispatchTarget& target, const QueryTaskCommand& cmd) {
+        return client.GetTask(target, cmd);
+    };
+    return port;
+}
+
 TEST(WorkerReportRpcTest, ProjectsEventAndFailsJobOnUnregister)
 {
     test::WorkerTaskTestServer taskServer;
@@ -50,7 +65,7 @@ TEST(WorkerReportRpcTest, ProjectsEventAndFailsJobOnUnregister)
     clientOptions.timeoutMs = 100;
     clientOptions.maxRetry = 0;
     WorkerTaskClient taskClient(clientOptions);
-    JobService manager(registry, service, taskClient);
+    JobService manager(registry, service, MakePort(taskClient));
     WorkerReportRpc rpc(service, manager);
     const RouteJobStartResult started = manager.StartJob("model/7", "{}");
     ASSERT_EQ(JobEventCode::kOk, started.code);
@@ -85,7 +100,7 @@ TEST(WorkerReportRpcTest, ReturnsCurrentAcceptedSnapshotRevision)
     runtimeDb.Initialize(getpid());
     WorkerService service({}, registry, runtimeDb);
     WorkerTaskClient taskClient;
-    JobService jobService(registry, service, taskClient);
+    JobService jobService(registry, service, MakePort(taskClient));
     WorkerReportRpc rpc(service, jobService);
 
     dcp::v1::RegisterWorkerRequest registerRequest;
@@ -130,7 +145,7 @@ TEST(WorkerReportRpcTest, UnregisteredSnapshotReturnsNotFoundWithoutCreatingSess
     runtimeDb.Initialize(getpid());
     WorkerService service({}, registry, runtimeDb);
     WorkerTaskClient taskClient;
-    JobService jobService(registry, service, taskClient);
+    JobService jobService(registry, service, MakePort(taskClient));
     WorkerReportRpc rpc(service, jobService);
     dcp::v1::ReportWorkerSnapshotRequest request;
     request.set_endpoint("worker-a");
@@ -159,7 +174,7 @@ TEST(WorkerReportRpcTest, ConditionalRecoveryRegistrationDoesNotReplaceConcurren
     runtimeDb.Initialize(getpid());
     WorkerService service({}, registry, runtimeDb);
     WorkerTaskClient taskClient;
-    JobService jobService(registry, service, taskClient);
+    JobService jobService(registry, service, MakePort(taskClient));
     WorkerReportRpc rpc(service, jobService);
     dcp::v1::RegisterWorkerRequest currentRequest;
     currentRequest.set_endpoint("worker-a");
@@ -202,7 +217,7 @@ TEST(WorkerReportRpcTest, ReplacingWorkerSessionFailsBoundJobs)
     clientOptions.timeoutMs = 100;
     clientOptions.maxRetry = 0;
     WorkerTaskClient taskClient(clientOptions);
-    JobService manager(registry, service, taskClient);
+    JobService manager(registry, service, MakePort(taskClient));
     WorkerReportRpc rpc(service, manager);
     const RouteJobStartResult started = manager.StartJob("model/7", "{}");
     ASSERT_EQ(JobEventCode::kOk, started.code);
@@ -229,7 +244,7 @@ TEST(WorkerReportRpcTest, RejectsUnregisterWithoutInstanceId)
     WorkerService service({}, registry, runtimeDb);
     RegisterRoute(service);
     WorkerTaskClient taskClient;
-    JobService jobService(registry, service, taskClient);
+    JobService jobService(registry, service, MakePort(taskClient));
     WorkerReportRpc rpc(service, jobService);
     dcp::v1::UnregisterWorkerRequest request;
     request.set_endpoint("worker-a");

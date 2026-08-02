@@ -8,8 +8,11 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
+
+#include "Worker/WorkerTypes.h"
 
 namespace dcp {
 
@@ -78,6 +81,64 @@ struct JobEventApplyResult
     JobEventCode code = JobEventCode::kInternalError;
     std::string message;
     std::uint64_t acceptedRevision = 0;
+};
+
+// ==================== 执行端口命令与结果类型 ====================
+
+/** @brief 异步任务分发命令（不含 target，target 由调用方独立传递） */
+struct StartTaskCommand
+{
+    std::string jobId;
+    std::string routeKey;
+    std::string payloadJson;
+};
+
+/** @brief 异步任务分发结果 */
+struct StartTaskResult
+{
+    WorkerCallStatus status = WorkerCallStatus::kInternal;
+    std::string message;
+};
+
+/** @brief 同步计算命令 */
+struct CalculateCommand
+{
+    std::string routeKey;
+    std::string payloadJson;
+};
+
+/** @brief 同步计算结果 */
+struct CalculateResult
+{
+    WorkerCallStatus status = WorkerCallStatus::kInternal;
+    std::string resultJson;
+    std::string message;
+};
+
+/** @brief 任务查询命令 */
+struct QueryTaskCommand
+{
+    std::string jobId;
+};
+
+/** @brief 任务查询结果 */
+struct QueryTaskResult
+{
+    WorkerCallStatus status = WorkerCallStatus::kInternal;
+    bool fetched = false;
+    JobState state = JobState::kPending;
+    std::uint32_t progressPercent = 0;
+    std::string resultJson;
+    std::string errorMessage;
+    std::string message;
+};
+
+/** @brief JobService 执行端口：Master RPC、Standalone 本地执行、测试内存适配器共用 */
+struct JobExecutionPort
+{
+    std::function<StartTaskResult(const WorkerDispatchTarget&, const StartTaskCommand&)> startTask;
+    std::function<CalculateResult(const WorkerDispatchTarget&, const CalculateCommand&)> calculate;
+    std::function<QueryTaskResult(const WorkerDispatchTarget&, const QueryTaskCommand&)> getTask;
 };
 
 }  // namespace dcp

@@ -54,6 +54,23 @@ protected:
         ASSERT_TRUE(service.ApplySnapshot(snapshot).IsAccepted());
     }
 
+    /** @brief 构建绑定 m_taskClient 的执行端口 */
+    JobExecutionPort MakePort()
+    {
+        auto* clientPtr = m_taskClient.get();
+        JobExecutionPort port;
+        port.startTask = [clientPtr](const WorkerDispatchTarget& target, const StartTaskCommand& cmd) {
+            return clientPtr->StartTask(target, cmd);
+        };
+        port.calculate = [clientPtr](const WorkerDispatchTarget& target, const CalculateCommand& cmd) {
+            return clientPtr->CalculateTask(target, cmd);
+        };
+        port.getTask = [clientPtr](const WorkerDispatchTarget& target, const QueryTaskCommand& cmd) {
+            return clientPtr->GetTask(target, cmd);
+        };
+        return port;
+    }
+
     test::WorkerTaskTestServer m_taskServer;
     std::unique_ptr<WorkerTaskClient> m_taskClient;
     RuntimeDbOptions m_dbOptions{"/tmp/dcp_test_job_service.db", "master"};
@@ -64,7 +81,7 @@ TEST_F(JobServiceTest, MissingRouteCreatesQueryableFailedJob)
 {
     JobRegistry registry;
     WorkerService service({}, registry, m_runtimeDb);
-    JobService manager(registry, service, *m_taskClient);
+    JobService manager(registry, service, MakePort());
 
     const RouteJobStartResult result = manager.StartJob("model/missing", "{}");
 
@@ -92,7 +109,7 @@ TEST_F(JobServiceTest, UnavailableRouteCreatesQueryableFailedJob)
     snapshot.activeTasks = 4;
     snapshot.maxTasks = 4;
     ASSERT_TRUE(service.ApplySnapshot(snapshot).IsAccepted());
-    JobService manager(registry, service, *m_taskClient);
+    JobService manager(registry, service, MakePort());
 
     const RouteJobStartResult result = manager.StartJob("model/7", "{}");
 
@@ -109,7 +126,7 @@ TEST_F(JobServiceTest, CreatesPendingRecordAndDispatches)
     JobRegistry registry;
     WorkerService service({}, registry, m_runtimeDb);
     RegisterFakeRoute(service);
-    JobService manager(registry, service, *m_taskClient);
+    JobService manager(registry, service, MakePort());
 
     const RouteJobStartResult result = manager.StartJob("model/7", "{}");
 
@@ -124,7 +141,7 @@ TEST_F(JobServiceTest, DispatchFailureFailsJob)
     JobRegistry registry;
     WorkerService service({}, registry, m_runtimeDb);
     RegisterFakeRoute(service);
-    JobService manager(registry, service, *m_taskClient);
+    JobService manager(registry, service, MakePort());
 
     const RouteJobStartResult result = manager.StartJob("model/7", "{}");
 
@@ -139,8 +156,7 @@ TEST_F(JobServiceTest, QueryRefreshesNonTerminalStaleJobs)
     JobRegistry registry;
     WorkerService service({}, registry, m_runtimeDb);
     RegisterFakeRoute(service);
-    JobService manager(registry, service, *m_taskClient, std::chrono::milliseconds(1000),
-                       std::chrono::milliseconds(0));
+    JobService manager(registry, service, MakePort(), std::chrono::milliseconds(1000), std::chrono::milliseconds(0));
     const RouteJobStartResult started = manager.StartJob("model/7", "{}");
     ASSERT_EQ(JobEventCode::kOk, started.code);
 
@@ -155,13 +171,13 @@ TEST_F(JobServiceTest, QueryBeforeRefreshThresholdUsesCachedProjection)
     JobRegistry registry;
     WorkerService service({}, registry, m_runtimeDb);
     RegisterFakeRoute(service);
-    JobService manager(registry, service, *m_taskClient, std::chrono::seconds(1), std::chrono::hours(1));
+    JobService manager(registry, service, MakePort(), std::chrono::seconds(1), std::chrono::hours(1));
     const RouteJobStartResult started = manager.StartJob("model/7", "{}");
 
     const auto record = manager.GetJob(started.jobId);
 
     ASSERT_TRUE(record.has_value());
-    EXPECT_EQ(JobState::kPending, record->state);
+    EXPECT_EQ(JobState::kRunning, record->state);
 }
 
 TEST_F(JobServiceTest, UnavailableBoundWorkerFailsJobOnQuery)
@@ -169,8 +185,7 @@ TEST_F(JobServiceTest, UnavailableBoundWorkerFailsJobOnQuery)
     JobRegistry registry;
     WorkerService service({}, registry, m_runtimeDb);
     RegisterFakeRoute(service);
-    JobService manager(registry, service, *m_taskClient, std::chrono::milliseconds(1000),
-                       std::chrono::milliseconds(0));
+    JobService manager(registry, service, MakePort(), std::chrono::milliseconds(1000), std::chrono::milliseconds(0));
     const RouteJobStartResult started = manager.StartJob("model/7", "{}");
     ASSERT_EQ(JobEventCode::kOk, started.code);
     service.UnregisterWorker(m_taskServer.Endpoint(), "instance-a");
@@ -185,7 +200,7 @@ TEST_F(JobServiceTest, LifecycleStartAndStopAreIdempotent)
 {
     JobRegistry registry;
     WorkerService service({}, registry, m_runtimeDb);
-    JobService manager(registry, service, *m_taskClient, std::chrono::milliseconds(1));
+    JobService manager(registry, service, MakePort(), std::chrono::milliseconds(1));
 
     EXPECT_TRUE(manager.Start());
     EXPECT_TRUE(manager.Start());
@@ -197,7 +212,7 @@ TEST_F(JobServiceTest, StopInterruptsLongSweepWait)
 {
     JobRegistry registry;
     WorkerService service({}, registry, m_runtimeDb);
-    JobService manager(registry, service, *m_taskClient, std::chrono::milliseconds::max());
+    JobService manager(registry, service, MakePort(), std::chrono::milliseconds::max());
     ASSERT_TRUE(manager.Start());
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
 
@@ -218,7 +233,7 @@ TEST_F(JobServiceTest, MaintenanceRemovesExpiredSessionAndFailsItsJobs)
     JobRegistry registry;
     WorkerService service(serviceOptions, registry, m_runtimeDb);
     RegisterFakeRoute(service);
-    JobService manager(registry, service, *m_taskClient);
+    JobService manager(registry, service, MakePort());
     const RouteJobStartResult started = manager.StartJob("model/7", "{}");
     ASSERT_EQ(JobEventCode::kOk, started.code);
     now += std::chrono::seconds(11);
@@ -239,7 +254,7 @@ TEST_F(JobServiceTest, InstanceMismatchOnDispatchInvalidatesSession)
     JobRegistry registry;
     WorkerService service({}, registry, m_runtimeDb);
     RegisterFakeRoute(service);
-    JobService manager(registry, service, *m_taskClient);
+    JobService manager(registry, service, MakePort());
 
     const RouteJobStartResult result = manager.StartJob("model/7", "{}");
 
