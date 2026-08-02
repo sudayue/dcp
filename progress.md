@@ -58,3 +58,4 @@
 - C03 第三轮补充：实现停机终态保留区（terminalEventReserve ≥ maxTasks，WorkerApp 归一化）、PrepareStop/Stop 两阶段停机（事件线程在 producersDone 前不因空队列退出）、Publish 返回 PublishAdmission 并对 Rejected 记 WARN；新增保留区积压与并发停机压力用例，MasterSessionTest 20/20，Debug/Release 全量各 49/49，业务提交 `444d964`。
 - C03 第四轮补充：SessionPhase 五态取代六布尔；flush 预算仅在 kDraining 起算（PrepareStop 阶段事件线程不因超时退出）；PendingEvent.inFlight 使在途事件计入容量与合并模型（驱逐跳过在途、失败原队首重试无需重新准入、成功遇新修订清标重发）；PrepareStop/Stop 并发 owner-waiter。新增 SlowPrepare/InFlightRetry 两场景，MasterSessionTest 22/22，双模式全量 49/49，业务提交 `148bd63`。
 - 已输出 `docs/C04详细执行方案.md`（现状调研、D1-D7 设计决策、S1-S6 切片、9.5 测试矩阵落位、验收清单）；同步治理勘误：C04 白名单补 `src/master/CMakeLists.txt` MODIFY，C04～C09 目录快照补入方案文档，C00～C03 快照未动。
+- C04 方案经外部修订升级：新增全局业务不变式、WorkerCallStatus 单一状态、JobExecutionPort seam、D5 对账相位/时序/转移表、15 条验收矩阵与静态边界检查；修订已核对与白名单文件集一致，提交固化。
