@@ -50,6 +50,12 @@ MasterSessionOptions MakeMasterSessionOptions(const WorkerApp::Options& options)
     MasterSessionOptions sessionOptions = options.masterSession;
     sessionOptions.masterAddress = options.masterControlAddress;
     sessionOptions.maxConcurrency = options.maxConcurrency;
+    // 容量不变式：事件按 Job 合并，待定终态事件数以 TaskService 绑定数
+    // （maxTasks + maxTerminalTasks）为上界；队列上限归一化为不低于该值，
+    // 保证停机期间全部 Task 终态可入队且队列始终有界。
+    const std::size_t maxTasks = static_cast<std::size_t>(options.maxConcurrency > 0 ? options.maxConcurrency : 4);
+    sessionOptions.eventQueueCapacity =
+        std::max(sessionOptions.eventQueueCapacity, maxTasks + options.taskService.maxTerminalTasks);
     return sessionOptions;
 }
 

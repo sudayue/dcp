@@ -94,3 +94,4 @@
 - C03 审查确认：RunEventLoop 停机分支遇一次 RPC 失败即丢弃事件（无重试、不区分临时 UNAVAILABLE），违反 flush 有限重试合同；TryMakeRoomNoLock 队列全为终态时拒绝新终态，容量 1024 以上未终态任务停机时会静默丢终态；FakeMaster 无法注入临时失败，关键失败路径未被验证。
 - C03 补充整改：RunEventLoop 停机分支现在将 UNAVAILABLE 归类为临时失败并在刷新预算内有限重试（队首重排保持 FIFO，等待间隔不超出剩余预算）；其余业务码与重试耗尽构成确定失败条件，丢弃并 WARN 后才继续/注销。TryMakeRoomNoLock 在队列全为终态时允许终态事件突破容量（以 Job 数为天然上界），终态不再被静默拒绝；非终态丢弃仍计数。MasterSession.cpp 补充 <exception> 直接包含。
 - C03 审查遗留：WorkerApp 回调经 atomic<MasterSession*> 转发依赖停机顺序，属已记录的维护风险，本轮不改结构。
+- C03 第二轮审查：无界终态队列违反有界合同。正确不变式——事件按 Job 合并，待定终态事件数 ≤ TaskService 绑定数上界（maxTasks + maxTerminalTasks），WorkerApp 须将 eventQueueCapacity 归一化为 ≥ 该值；队列全为终态时新终态硬拒绝并计数（仅配置错误可达）。选用"硬上限+容量不变式"，不采纳背压/outbox（超出本阶段范围）。

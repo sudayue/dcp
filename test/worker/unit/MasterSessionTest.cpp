@@ -632,7 +632,7 @@ TEST_F(MasterSessionTest, StopFlushDropsTerminalAfterRetryBudgetExhausted)
     EXPECT_EQ(1 + 3, m_master.EventAttempts("job-stuck"));  // 首次 + 3 次重试
 }
 
-TEST_F(MasterSessionTest, TerminalEventsAdmittedBeyondQueueCapacity)
+TEST_F(MasterSessionTest, TerminalEventsEvictNonTerminalAndRespectHardCapacity)
 {
     m_master.blockJobId = "blocker";
     MasterSessionOptions options = MakeOptions();
@@ -648,7 +648,14 @@ TEST_F(MasterSessionTest, TerminalEventsAdmittedBeyondQueueCapacity)
     session.Publish(blocker);
     m_master.WaitForEventEntry();
 
-    // 容量 2 且队列全为终态：第 3 个终态事件仍必须接纳（终态不可被容量静默丢弃）
+    // 填满容量（2 个非终态）后：终态驱逐最旧非终态；队列全为终态时硬上限拒绝新终态
+    for (int index = 0; index < 2; ++index) {
+        WorkerTaskEvent running;
+        running.jobId = "running-" + std::to_string(index);
+        running.state = TaskExecutionState::kRunning;
+        running.eventRevision = 1;
+        session.Publish(running);
+    }
     for (int index = 0; index < 3; ++index) {
         WorkerTaskEvent terminal;
         terminal.jobId = "terminal-" + std::to_string(index);
@@ -659,9 +666,65 @@ TEST_F(MasterSessionTest, TerminalEventsAdmittedBeyondQueueCapacity)
     }
 
     m_master.ReleaseEvents();
-    ASSERT_TRUE(WaitUntil([this]() { return m_master.eventCount.load() >= 4; }, std::chrono::milliseconds(3000)));
+    // 队列始终有界：terminal-0/1 驱逐两个非终态后送达，terminal-2 被硬上限拒绝
+    ASSERT_TRUE(WaitUntil([this]() { return m_master.eventCount.load() >= 3; }, std::chrono::milliseconds(3000)));
     session.Stop();
-    EXPECT_EQ(1, m_master.EventAttempts("terminal-2"));
+    EXPECT_EQ(1, m_master.EventAttempts("terminal-0"));
+    EXPECT_EQ(1, m_master.EventAttempts("terminal-1"));
+    EXPECT_EQ(0, m_master.EventAttempts("terminal-2"));
+    EXPECT_EQ(0, m_master.EventAttempts("running-0"));
+    EXPECT_EQ(0, m_master.EventAttempts("running-1"));
+}
+
+TEST_F(MasterSessionTest, StopDeliversAllTerminalEventsFromTaskServiceStop)
+{
+    constexpr std::size_t kTaskCount = 8;
+    MasterSessionOptions options = MakeOptions();
+    options.eventFlushDeadline = std::chrono::milliseconds(3000);
+    // 容量不变式：硬上限 = 最坏情况终态事件数（活动绑定数），验证有界且足容
+    options.eventQueueCapacity = kTaskCount;
+    MasterSession session(options);
+
+    // 与生产一致：TaskService 事件回调构造期固定接线到 Session
+    TaskServiceCallbacks callbacks;
+    callbacks.taskEvent = [&session](const WorkerTaskEvent& event) { session.Publish(event); };
+    TaskServiceOptions taskOptions;
+    taskOptions.maxTasks = kTaskCount;
+    TaskService tasks(taskOptions, m_plugins, callbacks);
+
+    // 注册不可达插件：StartTask 仅建立绑定，终态由 TaskService.Stop 统一产生
+    worker::RegisterPluginCommand command;
+    command.instanceId = "instance-stop";
+    command.rpcEndpoint = "127.0.0.1:1";
+    command.processId = 12345;
+    command.protocolVersion = 3;
+    command.descriptor.pluginId = 1001;
+    command.descriptor.kind = worker::PluginKind::kHost;
+    command.descriptor.contractDigest = "digest-1001";
+    command.descriptor.capabilities = {"calculate"};
+    ASSERT_EQ(RegisterStatus::kRegistered, m_directory.Register(command).status);
+
+    ASSERT_TRUE(session.Start(m_plugins, tasks));
+    for (std::size_t index = 0; index < kTaskCount; ++index) {
+        const TaskStartResult result = tasks.StartTask({"job-stop-" + std::to_string(index), "host/1001", "{}"});
+        ASSERT_EQ(ResultCode::kOk, result.status.code);
+    }
+
+    // 生产停机顺序：TaskService.Stop 先产生全部终态事件，Session 再刷新并注销
+    tasks.Stop();
+    session.Stop();
+
+    EXPECT_EQ(1, m_master.unregisterCount.load());
+    EXPECT_EQ(static_cast<int>(kTaskCount), m_master.eventCount.load());
+    const auto sequence = m_master.Sequence();
+    const auto unregisterPosition = std::find(sequence.begin(), sequence.end(), "unregister");
+    ASSERT_NE(sequence.end(), unregisterPosition);
+    for (std::size_t index = 0; index < kTaskCount; ++index) {
+        const auto eventPosition =
+            std::find(sequence.begin(), sequence.end(), "event:job-stop-" + std::to_string(index));
+        ASSERT_NE(sequence.end(), eventPosition);
+        EXPECT_LT(eventPosition, unregisterPosition);
+    }
 }
 
 TEST_F(MasterSessionTest, PublishAfterStopIsRejected)

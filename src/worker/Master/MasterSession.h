@@ -63,10 +63,11 @@ struct MasterSessionOptions
     int maxConcurrency = 4;                              ///< 最大并发作业数
     std::chrono::milliseconds snapshotInterval{5000};    ///< 快照上报周期
     std::chrono::milliseconds eventFlushDeadline{3000};  ///< Stop 时事件刷新截止预算
-    std::size_t eventQueueCapacity = 1024;               ///< 事件队列上限（按 Job 计；终态事件为可靠送达可突破）
-    std::chrono::milliseconds eventRetryInterval{500};   ///< 事件失败重试间隔
-    std::uint32_t maxEventRetries = 3;                   ///< 单事件最大重试次数
-    int rpcTimeoutMs = 3000;                             ///< 控制面 RPC 超时（ms）
+    std::size_t eventQueueCapacity =
+        1024;  ///< 事件队列硬上限（按 Job 计；须 ≥ maxTasks + maxTerminalTasks 以保证终态准入）
+    std::chrono::milliseconds eventRetryInterval{500};  ///< 事件失败重试间隔
+    std::uint32_t maxEventRetries = 3;                  ///< 单事件最大重试次数
+    int rpcTimeoutMs = 3000;                            ///< 控制面 RPC 超时（ms）
     /// 快照被 Master 永久拒绝（会话冲突、非法快照、端点被占用）时在上报线程锁外调用；
     /// 构造期固定且异常隔离，未设置时默认记录错误并请求进程退出（brpc::AskToQuit）
     std::function<void(const std::string&)> permanentFailureCallback;
@@ -120,7 +121,8 @@ public:
      *
      * 仅入队（或按 Job 合并），绝不在调用方线程执行同步 RPC。
      * 同一 Job 的旧修订或终态后的非终态事件被丢弃；队列满时非终态事件被拒绝，
-     * 终态事件可驱逐最旧非终态事件，且不被容量上限拒绝（保证终态可靠送达）。
+     * 终态事件驱逐最旧非终态事件；队列全为终态时新终态被硬上限拒绝并计数
+     * （容量按 maxTasks + maxTerminalTasks 配置时不可达，终态准入由不变式保证）。
      *
      * @param event 不可变任务事件
      */

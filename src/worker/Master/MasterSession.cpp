@@ -705,8 +705,9 @@ bool MasterSession::TryMakeRoomNoLock(bool incomingTerminal)
             return true;
         }
     }
-    // 队列已全为终态：终态事件必须送达（数量以 Job 数为天然上界），允许突破容量上限
-    return true;
+    // 队列已全为终态：硬上限拒绝。事件按 Job 合并，待定终态数以 TaskService
+    // 绑定数（maxTasks + maxTerminalTasks）为天然上界；容量按该不变式配置时不可达。
+    return false;
 }
 
 dcp::v1::ReportJobEventRequest MasterSession::BuildEventRequest(const WorkerTaskEvent& event) const
