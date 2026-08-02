@@ -60,7 +60,7 @@ public:
     bool Renew(std::string_view instanceId);
     bool Unregister(std::string_view instanceId);
 
-    PluginCalculationResult Calculate(std::string_view routeKey, std::string_view payloadJson);
+    PluginCalculationResult Calculate(const worker::PluginTarget& target, std::string_view payloadJson);
 
     PluginStartResult StartExecution(const worker::PluginTarget& target, std::string_view executionId,
                                      std::string_view payloadJson);
@@ -68,10 +68,11 @@ public:
     PluginQueryResult GetExecution(const worker::PluginTarget& target, std::string_view executionId);
 
     std::optional<worker::PluginTarget> Select(std::string_view routeKey);
+    std::optional<worker::PluginInstance> SelectInstance(std::string_view routeKey);
 
     worker::PluginProjection CaptureProjection();
 
-    std::optional<worker::PluginRemoved> Evict(std::string_view instanceId,
+    std::optional<worker::PluginRemoved> Evict(const worker::PluginLeaseToken& expected,
                                                worker::PluginRemovalReason reason);
 
     void SetRemovedCallback(std::function<void(const worker::PluginRemoved&)> callback);
@@ -79,8 +80,6 @@ public:
 
     PluginServiceState GetState() const;
     std::size_t PluginCount() const;
-    std::optional<std::string> FindRouteKeyByFunction(std::string_view function) const;
-    std::optional<std::string> ResolveModelRouteKey(std::int64_t pluginId) const;
 
 private:
     static void* HealthRoutine(void* arg);

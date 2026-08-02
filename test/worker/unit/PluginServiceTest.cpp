@@ -74,8 +74,7 @@ TEST_F(PluginServiceTest, StartIsIdempotent)
 TEST_F(PluginServiceTest, SelectDelegatesToDirectory)
 {
     // 直接通过 Directory 注册（绕过 Handshake）
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              m_directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, m_directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
 
     auto target = m_service->Select("host/1001");
     ASSERT_TRUE(target.has_value());
@@ -90,8 +89,7 @@ TEST_F(PluginServiceTest, SelectReturnsNulloptForUnknownRoute)
 
 TEST_F(PluginServiceTest, CaptureProjectionDelegatesToDirectory)
 {
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              m_directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, m_directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
 
     auto projection = m_service->CaptureProjection();
     EXPECT_EQ(1U, projection.plugins.size());
@@ -100,13 +98,11 @@ TEST_F(PluginServiceTest, CaptureProjectionDelegatesToDirectory)
 
 TEST_F(PluginServiceTest, UnregisterRemovesAndNotifiesCallback)
 {
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              m_directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, m_directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
 
     std::vector<worker::PluginRemoved> removedEvents;
-    m_service->SetRemovedCallback([&removedEvents](const worker::PluginRemoved& removed) {
-        removedEvents.push_back(removed);
-    });
+    m_service->SetRemovedCallback(
+        [&removedEvents](const worker::PluginRemoved& removed) { removedEvents.push_back(removed); });
 
     ASSERT_TRUE(m_service->Unregister("instance-a"));
     ASSERT_EQ(1U, removedEvents.size());
@@ -122,16 +118,16 @@ TEST_F(PluginServiceTest, UnregisterFailsForUnknownInstance)
 
 TEST_F(PluginServiceTest, EvictRemovesAndNotifiesCallback)
 {
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              m_directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, m_directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
 
     std::vector<worker::PluginRemoved> removedEvents;
-    m_service->SetRemovedCallback([&removedEvents](const worker::PluginRemoved& removed) {
-        removedEvents.push_back(removed);
-    });
+    m_service->SetRemovedCallback(
+        [&removedEvents](const worker::PluginRemoved& removed) { removedEvents.push_back(removed); });
 
-    auto removed = m_service->Evict("instance-a",
-                                    worker::PluginRemovalReason::kExecutionQueryFailed);
+    const auto instance = m_directory.Find("instance-a");
+    ASSERT_TRUE(instance.has_value());
+    const worker::PluginLeaseToken token{instance->instanceId, instance->rpcEndpoint, instance->leaseDeadline};
+    auto removed = m_service->Evict(token, worker::PluginRemovalReason::kExecutionQueryFailed);
     ASSERT_TRUE(removed.has_value());
     ASSERT_EQ(1U, removedEvents.size());
     EXPECT_EQ(worker::PluginRemovalReason::kExecutionQueryFailed, removedEvents.front().reason);
@@ -140,8 +136,7 @@ TEST_F(PluginServiceTest, EvictRemovesAndNotifiesCallback)
 
 TEST_F(PluginServiceTest, AlgorithmsChangedCallbackFiresOnUnregister)
 {
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              m_directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, m_directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
 
     int callbackCount = 0;
     m_service->SetAlgorithmsChangedCallback([&callbackCount]() { ++callbackCount; });
@@ -152,16 +147,13 @@ TEST_F(PluginServiceTest, AlgorithmsChangedCallbackFiresOnUnregister)
 
 TEST_F(PluginServiceTest, StopClearsDirectoryAndNotifies)
 {
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              m_directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              m_directory.Register(MakeCommand("instance-b", "127.0.0.1:9002")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, m_directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, m_directory.Register(MakeCommand("instance-b", "127.0.0.1:9002")).status);
     ASSERT_TRUE(m_service->Start());
 
     std::vector<worker::PluginRemoved> removedEvents;
-    m_service->SetRemovedCallback([&removedEvents](const worker::PluginRemoved& removed) {
-        removedEvents.push_back(removed);
-    });
+    m_service->SetRemovedCallback(
+        [&removedEvents](const worker::PluginRemoved& removed) { removedEvents.push_back(removed); });
 
     m_service->Stop();
     EXPECT_EQ(2U, removedEvents.size());
@@ -170,8 +162,7 @@ TEST_F(PluginServiceTest, StopClearsDirectoryAndNotifies)
 
 TEST_F(PluginServiceTest, RenewDelegatesToDirectory)
 {
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              m_directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, m_directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
 
     EXPECT_TRUE(m_service->Renew("instance-a"));
     EXPECT_FALSE(m_service->Renew("nonexistent"));
@@ -180,8 +171,7 @@ TEST_F(PluginServiceTest, RenewDelegatesToDirectory)
 TEST_F(PluginServiceTest, PluginCountReflectsDirectory)
 {
     EXPECT_EQ(0U, m_service->PluginCount());
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              m_directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, m_directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
     EXPECT_EQ(1U, m_service->PluginCount());
 }
 

@@ -88,6 +88,12 @@ void WriteProtoStatus(const ResultStatus& status, dcp::v1::OperationStatus* out)
     out->set_message(status.message);
 }
 
+dcp::v1::WorkerFailureReason MapQueryFailureReason(ResultCode code)
+{
+    return code == ResultCode::kInternalError ? dcp::v1::WORKER_FAILURE_REASON_INTERNAL
+                                              : dcp::v1::WORKER_FAILURE_REASON_REJECTED;
+}
+
 }  // namespace
 
 TaskRpc::TaskRpc(TaskService* taskService, std::string workerInstanceId)
@@ -101,7 +107,7 @@ void TaskRpc::SetReady(bool ready)
 }
 
 void TaskRpc::StartTask(google::protobuf::RpcController* controller, const dcp::v1::StartTaskRequest* request,
-                         dcp::v1::StartTaskResponse* response, google::protobuf::Closure* done)
+                        dcp::v1::StartTaskResponse* response, google::protobuf::Closure* done)
 {
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
@@ -129,7 +135,7 @@ void TaskRpc::StartTask(google::protobuf::RpcController* controller, const dcp::
 }
 
 void TaskRpc::GetTask(google::protobuf::RpcController* controller, const dcp::v1::GetTaskRequest* request,
-                       dcp::v1::GetTaskResponse* response, google::protobuf::Closure* done)
+                      dcp::v1::GetTaskResponse* response, google::protobuf::Closure* done)
 {
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
@@ -154,7 +160,7 @@ void TaskRpc::GetTask(google::protobuf::RpcController* controller, const dcp::v1
     const TaskQueryResult result = m_taskService->GetTask(query);
     WriteProtoStatus(result.status, response->mutable_status());
     response->set_failure_reason(result.status.code == ResultCode::kOk ? dcp::v1::WORKER_FAILURE_REASON_UNSPECIFIED
-                                                                       : dcp::v1::WORKER_FAILURE_REASON_REJECTED);
+                                                                       : MapQueryFailureReason(result.status.code));
     if (result.status.code == ResultCode::kOk) {
         response->set_job_id(result.jobId);
         response->set_state(MapToProtoJobState(result.state));
@@ -164,9 +170,8 @@ void TaskRpc::GetTask(google::protobuf::RpcController* controller, const dcp::v1
     }
 }
 
-void TaskRpc::CalculateTask(google::protobuf::RpcController* controller,
-                             const dcp::v1::CalculateTaskRequest* request, dcp::v1::CalculateTaskResponse* response,
-                             google::protobuf::Closure* done)
+void TaskRpc::CalculateTask(google::protobuf::RpcController* controller, const dcp::v1::CalculateTaskRequest* request,
+                            dcp::v1::CalculateTaskResponse* response, google::protobuf::Closure* done)
 {
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
@@ -195,7 +200,7 @@ void TaskRpc::CalculateTask(google::protobuf::RpcController* controller,
 }
 
 bool TaskRpc::ValidateWorkerInstance(const std::string& expectedWorkerInstanceId, dcp::v1::OperationStatus& status,
-                                      dcp::v1::WorkerFailureReason* failureReason) const
+                                     dcp::v1::WorkerFailureReason* failureReason) const
 {
     if (expectedWorkerInstanceId.empty()) {
         status.set_code(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT);

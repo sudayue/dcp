@@ -41,3 +41,6 @@
 - C01 已实现 RAII Permit、待运行计数、异常归一化、幂等 Stop/终态收敛并删除 Runtime route/version 冗余状态；PluginRuntime 25/25、PluginClient 8/8 定向测试通过。
 - C01 首轮全量验证：Debug/Release 构建均通过，测试均 49/49；补齐未知异常、已出队停机和原始失败原因用例后将再次执行全量验证。
 - C01 最终 Debug/Release 构建均通过，全量测试各 49/49；准备执行 Scope/Tree 后提交业务实现。
+- C01 业务提交 `3e51daf`、验收提交 `8a894bd`；C02 Start HEAD 固定为 `8a894bd`，转入 Worker Plugin/Task 业务整改。
+- C02 已完成 Worker Plugin/Task 业务整改：删除旧路由索引、统一静态身份冲突、固定实例计算与租约精确驱逐；Task single-flight 保留首次响应和幂等键，异常统一收敛，Stop 发布终态并等待分发/容量排空。
+- C02 按用户要求控制测试投入，仅调整关键合同用例；Debug/Release 构建通过，全量测试各 49/49。

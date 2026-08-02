@@ -171,6 +171,26 @@ TEST(TaskRpcTest, GetTaskForMatchingWorkerInstanceReachesComponent)
     EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, response.status().code());
 }
 
+TEST(TaskRpcTest, StoppedTaskServiceReturnsUnavailable)
+{
+    PluginDirectory directory;
+    PluginClient client;
+    PluginService pluginService(PluginServiceOptions{}, directory, client);
+    TaskService taskService(TaskServiceOptions{}, pluginService);
+    taskService.Stop();
+    TaskRpc rpc(&taskService, "worker-instance-a");
+    rpc.SetReady(true);
+    dcp::v1::GetTaskRequest request;
+    request.set_job_id("job-1");
+    request.set_expected_worker_instance_id("worker-instance-a");
+    dcp::v1::GetTaskResponse response;
+
+    rpc.GetTask(nullptr, &request, &response, nullptr);
+
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_UNAVAILABLE, response.status().code());
+    EXPECT_EQ(dcp::v1::WORKER_FAILURE_REASON_REJECTED, response.failure_reason());
+}
+
 TEST(TaskRpcTest, NotReadyRejectsAllRpcsWithoutReachingTaskService)
 {
     PluginDirectory directory;

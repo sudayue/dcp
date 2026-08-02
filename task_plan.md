@@ -18,8 +18,8 @@
 | 阶段 | 状态 | 目标 |
 |---|---|---|
 | C00 | completed | 建立 V1.2.1 纠正包、新基线和版本化机器门禁 |
-| C01 | in_progress | PluginRuntime 停止、Permit、容量和失败语义 |
-| C02 | pending | Worker Plugin/Task 幂等、异常和停止语义 |
+| C01 | completed | PluginRuntime 停止、Permit、容量和失败语义 |
+| C02 | completed | Worker Plugin/Task 幂等、异常和停止语义 |
 | C03 | pending | MasterSession 事件 flush 与停机闭环 |
 | C04 | pending | Master 类型、Job 对账和正式调用链 |
 | C05 | pending | RuntimeDb 权威投影与 ready 生命周期 |

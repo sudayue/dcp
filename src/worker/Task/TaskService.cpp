@@ -60,6 +60,7 @@ void InvokeCallbackNoThrow(const char* callbackName, Callback&& callback, Args&&
 struct CapacityControl
 {
     mutable bthread::Mutex mutex;
+    bthread::ConditionVariable drainedCondition;
     std::size_t activeTasks = 0;
     std::size_t maxTasks = 0;
     std::uint64_t sourceGeneration = 0;
@@ -112,6 +113,7 @@ public:
             callback = control->changedCallback;
             snapshot = CaptureNoLock(*control);
         }
+        control->drainedCondition.notify_all();
         InvokeCallbackNoThrow("TaskService.PermitRelease", callback, snapshot);
     }
 
@@ -126,6 +128,7 @@ struct PluginExecutionTarget
     std::string routeKey;
     std::string instanceId;
     std::string rpcEndpoint;
+    worker::TimePoint leaseDeadline;
 };
 
 // ----- 分发与查询结果 -----
@@ -174,6 +177,7 @@ struct BindingSnapshot
     std::string routeKey;
     std::string instanceId;
     std::string rpcEndpoint;
+    worker::TimePoint leaseDeadline;
     BindingPhase phase = BindingPhase::kDispatching;
     TaskExecutionState state = TaskExecutionState::kPending;
     std::uint32_t progressPercent = 0;
@@ -265,6 +269,28 @@ void WriteStatus(ResultCode code, const std::string& message, ResultStatus& stat
 
 struct TaskService::Impl
 {
+    class DispatchOwnerGuard
+    {
+    public:
+        explicit DispatchOwnerGuard(Impl& service) : m_service(service) {}
+        ~DispatchOwnerGuard()
+        {
+            {
+                std::lock_guard<bthread::Mutex> lock(m_service.mutex);
+                if (m_service.activeDispatches > 0) {
+                    --m_service.activeDispatches;
+                }
+            }
+            m_service.bindingCondition.notify_all();
+        }
+
+        DispatchOwnerGuard(const DispatchOwnerGuard&) = delete;
+        DispatchOwnerGuard& operator=(const DispatchOwnerGuard&) = delete;
+
+    private:
+        Impl& m_service;
+    };
+
     // ----- 配置 -----
     TaskServiceOptions options;
     PluginService& plugins;
@@ -279,18 +305,20 @@ struct TaskService::Impl
     std::deque<std::string> terminalOrder;
     std::size_t totalResultBytes = 0;
     std::function<void(const WorkerTaskEvent&)> eventCallback;
+    std::size_t activeDispatches = 0;
 
     // ----- 后台轮询 -----
     std::atomic<bool> running{false};
+    std::atomic<TaskServiceState> state{TaskServiceState::kCreated};
     bool monitorStarted = false;
     bthread_t monitorBthread{};
     bthread::Mutex waitMutex;
     bthread::ConditionVariable waitCondition;
+    bthread::Mutex lifecycleMutex;
+    bthread::ConditionVariable lifecycleCondition;
 
     // ----- 时钟（可注入） -----
-    std::function<std::chrono::steady_clock::time_point()> clockNow = []() {
-        return std::chrono::steady_clock::now();
-    };
+    std::function<std::chrono::steady_clock::time_point()> clockNow = []() { return std::chrono::steady_clock::now(); };
 
     // ----- 构造 -----
     Impl(TaskServiceOptions opts, PluginService& pluginService)
@@ -350,12 +378,17 @@ struct TaskService::Impl
 
     bool Start()
     {
+        TaskServiceState expectedState = TaskServiceState::kCreated;
+        if (!state.compare_exchange_strong(expectedState, TaskServiceState::kRunning)) {
+            return expectedState == TaskServiceState::kRunning;
+        }
         bool expected = false;
         if (!running.compare_exchange_strong(expected, true)) {
             return true;
         }
         if (bthread_start_background(&monitorBthread, nullptr, &Impl::MonitorRoutine, this) != 0) {
             running.store(false);
+            state.store(TaskServiceState::kCreated);
             return false;
         }
         monitorStarted = true;
@@ -364,6 +397,20 @@ struct TaskService::Impl
 
     void Stop()
     {
+        TaskServiceState currentState = state.load();
+        while (currentState != TaskServiceState::kStopping && currentState != TaskServiceState::kStopped &&
+               !state.compare_exchange_weak(currentState, TaskServiceState::kStopping)) {
+        }
+        if (currentState == TaskServiceState::kStopped) {
+            return;
+        }
+        if (currentState == TaskServiceState::kStopping) {
+            std::unique_lock<bthread::Mutex> lock(lifecycleMutex);
+            lifecycleCondition.wait(lock, [this]() { return state.load() == TaskServiceState::kStopped; });
+            return;
+        }
+
+        CloseCapacity();
         {
             std::lock_guard<bthread::Mutex> lock(waitMutex);
             running.store(false, std::memory_order_release);
@@ -373,16 +420,51 @@ struct TaskService::Impl
             bthread_join(monitorBthread, nullptr);
             monitorStarted = false;
         }
-        CloseCapacity();
-        // 释放所有绑定
-        std::unordered_map<std::string, OwnedBinding> releasedBindings;
+        std::vector<BindingUpdate> stopUpdates;
         {
             std::lock_guard<bthread::Mutex> lock(mutex);
-            releasedBindings.swap(bindings);
-            terminalOrder.clear();
-            totalResultBytes = 0;
+            stopUpdates.reserve(bindings.size());
+            for (auto& [jobId, binding] : bindings) {
+                (void)jobId;
+                if (binding.snapshot.phase == BindingPhase::kTerminal) {
+                    continue;
+                }
+                BindingUpdate update;
+                binding.snapshot.state = TaskExecutionState::kFailed;
+                binding.snapshot.progressPercent = 100;
+                binding.snapshot.result.clear();
+                binding.snapshot.errorMessage = "Worker stopping";
+                if (binding.snapshot.phase == BindingPhase::kDispatching) {
+                    binding.snapshot.startStatus = {ResultCode::kUnavailable, "Worker stopping"};
+                    binding.snapshot.startFailureReason = WorkerExecutionFailureReason::kRejected;
+                }
+                update.event = WorkerTaskEvent{binding.snapshot.jobId,           binding.snapshot.state,
+                                               binding.snapshot.progressPercent, {},
+                                               binding.snapshot.errorMessage,    binding.snapshot.nextEventRevision++};
+                MarkTerminalNoLock(&binding, &update);
+                stopUpdates.push_back(std::move(update));
+            }
         }
         bindingCondition.notify_all();
+        for (auto& update : stopUpdates) {
+            PublishUpdate(std::move(update));
+        }
+        {
+            std::unique_lock<bthread::Mutex> lock(mutex);
+            bindingCondition.wait(lock, [this]() { return activeDispatches == 0; });
+        }
+        {
+            std::unique_lock<bthread::Mutex> lock(capacity->mutex);
+            capacity->drainedCondition.wait(lock, [this]() { return capacity->activeTasks == 0; });
+        }
+        state.store(TaskServiceState::kStopped);
+        lifecycleCondition.notify_all();
+    }
+
+    bool IsAccepting() const
+    {
+        const TaskServiceState currentState = state.load(std::memory_order_acquire);
+        return currentState == TaskServiceState::kCreated || currentState == TaskServiceState::kRunning;
     }
 
     // ----- 同步计算 -----
@@ -390,6 +472,11 @@ struct TaskService::Impl
     TaskCalculateResult Calculate(const TaskCalculateCommand& command)
     {
         TaskCalculateResult result;
+        if (!IsAccepting()) {
+            result.status = {ResultCode::kUnavailable, "Worker stopping"};
+            result.failureReason = WorkerExecutionFailureReason::kRejected;
+            return result;
+        }
         const nlohmann::json payload = nlohmann::json::parse(command.payloadJson, nullptr, false);
         if (!IsValidRouteKey(command.routeKey) || payload.is_discarded() || !payload.is_object()) {
             result.status = {ResultCode::kInvalidArgument, "route_key 或 JSON payload 无效"};
@@ -402,12 +489,24 @@ struct TaskService::Impl
             result.failureReason = WorkerExecutionFailureReason::kCapacityExhausted;
             return result;
         }
-        if (!SelectTarget(command.routeKey).has_value()) {
-            result.status = {ResultCode::kNotFound, "route_key 无可用 Plugin 实例"};
-            result.failureReason = WorkerExecutionFailureReason::kRejected;
+        PluginCalculationResult plugin;
+        try {
+            const auto target = SelectTarget(command.routeKey);
+            if (!target.has_value()) {
+                result.status = {ResultCode::kNotFound, "route_key 无可用 Plugin 实例"};
+                result.failureReason = WorkerExecutionFailureReason::kRejected;
+                return result;
+            }
+            plugin = plugins.Calculate({target->instanceId, target->rpcEndpoint}, command.payloadJson);
+        } catch (const std::exception& error) {
+            result.status = {ResultCode::kInternalError, std::string("Plugin 同步执行异常: ") + error.what()};
+            result.failureReason = WorkerExecutionFailureReason::kInternal;
+            return result;
+        } catch (...) {
+            result.status = {ResultCode::kInternalError, "Plugin 同步执行发生未知异常"};
+            result.failureReason = WorkerExecutionFailureReason::kInternal;
             return result;
         }
-        const PluginCalculationResult plugin = plugins.Calculate(command.routeKey, command.payloadJson);
         if (plugin.status == PluginRpcStatus::kTransportFailure) {
             result.status = {ResultCode::kUnavailable, "Plugin 同步执行 RPC 失败: " + plugin.errorMessage};
             result.failureReason = WorkerExecutionFailureReason::kRejected;
@@ -429,6 +528,11 @@ struct TaskService::Impl
     TaskStartResult StartTask(const TaskStartCommand& command)
     {
         TaskStartResult result;
+        if (!IsAccepting()) {
+            result.status = {ResultCode::kUnavailable, "Worker stopping"};
+            result.failureReason = WorkerExecutionFailureReason::kRejected;
+            return result;
+        }
         const nlohmann::json payload = nlohmann::json::parse(command.payloadJson, nullptr, false);
         if (command.jobId.empty() || !IsValidRouteKey(command.routeKey) || payload.is_discarded() ||
             !payload.is_object()) {
@@ -445,7 +549,7 @@ struct TaskService::Impl
                 result.status = existing.snapshot.startStatus;
                 result.failureReason = existing.snapshot.startFailureReason;
             } else {
-                WriteStatus(ResultCode::kAlreadyExists, "job_id 已绑定不同任务", result.status);
+                WriteStatus(ResultCode::kInvalidArgument, "job_id 已绑定不同任务", result.status);
                 result.failureReason = WorkerExecutionFailureReason::kRejected;
             }
         };
@@ -455,6 +559,13 @@ struct TaskService::Impl
             CleanupTerminalNoLock(clockNow());
             auto existing = bindings.find(command.jobId);
             while (existing != bindings.end() && existing->second.snapshot.phase == BindingPhase::kDispatching) {
+                const bool isSameTask = existing->second.snapshot.routeKey == command.routeKey &&
+                                        existing->second.requestFingerprint == requestFingerprint;
+                if (!isSameTask) {
+                    WriteStatus(ResultCode::kInvalidArgument, "job_id 已绑定不同任务", result.status);
+                    result.failureReason = WorkerExecutionFailureReason::kRejected;
+                    return result;
+                }
                 bindingCondition.wait(lock);
                 existing = bindings.find(command.jobId);
             }
@@ -468,13 +579,30 @@ struct TaskService::Impl
             binding.snapshot.routeKey = command.routeKey;
             binding.requestFingerprint = requestFingerprint;
             bindings.emplace(command.jobId, std::move(binding));
+            ++activeDispatches;
         }
+        DispatchOwnerGuard dispatchOwner(*this);
 
         // 仅 reservation owner：选择 Plugin 实例（锁外）
-        const std::optional<PluginExecutionTarget> target = SelectTarget(command.routeKey);
+        std::optional<PluginExecutionTarget> target;
+        try {
+            target = SelectTarget(command.routeKey);
+        } catch (const std::exception& error) {
+            const ResultStatus status{ResultCode::kInternalError, std::string("选择 Plugin 实例异常: ") + error.what()};
+            PublishUpdate(FailTask(command.jobId, status.message, status, WorkerExecutionFailureReason::kInternal));
+            result.status = status;
+            result.failureReason = WorkerExecutionFailureReason::kInternal;
+            return result;
+        } catch (...) {
+            const ResultStatus status{ResultCode::kInternalError, "选择 Plugin 实例发生未知异常"};
+            PublishUpdate(FailTask(command.jobId, status.message, status, WorkerExecutionFailureReason::kInternal));
+            result.status = status;
+            result.failureReason = WorkerExecutionFailureReason::kInternal;
+            return result;
+        }
         if (!target.has_value()) {
             const ResultStatus status{ResultCode::kNotFound, "route_key 无可用 Plugin 实例"};
-            FailReservation(command.jobId, status, WorkerExecutionFailureReason::kRejected);
+            PublishUpdate(FailTask(command.jobId, status.message, status, WorkerExecutionFailureReason::kRejected));
             result.status = status;
             result.failureReason = WorkerExecutionFailureReason::kRejected;
             return result;
@@ -484,7 +612,8 @@ struct TaskService::Impl
         std::optional<Permit> permit = TryAcquire();
         if (!permit.has_value()) {
             const ResultStatus status{ResultCode::kUnavailable, "Worker 任务容量已满"};
-            FailReservation(command.jobId, status, WorkerExecutionFailureReason::kCapacityExhausted);
+            PublishUpdate(
+                FailTask(command.jobId, status.message, status, WorkerExecutionFailureReason::kCapacityExhausted));
             result.status = status;
             result.failureReason = WorkerExecutionFailureReason::kCapacityExhausted;
             return result;
@@ -506,6 +635,7 @@ struct TaskService::Impl
             }
             binding->second.snapshot.instanceId = target->instanceId;
             binding->second.snapshot.rpcEndpoint = target->rpcEndpoint;
+            binding->second.snapshot.leaseDeadline = target->leaseDeadline;
             binding->second.permit = std::move(*permit);
         }
 
@@ -513,26 +643,29 @@ struct TaskService::Impl
         try {
             startResult = DispatchStartExecution(*target, command.jobId, command.payloadJson);
         } catch (const std::exception& error) {
-            PublishUpdate(FailTask(command.jobId, std::string("执行分发异常: ") + error.what()));
-            WriteStatus(ResultCode::kInternalError, "执行分发异常", result.status);
+            const ResultStatus status{ResultCode::kInternalError, std::string("执行分发异常: ") + error.what()};
+            PublishUpdate(FailTask(command.jobId, status.message, status, WorkerExecutionFailureReason::kInternal));
+            result.status = status;
             result.failureReason = WorkerExecutionFailureReason::kInternal;
             return result;
         } catch (...) {
-            PublishUpdate(FailTask(command.jobId, "执行分发未知异常"));
-            WriteStatus(ResultCode::kInternalError, "执行分发异常", result.status);
+            const ResultStatus status{ResultCode::kInternalError, "执行分发未知异常"};
+            PublishUpdate(FailTask(command.jobId, status.message, status, WorkerExecutionFailureReason::kInternal));
+            result.status = status;
             result.failureReason = WorkerExecutionFailureReason::kInternal;
             return result;
         }
         if (startResult.status == DispatchStatus::kRejected) {
             const std::string rejectionMessage =
                 startResult.message.empty() ? "Plugin 拒绝启动任务" : startResult.message;
-            PublishUpdate(FailTask(command.jobId, rejectionMessage));
-            WriteStatus(ResultCode::kUnavailable, rejectionMessage, result.status);
+            const ResultStatus status{ResultCode::kUnavailable, rejectionMessage};
+            PublishUpdate(FailTask(command.jobId, rejectionMessage, status, WorkerExecutionFailureReason::kRejected));
+            result.status = status;
             result.failureReason = WorkerExecutionFailureReason::kRejected;
             return result;
         }
-        const std::string message = startResult.status == DispatchStatus::kUncertain ? "任务已绑定，等待原实例确认"
-                                                                                     : "任务已接受";
+        const std::string message =
+            startResult.status == DispatchStatus::kUncertain ? "任务已绑定，等待原实例确认" : "任务已接受";
         {
             std::lock_guard<bthread::Mutex> lock(mutex);
             const auto binding = bindings.find(command.jobId);
@@ -563,6 +696,10 @@ struct TaskService::Impl
     TaskQueryResult GetTask(const TaskQuery& query)
     {
         TaskQueryResult result;
+        if (!IsAccepting()) {
+            WriteStatus(ResultCode::kUnavailable, "Worker stopping", result.status);
+            return result;
+        }
         std::lock_guard<bthread::Mutex> lock(mutex);
         CleanupTerminalNoLock(clockNow());
         const auto binding = bindings.find(query.jobId);
@@ -601,11 +738,11 @@ struct TaskService::Impl
 
     std::optional<PluginExecutionTarget> SelectTarget(const std::string& routeKey)
     {
-        const auto target = plugins.Select(routeKey);
-        if (!target.has_value()) {
+        const auto instance = plugins.SelectInstance(routeKey);
+        if (!instance.has_value()) {
             return std::nullopt;
         }
-        return PluginExecutionTarget{routeKey, target->instanceId, target->rpcEndpoint};
+        return PluginExecutionTarget{routeKey, instance->instanceId, instance->rpcEndpoint, instance->leaseDeadline};
     }
 
     DispatchResult DispatchStartExecution(const PluginExecutionTarget& target, const std::string& jobId,
@@ -625,8 +762,17 @@ struct TaskService::Impl
     QueryResult DispatchGetExecution(const PluginExecutionTarget& target, const std::string& jobId)
     {
         const worker::PluginTarget pluginTarget{target.instanceId, target.rpcEndpoint};
-        const PluginQueryResult plugin = plugins.GetExecution(pluginTarget, jobId);
         QueryResult result;
+        PluginQueryResult plugin;
+        try {
+            plugin = plugins.GetExecution(pluginTarget, jobId);
+        } catch (const std::exception& error) {
+            ERRLOG("查询 Plugin Execution 异常: job_id=%s error=%s", jobId.c_str(), error.what());
+            return result;
+        } catch (...) {
+            ERRLOG("查询 Plugin Execution 发生未知异常: job_id=%s", jobId.c_str());
+            return result;
+        }
         if (!plugin.rpcSucceeded) {
             return result;
         }
@@ -675,16 +821,12 @@ struct TaskService::Impl
         while (impl->running.load(std::memory_order_acquire)) {
             impl->PollOnceImpl(true);
             std::unique_lock<bthread::Mutex> lock(impl->waitMutex);
-            impl->waitCondition.wait_for(lock,
-                                         static_cast<int64_t>(impl->options.pollInterval.count()) * 1000);
+            impl->waitCondition.wait_for(lock, static_cast<int64_t>(impl->options.pollInterval.count()) * 1000);
         }
         return nullptr;
     }
 
-    void PollOnce()
-    {
-        PollOnceImpl(false);
-    }
+    void PollOnce() { PollOnceImpl(false); }
 
     void PollOnceImpl(bool stopAware)
     {
@@ -695,7 +837,7 @@ struct TaskService::Impl
                 if (binding.second.snapshot.phase == BindingPhase::kQuerying) {
                     PollTarget pollTarget{binding.first,
                                           {binding.second.snapshot.routeKey, binding.second.snapshot.instanceId,
-                                           binding.second.snapshot.rpcEndpoint}};
+                                           binding.second.snapshot.rpcEndpoint, binding.second.snapshot.leaseDeadline}};
                     bindingsByInstance[pollTarget.target.instanceId].push_back(std::move(pollTarget));
                 }
             }
@@ -723,8 +865,7 @@ struct TaskService::Impl
             if (stopAware && !running.load(std::memory_order_acquire)) {
                 break;
             }
-            const std::size_t windowEnd =
-                std::min(selectedTargets.size(), windowStart + options.maxConcurrentPolls);
+            const std::size_t windowEnd = std::min(selectedTargets.size(), windowStart + options.maxConcurrentPolls);
             std::vector<PollContext> contexts(windowEnd - windowStart);
             std::vector<bthread_t> bthreads(windowEnd - windowStart);
             std::vector<bool> started(windowEnd - windowStart, false);
@@ -786,15 +927,15 @@ struct TaskService::Impl
             const auto binding = bindings.find(jobId);
             if (binding != bindings.end() && binding->second.snapshot.phase == BindingPhase::kQuerying) {
                 ++binding->second.snapshot.consecutiveQueryFailures;
-                reachedThreshold =
-                    binding->second.snapshot.consecutiveQueryFailures >= options.queryFailureThreshold;
+                reachedThreshold = binding->second.snapshot.consecutiveQueryFailures >= options.queryFailureThreshold;
             }
         }
         if (!reachedThreshold) {
             return;
         }
         // 驱逐不健康实例
-        plugins.Evict(target.instanceId, worker::PluginRemovalReason::kExecutionQueryFailed);
+        plugins.Evict({target.instanceId, target.rpcEndpoint, target.leaseDeadline},
+                      worker::PluginRemovalReason::kExecutionQueryFailed);
         PublishUpdate(FailTask(jobId, "查询 Plugin Execution 连续失败"));
     }
 
@@ -808,12 +949,11 @@ struct TaskService::Impl
         OwnedBinding& ownedBinding = binding->second;
         BindingSnapshot& current = ownedBinding.snapshot;
         const TaskExecutionState nextState = queryResult.state;
-        const bool validTransition =
-            current.state == TaskExecutionState::kPending
-                ? nextState == TaskExecutionState::kPending || nextState == TaskExecutionState::kRunning ||
-                      IsTerminal(nextState)
-                : current.state == TaskExecutionState::kRunning &&
-                      (nextState == TaskExecutionState::kRunning || IsTerminal(nextState));
+        const bool validTransition = current.state == TaskExecutionState::kPending
+                                         ? nextState == TaskExecutionState::kPending ||
+                                               nextState == TaskExecutionState::kRunning || IsTerminal(nextState)
+                                         : current.state == TaskExecutionState::kRunning &&
+                                               (nextState == TaskExecutionState::kRunning || IsTerminal(nextState));
         if (!validTransition || queryResult.progressPercent > 100 ||
             queryResult.progressPercent < current.progressPercent ||
             (nextState == TaskExecutionState::kFailed && queryResult.errorMessage.empty())) {
@@ -849,7 +989,9 @@ struct TaskService::Impl
         return update;
     }
 
-    BindingUpdate FailTask(const std::string& jobId, const std::string& errorMessage)
+    BindingUpdate FailTask(const std::string& jobId, const std::string& errorMessage,
+                           std::optional<ResultStatus> startStatus = std::nullopt,
+                           WorkerExecutionFailureReason startFailureReason = WorkerExecutionFailureReason::kRejected)
     {
         std::unique_lock<bthread::Mutex> lock(mutex);
         const auto binding = bindings.find(jobId);
@@ -864,8 +1006,8 @@ struct TaskService::Impl
         current.result.clear();
         current.errorMessage = errorMessage;
         if (completedDispatch) {
-            WriteStatus(ResultCode::kUnavailable, errorMessage, current.startStatus);
-            current.startFailureReason = WorkerExecutionFailureReason::kRejected;
+            current.startStatus = startStatus.value_or(ResultStatus{ResultCode::kUnavailable, errorMessage});
+            current.startFailureReason = startFailureReason;
         }
         WorkerTaskEvent event{current.jobId,  current.state,        current.progressPercent,
                               current.result, current.errorMessage, current.nextEventRevision++};
@@ -878,24 +1020,6 @@ struct TaskService::Impl
             bindingCondition.notify_all();
         }
         return update;
-    }
-
-    void FailReservation(const std::string& jobId, const ResultStatus& status,
-                         WorkerExecutionFailureReason failureReason)
-    {
-        std::lock_guard<bthread::Mutex> lock(mutex);
-        const auto binding = bindings.find(jobId);
-        if (binding == bindings.end() || binding->second.snapshot.phase != BindingPhase::kDispatching) {
-            return;
-        }
-        binding->second.snapshot.phase = BindingPhase::kTerminal;
-        binding->second.snapshot.state = TaskExecutionState::kFailed;
-        binding->second.snapshot.progressPercent = 100;
-        binding->second.snapshot.startStatus = status;
-        binding->second.snapshot.startFailureReason = failureReason;
-        binding->second.terminalAt = clockNow();
-        terminalOrder.push_back(jobId);
-        bindingCondition.notify_all();
     }
 
     void PublishUpdate(BindingUpdate update)
@@ -926,7 +1050,8 @@ struct TaskService::Impl
                 break;
             }
             totalResultBytes -= binding->second.resultBytes;
-            bindings.erase(binding);
+            binding->second.snapshot.result.clear();
+            binding->second.resultBytes = 0;
             terminalOrder.pop_front();
             ++removedCount;
         }
@@ -976,6 +1101,11 @@ TaskStartResult TaskService::StartTask(const TaskStartCommand& command)
 TaskQueryResult TaskService::GetTask(const TaskQuery& query)
 {
     return m_impl->GetTask(query);
+}
+
+TaskServiceState TaskService::GetState() const
+{
+    return m_impl->state.load();
 }
 
 LoadSnapshot TaskService::CaptureLoadSnapshot() const

@@ -81,3 +81,7 @@
 - PluginRuntime 原实现将已出队等待 Permit 的异步任务移出 `queue`，却未保留待运行计数，导致其逃逸 `maxRunning + maxQueued` 容量门禁。
 - PluginRuntime 的无返回值 `AcquirePermit()` 在 Stop 唤醒后未取得 Permit 也继续执行；Stop 同时直接清空 queue，使已接纳记录永久停在 PENDING。
 - `GetExecution` 已用 OK status 表示“记录存在”并把执行失败原因放在 status.message；PluginClient 仅在 NOT_FOUND 时复制 message，因而丢弃 FOUND/FAILED 原因。
+- PluginDirectory 的能力和 plugin_id 兼容索引既非权威又会在多实例删除时误清；C02 删除这些索引，所有路由均由 Descriptor 的 kind + plugin_id 生成。
+- TaskService 原终态清理会直接擦除 binding，导致幂等键和首次 Start 响应随 retention/数量/字节清理一同丢失；现仅清理结果正文并保留最小终态。
+- TaskService 原 Stop 直接 swap 全部 binding，既不发布 `Worker stopping` 终态，也无法等待分发 owner/同步容量退出；C02 改为先发布事件、再释放 Permit 并等待排空。
+- 按 instance_id 重新查找后驱逐会误删同名重注册实例；Task 绑定现保存选中时的 endpoint 与 leaseDeadline，并用完整租约令牌精确驱逐。

@@ -4,7 +4,7 @@
 |---|---|---|---|---|---|---|---|---|
 | C00 | ACCEPTED | 346fd6c914f7055a0e8629d2cae52a14971cf15b | c5d87b2935b62b62dcb045ae6f88a6531b4ef83f | 49/49 | 49/49 | PASS | PASS | checker 6/6；修复测试端口自碰撞；实现提交已固化 |
 | C01 | ACCEPTED | c14651abae3c58e464af5abd0ce82cf242ce10f2 | 3e51daf | 49/49 | 49/49 | PASS | PASS | RAII Permit、Stop 终态收敛、异常归一化、失败原因贯通 |
-| C02 | TODO | - | - | - | - | - | - | Worker Plugin/Task 正确性 |
+| C02 | DONE | 8a894bd | - | 49/49 | 49/49 | PASS | PASS | Descriptor 路由、single-flight、异常收敛、Stop 终态、租约精确驱逐 |
 | C03 | TODO | - | - | - | - | - | - | MasterSession 停机闭环 |
 | C04 | TODO | - | - | - | - | - | - | Master 类型、Job 与调用链 |
 | C05 | TODO | - | - | - | - | - | - | RuntimeDb 权威投影 |

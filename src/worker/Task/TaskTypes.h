@@ -39,6 +39,17 @@ enum class TaskExecutionState
 };
 
 /**
+ * @brief TaskService 生命周期状态
+ */
+enum class TaskServiceState
+{
+    kCreated,
+    kRunning,
+    kStopping,
+    kStopped,
+};
+
+/**
  * @brief 内部操作结果码，与 dcp::v1::OperationCode 一一对应
  */
 enum class ResultCode
@@ -180,16 +191,16 @@ struct TaskCalculateResult
  */
 struct TaskServiceOptions
 {
-    std::size_t maxTasks = 4;                              ///< Worker 共享 Task 容量
-    std::chrono::milliseconds pollInterval{200};           ///< 后台轮询间隔
-    std::size_t maxConcurrentPolls = 4;                    ///< 固定状态查询并发窗口
-    std::size_t maxPollsPerCycle = 256;                    ///< 单轮最大查询任务数
-    std::uint32_t queryFailureThreshold = 2;               ///< 连续查询失败阈值
-    std::chrono::milliseconds terminalRetention{600000};   ///< 终态任务保留时间
-    std::size_t maxTerminalTasks = 1000;                   ///< 终态任务数量上限
-    std::size_t maxResultBytesPerTask = 1024 * 1024;       ///< 单任务结果字节上限
-    std::size_t maxTotalResultBytes = 16 * 1024 * 1024;    ///< 全部保留结果字节预算
-    std::size_t cleanupBatchSize = 64;                     ///< 单次最多清理的终态任务数
+    std::size_t maxTasks = 4;                             ///< Worker 共享 Task 容量
+    std::chrono::milliseconds pollInterval{200};          ///< 后台轮询间隔
+    std::size_t maxConcurrentPolls = 4;                   ///< 固定状态查询并发窗口
+    std::size_t maxPollsPerCycle = 256;                   ///< 单轮最大查询任务数
+    std::uint32_t queryFailureThreshold = 2;              ///< 连续查询失败阈值
+    std::chrono::milliseconds terminalRetention{600000};  ///< 终态任务保留时间
+    std::size_t maxTerminalTasks = 1000;                  ///< 终态任务数量上限
+    std::size_t maxResultBytesPerTask = 1024 * 1024;      ///< 单任务结果字节上限
+    std::size_t maxTotalResultBytes = 16 * 1024 * 1024;   ///< 全部保留结果字节预算
+    std::size_t cleanupBatchSize = 64;                    ///< 单次最多清理的终态任务数
 };
 
 }  // namespace dcp

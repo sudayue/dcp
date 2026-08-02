@@ -79,11 +79,22 @@ TEST(PluginDirectoryTest, RegisterConflictSameEndpoint)
     EXPECT_EQ(RegisterStatus::kConflict, result.status);
 }
 
-TEST(PluginDirectoryTest, RenewSucceedsForLiveInstance)
+TEST(PluginDirectoryTest, RegisterRejectsDifferentStaticIdentityForSamePluginId)
 {
     PluginDirectory directory;
     ASSERT_EQ(RegisterStatus::kRegistered,
-              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+              directory.Register(MakeCommand("host-instance", "127.0.0.1:9001", 1001)).status);
+
+    const RegisterResult result =
+        directory.Register(MakeCommand("model-instance", "127.0.0.1:9002", 1001, worker::PluginKind::kModel));
+
+    EXPECT_EQ(RegisterStatus::kConflict, result.status);
+}
+
+TEST(PluginDirectoryTest, RenewSucceedsForLiveInstance)
+{
+    PluginDirectory directory;
+    ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
 
     EXPECT_TRUE(directory.Renew("instance-a"));
 }
@@ -97,8 +108,7 @@ TEST(PluginDirectoryTest, RenewFailsForUnknownInstance)
 TEST(PluginDirectoryTest, UnregisterSucceedsAndReturnsRemoved)
 {
     PluginDirectory directory;
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
 
     auto removed = directory.Unregister("instance-a", worker::PluginRemovalReason::kExplicitUnregister);
     ASSERT_TRUE(removed.has_value());
@@ -117,8 +127,7 @@ TEST(PluginDirectoryTest, UnregisterFailsForUnknownInstance)
 TEST(PluginDirectoryTest, EvictWithMatchingToken)
 {
     PluginDirectory directory;
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
 
     auto instance = directory.Find("instance-a");
     ASSERT_TRUE(instance.has_value());
@@ -134,8 +143,7 @@ TEST(PluginDirectoryTest, EvictWithMatchingToken)
 TEST(PluginDirectoryTest, EvictWithMismatchingTokenFails)
 {
     PluginDirectory directory;
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
 
     worker::PluginLeaseToken badToken{"instance-a", "127.0.0.1:9999", worker::TimePoint{}};
     auto removed = directory.Evict(badToken, worker::PluginRemovalReason::kHealthCheckFailed);
@@ -146,8 +154,7 @@ TEST(PluginDirectoryTest, EvictWithMismatchingTokenFails)
 TEST(PluginDirectoryTest, RecordHealthSuccessResetsFailures)
 {
     PluginDirectory directory;
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
 
     auto instance = directory.Find("instance-a");
     ASSERT_TRUE(instance.has_value());
@@ -159,8 +166,7 @@ TEST(PluginDirectoryTest, RecordHealthSuccessResetsFailures)
 TEST(PluginDirectoryTest, RecordHealthFailureRemovesAtThreshold)
 {
     PluginDirectory directory;
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
 
     auto instance = directory.Find("instance-a");
     ASSERT_TRUE(instance.has_value());
@@ -181,10 +187,8 @@ TEST(PluginDirectoryTest, RecordHealthFailureRemovesAtThreshold)
 TEST(PluginDirectoryTest, SelectRoundRobin)
 {
     PluginDirectory directory;
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              directory.Register(MakeCommand("instance-b", "127.0.0.1:9002")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(MakeCommand("instance-b", "127.0.0.1:9002")).status);
 
     auto first = directory.Select("host/1001");
     auto second = directory.Select("host/1001");
@@ -206,8 +210,7 @@ TEST(PluginDirectoryTest, CaptureGenerationTracking)
     EXPECT_EQ(0U, emptyProjection.generation);
     EXPECT_TRUE(emptyProjection.plugins.empty());
 
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
     const auto afterRegister = directory.Capture();
     EXPECT_GT(afterRegister.generation, emptyProjection.generation);
     EXPECT_EQ(1U, afterRegister.plugins.size());
@@ -221,10 +224,8 @@ TEST(PluginDirectoryTest, CaptureGenerationTracking)
 TEST(PluginDirectoryTest, ClearReturnsAllRemoved)
 {
     PluginDirectory directory;
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              directory.Register(MakeCommand("instance-b", "127.0.0.1:9002")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(MakeCommand("instance-b", "127.0.0.1:9002")).status);
 
     auto removed = directory.Clear(worker::PluginRemovalReason::kWorkerStopping);
     EXPECT_EQ(2U, removed.size());
@@ -242,8 +243,7 @@ TEST(PluginDirectoryTest, ExpiredInstanceIsAbsentFromCountAndSelect)
     options.clockNow = [&currentTime]() { return currentTime; };
     PluginDirectory directory(std::move(options));
 
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
 
     currentTime += std::chrono::milliseconds(11);
 

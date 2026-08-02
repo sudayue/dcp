@@ -56,6 +56,8 @@ public:
     TaskStartResult StartTask(const TaskStartCommand& command);
     /** @brief 查询 Worker 保存的异步 Task 状态 */
     TaskQueryResult GetTask(const TaskQuery& query);
+    /** @brief 返回服务生命周期状态 */
+    TaskServiceState GetState() const;
 
     // ----- 负载上报 -----
 

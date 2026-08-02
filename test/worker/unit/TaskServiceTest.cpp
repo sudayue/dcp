@@ -432,7 +432,7 @@ TEST(TaskServiceCoordinatorTest, SameJobDifferentPayloadReturnsConflict)
 
     // 同 jobId 不同 payload → 冲突
     const TaskStartResult conflictResult = taskService.StartTask({"job-conflict", "host/1001", R"({"b":2})"});
-    EXPECT_EQ(ResultCode::kAlreadyExists, conflictResult.status.code);
+    EXPECT_EQ(ResultCode::kInvalidArgument, conflictResult.status.code);
     EXPECT_EQ(WorkerExecutionFailureReason::kRejected, conflictResult.failureReason);
 }
 
@@ -488,6 +488,8 @@ TEST(TaskServiceCoordinatorTest, StopReleasesAllActivePermits)
     TaskServiceOptions taskOptions;
     taskOptions.maxTasks = 2;
     TaskService taskService(taskOptions, service);
+    std::vector<WorkerTaskEvent> events;
+    taskService.SetTaskEventCallback([&events](const WorkerTaskEvent& event) { events.push_back(event); });
     for (int index = 0; index < 2; ++index) {
         const TaskStartResult result = taskService.StartTask({"job-stop-" + std::to_string(index), "host/1001", "{}"});
         ASSERT_EQ(WorkerExecutionFailureReason::kNone, result.failureReason);
@@ -496,6 +498,13 @@ TEST(TaskServiceCoordinatorTest, StopReleasesAllActivePermits)
     taskService.Stop();
 
     EXPECT_EQ(0U, taskService.ActiveTaskCount());
+    EXPECT_EQ(TaskServiceState::kStopped, taskService.GetState());
+    ASSERT_EQ(2U, events.size());
+    for (const auto& event : events) {
+        EXPECT_EQ(TaskExecutionState::kFailed, event.state);
+        EXPECT_EQ("Worker stopping", event.errorMessage);
+    }
+    EXPECT_EQ(ResultCode::kUnavailable, taskService.StartTask({"job-after-stop", "host/1001", "{}"}).status.code);
 }
 
 TEST(TaskServiceCoordinatorTest, InvalidArgumentsRejected)

@@ -107,22 +107,17 @@ bool PluginService::Unregister(std::string_view instanceId)
     if (!removed.has_value()) {
         return false;
     }
-    m_client.RemoveChannel(removed->instance.instanceId);
+    m_client.RemoveChannel(removed->instance.rpcEndpoint);
     HandleRemoval(*removed);
     NotifyAlgorithmsChanged();
     return true;
 }
 
-PluginCalculationResult PluginService::Calculate(std::string_view routeKey, std::string_view payloadJson)
+PluginCalculationResult PluginService::Calculate(const worker::PluginTarget& target, std::string_view payloadJson)
 {
-    auto target = m_directory.Select(routeKey);
-    if (!target.has_value()) {
-        return {PluginRpcStatus::kRejected, {}, "route_key 无可用实例: " + std::string(routeKey)};
-    }
-
-    PluginCalculationResult result = m_client.Calculate(*target, payloadJson);
+    PluginCalculationResult result = m_client.Calculate(target, payloadJson);
     worker::PluginLeaseToken token;
-    auto instance = m_directory.Find(target->instanceId);
+    auto instance = m_directory.Find(target.instanceId);
     if (instance.has_value()) {
         token = {instance->instanceId, instance->rpcEndpoint, instance->leaseDeadline};
         if (result.status == PluginRpcStatus::kSucceeded) {
@@ -132,30 +127,26 @@ PluginCalculationResult PluginService::Calculate(std::string_view routeKey, std:
     return result;
 }
 
-PluginStartResult PluginService::StartExecution(const worker::PluginTarget& target,
-                                                std::string_view executionId,
+PluginStartResult PluginService::StartExecution(const worker::PluginTarget& target, std::string_view executionId,
                                                 std::string_view payloadJson)
 {
     PluginStartResult result = m_client.Start(target, executionId, payloadJson);
     if (result.rpcSucceeded) {
         auto instance = m_directory.Find(target.instanceId);
         if (instance.has_value()) {
-            m_directory.RecordHealthSuccess({instance->instanceId, instance->rpcEndpoint,
-                                             instance->leaseDeadline});
+            m_directory.RecordHealthSuccess({instance->instanceId, instance->rpcEndpoint, instance->leaseDeadline});
         }
     }
     return result;
 }
 
-PluginQueryResult PluginService::GetExecution(const worker::PluginTarget& target,
-                                              std::string_view executionId)
+PluginQueryResult PluginService::GetExecution(const worker::PluginTarget& target, std::string_view executionId)
 {
     PluginQueryResult result = m_client.Query(target, executionId);
     if (result.rpcSucceeded) {
         auto instance = m_directory.Find(target.instanceId);
         if (instance.has_value()) {
-            m_directory.RecordHealthSuccess({instance->instanceId, instance->rpcEndpoint,
-                                             instance->leaseDeadline});
+            m_directory.RecordHealthSuccess({instance->instanceId, instance->rpcEndpoint, instance->leaseDeadline});
         }
     }
     return result;
@@ -166,22 +157,22 @@ std::optional<worker::PluginTarget> PluginService::Select(std::string_view route
     return m_directory.Select(routeKey);
 }
 
+std::optional<worker::PluginInstance> PluginService::SelectInstance(std::string_view routeKey)
+{
+    return m_directory.SelectInstance(routeKey);
+}
+
 worker::PluginProjection PluginService::CaptureProjection()
 {
     return m_directory.Capture();
 }
 
-std::optional<worker::PluginRemoved> PluginService::Evict(std::string_view instanceId,
+std::optional<worker::PluginRemoved> PluginService::Evict(const worker::PluginLeaseToken& expected,
                                                           worker::PluginRemovalReason reason)
 {
-    auto instance = m_directory.Find(instanceId);
-    if (!instance.has_value()) {
-        return std::nullopt;
-    }
-    worker::PluginLeaseToken token{instance->instanceId, instance->rpcEndpoint, instance->leaseDeadline};
-    auto removed = m_directory.Evict(token, reason);
+    auto removed = m_directory.Evict(expected, reason);
     if (removed.has_value()) {
-        m_client.RemoveChannel(removed->instance.instanceId);
+        m_client.RemoveChannel(removed->instance.rpcEndpoint);
         HandleRemoval(*removed);
         NotifyAlgorithmsChanged();
     }
@@ -208,16 +199,6 @@ PluginServiceState PluginService::GetState() const
 std::size_t PluginService::PluginCount() const
 {
     return m_directory.Count();
-}
-
-std::optional<std::string> PluginService::FindRouteKeyByFunction(std::string_view function) const
-{
-    return m_directory.FindRouteKeyByFunction(function);
-}
-
-std::optional<std::string> PluginService::ResolveModelRouteKey(std::int64_t pluginId) const
-{
-    return m_directory.ResolveModelRouteKey(pluginId);
 }
 
 void* PluginService::HealthRoutine(void* arg)
@@ -267,7 +248,7 @@ void PluginService::ProbeTarget(const worker::PluginLeaseToken& token)
     }
     auto removed = m_directory.RecordHealthFailure(token, m_options.failureThreshold);
     if (removed.has_value()) {
-        m_client.RemoveChannel(removed->instance.instanceId);
+        m_client.RemoveChannel(removed->instance.rpcEndpoint);
         HandleRemoval(*removed);
         NotifyAlgorithmsChanged();
     }

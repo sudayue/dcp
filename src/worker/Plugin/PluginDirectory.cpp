@@ -106,8 +106,8 @@ RegisterResult PluginDirectory::Register(const worker::RegisterPluginCommand& co
         }
     }
 
-    if (HasDescriptorConflict(routeKey, command.descriptor)) {
-        return {RegisterStatus::kConflict, "同一 route_key 的实例描述不一致", {}};
+    if (HasDescriptorConflict(command.descriptor)) {
+        return {RegisterStatus::kConflict, "同一 plugin_id 的静态身份或合约不一致", {}};
     }
 
     worker::PluginInstance instance;
@@ -121,8 +121,8 @@ RegisterResult PluginDirectory::Register(const worker::RegisterPluginCommand& co
 
     AddInstanceLocked(instance);
     ++m_generation;
-    INFOLOG("Plugin 实例已注册: route_key=%s instance_id=%s endpoint=%s", routeKey.c_str(),
-            instance.instanceId.c_str(), instance.rpcEndpoint.c_str());
+    INFOLOG("Plugin 实例已注册: route_key=%s instance_id=%s endpoint=%s", routeKey.c_str(), instance.instanceId.c_str(),
+            instance.rpcEndpoint.c_str());
     return {RegisterStatus::kRegistered, "注册成功", std::move(instance)};
 }
 
@@ -141,7 +141,7 @@ bool PluginDirectory::Renew(std::string_view instanceId)
 }
 
 std::optional<worker::PluginRemoved> PluginDirectory::Unregister(std::string_view instanceId,
-                                                                  worker::PluginRemovalReason reason)
+                                                                 worker::PluginRemovalReason reason)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto instanceIterator = m_instances.find(std::string(instanceId));
@@ -157,7 +157,7 @@ std::optional<worker::PluginRemoved> PluginDirectory::Unregister(std::string_vie
 }
 
 std::optional<worker::PluginRemoved> PluginDirectory::Evict(const worker::PluginLeaseToken& expected,
-                                                             worker::PluginRemovalReason reason)
+                                                            worker::PluginRemovalReason reason)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto instanceIterator = m_instances.find(expected.instanceId);
@@ -183,8 +183,8 @@ bool PluginDirectory::RecordHealthSuccess(const worker::PluginLeaseToken& expect
     return true;
 }
 
-std::optional<worker::PluginRemoved> PluginDirectory::RecordHealthFailure(
-    const worker::PluginLeaseToken& expected, std::uint32_t threshold)
+std::optional<worker::PluginRemoved> PluginDirectory::RecordHealthFailure(const worker::PluginLeaseToken& expected,
+                                                                          std::uint32_t threshold)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto instanceIterator = m_instances.find(expected.instanceId);
@@ -204,6 +204,15 @@ std::optional<worker::PluginRemoved> PluginDirectory::RecordHealthFailure(
 }
 
 std::optional<worker::PluginTarget> PluginDirectory::Select(std::string_view routeKey)
+{
+    const auto instance = SelectInstance(routeKey);
+    if (!instance.has_value()) {
+        return std::nullopt;
+    }
+    return worker::PluginTarget{instance->instanceId, instance->rpcEndpoint};
+}
+
+std::optional<worker::PluginInstance> PluginDirectory::SelectInstance(std::string_view routeKey)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = Now();
@@ -231,7 +240,7 @@ std::optional<worker::PluginTarget> PluginDirectory::Select(std::string_view rou
     ++cursor;
 
     const auto& selectedInstance = m_instances.at(selectedId);
-    return worker::PluginTarget{selectedInstance.instanceId, selectedInstance.rpcEndpoint};
+    return selectedInstance;
 }
 
 std::optional<worker::PluginInstance> PluginDirectory::Find(std::string_view instanceId) const
@@ -287,47 +296,17 @@ std::vector<worker::PluginRemoved> PluginDirectory::Clear(worker::PluginRemovalR
     m_endpointToInstance.clear();
     m_routeToInstances.clear();
     m_routeCursor.clear();
-    m_funcToRoute.clear();
-    m_pluginIdToRoute.clear();
     ++m_generation;
     return removed;
-}
-
-std::optional<std::string> PluginDirectory::FindRouteKeyByFunction(std::string_view function) const
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto functionIterator = m_funcToRoute.find(std::string(function));
-    if (functionIterator == m_funcToRoute.end()) {
-        return std::nullopt;
-    }
-    const auto routeIterator = m_routeToInstances.find(functionIterator->second);
-    if (routeIterator == m_routeToInstances.end() || routeIterator->second.empty()) {
-        return std::nullopt;
-    }
-    return functionIterator->second;
-}
-
-std::optional<std::string> PluginDirectory::ResolveModelRouteKey(std::int64_t pluginId) const
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto pluginIterator = m_pluginIdToRoute.find(pluginId);
-    if (pluginIterator == m_pluginIdToRoute.end()) {
-        return std::nullopt;
-    }
-    const auto routeIterator = m_routeToInstances.find(pluginIterator->second);
-    if (routeIterator == m_routeToInstances.end() || routeIterator->second.empty()) {
-        return std::nullopt;
-    }
-    return pluginIterator->second;
 }
 
 std::size_t PluginDirectory::Count() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = Now();
-    return static_cast<std::size_t>(
-        std::count_if(m_instances.begin(), m_instances.end(),
-                      [&now](const auto& entry) { return entry.second.leaseDeadline > now; }));
+    return static_cast<std::size_t>(std::count_if(m_instances.begin(), m_instances.end(), [&now](const auto& entry) {
+        return entry.second.leaseDeadline > now;
+    }));
 }
 
 void PluginDirectory::RemoveExpiredLocked(worker::TimePoint now)
@@ -349,12 +328,6 @@ void PluginDirectory::AddInstanceLocked(const worker::PluginInstance& instance)
     m_instances.emplace(instance.instanceId, instance);
     m_endpointToInstance[instance.rpcEndpoint] = instance.instanceId;
     m_routeToInstances[routeKey].push_back(instance.instanceId);
-    if (instance.descriptor.pluginId > 0) {
-        m_pluginIdToRoute[instance.descriptor.pluginId] = routeKey;
-    }
-    for (const auto& capability : instance.descriptor.capabilities) {
-        m_funcToRoute[capability] = routeKey;
-    }
 }
 
 void PluginDirectory::RemoveInstanceLocked(const std::string& instanceId)
@@ -378,36 +351,25 @@ void PluginDirectory::RemoveInstanceLocked(const std::string& instanceId)
         }
     }
 
-    for (const auto& capability : instance.descriptor.capabilities) {
-        m_funcToRoute.erase(capability);
-    }
-    m_pluginIdToRoute.erase(instance.descriptor.pluginId);
-
     m_instances.erase(instanceIterator);
 }
 
-bool PluginDirectory::MatchesToken(const worker::PluginInstance& instance,
-                                   const worker::PluginLeaseToken& token) const
+bool PluginDirectory::MatchesToken(const worker::PluginInstance& instance, const worker::PluginLeaseToken& token) const
 {
     return instance.instanceId == token.instanceId && instance.rpcEndpoint == token.rpcEndpoint &&
            instance.leaseDeadline == token.leaseDeadline;
 }
 
-bool PluginDirectory::HasDescriptorConflict(const std::string& routeKey,
-                                            const worker::PluginDescriptor& descriptor) const
+bool PluginDirectory::HasDescriptorConflict(const worker::PluginDescriptor& descriptor) const
 {
-    const auto routeIterator = m_routeToInstances.find(routeKey);
-    if (routeIterator == m_routeToInstances.end()) {
-        return false;
-    }
     const auto now = Now();
-    for (const auto& instanceId : routeIterator->second) {
-        const auto instanceIterator = m_instances.find(instanceId);
-        if (instanceIterator == m_instances.end() || instanceIterator->second.leaseDeadline <= now) {
+    for (const auto& [instanceId, instance] : m_instances) {
+        (void)instanceId;
+        if (instance.leaseDeadline <= now || instance.descriptor.pluginId != descriptor.pluginId) {
             continue;
         }
-        const auto& existingDescriptor = instanceIterator->second.descriptor;
-        return existingDescriptor.pluginId != descriptor.pluginId ||
+        const auto& existingDescriptor = instance.descriptor;
+        return existingDescriptor.kind != descriptor.kind ||
                existingDescriptor.contractDigest != descriptor.contractDigest ||
                existingDescriptor.modelInfoJson != descriptor.modelInfoJson ||
                existingDescriptor.capabilities != descriptor.capabilities;
@@ -418,8 +380,7 @@ bool PluginDirectory::HasDescriptorConflict(const std::string& routeKey,
 bool PluginDirectory::IsSameCommand(const worker::PluginInstance& instance,
                                     const worker::RegisterPluginCommand& command) const
 {
-    return instance.rpcEndpoint == command.rpcEndpoint &&
-           instance.descriptor.pluginId == command.descriptor.pluginId &&
+    return instance.rpcEndpoint == command.rpcEndpoint && instance.descriptor.pluginId == command.descriptor.pluginId &&
            instance.descriptor.kind == command.descriptor.kind &&
            instance.descriptor.contractDigest == command.descriptor.contractDigest &&
            instance.descriptor.modelInfoJson == command.descriptor.modelInfoJson &&
