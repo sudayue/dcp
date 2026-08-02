@@ -55,3 +55,4 @@
 - C03 补充整改业务提交 `a387395`、验收提交 `f42799d`；Release 全量 49/49 复核通过；C03 验收记录 End HEAD 已更新为补充提交；C04 保持 pending 等待用户指示。
 - C03 第二轮审查：无界终态队列不符合规格，改为硬上限 + WorkerApp 容量归一化（≥ maxTasks + maxTerminalTasks），并补 TaskService.Stop 多终态集成用例。
 - C03 第二轮补充：TerminalEventsAdmittedBeyondQueueCapacity 替换为硬上限+驱逐优先级用例（先 RED 后 GREEN），新增 TaskService.Stop 产生 8 终态且容量恰为 8 的集成用例；WorkerApp 归一化 eventQueueCapacity ≥ maxTasks + maxTerminalTasks；MasterSessionTest 18/18，Debug/Release 全量各 49/49，Scope/Tree PASS，业务提交 `35c94e4`。
+- C03 第三轮补充：实现停机终态保留区（terminalEventReserve ≥ maxTasks，WorkerApp 归一化）、PrepareStop/Stop 两阶段停机（事件线程在 producersDone 前不因空队列退出）、Publish 返回 PublishAdmission 并对 Rejected 记 WARN；新增保留区积压与并发停机压力用例，MasterSessionTest 20/20，Debug/Release 全量各 49/49，业务提交 `444d964`。
