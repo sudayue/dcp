@@ -98,7 +98,7 @@ public:
                    dcp::v1::StartTaskResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        Capture({}, request->payload_json());
+        Capture(request->route_key(), request->payload_json());
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
         response->mutable_status()->set_message("任务已接受");
         ReportSucceeded(*request);
@@ -116,7 +116,7 @@ public:
                        dcp::v1::CalculateTaskResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        Capture({}, request->payload_json());
+        Capture(request->route_key(), request->payload_json());
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
         response->mutable_status()->set_message("计算成功");
         (*response->mutable_result()->mutable_fields())["accepted"].set_bool_value(true);

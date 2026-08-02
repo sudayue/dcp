@@ -23,7 +23,7 @@ void ExpectStatus(const dcp::v1::OperationStatus& status, dcp::v1::OperationCode
     EXPECT_EQ(message, status.message());
 }
 
-TEST(TaskRpcTest, StartTaskWithoutRouteReturnsStructuredNotFound)
+TEST(TaskRpcTest, StartTaskWithUnregisteredRouteReturnsStructuredNotFound)
 {
     PluginDirectory directory;
     PluginClient client;
@@ -35,17 +35,18 @@ TEST(TaskRpcTest, StartTaskWithoutRouteReturnsStructuredNotFound)
     rpc.SetReady(true);
     dcp::v1::StartTaskRequest request;
     request.set_job_id("job-1");
+    request.set_route_key("model/7");
     request.set_payload_json("{}");
     request.set_expected_worker_instance_id("worker-instance-a");
     dcp::v1::StartTaskResponse response;
 
     rpc.StartTask(nullptr, &request, &response, nullptr);
 
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, response.status().code());
     EXPECT_EQ(dcp::v1::WORKER_FAILURE_REASON_REJECTED, response.failure_reason());
 }
 
-TEST(TaskRpcTest, CalculateTaskWithoutRouteReturnsStructuredNotFound)
+TEST(TaskRpcTest, CalculateTaskWithUnregisteredRouteReturnsStructuredNotFound)
 {
     PluginDirectory directory;
     PluginClient client;
@@ -56,13 +57,14 @@ TEST(TaskRpcTest, CalculateTaskWithoutRouteReturnsStructuredNotFound)
     TaskRpc rpc(&taskService, "worker-instance-a");
     rpc.SetReady(true);
     dcp::v1::CalculateTaskRequest request;
+    request.set_route_key("model/7");
     request.set_payload_json("{}");
     request.set_expected_worker_instance_id("worker-instance-a");
     dcp::v1::CalculateTaskResponse response;
 
     rpc.CalculateTask(nullptr, &request, &response, nullptr);
 
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, response.status().code());
     EXPECT_EQ(dcp::v1::WORKER_FAILURE_REASON_REJECTED, response.failure_reason());
 }
 

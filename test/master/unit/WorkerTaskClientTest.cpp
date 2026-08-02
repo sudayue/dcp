@@ -49,6 +49,7 @@ TEST_F(WorkerTaskClientTest, MapsStartAndCalculateRequestsAndResponses)
     EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, startResult.code);
     EXPECT_EQ("start-result", startResult.message);
     EXPECT_EQ("job-a", m_server.lastJobId);
+    EXPECT_EQ("model/7", m_server.lastRouteKey);
     EXPECT_EQ("instance-a", m_server.lastExpectedWorkerInstanceId);
 
     const RouteCalculationDispatchResult calculationResult =
@@ -56,6 +57,7 @@ TEST_F(WorkerTaskClientTest, MapsStartAndCalculateRequestsAndResponses)
     EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, calculationResult.code);
     EXPECT_EQ("calculate-result", calculationResult.message);
     EXPECT_EQ("calculated", calculationResult.result.fields().at("value").string_value());
+    EXPECT_EQ("model/8", m_server.lastRouteKey);
     EXPECT_EQ(R"({"input":2})", m_server.lastPayloadJson);
     EXPECT_EQ("instance-a", m_server.lastExpectedWorkerInstanceId);
 }

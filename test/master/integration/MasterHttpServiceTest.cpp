@@ -210,6 +210,7 @@ TEST(MasterHttpServiceTest, Calculate_Post)
     ASSERT_TRUE(responseJson.at("result").is_object()) << body;
     ASSERT_TRUE(responseJson.at("result").contains("accepted")) << body;
     EXPECT_EQ(responseJson.at("result").at("accepted"), true);
+    EXPECT_EQ(worker.LastRouteKey(), kRouteKey);
 
     app.Stop();
 }

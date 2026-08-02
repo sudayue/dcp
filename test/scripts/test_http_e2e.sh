@@ -247,14 +247,17 @@ start_model() {
 
 post_json() {
     local path="$1"
-    curl -fsS -X POST "http://127.0.0.1:${MASTER_PORT}${path}" \
+    curl -sS -X POST "http://127.0.0.1:${MASTER_PORT}${path}" \
         -H 'Content-Type: application/json' -d '{"value":7}'
 }
 
 assert_sync_success() {
     local path="$1"
-    local response
-    response="$(post_json "${path}")"
+    local response=""
+    if ! response="$(post_json "${path}")"; then
+        echo "同步计算请求失败: ${path}: ${response}" >&2
+        exit 1
+    fi
     if [[ "$(printf '%s' "${response}" | json_value status)" != "SUCCESS" ]] ||
         ! grep -q 'DemoModel v1.0' <<<"${response}"; then
         echo "同步计算失败: ${path}: ${response}" >&2

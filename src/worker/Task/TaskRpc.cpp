@@ -122,7 +122,7 @@ void TaskRpc::StartTask(google::protobuf::RpcController* controller, const dcp::
         response->set_failure_reason(failureReason);
         return;
     }
-    const TaskStartCommand command{request->job_id(), {}, request->payload_json()};
+    const TaskStartCommand command{request->job_id(), request->route_key(), request->payload_json()};
     const TaskStartResult result = m_taskService->StartTask(command);
     WriteProtoStatus(result.status, response->mutable_status());
     response->set_failure_reason(MapFailureReason(result.failureReason));
@@ -187,7 +187,7 @@ void TaskRpc::CalculateTask(google::protobuf::RpcController* controller,
         response->set_failure_reason(failureReason);
         return;
     }
-    const TaskCalculateCommand command{{}, request->payload_json()};
+    const TaskCalculateCommand command{request->route_key(), request->payload_json()};
     const TaskCalculateResult result = m_taskService->Calculate(command);
     WriteProtoStatus(result.status, response->mutable_status());
     ParseJsonToStruct(result.resultJson, response->mutable_result());
