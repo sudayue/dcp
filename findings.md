@@ -98,3 +98,5 @@
 - C03 第三轮审查深挖：maxTasks+maxTerminalTasks 不变式不成立——C02 终态清理保留 binding 最小状态但不删除，Master 阻塞期间历史终态可任意积压；任何固定容量都无法保证停机终态准入。
 - 最终设计：单队列硬上限 eventQueueCapacity + 停机终态保留区 terminalEventReserve（WorkerApp 归一化为 maxTasks）；运行期事件（含终态）准入上限为 capacity-reserve，保留区仅在 PrepareStop 后对终态开放；PrepareStop/Stop 两阶段停机使 TaskService.Stop 的 ≤maxTasks 个终态必然可入队；事件线程在 producersDone 前不在空队列退出。Publish 返回 PublishAdmission（Accepted/Coalesced/Rejected），WorkerApp 对 Rejected 记 WARN，杜绝静默丢弃。
 - 不变式论证：PrepareStop 时 RPC 入口已停，保留区槽位 = reserve ≥ maxTasks ≥ 活动绑定数；PrepareStop 到 producersDone 之间能产生终态的 Job 仅为既有非终态绑定（Stop/驱逐/查询失败共享同一绑定池），故保留区不会耗尽。
+- C03 第四轮审查确认三缺陷：flush 预算在 PrepareStop 起算，快照 join/TaskService.Stop 可耗尽预算致停机终态入队无人发送；在途事件出队后不计容量，停机重试重入可突破硬上限且同 Job 新修订已入队时 push_front 产生重复 order 节点；六布尔状态机存在非法窗口且 PrepareStop 并发不安全。
+- 收口设计：SessionPhase 五态（Created/Running/PreparingStop/Draining/Stopped）；deadline 仅在 kDraining 设置，事件线程仅在 kDraining 按 deadline 退出；PendingEvent.inFlight 使在途事件始终计入容量与合并模型（成功遇新修订清 inFlight 重发，失败清 inFlight 原队首重试，无需重新准入）；驱逐跳过 inFlight；PrepareStop/Stop owner-waiter（快照 join 与停机完成经 phaseCondition 等待）。

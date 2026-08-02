@@ -637,8 +637,8 @@ TEST_F(MasterSessionTest, TerminalEventsEvictNonTerminalAndRespectHardCapacity)
 {
     m_master.blockJobId = "blocker";
     MasterSessionOptions options = MakeOptions();
-    options.eventQueueCapacity = 3;
-    options.terminalEventReserve = 1;  // 运行期准入上限 = 3 - 1 = 2
+    options.eventQueueCapacity = 4;
+    options.terminalEventReserve = 1;  // 运行期准入上限 = 4 - 1 = 3（在途事件计入）
     options.eventFlushDeadline = std::chrono::milliseconds(3000);
     MasterSession session(options);
     ASSERT_TRUE(session.Start(m_plugins, m_tasks));
@@ -650,8 +650,8 @@ TEST_F(MasterSessionTest, TerminalEventsEvictNonTerminalAndRespectHardCapacity)
     session.Publish(blocker);
     m_master.WaitForEventEntry();
 
-    // 非终态占满运行期准入上限（2）后：新非终态被拒绝；终态驱逐最旧非终态；
-    // 队列全为终态且达到运行期上限时，新终态被拒绝（保留区仅停机阶段开放）
+    // 在途 blocker 计入容量：非终态占满运行期准入上限（3）后新非终态被拒绝；
+    // 终态驱逐最旧非终态；队列全为终态且达到运行期上限时，新终态被拒绝（保留区仅停机阶段开放）
     for (int index = 0; index < 3; ++index) {
         WorkerTaskEvent running;
         running.jobId = "running-" + std::to_string(index);
@@ -746,10 +746,10 @@ TEST_F(MasterSessionTest, StopDeliversAllTerminalEventsFromTaskServiceStop)
 
 TEST_F(MasterSessionTest, StopReserveAdmitsActiveTerminalsBeyondStaleBacklog)
 {
-    m_master.blockJobId = "stale-0";  // 楔住事件线程，保持队列积压状态
+    m_master.blockJobId = "stale-0";  // 楔住事件线程，保持队列积压状态（在途计入容量）
     MasterSessionOptions options = MakeOptions();
-    options.eventQueueCapacity = 4;
-    options.terminalEventReserve = 2;  // = maxTasks：停机保留 2 槽
+    options.eventQueueCapacity = 5;
+    options.terminalEventReserve = 2;  // = maxTasks：停机保留 2 槽，运行期准入上限 = 3
     options.eventFlushDeadline = std::chrono::milliseconds(3000);
     MasterSession session(options);
     ASSERT_TRUE(session.Start(m_plugins, m_tasks));
@@ -763,7 +763,7 @@ TEST_F(MasterSessionTest, StopReserveAdmitsActiveTerminalsBeyondStaleBacklog)
         return event;
     };
 
-    // stale-0 在途阻塞；运行期历史终态积压到 capacity - reserve（2）：第 3 个被拒绝
+    // stale-0 在途阻塞；运行期历史终态积压到准入上限（3）：第 4 个被拒绝，不占用保留区
     EXPECT_EQ(MasterSession::PublishAdmission::kAccepted, session.Publish(makeTerminal("stale-0")));
     m_master.WaitForEventEntry();
     EXPECT_EQ(MasterSession::PublishAdmission::kAccepted, session.Publish(makeTerminal("stale-1")));
@@ -794,6 +794,90 @@ TEST_F(MasterSessionTest, StopReserveAdmitsActiveTerminalsBeyondStaleBacklog)
         ASSERT_NE(sequence.end(), eventPosition);
         EXPECT_LT(eventPosition, unregisterPosition);
     }
+}
+
+TEST_F(MasterSessionTest, SlowPrepareDoesNotConsumeFlushBudget)
+{
+    // 快照 RPC 阻塞超过 flush 预算：预算必须从 Stop()（生产者完成）起算，
+    // PrepareStop 阶段耗时不得导致事件线程提前退出、停机终态无人发送
+    m_master.blockSnapshot = true;
+    MasterSessionOptions options = MakeOptions();
+    options.eventFlushDeadline = std::chrono::milliseconds(300);
+    MasterSession session(options);
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+    m_master.WaitForSnapshotEntry();
+
+    std::thread prepareThread([&session]() { session.PrepareStop(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));  // 超过 flush 预算
+
+    WorkerTaskEvent terminal;
+    terminal.jobId = "slow-active";
+    terminal.state = TaskExecutionState::kFailed;
+    terminal.errorMessage = "Worker stopping";
+    terminal.eventRevision = 1;
+    EXPECT_EQ(MasterSession::PublishAdmission::kAccepted, session.Publish(terminal));
+
+    m_master.ReleaseSnapshot();
+    prepareThread.join();
+    session.Stop();
+
+    EXPECT_EQ(1, m_master.unregisterCount.load());
+    EXPECT_EQ(1, m_master.EventAttempts("slow-active"));
+    const auto sequence = m_master.Sequence();
+    const auto eventPosition = std::find(sequence.begin(), sequence.end(), "event:slow-active");
+    const auto unregisterPosition = std::find(sequence.begin(), sequence.end(), "unregister");
+    ASSERT_NE(sequence.end(), eventPosition);
+    ASSERT_NE(sequence.end(), unregisterPosition);
+    EXPECT_LT(eventPosition, unregisterPosition);
+}
+
+TEST_F(MasterSessionTest, InFlightRetryNeverExceedsCapacityOrDuplicatesOrder)
+{
+    m_master.blockJobId = "job-x";
+    m_master.failEventTimes = 1;  // job-x 首次 RPC 注入临时失败
+    MasterSessionOptions options = MakeOptions();
+    options.eventQueueCapacity = 4;
+    options.terminalEventReserve = 1;  // 运行期准入上限 = 3（在途计入）
+    options.eventRetryInterval = std::chrono::milliseconds(20);
+    MasterSession session(options);
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+
+    const auto makeRunning = [](const std::string& jobId, std::uint64_t revision) {
+        WorkerTaskEvent event;
+        event.jobId = jobId;
+        event.state = TaskExecutionState::kRunning;
+        event.eventRevision = revision;
+        return event;
+    };
+
+    // job-x 在途（计入容量）：队列再入 2 个即达上限，第 4 个被拒绝
+    EXPECT_EQ(MasterSession::PublishAdmission::kAccepted, session.Publish(makeRunning("job-x", 1)));
+    m_master.WaitForEventEntry();
+    EXPECT_EQ(MasterSession::PublishAdmission::kAccepted, session.Publish(makeRunning("job-a", 1)));
+    EXPECT_EQ(MasterSession::PublishAdmission::kAccepted, session.Publish(makeRunning("job-b", 1)));
+    EXPECT_EQ(MasterSession::PublishAdmission::kRejected, session.Publish(makeRunning("job-c", 1)));
+
+    // 在途期间同 Job 新修订按合并处理（不新增队列节点，不突破容量）
+    EXPECT_EQ(MasterSession::PublishAdmission::kCoalesced, session.Publish(makeRunning("job-x", 2)));
+
+    // 首次 RPC 临时失败后重试：无需重新准入，队列不突破上限、不产生重复顺序节点
+    m_master.ReleaseEvents();
+    ASSERT_TRUE(WaitUntil([this]() { return m_master.eventCount.load() >= 3; }, std::chrono::milliseconds(3000)));
+    session.Stop();
+
+    EXPECT_EQ(2, m_master.EventAttempts("job-x"));  // 1 次注入失败 + 1 次重试成功
+    EXPECT_EQ(1, m_master.EventAttempts("job-a"));
+    EXPECT_EQ(1, m_master.EventAttempts("job-b"));
+    EXPECT_EQ(0, m_master.EventAttempts("job-c"));
+    // job-x 仅按最新修订投递一次（无重复顺序节点导致的重复投递）
+    const auto events = m_master.RecordedEvents();
+    int jobXDeliveries = 0;
+    for (const auto& event : events) {
+        if (event.job_id() == "job-x" && event.event_revision() == 2U) {
+            ++jobXDeliveries;
+        }
+    }
+    EXPECT_EQ(1, jobXDeliveries);
 }
 
 TEST_F(MasterSessionTest, StopConcurrentWithPublishersDeliversAcceptedTerminals)

@@ -100,7 +100,7 @@ bool MasterSession::Start(PluginService& plugins, TaskService& tasks)
 {
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
-        if (m_started || m_stopping) {
+        if (m_phase != SessionPhase::kCreated) {
             return false;
         }
     }
@@ -143,13 +143,11 @@ bool MasterSession::Start(PluginService& plugins, TaskService& tasks)
             snapshotStarted =
                 bthread_start_background(&m_snapshotThread, nullptr, &MasterSession::SnapshotRoutine, this) == 0;
             if (snapshotStarted) {
-                m_started = true;
-                m_everStarted = true;
+                m_phase = SessionPhase::kRunning;
                 m_snapshotCondition.notify_all();
             } else {
                 // 唤醒事件线程进入最终停机（队列为空，立即退出）以便锁外 join
-                m_stopping = true;
-                m_producersDone = true;
+                m_phase = SessionPhase::kDraining;
                 m_flushDeadline = std::chrono::steady_clock::now();
                 m_eventCondition.notify_all();
             }
@@ -165,6 +163,7 @@ bool MasterSession::Start(PluginService& plugins, TaskService& tasks)
     } else {
         ERRLOG("MasterSession 快照上报线程启动失败");
         bthread_join(m_eventThread, nullptr);
+        m_eventThread = 0;
     }
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
@@ -173,7 +172,7 @@ bool MasterSession::Start(PluginService& plugins, TaskService& tasks)
         m_eventOrder.clear();
         m_retryCountByJob.clear();
         m_registered = false;
-        m_stopping = false;
+        m_phase = SessionPhase::kCreated;
     }
     dcp::v1::UnregisterWorkerRequest unregisterRequest;
     unregisterRequest.set_endpoint(m_options.workerEndpoint);
@@ -186,9 +185,9 @@ bool MasterSession::Start(PluginService& plugins, TaskService& tasks)
 MasterSession::PublishAdmission MasterSession::Publish(const WorkerTaskEvent& event)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    // Stop 标记生产者完成后一律拒绝；PrepareStop 后仅终态事件准入（保留区开放）
-    const bool stoppingPhase = m_stopping && !m_producersDone;
-    if (!m_started && !stoppingPhase) {
+    // kDraining/kStopped/kCreated 一律拒绝；kPreparingStop 仅终态准入（保留区开放）
+    const bool stoppingPhase = m_phase == SessionPhase::kPreparingStop;
+    if (m_phase != SessionPhase::kRunning && !stoppingPhase) {
         ++m_droppedEvents;
         return PublishAdmission::kRejected;
     }
@@ -198,13 +197,13 @@ MasterSession::PublishAdmission MasterSession::Publish(const WorkerTaskEvent& ev
     }
     const auto existing = m_pendingByJob.find(event.jobId);
     if (existing != m_pendingByJob.end()) {
-        // 按 Job 合并：丢弃旧修订与终态后的非终态事件
-        if (event.eventRevision <= existing->second.eventRevision ||
-            (IsTerminal(existing->second.state) && !IsTerminal(event.state))) {
+        // 按 Job 合并（在途事件同样在合并模型内）：丢弃旧修订与终态后的非终态事件
+        if (event.eventRevision <= existing->second.event.eventRevision ||
+            (IsTerminal(existing->second.event.state) && !IsTerminal(event.state))) {
             ++m_droppedEvents;
             return PublishAdmission::kCoalesced;
         }
-        existing->second = event;
+        existing->second.event = event;
         ++m_coalescedEvents;
         m_eventCondition.notify_one();
         return PublishAdmission::kCoalesced;
@@ -214,7 +213,7 @@ MasterSession::PublishAdmission MasterSession::Publish(const WorkerTaskEvent& ev
         return PublishAdmission::kRejected;
     }
     m_eventOrder.push_back(event.jobId);
-    m_pendingByJob.emplace(event.jobId, event);
+    m_pendingByJob.emplace(event.jobId, PendingEvent{event, false});
     m_eventCondition.notify_one();
     return PublishAdmission::kAccepted;
 }
@@ -222,49 +221,62 @@ MasterSession::PublishAdmission MasterSession::Publish(const WorkerTaskEvent& ev
 void MasterSession::PrepareStop()
 {
     bthread_t snapshotThread = 0;
+    bool owner = false;
     {
-        std::lock_guard<bthread::Mutex> lock(m_mutex);
-        if (m_prepared) {
+        std::unique_lock<bthread::Mutex> lock(m_mutex);
+        if (m_phase == SessionPhase::kRunning) {
+            // 停机 owner：kRunning → kPreparingStop（本阶段不消耗 flush 预算）
+            m_phase = SessionPhase::kPreparingStop;
+            m_flushDone = false;
+            owner = true;
+            snapshotThread = m_snapshotThread;
+            m_snapshotCondition.notify_all();
+            m_eventCondition.notify_all();
+        } else {
+            // 并发调用者：等待 owner 完成快照 join（其他阶段为安全空操作）
+            while (m_phase == SessionPhase::kPreparingStop && !m_snapshotJoined) {
+                m_phaseCondition.wait(lock);
+            }
             return;
         }
-        m_prepared = true;
-        if (!m_started) {
-            return;
-        }
-        m_started = false;
-        m_stopping = true;
-        m_flushDeadline = std::chrono::steady_clock::now() + m_options.eventFlushDeadline;
-        m_flushDone = false;
-        snapshotThread = m_snapshotThread;
-        m_snapshotCondition.notify_all();
-        m_eventCondition.notify_all();
     }
 
     // 停止快照线程：此后不再发生快照上报与恢复注册
-    if (snapshotThread != 0) {
+    if (owner && snapshotThread != 0) {
         bthread_join(snapshotThread, nullptr);
+    }
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        m_snapshotJoined = true;
+        m_phaseCondition.notify_all();
     }
 }
 
 void MasterSession::Stop()
 {
-    // 步骤 1：（若未调用）进入停机刷新阶段
+    // 步骤 1：（若未调用）进入停机准备阶段
     PrepareStop();
 
     bthread_t eventThread = 0;
     bool registered = false;
     {
-        std::lock_guard<bthread::Mutex> lock(m_mutex);
-        if (m_producersDone && m_flushDone) {
+        std::unique_lock<bthread::Mutex> lock(m_mutex);
+        if (m_phase == SessionPhase::kStopped) {
             return;
         }
-        if (m_producersDone) {
-            return;  // Stop 已在进行中（由唯一 owner 串行调用，防御性返回）
+        if (m_phase == SessionPhase::kDraining) {
+            // 并发调用者：等待停机 owner 完成后返回
+            while (m_phase != SessionPhase::kStopped) {
+                m_phaseCondition.wait(lock);
+            }
+            return;
         }
-        // 步骤 2：标记生产者完成（调用方已停止 TaskService 并发布终态事件）
-        m_producersDone = true;
-        m_stopping = true;
-        eventThread = m_everStarted ? m_eventThread : 0;
+        // 步骤 2：本调用者为停机 owner，标记生产者完成并起算 flush 预算
+        // （调用方已停止 TaskService 并发布终态事件；预算不在 PrepareStop 消耗）
+        m_phase = SessionPhase::kDraining;
+        m_flushDeadline = std::chrono::steady_clock::now() + m_options.eventFlushDeadline;
+        m_flushDone = false;
+        eventThread = m_eventThread;
         registered = m_registered;
         m_registered = false;
         m_eventCondition.notify_all();
@@ -300,9 +312,14 @@ void MasterSession::Stop()
         }
     }
 
-    // 步骤 5：停止事件线程
+    // 步骤 5：停止事件线程并进入终态
     if (eventThread != 0) {
         bthread_join(eventThread, nullptr);
+    }
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        m_phase = SessionPhase::kStopped;
+        m_phaseCondition.notify_all();
     }
     INFOLOG("MasterSession 已停止");
 }
@@ -439,7 +456,7 @@ void MasterSession::RunSnapshotLoop()
             }
             {
                 std::lock_guard<bthread::Mutex> lock(m_mutex);
-                if (m_stopping) {
+                if (m_phase != SessionPhase::kRunning) {
                     return;
                 }
             }
@@ -463,12 +480,12 @@ void MasterSession::RunSnapshotLoop()
 bool MasterSession::WaitSnapshotInterruptibly(std::chrono::milliseconds duration)
 {
     std::unique_lock<bthread::Mutex> lock(m_mutex);
-    while (!m_stopping && !m_snapshotNotify) {
+    while (m_phase == SessionPhase::kRunning && !m_snapshotNotify) {
         if (m_snapshotCondition.wait_for(lock, duration.count() * 1000) == ETIMEDOUT) {
             break;
         }
     }
-    return m_stopping;
+    return m_phase != SessionPhase::kRunning;
 }
 
 dcp::v1::ReportWorkerSnapshotRequest MasterSession::CaptureSnapshot()
@@ -529,7 +546,7 @@ bool MasterSession::RecoverRegistrationAndReplay(const dcp::v1::ReportWorkerSnap
     std::string endpoint;
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
-        if (m_stopping) {
+        if (m_phase != SessionPhase::kRunning) {
             return false;
         }
         endpoint = m_options.workerEndpoint;
@@ -543,7 +560,7 @@ bool MasterSession::RecoverRegistrationAndReplay(const dcp::v1::ReportWorkerSnap
     CallRegisterWorker(registerRequest, &registerResponse);
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
-        if (m_stopping) {
+        if (m_phase != SessionPhase::kRunning) {
             return false;
         }
     }
@@ -565,7 +582,7 @@ bool MasterSession::RecoverRegistrationAndReplay(const dcp::v1::ReportWorkerSnap
     CallReportWorkerSnapshot(request, &replayResponse);
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
-        if (m_stopping) {
+        if (m_phase != SessionPhase::kRunning) {
             return false;
         }
     }
@@ -585,7 +602,7 @@ bool MasterSession::RecoverRegistrationAndReplay(const dcp::v1::ReportWorkerSnap
 void MasterSession::NotifySnapshot()
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    if (m_stopping || !m_started) {
+    if (m_phase != SessionPhase::kRunning) {
         return;
     }
     m_snapshotNotify = true;
@@ -640,8 +657,9 @@ void MasterSession::RunEventLoop()
         std::chrono::milliseconds sendTimeout{m_options.rpcTimeoutMs};
         {
             std::unique_lock<bthread::Mutex> lock(m_mutex);
-            // 空队列时等待；PrepareStop 后生产者未完成前不得退出（停机终态尚未到齐）
-            while (m_eventOrder.empty() && !(m_stopping && m_producersDone)) {
+            // 空队列时等待；仅在 kDraining（生产者已完成）才允许退出或按预算收尾，
+            // kPreparingStop 阶段严禁因超时退出（停机终态尚未到齐）
+            while (m_eventOrder.empty() && m_phase != SessionPhase::kDraining) {
                 m_eventCondition.wait(lock);
             }
             if (m_eventOrder.empty()) {
@@ -650,7 +668,7 @@ void MasterSession::RunEventLoop()
                 m_flushCondition.notify_all();
                 return;
             }
-            if (m_stopping) {
+            if (m_phase == SessionPhase::kDraining) {
                 // 停机刷新：超出预算即构成确定失败条件
                 if (std::chrono::steady_clock::now() >= m_flushDeadline) {
                     m_flushDone = true;
@@ -661,84 +679,78 @@ void MasterSession::RunEventLoop()
                     m_flushDeadline - std::chrono::steady_clock::now());
                 sendTimeout = std::min(sendTimeout, std::max(remaining, std::chrono::milliseconds(1)));
             }
-            const std::string jobId = std::move(m_eventOrder.front());
-            m_eventOrder.pop_front();
+            // 队首事件标记在途（保留在容量与合并模型内），锁外执行 RPC
+            const std::string& jobId = m_eventOrder.front();
             const auto pending = m_pendingByJob.find(jobId);
             if (pending == m_pendingByJob.end()) {
+                m_eventOrder.pop_front();  // 防御：顺序节点与表项不一致
                 continue;
             }
-            event = std::move(pending->second);
-            m_pendingByJob.erase(pending);
+            pending->second.inFlight = true;
+            event = pending->second.event;
         }
 
         dcp::v1::ReportJobEventResponse response;
         CallReportJobEvent(BuildEventRequest(event), &response, sendTimeout);
         const dcp::v1::OperationCode code = response.status().code();
+
+        std::unique_lock<bthread::Mutex> lock(m_mutex);
+        auto pending = m_pendingByJob.find(event.jobId);
         if (code == dcp::v1::OPERATION_CODE_OK || code == dcp::v1::OPERATION_CODE_NOT_SUPPORTED) {
-            std::lock_guard<bthread::Mutex> lock(m_mutex);
-            m_retryCountByJob.erase(event.jobId);
+            if (pending != m_pendingByJob.end()) {
+                if (pending->second.event.eventRevision > event.eventRevision) {
+                    // 在途期间到达新修订：清除在途标记，立即按新修订重发
+                    pending->second.inFlight = false;
+                } else {
+                    RemoveFromQueueNoLock(event.jobId);
+                    m_retryCountByJob.erase(event.jobId);
+                }
+            } else {
+                if (!m_eventOrder.empty() && m_eventOrder.front() == event.jobId) {
+                    m_eventOrder.pop_front();
+                }
+                m_retryCountByJob.erase(event.jobId);
+            }
             continue;
         }
 
-        std::unique_lock<bthread::Mutex> lock(m_mutex);
-        if (m_stopping) {
-            // 停机刷新阶段的失败分类：
-            // - UNAVAILABLE 为临时传输失败：在刷新预算内有限重试，队首重排保持顺序
-            // - 其余业务码为确定失败：重试无意义，立即丢弃
-            // - 重试次数耗尽同样构成合同规定的确定失败条件
-            const bool transientFailure = code == dcp::v1::OPERATION_CODE_UNAVAILABLE;
-            const std::uint32_t retryCount = ++m_retryCountByJob[event.jobId];
-            const bool retriesExhausted = retryCount > m_options.maxEventRetries;
-            const bool deadlineReached = std::chrono::steady_clock::now() >= m_flushDeadline;
-            if (!transientFailure || retriesExhausted || deadlineReached) {
-                WARNLOG("Worker 任务事件停机刷新确定失败，丢弃：job=%s retries=%u code=%d", event.jobId.c_str(),
-                        retryCount, static_cast<int>(code));
-                ++m_droppedEvents;
-                m_retryCountByJob.erase(event.jobId);
-                if (deadlineReached || (m_eventOrder.empty() && m_producersDone)) {
-                    m_flushDone = true;
-                    m_flushCondition.notify_all();
-                    return;
-                }
-                continue;
-            }
-            // 有限重试：队首重排保持 FIFO 顺序，等待间隔不超出剩余刷新预算
-            m_eventOrder.push_front(event.jobId);
-            m_pendingByJob.emplace(event.jobId, std::move(event));
-            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
-                m_flushDeadline - std::chrono::steady_clock::now());
-            m_eventCondition.wait_for(
-                lock,
-                std::max(std::min(m_options.eventRetryInterval, remaining), std::chrono::milliseconds(1)).count() *
-                    1000);
-            continue;
+        // 失败：在途标记清除，事件保留在队首（无需重新准入，容量模型不变）
+        if (pending != m_pendingByJob.end()) {
+            pending->second.inFlight = false;
         }
+        const bool draining = m_phase == SessionPhase::kDraining;
+        const bool transientFailure = code == dcp::v1::OPERATION_CODE_UNAVAILABLE;
         const std::uint32_t retryCount = ++m_retryCountByJob[event.jobId];
-        if (retryCount > m_options.maxEventRetries) {
-            WARNLOG("Worker 任务事件超过最大重试次数，丢弃：job=%s retries=%u", event.jobId.c_str(), retryCount);
+        const bool retriesExhausted = retryCount > m_options.maxEventRetries;
+        const bool deadlineReached = draining && std::chrono::steady_clock::now() >= m_flushDeadline;
+        // 确定失败条件：刷新期的非临时业务失败、重试耗尽、刷新预算耗尽
+        if ((draining && !transientFailure) || retriesExhausted || deadlineReached) {
+            WARNLOG("Worker 任务事件确定失败，丢弃：job=%s retries=%u code=%d draining=%d", event.jobId.c_str(),
+                    retryCount, static_cast<int>(code), static_cast<int>(draining));
             ++m_droppedEvents;
             m_retryCountByJob.erase(event.jobId);
-        } else if (m_pendingByJob.find(event.jobId) == m_pendingByJob.end()) {
-            // 无更新事件到达：队首重排等待重试
-            if (TryAdmitNoLock(IsTerminal(event.state), false)) {
-                m_eventOrder.push_front(event.jobId);
-                m_pendingByJob.emplace(event.jobId, std::move(event));
-            } else {
-                ++m_droppedEvents;
-                m_retryCountByJob.erase(event.jobId);
+            RemoveFromQueueNoLock(event.jobId);
+            if (m_phase == SessionPhase::kDraining && (m_eventOrder.empty() || deadlineReached)) {
+                m_flushDone = true;
+                m_flushCondition.notify_all();
+                return;
             }
-        } else {
-            // 更新事件已入队，本次失败结果被合并取代
-            ++m_coalescedEvents;
-            m_retryCountByJob.erase(event.jobId);
+            continue;
         }
-        m_eventCondition.wait_for(lock, m_options.eventRetryInterval.count() * 1000);
+        // 临时失败：等待重试，刷新期等待不超出剩余预算
+        std::chrono::milliseconds waitBudget = m_options.eventRetryInterval;
+        if (draining) {
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                m_flushDeadline - std::chrono::steady_clock::now());
+            waitBudget = std::max(std::min(waitBudget, remaining), std::chrono::milliseconds(1));
+        }
+        m_eventCondition.wait_for(lock, waitBudget.count() * 1000);
     }
 }
 
 bool MasterSession::TryAdmitNoLock(bool incomingTerminal, bool stoppingPhase)
 {
-    // 运行期准入上限 = 硬上限 - 停机保留区；停机阶段终态可使用保留区
+    // 运行期准入上限 = 硬上限 - 停机保留区；停机阶段终态可使用保留区（在途事件计入）
     const std::size_t admissionLimit =
         stoppingPhase ? m_options.eventQueueCapacity : m_options.eventQueueCapacity - m_options.terminalEventReserve;
     if (m_pendingByJob.size() < admissionLimit) {
@@ -747,10 +759,10 @@ bool MasterSession::TryAdmitNoLock(bool incomingTerminal, bool stoppingPhase)
     if (!incomingTerminal) {
         return false;
     }
-    // 终态事件优先：驱逐最旧的非终态事件
+    // 终态事件优先：驱逐最旧的非终态事件（在途事件不可驱逐）
     for (auto order = m_eventOrder.begin(); order != m_eventOrder.end(); ++order) {
         const auto pending = m_pendingByJob.find(*order);
-        if (pending != m_pendingByJob.end() && !IsTerminal(pending->second.state)) {
+        if (pending != m_pendingByJob.end() && !pending->second.inFlight && !IsTerminal(pending->second.event.state)) {
             m_retryCountByJob.erase(pending->first);
             m_pendingByJob.erase(pending);
             m_eventOrder.erase(order);
@@ -758,8 +770,17 @@ bool MasterSession::TryAdmitNoLock(bool incomingTerminal, bool stoppingPhase)
             return true;
         }
     }
-    // 队列已达准入上限且全为终态：拒绝（停机阶段在保留区 ≥ maxTasks 时不可达）
+    // 队列已达准入上限且全为终态/在途：拒绝（停机阶段在保留区 ≥ maxTasks 时不可达）
     return false;
+}
+
+void MasterSession::RemoveFromQueueNoLock(const std::string& jobId)
+{
+    m_pendingByJob.erase(jobId);
+    const auto order = std::find(m_eventOrder.begin(), m_eventOrder.end(), jobId);
+    if (order != m_eventOrder.end()) {
+        m_eventOrder.erase(order);
+    }
 }
 
 dcp::v1::ReportJobEventRequest MasterSession::BuildEventRequest(const WorkerTaskEvent& event) const

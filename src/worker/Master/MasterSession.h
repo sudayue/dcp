@@ -89,6 +89,16 @@ class MasterSession
 {
 public:
     /**
+     * @brief 事件准入结果
+     */
+    enum class PublishAdmission
+    {
+        kAccepted,   ///< 已入队
+        kCoalesced,  ///< 按 Job 合并（旧修订去重或被更新事件取代）
+        kRejected,   ///< 被容量/生命周期规则拒绝（调用方可见，计入丢弃计数）
+    };
+
+    /**
      * @brief 创建会话并生成 Worker 实例 ID
      * @param options 会话配置；非法时长/容量在内部归一化为最小合法值
      */
@@ -120,20 +130,10 @@ public:
     bool Start(PluginService& plugins, TaskService& tasks);
 
     /**
-     * @brief 事件准入结果
-     */
-    enum class PublishAdmission
-    {
-        kAccepted,   ///< 已入队
-        kCoalesced,  ///< 按 Job 合并（旧修订去重或被更新事件取代）
-        kRejected,   ///< 被容量/生命周期规则拒绝（调用方可见，计入丢弃计数）
-    };
-
-    /**
      * @brief 非阻塞发布任务事件
      *
      * 仅入队（或按 Job 合并），绝不在调用方线程执行同步 RPC。
-     * 准入规则（队列始终有界，容量含保留区）：
+     * 准入规则（队列始终有界，在途事件计入容量）：
      * - 运行期：事件准入上限为 capacity - reserve；终态可驱逐最旧非终态
      * - PrepareStop 后：仅终态事件准入，可使用保留区槽位（≤ maxTasks 个停机终态必然可入队）
      * - Stop 后：一律拒绝
@@ -145,25 +145,28 @@ public:
     PublishAdmission Publish(const WorkerTaskEvent& event);
 
     /**
-     * @brief 进入停机刷新阶段（幂等）
+     * @brief 进入停机准备阶段（幂等，并发安全）
      *
-     * 停止快照线程并 join，事件线程转入刷新模式：临时失败有限重试并保持顺序。
-     * 此后仅终态事件准入（保留区开放）；事件线程在 Stop() 标记生产者完成前
-     * 不因空队列退出。WorkerApp 必须在 TaskService.Stop() 之前调用本方法，
+     * kRunning → kPreparingStop：停止快照线程并 join，开放停机终态保留区。
+     * 本阶段不消耗 flush 预算（预算在 Stop() 进入 kDraining 时才起算），
+     * 事件线程不因超时退出。并发调用者等待快照 join 完成后返回。
+     * WorkerApp 必须在 TaskService.Stop() 之前调用本方法，
      * 使活动任务终态经保留区可靠入队。
      */
     void PrepareStop();
 
     /**
-     * @brief 按固定顺序停止会话（幂等）
+     * @brief 按固定顺序停止会话（幂等，并发安全；首个调用者为停机 owner）
      *
      * 顺序：
      * 1. （若未调用）PrepareStop：停止快照线程并 join
-     * 2. 标记生产者完成（调用方已停止 TaskService 并发布终态事件）
+     * 2. kPreparingStop → kDraining：标记生产者完成，flush 预算起算
+     *    （调用方已停止 TaskService 并发布终态事件）
      * 3. 在 eventFlushDeadline 预算内刷新事件队列；
      *    临时传输失败有限重试并保持顺序，重试耗尽或确定业务拒绝构成确定失败条件
      * 4. UnregisterWorker RPC
-     * 5. 停止事件线程并 join
+     * 5. 停止事件线程并 join，进入 kStopped
+     * 并发调用者等待 owner 完成停机后返回。
      */
     void Stop();
 
@@ -230,8 +233,27 @@ private:
     void RunEventLoop();
     /** @brief 按准入规则为新事件判定可否入队，必要时驱逐最旧非终态（持锁调用） */
     bool TryAdmitNoLock(bool incomingTerminal, bool stoppingPhase);
+    /** @brief 从队列移除指定 Job（map + 顺序节点，持锁调用） */
+    void RemoveFromQueueNoLock(const std::string& jobId);
     /** @brief 将内部事件转换为 Master RPC 请求 */
     dcp::v1::ReportJobEventRequest BuildEventRequest(const WorkerTaskEvent& event) const;
+
+    /** @brief 会话生命周期阶段（取代分散的布尔状态，全部转换在 m_mutex 下完成） */
+    enum class SessionPhase
+    {
+        kCreated,        ///< 已构造未启动
+        kRunning,        ///< 已注册并运行
+        kPreparingStop,  ///< 停机准备：快照线程已停/将停，仅终态准入，不消耗 flush 预算
+        kDraining,       ///< 停机刷新：生产者已完成，flush 预算生效
+        kStopped,        ///< 已停止（终态）
+    };
+
+    /** @brief 队列项：在途事件始终计入容量与合并模型 */
+    struct PendingEvent
+    {
+        WorkerTaskEvent event;
+        bool inFlight = false;  ///< RPC 在途（发送期间不回填、不重复占序）
+    };
 
     MasterSessionOptions m_options;
     std::string m_instanceId;  ///< Worker 进程实例 ID（构造时生成）
@@ -246,11 +268,9 @@ private:
     bthread::ConditionVariable m_eventCondition;
     bthread::ConditionVariable m_snapshotCondition;
     bthread::ConditionVariable m_flushCondition;
-    bool m_started = false;        ///< 会话已进入运行态
-    bool m_everStarted = false;    ///< Start 曾成功（事件/快照线程存在）
-    bool m_stopping = false;       ///< PrepareStop 已请求（同时禁止重启）
-    bool m_prepared = false;       ///< PrepareStop 已完成
-    bool m_producersDone = false;  ///< Stop 已标记生产者完成
+    bthread::ConditionVariable m_phaseCondition;
+    SessionPhase m_phase = SessionPhase::kCreated;
+    bool m_snapshotJoined = false;  ///< 快照线程已被 join（kPreparingStop 完成条件）
     bool m_registered = false;
     bool m_flushDone = false;
     bthread_t m_eventThread{};
@@ -258,8 +278,8 @@ private:
     std::chrono::steady_clock::time_point m_flushDeadline;
     std::string m_masterEpoch;  ///< 最近确认的 Master 进程标识
 
-    // 事件队列（按 Job 合并，FIFO 顺序）
-    std::unordered_map<std::string, WorkerTaskEvent> m_pendingByJob;
+    // 事件队列（按 Job 合并，FIFO 顺序；在途事件保留在表内计入容量）
+    std::unordered_map<std::string, PendingEvent> m_pendingByJob;
     std::deque<std::string> m_eventOrder;
     std::unordered_map<std::string, std::uint32_t> m_retryCountByJob;
     std::uint64_t m_coalescedEvents = 0;
