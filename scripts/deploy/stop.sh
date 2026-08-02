@@ -44,6 +44,8 @@ fi
 # 停止超时（秒）
 # ------------------------------------------------------------------
 STOP_TIMEOUT="${DCP_STOP_TIMEOUT:-15}"
+STOP_POLL_INTERVAL_SECONDS=0.1
+STOP_POLL_ATTEMPTS_PER_SECOND=10
 
 # ------------------------------------------------------------------
 # 核心停止逻辑
@@ -92,10 +94,11 @@ _stop_by_pidfile() {
     kill -TERM "${pid}" 2>/dev/null || true
 
     # 等待进程退出
-    local waited=0
-    while kill -0 "${pid}" 2>/dev/null && [[ ${waited} -lt ${STOP_TIMEOUT} ]]; do
-        sleep 1
-        waited=$((waited + 1))
+    local wait_attempts=0
+    local max_wait_attempts=$((STOP_TIMEOUT * STOP_POLL_ATTEMPTS_PER_SECOND))
+    while kill -0 "${pid}" 2>/dev/null && [[ ${wait_attempts} -lt ${max_wait_attempts} ]]; do
+        sleep "${STOP_POLL_INTERVAL_SECONDS}"
+        wait_attempts=$((wait_attempts + 1))
     done
 
     # 超时则 SIGKILL

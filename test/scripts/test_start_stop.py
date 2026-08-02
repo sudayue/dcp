@@ -197,8 +197,15 @@ class StartStopTest(unittest.TestCase):
         self.assertEqual(self._run(self.start_sh, "standalone").returncode, 0)
         pid = int((self.run_dir / "standalone.pid").read_text().strip())
 
+        stop_start_time = time.monotonic()
         result = self._run(self.stop_sh, "standalone")
+        stop_duration_seconds = time.monotonic() - stop_start_time
         self.assertEqual(result.returncode, 0, msg=result.stderr + result.stdout)
+        self.assertLess(
+            stop_duration_seconds,
+            0.8,
+            f"快速退出进程的停止耗时过长: {stop_duration_seconds:.3f}s",
+        )
 
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and self._alive(pid):
