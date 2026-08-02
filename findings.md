@@ -100,3 +100,5 @@
 - 不变式论证：PrepareStop 时 RPC 入口已停，保留区槽位 = reserve ≥ maxTasks ≥ 活动绑定数；PrepareStop 到 producersDone 之间能产生终态的 Job 仅为既有非终态绑定（Stop/驱逐/查询失败共享同一绑定池），故保留区不会耗尽。
 - C03 第四轮审查确认三缺陷：flush 预算在 PrepareStop 起算，快照 join/TaskService.Stop 可耗尽预算致停机终态入队无人发送；在途事件出队后不计容量，停机重试重入可突破硬上限且同 Job 新修订已入队时 push_front 产生重复 order 节点；六布尔状态机存在非法窗口且 PrepareStop 并发不安全。
 - 收口设计：SessionPhase 五态（Created/Running/PreparingStop/Draining/Stopped）；deadline 仅在 kDraining 设置，事件线程仅在 kDraining 按 deadline 退出；PendingEvent.inFlight 使在途事件始终计入容量与合并模型（成功遇新修订清 inFlight 重发，失败清 inFlight 原队首重试，无需重新准入）；驱逐跳过 inFlight；PrepareStop/Stop owner-waiter（快照 join 与停机完成经 phaseCondition 等待）。
+- C04 调研关键结论：dcp::master 类型零生产引用（WorkerTypesTest 为假测试）；WorkerService/WorkerTaskClient/JobService 存在 Proto 泄漏，JobRegistry 已 proto-free；Start 响应丢失现被错误 FAILED（JobService.cpp:90-99），GetJob UNAVAILABLE 批量失败（:146-151）；LocalWorkerExecution 是唯一子类，C04 改用 JobExecutionSink 构造期固定注入；对账收敛支点是 C02 的 Worker single-flight。
+- 治理机制确认：C04 白名单遗漏 src/master/CMakeLists.txt:33（列有 WorkerSessionTypes.h），以基线勘误在 C04 Start HEAD 前补入；新增文档须同步 C04～C09 目录快照，否则 Tree 门禁失败。

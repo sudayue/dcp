@@ -104,6 +104,7 @@ C04,MODIFY,test/master/support/WorkerTaskTestServer.h,,支持响应丢失和重�
 C04,MODIFY,test/master/integration/RouteWorkerTestServer.h,,适配统一类型
 C04,MODIFY,test/master/system/MasterEndToEndTest.cpp,,覆盖正式调用链
 C04,MODIFY,test/master/system/HighAvailabilityEndToEndTest.cpp,,覆盖会话替换
+C04,MODIFY,src/master/CMakeLists.txt,,删除WorkerSessionTypes.h构建条目
 C05,MODIFY,docs/remediation/v1.2.1/progress.md,,记录阶段验收
 C05,MODIFY,task_plan.md,,同步执行阶段状态
 C05,MODIFY,findings.md,,记录阶段发现

@@ -57,3 +57,4 @@
 - C03 第二轮补充：TerminalEventsAdmittedBeyondQueueCapacity 替换为硬上限+驱逐优先级用例（先 RED 后 GREEN），新增 TaskService.Stop 产生 8 终态且容量恰为 8 的集成用例；WorkerApp 归一化 eventQueueCapacity ≥ maxTasks + maxTerminalTasks；MasterSessionTest 18/18，Debug/Release 全量各 49/49，Scope/Tree PASS，业务提交 `35c94e4`。
 - C03 第三轮补充：实现停机终态保留区（terminalEventReserve ≥ maxTasks，WorkerApp 归一化）、PrepareStop/Stop 两阶段停机（事件线程在 producersDone 前不因空队列退出）、Publish 返回 PublishAdmission 并对 Rejected 记 WARN；新增保留区积压与并发停机压力用例，MasterSessionTest 20/20，Debug/Release 全量各 49/49，业务提交 `444d964`。
 - C03 第四轮补充：SessionPhase 五态取代六布尔；flush 预算仅在 kDraining 起算（PrepareStop 阶段事件线程不因超时退出）；PendingEvent.inFlight 使在途事件计入容量与合并模型（驱逐跳过在途、失败原队首重试无需重新准入、成功遇新修订清标重发）；PrepareStop/Stop 并发 owner-waiter。新增 SlowPrepare/InFlightRetry 两场景，MasterSessionTest 22/22，双模式全量 49/49，业务提交 `148bd63`。
+- 已输出 `docs/C04详细执行方案.md`（现状调研、D1-D7 设计决策、S1-S6 切片、9.5 测试矩阵落位、验收清单）；同步治理勘误：C04 白名单补 `src/master/CMakeLists.txt` MODIFY，C04～C09 目录快照补入方案文档，C00～C03 快照未动。

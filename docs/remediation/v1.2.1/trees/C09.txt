@@ -1,6 +1,6 @@
 # DCP V1.2.1 C09 完成后累计目录快照
 
-## 累计文件数：453
+## 累计文件数：454
 
 ## 完整文件清单
 
@@ -155,6 +155,7 @@ docker/scripts/dcp-ctl.sh
 docker/scripts/install.sh
 docker/scripts/package.sh
 docker/scripts/plugin-entrypoint.sh
+docs/C04详细执行方案.md
 docs/DCP完整架构设计方案_v3.1.md
 docs/DCP最新代码完整整改方案_080202.md
 docs/DCP最新代码整改审查报告_080201.md
