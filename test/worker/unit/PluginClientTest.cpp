@@ -54,8 +54,9 @@ public:
         brpc::ClosureGuard guard(done);
         getRequest.CopyFrom(*request);
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
+        response->mutable_status()->set_message(queryErrorMessage);
         response->set_job_id(request->job_id());
-        response->set_state(dcp::plugin::v1::EXECUTION_STATE_RUNNING);
+        response->set_state(queryState);
         response->set_progress_percent(50);
     }
 
@@ -71,6 +72,8 @@ public:
     dcp::plugin::v1::CalculateExecutionRequest calculateRequest;
     dcp::plugin::v1::StartExecutionRequest startRequest;
     dcp::plugin::v1::GetExecutionRequest getRequest;
+    dcp::plugin::v1::ExecutionState queryState = dcp::plugin::v1::EXECUTION_STATE_RUNNING;
+    std::string queryErrorMessage;
     int healthCheckCount = 0;
 };
 
@@ -144,6 +147,20 @@ TEST_F(PluginClientTest, QuerySucceeds)
     EXPECT_EQ(50U, result.progressPercent);
     EXPECT_EQ("job-1", m_service.getRequest.job_id());
     EXPECT_EQ("instance-a", m_service.getRequest.instance_id());
+}
+
+TEST_F(PluginClientTest, QueryPreservesFailedExecutionError)
+{
+    m_service.queryState = dcp::plugin::v1::EXECUTION_STATE_FAILED;
+    m_service.queryErrorMessage = "插件原始失败原因";
+    PluginClient client;
+
+    const PluginQueryResult result = client.Query(m_target, "failed-job");
+
+    EXPECT_TRUE(result.rpcSucceeded);
+    EXPECT_TRUE(result.found);
+    EXPECT_EQ(static_cast<int>(dcp::plugin::v1::EXECUTION_STATE_FAILED), result.state);
+    EXPECT_EQ("插件原始失败原因", result.errorMessage);
 }
 
 TEST_F(PluginClientTest, HealthyReturnsTrue)

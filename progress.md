@@ -36,3 +36,8 @@
 - C00 实现已达到 DONE，下一步提交实现，再以独立验收提交记录 End HEAD 并切换 C01。
 - 暂存后 Scope 发现已暂存中文路径仍被转义；已补充第 6 个 checker 回归用例，进入第二个 RED→GREEN 修复。
 - C00 首个实现提交为 `9b27896`；验收前补齐 C01～C09 的根规划文件白名单，随后重新生成快照和执行门禁。
+- C00 已由提交 `c14651a` 验收；C01 Start HEAD 固定为该提交，进入 PluginRuntime/PluginClient 测试先行整改。
+- C01 RED 已复现四类缺陷：Stop 遗留 PENDING、未取得 Permit 仍执行、等待 Permit 项逃逸容量、PluginClient 丢失失败原因。
+- C01 已实现 RAII Permit、待运行计数、异常归一化、幂等 Stop/终态收敛并删除 Runtime route/version 冗余状态；PluginRuntime 25/25、PluginClient 8/8 定向测试通过。
+- C01 首轮全量验证：Debug/Release 构建均通过，测试均 49/49；补齐未知异常、已出队停机和原始失败原因用例后将再次执行全量验证。
+- C01 最终 Debug/Release 构建均通过，全量测试各 49/49；准备执行 Scope/Tree 后提交业务实现。

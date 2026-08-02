@@ -418,9 +418,7 @@ int main(int argc, char* argv[])
     const std::string routeKey = "model/" + std::to_string(pluginId);
 
     dcp::plugin::PluginRuntimeOptions runtimeOptions;
-    runtimeOptions.routeKey = routeKey;
     runtimeOptions.instanceId = instanceId;
-    runtimeOptions.pluginVersion = runtimeVersion;
     runtimeOptions.maxRunning = executor->MaxConcurrency();
     runtimeOptions.maxQueued = executor->MaxQueueDepth();
     runtimeOptions.maxPayloadBytes = executor->MaxPayloadBytes();

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <exception>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -81,6 +82,51 @@ struct PluginRuntime::Impl
         std::string payloadJson;
     };
 
+    class ExecutionPermit
+    {
+    public:
+        explicit ExecutionPermit(Impl& runtime, const std::string* jobId = nullptr) : m_runtime(runtime)
+        {
+            std::unique_lock<std::mutex> lock(m_runtime.mutex);
+            m_runtime.permitCondition.wait(
+                lock, [this]() { return m_runtime.stopping || m_runtime.activeCount < m_runtime.options.maxRunning; });
+            if (m_runtime.stopping) {
+                return;
+            }
+
+            if (jobId != nullptr) {
+                auto recordIterator = m_runtime.records.find(*jobId);
+                if (recordIterator == m_runtime.records.end() ||
+                    recordIterator->second.state != RecordState::kPending) {
+                    return;
+                }
+                recordIterator->second.state = RecordState::kRunning;
+                if (m_runtime.acceptedNotRunning > 0) {
+                    --m_runtime.acceptedNotRunning;
+                }
+            }
+
+            ++m_runtime.activeCount;
+            m_acquired = true;
+        }
+
+        ~ExecutionPermit()
+        {
+            if (m_acquired) {
+                m_runtime.ReleasePermit();
+            }
+        }
+
+        ExecutionPermit(const ExecutionPermit&) = delete;
+        ExecutionPermit& operator=(const ExecutionPermit&) = delete;
+
+        bool Acquired() const noexcept { return m_acquired; }
+
+    private:
+        Impl& m_runtime;
+        bool m_acquired = false;
+    };
+
     Impl(std::unique_ptr<PluginExecutor> executor, PluginRuntimeOptions options)
         : executor(std::move(executor)), options(std::move(options))
     {
@@ -98,38 +144,48 @@ struct PluginRuntime::Impl
     void Shutdown()
     {
         {
-            std::lock_guard<std::mutex> lock(mutex);
+            std::unique_lock<std::mutex> lock(mutex);
+            if (stopped) {
+                return;
+            }
             if (stopping) {
+                shutdownCondition.wait(lock, [this]() { return stopped; });
                 return;
             }
             stopping = true;
+            for (auto& [jobId, record] : records) {
+                (void)jobId;
+                if (record.state == RecordState::kPending) {
+                    record.state = RecordState::kFailed;
+                    record.progressPercent = 100;
+                    record.errorMessage = "Plugin runtime stopping";
+                }
+            }
+            acceptedNotRunning = 0;
             queue.clear();
         }
         condition.notify_all();
+        permitCondition.notify_all();
         for (auto& worker : workers) {
             if (worker.joinable()) {
                 worker.join();
             }
         }
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            shutdownCondition.wait(lock, [this]() { return activeCount == 0; });
+            stopped = true;
+        }
+        shutdownCondition.notify_all();
     }
 
-    bool ValidateInstance(const std::string& instanceId,
-                          dcp::v1::OperationStatus* status) const
+    bool ValidateInstance(const std::string& instanceId, dcp::v1::OperationStatus* status) const
     {
         if (instanceId == options.instanceId) {
             return true;
         }
         WriteStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "instance_id 不匹配", status);
         return false;
-    }
-
-    void AcquirePermit()
-    {
-        std::unique_lock<std::mutex> lock(mutex);
-        permitCondition.wait(lock, [this]() { return stopping || activeCount < options.maxRunning; });
-        if (!stopping) {
-            ++activeCount;
-        }
     }
 
     void ReleasePermit()
@@ -141,9 +197,19 @@ struct PluginRuntime::Impl
             }
         }
         permitCondition.notify_one();
+        shutdownCondition.notify_all();
     }
 
-    PluginExecuteResult ExecutePayload(const std::string& payloadJson) { return executor->Execute(payloadJson); }
+    PluginExecuteResult ExecutePayload(const std::string& payloadJson) noexcept
+    {
+        try {
+            return executor->Execute(payloadJson);
+        } catch (const std::exception& exception) {
+            return {false, {}, "执行器异常: " + std::string(exception.what())};
+        } catch (...) {
+            return {false, {}, "执行器发生未知异常"};
+        }
+    }
 
     void WorkerLoop()
     {
@@ -160,19 +226,12 @@ struct PluginRuntime::Impl
                 }
                 item = std::move(queue.front());
                 queue.pop_front();
-
-                permitCondition.wait(lock, [this]() { return stopping || activeCount < options.maxRunning; });
-                if (stopping) {
-                    return;
-                }
-                ++activeCount;
-
-                auto recordIterator = records.find(item.jobId);
-                if (recordIterator != records.end()) {
-                    recordIterator->second.state = RecordState::kRunning;
-                }
             }
 
+            ExecutionPermit permit(*this, &item.jobId);
+            if (!permit.Acquired()) {
+                return;
+            }
             const PluginExecuteResult executeResult = ExecutePayload(item.payloadJson);
 
             {
@@ -197,9 +256,7 @@ struct PluginRuntime::Impl
                             executeResult.errorMessage.empty() ? "执行失败" : executeResult.errorMessage;
                     }
                 }
-                --activeCount;
             }
-            permitCondition.notify_one();
         }
     }
 
@@ -209,8 +266,11 @@ struct PluginRuntime::Impl
     mutable std::mutex mutex;
     std::condition_variable condition;
     std::condition_variable permitCondition;
+    std::condition_variable shutdownCondition;
     bool stopping = false;
+    bool stopped = false;
     std::size_t activeCount = 0;
+    std::size_t acceptedNotRunning = 0;
     std::deque<QueueItem> queue;
     std::unordered_map<std::string, ExecutionRecord> records;
     std::vector<std::thread> workers;
@@ -271,9 +331,12 @@ void PluginRuntime::CalculateExecution(google::protobuf::RpcController* controll
         }
     }
 
-    m_impl->AcquirePermit();
+    PluginRuntime::Impl::ExecutionPermit permit(*m_impl);
+    if (!permit.Acquired()) {
+        WriteStatus(dcp::v1::OPERATION_CODE_UNAVAILABLE, "Runtime 正在停止", response->mutable_status());
+        return;
+    }
     const PluginExecuteResult executeResult = m_impl->ExecutePayload(request->payload_json());
-    m_impl->ReleasePermit();
 
     if (!executeResult.success) {
         WriteStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR,
@@ -328,7 +391,7 @@ void PluginRuntime::StartExecution(google::protobuf::RpcController* controller,
         return;
     }
 
-    const std::size_t inFlight = m_impl->activeCount + m_impl->queue.size();
+    const std::size_t inFlight = m_impl->activeCount + m_impl->acceptedNotRunning;
     if (inFlight >= m_impl->options.maxRunning + m_impl->options.maxQueued) {
         WriteStatus(dcp::v1::OPERATION_CODE_UNAVAILABLE, "执行队列已满", response->mutable_status());
         return;
@@ -338,6 +401,7 @@ void PluginRuntime::StartExecution(google::protobuf::RpcController* controller,
     record.jobId = request->job_id();
     m_impl->records.emplace(request->job_id(), std::move(record));
     m_impl->queue.push_back({request->job_id(), request->payload_json()});
+    ++m_impl->acceptedNotRunning;
     m_impl->condition.notify_one();
 
     WriteStatus(dcp::v1::OPERATION_CODE_OK, "Execution 已启动", response->mutable_status());
@@ -391,11 +455,6 @@ void PluginRuntime::HealthCheck(google::protobuf::RpcController* controller,
 void PluginRuntime::Stop()
 {
     m_impl->Shutdown();
-}
-
-const std::string& PluginRuntime::RouteKey() const noexcept
-{
-    return m_impl->options.routeKey;
 }
 
 const std::string& PluginRuntime::InstanceId() const noexcept

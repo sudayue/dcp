@@ -58,8 +58,7 @@ bool ModelHostApp::Start()
         m_impl->resolver = std::make_unique<plugin::PluginIdentityResolver>(m_impl->options.pluginDbPath);
     }
 
-    auto executor =
-        plugin::ModelExecutor::Load(m_impl->options.modelDir, m_impl->resolver.get(), loadError);
+    auto executor = plugin::ModelExecutor::Load(m_impl->options.modelDir, m_impl->resolver.get(), loadError);
     if (!executor) {
         ERRLOG("模型加载失败: dir=%s error=%s", m_impl->options.modelDir.c_str(), loadError.c_str());
         return false;
@@ -81,9 +80,7 @@ bool ModelHostApp::Start()
     const std::vector<std::string> algorithms = descriptor.capabilities;
 
     plugin::PluginRuntimeOptions runtimeOptions;
-    runtimeOptions.routeKey = routeKey;
     runtimeOptions.instanceId = instanceId;
-    runtimeOptions.pluginVersion = runtimeVersion;
     runtimeOptions.maxRunning = executor->MaxConcurrency();
     runtimeOptions.maxQueued = executor->MaxQueueDepth();
     runtimeOptions.maxPayloadBytes = executor->MaxPayloadBytes();

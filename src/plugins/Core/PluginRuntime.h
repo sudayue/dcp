@@ -17,9 +17,7 @@ namespace dcp::plugin {
 
 struct PluginRuntimeOptions
 {
-    std::string routeKey;
     std::string instanceId;
-    std::string pluginVersion;
     std::size_t maxRunning = 1;
     std::size_t maxQueued = 64;
     std::size_t maxPayloadBytes = 16 * 1024 * 1024;
@@ -69,7 +67,6 @@ public:
     /** @brief 停止运行时：取消排队、等待运行中任务完成、拒绝新请求 */
     void Stop();
 
-    const std::string& RouteKey() const noexcept;
     const std::string& InstanceId() const noexcept;
 
 private:

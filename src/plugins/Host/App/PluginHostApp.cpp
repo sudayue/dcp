@@ -70,9 +70,7 @@ bool PluginHostApp::Start()
     const std::vector<std::string> capabilities = executor->Descriptor().capabilities;
 
     plugin::PluginRuntimeOptions runtimeOptions;
-    runtimeOptions.routeKey = routeKey;
     runtimeOptions.instanceId = instanceId;
-    runtimeOptions.pluginVersion = pluginVersion;
     runtimeOptions.maxRunning = static_cast<std::size_t>(executor->MaxConcurrency());
     runtimeOptions.maxQueued = static_cast<std::size_t>(executor->MaxQueueDepth());
     runtimeOptions.maxPayloadBytes = executor->MaxPayloadBytes();
@@ -106,8 +104,7 @@ bool PluginHostApp::Start()
         m_impl->options.startupNotifyFd = -1;
     }
 
-    INFOLOG("Plugin %s v%s listening on %s", routeKey.c_str(), pluginVersion.c_str(),
-            m_impl->actualEndpoint.c_str());
+    INFOLOG("Plugin %s v%s listening on %s", routeKey.c_str(), pluginVersion.c_str(), m_impl->actualEndpoint.c_str());
 
     // 自注册到 Worker
     if (!m_impl->options.workerEndpoint.empty()) {

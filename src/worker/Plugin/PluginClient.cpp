@@ -68,15 +68,13 @@ HandshakeResult PluginClient::Handshake(const worker::RegisterPluginCommand& com
     if (response.instance_id() != command.instanceId) {
         return {false, "Handshake instance_id 不匹配"};
     }
-    if (!command.descriptor.contractDigest.empty() &&
-        response.contract_digest() != command.descriptor.contractDigest) {
+    if (!command.descriptor.contractDigest.empty() && response.contract_digest() != command.descriptor.contractDigest) {
         return {false, "Handshake contract_digest 不匹配"};
     }
     return {true, {}};
 }
 
-PluginCalculationResult PluginClient::Calculate(const worker::PluginTarget& target,
-                                                std::string_view payloadJson)
+PluginCalculationResult PluginClient::Calculate(const worker::PluginTarget& target, std::string_view payloadJson)
 {
     auto channelEntry = GetOrCreateChannel(target.rpcEndpoint);
     if (!channelEntry) {
@@ -167,9 +165,7 @@ PluginQueryResult PluginClient::Query(const worker::PluginTarget& target, std::s
     if (response.has_result()) {
         result.resultJson = StructToJsonString(response.result());
     }
-    if (!result.found) {
-        result.errorMessage = response.status().message();
-    }
+    result.errorMessage = response.status().message();
     return result;
 }
 

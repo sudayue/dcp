@@ -78,3 +78,6 @@
 - Scope 的 `git diff --name-status` 同样必须禁用 quotePath；仅处理 `ls-files --others` 不足以覆盖 staged/committed 中文路径。
 - PortUtils 每次释放探针 socket 后可能立即取得相同端口，导致同一 MasterApp 的 HTTP/WorkerReport 自碰撞；C00 采用进程内已分配集合去重，不修改生产端口语义。
 - 文件化规划要求根目录 task_plan/findings/progress 持续更新，因此它们是 C01～C09 每阶段的必做 MODIFY，不是白名单外辅助噪声。
+- PluginRuntime 原实现将已出队等待 Permit 的异步任务移出 `queue`，却未保留待运行计数，导致其逃逸 `maxRunning + maxQueued` 容量门禁。
+- PluginRuntime 的无返回值 `AcquirePermit()` 在 Stop 唤醒后未取得 Permit 也继续执行；Stop 同时直接清空 queue，使已接纳记录永久停在 PENDING。
+- `GetExecution` 已用 OK status 表示“记录存在”并把执行失败原因放在 status.message；PluginClient 仅在 NOT_FOUND 时复制 message，因而丢弃 FOUND/FAILED 原因。
