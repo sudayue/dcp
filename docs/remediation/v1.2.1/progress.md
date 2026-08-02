@@ -5,7 +5,7 @@
 | C00 | ACCEPTED | 346fd6c914f7055a0e8629d2cae52a14971cf15b | c5d87b2935b62b62dcb045ae6f88a6531b4ef83f | 49/49 | 49/49 | PASS | PASS | checker 6/6；修复测试端口自碰撞；实现提交已固化 |
 | C01 | ACCEPTED | c14651abae3c58e464af5abd0ce82cf242ce10f2 | 3e51daf | 49/49 | 49/49 | PASS | PASS | RAII Permit、Stop 终态收敛、异常归一化、失败原因贯通 |
 | C02 | ACCEPTED | 8a894bd69c5004d7a1427f8dbbd19a3128b7a7f5 | 79440fab6272b4294a65d50333ddca0f1d308cb8 | 49/49 | 49/49 | PASS | PASS | Descriptor 路由、single-flight、异常收敛、Stop 终态、租约精确驱逐 |
-| C03 | ACCEPTED | 36d463a66513b647c8a66f53d1157d65c5e02757 | 148bd63b6bbe2ee951431363b6bfeb626637d84c | 49/49 | 49/49 | PASS | PASS | 回调构造期固定、endpoint 构造前确定、异常隔离；四轮审查补充：flush 有限重试、硬上限 + 停机保留区、两阶段停机、Publish 准入可见、SessionPhase 状态机、在途容量模型、flush 预算 Draining 起算 |
+| C03 | ACCEPTED | 36d463a66513b647c8a66f53d1157d65c5e02757 | 5abc5a088b3c9319f5e3dda11020d90037bb2830 | 49/49 | 49/49 | PASS | PASS | 回调构造期固定、endpoint 构造前确定、异常隔离；审查补充：flush 有限重试、硬上限 + 停机保留区、SessionPhase 状态机、在途容量模型、Draining 起算、旧响应不影响新修订 |
 | C04 | TODO | - | - | - | - | - | - | Master 类型、Job 与调用链（用户要求暂停，C03 补充整改关闭后启动） |
 | C05 | TODO | - | - | - | - | - | - | RuntimeDb 权威投影 |
 | C06 | TODO | - | - | - | - | - | - | App、Config、Main 与 Standalone |
