@@ -794,7 +794,7 @@ struct TaskService::Impl
             return;
         }
         // 驱逐不健康实例
-        plugins.Evict(target.instanceId, target.rpcEndpoint, worker::PluginRemovalReason::kExecutionQueryFailed);
+        plugins.Evict(target.instanceId, worker::PluginRemovalReason::kExecutionQueryFailed);
         PublishUpdate(FailTask(jobId, "查询 Plugin Execution 连续失败"));
     }
 

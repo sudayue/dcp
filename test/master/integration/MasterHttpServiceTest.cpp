@@ -91,7 +91,7 @@ TEST(MasterHttpServiceTest, SubmitJob_Post)
     dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
     dcp::test::RouteWorkerTestServer worker(workerPort, workerControlPort);
-    ASSERT_TRUE(worker.Start(kRouteKey));
+    ASSERT_TRUE(worker.Start());
 
     brpc::Channel ch;
     brpc::ChannelOptions opts;
@@ -188,7 +188,7 @@ TEST(MasterHttpServiceTest, Calculate_Post)
     dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
     dcp::test::RouteWorkerTestServer worker(workerPort, workerControlPort);
-    ASSERT_TRUE(worker.Start(kRouteKey));
+    ASSERT_TRUE(worker.Start());
 
     brpc::Channel ch;
     brpc::ChannelOptions opts;
@@ -228,7 +228,7 @@ TEST(MasterHttpServiceTest, Calculate_LegacyIdRequest)
     dcp::MasterApp app(masterOptions);
     ASSERT_TRUE(app.Start());
     dcp::test::RouteWorkerTestServer worker(workerPort, workerControlPort);
-    ASSERT_TRUE(worker.Start("model/7", 7));
+    ASSERT_TRUE(worker.Start(7));
 
     brpc::Channel channel;
     brpc::ChannelOptions channelOptions;
@@ -318,7 +318,7 @@ TEST(MasterHttpServiceTest, QueryJob_Get)
     dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
     dcp::test::RouteWorkerTestServer worker(workerPort, workerControlPort);
-    ASSERT_TRUE(worker.Start(kRouteKey));
+    ASSERT_TRUE(worker.Start());
 
     brpc::Channel ch;
     brpc::ChannelOptions opts;

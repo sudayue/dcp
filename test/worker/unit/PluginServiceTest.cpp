@@ -130,7 +130,7 @@ TEST_F(PluginServiceTest, EvictRemovesAndNotifiesCallback)
         removedEvents.push_back(removed);
     });
 
-    auto removed = m_service->Evict("instance-a", "127.0.0.1:9001",
+    auto removed = m_service->Evict("instance-a",
                                     worker::PluginRemovalReason::kExecutionQueryFailed);
     ASSERT_TRUE(removed.has_value());
     ASSERT_EQ(1U, removedEvents.size());

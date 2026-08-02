@@ -71,7 +71,7 @@ public:
 
     worker::PluginProjection CaptureProjection();
 
-    std::optional<worker::PluginRemoved> Evict(std::string_view instanceId, std::string_view endpoint,
+    std::optional<worker::PluginRemoved> Evict(std::string_view instanceId,
                                                worker::PluginRemovalReason reason);
 
     void SetRemovedCallback(std::function<void(const worker::PluginRemoved&)> callback);

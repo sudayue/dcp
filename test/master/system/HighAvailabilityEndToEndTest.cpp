@@ -152,8 +152,8 @@ TEST_F(HighAvailabilityEndToEndTest, WorkerFailover_Complete)
     ASSERT_TRUE(app.Start());
     test::RouteWorkerTestServer worker1(worker1Port, masterControlPort);
     test::RouteWorkerTestServer worker2(worker2Port, masterControlPort);
-    ASSERT_TRUE(worker1.Start("model/1"));
-    ASSERT_TRUE(worker2.Start("model/1"));
+    ASSERT_TRUE(worker1.Start());
+    ASSERT_TRUE(worker2.Start());
 
     fs::path outputDir1 = fs::temp_directory_path() / "dcp_e2e_worker1";
     fs::path outputDir2 = fs::temp_directory_path() / "dcp_e2e_worker2";
@@ -351,9 +351,9 @@ TEST_F(HighAvailabilityEndToEndTest, MultiWorker_Failover)
     test::RouteWorkerTestServer worker1(worker1Port, masterControlPort);
     test::RouteWorkerTestServer worker2(worker2Port, masterControlPort);
     test::RouteWorkerTestServer worker3(worker3Port, masterControlPort);
-    ASSERT_TRUE(worker1.Start("model/1"));
-    ASSERT_TRUE(worker2.Start("model/1"));
-    ASSERT_TRUE(worker3.Start("model/1"));
+    ASSERT_TRUE(worker1.Start());
+    ASSERT_TRUE(worker2.Start());
+    ASSERT_TRUE(worker3.Start());
 
     fs::path outputDir1 = fs::temp_directory_path() / "dcp_e2e_multi1";
     fs::path outputDir2 = fs::temp_directory_path() / "dcp_e2e_multi2";

@@ -113,7 +113,7 @@ TEST_F(MasterEndToEndTest, Http_SubmitAndQuery_Job)
     dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
     dcp::test::RouteWorkerTestServer worker(workerPort, controlPort);
-    ASSERT_TRUE(worker.Start("model/1"));
+    ASSERT_TRUE(worker.Start());
 
     // HTTP 提交作业
     brpc::Channel httpChannel;
@@ -165,7 +165,7 @@ TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd)
     dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
     dcp::test::RouteWorkerTestServer worker(workerPort, controlPort);
-    ASSERT_TRUE(worker.Start("model/1"));
+    ASSERT_TRUE(worker.Start());
 
     brpc::Channel httpChannel;
     brpc::ChannelOptions httpOptions;
@@ -223,7 +223,7 @@ TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd)
     dcp::MasterApp app(masterOpts);
     ASSERT_TRUE(app.Start());
     dcp::test::RouteWorkerTestServer worker(workerPort, controlPort);
-    ASSERT_TRUE(worker.Start("model/1"));
+    ASSERT_TRUE(worker.Start());
 
     brpc::Channel httpChannel;
     brpc::ChannelOptions httpOptions;

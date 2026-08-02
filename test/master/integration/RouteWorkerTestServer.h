@@ -32,7 +32,7 @@ public:
 
     ~RouteWorkerTestServer() override { Stop(); }
 
-    bool Start(const std::string& /*routeKey*/, std::int64_t pluginId = 1)
+    bool Start(std::int64_t pluginId = 1)
     {
         brpc::ServiceOptions serviceOptions;
         serviceOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
