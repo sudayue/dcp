@@ -1,6 +1,6 @@
 /**
  * @file WorkerTypesTest.cpp
- * @brief Master 进程内 WorkerTypes 与 JobTypes 类型测试
+ * @brief Master 进程内 WorkerTypes 与 JobTypes 统一类型测试
  */
 
 #include <gtest/gtest.h>
@@ -10,7 +10,7 @@
 
 namespace {
 
-using namespace dcp::master;
+using namespace dcp;
 
 TEST(WorkerTypes, WorkerSessionEquality)
 {
@@ -22,58 +22,41 @@ TEST(WorkerTypes, WorkerSessionEquality)
     EXPECT_NE(sessionA, sessionC);
 }
 
-TEST(WorkerTypes, MakeRouteKeyModel)
+TEST(WorkerTypes, WorkerSessionInequalityByEndpoint)
 {
-    EXPECT_EQ(MakeRouteKey(PluginKind::kModel, 42), "model/42");
+    WorkerSession sessionA{"10.0.0.1:8000", "uuid-1"};
+    WorkerSession sessionB{"10.0.0.2:8000", "uuid-1"};
+
+    EXPECT_NE(sessionA, sessionB);
 }
 
-TEST(WorkerTypes, MakeRouteKeyHost)
+TEST(WorkerTypes, WorkerSessionHashConsistency)
 {
-    EXPECT_EQ(MakeRouteKey(PluginKind::kHost, 7), "host/7");
+    WorkerSession sessionA{"10.0.0.1:8000", "uuid-1"};
+    WorkerSession sessionB{"10.0.0.1:8000", "uuid-1"};
+
+    WorkerSessionHash hasher;
+    EXPECT_EQ(hasher(sessionA), hasher(sessionB));
 }
 
-TEST(WorkerTypes, RoutesOfPluginView)
+TEST(WorkerTypes, WorkerSessionSetDedup)
 {
-    PluginView plugin;
-    plugin.pluginId = 10;
-    plugin.kind = PluginKind::kModel;
+    WorkerSessionSet sessions;
+    sessions.insert({"10.0.0.1:8000", "uuid-1"});
+    sessions.insert({"10.0.0.1:8000", "uuid-1"});
+    sessions.insert({"10.0.0.1:8000", "uuid-2"});
 
-    auto routes = RoutesOf(plugin);
-    ASSERT_EQ(routes.size(), 1U);
-    EXPECT_EQ(routes[0], "model/10");
+    EXPECT_EQ(sessions.size(), 2U);
 }
 
-TEST(WorkerTypes, WorkerSelectResultDefault)
+TEST(WorkerTypes, WorkerDispatchTargetFields)
 {
-    WorkerSelectResult result;
-    EXPECT_EQ(result.status, WorkerSelectStatus::kRouteNotFound);
-    EXPECT_FALSE(result.worker.has_value());
-}
+    WorkerDispatchTarget target;
+    target.endpoint = "10.0.0.1:9000";
+    target.workerInstanceId = "inst-abc";
 
-TEST(WorkerTypes, WorkerViewDefaultState)
-{
-    WorkerView view;
-    EXPECT_EQ(view.state, WorkerState::kOnline);
-    EXPECT_EQ(view.revision, 0U);
-    EXPECT_EQ(view.activeTasks, 0U);
-    EXPECT_TRUE(view.plugins.empty());
-}
-
-TEST(WorkerTypes, CalculateCommandFields)
-{
-    CalculateCommand command;
-    command.routeKey = "model/1";
-    command.payloadJson = R"({"x":1})";
-
-    EXPECT_EQ(command.routeKey, "model/1");
-    EXPECT_EQ(command.payloadJson, R"({"x":1})");
-}
-
-TEST(WorkerTypes, WorkerCallErrorDefault)
-{
-    CalculateResult result;
-    EXPECT_EQ(result.error, WorkerCallError::kInternal);
-    EXPECT_TRUE(result.resultJson.empty());
+    EXPECT_EQ(target.endpoint, "10.0.0.1:9000");
+    EXPECT_EQ(target.workerInstanceId, "inst-abc");
 }
 
 TEST(JobTypes, JobRecordDefaultState)
@@ -81,36 +64,48 @@ TEST(JobTypes, JobRecordDefaultState)
     JobRecord record;
     EXPECT_EQ(record.state, JobState::kPending);
     EXPECT_EQ(record.progressPercent, 0U);
-    EXPECT_EQ(record.acceptedRevision, 0U);
+    EXPECT_EQ(record.acceptedEventRevision, 0U);
+    EXPECT_FALSE(record.finishedAt.has_value());
 }
 
 TEST(JobTypes, WorkerJobEventFields)
 {
     WorkerJobEvent event;
-    event.worker = WorkerSession{"10.0.0.1:8000", "uuid-1"};
+    event.endpoint = "10.0.0.1:8000";
+    event.workerInstanceId = "uuid-1";
     event.jobId = "job-123";
     event.revision = 5;
     event.state = JobState::kRunning;
     event.progressPercent = 50;
 
-    EXPECT_EQ(event.worker.endpoint, "10.0.0.1:8000");
+    EXPECT_EQ(event.endpoint, "10.0.0.1:8000");
+    EXPECT_EQ(event.workerInstanceId, "uuid-1");
     EXPECT_EQ(event.jobId, "job-123");
     EXPECT_EQ(event.revision, 5U);
     EXPECT_EQ(event.state, JobState::kRunning);
     EXPECT_EQ(event.progressPercent, 50U);
 }
 
-TEST(JobTypes, JobStateTransitions)
+TEST(JobTypes, JobRefreshDataDefault)
 {
-    JobRecord record;
-    record.state = JobState::kPending;
-    EXPECT_EQ(record.state, JobState::kPending);
+    JobRefreshData refreshData;
+    EXPECT_FALSE(refreshData.fetched);
+    EXPECT_EQ(refreshData.state, JobState::kPending);
+    EXPECT_EQ(refreshData.progressPercent, 0U);
+}
 
-    record.state = JobState::kRunning;
-    EXPECT_EQ(record.state, JobState::kRunning);
+TEST(JobTypes, JobEventApplyResultDefault)
+{
+    JobEventApplyResult result;
+    EXPECT_EQ(result.code, JobEventCode::kInternalError);
+    EXPECT_EQ(result.acceptedRevision, 0U);
+}
 
-    record.state = JobState::kSucceeded;
-    EXPECT_EQ(record.state, JobState::kSucceeded);
+TEST(JobTypes, JobStateValues)
+{
+    EXPECT_NE(JobState::kPending, JobState::kRunning);
+    EXPECT_NE(JobState::kRunning, JobState::kSucceeded);
+    EXPECT_NE(JobState::kSucceeded, JobState::kFailed);
 }
 
 }  // namespace

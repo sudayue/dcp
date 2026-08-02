@@ -26,7 +26,7 @@
 
 #include "worker_control.pb.h"
 
-#include "Worker/WorkerSessionTypes.h"
+#include "Worker/WorkerTypes.h"
 
 namespace dcp {
 
@@ -250,8 +250,7 @@ private:
 
     bool IsFresh(const WorkerState& state, WorkerServiceTimePoint now) const;
     bool IsExpired(const WorkerState& state, WorkerServiceTimePoint now) const;
-    static bool HasElapsed(WorkerServiceTimePoint start, std::chrono::milliseconds timeout,
-                           WorkerServiceTimePoint now);
+    static bool HasElapsed(WorkerServiceTimePoint start, std::chrono::milliseconds timeout, WorkerServiceTimePoint now);
     static bool SnapshotsEqual(const WorkerState& state, const WorkerPluginSnapshot& snapshot);
     static bool IsValidPlugin(const dcp::v1::PluginInstanceSnapshot& plugin);
     bool HasModelConflict(const WorkerPluginSnapshot& snapshot) const;
