@@ -1,0 +1,79 @@
+# DCP V1.2 整改方案关键发现
+
+## 当前状态
+
+- 分支：`remediation-v1.2`
+- HEAD：`346fd6c914f7055a0e8629d2cae52a14971cf15b`
+- Debug 构建通过，无编译警告。
+- 全量测试 48/48 通过。
+- F12 Scope 与 Tree 均失败；Release 未在本轮执行。
+- 审查报告自身当前为未跟踪文件。
+
+## 审查结论
+
+- 原报告 `NOT READY / F12 REOPEN` 结论正确。
+- 原列问题绝大多数成立，但报告不完整。
+- 报告基准误写为 V1.1，应统一为 V1.2。
+
+## 必须补入的关键问题
+
+1. Master Start RPC 传输未知没有 `kIndeterminate` 和同会话幂等对账，当前直接把 Job 写为 FAILED。
+2. PluginRuntime → PluginClient → TaskService 链路丢失异步执行失败原因。
+3. TaskService 不同命令同 jobId 返回错误码不符合同，终态幂等记录会提前清理，Stop 缺少完整拒绝新请求语义。
+4. PluginRuntime 已出队等待 Permit 的任务不在 queue，原报告 P0-04 的修复标准仍会漏 PENDING 记录。
+5. RuntimeDb 写 API 没有接入 WorkerService 的 Register/Snapshot/Offline 生产链路。
+6. HttpGateway 仍直接调用 WorkerTaskClient，绕过 JobService。
+7. PluginProcessConfig 不完整，ModelHostMain 未统一进入 ModelHostApp。
+8. Worker/Plugin 仍支持 `:0` 和启动后动态 endpoint，APP-005 未完成。
+
+## 原报告需改写处
+
+- P1-03：WorkerTaskClient 是可覆写的具体类，不是抽象类。
+- P1-05：拆分 callback setter、MasterSession 绑定和动态 endpoint 三类问题。
+- P2-03：RuntimeDb status 查询是合同要求；问题是启动配置与业务解析边界未统一。
+- P1-10：从“ready 时机不完整”升级为“RuntimeDb 生产投影未接入 + ready 生命周期错误”。
+
+## V1.2 问题编号映射
+
+| 整改主题 | V1.2 问题/阶段 |
+|---|---|
+| PluginRuntime 停止、Permit、容量和失败传播 | PLUGIN-009、PLUGIN-010 / F03 |
+| PluginService 固定依赖和旧兼容 API | WPLUGIN-005、WPLUGIN-012 / F04 |
+| Task single-flight、异常、Stop、固定事件处理器 | WTASK-002～006、WTASK-008 / F05 |
+| MasterSession 事件 flush 和固定依赖 | WTASK-009～012 / F06 |
+| Master 内部类型、具体 WorkerTaskClient、Standalone 正式 RPC | F07、F09 |
+| kIndeterminate 与对账 | MASTER-018 / F08 |
+| RuntimeDb 权威投影和失败隔离 | PROTO-007、MASTER-014、MASTER-015 / F01、F08 |
+| PluginProcessConfig 与固定 endpoint | PLUGIN-012、APP-004、APP-005 / F09、F10 |
+| Schema v4 与固定 seed | PLUGIN-004、PLUGIN-015 / F02、F12 |
+| 活跃文档、测试 suite 和最终门禁 | GOV-009 / F11、F12 |
+
+## 治理结论
+
+- F12 明文禁止生产代码修改；发现当前问题后应将 F12 置为 BLOCKED。
+- 不能直接重用旧 F03～F11 的白名单和 Start HEAD。
+- 负责人需先发布 V1.2.x 纠正执行包，包含新 Start HEAD、纠正阶段、文件白名单、目录快照和验收矩阵。
+- 修复完成后再开启新的纯验收阶段；该阶段不得包含生产代码修改。
+- 当前 Scope checker 将阶段号硬编码为 `F\d{2}`，并固定读取 `docs/remediation/v1.2`；Tree checker也固定读取该目录。
+- 为保留历史证据，纠正包不应覆盖旧 F00～F12 行和快照。方案采用 `docs/remediation/v1.2.1`、C00～C09 阶段和版本化纠正 checker；C00 是唯一允许新增纠正治理文件/checker 的阶段。
+- C09 为纯验收阶段，复用原 F12 的离线、稳定性、E2E、安装升级和双模式打包矩阵，禁止生产代码变化。
+
+## 执行恢复
+
+- 用户已明确授权执行完整方案并提交当前分支。
+- TDD seam 已由正式方案预先约定，无需再次询问：PluginRuntime RPC、TaskService、MasterSession、JobService、RuntimeDb、App/CLI。
+- C00 Start HEAD 固定为 `346fd6c914f7055a0e8629d2cae52a14971cf15b`。
+- 工作区无生产代码改动；未跟踪文件为审查报告、完整方案和三份规划文件。
+- 项目没有 `docs/agents/issue-tracker.md`；最终 code-review 将直接使用完整整改方案作为 Spec，不依赖问题跟踪器。
+- C00 checker 的公开测试 seam 是命令行退出码和中文诊断；测试放在 `test/scripts/` 并由 CTest 注册。
+- 现有 V1.2 Scope checker 同时校验越界变化和白名单动作是否完成；V1.2.1 必须保留这两个硬门禁。
+- C00 目录快照需包含 tracked 与非忽略未跟踪文件；未来阶段只有明确 ADD/DELETE 才改变累计文件集合。
+- C01 删除 PluginRuntime 的 route/version 状态会影响 PluginRuntime、ModelHostApp、PluginHostApp、ModelHostMain 及其测试；PluginClient 的 FAILED 错误映射也归入 C01。
+- C02 固定 callback 与旧 route API 会影响 PluginDirectory/Service/TaskService 和 Worker 单元测试；Standalone 的本地 callback 路径保留到 C06 删除。
+- C04 的确定文件删除是 `src/master/Worker/WorkerSessionTypes.h`；其余目标类型改为采用既有 WorkerTypes/JobTypes。
+- C07 的确定新增文件是 v3→v4 迁移 SQL；所有现有 v3 身份、CLI、E2E 和安装测试都需要同步到 v4。
+- C00 固定 Git tree 为 `ffb53693c63ae097cd3c2656bfc7fc18a0e3d524`，tracked 文件数为 426。
+- 当前迁移目录为 `resources/db/migrations/`，因此 C07 新增文件固定为 `resources/db/migrations/003_to_004.sql`。
+- `git ls-tree` 默认会转义中文路径；目录生成器必须显式使用 `-c core.quotePath=false`，否则与 Tree checker 的未转义实际集合不一致。
+- Scope 的 `git diff --name-status` 同样必须禁用 quotePath；仅处理 `ls-files --others` 不足以覆盖 staged/committed 中文路径。
+- PortUtils 每次释放探针 socket 后可能立即取得相同端口，导致同一 MasterApp 的 HTTP/WorkerReport 自碰撞；C00 采用进程内已分配集合去重，不修改生产端口语义。

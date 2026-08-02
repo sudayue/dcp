@@ -28,6 +28,12 @@ if(DCP_PYTHON3_EXECUTABLE)
                 ${PROJECT_SOURCE_DIR}/test/scripts/test_package_install.py
     )
     set_tests_properties(dcp_scripts_package_install_test PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+    add_test(
+        NAME dcp_scripts_remediation_v121_checker_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/test/scripts/test_remediation_v121_checkers.py
+    )
+    set_tests_properties(dcp_scripts_remediation_v121_checker_test PROPERTIES TIMEOUT 30)
 else()
     message(WARNING "python3 not found. dcp_scripts_plugin_db_test will not be registered.")
 endif()

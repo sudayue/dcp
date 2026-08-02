@@ -1,0 +1,37 @@
+# DCP V1.2 完整改改方案编制进度
+
+## 2026-08-02
+
+- 已完成审查报告与 V1.2 计划、接口合同和当前代码的交叉核对。
+- 已执行 Debug 构建：通过，无编译警告。
+- 已执行全量测试：48/48 通过。
+- 已确认 F12 Scope/Tree 失败，Release 本轮未执行。
+- 已确定正式方案需覆盖正确性、架构、配置部署、文档门禁和重新验收五个层次。
+- 当前正在建立问题—阶段—测试—提交映射。
+- 已完成问题编号映射，确认整改覆盖 F01～F12 的历史缺口，但执行上必须建立新的 V1.2.x 纠正阶段，不能复用旧白名单。
+- 已开始编写正式整改方案文档。
+- 已检查现有 Scope/Tree checker：均硬编码旧 V1.2/Fxx，因此新纠正包需要版本化门禁，不能覆盖历史 F00～F12 证据。
+- 已生成正式文档 `docs/DCP最新代码完整整改方案_080202.md`，包含 C00～C09、问题矩阵、逐阶段实现/测试/提交/验收要求和最终发布门禁。
+- 当前进入文档覆盖性与一致性自审。
+- 自审确认原报告 P0/P1/P2 全部问题均已映射到 C01～C08；新增五项 P0 和四项 P1 也均有实现与测试归属。
+- 已修正文档尾随空格并补充方案依据清单。
+- 已完成最终自审：方案 904 行，64 个代码围栏成对，无尾随空格。
+- 正式方案可交付；未修改生产代码，未执行 Release 验证。
+
+## 2026-08-02 执行轮次
+
+- 用户已要求执行完整整改方案。
+- 已读取 implement、planning-with-files-zh、tdd、code-review、cpp-coding-standards 及并发/安全/构建参考。
+- 已恢复工作区：HEAD `346fd6c`，无生产代码改动，只有上一轮五个未跟踪文档/规划文件。
+- 已将执行计划切换到 C00 in_progress；下一步以命令行 checker 为 TDD seam 建立 V1.2.1 纠正包。
+- 已读取 CONTEXT.md：代码和测试命名继续使用 Plugin ID、Host Plugin、Model Plugin 等项目领域词。
+- 已检查现有 checker 与 CTest Python 测试接入方式；准备先添加 V1.2.1 checker 命令行负向测试并确认 RED。
+- C00 TDD RED：`python3 test/scripts/test_remediation_v121_checkers.py` 运行 5 项全部按预期失败，原因是两个 V1.2.1 checker 尚不存在。
+- 已新增版本化 Scope/Tree checker；同一测试命令 5/5 GREEN。
+- 已开始冻结 C01～C09 的文件动作，确认后续累计树主要变化为 C04 删除 WorkerSessionTypes、C07 新增 v3→v4 迁移 SQL。
+- 已记录 C00 基线 tree `ffb5369` 与 426 个 tracked 文件，并完成主要源码/测试/部署文件枚举。
+- C00 首次 Scope PASS；Tree 因生成器转义基线中文路径失败，已记录并修正生成器，待重新生成验证。
+- C00 Debug 49/49 PASS；Release 构建 PASS，但首次 Release 全量测试 48/49，Master E2E 因同进程端口重复失败。已将 PortUtils 去重修复纳入 C00 白名单。
+- PortUtils 修复后 Debug/Release 构建均 PASS，全量测试分别 49/49 PASS；C00 Scope 28/28 PASS，Tree 452 文件 PASS。
+- C00 实现已达到 DONE，下一步提交实现，再以独立验收提交记录 End HEAD 并切换 C01。
+- 暂存后 Scope 发现已暂存中文路径仍被转义；已补充第 6 个 checker 回归用例，进入第二个 RED→GREEN 修复。

@@ -1,0 +1,31 @@
+id,severity,area,problem,target,phase,acceptance
+P0-01,P0,Worker Task,TaskService Stop 丢弃未终态任务,逐任务 FAILED 并发布唯一终态事件,C02/C03,Stop 后无未终态且事件 revision 正确
+P0-02,P0,Worker Task,SelectTarget 异常遗留 dispatching,捕获异常并 FailReservation,C02,等待者返回相同失败且无残留
+P0-03,P0,Worker Task,Query 异常终止轮询,按 unavailable 计数并继续,C02,后续任务仍被轮询
+P0-04,P0,Plugin Runtime,Stop 留下永久 PENDING,终结全部未运行记录,C01,Stop 后无 PENDING 遗留
+P0-05,P0,Plugin Runtime,同步计算与 Stop Permit 竞态,RAII Permit 和显式取得结果,C01,未取得 Permit 不执行且计数不下溢
+NP0-01,P0,Master Job,Start 传输未知被直接写为 FAILED,kIndeterminate 同会话同 jobId 有界对账,C04,超时不错误终态且不换 Worker
+NP0-02,P0,Plugin Execution,异步失败原因在 PluginClient 丢失,FOUND 与执行错误分别映射,C01/C02,原始失败原因端到端保持
+NP0-03,P0,Worker Task,幂等记录提前清理,指纹和首次结果保留到 Stop,C02,响应丢失后 100 次重试只分发一次
+NP0-04,P0,Plugin Runtime,已出队等待 Permit 的任务不计入容量,跟踪全部已接纳未运行任务,C01,maxQueued 不被绕过
+NP0-05,P0,Master Job,暂时 Query 失败批量终结 Job,区分传输失败和会话失效,C04,只有 instance mismatch 才 FailForWorker
+P1-01,P1,Master Worker,Core 保存 Proto 类型,Rpc 边界转换为内部类型,C04,Core 头无 Proto 业务状态
+P1-02,P1,Master Types,WorkerTypes 和 JobTypes 未用于生产,删除重复类型并统一使用,C04,生产代码无重复状态类型
+P1-03,P1,Master Client,WorkerTaskClient 保留可覆写接口,收敛为唯一具体 RPC Client,C04/C06,无子类和 virtual 调用 seam
+P1-04,P1,Standalone,保留本地第三套任务链路,使用 localhost 正式 TaskRpc,C06,Standalone E2E 经过真实 RPC
+P1-05,P1,Lifecycle,运行期 callback setter 和动态 endpoint 依赖时序,构造期固定依赖与 endpoint,C02/C03/C06,Start 后无 setter
+P1-06,P1,Worker Plugin,保留旧算法和 route 兼容 API,Descriptor 和 route_key 唯一语义,C02,旧 API 与索引生产命中为零
+P1-07,P1,Plugin DB,plugin.db 仍是 Schema v3,迁移到仅静态身份的 Schema v4,C07,v3→v4 和冲突回滚通过
+P1-08,P1,Model Host,ModelHostMain 绕过 ModelHostApp,服务模式进入统一 App 生命周期,C06,Main smoke 和回滚测试通过
+P1-09,P1,Plugin Runtime,保留 route/version 第二身份状态,删除无权威运行时字段,C01,Runtime 不公开 RouteKey
+P1-10,P1,RuntimeDb,ready 生命周期错误,Open 0 启动成功 1 停止 0,C05,启动失败和停止测试通过
+NP1-01,P1,RuntimeDb,WorkerService 未写运行投影,接入 Register Snapshot Offline,C05,dcpctl 可见真实 Worker/Plugin/PID
+NP1-02,P1,Master HTTP,HttpGateway 直接访问 WorkerTaskClient,统一通过 JobService,C04,Gateway 无 TaskClient 成员
+NP1-03,P1,Plugin Config,PluginProcessConfig 不完整且未共享,Model/Host 共用完整配置,C06,同一解析器和 CLI 覆盖测试
+NP1-04,P1,Endpoint,生产进程支持端口 0 和动态 endpoint,固定 listen/advertise endpoint,C06/C07,生产配置拒绝 :0
+P2-01,P2,RuntimeDb,公开无业务调用的 Query API,业务只写并用 SQLite 测试,C05,C++ Query API 删除
+P2-02,P2,Worker Config,保留无效 RuntimeDb 配置,删除字段和 YAML,C06,Worker 配置无运行库
+P2-03,P2,Deploy,dcpctl 解析 Plugin 启动业务字段,C++ Config 权威且 Shell 薄化,C07,Shell 不解析包和 endpoint
+P2-04,P2,RuntimeDb,默认路径不一致,统一配置权威路径,C05/C07,Master Standalone dcpctl 一致
+P2-05,P2,Docs,活跃文档描述旧架构,同步 V1.2.1 最终结构,C08,旧类名仅历史文档命中
+P2-06,P2,Tests,run_tests suite 使用旧名并漏测,基于当前 CTest 集合重建,C08,每个测试归入模块和层级集合

@@ -27,6 +27,9 @@
 #ifndef DCP_TEST_COMMON_INTEGRATION_PORT_UTILS_H
 #define DCP_TEST_COMMON_INTEGRATION_PORT_UTILS_H
 
+#include <mutex>
+#include <unordered_set>
+
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -43,30 +46,40 @@ namespace test {
  */
 inline int AllocateAvailablePort()
 {
-    const int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) {
-        return -1;
+    static std::mutex allocatedPortsMutex;
+    static std::unordered_set<int> allocatedPorts;
+    constexpr int kMaxAllocationAttempts = 128;
+
+    std::lock_guard<std::mutex> lock(allocatedPortsMutex);
+    for (int attempt = 0; attempt < kMaxAllocationAttempts; ++attempt) {
+        const int socketDescriptor = socket(AF_INET, SOCK_STREAM, 0);
+        if (socketDescriptor < 0) {
+            return -1;
+        }
+
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = 0;
+
+        if (bind(socketDescriptor, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+            close(socketDescriptor);
+            return -1;
+        }
+
+        socklen_t addressLength = sizeof(address);
+        if (getsockname(socketDescriptor, reinterpret_cast<sockaddr*>(&address), &addressLength) != 0) {
+            close(socketDescriptor);
+            return -1;
+        }
+
+        const int port = ntohs(address.sin_port);
+        close(socketDescriptor);
+        if (allocatedPorts.insert(port).second) {
+            return port;
+        }
     }
-
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;
-
-    if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
-        close(fd);
-        return -1;
-    }
-
-    socklen_t len = sizeof(addr);
-    if (getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) != 0) {
-        close(fd);
-        return -1;
-    }
-
-    const int port = ntohs(addr.sin_port);
-    close(fd);
-    return port;
+    return -1;
 }
 
 }  // namespace test
