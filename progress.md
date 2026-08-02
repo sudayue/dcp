@@ -48,3 +48,7 @@
 - C03 TDD RED：四个 Worker 测试文件迁移到构造期固定回调 API 并新增异常隔离/100 轮停机刷新/endpoint 解析用例，编译按预期失败（新 API 未实现）。
 - C03 已实现：PluginService/TaskService/MasterSession 回调全部构造期固定并异常隔离；MasterSession 在 WorkerApp 解析真实 endpoint 后构造，删除 SetWorkerEndpoint/SetPermanentFailureCallback；TaskService::OnPluginRemoved 成为 Plugin 移除联动公共入口；WorkerApp/StandaloneApp 停机顺序调整为先停健康线程再释放 TaskService。
 - C03 验证：Debug/Release 构建通过，全量测试各 49/49；clang-format 通过；Tree 452 文件 PASS。
+- C03 业务提交 `3f7345e`、验收提交已完成；C04 Start HEAD 固定为验收提交，转入 Master 类型、Job 对账和正式调用链。
+- C04 暂停：用户审查 C03 发现 1 高 2 中 1 低问题（停机 flush 无重试丢终态、终态队列容量静默丢弃、失败路径测试缺失、<exception> 传递包含），先做 C03 补充整改再关闭。
+- C03 补充 TDD：FakeMaster 增加 UNAVAILABLE 注入与逐 Job 尝试计数；新增 3 个失败路径用例（flush 重试保序、重试耗尽确定失败、终态突破容量）先 RED 后 GREEN，MasterSessionTest 17/17。
+- C03 补充验证：Debug 构建与全量 49/49 通过；clang-format 通过；C03 Scope 17/17 PASS、Tree 452 PASS；Release 验证进行中。

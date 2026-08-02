@@ -63,7 +63,7 @@ struct MasterSessionOptions
     int maxConcurrency = 4;                              ///< 最大并发作业数
     std::chrono::milliseconds snapshotInterval{5000};    ///< 快照上报周期
     std::chrono::milliseconds eventFlushDeadline{3000};  ///< Stop 时事件刷新截止预算
-    std::size_t eventQueueCapacity = 1024;               ///< 事件队列上限（按 Job 计）
+    std::size_t eventQueueCapacity = 1024;               ///< 事件队列上限（按 Job 计；终态事件为可靠送达可突破）
     std::chrono::milliseconds eventRetryInterval{500};   ///< 事件失败重试间隔
     std::uint32_t maxEventRetries = 3;                   ///< 单事件最大重试次数
     int rpcTimeoutMs = 3000;                             ///< 控制面 RPC 超时（ms）
@@ -119,8 +119,8 @@ public:
      * @brief 非阻塞发布任务事件
      *
      * 仅入队（或按 Job 合并），绝不在调用方线程执行同步 RPC。
-     * 同一 Job 的旧修订或终态后的非终态事件被丢弃；队列满时终态事件
-     * 可驱逐最旧非终态事件，非终态事件被拒绝。
+     * 同一 Job 的旧修订或终态后的非终态事件被丢弃；队列满时非终态事件被拒绝，
+     * 终态事件可驱逐最旧非终态事件，且不被容量上限拒绝（保证终态可靠送达）。
      *
      * @param event 不可变任务事件
      */
@@ -132,7 +132,8 @@ public:
      * 顺序：
      * 1. 停止快照线程并 join
      * 2. （调用方已停止 TaskService 并发布终态事件）
-     * 3. 在 eventFlushDeadline 预算内刷新事件队列
+     * 3. 在 eventFlushDeadline 预算内刷新事件队列；
+     *    临时传输失败有限重试并保持顺序，重试耗尽或确定业务拒绝构成确定失败条件
      * 4. UnregisterWorker RPC
      * 5. 停止事件线程并 join
      */

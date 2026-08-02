@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <exception>
 #include <utility>
 
 #include <brpc/controller.h>
@@ -631,14 +632,35 @@ void MasterSession::RunEventLoop()
 
         std::unique_lock<bthread::Mutex> lock(m_mutex);
         if (m_stopping) {
-            // 刷新阶段失败不重试，避免阻塞停机
-            ++m_droppedEvents;
-            m_retryCountByJob.erase(event.jobId);
-            if (m_eventOrder.empty() || std::chrono::steady_clock::now() >= m_flushDeadline) {
-                m_flushDone = true;
-                m_flushCondition.notify_all();
-                return;
+            // 停机刷新阶段的失败分类：
+            // - UNAVAILABLE 为临时传输失败：在刷新预算内有限重试，队首重排保持顺序
+            // - 其余业务码为确定失败：重试无意义，立即丢弃
+            // - 重试次数耗尽同样构成合同规定的确定失败条件
+            const bool transientFailure = code == dcp::v1::OPERATION_CODE_UNAVAILABLE;
+            const std::uint32_t retryCount = ++m_retryCountByJob[event.jobId];
+            const bool retriesExhausted = retryCount > m_options.maxEventRetries;
+            const bool deadlineReached = std::chrono::steady_clock::now() >= m_flushDeadline;
+            if (!transientFailure || retriesExhausted || deadlineReached) {
+                WARNLOG("Worker 任务事件停机刷新确定失败，丢弃：job=%s retries=%u code=%d", event.jobId.c_str(),
+                        retryCount, static_cast<int>(code));
+                ++m_droppedEvents;
+                m_retryCountByJob.erase(event.jobId);
+                if (m_eventOrder.empty() || deadlineReached) {
+                    m_flushDone = true;
+                    m_flushCondition.notify_all();
+                    return;
+                }
+                continue;
             }
+            // 有限重试：队首重排保持 FIFO 顺序，等待间隔不超出剩余刷新预算
+            m_eventOrder.push_front(event.jobId);
+            m_pendingByJob.emplace(event.jobId, std::move(event));
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                m_flushDeadline - std::chrono::steady_clock::now());
+            m_eventCondition.wait_for(
+                lock,
+                std::max(std::min(m_options.eventRetryInterval, remaining), std::chrono::milliseconds(1)).count() *
+                    1000);
             continue;
         }
         const std::uint32_t retryCount = ++m_retryCountByJob[event.jobId];
@@ -683,7 +705,8 @@ bool MasterSession::TryMakeRoomNoLock(bool incomingTerminal)
             return true;
         }
     }
-    return false;
+    // 队列已全为终态：终态事件必须送达（数量以 Job 数为天然上界），允许突破容量上限
+    return true;
 }
 
 dcp::v1::ReportJobEventRequest MasterSession::BuildEventRequest(const WorkerTaskEvent& event) const

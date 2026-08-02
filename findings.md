@@ -91,3 +91,6 @@
 - Master 侧旧 instance/revision 拒绝属既有行为，C03 白名单不含 Master 文件，由既有 Master 测试覆盖。
 - C03 实施确认：TaskServiceOptions 位于 TaskTypes.h（不在 C03 白名单），故 TaskService 回调采用 TaskService.h 内的 TaskServiceCallbacks 聚合注入，未触碰 TaskTypes.h。
 - WorkerApp 在 StartImpl 解析真实 endpoint 后才构造 MasterSession；业务回调经 std::atomic<MasterSession*> m_sessionTarget 转发，Stop/析构时置空，避免会话构造前通知竞态与析构悬空。
+- C03 审查确认：RunEventLoop 停机分支遇一次 RPC 失败即丢弃事件（无重试、不区分临时 UNAVAILABLE），违反 flush 有限重试合同；TryMakeRoomNoLock 队列全为终态时拒绝新终态，容量 1024 以上未终态任务停机时会静默丢终态；FakeMaster 无法注入临时失败，关键失败路径未被验证。
+- C03 补充整改：RunEventLoop 停机分支现在将 UNAVAILABLE 归类为临时失败并在刷新预算内有限重试（队首重排保持 FIFO，等待间隔不超出剩余预算）；其余业务码与重试耗尽构成确定失败条件，丢弃并 WARN 后才继续/注销。TryMakeRoomNoLock 在队列全为终态时允许终态事件突破容量（以 Job 数为天然上界），终态不再被静默拒绝；非终态丢弃仍计数。MasterSession.cpp 补充 <exception> 直接包含。
+- C03 审查遗留：WorkerApp 回调经 atomic<MasterSession*> 转发依赖停机顺序，属已记录的维护风险，本轮不改结构。

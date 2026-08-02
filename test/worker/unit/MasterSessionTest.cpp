@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <brpc/closure_guard.h>
@@ -112,15 +113,30 @@ public:
         brpc::ClosureGuard doneGuard(done);
         std::unique_lock<std::mutex> lock(m_mutex);
         m_sequence.push_back("event:" + request->job_id());
+        ++eventAttempts[request->job_id()];
+        recordedEvents.push_back(*request);
         if (!blockJobId.empty() && request->job_id() == blockJobId) {
             eventEntered = true;
             eventCondition.notify_all();
             eventCondition.wait(lock, [this]() { return allowEventsToReturn; });
         }
+        // 临时传输失败注入：前 failEventTimes 次事件 RPC 返回 UNAVAILABLE
+        if (failEventTimes > 0) {
+            --failEventTimes;
+            response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
+            response->mutable_status()->set_message("注入的临时传输失败");
+            return;
+        }
         ++eventCount;
-        recordedEvents.push_back(*request);
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
         response->set_accepted_revision(request->event_revision());
+    }
+
+    int EventAttempts(const std::string& jobId)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto found = eventAttempts.find(jobId);
+        return found == eventAttempts.end() ? 0 : found->second;
     }
 
     void WaitForSnapshotEntry()
@@ -193,10 +209,12 @@ public:
     std::string blockJobId;
     bool allowEventsToReturn = false;
     bool eventEntered = false;
+    int failEventTimes = 0;  ///< 前 N 次事件 RPC 注入 UNAVAILABLE 临时失败
 
 private:
     std::vector<std::string> m_sequence;
     std::vector<dcp::v1::ReportJobEventRequest> recordedEvents;
+    std::unordered_map<std::string, int> eventAttempts;  ///< 逐 Job 事件 RPC 尝试次数（含失败）
 };
 
 class MasterSessionTest : public ::testing::Test
@@ -533,6 +551,117 @@ TEST_F(MasterSessionTest, StopHonorsFlushDeadlineUnderBlockedMaster)
     EXPECT_LT(stopElapsed, std::chrono::milliseconds(2000));
     EXPECT_EQ(1, m_master.unregisterCount.load());
     m_master.ReleaseEvents();
+}
+
+TEST_F(MasterSessionTest, StopFlushRetriesTransientFailurePreservingOrder)
+{
+    m_master.blockJobId = "job-a";
+    m_master.failEventTimes = 2;
+    MasterSessionOptions options = MakeOptions();
+    options.eventFlushDeadline = std::chrono::milliseconds(3000);
+    options.eventRetryInterval = std::chrono::milliseconds(20);
+    options.maxEventRetries = 3;
+    MasterSession session(options);
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+
+    WorkerTaskEvent eventA;
+    eventA.jobId = "job-a";
+    eventA.state = TaskExecutionState::kFailed;
+    eventA.errorMessage = "Worker stopping";
+    eventA.eventRevision = 1;
+    session.Publish(eventA);
+    m_master.WaitForEventEntry();
+
+    WorkerTaskEvent eventB;
+    eventB.jobId = "job-b";
+    eventB.state = TaskExecutionState::kFailed;
+    eventB.errorMessage = "Worker stopping";
+    eventB.eventRevision = 1;
+    session.Publish(eventB);
+
+    // 停机刷新期间前两次事件 RPC 注入临时失败：必须有限重试且保持顺序
+    std::thread stopThread([&session]() { session.Stop(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    m_master.ReleaseEvents();
+    stopThread.join();
+
+    EXPECT_EQ(1, m_master.unregisterCount.load());
+    EXPECT_EQ(2, m_master.eventCount.load());
+    EXPECT_EQ(3, m_master.EventAttempts("job-a"));  // 2 次注入失败 + 1 次成功
+    EXPECT_EQ(1, m_master.EventAttempts("job-b"));
+
+    const auto sequence = m_master.Sequence();
+    const auto lastARev = std::find(sequence.rbegin(), sequence.rend(), "event:job-a");
+    const auto firstB = std::find(sequence.begin(), sequence.end(), "event:job-b");
+    const auto unregisterPosition = std::find(sequence.begin(), sequence.end(), "unregister");
+    ASSERT_NE(sequence.rend(), lastARev);
+    ASSERT_NE(sequence.end(), firstB);
+    ASSERT_NE(sequence.end(), unregisterPosition);
+    const auto lastA = std::prev(lastARev.base());
+    EXPECT_LT(lastA, firstB);
+    EXPECT_LT(firstB, unregisterPosition);
+}
+
+TEST_F(MasterSessionTest, StopFlushDropsTerminalAfterRetryBudgetExhausted)
+{
+    m_master.blockJobId = "job-stuck";
+    m_master.failEventTimes = 10;  // 持续失败，超过重试预算
+    MasterSessionOptions options = MakeOptions();
+    options.eventFlushDeadline = std::chrono::milliseconds(3000);
+    options.eventRetryInterval = std::chrono::milliseconds(20);
+    options.maxEventRetries = 3;
+    MasterSession session(options);
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+
+    WorkerTaskEvent stuckEvent;
+    stuckEvent.jobId = "job-stuck";
+    stuckEvent.state = TaskExecutionState::kFailed;
+    stuckEvent.errorMessage = "Worker stopping";
+    stuckEvent.eventRevision = 1;
+    session.Publish(stuckEvent);
+    m_master.WaitForEventEntry();
+
+    std::thread stopThread([&session]() { session.Stop(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    m_master.ReleaseEvents();
+    stopThread.join();
+
+    // 重试预算耗尽是合同规定的确定失败条件：丢弃该事件但仍完成注销
+    EXPECT_EQ(1, m_master.unregisterCount.load());
+    EXPECT_EQ(0, m_master.eventCount.load());
+    EXPECT_EQ(1 + 3, m_master.EventAttempts("job-stuck"));  // 首次 + 3 次重试
+}
+
+TEST_F(MasterSessionTest, TerminalEventsAdmittedBeyondQueueCapacity)
+{
+    m_master.blockJobId = "blocker";
+    MasterSessionOptions options = MakeOptions();
+    options.eventQueueCapacity = 2;
+    options.eventFlushDeadline = std::chrono::milliseconds(3000);
+    MasterSession session(options);
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+
+    WorkerTaskEvent blocker;
+    blocker.jobId = "blocker";
+    blocker.state = TaskExecutionState::kRunning;
+    blocker.eventRevision = 1;
+    session.Publish(blocker);
+    m_master.WaitForEventEntry();
+
+    // 容量 2 且队列全为终态：第 3 个终态事件仍必须接纳（终态不可被容量静默丢弃）
+    for (int index = 0; index < 3; ++index) {
+        WorkerTaskEvent terminal;
+        terminal.jobId = "terminal-" + std::to_string(index);
+        terminal.state = TaskExecutionState::kFailed;
+        terminal.errorMessage = "Worker stopping";
+        terminal.eventRevision = 1;
+        session.Publish(terminal);
+    }
+
+    m_master.ReleaseEvents();
+    ASSERT_TRUE(WaitUntil([this]() { return m_master.eventCount.load() >= 4; }, std::chrono::milliseconds(3000)));
+    session.Stop();
+    EXPECT_EQ(1, m_master.EventAttempts("terminal-2"));
 }
 
 TEST_F(MasterSessionTest, PublishAfterStopIsRejected)
