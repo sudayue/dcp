@@ -35,3 +35,4 @@
 - PortUtils 修复后 Debug/Release 构建均 PASS，全量测试分别 49/49 PASS；C00 Scope 28/28 PASS，Tree 452 文件 PASS。
 - C00 实现已达到 DONE，下一步提交实现，再以独立验收提交记录 End HEAD 并切换 C01。
 - 暂存后 Scope 发现已暂存中文路径仍被转义；已补充第 6 个 checker 回归用例，进入第二个 RED→GREEN 修复。
+- C00 首个实现提交为 `9b27896`；验收前补齐 C01～C09 的根规划文件白名单，随后重新生成快照和执行门禁。

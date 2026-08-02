@@ -77,3 +77,4 @@
 - `git ls-tree` 默认会转义中文路径；目录生成器必须显式使用 `-c core.quotePath=false`，否则与 Tree checker 的未转义实际集合不一致。
 - Scope 的 `git diff --name-status` 同样必须禁用 quotePath；仅处理 `ls-files --others` 不足以覆盖 staged/committed 中文路径。
 - PortUtils 每次释放探针 socket 后可能立即取得相同端口，导致同一 MasterApp 的 HTTP/WorkerReport 自碰撞；C00 采用进程内已分配集合去重，不修改生产端口语义。
+- 文件化规划要求根目录 task_plan/findings/progress 持续更新，因此它们是 C01～C09 每阶段的必做 MODIFY，不是白名单外辅助噪声。

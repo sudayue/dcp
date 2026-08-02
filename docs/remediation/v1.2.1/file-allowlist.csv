@@ -28,6 +28,9 @@ C00,ADD,test/scripts/test_remediation_v121_checkers.py,,覆盖门禁外部行为
 C00,MODIFY,test/CMakeLists.txt,,注册门禁测试
 C00,MODIFY,test/common/integration/PortUtils.h,,避免同一测试进程重复发放端口
 C01,MODIFY,docs/remediation/v1.2.1/progress.md,,记录阶段验收
+C01,MODIFY,task_plan.md,,同步执行阶段状态
+C01,MODIFY,findings.md,,记录阶段发现
+C01,MODIFY,progress.md,,记录命令与验证结果
 C01,MODIFY,src/plugins/Core/PluginRuntime.h,,收敛运行时状态和接口
 C01,MODIFY,src/plugins/Core/PluginRuntime.cpp,,修复 Permit 容量 Stop 异常与失败语义
 C01,MODIFY,src/plugins/Model/App/ModelHostApp.cpp,,删除 Runtime 旧身份参数
@@ -37,6 +40,9 @@ C01,MODIFY,src/worker/Plugin/PluginClient.cpp,,保留 FOUND 失败原因
 C01,MODIFY,test/plugins/unit/PluginRuntimeTest.cpp,,覆盖运行时正确性
 C01,MODIFY,test/worker/unit/PluginClientTest.cpp,,覆盖失败查询映射
 C02,MODIFY,docs/remediation/v1.2.1/progress.md,,记录阶段验收
+C02,MODIFY,task_plan.md,,同步执行阶段状态
+C02,MODIFY,findings.md,,记录阶段发现
+C02,MODIFY,progress.md,,记录命令与验证结果
 C02,MODIFY,src/worker/Plugin/PluginDirectory.h,,删除旧路由 API 和索引
 C02,MODIFY,src/worker/Plugin/PluginDirectory.cpp,,统一 Descriptor 路由和身份冲突
 C02,MODIFY,src/worker/Plugin/PluginService.h,,删除旧兼容入口
@@ -50,6 +56,9 @@ C02,MODIFY,test/worker/unit/PluginServiceTest.cpp,,覆盖业务入口和精确�
 C02,MODIFY,test/worker/unit/TaskServiceTest.cpp,,覆盖幂等异常停止与失败传播
 C02,MODIFY,test/worker/unit/TaskRpcTest.cpp,,覆盖 RPC 错误映射
 C03,MODIFY,docs/remediation/v1.2.1/progress.md,,记录阶段验收
+C03,MODIFY,task_plan.md,,同步执行阶段状态
+C03,MODIFY,findings.md,,记录阶段发现
+C03,MODIFY,progress.md,,记录命令与验证结果
 C03,MODIFY,src/worker/Master/MasterSession.h,,固定会话依赖和 endpoint
 C03,MODIFY,src/worker/Master/MasterSession.cpp,,完成事件 flush 和停机顺序
 C03,MODIFY,src/worker/App/WorkerApp.h,,固定组件构造和停止顺序
@@ -64,6 +73,9 @@ C03,MODIFY,test/worker/unit/WorkerAppLifecycleTest.cpp,,覆盖停机顺序
 C03,MODIFY,test/worker/unit/PluginServiceTest.cpp,,覆盖固定依赖
 C03,MODIFY,test/worker/unit/TaskServiceTest.cpp,,覆盖固定事件处理器
 C04,MODIFY,docs/remediation/v1.2.1/progress.md,,记录阶段验收
+C04,MODIFY,task_plan.md,,同步执行阶段状态
+C04,MODIFY,findings.md,,记录阶段发现
+C04,MODIFY,progress.md,,记录命令与验证结果
 C04,MODIFY,src/master/Worker/WorkerTypes.h,,统一 Master Worker 内部类型
 C04,DELETE,src/master/Worker/WorkerSessionTypes.h,,删除重复 Worker 会话类型
 C04,MODIFY,src/master/Worker/WorkerService.h,,去 Proto 并采用统一类型
@@ -93,6 +105,9 @@ C04,MODIFY,test/master/integration/RouteWorkerTestServer.h,,适配统一类型
 C04,MODIFY,test/master/system/MasterEndToEndTest.cpp,,覆盖正式调用链
 C04,MODIFY,test/master/system/HighAvailabilityEndToEndTest.cpp,,覆盖会话替换
 C05,MODIFY,docs/remediation/v1.2.1/progress.md,,记录阶段验收
+C05,MODIFY,task_plan.md,,同步执行阶段状态
+C05,MODIFY,findings.md,,记录阶段发现
+C05,MODIFY,progress.md,,记录命令与验证结果
 C05,MODIFY,src/master/Runtime/RuntimeDb.h,,固定只写投影与 ready 接口
 C05,MODIFY,src/master/Runtime/RuntimeDb.cpp,,实现线程安全事务和生命周期
 C05,MODIFY,src/master/Worker/WorkerService.h,,接入运行投影
@@ -107,6 +122,9 @@ C05,MODIFY,test/master/unit/WorkerServiceTest.cpp,,覆盖生产投影写入
 C05,MODIFY,test/master/unit/MasterConfigTest.cpp,,覆盖统一路径
 C05,MODIFY,test/master/system/MasterEndToEndTest.cpp,,覆盖运行投影 E2E
 C06,MODIFY,docs/remediation/v1.2.1/progress.md,,记录阶段验收
+C06,MODIFY,task_plan.md,,同步执行阶段状态
+C06,MODIFY,findings.md,,记录阶段发现
+C06,MODIFY,progress.md,,记录命令与验证结果
 C06,MODIFY,src/plugins/Core/PluginProcessConfig.h,,建立完整共享配置
 C06,MODIFY,src/plugins/Core/PluginProcessConfig.cpp,,解析并校验 Plugin 进程配置
 C06,MODIFY,src/plugins/Model/App/ModelHostApp.h,,统一 App Options
@@ -134,6 +152,9 @@ C06,MODIFY,test/worker/unit/WorkerAppLifecycleTest.cpp,,覆盖固定启动顺序
 C06,MODIFY,test/standalone/unit/StandaloneConfigTest.cpp,,覆盖 Standalone 配置
 C06,MODIFY,test/scripts/test_standalone_e2e.sh,,覆盖 localhost 正式 RPC
 C07,MODIFY,docs/remediation/v1.2.1/progress.md,,记录阶段验收
+C07,MODIFY,task_plan.md,,同步执行阶段状态
+C07,MODIFY,findings.md,,记录阶段发现
+C07,MODIFY,progress.md,,记录命令与验证结果
 C07,MODIFY,resources/db/plugin_schema.sql,,升级静态身份 Schema v4
 C07,MODIFY,resources/db/plugin_data.sql,,适配统一身份表
 C07,ADD,resources/db/migrations/003_to_004.sql,,增加 v3 到 v4 迁移
@@ -159,6 +180,9 @@ C07,MODIFY,test/plugins/unit/ModelExecutorTest.cpp,,使用 v4 测试库
 C07,MODIFY,test/plugins/unit/HostExecutorTest.cpp,,使用 v4 测试库
 C07,MODIFY,test/plugins/integration/ModelHostWorkerRegistrationTest.cpp,,使用 v4 测试库
 C08,MODIFY,docs/remediation/v1.2.1/progress.md,,记录阶段验收
+C08,MODIFY,task_plan.md,,同步执行阶段状态
+C08,MODIFY,findings.md,,记录阶段发现
+C08,MODIFY,progress.md,,记录命令与验证结果
 C08,MODIFY,README.md,,更新项目入口
 C08,MODIFY,docs/architecture.md,,更新最终架构
 C08,MODIFY,docs/reference.md,,更新开发部署参考
@@ -173,3 +197,6 @@ C08,ADD,test/scripts/test_run_tests_suites.py,,验证模块和层级集合
 C08,MODIFY,src/master/CMakeLists.txt,,清理最终源文件
 C08,MODIFY,test/master/CMakeLists.txt,,清理最终测试目标
 C09,MODIFY,docs/remediation/v1.2.1/progress.md,,记录最终验收证据
+C09,MODIFY,task_plan.md,,同步执行阶段状态
+C09,MODIFY,findings.md,,记录最终发现
+C09,MODIFY,progress.md,,记录最终验证结果
