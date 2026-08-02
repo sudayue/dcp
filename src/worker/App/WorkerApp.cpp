@@ -50,12 +50,13 @@ MasterSessionOptions MakeMasterSessionOptions(const WorkerApp::Options& options)
     MasterSessionOptions sessionOptions = options.masterSession;
     sessionOptions.masterAddress = options.masterControlAddress;
     sessionOptions.maxConcurrency = options.maxConcurrency;
-    // 容量不变式：事件按 Job 合并，待定终态事件数以 TaskService 绑定数
-    // （maxTasks + maxTerminalTasks）为上界；队列上限归一化为不低于该值，
-    // 保证停机期间全部 Task 终态可入队且队列始终有界。
+    // 停机终态保留区不变式：PrepareStop 后仅既有活动绑定（≤ maxTasks）能产生终态，
+    // 保留区 ≥ maxTasks 时全部停机终态必然可入队；队列硬上限随之归一化。
     const std::size_t maxTasks = static_cast<std::size_t>(options.maxConcurrency > 0 ? options.maxConcurrency : 4);
-    sessionOptions.eventQueueCapacity =
-        std::max(sessionOptions.eventQueueCapacity, maxTasks + options.taskService.maxTerminalTasks);
+    sessionOptions.terminalEventReserve = maxTasks;
+    if (sessionOptions.eventQueueCapacity < 2 * maxTasks) {
+        sessionOptions.eventQueueCapacity = 2 * maxTasks;
+    }
     return sessionOptions;
 }
 
@@ -86,7 +87,9 @@ TaskServiceCallbacks WorkerApp::BuildTaskServiceCallbacks()
     TaskServiceCallbacks callbacks;
     callbacks.taskEvent = [this](const WorkerTaskEvent& event) {
         if (MasterSession* session = m_sessionTarget.load(std::memory_order_acquire)) {
-            session->Publish(event);
+            if (session->Publish(event) == MasterSession::PublishAdmission::kRejected) {
+                WARNLOG("任务事件被会话拒绝：job=%s state=%d", event.jobId.c_str(), static_cast<int>(event.state));
+            }
         }
     };
     callbacks.taskLoadChanged = [this]() {
@@ -306,12 +309,18 @@ void WorkerApp::StopImpl(const StartProgress& progress)
         m_rpcServer.reset();
     }
 
-    // 步骤 2：停止任务监控；停止期间发布的终态事件仍进入 MasterSession 队列
+    // 步骤 2：MasterSession 先进入停机刷新阶段（停快照线程、开放终态保留区），
+    // 使随后 TaskService.Stop 产生的活动任务终态必然可入队
+    if (progress.masterSessionStarted && m_masterSession) {
+        m_masterSession->PrepareStop();
+    }
+
+    // 步骤 3：停止任务监控；产生的全部终态事件经保留区进入 MasterSession 队列
     if (progress.taskMonitorStarted) {
         m_taskService->Stop();
     }
 
-    // 步骤 3：MasterSession 固定顺序停机（快照线程 → 事件刷新 → 注销 → 事件线程）
+    // 步骤 4：MasterSession 最终停机（事件刷新 → 注销 → 事件线程 join）
     if (progress.masterSessionStarted && m_masterSession) {
         m_masterSession->Stop();
     }

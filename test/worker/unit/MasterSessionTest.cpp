@@ -16,6 +16,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <brpc/closure_guard.h>
@@ -636,7 +637,8 @@ TEST_F(MasterSessionTest, TerminalEventsEvictNonTerminalAndRespectHardCapacity)
 {
     m_master.blockJobId = "blocker";
     MasterSessionOptions options = MakeOptions();
-    options.eventQueueCapacity = 2;
+    options.eventQueueCapacity = 3;
+    options.terminalEventReserve = 1;  // 运行期准入上限 = 3 - 1 = 2
     options.eventFlushDeadline = std::chrono::milliseconds(3000);
     MasterSession session(options);
     ASSERT_TRUE(session.Start(m_plugins, m_tasks));
@@ -648,30 +650,42 @@ TEST_F(MasterSessionTest, TerminalEventsEvictNonTerminalAndRespectHardCapacity)
     session.Publish(blocker);
     m_master.WaitForEventEntry();
 
-    // 填满容量（2 个非终态）后：终态驱逐最旧非终态；队列全为终态时硬上限拒绝新终态
-    for (int index = 0; index < 2; ++index) {
+    // 非终态占满运行期准入上限（2）后：新非终态被拒绝；终态驱逐最旧非终态；
+    // 队列全为终态且达到运行期上限时，新终态被拒绝（保留区仅停机阶段开放）
+    for (int index = 0; index < 3; ++index) {
         WorkerTaskEvent running;
         running.jobId = "running-" + std::to_string(index);
         running.state = TaskExecutionState::kRunning;
         running.eventRevision = 1;
         session.Publish(running);
     }
-    for (int index = 0; index < 3; ++index) {
-        WorkerTaskEvent terminal;
-        terminal.jobId = "terminal-" + std::to_string(index);
-        terminal.state = TaskExecutionState::kFailed;
-        terminal.errorMessage = "Worker stopping";
-        terminal.eventRevision = 1;
-        session.Publish(terminal);
-    }
+    WorkerTaskEvent terminalZero;
+    terminalZero.jobId = "terminal-0";
+    terminalZero.state = TaskExecutionState::kFailed;
+    terminalZero.errorMessage = "Worker stopping";
+    terminalZero.eventRevision = 1;
+    EXPECT_EQ(MasterSession::PublishAdmission::kAccepted, session.Publish(terminalZero));
+    WorkerTaskEvent terminalOne;
+    terminalOne.jobId = "terminal-1";
+    terminalOne.state = TaskExecutionState::kFailed;
+    terminalOne.errorMessage = "Worker stopping";
+    terminalOne.eventRevision = 1;
+    EXPECT_EQ(MasterSession::PublishAdmission::kAccepted, session.Publish(terminalOne));
+    WorkerTaskEvent terminalTwo;
+    terminalTwo.jobId = "terminal-2";
+    terminalTwo.state = TaskExecutionState::kFailed;
+    terminalTwo.errorMessage = "Worker stopping";
+    terminalTwo.eventRevision = 1;
+    EXPECT_EQ(MasterSession::PublishAdmission::kRejected, session.Publish(terminalTwo));
 
     m_master.ReleaseEvents();
-    // 队列始终有界：terminal-0/1 驱逐两个非终态后送达，terminal-2 被硬上限拒绝
+    // 队列始终有界：terminal-0/1 驱逐两个非终态后送达，terminal-2 被运行期上限拒绝
     ASSERT_TRUE(WaitUntil([this]() { return m_master.eventCount.load() >= 3; }, std::chrono::milliseconds(3000)));
     session.Stop();
     EXPECT_EQ(1, m_master.EventAttempts("terminal-0"));
     EXPECT_EQ(1, m_master.EventAttempts("terminal-1"));
     EXPECT_EQ(0, m_master.EventAttempts("terminal-2"));
+    EXPECT_EQ(0, m_master.EventAttempts("running-2"));
     EXPECT_EQ(0, m_master.EventAttempts("running-0"));
     EXPECT_EQ(0, m_master.EventAttempts("running-1"));
 }
@@ -681,8 +695,9 @@ TEST_F(MasterSessionTest, StopDeliversAllTerminalEventsFromTaskServiceStop)
     constexpr std::size_t kTaskCount = 8;
     MasterSessionOptions options = MakeOptions();
     options.eventFlushDeadline = std::chrono::milliseconds(3000);
-    // 容量不变式：硬上限 = 最坏情况终态事件数（活动绑定数），验证有界且足容
-    options.eventQueueCapacity = kTaskCount;
+    // 容量不变式：保留区 = 活动绑定数上界，停机终态必然可入队
+    options.eventQueueCapacity = 2 * kTaskCount;
+    options.terminalEventReserve = kTaskCount;
     MasterSession session(options);
 
     // 与生产一致：TaskService 事件回调构造期固定接线到 Session
@@ -710,7 +725,9 @@ TEST_F(MasterSessionTest, StopDeliversAllTerminalEventsFromTaskServiceStop)
         ASSERT_EQ(ResultCode::kOk, result.status.code);
     }
 
-    // 生产停机顺序：TaskService.Stop 先产生全部终态事件，Session 再刷新并注销
+    // 生产停机顺序：Session 先进入刷新阶段（保留区开放），TaskService.Stop
+    // 产生全部终态事件，Session 最终刷新并注销
+    session.PrepareStop();
     tasks.Stop();
     session.Stop();
 
@@ -727,6 +744,109 @@ TEST_F(MasterSessionTest, StopDeliversAllTerminalEventsFromTaskServiceStop)
     }
 }
 
+TEST_F(MasterSessionTest, StopReserveAdmitsActiveTerminalsBeyondStaleBacklog)
+{
+    m_master.blockJobId = "stale-0";  // 楔住事件线程，保持队列积压状态
+    MasterSessionOptions options = MakeOptions();
+    options.eventQueueCapacity = 4;
+    options.terminalEventReserve = 2;  // = maxTasks：停机保留 2 槽
+    options.eventFlushDeadline = std::chrono::milliseconds(3000);
+    MasterSession session(options);
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+
+    const auto makeTerminal = [](const std::string& jobId) {
+        WorkerTaskEvent event;
+        event.jobId = jobId;
+        event.state = TaskExecutionState::kFailed;
+        event.errorMessage = "task failed";
+        event.eventRevision = 1;
+        return event;
+    };
+
+    // stale-0 在途阻塞；运行期历史终态积压到 capacity - reserve（2）：第 3 个被拒绝
+    EXPECT_EQ(MasterSession::PublishAdmission::kAccepted, session.Publish(makeTerminal("stale-0")));
+    m_master.WaitForEventEntry();
+    EXPECT_EQ(MasterSession::PublishAdmission::kAccepted, session.Publish(makeTerminal("stale-1")));
+    EXPECT_EQ(MasterSession::PublishAdmission::kAccepted, session.Publish(makeTerminal("stale-2")));
+    EXPECT_EQ(MasterSession::PublishAdmission::kRejected, session.Publish(makeTerminal("stale-3")));
+
+    // 停机阶段：保留区放行 ≤ maxTasks 的活动任务终态；超出保留区仍被拒绝
+    session.PrepareStop();
+    EXPECT_EQ(MasterSession::PublishAdmission::kAccepted, session.Publish(makeTerminal("active-0")));
+    EXPECT_EQ(MasterSession::PublishAdmission::kAccepted, session.Publish(makeTerminal("active-1")));
+    EXPECT_EQ(MasterSession::PublishAdmission::kRejected, session.Publish(makeTerminal("active-2")));
+
+    std::thread stopThread([&session]() { session.Stop(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    m_master.ReleaseEvents();
+    stopThread.join();
+
+    // 已接纳的 5 个终态全部在注销前送达；被拒绝的 2 个从未发送
+    EXPECT_EQ(1, m_master.unregisterCount.load());
+    EXPECT_EQ(5, m_master.eventCount.load());
+    EXPECT_EQ(0, m_master.EventAttempts("stale-3"));
+    EXPECT_EQ(0, m_master.EventAttempts("active-2"));
+    const auto sequence = m_master.Sequence();
+    const auto unregisterPosition = std::find(sequence.begin(), sequence.end(), "unregister");
+    ASSERT_NE(sequence.end(), unregisterPosition);
+    for (const char* jobId : {"stale-0", "stale-1", "stale-2", "active-0", "active-1"}) {
+        const auto eventPosition = std::find(sequence.begin(), sequence.end(), std::string("event:") + jobId);
+        ASSERT_NE(sequence.end(), eventPosition);
+        EXPECT_LT(eventPosition, unregisterPosition);
+    }
+}
+
+TEST_F(MasterSessionTest, StopConcurrentWithPublishersDeliversAcceptedTerminals)
+{
+    MasterSessionOptions options = MakeOptions();
+    options.eventFlushDeadline = std::chrono::milliseconds(10000);
+    options.eventRetryInterval = std::chrono::milliseconds(10);
+    MasterSession session(options);
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+
+    std::atomic<bool> halt{false};
+    std::atomic<int> sequence{0};
+    std::mutex acceptedMutex;
+    std::unordered_set<std::string> acceptedTerminalJobs;
+    std::vector<std::thread> publishers;
+    for (int threadIndex = 0; threadIndex < 4; ++threadIndex) {
+        publishers.emplace_back([&]() {
+            while (!halt.load(std::memory_order_relaxed)) {
+                const int id = sequence.fetch_add(1, std::memory_order_relaxed);
+                WorkerTaskEvent event;
+                event.jobId = "stress-" + std::to_string(id);
+                event.state = id % 2 == 0 ? TaskExecutionState::kFailed : TaskExecutionState::kRunning;
+                event.eventRevision = 1;
+                if (session.Publish(event) == MasterSession::PublishAdmission::kAccepted &&
+                    event.state == TaskExecutionState::kFailed) {
+                    std::lock_guard<std::mutex> lock(acceptedMutex);
+                    acceptedTerminalJobs.insert(event.jobId);
+                }
+            }
+        });
+    }
+
+    // 生产者持续发布期间并发停机：不得死锁、不得丢失已接纳终态
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    session.Stop();
+    halt.store(true, std::memory_order_relaxed);
+    for (auto& publisher : publishers) {
+        publisher.join();
+    }
+
+    EXPECT_EQ(1, m_master.unregisterCount.load());
+    const auto events = m_master.RecordedEvents();
+    std::unordered_set<std::string> deliveredTerminalJobs;
+    for (const auto& event : events) {
+        if (event.state() == dcp::v1::JOB_STATE_FAILED) {
+            deliveredTerminalJobs.insert(event.job_id());
+        }
+    }
+    for (const auto& jobId : acceptedTerminalJobs) {
+        EXPECT_TRUE(deliveredTerminalJobs.count(jobId) > 0) << "已接纳终态未送达: " << jobId;
+    }
+}
+
 TEST_F(MasterSessionTest, PublishAfterStopIsRejected)
 {
     MasterSession session(MakeOptions());
@@ -737,7 +857,7 @@ TEST_F(MasterSessionTest, PublishAfterStopIsRejected)
     event.jobId = "late-job";
     event.state = TaskExecutionState::kSucceeded;
     event.eventRevision = 1;
-    session.Publish(event);
+    EXPECT_EQ(MasterSession::PublishAdmission::kRejected, session.Publish(event));
 
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     EXPECT_EQ(0, m_master.eventCount.load());

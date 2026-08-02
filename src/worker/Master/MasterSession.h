@@ -16,7 +16,8 @@
  * 1. 构造：endpoint 与实例 ID 由固定配置确定（不触发网络请求），之后不可修改
  * 2. Start()：建立 Channel、注册 Worker、启动事件与快照后台 bthread
  * 3. Publish()/NotifySnapshot()：仅入队/置位，绝不在调用方线程执行同步 RPC
- * 4. Stop()：固定顺序停机（快照线程 → 事件刷新 → 注销 → 事件线程）
+ * 4. PrepareStop()：停止快照线程，事件线程转刷新模式，终态保留区开放
+ * 5. Stop()：标记生产者完成 → 事件刷新 → 注销 → 事件线程 join
  *
  * PluginService/TaskService 的快照与事件通知由 WorkerApp 在服务构造期固定接线，
  * MasterSession 不在运行期装配或替换任何业务回调。
@@ -63,8 +64,10 @@ struct MasterSessionOptions
     int maxConcurrency = 4;                              ///< 最大并发作业数
     std::chrono::milliseconds snapshotInterval{5000};    ///< 快照上报周期
     std::chrono::milliseconds eventFlushDeadline{3000};  ///< Stop 时事件刷新截止预算
-    std::size_t eventQueueCapacity =
-        1024;  ///< 事件队列硬上限（按 Job 计；须 ≥ maxTasks + maxTerminalTasks 以保证终态准入）
+    std::size_t eventQueueCapacity = 1024;               ///< 事件队列硬上限（按 Job 计，含停机保留区）
+    /// 停机终态保留槽位：仅 PrepareStop 后对终态事件开放；0 时取 maxConcurrency。
+    /// 须 ≥ maxTasks（WorkerApp 已按此归一化），构造期收敛到 < eventQueueCapacity
+    std::size_t terminalEventReserve = 0;
     std::chrono::milliseconds eventRetryInterval{500};  ///< 事件失败重试间隔
     std::uint32_t maxEventRetries = 3;                  ///< 单事件最大重试次数
     int rpcTimeoutMs = 3000;                            ///< 控制面 RPC 超时（ms）
@@ -117,29 +120,55 @@ public:
     bool Start(PluginService& plugins, TaskService& tasks);
 
     /**
+     * @brief 事件准入结果
+     */
+    enum class PublishAdmission
+    {
+        kAccepted,   ///< 已入队
+        kCoalesced,  ///< 按 Job 合并（旧修订去重或被更新事件取代）
+        kRejected,   ///< 被容量/生命周期规则拒绝（调用方可见，计入丢弃计数）
+    };
+
+    /**
      * @brief 非阻塞发布任务事件
      *
      * 仅入队（或按 Job 合并），绝不在调用方线程执行同步 RPC。
-     * 同一 Job 的旧修订或终态后的非终态事件被丢弃；队列满时非终态事件被拒绝，
-     * 终态事件驱逐最旧非终态事件；队列全为终态时新终态被硬上限拒绝并计数
-     * （容量按 maxTasks + maxTerminalTasks 配置时不可达，终态准入由不变式保证）。
+     * 准入规则（队列始终有界，容量含保留区）：
+     * - 运行期：事件准入上限为 capacity - reserve；终态可驱逐最旧非终态
+     * - PrepareStop 后：仅终态事件准入，可使用保留区槽位（≤ maxTasks 个停机终态必然可入队）
+     * - Stop 后：一律拒绝
+     * 同一 Job 的旧修订或终态后的非终态事件按合并规则去重。
      *
      * @param event 不可变任务事件
+     * @return 准入结果；kRejected 时事件被丢弃并计数（不会静默）
      */
-    void Publish(const WorkerTaskEvent& event);
+    PublishAdmission Publish(const WorkerTaskEvent& event);
+
+    /**
+     * @brief 进入停机刷新阶段（幂等）
+     *
+     * 停止快照线程并 join，事件线程转入刷新模式：临时失败有限重试并保持顺序。
+     * 此后仅终态事件准入（保留区开放）；事件线程在 Stop() 标记生产者完成前
+     * 不因空队列退出。WorkerApp 必须在 TaskService.Stop() 之前调用本方法，
+     * 使活动任务终态经保留区可靠入队。
+     */
+    void PrepareStop();
 
     /**
      * @brief 按固定顺序停止会话（幂等）
      *
      * 顺序：
-     * 1. 停止快照线程并 join
-     * 2. （调用方已停止 TaskService 并发布终态事件）
+     * 1. （若未调用）PrepareStop：停止快照线程并 join
+     * 2. 标记生产者完成（调用方已停止 TaskService 并发布终态事件）
      * 3. 在 eventFlushDeadline 预算内刷新事件队列；
      *    临时传输失败有限重试并保持顺序，重试耗尽或确定业务拒绝构成确定失败条件
      * 4. UnregisterWorker RPC
      * 5. 停止事件线程并 join
      */
     void Stop();
+
+    /** @brief 返回被拒绝/丢弃事件总数（线程安全拷贝，用于可观测性与测试） */
+    std::uint64_t DroppedEventCount() const;
 
     /** @brief 返回当前 Worker 进程实例 ID（构造时确定，终生不变） */
     const std::string& InstanceId() const noexcept;
@@ -199,8 +228,8 @@ private:
     static void* EventRoutine(void* argument);
     /** @brief 出队、发送、重试与停机刷新状态机 */
     void RunEventLoop();
-    /** @brief 为新事件按终态优先规则腾出队列空间（持锁调用） */
-    bool TryMakeRoomNoLock(bool incomingTerminal);
+    /** @brief 按准入规则为新事件判定可否入队，必要时驱逐最旧非终态（持锁调用） */
+    bool TryAdmitNoLock(bool incomingTerminal, bool stoppingPhase);
     /** @brief 将内部事件转换为 Master RPC 请求 */
     dcp::v1::ReportJobEventRequest BuildEventRequest(const WorkerTaskEvent& event) const;
 
@@ -217,8 +246,11 @@ private:
     bthread::ConditionVariable m_eventCondition;
     bthread::ConditionVariable m_snapshotCondition;
     bthread::ConditionVariable m_flushCondition;
-    bool m_started = false;   ///< 会话已进入运行态
-    bool m_stopping = false;  ///< Stop 已请求（同时禁止重启）
+    bool m_started = false;        ///< 会话已进入运行态
+    bool m_everStarted = false;    ///< Start 曾成功（事件/快照线程存在）
+    bool m_stopping = false;       ///< PrepareStop 已请求（同时禁止重启）
+    bool m_prepared = false;       ///< PrepareStop 已完成
+    bool m_producersDone = false;  ///< Stop 已标记生产者完成
     bool m_registered = false;
     bool m_flushDone = false;
     bthread_t m_eventThread{};

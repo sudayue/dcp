@@ -95,3 +95,6 @@
 - C03 补充整改：RunEventLoop 停机分支现在将 UNAVAILABLE 归类为临时失败并在刷新预算内有限重试（队首重排保持 FIFO，等待间隔不超出剩余预算）；其余业务码与重试耗尽构成确定失败条件，丢弃并 WARN 后才继续/注销。TryMakeRoomNoLock 在队列全为终态时允许终态事件突破容量（以 Job 数为天然上界），终态不再被静默拒绝；非终态丢弃仍计数。MasterSession.cpp 补充 <exception> 直接包含。
 - C03 审查遗留：WorkerApp 回调经 atomic<MasterSession*> 转发依赖停机顺序，属已记录的维护风险，本轮不改结构。
 - C03 第二轮审查：无界终态队列违反有界合同。正确不变式——事件按 Job 合并，待定终态事件数 ≤ TaskService 绑定数上界（maxTasks + maxTerminalTasks），WorkerApp 须将 eventQueueCapacity 归一化为 ≥ 该值；队列全为终态时新终态硬拒绝并计数（仅配置错误可达）。选用"硬上限+容量不变式"，不采纳背压/outbox（超出本阶段范围）。
+- C03 第三轮审查深挖：maxTasks+maxTerminalTasks 不变式不成立——C02 终态清理保留 binding 最小状态但不删除，Master 阻塞期间历史终态可任意积压；任何固定容量都无法保证停机终态准入。
+- 最终设计：单队列硬上限 eventQueueCapacity + 停机终态保留区 terminalEventReserve（WorkerApp 归一化为 maxTasks）；运行期事件（含终态）准入上限为 capacity-reserve，保留区仅在 PrepareStop 后对终态开放；PrepareStop/Stop 两阶段停机使 TaskService.Stop 的 ≤maxTasks 个终态必然可入队；事件线程在 producersDone 前不在空队列退出。Publish 返回 PublishAdmission（Accepted/Coalesced/Rejected），WorkerApp 对 Rejected 记 WARN，杜绝静默丢弃。
+- 不变式论证：PrepareStop 时 RPC 入口已停，保留区槽位 = reserve ≥ maxTasks ≥ 活动绑定数；PrepareStop 到 producersDone 之间能产生终态的 Job 仅为既有非终态绑定（Stop/驱逐/查询失败共享同一绑定池），故保留区不会耗尽。
