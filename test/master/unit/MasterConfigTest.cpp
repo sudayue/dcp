@@ -38,6 +38,8 @@ TEST(MasterConfigTest, BuildsTypedOptionsAndRejectsInvalidPort)
     EXPECT_EQ(16U, config.appOptions.masterConfig.jobRegistry.maxResultBytesPerJob);
     EXPECT_EQ(32U, config.appOptions.masterConfig.jobRegistry.maxTotalResultBytes);
     EXPECT_EQ(17U, config.appOptions.masterConfig.jobRegistry.cleanupBatchSize);
+    EXPECT_EQ(std::filesystem::path(kDefaultRuntimeDbPath), config.appOptions.masterConfig.runtimeDb.dbPath);
+    EXPECT_EQ("master", config.appOptions.masterConfig.runtimeDb.mode);
 
     {
         std::ofstream output(path);
@@ -80,6 +82,23 @@ TEST(MasterConfigTest, UsesAppDefaultsWhenFieldsAreMissing)
 
     EXPECT_EQ(directOptions.port, config.appOptions.port);
     EXPECT_EQ(directOptions.workerControlPort, config.appOptions.workerControlPort);
+    std::filesystem::remove(path);
+}
+
+TEST(MasterConfigTest, LoadsAuthoritativeRuntimeDbPath)
+{
+    const auto path = std::filesystem::temp_directory_path() / "dcp_master_runtime_db_config_test.yaml";
+    {
+        std::ofstream output(path);
+        output << "master:\n"
+                  "  runtime_db:\n"
+                  "    path: /tmp/dcp-master-runtime.db\n";
+    }
+
+    const MasterProcessConfig config = LoadMasterProcessConfig(path);
+    EXPECT_EQ(std::filesystem::path("/tmp/dcp-master-runtime.db"),
+              config.appOptions.masterConfig.runtimeDb.dbPath);
+    EXPECT_EQ("master", config.appOptions.masterConfig.runtimeDb.mode);
     std::filesystem::remove(path);
 }
 

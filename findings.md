@@ -105,3 +105,10 @@
 - C04 实现审查未通过：jobId 占位忽略插入结果会误删既有对账项；accepting 初值和 Stop 锁边界允许半启动/停机穿透；无效快照被无条件收敛；Master/Standalone 先开放 Server 后启动 JobService；Worker 调用结果映射错误地让 failure_reason 覆盖结构化 OperationCode。
 - C04 补充整改边界：优先修复生产业务不变量；只增加能证明碰撞、停机、无效刷新、状态映射和响应丢失对账的最小测试；同时补齐四个既有越界适配文件的阶段白名单及验收记录。
 - C04 最终复核确认 Proto3 未知 `JobState` 不能依赖 `UNSPECIFIED` 检查；传输适配层必须同时使用 `JobState_IsValid` 校验，否则默认映射为 Pending 会错误收敛对账项。
+
+- C05 调研确认：RuntimeDb 原实现 Initialize 直接写 ready=1，连接无并发串行化，QueryWorkers/QueryPlugins 扩大为第二套业务读取 API，且 WorkerService 完全未调用投影写接口。
+- C05 投影边界固定：WorkerService 内存状态先提交，随后在状态锁外尽力写 SQLite；注册投影为 OFFLINE，首个有效快照单事务切换 ONLINE 并完整替换 Plugin，注销、替换和过期投影为 OFFLINE/UNKNOWN；任何写失败只禁用投影。
+- C05 生命周期固定：Initialize 重建数据库并写 owner_pid/mode/ready=0；Master/Standalone 全部核心服务启动成功后 SetReady(true)，开始 Stop 或启动失败回滚时先 SetReady(false) 再关闭。
+- C05 API 收口：删除 RuntimeDb 的 C++ QueryWorkers/QueryPlugins；测试和 dcpctl 通过独立只读 SQLite 连接查询。RuntimeDb 单连接由 bthread::Mutex 串行化。
+- C05 路径基线：Master 与 Standalone 默认值统一引用 kDefaultRuntimeDbPath=/run/dcp/plugin_runtime.db；Standalone 新配置键使用 standalone.runtime_db.path，旧键保留到 C07 部署迁移。
+- C05 并发顺序补强：WorkerService 在内存锁内分配全局单调 projection_sequence，SQLite 事务在锁外执行时以序列条件拒绝迟到写；Plugin 行同样携带序列，避免插件跨 Worker 迁移时被旧快照搬回。

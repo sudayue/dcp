@@ -144,15 +144,24 @@ private:
         bool hasAcceptedSnapshot = false;
     };
 
+    struct RemovedWorker
+    {
+        WorkerSession session;
+        std::uint64_t projectionSequence = 0;
+    };
+
     bool IsFresh(const WorkerState& state, WorkerServiceTimePoint now) const;
     bool IsExpired(const WorkerState& state, WorkerServiceTimePoint now) const;
     static bool HasElapsed(WorkerServiceTimePoint start, std::chrono::milliseconds timeout, WorkerServiceTimePoint now);
     static bool SnapshotsEqual(const WorkerState& state, const WorkerSnapshot& snapshot);
     static bool IsValidPlugin(const PluginView& plugin);
     bool HasModelConflict(const WorkerSnapshot& snapshot) const;
+    void ProjectWorker(const WorkerSession& session, std::uint64_t sequence);
+    void ProjectSnapshot(const WorkerSnapshot& snapshot, std::uint64_t sequence);
+    void ProjectOffline(const WorkerSession& session, std::uint64_t sequence);
     void AddWorkerRoutes(const std::string& endpoint, const WorkerState& state);
     void RemoveWorkerRoutes(const std::string& endpoint, const WorkerState& state);
-    std::vector<WorkerSession> RemoveExpiredWorkersLocked();
+    std::vector<RemovedWorker> RemoveExpiredWorkersLocked();
     static void* ExpiryRoutine(void* argument);
 
     WorkerServiceOptions m_options;
@@ -162,6 +171,7 @@ private:
     std::unordered_map<std::string, WorkerState> m_workers;
     std::unordered_map<std::string, std::unordered_set<std::string>> m_workerEndpointsByRoute;
     std::unordered_map<std::string, std::size_t> m_roundRobinCursorByRoute;
+    std::uint64_t m_projectionSequence = 0;
 
     std::atomic<bool> m_running{false};
     bool m_sweepStarted = false;

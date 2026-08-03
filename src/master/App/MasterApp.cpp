@@ -37,13 +37,47 @@ MasterApp::~MasterApp()
 
 bool MasterApp::Start()
 {
-    if (m_started) {
+    if (m_started.load(std::memory_order_acquire)) {
         return true;
     }
 
+    const auto resetServers = [this]() {
+        m_httpServer = std::make_unique<brpc::Server>();
+        m_workerControlServer = std::make_unique<brpc::Server>();
+    };
+    const auto resetComponents = [this]() {
+        if (m_jobService) {
+            m_jobService->Stop();
+        }
+        if (m_workerService) {
+            m_workerService->Stop();
+        }
+        m_httpGateway.reset();
+        m_workerReportRpc.reset();
+        m_jobService.reset();
+        m_taskClient.reset();
+        m_workerService.reset();
+        m_jobRegistry.reset();
+        if (m_runtimeDb) {
+            if (m_runtimeDb->IsAvailable()) {
+                m_runtimeDb->SetReady(false);
+            }
+            m_runtimeDb->Close();
+            m_runtimeDb.reset();
+        }
+        m_componentsInitialized = false;
+    };
+    const auto rollback = [&]() {
+        resetServers();
+        resetComponents();
+        return false;
+    };
+
     if (!m_componentsInitialized) {
         m_runtimeDb = std::make_unique<RuntimeDb>(m_opts.masterConfig.runtimeDb);
-        m_runtimeDb->Initialize(static_cast<int>(getpid()));
+        if (!m_runtimeDb->Initialize(static_cast<int>(getpid()))) {
+            WARNLOG("RuntimeDb 初始化失败，Master 将继续运行但无本机状态投影");
+        }
         m_jobRegistry = std::make_unique<JobRegistry>(m_opts.masterConfig.jobRegistry);
         m_workerService =
             std::make_unique<WorkerService>(m_opts.masterConfig.workerService, *m_jobRegistry, *m_runtimeDb);
@@ -65,67 +99,50 @@ bool MasterApp::Start()
         m_componentsInitialized = true;
     }
 
-    const auto resetServers = [this]() {
-        m_httpServer = std::make_unique<brpc::Server>();
-        m_workerControlServer = std::make_unique<brpc::Server>();
-    };
-
-    // 注册北向 HTTP 服务。
-    // allow_http_body_to_pb = false：禁用自动 json2pb，HTTP body 保留在 attachment 中，
-    // 由 HttpGateway 按新旧 HTTP 路由解析，内部作业链路只接收不透明 JSON 文本。
-    brpc::ServiceOptions svcOpts;
-    svcOpts.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-    svcOpts.restful_mappings = kMasterRestfulMapping;
-    svcOpts.allow_http_body_to_pb = false;
-    if (m_httpServer->AddService(m_httpGateway.get(), svcOpts) != 0) {
+    // allow_http_body_to_pb=false：HTTP body 由 HttpGateway 解析。
+    brpc::ServiceOptions httpServiceOptions;
+    httpServiceOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
+    httpServiceOptions.restful_mappings = kMasterRestfulMapping;
+    httpServiceOptions.allow_http_body_to_pb = false;
+    if (m_httpServer->AddService(m_httpGateway.get(), httpServiceOptions) != 0) {
         ERRLOG("北向 HTTP 服务注册失败");
-        resetServers();
-        return false;
+        return rollback();
     }
 
-    brpc::ServiceOptions workerControlServiceOptions;
-    workerControlServiceOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-    if (m_workerControlServer->AddService(m_workerReportRpc.get(), workerControlServiceOptions) != 0) {
+    brpc::ServiceOptions workerControlOptions;
+    workerControlOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
+    if (m_workerControlServer->AddService(m_workerReportRpc.get(), workerControlOptions) != 0) {
         ERRLOG("Worker 控制服务注册失败");
-        resetServers();
-        return false;
+        return rollback();
     }
 
-    // 配置服务器选项
-    brpc::ServerOptions options;
-    options.idle_timeout_sec = 60;  // 空闲连接超时 60 秒
+    brpc::ServerOptions serverOptions;
+    serverOptions.idle_timeout_sec = 60;
 
     if (!m_workerService->Start()) {
         ERRLOG("WorkerService 后台过期扫描启动失败");
-        resetServers();
-        return false;
+        return rollback();
     }
-
     if (!m_jobService->Start()) {
         ERRLOG("Job 服务后台扫描启动失败");
-        m_workerService->Stop();
-        resetServers();
-        return false;
+        return rollback();
     }
-
-    if (m_workerControlServer->Start(m_opts.workerControlPort, &options) != 0) {
+    if (m_workerControlServer->Start(m_opts.workerControlPort, &serverOptions) != 0) {
         ERRLOG("Worker 控制服务启动失败，端口可能被占用：%d", m_opts.workerControlPort);
-        m_jobService->Stop();
-        m_workerService->Stop();
-        resetServers();
-        return false;
+        return rollback();
     }
-
-    if (m_httpServer->Start(m_opts.port, &options) != 0) {
+    if (m_httpServer->Start(m_opts.port, &serverOptions) != 0) {
         ERRLOG("北向 HTTP 服务启动失败，端口可能被占用：%d", m_opts.port);
         m_workerControlServer->Stop(0);
         m_workerControlServer->Join();
-        m_jobService->Stop();
-        m_workerService->Stop();
-        resetServers();
-        return false;
+        return rollback();
     }
-    m_started = true;
+
+    // 只有全部核心服务启动成功后，才向运维面声明 ready。
+    if (m_runtimeDb->IsAvailable() && !m_runtimeDb->SetReady(true)) {
+        WARNLOG("RuntimeDb ready 投影失败，Master 业务服务保持运行");
+    }
+    m_started.store(true, std::memory_order_release);
     return true;
 }
 
@@ -144,9 +161,15 @@ void MasterApp::RunUntilAskedToQuit()
 
 void MasterApp::Stop()
 {
-    if (!m_started.exchange(false)) {
+    if (!m_started.exchange(false, std::memory_order_acq_rel)) {
         return;
     }
+
+    // 一进入停止流程即撤销 ready，再停止对外服务。
+    if (m_runtimeDb && m_runtimeDb->IsAvailable() && !m_runtimeDb->SetReady(false)) {
+        WARNLOG("RuntimeDb ready=0 投影失败");
+    }
+
     m_httpServer->Stop(0);
     m_workerControlServer->Stop(0);
     m_httpServer->Join();
@@ -157,6 +180,7 @@ void MasterApp::Stop()
     if (m_workerService) {
         m_workerService->Stop();
     }
+
     m_httpGateway.reset();
     m_workerReportRpc.reset();
     m_jobService.reset();

@@ -15,6 +15,7 @@
 #include <nlohmann/json.hpp>
 
 #include "Job/JobRegistry.h"
+#include "Log/Log.h"
 #include "Protocol/ProtocolValidation.h"
 #include "Runtime/RuntimeDb.h"
 
@@ -72,6 +73,8 @@ WorkerRegisterResult WorkerService::RegisterWorker(const std::string& endpoint, 
     }
 
     std::optional<WorkerSession> replacedSession;
+    WorkerSession projectedSession;
+    std::uint64_t projectionSequence = 0;
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         auto workerIterator = m_workers.find(endpoint);
@@ -90,10 +93,15 @@ WorkerRegisterResult WorkerService::RegisterWorker(const std::string& endpoint, 
         WorkerState state;
         state.instanceId = workerInstanceId;
         state.registeredAt = m_options.clockNow();
+        projectionSequence = ++m_projectionSequence;
+        projectedSession = {endpoint, workerInstanceId};
         m_workers[endpoint] = std::move(state);
     }
 
-    // 在锁外收敛旧会话关联的 Job
+    // RuntimeDb 只是运维投影，写失败不得回滚内存注册。
+    ProjectWorker(projectedSession, projectionSequence);
+
+    // 在锁外收敛旧会话关联的 Job。
     if (replacedSession.has_value()) {
         m_jobs.FailJobsForWorker(replacedSession->endpoint, replacedSession->instanceId, "Worker 实例已替换");
     }
@@ -116,39 +124,46 @@ SnapshotApplyResult WorkerService::ApplySnapshot(const WorkerSnapshot& snapshot)
         return {SnapshotApplyStatus::kInvalid, "快照包含无效插件描述"};
     }
 
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    auto workerIterator = m_workers.find(snapshot.endpoint);
-    if (workerIterator == m_workers.end()) {
-        return {SnapshotApplyStatus::kUnregistered, "Worker 会话未注册"};
-    }
-    if (workerIterator->second.instanceId != snapshot.workerInstanceId) {
-        return {SnapshotApplyStatus::kInstanceMismatch, "Worker 实例未注册或已被替换"};
-    }
-    if (HasModelConflict(snapshot)) {
-        return {SnapshotApplyStatus::kConflict, "plugin_id 映射冲突"};
-    }
-
-    WorkerState& state = workerIterator->second;
-    if (state.hasAcceptedSnapshot && snapshot.revision < state.revision) {
-        return {SnapshotApplyStatus::kStale, "忽略旧 revision 快照"};
-    }
-    if (state.hasAcceptedSnapshot && snapshot.revision == state.revision) {
-        if (SnapshotsEqual(state, snapshot)) {
-            state.lastSnapshotAt = m_options.clockNow();
-            return {SnapshotApplyStatus::kDuplicate, "重复快照"};
+    std::uint64_t projectionSequence = 0;
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        auto workerIterator = m_workers.find(snapshot.endpoint);
+        if (workerIterator == m_workers.end()) {
+            return {SnapshotApplyStatus::kUnregistered, "Worker 会话未注册"};
         }
-        return {SnapshotApplyStatus::kConflict, "相同 revision 的快照内容不一致"};
+        if (workerIterator->second.instanceId != snapshot.workerInstanceId) {
+            return {SnapshotApplyStatus::kInstanceMismatch, "Worker 实例未注册或已被替换"};
+        }
+        if (HasModelConflict(snapshot)) {
+            return {SnapshotApplyStatus::kConflict, "plugin_id 映射冲突"};
+        }
+
+        WorkerState& state = workerIterator->second;
+        if (state.hasAcceptedSnapshot && snapshot.revision < state.revision) {
+            return {SnapshotApplyStatus::kStale, "忽略旧 revision 快照"};
+        }
+        if (state.hasAcceptedSnapshot && snapshot.revision == state.revision) {
+            if (SnapshotsEqual(state, snapshot)) {
+                state.lastSnapshotAt = m_options.clockNow();
+                return {SnapshotApplyStatus::kDuplicate, "重复快照"};
+            }
+            return {SnapshotApplyStatus::kConflict, "相同 revision 的快照内容不一致"};
+        }
+
+        RemoveWorkerRoutes(snapshot.endpoint, state);
+        state.revision = snapshot.revision;
+        state.supportedRouteKeys = snapshot.supportedRouteKeys;
+        state.activeTasks = snapshot.activeTasks;
+        state.maxTasks = snapshot.maxTasks;
+        state.plugins = snapshot.plugins;
+        state.lastSnapshotAt = m_options.clockNow();
+        state.hasAcceptedSnapshot = true;
+        projectionSequence = ++m_projectionSequence;
+        AddWorkerRoutes(snapshot.endpoint, state);
     }
 
-    RemoveWorkerRoutes(snapshot.endpoint, state);
-    state.revision = snapshot.revision;
-    state.supportedRouteKeys = snapshot.supportedRouteKeys;
-    state.activeTasks = snapshot.activeTasks;
-    state.maxTasks = snapshot.maxTasks;
-    state.plugins = snapshot.plugins;
-    state.lastSnapshotAt = m_options.clockNow();
-    state.hasAcceptedSnapshot = true;
-    AddWorkerRoutes(snapshot.endpoint, state);
+    // SQLite I/O 不得占用 Worker 状态锁，也不得改变快照应用结果。
+    ProjectSnapshot(snapshot, projectionSequence);
     return {SnapshotApplyStatus::kApplied, "快照已应用"};
 }
 
@@ -224,34 +239,39 @@ bool WorkerService::IsWorkerAvailable(const std::string& endpoint, const std::st
 
 bool WorkerService::InvalidateSession(const WorkerDispatchTarget& target, const std::string& errorMessage)
 {
-    bool removed = false;
+    std::optional<RemovedWorker> removedWorker;
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         auto workerIterator = m_workers.find(target.endpoint);
         if (workerIterator != m_workers.end() && !target.workerInstanceId.empty() &&
             workerIterator->second.instanceId == target.workerInstanceId) {
             RemoveWorkerRoutes(target.endpoint, workerIterator->second);
+            removedWorker = RemovedWorker{{target.endpoint, target.workerInstanceId}, ++m_projectionSequence};
             m_workers.erase(workerIterator);
-            removed = true;
         }
     }
+    if (removedWorker.has_value()) {
+        ProjectOffline(removedWorker->session, removedWorker->projectionSequence);
+    }
     m_jobs.FailJobsForWorker(target.endpoint, target.workerInstanceId, errorMessage);
-    return removed;
+    return removedWorker.has_value();
 }
 
 std::size_t WorkerService::ExpireSessions()
 {
-    std::vector<WorkerSession> expiredSessions;
+    std::vector<RemovedWorker> expiredWorkers;
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
-        expiredSessions = RemoveExpiredWorkersLocked();
+        expiredWorkers = RemoveExpiredWorkersLocked();
     }
+
     WorkerSessionSet sessionSet;
-    for (const auto& session : expiredSessions) {
-        sessionSet.insert(session);
+    for (const auto& worker : expiredWorkers) {
+        sessionSet.insert(worker.session);
+        ProjectOffline(worker.session, worker.projectionSequence);
     }
     m_jobs.FailJobsForWorkers(sessionSet, "绑定 Worker 快照已过期");
-    return expiredSessions.size();
+    return expiredWorkers.size();
 }
 
 std::size_t WorkerService::WorkerCount() const
@@ -437,6 +457,53 @@ bool WorkerService::HasModelConflict(const WorkerSnapshot& snapshot) const
     return false;
 }
 
+void WorkerService::ProjectWorker(const WorkerSession& session, std::uint64_t sequence)
+{
+    WorkerRuntimeRow worker;
+    worker.endpoint = session.endpoint;
+    worker.instanceId = session.instanceId;
+    worker.sequence = sequence;
+    if (!m_runtimeDb.ProjectWorker(worker)) {
+        WARNLOG("Worker 注册投影失败：%s", session.endpoint.c_str());
+    }
+}
+
+void WorkerService::ProjectSnapshot(const WorkerSnapshot& snapshot, std::uint64_t sequence)
+{
+    WorkerRuntimeRow worker;
+    worker.endpoint = snapshot.endpoint;
+    worker.instanceId = snapshot.workerInstanceId;
+    worker.sequence = sequence;
+    worker.activeTasks = snapshot.activeTasks;
+    worker.maxTasks = snapshot.maxTasks;
+
+    std::vector<PluginRuntimeRow> plugins;
+    plugins.reserve(snapshot.plugins.size());
+    for (const auto& source : snapshot.plugins) {
+        PluginRuntimeRow plugin;
+        plugin.instanceId = source.instanceId;
+        plugin.pluginId = source.pluginId;
+        plugin.processId = source.processId;
+        plugin.rpcEndpoint = source.rpcEndpoint;
+        plugins.push_back(std::move(plugin));
+    }
+
+    if (!m_runtimeDb.ProjectSnapshot(worker, plugins)) {
+        WARNLOG("Worker 快照投影失败：%s", snapshot.endpoint.c_str());
+    }
+}
+
+void WorkerService::ProjectOffline(const WorkerSession& session, std::uint64_t sequence)
+{
+    WorkerRuntimeRow worker;
+    worker.endpoint = session.endpoint;
+    worker.instanceId = session.instanceId;
+    worker.sequence = sequence;
+    if (!m_runtimeDb.ProjectOffline(worker)) {
+        WARNLOG("Worker 离线投影失败：%s", session.endpoint.c_str());
+    }
+}
+
 void WorkerService::AddWorkerRoutes(const std::string& endpoint, const WorkerState& state)
 {
     for (const auto& routeKey : state.supportedRouteKeys) {
@@ -459,11 +526,11 @@ void WorkerService::RemoveWorkerRoutes(const std::string& endpoint, const Worker
     }
 }
 
-std::vector<WorkerSession> WorkerService::RemoveExpiredWorkersLocked()
+std::vector<WorkerService::RemovedWorker> WorkerService::RemoveExpiredWorkersLocked()
 {
-    std::vector<WorkerSession> expiredSessions;
+    std::vector<RemovedWorker> expiredWorkers;
     if (m_options.snapshotTtl == std::chrono::milliseconds::max()) {
-        return expiredSessions;
+        return expiredWorkers;
     }
 
     const WorkerServiceTimePoint now = m_options.clockNow();
@@ -472,11 +539,12 @@ std::vector<WorkerSession> WorkerService::RemoveExpiredWorkersLocked()
             ++workerIterator;
             continue;
         }
-        expiredSessions.push_back({workerIterator->first, workerIterator->second.instanceId});
+        expiredWorkers.push_back(
+            RemovedWorker{{workerIterator->first, workerIterator->second.instanceId}, ++m_projectionSequence});
         RemoveWorkerRoutes(workerIterator->first, workerIterator->second);
         workerIterator = m_workers.erase(workerIterator);
     }
-    return expiredSessions;
+    return expiredWorkers;
 }
 
 void* WorkerService::ExpiryRoutine(void* argument)

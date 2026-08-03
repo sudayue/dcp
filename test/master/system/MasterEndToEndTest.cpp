@@ -22,6 +22,7 @@
  */
 
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -29,14 +30,20 @@
 #include <memory>
 #include <string>
 
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
+#include <sqlite3.h>
 
 #include "App/MasterApp.h"
 #include "PortUtils.h"
 #include "RouteWorkerTestServer.h"
+#include "worker_control.pb.h"
 
 namespace fs = std::filesystem;
 
@@ -88,6 +95,91 @@ bool IsValidUuid(const std::string& id)
     return true;
 }
 
+std::int64_t QueryRuntimeInt(const fs::path& path, const std::string& sql)
+{
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        if (db != nullptr) {
+            sqlite3_close(db);
+        }
+        return -1;
+    }
+    sqlite3_stmt* statement = nullptr;
+    std::int64_t value = -1;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &statement, nullptr) == SQLITE_OK &&
+        sqlite3_step(statement) == SQLITE_ROW) {
+        value = sqlite3_column_int64(statement, 0);
+    }
+    sqlite3_finalize(statement);
+    sqlite3_close(db);
+    return value;
+}
+
+std::string QueryRuntimeText(const fs::path& path, const std::string& sql)
+{
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        if (db != nullptr) {
+            sqlite3_close(db);
+        }
+        return {};
+    }
+    sqlite3_stmt* statement = nullptr;
+    std::string value;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &statement, nullptr) == SQLITE_OK &&
+        sqlite3_step(statement) == SQLITE_ROW) {
+        const auto* raw = sqlite3_column_text(statement, 0);
+        if (raw != nullptr) {
+            value = reinterpret_cast<const char*>(raw);
+        }
+    }
+    sqlite3_finalize(statement);
+    sqlite3_close(db);
+    return value;
+}
+
+bool ReportRuntimeSnapshot(int controlPort, const std::string& endpoint)
+{
+    brpc::Channel channel;
+    if (channel.Init("127.0.0.1", controlPort, nullptr) != 0) {
+        return false;
+    }
+    dcp::v1::MasterWorkerControlService_Stub stub(&channel);
+
+    dcp::v1::RegisterWorkerRequest registration;
+    registration.set_endpoint(endpoint);
+    registration.set_worker_instance_id("runtime-worker-instance");
+    dcp::v1::RegisterWorkerResponse registrationResponse;
+    brpc::Controller registrationController;
+    stub.RegisterWorker(&registrationController, &registration, &registrationResponse, nullptr);
+    if (registrationController.Failed() || registrationResponse.code() != 0) {
+        return false;
+    }
+
+    dcp::v1::ReportWorkerSnapshotRequest snapshot;
+    snapshot.set_endpoint(endpoint);
+    snapshot.set_worker_instance_id("runtime-worker-instance");
+    snapshot.set_revision(1);
+    snapshot.set_active_tasks(1);
+    snapshot.set_max_tasks(4);
+    auto* plugin = snapshot.add_plugins();
+    plugin->set_instance_id("runtime-plugin-instance");
+    plugin->set_rpc_endpoint("127.0.0.1:19999");
+    plugin->set_process_id(static_cast<std::int64_t>(getpid()));
+    auto* descriptor = plugin->mutable_plugin_descriptor();
+    descriptor->set_plugin_id(77);
+    descriptor->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
+    descriptor->set_contract_digest("runtime-contract");
+    descriptor->mutable_model()->set_algorithm("runtime-test");
+    descriptor->mutable_model()->set_model_info_json("{}");
+
+    dcp::v1::ReportWorkerSnapshotResponse snapshotResponse;
+    brpc::Controller snapshotController;
+    stub.ReportWorkerSnapshot(&snapshotController, &snapshot, &snapshotResponse, nullptr);
+    return !snapshotController.Failed() &&
+           snapshotResponse.status().code() == dcp::v1::OPERATION_CODE_OK;
+}
+
 }  // namespace
 
 // ==================== 测试夹具 ====================
@@ -95,6 +187,77 @@ bool IsValidUuid(const std::string& id)
 class MasterEndToEndTest : public ::testing::Test
 {
 };
+
+TEST_F(MasterEndToEndTest, RuntimeProjectionTracksReadyWorkerPluginAndStop)
+{
+    const int port = dcp::test::AllocateAvailablePort();
+    const int controlPort = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || controlPort <= 0) {
+        GTEST_SKIP() << "cannot allocate loopback port in current environment";
+    }
+
+    const fs::path dbPath =
+        fs::temp_directory_path() / ("dcp_master_runtime_e2e_" + std::to_string(getpid()) + ".db");
+    std::error_code error;
+    fs::remove(dbPath, error);
+
+    dcp::MasterAppOptions options;
+    options.port = port;
+    options.workerControlPort = controlPort;
+    options.masterConfig.runtimeDb.dbPath = dbPath;
+    dcp::MasterApp app(options);
+    ASSERT_TRUE(app.Start());
+
+    EXPECT_EQ(1, QueryRuntimeInt(dbPath, "SELECT ready FROM runtime_meta WHERE singleton=1"));
+    EXPECT_EQ(getpid(), QueryRuntimeInt(dbPath, "SELECT owner_pid FROM runtime_meta WHERE singleton=1"));
+    EXPECT_EQ("master", QueryRuntimeText(dbPath, "SELECT mode FROM runtime_meta WHERE singleton=1"));
+
+    ASSERT_TRUE(ReportRuntimeSnapshot(controlPort, "127.0.0.1:19001"));
+    EXPECT_EQ("ONLINE",
+              QueryRuntimeText(dbPath,
+                               "SELECT status FROM worker_runtime WHERE worker_endpoint='127.0.0.1:19001'"));
+    EXPECT_EQ(getpid(), QueryRuntimeInt(dbPath, "SELECT process_id FROM plugin_runtime WHERE plugin_id=77"));
+    EXPECT_EQ("RUNNING", QueryRuntimeText(dbPath, "SELECT status FROM plugin_runtime WHERE plugin_id=77"));
+
+    app.Stop();
+    EXPECT_EQ(0, QueryRuntimeInt(dbPath, "SELECT ready FROM runtime_meta WHERE singleton=1"));
+    fs::remove(dbPath, error);
+}
+
+TEST_F(MasterEndToEndTest, FailedStartLeavesRuntimeProjectionNotReady)
+{
+    const int port = dcp::test::AllocateAvailablePort();
+    const int controlPort = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || controlPort <= 0) {
+        GTEST_SKIP() << "cannot allocate loopback port in current environment";
+    }
+
+    const int blocker = ::socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_GE(blocker, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(static_cast<std::uint16_t>(port));
+    ASSERT_EQ(0, ::bind(blocker, reinterpret_cast<const sockaddr*>(&address), sizeof(address)));
+    ASSERT_EQ(0, ::listen(blocker, 1));
+
+    const fs::path dbPath =
+        fs::temp_directory_path() / ("dcp_master_runtime_failed_" + std::to_string(getpid()) + ".db");
+    std::error_code error;
+    fs::remove(dbPath, error);
+
+    dcp::MasterAppOptions options;
+    options.port = port;
+    options.workerControlPort = controlPort;
+    options.masterConfig.runtimeDb.dbPath = dbPath;
+    dcp::MasterApp app(options);
+    EXPECT_FALSE(app.Start());
+    EXPECT_EQ(0, QueryRuntimeInt(dbPath, "SELECT ready FROM runtime_meta WHERE singleton=1"));
+
+    app.Stop();
+    ::close(blocker);
+    fs::remove(dbPath, error);
+}
 
 // ==================== HTTP 提交 + 查询流程测试 ====================
 

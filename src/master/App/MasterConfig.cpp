@@ -35,11 +35,10 @@ MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path)
                 appOptions.masterConfig.jobRegistry.maxResultBytesPerJob);
     reader.Fill("master.job_registry.max_total_result_bytes", appOptions.masterConfig.jobRegistry.maxTotalResultBytes);
     reader.Fill("master.job_registry.cleanup_batch_size", appOptions.masterConfig.jobRegistry.cleanupBatchSize);
-    std::string runtimeDbPath;
+    std::string runtimeDbPath = appOptions.masterConfig.runtimeDb.dbPath.string();
     reader.Fill("master.runtime_db.path", runtimeDbPath);
-    if (!runtimeDbPath.empty()) {
-        appOptions.masterConfig.runtimeDb.dbPath = runtimeDbPath;
-    }
+    appOptions.masterConfig.runtimeDb.dbPath = runtimeDbPath;
+    appOptions.masterConfig.runtimeDb.mode = "master";
     config.logging = log::LoadLogConfig(reader);
 
     if (appOptions.port <= 0 || appOptions.port > 65535 || appOptions.workerControlPort <= 0 ||
@@ -51,7 +50,8 @@ MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path)
         appOptions.masterConfig.jobRegistry.maxTotalResultBytes == 0 ||
         appOptions.masterConfig.jobRegistry.maxResultBytesPerJob >
             appOptions.masterConfig.jobRegistry.maxTotalResultBytes ||
-        appOptions.masterConfig.jobRegistry.cleanupBatchSize == 0) {
+        appOptions.masterConfig.jobRegistry.cleanupBatchSize == 0 ||
+        appOptions.masterConfig.runtimeDb.dbPath.empty()) {
         throw std::runtime_error("Master 配置值超出允许范围");
     }
     appOptions.masterConfig.workerService.snapshotTtl = std::chrono::milliseconds(snapshotTtlMs);

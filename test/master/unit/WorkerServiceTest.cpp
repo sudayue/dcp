@@ -7,13 +7,16 @@
 
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <unordered_set>
+#include <utility>
 
 #include <unistd.h>
 
 #include <gtest/gtest.h>
+#include <sqlite3.h>
 
 #include "Job/JobRegistry.h"
 #include "Runtime/RuntimeDb.h"
@@ -21,6 +24,49 @@
 
 namespace dcp {
 namespace {
+
+std::int64_t QueryInt(const std::filesystem::path& path, const std::string& sql)
+{
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        if (db != nullptr) {
+            sqlite3_close(db);
+        }
+        return -1;
+    }
+    sqlite3_stmt* statement = nullptr;
+    std::int64_t value = -1;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &statement, nullptr) == SQLITE_OK &&
+        sqlite3_step(statement) == SQLITE_ROW) {
+        value = sqlite3_column_int64(statement, 0);
+    }
+    sqlite3_finalize(statement);
+    sqlite3_close(db);
+    return value;
+}
+
+std::string QueryText(const std::filesystem::path& path, const std::string& sql)
+{
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        if (db != nullptr) {
+            sqlite3_close(db);
+        }
+        return {};
+    }
+    sqlite3_stmt* statement = nullptr;
+    std::string value;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &statement, nullptr) == SQLITE_OK &&
+        sqlite3_step(statement) == SQLITE_ROW) {
+        const auto* raw = sqlite3_column_text(statement, 0);
+        if (raw != nullptr) {
+            value = reinterpret_cast<const char*>(raw);
+        }
+    }
+    sqlite3_finalize(statement);
+    sqlite3_close(db);
+    return value;
+}
 
 WorkerSnapshot MakeRouteSnapshot(const std::string& endpoint, const std::string& instanceId, std::uint64_t revision,
                                  const std::string& routeKey, std::uint32_t activeTasks = 0, std::uint32_t maxTasks = 4)
@@ -35,25 +81,48 @@ WorkerSnapshot MakeRouteSnapshot(const std::string& endpoint, const std::string&
     return snapshot;
 }
 
+WorkerSnapshot MakePluginSnapshot(const std::string& endpoint, const std::string& instanceId, std::uint64_t revision,
+                                  std::int64_t pluginId, std::int64_t processId)
+{
+    WorkerSnapshot snapshot = MakeRouteSnapshot(endpoint, instanceId, revision, "model/" + std::to_string(pluginId));
+    PluginView plugin;
+    plugin.instanceId = "plugin-instance-" + std::to_string(pluginId);
+    plugin.rpcEndpoint = "127.0.0.1:" + std::to_string(9100 + pluginId);
+    plugin.processId = processId;
+    plugin.pluginId = pluginId;
+    plugin.contractDigest = "digest-" + std::to_string(pluginId);
+    plugin.kind = PluginKind::kModel;
+    plugin.capabilities = {"test"};
+    plugin.modelInfoJson = "{}";
+    plugin.routeKey = "model/" + std::to_string(pluginId);
+    snapshot.plugins.push_back(std::move(plugin));
+    return snapshot;
+}
+
 class WorkerServiceTest : public ::testing::Test
 {
 protected:
     void SetUp() override
     {
+        m_dbPath = std::filesystem::temp_directory_path() /
+                   ("dcp_worker_service_" + std::to_string(getpid()) + ".db");
+        std::filesystem::remove(m_dbPath);
         RuntimeDbOptions dbOptions;
-        dbOptions.dbPath = "/tmp/dcp_test_worker_service.db";
+        dbOptions.dbPath = m_dbPath;
         m_runtimeDb = std::make_unique<RuntimeDb>(dbOptions);
-        m_runtimeDb->Initialize(getpid());
+        ASSERT_TRUE(m_runtimeDb->Initialize(getpid()));
     }
 
     void TearDown() override
     {
         m_runtimeDb->Close();
         m_runtimeDb.reset();
+        std::filesystem::remove(m_dbPath);
     }
 
     WorkerServiceOptions m_options;
     JobRegistry m_registry;
+    std::filesystem::path m_dbPath;
     std::unique_ptr<RuntimeDb> m_runtimeDb;
 };
 
@@ -297,6 +366,73 @@ TEST_F(WorkerServiceTest, ExcludedEndpointsAreSkipped)
     const auto selection = service.SelectWorker("model/7", {"worker-a"});
     ASSERT_TRUE(selection.target.has_value());
     EXPECT_EQ("worker-b", selection.target->endpoint);
+}
+
+
+TEST_F(WorkerServiceTest, ProductionFlowProjectsRegisterSnapshotAndOffline)
+{
+    WorkerService service(m_options, m_registry, *m_runtimeDb);
+
+    ASSERT_TRUE(service.RegisterWorker("worker-a", "instance-a").accepted);
+    EXPECT_EQ("OFFLINE",
+              QueryText(m_dbPath, "SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
+
+    const auto snapshot = MakePluginSnapshot("worker-a", "instance-a", 1, 7, 4321);
+    ASSERT_EQ(SnapshotApplyStatus::kApplied, service.ApplySnapshot(snapshot).status);
+    EXPECT_EQ("ONLINE",
+              QueryText(m_dbPath, "SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
+    EXPECT_EQ(4321, QueryInt(m_dbPath, "SELECT process_id FROM plugin_runtime WHERE plugin_id=7"));
+    EXPECT_EQ("RUNNING", QueryText(m_dbPath, "SELECT status FROM plugin_runtime WHERE plugin_id=7"));
+
+    ASSERT_TRUE(service.UnregisterWorker("worker-a", "instance-a"));
+    EXPECT_EQ("OFFLINE",
+              QueryText(m_dbPath, "SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
+    EXPECT_EQ("UNKNOWN", QueryText(m_dbPath, "SELECT status FROM plugin_runtime WHERE plugin_id=7"));
+}
+
+TEST_F(WorkerServiceTest, ReplacementAndExpiryProjectOffline)
+{
+    auto now = std::chrono::steady_clock::time_point{};
+    m_options.snapshotTtl = std::chrono::milliseconds(10);
+    m_options.firstSnapshotGracePeriod = std::chrono::milliseconds(10);
+    m_options.clockNow = [&now]() { return now; };
+    WorkerService service(m_options, m_registry, *m_runtimeDb);
+
+    ASSERT_TRUE(service.RegisterWorker("worker-a", "instance-a").accepted);
+    ASSERT_TRUE(service.ApplySnapshot(MakePluginSnapshot("worker-a", "instance-a", 1, 7, 4321)).IsAccepted());
+    ASSERT_TRUE(service.RegisterWorker("worker-a", "instance-b").accepted);
+    EXPECT_EQ("OFFLINE",
+              QueryText(m_dbPath, "SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
+    EXPECT_EQ("UNKNOWN", QueryText(m_dbPath, "SELECT status FROM plugin_runtime WHERE plugin_id=7"));
+
+    ASSERT_TRUE(service.ApplySnapshot(MakePluginSnapshot("worker-a", "instance-b", 1, 8, 8765)).IsAccepted());
+    now += std::chrono::milliseconds(11);
+    ASSERT_EQ(1U, service.ExpireSessions());
+    EXPECT_EQ("OFFLINE",
+              QueryText(m_dbPath, "SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
+    EXPECT_EQ("UNKNOWN", QueryText(m_dbPath, "SELECT status FROM plugin_runtime WHERE plugin_id=8"));
+}
+
+TEST_F(WorkerServiceTest, ProjectionFailureDoesNotRollbackRegistrationOrRouting)
+{
+    sqlite3* blocker = nullptr;
+    ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.c_str(), &blocker));
+    ASSERT_EQ(SQLITE_OK, sqlite3_exec(blocker, "BEGIN EXCLUSIVE", nullptr, nullptr, nullptr));
+
+    WorkerService service(m_options, m_registry, *m_runtimeDb);
+    const auto registered = service.RegisterWorker("worker-a", "instance-a");
+    EXPECT_TRUE(registered.accepted);
+    EXPECT_TRUE(service.HasWorker("worker-a"));
+    EXPECT_FALSE(m_runtimeDb->IsAvailable());
+
+    sqlite3_exec(blocker, "ROLLBACK", nullptr, nullptr, nullptr);
+    sqlite3_close(blocker);
+
+    const auto applied = service.ApplySnapshot(MakeRouteSnapshot("worker-a", "instance-a", 1, "model/7"));
+    EXPECT_EQ(SnapshotApplyStatus::kApplied, applied.status);
+    const auto selected = service.SelectWorker("model/7");
+    ASSERT_TRUE(selected.target.has_value());
+    EXPECT_EQ("worker-a", selected.target->endpoint);
 }
 
 }  // namespace

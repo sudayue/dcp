@@ -150,7 +150,9 @@ bool StandaloneApp::InitMasterAndWorker()
     runtimeDbOptions.dbPath = m_options.pluginRuntimeDatabasePath;
     runtimeDbOptions.mode = "standalone";
     m_runtimeDb = std::make_unique<RuntimeDb>(runtimeDbOptions);
-    m_runtimeDb->Initialize(static_cast<int>(getpid()));
+    if (!m_runtimeDb->Initialize(static_cast<int>(getpid()))) {
+        WARNLOG("RuntimeDb 初始化失败，Standalone 将继续运行但无本机状态投影");
+    }
 
     WorkerServiceOptions workerServiceOptions;
     workerServiceOptions.snapshotTtl = kStandaloneWorkerSnapshotTtl;
@@ -281,7 +283,12 @@ bool StandaloneApp::Start()
         Stop();
         return false;
     }
-    m_started = true;
+
+    // 本地 Master、Worker 子模块和 RPC Server 全部可用后再声明 ready。
+    if (m_runtimeDb->IsAvailable() && !m_runtimeDb->SetReady(true)) {
+        WARNLOG("RuntimeDb ready 投影失败，Standalone 业务服务保持运行");
+    }
+    m_started.store(true, std::memory_order_release);
 
     LogStartupInfo();
 
@@ -297,10 +304,17 @@ void StandaloneApp::RunUntilAskedToQuit()
 
 void StandaloneApp::Stop()
 {
-    if (!m_started && !m_server && !m_taskService && !m_pluginService && !m_jobService) {
+    if (!m_started.load(std::memory_order_acquire) && !m_server && !m_taskService && !m_pluginService &&
+        !m_jobService && !m_workerService && !m_runtimeDb) {
         return;
     }
-    m_started = false;
+    m_started.store(false, std::memory_order_release);
+
+    // 一进入停止流程即撤销 ready，再停止对外服务。
+    if (m_runtimeDb && m_runtimeDb->IsAvailable() && !m_runtimeDb->SetReady(false)) {
+        WARNLOG("RuntimeDb ready=0 投影失败");
+    }
+
     // 步骤 1：先停 RPC Server，不再接收新请求
     if (m_server) {
         m_server->Stop(0);
