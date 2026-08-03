@@ -7,7 +7,7 @@
 | C02 | ACCEPTED | 8a894bd69c5004d7a1427f8dbbd19a3128b7a7f5 | 79440fab6272b4294a65d50333ddca0f1d308cb8 | 49/49 | 49/49 | PASS | PASS | Descriptor 路由、single-flight、异常收敛、Stop 终态、租约精确驱逐 |
 | C03 | ACCEPTED | 36d463a66513b647c8a66f53d1157d65c5e02757 | 5abc5a088b3c9319f5e3dda11020d90037bb2830 | 49/49 | 49/49 | PASS | PASS | 回调构造期固定、endpoint 构造前确定、异常隔离；审查补充：flush 有限重试、硬上限 + 停机保留区、SessionPhase 状态机、在途容量模型、Draining 起算、旧响应不影响新修订 |
 | C04 | ACCEPTED | e2b55f1f0e2ffa54de47e189fc5e341f6d04890e | d25909a870e170dac0dbfe6e6ed3bd77d862ae93 | 49/49 | 49/49 | PASS | PASS | Job 对账、状态映射、快照边界、类型收口与启停顺序完成；审查补充：执行端口异常收敛、Worker TTL 单一职责、结果 JSON 序列化错误处理及对账竞态测试；双轴审查 PASS |
-| C05 | DOING | 20f5d98fa2510d61900091fa38dea2a40e7346d6 | - | - | - | - | - | RuntimeDb 权威投影 |
+| C05 | ACCEPTED | 20f5d98fa2510d61900091fa38dea2a40e7346d6 | 0500b75d905eec062232a193d87fe663509139ec | 49/49 | 49/49 | PASS | PASS | RuntimeDb 收敛为单向运维投影；完成 Worker/Plugin 事务投影、单调序列防乱序覆盖、ready 生命周期、运行库路径统一及写入失败降级；补充 RuntimeDb、WorkerService、Standalone 和安装场景测试 |
 | C06 | TODO | - | - | - | - | - | - | App、Config、Main 与 Standalone |
 | C07 | TODO | - | - | - | - | - | - | Schema v4、dcpctl 与部署 |
 | C08 | TODO | - | - | - | - | - | - | 文档、测试集合和工程收尾 |
