@@ -10,9 +10,11 @@
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -46,17 +48,25 @@ protected:
         m_taskServer.Stop();
     }
 
+    /** @brief 注册一个具有 model/7 能力的 Worker 路由 */
+    void RegisterRoute(WorkerService& service, const std::string& endpoint, const std::string& instanceId,
+                       std::uint32_t activeTasks = 0, std::uint32_t maxTasks = 4)
+    {
+        service.RegisterWorker(endpoint, instanceId);
+        WorkerSnapshot snapshot;
+        snapshot.endpoint = endpoint;
+        snapshot.workerInstanceId = instanceId;
+        snapshot.revision = 1;
+        snapshot.supportedRouteKeys.push_back("model/7");
+        snapshot.activeTasks = activeTasks;
+        snapshot.maxTasks = maxTasks;
+        ASSERT_TRUE(service.ApplySnapshot(snapshot).IsAccepted());
+    }
+
     /** @brief 注册一个指向 fake 服务器的 Worker 路由 */
     void RegisterFakeRoute(WorkerService& service)
     {
-        service.RegisterWorker(m_taskServer.Endpoint(), "instance-a");
-        WorkerSnapshot snapshot;
-        snapshot.endpoint = m_taskServer.Endpoint();
-        snapshot.workerInstanceId = "instance-a";
-        snapshot.revision = 1;
-        snapshot.supportedRouteKeys.push_back("model/7");
-        snapshot.maxTasks = 4;
-        ASSERT_TRUE(service.ApplySnapshot(snapshot).IsAccepted());
+        RegisterRoute(service, m_taskServer.Endpoint(), "instance-a");
     }
 
     /** @brief 构建绑定 m_taskClient 的执行端口 */
@@ -251,7 +261,7 @@ TEST_F(JobServiceTest, MaintenanceRemovesExpiredSessionAndFailsItsJobs)
     ASSERT_EQ(JobEventCode::kOk, started.code);
     now += std::chrono::seconds(11);
 
-    manager.SweepUnavailableWorkers();
+    service.ExpireSessions();
 
     EXPECT_FALSE(service.HasWorker(m_taskServer.Endpoint()));
     const auto record = registry.FindJob(started.jobId);
@@ -560,6 +570,224 @@ TEST_F(JobServiceTest, ReconcileRemainsManagedAtMaximumBackoff)
     const auto record = registry.FindJob("backoff-job");
     ASSERT_TRUE(record.has_value());
     EXPECT_EQ(JobState::kPending, record->state);
+}
+
+
+TEST_F(JobServiceTest, ReconcileUsesOriginalSessionWhenAnotherWorkerBecomesAvailable)
+{
+    JobRegistry registry;
+    WorkerService service({}, registry, m_runtimeDb);
+    RegisterRoute(service, "worker-a", "instance-a", 3, 4);
+
+    std::atomic<std::uint32_t> startCalls{0};
+    std::mutex targetsMutex;
+    std::vector<WorkerDispatchTarget> observedTargets;
+    JobExecutionPort port;
+    port.startTask = [&](const WorkerDispatchTarget& target, const StartTaskCommand&) {
+        {
+            std::lock_guard<std::mutex> lock(targetsMutex);
+            observedTargets.push_back(target);
+        }
+        const auto call = startCalls.fetch_add(1, std::memory_order_relaxed);
+        return call == 0 ? StartTaskResult{WorkerCallStatus::kIndeterminate, "响应未知"}
+                         : StartTaskResult{WorkerCallStatus::kOk, "已接受"};
+    };
+    port.calculate = [](const WorkerDispatchTarget&, const CalculateCommand&) { return CalculateResult{}; };
+    port.getTask = [](const WorkerDispatchTarget&, const QueryTaskCommand&) { return QueryTaskResult{}; };
+
+    JobServiceOptions options;
+    options.reconcileInitialBackoff = std::chrono::milliseconds(100);
+    options.reconcileMaxBackoff = std::chrono::milliseconds(100);
+    JobService manager(registry, service, std::move(port), options, []() { return "original-session-job"; });
+    ASSERT_TRUE(manager.Start());
+
+    const RouteJobStartResult started = manager.StartJob("model/7", "{}");
+    ASSERT_EQ(JobEventCode::kUnavailable, started.code);
+
+    // 增加一个负载更低的同 route Worker；对账不得重新路由到它。
+    RegisterRoute(service, "worker-b", "instance-b", 0, 4);
+    for (int attempt = 0; attempt < 300 && manager.ReconcileItemCount() != 0; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    EXPECT_EQ(0U, manager.ReconcileItemCount());
+    EXPECT_GE(startCalls.load(std::memory_order_relaxed), 2U);
+    std::lock_guard<std::mutex> lock(targetsMutex);
+    ASSERT_GE(observedTargets.size(), 2U);
+    for (const auto& target : observedTargets) {
+        EXPECT_EQ("worker-a", target.endpoint);
+        EXPECT_EQ("instance-a", target.workerInstanceId);
+    }
+}
+
+TEST_F(JobServiceTest, EventAndReconcileResponseRaceKeepsEventState)
+{
+    JobRegistry registry;
+    WorkerService service({}, registry, m_runtimeDb);
+    RegisterFakeRoute(service);
+
+    std::atomic<std::uint32_t> startCalls{0};
+    std::mutex callMutex;
+    std::condition_variable callCondition;
+    bool reconcileEntered = false;
+    bool releaseReconcile = false;
+    JobExecutionPort port;
+    port.startTask = [&](const WorkerDispatchTarget&, const StartTaskCommand&) {
+        const auto call = startCalls.fetch_add(1, std::memory_order_relaxed);
+        if (call == 0) {
+            return StartTaskResult{WorkerCallStatus::kIndeterminate, "首次响应未知"};
+        }
+        std::unique_lock<std::mutex> lock(callMutex);
+        reconcileEntered = true;
+        callCondition.notify_all();
+        callCondition.wait(lock, [&]() { return releaseReconcile; });
+        return StartTaskResult{WorkerCallStatus::kOk, "对账确认已接受"};
+    };
+    port.calculate = [](const WorkerDispatchTarget&, const CalculateCommand&) { return CalculateResult{}; };
+    port.getTask = [](const WorkerDispatchTarget&, const QueryTaskCommand&) { return QueryTaskResult{}; };
+
+    JobServiceOptions options;
+    options.reconcileInitialBackoff = std::chrono::milliseconds(1);
+    options.reconcileMaxBackoff = std::chrono::milliseconds(1);
+    JobService manager(registry, service, std::move(port), options, []() { return "event-reconcile-race-job"; });
+    ASSERT_TRUE(manager.Start());
+    ASSERT_EQ(JobEventCode::kUnavailable, manager.StartJob("model/7", "{}").code);
+
+    {
+        std::unique_lock<std::mutex> lock(callMutex);
+        ASSERT_TRUE(callCondition.wait_for(lock, std::chrono::seconds(1), [&]() { return reconcileEntered; }));
+    }
+
+    WorkerJobEvent event;
+    event.endpoint = m_taskServer.Endpoint();
+    event.workerInstanceId = "instance-a";
+    event.jobId = "event-reconcile-race-job";
+    event.revision = 7;
+    event.state = JobState::kSucceeded;
+    event.progressPercent = 100;
+    event.resultJson = R"({"source":"event"})";
+    EXPECT_EQ(JobEventCode::kOk, manager.ApplyEvent(event).code);
+
+    {
+        std::lock_guard<std::mutex> lock(callMutex);
+        releaseReconcile = true;
+    }
+    callCondition.notify_all();
+
+    for (int attempt = 0; attempt < 100 && manager.ReconcileItemCount() != 0; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    EXPECT_EQ(0U, manager.ReconcileItemCount());
+    const auto record = registry.FindJob(event.jobId);
+    ASSERT_TRUE(record.has_value());
+    EXPECT_EQ(JobState::kSucceeded, record->state);
+    EXPECT_EQ(7U, record->acceptedEventRevision);
+    EXPECT_EQ(R"({"source":"event"})", record->resultJson);
+}
+
+TEST_F(JobServiceTest, StopWaitsForInFlightReconcileAndRejectsNewStarts)
+{
+    JobRegistry registry;
+    WorkerService service({}, registry, m_runtimeDb);
+    RegisterFakeRoute(service);
+
+    std::atomic<std::uint32_t> startCalls{0};
+    std::mutex callMutex;
+    std::condition_variable callCondition;
+    bool reconcileEntered = false;
+    bool releaseReconcile = false;
+    JobExecutionPort port;
+    port.startTask = [&](const WorkerDispatchTarget&, const StartTaskCommand&) {
+        const auto call = startCalls.fetch_add(1, std::memory_order_relaxed);
+        if (call == 0) {
+            return StartTaskResult{WorkerCallStatus::kIndeterminate, "首次响应未知"};
+        }
+        std::unique_lock<std::mutex> lock(callMutex);
+        reconcileEntered = true;
+        callCondition.notify_all();
+        callCondition.wait(lock, [&]() { return releaseReconcile; });
+        return StartTaskResult{WorkerCallStatus::kIndeterminate, "停止期间仍未知"};
+    };
+    port.calculate = [](const WorkerDispatchTarget&, const CalculateCommand&) { return CalculateResult{}; };
+    port.getTask = [](const WorkerDispatchTarget&, const QueryTaskCommand&) { return QueryTaskResult{}; };
+
+    JobServiceOptions options;
+    options.reconcileInitialBackoff = std::chrono::milliseconds(1);
+    options.reconcileMaxBackoff = std::chrono::milliseconds(1);
+    JobService manager(registry, service, std::move(port), options, []() { return "stop-reconcile-job"; });
+    ASSERT_TRUE(manager.Start());
+    ASSERT_EQ(JobEventCode::kUnavailable, manager.StartJob("model/7", "{}").code);
+
+    {
+        std::unique_lock<std::mutex> lock(callMutex);
+        ASSERT_TRUE(callCondition.wait_for(lock, std::chrono::seconds(1), [&]() { return reconcileEntered; }));
+    }
+
+    std::atomic<bool> stopReturned{false};
+    std::thread stopThread([&]() {
+        manager.Stop();
+        stopReturned.store(true, std::memory_order_release);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_FALSE(stopReturned.load(std::memory_order_acquire));
+
+    {
+        std::lock_guard<std::mutex> lock(callMutex);
+        releaseReconcile = true;
+    }
+    callCondition.notify_all();
+    stopThread.join();
+
+    EXPECT_TRUE(stopReturned.load(std::memory_order_acquire));
+    EXPECT_EQ(2U, startCalls.load(std::memory_order_relaxed));
+    EXPECT_EQ(JobEventCode::kUnavailable, manager.StartJob("model/7", "{}").code);
+    EXPECT_EQ(2U, startCalls.load(std::memory_order_relaxed));
+}
+
+TEST_F(JobServiceTest, ExecutionPortExceptionsAreContainedAndReconciled)
+{
+    JobRegistry registry;
+    WorkerService service({}, registry, m_runtimeDb);
+    RegisterFakeRoute(service);
+
+    std::atomic<std::uint32_t> startCalls{0};
+    JobExecutionPort port;
+    port.startTask = [&](const WorkerDispatchTarget&, const StartTaskCommand&) {
+        if (startCalls.fetch_add(1, std::memory_order_relaxed) == 0) {
+            throw std::runtime_error("模拟首次 StartTask 异常");
+        }
+        return StartTaskResult{WorkerCallStatus::kOk, "已接受"};
+    };
+    port.calculate = [](const WorkerDispatchTarget&, const CalculateCommand&) -> CalculateResult {
+        throw std::runtime_error("模拟 Calculate 异常");
+    };
+    port.getTask = [](const WorkerDispatchTarget&, const QueryTaskCommand&) -> QueryTaskResult {
+        throw std::runtime_error("模拟 GetTask 异常");
+    };
+
+    JobServiceOptions options;
+    options.refreshStaleThreshold = std::chrono::milliseconds(0);
+    options.reconcileInitialBackoff = std::chrono::milliseconds(1);
+    options.reconcileMaxBackoff = std::chrono::milliseconds(1);
+    JobService manager(registry, service, std::move(port), options, []() { return "exception-job"; });
+    ASSERT_TRUE(manager.Start());
+
+    const RouteJobStartResult started = manager.StartJob("model/7", "{}");
+    EXPECT_EQ(JobEventCode::kUnavailable, started.code);
+    for (int attempt = 0; attempt < 100 && manager.ReconcileItemCount() != 0; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_EQ(0U, manager.ReconcileItemCount());
+    EXPECT_GE(startCalls.load(std::memory_order_relaxed), 2U);
+
+    const CalculateResult calculated = manager.Calculate("model/7", "{}");
+    EXPECT_EQ(WorkerCallStatus::kInternal, calculated.status);
+    EXPECT_NE(std::string::npos, calculated.message.find("Calculate"));
+
+    const auto refreshed = manager.GetJob(started.jobId);
+    ASSERT_TRUE(refreshed.has_value());
+    EXPECT_EQ(JobState::kRunning, refreshed->state);
 }
 
 }  // namespace

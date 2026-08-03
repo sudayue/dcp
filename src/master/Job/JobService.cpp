@@ -145,7 +145,7 @@ RouteJobStartResult JobService::StartJob(const std::string& routeKey, const std:
 
     // D5.1-6: 不持锁调用 port.startTask
     const StartTaskResult dispatchResult =
-        m_executionPort.startTask(*selection.target, StartTaskCommand{jobId, routeKey, payloadJson});
+        CallStartNoThrow(*selection.target, StartTaskCommand{jobId, routeKey, payloadJson}, "首次分发");
 
     // D5.1-7: 应用结果
     HandleStartResult(jobId, *selection.target, dispatchResult);
@@ -188,7 +188,7 @@ CalculateResult JobService::Calculate(const std::string& routeKey, const std::st
         return {status, "", message};
     }
 
-    CalculateResult result = m_executionPort.calculate(*selection.target, CalculateCommand{routeKey, payloadJson});
+    CalculateResult result = CallCalculateNoThrow(*selection.target, CalculateCommand{routeKey, payloadJson});
     if (result.status == WorkerCallStatus::kInstanceMismatch) {
         m_workerService.InvalidateSession(*selection.target, "Worker 实例已变更");
     }
@@ -270,6 +270,58 @@ std::optional<std::string> JobService::CreateFailedJob(const std::string& routeK
     return std::nullopt;
 }
 
+StartTaskResult JobService::CallStartNoThrow(const WorkerDispatchTarget& target, const StartTaskCommand& command,
+                                             std::string_view operation) const
+{
+    try {
+        return m_executionPort.startTask(target, command);
+    } catch (const std::exception& error) {
+        const std::string message =
+            std::string(operation) + "调用 Worker StartTask 异常，接收结果未知: " + error.what();
+        WARNLOG("%s", message.c_str());
+        return {WorkerCallStatus::kIndeterminate, message};
+    } catch (...) {
+        const std::string message = std::string(operation) + "调用 Worker StartTask 发生未知异常，接收结果未知";
+        WARNLOG("%s", message.c_str());
+        return {WorkerCallStatus::kIndeterminate, message};
+    }
+}
+
+CalculateResult JobService::CallCalculateNoThrow(const WorkerDispatchTarget& target,
+                                                 const CalculateCommand& command) const
+{
+    try {
+        return m_executionPort.calculate(target, command);
+    } catch (const std::exception& error) {
+        const std::string message = std::string("调用 Worker Calculate 异常: ") + error.what();
+        WARNLOG("%s", message.c_str());
+        return {WorkerCallStatus::kInternal, "", message};
+    } catch (...) {
+        const std::string message = "调用 Worker Calculate 发生未知异常";
+        WARNLOG("%s", message.c_str());
+        return {WorkerCallStatus::kInternal, "", message};
+    }
+}
+
+QueryTaskResult JobService::CallGetNoThrow(const WorkerDispatchTarget& target, const QueryTaskCommand& command) const
+{
+    try {
+        return m_executionPort.getTask(target, command);
+    } catch (const std::exception& error) {
+        QueryTaskResult result;
+        result.status = WorkerCallStatus::kInternal;
+        result.message = std::string("调用 Worker GetTask 异常: ") + error.what();
+        WARNLOG("%s", result.message.c_str());
+        return result;
+    } catch (...) {
+        QueryTaskResult result;
+        result.status = WorkerCallStatus::kInternal;
+        result.message = "调用 Worker GetTask 发生未知异常";
+        WARNLOG("%s", result.message.c_str());
+        return result;
+    }
+}
+
 std::optional<MasterJobRecord> JobService::GetJob(const std::string& jobId)
 {
     const auto current = m_jobRegistry.FindJob(jobId);
@@ -284,7 +336,7 @@ std::optional<MasterJobRecord> JobService::GetJob(const std::string& jobId)
         return m_jobRegistry.FindJob(jobId);
     }
 
-    const QueryTaskResult refreshResult = m_executionPort.getTask(target, QueryTaskCommand{jobId});
+    const QueryTaskResult refreshResult = CallGetNoThrow(target, QueryTaskCommand{jobId});
 
     // D6: 仅 kInstanceMismatch 触发会话失效（InvalidateSession 内部连带 FailJobsForWorker）
     if (refreshResult.status == WorkerCallStatus::kInstanceMismatch) {
@@ -334,9 +386,8 @@ void JobService::FailJobsForWorker(const std::string& endpoint, const std::strin
     RemoveReconcileItemsForTarget(target);
 }
 
-void JobService::SweepUnavailableWorkers()
+void JobService::SweepJobs()
 {
-    m_workerService.ExpireSessions();
     m_jobRegistry.CleanupTerminalJobs();
 }
 
@@ -439,7 +490,7 @@ void* JobService::SweepRoutine(void* argument)
 {
     auto* service = static_cast<JobService*>(argument);
     while (service->m_running.load(std::memory_order_acquire)) {
-        service->SweepUnavailableWorkers();
+        service->SweepJobs();
         std::unique_lock<bthread::Mutex> waitLock(service->m_waitMutex);
         if (!service->m_running.load(std::memory_order_acquire)) {
             break;
@@ -515,8 +566,8 @@ void* JobService::ReconcileRoutine(void* argument)
             continue;
         }
 
-        // D5.3-4: 不持锁调用 port.startTask
-        const StartTaskResult result = service->m_executionPort.startTask(target, command);
+        // D5.3-4: 不持锁调用 port.startTask；异常不得终止对账线程
+        const StartTaskResult result = service->CallStartNoThrow(target, command, "后台对账");
 
         // D5.3-5: 应用结果
         if (result.status == WorkerCallStatus::kOk) {

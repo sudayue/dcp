@@ -73,17 +73,19 @@ JobState ProtoJobStateToInternal(dcp::v1::JobState state)
     }
 }
 
-/** @brief 将 protobuf Struct 序列化为 JSON 字符串 */
-std::string StructToJson(const google::protobuf::Struct& protoStruct)
+/** @brief 将 protobuf Struct 序列化为 JSON；失败时不得伪装成成功结果 */
+bool StructToJson(const google::protobuf::Struct& protoStruct, std::string* json)
 {
-    if (protoStruct.fields().empty()) {
-        return {};
+    if (json == nullptr) {
+        return false;
     }
-    std::string json;
+    json->clear();
+    if (protoStruct.fields().empty()) {
+        return true;
+    }
     google::protobuf::util::JsonPrintOptions options;
     options.preserve_proto_field_names = true;
-    google::protobuf::util::MessageToJsonString(protoStruct, &json, options);
-    return json;
+    return google::protobuf::util::MessageToJsonString(protoStruct, json, options).ok();
 }
 
 }  // namespace
@@ -164,7 +166,11 @@ CalculateResult WorkerTaskClient::CalculateTask(const WorkerDispatchTarget& targ
     CalculateResult result;
     result.status = MapProtoToCallStatus(response.status().code(), response.failure_reason());
     result.message = response.status().message();
-    result.resultJson = StructToJson(response.result());
+    if (result.status == WorkerCallStatus::kOk && !StructToJson(response.result(), &result.resultJson)) {
+        result.status = WorkerCallStatus::kInternal;
+        result.resultJson.clear();
+        result.message = "Worker CalculateTask 结果 JSON 序列化失败";
+    }
     return result;
 }
 
@@ -203,10 +209,15 @@ QueryTaskResult WorkerTaskClient::GetTask(const WorkerDispatchTarget& target, co
         return result;
     }
 
+    if (!StructToJson(response.result(), &result.resultJson)) {
+        result.status = WorkerCallStatus::kInternal;
+        result.message = "Worker GetTask 结果 JSON 序列化失败";
+        return result;
+    }
+
     result.fetched = true;
     result.state = ProtoJobStateToInternal(protoState);
     result.progressPercent = response.progress_percent();
-    result.resultJson = StructToJson(response.result());
     result.errorMessage = response.error_message();
     return result;
 }

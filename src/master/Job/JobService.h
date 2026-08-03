@@ -13,6 +13,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 #include <bthread/bthread.h>
@@ -116,9 +117,6 @@ public:
     void FailJobsForWorker(const std::string& endpoint, const std::string& workerInstanceId,
                            const std::string& errorMessage);
 
-    /** @brief 扫描非终态 Job 的绑定 Worker，并批量收敛失效会话 */
-    void SweepUnavailableWorkers();
-
     /** @brief 幂等启动后台扫描与对账线程 */
     bool Start();
 
@@ -141,6 +139,16 @@ private:
     std::optional<std::string> CreateFailedJob(const std::string& routeKey, const std::string& errorMessage);
     void InvalidateOnInstanceMismatch(WorkerCallStatus status, const WorkerDispatchTarget& target);
 
+    /** @brief 调用 StartTask 并将所有异常保守收敛为 kIndeterminate */
+    StartTaskResult CallStartNoThrow(const WorkerDispatchTarget& target, const StartTaskCommand& command,
+                                     std::string_view operation) const;
+
+    /** @brief 调用 Calculate 并将所有异常收敛为 kInternal */
+    CalculateResult CallCalculateNoThrow(const WorkerDispatchTarget& target, const CalculateCommand& command) const;
+
+    /** @brief 调用 GetTask 并将所有异常收敛为 kInternal */
+    QueryTaskResult CallGetNoThrow(const WorkerDispatchTarget& target, const QueryTaskCommand& command) const;
+
     /** @brief 处理首次/对账 StartTask 返回结果 */
     void HandleStartResult(const std::string& jobId, const WorkerDispatchTarget& target, const StartTaskResult& result);
 
@@ -152,6 +160,9 @@ private:
 
     /** @brief 计算第 attempts 次对账的退避时间 */
     std::chrono::milliseconds ComputeBackoff(std::uint32_t attempts) const;
+
+    /** @brief 清理达到保留期限的终态 Job；Worker TTL 由 WorkerService 独立维护 */
+    void SweepJobs();
 
     static bool IsTerminal(JobState state);
     static void* SweepRoutine(void* argument);

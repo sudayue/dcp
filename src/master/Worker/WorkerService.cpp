@@ -484,7 +484,6 @@ void* WorkerService::ExpiryRoutine(void* argument)
     auto* service = static_cast<WorkerService*>(argument);
     while (service->m_running.load(std::memory_order_acquire)) {
         service->ExpireSessions();
-        service->m_jobs.CleanupTerminalJobs();
         std::unique_lock<bthread::Mutex> waitLock(service->m_waitMutex);
         if (!service->m_running.load(std::memory_order_acquire)) {
             break;
