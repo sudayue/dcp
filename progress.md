@@ -73,3 +73,20 @@
 - C05 已完成实现补丁：RuntimeDb 改为线程安全只写投影，新增显式 ready 生命周期，删除业务 Query API；WorkerService 接入 Register/Snapshot/Offline/Replace/Expire 投影，并以 Worker/Plugin 单调投影序列拒绝迟到写；Master/Standalone 统一 ready=0→1→0。
 - C05 测试补丁覆盖只读 SQLite 验证、快照原子替换、Plugin PID、并发事务、投影失败隔离、Master 启动成功/失败/停止 ready 语义及统一默认路径。
 - 按用户要求本轮不运行构建和测试，仅执行补丁范围、目录和文本静态检查；Debug/Release、49 项全量测试及 C05 Scope/Tree 由用户本地执行后回填。
+
+## 2026-08-04 C06 执行轮次
+
+- C06 Start HEAD 固定为 `c0064d92d6c3ad12d0c37e145b329a238fd7af1e`；正式阶段表保持 `C06=DOING`，本补丁不重复修改该文件。
+- V2 复审判定不通过：`PluginProcessConfig` 实现全部进入头文件、`.cpp` 为空壳；ModelHost 与 App 测试缺失真实配置实现链接；协议版本校验过宽；配置续租周期可晚于 Worker 实际 TTL；Standalone 在 Worker 注册前提前发布 ready；`RunUntilAskedToQuit` 与 `Stop` 对组合对象存在并发悬空风险。
+- V3 恢复 `PluginProcessConfig.h/.cpp` 正常边界，删除手写 YAML 解析器，统一使用既有 `YamlReader`；实现只编入既有 `dcp_plugin_runtime`，ModelHost、PluginHost 与测试复用同一份目标代码。
+- ModelHostMain 服务模式进入 ModelHostApp；PluginHostMain 统一为共享配置加载、实例参数覆盖和 App 生命周期驱动。两类 Plugin App 统一持有 Resolver、Executor、PluginRuntime、brpc Server 与 RegistrationSession，WorkerApp 同步补齐异常收敛；返回值失败和异常均逆序回滚，Stop 幂等。
+- Plugin 配置覆盖 package/listen/advertise/worker/plugin.db/protocol/capacity/thread/lease/renew/logging；协议版本必须等于当前合同，生产 endpoint 在监听前拒绝端口 0 与不可反连发布地址。
+- RegistrationSession 将配置 lease_ttl 仅作为无有效 Worker 响应时的兜底；正常续租始终以 Worker 返回的实际 TTL 为权威，显式 renew_interval 只能缩短安全周期。
+- WorkerApp 删除无效 RuntimeDb 配置和启动后 endpoint 回读；直接 Options 与 YAML 均拒绝动态、通配 Master/Worker endpoint。
+- 开发启动脚本不再自行解析 Worker endpoint，而是把共享配置交给 C++；脚本只覆盖当前实例的监听与 advertise 地址，避免把 `0.0.0.0` 注册成不可反连身份。
+- Standalone 删除 LocalWorkerExecution 和手工 WorkerService/TaskService 旁路，仅组合正式 MasterApp 与 WorkerApp；因 Worker 注册 RPC 为同步调用，启动顺序采用 Master 控制面先监听、Worker 正式注册、最后发布 ready，失败/停止按 Worker→Master 逆序回滚。
+- Standalone 的 Run/Stop 不再并发解引用同一 `unique_ptr`；直接 Options 与 YAML 共用固定端口校验，HTTP、控制面和 Worker RPC 三个端口必须非零且互不冲突。
+- 测试代码补充共享配置、非法 endpoint、两类 App 回滚与幂等停止、Worker 固定注册 endpoint、实际 TTL 续租约束、Standalone ready 回滚及正式 localhost RPC 链路。
+- C06 白名单补正为真实实现范围，包含共享 Plugin Core/CMake、RegistrationSession、Master ready 控制与 Standalone 测试链接；无新增或删除文件，目录集合保持不变。
+- 按用户要求未执行编译和测试。已执行 `git diff --check`、Shell `bash -n`、Python `py_compile` 及生产路径静态残留检查；Debug/Release、49 项全量测试、正式 Scope/Tree 由用户本地执行后回填。
+- 用户本地 Debug/Release 编译均通过；首轮全量测试各 47/49，失败集中在 Standalone 两个测试仍按旧 `runtime_meta(key,value)` Schema 查询，而 C05 已固定为 `runtime_meta(singleton,owner_pid,mode,ready)`。E2E 因错误 SQL 被捕获后执行 100×50ms 轮询，额外耗时约 5 秒。已修正测试查询，等待本地复跑。

@@ -1,161 +1,68 @@
 /**
  * @file StandaloneApp.h
- * @brief 单机模式应用（统一架构）
+ * @brief 单机模式组合根
  *
- * 复用 Master 的 WorkerService/JobService 与 TaskService，实现本地执行与查询。
- *
- * @section standalone_unified 统一架构
- *
- * StandaloneApp 本质上是 Master + Worker 同进程组合：
- * - 复用 WorkerService 与 JobService 的同步、异步路由语义
- * - 通过进程内 JobExecutionPort Adapter 将调用交给 TaskService
- * - 插件通过 RegisterPlugin RPC 自注册到 PluginService
- *
- * StandaloneApp 唯一持有各组件，并保证进程内 Adapter 和事件回调存续期间 PluginService 与 TaskService 有效。
- *
- * @see JobService
- * @see PluginService
- * @see TaskService
+ * Standalone 不再维护本地 Task 旁路；它只组合正式 MasterApp 与 WorkerApp，
+ * 所有同步/异步任务都经过 localhost WorkerTaskClient -> TaskRpc 链路。
  */
 
 #ifndef DCP_STANDALONE_APP_STANDALONE_APP_H
 #define DCP_STANDALONE_APP_STANDALONE_APP_H
 
 #include <atomic>
-#include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
-#include <brpc/server.h>
-
-#include "master_http.pb.h"
 #include "plugins/PluginConstants.h"
 
 namespace dcp {
 
 inline constexpr int kDefaultStandalonePort = 8710;
+inline constexpr int kDefaultStandaloneWorkerControlPort = 8711;
+inline constexpr const char* kDefaultStandaloneWorkerEndpoint = "127.0.0.1:8720";
 inline constexpr const char* kDefaultStandalonePluginRuntimeDatabasePath = "data/plugin_runtime.db";
-inline constexpr std::chrono::milliseconds kStandaloneWorkerSnapshotTtl = std::chrono::milliseconds::max();
+inline constexpr int kDefaultStandaloneWorkerMaxConcurrency = 4;
 
-class HttpGateway;
-class JobService;
-class JobRegistry;
-class PluginDirectory;
-class PluginClient;
-class PluginService;
-class PluginRegistrationRpc;
-class RuntimeDb;
-class TaskService;
-class WorkerService;
+class MasterApp;
+class WorkerApp;
 
-/**
- * @class StandaloneApp
- * @brief 单机模式应用管理器
- *
- * 管理单机模式进程的完整生命周期。
- * 内部组合 WorkerService、JobService 与 TaskService 实现本地执行。
- */
 class StandaloneApp
 {
 public:
-    /**
-     * @struct Options
-     * @brief 单机应用配置选项
-     */
     struct Options
     {
-        int port;                                                                  ///< HTTP 服务端口
-        std::string pluginRuntimeDatabasePath;                                     ///< 插件运行诊断数据库路径
-        std::vector<std::string> allowedPluginEndpointHosts;                       ///< 允许反连的插件主机或 DNS 后缀
-        std::int64_t pluginLeaseTtlMs = kDefaultPluginLeaseTtlMs;                  ///< 插件租约 TTL（ms），生产 30s
-        std::int64_t healthProbeIntervalMs = kDefaultWorkerHealthProbeIntervalMs;  ///< 健康探测周期（ms），生产 30s
-
-        Options() : port(kDefaultStandalonePort), pluginRuntimeDatabasePath(kDefaultStandalonePluginRuntimeDatabasePath)
-        {
-        }
+        int port = kDefaultStandalonePort;                                      ///< Master 北向 HTTP 端口
+        int workerControlPort = kDefaultStandaloneWorkerControlPort;            ///< Master 南向控制端口
+        std::string workerEndpoint = kDefaultStandaloneWorkerEndpoint;          ///< localhost 固定 Worker endpoint
+        std::string pluginRuntimeDatabasePath = kDefaultStandalonePluginRuntimeDatabasePath;
+        int workerMaxConcurrency = kDefaultStandaloneWorkerMaxConcurrency;
+        std::vector<std::string> allowedPluginEndpointHosts;
+        std::int64_t pluginLeaseTtlMs = kDefaultPluginLeaseTtlMs;
+        std::int64_t healthProbeIntervalMs = kDefaultWorkerHealthProbeIntervalMs;
+        std::function<bool()> failAfterMasterStart;  ///< 测试启动回滚注入
     };
 
-    /**
-     * @brief 构造函数
-     *
-     * 构造阶段仅做配置初始化，不启动服务。
-     *
-     * @param options 配置选项
-     */
-    explicit StandaloneApp(const Options& options = Options());
-
-    /**
-     * @brief 析构函数
-     *
-     * 自动调用 Stop() 确保服务已停止。
-     */
+    StandaloneApp();
+    explicit StandaloneApp(Options options);
     ~StandaloneApp();
 
-    // 禁止拷贝
     StandaloneApp(const StandaloneApp&) = delete;
     StandaloneApp& operator=(const StandaloneApp&) = delete;
 
-    /**
-     * @brief 启动服务
-     *
-     * 执行流程：
-     * 1. 幂等检查：避免重复启动
-     * 2. 创建 WorkerService、JobManager 并连接本地 TaskService
-     * 3. 启动 HTTP/RPC Server
-     *
-     * @return true 启动成功，false 启动失败
-     */
     bool Start();
-
-    /**
-     * @brief 主循环
-     *
-     * 阻塞运行直到收到退出信号（SIGINT/SIGTERM）。
-     *
-     * @note 必须先调用 Start() 成功后才可调用此方法
-     */
     void RunUntilAskedToQuit();
-
-    /**
-     * @brief 停止服务
-     *
-     * 优雅停止 HTTP/RPC Server 并释放资源。
-     *
-     * @note 可重复调用（幂等操作）
-     */
     void Stop();
-
-    /**
-     * @brief 查询作业状态
-     */
-    void QueryJob(const std::string& jobId, dcp::v1::QueryJobResponse* response);
 
 private:
     Options m_options;
+    std::mutex m_lifecycleMutex;
     std::atomic<bool> m_started{false};
-    std::unique_ptr<JobRegistry> m_jobRegistry;
-    std::unique_ptr<WorkerService> m_workerService;
-    std::unique_ptr<PluginDirectory> m_pluginDirectory;
-    std::unique_ptr<PluginClient> m_pluginClient;
-    std::unique_ptr<PluginService> m_pluginService;
-    std::unique_ptr<PluginRegistrationRpc> m_registrationRpc;
-    std::unique_ptr<TaskService> m_taskService;
-    std::unique_ptr<JobService> m_jobService;
-    std::unique_ptr<RuntimeDb> m_runtimeDb;
-    std::unique_ptr<HttpGateway> m_httpGateway;
-    std::unique_ptr<brpc::Server> m_server;
-    std::uint64_t m_localSnapshotRevision = 0;
-
-    /// 创建本地 Master 路由核心与 TaskService
-    bool InitMasterAndWorker();
-    /// 创建 brpc Server 并注册服务
-    bool InitServer();
-    /// 将本地 Worker 当前能力投影为 Master 可调度快照
-    void RefreshLocalSnapshot();
-    /// 输出启动日志信息
-    void LogStartupInfo();
+    std::unique_ptr<MasterApp> m_master;
+    std::unique_ptr<WorkerApp> m_worker;
 };
 
 }  // namespace dcp

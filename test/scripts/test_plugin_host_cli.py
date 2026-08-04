@@ -3,6 +3,7 @@
 
 import argparse
 import pathlib
+import socket
 import sqlite3
 import subprocess
 import tempfile
@@ -58,15 +59,20 @@ class PluginHostCliTest(unittest.TestCase):
                 "PRAGMA user_version=3;"
             )
 
+    @staticmethod
+    def free_endpoint():
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            return f"127.0.0.1:{listener.getsockname()[1]}"
+
     def run_host(self, extra_arguments=()):
         """运行宿主并汇总控制台与文件日志。"""
         result = subprocess.run(
             [
                 str(PLUGIN_HOST_PATH),
-                "127.0.0.1:0",
+                self.free_endpoint(),
                 "-1",
                 str(self.plugin_directory),
-                str(self.plugin_directory / "libplugin.so"),
                 *extra_arguments,
             ],
             cwd=self.root,
@@ -114,6 +120,19 @@ class PluginHostCliTest(unittest.TestCase):
         result, output = self.run_host((f"--plugin_db={self.database_path}",))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Host 未登记", output)
+
+    def test_dynamic_listener_is_rejected_before_package_load(self):
+        result = subprocess.run(
+            [
+                str(PLUGIN_HOST_PATH), "127.0.0.1:0", "-1",
+                str(self.plugin_directory), f"--plugin_db={self.database_path}",
+            ],
+            cwd=self.root, capture_output=True, text=True, timeout=10, check=False,
+        )
+        log_path = self.root / "logs" / "plugin_host.log"
+        output = result.stdout + result.stderr + (log_path.read_text(encoding="utf-8") if log_path.is_file() else "")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("固定", output)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@
  *
  * @section worker_app_impl_flow 启动流程
  *
- * 1. 构造 WorkerApp：创建 TaskService、MasterSession
+ * 1. 构造 WorkerApp：创建本地业务组件，不触发网络请求
  * 2. Start()：启动 RPC Server、经 MasterSession 注册并启动后台上报
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
  * 4. Stop()：停止入口与状态生产者 → MasterSession 固定顺序停机（含注销）
@@ -15,6 +15,11 @@
 #include "WorkerApp.h"
 
 #include <algorithm>
+#include <charconv>
+#include <cctype>
+#include <exception>
+#include <string_view>
+#include <system_error>
 #include <utility>
 
 #include <brpc/server.h>
@@ -26,6 +31,39 @@
 namespace dcp {
 
 namespace {
+
+bool IsConnectableFixedEndpoint(std::string_view endpoint)
+{
+    const std::size_t separator = endpoint.rfind(':');
+    if (separator == std::string_view::npos || separator == 0 || separator + 1 >= endpoint.size()) {
+        return false;
+    }
+    const std::string_view host = endpoint.substr(0, separator);
+    if (host == "*" || host == "0.0.0.0" || host == "::" || host == "[::]" ||
+        std::any_of(host.begin(), host.end(), [](char character) {
+            return std::isspace(static_cast<unsigned char>(character)) != 0;
+        })) {
+        return false;
+    }
+    int port = 0;
+    const char* begin = endpoint.data() + separator + 1;
+    const char* end = endpoint.data() + endpoint.size();
+    const auto parsed = std::from_chars(begin, end, port);
+    return parsed.ec == std::errc{} && parsed.ptr == end && port > 0 && port <= 65535;
+}
+
+bool ValidateEndpoints(const std::string& masterControlAddress, const std::string& workerEndpoint)
+{
+    if (!IsConnectableFixedEndpoint(masterControlAddress)) {
+        ERRLOG("Master 控制 endpoint 无效或使用动态端口: %s", masterControlAddress.c_str());
+        return false;
+    }
+    if (!IsConnectableFixedEndpoint(workerEndpoint)) {
+        ERRLOG("Worker endpoint 无效或使用动态端口: %s", workerEndpoint.c_str());
+        return false;
+    }
+    return true;
+}
 
 TaskServiceOptions MakeTaskServiceOptions(const WorkerApp::Options& options)
 {
@@ -108,7 +146,6 @@ WorkerApp::WorkerApp(const Options& options)
       m_workerEndpoint(options.workerEndpoint),
       m_workerInstanceId(GenerateUuidV4()),
       m_maxConcurrency(options.maxConcurrency),
-      m_pluginRuntimeDatabasePath(options.pluginRuntimeDatabasePath),
       m_allowedPluginEndpointHosts(options.allowedPluginEndpointHosts),
       m_masterSessionOptions(MakeMasterSessionOptions(options)),
       m_failStartStage(options.failStartStage),
@@ -149,7 +186,14 @@ bool WorkerApp::Start()
     }
 
     StartProgress progress;
-    const bool started = StartImpl(&progress);
+    bool started = false;
+    try {
+        started = StartImpl(&progress);
+    } catch (const std::exception& error) {
+        ERRLOG("Worker 启动异常：%s", error.what());
+    } catch (...) {
+        ERRLOG("Worker 启动发生未知异常");
+    }
     bool shouldRollback = !started;
     {
         std::lock_guard<bthread::Mutex> lock(m_lifecycleMutex);
@@ -171,6 +215,10 @@ bool WorkerApp::Start()
 
 bool WorkerApp::StartImpl(StartProgress* progress)
 {
+    if (!ValidateEndpoints(m_masterControlAddress, m_workerEndpoint)) {
+        return false;
+    }
+
     m_registrationRpc->SetAllowedEndpointHosts(m_allowedPluginEndpointHosts);
 
     const int maxConcurrency = m_maxConcurrency > 0 ? m_maxConcurrency : 4;
@@ -191,23 +239,19 @@ bool WorkerApp::StartImpl(StartProgress* progress)
 
     brpc::ServerOptions serverOpts;
     serverOpts.max_concurrency = maxConcurrency;
-    // 绑定到 m_workerEndpoint（端口 0 时由内核原子分配），读回真实监听地址。
-    // 固定/动态端口统一此路径，无预分配端口、无 TOCTOU 竞争。
+    // 只绑定启动前已确定的固定 endpoint；生产路径禁止端口 0。
     if (m_rpcServer->Start(m_workerEndpoint.c_str(), &serverOpts) != 0) {
         ERRLOG("Worker RPC Server 启动失败：%s", m_workerEndpoint.c_str());
         return false;
     }
     progress->serverStarted = true;
 
-    butil::EndPoint endpoint = m_rpcServer->listen_address();
-    m_workerEndpoint = butil::endpoint2str(endpoint).c_str();
-    INFOLOG("RPC server started on: %s", m_workerEndpoint.c_str());
+    INFOLOG("RPC server started on fixed endpoint: %s", m_workerEndpoint.c_str());
     if (IsStopRequested()) {
         return false;
     }
 
-    // 步骤 2：以解析后的固定 endpoint 与实例 ID 构造 MasterSession
-    // （endpoint 在会话构造前确定，之后不可修改），注册并启动后台上报。
+    // 步骤 2：以配置中的固定 endpoint 与实例 ID 构造 MasterSession，注册并启动后台上报。
     // 插件在 Worker 启动后自注册；能力变化通过快照上报，Master 按 route_key 调度。
     m_masterSessionOptions.workerEndpoint = m_workerEndpoint;
     m_masterSessionOptions.workerInstanceId = m_workerInstanceId;

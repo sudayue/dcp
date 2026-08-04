@@ -42,10 +42,9 @@ LOG_DIR="${ROOT_DIR}/runtime/logs/plugins"
 
 BASE_PORT=8721
 
-# Worker 端点（插件自注册目标）。standalone 模式下 = 127.0.0.1:<standalone.port>。
-WORKER_PORT=$(awk '/^standalone:/{f=1} f&&/^[[:space:]]*port:/{print $2; exit}' "${ROOT_DIR}/config/dcp.yaml")
-WORKER_PORT="${WORKER_PORT:-8710}"
-WORKER_ENDPOINT="127.0.0.1:${WORKER_PORT}"
+# Worker 注册目标由 C++ 从共享配置读取；脚本只分配实例监听端口和 advertise 主机。
+CONFIG_FILE="${ROOT_DIR}/config/dcp.yaml"
+PLUGIN_ADVERTISE_HOST="${PLUGIN_ADVERTISE_HOST:-127.0.0.1}"
 
 # 插件权威数据库（ModelHost 与 PluginHost 均必需）
 PLUGIN_DB="${ROOT_DIR}/data/plugin.db"
@@ -54,7 +53,8 @@ PLUGIN_DB="${ROOT_DIR}/data/plugin.db"
 # 工具函数
 # ------------------------------------------------------------------
 find_plugins() {
-    # 扫描 plugins/ 下所有有效插件目录，输出 "name|base_dir|lib_path|type"
+    # 扫描 plugins/ 下所有有效插件目录，输出 "name|base_dir|type"。
+    # 动态库与包清单字段由 C++ HostExecutor 解析，Shell 不再读取 library。
     # type: zip（仅有 model_info.json），yaml（有 plugin.yaml）
     if [[ ! -d "${PLUGINS_DIR}" ]]; then
         return
@@ -62,51 +62,30 @@ find_plugins() {
 
     for d in "${PLUGINS_DIR}"/*/; do
         [[ -d "$d" ]] || continue
-        local name=$(basename "$d")
+        local name
+        name=$(basename "$d")
         [[ "$name" == "README.md" ]] && continue
 
-        local lib_path=""
         local ptype=""
-
         if [[ -f "$d/model_info.json" ]]; then
-            # ZIP 算法包：dcp_model_host 直接 dlopen 算法 .so（--model_dir，无需 lib_path）
             ptype="zip"
-            lib_path=""
         elif [[ -f "$d/plugin.yaml" ]]; then
             ptype="yaml"
-            # 源构建插件：library 字段指向自己的 .so（导出 DCPCreatePlugin）
-            lib_path=$(grep '^library:' "$d/plugin.yaml" | sed 's/^library:[[:space:]]*//' | tr -d '"')
-            if [[ -z "$lib_path" ]]; then
-                echo "  [skip] $name: plugin.yaml has no library field" >&2
-                continue
-            fi
-            # 解析相对路径
-            if [[ "$lib_path" == ./* || "$lib_path" == ../* ]]; then
-                lib_path="$d/$lib_path"
-            elif [[ "$lib_path" != /* ]]; then
-                lib_path="$d/$lib_path"
-            fi
         else
             echo "  [skip] $name: no plugin.yaml or model_info.json" >&2
             continue
         fi
 
-        # zip 类型无 lib_path，跳过存在性校验；yaml 类型校验 .so 存在
-        if [[ "$ptype" == "yaml" && ! -f "$lib_path" ]]; then
-            echo "  [warn] $name: library not found at $lib_path, skipping" >&2
-            continue
-        fi
-
-        echo "${name}|${d}|${lib_path}|${ptype}"
+        echo "${name}|${d}|${ptype}"
     done
 }
 
 # ------------------------------------------------------------------
 # 启动单个插件进程（后台），返回 0=已启动 1=跳过
-# 参数: <name> <base_dir> <lib_path> <ptype> <port> <log_file>
+# 参数: <name> <base_dir> <ptype> <port> <log_file>
 # ------------------------------------------------------------------
 launch_plugin() {
-    local name="$1" base_dir="$2" lib_path="$3" ptype="$4" port="$5" log_file="$6"
+    local name="$1" base_dir="$2" ptype="$3" port="$4" log_file="$5"
 
     if [[ "${ptype}" == "zip" ]]; then
         if [[ ! -f "${MODEL_HOST_BIN}" ]]; then
@@ -118,7 +97,8 @@ launch_plugin() {
             --model_dir "${base_dir}" \
             --plugin_db "${PLUGIN_DB}" \
             --rpc "0.0.0.0:${port}" \
-            --register_to "${WORKER_ENDPOINT}" \
+            --advertise "${PLUGIN_ADVERTISE_HOST}:${port}" \
+            --config "${CONFIG_FILE}" \
             > "${log_file}" 2>&1 &
     else
         if [[ ! -f "${PLUGIN_HOST_BIN}" ]]; then
@@ -130,8 +110,9 @@ launch_plugin() {
             "0.0.0.0:${port}" \
             -1 \
             "${base_dir}" \
-            "${lib_path}" \
             "--plugin_db=${PLUGIN_DB}" \
+            "--advertise=${PLUGIN_ADVERTISE_HOST}:${port}" \
+            "--config=${CONFIG_FILE}" \
             > "${log_file}" 2>&1 &
     fi
     return 0
@@ -166,7 +147,7 @@ do_start() {
     local started=0
     local skipped=0
 
-    while IFS='|' read -r name base_dir lib_path ptype; do
+    while IFS='|' read -r name base_dir ptype; do
         [[ -z "$name" ]] && continue
 
         # 检查是否已在运行
@@ -187,7 +168,7 @@ do_start() {
 
         echo "  [$((started + 1))] Starting ${name} on port ${port} (type=${ptype})..."
 
-        if launch_plugin "${name}" "${base_dir}" "${lib_path}" "${ptype}" "${port}" "${log_file}"; then
+        if launch_plugin "${name}" "${base_dir}" "${ptype}" "${port}" "${log_file}"; then
             local pid=$!
             echo "${pid}" > "${pid_file}"
             echo "port=${port}" >> "${pid_file}"

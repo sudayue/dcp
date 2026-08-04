@@ -11,7 +11,7 @@ set(DCP_STANDALONE_TEST_INCLUDES
 dcp_add_gtest(dcp_standalone_config_test
     SOURCES unit/StandaloneConfigTest.cpp
     INCLUDES ${DCP_STANDALONE_TEST_INCLUDES}
-    LIBS dcp_standalone_core dcp::config
+    LIBS dcp_standalone_core dcp::config SQLite::SQLite3
 )
 
 message(STATUS "Standalone module tests configured:")

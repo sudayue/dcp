@@ -13,10 +13,22 @@ worker:
 
 standalone:
   port: 8710
+  worker_control_port: 8711
+  worker_endpoint: "127.0.0.1:8720"
+  worker_max_concurrency: 4
+  runtime_db:
+    path: "data/plugin_runtime.db"
 
 plugin:
-  # 传统 PluginHost 的注册目标；ModelHost 由启动脚本显式传入。
-  worker_endpoint: "127.0.0.1:8710"
+  # package/listen/advertise 由每个插件实例配置或 CLI 明确覆盖。
+  worker_endpoint: "127.0.0.1:8720"
+  db_path: "data/plugin.db"
+  protocol_version: 3
+  max_running: 0
+  max_queued: 0
+  worker_threads: 4
+  lease_ttl_ms: 30000
+  renew_interval_ms: 10000
 
 logging:
   level: "INFO"

@@ -20,6 +20,7 @@ struct RegistrationSessionOptions
 {
     std::string workerEndpoint;
     dcp::worker::v1::RegisterPluginRequest registrationRequest;
+    std::chrono::milliseconds fallbackLeaseTtl{30000};
     std::chrono::milliseconds renewIntervalOverride{0};
     std::chrono::milliseconds initialRetryBackoff{1000};
 };

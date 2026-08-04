@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -33,6 +34,16 @@ bool WaitUntil(TPredicate predicate, std::chrono::milliseconds timeout)
         std::this_thread::yield();
     }
     return predicate();
+}
+
+std::string FreeWorkerEndpoint()
+{
+    brpc::Server server;
+    EXPECT_EQ(0, server.Start("127.0.0.1:0", nullptr));
+    const std::string endpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
+    server.Stop(0);
+    server.Join();
+    return endpoint;
 }
 
 class FakeMasterControlService final : public dcp::v1::MasterWorkerControlService
@@ -163,12 +174,11 @@ protected:
         m_masterServer.Join();
     }
 
-    WorkerApp::Options MakeOptions(const std::string& workerEndpoint = "127.0.0.1:0") const
+    WorkerApp::Options MakeOptions(const std::string& workerEndpoint = "") const
     {
         WorkerApp::Options options;
         options.masterControlAddress = "127.0.0.1:" + std::to_string(m_masterServer.listen_address().port);
-        options.workerEndpoint = workerEndpoint;
-        options.pluginRuntimeDatabasePath = ":memory:";
+        options.workerEndpoint = workerEndpoint.empty() ? FreeWorkerEndpoint() : workerEndpoint;
         options.healthProbeIntervalMs = 20;
         return options;
     }
@@ -233,6 +243,24 @@ TEST_F(WorkerAppLifecycleTest, HealthProbeStartFailureRollsBackEarlierStages)
 TEST_F(WorkerAppLifecycleTest, TaskMonitorStartFailureRollsBackEarlierStages)
 {
     ExpectInjectedStageRollback(WorkerApp::StartStage::kTaskMonitor, true);
+}
+
+TEST_F(WorkerAppLifecycleTest, StartExceptionRollsBackRegisteredSession)
+{
+    WorkerApp::Options options = MakeOptions();
+    options.failStartStage = [](WorkerApp::StartStage stage) {
+        if (stage == WorkerApp::StartStage::kHealthProbe) {
+            throw std::runtime_error("injected start exception");
+        }
+        return false;
+    };
+    WorkerApp app(options);
+
+    EXPECT_FALSE(app.Start());
+    EXPECT_EQ(WorkerApp::State::kFailed, app.GetState());
+    EXPECT_EQ(1, m_masterService.registerCount.load());
+    EXPECT_EQ(1, m_masterService.unregisterCount.load());
+    app.Stop();
 }
 
 TEST_F(WorkerAppLifecycleTest, StopWhileRunIsBlockedWakesPromptly)
@@ -307,21 +335,31 @@ TEST_F(WorkerAppLifecycleTest, StopDuringStartingRequestsRollback)
     EXPECT_EQ(1, m_masterService.unregisterCount.load());
 }
 
-TEST_F(WorkerAppLifecycleTest, SessionRegistersWithResolvedNonZeroEndpoint)
+TEST_F(WorkerAppLifecycleTest, SessionRegistersConfiguredFixedEndpoint)
 {
-    // workerEndpoint 配置为端口 0：RPC Server 启动后解析真实地址，
-    // MasterSession 必须以解析后的固定 endpoint 注册，而非 ":0" 占位
-    WorkerApp app(MakeOptions("127.0.0.1:0"));
+    const std::string endpoint = FreeWorkerEndpoint();
+    WorkerApp app(MakeOptions(endpoint));
     ASSERT_TRUE(app.Start());
 
-    const std::string registeredEndpoint = m_masterService.LastRegisterEndpoint();
-    EXPECT_NE("127.0.0.1:0", registeredEndpoint);
-    const std::size_t colonPosition = registeredEndpoint.rfind(':');
-    ASSERT_NE(std::string::npos, colonPosition);
-    EXPECT_GT(std::stoi(registeredEndpoint.substr(colonPosition + 1)), 0);
-
+    EXPECT_EQ(endpoint, m_masterService.LastRegisterEndpoint());
     app.Stop();
     EXPECT_EQ(1, m_masterService.unregisterCount.load());
+}
+
+TEST_F(WorkerAppLifecycleTest, DynamicWorkerEndpointIsRejectedBeforeRegistration)
+{
+    WorkerApp app(MakeOptions("127.0.0.1:0"));
+    EXPECT_FALSE(app.Start());
+    EXPECT_EQ(WorkerApp::State::kFailed, app.GetState());
+    EXPECT_EQ(0, m_masterService.registerCount.load());
+}
+
+TEST_F(WorkerAppLifecycleTest, WildcardWorkerEndpointIsRejectedBeforeRegistration)
+{
+    WorkerApp app(MakeOptions("0.0.0.0:8720"));
+    EXPECT_FALSE(app.Start());
+    EXPECT_EQ(WorkerApp::State::kFailed, app.GetState());
+    EXPECT_EQ(0, m_masterService.registerCount.load());
 }
 
 TEST_F(WorkerAppLifecycleTest, DestructorAfterPartialStartIsSafe)

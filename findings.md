@@ -110,5 +110,26 @@
 - C05 投影边界固定：WorkerService 内存状态先提交，随后在状态锁外尽力写 SQLite；注册投影为 OFFLINE，首个有效快照单事务切换 ONLINE 并完整替换 Plugin，注销、替换和过期投影为 OFFLINE/UNKNOWN；任何写失败只禁用投影。
 - C05 生命周期固定：Initialize 重建数据库并写 owner_pid/mode/ready=0；Master/Standalone 全部核心服务启动成功后 SetReady(true)，开始 Stop 或启动失败回滚时先 SetReady(false) 再关闭。
 - C05 API 收口：删除 RuntimeDb 的 C++ QueryWorkers/QueryPlugins；测试和 dcpctl 通过独立只读 SQLite 连接查询。RuntimeDb 单连接由 bthread::Mutex 串行化。
-- C05 路径基线：Master 与 Standalone 默认值统一引用 kDefaultRuntimeDbPath=/run/dcp/plugin_runtime.db；Standalone 新配置键使用 standalone.runtime_db.path，旧键保留到 C07 部署迁移。
+- C05 路径基线：Master 与 Standalone 默认值统一引用相对安装前缀的 `data/plugin_runtime.db`；Standalone 使用 `standalone.runtime_db.path`，避免普通用户无法写 `/run/dcp`。
 - C05 并发顺序补强：WorkerService 在内存锁内分配全局单调 projection_sequence，SQLite 事务在锁外执行时以序列条件拒绝迟到写；Plugin 行同样携带序列，避免插件跨 Worker 迁移时被旧快照搬回。
+
+## C06 关键发现
+
+- Worker 的 MasterSession::Start 会同步执行 RegisterWorker RPC，因此“先完整启动 WorkerApp，再启动 MasterApp”在现有正式接口下不可成立；Standalone 必须先让 Master 控制面监听，再启动 Worker 注册，整体 ready 仍以两者全部成功为准。
+- Standalone 本地 Task Adapter 是第三套执行语义，会绕过 WorkerTaskClient 的序列化、Ready Gate、instance fencing 和传输错误处理；删除旁路后，单机与分布式共享同一任务链。
+- 固定 endpoint 是进程身份合同，不是 Server 启动后的派生结果；Worker、ModelHost、PluginHost 与 Standalone 的生产配置均在监听前拒绝端口 0，注册只使用预先确定的 advertise endpoint。
+- Plugin 注册目标存在时，advertise endpoint 必须显式可反连；listen 与 advertise 可以相同，但不能依赖 brpc 启动后读取实际地址。
+- App 是 Resolver、Executor、Runtime、Server 和 RegistrationSession 的唯一生命周期 owner；Main 仅保留参数/配置覆盖、日志、信号和 Start/Run/Stop。
+- Plugin YAML 先提供进程默认值，实例 CLI/位置参数再覆盖 package、listen、advertise、worker 和 plugin.db；跨字段完整性必须在合并后由 App 再校验。
+- Standalone 公共头文件只前置声明 MasterApp/WorkerApp，避免把 Master/Worker 私有头和大规模依赖泄漏给所有 Standalone 使用者。
+- V2 为回避构建依赖把 `PluginProcessConfig` 做成伪 header-only，并手写第二套 YAML 标量解析器；这会放大编译依赖、暴露实现细节并制造配置语义漂移。V3 恢复 `.h/.cpp` 分离，统一使用 `YamlReader`，实现编入两类 Host 已共同依赖的 `dcp_plugin_runtime`。
+- C06 原白名单遗漏了实现共享配置、延迟 ready 和租约安全周期所必需的 CMake/Master/RegistrationSession 文件；应修正阶段治理范围，而不是用头文件塞实现或复制代码绕过门禁。
+- Plugin 配置的 `lease_ttl` 不是 Worker 租约真相来源，只能作为 Worker 未返回有效 TTL 时的兜底；一旦注册成功，续租周期必须依据 Worker 返回的实际 TTL，配置 `renew_interval` 只能缩短而不能延后安全周期。
+- ModelHostApp/PluginHostApp 的 bool Start 合同不仅要收敛显式返回失败，也必须捕获 Resolver、Executor、Runtime、Server 和注册会话构造中的异常并执行同一逆序回滚。
+- WorkerApp 已有启动状态机也必须吞并 StartImpl 异常并执行同一回滚；否则异常会把状态永久留在 Starting，Standalone 回滚调用 Stop 时将等待无人完成的状态转换。
+- Master 在分布式模式可以于自身核心服务完成后发布 ready；Standalone 必须延迟到内嵌 Worker 完成正式注册。为此 MasterApp 提供受控 ready 更新，但 RuntimeDb 写失败仍按 C05 投影降级语义不阻断业务。
+- Standalone 的 RunUntilAskedToQuit 不能持有或反复解引用可能被 Stop 移走的组合对象；等待循环只观察原子运行状态与 brpc 退出信号，生命周期对象统一在互斥区内转移所有权。
+- listen endpoint 可以绑定通配主机，但 advertise、Worker endpoint 和 Master 控制地址属于跨进程连接身份，必须拒绝 `0.0.0.0`、`::`、`*` 等不可反连地址。
+- 固定 endpoint 合同必须同步到开发启动脚本：旧脚本把插件注册目标误取为 `standalone.port=8710`，并把监听用的 `0.0.0.0` 同时当作注册地址；正确做法是由 C++ 读取共享 `plugin.worker_endpoint`，脚本只显式提供每个实例的固定监听和可反连 advertise 地址。
+- Standalone 的 HTTP、Master 控制面和 Worker RPC 是三个独立监听端口；配置阶段必须拒绝 Worker 端口与前两者冲突，不能把失败推迟到半启动状态。
+- C06 首轮本地验证暴露的是测试合同漂移而非生产 ready 失败：两个 Standalone 测试仍查询已废弃的 `runtime_meta(key,value)`，真实 C05 Schema 为单例行的 `ready` 列；E2E 捕获 SQL 错误后固定轮询 5 秒，造成失败与耗时增加。测试必须直接查询 `SELECT ready FROM runtime_meta WHERE singleton=1`。

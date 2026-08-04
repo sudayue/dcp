@@ -9,8 +9,8 @@
  *
  * 使用模式：
  *   独立执行：  --model_dir ./my_model/ --input '{"freq":100}'
- *   brpc 服务： --model_dir ./my_model/ --plugin_db ./data/plugin.db --rpc :0 --register_to 127.0.0.1:8720
- *   HTTP 服务： --model_dir ./my_model/ --plugin_db ./data/plugin.db --http :8080
+ *   brpc 服务： --model_dir ./my_model/ --plugin_db ./data/plugin.db --rpc 127.0.0.1:8721 --register_to 127.0.0.1:8720
+ *   HTTP 服务： --model_dir ./my_model/ --plugin_db ./data/plugin.db --http 0.0.0.0:8080
  *   离线校验：  --model_dir ./my_model/ --plugin_db ./data/plugin.db --verify
  *
  * 启动顺序约束：plugin_id 解析成功后才启动 RPC 监听；未知/禁用模型必须在端口对外监听前失败。
@@ -19,6 +19,7 @@
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <string>
@@ -30,23 +31,22 @@
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
 
-#include "Identity/Uuid.h"
 #include "Log/Log.h"
-#include "plugin_registration.pb.h"
-#include "plugins/Core/PluginRuntime.h"
-#include "plugins/Core/RegistrationSession.h"
+#include "plugins/Core/PluginProcessConfig.h"
 #include "plugins/Identity/PluginIdentityResolver.h"
 #include "plugins/Model/Executor/ModelExecutor.h"
+#include "plugins/Model/App/ModelHostApp.h"
 #include "plugins/PluginConstants.h"
 
+DEFINE_string(config, "config/dcp.yaml", "Plugin process YAML configuration path");
 DEFINE_string(model_dir, "", "Algorithm package directory (containing model_info.json)");
 DEFINE_string(plugin_db, "", "插件权威数据库（plugin.db）路径；服务/注册/校验模式必传");
-DEFINE_string(rpc, "", "RPC listen endpoint (e.g., 0.0.0.0:8721 or :0 for auto-port)");
+DEFINE_string(rpc, "", "RPC listen endpoint (fixed ip:port; port 0 is forbidden)");
 DEFINE_string(register_to, "", "Worker endpoint for auto-registration (e.g., 127.0.0.1:8720)");
 DEFINE_string(http, "", "HTTP listen endpoint (e.g., 0.0.0.0:8080)");
 DEFINE_string(input, "", "Input JSON for one-shot execution (outputs to stdout, then exit)");
 DEFINE_bool(verify, false, "离线校验模式：仅加载模型并解析 plugin_id，输出结果或逐字段差异后退出");
-DEFINE_string(advertise, "", "Worker 可反连的插件 endpoint；默认使用实际监听地址");
+DEFINE_string(advertise, "", "Worker 可反连的固定插件 endpoint；默认与监听地址一致");
 
 namespace {
 
@@ -55,10 +55,6 @@ namespace {
  */
 bool ValidateCommandLine()
 {
-    if (FLAGS_model_dir.empty()) {
-        ERRLOG("必须提供 --model_dir");
-        return false;
-    }
     if (!FLAGS_rpc.empty() && !FLAGS_http.empty()) {
         ERRLOG("--rpc 与 --http 不能同时使用");
         return false;
@@ -69,18 +65,6 @@ bool ValidateCommandLine()
         static_cast<int>(!FLAGS_input.empty()) + static_cast<int>(FLAGS_verify) + static_cast<int>(hasListener);
     if (selectedModeCount > 1) {
         ERRLOG("--input、--verify 与服务监听模式互斥");
-        return false;
-    }
-    if (!FLAGS_register_to.empty() && !hasListener) {
-        ERRLOG("使用 --register_to 时必须同时提供 --rpc 或 --http");
-        return false;
-    }
-    if (!FLAGS_advertise.empty() && FLAGS_register_to.empty()) {
-        ERRLOG("使用 --advertise 时必须同时提供 --register_to");
-        return false;
-    }
-    if ((hasListener || FLAGS_verify) && FLAGS_plugin_db.empty()) {
-        ERRLOG("服务或校验模式必须提供 --plugin_db");
         return false;
     }
     return true;
@@ -309,18 +293,18 @@ VerifyResult RunVerifyDiagnostics(const std::string& modelDir, const std::string
 /**
  * @brief --verify 离线校验：输出结果后由调用方退出
  */
-int RunVerify()
+int RunVerify(const std::string& modelDirectory, const std::string& databasePath)
 {
-    const VerifyResult verifyResult = RunVerifyDiagnostics(FLAGS_model_dir, FLAGS_plugin_db);
+    const VerifyResult verifyResult = RunVerifyDiagnostics(modelDirectory, databasePath);
     if (verifyResult.resolved) {
-        fprintf(stdout, "model_dir=%s\n", FLAGS_model_dir.c_str());
+        fprintf(stdout, "model_dir=%s\n", modelDirectory.c_str());
         fprintf(stdout, "plugin_id=%lld\n", static_cast<long long>(verifyResult.pluginId));
         fprintf(stdout, "route_key=model/%lld\n", static_cast<long long>(verifyResult.pluginId));
         fflush(stdout);
         return 0;
     }
 
-    fprintf(stdout, "model_dir=%s\n", FLAGS_model_dir.c_str());
+    fprintf(stdout, "model_dir=%s\n", modelDirectory.c_str());
     fprintf(stdout, "verify=FAILED\n");
     if (!verifyResult.message.empty()) {
         fprintf(stdout, "error=%s\n", verifyResult.message.c_str());
@@ -338,7 +322,8 @@ int RunVerify()
 int main(int argc, char* argv[])
 {
     gflags::SetUsageMessage(
-        "dcp_model_host --model_dir <dir> [--plugin_db <path>] [--rpc <endpoint>] [--input <json>] [--verify]");
+        "dcp_model_host --model_dir <dir> [--plugin_db <path>] [--rpc <fixed-endpoint>] "
+        "[--register_to <worker>] [--advertise <fixed-endpoint>] [--input <json>] [--verify]");
     gflags::ParseCommandLineFlags(&argc, &argv, true);
 
     spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] [%P-%t] [%s:%# %!] %v");
@@ -347,137 +332,124 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    const bool isServiceMode = !FLAGS_rpc.empty() || !FLAGS_http.empty();
-
-    // --verify 离线校验模式（不加载动态库，仅对比数据库字段）
-    if (FLAGS_verify) {
-        return RunVerify();
+    dcp::PluginProcessConfig processConfig;
+    std::string configPath = FLAGS_config;
+    if (!std::filesystem::exists(configPath) && configPath == "config/dcp.yaml" &&
+        std::filesystem::exists("/opt/dcp/conf/dcp.yaml")) {
+        configPath = "/opt/dcp/conf/dcp.yaml";
     }
-
-    // 加载模型执行器
-    std::string loadError;
-    std::unique_ptr<dcp::plugin::PluginIdentityResolver> resolver;
-    dcp::plugin::PluginIdentityResolver* resolverPointer = nullptr;
-    if (!FLAGS_plugin_db.empty()) {
-        resolver = std::make_unique<dcp::plugin::PluginIdentityResolver>(FLAGS_plugin_db);
-        resolverPointer = resolver.get();
-    }
-
-    auto executor = dcp::plugin::ModelExecutor::Load(FLAGS_model_dir, resolverPointer, loadError);
-    if (!executor) {
-        if (isServiceMode) {
-            ERRLOG("plugin_id 解析失败: model_dir=%s plugin_db=%s error=%s", FLAGS_model_dir.c_str(),
-                   FLAGS_plugin_db.c_str(), loadError.c_str());
-        } else {
-            ERRLOG("模型加载失败: dir=%s error=%s", FLAGS_model_dir.c_str(), loadError.c_str());
-        }
-        return 1;
-    }
-
-    const auto& descriptor = executor->Descriptor();
-    const std::string modelName = executor->ModelName();
-    const std::string metadataDigest = descriptor.contractDigest;
-    const std::string runtimeVersion = executor->RuntimeVersion();
-    const std::string modelInfoJson = descriptor.modelInfoJson;
-    const std::vector<std::string> algorithms = descriptor.capabilities;
-
-    INFOLOG("Model loaded: modelName=%s metadataDigest=%s algorithms=%zu", modelName.c_str(), metadataDigest.c_str(),
-            algorithms.size());
-
-    // 一次性执行模式（本地执行，不要求 plugin.db）
-    if (!FLAGS_input.empty()) {
-        const dcp::plugin::PluginExecuteResult executeResult = executor->Execute(FLAGS_input);
-        if (!executeResult.success) {
-            ERRLOG("模型执行失败: %s", executeResult.errorMessage.c_str());
+    if (std::filesystem::exists(configPath)) {
+        try {
+            processConfig = dcp::LoadPluginProcessConfig(configPath);
+        } catch (const std::exception& error) {
+            ERRLOG("ModelHost 配置加载失败: %s", error.what());
             return 1;
         }
-        if (!executeResult.resultJson.empty()) {
-            fprintf(stdout, "%s\n", executeResult.resultJson.c_str());
-            fflush(stdout);
+    }
+
+    // YAML 提供默认值；命令行只覆盖明确给出的字段。
+    if (!FLAGS_model_dir.empty()) {
+        processConfig.packageDir = FLAGS_model_dir;
+    }
+    if (!FLAGS_plugin_db.empty()) {
+        processConfig.pluginDbPath = FLAGS_plugin_db;
+    }
+    const std::string cliListener = FLAGS_rpc.empty() ? FLAGS_http : FLAGS_rpc;
+    if (!cliListener.empty()) {
+        processConfig.listenEndpoint = cliListener;
+        processConfig.advertiseEndpoint = FLAGS_advertise.empty() ? cliListener : FLAGS_advertise;
+    } else if (!FLAGS_advertise.empty()) {
+        processConfig.advertiseEndpoint = FLAGS_advertise;
+    }
+    if (!FLAGS_register_to.empty()) {
+        processConfig.workerEndpoint = FLAGS_register_to;
+    }
+    if (processConfig.advertiseEndpoint.empty() && !processConfig.listenEndpoint.empty()) {
+        processConfig.advertiseEndpoint = processConfig.listenEndpoint;
+    }
+    if (FLAGS_verify || !FLAGS_input.empty()) {
+        // 显式短路径覆盖 YAML 中可能存在的服务默认值，不启动监听或注册会话。
+        processConfig.listenEndpoint.clear();
+        processConfig.advertiseEndpoint.clear();
+        processConfig.workerEndpoint.clear();
+    }
+
+    if (processConfig.packageDir.empty()) {
+        ERRLOG("必须通过 --model_dir 或 plugin.package_dir 提供模型包目录");
+        return 1;
+    }
+    if ((FLAGS_verify || !processConfig.listenEndpoint.empty()) && processConfig.pluginDbPath.empty()) {
+        ERRLOG("服务或校验模式必须通过 --plugin_db 或 plugin.db_path 提供插件权威数据库");
+        return 1;
+    }
+    if (processConfig.listenEndpoint.empty()) {
+        if (!FLAGS_register_to.empty()) {
+            ERRLOG("使用 --register_to 时必须同时通过 --rpc/--http 或 plugin.listen_endpoint 配置服务监听");
+            return 1;
         }
-        return 0;
+        if (!FLAGS_advertise.empty()) {
+            ERRLOG("使用 --advertise 时必须同时通过 --rpc/--http 或 plugin.listen_endpoint 配置服务监听");
+            return 1;
+        }
+        // 无服务监听时走一次性加载路径，不能被全局 Plugin 注册默认值误判为服务模式。
+        processConfig.advertiseEndpoint.clear();
+        processConfig.workerEndpoint.clear();
+    }
+    try {
+        dcp::ValidatePluginProcessConfig(processConfig);
+    } catch (const std::exception& error) {
+        ERRLOG("ModelHost 配置无效: %s", error.what());
+        return 1;
     }
 
-    // 服务/注册模式
+    dcp::log::Init(processConfig.logging, "./logs/model_host.log");
+    const auto finish = [](int result) {
+        dcp::log::Shutdown();
+        return result;
+    };
+
+    // --verify 与单次输入是明确的短路径，不启动 RPC、不创建注册会话。
+    if (FLAGS_verify) {
+        return finish(RunVerify(processConfig.packageDir, processConfig.pluginDbPath));
+    }
+
+    const bool isServiceMode = !processConfig.listenEndpoint.empty();
     if (!isServiceMode) {
-        INFOLOG("未指定执行、校验或服务模式，模型加载成功后退出");
-        INFOLOG("modelName=%s algorithms=%zu", modelName.c_str(), algorithms.size());
-        return 0;
+        std::string loadError;
+        std::unique_ptr<dcp::plugin::PluginIdentityResolver> resolver;
+        dcp::plugin::PluginIdentityResolver* resolverPointer = nullptr;
+        if (!processConfig.pluginDbPath.empty()) {
+            resolver = std::make_unique<dcp::plugin::PluginIdentityResolver>(processConfig.pluginDbPath);
+            resolverPointer = resolver.get();
+        }
+        auto executor = dcp::plugin::ModelExecutor::Load(processConfig.packageDir, resolverPointer, loadError);
+        if (!executor) {
+            ERRLOG("模型加载失败: dir=%s error=%s", processConfig.packageDir.c_str(), loadError.c_str());
+            return finish(1);
+        }
+        if (!FLAGS_input.empty()) {
+            const dcp::plugin::PluginExecuteResult executeResult = executor->Execute(FLAGS_input);
+            if (!executeResult.success) {
+                ERRLOG("模型执行失败: %s", executeResult.errorMessage.c_str());
+                return finish(1);
+            }
+            if (!executeResult.resultJson.empty()) {
+                fprintf(stdout, "%s\n", executeResult.resultJson.c_str());
+                fflush(stdout);
+            }
+        } else {
+            INFOLOG("模型加载成功，未选择服务、校验或执行模式: model=%s", executor->ModelName().c_str());
+        }
+        return finish(0);
     }
-
-    if (descriptor.identity.pluginId <= 0) {
-        ERRLOG("plugin_id 解析失败: model_dir=%s plugin_db=%s error=服务模式需要有效的 plugin_id",
-               FLAGS_model_dir.c_str(), FLAGS_plugin_db.c_str());
-        return 1;
-    }
-    const std::int64_t pluginId = descriptor.identity.pluginId;
-    INFOLOG("plugin_id 解析成功: modelName=%s plugin_id=%lld route_key=model/%lld", modelName.c_str(),
-            static_cast<long long>(pluginId), static_cast<long long>(pluginId));
-
-    const std::string instanceId = dcp::GenerateUuidV4();
-    const std::string routeKey = "model/" + std::to_string(pluginId);
-
-    dcp::plugin::PluginRuntimeOptions runtimeOptions;
-    runtimeOptions.instanceId = instanceId;
-    runtimeOptions.maxRunning = executor->MaxConcurrency();
-    runtimeOptions.maxQueued = executor->MaxQueueDepth();
-    runtimeOptions.maxPayloadBytes = executor->MaxPayloadBytes();
-    dcp::plugin::PluginRuntime runtime(std::move(executor), std::move(runtimeOptions));
-
-    brpc::Server server;
-    if (server.AddService(&runtime, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        ERRLOG("向 brpc Server 添加模型服务失败");
-        return 1;
-    }
-
-    brpc::ServerOptions serverOptions;
-    serverOptions.idle_timeout_sec = -1;
-
-    std::string listenEndpoint = FLAGS_rpc.empty() ? FLAGS_http : FLAGS_rpc;
-
-    if (server.Start(listenEndpoint.c_str(), &serverOptions) != 0) {
-        ERRLOG("启动模型服务监听失败: endpoint=%s", listenEndpoint.c_str());
-        return 1;
-    }
-    std::string actualEndpoint = butil::endpoint2str(server.listen_address()).c_str();
-
-    INFOLOG("%s v%s listening on %s", modelName.c_str(), runtimeVersion.c_str(), actualEndpoint.c_str());
 
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
-
-    // 自注册到 Worker
-    const std::string advertisedEndpoint = FLAGS_advertise.empty() ? actualEndpoint : FLAGS_advertise;
-
-    if (!FLAGS_register_to.empty()) {
-        dcp::worker::v1::RegisterPluginRequest registrationRequest;
-        registrationRequest.set_instance_id(instanceId);
-        registrationRequest.set_rpc_endpoint(advertisedEndpoint);
-        registrationRequest.set_protocol_version(dcp::kPluginProtocolVersion);
-        auto* pluginDescriptorProto = registrationRequest.mutable_plugin_descriptor();
-        pluginDescriptorProto->set_plugin_id(pluginId);
-        pluginDescriptorProto->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
-        pluginDescriptorProto->set_contract_digest(metadataDigest);
-        if (!algorithms.empty()) {
-            pluginDescriptorProto->mutable_model()->set_algorithm(algorithms.front());
-        }
-        if (!modelInfoJson.empty()) {
-            pluginDescriptorProto->mutable_model()->set_model_info_json(modelInfoJson);
-        }
-
-        dcp::RegistrationSessionOptions sessionOptions;
-        sessionOptions.registrationRequest.CopyFrom(registrationRequest);
-        sessionOptions.workerEndpoint = FLAGS_register_to;
-        dcp::RegistrationSession registrationSession(std::move(sessionOptions));
-        if (!registrationSession.Start()) {
-            WARNLOG("初始注册失败，将在后台持续重试: model=%s", modelName.c_str());
-        }
-        server.RunUntilAskedToQuit();
-        registrationSession.Stop();
-    } else {
-        INFOLOG("未配置 Worker 注册目标，以独立服务模式运行");
-        server.RunUntilAskedToQuit();
+    dcp::ModelHostApp app(dcp::ModelHostAppOptions{std::move(processConfig)});
+    if (!app.Start()) {
+        ERRLOG("ModelHost 启动失败");
+        return finish(1);
     }
-
-    runtime.Stop();
-    return 0;
+    app.RunUntilAskedToQuit();
+    app.Stop();
+    return finish(0);
 }

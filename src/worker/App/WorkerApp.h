@@ -16,8 +16,8 @@
  *
  * @section worker_app_lifecycle 生命周期
  *
- * 1. 构造：初始化配置，创建 PluginService、TaskExecutor、MasterSession
- * 2. Start()：连接 Master、启动 RPC Server、注册 Worker
+ * 1. 构造：初始化配置并创建本地 Plugin/Task 组件
+ * 2. Start()：启动固定 RPC endpoint，构造 MasterSession 并向 Master 注册
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
  * 4. Stop()：停止入口和生产者、join 上报组件、注销 Worker
  *
@@ -55,7 +55,6 @@ namespace dcp {
 inline constexpr const char* kDefaultWorkerMasterControlAddress = "127.0.0.1:8711";
 inline constexpr const char* kDefaultWorkerEndpoint = "127.0.0.1:8720";
 inline constexpr int kDefaultWorkerMaxConcurrency = 4;
-inline constexpr const char* kDefaultWorkerPluginRuntimeDatabasePath = "data/plugin_runtime.db";
 
 /// Plugin 执行 RPC Channel 策略
 struct PluginChannelPoolOptions
@@ -113,10 +112,9 @@ public:
      */
     struct Options
     {
-        std::string masterControlAddress;  ///\< Master 南向地址，格式 "ip:port"，默认 "127.0.0.1:8710"
+        std::string masterControlAddress;  ///\< Master 南向地址，格式 "ip:port"，默认 "127.0.0.1:8711"
         std::string workerEndpoint;        ///\< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
         int maxConcurrency = 4;            ///\< 最大并发作业数，默认 4
-        std::string pluginRuntimeDatabasePath;                                     ///< 插件运行诊断数据库路径
         std::vector<std::string> allowedPluginEndpointHosts;                       ///< 允许反连的插件主机或 DNS 后缀
         std::int64_t pluginLeaseTtlMs = kDefaultPluginLeaseTtlMs;                  ///< 插件租约 TTL（ms），生产 30s
         std::int64_t healthProbeIntervalMs = kDefaultWorkerHealthProbeIntervalMs;  ///< 健康探测周期（ms），生产 30s
@@ -137,8 +135,7 @@ public:
         Options()
             : masterControlAddress(kDefaultWorkerMasterControlAddress),
               workerEndpoint(kDefaultWorkerEndpoint),
-              maxConcurrency(kDefaultWorkerMaxConcurrency),
-              pluginRuntimeDatabasePath(kDefaultWorkerPluginRuntimeDatabasePath)
+              maxConcurrency(kDefaultWorkerMaxConcurrency)
         {
         }
     };
@@ -166,10 +163,10 @@ public:
      *
      * 执行流程：
      * 1. 幂等检查：避免重复初始化
-     * 2. 建立到 Master 的 RPC 连接
-     * 3. 启动 RPC Server（端口 0 时由内核原子分配），读回真实监听地址
-     * 4. 以解析后的固定 endpoint 构造 MasterSession 并向 Master 注册 Worker
-     * 5. 启动上报 bthread 与健康探测，触发启动补报
+     * 2. 校验 Master 与 Worker 均为可连接的固定 endpoint
+     * 3. 启动 Worker RPC Server
+     * 4. 构造 MasterSession 并向 Master 注册 Worker
+     * 5. 启动上报 bthread、健康探测与任务监控，最后开放 Task RPC
      *
      * Plugin/Task 的事件与快照通知回调在服务构造期固定接线，转发目标为
      * MasterSession 原子指针；会话构造前的通知被安全丢弃（首份快照自动补齐）。
@@ -233,7 +230,6 @@ private:
     std::string m_workerEndpoint;                           ///< Worker endpoint
     std::string m_workerInstanceId;                         ///< Worker 实例 ID（构造时生成，终生不变）
     int m_maxConcurrency = 4;                               ///< 最大并发作业数
-    std::string m_pluginRuntimeDatabasePath;                ///< 插件运行诊断数据库路径
     std::vector<std::string> m_allowedPluginEndpointHosts;  ///< 允许反连的插件主机
     MasterSessionOptions m_masterSessionOptions;
     std::function<bool(StartStage)> m_failStartStage;

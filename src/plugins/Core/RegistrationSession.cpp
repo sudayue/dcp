@@ -35,7 +35,12 @@ bool InitRegistryChannel(const std::string& workerEndpoint, brpc::Channel* chann
 
 }  // namespace
 
-RegistrationSession::RegistrationSession(RegistrationSessionOptions options) : m_options(std::move(options)) {}
+RegistrationSession::RegistrationSession(RegistrationSessionOptions options)
+    : m_options(std::move(options)),
+      m_leaseTtl(m_options.fallbackLeaseTtl.count() > 0 ? m_options.fallbackLeaseTtl
+                                                        : std::chrono::milliseconds(kDefaultPluginLeaseTtlMs))
+{
+}
 
 RegistrationSession::~RegistrationSession()
 {
@@ -126,7 +131,8 @@ bool RegistrationSession::RegisterOnce()
 
     std::lock_guard<std::mutex> lock(m_mutex);
     m_leaseTtl =
-        std::chrono::milliseconds(response.lease_ttl_ms() > 0 ? response.lease_ttl_ms() : kDefaultPluginLeaseTtlMs);
+        response.lease_ttl_ms() > 0 ? std::chrono::milliseconds(response.lease_ttl_ms())
+                                    : m_options.fallbackLeaseTtl;
     m_registered = true;
     INFOLOG("Plugin 注册会话已建立: instance_id=%s",
             m_options.registrationRequest.instance_id().c_str());
@@ -190,10 +196,12 @@ bool RegistrationSession::WaitFor(std::chrono::milliseconds duration)
 std::chrono::milliseconds RegistrationSession::GetRenewInterval() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_options.renewIntervalOverride.count() > 0) {
-        return m_options.renewIntervalOverride;
-    }
     const auto baseInterval = std::max(std::chrono::milliseconds(1), m_leaseTtl / 3);
+    if (m_options.renewIntervalOverride.count() > 0) {
+        // Worker 返回的实际 TTL 是权威值。配置周期只能缩短默认周期，不能把续租推迟到
+        // 实际租约安全窗口之后。
+        return std::min(m_options.renewIntervalOverride, baseInterval);
+    }
     thread_local std::mt19937 randomEngine(std::random_device{}());
     std::uniform_int_distribution<int> jitterPercent(-10, 10);
     return baseInterval + baseInterval * jitterPercent(randomEngine) / 100;

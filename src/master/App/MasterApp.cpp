@@ -138,12 +138,21 @@ bool MasterApp::Start()
         return rollback();
     }
 
-    // 只有全部核心服务启动成功后，才向运维面声明 ready。
-    if (m_runtimeDb->IsAvailable() && !m_runtimeDb->SetReady(true)) {
+    m_started.store(true, std::memory_order_release);
+    // 分布式 Master 在自身核心服务完成后即可 ready；Standalone 需要等内嵌 Worker
+    // 完成正式注册，因此通过 readyOnStart 延迟发布。
+    if (m_opts.readyOnStart && !SetReady(true)) {
         WARNLOG("RuntimeDb ready 投影失败，Master 业务服务保持运行");
     }
-    m_started.store(true, std::memory_order_release);
     return true;
+}
+
+bool MasterApp::SetReady(bool ready)
+{
+    if (!m_runtimeDb || !m_runtimeDb->IsAvailable()) {
+        return true;
+    }
+    return m_runtimeDb->SetReady(ready);
 }
 
 bool MasterApp::IsWorkerRegistered(const std::string& endpoint) const
@@ -166,7 +175,7 @@ void MasterApp::Stop()
     }
 
     // 一进入停止流程即撤销 ready，再停止对外服务。
-    if (m_runtimeDb && m_runtimeDb->IsAvailable() && !m_runtimeDb->SetReady(false)) {
+    if (!SetReady(false)) {
         WARNLOG("RuntimeDb ready=0 投影失败");
     }
 

@@ -5,14 +5,43 @@
 
 #include "App/WorkerConfig.h"
 
+#include <algorithm>
+#include <charconv>
 #include <chrono>
+#include <cctype>
 #include <cstdint>
+#include <string_view>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 
 #include "Config/YamlReader.h"
 
 namespace dcp {
+
+namespace {
+
+bool IsConnectableFixedEndpoint(std::string_view endpoint)
+{
+    const std::size_t separator = endpoint.rfind(':');
+    if (separator == std::string_view::npos || separator == 0 || separator + 1 >= endpoint.size()) {
+        return false;
+    }
+    const std::string_view host = endpoint.substr(0, separator);
+    if (host == "*" || host == "0.0.0.0" || host == "::" || host == "[::]" ||
+        std::any_of(host.begin(), host.end(), [](char character) {
+            return std::isspace(static_cast<unsigned char>(character)) != 0;
+        })) {
+        return false;
+    }
+    int port = 0;
+    const char* begin = endpoint.data() + separator + 1;
+    const char* end = endpoint.data() + endpoint.size();
+    const auto parsed = std::from_chars(begin, end, port);
+    return parsed.ec == std::errc{} && parsed.ptr == end && port > 0 && port <= 65535;
+}
+
+}  // namespace
 
 WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
 {
@@ -27,7 +56,6 @@ WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
     reader.Fill("worker.master_control_address", appOptions.masterControlAddress);
     reader.Fill("worker.endpoint", appOptions.workerEndpoint);
     reader.Fill("worker.max_concurrency", appOptions.maxConcurrency);
-    reader.Fill("worker.plugin_runtime_database_path", appOptions.pluginRuntimeDatabasePath);
     reader.Fill("worker.allowed_plugin_endpoint_hosts", appOptions.allowedPluginEndpointHosts);
     reader.Fill("worker.plugin_lease_ttl_ms", appOptions.pluginLeaseTtlMs);
     reader.Fill("worker.health_probe_interval_ms", appOptions.healthProbeIntervalMs);
@@ -49,8 +77,9 @@ WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
     reader.Fill("worker.task_monitor.query_failure_threshold", appOptions.taskService.queryFailureThreshold);
     config.logging = log::LoadLogConfig(reader);
 
-    if (appOptions.masterControlAddress.empty() || appOptions.workerEndpoint.empty() ||
-        appOptions.maxConcurrency <= 0 || appOptions.pluginRuntimeDatabasePath.empty() ||
+    if (!IsConnectableFixedEndpoint(appOptions.masterControlAddress) ||
+        !IsConnectableFixedEndpoint(appOptions.workerEndpoint) ||
+        appOptions.maxConcurrency <= 0 ||
         appOptions.pluginLeaseTtlMs <= 0 || appOptions.healthProbeIntervalMs <= 0 ||
         appOptions.healthProbeRpcTimeoutMs <= 0 || appOptions.maxConcurrentHealthProbes == 0 ||
         appOptions.masterSession.rpcTimeoutMs <= 0 || appOptions.masterSession.snapshotInterval.count() <= 0 ||

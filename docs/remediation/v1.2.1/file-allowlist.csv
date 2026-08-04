@@ -125,6 +125,17 @@ C06,MODIFY,docs/remediation/v1.2.1/progress.md,,记录阶段验收
 C06,MODIFY,task_plan.md,,同步执行阶段状态
 C06,MODIFY,findings.md,,记录阶段发现
 C06,MODIFY,progress.md,,记录命令与验证结果
+C06,MODIFY,docs/remediation/v1.2.1/file-allowlist.csv,,补正 C06 真实构建与生命周期范围
+C06,MODIFY,src/master/App/MasterApp.h,,支持 Standalone 延迟发布 ready
+C06,MODIFY,src/master/App/MasterApp.cpp,,保持 Master ready 生命周期并支持组合根控制
+C06,MODIFY,src/plugins/Core/RegistrationSession.h,,携带无有效响应时的租约兜底值
+C06,MODIFY,src/plugins/Core/RegistrationSession.cpp,,以 Worker 实际 TTL 限制续租周期
+C06,MODIFY,src/plugins/CMakeLists.txt,,将共享进程配置编入既有 Plugin Core 目标
+C06,MODIFY,src/plugins/Host/CMakeLists.txt,,复用 Plugin Core 中的共享配置实现
+C06,MODIFY,src/plugins/Model/CMakeLists.txt,,复用 Plugin Core 中的共享配置实现
+C06,MODIFY,test/plugins/CMakeLists.txt,,链接 App 测试所需共享配置实现
+C06,MODIFY,test/plugins/integration/RegistrationSessionTest.cpp,,覆盖实际 TTL 对续租周期的约束
+C06,MODIFY,test/standalone/CMakeLists.txt,,链接 RuntimeDb ready 断言依赖
 C06,MODIFY,src/plugins/Core/PluginProcessConfig.h,,建立完整共享配置
 C06,MODIFY,src/plugins/Core/PluginProcessConfig.cpp,,解析并校验 Plugin 进程配置
 C06,MODIFY,src/plugins/Model/App/ModelHostApp.h,,统一 App Options
@@ -142,6 +153,8 @@ C06,MODIFY,src/standalone/App/StandaloneApp.cpp,,组合正式 WorkerApp 和 Mast
 C06,MODIFY,src/standalone/App/StandaloneConfig.h,,固定 Standalone endpoint
 C06,MODIFY,src/standalone/App/StandaloneConfig.cpp,,校验固定 endpoint
 C06,MODIFY,config/dcp.yaml,,统一正式配置 Schema
+C06,MODIFY,scripts/dev/run-plugin.sh,,同步固定 Worker 与 advertise endpoint
+C06,MODIFY,scripts/dev/run-all-plugins.sh,,同步批量插件固定 endpoint
 C06,MODIFY,test/plugins/unit/PluginProcessConfigTest.cpp,,覆盖共享配置和非法值
 C06,MODIFY,test/plugins/unit/ModelHostAppTest.cpp,,覆盖 App 回滚和停止
 C06,MODIFY,test/plugins/unit/PluginHostAppTest.cpp,,覆盖 App 回滚和停止

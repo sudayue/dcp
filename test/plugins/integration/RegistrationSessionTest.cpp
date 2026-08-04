@@ -1,5 +1,6 @@
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <thread>
@@ -31,7 +32,7 @@ public:
         }
         hasLease.store(true, std::memory_order_release);
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
-        response->set_lease_ttl_ms(150);
+        response->set_lease_ttl_ms(leaseTtlMs.load(std::memory_order_relaxed));
     }
 
     void RenewLease(google::protobuf::RpcController* /*controller*/,
@@ -46,7 +47,7 @@ public:
             return;
         }
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
-        response->set_lease_ttl_ms(150);
+        response->set_lease_ttl_ms(leaseTtlMs.load(std::memory_order_relaxed));
     }
 
     void UnregisterPlugin(google::protobuf::RpcController* /*controller*/,
@@ -63,6 +64,7 @@ public:
     std::atomic<int> renewCount{0};
     std::atomic<int> unregisterCount{0};
     std::atomic<int> registerFailuresRemaining{0};
+    std::atomic<std::uint32_t> leaseTtlMs{150};
     std::atomic<bool> hasLease{false};
 };
 
@@ -142,6 +144,23 @@ TEST(RegistrationSessionTest, ContinuesRenewingAndStopsInterruptibly)
     const auto stopDuration = std::chrono::steady_clock::now() - stopStartedAt;
     EXPECT_LT(stopDuration, std::chrono::milliseconds(500));
     EXPECT_EQ(service.unregisterCount.load(), 1);
+}
+
+TEST(RegistrationSessionTest, ConfiguredRenewIntervalCannotExceedWorkerLeaseWindow)
+{
+    FakeRegistryService service;
+    service.leaseTtlMs.store(90);
+    RegistryServer server(&service);
+    ASSERT_TRUE(server.Start("127.0.0.1:0"));
+
+    auto options = MakeSessionOptions(server.Endpoint());
+    options.fallbackLeaseTtl = std::chrono::milliseconds(30000);
+    options.renewIntervalOverride = std::chrono::seconds(10);
+    RegistrationSession session(std::move(options));
+
+    ASSERT_TRUE(session.Start());
+    EXPECT_TRUE(WaitUntil([&]() { return service.renewCount.load() >= 1; }, std::chrono::milliseconds(500)));
+    session.Stop();
 }
 
 TEST(RegistrationSessionTest, WorkerRestartTriggersFullReregistration)

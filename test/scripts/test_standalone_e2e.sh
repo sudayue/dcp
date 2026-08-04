@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # 真实 Standalone + Plugin Process 同步和异步链路。
-# F12 验收确认：本测试在最终验收中通过。
+# C06 覆盖 Standalone 正式 Master -> WorkerTaskClient -> TaskRpc localhost 路径。
 
 set -euo pipefail
 
@@ -11,6 +11,8 @@ export no_proxy="127.0.0.1,localhost"
 
 BUILD_DIR=""
 STANDALONE_PORT=""
+CONTROL_PORT=""
+WORKER_PORT=""
 PLUGIN_PORT=""
 MODEL_PORT=""
 TIMEOUT=30
@@ -104,6 +106,31 @@ with socket.socket() as listener:
 PY
 }
 
+allocate_free_ports() {
+    python3 - "$1" <<'PY'
+import socket
+import sys
+
+excluded = int(sys.argv[1]) if sys.argv[1] else 0
+listeners = []
+ports = []
+try:
+    while len(ports) < 5:
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        if port == excluded:
+            listener.close()
+            continue
+        listeners.append(listener)
+        ports.append(port)
+    print(*ports)
+finally:
+    for listener in listeners:
+        listener.close()
+PY
+}
+
 prepare_model_fixture() {
     local model_dir="${RUNTIME_ROOT}/models/known_model"
     mkdir -p "${model_dir}/lib"
@@ -148,9 +175,20 @@ wait_for_model() {
 main() {
     command -v curl >/dev/null
     command -v python3 >/dev/null
-    STANDALONE_PORT="${STANDALONE_PORT:-$(find_free_port)}"
-    PLUGIN_PORT="$(find_free_port)"
-    MODEL_PORT="$(find_free_port)"
+    local port1 port2 port3 port4 port5
+    read -r port1 port2 port3 port4 port5 < <(allocate_free_ports "${STANDALONE_PORT}")
+    if [[ -z "${STANDALONE_PORT}" ]]; then
+        STANDALONE_PORT="${port1}"
+        CONTROL_PORT="${port2}"
+        WORKER_PORT="${port3}"
+        PLUGIN_PORT="${port4}"
+        MODEL_PORT="${port5}"
+    else
+        CONTROL_PORT="${port1}"
+        WORKER_PORT="${port2}"
+        PLUGIN_PORT="${port3}"
+        MODEL_PORT="${port4}"
+    fi
     for required_file in "${STANDALONE_BIN}" "${PLUGIN_HOST_BIN}" "${PLUGIN_DIR}/plugin.yaml" "${PLUGIN_LIBRARY}" \
         "${MODEL_HOST_BIN}" "${TEST_ALGO_LIBRARY}"; do
         if [[ ! -f "${required_file}" ]]; then
@@ -166,10 +204,19 @@ main() {
     cat >"${RUNTIME_ROOT}/Config/dcp.yaml" <<YAML
 standalone:
   port: ${STANDALONE_PORT}
-  plugin_runtime_database_path: "data/plugin_runtime.db"
+  worker_control_port: ${CONTROL_PORT}
+  worker_endpoint: "127.0.0.1:${WORKER_PORT}"
+  worker_max_concurrency: 4
+  runtime_db:
+    path: "data/plugin_runtime.db"
   allowed_plugin_endpoint_hosts: []
 plugin:
-  worker_endpoint: "127.0.0.1:${STANDALONE_PORT}"
+  worker_endpoint: "127.0.0.1:${WORKER_PORT}"
+  db_path: "data/plugin.db"
+  protocol_version: 3
+  worker_threads: 4
+  lease_ttl_ms: 30000
+  renew_interval_ms: 10000
 logging:
   level: "INFO"
   console: false
@@ -187,23 +234,44 @@ YAML
         sleep 0.1
     done
 
+    python3 - "${RUNTIME_ROOT}/data/plugin_runtime.db" "127.0.0.1:${WORKER_PORT}" <<'PY'
+import sqlite3, sys, time
+path, endpoint = sys.argv[1:3]
+for _ in range(100):
+    try:
+        with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
+            row = db.execute("SELECT worker_endpoint FROM worker_runtime WHERE worker_endpoint=?", (endpoint,)).fetchone()
+            ready = db.execute("SELECT ready FROM runtime_meta WHERE singleton=1").fetchone()
+            if row and ready and ready[0] == 1:
+                break
+    except sqlite3.Error:
+        pass
+    time.sleep(0.05)
+else:
+    raise SystemExit(f"Standalone 未完成 Worker 正式投影或 ready 发布: {endpoint}")
+PY
+
     (cd "${RUNTIME_ROOT}" && "${PLUGIN_HOST_BIN}" "127.0.0.1:${PLUGIN_PORT}" -1 "${PLUGIN_DIR}" \
-        "${PLUGIN_LIBRARY}" --plugin_db="${RUNTIME_ROOT}/data/plugin.db" \
+        --plugin_db="${RUNTIME_ROOT}/data/plugin.db" \
+        --worker_endpoint="127.0.0.1:${WORKER_PORT}" --advertise="127.0.0.1:${PLUGIN_PORT}" \
         --config=Config/dcp.yaml) >"${RUNTIME_ROOT}/plugin.log" 2>&1 &
     PLUGIN_PID=$!
     wait_for_algorithm
 
     (cd "${RUNTIME_ROOT}" && "${MODEL_HOST_BIN}" --model_dir="${RUNTIME_ROOT}/models/known_model" \
         --plugin_db="${RUNTIME_ROOT}/data/plugin.db" --rpc="127.0.0.1:${MODEL_PORT}" \
-        --register_to="127.0.0.1:${STANDALONE_PORT}") >"${RUNTIME_ROOT}/model.log" 2>&1 &
+        --register_to="127.0.0.1:${WORKER_PORT}" --advertise="127.0.0.1:${MODEL_PORT}") >"${RUNTIME_ROOT}/model.log" 2>&1 &
     MODEL_PID=$!
     wait_for_model
 
     local unknown_model_dir="${RUNTIME_ROOT}/models/unknown_model"
     cp -a "${RUNTIME_ROOT}/models/known_model" "${unknown_model_dir}"
     sed -i 's/known_model/unknown_model/' "${unknown_model_dir}/model_info.json"
+    local unknown_model_port
+    unknown_model_port="$(find_free_port)"
     "${MODEL_HOST_BIN}" --model_dir="${unknown_model_dir}" --plugin_db="${RUNTIME_ROOT}/data/plugin.db" \
-        --rpc="127.0.0.1:$((MODEL_PORT + 1))" --register_to="127.0.0.1:${STANDALONE_PORT}" \
+        --rpc="127.0.0.1:${unknown_model_port}" --register_to="127.0.0.1:${WORKER_PORT}" \
+        --advertise="127.0.0.1:${unknown_model_port}" \
         >"${RUNTIME_ROOT}/unknown-model.log" 2>&1 &
     local unknown_model_pid=$!
     local unknown_deadline=$((SECONDS + 5))

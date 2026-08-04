@@ -22,8 +22,8 @@
 | C02 | completed | Worker Plugin/Task 幂等、异常和停止语义 |
 | C03 | completed | MasterSession 事件 flush 与停机闭环 |
 | C04 | completed | 修复审查发现的 Job 对账、生命周期、状态映射、快照边界与验收缺口 |
-| C05 | implementation-complete | RuntimeDb 权威投影与 ready 生命周期；待本地构建、测试和门禁验收 |
-| C06 | pending | App、Config、Main、固定 endpoint 与 Standalone |
+| C05 | completed | RuntimeDb 单向运维投影、ready 生命周期及失败隔离已验收 |
+| C06 | implementation-complete | V3 复审完成：App 生命周期、共享 Plugin 配置、固定 endpoint 与 Standalone 正式 localhost RPC 已收口；待用户环境双模式验收 |
 | C07 | pending | plugin.db Schema v4、dcpctl 与部署 |
 | C08 | pending | 文档、测试集合和工程收尾 |
 | C09 | pending | 纯验收、稳定性、E2E、安装升级和发布 |
@@ -49,6 +49,9 @@
 | 错误 | 次数 | 处理 |
 |---|---:|---|
 | 无 | 0 | - |
+| C06 方案写明先 Worker 后 Master，与 Worker 同步注册依赖冲突 | 1 | 实现按 Master 控制面先监听、Worker 再注册，整体失败逆序回滚 |
+| C06 V2 将 PluginProcessConfig 伪装为 header-only 并遗漏真实构建依赖 | 1 | V3 恢复声明/实现分离，将实现编入既有 dcp_plugin_runtime，并补正 CMake 与阶段白名单 |
+| C06 Standalone 测试仍按旧 RuntimeDb key/value Schema 查询 | 1 | 改为查询单例行 ready 列，消除两个假失败及 E2E 固定 5 秒空等 |
 | C00 Tree 中文路径被 Git 引号编码 | 1 | 生成器的基线读取增加 `core.quotePath=false` 后重建快照 |
 | C00 Release Master E2E 端口自碰撞 | 1 | PortUtils 进程内去重，重新构建并执行 Release 全量测试 |
 | C00 Scope 暂存中文路径被转义 | 1 | 增加 staged Unicode 测试，Scope diff 禁用 quotePath |

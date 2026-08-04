@@ -121,6 +121,9 @@ echo "  mode:    ${MODE}"
 LOG_FILE="${ROOT_DIR}/runtime/logs/plugins/${PLUGIN_NAME}.log"
 mkdir -p "$(dirname "${LOG_FILE}")"
 
+CONFIG_FILE="${ROOT_DIR}/config/dcp.yaml"
+ADVERTISE_ENDPOINT="${PLUGIN_ADVERTISE_HOST:-127.0.0.1}:${PLUGIN_PORT}"
+
 if [[ -f "${PLUGIN_BASE_DIR}/model_info.json" ]]; then
     # ZIP 算法包：dcp_model_host 直接 dlopen 算法 .so（不经 IPlugin 桥接）
     if [[ ! -f "${MODEL_HOST_BIN}" ]]; then
@@ -129,12 +132,7 @@ if [[ -f "${PLUGIN_BASE_DIR}/model_info.json" ]]; then
         exit 1
     fi
 
-    # dcp_model_host 不读 dcp.yaml，--register_to 显式指定 Worker 端点。
-    # standalone 模式下 Worker 与 Master 同进程，端点 = 127.0.0.1:<standalone.port>。
-    WORKER_PORT=$(awk '/^standalone:/{f=1} f&&/^[[:space:]]*port:/{print $2; exit}' "${ROOT_DIR}/config/dcp.yaml")
-    WORKER_PORT="${WORKER_PORT:-8710}"
-    WORKER_ENDPOINT="127.0.0.1:${WORKER_PORT}"
-
+    # Worker 注册目标由 C++ 从共享配置读取；脚本只覆盖当前实例的监听/发布地址。
     # 插件权威数据库（服务模式必需；缺失时 dcp_model_host 启动即失败）
     PLUGIN_DB="${ROOT_DIR}/data/plugin.db"
     if [[ ! -f "${PLUGIN_DB}" ]]; then
@@ -144,8 +142,7 @@ if [[ -f "${PLUGIN_BASE_DIR}/model_info.json" ]]; then
     fi
 
     echo "  host:    dcp_model_host"
-    echo "  worker:  ${WORKER_ENDPOINT}"
-    echo "  cmd: ${MODEL_HOST_BIN} --model_dir ${PLUGIN_BASE_DIR} --plugin_db ${PLUGIN_DB} --rpc 0.0.0.0:${PLUGIN_PORT} --register_to ${WORKER_ENDPOINT}"
+    echo "  cmd: ${MODEL_HOST_BIN} --model_dir ${PLUGIN_BASE_DIR} --plugin_db ${PLUGIN_DB} --rpc 0.0.0.0:${PLUGIN_PORT} --advertise ${ADVERTISE_ENDPOINT} --config ${CONFIG_FILE}"
     echo "  log: ${LOG_FILE}"
     echo ""
 
@@ -153,30 +150,15 @@ if [[ -f "${PLUGIN_BASE_DIR}/model_info.json" ]]; then
         --model_dir "${PLUGIN_BASE_DIR}" \
         --plugin_db "${PLUGIN_DB}" \
         --rpc "0.0.0.0:${PLUGIN_PORT}" \
-        --register_to "${WORKER_ENDPOINT}" \
+        --advertise "${ADVERTISE_ENDPOINT}" \
+        --config "${CONFIG_FILE}" \
         > "${LOG_FILE}" 2>&1
 
 elif [[ -f "${PLUGIN_BASE_DIR}/plugin.yaml" ]]; then
-    # 源码构建插件：dcp_plugin_host dlopen IPlugin .so（library 字段指向插件自带 .so）
+    # 源码构建插件：动态库由 dcp_plugin_host/HostExecutor 从 package_dir/plugin.yaml 解析。
     if [[ ! -f "${PLUGIN_HOST_BIN}" ]]; then
         echo "[run-plugin] ERROR: dcp_plugin_host not found at ${PLUGIN_HOST_BIN}"
         echo "  Run ./scripts/build.sh ${MODE} first"
-        exit 1
-    fi
-
-    LIB_PATH=$(grep '^library:' "${PLUGIN_BASE_DIR}/plugin.yaml" | sed 's/^library:[[:space:]]*//' | tr -d '"')
-    if [[ -z "${LIB_PATH}" ]]; then
-        echo "[run-plugin] ERROR: library field not found in plugin.yaml"
-        exit 1
-    fi
-    # 相对路径 -> 基于插件目录的绝对路径
-    if [[ "${LIB_PATH}" == ./* || "${LIB_PATH}" == ../* ]]; then
-        LIB_PATH="${PLUGIN_BASE_DIR}/${LIB_PATH}"
-    elif [[ "${LIB_PATH}" != /* ]]; then
-        LIB_PATH="${PLUGIN_BASE_DIR}/${LIB_PATH}"
-    fi
-    if [[ ! -f "${LIB_PATH}" ]]; then
-        echo "[run-plugin] ERROR: plugin library not found at ${LIB_PATH}"
         exit 1
     fi
 
@@ -187,8 +169,7 @@ elif [[ -f "${PLUGIN_BASE_DIR}/plugin.yaml" ]]; then
     fi
 
     echo "  host:    dcp_plugin_host"
-    echo "  library: ${LIB_PATH}"
-    echo "  cmd: ${PLUGIN_HOST_BIN} 0.0.0.0:${PLUGIN_PORT} -1 ${PLUGIN_BASE_DIR} ${LIB_PATH} --plugin_db=${PLUGIN_DB}"
+    echo "  cmd: ${PLUGIN_HOST_BIN} 0.0.0.0:${PLUGIN_PORT} -1 ${PLUGIN_BASE_DIR} --plugin_db=${PLUGIN_DB} --advertise=${ADVERTISE_ENDPOINT} --config=${CONFIG_FILE}"
     echo "  log: ${LOG_FILE}"
     echo ""
 
@@ -196,8 +177,9 @@ elif [[ -f "${PLUGIN_BASE_DIR}/plugin.yaml" ]]; then
         "0.0.0.0:${PLUGIN_PORT}" \
         -1 \
         "${PLUGIN_BASE_DIR}" \
-        "${LIB_PATH}" \
         "--plugin_db=${PLUGIN_DB}" \
+        "--advertise=${ADVERTISE_ENDPOINT}" \
+        "--config=${CONFIG_FILE}" \
         > "${LOG_FILE}" 2>&1
 else
     echo "[run-plugin] ERROR: Neither plugin.yaml nor model_info.json found in ${PLUGIN_BASE_DIR}"

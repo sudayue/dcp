@@ -121,5 +121,34 @@ TEST(WorkerConfigTest, RejectsInvalidRetryAndQueueLimits)
     std::filesystem::remove(path);
 }
 
+TEST(WorkerConfigTest, RejectsDynamicMasterAndWorkerEndpoints)
+{
+    const auto path = std::filesystem::temp_directory_path() / "dcp_worker_dynamic_endpoint_test.yaml";
+    {
+        std::ofstream output(path);
+        output << "worker:\n  endpoint: 127.0.0.1:0\n";
+    }
+    EXPECT_THROW(LoadWorkerProcessConfig(path), std::runtime_error);
+
+    {
+        std::ofstream output(path);
+        output << "worker:\n  master_control_address: 127.0.0.1:0\n";
+    }
+    EXPECT_THROW(LoadWorkerProcessConfig(path), std::runtime_error);
+
+    {
+        std::ofstream output(path);
+        output << "worker:\n  endpoint: 0.0.0.0:8720\n";
+    }
+    EXPECT_THROW(LoadWorkerProcessConfig(path), std::runtime_error);
+
+    {
+        std::ofstream output(path);
+        output << "worker:\n  master_control_address: 0.0.0.0:8711\n";
+    }
+    EXPECT_THROW(LoadWorkerProcessConfig(path), std::runtime_error);
+    std::filesystem::remove(path);
+}
+
 }  // namespace
 }  // namespace dcp

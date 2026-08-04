@@ -71,6 +71,7 @@ struct MasterAppOptions
     int port = kDefaultMasterHttpPort;
     int workerControlPort = kDefaultMasterControlPort;
     MasterInitConfig masterConfig;
+    bool readyOnStart = true;  ///< 分布式 Master 启动完成后自动发布 ready；Standalone 延迟到 Worker 就绪
 };
 
 /**
@@ -144,6 +145,12 @@ public:
      * @see RunUntilAskedToQuit()
      */
     void Stop();
+
+    /**
+     * @brief 更新当前进程的运维 ready 投影
+     * @return RuntimeDb 不可用时按投影降级语义返回 true；实际写入失败返回 false
+     */
+    bool SetReady(bool ready);
 
     /** @brief 检查 Worker 是否已登记，供系统测试与运行时内省 */
     bool IsWorkerRegistered(const std::string& endpoint) const;

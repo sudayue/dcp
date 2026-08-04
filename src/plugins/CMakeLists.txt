@@ -23,8 +23,10 @@ target_compile_features(dcp_plugin_sdk INTERFACE cxx_std_11)
 target_link_libraries(dcp_plugin_sdk INTERFACE $<BUILD_INTERFACE:dcp::log>)
 
 # 插件算法 JSON 输出到协议 Struct 的唯一转换点；Master/Worker 不依赖其实现。
-# Plugin Runtime：统一 RPC 服务 + 同步/异步执行 + 容量控制 + 注册会话。
+# Plugin 进程共享核心：配置加载、统一 RPC Runtime 与注册会话。
+# 复用既有目标，避免为单个配置类型再建立微型库。
 add_library(dcp_plugin_runtime STATIC
+    Core/PluginProcessConfig.cpp
     Core/PluginRuntime.cpp
     Core/RegistrationSession.cpp
 )
@@ -32,11 +34,12 @@ target_include_directories(dcp_plugin_runtime PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_compile_features(dcp_plugin_runtime PUBLIC cxx_std_17)
 target_link_libraries(dcp_plugin_runtime
     PUBLIC
+        dcp::log
         dcp::protocol
         protobuf::libprotobuf
     PRIVATE
         dcp::brpc
-        dcp::log
+        dcp::config
         dcp::plugin_sdk
 )
 

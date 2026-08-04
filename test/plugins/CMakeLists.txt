@@ -49,10 +49,9 @@ dcp_add_gtest(dcp_plugin_runtime_test
 
 dcp_add_gtest(dcp_plugin_process_config_test
     SOURCES unit/PluginProcessConfigTest.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Core/PluginProcessConfig.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/plugins
-    LIBS dcp::config dcp::log
+    LIBS dcp::log dcp_plugin_runtime
 )
 
 dcp_add_gtest(dcp_plugins_core_types_test

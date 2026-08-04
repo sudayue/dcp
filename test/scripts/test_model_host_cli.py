@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import socket
 import sqlite3
 import subprocess
 import tempfile
@@ -80,13 +81,18 @@ class ModelHostCliTest(unittest.TestCase):
 
     def run_host(self, *arguments):
         """运行 ModelHost 并捕获输出，超时可检测 verify 意外监听。"""
-        return subprocess.run(
+        result = subprocess.run(
             [TEST_ARGUMENTS.model_host, "--model_dir", self.model_directory, *arguments],
+            cwd=self.temporary_directory.name,
             capture_output=True,
             text=True,
             timeout=5,
             check=False,
         )
+        log_path = os.path.join(self.temporary_directory.name, "logs", "model_host.log")
+        file_log = open(log_path, encoding="utf-8").read() if os.path.isfile(log_path) else ""
+        result.combined_output = result.stdout + result.stderr + file_log
+        return result
 
     def test_input_mode_does_not_require_plugin_database(self):
         self.write_model_info()
@@ -97,7 +103,7 @@ class ModelHostCliTest(unittest.TestCase):
 
     def test_service_mode_requires_plugin_database(self):
         self.write_model_info()
-        result = self.run_host("--rpc", ":0")
+        result = self.run_host("--rpc", "127.0.0.1:9101")
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("--plugin_db", result.stdout + result.stderr)
@@ -137,14 +143,17 @@ class ModelHostCliTest(unittest.TestCase):
         self.write_model_info(name="unknown_model")
         self.create_database()
 
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            endpoint = f"127.0.0.1:{listener.getsockname()[1]}"
         result = self.run_host(
             "--plugin_db",
             self.database_path,
             "--rpc",
-            "127.0.0.1:0",
+            endpoint,
         )
 
-        combined_output = result.stdout + result.stderr
+        combined_output = result.combined_output
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("plugin_id 解析失败", combined_output)
         self.assertNotIn("listening on", combined_output)
@@ -177,6 +186,13 @@ class ModelHostCliTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"plugin_id={2**31}", result.stdout)
+
+    def test_dynamic_service_endpoint_is_rejected(self):
+        self.write_model_info()
+        self.create_database()
+        result = self.run_host("--plugin_db", self.database_path, "--rpc", "127.0.0.1:0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("固定", result.combined_output)
 
 
 if __name__ == "__main__":

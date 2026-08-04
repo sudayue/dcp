@@ -2,7 +2,7 @@
  * @file WorkerConfig.h
  * @brief Worker 进程 YAML 配置适配器
  *
- * 从 YAML 文件加载 Worker 进程级配置（应用选项 + 日志配置），
+ * 从 YAML 文件加载 Worker 进程级配置（固定 Master/Worker endpoint、应用选项与日志配置），
  * 由 main() 一次性构建后分别传入 WorkerApp 和日志初始化。
  */
 

@@ -1,34 +1,58 @@
 /**
  * @file PluginProcessConfig.h
- * @brief 插件进程（Model/Host）共用 YAML 配置适配器
+ * @brief ModelHost 与 PluginHost 共用的进程配置
  */
 
 #ifndef DCP_PLUGINS_CORE_PLUGIN_PROCESS_CONFIG_H
 #define DCP_PLUGINS_CORE_PLUGIN_PROCESS_CONFIG_H
 
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
-#include <optional>
 #include <string>
 
 #include "Log/LogConfig.h"
+#include "plugins/PluginConstants.h"
 
 namespace dcp {
 
-/** @brief 插件进程共用配置（ModelHost 与 PluginHost 共享） */
+/** @brief 两类 Plugin Host 共用的完整进程配置 */
 struct PluginProcessConfig
 {
-    std::optional<std::string> workerEndpoint;
-    std::optional<std::string> pluginDbPath;
+    std::string packageDir;
+    std::string listenEndpoint;
+    std::string advertiseEndpoint;
+    std::string workerEndpoint;
+    std::string pluginDbPath;
+    std::uint32_t protocolVersion = kPluginProtocolVersion;
+    std::size_t maxRunning = 0;  ///< 0 表示使用包内声明
+    std::size_t maxQueued = 0;   ///< 0 表示使用包内声明
+    std::size_t workerThreads = 4;
+    std::chrono::milliseconds leaseTtl{30000};
+    std::chrono::milliseconds renewInterval{10000};
     log::LogConfig logging;
 };
 
 /**
- * @brief 从 YAML 构建类型化插件进程配置
- * @param path YAML 配置文件路径
- * @return 插件进程配置
- * @throws std::runtime_error 配置类型或取值无效时抛出
+ * @brief 从 YAML 读取 Plugin 进程默认配置
+ *
+ * YAML 可只提供部分字段，CLI/实例参数随后做显式覆盖；因此本函数只校验
+ * 已提供 endpoint 的自身格式以及不依赖覆盖顺序的标量合同。
+ *
+ * @throws std::runtime_error 文件不可读、字段类型或取值无效
  */
 PluginProcessConfig LoadPluginProcessConfig(const std::filesystem::path& path);
+
+/**
+ * @brief 校验已完成 YAML 与 CLI 合并的 Plugin 进程配置
+ *
+ * 服务模式必须成对提供 listen/advertise endpoint；advertise 与 Worker endpoint
+ * 必须是其他进程可连接的固定地址，不能使用端口 0 或通配主机。
+ *
+ * @throws std::runtime_error 配置合同不满足
+ */
+void ValidatePluginProcessConfig(const PluginProcessConfig& config);
 
 }  // namespace dcp
 

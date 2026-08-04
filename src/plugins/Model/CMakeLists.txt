@@ -4,6 +4,7 @@
 # 由 ModelExecutor::Load 内部 dlopen(RTLD_NOW | RTLD_LOCAL) 加载第三方预编译算法 .so，
 # 直接实现 PluginRuntimeService（不经过 IPlugin 桥接）。
 # plugin_id 由 PluginIdentityResolver 只读查询插件权威数据库（plugin.db，SQLite）得到。
+# 共享进程配置实现由 dcp_plugin_runtime 提供，ModelHost 不重复编译。
 
 add_executable(dcp_model_host
     ModelHostMain.cpp
