@@ -1,117 +1,71 @@
 #!/usr/bin/env bash
-# =============================================================================
-# dcpctl — DCP（Distributed Computing Platform）统一部署控制工具
-# =============================================================================
+# dcpctl — DCP 部署控制入口
 #
-# 设计原则（F10）：
-#   * dcpctl 是面向运维的唯一入口，自身为「薄 Bash」包装器；
-#   * Shell 不解析插件包（不读 model_info.json / plugin.yaml），
-#     插件实例的启动参数全部来自 conf/plugins/{models,hosts}/<name>.yaml；
-#   * Shell 不做 supervisor（无 while 重启循环、无健康探测、无端口扫描），
-#     进程守护交由 systemd 模板单元（dcp-model@.service / dcp-host@.service）；
-#   * 状态判定只依据「纯数字 PID 文件 + /proc/<pid>/exe 校验 + 运行态数据库」，
-#     不从日志推导状态。
-#
-# 命令:
-#   dcpctl start   master|worker|standalone [--foreground]
-#   dcpctl stop    master|worker|standalone
-#   dcpctl restart master|worker|standalone [--foreground]
-#
-#   dcpctl start   plugin <name> [--foreground]
-#   dcpctl stop    plugin <name>
-#   dcpctl restart plugin <name> [--foreground]
-#   dcpctl plugin  verify <name>
-#
-#   dcpctl status [plugins|workers] [--format=json]
-#
-#   dcpctl install   [选项]      # 透传 install.sh
-#   dcpctl uninstall [选项]      # 透传 uninstall.sh
-# =============================================================================
+# 只负责命令路由、进程后端选择和只读状态聚合。
+# Plugin 配置内容、包、动态库、endpoint 与静态身份全部由 C++ Host 处理。
 
 set -euo pipefail
 
-# ---- 自检测安装位置 ----
-# 基于脚本自身路径推导 PREFIX，适配任意安装目录（<PREFIX>/bin/dcpctl）。
 PREFIX="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-
 CONFIG_DIR="${PREFIX}/conf"
 CONFIG_FILE="${CONFIG_DIR}/dcp.yaml"
 RUN_DIR="${PREFIX}/run"
-LOG_DIR="${PREFIX}/logs"
 PLUGIN_RUN_DIR="${RUN_DIR}/plugins"
-PLUGIN_DB="${PREFIX}/data/plugin.db"
-RUNTIME_DB="${PREFIX}/data/plugin_runtime.db"
+
+cd "${PREFIX}"
+
+if [[ -f "${CONFIG_DIR}/dcp.env" ]]; then
+    # shellcheck disable=SC1091
+    source "${CONFIG_DIR}/dcp.env"
+fi
+PROCESS_MANAGER="${DCP_PROCESS_MANAGER:-manual}"
+RUNTIME_DB="${DCP_RUNTIME_DB:-${PREFIX}/data/plugin_runtime.db}"
 
 MODEL_HOST_BIN="${PREFIX}/plugins/models/bin/dcp_model_host"
 HOST_HOST_BIN="${PREFIX}/plugins/hosts/bin/dcp_plugin_host"
-
-# 停止时 SIGTERM 后的优雅退出等待秒数
-STOP_TIMEOUT="${DCP_STOP_TIMEOUT:-15}"
-
-# ---------------------------------------------------------------------------
-# 帮助
-# ---------------------------------------------------------------------------
-usage() {
-    cat <<'EOF'
-dcpctl — DCP 统一部署控制工具
-
-用法:
-    dcpctl start   master|worker|standalone [--foreground]
-    dcpctl stop    master|worker|standalone
-    dcpctl restart master|worker|standalone [--foreground]
-
-    dcpctl start   plugin <name> [--foreground]
-    dcpctl stop    plugin <name>
-    dcpctl restart plugin <name> [--foreground]
-    dcpctl plugin  verify <name>
-
-    dcpctl status [plugins|workers] [--format=json]
-
-    dcpctl install   [选项]
-    dcpctl uninstall [选项]
-
-核心服务:
-    master        仅 Master 进程
-    worker        仅 Worker 进程
-    standalone    单机模式（Master + Worker 同进程）
-
-插件实例:
-    实例配置位于 conf/plugins/models/<name>.yaml 或 conf/plugins/hosts/<name>.yaml，
-    字段：package_dir / listen_endpoint / advertise_endpoint / worker_endpoint / library。
-
-选项:
-    --foreground  前台运行（供 systemd 使用，exec 二进制不写 PID 文件）
-    --format=json 状态以 JSON 输出
-    -h, --help    显示帮助
-
-示例:
-    dcpctl start standalone            # 后台启动 Standalone（写 PID 文件）
-    dcpctl start plugin bellhop        # 后台启动插件实例 bellhop
-    dcpctl plugin verify bellhop       # 离线校验插件身份与动态库
-    dcpctl status                      # 查看全部服务状态
-    dcpctl status plugins --format=json
-    dcpctl stop standalone
-
-systemd 生产部署:
-    sudo cp /opt/dcp/systemd/*.service /etc/systemd/system/
-    sudo systemctl daemon-reload
-    sudo systemctl enable --now dcp-standalone        # 或 dcp-master + dcp-worker
-    sudo systemctl enable --now dcp-model@bellhop     # 插件实例（模板单元）
-EOF
-    exit 0
-}
+[[ -x "${HOST_HOST_BIN}" ]] || HOST_HOST_BIN="${PREFIX}/bin/dcp_plugin_host"
 
 die() {
     echo "错误: $*" >&2
     exit 1
 }
 
-# ---------------------------------------------------------------------------
-# YAML 读取辅助
-# ---------------------------------------------------------------------------
+validate_instance_name() {
+    local name="$1"
+    [[ "${name}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
+        die "插件实例名只能包含字母、数字、点、下划线和连字符: ${name}"
+    [[ "${name}" != "." && "${name}" != ".." ]] ||
+        die "插件实例名无效: ${name}"
+}
 
-# 读取嵌套 YAML 的 section.key 值（如 master.port），用于 dcp.yaml。
-_read_yaml_value() {
+usage() {
+    cat <<'USAGE'
+dcpctl — DCP 部署控制工具
+
+用法:
+  dcpctl start   master|worker|standalone
+  dcpctl stop    master|worker|standalone
+  dcpctl restart master|worker|standalone
+
+  dcpctl start   plugin [model|host] <name>
+  dcpctl stop    plugin [model|host] <name>
+  dcpctl restart plugin [model|host] <name>
+  dcpctl plugin  verify [model|host] <name>
+
+  dcpctl status [plugins|workers] [--format=json]
+  dcpctl install   [选项]
+  dcpctl uninstall [选项]
+
+进程后端:
+  DCP_PROCESS_MANAGER=manual   使用精确 PID 文件（默认）
+  DCP_PROCESS_MANAGER=systemd  使用 dcp-*.service / 模板 unit
+
+systemd unit 内部使用 --foreground，直接 exec 正式二进制，不写 PID 文件。
+USAGE
+    exit "${1:-0}"
+}
+
+read_yaml_value() {
     local file="$1" section="$2" key="$3"
     [[ -f "${file}" ]] || return 0
     awk -v section="${section}" -v key="${key}" '
@@ -126,39 +80,189 @@ _read_yaml_value() {
     ' "${file}"
 }
 
-# 读取扁平 YAML 的顶层 key 值（如 package_dir），用于插件实例配置。
-_read_flat_yaml() {
-    local file="$1" key="$2"
-    [[ -f "${file}" ]] || return 0
-    awk -v key="${key}" '
-        $0 ~ "^" key ":" {
-            sub(/^[^:]*:[[:space:]]*/, "")
-            gsub(/["\r]/, "")
-            print
-            exit
-        }
-    ' "${file}"
+locate_plugin_config() {
+    local requested_type="$1" name="$2"
+    local model_config="${CONFIG_DIR}/plugins/models/${name}.yaml"
+    local host_config="${CONFIG_DIR}/plugins/hosts/${name}.yaml"
+
+    case "${requested_type}" in
+        model)
+            [[ -f "${model_config}" ]] || die "Model 实例配置不存在: ${model_config}"
+            PLUGIN_TYPE="model"
+            PLUGIN_CONFIG="${model_config}"
+            ;;
+        host)
+            [[ -f "${host_config}" ]] || die "Host 实例配置不存在: ${host_config}"
+            PLUGIN_TYPE="host"
+            PLUGIN_CONFIG="${host_config}"
+            ;;
+        "")
+            if [[ -f "${model_config}" && -f "${host_config}" ]]; then
+                die "插件 ${name} 同时存在 model/host 配置，请显式指定类型"
+            elif [[ -f "${model_config}" ]]; then
+                PLUGIN_TYPE="model"
+                PLUGIN_CONFIG="${model_config}"
+            elif [[ -f "${host_config}" ]]; then
+                PLUGIN_TYPE="host"
+                PLUGIN_CONFIG="${host_config}"
+            else
+                die "插件实例配置不存在: ${name}"
+            fi
+            ;;
+        *)
+            die "插件类型必须是 model 或 host"
+            ;;
+    esac
 }
 
-# ---------------------------------------------------------------------------
-# 进程/PID 辅助
-# ---------------------------------------------------------------------------
-
-_is_alive() {
-    [[ -n "${1:-}" ]] && [[ "${1}" =~ ^[0-9]+$ ]] && kill -0 "$1" 2>/dev/null
+parse_plugin_target() {
+    PLUGIN_REQUESTED_TYPE=""
+    PLUGIN_TYPE=""
+    PLUGIN_CONFIG=""
+    PLUGIN_FOREGROUND=false
+    if [[ "${1:-}" == "model" || "${1:-}" == "host" ]]; then
+        PLUGIN_REQUESTED_TYPE="$1"
+        PLUGIN_TYPE="$1"
+        shift
+    fi
+    PLUGIN_NAME="${1:-}"
+    [[ -n "${PLUGIN_NAME}" ]] || die "缺少插件实例名"
+    validate_instance_name "${PLUGIN_NAME}"
+    shift || true
+    if [[ "${1:-}" == "--foreground" ]]; then
+        PLUGIN_FOREGROUND=true
+        shift
+    fi
+    [[ $# -eq 0 ]] || die "未知参数: $*"
 }
 
-# 输出 /proc/<pid>/exe 的 basename；无法解析时输出空串。
-_exe_basename() {
-    local pid="$1" target
-    [[ "${pid}" =~ ^[0-9]+$ ]] || return 0
-    target="$(readlink "/proc/${pid}/exe" 2>/dev/null || true)"
-    [[ -n "${target}" ]] || return 0
-    basename "${target}"
+require_plugin_config() {
+    locate_plugin_config "${PLUGIN_REQUESTED_TYPE}" "${PLUGIN_NAME}"
 }
 
-# 读取纯数字 PID 文件；非法内容视为无 PID。
-_read_pidfile() {
+core_unit() {
+    printf 'dcp-%s.service\n' "$1"
+}
+
+plugin_unit() {
+    printf 'dcp-%s@%s.service\n' "${PLUGIN_TYPE}" "${PLUGIN_NAME}"
+}
+
+require_process_manager() {
+    case "${PROCESS_MANAGER}" in
+        manual|systemd) ;;
+        *) die "DCP_PROCESS_MANAGER 只能是 manual 或 systemd" ;;
+    esac
+    if [[ "${PROCESS_MANAGER}" == "systemd" ]]; then
+        command -v systemctl >/dev/null 2>&1 || die "未找到 systemctl"
+    fi
+}
+
+start_target() {
+    local target="$1"
+    shift
+    require_process_manager
+
+    if [[ "${target}" == "plugin" ]]; then
+        parse_plugin_target "$@"
+        require_plugin_config
+        if [[ "${PLUGIN_FOREGROUND}" == "true" ]]; then
+            exec "${PREFIX}/bin/start.sh" plugin "${PLUGIN_TYPE}" "${PLUGIN_NAME}" --foreground
+        elif [[ "${PROCESS_MANAGER}" == "systemd" ]]; then
+            systemctl start "$(plugin_unit)"
+        else
+            exec "${PREFIX}/bin/start.sh" plugin "${PLUGIN_TYPE}" "${PLUGIN_NAME}"
+        fi
+    else
+        case "${target}" in master|worker|standalone) ;; *) die "未知启动目标: ${target}" ;; esac
+        local foreground=false
+        if [[ "${1:-}" == "--foreground" ]]; then
+            foreground=true
+            shift
+        fi
+        [[ $# -eq 0 ]] || die "未知参数: $*"
+        if [[ "${foreground}" == "true" ]]; then
+            exec "${PREFIX}/bin/start.sh" "${target}" --foreground
+        elif [[ "${PROCESS_MANAGER}" == "systemd" ]]; then
+            systemctl start "$(core_unit "${target}")"
+        else
+            exec "${PREFIX}/bin/start.sh" "${target}"
+        fi
+    fi
+}
+
+stop_target() {
+    local target="$1"
+    shift
+    require_process_manager
+
+    if [[ "${target}" == "plugin" ]]; then
+        parse_plugin_target "$@"
+        [[ "${PLUGIN_FOREGROUND}" == "false" ]] || die "--foreground 仅用于 start"
+        if [[ "${PROCESS_MANAGER}" == "systemd" ]]; then
+            if [[ -z "${PLUGIN_TYPE}" ]]; then
+                require_plugin_config
+            fi
+            systemctl stop "$(plugin_unit)"
+        elif [[ -n "${PLUGIN_TYPE}" ]]; then
+            exec "${PREFIX}/bin/stop.sh" plugin "${PLUGIN_TYPE}" "${PLUGIN_NAME}"
+        else
+            exec "${PREFIX}/bin/stop.sh" plugin "${PLUGIN_NAME}"
+        fi
+    else
+        case "${target}" in master|worker|standalone) ;; *) die "未知停止目标: ${target}" ;; esac
+        [[ $# -eq 0 ]] || die "未知参数: $*"
+        if [[ "${PROCESS_MANAGER}" == "systemd" ]]; then
+            systemctl stop "$(core_unit "${target}")"
+        else
+            exec "${PREFIX}/bin/stop.sh" "${target}"
+        fi
+    fi
+}
+
+restart_target() {
+    local target="$1"
+    shift
+    require_process_manager
+
+    if [[ "${target}" == "plugin" ]]; then
+        parse_plugin_target "$@"
+        [[ "${PLUGIN_FOREGROUND}" == "false" ]] || die "--foreground 仅用于 start"
+        require_plugin_config
+        if [[ "${PROCESS_MANAGER}" == "systemd" ]]; then
+            systemctl restart "$(plugin_unit)"
+        else
+            "${PREFIX}/bin/stop.sh" plugin "${PLUGIN_TYPE}" "${PLUGIN_NAME}"
+            exec "${PREFIX}/bin/start.sh" plugin "${PLUGIN_TYPE}" "${PLUGIN_NAME}"
+        fi
+    else
+        case "${target}" in master|worker|standalone) ;; *) die "未知重启目标: ${target}" ;; esac
+        [[ $# -eq 0 ]] || die "未知参数: $*"
+        if [[ "${PROCESS_MANAGER}" == "systemd" ]]; then
+            systemctl restart "$(core_unit "${target}")"
+        else
+            "${PREFIX}/bin/stop.sh" "${target}"
+            exec "${PREFIX}/bin/start.sh" "${target}"
+        fi
+    fi
+}
+
+verify_plugin() {
+    parse_plugin_target "$@"
+    [[ "${PLUGIN_FOREGROUND}" == "false" ]] || die "--foreground 仅用于 start"
+    require_plugin_config
+    export LD_LIBRARY_PATH="${PREFIX}/lib:${LD_LIBRARY_PATH:-}"
+
+    if [[ "${PLUGIN_TYPE}" == "model" ]]; then
+        [[ -x "${MODEL_HOST_BIN}" ]] || die "ModelHost 不可执行: ${MODEL_HOST_BIN}"
+        exec "${MODEL_HOST_BIN}" "--config=${PLUGIN_CONFIG}" --verify
+    fi
+
+    [[ -x "${HOST_HOST_BIN}" ]] || die "PluginHost 不可执行"
+    exec "${HOST_HOST_BIN}" "--config=${PLUGIN_CONFIG}" --verify
+}
+
+read_pidfile() {
     local pid_file="$1" pid
     [[ -f "${pid_file}" ]] || return 0
     pid="$(head -n1 "${pid_file}" 2>/dev/null | tr -d '[:space:]')"
@@ -166,499 +270,355 @@ _read_pidfile() {
     echo "${pid}"
 }
 
-# 核心服务 → 二进制名
-_core_exe_name() {
-    echo "dcp_$1"
-}
-
-# 核心服务 → PID 文件
-_core_pidfile() {
-    echo "${RUN_DIR}/$1.pid"
-}
-
-# ---------------------------------------------------------------------------
-# 插件实例配置解析
-# ---------------------------------------------------------------------------
-
-# 定位插件实例配置文件，设置 PLUGIN_TYPE / PLUGIN_CONFIG。
-# 返回 0 表示找到，1 表示未找到。
-_locate_plugin_config() {
-    local name="$1"
-    local model_cfg="${CONFIG_DIR}/plugins/models/${name}.yaml"
-    local host_cfg="${CONFIG_DIR}/plugins/hosts/${name}.yaml"
-    if [[ -f "${model_cfg}" ]]; then
-        PLUGIN_TYPE="model"
-        PLUGIN_CONFIG="${model_cfg}"
-        return 0
+is_alive() {
+    local pid="${1:-}" state
+    [[ -n "${pid}" ]] && [[ "${pid}" =~ ^[0-9]+$ ]] || return 1
+    kill -0 "${pid}" 2>/dev/null || return 1
+    if [[ -r "/proc/${pid}/stat" ]]; then
+        state="$(awk '{print $3}' "/proc/${pid}/stat" 2>/dev/null || true)"
+        [[ "${state}" != "Z" ]] || return 1
     fi
-    if [[ -f "${host_cfg}" ]]; then
-        PLUGIN_TYPE="host"
-        PLUGIN_CONFIG="${host_cfg}"
-        return 0
-    fi
-    return 1
+    return 0
 }
 
-# 插件实例 → 宿主二进制
-_plugin_host_bin() {
-    if [[ "${PLUGIN_TYPE}" == "model" ]]; then
-        echo "${MODEL_HOST_BIN}"
+exe_basename() {
+    local pid="$1" target
+    target="$(readlink "/proc/${pid}/exe" 2>/dev/null || true)"
+    [[ -n "${target}" ]] && basename "${target}"
+}
+
+resolve_manual_process() {
+    local pid_file="$1" expected_exe="$2"
+    CURRENT_PID="$(read_pidfile "${pid_file}")"
+    if [[ -z "${CURRENT_PID}" ]] || ! is_alive "${CURRENT_PID}"; then
+        CURRENT_PID=""
+        CURRENT_PROCESS_STATE="STOPPED"
+    elif [[ "$(exe_basename "${CURRENT_PID}")" != "${expected_exe}" ]]; then
+        CURRENT_PROCESS_STATE="UNKNOWN"
     else
-        if [[ -x "${HOST_HOST_BIN}" ]]; then
-            echo "${HOST_HOST_BIN}"
-        else
-            echo "${PREFIX}/bin/dcp_plugin_host"
-        fi
+        CURRENT_PROCESS_STATE="RUNNING"
     fi
 }
 
-# 插件实例 → 期望的 /proc/exe basename
-_plugin_exe_name() {
-    if [[ "${PLUGIN_TYPE}" == "model" ]]; then
-        echo "dcp_model_host"
-    else
-        echo "dcp_plugin_host"
+resolve_systemd_process() {
+    local unit="$1" expected_exe="$2" active_state
+    if ! active_state="$(systemctl show "${unit}" --property=ActiveState --value 2>/dev/null)"; then
+        CURRENT_PID=""
+        CURRENT_PROCESS_STATE="UNKNOWN"
+        return
     fi
-}
 
-_plugin_pidfile() {
-    echo "${PLUGIN_RUN_DIR}/$1.pid"
-}
-
-# 组装插件宿主启动参数（数组 PLUGIN_CMD）。
-_build_plugin_command() {
-    local name="$1"
-    local package_dir listen_endpoint worker_endpoint library
-    package_dir="$(_read_flat_yaml "${PLUGIN_CONFIG}" package_dir)"
-    listen_endpoint="$(_read_flat_yaml "${PLUGIN_CONFIG}" listen_endpoint)"
-    worker_endpoint="$(_read_flat_yaml "${PLUGIN_CONFIG}" worker_endpoint)"
-    library="$(_read_flat_yaml "${PLUGIN_CONFIG}" library)"
-
-    [[ -n "${package_dir}" ]] || die "插件 ${name} 配置缺少 package_dir: ${PLUGIN_CONFIG}"
-    [[ -n "${listen_endpoint}" ]] || die "插件 ${name} 配置缺少 listen_endpoint: ${PLUGIN_CONFIG}"
-
-    local host_bin
-    host_bin="$(_plugin_host_bin)"
-    [[ -x "${host_bin}" ]] || die "插件宿主二进制不可执行: ${host_bin}"
-    [[ -f "${PLUGIN_DB}" ]] || die "插件权威数据库不存在: ${PLUGIN_DB}"
-
-    if [[ "${PLUGIN_TYPE}" == "model" ]]; then
-        # ModelHost 注册目标：实例配置优先，否则取 dcp.yaml 的 plugin.worker_endpoint。
-        if [[ -z "${worker_endpoint}" ]]; then
-            worker_endpoint="$(_read_yaml_value "${CONFIG_FILE}" plugin worker_endpoint)"
-        fi
-        [[ -n "${worker_endpoint}" ]] || die "插件 ${name} 缺少注册目标 worker_endpoint"
-        PLUGIN_CMD=(
-            "${host_bin}"
-            --model_dir "${package_dir}"
-            --plugin_db "${PLUGIN_DB}"
-            --rpc "${listen_endpoint}"
-            --register_to "${worker_endpoint}"
-        )
-    else
-        # PluginHost 需要显式动态库路径；相对路径基于 package_dir 解析。
-        [[ -n "${library}" ]] || die "插件 ${name} 配置缺少 library: ${PLUGIN_CONFIG}"
-        if [[ "${library}" != /* ]]; then
-            library="${package_dir}/${library}"
-        fi
-        [[ -f "${library}" ]] || die "插件动态库不存在: ${library}"
-        PLUGIN_CMD=(
-            "${host_bin}"
-            "${listen_endpoint}"
-            -1
-            "${package_dir}"
-            "${library}"
-            "--plugin_db=${PLUGIN_DB}"
-        )
-    fi
-}
-
-# ---------------------------------------------------------------------------
-# start
-# ---------------------------------------------------------------------------
-
-cmd_start() {
-    local target="${1:-}"
-    [[ -n "${target}" ]] || die "start 需要指定 master|worker|standalone|plugin"
-    shift || true
-
-    case "${target}" in
-        master|worker|standalone)
-            exec "${PREFIX}/bin/start.sh" "${target}" "$@"
+    case "${active_state}" in
+        active)
+            CURRENT_PID="$(systemctl show "${unit}" --property=MainPID --value 2>/dev/null || true)"
+            if [[ ! "${CURRENT_PID}" =~ ^[1-9][0-9]*$ ]] || ! is_alive "${CURRENT_PID}"; then
+                CURRENT_PID=""
+                CURRENT_PROCESS_STATE="UNKNOWN"
+            elif [[ "$(exe_basename "${CURRENT_PID}")" != "${expected_exe}" ]]; then
+                CURRENT_PROCESS_STATE="UNKNOWN"
+            else
+                CURRENT_PROCESS_STATE="RUNNING"
+            fi
             ;;
-        plugin)
-            local name="${1:-}"
-            [[ -n "${name}" ]] || die "start plugin 需要指定实例名"
-            shift || true
-            _start_plugin "${name}" "$@"
+        inactive|"")
+            CURRENT_PID=""
+            CURRENT_PROCESS_STATE="STOPPED"
             ;;
         *)
-            die "未知启动目标: ${target}（支持 master|worker|standalone|plugin）"
+            CURRENT_PID="$(systemctl show "${unit}" --property=MainPID --value 2>/dev/null || true)"
+            [[ "${CURRENT_PID}" =~ ^[1-9][0-9]*$ ]] || CURRENT_PID=""
+            CURRENT_PROCESS_STATE="UNKNOWN"
             ;;
     esac
 }
 
-_start_plugin() {
-    local name="$1"
-    local foreground=false
-    [[ "${2:-}" == "--foreground" ]] && foreground=true
-
-    _locate_plugin_config "${name}" || die "未找到插件实例配置: ${name}（conf/plugins/{models,hosts}/${name}.yaml）"
-    _build_plugin_command "${name}"
-
-    if ${foreground}; then
-        # systemd 模式：前台 exec，生命周期由 systemd 管理。
-        export LD_LIBRARY_PATH="${PREFIX}/lib:${LD_LIBRARY_PATH:-}"
-        exec "${PLUGIN_CMD[@]}"
-    fi
-
-    mkdir -p "${PLUGIN_RUN_DIR}" "${LOG_DIR}"
-    local pid_file
-    pid_file="$(_plugin_pidfile "${name}")"
-    local exe_name
-    exe_name="$(_plugin_exe_name)"
-
-    local existing
-    existing="$(_read_pidfile "${pid_file}")"
-    if _is_alive "${existing}" && [[ "$(_exe_basename "${existing}")" == "${exe_name}" ]]; then
-        echo "插件 ${name} 已在运行 (pid=${existing})"
-        return 0
-    fi
-    rm -f "${pid_file}"
-
-    export LD_LIBRARY_PATH="${PREFIX}/lib:${LD_LIBRARY_PATH:-}"
-    nohup "${PLUGIN_CMD[@]}" >> "${LOG_DIR}/plugin-${name}.log" 2>&1 &
-    local pid=$!
-    echo "${pid}" > "${pid_file}"
-    echo "插件 ${name} 已启动 (pid=${pid}, type=${PLUGIN_TYPE})"
-    echo "  日志: ${LOG_DIR}/plugin-${name}.log"
-}
-
-# ---------------------------------------------------------------------------
-# stop
-# ---------------------------------------------------------------------------
-
-cmd_stop() {
-    local target="${1:-}"
-    [[ -n "${target}" ]] || die "stop 需要指定 master|worker|standalone|plugin"
-    shift || true
-
-    case "${target}" in
-        master|worker|standalone)
-            exec "${PREFIX}/bin/stop.sh" "${target}"
-            ;;
-        plugin)
-            local name="${1:-}"
-            [[ -n "${name}" ]] || die "stop plugin 需要指定实例名"
-            _locate_plugin_config "${name}" || die "未找到插件实例配置: ${name}"
-            local exe_name
-            exe_name="$(_plugin_exe_name)"
-            "${PREFIX}/bin/stop.sh" plugin "${name}" "${exe_name}"
-            ;;
-        *)
-            die "未知停止目标: ${target}（支持 master|worker|standalone|plugin）"
-            ;;
-    esac
-}
-
-# ---------------------------------------------------------------------------
-# restart
-# ---------------------------------------------------------------------------
-
-cmd_restart() {
-    local target="${1:-}"
-    [[ -n "${target}" ]] || die "restart 需要指定 master|worker|standalone|plugin"
-    shift || true
-
-    case "${target}" in
-        master|worker|standalone)
-            "${PREFIX}/bin/stop.sh" "${target}" || true
-            sleep 1
-            exec "${PREFIX}/bin/start.sh" "${target}" "$@"
-            ;;
-        plugin)
-            local name="${1:-}"
-            [[ -n "${name}" ]] || die "restart plugin 需要指定实例名"
-            shift || true
-            _locate_plugin_config "${name}" || die "未找到插件实例配置: ${name}"
-            local exe_name
-            exe_name="$(_plugin_exe_name)"
-            "${PREFIX}/bin/stop.sh" plugin "${name}" "${exe_name}" || true
-            sleep 1
-            _start_plugin "${name}" "$@"
-            ;;
-        *)
-            die "未知重启目标: ${target}"
-            ;;
-    esac
-}
-
-# ---------------------------------------------------------------------------
-# plugin verify
-# ---------------------------------------------------------------------------
-
-cmd_plugin() {
-    local sub="${1:-}"
-    [[ "${sub}" == "verify" ]] || die "plugin 子命令仅支持 verify"
-    local name="${2:-}"
-    [[ -n "${name}" ]] || die "plugin verify 需要指定实例名"
-
-    _locate_plugin_config "${name}" || die "未找到插件实例配置: ${name}"
-
-    local package_dir
-    package_dir="$(_read_flat_yaml "${PLUGIN_CONFIG}" package_dir)"
-    [[ -n "${package_dir}" ]] || die "插件 ${name} 配置缺少 package_dir"
-    [[ -f "${PLUGIN_DB}" ]] || die "插件权威数据库不存在: ${PLUGIN_DB}"
-
-    if [[ "${PLUGIN_TYPE}" == "model" ]]; then
-        [[ -x "${MODEL_HOST_BIN}" ]] || die "ModelHost 二进制不可执行: ${MODEL_HOST_BIN}"
-        export LD_LIBRARY_PATH="${PREFIX}/lib:${LD_LIBRARY_PATH:-}"
-        echo "校验插件: ${name} (model)"
-        "${MODEL_HOST_BIN}" --model_dir "${package_dir}" --plugin_db "${PLUGIN_DB}" --verify
+resolve_process() {
+    local pid_file="$1" expected_exe="$2" unit="$3"
+    if [[ "${PROCESS_MANAGER}" == "systemd" ]]; then
+        resolve_systemd_process "${unit}" "${expected_exe}"
     else
-        # PluginHost 无离线 verify 标志，做最小前置校验。
-        local library
-        library="$(_read_flat_yaml "${PLUGIN_CONFIG}" library)"
-        [[ -n "${library}" ]] || die "插件 ${name} 配置缺少 library"
-        [[ "${library}" != /* ]] && library="${package_dir}/${library}"
-        local host_bin
-        host_bin="$(_plugin_host_bin)"
-        echo "校验插件: ${name} (host)"
-        [[ -x "${host_bin}" ]] || die "PluginHost 二进制不可执行: ${host_bin}"
-        [[ -f "${library}" ]] || die "插件动态库不存在: ${library}"
-        echo "  [通过] ${name}: host=${host_bin} library=${library}"
+        resolve_manual_process "${pid_file}" "${expected_exe}"
     fi
 }
 
-# ---------------------------------------------------------------------------
-# status
-# ---------------------------------------------------------------------------
+declare -A RUNTIME_WORKER_STATUS=()
+declare -A RUNTIME_PLUGIN_ID_BY_PID=()
+declare -A RUNTIME_PLUGIN_STATUS_BY_PID=()
+declare -A RUNTIME_PLUGIN_WORKER_BY_PID=()
+declare -A RUNTIME_PLUGIN_ENDPOINT_BY_PID=()
+declare -A RUNTIME_PLUGIN_DUPLICATE_PID=()
+RUNTIME_META_PID=""
+RUNTIME_META_MODE=""
+RUNTIME_META_READY=""
 
-# 运行态数据库查询：按 rpc_endpoint 取 plugin_id（best-effort，失败输出空）。
-_lookup_plugin_id() {
-    local endpoint="$1"
-    [[ -f "${RUNTIME_DB}" ]] || return 0
-    [[ -n "${endpoint}" ]] || return 0
+runtime_owner_is_ready() {
+    [[ "${RUNTIME_META_READY}" == "1" ]] || return 1
+    [[ "${RUNTIME_META_PID}" =~ ^[1-9][0-9]*$ ]] || return 1
+    is_alive "${RUNTIME_META_PID}" || return 1
+
+    local expected
+    case "${RUNTIME_META_MODE}" in
+        master) expected="dcp_master" ;;
+        standalone) expected="dcp_standalone" ;;
+        *) return 1 ;;
+    esac
+    [[ "$(exe_basename "${RUNTIME_META_PID}")" == "${expected}" ]]
+}
+
+load_runtime_snapshot() {
     command -v python3 >/dev/null 2>&1 || return 0
-    python3 - "${RUNTIME_DB}" "${endpoint}" 2>/dev/null <<'PY' || true
+    [[ -f "${RUNTIME_DB}" ]] || return 0
+
+    while IFS=$'\t' read -r record first second third fourth fifth; do
+        case "${record}" in
+            META)
+                RUNTIME_META_PID="${first}"
+                RUNTIME_META_MODE="${second}"
+                RUNTIME_META_READY="${third}"
+                ;;
+            WORKER)
+                RUNTIME_WORKER_STATUS["${first}"]="${second}"
+                ;;
+            PLUGIN)
+                if [[ -n "${RUNTIME_PLUGIN_ID_BY_PID[${first}]:-}" ]]; then
+                    RUNTIME_PLUGIN_DUPLICATE_PID["${first}"]=1
+                fi
+                RUNTIME_PLUGIN_ID_BY_PID["${first}"]="${second}"
+                RUNTIME_PLUGIN_STATUS_BY_PID["${first}"]="${third}"
+                RUNTIME_PLUGIN_WORKER_BY_PID["${first}"]="${fourth}"
+                RUNTIME_PLUGIN_ENDPOINT_BY_PID["${first}"]="${fifth}"
+                ;;
+        esac
+    done < <(python3 - "${RUNTIME_DB}" 2>/dev/null <<'PY' || true
 import sqlite3
 import sys
 
-database_path, endpoint = sys.argv[1], sys.argv[2]
+path = sys.argv[1]
 try:
-    connection = sqlite3.connect(f"file:{database_path}?mode=ro", uri=True, timeout=0.2)
+    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0.2)
 except sqlite3.Error:
-    sys.exit(0)
+    raise SystemExit(0)
+
 try:
-    row = connection.execute(
-        "SELECT plugin_id FROM plugin_runtime WHERE rpc_endpoint = ? LIMIT 1",
-        (endpoint,),
+    meta = connection.execute(
+        "SELECT owner_pid, mode, ready FROM runtime_meta WHERE singleton=1"
     ).fetchone()
-    if row is not None:
-        print(row[0])
+    if meta is not None:
+        print("META", *meta, sep="\t")
+
+    for endpoint, status in connection.execute(
+        "SELECT worker_endpoint, status FROM worker_runtime"
+    ):
+        print("WORKER", endpoint, status, sep="\t")
+
+    for row in connection.execute(
+        "SELECT process_id, plugin_id, status, worker_endpoint, rpc_endpoint "
+        "FROM plugin_runtime"
+    ):
+        print("PLUGIN", *row, sep="\t")
+except sqlite3.Error:
+    pass
 finally:
     connection.close()
 PY
+    )
 }
 
-# 运行态数据库查询：按 rpc_endpoint 取 worker_endpoint（best-effort）。
-_lookup_plugin_worker() {
-    local endpoint="$1"
-    [[ -f "${RUNTIME_DB}" ]] || return 0
-    [[ -n "${endpoint}" ]] || return 0
-    command -v python3 >/dev/null 2>&1 || return 0
-    python3 - "${RUNTIME_DB}" "${endpoint}" 2>/dev/null <<'PY' || true
-import sqlite3
-import sys
-
-database_path, endpoint = sys.argv[1], sys.argv[2]
-try:
-    connection = sqlite3.connect(f"file:{database_path}?mode=ro", uri=True, timeout=0.2)
-except sqlite3.Error:
-    sys.exit(0)
-try:
-    row = connection.execute(
-        "SELECT worker_endpoint FROM plugin_runtime WHERE rpc_endpoint = ? LIMIT 1",
-        (endpoint,),
-    ).fetchone()
-    if row is not None:
-        print(row[0])
-finally:
-    connection.close()
-PY
-}
-
-# 计算状态：RUNNING / STOPPED / UNKNOWN
-# 参数: pid exe_name
-_resolve_status() {
-    local pid="$1" exe_name="$2"
-    if [[ -z "${pid}" ]]; then
-        echo "STOPPED"
-    elif ! _is_alive "${pid}"; then
-        echo "STOPPED"
-    elif [[ "$(_exe_basename "${pid}")" != "${exe_name}" ]]; then
-        # PID 复用或 exe 不匹配：无法确认是本服务进程。
-        echo "UNKNOWN"
-    else
-        echo "RUNNING"
-    fi
-}
-
-# 收集状态行到全局数组 STATUS_ROWS（字段以 \t 分隔）。
-# 行格式: name type id status pid worker endpoint
 STATUS_ROWS=()
 
-_collect_core_status() {
-    local service="$1"
-    local pid_file exe_name pid status endpoint
-    pid_file="$(_core_pidfile "${service}")"
-    exe_name="$(_core_exe_name "${service}")"
-    pid="$(_read_pidfile "${pid_file}")"
-    status="$(_resolve_status "${pid}" "${exe_name}")"
+append_status() {
+    STATUS_ROWS+=("$1"$'\t'"$2"$'\t'"$3"$'\t'"$4"$'\t'"$5"$'\t'"$6"$'\t'"$7")
+}
 
+collect_core_status() {
+    local service="$1"
+    local expected="dcp_${service}"
+    local endpoint="-"
     case "${service}" in
-        master)     endpoint="$(_read_yaml_value "${CONFIG_FILE}" master port)" ;;
-        worker)     endpoint="$(_read_yaml_value "${CONFIG_FILE}" worker endpoint)" ;;
-        standalone) endpoint="$(_read_yaml_value "${CONFIG_FILE}" standalone port)" ;;
+        master) endpoint="$(read_yaml_value "${CONFIG_FILE}" master port)" ;;
+        worker) endpoint="$(read_yaml_value "${CONFIG_FILE}" worker endpoint)" ;;
+        standalone) endpoint="$(read_yaml_value "${CONFIG_FILE}" standalone port)" ;;
     esac
     [[ -n "${endpoint}" ]] || endpoint="-"
 
-    STATUS_ROWS+=("${service}"$'\t'"${service}"$'\t'"-"$'\t'"${status}"$'\t'"${pid:--}"$'\t'"-"$'\t'"${endpoint}")
-}
+    resolve_process \
+        "${RUN_DIR}/${service}.pid" \
+        "${expected}" \
+        "$(core_unit "${service}")"
 
-_collect_plugin_status() {
-    local name="$1"
-    _locate_plugin_config "${name}" || return 0
-    local exe_name pid_file pid status endpoint worker plugin_id
-    exe_name="$(_plugin_exe_name)"
-    pid_file="$(_plugin_pidfile "${name}")"
-    pid="$(_read_pidfile "${pid_file}")"
-    status="$(_resolve_status "${pid}" "${exe_name}")"
-    endpoint="$(_read_flat_yaml "${PLUGIN_CONFIG}" listen_endpoint)"
-    [[ -n "${endpoint}" ]] || endpoint="-"
-
-    plugin_id="$(_lookup_plugin_id "${endpoint}")"
-    [[ -n "${plugin_id}" ]] || plugin_id="-"
-    worker="$(_lookup_plugin_worker "${endpoint}")"
-    if [[ -z "${worker}" ]]; then
-        worker="$(_read_flat_yaml "${PLUGIN_CONFIG}" worker_endpoint)"
+    local status="${CURRENT_PROCESS_STATE}"
+    if [[ "${status}" == "RUNNING" ]]; then
+        case "${service}" in
+            master|standalone)
+                if [[ "${RUNTIME_META_PID}" != "${CURRENT_PID}" ||
+                      "${RUNTIME_META_MODE}" != "${service}" ||
+                      "${RUNTIME_META_READY}" != "1" ]]; then
+                    status="UNKNOWN"
+                fi
+                ;;
+            worker)
+                if [[ "${RUNTIME_META_MODE}" != "master" ]] ||
+                   ! runtime_owner_is_ready ||
+                   [[ "${RUNTIME_WORKER_STATUS[${endpoint}]:-}" != "ONLINE" ]]; then
+                    status="UNKNOWN"
+                fi
+                ;;
+        esac
     fi
-    [[ -n "${worker}" ]] || worker="-"
 
-    STATUS_ROWS+=("${name}"$'\t'"${PLUGIN_TYPE}"$'\t'"${plugin_id}"$'\t'"${status}"$'\t'"${pid:--}"$'\t'"${worker}"$'\t'"${endpoint}")
+    append_status "${service}" "${service}" "-" "${status}" \
+        "${CURRENT_PID:--}" "-" "${endpoint}"
 }
 
-_list_plugin_instances() {
-    local cfg
-    for cfg in "${CONFIG_DIR}/plugins/models/"*.yaml "${CONFIG_DIR}/plugins/hosts/"*.yaml; do
-        [[ -f "${cfg}" ]] || continue
-        basename "${cfg}" .yaml
+list_plugin_instances() {
+    local config
+    for config in "${CONFIG_DIR}/plugins/models/"*.yaml; do
+        [[ -f "${config}" ]] || continue
+        printf 'model\t%s\n' "$(basename "${config}" .yaml)"
+    done
+    for config in "${CONFIG_DIR}/plugins/hosts/"*.yaml; do
+        [[ -f "${config}" ]] || continue
+        printf 'host\t%s\n' "$(basename "${config}" .yaml)"
     done
 }
 
-cmd_status() {
+collect_plugin_status() {
+    local type="$1" name="$2" expected="dcp_model_host"
+    [[ "${type}" == "host" ]] && expected="dcp_plugin_host"
+
+    PLUGIN_TYPE="${type}"
+    PLUGIN_NAME="${name}"
+    resolve_process \
+        "${PLUGIN_RUN_DIR}/${type}-${name}.pid" \
+        "${expected}" \
+        "$(plugin_unit)"
+
+    local status="${CURRENT_PROCESS_STATE}"
+    local plugin_id="-" worker="-" endpoint="-"
+    if [[ -n "${CURRENT_PID}" ]]; then
+        plugin_id="${RUNTIME_PLUGIN_ID_BY_PID[${CURRENT_PID}]:--}"
+        worker="${RUNTIME_PLUGIN_WORKER_BY_PID[${CURRENT_PID}]:--}"
+        endpoint="${RUNTIME_PLUGIN_ENDPOINT_BY_PID[${CURRENT_PID}]:--}"
+    fi
+
+    if [[ "${status}" == "RUNNING" ]]; then
+        if ! runtime_owner_is_ready ||
+           [[ "${RUNTIME_PLUGIN_STATUS_BY_PID[${CURRENT_PID}]:-}" != "RUNNING" ]] ||
+           [[ -n "${RUNTIME_PLUGIN_DUPLICATE_PID[${CURRENT_PID}]:-}" ]] ||
+           [[ -z "${worker}" || "${RUNTIME_WORKER_STATUS[${worker}]:-}" != "ONLINE" ]]; then
+            status="UNKNOWN"
+        fi
+    fi
+
+    append_status "${name}" "${type}" "${plugin_id}" "${status}" \
+        "${CURRENT_PID:--}" "${worker}" "${endpoint}"
+}
+
+render_table() {
+    printf "%-14s %-10s %-8s %-9s %-8s %-22s %s\n" \
+        "NAME" "TYPE" "ID" "STATUS" "PID" "WORKER" "ENDPOINT"
+    local row
+    for row in "${STATUS_ROWS[@]}"; do
+        local name type id status pid worker endpoint
+        IFS=$'\t' read -r name type id status pid worker endpoint <<<"${row}"
+        printf "%-14s %-10s %-8s %-9s %-8s %-22s %s\n" \
+            "${name}" "${type}" "${id}" "${status}" "${pid}" "${worker}" "${endpoint}"
+    done
+}
+
+render_json() {
+    command -v python3 >/dev/null 2>&1 || die "--format=json 需要 python3"
+    python3 - "${STATUS_ROWS[@]}" <<'PY'
+import json
+import sys
+
+keys = ("name", "type", "id", "status", "pid", "worker", "endpoint")
+rows = []
+for raw in sys.argv[1:]:
+    rows.append(dict(zip(keys, raw.split("\t"))))
+print(json.dumps(rows, ensure_ascii=False, indent=2))
+PY
+}
+
+status_command() {
+    require_process_manager
     local scope="all" format="table"
     while [[ $# -gt 0 ]]; do
         case "$1" in
             plugins) scope="plugins" ;;
             workers) scope="workers" ;;
             --format=json) format="json" ;;
-            --format=*) format="${1#--format=}" ;;
             *) die "未知 status 参数: $1" ;;
         esac
         shift
     done
 
     STATUS_ROWS=()
+    load_runtime_snapshot
 
     if [[ "${scope}" == "all" || "${scope}" == "workers" ]]; then
         if [[ "${scope}" == "all" ]]; then
-            _collect_core_status standalone
-            _collect_core_status master
-            _collect_core_status worker
-        else
-            _collect_core_status master
-            _collect_core_status worker
+            collect_core_status standalone
         fi
+        collect_core_status master
+        collect_core_status worker
     fi
 
     if [[ "${scope}" == "all" || "${scope}" == "plugins" ]]; then
-        local instance
-        while IFS= read -r instance; do
-            [[ -n "${instance}" ]] || continue
-            _collect_plugin_status "${instance}"
-        done < <(_list_plugin_instances)
+        while IFS=$'\t' read -r type name; do
+            [[ -n "${name}" ]] || continue
+            collect_plugin_status "${type}" "${name}"
+        done < <(list_plugin_instances)
     fi
 
     if [[ "${format}" == "json" ]]; then
-        _render_json
+        render_json
     else
-        _render_table
+        render_table
     fi
 }
 
-_render_table() {
-    printf "%-14s %-10s %-8s %-9s %-8s %-22s %s\n" \
-        "NAME" "TYPE" "ID" "STATUS" "PID" "WORKER" "ENDPOINT"
-    local row
-    for row in "${STATUS_ROWS[@]}"; do
-        local name type id status pid worker endpoint
-        IFS=$'\t' read -r name type id status pid worker endpoint <<< "${row}"
-        printf "%-14s %-10s %-8s %-9s %-8s %-22s %s\n" \
-            "${name}" "${type}" "${id}" "${status}" "${pid}" "${worker}" "${endpoint}"
-    done
-}
-
-_render_json() {
-    # 使用 python3 生成严格 JSON；python3 缺失时退化为最小手工拼接。
-    if command -v python3 >/dev/null 2>&1; then
-        python3 - <<PY
-import json
-rows = []
-$(for row in "${STATUS_ROWS[@]}"; do
-    IFS=$'\t' read -r name type id status pid worker endpoint <<< "${row}"
-    printf 'rows.append(%s)\n' "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' \
-        "${name}" "${type}" "${id}" "${status}" "${pid}" "${worker}" "${endpoint}")"
-done)
-keys = ["name", "type", "id", "status", "pid", "worker", "endpoint"]
-print(json.dumps([dict(zip(keys, r)) for r in rows], ensure_ascii=False, indent=2))
-PY
-    else
-        echo "["
-        local first=true row
-        for row in "${STATUS_ROWS[@]}"; do
-            local name type id status pid worker endpoint
-            IFS=$'\t' read -r name type id status pid worker endpoint <<< "${row}"
-            ${first} || echo ","
-            first=false
-            printf '  {"name":"%s","type":"%s","id":"%s","status":"%s","pid":"%s","worker":"%s","endpoint":"%s"}' \
-                "${name}" "${type}" "${id}" "${status}" "${pid}" "${worker}" "${endpoint}"
-        done
-        echo ""
-        echo "]"
-    fi
-}
-
-# ---------------------------------------------------------------------------
-# 顶层路由
-# ---------------------------------------------------------------------------
-
-# 任意位置的 -h/--help 统一拦截。
-for _arg in "$@"; do
-    [[ "${_arg}" == "-h" || "${_arg}" == "--help" ]] && usage
+[[ $# -gt 0 ]] || usage 1
+for argument in "$@"; do
+    [[ "${argument}" == "-h" || "${argument}" == "--help" ]] && usage 0
 done
 
-VERB="${1:-}"
-[[ -n "${VERB}" ]] || usage
+verb="$1"
 shift
-
-case "${VERB}" in
-    start)    cmd_start "$@" ;;
-    stop)     cmd_stop "$@" ;;
-    restart)  cmd_restart "$@" ;;
-    status)   cmd_status "$@" ;;
-    plugin)   cmd_plugin "$@" ;;
-    install)  exec "${PREFIX}/install.sh" "$@" ;;
-    uninstall) exec "${PREFIX}/uninstall.sh" "$@" ;;
-    *)        die "未知命令: ${VERB}（支持 start|stop|restart|status|plugin|install|uninstall）" ;;
+case "${verb}" in
+    start)
+        [[ $# -gt 0 ]] || die "start 需要目标"
+        target="$1"
+        shift
+        start_target "${target}" "$@"
+        ;;
+    stop)
+        [[ $# -gt 0 ]] || die "stop 需要目标"
+        target="$1"
+        shift
+        stop_target "${target}" "$@"
+        ;;
+    restart)
+        [[ $# -gt 0 ]] || die "restart 需要目标"
+        target="$1"
+        shift
+        restart_target "${target}" "$@"
+        ;;
+    status)
+        status_command "$@"
+        ;;
+    plugin)
+        [[ "${1:-}" == "verify" ]] || die "plugin 子命令仅支持 verify"
+        shift
+        verify_plugin "$@"
+        ;;
+    install)
+        exec "${PREFIX}/install.sh" "$@"
+        ;;
+    uninstall)
+        exec "${PREFIX}/uninstall.sh" "$@"
+        ;;
+    *)
+        die "未知命令: ${verb}"
+        ;;
 esac

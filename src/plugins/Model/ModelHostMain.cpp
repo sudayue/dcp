@@ -9,16 +9,19 @@
  *
  * 使用模式：
  *   独立执行：  --model_dir ./my_model/ --input '{"freq":100}'
- *   brpc 服务： --model_dir ./my_model/ --plugin_db ./data/plugin.db --rpc 127.0.0.1:8721 --register_to 127.0.0.1:8720
+ *   brpc 服务： --model_dir ./my_model/ --plugin_db ./data/plugin.db
+ *               --rpc 127.0.0.1:8721 --register_to 127.0.0.1:8720
  *   HTTP 服务： --model_dir ./my_model/ --plugin_db ./data/plugin.db --http 0.0.0.0:8080
  *   离线校验：  --model_dir ./my_model/ --plugin_db ./data/plugin.db --verify
  *
- * 启动顺序约束：plugin_id 解析成功后才启动 RPC 监听；未知/禁用模型必须在端口对外监听前失败。
+ * 启动顺序约束：plugin_id 解析成功后才启动 RPC 监听；
+ * 未知或禁用模型必须在端口对外监听前失败。
  */
 
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -45,7 +48,7 @@ DEFINE_string(rpc, "", "RPC listen endpoint (fixed ip:port; port 0 is forbidden)
 DEFINE_string(register_to, "", "Worker endpoint for auto-registration (e.g., 127.0.0.1:8720)");
 DEFINE_string(http, "", "HTTP listen endpoint (e.g., 0.0.0.0:8080)");
 DEFINE_string(input, "", "Input JSON for one-shot execution (outputs to stdout, then exit)");
-DEFINE_bool(verify, false, "离线校验模式：仅加载模型并解析 plugin_id，输出结果或逐字段差异后退出");
+DEFINE_bool(verify, false, "离线校验模式：校验静态身份并解析 plugin_id，失败时输出版本差异");
 DEFINE_string(advertise, "", "Worker 可反连的固定插件 endpoint；默认与监听地址一致");
 
 namespace {
@@ -132,7 +135,10 @@ std::string ExtractVerifyField(const nlohmann::json& modelJson, const char* key)
 }
 
 /**
- * @brief --verify 离线校验：从 model_info.json 提取六字段并与 plugin.db 对比
+ * @brief --verify 离线校验：校验模型包静态身份并解析 plugin_id
+ *
+ * Schema v4 只保存 type/name/package_version/enabled。function_type、theory、
+ * institution 与 operating_system 属于模型包自身元数据，不再与 plugin.db 重复保存。
  */
 VerifyResult RunVerifyDiagnostics(const std::string& modelDir, const std::string& databasePath)
 {
@@ -157,11 +163,29 @@ VerifyResult RunVerifyDiagnostics(const std::string& modelDir, const std::string
         modelVersion = ExtractVerifyField(modelJson, "version");
     }
     modelVersion = NormalizeVerifyVersion(modelVersion);
-    const std::string functionType = NormalizeVerifyField(ExtractVerifyField(modelJson, "function_type"));
-    const std::string theory = NormalizeVerifyField(ExtractVerifyField(modelJson, "theory"));
-    const std::string institution = NormalizeVerifyField(ExtractVerifyField(modelJson, "institution"));
-    const std::string operatingSystem = NormalizeVerifyField(ExtractVerifyField(modelJson, "operating_system"));
+    if (name.empty() || modelVersion.empty()) {
+        result.message = "model_info.json 缺少有效 name 或 model_version";
+        return result;
+    }
 
+    dcp::plugin::PluginIdentityResolver resolver(databasePath);
+    const auto identity = resolver.Resolve(dcp::plugin::PluginKind::kModel, name, modelVersion);
+    switch (identity.status) {
+        case dcp::plugin::IdentityResolveStatus::kFound:
+            result.resolved = true;
+            result.pluginId = identity.identity->pluginId;
+            return result;
+        case dcp::plugin::IdentityResolveStatus::kDisabled:
+            result.message = "模型已禁用: name=" + name + " model_version=" + modelVersion;
+            return result;
+        case dcp::plugin::IdentityResolveStatus::kDatabaseError:
+            result.message = identity.message;
+            return result;
+        case dcp::plugin::IdentityResolveStatus::kNotFound:
+            break;
+    }
+
+    // 精确身份未找到时，只查询同名静态身份用于版本差异诊断。
     sqlite3* database = nullptr;
     if (sqlite3_open_v2(databasePath.c_str(), &database, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
         result.message = "插件数据库不存在或无法只读打开: " + databasePath;
@@ -171,122 +195,42 @@ VerifyResult RunVerifyDiagnostics(const std::string& modelDir, const std::string
         return result;
     }
 
-    sqlite3_stmt* versionStatement = nullptr;
-    if (sqlite3_prepare_v2(database, "PRAGMA user_version;", -1, &versionStatement, nullptr) != SQLITE_OK ||
-        sqlite3_step(versionStatement) != SQLITE_ROW || sqlite3_column_int(versionStatement, 0) != 3) {
-        result.message = "插件数据库 Schema 版本不兼容";
-        sqlite3_finalize(versionStatement);
-        sqlite3_close(database);
-        return result;
-    }
-    sqlite3_finalize(versionStatement);
-
-    constexpr const char* kResolveSql =
-        "SELECT p.plugin_id "
-        "FROM plugin_info AS p "
-        "JOIN model_info AS m ON m.plugin_id = p.plugin_id "
-        "WHERE p.type = 'model' AND p.enabled = 1 "
-        "AND p.name = ?1 AND p.version = ?2 "
-        "AND m.function_type = ?3 AND m.theory = ?4 "
-        "AND m.institution = ?5 AND m.operating_system = ?6;";
-
-    sqlite3_stmt* resolveStatement = nullptr;
-    if (sqlite3_prepare_v2(database, kResolveSql, -1, &resolveStatement, nullptr) != SQLITE_OK) {
-        result.message = "插件数据库 Schema 不兼容";
-        sqlite3_close(database);
-        return result;
-    }
-    sqlite3_bind_text(resolveStatement, 1, name.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(resolveStatement, 2, modelVersion.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(resolveStatement, 3, functionType.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(resolveStatement, 4, theory.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(resolveStatement, 5, institution.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(resolveStatement, 6, operatingSystem.c_str(), -1, SQLITE_TRANSIENT);
-
-    const int stepResult = sqlite3_step(resolveStatement);
-    if (stepResult == SQLITE_ROW) {
-        result.resolved = true;
-        result.pluginId = sqlite3_column_int64(resolveStatement, 0);
-        sqlite3_finalize(resolveStatement);
-        sqlite3_close(database);
-        return result;
-    }
-    sqlite3_finalize(resolveStatement);
-
-    // 全字段匹配失败，进行诊断
     constexpr const char* kCandidateSql =
-        "SELECT p.enabled, p.version, m.function_type, m.theory, m.institution, m.operating_system "
-        "FROM plugin_info AS p "
-        "JOIN model_info AS m ON m.plugin_id = p.plugin_id "
-        "WHERE p.type = 'model' AND p.name = ?1 "
-        "ORDER BY p.plugin_id;";
-
-    sqlite3_stmt* candidateStatement = nullptr;
-    if (sqlite3_prepare_v2(database, kCandidateSql, -1, &candidateStatement, nullptr) != SQLITE_OK) {
-        result.message = "插件数据库诊断查询准备失败";
+        "SELECT package_version FROM plugin "
+        "WHERE plugin_type='model' AND name=? ORDER BY plugin_id;";
+    sqlite3_stmt* statement = nullptr;
+    if (sqlite3_prepare_v2(database, kCandidateSql, -1, &statement, nullptr) != SQLITE_OK) {
+        const std::string errorMessage = sqlite3_errmsg(database);
         sqlite3_close(database);
+        result.message = "插件数据库版本诊断失败: " + errorMessage;
         return result;
     }
-    sqlite3_bind_text(candidateStatement, 1, name.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 1, name.c_str(), -1, SQLITE_TRANSIENT);
 
-    struct Candidate
-    {
-        bool enabled = false;
-        std::string version;
-        std::string functionType;
-        std::string theory;
-        std::string institution;
-        std::string operatingSystem;
-    };
-    std::vector<Candidate> candidates;
-    while (sqlite3_step(candidateStatement) == SQLITE_ROW) {
-        Candidate candidate;
-        candidate.enabled = sqlite3_column_int(candidateStatement, 0) == 1;
-        const auto* versionText = sqlite3_column_text(candidateStatement, 1);
-        candidate.version = versionText ? reinterpret_cast<const char*>(versionText) : "";
-        const auto* functionTypeText = sqlite3_column_text(candidateStatement, 2);
-        candidate.functionType = functionTypeText ? reinterpret_cast<const char*>(functionTypeText) : "";
-        const auto* theoryText = sqlite3_column_text(candidateStatement, 3);
-        candidate.theory = theoryText ? reinterpret_cast<const char*>(theoryText) : "";
-        const auto* institutionText = sqlite3_column_text(candidateStatement, 4);
-        candidate.institution = institutionText ? reinterpret_cast<const char*>(institutionText) : "";
-        const auto* osText = sqlite3_column_text(candidateStatement, 5);
-        candidate.operatingSystem = osText ? reinterpret_cast<const char*>(osText) : "";
-        candidates.push_back(std::move(candidate));
-    }
-    sqlite3_finalize(candidateStatement);
-    sqlite3_close(database);
-
-    if (candidates.empty()) {
+    const int stepResult = sqlite3_step(statement);
+    if (stepResult == SQLITE_DONE) {
+        sqlite3_finalize(statement);
+        sqlite3_close(database);
         result.message = "模型名称未登记: name=" + name;
         return result;
     }
-
-    const Candidate* selected = &candidates.front();
-    for (const auto& candidate : candidates) {
-        if (candidate.version == modelVersion) {
-            selected = &candidate;
-            break;
-        }
-    }
-
-    auto addDiff = [&result](const char* field, const std::string& actual, const std::string& baseline) {
-        if (actual != baseline) {
-            result.differences.push_back(VerifyFieldDifference{field, actual, baseline});
-        }
-    };
-    addDiff("model_version", modelVersion, selected->version);
-    addDiff("function_type", functionType, selected->functionType);
-    addDiff("theory", theory, selected->theory);
-    addDiff("institution", institution, selected->institution);
-    addDiff("operating_system", operatingSystem, selected->operatingSystem);
-
-    if (!selected->enabled) {
-        result.message = "模型已禁用: name=" + name + " model_version=" + selected->version;
+    if (stepResult != SQLITE_ROW) {
+        const std::string errorMessage = sqlite3_errmsg(database);
+        sqlite3_finalize(statement);
+        sqlite3_close(database);
+        result.message = "插件数据库版本诊断失败: " + errorMessage;
         return result;
     }
 
-    result.message = "模型字段与数据库基线不一致: name=" + name;
+    const auto* versionText = sqlite3_column_text(statement, 0);
+    const std::string baselineVersion =
+        versionText == nullptr ? "" : reinterpret_cast<const char*>(versionText);
+    sqlite3_finalize(statement);
+    sqlite3_close(database);
+
+    result.differences.push_back(
+        VerifyFieldDifference{"model_version", modelVersion, baselineVersion});
+    result.message = "模型版本未登记: name=" + name + " model_version=" + modelVersion;
     return result;
 }
 
@@ -295,13 +239,22 @@ VerifyResult RunVerifyDiagnostics(const std::string& modelDir, const std::string
  */
 int RunVerify(const std::string& modelDirectory, const std::string& databasePath)
 {
-    const VerifyResult verifyResult = RunVerifyDiagnostics(modelDirectory, databasePath);
-    if (verifyResult.resolved) {
+    dcp::plugin::PluginIdentityResolver resolver(databasePath);
+    std::string packageError;
+    auto executor = dcp::plugin::ModelExecutor::Load(modelDirectory, &resolver, packageError);
+    if (executor != nullptr) {
+        const std::int64_t pluginId = executor->Descriptor().identity.pluginId;
         fprintf(stdout, "model_dir=%s\n", modelDirectory.c_str());
-        fprintf(stdout, "plugin_id=%lld\n", static_cast<long long>(verifyResult.pluginId));
-        fprintf(stdout, "route_key=model/%lld\n", static_cast<long long>(verifyResult.pluginId));
+        fprintf(stdout, "plugin_id=%lld\n", static_cast<long long>(pluginId));
+        fprintf(stdout, "route_key=model/%lld\n", static_cast<long long>(pluginId));
         fflush(stdout);
         return 0;
+    }
+
+    VerifyResult verifyResult = RunVerifyDiagnostics(modelDirectory, databasePath);
+    if (verifyResult.resolved) {
+        verifyResult.resolved = false;
+        verifyResult.message = "模型包校验失败: " + packageError;
     }
 
     fprintf(stdout, "model_dir=%s\n", modelDirectory.c_str());
@@ -322,8 +275,10 @@ int RunVerify(const std::string& modelDirectory, const std::string& databasePath
 int main(int argc, char* argv[])
 {
     gflags::SetUsageMessage(
-        "dcp_model_host --model_dir <dir> [--plugin_db <path>] [--rpc <fixed-endpoint>] "
-        "[--register_to <worker>] [--advertise <fixed-endpoint>] [--input <json>] [--verify]");
+        "dcp_model_host --config=<instance.yaml> [--verify]，或 "
+        "--model_dir <dir> [--plugin_db <path>] [--rpc <fixed-endpoint>] "
+        "[--register_to <worker>] [--advertise <fixed-endpoint>] "
+        "[--input <json>] [--verify]");
     gflags::ParseCommandLineFlags(&argc, &argv, true);
 
     spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] [%P-%t] [%s:%# %!] %v");
@@ -384,11 +339,15 @@ int main(int argc, char* argv[])
     }
     if (processConfig.listenEndpoint.empty()) {
         if (!FLAGS_register_to.empty()) {
-            ERRLOG("使用 --register_to 时必须同时通过 --rpc/--http 或 plugin.listen_endpoint 配置服务监听");
+            ERRLOG(
+                "使用 --register_to 时必须同时通过 --rpc/--http "
+                "或 plugin.listen_endpoint 配置服务监听");
             return 1;
         }
         if (!FLAGS_advertise.empty()) {
-            ERRLOG("使用 --advertise 时必须同时通过 --rpc/--http 或 plugin.listen_endpoint 配置服务监听");
+            ERRLOG(
+                "使用 --advertise 时必须同时通过 --rpc/--http "
+                "或 plugin.listen_endpoint 配置服务监听");
             return 1;
         }
         // 无服务监听时走一次性加载路径，不能被全局 Plugin 注册默认值误判为服务模式。
@@ -438,7 +397,9 @@ int main(int argc, char* argv[])
                 fflush(stdout);
             }
         } else {
-            INFOLOG("模型加载成功，未选择服务、校验或执行模式: model=%s", executor->ModelName().c_str());
+            INFOLOG(
+                "模型加载成功，未选择服务、校验或执行模式: model=%s",
+                executor->ModelName().c_str());
         }
         return finish(0);
     }

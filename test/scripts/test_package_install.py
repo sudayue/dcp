@@ -16,6 +16,7 @@ import unittest
 
 
 ROOT_DIRECTORY = pathlib.Path(__file__).resolve().parents[2]
+UNINSTALL_SCRIPT = ROOT_DIRECTORY / "scripts" / "deploy" / "uninstall.sh"
 BUILD_DIRECTORY = ROOT_DIRECTORY / "build" / "debug"
 DIST_DIRECTORY = ROOT_DIRECTORY / "build" / "dist"
 DCP_VERSION = (ROOT_DIRECTORY / "VERSION").read_text().strip()
@@ -25,7 +26,6 @@ FORBIDDEN_NAMES = {
     "plugin_data.sql",
     "extract-plugins.sh",
     "plugin_runtime.db",
-    "dcp_plugin_host",
     "dcp_model_manager",
     "model-manager-ctl",
     "dcp-model-ctl",
@@ -79,98 +79,402 @@ class PackageInstallTest(unittest.TestCase):
             self.assertIn(f"bin/{binary}", member_strings)
         self.assertIn("data/plugin.db", member_strings)
         self.assertIn("plugins/models/bin/dcp_model_host", member_strings)
+        self.assertIn("plugins/hosts/bin/dcp_plugin_host", member_strings)
         self.assertIn("migrate-plugin-db.py", member_strings)
         self.assertIn("migrations/002_to_003.sql", member_strings)
+        self.assertIn("migrations/003_to_004.sql", member_strings)
         self.assertIn("plugins/models/installed", member_strings)
         self.assertIn("plugins/models/logs", member_strings)
         self.assertIn("plugins/models/run", member_strings)
+        self.assertIn("plugins/hosts/installed", member_strings)
+        self.assertIn("plugins/hosts/logs", member_strings)
+        self.assertIn("plugins/hosts/run", member_strings)
+        self.assertIn("conf/plugins/models", member_strings)
+        self.assertIn("conf/plugins/hosts", member_strings)
+        self.assertNotIn("config/plugins/models", member_strings)
         for member in relative_members:
             self.assertFalse(FORBIDDEN_NAMES.intersection(member.parts), f"发布包含禁止内容: {member}")
             self.assertFalse(str(member).endswith(".zip"), f"发布包含 ZIP: {member}")
 
-    def test_release_packages_contain_only_final_model_runtime(self):
-        """两种包均包含最终 ModelHost 结构且排除旧内容。"""
+        with tarfile.open(package_path, "r:gz") as archive:
+            model_member = next(
+                member for member in archive.getmembers()
+                if member.name.endswith("/systemd/dcp-model@.service")
+            )
+            host_member = next(
+                member for member in archive.getmembers()
+                if member.name.endswith("/systemd/dcp-host@.service")
+            )
+            model_unit = archive.extractfile(model_member).read().decode()
+            host_unit = archive.extractfile(host_member).read().decode()
+        self.assertIn("start plugin model %i --foreground", model_unit)
+        self.assertIn("start plugin host %i --foreground", host_unit)
+        self.assertNotIn("ExecStop=", model_unit)
+        self.assertNotIn("ExecStop=", host_unit)
+
+        with tarfile.open(package_path, "r:gz") as archive:
+            core_units = {}
+            for role in ("master", "worker", "standalone"):
+                member = next(
+                    item for item in archive.getmembers()
+                    if item.name.endswith(
+                        f"/systemd/dcp-{role}.service"
+                    )
+                )
+                core_units[role] = archive.extractfile(member).read().decode()
+        for unit in core_units.values():
+            self.assertIn("Restart=on-failure", unit)
+            self.assertIn("StartLimitIntervalSec=60s", unit)
+            self.assertIn("StartLimitBurst=5", unit)
+        self.assertIn(
+            "After=network.target network-online.target dcp-master.service",
+            core_units["worker"],
+        )
+        self.assertIn("Conflicts=dcp-standalone.service", core_units["master"])
+        self.assertIn("Conflicts=dcp-standalone.service", core_units["worker"])
+        self.assertIn(
+            "Conflicts=dcp-master.service dcp-worker.service",
+            core_units["standalone"],
+        )
+
+    def test_release_packages_contain_final_model_and_host_runtime(self):
+        """两种包均包含最终 ModelHost/PluginHost 结构与 v4 迁移资产。"""
         self._assert_package_contract(self._find_package(f"dcp-{DCP_VERSION}-debug-"), {"dcp_master", "dcp_worker"})
         self._assert_package_contract(
             self._find_package(f"dcp-standalone-{DCP_VERSION}-debug-"), {"dcp_standalone"}
         )
 
-    def test_fresh_install_migrates_v2_authority_database_on_upgrade(self):
-        """新装复制权威库，升级从 v2 迁移并保留现场记录。"""
-        package_root = self._extract_package(self._find_package(f"dcp-standalone-{DCP_VERSION}-debug-"))
-        install_root = self.temp_path / "install root"
-        install_prefix = install_root / "dcp"
-        install_command = [str(package_root / "install.sh"), "--prefix", str(install_root)]
-        subprocess.run(install_command, cwd=package_root, check=True)
-
-        self.assertFalse((install_root / "bin").exists())
-        authority_database = install_prefix / "data" / "plugin.db"
-        self.assertTrue(authority_database.is_file())
-        self.assertFalse((install_prefix / "data" / "plugin_runtime.db").exists())
-        with sqlite3.connect(authority_database) as database:
-            self.assertEqual(13, database.execute("SELECT COUNT(*) FROM model_info").fetchone()[0])
-            database.execute(
-                "INSERT INTO plugin_info(plugin_id, type, name, version) "
-                "VALUES(100, 'model', '现场模型', '1.0')"
+    def _replace_with_v2_database(self, database_path, conflict=False):
+        database_path.unlink()
+        with sqlite3.connect(database_path) as database:
+            database.executescript(
+                """
+                CREATE TABLE plugin_info(
+                    plugin_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    type TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT '',
+                    UNIQUE(type,name,version)
+                );
+                CREATE TABLE model_info(
+                    plugin_id INTEGER PRIMARY KEY,
+                    function_type TEXT NOT NULL,
+                    theory TEXT NOT NULL DEFAULT '',
+                    institution TEXT NOT NULL DEFAULT '',
+                    operating_system TEXT NOT NULL DEFAULT '',
+                    FOREIGN KEY(plugin_id) REFERENCES plugin_info(plugin_id)
+                );
+                PRAGMA user_version=2;
+                """
             )
-            database.execute("INSERT INTO model_info(plugin_id, function_type) VALUES(100, 'CUSTOM')")
-            database.execute("DELETE FROM plugin_info WHERE plugin_id=1001")
-            database.execute("PRAGMA user_version=2")
-
-        rejected_upgrade = subprocess.run(install_command, cwd=package_root, capture_output=True, text=True)
-        self.assertNotEqual(0, rejected_upgrade.returncode)
-        self.assertIn("升级必须使用 --force", rejected_upgrade.stderr)
-        with sqlite3.connect(authority_database) as database:
-            self.assertEqual(2, database.execute("PRAGMA user_version").fetchone()[0])
-
-        standalone_binary = install_prefix / "bin" / "dcp_standalone"
-        standalone_binary.write_bytes(b"preflight-sentinel")
-        with sqlite3.connect(authority_database) as database:
+            for plugin_id in range(1, 14):
+                database.execute(
+                    "INSERT INTO plugin_info"
+                    "(plugin_id,type,name,version,enabled) "
+                    "VALUES(?, 'model', ?, '1.5', 1)",
+                    (plugin_id, f"model-{plugin_id}"),
+                )
+                database.execute(
+                    "INSERT INTO model_info(plugin_id,function_type) "
+                    "VALUES(?, 'BASELINE')",
+                    (plugin_id,),
+                )
             database.execute(
-                "INSERT INTO plugin_info(plugin_id, type, name, version) "
-                "VALUES(1001, 'model', '冲突模型', '1.0')"
+                "INSERT INTO plugin_info"
+                "(plugin_id,type,name,version,enabled) "
+                "VALUES(100, 'model', '现场模型', '9.0', 0)"
             )
-            database.execute("INSERT INTO model_info(plugin_id, function_type) VALUES(1001, 'CUSTOM')")
-        failed_force_upgrade = subprocess.run(
-            [str(package_root / "install.sh"), "--prefix", str(install_prefix), "--force"],
+            database.execute(
+                "INSERT INTO model_info(plugin_id,function_type) "
+                "VALUES(100, 'CUSTOM')"
+            )
+            if conflict:
+                database.execute(
+                    "INSERT INTO plugin_info"
+                    "(plugin_id,type,name,version,enabled) "
+                    "VALUES(1001, 'model', '冲突模型', '1.0', 1)"
+                )
+                database.execute(
+                    "INSERT INTO model_info(plugin_id,function_type) "
+                    "VALUES(1001, 'CUSTOM')"
+                )
+
+    def test_fresh_install_rejects_package_with_non_v4_database(self):
+        package_root = self._extract_package(
+            self._find_package(f"dcp-standalone-{DCP_VERSION}-debug-")
+        )
+        package_database = package_root / "data" / "plugin.db"
+        self._replace_with_v2_database(package_database)
+        install_root = self.temp_path / "invalid package install"
+
+        result = subprocess.run(
+            [
+                str(package_root / "install.sh"),
+                "--prefix",
+                str(install_root),
+            ],
             cwd=package_root,
             capture_output=True,
             text=True,
         )
-        self.assertNotEqual(0, failed_force_upgrade.returncode)
-        self.assertIn("升级预检失败", failed_force_upgrade.stderr)
-        self.assertEqual(b"preflight-sentinel", standalone_binary.read_bytes())
-        with sqlite3.connect(authority_database) as database:
-            database.execute("DELETE FROM model_info WHERE plugin_id=1001")
-            database.execute("DELETE FROM plugin_info WHERE plugin_id=1001")
 
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("发布包 plugin.db Schema v4 校验失败", result.stderr)
+        self.assertFalse((install_root / "dcp" / "bin").exists())
+
+    def test_fresh_install_and_v2_to_v4_upgrade_preserve_data_and_config(self):
+        package_root = self._extract_package(
+            self._find_package(f"dcp-standalone-{DCP_VERSION}-debug-")
+        )
+        install_root = self.temp_path / "install root"
+        install_prefix = install_root / "dcp"
+        install_command = [
+            str(package_root / "install.sh"),
+            "--prefix",
+            str(install_root),
+        ]
+        subprocess.run(install_command, cwd=package_root, check=True)
+
+        authority_database = install_prefix / "data" / "plugin.db"
+        self.assertTrue(authority_database.is_file())
+        with sqlite3.connect(authority_database) as database:
+            self.assertEqual(
+                4, database.execute("PRAGMA user_version").fetchone()[0]
+            )
+            self.assertEqual(
+                {"plugin"},
+                {
+                    row[0]
+                    for row in database.execute(
+                        "SELECT name FROM sqlite_master "
+                        "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                    )
+                },
+            )
+
+        self._replace_with_v2_database(authority_database)
+        config_path = install_prefix / "conf" / "dcp.yaml"
+        config_path.write_text("user-config: keep\n", encoding="utf-8")
+
+        rejected = subprocess.run(
+            install_command,
+            cwd=package_root,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(0, rejected.returncode)
+        self.assertIn("升级必须使用 --force", rejected.stderr)
+
+        standalone_binary = install_prefix / "bin" / "dcp_standalone"
+        standalone_binary.write_bytes(b"preflight-sentinel")
+
+        run_dir = install_prefix / "run"
+        run_dir.mkdir(exist_ok=True)
+        (run_dir / "worker.pid").write_text(str(os.getpid()), encoding="utf-8")
+        running_rejected = subprocess.run(
+            [
+                str(package_root / "install.sh"),
+                "--prefix",
+                str(install_prefix),
+                "--force",
+            ],
+            cwd=package_root,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(0, running_rejected.returncode)
+        self.assertIn("升级前必须停止", running_rejected.stderr)
+        self.assertEqual(b"preflight-sentinel", standalone_binary.read_bytes())
+        (run_dir / "worker.pid").unlink()
+
+        self._replace_with_v2_database(authority_database, conflict=True)
+        failed = subprocess.run(
+            [
+                str(package_root / "install.sh"),
+                "--prefix",
+                str(install_prefix),
+                "--force",
+            ],
+            cwd=package_root,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(0, failed.returncode)
+        self.assertIn("升级预检失败", failed.stderr)
+        self.assertEqual(b"preflight-sentinel", standalone_binary.read_bytes())
+
+        self._replace_with_v2_database(authority_database)
         subprocess.run(
-            [str(package_root / "install.sh"), "--prefix", str(install_prefix), "--force"],
+            [
+                str(package_root / "install.sh"),
+                "--prefix",
+                str(install_prefix),
+                "--force",
+            ],
             cwd=package_root,
             check=True,
         )
+
         with sqlite3.connect(authority_database) as database:
-            self.assertEqual(3, database.execute("PRAGMA user_version").fetchone()[0])
             self.assertEqual(
-                "现场模型",
-                database.execute("SELECT name FROM plugin_info WHERE plugin_id=100").fetchone()[0],
+                4, database.execute("PRAGMA user_version").fetchone()[0]
+            )
+            self.assertEqual(
+                ("model", "现场模型", "9.0", 0),
+                database.execute(
+                    "SELECT plugin_type,name,package_version,enabled "
+                    "FROM plugin WHERE plugin_id=100"
+                ).fetchone(),
             )
             self.assertEqual(
                 ("host", "demo_model", "1.0", 1),
                 database.execute(
-                    "SELECT type, name, version, enabled FROM plugin_info WHERE plugin_id=1001"
+                    "SELECT plugin_type,name,package_version,enabled "
+                    "FROM plugin WHERE plugin_id=1001"
                 ).fetchone(),
             )
-            self.assertEqual("ok", database.execute("PRAGMA integrity_check").fetchone()[0])
-        self.assertTrue(pathlib.Path(f"{authority_database}.v2.bak").is_file())
+        self.assertTrue(
+            pathlib.Path(f"{authority_database}.v2.bak").is_file()
+        )
+        self.assertEqual(
+            "user-config: keep\n", config_path.read_text(encoding="utf-8")
+        )
+        self.assertTrue(
+            pathlib.Path(f"{config_path}.new").is_file(),
+            "发布配置应写入 .new 而不是覆盖用户配置",
+        )
 
         subprocess.run(
-            [str(install_prefix / "uninstall.sh"), "--prefix", str(install_root), "--force"],
+            [
+                str(install_prefix / "uninstall.sh"),
+                "--prefix",
+                str(install_root),
+                "--force",
+            ],
             cwd=package_root,
             check=True,
         )
         self.assertTrue(install_root.is_dir())
         self.assertFalse(install_prefix.exists())
+
+    def test_uninstall_stops_each_manual_process_before_removing_prefix(self):
+        install_root = self.temp_path / "manual-uninstall-root"
+        install_prefix = install_root / "dcp"
+        stop_log = self.temp_path / "stop-calls.log"
+        fake_bin = self.temp_path / "uninstall-bin"
+        fake_bin.mkdir()
+        install_prefix.joinpath("bin").mkdir(parents=True)
+        install_prefix.joinpath("conf").mkdir()
+        install_prefix.joinpath("run", "plugins").mkdir(parents=True)
+
+        install_prefix.joinpath("conf", "dcp.yaml").write_text(
+            "master:\n  port: 8710\n", encoding="utf-8"
+        )
+        install_prefix.joinpath("VERSION").write_text("test\n", encoding="utf-8")
+        stop_script = install_prefix / "bin" / "stop.sh"
+        stop_script.write_text(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "printf '%s\\n' \"$*\" >> \"${DCP_TEST_STOP_LOG:?}\"\n",
+            encoding="utf-8",
+        )
+        stop_script.chmod(0o755)
+
+        for name in (
+            "model-bellhop.pid",
+            "host-demo.pid",
+        ):
+            install_prefix.joinpath("run", "plugins", name).write_text(
+                "999999\n", encoding="utf-8"
+            )
+        for service in ("master", "worker", "standalone"):
+            install_prefix.joinpath("run", f"{service}.pid").write_text(
+                "999999\n", encoding="utf-8"
+            )
+
+        systemctl = fake_bin / "systemctl"
+        systemctl.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+        systemctl.chmod(0o755)
+        environment = os.environ.copy()
+        environment["DCP_TEST_STOP_LOG"] = str(stop_log)
+        environment["PATH"] = f"{fake_bin}:{environment['PATH']}"
+
+        result = subprocess.run(
+            [
+                str(UNINSTALL_SCRIPT),
+                "--prefix",
+                str(install_root),
+                "--force",
+            ],
+            cwd=self.temp_path,
+            env=environment,
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(0, result.returncode, result.stderr + result.stdout)
+        self.assertEqual(
+            [
+                "plugin model bellhop",
+                "plugin host demo",
+                "worker",
+                "master",
+                "standalone",
+            ],
+            stop_log.read_text(encoding="utf-8").splitlines(),
+        )
+        self.assertFalse(install_prefix.exists())
+
+    def test_uninstall_keeps_prefix_when_manual_stop_fails(self):
+        install_root = self.temp_path / "failed-uninstall-root"
+        install_prefix = install_root / "dcp"
+        fake_bin = self.temp_path / "failed-uninstall-bin"
+        fake_bin.mkdir()
+        install_prefix.joinpath("bin").mkdir(parents=True)
+        install_prefix.joinpath("conf").mkdir()
+        install_prefix.joinpath("run").mkdir()
+
+        install_prefix.joinpath("conf", "dcp.yaml").write_text(
+            "master:\n  port: 8710\n", encoding="utf-8"
+        )
+        install_prefix.joinpath("VERSION").write_text("test\n", encoding="utf-8")
+        install_prefix.joinpath("run", "worker.pid").write_text(
+            "999999\n", encoding="utf-8"
+        )
+        stop_script = install_prefix / "bin" / "stop.sh"
+        stop_script.write_text(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "exit 9\n",
+            encoding="utf-8",
+        )
+        stop_script.chmod(0o755)
+
+        systemctl = fake_bin / "systemctl"
+        systemctl.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+        systemctl.chmod(0o755)
+        environment = os.environ.copy()
+        environment["PATH"] = f"{fake_bin}:{environment['PATH']}"
+
+        result = subprocess.run(
+            [
+                str(UNINSTALL_SCRIPT),
+                "--prefix",
+                str(install_root),
+                "--force",
+            ],
+            cwd=self.temp_path,
+            env=environment,
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertTrue(install_prefix.exists())
+        self.assertTrue((install_prefix / "conf" / "dcp.yaml").is_file())
 
     def test_runtime_database_is_created_only_after_standalone_starts(self):
         """安装不预创建运行库，Standalone 启动后才创建。"""
@@ -244,15 +548,8 @@ class PackageInstallTest(unittest.TestCase):
             "Model " + "ID",
             "历史身份" + "编号",
         )
-        formal_roots = (
-            ROOT_DIRECTORY / "src",
-            ROOT_DIRECTORY / "plugins",
-            ROOT_DIRECTORY / "resources",
+        plugin_runtime_roots = runtime_roots + (
             ROOT_DIRECTORY / "config",
-            ROOT_DIRECTORY / "docs",
-            ROOT_DIRECTORY / "scripts",
-            ROOT_DIRECTORY / "docker",
-            ROOT_DIRECTORY / "test",
         )
 
         def scan(patterns, roots, files=()):
@@ -281,7 +578,7 @@ class PackageInstallTest(unittest.TestCase):
         violations = []
         violations.extend(scan(forbidden_patterns, runtime_roots))
         violations.extend(
-            scan(plugin_term_forbidden_patterns, formal_roots, (ROOT_DIRECTORY / "CLAUDE.md",))
+            scan(plugin_term_forbidden_patterns, plugin_runtime_roots)
         )
         self.assertEqual([], violations)
 

@@ -36,17 +36,15 @@ protected:
         sqlite3* database = nullptr;
         ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
         const char* schema =
-            "CREATE TABLE plugin_info("
-            "plugin_id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);"
-            "CREATE TABLE model_info("
-            "plugin_id INTEGER PRIMARY KEY,function_type TEXT,theory TEXT,institution TEXT,operating_system TEXT);"
-            "PRAGMA user_version=3;";
+            "CREATE TABLE plugin("
+            "plugin_id INTEGER PRIMARY KEY,plugin_type TEXT,name TEXT,"
+            "package_version TEXT,enabled INTEGER);"
+            "PRAGMA user_version=4;";
         ASSERT_EQ(SQLITE_OK, sqlite3_exec(database, schema, nullptr, nullptr, nullptr));
         sqlite3_exec(database,
-                     "INSERT INTO plugin_info VALUES(7,'model','test_model','1.5',1);"
-                     "INSERT INTO plugin_info VALUES(8,'host','test_host','2.0',1);"
-                     "INSERT INTO plugin_info VALUES(9,'model','disabled_model','1.0',0);"
-                     "INSERT INTO model_info VALUES(7,'PROPOGATION','RAYS','研究所','KYLIN');",
+                     "INSERT INTO plugin VALUES(7,'model','test_model','1.5',1);"
+                     "INSERT INTO plugin VALUES(8,'host','test_host','2.0',1);"
+                     "INSERT INTO plugin VALUES(9,'model','disabled_model','1.0',0);",
                      nullptr, nullptr, nullptr);
         sqlite3_close(database);
     }
@@ -122,11 +120,25 @@ TEST_F(PluginIdentityResolverTest, ReturnsNotFoundForWrongKind)
     EXPECT_EQ(result.status, IdentityResolveStatus::kNotFound);
 }
 
+TEST_F(PluginIdentityResolverTest, RejectsSchemaV3Database)
+{
+    sqlite3* database = nullptr;
+    ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
+    ASSERT_EQ(SQLITE_OK, sqlite3_exec(database, "PRAGMA user_version=3;", nullptr, nullptr, nullptr));
+    sqlite3_close(database);
+
+    PluginIdentityResolver resolver(m_dbPath);
+    const auto result = resolver.Resolve(PluginKind::kModel, "test_model", "1.5");
+
+    EXPECT_EQ(IdentityResolveStatus::kDatabaseError, result.status);
+    EXPECT_NE(std::string::npos, result.message.find("期望 4"));
+}
+
 TEST_F(PluginIdentityResolverTest, PreservesPluginIdBeyondInt32Range)
 {
     sqlite3* database = nullptr;
     ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
-    sqlite3_exec(database, "INSERT INTO plugin_info VALUES(2147483648,'model','big_model','1.0',1);", nullptr,
+    sqlite3_exec(database, "INSERT INTO plugin VALUES(2147483648,'model','big_model','1.0',1);", nullptr,
                  nullptr, nullptr);
     sqlite3_close(database);
 

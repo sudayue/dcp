@@ -39,32 +39,19 @@ protected:
         ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
         sqlite3_exec(database, "PRAGMA foreign_keys = ON;", nullptr, nullptr, nullptr);
         sqlite3_exec(database,
-                     "CREATE TABLE plugin_info ("
-                     "  plugin_id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (plugin_id > 0),"
-                     "  type TEXT NOT NULL CHECK (type IN ('model', 'host')),"
-                     "  name TEXT NOT NULL CHECK (length(trim(name)) > 0),"
-                     "  version TEXT NOT NULL CHECK (length(trim(version)) > 0),"
-                     "  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),"
-                     "  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),"
-                     "  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),"
-                     "  UNIQUE (type, name, version)"
-                     ");",
+                     "CREATE TABLE plugin ("
+                     "  plugin_id INTEGER PRIMARY KEY CHECK (plugin_id > 0),"
+                     "  plugin_type TEXT NOT NULL CHECK (plugin_type IN ('model', 'host')),"
+                     "  name TEXT NOT NULL CHECK (length(name) > 0 AND name = trim(name)),"
+                     "  package_version TEXT NOT NULL "
+                     "    CHECK (length(package_version) > 0 AND package_version = trim(package_version)),"
+                     "  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),"
+                     "  UNIQUE (plugin_type, name, package_version)"
+                     ");"
+                     "INSERT INTO plugin(plugin_id, plugin_type, name, package_version, enabled) "
+                     "VALUES (1001, 'host', 'demo_model', '1.0', 1);"
+                     "PRAGMA user_version = 4;",
                      nullptr, nullptr, nullptr);
-        sqlite3_exec(database,
-                     "CREATE TABLE model_info ("
-                     "  plugin_id INTEGER PRIMARY KEY,"
-                     "  function_type TEXT NOT NULL CHECK (length(trim(function_type)) > 0),"
-                     "  theory TEXT NOT NULL DEFAULT '',"
-                     "  institution TEXT NOT NULL DEFAULT '',"
-                     "  operating_system TEXT NOT NULL DEFAULT '',"
-                     "  FOREIGN KEY (plugin_id) REFERENCES plugin_info(plugin_id) ON DELETE CASCADE"
-                     ");",
-                     nullptr, nullptr, nullptr);
-        sqlite3_exec(database,
-                     "INSERT INTO plugin_info(plugin_id, type, name, version, enabled) "
-                     "VALUES (1001, 'host', 'demo_model', '1.0', 1);",
-                     nullptr, nullptr, nullptr);
-        sqlite3_exec(database, "PRAGMA user_version = 3;", nullptr, nullptr, nullptr);
         sqlite3_close(database);
     }
 
@@ -105,7 +92,7 @@ TEST_F(HostExecutorTest, LoadFailsForUnknownHost)
     sqlite3* database = nullptr;
     ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
     sqlite3_exec(database,
-                 "DELETE FROM plugin_info WHERE name = 'demo_model';", nullptr, nullptr, nullptr);
+                 "DELETE FROM plugin WHERE name = 'demo_model';", nullptr, nullptr, nullptr);
     sqlite3_close(database);
 
     PluginIdentityResolver resolver(m_dbPath.string());

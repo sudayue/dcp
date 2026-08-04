@@ -174,14 +174,12 @@ JSON
 import sqlite3
 import sys
 database = sqlite3.connect(sys.argv[1])
-database.executescript("""CREATE TABLE plugin_info(
-    plugin_id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);
-CREATE TABLE model_info(
-    plugin_id INTEGER PRIMARY KEY,function_type TEXT,theory TEXT,institution TEXT,operating_system TEXT);
-PRAGMA user_version=3;
-INSERT INTO plugin_info VALUES(7,'model','known_model','1.5',1);
-INSERT INTO plugin_info VALUES(1001,'host','demo_model','1.0',1);
-INSERT INTO model_info VALUES(7,'PROPOGATION','RAYS','研究所','KYLIN');""")
+database.executescript("""CREATE TABLE plugin(
+    plugin_id INTEGER PRIMARY KEY,plugin_type TEXT,name TEXT,
+    package_version TEXT,enabled INTEGER);
+PRAGMA user_version=4;
+INSERT INTO plugin VALUES(7,'model','known_model','1.5',1);
+INSERT INTO plugin VALUES(1001,'host','demo_model','1.0',1);""")
 database.close()
 PY
 }

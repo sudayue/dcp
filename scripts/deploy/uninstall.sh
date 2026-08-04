@@ -48,6 +48,75 @@ warn() {
     echo "警告: $*" >&2
 }
 
+
+stop_systemd_service() {
+    local unit="$1"
+    if systemctl is-active --quiet "${unit}" 2>/dev/null; then
+        systemctl stop "${unit}" || die "无法停止 systemd 服务: ${unit}"
+    fi
+    systemctl disable "${unit}" 2>/dev/null || true
+}
+
+stop_systemd_processes() {
+    command -v systemctl >/dev/null 2>&1 || return 0
+
+    echo "停止 systemd 服务..."
+    local unit
+    while IFS= read -r unit; do
+        [[ -n "${unit}" ]] || continue
+        stop_systemd_service "${unit}"
+    done < <(
+        systemctl list-units \
+            --type=service \
+            --all \
+            --no-legend \
+            --plain \
+            'dcp-model@*.service' \
+            'dcp-host@*.service' 2>/dev/null |
+            awk '{print $1}'
+    )
+
+    for unit in dcp-worker.service dcp-master.service dcp-standalone.service; do
+        stop_systemd_service "${unit}"
+    done
+
+    for unit in dcp-master dcp-worker dcp-standalone; do
+        rm -f "/etc/systemd/system/${unit}.service" 2>/dev/null || true
+    done
+    for unit in "dcp-model@" "dcp-host@"; do
+        rm -f "/etc/systemd/system/${unit}.service" 2>/dev/null || true
+    done
+    systemctl daemon-reload 2>/dev/null || true
+}
+
+stop_manual_processes() {
+    local stop_script="${PREFIX}/bin/stop.sh"
+    [[ -x "${stop_script}" ]] || return 0
+
+    echo "停止 DCP 进程..."
+    local pid_file
+    local name
+    shopt -s nullglob
+    for pid_file in "${PREFIX}"/run/plugins/model-*.pid; do
+        name="$(basename "${pid_file}")"
+        name="${name#model-}"
+        name="${name%.pid}"
+        "${stop_script}" plugin model "${name}"
+    done
+    for pid_file in "${PREFIX}"/run/plugins/host-*.pid; do
+        name="$(basename "${pid_file}")"
+        name="${name#host-}"
+        name="${name%.pid}"
+        "${stop_script}" plugin host "${name}"
+    done
+    shopt -u nullglob
+
+    # Worker 先于 Master 停止；Standalone 与分布式模式互斥，但保持幂等处理。
+    for name in worker master standalone; do
+        "${stop_script}" "${name}"
+    done
+}
+
 # ---------------------------------------------------------------------------
 # 自检测安装前缀
 # ---------------------------------------------------------------------------
@@ -109,24 +178,9 @@ uninstall() {
     echo ""
 
     # === 停止服务 ===
-    if command -v systemctl &>/dev/null; then
-        echo "停止 systemd 服务..."
-        for unit in dcp-master dcp-worker dcp-standalone; do
-            systemctl stop "${unit}.service" 2>/dev/null || true
-            systemctl disable "${unit}.service" 2>/dev/null || true
-            rm -f "/etc/systemd/system/${unit}.service" 2>/dev/null || true
-        done
-        # 模板单元（插件实例）
-        for unit in "dcp-model@" "dcp-host@"; do
-            rm -f "/etc/systemd/system/${unit}.service" 2>/dev/null || true
-        done
-        systemctl daemon-reload 2>/dev/null || true
-    fi
-
-    if [[ -x "${PREFIX}/bin/stop.sh" ]]; then
-        echo "停止 DCP 进程..."
-        "${PREFIX}/bin/stop.sh" 2>/dev/null || true
-    fi
+    # 先停止已知 systemd 实例，再按 PID 文件处理手工进程；任一精确停止失败都中止卸载。
+    stop_systemd_processes
+    stop_manual_processes
 
     # === 确认 ===
     if [[ "${FORCE}" != "true" ]]; then

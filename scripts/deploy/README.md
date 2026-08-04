@@ -1,145 +1,142 @@
-# scripts/deploy/ — DCP 部署脚本
+# DCP 部署合同
 
-本目录包含 DCP 安装、卸载、启停及 systemd 服务化所需的全部脚本和单元文件。
+## 目录
 
-## 文件清单
+```text
+<PREFIX>/
+├── bin/                         # 核心进程、dcpctl、start.sh、stop.sh
+├── conf/
+│   ├── dcp.yaml                 # 共享进程配置
+│   ├── dcp.env                  # DCP_PROCESS_MANAGER
+│   └── plugins/
+│       ├── models/<name>.yaml   # Model 实例配置
+│       └── hosts/<name>.yaml    # Host 实例配置
+├── data/
+│   ├── plugin.db                # Schema v4 静态身份权威库
+│   └── plugin_runtime.db        # Master/Standalone 单向运维投影
+├── plugins/
+│   ├── models/{bin,installed}
+│   └── hosts/{bin,installed}
+├── run/                         # manual 模式 PID 文件
+├── logs/
+└── systemd/
+```
 
-| 文件 | 类型 | 说明 |
-|---|---|---|
-| `dcpctl` | 脚本 | 统一运维入口（薄封装，委托 start.sh/stop.sh） |
-| `install.sh` | 脚本 | 安装脚本，支持从构建树或发布包安装 |
-| `uninstall.sh` | 脚本 | 卸载脚本，安全检查后删除安装目录 |
-| `start.sh` | 脚本 | 启动脚本（写 PID 文件，不含 supervisor 循环） |
-| `stop.sh` | 脚本 | 停止脚本（纯 PID 文件策略，SIGTERM → SIGKILL） |
-| `systemd/` | 目录 | systemd 服务单元文件 |
+`plugin.db` 只有静态身份；当前 Worker、Plugin、PID 和 ready 状态只来自
+`plugin_runtime.db`。部署脚本不得把运行状态写回 `plugin.db`。
+默认运行投影路径为 `<PREFIX>/data/plugin_runtime.db`；自定义路径时应在
+`conf/dcp.env` 中同步设置 `DCP_RUNTIME_DB=<absolute-path>`，供 `dcpctl` 只读查询。
 
----
+## Plugin 实例配置
 
-## 快速使用
+```yaml
+plugin:
+  package_dir: plugins/models/installed/bellhop
+  listen_endpoint: 0.0.0.0:8721
+  advertise_endpoint: 127.0.0.1:8721
+  worker_endpoint: 127.0.0.1:8720
+  db_path: data/plugin.db
+  protocol_version: 3
+```
 
-### 安装
+Shell 只根据类型和实例名定位这份 YAML，并将 `--config=<path>` 原样交给
+ModelHost/PluginHost。进程字段、插件名称、版本、`plugin_id`、动态库和 ABI
+全部由 C++ 配置、包解析与 `PluginIdentityResolver` 负责；运行期不扫描端口，
+也不修改实例配置。
+
+## 进程后端
+
+`conf/dcp.env`：
 
 ```bash
-# 从构建树安装（开发机）
-./scripts/deploy/install.sh --build-type debug --prefix /opt
-# 实际安装目录为 /opt/dcp
-
-# 从发布包安装（推荐）
-cd dcp-standalone-*/ && ./install.sh --prefix /opt
+DCP_PROCESS_MANAGER=manual
 ```
 
-### dcpctl 命令
+可取：
+
+- `manual`：`start.sh/stop.sh` 使用纯数字 PID 文件和 `/proc/<pid>/exe` 精确校验；
+- `systemd`：`dcpctl` 调用正式 unit，unit 通过 `--foreground` 直接 exec 二进制。
+
+systemd 是生产 supervisor；脚本没有重启循环和健康探测。
+
+卸载会先停止已加载的 Model/Host systemd 实例，再枚举 typed Plugin PID 文件，
+按 Plugin、Worker、Master、Standalone 的顺序精确停服。任何精确停止失败都会中止卸载，
+不会继续删除安装目录。
+
+## 常用命令
 
 ```bash
-dcpctl start master|worker|standalone    # 启动服务
-dcpctl stop master|worker|standalone     # 停止服务
-dcpctl restart master|worker|standalone  # 重启服务
-dcpctl start plugin <name>               # 启动插件
-dcpctl stop plugin <name>                # 停止插件
-dcpctl restart plugin <name>             # 重启插件
-dcpctl plugin verify <name>              # 验证插件配置
-dcpctl status                            # 查看所有状态
-dcpctl status plugins                    # 查看插件状态
-dcpctl status workers                    # 查看 Worker 状态
-dcpctl status --format=json              # JSON 格式输出
+dcpctl start standalone
+dcpctl start master
+dcpctl start worker
+
+dcpctl start plugin model bellhop
+dcpctl stop plugin model bellhop
+dcpctl plugin verify model bellhop
+
+dcpctl status
+dcpctl status plugins
+dcpctl status --format=json
 ```
 
-### systemd 服务化（生产环境推荐）
+Model 与 Host 可以使用相同实例名。名称有歧义时必须显式传入 `model|host`。
 
-安装后 systemd 单元文件位于 `<prefix>/systemd/`。
+## 状态三态
+
+- `STOPPED`：没有对应的存活进程；
+- `UNKNOWN`：PID 被复用，或者进程存活但 ready/Worker/Plugin 投影不匹配；
+- `RUNNING`：进程身份正确，且 RuntimeDb 中的当前运维投影与 PID、endpoint 一致。
+
+日志不参与状态推导。
+
+## plugin.db Schema v4
+
+v4 只有一张 `plugin` 表：
+
+```text
+plugin_id
+plugin_type
+name
+package_version
+enabled
+```
+
+`plugin_id` 是外部兼容合同。迁移只支持明确版本链：
+
+```text
+v2 -> v3 -> v4
+v3 -> v4
+```
+
+手工预检：
 
 ```bash
-# 注册服务
-sudo cp /opt/dcp/systemd/dcp-standalone.service /etc/systemd/system/
-sudo systemctl daemon-reload
-
-# 开机自启
-sudo systemctl enable dcp-standalone
-
-# 启动
-sudo systemctl start dcp-standalone
-
-# 日常管理
-systemctl status dcp-standalone
-journalctl -u dcp-standalone -f
+python3 migrate-plugin-db.py \
+  --database <PREFIX>/data/plugin.db \
+  --migrations <PACKAGE>/migrations \
+  --check-only
 ```
 
-分布式模式下分别管理 master 和 worker：
+正式迁移在同目录临时副本上完成，校验后原子替换，并保存
+`plugin.db.v2.bak` 或 `plugin.db.v3.bak`。升级前必须停止所有 DCP 服务。
+
+## 安装和升级
 
 ```bash
-sudo systemctl enable --now dcp-master
-sudo systemctl enable --now dcp-worker
+./install.sh --prefix /opt --mode standalone
+./install.sh --prefix /opt --mode distributed
+
+# 已有安装升级
+./install.sh --prefix /opt --force
 ```
 
-插件使用模板单元：
+升级规则：
 
-```bash
-# 启动名为 bellhop 的 model 插件
-sudo systemctl start dcp-model@bellhop
+1. 先检查服务已停止；
+2. 在副本上演练完整迁移；
+3. 预检通过后安装程序文件；
+4. 实际迁移并保留源版本备份；
+5. 已有 `conf/dcp.yaml` 和实例配置不覆盖，新版本写为 `.new`。
 
-# 启动名为 demo 的 host 插件
-sudo systemctl start dcp-host@demo
-```
-
-### 卸载
-
-```bash
-sudo systemctl stop dcp-standalone 2>/dev/null || true
-sudo systemctl disable dcp-standalone 2>/dev/null || true
-sudo rm -f /etc/systemd/system/dcp-*.service
-sudo systemctl daemon-reload
-sudo /opt/dcp/uninstall.sh --prefix /opt --force
-```
-
----
-
-## 插件配置路径
-
-插件使用固定配置路径，不做动态端口分配：
-
-```
-config/plugins/models/<name>.yaml   # Model 插件配置
-config/plugins/hosts/<name>.yaml    # Host 插件配置
-```
-
-配置文件中包含固定的 endpoint 地址，dcpctl 从中读取端点信息用于状态展示。
-
----
-
-## 设计原则
-
-- **dcpctl 是薄封装**：不包含 Plugin 业务逻辑（不解析插件包 model_info.json / plugin.yaml，无 tar/unzip；仅读取实例配置 YAML，状态展示只读查询运行态数据库）
-- **start.sh 只负责启动**：读配置、创建目录、启动进程、写 PID 文件
-- **stop.sh 只负责停止**：读 PID、SIGTERM、等待、SIGKILL、删 PID 文件
-- **无 supervisor 循环**：进程重启由 systemd `Restart=on-failure` 负责
-- **无动态端口**：所有端点来自固定配置文件
-- **无 pgrep/pkill**：仅通过 PID 文件管理进程
-
----
-
-## systemd 服务依赖关系
-
-```
-multi-user.target
-  ├── dcp-standalone.service  (单机模式)
-  ├── dcp-master.service      (分布式)
-  ├── dcp-worker.service      (分布式, After=dcp-master)
-  ├── dcp-model@<name>.service  (Model 插件, After=dcp-worker)
-  └── dcp-host@<name>.service   (Host 插件, After=dcp-worker)
-```
-
----
-
-## 与 scripts/dev/ 的区别
-
-| | `scripts/dev/` | `scripts/deploy/` |
-|---|---|---|
-| 用途 | 开发机调试 | 生产部署 |
-| 路径解析 | 基于源码仓库 `ROOT_DIR` | 基于安装前缀（自检测） |
-| 进程管理 | 前台/手动 | systemd + PID 文件 |
-| 依赖 | 需要源码树 + build 目录 | 自包含，仅需安装目录 |
-
-## 相关文档
-
-- [docs/reference.md](../../docs/reference.md) — 完整部署指南
-- [docs/architecture.md](../../docs/architecture.md) — 系统架构
+新安装直接获得 Schema v4。`plugin_runtime.db` 不随安装包创建，由
+Master/Standalone 启动时生成。

@@ -1,17 +1,5 @@
 #!/usr/bin/env python3
-"""dcpctl status 输出格式与状态判定验证测试。
-
-验证 F10 契约：
-  * 默认列顺序 NAME TYPE ID STATUS PID WORKER ENDPOINT；
-  * STATUS 取值 RUNNING / STOPPED / UNKNOWN（PID 复用 → UNKNOWN）；
-  * --format=json 输出合法 JSON；
-  * status plugins / status workers 过滤；
-  * 插件 plugin_id 从运行态数据库解析。
-
-使用编译出的假二进制保证 /proc/<pid>/exe 可被精确校验；缺少编译器时跳过。
-
-F12 验收确认：本测试在最终验收中通过。
-"""
+"""dcpctl 手工/systemd 路由与可信三态状态测试。"""
 
 import json
 import os
@@ -20,29 +8,25 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
-import time
 import unittest
 
 
-ROOT_DIRECTORY = pathlib.Path(__file__).resolve().parents[2]
-DCPCTL_PATH = ROOT_DIRECTORY / "scripts" / "deploy" / "dcpctl"
-START_SCRIPT = ROOT_DIRECTORY / "scripts" / "deploy" / "start.sh"
-STOP_SCRIPT = ROOT_DIRECTORY / "scripts" / "deploy" / "stop.sh"
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+DCPCTL = ROOT / "scripts" / "deploy" / "dcpctl"
+START = ROOT / "scripts" / "deploy" / "start.sh"
+STOP = ROOT / "scripts" / "deploy" / "stop.sh"
 
 FAKE_SOURCE = r"""
 #include <signal.h>
 #include <unistd.h>
 int main(void) {
     signal(SIGTERM, SIG_DFL);
-    for (;;) {
-        pause();
-    }
-    return 0;
+    for (;;) pause();
 }
 """
 
 
-def _find_compiler():
+def find_compiler():
     for candidate in ("cc", "gcc", "clang"):
         path = shutil.which(candidate)
         if path:
@@ -51,210 +35,434 @@ def _find_compiler():
 
 
 class DcpctlStatusTest(unittest.TestCase):
-    """验证 dcpctl status 输出格式与状态判定符合薄化后的契约。"""
-
     @classmethod
     def setUpClass(cls):
-        compiler = _find_compiler()
+        compiler = find_compiler()
         if compiler is None:
-            raise unittest.SkipTest("缺少 C 编译器，无法构造假二进制")
-        cls._class_temp = tempfile.TemporaryDirectory(prefix="dcpctl_status_bin_")
-        source_path = pathlib.Path(cls._class_temp.name) / "fake.c"
-        source_path.write_text(FAKE_SOURCE, encoding="utf-8")
-        cls.fake_binary = pathlib.Path(cls._class_temp.name) / "fake.bin"
+            raise unittest.SkipTest("缺少 C 编译器")
+        cls.class_temp = tempfile.TemporaryDirectory(prefix="dcpctl-bin-")
+        source = pathlib.Path(cls.class_temp.name) / "fake.c"
+        source.write_text(FAKE_SOURCE, encoding="utf-8")
+        cls.fake_binary = pathlib.Path(cls.class_temp.name) / "fake.bin"
         subprocess.run(
-            [compiler, "-O0", "-o", str(cls.fake_binary), str(source_path)],
+            [compiler, "-O0", "-o", str(cls.fake_binary), str(source)],
             check=True,
             capture_output=True,
         )
 
     @classmethod
     def tearDownClass(cls):
-        if hasattr(cls, "_class_temp"):
-            cls._class_temp.cleanup()
+        cls.class_temp.cleanup()
 
     def setUp(self):
-        self.temporary_directory = tempfile.TemporaryDirectory(prefix="dcpctl_status_")
-        self.addCleanup(self.temporary_directory.cleanup)
-        self.install_root = pathlib.Path(self.temporary_directory.name) / "dcp"
-        self.bin_dir = self.install_root / "bin"
-        self.run_dir = self.install_root / "run"
-        self.conf_dir = self.install_root / "conf"
-        self.data_dir = self.install_root / "data"
-        model_bin_dir = self.install_root / "plugins" / "models" / "bin"
-        for directory in (self.bin_dir, self.run_dir, self.conf_dir, self.data_dir, model_bin_dir):
+        self.temporary = tempfile.TemporaryDirectory(prefix="dcpctl-status-")
+        self.addCleanup(self.temporary.cleanup)
+        self.prefix = pathlib.Path(self.temporary.name) / "dcp"
+        self.bin = self.prefix / "bin"
+        self.run = self.prefix / "run"
+        self.conf = self.prefix / "conf"
+        self.data = self.prefix / "data"
+        self.model_bin = self.prefix / "plugins" / "models" / "bin"
+        self.host_bin = self.prefix / "plugins" / "hosts" / "bin"
+        for directory in (
+            self.bin,
+            self.run,
+            self.conf,
+            self.data,
+            self.model_bin,
+            self.host_bin,
+        ):
             directory.mkdir(parents=True)
 
-        (self.conf_dir / "dcp.yaml").write_text(
+        (self.conf / "dcp.yaml").write_text(
             "master:\n  port: 18710\n"
             "worker:\n  endpoint: \"127.0.0.1:18720\"\n"
             "standalone:\n  port: 18999\n"
-            "plugin:\n  worker_endpoint: \"127.0.0.1:18999\"\n",
+            "plugin:\n  worker_endpoint: \"127.0.0.1:18720\"\n",
+            encoding="utf-8",
+        )
+        for kind in ("models", "hosts"):
+            (self.conf / "plugins" / kind).mkdir(parents=True)
+
+        model_package = self.prefix / "packages" / "bellhop"
+        host_package = self.prefix / "packages" / "host-demo"
+        model_package.mkdir(parents=True)
+        host_package.mkdir(parents=True)
+        (self.conf / "plugins" / "models" / "bellhop.yaml").write_text(
+            "plugin:\n"
+            "  package_dir: packages/bellhop\n"
+            "  listen_endpoint: 0.0.0.0:18721\n"
+            "  advertise_endpoint: 127.0.0.1:18721\n"
+            "  worker_endpoint: 127.0.0.1:18720\n"
+            "  db_path: data/plugin.db\n"
+            "  protocol_version: 3\n",
+            encoding="utf-8",
+        )
+        (self.conf / "plugins" / "hosts" / "host-demo.yaml").write_text(
+            "plugin:\n"
+            "  package_dir: packages/host-demo\n"
+            "  listen_endpoint: 0.0.0.0:18722\n"
+            "  advertise_endpoint: 127.0.0.1:18722\n"
+            "  worker_endpoint: 127.0.0.1:18720\n"
+            "  db_path: data/plugin.db\n"
+            "  protocol_version: 3\n",
             encoding="utf-8",
         )
 
-        # 插件实例配置（model 类型）。
-        model_cfg_dir = self.conf_dir / "plugins" / "models"
-        model_cfg_dir.mkdir(parents=True)
-        (model_cfg_dir / "bellhop.yaml").write_text(
-            "package_dir: /opt/dcp/plugins/bellhop\n"
-            "listen_endpoint: 0.0.0.0:18721\n"
-            "worker_endpoint: 127.0.0.1:18999\n",
-            encoding="utf-8",
-        )
-
-        # 假二进制。
-        for binary_name in ("dcp_standalone", "dcp_master", "dcp_worker"):
-            destination = self.bin_dir / binary_name
+        for name in ("dcp_master", "dcp_worker", "dcp_standalone"):
+            destination = self.bin / name
             shutil.copy2(self.fake_binary, destination)
             destination.chmod(0o755)
-        model_host = model_bin_dir / "dcp_model_host"
-        shutil.copy2(self.fake_binary, model_host)
-        model_host.chmod(0o755)
-
-        # plugin.db 仅需存在（假 ModelHost 不读取）。
-        (self.data_dir / "plugin.db").write_bytes(b"")
-
-        # 部署脚本。
-        for script_name, source in (
-            ("dcpctl", DCPCTL_PATH),
-            ("start.sh", START_SCRIPT),
-            ("stop.sh", STOP_SCRIPT),
+        for directory, name in (
+            (self.model_bin, "dcp_model_host"),
+            (self.host_bin, "dcp_plugin_host"),
         ):
-            destination = self.bin_dir / script_name
-            destination.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+            destination = directory / name
+            shutil.copy2(self.fake_binary, destination)
             destination.chmod(0o755)
-        self.dcpctl = self.bin_dir / "dcpctl"
 
-    # ---- 辅助 ----
+        (self.data / "plugin.db").write_bytes(b"authority")
+        for name, source in (
+            ("dcpctl", DCPCTL),
+            ("start.sh", START),
+            ("stop.sh", STOP),
+        ):
+            destination = self.bin / name
+            destination.write_text(
+                source.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            destination.chmod(0o755)
+        self.dcpctl = self.bin / "dcpctl"
 
-    def _dcpctl(self, *args):
+    def run_ctl(self, *arguments, env=None):
+        process_env = os.environ.copy()
+        process_env["DCP_PROCESS_MANAGER"] = "manual"
+        if env:
+            process_env.update(env)
         return subprocess.run(
-            [str(self.dcpctl), *args],
+            [str(self.dcpctl), *arguments],
             capture_output=True,
             text=True,
             timeout=20,
-            cwd=str(self.install_root),
+            cwd=self.prefix,
+            env=process_env,
         )
 
-    def _alive(self, pid):
-        try:
-            os.kill(pid, 0)
-            return True
-        except (ProcessLookupError, PermissionError):
-            return False
-
-    def _status_row(self, output, name):
-        """从表格输出中取指定 NAME 的数据行（按空白切分）。"""
+    def row(self, output, name, kind=None):
         for line in output.splitlines():
             fields = line.split()
             if fields and fields[0] == name:
-                return fields
+                if kind is None or fields[1] == kind:
+                    return fields
         return None
 
-    # ---- 测试 ----
+    def create_runtime(self, owner_pid, mode, ready=1):
+        path = self.data / "plugin_runtime.db"
+        with sqlite3.connect(path) as database:
+            database.executescript(
+                """
+                CREATE TABLE runtime_meta(
+                    singleton INTEGER PRIMARY KEY,
+                    owner_pid INTEGER,
+                    mode TEXT,
+                    ready INTEGER
+                );
+                CREATE TABLE worker_runtime(
+                    worker_endpoint TEXT PRIMARY KEY,
+                    status TEXT
+                );
+                CREATE TABLE plugin_runtime(
+                    rpc_endpoint TEXT PRIMARY KEY,
+                    plugin_id INTEGER,
+                    process_id INTEGER,
+                    status TEXT,
+                    worker_endpoint TEXT
+                );
+                """
+            )
+            database.execute(
+                "INSERT INTO runtime_meta VALUES(1,?,?,?)",
+                (owner_pid, mode, ready),
+            )
+        return path
 
-    def test_status_header_columns_in_order(self):
-        """默认输出表头按 NAME TYPE ID STATUS PID WORKER ENDPOINT 排列。"""
-        result = self._dcpctl("status")
-        self.assertEqual(result.returncode, 0, msg=result.stderr)
-        header = result.stdout.strip().splitlines()[0]
-        columns = header.split()
+    def add_worker_projection(self, endpoint="127.0.0.1:18720"):
+        with sqlite3.connect(self.data / "plugin_runtime.db") as database:
+            database.execute(
+                "INSERT INTO worker_runtime VALUES(?, 'ONLINE')",
+                (endpoint,),
+            )
+
+    def add_plugin_projection(
+        self,
+        pid,
+        endpoint="127.0.0.1:18721",
+        plugin_id=7,
+        status="RUNNING",
+    ):
+        with sqlite3.connect(self.data / "plugin_runtime.db") as database:
+            database.execute(
+                "INSERT INTO plugin_runtime VALUES(?,?,?,?,?)",
+                (
+                    endpoint,
+                    plugin_id,
+                    pid,
+                    status,
+                    "127.0.0.1:18720",
+                ),
+            )
+
+    @staticmethod
+    def cleanup_process(process):
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+    def cleanup_core(self, name):
+        self.run_ctl("stop", name)
+
+    def cleanup_plugin(self, kind, name):
+        self.run_ctl("stop", "plugin", kind, name)
+
+    def test_dcpctl_does_not_parse_plugin_package_fields(self):
+        script = DCPCTL.read_text(encoding="utf-8")
+        for forbidden in (
+            "read_flat_yaml",
+            "package_dir",
+            "listen_endpoint",
+            "advertise_endpoint",
+            "plugin.yaml",
+            "model_info.json",
+            "library",
+        ):
+            self.assertNotIn(forbidden, script)
+
+    def test_header_and_json_contract(self):
+        table = self.run_ctl("status")
+        self.assertEqual(0, table.returncode, table.stderr)
+        self.assertNotIn("unbound variable", table.stderr)
         self.assertEqual(
-            columns[:7],
             ["NAME", "TYPE", "ID", "STATUS", "PID", "WORKER", "ENDPOINT"],
+            table.stdout.splitlines()[0].split(),
+        )
+        json_result = self.run_ctl("status", "--format=json")
+        parsed = json.loads(json_result.stdout)
+        self.assertTrue(parsed)
+        self.assertEqual(
+            {"name", "type", "id", "status", "pid", "worker", "endpoint"},
+            set(parsed[0]),
         )
 
-    def test_status_stopped_when_not_running(self):
-        """未启动的核心服务状态为 STOPPED。"""
-        result = self._dcpctl("status")
-        self.assertEqual(result.returncode, 0, msg=result.stderr)
-        row = self._status_row(result.stdout, "master")
-        self.assertIsNotNone(row, "缺少 master 状态行")
-        self.assertEqual(row[3], "STOPPED")
+    def test_stopped_without_pid(self):
+        result = self.run_ctl("status")
+        self.assertEqual("STOPPED", self.row(result.stdout, "master")[3])
 
-    def test_status_running_after_start(self):
-        """启动后状态为 RUNNING 且显示真实 PID。"""
-        self.assertEqual(self._dcpctl("start", "master").returncode, 0)
-        self.addCleanup(self._dcpctl, "stop", "master")
+    def test_live_master_without_ready_projection_is_unknown(self):
+        self.assertEqual(0, self.run_ctl("start", "master").returncode)
+        self.addCleanup(self.cleanup_core, "master")
+        result = self.run_ctl("status")
+        self.assertEqual("UNKNOWN", self.row(result.stdout, "master")[3])
 
-        pid = int((self.run_dir / "master.pid").read_text().strip())
-        result = self._dcpctl("status")
-        row = self._status_row(result.stdout, "master")
-        self.assertIsNotNone(row)
-        self.assertEqual(row[3], "RUNNING")
-        self.assertEqual(row[4], str(pid))
+    def test_master_running_requires_matching_ready_projection(self):
+        self.assertEqual(0, self.run_ctl("start", "master").returncode)
+        self.addCleanup(self.cleanup_core, "master")
+        pid = int((self.run / "master.pid").read_text())
+        self.create_runtime(pid, "master", ready=1)
 
-    def test_status_unknown_on_pid_reuse(self):
-        """PID 文件指向 exe 不匹配的进程时状态为 UNKNOWN。"""
-        other_binary = self.bin_dir / "other_process"
-        shutil.copy2(self.fake_binary, other_binary)
-        other_binary.chmod(0o755)
-        other = subprocess.Popen([str(other_binary)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        result = self.run_ctl("status")
+        row = self.row(result.stdout, "master")
+        self.assertEqual("RUNNING", row[3])
+        self.assertEqual(str(pid), row[4])
+
+    def test_worker_running_requires_online_projection(self):
+        self.assertEqual(0, self.run_ctl("start", "master").returncode)
+        self.addCleanup(self.cleanup_core, "master")
+        master_pid = int((self.run / "master.pid").read_text())
+        self.create_runtime(master_pid, "master", ready=1)
+
+        self.assertEqual(0, self.run_ctl("start", "worker").returncode)
+        self.addCleanup(self.cleanup_core, "worker")
+        result = self.run_ctl("status", "workers")
+        self.assertEqual("UNKNOWN", self.row(result.stdout, "worker")[3])
+
+        self.add_worker_projection()
+        result = self.run_ctl("status", "workers")
+        self.assertEqual("RUNNING", self.row(result.stdout, "worker")[3])
+
+    def test_pid_reuse_is_unknown(self):
+        other = self.bin / "other"
+        shutil.copy2(self.fake_binary, other)
+        other.chmod(0o755)
+        process = subprocess.Popen([str(other)])
         try:
-            (self.run_dir / "master.pid").write_text(str(other.pid), encoding="utf-8")
-            result = self._dcpctl("status")
-            row = self._status_row(result.stdout, "master")
-            self.assertIsNotNone(row)
-            self.assertEqual(row[3], "UNKNOWN")
+            (self.run / "master.pid").write_text(str(process.pid))
+            result = self.run_ctl("status")
+            self.assertEqual("UNKNOWN", self.row(result.stdout, "master")[3])
         finally:
-            other.kill()
-            other.wait()
+            process.kill()
+            process.wait()
 
-    def test_status_json_is_valid(self):
-        """--format=json 输出合法 JSON 列表，字段齐全。"""
-        result = self._dcpctl("status", "--format=json")
-        self.assertEqual(result.returncode, 0, msg=result.stderr)
-        parsed = json.loads(result.stdout)
-        self.assertIsInstance(parsed, list)
-        self.assertTrue(parsed, "JSON 输出不应为空")
-        expected_keys = {"name", "type", "id", "status", "pid", "worker", "endpoint"}
-        for item in parsed:
-            self.assertEqual(expected_keys, set(item.keys()))
+    def test_live_plugin_without_runtime_projection_is_unknown(self):
+        result = self.run_ctl("start", "plugin", "model", "bellhop")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.addCleanup(self.cleanup_plugin, "model", "bellhop")
+        status = self.run_ctl("status", "plugins")
+        self.assertEqual(
+            "UNKNOWN", self.row(status.stdout, "bellhop", "model")[3]
+        )
 
-    def test_status_plugins_filter_shows_only_plugins(self):
-        """status plugins 仅输出插件行。"""
-        self.assertEqual(self._dcpctl("start", "plugin", "bellhop").returncode, 0)
-        self.addCleanup(self._dcpctl, "stop", "plugin", "bellhop")
+    def test_plugin_running_requires_pid_and_runtime_match(self):
+        self.assertEqual(0, self.run_ctl("start", "master").returncode)
+        self.addCleanup(self.cleanup_core, "master")
+        master_pid = int((self.run / "master.pid").read_text())
 
-        result = self._dcpctl("status", "plugins")
-        self.assertEqual(result.returncode, 0, msg=result.stderr)
-        self.assertIsNotNone(self._status_row(result.stdout, "bellhop"), "缺少插件状态行")
-        self.assertIsNone(self._status_row(result.stdout, "master"), "plugins 过滤不应包含 master")
+        self.assertEqual(
+            0,
+            self.run_ctl(
+                "start", "plugin", "model", "bellhop"
+            ).returncode,
+        )
+        self.addCleanup(self.cleanup_plugin, "model", "bellhop")
+        pid = int((self.run / "plugins" / "model-bellhop.pid").read_text())
 
-    def test_status_plugin_running_and_endpoint(self):
-        """启动插件后状态为 RUNNING，ENDPOINT 取自实例配置。"""
-        self.assertEqual(self._dcpctl("start", "plugin", "bellhop").returncode, 0)
-        self.addCleanup(self._dcpctl, "stop", "plugin", "bellhop")
+        self.create_runtime(master_pid, "master", ready=1)
+        self.add_worker_projection()
+        self.add_plugin_projection(pid)
+        status = self.run_ctl("status", "plugins")
+        row = self.row(status.stdout, "bellhop", "model")
+        self.assertEqual("RUNNING", row[3])
+        self.assertEqual("7", row[2])
+        self.assertEqual("127.0.0.1:18720", row[5])
+        self.assertEqual("127.0.0.1:18721", row[6])
 
-        result = self._dcpctl("status", "plugins")
-        row = self._status_row(result.stdout, "bellhop")
-        self.assertIsNotNone(row)
-        self.assertEqual(row[1], "model")
-        self.assertEqual(row[3], "RUNNING")
-        self.assertEqual(row[6], "0.0.0.0:18721")
+    def test_runtime_pid_mismatch_is_unknown(self):
+        self.assertEqual(0, self.run_ctl("start", "master").returncode)
+        self.addCleanup(self.cleanup_core, "master")
+        master_pid = int((self.run / "master.pid").read_text())
 
-    def test_status_plugin_id_from_runtime_database(self):
-        """运行态数据库存在匹配端点时，ID 列显示 plugin_id。"""
-        runtime_db = self.data_dir / "plugin_runtime.db"
-        with sqlite3.connect(runtime_db) as connection:
-            connection.execute(
-                "CREATE TABLE plugin_runtime ("
-                "instance_id TEXT PRIMARY KEY, plugin_id INTEGER NOT NULL, "
-                "process_id INTEGER NOT NULL, status TEXT NOT NULL, "
-                "worker_endpoint TEXT NOT NULL, rpc_endpoint TEXT NOT NULL)"
+        self.assertEqual(
+            0,
+            self.run_ctl(
+                "start", "plugin", "model", "bellhop"
+            ).returncode,
+        )
+        self.addCleanup(self.cleanup_plugin, "model", "bellhop")
+        self.create_runtime(master_pid, "master", ready=1)
+        self.add_worker_projection()
+        self.add_plugin_projection(12345)
+        status = self.run_ctl("status", "plugins")
+        self.assertEqual(
+            "UNKNOWN", self.row(status.stdout, "bellhop", "model")[3]
+        )
+
+    def test_plugin_projection_from_stale_runtime_owner_is_unknown(self):
+        self.assertEqual(
+            0,
+            self.run_ctl("start", "plugin", "model", "bellhop").returncode,
+        )
+        self.addCleanup(self.cleanup_plugin, "model", "bellhop")
+        pid = int((self.run / "plugins" / "model-bellhop.pid").read_text())
+
+        self.create_runtime(999999, "master", ready=1)
+        self.add_worker_projection()
+        self.add_plugin_projection(pid)
+
+        status = self.run_ctl("status", "plugins")
+        self.assertEqual(
+            "UNKNOWN", self.row(status.stdout, "bellhop", "model")[3]
+        )
+
+    def test_plugins_filter_excludes_core_rows(self):
+        result = self.run_ctl("status", "plugins")
+        self.assertIsNotNone(self.row(result.stdout, "bellhop", "model"))
+        self.assertIsNone(self.row(result.stdout, "master"))
+
+    def test_explicit_plugin_stop_does_not_require_config_file(self):
+        result = self.run_ctl("start", "plugin", "model", "bellhop")
+        self.assertEqual(0, result.returncode, result.stderr)
+        config = self.conf / "plugins" / "models" / "bellhop.yaml"
+        config.unlink()
+
+        stopped = self.run_ctl("stop", "plugin", "model", "bellhop")
+        self.assertEqual(0, stopped.returncode, stopped.stderr)
+        self.assertFalse(
+            (self.run / "plugins" / "model-bellhop.pid").exists()
+        )
+
+    def test_ambiguous_plugin_name_requires_explicit_type(self):
+        package = self.prefix / "packages" / "shared"
+        package.mkdir()
+        for kind in ("models", "hosts"):
+            (self.conf / "plugins" / kind / "shared.yaml").write_text(
+                "plugin:\n"
+                "  package_dir: packages/shared\n"
+                "  listen_endpoint: 0.0.0.0:18800\n"
+                "  advertise_endpoint: 127.0.0.1:18800\n"
+                "  worker_endpoint: 127.0.0.1:18720\n"
+                "  db_path: data/plugin.db\n"
+                "  protocol_version: 3\n",
+                encoding="utf-8",
             )
-            connection.execute(
-                "INSERT INTO plugin_runtime VALUES (?, ?, ?, ?, ?, ?)",
-                ("inst-1", 7, 12345, "RUNNING", "127.0.0.1:18999", "0.0.0.0:18721"),
-            )
+        result = self.run_ctl("start", "plugin", "shared")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("显式指定类型", result.stderr)
 
-        result = self._dcpctl("status", "plugins")
-        self.assertEqual(result.returncode, 0, msg=result.stderr)
-        row = self._status_row(result.stdout, "bellhop")
-        self.assertIsNotNone(row)
-        self.assertEqual(row[2], "7", "ID 列应解析运行态数据库的 plugin_id")
-        self.assertEqual(row[5], "127.0.0.1:18999", "WORKER 列应解析运行态数据库")
+    def test_systemd_status_uses_main_pid_and_ready_projection(self):
+        process = subprocess.Popen([str(self.bin / "dcp_master")])
+        self.addCleanup(self.cleanup_process, process)
+        self.create_runtime(process.pid, "master", ready=1)
+
+        fake_bin = pathlib.Path(self.temporary.name) / "fake-systemd-status"
+        fake_bin.mkdir()
+        systemctl = fake_bin / "systemctl"
+        systemctl.write_text(
+            "#!/usr/bin/env bash\n"
+            "if [[ \"$*\" == *\"--property=ActiveState\"* ]]; then\n"
+            "  echo active\n"
+            "elif [[ \"$*\" == *\"--property=MainPID\"* ]]; then\n"
+            f"  echo {process.pid}\n"
+            "else\n"
+            "  exit 1\n"
+            "fi\n",
+            encoding="utf-8",
+        )
+        systemctl.chmod(0o755)
+        result = self.run_ctl(
+            "status",
+            env={
+                "DCP_PROCESS_MANAGER": "systemd",
+                "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            },
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("RUNNING", self.row(result.stdout, "master")[3])
+
+    def test_systemd_backend_routes_to_exact_unit(self):
+        fake_bin = pathlib.Path(self.temporary.name) / "fake-systemd"
+        fake_bin.mkdir()
+        log = fake_bin / "systemctl.log"
+        systemctl = fake_bin / "systemctl"
+        systemctl.write_text(
+            "#!/usr/bin/env bash\n"
+            f"printf '%s\\n' \"$*\" >> {str(log)!r}\n",
+            encoding="utf-8",
+        )
+        systemctl.chmod(0o755)
+        env = {
+            "DCP_PROCESS_MANAGER": "systemd",
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        }
+        result = self.run_ctl(
+            "start", "plugin", "model", "bellhop", env=env
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(
+            "start dcp-model@bellhop.service", log.read_text().strip()
+        )
 
 
 if __name__ == "__main__":

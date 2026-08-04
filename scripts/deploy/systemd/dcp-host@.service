@@ -1,8 +1,10 @@
 [Unit]
 Description=DCP Host Plugin Instance %i
-Documentation=https://github.com/your-org/dcp
-After=network.target network-online.target
+After=network-online.target dcp-worker.service dcp-standalone.service
 Wants=network-online.target
+StartLimitIntervalSec=60s
+StartLimitBurst=5
+ConditionPathExists=@PREFIX@/conf/plugins/hosts/%i.yaml
 
 [Service]
 Type=simple
@@ -10,26 +12,15 @@ User=@DCP_USER@
 Group=@DCP_GROUP@
 WorkingDirectory=@PREFIX@
 Environment="LD_LIBRARY_PATH=@PREFIX@/lib"
-
-# 模板单元：dcp-host@<name>.service 启动 conf/plugins/hosts/<name>.yaml 描述的实例。
-# dcpctl --foreground 读取实例配置并前台 exec dcp_plugin_host，systemd 负责守护。
-ExecStart=@PREFIX@/bin/dcpctl start plugin %i --foreground
-
-ExecStop=@PREFIX@/bin/dcpctl stop plugin %i
-
-Restart=always
+ExecStart=@PREFIX@/bin/dcpctl start plugin host %i --foreground
+Restart=on-failure
 RestartSec=5s
-StartLimitBurst=5
-StartLimitInterval=60s
-
 KillMode=mixed
 KillSignal=SIGTERM
 TimeoutStopSec=30s
-
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=dcp-host-%i
-
 NoNewPrivileges=true
 PrivateTmp=true
 

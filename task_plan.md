@@ -23,10 +23,33 @@
 | C03 | completed | MasterSession 事件 flush 与停机闭环 |
 | C04 | completed | 修复审查发现的 Job 对账、生命周期、状态映射、快照边界与验收缺口 |
 | C05 | completed | RuntimeDb 单向运维投影、ready 生命周期及失败隔离已验收 |
-| C06 | implementation-complete | V3 复审完成：App 生命周期、共享 Plugin 配置、固定 endpoint 与 Standalone 正式 localhost RPC 已收口；待用户环境双模式验收 |
-| C07 | pending | plugin.db Schema v4、dcpctl 与部署 |
+| C06 | completed | App、共享 Plugin 配置、固定 endpoint 与 Standalone 正式 RPC 已验收 |
+| C07 | implementation-complete | Schema v4、显式迁移链、可信状态、manual/systemd 编排和安装升级合同已实现；待用户环境双模式验收 |
 | C08 | pending | 文档、测试集合和工程收尾 |
 | C09 | pending | 纯验收、稳定性、E2E、安装升级和发布 |
+
+
+## C07 执行切片
+
+| 切片 | 状态 | 结果 |
+|---|---|---|
+| C07-01 Schema v4 | complete | `plugin` 单表五字段，固定 `plugin_id` 与唯一静态身份 |
+| C07-02 迁移链 | complete | v2→v3→v4 / v3→v4；副本演练、冲突回滚、备份、原子替换 |
+| C07-03 Resolver 与测试传播 | complete | Resolver 与两类 Host verify 精确读取 v4；全部直接建库测试迁移到 v4 |
+| C07-04 dcpctl 状态 | complete | 进程身份 + RuntimeDb 一次快照聚合，输出 RUNNING/STOPPED/UNKNOWN |
+| C07-05 manual/systemd | complete | 明确进程后端；五类 unit 统一限流/重启合同；无双重 supervisor |
+| C07-06 安装与打包 | complete | 两类 Host、双迁移资产、`conf/plugins`、配置保留和停机预检 |
+| C07-07 阶段门禁 | pending-local | C++ Debug/Release、49 项全量测试及正式 Scope/Tree 待用户本地执行 |
+
+### C07 固定不变式
+
+1. `plugin.db` 只保存静态身份；`plugin_runtime.db` 继续作为 C05 已验收的单向运维投影。
+2. v4 迁移前后的既有 `(plugin_id, type, name, version, enabled)` 必须逐条保持。
+3. 迁移失败不得修改源库，也不得产生伪成功备份。
+4. `dcpctl` 不能仅凭 PID 声称 RUNNING；ready、Worker 和 Plugin 必须与 RuntimeDb 投影一致。
+5. Shell 只定位实例 YAML 并传 `--config`；不解析进程字段、插件包、动态库和静态身份，不扫描端口，不实现重启循环。
+6. manual 使用精确 PID；systemd 使用 MainPID；`--foreground` 直接 exec，禁止递归回 systemctl。
+7. 升级不得覆盖已有用户配置；新配置写入 `.new`。
 
 ## 约束
 
@@ -52,6 +75,17 @@
 | C06 方案写明先 Worker 后 Master，与 Worker 同步注册依赖冲突 | 1 | 实现按 Master 控制面先监听、Worker 再注册，整体失败逆序回滚 |
 | C06 V2 将 PluginProcessConfig 伪装为 header-only 并遗漏真实构建依赖 | 1 | V3 恢复声明/实现分离，将实现编入既有 dcp_plugin_runtime，并补正 CMake 与阶段白名单 |
 | C06 Standalone 测试仍按旧 RuntimeDb key/value Schema 查询 | 1 | 改为查询单例行 ready 列，消除两个假失败及 E2E 固定 5 秒空等 |
+| C07 旧设计要求删除 RuntimeDb，与 C05 已验收合同冲突 | 1 | 保留 RuntimeDb，只做 v4 静态库与只读状态消费 |
+| C07 白名单遗漏四个直接构造 v3 的 App/CLI 测试 | 1 | 最小补录测试与白名单自身，未扩大生产范围 |
+| C07 stop 仅用 kill -0 将 zombie 误判存活 | 1 | start/stop/status 统一把 /proc 状态 Z 判为已退出 |
+| C07 ModelHost verify 仍查询 v3 plugin_info/model_info | 1 | verify 改为 Resolver + Executor，数据库只校验静态身份 |
+| C07 Host 打包误用 build/bin/dcp_plugin_host | 1 | 统一使用真实输出 build/plugin_host/dcp_plugin_host |
+| C07 核心与 Plugin systemd 重启合同不一致 | 1 | 五类 unit 统一 StartLimit 与 Restart=on-failure |
+| C07 V1 dcpctl 在 `set -u` 下同声明引用 `service` | 1 | V2 分步初始化局部变量并增加 nounset 回归断言 |
+| C07 V1 假二进制写入字面量 `\n` 污染参数断言 | 1 | V2 修正 C 字符串并覆盖核心与 Plugin 精确 `--config` 参数 |
+| C07 V1 `--require-current` 先报表结构而非版本 | 1 | V2 先校验 `PRAGMA user_version`，再校验 v4 结构与约束 |
+| C07 V1 遗留术语扫描误扫构建器和测试夹具 | 1 | V2 将扫描边界收窄到生产运行时与配置 |
+| C07 V1 卸载无参数调用 `stop.sh` 且忽略失败 | 1 | V2 枚举 typed PID/systemd 实例，停服失败即保留安装目录 |
 | C00 Tree 中文路径被 Git 引号编码 | 1 | 生成器的基线读取增加 `core.quotePath=false` 后重建快照 |
 | C00 Release Master E2E 端口自碰撞 | 1 | PortUtils 进程内去重，重新构建并执行 Release 全量测试 |
 | C00 Scope 暂存中文路径被转义 | 1 | 增加 staged Unicode 测试，Scope diff 禁用 quotePath |

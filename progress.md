@@ -90,3 +90,28 @@
 - C06 白名单补正为真实实现范围，包含共享 Plugin Core/CMake、RegistrationSession、Master ready 控制与 Standalone 测试链接；无新增或删除文件，目录集合保持不变。
 - 按用户要求未执行编译和测试。已执行 `git diff --check`、Shell `bash -n`、Python `py_compile` 及生产路径静态残留检查；Debug/Release、49 项全量测试、正式 Scope/Tree 由用户本地执行后回填。
 - 用户本地 Debug/Release 编译均通过；首轮全量测试各 47/49，失败集中在 Standalone 两个测试仍按旧 `runtime_meta(key,value)` Schema 查询，而 C05 已固定为 `runtime_meta(singleton,owner_pid,mode,ready)`。E2E 因错误 SQL 被捕获后执行 100×50ms 轮询，额外耗时约 5 秒。已修正测试查询，等待本地复跑。
+
+## 2026-08-04 C07 执行轮次
+
+- C07 Start HEAD 固定为 `83adf9bee83084a7afc5186fb7b12e9b8e51d6cc`；当前执行 HEAD 为启动记录提交 `d5fd3dc73014f2dfc85e61d48dbbd947fbd3da59`。
+- 方案审查否决旧文档中删除 `plugin_runtime.db` 的结论：C05 已将其收敛为 Master/Standalone 单向运维投影，C07 只负责静态 Schema v4、只读状态消费和部署一致性。
+- `plugin.db` 已收敛为 `plugin(plugin_id, plugin_type, name, package_version, enabled)`；基线 Model ID 1～13 与 Demo Host ID 1001 显式固定。
+- 新增 `003_to_004.sql`；迁移工具只实现 v2→v3→v4 和 v3→v4，使用同目录一致性副本、源版本备份和原子替换，并校验既有 identity 集合不丢失。
+- `PluginIdentityResolver` 升级到 Schema v4 查询，并修复 SQLite 关闭后读取错误消息的问题。
+- `dcpctl/start.sh` 已薄化为实例配置定位和命令路由，只向两类 C++ Host 传 `--config`；状态一次读取 RuntimeDb 快照，PID/owner/mode/ready/Worker/Plugin 不一致统一为 UNKNOWN。
+- manual 与 systemd 通过 `DCP_PROCESS_MANAGER` 明确选择；Plugin unit 使用 typed 实例命令，`--foreground` 直接 exec，移除无效 ExecStop 和脚本/systemd 双重托管；Standalone 与分布式核心 unit 显式互斥。
+- Model/Host 手工 PID 使用独立命名空间；start/stop/status 将 zombie 视为已退出，保留 PID 复用精确保护。
+- 安装升级增加停机预检、目标库迁移演练、发布库 v4 校验和用户配置 `.new` 保留策略；发布包同时携带 ModelHost、PluginHost、两级迁移和 `conf/plugins`。
+- 复审发现正式 C07 白名单遗漏 v4 测试传播、两类 Host verify 与三个核心 systemd unit；已作最小治理勘误，C07 动作为 38 项。
+- ModelHost/PluginHost 离线 verify 均改为复用 `PluginIdentityResolver` 与对应 Executor；不再查询 v3 元数据表，也不让 Shell 解析动态库。
+- Host 打包路径已按真实 CMake 输出修正为 `build/<mode>/plugin_host/dcp_plugin_host`。
+- 五类 systemd unit 已统一启动限流和 `Restart=on-failure`；Worker 在本机同时调度 Master 时按序启动，但不强制拉起本地 Master，兼容远端控制面；Standalone 与 Master/Worker 使用 `Conflicts` 防止双模式并行。
+- 最终版本只执行静态检查：Python AST、Shell `bash -n`、`git diff --check`、范围/目录集合和结构残留扫描。
+- 未执行 C++ 编译、Debug/Release 全量测试、专项测试和正式 Scope/Tree；由用户应用补丁后在本地环境完成。
+
+## 2026-08-05 C07 V2 修正轮次
+
+- 以 `dcp.080501.tar.gz`（C07 启动基线）重新生成独立全量补丁，V1 不再作为前置补丁。
+- 修正 dcpctl nounset、测试参数换行、Schema v4 版本先验、正式运行扫描范围和卸载停服五类问题。
+- 补充核心启动参数、dcpctl nounset 与卸载 typed PID 枚举回归覆盖。
+- 按用户要求不执行构建和测试，仅执行补丁、Shell/Python 语法、diff 与阶段范围等静态检查。

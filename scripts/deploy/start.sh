@@ -1,119 +1,214 @@
 #!/usr/bin/env bash
-# =============================================================================
-# DCP 启动脚本（dcpctl 内部调用，也可直接使用）
-# =============================================================================
-#
-# 职责（且仅负责）：
-#   - 读取 dcp.env（如存在）
-#   - 选择固定配置和二进制
-#   - 创建 run/log 目录
-#   - 启动进程
-#   - 写入纯数字 PID 文件
-#   - --foreground 模式：exec 二进制（不写 PID，由 systemd 管理）
-#
-# 不包含：while-true 循环、自动重启、端口扫描、SQLite、包解析、注册检查。
-#
-# 用法:
-#   start.sh standalone|master|worker [--foreground]
-# =============================================================================
+# DCP 精确启动器：只定位二进制/配置、启动进程并维护 PID 文件。
+# Plugin 包、endpoint、Worker 地址和 plugin_id 全部由 C++ Host 解析。
 
 set -euo pipefail
 
-# ------------------------------------------------------------------
-# 自检测安装位置
-# ------------------------------------------------------------------
 PREFIX="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+CONFIG_FILE="${PREFIX}/conf/dcp.yaml"
+RUN_DIR="${PREFIX}/run"
+LOG_DIR="${PREFIX}/logs"
+PLUGIN_RUN_DIR="${RUN_DIR}/plugins"
+PLUGIN_LOG_DIR="${LOG_DIR}/plugins"
 
 cd "${PREFIX}"
 export LD_LIBRARY_PATH="${PREFIX}/lib:${LD_LIBRARY_PATH:-}"
 
-# ------------------------------------------------------------------
-# 加载环境文件（可选）
-# ------------------------------------------------------------------
 if [[ -f "${PREFIX}/conf/dcp.env" ]]; then
     # shellcheck disable=SC1091
     source "${PREFIX}/conf/dcp.env"
 fi
 
-# ------------------------------------------------------------------
-# 参数解析
-# ------------------------------------------------------------------
-MODE=""
-FOREGROUND=false
+die() {
+    echo "错误: $*" >&2
+    exit 1
+}
 
-for arg in "$@"; do
-    case "${arg}" in
-        --foreground) FOREGROUND=true ;;
-        -h|--help)
-            echo "用法: start.sh standalone|master|worker [--foreground]"
-            exit 0
+validate_instance_name() {
+    local name="$1"
+    [[ "${name}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
+        die "插件实例名只能包含字母、数字、点、下划线和连字符: ${name}"
+    [[ "${name}" != "." && "${name}" != ".." ]] ||
+        die "插件实例名无效: ${name}"
+}
+
+usage() {
+    cat <<'USAGE'
+用法:
+  start.sh master|worker|standalone [--foreground]
+  start.sh plugin [model|host] <name> [--foreground]
+USAGE
+    exit "${1:-0}"
+}
+
+read_pidfile() {
+    local pid_file="$1" pid
+    [[ -f "${pid_file}" ]] || return 0
+    pid="$(head -n1 "${pid_file}" 2>/dev/null | tr -d '[:space:]')"
+    [[ "${pid}" =~ ^[0-9]+$ ]] || return 0
+    echo "${pid}"
+}
+
+is_alive() {
+    local pid="${1:-}" state
+    [[ -n "${pid}" ]] && [[ "${pid}" =~ ^[0-9]+$ ]] || return 1
+    kill -0 "${pid}" 2>/dev/null || return 1
+    if [[ -r "/proc/${pid}/stat" ]]; then
+        state="$(awk '{print $3}' "/proc/${pid}/stat" 2>/dev/null || true)"
+        [[ "${state}" != "Z" ]] || return 1
+    fi
+    return 0
+}
+
+exe_basename() {
+    local pid="$1" target
+    target="$(readlink "/proc/${pid}/exe" 2>/dev/null || true)"
+    [[ -n "${target}" ]] && basename "${target}"
+}
+
+locate_plugin_config() {
+    local requested_type="$1" name="$2"
+    local model_config="${PREFIX}/conf/plugins/models/${name}.yaml"
+    local host_config="${PREFIX}/conf/plugins/hosts/${name}.yaml"
+
+    case "${requested_type}" in
+        model)
+            [[ -f "${model_config}" ]] || die "Model 实例配置不存在: ${model_config}"
+            PLUGIN_TYPE="model"
+            PLUGIN_CONFIG="${model_config}"
             ;;
-        *)
-            if [[ -z "${MODE}" ]]; then
-                MODE="${arg}"
+        host)
+            [[ -f "${host_config}" ]] || die "Host 实例配置不存在: ${host_config}"
+            PLUGIN_TYPE="host"
+            PLUGIN_CONFIG="${host_config}"
+            ;;
+        "")
+            if [[ -f "${model_config}" && -f "${host_config}" ]]; then
+                die "插件实例名 ${name} 同时存在 model/host 配置，请显式指定类型"
+            elif [[ -f "${model_config}" ]]; then
+                PLUGIN_TYPE="model"
+                PLUGIN_CONFIG="${model_config}"
+            elif [[ -f "${host_config}" ]]; then
+                PLUGIN_TYPE="host"
+                PLUGIN_CONFIG="${host_config}"
+            else
+                die "插件实例配置不存在: ${name}"
             fi
             ;;
+        *)
+            die "插件类型必须是 model 或 host"
+            ;;
     esac
-done
+}
 
-if [[ -z "${MODE}" ]]; then
-    echo "用法: start.sh standalone|master|worker [--foreground]" >&2
-    exit 1
-fi
-
-# ------------------------------------------------------------------
-# 目录准备
-# ------------------------------------------------------------------
-RUN_DIR="${PREFIX}/run"
-LOG_DIR="${PREFIX}/logs"
-mkdir -p "${RUN_DIR}" "${LOG_DIR}"
-
-# ------------------------------------------------------------------
-# 配置路径
-# ------------------------------------------------------------------
-CONFIG="${PREFIX}/conf/dcp.yaml"
-if [[ ! -f "${CONFIG}" ]]; then
-    echo "错误: 未找到配置文件 ${CONFIG}" >&2
-    exit 1
-fi
-
-# ------------------------------------------------------------------
-# 启动服务进程
-# ------------------------------------------------------------------
-BINARY="${PREFIX}/bin/dcp_${MODE}"
-PID_FILE="${RUN_DIR}/${MODE}.pid"
-
-case "${MODE}" in
-    standalone|master|worker) ;;
-    *)
-        echo "错误: 未知模式 '${MODE}'（支持: standalone, master, worker）" >&2
-        exit 1
-        ;;
-esac
-
-if [[ ! -x "${BINARY}" ]]; then
-    echo "错误: 二进制不存在或不可执行: ${BINARY}" >&2
-    exit 1
-fi
-
-# 检查是否已在运行
-if [[ -f "${PID_FILE}" ]]; then
-    existing_pid="$(head -1 "${PID_FILE}" 2>/dev/null | tr -d '[:space:]')"
-    if [[ "${existing_pid}" =~ ^[0-9]+$ ]] && kill -0 "${existing_pid}" 2>/dev/null; then
-        echo "[start.sh] ${MODE} 已在运行 (pid=${existing_pid})"
-        exit 0
+prepare_plugin_command() {
+    local name="$1"
+    if [[ "${PLUGIN_TYPE}" == "model" ]]; then
+        local binary="${PREFIX}/plugins/models/bin/dcp_model_host"
+        [[ -x "${binary}" ]] || die "ModelHost 不可执行: ${binary}"
+        EXPECTED_EXE="dcp_model_host"
+        PROCESS_COMMAND=("${binary}" "--config=${PLUGIN_CONFIG}")
+    else
+        local binary="${PREFIX}/plugins/hosts/bin/dcp_plugin_host"
+        [[ -x "${binary}" ]] || binary="${PREFIX}/bin/dcp_plugin_host"
+        [[ -x "${binary}" ]] || die "PluginHost 不可执行"
+        EXPECTED_EXE="dcp_plugin_host"
+        PROCESS_COMMAND=("${binary}" "--config=${PLUGIN_CONFIG}")
     fi
-    # 无效 PID 文件，清理
+
+    PID_FILE="${PLUGIN_RUN_DIR}/${PLUGIN_TYPE}-${name}.pid"
+    LOG_FILE="${PLUGIN_LOG_DIR}/${PLUGIN_TYPE}-${name}.log"
+    LABEL="plugin/${PLUGIN_TYPE}/${name}"
+}
+
+prepare_core_command() {
+    local service="$1"
+    case "${service}" in
+        master|worker|standalone) ;;
+        *) die "未知核心服务: ${service}" ;;
+    esac
+
+    [[ -f "${CONFIG_FILE}" ]] || die "主配置不存在: ${CONFIG_FILE}"
+    local binary="${PREFIX}/bin/dcp_${service}"
+    [[ -x "${binary}" ]] || die "二进制不可执行: ${binary}"
+
+    EXPECTED_EXE="dcp_${service}"
+    PROCESS_COMMAND=("${binary}" "--config=${CONFIG_FILE}")
+    PID_FILE="${RUN_DIR}/${service}.pid"
+    LOG_FILE="${LOG_DIR}/${service}.log"
+    LABEL="${service}"
+}
+
+start_process() {
+    local foreground="$1"
+    mkdir -p "$(dirname "${PID_FILE}")" "$(dirname "${LOG_FILE}")"
+
+    local existing
+    existing="$(read_pidfile "${PID_FILE}")"
+    if is_alive "${existing}"; then
+        local actual
+        actual="$(exe_basename "${existing}")"
+        if [[ "${actual}" == "${EXPECTED_EXE}" ]]; then
+            echo "[start.sh] ${LABEL} 已在运行 (pid=${existing})"
+            return 0
+        fi
+        die "${LABEL} PID 文件指向其他进程: pid=${existing}, exe=${actual:-unknown}"
+    fi
     rm -f "${PID_FILE}"
-fi
 
-# foreground 模式：exec 二进制，生命周期由 systemd 管理
-if ${FOREGROUND}; then
-    exec "${BINARY}" --config="${CONFIG}"
-fi
+    if [[ "${foreground}" == "true" ]]; then
+        exec "${PROCESS_COMMAND[@]}"
+    fi
 
-# 后台启动并写纯数字 PID 文件
-"${BINARY}" --config="${CONFIG}" >> "${LOG_DIR}/${MODE}.log" 2>&1 &
-pid=$!
-echo "${pid}" > "${PID_FILE}"
-echo "[start.sh] ${MODE} 已启动 (pid=${pid})"
+    "${PROCESS_COMMAND[@]}" >>"${LOG_FILE}" 2>&1 &
+    local pid=$!
+    printf '%s\n' "${pid}" >"${PID_FILE}"
+
+    # 只识别立即启动失败；业务 ready 与注册状态由 dcpctl status 查询 RuntimeDb。
+    sleep 0.05
+    if ! is_alive "${pid}"; then
+        rm -f "${PID_FILE}"
+        die "${LABEL} 启动后立即退出，请查看 ${LOG_FILE}"
+    fi
+    local actual
+    actual="$(exe_basename "${pid}")"
+    if [[ "${actual}" != "${EXPECTED_EXE}" ]]; then
+        kill -TERM "${pid}" 2>/dev/null || true
+        rm -f "${PID_FILE}"
+        die "${LABEL} 启动进程不匹配: ${actual:-unknown}"
+    fi
+
+    echo "[start.sh] ${LABEL} 已启动 (pid=${pid})"
+    echo "  日志: ${LOG_FILE}"
+}
+
+main() {
+    [[ $# -gt 0 ]] || usage 1
+    local target="$1"
+    shift
+    local foreground=false
+
+    if [[ "${target}" == "plugin" ]]; then
+        local type=""
+        if [[ "${1:-}" == "model" || "${1:-}" == "host" ]]; then
+            type="$1"
+            shift
+        fi
+        local name="${1:-}"
+        [[ -n "${name}" ]] || die "start.sh plugin 需要实例名"
+        validate_instance_name "${name}"
+        shift
+        [[ "${1:-}" == "--foreground" ]] && foreground=true && shift
+        [[ $# -eq 0 ]] || die "未知参数: $*"
+        locate_plugin_config "${type}" "${name}"
+        prepare_plugin_command "${name}"
+    else
+        [[ "${1:-}" == "--foreground" ]] && foreground=true && shift
+        [[ $# -eq 0 ]] || die "未知参数: $*"
+        prepare_core_command "${target}"
+    fi
+
+    start_process "${foreground}"
+}
+
+main "$@"

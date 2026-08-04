@@ -3,6 +3,9 @@ Description=DCP Master
 Documentation=https://github.com/your-org/dcp
 After=network.target network-online.target
 Wants=network-online.target
+Conflicts=dcp-standalone.service
+StartLimitIntervalSec=60s
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -10,24 +13,15 @@ User=@DCP_USER@
 Group=@DCP_GROUP@
 WorkingDirectory=@PREFIX@
 Environment="LD_LIBRARY_PATH=@PREFIX@/lib"
-
-# start.sh --foreground 前台 exec dcp_master，systemd 直接管理进程生命周期。
 ExecStart=@PREFIX@/bin/start.sh master --foreground
-
-# 进程崩溃由 systemd 兜底重启（Shell 不做 supervisor）。
-Restart=always
+Restart=on-failure
 RestartSec=5s
-StartLimitBurst=5
-StartLimitInterval=60s
-
 KillMode=mixed
 KillSignal=SIGTERM
 TimeoutStopSec=30s
-
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=dcp-master
-
 NoNewPrivileges=true
 PrivateTmp=true
 

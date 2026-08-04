@@ -133,3 +133,36 @@
 - 固定 endpoint 合同必须同步到开发启动脚本：旧脚本把插件注册目标误取为 `standalone.port=8710`，并把监听用的 `0.0.0.0` 同时当作注册地址；正确做法是由 C++ 读取共享 `plugin.worker_endpoint`，脚本只显式提供每个实例的固定监听和可反连 advertise 地址。
 - Standalone 的 HTTP、Master 控制面和 Worker RPC 是三个独立监听端口；配置阶段必须拒绝 Worker 端口与前两者冲突，不能把失败推迟到半启动状态。
 - C06 首轮本地验证暴露的是测试合同漂移而非生产 ready 失败：两个 Standalone 测试仍查询已废弃的 `runtime_meta(key,value)`，真实 C05 Schema 为单例行的 `ready` 列；E2E 捕获 SQL 错误后固定轮询 5 秒，造成失败与耗时增加。测试必须直接查询 `SELECT ready FROM runtime_meta WHERE singleton=1`。
+
+## C07 关键发现
+
+- C05 已验收的 RuntimeDb 是单向运维投影，不是待删除的第二权威库；旧设计中“删除 plugin_runtime.db”的结论已被后续阶段合同取代。
+- Schema v4 的价值是删除静态身份冗余，不是建立通用插件目录模型；单表五字段足以支撑 `PluginIdentityResolver`，`model_info` 属包内元数据。
+- 迁移安全的最小充分实现是明确版本图 + 同目录一致性副本 + 完整校验 + 原子替换；引入通用 Migration Framework 或整安装目录事务没有现实收益。
+- `plugin_id` 是外部兼容合同，迁移工具必须比较迁移前后完整 identity 集合，不能只看记录数和 `user_version`。
+- `dcpctl` 的 RUNNING 必须同时满足进程身份与运行投影；活 PID 但 ready 未发布、Worker 未 ONLINE、Plugin PID/endpoint 不匹配都应显示 UNKNOWN。
+- C05 允许 dcpctl 通过独立只读 SQLite 连接消费 RuntimeDb；C07 一次加载快照后聚合，避免逐 Plugin 重复打开数据库。
+- Shell 不应读取 Plugin 的 `package_dir/listen/advertise/worker/db` 等进程字段；它只定位实例 YAML 并传 `--config`，完整解析、校验、包加载、ABI 和 `plugin_id` 均由 C++ 负责。
+- Model 与 Host 允许同名，因此 PID 文件、systemd unit 和命令目标必须携带类型，不能继续用 `<name>.pid` 或 model-first 猜测。
+- systemd unit 调用 `dcpctl --foreground` 时必须绕过 process-manager 路由，否则会递归调用 `systemctl start` 自己。
+- Worker 可以连接远端 Master；systemd 只能用 `After=dcp-master.service` 提供本机共同启用时的顺序，不能用 `Wants/Requires` 强制拉起本地 Master。
+- `kill -0` 对 zombie 仍成功；精确 PID 状态需要同时读取 `/proc/<pid>/stat`，否则停止耗时和状态都会漂移。
+- 升级预检必须发生在覆盖二进制之前；用户配置是现场资产，即使 `--force` 也不应静默覆盖，发布版本应写为 `.new`。
+- C07 初始白名单漏掉四个直接创建 v3 数据库的 App/CLI 测试。Schema 合同变化必须传播到所有直接建库 seam，最小治理勘误优于制造兼容 v3 的生产旁路。
+- Schema v4 删除 `model_info` 后，ModelHost `--verify` 不能继续做六字段数据库对比；正确边界是 Executor 校验包，Resolver 校验静态身份，仅对 package_version 提供数据库差异诊断。
+- Host verify 不能退化为 Shell 检查文件存在；PluginHost 需提供不监听、不注册的 Executor 短路径，使 dcpctl 只做命令路由。
+- CMake 中 `dcp_plugin_host` 输出到 `build/<mode>/plugin_host/`，部署脚本必须引用目标真实输出，不能凭 ModelHost 的 `bin/` 路径类推。
+- stop 是故障恢复命令，显式给出 Plugin 类型时不应依赖实例配置仍然存在；start/restart/verify 才要求完整配置。
+- systemd 的 `StartLimit*` 属于 `[Unit]`，核心与 Plugin unit 必须采用同一位置和重启语义。
+
+- Plugin/Worker 状态不能只核对各自行投影；还必须确认 RuntimeDb 的 owner PID 存活、exe 与 mode 匹配且 ready=1，否则旧进程留下的投影会误报 RUNNING。
+- Standalone 与 Master/Worker 是互斥部署模式，systemd 应通过 `Conflicts` 在启动前拒绝并行，而不是等待端口绑定失败。
+- 发布包中的新装 `plugin.db` 也必须在复制文件前执行 v4 只读校验，不能只相信打包阶段已经生成成功。
+
+## C07 V2 修正发现
+
+- `set -u` 下同一条 `local` 声明不能引用刚声明的变量；状态采集必须分步初始化 `service/expected/endpoint`。
+- 测试假二进制中的 C 字符串应写 `\n` 转义而不是 `\\n`；后者记录的是字面量反斜杠和 n，会伪造启动参数污染。
+- `--require-current` 的第一判据必须是 `PRAGMA user_version`；版本不匹配时不应先用 v4 表结构错误掩盖版本合同。
+- 遗留术语扫描应覆盖生产运行时与配置，不应扫描构建器和测试夹具中的合法局部变量。
+- 卸载不能无参数调用 `stop.sh` 后忽略失败；必须枚举 typed Plugin PID、按 Worker→Master→Standalone 顺序精确停服，失败即中止删除。

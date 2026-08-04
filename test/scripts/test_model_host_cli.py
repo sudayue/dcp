@@ -61,19 +61,14 @@ class ModelHostCliTest(unittest.TestCase):
         connection = sqlite3.connect(self.database_path)
         try:
             connection.executescript(
-                "CREATE TABLE plugin_info("
-                "plugin_id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);"
-                "CREATE TABLE model_info("
-                "plugin_id INTEGER PRIMARY KEY,function_type TEXT,theory TEXT,institution TEXT,operating_system TEXT);"
-                "PRAGMA user_version=3;"
+                "CREATE TABLE plugin("
+                "plugin_id INTEGER PRIMARY KEY,plugin_type TEXT,name TEXT,"
+                "package_version TEXT,enabled INTEGER);"
+                "PRAGMA user_version=4;"
             )
             connection.execute(
-                "INSERT INTO plugin_info VALUES(?,'model','known_model','1.5',?)",
+                "INSERT INTO plugin VALUES(?,'model','known_model','1.5',?)",
                 (plugin_id, enabled),
-            )
-            connection.execute(
-                "INSERT INTO model_info VALUES(?,'PROPOGATION','RAYS','研究所','KYLIN')",
-                (plugin_id,),
             )
             connection.commit()
         finally:
@@ -83,6 +78,31 @@ class ModelHostCliTest(unittest.TestCase):
         """运行 ModelHost 并捕获输出，超时可检测 verify 意外监听。"""
         result = subprocess.run(
             [TEST_ARGUMENTS.model_host, "--model_dir", self.model_directory, *arguments],
+            cwd=self.temporary_directory.name,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        log_path = os.path.join(self.temporary_directory.name, "logs", "model_host.log")
+        file_log = open(log_path, encoding="utf-8").read() if os.path.isfile(log_path) else ""
+        result.combined_output = result.stdout + result.stderr + file_log
+        return result
+
+    def write_process_config(self):
+        config_path = os.path.join(self.temporary_directory.name, "model-instance.yaml")
+        with open(config_path, "w", encoding="utf-8") as config_file:
+            config_file.write(
+                "plugin:\n"
+                f'  package_dir: "{self.model_directory}"\n'
+                f'  db_path: "{self.database_path}"\n'
+                "  protocol_version: 3\n"
+            )
+        return config_path
+
+    def run_config_host(self, config_path, *arguments):
+        result = subprocess.run(
+            [TEST_ARGUMENTS.model_host, f"--config={config_path}", *arguments],
             cwd=self.temporary_directory.name,
             capture_output=True,
             text=True,
@@ -130,6 +150,17 @@ class ModelHostCliTest(unittest.TestCase):
         self.assertIn("route_key=model/7", result.stdout)
         self.assertEqual(digest_before, digest_after)
 
+    def test_config_only_verify_uses_instance_yaml(self):
+        self.write_model_info()
+        self.create_database()
+        config_path = self.write_process_config()
+
+        result = self.run_config_host(config_path, "--verify")
+
+        self.assertEqual(result.returncode, 0, result.combined_output)
+        self.assertIn("plugin_id=7", result.stdout)
+        self.assertIn("route_key=model/7", result.stdout)
+
     def test_verify_unknown_model_fails(self):
         self.write_model_info(name="unknown_model")
         self.create_database()
@@ -158,7 +189,7 @@ class ModelHostCliTest(unittest.TestCase):
         self.assertIn("plugin_id 解析失败", combined_output)
         self.assertNotIn("listening on", combined_output)
 
-    def test_verify_field_mismatch_reports_difference(self):
+    def test_verify_version_mismatch_reports_difference(self):
         self.write_model_info(model_version="V2.0")
         self.create_database()
 

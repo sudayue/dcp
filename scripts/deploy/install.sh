@@ -65,7 +65,7 @@ warn() {
 }
 
 info() {
-        echo "  $*"
+    echo "  $*"
 }
 
 # 检查目标路径是否在安装前缀内
@@ -105,17 +105,106 @@ install_file() {
     return 0
 }
 
+# 用户配置不是发布资产：升级时绝不静默覆盖。
+install_config_file() {
+    local src="$1" dst="$2"
+    [[ -f "${src}" ]] || return 0
+    make_dir "$(dirname "${dst}")"
+
+    if [[ ! -e "${dst}" ]]; then
+        cp -L "${src}" "${dst}"
+        info "$(basename "${dst}")"
+        return 0
+    fi
+    if cmp -s "${src}" "${dst}"; then
+        return 0
+    fi
+
+    cp -L "${src}" "${dst}.new"
+    warn "保留现有配置，发布版本写入 ${dst}.new"
+}
+
+pid_is_alive() {
+    local pid="$1" state
+    kill -0 "${pid}" 2>/dev/null || return 1
+    if [[ -r "/proc/${pid}/stat" ]]; then
+        state="$(awk '{print $3}' "/proc/${pid}/stat" 2>/dev/null || true)"
+        [[ "${state}" != "Z" ]] || return 1
+    fi
+    return 0
+}
+
+# Schema 迁移和二进制替换要求相关进程已经停止。
+require_stopped_for_upgrade() {
+    [[ -e "${PREFIX}/data/plugin.db" ]] || return 0
+
+    local pid_file pid
+    for pid_file in \
+        "${PREFIX}/run/master.pid" \
+        "${PREFIX}/run/worker.pid" \
+        "${PREFIX}/run/standalone.pid" \
+        "${PREFIX}/run/plugins/"*.pid; do
+        [[ -f "${pid_file}" ]] || continue
+        pid="$(head -n1 "${pid_file}" 2>/dev/null | tr -d '[:space:]')"
+        if [[ "${pid}" =~ ^[0-9]+$ ]] && pid_is_alive "${pid}"; then
+            die "升级前必须停止 DCP 进程: ${pid_file} (pid=${pid})"
+        fi
+    done
+
+    if command -v systemctl >/dev/null 2>&1; then
+        local unit
+        for unit in dcp-master.service dcp-worker.service dcp-standalone.service; do
+            if systemctl is-active --quiet "${unit}" 2>/dev/null; then
+                die "升级前必须停止 systemd unit: ${unit}"
+            fi
+        done
+        while IFS= read -r unit; do
+            [[ -n "${unit}" ]] || continue
+            die "升级前必须停止 systemd unit: ${unit}"
+        done < <(
+            systemctl list-units --state=active --plain --no-legend \
+                'dcp-model@*.service' 'dcp-host@*.service' 2>/dev/null |
+                awk '{print $1}' || true
+        )
+    fi
+}
+
+ensure_dcp_env() {
+    local env_file="${PREFIX}/conf/dcp.env"
+    if [[ ! -e "${env_file}" ]]; then
+        printf 'DCP_PROCESS_MANAGER=manual\n' >"${env_file}"
+        DCP_ENV_CREATED=true
+    else
+        DCP_ENV_CREATED=false
+    fi
+}
+
+set_new_install_process_manager() {
+    local manager="$1"
+    [[ "${DCP_ENV_CREATED:-false}" == "true" ]] || return 0
+    printf 'DCP_PROCESS_MANAGER=%s\n' "${manager}" >"${PREFIX}/conf/dcp.env"
+}
+
+validate_plugin_database_source() {
+    local source_path="$1" migrator_path="$2" migration_directory="$3"
+    [[ -f "${source_path}" ]] || die "发布包缺少 plugin.db: ${source_path}"
+    [[ -f "${migrator_path}" ]] || die "plugin.db 迁移脚本不存在: ${migrator_path}"
+    [[ -d "${migration_directory}" ]] || die "plugin.db 迁移目录不存在: ${migration_directory}"
+    python3 "${migrator_path}" \
+        --database "${source_path}" \
+        --migrations "${migration_directory}" \
+        --require-current || die "发布包 plugin.db Schema v4 校验失败"
+}
+
 # 安装权威插件数据库。升级时迁移现有 plugin.db，并保留迁移前备份。
 install_plugin_database() {
     local source_path="$1"
     local migrator_path="$2"
-    local migration_path="$3"
+    local migration_directory="$3"
     local target_path="${PREFIX}/data/plugin.db"
 
     if [[ -e "${target_path}" ]]; then
-        [[ -f "${migrator_path}" ]] || die "plugin.db 迁移脚本不存在: ${migrator_path}"
-        [[ -f "${migration_path}" ]] || die "plugin.db 版本化迁移 SQL 不存在: ${migration_path}"
-        python3 "${migrator_path}" --database "${target_path}" --migration "${migration_path}" || \
+        python3 "${migrator_path}" --database "${target_path}" --migrations "${migration_directory}" || \
             die "plugin.db 升级失败"
         info "plugin.db 已校验或迁移: ${target_path}"
         return 0
@@ -134,13 +223,13 @@ require_force_for_database_upgrade() {
 # 在覆盖任何已安装文件前，于一致性副本上完整演练数据库迁移。
 preflight_plugin_database_upgrade() {
     local migrator_path="$1"
-    local migration_path="$2"
+    local migration_directory="$2"
     if [[ ! -e "${PREFIX}/data/plugin.db" ]]; then
         return 0
     fi
     [[ -f "${migrator_path}" ]] || die "plugin.db 迁移脚本不存在: ${migrator_path}"
-    [[ -f "${migration_path}" ]] || die "plugin.db 版本化迁移 SQL 不存在: ${migration_path}"
-    python3 "${migrator_path}" --database "${PREFIX}/data/plugin.db" --migration "${migration_path}" \
+    [[ -d "${migration_directory}" ]] || die "plugin.db 迁移目录不存在: ${migration_directory}"
+    python3 "${migrator_path}" --database "${PREFIX}/data/plugin.db" --migrations "${migration_directory}" \
         --check-only || die "plugin.db 升级预检失败，尚未覆盖已安装文件"
 }
 
@@ -169,26 +258,33 @@ resolve_soname_symlinks() {
         # 如果 SONAME 与当前文件名不同，创建符号链接
         if [[ "${so_basename}" != "${soname}" && ! -e "${soname_path}" ]]; then
             info "  [symlink] ${soname} -> ${so_basename}"
-                ln -sf "${so_basename}" "${soname_path}"
+            ln -sf "${so_basename}" "${soname_path}"
 
             # 也创建无版本后缀的符号链接（如 libprotobuf.so -> libprotobuf.so.32）
             local unversioned="${soname%%.so*}.so"
             if [[ "${unversioned}" != "${soname}" && ! -e "${lib_dir}/${unversioned}" ]]; then
                 info "  [symlink] ${unversioned} -> ${soname}"
-                    ln -sf "${soname}" "${lib_dir}/${unversioned}"
+                ln -sf "${soname}" "${lib_dir}/${unversioned}"
             fi
         fi
     done
 }
 
-# 检查前缀是否可写
+# 检查最终安装目录或其父目录是否可写。
 check_prefix_writable() {
-        # 前缀不存在，检查父目录是否可写
-        local parent
-        parent="$(dirname "${PREFIX}")"
-        if [[ ! -w "${parent}" ]]; then
-            die "父目录不可写: ${parent}\n  请使用 sudo 或指定其他 --prefix"
-        fi
+    if [[ -e "${PREFIX}" ]]; then
+        [[ -d "${PREFIX}" ]] || die "安装路径不是目录: ${PREFIX}"
+        [[ -w "${PREFIX}" ]] || die "安装目录不可写: ${PREFIX}"
+        return 0
+    fi
+
+    local parent
+    parent="$(dirname "${PREFIX}")"
+    while [[ ! -e "${parent}" && "${parent}" != "/" ]]; do
+        parent="$(dirname "${parent}")"
+    done
+    [[ -d "${parent}" ]] || die "安装路径的现有父节点不是目录: ${parent}"
+    [[ -w "${parent}" ]] || die "父目录不可写: ${parent}\n  请使用 sudo 或指定其他 --prefix"
 }
 
 # 自动检测当前目录是否为已解压的发布包目录
@@ -218,8 +314,10 @@ install_from_build_tree() {
 
     check_prefix_writable
     require_force_for_database_upgrade
-    preflight_plugin_database_upgrade "${ROOT_DIR}/scripts/deploy/migrate-plugin-db.py" \
-        "${ROOT_DIR}/resources/db/migrations/002_to_003.sql"
+    require_stopped_for_upgrade
+    preflight_plugin_database_upgrade \
+        "${ROOT_DIR}/scripts/deploy/migrate-plugin-db.py" \
+        "${ROOT_DIR}/resources/db/migrations"
 
     # --- 创建目录结构 ---
     make_dir "${PREFIX}/bin"
@@ -227,10 +325,11 @@ install_from_build_tree() {
     make_dir "${PREFIX}/conf"
     make_dir "${PREFIX}/plugins"
     mkdir -p "${PREFIX}/plugins/models"/{bin,installed,logs,run}
+    mkdir -p "${PREFIX}/plugins/hosts"/{bin,installed,logs,run}
 
     make_dir "${PREFIX}/data"
-    make_dir "${PREFIX}/config/plugins/models"
-    make_dir "${PREFIX}/config/plugins/hosts"
+    make_dir "${PREFIX}/conf/plugins/models"
+    make_dir "${PREFIX}/conf/plugins/hosts"
 
     # --- 二进制 ---
     info "--- 二进制 ---"
@@ -239,12 +338,16 @@ install_from_build_tree() {
             install_file "${BUILD_DIR}/src/master/dcp_master"  "${PREFIX}/bin/dcp_master"  "755"
             install_file "${BUILD_DIR}/src/worker/dcp_worker"  "${PREFIX}/bin/dcp_worker"  "755"
             [[ -f "${BUILD_DIR}/bin/dcp_model_host" ]] || die "dcp_model_host 未构建"
+            [[ -f "${BUILD_DIR}/plugin_host/dcp_plugin_host" ]] || die "dcp_plugin_host 未构建"
             install_file "${BUILD_DIR}/bin/dcp_model_host" "${PREFIX}/plugins/models/bin/dcp_model_host" "755"
+            install_file "${BUILD_DIR}/plugin_host/dcp_plugin_host" "${PREFIX}/plugins/hosts/bin/dcp_plugin_host" "755"
             ;;
         standalone)
             install_file "${BUILD_DIR}/src/standalone/dcp_standalone" "${PREFIX}/bin/dcp_standalone" "755"
             [[ -f "${BUILD_DIR}/bin/dcp_model_host" ]] || die "dcp_model_host 未构建"
+            [[ -f "${BUILD_DIR}/plugin_host/dcp_plugin_host" ]] || die "dcp_plugin_host 未构建"
             install_file "${BUILD_DIR}/bin/dcp_model_host" "${PREFIX}/plugins/models/bin/dcp_model_host" "755"
+            install_file "${BUILD_DIR}/plugin_host/dcp_plugin_host" "${PREFIX}/plugins/hosts/bin/dcp_plugin_host" "755"
             ;;
     esac
 
@@ -252,7 +355,7 @@ install_from_build_tree() {
     if [[ -e "${PREFIX}/data/plugin.db" ]]; then
         python3 "${ROOT_DIR}/scripts/deploy/migrate-plugin-db.py" \
             --database "${PREFIX}/data/plugin.db" \
-            --migration "${ROOT_DIR}/resources/db/migrations/002_to_003.sql" || die "plugin.db 升级失败"
+            --migrations "${ROOT_DIR}/resources/db/migrations" || die "plugin.db 升级失败"
         info "plugin.db 已校验或迁移: ${PREFIX}/data/plugin.db"
     else
         python3 "${ROOT_DIR}/scripts/build/generate_plugin_db.py" \
@@ -270,10 +373,12 @@ install_from_build_tree() {
             resolve_bins+=("${BUILD_DIR}/src/worker/dcp_worker")
 
             [[ -f "${BUILD_DIR}/bin/dcp_model_host" ]] && resolve_bins+=("${BUILD_DIR}/bin/dcp_model_host")
+            [[ -f "${BUILD_DIR}/plugin_host/dcp_plugin_host" ]] && resolve_bins+=("${BUILD_DIR}/plugin_host/dcp_plugin_host")
             ;;
         standalone)
             resolve_bins+=("${BUILD_DIR}/src/standalone/dcp_standalone")
             [[ -f "${BUILD_DIR}/bin/dcp_model_host" ]] && resolve_bins+=("${BUILD_DIR}/bin/dcp_model_host")
+            [[ -f "${BUILD_DIR}/plugin_host/dcp_plugin_host" ]] && resolve_bins+=("${BUILD_DIR}/plugin_host/dcp_plugin_host")
             ;;
     esac
 
@@ -318,11 +423,20 @@ install_from_build_tree() {
     for cfg in "${configs[@]}"; do
         local src="${ROOT_DIR}/config/${cfg}"
         if [[ -f "${src}" ]]; then
-            install_file "${src}" "${PREFIX}/conf/${cfg}"
+            install_config_file "${src}" "${PREFIX}/conf/${cfg}"
         else
             warn "配置文件不存在: ${cfg}"
         fi
     done
+
+    if [[ -d "${ROOT_DIR}/config/plugins" ]]; then
+        while IFS= read -r cfg; do
+            [[ "$(basename "${cfg}")" == ".gitkeep" ]] && continue
+            local relative="${cfg#${ROOT_DIR}/config/plugins/}"
+            install_config_file "${cfg}" "${PREFIX}/conf/plugins/${relative}"
+        done < <(find "${ROOT_DIR}/config/plugins" -type f 2>/dev/null || true)
+    fi
+    ensure_dcp_env
 
     # --- 启停脚本（两种模式通用） ---
     info "--- 启停脚本 ---"
@@ -372,8 +486,10 @@ install_from_build_tree() {
     SYSTEMD_REGISTERED=false
     if register_systemd; then
         SYSTEMD_REGISTERED=true
+        set_new_install_process_manager systemd
     else
         echo "  跳过（需 root 权限且 systemctl 可用）"
+        set_new_install_process_manager manual
     fi
 
     # --- 摘要 ---
@@ -404,8 +520,14 @@ install_from_pkgdir() {
     echo "检测到模式: ${INSTALL_MODE} (${PKG_NAME})"
     echo ""
 
+    check_prefix_writable
     require_force_for_database_upgrade
-    preflight_plugin_database_upgrade "${PKG_DIR}/migrate-plugin-db.py" "${PKG_DIR}/migrations/002_to_003.sql"
+    require_stopped_for_upgrade
+    preflight_plugin_database_upgrade "${PKG_DIR}/migrate-plugin-db.py" "${PKG_DIR}/migrations"
+    validate_plugin_database_source \
+        "${PKG_DIR}/data/plugin.db" \
+        "${PKG_DIR}/migrate-plugin-db.py" \
+        "${PKG_DIR}/migrations"
 
     # --- 创建目录结构 ---
     make_dir "${PREFIX}/bin"
@@ -413,8 +535,11 @@ install_from_pkgdir() {
     make_dir "${PREFIX}/conf"
     make_dir "${PREFIX}/plugins"
     mkdir -p "${PREFIX}/plugins/models"/{bin,installed,logs,run}
+    mkdir -p "${PREFIX}/plugins/hosts"/{bin,installed,logs,run}
 
     make_dir "${PREFIX}/data"
+    make_dir "${PREFIX}/conf/plugins/models"
+    make_dir "${PREFIX}/conf/plugins/hosts"
 
     # --- 映射安装：bin/ → bin/ ---
     info "--- 二进制 ---"
@@ -462,15 +587,17 @@ install_from_pkgdir() {
 
     [[ -f "${PKG_DIR}/data/plugin.db" ]] || die "发布包缺少 data/plugin.db"
     install_plugin_database "${PKG_DIR}/data/plugin.db" "${PKG_DIR}/migrate-plugin-db.py" \
-        "${PKG_DIR}/migrations/002_to_003.sql"
+        "${PKG_DIR}/migrations"
 
     # --- 映射安装：conf/ -> conf/ ---
     info "--- 配置文件 ---"
     if [[ -d "${PKG_DIR}/conf" ]]; then
         while IFS= read -r cfg; do
-            install_file "${cfg}" "${PREFIX}/conf/$(basename "${cfg}")"
-        done < <(find "${PKG_DIR}/conf" -maxdepth 1 -type f 2>/dev/null || true)
+            local relative="${cfg#${PKG_DIR}/conf/}"
+            install_config_file "${cfg}" "${PREFIX}/conf/${relative}"
+        done < <(find "${PKG_DIR}/conf" -type f 2>/dev/null || true)
     fi
+    ensure_dcp_env
 
     # --- systemd 服务文件 ---
     info "--- systemd 服务文件 ---"
@@ -519,8 +646,10 @@ install_from_pkgdir() {
     SYSTEMD_REGISTERED=false
     if register_systemd; then
         SYSTEMD_REGISTERED=true
+        set_new_install_process_manager systemd
     else
         echo "  跳过（需 root 权限且 systemctl 可用）"
+        set_new_install_process_manager manual
     fi
 
     # --- 摘要 ---
@@ -576,7 +705,7 @@ register_systemd() {
 print_summary() {
     echo ""
     echo "=========================================="
-        echo "  安装完成"
+    echo "  安装完成"
     echo "=========================================="
     echo "  安装前缀:   ${PREFIX}"
     echo "  安装模式:   ${INSTALL_MODE}"
@@ -586,7 +715,7 @@ print_summary() {
     echo "    dcpctl start standalone        # 启动 Standalone"
     echo "    dcpctl start master            # 启动 Master"
     echo "    dcpctl start worker            # 启动 Worker"
-    echo "    dcpctl start plugin <name>     # 启动插件实例"
+    echo "    dcpctl start plugin [model|host] <name>     # 启动插件实例"
     echo "    dcpctl stop standalone         # 停止指定服务"
     echo "    dcpctl status                  # 查看全部状态"
     echo "    dcpctl status plugins          # 查看插件状态"

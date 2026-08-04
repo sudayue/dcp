@@ -277,12 +277,11 @@ protected:
         sqlite3* database = nullptr;
         ASSERT_EQ(sqlite3_open(m_databasePath.c_str(), &database), SQLITE_OK);
         constexpr const char* kDatabaseSql =
-            "CREATE TABLE plugin_info(plugin_id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);"
-            "CREATE TABLE model_info(plugin_id INTEGER PRIMARY KEY,function_type TEXT,theory TEXT,institution TEXT,"
-            "operating_system TEXT);"
-            "PRAGMA user_version=3;"
-            "INSERT INTO plugin_info VALUES(7,'model','known_model','1.5',1);"
-            "INSERT INTO model_info VALUES(7,'PROPOGATION','RAYS','研究所','KYLIN');";
+            "CREATE TABLE plugin("
+            "plugin_id INTEGER PRIMARY KEY,plugin_type TEXT,name TEXT,"
+            "package_version TEXT,enabled INTEGER);"
+            "PRAGMA user_version=4;"
+            "INSERT INTO plugin VALUES(7,'model','known_model','1.5',1);";
         char* errorMessage = nullptr;
         const int executeResult = sqlite3_exec(database, kDatabaseSql, nullptr, nullptr, &errorMessage);
         EXPECT_EQ(executeResult, SQLITE_OK) << (errorMessage == nullptr ? "" : errorMessage);

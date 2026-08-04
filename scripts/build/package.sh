@@ -29,8 +29,8 @@ usage() {
   ./scripts/build/package.sh standalone  [debug|release]
 
 模式:
-  distributed  分布式部署（Master + Worker + ModelHost 运行环境）
-  standalone   单机部署（Standalone + ModelHost 运行环境）
+  distributed  分布式部署（Master + Worker + ModelHost/PluginHost 运行环境）
+  standalone   单机部署（Standalone + ModelHost/PluginHost 运行环境）
 
 示例:
   ./scripts/build/package.sh distributed release
@@ -168,8 +168,12 @@ package_scripts() {
     chmod +x "${STAGE_DIR}/migrate-plugin-db.py"
     echo "  migrate-plugin-db.py"
     mkdir -p "${STAGE_DIR}/migrations"
-    cp "${ROOT_DIR}/resources/db/migrations/002_to_003.sql" "${STAGE_DIR}/migrations/"
-    echo "  migrations/002_to_003.sql"
+    local migration
+    for migration in 002_to_003.sql 003_to_004.sql; do
+        require_file "${ROOT_DIR}/resources/db/migrations/${migration}" "plugin.db 迁移 ${migration}"
+        cp "${ROOT_DIR}/resources/db/migrations/${migration}" "${STAGE_DIR}/migrations/"
+        echo "  migrations/${migration}"
+    done
 
     # --- systemd 服务文件 ---
     mkdir -p "${STAGE_DIR}/systemd"
@@ -200,6 +204,22 @@ _package_models() {
     cp "${MODEL_HOST_BIN}" "${MODELS_DIR}/bin/"
     chmod +x "${MODELS_DIR}/bin/dcp_model_host"
     echo "  dcp_model_host"
+    echo "  installed/ logs/ run/"
+}
+
+# 打包通用 Host 运行时。
+_package_hosts() {
+    local STAGE_DIR="$1"
+    local PLUGIN_HOST_BIN="${BUILD_DIR}/plugin_host/dcp_plugin_host"
+
+    echo "--- hosts ---"
+    require_file "${PLUGIN_HOST_BIN}" "dcp_plugin_host"
+
+    local HOSTS_DIR="${STAGE_DIR}/plugins/hosts"
+    mkdir -p "${HOSTS_DIR}"/{bin,installed,logs,run}
+    cp "${PLUGIN_HOST_BIN}" "${HOSTS_DIR}/bin/"
+    chmod +x "${HOSTS_DIR}/bin/dcp_plugin_host"
+    echo "  dcp_plugin_host"
     echo "  installed/ logs/ run/"
 }
 
@@ -284,6 +304,24 @@ _package_configs() {
     done
 }
 
+# 打包受版本控制的 Plugin 实例配置；运行期只读，不生成或改写 endpoint。
+_package_plugin_configs() {
+    local STAGE_DIR="$1"
+    local source_root="${ROOT_DIR}/config/plugins"
+    local target_root="${STAGE_DIR}/conf/plugins"
+
+    mkdir -p "${target_root}/models" "${target_root}/hosts"
+    [[ -d "${source_root}" ]] || return 0
+
+    local config_file relative
+    while IFS= read -r config_file; do
+        [[ "$(basename "${config_file}")" == ".gitkeep" ]] && continue
+        relative="${config_file#${source_root}/}"
+        mkdir -p "$(dirname "${target_root}/${relative}")"
+        cp "${config_file}" "${target_root}/${relative}"
+    done < <(find "${source_root}" -type f 2>/dev/null || true)
+}
+
 # ---------------------------------------------------------------------------
 # 打包：分布式模式
 # ---------------------------------------------------------------------------
@@ -308,16 +346,22 @@ package_distributed() {
     echo "  dcp_worker"
 
     _package_models "${STAGE_DIR}"
+    _package_hosts "${STAGE_DIR}"
     # --- 共享库依赖 ---
     echo "--- 共享库依赖 ---"
-    local -a all_bins=("${MASTER_BIN}" "${WORKER_BIN}" "${BUILD_DIR}/bin/dcp_model_host")
+    local -a all_bins=(
+        "${MASTER_BIN}"
+        "${WORKER_BIN}"
+        "${BUILD_DIR}/bin/dcp_model_host"
+        "${BUILD_DIR}/plugin_host/dcp_plugin_host"
+    )
     collect_and_copy_deps "${STAGE_DIR}/lib" "${all_bins[@]}"
 
     _generate_plugin_db "${STAGE_DIR}"
     _package_configs "${STAGE_DIR}" "dcp.yaml"
 
-    # --- 插件固定配置目录 ---
-    mkdir -p "${STAGE_DIR}/config/plugins/models" "${STAGE_DIR}/config/plugins/hosts"
+    # --- Plugin 实例配置 ---
+    _package_plugin_configs "${STAGE_DIR}"
 
     # --- 运维脚本 ---
     echo "--- 运维脚本 ---"
@@ -327,7 +371,13 @@ package_distributed() {
 
     # --- 打包 ---
     local bin_count
-    bin_count="$(ls "${STAGE_DIR}/bin/" "${STAGE_DIR}/plugins/models/bin/" 2>/dev/null | wc -l)"
+    bin_count="$(
+        find \
+            "${STAGE_DIR}/bin" \
+            "${STAGE_DIR}/plugins/models/bin" \
+            "${STAGE_DIR}/plugins/hosts/bin" \
+            -maxdepth 1 -type f 2>/dev/null | wc -l
+    )"
     _finalize_package "${STAGE_DIR}" "${PACKAGE_NAME}" "分布式"
     echo "  二进制: ${bin_count} 个"
 }
@@ -352,17 +402,22 @@ package_standalone() {
     echo "  dcp_standalone"
 
     _package_models "${STAGE_DIR}"
+    _package_hosts "${STAGE_DIR}"
 
     # --- 共享库依赖 ---
     echo "--- 共享库依赖 ---"
-    local -a all_bins=("${STANDALONE_BIN}" "${BUILD_DIR}/bin/dcp_model_host")
+    local -a all_bins=(
+        "${STANDALONE_BIN}"
+        "${BUILD_DIR}/bin/dcp_model_host"
+        "${BUILD_DIR}/plugin_host/dcp_plugin_host"
+    )
     collect_and_copy_deps "${STAGE_DIR}/lib" "${all_bins[@]}"
 
     _generate_plugin_db "${STAGE_DIR}"
     _package_configs "${STAGE_DIR}" "dcp.yaml"
 
-    # --- 插件固定配置目录 ---
-    mkdir -p "${STAGE_DIR}/config/plugins/models" "${STAGE_DIR}/config/plugins/hosts"
+    # --- Plugin 实例配置 ---
+    _package_plugin_configs "${STAGE_DIR}"
 
     # --- 运维脚本 ---
     echo "--- 运维脚本 ---"

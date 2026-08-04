@@ -3,6 +3,9 @@ Description=DCP Standalone (Master + Worker 同进程)
 Documentation=https://github.com/your-org/dcp
 After=network.target network-online.target
 Wants=network-online.target
+Conflicts=dcp-master.service dcp-worker.service
+StartLimitIntervalSec=60s
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -10,23 +13,15 @@ User=@DCP_USER@
 Group=@DCP_GROUP@
 WorkingDirectory=@PREFIX@
 Environment="LD_LIBRARY_PATH=@PREFIX@/lib"
-
-# start.sh --foreground 前台 exec dcp_standalone，systemd 直接管理进程生命周期。
 ExecStart=@PREFIX@/bin/start.sh standalone --foreground
-
-Restart=always
+Restart=on-failure
 RestartSec=5s
-StartLimitBurst=5
-StartLimitInterval=60s
-
 KillMode=mixed
 KillSignal=SIGTERM
 TimeoutStopSec=30s
-
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=dcp-standalone
-
 NoNewPrivileges=true
 PrivateTmp=true
 

@@ -6,17 +6,18 @@
 #include "PluginIdentityResolver.h"
 
 #include <string>
+#include <utility>
 
 #include <sqlite3.h>
 
 namespace dcp::plugin {
 namespace {
 
-constexpr int kSupportedSchemaVersion = 3;
+constexpr int kSupportedSchemaVersion = 4;
 
 constexpr const char* kResolveSql =
-    "SELECT plugin_id, enabled FROM plugin_info "
-    "WHERE type = ? AND name = ? AND version = ?;";
+    "SELECT plugin_id, enabled FROM plugin "
+    "WHERE plugin_type = ? AND name = ? AND package_version = ?;";
 
 /**
  * @brief 将 PluginKind 映射为数据库 type 列值
@@ -96,9 +97,10 @@ IdentityResolveResult PluginIdentityResolver::Resolve(PluginKind kind, std::stri
 
     sqlite3_stmt* statement = nullptr;
     if (sqlite3_prepare_v2(database, kResolveSql, -1, &statement, nullptr) != SQLITE_OK) {
+        const std::string errorMessage = sqlite3_errmsg(database);
         sqlite3_close(database);
         result.status = IdentityResolveStatus::kDatabaseError;
-        result.message = "插件数据库语句准备失败: " + std::string(sqlite3_errmsg(database));
+        result.message = "插件数据库语句准备失败: " + errorMessage;
         return result;
     }
 
@@ -118,10 +120,11 @@ IdentityResolveResult PluginIdentityResolver::Resolve(PluginKind kind, std::stri
         return result;
     }
     if (stepResult != SQLITE_ROW) {
+        const std::string errorMessage = sqlite3_errmsg(database);
         sqlite3_finalize(statement);
         sqlite3_close(database);
         result.status = IdentityResolveStatus::kDatabaseError;
-        result.message = "插件数据库查询失败: " + std::string(sqlite3_errmsg(database));
+        result.message = "插件数据库查询失败: " + errorMessage;
         return result;
     }
 
@@ -129,12 +132,18 @@ IdentityResolveResult PluginIdentityResolver::Resolve(PluginKind kind, std::stri
     const int enabled = sqlite3_column_int(statement, 1);
 
     const int finalStep = sqlite3_step(statement);
+    const std::string finalError = finalStep == SQLITE_DONE ? "" : sqlite3_errmsg(database);
     sqlite3_finalize(statement);
     sqlite3_close(database);
 
     if (finalStep == SQLITE_ROW) {
         result.status = IdentityResolveStatus::kDatabaseError;
         result.message = "插件数据库返回了重复的身份记录";
+        return result;
+    }
+    if (finalStep != SQLITE_DONE) {
+        result.status = IdentityResolveStatus::kDatabaseError;
+        result.message = "插件数据库重复记录检查失败: " + finalError;
         return result;
     }
 

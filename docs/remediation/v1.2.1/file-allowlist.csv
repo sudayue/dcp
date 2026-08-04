@@ -176,6 +176,7 @@ C07,MODIFY,scripts/deploy/migrate-plugin-db.py,,实现事务迁移和冲突回�
 C07,MODIFY,scripts/deploy/dcpctl,,薄化启动编排并统一状态
 C07,MODIFY,scripts/deploy/start.sh,,固定启动和 PID 职责
 C07,MODIFY,scripts/deploy/stop.sh,,保持精确 PID 停止
+C07,MODIFY,scripts/deploy/uninstall.sh,,卸载前显式停止全部核心与插件进程
 C07,MODIFY,scripts/deploy/install.sh,,接入 v4 迁移和统一路径
 C07,MODIFY,scripts/build/package.sh,,打包 v4 迁移资产
 C07,MODIFY,scripts/deploy/README.md,,更新部署合同
@@ -192,6 +193,16 @@ C07,MODIFY,test/plugins/unit/PluginIdentityResolverTest.cpp,,覆盖 v4 身份解
 C07,MODIFY,test/plugins/unit/ModelExecutorTest.cpp,,使用 v4 测试库
 C07,MODIFY,test/plugins/unit/HostExecutorTest.cpp,,使用 v4 测试库
 C07,MODIFY,test/plugins/integration/ModelHostWorkerRegistrationTest.cpp,,使用 v4 测试库
+C07,MODIFY,docs/remediation/v1.2.1/file-allowlist.csv,,补齐 Schema v4 测试传播范围
+C07,MODIFY,test/plugins/unit/ModelHostAppTest.cpp,,使用 v4 测试库
+C07,MODIFY,test/plugins/unit/PluginHostAppTest.cpp,,使用 v4 测试库
+C07,MODIFY,test/scripts/test_model_host_cli.py,,使用 v4 测试库
+C07,MODIFY,test/scripts/test_plugin_host_cli.py,,使用 v4 测试库
+C07,MODIFY,src/plugins/Model/ModelHostMain.cpp,,verify 使用 Schema v4 静态身份合同
+C07,MODIFY,scripts/deploy/systemd/dcp-master.service,,统一 systemd 重启与启动限流合同
+C07,MODIFY,scripts/deploy/systemd/dcp-worker.service,,Worker 在 Master 后启动并统一重启合同
+C07,MODIFY,scripts/deploy/systemd/dcp-standalone.service,,统一 systemd 重启与启动限流合同
+C07,MODIFY,src/plugins/Host/PluginHostMain.cpp,,Host verify 复用 Resolver 与 HostExecutor
 C08,MODIFY,docs/remediation/v1.2.1/progress.md,,记录阶段验收
 C08,MODIFY,task_plan.md,,同步执行阶段状态
 C08,MODIFY,findings.md,,记录阶段发现

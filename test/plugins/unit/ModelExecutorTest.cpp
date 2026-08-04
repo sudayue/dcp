@@ -81,15 +81,13 @@ protected:
         sqlite3* database = nullptr;
         ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
         const char* schema =
-            "CREATE TABLE plugin_info("
-            "plugin_id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);"
-            "CREATE TABLE model_info("
-            "plugin_id INTEGER PRIMARY KEY,function_type TEXT,theory TEXT,institution TEXT,operating_system TEXT);"
-            "PRAGMA user_version=3;";
+            "CREATE TABLE plugin("
+            "plugin_id INTEGER PRIMARY KEY,plugin_type TEXT,name TEXT,"
+            "package_version TEXT,enabled INTEGER);"
+            "PRAGMA user_version=4;";
         ASSERT_EQ(SQLITE_OK, sqlite3_exec(database, schema, nullptr, nullptr, nullptr));
         sqlite3_exec(database,
-                     "INSERT INTO plugin_info VALUES(7,'model','test_model','1.5',1);"
-                     "INSERT INTO model_info VALUES(7,'PROPOGATION','RAYS','研究所','KYLIN');",
+                     "INSERT INTO plugin VALUES(7,'model','test_model','1.5',1);",
                      nullptr, nullptr, nullptr);
         sqlite3_close(database);
     }

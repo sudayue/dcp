@@ -41,10 +41,16 @@ protected:
         dbPath = root / "plugin.db";
         sqlite3* db = nullptr;
         ASSERT_EQ(SQLITE_OK, sqlite3_open(dbPath.string().c_str(), &db));
-        ASSERT_EQ(SQLITE_OK, sqlite3_exec(db,
-            "CREATE TABLE plugin_info(plugin_id INTEGER PRIMARY KEY,type TEXT,name TEXT,version TEXT,enabled INTEGER);"
-            "INSERT INTO plugin_info VALUES(1001,'host','demo_model','1.0',1);"
-            "PRAGMA user_version=3;", nullptr, nullptr, nullptr));
+        ASSERT_EQ(
+            SQLITE_OK,
+            sqlite3_exec(
+                db,
+                "CREATE TABLE plugin("
+                "plugin_id INTEGER PRIMARY KEY,plugin_type TEXT,name TEXT,"
+                "package_version TEXT,enabled INTEGER);"
+                "INSERT INTO plugin VALUES(1001,'host','demo_model','1.0',1);"
+                "PRAGMA user_version=4;",
+                nullptr, nullptr, nullptr));
         sqlite3_close(db);
     }
 
