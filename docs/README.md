@@ -62,7 +62,7 @@ dcp/
 │   ├── common/      # 协议、配置、日志和运行时支持
 │   ├── master/      # Master 服务
 │   ├── worker/      # Worker 服务
-│   ├── plugins/     # PluginRuntime、ModelHost、PluginHost 与 SDK
+│   ├── plugins/     # PluginRuntime、ModelHost、PluginHost 与内部合同
 │   └── standalone/  # 单机组合入口
 ├── test/            # unit/integration/system 与脚本测试
 ├── conanfile.py     # Conan 2 依赖声明

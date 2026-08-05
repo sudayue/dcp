@@ -39,7 +39,7 @@ class ModelHostCliTest(unittest.TestCase):
         self.database_path = os.path.join(self.temporary_directory.name, "plugin.db")
 
     def write_model_info(self, name="known_model", model_version="V1.5"):
-        """写入使用稳定 C ABI 的最小模型包。"""
+        """写入使用 string_ref 调用约定的最小模型包。"""
         model_info = {
             "name": name,
             "model_version": model_version,
@@ -49,8 +49,8 @@ class ModelHostCliTest(unittest.TestCase):
             "institution": "研究所",
             "operating_system": "KYLIN",
             "dynamic_link_lib_name": "libtest_algo.so",
-            "calc_function_name": "DcpGetModelApiV1",
-            "calc_func_signature": "dcp_model_api_v1",
+            "calc_function_name": "SolveTestStringRef",
+            "calc_func_signature": "string_ref",
             "function": ["PROPOGATION_TL"],
         }
         with open(os.path.join(self.model_directory, "model_info.json"), "w", encoding="utf-8") as model_file:

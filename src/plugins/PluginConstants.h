@@ -1,6 +1,6 @@
 /**
  * @file PluginConstants.h
- * @brief 插件子系统共享协议版本、SDK 结果码、字段边界与超时常量
+ * @brief 插件子系统共享协议版本、结果码、字段边界与超时常量
  *
  * 集中管理 Worker、PluginHost、ModelHost 与插件进程之间
  * 使用的协议版本号、输入边界与超时常量，消除硬编码魔数与三方不一致风险。
@@ -18,7 +18,7 @@ namespace dcp {
 
 constexpr std::uint32_t kPluginProtocolVersion = 3;
 
-// ===== IPlugin SDK 结果码 =====
+// ===== IPlugin 共享结果码 =====
 
 constexpr int kPluginErrorOk = 0;
 constexpr int kPluginErrorBusinessError = 2001;

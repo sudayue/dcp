@@ -11,6 +11,7 @@ add_library(dcp_standalone_core STATIC
 
 target_include_directories(dcp_standalone_core
     PUBLIC
+        ${PROJECT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
@@ -19,7 +20,6 @@ target_link_libraries(dcp_standalone_core
         dcp::brpc
         dcp::config
         dcp_master_http_protocol
-        dcp::plugin_sdk
     PRIVATE
         dcp::log
         dcp::net

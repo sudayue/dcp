@@ -249,7 +249,7 @@ protected:
         std::filesystem::remove_all(m_temporaryDirectory, removeError);
     }
 
-    /** @brief 写入使用稳定 C ABI 的模型元数据。 */
+    /** @brief 写入使用 string_ref 调用约定的模型元数据。 */
     void WriteModelInfo()
     {
         std::ofstream modelInfoFile(m_modelDirectory / "model_info.json");
@@ -263,8 +263,8 @@ protected:
             "institution":"研究所",
             "operating_system":"KYLIN",
             "dynamic_link_lib_name":"libtest_algo.so",
-            "calc_function_name":"DcpGetModelApiV1",
-            "calc_func_signature":"dcp_model_api_v1",
+            "calc_function_name":"SolveTestStringRef",
+            "calc_func_signature":"string_ref",
             "function":["PROPOGATION_TL"]
         })";
     }

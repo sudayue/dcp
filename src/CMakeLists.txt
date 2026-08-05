@@ -1,5 +1,5 @@
 # src 目录是项目业务代码入口：
-# common 先构建协议、配置、运行时支持与日志目标，plugins 沉淀插件 SDK 头 + 运行时实现 + 宿主进程，
+# common 先构建协议、配置、运行时支持与日志目标，plugins 沉淀内部插件合同、运行时实现与宿主进程，
 # master/worker/standalone 再按职责依赖这些目标。
 
 # 设置 protobuf import 搜索路径，让 proto 文件可以跨目录 import

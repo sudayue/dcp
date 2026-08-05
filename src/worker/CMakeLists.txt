@@ -21,6 +21,7 @@ add_library(dcp_worker_core STATIC
 
 target_include_directories(dcp_worker_core
     PUBLIC
+        ${PROJECT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
@@ -32,7 +33,6 @@ target_link_libraries(dcp_worker_core
         dcp::config
         dcp::protocol
         dcp::protocol_validation
-        dcp::plugin_sdk
     PRIVATE
         dcp::log
         dcp::identity

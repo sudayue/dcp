@@ -10,13 +10,9 @@ add_library(dcp_demo_model_plugin SHARED
 
 target_include_directories(dcp_demo_model_plugin
     PRIVATE
+        ${PROJECT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/include
-)
-
-target_link_libraries(dcp_demo_model_plugin
-    PRIVATE
-        dcp::plugin_sdk
 )
 
 target_compile_options(dcp_demo_model_plugin PRIVATE -Wno-error)

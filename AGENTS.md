@@ -39,7 +39,7 @@ dcp/
 │   │   └── Protocol/  # Proto 定义（Common/ + MasterWorker/ + WorkerPlugin/）
 │   ├── master/        # Master 进程（dcp_master_core + dcp_master）
 │   ├── worker/        # Worker 进程（dcp_worker_core + dcp_worker）
-│   ├── plugins/       # PluginRuntime、ModelHost、PluginHost 与 SDK
+│   ├── plugins/       # PluginRuntime、ModelHost、PluginHost 与内部合同
 │   └── standalone/    # 单机模式（dcp_standalone_core + dcp_standalone）
 ├── plugins/           # 随源码构建的 IPlugin 插件示例
 │   └── demo_model/    # 端到端测试示例

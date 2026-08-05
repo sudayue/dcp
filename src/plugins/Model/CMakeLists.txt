@@ -24,7 +24,6 @@ target_link_libraries(dcp_model_host
         dcp::brpc
         dcp::log
         dcp::identity
-        dcp::plugin_sdk
         dcp::protocol
         dcp_plugin_runtime
         gflags::gflags

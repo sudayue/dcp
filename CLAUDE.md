@@ -31,7 +31,7 @@ Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
 
 - `dcp_master`：`MasterApp` 装配 HTTP、Job、Worker 会话和 RuntimeDb 运维投影。
 - `dcp_worker`：`WorkerApp` 装配 `PluginService`、`TaskService`、`MasterSession` 和两个 RPC 边界。
-- `dcp_model_host`：加载 `model_info.json + lib/*.so`，通过 `DcpModelApiV1` 执行模型。
+- `dcp_model_host`：加载 `model_info.json + lib/*.so`，按动态函数名调用 `string_ref` 或 `cstr` 模型入口。
 - `dcp_plugin_host`：加载 `plugin.yaml + IPlugin .so`。
 - `dcp_standalone`：同进程组合正式 `MasterApp` 与 `WorkerApp`，仍走 localhost RPC，不维护本地任务旁路。
 
@@ -43,7 +43,7 @@ Plugin Process 由部署系统管理并主动向 Worker 注册；Worker 不扫�
 src/common/       Proto、配置、日志、身份与网络工具
 src/master/       HTTP、Job、Worker 会话、RuntimeDb
 src/worker/       Plugin 注册/租约/路由、Task、MasterSession
-src/plugins/      SDK、统一 Runtime、身份解析、Model/Host 宿主
+src/plugins/      内部合同、统一 Runtime、身份解析、Model/Host 宿主
 src/standalone/   正式 MasterApp + WorkerApp 组合根
 ```
 

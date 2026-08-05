@@ -1,6 +1,6 @@
 /**
  * @file IPlugin.h
- * @brief 插件统一接口定义与插件清单数据结构（SDK 单一事实源）
+ * @brief 仓库内部 PluginHost 接口与插件清单数据结构
  *
  * 插件只需实现 IPlugin 接口并编译为动态库（.so），由通用宿主进程加载：
  * - PluginHost 进程：dlopen 加载 .so 构造 IPlugin，包装为 brpc 服务，启动后向 Worker 注册
@@ -92,7 +92,7 @@ struct ExecutionContext
  */
 struct ExecutionResult
 {
-    /** 结果码：0 成功，非零失败（使用 PluginConstants SDK 结果码） */
+    /** 结果码：0 成功，非零失败（使用 PluginConstants 共享结果码） */
     int code = 0;
     /** 人类可读的描述信息 */
     std::string message;
@@ -137,7 +137,7 @@ public:
      *
      * @param ctx 执行上下文（算法名、输入 JSON、输出目录等）
      * @param result 执行结果（输出参数，由插件填充）
-     * @return 0 成功，非零失败（使用 PluginConstants SDK 结果码）
+     * @return 0 成功，非零失败（使用 PluginConstants 共享结果码）
      */
     virtual int Execute(const ExecutionContext& ctx, ExecutionResult* result) = 0;
 

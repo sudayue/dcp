@@ -20,7 +20,7 @@ namespace dcp::plugin {
  * @brief 模型插件执行器
  *
  * 统一承担：model_info.json 解析、模型包校验、身份解析、动态库加载、
- * ABI 校验、模型对象生命周期、计算调用。
+ * 函数签名校验、模型对象生命周期、计算调用。
  * 动态库句柄、符号和实现细节放 .cpp 私有 Impl 中。
  */
 class ModelExecutor final : public PluginExecutor

@@ -30,7 +30,6 @@
 #include <openssl/sha.h>
 
 #include "Log/Log.h"
-#include "plugins/sdk/DcpModelApi.h"
 
 namespace dcp::plugin {
 namespace {
@@ -206,8 +205,8 @@ bool ParseModelPackage(const fs::path& packageDir, ModelPackageData& data, std::
         }
 
         data.calculationFunctionSignature = modelJson.value("calc_func_signature", "string_ref");
-        if (data.calculationFunctionSignature != "string_ref" && data.calculationFunctionSignature != "cstr" &&
-            data.calculationFunctionSignature != "dcp_model_api_v1") {
+        if (data.calculationFunctionSignature != "string_ref" &&
+            data.calculationFunctionSignature != "cstr") {
             error = "不支持的 calc_func_signature: " + data.calculationFunctionSignature;
             return false;
         }
@@ -342,11 +341,10 @@ bool CheckLibraryArchitecture(const std::string& libraryPath, std::string& error
 
 // ===== ABI 调用 =====
 
-enum class AbiKind
+enum class CallType
 {
     kStringRef,
     kCstr,
-    kModelApiV1,
 };
 
 }  // namespace
@@ -360,8 +358,7 @@ struct ModelExecutor::Impl
 
     void* libraryHandle = nullptr;
     void* functionSymbol = nullptr;
-    AbiKind abiKind = AbiKind::kStringRef;
-    const ::DcpModelApiV1* modelApi = nullptr;
+    CallType callType = CallType::kStringRef;
 
     ~Impl()
     {
@@ -434,32 +431,8 @@ std::unique_ptr<ModelExecutor> ModelExecutor::Load(const fs::path& packageDir, P
     impl->functionSymbol = symbol;
     impl->packageData = std::move(packageData);
 
-    if (impl->packageData.calculationFunctionSignature == "dcp_model_api_v1") {
-        impl->abiKind = AbiKind::kModelApiV1;
-    } else if (impl->packageData.calculationFunctionSignature == "cstr") {
-        impl->abiKind = AbiKind::kCstr;
-    }
-
-    if (impl->abiKind == AbiKind::kModelApiV1) {
-        const auto getApi = reinterpret_cast<DcpGetModelApiV1Function>(impl->functionSymbol);
-        try {
-            impl->modelApi = getApi();
-        } catch (...) {
-            error = "DcpModelApiV1 获取器越过 C ABI 抛出异常";
-            impl->libraryHandle = nullptr;
-            return nullptr;
-        }
-        if (impl->modelApi == nullptr || impl->modelApi->abi_version != DCP_MODEL_ABI_VERSION_1 ||
-            impl->modelApi->struct_size < sizeof(DcpModelApiV1) || impl->modelApi->execute == nullptr ||
-            impl->modelApi->free_result == nullptr || impl->modelApi->health_check == nullptr) {
-            error = "DcpModelApiV1 函数表无效或版本不兼容";
-            impl->libraryHandle = nullptr;
-            return nullptr;
-        }
-    } else if (impl->abiKind == AbiKind::kCstr) {
-        WARNLOG("模型使用已弃用 cstr ABI，请迁移到 dcp_model_api_v1");
-    } else {
-        WARNLOG("模型使用已弃用 string_ref C++ ABI，请迁移到 dcp_model_api_v1");
+    if (impl->packageData.calculationFunctionSignature == "cstr") {
+        impl->callType = CallType::kCstr;
     }
 
     impl->descriptor.identity = identity;
@@ -492,38 +465,7 @@ PluginExecuteResult ModelExecutor::Execute(std::string_view payloadJson)
     std::string outputJson;
     int returnCode = 0;
     try {
-        if (m_impl->abiKind == AbiKind::kModelApiV1) {
-            std::uint8_t* rawOutput = nullptr;
-            std::size_t outputSize = 0;
-            returnCode = m_impl->modelApi->execute(reinterpret_cast<const std::uint8_t*>(inputJson.data()),
-                                                   inputJson.size(), &rawOutput, &outputSize);
-            struct ModelApiOutputGuard
-            {
-                const DcpModelApiV1* api;
-                std::uint8_t* output;
-                std::size_t size;
-                ~ModelApiOutputGuard()
-                {
-                    if (output != nullptr) {
-                        try {
-                            api->free_result(output, size);
-                        } catch (...) {
-                        }
-                    }
-                }
-            } outputGuard{m_impl->modelApi, rawOutput, outputSize};
-            if (outputSize > 0 && rawOutput == nullptr) {
-                result.errorMessage = "模型返回了无效的输出指针";
-                return result;
-            }
-            if (outputSize > m_impl->packageData.maxResultBytes) {
-                result.errorMessage = "模型结果超过大小限制";
-                return result;
-            }
-            if (returnCode == 0 && rawOutput != nullptr) {
-                outputJson.assign(reinterpret_cast<const char*>(rawOutput), outputSize);
-            }
-        } else if (m_impl->abiKind == AbiKind::kCstr) {
+        if (m_impl->callType == CallType::kCstr) {
             char* rawOutput = nullptr;
             returnCode =
                 reinterpret_cast<int (*)(const char*, char**)>(m_impl->functionSymbol)(inputJson.c_str(), &rawOutput);
@@ -531,17 +473,13 @@ PluginExecuteResult ModelExecutor::Execute(std::string_view payloadJson)
             if (rawOutput != nullptr && returnCode == 0) {
                 outputJson.assign(rawOutput);
             }
-            if (outputJson.size() > m_impl->packageData.maxResultBytes) {
-                result.errorMessage = "模型结果超过大小限制";
-                return result;
-            }
         } else {
             returnCode = reinterpret_cast<int (*)(const std::string&, std::string&)>(m_impl->functionSymbol)(
                 inputJson, outputJson);
-            if (outputJson.size() > m_impl->packageData.maxResultBytes) {
-                result.errorMessage = "模型结果超过大小限制";
-                return result;
-            }
+        }
+        if (outputJson.size() > m_impl->packageData.maxResultBytes) {
+            result.errorMessage = "模型结果超过大小限制";
+            return result;
         }
     } catch (const std::exception& exceptionError) {
         ERRLOG("模型 ABI 抛出异常: %s", exceptionError.what());
@@ -565,20 +503,8 @@ PluginExecuteResult ModelExecutor::Execute(std::string_view payloadJson)
 
 bool ModelExecutor::Healthy(std::string& errorMessage) const
 {
-    if (m_impl->abiKind != AbiKind::kModelApiV1) {
-        return true;
-    }
-    try {
-        if (m_impl->modelApi != nullptr && m_impl->modelApi->health_check() == 0) {
-            return true;
-        }
-    } catch (const std::exception& exceptionError) {
-        ERRLOG("模型健康检查异常: %s", exceptionError.what());
-    } catch (...) {
-        ERRLOG("模型健康检查发生未知异常");
-    }
-    errorMessage = "模型健康检查失败";
-    return false;
+    errorMessage.clear();
+    return true;
 }
 
 const std::string& ModelExecutor::RuntimeVersion() const noexcept

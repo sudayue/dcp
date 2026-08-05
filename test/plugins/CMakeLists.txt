@@ -2,7 +2,6 @@
 
 # 测试用极小算法 .so（string_ref + cstr 两种调用约定）
 add_library(dcp_test_algo SHARED unit/TestAlgo.cpp)
-target_include_directories(dcp_test_algo PRIVATE ${PROJECT_SOURCE_DIR}/src)
 set_target_properties(dcp_test_algo PROPERTIES OUTPUT_NAME test_algo)
 target_compile_features(dcp_test_algo PRIVATE cxx_std_17)
 
@@ -34,7 +33,7 @@ dcp_add_gtest(dcp_host_executor_test
             ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/common
-    LIBS dcp::log dcp::plugin_sdk dcp::yaml_cpp OpenSSL::Crypto SQLite::SQLite3 dl pthread
+    LIBS dcp::log dcp::yaml_cpp OpenSSL::Crypto SQLite::SQLite3 dl pthread
 )
 add_dependencies(dcp_host_executor_test dcp_demo_model_plugin)
 target_compile_definitions(dcp_host_executor_test PRIVATE
@@ -67,7 +66,7 @@ dcp_add_gtest(dcp_model_host_app_test
             ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/common
-    LIBS dcp::brpc dcp::log dcp::identity dcp::plugin_sdk dcp::protocol dcp_plugin_runtime
+    LIBS dcp::brpc dcp::log dcp::identity dcp::protocol dcp_plugin_runtime
          nlohmann_json::nlohmann_json OpenSSL::Crypto SQLite::SQLite3 dl pthread
 )
 add_dependencies(dcp_model_host_app_test dcp_test_algo)
@@ -82,7 +81,7 @@ dcp_add_gtest(dcp_plugin_host_app_test
             ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/common
-    LIBS dcp::brpc dcp::log dcp::identity dcp::plugin_sdk dcp::protocol dcp::yaml_cpp
+    LIBS dcp::brpc dcp::log dcp::identity dcp::protocol dcp::yaml_cpp
          dcp_plugin_runtime OpenSSL::Crypto SQLite::SQLite3 dl pthread
 )
 add_dependencies(dcp_plugin_host_app_test dcp_demo_model_plugin)

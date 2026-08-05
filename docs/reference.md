@@ -189,15 +189,15 @@ model/
 └── lib/libmodel.so
 ```
 
-推荐 ABI：
+配置示例：
 
 ```json
 {
   "name": "ModelName",
   "version": "1.0.0",
   "dynamic_link_lib_name": "libmodel.so",
-  "calc_function_name": "DcpGetModelApiV1",
-  "calc_func_signature": "dcp_model_api_v1",
+  "calc_function_name": "SolveModel",
+  "calc_func_signature": "string_ref",
   "function": ["calculate"],
   "max_concurrency": 1,
   "max_queue_depth": 64,
@@ -206,7 +206,17 @@ model/
 }
 ```
 
-模型包含 `src/plugins/sdk/DcpModelApi.h`，导出 `DcpGetModelApiV1`。结果由模型分配并由同一函数表的 `free_result` 释放；异常不得跨越 C ABI。
+`calc_function_name` 是模型动态库实际导出的符号名，每个模型可以不同。`calc_func_signature` 支持：
+
+```cpp
+// string_ref，未配置时的默认值
+int(const std::string& input, std::string& output);
+
+// cstr
+int(const char* input, char** output);
+```
+
+`cstr` 输出必须由模型使用 `malloc`/`strdup` 兼容方式分配，`ModelExecutor` 使用 `free()` 释放。当前不提供公共 Model SDK；模型与宿主应使用相同目标架构和兼容工具链构建。
 
 ### 5.2 IPlugin
 

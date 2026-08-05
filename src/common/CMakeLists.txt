@@ -42,9 +42,9 @@ dcp_compile_proto(plugin_registration "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Work
 dcp_compile_proto(operation_status "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/operation_status.proto")
 dcp_compile_proto(worker_execution "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker/worker_execution.proto")
 # ========== dcp::log — 基础日志组件（Log/Log.h 宏 + Log/LogConfig.{h,cpp} 配置/初始化） ==========
-# 配置、框架进程与插件 SDK（dcp::plugin_sdk）依赖它；插件经 SDK 获得。
+# 配置、框架进程与仓库内插件实现依赖它。
 # Log.h 仅宏（轻依赖 spdlog+fmt）；LogConfig.cpp 封装配置/初始化（spdlog 内置 rotating_file_sink）。
-# 依赖方向：common / plugin_sdk → log（基础组件），无倒置。
+# 依赖方向：上层模块 → log（基础组件），无倒置。
 add_library(dcp_log STATIC Log/LogConfig.cpp)
 add_library(dcp::log ALIAS dcp_log)
 target_include_directories(dcp_log PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

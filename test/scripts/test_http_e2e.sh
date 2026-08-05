@@ -165,8 +165,8 @@ prepare_model_fixture() {
 {
   "name":"known_model", "model_version":"V1.5", "version":"V1.1", "function_type":"PROPOGATION",
   "theory":["RAYS"], "institution":"研究所", "operating_system":"KYLIN",
-  "dynamic_link_lib_name":"libtest_algo.so", "calc_function_name":"DcpGetModelApiV1",
-  "calc_func_signature":"dcp_model_api_v1", "function":["PROPOGATION_TL"]
+  "dynamic_link_lib_name":"libtest_algo.so", "calc_function_name":"SolveTestStringRef",
+  "calc_func_signature":"string_ref", "function":["PROPOGATION_TL"]
 }
 JSON
     python3 - "${RUNTIME_ROOT}/data/plugin.db" <<'PY'

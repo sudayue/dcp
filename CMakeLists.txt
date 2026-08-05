@@ -62,7 +62,6 @@ include(DcpDependencies)
 message(STATUS "DCP_TARGET_ARCH=${DCP_TARGET_ARCH}")
 
 # 业务代码按模块拆分在 src 子目录下管理。
-# dcp::plugin_sdk 由 src/plugins/CMakeLists.txt 定义，在 worker/runtime 等模块之前可用。
 add_subdirectory(src)
 
 # 提前定义 BUILD_TESTING，使测试构建可加入真实进程插件夹具。

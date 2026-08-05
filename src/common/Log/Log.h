@@ -9,8 +9,8 @@
  * 本头仅含宏，依赖轻（spdlog + fmt），供所有打日志的 TU 包含。
  * 若需设置日志等级/输出文件/轮转等配置项，包含 log/LogConfig.h 调用 dcp::log::Init()。
  *
- * 日志属基础工具，归 dcp_log；插件经 dcp::plugin_sdk 使用本头
- * （插件→common，依赖方向正确，无需 plugin SDK 提供）。
+ * 日志属基础工具，归 dcp_log；仓库内插件可直接依赖本头。
+ * 插件到 common 的依赖方向保持单向。
  */
 #ifndef DCP_COMMON_LOG_LOG_H
 #define DCP_COMMON_LOG_LOG_H

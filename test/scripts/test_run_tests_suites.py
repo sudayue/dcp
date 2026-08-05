@@ -189,10 +189,13 @@ class SuiteContractTest(unittest.TestCase):
                 relative,
             )
         plugin_cmake = (self.source_dir / "src/plugins/CMakeLists.txt").read_text(encoding="utf-8")
-        self.assertLess(
-            plugin_cmake.index("add_library(dcp_plugin_sdk INTERFACE)"),
-            plugin_cmake.index("link_libraries(dcp::warnings)"),
-        )
+        self.assertIn("link_libraries(dcp::warnings)", plugin_cmake)
+        self.assertIn("add_library(dcp_plugin_runtime STATIC", plugin_cmake)
+        removed_sdk_target = "dcp_" + "plugin_" + "sdk"
+        self.assertNotIn(removed_sdk_target, plugin_cmake)
+        self.assertNotIn("install(EXPORT", plugin_cmake)
+        removed_install_path = "DESTINATION include/" + "plugins"
+        self.assertNotIn(removed_install_path, plugin_cmake)
         self.assertNotIn("-Wno-error", worker_cmake)
         self.assertNotIn("-Wno-error", standalone_cmake)
         self.assertIn("DCP_GENERATED_PROTO_SOURCES", common_cmake)
@@ -201,6 +204,25 @@ class SuiteContractTest(unittest.TestCase):
             "set_source_files_properties(\"${DCP_MASTER_HTTP_PROTO_SRC}\"",
             (self.source_dir / "src/master/CMakeLists.txt").read_text(encoding="utf-8"),
         )
+
+    def test_model_contract_has_no_public_sdk_or_function_table_abi(self) -> None:
+        model_executor = (
+            self.source_dir / "src/plugins/Model/Executor/ModelExecutor.cpp"
+        ).read_text(encoding="utf-8")
+        plugin_cmake = (self.source_dir / "src/plugins/CMakeLists.txt").read_text(encoding="utf-8")
+        reference = (self.source_dir / "docs/reference.md").read_text(encoding="utf-8")
+
+        removed_header = self.source_dir / "src/plugins" / "sdk" / ("DcpModel" + "Api.h")
+        removed_signature = "dcp_model_" + "api_v1"
+        removed_sdk_target = "dcp_" + "plugin_" + "sdk"
+        self.assertFalse(removed_header.exists())
+        self.assertNotIn(removed_signature, model_executor)
+        self.assertNotIn(removed_sdk_target, plugin_cmake)
+        self.assertIn('"string_ref"', model_executor)
+        self.assertIn('"cstr"', model_executor)
+        self.assertIn("calc_function_name", reference)
+        self.assertIn("string_ref", reference)
+        self.assertIn("cstr", reference)
 
     def test_active_documents_do_not_reference_removed_production_names(self) -> None:
         for relative in ACTIVE_DOCS:
