@@ -2,72 +2,55 @@
 
 ## 1. 运行入口
 
-### 全量测试
-
 ```bash
+# 全量
 ./scripts/run_tests.sh debug
-```
+./scripts/run_tests.sh release
 
-### 按测试集合运行
-
-```bash
-./scripts/run_tests.sh debug --suite unit
+# 按模块
+./scripts/run_tests.sh debug --suite common
+./scripts/run_tests.sh debug --suite master
+./scripts/run_tests.sh debug --suite worker
 ./scripts/run_tests.sh debug --suite plugin
-./scripts/run_tests.sh debug --suite bellhop
-./scripts/run_tests.sh debug --suite http-e2e
-```
+./scripts/run_tests.sh debug --suite standalone
+./scripts/run_tests.sh debug --suite scripts
 
-### 按正则过滤
+# 按层级
+./scripts/run_tests.sh debug --suite unit
+./scripts/run_tests.sh debug --suite integration
+./scripts/run_tests.sh debug --suite system
 
-```bash
-./scripts/run_tests.sh debug --regex '^dcp_worker_.*'
+# 列表、正则和 XML
 ./scripts/run_tests.sh debug --list --suite integration
+./scripts/run_tests.sh debug --suite worker --regex plugin
+./scripts/run_tests.sh debug --suite plugin --xml
 ```
 
-### 真实 HTTP 端到端测试
+多个 `--suite` 取并集，`--regex` 与 suite 结果取交集。测试集合以 CTest 标签为权威，不维护独立测试名清单。
 
-```bash
-./scripts/run_tests.sh debug --suite http-e2e
+## 2. 目录约定
+
+```text
+test/<module>/unit/
+test/<module>/integration/
+test/<module>/system/
+test/scripts/
 ```
 
-## 2. 当前重要测试目标
+C++ 测试目标使用 `dcp_<module>_<name>_test` 命名，并由公共 CMake helper 自动标记 module/layer。脚本测试通过 `dcp_add_script_test` 显式标记。
 
-### Common
+## 3. 重点覆盖
 
-- `dcp_common_model_validation_test`
-- `dcp_common_plugin_runtime_manager_test`
+- Common：协议、状态、描述符、YAML、Endpoint
+- Master：配置、Worker 路由、Job、RuntimeDb、HTTP 与 HA
+- Worker：MasterSession、Task、Plugin 目录、注册、客户端和 App 生命周期
+- Plugin：身份解析、执行器、PluginRuntime、进程配置、Host App 和注册会话
+- Standalone：配置与正式 RPC 组合链
+- Scripts：数据库生成、dcpctl、启停、打包安装和测试集合合同
 
-### Worker
+## 4. 新增测试要求
 
-- `dcp_worker_scheduler_client_test`
-- `dcp_worker_service_impl_test`
-- `dcp_worker_execution_test`
-
-### Master
-
-- `dcp_master_service_test`
-- `dcp_master_job_runtime_test`
-- `dcp_master_scheduler_workflow_test`
-
-### Bellhop
-
-- `dcp_bellhop_interface_test`
-- `dcp_bellhop_params_test`
-- `dcp_bellhop_calculation_test`
-
-## 3. 当前插件测试重点
-
-插件相关链路主要验证：
-
-- 插件 manifest 解析
-- Worker 拉起插件进程
-- Worker 与插件 brpc 握手
-- Worker 对插件执行请求转发
-- Bellhop 插件业务执行
-
-## 4. 注意事项
-
-- `PluginRuntimeManager` 测试需要本地 socket 能力
-- 在受限沙箱环境中，相关测试可能需要放宽权限
-- 当前插件模型已经切换到 brpc 进程模式，不再测试旧 `.so` 插件链路
-- `test/algorithm/bellhop/scripts/run_tests.sh` 为 Bellhop 子集包装，统一委托 `scripts/run_tests.sh`
+- 优先通过公开接口、RPC、App 或 CLI seam 验证行为；
+- 覆盖边界、异常、并发和回滚，不测试私有实现细节；
+- 涉及端口的测试必须使用项目端口工具，避免同进程自碰撞；
+- 新增测试必须具有唯一 module/layer 标签，并能被 `run_tests.sh --list` 发现。

@@ -107,7 +107,7 @@ ModelHost/PluginHost 由实例 YAML 指定包、监听、发布地址、Worker �
 config/       共享配置模板
 cmake/        CMake 模块
 conan/        Conan profile 与自建 recipe
-docs/         架构、参考与整改记录
+docs/         架构、参考、发布说明与整改归档
 plugins/      算法插件源码或示例
 resources/    plugin.db Schema 与迁移 SQL
 scripts/      构建、测试、CI 与部署脚本
@@ -119,6 +119,8 @@ test/         unit/integration/system 与脚本测试
 
 - [系统架构](docs/architecture.md)
 - [开发、配置与接口参考](docs/reference.md)
+- [DCP 2.1.1 发布说明](docs/release-notes-2.1.1.md)
+- [整改归档摘要](docs/remediation/README.md)
 - [部署合同](scripts/deploy/README.md)
 - [Master](src/master/README.md)
 - [Worker](src/worker/README.md)

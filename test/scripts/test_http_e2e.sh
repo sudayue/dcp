@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 
 # 真实分布式进程链路：Master + Worker + 两个同 route Plugin 实例。
-# F12 验收确认：本测试在最终验收中通过。
 
 set -euo pipefail
 

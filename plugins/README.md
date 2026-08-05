@@ -1,23 +1,23 @@
-# plugins — 算法插件（根目录）
+# plugins — 源码插件
 
-每个插件在独立子目录中维护源码、`CMakeLists.txt` 与 `plugin.yaml`，通过仓库根 [`CMakeLists.txt`](../CMakeLists.txt) 接入（须在 `src/` 之后加入，以便依赖 `dcp_common` 等）。
+本目录保存随 DCP 源码构建的 IPlugin 示例或正式插件。每个插件在独立子目录中维护源码、`CMakeLists.txt` 和 `plugin.yaml`，由仓库根 CMake 接入。
 
 ## 约定
 
-- 构建产物输出到 **`build/<mode>/plugins/<plugin_id>/`**（`lib/` 下的 IPlugin .so 与 `plugin.yaml`）。
-- 框架宿主 `dcp_plugin_host`（`build/<mode>/plugin_host/`）dlopen 各插件 `lib/` 下的 IPlugin .so，包装为 brpc 服务并向 Worker 自注册。
-- ZIP 格式算法包（无源码，仅 `model_info.json` + 预编译算法 `.so`）由 `dcp_model_host`（`src/plugins/ModelHost/`）直接 dlopen 加载，不经 IPlugin 桥接。
+- 构建产物位于 `build/<mode>/plugins/<name>/`。
+- 插件包包含 `plugin.yaml` 和实现 IPlugin ABI 的动态库。
+- `dcp_plugin_host` 从包目录加载动态库，并向 Worker 注册固定 `rpc_endpoint`。
+- 插件静态身份来自 Schema v4 `plugin.db`，不从 `plugin.yaml` 动态分配 `plugin_id`。
+- 外部模型包由 `dcp_model_host` 加载，不放在本源码目录中。
 
 ## 当前插件
 
-| 插件 | 类型 | 说明 |
-|------|------|------|
-| **[bellhop](bellhop/README.md)** | 源码构建 | Bellhop 参考实现，手写 IPlugin（`BellhopPlugin`） |
-| **[demo_model](demo_model/)** | 源码构建 | 端到端验证示例，手写 IPlugin（`DemoModelPlugin`），算法直接链接 |
-
-> ZIP 算法包（如 `Ram_linux_lib_ZHC`、`ram_linux_lib`）不在源码树内，运行时由 `dcp_model_host --model_dir` 直接加载。
+| 插件 | 类型 | 用途 |
+|---|---|---|
+| [demo_model](demo_model/) | IPlugin 示例 | 端到端开发和测试示例，不进入正式发布包 |
 
 ## 文档
 
-- [docs/architecture.md](../docs/architecture.md)
-- [docs/developer-guide.md](../docs/developer-guide.md)
+- [系统架构](../docs/architecture.md)
+- [Plugin 开发与配置参考](../docs/reference.md#5-plugin-开发)
+- [Plugin 进程模块](../src/plugins/README.md)

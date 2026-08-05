@@ -54,14 +54,12 @@ unit integration system
 - suite 基于当前 CTest 标签及统一测试命名，不保存测试名清单；
 - `--xml` 只对可直接运行的 gtest 二进制生成报告，脚本测试会明确跳过。
 
-新增测试时应放入 `unit/`、`integration/` 或 `system/`，并使用 `dcp_<module>_<name>_test` 命名。C08 的 suite 合同测试会检查每个 CTest 测试恰好归入一个模块和一个层级。
+新增测试时应放入 `unit/`、`integration/` 或 `system/`，并使用 `dcp_<module>_<name>_test` 命名。suite 合同测试会检查每个 CTest 测试恰好归入一个模块和一个层级。
 
 ### 1.3 静态检查
 
 ```bash
 python3 scripts/ci/check-target-dependencies.py
-python3 scripts/ci/check-remediation-v121-scope.py C08
-python3 scripts/ci/check-remediation-v121-tree.py C08
 git diff --check
 ```
 

@@ -101,11 +101,6 @@ if(DCP_PYTHON3_EXECUTABLE)
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_package_install.py
         MODULE scripts LAYER system TIMEOUT 120 RUN_SERIAL
     )
-    dcp_add_script_test(
-        NAME dcp_scripts_remediation_v121_checker_test
-        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_remediation_v121_checkers.py
-        MODULE scripts LAYER unit TIMEOUT 30
-    )
 else()
     message(WARNING "python3 not found. Script contract tests will not be registered.")
 endif()

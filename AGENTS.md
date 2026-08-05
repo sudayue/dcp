@@ -6,9 +6,9 @@ DCP（Distributed Computing Platform）是基于 brpc 的分布式计算调度�
 采用 Master + Worker + Plugin Process 三层架构。
 
 - **Master**：接收北向 HTTP 请求，管理作业生命周期，调度 Worker 执行
-- **Worker**：加载插件包元数据，接收插件 `RegisterModel` 注册并反连 Handshake 验证，维护 `route_key → 端口` 路由表，转发算法执行（Worker 不拉起插件进程，插件自启动后向其注册）
+- **Worker**：接收 Plugin 注册并反连 Handshake，维护租约有效的实例目录，按 `route_key` 选择实例并转发任务
 - **Plugin Process**：独立进程实现 `PluginRuntimeService` brpc 协议，封装具体算法
-- **Standalone**：单机模式，复用 MasterServiceImpl + WorkerComponent，同进程组合 Master+Worker
+- **Standalone**：同进程组合正式 `MasterApp + WorkerApp`，组件之间仍使用 localhost RPC
 
 ### 技术栈
 
@@ -35,27 +35,21 @@ DCP（Distributed Computing Platform）是基于 brpc 的分布式计算调度�
 ```text
 dcp/
 ├── src/
-│   ├── common/        # 共享库 dcp_common（Proto、模型、插件、执行器）
+│   ├── common/        # protocol/config/log/runtime-support 等基础目标
 │   │   └── Protocol/  # Proto 定义（Common/ + MasterWorker/ + WorkerPlugin/）
 │   ├── master/        # Master 进程（dcp_master_core + dcp_master）
 │   ├── worker/        # Worker 进程（dcp_worker_core + dcp_worker）
-│   ├── standalone/    # 单机模式（dcp_standalone_core + dcp_standalone）
-│   └── algorithm/     # 算法源码（bellhop_core 共享库）
-├── plugins/           # 插件包（含 plugin.yaml + 独立进程可执行文件）
-│   └── bellhop/       # Bellhop 插件示例
+│   ├── plugins/       # PluginRuntime、ModelHost、PluginHost 与 SDK
+│   └── standalone/    # 单机模式（dcp_standalone_core + dcp_standalone）
+├── plugins/           # 随源码构建的 IPlugin 插件示例
+│   └── demo_model/    # 端到端测试示例
 ├── test/              # 测试（按模块+层级组织）
 ├── config/            # 运行时配置文件
-├── resources/         # 版本化资源
-│   └── db/            # 插件权威数据库基线（plugin_schema.sql + plugin_data.sql）
-├── cmake/             # CMake 模块（DcpDependencies.cmake、DcpWarnings.cmake）
-├── conanfile.py       # Conan 2 依赖声明
-├── conan/             # Conan 资产（profiles + 自建 recipes）
-│   ├── profiles/      # Conan profile（amd64/aarch64）
-│   └── recipes/       # 自建 Conan recipe（brpc）
-├── scripts/           # 构建、测试、部署脚本
-│   ├── ci/            # CI 校验脚本
-│   └── deploy/        # systemd 部署单元与 dcpctl
-├── docs/              # 项目文档
+├── resources/db/      # plugin.db Schema、基线数据和迁移 SQL
+├── cmake/             # CMake 模块（依赖与 target 级告警）
+├── conan/             # Conan profile 与自建 recipe
+├── scripts/           # 构建、测试和部署脚本
+├── docs/              # 当前架构、参考、发布说明与整改归档
 └── VERSION            # 统一版本号（当前 2.1.1）
 ```
 
@@ -75,7 +69,7 @@ dcp/
 
 ### 测试规范
 - 测试文件命名：`<模块名>Test.cpp`（如 `ModelValidationTest.cpp`, `RpcJobExecutorTest.cpp`）
-- 测试目标命名：`dcp_<模块>_<名称>_test`（如 `dcp_common_algorithm_registry_test`, `dcp_master_service_test`）
+- 测试目标命名：`dcp_<模块>_<名称>_test`（如 `dcp_common_endpoint_test`, `dcp_master_job_service_test`）
 - 测试目录结构：`test/<模块>/[unit|integration|system]/`
 - 测试用例应具有实际检测意义，验证边界条件、异常场景和核心逻辑
 - 禁止"为写而写"的测试，每个测试必须验证具体的行为或属性
@@ -129,7 +123,7 @@ dcp/
 | 模板参数 | PascalCase + 前缀 | `TValue`, `O3D`, `R3D` |
 | 命名空间 | lowercase | `dcp`, `dcp::v1`, `dcp::plugin::v1` |
 | Proto 消息/字段 | PascalCase/underscore | `SubmitJobRequest`, `input_payload` |
-| CMake 目标 | lowercase + 下划线 | `dcp_common`, `dcp_master_core` |
+| CMake 目标 | lowercase + 下划线 | `dcp_protocol`, `dcp_master_core` |
 | 可执行文件/动态库产物 | snake_case（与 CMake 目标同名，禁止 PascalCase） | `dcp_master`, `dcp_model_host`, `dcp_plugin_host` |
 
 ### 变量命名语义规范
@@ -323,14 +317,14 @@ chore(cmake): 配置CMake支持C++17
 
 ### 架构约束
 
-- **common 先构建**：`dcp_common` 为静态库，`master`/`worker`/`standalone` 均依赖它
-- **Proto 统一编译**：所有 `.proto` 文件在 `src/common/proto/` 下由 `dcp_common` 统一编译
-- **算法不直接链接**：`src/algorithm/` 通过独立插件进程接入，不在 `src/` 内直接链接
-- **新增算法时**：在 `src/algorithm/CMakeLists.txt` 的 `DCP_ALGORITHM_REGISTRATION_SOURCES` 中添加注册源文件
-- **插件包结构**：每个插件包包含 `plugin.yaml` + `bin/` 可执行文件，由 `PluginManifest` 解析
-- **protoc 托管**：protoc 由 Conan 的 `protobuf::protoc` 提供（`$<TARGET_FILE:protobuf::protoc>`），protobuf 3.21.12 ≥ 3.15.0 无需 `--experimental_allow_proto3_optional`
-- **GCC 13+ 兼容**：自动禁用 `-Werror` 以避免 protobuf 头文件告警
-- **目标架构**：支持 x86_64 和 aarch64，由 `DCP_TARGET_ARCH` 变量控制
+- **基础目标拆分**：公共能力按 `dcp::protocol`、`dcp::config`、`dcp::log` 和 runtime-support 等窄目标传播
+- **Proto 统一编译**：所有 `.proto` 在 `src/common/Protocol/` 中统一生成，业务核心不得直接依赖 protobuf 类型
+- **插件进程隔离**：算法通过 `dcp_model_host` 或 `dcp_plugin_host` 接入，Worker 不直接加载第三方算法库
+- **依赖方向**：Master 与 Worker 不互相链接实现；Standalone 可以组合两者，但不得实现第三套任务语义
+- **插件包结构**：Model 包使用 `model_info.json + lib/`；IPlugin 包使用 `plugin.yaml + lib/`
+- **protoc 托管**：protoc 由 Conan 的 `protobuf::protoc` 提供（`$<TARGET_FILE:protobuf::protoc>`）
+- **告警策略**：手写目标使用 `dcp::warnings`；生成 Proto 源只允许局部豁免，不全局关闭 `-Werror`
+- **目标架构**：支持 x86_64 和 aarch64，以 `CMAKE_SYSTEM_PROCESSOR` 表示的目标平台为权威
 
 ## 参考文档
 
