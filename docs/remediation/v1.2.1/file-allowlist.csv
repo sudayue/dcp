@@ -203,23 +203,85 @@ C07,MODIFY,scripts/deploy/systemd/dcp-master.service,,统一 systemd 重启与�
 C07,MODIFY,scripts/deploy/systemd/dcp-worker.service,,Worker 在 Master 后启动并统一重启合同
 C07,MODIFY,scripts/deploy/systemd/dcp-standalone.service,,统一 systemd 重启与启动限流合同
 C07,MODIFY,src/plugins/Host/PluginHostMain.cpp,,Host verify 复用 Resolver 与 HostExecutor
-C08,MODIFY,docs/remediation/v1.2.1/progress.md,,记录阶段验收
-C08,MODIFY,task_plan.md,,同步执行阶段状态
-C08,MODIFY,findings.md,,记录阶段发现
-C08,MODIFY,progress.md,,记录命令与验证结果
-C08,MODIFY,README.md,,更新项目入口
-C08,MODIFY,docs/architecture.md,,更新最终架构
-C08,MODIFY,docs/reference.md,,更新开发部署参考
-C08,MODIFY,src/README.md,,更新源码结构
-C08,MODIFY,src/master/README.md,,更新 Master 结构
-C08,MODIFY,src/worker/README.md,,更新 Worker 结构
-C08,MODIFY,src/plugins/README.md,,更新 Plugin 结构
-C08,MODIFY,src/standalone/README.md,,更新 Standalone 结构
-C08,MODIFY,scripts/run_tests.sh,,重建 suite 映射
-C08,MODIFY,test/CMakeLists.txt,,注册 suite 完整性测试
-C08,ADD,test/scripts/test_run_tests_suites.py,,验证模块和层级集合
-C08,MODIFY,src/master/CMakeLists.txt,,清理最终源文件
-C08,MODIFY,test/master/CMakeLists.txt,,清理最终测试目标
+C08,MODIFY,CLAUDE.md,,同步当前架构接口与工程入口文档
+C08,MODIFY,CMakeLists.txt,,统一目标架构与一方目标告警策略
+C08,MODIFY,README.md,,同步当前架构接口与工程入口文档
+C08,MODIFY,cmake/DcpWarnings.cmake,,统一目标架构与一方目标告警策略
+C08,MODIFY,docs/architecture.md,,同步当前架构接口与工程入口文档
+C08,MODIFY,docs/reference.md,,同步当前架构接口与工程入口文档
+C08,MODIFY,docs/remediation/v1.2.1/acceptance-matrix.csv,,拆分 C08-01 至 C08-04 验收合同
+C08,MODIFY,docs/remediation/v1.2.1/file-allowlist.csv,,扩展 C08 精确文件白名单
+C08,MODIFY,docs/remediation/v1.2.1/issues.csv,,补充 C08 生产问题矩阵
+C08,MODIFY,docs/remediation/v1.2.1/plan.md,,固化 C08 四切片方案与不变式
+C08,MODIFY,docs/remediation/v1.2.1/progress.md,,记录 C08 扩展范围与待验收状态
+C08,MODIFY,docs/remediation/v1.2.1/trees/C08.txt,,同步 C08 新增文件累计目录快照
+C08,MODIFY,docs/remediation/v1.2.1/trees/C09.txt,,同步 C08 新增文件累计目录快照
+C08,MODIFY,findings.md,,同步 C08 实施计划发现与静态验证记录
+C08,MODIFY,progress.md,,同步 C08 实施计划发现与静态验证记录
+C08,MODIFY,scripts/run_tests.sh,,按 CTest 标签动态选择 suite 与单次 XML 执行
+C08,MODIFY,src/README.md,,同步当前架构接口与工程入口文档
+C08,MODIFY,src/common/CMakeLists.txt,,接入依赖测试标签或清理构建列表
+C08,MODIFY,src/master/App/MasterApp.cpp,,串行化 App 生命周期并统一异常回滚
+C08,MODIFY,src/master/App/MasterApp.h,,串行化 App 生命周期并统一异常回滚
+C08,MODIFY,src/master/CMakeLists.txt,,接入依赖测试标签或清理构建列表
+C08,MODIFY,src/master/README.md,,同步当前架构接口与工程入口文档
+C08,MODIFY,src/master/Worker/WorkerService.h,,清理当前生产结构注释依赖与职责边界
+C08,MODIFY,src/master/Worker/WorkerTaskClient.h,,清理当前生产结构注释依赖与职责边界
+C08,MODIFY,src/plugins/CMakeLists.txt,,接入依赖测试标签或清理构建列表
+C08,MODIFY,src/plugins/Core/PluginProcessConfig.cpp,,复用固定 endpoint 公共解析并清理死配置
+C08,MODIFY,src/plugins/Core/PluginRuntime.cpp,,统一同步异步准入并限制终态内存
+C08,MODIFY,src/plugins/Core/PluginRuntime.h,,统一同步异步准入并限制终态内存
+C08,MODIFY,src/plugins/Core/RegistrationSession.cpp,,修复初始注册与停止竞态
+C08,MODIFY,src/plugins/Core/RegistrationSession.h,,修复初始注册与停止竞态
+C08,MODIFY,src/plugins/Host/App/PluginHostApp.cpp,,串行化 App 生命周期并统一异常回滚
+C08,MODIFY,src/plugins/Identity/PluginIdentityResolver.cpp,,收口 Schema v4 身份与版本诊断边界
+C08,MODIFY,src/plugins/Identity/PluginIdentityResolver.h,,收口 Schema v4 身份与版本诊断边界
+C08,MODIFY,src/plugins/Model/App/ModelHostApp.cpp,,串行化 App 生命周期并统一异常回滚
+C08,MODIFY,src/plugins/Model/ModelHostMain.cpp,,收口 Schema v4 身份与版本诊断边界
+C08,MODIFY,src/plugins/README.md,,同步当前架构接口与工程入口文档
+C08,MODIFY,src/standalone/App/StandaloneConfig.cpp,,复用固定 endpoint 公共解析并清理死配置
+C08,MODIFY,src/standalone/CMakeLists.txt,,接入依赖测试标签或清理构建列表
+C08,MODIFY,src/standalone/README.md,,同步当前架构接口与工程入口文档
+C08,MODIFY,src/worker/App/WorkerApp.cpp,,复用固定 endpoint 公共解析并清理死配置
+C08,MODIFY,src/worker/App/WorkerApp.h,,复用固定 endpoint 公共解析并清理死配置
+C08,MODIFY,src/worker/App/WorkerConfig.cpp,,复用固定 endpoint 公共解析并清理死配置
+C08,MODIFY,src/worker/CMakeLists.txt,,接入依赖测试标签或清理构建列表
+C08,MODIFY,src/worker/Plugin/PluginClient.cpp,,修复租约失效事务与 Channel 精确清理
+C08,MODIFY,src/worker/Plugin/PluginClient.h,,修复租约失效事务与 Channel 精确清理
+C08,MODIFY,src/worker/Plugin/PluginDirectory.cpp,,修复租约失效事务与 Channel 精确清理
+C08,MODIFY,src/worker/Plugin/PluginDirectory.h,,修复租约失效事务与 Channel 精确清理
+C08,MODIFY,src/worker/Plugin/PluginService.cpp,,修复租约失效事务与 Channel 精确清理
+C08,MODIFY,src/worker/Plugin/PluginService.h,,修复租约失效事务与 Channel 精确清理
+C08,MODIFY,src/worker/Plugin/PluginTypes.h,,修复租约失效事务与 Channel 精确清理
+C08,MODIFY,src/worker/README.md,,同步当前架构接口与工程入口文档
+C08,MODIFY,src/worker/Task/README.md,,同步当前架构接口与工程入口文档
+C08,MODIFY,src/worker/Task/TaskService.cpp,,澄清终态结果正文与幂等记录保留合同
+C08,MODIFY,src/worker/Task/TaskService.h,,澄清终态结果正文与幂等记录保留合同
+C08,MODIFY,src/worker/Task/TaskTypes.h,,澄清终态结果正文与幂等记录保留合同
+C08,MODIFY,task_plan.md,,同步 C08 实施计划发现与静态验证记录
+C08,MODIFY,test/CMakeLists.txt,,接入依赖测试标签或清理构建列表
+C08,MODIFY,test/algorithm/bellhop/CMakeLists.txt,,接入依赖测试标签或清理构建列表
+C08,MODIFY,test/common/CMakeLists.txt,,接入依赖测试标签或清理构建列表
+C08,MODIFY,test/master/CMakeLists.txt,,接入依赖测试标签或清理构建列表
+C08,MODIFY,test/master/integration/MasterHttpServiceTest.cpp,,补充 C08 生产合同与工程门禁回归测试
+C08,MODIFY,test/plugins/CMakeLists.txt,,接入依赖测试标签或清理构建列表
+C08,MODIFY,test/plugins/integration/ModelHostWorkerRegistrationTest.cpp,,补充 C08 生产合同与工程门禁回归测试
+C08,MODIFY,test/plugins/integration/RegistrationSessionTest.cpp,,补充 C08 生产合同与工程门禁回归测试
+C08,MODIFY,test/plugins/unit/ModelHostAppTest.cpp,,补充 C08 生产合同与工程门禁回归测试
+C08,MODIFY,test/plugins/unit/PluginHostAppTest.cpp,,补充 C08 生产合同与工程门禁回归测试
+C08,MODIFY,test/plugins/unit/PluginIdentityResolverTest.cpp,,收口 Schema v4 身份与版本诊断边界
+C08,MODIFY,test/plugins/unit/PluginRuntimeTest.cpp,,补充 C08 生产合同与工程门禁回归测试
+C08,MODIFY,test/plugins/unit/TestAlgo.cpp,,补充 C08 生产合同与工程门禁回归测试
+C08,MODIFY,test/worker/unit/PluginClientTest.cpp,,补充 C08 生产合同与工程门禁回归测试
+C08,MODIFY,test/worker/unit/PluginDirectoryTest.cpp,,补充 C08 生产合同与工程门禁回归测试
+C08,MODIFY,test/worker/unit/PluginRegistrationRpcTest.cpp,,补充 C08 生产合同与工程门禁回归测试
+C08,MODIFY,test/worker/unit/PluginServiceTest.cpp,,补充 C08 生产合同与工程门禁回归测试
+C08,MODIFY,test/worker/unit/PluginTypesTest.cpp,,补充 C08 生产合同与工程门禁回归测试
+C08,MODIFY,test/worker/unit/TaskServiceTest.cpp,,补充 C08 生产合同与工程门禁回归测试
+C08,ADD,src/common/Net/Endpoint.cpp,,新增固定 endpoint 公共解析与策略校验
+C08,ADD,src/common/Net/Endpoint.h,,新增固定 endpoint 公共解析与策略校验
+C08,ADD,test/common/unit/EndpointTest.cpp,,补充 C08 生产合同与工程门禁回归测试
+C08,ADD,test/scripts/test_run_tests_suites.py,,补充 C08 生产合同与工程门禁回归测试
 C09,MODIFY,docs/remediation/v1.2.1/progress.md,,记录最终验收证据
 C09,MODIFY,task_plan.md,,同步执行阶段状态
 C09,MODIFY,findings.md,,记录最终发现

@@ -1,40 +1,27 @@
-# Worker 模块
+# src/worker — Worker 服务
 
-Worker 接收 Plugin Process 主动注册，维护实时租约和多实例路由，并向 Master 暴露
-`WorkerExecutionService`。
+Worker 接收 Plugin Process 主动注册，维护实时租约和多实例路由，并向 Master 提供任务 RPC、完整快照和 Job 事件。可执行文件为 `dcp_worker`。
 
-## 组合与所有权
+## 组件
 
-`WorkerApp` 是进程组合根和唯一生命周期 owner；`TaskExecutor` 是 Worker 与 Standalone 共同复用的执行内核，
-不再额外包装一个只转发调用的 `WorkerRuntime`。实时路由、任务容量、快照和上报分别由有状态组件承担：
-
-| 组件 | 文件 | 职责 |
+| 组件 | 路径 | 职责 |
 |---|---|---|
-| `WorkerApp` | `WorkerApp.*` | 生命周期状态机、阶段启动/逆序回滚和进程装配 |
-| `TaskService` | `Task/TaskService.*` | 实现 `StartTask`、`GetTask`、`CalculateTask` |
-| `TaskExecutor` | `Task/TaskExecutor.*` | 任务执行入口，借用 PluginManager 并组合共享容量与任务协调 |
-| `TaskCapacity` | `Task/TaskCapacity.*` | 同步与异步执行共享的 Permit 准入和负载快照 |
-| `TaskCoordinator` | `Task/TaskCoordinator.*` | 固定插件实例、任务状态机、有界终态保留和有限并发轮询 |
-| `PluginDirectory` | `Plugin/Directory/PluginDirectory.*` | 实时路由、租约、来源 generation 与实例失效事务 |
-| `PluginChannelPool` | `Plugin/Client/PluginChannelPool.*` | 精确实例 Channel 缓存与失效 |
-| `PluginClient` | `Plugin/Client/PluginClient.*` | 调用已选定实例的 Runtime RPC |
-| `PluginHealthMonitor` | `Plugin/Health/PluginHealthMonitor.*` | 健康循环、并发窗口和状态反馈 |
-| `PluginRegistrationService` | `Plugin/Registration/PluginRegistrationService.*` | 注册协议适配、反向 Handshake、续租和注销 |
-| `PluginRuntimeStore` | `Plugin/Store/PluginRuntimeStore.*` | 非权威诊断投影、错误和失败指标 |
-| `PluginSnapshotBuilder` | `Plugin/Snapshot/PluginSnapshotBuilder.*` | 从 Directory 一致性捕获生成快照 |
-| `MasterSession` | `Master/MasterSession.*` | Worker→Master 统一会话：注册/注销、快照心跳与恢复、有界事件投递 |
+| `WorkerApp` | `App/` | 生命周期状态机、组件装配和失败回滚 |
+| `PluginDirectory` | `Plugin/` | Plugin 实例、租约、路由和精确驱逐 |
+| `PluginClient` | `Plugin/` | 对固定 Plugin 实例发起 Runtime RPC |
+| `PluginService` | `Plugin/` | 注册、续租、健康探测和快照视图 |
+| `PluginRegistrationRpc` | `Plugin/` | Plugin 注册协议适配 |
+| `TaskService` | `Task/` | 同步/异步执行、容量、状态和轮询 |
+| `TaskRpc` | `Task/` | Master 到 Worker 的协议适配 |
+| `MasterSession` | `Master/` | Worker 注册、快照、事件和恢复 |
 
-插件使用 `plugin_id + instance_id` 主动续租，不使用 `generation` 或 `lease_token`。Worker 仍执行周期性
-`HealthCheck` 以加速发现不可达实例，但健康成功不延长租约。
+## 关键不变式
 
-Worker 产品代码和测试均不依赖 `dcp_master_core`。
+- 实时路由只来自 `PluginDirectory`，SQLite 不参与调度。
+- 任务接纳时固定 Worker 实例和 Plugin 实例，不在执行途中漂移。
+- 同步与异步任务共用并发容量。
+- Stop 拒绝新任务、发布已接纳任务终态并等待在途分发退出。
+- Plugin 驱逐使用完整实例令牌，旧健康结果不能删除新实例。
+- `MasterSession` 先停止快照生产，再刷新终态事件，最后注销。
 
-## 并发与停机边界
-
-- TaskMonitor 按插件实例轮转选择任务，受单轮查询预算和固定并发窗口约束。
-- HealthProbe 使用固定并发窗口；Stop 设置停止标志后只等待当前窗口内、具有 deadline 的 RPC。
-- 任务事件回调只写入 MasterSession 的有界队列，不在 TaskCoordinator 线程内同步访问 Master。
-- 停机先停止 RPC 入口和状态生产者，再由 MasterSession 按固定顺序停机（快照线程 → 事件刷新 → 注销 → 事件线程），避免注销后恢复注册。
-
-所有控制面、Plugin RPC、Handshake、Reporter 退避和事件队列参数均从 `worker` YAML 段加载；字段与默认值见
-`docs/reference.md`。
+Worker 产品代码和测试不依赖 `dcp_master_core`。

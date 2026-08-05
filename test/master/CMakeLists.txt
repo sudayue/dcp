@@ -10,11 +10,6 @@ set(DCP_MASTER_TEST_INCLUDES
     ${PROJECT_SOURCE_DIR}/test/master/integration
 )
 
-set(DCP_MASTER_WORKER_TEST_INCLUDES
-    ${DCP_MASTER_TEST_INCLUDES}
-    ${PROJECT_SOURCE_DIR}/src/worker
-)
-
 set(DCP_MASTER_TEST_LIBS
     dcp_master_core
 )
@@ -38,7 +33,7 @@ dcp_add_gtest(dcp_master_worker_task_client_test
 
 dcp_add_gtest(dcp_master_worker_instance_routing_test
     SOURCES integration/WorkerInstanceRoutingTest.cpp
-    INCLUDES ${DCP_MASTER_WORKER_TEST_INCLUDES}
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp::brpc dcp::protocol
 )
 
@@ -80,7 +75,7 @@ dcp_add_gtest(dcp_master_http_service_test
 
 dcp_add_gtest(dcp_master_end_to_end_test
     SOURCES system/MasterEndToEndTest.cpp
-    INCLUDES ${DCP_MASTER_WORKER_TEST_INCLUDES}
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp::brpc dcp::protocol
          nlohmann_json::nlohmann_json
 )
@@ -93,13 +88,13 @@ add_custom_command(TARGET dcp_master_end_to_end_test POST_BUILD
 
 dcp_add_gtest(dcp_master_ha_config_test
     SOURCES unit/HighAvailabilityConfigTest.cpp
-    INCLUDES ${DCP_MASTER_WORKER_TEST_INCLUDES}
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp::brpc dcp::protocol
 )
 
 dcp_add_gtest(dcp_master_ha_e2e_test
     SOURCES system/HighAvailabilityEndToEndTest.cpp
-    INCLUDES ${DCP_MASTER_WORKER_TEST_INCLUDES}
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp::brpc dcp::protocol
          nlohmann_json::nlohmann_json
 )
@@ -115,18 +110,3 @@ dcp_add_gtest(dcp_master_worker_types_test
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
-
-message(STATUS "Master module tests configured:")
-message(STATUS "  - dcp_master_config_test (unit)")
-message(STATUS "  - dcp_master_worker_task_client_test (unit)")
-message(STATUS "  - dcp_master_worker_instance_routing_test (integration)")
-message(STATUS "  - dcp_master_worker_service_test (unit)")
-message(STATUS "  - dcp_master_job_registry_test (unit)")
-message(STATUS "  - dcp_master_job_service_test (unit)")
-message(STATUS "  - dcp_master_runtime_db_test (unit)")
-message(STATUS "  - dcp_master_worker_report_rpc_test (unit)")
-message(STATUS "  - dcp_master_ha_config_test (unit)")
-message(STATUS "  - dcp_master_http_service_test (integration)")
-message(STATUS "  - dcp_master_end_to_end_test (system)")
-message(STATUS "  - dcp_master_ha_e2e_test (system)")
-message(STATUS "  - dcp_master_worker_types_test (unit)")

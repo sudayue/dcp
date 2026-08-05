@@ -171,7 +171,6 @@ protected:
         PluginServiceOptions serviceOptions;
         serviceOptions.probeInterval = std::chrono::milliseconds(60000);
         serviceOptions.failureThreshold = 3;
-        serviceOptions.leaseTtlMs = 30000;
         // 与生产一致：构造期固定接线，插件移除联动 TaskService
         serviceOptions.removedCallback = [this](const worker::PluginRemoved& removed) {
             if (m_taskService) {
@@ -313,6 +312,31 @@ TEST_F(TaskServiceIntegrationTest, AsyncTaskRemainsBoundToSelectedInstance)
     EXPECT_EQ(1, m_fakePlugin->startExecutionCount.load());
     EXPECT_GT(m_fakePlugin->getExecutionCount.load(), 0);
     EXPECT_EQ(instanceId, m_fakePlugin->lastGetRequest.instance_id());
+}
+
+TEST_F(TaskServiceIntegrationTest, ResultCleanupPreservesIdempotentStartRecord)
+{
+    TaskServiceOptions taskOptions;
+    taskOptions.maxRetainedResults = 0;
+    taskOptions.resultRetention = std::chrono::hours(1);
+    m_taskService = std::make_unique<TaskService>(taskOptions, *m_pluginService);
+
+    RegisterPlugin("result-cleanup-instance");
+    const TaskStartCommand command{"job-result-cleanup", "host/1001", R"({"input":1})"};
+
+    const TaskStartResult first = m_taskService->StartTask(command);
+    ASSERT_EQ(ResultCode::kOk, first.status.code);
+    m_taskService->PollOnce();
+
+    const TaskQueryResult query = m_taskService->GetTask({command.jobId});
+    EXPECT_EQ(ResultCode::kOk, query.status.code);
+    EXPECT_EQ(TaskExecutionState::kSucceeded, query.state);
+    EXPECT_TRUE(query.resultJson.empty());
+
+    const TaskStartResult duplicate = m_taskService->StartTask(command);
+    EXPECT_EQ(ResultCode::kOk, duplicate.status.code);
+    EXPECT_EQ(WorkerExecutionFailureReason::kNone, duplicate.failureReason);
+    EXPECT_EQ(1, m_fakePlugin->startExecutionCount.load());
 }
 
 // ===========================================================================

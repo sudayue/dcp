@@ -7,9 +7,9 @@
 
 #include <unistd.h>
 
-#include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -31,31 +31,145 @@ struct ModelHostApp::Impl
 {
     explicit Impl(ModelHostAppOptions appOptions) : options(std::move(appOptions)) {}
 
-    void Reset()
+    enum class State
+    {
+        kStopped,
+        kStarting,
+        kRunning,
+        kStopping,
+    };
+
+    struct RuntimeInfo
+    {
+        std::int64_t pluginId = 0;
+        std::string instanceId;
+        std::string routeKey;
+        std::string runtimeVersion;
+        std::string contractDigest;
+        std::string modelInfoJson;
+        std::vector<std::string> capabilities;
+    };
+
+    bool BuildRuntimeLocked(RuntimeInfo* info)
+    {
+        const auto& config = options.process;
+        ValidatePluginProcessConfig(config);
+        if (config.packageDir.empty() || config.pluginDbPath.empty() || config.listenEndpoint.empty()) {
+            throw std::runtime_error("ModelHost 服务模式必须配置 package_dir、plugin.db 与 listen_endpoint");
+        }
+
+        resolver = std::make_unique<plugin::PluginIdentityResolver>(config.pluginDbPath);
+        std::string loadError;
+        auto executor = plugin::ModelExecutor::Load(config.packageDir, resolver.get(), loadError);
+        if (!executor) {
+            ERRLOG("模型加载或 plugin_id 解析失败: dir=%s error=%s", config.packageDir.c_str(), loadError.c_str());
+            return false;
+        }
+
+        const auto& descriptor = executor->Descriptor();
+        if (descriptor.identity.pluginId <= 0) {
+            ERRLOG("plugin_id 解析失败: model_dir=%s plugin_db=%s", config.packageDir.c_str(),
+                   config.pluginDbPath.c_str());
+            return false;
+        }
+
+        info->pluginId = descriptor.identity.pluginId;
+        info->instanceId = GenerateUuidV4();
+        info->routeKey = "model/" + std::to_string(info->pluginId);
+        info->runtimeVersion = executor->RuntimeVersion();
+        info->contractDigest = descriptor.contractDigest;
+        info->modelInfoJson = descriptor.modelInfoJson;
+        info->capabilities = descriptor.capabilities;
+
+        plugin::PluginRuntimeOptions runtimeOptions;
+        runtimeOptions.instanceId = info->instanceId;
+        runtimeOptions.maxRunning = config.maxRunning == 0 ? executor->MaxConcurrency() : config.maxRunning;
+        runtimeOptions.maxQueued = config.maxQueued == 0 ? executor->MaxQueueDepth() : config.maxQueued;
+        runtimeOptions.maxPayloadBytes = executor->MaxPayloadBytes();
+        runtime = std::make_unique<plugin::PluginRuntime>(std::move(executor), std::move(runtimeOptions));
+        return true;
+    }
+
+    bool StartServerLocked()
+    {
+        server = std::make_shared<brpc::Server>();
+        if (server->AddService(runtime.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+            ERRLOG("向 brpc Server 添加模型服务失败");
+            return false;
+        }
+
+        brpc::ServerOptions serverOptions;
+        serverOptions.idle_timeout_sec = -1;
+        serverOptions.num_threads = static_cast<int>(options.process.workerThreads);
+        if (server->Start(options.process.listenEndpoint.c_str(), &serverOptions) != 0) {
+            ERRLOG("启动模型服务监听失败: endpoint=%s", options.process.listenEndpoint.c_str());
+            return false;
+        }
+        serverStarted = true;
+        return true;
+    }
+
+    void StartRegistrationLocked(const RuntimeInfo& info)
+    {
+        const auto& config = options.process;
+        if (config.workerEndpoint.empty()) {
+            return;
+        }
+
+        dcp::worker::v1::RegisterPluginRequest request;
+        request.set_instance_id(info.instanceId);
+        request.set_rpc_endpoint(config.advertiseEndpoint);
+        request.set_protocol_version(config.protocolVersion);
+        request.set_process_id(static_cast<std::int64_t>(getpid()));
+        auto* descriptor = request.mutable_plugin_descriptor();
+        descriptor->set_plugin_id(info.pluginId);
+        descriptor->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
+        descriptor->set_contract_digest(info.contractDigest);
+        if (!info.capabilities.empty()) {
+            descriptor->mutable_model()->set_algorithm(info.capabilities.front());
+        }
+        if (!info.modelInfoJson.empty()) {
+            descriptor->mutable_model()->set_model_info_json(info.modelInfoJson);
+        }
+
+        RegistrationSessionOptions sessionOptions;
+        sessionOptions.registrationRequest.CopyFrom(request);
+        sessionOptions.workerEndpoint = config.workerEndpoint;
+        sessionOptions.fallbackLeaseTtl = config.leaseTtl;
+        sessionOptions.renewIntervalOverride = config.renewInterval;
+        registrationSession = std::make_unique<RegistrationSession>(std::move(sessionOptions));
+        if (!registrationSession->Start()) {
+            WARNLOG("初始注册失败，将在后台持续重试: route_key=%s", info.routeKey.c_str());
+        }
+    }
+
+    void ResetLocked()
     {
         if (registrationSession) {
             registrationSession->Stop();
             registrationSession.reset();
         }
-        if (server) {
+        if (serverStarted && server) {
             server->Stop(0);
             server->Join();
-            server.reset();
         }
+        serverStarted = false;
+        server.reset();
         if (runtime) {
             runtime->Stop();
             runtime.reset();
         }
         resolver.reset();
-        started = false;
     }
 
     ModelHostAppOptions options;
     std::unique_ptr<plugin::PluginIdentityResolver> resolver;
     std::unique_ptr<plugin::PluginRuntime> runtime;
-    std::unique_ptr<brpc::Server> server;
+    std::shared_ptr<brpc::Server> server;
     std::unique_ptr<RegistrationSession> registrationSession;
-    bool started = false;
+    mutable std::mutex mutex;
+    State state = State::kStopped;
+    bool serverStarted = false;
 };
 
 ModelHostApp::ModelHostApp(ModelHostAppOptions options) : m_impl(std::make_unique<Impl>(std::move(options))) {}
@@ -67,97 +181,27 @@ ModelHostApp::~ModelHostApp()
 
 bool ModelHostApp::Start()
 {
-    if (m_impl->started) {
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (m_impl->state == Impl::State::kRunning) {
         return true;
     }
+    m_impl->state = Impl::State::kStarting;
 
     const auto rollback = [this]() {
-        m_impl->Reset();
+        m_impl->ResetLocked();
+        m_impl->state = Impl::State::kStopped;
         return false;
     };
 
     try {
-        const auto& config = m_impl->options.process;
-        ValidatePluginProcessConfig(config);
-        if (config.packageDir.empty() || config.pluginDbPath.empty() || config.listenEndpoint.empty()) {
-            throw std::runtime_error("ModelHost 服务模式必须配置 package_dir、plugin.db 与 listen_endpoint");
-        }
-
-        m_impl->resolver = std::make_unique<plugin::PluginIdentityResolver>(config.pluginDbPath);
-        std::string loadError;
-        auto executor = plugin::ModelExecutor::Load(config.packageDir, m_impl->resolver.get(), loadError);
-        if (!executor) {
-            ERRLOG("模型加载或 plugin_id 解析失败: dir=%s error=%s", config.packageDir.c_str(), loadError.c_str());
+        Impl::RuntimeInfo info;
+        if (!m_impl->BuildRuntimeLocked(&info) || !m_impl->StartServerLocked()) {
             return rollback();
         }
-
-        const auto& descriptor = executor->Descriptor();
-        if (descriptor.identity.pluginId <= 0) {
-            ERRLOG("plugin_id 解析失败: model_dir=%s plugin_db=%s", config.packageDir.c_str(),
-                   config.pluginDbPath.c_str());
-            return rollback();
-        }
-
-        const std::int64_t pluginId = descriptor.identity.pluginId;
-        const std::string instanceId = GenerateUuidV4();
-        const std::string routeKey = "model/" + std::to_string(pluginId);
-        const std::string runtimeVersion = executor->RuntimeVersion();
-        const std::string metadataDigest = descriptor.contractDigest;
-        const std::string modelInfoJson = descriptor.modelInfoJson;
-        const std::vector<std::string> algorithms = descriptor.capabilities;
-
-        plugin::PluginRuntimeOptions runtimeOptions;
-        runtimeOptions.instanceId = instanceId;
-        runtimeOptions.maxRunning = config.maxRunning == 0 ? executor->MaxConcurrency() : config.maxRunning;
-        runtimeOptions.maxQueued = config.maxQueued == 0 ? executor->MaxQueueDepth() : config.maxQueued;
-        runtimeOptions.maxPayloadBytes = executor->MaxPayloadBytes();
-        m_impl->runtime = std::make_unique<plugin::PluginRuntime>(std::move(executor), std::move(runtimeOptions));
-
-        m_impl->server = std::make_unique<brpc::Server>();
-        if (m_impl->server->AddService(m_impl->runtime.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-            ERRLOG("向 brpc Server 添加模型服务失败");
-            return rollback();
-        }
-
-        brpc::ServerOptions serverOptions;
-        serverOptions.idle_timeout_sec = -1;
-        serverOptions.num_threads = static_cast<int>(config.workerThreads);
-        if (m_impl->server->Start(config.listenEndpoint.c_str(), &serverOptions) != 0) {
-            ERRLOG("启动模型服务监听失败: endpoint=%s", config.listenEndpoint.c_str());
-            return rollback();
-        }
-        INFOLOG("ModelHost %s v%s listening on %s", routeKey.c_str(), runtimeVersion.c_str(),
-                config.listenEndpoint.c_str());
-
-        if (!config.workerEndpoint.empty()) {
-            dcp::worker::v1::RegisterPluginRequest request;
-            request.set_instance_id(instanceId);
-            request.set_rpc_endpoint(config.advertiseEndpoint);
-            request.set_protocol_version(config.protocolVersion);
-            request.set_process_id(static_cast<std::int64_t>(getpid()));
-            auto* pluginDescriptor = request.mutable_plugin_descriptor();
-            pluginDescriptor->set_plugin_id(pluginId);
-            pluginDescriptor->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
-            pluginDescriptor->set_contract_digest(metadataDigest);
-            if (!algorithms.empty()) {
-                pluginDescriptor->mutable_model()->set_algorithm(algorithms.front());
-            }
-            if (!modelInfoJson.empty()) {
-                pluginDescriptor->mutable_model()->set_model_info_json(modelInfoJson);
-            }
-
-            RegistrationSessionOptions sessionOptions;
-            sessionOptions.registrationRequest.CopyFrom(request);
-            sessionOptions.workerEndpoint = config.workerEndpoint;
-            sessionOptions.fallbackLeaseTtl = config.leaseTtl;
-            sessionOptions.renewIntervalOverride = config.renewInterval;
-            m_impl->registrationSession = std::make_unique<RegistrationSession>(std::move(sessionOptions));
-            if (!m_impl->registrationSession->Start()) {
-                WARNLOG("初始注册失败，将在后台持续重试: route_key=%s", routeKey.c_str());
-            }
-        }
-
-        m_impl->started = true;
+        INFOLOG("ModelHost %s v%s listening on %s", info.routeKey.c_str(), info.runtimeVersion.c_str(),
+                m_impl->options.process.listenEndpoint.c_str());
+        m_impl->StartRegistrationLocked(info);
+        m_impl->state = Impl::State::kRunning;
         return true;
     } catch (const std::exception& error) {
         ERRLOG("ModelHost 启动异常: %s", error.what());
@@ -169,14 +213,26 @@ bool ModelHostApp::Start()
 
 void ModelHostApp::RunUntilAskedToQuit()
 {
-    if (m_impl->started && m_impl->server) {
-        m_impl->server->RunUntilAskedToQuit();
+    std::shared_ptr<brpc::Server> server;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        if (m_impl->state != Impl::State::kRunning) {
+            return;
+        }
+        server = m_impl->server;
     }
+    server->RunUntilAskedToQuit();
 }
 
 void ModelHostApp::Stop()
 {
-    m_impl->Reset();
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (m_impl->state == Impl::State::kStopped) {
+        return;
+    }
+    m_impl->state = Impl::State::kStopping;
+    m_impl->ResetLocked();
+    m_impl->state = Impl::State::kStopped;
 }
 
 }  // namespace dcp

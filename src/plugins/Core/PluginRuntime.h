@@ -1,12 +1,14 @@
 /**
  * @file PluginRuntime.h
- * @brief 统一的 Plugin 进程运行时：RPC 服务 + 同步/异步执行 + 容量控制
+ * @brief 统一的 Plugin 进程运行时：RPC 服务、执行调度与有界终态保留
  */
 
 #ifndef DCP_PLUGINS_CORE_PLUGIN_RUNTIME_H
 #define DCP_PLUGINS_CORE_PLUGIN_RUNTIME_H
 
+#include <chrono>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -22,6 +24,13 @@ struct PluginRuntimeOptions
     std::size_t maxQueued = 64;
     std::size_t maxPayloadBytes = 16 * 1024 * 1024;
     std::size_t maxResultBytes = 64 * 1024 * 1024;
+
+    // 终态仅用于覆盖 Worker 的查询/重试窗口，不作为永久结果仓库。
+    std::chrono::milliseconds terminalRetention{10 * 60 * 1000};
+    std::size_t maxTerminalExecutions = 1024;
+    std::size_t maxTotalResultBytes = 256 * 1024 * 1024;
+    std::size_t cleanupBatchSize = 64;
+    std::function<std::chrono::steady_clock::time_point()> clockNow;
 };
 
 /**
@@ -29,12 +38,11 @@ struct PluginRuntimeOptions
  * @brief Model/Host 共享的唯一 Plugin Runtime RPC 实现
  *
  * 执行合同：
- * - 同步和异步共享 maxRunning 并发上限
- * - 排队共享 maxQueued 队列深度
- * - FIFO 调度
- * - 重复 execution_id 拒绝
- * - Payload/Result 有大小边界
- * - Stop 取消排队、等待运行中任务、拒绝新请求
+ * - 同步和异步共享 maxRunning 并发上限；
+ * - 所有等待执行的请求共享 maxQueued；
+ * - 重复 execution_id 在保留窗口内拒绝；
+ * - Payload、单条 Result、终态数量和结果总字节均有边界；
+ * - Stop 取消排队、等待运行中任务并拒绝新请求。
  */
 class PluginRuntime final : public dcp::plugin::v1::PluginRuntimeService
 {
@@ -64,9 +72,7 @@ public:
                      const dcp::plugin::v1::PluginHealthCheckRequest* request,
                      dcp::plugin::v1::PluginHealthCheckResponse* response, google::protobuf::Closure* done) override;
 
-    /** @brief 停止运行时：取消排队、等待运行中任务完成、拒绝新请求 */
     void Stop();
-
     const std::string& InstanceId() const noexcept;
 
 private:

@@ -2,7 +2,7 @@
  * @file WorkerTaskClient.h
  * @brief Master→Worker 具体 RPC 客户端
  *
- * 收敛原 WorkerClient、WorkerChannelPool 和 WorkerExecutionPort 为单一具体类。
+ * 统一封装 Master 到固定 Worker 实例的执行 RPC 与 Channel 策略。
  * 管理按 endpoint 缓存的直连 Channel，并提供 StartTask/CalculateTask/GetTask 远程调用。
  * 公开接口只使用内部类型，Proto 转换全部在本类实现内完成。
  */

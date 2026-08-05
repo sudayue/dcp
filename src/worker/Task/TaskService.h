@@ -2,8 +2,8 @@
  * @file TaskService.h
  * @brief Worker 统一 Task 业务服务
  *
- * 组合原 TaskCapacity（共享容量）、TaskCoordinator（异步绑定与轮询）与
- * TaskExecutor（Plugin 调用边界）为单一内聚服务。
+ * 统一负责共享容量、异步绑定与轮询、Plugin 调用边界，
+ * 不向外暴露内部调度子对象。
  * 本头文件 proto-free，不依赖任何 protobuf 生成代码。
  */
 

@@ -23,7 +23,7 @@
  *
  * @see dcp::PluginService
  * @see dcp::MasterSession
- * @see dcp::TaskExecutor
+ * @see dcp::TaskService
  */
 
 #ifndef DCP_WORKER_APP_WORKER_APP_H

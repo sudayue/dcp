@@ -5,65 +5,16 @@
 
 #include "plugins/Core/PluginProcessConfig.h"
 
-#include <algorithm>
-#include <charconv>
-#include <cctype>
 #include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <system_error>
 
 #include "Config/YamlReader.h"
+#include "Net/Endpoint.h"
 
 namespace dcp {
 namespace {
-
-struct ParsedEndpoint
-{
-    std::string_view host;
-    int port = 0;
-};
-
-ParsedEndpoint ParseEndpoint(std::string_view name, std::string_view endpoint)
-{
-    const std::size_t separator = endpoint.rfind(':');
-    if (separator == std::string_view::npos || separator == 0 || separator + 1 >= endpoint.size()) {
-        throw std::runtime_error(std::string(name) + " 必须使用固定的 host:port");
-    }
-
-    const std::string_view host = endpoint.substr(0, separator);
-    if (std::any_of(host.begin(), host.end(), [](char character) {
-            return std::isspace(static_cast<unsigned char>(character)) != 0;
-        })) {
-        throw std::runtime_error(std::string(name) + " 的 host 无效");
-    }
-
-    int port = 0;
-    const char* begin = endpoint.data() + separator + 1;
-    const char* end = endpoint.data() + endpoint.size();
-    const auto parsed = std::from_chars(begin, end, port);
-    if (parsed.ec != std::errc{} || parsed.ptr != end || port <= 0 || port > 65535) {
-        throw std::runtime_error(std::string(name) + " 必须使用固定的 1..65535 端口");
-    }
-    return ParsedEndpoint{host, port};
-}
-
-bool IsWildcardHost(std::string_view host)
-{
-    return host == "*" || host == "0.0.0.0" || host == "::" || host == "[::]";
-}
-
-void ValidateEndpoint(std::string_view name, std::string_view endpoint, bool allowWildcard)
-{
-    if (endpoint.empty()) {
-        return;
-    }
-    const ParsedEndpoint parsed = ParseEndpoint(name, endpoint);
-    if (!allowWildcard && IsWildcardHost(parsed.host)) {
-        throw std::runtime_error(std::string(name) + " 必须使用可反连的固定主机地址");
-    }
-}
 
 void ValidateScalarValues(const PluginProcessConfig& config)
 {
@@ -117,18 +68,30 @@ PluginProcessConfig LoadPluginProcessConfig(const std::filesystem::path& path)
     FillMilliseconds(reader, "plugin.renew_interval_ms", &config.renewInterval);
     config.logging = log::LoadLogConfig(reader);
 
-    ValidateEndpoint("plugin.listen_endpoint", config.listenEndpoint, true);
-    ValidateEndpoint("plugin.advertise_endpoint", config.advertiseEndpoint, false);
-    ValidateEndpoint("plugin.worker_endpoint", config.workerEndpoint, false);
+    if (!config.listenEndpoint.empty()) {
+        net::RequireFixed("plugin.listen_endpoint", config.listenEndpoint, true);
+    }
+    if (!config.advertiseEndpoint.empty()) {
+        net::RequireFixed("plugin.advertise_endpoint", config.advertiseEndpoint);
+    }
+    if (!config.workerEndpoint.empty()) {
+        net::RequireFixed("plugin.worker_endpoint", config.workerEndpoint);
+    }
     ValidateScalarValues(config);
     return config;
 }
 
 void ValidatePluginProcessConfig(const PluginProcessConfig& config)
 {
-    ValidateEndpoint("plugin.listen_endpoint", config.listenEndpoint, true);
-    ValidateEndpoint("plugin.advertise_endpoint", config.advertiseEndpoint, false);
-    ValidateEndpoint("plugin.worker_endpoint", config.workerEndpoint, false);
+    if (!config.listenEndpoint.empty()) {
+        net::RequireFixed("plugin.listen_endpoint", config.listenEndpoint, true);
+    }
+    if (!config.advertiseEndpoint.empty()) {
+        net::RequireFixed("plugin.advertise_endpoint", config.advertiseEndpoint);
+    }
+    if (!config.workerEndpoint.empty()) {
+        net::RequireFixed("plugin.worker_endpoint", config.workerEndpoint);
+    }
     ValidateScalarValues(config);
 
     if (config.listenEndpoint.empty() != config.advertiseEndpoint.empty()) {

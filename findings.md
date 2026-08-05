@@ -166,3 +166,18 @@
 - `--require-current` 的第一判据必须是 `PRAGMA user_version`；版本不匹配时不应先用 v4 表结构错误掩盖版本合同。
 - 遗留术语扫描应覆盖生产运行时与配置，不应扫描构建器和测试夹具中的合法局部变量。
 - 卸载不能无参数调用 `stop.sh` 后忽略失败；必须枚举 typed Plugin PID、按 Worker→Master→Standalone 顺序精确停服，失败即中止删除。
+
+
+## C08 完整源码复审与实施发现
+
+- C07 完成后的主架构方向成立，但原 C08 白名单只允许文档和测试入口，无法修复租约失效、PluginRuntime 无界、生命周期竞态等生产问题；C08 必须扩展为 01～04 四个切片。
+- PluginDirectory 不应在 Select/Capture 中静默删除过期实例；过期必须显式返回 `PluginRemoved{kLeaseExpired}`，由 PluginService 在锁外完成 Channel、Task 和算法投影副作用。
+- PluginClient 的 Channel key 是完整 endpoint，删除接口必须精确 `erase(endpoint)`，不能以 instanceId 命名或做子串匹配。
+- PluginRuntime 的容量权威值是 `active + waiting_sync + accepted_async`；同步和异步共享 `maxRunning + maxQueued`，终态记录按保留时间、数量和结果总字节有界。
+- TaskService 的清理对象是结果正文，不是幂等绑定；改名为 `resultRetention/maxRetainedResults` 并用重复 Start 回归锁定该语义。
+- MasterApp、ModelHostApp、PluginHostApp 与 RegistrationSession 采用各自内部最小状态机即可，不需要创建通用 LifecycleManager。
+- 固定进程 endpoint 解析适合进入 `common/Net/Endpoint`；PluginRegistrationRpc 的 DNS/CIDR 安全策略属于注册边界，不与配置解析强行合并。
+- `CMAKE_SYSTEM_PROCESSOR` 才是交叉编译目标架构权威；告警应由 `dcp::warnings` target 传播，只有生成 Proto 源可以局部 `-Wno-error`。
+- CTest 的 module/layer 标签是测试集合权威；所有测试包括 Bellhop 和 CLI 均显式标记，`run_tests.sh` 不再保存目标名清单，XML 在同一次 CTest 中产生。
+- ModelHostMain 只负责模式分发和诊断展示；Schema v4 查询与同名版本枚举归 `PluginIdentityResolver`。
+- C08 完整补丁直接基于 `151a2bfdd3ba291229b3d4c4548f5d81a4fee6d5`，正式阶段 Start HEAD 仍为 `99092ab3748507b1e0584af46e11ecf557ece484`。

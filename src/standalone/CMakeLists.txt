@@ -1,11 +1,9 @@
-# Standalone 模式：单进程，复用 Master 路由作业核心 + TaskExecutor
-#
-# 统一架构：
-# - 复用 WorkerRouter 与 JobManager 的同步、异步路由语义
-# - 通过进程内 Adapter 将 dcp_worker_core 能力接入路由核心
-# - 插件通过 RegisterPlugin RPC 自注册到 PluginManager
+# Standalone 模式：同一进程组合正式 MasterApp 与 WorkerApp。
+# Master 与 Worker 仍通过 localhost RPC 通信，Plugin 仍主动注册到 Worker。
 
 # standalone 核心逻辑（仅包含应用管理，业务逻辑复用 dcp_master_core + dcp_worker_core）
+link_libraries(dcp::warnings)
+
 add_library(dcp_standalone_core STATIC
     App/StandaloneApp.cpp
     App/StandaloneConfig.cpp
@@ -24,11 +22,11 @@ target_link_libraries(dcp_standalone_core
         dcp::plugin_sdk
     PRIVATE
         dcp::log
+        dcp::net
         dcp_master_core
         dcp_worker_core
 )
 
-target_compile_options(dcp_standalone_core PRIVATE -Wno-error)
 
 # standalone 可执行文件
 add_executable(dcp_standalone

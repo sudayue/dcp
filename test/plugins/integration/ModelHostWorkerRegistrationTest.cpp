@@ -191,7 +191,6 @@ private:
     {
         PluginServiceOptions options;
         options.probeInterval = std::chrono::milliseconds(60000);
-        options.leaseTtlMs = 5000;
         return options;
     }
 

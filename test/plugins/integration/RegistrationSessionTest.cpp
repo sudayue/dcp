@@ -24,6 +24,10 @@ public:
     {
         brpc::ClosureGuard doneGuard(done);
         registerCount.fetch_add(1, std::memory_order_relaxed);
+        const int delayMs = registerDelayMs.load(std::memory_order_relaxed);
+        if (delayMs > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+        }
         const int failuresRemaining = registerFailuresRemaining.load(std::memory_order_relaxed);
         if (failuresRemaining > 0) {
             registerFailuresRemaining.fetch_sub(1, std::memory_order_relaxed);
@@ -64,6 +68,7 @@ public:
     std::atomic<int> renewCount{0};
     std::atomic<int> unregisterCount{0};
     std::atomic<int> registerFailuresRemaining{0};
+    std::atomic<int> registerDelayMs{0};
     std::atomic<std::uint32_t> leaseTtlMs{150};
     std::atomic<bool> hasLease{false};
 };
@@ -207,6 +212,31 @@ TEST(RegistrationSessionTest, RetriesRegistrationAfterWorkerRejectsInitialAttemp
                           std::chrono::seconds(2)));
     EXPECT_TRUE(session.IsRegistered());
     session.Stop();
+}
+
+TEST(RegistrationSessionTest, StopDuringInitialRegisterLeavesNoBackgroundThread)
+{
+    FakeRegistryService service;
+    service.registerDelayMs.store(100);
+    RegistryServer server(&service);
+    ASSERT_TRUE(server.Start("127.0.0.1:0"));
+
+    RegistrationSession session(MakeSessionOptions(server.Endpoint()));
+    bool startResult = true;
+    std::thread startThread([&]() { startResult = session.Start(); });
+    ASSERT_TRUE(WaitUntil([&]() { return service.registerCount.load() >= 1; }, std::chrono::seconds(1)));
+    std::thread stopThread([&]() { session.Stop(); });
+    startThread.join();
+    stopThread.join();
+
+    EXPECT_FALSE(startResult);
+    EXPECT_FALSE(session.IsRegistered());
+    EXPECT_EQ(1, service.unregisterCount.load());
+
+    service.registerDelayMs.store(0);
+    EXPECT_TRUE(session.Start());
+    session.Stop();
+    EXPECT_EQ(2, service.unregisterCount.load());
 }
 
 }  // namespace

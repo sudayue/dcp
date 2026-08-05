@@ -196,8 +196,9 @@ struct TaskServiceOptions
     std::size_t maxConcurrentPolls = 4;                   ///< 固定状态查询并发窗口
     std::size_t maxPollsPerCycle = 256;                   ///< 单轮最大查询任务数
     std::uint32_t queryFailureThreshold = 2;              ///< 连续查询失败阈值
-    std::chrono::milliseconds terminalRetention{600000};  ///< 终态任务保留时间
-    std::size_t maxTerminalTasks = 1000;                  ///< 终态任务数量上限
+    // 仅限制终态结果正文；job_id、首次请求指纹和最小终态用于幂等，保留到 TaskService 停止。
+    std::chrono::milliseconds resultRetention{600000};    ///< 终态结果正文保留时间
+    std::size_t maxRetainedResults = 1000;                ///< 保留结果正文的任务数量上限
     std::size_t maxResultBytesPerTask = 1024 * 1024;      ///< 单任务结果字节上限
     std::size_t maxTotalResultBytes = 16 * 1024 * 1024;   ///< 全部保留结果字节预算
     std::size_t cleanupBatchSize = 64;                    ///< 单次最多清理的终态任务数

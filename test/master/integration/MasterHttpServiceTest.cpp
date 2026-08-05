@@ -12,6 +12,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include <unistd.h>
 
@@ -74,6 +75,43 @@ bool IsValidUuid(const std::string& id)
 }
 
 }  // namespace
+
+TEST(MasterAppLifecycleTest, ConcurrentStartAndStopAreSerialized)
+{
+    const int port = dcp::test::AllocateAvailablePort();
+    const int controlPort = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || controlPort <= 0) {
+        GTEST_SKIP() << "cannot allocate loopback port";
+    }
+
+    dcp::MasterAppOptions options;
+    options.port = port;
+    options.workerControlPort = controlPort;
+    dcp::MasterApp app(options);
+
+    std::vector<int> started(4, 0);
+    std::vector<std::thread> starters;
+    for (std::size_t index = 0; index < started.size(); ++index) {
+        starters.emplace_back([&app, &started, index]() { started[index] = app.Start(); });
+    }
+    for (auto& thread : starters) {
+        thread.join();
+    }
+    for (int result : started) {
+        EXPECT_TRUE(result);
+    }
+
+    std::vector<std::thread> stoppers;
+    for (int index = 0; index < 4; ++index) {
+        stoppers.emplace_back([&app]() { app.Stop(); });
+    }
+    for (auto& thread : stoppers) {
+        thread.join();
+    }
+
+    EXPECT_TRUE(app.Start());
+    app.Stop();
+}
 
 // ==================== Submit tests ====================
 

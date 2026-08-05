@@ -26,7 +26,6 @@ protected:
         PluginServiceOptions options;
         options.probeInterval = std::chrono::milliseconds(60000);
         options.failureThreshold = 3;
-        options.leaseTtlMs = 30000;
         m_service = std::make_unique<PluginService>(options, m_directory, m_client);
         m_rpc = std::make_unique<PluginRegistrationRpc>(*m_service, 30000);
     }

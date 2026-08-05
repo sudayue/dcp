@@ -22,6 +22,9 @@ target_compile_features(dcp_plugin_sdk INTERFACE cxx_std_11)
 # 仅构建期依赖：安装后的外部插件自带 spdlog，不强制导出 dcp_log
 target_link_libraries(dcp_plugin_sdk INTERFACE $<BUILD_INTERFACE:dcp::log>)
 
+# SDK 目标创建后再启用一方告警，避免把 DCP 的 -Werror 传播给仓库外插件。
+link_libraries(dcp::warnings)
+
 # 插件算法 JSON 输出到协议 Struct 的唯一转换点；Master/Worker 不依赖其实现。
 # Plugin 进程共享核心：配置加载、统一 RPC Runtime 与注册会话。
 # 复用既有目标，避免为单个配置类型再建立微型库。
@@ -41,6 +44,7 @@ target_link_libraries(dcp_plugin_runtime
         dcp::brpc
         dcp::config
         dcp::plugin_sdk
+        dcp::net
 )
 
 # ===== 安装规则 =====

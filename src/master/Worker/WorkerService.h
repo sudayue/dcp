@@ -2,8 +2,8 @@
  * @file WorkerService.h
  * @brief Master 侧 Worker 状态权威模块
  *
- * 收敛原 WorkerDirectory（状态表、revision、TTL、路由索引）、WorkerRouter（选择策略）
- * 和 WorkerSessionInvalidator（Job 失败语义）为单一状态权威。
+ * 统一维护 Worker 会话、revision、TTL、路由索引和失效回调，
+ * 是 Master 侧 Worker 运行状态的单一权威。
  */
 
 #ifndef DCP_MASTER_WORKER_WORKER_SERVICE_H

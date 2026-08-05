@@ -1,4 +1,6 @@
 # 北向协议属于 Master，由独立目标生成，避免 Worker/common 依赖北向 HTTP API。
+link_libraries(dcp::warnings)
+
 set(DCP_MASTER_HTTP_PROTO "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/master_http.proto")
 set(DCP_MASTER_HTTP_PROTO_SRC "${CMAKE_CURRENT_BINARY_DIR}/Protocol/master_http.pb.cc")
 set(DCP_MASTER_HTTP_PROTO_HDR "${CMAKE_CURRENT_BINARY_DIR}/Protocol/master_http.pb.h")
@@ -14,6 +16,10 @@ add_custom_command(
     COMMENT "Generating master_http.pb from master_http.proto"
 )
 
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties("${DCP_MASTER_HTTP_PROTO_SRC}" PROPERTIES COMPILE_OPTIONS "-Wno-error")
+endif()
+
 add_library(dcp_master_http_protocol STATIC "${DCP_MASTER_HTTP_PROTO_SRC}")
 target_include_directories(dcp_master_http_protocol PUBLIC
     "${CMAKE_CURRENT_BINARY_DIR}"
@@ -27,12 +33,10 @@ add_library(dcp_master_core STATIC
     Http/HttpGateway.cpp
     Job/JobService.cpp
     Job/JobRegistry.cpp
-    Job/JobTypes.h
     Runtime/RuntimeDb.cpp
     Worker/WorkerService.cpp
     Worker/WorkerTaskClient.cpp
     Worker/WorkerReportRpc.cpp
-    Worker/WorkerTypes.h
 )
 
 target_include_directories(dcp_master_core

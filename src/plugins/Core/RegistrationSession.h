@@ -52,12 +52,19 @@ private:
     void MarkLeaseInvalid();
     bool IsStopping() const;
 
+    enum class State
+    {
+        kStopped,
+        kStarting,
+        kRunning,
+        kStopping,
+    };
+
     RegistrationSessionOptions m_options;
     mutable std::mutex m_mutex;
     std::condition_variable m_condition;
     std::thread m_thread;
-    bool m_started = false;
-    bool m_stopping = false;
+    State m_state = State::kStopped;
     bool m_registered = false;
     std::chrono::milliseconds m_leaseTtl{30000};
 };

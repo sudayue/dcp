@@ -1,74 +1,143 @@
 # ------------------------
-# 测试目标（gtest）
+# 测试注册与分类
 # ------------------------
-# 插件数据库 Schema / 基线数据 / 生成器测试（Python unittest，仅标准库）
+link_libraries(dcp::warnings)
+
 find_program(DCP_PYTHON3_EXECUTABLE NAMES python3)
+
+set(DCP_TEST_MODULES smoke common master worker bellhop plugin standalone scripts)
+set(DCP_TEST_LAYERS unit integration system)
+
+function(dcp_infer_test_module test_name out_var)
+    if(test_name STREQUAL "dcp_smoke_test")
+        set(module smoke)
+    elseif(test_name MATCHES "^dcp_common_")
+        set(module common)
+    elseif(test_name MATCHES "^dcp_master_")
+        set(module master)
+    elseif(test_name MATCHES "^dcp_worker_")
+        set(module worker)
+    elseif(test_name MATCHES "^dcp_bellhop_")
+        set(module bellhop)
+    elseif(test_name MATCHES "^dcp_standalone_")
+        set(module standalone)
+    elseif(test_name MATCHES "^dcp_(plugin_|plugins_|model_|host_)")
+        set(module plugin)
+    else()
+        message(FATAL_ERROR "Cannot infer test module from target name: ${test_name}")
+    endif()
+    set(${out_var} "${module}" PARENT_SCOPE)
+endfunction()
+
+function(dcp_infer_test_layer test_name sources out_var)
+    if(test_name STREQUAL "dcp_smoke_test")
+        set(layer unit)
+    else()
+        set(layer "")
+        foreach(source IN LISTS sources)
+            if(source MATCHES "(^|/)unit/")
+                set(candidate unit)
+            elseif(source MATCHES "(^|/)integration/")
+                set(candidate integration)
+            elseif(source MATCHES "(^|/)system/")
+                set(candidate system)
+            else()
+                continue()
+            endif()
+            if(layer AND NOT layer STREQUAL candidate)
+                message(FATAL_ERROR "Test ${test_name} mixes test layers: ${layer}, ${candidate}")
+            endif()
+            set(layer "${candidate}")
+        endforeach()
+    endif()
+    if(NOT layer)
+        message(FATAL_ERROR "Cannot infer test layer from sources of ${test_name}")
+    endif()
+    set(${out_var} "${layer}" PARENT_SCOPE)
+endfunction()
+
+function(dcp_label_test test_name module layer)
+    list(FIND DCP_TEST_MODULES "${module}" module_index)
+    list(FIND DCP_TEST_LAYERS "${layer}" layer_index)
+    if(module_index EQUAL -1 OR layer_index EQUAL -1)
+        message(FATAL_ERROR "Invalid test classification for ${test_name}: ${module}/${layer}")
+    endif()
+    set_tests_properties(${test_name} PROPERTIES LABELS "module:${module};layer:${layer}")
+endfunction()
+
+function(dcp_add_script_test)
+    cmake_parse_arguments(DCP_SCRIPT "RUN_SERIAL" "NAME;TIMEOUT;MODULE;LAYER" "COMMAND" ${ARGN})
+    if(NOT DCP_SCRIPT_NAME OR NOT DCP_SCRIPT_COMMAND OR NOT DCP_SCRIPT_MODULE OR NOT DCP_SCRIPT_LAYER)
+        message(FATAL_ERROR "dcp_add_script_test requires NAME, COMMAND, MODULE and LAYER")
+    endif()
+    add_test(NAME ${DCP_SCRIPT_NAME} COMMAND ${DCP_SCRIPT_COMMAND})
+    dcp_label_test(${DCP_SCRIPT_NAME} ${DCP_SCRIPT_MODULE} ${DCP_SCRIPT_LAYER})
+    if(DCP_SCRIPT_TIMEOUT)
+        set_tests_properties(${DCP_SCRIPT_NAME} PROPERTIES TIMEOUT ${DCP_SCRIPT_TIMEOUT})
+    endif()
+    if(DCP_SCRIPT_RUN_SERIAL)
+        set_tests_properties(${DCP_SCRIPT_NAME} PROPERTIES RUN_SERIAL TRUE)
+    endif()
+endfunction()
+
 if(DCP_PYTHON3_EXECUTABLE)
-    add_test(
+    dcp_add_script_test(
         NAME dcp_scripts_plugin_db_test
-        COMMAND ${DCP_PYTHON3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/test/scripts/test_generate_plugin_db.py
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_generate_plugin_db.py
+        MODULE scripts LAYER unit TIMEOUT 60
     )
-    set_tests_properties(dcp_scripts_plugin_db_test PROPERTIES TIMEOUT 60)
-    add_test(
+    dcp_add_script_test(
         NAME dcp_scripts_dcpctl_status_test
-        COMMAND ${DCP_PYTHON3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/test/scripts/test_dcpctl_status.py
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_dcpctl_status.py
+        MODULE scripts LAYER integration TIMEOUT 30
     )
-    set_tests_properties(dcp_scripts_dcpctl_status_test PROPERTIES TIMEOUT 30)
-    add_test(
+    dcp_add_script_test(
         NAME dcp_scripts_start_stop_test
-        COMMAND ${DCP_PYTHON3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/test/scripts/test_start_stop.py
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_start_stop.py
+        MODULE scripts LAYER integration TIMEOUT 30
     )
-    set_tests_properties(dcp_scripts_start_stop_test PROPERTIES TIMEOUT 30)
-    add_test(
+    dcp_add_script_test(
         NAME dcp_scripts_package_install_test
-        COMMAND ${DCP_PYTHON3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/test/scripts/test_package_install.py
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_package_install.py
+        MODULE scripts LAYER system TIMEOUT 120 RUN_SERIAL
     )
-    set_tests_properties(dcp_scripts_package_install_test PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
-    add_test(
+    dcp_add_script_test(
         NAME dcp_scripts_remediation_v121_checker_test
-        COMMAND ${DCP_PYTHON3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/test/scripts/test_remediation_v121_checkers.py
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_remediation_v121_checkers.py
+        MODULE scripts LAYER unit TIMEOUT 30
     )
-    set_tests_properties(dcp_scripts_remediation_v121_checker_test PROPERTIES TIMEOUT 30)
 else()
-    message(WARNING "python3 not found. dcp_scripts_plugin_db_test will not be registered.")
+    message(WARNING "python3 not found. Script contract tests will not be registered.")
 endif()
 
 find_package(GTest QUIET)
 if(GTest_FOUND)
     function(dcp_add_gtest target_name)
         cmake_parse_arguments(DCP_TEST "" "" "SOURCES;INCLUDES;LIBS" ${ARGN})
-        add_executable(${target_name}
-            ${DCP_TEST_SOURCES}
-        )
+        add_executable(${target_name} ${DCP_TEST_SOURCES})
         if(DCP_TEST_INCLUDES)
-            target_include_directories(${target_name} PRIVATE
-                ${DCP_TEST_INCLUDES}
-            )
+            target_include_directories(${target_name} PRIVATE ${DCP_TEST_INCLUDES})
         endif()
-        target_link_libraries(${target_name} PRIVATE
-            ${DCP_TEST_LIBS}
-            GTest::gtest
-            GTest::gtest_main
-        )
+        target_link_libraries(${target_name} PRIVATE ${DCP_TEST_LIBS} GTest::gtest GTest::gtest_main)
         add_test(NAME ${target_name} COMMAND ${target_name})
+
+        dcp_infer_test_module(${target_name} module)
+        dcp_infer_test_layer(${target_name} "${DCP_TEST_SOURCES}" layer)
+        dcp_label_test(${target_name} ${module} ${layer})
     endfunction()
 
-    add_test(
+    dcp_add_script_test(
         NAME dcp_http_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_http_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
+        MODULE master LAYER system TIMEOUT 90
     )
-    set_tests_properties(dcp_http_e2e_test PROPERTIES TIMEOUT 90)
+    set_tests_properties(dcp_http_e2e_test PROPERTIES LABELS "module:master;layer:system;suite:http-e2e")
 
-    add_test(
+    dcp_add_script_test(
         NAME dcp_standalone_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_standalone_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
+        MODULE standalone LAYER system TIMEOUT 60
     )
-    set_tests_properties(dcp_standalone_e2e_test PROPERTIES TIMEOUT 60)
 
     dcp_add_gtest(dcp_smoke_test
         SOURCES smoke/SmokeTest.cpp
@@ -76,23 +145,23 @@ if(GTest_FOUND)
         LIBS dcp::protocol
     )
 
-    # Algorithm 模块测试（Bellhop 算法）
     add_subdirectory(algorithm/bellhop)
-    
-    # Common 模块测试
     add_subdirectory(common)
-    
-    # Master 模块测试（包含 HTTP 服务测试）
     add_subdirectory(master)
-    
-    # Worker 模块测试
     add_subdirectory(worker)
-
-    # Plugin 模块测试（ModelLoader）
     add_subdirectory(plugins)
-
-    # Standalone 模块测试（单机模式）
     add_subdirectory(standalone)
+
+    if(DCP_PYTHON3_EXECUTABLE)
+        dcp_add_script_test(
+            NAME dcp_scripts_run_tests_suites_test
+            COMMAND ${DCP_PYTHON3_EXECUTABLE}
+                    ${PROJECT_SOURCE_DIR}/test/scripts/test_run_tests_suites.py
+                    --source-dir ${PROJECT_SOURCE_DIR}
+                    --build-dir ${PROJECT_BINARY_DIR}
+            MODULE scripts LAYER unit TIMEOUT 30
+        )
+    endif()
 else()
-    message(WARNING "GTest not found. Smoke test target will not be built.")
+    message(WARNING "GTest not found. C++ tests will not be registered.")
 endif()

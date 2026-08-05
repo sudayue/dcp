@@ -3,6 +3,7 @@
  * @brief PluginRuntime 单元测试：Handshake、同步/异步执行、容量控制、Stop 语义
  */
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -58,11 +59,18 @@ public:
         if (m_failNext.exchange(false)) {
             return {false, "", "模拟执行失败"};
         }
+        {
+            std::unique_lock<std::mutex> lock(m_blockMutex);
+            m_blockCondition.wait(lock, [this]() { return !m_blocked; });
+        }
         const int sleepMs = m_sleepMs.load();
         if (sleepMs > 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
         }
-        return {true, R"({"output":"ok","echo":)" + std::string(payloadJson) + "}", ""};
+        return {true,
+                R"({"output":"ok","padding":")" + std::string(static_cast<std::size_t>(m_resultPadding.load()), 'x') +
+                    R"(","echo":)" + std::string(payloadJson) + "}",
+                ""};
     }
 
     bool Healthy(std::string& errorMessage) const override
@@ -79,6 +87,17 @@ public:
     void SetThrowUnknownNext(bool shouldThrow) { m_throwUnknownNext = shouldThrow; }
     void SetSleepMs(int sleepMs) { m_sleepMs = sleepMs; }
     void SetHealthy(bool healthy) { m_healthy = healthy; }
+    void SetResultPadding(int bytes) { m_resultPadding = bytes; }
+    void SetBlocked(bool blocked)
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_blockMutex);
+            m_blocked = blocked;
+        }
+        if (!blocked) {
+            m_blockCondition.notify_all();
+        }
+    }
     int GetExecuteCount() const { return executeCount.load(); }
     int GetMaxRunningCount() const { return m_maxRunningCount.load(); }
 
@@ -92,6 +111,10 @@ private:
     std::atomic<bool> m_healthy{true};
     std::atomic<int> m_runningCount{0};
     std::atomic<int> m_maxRunningCount{0};
+    std::atomic<int> m_resultPadding{0};
+    std::mutex m_blockMutex;
+    std::condition_variable m_blockCondition;
+    bool m_blocked = false;
 };
 
 PluginRuntimeOptions MakeOptions(std::size_t maxRunning = 2, std::size_t maxQueued = 4)
@@ -129,6 +152,32 @@ dcp::plugin::v1::GetExecutionRequest MakeGetRequest(const std::string& jobId)
     request.set_job_id(jobId);
     request.set_instance_id("test-instance-001");
     return request;
+}
+
+bool WaitForState(PluginRuntime& runtime, const std::string& jobId,
+                  dcp::plugin::v1::ExecutionState expected)
+{
+    for (int attempt = 0; attempt < 200; ++attempt) {
+        const auto request = MakeGetRequest(jobId);
+        dcp::plugin::v1::GetExecutionResponse response;
+        runtime.GetExecution(nullptr, &request, &response, nullptr);
+        if (response.state() == expected) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+}
+
+bool WaitForExecutionCount(const FakeExecutor& executor, int expected)
+{
+    for (int attempt = 0; attempt < 200; ++attempt) {
+        if (executor.GetExecuteCount() >= expected) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
 }
 
 TEST(PluginRuntimeTest, HandshakeReturnsRouteAndDigest)
@@ -393,9 +442,15 @@ TEST(PluginRuntimeTest, StopPreventsWaitingCalculateFromExecutingWithoutPermit)
     dcp::plugin::v1::StartExecutionResponse startResponse;
     runtime.StartExecution(nullptr, &startRequest, &startResponse, nullptr);
     ASSERT_EQ(startResponse.status().code(), dcp::v1::OPERATION_CODE_OK);
-    while (executor->GetExecuteCount() == 0) {
-        std::this_thread::yield();
+    bool executionStarted = false;
+    for (int attempt = 0; attempt < 200; ++attempt) {
+        if (executor->GetExecuteCount() > 0) {
+            executionStarted = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
+    ASSERT_TRUE(executionStarted);
 
     dcp::plugin::v1::CalculateExecutionResponse calculateResponse;
     const auto calculateRequest = MakeCalcRequest();
@@ -420,9 +475,7 @@ TEST(PluginRuntimeTest, QueueCapacityIncludesItemWaitingForPermit)
     const auto calculateRequest = MakeCalcRequest();
     std::thread calculateThread(
         [&]() { runtime.CalculateExecution(nullptr, &calculateRequest, &calculateResponse, nullptr); });
-    while (executor->GetExecuteCount() == 0) {
-        std::this_thread::yield();
-    }
+    ASSERT_TRUE(WaitForExecutionCount(*executor, 1));
 
     const auto waitingRequest = MakeStartRequest("waiting-job");
     dcp::plugin::v1::StartExecutionResponse waitingResponse;
@@ -450,9 +503,7 @@ TEST(PluginRuntimeTest, StopCancelsDequeuedExecutionWaitingForPermit)
     const auto calculateRequest = MakeCalcRequest();
     std::thread calculateThread(
         [&]() { runtime.CalculateExecution(nullptr, &calculateRequest, &calculateResponse, nullptr); });
-    while (executor->GetExecuteCount() == 0) {
-        std::this_thread::yield();
-    }
+    ASSERT_TRUE(WaitForExecutionCount(*executor, 1));
 
     const auto waitingRequest = MakeStartRequest("dequeued-job");
     dcp::plugin::v1::StartExecutionResponse startResponse;
@@ -626,6 +677,122 @@ TEST(PluginRuntimeTest, FifoOrderIsRespected)
         }
         EXPECT_TRUE(completed) << "fifo-" << index << " 未完成";
     }
+    runtime.Stop();
+}
+
+TEST(PluginRuntimeTest, SynchronousRequestsShareQueueCapacity)
+{
+    auto executorPtr = std::make_unique<FakeExecutor>();
+    auto* executor = executorPtr.get();
+    executor->SetBlocked(true);
+    PluginRuntime runtime(std::move(executorPtr), MakeOptions(1, 1));
+
+    const auto runningRequest = MakeStartRequest("running-async");
+    dcp::plugin::v1::StartExecutionResponse startResponse;
+    runtime.StartExecution(nullptr, &runningRequest, &startResponse, nullptr);
+    ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, startResponse.status().code());
+    ASSERT_TRUE(WaitForExecutionCount(*executor, 1));
+
+    const auto calculateRequest = MakeCalcRequest();
+    std::array<dcp::plugin::v1::CalculateExecutionResponse, 2> responses;
+    std::atomic<int> completed{0};
+    std::vector<std::thread> callers;
+    for (std::size_t index = 0; index < responses.size(); ++index) {
+        callers.emplace_back([&runtime, &calculateRequest, &responses, &completed, index]() {
+            runtime.CalculateExecution(nullptr, &calculateRequest, &responses[index], nullptr);
+            completed.fetch_add(1);
+        });
+    }
+
+    for (int attempt = 0; attempt < 200 && completed.load() == 0; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const bool oneRequestRejectedWhileFull = completed.load() == 1;
+    executor->SetBlocked(false);
+    for (auto& caller : callers) {
+        caller.join();
+    }
+    ASSERT_TRUE(oneRequestRejectedWhileFull);
+
+    int succeeded = 0;
+    int rejected = 0;
+    for (const auto& response : responses) {
+        succeeded += response.status().code() == dcp::v1::OPERATION_CODE_OK ? 1 : 0;
+        rejected += response.status().code() == dcp::v1::OPERATION_CODE_UNAVAILABLE ? 1 : 0;
+    }
+    EXPECT_EQ(1, succeeded);
+    EXPECT_EQ(1, rejected);
+    runtime.Stop();
+}
+
+TEST(PluginRuntimeTest, TerminalRecordCountEvictsOldestExecution)
+{
+    auto options = MakeOptions(1, 2);
+    options.maxTerminalExecutions = 1;
+    auto executor = std::make_unique<FakeExecutor>();
+    PluginRuntime runtime(std::move(executor), options);
+
+    for (const std::string jobId : {"old-job", "new-job"}) {
+        const auto request = MakeStartRequest(jobId);
+        dcp::plugin::v1::StartExecutionResponse response;
+        runtime.StartExecution(nullptr, &request, &response, nullptr);
+        ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, response.status().code());
+        ASSERT_TRUE(WaitForState(runtime, jobId, dcp::plugin::v1::EXECUTION_STATE_SUCCEEDED));
+    }
+
+    dcp::plugin::v1::GetExecutionResponse oldResponse;
+    const auto oldRequest = MakeGetRequest("old-job");
+    runtime.GetExecution(nullptr, &oldRequest, &oldResponse, nullptr);
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, oldResponse.status().code());
+    EXPECT_TRUE(WaitForState(runtime, "new-job", dcp::plugin::v1::EXECUTION_STATE_SUCCEEDED));
+    runtime.Stop();
+}
+
+TEST(PluginRuntimeTest, TerminalResultBudgetEvictsOldestExecution)
+{
+    auto options = MakeOptions(1, 2);
+    options.maxTotalResultBytes = 700;
+    auto executorPtr = std::make_unique<FakeExecutor>();
+    executorPtr->SetResultPadding(400);
+    PluginRuntime runtime(std::move(executorPtr), options);
+
+    for (const std::string jobId : {"result-old", "result-new"}) {
+        const auto request = MakeStartRequest(jobId);
+        dcp::plugin::v1::StartExecutionResponse response;
+        runtime.StartExecution(nullptr, &request, &response, nullptr);
+        ASSERT_EQ(dcp::v1::OPERATION_CODE_OK, response.status().code());
+        ASSERT_TRUE(WaitForState(runtime, jobId, dcp::plugin::v1::EXECUTION_STATE_SUCCEEDED));
+    }
+
+    dcp::plugin::v1::GetExecutionResponse oldResponse;
+    const auto oldRequest = MakeGetRequest("result-old");
+    runtime.GetExecution(nullptr, &oldRequest, &oldResponse, nullptr);
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, oldResponse.status().code());
+    EXPECT_TRUE(WaitForState(runtime, "result-new", dcp::plugin::v1::EXECUTION_STATE_SUCCEEDED));
+    runtime.Stop();
+}
+
+TEST(PluginRuntimeTest, TerminalRetentionExpiresCompletedExecution)
+{
+    std::atomic<std::int64_t> nowMs{0};
+    auto options = MakeOptions(1, 1);
+    options.terminalRetention = std::chrono::milliseconds(10);
+    options.clockNow = [&nowMs]() {
+        return std::chrono::steady_clock::time_point{std::chrono::milliseconds(nowMs.load())};
+    };
+    auto executor = std::make_unique<FakeExecutor>();
+    PluginRuntime runtime(std::move(executor), options);
+
+    const auto request = MakeStartRequest("expired-job");
+    dcp::plugin::v1::StartExecutionResponse startResponse;
+    runtime.StartExecution(nullptr, &request, &startResponse, nullptr);
+    ASSERT_TRUE(WaitForState(runtime, "expired-job", dcp::plugin::v1::EXECUTION_STATE_SUCCEEDED));
+
+    nowMs.store(11);
+    dcp::plugin::v1::GetExecutionResponse response;
+    const auto getRequest = MakeGetRequest("expired-job");
+    runtime.GetExecution(nullptr, &getRequest, &response, nullptr);
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, response.status().code());
     runtime.Stop();
 }
 

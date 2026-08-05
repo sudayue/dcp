@@ -92,7 +92,7 @@ public:
 
     bool Healthy(const worker::PluginLeaseToken& target);
 
-    void RemoveChannel(const std::string& instanceId);
+    bool RemoveChannel(std::string_view endpoint);
     void ClearChannels();
 
 private:

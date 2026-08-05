@@ -171,4 +171,68 @@ IdentityResolveResult PluginIdentityResolver::Resolve(PluginKind kind, std::stri
     return result;
 }
 
+IdentityVersionsResult PluginIdentityResolver::ListVersions(PluginKind kind, std::string_view name) const
+{
+    IdentityVersionsResult result;
+    sqlite3* database = nullptr;
+    if (sqlite3_open_v2(m_databasePath.string().c_str(), &database, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        result.message = "无法只读打开插件数据库: " + m_databasePath.string();
+        if (database != nullptr) {
+            sqlite3_close(database);
+        }
+        return result;
+    }
+
+    sqlite3_stmt* versionStatement = nullptr;
+    if (sqlite3_prepare_v2(database, "PRAGMA user_version;", -1, &versionStatement, nullptr) != SQLITE_OK ||
+        sqlite3_step(versionStatement) != SQLITE_ROW) {
+        sqlite3_finalize(versionStatement);
+        sqlite3_close(database);
+        result.message = "无法读取插件数据库 Schema 版本: " + m_databasePath.string();
+        return result;
+    }
+    const int userVersion = sqlite3_column_int(versionStatement, 0);
+    sqlite3_finalize(versionStatement);
+    if (userVersion != kSupportedSchemaVersion) {
+        sqlite3_close(database);
+        result.message = "插件数据库 Schema 版本不兼容: user_version=" + std::to_string(userVersion) +
+                         "，期望 " + std::to_string(kSupportedSchemaVersion);
+        return result;
+    }
+
+    constexpr const char* kVersionsSql =
+        "SELECT package_version FROM plugin WHERE plugin_type=? AND name=? ORDER BY plugin_id;";
+    sqlite3_stmt* statement = nullptr;
+    if (sqlite3_prepare_v2(database, kVersionsSql, -1, &statement, nullptr) != SQLITE_OK) {
+        result.message = "插件数据库版本查询准备失败: " + std::string(sqlite3_errmsg(database));
+        sqlite3_close(database);
+        return result;
+    }
+    const std::string nameString(name);
+    sqlite3_bind_text(statement, 1, KindToDbType(kind), -1, SQLITE_STATIC);
+    sqlite3_bind_text(statement, 2, nameString.c_str(), -1, SQLITE_TRANSIENT);
+
+    int stepResult = SQLITE_ROW;
+    while ((stepResult = sqlite3_step(statement)) == SQLITE_ROW) {
+        const auto* version = sqlite3_column_text(statement, 0);
+        result.versions.emplace_back(version == nullptr ? "" : reinterpret_cast<const char*>(version));
+    }
+    if (stepResult != SQLITE_DONE) {
+        result.message = "插件数据库版本查询失败: " + std::string(sqlite3_errmsg(database));
+        sqlite3_finalize(statement);
+        sqlite3_close(database);
+        return result;
+    }
+    sqlite3_finalize(statement);
+    sqlite3_close(database);
+
+    if (result.versions.empty()) {
+        result.status = IdentityResolveStatus::kNotFound;
+        result.message = std::string(KindToLabel(kind)) + "名称未登记: name=" + nameString;
+        return result;
+    }
+    result.status = IdentityResolveStatus::kFound;
+    return result;
+}
+
 }  // namespace dcp::plugin

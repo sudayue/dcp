@@ -7,5 +7,8 @@ C04,Master 类型 Job 与调用链,kIndeterminate 对账 查询分类 Gateway se
 C05,RuntimeDb 权威投影,Register Snapshot Offline PID ready 写失败 并发,投影失败不影响业务且状态可查询
 C06,App Config Main 与 Standalone,共享配置 非法端口 回滚 Stop localhost RPC,生产无 :0 和本地 Task 旁路
 C07,Schema v4 与部署,v3→v4 冲突回滚 PID 状态 manual/systemd,Shell 无包解析/端口扫描/supervisor
-C08,文档测试与工程收尾,suite 完整性 文档禁名 依赖边界 双包 smoke,旧生产名命中为零且 suite 不漏测
+C08-01,Plugin 失效事务与 Runtime 有界性,租约过期 精确 Channel 共享队列 终态时间数量字节 结果清理幂等,过期副作用完整且同步异步容量与终态内存均有硬边界
+C08-02,生命周期与配置边界,Master ModelHost PluginHost 并发启停重启 Registration 初始注册竞态 Endpoint 策略,生命周期线性化且进程配置只使用统一固定 endpoint 解析
+C08-03,构建与测试工程,CTest 标签 suite 并集过滤 XML 目标架构 target 告警,所有测试唯一分类且无全局 Werror 豁免和主机架构探测
+C08-04,文档与可维护性收口,Resolver 版本诊断 活跃文档禁名 依赖边界,Main 无 Schema SQL 且活跃文档与当前生产结构一致
 C09,全量验收与发布,Debug5轮 Release3轮 并发100轮 离线 E2E 安装升级 双包,生产代码零修改且全部矩阵 PASS

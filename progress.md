@@ -115,3 +115,14 @@
 - 修正 dcpctl nounset、测试参数换行、Schema v4 版本先验、正式运行扫描范围和卸载停服五类问题。
 - 补充核心启动参数、dcpctl nounset 与卸载 typed PID 枚举回归覆盖。
 - 按用户要求不执行构建和测试，仅执行补丁、Shell/Python 语法、diff 与阶段范围等静态检查。
+
+
+## 2026-08-05 C08-01～04 实施轮次
+
+- 直接补丁基线固定为 `151a2bfdd3ba291229b3d4c4548f5d81a4fee6d5`；正式 C08 Start HEAD 保持 `99092ab3748507b1e0584af46e11ecf557ece484`。
+- 完整源码复审确认原 C08 文档白名单不足，问题矩阵扩展为 Plugin 失效与 Runtime 有界性、生命周期与配置、构建测试工程、文档可维护性四个切片。
+- C08-01 实现租约到期完整移除事务、Channel 精确删除、同步/异步共享准入、PluginRuntime 终态时间/数量/总字节预算，并澄清 TaskService 只清理结果正文。
+- C08-02 实现 Master/ModelHost/PluginHost/RegistrationSession 生命周期串行化和异常回滚，新增统一固定 Endpoint 解析并删除无消费者状态。
+- C08-03 收口 target 级告警和目标架构检测；所有 CTest 测试显式 module/layer 标签；`run_tests.sh` 动态选择 suite 并在单次执行中生成 XML。
+- C08-04 将 ModelHost 版本诊断 SQL 收入 Resolver，更新活跃架构文档并删除旧生产结构表述。
+- 已补充对应回归测试；按用户要求不执行 CMake 配置、构建、CTest 或任何测试用例，仅执行静态检查并等待用户本地验收。

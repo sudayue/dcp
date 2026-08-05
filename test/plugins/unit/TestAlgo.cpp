@@ -2,7 +2,7 @@
  * @file TestAlgo.cpp
  * @brief 测试用极小算法 .so：实现 string_ref / cstr 两种调用约定的 calc 函数
  *
- * 仅供 dcp_model_loader_test 构建为 libtest_algo.so，作为 ModelLoader 加载的目标。
+ * 构建为 libtest_algo.so，供 ModelExecutor 与 ModelHost 测试加载。
  */
 
 #include <cstdlib>

@@ -15,11 +15,7 @@
 #include "WorkerApp.h"
 
 #include <algorithm>
-#include <charconv>
-#include <cctype>
 #include <exception>
-#include <string_view>
-#include <system_error>
 #include <utility>
 
 #include <brpc/server.h>
@@ -27,42 +23,22 @@
 
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
+#include "Net/Endpoint.h"
 
 namespace dcp {
 
 namespace {
 
-bool IsConnectableFixedEndpoint(std::string_view endpoint)
-{
-    const std::size_t separator = endpoint.rfind(':');
-    if (separator == std::string_view::npos || separator == 0 || separator + 1 >= endpoint.size()) {
-        return false;
-    }
-    const std::string_view host = endpoint.substr(0, separator);
-    if (host == "*" || host == "0.0.0.0" || host == "::" || host == "[::]" ||
-        std::any_of(host.begin(), host.end(), [](char character) {
-            return std::isspace(static_cast<unsigned char>(character)) != 0;
-        })) {
-        return false;
-    }
-    int port = 0;
-    const char* begin = endpoint.data() + separator + 1;
-    const char* end = endpoint.data() + endpoint.size();
-    const auto parsed = std::from_chars(begin, end, port);
-    return parsed.ec == std::errc{} && parsed.ptr == end && port > 0 && port <= 65535;
-}
-
 bool ValidateEndpoints(const std::string& masterControlAddress, const std::string& workerEndpoint)
 {
-    if (!IsConnectableFixedEndpoint(masterControlAddress)) {
-        ERRLOG("Master 控制 endpoint 无效或使用动态端口: %s", masterControlAddress.c_str());
+    try {
+        net::RequireFixed("Master 控制 endpoint", masterControlAddress);
+        net::RequireFixed("Worker endpoint", workerEndpoint);
+        return true;
+    } catch (const std::exception& error) {
+        ERRLOG("Worker endpoint 配置无效: %s", error.what());
         return false;
     }
-    if (!IsConnectableFixedEndpoint(workerEndpoint)) {
-        ERRLOG("Worker endpoint 无效或使用动态端口: %s", workerEndpoint.c_str());
-        return false;
-    }
-    return true;
 }
 
 TaskServiceOptions MakeTaskServiceOptions(const WorkerApp::Options& options)
@@ -105,7 +81,7 @@ PluginServiceOptions WorkerApp::BuildPluginServiceOptions(const Options& options
     PluginServiceOptions serviceOptions;
     serviceOptions.probeInterval = std::chrono::milliseconds(options.healthProbeIntervalMs);
     serviceOptions.failureThreshold = 2;
-    serviceOptions.leaseTtlMs = options.pluginLeaseTtlMs;
+    serviceOptions.leaseCleanupInterval = std::chrono::seconds(1);
     // 构造期固定接线：插件移除联动 TaskService，能力变化通知 MasterSession 快照
     serviceOptions.removedCallback = [this](const worker::PluginRemoved& removed) {
         if (m_taskService) {

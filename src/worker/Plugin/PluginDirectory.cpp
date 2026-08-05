@@ -85,7 +85,6 @@ RegisterResult PluginDirectory::Register(const worker::RegisterPluginCommand& co
 
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = Now();
-    RemoveExpiredLocked(now);
 
     auto existingIterator = m_instances.find(command.instanceId);
     if (existingIterator != m_instances.end()) {
@@ -94,7 +93,6 @@ RegisterResult PluginDirectory::Register(const worker::RegisterPluginCommand& co
         }
         existingIterator->second.leaseDeadline = now + m_options.defaultLeaseTtl;
         existingIterator->second.healthFailures = 0;
-        ++m_generation;
         return {RegisterStatus::kIdempotent, "幂等重复注册", existingIterator->second};
     }
 
@@ -120,7 +118,6 @@ RegisterResult PluginDirectory::Register(const worker::RegisterPluginCommand& co
     instance.healthFailures = 0;
 
     AddInstanceLocked(instance);
-    ++m_generation;
     INFOLOG("Plugin 实例已注册: route_key=%s instance_id=%s endpoint=%s", routeKey.c_str(), instance.instanceId.c_str(),
             instance.rpcEndpoint.c_str());
     return {RegisterStatus::kRegistered, "注册成功", std::move(instance)};
@@ -136,7 +133,6 @@ bool PluginDirectory::Renew(std::string_view instanceId)
     }
     instanceIterator->second.leaseDeadline = now + m_options.defaultLeaseTtl;
     instanceIterator->second.healthFailures = 0;
-    ++m_generation;
     return true;
 }
 
@@ -152,7 +148,6 @@ std::optional<worker::PluginRemoved> PluginDirectory::Unregister(std::string_vie
     removed.instance = instanceIterator->second;
     removed.reason = reason;
     RemoveInstanceLocked(instanceIterator->first);
-    ++m_generation;
     return removed;
 }
 
@@ -168,7 +163,6 @@ std::optional<worker::PluginRemoved> PluginDirectory::Evict(const worker::Plugin
     removed.instance = instanceIterator->second;
     removed.reason = reason;
     RemoveInstanceLocked(instanceIterator->first);
-    ++m_generation;
     return removed;
 }
 
@@ -199,7 +193,6 @@ std::optional<worker::PluginRemoved> PluginDirectory::RecordHealthFailure(const 
     removed.instance = instanceIterator->second;
     removed.reason = worker::PluginRemovalReason::kHealthCheckFailed;
     RemoveInstanceLocked(instanceIterator->first);
-    ++m_generation;
     return removed;
 }
 
@@ -216,7 +209,6 @@ std::optional<worker::PluginInstance> PluginDirectory::SelectInstance(std::strin
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = Now();
-    RemoveExpiredLocked(now);
 
     const std::string routeKeyStr(routeKey);
     const auto routeIterator = m_routeToInstances.find(routeKeyStr);
@@ -267,14 +259,12 @@ std::vector<worker::PluginLeaseToken> PluginDirectory::HealthTargets() const
     return targets;
 }
 
-worker::PluginProjection PluginDirectory::Capture()
+worker::PluginProjection PluginDirectory::Capture() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = Now();
-    RemoveExpiredLocked(now);
 
     worker::PluginProjection projection;
-    projection.generation = m_generation;
     projection.plugins.reserve(m_instances.size());
     for (const auto& entry : m_instances) {
         if (entry.second.leaseDeadline > now) {
@@ -296,7 +286,6 @@ std::vector<worker::PluginRemoved> PluginDirectory::Clear(worker::PluginRemovalR
     m_endpointToInstance.clear();
     m_routeToInstances.clear();
     m_routeCursor.clear();
-    ++m_generation;
     return removed;
 }
 
@@ -309,17 +298,26 @@ std::size_t PluginDirectory::Count() const
     }));
 }
 
-void PluginDirectory::RemoveExpiredLocked(worker::TimePoint now)
+std::vector<worker::PluginRemoved> PluginDirectory::Expire()
 {
-    for (auto instanceIterator = m_instances.begin(); instanceIterator != m_instances.end();) {
-        if (instanceIterator->second.leaseDeadline > now) {
-            ++instanceIterator;
+    return Expire(Now());
+}
+
+std::vector<worker::PluginRemoved> PluginDirectory::Expire(worker::TimePoint now)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    std::vector<worker::PluginRemoved> removed;
+    for (auto iterator = m_instances.begin(); iterator != m_instances.end();) {
+        if (iterator->second.leaseDeadline > now) {
+            ++iterator;
             continue;
         }
-        auto nextIterator = std::next(instanceIterator);
-        RemoveInstanceLocked(instanceIterator->first);
-        instanceIterator = nextIterator;
+        removed.push_back({iterator->second, worker::PluginRemovalReason::kLeaseExpired});
+        const std::string instanceId = iterator->first;
+        ++iterator;
+        RemoveInstanceLocked(instanceId);
     }
+    return removed;
 }
 
 void PluginDirectory::AddInstanceLocked(const worker::PluginInstance& instance)
@@ -339,7 +337,10 @@ void PluginDirectory::RemoveInstanceLocked(const std::string& instanceId)
     const auto& instance = instanceIterator->second;
     const std::string routeKey = BuildRouteKey(instance.descriptor);
 
-    m_endpointToInstance.erase(instance.rpcEndpoint);
+    const auto endpointIterator = m_endpointToInstance.find(instance.rpcEndpoint);
+    if (endpointIterator != m_endpointToInstance.end() && endpointIterator->second == instanceId) {
+        m_endpointToInstance.erase(endpointIterator);
+    }
 
     auto routeIterator = m_routeToInstances.find(routeKey);
     if (routeIterator != m_routeToInstances.end()) {

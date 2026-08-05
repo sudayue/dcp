@@ -1,27 +1,22 @@
-# standalone — 单机模式
+# src/standalone — 单机模式
 
-Standalone 在一个进程内组合 Master 的 HTTP/路由核心、PluginManager 和 TaskExecutor；Plugin Process 仍独立启动并主动
-注册、续租。
+Standalone 在一个进程内组合正式 `MasterApp` 与 `WorkerApp`：
 
 ```text
-StandaloneApp
-  ├── HttpGateway
-  ├── JobManager + JobRegistry
-  ├── WorkerRouter
-  ├── StandaloneWorkerExecution
-  ├── WorkerDirectory（本地 Worker 快照）
-  ├── PluginManager
-  │   └── PluginRegistrationService / PluginDirectory / PluginClient / PluginHealthMonitor
-  ├── TaskExecutor
-  │   └── TaskCapacity / TaskCoordinator
-  └── brpc::Server（HTTP、插件注册和执行共用端口）
+Client -> MasterApp HTTP
+              |
+              v localhost brpc
+          WorkerApp -> Plugin Process
 ```
 
-分布式模式由 `WorkerClient` 通过 brpc 调用 Worker；Standalone 由 `StandaloneWorkerExecution` 进程内调用本地
-`TaskExecutor`，后者借用同一组合根持有的 `PluginManager`。两种模式共享 HTTP、新旧路由转换、Worker 选择和 Job 投影视图。
+它不实现本地任务旁路，也不直接持有 Plugin 业务组件。同步、异步、状态映射、租约和故障语义与分布式模式共用同一套代码。
 
-Standalone 不扫描、解压或拉起插件。`dcp_model_host` 或 `dcp_plugin_host` 由部署系统启动后，向
-Standalone 的 `PluginRegistrationService` 注册。
+## 生命周期
 
-配置字段由 `StandaloneApp.cpp::LoadStandaloneProcessConfig` 读取和校验，`StandaloneApp` 同时负责组件装配与
-生命周期。
+1. 启动 Master 控制面，但暂不发布 ready；
+2. 启动 Worker，并向内嵌 Master 正式注册；
+3. Worker 成功后发布 Master ready；
+4. 任一步失败均逆序回滚；
+5. Stop 先撤销 ready，再停止 Worker 和 Master。
+
+`standalone.port`、`standalone.worker_control_port` 和 `standalone.worker_endpoint` 的监听端口必须互不冲突。Plugin Process 仍由外部监督器启动并向 Standalone 内的 Worker 注册。

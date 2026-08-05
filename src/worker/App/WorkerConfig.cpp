@@ -5,43 +5,15 @@
 
 #include "App/WorkerConfig.h"
 
-#include <algorithm>
-#include <charconv>
 #include <chrono>
-#include <cctype>
 #include <cstdint>
-#include <string_view>
 #include <stdexcept>
 #include <string>
-#include <system_error>
 
 #include "Config/YamlReader.h"
+#include "Net/Endpoint.h"
 
 namespace dcp {
-
-namespace {
-
-bool IsConnectableFixedEndpoint(std::string_view endpoint)
-{
-    const std::size_t separator = endpoint.rfind(':');
-    if (separator == std::string_view::npos || separator == 0 || separator + 1 >= endpoint.size()) {
-        return false;
-    }
-    const std::string_view host = endpoint.substr(0, separator);
-    if (host == "*" || host == "0.0.0.0" || host == "::" || host == "[::]" ||
-        std::any_of(host.begin(), host.end(), [](char character) {
-            return std::isspace(static_cast<unsigned char>(character)) != 0;
-        })) {
-        return false;
-    }
-    int port = 0;
-    const char* begin = endpoint.data() + separator + 1;
-    const char* end = endpoint.data() + endpoint.size();
-    const auto parsed = std::from_chars(begin, end, port);
-    return parsed.ec == std::errc{} && parsed.ptr == end && port > 0 && port <= 65535;
-}
-
-}  // namespace
 
 WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
 {
@@ -77,9 +49,14 @@ WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
     reader.Fill("worker.task_monitor.query_failure_threshold", appOptions.taskService.queryFailureThreshold);
     config.logging = log::LoadLogConfig(reader);
 
-    if (!IsConnectableFixedEndpoint(appOptions.masterControlAddress) ||
-        !IsConnectableFixedEndpoint(appOptions.workerEndpoint) ||
-        appOptions.maxConcurrency <= 0 ||
+    try {
+        net::RequireFixed("worker.master_control_address", appOptions.masterControlAddress);
+        net::RequireFixed("worker.endpoint", appOptions.workerEndpoint);
+    } catch (const std::runtime_error& error) {
+        throw std::runtime_error("Worker endpoint 配置无效: " + std::string(error.what()));
+    }
+
+    if (appOptions.maxConcurrency <= 0 ||
         appOptions.pluginLeaseTtlMs <= 0 || appOptions.healthProbeIntervalMs <= 0 ||
         appOptions.healthProbeRpcTimeoutMs <= 0 || appOptions.maxConcurrentHealthProbes == 0 ||
         appOptions.masterSession.rpcTimeoutMs <= 0 || appOptions.masterSession.snapshotInterval.count() <= 0 ||

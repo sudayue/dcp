@@ -24,8 +24,8 @@
 | C04 | completed | 修复审查发现的 Job 对账、生命周期、状态映射、快照边界与验收缺口 |
 | C05 | completed | RuntimeDb 单向运维投影、ready 生命周期及失败隔离已验收 |
 | C06 | completed | App、共享 Plugin 配置、固定 endpoint 与 Standalone 正式 RPC 已验收 |
-| C07 | implementation-complete | Schema v4、显式迁移链、可信状态、manual/systemd 编排和安装升级合同已实现；待用户环境双模式验收 |
-| C08 | pending | 文档、测试集合和工程收尾 |
+| C07 | completed | Schema v4、迁移链、可信状态、manual/systemd 编排和安装升级合同已验收 |
+| C08 | in-progress | 执行 C08-01～04：Plugin/Runtime、生命周期、构建测试与文档工程收尾 |
 | C09 | pending | 纯验收、稳定性、E2E、安装升级和发布 |
 
 
@@ -39,7 +39,7 @@
 | C07-04 dcpctl 状态 | complete | 进程身份 + RuntimeDb 一次快照聚合，输出 RUNNING/STOPPED/UNKNOWN |
 | C07-05 manual/systemd | complete | 明确进程后端；五类 unit 统一限流/重启合同；无双重 supervisor |
 | C07-06 安装与打包 | complete | 两类 Host、双迁移资产、`conf/plugins`、配置保留和停机预检 |
-| C07-07 阶段门禁 | pending-local | C++ Debug/Release、49 项全量测试及正式 Scope/Tree 待用户本地执行 |
+| C07-07 阶段门禁 | complete | Debug/Release 各 49/49，Scope 39/39、Tree 453/453、目标依赖检查通过 |
 
 ### C07 固定不变式
 
@@ -50,6 +50,22 @@
 5. Shell 只定位实例 YAML 并传 `--config`；不解析进程字段、插件包、动态库和静态身份，不扫描端口，不实现重启循环。
 6. manual 使用精确 PID；systemd 使用 MainPID；`--foreground` 直接 exec，禁止递归回 systemctl。
 7. 升级不得覆盖已有用户配置；新配置写入 `.new`。
+
+## C08 执行切片
+
+| 切片 | 状态 | 目标 |
+|---|---|---|
+| C08-01 | implementation-complete | 租约失效完整事务、Channel 精确删除、PluginRuntime 共享准入与终态预算、Task 结果保留合同 |
+| C08-02 | implementation-complete | Master/ModelHost/PluginHost/RegistrationSession 生命周期串行化与公共 Endpoint 解析 |
+| C08-03 | implementation-complete | target 级告警、目标架构、CTest 标签和动态 suite/XML |
+| C08-04 | implementation-complete | Resolver/Main 边界、活跃文档与局部方法职责收口 |
+| C08 本地验收 | pending-local | Debug/Release 构建、全量测试、Scope、Tree 与依赖检查由用户执行 |
+
+### C08 执行边界
+
+- 完整补丁直接应用于 `151a2bfdd3ba291229b3d4c4548f5d81a4fee6d5`。
+- 不引入新的业务模块、通用生命周期框架或结果仓库。
+- 不提前填写 Debug、Release、Scope、Tree 的通过结果。
 
 ## 约束
 

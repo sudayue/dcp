@@ -1,6 +1,6 @@
 # DCP V1.2.1 C08 完成后累计目录快照
 
-## 累计文件数：454
+## 累计文件数：457
 
 ## 完整文件清单
 
@@ -273,6 +273,8 @@ src/common/Identity/Uuid.h
 src/common/Log/Log.h
 src/common/Log/LogConfig.cpp
 src/common/Log/LogConfig.h
+src/common/Net/Endpoint.cpp
+src/common/Net/Endpoint.h
 src/common/Protocol/Common/operation_status.proto
 src/common/Protocol/Common/plugin_descriptor.proto
 src/common/Protocol/MasterWorker/worker_control.proto
@@ -385,6 +387,7 @@ test/algorithm/bellhop/unit/ParamsTest.cpp
 test/common/CMakeLists.txt
 test/common/integration/PortUtils.h
 test/common/integration/TestHelpers.h
+test/common/unit/EndpointTest.cpp
 test/common/unit/OperationStatusTest.cpp
 test/common/unit/PluginDescriptorTest.cpp
 test/common/unit/ProtocolV12ContractTest.cpp

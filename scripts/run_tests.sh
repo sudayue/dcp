@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# 统一测试入口。
-# 默认运行对应构建目录下的全部 CTest。
-# 支持按 suite / regex 选择测试，按需导出 gtest XML。
+# 统一测试入口：从当前 CTest 目录动态读取测试与标签，不维护测试名清单。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,73 +11,37 @@ declare -a SUITES=()
 declare -a CTEST_ARGS=()
 
 usage() {
-    cat <<'EOF'
+    cat <<'USAGE'
 用法:
   ./scripts/run_tests.sh [debug|release]
   ./scripts/run_tests.sh --mode debug --suite plugin
-  ./scripts/run_tests.sh debug --regex '^dcp_bellhop_.*' --xml
+  ./scripts/run_tests.sh debug --suite worker --regex 'task' --xml
   ./scripts/run_tests.sh debug --list --suite unit
   ./scripts/run_tests.sh debug -- --repeat until-fail:3
 
 选项:
   --mode <debug|release>  指定构建模式，默认 debug
-  --suite <name>          选择预定义测试集合，可重复
-  --regex <pattern>       额外追加 CTest 正则过滤
+  --suite <name>          选择测试集合，可重复；多个 suite 取并集
+  --regex <pattern>       用测试名正则进一步缩小 suite 结果
   --xml                   为选中的 gtest 生成 XML 到 test_reports/<mode>/
   --list                  仅列出命中的测试，不执行
   --help                  显示帮助
 
 内置 suites:
-  all
-  smoke
-  common
-  master
-  worker
-  bellhop
-  plugin
-  standalone
-  scripts
-  http-e2e
-  unit
-  integration
-  system
+  all smoke common master worker bellhop plugin standalone scripts http-e2e
+  unit integration system
 
-其余参数会原样透传给 ctest; 如需避免歧义, 使用 -- 分隔。
-EOF
+suite 完全基于 CTest 的 module:/layer: 标签。
+其余参数原样透传给 ctest；如需避免歧义，使用 -- 分隔。
+USAGE
 }
 
-append_regex() {
-    local pattern="$1"
-    if [[ -z "${pattern}" ]]; then
-        return
-    fi
-    if [[ -z "${CUSTOM_REGEX}" ]]; then
-        CUSTOM_REGEX="${pattern}"
-    else
-        CUSTOM_REGEX="(${CUSTOM_REGEX})|(${pattern})"
-    fi
-}
-
-suite_regex() {
-    case "$1" in
-        all) echo "" ;;
-        smoke) echo '^dcp_smoke_test$' ;;
-        common) echo '^dcp_common_.*' ;;
-        master) echo '^dcp_master_.*' ;;
-        worker) echo '^dcp_worker_.*' ;;
-        bellhop) echo '^dcp_bellhop_.*' ;;
-        plugin) echo '^dcp_(model_(loader|registry|registration_helper|host_cli|host_worker_registration)|plugin_registration_session|plugin_host_(service|config)|plugin_execution_store)_test$' ;;
-        standalone) echo '^dcp_standalone_.*' ;;
-        scripts) echo '^dcp_scripts_.*' ;;
-        http-e2e) echo '^dcp_http_e2e_test$' ;;
-        unit) echo '^(dcp_smoke_test|dcp_common_(protocol_validation|operation_status|yaml_reader|callback)_test|dcp_master_(config|channel_manager|worker_client|worker_directory|job_registry|worker_router|job_manager|worker_control_gateway|ha_config)_test|dcp_worker_(config|scheduler_client|execution_service|component|plugin_registry|task_coordinator|plugin_metadata_store)_test|dcp_(model_(loader|registry|registration_helper)|plugin_host_(service|config)|plugin_execution_store)_test|dcp_standalone_(config|worker_execution)_test|dcp_bellhop_(interface|params)_test)$' ;;
-        integration) echo '^(dcp_master_(http_service|http_payload_migration|worker_instance_routing)_test|dcp_(model_host_(cli|worker_registration)|plugin_registration_session)_test|dcp_bellhop_calculation_test)$' ;;
-        system) echo '^(dcp_master_(end_to_end|ha_e2e)_test|dcp_bellhop_e2e_test|dcp_http_e2e_test|dcp_standalone_e2e_test)$' ;;
-        *)
-            echo "Unknown suite: $1" >&2
-            exit 1
-            ;;
-    esac
+require_value() {
+    local option="$1" value="${2:-}"
+    [[ -n "${value}" ]] || {
+        echo "Missing value for ${option}" >&2
+        exit 2
+    }
 }
 
 while [[ $# -gt 0 ]]; do
@@ -89,15 +51,18 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --mode)
+            require_value "$1" "${2:-}"
             MODE="$2"
             shift 2
             ;;
         --suite)
+            require_value "$1" "${2:-}"
             SUITES+=("$2")
             shift 2
             ;;
         --regex)
-            append_regex "$2"
+            require_value "$1" "${2:-}"
+            CUSTOM_REGEX="$2"
             shift 2
             ;;
         --xml)
@@ -124,12 +89,12 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-MODE="$(echo "${MODE}" | tr '[:upper:]' '[:lower:]')"
+MODE="$(printf '%s' "${MODE}" | tr '[:upper:]' '[:lower:]')"
 case "${MODE}" in
     debug|release) ;;
     *)
         echo "Invalid mode: ${MODE}" >&2
-        exit 1
+        exit 2
         ;;
 esac
 
@@ -142,26 +107,83 @@ if [[ ! -d "${BUILD_DIR}" ]]; then
     exit 1
 fi
 
-# 共享库搜索路径：测试二进制的 RPATH（DcpDependencies.cmake 经 --disable-new-dtags
-# 生成 DT_RPATH，可传递给传递依赖）已内嵌全部 Conan cache libdir（含 openssl），
-# 无需也不应注入 LD_LIBRARY_PATH——Conan 的 openssl 3.0.14 低于系统 libcurl 所需的
-# ≥3.2.0 符号，注入会打坏 ctest 进程自身加载。直接靠 RPATH 运行，无需额外设置。
+# 不注入 LD_LIBRARY_PATH。测试目标的 DT_RPATH 已包含 Conan 依赖；注入旧版
+# OpenSSL 可能反而破坏 ctest 进程及系统 libcurl 的动态加载。
 
-if [[ ${#SUITES[@]} -gt 0 ]]; then
-    for suite in "${SUITES[@]}"; do
-        append_regex "$(suite_regex "${suite}")"
-    done
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "${TMP_DIR}"' EXIT
+CATALOG_JSON="${TMP_DIR}/ctest.json"
+SELECTED_FILE="${TMP_DIR}/selected.txt"
+
+ctest "${CTEST_ARGS[@]}" --test-dir "${BUILD_DIR}" --show-only=json-v1 >"${CATALOG_JSON}"
+
+if ! python3 - "${CATALOG_JSON}" "${CUSTOM_REGEX}" "${SUITES[@]}" >"${SELECTED_FILE}" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+catalog_path = Path(sys.argv[1])
+name_pattern = sys.argv[2]
+suites = sys.argv[3:]
+
+modules = {"smoke", "common", "master", "worker", "bellhop", "plugin", "standalone", "scripts"}
+layers = {"unit", "integration", "system"}
+known_suites = {"all", "http-e2e", *modules, *layers}
+unknown = sorted(set(suites) - known_suites)
+if unknown:
+    raise SystemExit(f"Unknown suite: {', '.join(unknown)}")
+
+try:
+    compiled_name = re.compile(name_pattern) if name_pattern else None
+except re.error as error:
+    raise SystemExit(f"Invalid test regex: {error}") from error
+
+def labels(test):
+    result = []
+    for prop in test.get("properties", []):
+        if prop.get("name") == "LABELS":
+            value = prop.get("value", [])
+            result.extend(value if isinstance(value, list) else [value])
+    return result
+
+
+def classify(test):
+    name = test["name"]
+    current = labels(test)
+    module_values = [item[len("module:"):] for item in current if item.startswith("module:")]
+    layer_values = [item[len("layer:"):] for item in current if item.startswith("layer:")]
+    if len(module_values) != 1 or len(layer_values) != 1:
+        raise SystemExit(f"CTest test must have exactly one module and layer label: {name}")
+    module = module_values[0]
+    layer = layer_values[0]
+    if module not in modules or layer not in layers:
+        raise SystemExit(f"Invalid CTest classification: {name} (module={module}, layer={layer})")
+    return module, layer, current
+
+
+def suite_matches(module, layer, current):
+    if not suites or "all" in suites:
+        return True
+    for suite in suites:
+        if suite == module or suite == layer or f"suite:{suite}" in current:
+            return True
+    return False
+
+catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+for test in catalog.get("tests", []):
+    name = test["name"]
+    if re.fullmatch(r"[A-Za-z0-9_]+", name) is None:
+        raise SystemExit(f"Unsupported CTest test name: {name}")
+    module, layer, current = classify(test)
+    if suite_matches(module, layer, current) and (compiled_name is None or compiled_name.search(name)):
+        print(name)
+PY
+then
+    exit 2
 fi
 
-declare -a QUERY_ARGS=()
-QUERY_ARGS+=("--test-dir" "${BUILD_DIR}" "-N")
-if [[ -n "${CUSTOM_REGEX}" ]]; then
-    QUERY_ARGS+=("-R" "${CUSTOM_REGEX}")
-fi
-QUERY_ARGS+=("${CTEST_ARGS[@]}")
-
-mapfile -t SELECTED_TESTS < <(ctest "${QUERY_ARGS[@]}" | sed -n 's/.*Test *#[0-9]\+: //p')
-
+mapfile -t SELECTED_TESTS <"${SELECTED_FILE}"
 if [[ ${#SELECTED_TESTS[@]} -eq 0 ]]; then
     echo "No tests matched the current selection." >&2
     exit 1
@@ -172,26 +194,23 @@ if [[ "${LIST_ONLY}" == "true" ]]; then
     exit 0
 fi
 
-declare -a RUN_ARGS=()
-RUN_ARGS+=("--test-dir" "${BUILD_DIR}" "--output-on-failure")
-if [[ -n "${CUSTOM_REGEX}" ]]; then
-    RUN_ARGS+=("-R" "${CUSTOM_REGEX}")
+# CTest 测试名由项目统一限制为字母、数字和下划线，可安全构造成精确正则。
+TEST_REGEX="^($(IFS='|'; printf '%s' "${SELECTED_TESTS[*]}"))$"
+
+if [[ "${GENERATE_XML}" == "true" ]]; then
+    mkdir -p "${REPORT_DIR}"
+    for test_name in "${SELECTED_TESTS[@]}"; do
+        rm -f "${REPORT_DIR}/${test_name}.xml"
+    done
+    GTEST_OUTPUT="xml:${REPORT_DIR}/" \
+        ctest "${CTEST_ARGS[@]}" --test-dir "${BUILD_DIR}" --output-on-failure -R "${TEST_REGEX}"
+    for test_name in "${SELECTED_TESTS[@]}"; do
+        if [[ -f "${REPORT_DIR}/${test_name}.xml" ]]; then
+            echo "gtest report: ${REPORT_DIR}/${test_name}.xml"
+        else
+            echo "skip xml: ${test_name} is not a gtest binary"
+        fi
+    done
+else
+    ctest "${CTEST_ARGS[@]}" --test-dir "${BUILD_DIR}" --output-on-failure -R "${TEST_REGEX}"
 fi
-RUN_ARGS+=("${CTEST_ARGS[@]}")
-
-ctest "${RUN_ARGS[@]}"
-
-if [[ "${GENERATE_XML}" != "true" ]]; then
-    exit 0
-fi
-
-mkdir -p "${REPORT_DIR}"
-for test_name in "${SELECTED_TESTS[@]}"; do
-    binary_path="$(find "${BUILD_DIR}" -type f -perm -u+x -name "${test_name}" | head -n 1 || true)"
-    if [[ -z "${binary_path}" ]]; then
-        echo "skip xml: ${test_name} binary not found"
-        continue
-    fi
-    "${binary_path}" --gtest_output="xml:${REPORT_DIR}/${test_name}.xml"
-    echo "gtest report: ${REPORT_DIR}/${test_name}.xml"
-done

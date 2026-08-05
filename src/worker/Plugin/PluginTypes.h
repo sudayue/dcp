@@ -80,7 +80,6 @@ struct PluginRemoved
 
 struct PluginProjection
 {
-    std::uint64_t generation = 0;
     std::vector<PluginInstance> plugins;
 };
 

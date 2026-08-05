@@ -69,7 +69,9 @@ public:
     std::optional<worker::PluginInstance> Find(std::string_view instanceId) const;
 
     std::vector<worker::PluginLeaseToken> HealthTargets() const;
-    worker::PluginProjection Capture();
+    std::vector<worker::PluginRemoved> Expire();
+    std::vector<worker::PluginRemoved> Expire(worker::TimePoint now);
+    worker::PluginProjection Capture() const;
     std::vector<worker::PluginRemoved> Clear(worker::PluginRemovalReason reason);
 
     std::size_t Count() const;
@@ -78,7 +80,6 @@ public:
 
 private:
     worker::TimePoint Now() const;
-    void RemoveExpiredLocked(worker::TimePoint now);
     void AddInstanceLocked(const worker::PluginInstance& instance);
     void RemoveInstanceLocked(const std::string& instanceId);
     bool MatchesToken(const worker::PluginInstance& instance, const worker::PluginLeaseToken& token) const;
@@ -91,7 +92,6 @@ private:
     std::unordered_map<std::string, std::string> m_endpointToInstance;
     std::unordered_map<std::string, std::vector<std::string>> m_routeToInstances;
     std::unordered_map<std::string, std::size_t> m_routeCursor;
-    std::uint64_t m_generation = 0;
 };
 
 }  // namespace dcp

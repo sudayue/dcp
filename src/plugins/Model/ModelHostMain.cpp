@@ -32,7 +32,6 @@
 #include <brpc/server.h>
 #include <gflags/gflags.h>
 #include <nlohmann/json.hpp>
-#include <sqlite3.h>
 
 #include "Log/Log.h"
 #include "plugins/Core/PluginProcessConfig.h"
@@ -185,48 +184,17 @@ VerifyResult RunVerifyDiagnostics(const std::string& modelDir, const std::string
             break;
     }
 
-    // 精确身份未找到时，只查询同名静态身份用于版本差异诊断。
-    sqlite3* database = nullptr;
-    if (sqlite3_open_v2(databasePath.c_str(), &database, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
-        result.message = "插件数据库不存在或无法只读打开: " + databasePath;
-        if (database != nullptr) {
-            sqlite3_close(database);
-        }
+    // 精确身份未找到时，由 Resolver 查询同名版本，Main 不掌握 Schema SQL。
+    const auto versions = resolver.ListVersions(dcp::plugin::PluginKind::kModel, name);
+    if (versions.status == dcp::plugin::IdentityResolveStatus::kDatabaseError) {
+        result.message = versions.message;
         return result;
     }
-
-    constexpr const char* kCandidateSql =
-        "SELECT package_version FROM plugin "
-        "WHERE plugin_type='model' AND name=? ORDER BY plugin_id;";
-    sqlite3_stmt* statement = nullptr;
-    if (sqlite3_prepare_v2(database, kCandidateSql, -1, &statement, nullptr) != SQLITE_OK) {
-        const std::string errorMessage = sqlite3_errmsg(database);
-        sqlite3_close(database);
-        result.message = "插件数据库版本诊断失败: " + errorMessage;
-        return result;
-    }
-    sqlite3_bind_text(statement, 1, name.c_str(), -1, SQLITE_TRANSIENT);
-
-    const int stepResult = sqlite3_step(statement);
-    if (stepResult == SQLITE_DONE) {
-        sqlite3_finalize(statement);
-        sqlite3_close(database);
+    if (versions.status == dcp::plugin::IdentityResolveStatus::kNotFound || versions.versions.empty()) {
         result.message = "模型名称未登记: name=" + name;
         return result;
     }
-    if (stepResult != SQLITE_ROW) {
-        const std::string errorMessage = sqlite3_errmsg(database);
-        sqlite3_finalize(statement);
-        sqlite3_close(database);
-        result.message = "插件数据库版本诊断失败: " + errorMessage;
-        return result;
-    }
-
-    const auto* versionText = sqlite3_column_text(statement, 0);
-    const std::string baselineVersion =
-        versionText == nullptr ? "" : reinterpret_cast<const char*>(versionText);
-    sqlite3_finalize(statement);
-    sqlite3_close(database);
+    const std::string& baselineVersion = versions.versions.front();
 
     result.differences.push_back(
         VerifyFieldDifference{"model_version", modelVersion, baselineVersion});

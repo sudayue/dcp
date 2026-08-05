@@ -29,3 +29,14 @@ P2-03,P2,Deploy,dcpctl 解析 Plugin 启动业务字段,C++ Config 权威且 She
 P2-04,P2,RuntimeDb,默认路径不一致,统一配置权威路径,C05/C07,Master Standalone dcpctl 一致
 P2-05,P2,Docs,活跃文档描述旧架构,同步 V1.2.1 最终结构,C08,旧类名仅历史文档命中
 P2-06,P2,Tests,run_tests suite 使用旧名并漏测,基于当前 CTest 集合重建,C08,每个测试归入模块和层级集合
+C08-P0-01,P0,Worker Plugin,租约到期仅被动过滤且不触发完整移除事务,周期 Expire 返回移除事件并在锁外清理 Channel 回调 Task 与算法投影,C08-01,租约到期产生 kLeaseExpired 且所有移除副作用只执行一次
+C08-P0-02,P0,Plugin Runtime,同步请求绕过 maxQueued 且终态记录结果永久增长,同步异步共享准入并按时间数量总字节有界保留终态,C08-01,容量不被绕过且终态内存存在硬上限
+C08-P1-01,P1,Worker Plugin,PluginClient 使用 endpoint 子串删除 Channel,按完整 endpoint 精确删除 Channel,C08-01,相似 endpoint 不互相误删
+C08-P1-02,P1,Lifecycle,Master ModelHost PluginHost Start Stop 缺少串行状态协议,App 内部状态机统一启动回滚停止与重启,C08-02,并发 Start Stop 后状态一致且可以再次启动
+C08-P1-03,P1,Plugin Registration,RegistrationSession 初始注册期间 Stop 可留下后台线程,Starting Running Stopping 状态串行并等待唯一 owner 收敛,C08-02,初始注册竞态后无 joinable 遗留线程且允许重启
+C08-P1-04,P1,Endpoint,进程配置重复实现固定 endpoint 解析校验,common 提供小型 Endpoint 解析与固定通配 loopback 策略,C08-02,四处进程配置共用同一解析器且拒绝动态端口
+C08-P1-05,P1,Model Host,ModelHostMain 直接读取 Schema v4 SQL 做版本诊断,PluginIdentityResolver 统一身份与同名版本查询边界,C08-04,ModelHostMain 不包含 sqlite3 与 plugin 表 SQL
+C08-P2-01,P2,Build,告警策略全局豁免且架构检测使用构建主机 uname,target 级 warnings 与 CMAKE_SYSTEM_PROCESSOR 目标架构,C08-03,手写代码保持 Werror 且交叉编译选择目标依赖目录
+C08-P2-02,P2,Worker Task,终态数量配置名掩盖实际只清理结果正文,明确 resultRetention maxRetainedResults 并保留最小幂等记录,C08-01,结果正文可清理且重复 Start 不再次分发
+C08-P2-03,P2,Tests,run_tests 使用过期手工测试清单且 XML 重复执行,基于 CTest 标签动态选择并在同一次执行生成 XML,C08-03,每个测试唯一归类且 suite 无漏测无二次执行
+C08-P2-04,P2,Docs,活跃文档仍描述已删除的生产结构,同步当前 Master Worker Plugin Standalone 与部署合同,C08-04,活跃入口旧生产名命中为零

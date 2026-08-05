@@ -32,8 +32,8 @@
 #ifndef DCP_MASTER_APP_MASTER_APP_H
 #define DCP_MASTER_APP_MASTER_APP_H
 
-#include <atomic>
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include <brpc/server.h>
@@ -156,9 +156,25 @@ public:
     bool IsWorkerRegistered(const std::string& endpoint) const;
 
 private:
-    MasterAppOptions m_opts;             ///< 启动配置
-    std::atomic<bool> m_started{false};  ///< 启动状态标志
-    bool m_componentsInitialized{false};
+    enum class State
+    {
+        kStopped,
+        kStarting,
+        kRunning,
+        kStopping,
+    };
+
+    void BuildLocked();
+    bool RegisterLocked();
+    bool StartServicesLocked();
+    bool SetReadyLocked(bool ready);
+    void ResetLocked();
+
+    MasterAppOptions m_opts;
+    mutable std::mutex m_lifecycleMutex;
+    State m_state = State::kStopped;
+    bool m_httpStarted = false;
+    bool m_workerControlStarted = false;
     std::unique_ptr<RuntimeDb> m_runtimeDb;
     std::unique_ptr<JobRegistry> m_jobRegistry;
     std::unique_ptr<WorkerService> m_workerService;
@@ -166,8 +182,8 @@ private:
     std::unique_ptr<JobService> m_jobService;
     std::unique_ptr<HttpGateway> m_httpGateway;
     std::unique_ptr<WorkerReportRpc> m_workerReportRpc;
-    std::unique_ptr<brpc::Server> m_httpServer = std::make_unique<brpc::Server>();           ///< 北向服务器
-    std::unique_ptr<brpc::Server> m_workerControlServer = std::make_unique<brpc::Server>();  ///< Worker 控制服务器
+    std::shared_ptr<brpc::Server> m_httpServer;
+    std::shared_ptr<brpc::Server> m_workerControlServer;
 };
 
 }  // namespace dcp

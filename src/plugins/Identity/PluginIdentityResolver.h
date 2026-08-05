@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "plugins/Core/PluginTypes.h"
 
@@ -27,6 +28,13 @@ struct IdentityResolveResult
 {
     IdentityResolveStatus status = IdentityResolveStatus::kDatabaseError;
     std::optional<PluginIdentity> identity;
+    std::string message;
+};
+
+struct IdentityVersionsResult
+{
+    IdentityResolveStatus status = IdentityResolveStatus::kDatabaseError;
+    std::vector<std::string> versions;
     std::string message;
 };
 
@@ -50,6 +58,9 @@ public:
      */
     IdentityResolveResult Resolve(PluginKind kind, std::string_view name,
                                   std::string_view packageVersion) const;
+
+    /** @brief 查询同类型同名插件的已登记版本，用于身份差异诊断 */
+    IdentityVersionsResult ListVersions(PluginKind kind, std::string_view name) const;
 
 private:
     std::filesystem::path m_databasePath;

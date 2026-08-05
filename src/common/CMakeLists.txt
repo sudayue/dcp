@@ -8,6 +8,8 @@
 # 用法: dcp_compile_proto(<name> <proto_file>)
 #   生成变量: DCP_<name>_PROTO_SRCS, DCP_<name>_PROTO_HDRS
 #
+link_libraries(dcp::warnings)
+
 macro(dcp_compile_proto _name _proto_file)
     set(_srcs "${CMAKE_CURRENT_BINARY_DIR}/${_name}.pb.cc")
     set(_hdrs "${CMAKE_CURRENT_BINARY_DIR}/${_name}.pb.h")
@@ -53,13 +55,20 @@ target_link_libraries(dcp_log
 
 # ========== dcp::protocol — Master、Worker 与插件共享协议 ==========
 
-add_library(dcp_protocol STATIC
+set(DCP_GENERATED_PROTO_SOURCES
     ${DCP_plugin_runtime_PROTO_SRCS}
     ${DCP_plugin_descriptor_PROTO_SRCS}
     ${DCP_worker_control_PROTO_SRCS}
     ${DCP_plugin_registration_PROTO_SRCS}
     ${DCP_operation_status_PROTO_SRCS}
     ${DCP_worker_execution_PROTO_SRCS}
+)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(${DCP_GENERATED_PROTO_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wno-error")
+endif()
+
+add_library(dcp_protocol STATIC
+    ${DCP_GENERATED_PROTO_SOURCES}
 )
 add_library(dcp::protocol ALIAS dcp_protocol)
 
@@ -93,6 +102,12 @@ target_include_directories(dcp_config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(dcp_config
     PUBLIC dcp::yaml_cpp
 )
+
+# ========== dcp::net — 固定 endpoint 解析与校验 ==========
+
+add_library(dcp_net STATIC Net/Endpoint.cpp)
+add_library(dcp::net ALIAS dcp_net)
+target_include_directories(dcp_net PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 # ========== dcp::identity - UUID 生成与校验（stduuid 适配） ==========
 # 业务代码只依赖 Identity/Uuid.h；第三方 stduuid 仅出现在 Identity/Uuid.cpp（PRIVATE），

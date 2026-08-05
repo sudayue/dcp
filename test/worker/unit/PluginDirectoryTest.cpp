@@ -203,22 +203,18 @@ TEST(PluginDirectoryTest, SelectReturnsNulloptForUnknownRoute)
     EXPECT_FALSE(directory.Select("host/9999").has_value());
 }
 
-TEST(PluginDirectoryTest, CaptureGenerationTracking)
+TEST(PluginDirectoryTest, CaptureReflectsCurrentLiveInstances)
 {
     PluginDirectory directory;
-    const auto emptyProjection = directory.Capture();
-    EXPECT_EQ(0U, emptyProjection.generation);
-    EXPECT_TRUE(emptyProjection.plugins.empty());
+    EXPECT_TRUE(directory.Capture().plugins.empty());
 
     ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
     const auto afterRegister = directory.Capture();
-    EXPECT_GT(afterRegister.generation, emptyProjection.generation);
-    EXPECT_EQ(1U, afterRegister.plugins.size());
+    ASSERT_EQ(1U, afterRegister.plugins.size());
+    EXPECT_EQ("instance-a", afterRegister.plugins.front().instanceId);
 
     ASSERT_TRUE(directory.Unregister("instance-a", worker::PluginRemovalReason::kExplicitUnregister).has_value());
-    const auto afterUnregister = directory.Capture();
-    EXPECT_GT(afterUnregister.generation, afterRegister.generation);
-    EXPECT_TRUE(afterUnregister.plugins.empty());
+    EXPECT_TRUE(directory.Capture().plugins.empty());
 }
 
 TEST(PluginDirectoryTest, ClearReturnsAllRemoved)
@@ -249,6 +245,25 @@ TEST(PluginDirectoryTest, ExpiredInstanceIsAbsentFromCountAndSelect)
 
     EXPECT_EQ(0U, directory.Count());
     EXPECT_FALSE(directory.Select("host/1001").has_value());
+}
+
+TEST(PluginDirectoryTest, ExpireReturnsRemovalAndReleasesEndpoint)
+{
+    auto currentTime = worker::TimePoint{};
+    PluginDirectoryOptions options;
+    options.defaultLeaseTtl = std::chrono::milliseconds(10);
+    options.clockNow = [&currentTime]() { return currentTime; };
+    PluginDirectory directory(std::move(options));
+
+    ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    currentTime += std::chrono::milliseconds(11);
+
+    const auto removed = directory.Expire();
+    ASSERT_EQ(1U, removed.size());
+    EXPECT_EQ(worker::PluginRemovalReason::kLeaseExpired, removed.front().reason);
+    EXPECT_EQ("instance-a", removed.front().instance.instanceId);
+    EXPECT_EQ(RegisterStatus::kRegistered,
+              directory.Register(MakeCommand("instance-b", "127.0.0.1:9001", 2002)).status);
 }
 
 TEST(PluginDirectoryTest, BuildRouteKeyFormats)

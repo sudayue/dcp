@@ -6,6 +6,7 @@
 #include "PluginService.h"
 
 #include <algorithm>
+#include <exception>
 #include <type_traits>
 #include <utility>
 
@@ -84,6 +85,7 @@ void PluginService::Stop()
 
 RegisterResult PluginService::Register(const worker::RegisterPluginCommand& command)
 {
+    ExpireLeases();
     HandshakeResult handshakeResult = m_client.Handshake(command);
     if (!handshakeResult.succeeded) {
         return {RegisterStatus::kInvalid, "Handshake 失败: " + handshakeResult.errorMessage, {}};
@@ -98,11 +100,13 @@ RegisterResult PluginService::Register(const worker::RegisterPluginCommand& comm
 
 bool PluginService::Renew(std::string_view instanceId)
 {
+    ExpireLeases();
     return m_directory.Renew(instanceId);
 }
 
 bool PluginService::Unregister(std::string_view instanceId)
 {
+    ExpireLeases();
     auto removed = m_directory.Unregister(instanceId, worker::PluginRemovalReason::kExplicitUnregister);
     if (!removed.has_value()) {
         return false;
@@ -154,16 +158,19 @@ PluginQueryResult PluginService::GetExecution(const worker::PluginTarget& target
 
 std::optional<worker::PluginTarget> PluginService::Select(std::string_view routeKey)
 {
+    ExpireLeases();
     return m_directory.Select(routeKey);
 }
 
 std::optional<worker::PluginInstance> PluginService::SelectInstance(std::string_view routeKey)
 {
+    ExpireLeases();
     return m_directory.SelectInstance(routeKey);
 }
 
 worker::PluginProjection PluginService::CaptureProjection()
 {
+    ExpireLeases();
     return m_directory.Capture();
 }
 
@@ -184,8 +191,9 @@ PluginServiceState PluginService::GetState() const
     return m_state.load();
 }
 
-std::size_t PluginService::PluginCount() const
+std::size_t PluginService::PluginCount()
 {
+    ExpireLeases();
     return m_directory.Count();
 }
 
@@ -197,23 +205,39 @@ void* PluginService::HealthRoutine(void* arg)
 
 void PluginService::RunHealthLoop()
 {
-    auto nextProbeAt = std::chrono::steady_clock::now() + m_options.probeInterval;
-    constexpr auto kLeaseCleanupInterval = std::chrono::seconds(1);
+    const auto cleanupInterval = std::max(std::chrono::milliseconds(1), m_options.leaseCleanupInterval);
+    const auto probeInterval = std::max(std::chrono::milliseconds(1), m_options.probeInterval);
+    auto nextCleanupAt = std::chrono::steady_clock::now() + cleanupInterval;
+    auto nextProbeAt = std::chrono::steady_clock::now() + probeInterval;
 
     while (m_state.load() == PluginServiceState::kRunning) {
+        const auto nextWakeAt = std::min(nextCleanupAt, nextProbeAt);
+        const auto nowBeforeWait = std::chrono::steady_clock::now();
+        const auto waitTime = nextWakeAt > nowBeforeWait ? nextWakeAt - nowBeforeWait : std::chrono::milliseconds(1);
         {
             std::unique_lock<bthread::Mutex> lock(m_waitMutex);
-            m_waitCondition.wait_for(lock, 1000000);
+            m_waitCondition.wait_for(
+                lock, std::max<std::int64_t>(1, std::chrono::duration_cast<std::chrono::microseconds>(waitTime).count()));
         }
         if (m_state.load() != PluginServiceState::kRunning) {
             break;
         }
+
         const auto now = std::chrono::steady_clock::now();
+        if (now >= nextCleanupAt) {
+            ExpireLeases();
+            nextCleanupAt = now + cleanupInterval;
+        }
         if (now >= nextProbeAt) {
             ProbeOnce();
-            nextProbeAt = now + m_options.probeInterval;
+            nextProbeAt = now + probeInterval;
         }
     }
+}
+
+void PluginService::ExpireLeases()
+{
+    HandleRemovals(m_directory.Expire());
 }
 
 void PluginService::ProbeOnce()
@@ -240,6 +264,18 @@ void PluginService::ProbeTarget(const worker::PluginLeaseToken& token)
         HandleRemoval(*removed);
         NotifyAlgorithmsChanged();
     }
+}
+
+void PluginService::HandleRemovals(const std::vector<worker::PluginRemoved>& removed)
+{
+    if (removed.empty()) {
+        return;
+    }
+    for (const auto& entry : removed) {
+        m_client.RemoveChannel(entry.instance.rpcEndpoint);
+        HandleRemoval(entry);
+    }
+    NotifyAlgorithmsChanged();
 }
 
 void PluginService::HandleRemoval(const worker::PluginRemoved& removed)

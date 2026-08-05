@@ -43,6 +43,7 @@ protected:
         ASSERT_EQ(SQLITE_OK, sqlite3_exec(database, schema, nullptr, nullptr, nullptr));
         sqlite3_exec(database,
                      "INSERT INTO plugin VALUES(7,'model','test_model','1.5',1);"
+                     "INSERT INTO plugin VALUES(10,'model','test_model','2.0',1);"
                      "INSERT INTO plugin VALUES(8,'host','test_host','2.0',1);"
                      "INSERT INTO plugin VALUES(9,'model','disabled_model','1.0',0);",
                      nullptr, nullptr, nullptr);
@@ -147,6 +148,26 @@ TEST_F(PluginIdentityResolverTest, PreservesPluginIdBeyondInt32Range)
 
     ASSERT_EQ(result.status, IdentityResolveStatus::kFound);
     EXPECT_EQ(result.identity->pluginId, INT64_C(2147483648));
+}
+
+TEST_F(PluginIdentityResolverTest, ListsRegisteredVersionsForDiagnostics)
+{
+    PluginIdentityResolver resolver(m_dbPath);
+    const auto result = resolver.ListVersions(PluginKind::kModel, "test_model");
+
+    ASSERT_EQ(IdentityResolveStatus::kFound, result.status);
+    ASSERT_EQ(2U, result.versions.size());
+    EXPECT_EQ("1.5", result.versions[0]);
+    EXPECT_EQ("2.0", result.versions[1]);
+}
+
+TEST_F(PluginIdentityResolverTest, ListVersionsReturnsNotFoundForUnknownName)
+{
+    PluginIdentityResolver resolver(m_dbPath);
+    const auto result = resolver.ListVersions(PluginKind::kModel, "missing");
+
+    EXPECT_EQ(IdentityResolveStatus::kNotFound, result.status);
+    EXPECT_TRUE(result.versions.empty());
 }
 
 }  // namespace

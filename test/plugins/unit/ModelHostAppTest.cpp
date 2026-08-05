@@ -6,6 +6,8 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include <brpc/server.h>
 #include <gtest/gtest.h>
@@ -111,6 +113,32 @@ TEST_F(ModelHostAppTest, StopWithoutStartIsSafe)
 {
     ModelHostApp app(Options(FreeEndpoint()));
     app.Stop();
+    app.Stop();
+}
+
+TEST_F(ModelHostAppTest, ConcurrentStartAndStopAreSerialized)
+{
+    ModelHostApp app(Options(FreeEndpoint()));
+    std::vector<int> started(4, 0);
+    std::vector<std::thread> starters;
+    for (std::size_t index = 0; index < started.size(); ++index) {
+        starters.emplace_back([&app, &started, index]() { started[index] = app.Start(); });
+    }
+    for (auto& thread : starters) {
+        thread.join();
+    }
+    for (int result : started) {
+        EXPECT_TRUE(result);
+    }
+
+    std::vector<std::thread> stoppers;
+    for (int index = 0; index < 4; ++index) {
+        stoppers.emplace_back([&app]() { app.Stop(); });
+    }
+    for (auto& thread : stoppers) {
+        thread.join();
+    }
+    EXPECT_TRUE(app.Start());
     app.Stop();
 }
 

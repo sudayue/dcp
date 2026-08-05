@@ -29,7 +29,7 @@ struct PluginServiceOptions
 {
     std::chrono::milliseconds probeInterval{30000};
     std::uint32_t failureThreshold = 2;
-    std::int64_t leaseTtlMs = 30000;
+    std::chrono::milliseconds leaseCleanupInterval{1000};
     std::vector<std::string> allowedEndpointHosts;
     /// 插件实例被移除时在锁外调用；构造期固定且异常隔离，不得运行期替换
     std::function<void(const worker::PluginRemoved&)> removedCallback;
@@ -80,14 +80,16 @@ public:
                                                worker::PluginRemovalReason reason);
 
     PluginServiceState GetState() const;
-    std::size_t PluginCount() const;
+    std::size_t PluginCount();
 
 private:
     static void* HealthRoutine(void* arg);
     void RunHealthLoop();
+    void ExpireLeases();
     void ProbeOnce();
     void ProbeTarget(const worker::PluginLeaseToken& token);
     void HandleRemoval(const worker::PluginRemoved& removed);
+    void HandleRemovals(const std::vector<worker::PluginRemoved>& removed);
     void NotifyAlgorithmsChanged();
 
     PluginServiceOptions m_options;

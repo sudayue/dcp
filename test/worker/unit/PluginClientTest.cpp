@@ -172,6 +172,17 @@ TEST_F(PluginClientTest, HealthyReturnsTrue)
     EXPECT_EQ(1, m_service.healthCheckCount);
 }
 
+TEST_F(PluginClientTest, RemoveChannelRequiresExactEndpoint)
+{
+    PluginClient client;
+    ASSERT_EQ(PluginRpcStatus::kSucceeded, client.Calculate(m_target, R"({"input":1})").status);
+
+    const std::string partial = m_endpoint.substr(0, m_endpoint.size() - 1);
+    EXPECT_FALSE(client.RemoveChannel(partial));
+    EXPECT_TRUE(client.RemoveChannel(m_endpoint));
+    EXPECT_FALSE(client.RemoveChannel(m_endpoint));
+}
+
 TEST(PluginClientFailureTest, ReportsChannelCreationFailure)
 {
     PluginClient client;

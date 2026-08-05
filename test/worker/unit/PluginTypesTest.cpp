@@ -82,7 +82,6 @@ TEST(WorkerPluginTypes, PluginRemovedFields)
 TEST(WorkerPluginTypes, PluginProjectionDefaults)
 {
     PluginProjection projection;
-    EXPECT_EQ(projection.generation, 0U);
     EXPECT_TRUE(projection.plugins.empty());
 }
 

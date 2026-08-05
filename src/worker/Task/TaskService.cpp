@@ -2,8 +2,7 @@
  * @file TaskService.cpp
  * @brief Worker 统一 Task 业务服务实现
  *
- * 吸收原 TaskCapacity（RAII Permit 共享容量）、TaskCoordinator（异步绑定与轮询）
- * 与 TaskExecutor（Plugin 调用边界）的全部逻辑。
+ * 统一实现 RAII Permit 共享容量、异步绑定与轮询以及 Plugin 调用边界。
  */
 
 #include "TaskService.h"
@@ -55,7 +54,7 @@ void InvokeCallbackNoThrow(const char* callbackName, Callback&& callback, Args&&
     }
 }
 
-// ----- 容量控制块（原 TaskCapacity） -----
+// ----- 共享容量 -----
 
 struct CapacityControl
 {
@@ -295,10 +294,10 @@ struct TaskService::Impl
     TaskServiceOptions options;
     PluginService& plugins;
 
-    // ----- 容量（原 TaskCapacity） -----
+    // ----- 共享容量状态 -----
     std::shared_ptr<CapacityControl> capacity;
 
-    // ----- 绑定表（原 TaskCoordinator） -----
+    // ----- 异步绑定状态 -----
     mutable bthread::Mutex mutex;
     bthread::ConditionVariable bindingCondition;
     std::unordered_map<std::string, OwnedBinding> bindings;
@@ -329,7 +328,7 @@ struct TaskService::Impl
         options.maxConcurrentPolls = std::max<std::size_t>(1, options.maxConcurrentPolls);
         options.maxPollsPerCycle = std::max<std::size_t>(1, options.maxPollsPerCycle);
         options.queryFailureThreshold = std::max<std::uint32_t>(1, options.queryFailureThreshold);
-        options.terminalRetention = std::max(std::chrono::milliseconds(0), options.terminalRetention);
+        options.resultRetention = std::max(std::chrono::milliseconds(0), options.resultRetention);
         options.cleanupBatchSize = std::max<std::size_t>(1, options.cleanupBatchSize);
 
         // 事件与负载回调构造期固定，之后不可替换
@@ -734,7 +733,7 @@ struct TaskService::Impl
         }
     }
 
-    // ----- Plugin 调用边界（原 TaskExecutor 私有方法） -----
+    // ----- Plugin 调用边界 -----
 
     std::optional<PluginExecutionTarget> SelectTarget(const std::string& routeKey)
     {
@@ -1043,8 +1042,8 @@ struct TaskService::Impl
                 terminalOrder.pop_front();
                 continue;
             }
-            const bool retentionExpired = binding->second.terminalAt + options.terminalRetention <= now;
-            const bool countExceeded = terminalOrder.size() > options.maxTerminalTasks;
+            const bool retentionExpired = binding->second.terminalAt + options.resultRetention <= now;
+            const bool countExceeded = terminalOrder.size() > options.maxRetainedResults;
             const bool bytesExceeded = totalResultBytes > options.maxTotalResultBytes;
             if (!retentionExpired && !countExceeded && !bytesExceeded) {
                 break;

@@ -50,34 +50,70 @@ RegistrationSession::~RegistrationSession()
 bool RegistrationSession::Start()
 {
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_started) {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        m_condition.wait(lock, [this]() { return m_state != State::kStopping; });
+        if (m_state == State::kRunning) {
             return m_registered;
         }
-        m_started = true;
-        m_stopping = false;
+        if (m_state == State::kStarting) {
+            m_condition.wait(lock, [this]() { return m_state != State::kStarting; });
+            return m_state == State::kRunning && m_registered;
+        }
+        m_state = State::kStarting;
     }
 
     const bool initiallyRegistered = RegisterOnce();
-    m_thread = std::thread(&RegistrationSession::Run, this);
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        if (m_state == State::kStopping) {
+            lock.unlock();
+            UnregisterOnce();
+            lock.lock();
+            m_state = State::kStopped;
+            m_condition.notify_all();
+            return false;
+        }
+        try {
+            m_thread = std::thread(&RegistrationSession::Run, this);
+        } catch (...) {
+            lock.unlock();
+            UnregisterOnce();
+            lock.lock();
+            m_state = State::kStopped;
+            m_condition.notify_all();
+            return false;
+        }
+        m_state = State::kRunning;
+        m_condition.notify_all();
+    }
     return initiallyRegistered;
 }
 
 void RegistrationSession::Stop()
 {
+    std::thread thread;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        if (!m_started) {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        if (m_state == State::kStopped) {
             return;
         }
-        m_stopping = true;
+        if (m_state == State::kStopping) {
+            m_condition.wait(lock, [this]() { return m_state == State::kStopped; });
+            return;
+        }
+        if (m_state == State::kStarting) {
+            m_state = State::kStopping;
+            m_condition.notify_all();
+            m_condition.wait(lock, [this]() { return m_state == State::kStopped; });
+            return;
+        }
+        m_state = State::kStopping;
+        thread = std::move(m_thread);
     }
     m_condition.notify_all();
-    if (m_thread.joinable()) {
-        m_thread.join();
+    if (thread.joinable()) {
+        thread.join();
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_started = false;
 }
 
 bool RegistrationSession::IsRegistered() const
@@ -111,6 +147,11 @@ void RegistrationSession::Run()
         retryBackoffMs = std::min(retryBackoffMs * 2, kRegistrationMaxBackoffMs);
     }
     UnregisterOnce();
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_state = State::kStopped;
+    }
+    m_condition.notify_all();
 }
 
 bool RegistrationSession::RegisterOnce()
@@ -190,7 +231,7 @@ void RegistrationSession::UnregisterOnce()
 bool RegistrationSession::WaitFor(std::chrono::milliseconds duration)
 {
     std::unique_lock<std::mutex> lock(m_mutex);
-    return m_condition.wait_for(lock, duration, [this]() { return m_stopping; });
+    return m_condition.wait_for(lock, duration, [this]() { return m_state == State::kStopping; });
 }
 
 std::chrono::milliseconds RegistrationSession::GetRenewInterval() const
@@ -216,7 +257,7 @@ void RegistrationSession::MarkLeaseInvalid()
 bool RegistrationSession::IsStopping() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return m_stopping;
+    return m_state == State::kStopping;
 }
 
 }  // namespace dcp

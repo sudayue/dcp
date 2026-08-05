@@ -3,9 +3,11 @@
  * @brief PluginService 统一业务入口单元测试
  */
 
+#include <atomic>
 #include <chrono>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -40,7 +42,7 @@ protected:
         PluginServiceOptions options;
         options.probeInterval = std::chrono::milliseconds(50);
         options.failureThreshold = 2;
-        options.leaseTtlMs = 30000;
+        options.leaseCleanupInterval = std::chrono::milliseconds(10);
         return options;
     }
 
@@ -201,6 +203,40 @@ TEST_F(PluginServiceTest, PluginCountReflectsDirectory)
     EXPECT_EQ(0U, m_service->PluginCount());
     ASSERT_EQ(RegisterStatus::kRegistered, m_directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
     EXPECT_EQ(1U, m_service->PluginCount());
+}
+
+TEST(PluginServiceLeaseTest, HealthLoopExpiresLeaseAndCompletesRemovalTransaction)
+{
+    PluginDirectoryOptions directoryOptions;
+    directoryOptions.defaultLeaseTtl = std::chrono::milliseconds(20);
+    PluginDirectory directory(std::move(directoryOptions));
+    PluginClient client;
+    ASSERT_EQ(RegisterStatus::kRegistered,
+              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+
+    std::atomic<int> removedCount{0};
+    std::atomic<int> changedCount{0};
+    std::atomic<int> removalReason{static_cast<int>(worker::PluginRemovalReason::kExplicitUnregister)};
+    PluginServiceOptions options;
+    options.leaseCleanupInterval = std::chrono::milliseconds(5);
+    options.probeInterval = std::chrono::seconds(60);
+    options.removedCallback = [&removedCount, &removalReason](const worker::PluginRemoved& removed) {
+        removalReason.store(static_cast<int>(removed.reason));
+        removedCount.fetch_add(1);
+    };
+    options.algorithmsChangedCallback = [&changedCount]() { changedCount.fetch_add(1); };
+    PluginService service(options, directory, client);
+    ASSERT_TRUE(service.Start());
+
+    for (int attempt = 0; attempt < 200 && removedCount.load() == 0; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    service.Stop();
+
+    EXPECT_EQ(1, removedCount.load());
+    EXPECT_EQ(static_cast<int>(worker::PluginRemovalReason::kLeaseExpired), removalReason.load());
+    EXPECT_EQ(1, changedCount.load());
+    EXPECT_EQ(0U, directory.Count());
 }
 
 }  // namespace

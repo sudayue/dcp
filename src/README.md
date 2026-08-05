@@ -1,12 +1,11 @@
 # src — 源码根目录
 
 | 子目录 | 说明 |
-|--------|------|
-| [common/](common/) | 共享目标：`dcp::protocol`、`dcp::config`、`dcp::log` |
-| [master/](master/) | Master 可执行文件 `dcp_master`：HTTP、`JobRuntime`、向 Worker 下发任务 |
-| [worker/](worker/) | Worker 可执行文件 `dcp_worker`：PluginManager、TaskService 与 TaskExecutor |
-| [standalone/](standalone/) | 单机模式 `dcp_standalone`：组合 Master 路由核心与 TaskExecutor |
-| `algorithm/` | 外部算法树（独立维护）；平台侧不依赖其作为业务入口 |
-| `plugins/` | 插件源码与清单，含 bellhop 参考实现 |
+|---|---|
+| [common/](common/) | Proto、配置读取、日志、身份与协议校验等基础能力 |
+| [master/](master/) | HTTP、Job 编排、Worker 状态与南向 RPC |
+| [worker/](worker/) | Plugin 注册/租约、任务执行与 Master 会话 |
+| [plugins/](plugins/) | Plugin SDK、共享 Runtime、ModelHost 与 PluginHost |
+| [standalone/](standalone/) | 组合正式 `MasterApp` 与 `WorkerApp` 的单机入口 |
 
-源码模块总览（Proto 与调用链、关键类表）见 [docs/architecture.md](../docs/architecture.md)。
+执行链、依赖方向和状态边界见 [系统架构](../docs/architecture.md)。

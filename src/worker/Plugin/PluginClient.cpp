@@ -187,15 +187,10 @@ bool PluginClient::Healthy(const worker::PluginLeaseToken& target)
     return !controller.Failed() && response.status().code() == dcp::v1::OPERATION_CODE_OK;
 }
 
-void PluginClient::RemoveChannel(const std::string& instanceId)
+bool PluginClient::RemoveChannel(std::string_view endpoint)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    for (auto iterator = m_channels.begin(); iterator != m_channels.end(); ++iterator) {
-        if (iterator->first.find(instanceId) != std::string::npos) {
-            m_channels.erase(iterator);
-            return;
-        }
-    }
+    return m_channels.erase(std::string(endpoint)) != 0;
 }
 
 void PluginClient::ClearChannels()

@@ -4,6 +4,8 @@
 
 # worker 核心逻辑沉淀为静态库，包含模型 B 自注册内核与 Master 调度接口，
 # 供 dcp_worker 与 dcp_standalone_core 共用。
+link_libraries(dcp::warnings)
+
 add_library(dcp_worker_core STATIC
     App/WorkerApp.cpp
     App/WorkerConfig.cpp
@@ -34,10 +36,10 @@ target_link_libraries(dcp_worker_core
     PRIVATE
         dcp::log
         dcp::identity
+        dcp::net
         nlohmann_json::nlohmann_json
 )
 
-target_compile_options(dcp_worker_core PRIVATE -Wno-error)
 
 # worker 可执行文件保持轻量，仅保留进程入口。
 add_executable(dcp_worker
