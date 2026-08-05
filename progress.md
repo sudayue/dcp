@@ -126,3 +126,13 @@
 - C08-03 收口 target 级告警和目标架构检测；所有 CTest 测试显式 module/layer 标签；`run_tests.sh` 动态选择 suite 并在单次执行中生成 XML。
 - C08-04 将 ModelHost 版本诊断 SQL 收入 Resolver，更新活跃架构文档并删除旧生产结构表述。
 - 已补充对应回归测试；按用户要求不执行 CMake 配置、构建、CTest 或任何测试用例，仅执行静态检查并等待用户本地验收。
+
+
+## 2026-08-05 C08 阶段验收
+
+- 生产整改提交：`159017ce28f6b1ecf78836b9bb32015c68a96c97`。
+- Debug 与 Release 构建均通过。
+- Debug 与 Release 全量测试均为 `51/51 PASS`；Debug 重复执行仍为 `51/51 PASS`。
+- C08 Scope `79/79 PASS`，Tree `457/457 PASS`，目标依赖方向与 `git diff --check` 通过。
+- C08-01～04 全部完成，阶段状态更新为 `ACCEPTED`。
+- C09 仍为 `TODO`，不在本次验收提交中启动。

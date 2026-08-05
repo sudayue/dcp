@@ -181,3 +181,15 @@
 - CTest 的 module/layer 标签是测试集合权威；所有测试包括 Bellhop 和 CLI 均显式标记，`run_tests.sh` 不再保存目标名清单，XML 在同一次 CTest 中产生。
 - ModelHostMain 只负责模式分发和诊断展示；Schema v4 查询与同名版本枚举归 `PluginIdentityResolver`。
 - C08 完整补丁直接基于 `151a2bfdd3ba291229b3d4c4548f5d81a4fee6d5`，正式阶段 Start HEAD 仍为 `99092ab3748507b1e0584af46e11ecf557ece484`。
+
+
+## 2026-08-05 C08 阶段验收
+
+- C08 生产整改提交固定为 `159017ce28f6b1ecf78836b9bb32015c68a96c97`。
+- Debug 与 Release 构建均通过。
+- Debug 与 Release 全量测试均为 `51/51 PASS`；Debug 额外重复执行一轮仍为 `51/51 PASS`，未发现随机失败。
+- 新增 Endpoint 与动态测试集合测试均进入全量 CTest；51 个测试全部具有明确的 module/layer 标签。
+- C08 Scope 为 `79/79 PASS`，累计 Tree 为 `457/457 PASS`。
+- 目标依赖方向检查和 `git diff --check` 均通过。
+- 插件租约失效闭环、Channel 精确删除、PluginRuntime 有界性、生命周期竞态、Endpoint、构建告警、测试集合、Resolver 边界和活跃文档均已完成收口。
+- C08 满足阶段验收条件，状态更新为 `ACCEPTED`；C09 保持 `TODO`，由后续独立提交启动。

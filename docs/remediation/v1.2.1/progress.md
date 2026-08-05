@@ -10,5 +10,5 @@
 | C05 | ACCEPTED | 20f5d98fa2510d61900091fa38dea2a40e7346d6 | 0500b75d905eec062232a193d87fe663509139ec | 49/49 | 49/49 | PASS | PASS | RuntimeDb 收敛为单向运维投影；完成 Worker/Plugin 事务投影、单调序列防乱序覆盖、ready 生命周期、运行库路径统一及写入失败降级；补充 RuntimeDb、WorkerService、Standalone 和安装场景测试 |
 | C06 | ACCEPTED | c0064d92d6c3ad12d0c37e145b329a238fd7af1e | 265e4c675fb0acf4598e8e8e6b8e8509811f234b | 49/49 | 49/49 | PASS | PASS | App、Config、Main 与 Standalone 职责收口；完成共享 Plugin 进程配置、固定 endpoint、正式 RPC 单机链路、异常回滚、停止幂等及开发脚本统一；Scope 43/43、Tree 452/452、目标依赖检查通过 |
 | C07 | ACCEPTED | 83adf9bee83084a7afc5186fb7b12e9b8e51d6cc | 59cfcc64e1414114857ce6d2c23c8b63811035fb | 49/49 | 49/49 | PASS | PASS | Schema v4、迁移链、可信状态、manual/systemd 编排、安装升级和卸载合同完成；V2 修复脚本与验收问题 |
-| C08 | DOING | 99092ab3748507b1e0584af46e11ecf557ece484 | - | - | - | - | - | 以 `151a2bf` 为补丁基线执行 C08-01～04：Plugin 失效与 Runtime 有界性、生命周期与配置、构建测试工程、文档可维护性；等待本地构建测试验收 |
+| C08 | ACCEPTED | 99092ab3748507b1e0584af46e11ecf557ece484 | 159017ce28f6b1ecf78836b9bb32015c68a96c97 | 51/51 | 51/51 | PASS | PASS | 插件失效闭环、Runtime 有界性、生命周期、Endpoint、构建告警、测试集合、Resolver 边界和活跃文档完成收口；Scope 79/79、Tree 457/457、目标依赖检查通过 |
 | C09 | TODO | - | - | - | - | - | - | 全量验收与发布 |

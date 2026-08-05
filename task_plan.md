@@ -25,7 +25,7 @@
 | C05 | completed | RuntimeDb 单向运维投影、ready 生命周期及失败隔离已验收 |
 | C06 | completed | App、共享 Plugin 配置、固定 endpoint 与 Standalone 正式 RPC 已验收 |
 | C07 | completed | Schema v4、迁移链、可信状态、manual/systemd 编排和安装升级合同已验收 |
-| C08 | in-progress | 执行 C08-01～04：Plugin/Runtime、生命周期、构建测试与文档工程收尾 |
+| C08 | completed | C08-01～04 工程收尾已完成并通过 Debug/Release、全量测试及静态门禁 |
 | C09 | pending | 纯验收、稳定性、E2E、安装升级和发布 |
 
 
@@ -55,17 +55,17 @@
 
 | 切片 | 状态 | 目标 |
 |---|---|---|
-| C08-01 | implementation-complete | 租约失效完整事务、Channel 精确删除、PluginRuntime 共享准入与终态预算、Task 结果保留合同 |
-| C08-02 | implementation-complete | Master/ModelHost/PluginHost/RegistrationSession 生命周期串行化与公共 Endpoint 解析 |
-| C08-03 | implementation-complete | target 级告警、目标架构、CTest 标签和动态 suite/XML |
-| C08-04 | implementation-complete | Resolver/Main 边界、活跃文档与局部方法职责收口 |
-| C08 本地验收 | pending-local | Debug/Release 构建、全量测试、Scope、Tree 与依赖检查由用户执行 |
+| C08-01 | complete | 租约失效完整事务、Channel 精确删除、PluginRuntime 共享准入与终态预算、Task 结果保留合同 |
+| C08-02 | complete | Master/ModelHost/PluginHost/RegistrationSession 生命周期串行化与公共 Endpoint 解析 |
+| C08-03 | complete | target 级告警、目标架构、CTest 标签和动态 suite/XML |
+| C08-04 | complete | Resolver/Main 边界、活跃文档与局部方法职责收口 |
+| C08 本地验收 | complete | Debug/Release 构建通过；全量测试各 51/51；Scope 79/79、Tree 457/457、目标依赖检查通过 |
 
 ### C08 执行边界
 
 - 完整补丁直接应用于 `151a2bfdd3ba291229b3d4c4548f5d81a4fee6d5`。
 - 不引入新的业务模块、通用生命周期框架或结果仓库。
-- 不提前填写 Debug、Release、Scope、Tree 的通过结果。
+- 阶段验收仅记录用户在生产整改提交 `159017ce28f6b1ecf78836b9bb32015c68a96c97` 上取得的实际结果。
 
 ## 约束
 
