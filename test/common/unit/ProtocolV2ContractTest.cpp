@@ -98,16 +98,16 @@ TEST(ProtocolV2Contract, ServiceDescriptorsExposeOnlyFrozenMethods)
     EXPECT_EQ(registrationService->method(0)->name(), "RegisterPlugin");
     EXPECT_EQ(registrationService->method(1)->name(), "PluginHeartbeat");
 
-    const auto* workerService = dcp::worker::v2::WorkerExecutionService::descriptor();
+    const auto* workerService = dcp::worker::v2::WorkerExecutionV2Service::descriptor();
     ASSERT_NE(workerService, nullptr);
-    EXPECT_EQ(workerService->full_name(), "dcp.worker.v2.WorkerExecutionService");
+    EXPECT_EQ(workerService->full_name(), "dcp.worker.v2.WorkerExecutionV2Service");
     ASSERT_EQ(workerService->method_count(), 2);
     EXPECT_EQ(workerService->method(0)->name(), "WorkerProbe");
     EXPECT_EQ(workerService->method(1)->name(), "Calculate");
 
-    const auto* pluginService = dcp::plugin::v2::PluginRuntimeService::descriptor();
+    const auto* pluginService = dcp::plugin::v2::PluginRuntimeV2Service::descriptor();
     ASSERT_NE(pluginService, nullptr);
-    EXPECT_EQ(pluginService->full_name(), "dcp.plugin.v2.PluginRuntimeService");
+    EXPECT_EQ(pluginService->full_name(), "dcp.plugin.v2.PluginRuntimeV2Service");
     ASSERT_EQ(pluginService->method_count(), 2);
     EXPECT_EQ(pluginService->method(0)->name(), "Probe");
     EXPECT_EQ(pluginService->method(1)->name(), "Calculate");

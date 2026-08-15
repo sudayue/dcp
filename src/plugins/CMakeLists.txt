@@ -7,8 +7,10 @@ link_libraries(dcp::warnings)
 
 # Plugin 进程共享核心：配置加载、统一 RPC Runtime 与注册会话。
 add_library(dcp_plugin_runtime STATIC
+    Core/PluginRegistrationClientV2.cpp
     Core/PluginProcessConfig.cpp
     Core/PluginRuntime.cpp
+    Core/PluginRuntimeV2Adapter.cpp
     Core/RegistrationSession.cpp
 )
 target_include_directories(dcp_plugin_runtime PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -18,6 +20,8 @@ target_link_libraries(dcp_plugin_runtime
         dcp::log
         dcp::plugin_identity
         dcp::protocol
+        dcp_protocol_plugin_v2
+        dcp_protocol_worker_v2
         protobuf::libprotobuf
     PRIVATE
         dcp::brpc

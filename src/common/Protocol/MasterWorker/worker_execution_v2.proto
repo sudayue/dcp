@@ -6,7 +6,7 @@ option cc_enable_arenas = true;
 option cc_generic_services = true;
 
 // Worker 面向 Master 的探测与同步计算接口。
-service WorkerExecutionService {
+service WorkerExecutionV2Service {
     rpc WorkerProbe(WorkerProbeRequest) returns (WorkerProbeResponse);
     rpc Calculate(WorkerCalculateRequest) returns (WorkerCalculateResponse);
 }

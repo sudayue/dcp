@@ -46,6 +46,12 @@ dcp_add_gtest(dcp_plugin_runtime_test
     LIBS dcp::brpc dcp::log dcp_plugin_runtime protobuf::libprotobuf pthread
 )
 
+dcp_add_gtest(dcp_plugin_runtime_v2_adapter_test
+    SOURCES unit/PluginRuntimeV2AdapterTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src
+    LIBS dcp::brpc dcp::log dcp_plugin_runtime protobuf::libprotobuf pthread
+)
+
 dcp_add_gtest(dcp_plugin_process_config_test
     SOURCES unit/PluginProcessConfigTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
@@ -132,11 +138,18 @@ dcp_add_gtest(dcp_plugin_registration_session_test
     LIBS dcp::brpc dcp_plugin_runtime
 )
 
+dcp_add_gtest(dcp_plugin_registration_client_v2_test
+    SOURCES integration/PluginRegistrationClientV2Test.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src
+    LIBS dcp::brpc dcp_plugin_runtime
+)
+
 message(STATUS "Plugin module tests configured:")
 message(STATUS "  - dcp_plugin_identity_resolver_test (unit)")
 message(STATUS "  - dcp_model_executor_test (unit)")
 message(STATUS "  - dcp_host_executor_test (unit)")
 message(STATUS "  - dcp_plugin_runtime_test (unit)")
+message(STATUS "  - dcp_plugin_runtime_v2_adapter_test (unit)")
 message(STATUS "  - dcp_plugin_process_config_test (unit)")
 message(STATUS "  - dcp_plugins_core_types_test (unit)")
 message(STATUS "  - dcp_model_host_app_test (unit)")
@@ -145,3 +158,4 @@ message(STATUS "  - dcp_model_host_cli_test (integration)")
 message(STATUS "  - dcp_plugin_host_cli_test (integration)")
 message(STATUS "  - dcp_model_host_worker_registration_test (integration)")
 message(STATUS "  - dcp_plugin_registration_session_test (integration)")
+message(STATUS "  - dcp_plugin_registration_client_v2_test (integration)")

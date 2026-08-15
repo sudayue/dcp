@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "plugin_runtime.pb.h"
 #include "plugins/Core/PluginExecutor.h"
@@ -71,6 +72,16 @@ public:
     void HealthCheck(google::protobuf::RpcController* controller,
                      const dcp::plugin::v1::PluginHealthCheckRequest* request,
                      dcp::plugin::v1::PluginHealthCheckResponse* response, google::protobuf::Closure* done) override;
+
+    /**
+     * @brief 通过共享准入、Executor 与结果校验执行一次同步计算
+     * @param data JSON 文本输入
+     * @return 协议无关的计算结果
+     */
+    PluginCalculateResult Calculate(std::string_view data);
+
+    /** @brief 返回当前 Runtime 的稳定 Plugin 描述 */
+    const PluginDescriptor& Descriptor() const noexcept;
 
     void Stop();
     const std::string& InstanceId() const noexcept;

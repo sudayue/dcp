@@ -21,6 +21,7 @@
 #include "Log/Log.h"
 #include "plugin_registration.pb.h"
 #include "plugins/Core/PluginRuntime.h"
+#include "plugins/Core/PluginRuntimeV2Adapter.h"
 #include "plugins/Core/RegistrationSession.h"
 #include "plugins/Identity/PluginIdentityResolver.h"
 #include "plugins/Model/Executor/ModelExecutor.h"
@@ -87,6 +88,7 @@ struct ModelHostApp::Impl
         runtimeOptions.maxQueued = config.maxQueued == 0 ? executor->MaxQueueDepth() : config.maxQueued;
         runtimeOptions.maxPayloadBytes = executor->MaxPayloadBytes();
         runtime = std::make_unique<plugin::PluginRuntime>(std::move(executor), std::move(runtimeOptions));
+        runtimeV2 = std::make_unique<plugin::PluginRuntimeV2Adapter>(*runtime);
         return true;
     }
 
@@ -95,6 +97,10 @@ struct ModelHostApp::Impl
         server = std::make_shared<brpc::Server>();
         if (server->AddService(runtime.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
             ERRLOG("向 brpc Server 添加模型服务失败");
+            return false;
+        }
+        if (server->AddService(runtimeV2.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+            ERRLOG("向 brpc Server 添加模型 v2 服务失败");
             return false;
         }
 
@@ -155,6 +161,7 @@ struct ModelHostApp::Impl
         }
         serverStarted = false;
         server.reset();
+        runtimeV2.reset();
         if (runtime) {
             runtime->Stop();
             runtime.reset();
@@ -165,6 +172,7 @@ struct ModelHostApp::Impl
     ModelHostAppOptions options;
     std::unique_ptr<plugin::PluginIdentityResolver> resolver;
     std::unique_ptr<plugin::PluginRuntime> runtime;
+    std::unique_ptr<plugin::PluginRuntimeV2Adapter> runtimeV2;
     std::shared_ptr<brpc::Server> server;
     std::unique_ptr<RegistrationSession> registrationSession;
     mutable std::mutex mutex;

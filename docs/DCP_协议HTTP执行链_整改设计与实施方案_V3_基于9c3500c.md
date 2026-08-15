@@ -2801,14 +2801,18 @@ dcp.worker.v2.PluginRegistrationService
     RegisterPlugin
     PluginHeartbeat
 
-dcp.worker.v2.WorkerExecutionService
+dcp.worker.v2.WorkerExecutionV2Service
     WorkerProbe
     Calculate
 
-dcp.plugin.v2.PluginRuntimeService
+dcp.plugin.v2.PluginRuntimeV2Service
     Probe
     Calculate
 ```
+
+`brpc::Server` 除 FQN 外还按 `ServiceDescriptor::name()` 建立短名索引。旧服务短名已经分别占用
+`WorkerExecutionService` 和 `PluginRuntimeService`；如果 v2 继续使用相同短名，即使 package 不同也无法在同一端口完成
+Add→Switch 共存。因此这两个 v2 Service 显式带 `V2` 后缀；RPC 方法名和消息合同不变。
 
 CMake generated target 固定为：
 

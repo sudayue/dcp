@@ -8,7 +8,7 @@ option cc_enable_arenas = true;
 option cc_generic_services = true;
 
 // Plugin Process 面向 Worker 的身份探测与同步计算接口。
-service PluginRuntimeService {
+service PluginRuntimeV2Service {
     rpc Probe(ProbeRequest) returns (ProbeResponse);
     rpc Calculate(PluginCalculateRequest) returns (PluginCalculateResponse);
 }

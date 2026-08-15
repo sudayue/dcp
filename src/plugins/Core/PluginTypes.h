@@ -32,6 +32,23 @@ struct PluginExecuteResult
     std::string errorMessage;
 };
 
+/** @brief Plugin 同步计算的领域状态，不依赖 RPC 协议 */
+enum class PluginCalculateStatus
+{
+    kSuccess,
+    kInvalidArgument,
+    kUnavailable,
+    kFailed,
+};
+
+/** @brief Plugin 同步计算的协议无关结果 */
+struct PluginCalculateResult
+{
+    PluginCalculateStatus status = PluginCalculateStatus::kFailed;
+    std::string data;
+    std::string message;
+};
+
 }  // namespace dcp::plugin
 
 #endif  // DCP_PLUGINS_CORE_PLUGIN_TYPES_H

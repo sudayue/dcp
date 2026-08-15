@@ -21,6 +21,7 @@
 #include "Log/Log.h"
 #include "plugin_registration.pb.h"
 #include "plugins/Core/PluginRuntime.h"
+#include "plugins/Core/PluginRuntimeV2Adapter.h"
 #include "plugins/Core/RegistrationSession.h"
 #include "plugins/Host/Executor/HostExecutor.h"
 #include "plugins/Identity/PluginIdentityResolver.h"
@@ -91,6 +92,7 @@ struct PluginHostApp::Impl
             config.maxQueued == 0 ? static_cast<std::size_t>(executor->MaxQueueDepth()) : config.maxQueued;
         runtimeOptions.maxPayloadBytes = executor->MaxPayloadBytes();
         runtime = std::make_unique<plugin::PluginRuntime>(std::move(executor), std::move(runtimeOptions));
+        runtimeV2 = std::make_unique<plugin::PluginRuntimeV2Adapter>(*runtime);
         return true;
     }
 
@@ -99,6 +101,10 @@ struct PluginHostApp::Impl
         server = std::make_shared<brpc::Server>();
         if (server->AddService(runtime.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
             ERRLOG("向 brpc Server 添加 Host 服务失败");
+            return false;
+        }
+        if (server->AddService(runtimeV2.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+            ERRLOG("向 brpc Server 添加 Host v2 服务失败");
             return false;
         }
 
@@ -172,6 +178,7 @@ struct PluginHostApp::Impl
         }
         serverStarted = false;
         server.reset();
+        runtimeV2.reset();
         if (runtime) {
             runtime->Stop();
             runtime.reset();
@@ -186,6 +193,7 @@ struct PluginHostApp::Impl
     PluginHostAppOptions options;
     std::unique_ptr<plugin::PluginIdentityResolver> resolver;
     std::unique_ptr<plugin::PluginRuntime> runtime;
+    std::unique_ptr<plugin::PluginRuntimeV2Adapter> runtimeV2;
     std::shared_ptr<brpc::Server> server;
     std::unique_ptr<RegistrationSession> registrationSession;
     mutable std::mutex mutex;

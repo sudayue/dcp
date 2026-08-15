@@ -55,6 +55,21 @@ dcp::plugin::v1::ExecutionState ToProtoState(int state)
     return dcp::plugin::v1::EXECUTION_STATE_UNSPECIFIED;
 }
 
+dcp::v1::OperationCode ToOperationCode(PluginCalculateStatus status)
+{
+    switch (status) {
+        case PluginCalculateStatus::kSuccess:
+            return dcp::v1::OPERATION_CODE_OK;
+        case PluginCalculateStatus::kInvalidArgument:
+            return dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
+        case PluginCalculateStatus::kUnavailable:
+            return dcp::v1::OPERATION_CODE_UNAVAILABLE;
+        case PluginCalculateStatus::kFailed:
+            return dcp::v1::OPERATION_CODE_INTERNAL_ERROR;
+    }
+    return dcp::v1::OPERATION_CODE_INTERNAL_ERROR;
+}
+
 }  // namespace
 
 struct PluginRuntime::Impl
@@ -238,8 +253,7 @@ struct PluginRuntime::Impl
                 terminalOrder.pop_front();
                 continue;
             }
-            if (options.terminalRetention.count() > 0 &&
-                record->second.terminalAt + options.terminalRetention > now) {
+            if (options.terminalRetention.count() > 0 && record->second.terminalAt + options.terminalRetention > now) {
                 break;
             }
             RemoveOldestTerminalLocked();
@@ -318,7 +332,7 @@ struct PluginRuntime::Impl
         shutdownCondition.notify_all();
     }
 
-    PluginExecuteResult ExecutePayload(const std::string& payloadJson) noexcept
+    PluginExecuteResult ExecutePayload(std::string_view payloadJson) noexcept
     {
         try {
             return executor->Execute(payloadJson);
@@ -427,43 +441,51 @@ void PluginRuntime::CalculateExecution(google::protobuf::RpcController* controll
     if (!m_impl->ValidateInstance(request->instance_id(), response->mutable_status())) {
         return;
     }
-    if (request->payload_json().empty() || request->payload_json().size() > m_impl->options.maxPayloadBytes) {
-        WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "payload_json 为空或超过大小限制",
-                    response->mutable_status());
+    const PluginCalculateResult calculateResult = Calculate(request->payload_json());
+    WriteStatus(ToOperationCode(calculateResult.status), calculateResult.message, response->mutable_status());
+    if (calculateResult.status != PluginCalculateStatus::kSuccess) {
         return;
+    }
+    google::protobuf::Struct parsedResult;
+    ParseResultJson(calculateResult.data, &parsedResult);
+    response->mutable_result()->CopyFrom(parsedResult);
+}
+
+PluginCalculateResult PluginRuntime::Calculate(std::string_view data)
+{
+    if (data.empty() || data.size() > m_impl->options.maxPayloadBytes) {
+        return {PluginCalculateStatus::kInvalidArgument, {}, "payload_json 为空或超过大小限制"};
     }
     {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         if (!m_impl->TryAdmitSyncLocked()) {
-            WriteStatus(dcp::v1::OPERATION_CODE_UNAVAILABLE,
-                        m_impl->stopping ? "Runtime 正在停止" : "执行队列已满", response->mutable_status());
-            return;
+            return {PluginCalculateStatus::kUnavailable, {}, m_impl->stopping ? "Runtime 正在停止" : "执行队列已满"};
         }
     }
 
     Impl::ExecutionPermit permit(*m_impl, Impl::PermitKind::kSync);
     if (!permit.Acquired()) {
-        WriteStatus(dcp::v1::OPERATION_CODE_UNAVAILABLE, "Runtime 正在停止", response->mutable_status());
-        return;
+        return {PluginCalculateStatus::kUnavailable, {}, "Runtime 正在停止"};
     }
-    const PluginExecuteResult executeResult = m_impl->ExecutePayload(request->payload_json());
+    const PluginExecuteResult executeResult = m_impl->ExecutePayload(data);
     if (!executeResult.success) {
-        WriteStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR,
-                    executeResult.errorMessage.empty() ? "执行失败" : executeResult.errorMessage,
-                    response->mutable_status());
-        return;
+        return {PluginCalculateStatus::kFailed,
+                {},
+                executeResult.errorMessage.empty() ? "执行失败" : executeResult.errorMessage};
     }
     google::protobuf::Struct parsedResult;
     if (!ParseResultJson(executeResult.resultJson, &parsedResult)) {
-        WriteStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "执行结果必须为 JSON object", response->mutable_status());
-        return;
+        return {PluginCalculateStatus::kFailed, {}, "执行结果必须为 JSON object"};
     }
     if (parsedResult.ByteSizeLong() > m_impl->options.maxResultBytes) {
-        WriteStatus(dcp::v1::OPERATION_CODE_INTERNAL_ERROR, "执行结果超过大小限制", response->mutable_status());
-        return;
+        return {PluginCalculateStatus::kFailed, {}, "执行结果超过大小限制"};
     }
-    WriteStatus(dcp::v1::OPERATION_CODE_OK, "ok", response->mutable_status());
-    response->mutable_result()->CopyFrom(parsedResult);
+    return {PluginCalculateStatus::kSuccess, executeResult.resultJson, "ok"};
+}
+
+const PluginDescriptor& PluginRuntime::Descriptor() const noexcept
+{
+    return m_impl->executor->Descriptor();
 }
 
 void PluginRuntime::StartExecution(google::protobuf::RpcController* controller,
