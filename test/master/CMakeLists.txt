@@ -73,6 +73,12 @@ dcp_add_gtest(dcp_master_http_service_test
     LIBS ${DCP_MASTER_TEST_LIBS} dcp::brpc nlohmann_json::nlohmann_json
 )
 
+dcp_add_gtest(dcp_master_http_dependency_test
+    SOURCES unit/HttpDependencyTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS dcp::httplib
+)
+
 dcp_add_gtest(dcp_master_end_to_end_test
     SOURCES system/MasterEndToEndTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}

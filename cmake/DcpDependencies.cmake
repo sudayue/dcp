@@ -23,7 +23,7 @@ message(STATUS "DCP_USE_CONAN=ON")
 # Conan CMakeDeps 为每个依赖生成 *-config.cmake，目标名：
 #   protobuf::libprotobuf, OpenSSL::SSL, OpenSSL::Crypto, brpc::brpc,
 #   gflags::gflags, yaml-cpp::yaml-cpp, leveldb::leveldb, ZLIB::ZLIB,
-#   nlohmann_json::nlohmann_json, spdlog::spdlog
+#   nlohmann_json::nlohmann_json, spdlog::spdlog, httplib::httplib
 find_package(protobuf CONFIG REQUIRED)
 find_package(gflags CONFIG REQUIRED)
 find_package(OpenSSL CONFIG REQUIRED)
@@ -35,6 +35,7 @@ find_package(nlohmann_json CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(SQLite3 CONFIG REQUIRED)
 find_package(stduuid CONFIG REQUIRED)
+find_package(httplib CONFIG REQUIRED)
 
 # protoc 由 Conan 的 protobuf::protoc 提供（CMakeDeps 生成器表达式）
 set(DCP_PROTOC_EXECUTABLE "$<TARGET_FILE:protobuf::protoc>")
@@ -55,6 +56,7 @@ add_library(dcp::gflags ALIAS gflags::gflags)
 add_library(dcp::brpc ALIAS brpc::brpc)
 add_library(dcp::yaml_cpp ALIAS yaml-cpp::yaml-cpp)
 add_library(dcp::spdlog ALIAS spdlog::spdlog)
+add_library(dcp::httplib ALIAS httplib::httplib)
 
 # ========== RPATH 配置 ==========
 set(CMAKE_SKIP_BUILD_RPATH FALSE)

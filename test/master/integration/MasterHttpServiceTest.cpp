@@ -253,6 +253,53 @@ TEST(MasterHttpServiceTest, Calculate_Post)
     app.Stop();
 }
 
+TEST(MasterHttpServiceTest, CalculateContentTypeAndResponseContract)
+{
+    const int port = dcp::test::AllocateAvailablePort();
+    const int workerControlPort = dcp::test::AllocateAvailablePort();
+    const int workerPort = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || workerControlPort <= 0 || workerPort <= 0)
+        GTEST_SKIP() << "cannot allocate loopback port";
+
+    dcp::MasterAppOptions masterOptions;
+    masterOptions.port = port;
+    masterOptions.workerControlPort = workerControlPort;
+    dcp::MasterApp app(masterOptions);
+    ASSERT_TRUE(app.Start());
+    dcp::test::RouteWorkerTestServer worker(workerPort, workerControlPort);
+    ASSERT_TRUE(worker.Start());
+
+    brpc::Channel channel;
+    brpc::ChannelOptions channelOptions;
+    channelOptions.protocol = "http";
+    ASSERT_EQ(channel.Init("127.0.0.1", port, &channelOptions), 0);
+
+    const std::vector<std::string> contentTypes = {"", "application/json", "text/plain"};
+    for (const auto& contentType : contentTypes) {
+        brpc::Controller controller;
+        controller.http_request().uri() = kCalculateUri;
+        controller.http_request().set_method(brpc::HTTP_METHOD_POST);
+        if (!contentType.empty()) {
+            controller.http_request().set_content_type(contentType);
+        }
+        controller.request_attachment().append(kMinimalBhcPayload);
+
+        channel.CallMethod(nullptr, &controller, nullptr, nullptr, nullptr);
+
+        ASSERT_FALSE(controller.Failed()) << contentType << ": " << controller.ErrorText();
+        EXPECT_EQ(brpc::HTTP_STATUS_OK, controller.http_response().status_code());
+        const auto responseJson = nlohmann::json::parse(controller.response_attachment().to_string());
+        EXPECT_EQ(3U, responseJson.size());
+        EXPECT_EQ("计算成功", responseJson.at("message"));
+        EXPECT_EQ("SUCCESS", responseJson.at("status"));
+        EXPECT_EQ(true, responseJson.at("result").at("accepted"));
+        EXPECT_FALSE(responseJson.contains("code"));
+        EXPECT_FALSE(responseJson.contains("job_id"));
+    }
+
+    app.Stop();
+}
+
 TEST(MasterHttpServiceTest, Calculate_LegacyIdRequest)
 {
     const int port = dcp::test::AllocateAvailablePort();

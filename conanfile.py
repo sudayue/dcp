@@ -46,6 +46,7 @@ class DcpConan(ConanFile):
         "yaml-cpp/0.8.0",
         "zlib/1.3.2",
         "nlohmann_json/3.12.0",
+        "cpp-httplib/0.47.0",
         "spdlog/1.14.0",
         "sqlite3/3.45.0",
         "stduuid/1.2.3",        # UUID 生成(stduuid 仅出现在 common/Identity/Uuid.cpp)
