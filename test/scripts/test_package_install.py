@@ -82,6 +82,7 @@ class PackageInstallTest(unittest.TestCase):
         self.assertIn("migrate-plugin-db.py", member_strings)
         self.assertIn("migrations/002_to_003.sql", member_strings)
         self.assertIn("migrations/003_to_004.sql", member_strings)
+        self.assertIn("migrations/004_to_005.sql", member_strings)
         self.assertIn("plugins/models/installed", member_strings)
         self.assertIn("plugins/models/logs", member_strings)
         self.assertIn("plugins/models/run", member_strings)
@@ -137,7 +138,7 @@ class PackageInstallTest(unittest.TestCase):
         )
 
     def test_release_packages_contain_final_model_and_host_runtime(self):
-        """两种包均包含最终 ModelHost/PluginHost 结构与 v4 迁移资产。"""
+        """两种包均包含最终 ModelHost/PluginHost 结构与 v5 迁移资产。"""
         self._assert_package_contract(self._find_package(f"dcp-{DCP_VERSION}-debug-"), {"dcp_master", "dcp_worker"})
         self._assert_package_contract(
             self._find_package(f"dcp-standalone-{DCP_VERSION}-debug-"), {"dcp_standalone"}
@@ -201,7 +202,7 @@ class PackageInstallTest(unittest.TestCase):
                     "VALUES(1001, 'CUSTOM')"
                 )
 
-    def test_fresh_install_rejects_package_with_non_v4_database(self):
+    def test_fresh_install_rejects_package_with_non_v5_database(self):
         package_root = self._extract_package(
             self._find_package(f"dcp-standalone-{DCP_VERSION}-debug-")
         )
@@ -221,10 +222,42 @@ class PackageInstallTest(unittest.TestCase):
         )
 
         self.assertNotEqual(0, result.returncode)
-        self.assertIn("发布包 plugin.db Schema v4 校验失败", result.stderr)
+        self.assertIn("发布包 plugin.db Schema v5 校验失败", result.stderr)
         self.assertFalse((install_root / "dcp" / "bin").exists())
 
-    def test_fresh_install_and_v2_to_v4_upgrade_preserve_data_and_config(self):
+    def test_install_preserves_composite_plugin_key_paths(self):
+        package_root = self._extract_package(
+            self._find_package(f"dcp-standalone-{DCP_VERSION}-debug-")
+        )
+        payloads = {
+            pathlib.Path("model/acoustic/12/bin/runtime"): b"acoustic",
+            pathlib.Path("model/route/12/lib/plugin.so"): b"route",
+            pathlib.Path("host/12/plugin.yaml"): b"host",
+        }
+        for relative_path, content in payloads.items():
+            source = package_root / "plugins" / relative_path
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(content)
+
+        install_root = self.temp_path / "composite plugin root"
+        subprocess.run(
+            [str(package_root / "install.sh"), "--prefix", str(install_root)],
+            cwd=package_root,
+            check=True,
+        )
+
+        install_prefix = install_root / "dcp" / "plugins"
+        for relative_path, content in payloads.items():
+            installed = install_prefix / relative_path
+            self.assertEqual(content, installed.read_bytes())
+        self.assertTrue(
+            os.access(
+                install_prefix / "model/acoustic/12/bin/runtime",
+                os.X_OK,
+            )
+        )
+
+    def test_fresh_install_and_v2_to_v5_upgrade_preserve_data_and_config(self):
         package_root = self._extract_package(
             self._find_package(f"dcp-standalone-{DCP_VERSION}-debug-")
         )
@@ -241,7 +274,7 @@ class PackageInstallTest(unittest.TestCase):
         self.assertTrue(authority_database.is_file())
         with sqlite3.connect(authority_database) as database:
             self.assertEqual(
-                4, database.execute("PRAGMA user_version").fetchone()[0]
+                5, database.execute("PRAGMA user_version").fetchone()[0]
             )
             self.assertEqual(
                 {"plugin"},
@@ -319,20 +352,20 @@ class PackageInstallTest(unittest.TestCase):
 
         with sqlite3.connect(authority_database) as database:
             self.assertEqual(
-                4, database.execute("PRAGMA user_version").fetchone()[0]
+                5, database.execute("PRAGMA user_version").fetchone()[0]
             )
             self.assertEqual(
                 ("model", "现场模型", "9.0", 0),
                 database.execute(
-                    "SELECT plugin_type,name,package_version,enabled "
-                    "FROM plugin WHERE plugin_id=100"
+                    "SELECT type,name,package_version,enabled "
+                    "FROM plugin WHERE id=100"
                 ).fetchone(),
             )
             self.assertEqual(
                 ("host", "demo_model", "1.0", 1),
                 database.execute(
-                    "SELECT plugin_type,name,package_version,enabled "
-                    "FROM plugin WHERE plugin_id=1001"
+                    "SELECT type,name,package_version,enabled "
+                    "FROM plugin WHERE id=1001"
                 ).fetchone(),
             )
         self.assertTrue(

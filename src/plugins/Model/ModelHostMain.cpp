@@ -4,8 +4,8 @@
  *
  * 使用 ModelExecutor 加载算法包（model_info.json + 第三方预编译 .so），
  * 直接实现 PluginRuntimeService（不经过 IPlugin 桥接）。
- * plugin_id 由 PluginIdentityResolver 只读查询插件权威数据库（plugin.db）得到，
- * route_key = model/<plugin_id>。
+ * PluginKey 由 PluginIdentityResolver 只读查询插件权威数据库（plugin.db）得到，
+ * route_key 统一由 MakeRouteKey 生成。
  *
  * 使用模式：
  *   独立执行：  --model_dir ./my_model/ --input '{"freq":100}'
@@ -14,7 +14,7 @@
  *   HTTP 服务： --model_dir ./my_model/ --plugin_db ./data/plugin.db --http 0.0.0.0:8080
  *   离线校验：  --model_dir ./my_model/ --plugin_db ./data/plugin.db --verify
  *
- * 启动顺序约束：plugin_id 解析成功后才启动 RPC 监听；
+ * 启动顺序约束：PluginKey 解析成功后才启动 RPC 监听；
  * 未知或禁用模型必须在端口对外监听前失败。
  */
 
@@ -134,9 +134,9 @@ std::string ExtractVerifyField(const nlohmann::json& modelJson, const char* key)
 }
 
 /**
- * @brief --verify 离线校验：校验模型包静态身份并解析 plugin_id
+ * @brief --verify 离线校验：校验模型包静态身份并解析 PluginKey
  *
- * Schema v4 只保存 type/name/package_version/enabled。function_type、theory、
+ * Schema v5 只保存 type/subtype/id/name/package_version/enabled。function_type、theory、
  * institution 与 operating_system 属于模型包自身元数据，不再与 plugin.db 重复保存。
  */
 VerifyResult RunVerifyDiagnostics(const std::string& modelDir, const std::string& databasePath)
@@ -172,7 +172,7 @@ VerifyResult RunVerifyDiagnostics(const std::string& modelDir, const std::string
     switch (identity.status) {
         case dcp::plugin::IdentityResolveStatus::kFound:
             result.resolved = true;
-            result.pluginId = identity.identity->pluginId;
+            result.pluginId = identity.identity->key.id;
             return result;
         case dcp::plugin::IdentityResolveStatus::kDisabled:
             result.message = "模型已禁用: name=" + name + " model_version=" + modelVersion;
@@ -196,8 +196,7 @@ VerifyResult RunVerifyDiagnostics(const std::string& modelDir, const std::string
     }
     const std::string& baselineVersion = versions.versions.front();
 
-    result.differences.push_back(
-        VerifyFieldDifference{"model_version", modelVersion, baselineVersion});
+    result.differences.push_back(VerifyFieldDifference{"model_version", modelVersion, baselineVersion});
     result.message = "模型版本未登记: name=" + name + " model_version=" + modelVersion;
     return result;
 }
@@ -211,10 +210,11 @@ int RunVerify(const std::string& modelDirectory, const std::string& databasePath
     std::string packageError;
     auto executor = dcp::plugin::ModelExecutor::Load(modelDirectory, &resolver, packageError);
     if (executor != nullptr) {
-        const std::int64_t pluginId = executor->Descriptor().identity.pluginId;
+        const auto& pluginKey = executor->Descriptor().identity.key;
+        const std::int64_t pluginId = pluginKey.id;
         fprintf(stdout, "model_dir=%s\n", modelDirectory.c_str());
         fprintf(stdout, "plugin_id=%lld\n", static_cast<long long>(pluginId));
-        fprintf(stdout, "route_key=model/%lld\n", static_cast<long long>(pluginId));
+        fprintf(stdout, "route_key=%s\n", dcp::MakeRouteKey(pluginKey).c_str());
         fflush(stdout);
         return 0;
     }
@@ -365,9 +365,7 @@ int main(int argc, char* argv[])
                 fflush(stdout);
             }
         } else {
-            INFOLOG(
-                "模型加载成功，未选择服务、校验或执行模式: model=%s",
-                executor->ModelName().c_str());
+            INFOLOG("模型加载成功，未选择服务、校验或执行模式: model=%s", executor->ModelName().c_str());
         }
         return finish(0);
     }

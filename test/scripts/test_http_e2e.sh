@@ -174,11 +174,11 @@ import sqlite3
 import sys
 database = sqlite3.connect(sys.argv[1])
 database.executescript("""CREATE TABLE plugin(
-    plugin_id INTEGER PRIMARY KEY,plugin_type TEXT,name TEXT,
-    package_version TEXT,enabled INTEGER);
-PRAGMA user_version=4;
-INSERT INTO plugin VALUES(7,'model','known_model','1.5',1);
-INSERT INTO plugin VALUES(1001,'host','demo_model','1.0',1);""")
+    type TEXT,subtype TEXT,id INTEGER,name TEXT,
+    package_version TEXT,enabled INTEGER,PRIMARY KEY(type,subtype,id));
+PRAGMA user_version=5;
+INSERT INTO plugin VALUES('model','',7,'known_model','1.5',1);
+INSERT INTO plugin VALUES('host','',1001,'demo_model','1.0',1);""")
 database.close()
 PY
 }

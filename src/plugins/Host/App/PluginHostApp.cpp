@@ -71,24 +71,24 @@ struct PluginHostApp::Impl
         }
 
         const auto& descriptor = executor->Descriptor();
-        if (descriptor.identity.pluginId <= 0) {
-            ERRLOG("plugin_id 解析失败: plugin_dir=%s plugin_db=%s", config.packageDir.c_str(),
+        if (!IsValidPluginKey(descriptor.identity.key)) {
+            ERRLOG("PluginKey 解析失败: plugin_dir=%s plugin_db=%s", config.packageDir.c_str(),
                    config.pluginDbPath.c_str());
             return false;
         }
-        info->pluginId = descriptor.identity.pluginId;
+        info->pluginId = descriptor.identity.key.id;
         info->instanceId = GenerateUuidV4();
-        info->routeKey = "host/" + std::to_string(info->pluginId);
+        info->routeKey = MakeRouteKey(descriptor.identity.key);
         info->pluginVersion = executor->PluginVersion();
         info->contractDigest = descriptor.contractDigest;
         info->capabilities = descriptor.capabilities;
 
         plugin::PluginRuntimeOptions runtimeOptions;
         runtimeOptions.instanceId = info->instanceId;
-        runtimeOptions.maxRunning = config.maxRunning == 0 ? static_cast<std::size_t>(executor->MaxConcurrency())
-                                                           : config.maxRunning;
-        runtimeOptions.maxQueued = config.maxQueued == 0 ? static_cast<std::size_t>(executor->MaxQueueDepth())
-                                                          : config.maxQueued;
+        runtimeOptions.maxRunning =
+            config.maxRunning == 0 ? static_cast<std::size_t>(executor->MaxConcurrency()) : config.maxRunning;
+        runtimeOptions.maxQueued =
+            config.maxQueued == 0 ? static_cast<std::size_t>(executor->MaxQueueDepth()) : config.maxQueued;
         runtimeOptions.maxPayloadBytes = executor->MaxPayloadBytes();
         runtime = std::make_unique<plugin::PluginRuntime>(std::move(executor), std::move(runtimeOptions));
         return true;

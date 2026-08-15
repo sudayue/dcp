@@ -12,11 +12,13 @@
 │       ├── models/<name>.yaml   # Model 实例配置
 │       └── hosts/<name>.yaml    # Host 实例配置
 ├── data/
-│   ├── plugin.db                # Schema v4 静态身份权威库
+│   ├── plugin.db                # Schema v5 静态身份权威库
 │   └── plugin_runtime.db        # Master/Standalone 单向运维投影
 ├── plugins/
-│   ├── models/{bin,installed}
-│   └── hosts/{bin,installed}
+│   ├── models/{bin,installed}   # Model Host runtime 容器
+│   ├── hosts/{bin,installed}    # Plugin Host runtime 容器
+│   ├── model/[<subtype>/]<id>/  # Model 逻辑包路径
+│   └── host/[<subtype>/]<id>/   # Host 逻辑包路径
 ├── run/                         # manual 模式 PID 文件
 ├── logs/
 └── systemd/
@@ -40,7 +42,7 @@ plugin:
 ```
 
 Shell 只根据类型和实例名定位这份 YAML，并将 `--config=<path>` 原样交给
-ModelHost/PluginHost。进程字段、插件名称、版本、`plugin_id`、动态库和 ABI
+ModelHost/PluginHost。进程字段、插件名称、版本、`PluginKey`、动态库和 ABI
 全部由 C++ 配置、包解析与 `PluginIdentityResolver` 负责；运行期不扫描端口，
 也不修改实例配置。
 
@@ -89,23 +91,25 @@ Model 与 Host 可以使用相同实例名。名称有歧义时必须显式传�
 
 日志不参与状态推导。
 
-## plugin.db Schema v4
+## plugin.db Schema v5
 
-v4 只有一张 `plugin` 表：
+v5 只有一张 `plugin` 表：
 
 ```text
-plugin_id
-plugin_type
+type
+subtype
+id
 name
 package_version
 enabled
 ```
 
-`plugin_id` 是外部兼容合同。迁移只支持明确版本链：
+主键为 `(type, subtype, id)`，route_key 和逻辑包路径都由完整 PluginKey 派生。迁移只支持明确版本链：
 
 ```text
-v2 -> v3 -> v4
-v3 -> v4
+v2 -> v3 -> v4 -> v5
+v3 -> v4 -> v5
+v4 -> v5
 ```
 
 手工预检：
@@ -118,7 +122,7 @@ python3 migrate-plugin-db.py \
 ```
 
 正式迁移在同目录临时副本上完成，校验后原子替换，并保存
-`plugin.db.v2.bak` 或 `plugin.db.v3.bak`。升级前必须停止所有 DCP 服务。
+`plugin.db.v2.bak`、`plugin.db.v3.bak` 或 `plugin.db.v4.bak`。升级前必须停止所有 DCP 服务。
 
 ## 安装和升级
 
@@ -138,5 +142,6 @@ python3 migrate-plugin-db.py \
 4. 实际迁移并保留源版本备份；
 5. 已有 `conf/dcp.yaml` 和实例配置不覆盖，新版本写为 `.new`。
 
-新安装直接获得 Schema v4。`plugin_runtime.db` 不随安装包创建，由
+新安装直接获得 Schema v5。当前协议迁移窗口内生产数据仍保持 subtype 为空且 id 全局唯一。
+`plugin_runtime.db` 不随安装包创建，由
 Master/Standalone 启动时生成。

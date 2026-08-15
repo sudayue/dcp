@@ -51,14 +51,14 @@ class PluginHostCliTest(unittest.TestCase):
         (self.plugin_directory / "plugin.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def write_database(self, enabled=1):
-        """写入 HostRegistry 所需的最小 v4 数据库。"""
+        """写入 PluginIdentityResolver 所需的最小 v5 数据库。"""
         with sqlite3.connect(self.database_path) as database:
             database.executescript(
                 "CREATE TABLE plugin("
-                "plugin_id INTEGER PRIMARY KEY,plugin_type TEXT,name TEXT,"
-                "package_version TEXT,enabled INTEGER);"
-                f"INSERT INTO plugin VALUES(1001,'host','demo_model','1.0',{enabled});"
-                "PRAGMA user_version=4;"
+                "type TEXT,subtype TEXT,id INTEGER,name TEXT,"
+                "package_version TEXT,enabled INTEGER,PRIMARY KEY(type,subtype,id));"
+                f"INSERT INTO plugin VALUES('host','',1001,'demo_model','1.0',{enabled});"
+                "PRAGMA user_version=5;"
             )
 
     @staticmethod

@@ -6,25 +6,16 @@
 #ifndef DCP_PLUGINS_CORE_PLUGIN_TYPES_H
 #define DCP_PLUGINS_CORE_PLUGIN_TYPES_H
 
-#include <cstdint>
 #include <string>
 #include <vector>
 
+#include "common/Plugin/PluginIdentity.h"
+
 namespace dcp::plugin {
 
-enum class PluginKind
-{
-    kModel,
-    kHost,
-};
-
-struct PluginIdentity
-{
-    std::int64_t pluginId = 0;
-    PluginKind kind = PluginKind::kModel;
-    std::string name;
-    std::string packageVersion;
-};
+using PluginKind = PluginType;
+using PluginKey = dcp::PluginKey;
+using PluginIdentity = dcp::PluginInfo;
 
 struct PluginDescriptor
 {

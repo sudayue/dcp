@@ -57,17 +57,17 @@ class ModelHostCliTest(unittest.TestCase):
             json.dump(model_info, model_file, ensure_ascii=False)
 
     def create_database(self, enabled=1, plugin_id=7):
-        """创建一条已知模型 plugin_id 记录。"""
+        """创建一条已知模型 PluginKey 记录。"""
         connection = sqlite3.connect(self.database_path)
         try:
             connection.executescript(
                 "CREATE TABLE plugin("
-                "plugin_id INTEGER PRIMARY KEY,plugin_type TEXT,name TEXT,"
-                "package_version TEXT,enabled INTEGER);"
-                "PRAGMA user_version=4;"
+                "type TEXT,subtype TEXT,id INTEGER,name TEXT,"
+                "package_version TEXT,enabled INTEGER,PRIMARY KEY(type,subtype,id));"
+                "PRAGMA user_version=5;"
             )
             connection.execute(
-                "INSERT INTO plugin VALUES(?,'model','known_model','1.5',?)",
+                "INSERT INTO plugin VALUES('model','',?,'known_model','1.5',?)",
                 (plugin_id, enabled),
             )
             connection.commit()

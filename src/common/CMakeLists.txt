@@ -1,6 +1,14 @@
 # common 负责沉淀跨模块共享能力，并按协议、配置、运行时支持与日志输出独立目标。
 # 共享 proto 暂时统一编译到 dcp_protocol，避免重复链接符号。
 
+link_libraries(dcp::warnings)
+
+# ========== dcp::plugin_identity — 跨进程 Plugin 逻辑身份与派生键 ==========
+
+add_library(dcp_plugin_identity STATIC Plugin/PluginIdentity.cpp)
+add_library(dcp::plugin_identity ALIAS dcp_plugin_identity)
+target_include_directories(dcp_plugin_identity PUBLIC ${PROJECT_SOURCE_DIR}/src)
+
 # ========== Proto 编译模板 ==========
 #
 # dcp_compile_proto: 为单个 .proto 文件生成 .pb.cc/.pb.h 并设置变量供后续引用。
@@ -8,7 +16,6 @@
 # 用法: dcp_compile_proto(<name> <proto_file>)
 #   生成变量: DCP_<name>_PROTO_SRCS, DCP_<name>_PROTO_HDRS
 #
-link_libraries(dcp::warnings)
 
 macro(dcp_compile_proto _name _proto_file)
     set(_srcs "${CMAKE_CURRENT_BINARY_DIR}/${_name}.pb.cc")

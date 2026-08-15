@@ -26,10 +26,8 @@ class FakeExecutor final : public PluginExecutor
 public:
     FakeExecutor()
     {
-        m_descriptor.identity.pluginId = 42;
-        m_descriptor.identity.kind = PluginKind::kModel;
+        m_descriptor.identity.key = {PluginKind::kModel, "", 42};
         m_descriptor.identity.name = "fake_model";
-        m_descriptor.identity.packageVersion = "1.0";
         m_descriptor.contractDigest = "sha256:abc123";
         m_descriptor.capabilities = {"FAKE_ALGO"};
     }
@@ -154,8 +152,7 @@ dcp::plugin::v1::GetExecutionRequest MakeGetRequest(const std::string& jobId)
     return request;
 }
 
-bool WaitForState(PluginRuntime& runtime, const std::string& jobId,
-                  dcp::plugin::v1::ExecutionState expected)
+bool WaitForState(PluginRuntime& runtime, const std::string& jobId, dcp::plugin::v1::ExecutionState expected)
 {
     for (int attempt = 0; attempt < 200; ++attempt) {
         const auto request = MakeGetRequest(jobId);

@@ -57,10 +57,8 @@ bool HasOption(int argc, char* argv[], int firstOption, std::string_view option)
 
 bool IsKnownOption(std::string_view argument)
 {
-    return argument == "--verify" || argument == "--help" ||
-           argument.rfind("--config=", 0) == 0 ||
-           argument.rfind("--plugin_db=", 0) == 0 ||
-           argument.rfind("--advertise=", 0) == 0 ||
+    return argument == "--verify" || argument == "--help" || argument.rfind("--config=", 0) == 0 ||
+           argument.rfind("--plugin_db=", 0) == 0 || argument.rfind("--advertise=", 0) == 0 ||
            argument.rfind("--worker_endpoint=", 0) == 0;
 }
 
@@ -112,10 +110,11 @@ int RunVerify(const dcp::PluginProcessConfig& processConfig)
         return 1;
     }
 
-    const std::int64_t pluginId = executor->Descriptor().identity.pluginId;
+    const auto& pluginKey = executor->Descriptor().identity.key;
+    const std::int64_t pluginId = pluginKey.id;
     fprintf(stdout, "plugin_dir=%s\n", processConfig.packageDir.c_str());
     fprintf(stdout, "plugin_id=%lld\n", static_cast<long long>(pluginId));
-    fprintf(stdout, "route_key=host/%lld\n", static_cast<long long>(pluginId));
+    fprintf(stdout, "route_key=%s\n", dcp::MakeRouteKey(pluginKey).c_str());
     fflush(stdout);
     return 0;
 }
@@ -133,9 +132,7 @@ int main(int argc, char* argv[])
     }
 
     // 旧位置参数只作为一个发布周期的兼容入口；新部署统一传实例 YAML。
-    const int firstOption = legacyMode
-                                ? (argc > 4 && !StartsWithOption(argv[4]) ? 5 : 4)
-                                : 1;
+    const int firstOption = legacyMode ? (argc > 4 && !StartsWithOption(argv[4]) ? 5 : 4) : 1;
     if (HasOption(argc, argv, firstOption, "--help")) {
         PrintUsage(program);
         return 0;

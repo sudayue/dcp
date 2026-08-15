@@ -16,6 +16,7 @@ target_compile_features(dcp_plugin_runtime PUBLIC cxx_std_17)
 target_link_libraries(dcp_plugin_runtime
     PUBLIC
         dcp::log
+        dcp::plugin_identity
         dcp::protocol
         protobuf::libprotobuf
     PRIVATE

@@ -49,7 +49,7 @@ int(const char* input, char** output);
 两类宿主都使用：
 
 1. `PluginProcessConfig` 合并共享 YAML 与实例配置；
-2. `PluginIdentityResolver` 从 Schema v4 `plugin.db` 解析静态身份；
+2. `PluginIdentityResolver` 从 Schema v5 `plugin.db` 解析 `PluginKey` 静态身份；
 3. Executor 校验并加载包；
 4. `PluginRuntime` 提供统一 RPC、并发和队列边界；
 5. `RegistrationSession` 主动注册、续租、重注册和注销。

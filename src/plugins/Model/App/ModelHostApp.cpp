@@ -67,15 +67,15 @@ struct ModelHostApp::Impl
         }
 
         const auto& descriptor = executor->Descriptor();
-        if (descriptor.identity.pluginId <= 0) {
-            ERRLOG("plugin_id 解析失败: model_dir=%s plugin_db=%s", config.packageDir.c_str(),
+        if (!IsValidPluginKey(descriptor.identity.key)) {
+            ERRLOG("PluginKey 解析失败: model_dir=%s plugin_db=%s", config.packageDir.c_str(),
                    config.pluginDbPath.c_str());
             return false;
         }
 
-        info->pluginId = descriptor.identity.pluginId;
+        info->pluginId = descriptor.identity.key.id;
         info->instanceId = GenerateUuidV4();
-        info->routeKey = "model/" + std::to_string(info->pluginId);
+        info->routeKey = MakeRouteKey(descriptor.identity.key);
         info->runtimeVersion = executor->RuntimeVersion();
         info->contractDigest = descriptor.contractDigest;
         info->modelInfoJson = descriptor.modelInfoJson;

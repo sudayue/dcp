@@ -27,7 +27,7 @@ enum class IdentityResolveStatus
 struct IdentityResolveResult
 {
     IdentityResolveStatus status = IdentityResolveStatus::kDatabaseError;
-    std::optional<PluginIdentity> identity;
+    std::optional<PluginInfo> identity;
     std::string message;
 };
 
@@ -41,7 +41,7 @@ struct IdentityVersionsResult
 /**
  * @brief 从 plugin.db 只读解析插件稳定身份
  *
- * 查询条件：type + name + version → plugin_id / enabled。
+ * 查询条件：type + name + version → PluginKey / enabled。
  * 不缓存运行状态，不写数据库。
  */
 class PluginIdentityResolver
@@ -56,8 +56,7 @@ public:
      * @param packageVersion 插件包版本
      * @return 包含状态、身份和错误信息的解析结果
      */
-    IdentityResolveResult Resolve(PluginKind kind, std::string_view name,
-                                  std::string_view packageVersion) const;
+    IdentityResolveResult Resolve(PluginKind kind, std::string_view name, std::string_view packageVersion) const;
 
     /** @brief 查询同类型同名插件的已登记版本，用于身份差异诊断 */
     IdentityVersionsResult ListVersions(PluginKind kind, std::string_view name) const;

@@ -142,8 +142,7 @@ bool ParseHostPackage(const fs::path& packageDir, HostPackageData& data, std::st
     if (root["max_payload_bytes"]) {
         data.maxPayloadBytes = root["max_payload_bytes"].as<std::size_t>();
     }
-    if (data.maxConcurrency <= 0 || data.maxQueueDepth <= 0 || data.maxPayloadBytes == 0 ||
-        data.maxResultSizeMb <= 0) {
+    if (data.maxConcurrency <= 0 || data.maxQueueDepth <= 0 || data.maxPayloadBytes == 0 || data.maxResultSizeMb <= 0) {
         error = "插件执行资源限制必须大于 0";
         return false;
     }
@@ -179,9 +178,9 @@ bool ParseHostPackage(const fs::path& packageDir, HostPackageData& data, std::st
     return true;
 }
 
-std::string ComputeContractDigest(const HostPackageData& data, std::int64_t pluginId)
+std::string ComputeContractDigest(const HostPackageData& data, const PluginKey& pluginKey)
 {
-    const std::string routeKey = "host/" + std::to_string(pluginId);
+    const std::string routeKey = IsValidPluginKey(pluginKey) ? MakeRouteKey(pluginKey) : "";
     std::string canonical;
     canonical.append(data.pluginVersion);
     canonical.push_back('|');
@@ -245,14 +244,13 @@ std::unique_ptr<HostExecutor> HostExecutor::Load(const fs::path& packageDir, Plu
     }
 
     PluginIdentity identity;
-    identity.kind = PluginKind::kHost;
+    identity.key.type = PluginKind::kHost;
     identity.name = packageData.pluginName;
-    identity.packageVersion = packageData.pluginVersion;
     if (identities != nullptr) {
         const IdentityResolveResult identityResult =
             identities->Resolve(PluginKind::kHost, packageData.pluginName, packageData.pluginVersion);
         if (identityResult.status != IdentityResolveStatus::kFound || !identityResult.identity.has_value()) {
-            error = "Host plugin_id 解析失败: " + identityResult.message;
+            error = "Host PluginKey 解析失败: " + identityResult.message;
             return nullptr;
         }
         identity = *identityResult.identity;
@@ -342,11 +340,11 @@ std::unique_ptr<HostExecutor> HostExecutor::Load(const fs::path& packageDir, Plu
     impl->packageData = std::move(packageData);
 
     impl->descriptor.identity = identity;
-    impl->descriptor.contractDigest = ComputeContractDigest(impl->packageData, identity.pluginId);
+    impl->descriptor.contractDigest = ComputeContractDigest(impl->packageData, identity.key);
     impl->descriptor.capabilities = impl->packageData.algorithms;
 
     INFOLOG("Host 插件加载完成: name=%s plugin_id=%lld capabilities=%zu", impl->packageData.pluginName.c_str(),
-            static_cast<long long>(identity.pluginId), impl->packageData.algorithms.size());
+            static_cast<long long>(identity.key.id), impl->packageData.algorithms.size());
 
     return std::unique_ptr<HostExecutor>(new HostExecutor(std::move(impl)));
 }
@@ -394,17 +392,15 @@ PluginExecuteResult HostExecutor::Execute(std::string_view payloadJson)
         executionResult.code = returnCode;
     }
 
-    const std::size_t maxResultBytes =
-        static_cast<std::size_t>(m_impl->packageData.maxResultSizeMb) * 1024 * 1024;
+    const std::size_t maxResultBytes = static_cast<std::size_t>(m_impl->packageData.maxResultSizeMb) * 1024 * 1024;
     if (executionResult.result.size() > maxResultBytes) {
         result.errorMessage = "插件结果超过大小限制";
         return result;
     }
 
     if (executionResult.code != 0) {
-        result.errorMessage = executionResult.message.empty()
-                                  ? "插件返回错误码 " + std::to_string(executionResult.code)
-                                  : executionResult.message;
+        result.errorMessage = executionResult.message.empty() ? "插件返回错误码 " + std::to_string(executionResult.code)
+                                                              : executionResult.message;
         return result;
     }
 

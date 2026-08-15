@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""plugin.db Schema v4 生成与迁移合同测试。"""
+"""plugin.db Schema v5 生成与迁移合同测试。"""
 
 import pathlib
 import sqlite3
@@ -154,9 +154,32 @@ def create_v2_database(path, conflict_id=False):
             )
 
 
-class PluginDatabaseV4Test(unittest.TestCase):
+def create_v4_database(path, rows=None):
+    rows = rows or [
+        (7, "model", "baseline_model", "1.5", 1),
+        (1001, "host", "demo_model", "1.0", 1),
+    ]
+    with sqlite3.connect(path) as database:
+        database.executescript(
+            """
+            CREATE TABLE plugin(
+                plugin_id INTEGER PRIMARY KEY CHECK(plugin_id > 0),
+                plugin_type TEXT NOT NULL CHECK(plugin_type IN ('model','host')),
+                name TEXT NOT NULL CHECK(length(name) > 0 AND name = trim(name)),
+                package_version TEXT NOT NULL
+                    CHECK(length(package_version) > 0 AND package_version = trim(package_version)),
+                enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+                UNIQUE(plugin_type,name,package_version)
+            );
+            PRAGMA user_version=4;
+            """
+        )
+        database.executemany("INSERT INTO plugin VALUES(?,?,?,?,?)", rows)
+
+
+class PluginDatabaseV5Test(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix="plugin_db_v4_")
+        self.temporary = tempfile.TemporaryDirectory(prefix="plugin_db_v5_")
         self.addCleanup(self.temporary.cleanup)
         self.root = pathlib.Path(self.temporary.name)
 
@@ -167,7 +190,7 @@ class PluginDatabaseV4Test(unittest.TestCase):
 
         with sqlite3.connect(database_path) as database:
             self.assertEqual(
-                4, database.execute("PRAGMA user_version").fetchone()[0]
+                5, database.execute("PRAGMA user_version").fetchone()[0]
             )
             tables = {
                 row[0]
@@ -183,8 +206,9 @@ class PluginDatabaseV4Test(unittest.TestCase):
             )
             self.assertEqual(
                 (
-                    "plugin_id",
-                    "plugin_type",
+                    "type",
+                    "subtype",
+                    "id",
                     "name",
                     "package_version",
                     "enabled",
@@ -199,27 +223,94 @@ class PluginDatabaseV4Test(unittest.TestCase):
             model_ids = [
                 row[0]
                 for row in database.execute(
-                    "SELECT plugin_id FROM plugin "
-                    "WHERE plugin_type='model' ORDER BY plugin_id"
+                    "SELECT id FROM plugin "
+                    "WHERE type='model' ORDER BY id"
                 )
             ]
             self.assertEqual(list(range(1, 14)), model_ids)
             host = database.execute(
-                "SELECT plugin_id,name,package_version,enabled "
-                "FROM plugin WHERE plugin_type='host'"
+                "SELECT id,name,package_version,enabled "
+                "FROM plugin WHERE type='host'"
             ).fetchall()
             self.assertEqual([(1001, "demo_model", "1.0", 1)], host)
             self.assertEqual(
                 "ok", database.execute("PRAGMA integrity_check").fetchone()[0]
             )
 
+    def test_schema_accepts_composite_keys_and_rejects_invalid_subtypes(self):
+        database_path = self.root / "plugin.db"
+        self.assertEqual(0, run_generator(database_path).returncode)
+        with sqlite3.connect(database_path) as database:
+            database.execute(
+                "INSERT INTO plugin(type,subtype,id,name,package_version,enabled) "
+                "VALUES('model','acoustic',12,'acoustic-12','2.0',1)"
+            )
+            database.execute(
+                "INSERT INTO plugin(type,subtype,id,name,package_version,enabled) "
+                "VALUES('model','route',12,'route-12','2.0',1)"
+            )
+            for subtype in (
+                "Acoustic",
+                "_acoustic",
+                "-acoustic",
+                "acoustic/path",
+                "acoustic.path",
+                "acoustic%2fpath",
+                "声场",
+                "a" * 65,
+            ):
+                with self.assertRaises(sqlite3.IntegrityError, msg=subtype):
+                    database.execute(
+                        "INSERT INTO plugin(type,subtype,id,name,package_version,enabled) "
+                        "VALUES('model',?,?,?, '2.0',1)",
+                        (subtype, 10000 + len(subtype), f"invalid-{len(subtype)}"),
+                    )
+
+    def test_v4_to_v5_maps_existing_identity_to_empty_subtype(self):
+        database_path = self.root / "plugin.db"
+        rows = [
+            (7, "model", "known_model", "1.5", 1),
+            (100, "model", "site-model", "9.0", 0),
+            (1001, "host", "demo_model", "1.0", 1),
+        ]
+        create_v4_database(database_path, rows)
+
+        result = run_migrator(database_path)
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue(pathlib.Path(f"{database_path}.v4.bak").is_file())
+        with sqlite3.connect(database_path) as database:
+            self.assertEqual(5, database.execute("PRAGMA user_version").fetchone()[0])
+            self.assertEqual(
+                [(plugin_type, "", plugin_id, name, version, enabled)
+                 for plugin_id, plugin_type, name, version, enabled in rows],
+                database.execute(
+                    "SELECT type,subtype,id,name,package_version,enabled "
+                    "FROM plugin ORDER BY id"
+                ).fetchall(),
+            )
+
+    def test_migrator_keeps_composite_identity_feature_disabled(self):
+        database_path = self.root / "plugin.db"
+        self.assertEqual(0, run_generator(database_path).returncode)
+        with sqlite3.connect(database_path) as database:
+            database.execute(
+                "INSERT INTO plugin(type,subtype,id,name,package_version,enabled) "
+                "VALUES('model','acoustic',12,'acoustic-12','2.0',1)"
+            )
+
+        result = run_migrator(database_path, "--require-current")
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("R01 生产库", result.stderr)
+
     def test_generator_rejects_extra_or_legacy_tables(self):
         broken_schema = self.root / "broken.sql"
         broken_schema.write_text(
             SCHEMA.read_text(encoding="utf-8").replace(
-                "PRAGMA user_version = 4;",
+                "PRAGMA user_version = 5;",
                 "CREATE TABLE model_info(plugin_id INTEGER);"
-                "PRAGMA user_version = 4;",
+                "PRAGMA user_version = 5;",
             ),
             encoding="utf-8",
         )
@@ -243,7 +334,7 @@ class PluginDatabaseV4Test(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertEqual(b"sentinel", output.read_bytes())
 
-    def test_v3_to_v4_preserves_all_identity_values_and_ids(self):
+    def test_v3_to_v5_preserves_all_identity_values_and_ids(self):
         database_path = self.root / "plugin.db"
         rows = [
             (7, "model", "known_model", "1.5", 1),
@@ -258,11 +349,11 @@ class PluginDatabaseV4Test(unittest.TestCase):
 
         with sqlite3.connect(database_path) as database:
             self.assertEqual(
-                4, database.execute("PRAGMA user_version").fetchone()[0]
+                5, database.execute("PRAGMA user_version").fetchone()[0]
             )
             actual = database.execute(
-                "SELECT plugin_id,plugin_type,name,package_version,enabled "
-                "FROM plugin ORDER BY plugin_id"
+                "SELECT id,type,name,package_version,enabled "
+                "FROM plugin ORDER BY id"
             ).fetchall()
             self.assertEqual(rows, actual)
             self.assertEqual({"plugin"}, {
@@ -272,7 +363,7 @@ class PluginDatabaseV4Test(unittest.TestCase):
                 )
             })
 
-    def test_v3_to_v4_preserves_disabled_demo_host(self):
+    def test_v3_to_v5_preserves_disabled_demo_host(self):
         database_path = self.root / "plugin.db"
         rows = [
             (7, "model", "known_model", "1.5", 1),
@@ -286,12 +377,12 @@ class PluginDatabaseV4Test(unittest.TestCase):
             self.assertEqual(
                 (1001, "host", "demo_model", "1.0", 0),
                 database.execute(
-                    "SELECT plugin_id,plugin_type,name,package_version,enabled "
-                    "FROM plugin WHERE plugin_id=1001"
+                    "SELECT id,type,name,package_version,enabled "
+                    "FROM plugin WHERE id=1001"
                 ).fetchone(),
             )
 
-    def test_v2_to_v4_runs_explicit_chain_and_preserves_site_record(self):
+    def test_v2_to_v5_runs_explicit_chain_and_preserves_site_record(self):
         database_path = self.root / "plugin.db"
         create_v2_database(database_path)
 
@@ -309,15 +400,15 @@ class PluginDatabaseV4Test(unittest.TestCase):
             self.assertEqual(
                 (100, "model", "site-model", "9.0", 0),
                 database.execute(
-                    "SELECT plugin_id,plugin_type,name,package_version,enabled "
-                    "FROM plugin WHERE plugin_id=100"
+                    "SELECT id,type,name,package_version,enabled "
+                    "FROM plugin WHERE id=100"
                 ).fetchone(),
             )
             self.assertEqual(
                 (1001, "host", "demo_model", "1.0", 1),
                 database.execute(
-                    "SELECT plugin_id,plugin_type,name,package_version,enabled "
-                    "FROM plugin WHERE plugin_id=1001"
+                    "SELECT id,type,name,package_version,enabled "
+                    "FROM plugin WHERE id=1001"
                 ).fetchone(),
             )
 
@@ -336,7 +427,7 @@ class PluginDatabaseV4Test(unittest.TestCase):
             )
         self.assertFalse(pathlib.Path(f"{database_path}.v2.bak").exists())
 
-    def test_v4_constraint_failure_leaves_v3_source_unchanged(self):
+    def test_v5_constraint_failure_leaves_v3_source_unchanged(self):
         database_path = self.root / "plugin.db"
         create_v3_database(
             database_path,
@@ -363,14 +454,14 @@ class PluginDatabaseV4Test(unittest.TestCase):
 
         self.assertNotEqual(0, result.returncode)
         self.assertIn("user_version=3", result.stderr)
-        self.assertIn("期望 4", result.stderr)
+        self.assertIn("期望 5", result.stderr)
         self.assertNotIn("表集合", result.stderr)
         with sqlite3.connect(database_path) as database:
             self.assertEqual(
                 3, database.execute("PRAGMA user_version").fetchone()[0]
             )
 
-    def test_require_current_accepts_strict_v4_database(self):
+    def test_require_current_accepts_strict_v5_database(self):
         database_path = self.root / "plugin.db"
         self.assertEqual(0, run_generator(database_path).returncode)
 
@@ -379,33 +470,70 @@ class PluginDatabaseV4Test(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("严格校验通过", result.stdout)
 
-    def test_current_v4_is_validated_without_backup(self):
+    def test_current_v5_is_validated_without_backup(self):
         database_path = self.root / "plugin.db"
         self.assertEqual(0, run_generator(database_path).returncode)
         result = run_migrator(database_path)
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn("已是 Schema v4", result.stdout)
-        self.assertFalse(pathlib.Path(f"{database_path}.v4.bak").exists())
+        self.assertIn("已是 Schema v5", result.stdout)
+        self.assertFalse(pathlib.Path(f"{database_path}.v5.bak").exists())
 
-    def test_current_v4_without_required_constraints_is_rejected(self):
+    def test_current_v5_without_required_constraints_is_rejected(self):
         database_path = self.root / "plugin.db"
         with sqlite3.connect(database_path) as database:
             database.executescript(
                 """
                 CREATE TABLE plugin(
-                    plugin_id INTEGER PRIMARY KEY,
-                    plugin_type TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    subtype TEXT NOT NULL DEFAULT '',
+                    id INTEGER NOT NULL,
                     name TEXT NOT NULL,
                     package_version TEXT NOT NULL,
-                    enabled INTEGER NOT NULL
+                    enabled INTEGER NOT NULL,
+                    PRIMARY KEY(type, subtype, id)
                 );
                 INSERT INTO plugin VALUES(
-                    1001, 'host', 'demo_model', '1.0', 1
+                    'host', '', 1001, 'demo_model', '1.0', 1
                 );
-                PRAGMA user_version=4;
+                PRAGMA user_version=5;
                 """
             )
         result = run_migrator(database_path)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("约束未生效", result.stderr)
+
+    def test_current_v5_without_static_identity_unique_is_rejected(self):
+        database_path = self.root / "plugin.db"
+        with sqlite3.connect(database_path) as database:
+            database.executescript(
+                """
+                CREATE TABLE plugin(
+                    type TEXT NOT NULL CHECK(type IN ('model','host')),
+                    subtype TEXT NOT NULL DEFAULT '' CHECK(
+                        subtype='' OR (
+                            length(subtype) BETWEEN 1 AND 64
+                            AND substr(subtype,1,1) GLOB '[a-z0-9]'
+                            AND subtype NOT GLOB '*[^a-z0-9_-]*'
+                        )
+                    ),
+                    id INTEGER NOT NULL CHECK(id > 0),
+                    name TEXT NOT NULL CHECK(length(name)>0 AND name=trim(name)),
+                    package_version TEXT NOT NULL CHECK(
+                        length(package_version)>0
+                        AND package_version=trim(package_version)
+                    ),
+                    enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+                    PRIMARY KEY(type,subtype,id)
+                );
+                INSERT INTO plugin VALUES(
+                    'host', '', 1001, 'demo_model', '1.0', 1
+                );
+                PRAGMA user_version=5;
+                """
+            )
+
+        result = run_migrator(database_path)
+
         self.assertNotEqual(0, result.returncode)
         self.assertIn("约束未生效", result.stderr)
 

@@ -41,10 +41,17 @@ dcp_add_gtest(dcp_common_endpoint_test
     LIBS dcp::net
 )
 
+dcp_add_gtest(dcp_common_plugin_identity_test
+    SOURCES unit/PluginIdentityTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src
+    LIBS dcp::plugin_identity
+)
+
 message(STATUS "Common module tests configured:")
 message(STATUS "  - dcp_common_protocol_validation_test (unit)")
 message(STATUS "  - dcp_common_operation_status_test (unit)")
 message(STATUS "  - dcp_common_plugin_descriptor_test (unit)")
 message(STATUS "  - dcp_common_yaml_reader_test (unit)")
 message(STATUS "  - dcp_common_endpoint_test (unit)")
+message(STATUS "  - dcp_common_plugin_identity_test (unit)")
 message(STATUS "  - dcp_common_protocol_v12_contract_test (unit)")

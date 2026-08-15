@@ -169,7 +169,7 @@ package_scripts() {
     echo "  migrate-plugin-db.py"
     mkdir -p "${STAGE_DIR}/migrations"
     local migration
-    for migration in 002_to_003.sql 003_to_004.sql; do
+    for migration in 002_to_003.sql 003_to_004.sql 004_to_005.sql; do
         require_file "${ROOT_DIR}/resources/db/migrations/${migration}" "plugin.db 迁移 ${migration}"
         cp "${ROOT_DIR}/resources/db/migrations/${migration}" "${STAGE_DIR}/migrations/"
         echo "  migrations/${migration}"

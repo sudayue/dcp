@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""由受审 SQL 生成 DCP plugin.db Schema v4。"""
+"""由受审 SQL 生成并严格校验 DCP plugin.db Schema v5。"""
 
 import argparse
 import os
@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 
-EXPECTED_USER_VERSION = 4
+EXPECTED_USER_VERSION = 5
 EXPECTED_MODEL_COUNT = 13
 EXPECTED_HOST_COUNT = 1
 
@@ -18,7 +18,7 @@ class DatabaseError(RuntimeError):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="生成并校验 DCP plugin.db Schema v4")
+    parser = argparse.ArgumentParser(description="生成并校验 DCP plugin.db Schema v5")
     parser.add_argument("--schema", required=True, help="plugin_schema.sql 路径")
     parser.add_argument("--data", required=True, help="plugin_data.sql 路径")
     parser.add_argument("--output", required=True, help="输出 plugin.db 路径")
@@ -49,7 +49,7 @@ def expect_constraint_failure(connection, sql, parameters=()):
             connection.execute(sql, parameters)
         except sqlite3.IntegrityError:
             return
-        raise DatabaseError(f"Schema v4 约束未生效: {sql}")
+        raise DatabaseError(f"Schema v5 约束未生效: {sql}")
     finally:
         connection.execute("ROLLBACK TO validate_constraint")
         connection.execute("RELEASE validate_constraint")
@@ -57,38 +57,56 @@ def expect_constraint_failure(connection, sql, parameters=()):
 
 def validate_constraints(connection):
     next_id = connection.execute(
-        "SELECT COALESCE(MAX(plugin_id), 0) + 1000000 FROM plugin"
+        "SELECT COALESCE(MAX(id), 0) + 1000000 FROM plugin"
     ).fetchone()[0]
     insert = (
-        "INSERT INTO plugin"
-        "(plugin_id,plugin_type,name,package_version,enabled) "
-        "VALUES(?,?,?,?,?)"
+        "INSERT INTO plugin(type,subtype,id,name,package_version,enabled) "
+        "VALUES(?,?,?,?,?,?)"
     )
     invalid_rows = (
-        (0, "model", "constraint-zero-id", "1.0", 1),
-        (next_id, "other", "constraint-type", "1.0", 1),
-        (next_id + 1, "model", " padded-name ", "1.0", 1),
-        (next_id + 2, "model", "constraint-version", " 1.0 ", 1),
-        (next_id + 3, "model", "constraint-enabled", "1.0", 2),
+        ("model", "", 0, "constraint-zero-id", "1.0", 1),
+        ("other", "", next_id, "constraint-type", "1.0", 1),
+        ("model", "Upper", next_id + 1, "constraint-subtype", "1.0", 1),
+        ("model", "_leading", next_id + 2, "constraint-leading", "1.0", 1),
+        ("model", "a/b", next_id + 3, "constraint-slash", "1.0", 1),
+        ("model", "a" * 65, next_id + 4, "constraint-length", "1.0", 1),
+        ("model", "", next_id + 5, " padded-name ", "1.0", 1),
+        ("model", "", next_id + 6, "constraint-version", " 1.0 ", 1),
+        ("model", "", next_id + 7, "constraint-enabled", "1.0", 2),
     )
     for row in invalid_rows:
         expect_constraint_failure(connection, insert, row)
+
+    connection.execute("SAVEPOINT validate_composite_key")
+    try:
+        connection.execute(
+            insert,
+            ("model", "acoustic", next_id + 10, "constraint-acoustic", "1.0", 1),
+        )
+        connection.execute(
+            insert,
+            ("model", "route", next_id + 10, "constraint-route", "1.0", 1),
+        )
+        expect_constraint_failure(
+            connection,
+            insert,
+            ("model", "acoustic", next_id + 10, "constraint-duplicate", "1.0", 1),
+        )
+    finally:
+        connection.execute("ROLLBACK TO validate_composite_key")
+        connection.execute("RELEASE validate_composite_key")
 
     connection.execute("SAVEPOINT validate_unique")
     try:
         connection.execute(
             insert,
-            (next_id + 10, "model", "constraint-unique", "1.0", 1),
+            ("model", "", next_id + 20, "constraint-unique", "1.0", 1),
         )
-        try:
-            connection.execute(
-                insert,
-                (next_id + 11, "model", "constraint-unique", "1.0", 0),
-            )
-        except sqlite3.IntegrityError:
-            pass
-        else:
-            raise DatabaseError("Schema v4 静态身份 UNIQUE 约束未生效")
+        expect_constraint_failure(
+            connection,
+            insert,
+            ("model", "route", next_id + 21, "constraint-unique", "1.0", 0),
+        )
     finally:
         connection.execute("ROLLBACK TO validate_unique")
         connection.execute("RELEASE validate_unique")
@@ -105,8 +123,9 @@ def validate_schema(connection):
         for row in connection.execute("PRAGMA table_info(plugin)")
     )
     expected_info = (
-        ("plugin_id", "INTEGER", 0, None, 1),
-        ("plugin_type", "TEXT", 1, None, 0),
+        ("type", "TEXT", 1, None, 1),
+        ("subtype", "TEXT", 1, "''", 2),
+        ("id", "INTEGER", 1, None, 3),
         ("name", "TEXT", 1, None, 0),
         ("package_version", "TEXT", 1, None, 0),
         ("enabled", "INTEGER", 1, None, 0),
@@ -131,21 +150,22 @@ def validate_schema(connection):
 
     invalid = connection.execute(
         "SELECT COUNT(*) FROM plugin "
-        "WHERE plugin_id <= 0 "
-        "OR plugin_type NOT IN ('model', 'host') "
+        "WHERE id <= 0 OR type NOT IN ('model', 'host') "
+        "OR (subtype <> '' AND (length(subtype) NOT BETWEEN 1 AND 64 "
+        "OR substr(subtype, 1, 1) NOT GLOB '[a-z0-9]' "
+        "OR subtype GLOB '*[^a-z0-9_-]*')) "
         "OR enabled NOT IN (0, 1) "
         "OR length(name) = 0 OR name <> trim(name) "
         "OR length(package_version) = 0 "
         "OR package_version <> trim(package_version)"
     ).fetchone()[0]
     if invalid:
-        raise DatabaseError(f"存在 {invalid} 条不符合 v4 合同的身份记录")
+        raise DatabaseError(f"存在 {invalid} 条不符合 v5 合同的身份记录")
 
     duplicates = connection.execute(
         "SELECT COUNT(*) FROM ("
-        "SELECT plugin_type, name, package_version "
-        "FROM plugin GROUP BY plugin_type, name, package_version "
-        "HAVING COUNT(*) > 1)"
+        "SELECT type, name, package_version FROM plugin "
+        "GROUP BY type, name, package_version HAVING COUNT(*) > 1)"
     ).fetchone()[0]
     if duplicates:
         raise DatabaseError(f"存在 {duplicates} 组重复静态身份")
@@ -155,7 +175,7 @@ def validate_schema(connection):
 
 def validate_baseline(connection):
     model_count = connection.execute(
-        "SELECT COUNT(*) FROM plugin WHERE plugin_type='model'"
+        "SELECT COUNT(*) FROM plugin WHERE type='model'"
     ).fetchone()[0]
     if model_count != EXPECTED_MODEL_COUNT:
         raise DatabaseError(
@@ -165,22 +185,30 @@ def validate_baseline(connection):
     model_ids = [
         row[0]
         for row in connection.execute(
-            "SELECT plugin_id FROM plugin "
-            "WHERE plugin_type='model' ORDER BY plugin_id"
+            "SELECT id FROM plugin WHERE type='model' ORDER BY id"
         )
     ]
     expected_ids = list(range(1, EXPECTED_MODEL_COUNT + 1))
     if model_ids != expected_ids:
-        raise DatabaseError(f"Model plugin_id 为 {model_ids}，期望 {expected_ids}")
+        raise DatabaseError(f"Model id 为 {model_ids}，期望 {expected_ids}")
 
     host_rows = connection.execute(
-        "SELECT plugin_id, name, package_version, enabled "
-        "FROM plugin WHERE plugin_type='host'"
+        "SELECT id, name, package_version, enabled "
+        "FROM plugin WHERE type='host'"
     ).fetchall()
     if host_rows != [(1001, "demo_model", "1.0", 1)]:
         raise DatabaseError(
             "Host 基线必须且只能为 (1001, demo_model, 1.0, enabled)"
         )
+
+    nonempty_subtypes = connection.execute(
+        "SELECT COUNT(*) FROM plugin WHERE subtype <> ''"
+    ).fetchone()[0]
+    duplicate_ids = connection.execute(
+        "SELECT COUNT(*) FROM (SELECT id FROM plugin GROUP BY id HAVING COUNT(*) > 1)"
+    ).fetchone()[0]
+    if nonempty_subtypes or duplicate_ids:
+        raise DatabaseError("R01 生产基线必须保持 subtype 为空且 id 全局唯一")
 
 
 def validate_database(path):
@@ -223,7 +251,7 @@ def generate(schema_path, data_path, output_path):
     os.makedirs(output_directory, exist_ok=True)
 
     descriptor, temporary_path = tempfile.mkstemp(
-        prefix=".plugin_db_v4_", suffix=".tmp", dir=output_directory
+        prefix=".plugin_db_v5_", suffix=".tmp", dir=output_directory
     )
     os.close(descriptor)
     try:
@@ -246,7 +274,7 @@ def main():
         return 1
 
     print(
-        f"plugin.db Schema v4 生成成功: {args.output}，"
+        f"plugin.db Schema v5 生成成功: {args.output}，"
         f"Model 数量 {EXPECTED_MODEL_COUNT}，Host 数量 {EXPECTED_HOST_COUNT}"
     )
     return 0

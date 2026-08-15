@@ -11,7 +11,7 @@ dcp_add_gtest(dcp_plugin_identity_resolver_test
     SOURCES unit/PluginIdentityResolverTest.cpp
             ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
-    LIBS SQLite::SQLite3
+    LIBS dcp::plugin_identity SQLite::SQLite3
 )
 
 dcp_add_gtest(dcp_model_executor_test
@@ -20,7 +20,7 @@ dcp_add_gtest(dcp_model_executor_test
             ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/common
-    LIBS dcp::log nlohmann_json::nlohmann_json OpenSSL::Crypto SQLite::SQLite3 dl pthread
+    LIBS dcp::log dcp::plugin_identity nlohmann_json::nlohmann_json OpenSSL::Crypto SQLite::SQLite3 dl pthread
 )
 add_dependencies(dcp_model_executor_test dcp_test_algo)
 target_compile_definitions(dcp_model_executor_test PRIVATE
@@ -33,7 +33,7 @@ dcp_add_gtest(dcp_host_executor_test
             ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/common
-    LIBS dcp::log dcp::yaml_cpp OpenSSL::Crypto SQLite::SQLite3 dl pthread
+    LIBS dcp::log dcp::plugin_identity dcp::yaml_cpp OpenSSL::Crypto SQLite::SQLite3 dl pthread
 )
 add_dependencies(dcp_host_executor_test dcp_demo_model_plugin)
 target_compile_definitions(dcp_host_executor_test PRIVATE
@@ -56,7 +56,7 @@ dcp_add_gtest(dcp_plugin_process_config_test
 dcp_add_gtest(dcp_plugins_core_types_test
     SOURCES unit/PluginTypesTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
-    LIBS
+    LIBS dcp::plugin_identity
 )
 
 dcp_add_gtest(dcp_model_host_app_test

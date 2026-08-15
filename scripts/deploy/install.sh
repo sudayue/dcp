@@ -193,7 +193,7 @@ validate_plugin_database_source() {
     python3 "${migrator_path}" \
         --database "${source_path}" \
         --migrations "${migration_directory}" \
-        --require-current || die "发布包 plugin.db Schema v4 校验失败"
+        --require-current || die "发布包 plugin.db Schema v5 校验失败"
 }
 
 # 安装权威插件数据库。升级时迁移现有 plugin.db，并保留迁移前备份。
@@ -562,27 +562,17 @@ install_from_pkgdir() {
     # --- 映射安装：plugins/ -> plugins/ ---
     info "--- 插件 ---"
     if [[ -d "${PKG_DIR}/plugins" ]]; then
-        for plugin_dir in "${PKG_DIR}/plugins"/*/; do
-            [[ -d "${plugin_dir}" ]] || continue
-            local plugin_id
-            plugin_id="$(basename "${plugin_dir}")"
-            local target="${PREFIX}/plugins/${plugin_id}"
-            make_dir "${target}"
-
-            while IFS= read -r f; do
-                local rel
-                rel="${f#${plugin_dir}}"
-                local dst="${target}/${rel}"
-                make_dir "$(dirname "${dst}")"
-                if [[ "${rel}" == *bin/* ]]; then
-                    install_file "${f}" "${dst}" "755"
-                else
-                    install_file "${f}" "${dst}"
-                fi
-            done < <(find "${plugin_dir}" -maxdepth 2 -type f 2>/dev/null || true)
-
-            info "  ${plugin_id}"
-        done
+        while IFS= read -r plugin_file; do
+            local relative_path="${plugin_file#${PKG_DIR}/plugins/}"
+            local target="${PREFIX}/plugins/${relative_path}"
+            make_dir "$(dirname "${target}")"
+            if [[ "/${relative_path}" == */bin/* ]]; then
+                install_file "${plugin_file}" "${target}" "755"
+            else
+                install_file "${plugin_file}" "${target}"
+            fi
+            info "  ${relative_path}"
+        done < <(find "${PKG_DIR}/plugins" -type f 2>/dev/null || true)
     fi
 
     [[ -f "${PKG_DIR}/data/plugin.db" ]] || die "发布包缺少 data/plugin.db"

@@ -40,17 +40,19 @@ protected:
         sqlite3_exec(database, "PRAGMA foreign_keys = ON;", nullptr, nullptr, nullptr);
         sqlite3_exec(database,
                      "CREATE TABLE plugin ("
-                     "  plugin_id INTEGER PRIMARY KEY CHECK (plugin_id > 0),"
-                     "  plugin_type TEXT NOT NULL CHECK (plugin_type IN ('model', 'host')),"
+                     "  type TEXT NOT NULL CHECK (type IN ('model', 'host')) ,"
+                     "  subtype TEXT NOT NULL DEFAULT '',"
+                     "  id INTEGER NOT NULL CHECK (id > 0),"
                      "  name TEXT NOT NULL CHECK (length(name) > 0 AND name = trim(name)),"
                      "  package_version TEXT NOT NULL "
                      "    CHECK (length(package_version) > 0 AND package_version = trim(package_version)),"
                      "  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),"
-                     "  UNIQUE (plugin_type, name, package_version)"
+                     "  PRIMARY KEY (type, subtype, id),"
+                     "  UNIQUE (type, name, package_version)"
                      ");"
-                     "INSERT INTO plugin(plugin_id, plugin_type, name, package_version, enabled) "
-                     "VALUES (1001, 'host', 'demo_model', '1.0', 1);"
-                     "PRAGMA user_version = 4;",
+                     "INSERT INTO plugin(type, subtype, id, name, package_version, enabled) "
+                     "VALUES ('host', '', 1001, 'demo_model', '1.0', 1);"
+                     "PRAGMA user_version = 5;",
                      nullptr, nullptr, nullptr);
         sqlite3_close(database);
     }
@@ -67,10 +69,8 @@ TEST_F(HostExecutorTest, LoadWithIdentityResolution)
     ASSERT_NE(executor, nullptr) << error;
 
     const auto& descriptor = executor->Descriptor();
-    EXPECT_EQ(descriptor.identity.pluginId, 1001);
-    EXPECT_EQ(descriptor.identity.kind, PluginKind::kHost);
+    EXPECT_EQ(descriptor.identity.key, (PluginKey{PluginKind::kHost, "", 1001}));
     EXPECT_EQ(descriptor.identity.name, "demo_model");
-    EXPECT_EQ(descriptor.identity.packageVersion, "1.0");
     EXPECT_FALSE(descriptor.contractDigest.empty());
     EXPECT_EQ(descriptor.capabilities.size(), 1U);
     EXPECT_EQ(descriptor.capabilities.front(), "demo_model-tl");
@@ -83,7 +83,7 @@ TEST_F(HostExecutorTest, LoadWithoutIdentityResolution)
     ASSERT_NE(executor, nullptr) << error;
 
     const auto& descriptor = executor->Descriptor();
-    EXPECT_EQ(descriptor.identity.pluginId, 0);
+    EXPECT_EQ(descriptor.identity.key.id, 0);
     EXPECT_EQ(descriptor.identity.name, "demo_model");
 }
 
@@ -91,8 +91,7 @@ TEST_F(HostExecutorTest, LoadFailsForUnknownHost)
 {
     sqlite3* database = nullptr;
     ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
-    sqlite3_exec(database,
-                 "DELETE FROM plugin WHERE name = 'demo_model';", nullptr, nullptr, nullptr);
+    sqlite3_exec(database, "DELETE FROM plugin WHERE name = 'demo_model';", nullptr, nullptr, nullptr);
     sqlite3_close(database);
 
     PluginIdentityResolver resolver(m_dbPath.string());

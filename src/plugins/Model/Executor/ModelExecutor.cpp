@@ -205,8 +205,7 @@ bool ParseModelPackage(const fs::path& packageDir, ModelPackageData& data, std::
         }
 
         data.calculationFunctionSignature = modelJson.value("calc_func_signature", "string_ref");
-        if (data.calculationFunctionSignature != "string_ref" &&
-            data.calculationFunctionSignature != "cstr") {
+        if (data.calculationFunctionSignature != "string_ref" && data.calculationFunctionSignature != "cstr") {
             error = "不支持的 calc_func_signature: " + data.calculationFunctionSignature;
             return false;
         }
@@ -325,8 +324,7 @@ bool CheckLibraryArchitecture(const std::string& libraryPath, std::string& error
     if (!ReadElfHeader(libraryPath, elfClass, elfMachine)) {
         return true;
     }
-    if ((kHostElfClass != 0 && elfClass != kHostElfClass) ||
-        (kHostElfMachine != 0 && elfMachine != kHostElfMachine)) {
+    if ((kHostElfClass != 0 && elfClass != kHostElfClass) || (kHostElfMachine != 0 && elfMachine != kHostElfMachine)) {
         error = "算法库架构不兼容: library_class=" + std::to_string(elfClass) +
                 " library_machine=" + std::to_string(elfMachine) + " host=" + kHostArchitectureName + "(" +
                 std::to_string(kHostElfMachine) + ") path=" + libraryPath;
@@ -381,9 +379,8 @@ std::unique_ptr<ModelExecutor> ModelExecutor::Load(const fs::path& packageDir, P
     }
 
     PluginIdentity identity;
-    identity.kind = PluginKind::kModel;
+    identity.key.type = PluginKind::kModel;
     identity.name = packageData.name;
-    identity.packageVersion = packageData.packageVersion;
     if (identities != nullptr) {
         std::string queryVersion = packageData.packageVersion;
         if (!queryVersion.empty() && (queryVersion.front() == 'V' || queryVersion.front() == 'v')) {
@@ -392,7 +389,7 @@ std::unique_ptr<ModelExecutor> ModelExecutor::Load(const fs::path& packageDir, P
         const IdentityResolveResult identityResult =
             identities->Resolve(PluginKind::kModel, packageData.name, queryVersion);
         if (identityResult.status != IdentityResolveStatus::kFound || !identityResult.identity.has_value()) {
-            error = "模型 plugin_id 解析失败: " + identityResult.message;
+            error = "模型 PluginKey 解析失败: " + identityResult.message;
             return nullptr;
         }
         identity = *identityResult.identity;
@@ -412,8 +409,8 @@ std::unique_ptr<ModelExecutor> ModelExecutor::Load(const fs::path& packageDir, P
     void* handle = dlopen(libraryPathString.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (handle == nullptr) {
         const char* loadError = dlerror();
-        error = "dlopen 加载失败: path=" + libraryPathString +
-                " error=" + (loadError == nullptr ? "未知错误" : loadError);
+        error =
+            "dlopen 加载失败: path=" + libraryPathString + " error=" + (loadError == nullptr ? "未知错误" : loadError);
         return nullptr;
     }
 
@@ -440,9 +437,9 @@ std::unique_ptr<ModelExecutor> ModelExecutor::Load(const fs::path& packageDir, P
     impl->descriptor.modelInfoJson = impl->packageData.modelInfoJson;
     impl->descriptor.capabilities = impl->packageData.algorithms;
 
-    INFOLOG("模型加载完成: modelName=%s plugin_id=%lld algorithms=%zu ABI=%s",
-            impl->packageData.modelName.c_str(), static_cast<long long>(identity.pluginId),
-            impl->packageData.algorithms.size(), impl->packageData.calculationFunctionSignature.c_str());
+    INFOLOG("模型加载完成: modelName=%s plugin_id=%lld algorithms=%zu ABI=%s", impl->packageData.modelName.c_str(),
+            static_cast<long long>(identity.key.id), impl->packageData.algorithms.size(),
+            impl->packageData.calculationFunctionSignature.c_str());
 
     return std::unique_ptr<ModelExecutor>(new ModelExecutor(std::move(impl)));
 }

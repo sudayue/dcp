@@ -224,8 +224,8 @@ IPlugin 包包含 `plugin.yaml` 和动态库，使用 `DCP_EXPORT_PLUGIN` 导出
 
 ### 5.3 身份与路由
 
-- `plugin_id`：`plugin.db` 中的稳定外部身份；
-- `route_key`：`model/<plugin_id>` 或 `host/<plugin_id>`；
+- `PluginKey(type, subtype, id)`：`plugin.db` 中的稳定逻辑身份；
+- `route_key`：由 `MakeRouteKey(PluginKey)` 生成，为 `type/id` 或 `type/subtype/id`；
 - `instance_id`：一次进程启动身份；
 - `PluginIdentityResolver`：按 type/name/version 只读解析静态身份；
 - `RegistrationSession`：注册、续租、Worker 重启后的重新注册和条件注销。
@@ -242,24 +242,30 @@ RPC timeout 只限制调用方等待，不能安全取消已经进入第三方�
 
 ### 6.1 plugin.db
 
-Schema v4 只有静态身份表：
+Schema v5 只有静态身份表：
 
 ```text
-plugin_id
-plugin_type
+type
+subtype
+id
 name
 package_version
 enabled
 ```
 
+主键是 `(type, subtype, id)`。非空 subtype 必须满足 `[a-z0-9][a-z0-9_-]{0,63}`。当前协议迁移窗口内的生产基线仍保持 subtype 为空且 id 全局唯一；复合身份数据在全部运行协议切换后启用。
+
 支持迁移链：
 
 ```text
-v2 -> v3 -> v4
-v3 -> v4
+v2 -> v3 -> v4 -> v5
+v3 -> v4 -> v5
+v4 -> v5
 ```
 
 迁移工具先检查 `PRAGMA user_version`，在同目录副本上迁移并验证完整 identity 集合，成功后原子替换并保留源版本备份。
+
+逻辑 Plugin 包安装路径为 `plugins/{type}/{id}/` 或 `plugins/{type}/{subtype}/{id}/`；同一 id 可由不同 subtype 形成不同路径。
 
 ### 6.2 plugin_runtime.db
 

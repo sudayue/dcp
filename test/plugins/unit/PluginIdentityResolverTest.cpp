@@ -37,15 +37,15 @@ protected:
         ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
         const char* schema =
             "CREATE TABLE plugin("
-            "plugin_id INTEGER PRIMARY KEY,plugin_type TEXT,name TEXT,"
-            "package_version TEXT,enabled INTEGER);"
-            "PRAGMA user_version=4;";
+            "type TEXT,subtype TEXT NOT NULL DEFAULT '',id INTEGER,name TEXT,"
+            "package_version TEXT,enabled INTEGER,PRIMARY KEY(type,subtype,id));"
+            "PRAGMA user_version=5;";
         ASSERT_EQ(SQLITE_OK, sqlite3_exec(database, schema, nullptr, nullptr, nullptr));
         sqlite3_exec(database,
-                     "INSERT INTO plugin VALUES(7,'model','test_model','1.5',1);"
-                     "INSERT INTO plugin VALUES(10,'model','test_model','2.0',1);"
-                     "INSERT INTO plugin VALUES(8,'host','test_host','2.0',1);"
-                     "INSERT INTO plugin VALUES(9,'model','disabled_model','1.0',0);",
+                     "INSERT INTO plugin VALUES('model','',7,'test_model','1.5',1);"
+                     "INSERT INTO plugin VALUES('model','',10,'test_model','2.0',1);"
+                     "INSERT INTO plugin VALUES('host','',8,'test_host','2.0',1);"
+                     "INSERT INTO plugin VALUES('model','',9,'disabled_model','1.0',0);",
                      nullptr, nullptr, nullptr);
         sqlite3_close(database);
     }
@@ -61,10 +61,8 @@ TEST_F(PluginIdentityResolverTest, ResolvesKnownModelPluginId)
 
     ASSERT_EQ(result.status, IdentityResolveStatus::kFound);
     ASSERT_TRUE(result.identity.has_value());
-    EXPECT_EQ(result.identity->pluginId, 7);
-    EXPECT_EQ(result.identity->kind, PluginKind::kModel);
+    EXPECT_EQ(result.identity->key, (PluginKey{PluginType::kModel, "", 7}));
     EXPECT_EQ(result.identity->name, "test_model");
-    EXPECT_EQ(result.identity->packageVersion, "1.5");
 }
 
 TEST_F(PluginIdentityResolverTest, ResolvesKnownHostIdentity)
@@ -74,8 +72,7 @@ TEST_F(PluginIdentityResolverTest, ResolvesKnownHostIdentity)
 
     ASSERT_EQ(result.status, IdentityResolveStatus::kFound);
     ASSERT_TRUE(result.identity.has_value());
-    EXPECT_EQ(result.identity->pluginId, 8);
-    EXPECT_EQ(result.identity->kind, PluginKind::kHost);
+    EXPECT_EQ(result.identity->key, (PluginKey{PluginType::kHost, "", 8}));
 }
 
 TEST_F(PluginIdentityResolverTest, ReturnsNotFoundForUnknownName)
@@ -121,33 +118,78 @@ TEST_F(PluginIdentityResolverTest, ReturnsNotFoundForWrongKind)
     EXPECT_EQ(result.status, IdentityResolveStatus::kNotFound);
 }
 
-TEST_F(PluginIdentityResolverTest, RejectsSchemaV3Database)
+TEST_F(PluginIdentityResolverTest, RejectsSchemaV4Database)
 {
     sqlite3* database = nullptr;
     ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
-    ASSERT_EQ(SQLITE_OK, sqlite3_exec(database, "PRAGMA user_version=3;", nullptr, nullptr, nullptr));
+    ASSERT_EQ(SQLITE_OK, sqlite3_exec(database, "PRAGMA user_version=4;", nullptr, nullptr, nullptr));
     sqlite3_close(database);
 
     PluginIdentityResolver resolver(m_dbPath);
     const auto result = resolver.Resolve(PluginKind::kModel, "test_model", "1.5");
 
     EXPECT_EQ(IdentityResolveStatus::kDatabaseError, result.status);
-    EXPECT_NE(std::string::npos, result.message.find("期望 4"));
+    EXPECT_NE(std::string::npos, result.message.find("期望 5"));
 }
 
 TEST_F(PluginIdentityResolverTest, PreservesPluginIdBeyondInt32Range)
 {
     sqlite3* database = nullptr;
     ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
-    sqlite3_exec(database, "INSERT INTO plugin VALUES(2147483648,'model','big_model','1.0',1);", nullptr,
-                 nullptr, nullptr);
+    sqlite3_exec(database, "INSERT INTO plugin VALUES('model','',2147483648,'big_model','1.0',1);", nullptr, nullptr,
+                 nullptr);
     sqlite3_close(database);
 
     PluginIdentityResolver resolver(m_dbPath);
     const auto result = resolver.Resolve(PluginKind::kModel, "big_model", "1.0");
 
     ASSERT_EQ(result.status, IdentityResolveStatus::kFound);
-    EXPECT_EQ(result.identity->pluginId, INT64_C(2147483648));
+    EXPECT_EQ(result.identity->key.id, INT64_C(2147483648));
+}
+
+TEST_F(PluginIdentityResolverTest, RejectsInvalidSubtypeReturnedByDatabase)
+{
+    sqlite3* database = nullptr;
+    ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
+    sqlite3_exec(database, "INSERT INTO plugin VALUES('model','Invalid',11,'bad_model','1.0',1);", nullptr, nullptr,
+                 nullptr);
+    sqlite3_close(database);
+
+    PluginIdentityResolver resolver(m_dbPath);
+    const auto result = resolver.Resolve(PluginKind::kModel, "bad_model", "1.0");
+
+    EXPECT_EQ(IdentityResolveStatus::kDatabaseError, result.status);
+    EXPECT_NE(std::string::npos, result.message.find("subtype"));
+}
+
+TEST_F(PluginIdentityResolverTest, KeepsCompositeIdentityFeatureDisabledDuringProtocolMigration)
+{
+    sqlite3* database = nullptr;
+    ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
+    sqlite3_exec(database, "INSERT INTO plugin VALUES('model','route',12,'route_model','1.0',1);", nullptr, nullptr,
+                 nullptr);
+    sqlite3_close(database);
+
+    PluginIdentityResolver resolver(m_dbPath);
+    const auto result = resolver.Resolve(PluginKind::kModel, "route_model", "1.0");
+
+    EXPECT_EQ(IdentityResolveStatus::kDatabaseError, result.status);
+    EXPECT_NE(std::string::npos, result.message.find("尚未启用"));
+}
+
+TEST_F(PluginIdentityResolverTest, RejectsDuplicateIdUntilAllProtocolsUsePluginKey)
+{
+    sqlite3* database = nullptr;
+    ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
+    sqlite3_exec(database, "INSERT INTO plugin VALUES('host','',7,'duplicate_id_host','1.0',1);", nullptr, nullptr,
+                 nullptr);
+    sqlite3_close(database);
+
+    PluginIdentityResolver resolver(m_dbPath);
+    const auto result = resolver.Resolve(PluginKind::kModel, "test_model", "1.5");
+
+    EXPECT_EQ(IdentityResolveStatus::kDatabaseError, result.status);
+    EXPECT_NE(std::string::npos, result.message.find("全局唯一"));
 }
 
 TEST_F(PluginIdentityResolverTest, ListsRegisteredVersionsForDiagnostics)

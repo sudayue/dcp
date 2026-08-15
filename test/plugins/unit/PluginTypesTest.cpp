@@ -15,25 +15,22 @@ using namespace dcp::plugin;
 TEST(PluginCoreTypes, PluginIdentityDefaults)
 {
     PluginIdentity identity;
-    EXPECT_EQ(identity.pluginId, 0);
-    EXPECT_EQ(identity.kind, PluginKind::kModel);
+    EXPECT_EQ(identity.key.id, 0);
+    EXPECT_EQ(identity.key.type, PluginKind::kModel);
+    EXPECT_TRUE(identity.key.subtype.empty());
     EXPECT_TRUE(identity.name.empty());
-    EXPECT_TRUE(identity.packageVersion.empty());
 }
 
 TEST(PluginCoreTypes, PluginDescriptorFields)
 {
     PluginDescriptor descriptor;
-    descriptor.identity.pluginId = 10;
-    descriptor.identity.kind = PluginKind::kHost;
+    descriptor.identity.key = {PluginKind::kHost, "", 10};
     descriptor.identity.name = "test-host";
-    descriptor.identity.packageVersion = "1.0.0";
     descriptor.contractDigest = "sha256:xyz";
     descriptor.modelInfoJson = R"({"key":"value"})";
     descriptor.capabilities = {"cap1", "cap2"};
 
-    EXPECT_EQ(descriptor.identity.pluginId, 10);
-    EXPECT_EQ(descriptor.identity.kind, PluginKind::kHost);
+    EXPECT_EQ(descriptor.identity.key, (PluginKey{PluginKind::kHost, "", 10}));
     EXPECT_EQ(descriptor.contractDigest, "sha256:xyz");
     EXPECT_EQ(descriptor.capabilities.size(), 2U);
 }
@@ -74,7 +71,7 @@ TEST(PluginExecutor, InterfaceContract)
     MockExecutor executor;
 
     const auto& descriptor = executor.Descriptor();
-    EXPECT_EQ(descriptor.identity.pluginId, 0);
+    EXPECT_EQ(descriptor.identity.key.id, 0);
 
     auto result = executor.Execute(R"({"input":1})");
     EXPECT_TRUE(result.success);

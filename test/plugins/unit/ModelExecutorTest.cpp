@@ -33,8 +33,7 @@ protected:
         m_modelDir = m_tempDir / "model";
         m_libDir = m_modelDir / "lib";
         fs::create_directories(m_libDir);
-        fs::copy_file(DCP_TEST_ALGO_SO_PATH, m_libDir / "libtest_algo.so",
-                      fs::copy_options::overwrite_existing);
+        fs::copy_file(DCP_TEST_ALGO_SO_PATH, m_libDir / "libtest_algo.so", fs::copy_options::overwrite_existing);
         m_dbPath = m_tempDir / "plugin.db";
         CreateDatabase();
     }
@@ -44,8 +43,7 @@ protected:
     void WriteModelInfo(const std::string& name = "test_model", const std::string& modelVersion = "V1.5",
                         const std::string& functionName = "SolveTestStringRef",
                         const std::string& signature = "string_ref", bool includeSignature = true,
-                        std::size_t maxPayloadBytes = 16 * 1024 * 1024,
-                        std::size_t maxResultBytes = 32 * 1024 * 1024)
+                        std::size_t maxPayloadBytes = 16 * 1024 * 1024, std::size_t maxResultBytes = 32 * 1024 * 1024)
     {
         std::ofstream file(m_modelDir / "model_info.json");
         file << "{\n"
@@ -73,13 +71,12 @@ protected:
         ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
         const char* schema =
             "CREATE TABLE plugin("
-            "plugin_id INTEGER PRIMARY KEY,plugin_type TEXT,name TEXT,"
-            "package_version TEXT,enabled INTEGER);"
-            "PRAGMA user_version=4;";
+            "type TEXT,subtype TEXT,id INTEGER,name TEXT,"
+            "package_version TEXT,enabled INTEGER,PRIMARY KEY(type,subtype,id));"
+            "PRAGMA user_version=5;";
         ASSERT_EQ(SQLITE_OK, sqlite3_exec(database, schema, nullptr, nullptr, nullptr));
-        sqlite3_exec(database,
-                     "INSERT INTO plugin VALUES(7,'model','test_model','1.5',1);",
-                     nullptr, nullptr, nullptr);
+        sqlite3_exec(database, "INSERT INTO plugin VALUES('model','',7,'test_model','1.5',1);", nullptr, nullptr,
+                     nullptr);
         sqlite3_close(database);
     }
 
@@ -98,8 +95,7 @@ TEST_F(ModelExecutorTest, LoadWithIdentityResolution)
 
     ASSERT_NE(executor, nullptr) << error;
     const auto& descriptor = executor->Descriptor();
-    EXPECT_EQ(descriptor.identity.pluginId, 7);
-    EXPECT_EQ(descriptor.identity.kind, PluginKind::kModel);
+    EXPECT_EQ(descriptor.identity.key, (PluginKey{PluginKind::kModel, "", 7}));
     EXPECT_EQ(descriptor.identity.name, "test_model");
     EXPECT_FALSE(descriptor.contractDigest.empty());
     EXPECT_FALSE(descriptor.modelInfoJson.empty());
@@ -114,7 +110,7 @@ TEST_F(ModelExecutorTest, LoadWithoutIdentityResolution)
     auto executor = ModelExecutor::Load(m_modelDir, nullptr, error);
 
     ASSERT_NE(executor, nullptr) << error;
-    EXPECT_EQ(executor->Descriptor().identity.pluginId, 0);
+    EXPECT_EQ(executor->Descriptor().identity.key.id, 0);
     EXPECT_EQ(executor->ModelName(), "test_model");
     EXPECT_EQ(executor->RuntimeVersion(), "1.1");
 }
@@ -220,8 +216,7 @@ TEST_F(ModelExecutorTest, ExecuteRejectsOversizedPayload)
 
 TEST_F(ModelExecutorTest, ExecuteRejectsOversizedResult)
 {
-    WriteModelInfo("test_model", "V1.5", "SolveLargeStringRef", "string_ref", true,
-                   16 * 1024 * 1024, 32);
+    WriteModelInfo("test_model", "V1.5", "SolveLargeStringRef", "string_ref", true, 16 * 1024 * 1024, 32);
     std::string error;
     auto executor = ModelExecutor::Load(m_modelDir, nullptr, error);
     ASSERT_NE(executor, nullptr) << error;
