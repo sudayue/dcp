@@ -48,6 +48,49 @@ dcp_compile_proto(plugin_registration "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Work
     "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/plugin_descriptor.proto")
 dcp_compile_proto(operation_status "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/operation_status.proto")
 dcp_compile_proto(worker_execution "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker/worker_execution.proto")
+
+# ========== V2 Proto：迁移期间只新增独立 target，不切换生产流量 ==========
+
+dcp_compile_proto(common_v2 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v2.proto")
+dcp_compile_proto(master_control_v2 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker/master_control_v2.proto"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v2.proto")
+dcp_compile_proto(worker_execution_v2 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker/worker_execution_v2.proto")
+dcp_compile_proto(plugin_registration_v2
+    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/WorkerPlugin/plugin_registration_v2.proto"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v2.proto")
+dcp_compile_proto(plugin_runtime_v2 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/WorkerPlugin/plugin_runtime_v2.proto"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v2.proto")
+
+set(DCP_GENERATED_V2_PROTO_SOURCES
+    ${DCP_common_v2_PROTO_SRCS}
+    ${DCP_master_control_v2_PROTO_SRCS}
+    ${DCP_worker_execution_v2_PROTO_SRCS}
+    ${DCP_plugin_registration_v2_PROTO_SRCS}
+    ${DCP_plugin_runtime_v2_PROTO_SRCS}
+)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(${DCP_GENERATED_V2_PROTO_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wno-error")
+endif()
+
+add_library(dcp_protocol_common_v2 STATIC ${DCP_common_v2_PROTO_SRCS})
+target_include_directories(dcp_protocol_common_v2 PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(dcp_protocol_common_v2 PUBLIC protobuf::libprotobuf)
+
+add_library(dcp_protocol_master_v2 STATIC ${DCP_master_control_v2_PROTO_SRCS})
+target_include_directories(dcp_protocol_master_v2 PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(dcp_protocol_master_v2 PUBLIC dcp_protocol_common_v2 protobuf::libprotobuf)
+
+add_library(dcp_protocol_worker_v2 STATIC
+    ${DCP_worker_execution_v2_PROTO_SRCS}
+    ${DCP_plugin_registration_v2_PROTO_SRCS}
+)
+target_include_directories(dcp_protocol_worker_v2 PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(dcp_protocol_worker_v2 PUBLIC dcp_protocol_common_v2 protobuf::libprotobuf)
+
+add_library(dcp_protocol_plugin_v2 STATIC ${DCP_plugin_runtime_v2_PROTO_SRCS})
+target_include_directories(dcp_protocol_plugin_v2 PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(dcp_protocol_plugin_v2 PUBLIC dcp_protocol_common_v2 protobuf::libprotobuf)
+
 # ========== dcp::log — 基础日志组件（Log/Log.h 宏 + Log/LogConfig.{h,cpp} 配置/初始化） ==========
 # 配置、框架进程与仓库内插件实现依赖它。
 # Log.h 仅宏（轻依赖 spdlog+fmt）；LogConfig.cpp 封装配置/初始化（spdlog 内置 rotating_file_sink）。

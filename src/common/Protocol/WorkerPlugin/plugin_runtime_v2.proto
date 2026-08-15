@@ -1,0 +1,32 @@
+syntax = "proto3";
+
+package dcp.plugin.v2;
+
+import "common_v2.proto";
+
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+// Plugin Process 面向 Worker 的身份探测与同步计算接口。
+service PluginRuntimeService {
+    rpc Probe(ProbeRequest) returns (ProbeResponse);
+    rpc Calculate(PluginCalculateRequest) returns (PluginCalculateResponse);
+}
+
+message ProbeRequest {
+}
+
+message ProbeResponse {
+    dcp.common.v2.Plugin plugin = 1;
+    string instance_id = 2;
+}
+
+message PluginCalculateRequest {
+    string data = 1;
+}
+
+message PluginCalculateResponse {
+    bool success = 1;
+    string data = 2;
+    string message = 3;
+}

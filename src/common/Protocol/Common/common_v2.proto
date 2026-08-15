@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package dcp.common.v2;
+
+option cc_enable_arenas = true;
+
+// Plugin 的稳定逻辑身份与展示名称。
+message Plugin {
+    enum Type {
+        UNSPECIFIED = 0;
+        MODEL = 1;
+        HOST = 2;
+    }
+
+    int64 id = 1;
+    Type type = 2;
+    string subtype = 3;
+    string name = 4;
+}
