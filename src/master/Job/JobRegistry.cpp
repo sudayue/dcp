@@ -37,6 +37,69 @@ bool JobRegistry::CreatePendingJob(const JobRecord& record)
     return m_jobs.emplace(record.jobId, record).second;
 }
 
+bool JobRegistry::CreatePendingJob(const std::string& jobId, const std::string& routeKey)
+{
+    if (jobId.empty() || routeKey.empty()) {
+        return false;
+    }
+    JobRecord record;
+    record.jobId = jobId;
+    record.routeKey = routeKey;
+    record.updatedAt = m_options.clockNow();
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    return m_jobs.emplace(jobId, std::move(record)).second;
+}
+
+bool JobRegistry::RemovePendingJob(const std::string& jobId)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto job = m_jobs.find(jobId);
+    if (job == m_jobs.end() || job->second.state != JobState::kPending) {
+        return false;
+    }
+    m_jobs.erase(job);
+    return true;
+}
+
+bool JobRegistry::MarkRunning(const std::string& jobId)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto job = m_jobs.find(jobId);
+    if (job == m_jobs.end() || job->second.state != JobState::kPending) {
+        return false;
+    }
+    job->second.state = JobState::kRunning;
+    job->second.updatedAt = m_options.clockNow();
+    return true;
+}
+
+bool JobRegistry::CompleteJob(const std::string& jobId, bool succeeded, const std::string& resultJson,
+                              const std::string& message)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto job = m_jobs.find(jobId);
+    if (job == m_jobs.end() || IsTerminal(job->second.state)) {
+        return false;
+    }
+
+    JobRecord& record = job->second;
+    if (succeeded) {
+        if (!StoreResultLocked(&record, resultJson)) {
+            FailRecord(&record, kResultStorageLimitMessage);
+            return true;
+        }
+        record.state = JobState::kSucceeded;
+        record.progressPercent = 100;
+        record.errorMessage.clear();
+        record.updatedAt = m_options.clockNow();
+        MarkTerminalLocked(&record);
+        return true;
+    }
+
+    FailRecord(&record, message.empty() ? "异步计算失败" : message);
+    return true;
+}
+
 bool JobRegistry::CreateFailedJob(const std::string& jobId, const std::string& routeKey,
                                   const std::string& errorMessage)
 {

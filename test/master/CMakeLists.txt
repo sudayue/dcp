@@ -55,6 +55,12 @@ dcp_add_gtest(dcp_master_job_registry_test
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
 
+dcp_add_gtest(dcp_master_job_executor_test
+    SOURCES unit/JobExecutorTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS}
+)
+
 dcp_add_gtest(dcp_master_job_service_test
     SOURCES unit/JobServiceTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}

@@ -93,8 +93,7 @@ TEST(JobRegistryTest, HandlesDuplicateBeforeUnavailableWorker)
 {
     JobRegistry registry;
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-a")));
-    ASSERT_EQ(JobEventCode::kOk,
-              registry.ApplyWorkerEvent(MakeEvent("job-a", 5, JobState::kRunning, 20), true).code);
+    ASSERT_EQ(JobEventCode::kOk, registry.ApplyWorkerEvent(MakeEvent("job-a", 5, JobState::kRunning, 20), true).code);
 
     const JobEventApplyResult duplicate =
         registry.ApplyWorkerEvent(MakeEvent("job-a", 5, JobState::kRunning, 20), false);
@@ -114,8 +113,7 @@ TEST(JobRegistryTest, PreservesTerminalJobBeforeUnavailableWorkerCheck)
     ASSERT_EQ(JobEventCode::kOk,
               registry.ApplyWorkerEvent(MakeEvent("job-a", 1, JobState::kSucceeded, 100), true).code);
 
-    const JobEventApplyResult result =
-        registry.ApplyWorkerEvent(MakeEvent("job-a", 2, JobState::kRunning, 50), false);
+    const JobEventApplyResult result = registry.ApplyWorkerEvent(MakeEvent("job-a", 2, JobState::kRunning, 50), false);
 
     EXPECT_EQ(JobEventCode::kAlreadyExists, result.code);
     const auto record = registry.FindJob("job-a");
@@ -129,8 +127,7 @@ TEST(JobRegistryTest, NewEventFromUnavailableWorkerFailsWithoutAdvancingRevision
     JobRegistry registry;
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-a")));
 
-    const JobEventApplyResult result =
-        registry.ApplyWorkerEvent(MakeEvent("job-a", 1, JobState::kRunning, 10), false);
+    const JobEventApplyResult result = registry.ApplyWorkerEvent(MakeEvent("job-a", 1, JobState::kRunning, 10), false);
 
     EXPECT_EQ(JobEventCode::kUnavailable, result.code);
     EXPECT_EQ(0U, result.acceptedRevision);
@@ -145,8 +142,7 @@ TEST(JobRegistryTest, RejectsInvalidTransitionAndProgressRegression)
 {
     JobRegistry registry;
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-a")));
-    ASSERT_EQ(JobEventCode::kOk,
-              registry.ApplyWorkerEvent(MakeEvent("job-a", 1, JobState::kRunning, 50), true).code);
+    ASSERT_EQ(JobEventCode::kOk, registry.ApplyWorkerEvent(MakeEvent("job-a", 1, JobState::kRunning, 50), true).code);
 
     EXPECT_EQ(JobEventCode::kInvalidArgument,
               registry.ApplyWorkerEvent(MakeEvent("job-a", 2, JobState::kRunning, 49), true).code);
@@ -164,8 +160,7 @@ TEST(JobRegistryTest, AppliesOnlyFetchedValidRefreshWithoutAdvancingEventRevisio
 {
     JobRegistry registry;
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-a")));
-    ASSERT_EQ(JobEventCode::kOk,
-              registry.ApplyWorkerEvent(MakeEvent("job-a", 3, JobState::kRunning, 25), true).code);
+    ASSERT_EQ(JobEventCode::kOk, registry.ApplyWorkerEvent(MakeEvent("job-a", 3, JobState::kRunning, 25), true).code);
     const WorkerDispatchTarget worker{"worker-a", "instance-a"};
 
     EXPECT_FALSE(registry.ApplyWorkerRefresh("job-a", worker, JobRefreshData{}));
@@ -187,8 +182,7 @@ TEST(JobRegistryTest, WorkerRefreshAcceptsFailedStateWithoutErrorText)
 {
     JobRegistry registry;
     ASSERT_TRUE(registry.CreatePendingJob(MakePendingJob("job-a")));
-    ASSERT_EQ(JobEventCode::kOk,
-              registry.ApplyWorkerEvent(MakeEvent("job-a", 3, JobState::kRunning, 25), true).code);
+    ASSERT_EQ(JobEventCode::kOk, registry.ApplyWorkerEvent(MakeEvent("job-a", 3, JobState::kRunning, 25), true).code);
     const WorkerDispatchTarget worker{"worker-a", "instance-a"};
     JobRefreshData refresh;
     refresh.fetched = true;
@@ -384,6 +378,39 @@ TEST(JobRegistryTest, ResultBudgetNeverEvictsActiveJob)
     EXPECT_EQ(JobState::kRunning, registry.FindJob("job-a")->state);
     EXPECT_EQ(JobState::kFailed, registry.FindJob("job-b")->state);
     EXPECT_EQ(storedResult.size(), registry.TotalResultBytes());
+}
+
+TEST(JobRegistryTest, AsyncLifecycleCreatesRunsAndCompletesWithoutWorkerBinding)
+{
+    JobRegistry registry;
+    ASSERT_TRUE(registry.CreatePendingJob("async-job", "model/7"));
+    const auto pending = registry.FindJob("async-job");
+    ASSERT_TRUE(pending.has_value());
+    EXPECT_EQ(JobState::kPending, pending->state);
+    EXPECT_TRUE(pending->workerEndpoint.empty());
+
+    ASSERT_TRUE(registry.MarkRunning("async-job"));
+    ASSERT_TRUE(registry.CompleteJob("async-job", true, R"({"done":true})", "ok"));
+    const auto completed = registry.FindJob("async-job");
+    ASSERT_TRUE(completed.has_value());
+    EXPECT_EQ(JobState::kSucceeded, completed->state);
+    EXPECT_EQ(100U, completed->progressPercent);
+    EXPECT_EQ(R"({"done":true})", completed->resultJson);
+    EXPECT_FALSE(registry.RemovePendingJob("async-job"));
+}
+
+TEST(JobRegistryTest, QueueRejectionCanRemoveOnlyPendingJob)
+{
+    JobRegistry registry;
+    ASSERT_TRUE(registry.CreatePendingJob("pending-job", "model/7"));
+    EXPECT_TRUE(registry.RemovePendingJob("pending-job"));
+    EXPECT_FALSE(registry.FindJob("pending-job").has_value());
+
+    ASSERT_TRUE(registry.CreatePendingJob("running-job", "model/7"));
+    ASSERT_TRUE(registry.MarkRunning("running-job"));
+    EXPECT_FALSE(registry.RemovePendingJob("running-job"));
+    EXPECT_TRUE(registry.CompleteJob("running-job", false, "", "执行失败"));
+    EXPECT_EQ(JobState::kFailed, registry.FindJob("running-job")->state);
 }
 
 }  // namespace

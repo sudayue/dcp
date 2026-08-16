@@ -66,15 +66,18 @@ TEST(WorkerReportRpcTest, ProjectsEventAndFailsJobOnUnregister)
     clientOptions.maxRetry = 0;
     WorkerTaskClient taskClient(clientOptions);
     JobService manager(registry, service, MakePort(taskClient));
-    ASSERT_TRUE(manager.Start());
     WorkerReportRpc rpc(service, manager);
-    const RouteJobStartResult started = manager.StartJob("model/7", "{}");
-    ASSERT_EQ(JobEventCode::kOk, started.code);
+    JobRecord pending;
+    pending.jobId = "legacy-event-job";
+    pending.routeKey = "model/7";
+    pending.workerEndpoint = endpoint;
+    pending.workerInstanceId = "instance-a";
+    ASSERT_TRUE(registry.CreatePendingJob(pending));
 
     dcp::v1::ReportJobEventRequest event;
     event.set_endpoint(endpoint);
     event.set_worker_instance_id("instance-a");
-    event.set_job_id(started.jobId);
+    event.set_job_id(pending.jobId);
     event.set_event_revision(1);
     event.set_state(dcp::v1::JOB_STATE_RUNNING);
     dcp::v1::ReportJobEventResponse eventResponse;
@@ -88,7 +91,7 @@ TEST(WorkerReportRpcTest, ProjectsEventAndFailsJobOnUnregister)
     dcp::v1::UnregisterWorkerResponse unregisterResponse;
     rpc.UnregisterWorker(unregisterRequest, &unregisterResponse);
     ASSERT_EQ(0, unregisterResponse.code());
-    const auto record = manager.GetJob(started.jobId);
+    const auto record = manager.GetJob(pending.jobId);
     ASSERT_TRUE(record.has_value());
     EXPECT_EQ(JobState::kFailed, record->state);
     taskServer.Stop();
@@ -205,11 +208,10 @@ TEST(WorkerReportRpcTest, InvalidPluginRejectsWholeSnapshotAndKeepsAcceptedRevis
     EXPECT_EQ(1U, service.GetAcceptedSnapshotRevision("worker-a"));
 }
 
-TEST(WorkerReportRpcTest, UnspecifiedJobEventDoesNotConvergeIndeterminateStart)
+TEST(WorkerReportRpcTest, UnspecifiedJobEventDoesNotChangePendingProjection)
 {
     test::WorkerTaskTestServer taskServer;
     ASSERT_TRUE(taskServer.Start());
-    taskServer.dropStartResponse.store(true);
     JobRegistry registry;
     RuntimeDb runtimeDb(RuntimeDbOptions{"/tmp/dcp_test_report_rpc_invalid_event.db", "master"});
     runtimeDb.Initialize(getpid());
@@ -221,24 +223,25 @@ TEST(WorkerReportRpcTest, UnspecifiedJobEventDoesNotConvergeIndeterminateStart)
     clientOptions.maxRetry = 0;
     WorkerTaskClient taskClient(clientOptions);
     JobService manager(registry, service, MakePort(taskClient));
-    ASSERT_TRUE(manager.Start());
     WorkerReportRpc rpc(service, manager);
-    const RouteJobStartResult started = manager.StartJob("model/7", "{}");
-    ASSERT_EQ(JobEventCode::kUnavailable, started.code);
-    ASSERT_EQ(1U, manager.ReconcileItemCount());
+    JobRecord pending;
+    pending.jobId = "legacy-invalid-event-job";
+    pending.routeKey = "model/7";
+    pending.workerEndpoint = taskServer.Endpoint();
+    pending.workerInstanceId = "instance-a";
+    ASSERT_TRUE(registry.CreatePendingJob(pending));
 
     dcp::v1::ReportJobEventRequest event;
     event.set_endpoint(taskServer.Endpoint());
     event.set_worker_instance_id("instance-a");
-    event.set_job_id(started.jobId);
+    event.set_job_id(pending.jobId);
     event.set_event_revision(1);
     event.set_state(dcp::v1::JOB_STATE_UNSPECIFIED);
     dcp::v1::ReportJobEventResponse response;
     rpc.ReportJobEvent(event, &response);
 
     EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
-    EXPECT_EQ(1U, manager.ReconcileItemCount());
-    const auto record = registry.FindJob(started.jobId);
+    const auto record = registry.FindJob(pending.jobId);
     ASSERT_TRUE(record.has_value());
     EXPECT_EQ(JobState::kPending, record->state);
     taskServer.Stop();
@@ -295,10 +298,13 @@ TEST(WorkerReportRpcTest, ReplacingWorkerSessionFailsBoundJobs)
     clientOptions.maxRetry = 0;
     WorkerTaskClient taskClient(clientOptions);
     JobService manager(registry, service, MakePort(taskClient));
-    ASSERT_TRUE(manager.Start());
     WorkerReportRpc rpc(service, manager);
-    const RouteJobStartResult started = manager.StartJob("model/7", "{}");
-    ASSERT_EQ(JobEventCode::kOk, started.code);
+    JobRecord pending;
+    pending.jobId = "legacy-replacement-job";
+    pending.routeKey = "model/7";
+    pending.workerEndpoint = endpoint;
+    pending.workerInstanceId = "instance-a";
+    ASSERT_TRUE(registry.CreatePendingJob(pending));
 
     dcp::v1::RegisterWorkerRequest request;
     request.set_endpoint(endpoint);
@@ -307,7 +313,7 @@ TEST(WorkerReportRpcTest, ReplacingWorkerSessionFailsBoundJobs)
     rpc.RegisterWorker(request, &response);
 
     ASSERT_EQ(0, response.code());
-    const auto record = manager.GetJob(started.jobId);
+    const auto record = manager.GetJob(pending.jobId);
     ASSERT_TRUE(record.has_value());
     EXPECT_EQ(JobState::kFailed, record->state);
     EXPECT_EQ("Worker 实例已替换", record->errorMessage);

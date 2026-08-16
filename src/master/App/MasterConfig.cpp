@@ -35,6 +35,8 @@ MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path)
                 appOptions.masterConfig.jobRegistry.maxResultBytesPerJob);
     reader.Fill("master.job_registry.max_total_result_bytes", appOptions.masterConfig.jobRegistry.maxTotalResultBytes);
     reader.Fill("master.job_registry.cleanup_batch_size", appOptions.masterConfig.jobRegistry.cleanupBatchSize);
+    reader.Fill("master.job_executor.worker_threads", appOptions.masterConfig.jobService.executor.workerThreads);
+    reader.Fill("master.job_executor.queue_capacity", appOptions.masterConfig.jobService.executor.queueCapacity);
     std::string runtimeDbPath = appOptions.masterConfig.runtimeDb.dbPath.string();
     reader.Fill("master.runtime_db.path", runtimeDbPath);
     appOptions.masterConfig.runtimeDb.dbPath = runtimeDbPath;
@@ -51,6 +53,8 @@ MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path)
         appOptions.masterConfig.jobRegistry.maxResultBytesPerJob >
             appOptions.masterConfig.jobRegistry.maxTotalResultBytes ||
         appOptions.masterConfig.jobRegistry.cleanupBatchSize == 0 ||
+        appOptions.masterConfig.jobService.executor.workerThreads == 0 ||
+        appOptions.masterConfig.jobService.executor.queueCapacity == 0 ||
         appOptions.masterConfig.runtimeDb.dbPath.empty()) {
         throw std::runtime_error("Master 配置值超出允许范围");
     }

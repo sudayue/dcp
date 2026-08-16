@@ -25,19 +25,23 @@ TEST(MasterConfigTest, BuildsTypedOptionsAndRejectsInvalidPort)
                   "    max_terminal_jobs: 15\n"
                   "    max_result_bytes_per_job: 16\n"
                   "    max_total_result_bytes: 32\n"
-                  "    cleanup_batch_size: 17\n";
+                  "    cleanup_batch_size: 17\n"
+                  "  job_executor:\n"
+                  "    worker_threads: 3\n"
+                  "    queue_capacity: 18\n";
     }
     const MasterProcessConfig config = LoadMasterProcessConfig(path);
     EXPECT_EQ(9000, config.appOptions.port);
     EXPECT_EQ(9001, config.appOptions.workerControlPort);
     EXPECT_EQ(std::chrono::milliseconds(12000), config.appOptions.masterConfig.workerService.snapshotTtl);
-    EXPECT_EQ(std::chrono::milliseconds(13000),
-              config.appOptions.masterConfig.workerService.firstSnapshotGracePeriod);
+    EXPECT_EQ(std::chrono::milliseconds(13000), config.appOptions.masterConfig.workerService.firstSnapshotGracePeriod);
     EXPECT_EQ(std::chrono::milliseconds(14000), config.appOptions.masterConfig.jobRegistry.terminalRetention);
     EXPECT_EQ(15U, config.appOptions.masterConfig.jobRegistry.maxTerminalJobs);
     EXPECT_EQ(16U, config.appOptions.masterConfig.jobRegistry.maxResultBytesPerJob);
     EXPECT_EQ(32U, config.appOptions.masterConfig.jobRegistry.maxTotalResultBytes);
     EXPECT_EQ(17U, config.appOptions.masterConfig.jobRegistry.cleanupBatchSize);
+    EXPECT_EQ(3U, config.appOptions.masterConfig.jobService.executor.workerThreads);
+    EXPECT_EQ(18U, config.appOptions.masterConfig.jobService.executor.queueCapacity);
     EXPECT_EQ(std::filesystem::path(kDefaultRuntimeDbPath), config.appOptions.masterConfig.runtimeDb.dbPath);
     EXPECT_EQ("master", config.appOptions.masterConfig.runtimeDb.mode);
 
@@ -96,8 +100,7 @@ TEST(MasterConfigTest, LoadsAuthoritativeRuntimeDbPath)
     }
 
     const MasterProcessConfig config = LoadMasterProcessConfig(path);
-    EXPECT_EQ(std::filesystem::path("/tmp/dcp-master-runtime.db"),
-              config.appOptions.masterConfig.runtimeDb.dbPath);
+    EXPECT_EQ(std::filesystem::path("/tmp/dcp-master-runtime.db"), config.appOptions.masterConfig.runtimeDb.dbPath);
     EXPECT_EQ("master", config.appOptions.masterConfig.runtimeDb.mode);
     std::filesystem::remove(path);
 }

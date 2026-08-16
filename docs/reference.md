@@ -97,6 +97,9 @@ Standalone 使用正式 localhost RPC 链，不存在本地任务旁路。HTTP�
 master:
   port: 8710
   worker_control_port: 8711
+  job_executor:
+    worker_threads: 4
+    queue_capacity: 1024
 
 worker:
   master_control_address: "127.0.0.1:8711"
@@ -166,7 +169,9 @@ GET  /api/dcp/v1/jobs/{job_id}
 GET  /api/dcp/v1/jobs/status?job_id=<job_id>
 ```
 
-异步任务固定 Worker 实例。首次 Start 响应不确定时由 Master 对账；Worker 失联或实例替换时任务失败，不跨 Worker 重放。
+异步任务由固定线程数、有界队列的 `JobExecutor` 执行，并与同步请求共用一次性 `Worker.Calculate` 执行链。
+队列满时受理请求返回 HTTP 503 且不创建 Job；受理后的传输失败写入 Job 的 `Failed` 终态，不透明换 Worker、
+不自动重试。
 
 ### 4.3 查询
 

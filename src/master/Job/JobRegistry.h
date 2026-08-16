@@ -56,6 +56,19 @@ public:
     /** @brief 创建与固定 Worker 绑定的 PENDING Job */
     bool CreatePendingJob(const JobRecord& record);
 
+    /** @brief 创建尚未开始执行、无 Worker 绑定的异步 PENDING Job */
+    bool CreatePendingJob(const std::string& jobId, const std::string& routeKey);
+
+    /** @brief 仅删除尚未受理的 PENDING Job，用于 TrySubmit 失败回滚 */
+    bool RemovePendingJob(const std::string& jobId);
+
+    /** @brief 将已受理的异步 Job 从 PENDING 转为 RUNNING */
+    bool MarkRunning(const std::string& jobId);
+
+    /** @brief 将异步计算结果写入终态，并执行结果字节预算检查 */
+    bool CompleteJob(const std::string& jobId, bool succeeded, const std::string& resultJson,
+                     const std::string& message);
+
     /** @brief 创建不带 Worker 绑定的 FAILED Job */
     bool CreateFailedJob(const std::string& jobId, const std::string& routeKey, const std::string& errorMessage);
 

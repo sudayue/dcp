@@ -6,6 +6,8 @@
 #ifndef DCP_TEST_MASTER_INTEGRATION_ROUTE_WORKER_TEST_SERVER_H
 #define DCP_TEST_MASTER_INTEGRATION_ROUTE_WORKER_TEST_SERVER_H
 
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -115,6 +117,31 @@ public:
         return m_lastPayloadJson;
     }
 
+    /** @brief 阻塞后续 v2 Calculate，供异步队列边界测试建立确定性时序 */
+    void BlockCalculate()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_blockCalculate = true;
+        m_calculateEntered = false;
+    }
+
+    /** @brief 等待至少一个 v2 Calculate 进入阻塞点 */
+    bool WaitForCalculate(std::chrono::milliseconds timeout)
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        return m_calculateCondition.wait_for(lock, timeout, [this]() { return m_calculateEntered; });
+    }
+
+    /** @brief 解除所有被测试阻塞的 v2 Calculate */
+    void ReleaseCalculate()
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_blockCalculate = false;
+        }
+        m_calculateCondition.notify_all();
+    }
+
     void StartTask(google::protobuf::RpcController*, const dcp::v1::StartTaskRequest* request,
                    dcp::v1::StartTaskResponse* response, google::protobuf::Closure* done) override
     {
@@ -156,6 +183,12 @@ public:
     {
         brpc::ClosureGuard doneGuard(done);
         Capture(request->route_key(), request->data());
+        {
+            std::unique_lock<std::mutex> lock(m_mutex);
+            m_calculateEntered = true;
+            m_calculateCondition.notify_all();
+            m_calculateCondition.wait(lock, [this]() { return !m_blockCalculate; });
+        }
         response->set_success(true);
         response->set_data(R"({"accepted":true})");
         response->set_message("计算成功");
@@ -193,6 +226,9 @@ private:
     int m_masterControlPort;
     const std::string m_workerInstanceId = "test-worker-instance";
     mutable std::mutex m_mutex;
+    std::condition_variable m_calculateCondition;
+    bool m_blockCalculate = false;
+    bool m_calculateEntered = false;
     std::string m_lastRouteKey;
     std::string m_lastPayloadJson;
     brpc::Server m_server;

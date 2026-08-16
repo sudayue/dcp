@@ -32,6 +32,7 @@ add_library(dcp_master_core STATIC
     App/MasterConfig.cpp
     Http/HttpGateway.cpp
     Job/JobService.cpp
+    Job/JobExecutor.cpp
     Job/JobRegistry.cpp
     Runtime/RuntimeDb.cpp
     Worker/WorkerService.cpp

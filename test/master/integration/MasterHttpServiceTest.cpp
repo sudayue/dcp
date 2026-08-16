@@ -210,6 +210,62 @@ TEST(MasterHttpServiceTest, SubmitJob_EmptyPayload)
     app.Stop();
 }
 
+TEST(MasterHttpServiceTest, SubmitJob_QueueFullReturns503WithoutJobId)
+{
+    const int port = dcp::test::AllocateAvailablePort();
+    const int workerControlPort = dcp::test::AllocateAvailablePort();
+    const int workerPort = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || workerControlPort <= 0 || workerPort <= 0) {
+        GTEST_SKIP() << "cannot allocate loopback port";
+    }
+
+    dcp::MasterAppOptions masterOptions;
+    masterOptions.port = port;
+    masterOptions.workerControlPort = workerControlPort;
+    masterOptions.masterConfig.jobService.executor = {1, 1};
+    dcp::MasterApp app(masterOptions);
+    ASSERT_TRUE(app.Start());
+    dcp::test::RouteWorkerTestServer worker(workerPort, workerControlPort);
+    worker.BlockCalculate();
+    ASSERT_TRUE(worker.Start());
+
+    brpc::Channel channel;
+    brpc::ChannelOptions channelOptions;
+    channelOptions.protocol = "http";
+    ASSERT_EQ(channel.Init("127.0.0.1", port, &channelOptions), 0);
+
+    const auto submit = [&channel]() {
+        brpc::Controller controller;
+        controller.http_request().uri() = kSubmitUri;
+        controller.http_request().set_method(brpc::HTTP_METHOD_POST);
+        controller.http_request().set_content_type("application/json");
+        controller.request_attachment().append(kMinimalBhcPayload);
+        channel.CallMethod(nullptr, &controller, nullptr, nullptr, nullptr);
+        return std::make_pair(controller.http_response().status_code(),
+                              nlohmann::json::parse(controller.response_attachment().to_string()));
+    };
+
+    const auto runningResponse = submit();
+    const bool calculateEntered = worker.WaitForCalculate(std::chrono::seconds(1));
+    if (!calculateEntered) {
+        worker.ReleaseCalculate();
+        app.Stop();
+        ADD_FAILURE() << "异步 Job 未进入 Worker Calculate";
+        return;
+    }
+    const auto queuedResponse = submit();
+    const auto rejectedResponse = submit();
+    worker.ReleaseCalculate();
+
+    EXPECT_EQ(brpc::HTTP_STATUS_OK, runningResponse.first);
+    EXPECT_EQ(brpc::HTTP_STATUS_OK, queuedResponse.first);
+    EXPECT_EQ(brpc::HTTP_STATUS_SERVICE_UNAVAILABLE, rejectedResponse.first);
+    EXPECT_EQ(2002, rejectedResponse.second.at("code"));
+    EXPECT_FALSE(rejectedResponse.second.contains("job_id"));
+
+    app.Stop();
+}
+
 // ==================== Calculate tests ====================
 
 TEST(MasterHttpServiceTest, Calculate_Post)
