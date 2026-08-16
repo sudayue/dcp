@@ -12,6 +12,10 @@
 #include <string>
 #include <thread>
 
+namespace brpc {
+class Channel;
+}
+
 #include "common/Plugin/PluginIdentity.h"
 #include "plugin_registration.pb.h"
 
@@ -48,6 +52,7 @@ private:
     void Run();
     bool RegisterOnce();
     bool RegisterV2Once();
+    void TryLegacyMetadataFeed(brpc::Channel& channel);
     bool HeartbeatV2Once();
     bool WaitFor(std::chrono::milliseconds duration);
     void MarkRegistrationInvalid();

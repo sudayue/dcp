@@ -241,7 +241,7 @@ std::optional<worker::RegisterPluginCommand> PluginRegistrationRpc::BuildCommand
     const dcp::worker::v1::RegisterPluginRequest& request, std::string* error) const
 {
     worker::RegisterPluginCommand command;
-    command.instanceId = request.instance_id();
+    command.sessionId = request.instance_id();
     command.rpcEndpoint = request.rpc_endpoint();
     command.processId = request.process_id();
     command.protocolVersion = request.protocol_version();

@@ -19,12 +19,12 @@
 namespace dcp {
 namespace {
 
-std::shared_ptr<WorkerSlot> MakeWorkerSlot(const std::string& endpoint, const std::string& instanceId,
+std::shared_ptr<WorkerSlot> MakeWorkerSlot(const std::string& endpoint, const std::string& sessionId,
                                            std::uint32_t capacity)
 {
     auto slot = std::make_shared<WorkerSlot>();
     slot->endpoint = endpoint;
-    slot->instanceId = instanceId;
+    slot->sessionId = sessionId;
     slot->capacity = capacity;
     return slot;
 }
@@ -75,10 +75,10 @@ void WorkerService::Stop()
     m_sweepStarted = false;
 }
 
-WorkerRegisterResult WorkerService::RegisterWorkerV2(const std::string& endpoint, const std::string& workerInstanceId,
+WorkerRegisterResult WorkerService::RegisterWorkerV2(const std::string& endpoint, const std::string& workerSessionId,
                                                      std::uint32_t capacity)
 {
-    if (endpoint.empty() || workerInstanceId.empty() || capacity == 0) {
+    if (endpoint.empty() || workerSessionId.empty() || capacity == 0) {
         return {};
     }
 
@@ -88,13 +88,13 @@ WorkerRegisterResult WorkerService::RegisterWorkerV2(const std::string& endpoint
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         auto workerIterator = m_workers.find(endpoint);
-        if (workerIterator != m_workers.end() && workerIterator->second.instanceId == workerInstanceId) {
+        if (workerIterator != m_workers.end() && workerIterator->second.sessionId == workerSessionId) {
             WorkerState& state = workerIterator->second;
             state.reportedCapacity = capacity;
             state.lastHeartbeatAt = m_options.clockNow();
             state.usesV2Control = true;
             if (state.slot == nullptr) {
-                state.slot = MakeWorkerSlot(endpoint, workerInstanceId, capacity);
+                state.slot = MakeWorkerSlot(endpoint, workerSessionId, capacity);
             } else {
                 state.slot->capacity = capacity;
             }
@@ -102,18 +102,18 @@ WorkerRegisterResult WorkerService::RegisterWorkerV2(const std::string& endpoint
         }
 
         if (workerIterator != m_workers.end()) {
-            replacedSession = WorkerSession{endpoint, workerIterator->second.instanceId};
+            replacedSession = WorkerSession{endpoint, workerIterator->second.sessionId};
         }
 
         WorkerState state;
-        state.instanceId = workerInstanceId;
+        state.sessionId = workerSessionId;
         state.reportedCapacity = capacity;
         state.registeredAt = m_options.clockNow();
         state.lastHeartbeatAt = state.registeredAt;
         state.usesV2Control = true;
-        state.slot = MakeWorkerSlot(endpoint, workerInstanceId, capacity);
+        state.slot = MakeWorkerSlot(endpoint, workerSessionId, capacity);
         projectionSequence = ++m_projectionSequence;
-        projectedSession = {endpoint, workerInstanceId};
+        projectedSession = {endpoint, workerSessionId};
         m_workers[endpoint] = std::move(state);
     }
 
@@ -125,7 +125,7 @@ bool WorkerService::TouchWorker(const WorkerSession& session)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto worker = m_workers.find(session.endpoint);
-    if (worker == m_workers.end() || worker->second.instanceId != session.instanceId || !worker->second.usesV2Control) {
+    if (worker == m_workers.end() || worker->second.sessionId != session.sessionId || !worker->second.usesV2Control) {
         return false;
     }
     worker->second.lastHeartbeatAt = m_options.clockNow();
@@ -134,7 +134,7 @@ bool WorkerService::TouchWorker(const WorkerSession& session)
 
 WorkerPluginReportResult WorkerService::ApplyPluginReport(const WorkerPluginReport& report)
 {
-    if (report.session.endpoint.empty() || report.session.instanceId.empty()) {
+    if (report.session.endpoint.empty() || report.session.sessionId.empty()) {
         return {false, "Plugin 报告缺少 Worker 身份"};
     }
 
@@ -151,7 +151,7 @@ WorkerPluginReportResult WorkerService::ApplyPluginReport(const WorkerPluginRepo
 
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto worker = m_workers.find(report.session.endpoint);
-    if (worker == m_workers.end() || worker->second.instanceId != report.session.instanceId ||
+    if (worker == m_workers.end() || worker->second.sessionId != report.session.sessionId ||
         !worker->second.usesV2Control) {
         return {false, "Worker 实例未注册或已被替换"};
     }
@@ -197,7 +197,7 @@ SnapshotApplyResult WorkerService::ApplySnapshot(const WorkerSnapshot& snapshot)
         if (workerIterator == m_workers.end()) {
             return {SnapshotApplyStatus::kUnregistered, "Worker 会话未注册"};
         }
-        if (workerIterator->second.instanceId != snapshot.workerInstanceId) {
+        if (workerIterator->second.sessionId != snapshot.workerInstanceId) {
             return {SnapshotApplyStatus::kInstanceMismatch, "Worker 实例未注册或已被替换"};
         }
         if (HasModelConflict(snapshot)) {
@@ -305,9 +305,9 @@ bool WorkerService::InvalidateSession(const WorkerDispatchTarget& target, const 
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         auto workerIterator = m_workers.find(target.endpoint);
-        if (workerIterator != m_workers.end() && !target.workerInstanceId.empty() &&
-            workerIterator->second.instanceId == target.workerInstanceId) {
-            removedWorker = RemovedWorker{{target.endpoint, target.workerInstanceId}, ++m_projectionSequence};
+        if (workerIterator != m_workers.end() && !target.workerSessionId.empty() &&
+            workerIterator->second.sessionId == target.workerSessionId) {
+            removedWorker = RemovedWorker{{target.endpoint, target.workerSessionId}, ++m_projectionSequence};
             m_workers.erase(workerIterator);
         }
     }
@@ -477,7 +477,7 @@ void WorkerService::ProjectWorker(const WorkerSession& session, std::uint64_t se
 {
     WorkerRuntimeRow worker;
     worker.endpoint = session.endpoint;
-    worker.instanceId = session.instanceId;
+    worker.instanceId = session.sessionId;
     worker.sequence = sequence;
     if (!m_runtimeDb.ProjectWorker(worker)) {
         WARNLOG("Worker 注册投影失败：%s", session.endpoint.c_str());
@@ -512,7 +512,7 @@ void WorkerService::ProjectOffline(const WorkerSession& session, std::uint64_t s
 {
     WorkerRuntimeRow worker;
     worker.endpoint = session.endpoint;
-    worker.instanceId = session.instanceId;
+    worker.instanceId = session.sessionId;
     worker.sequence = sequence;
     if (!m_runtimeDb.ProjectOffline(worker)) {
         WARNLOG("Worker 离线投影失败：%s", session.endpoint.c_str());
@@ -533,7 +533,7 @@ std::vector<WorkerService::RemovedWorker> WorkerService::RemoveExpiredWorkersLoc
             continue;
         }
         expiredWorkers.push_back(
-            RemovedWorker{{workerIterator->first, workerIterator->second.instanceId}, ++m_projectionSequence});
+            RemovedWorker{{workerIterator->first, workerIterator->second.sessionId}, ++m_projectionSequence});
         workerIterator = m_workers.erase(workerIterator);
     }
     return expiredWorkers;

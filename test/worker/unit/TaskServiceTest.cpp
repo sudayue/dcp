@@ -31,7 +31,7 @@ public:
                dcp::plugin::v2::ProbeResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        response->set_instance_id("plugin-instance");
+        response->set_session_id("plugin-instance");
         response->mutable_plugin()->set_type(dcp::common::v2::Plugin::MODEL);
         response->mutable_plugin()->set_subtype("acoustic");
         response->mutable_plugin()->set_id(12);
@@ -110,7 +110,7 @@ protected:
         ASSERT_TRUE(m_runtime.Start());
         worker::RegisterPluginCommand command;
         command.descriptor.identity = {{PluginType::kModel, "acoustic", 12}, "Bellhop 声场模型"};
-        command.instanceId = "plugin-instance";
+        command.sessionId = "plugin-instance";
         command.rpcEndpoint = m_runtime.Endpoint();
         ASSERT_TRUE(m_directory.ReplaceVerified(command).IsSuccess());
         m_taskService = std::make_unique<TaskService>(TaskServiceOptions{1}, m_pluginService);

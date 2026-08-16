@@ -16,7 +16,7 @@ service MasterControlService {
 
 message RegisterWorkerRequest {
     string endpoint = 1;
-    string instance_id = 2;
+    string session_id = 2;
     uint32 capacity = 3;
 }
 
@@ -27,7 +27,7 @@ message RegisterWorkerResponse {
 
 message WorkerHeartbeatRequest {
     string endpoint = 1;
-    string instance_id = 2;
+    string session_id = 2;
 }
 
 message WorkerHeartbeatResponse {
@@ -36,7 +36,7 @@ message WorkerHeartbeatResponse {
 
 message ReportPluginsRequest {
     string endpoint = 1;
-    string instance_id = 2;
+    string session_id = 2;
     repeated dcp.common.v2.Plugin plugins = 3;
 }
 

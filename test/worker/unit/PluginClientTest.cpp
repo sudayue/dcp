@@ -27,7 +27,7 @@ public:
         response->mutable_plugin()->set_subtype("acoustic");
         response->mutable_plugin()->set_id(12);
         response->mutable_plugin()->set_name(m_name);
-        response->set_instance_id(m_instanceId);
+        response->set_session_id(m_sessionId);
     }
 
     void Calculate(google::protobuf::RpcController* controller, const dcp::plugin::v2::PluginCalculateRequest* request,
@@ -59,7 +59,7 @@ public:
 
     dcp::common::v2::Plugin::Type m_type = dcp::common::v2::Plugin::MODEL;
     std::string m_name = "Bellhop 声场模型";
-    std::string m_instanceId = "plugin-instance";
+    std::string m_sessionId = "plugin-instance";
     bool m_success = true;
     bool m_dropResponse = false;
     std::string m_message = "ok";
@@ -86,7 +86,7 @@ TEST_F(PluginClientTest, ProbeReturnsLogicalAndRuntimeIdentity)
     EXPECT_TRUE(result.message.empty());
     EXPECT_EQ((PluginKey{PluginType::kModel, "acoustic", 12}), result.plugin.key);
     EXPECT_EQ("Bellhop 声场模型", result.plugin.name);
-    EXPECT_EQ("plugin-instance", result.instanceId);
+    EXPECT_EQ("plugin-instance", result.sessionId);
 }
 
 TEST_F(PluginClientTest, ProbeRejectsInvalidIdentity)

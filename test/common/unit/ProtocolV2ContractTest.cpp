@@ -42,20 +42,20 @@ TEST(ProtocolV2Contract, ControlPlaneMessagesPreserveRuntimeIdentity)
     pluginRequest.mutable_plugin()->set_id(12);
     pluginRequest.mutable_plugin()->set_type(dcp::common::v2::Plugin::MODEL);
     pluginRequest.set_endpoint("127.0.0.1:9200");
-    pluginRequest.set_instance_id("plugin-instance");
+    pluginRequest.set_session_id("plugin-instance");
 
     dcp::master::v2::RegisterWorkerRequest workerRequest;
     workerRequest.set_endpoint("127.0.0.1:9100");
-    workerRequest.set_instance_id("worker-instance");
+    workerRequest.set_session_id("worker-instance");
     workerRequest.set_capacity(8);
 
     dcp::master::v2::ReportPluginsRequest report;
     report.set_endpoint(workerRequest.endpoint());
-    report.set_instance_id(workerRequest.instance_id());
+    report.set_session_id(workerRequest.session_id());
     *report.add_plugins() = pluginRequest.plugin();
 
     EXPECT_EQ(pluginRequest.endpoint(), "127.0.0.1:9200");
-    EXPECT_EQ(pluginRequest.instance_id(), "plugin-instance");
+    EXPECT_EQ(pluginRequest.session_id(), "plugin-instance");
     EXPECT_EQ(workerRequest.capacity(), 8U);
     ASSERT_EQ(report.plugins_size(), 1);
     EXPECT_EQ(report.plugins(0).id(), 12);

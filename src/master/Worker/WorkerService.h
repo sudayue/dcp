@@ -72,7 +72,7 @@ public:
     void Stop();
 
     /** @brief 登记已由 WorkerProbe 验证的 v2 Worker 实例及固定 capacity */
-    WorkerRegisterResult RegisterWorkerV2(const std::string& endpoint, const std::string& workerInstanceId,
+    WorkerRegisterResult RegisterWorkerV2(const std::string& endpoint, const std::string& workerSessionId,
                                           std::uint32_t capacity);
 
     /** @brief 精确匹配当前实例时刷新 Worker 心跳 */
@@ -127,7 +127,7 @@ public:
 private:
     struct WorkerState
     {
-        std::string instanceId;
+        std::string sessionId;
         std::uint64_t revision = 0;
         std::vector<PluginView> plugins;
         WorkerServiceTimePoint registeredAt;

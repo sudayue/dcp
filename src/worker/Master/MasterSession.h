@@ -29,7 +29,7 @@ struct MasterSessionOptions
 {
     std::string masterAddress;
     std::string workerEndpoint;
-    std::string workerInstanceId;
+    std::string workerSessionId;
     int maxConcurrency = 4;
     std::chrono::milliseconds snapshotInterval{5000};
     int rpcTimeoutMs = 3000;
@@ -52,7 +52,7 @@ public:
 
     bool Start(PluginService& plugins);
     void Stop();
-    const std::string& InstanceId() const noexcept;
+    const std::string& SessionId() const noexcept;
     std::string MasterEpoch() const;
     void NotifyPluginsChanged();
 
@@ -86,7 +86,7 @@ private:
     void PublishPermanentFailure(const std::string& message);
 
     MasterSessionOptions m_options;
-    std::string m_instanceId;
+    std::string m_sessionId;
     brpc::Channel m_channel;
     std::unique_ptr<dcp::master::v2::MasterControlService_Stub> m_v2Stub;
     std::unique_ptr<dcp::v1::MasterWorkerControlService_Stub> m_legacyStub;

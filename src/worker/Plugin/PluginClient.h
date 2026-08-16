@@ -29,7 +29,7 @@ struct PluginProbeResult
 {
     bool transportSucceeded = false;
     PluginInfo plugin;
-    std::string instanceId;
+    std::string sessionId;
     std::string message;
 };
 

@@ -94,7 +94,7 @@ TEST(PluginRegistrationClientV2Test, RegisterSendsCompositeIdentityAndRuntimeTok
     EXPECT_EQ(service.lastRegisterRequest.plugin().id(), 12);
     EXPECT_EQ(service.lastRegisterRequest.plugin().subtype(), "acoustic");
     EXPECT_EQ(service.lastRegisterRequest.endpoint(), "127.0.0.1:9200");
-    EXPECT_EQ(service.lastRegisterRequest.instance_id(), "123e4567-e89b-42d3-a456-426614174000");
+    EXPECT_EQ(service.lastRegisterRequest.session_id(), "123e4567-e89b-42d3-a456-426614174000");
 }
 
 TEST(PluginRegistrationClientV2Test, HeartbeatReturnsRegisteredState)
@@ -110,7 +110,7 @@ TEST(PluginRegistrationClientV2Test, HeartbeatReturnsRegisteredState)
     ASSERT_TRUE(result.transportSucceeded);
     EXPECT_FALSE(result.registered);
     EXPECT_EQ(service.lastHeartbeatRequest.endpoint(), "127.0.0.1:9200");
-    EXPECT_EQ(service.lastHeartbeatRequest.instance_id(), "plugin-instance");
+    EXPECT_EQ(service.lastHeartbeatRequest.session_id(), "plugin-instance");
 }
 
 TEST(PluginRegistrationClientV2Test, PeerRejectionKeepsTransportSuccess)

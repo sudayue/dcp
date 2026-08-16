@@ -29,7 +29,7 @@ WorkerReservation::~WorkerReservation() noexcept
 
 WorkerDispatchTarget WorkerReservation::Target() const
 {
-    return m_slot == nullptr ? WorkerDispatchTarget{} : WorkerDispatchTarget{m_slot->endpoint, m_slot->instanceId};
+    return m_slot == nullptr ? WorkerDispatchTarget{} : WorkerDispatchTarget{m_slot->endpoint, m_slot->sessionId};
 }
 
 void WorkerReservation::Release() noexcept

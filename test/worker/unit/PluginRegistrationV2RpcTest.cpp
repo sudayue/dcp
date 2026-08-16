@@ -16,8 +16,8 @@
 namespace dcp {
 namespace {
 
-constexpr char kOldInstanceId[] = "11111111-1111-4111-8111-111111111111";
-constexpr char kNewInstanceId[] = "22222222-2222-4222-8222-222222222222";
+constexpr char kOldSessionId[] = "11111111-1111-4111-8111-111111111111";
+constexpr char kNewSessionId[] = "22222222-2222-4222-8222-222222222222";
 constexpr char kEndpoint[] = "127.0.0.1:9200";
 
 PluginInfo TestPlugin()
@@ -25,12 +25,12 @@ PluginInfo TestPlugin()
     return {{PluginType::kModel, "acoustic", 12}, "Bellhop 声场模型"};
 }
 
-PluginProbeResult SuccessfulProbe(const std::string& instanceId)
+PluginProbeResult SuccessfulProbe(const std::string& sessionId)
 {
-    return {true, TestPlugin(), instanceId, {}};
+    return {true, TestPlugin(), sessionId, {}};
 }
 
-dcp::worker::v2::RegisterPluginRequest MakeRequest(const std::string& instanceId)
+dcp::worker::v2::RegisterPluginRequest MakeRequest(const std::string& sessionId)
 {
     dcp::worker::v2::RegisterPluginRequest request;
     request.mutable_plugin()->set_type(dcp::common::v2::Plugin::MODEL);
@@ -38,7 +38,7 @@ dcp::worker::v2::RegisterPluginRequest MakeRequest(const std::string& instanceId
     request.mutable_plugin()->set_id(12);
     request.mutable_plugin()->set_name("Bellhop 声场模型");
     request.set_endpoint(kEndpoint);
-    request.set_instance_id(instanceId);
+    request.set_session_id(sessionId);
     return request;
 }
 
@@ -54,8 +54,8 @@ protected:
 
 TEST_F(PluginRegistrationV2RpcTest, ProbeMismatchLeavesDirectoryUnchanged)
 {
-    PluginRegistrationV2Rpc rpc(m_service, [](const std::string&) { return SuccessfulProbe(kNewInstanceId); });
-    const auto request = MakeRequest(kOldInstanceId);
+    PluginRegistrationV2Rpc rpc(m_service, [](const std::string&) { return SuccessfulProbe(kNewSessionId); });
+    const auto request = MakeRequest(kOldSessionId);
     dcp::worker::v2::RegisterPluginResponse response;
 
     rpc.RegisterPlugin(nullptr, &request, &response, nullptr);
@@ -66,48 +66,48 @@ TEST_F(PluginRegistrationV2RpcTest, ProbeMismatchLeavesDirectoryUnchanged)
 
 TEST_F(PluginRegistrationV2RpcTest, StaleHeartbeatCannotTouchReplacement)
 {
-    std::string probedInstance = kOldInstanceId;
+    std::string probedInstance = kOldSessionId;
     PluginRegistrationV2Rpc rpc(m_service,
                                 [&probedInstance](const std::string&) { return SuccessfulProbe(probedInstance); });
-    auto oldRequest = MakeRequest(kOldInstanceId);
+    auto oldRequest = MakeRequest(kOldSessionId);
     dcp::worker::v2::RegisterPluginResponse oldResponse;
     rpc.RegisterPlugin(nullptr, &oldRequest, &oldResponse, nullptr);
     ASSERT_TRUE(oldResponse.success());
 
-    probedInstance = kNewInstanceId;
-    auto newRequest = MakeRequest(kNewInstanceId);
+    probedInstance = kNewSessionId;
+    auto newRequest = MakeRequest(kNewSessionId);
     dcp::worker::v2::RegisterPluginResponse newResponse;
     rpc.RegisterPlugin(nullptr, &newRequest, &newResponse, nullptr);
     ASSERT_TRUE(newResponse.success());
 
     dcp::worker::v2::PluginHeartbeatRequest staleHeartbeat;
     staleHeartbeat.set_endpoint(kEndpoint);
-    staleHeartbeat.set_instance_id(kOldInstanceId);
+    staleHeartbeat.set_session_id(kOldSessionId);
     dcp::worker::v2::PluginHeartbeatResponse heartbeatResponse;
     rpc.PluginHeartbeat(nullptr, &staleHeartbeat, &heartbeatResponse, nullptr);
 
     EXPECT_FALSE(heartbeatResponse.registered());
-    ASSERT_TRUE(m_directory.Find(kNewInstanceId).has_value());
+    ASSERT_TRUE(m_directory.Find(kNewSessionId).has_value());
 }
 
 TEST_F(PluginRegistrationV2RpcTest, DelayedOldRequestIsRejectedAfterNewRuntimeIsVisible)
 {
-    PluginRegistrationV2Rpc rpc(m_service, [](const std::string&) { return SuccessfulProbe(kNewInstanceId); });
-    auto newRequest = MakeRequest(kNewInstanceId);
+    PluginRegistrationV2Rpc rpc(m_service, [](const std::string&) { return SuccessfulProbe(kNewSessionId); });
+    auto newRequest = MakeRequest(kNewSessionId);
     dcp::worker::v2::RegisterPluginResponse newResponse;
     rpc.RegisterPlugin(nullptr, &newRequest, &newResponse, nullptr);
     ASSERT_TRUE(newResponse.success());
 
-    auto delayedOldRequest = MakeRequest(kOldInstanceId);
+    auto delayedOldRequest = MakeRequest(kOldSessionId);
     dcp::worker::v2::RegisterPluginResponse oldResponse;
     rpc.RegisterPlugin(nullptr, &delayedOldRequest, &oldResponse, nullptr);
 
     EXPECT_FALSE(oldResponse.success());
-    EXPECT_FALSE(m_directory.Find(kOldInstanceId).has_value());
-    EXPECT_TRUE(m_directory.Find(kNewInstanceId).has_value());
+    EXPECT_FALSE(m_directory.Find(kOldSessionId).has_value());
+    EXPECT_TRUE(m_directory.Find(kNewSessionId).has_value());
 }
 
-TEST_F(PluginRegistrationV2RpcTest, RegistrationSerializerPreventsReverseCompletionOverwrite)
+TEST_F(PluginRegistrationV2RpcTest, TicketContractOlderProbeCompletingAfterNewerCommitIsStaleNoOp)
 {
     std::mutex probeMutex;
     std::condition_variable probeCondition;
@@ -121,13 +121,13 @@ TEST_F(PluginRegistrationV2RpcTest, RegistrationSerializerPreventsReverseComplet
             oldProbeEntered = true;
             probeCondition.notify_all();
             probeCondition.wait(lock, [&releaseOldProbe]() { return releaseOldProbe; });
-            return SuccessfulProbe(kOldInstanceId);
+            return SuccessfulProbe(kOldSessionId);
         }
-        return SuccessfulProbe(kNewInstanceId);
+        return SuccessfulProbe(kNewSessionId);
     });
 
-    auto oldRequest = MakeRequest(kOldInstanceId);
-    auto newRequest = MakeRequest(kNewInstanceId);
+    auto oldRequest = MakeRequest(kOldSessionId);
+    auto newRequest = MakeRequest(kNewSessionId);
     dcp::worker::v2::RegisterPluginResponse oldResponse;
     dcp::worker::v2::RegisterPluginResponse newResponse;
     std::atomic<bool> newCallStarted{false};
@@ -151,10 +151,11 @@ TEST_F(PluginRegistrationV2RpcTest, RegistrationSerializerPreventsReverseComplet
     oldThread.join();
     newThread.join();
 
-    ASSERT_TRUE(oldResponse.success());
+    // C09.1-02 ticket 契约：新请求先提交后，旧请求返回必须 stale/no-op
+    EXPECT_FALSE(oldResponse.success());
     ASSERT_TRUE(newResponse.success());
-    EXPECT_FALSE(m_directory.Find(kOldInstanceId).has_value());
-    EXPECT_TRUE(m_directory.Find(kNewInstanceId).has_value());
+    EXPECT_FALSE(m_directory.Find(kOldSessionId).has_value());
+    EXPECT_TRUE(m_directory.Find(kNewSessionId).has_value());
 }
 
 }  // namespace

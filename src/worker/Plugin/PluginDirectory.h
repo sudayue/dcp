@@ -76,7 +76,7 @@ public:
 
     std::optional<worker::PluginTarget> Select(std::string_view routeKey);
     std::optional<worker::PluginInstance> SelectInstance(std::string_view routeKey);
-    std::optional<worker::PluginInstance> Find(std::string_view instanceId) const;
+    std::optional<worker::PluginInstance> Find(std::string_view sessionId) const;
 
     std::vector<worker::PluginRemoved> Expire();
     std::vector<worker::PluginRemoved> Expire(worker::TimePoint now);
@@ -90,11 +90,12 @@ public:
 private:
     worker::TimePoint Now() const;
     void AddInstanceLocked(const worker::PluginInstance& instance);
-    void RemoveInstanceLocked(const std::string& instanceId);
+    void RemoveInstanceLocked(const std::string& sessionId);
     bool MatchesToken(const worker::PluginInstance& instance, const worker::RuntimeToken& token) const;
     bool HasDescriptorConflict(const worker::PluginDescriptor& descriptor) const;
     bool IsSameCommand(const worker::PluginInstance& instance, const worker::RegisterPluginCommand& command) const;
     void MergeCommandLocked(worker::PluginInstance& instance, const worker::RegisterPluginCommand& command);
+    void MergeLegacyMetadataLocked(worker::PluginInstance& instance, const worker::RegisterPluginCommand& command);
 
     PluginDirectoryOptions m_options;
     mutable bthread::Mutex m_mutex;

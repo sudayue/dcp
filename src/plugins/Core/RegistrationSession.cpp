@@ -150,22 +150,32 @@ bool RegistrationSession::RegisterOnce()
         return false;
     }
 
+    // C09.1-02 起 v2 RegisterPlugin 是唯一注册成功判据。
     if (!RegisterV2Once()) {
         return false;
     }
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_registered = true;
+        INFOLOG("Plugin 注册会话已建立: session_id=%s", m_options.registrationRequest.instance_id().c_str());
+    }
+    TryLegacyMetadataFeed(channel);
+    return true;
+}
 
+void RegistrationSession::TryLegacyMetadataFeed(brpc::Channel& channel)
+{
     dcp::worker::v1::PluginRegistryService_Stub stub(&channel);
     dcp::worker::v1::RegisterPluginResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(kPluginRegistrationRpcTimeoutMs);
     stub.RegisterPlugin(&controller, &m_options.registrationRequest, &response, nullptr);
     if (controller.Failed() || response.status().code() != dcp::v1::OPERATION_CODE_OK) {
-        return false;
+        // best-effort：失败不影响 v2 注册、不触发重新注册、不删除 v2 runtime
+        WARNLOG("legacy metadata feeder 失败（v2 注册保持有效）: session_id=%s",
+                m_options.registrationRequest.instance_id().c_str());
+        return;
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_registered = true;
-    INFOLOG("Plugin 注册会话已建立: instance_id=%s", m_options.registrationRequest.instance_id().c_str());
-    return true;
 }
 
 bool RegistrationSession::RegisterV2Once()

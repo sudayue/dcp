@@ -29,7 +29,7 @@ struct PluginDescriptor
 struct RegisterPluginCommand
 {
     PluginDescriptor descriptor;
-    std::string instanceId;
+    std::string sessionId;
     std::string rpcEndpoint;
     std::int64_t processId = 0;
     std::uint32_t protocolVersion = 0;
@@ -38,7 +38,7 @@ struct RegisterPluginCommand
 struct PluginInstance
 {
     PluginDescriptor descriptor;
-    std::string instanceId;
+    std::string sessionId;
     std::string rpcEndpoint;
     std::int64_t processId = 0;
     std::uint32_t protocolVersion = 0;
@@ -47,14 +47,14 @@ struct PluginInstance
 
 struct PluginTarget
 {
-    std::string instanceId;
+    std::string sessionId;
     std::string rpcEndpoint;
 };
 
 struct RuntimeToken
 {
     std::string rpcEndpoint;
-    std::string instanceId;
+    std::string sessionId;
 };
 
 enum class PluginRemovalReason

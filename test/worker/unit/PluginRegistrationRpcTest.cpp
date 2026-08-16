@@ -17,7 +17,7 @@
 namespace dcp {
 namespace {
 
-constexpr const char* kInstanceId = "550e8400-e29b-41d4-a716-446655440000";
+constexpr const char* kSessionId = "550e8400-e29b-41d4-a716-446655440000";
 constexpr const char* kEndpoint = "127.0.0.1:9001";
 
 class PluginRegistrationRpcTest : public ::testing::Test
@@ -32,7 +32,7 @@ protected:
     dcp::worker::v1::RegisterPluginRequest MakeRequest() const
     {
         dcp::worker::v1::RegisterPluginRequest request;
-        request.set_instance_id(kInstanceId);
+        request.set_instance_id(kSessionId);
         request.set_rpc_endpoint(kEndpoint);
         request.set_protocol_version(kPluginProtocolVersion);
         request.set_process_id(12345);
@@ -48,7 +48,7 @@ protected:
     {
         worker::RegisterPluginCommand command;
         command.descriptor.identity.key = {PluginType::kHost, "", 1001};
-        command.instanceId = kInstanceId;
+        command.sessionId = kSessionId;
         command.rpcEndpoint = kEndpoint;
         ASSERT_TRUE(m_directory.ReplaceVerified(command).IsSuccess());
     }
@@ -98,7 +98,7 @@ TEST_F(PluginRegistrationRpcTest, EnrichesVerifiedRuntimeMetadata)
     m_rpc->RegisterPlugin(nullptr, &request, &response, nullptr);
 
     EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, response.status().code());
-    const auto instance = m_directory.Find(kInstanceId);
+    const auto instance = m_directory.Find(kSessionId);
     ASSERT_TRUE(instance.has_value());
     EXPECT_EQ("digest-1001", instance->descriptor.contractDigest);
     EXPECT_EQ(12345, instance->processId);

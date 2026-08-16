@@ -184,14 +184,14 @@ public:
      * 停止子进程后直接调用，避免依赖心跳超时的时序竞态。
      * @return 注销成功或实例已不存在时返回 true
      */
-    bool RemoveRuntime(const std::string& instanceId)
+    bool RemoveRuntime(const std::string& sessionId)
     {
-        const auto instance = m_directory->Find(instanceId);
+        const auto instance = m_directory->Find(sessionId);
         if (!instance.has_value()) {
             return true;
         }
         return m_service
-            .Evict({instance->rpcEndpoint, instance->instanceId}, worker::PluginRemovalReason::kWorkerStopping)
+            .Evict({instance->rpcEndpoint, instance->sessionId}, worker::PluginRemovalReason::kWorkerStopping)
             .has_value();
     }
 
@@ -343,11 +343,11 @@ TEST_F(ModelHostWorkerRegistrationTest, StartKnownModelRegistersThroughWorker)
     ASSERT_TRUE(target.has_value());
     EXPECT_EQ(target->rpcEndpoint, modelHostEndpoint);
 
-    const std::optional<worker::PluginInstance> instance = runtimeDirectory.Find(target->instanceId);
+    const std::optional<worker::PluginInstance> instance = runtimeDirectory.Find(target->sessionId);
     ASSERT_TRUE(instance.has_value());
     EXPECT_EQ(PluginDirectory::BuildRouteKey(instance->descriptor), "model/7");
     EXPECT_EQ(instance->descriptor.identity.key.id, 7);
-    EXPECT_TRUE(IsValidUuid(instance->instanceId));
+    EXPECT_TRUE(IsValidUuid(instance->sessionId));
     EXPECT_EQ(instance->rpcEndpoint, modelHostEndpoint);
     EXPECT_EQ(instance->descriptor.identity.key.type, worker::PluginKind::kModel);
     EXPECT_EQ(instance->descriptor.identity.name, "known_model");
@@ -361,7 +361,7 @@ TEST_F(ModelHostWorkerRegistrationTest, StartKnownModelRegistersThroughWorker)
 
     modelHostProcess.Stop();
     // 停进程后显式淘汰，确定性清空 directory，避免依赖心跳超时的时序竞态
-    EXPECT_TRUE(workerServer.RemoveRuntime(instance->instanceId));
+    EXPECT_TRUE(workerServer.RemoveRuntime(instance->sessionId));
     EXPECT_EQ(0U, runtimeDirectory.Count());
 }
 

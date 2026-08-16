@@ -87,7 +87,7 @@ PluginServiceOptions WorkerApp::BuildPluginServiceOptions(const Options& options
 WorkerApp::WorkerApp(const Options& options)
     : m_masterControlAddress(options.masterControlAddress),
       m_workerEndpoint(options.workerEndpoint),
-      m_workerInstanceId(GenerateUuidV4()),
+      m_workerSessionId(GenerateUuidV4()),
       m_maxConcurrency(options.maxConcurrency),
       m_allowedPluginEndpointHosts(options.allowedPluginEndpointHosts),
       m_masterSessionOptions(MakeMasterSessionOptions(options)),
@@ -170,7 +170,7 @@ bool WorkerApp::StartImpl(StartProgress* progress)
 
     // 步骤 1：启动 RPC Server，同时暴露任务服务和插件注册服务。
     m_rpcServer.reset(new brpc::Server());
-    m_taskV2Rpc = std::make_unique<WorkerExecutionV2Rpc>(m_taskService.get(), m_workerInstanceId);
+    m_taskV2Rpc = std::make_unique<WorkerExecutionV2Rpc>(m_taskService.get(), m_workerSessionId);
 
     if (m_rpcServer->AddService(m_taskV2Rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("WorkerExecutionV2Service 注册到 RPC Server 失败");
@@ -204,7 +204,7 @@ bool WorkerApp::StartImpl(StartProgress* progress)
     // 步骤 2：以配置中的固定 endpoint 与实例 ID 构造 MasterSession，注册并启动后台上报。
     // 插件在 Worker 启动后自注册；能力变化通过快照上报，Master 按 route_key 调度。
     m_masterSessionOptions.workerEndpoint = m_workerEndpoint;
-    m_masterSessionOptions.workerInstanceId = m_workerInstanceId;
+    m_masterSessionOptions.workerSessionId = m_workerSessionId;
     m_masterSession = std::make_unique<MasterSession>(m_masterSessionOptions);
     m_sessionTarget.store(m_masterSession.get(), std::memory_order_release);
     if (ShouldFailStartStage(StartStage::kMasterSession) || !m_masterSession->Start(m_pluginService)) {

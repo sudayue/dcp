@@ -32,7 +32,7 @@ public:
                      dcp::worker::v2::WorkerProbeResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        response->set_instance_id(instanceId);
+        response->set_session_id(sessionId);
         response->set_capacity(capacity);
     }
 
@@ -42,7 +42,7 @@ public:
         brpc::ClosureGuard doneGuard(done);
     }
 
-    std::string instanceId = "worker-instance-a";
+    std::string sessionId = "worker-instance-a";
     std::uint32_t capacity = 4;
 };
 
@@ -66,12 +66,12 @@ protected:
         std::filesystem::remove(m_databasePath);
     }
 
-    dcp::master::v2::RegisterWorkerResponse Register(const std::string& instanceId, std::uint32_t capacity = 4,
+    dcp::master::v2::RegisterWorkerResponse Register(const std::string& sessionId, std::uint32_t capacity = 4,
                                                      const std::string& endpoint = "127.0.0.1:19001")
     {
         dcp::master::v2::RegisterWorkerRequest request;
         request.set_endpoint(endpoint);
-        request.set_instance_id(instanceId);
+        request.set_session_id(sessionId);
         request.set_capacity(capacity);
         dcp::master::v2::RegisterWorkerResponse response;
         m_rpc.RegisterWorker(request, &response);
@@ -87,11 +87,11 @@ protected:
 
 TEST_F(MasterControlV2RpcTest, RegisterRequiresProbeIdentityAndCapacityMatch)
 {
-    m_probeResult.instanceId = "different-instance";
+    m_probeResult.sessionId = "different-instance";
     EXPECT_FALSE(Register("worker-instance-a").success());
     EXPECT_EQ(0U, m_workerService.WorkerCount());
 
-    m_probeResult.instanceId = "worker-instance-a";
+    m_probeResult.sessionId = "worker-instance-a";
     m_probeResult.capacity = 8;
     EXPECT_FALSE(Register("worker-instance-a", 4).success());
     EXPECT_EQ(0U, m_workerService.WorkerCount());
@@ -103,7 +103,7 @@ TEST_F(MasterControlV2RpcTest, RegisterRequiresProbeIdentityAndCapacityMatch)
 
 TEST_F(MasterControlV2RpcTest, DelayedOldRegisterCannotReplaceNewInstance)
 {
-    m_probeResult.instanceId = "worker-instance-b";
+    m_probeResult.sessionId = "worker-instance-b";
     ASSERT_TRUE(Register("worker-instance-b").success());
 
     const auto staleResponse = Register("worker-instance-a");
@@ -132,10 +132,10 @@ TEST_F(MasterControlV2RpcTest, ConcurrentRegistrationsSerializeProbeAndCommit)
         return WorkerProbeResult{true, "worker-instance-b", 4, {}};
     });
 
-    const auto makeRequest = [](const std::string& instanceId) {
+    const auto makeRequest = [](const std::string& sessionId) {
         dcp::master::v2::RegisterWorkerRequest request;
         request.set_endpoint("127.0.0.1:19001");
-        request.set_instance_id(instanceId);
+        request.set_session_id(sessionId);
         request.set_capacity(4);
         return request;
     };
@@ -168,19 +168,19 @@ TEST_F(MasterControlV2RpcTest, ConcurrentRegistrationsSerializeProbeAndCommit)
 TEST_F(MasterControlV2RpcTest, StaleHeartbeatAndPluginReportAreRejectedAfterReplacement)
 {
     ASSERT_TRUE(Register("worker-instance-a").success());
-    m_probeResult.instanceId = "worker-instance-b";
+    m_probeResult.sessionId = "worker-instance-b";
     ASSERT_TRUE(Register("worker-instance-b").success());
 
     dcp::master::v2::WorkerHeartbeatRequest heartbeat;
     heartbeat.set_endpoint("127.0.0.1:19001");
-    heartbeat.set_instance_id("worker-instance-a");
+    heartbeat.set_session_id("worker-instance-a");
     dcp::master::v2::WorkerHeartbeatResponse heartbeatResponse;
     m_rpc.WorkerHeartbeat(heartbeat, &heartbeatResponse);
     EXPECT_FALSE(heartbeatResponse.registered());
 
     dcp::master::v2::ReportPluginsRequest report;
     report.set_endpoint("127.0.0.1:19001");
-    report.set_instance_id("worker-instance-a");
+    report.set_session_id("worker-instance-a");
     auto* plugin = report.add_plugins();
     plugin->set_type(dcp::common::v2::Plugin::MODEL);
     plugin->set_subtype("acoustic");
@@ -199,7 +199,7 @@ TEST_F(MasterControlV2RpcTest, ReportPluginsReplacesFullSetAndRequiresConsistent
 
     dcp::master::v2::ReportPluginsRequest report;
     report.set_endpoint("127.0.0.1:19001");
-    report.set_instance_id("worker-instance-a");
+    report.set_session_id("worker-instance-a");
     auto* acoustic = report.add_plugins();
     acoustic->set_type(dcp::common::v2::Plugin::MODEL);
     acoustic->set_subtype("acoustic");
@@ -214,11 +214,11 @@ TEST_F(MasterControlV2RpcTest, ReportPluginsReplacesFullSetAndRequiresConsistent
     EXPECT_EQ("model/acoustic/12", MakeRouteKey(first.front().key));
     EXPECT_EQ("Bellhop 声场模型", first.front().name);
 
-    m_probeResult.instanceId = "worker-instance-b";
+    m_probeResult.sessionId = "worker-instance-b";
     ASSERT_TRUE(Register("worker-instance-b", 4, "127.0.0.1:19002").success());
     dcp::master::v2::ReportPluginsRequest conflictingReport = report;
     conflictingReport.set_endpoint("127.0.0.1:19002");
-    conflictingReport.set_instance_id("worker-instance-b");
+    conflictingReport.set_session_id("worker-instance-b");
     conflictingReport.mutable_plugins(0)->set_name("冲突名称");
     m_rpc.ReportPlugins(conflictingReport, &response);
     EXPECT_FALSE(response.success());
@@ -234,7 +234,7 @@ TEST_F(MasterControlV2RpcTest, LegacySnapshotCannotOverwriteV2PluginSet)
     ASSERT_TRUE(Register("worker-instance-a").success());
     dcp::master::v2::ReportPluginsRequest report;
     report.set_endpoint("127.0.0.1:19001");
-    report.set_instance_id("worker-instance-a");
+    report.set_session_id("worker-instance-a");
     auto* plugin = report.add_plugins();
     plugin->set_type(dcp::common::v2::Plugin::MODEL);
     plugin->set_subtype("acoustic");
@@ -267,7 +267,7 @@ TEST(WorkerProbeClientTest, CallsWorkerV2ProbeWithoutRetries)
     const WorkerProbeResult result = client.Probe(endpoint);
 
     EXPECT_TRUE(result.succeeded);
-    EXPECT_EQ("worker-instance-a", result.instanceId);
+    EXPECT_EQ("worker-instance-a", result.sessionId);
     EXPECT_EQ(4U, result.capacity);
     server.Stop(0);
     server.Join();

@@ -25,8 +25,8 @@ bool IsMigrationCompatibleKey(const PluginKey& current, const PluginKey& incomin
 
 std::optional<std::string> ValidateCommand(const worker::RegisterPluginCommand& command)
 {
-    if (command.instanceId.empty()) {
-        return "instance_id 为空";
+    if (command.sessionId.empty()) {
+        return "session_id 为空";
     }
     if (command.rpcEndpoint.empty()) {
         return "rpc_endpoint 为空";
@@ -91,10 +91,10 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = Now();
 
-    auto existingIterator = m_instances.find(command.instanceId);
+    auto existingIterator = m_instances.find(command.sessionId);
     if (existingIterator != m_instances.end()) {
         if (!IsSameCommand(existingIterator->second, command)) {
-            return {RegisterStatus::kConflict, "instance_id 已被其他插件实例使用", existingIterator->second};
+            return {RegisterStatus::kConflict, "session_id 已被其他插件实例使用", existingIterator->second};
         }
         const worker::PluginInstance beforeMerge = existingIterator->second;
         const std::string oldRouteKey = BuildRouteKey(beforeMerge.descriptor);
@@ -102,13 +102,13 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
         const std::string newRouteKey = BuildRouteKey(existingIterator->second.descriptor);
         if (oldRouteKey != newRouteKey) {
             auto& oldInstances = m_routeToInstances[oldRouteKey];
-            oldInstances.erase(std::remove(oldInstances.begin(), oldInstances.end(), command.instanceId),
+            oldInstances.erase(std::remove(oldInstances.begin(), oldInstances.end(), command.sessionId),
                                oldInstances.end());
             if (oldInstances.empty()) {
                 m_routeToInstances.erase(oldRouteKey);
                 m_routeCursor.erase(oldRouteKey);
             }
-            m_routeToInstances[newRouteKey].push_back(command.instanceId);
+            m_routeToInstances[newRouteKey].push_back(command.sessionId);
         }
         m_endpointOwners[command.rpcEndpoint] = existingIterator->second.descriptor.identity.key;
         existingIterator->second.heartbeatDeadline = now + m_options.heartbeatTimeout;
@@ -149,7 +149,7 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
 
     worker::PluginInstance instance;
     instance.descriptor = command.descriptor;
-    instance.instanceId = command.instanceId;
+    instance.sessionId = command.sessionId;
     instance.rpcEndpoint = command.rpcEndpoint;
     instance.processId = command.processId;
     instance.protocolVersion = command.protocolVersion;
@@ -157,7 +157,7 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
 
     m_endpointOwners.emplace(instance.rpcEndpoint, instance.descriptor.identity.key);
     AddInstanceLocked(instance);
-    INFOLOG("Plugin 实例已注册: route_key=%s instance_id=%s endpoint=%s", routeKey.c_str(), instance.instanceId.c_str(),
+    INFOLOG("Plugin 实例已注册: route_key=%s session_id=%s endpoint=%s", routeKey.c_str(), instance.sessionId.c_str(),
             instance.rpcEndpoint.c_str());
     return {RegisterStatus::kRegistered, "注册成功", std::move(instance), std::move(replaced)};
 }
@@ -169,7 +169,7 @@ RegisterResult PluginDirectory::EnrichLegacyMetadata(const worker::RegisterPlugi
         return {RegisterStatus::kInvalid, *validationError, {}};
     }
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto existing = m_instances.find(command.instanceId);
+    const auto existing = m_instances.find(command.sessionId);
     if (existing == m_instances.end() || existing->second.rpcEndpoint != command.rpcEndpoint) {
         return {RegisterStatus::kInvalid, "legacy metadata 只能补全已验证的 v2 runtime", {}};
     }
@@ -177,8 +177,8 @@ RegisterResult PluginDirectory::EnrichLegacyMetadata(const worker::RegisterPlugi
         return {RegisterStatus::kConflict, "legacy metadata 与已验证 runtime 不一致", existing->second};
     }
     const worker::PluginInstance before = existing->second;
-    MergeCommandLocked(existing->second, command);
-    existing->second.heartbeatDeadline = Now() + m_options.heartbeatTimeout;
+    // C09.1-02：feeder 只能补 legacy metadata；不得修改 identity/session/heartbeatDeadline
+    MergeLegacyMetadataLocked(existing->second, command);
     const bool enriched = before.descriptor.contractDigest != existing->second.descriptor.contractDigest ||
                           before.descriptor.modelInfoJson != existing->second.descriptor.modelInfoJson ||
                           before.descriptor.capabilities != existing->second.descriptor.capabilities ||
@@ -192,7 +192,7 @@ bool PluginDirectory::Touch(const worker::RuntimeToken& expected)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = Now();
-    const auto instanceIterator = m_instances.find(expected.instanceId);
+    const auto instanceIterator = m_instances.find(expected.sessionId);
     if (instanceIterator == m_instances.end() || !MatchesToken(instanceIterator->second, expected) ||
         instanceIterator->second.heartbeatDeadline <= now) {
         return false;
@@ -205,7 +205,7 @@ std::optional<worker::PluginRemoved> PluginDirectory::Remove(const worker::Runti
                                                              worker::PluginRemovalReason reason)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto instanceIterator = m_instances.find(expected.instanceId);
+    const auto instanceIterator = m_instances.find(expected.sessionId);
     if (instanceIterator == m_instances.end() || !MatchesToken(instanceIterator->second, expected)) {
         return std::nullopt;
     }
@@ -228,7 +228,7 @@ std::optional<worker::PluginTarget> PluginDirectory::Select(std::string_view rou
     if (!instance.has_value()) {
         return std::nullopt;
     }
-    return worker::PluginTarget{instance->instanceId, instance->rpcEndpoint};
+    return worker::PluginTarget{instance->sessionId, instance->rpcEndpoint};
 }
 
 std::optional<worker::PluginInstance> PluginDirectory::SelectInstance(std::string_view routeKey)
@@ -243,10 +243,10 @@ std::optional<worker::PluginInstance> PluginDirectory::SelectInstance(std::strin
     }
 
     std::vector<std::string> candidates;
-    for (const auto& instanceId : routeIterator->second) {
-        const auto instanceIterator = m_instances.find(instanceId);
+    for (const auto& sessionId : routeIterator->second) {
+        const auto instanceIterator = m_instances.find(sessionId);
         if (instanceIterator != m_instances.end() && instanceIterator->second.heartbeatDeadline > now) {
-            candidates.push_back(instanceId);
+            candidates.push_back(sessionId);
         }
     }
     if (candidates.empty()) {
@@ -261,10 +261,10 @@ std::optional<worker::PluginInstance> PluginDirectory::SelectInstance(std::strin
     return selectedInstance;
 }
 
-std::optional<worker::PluginInstance> PluginDirectory::Find(std::string_view instanceId) const
+std::optional<worker::PluginInstance> PluginDirectory::Find(std::string_view sessionId) const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto instanceIterator = m_instances.find(std::string(instanceId));
+    const auto instanceIterator = m_instances.find(std::string(sessionId));
     if (instanceIterator == m_instances.end() || instanceIterator->second.heartbeatDeadline <= Now()) {
         return std::nullopt;
     }
@@ -326,9 +326,9 @@ std::vector<worker::PluginRemoved> PluginDirectory::Expire(worker::TimePoint now
             continue;
         }
         removed.push_back({iterator->second, worker::PluginRemovalReason::kHeartbeatTimeout});
-        const std::string instanceId = iterator->first;
+        const std::string sessionId = iterator->first;
         ++iterator;
-        RemoveInstanceLocked(instanceId);
+        RemoveInstanceLocked(sessionId);
     }
     return removed;
 }
@@ -336,14 +336,14 @@ std::vector<worker::PluginRemoved> PluginDirectory::Expire(worker::TimePoint now
 void PluginDirectory::AddInstanceLocked(const worker::PluginInstance& instance)
 {
     const std::string routeKey = BuildRouteKey(instance.descriptor);
-    m_instances.emplace(instance.instanceId, instance);
-    m_endpointToInstance[instance.rpcEndpoint] = instance.instanceId;
-    m_routeToInstances[routeKey].push_back(instance.instanceId);
+    m_instances.emplace(instance.sessionId, instance);
+    m_endpointToInstance[instance.rpcEndpoint] = instance.sessionId;
+    m_routeToInstances[routeKey].push_back(instance.sessionId);
 }
 
-void PluginDirectory::RemoveInstanceLocked(const std::string& instanceId)
+void PluginDirectory::RemoveInstanceLocked(const std::string& sessionId)
 {
-    const auto instanceIterator = m_instances.find(instanceId);
+    const auto instanceIterator = m_instances.find(sessionId);
     if (instanceIterator == m_instances.end()) {
         return;
     }
@@ -351,15 +351,15 @@ void PluginDirectory::RemoveInstanceLocked(const std::string& instanceId)
     const std::string routeKey = BuildRouteKey(instance.descriptor);
 
     const auto endpointIterator = m_endpointToInstance.find(instance.rpcEndpoint);
-    if (endpointIterator != m_endpointToInstance.end() && endpointIterator->second == instanceId) {
+    if (endpointIterator != m_endpointToInstance.end() && endpointIterator->second == sessionId) {
         m_endpointToInstance.erase(endpointIterator);
     }
 
     auto routeIterator = m_routeToInstances.find(routeKey);
     if (routeIterator != m_routeToInstances.end()) {
-        auto& instanceIds = routeIterator->second;
-        instanceIds.erase(std::remove(instanceIds.begin(), instanceIds.end(), instanceId), instanceIds.end());
-        if (instanceIds.empty()) {
+        auto& sessionIds = routeIterator->second;
+        sessionIds.erase(std::remove(sessionIds.begin(), sessionIds.end(), sessionId), sessionIds.end());
+        if (sessionIds.empty()) {
             m_routeToInstances.erase(routeIterator);
             m_routeCursor.erase(routeKey);
         }
@@ -370,14 +370,14 @@ void PluginDirectory::RemoveInstanceLocked(const std::string& instanceId)
 
 bool PluginDirectory::MatchesToken(const worker::PluginInstance& instance, const worker::RuntimeToken& token) const
 {
-    return instance.instanceId == token.instanceId && instance.rpcEndpoint == token.rpcEndpoint;
+    return instance.sessionId == token.sessionId && instance.rpcEndpoint == token.rpcEndpoint;
 }
 
 bool PluginDirectory::HasDescriptorConflict(const worker::PluginDescriptor& descriptor) const
 {
     const auto now = Now();
-    for (const auto& [instanceId, instance] : m_instances) {
-        (void)instanceId;
+    for (const auto& [sessionId, instance] : m_instances) {
+        (void)sessionId;
         if (instance.heartbeatDeadline <= now || instance.descriptor.identity.key != descriptor.identity.key) {
             continue;
         }
@@ -418,6 +418,26 @@ bool PluginDirectory::IsSameCommand(const worker::PluginInstance& instance,
            IsMigrationCompatibleKey(current.identity.key, incoming.identity.key) && namesCompatible &&
            contractsCompatible && modelInfoCompatible && capabilitiesCompatible && processCompatible &&
            protocolCompatible;
+}
+
+void PluginDirectory::MergeLegacyMetadataLocked(worker::PluginInstance& instance,
+                                                const worker::RegisterPluginCommand& command)
+{
+    if (instance.descriptor.contractDigest.empty()) {
+        instance.descriptor.contractDigest = command.descriptor.contractDigest;
+    }
+    if (instance.descriptor.modelInfoJson.empty()) {
+        instance.descriptor.modelInfoJson = command.descriptor.modelInfoJson;
+    }
+    if (instance.descriptor.capabilities.empty()) {
+        instance.descriptor.capabilities = command.descriptor.capabilities;
+    }
+    if (instance.processId == 0) {
+        instance.processId = command.processId;
+    }
+    if (instance.protocolVersion == 0) {
+        instance.protocolVersion = command.protocolVersion;
+    }
 }
 
 void PluginDirectory::MergeCommandLocked(worker::PluginInstance& instance, const worker::RegisterPluginCommand& command)

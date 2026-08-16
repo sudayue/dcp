@@ -22,7 +22,7 @@ struct WorkerProbeClientOptions
 struct WorkerProbeResult
 {
     bool succeeded = false;
-    std::string instanceId;
+    std::string sessionId;
     std::uint32_t capacity = 0;
     std::string message;
 };

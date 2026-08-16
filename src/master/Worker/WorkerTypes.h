@@ -20,15 +20,15 @@
 
 namespace dcp {
 
-/** @brief 由 endpoint 和不可复用 instanceId 共同标识的 Worker 会话 */
+/** @brief 由 endpoint 和不可复用 sessionId 共同标识的 Worker 会话 */
 struct WorkerSession
 {
     std::string endpoint;
-    std::string instanceId;
+    std::string sessionId;
 
     bool operator==(const WorkerSession& other) const
     {
-        return endpoint == other.endpoint && instanceId == other.instanceId;
+        return endpoint == other.endpoint && sessionId == other.sessionId;
     }
 
     bool operator!=(const WorkerSession& other) const { return !(*this == other); }
@@ -40,8 +40,8 @@ struct WorkerSessionHash
     std::size_t operator()(const WorkerSession& session) const noexcept
     {
         const auto endpointHash = std::hash<std::string>{}(session.endpoint);
-        const auto instanceIdHash = std::hash<std::string>{}(session.instanceId);
-        return endpointHash ^ (instanceIdHash << 1U);
+        const auto sessionIdHash = std::hash<std::string>{}(session.sessionId);
+        return endpointHash ^ (sessionIdHash << 1U);
     }
 };
 
@@ -51,14 +51,14 @@ using WorkerSessionSet = std::unordered_set<WorkerSession, WorkerSessionHash>;
 struct WorkerDispatchTarget
 {
     std::string endpoint;
-    std::string workerInstanceId;
+    std::string workerSessionId;
 };
 
 /** @brief 单个 Worker 进程实例的调度容量槽 */
 struct WorkerSlot
 {
     std::string endpoint;
-    std::string instanceId;
+    std::string sessionId;
     std::uint32_t capacity = 0;
     std::atomic<std::uint32_t> active{0};
 };

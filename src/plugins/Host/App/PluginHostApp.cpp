@@ -43,7 +43,7 @@ struct PluginHostApp::Impl
     struct RuntimeInfo
     {
         PluginInfo plugin;
-        std::string instanceId;
+        std::string sessionId;
         std::string routeKey;
         std::string pluginVersion;
         std::string contractDigest;
@@ -78,14 +78,14 @@ struct PluginHostApp::Impl
             return false;
         }
         info->plugin = descriptor.identity;
-        info->instanceId = GenerateUuidV4();
+        info->sessionId = GenerateUuidV4();
         info->routeKey = MakeRouteKey(descriptor.identity.key);
         info->pluginVersion = executor->PluginVersion();
         info->contractDigest = descriptor.contractDigest;
         info->capabilities = descriptor.capabilities;
 
         plugin::PluginRuntimeOptions runtimeOptions;
-        runtimeOptions.instanceId = info->instanceId;
+        runtimeOptions.sessionId = info->sessionId;
         runtimeOptions.maxRunning =
             config.maxRunning == 0 ? static_cast<std::size_t>(executor->MaxConcurrency()) : config.maxRunning;
         runtimeOptions.maxQueued =
@@ -139,7 +139,7 @@ struct PluginHostApp::Impl
         }
 
         dcp::worker::v1::RegisterPluginRequest request;
-        request.set_instance_id(info.instanceId);
+        request.set_instance_id(info.sessionId);
         request.set_rpc_endpoint(config.advertiseEndpoint);
         request.set_protocol_version(config.protocolVersion);
         request.set_process_id(static_cast<std::int64_t>(getpid()));

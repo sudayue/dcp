@@ -109,7 +109,7 @@ PluginCalculationResult PluginService::Calculate(const worker::PluginTarget& tar
 {
     PluginCalculationResult result = m_client.Calculate(target, payloadJson);
     if (result.status == PluginRpcStatus::kTransportFailure) {
-        const auto removed = m_directory.Remove({target.rpcEndpoint, target.instanceId},
+        const auto removed = m_directory.Remove({target.rpcEndpoint, target.sessionId},
                                                 worker::PluginRemovalReason::kCalculateTransportFailed);
         if (removed.has_value()) {
             m_client.RemoveChannel(removed->instance.rpcEndpoint);

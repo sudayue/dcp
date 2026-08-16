@@ -50,7 +50,7 @@ public:
         dcp::master::v2::MasterControlService_Stub v2Stub(&channel);
         dcp::master::v2::RegisterWorkerRequest registerRequest;
         registerRequest.set_endpoint(Endpoint());
-        registerRequest.set_instance_id(m_workerInstanceId);
+        registerRequest.set_session_id(m_workerSessionId);
         registerRequest.set_capacity(4);
         dcp::master::v2::RegisterWorkerResponse registerResponse;
         brpc::Controller registerController;
@@ -61,7 +61,7 @@ public:
 
         dcp::master::v2::ReportPluginsRequest reportRequest;
         reportRequest.set_endpoint(Endpoint());
-        reportRequest.set_instance_id(m_workerInstanceId);
+        reportRequest.set_session_id(m_workerSessionId);
         auto* reportedPlugin = reportRequest.add_plugins();
         reportedPlugin->set_id(pluginId);
         reportedPlugin->set_type(dcp::common::v2::Plugin::MODEL);
@@ -76,7 +76,7 @@ public:
         dcp::v1::MasterWorkerControlService_Stub legacyStub(&channel);
         dcp::v1::ReportWorkerSnapshotRequest snapshotRequest;
         snapshotRequest.set_endpoint(Endpoint());
-        snapshotRequest.set_worker_instance_id(m_workerInstanceId);
+        snapshotRequest.set_worker_instance_id(m_workerSessionId);
         snapshotRequest.set_revision(1);
         auto* plugin = snapshotRequest.add_plugins();
         plugin->set_instance_id("test-instance");
@@ -140,7 +140,7 @@ public:
                      dcp::worker::v2::WorkerProbeResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        response->set_instance_id(m_workerInstanceId);
+        response->set_session_id(m_workerSessionId);
         response->set_capacity(4);
     }
 
@@ -170,7 +170,7 @@ private:
 
     int m_workerPort;
     int m_masterControlPort;
-    const std::string m_workerInstanceId = "test-worker-instance";
+    const std::string m_workerSessionId = "test-worker-instance";
     mutable std::mutex m_mutex;
     std::condition_variable m_calculateCondition;
     bool m_blockCalculate = false;

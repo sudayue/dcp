@@ -6,10 +6,14 @@
 #ifndef DCP_WORKER_PLUGIN_PLUGIN_REGISTRATION_V2_RPC_H
 #define DCP_WORKER_PLUGIN_PLUGIN_REGISTRATION_V2_RPC_H
 
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
+
+#include <bthread/mutex.h>
 
 #include "Plugin/PluginClient.h"
 #include "Plugin/PluginService.h"
@@ -24,6 +28,7 @@ class PluginRegistrationV2Rpc : public dcp::worker::v2::PluginRegistrationServic
 {
 public:
     using ProbeFunction = std::function<PluginProbeResult(const std::string&)>;
+    using RegistrationTicket = std::uint64_t;
 
     PluginRegistrationV2Rpc(PluginService& pluginService, ProbeFunction probe);
 
@@ -44,6 +49,11 @@ private:
     PluginService& m_pluginService;
     ProbeFunction m_probe;
     std::vector<std::string> m_allowedEndpointHosts;
+
+    // C09.1-02：每个注册请求在锁内颁发 ticket，Probe 放锁外执行，提交前校验 ticket 仍是最新
+    bthread::Mutex m_registrationMutex;
+    RegistrationTicket m_registrationSeq = 0;
+    std::unordered_map<std::string, RegistrationTicket> m_latestTicket;
 };
 
 }  // namespace dcp

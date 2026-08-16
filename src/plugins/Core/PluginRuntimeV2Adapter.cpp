@@ -43,7 +43,7 @@ void PluginRuntimeV2Adapter::Probe(google::protobuf::RpcController* controller,
     plugin->set_type(ToProtoType(identity.key.type));
     plugin->set_subtype(identity.key.subtype);
     plugin->set_name(identity.name);
-    response->set_instance_id(m_runtime.InstanceId());
+    response->set_session_id(m_runtime.SessionId());
 }
 
 void PluginRuntimeV2Adapter::Calculate(google::protobuf::RpcController* controller,

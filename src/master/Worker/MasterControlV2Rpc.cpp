@@ -48,7 +48,7 @@ MasterControlV2Rpc::MasterControlV2Rpc(WorkerService& workerService, WorkerProbe
 void MasterControlV2Rpc::RegisterWorker(const dcp::master::v2::RegisterWorkerRequest& request,
                                         dcp::master::v2::RegisterWorkerResponse* response)
 {
-    if (request.endpoint().empty() || request.instance_id().empty() || request.capacity() == 0 || !m_probeWorker) {
+    if (request.endpoint().empty() || request.session_id().empty() || request.capacity() == 0 || !m_probeWorker) {
         response->set_success(false);
         response->set_message("Worker 注册参数无效");
         return;
@@ -80,14 +80,14 @@ void MasterControlV2Rpc::RegisterWorker(const dcp::master::v2::RegisterWorkerReq
         response->set_message(probeResult.message.empty() ? "Worker Probe 失败" : probeResult.message);
         return;
     }
-    if (probeResult.instanceId != request.instance_id() || probeResult.capacity != request.capacity()) {
+    if (probeResult.sessionId != request.session_id() || probeResult.capacity != request.capacity()) {
         response->set_success(false);
         response->set_message("Worker Probe 身份或 capacity 不匹配");
         return;
     }
 
     const WorkerRegisterResult result =
-        m_workerService.RegisterWorkerV2(request.endpoint(), request.instance_id(), request.capacity());
+        m_workerService.RegisterWorkerV2(request.endpoint(), request.session_id(), request.capacity());
     response->set_success(result.accepted);
     response->set_message(result.accepted ? "ok" : "Worker 会话登记失败");
 }
@@ -95,14 +95,14 @@ void MasterControlV2Rpc::RegisterWorker(const dcp::master::v2::RegisterWorkerReq
 void MasterControlV2Rpc::WorkerHeartbeat(const dcp::master::v2::WorkerHeartbeatRequest& request,
                                          dcp::master::v2::WorkerHeartbeatResponse* response)
 {
-    response->set_registered(m_workerService.TouchWorker({request.endpoint(), request.instance_id()}));
+    response->set_registered(m_workerService.TouchWorker({request.endpoint(), request.session_id()}));
 }
 
 void MasterControlV2Rpc::ReportPlugins(const dcp::master::v2::ReportPluginsRequest& request,
                                        dcp::master::v2::ReportPluginsResponse* response)
 {
     WorkerPluginReport report;
-    report.session = {request.endpoint(), request.instance_id()};
+    report.session = {request.endpoint(), request.session_id()};
     report.plugins.reserve(static_cast<std::size_t>(request.plugins_size()));
     for (const auto& source : request.plugins()) {
         PluginInfo plugin;

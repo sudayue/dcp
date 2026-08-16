@@ -13,9 +13,9 @@
 
 namespace dcp {
 
-WorkerExecutionV2Rpc::WorkerExecutionV2Rpc(TaskService* taskService, std::string workerInstanceId)
+WorkerExecutionV2Rpc::WorkerExecutionV2Rpc(TaskService* taskService, std::string workerSessionId)
     : m_taskService(taskService),
-      m_workerInstanceId(std::move(workerInstanceId)),
+      m_workerSessionId(std::move(workerSessionId)),
       m_capacity(taskService == nullptr ? 0U : static_cast<std::uint32_t>(taskService->MaxTaskCount()))
 {
 }
@@ -27,7 +27,7 @@ void WorkerExecutionV2Rpc::WorkerProbe(google::protobuf::RpcController* controll
     brpc::ClosureGuard doneGuard(done);
     (void)controller;
     (void)request;
-    response->set_instance_id(m_workerInstanceId);
+    response->set_session_id(m_workerSessionId);
     response->set_capacity(m_capacity);
 }
 

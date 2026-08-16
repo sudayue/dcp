@@ -18,11 +18,11 @@
 namespace dcp {
 namespace {
 
-WorkerPluginReport MakeReport(const std::string& endpoint, const std::string& instanceId, std::int64_t pluginId = 7,
+WorkerPluginReport MakeReport(const std::string& endpoint, const std::string& sessionId, std::int64_t pluginId = 7,
                               const std::string& name = "测试模型")
 {
     WorkerPluginReport report;
-    report.session = {endpoint, instanceId};
+    report.session = {endpoint, sessionId};
     report.plugins.push_back({PluginKey{PluginType::kModel, "", pluginId}, name});
     return report;
 }
@@ -56,7 +56,7 @@ TEST_F(WorkerServiceTest, V2RegistrationReplacesEndpointOwner)
 
     ASSERT_TRUE(replacement.accepted);
     ASSERT_TRUE(replacement.replacedSession.has_value());
-    EXPECT_EQ("instance-a", replacement.replacedSession->instanceId);
+    EXPECT_EQ("instance-a", replacement.replacedSession->sessionId);
     EXPECT_FALSE(service.TouchWorker({"worker-a", "instance-a"}));
     EXPECT_TRUE(service.TouchWorker({"worker-a", "instance-b"}));
 }

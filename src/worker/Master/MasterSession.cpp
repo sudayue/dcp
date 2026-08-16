@@ -29,7 +29,7 @@ constexpr int kBackoffMultiplier = 8;
 
 MasterSession::MasterSession(MasterSessionOptions options)
     : m_options(std::move(options)),
-      m_instanceId(m_options.workerInstanceId.empty() ? GenerateUuidV4() : m_options.workerInstanceId)
+      m_sessionId(m_options.workerSessionId.empty() ? GenerateUuidV4() : m_options.workerSessionId)
 {
     m_options.maxConcurrency = std::max(1, m_options.maxConcurrency);
     m_options.snapshotInterval = std::max(std::chrono::milliseconds(1), m_options.snapshotInterval);
@@ -55,7 +55,7 @@ bool MasterSession::Start(PluginService& plugins)
         return false;
     }
     if (!RecoverRegistration()) {
-        ERRLOG("Worker 注册失败：endpoint=%s instance=%s", m_options.workerEndpoint.c_str(), m_instanceId.c_str());
+        ERRLOG("Worker 注册失败：endpoint=%s instance=%s", m_options.workerEndpoint.c_str(), m_sessionId.c_str());
         return false;
     }
 
@@ -70,7 +70,7 @@ bool MasterSession::Start(PluginService& plugins)
         ERRLOG("MasterSession 上报线程启动失败");
         return false;
     }
-    INFOLOG("Worker 已注册：endpoint=%s instance=%s", m_options.workerEndpoint.c_str(), m_instanceId.c_str());
+    INFOLOG("Worker 已注册：endpoint=%s instance=%s", m_options.workerEndpoint.c_str(), m_sessionId.c_str());
     return true;
 }
 
@@ -105,9 +105,9 @@ void MasterSession::Stop()
     }
 }
 
-const std::string& MasterSession::InstanceId() const noexcept
+const std::string& MasterSession::SessionId() const noexcept
 {
-    return m_instanceId;
+    return m_sessionId;
 }
 
 std::string MasterSession::MasterEpoch() const
@@ -216,7 +216,7 @@ void MasterSession::RunReportLoop()
 
         dcp::master::v2::WorkerHeartbeatRequest heartbeatRequest;
         heartbeatRequest.set_endpoint(m_options.workerEndpoint);
-        heartbeatRequest.set_instance_id(m_instanceId);
+        heartbeatRequest.set_session_id(m_sessionId);
         dcp::master::v2::WorkerHeartbeatResponse heartbeatResponse;
         CallHeartbeat(heartbeatRequest, &heartbeatResponse);
         if (!heartbeatResponse.registered() && !RecoverRegistration()) {
@@ -266,7 +266,7 @@ bool MasterSession::RecoverRegistration()
 {
     dcp::master::v2::RegisterWorkerRequest request;
     request.set_endpoint(m_options.workerEndpoint);
-    request.set_instance_id(m_instanceId);
+    request.set_session_id(m_sessionId);
     request.set_capacity(static_cast<std::uint32_t>(m_options.maxConcurrency));
     dcp::master::v2::RegisterWorkerResponse response;
     CallRegisterWorker(request, &response);
@@ -294,7 +294,7 @@ dcp::master::v2::ReportPluginsRequest MasterSession::CapturePluginReport() const
 
     dcp::master::v2::ReportPluginsRequest request;
     request.set_endpoint(m_options.workerEndpoint);
-    request.set_instance_id(m_instanceId);
+    request.set_session_id(m_sessionId);
     for (const auto& [key, name] : namesByKey) {
         auto* plugin = request.add_plugins();
         plugin->set_id(key.id);
@@ -346,7 +346,7 @@ dcp::v1::ReportWorkerSnapshotRequest MasterSession::CaptureLegacySnapshot()
     const worker::PluginProjection projection = m_plugins->CaptureProjection();
     dcp::v1::ReportWorkerSnapshotRequest request;
     request.set_endpoint(m_options.workerEndpoint);
-    request.set_worker_instance_id(m_instanceId);
+    request.set_worker_instance_id(m_sessionId);
     for (const auto& instance : projection.plugins) {
         const bool hasCapabilities = !instance.descriptor.capabilities.empty();
         const bool hasModelMetadata =
@@ -357,7 +357,7 @@ dcp::v1::ReportWorkerSnapshotRequest MasterSession::CaptureLegacySnapshot()
             continue;
         }
         auto* snapshot = request.add_plugins();
-        snapshot->set_instance_id(instance.instanceId);
+        snapshot->set_instance_id(instance.sessionId);
         snapshot->set_rpc_endpoint(instance.rpcEndpoint);
         snapshot->set_process_id(instance.processId);
         auto* descriptor = snapshot->mutable_plugin_descriptor();

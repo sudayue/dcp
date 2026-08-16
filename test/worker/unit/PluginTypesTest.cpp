@@ -28,13 +28,13 @@ TEST(WorkerPluginTypes, RegisterPluginCommandFields)
     command.descriptor.identity.key.type = PluginKind::kModel;
     command.descriptor.contractDigest = "sha256:abc";
     command.descriptor.modelInfoJson = R"({"freq":200})";
-    command.instanceId = "inst-1";
+    command.sessionId = "inst-1";
     command.rpcEndpoint = "127.0.0.1:9000";
     command.processId = 1234;
     command.protocolVersion = 1;
 
     EXPECT_EQ(command.descriptor.identity.key.id, 42);
-    EXPECT_EQ(command.instanceId, "inst-1");
+    EXPECT_EQ(command.sessionId, "inst-1");
     EXPECT_EQ(command.processId, 1234);
     EXPECT_EQ(command.protocolVersion, 1U);
 }
@@ -44,16 +44,16 @@ TEST(WorkerPluginTypes, PluginInstanceDefaults)
     PluginInstance instance;
     EXPECT_EQ(instance.processId, 0);
     EXPECT_EQ(instance.protocolVersion, 0U);
-    EXPECT_TRUE(instance.instanceId.empty());
+    EXPECT_TRUE(instance.sessionId.empty());
 }
 
 TEST(WorkerPluginTypes, PluginTargetFields)
 {
     PluginTarget target;
-    target.instanceId = "inst-2";
+    target.sessionId = "inst-2";
     target.rpcEndpoint = "127.0.0.1:9001";
 
-    EXPECT_EQ(target.instanceId, "inst-2");
+    EXPECT_EQ(target.sessionId, "inst-2");
     EXPECT_EQ(target.rpcEndpoint, "127.0.0.1:9001");
 }
 
@@ -61,19 +61,19 @@ TEST(WorkerPluginTypes, RuntimeTokenFields)
 {
     RuntimeToken token;
     token.rpcEndpoint = "127.0.0.1:9002";
-    token.instanceId = "inst-3";
+    token.sessionId = "inst-3";
 
-    EXPECT_EQ(token.instanceId, "inst-3");
+    EXPECT_EQ(token.sessionId, "inst-3");
     EXPECT_EQ(token.rpcEndpoint, "127.0.0.1:9002");
 }
 
 TEST(WorkerPluginTypes, PluginRemovedFields)
 {
     PluginRemoved removed;
-    removed.instance.instanceId = "inst-4";
+    removed.instance.sessionId = "inst-4";
     removed.reason = PluginRemovalReason::kHeartbeatTimeout;
 
-    EXPECT_EQ(removed.instance.instanceId, "inst-4");
+    EXPECT_EQ(removed.instance.sessionId, "inst-4");
     EXPECT_EQ(removed.reason, PluginRemovalReason::kHeartbeatTimeout);
 }
 

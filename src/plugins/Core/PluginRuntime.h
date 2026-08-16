@@ -17,7 +17,7 @@ namespace dcp::plugin {
 
 struct PluginRuntimeOptions
 {
-    std::string instanceId;
+    std::string sessionId;
     std::size_t maxRunning = 1;
     std::size_t maxQueued = 64;
     std::size_t maxPayloadBytes = 16 * 1024 * 1024;
@@ -37,7 +37,7 @@ public:
     PluginCalculateResult Calculate(std::string_view data);
     const PluginDescriptor& Descriptor() const noexcept;
     void Stop();
-    const std::string& InstanceId() const noexcept;
+    const std::string& SessionId() const noexcept;
 
 private:
     struct Impl;

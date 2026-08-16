@@ -16,7 +16,7 @@ service PluginRegistrationService {
 message RegisterPluginRequest {
     dcp.common.v2.Plugin plugin = 1;
     string endpoint = 2;
-    string instance_id = 3;
+    string session_id = 3;
 }
 
 message RegisterPluginResponse {
@@ -26,7 +26,7 @@ message RegisterPluginResponse {
 
 message PluginHeartbeatRequest {
     string endpoint = 1;
-    string instance_id = 2;
+    string session_id = 2;
 }
 
 message PluginHeartbeatResponse {
