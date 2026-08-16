@@ -26,6 +26,7 @@
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
 
+#include "Runtime/RuntimeDb.h"
 #include "Worker/WorkerTypes.h"
 
 namespace dcp {
@@ -154,7 +155,8 @@ private:
     static bool IsValidPlugin(const PluginView& plugin);
     bool HasModelConflict(const WorkerSnapshot& snapshot) const;
     void ProjectWorker(const WorkerSession& session, std::uint64_t sequence);
-    void ProjectSnapshot(const WorkerSnapshot& snapshot, std::uint32_t capacity, std::uint64_t sequence);
+    void ProjectPlugins(const WorkerSession& session, std::uint64_t sequence, const std::vector<PluginInfo>& plugins);
+    void ProjectLegacySnapshot(const WorkerRuntimeRow& worker);
     void ProjectOffline(const WorkerSession& session, std::uint64_t sequence);
     std::vector<RemovedWorker> RemoveExpiredWorkersLocked();
     static void* ExpiryRoutine(void* argument);

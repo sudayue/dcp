@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dcpctl 手工/systemd 路由与可信三态状态测试。"""
+"""dcpctl 手工/systemd 路由与可信状态测试（C09.1-03 logical Plugin 模型）。"""
 
 import json
 import os
@@ -156,11 +156,19 @@ class DcpctlStatusTest(unittest.TestCase):
                     return fields
         return None
 
+    def logical_row(self, output, name):
+        for line in output.splitlines():
+            fields = line.split()
+            if len(fields) >= 4 and fields[3] == name:
+                return fields
+        return None
+
     def create_runtime(self, owner_pid, mode, ready=1):
         path = self.data / "plugin_runtime.db"
         with sqlite3.connect(path) as database:
             database.executescript(
                 """
+                PRAGMA user_version = 3;
                 CREATE TABLE runtime_meta(
                     singleton INTEGER PRIMARY KEY,
                     owner_pid INTEGER,
@@ -169,14 +177,16 @@ class DcpctlStatusTest(unittest.TestCase):
                 );
                 CREATE TABLE worker_runtime(
                     worker_endpoint TEXT PRIMARY KEY,
+                    projection_sequence INTEGER,
                     status TEXT
                 );
                 CREATE TABLE plugin_runtime(
-                    rpc_endpoint TEXT PRIMARY KEY,
-                    plugin_id INTEGER,
-                    process_id INTEGER,
-                    status TEXT,
-                    worker_endpoint TEXT
+                    worker_endpoint TEXT NOT NULL,
+                    type TEXT,
+                    subtype TEXT,
+                    id INTEGER,
+                    name TEXT,
+                    PRIMARY KEY(worker_endpoint, type, subtype, id)
                 );
                 """
             )
@@ -186,30 +196,26 @@ class DcpctlStatusTest(unittest.TestCase):
             )
         return path
 
-    def add_worker_projection(self, endpoint="127.0.0.1:18720"):
+    def add_worker_projection(self, endpoint="127.0.0.1:18720", status="ONLINE"):
         with sqlite3.connect(self.data / "plugin_runtime.db") as database:
             database.execute(
-                "INSERT INTO worker_runtime VALUES(?, 'ONLINE')",
-                (endpoint,),
+                "INSERT INTO worker_runtime VALUES(?, 1, ?)",
+                (endpoint, status),
             )
 
-    def add_plugin_projection(
+    def add_logical_plugin(
         self,
-        pid,
-        endpoint="127.0.0.1:18721",
-        plugin_id=7,
-        status="RUNNING",
+        name="bellhop",
+        type="model",
+        subtype="acoustic",
+        id=7,
+        worker="127.0.0.1:18720",
     ):
         with sqlite3.connect(self.data / "plugin_runtime.db") as database:
             database.execute(
-                "INSERT INTO plugin_runtime VALUES(?,?,?,?,?)",
-                (
-                    endpoint,
-                    plugin_id,
-                    pid,
-                    status,
-                    "127.0.0.1:18720",
-                ),
+                "INSERT INTO plugin_runtime(worker_endpoint, type, subtype, id, name) "
+                "VALUES(?, ?, ?, ?, ?)",
+                (worker, type, subtype, id, name),
             )
 
     @staticmethod
@@ -256,6 +262,23 @@ class DcpctlStatusTest(unittest.TestCase):
             {"name", "type", "id", "status", "pid", "worker", "endpoint"},
             set(parsed[0]),
         )
+
+    def test_plugins_scope_uses_logical_fields_only(self):
+        table = self.run_ctl("status", "plugins")
+        self.assertEqual(0, table.returncode, table.stderr)
+        self.assertEqual(
+            ["TYPE", "SUBTYPE", "ID", "NAME", "STATUS", "WORKER"],
+            table.stdout.splitlines()[0].split(),
+        )
+        json_result = self.run_ctl("status", "plugins", "--format=json")
+        parsed = json.loads(json_result.stdout)
+        for entry in parsed:
+            self.assertEqual(
+                {"type", "subtype", "id", "name", "status", "worker"},
+                set(entry),
+            )
+            self.assertNotIn("pid", entry)
+            self.assertNotIn("endpoint", entry)
 
     def test_stopped_without_pid(self):
         result = self.run_ctl("status")
@@ -306,79 +329,65 @@ class DcpctlStatusTest(unittest.TestCase):
             process.kill()
             process.wait()
 
-    def test_live_plugin_without_runtime_projection_is_unknown(self):
+    def test_plugin_without_logical_row_is_absent(self):
         result = self.run_ctl("start", "plugin", "model", "bellhop")
         self.assertEqual(0, result.returncode, result.stderr)
         self.addCleanup(self.cleanup_plugin, "model", "bellhop")
         status = self.run_ctl("status", "plugins")
-        self.assertEqual(
-            "UNKNOWN", self.row(status.stdout, "bellhop", "model")[3]
-        )
+        self.assertIsNone(self.logical_row(status.stdout, "bellhop"))
 
-    def test_plugin_running_requires_pid_and_runtime_match(self):
+    def test_logical_row_yields_available(self):
         self.assertEqual(0, self.run_ctl("start", "master").returncode)
         self.addCleanup(self.cleanup_core, "master")
         master_pid = int((self.run / "master.pid").read_text())
 
-        self.assertEqual(
-            0,
-            self.run_ctl(
-                "start", "plugin", "model", "bellhop"
-            ).returncode,
-        )
-        self.addCleanup(self.cleanup_plugin, "model", "bellhop")
-        pid = int((self.run / "plugins" / "model-bellhop.pid").read_text())
-
         self.create_runtime(master_pid, "master", ready=1)
         self.add_worker_projection()
-        self.add_plugin_projection(pid)
+        self.add_logical_plugin()
         status = self.run_ctl("status", "plugins")
-        row = self.row(status.stdout, "bellhop", "model")
-        self.assertEqual("RUNNING", row[3])
-        self.assertEqual("7", row[2])
-        self.assertEqual("127.0.0.1:18720", row[5])
-        self.assertEqual("127.0.0.1:18721", row[6])
+        row = self.logical_row(status.stdout, "bellhop")
+        self.assertIsNotNone(row)
+        self.assertEqual(["model", "acoustic", "7", "bellhop", "AVAILABLE", "127.0.0.1:18720"], row)
 
-    def test_runtime_pid_mismatch_is_unknown(self):
-        self.assertEqual(0, self.run_ctl("start", "master").returncode)
-        self.addCleanup(self.cleanup_core, "master")
-        master_pid = int((self.run / "master.pid").read_text())
-
-        self.assertEqual(
-            0,
-            self.run_ctl(
-                "start", "plugin", "model", "bellhop"
-            ).returncode,
-        )
-        self.addCleanup(self.cleanup_plugin, "model", "bellhop")
-        self.create_runtime(master_pid, "master", ready=1)
-        self.add_worker_projection()
-        self.add_plugin_projection(12345)
-        status = self.run_ctl("status", "plugins")
-        self.assertEqual(
-            "UNKNOWN", self.row(status.stdout, "bellhop", "model")[3]
-        )
-
-    def test_plugin_projection_from_stale_runtime_owner_is_unknown(self):
-        self.assertEqual(
-            0,
-            self.run_ctl("start", "plugin", "model", "bellhop").returncode,
-        )
-        self.addCleanup(self.cleanup_plugin, "model", "bellhop")
-        pid = int((self.run / "plugins" / "model-bellhop.pid").read_text())
-
+    def test_logical_row_from_stale_runtime_owner_is_unknown(self):
         self.create_runtime(999999, "master", ready=1)
         self.add_worker_projection()
-        self.add_plugin_projection(pid)
+        self.add_logical_plugin()
 
         status = self.run_ctl("status", "plugins")
-        self.assertEqual(
-            "UNKNOWN", self.row(status.stdout, "bellhop", "model")[3]
-        )
+        row = self.logical_row(status.stdout, "bellhop")
+        self.assertIsNotNone(row)
+        self.assertEqual("UNKNOWN", row[4])
+
+    def test_logical_row_from_offline_worker_is_unknown(self):
+        self.assertEqual(0, self.run_ctl("start", "master").returncode)
+        self.addCleanup(self.cleanup_core, "master")
+        master_pid = int((self.run / "master.pid").read_text())
+        self.create_runtime(master_pid, "master", ready=1)
+        self.add_worker_projection(status="OFFLINE")
+        self.add_logical_plugin()
+
+        status = self.run_ctl("status", "plugins")
+        row = self.logical_row(status.stdout, "bellhop")
+        self.assertIsNotNone(row)
+        self.assertEqual("UNKNOWN", row[4])
+
+    def test_worker_offline_deletes_plugin_rows(self):
+        self.create_runtime(os.getpid(), "master", ready=1)
+        self.add_worker_projection()
+        self.add_logical_plugin()
+        with sqlite3.connect(self.data / "plugin_runtime.db") as database:
+            database.execute("DELETE FROM plugin_runtime WHERE worker_endpoint='127.0.0.1:18720'")
+
+        status = self.run_ctl("status", "plugins")
+        self.assertIsNone(self.logical_row(status.stdout, "bellhop"))
 
     def test_plugins_filter_excludes_core_rows(self):
+        self.create_runtime(os.getpid(), "master", ready=1)
+        self.add_worker_projection()
+        self.add_logical_plugin()
         result = self.run_ctl("status", "plugins")
-        self.assertIsNotNone(self.row(result.stdout, "bellhop", "model"))
+        self.assertIsNotNone(self.logical_row(result.stdout, "bellhop"))
         self.assertIsNone(self.row(result.stdout, "master"))
 
     def test_explicit_plugin_stop_does_not_require_config_file(self):

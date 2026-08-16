@@ -173,7 +173,7 @@ private:
     brpc::Server m_server;
 };
 
-bool ReportRuntimeSnapshot(int controlPort, int workerPort)
+bool ReportRuntimeProjection(int controlPort, int workerPort)
 {
     RuntimeProjectionWorker worker;
     if (!worker.Start(workerPort)) {
@@ -196,27 +196,19 @@ bool ReportRuntimeSnapshot(int controlPort, int workerPort)
         return false;
     }
 
-    dcp::v1::MasterWorkerControlService_Stub snapshotStub(&channel);
+    dcp::master::v2::ReportPluginsRequest report;
+    report.set_endpoint(endpoint);
+    report.set_session_id("runtime-worker-instance");
+    auto* plugin = report.add_plugins();
+    plugin->set_id(77);
+    plugin->set_type(dcp::common::v2::Plugin::MODEL);
+    plugin->set_subtype("acoustic");
+    plugin->set_name("Bellhop 声场模型");
 
-    dcp::v1::ReportWorkerSnapshotRequest snapshot;
-    snapshot.set_endpoint(endpoint);
-    snapshot.set_worker_instance_id("runtime-worker-instance");
-    snapshot.set_revision(1);
-    auto* plugin = snapshot.add_plugins();
-    plugin->set_instance_id("runtime-plugin-instance");
-    plugin->set_rpc_endpoint("127.0.0.1:19999");
-    plugin->set_process_id(static_cast<std::int64_t>(getpid()));
-    auto* descriptor = plugin->mutable_plugin_descriptor();
-    descriptor->set_plugin_id(77);
-    descriptor->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
-    descriptor->set_contract_digest("runtime-contract");
-    descriptor->mutable_model()->set_algorithm("runtime-test");
-    descriptor->mutable_model()->set_model_info_json("{}");
-
-    dcp::v1::ReportWorkerSnapshotResponse snapshotResponse;
-    brpc::Controller snapshotController;
-    snapshotStub.ReportWorkerSnapshot(&snapshotController, &snapshot, &snapshotResponse, nullptr);
-    return !snapshotController.Failed() && snapshotResponse.status().code() == dcp::v1::OPERATION_CODE_OK;
+    dcp::master::v2::ReportPluginsResponse reportResponse;
+    brpc::Controller reportController;
+    controlStub.ReportPlugins(&reportController, &report, &reportResponse, nullptr);
+    return !reportController.Failed() && reportResponse.success();
 }
 
 }  // namespace
@@ -252,12 +244,16 @@ TEST_F(MasterEndToEndTest, RuntimeProjectionTracksReadyWorkerPluginAndStop)
 
     const int workerPort = dcp::test::AllocateAvailablePort();
     ASSERT_GT(workerPort, 0);
-    ASSERT_TRUE(ReportRuntimeSnapshot(controlPort, workerPort));
+    ASSERT_TRUE(ReportRuntimeProjection(controlPort, workerPort));
     const std::string workerEndpoint = "127.0.0.1:" + std::to_string(workerPort);
     EXPECT_EQ("ONLINE", QueryRuntimeText(dbPath, "SELECT status FROM worker_runtime WHERE worker_endpoint='" +
                                                      workerEndpoint + "'"));
-    EXPECT_EQ(getpid(), QueryRuntimeInt(dbPath, "SELECT process_id FROM plugin_runtime WHERE plugin_id=77"));
-    EXPECT_EQ("RUNNING", QueryRuntimeText(dbPath, "SELECT status FROM plugin_runtime WHERE plugin_id=77"));
+    EXPECT_EQ(1, QueryRuntimeInt(dbPath, "SELECT COUNT(*) FROM plugin_runtime WHERE worker_endpoint='" +
+                                             workerEndpoint + "' AND type='model' AND subtype='acoustic' AND id=77"));
+    EXPECT_EQ("Bellhop 声场模型", QueryRuntimeText(dbPath, "SELECT name FROM plugin_runtime WHERE id=77"));
+    EXPECT_EQ(0, QueryRuntimeInt(dbPath,
+                                 "SELECT COUNT(*) FROM pragma_table_info('plugin_runtime') WHERE name IN "
+                                 "('process_id', 'status', 'rpc_endpoint')"));
 
     app.Stop();
     EXPECT_EQ(0, QueryRuntimeInt(dbPath, "SELECT ready FROM runtime_meta WHERE singleton=1"));

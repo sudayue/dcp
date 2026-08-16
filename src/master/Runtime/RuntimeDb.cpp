@@ -1,6 +1,6 @@
 /**
  * @file RuntimeDb.cpp
- * @brief Master/Standalone 本机只写运维投影实现
+ * @brief Master/Standalone 本机只写运维投影实现（C09.1-03 schema v3）
  */
 
 #include "RuntimeDb.h"
@@ -18,7 +18,7 @@ namespace dcp {
 namespace {
 
 constexpr const char* kSchemaSql = R"(
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS runtime_meta (
@@ -30,29 +30,21 @@ CREATE TABLE IF NOT EXISTS runtime_meta (
 
 CREATE TABLE IF NOT EXISTS worker_runtime (
     worker_endpoint TEXT PRIMARY KEY,
-    worker_instance_id TEXT NOT NULL,
     projection_sequence INTEGER NOT NULL CHECK (projection_sequence > 0),
-    status TEXT NOT NULL CHECK (status IN ('ONLINE', 'OFFLINE')),
-    active_tasks INTEGER NOT NULL CHECK (active_tasks >= 0),
-    max_tasks INTEGER NOT NULL CHECK (max_tasks >= 0)
+    status TEXT NOT NULL CHECK (status IN ('ONLINE', 'OFFLINE'))
 );
 
 CREATE TABLE IF NOT EXISTS plugin_runtime (
-    instance_id TEXT PRIMARY KEY,
-    plugin_id INTEGER NOT NULL CHECK (plugin_id > 0),
-    process_id INTEGER NOT NULL CHECK (process_id > 0),
-    projection_sequence INTEGER NOT NULL CHECK (projection_sequence > 0),
-    status TEXT NOT NULL CHECK (status IN ('RUNNING', 'UNKNOWN')),
     worker_endpoint TEXT NOT NULL,
-    rpc_endpoint TEXT NOT NULL,
-    UNIQUE (rpc_endpoint),
+    type TEXT NOT NULL CHECK (type IN ('model', 'host')),
+    subtype TEXT NOT NULL DEFAULT '',
+    id INTEGER NOT NULL CHECK (id > 0),
+    name TEXT NOT NULL CHECK (length(name) > 0),
+    PRIMARY KEY(worker_endpoint, type, subtype, id),
     FOREIGN KEY (worker_endpoint)
         REFERENCES worker_runtime(worker_endpoint)
         ON DELETE CASCADE
 );
-
-CREATE INDEX IF NOT EXISTS plugin_runtime_plugin_id
-    ON plugin_runtime(plugin_id);
 
 CREATE INDEX IF NOT EXISTS plugin_runtime_worker
     ON plugin_runtime(worker_endpoint);
@@ -95,6 +87,21 @@ bool RemoveProjectionFile(const std::filesystem::path& path)
     return true;
 }
 
+constexpr const char* kWorkerUpsertSql =
+    "INSERT INTO worker_runtime(worker_endpoint, projection_sequence, status) "
+    "VALUES(?, ?, ?) "
+    "ON CONFLICT(worker_endpoint) DO UPDATE SET "
+    "projection_sequence=excluded.projection_sequence, "
+    "status=excluded.status "
+    "WHERE excluded.projection_sequence > worker_runtime.projection_sequence";
+
+bool BindWorkerStatement(sqlite3_stmt* statement, const WorkerRuntimeRow& worker, const char* status)
+{
+    return BindText(statement, 1, worker.endpoint) &&
+           sqlite3_bind_int64(statement, 2, static_cast<sqlite3_int64>(worker.sequence)) == SQLITE_OK &&
+           BindText(statement, 3, status);
+}
+
 }  // namespace
 
 RuntimeDb::RuntimeDb(RuntimeDbOptions options) : m_options(std::move(options)) {}
@@ -109,14 +116,12 @@ bool RuntimeDb::Initialize(int ownerPid)
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     CloseLocked();
 
-    if (ownerPid <= 0 || m_options.dbPath.empty() ||
-        (m_options.mode != "master" && m_options.mode != "standalone")) {
+    if (ownerPid <= 0 || m_options.dbPath.empty() || (m_options.mode != "master" && m_options.mode != "standalone")) {
         WARNLOG("RuntimeDb 初始化参数无效");
         return false;
     }
 
-    if (!RemoveProjectionFile(m_options.dbPath) ||
-        !RemoveProjectionFile(m_options.dbPath.string() + "-wal") ||
+    if (!RemoveProjectionFile(m_options.dbPath) || !RemoveProjectionFile(m_options.dbPath.string() + "-wal") ||
         !RemoveProjectionFile(m_options.dbPath.string() + "-shm")) {
         return false;
     }
@@ -180,27 +185,15 @@ bool RuntimeDb::SetReady(bool ready)
 bool RuntimeDb::ProjectWorker(const WorkerRuntimeRow& worker)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    if (!m_available || m_db == nullptr || worker.endpoint.empty() || worker.instanceId.empty() ||
-        worker.sequence == 0) {
+    if (!m_available || m_db == nullptr || worker.endpoint.empty() || worker.sequence == 0) {
         return false;
     }
     if (!BeginLocked()) {
         return false;
     }
 
-    constexpr const char* kWorkerSql =
-        "INSERT INTO worker_runtime(worker_endpoint, worker_instance_id, projection_sequence, "
-        "status, active_tasks, max_tasks) "
-        "VALUES(?, ?, ?, 'OFFLINE', 0, 0) "
-        "ON CONFLICT(worker_endpoint) DO UPDATE SET "
-        "worker_instance_id=excluded.worker_instance_id, "
-        "projection_sequence=excluded.projection_sequence, "
-        "status='OFFLINE', active_tasks=0, max_tasks=0 "
-        "WHERE excluded.projection_sequence > worker_runtime.projection_sequence";
-    Statement workerStatement = Prepare(m_db, kWorkerSql);
-    if (!workerStatement || !BindText(workerStatement.get(), 1, worker.endpoint) ||
-        !BindText(workerStatement.get(), 2, worker.instanceId) ||
-        sqlite3_bind_int64(workerStatement.get(), 3, static_cast<sqlite3_int64>(worker.sequence)) != SQLITE_OK ||
+    Statement workerStatement = Prepare(m_db, kWorkerUpsertSql);
+    if (!workerStatement || !BindWorkerStatement(workerStatement.get(), worker, "OFFLINE") ||
         sqlite3_step(workerStatement.get()) != SQLITE_DONE) {
         WARNLOG("RuntimeDb 投影 Worker 注册失败：%s", sqlite3_errmsg(m_db));
         RollbackLocked();
@@ -212,9 +205,10 @@ bool RuntimeDb::ProjectWorker(const WorkerRuntimeRow& worker)
         return CommitLocked();
     }
 
-    Statement plugins = Prepare(m_db, "UPDATE plugin_runtime SET status='UNKNOWN' WHERE worker_endpoint=?");
+    // 新注册视为新会话：旧 Plugin 逻辑投影不再可信，显式删除。
+    Statement plugins = Prepare(m_db, "DELETE FROM plugin_runtime WHERE worker_endpoint=?");
     if (!plugins || !BindText(plugins.get(), 1, worker.endpoint) || sqlite3_step(plugins.get()) != SQLITE_DONE) {
-        WARNLOG("RuntimeDb 更新旧 Plugin 状态失败：%s", sqlite3_errmsg(m_db));
+        WARNLOG("RuntimeDb 清理旧 Plugin 投影失败：%s", sqlite3_errmsg(m_db));
         RollbackLocked();
         MarkUnavailableLocked();
         return false;
@@ -223,78 +217,57 @@ bool RuntimeDb::ProjectWorker(const WorkerRuntimeRow& worker)
     return CommitLocked();
 }
 
-bool RuntimeDb::ProjectSnapshot(const WorkerRuntimeRow& worker, const std::vector<PluginRuntimeRow>& plugins)
+bool RuntimeDb::ProjectPlugins(const WorkerRuntimeRow& worker, const std::vector<PluginRuntimeRow>& plugins)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    if (!m_available || m_db == nullptr || worker.endpoint.empty() || worker.instanceId.empty() ||
-        worker.sequence == 0 || worker.maxTasks == 0 || worker.activeTasks > worker.maxTasks) {
+    if (!m_available || m_db == nullptr || worker.endpoint.empty() || worker.sequence == 0) {
         return false;
     }
     if (!BeginLocked()) {
         return false;
     }
 
-    constexpr const char* kWorkerSql =
-        "INSERT INTO worker_runtime(worker_endpoint, worker_instance_id, projection_sequence, "
-        "status, active_tasks, max_tasks) "
-        "VALUES(?, ?, ?, 'ONLINE', ?, ?) "
-        "ON CONFLICT(worker_endpoint) DO UPDATE SET "
-        "worker_instance_id=excluded.worker_instance_id, "
-        "projection_sequence=excluded.projection_sequence, "
-        "status='ONLINE', active_tasks=excluded.active_tasks, max_tasks=excluded.max_tasks "
-        "WHERE excluded.projection_sequence > worker_runtime.projection_sequence";
-    Statement workerStatement = Prepare(m_db, kWorkerSql);
-    if (!workerStatement || !BindText(workerStatement.get(), 1, worker.endpoint) ||
-        !BindText(workerStatement.get(), 2, worker.instanceId) ||
-        sqlite3_bind_int64(workerStatement.get(), 3, static_cast<sqlite3_int64>(worker.sequence)) != SQLITE_OK ||
-        sqlite3_bind_int64(workerStatement.get(), 4, static_cast<sqlite3_int64>(worker.activeTasks)) != SQLITE_OK ||
-        sqlite3_bind_int64(workerStatement.get(), 5, static_cast<sqlite3_int64>(worker.maxTasks)) != SQLITE_OK ||
+    Statement workerStatement = Prepare(m_db, kWorkerUpsertSql);
+    if (!workerStatement || !BindWorkerStatement(workerStatement.get(), worker, "ONLINE") ||
         sqlite3_step(workerStatement.get()) != SQLITE_DONE) {
-        WARNLOG("RuntimeDb 投影 Worker 快照失败：%s", sqlite3_errmsg(m_db));
+        WARNLOG("RuntimeDb 投影 Worker ONLINE 失败：%s", sqlite3_errmsg(m_db));
         RollbackLocked();
         MarkUnavailableLocked();
         return false;
     }
 
+    // projection_sequence 只做锁外投影 fencing：stale 投影整事务 no-op。
     if (sqlite3_changes(m_db) == 0) {
         return CommitLocked();
     }
 
     Statement removeOld = Prepare(m_db, "DELETE FROM plugin_runtime WHERE worker_endpoint=?");
-    if (!removeOld || !BindText(removeOld.get(), 1, worker.endpoint) ||
-        sqlite3_step(removeOld.get()) != SQLITE_DONE) {
-        WARNLOG("RuntimeDb 删除旧 Plugin 投影失败：%s", sqlite3_errmsg(m_db));
+    if (!removeOld || !BindText(removeOld.get(), 1, worker.endpoint) || sqlite3_step(removeOld.get()) != SQLITE_DONE) {
+        WARNLOG("RuntimeDb 删除旧 Plugin 逻辑投影失败：%s", sqlite3_errmsg(m_db));
         RollbackLocked();
         MarkUnavailableLocked();
         return false;
     }
 
     constexpr const char* kPluginSql =
-        "INSERT INTO plugin_runtime(instance_id, plugin_id, process_id, projection_sequence, "
-        "status, worker_endpoint, rpc_endpoint) "
-        "VALUES(?, ?, ?, ?, 'RUNNING', ?, ?) "
-        "ON CONFLICT(instance_id) DO UPDATE SET "
-        "plugin_id=excluded.plugin_id, process_id=excluded.process_id, "
-        "projection_sequence=excluded.projection_sequence, status='RUNNING', "
-        "worker_endpoint=excluded.worker_endpoint, rpc_endpoint=excluded.rpc_endpoint "
-        "WHERE excluded.projection_sequence > plugin_runtime.projection_sequence";
+        "INSERT INTO plugin_runtime(worker_endpoint, type, subtype, id, name) "
+        "VALUES(?, ?, ?, ?, ?)";
     for (const auto& plugin : plugins) {
-        if (plugin.instanceId.empty() || plugin.pluginId <= 0 || plugin.processId <= 0 || plugin.rpcEndpoint.empty()) {
-            WARNLOG("RuntimeDb 收到无效 Plugin 投影");
+        if ((plugin.type != PluginType::kModel && plugin.type != PluginType::kHost) || plugin.id <= 0 ||
+            plugin.name.empty()) {
+            WARNLOG("RuntimeDb 收到无效 Plugin 逻辑投影");
             RollbackLocked();
             MarkUnavailableLocked();
             return false;
         }
 
         Statement pluginStatement = Prepare(m_db, kPluginSql);
-        if (!pluginStatement || !BindText(pluginStatement.get(), 1, plugin.instanceId) ||
-            sqlite3_bind_int64(pluginStatement.get(), 2, plugin.pluginId) != SQLITE_OK ||
-            sqlite3_bind_int64(pluginStatement.get(), 3, plugin.processId) != SQLITE_OK ||
-            sqlite3_bind_int64(pluginStatement.get(), 4, static_cast<sqlite3_int64>(worker.sequence)) != SQLITE_OK ||
-            !BindText(pluginStatement.get(), 5, worker.endpoint) ||
-            !BindText(pluginStatement.get(), 6, plugin.rpcEndpoint) ||
-            sqlite3_step(pluginStatement.get()) != SQLITE_DONE) {
-            WARNLOG("RuntimeDb 插入 Plugin 投影失败：%s", sqlite3_errmsg(m_db));
+        if (!pluginStatement || !BindText(pluginStatement.get(), 1, worker.endpoint) ||
+            !BindText(pluginStatement.get(), 2, std::string(PluginTypeName(plugin.type))) ||
+            !BindText(pluginStatement.get(), 3, plugin.subtype) ||
+            sqlite3_bind_int64(pluginStatement.get(), 4, plugin.id) != SQLITE_OK ||
+            !BindText(pluginStatement.get(), 5, plugin.name) || sqlite3_step(pluginStatement.get()) != SQLITE_DONE) {
+            WARNLOG("RuntimeDb 插入 Plugin 逻辑投影失败：%s", sqlite3_errmsg(m_db));
             RollbackLocked();
             MarkUnavailableLocked();
             return false;
@@ -307,27 +280,15 @@ bool RuntimeDb::ProjectSnapshot(const WorkerRuntimeRow& worker, const std::vecto
 bool RuntimeDb::ProjectOffline(const WorkerRuntimeRow& worker)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    if (!m_available || m_db == nullptr || worker.endpoint.empty() || worker.instanceId.empty() ||
-        worker.sequence == 0) {
+    if (!m_available || m_db == nullptr || worker.endpoint.empty() || worker.sequence == 0) {
         return false;
     }
     if (!BeginLocked()) {
         return false;
     }
 
-    constexpr const char* kWorkerSql =
-        "INSERT INTO worker_runtime(worker_endpoint, worker_instance_id, projection_sequence, "
-        "status, active_tasks, max_tasks) "
-        "VALUES(?, ?, ?, 'OFFLINE', 0, 0) "
-        "ON CONFLICT(worker_endpoint) DO UPDATE SET "
-        "worker_instance_id=excluded.worker_instance_id, "
-        "projection_sequence=excluded.projection_sequence, "
-        "status='OFFLINE', active_tasks=0, max_tasks=0 "
-        "WHERE excluded.projection_sequence > worker_runtime.projection_sequence";
-    Statement workerStatement = Prepare(m_db, kWorkerSql);
-    if (!workerStatement || !BindText(workerStatement.get(), 1, worker.endpoint) ||
-        !BindText(workerStatement.get(), 2, worker.instanceId) ||
-        sqlite3_bind_int64(workerStatement.get(), 3, static_cast<sqlite3_int64>(worker.sequence)) != SQLITE_OK ||
+    Statement workerStatement = Prepare(m_db, kWorkerUpsertSql);
+    if (!workerStatement || !BindWorkerStatement(workerStatement.get(), worker, "OFFLINE") ||
         sqlite3_step(workerStatement.get()) != SQLITE_DONE) {
         WARNLOG("RuntimeDb 投影 Worker 离线失败：%s", sqlite3_errmsg(m_db));
         RollbackLocked();
@@ -339,9 +300,35 @@ bool RuntimeDb::ProjectOffline(const WorkerRuntimeRow& worker)
         return CommitLocked();
     }
 
-    Statement plugins = Prepare(m_db, "UPDATE plugin_runtime SET status='UNKNOWN' WHERE worker_endpoint=?");
+    // 离线必须显式删除 Plugin 行，而不是依赖 ON DELETE CASCADE：
+    // OFFLINE worker 行需要继续保留给 dcpctl status workers。
+    Statement plugins = Prepare(m_db, "DELETE FROM plugin_runtime WHERE worker_endpoint=?");
     if (!plugins || !BindText(plugins.get(), 1, worker.endpoint) || sqlite3_step(plugins.get()) != SQLITE_DONE) {
-        WARNLOG("RuntimeDb 投影 Plugin 离线失败：%s", sqlite3_errmsg(m_db));
+        WARNLOG("RuntimeDb 删除离线 Worker 的 Plugin 投影失败：%s", sqlite3_errmsg(m_db));
+        RollbackLocked();
+        MarkUnavailableLocked();
+        return false;
+    }
+
+    return CommitLocked();
+}
+
+bool RuntimeDb::ProjectLegacySnapshot(const WorkerRuntimeRow& worker)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    if (!m_available || m_db == nullptr || worker.endpoint.empty() || worker.sequence == 0) {
+        return false;
+    }
+    if (!BeginLocked()) {
+        return false;
+    }
+
+    // C09.1-03：legacy Snapshot 不再写 plugin_runtime；若仍要更新 worker 行，
+    // projection_sequence 守卫保证不会覆盖更高 sequence 的 v2 投影。
+    Statement workerStatement = Prepare(m_db, kWorkerUpsertSql);
+    if (!workerStatement || !BindWorkerStatement(workerStatement.get(), worker, "ONLINE") ||
+        sqlite3_step(workerStatement.get()) != SQLITE_DONE) {
+        WARNLOG("RuntimeDb 投影 legacy Snapshot Worker 失败：%s", sqlite3_errmsg(m_db));
         RollbackLocked();
         MarkUnavailableLocked();
         return false;
@@ -419,8 +406,8 @@ void RuntimeDb::CloseLocked()
     if (m_db != nullptr) {
         sqlite3_close(m_db);
         m_db = nullptr;
+        m_available = false;
     }
-    m_available = false;
 }
 
 }  // namespace dcp

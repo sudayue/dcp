@@ -17,29 +17,28 @@
 
 #include <bthread/mutex.h>
 
+#include "Plugin/PluginIdentity.h"
+
 struct sqlite3;
 
 namespace dcp {
 
 inline constexpr const char* kDefaultRuntimeDbPath = "data/plugin_runtime.db";
 
-/** @brief Worker 快照对应的运行投影 */
+/** @brief Worker 逻辑投影行（C09.1-03 schema v3） */
 struct WorkerRuntimeRow
 {
     std::string endpoint;
-    std::string instanceId;
     std::uint64_t sequence = 0;
-    std::uint32_t activeTasks = 0;
-    std::uint32_t maxTasks = 0;
 };
 
-/** @brief Plugin 快照对应的运行投影 */
+/** @brief Plugin 逻辑投影行（C09.1-03 schema v3） */
 struct PluginRuntimeRow
 {
-    std::string instanceId;
-    std::int64_t pluginId = 0;
-    std::int64_t processId = 0;
-    std::string rpcEndpoint;
+    PluginType type = PluginType::kModel;
+    std::string subtype;
+    std::int64_t id = 0;
+    std::string name;
 };
 
 /** @brief RuntimeDb 配置 */
@@ -71,14 +70,17 @@ public:
     /** @brief 更新进程就绪状态 */
     bool SetReady(bool ready);
 
-    /** @brief 投影已注册但尚无有效快照的 Worker */
+    /** @brief 投影已注册但尚无有效投影的 Worker（OFFLINE） */
     bool ProjectWorker(const WorkerRuntimeRow& worker);
 
-    /** @brief 单事务替换 Worker 及其全部 Plugin 投影 */
-    bool ProjectSnapshot(const WorkerRuntimeRow& worker, const std::vector<PluginRuntimeRow>& plugins);
+    /** @brief 单事务替换 Worker（ONLINE）及其全部 Plugin 逻辑投影 */
+    bool ProjectPlugins(const WorkerRuntimeRow& worker, const std::vector<PluginRuntimeRow>& plugins);
 
-    /** @brief 将 Worker 标记 OFFLINE，并把其 Plugin 标记 UNKNOWN */
+    /** @brief 将 Worker 标记 OFFLINE，并显式删除其全部 Plugin 逻辑行 */
     bool ProjectOffline(const WorkerRuntimeRow& worker);
+
+    /** @brief legacy Snapshot 的 Worker-only 投影：不写 plugin_runtime，且不覆盖更高 sequence 的 v2 投影 */
+    bool ProjectLegacySnapshot(const WorkerRuntimeRow& worker);
 
     /** @brief 关闭连接；可重复调用 */
     void Close();

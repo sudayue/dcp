@@ -149,34 +149,45 @@ WorkerPluginReportResult WorkerService::ApplyPluginReport(const WorkerPluginRepo
         }
     }
 
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto worker = m_workers.find(report.session.endpoint);
-    if (worker == m_workers.end() || worker->second.sessionId != report.session.sessionId ||
-        !worker->second.usesV2Control) {
-        return {false, "Worker 实例未注册或已被替换"};
-    }
-
-    const auto now = m_options.clockNow();
-    for (const auto& [endpoint, state] : m_workers) {
-        if (endpoint == report.session.endpoint || !state.usesV2Control || !state.hasPluginReport ||
-            IsExpired(state, now)) {
-            continue;
+    std::uint64_t projectionSequence = 0;
+    WorkerSession projectedSession;
+    std::vector<PluginInfo> projectedPlugins;
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        const auto worker = m_workers.find(report.session.endpoint);
+        if (worker == m_workers.end() || worker->second.sessionId != report.session.sessionId ||
+            !worker->second.usesV2Control) {
+            return {false, "Worker 实例未注册或已被替换"};
         }
-        for (const auto& existingPlugin : state.reportedPlugins) {
-            const auto reportedName = namesByKey.find(existingPlugin.key);
-            if (reportedName != namesByKey.end() && reportedName->second != existingPlugin.name) {
-                return {false, "同一 PluginKey 的名称不一致"};
+
+        const auto now = m_options.clockNow();
+        for (const auto& [endpoint, state] : m_workers) {
+            if (endpoint == report.session.endpoint || !state.usesV2Control || !state.hasPluginReport ||
+                IsExpired(state, now)) {
+                continue;
+            }
+            for (const auto& existingPlugin : state.reportedPlugins) {
+                const auto reportedName = namesByKey.find(existingPlugin.key);
+                if (reportedName != namesByKey.end() && reportedName->second != existingPlugin.name) {
+                    return {false, "同一 PluginKey 的名称不一致"};
+                }
             }
         }
+
+        WorkerState& state = worker->second;
+        state.reportedPlugins.clear();
+        state.reportedPlugins.reserve(namesByKey.size());
+        for (const auto& [key, name] : namesByKey) {
+            state.reportedPlugins.push_back({key, name});
+        }
+        state.hasPluginReport = true;
+        projectionSequence = ++m_projectionSequence;
+        projectedSession = report.session;
+        projectedPlugins = state.reportedPlugins;
     }
 
-    WorkerState& state = worker->second;
-    state.reportedPlugins.clear();
-    state.reportedPlugins.reserve(namesByKey.size());
-    for (const auto& [key, name] : namesByKey) {
-        state.reportedPlugins.push_back({key, name});
-    }
-    state.hasPluginReport = true;
+    // SQLite 投影必须在锁外执行；失败只 WARN，不得改变业务结果。
+    ProjectPlugins(projectedSession, projectionSequence, projectedPlugins);
     return {true, "Plugin 集合已应用"};
 }
 
@@ -190,7 +201,6 @@ SnapshotApplyResult WorkerService::ApplySnapshot(const WorkerSnapshot& snapshot)
     }
 
     std::uint64_t projectionSequence = 0;
-    std::uint32_t projectionCapacity = 0;
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         auto workerIterator = m_workers.find(snapshot.endpoint);
@@ -220,12 +230,11 @@ SnapshotApplyResult WorkerService::ApplySnapshot(const WorkerSnapshot& snapshot)
         state.plugins = snapshot.plugins;
         state.lastSnapshotAt = m_options.clockNow();
         state.hasAcceptedSnapshot = true;
-        projectionCapacity = state.reportedCapacity;
         projectionSequence = ++m_projectionSequence;
     }
 
     // SQLite I/O 不得占用 Worker 状态锁，也不得改变快照应用结果。
-    ProjectSnapshot(snapshot, projectionCapacity, projectionSequence);
+    ProjectLegacySnapshot(WorkerRuntimeRow{snapshot.endpoint, projectionSequence});
     return {SnapshotApplyStatus::kApplied, "快照已应用"};
 }
 
@@ -475,45 +484,36 @@ bool WorkerService::HasModelConflict(const WorkerSnapshot& snapshot) const
 
 void WorkerService::ProjectWorker(const WorkerSession& session, std::uint64_t sequence)
 {
-    WorkerRuntimeRow worker;
-    worker.endpoint = session.endpoint;
-    worker.instanceId = session.sessionId;
-    worker.sequence = sequence;
+    WorkerRuntimeRow worker{session.endpoint, sequence};
     if (!m_runtimeDb.ProjectWorker(worker)) {
         WARNLOG("Worker 注册投影失败：%s", session.endpoint.c_str());
     }
 }
 
-void WorkerService::ProjectSnapshot(const WorkerSnapshot& snapshot, std::uint32_t capacity, std::uint64_t sequence)
+void WorkerService::ProjectPlugins(const WorkerSession& session, std::uint64_t sequence,
+                                   const std::vector<PluginInfo>& plugins)
 {
-    WorkerRuntimeRow worker;
-    worker.endpoint = snapshot.endpoint;
-    worker.instanceId = snapshot.workerInstanceId;
-    worker.sequence = sequence;
-    worker.maxTasks = capacity;
-
-    std::vector<PluginRuntimeRow> plugins;
-    plugins.reserve(snapshot.plugins.size());
-    for (const auto& source : snapshot.plugins) {
-        PluginRuntimeRow plugin;
-        plugin.instanceId = source.instanceId;
-        plugin.pluginId = source.pluginId;
-        plugin.processId = source.processId;
-        plugin.rpcEndpoint = source.rpcEndpoint;
-        plugins.push_back(std::move(plugin));
+    std::vector<PluginRuntimeRow> rows;
+    rows.reserve(plugins.size());
+    for (const auto& plugin : plugins) {
+        rows.push_back({plugin.key.type, plugin.key.subtype, plugin.key.id, plugin.name});
     }
 
-    if (!m_runtimeDb.ProjectSnapshot(worker, plugins)) {
-        WARNLOG("Worker 快照投影失败：%s", snapshot.endpoint.c_str());
+    if (!m_runtimeDb.ProjectPlugins({session.endpoint, sequence}, rows)) {
+        WARNLOG("Worker Plugin 逻辑投影失败：%s", session.endpoint.c_str());
+    }
+}
+
+void WorkerService::ProjectLegacySnapshot(const WorkerRuntimeRow& worker)
+{
+    if (!m_runtimeDb.ProjectLegacySnapshot(worker)) {
+        WARNLOG("Worker legacy Snapshot 投影失败：%s", worker.endpoint.c_str());
     }
 }
 
 void WorkerService::ProjectOffline(const WorkerSession& session, std::uint64_t sequence)
 {
-    WorkerRuntimeRow worker;
-    worker.endpoint = session.endpoint;
-    worker.instanceId = session.sessionId;
-    worker.sequence = sequence;
+    WorkerRuntimeRow worker{session.endpoint, sequence};
     if (!m_runtimeDb.ProjectOffline(worker)) {
         WARNLOG("Worker 离线投影失败：%s", session.endpoint.c_str());
     }

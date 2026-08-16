@@ -342,11 +342,7 @@ resolve_process() {
 }
 
 declare -A RUNTIME_WORKER_STATUS=()
-declare -A RUNTIME_PLUGIN_ID_BY_PID=()
-declare -A RUNTIME_PLUGIN_STATUS_BY_PID=()
-declare -A RUNTIME_PLUGIN_WORKER_BY_PID=()
-declare -A RUNTIME_PLUGIN_ENDPOINT_BY_PID=()
-declare -A RUNTIME_PLUGIN_DUPLICATE_PID=()
+RUNTIME_PLUGIN_ROWS=()
 RUNTIME_META_PID=""
 RUNTIME_META_MODE=""
 RUNTIME_META_READY=""
@@ -380,14 +376,7 @@ load_runtime_snapshot() {
                 RUNTIME_WORKER_STATUS["${first}"]="${second}"
                 ;;
             PLUGIN)
-                if [[ -n "${RUNTIME_PLUGIN_ID_BY_PID[${first}]:-}" ]]; then
-                    RUNTIME_PLUGIN_DUPLICATE_PID["${first}"]=1
-                fi
-                RUNTIME_PLUGIN_ID_BY_PID["${first}"]="${second}"
-                RUNTIME_PLUGIN_STATUS_BY_PID["${first}"]="${third}"
-                RUNTIME_PLUGIN_WORKER_BY_PID["${first}"]="${fourth}"
-                RUNTIME_PLUGIN_ENDPOINT_BY_PID["${first}"]="${fifth}"
-                ;;
+			    RUNTIME_PLUGIN_ROWS+=("${first}"$'	'"${second}"$'	'"${third}"$'	'"${fourth}"$'	'"${fifth}")
         esac
     done < <(python3 - "${RUNTIME_DB}" 2>/dev/null <<'PY' || true
 import sqlite3
@@ -412,8 +401,9 @@ try:
         print("WORKER", endpoint, status, sep="\t")
 
     for row in connection.execute(
-        "SELECT process_id, plugin_id, status, worker_endpoint, rpc_endpoint "
-        "FROM plugin_runtime"
+        "SELECT type, subtype, id, name, worker_endpoint "
+        "FROM plugin_runtime "
+        "ORDER BY type, subtype, id, worker_endpoint"
     ):
         print("PLUGIN", *row, sep="\t")
 except sqlite3.Error:
@@ -482,39 +472,39 @@ list_plugin_instances() {
     done
 }
 
-collect_plugin_status() {
-    local type="$1" name="$2" expected="dcp_model_host"
-    [[ "${type}" == "host" ]] && expected="dcp_plugin_host"
-
-    PLUGIN_TYPE="${type}"
-    PLUGIN_NAME="${name}"
-    resolve_process \
-        "${PLUGIN_RUN_DIR}/${type}-${name}.pid" \
-        "${expected}" \
-        "$(plugin_unit)"
-
-    local status="${CURRENT_PROCESS_STATE}"
-    local plugin_id="-" worker="-" endpoint="-"
-    if [[ -n "${CURRENT_PID}" ]]; then
-        plugin_id="${RUNTIME_PLUGIN_ID_BY_PID[${CURRENT_PID}]:--}"
-        worker="${RUNTIME_PLUGIN_WORKER_BY_PID[${CURRENT_PID}]:--}"
-        endpoint="${RUNTIME_PLUGIN_ENDPOINT_BY_PID[${CURRENT_PID}]:--}"
-    fi
-
-    if [[ "${status}" == "RUNNING" ]]; then
+emit_plugin_rows() {
+    local scope="$1" row
+    for row in "${RUNTIME_PLUGIN_ROWS[@]}"; do
+        local type subtype id name worker
+        IFS=$'\t' read -r type subtype id name worker <<<"${row}"
+        local status="AVAILABLE"
         if ! runtime_owner_is_ready ||
-           [[ "${RUNTIME_PLUGIN_STATUS_BY_PID[${CURRENT_PID}]:-}" != "RUNNING" ]] ||
-           [[ -n "${RUNTIME_PLUGIN_DUPLICATE_PID[${CURRENT_PID}]:-}" ]] ||
            [[ -z "${worker}" || "${RUNTIME_WORKER_STATUS[${worker}]:-}" != "ONLINE" ]]; then
             status="UNKNOWN"
         fi
-    fi
-
-    append_status "${name}" "${type}" "${plugin_id}" "${status}" \
-        "${CURRENT_PID:--}" "${worker}" "${endpoint}"
+        if [[ "${scope}" == "plugins" ]]; then
+            PLUGIN_VIEW_ROWS+=("${type}"$'\t'"${subtype}"$'\t'"${id}"$'\t'"${name}"$'\t'"${status}"$'\t'"${worker}")
+        else
+            append_status "${name}" "${type}" "${id}" "${status}" "-" "${worker}" "-"
+        fi
+    done
 }
 
+
 render_table() {
+    local scope="$1"
+    if [[ "${scope}" == "plugins" ]]; then
+        printf "%-10s %-16s %-8s %-16s %-9s %-22s\n" \
+            "TYPE" "SUBTYPE" "ID" "NAME" "STATUS" "WORKER"
+        local row type subtype id name status worker
+        for row in "${PLUGIN_VIEW_ROWS[@]}"; do
+            IFS=$'\t' read -r type subtype id name status worker <<<"${row}"
+            printf "%-10s %-16s %-8s %-16s %-9s %-22s\n" \
+                "${type}" "${subtype}" "${id}" "${name}" "${status}" "${worker}"
+        done
+        return
+    fi
+
     printf "%-14s %-10s %-8s %-9s %-8s %-22s %s\n" \
         "NAME" "TYPE" "ID" "STATUS" "PID" "WORKER" "ENDPOINT"
     local row
@@ -526,8 +516,23 @@ render_table() {
     done
 }
 
+
 render_json() {
+    local scope="$1"
     command -v python3 >/dev/null 2>&1 || die "--format=json 需要 python3"
+    if [[ "${scope}" == "plugins" ]]; then
+        python3 - "${PLUGIN_VIEW_ROWS[@]}" <<'PY'
+import json
+import sys
+
+keys = ("type", "subtype", "id", "name", "status", "worker")
+rows = []
+for raw in sys.argv[1:]:
+    rows.append(dict(zip(keys, raw.split("\t"))))
+print(json.dumps(rows, ensure_ascii=False, indent=2))
+PY
+        return
+    fi
     python3 - "${STATUS_ROWS[@]}" <<'PY'
 import json
 import sys
@@ -539,6 +544,7 @@ for raw in sys.argv[1:]:
 print(json.dumps(rows, ensure_ascii=False, indent=2))
 PY
 }
+
 
 status_command() {
     require_process_manager
@@ -554,6 +560,7 @@ status_command() {
     done
 
     STATUS_ROWS=()
+    PLUGIN_VIEW_ROWS=()
     load_runtime_snapshot
 
     if [[ "${scope}" == "all" || "${scope}" == "workers" ]]; then
@@ -565,18 +572,16 @@ status_command() {
     fi
 
     if [[ "${scope}" == "all" || "${scope}" == "plugins" ]]; then
-        while IFS=$'\t' read -r type name; do
-            [[ -n "${name}" ]] || continue
-            collect_plugin_status "${type}" "${name}"
-        done < <(list_plugin_instances)
+        emit_plugin_rows "${scope}"
     fi
 
     if [[ "${format}" == "json" ]]; then
-        render_json
+        render_json "${scope}"
     else
-        render_table
+        render_table "${scope}"
     fi
 }
+
 
 [[ $# -gt 0 ]] || usage 1
 for argument in "$@"; do
