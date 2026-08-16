@@ -121,14 +121,8 @@ public:
     /** @brief 将有效 Worker 快照中的 plugin_id 解析为 route_key */
     ModelLookupResult ResolveModel(std::int64_t pluginId) const;
 
-    /** @brief 列出有效 Worker 快照中的 ModelHost 模型 */
-    std::vector<ModelDescriptor> ListModels() const;
-
-    /** @brief 聚合有效 Worker 快照中的算法可用性 */
-    std::vector<AlgorithmAvailability> ListAlgorithms() const;
-
     /** @brief 聚合在线 Worker v2 报告的逻辑 Plugin，按 PluginKey 去重并稳定排序 */
-    std::vector<PluginInfo> ListReportedPlugins() const;
+    std::vector<PluginInfo> ListPlugins() const;
 
 private:
     struct WorkerState

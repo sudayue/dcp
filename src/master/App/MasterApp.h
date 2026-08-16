@@ -23,8 +23,7 @@
  * - POST /api/dcp/v1/plugins/{route_key}/jobs -> SubmitJob（异步原始载荷入口）
  * - GET /api/dcp/v1/jobs/{job_id} -> QueryJob（查询任务状态）
  * - GET /api/dcp/v1/jobs/status -> QueryJob（兼容 query string 形式的 job_id）
- * - GET /api/dcp/v1/algorithms -> ListAlgorithms（列出可用算法）
- * - GET /api/dcp/v1/models -> ListModels（列出 ZIP 插件模型元数据）
+ * - GET /api/dcp/v1/plugins -> ListPlugins（列出逻辑 Plugin，唯一 discovery 入口）
  *
  * @see dcp::JobService
  */

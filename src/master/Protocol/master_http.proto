@@ -7,13 +7,14 @@ option cc_generic_services = true;
 
 import "google/protobuf/struct.proto";
 
+import "common_v2.proto";
+
 // Master 北向作业与查询接口。
 service MasterHttpService {
     rpc SubmitJob(JobRequest) returns (JobResponse);
     rpc Calculate(JobRequest) returns (JobResponse);
     rpc QueryJob(QueryJobRequest) returns (QueryJobResponse);
-    rpc ListAlgorithms(ListAlgorithmsRequest) returns (ListAlgorithmsResponse);
-    rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
+    rpc ListPlugins(ListPluginsRequest) returns (ListPluginsResponse);
 }
 
 message JobRequest {
@@ -44,29 +45,10 @@ message QueryJobResponse {
     string error_message = 8;
 }
 
-message ListAlgorithmsRequest {}
+message ListPluginsRequest {}
 
-message AlgorithmInfo {
-    string name = 1;
-    int32 worker_count = 2;
-}
-
-message ListAlgorithmsResponse {
+message ListPluginsResponse {
     int32 code = 1;
     string message = 2;
-    repeated AlgorithmInfo algorithms = 3;
-}
-
-message ModelInfo {
-    string route_key = 1;
-    string model_info = 2;
-    int64 plugin_id = 3;
-}
-
-message ListModelsRequest {}
-
-message ListModelsResponse {
-    int32 code = 1;
-    string message = 2;
-    repeated ModelInfo models = 3;
+    repeated dcp.common.v2.Plugin plugins = 3;
 }

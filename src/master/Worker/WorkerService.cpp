@@ -10,10 +10,7 @@
 #include <map>
 #include <mutex>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
-
-#include <nlohmann/json.hpp>
 
 #include "Log/Log.h"
 #include "Protocol/ProtocolValidation.h"
@@ -374,66 +371,7 @@ ModelLookupResult WorkerService::ResolveModel(std::int64_t pluginId) const
     return {ModelLookupStatus::kResolved, routeKey};
 }
 
-std::vector<ModelDescriptor> WorkerService::ListModels() const
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto now = m_options.clockNow();
-    std::unordered_map<std::int64_t, ModelDescriptor> modelsByPluginId;
-    for (const auto& workerEntry : m_workers) {
-        const WorkerState& state = workerEntry.second;
-        if (!IsFresh(state, now)) {
-            continue;
-        }
-        for (const auto& plugin : state.plugins) {
-            if (plugin.kind != PluginKind::kModel) {
-                continue;
-            }
-            modelsByPluginId.emplace(plugin.pluginId,
-                                     ModelDescriptor{plugin.pluginId, plugin.routeKey, plugin.modelInfoJson});
-        }
-    }
-
-    std::vector<ModelDescriptor> result;
-    result.reserve(modelsByPluginId.size());
-    for (auto& pluginEntry : modelsByPluginId) {
-        result.push_back(std::move(pluginEntry.second));
-    }
-    std::sort(result.begin(), result.end(),
-              [](const ModelDescriptor& left, const ModelDescriptor& right) { return left.pluginId < right.pluginId; });
-    return result;
-}
-
-std::vector<AlgorithmAvailability> WorkerService::ListAlgorithms() const
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto now = m_options.clockNow();
-    std::unordered_map<std::string, int> workerCounts;
-    for (const auto& workerEntry : m_workers) {
-        const WorkerState& state = workerEntry.second;
-        if (!IsFresh(state, now)) {
-            continue;
-        }
-        std::unordered_set<std::string> workerAlgorithms;
-        for (const auto& plugin : state.plugins) {
-            workerAlgorithms.insert(plugin.capabilities.begin(), plugin.capabilities.end());
-        }
-        for (const auto& algorithm : workerAlgorithms) {
-            ++workerCounts[algorithm];
-        }
-    }
-
-    std::vector<AlgorithmAvailability> result;
-    result.reserve(workerCounts.size());
-    for (const auto& workerCount : workerCounts) {
-        result.push_back({workerCount.first, workerCount.second});
-    }
-    std::sort(result.begin(), result.end(), [](const AlgorithmAvailability& left, const AlgorithmAvailability& right) {
-        return left.name < right.name;
-    });
-    return result;
-}
-
-std::vector<PluginInfo> WorkerService::ListReportedPlugins() const
+std::vector<PluginInfo> WorkerService::ListPlugins() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = m_options.clockNow();
@@ -500,16 +438,8 @@ bool WorkerService::SnapshotsEqual(const WorkerState& state, const WorkerSnapsho
 
 bool WorkerService::IsValidPlugin(const PluginView& plugin)
 {
-    if (!IsValidRouteKey(plugin.routeKey)) {
-        return false;
-    }
-    if (plugin.kind == PluginKind::kHost) {
-        return true;
-    }
-    if (plugin.modelInfoJson.empty()) {
-        return false;
-    }
-    return !nlohmann::json::parse(plugin.modelInfoJson, nullptr, false).is_discarded();
+    // C09.1-01 起 PluginView 不再携带 model metadata，该校验由 WorkerReportRpc 边界完成
+    return IsValidRouteKey(plugin.routeKey);
 }
 
 bool WorkerService::HasModelConflict(const WorkerSnapshot& snapshot) const

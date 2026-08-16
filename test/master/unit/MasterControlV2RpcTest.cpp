@@ -190,7 +190,7 @@ TEST_F(MasterControlV2RpcTest, StaleHeartbeatAndPluginReportAreRejectedAfterRepl
     m_rpc.ReportPlugins(report, &reportResponse);
 
     EXPECT_FALSE(reportResponse.success());
-    EXPECT_TRUE(m_workerService.ListReportedPlugins().empty());
+    EXPECT_TRUE(m_workerService.ListPlugins().empty());
 }
 
 TEST_F(MasterControlV2RpcTest, ReportPluginsReplacesFullSetAndRequiresConsistentName)
@@ -209,7 +209,7 @@ TEST_F(MasterControlV2RpcTest, ReportPluginsReplacesFullSetAndRequiresConsistent
     m_rpc.ReportPlugins(report, &response);
     ASSERT_TRUE(response.success()) << response.message();
 
-    const std::vector<PluginInfo> first = m_workerService.ListReportedPlugins();
+    const std::vector<PluginInfo> first = m_workerService.ListPlugins();
     ASSERT_EQ(1U, first.size());
     EXPECT_EQ("model/acoustic/12", MakeRouteKey(first.front().key));
     EXPECT_EQ("Bellhop 声场模型", first.front().name);
@@ -226,7 +226,7 @@ TEST_F(MasterControlV2RpcTest, ReportPluginsReplacesFullSetAndRequiresConsistent
     report.clear_plugins();
     m_rpc.ReportPlugins(report, &response);
     ASSERT_TRUE(response.success());
-    EXPECT_TRUE(m_workerService.ListReportedPlugins().empty());
+    EXPECT_TRUE(m_workerService.ListPlugins().empty());
 }
 
 TEST_F(MasterControlV2RpcTest, LegacySnapshotCannotOverwriteV2PluginSet)
@@ -250,7 +250,7 @@ TEST_F(MasterControlV2RpcTest, LegacySnapshotCannotOverwriteV2PluginSet)
     legacySnapshot.revision = 1;
     ASSERT_TRUE(m_workerService.ApplySnapshot(legacySnapshot).IsAccepted());
 
-    const auto plugins = m_workerService.ListReportedPlugins();
+    const auto plugins = m_workerService.ListPlugins();
     ASSERT_EQ(1U, plugins.size());
     EXPECT_EQ("model/acoustic/12", MakeRouteKey(plugins.front().key));
 }

@@ -18,6 +18,7 @@
 
 #include "Job/JobService.h"
 #include "Log/Log.h"
+#include "Protocol/MasterHttpProtocolAdapter.h"
 #include "Protocol/ProtocolValidation.h"
 #include "Worker/WorkerService.h"
 #include "operation_status.pb.h"
@@ -539,36 +540,20 @@ void HttpGateway::QueryJob(google::protobuf::RpcController* controller, const dc
     WriteHttpProtoJsonResponse(brpcController, *response);
 }
 
-void HttpGateway::ListAlgorithms(google::protobuf::RpcController* controller,
-                                 const dcp::v1::ListAlgorithmsRequest* request,
-                                 dcp::v1::ListAlgorithmsResponse* response, google::protobuf::Closure* done)
+void HttpGateway::ListPlugins(google::protobuf::RpcController* controller, const dcp::v1::ListPluginsRequest* request,
+                              dcp::v1::ListPluginsResponse* response, google::protobuf::Closure* done)
 {
     (void)controller;
     (void)request;
     brpc::ClosureGuard doneGuard(done);
     response->set_code(static_cast<int>(ErrorCode::kOk));
     response->set_message("ok");
-    for (const auto& algorithm : m_workerService.ListAlgorithms()) {
-        auto* info = response->add_algorithms();
-        info->set_name(algorithm.name);
-        info->set_worker_count(algorithm.workerCount);
-    }
-    WriteHttpProtoJsonResponse(static_cast<brpc::Controller*>(controller), *response);
-}
-
-void HttpGateway::ListModels(google::protobuf::RpcController* controller, const dcp::v1::ListModelsRequest* request,
-                             dcp::v1::ListModelsResponse* response, google::protobuf::Closure* done)
-{
-    (void)controller;
-    (void)request;
-    brpc::ClosureGuard doneGuard(done);
-    response->set_code(static_cast<int>(ErrorCode::kOk));
-    response->set_message("ok");
-    for (const auto& model : m_workerService.ListModels()) {
-        auto* info = response->add_models();
-        info->set_plugin_id(model.pluginId);
-        info->set_route_key(model.routeKey);
-        info->set_model_info(model.modelInfoJson);
+    for (const auto& plugin : m_workerService.ListPlugins()) {
+        auto* entry = response->add_plugins();
+        entry->set_id(plugin.key.id);
+        entry->set_type(ToProtoPluginType(plugin.key.type));
+        entry->set_subtype(plugin.key.subtype);
+        entry->set_name(plugin.name);
     }
     WriteHttpProtoJsonResponse(static_cast<brpc::Controller*>(controller), *response);
 }

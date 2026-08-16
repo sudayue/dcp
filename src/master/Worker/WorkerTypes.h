@@ -106,15 +106,13 @@ struct PluginView
     std::int64_t pluginId = 0;
     std::string contractDigest;
     PluginKind kind = PluginKind::kModel;
-    std::vector<std::string> capabilities;
-    std::string modelInfoJson;
     std::string routeKey;
 
     bool operator==(const PluginView& other) const
     {
         return instanceId == other.instanceId && rpcEndpoint == other.rpcEndpoint && processId == other.processId &&
                pluginId == other.pluginId && contractDigest == other.contractDigest && kind == other.kind &&
-               capabilities == other.capabilities && modelInfoJson == other.modelInfoJson && routeKey == other.routeKey;
+               routeKey == other.routeKey;
     }
 
     bool operator!=(const PluginView& other) const { return !(*this == other); }
@@ -203,26 +201,11 @@ enum class ModelLookupStatus
     kConflict,
 };
 
-/** @brief 当前有效模型的只读描述 */
-struct ModelDescriptor
-{
-    std::int64_t pluginId = -1;
-    std::string routeKey;
-    std::string modelInfoJson;
-};
-
 /** @brief plugin_id 解析结果 */
 struct ModelLookupResult
 {
     ModelLookupStatus status = ModelLookupStatus::kNotFound;
     std::string routeKey;
-};
-
-/** @brief 算法当前可用性 */
-struct AlgorithmAvailability
-{
-    std::string name;
-    int workerCount = 0;
 };
 
 /** @brief Master→Worker 调用归一化状态（唯一内部失败分类） */

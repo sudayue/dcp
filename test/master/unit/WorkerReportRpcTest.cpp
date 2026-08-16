@@ -71,8 +71,7 @@ TEST_F(WorkerReportRpcTest, AppliesCroppedPluginSnapshot)
 
     EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, response.status().code());
     EXPECT_EQ(1U, response.accepted_revision());
-    ASSERT_EQ(1U, m_service->ListModels().size());
-    EXPECT_EQ(7, m_service->ListModels().front().pluginId);
+    EXPECT_EQ("model/7", m_service->ResolveModel(7).routeKey);
 }
 
 TEST_F(WorkerReportRpcTest, RejectsSnapshotFromReplacedInstance)
@@ -82,6 +81,16 @@ TEST_F(WorkerReportRpcTest, RejectsSnapshotFromReplacedInstance)
     m_rpc->ReportWorkerSnapshot(MakeSnapshot(1), &response);
 
     EXPECT_EQ(dcp::v1::OPERATION_CODE_ALREADY_EXISTS, response.status().code());
+}
+
+TEST_F(WorkerReportRpcTest, RejectsSnapshotWithInvalidModelInfoJson)
+{
+    dcp::v1::ReportWorkerSnapshotRequest request = MakeSnapshot(1);
+    request.mutable_plugins(0)->mutable_plugin_descriptor()->mutable_model()->set_model_info_json("{not-json");
+    dcp::v1::ReportWorkerSnapshotResponse response;
+    m_rpc->ReportWorkerSnapshot(request, &response);
+
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
 }
 
 TEST_F(WorkerReportRpcTest, RejectsMalformedSnapshot)

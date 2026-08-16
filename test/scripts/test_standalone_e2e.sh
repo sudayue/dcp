@@ -78,18 +78,20 @@ json_value() {
     python3 -c "import json,sys; value=json.load(sys.stdin); print(value.get('$1', ''))"
 }
 
-wait_for_algorithm() {
+wait_for_plugin() {
+    local plugin_name="$1"
     local deadline=$((SECONDS + TIMEOUT))
     while ((SECONDS < deadline)); do
         local response
-        response="$(curl -fsS "http://127.0.0.1:${STANDALONE_PORT}/api/dcp/v1/algorithms" 2>/dev/null || true)"
-        if grep -q 'demo_model-tl' <<<"${response}"; then
+        response="$(curl -fsS "http://127.0.0.1:${STANDALONE_PORT}/api/dcp/v1/plugins" 2>/dev/null || true)"
+        if grep -q "\"name\":\"${plugin_name}\"" <<<"${response}"; then
             return 0
         fi
         sleep 0.1
     done
     return 1
 }
+
 
 post_json() {
     local path="$1"
@@ -157,18 +159,6 @@ database.close()
 PY
 }
 
-wait_for_model() {
-    local deadline=$((SECONDS + TIMEOUT))
-    while ((SECONDS < deadline)); do
-        local response
-        response="$(curl -fsS "http://127.0.0.1:${STANDALONE_PORT}/api/dcp/v1/models" 2>/dev/null || true)"
-        if grep -q 'model/7' <<<"${response}" && grep -q 'plugin_id' <<<"${response}"; then
-            return 0
-        fi
-        sleep 0.1
-    done
-    return 1
-}
 
 main() {
     command -v curl >/dev/null
@@ -253,13 +243,13 @@ PY
         --worker_endpoint="127.0.0.1:${WORKER_PORT}" --advertise="127.0.0.1:${PLUGIN_PORT}" \
         --config=Config/dcp.yaml) >"${RUNTIME_ROOT}/plugin.log" 2>&1 &
     PLUGIN_PID=$!
-    wait_for_algorithm
+    wait_for_plugin demo_model
 
     (cd "${RUNTIME_ROOT}" && "${MODEL_HOST_BIN}" --model_dir="${RUNTIME_ROOT}/models/known_model" \
         --plugin_db="${RUNTIME_ROOT}/data/plugin.db" --rpc="127.0.0.1:${MODEL_PORT}" \
         --register_to="127.0.0.1:${WORKER_PORT}" --advertise="127.0.0.1:${MODEL_PORT}") >"${RUNTIME_ROOT}/model.log" 2>&1 &
     MODEL_PID=$!
-    wait_for_model
+    wait_for_plugin known_model
 
     local unknown_model_dir="${RUNTIME_ROOT}/models/unknown_model"
     cp -a "${RUNTIME_ROOT}/models/known_model" "${unknown_model_dir}"

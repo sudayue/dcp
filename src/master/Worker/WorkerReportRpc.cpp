@@ -7,6 +7,8 @@
 
 #include <utility>
 
+#include <nlohmann/json.hpp>
+
 #include <brpc/closure_guard.h>
 
 #include "Identity/Uuid.h"
@@ -52,15 +54,24 @@ void WorkerReportRpc::ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRe
             response->set_accepted_revision(m_workerService.GetAcceptedSnapshotRevision(request.endpoint()));
             return;
         }
+        // C09.1-01 起 model metadata 不再进入 Master 投影；校验保留在协议边界，语义不变
+        const bool isHost = descriptor.type() == dcp::v1::PLUGIN_TYPE_HOST;
+        if (!isHost) {
+            const std::string modelInfoJson = ExtractModelInfoJson(descriptor).value_or("");
+            if (modelInfoJson.empty() || nlohmann::json::parse(modelInfoJson, nullptr, false).is_discarded()) {
+                WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "Worker 快照包含无效插件描述",
+                            response->mutable_status());
+                response->set_accepted_revision(m_workerService.GetAcceptedSnapshotRevision(request.endpoint()));
+                return;
+            }
+        }
         PluginView plugin;
         plugin.instanceId = protoPlugin.instance_id();
         plugin.rpcEndpoint = protoPlugin.rpc_endpoint();
         plugin.processId = protoPlugin.process_id();
         plugin.pluginId = descriptor.plugin_id();
         plugin.contractDigest = ExtractContractDigest(descriptor).value_or("");
-        plugin.kind = descriptor.type() == dcp::v1::PLUGIN_TYPE_HOST ? PluginKind::kHost : PluginKind::kModel;
-        plugin.capabilities = ListPluginCapabilities(descriptor);
-        plugin.modelInfoJson = ExtractModelInfoJson(descriptor).value_or("");
+        plugin.kind = isHost ? PluginKind::kHost : PluginKind::kModel;
         plugin.routeKey = *routeKey;
         snapshot.plugins.push_back(std::move(plugin));
     }

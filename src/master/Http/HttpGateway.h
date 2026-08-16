@@ -24,8 +24,7 @@ inline constexpr const char* kMasterRestfulMapping =
     "/api/dcp/v1/jobs/calculate => Calculate, "
     "/api/dcp/v1/jobs/status => QueryJob, "
     "/api/dcp/v1/jobs/* => QueryJob, "
-    "/api/dcp/v1/algorithms => ListAlgorithms, "
-    "/api/dcp/v1/models => ListModels";
+    "/api/dcp/v1/plugins => ListPlugins";
 
 /** @brief 将北向协议调用转发到作业管理模块 */
 class HttpGateway final : public dcp::v1::MasterHttpService
@@ -39,10 +38,8 @@ public:
                    dcp::v1::JobResponse* response, google::protobuf::Closure* done) override;
     void QueryJob(google::protobuf::RpcController* controller, const dcp::v1::QueryJobRequest* request,
                   dcp::v1::QueryJobResponse* response, google::protobuf::Closure* done) override;
-    void ListAlgorithms(google::protobuf::RpcController* controller, const dcp::v1::ListAlgorithmsRequest* request,
-                        dcp::v1::ListAlgorithmsResponse* response, google::protobuf::Closure* done) override;
-    void ListModels(google::protobuf::RpcController* controller, const dcp::v1::ListModelsRequest* request,
-                    dcp::v1::ListModelsResponse* response, google::protobuf::Closure* done) override;
+    void ListPlugins(google::protobuf::RpcController* controller, const dcp::v1::ListPluginsRequest* request,
+                     dcp::v1::ListPluginsResponse* response, google::protobuf::Closure* done) override;
 
 private:
     WorkerService& m_workerService;

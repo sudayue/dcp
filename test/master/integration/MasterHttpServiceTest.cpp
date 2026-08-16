@@ -578,9 +578,9 @@ TEST(MasterHttpServiceTest, CalculateTransportFailureMapsToUnavailableThroughJob
     EXPECT_EQ(2002, response.code());
 }
 
-// ==================== ListAlgorithms tests ====================
+// ==================== ListPlugins tests ====================
 
-TEST(MasterHttpServiceTest, ListAlgorithms_Get)
+TEST(MasterHttpServiceTest, ListPlugins_Empty)
 {
     const int port = dcp::test::AllocateAvailablePort();
     if (port <= 0)
@@ -597,16 +597,101 @@ TEST(MasterHttpServiceTest, ListAlgorithms_Get)
     ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
 
     brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/dcp/v1/algorithms";
+    cntl.http_request().uri() = "/api/dcp/v1/plugins";
     cntl.http_request().set_method(brpc::HTTP_METHOD_GET);
     cntl.http_request().SetHeader("Accept", "application/json");
     ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
+    ASSERT_EQ(200, cntl.http_response().status_code());
 
-    const std::string body = cntl.response_attachment().to_string();
-    // ListAlgorithmsResponse: code, message, algorithms (repeated，空时可能被省略)
-    EXPECT_TRUE(body.find("algorithms") != std::string::npos || body.find("message") != std::string::npos)
-        << "ListAlgorithms response: " << body;
+    const nlohmann::json body = nlohmann::json::parse(cntl.response_attachment().to_string());
+    // protobuf JSON 默认省略空 repeated 字段
+    EXPECT_FALSE(body.contains("plugins")) << body.dump();
+
+    app.Stop();
+}
+
+TEST(MasterHttpServiceTest, ListPlugins_Get)
+{
+    const int port = dcp::test::AllocateAvailablePort();
+    const int workerControlPort = dcp::test::AllocateAvailablePort();
+    const int workerPort = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || workerControlPort <= 0 || workerPort <= 0)
+        GTEST_SKIP() << "cannot allocate loopback port";
+
+    dcp::MasterAppOptions masterOpts;
+    masterOpts.port = port;
+    masterOpts.workerControlPort = workerControlPort;
+    dcp::MasterApp app(masterOpts);
+    ASSERT_TRUE(app.Start());
+    dcp::test::RouteWorkerTestServer worker(workerPort, workerControlPort);
+    ASSERT_TRUE(worker.Start());
+
+    brpc::Channel ch;
+    brpc::ChannelOptions opts;
+    opts.protocol = "http";
+    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
+
+    brpc::Controller cntl;
+    cntl.http_request().uri() = "/api/dcp/v1/plugins";
+    cntl.http_request().set_method(brpc::HTTP_METHOD_GET);
+    cntl.http_request().SetHeader("Accept", "application/json");
+    ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
+    ASSERT_EQ(200, cntl.http_response().status_code());
+
+    const nlohmann::json body = nlohmann::json::parse(cntl.response_attachment().to_string());
+    // /plugins JSON golden：id 为字符串，type 为枚举名，空 subtype 省略
+    ASSERT_TRUE(body.contains("plugins")) << body.dump();
+    ASSERT_EQ(1U, body["plugins"].size());
+    const auto& plugin = body["plugins"][0];
+    EXPECT_EQ("1", plugin.at("id").get<std::string>());
+    EXPECT_EQ("MODEL", plugin.at("type").get<std::string>());
+    EXPECT_FALSE(plugin.contains("subtype")) << plugin.dump();
+    EXPECT_EQ("测试模型", plugin.at("name").get<std::string>());
+    EXPECT_EQ(3U, plugin.size());
+
+    app.Stop();
+}
+
+TEST(MasterHttpServiceTest, ListPlugins_DeduplicateSamePluginKeyAcrossWorkers)
+{
+    const int port = dcp::test::AllocateAvailablePort();
+    const int workerControlPort = dcp::test::AllocateAvailablePort();
+    const int workerPortA = dcp::test::AllocateAvailablePort();
+    const int workerPortB = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || workerControlPort <= 0 || workerPortA <= 0 || workerPortB <= 0)
+        GTEST_SKIP() << "cannot allocate loopback port";
+
+    dcp::MasterAppOptions masterOpts;
+    masterOpts.port = port;
+    masterOpts.workerControlPort = workerControlPort;
+    dcp::MasterApp app(masterOpts);
+    ASSERT_TRUE(app.Start());
+    dcp::test::RouteWorkerTestServer workerA(workerPortA, workerControlPort);
+    dcp::test::RouteWorkerTestServer workerB(workerPortB, workerControlPort);
+    ASSERT_TRUE(workerA.Start(1));
+    ASSERT_TRUE(workerB.Start(1));
+
+    brpc::Channel ch;
+    brpc::ChannelOptions opts;
+    opts.protocol = "http";
+    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
+
+    brpc::Controller cntl;
+    cntl.http_request().uri() = "/api/dcp/v1/plugins";
+    cntl.http_request().set_method(brpc::HTTP_METHOD_GET);
+    cntl.http_request().SetHeader("Accept", "application/json");
+    ch.CallMethod(nullptr, &cntl, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(cntl.Failed()) << cntl.ErrorText();
+    ASSERT_EQ(200, cntl.http_response().status_code());
+
+    const nlohmann::json body = nlohmann::json::parse(cntl.response_attachment().to_string());
+    // 同 PluginKey 跨 Worker 去重，且名称一致时只保留一条
+    ASSERT_TRUE(body.contains("plugins")) << body.dump();
+    ASSERT_EQ(1U, body["plugins"].size());
+    EXPECT_EQ("1", body["plugins"][0].at("id").get<std::string>());
+    EXPECT_EQ("MODEL", body["plugins"][0].at("type").get<std::string>());
 
     app.Stop();
 }

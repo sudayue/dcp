@@ -117,45 +117,37 @@ wait_http() {
     return 1
 }
 
-wait_algorithm_state() {
+wait_plugin_state() {
     local expected="$1"
+    local plugin_name="$2"
     local deadline=$((SECONDS + TIMEOUT))
     local response=""
     while ((SECONDS < deadline)); do
-        if ! response="$(curl -fsS "http://127.0.0.1:${MASTER_PORT}/api/dcp/v1/algorithms" 2>/dev/null)"; then
+        if ! response="$(curl -fsS "http://127.0.0.1:${MASTER_PORT}/api/dcp/v1/plugins" 2>/dev/null)"; then
             sleep 0.2
             continue
         fi
-        if [[ "${expected}" == "present" ]] && grep -q 'demo_model-tl' <<<"${response}"; then
-            return 0
-        fi
-        if [[ "${expected}" == "absent" ]] && ! grep -q 'demo_model-tl' <<<"${response}"; then
+        if grep -q "\"name\":\"${plugin_name}\"" <<<"${response}"; then
+            if [[ "${expected}" == "present" ]]; then
+                return 0
+            fi
+        elif [[ "${expected}" == "absent" ]]; then
             return 0
         fi
         sleep 0.2
     done
-    echo "等待算法状态 ${expected} 超时，最后响应: ${response}" >&2
+    echo "等待插件状态 ${expected} ${plugin_name} 超时，最后响应: ${response}" >&2
     return 1
 }
 
-wait_model_state() {
-    local expected="$1"
-    local deadline=$((SECONDS + TIMEOUT))
-    local response=""
-    while ((SECONDS < deadline)); do
-        response="$(curl -fsS "http://127.0.0.1:${MASTER_PORT}/api/dcp/v1/models" 2>/dev/null || true)"
-        if [[ "${expected}" == "present" ]] && grep -q 'model/7' <<<"${response}" &&
-            grep -q 'plugin_id' <<<"${response}"; then
-            return 0
-        fi
-        if [[ "${expected}" == "absent" ]] && ! grep -q 'model/7' <<<"${response}"; then
-            return 0
-        fi
-        sleep 0.2
-    done
-    echo "等待模型状态 ${expected} 超时，最后响应: ${response}" >&2
-    return 1
+assert_endpoint_gone() {
+    local path="$1"
+    if curl -fsS "http://127.0.0.1:${MASTER_PORT}${path}" 2>/dev/null; then
+        echo "旧发现接口仍可访问: ${path}" >&2
+        exit 1
+    fi
 }
+
 
 prepare_model_fixture() {
     local model_dir="${RUNTIME_ROOT}/models/known_model"
@@ -200,7 +192,7 @@ worker:
   plugin_runtime_database_path: "data/plugin_runtime.db"
   allowed_plugin_endpoint_hosts: []
   # 测试专用：缩短心跳超时，使 kill -KILL 后失效插件在约 2s 内被驱逐，
-  # 避免 30s 默认值拖慢 wait_algorithm_state absent 轮询。生产默认 30s。
+  # 避免 30s 默认值拖慢 wait_plugin_state absent 轮询。生产默认 30s。
   plugin_heartbeat_timeout_ms: 2000
 standalone:
   # PluginHost 通过该字段确定注册端点；分布式夹具将其指向 Worker。
@@ -311,8 +303,10 @@ main() {
     start_plugin "${PLUGIN_PORT_B}" plugin-b
     start_model
 
-    wait_algorithm_state present
-    wait_model_state present
+    wait_plugin_state present demo_model
+    wait_plugin_state present known_model
+    assert_endpoint_gone /api/dcp/v1/algorithms
+    assert_endpoint_gone /api/dcp/v1/models
     echo "[OK] 两个同 route Plugin 已注册"
     assert_sync_success '/api/dcp/v1/plugins/host/1001/calculate'
     assert_sync_success '/api/dcp/v1/plugins/host/1001/calculate'
@@ -326,10 +320,10 @@ main() {
     kill "${WORKER_PID}"
     wait "${WORKER_PID}" || true
     WORKER_PID=""
-    wait_model_state absent
+    wait_plugin_state absent demo_model
     start_worker
-    wait_algorithm_state present
-    wait_model_state present
+    wait_plugin_state present demo_model
+    wait_plugin_state present known_model
     assert_sync_success '/api/dcp/v1/plugins/host/1001/calculate'
     echo "[OK] Worker 重启后 Plugin 与 ModelHost 已完成重新注册"
 
@@ -339,7 +333,7 @@ main() {
         wait "${plugin_pid}" >/dev/null 2>&1 || true
     done
     PLUGIN_PIDS=()
-    wait_algorithm_state absent
+    wait_plugin_state absent demo_model
 
     echo "真实分布式进程链路通过"
 }

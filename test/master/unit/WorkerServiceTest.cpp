@@ -92,7 +92,7 @@ TEST_F(WorkerServiceTest, StalePluginReportCannotOverwriteNewInstance)
 
     const auto stale = service.ApplyPluginReport(MakeReport("worker-a", "instance-old"));
     EXPECT_FALSE(stale.accepted);
-    EXPECT_TRUE(service.ListReportedPlugins().empty());
+    EXPECT_TRUE(service.ListPlugins().empty());
 }
 
 TEST_F(WorkerServiceTest, LegacySnapshotRequiresCurrentV2Session)
@@ -103,13 +103,28 @@ TEST_F(WorkerServiceTest, LegacySnapshotRequiresCurrentV2Session)
     snapshot.endpoint = "worker-a";
     snapshot.workerInstanceId = "instance-a";
     snapshot.revision = 1;
-    snapshot.plugins.push_back(
-        {"plugin-instance", "127.0.0.1:9200", 42, 7, "digest", PluginKind::kModel, {"test"}, "{}", "model/7"});
+    snapshot.plugins.push_back({"plugin-instance", "127.0.0.1:9200", 42, 7, "digest", PluginKind::kModel, "model/7"});
 
     EXPECT_TRUE(service.ApplySnapshot(snapshot).IsAccepted());
-    ASSERT_EQ(1U, service.ListModels().size());
+    EXPECT_EQ("model/7", service.ResolveModel(7).routeKey);
     snapshot.workerInstanceId = "instance-old";
     EXPECT_EQ(SnapshotApplyStatus::kInstanceMismatch, service.ApplySnapshot(snapshot).status);
+}
+
+TEST_F(WorkerServiceTest, ApplyPluginReport_NameConflictAcrossWorkersRejected)
+{
+    WorkerService service({}, *m_runtimeDb);
+    ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
+    ASSERT_TRUE(service.RegisterWorkerV2("worker-b", "instance-b", 1).accepted);
+    ASSERT_TRUE(service.ApplyPluginReport(MakeReport("worker-a", "instance-a", 7, "模型A")).accepted);
+
+    const auto conflicting = service.ApplyPluginReport(MakeReport("worker-b", "instance-b", 7, "模型B"));
+    EXPECT_FALSE(conflicting.accepted);
+    EXPECT_FALSE(conflicting.message.empty());
+
+    const auto plugins = service.ListPlugins();
+    ASSERT_EQ(1U, plugins.size());
+    EXPECT_EQ("模型A", plugins.front().name);
 }
 
 TEST_F(WorkerServiceTest, ConditionalInvalidationPreservesReplacement)
