@@ -10,7 +10,9 @@ MasterApp
 ├── JobService
 ├── JobRegistry
 ├── WorkerService
+├── WorkerClient
 ├── WorkerTaskClient
+├── MasterControlV2Rpc
 ├── WorkerReportRpc
 ├── RuntimeDb
 ├── HTTP Server
@@ -23,8 +25,10 @@ MasterApp
 | `HttpGateway` | `Http/` | HTTP 路由、JSON/Proto 边界和错误映射 |
 | `JobService` | `Job/` | 固定 Worker、Start 对账、刷新和失联收敛 |
 | `JobRegistry` | `Job/` | Job 状态投影、修订与终态保护 |
-| `WorkerService` | `Worker/` | Worker 注册、快照、TTL、路由与模型视图 |
-| `WorkerTaskClient` | `Worker/` | Master 到固定 Worker 的 RPC 适配 |
+| `WorkerService` | `Worker/` | Worker 注册、心跳、原子容量预留、快照和路由视图 |
+| `WorkerClient` | `Worker/` | Master 到固定 Worker 的 v2 同步 Calculate 适配 |
+| `WorkerTaskClient` | `Worker/` | 迁移窗口内的旧异步 Start/Get RPC 适配 |
+| `MasterControlV2Rpc` | `Worker/` | Worker v2 注册、心跳和完整 Plugin 报告适配 |
 | `WorkerReportRpc` | `Worker/` | Worker 注册、快照和 Job 事件适配 |
 | `RuntimeDb` | `Runtime/` | Worker/Plugin/ready 单向运维投影 |
 

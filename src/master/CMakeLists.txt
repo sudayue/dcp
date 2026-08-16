@@ -35,6 +35,8 @@ add_library(dcp_master_core STATIC
     Job/JobRegistry.cpp
     Runtime/RuntimeDb.cpp
     Worker/WorkerService.cpp
+    Worker/WorkerTypes.cpp
+    Worker/WorkerClient.cpp
     Worker/WorkerProbeClient.cpp
     Worker/WorkerTaskClient.cpp
     Worker/WorkerReportRpc.cpp

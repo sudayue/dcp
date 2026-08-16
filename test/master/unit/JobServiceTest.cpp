@@ -52,7 +52,7 @@ protected:
     void RegisterRoute(WorkerService& service, const std::string& endpoint, const std::string& instanceId,
                        std::uint32_t activeTasks = 0, std::uint32_t maxTasks = 4)
     {
-        service.RegisterWorker(endpoint, instanceId);
+        ASSERT_TRUE(service.RegisterWorkerV2(endpoint, instanceId, maxTasks).accepted);
         WorkerSnapshot snapshot;
         snapshot.endpoint = endpoint;
         snapshot.workerInstanceId = instanceId;
@@ -61,13 +61,14 @@ protected:
         snapshot.activeTasks = activeTasks;
         snapshot.maxTasks = maxTasks;
         ASSERT_TRUE(service.ApplySnapshot(snapshot).IsAccepted());
+        WorkerPluginReport report;
+        report.session = {endpoint, instanceId};
+        report.plugins.push_back({PluginKey{PluginType::kModel, "", 7}, "测试模型"});
+        ASSERT_TRUE(service.ApplyPluginReport(report).accepted);
     }
 
     /** @brief 注册一个指向 fake 服务器的 Worker 路由 */
-    void RegisterFakeRoute(WorkerService& service)
-    {
-        RegisterRoute(service, m_taskServer.Endpoint(), "instance-a");
-    }
+    void RegisterFakeRoute(WorkerService& service) { RegisterRoute(service, m_taskServer.Endpoint(), "instance-a"); }
 
     /** @brief 构建绑定 m_taskClient 的执行端口 */
     JobExecutionPort MakePort()
@@ -572,7 +573,6 @@ TEST_F(JobServiceTest, ReconcileRemainsManagedAtMaximumBackoff)
     EXPECT_EQ(JobState::kPending, record->state);
 }
 
-
 TEST_F(JobServiceTest, ReconcileUsesOriginalSessionWhenAnotherWorkerBecomesAvailable)
 {
     JobRegistry registry;
@@ -784,10 +784,92 @@ TEST_F(JobServiceTest, ExecutionPortExceptionsAreContainedAndReconciled)
     const CalculateResult calculated = manager.Calculate("model/7", "{}");
     EXPECT_EQ(WorkerCallStatus::kInternal, calculated.status);
     EXPECT_NE(std::string::npos, calculated.message.find("Calculate"));
+    EXPECT_EQ(WorkerRouteSelectionStatus::kReady, service.ReserveWorker("model/7").status);
 
     const auto refreshed = manager.GetJob(started.jobId);
     ASSERT_TRUE(refreshed.has_value());
     EXPECT_EQ(JobState::kRunning, refreshed->state);
+}
+
+TEST_F(JobServiceTest, RunHoldsReservationUntilCalculateReturns)
+{
+    JobRegistry registry;
+    WorkerService service({}, registry, m_runtimeDb);
+    RegisterRoute(service, "worker-a", "instance-a", 0, 1);
+
+    std::mutex callMutex;
+    std::condition_variable callCondition;
+    bool callEntered = false;
+    bool allowReturn = false;
+    JobExecutionPort port;
+    port.startTask = [](const WorkerDispatchTarget&, const StartTaskCommand&) { return StartTaskResult{}; };
+    port.calculate = [&](const WorkerDispatchTarget&, const CalculateCommand&) {
+        std::unique_lock<std::mutex> lock(callMutex);
+        callEntered = true;
+        callCondition.notify_all();
+        callCondition.wait(lock, [&]() { return allowReturn; });
+        return CalculateResult{WorkerCallStatus::kOk, "{}", "ok"};
+    };
+    port.getTask = [](const WorkerDispatchTarget&, const QueryTaskCommand&) { return QueryTaskResult{}; };
+    JobService manager(registry, service, std::move(port));
+
+    CalculateResult firstResult;
+    std::thread firstCall([&]() { firstResult = manager.Run("model/7", "{}"); });
+    bool enteredInTime = false;
+    {
+        std::unique_lock<std::mutex> lock(callMutex);
+        enteredInTime = callCondition.wait_for(lock, std::chrono::seconds(1), [&]() { return callEntered; });
+    }
+    if (!enteredInTime) {
+        {
+            std::lock_guard<std::mutex> lock(callMutex);
+            allowReturn = true;
+        }
+        callCondition.notify_all();
+        firstCall.join();
+        FAIL() << "首个 Calculate 未在期限内进入执行端口";
+        return;
+    }
+    const CalculateResult secondResult = manager.Run("model/7", "{}");
+    EXPECT_EQ(WorkerCallStatus::kUnavailable, secondResult.status);
+    {
+        std::lock_guard<std::mutex> lock(callMutex);
+        allowReturn = true;
+    }
+    callCondition.notify_all();
+    firstCall.join();
+
+    EXPECT_EQ(WorkerCallStatus::kOk, firstResult.status);
+    EXPECT_EQ(WorkerRouteSelectionStatus::kReady, service.ReserveWorker("model/7").status);
+}
+
+TEST_F(JobServiceTest, StaleTransportFailureDoesNotRemoveReplacementWorker)
+{
+    JobRegistry registry;
+    WorkerService service({}, registry, m_runtimeDb);
+    RegisterRoute(service, "worker-a", "instance-old", 0, 1);
+
+    JobExecutionPort port;
+    port.startTask = [](const WorkerDispatchTarget&, const StartTaskCommand&) { return StartTaskResult{}; };
+    port.calculate = [&](const WorkerDispatchTarget& target, const CalculateCommand&) {
+        EXPECT_EQ("instance-old", target.workerInstanceId);
+        EXPECT_TRUE(service.RegisterWorkerV2(target.endpoint, "instance-new", 1).accepted);
+        WorkerPluginReport report;
+        report.session = {target.endpoint, "instance-new"};
+        report.plugins.push_back({PluginKey{PluginType::kModel, "", 7}, "测试模型"});
+        EXPECT_TRUE(service.ApplyPluginReport(report).accepted);
+        return CalculateResult{WorkerCallStatus::kTransportFailure, "", "传输失败"};
+    };
+    port.getTask = [](const WorkerDispatchTarget&, const QueryTaskCommand&) { return QueryTaskResult{}; };
+    JobService manager(registry, service, std::move(port));
+
+    const CalculateResult result = manager.Run("model/7", "{}");
+
+    EXPECT_EQ(WorkerCallStatus::kTransportFailure, result.status);
+    EXPECT_TRUE(service.TouchWorker({"worker-a", "instance-new"}));
+    WorkerReservationResult replacement = service.ReserveWorker("model/7");
+    ASSERT_TRUE(replacement.reservation.has_value());
+    EXPECT_EQ("instance-new", replacement.reservation->Target().workerInstanceId);
 }
 
 }  // namespace

@@ -16,12 +16,14 @@
 #include <brpc/server.h>
 
 #include "worker_execution.pb.h"
+#include "worker_execution_v2.pb.h"
 
 namespace dcp {
 namespace test {
 
 /** @brief 可配置响应的 fake WorkerExecutionService */
-class WorkerTaskTestServer final : public dcp::v1::WorkerExecutionService
+class WorkerTaskTestServer final : public dcp::v1::WorkerExecutionService,
+                                   public dcp::worker::v2::WorkerExecutionV2Service
 {
 public:
     void StartTask(google::protobuf::RpcController* controller, const dcp::v1::StartTaskRequest* request,
@@ -70,10 +72,38 @@ public:
         response->set_error_message(getErrorMessage);
     }
 
+    void WorkerProbe(google::protobuf::RpcController*, const dcp::worker::v2::WorkerProbeRequest*,
+                     dcp::worker::v2::WorkerProbeResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        response->set_instance_id("instance-a");
+        response->set_capacity(4);
+    }
+
+    void Calculate(google::protobuf::RpcController* controller, const dcp::worker::v2::WorkerCalculateRequest* request,
+                   dcp::worker::v2::WorkerCalculateResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        calculateV2CallCount.fetch_add(1, std::memory_order_relaxed);
+        lastRouteKey = request->route_key();
+        lastPayloadJson = request->data();
+        response->set_success(calculateV2Success);
+        response->set_data(calculateV2Data);
+        response->set_message(calculateV2Message);
+        if (dropCalculateV2Response.load(std::memory_order_acquire)) {
+            controller->SetFailed("模拟 v2 Calculate 响应丢失");
+        }
+    }
+
     /** @brief 启动服务器并返回是否成功 */
     bool Start()
     {
-        if (m_server.AddService(this, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+        if (m_server.AddService(static_cast<dcp::v1::WorkerExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) !=
+            0) {
+            return false;
+        }
+        if (m_server.AddService(static_cast<dcp::worker::v2::WorkerExecutionV2Service*>(this),
+                                brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
             return false;
         }
         brpc::ServerOptions serverOptions;
@@ -103,6 +133,11 @@ public:
     std::string responseJobId;
     std::atomic<bool> dropStartResponse{false};
     std::atomic<std::uint32_t> startCallCount{0};
+    bool calculateV2Success = true;
+    std::string calculateV2Data = R"({"value":"calculated-v2"})";
+    std::string calculateV2Message = "calculate-v2-result";
+    std::atomic<bool> dropCalculateV2Response{false};
+    std::atomic<std::uint32_t> calculateV2CallCount{0};
 
     // 最后收到的请求字段
     std::string lastJobId;

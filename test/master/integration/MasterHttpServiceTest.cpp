@@ -508,7 +508,7 @@ TEST(MasterHttpServiceTest, CalculateTransportFailureMapsToUnavailableThroughJob
     dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_transport.db", "master"});
     runtimeDb.Initialize(getpid());
     dcp::WorkerService workerService({}, jobRegistry, runtimeDb);
-    workerService.RegisterWorker("worker-a", "instance-a");
+    ASSERT_TRUE(workerService.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
     dcp::WorkerSnapshot snapshot;
     snapshot.endpoint = "worker-a";
     snapshot.workerInstanceId = "instance-a";
@@ -516,6 +516,10 @@ TEST(MasterHttpServiceTest, CalculateTransportFailureMapsToUnavailableThroughJob
     snapshot.supportedRouteKeys.push_back("model/7");
     snapshot.maxTasks = 1;
     ASSERT_TRUE(workerService.ApplySnapshot(snapshot).IsAccepted());
+    dcp::WorkerPluginReport report;
+    report.session = {"worker-a", "instance-a"};
+    report.plugins.push_back({dcp::PluginKey{dcp::PluginType::kModel, "", 7}, "测试模型"});
+    ASSERT_TRUE(workerService.ApplyPluginReport(report).accepted);
     dcp::JobExecutionPort port;
     port.startTask = [](const dcp::WorkerDispatchTarget&, const dcp::StartTaskCommand&) {
         return dcp::StartTaskResult{};

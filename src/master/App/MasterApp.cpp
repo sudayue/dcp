@@ -34,16 +34,19 @@ void MasterApp::BuildLocked()
     m_jobRegistry = std::make_unique<JobRegistry>(m_opts.masterConfig.jobRegistry);
     m_workerService = std::make_unique<WorkerService>(m_opts.masterConfig.workerService, *m_jobRegistry, *m_runtimeDb);
     m_taskClient = std::make_unique<WorkerTaskClient>(m_opts.masterConfig.channel);
+    m_workerClient = std::make_unique<WorkerClient>(
+        WorkerClientOptions{m_opts.masterConfig.channel.connectTimeoutMs, m_opts.masterConfig.channel.timeoutMs});
     m_probeClient = std::make_unique<WorkerProbeClient>(WorkerProbeClientOptions{
         m_opts.masterConfig.channel.connectTimeoutMs, m_opts.masterConfig.channel.getTaskTimeoutMs});
 
     auto* taskClient = m_taskClient.get();
+    auto* workerClient = m_workerClient.get();
     JobExecutionPort executionPort;
     executionPort.startTask = [taskClient](const WorkerDispatchTarget& target, const StartTaskCommand& command) {
         return taskClient->StartTask(target, command);
     };
-    executionPort.calculate = [taskClient](const WorkerDispatchTarget& target, const CalculateCommand& command) {
-        return taskClient->CalculateTask(target, command);
+    executionPort.calculate = [workerClient](const WorkerDispatchTarget& target, const CalculateCommand& command) {
+        return workerClient->Calculate(target, command);
     };
     executionPort.getTask = [taskClient](const WorkerDispatchTarget& target, const QueryTaskCommand& command) {
         return taskClient->GetTask(target, command);
@@ -200,6 +203,7 @@ void MasterApp::ResetLocked()
     m_masterControlV2Rpc.reset();
     m_workerReportRpc.reset();
     m_jobService.reset();
+    m_workerClient.reset();
     m_taskClient.reset();
     m_probeClient.reset();
     m_workerService.reset();

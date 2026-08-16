@@ -101,8 +101,11 @@ public:
     /** @brief 创建异步 Job，并在分发前写入固定 Worker 绑定 */
     RouteJobStartResult StartJob(const std::string& routeKey, const std::string& payloadJson);
 
-    /** @brief 同步计算：校验→选 Worker→执行→实例失效收敛 */
+    /** @brief 同步计算入口，委托唯一执行实现 Run */
     CalculateResult Calculate(const std::string& routeKey, const std::string& payloadJson);
+
+    /** @brief 唯一计算实现：校验→原子预留 Worker→执行→条件失效收敛 */
+    CalculateResult Run(const std::string& routeKey, const std::string& payloadJson);
 
     /** @brief 查询 Job 投影；陈旧非终态记录会尝试从固定 Worker 刷新 */
     std::optional<MasterJobRecord> GetJob(const std::string& jobId);

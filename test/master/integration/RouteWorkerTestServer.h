@@ -15,14 +15,17 @@
 #include <brpc/controller.h>
 #include <brpc/server.h>
 
+#include "master_control_v2.pb.h"
 #include "worker_control.pb.h"
 #include "worker_execution.pb.h"
+#include "worker_execution_v2.pb.h"
 
 namespace dcp {
 namespace test {
 
 /** @brief 提供同步计算、异步接收和事件回报的测试 Worker */
-class RouteWorkerTestServer final : public dcp::v1::WorkerExecutionService
+class RouteWorkerTestServer final : public dcp::v1::WorkerExecutionService,
+                                    public dcp::worker::v2::WorkerExecutionV2Service
 {
 public:
     RouteWorkerTestServer(int workerPort, int masterControlPort)
@@ -36,7 +39,9 @@ public:
     {
         brpc::ServiceOptions serviceOptions;
         serviceOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-        if (m_server.AddService(this, serviceOptions) != 0 || m_server.Start(m_workerPort, nullptr) != 0) {
+        if (m_server.AddService(static_cast<dcp::v1::WorkerExecutionService*>(this), serviceOptions) != 0 ||
+            m_server.AddService(static_cast<dcp::worker::v2::WorkerExecutionV2Service*>(this), serviceOptions) != 0 ||
+            m_server.Start(m_workerPort, nullptr) != 0) {
             return false;
         }
 
@@ -44,17 +49,33 @@ public:
         if (channel.Init("127.0.0.1", m_masterControlPort, nullptr) != 0) {
             return false;
         }
-        dcp::v1::MasterWorkerControlService_Stub stub(&channel);
-        dcp::v1::RegisterWorkerRequest registerRequest;
+        dcp::master::v2::MasterControlService_Stub v2Stub(&channel);
+        dcp::master::v2::RegisterWorkerRequest registerRequest;
         registerRequest.set_endpoint(Endpoint());
-        registerRequest.set_worker_instance_id(m_workerInstanceId);
-        dcp::v1::RegisterWorkerResponse registerResponse;
+        registerRequest.set_instance_id(m_workerInstanceId);
+        registerRequest.set_capacity(4);
+        dcp::master::v2::RegisterWorkerResponse registerResponse;
         brpc::Controller registerController;
-        stub.RegisterWorker(&registerController, &registerRequest, &registerResponse, nullptr);
-        if (registerController.Failed() || registerResponse.code() != 0) {
+        v2Stub.RegisterWorker(&registerController, &registerRequest, &registerResponse, nullptr);
+        if (registerController.Failed() || !registerResponse.success()) {
             return false;
         }
 
+        dcp::master::v2::ReportPluginsRequest reportRequest;
+        reportRequest.set_endpoint(Endpoint());
+        reportRequest.set_instance_id(m_workerInstanceId);
+        auto* reportedPlugin = reportRequest.add_plugins();
+        reportedPlugin->set_id(pluginId);
+        reportedPlugin->set_type(dcp::common::v2::Plugin::MODEL);
+        reportedPlugin->set_name("测试模型");
+        dcp::master::v2::ReportPluginsResponse reportResponse;
+        brpc::Controller reportController;
+        v2Stub.ReportPlugins(&reportController, &reportRequest, &reportResponse, nullptr);
+        if (reportController.Failed() || !reportResponse.success()) {
+            return false;
+        }
+
+        dcp::v1::MasterWorkerControlService_Stub legacyStub(&channel);
         dcp::v1::ReportWorkerSnapshotRequest snapshotRequest;
         snapshotRequest.set_endpoint(Endpoint());
         snapshotRequest.set_worker_instance_id(m_workerInstanceId);
@@ -70,7 +91,7 @@ public:
         descriptor->mutable_model()->set_model_info_json("{}");
         dcp::v1::ReportWorkerSnapshotResponse snapshotResponse;
         brpc::Controller snapshotController;
-        stub.ReportWorkerSnapshot(&snapshotController, &snapshotRequest, &snapshotResponse, nullptr);
+        legacyStub.ReportWorkerSnapshot(&snapshotController, &snapshotRequest, &snapshotResponse, nullptr);
         return !snapshotController.Failed() && snapshotResponse.status().code() == dcp::v1::OPERATION_CODE_OK;
     }
 
@@ -120,6 +141,24 @@ public:
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
         response->mutable_status()->set_message("计算成功");
         (*response->mutable_result()->mutable_fields())["accepted"].set_bool_value(true);
+    }
+
+    void WorkerProbe(google::protobuf::RpcController*, const dcp::worker::v2::WorkerProbeRequest*,
+                     dcp::worker::v2::WorkerProbeResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        response->set_instance_id(m_workerInstanceId);
+        response->set_capacity(4);
+    }
+
+    void Calculate(google::protobuf::RpcController*, const dcp::worker::v2::WorkerCalculateRequest* request,
+                   dcp::worker::v2::WorkerCalculateResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        Capture(request->route_key(), request->data());
+        response->set_success(true);
+        response->set_data(R"({"accepted":true})");
+        response->set_message("计算成功");
     }
 
 private:

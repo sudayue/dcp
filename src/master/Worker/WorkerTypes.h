@@ -6,9 +6,11 @@
 #ifndef DCP_MASTER_WORKER_WORKER_TYPES_H
 #define DCP_MASTER_WORKER_WORKER_TYPES_H
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_set>
@@ -50,6 +52,42 @@ struct WorkerDispatchTarget
 {
     std::string endpoint;
     std::string workerInstanceId;
+};
+
+/** @brief 单个 Worker 进程实例的调度容量槽 */
+struct WorkerSlot
+{
+    std::string endpoint;
+    std::string instanceId;
+    std::uint32_t capacity = 0;
+    std::atomic<std::uint32_t> active{0};
+};
+
+/**
+ * @brief 一次 Worker 调度容量预留
+ *
+ * move-only 对象析构时精确释放其持有的旧实例 slot；Worker 替换不会改变释放目标。
+ */
+class WorkerReservation
+{
+public:
+    WorkerReservation(WorkerReservation&& other) noexcept;
+    WorkerReservation& operator=(WorkerReservation&& other) noexcept;
+    ~WorkerReservation() noexcept;
+
+    WorkerReservation(const WorkerReservation&) = delete;
+    WorkerReservation& operator=(const WorkerReservation&) = delete;
+
+    /** @brief 返回本次预留固定的 Worker 调用目标 */
+    WorkerDispatchTarget Target() const;
+
+private:
+    friend class WorkerService;
+
+    explicit WorkerReservation(std::shared_ptr<WorkerSlot> slot);
+    void Release() noexcept;
+
+    std::shared_ptr<WorkerSlot> m_slot;
 };
 
 /** @brief 插件类型 */
@@ -129,6 +167,13 @@ struct WorkerRouteSelectionResult
 {
     WorkerRouteSelectionStatus status = WorkerRouteSelectionStatus::kNotFound;
     std::optional<WorkerDispatchTarget> target;
+};
+
+/** @brief route_key 原子预留结果 */
+struct WorkerReservationResult
+{
+    WorkerRouteSelectionStatus status = WorkerRouteSelectionStatus::kNotFound;
+    std::optional<WorkerReservation> reservation;
 };
 
 /** @brief Worker 登记状态 */

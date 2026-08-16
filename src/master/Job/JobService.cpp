@@ -172,25 +172,31 @@ RouteJobStartResult JobService::StartJob(const std::string& routeKey, const std:
 
 CalculateResult JobService::Calculate(const std::string& routeKey, const std::string& payloadJson)
 {
+    return Run(routeKey, payloadJson);
+}
+
+CalculateResult JobService::Run(const std::string& routeKey, const std::string& payloadJson)
+{
     const nlohmann::json payload = nlohmann::json::parse(payloadJson, nullptr, false);
     if (!IsValidRouteKey(routeKey) || payload.is_discarded() || !payload.is_object()) {
         return {WorkerCallStatus::kInvalidArgument, "", "route_key 或 JSON payload 无效"};
     }
 
-    const WorkerRouteSelectionResult selection = m_workerService.SelectWorker(routeKey);
-    if (!selection.target.has_value()) {
-        const WorkerCallStatus status = selection.status == WorkerRouteSelectionStatus::kNotFound
+    WorkerReservationResult reservationResult = m_workerService.ReserveWorker(routeKey);
+    if (!reservationResult.reservation.has_value()) {
+        const WorkerCallStatus status = reservationResult.status == WorkerRouteSelectionStatus::kNotFound
                                             ? WorkerCallStatus::kNotFound
                                             : WorkerCallStatus::kUnavailable;
-        const std::string message = selection.status == WorkerRouteSelectionStatus::kNotFound
+        const std::string message = reservationResult.status == WorkerRouteSelectionStatus::kNotFound
                                         ? "route_key 没有可用 Worker"
                                         : "支持 route_key 的 Worker 均已满载";
         return {status, "", message};
     }
 
-    CalculateResult result = CallCalculateNoThrow(*selection.target, CalculateCommand{routeKey, payloadJson});
-    if (result.status == WorkerCallStatus::kInstanceMismatch) {
-        m_workerService.InvalidateSession(*selection.target, "Worker 实例已变更");
+    const WorkerDispatchTarget target = reservationResult.reservation->Target();
+    CalculateResult result = CallCalculateNoThrow(target, CalculateCommand{routeKey, payloadJson});
+    if (result.status == WorkerCallStatus::kTransportFailure) {
+        m_workerService.InvalidateSession(target, "Worker v2 Calculate 传输失败");
     }
     return result;
 }

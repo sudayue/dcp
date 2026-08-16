@@ -2,7 +2,7 @@
  * @file MasterApp.h
  * @brief Master 进程生命周期管理头文件
  *
- * 负责 Master 进程的启动、运行和停止，装配 WorkerService、WorkerTaskClient、
+ * 负责 Master 进程的启动、运行和停止，装配 WorkerService、WorkerClient、WorkerTaskClient、
  * WorkerReportRpc、HttpGateway、JobService 和两个 brpc::Server。
  * 是 Master 进程的顶层管理类。
  *
@@ -42,6 +42,7 @@
 #include "Job/JobRegistry.h"
 #include "Runtime/RuntimeDb.h"
 #include "Worker/MasterControlV2Rpc.h"
+#include "Worker/WorkerClient.h"
 #include "Worker/WorkerProbeClient.h"
 #include "Worker/WorkerReportRpc.h"
 #include "Worker/WorkerService.h"
@@ -83,7 +84,7 @@ struct MasterAppOptions
  * 管理 Master 进程的完整生命周期，包括：
  * - HttpGateway 与北向 Server
  * - WorkerReportRpc 与南向 Server
- * - WorkerService + WorkerTaskClient + JobService 路由作业模块
+ * - WorkerService + WorkerClient/WorkerTaskClient + JobService 路由作业模块
  * - RuntimeDb 运维投影
  *
  * @section master_app_usage 使用示例
@@ -181,6 +182,7 @@ private:
     std::unique_ptr<JobRegistry> m_jobRegistry;
     std::unique_ptr<WorkerService> m_workerService;
     std::unique_ptr<WorkerTaskClient> m_taskClient;
+    std::unique_ptr<WorkerClient> m_workerClient;
     std::unique_ptr<WorkerProbeClient> m_probeClient;
     std::unique_ptr<JobService> m_jobService;
     std::unique_ptr<HttpGateway> m_httpGateway;

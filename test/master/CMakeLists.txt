@@ -31,6 +31,12 @@ dcp_add_gtest(dcp_master_worker_task_client_test
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
 
+dcp_add_gtest(dcp_master_worker_client_test
+    SOURCES unit/WorkerClientTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS} dcp_protocol_worker_v2
+)
+
 dcp_add_gtest(dcp_master_worker_instance_routing_test
     SOURCES integration/WorkerInstanceRoutingTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}

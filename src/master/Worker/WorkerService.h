@@ -13,8 +13,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -104,6 +106,9 @@ public:
     WorkerRouteSelectionResult SelectWorker(const std::string& routeKey,
                                             const std::unordered_set<std::string>& excludedEndpoints = {});
 
+    /** @brief 按 v2 Plugin 报告原子选择 Worker 并占用一个调度容量 */
+    WorkerReservationResult ReserveWorker(std::string_view routeKey);
+
     /** @brief 判断指定 Worker 会话是否仍为当前实例且快照新鲜 */
     bool IsWorkerAvailable(const std::string& endpoint, const std::string& workerInstanceId) const;
 
@@ -160,6 +165,7 @@ private:
         WorkerServiceTimePoint lastHeartbeatAt;
         bool usesV2Control = false;
         bool hasPluginReport = false;
+        std::shared_ptr<WorkerSlot> slot;
     };
 
     struct RemovedWorker

@@ -21,6 +21,19 @@
 #include "Runtime/RuntimeDb.h"
 
 namespace dcp {
+namespace {
+
+std::shared_ptr<WorkerSlot> MakeWorkerSlot(const std::string& endpoint, const std::string& instanceId,
+                                           std::uint32_t capacity)
+{
+    auto slot = std::make_shared<WorkerSlot>();
+    slot->endpoint = endpoint;
+    slot->instanceId = instanceId;
+    slot->capacity = capacity;
+    return slot;
+}
+
+}  // namespace
 
 bool SnapshotApplyResult::IsAccepted() const
 {
@@ -130,6 +143,11 @@ WorkerRegisterResult WorkerService::RegisterWorkerV2(const std::string& endpoint
             state.reportedCapacity = capacity;
             state.lastHeartbeatAt = m_options.clockNow();
             state.usesV2Control = true;
+            if (state.slot == nullptr) {
+                state.slot = MakeWorkerSlot(endpoint, workerInstanceId, capacity);
+            } else {
+                state.slot->capacity = capacity;
+            }
             return {WorkerRegisterStatus::kAccepted, true, std::nullopt};
         }
 
@@ -144,6 +162,7 @@ WorkerRegisterResult WorkerService::RegisterWorkerV2(const std::string& endpoint
         state.registeredAt = m_options.clockNow();
         state.lastHeartbeatAt = state.registeredAt;
         state.usesV2Control = true;
+        state.slot = MakeWorkerSlot(endpoint, workerInstanceId, capacity);
         projectionSequence = ++m_projectionSequence;
         projectedSession = {endpoint, workerInstanceId};
         m_workers[endpoint] = std::move(state);
@@ -334,6 +353,69 @@ WorkerRouteSelectionResult WorkerService::SelectWorker(const std::string& routeK
     ++cursor;
     const WorkerState& state = m_workers.at(endpoint);
     return {WorkerRouteSelectionStatus::kReady, WorkerDispatchTarget{endpoint, state.instanceId}};
+}
+
+WorkerReservationResult WorkerService::ReserveWorker(std::string_view routeKey)
+{
+    struct Candidate
+    {
+        std::shared_ptr<WorkerSlot> slot;
+        std::uint32_t active = 0;
+    };
+
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto now = m_options.clockNow();
+    std::vector<Candidate> candidates;
+    bool routeExists = false;
+    for (const auto& [endpoint, state] : m_workers) {
+        (void)endpoint;
+        if (!state.usesV2Control || !state.hasPluginReport || state.slot == nullptr || IsExpired(state, now)) {
+            continue;
+        }
+
+        const bool declaresRoute =
+            std::any_of(state.reportedPlugins.begin(), state.reportedPlugins.end(),
+                        [routeKey](const PluginInfo& plugin) { return MakeRouteKey(plugin.key) == routeKey; });
+        if (!declaresRoute) {
+            continue;
+        }
+        routeExists = true;
+        const std::uint32_t active = state.slot->active.load(std::memory_order_acquire);
+        if (active < state.slot->capacity) {
+            candidates.push_back({state.slot, active});
+        }
+    }
+    if (candidates.empty()) {
+        return {routeExists ? WorkerRouteSelectionStatus::kUnavailable : WorkerRouteSelectionStatus::kNotFound,
+                std::nullopt};
+    }
+
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate& left, const Candidate& right) {
+        const std::uint64_t leftLoad = static_cast<std::uint64_t>(left.active) * right.slot->capacity;
+        const std::uint64_t rightLoad = static_cast<std::uint64_t>(right.active) * left.slot->capacity;
+        return leftLoad == rightLoad ? left.slot->endpoint < right.slot->endpoint : leftLoad < rightLoad;
+    });
+    const Candidate& minimumLoad = candidates.front();
+    std::size_t equalLoadCount = 1;
+    while (equalLoadCount < candidates.size()) {
+        const Candidate& candidate = candidates[equalLoadCount];
+        const std::uint64_t candidateLoad = static_cast<std::uint64_t>(candidate.active) * minimumLoad.slot->capacity;
+        const std::uint64_t firstLoad = static_cast<std::uint64_t>(minimumLoad.active) * candidate.slot->capacity;
+        if (candidateLoad != firstLoad) {
+            break;
+        }
+        ++equalLoadCount;
+    }
+
+    std::size_t& cursor = m_roundRobinCursorByRoute[std::string(routeKey)];
+    std::shared_ptr<WorkerSlot> selectedSlot = candidates[cursor % equalLoadCount].slot;
+    ++cursor;
+    selectedSlot->active.fetch_add(1, std::memory_order_acq_rel);
+
+    WorkerReservationResult result;
+    result.status = WorkerRouteSelectionStatus::kReady;
+    result.reservation = WorkerReservation(std::move(selectedSlot));
+    return result;
 }
 
 bool WorkerService::IsWorkerAvailable(const std::string& endpoint, const std::string& workerInstanceId) const
