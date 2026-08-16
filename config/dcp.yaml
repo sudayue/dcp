@@ -27,7 +27,7 @@ plugin:
   max_running: 0
   max_queued: 0
   worker_threads: 4
-  heartbeat_interval_ms: 10000
+  heartbeat_interval_ms: 5000
 
 logging:
   level: "INFO"

@@ -45,15 +45,16 @@ TEST_F(WorkerClientTest, MapsCalculateRequestAndResponse)
     EXPECT_EQ(R"({"input":1})", m_server.lastPayloadJson);
 }
 
-TEST_F(WorkerClientTest, MapsCapacityRejection)
+TEST_F(WorkerClientTest, WorkerRejectionKeepsMessageAsDiagnosticOnly)
 {
     m_server.calculateV2Success = false;
     m_server.calculateV2Message = "worker capacity exceeded";
 
     const CalculateResult result = m_client->Calculate(Target(), {"model/7", "{}"});
 
-    EXPECT_EQ(WorkerCallStatus::kCapacityExhausted, result.status);
+    EXPECT_EQ(WorkerCallStatus::kRejected, result.status);
     EXPECT_TRUE(result.resultJson.empty());
+    EXPECT_EQ("worker capacity exceeded", result.message);
 }
 
 TEST_F(WorkerClientTest, TransportFailureIsNotRetried)

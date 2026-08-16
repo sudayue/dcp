@@ -69,11 +69,9 @@ CalculateResult WorkerClient::Calculate(const WorkerDispatchTarget& target, cons
     if (controller.Failed()) {
         return {WorkerCallStatus::kTransportFailure, {}, "Worker v2 Calculate RPC 失败：" + controller.ErrorText()};
     }
+    // C09.1-05：Controller OK + success=false = 计算失败；message 仅作诊断
     if (!response.success()) {
-        const WorkerCallStatus status = response.message() == "worker capacity exceeded"
-                                            ? WorkerCallStatus::kCapacityExhausted
-                                            : WorkerCallStatus::kRejected;
-        return {status, {}, response.message()};
+        return {WorkerCallStatus::kRejected, {}, response.message()};
     }
     return {WorkerCallStatus::kOk, response.data(), response.message()};
 }

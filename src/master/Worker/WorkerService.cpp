@@ -186,7 +186,7 @@ WorkerPluginReportResult WorkerService::ApplyPluginReport(const WorkerPluginRepo
     return {true, "Plugin 集合已应用"};
 }
 
-WorkerReservationResult WorkerService::ReserveWorker(std::string_view routeKey)
+ReserveResult WorkerService::ReserveWorker(std::string_view routeKey)
 {
     struct Candidate
     {
@@ -217,8 +217,7 @@ WorkerReservationResult WorkerService::ReserveWorker(std::string_view routeKey)
         }
     }
     if (candidates.empty()) {
-        return {routeExists ? WorkerRouteSelectionStatus::kUnavailable : WorkerRouteSelectionStatus::kNotFound,
-                std::nullopt};
+        return routeExists ? ReserveResult{ReserveFailure::kUnavailable} : ReserveResult{ReserveFailure::kNotFound};
     }
 
     std::sort(candidates.begin(), candidates.end(), [](const Candidate& left, const Candidate& right) {
@@ -243,10 +242,7 @@ WorkerReservationResult WorkerService::ReserveWorker(std::string_view routeKey)
     ++cursor;
     selectedSlot->active.fetch_add(1, std::memory_order_acq_rel);
 
-    WorkerReservationResult result;
-    result.status = WorkerRouteSelectionStatus::kReady;
-    result.reservation = WorkerReservation(std::move(selectedSlot));
-    return result;
+    return ReserveResult{WorkerReservation(std::move(selectedSlot))};
 }
 
 bool WorkerService::InvalidateSession(const WorkerDispatchTarget& target, const std::string& errorMessage)

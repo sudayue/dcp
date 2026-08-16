@@ -3,7 +3,7 @@
  * @brief Plugin 主动注册与心跳会话实现（C09.1-04 v2-only）
  */
 
-#include "plugins/Core/RegistrationSession.h"
+#include "RegistrationSession.h"
 
 #include <algorithm>
 #include <utility>
@@ -12,7 +12,7 @@
 #include <brpc/controller.h>
 
 #include "Log/Log.h"
-#include "plugins/Core/PluginRegistrationClientV2.h"
+#include "PluginRegistrationClientV2.h"
 
 namespace dcp {
 

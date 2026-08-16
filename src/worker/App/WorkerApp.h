@@ -108,7 +108,7 @@ public:
     {
         std::string masterControlAddress;  ///\< Master 南向地址，格式 "ip:port"，默认 "127.0.0.1:8711"
         std::string workerEndpoint;        ///\< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
-        int maxConcurrency = 4;            ///\< 最大并发作业数，默认 4
+        int maxConcurrency = kDefaultWorkerMaxConcurrency;                         ///\< 最大并发作业数
         std::vector<std::string> allowedPluginEndpointHosts;                       ///< 允许反连的插件主机或 DNS 后缀
         std::int64_t pluginHeartbeatTimeoutMs = kDefaultPluginHeartbeatTimeoutMs;  ///< 插件心跳超时（ms）
         MasterSessionOptions masterSession;                                        ///< Master 控制面会话策略
@@ -216,7 +216,7 @@ private:
     std::string m_masterControlAddress;                     ///< Master 地址
     std::string m_workerEndpoint;                           ///< Worker endpoint
     std::string m_workerSessionId;                          ///< Worker 实例 ID（构造时生成，终生不变）
-    int m_maxConcurrency = 4;                               ///< 最大并发作业数
+    int m_maxConcurrency = kDefaultWorkerMaxConcurrency;    ///< 最大并发作业数
     std::vector<std::string> m_allowedPluginEndpointHosts;  ///< 允许反连的插件主机
     MasterSessionOptions m_masterSessionOptions;
     std::function<bool(StartStage)> m_failStartStage;

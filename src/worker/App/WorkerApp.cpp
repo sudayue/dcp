@@ -167,7 +167,7 @@ bool WorkerApp::StartImpl(StartProgress* progress)
     const int maxConcurrency = m_maxConcurrency > 0 ? m_maxConcurrency : 4;
 
     // 步骤 1：启动 RPC Server，同时暴露任务服务和插件注册服务。
-    m_rpcServer.reset(new brpc::Server());
+    m_rpcServer = std::make_unique<brpc::Server>();
     m_taskV2Rpc = std::make_unique<WorkerExecutionV2Rpc>(m_taskService.get(), m_workerSessionId);
 
     if (m_rpcServer->AddService(m_taskV2Rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {

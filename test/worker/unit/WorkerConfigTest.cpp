@@ -102,6 +102,21 @@ TEST(WorkerConfigTest, RejectsInvalidTimeouts)
     std::filesystem::remove(path);
 }
 
+TEST(WorkerConfigTest, DefaultsFollowHeartbeatContract)
+{
+    const auto path = std::filesystem::temp_directory_path() / "dcp_worker_heartbeat_contract_test.yaml";
+    {
+        std::ofstream output(path);
+        output << "{}\n";
+    }
+
+    const auto config = LoadWorkerProcessConfig(path);
+    EXPECT_EQ(std::chrono::milliseconds(5000), config.appOptions.masterSession.heartbeatInterval);
+    EXPECT_EQ(15000, config.appOptions.pluginHeartbeatTimeoutMs);
+    EXPECT_EQ(kDefaultWorkerMaxConcurrency, config.appOptions.maxConcurrency);
+    std::filesystem::remove(path);
+}
+
 TEST(WorkerConfigTest, RejectsDynamicMasterAndWorkerEndpoints)
 {
     const auto path = std::filesystem::temp_directory_path() / "dcp_worker_dynamic_endpoint_test.yaml";

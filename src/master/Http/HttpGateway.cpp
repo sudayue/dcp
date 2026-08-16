@@ -37,7 +37,6 @@ dcp::v1::OperationCode MapWorkerCallStatusToOperationCode(WorkerCallStatus statu
         case WorkerCallStatus::kInvalidArgument:
         case WorkerCallStatus::kAlreadyExists:
             return dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
-        case WorkerCallStatus::kCapacityExhausted:
         case WorkerCallStatus::kRejected:
         case WorkerCallStatus::kUnavailable:
         case WorkerCallStatus::kTransportFailure:

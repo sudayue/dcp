@@ -13,7 +13,9 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
+#include <variant>
 #include <vector>
 
 #include "Plugin/PluginIdentity.h"
@@ -90,20 +92,15 @@ private:
     std::shared_ptr<WorkerSlot> m_slot;
 };
 
-/** @brief route_key 调度选择状态 */
-enum class WorkerRouteSelectionStatus
+/** @brief route_key 调度预留失败原因 */
+enum class ReserveFailure
 {
-    kReady,
     kNotFound,
     kUnavailable,
 };
 
-/** @brief route_key 原子预留结果 */
-struct WorkerReservationResult
-{
-    WorkerRouteSelectionStatus status = WorkerRouteSelectionStatus::kNotFound;
-    std::optional<WorkerReservation> reservation;
-};
+/** @brief route_key 原子预留结果：选中即持有容量槽，析构自动释放 */
+using ReserveResult = std::variant<WorkerReservation, ReserveFailure>;
 
 /** @brief Worker 登记状态 */
 enum class WorkerRegisterStatus
@@ -156,7 +153,6 @@ enum class WorkerCallStatus
     kAlreadyExists,
     kNotFound,
     kInvalidArgument,
-    kCapacityExhausted,
     kRejected,
     kUnavailable,
     kTransportFailure,

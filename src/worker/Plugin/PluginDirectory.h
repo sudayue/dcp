@@ -53,7 +53,7 @@ struct RegisterResult
 
 struct PluginDirectoryOptions
 {
-    std::chrono::milliseconds heartbeatTimeout{30000};
+    std::chrono::milliseconds heartbeatTimeout{15000};
     std::function<worker::TimePoint()> clockNow;
 };
 

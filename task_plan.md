@@ -100,9 +100,10 @@ R09.1 — C09.1-02（PluginRegistrationV2Authoritative），C09.1-01 已完成
 - **状态：** completed
 
 #### C09.1-05 — CalculateAndLifecycleCleanup
-- [ ] 删 message 机器分支；ReserveResult 收口
-- [ ] Plugin 心跳 10s→5s、timeout 30s→15s；Standalone 同步回归
-- **状态：** pending
+- [x] 删 message 机器分支；ReserveResult 收口为 variant<WorkerReservation, ReserveFailure>
+- [x] Plugin 心跳 10s→5s、timeout 30s→15s；Standalone 同步回归（默认 15s 断言、e2e yaml 5s）
+- [x] 生命周期时序：并发容量、旧 slot 释放、Master 同端口重启 Worker 重注册、心跳重试重注册
+- **状态：** completed
 
 #### C09.1-06 — OfflineDependencyClosure
 - [ ] cpp-httplib 受控 bundle；verify.sh 删 source 数量硬编码，requires+test_requires 静态入口 + fresh --no-remote 全 graph 验收

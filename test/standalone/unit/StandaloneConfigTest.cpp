@@ -61,8 +61,8 @@ int ReadRuntimeReady(const std::filesystem::path& databasePath)
 
     sqlite3_stmt* statement = nullptr;
     int ready = -1;
-    if (sqlite3_prepare_v2(database, "SELECT ready FROM runtime_meta WHERE singleton=1;", -1, &statement,
-                           nullptr) == SQLITE_OK &&
+    if (sqlite3_prepare_v2(database, "SELECT ready FROM runtime_meta WHERE singleton=1;", -1, &statement, nullptr) ==
+            SQLITE_OK &&
         sqlite3_step(statement) == SQLITE_ROW) {
         ready = sqlite3_column_int(statement, 0);
     }
@@ -107,6 +107,8 @@ TEST(StandaloneConfigTest, UsesAppDefaultsWhenFieldsAreMissing)
     EXPECT_EQ(directOptions.workerControlPort, config.appOptions.workerControlPort);
     EXPECT_EQ(directOptions.workerEndpoint, config.appOptions.workerEndpoint);
     EXPECT_EQ(directOptions.pluginRuntimeDatabasePath, config.appOptions.pluginRuntimeDatabasePath);
+    EXPECT_EQ(directOptions.pluginHeartbeatTimeoutMs, config.appOptions.pluginHeartbeatTimeoutMs);
+    EXPECT_EQ(15000, config.appOptions.pluginHeartbeatTimeoutMs);
     std::filesystem::remove(path);
 }
 

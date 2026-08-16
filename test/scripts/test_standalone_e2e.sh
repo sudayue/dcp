@@ -203,7 +203,7 @@ plugin:
   db_path: "data/plugin.db"
   protocol_version: 3
   worker_threads: 4
-  heartbeat_interval_ms: 10000
+  heartbeat_interval_ms: 5000
 logging:
   level: "INFO"
   console: false

@@ -22,7 +22,7 @@ struct RegistrationSessionOptions
     PluginInfo plugin;
     std::string instanceId;
     std::string pluginEndpoint;
-    std::chrono::milliseconds heartbeatInterval{10000};
+    std::chrono::milliseconds heartbeatInterval{5000};
     std::chrono::milliseconds initialRetryBackoff{1000};
 };
 

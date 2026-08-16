@@ -84,7 +84,7 @@ public:
     // ==================== 路由选择 ====================
 
     /** @brief 按 v2 Plugin 报告原子选择 Worker 并占用一个调度容量 */
-    WorkerReservationResult ReserveWorker(std::string_view routeKey);
+    ReserveResult ReserveWorker(std::string_view routeKey);
 
     // ==================== 会话失效 ====================
 

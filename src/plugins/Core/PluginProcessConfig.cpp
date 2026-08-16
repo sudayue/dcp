@@ -3,7 +3,7 @@
  * @brief ModelHost 与 PluginHost 共用的进程配置实现
  */
 
-#include "plugins/Core/PluginProcessConfig.h"
+#include "PluginProcessConfig.h"
 
 #include <limits>
 #include <stdexcept>

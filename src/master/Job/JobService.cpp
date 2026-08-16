@@ -89,18 +89,14 @@ CalculateResult JobService::Run(const std::string& routeKey, const std::string& 
         return {WorkerCallStatus::kInvalidArgument, "", "route_key 或 JSON payload 无效"};
     }
 
-    WorkerReservationResult reservationResult = m_workerService.ReserveWorker(routeKey);
-    if (!reservationResult.reservation.has_value()) {
-        const WorkerCallStatus status = reservationResult.status == WorkerRouteSelectionStatus::kNotFound
-                                            ? WorkerCallStatus::kNotFound
-                                            : WorkerCallStatus::kUnavailable;
-        const std::string message = reservationResult.status == WorkerRouteSelectionStatus::kNotFound
-                                        ? "route_key 没有可用 Worker"
-                                        : "支持 route_key 的 Worker 均已满载";
-        return {status, "", message};
+    const ReserveResult reservationResult = m_workerService.ReserveWorker(routeKey);
+    if (std::holds_alternative<ReserveFailure>(reservationResult)) {
+        const bool notFound = std::get<ReserveFailure>(reservationResult) == ReserveFailure::kNotFound;
+        return {notFound ? WorkerCallStatus::kNotFound : WorkerCallStatus::kUnavailable, "",
+                notFound ? "route_key 没有可用 Worker" : "支持 route_key 的 Worker 均已满载"};
     }
 
-    const WorkerDispatchTarget target = reservationResult.reservation->Target();
+    const WorkerDispatchTarget target = std::get<WorkerReservation>(reservationResult).Target();
     CalculateResult result = CallCalculateNoThrow(target, CalculateCommand{routeKey, payloadJson});
     if (result.status == WorkerCallStatus::kTransportFailure) {
         m_workerService.InvalidateSession(target, "Worker v2 Calculate 传输失败");

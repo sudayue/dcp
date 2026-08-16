@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -20,6 +21,18 @@
 
 namespace dcp {
 namespace {
+
+bool WaitUntil(const std::function<bool()>& predicate, std::chrono::milliseconds timeout = std::chrono::seconds(5))
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (predicate()) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return predicate();
+}
 
 std::string FreeWorkerEndpoint()
 {
@@ -50,13 +63,16 @@ public:
         }
         response->set_success(m_acceptRegister.load(std::memory_order_acquire));
         response->set_message(response->success() ? "ok" : "注册失败");
+        if (response->success()) {
+            m_knownToMaster.store(true, std::memory_order_release);
+        }
     }
 
     void WorkerHeartbeat(google::protobuf::RpcController*, const dcp::master::v2::WorkerHeartbeatRequest*,
                          dcp::master::v2::WorkerHeartbeatResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        response->set_registered(true);
+        response->set_registered(m_knownToMaster.load(std::memory_order_acquire));
     }
 
     void ReportPlugins(google::protobuf::RpcController*, const dcp::master::v2::ReportPluginsRequest*,
@@ -88,6 +104,7 @@ public:
     }
 
     std::atomic<bool> m_acceptRegister{true};
+    std::atomic<bool> m_knownToMaster{false};
     std::atomic<int> m_registerCount{0};
     bool m_blockRegister = false;
 
@@ -118,10 +135,11 @@ protected:
         m_masterServer.Join();
     }
 
-    WorkerApp::Options Options(const std::string& endpoint = "") const
+    WorkerApp::Options Options(const std::string& endpoint = "", const std::string& masterAddress = "") const
     {
         WorkerApp::Options options;
-        options.masterControlAddress = "127.0.0.1:" + std::to_string(m_masterServer.listen_address().port);
+        options.masterControlAddress =
+            masterAddress.empty() ? "127.0.0.1:" + std::to_string(m_masterServer.listen_address().port) : masterAddress;
         options.workerEndpoint = endpoint.empty() ? FreeWorkerEndpoint() : endpoint;
         options.masterSession.heartbeatInterval = std::chrono::milliseconds(20);
         options.masterSession.rpcTimeoutMs = 200;
@@ -142,6 +160,44 @@ protected:
     FakeMasterControl m_master;
     brpc::Server m_masterServer;
 };
+
+TEST_F(WorkerAppLifecycleTest, WorkerReregistersAfterMasterRestartOnSameAddress)
+{
+    const int masterPort = [this]() {
+        brpc::Server probe;
+        EXPECT_EQ(0, probe.Start("127.0.0.1:0", nullptr));
+        const int port = probe.listen_address().port;
+        probe.Stop(0);
+        probe.Join();
+        return port;
+    }();
+
+    FakeMasterControl firstMaster;
+    brpc::Server firstServer;
+    brpc::ServiceOptions serviceOptions;
+    serviceOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
+    ASSERT_EQ(
+        0, firstServer.AddService(static_cast<dcp::master::v2::MasterControlService*>(&firstMaster), serviceOptions));
+    ASSERT_EQ(0, firstServer.Start(masterPort, nullptr));
+
+    WorkerApp app(Options("", "127.0.0.1:" + std::to_string(masterPort)));
+    ASSERT_TRUE(app.Start());
+    ASSERT_TRUE(WaitUntil([&firstMaster]() { return firstMaster.m_registerCount.load() >= 1; }));
+
+    // Master 在同一地址重启：心跳失败后自动回退到重新注册。
+    firstServer.Stop(0);
+    firstServer.Join();
+    FakeMasterControl secondMaster;
+    brpc::Server secondServer;
+    ASSERT_EQ(
+        0, secondServer.AddService(static_cast<dcp::master::v2::MasterControlService*>(&secondMaster), serviceOptions));
+    ASSERT_EQ(0, secondServer.Start(masterPort, nullptr));
+
+    ASSERT_TRUE(WaitUntil([&secondMaster]() { return secondMaster.m_registerCount.load() >= 1; }));
+    app.Stop();
+    secondServer.Stop(0);
+    secondServer.Join();
+}
 
 TEST_F(WorkerAppLifecycleTest, RegistrationFailureRollsBackServer)
 {

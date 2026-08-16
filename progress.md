@@ -242,3 +242,11 @@
 - 删除 v1 Plugin 元数据链：plugin_registration.proto、PluginDescriptor 死字段、PluginInstance/RegisterPluginCommand 的 processId/protocolVersion、EnrichLegacyMetadata/MergeLegacyMetadataLocked、PluginRegistrationRpc、RegistrationSession legacy feeder。
 - 心跳改名 snapshot_interval_ms→heartbeat_interval_ms（5s）；Master 侧 15s heartbeat_timeout_ms。
 - PluginDirectory 收敛为 identity-only 冲突/幂等/合并逻辑。
+
+## 2026-08-17：C09.1-05 CalculateAndLifecycleCleanup
+
+- WorkerClient message 文本不再驱动机控制流（Controller OK + success=false = 计算失败，message 仅诊断）；删除 kCapacityExhausted。
+- ReserveResult 固定为 std::variant<WorkerReservation, ReserveFailure>；选择与 active++ 同一临界区；reservation 析构只释放旧 slot。
+- 最终 heartbeat 合同 5s/15s：PluginProcessConfig/RegistrationSession 5000ms，kDefaultPluginHeartbeatTimeoutMs=15000，PluginDirectory heartbeatTimeout 15000，config/dcp.yaml 与 e2e yaml 同步。
+- 规范收口：同目录 include 去前缀、make_unique<brpc::Server>、kDefaultWorkerMaxConcurrency 复用、失实 Snapshot 注释修正。
+- 测试：并发预留不超 capacity、旧 reservation 只释放旧 slot、Master 同端口重启 Worker 自动重注册、默认 5s/15s 断言。

@@ -68,12 +68,60 @@ TEST_F(WorkerServiceTest, PluginReportDrivesReservationAndCapacity)
     ASSERT_TRUE(service.ApplyPluginReport(MakeReport("worker-a", "instance-a")).accepted);
 
     auto first = service.ReserveWorker("model/7");
-    EXPECT_EQ(WorkerRouteSelectionStatus::kReady, first.status);
-    ASSERT_TRUE(first.reservation.has_value());
+    ASSERT_TRUE(std::holds_alternative<WorkerReservation>(first));
+    EXPECT_EQ("worker-a", std::get<WorkerReservation>(first).Target().endpoint);
     const auto full = service.ReserveWorker("model/7");
-    EXPECT_EQ(WorkerRouteSelectionStatus::kUnavailable, full.status);
-    first.reservation.reset();
-    EXPECT_EQ(WorkerRouteSelectionStatus::kReady, service.ReserveWorker("model/7").status);
+    ASSERT_TRUE(std::holds_alternative<ReserveFailure>(full));
+    EXPECT_EQ(ReserveFailure::kUnavailable, std::get<ReserveFailure>(full));
+    first = ReserveFailure::kUnavailable;
+    EXPECT_TRUE(std::holds_alternative<WorkerReservation>(service.ReserveWorker("model/7")));
+}
+
+TEST_F(WorkerServiceTest, ConcurrentReservationsNeverExceedCapacity)
+{
+    WorkerService service({}, *m_runtimeDb);
+    ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-a", 4).accepted);
+    ASSERT_TRUE(service.ApplyPluginReport(MakeReport("worker-a", "instance-a")).accepted);
+
+    std::vector<WorkerReservation> held;
+    held.reserve(4);
+    for (int i = 0; i < 4; ++i) {
+        auto result = service.ReserveWorker("model/7");
+        ASSERT_TRUE(std::holds_alternative<WorkerReservation>(result));
+        held.push_back(std::move(std::get<WorkerReservation>(result)));
+    }
+    const auto overflow = service.ReserveWorker("model/7");
+    ASSERT_TRUE(std::holds_alternative<ReserveFailure>(overflow));
+    EXPECT_EQ(ReserveFailure::kUnavailable, std::get<ReserveFailure>(overflow));
+
+    held.clear();
+    ASSERT_TRUE(std::holds_alternative<WorkerReservation>(service.ReserveWorker("model/7")));
+}
+
+TEST_F(WorkerServiceTest, OldReservationReleasesOnlyItsOwnSlot)
+{
+    WorkerService service({}, *m_runtimeDb);
+    ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-old", 1).accepted);
+    ASSERT_TRUE(service.ApplyPluginReport(MakeReport("worker-a", "instance-old")).accepted);
+    auto oldReservation = service.ReserveWorker("model/7");
+    ASSERT_TRUE(std::holds_alternative<WorkerReservation>(oldReservation));
+
+    // 同一 endpoint 由新实例替换后，旧实例 slot 不再参与调度。
+    ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-new", 1).accepted);
+    ASSERT_TRUE(service.ApplyPluginReport(MakeReport("worker-a", "instance-new")).accepted);
+    ASSERT_TRUE(service.RegisterWorkerV2("worker-b", "instance-b", 1).accepted);
+    ASSERT_TRUE(service.ApplyPluginReport(MakeReport("worker-b", "instance-b")).accepted);
+
+    auto first = service.ReserveWorker("model/7");
+    auto second = service.ReserveWorker("model/7");
+    ASSERT_TRUE(std::holds_alternative<WorkerReservation>(first));
+    ASSERT_TRUE(std::holds_alternative<WorkerReservation>(second));
+
+    // 释放旧 reservation 不得误减新实例 slot：两个新 slot 均满载，再次预留应失败。
+    oldReservation = ReserveFailure::kUnavailable;
+    const auto overflow = service.ReserveWorker("model/7");
+    ASSERT_TRUE(std::holds_alternative<ReserveFailure>(overflow));
+    EXPECT_EQ(ReserveFailure::kUnavailable, std::get<ReserveFailure>(overflow));
 }
 
 TEST_F(WorkerServiceTest, ReservationDistinguishesMissingRoute)
@@ -82,7 +130,9 @@ TEST_F(WorkerServiceTest, ReservationDistinguishesMissingRoute)
     ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
     ASSERT_TRUE(service.ApplyPluginReport(MakeReport("worker-a", "instance-a")).accepted);
 
-    EXPECT_EQ(WorkerRouteSelectionStatus::kNotFound, service.ReserveWorker("model/99").status);
+    const auto missing = service.ReserveWorker("model/99");
+    ASSERT_TRUE(std::holds_alternative<ReserveFailure>(missing));
+    EXPECT_EQ(ReserveFailure::kNotFound, std::get<ReserveFailure>(missing));
 }
 
 TEST_F(WorkerServiceTest, StalePluginReportCannotOverwriteNewInstance)
