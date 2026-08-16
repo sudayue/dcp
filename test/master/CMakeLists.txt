@@ -25,22 +25,10 @@ dcp_add_gtest(dcp_master_config_test
     LIBS ${DCP_MASTER_TEST_LIBS} dcp::config
 )
 
-dcp_add_gtest(dcp_master_worker_task_client_test
-    SOURCES unit/WorkerTaskClientTest.cpp
-    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS ${DCP_MASTER_TEST_LIBS}
-)
-
 dcp_add_gtest(dcp_master_worker_client_test
     SOURCES unit/WorkerClientTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_TEST_LIBS} dcp_protocol_worker_v2
-)
-
-dcp_add_gtest(dcp_master_worker_instance_routing_test
-    SOURCES integration/WorkerInstanceRoutingTest.cpp
-    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp::brpc dcp::protocol
 )
 
 dcp_add_gtest(dcp_master_worker_service_test
@@ -114,19 +102,6 @@ dcp_add_gtest(dcp_master_ha_config_test
     SOURCES unit/HighAvailabilityConfigTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp::brpc dcp::protocol
-)
-
-dcp_add_gtest(dcp_master_ha_e2e_test
-    SOURCES system/HighAvailabilityEndToEndTest.cpp
-    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp::brpc dcp::protocol
-         nlohmann_json::nlohmann_json
-)
-
-add_custom_command(TARGET dcp_master_ha_e2e_test POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-    ${PROJECT_SOURCE_DIR}/config
-    $<TARGET_FILE_DIR:dcp_master_ha_e2e_test>/config
 )
 
 dcp_add_gtest(dcp_master_worker_types_test

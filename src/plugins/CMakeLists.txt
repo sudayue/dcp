@@ -27,6 +27,7 @@ target_link_libraries(dcp_plugin_runtime
         dcp::brpc
         dcp::config
         dcp::net
+        nlohmann_json::nlohmann_json
 )
 
 # ZIP Model 宿主。

@@ -47,7 +47,6 @@
 #include "Plugin/PluginRegistrationRpc.h"
 #include "Plugin/PluginRegistrationV2Rpc.h"
 #include "Master/MasterSession.h"
-#include "Task/TaskRpc.h"
 #include "Task/TaskService.h"
 #include "Task/WorkerExecutionV2Rpc.h"
 #include "plugins/PluginConstants.h"
@@ -63,13 +62,7 @@ struct PluginChannelPoolOptions
 {
     int connectTimeoutMs = 3000;
     int rpcTimeoutMs = 120000;
-    int maxRetry = 0;
-};
-
-/// Plugin 注册反向握手策略
-struct PluginHandshakeOptions
-{
-    std::chrono::milliseconds timeout{3000};
+    std::chrono::milliseconds probeTimeout{3000};
 };
 
 /**
@@ -102,8 +95,8 @@ public:
     enum class StartStage
     {
         kMasterSession,
-        kHealthProbe,
-        kTaskMonitor,
+        kPluginExpiryMonitor,
+        kTaskService,
     };
 
     /**
@@ -118,14 +111,10 @@ public:
         std::string workerEndpoint;        ///\< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
         int maxConcurrency = 4;            ///\< 最大并发作业数，默认 4
         std::vector<std::string> allowedPluginEndpointHosts;                       ///< 允许反连的插件主机或 DNS 后缀
-        std::int64_t pluginLeaseTtlMs = kDefaultPluginLeaseTtlMs;                  ///< 插件租约 TTL（ms），生产 30s
-        std::int64_t healthProbeIntervalMs = kDefaultWorkerHealthProbeIntervalMs;  ///< 健康探测周期（ms），生产 30s
-        int healthProbeRpcTimeoutMs = 1000;                                        ///< 单次健康探测 deadline（ms）
-        std::size_t maxConcurrentHealthProbes = 4;                                 ///< 健康探测并发窗口
+        std::int64_t pluginHeartbeatTimeoutMs = kDefaultPluginHeartbeatTimeoutMs;  ///< 插件心跳超时（ms）
         MasterSessionOptions masterSession;                                        ///< Master 控制面会话策略
         PluginChannelPoolOptions pluginChannel;                                    ///< Plugin 执行 RPC Channel 策略
-        PluginHandshakeOptions pluginHandshake;                                    ///< Plugin 注册反向握手策略
-        TaskServiceOptions taskService;                                            ///< Task 容量、轮询与保留策略
+        TaskServiceOptions taskService;                                            ///< Worker 同步容量策略
         std::function<bool(StartStage)> failStartStage;                            ///< 测试启动故障注入
 
         /**
@@ -221,9 +210,6 @@ private:
     bool IsStopRequested() const;
     /** @brief 组装构造期固定回调的 PluginService 配置 */
     PluginServiceOptions BuildPluginServiceOptions(const Options& options);
-    /** @brief 组装构造期固定回调的 TaskService 通知集 */
-    TaskServiceCallbacks BuildTaskServiceCallbacks();
-
     mutable bthread::Mutex m_lifecycleMutex;
     bthread::ConditionVariable m_lifecycleCondition;
     State m_state = State::kCreated;
@@ -245,7 +231,6 @@ private:
     std::unique_ptr<MasterSession> m_masterSession;                ///< Worker 到 Master 的统一控制面会话（拥有）
     std::atomic<MasterSession*> m_sessionTarget{nullptr};          ///< 业务回调转发目标（StartImpl 装配，Stop 后置空）
     std::unique_ptr<brpc::Server> m_rpcServer;                     ///< RPC 服务器（拥有）
-    std::unique_ptr<TaskRpc> m_taskRpc;                            ///< 异步任务 RPC 适配层（拥有）
     std::unique_ptr<WorkerExecutionV2Rpc> m_taskV2Rpc;             ///< v2 同步执行 RPC 适配层（拥有）
 };
 

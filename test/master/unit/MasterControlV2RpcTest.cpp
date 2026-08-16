@@ -16,7 +16,6 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
-#include "Job/JobRegistry.h"
 #include "Runtime/RuntimeDb.h"
 #include "Worker/MasterControlV2Rpc.h"
 #include "Worker/WorkerProbeClient.h"
@@ -53,7 +52,7 @@ protected:
     MasterControlV2RpcTest()
         : m_databasePath("/tmp/dcp_master_control_v2_" + std::to_string(getpid()) + ".db"),
           m_runtimeDb(RuntimeDbOptions{m_databasePath, "master"}),
-          m_workerService({}, m_jobRegistry, m_runtimeDb),
+          m_workerService({}, m_runtimeDb),
           m_rpc(m_workerService, [this](const std::string&) { return m_probeResult; })
     {
         std::filesystem::remove(m_databasePath);
@@ -80,7 +79,6 @@ protected:
     }
 
     std::string m_databasePath;
-    JobRegistry m_jobRegistry;
     RuntimeDb m_runtimeDb;
     WorkerService m_workerService;
     WorkerProbeResult m_probeResult;
@@ -113,11 +111,6 @@ TEST_F(MasterControlV2RpcTest, DelayedOldRegisterCannotReplaceNewInstance)
     EXPECT_FALSE(staleResponse.success());
     EXPECT_TRUE(m_workerService.TouchWorker({"127.0.0.1:19001", "worker-instance-b"}));
     EXPECT_FALSE(m_workerService.TouchWorker({"127.0.0.1:19001", "worker-instance-a"}));
-
-    const WorkerRegisterResult legacyResult =
-        m_workerService.RegisterWorker("127.0.0.1:19001", "legacy-delayed-instance");
-    EXPECT_FALSE(legacyResult.accepted);
-    EXPECT_TRUE(m_workerService.TouchWorker({"127.0.0.1:19001", "worker-instance-b"}));
 }
 
 TEST_F(MasterControlV2RpcTest, ConcurrentRegistrationsSerializeProbeAndCommit)
@@ -255,8 +248,6 @@ TEST_F(MasterControlV2RpcTest, LegacySnapshotCannotOverwriteV2PluginSet)
     legacySnapshot.endpoint = "127.0.0.1:19001";
     legacySnapshot.workerInstanceId = "worker-instance-a";
     legacySnapshot.revision = 1;
-    legacySnapshot.maxTasks = 99;
-    legacySnapshot.supportedRouteKeys.push_back("model/99");
     ASSERT_TRUE(m_workerService.ApplySnapshot(legacySnapshot).IsAccepted());
 
     const auto plugins = m_workerService.ListReportedPlugins();

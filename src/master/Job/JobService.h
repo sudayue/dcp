@@ -26,7 +26,7 @@ namespace dcp {
 /** @brief 创建异步 Job 的结果 */
 struct RouteJobStartResult
 {
-    JobEventCode code = JobEventCode::kInternalError;
+    JobStartCode code = JobStartCode::kInternalError;
     std::string message;
     std::string jobId;
 };
@@ -66,13 +66,6 @@ public:
 
     /** @brief 返回当前 Job 投影数量 */
     std::size_t JobCount() const;
-
-    /** @brief 迁移窗口内校验并应用旧 Worker JobEvent */
-    JobEventApplyResult ApplyEvent(const WorkerJobEvent& event);
-
-    /** @brief 将绑定指定旧 Worker 会话的非终态 Job 标记失败 */
-    void FailJobsForWorker(const std::string& endpoint, const std::string& workerInstanceId,
-                           const std::string& errorMessage);
 
     /** @brief 幂等启动终态清理线程与有界 JobExecutor */
     bool Start();

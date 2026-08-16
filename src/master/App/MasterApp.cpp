@@ -32,11 +32,11 @@ void MasterApp::BuildLocked()
         WARNLOG("RuntimeDb 初始化失败，Master 将继续运行但无本机状态投影");
     }
     m_jobRegistry = std::make_unique<JobRegistry>(m_opts.masterConfig.jobRegistry);
-    m_workerService = std::make_unique<WorkerService>(m_opts.masterConfig.workerService, *m_jobRegistry, *m_runtimeDb);
+    m_workerService = std::make_unique<WorkerService>(m_opts.masterConfig.workerService, *m_runtimeDb);
     m_workerClient = std::make_unique<WorkerClient>(
         WorkerClientOptions{m_opts.masterConfig.channel.connectTimeoutMs, m_opts.masterConfig.channel.timeoutMs});
     m_probeClient = std::make_unique<WorkerProbeClient>(WorkerProbeClientOptions{
-        m_opts.masterConfig.channel.connectTimeoutMs, m_opts.masterConfig.channel.getTaskTimeoutMs});
+        m_opts.masterConfig.channel.connectTimeoutMs, m_opts.masterConfig.channel.probeTimeoutMs});
 
     auto* workerClient = m_workerClient.get();
     JobExecutionPort executionPort;
@@ -46,7 +46,7 @@ void MasterApp::BuildLocked()
     m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, std::move(executionPort),
                                                 m_opts.masterConfig.jobService);
     m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_jobService);
-    m_workerReportRpc = std::make_unique<WorkerReportRpc>(*m_workerService, *m_jobService);
+    m_workerReportRpc = std::make_unique<WorkerReportRpc>(*m_workerService);
     m_masterControlV2Rpc = std::make_unique<MasterControlV2Rpc>(
         *m_workerService, [this](const std::string& endpoint) { return m_probeClient->Probe(endpoint); });
 }

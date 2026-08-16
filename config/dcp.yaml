@@ -1,5 +1,5 @@
 # DCP 用户配置
-# 未列出的超时、重试、租约、队列、容量和数据库路径均使用代码内生产默认值。
+# 未列出的超时、重试、队列、容量和数据库路径均使用代码内生产默认值。
 # Master / Worker / Standalone 共用此文件，各进程只读取自己的配置段。
 
 master:
@@ -27,8 +27,7 @@ plugin:
   max_running: 0
   max_queued: 0
   worker_threads: 4
-  lease_ttl_ms: 30000
-  renew_interval_ms: 10000
+  heartbeat_interval_ms: 10000
 
 logging:
   level: "INFO"

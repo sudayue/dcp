@@ -4,7 +4,7 @@
 |---|---|
 | [common/](common/) | Proto、配置读取、日志、身份与协议校验等基础能力 |
 | [master/](master/) | HTTP、Job 编排、Worker 状态与南向 RPC |
-| [worker/](worker/) | Plugin 注册/租约、任务执行与 Master 会话 |
+| [worker/](worker/) | Plugin 注册/心跳、任务执行与 Master 会话 |
 | [plugins/](plugins/) | Plugin Runtime、内部合同、ModelHost 与 PluginHost |
 | [standalone/](standalone/) | 组合正式 `MasterApp` 与 `WorkerApp` 的单机入口 |
 

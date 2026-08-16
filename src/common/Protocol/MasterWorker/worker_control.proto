@@ -4,60 +4,21 @@ package dcp.v1;
 
 import "operation_status.proto";
 import "plugin_descriptor.proto";
-import "worker_execution.proto";
-import "google/protobuf/struct.proto";
 
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
 // Master 面向 Worker 的控制接口，与北向 HTTP 服务独立部署。
 service MasterWorkerControlService {
-    rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
-    rpc UnregisterWorker(UnregisterWorkerRequest) returns (UnregisterWorkerResponse);
     rpc ReportWorkerSnapshot(ReportWorkerSnapshotRequest) returns (ReportWorkerSnapshotResponse);
-    rpc ReportJobEvent(ReportJobEventRequest) returns (ReportJobEventResponse);
-}
-
-enum RegisterWorkerDisposition {
-    REGISTER_WORKER_DISPOSITION_UNSPECIFIED = 0;
-    REGISTER_WORKER_DISPOSITION_ACCEPTED = 1;
-    REGISTER_WORKER_DISPOSITION_ENDPOINT_OCCUPIED = 2;
-}
-
-message RegisterWorkerRequest {
-    string endpoint = 1;
-    reserved 2;
-    reserved "supported_algorithms";
-    string worker_instance_id = 3;
-    bool only_if_absent = 4;
-}
-
-message RegisterWorkerResponse {
-    int32 code = 1;
-    string message = 2;
-    string detected_endpoint = 3;
-    string master_epoch = 4;
-    RegisterWorkerDisposition disposition = 5;
-}
-
-message UnregisterWorkerRequest {
-    string endpoint = 1;
-    string worker_instance_id = 2;
-}
-
-message UnregisterWorkerResponse {
-    int32 code = 1;
-    string message = 2;
 }
 
 message ReportWorkerSnapshotRequest {
     string endpoint = 1;
     string worker_instance_id = 2;
     uint64 revision = 3;
-    reserved 4;
-    reserved "supported_route_keys";
-    uint32 active_tasks = 5;
-    uint32 max_tasks = 6;
+    reserved 4, 5, 6;
+    reserved "supported_route_keys", "active_tasks", "max_tasks";
     repeated PluginInstanceSnapshot plugins = 8;
 }
 
@@ -77,20 +38,4 @@ message ReportWorkerSnapshotResponse {
     OperationStatus status = 1;
     string master_epoch = 2;
     uint64 accepted_revision = 3;
-}
-
-message ReportJobEventRequest {
-    string endpoint = 1;
-    string worker_instance_id = 2;
-    string job_id = 3;
-    uint64 event_revision = 4;
-    JobState state = 5;
-    uint32 progress_percent = 6;
-    google.protobuf.Struct result = 7;
-    string error_message = 8;
-}
-
-message ReportJobEventResponse {
-    OperationStatus status = 1;
-    uint64 accepted_revision = 2;
 }

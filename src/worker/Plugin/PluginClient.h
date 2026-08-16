@@ -1,13 +1,12 @@
 /**
  * @file PluginClient.h
- * @brief Worker 到 Plugin 进程的唯一 RPC Client
+ * @brief Worker 到 Plugin v2 进程的 RPC Client
  */
 
 #ifndef DCP_WORKER_PLUGIN_PLUGIN_CLIENT_H
 #define DCP_WORKER_PLUGIN_PLUGIN_CLIENT_H
 
 #include <chrono>
-#include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -15,7 +14,7 @@
 
 #include <bthread/mutex.h>
 
-#include "Plugin/PluginTypes.h"
+#include "PluginTypes.h"
 
 namespace dcp {
 
@@ -23,15 +22,7 @@ struct PluginClientOptions
 {
     int connectTimeoutMs = 3000;
     int rpcTimeoutMs = 120000;
-    int maxRetry = 0;
-    std::chrono::milliseconds handshakeTimeout{3000};
-    std::chrono::milliseconds healthTimeout{1000};
-};
-
-struct HandshakeResult
-{
-    bool succeeded = false;
-    std::string errorMessage;
+    std::chrono::milliseconds probeTimeout{3000};
 };
 
 struct PluginProbeResult
@@ -56,30 +47,7 @@ struct PluginCalculationResult
     std::string errorMessage;
 };
 
-struct PluginStartResult
-{
-    bool rpcSucceeded = false;
-    std::string rpcErrorMessage;
-    std::string pluginErrorMessage;
-    bool accepted = false;
-};
-
-struct PluginQueryResult
-{
-    bool rpcSucceeded = false;
-    std::string rpcErrorMessage;
-    bool found = false;
-    std::string jobId;
-    worker::PluginKind kind = worker::PluginKind::kModel;
-    int state = 0;
-    std::uint32_t progressPercent = 0;
-    std::string resultJson;
-    std::string errorMessage;
-};
-
-/**
- * @brief 管理到 Plugin 进程的 brpc Channel 并执行 RPC 调用
- */
+/** @brief 管理到 Plugin v2 进程的 Channel、Probe 与单次 Calculate */
 class PluginClient
 {
 public:
@@ -89,19 +57,8 @@ public:
     PluginClient(const PluginClient&) = delete;
     PluginClient& operator=(const PluginClient&) = delete;
 
-    HandshakeResult Handshake(const worker::RegisterPluginCommand& command);
-
     PluginProbeResult Probe(const std::string& endpoint);
-
     PluginCalculationResult Calculate(const worker::PluginTarget& target, std::string_view payloadJson);
-
-    PluginStartResult Start(const worker::PluginTarget& target, std::string_view executionId,
-                            std::string_view payloadJson);
-
-    PluginQueryResult Query(const worker::PluginTarget& target, std::string_view executionId);
-
-    bool Healthy(const worker::RuntimeToken& target);
-
     bool RemoveChannel(std::string_view endpoint);
     void ClearChannels();
 

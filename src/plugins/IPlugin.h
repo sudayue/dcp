@@ -38,7 +38,7 @@ enum class CalcFuncSignature
  */
 struct PluginManifest
 {
-    /** 与 Handshake 返回的 plugin_version 一致 */
+    /** 与 Probe 返回的 runtime_version 一致 */
     std::string pluginVersion;
     /** 与 Worker、插件双方约定的协议版本号 */
     int protocolVersion = 0;
@@ -126,7 +126,7 @@ public:
      * @brief 返回插件元信息清单
      *
      * 框架通过此方法获取 version、algorithms 等信息，
-     * 用于算法索引和 Handshake 校验。
+     * 用于算法索引和 Probe 校验。
      */
     virtual const PluginManifest& GetManifest() const = 0;
 

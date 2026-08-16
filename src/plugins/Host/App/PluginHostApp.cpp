@@ -99,10 +99,6 @@ struct PluginHostApp::Impl
     bool StartServerLocked()
     {
         server = std::make_shared<brpc::Server>();
-        if (server->AddService(runtime.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-            ERRLOG("向 brpc Server 添加 Host 服务失败");
-            return false;
-        }
         if (server->AddService(runtimeV2.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
             ERRLOG("向 brpc Server 添加 Host v2 服务失败");
             return false;
@@ -160,8 +156,7 @@ struct PluginHostApp::Impl
         sessionOptions.workerEndpoint = config.workerEndpoint;
         sessionOptions.plugin = info.plugin;
         sessionOptions.pluginEndpoint = config.advertiseEndpoint;
-        sessionOptions.fallbackLeaseTtl = config.leaseTtl;
-        sessionOptions.renewIntervalOverride = config.renewInterval;
+        sessionOptions.heartbeatInterval = config.heartbeatInterval;
         registrationSession = std::make_unique<RegistrationSession>(std::move(sessionOptions));
         if (!registrationSession->Start()) {
             WARNLOG("初始注册失败，将在后台持续重试: route_key=%s", info.routeKey.c_str());

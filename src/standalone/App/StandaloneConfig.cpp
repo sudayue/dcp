@@ -13,13 +13,13 @@
 namespace dcp {
 void ValidateStandaloneOptions(const StandaloneApp::Options& options)
 {
-    const int workerPort = static_cast<int>(net::RequireFixed(
-        "standalone.worker_endpoint", options.workerEndpoint, false, true).port);
+    const int workerPort =
+        static_cast<int>(net::RequireFixed("standalone.worker_endpoint", options.workerEndpoint, false, true).port);
     if (options.port <= 0 || options.port > 65535 || options.workerControlPort <= 0 ||
         options.workerControlPort > 65535 || options.port == options.workerControlPort || workerPort <= 0 ||
         workerPort == options.port || workerPort == options.workerControlPort ||
         options.pluginRuntimeDatabasePath.empty() || options.workerMaxConcurrency <= 0 ||
-        options.pluginLeaseTtlMs <= 0 || options.healthProbeIntervalMs <= 0) {
+        options.pluginHeartbeatTimeoutMs <= 0) {
         throw std::runtime_error("Standalone 配置值无效");
     }
 }
@@ -35,8 +35,7 @@ StandaloneProcessConfig LoadStandaloneProcessConfig(const std::filesystem::path&
     reader.Fill("standalone.runtime_db.path", options.pluginRuntimeDatabasePath);
     reader.Fill("standalone.worker_max_concurrency", options.workerMaxConcurrency);
     reader.Fill("standalone.allowed_plugin_endpoint_hosts", options.allowedPluginEndpointHosts);
-    reader.Fill("standalone.plugin_lease_ttl_ms", options.pluginLeaseTtlMs);
-    reader.Fill("standalone.health_probe_interval_ms", options.healthProbeIntervalMs);
+    reader.Fill("standalone.plugin_heartbeat_timeout_ms", options.pluginHeartbeatTimeoutMs);
     config.logging = log::LoadLogConfig(reader);
     ValidateStandaloneOptions(options);
     return config;

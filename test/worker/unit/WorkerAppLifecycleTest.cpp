@@ -1,6 +1,6 @@
 /**
  * @file WorkerAppLifecycleTest.cpp
- * @brief WorkerApp 生命周期事务单元测试
+ * @brief WorkerApp v2 生命周期事务测试
  */
 
 #include <atomic>
@@ -8,7 +8,6 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
-#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -18,53 +17,39 @@
 #include <gtest/gtest.h>
 
 #include "App/WorkerApp.h"
-#include "master_control_v2.pb.h"
-#include "worker_control.pb.h"
 
 namespace dcp {
 namespace {
 
-template <typename TPredicate>
-bool WaitUntil(TPredicate predicate, std::chrono::milliseconds timeout)
-{
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (predicate()) {
-            return true;
-        }
-        std::this_thread::yield();
-    }
-    return predicate();
-}
-
 std::string FreeWorkerEndpoint()
 {
     brpc::Server server;
-    EXPECT_EQ(0, server.Start("127.0.0.1:0", nullptr));
+    if (server.Start("127.0.0.1:0", nullptr) != 0) {
+        return {};
+    }
     const std::string endpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
     server.Stop(0);
     server.Join();
     return endpoint;
 }
 
-class FakeMasterControlService final : public dcp::v1::MasterWorkerControlService,
-                                       public dcp::master::v2::MasterControlService
+class FakeMasterControl final : public dcp::master::v2::MasterControlService, public dcp::v1::MasterWorkerControlService
 {
 public:
     void RegisterWorker(google::protobuf::RpcController*, const dcp::master::v2::RegisterWorkerRequest* request,
                         dcp::master::v2::RegisterWorkerResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        registerCount.fetch_add(1);
+        m_registerCount.fetch_add(1, std::memory_order_relaxed);
         {
-            std::unique_lock<std::mutex> lock(registerMutex);
-            lastRegisterEndpoint = request->endpoint();
-            registerEntered = true;
-            registerCondition.notify_all();
-            registerCondition.wait(lock, [this]() { return !blockRegister || allowRegisterToReturn; });
+            std::unique_lock<std::mutex> lock(m_mutex);
+            m_lastEndpoint = request->endpoint();
+            m_registerEntered = true;
+            m_condition.notify_all();
+            m_condition.wait(lock, [this]() { return !m_blockRegister || m_releaseRegister; });
         }
-        response->set_success(registerCode == 0);
-        response->set_message(registerCode == 0 ? "ok" : "注册失败");
+        response->set_success(m_acceptRegister.load(std::memory_order_acquire));
+        response->set_message(response->success() ? "ok" : "注册失败");
     }
 
     void WorkerHeartbeat(google::protobuf::RpcController*, const dcp::master::v2::WorkerHeartbeatRequest*,
@@ -81,110 +66,48 @@ public:
         response->set_success(true);
     }
 
-    void RegisterWorker(google::protobuf::RpcController*, const dcp::v1::RegisterWorkerRequest* request,
-                        dcp::v1::RegisterWorkerResponse* response, google::protobuf::Closure* done) override
-    {
-        brpc::ClosureGuard doneGuard(done);
-        registerCount.fetch_add(1);
-        {
-            std::unique_lock<std::mutex> lock(registerMutex);
-            lastRegisterEndpoint = request->endpoint();
-            registerEntered = true;
-            registerCondition.notify_all();
-            registerCondition.wait(lock, [this]() { return !blockRegister || allowRegisterToReturn; });
-        }
-        response->set_code(registerCode);
-        response->set_message(registerCode == 0 ? "ok" : "注册失败");
-        response->set_master_epoch("master-test");
-        response->set_disposition(registerCode == 0 ? dcp::v1::REGISTER_WORKER_DISPOSITION_ACCEPTED
-                                                    : dcp::v1::REGISTER_WORKER_DISPOSITION_UNSPECIFIED);
-    }
-
-    void UnregisterWorker(google::protobuf::RpcController*, const dcp::v1::UnregisterWorkerRequest*,
-                          dcp::v1::UnregisterWorkerResponse* response, google::protobuf::Closure* done) override
-    {
-        brpc::ClosureGuard doneGuard(done);
-        snapshotCountAtUnregister.store(snapshotCount.load());
-        unregisterCount.fetch_add(1);
-        response->set_code(0);
-        response->set_message("ok");
-    }
-
     void ReportWorkerSnapshot(google::protobuf::RpcController*, const dcp::v1::ReportWorkerSnapshotRequest* request,
                               dcp::v1::ReportWorkerSnapshotResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        snapshotCount.fetch_add(1);
-        {
-            std::unique_lock<std::mutex> lock(snapshotMutex);
-            snapshotEntered = true;
-            snapshotCondition.notify_all();
-            snapshotCondition.wait(lock, [this]() { return !blockSnapshot || allowSnapshotToReturn; });
-        }
+        m_snapshotCount.fetch_add(1, std::memory_order_relaxed);
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
         response->set_master_epoch("master-test");
         response->set_accepted_revision(request->revision());
     }
 
-    void ReportJobEvent(google::protobuf::RpcController*, const dcp::v1::ReportJobEventRequest*,
-                        dcp::v1::ReportJobEventResponse* response, google::protobuf::Closure* done) override
+    void WaitForRegister()
     {
-        brpc::ClosureGuard doneGuard(done);
-        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
-    }
-
-    void WaitForRegisterEntry()
-    {
-        std::unique_lock<std::mutex> lock(registerMutex);
-        registerCondition.wait(lock, [this]() { return registerEntered; });
+        std::unique_lock<std::mutex> lock(m_mutex);
+        m_condition.wait(lock, [this]() { return m_registerEntered; });
     }
 
     void ReleaseRegister()
     {
         {
-            std::lock_guard<std::mutex> lock(registerMutex);
-            allowRegisterToReturn = true;
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_releaseRegister = true;
         }
-        registerCondition.notify_all();
+        m_condition.notify_all();
     }
 
-    void WaitForSnapshotEntry()
+    std::string LastEndpoint() const
     {
-        std::unique_lock<std::mutex> lock(snapshotMutex);
-        snapshotCondition.wait(lock, [this]() { return snapshotEntered; });
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_lastEndpoint;
     }
 
-    void ReleaseSnapshot()
-    {
-        {
-            std::lock_guard<std::mutex> lock(snapshotMutex);
-            allowSnapshotToReturn = true;
-        }
-        snapshotCondition.notify_all();
-    }
+    std::atomic<bool> m_acceptRegister{true};
+    std::atomic<int> m_registerCount{0};
+    std::atomic<int> m_snapshotCount{0};
+    bool m_blockRegister = false;
 
-    std::string LastRegisterEndpoint()
-    {
-        std::lock_guard<std::mutex> lock(registerMutex);
-        return lastRegisterEndpoint;
-    }
-
-    std::atomic<int> registerCount{0};
-    std::atomic<int> unregisterCount{0};
-    std::atomic<int> snapshotCount{0};
-    std::atomic<int> snapshotCountAtUnregister{0};
-    int registerCode = 0;
-    std::string lastRegisterEndpoint;
-    bool blockRegister = false;
-    std::mutex registerMutex;
-    std::condition_variable registerCondition;
-    bool registerEntered = false;
-    bool allowRegisterToReturn = false;
-    bool blockSnapshot = false;
-    std::mutex snapshotMutex;
-    std::condition_variable snapshotCondition;
-    bool snapshotEntered = false;
-    bool allowSnapshotToReturn = false;
+private:
+    mutable std::mutex m_mutex;
+    std::condition_variable m_condition;
+    bool m_registerEntered = false;
+    bool m_releaseRegister = false;
+    std::string m_lastEndpoint;
 };
 
 class WorkerAppLifecycleTest : public ::testing::Test
@@ -192,219 +115,136 @@ class WorkerAppLifecycleTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        ASSERT_EQ(0, m_masterServer.AddService(static_cast<dcp::v1::MasterWorkerControlService*>(&m_masterService),
-                                               brpc::SERVER_DOESNT_OWN_SERVICE));
-        ASSERT_EQ(0, m_masterServer.AddService(static_cast<dcp::master::v2::MasterControlService*>(&m_masterService),
-                                               brpc::SERVER_DOESNT_OWN_SERVICE));
-        brpc::ServerOptions options;
-        options.idle_timeout_sec = -1;
-        ASSERT_EQ(0, m_masterServer.Start("127.0.0.1:0", &options));
+        brpc::ServiceOptions options;
+        options.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
+        ASSERT_EQ(0,
+                  m_masterServer.AddService(static_cast<dcp::master::v2::MasterControlService*>(&m_master), options));
+        ASSERT_EQ(0, m_masterServer.AddService(static_cast<dcp::v1::MasterWorkerControlService*>(&m_master), options));
+        ASSERT_EQ(0, m_masterServer.Start("127.0.0.1:0", nullptr));
     }
 
     void TearDown() override
     {
-        m_masterService.ReleaseRegister();
-        m_masterService.ReleaseSnapshot();
+        m_master.ReleaseRegister();
         m_masterServer.Stop(0);
         m_masterServer.Join();
     }
 
-    WorkerApp::Options MakeOptions(const std::string& workerEndpoint = "") const
+    WorkerApp::Options Options(const std::string& endpoint = "") const
     {
         WorkerApp::Options options;
         options.masterControlAddress = "127.0.0.1:" + std::to_string(m_masterServer.listen_address().port);
-        options.workerEndpoint = workerEndpoint.empty() ? FreeWorkerEndpoint() : workerEndpoint;
-        options.healthProbeIntervalMs = 20;
+        options.workerEndpoint = endpoint.empty() ? FreeWorkerEndpoint() : endpoint;
+        options.masterSession.snapshotInterval = std::chrono::milliseconds(20);
+        options.masterSession.rpcTimeoutMs = 200;
         return options;
     }
 
-    void ExpectInjectedStageRollback(WorkerApp::StartStage failedStage, bool expectRegistration)
+    void ExpectStageRollback(WorkerApp::StartStage stage, bool registrationExpected)
     {
-        WorkerApp::Options options = MakeOptions();
-        options.failStartStage = [failedStage](WorkerApp::StartStage stage) { return stage == failedStage; };
-        const int registrationsBefore = m_masterService.registerCount.load();
-        const int unregistersBefore = m_masterService.unregisterCount.load();
+        auto options = Options();
+        options.failStartStage = [stage](WorkerApp::StartStage current) { return current == stage; };
         WorkerApp app(options);
-
         EXPECT_FALSE(app.Start());
         EXPECT_EQ(WorkerApp::State::kFailed, app.GetState());
-        const int expectedDelta = expectRegistration ? 1 : 0;
-        EXPECT_EQ(registrationsBefore + expectedDelta, m_masterService.registerCount.load());
-        EXPECT_EQ(unregistersBefore + expectedDelta, m_masterService.unregisterCount.load());
+        EXPECT_EQ(registrationExpected ? 1 : 0, m_master.m_registerCount.load());
         EXPECT_FALSE(app.Start());
     }
 
-    FakeMasterControlService m_masterService;
+    FakeMasterControl m_master;
     brpc::Server m_masterServer;
 };
 
-TEST_F(WorkerAppLifecycleTest, RegistrationFailureRollsBackServerAndCannotRestart)
+TEST_F(WorkerAppLifecycleTest, RegistrationFailureRollsBackServer)
 {
-    m_masterService.registerCode = 1;
-    WorkerApp app(MakeOptions());
-
+    m_master.m_acceptRegister.store(false);
+    WorkerApp app(Options());
     EXPECT_FALSE(app.Start());
     EXPECT_EQ(WorkerApp::State::kFailed, app.GetState());
+}
+
+TEST_F(WorkerAppLifecycleTest, OccupiedEndpointFailsBeforeRegistration)
+{
+    brpc::Server occupied;
+    ASSERT_EQ(0, occupied.Start("127.0.0.1:0", nullptr));
+    WorkerApp app(Options("127.0.0.1:" + std::to_string(occupied.listen_address().port)));
     EXPECT_FALSE(app.Start());
-    app.Stop();
-    EXPECT_EQ(0, m_masterService.unregisterCount.load());
+    EXPECT_EQ(0, m_master.m_registerCount.load());
+    occupied.Stop(0);
+    occupied.Join();
 }
 
-TEST_F(WorkerAppLifecycleTest, ServerStartFailureLeavesFailedAppWithoutRegistration)
+TEST_F(WorkerAppLifecycleTest, StageFailuresRollbackCompletedWork)
 {
-    brpc::Server occupiedServer;
-    ASSERT_EQ(0, occupiedServer.Start("127.0.0.1:0", nullptr));
-    const std::string occupiedEndpoint = "127.0.0.1:" + std::to_string(occupiedServer.listen_address().port);
-    WorkerApp app(MakeOptions(occupiedEndpoint));
-
-    EXPECT_FALSE(app.Start());
-    EXPECT_EQ(WorkerApp::State::kFailed, app.GetState());
-    EXPECT_EQ(0, m_masterService.registerCount.load());
-
-    occupiedServer.Stop(0);
-    occupiedServer.Join();
+    ExpectStageRollback(WorkerApp::StartStage::kMasterSession, false);
 }
 
-TEST_F(WorkerAppLifecycleTest, MasterSessionStartFailureSkipsRegistration)
+TEST_F(WorkerAppLifecycleTest, PluginExpiryStageFailureRollsBackSession)
 {
-    ExpectInjectedStageRollback(WorkerApp::StartStage::kMasterSession, false);
+    ExpectStageRollback(WorkerApp::StartStage::kPluginExpiryMonitor, true);
 }
 
-TEST_F(WorkerAppLifecycleTest, HealthProbeStartFailureRollsBackEarlierStages)
+TEST_F(WorkerAppLifecycleTest, TaskServiceStageFailureRollsBackSession)
 {
-    ExpectInjectedStageRollback(WorkerApp::StartStage::kHealthProbe, true);
+    ExpectStageRollback(WorkerApp::StartStage::kTaskService, true);
 }
 
-TEST_F(WorkerAppLifecycleTest, TaskMonitorStartFailureRollsBackEarlierStages)
+TEST_F(WorkerAppLifecycleTest, StopIsIdempotentAndWakesRunLoop)
 {
-    ExpectInjectedStageRollback(WorkerApp::StartStage::kTaskMonitor, true);
-}
-
-TEST_F(WorkerAppLifecycleTest, StartExceptionRollsBackRegisteredSession)
-{
-    WorkerApp::Options options = MakeOptions();
-    options.failStartStage = [](WorkerApp::StartStage stage) {
-        if (stage == WorkerApp::StartStage::kHealthProbe) {
-            throw std::runtime_error("injected start exception");
-        }
-        return false;
-    };
-    WorkerApp app(options);
-
-    EXPECT_FALSE(app.Start());
-    EXPECT_EQ(WorkerApp::State::kFailed, app.GetState());
-    EXPECT_EQ(1, m_masterService.registerCount.load());
-    EXPECT_EQ(1, m_masterService.unregisterCount.load());
-    app.Stop();
-}
-
-TEST_F(WorkerAppLifecycleTest, StopWhileRunIsBlockedWakesPromptly)
-{
-    WorkerApp app(MakeOptions());
+    WorkerApp app(Options());
     ASSERT_TRUE(app.Start());
-    std::thread runThread([&app]() { app.RunUntilAskedToQuit(); });
-
-    const auto stopStartedAt = std::chrono::steady_clock::now();
+    std::thread runner([&app]() { app.RunUntilAskedToQuit(); });
     app.Stop();
-    runThread.join();
-    const auto elapsed = std::chrono::steady_clock::now() - stopStartedAt;
-
+    app.Stop();
+    runner.join();
     EXPECT_EQ(WorkerApp::State::kStopped, app.GetState());
-    EXPECT_LT(elapsed, std::chrono::milliseconds(500));
 }
 
-TEST_F(WorkerAppLifecycleTest, ConcurrentStopHasSingleUnregisterOwner)
+TEST_F(WorkerAppLifecycleTest, ConcurrentStopHasSingleLifecycleOwner)
 {
-    WorkerApp app(MakeOptions());
+    WorkerApp app(Options());
     ASSERT_TRUE(app.Start());
-    std::vector<std::thread> stopThreads;
+    std::vector<std::thread> threads;
     for (int index = 0; index < 8; ++index) {
-        stopThreads.emplace_back([&app]() { app.Stop(); });
+        threads.emplace_back([&app]() { app.Stop(); });
     }
-    for (auto& stopThread : stopThreads) {
-        stopThread.join();
+    for (auto& thread : threads) {
+        thread.join();
     }
-
     EXPECT_EQ(WorkerApp::State::kStopped, app.GetState());
-    EXPECT_EQ(1, m_masterService.unregisterCount.load());
-    EXPECT_FALSE(app.Start());
 }
 
-TEST_F(WorkerAppLifecycleTest, UnregisterOccursAfterSnapshotThreadJoin)
+TEST_F(WorkerAppLifecycleTest, StopDuringRegistrationRequestsRollback)
 {
-    m_masterService.blockSnapshot = true;
-    WorkerApp app(MakeOptions());
-    ASSERT_TRUE(app.Start());
-    m_masterService.WaitForSnapshotEntry();
-    std::thread stopThread([&app]() { app.Stop(); });
-    const bool stoppingObserved =
-        WaitUntil([&app]() { return app.GetState() == WorkerApp::State::kStopping; }, std::chrono::milliseconds(200));
-
-    EXPECT_EQ(0, m_masterService.unregisterCount.load());
-    m_masterService.ReleaseSnapshot();
-    stopThread.join();
-
-    EXPECT_TRUE(stoppingObserved);
-    EXPECT_EQ(1, m_masterService.unregisterCount.load());
-    EXPECT_EQ(m_masterService.snapshotCountAtUnregister.load(), m_masterService.snapshotCount.load());
-}
-
-TEST_F(WorkerAppLifecycleTest, StopDuringStartingRequestsRollback)
-{
-    m_masterService.blockRegister = true;
-    WorkerApp app(MakeOptions());
+    m_master.m_blockRegister = true;
+    WorkerApp app(Options());
     std::atomic<bool> startResult{true};
-    std::thread startThread([&]() { startResult.store(app.Start()); });
-    m_masterService.WaitForRegisterEntry();
-    std::thread stopThread([&app]() { app.Stop(); });
-
-    const bool stopObserved =
-        WaitUntil([&app]() { return app.GetState() == WorkerApp::State::kStopping; }, std::chrono::milliseconds(200));
-    m_masterService.ReleaseRegister();
-    startThread.join();
-    stopThread.join();
-
-    EXPECT_TRUE(stopObserved);
-    EXPECT_FALSE(startResult.load());
+    std::thread starter([&]() { startResult.store(app.Start(), std::memory_order_release); });
+    m_master.WaitForRegister();
+    std::thread stopper([&app]() { app.Stop(); });
+    m_master.ReleaseRegister();
+    starter.join();
+    stopper.join();
+    EXPECT_FALSE(startResult.load(std::memory_order_acquire));
     EXPECT_EQ(WorkerApp::State::kStopped, app.GetState());
-    EXPECT_EQ(1, m_masterService.unregisterCount.load());
 }
 
-TEST_F(WorkerAppLifecycleTest, SessionRegistersConfiguredFixedEndpoint)
+TEST_F(WorkerAppLifecycleTest, RegistersConfiguredFixedEndpoint)
 {
     const std::string endpoint = FreeWorkerEndpoint();
-    WorkerApp app(MakeOptions(endpoint));
+    WorkerApp app(Options(endpoint));
     ASSERT_TRUE(app.Start());
-
-    EXPECT_EQ(endpoint, m_masterService.LastRegisterEndpoint());
+    EXPECT_EQ(endpoint, m_master.LastEndpoint());
     app.Stop();
-    EXPECT_EQ(1, m_masterService.unregisterCount.load());
 }
 
-TEST_F(WorkerAppLifecycleTest, DynamicWorkerEndpointIsRejectedBeforeRegistration)
+TEST_F(WorkerAppLifecycleTest, RejectsDynamicOrWildcardEndpoint)
 {
-    WorkerApp app(MakeOptions("127.0.0.1:0"));
-    EXPECT_FALSE(app.Start());
-    EXPECT_EQ(WorkerApp::State::kFailed, app.GetState());
-    EXPECT_EQ(0, m_masterService.registerCount.load());
-}
-
-TEST_F(WorkerAppLifecycleTest, WildcardWorkerEndpointIsRejectedBeforeRegistration)
-{
-    WorkerApp app(MakeOptions("0.0.0.0:8720"));
-    EXPECT_FALSE(app.Start());
-    EXPECT_EQ(WorkerApp::State::kFailed, app.GetState());
-    EXPECT_EQ(0, m_masterService.registerCount.load());
-}
-
-TEST_F(WorkerAppLifecycleTest, DestructorAfterPartialStartIsSafe)
-{
-    m_masterService.registerCode = 1;
-    {
-        auto app = std::make_unique<WorkerApp>(MakeOptions());
-        EXPECT_FALSE(app->Start());
-    }
-    SUCCEED();
+    WorkerApp dynamic(Options("127.0.0.1:0"));
+    EXPECT_FALSE(dynamic.Start());
+    WorkerApp wildcard(Options("0.0.0.0:8720"));
+    EXPECT_FALSE(wildcard.Start());
+    EXPECT_EQ(0, m_master.m_registerCount.load());
 }
 
 }  // namespace

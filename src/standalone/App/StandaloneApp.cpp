@@ -78,8 +78,7 @@ bool StandaloneApp::Start()
         workerOptions.workerEndpoint = m_options.workerEndpoint;
         workerOptions.maxConcurrency = m_options.workerMaxConcurrency;
         workerOptions.allowedPluginEndpointHosts = m_options.allowedPluginEndpointHosts;
-        workerOptions.pluginLeaseTtlMs = m_options.pluginLeaseTtlMs;
-        workerOptions.healthProbeIntervalMs = m_options.healthProbeIntervalMs;
+        workerOptions.pluginHeartbeatTimeoutMs = m_options.pluginHeartbeatTimeoutMs;
         m_worker = std::make_unique<WorkerApp>(workerOptions);
         if (!m_worker->Start()) {
             ERRLOG("Standalone Worker 启动失败，回滚 Master");

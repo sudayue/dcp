@@ -19,6 +19,7 @@
 #include "Log/Log.h"
 #include "Protocol/PluginDescriptorValidation.h"
 #include "Protocol/ProtocolValidation.h"
+#include "plugins/PluginConstants.h"
 
 namespace dcp {
 
@@ -176,10 +177,7 @@ bool IsPluginEndpointAllowed(const std::string& endpoint, const std::vector<std:
     return false;
 }
 
-PluginRegistrationRpc::PluginRegistrationRpc(PluginService& pluginService, std::int64_t leaseTtlMs)
-    : m_pluginService(pluginService), m_leaseTtlMs(leaseTtlMs)
-{
-}
+PluginRegistrationRpc::PluginRegistrationRpc(PluginService& pluginService) : m_pluginService(pluginService) {}
 
 void PluginRegistrationRpc::SetAllowedEndpointHosts(std::vector<std::string> allowedHosts)
 {
@@ -224,57 +222,14 @@ void PluginRegistrationRpc::RegisterPlugin(google::protobuf::RpcController* cont
         return;
     }
 
-    RegisterResult result = m_pluginService.Register(*command);
+    RegisterResult result = m_pluginService.EnrichLegacyMetadata(*command);
     if (result.IsSuccess()) {
         WriteStatus(dcp::v1::OPERATION_CODE_OK, result.message, response->mutable_status());
-        response->set_lease_ttl_ms(static_cast<uint32_t>(m_leaseTtlMs));
         return;
     }
     const auto code = result.status == RegisterStatus::kConflict ? dcp::v1::OPERATION_CODE_ALREADY_EXISTS
                                                                  : dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
     WriteStatus(code, result.message, response->mutable_status());
-}
-
-void PluginRegistrationRpc::RenewLease(google::protobuf::RpcController* controller,
-                                       const dcp::worker::v1::RenewLeaseRequest* request,
-                                       dcp::worker::v1::RenewLeaseResponse* response, google::protobuf::Closure* done)
-{
-    brpc::ClosureGuard doneGuard(done);
-    (void)controller;
-
-    if (request->instance_id().empty() || !IsValidUuid(request->instance_id())) {
-        WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "instance_id 必须是有效 UUID",
-                    response->mutable_status());
-        return;
-    }
-    const bool renewed = m_pluginService.Renew(request->instance_id());
-    if (renewed) {
-        WriteStatus(dcp::v1::OPERATION_CODE_OK, "续租成功", response->mutable_status());
-        response->set_lease_ttl_ms(static_cast<uint32_t>(m_leaseTtlMs));
-    } else {
-        WriteStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "实例不存在或租约已过期", response->mutable_status());
-    }
-}
-
-void PluginRegistrationRpc::UnregisterPlugin(google::protobuf::RpcController* controller,
-                                             const dcp::worker::v1::UnregisterPluginRequest* request,
-                                             dcp::worker::v1::UnregisterPluginResponse* response,
-                                             google::protobuf::Closure* done)
-{
-    brpc::ClosureGuard doneGuard(done);
-    (void)controller;
-
-    if (request->instance_id().empty() || !IsValidUuid(request->instance_id())) {
-        WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "instance_id 必须是有效 UUID",
-                    response->mutable_status());
-        return;
-    }
-    const bool unregistered = m_pluginService.Unregister(request->instance_id());
-    if (unregistered) {
-        WriteStatus(dcp::v1::OPERATION_CODE_OK, "注销成功", response->mutable_status());
-    } else {
-        WriteStatus(dcp::v1::OPERATION_CODE_NOT_FOUND, "实例不存在", response->mutable_status());
-    }
 }
 
 bool PluginRegistrationRpc::IsEndpointAllowed(const std::string& endpoint) const

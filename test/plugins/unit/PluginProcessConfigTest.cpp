@@ -43,8 +43,7 @@ TEST_F(PluginProcessConfigTest, LoadsSharedModelAndHostFields)
   max_running: 6
   max_queued: 12
   worker_threads: 8
-  lease_ttl_ms: 45000
-  renew_interval_ms: 12000
+  heartbeat_interval_ms: 12000
 logging:
   level: DEBUG
 )");
@@ -59,8 +58,7 @@ logging:
     EXPECT_EQ(6U, config.maxRunning);
     EXPECT_EQ(12U, config.maxQueued);
     EXPECT_EQ(8U, config.workerThreads);
-    EXPECT_EQ(std::chrono::milliseconds(45000), config.leaseTtl);
-    EXPECT_EQ(std::chrono::milliseconds(12000), config.renewInterval);
+    EXPECT_EQ(std::chrono::milliseconds(12000), config.heartbeatInterval);
     EXPECT_EQ("DEBUG", config.logging.level);
     EXPECT_NO_THROW(ValidatePluginProcessConfig(config));
 }
@@ -128,9 +126,9 @@ TEST_F(PluginProcessConfigTest, RejectsWorkerThreadCountOutsideBrpcRange)
     EXPECT_THROW(ValidatePluginProcessConfig(config), std::runtime_error);
 }
 
-TEST_F(PluginProcessConfigTest, RejectsInvalidLeaseAndYamlType)
+TEST_F(PluginProcessConfigTest, RejectsInvalidHeartbeatAndYamlType)
 {
-    Write("plugin:\n  lease_ttl_ms: 1000\n  renew_interval_ms: 1000\n");
+    Write("plugin:\n  heartbeat_interval_ms: 0\n");
     EXPECT_THROW(LoadPluginProcessConfig(m_path), std::runtime_error);
 
     Write("plugin:\n  worker_threads: invalid\n");

@@ -123,7 +123,7 @@ public:
         : m_directory(directory),
           m_client(MakeClientOptions()),
           m_service(MakeServiceOptions(), *m_directory, m_client),
-          m_registrationRpc(m_service, 90),
+          m_registrationRpc(m_service),
           m_registrationV2Rpc(m_service, [this](const std::string& endpoint) { return m_client.Probe(endpoint); })
     {
     }
@@ -181,31 +181,32 @@ public:
     /**
      * @brief 显式注销指定实例（in-process 确定性清理）
      *
-     * 停止子进程后直接调用，避免依赖子进程 graceful 注销 RPC 与租约过期的时序竞态。
+     * 停止子进程后直接调用，避免依赖心跳超时的时序竞态。
      * @return 注销成功或实例已不存在时返回 true
      */
-    bool Unregister(const std::string& instanceId)
+    bool RemoveRuntime(const std::string& instanceId)
     {
-        dcp::worker::v1::UnregisterPluginRequest request;
-        request.set_instance_id(instanceId);
-        dcp::worker::v1::UnregisterPluginResponse response;
-        m_registrationRpc.UnregisterPlugin(nullptr, &request, &response, nullptr);
-        return response.status().code() == dcp::v1::OPERATION_CODE_OK ||
-               response.status().code() == dcp::v1::OPERATION_CODE_NOT_FOUND;
+        const auto instance = m_directory->Find(instanceId);
+        if (!instance.has_value()) {
+            return true;
+        }
+        return m_service
+            .Evict({instance->rpcEndpoint, instance->instanceId}, worker::PluginRemovalReason::kWorkerStopping)
+            .has_value();
     }
 
 private:
     static PluginClientOptions MakeClientOptions()
     {
         PluginClientOptions options;
-        options.handshakeTimeout = std::chrono::milliseconds(100);
+        options.probeTimeout = std::chrono::milliseconds(100);
         return options;
     }
 
     static PluginServiceOptions MakeServiceOptions()
     {
         PluginServiceOptions options;
-        options.probeInterval = std::chrono::milliseconds(60000);
+        options.expirySweepInterval = std::chrono::milliseconds(60000);
         return options;
     }
 
@@ -256,6 +257,10 @@ protected:
         std::filesystem::copy_file(DCP_TEST_ALGO_SO_PATH, m_modelDirectory / "lib" / "libtest_algo.so");
         WriteModelInfo();
         CreatePluginDatabase();
+        m_configPath = m_temporaryDirectory / "dcp.yaml";
+        std::ofstream configFile(m_configPath);
+        ASSERT_TRUE(configFile.is_open());
+        configFile << "plugin:\n  heartbeat_interval_ms: 30\n";
     }
 
     /** @brief 删除测试临时目录。 */
@@ -307,12 +312,13 @@ protected:
     std::filesystem::path m_temporaryDirectory;
     std::filesystem::path m_modelDirectory;
     std::filesystem::path m_databasePath;
+    std::filesystem::path m_configPath;
 };
 
 TEST_F(ModelHostWorkerRegistrationTest, StartKnownModelRegistersThroughWorker)
 {
     PluginDirectoryOptions directoryOptions;
-    directoryOptions.defaultLeaseTtl = std::chrono::milliseconds(100);
+    directoryOptions.heartbeatTimeout = std::chrono::milliseconds(100);
     PluginDirectory runtimeDirectory(std::move(directoryOptions));
     WorkerRegistrationServer workerServer(&runtimeDirectory);
     ASSERT_TRUE(workerServer.Start());
@@ -321,10 +327,10 @@ TEST_F(ModelHostWorkerRegistrationTest, StartKnownModelRegistersThroughWorker)
     ASSERT_GT(modelHostPort, 0);
     const std::string modelHostEndpoint = "127.0.0.1:" + std::to_string(modelHostPort);
     ScopedChildProcess modelHostProcess;
-    ASSERT_TRUE(
-        modelHostProcess.Start({DCP_MODEL_HOST_PATH, "--model_dir=" + m_modelDirectory.string(),
-                                "--plugin_db=" + m_databasePath.string(), "--rpc=" + modelHostEndpoint,
-                                "--advertise=" + modelHostEndpoint, "--register_to=" + workerServer.Endpoint()}));
+    ASSERT_TRUE(modelHostProcess.Start({DCP_MODEL_HOST_PATH, "--model_dir=" + m_modelDirectory.string(),
+                                        "--plugin_db=" + m_databasePath.string(), "--rpc=" + modelHostEndpoint,
+                                        "--advertise=" + modelHostEndpoint, "--register_to=" + workerServer.Endpoint(),
+                                        "--config=" + m_configPath.string()}));
 
     ASSERT_TRUE(WaitUntil(
         [&runtimeDirectory]() {
@@ -354,8 +360,8 @@ TEST_F(ModelHostWorkerRegistrationTest, StartKnownModelRegistersThroughWorker)
     EXPECT_EQ(runtimeDirectory.Count(), 1U);
 
     modelHostProcess.Stop();
-    // 停进程后显式注销，确定性清空 directory，避免依赖 graceful 注销 RPC 与 5s 租约过期的时序竞态
-    EXPECT_TRUE(workerServer.Unregister(instance->instanceId));
+    // 停进程后显式淘汰，确定性清空 directory，避免依赖心跳超时的时序竞态
+    EXPECT_TRUE(workerServer.RemoveRuntime(instance->instanceId));
     EXPECT_EQ(0U, runtimeDirectory.Count());
 }
 

@@ -118,20 +118,16 @@ int ErrorCodeToHttpStatus(int code)
     }
 }
 
-ErrorCode JobEventCodeToErrorCode(JobEventCode code)
+ErrorCode JobStartCodeToErrorCode(JobStartCode code)
 {
     switch (code) {
-        case JobEventCode::kOk:
+        case JobStartCode::kOk:
             return ErrorCode::kOk;
-        case JobEventCode::kInvalidArgument:
+        case JobStartCode::kInvalidArgument:
             return ErrorCode::kInvalidArgument;
-        case JobEventCode::kNotFound:
-            return ErrorCode::kNotFound;
-        case JobEventCode::kAlreadyExists:
-            return ErrorCode::kConflict;
-        case JobEventCode::kUnavailable:
+        case JobStartCode::kUnavailable:
             return ErrorCode::kUnavailable;
-        case JobEventCode::kInternalError:
+        case JobStartCode::kInternalError:
         default:
             return ErrorCode::kInternal;
     }
@@ -178,10 +174,10 @@ void WriteOperationStatus(TResponse* response, brpc::Controller* controller, dcp
 }
 
 template <typename TResponse>
-void WriteJobEventStatus(TResponse* response, brpc::Controller* controller, JobEventCode code,
+void WriteJobStartStatus(TResponse* response, brpc::Controller* controller, JobStartCode code,
                          const std::string& message)
 {
-    const ErrorCode errorCode = JobEventCodeToErrorCode(code);
+    const ErrorCode errorCode = JobStartCodeToErrorCode(code);
     response->set_code(static_cast<int>(errorCode));
     response->set_message(message);
     SetHttpStatus(controller, response->code());
@@ -439,9 +435,9 @@ void HttpGateway::SubmitJob(google::protobuf::RpcController* controller, const d
     }
 
     const RouteJobStartResult result = m_jobService.StartJob(routeKey, payloadJson);
-    WriteJobEventStatus(response, brpcController, result.code, result.message);
+    WriteJobStartStatus(response, brpcController, result.code, result.message);
     response->set_job_id(result.jobId);
-    response->set_status(result.code == JobEventCode::kOk ? "PENDING" : "FAILED");
+    response->set_status(result.code == JobStartCode::kOk ? "PENDING" : "FAILED");
     WriteHttpProtoJsonResponse(brpcController, *response);
 }
 

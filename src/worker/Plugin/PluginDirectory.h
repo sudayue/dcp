@@ -53,7 +53,7 @@ struct RegisterResult
 
 struct PluginDirectoryOptions
 {
-    std::chrono::milliseconds defaultLeaseTtl{30000};
+    std::chrono::milliseconds heartbeatTimeout{30000};
     std::function<worker::TimePoint()> clockNow;
 };
 
@@ -66,25 +66,18 @@ public:
     explicit PluginDirectory(PluginDirectoryOptions options = {});
 
     RegisterResult ReplaceVerified(const worker::RegisterPluginCommand& command);
-    RegisterResult Register(const worker::RegisterPluginCommand& command);
+    RegisterResult EnrichLegacyMetadata(const worker::RegisterPluginCommand& command);
     bool Touch(const worker::RuntimeToken& expected);
-    bool Renew(std::string_view instanceId);
-    std::optional<worker::PluginRemoved> Unregister(std::string_view instanceId, worker::PluginRemovalReason reason);
 
     std::optional<worker::PluginRemoved> Remove(const worker::RuntimeToken& expected,
                                                 worker::PluginRemovalReason reason);
     std::optional<worker::PluginRemoved> Evict(const worker::RuntimeToken& expected,
                                                worker::PluginRemovalReason reason);
 
-    bool RecordHealthSuccess(const worker::RuntimeToken& expected);
-    std::optional<worker::PluginRemoved> RecordHealthFailure(const worker::RuntimeToken& expected,
-                                                             std::uint32_t threshold);
-
     std::optional<worker::PluginTarget> Select(std::string_view routeKey);
     std::optional<worker::PluginInstance> SelectInstance(std::string_view routeKey);
     std::optional<worker::PluginInstance> Find(std::string_view instanceId) const;
 
-    std::vector<worker::RuntimeToken> HealthTargets() const;
     std::vector<worker::PluginRemoved> Expire();
     std::vector<worker::PluginRemoved> Expire(worker::TimePoint now);
     worker::PluginProjection Capture() const;

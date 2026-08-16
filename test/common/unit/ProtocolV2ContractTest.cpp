@@ -11,10 +11,8 @@
 #include "master_control_v2.pb.h"
 #include "plugin_registration.pb.h"
 #include "plugin_registration_v2.pb.h"
-#include "plugin_runtime.pb.h"
 #include "plugin_runtime_v2.pb.h"
 #include "worker_control.pb.h"
-#include "worker_execution.pb.h"
 #include "worker_execution_v2.pb.h"
 
 namespace {
@@ -113,33 +111,24 @@ TEST(ProtocolV2Contract, ServiceDescriptorsExposeOnlyFrozenMethods)
     EXPECT_EQ(pluginService->method(1)->name(), "Calculate");
 }
 
-TEST(ProtocolV2Contract, LegacyAndV2GeneratedCodeCoexist)
+TEST(ProtocolV2Contract, V2ExecutionAndTemporaryRegistrationCompatibilityCoexist)
 {
-    dcp::v1::RegisterWorkerRequest legacyWorker;
     dcp::master::v2::RegisterWorkerRequest v2Worker;
     dcp::worker::v1::RegisterPluginRequest legacyPlugin;
     dcp::worker::v2::RegisterPluginRequest v2Plugin;
-    dcp::plugin::v1::CalculateExecutionRequest legacyCalculate;
     dcp::plugin::v2::PluginCalculateRequest v2Calculate;
-    dcp::v1::CalculateTaskRequest legacyWorkerCalculate;
     dcp::worker::v2::WorkerCalculateRequest v2WorkerCalculate;
 
-    legacyWorker.set_endpoint("legacy-worker");
     v2Worker.set_endpoint("v2-worker");
     legacyPlugin.set_rpc_endpoint("legacy-plugin");
     v2Plugin.set_endpoint("v2-plugin");
-    legacyCalculate.set_payload_json("legacy-data");
     v2Calculate.set_data("v2-data");
-    legacyWorkerCalculate.set_payload_json("legacy-worker-data");
     v2WorkerCalculate.set_data("v2-worker-data");
 
-    EXPECT_EQ(legacyWorker.endpoint(), "legacy-worker");
     EXPECT_EQ(v2Worker.endpoint(), "v2-worker");
     EXPECT_EQ(legacyPlugin.rpc_endpoint(), "legacy-plugin");
     EXPECT_EQ(v2Plugin.endpoint(), "v2-plugin");
-    EXPECT_EQ(legacyCalculate.payload_json(), "legacy-data");
     EXPECT_EQ(v2Calculate.data(), "v2-data");
-    EXPECT_EQ(legacyWorkerCalculate.payload_json(), "legacy-worker-data");
     EXPECT_EQ(v2WorkerCalculate.data(), "v2-worker-data");
 }
 

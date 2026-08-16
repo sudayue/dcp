@@ -30,7 +30,6 @@
 #include "RouteWorkerTestServer.h"
 #include "Runtime/RuntimeDb.h"
 #include "Worker/WorkerService.h"
-#include "Worker/WorkerTaskClient.h"
 
 namespace {
 
@@ -526,17 +525,10 @@ TEST(MasterHttpServiceTest, QueryJob_InvalidJsonReturnsErrorBody)
     dcp::JobRegistry jobRegistry;
     dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway.db", "master"});
     runtimeDb.Initialize(getpid());
-    dcp::WorkerService workerService({}, jobRegistry, runtimeDb);
-    dcp::WorkerTaskClient taskClient;
+    dcp::WorkerService workerService({}, runtimeDb);
     dcp::JobExecutionPort port;
-    port.startTask = [&taskClient](const dcp::WorkerDispatchTarget& t, const dcp::StartTaskCommand& c) {
-        return taskClient.StartTask(t, c);
-    };
-    port.calculate = [&taskClient](const dcp::WorkerDispatchTarget& t, const dcp::CalculateCommand& c) {
-        return taskClient.CalculateTask(t, c);
-    };
-    port.getTask = [&taskClient](const dcp::WorkerDispatchTarget& t, const dcp::QueryTaskCommand& c) {
-        return taskClient.GetTask(t, c);
+    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::CalculateCommand&) {
+        return dcp::CalculateResult{dcp::WorkerCallStatus::kOk, "{}", ""};
     };
     dcp::JobService jobService(jobRegistry, workerService, port);
     dcp::HttpGateway gateway(workerService, jobService);
@@ -563,28 +555,15 @@ TEST(MasterHttpServiceTest, CalculateTransportFailureMapsToUnavailableThroughJob
     dcp::JobRegistry jobRegistry;
     dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_transport.db", "master"});
     runtimeDb.Initialize(getpid());
-    dcp::WorkerService workerService({}, jobRegistry, runtimeDb);
+    dcp::WorkerService workerService({}, runtimeDb);
     ASSERT_TRUE(workerService.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
-    dcp::WorkerSnapshot snapshot;
-    snapshot.endpoint = "worker-a";
-    snapshot.workerInstanceId = "instance-a";
-    snapshot.revision = 1;
-    snapshot.supportedRouteKeys.push_back("model/7");
-    snapshot.maxTasks = 1;
-    ASSERT_TRUE(workerService.ApplySnapshot(snapshot).IsAccepted());
     dcp::WorkerPluginReport report;
     report.session = {"worker-a", "instance-a"};
     report.plugins.push_back({dcp::PluginKey{dcp::PluginType::kModel, "", 7}, "测试模型"});
     ASSERT_TRUE(workerService.ApplyPluginReport(report).accepted);
     dcp::JobExecutionPort port;
-    port.startTask = [](const dcp::WorkerDispatchTarget&, const dcp::StartTaskCommand&) {
-        return dcp::StartTaskResult{};
-    };
     port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::CalculateCommand&) {
         return dcp::CalculateResult{dcp::WorkerCallStatus::kTransportFailure, "", "传输失败"};
-    };
-    port.getTask = [](const dcp::WorkerDispatchTarget&, const dcp::QueryTaskCommand&) {
-        return dcp::QueryTaskResult{};
     };
     dcp::JobService jobService(jobRegistry, workerService, std::move(port));
     dcp::HttpGateway gateway(workerService, jobService);

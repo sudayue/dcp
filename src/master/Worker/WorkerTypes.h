@@ -126,9 +126,6 @@ struct WorkerSnapshot
     std::string endpoint;
     std::string workerInstanceId;
     std::uint64_t revision = 0;
-    std::vector<std::string> supportedRouteKeys;
-    std::uint32_t activeTasks = 0;
-    std::uint32_t maxTasks = 0;
     std::vector<PluginView> plugins;
 };
 
@@ -162,13 +159,6 @@ enum class WorkerRouteSelectionStatus
     kUnavailable,
 };
 
-/** @brief route_key 调度选择结果 */
-struct WorkerRouteSelectionResult
-{
-    WorkerRouteSelectionStatus status = WorkerRouteSelectionStatus::kNotFound;
-    std::optional<WorkerDispatchTarget> target;
-};
-
 /** @brief route_key 原子预留结果 */
 struct WorkerReservationResult
 {
@@ -180,15 +170,7 @@ struct WorkerReservationResult
 enum class WorkerRegisterStatus
 {
     kAccepted,
-    kEndpointOccupied,
     kInvalid,
-};
-
-/** @brief Worker 登记模式 */
-enum class WorkerRegisterMode
-{
-    kReplaceExisting,
-    kOnlyIfAbsent,
 };
 
 /** @brief Worker 登记结果，实例替换时返回旧会话 */

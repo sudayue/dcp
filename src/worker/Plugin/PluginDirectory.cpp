@@ -111,8 +111,7 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
             m_routeToInstances[newRouteKey].push_back(command.instanceId);
         }
         m_endpointOwners[command.rpcEndpoint] = existingIterator->second.descriptor.identity.key;
-        existingIterator->second.leaseDeadline = now + m_options.defaultLeaseTtl;
-        existingIterator->second.healthFailures = 0;
+        existingIterator->second.heartbeatDeadline = now + m_options.heartbeatTimeout;
         const auto& merged = existingIterator->second;
         const bool enriched =
             oldRouteKey != newRouteKey || beforeMerge.descriptor.identity.name != merged.descriptor.identity.name ||
@@ -154,8 +153,7 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
     instance.rpcEndpoint = command.rpcEndpoint;
     instance.processId = command.processId;
     instance.protocolVersion = command.protocolVersion;
-    instance.leaseDeadline = now + m_options.defaultLeaseTtl;
-    instance.healthFailures = 0;
+    instance.heartbeatDeadline = now + m_options.heartbeatTimeout;
 
     m_endpointOwners.emplace(instance.rpcEndpoint, instance.descriptor.identity.key);
     AddInstanceLocked(instance);
@@ -164,9 +162,30 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
     return {RegisterStatus::kRegistered, "注册成功", std::move(instance), std::move(replaced)};
 }
 
-RegisterResult PluginDirectory::Register(const worker::RegisterPluginCommand& command)
+RegisterResult PluginDirectory::EnrichLegacyMetadata(const worker::RegisterPluginCommand& command)
 {
-    return ReplaceVerified(command);
+    const std::optional<std::string> validationError = ValidateCommand(command);
+    if (validationError.has_value()) {
+        return {RegisterStatus::kInvalid, *validationError, {}};
+    }
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto existing = m_instances.find(command.instanceId);
+    if (existing == m_instances.end() || existing->second.rpcEndpoint != command.rpcEndpoint) {
+        return {RegisterStatus::kInvalid, "legacy metadata 只能补全已验证的 v2 runtime", {}};
+    }
+    if (!IsSameCommand(existing->second, command)) {
+        return {RegisterStatus::kConflict, "legacy metadata 与已验证 runtime 不一致", existing->second};
+    }
+    const worker::PluginInstance before = existing->second;
+    MergeCommandLocked(existing->second, command);
+    existing->second.heartbeatDeadline = Now() + m_options.heartbeatTimeout;
+    const bool enriched = before.descriptor.contractDigest != existing->second.descriptor.contractDigest ||
+                          before.descriptor.modelInfoJson != existing->second.descriptor.modelInfoJson ||
+                          before.descriptor.capabilities != existing->second.descriptor.capabilities ||
+                          before.processId != existing->second.processId ||
+                          before.protocolVersion != existing->second.protocolVersion;
+    return {enriched ? RegisterStatus::kRegistered : RegisterStatus::kIdempotent,
+            enriched ? "legacy metadata 已补全" : "legacy metadata 幂等", existing->second};
 }
 
 bool PluginDirectory::Touch(const worker::RuntimeToken& expected)
@@ -175,40 +194,11 @@ bool PluginDirectory::Touch(const worker::RuntimeToken& expected)
     const auto now = Now();
     const auto instanceIterator = m_instances.find(expected.instanceId);
     if (instanceIterator == m_instances.end() || !MatchesToken(instanceIterator->second, expected) ||
-        instanceIterator->second.leaseDeadline <= now) {
+        instanceIterator->second.heartbeatDeadline <= now) {
         return false;
     }
-    instanceIterator->second.leaseDeadline = now + m_options.defaultLeaseTtl;
-    instanceIterator->second.healthFailures = 0;
+    instanceIterator->second.heartbeatDeadline = now + m_options.heartbeatTimeout;
     return true;
-}
-
-bool PluginDirectory::Renew(std::string_view instanceId)
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto now = Now();
-    const auto instanceIterator = m_instances.find(std::string(instanceId));
-    if (instanceIterator == m_instances.end() || instanceIterator->second.leaseDeadline <= now) {
-        return false;
-    }
-    instanceIterator->second.leaseDeadline = now + m_options.defaultLeaseTtl;
-    instanceIterator->second.healthFailures = 0;
-    return true;
-}
-
-std::optional<worker::PluginRemoved> PluginDirectory::Unregister(std::string_view instanceId,
-                                                                 worker::PluginRemovalReason reason)
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto instanceIterator = m_instances.find(std::string(instanceId));
-    if (instanceIterator == m_instances.end()) {
-        return std::nullopt;
-    }
-    worker::PluginRemoved removed;
-    removed.instance = instanceIterator->second;
-    removed.reason = reason;
-    RemoveInstanceLocked(instanceIterator->first);
-    return removed;
 }
 
 std::optional<worker::PluginRemoved> PluginDirectory::Remove(const worker::RuntimeToken& expected,
@@ -230,36 +220,6 @@ std::optional<worker::PluginRemoved> PluginDirectory::Evict(const worker::Runtim
                                                             worker::PluginRemovalReason reason)
 {
     return Remove(expected, reason);
-}
-
-bool PluginDirectory::RecordHealthSuccess(const worker::RuntimeToken& expected)
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto instanceIterator = m_instances.find(expected.instanceId);
-    if (instanceIterator == m_instances.end() || !MatchesToken(instanceIterator->second, expected)) {
-        return false;
-    }
-    instanceIterator->second.healthFailures = 0;
-    return true;
-}
-
-std::optional<worker::PluginRemoved> PluginDirectory::RecordHealthFailure(const worker::RuntimeToken& expected,
-                                                                          std::uint32_t threshold)
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto instanceIterator = m_instances.find(expected.instanceId);
-    if (instanceIterator == m_instances.end() || !MatchesToken(instanceIterator->second, expected)) {
-        return std::nullopt;
-    }
-    ++instanceIterator->second.healthFailures;
-    if (instanceIterator->second.healthFailures < std::max<std::uint32_t>(1, threshold)) {
-        return std::nullopt;
-    }
-    worker::PluginRemoved removed;
-    removed.instance = instanceIterator->second;
-    removed.reason = worker::PluginRemovalReason::kHealthCheckFailed;
-    RemoveInstanceLocked(instanceIterator->first);
-    return removed;
 }
 
 std::optional<worker::PluginTarget> PluginDirectory::Select(std::string_view routeKey)
@@ -285,7 +245,7 @@ std::optional<worker::PluginInstance> PluginDirectory::SelectInstance(std::strin
     std::vector<std::string> candidates;
     for (const auto& instanceId : routeIterator->second) {
         const auto instanceIterator = m_instances.find(instanceId);
-        if (instanceIterator != m_instances.end() && instanceIterator->second.leaseDeadline > now) {
+        if (instanceIterator != m_instances.end() && instanceIterator->second.heartbeatDeadline > now) {
             candidates.push_back(instanceId);
         }
     }
@@ -305,24 +265,10 @@ std::optional<worker::PluginInstance> PluginDirectory::Find(std::string_view ins
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto instanceIterator = m_instances.find(std::string(instanceId));
-    if (instanceIterator == m_instances.end() || instanceIterator->second.leaseDeadline <= Now()) {
+    if (instanceIterator == m_instances.end() || instanceIterator->second.heartbeatDeadline <= Now()) {
         return std::nullopt;
     }
     return instanceIterator->second;
-}
-
-std::vector<worker::RuntimeToken> PluginDirectory::HealthTargets() const
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto now = Now();
-    std::vector<worker::RuntimeToken> targets;
-    targets.reserve(m_instances.size());
-    for (const auto& entry : m_instances) {
-        if (entry.second.leaseDeadline > now) {
-            targets.push_back({entry.second.rpcEndpoint, entry.second.instanceId});
-        }
-    }
-    return targets;
 }
 
 worker::PluginProjection PluginDirectory::Capture() const
@@ -333,7 +279,7 @@ worker::PluginProjection PluginDirectory::Capture() const
     worker::PluginProjection projection;
     projection.plugins.reserve(m_instances.size());
     for (const auto& entry : m_instances) {
-        if (entry.second.leaseDeadline > now) {
+        if (entry.second.heartbeatDeadline > now) {
             projection.plugins.push_back(entry.second);
         }
     }
@@ -361,7 +307,7 @@ std::size_t PluginDirectory::Count() const
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = Now();
     return static_cast<std::size_t>(std::count_if(m_instances.begin(), m_instances.end(), [&now](const auto& entry) {
-        return entry.second.leaseDeadline > now;
+        return entry.second.heartbeatDeadline > now;
     }));
 }
 
@@ -375,11 +321,11 @@ std::vector<worker::PluginRemoved> PluginDirectory::Expire(worker::TimePoint now
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     std::vector<worker::PluginRemoved> removed;
     for (auto iterator = m_instances.begin(); iterator != m_instances.end();) {
-        if (iterator->second.leaseDeadline > now) {
+        if (iterator->second.heartbeatDeadline > now) {
             ++iterator;
             continue;
         }
-        removed.push_back({iterator->second, worker::PluginRemovalReason::kLeaseExpired});
+        removed.push_back({iterator->second, worker::PluginRemovalReason::kHeartbeatTimeout});
         const std::string instanceId = iterator->first;
         ++iterator;
         RemoveInstanceLocked(instanceId);
@@ -432,7 +378,7 @@ bool PluginDirectory::HasDescriptorConflict(const worker::PluginDescriptor& desc
     const auto now = Now();
     for (const auto& [instanceId, instance] : m_instances) {
         (void)instanceId;
-        if (instance.leaseDeadline <= now || instance.descriptor.identity.key != descriptor.identity.key) {
+        if (instance.heartbeatDeadline <= now || instance.descriptor.identity.key != descriptor.identity.key) {
             continue;
         }
         const auto& existingDescriptor = instance.descriptor;

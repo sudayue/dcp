@@ -53,10 +53,10 @@ RouteJobStartResult JobService::StartJob(const std::string& routeKey, const std:
 {
     const nlohmann::json payload = nlohmann::json::parse(payloadJson, nullptr, false);
     if (!IsValidRouteKey(routeKey) || payload.is_discarded() || !payload.is_object()) {
-        return {JobEventCode::kInvalidArgument, "route_key 或 JSON payload 无效", ""};
+        return {JobStartCode::kInvalidArgument, "route_key 或 JSON payload 无效", ""};
     }
     if (!m_accepting.load(std::memory_order_acquire)) {
-        return {JobEventCode::kUnavailable, "服务尚未启动或正在停止，不接受新任务", ""};
+        return {JobStartCode::kUnavailable, "服务尚未启动或正在停止，不接受新任务", ""};
     }
 
     for (std::size_t attempt = 0; attempt < kMaximumJobIdGenerationAttempts; ++attempt) {
@@ -70,11 +70,11 @@ RouteJobStartResult JobService::StartJob(const std::string& routeKey, const std:
             [this, jobId]() { m_jobRegistry.ApplyDispatchFailureIfPending(jobId, "Master 正在停止，任务未开始执行"); });
         if (!submitted) {
             m_jobRegistry.RemovePendingJob(jobId);
-            return {JobEventCode::kUnavailable, "异步任务队列已满或正在停止，请稍后重试", ""};
+            return {JobStartCode::kUnavailable, "异步任务队列已满或正在停止，请稍后重试", ""};
         }
-        return {JobEventCode::kOk, "任务已接受", jobId};
+        return {JobStartCode::kOk, "任务已接受", jobId};
     }
-    return {JobEventCode::kInternalError, "无法创建 Job 记录", ""};
+    return {JobStartCode::kInternalError, "无法创建 Job 记录", ""};
 }
 
 CalculateResult JobService::Calculate(const std::string& routeKey, const std::string& payloadJson)
@@ -116,19 +116,6 @@ std::optional<MasterJobRecord> JobService::GetJob(const std::string& jobId)
 std::size_t JobService::JobCount() const
 {
     return m_jobRegistry.JobCount();
-}
-
-JobEventApplyResult JobService::ApplyEvent(const WorkerJobEvent& event)
-{
-    const WorkerDispatchTarget target{event.endpoint, event.workerInstanceId};
-    return m_jobRegistry.ApplyWorkerEvent(event,
-                                          m_workerService.IsWorkerAvailable(target.endpoint, target.workerInstanceId));
-}
-
-void JobService::FailJobsForWorker(const std::string& endpoint, const std::string& workerInstanceId,
-                                   const std::string& errorMessage)
-{
-    m_jobRegistry.FailJobsForWorker(endpoint, workerInstanceId, errorMessage);
 }
 
 bool JobService::Start()

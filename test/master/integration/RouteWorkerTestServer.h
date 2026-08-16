@@ -19,15 +19,13 @@
 
 #include "master_control_v2.pb.h"
 #include "worker_control.pb.h"
-#include "worker_execution.pb.h"
 #include "worker_execution_v2.pb.h"
 
 namespace dcp {
 namespace test {
 
 /** @brief 提供同步计算、异步接收和事件回报的测试 Worker */
-class RouteWorkerTestServer final : public dcp::v1::WorkerExecutionService,
-                                    public dcp::worker::v2::WorkerExecutionV2Service
+class RouteWorkerTestServer final : public dcp::worker::v2::WorkerExecutionV2Service
 {
 public:
     RouteWorkerTestServer(int workerPort, int masterControlPort)
@@ -41,9 +39,7 @@ public:
     {
         brpc::ServiceOptions serviceOptions;
         serviceOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-        if (m_server.AddService(static_cast<dcp::v1::WorkerExecutionService*>(this), serviceOptions) != 0 ||
-            m_server.AddService(static_cast<dcp::worker::v2::WorkerExecutionV2Service*>(this), serviceOptions) != 0 ||
-            m_server.Start(m_workerPort, nullptr) != 0) {
+        if (m_server.AddService(this, serviceOptions) != 0 || m_server.Start(m_workerPort, nullptr) != 0) {
             return false;
         }
 
@@ -82,8 +78,6 @@ public:
         snapshotRequest.set_endpoint(Endpoint());
         snapshotRequest.set_worker_instance_id(m_workerInstanceId);
         snapshotRequest.set_revision(1);
-        snapshotRequest.set_active_tasks(0);
-        snapshotRequest.set_max_tasks(4);
         auto* plugin = snapshotRequest.add_plugins();
         plugin->set_instance_id("test-instance");
         auto* descriptor = plugin->mutable_plugin_descriptor();
@@ -142,34 +136,6 @@ public:
         m_calculateCondition.notify_all();
     }
 
-    void StartTask(google::protobuf::RpcController*, const dcp::v1::StartTaskRequest* request,
-                   dcp::v1::StartTaskResponse* response, google::protobuf::Closure* done) override
-    {
-        brpc::ClosureGuard doneGuard(done);
-        Capture(request->route_key(), request->payload_json());
-        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
-        response->mutable_status()->set_message("任务已接受");
-        ReportSucceeded(*request);
-    }
-
-    void GetTask(google::protobuf::RpcController*, const dcp::v1::GetTaskRequest*, dcp::v1::GetTaskResponse* response,
-                 google::protobuf::Closure* done) override
-    {
-        brpc::ClosureGuard doneGuard(done);
-        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_NOT_FOUND);
-        response->mutable_status()->set_message("测试 Worker 不保存任务");
-    }
-
-    void CalculateTask(google::protobuf::RpcController*, const dcp::v1::CalculateTaskRequest* request,
-                       dcp::v1::CalculateTaskResponse* response, google::protobuf::Closure* done) override
-    {
-        brpc::ClosureGuard doneGuard(done);
-        Capture(request->route_key(), request->payload_json());
-        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
-        response->mutable_status()->set_message("计算成功");
-        (*response->mutable_result()->mutable_fields())["accepted"].set_bool_value(true);
-    }
-
     void WorkerProbe(google::protobuf::RpcController*, const dcp::worker::v2::WorkerProbeRequest*,
                      dcp::worker::v2::WorkerProbeResponse* response, google::protobuf::Closure* done) override
     {
@@ -200,26 +166,6 @@ private:
         std::lock_guard<std::mutex> lock(m_mutex);
         m_lastRouteKey = routeKey;
         m_lastPayloadJson = payloadJson;
-    }
-
-    void ReportSucceeded(const dcp::v1::StartTaskRequest& request)
-    {
-        brpc::Channel channel;
-        if (channel.Init("127.0.0.1", m_masterControlPort, nullptr) != 0) {
-            return;
-        }
-        dcp::v1::MasterWorkerControlService_Stub stub(&channel);
-        dcp::v1::ReportJobEventRequest event;
-        event.set_endpoint(Endpoint());
-        event.set_worker_instance_id(m_workerInstanceId);
-        event.set_job_id(request.job_id());
-        event.set_event_revision(1);
-        event.set_state(dcp::v1::JOB_STATE_SUCCEEDED);
-        event.set_progress_percent(100);
-        (*event.mutable_result()->mutable_fields())["accepted"].set_bool_value(true);
-        dcp::v1::ReportJobEventResponse response;
-        brpc::Controller controller;
-        stub.ReportJobEvent(&controller, &event, &response, nullptr);
     }
 
     int m_workerPort;

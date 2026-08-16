@@ -47,17 +47,24 @@
 #include "Worker/WorkerProbeClient.h"
 #include "Worker/WorkerReportRpc.h"
 #include "Worker/WorkerService.h"
-#include "Worker/WorkerTaskClient.h"
 
 namespace dcp {
 
 inline constexpr int kDefaultMasterHttpPort = 8710;
 inline constexpr int kDefaultMasterControlPort = 8711;
 
+/** @brief Master 到 Worker 的 RPC Channel 超时配置 */
+struct MasterChannelOptions
+{
+    int connectTimeoutMs = 3000;
+    int timeoutMs = 120000;
+    int probeTimeoutMs = 1000;
+};
+
 /** @brief Master 分布式装配配置 */
 struct MasterInitConfig
 {
-    WorkerTaskClientOptions channel;
+    MasterChannelOptions channel;
     WorkerServiceOptions workerService;
     JobRegistryOptions jobRegistry;
     JobServiceOptions jobService;

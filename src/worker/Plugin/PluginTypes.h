@@ -42,8 +42,7 @@ struct PluginInstance
     std::string rpcEndpoint;
     std::int64_t processId = 0;
     std::uint32_t protocolVersion = 0;
-    TimePoint leaseDeadline;
-    std::uint32_t healthFailures = 0;
+    TimePoint heartbeatDeadline;
 };
 
 struct PluginTarget
@@ -60,10 +59,7 @@ struct RuntimeToken
 
 enum class PluginRemovalReason
 {
-    kExplicitUnregister,
-    kLeaseExpired,
-    kHealthCheckFailed,
-    kExecutionQueryFailed,
+    kHeartbeatTimeout,
     kCalculateTransportFailed,
     kRuntimeReplaced,
     kWorkerStopping,

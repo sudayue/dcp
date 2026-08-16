@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # 真实 Standalone + Plugin Process 同步和异步链路。
-# C06 覆盖 Standalone 正式 Master -> WorkerTaskClient -> TaskRpc localhost 路径。
+# 覆盖 Standalone 正式 Master -> Worker v2 Calculate localhost 路径。
 
 set -euo pipefail
 
@@ -213,8 +213,7 @@ plugin:
   db_path: "data/plugin.db"
   protocol_version: 3
   worker_threads: 4
-  lease_ttl_ms: 30000
-  renew_interval_ms: 10000
+  heartbeat_interval_ms: 10000
 logging:
   level: "INFO"
   console: false

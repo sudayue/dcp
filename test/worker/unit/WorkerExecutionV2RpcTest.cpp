@@ -59,6 +59,7 @@ TEST_F(WorkerExecutionV2RpcTest, CalculateRejectsRequestsBeforeReady)
 
 TEST_F(WorkerExecutionV2RpcTest, CalculateMapsTaskServiceFailureWithoutNewBusinessPath)
 {
+    ASSERT_TRUE(m_taskService.Start());
     m_rpc.SetReady(true);
     dcp::worker::v2::WorkerCalculateRequest request;
     request.set_route_key("model/7");
@@ -68,7 +69,8 @@ TEST_F(WorkerExecutionV2RpcTest, CalculateMapsTaskServiceFailureWithoutNewBusine
     m_rpc.Calculate(nullptr, &request, &response, nullptr);
 
     EXPECT_FALSE(response.success());
-    EXPECT_EQ(response.message(), "route_key 无可用 Plugin 实例");
+    EXPECT_EQ(response.message(), "route_key 没有可用 Plugin");
+    m_taskService.Stop();
 }
 
 }  // namespace

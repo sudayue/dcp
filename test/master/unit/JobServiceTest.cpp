@@ -61,21 +61,21 @@ protected:
 TEST_F(JobServiceTest, RejectsInvalidOrNotStartedRequestWithoutCreatingJob)
 {
     JobRegistry registry;
-    WorkerService workers({}, registry, m_runtimeDb);
+    WorkerService workers({}, m_runtimeDb);
     JobService service(registry, workers, MakePort([](const WorkerDispatchTarget&, const CalculateCommand&) {
                            return CalculateResult{};
                        }));
 
-    EXPECT_EQ(JobEventCode::kInvalidArgument, service.StartJob("bad route", "{}").code);
-    EXPECT_EQ(JobEventCode::kInvalidArgument, service.StartJob("model/7", "[]").code);
-    EXPECT_EQ(JobEventCode::kUnavailable, service.StartJob("model/7", "{}").code);
+    EXPECT_EQ(JobStartCode::kInvalidArgument, service.StartJob("bad route", "{}").code);
+    EXPECT_EQ(JobStartCode::kInvalidArgument, service.StartJob("model/7", "[]").code);
+    EXPECT_EQ(JobStartCode::kUnavailable, service.StartJob("model/7", "{}").code);
     EXPECT_EQ(0U, service.JobCount());
 }
 
 TEST_F(JobServiceTest, AcceptedAsyncJobCallsRunOnceAndStoresSuccess)
 {
     JobRegistry registry;
-    WorkerService workers({}, registry, m_runtimeDb);
+    WorkerService workers({}, m_runtimeDb);
     RegisterRoute(workers);
     std::atomic<int> calls{0};
     JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const CalculateCommand& command) {
@@ -87,7 +87,7 @@ TEST_F(JobServiceTest, AcceptedAsyncJobCallsRunOnceAndStoresSuccess)
     ASSERT_TRUE(service.Start());
 
     const RouteJobStartResult started = service.StartJob("model/7", R"({"input":1})");
-    ASSERT_EQ(JobEventCode::kOk, started.code);
+    ASSERT_EQ(JobStartCode::kOk, started.code);
     ASSERT_FALSE(started.jobId.empty());
     const auto completed = WaitForTerminal(service, started.jobId);
 
@@ -100,7 +100,7 @@ TEST_F(JobServiceTest, AcceptedAsyncJobCallsRunOnceAndStoresSuccess)
 TEST_F(JobServiceTest, AcceptedTransportFailureBecomesQueryableFailedWithoutRetry)
 {
     JobRegistry registry;
-    WorkerService workers({}, registry, m_runtimeDb);
+    WorkerService workers({}, m_runtimeDb);
     RegisterRoute(workers);
     std::atomic<int> calls{0};
     JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const CalculateCommand&) {
@@ -110,7 +110,7 @@ TEST_F(JobServiceTest, AcceptedTransportFailureBecomesQueryableFailedWithoutRetr
     ASSERT_TRUE(service.Start());
 
     const RouteJobStartResult started = service.StartJob("model/7", "{}");
-    ASSERT_EQ(JobEventCode::kOk, started.code);
+    ASSERT_EQ(JobStartCode::kOk, started.code);
     const auto completed = WaitForTerminal(service, started.jobId);
 
     ASSERT_TRUE(completed.has_value());
@@ -122,14 +122,14 @@ TEST_F(JobServiceTest, AcceptedTransportFailureBecomesQueryableFailedWithoutRetr
 TEST_F(JobServiceTest, MissingRouteIsAcceptedThenObservedAsFailed)
 {
     JobRegistry registry;
-    WorkerService workers({}, registry, m_runtimeDb);
+    WorkerService workers({}, m_runtimeDb);
     JobService service(registry, workers, MakePort([](const WorkerDispatchTarget&, const CalculateCommand&) {
                            return CalculateResult{};
                        }));
     ASSERT_TRUE(service.Start());
 
     const RouteJobStartResult started = service.StartJob("model/7", "{}");
-    ASSERT_EQ(JobEventCode::kOk, started.code);
+    ASSERT_EQ(JobStartCode::kOk, started.code);
     const auto completed = WaitForTerminal(service, started.jobId);
 
     ASSERT_TRUE(completed.has_value());
@@ -140,7 +140,7 @@ TEST_F(JobServiceTest, MissingRouteIsAcceptedThenObservedAsFailed)
 TEST_F(JobServiceTest, QueueFullRejectsBeforeAcceptanceAndRemovesPendingRecord)
 {
     JobRegistry registry;
-    WorkerService workers({}, registry, m_runtimeDb);
+    WorkerService workers({}, m_runtimeDb);
     RegisterRoute(workers, "worker-a", "instance-a", 3);
     std::mutex mutex;
     std::condition_variable condition;
@@ -159,15 +159,15 @@ TEST_F(JobServiceTest, QueueFullRejectsBeforeAcceptanceAndRemovesPendingRecord)
     ASSERT_TRUE(service.Start());
 
     const RouteJobStartResult first = service.StartJob("model/7", "{}");
-    ASSERT_EQ(JobEventCode::kOk, first.code);
+    ASSERT_EQ(JobStartCode::kOk, first.code);
     {
         std::unique_lock<std::mutex> lock(mutex);
         ASSERT_TRUE(condition.wait_for(lock, std::chrono::seconds(1), [&]() { return firstEntered; }));
     }
     const RouteJobStartResult queued = service.StartJob("model/7", "{}");
-    ASSERT_EQ(JobEventCode::kOk, queued.code);
+    ASSERT_EQ(JobStartCode::kOk, queued.code);
     const RouteJobStartResult rejected = service.StartJob("model/7", "{}");
-    EXPECT_EQ(JobEventCode::kUnavailable, rejected.code);
+    EXPECT_EQ(JobStartCode::kUnavailable, rejected.code);
     EXPECT_TRUE(rejected.jobId.empty());
     EXPECT_EQ(2U, service.JobCount());
 
@@ -181,7 +181,7 @@ TEST_F(JobServiceTest, QueueFullRejectsBeforeAcceptanceAndRemovesPendingRecord)
 TEST_F(JobServiceTest, StopFailsQueuedJobAndWaitsForRunningJob)
 {
     JobRegistry registry;
-    WorkerService workers({}, registry, m_runtimeDb);
+    WorkerService workers({}, m_runtimeDb);
     RegisterRoute(workers, "worker-a", "instance-a", 2);
     std::mutex mutex;
     std::condition_variable condition;
@@ -204,7 +204,7 @@ TEST_F(JobServiceTest, StopFailsQueuedJobAndWaitsForRunningJob)
         ASSERT_TRUE(condition.wait_for(lock, std::chrono::seconds(1), [&]() { return firstEntered; }));
     }
     const RouteJobStartResult queued = service.StartJob("model/7", "{}");
-    ASSERT_EQ(JobEventCode::kOk, queued.code);
+    ASSERT_EQ(JobStartCode::kOk, queued.code);
 
     std::atomic<bool> stopReturned{false};
     std::thread stopper([&]() {
@@ -223,13 +223,13 @@ TEST_F(JobServiceTest, StopFailsQueuedJobAndWaitsForRunningJob)
     stopper.join();
 
     EXPECT_EQ(JobState::kSucceeded, service.GetJob(running.jobId)->state);
-    EXPECT_EQ(JobEventCode::kUnavailable, service.StartJob("model/7", "{}").code);
+    EXPECT_EQ(JobStartCode::kUnavailable, service.StartJob("model/7", "{}").code);
 }
 
 TEST_F(JobServiceTest, CalculateExceptionIsContainedForSyncAndAsync)
 {
     JobRegistry registry;
-    WorkerService workers({}, registry, m_runtimeDb);
+    WorkerService workers({}, m_runtimeDb);
     RegisterRoute(workers);
     JobService service(registry, workers,
                        MakePort([](const WorkerDispatchTarget&, const CalculateCommand&) -> CalculateResult {
@@ -239,7 +239,7 @@ TEST_F(JobServiceTest, CalculateExceptionIsContainedForSyncAndAsync)
 
     EXPECT_EQ(WorkerCallStatus::kInternal, service.Calculate("model/7", "{}").status);
     const RouteJobStartResult started = service.StartJob("model/7", "{}");
-    ASSERT_EQ(JobEventCode::kOk, started.code);
+    ASSERT_EQ(JobStartCode::kOk, started.code);
     const auto completed = WaitForTerminal(service, started.jobId);
     ASSERT_TRUE(completed.has_value());
     EXPECT_EQ(JobState::kFailed, completed->state);
@@ -250,7 +250,7 @@ TEST_F(JobServiceTest, RetriesJobIdCollisionAndLifecycleIsIdempotent)
 {
     JobRegistry registry;
     ASSERT_TRUE(registry.CreatePendingJob("collision", "model/7"));
-    WorkerService workers({}, registry, m_runtimeDb);
+    WorkerService workers({}, m_runtimeDb);
     RegisterRoute(workers);
     std::atomic<int> ids{0};
     JobService service(registry, workers, MakePort([](const WorkerDispatchTarget&, const CalculateCommand&) {
@@ -262,7 +262,7 @@ TEST_F(JobServiceTest, RetriesJobIdCollisionAndLifecycleIsIdempotent)
     EXPECT_TRUE(service.Start());
     EXPECT_TRUE(service.Start());
     const RouteJobStartResult started = service.StartJob("model/7", "{}");
-    EXPECT_EQ(JobEventCode::kOk, started.code);
+    EXPECT_EQ(JobStartCode::kOk, started.code);
     EXPECT_EQ("accepted", started.jobId);
     service.Stop();
     service.Stop();
@@ -273,7 +273,7 @@ TEST_F(JobServiceTest, RetriesJobIdCollisionAndLifecycleIsIdempotent)
 TEST_F(JobServiceTest, RunHoldsReservationUntilCalculateReturns)
 {
     JobRegistry registry;
-    WorkerService workers({}, registry, m_runtimeDb);
+    WorkerService workers({}, m_runtimeDb);
     RegisterRoute(workers, "worker-a", "instance-a", 1);
     std::mutex mutex;
     std::condition_variable condition;

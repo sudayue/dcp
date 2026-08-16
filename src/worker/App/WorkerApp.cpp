@@ -53,9 +53,7 @@ PluginClientOptions MakePluginClientOptions(const WorkerApp::Options& options)
     PluginClientOptions clientOptions;
     clientOptions.connectTimeoutMs = options.pluginChannel.connectTimeoutMs;
     clientOptions.rpcTimeoutMs = options.pluginChannel.rpcTimeoutMs;
-    clientOptions.maxRetry = options.pluginChannel.maxRetry;
-    clientOptions.handshakeTimeout = options.pluginHandshake.timeout;
-    clientOptions.healthTimeout = std::chrono::milliseconds(std::max(1, options.healthProbeRpcTimeoutMs));
+    clientOptions.probeTimeout = options.pluginChannel.probeTimeout;
     return clientOptions;
 }
 
@@ -64,13 +62,6 @@ MasterSessionOptions MakeMasterSessionOptions(const WorkerApp::Options& options)
     MasterSessionOptions sessionOptions = options.masterSession;
     sessionOptions.masterAddress = options.masterControlAddress;
     sessionOptions.maxConcurrency = options.maxConcurrency > 0 ? options.maxConcurrency : 4;
-    // 停机终态保留区不变式：PrepareStop 后仅既有活动绑定（≤ maxTasks）能产生终态，
-    // 保留区 ≥ maxTasks 时全部停机终态必然可入队；队列硬上限随之归一化。
-    const std::size_t maxTasks = static_cast<std::size_t>(options.maxConcurrency > 0 ? options.maxConcurrency : 4);
-    sessionOptions.terminalEventReserve = maxTasks;
-    if (sessionOptions.eventQueueCapacity < 2 * maxTasks) {
-        sessionOptions.eventQueueCapacity = 2 * maxTasks;
-    }
     return sessionOptions;
 }
 
@@ -78,40 +69,16 @@ MasterSessionOptions MakeMasterSessionOptions(const WorkerApp::Options& options)
 
 PluginServiceOptions WorkerApp::BuildPluginServiceOptions(const Options& options)
 {
+    (void)options;
     PluginServiceOptions serviceOptions;
-    serviceOptions.probeInterval = std::chrono::milliseconds(options.healthProbeIntervalMs);
-    serviceOptions.failureThreshold = 2;
-    serviceOptions.leaseCleanupInterval = std::chrono::seconds(1);
-    // 构造期固定接线：插件移除联动 TaskService，能力变化通知 MasterSession 快照
-    serviceOptions.removedCallback = [this](const worker::PluginRemoved& removed) {
-        if (m_taskService) {
-            m_taskService->OnPluginRemoved(removed);
-        }
-    };
+    serviceOptions.expirySweepInterval = std::chrono::seconds(1);
+    serviceOptions.removedCallback = [](const worker::PluginRemoved&) {};
     serviceOptions.algorithmsChangedCallback = [this]() {
         if (MasterSession* session = m_sessionTarget.load(std::memory_order_acquire)) {
             session->NotifyPluginsChanged();
         }
     };
     return serviceOptions;
-}
-
-TaskServiceCallbacks WorkerApp::BuildTaskServiceCallbacks()
-{
-    TaskServiceCallbacks callbacks;
-    callbacks.taskEvent = [this](const WorkerTaskEvent& event) {
-        if (MasterSession* session = m_sessionTarget.load(std::memory_order_acquire)) {
-            if (session->Publish(event) == MasterSession::PublishAdmission::kRejected) {
-                WARNLOG("任务事件被会话拒绝：job=%s state=%d", event.jobId.c_str(), static_cast<int>(event.state));
-            }
-        }
-    };
-    callbacks.taskLoadChanged = [this]() {
-        if (MasterSession* session = m_sessionTarget.load(std::memory_order_acquire)) {
-            session->NotifySnapshot();
-        }
-    };
-    return callbacks;
 }
 
 /**
@@ -125,14 +92,13 @@ WorkerApp::WorkerApp(const Options& options)
       m_allowedPluginEndpointHosts(options.allowedPluginEndpointHosts),
       m_masterSessionOptions(MakeMasterSessionOptions(options)),
       m_failStartStage(options.failStartStage),
-      m_pluginDirectory(PluginDirectoryOptions{std::chrono::milliseconds(options.pluginLeaseTtlMs), {}}),
+      m_pluginDirectory(PluginDirectoryOptions{std::chrono::milliseconds(options.pluginHeartbeatTimeoutMs), {}}),
       m_pluginClient(MakePluginClientOptions(options)),
       m_pluginService(BuildPluginServiceOptions(options), m_pluginDirectory, m_pluginClient),
-      m_registrationRpc(std::make_unique<PluginRegistrationRpc>(m_pluginService, options.pluginLeaseTtlMs)),
+      m_registrationRpc(std::make_unique<PluginRegistrationRpc>(m_pluginService)),
       m_registrationV2Rpc(std::make_unique<PluginRegistrationV2Rpc>(
           m_pluginService, [this](const std::string& endpoint) { return m_pluginClient.Probe(endpoint); })),
-      m_taskService(
-          std::make_unique<TaskService>(MakeTaskServiceOptions(options), m_pluginService, BuildTaskServiceCallbacks())),
+      m_taskService(std::make_unique<TaskService>(MakeTaskServiceOptions(options), m_pluginService)),
       m_rpcServer()
 {
 }
@@ -204,13 +170,7 @@ bool WorkerApp::StartImpl(StartProgress* progress)
 
     // 步骤 1：启动 RPC Server，同时暴露任务服务和插件注册服务。
     m_rpcServer.reset(new brpc::Server());
-    m_taskRpc.reset(new TaskRpc(m_taskService.get(), m_workerInstanceId));
     m_taskV2Rpc = std::make_unique<WorkerExecutionV2Rpc>(m_taskService.get(), m_workerInstanceId);
-
-    if (m_rpcServer->AddService(m_taskRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        ERRLOG("TaskRpc 注册到 RPC Server 失败");
-        return false;
-    }
 
     if (m_rpcServer->AddService(m_taskV2Rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("WorkerExecutionV2Service 注册到 RPC Server 失败");
@@ -247,7 +207,7 @@ bool WorkerApp::StartImpl(StartProgress* progress)
     m_masterSessionOptions.workerInstanceId = m_workerInstanceId;
     m_masterSession = std::make_unique<MasterSession>(m_masterSessionOptions);
     m_sessionTarget.store(m_masterSession.get(), std::memory_order_release);
-    if (ShouldFailStartStage(StartStage::kMasterSession) || !m_masterSession->Start(m_pluginService, *m_taskService)) {
+    if (ShouldFailStartStage(StartStage::kMasterSession) || !m_masterSession->Start(m_pluginService)) {
         ERRLOG("MasterSession 启动失败：master=%s", m_masterControlAddress.c_str());
         return false;
     }
@@ -256,18 +216,17 @@ bool WorkerApp::StartImpl(StartProgress* progress)
         return false;
     }
 
-    // 步骤 3：启动健康探测（层 3）：清理崩溃且永不重注册的插件残留路由
-    if (ShouldFailStartStage(StartStage::kHealthProbe) || !m_pluginService.Start()) {
+    // 步骤 3：启动 Plugin 心跳超时清理与同步任务服务。
+    if (ShouldFailStartStage(StartStage::kPluginExpiryMonitor) || !m_pluginService.Start()) {
         return false;
     }
     progress->healthProbeStarted = true;
-    if (ShouldFailStartStage(StartStage::kTaskMonitor) || !m_taskService->Start()) {
+    if (ShouldFailStartStage(StartStage::kTaskService) || !m_taskService->Start()) {
         return false;
     }
     progress->taskMonitorStarted = true;
 
     // 全部子模块就绪并注册后，才放行 Task RPC
-    m_taskRpc->SetReady(true);
     m_taskV2Rpc->SetReady(true);
     return true;
 }
@@ -330,9 +289,6 @@ void WorkerApp::StopImpl(const StartProgress& progress)
     INFOLOG("Stopping...");
 
     // 步骤 0：关闭 Task RPC 准入，避免停止期间接受新任务
-    if (m_taskRpc) {
-        m_taskRpc->SetReady(false);
-    }
     if (m_taskV2Rpc) {
         m_taskV2Rpc->SetReady(false);
     }
@@ -347,18 +303,12 @@ void WorkerApp::StopImpl(const StartProgress& progress)
         m_rpcServer.reset();
     }
 
-    // 步骤 2：MasterSession 先进入停机刷新阶段（停快照线程、开放终态保留区），
-    // 使随后 TaskService.Stop 产生的活动任务终态必然可入队
-    if (progress.masterSessionStarted && m_masterSession) {
-        m_masterSession->PrepareStop();
-    }
-
-    // 步骤 3：停止任务监控；产生的全部终态事件经保留区进入 MasterSession 队列
+    // 步骤 2：等待同步任务完成。
     if (progress.taskMonitorStarted) {
         m_taskService->Stop();
     }
 
-    // 步骤 4：MasterSession 最终停机（事件刷新 → 注销 → 事件线程 join）
+    // 步骤 3：停止控制面上报。
     if (progress.masterSessionStarted && m_masterSession) {
         m_masterSession->Stop();
     }
@@ -371,7 +321,6 @@ void WorkerApp::StopImpl(const StartProgress& progress)
         m_pluginService.Stop();
     }
 
-    m_taskRpc.reset();
     m_taskV2Rpc.reset();
     m_taskService.reset();
 
@@ -390,9 +339,6 @@ WorkerApp::State WorkerApp::GetState() const
 void WorkerApp::RollbackStart(const StartProgress& progress)
 {
     // 关闭 Task RPC 准入，避免回滚期间接受新任务
-    if (m_taskRpc) {
-        m_taskRpc->SetReady(false);
-    }
     if (m_taskV2Rpc) {
         m_taskV2Rpc->SetReady(false);
     }
@@ -414,7 +360,6 @@ void WorkerApp::RollbackStart(const StartProgress& progress)
         m_pluginService.Stop();
     }
     m_rpcServer.reset();
-    m_taskRpc.reset();
     m_taskV2Rpc.reset();
     m_taskService.reset();
 }

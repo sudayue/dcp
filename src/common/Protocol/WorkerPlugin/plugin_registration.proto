@@ -22,32 +22,10 @@ message RegisterPluginRequest {
 
 message RegisterPluginResponse {
     dcp.v1.OperationStatus status = 1;
-    uint32 lease_ttl_ms = 2;
-}
-
-message RenewLeaseRequest {
-    reserved 1;
-    reserved "route_key";
-    string instance_id = 2;
-}
-
-message RenewLeaseResponse {
-    dcp.v1.OperationStatus status = 1;
-    uint32 lease_ttl_ms = 2;
-}
-
-message UnregisterPluginRequest {
-    reserved 1;
-    reserved "route_key";
-    string instance_id = 2;
-}
-
-message UnregisterPluginResponse {
-    dcp.v1.OperationStatus status = 1;
+    reserved 2;
+    reserved "lease_ttl_ms";
 }
 
 service PluginRegistryService {
     rpc RegisterPlugin(RegisterPluginRequest) returns (RegisterPluginResponse);
-    rpc RenewLease(RenewLeaseRequest) returns (RenewLeaseResponse);
-    rpc UnregisterPlugin(UnregisterPluginRequest) returns (UnregisterPluginResponse);
 }

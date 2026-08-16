@@ -1,9 +1,6 @@
 /**
  * @file WorkerReportRpc.h
- * @brief Master 南向 Worker 上报 RPC 适配器
- *
- * 纯协议适配层：Register/Unregister/Snapshot → WorkerService，JobEvent → JobService。
- * 所有生产依赖通过引用传入，不持有状态。
+ * @brief R10 前临时保留的 legacy Worker 插件快照适配器
  */
 
 #ifndef DCP_MASTER_WORKER_WORKER_REPORT_RPC_H
@@ -15,41 +12,24 @@
 
 namespace dcp {
 
-class JobService;
 class WorkerService;
 
-/** @brief 将 Worker 控制协议调用转发到 WorkerService 和 JobService */
+/** @brief 只将 legacy Plugin 快照投影转发到 WorkerService */
 class WorkerReportRpc final : public dcp::v1::MasterWorkerControlService
 {
 public:
-    /**
-     * @brief 构造 Worker 上报 RPC 适配器
-     * @param workerService Worker 状态权威
-     * @param jobService Job 生命周期编排
-     */
-    WorkerReportRpc(WorkerService& workerService, JobService& jobService);
+    explicit WorkerReportRpc(WorkerService& workerService);
 
-    void RegisterWorker(google::protobuf::RpcController* controller, const dcp::v1::RegisterWorkerRequest* request,
-                        dcp::v1::RegisterWorkerResponse* response, google::protobuf::Closure* done) override;
-    void UnregisterWorker(google::protobuf::RpcController* controller, const dcp::v1::UnregisterWorkerRequest* request,
-                          dcp::v1::UnregisterWorkerResponse* response, google::protobuf::Closure* done) override;
     void ReportWorkerSnapshot(google::protobuf::RpcController* controller,
                               const dcp::v1::ReportWorkerSnapshotRequest* request,
                               dcp::v1::ReportWorkerSnapshotResponse* response,
                               google::protobuf::Closure* done) override;
-    void ReportJobEvent(google::protobuf::RpcController* controller, const dcp::v1::ReportJobEventRequest* request,
-                        dcp::v1::ReportJobEventResponse* response, google::protobuf::Closure* done) override;
 
-    /** @brief 无 RPC 控制器版本，供单元测试直接调用 */
-    void RegisterWorker(const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response);
-    void UnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request, dcp::v1::UnregisterWorkerResponse* response);
     void ReportWorkerSnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
                               dcp::v1::ReportWorkerSnapshotResponse* response);
-    void ReportJobEvent(const dcp::v1::ReportJobEventRequest& request, dcp::v1::ReportJobEventResponse* response);
 
 private:
     WorkerService& m_workerService;
-    JobService& m_jobService;
     std::string m_masterEpoch;
 };
 

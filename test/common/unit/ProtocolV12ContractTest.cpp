@@ -7,7 +7,6 @@
 
 #include "plugin_descriptor.pb.h"
 #include "plugin_registration.pb.h"
-#include "plugin_runtime.pb.h"
 #include "worker_control.pb.h"
 
 #include "Protocol/PluginDescriptorValidation.h"
@@ -78,33 +77,7 @@ TEST(ProtocolV12Contract, PluginInstanceSnapshotProcessIdRoundTrip)
     EXPECT_EQ(parsed.process_id(), 99);
 }
 
-TEST(ProtocolV12Contract, HandshakeContractDigestRoundTrip)
-{
-    dcp::plugin::v1::PluginHandshakeRequest request;
-    request.set_protocol_version(1);
-    request.set_expected_instance_id("inst-3");
-    request.set_expected_contract_digest("sha256:def456");
-
-    std::string serialized;
-    ASSERT_TRUE(request.SerializeToString(&serialized));
-
-    dcp::plugin::v1::PluginHandshakeRequest parsed;
-    ASSERT_TRUE(parsed.ParseFromString(serialized));
-    EXPECT_EQ(parsed.expected_contract_digest(), "sha256:def456");
-
-    dcp::plugin::v1::PluginHandshakeResponse response;
-    response.set_instance_id("inst-3");
-    response.set_contract_digest("sha256:def456");
-
-    std::string responseSerialized;
-    ASSERT_TRUE(response.SerializeToString(&responseSerialized));
-
-    dcp::plugin::v1::PluginHandshakeResponse parsedResponse;
-    ASSERT_TRUE(parsedResponse.ParseFromString(responseSerialized));
-    EXPECT_EQ(parsedResponse.contract_digest(), "sha256:def456");
-}
-
-TEST(ProtocolV12Contract, ReservedFieldsRemovedFromRegisterAndHandshake)
+TEST(ProtocolV12Contract, TemporaryMetadataRegisterKeepsOnlyRequiredFields)
 {
     // 旧字段已 reserved，验证新合约字段正常工作
     dcp::worker::v1::RegisterPluginRequest request;
@@ -117,14 +90,6 @@ TEST(ProtocolV12Contract, ReservedFieldsRemovedFromRegisterAndHandshake)
     EXPECT_EQ(request.instance_id(), "inst-001");
     EXPECT_EQ(request.rpc_endpoint(), "127.0.0.1:9000");
     EXPECT_EQ(request.plugin_descriptor().contract_digest(), "sha256:new");
-
-    dcp::plugin::v1::PluginHandshakeRequest handshake;
-    handshake.set_protocol_version(3);
-    handshake.set_expected_instance_id("inst-001");
-    handshake.set_expected_contract_digest("sha256:new");
-
-    EXPECT_EQ(handshake.expected_instance_id(), "inst-001");
-    EXPECT_EQ(handshake.expected_contract_digest(), "sha256:new");
 }
 
 TEST(ProtocolV12Contract, ExtractContractDigestFromValidDescriptor)

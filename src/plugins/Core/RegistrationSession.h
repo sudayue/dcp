@@ -1,6 +1,6 @@
 /**
  * @file RegistrationSession.h
- * @brief Plugin 主动注册与续租会话
+ * @brief Plugin 主动注册与心跳会话
  */
 
 #ifndef DCP_PLUGINS_CORE_REGISTRATION_SESSION_H
@@ -9,7 +9,6 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <thread>
 
@@ -22,16 +21,15 @@ struct RegistrationSessionOptions
 {
     std::string workerEndpoint;
     dcp::worker::v1::RegisterPluginRequest registrationRequest;
-    std::optional<PluginInfo> plugin;
+    PluginInfo plugin;
     std::string pluginEndpoint;
-    std::chrono::milliseconds fallbackLeaseTtl{30000};
-    std::chrono::milliseconds renewIntervalOverride{0};
+    std::chrono::milliseconds heartbeatInterval{10000};
     std::chrono::milliseconds initialRetryBackoff{1000};
 };
 
 /**
  * @class RegistrationSession
- * @brief 使用 plugin_id + instance_id 主动续租，Worker 重启后自动重新注册
+ * @brief 使用 endpoint + instance_id 发送心跳，Worker 重启后自动重新注册
  */
 class RegistrationSession
 {
@@ -49,13 +47,10 @@ public:
 private:
     void Run();
     bool RegisterOnce();
-    bool RenewOnce();
     bool RegisterV2Once();
     bool HeartbeatV2Once();
-    void UnregisterOnce();
     bool WaitFor(std::chrono::milliseconds duration);
-    std::chrono::milliseconds GetRenewInterval() const;
-    void MarkLeaseInvalid();
+    void MarkRegistrationInvalid();
     bool IsStopping() const;
 
     enum class State
@@ -72,7 +67,6 @@ private:
     std::thread m_thread;
     State m_state = State::kStopped;
     bool m_registered = false;
-    std::chrono::milliseconds m_leaseTtl{30000};
 };
 
 }  // namespace dcp

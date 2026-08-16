@@ -44,7 +44,6 @@ TEST(WorkerPluginTypes, PluginInstanceDefaults)
     PluginInstance instance;
     EXPECT_EQ(instance.processId, 0);
     EXPECT_EQ(instance.protocolVersion, 0U);
-    EXPECT_EQ(instance.healthFailures, 0U);
     EXPECT_TRUE(instance.instanceId.empty());
 }
 
@@ -72,10 +71,10 @@ TEST(WorkerPluginTypes, PluginRemovedFields)
 {
     PluginRemoved removed;
     removed.instance.instanceId = "inst-4";
-    removed.reason = PluginRemovalReason::kLeaseExpired;
+    removed.reason = PluginRemovalReason::kHeartbeatTimeout;
 
     EXPECT_EQ(removed.instance.instanceId, "inst-4");
-    EXPECT_EQ(removed.reason, PluginRemovalReason::kLeaseExpired);
+    EXPECT_EQ(removed.reason, PluginRemovalReason::kHeartbeatTimeout);
 }
 
 TEST(WorkerPluginTypes, PluginProjectionDefaults)
@@ -91,8 +90,8 @@ TEST(WorkerPluginTypes, PluginKindValues)
 
 TEST(WorkerPluginTypes, PluginRemovalReasonValues)
 {
-    EXPECT_NE(PluginRemovalReason::kExplicitUnregister, PluginRemovalReason::kLeaseExpired);
-    EXPECT_NE(PluginRemovalReason::kHealthCheckFailed, PluginRemovalReason::kWorkerStopping);
+    EXPECT_NE(PluginRemovalReason::kHeartbeatTimeout, PluginRemovalReason::kWorkerStopping);
+    EXPECT_NE(PluginRemovalReason::kCalculateTransportFailed, PluginRemovalReason::kRuntimeReplaced);
 }
 
 }  // namespace

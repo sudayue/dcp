@@ -64,41 +64,7 @@ TEST(JobTypes, JobRecordDefaultState)
     JobRecord record;
     EXPECT_EQ(record.state, JobState::kPending);
     EXPECT_EQ(record.progressPercent, 0U);
-    EXPECT_EQ(record.acceptedEventRevision, 0U);
     EXPECT_FALSE(record.finishedAt.has_value());
-}
-
-TEST(JobTypes, WorkerJobEventFields)
-{
-    WorkerJobEvent event;
-    event.endpoint = "10.0.0.1:8000";
-    event.workerInstanceId = "uuid-1";
-    event.jobId = "job-123";
-    event.revision = 5;
-    event.state = JobState::kRunning;
-    event.progressPercent = 50;
-
-    EXPECT_EQ(event.endpoint, "10.0.0.1:8000");
-    EXPECT_EQ(event.workerInstanceId, "uuid-1");
-    EXPECT_EQ(event.jobId, "job-123");
-    EXPECT_EQ(event.revision, 5U);
-    EXPECT_EQ(event.state, JobState::kRunning);
-    EXPECT_EQ(event.progressPercent, 50U);
-}
-
-TEST(JobTypes, JobRefreshDataDefault)
-{
-    JobRefreshData refreshData;
-    EXPECT_FALSE(refreshData.fetched);
-    EXPECT_EQ(refreshData.state, JobState::kPending);
-    EXPECT_EQ(refreshData.progressPercent, 0U);
-}
-
-TEST(JobTypes, JobEventApplyResultDefault)
-{
-    JobEventApplyResult result;
-    EXPECT_EQ(result.code, JobEventCode::kInternalError);
-    EXPECT_EQ(result.acceptedRevision, 0U);
 }
 
 TEST(JobTypes, JobStateValues)

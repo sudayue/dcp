@@ -44,6 +44,7 @@
 #include "PortUtils.h"
 #include "RouteWorkerTestServer.h"
 #include "worker_control.pb.h"
+#include "worker_execution_v2.pb.h"
 
 namespace fs = std::filesystem;
 
@@ -138,30 +139,69 @@ std::string QueryRuntimeText(const fs::path& path, const std::string& sql)
     return value;
 }
 
-bool ReportRuntimeSnapshot(int controlPort, const std::string& endpoint)
+class RuntimeProjectionWorker final : public dcp::worker::v2::WorkerExecutionV2Service
 {
+public:
+    ~RuntimeProjectionWorker() override
+    {
+        m_server.Stop(0);
+        m_server.Join();
+    }
+
+    bool Start(int port)
+    {
+        return m_server.AddService(this, brpc::SERVER_DOESNT_OWN_SERVICE) == 0 && m_server.Start(port, nullptr) == 0;
+    }
+
+    void WorkerProbe(google::protobuf::RpcController*, const dcp::worker::v2::WorkerProbeRequest*,
+                     dcp::worker::v2::WorkerProbeResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        response->set_instance_id("runtime-worker-instance");
+        response->set_capacity(4);
+    }
+
+    void Calculate(google::protobuf::RpcController*, const dcp::worker::v2::WorkerCalculateRequest*,
+                   dcp::worker::v2::WorkerCalculateResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        response->set_success(false);
+        response->set_message("该测试 Worker 不执行任务");
+    }
+
+private:
+    brpc::Server m_server;
+};
+
+bool ReportRuntimeSnapshot(int controlPort, int workerPort)
+{
+    RuntimeProjectionWorker worker;
+    if (!worker.Start(workerPort)) {
+        return false;
+    }
+    const std::string endpoint = "127.0.0.1:" + std::to_string(workerPort);
     brpc::Channel channel;
     if (channel.Init("127.0.0.1", controlPort, nullptr) != 0) {
         return false;
     }
-    dcp::v1::MasterWorkerControlService_Stub stub(&channel);
-
-    dcp::v1::RegisterWorkerRequest registration;
+    dcp::master::v2::MasterControlService_Stub controlStub(&channel);
+    dcp::master::v2::RegisterWorkerRequest registration;
     registration.set_endpoint(endpoint);
-    registration.set_worker_instance_id("runtime-worker-instance");
-    dcp::v1::RegisterWorkerResponse registrationResponse;
+    registration.set_instance_id("runtime-worker-instance");
+    registration.set_capacity(4);
+    dcp::master::v2::RegisterWorkerResponse registrationResponse;
     brpc::Controller registrationController;
-    stub.RegisterWorker(&registrationController, &registration, &registrationResponse, nullptr);
-    if (registrationController.Failed() || registrationResponse.code() != 0) {
+    controlStub.RegisterWorker(&registrationController, &registration, &registrationResponse, nullptr);
+    if (registrationController.Failed() || !registrationResponse.success()) {
         return false;
     }
+
+    dcp::v1::MasterWorkerControlService_Stub snapshotStub(&channel);
 
     dcp::v1::ReportWorkerSnapshotRequest snapshot;
     snapshot.set_endpoint(endpoint);
     snapshot.set_worker_instance_id("runtime-worker-instance");
     snapshot.set_revision(1);
-    snapshot.set_active_tasks(1);
-    snapshot.set_max_tasks(4);
     auto* plugin = snapshot.add_plugins();
     plugin->set_instance_id("runtime-plugin-instance");
     plugin->set_rpc_endpoint("127.0.0.1:19999");
@@ -175,9 +215,8 @@ bool ReportRuntimeSnapshot(int controlPort, const std::string& endpoint)
 
     dcp::v1::ReportWorkerSnapshotResponse snapshotResponse;
     brpc::Controller snapshotController;
-    stub.ReportWorkerSnapshot(&snapshotController, &snapshot, &snapshotResponse, nullptr);
-    return !snapshotController.Failed() &&
-           snapshotResponse.status().code() == dcp::v1::OPERATION_CODE_OK;
+    snapshotStub.ReportWorkerSnapshot(&snapshotController, &snapshot, &snapshotResponse, nullptr);
+    return !snapshotController.Failed() && snapshotResponse.status().code() == dcp::v1::OPERATION_CODE_OK;
 }
 
 }  // namespace
@@ -196,8 +235,7 @@ TEST_F(MasterEndToEndTest, RuntimeProjectionTracksReadyWorkerPluginAndStop)
         GTEST_SKIP() << "cannot allocate loopback port in current environment";
     }
 
-    const fs::path dbPath =
-        fs::temp_directory_path() / ("dcp_master_runtime_e2e_" + std::to_string(getpid()) + ".db");
+    const fs::path dbPath = fs::temp_directory_path() / ("dcp_master_runtime_e2e_" + std::to_string(getpid()) + ".db");
     std::error_code error;
     fs::remove(dbPath, error);
 
@@ -212,10 +250,12 @@ TEST_F(MasterEndToEndTest, RuntimeProjectionTracksReadyWorkerPluginAndStop)
     EXPECT_EQ(getpid(), QueryRuntimeInt(dbPath, "SELECT owner_pid FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ("master", QueryRuntimeText(dbPath, "SELECT mode FROM runtime_meta WHERE singleton=1"));
 
-    ASSERT_TRUE(ReportRuntimeSnapshot(controlPort, "127.0.0.1:19001"));
-    EXPECT_EQ("ONLINE",
-              QueryRuntimeText(dbPath,
-                               "SELECT status FROM worker_runtime WHERE worker_endpoint='127.0.0.1:19001'"));
+    const int workerPort = dcp::test::AllocateAvailablePort();
+    ASSERT_GT(workerPort, 0);
+    ASSERT_TRUE(ReportRuntimeSnapshot(controlPort, workerPort));
+    const std::string workerEndpoint = "127.0.0.1:" + std::to_string(workerPort);
+    EXPECT_EQ("ONLINE", QueryRuntimeText(dbPath, "SELECT status FROM worker_runtime WHERE worker_endpoint='" +
+                                                     workerEndpoint + "'"));
     EXPECT_EQ(getpid(), QueryRuntimeInt(dbPath, "SELECT process_id FROM plugin_runtime WHERE plugin_id=77"));
     EXPECT_EQ("RUNNING", QueryRuntimeText(dbPath, "SELECT status FROM plugin_runtime WHERE plugin_id=77"));
 

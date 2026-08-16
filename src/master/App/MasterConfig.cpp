@@ -23,7 +23,7 @@ MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path)
     reader.Fill("master.worker_control_port", appOptions.workerControlPort);
     reader.Fill("master.channel.connect_timeout_ms", appOptions.masterConfig.channel.connectTimeoutMs);
     reader.Fill("master.channel.timeout_ms", appOptions.masterConfig.channel.timeoutMs);
-    reader.Fill("master.channel.max_retry", appOptions.masterConfig.channel.maxRetry);
+    reader.Fill("master.channel.probe_timeout_ms", appOptions.masterConfig.channel.probeTimeoutMs);
     std::int64_t snapshotTtlMs = appOptions.masterConfig.workerService.snapshotTtl.count();
     std::int64_t firstSnapshotGracePeriodMs = appOptions.masterConfig.workerService.firstSnapshotGracePeriod.count();
     std::int64_t terminalRetentionMs = appOptions.masterConfig.jobRegistry.terminalRetention.count();
@@ -45,7 +45,7 @@ MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path)
 
     if (appOptions.port <= 0 || appOptions.port > 65535 || appOptions.workerControlPort <= 0 ||
         appOptions.workerControlPort > 65535 || appOptions.masterConfig.channel.connectTimeoutMs <= 0 ||
-        appOptions.masterConfig.channel.timeoutMs <= 0 || appOptions.masterConfig.channel.maxRetry < 0 ||
+        appOptions.masterConfig.channel.timeoutMs <= 0 || appOptions.masterConfig.channel.probeTimeoutMs <= 0 ||
         snapshotTtlMs <= 0 || firstSnapshotGracePeriodMs <= 0 || terminalRetentionMs < 0 ||
         appOptions.masterConfig.jobRegistry.maxTerminalJobs == 0 ||
         appOptions.masterConfig.jobRegistry.maxResultBytesPerJob == 0 ||

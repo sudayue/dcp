@@ -1,8 +1,9 @@
 /**
  * @file PluginRegistrationRpcTest.cpp
- * @brief PluginRegistrationRpc Proto 适配器单元测试
+ * @brief 临时 legacy metadata 注册适配器测试
  */
 
+#include <memory>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -11,36 +12,28 @@
 #include "Plugin/PluginDirectory.h"
 #include "Plugin/PluginRegistrationRpc.h"
 #include "Plugin/PluginService.h"
+#include "plugins/PluginConstants.h"
 
 namespace dcp {
 namespace {
 
-constexpr const char* kValidUuid = "550e8400-e29b-41d4-a716-446655440000";
-constexpr const char* kValidUuid2 = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
+constexpr const char* kInstanceId = "550e8400-e29b-41d4-a716-446655440000";
+constexpr const char* kEndpoint = "127.0.0.1:9001";
 
 class PluginRegistrationRpcTest : public ::testing::Test
 {
 protected:
     void SetUp() override
     {
-        PluginServiceOptions options;
-        options.probeInterval = std::chrono::milliseconds(60000);
-        options.failureThreshold = 3;
-        m_service = std::make_unique<PluginService>(options, m_directory, m_client);
-        m_rpc = std::make_unique<PluginRegistrationRpc>(*m_service, 30000);
+        m_service = std::make_unique<PluginService>(PluginServiceOptions{}, m_directory, m_client);
+        m_rpc = std::make_unique<PluginRegistrationRpc>(*m_service);
     }
 
-    void TearDown() override
-    {
-        m_service->Stop();
-    }
-
-    dcp::worker::v1::RegisterPluginRequest MakeRegisterRequest(const std::string& instanceId,
-                                                                const std::string& endpoint)
+    dcp::worker::v1::RegisterPluginRequest MakeRequest() const
     {
         dcp::worker::v1::RegisterPluginRequest request;
-        request.set_instance_id(instanceId);
-        request.set_rpc_endpoint(endpoint);
+        request.set_instance_id(kInstanceId);
+        request.set_rpc_endpoint(kEndpoint);
         request.set_protocol_version(kPluginProtocolVersion);
         request.set_process_id(12345);
         auto* descriptor = request.mutable_plugin_descriptor();
@@ -51,118 +44,75 @@ protected:
         return request;
     }
 
+    void AddVerifiedRuntime()
+    {
+        worker::RegisterPluginCommand command;
+        command.descriptor.identity.key = {PluginType::kHost, "", 1001};
+        command.instanceId = kInstanceId;
+        command.rpcEndpoint = kEndpoint;
+        ASSERT_TRUE(m_directory.ReplaceVerified(command).IsSuccess());
+    }
+
     PluginDirectory m_directory;
     PluginClient m_client;
     std::unique_ptr<PluginService> m_service;
     std::unique_ptr<PluginRegistrationRpc> m_rpc;
 };
 
-TEST_F(PluginRegistrationRpcTest, RegisterRejectsEmptyInstanceId)
+TEST_F(PluginRegistrationRpcTest, RejectsInvalidIdentityEndpointAndProtocol)
 {
-    auto request = MakeRegisterRequest("", "127.0.0.1:9001");
+    auto request = MakeRequest();
+    request.set_instance_id("invalid");
     dcp::worker::v1::RegisterPluginResponse response;
     m_rpc->RegisterPlugin(nullptr, &request, &response, nullptr);
-
     EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
-}
 
-TEST_F(PluginRegistrationRpcTest, RegisterRejectsInvalidUuid)
-{
-    auto request = MakeRegisterRequest("not-a-uuid", "127.0.0.1:9001");
-    dcp::worker::v1::RegisterPluginResponse response;
+    request = MakeRequest();
+    request.set_rpc_endpoint("no-port");
+    response.Clear();
     m_rpc->RegisterPlugin(nullptr, &request, &response, nullptr);
-
     EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
-}
 
-TEST_F(PluginRegistrationRpcTest, RegisterRejectsEmptyEndpoint)
-{
-    auto request = MakeRegisterRequest(kValidUuid, "");
-    dcp::worker::v1::RegisterPluginResponse response;
-    m_rpc->RegisterPlugin(nullptr, &request, &response, nullptr);
-
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
-}
-
-TEST_F(PluginRegistrationRpcTest, RegisterRejectsInvalidEndpointFormat)
-{
-    auto request = MakeRegisterRequest(kValidUuid, "no-port");
-    dcp::worker::v1::RegisterPluginResponse response;
-    m_rpc->RegisterPlugin(nullptr, &request, &response, nullptr);
-
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
-}
-
-TEST_F(PluginRegistrationRpcTest, RegisterRejectsWrongProtocolVersion)
-{
-    auto request = MakeRegisterRequest(kValidUuid, "127.0.0.1:9001");
+    request = MakeRequest();
     request.set_protocol_version(999);
-    dcp::worker::v1::RegisterPluginResponse response;
+    response.Clear();
     m_rpc->RegisterPlugin(nullptr, &request, &response, nullptr);
-
     EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
 }
 
-TEST_F(PluginRegistrationRpcTest, RegisterRejectsDisallowedEndpoint)
+TEST_F(PluginRegistrationRpcTest, RejectsMetadataBeforeV2RuntimeVerification)
 {
+    dcp::worker::v1::RegisterPluginResponse response;
+    const auto request = MakeRequest();
+    m_rpc->RegisterPlugin(nullptr, &request, &response, nullptr);
+
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
+    EXPECT_EQ(0U, m_directory.Count());
+}
+
+TEST_F(PluginRegistrationRpcTest, EnrichesVerifiedRuntimeMetadata)
+{
+    AddVerifiedRuntime();
+    dcp::worker::v1::RegisterPluginResponse response;
+    const auto request = MakeRequest();
+    m_rpc->RegisterPlugin(nullptr, &request, &response, nullptr);
+
+    EXPECT_EQ(dcp::v1::OPERATION_CODE_OK, response.status().code());
+    const auto instance = m_directory.Find(kInstanceId);
+    ASSERT_TRUE(instance.has_value());
+    EXPECT_EQ("digest-1001", instance->descriptor.contractDigest);
+    EXPECT_EQ(12345, instance->processId);
+}
+
+TEST_F(PluginRegistrationRpcTest, EnforcesEndpointAllowlist)
+{
+    AddVerifiedRuntime();
     m_rpc->SetAllowedEndpointHosts({"10.0.0.0/8"});
-    auto request = MakeRegisterRequest(kValidUuid, "192.168.1.1:9001");
+    auto request = MakeRequest();
+    request.set_rpc_endpoint("192.168.1.1:9001");
     dcp::worker::v1::RegisterPluginResponse response;
     m_rpc->RegisterPlugin(nullptr, &request, &response, nullptr);
-
     EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
-}
-
-TEST_F(PluginRegistrationRpcTest, RegisterRejectsMissingDescriptor)
-{
-    dcp::worker::v1::RegisterPluginRequest request;
-    request.set_instance_id(kValidUuid);
-    request.set_rpc_endpoint("127.0.0.1:9001");
-    request.set_protocol_version(kPluginProtocolVersion);
-    dcp::worker::v1::RegisterPluginResponse response;
-    m_rpc->RegisterPlugin(nullptr, &request, &response, nullptr);
-
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
-}
-
-TEST_F(PluginRegistrationRpcTest, RenewLeaseRejectsInvalidInstanceId)
-{
-    dcp::worker::v1::RenewLeaseRequest request;
-    request.set_instance_id("bad-id");
-    dcp::worker::v1::RenewLeaseResponse response;
-    m_rpc->RenewLease(nullptr, &request, &response, nullptr);
-
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
-}
-
-TEST_F(PluginRegistrationRpcTest, RenewLeaseRejectsUnknownInstance)
-{
-    dcp::worker::v1::RenewLeaseRequest request;
-    request.set_instance_id(kValidUuid);
-    dcp::worker::v1::RenewLeaseResponse response;
-    m_rpc->RenewLease(nullptr, &request, &response, nullptr);
-
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, response.status().code());
-}
-
-TEST_F(PluginRegistrationRpcTest, UnregisterRejectsInvalidInstanceId)
-{
-    dcp::worker::v1::UnregisterPluginRequest request;
-    request.set_instance_id("");
-    dcp::worker::v1::UnregisterPluginResponse response;
-    m_rpc->UnregisterPlugin(nullptr, &request, &response, nullptr);
-
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, response.status().code());
-}
-
-TEST_F(PluginRegistrationRpcTest, UnregisterRejectsUnknownInstance)
-{
-    dcp::worker::v1::UnregisterPluginRequest request;
-    request.set_instance_id(kValidUuid);
-    dcp::worker::v1::UnregisterPluginResponse response;
-    m_rpc->UnregisterPlugin(nullptr, &request, &response, nullptr);
-
-    EXPECT_EQ(dcp::v1::OPERATION_CODE_NOT_FOUND, response.status().code());
 }
 
 }  // namespace

@@ -30,7 +30,6 @@
 
 namespace dcp {
 
-class JobRegistry;
 class RuntimeDb;
 
 // ==================== WorkerService 配置与实现 ====================
@@ -59,10 +58,9 @@ public:
     /**
      * @brief 构造 WorkerService
      * @param options TTL、宽限期、扫描间隔和单调时钟配置
-     * @param jobs Job 投影注册表，用于会话失效时收敛关联 Job
      * @param runtimeDb 运行时运维投影数据库
      */
-    WorkerService(WorkerServiceOptions options, JobRegistry& jobs, RuntimeDb& runtimeDb);
+    WorkerService(WorkerServiceOptions options, RuntimeDb& runtimeDb);
 
     WorkerService(const WorkerService&) = delete;
     WorkerService& operator=(const WorkerService&) = delete;
@@ -72,12 +70,6 @@ public:
 
     /** @brief 停止 TTL 过期扫描线程 */
     void Stop();
-
-    // ==================== 注册与注销 ====================
-
-    /** @brief 登记 Worker 实例；新实例会清空同 endpoint 的旧快照并收敛关联 Job */
-    WorkerRegisterResult RegisterWorker(const std::string& endpoint, const std::string& workerInstanceId,
-                                        WorkerRegisterMode mode = WorkerRegisterMode::kReplaceExisting);
 
     /** @brief 登记已由 WorkerProbe 验证的 v2 Worker 实例及固定 capacity */
     WorkerRegisterResult RegisterWorkerV2(const std::string& endpoint, const std::string& workerInstanceId,
@@ -89,9 +81,6 @@ public:
     /** @brief 精确匹配当前实例时原子替换其完整逻辑 Plugin 集合 */
     WorkerPluginReportResult ApplyPluginReport(const WorkerPluginReport& report);
 
-    /** @brief 仅匹配当前实例时注销 Worker 并收敛关联 Job */
-    bool UnregisterWorker(const std::string& endpoint, const std::string& workerInstanceId);
-
     // ==================== 快照管理 ====================
 
     /** @brief 幂等应用 route_key 快照（含 PluginDescriptor 校验与模型冲突检测） */
@@ -102,15 +91,8 @@ public:
 
     // ==================== 路由选择 ====================
 
-    /** @brief 按 route_key 和负载选择 Worker，并区分路由不存在与满载 */
-    WorkerRouteSelectionResult SelectWorker(const std::string& routeKey,
-                                            const std::unordered_set<std::string>& excludedEndpoints = {});
-
     /** @brief 按 v2 Plugin 报告原子选择 Worker 并占用一个调度容量 */
     WorkerReservationResult ReserveWorker(std::string_view routeKey);
-
-    /** @brief 判断指定 Worker 会话是否仍为当前实例且快照新鲜 */
-    bool IsWorkerAvailable(const std::string& endpoint, const std::string& workerInstanceId) const;
 
     // ==================== 会话失效 ====================
 
@@ -153,9 +135,6 @@ private:
     {
         std::string instanceId;
         std::uint64_t revision = 0;
-        std::vector<std::string> supportedRouteKeys;
-        std::uint32_t activeTasks = 0;
-        std::uint32_t maxTasks = 0;
         std::vector<PluginView> plugins;
         WorkerServiceTimePoint registeredAt;
         WorkerServiceTimePoint lastSnapshotAt;
@@ -181,19 +160,15 @@ private:
     static bool IsValidPlugin(const PluginView& plugin);
     bool HasModelConflict(const WorkerSnapshot& snapshot) const;
     void ProjectWorker(const WorkerSession& session, std::uint64_t sequence);
-    void ProjectSnapshot(const WorkerSnapshot& snapshot, std::uint64_t sequence);
+    void ProjectSnapshot(const WorkerSnapshot& snapshot, std::uint32_t capacity, std::uint64_t sequence);
     void ProjectOffline(const WorkerSession& session, std::uint64_t sequence);
-    void AddWorkerRoutes(const std::string& endpoint, const WorkerState& state);
-    void RemoveWorkerRoutes(const std::string& endpoint, const WorkerState& state);
     std::vector<RemovedWorker> RemoveExpiredWorkersLocked();
     static void* ExpiryRoutine(void* argument);
 
     WorkerServiceOptions m_options;
-    JobRegistry& m_jobs;
     RuntimeDb& m_runtimeDb;
     mutable bthread::Mutex m_mutex;
     std::unordered_map<std::string, WorkerState> m_workers;
-    std::unordered_map<std::string, std::unordered_set<std::string>> m_workerEndpointsByRoute;
     std::unordered_map<std::string, std::size_t> m_roundRobinCursorByRoute;
     std::uint64_t m_projectionSequence = 0;
 

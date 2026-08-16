@@ -199,10 +199,9 @@ worker:
   max_concurrency: 4
   plugin_runtime_database_path: "data/plugin_runtime.db"
   allowed_plugin_endpoint_hosts: []
-  # 测试专用：缩短租约 TTL 与健康探测周期，使 kill -KILL 后失效插件在 ~2s 内被驱逐，
+  # 测试专用：缩短心跳超时，使 kill -KILL 后失效插件在约 2s 内被驱逐，
   # 避免 30s 默认值拖慢 wait_algorithm_state absent 轮询。生产默认 30s。
-  plugin_lease_ttl_ms: 2000
-  health_probe_interval_ms: 2000
+  plugin_heartbeat_timeout_ms: 2000
 standalone:
   # PluginHost 通过该字段确定注册端点；分布式夹具将其指向 Worker。
   port: ${WORKER_PORT}
@@ -323,7 +322,7 @@ main() {
     grep -q '\[Demo Algo\] called' "${RUNTIME_ROOT}/plugin-a.log"
     grep -q '\[Demo Algo\] called' "${RUNTIME_ROOT}/plugin-b.log"
 
-    # Worker 重启后，两个 Plugin 的主动续租失败并触发完整重注册。
+    # Worker 重启后，两个 Plugin 的心跳失败并触发完整重注册。
     kill "${WORKER_PID}"
     wait "${WORKER_PID}" || true
     WORKER_PID=""
@@ -334,7 +333,7 @@ main() {
     assert_sync_success '/api/dcp/v1/plugins/host/1001/calculate'
     echo "[OK] Worker 重启后 Plugin 与 ModelHost 已完成重新注册"
 
-    # 模拟崩溃，跳过正常 Unregister；租约 TTL 到期应从 Worker 快照和 Master 目录消失。
+    # 模拟崩溃；心跳超时后实例应从 Worker 快照和 Master 目录消失。
     for plugin_pid in "${PLUGIN_PIDS[@]}"; do
         kill -KILL "${plugin_pid}" >/dev/null 2>&1 || true
         wait "${plugin_pid}" >/dev/null 2>&1 || true

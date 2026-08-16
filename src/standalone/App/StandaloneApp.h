@@ -3,7 +3,7 @@
  * @brief 单机模式组合根
  *
  * Standalone 不再维护本地 Task 旁路；它只组合正式 MasterApp 与 WorkerApp，
- * 所有同步/异步任务都经过 localhost WorkerTaskClient -> TaskRpc 链路。
+ * 所有同步/异步任务都经过 localhost Worker v2 Calculate 链路。
  */
 
 #ifndef DCP_STANDALONE_APP_STANDALONE_APP_H
@@ -35,14 +35,13 @@ class StandaloneApp
 public:
     struct Options
     {
-        int port = kDefaultStandalonePort;                                      ///< Master 北向 HTTP 端口
-        int workerControlPort = kDefaultStandaloneWorkerControlPort;            ///< Master 南向控制端口
-        std::string workerEndpoint = kDefaultStandaloneWorkerEndpoint;          ///< localhost 固定 Worker endpoint
+        int port = kDefaultStandalonePort;                              ///< Master 北向 HTTP 端口
+        int workerControlPort = kDefaultStandaloneWorkerControlPort;    ///< Master 南向控制端口
+        std::string workerEndpoint = kDefaultStandaloneWorkerEndpoint;  ///< localhost 固定 Worker endpoint
         std::string pluginRuntimeDatabasePath = kDefaultStandalonePluginRuntimeDatabasePath;
         int workerMaxConcurrency = kDefaultStandaloneWorkerMaxConcurrency;
         std::vector<std::string> allowedPluginEndpointHosts;
-        std::int64_t pluginLeaseTtlMs = kDefaultPluginLeaseTtlMs;
-        std::int64_t healthProbeIntervalMs = kDefaultWorkerHealthProbeIntervalMs;
+        std::int64_t pluginHeartbeatTimeoutMs = kDefaultPluginHeartbeatTimeoutMs;
         std::function<bool()> failAfterMasterStart;  ///< 测试启动回滚注入
     };
 

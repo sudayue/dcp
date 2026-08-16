@@ -6,13 +6,11 @@
 #ifndef DCP_WORKER_PLUGIN_PLUGIN_REGISTRATION_RPC_H
 #define DCP_WORKER_PLUGIN_PLUGIN_REGISTRATION_RPC_H
 
-#include <cstdint>
 #include <string>
 #include <vector>
 
 #include "Plugin/PluginService.h"
 #include "plugin_registration.pb.h"
-#include "plugins/PluginConstants.h"
 
 namespace dcp {
 
@@ -31,7 +29,7 @@ bool IsPluginEndpointAllowed(const std::string& endpoint, const std::vector<std:
 class PluginRegistrationRpc : public dcp::worker::v1::PluginRegistryService
 {
 public:
-    explicit PluginRegistrationRpc(PluginService& pluginService, std::int64_t leaseTtlMs = kDefaultPluginLeaseTtlMs);
+    explicit PluginRegistrationRpc(PluginService& pluginService);
 
     void SetAllowedEndpointHosts(std::vector<std::string> allowedHosts);
 
@@ -39,21 +37,12 @@ public:
                         const dcp::worker::v1::RegisterPluginRequest* request,
                         dcp::worker::v1::RegisterPluginResponse* response, google::protobuf::Closure* done) override;
 
-    void RenewLease(google::protobuf::RpcController* controller, const dcp::worker::v1::RenewLeaseRequest* request,
-                    dcp::worker::v1::RenewLeaseResponse* response, google::protobuf::Closure* done) override;
-
-    void UnregisterPlugin(google::protobuf::RpcController* controller,
-                          const dcp::worker::v1::UnregisterPluginRequest* request,
-                          dcp::worker::v1::UnregisterPluginResponse* response,
-                          google::protobuf::Closure* done) override;
-
 private:
     bool IsEndpointAllowed(const std::string& endpoint) const;
     std::optional<worker::RegisterPluginCommand> BuildCommand(const dcp::worker::v1::RegisterPluginRequest& request,
                                                               std::string* error) const;
 
     PluginService& m_pluginService;
-    std::int64_t m_leaseTtlMs;
     std::vector<std::string> m_allowedEndpointHosts;
 };
 

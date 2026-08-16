@@ -21,13 +21,11 @@ void ValidateScalarValues(const PluginProcessConfig& config)
     if (config.protocolVersion != kPluginProtocolVersion) {
         throw std::runtime_error("plugin.protocol_version 与当前进程协议版本不一致");
     }
-    if (config.workerThreads == 0 ||
-        config.workerThreads > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+    if (config.workerThreads == 0 || config.workerThreads > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         throw std::runtime_error("plugin.worker_threads 超出 brpc 可用范围");
     }
-    if (config.leaseTtl.count() <= 0 || config.renewInterval.count() <= 0 ||
-        config.renewInterval >= config.leaseTtl) {
-        throw std::runtime_error("Plugin 租约与续租周期配置无效");
+    if (config.heartbeatInterval.count() <= 0) {
+        throw std::runtime_error("Plugin 心跳周期配置无效");
     }
 }
 
@@ -64,8 +62,7 @@ PluginProcessConfig LoadPluginProcessConfig(const std::filesystem::path& path)
     FillSize(reader, "plugin.max_running", &config.maxRunning);
     FillSize(reader, "plugin.max_queued", &config.maxQueued);
     FillSize(reader, "plugin.worker_threads", &config.workerThreads);
-    FillMilliseconds(reader, "plugin.lease_ttl_ms", &config.leaseTtl);
-    FillMilliseconds(reader, "plugin.renew_interval_ms", &config.renewInterval);
+    FillMilliseconds(reader, "plugin.heartbeat_interval_ms", &config.heartbeatInterval);
     config.logging = log::LoadLogConfig(reader);
 
     if (!config.listenEndpoint.empty()) {

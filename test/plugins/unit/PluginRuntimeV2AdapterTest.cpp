@@ -113,29 +113,5 @@ TEST(PluginRuntimeV2AdapterTest, CalculatePreservesSharedFailureMapping)
     runtime.Stop();
 }
 
-TEST(PluginRuntimeV2AdapterTest, LegacyAndV2CalculateShareOneRuntime)
-{
-    auto executor = std::make_unique<V2FakeExecutor>();
-    auto* executorObserver = executor.get();
-    PluginRuntime runtime(std::move(executor), MakeV2Options());
-    PluginRuntimeV2Adapter adapter(runtime);
-
-    dcp::plugin::v1::CalculateExecutionRequest legacyRequest;
-    legacyRequest.set_instance_id("plugin-instance-v2");
-    legacyRequest.set_payload_json(R"({"source":"legacy"})");
-    dcp::plugin::v1::CalculateExecutionResponse legacyResponse;
-    runtime.CalculateExecution(nullptr, &legacyRequest, &legacyResponse, nullptr);
-
-    dcp::plugin::v2::PluginCalculateRequest v2Request;
-    v2Request.set_data(R"({"source":"v2"})");
-    dcp::plugin::v2::PluginCalculateResponse v2Response;
-    adapter.Calculate(nullptr, &v2Request, &v2Response, nullptr);
-
-    EXPECT_EQ(legacyResponse.status().code(), dcp::v1::OPERATION_CODE_OK);
-    EXPECT_TRUE(v2Response.success());
-    EXPECT_EQ(executorObserver->ExecuteCount(), 2);
-    runtime.Stop();
-}
-
 }  // namespace
 }  // namespace dcp::plugin
