@@ -35,6 +35,7 @@ target_link_libraries(dcp_worker_core
         dcp::config
         dcp::plugin_identity
         dcp::protocol
+        dcp_protocol_master_v2
         dcp_protocol_plugin_v2
         dcp_protocol_worker_v2
         dcp::protocol_validation

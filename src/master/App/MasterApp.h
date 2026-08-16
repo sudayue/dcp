@@ -41,6 +41,8 @@
 #include "Http/HttpGateway.h"
 #include "Job/JobRegistry.h"
 #include "Runtime/RuntimeDb.h"
+#include "Worker/MasterControlV2Rpc.h"
+#include "Worker/WorkerProbeClient.h"
 #include "Worker/WorkerReportRpc.h"
 #include "Worker/WorkerService.h"
 #include "Worker/WorkerTaskClient.h"
@@ -179,9 +181,11 @@ private:
     std::unique_ptr<JobRegistry> m_jobRegistry;
     std::unique_ptr<WorkerService> m_workerService;
     std::unique_ptr<WorkerTaskClient> m_taskClient;
+    std::unique_ptr<WorkerProbeClient> m_probeClient;
     std::unique_ptr<JobService> m_jobService;
     std::unique_ptr<HttpGateway> m_httpGateway;
     std::unique_ptr<WorkerReportRpc> m_workerReportRpc;
+    std::unique_ptr<MasterControlV2Rpc> m_masterControlV2Rpc;
     std::shared_ptr<brpc::Server> m_httpServer;
     std::shared_ptr<brpc::Server> m_workerControlServer;
 };

@@ -35,8 +35,10 @@ add_library(dcp_master_core STATIC
     Job/JobRegistry.cpp
     Runtime/RuntimeDb.cpp
     Worker/WorkerService.cpp
+    Worker/WorkerProbeClient.cpp
     Worker/WorkerTaskClient.cpp
     Worker/WorkerReportRpc.cpp
+    Worker/MasterControlV2Rpc.cpp
 )
 
 target_include_directories(dcp_master_core
@@ -51,11 +53,15 @@ target_link_libraries(dcp_master_core
         dcp::config
         dcp::protocol
         dcp::protocol_validation
+        dcp_protocol_master_v2
+        dcp_protocol_worker_v2
         dcp_master_http_protocol
         SQLite::SQLite3
     PRIVATE
         dcp::log
         dcp::identity
+        dcp::net
+        dcp::plugin_identity
         nlohmann_json::nlohmann_json
 )
 

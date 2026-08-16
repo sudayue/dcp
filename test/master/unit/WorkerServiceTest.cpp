@@ -104,8 +104,7 @@ class WorkerServiceTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        m_dbPath = std::filesystem::temp_directory_path() /
-                   ("dcp_worker_service_" + std::to_string(getpid()) + ".db");
+        m_dbPath = std::filesystem::temp_directory_path() / ("dcp_worker_service_" + std::to_string(getpid()) + ".db");
         std::filesystem::remove(m_dbPath);
         RuntimeDbOptions dbOptions;
         dbOptions.dbPath = m_dbPath;
@@ -368,25 +367,21 @@ TEST_F(WorkerServiceTest, ExcludedEndpointsAreSkipped)
     EXPECT_EQ("worker-b", selection.target->endpoint);
 }
 
-
 TEST_F(WorkerServiceTest, ProductionFlowProjectsRegisterSnapshotAndOffline)
 {
     WorkerService service(m_options, m_registry, *m_runtimeDb);
 
     ASSERT_TRUE(service.RegisterWorker("worker-a", "instance-a").accepted);
-    EXPECT_EQ("OFFLINE",
-              QueryText(m_dbPath, "SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
+    EXPECT_EQ("OFFLINE", QueryText(m_dbPath, "SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
 
     const auto snapshot = MakePluginSnapshot("worker-a", "instance-a", 1, 7, 4321);
     ASSERT_EQ(SnapshotApplyStatus::kApplied, service.ApplySnapshot(snapshot).status);
-    EXPECT_EQ("ONLINE",
-              QueryText(m_dbPath, "SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
+    EXPECT_EQ("ONLINE", QueryText(m_dbPath, "SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
     EXPECT_EQ(4321, QueryInt(m_dbPath, "SELECT process_id FROM plugin_runtime WHERE plugin_id=7"));
     EXPECT_EQ("RUNNING", QueryText(m_dbPath, "SELECT status FROM plugin_runtime WHERE plugin_id=7"));
 
     ASSERT_TRUE(service.UnregisterWorker("worker-a", "instance-a"));
-    EXPECT_EQ("OFFLINE",
-              QueryText(m_dbPath, "SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
+    EXPECT_EQ("OFFLINE", QueryText(m_dbPath, "SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
     EXPECT_EQ("UNKNOWN", QueryText(m_dbPath, "SELECT status FROM plugin_runtime WHERE plugin_id=7"));
 }
 
@@ -401,16 +396,31 @@ TEST_F(WorkerServiceTest, ReplacementAndExpiryProjectOffline)
     ASSERT_TRUE(service.RegisterWorker("worker-a", "instance-a").accepted);
     ASSERT_TRUE(service.ApplySnapshot(MakePluginSnapshot("worker-a", "instance-a", 1, 7, 4321)).IsAccepted());
     ASSERT_TRUE(service.RegisterWorker("worker-a", "instance-b").accepted);
-    EXPECT_EQ("OFFLINE",
-              QueryText(m_dbPath, "SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
+    EXPECT_EQ("OFFLINE", QueryText(m_dbPath, "SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
     EXPECT_EQ("UNKNOWN", QueryText(m_dbPath, "SELECT status FROM plugin_runtime WHERE plugin_id=7"));
 
     ASSERT_TRUE(service.ApplySnapshot(MakePluginSnapshot("worker-a", "instance-b", 1, 8, 8765)).IsAccepted());
     now += std::chrono::milliseconds(11);
     ASSERT_EQ(1U, service.ExpireSessions());
-    EXPECT_EQ("OFFLINE",
-              QueryText(m_dbPath, "SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
+    EXPECT_EQ("OFFLINE", QueryText(m_dbPath, "SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
     EXPECT_EQ("UNKNOWN", QueryText(m_dbPath, "SELECT status FROM plugin_runtime WHERE plugin_id=8"));
+}
+
+TEST_F(WorkerServiceTest, V2HeartbeatRefreshesExactInstanceTtl)
+{
+    auto now = std::chrono::steady_clock::time_point{};
+    m_options.snapshotTtl = std::chrono::milliseconds(10);
+    m_options.clockNow = [&now]() { return now; };
+    WorkerService service(m_options, m_registry, *m_runtimeDb);
+
+    ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-a", 4).accepted);
+    now += std::chrono::milliseconds(9);
+    EXPECT_FALSE(service.TouchWorker({"worker-a", "stale-instance"}));
+    EXPECT_TRUE(service.TouchWorker({"worker-a", "instance-a"}));
+    now += std::chrono::milliseconds(9);
+    EXPECT_EQ(0U, service.ExpireSessions());
+    now += std::chrono::milliseconds(2);
+    EXPECT_EQ(1U, service.ExpireSessions());
 }
 
 TEST_F(WorkerServiceTest, ProjectionFailureDoesNotRollbackRegistrationOrRouting)

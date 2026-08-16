@@ -3,8 +3,8 @@
  * @brief Worker 到 Master 的统一控制面会话
  *
  * MasterSession 收敛 Worker 与 Master 之间的全部南向通信：
- * - RegisterWorker / UnregisterWorker 生命周期 RPC
- * - 周期性插件能力与负载快照上报（含会话丢失后的条件恢复注册）
+ * - v2 RegisterWorker / Heartbeat / ReportPlugins 控制面 RPC
+ * - 迁移窗口内的 legacy Snapshot / UnregisterWorker 兼容 RPC
  * - 有界、非阻塞、按 Job 合并的任务事件异步投递
  *
  * 本类取代原 Control/ 目录下分散的 MasterControlClient、RegistrationRecovery、
@@ -14,7 +14,7 @@
  * @section lifecycle 生命周期
  *
  * 1. 构造：endpoint 与实例 ID 由固定配置确定（不触发网络请求），之后不可修改
- * 2. Start()：建立 Channel、注册 Worker、启动事件与快照后台 bthread
+ * 2. Start()：建立 Channel、完成 v2 Probe 注册、启动事件与控制面后台 bthread
  * 3. Publish()/NotifySnapshot()：仅入队/置位，绝不在调用方线程执行同步 RPC
  * 4. PrepareStop()：停止快照线程，事件线程转刷新模式，终态保留区开放
  * 5. Stop()：标记生产者完成 → 事件刷新 → 注销 → 事件线程 join
@@ -46,6 +46,7 @@
 #include <bthread/mutex.h>
 
 #include "Task/TaskTypes.h"
+#include "master_control_v2.pb.h"
 #include "worker_control.pb.h"
 
 namespace dcp {
@@ -119,9 +120,9 @@ public:
      *
      * 执行流程：
      * 1. 初始化 brpc Channel（baidu_std + 熔断 + 健康检查）
-     * 2. RegisterWorker RPC，记录 master_epoch
-     * 3. 绑定 PluginService/TaskService 快照数据源（一次性会话绑定，不装配回调）
-     * 4. 启动事件投递 bthread 与快照上报 bthread
+     * 2. v2 RegisterWorker RPC，记录 master_epoch
+     * 3. 绑定 PluginService/TaskService 数据源（一次性会话绑定，不装配回调）
+     * 4. 启动事件投递 bthread 与控制面上报 bthread
      *
      * @param plugins 必须比本会话长寿的 Plugin 业务入口
      * @param tasks 必须比本会话长寿的 Task 业务服务
@@ -147,7 +148,7 @@ public:
     /**
      * @brief 进入停机准备阶段（幂等，并发安全）
      *
-     * kRunning → kPreparingStop：停止快照线程并 join，开放停机终态保留区。
+     * kRunning → kPreparingStop：停止控制面线程并 join，开放停机终态保留区。
      * 本阶段不消耗 flush 预算（预算在 Stop() 进入 kDraining 时才起算），
      * 事件线程不因超时退出。并发调用者等待快照 join 完成后返回。
      * WorkerApp 必须在 TaskService.Stop() 之前调用本方法，
@@ -159,7 +160,7 @@ public:
      * @brief 按固定顺序停止会话（幂等，并发安全；首个调用者为停机 owner）
      *
      * 顺序：
-     * 1. （若未调用）PrepareStop：停止快照线程并 join
+     * 1. （若未调用）PrepareStop：停止控制面线程并 join
      * 2. kPreparingStop → kDraining：标记生产者完成，flush 预算起算
      *    （调用方已停止 TaskService 并发布终态事件）
      * 3. 在 eventFlushDeadline 预算内刷新事件队列；
@@ -187,6 +188,9 @@ public:
      */
     void NotifySnapshot();
 
+    /** @brief 非阻塞标记逻辑 Plugin 集合已变化，并唤醒单在途报告线程 */
+    void NotifyPluginsChanged();
+
 private:
     /** @brief 判断任务状态是否为终态 */
     static bool IsTerminal(TaskExecutionState state);
@@ -195,8 +199,15 @@ private:
 
     /** @brief 初始化到 Master 的 brpc Channel 与 Stub */
     bool InitChannel();
-    /** @brief 注册 RPC；传输失败时响应写入不可用业务码 */
-    void CallRegisterWorker(const dcp::v1::RegisterWorkerRequest& request, dcp::v1::RegisterWorkerResponse* response);
+    /** @brief v2 注册 RPC；传输失败时写入失败响应 */
+    void CallRegisterWorkerV2(const dcp::master::v2::RegisterWorkerRequest& request,
+                              dcp::master::v2::RegisterWorkerResponse* response);
+    /** @brief v2 心跳 RPC；传输失败时 registered=false */
+    void CallWorkerHeartbeat(const dcp::master::v2::WorkerHeartbeatRequest& request,
+                             dcp::master::v2::WorkerHeartbeatResponse* response);
+    /** @brief v2 完整 Plugin 集合报告 RPC */
+    void CallReportPlugins(const dcp::master::v2::ReportPluginsRequest& request,
+                           dcp::master::v2::ReportPluginsResponse* response);
     /** @brief 注销 RPC；传输失败时响应写入不可用业务码 */
     void CallUnregisterWorker(const dcp::v1::UnregisterWorkerRequest& request,
                               dcp::v1::UnregisterWorkerResponse* response);
@@ -207,17 +218,23 @@ private:
     void CallReportJobEvent(const dcp::v1::ReportJobEventRequest& request, dcp::v1::ReportJobEventResponse* response,
                             std::chrono::milliseconds timeout);
 
-    // ----- 快照上报 -----
+    // ----- 控制面上报 -----
 
-    /** @brief 快照 bthread 静态入口 */
+    /** @brief 控制面 bthread 静态入口 */
     static void* SnapshotRoutine(void* argument);
-    /** @brief 快照捕获、上报、退避与恢复注册状态机 */
+    /** @brief 心跳、Plugin 全量报告、legacy 快照与恢复注册状态机 */
     void RunSnapshotLoop();
     /** @brief 等待 duration 或被 Stop 唤醒 @return 是否已停止 */
     bool WaitSnapshotInterruptibly(std::chrono::milliseconds duration);
     /** @brief 在单一锁域内捕获可重放快照，内容变化时递增 revision */
     dcp::v1::ReportWorkerSnapshotRequest CaptureSnapshot();
-    /** @brief NOT_FOUND 后条件注册并重放快照 @return 是否恢复成功 */
+    /** @brief 捕获当前完整逻辑 Plugin 集合并按 PluginKey 去重 */
+    dcp::master::v2::ReportPluginsRequest CapturePluginReport() const;
+    /** @brief dirty 时发送最新完整 Plugin 集合，同一时刻仅由快照线程调用 */
+    bool ReportPluginsIfDirty();
+    /** @brief 心跳发现会话丢失后通过 v2 Probe 注册恢复 */
+    bool RecoverRegistration();
+    /** @brief legacy Snapshot NOT_FOUND 后恢复 v2 注册并重放快照 */
     bool RecoverRegistrationAndReplay(const dcp::v1::ReportWorkerSnapshotRequest& request,
                                       const dcp::v1::ReportWorkerSnapshotResponse& response);
     /** @brief 在锁外发布 Master epoch 变化 */
@@ -258,8 +275,9 @@ private:
     MasterSessionOptions m_options;
     std::string m_instanceId;  ///< Worker 进程实例 ID（构造时生成）
 
-    brpc::Channel m_channel;                                           ///< brpc 通道，线程安全
-    std::unique_ptr<dcp::v1::MasterWorkerControlService_Stub> m_stub;  ///< RPC Stub，由 Channel 创建
+    brpc::Channel m_channel;                                               ///< brpc 通道，线程安全
+    std::unique_ptr<dcp::v1::MasterWorkerControlService_Stub> m_stub;      ///< RPC Stub，由 Channel 创建
+    std::unique_ptr<dcp::master::v2::MasterControlService_Stub> m_v2Stub;  ///< v2 控制面 Stub
 
     PluginService* m_plugins = nullptr;  ///< 借用的 Plugin 业务入口
     TaskService* m_tasks = nullptr;      ///< 借用的 Task 业务服务
@@ -270,7 +288,7 @@ private:
     bthread::ConditionVariable m_flushCondition;
     bthread::ConditionVariable m_phaseCondition;
     SessionPhase m_phase = SessionPhase::kCreated;
-    bool m_snapshotJoined = false;  ///< 快照线程已被 join（kPreparingStop 完成条件）
+    bool m_snapshotJoined = false;  ///< 控制面线程已被 join（kPreparingStop 完成条件）
     bool m_registered = false;
     bool m_flushDone = false;
     bthread_t m_eventThread{};
@@ -285,10 +303,13 @@ private:
     std::uint64_t m_coalescedEvents = 0;
     std::uint64_t m_droppedEvents = 0;
 
-    // 快照物化状态
+    // 控制面物化状态
     bool m_snapshotNotify = false;
     std::uint64_t m_revision = 0;
     std::string m_lastSnapshotFingerprint;  ///< revision 归零的快照序列化指纹
+    bool m_pluginReportDirty = true;
+    std::uint64_t m_pluginReportGeneration = 1;
+    std::string m_lastPluginReportFingerprint;
 };
 
 }  // namespace dcp

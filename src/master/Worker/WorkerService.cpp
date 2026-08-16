@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -81,6 +82,9 @@ WorkerRegisterResult WorkerService::RegisterWorker(const std::string& endpoint, 
         if (workerIterator != m_workers.end() && workerIterator->second.instanceId == workerInstanceId) {
             return {WorkerRegisterStatus::kAccepted, true, std::nullopt};
         }
+        if (workerIterator != m_workers.end() && workerIterator->second.usesV2Control) {
+            return {WorkerRegisterStatus::kEndpointOccupied, false, std::nullopt};
+        }
         if (workerIterator != m_workers.end() && mode == WorkerRegisterMode::kOnlyIfAbsent) {
             return {WorkerRegisterStatus::kEndpointOccupied, false, std::nullopt};
         }
@@ -106,6 +110,109 @@ WorkerRegisterResult WorkerService::RegisterWorker(const std::string& endpoint, 
         m_jobs.FailJobsForWorker(replacedSession->endpoint, replacedSession->instanceId, "Worker 实例已替换");
     }
     return {WorkerRegisterStatus::kAccepted, true, replacedSession};
+}
+
+WorkerRegisterResult WorkerService::RegisterWorkerV2(const std::string& endpoint, const std::string& workerInstanceId,
+                                                     std::uint32_t capacity)
+{
+    if (endpoint.empty() || workerInstanceId.empty() || capacity == 0) {
+        return {};
+    }
+
+    std::optional<WorkerSession> replacedSession;
+    WorkerSession projectedSession;
+    std::uint64_t projectionSequence = 0;
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        auto workerIterator = m_workers.find(endpoint);
+        if (workerIterator != m_workers.end() && workerIterator->second.instanceId == workerInstanceId) {
+            WorkerState& state = workerIterator->second;
+            state.reportedCapacity = capacity;
+            state.lastHeartbeatAt = m_options.clockNow();
+            state.usesV2Control = true;
+            return {WorkerRegisterStatus::kAccepted, true, std::nullopt};
+        }
+
+        if (workerIterator != m_workers.end()) {
+            replacedSession = WorkerSession{endpoint, workerIterator->second.instanceId};
+            RemoveWorkerRoutes(endpoint, workerIterator->second);
+        }
+
+        WorkerState state;
+        state.instanceId = workerInstanceId;
+        state.reportedCapacity = capacity;
+        state.registeredAt = m_options.clockNow();
+        state.lastHeartbeatAt = state.registeredAt;
+        state.usesV2Control = true;
+        projectionSequence = ++m_projectionSequence;
+        projectedSession = {endpoint, workerInstanceId};
+        m_workers[endpoint] = std::move(state);
+    }
+
+    ProjectWorker(projectedSession, projectionSequence);
+    if (replacedSession.has_value()) {
+        m_jobs.FailJobsForWorker(replacedSession->endpoint, replacedSession->instanceId, "Worker 实例已替换");
+    }
+    return {WorkerRegisterStatus::kAccepted, true, replacedSession};
+}
+
+bool WorkerService::TouchWorker(const WorkerSession& session)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto worker = m_workers.find(session.endpoint);
+    if (worker == m_workers.end() || worker->second.instanceId != session.instanceId || !worker->second.usesV2Control) {
+        return false;
+    }
+    worker->second.lastHeartbeatAt = m_options.clockNow();
+    return true;
+}
+
+WorkerPluginReportResult WorkerService::ApplyPluginReport(const WorkerPluginReport& report)
+{
+    if (report.session.endpoint.empty() || report.session.instanceId.empty()) {
+        return {false, "Plugin 报告缺少 Worker 身份"};
+    }
+
+    std::map<PluginKey, std::string> namesByKey;
+    for (const auto& plugin : report.plugins) {
+        if (!IsValidPluginKey(plugin.key) || plugin.name.empty()) {
+            return {false, "Plugin 报告包含无效逻辑身份或名称"};
+        }
+        const auto [nameIterator, inserted] = namesByKey.emplace(plugin.key, plugin.name);
+        if (!inserted && nameIterator->second != plugin.name) {
+            return {false, "同一 PluginKey 的名称不一致"};
+        }
+    }
+
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto worker = m_workers.find(report.session.endpoint);
+    if (worker == m_workers.end() || worker->second.instanceId != report.session.instanceId ||
+        !worker->second.usesV2Control) {
+        return {false, "Worker 实例未注册或已被替换"};
+    }
+
+    const auto now = m_options.clockNow();
+    for (const auto& [endpoint, state] : m_workers) {
+        if (endpoint == report.session.endpoint || !state.usesV2Control || !state.hasPluginReport ||
+            IsExpired(state, now)) {
+            continue;
+        }
+        for (const auto& existingPlugin : state.reportedPlugins) {
+            const auto reportedName = namesByKey.find(existingPlugin.key);
+            if (reportedName != namesByKey.end() && reportedName->second != existingPlugin.name) {
+                return {false, "同一 PluginKey 的名称不一致"};
+            }
+        }
+    }
+
+    WorkerState& state = worker->second;
+    state.reportedPlugins.clear();
+    state.reportedPlugins.reserve(namesByKey.size());
+    for (const auto& [key, name] : namesByKey) {
+        state.reportedPlugins.push_back({key, name});
+    }
+    state.hasPluginReport = true;
+    return {true, "Plugin 集合已应用"};
 }
 
 bool WorkerService::UnregisterWorker(const std::string& endpoint, const std::string& workerInstanceId)
@@ -372,6 +479,29 @@ std::vector<AlgorithmAvailability> WorkerService::ListAlgorithms() const
     return result;
 }
 
+std::vector<PluginInfo> WorkerService::ListReportedPlugins() const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto now = m_options.clockNow();
+    std::map<PluginKey, std::string> namesByKey;
+    for (const auto& [endpoint, state] : m_workers) {
+        (void)endpoint;
+        if (!state.usesV2Control || !state.hasPluginReport || IsExpired(state, now)) {
+            continue;
+        }
+        for (const auto& plugin : state.reportedPlugins) {
+            namesByKey.emplace(plugin.key, plugin.name);
+        }
+    }
+
+    std::vector<PluginInfo> result;
+    result.reserve(namesByKey.size());
+    for (const auto& [key, name] : namesByKey) {
+        result.push_back({key, name});
+    }
+    return result;
+}
+
 // ==================== 私有方法 ====================
 
 bool WorkerService::IsFresh(const WorkerState& state, WorkerServiceTimePoint now) const
@@ -387,6 +517,9 @@ bool WorkerService::IsFresh(const WorkerState& state, WorkerServiceTimePoint now
 
 bool WorkerService::IsExpired(const WorkerState& state, WorkerServiceTimePoint now) const
 {
+    if (state.usesV2Control) {
+        return HasElapsed(state.lastHeartbeatAt, m_options.snapshotTtl, now);
+    }
     return state.hasAcceptedSnapshot ? HasElapsed(state.lastSnapshotAt, m_options.snapshotTtl, now)
                                      : HasElapsed(state.registeredAt, m_options.firstSnapshotGracePeriod, now);
 }

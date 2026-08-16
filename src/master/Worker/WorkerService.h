@@ -77,6 +77,16 @@ public:
     WorkerRegisterResult RegisterWorker(const std::string& endpoint, const std::string& workerInstanceId,
                                         WorkerRegisterMode mode = WorkerRegisterMode::kReplaceExisting);
 
+    /** @brief 登记已由 WorkerProbe 验证的 v2 Worker 实例及固定 capacity */
+    WorkerRegisterResult RegisterWorkerV2(const std::string& endpoint, const std::string& workerInstanceId,
+                                          std::uint32_t capacity);
+
+    /** @brief 精确匹配当前实例时刷新 Worker 心跳 */
+    bool TouchWorker(const WorkerSession& session);
+
+    /** @brief 精确匹配当前实例时原子替换其完整逻辑 Plugin 集合 */
+    WorkerPluginReportResult ApplyPluginReport(const WorkerPluginReport& report);
+
     /** @brief 仅匹配当前实例时注销 Worker 并收敛关联 Job */
     bool UnregisterWorker(const std::string& endpoint, const std::string& workerInstanceId);
 
@@ -130,6 +140,9 @@ public:
     /** @brief 聚合有效 Worker 快照中的算法可用性 */
     std::vector<AlgorithmAvailability> ListAlgorithms() const;
 
+    /** @brief 聚合在线 Worker v2 报告的逻辑 Plugin，按 PluginKey 去重并稳定排序 */
+    std::vector<PluginInfo> ListReportedPlugins() const;
+
 private:
     struct WorkerState
     {
@@ -142,6 +155,11 @@ private:
         WorkerServiceTimePoint registeredAt;
         WorkerServiceTimePoint lastSnapshotAt;
         bool hasAcceptedSnapshot = false;
+        std::uint32_t reportedCapacity = 0;
+        std::vector<PluginInfo> reportedPlugins;
+        WorkerServiceTimePoint lastHeartbeatAt;
+        bool usesV2Control = false;
+        bool hasPluginReport = false;
     };
 
     struct RemovedWorker

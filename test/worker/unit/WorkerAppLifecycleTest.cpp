@@ -18,6 +18,7 @@
 #include <gtest/gtest.h>
 
 #include "App/WorkerApp.h"
+#include "master_control_v2.pb.h"
 #include "worker_control.pb.h"
 
 namespace dcp {
@@ -46,9 +47,40 @@ std::string FreeWorkerEndpoint()
     return endpoint;
 }
 
-class FakeMasterControlService final : public dcp::v1::MasterWorkerControlService
+class FakeMasterControlService final : public dcp::v1::MasterWorkerControlService,
+                                       public dcp::master::v2::MasterControlService
 {
 public:
+    void RegisterWorker(google::protobuf::RpcController*, const dcp::master::v2::RegisterWorkerRequest* request,
+                        dcp::master::v2::RegisterWorkerResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        registerCount.fetch_add(1);
+        {
+            std::unique_lock<std::mutex> lock(registerMutex);
+            lastRegisterEndpoint = request->endpoint();
+            registerEntered = true;
+            registerCondition.notify_all();
+            registerCondition.wait(lock, [this]() { return !blockRegister || allowRegisterToReturn; });
+        }
+        response->set_success(registerCode == 0);
+        response->set_message(registerCode == 0 ? "ok" : "注册失败");
+    }
+
+    void WorkerHeartbeat(google::protobuf::RpcController*, const dcp::master::v2::WorkerHeartbeatRequest*,
+                         dcp::master::v2::WorkerHeartbeatResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        response->set_registered(true);
+    }
+
+    void ReportPlugins(google::protobuf::RpcController*, const dcp::master::v2::ReportPluginsRequest*,
+                       dcp::master::v2::ReportPluginsResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        response->set_success(true);
+    }
+
     void RegisterWorker(google::protobuf::RpcController*, const dcp::v1::RegisterWorkerRequest* request,
                         dcp::v1::RegisterWorkerResponse* response, google::protobuf::Closure* done) override
     {
@@ -160,7 +192,10 @@ class WorkerAppLifecycleTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        ASSERT_EQ(0, m_masterServer.AddService(&m_masterService, brpc::SERVER_DOESNT_OWN_SERVICE));
+        ASSERT_EQ(0, m_masterServer.AddService(static_cast<dcp::v1::MasterWorkerControlService*>(&m_masterService),
+                                               brpc::SERVER_DOESNT_OWN_SERVICE));
+        ASSERT_EQ(0, m_masterServer.AddService(static_cast<dcp::master::v2::MasterControlService*>(&m_masterService),
+                                               brpc::SERVER_DOESNT_OWN_SERVICE));
         brpc::ServerOptions options;
         options.idle_timeout_sec = -1;
         ASSERT_EQ(0, m_masterServer.Start("127.0.0.1:0", &options));

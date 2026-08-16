@@ -67,6 +67,12 @@ dcp_add_gtest(dcp_master_worker_report_rpc_test
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
 
+dcp_add_gtest(dcp_master_control_v2_rpc_test
+    SOURCES unit/MasterControlV2RpcTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_TEST_LIBS} dcp::brpc dcp_protocol_master_v2 dcp_protocol_worker_v2
+)
+
 dcp_add_gtest(dcp_master_http_service_test
     SOURCES integration/MasterHttpServiceTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}

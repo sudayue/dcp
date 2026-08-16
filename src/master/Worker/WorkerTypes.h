@@ -14,6 +14,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "Plugin/PluginIdentity.h"
+
 namespace dcp {
 
 /** @brief 由 endpoint 和不可复用 instanceId 共同标识的 Worker 会话 */
@@ -150,6 +152,20 @@ struct WorkerRegisterResult
     WorkerRegisterStatus status = WorkerRegisterStatus::kInvalid;
     bool accepted = false;
     std::optional<WorkerSession> replacedSession;
+};
+
+/** @brief Worker v2 控制面提交的完整逻辑 Plugin 集合 */
+struct WorkerPluginReport
+{
+    WorkerSession session;
+    std::vector<PluginInfo> plugins;
+};
+
+/** @brief 完整逻辑 Plugin 集合应用结果 */
+struct WorkerPluginReportResult
+{
+    bool accepted = false;
+    std::string message;
 };
 
 /** @brief plugin_id 查询状态 */

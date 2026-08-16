@@ -63,7 +63,7 @@ MasterSessionOptions MakeMasterSessionOptions(const WorkerApp::Options& options)
 {
     MasterSessionOptions sessionOptions = options.masterSession;
     sessionOptions.masterAddress = options.masterControlAddress;
-    sessionOptions.maxConcurrency = options.maxConcurrency;
+    sessionOptions.maxConcurrency = options.maxConcurrency > 0 ? options.maxConcurrency : 4;
     // 停机终态保留区不变式：PrepareStop 后仅既有活动绑定（≤ maxTasks）能产生终态，
     // 保留区 ≥ maxTasks 时全部停机终态必然可入队；队列硬上限随之归一化。
     const std::size_t maxTasks = static_cast<std::size_t>(options.maxConcurrency > 0 ? options.maxConcurrency : 4);
@@ -90,7 +90,7 @@ PluginServiceOptions WorkerApp::BuildPluginServiceOptions(const Options& options
     };
     serviceOptions.algorithmsChangedCallback = [this]() {
         if (MasterSession* session = m_sessionTarget.load(std::memory_order_acquire)) {
-            session->NotifySnapshot();
+            session->NotifyPluginsChanged();
         }
     };
     return serviceOptions;

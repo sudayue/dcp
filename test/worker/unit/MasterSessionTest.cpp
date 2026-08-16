@@ -28,6 +28,7 @@
 #include "Plugin/PluginDirectory.h"
 #include "Plugin/PluginService.h"
 #include "Task/TaskService.h"
+#include "master_control_v2.pb.h"
 #include "worker_control.pb.h"
 
 namespace dcp {
@@ -51,9 +52,62 @@ bool WaitUntil(TPredicate predicate, std::chrono::milliseconds timeout)
  *
  * 记录调用顺序与各 RPC 计数，支持按 Job 阻塞事件 RPC、按序号返回快照错误码。
  */
-class FakeMaster final : public dcp::v1::MasterWorkerControlService
+class FakeMaster final : public dcp::v1::MasterWorkerControlService, public dcp::master::v2::MasterControlService
 {
 public:
+    void RegisterWorker(google::protobuf::RpcController*, const dcp::master::v2::RegisterWorkerRequest* request,
+                        dcp::master::v2::RegisterWorkerResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_sequence.push_back("register");
+        ++registerCount;
+        lastRegisterInstance = request->instance_id();
+        response->set_success(registerCode == 0);
+        response->set_message(registerCode == 0 ? "ok" : "注册失败");
+    }
+
+    void WorkerHeartbeat(google::protobuf::RpcController*, const dcp::master::v2::WorkerHeartbeatRequest*,
+                         dcp::master::v2::WorkerHeartbeatResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        ++heartbeatCount;
+        const int remainingFailures = heartbeatUnregisteredResponses.load();
+        if (remainingFailures > 0) {
+            heartbeatUnregisteredResponses.fetch_sub(1);
+            response->set_registered(false);
+            return;
+        }
+        response->set_registered(true);
+    }
+
+    void ReportPlugins(google::protobuf::RpcController*, const dcp::master::v2::ReportPluginsRequest* request,
+                       dcp::master::v2::ReportPluginsResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        bool reportSucceeded = true;
+        {
+            std::unique_lock<std::mutex> lock(pluginReportMutex);
+            ++pluginReportCount;
+            ++pluginReportsInFlight;
+            maxPluginReportsInFlight = std::max(maxPluginReportsInFlight, pluginReportsInFlight);
+            pluginReportEntered = true;
+            pluginReportCondition.notify_all();
+            pluginReportCondition.wait(lock, [this]() { return !blockPluginReport || allowPluginReportToReturn; });
+            if (pluginReportFailuresRemaining > 0) {
+                --pluginReportFailuresRemaining;
+                reportSucceeded = false;
+            }
+            --pluginReportsInFlight;
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            lastPluginReport = *request;
+        }
+        response->set_success(reportSucceeded);
+        response->set_message(reportSucceeded ? "ok" : "注入的 Plugin 报告失败");
+    }
+
     void RegisterWorker(google::protobuf::RpcController*, const dcp::v1::RegisterWorkerRequest* request,
                         dcp::v1::RegisterWorkerResponse* response, google::protobuf::Closure* done) override
     {
@@ -176,6 +230,33 @@ public:
         eventCondition.notify_all();
     }
 
+    void WaitForPluginReportEntry()
+    {
+        std::unique_lock<std::mutex> lock(pluginReportMutex);
+        pluginReportCondition.wait(lock, [this]() { return pluginReportEntered; });
+    }
+
+    void ReleasePluginReport()
+    {
+        {
+            std::lock_guard<std::mutex> lock(pluginReportMutex);
+            allowPluginReportToReturn = true;
+        }
+        pluginReportCondition.notify_all();
+    }
+
+    int MaxPluginReportsInFlight()
+    {
+        std::lock_guard<std::mutex> lock(pluginReportMutex);
+        return maxPluginReportsInFlight;
+    }
+
+    dcp::master::v2::ReportPluginsRequest LastPluginReport()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return lastPluginReport;
+    }
+
     std::vector<std::string> Sequence()
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -197,9 +278,14 @@ public:
     std::mutex m_mutex;
     std::condition_variable snapshotCondition;
     std::condition_variable eventCondition;
+    std::mutex pluginReportMutex;
+    std::condition_variable pluginReportCondition;
     std::atomic<int> registerCount{0};
     std::atomic<int> unregisterCount{0};
     std::atomic<int> eventCount{0};
+    std::atomic<int> heartbeatCount{0};
+    std::atomic<int> heartbeatUnregisteredResponses{0};
+    std::atomic<int> pluginReportCount{0};
     int snapshotCount = 0;
     int registerCode = 0;
     std::string registerEpoch = "epoch-register";
@@ -213,6 +299,13 @@ public:
     bool blockSnapshot = false;
     bool allowSnapshotToReturn = false;
     bool snapshotEntered = false;
+    dcp::master::v2::ReportPluginsRequest lastPluginReport;
+    bool blockPluginReport = false;
+    bool allowPluginReportToReturn = false;
+    bool pluginReportEntered = false;
+    int pluginReportsInFlight = 0;
+    int maxPluginReportsInFlight = 0;
+    int pluginReportFailuresRemaining = 0;
     std::string blockJobId;
     bool allowEventsToReturn = false;
     bool eventEntered = false;
@@ -230,7 +323,10 @@ class MasterSessionTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        ASSERT_EQ(0, m_masterServer.AddService(&m_master, brpc::SERVER_DOESNT_OWN_SERVICE));
+        ASSERT_EQ(0, m_masterServer.AddService(static_cast<dcp::v1::MasterWorkerControlService*>(&m_master),
+                                               brpc::SERVER_DOESNT_OWN_SERVICE));
+        ASSERT_EQ(0, m_masterServer.AddService(static_cast<dcp::master::v2::MasterControlService*>(&m_master),
+                                               brpc::SERVER_DOESNT_OWN_SERVICE));
         brpc::ServerOptions options;
         options.idle_timeout_sec = -1;
         ASSERT_EQ(0, m_masterServer.Start("127.0.0.1:0", &options));
@@ -240,6 +336,7 @@ protected:
     {
         m_master.ReleaseSnapshot();
         m_master.ReleaseEvents();
+        m_master.ReleasePluginReport();
         m_masterServer.Stop(0);
         m_masterServer.Join();
     }
@@ -281,8 +378,9 @@ TEST_F(MasterSessionTest, StartRegistersAndStopUnregisters)
     ASSERT_TRUE(session.Start(m_plugins, m_tasks));
 
     EXPECT_EQ(1, m_master.registerCount.load());
-    EXPECT_EQ("epoch-register", session.MasterEpoch());
     EXPECT_TRUE(WaitUntil([this]() { return m_master.SnapshotCount() >= 1; }, std::chrono::milliseconds(2000)));
+    EXPECT_TRUE(
+        WaitUntil([&session]() { return session.MasterEpoch() == "epoch-snapshot"; }, std::chrono::milliseconds(2000)));
     EXPECT_EQ(session.InstanceId(), m_master.lastSnapshotInstance);
     EXPECT_EQ("127.0.0.1:18720", m_master.lastSnapshotEndpoint);
 
@@ -331,20 +429,75 @@ TEST_F(MasterSessionTest, SnapshotRepeatsPeriodicallyWithMonotonicRevision)
     session.Stop();
 }
 
+TEST_F(MasterSessionTest, PluginReportCoalescesDirtyChangesWithSingleRpcInFlight)
+{
+    m_master.blockPluginReport = true;
+    MasterSession session(MakeOptions());
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+    m_master.WaitForPluginReportEntry();
+
+    worker::RegisterPluginCommand command;
+    command.descriptor.identity = {{PluginType::kModel, "acoustic", 12}, "Bellhop 声场模型"};
+    command.instanceId = "plugin-instance-a";
+    command.rpcEndpoint = "127.0.0.1:19002";
+    ASSERT_TRUE(m_plugins.ReplaceVerified(command).IsSuccess());
+    session.NotifyPluginsChanged();
+
+    EXPECT_EQ(1, m_master.pluginReportCount.load());
+    EXPECT_EQ(1, m_master.MaxPluginReportsInFlight());
+    m_master.ReleasePluginReport();
+
+    ASSERT_TRUE(
+        WaitUntil([this]() { return m_master.pluginReportCount.load() >= 2; }, std::chrono::milliseconds(3000)));
+    EXPECT_EQ(1, m_master.MaxPluginReportsInFlight());
+    const auto report = m_master.LastPluginReport();
+    ASSERT_EQ(1, report.plugins_size());
+    EXPECT_EQ("Bellhop 声场模型", report.plugins(0).name());
+    session.Stop();
+}
+
+TEST_F(MasterSessionTest, PluginReportFailureKeepsDirtyAndRetriesLatestSet)
+{
+    m_master.pluginReportFailuresRemaining = 1;
+    MasterSession session(MakeOptions());
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+
+    ASSERT_TRUE(
+        WaitUntil([this]() { return m_master.pluginReportCount.load() >= 2; }, std::chrono::milliseconds(3000)));
+    EXPECT_EQ(1, m_master.MaxPluginReportsInFlight());
+    session.Stop();
+}
+
+TEST_F(MasterSessionTest, UnregisteredHeartbeatRecoversThroughV2Register)
+{
+    MasterSession session(MakeOptions());
+    ASSERT_TRUE(session.Start(m_plugins, m_tasks));
+    ASSERT_TRUE(
+        WaitUntil([this]() { return m_master.pluginReportCount.load() >= 1; }, std::chrono::milliseconds(3000)));
+
+    m_master.heartbeatUnregisteredResponses.store(1);
+    session.NotifySnapshot();
+
+    ASSERT_TRUE(WaitUntil([this]() { return m_master.registerCount.load() >= 2; }, std::chrono::milliseconds(3000)));
+    ASSERT_TRUE(
+        WaitUntil([this]() { return m_master.pluginReportCount.load() >= 2; }, std::chrono::milliseconds(3000)));
+    EXPECT_GE(m_master.heartbeatCount.load(), 1);
+    session.Stop();
+}
+
 TEST_F(MasterSessionTest, SnapshotNotFoundTriggersConditionalReRegistration)
 {
     m_master.firstSnapshotCode = dcp::v1::OPERATION_CODE_NOT_FOUND;
     MasterSession session(MakeOptions());
     ASSERT_TRUE(session.Start(m_plugins, m_tasks));
 
-    // 首次快照 NOT_FOUND → only-if-absent 恢复注册 → 重放快照成功
+    // 首次 legacy 快照 NOT_FOUND → v2 Probe 注册恢复 → 重放快照成功
     ASSERT_TRUE(WaitUntil(
         [this]() {
             std::lock_guard<std::mutex> lock(m_master.m_mutex);
             return m_master.registerCount.load() >= 2 && m_master.snapshotCount >= 2;
         },
         std::chrono::milliseconds(3000)));
-    EXPECT_TRUE(m_master.lastOnlyIfAbsent);
     EXPECT_EQ(session.InstanceId(), m_master.lastRegisterInstance);
 
     session.Stop();
