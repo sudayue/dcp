@@ -1,0 +1,75 @@
+/**
+ * @file WorkerExecutionV2RpcTest.cpp
+ * @brief Worker v2 同步执行 RPC Adapter 映射测试
+ */
+
+#include <chrono>
+
+#include <gtest/gtest.h>
+
+#include "Plugin/PluginClient.h"
+#include "Plugin/PluginDirectory.h"
+#include "Plugin/PluginService.h"
+#include "Task/TaskService.h"
+#include "Task/WorkerExecutionV2Rpc.h"
+
+namespace dcp {
+namespace {
+
+class WorkerExecutionV2RpcTest : public ::testing::Test
+{
+protected:
+    WorkerExecutionV2RpcTest()
+        : m_pluginService(PluginServiceOptions{}, m_directory, m_client),
+          m_taskService(TaskServiceOptions{}, m_pluginService),
+          m_rpc(&m_taskService, "worker-instance-a")
+    {
+    }
+
+    PluginDirectory m_directory;
+    PluginClient m_client;
+    PluginService m_pluginService;
+    TaskService m_taskService;
+    WorkerExecutionV2Rpc m_rpc;
+};
+
+TEST_F(WorkerExecutionV2RpcTest, ProbeReturnsWorkerIdentityAndCapacityBeforeReady)
+{
+    dcp::worker::v2::WorkerProbeRequest request;
+    dcp::worker::v2::WorkerProbeResponse response;
+
+    m_rpc.WorkerProbe(nullptr, &request, &response, nullptr);
+
+    EXPECT_EQ(response.instance_id(), "worker-instance-a");
+    EXPECT_EQ(response.capacity(), 4U);
+}
+
+TEST_F(WorkerExecutionV2RpcTest, CalculateRejectsRequestsBeforeReady)
+{
+    dcp::worker::v2::WorkerCalculateRequest request;
+    request.set_route_key("model/7");
+    request.set_data("{}");
+    dcp::worker::v2::WorkerCalculateResponse response;
+
+    m_rpc.Calculate(nullptr, &request, &response, nullptr);
+
+    EXPECT_FALSE(response.success());
+    EXPECT_EQ(response.message(), "Worker 尚未就绪");
+}
+
+TEST_F(WorkerExecutionV2RpcTest, CalculateMapsTaskServiceFailureWithoutNewBusinessPath)
+{
+    m_rpc.SetReady(true);
+    dcp::worker::v2::WorkerCalculateRequest request;
+    request.set_route_key("model/7");
+    request.set_data("{}");
+    dcp::worker::v2::WorkerCalculateResponse response;
+
+    m_rpc.Calculate(nullptr, &request, &response, nullptr);
+
+    EXPECT_FALSE(response.success());
+    EXPECT_EQ(response.message(), "route_key 无可用 Plugin 实例");
+}
+
+}  // namespace
+}  // namespace dcp

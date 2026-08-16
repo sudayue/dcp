@@ -205,9 +205,15 @@ bool WorkerApp::StartImpl(StartProgress* progress)
     // 步骤 1：启动 RPC Server，同时暴露任务服务和插件注册服务。
     m_rpcServer.reset(new brpc::Server());
     m_taskRpc.reset(new TaskRpc(m_taskService.get(), m_workerInstanceId));
+    m_taskV2Rpc = std::make_unique<WorkerExecutionV2Rpc>(m_taskService.get(), m_workerInstanceId);
 
     if (m_rpcServer->AddService(m_taskRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("TaskRpc 注册到 RPC Server 失败");
+        return false;
+    }
+
+    if (m_rpcServer->AddService(m_taskV2Rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+        ERRLOG("WorkerExecutionV2Service 注册到 RPC Server 失败");
         return false;
     }
 
@@ -262,6 +268,7 @@ bool WorkerApp::StartImpl(StartProgress* progress)
 
     // 全部子模块就绪并注册后，才放行 Task RPC
     m_taskRpc->SetReady(true);
+    m_taskV2Rpc->SetReady(true);
     return true;
 }
 
@@ -326,6 +333,9 @@ void WorkerApp::StopImpl(const StartProgress& progress)
     if (m_taskRpc) {
         m_taskRpc->SetReady(false);
     }
+    if (m_taskV2Rpc) {
+        m_taskV2Rpc->SetReady(false);
+    }
 
     // 步骤 1：停止接收新请求，等待进行中请求完成（先停收口，再注销，避免竞态）
     if (m_rpcServer && progress.serverStarted) {
@@ -362,6 +372,7 @@ void WorkerApp::StopImpl(const StartProgress& progress)
     }
 
     m_taskRpc.reset();
+    m_taskV2Rpc.reset();
     m_taskService.reset();
 
     INFOLOG("Worker 已停止");
@@ -382,6 +393,9 @@ void WorkerApp::RollbackStart(const StartProgress& progress)
     if (m_taskRpc) {
         m_taskRpc->SetReady(false);
     }
+    if (m_taskV2Rpc) {
+        m_taskV2Rpc->SetReady(false);
+    }
     // 先关闭 RPC 入口并等待在途注册完成，再清理其回调目标，避免回滚期间并发访问已销毁状态。
     if (m_rpcServer && progress.serverStarted) {
         m_rpcServer->Stop(0);
@@ -401,6 +415,7 @@ void WorkerApp::RollbackStart(const StartProgress& progress)
     }
     m_rpcServer.reset();
     m_taskRpc.reset();
+    m_taskV2Rpc.reset();
     m_taskService.reset();
 }
 

@@ -64,6 +64,7 @@ enum class PluginRemovalReason
     kLeaseExpired,
     kHealthCheckFailed,
     kExecutionQueryFailed,
+    kCalculateTransportFailed,
     kRuntimeReplaced,
     kWorkerStopping,
 };

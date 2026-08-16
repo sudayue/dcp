@@ -25,6 +25,12 @@ dcp_add_gtest(dcp_worker_task_rpc_test
     LIBS dcp_worker_core
 )
 
+dcp_add_gtest(dcp_worker_execution_v2_rpc_test
+    SOURCES unit/WorkerExecutionV2RpcTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp::brpc dcp_worker_core
+)
+
 dcp_add_gtest(dcp_worker_task_service_test
     SOURCES unit/TaskServiceTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
@@ -84,6 +90,7 @@ message(STATUS "Worker module tests configured:")
 message(STATUS "  - dcp_worker_config_test (unit)")
 message(STATUS "  - dcp_worker_master_session_test (unit)")
 message(STATUS "  - dcp_worker_task_rpc_test (unit)")
+message(STATUS "  - dcp_worker_execution_v2_rpc_test (unit)")
 message(STATUS "  - dcp_worker_task_service_test (unit)")
 message(STATUS "  - dcp_worker_plugin_directory_test (unit)")
 message(STATUS "  - dcp_worker_plugin_registration_v2_rpc_test (unit)")

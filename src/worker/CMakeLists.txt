@@ -10,6 +10,7 @@ add_library(dcp_worker_core STATIC
     App/WorkerApp.cpp
     App/WorkerConfig.cpp
     Task/TaskService.cpp
+    Task/WorkerExecutionV2Rpc.cpp
     Master/MasterSession.cpp
     Task/TaskRpc.cpp
     Plugin/PluginTypes.h

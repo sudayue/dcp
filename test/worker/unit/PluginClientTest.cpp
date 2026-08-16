@@ -13,6 +13,7 @@
 
 #include "Plugin/PluginClient.h"
 #include "plugin_runtime.pb.h"
+#include "plugin_runtime_v2.pb.h"
 
 namespace dcp {
 namespace {
@@ -77,12 +78,38 @@ public:
     int healthCheckCount = 0;
 };
 
+class RecordingPluginV2Service final : public dcp::plugin::v2::PluginRuntimeV2Service
+{
+public:
+    void Probe(google::protobuf::RpcController*, const dcp::plugin::v2::ProbeRequest*, dcp::plugin::v2::ProbeResponse*,
+               google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard guard(done);
+    }
+
+    void Calculate(google::protobuf::RpcController*, const dcp::plugin::v2::PluginCalculateRequest* request,
+                   dcp::plugin::v2::PluginCalculateResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard guard(done);
+        calculateData = request->data();
+        response->set_success(calculateSucceeded);
+        response->set_data(calculateResult);
+        response->set_message(calculateMessage);
+    }
+
+    std::string calculateData;
+    bool calculateSucceeded = true;
+    std::string calculateResult = R"({"output":2})";
+    std::string calculateMessage;
+};
+
 class PluginClientTest : public ::testing::Test
 {
 protected:
     void SetUp() override
     {
         ASSERT_EQ(0, m_server.AddService(&m_service, brpc::SERVER_DOESNT_OWN_SERVICE));
+        ASSERT_EQ(0, m_server.AddService(&m_v2Service, brpc::SERVER_DOESNT_OWN_SERVICE));
         ASSERT_EQ(0, m_server.Start("127.0.0.1:0", nullptr));
         m_endpoint = "127.0.0.1:" + std::to_string(m_server.listen_address().port);
         m_target = {"instance-a", m_endpoint};
@@ -95,6 +122,7 @@ protected:
     }
 
     RecordingPluginService m_service;
+    RecordingPluginV2Service m_v2Service;
     brpc::Server m_server;
     std::string m_endpoint;
     worker::PluginTarget m_target;
@@ -121,8 +149,21 @@ TEST_F(PluginClientTest, CalculateSucceeds)
     const PluginCalculationResult result = client.Calculate(m_target, R"({"input":1})");
 
     EXPECT_EQ(PluginRpcStatus::kSucceeded, result.status);
-    EXPECT_EQ("instance-a", m_service.calculateRequest.instance_id());
-    EXPECT_EQ(R"({"input":1})", m_service.calculateRequest.payload_json());
+    EXPECT_EQ(R"({"input":1})", m_v2Service.calculateData);
+    EXPECT_EQ(R"({"output":2})", result.resultJson);
+}
+
+TEST_F(PluginClientTest, CalculatePreservesPluginRejection)
+{
+    m_v2Service.calculateSucceeded = false;
+    m_v2Service.calculateResult.clear();
+    m_v2Service.calculateMessage = "插件拒绝执行";
+    PluginClient client;
+
+    const PluginCalculationResult result = client.Calculate(m_target, R"({"input":1})");
+
+    EXPECT_EQ(PluginRpcStatus::kRejected, result.status);
+    EXPECT_EQ("插件拒绝执行", result.errorMessage);
 }
 
 TEST_F(PluginClientTest, StartSucceeds)

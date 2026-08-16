@@ -49,6 +49,7 @@
 #include "Master/MasterSession.h"
 #include "Task/TaskRpc.h"
 #include "Task/TaskService.h"
+#include "Task/WorkerExecutionV2Rpc.h"
 #include "plugins/PluginConstants.h"
 
 namespace dcp {
@@ -245,6 +246,7 @@ private:
     std::atomic<MasterSession*> m_sessionTarget{nullptr};          ///< 业务回调转发目标（StartImpl 装配，Stop 后置空）
     std::unique_ptr<brpc::Server> m_rpcServer;                     ///< RPC 服务器（拥有）
     std::unique_ptr<TaskRpc> m_taskRpc;                            ///< 异步任务 RPC 适配层（拥有）
+    std::unique_ptr<WorkerExecutionV2Rpc> m_taskV2Rpc;             ///< v2 同步执行 RPC 适配层（拥有）
 };
 
 }  // namespace dcp

@@ -30,7 +30,9 @@
 #include "Plugin/PluginService.h"
 #include "Protocol/StructJson.h"
 #include "Task/TaskService.h"
+#include "Task/WorkerExecutionV2Rpc.h"
 #include "plugin_runtime.pb.h"
+#include "plugin_runtime_v2.pb.h"
 #include "plugins/PluginConstants.h"
 
 namespace dcp {
@@ -50,7 +52,8 @@ bool WaitUntil(TPredicate predicate, std::chrono::milliseconds timeout)
 }
 
 // 模拟插件进程提供的 PluginRuntimeService
-class FakePluginRuntimeService : public dcp::plugin::v1::PluginRuntimeService
+class FakePluginRuntimeService : public dcp::plugin::v1::PluginRuntimeService,
+                                 public dcp::plugin::v2::PluginRuntimeV2Service
 {
 public:
     void Handshake(google::protobuf::RpcController*, const dcp::plugin::v1::PluginHandshakeRequest* request,
@@ -79,6 +82,28 @@ public:
         }
         response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
         (*response->mutable_result()->mutable_fields())["value"].set_string_value("fake-result");
+    }
+
+    void Probe(google::protobuf::RpcController*, const dcp::plugin::v2::ProbeRequest*, dcp::plugin::v2::ProbeResponse*,
+               google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard guard(done);
+    }
+
+    void Calculate(google::protobuf::RpcController* controller, const dcp::plugin::v2::PluginCalculateRequest* request,
+                   dcp::plugin::v2::PluginCalculateResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard guard(done);
+        lastCalculateData = request->data();
+        if (onExecute) {
+            onExecute();
+        }
+        if (failExecute) {
+            controller->SetFailed("插件实例执行失败");
+            return;
+        }
+        response->set_success(true);
+        response->set_data(R"({"value":"fake-result"})");
     }
 
     void HealthCheck(google::protobuf::RpcController*, const dcp::plugin::v1::PluginHealthCheckRequest*,
@@ -111,6 +136,7 @@ public:
     }
 
     dcp::plugin::v1::CalculateExecutionRequest lastRequest;
+    std::string lastCalculateData;
     std::function<void()> onExecute;
     bool failExecute = false;
     dcp::plugin::v1::StartExecutionRequest lastStartRequest;
@@ -162,7 +188,11 @@ protected:
     {
         m_fakePlugin = std::make_unique<FakePluginRuntimeService>();
         m_pluginServer = std::make_unique<brpc::Server>();
-        ASSERT_EQ(0, m_pluginServer->AddService(m_fakePlugin.get(), brpc::SERVER_DOESNT_OWN_SERVICE));
+        ASSERT_EQ(0, m_pluginServer->AddService(static_cast<dcp::plugin::v1::PluginRuntimeService*>(m_fakePlugin.get()),
+                                                brpc::SERVER_DOESNT_OWN_SERVICE));
+        ASSERT_EQ(0,
+                  m_pluginServer->AddService(static_cast<dcp::plugin::v2::PluginRuntimeV2Service*>(m_fakePlugin.get()),
+                                             brpc::SERVER_DOESNT_OWN_SERVICE));
         brpc::ServerOptions opts;
         opts.idle_timeout_sec = -1;
         ASSERT_EQ(0, m_pluginServer->Start("127.0.0.1:0", &opts));
@@ -222,7 +252,7 @@ TEST_F(TaskServiceIntegrationTest, CalculateByRouteUsesRegisteredInstanceId)
     google::protobuf::Struct resultStruct;
     ASSERT_TRUE(ParseJsonToStruct(result.resultJson, &resultStruct));
     EXPECT_EQ("fake-result", resultStruct.fields().at("value").string_value());
-    EXPECT_EQ(instanceId, m_fakePlugin->lastRequest.instance_id());
+    EXPECT_EQ(R"({"key":"value"})", m_fakePlugin->lastCalculateData);
 }
 
 TEST_F(TaskServiceIntegrationTest, CalculateReturnsNotFoundForUnknownRoute)
@@ -231,6 +261,18 @@ TEST_F(TaskServiceIntegrationTest, CalculateReturnsNotFoundForUnknownRoute)
 
     EXPECT_EQ(ResultCode::kNotFound, result.status.code);
     EXPECT_EQ(WorkerExecutionFailureReason::kRejected, result.failureReason);
+}
+
+TEST_F(TaskServiceIntegrationTest, CalculateTransportFailureConditionallyRemovesRuntime)
+{
+    const std::string instanceId = GenerateUuidV4();
+    RegisterPlugin(instanceId);
+    m_fakePlugin->failExecute = true;
+
+    const TaskCalculateResult result = m_taskService->Calculate({"host/1001", "{}"});
+
+    EXPECT_EQ(ResultCode::kUnavailable, result.status.code);
+    EXPECT_FALSE(m_directory->Find(instanceId).has_value());
 }
 
 TEST_F(TaskServiceIntegrationTest, SyncAndAsyncExecutionsShareOneCapacityLimit)
@@ -260,9 +302,19 @@ TEST_F(TaskServiceIntegrationTest, SyncAndAsyncExecutionsShareOneCapacityLimit)
 
     const TaskStartResult startResult = m_taskService->StartTask({"job-blocked-by-sync-capacity", "host/1001", "{}"});
 
+    WorkerExecutionV2Rpc v2Rpc(m_taskService.get(), "worker-instance-a");
+    v2Rpc.SetReady(true);
+    dcp::worker::v2::WorkerCalculateRequest v2Request;
+    v2Request.set_route_key("host/1001");
+    v2Request.set_data("{}");
+    dcp::worker::v2::WorkerCalculateResponse v2Response;
+    v2Rpc.Calculate(nullptr, &v2Request, &v2Response, nullptr);
+
     EXPECT_EQ(WorkerExecutionFailureReason::kCapacityExhausted, startResult.failureReason);
     EXPECT_EQ(ResultCode::kUnavailable, startResult.status.code);
     EXPECT_EQ(1U, m_taskService->ActiveTaskCount());
+    EXPECT_FALSE(v2Response.success());
+    EXPECT_EQ("worker capacity exceeded", v2Response.message());
     {
         std::lock_guard<std::mutex> lock(executionMutex);
         allowCalculateToReturn = true;

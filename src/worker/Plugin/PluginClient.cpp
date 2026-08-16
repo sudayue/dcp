@@ -26,6 +26,7 @@ struct PluginClient::ChannelEntry
 {
     brpc::Channel channel;
     std::unique_ptr<dcp::plugin::v1::PluginRuntimeService_Stub> stub;
+    std::unique_ptr<dcp::plugin::v2::PluginRuntimeV2Service_Stub> v2Stub;
 };
 
 PluginClient::PluginClient(PluginClientOptions options) : m_options(std::move(options))
@@ -130,27 +131,21 @@ PluginCalculationResult PluginClient::Calculate(const worker::PluginTarget& targ
     }
 
     brpc::Controller controller;
-    controller.set_max_retry(m_options.maxRetry);
+    controller.set_max_retry(0);
 
-    dcp::plugin::v1::CalculateExecutionRequest request;
-    request.set_instance_id(target.instanceId);
-    request.set_payload_json(std::string(payloadJson));
+    dcp::plugin::v2::PluginCalculateRequest request;
+    request.set_data(std::string(payloadJson));
 
-    dcp::plugin::v1::CalculateExecutionResponse response;
-    channelEntry->stub->CalculateExecution(&controller, &request, &response, nullptr);
+    dcp::plugin::v2::PluginCalculateResponse response;
+    channelEntry->v2Stub->Calculate(&controller, &request, &response, nullptr);
 
     if (controller.Failed()) {
         return {PluginRpcStatus::kTransportFailure, {}, controller.ErrorText()};
     }
-    if (response.status().code() != dcp::v1::OPERATION_CODE_OK) {
-        return {PluginRpcStatus::kRejected, {}, response.status().message()};
+    if (!response.success()) {
+        return {PluginRpcStatus::kRejected, {}, response.message()};
     }
-
-    std::string resultJson;
-    if (response.has_result()) {
-        resultJson = StructToJsonString(response.result());
-    }
-    return {PluginRpcStatus::kSucceeded, std::move(resultJson), {}};
+    return {PluginRpcStatus::kSucceeded, response.data(), {}};
 }
 
 PluginStartResult PluginClient::Start(const worker::PluginTarget& target, std::string_view executionId,
@@ -268,6 +263,7 @@ std::shared_ptr<PluginClient::ChannelEntry> PluginClient::GetOrCreateChannel(con
         return nullptr;
     }
     entry->stub = std::make_unique<dcp::plugin::v1::PluginRuntimeService_Stub>(&entry->channel);
+    entry->v2Stub = std::make_unique<dcp::plugin::v2::PluginRuntimeV2Service_Stub>(&entry->channel);
 
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto [iterator, inserted] = m_channels.emplace(endpoint, entry);

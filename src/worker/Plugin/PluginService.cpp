@@ -137,6 +137,14 @@ PluginCalculationResult PluginService::Calculate(const worker::PluginTarget& tar
     PluginCalculationResult result = m_client.Calculate(target, payloadJson);
     if (result.status == PluginRpcStatus::kSucceeded) {
         m_directory.RecordHealthSuccess({target.rpcEndpoint, target.instanceId});
+    } else if (result.status == PluginRpcStatus::kTransportFailure) {
+        auto removed = m_directory.Remove({target.rpcEndpoint, target.instanceId},
+                                          worker::PluginRemovalReason::kCalculateTransportFailed);
+        if (removed.has_value()) {
+            m_client.RemoveChannel(removed->instance.rpcEndpoint);
+            HandleRemoval(*removed);
+            NotifyAlgorithmsChanged();
+        }
     }
     return result;
 }
