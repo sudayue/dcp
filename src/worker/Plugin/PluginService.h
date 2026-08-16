@@ -61,6 +61,8 @@ public:
     void Stop();
 
     RegisterResult Register(const worker::RegisterPluginCommand& command);
+    RegisterResult ReplaceVerified(const worker::RegisterPluginCommand& command);
+    bool Touch(const worker::RuntimeToken& token);
     bool Renew(std::string_view instanceId);
     bool Unregister(std::string_view instanceId);
 
@@ -76,7 +78,7 @@ public:
 
     worker::PluginProjection CaptureProjection();
 
-    std::optional<worker::PluginRemoved> Evict(const worker::PluginLeaseToken& expected,
+    std::optional<worker::PluginRemoved> Evict(const worker::RuntimeToken& expected,
                                                worker::PluginRemovalReason reason);
 
     PluginServiceState GetState() const;
@@ -87,7 +89,7 @@ private:
     void RunHealthLoop();
     void ExpireLeases();
     void ProbeOnce();
-    void ProbeTarget(const worker::PluginLeaseToken& token);
+    void ProbeTarget(const worker::RuntimeToken& token);
     void HandleRemoval(const worker::PluginRemoved& removed);
     void HandleRemovals(const std::vector<worker::PluginRemoved>& removed);
     void NotifyAlgorithmsChanged();

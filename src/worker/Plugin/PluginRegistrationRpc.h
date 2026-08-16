@@ -16,6 +16,12 @@
 
 namespace dcp {
 
+/** @brief 校验 Plugin 对外 endpoint 的固定地址格式 */
+bool IsValidPluginEndpoint(const std::string& endpoint);
+
+/** @brief 按 Worker 配置的主机白名单校验 Plugin endpoint */
+bool IsPluginEndpointAllowed(const std::string& endpoint, const std::vector<std::string>& allowedHosts);
+
 /**
  * @brief Proto ↔ PluginService 适配器
  *
@@ -25,20 +31,16 @@ namespace dcp {
 class PluginRegistrationRpc : public dcp::worker::v1::PluginRegistryService
 {
 public:
-    explicit PluginRegistrationRpc(PluginService& pluginService,
-                                   std::int64_t leaseTtlMs = kDefaultPluginLeaseTtlMs);
+    explicit PluginRegistrationRpc(PluginService& pluginService, std::int64_t leaseTtlMs = kDefaultPluginLeaseTtlMs);
 
     void SetAllowedEndpointHosts(std::vector<std::string> allowedHosts);
 
     void RegisterPlugin(google::protobuf::RpcController* controller,
                         const dcp::worker::v1::RegisterPluginRequest* request,
-                        dcp::worker::v1::RegisterPluginResponse* response,
-                        google::protobuf::Closure* done) override;
+                        dcp::worker::v1::RegisterPluginResponse* response, google::protobuf::Closure* done) override;
 
-    void RenewLease(google::protobuf::RpcController* controller,
-                    const dcp::worker::v1::RenewLeaseRequest* request,
-                    dcp::worker::v1::RenewLeaseResponse* response,
-                    google::protobuf::Closure* done) override;
+    void RenewLease(google::protobuf::RpcController* controller, const dcp::worker::v1::RenewLeaseRequest* request,
+                    dcp::worker::v1::RenewLeaseResponse* response, google::protobuf::Closure* done) override;
 
     void UnregisterPlugin(google::protobuf::RpcController* controller,
                           const dcp::worker::v1::UnregisterPluginRequest* request,
@@ -47,8 +49,8 @@ public:
 
 private:
     bool IsEndpointAllowed(const std::string& endpoint) const;
-    std::optional<worker::RegisterPluginCommand> BuildCommand(
-        const dcp::worker::v1::RegisterPluginRequest& request, std::string* error) const;
+    std::optional<worker::RegisterPluginCommand> BuildCommand(const dcp::worker::v1::RegisterPluginRequest& request,
+                                                              std::string* error) const;
 
     PluginService& m_pluginService;
     std::int64_t m_leaseTtlMs;

@@ -14,8 +14,8 @@ using namespace dcp::worker;
 TEST(WorkerPluginTypes, PluginDescriptorDefaults)
 {
     PluginDescriptor descriptor;
-    EXPECT_EQ(descriptor.pluginId, 0);
-    EXPECT_EQ(descriptor.kind, PluginKind::kModel);
+    EXPECT_EQ(descriptor.identity.key.id, 0);
+    EXPECT_EQ(descriptor.identity.key.type, PluginKind::kModel);
     EXPECT_TRUE(descriptor.contractDigest.empty());
     EXPECT_TRUE(descriptor.modelInfoJson.empty());
     EXPECT_TRUE(descriptor.capabilities.empty());
@@ -24,8 +24,8 @@ TEST(WorkerPluginTypes, PluginDescriptorDefaults)
 TEST(WorkerPluginTypes, RegisterPluginCommandFields)
 {
     RegisterPluginCommand command;
-    command.descriptor.pluginId = 42;
-    command.descriptor.kind = PluginKind::kModel;
+    command.descriptor.identity.key.id = 42;
+    command.descriptor.identity.key.type = PluginKind::kModel;
     command.descriptor.contractDigest = "sha256:abc";
     command.descriptor.modelInfoJson = R"({"freq":200})";
     command.instanceId = "inst-1";
@@ -33,7 +33,7 @@ TEST(WorkerPluginTypes, RegisterPluginCommandFields)
     command.processId = 1234;
     command.protocolVersion = 1;
 
-    EXPECT_EQ(command.descriptor.pluginId, 42);
+    EXPECT_EQ(command.descriptor.identity.key.id, 42);
     EXPECT_EQ(command.instanceId, "inst-1");
     EXPECT_EQ(command.processId, 1234);
     EXPECT_EQ(command.protocolVersion, 1U);
@@ -58,15 +58,14 @@ TEST(WorkerPluginTypes, PluginTargetFields)
     EXPECT_EQ(target.rpcEndpoint, "127.0.0.1:9001");
 }
 
-TEST(WorkerPluginTypes, PluginLeaseTokenFields)
+TEST(WorkerPluginTypes, RuntimeTokenFields)
 {
-    PluginLeaseToken token;
-    token.instanceId = "inst-3";
+    RuntimeToken token;
     token.rpcEndpoint = "127.0.0.1:9002";
-    token.leaseDeadline = TimePoint{} + std::chrono::seconds(30);
+    token.instanceId = "inst-3";
 
     EXPECT_EQ(token.instanceId, "inst-3");
-    EXPECT_GT(token.leaseDeadline, TimePoint{});
+    EXPECT_EQ(token.rpcEndpoint, "127.0.0.1:9002");
 }
 
 TEST(WorkerPluginTypes, PluginRemovedFields)

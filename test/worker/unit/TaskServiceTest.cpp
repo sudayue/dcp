@@ -127,8 +127,8 @@ worker::RegisterPluginCommand MakeCommand(const std::string& instanceId, const s
     command.rpcEndpoint = endpoint;
     command.processId = 12345;
     command.protocolVersion = kPluginProtocolVersion;
-    command.descriptor.pluginId = pluginId;
-    command.descriptor.kind = worker::PluginKind::kHost;
+    command.descriptor.identity.key.id = pluginId;
+    command.descriptor.identity.key.type = worker::PluginKind::kHost;
     command.descriptor.contractDigest = "digest-" + std::to_string(pluginId);
     command.descriptor.capabilities = {"calculate"};
     return command;
@@ -419,8 +419,8 @@ TEST(TaskServiceCoordinatorTest, DuplicateStartKeepsOriginalInstanceAndStartsOnl
     command.rpcEndpoint = "127.0.0.1:19001";
     command.processId = 12345;
     command.protocolVersion = kPluginProtocolVersion;
-    command.descriptor.pluginId = 1001;
-    command.descriptor.kind = worker::PluginKind::kHost;
+    command.descriptor.identity.key.id = 1001;
+    command.descriptor.identity.key.type = worker::PluginKind::kHost;
     command.descriptor.contractDigest = "digest-1001";
     command.descriptor.capabilities = {"calculate"};
     ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(command).status);
@@ -449,8 +449,8 @@ TEST(TaskServiceCoordinatorTest, SameJobDifferentPayloadReturnsConflict)
     command.rpcEndpoint = "127.0.0.1:19001";
     command.processId = 12345;
     command.protocolVersion = kPluginProtocolVersion;
-    command.descriptor.pluginId = 1001;
-    command.descriptor.kind = worker::PluginKind::kHost;
+    command.descriptor.identity.key.id = 1001;
+    command.descriptor.identity.key.type = worker::PluginKind::kHost;
     command.descriptor.contractDigest = "digest-1001";
     command.descriptor.capabilities = {"calculate"};
     ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(command).status);
@@ -479,8 +479,8 @@ TEST(TaskServiceCoordinatorTest, CapacityExhaustionReturnsTypedReason)
     command.rpcEndpoint = "127.0.0.1:19001";
     command.processId = 12345;
     command.protocolVersion = kPluginProtocolVersion;
-    command.descriptor.pluginId = 1001;
-    command.descriptor.kind = worker::PluginKind::kHost;
+    command.descriptor.identity.key.id = 1001;
+    command.descriptor.identity.key.type = worker::PluginKind::kHost;
     command.descriptor.contractDigest = "digest-1001";
     command.descriptor.capabilities = {"calculate"};
     ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(command).status);
@@ -509,8 +509,8 @@ TEST(TaskServiceCoordinatorTest, StopReleasesAllActivePermits)
     command.rpcEndpoint = "127.0.0.1:19001";
     command.processId = 12345;
     command.protocolVersion = kPluginProtocolVersion;
-    command.descriptor.pluginId = 1001;
-    command.descriptor.kind = worker::PluginKind::kHost;
+    command.descriptor.identity.key.id = 1001;
+    command.descriptor.identity.key.type = worker::PluginKind::kHost;
     command.descriptor.contractDigest = "digest-1001";
     command.descriptor.capabilities = {"calculate"};
     ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(command).status);
@@ -573,8 +573,8 @@ TEST(TaskServiceCoordinatorTest, EventCallbackReceivesMonotonicRevisions)
     command.rpcEndpoint = "127.0.0.1:19001";
     command.processId = 12345;
     command.protocolVersion = kPluginProtocolVersion;
-    command.descriptor.pluginId = 1001;
-    command.descriptor.kind = worker::PluginKind::kHost;
+    command.descriptor.identity.key.id = 1001;
+    command.descriptor.identity.key.type = worker::PluginKind::kHost;
     command.descriptor.contractDigest = "digest-1001";
     command.descriptor.capabilities = {"calculate"};
     ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(command).status);
@@ -618,8 +618,8 @@ TEST(TaskServiceCoordinatorTest, EventHandlerExceptionDoesNotChangeTaskState)
     command.rpcEndpoint = "127.0.0.1:19001";
     command.processId = 12345;
     command.protocolVersion = kPluginProtocolVersion;
-    command.descriptor.pluginId = 1001;
-    command.descriptor.kind = worker::PluginKind::kHost;
+    command.descriptor.identity.key.id = 1001;
+    command.descriptor.identity.key.type = worker::PluginKind::kHost;
     command.descriptor.contractDigest = "digest-1001";
     command.descriptor.capabilities = {"calculate"};
     ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(command).status);

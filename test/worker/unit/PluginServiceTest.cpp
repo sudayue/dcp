@@ -27,8 +27,8 @@ worker::RegisterPluginCommand MakeCommand(const std::string& instanceId, const s
     command.rpcEndpoint = endpoint;
     command.processId = 12345;
     command.protocolVersion = 3;
-    command.descriptor.pluginId = pluginId;
-    command.descriptor.kind = worker::PluginKind::kHost;
+    command.descriptor.identity.key.id = pluginId;
+    command.descriptor.identity.key.type = worker::PluginKind::kHost;
     command.descriptor.contractDigest = "digest-" + std::to_string(pluginId);
     command.descriptor.capabilities = {"calculate"};
     return command;
@@ -137,7 +137,7 @@ TEST_F(PluginServiceTest, EvictRemovesAndNotifiesCallback)
 
     const auto instance = m_directory.Find("instance-a");
     ASSERT_TRUE(instance.has_value());
-    const worker::PluginLeaseToken token{instance->instanceId, instance->rpcEndpoint, instance->leaseDeadline};
+    const worker::RuntimeToken token{instance->rpcEndpoint, instance->instanceId};
     auto removed = service.Evict(token, worker::PluginRemovalReason::kExecutionQueryFailed);
     ASSERT_TRUE(removed.has_value());
     ASSERT_EQ(1U, removedEvents.size());
@@ -211,8 +211,7 @@ TEST(PluginServiceLeaseTest, HealthLoopExpiresLeaseAndCompletesRemovalTransactio
     directoryOptions.defaultLeaseTtl = std::chrono::milliseconds(20);
     PluginDirectory directory(std::move(directoryOptions));
     PluginClient client;
-    ASSERT_EQ(RegisterStatus::kRegistered,
-              directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
+    ASSERT_EQ(RegisterStatus::kRegistered, directory.Register(MakeCommand("instance-a", "127.0.0.1:9001")).status);
 
     std::atomic<int> removedCount{0};
     std::atomic<int> changedCount{0};

@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <bthread/mutex.h>
@@ -31,9 +32,20 @@ enum class RegisterStatus
 
 struct RegisterResult
 {
+    RegisterResult() = default;
+    RegisterResult(RegisterStatus resultStatus, std::string resultMessage, worker::PluginInstance resultInstance,
+                   std::optional<worker::PluginRemoved> replacedInstance = std::nullopt)
+        : status(resultStatus),
+          message(std::move(resultMessage)),
+          instance(std::move(resultInstance)),
+          replaced(std::move(replacedInstance))
+    {
+    }
+
     RegisterStatus status = RegisterStatus::kInvalid;
     std::string message;
     worker::PluginInstance instance;
+    std::optional<worker::PluginRemoved> replaced;
 
     bool IsSuccess() const;
     bool IsChanged() const;
@@ -53,22 +65,26 @@ class PluginDirectory
 public:
     explicit PluginDirectory(PluginDirectoryOptions options = {});
 
+    RegisterResult ReplaceVerified(const worker::RegisterPluginCommand& command);
     RegisterResult Register(const worker::RegisterPluginCommand& command);
+    bool Touch(const worker::RuntimeToken& expected);
     bool Renew(std::string_view instanceId);
     std::optional<worker::PluginRemoved> Unregister(std::string_view instanceId, worker::PluginRemovalReason reason);
 
-    std::optional<worker::PluginRemoved> Evict(const worker::PluginLeaseToken& expected,
+    std::optional<worker::PluginRemoved> Remove(const worker::RuntimeToken& expected,
+                                                worker::PluginRemovalReason reason);
+    std::optional<worker::PluginRemoved> Evict(const worker::RuntimeToken& expected,
                                                worker::PluginRemovalReason reason);
 
-    bool RecordHealthSuccess(const worker::PluginLeaseToken& expected);
-    std::optional<worker::PluginRemoved> RecordHealthFailure(const worker::PluginLeaseToken& expected,
+    bool RecordHealthSuccess(const worker::RuntimeToken& expected);
+    std::optional<worker::PluginRemoved> RecordHealthFailure(const worker::RuntimeToken& expected,
                                                              std::uint32_t threshold);
 
     std::optional<worker::PluginTarget> Select(std::string_view routeKey);
     std::optional<worker::PluginInstance> SelectInstance(std::string_view routeKey);
     std::optional<worker::PluginInstance> Find(std::string_view instanceId) const;
 
-    std::vector<worker::PluginLeaseToken> HealthTargets() const;
+    std::vector<worker::RuntimeToken> HealthTargets() const;
     std::vector<worker::PluginRemoved> Expire();
     std::vector<worker::PluginRemoved> Expire(worker::TimePoint now);
     worker::PluginProjection Capture() const;
@@ -82,14 +98,16 @@ private:
     worker::TimePoint Now() const;
     void AddInstanceLocked(const worker::PluginInstance& instance);
     void RemoveInstanceLocked(const std::string& instanceId);
-    bool MatchesToken(const worker::PluginInstance& instance, const worker::PluginLeaseToken& token) const;
+    bool MatchesToken(const worker::PluginInstance& instance, const worker::RuntimeToken& token) const;
     bool HasDescriptorConflict(const worker::PluginDescriptor& descriptor) const;
     bool IsSameCommand(const worker::PluginInstance& instance, const worker::RegisterPluginCommand& command) const;
+    void MergeCommandLocked(worker::PluginInstance& instance, const worker::RegisterPluginCommand& command);
 
     PluginDirectoryOptions m_options;
     mutable bthread::Mutex m_mutex;
     std::unordered_map<std::string, worker::PluginInstance> m_instances;
     std::unordered_map<std::string, std::string> m_endpointToInstance;
+    std::unordered_map<std::string, PluginKey> m_endpointOwners;
     std::unordered_map<std::string, std::vector<std::string>> m_routeToInstances;
     std::unordered_map<std::string, std::size_t> m_routeCursor;
 };

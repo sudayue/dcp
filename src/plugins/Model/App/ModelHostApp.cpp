@@ -42,7 +42,7 @@ struct ModelHostApp::Impl
 
     struct RuntimeInfo
     {
-        std::int64_t pluginId = 0;
+        PluginInfo plugin;
         std::string instanceId;
         std::string routeKey;
         std::string runtimeVersion;
@@ -74,7 +74,7 @@ struct ModelHostApp::Impl
             return false;
         }
 
-        info->pluginId = descriptor.identity.key.id;
+        info->plugin = descriptor.identity;
         info->instanceId = GenerateUuidV4();
         info->routeKey = MakeRouteKey(descriptor.identity.key);
         info->runtimeVersion = executor->RuntimeVersion();
@@ -128,7 +128,7 @@ struct ModelHostApp::Impl
         request.set_protocol_version(config.protocolVersion);
         request.set_process_id(static_cast<std::int64_t>(getpid()));
         auto* descriptor = request.mutable_plugin_descriptor();
-        descriptor->set_plugin_id(info.pluginId);
+        descriptor->set_plugin_id(info.plugin.key.id);
         descriptor->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
         descriptor->set_contract_digest(info.contractDigest);
         if (!info.capabilities.empty()) {
@@ -141,6 +141,8 @@ struct ModelHostApp::Impl
         RegistrationSessionOptions sessionOptions;
         sessionOptions.registrationRequest.CopyFrom(request);
         sessionOptions.workerEndpoint = config.workerEndpoint;
+        sessionOptions.plugin = info.plugin;
+        sessionOptions.pluginEndpoint = config.advertiseEndpoint;
         sessionOptions.fallbackLeaseTtl = config.leaseTtl;
         sessionOptions.renewIntervalOverride = config.renewInterval;
         registrationSession = std::make_unique<RegistrationSession>(std::move(sessionOptions));

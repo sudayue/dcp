@@ -62,13 +62,13 @@ bool IsValidAdvertisedHost(const std::string& host)
     }
     if (!host.empty() && host.front() == '[' && host.back() == ']') {
         const std::string inner = host.substr(1, host.size() - 2);
-        struct in6_addr address6 {};
+        struct in6_addr address6{};
         if (inet_pton(AF_INET6, inner.c_str(), &address6) != 1) {
             return false;
         }
         return !IN6_IS_ADDR_UNSPECIFIED(&address6);
     }
-    struct in_addr address4 {};
+    struct in_addr address4{};
     if (inet_pton(AF_INET, host.c_str(), &address4) == 1) {
         return address4.s_addr != INADDR_ANY;
     }
@@ -121,8 +121,8 @@ bool MatchesIpv4Cidr(const std::string& host, const std::string& rule)
     if (ec != std::errc{} || ptr != prefixStr.data() + prefixStr.size() || prefixLength < 0 || prefixLength > 32) {
         return false;
     }
-    struct in_addr hostAddress {};
-    struct in_addr networkAddress {};
+    struct in_addr hostAddress{};
+    struct in_addr networkAddress{};
     if (inet_pton(AF_INET, host.c_str(), &hostAddress) != 1 ||
         inet_pton(AF_INET, network.c_str(), &networkAddress) != 1) {
         return false;
@@ -132,6 +132,49 @@ bool MatchesIpv4Cidr(const std::string& host, const std::string& rule)
 }
 
 }  // namespace
+
+bool IsValidPluginEndpoint(const std::string& endpoint)
+{
+    return ExtractEndpointPort(endpoint).has_value();
+}
+
+bool IsPluginEndpointAllowed(const std::string& endpoint, const std::vector<std::string>& allowedHosts)
+{
+    std::string host;
+    if (!endpoint.empty() && endpoint.front() == '[') {
+        const auto closeBracket = endpoint.find(']');
+        if (closeBracket == std::string::npos) {
+            return false;
+        }
+        host = endpoint.substr(1, closeBracket - 1);
+    } else {
+        const auto lastColon = endpoint.rfind(':');
+        host = lastColon == std::string::npos ? endpoint : endpoint.substr(0, lastColon);
+    }
+
+    if (host == "0.0.0.0" || host == "::") {
+        return false;
+    }
+    if (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+        return true;
+    }
+    if (allowedHosts.empty()) {
+        return true;
+    }
+    for (const auto& rule : allowedHosts) {
+        if (host == rule) {
+            return true;
+        }
+        if (rule.find('/') != std::string::npos && MatchesIpv4Cidr(host, rule)) {
+            return true;
+        }
+        if (!rule.empty() && rule.front() == '.' && host.size() > rule.size() &&
+            host.compare(host.size() - rule.size(), rule.size(), rule) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
 
 PluginRegistrationRpc::PluginRegistrationRpc(PluginService& pluginService, std::int64_t leaseTtlMs)
     : m_pluginService(pluginService), m_leaseTtlMs(leaseTtlMs)
@@ -157,18 +200,15 @@ void PluginRegistrationRpc::RegisterPlugin(google::protobuf::RpcController* cont
         return;
     }
     if (request->rpc_endpoint().empty()) {
-        WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "rpc_endpoint 不能为空",
-                    response->mutable_status());
+        WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "rpc_endpoint 不能为空", response->mutable_status());
         return;
     }
-    if (!ExtractEndpointPort(request->rpc_endpoint()).has_value()) {
-        WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "rpc_endpoint 格式无效",
-                    response->mutable_status());
+    if (!IsValidPluginEndpoint(request->rpc_endpoint())) {
+        WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "rpc_endpoint 格式无效", response->mutable_status());
         return;
     }
     if (request->protocol_version() != kPluginProtocolVersion) {
-        WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "protocol_version 不支持",
-                    response->mutable_status());
+        WriteStatus(dcp::v1::OPERATION_CODE_INVALID_ARGUMENT, "protocol_version 不支持", response->mutable_status());
         return;
     }
     if (!IsEndpointAllowed(request->rpc_endpoint())) {
@@ -191,14 +231,13 @@ void PluginRegistrationRpc::RegisterPlugin(google::protobuf::RpcController* cont
         return;
     }
     const auto code = result.status == RegisterStatus::kConflict ? dcp::v1::OPERATION_CODE_ALREADY_EXISTS
-                                                                  : dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
+                                                                 : dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
     WriteStatus(code, result.message, response->mutable_status());
 }
 
 void PluginRegistrationRpc::RenewLease(google::protobuf::RpcController* controller,
                                        const dcp::worker::v1::RenewLeaseRequest* request,
-                                       dcp::worker::v1::RenewLeaseResponse* response,
-                                       google::protobuf::Closure* done)
+                                       dcp::worker::v1::RenewLeaseResponse* response, google::protobuf::Closure* done)
 {
     brpc::ClosureGuard doneGuard(done);
     (void)controller;
@@ -240,40 +279,7 @@ void PluginRegistrationRpc::UnregisterPlugin(google::protobuf::RpcController* co
 
 bool PluginRegistrationRpc::IsEndpointAllowed(const std::string& endpoint) const
 {
-    std::string host;
-    if (!endpoint.empty() && endpoint.front() == '[') {
-        const auto closeBracket = endpoint.find(']');
-        if (closeBracket == std::string::npos) {
-            return false;
-        }
-        host = endpoint.substr(1, closeBracket - 1);
-    } else {
-        const auto lastColon = endpoint.rfind(':');
-        host = lastColon == std::string::npos ? endpoint : endpoint.substr(0, lastColon);
-    }
-
-    if (host == "0.0.0.0" || host == "::") {
-        return false;
-    }
-    if (host == "127.0.0.1" || host == "localhost" || host == "::1") {
-        return true;
-    }
-    if (m_allowedEndpointHosts.empty()) {
-        return true;
-    }
-    for (const auto& rule : m_allowedEndpointHosts) {
-        if (host == rule) {
-            return true;
-        }
-        if (rule.find('/') != std::string::npos && MatchesIpv4Cidr(host, rule)) {
-            return true;
-        }
-        if (!rule.empty() && rule.front() == '.' && host.size() > rule.size() &&
-            host.compare(host.size() - rule.size(), rule.size(), rule) == 0) {
-            return true;
-        }
-    }
-    return false;
+    return IsPluginEndpointAllowed(endpoint, m_allowedEndpointHosts);
 }
 
 std::optional<worker::RegisterPluginCommand> PluginRegistrationRpc::BuildCommand(
@@ -287,14 +293,14 @@ std::optional<worker::RegisterPluginCommand> PluginRegistrationRpc::BuildCommand
 
     if (request.has_plugin_descriptor()) {
         const auto& descriptorProto = request.plugin_descriptor();
-        command.descriptor.pluginId = descriptorProto.plugin_id();
+        command.descriptor.identity.key.id = descriptorProto.plugin_id();
         if (descriptorProto.type() == dcp::v1::PLUGIN_TYPE_HOST) {
-            command.descriptor.kind = worker::PluginKind::kHost;
+            command.descriptor.identity.key.type = worker::PluginKind::kHost;
             for (const auto& capability : descriptorProto.host().capabilities()) {
                 command.descriptor.capabilities.push_back(capability);
             }
         } else if (descriptorProto.type() == dcp::v1::PLUGIN_TYPE_MODEL) {
-            command.descriptor.kind = worker::PluginKind::kModel;
+            command.descriptor.identity.key.type = worker::PluginKind::kModel;
             if (descriptorProto.has_model()) {
                 command.descriptor.modelInfoJson = descriptorProto.model().model_info_json();
                 if (!descriptorProto.model().algorithm().empty()) {
@@ -311,7 +317,7 @@ std::optional<worker::RegisterPluginCommand> PluginRegistrationRpc::BuildCommand
         return std::nullopt;
     }
 
-    if (command.descriptor.pluginId <= 0) {
+    if (command.descriptor.identity.key.id <= 0) {
         *error = "plugin_id 必须为正数";
         return std::nullopt;
     }

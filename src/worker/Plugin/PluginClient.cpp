@@ -14,6 +14,7 @@
 #include "Log/Log.h"
 #include "Protocol/StructJson.h"
 #include "plugin_runtime.pb.h"
+#include "plugin_runtime_v2.pb.h"
 
 namespace dcp {
 
@@ -35,6 +36,53 @@ PluginClient::PluginClient(PluginClientOptions options) : m_options(std::move(op
 }
 
 PluginClient::~PluginClient() = default;
+
+PluginProbeResult PluginClient::Probe(const std::string& endpoint)
+{
+    brpc::Channel channel;
+    brpc::ChannelOptions channelOptions;
+    channelOptions.protocol = kBrpcProtocol;
+    channelOptions.connect_timeout_ms = static_cast<int>(m_options.handshakeTimeout.count());
+    channelOptions.timeout_ms = static_cast<int>(m_options.handshakeTimeout.count());
+    channelOptions.max_retry = 0;
+    if (channel.Init(endpoint.c_str(), &channelOptions) != 0) {
+        return {false, {}, {}, "无法连接到插件端点: " + endpoint};
+    }
+
+    dcp::plugin::v2::PluginRuntimeV2Service_Stub stub(&channel);
+    dcp::plugin::v2::ProbeRequest request;
+    dcp::plugin::v2::ProbeResponse response;
+    brpc::Controller controller;
+    controller.set_max_retry(0);
+    controller.set_timeout_ms(static_cast<int>(m_options.handshakeTimeout.count()));
+    stub.Probe(&controller, &request, &response, nullptr);
+    if (controller.Failed()) {
+        return {false, {}, {}, "Probe RPC 失败: " + controller.ErrorText()};
+    }
+
+    PluginProbeResult result;
+    result.transportSucceeded = true;
+    result.plugin.key.id = response.plugin().id();
+    result.plugin.key.subtype = response.plugin().subtype();
+    result.plugin.name = response.plugin().name();
+    switch (response.plugin().type()) {
+        case dcp::common::v2::Plugin::MODEL:
+            result.plugin.key.type = PluginType::kModel;
+            break;
+        case dcp::common::v2::Plugin::HOST:
+            result.plugin.key.type = PluginType::kHost;
+            break;
+        case dcp::common::v2::Plugin::UNSPECIFIED:
+        default:
+            result.message = "Probe 返回的 Plugin type 无效";
+            return result;
+    }
+    result.instanceId = response.instance_id();
+    if (!IsValidPluginKey(result.plugin.key) || result.plugin.name.empty() || result.instanceId.empty()) {
+        result.message = "Probe 返回的 Plugin 身份字段非法";
+    }
+    return result;
+}
 
 HandshakeResult PluginClient::Handshake(const worker::RegisterPluginCommand& command)
 {
@@ -169,7 +217,7 @@ PluginQueryResult PluginClient::Query(const worker::PluginTarget& target, std::s
     return result;
 }
 
-bool PluginClient::Healthy(const worker::PluginLeaseToken& target)
+bool PluginClient::Healthy(const worker::RuntimeToken& target)
 {
     auto channelEntry = GetOrCreateChannel(target.rpcEndpoint);
     if (!channelEntry) {

@@ -11,20 +11,16 @@
 #include <string>
 #include <vector>
 
+#include "common/Plugin/PluginIdentity.h"
+
 namespace dcp::worker {
 
 using TimePoint = std::chrono::steady_clock::time_point;
-
-enum class PluginKind
-{
-    kModel,
-    kHost,
-};
+using PluginKind = PluginType;
 
 struct PluginDescriptor
 {
-    std::int64_t pluginId = 0;
-    PluginKind kind = PluginKind::kModel;
+    PluginInfo identity;
     std::string contractDigest;
     std::string modelInfoJson;
     std::vector<std::string> capabilities;
@@ -56,11 +52,10 @@ struct PluginTarget
     std::string rpcEndpoint;
 };
 
-struct PluginLeaseToken
+struct RuntimeToken
 {
-    std::string instanceId;
     std::string rpcEndpoint;
-    TimePoint leaseDeadline;
+    std::string instanceId;
 };
 
 enum class PluginRemovalReason
@@ -69,6 +64,7 @@ enum class PluginRemovalReason
     kLeaseExpired,
     kHealthCheckFailed,
     kExecutionQueryFailed,
+    kRuntimeReplaced,
     kWorkerStopping,
 };
 

@@ -91,11 +91,26 @@ RegisterResult PluginService::Register(const worker::RegisterPluginCommand& comm
         return {RegisterStatus::kInvalid, "Handshake 失败: " + handshakeResult.errorMessage, {}};
     }
 
-    RegisterResult result = m_directory.Register(command);
+    return ReplaceVerified(command);
+}
+
+RegisterResult PluginService::ReplaceVerified(const worker::RegisterPluginCommand& command)
+{
+    ExpireLeases();
+    RegisterResult result = m_directory.ReplaceVerified(command);
+    if (result.replaced.has_value()) {
+        HandleRemoval(*result.replaced);
+    }
     if (result.IsChanged()) {
         NotifyAlgorithmsChanged();
     }
     return result;
+}
+
+bool PluginService::Touch(const worker::RuntimeToken& token)
+{
+    ExpireLeases();
+    return m_directory.Touch(token);
 }
 
 bool PluginService::Renew(std::string_view instanceId)
@@ -120,13 +135,8 @@ bool PluginService::Unregister(std::string_view instanceId)
 PluginCalculationResult PluginService::Calculate(const worker::PluginTarget& target, std::string_view payloadJson)
 {
     PluginCalculationResult result = m_client.Calculate(target, payloadJson);
-    worker::PluginLeaseToken token;
-    auto instance = m_directory.Find(target.instanceId);
-    if (instance.has_value()) {
-        token = {instance->instanceId, instance->rpcEndpoint, instance->leaseDeadline};
-        if (result.status == PluginRpcStatus::kSucceeded) {
-            m_directory.RecordHealthSuccess(token);
-        }
+    if (result.status == PluginRpcStatus::kSucceeded) {
+        m_directory.RecordHealthSuccess({target.rpcEndpoint, target.instanceId});
     }
     return result;
 }
@@ -136,10 +146,7 @@ PluginStartResult PluginService::StartExecution(const worker::PluginTarget& targ
 {
     PluginStartResult result = m_client.Start(target, executionId, payloadJson);
     if (result.rpcSucceeded) {
-        auto instance = m_directory.Find(target.instanceId);
-        if (instance.has_value()) {
-            m_directory.RecordHealthSuccess({instance->instanceId, instance->rpcEndpoint, instance->leaseDeadline});
-        }
+        m_directory.RecordHealthSuccess({target.rpcEndpoint, target.instanceId});
     }
     return result;
 }
@@ -148,10 +155,7 @@ PluginQueryResult PluginService::GetExecution(const worker::PluginTarget& target
 {
     PluginQueryResult result = m_client.Query(target, executionId);
     if (result.rpcSucceeded) {
-        auto instance = m_directory.Find(target.instanceId);
-        if (instance.has_value()) {
-            m_directory.RecordHealthSuccess({instance->instanceId, instance->rpcEndpoint, instance->leaseDeadline});
-        }
+        m_directory.RecordHealthSuccess({target.rpcEndpoint, target.instanceId});
     }
     return result;
 }
@@ -174,7 +178,7 @@ worker::PluginProjection PluginService::CaptureProjection()
     return m_directory.Capture();
 }
 
-std::optional<worker::PluginRemoved> PluginService::Evict(const worker::PluginLeaseToken& expected,
+std::optional<worker::PluginRemoved> PluginService::Evict(const worker::RuntimeToken& expected,
                                                           worker::PluginRemovalReason reason)
 {
     auto removed = m_directory.Evict(expected, reason);
@@ -217,7 +221,8 @@ void PluginService::RunHealthLoop()
         {
             std::unique_lock<bthread::Mutex> lock(m_waitMutex);
             m_waitCondition.wait_for(
-                lock, std::max<std::int64_t>(1, std::chrono::duration_cast<std::chrono::microseconds>(waitTime).count()));
+                lock,
+                std::max<std::int64_t>(1, std::chrono::duration_cast<std::chrono::microseconds>(waitTime).count()));
         }
         if (m_state.load() != PluginServiceState::kRunning) {
             break;
@@ -251,7 +256,7 @@ void PluginService::ProbeOnce()
     }
 }
 
-void PluginService::ProbeTarget(const worker::PluginLeaseToken& token)
+void PluginService::ProbeTarget(const worker::RuntimeToken& token)
 {
     const bool healthy = m_client.Healthy(token);
     if (healthy) {

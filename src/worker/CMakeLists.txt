@@ -17,6 +17,7 @@ add_library(dcp_worker_core STATIC
     Plugin/PluginClient.cpp
     Plugin/PluginService.cpp
     Plugin/PluginRegistrationRpc.cpp
+    Plugin/PluginRegistrationV2Rpc.cpp
 )
 
 target_include_directories(dcp_worker_core
@@ -31,7 +32,10 @@ target_link_libraries(dcp_worker_core
     PUBLIC
         dcp::brpc
         dcp::config
+        dcp::plugin_identity
         dcp::protocol
+        dcp_protocol_plugin_v2
+        dcp_protocol_worker_v2
         dcp::protocol_validation
     PRIVATE
         dcp::log

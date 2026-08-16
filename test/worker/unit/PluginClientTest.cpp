@@ -166,7 +166,7 @@ TEST_F(PluginClientTest, QueryPreservesFailedExecutionError)
 TEST_F(PluginClientTest, HealthyReturnsTrue)
 {
     PluginClient client;
-    worker::PluginLeaseToken token{"instance-a", m_endpoint, worker::TimePoint{}};
+    worker::RuntimeToken token{m_endpoint, "instance-a"};
 
     EXPECT_TRUE(client.Healthy(token));
     EXPECT_EQ(1, m_service.healthCheckCount);
@@ -196,7 +196,7 @@ TEST(PluginClientFailureTest, ReportsChannelCreationFailure)
 TEST(PluginClientFailureTest, HealthyReturnsFalseForUnreachable)
 {
     PluginClient client;
-    worker::PluginLeaseToken token{"instance-a", "127.0.0.1:1", worker::TimePoint{}};
+    worker::RuntimeToken token{"127.0.0.1:1", "instance-a"};
 
     EXPECT_FALSE(client.Healthy(token));
 }

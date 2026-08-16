@@ -37,6 +37,19 @@ dcp_add_gtest(dcp_worker_plugin_directory_test
     LIBS dcp_worker_core
 )
 
+dcp_add_gtest(dcp_worker_plugin_directory_v2_test
+    SOURCES unit/PluginDirectoryV2Test.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src
+             ${PROJECT_SOURCE_DIR}/src/worker
+    LIBS dcp_worker_core
+)
+
+dcp_add_gtest(dcp_worker_plugin_registration_v2_rpc_test
+    SOURCES unit/PluginRegistrationV2RpcTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp::brpc dcp_worker_core
+)
+
 dcp_add_gtest(dcp_worker_plugin_client_test
     SOURCES unit/PluginClientTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
@@ -73,6 +86,7 @@ message(STATUS "  - dcp_worker_master_session_test (unit)")
 message(STATUS "  - dcp_worker_task_rpc_test (unit)")
 message(STATUS "  - dcp_worker_task_service_test (unit)")
 message(STATUS "  - dcp_worker_plugin_directory_test (unit)")
+message(STATUS "  - dcp_worker_plugin_registration_v2_rpc_test (unit)")
 message(STATUS "  - dcp_worker_plugin_client_test (unit)")
 message(STATUS "  - dcp_worker_plugin_service_test (unit)")
 message(STATUS "  - dcp_worker_plugin_registration_rpc_test (unit)")

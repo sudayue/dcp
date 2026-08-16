@@ -508,9 +508,9 @@ dcp::v1::ReportWorkerSnapshotRequest MasterSession::CaptureSnapshot()
         snapshot.set_instance_id(instance.instanceId);
         snapshot.set_rpc_endpoint(instance.rpcEndpoint);
         snapshot.set_process_id(instance.processId);
-        snapshot.mutable_plugin_descriptor()->set_plugin_id(instance.descriptor.pluginId);
+        snapshot.mutable_plugin_descriptor()->set_plugin_id(instance.descriptor.identity.key.id);
         snapshot.mutable_plugin_descriptor()->set_contract_digest(instance.descriptor.contractDigest);
-        if (instance.descriptor.kind == worker::PluginKind::kHost) {
+        if (instance.descriptor.identity.key.type == worker::PluginKind::kHost) {
             snapshot.mutable_plugin_descriptor()->set_type(dcp::v1::PLUGIN_TYPE_HOST);
             for (const auto& capability : instance.descriptor.capabilities) {
                 snapshot.mutable_plugin_descriptor()->mutable_host()->add_capabilities(capability);

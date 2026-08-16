@@ -720,8 +720,8 @@ TEST_F(MasterSessionTest, StopDeliversAllTerminalEventsFromTaskServiceStop)
     command.rpcEndpoint = "127.0.0.1:1";
     command.processId = 12345;
     command.protocolVersion = 3;
-    command.descriptor.pluginId = 1001;
-    command.descriptor.kind = worker::PluginKind::kHost;
+    command.descriptor.identity.key.id = 1001;
+    command.descriptor.identity.key.type = worker::PluginKind::kHost;
     command.descriptor.contractDigest = "digest-1001";
     command.descriptor.capabilities = {"calculate"};
     ASSERT_EQ(RegisterStatus::kRegistered, m_directory.Register(command).status);

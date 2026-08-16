@@ -9,9 +9,11 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 
+#include "common/Plugin/PluginIdentity.h"
 #include "plugin_registration.pb.h"
 
 namespace dcp {
@@ -20,6 +22,8 @@ struct RegistrationSessionOptions
 {
     std::string workerEndpoint;
     dcp::worker::v1::RegisterPluginRequest registrationRequest;
+    std::optional<PluginInfo> plugin;
+    std::string pluginEndpoint;
     std::chrono::milliseconds fallbackLeaseTtl{30000};
     std::chrono::milliseconds renewIntervalOverride{0};
     std::chrono::milliseconds initialRetryBackoff{1000};
@@ -46,6 +50,8 @@ private:
     void Run();
     bool RegisterOnce();
     bool RenewOnce();
+    bool RegisterV2Once();
+    bool HeartbeatV2Once();
     void UnregisterOnce();
     bool WaitFor(std::chrono::milliseconds duration);
     std::chrono::milliseconds GetRenewInterval() const;

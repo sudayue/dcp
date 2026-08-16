@@ -805,6 +805,9 @@ struct TaskService::Impl
             case worker::PluginRemovalReason::kExecutionQueryFailed:
                 taskErrorMessage = "Plugin 实例已失效";
                 break;
+            case worker::PluginRemovalReason::kRuntimeReplaced:
+                taskErrorMessage = "Plugin 实例已被新运行实例替换";
+                break;
             case worker::PluginRemovalReason::kWorkerStopping:
                 taskErrorMessage = "Worker 正在停止";
                 break;
@@ -933,8 +936,7 @@ struct TaskService::Impl
             return;
         }
         // 驱逐不健康实例
-        plugins.Evict({target.instanceId, target.rpcEndpoint, target.leaseDeadline},
-                      worker::PluginRemovalReason::kExecutionQueryFailed);
+        plugins.Evict({target.rpcEndpoint, target.instanceId}, worker::PluginRemovalReason::kExecutionQueryFailed);
         PublishUpdate(FailTask(jobId, "查询 Plugin Execution 连续失败"));
     }
 

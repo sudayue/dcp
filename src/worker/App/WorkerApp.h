@@ -45,6 +45,7 @@
 #include "Plugin/PluginClient.h"
 #include "Plugin/PluginService.h"
 #include "Plugin/PluginRegistrationRpc.h"
+#include "Plugin/PluginRegistrationV2Rpc.h"
 #include "Master/MasterSession.h"
 #include "Task/TaskRpc.h"
 #include "Task/TaskService.h"
@@ -234,15 +235,16 @@ private:
     MasterSessionOptions m_masterSessionOptions;
     std::function<bool(StartStage)> m_failStartStage;
 
-    PluginDirectory m_pluginDirectory;                         ///< Plugin 实例状态权威
-    PluginClient m_pluginClient;                               ///< Plugin RPC 客户端
-    PluginService m_pluginService;                             ///< Plugin 统一业务入口
-    std::unique_ptr<PluginRegistrationRpc> m_registrationRpc;  ///< Plugin 注册 RPC 适配器
-    std::unique_ptr<TaskService> m_taskService;                ///< Task 统一业务服务（拥有）
-    std::unique_ptr<MasterSession> m_masterSession;            ///< Worker 到 Master 的统一控制面会话（拥有）
-    std::atomic<MasterSession*> m_sessionTarget{nullptr};      ///< 业务回调转发目标（StartImpl 装配，Stop 后置空）
-    std::unique_ptr<brpc::Server> m_rpcServer;                 ///< RPC 服务器（拥有）
-    std::unique_ptr<TaskRpc> m_taskRpc;                        ///< 异步任务 RPC 适配层（拥有）
+    PluginDirectory m_pluginDirectory;                             ///< Plugin 实例状态权威
+    PluginClient m_pluginClient;                                   ///< Plugin RPC 客户端
+    PluginService m_pluginService;                                 ///< Plugin 统一业务入口
+    std::unique_ptr<PluginRegistrationRpc> m_registrationRpc;      ///< Plugin 注册 RPC 适配器
+    std::unique_ptr<PluginRegistrationV2Rpc> m_registrationV2Rpc;  ///< Plugin v2 注册 RPC 适配器
+    std::unique_ptr<TaskService> m_taskService;                    ///< Task 统一业务服务（拥有）
+    std::unique_ptr<MasterSession> m_masterSession;                ///< Worker 到 Master 的统一控制面会话（拥有）
+    std::atomic<MasterSession*> m_sessionTarget{nullptr};          ///< 业务回调转发目标（StartImpl 装配，Stop 后置空）
+    std::unique_ptr<brpc::Server> m_rpcServer;                     ///< RPC 服务器（拥有）
+    std::unique_ptr<TaskRpc> m_taskRpc;                            ///< 异步任务 RPC 适配层（拥有）
 };
 
 }  // namespace dcp

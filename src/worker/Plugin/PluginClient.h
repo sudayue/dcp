@@ -34,6 +34,14 @@ struct HandshakeResult
     std::string errorMessage;
 };
 
+struct PluginProbeResult
+{
+    bool transportSucceeded = false;
+    PluginInfo plugin;
+    std::string instanceId;
+    std::string message;
+};
+
 enum class PluginRpcStatus
 {
     kSucceeded,
@@ -83,6 +91,8 @@ public:
 
     HandshakeResult Handshake(const worker::RegisterPluginCommand& command);
 
+    PluginProbeResult Probe(const std::string& endpoint);
+
     PluginCalculationResult Calculate(const worker::PluginTarget& target, std::string_view payloadJson);
 
     PluginStartResult Start(const worker::PluginTarget& target, std::string_view executionId,
@@ -90,7 +100,7 @@ public:
 
     PluginQueryResult Query(const worker::PluginTarget& target, std::string_view executionId);
 
-    bool Healthy(const worker::PluginLeaseToken& target);
+    bool Healthy(const worker::RuntimeToken& target);
 
     bool RemoveChannel(std::string_view endpoint);
     void ClearChannels();
