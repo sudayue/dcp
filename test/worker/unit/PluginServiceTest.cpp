@@ -21,7 +21,7 @@ namespace {
 worker::RegisterPluginCommand MakeCommand(const std::string& sessionId, const std::string& endpoint)
 {
     worker::RegisterPluginCommand command;
-    command.descriptor.identity = {{PluginType::kHost, "", 1001}, "测试 Host"};
+    command.identity = {{PluginType::kHost, "", 1001}, "测试 Host"};
     command.sessionId = sessionId;
     command.rpcEndpoint = endpoint;
     return command;

@@ -90,65 +90,6 @@ private:
     std::shared_ptr<WorkerSlot> m_slot;
 };
 
-/** @brief 插件类型 */
-enum class PluginKind
-{
-    kModel,
-    kHost,
-};
-
-/** @brief 内部插件视图（Proto 无关，由 WorkerReportRpc 逐字段转换） */
-struct PluginView
-{
-    std::string instanceId;
-    std::string rpcEndpoint;
-    std::int64_t processId = 0;
-    std::int64_t pluginId = 0;
-    std::string contractDigest;
-    PluginKind kind = PluginKind::kModel;
-    std::string routeKey;
-
-    bool operator==(const PluginView& other) const
-    {
-        return instanceId == other.instanceId && rpcEndpoint == other.rpcEndpoint && processId == other.processId &&
-               pluginId == other.pluginId && contractDigest == other.contractDigest && kind == other.kind &&
-               routeKey == other.routeKey;
-    }
-
-    bool operator!=(const PluginView& other) const { return !(*this == other); }
-};
-
-/** @brief Worker 上报的完整插件快照 */
-struct WorkerSnapshot
-{
-    std::string endpoint;
-    std::string workerInstanceId;
-    std::uint64_t revision = 0;
-    std::vector<PluginView> plugins;
-};
-
-/** @brief Worker 快照应用状态 */
-enum class SnapshotApplyStatus
-{
-    kApplied,
-    kDuplicate,
-    kStale,
-    kConflict,
-    kUnregistered,
-    kInstanceMismatch,
-    kInvalid,
-};
-
-/** @brief Worker 快照应用结果 */
-struct SnapshotApplyResult
-{
-    SnapshotApplyStatus status = SnapshotApplyStatus::kInvalid;
-    std::string message;
-
-    /** @brief 是否接受该快照 */
-    bool IsAccepted() const;
-};
-
 /** @brief route_key 调度选择状态 */
 enum class WorkerRouteSelectionStatus
 {

@@ -313,20 +313,6 @@ TEST_F(RuntimeDbTest, ConcurrentProjectionsRemainWholeTransactions)
     EXPECT_EQ(9, reader.Int64("SELECT projection_sequence FROM worker_runtime WHERE worker_endpoint='worker-a'"));
 }
 
-TEST_F(RuntimeDbTest, LegacySnapshotCannotOverwriteNewerV2Projection)
-{
-    RuntimeDb db(MakeOptions());
-    ASSERT_TRUE(db.Initialize(getpid()));
-    ASSERT_TRUE(db.ProjectPlugins(MakeWorker("worker-a", 20), {MakePlugin(7)}));
-
-    ASSERT_TRUE(db.ProjectLegacySnapshot(MakeWorker("worker-a", 19)));
-
-    ReadOnlyDb reader(m_dbPath);
-    EXPECT_EQ("ONLINE", reader.Text("SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
-    EXPECT_EQ(20, reader.Int64("SELECT projection_sequence FROM worker_runtime WHERE worker_endpoint='worker-a'"));
-    EXPECT_EQ(7, reader.Int64("SELECT id FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
-}
-
 TEST_F(RuntimeDbTest, WriteFailureDisablesProjectionWithoutThrowing)
 {
     RuntimeDb db(MakeOptions());

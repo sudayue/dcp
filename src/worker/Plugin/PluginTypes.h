@@ -17,31 +17,20 @@ namespace dcp::worker {
 
 using TimePoint = std::chrono::steady_clock::time_point;
 using PluginKind = PluginType;
-
-struct PluginDescriptor
-{
-    PluginInfo identity;
-    std::string contractDigest;
-    std::string modelInfoJson;
-    std::vector<std::string> capabilities;
-};
+using PluginInfo = dcp::PluginInfo;
 
 struct RegisterPluginCommand
 {
-    PluginDescriptor descriptor;
+    PluginInfo identity;
     std::string sessionId;
     std::string rpcEndpoint;
-    std::int64_t processId = 0;
-    std::uint32_t protocolVersion = 0;
 };
 
 struct PluginInstance
 {
-    PluginDescriptor descriptor;
+    PluginInfo identity;
     std::string sessionId;
     std::string rpcEndpoint;
-    std::int64_t processId = 0;
-    std::uint32_t protocolVersion = 0;
     TimePoint heartbeatDeadline;
 };
 

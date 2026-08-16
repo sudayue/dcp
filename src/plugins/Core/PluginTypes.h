@@ -20,9 +20,6 @@ using PluginIdentity = dcp::PluginInfo;
 struct PluginDescriptor
 {
     PluginIdentity identity;
-    std::string contractDigest;
-    std::string modelInfoJson;
-    std::vector<std::string> capabilities;
 };
 
 struct PluginExecuteResult

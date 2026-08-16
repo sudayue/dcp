@@ -97,10 +97,6 @@ TEST_F(ModelExecutorTest, LoadWithIdentityResolution)
     const auto& descriptor = executor->Descriptor();
     EXPECT_EQ(descriptor.identity.key, (PluginKey{PluginKind::kModel, "", 7}));
     EXPECT_EQ(descriptor.identity.name, "test_model");
-    EXPECT_FALSE(descriptor.contractDigest.empty());
-    EXPECT_FALSE(descriptor.modelInfoJson.empty());
-    ASSERT_EQ(descriptor.capabilities.size(), 1U);
-    EXPECT_EQ(descriptor.capabilities[0], "PROPOGATION_TL");
 }
 
 TEST_F(ModelExecutorTest, LoadWithoutIdentityResolution)

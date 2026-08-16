@@ -17,10 +17,9 @@ worker::RegisterPluginCommand MakeCommand(const std::string& sessionId, const st
                                           const std::string& subtype = "acoustic", std::int64_t id = 12)
 {
     worker::RegisterPluginCommand command;
-    command.descriptor.identity = {{PluginType::kModel, subtype, id}, "Bellhop 声场模型"};
+    command.identity = {{PluginType::kModel, subtype, id}, "Bellhop 声场模型"};
     command.sessionId = sessionId;
     command.rpcEndpoint = endpoint;
-    command.protocolVersion = 2;
     return command;
 }
 
@@ -60,21 +59,17 @@ TEST(PluginDirectoryTest, StaleTokenCannotTouchOrRemoveReplacement)
     EXPECT_TRUE(directory.Find("instance-new").has_value());
 }
 
-TEST(PluginDirectoryTest, LegacyMetadataOnlyEnrichesVerifiedRuntime)
+TEST(PluginDirectoryTest, IncompleteIdentityIsRejectedBeforeEnrichment)
 {
     PluginDirectory directory;
     auto command = MakeCommand("instance-a", "127.0.0.1:9200");
-    EXPECT_EQ(RegisterStatus::kInvalid, directory.EnrichLegacyMetadata(command).status);
-    ASSERT_TRUE(directory.ReplaceVerified(command).IsSuccess());
-    command.descriptor.contractDigest = "sha256:digest";
-    command.descriptor.modelInfoJson = "{}";
-    command.descriptor.capabilities = {"bellhop"};
-    command.processId = 42;
+    command.identity.name.clear();
+    EXPECT_EQ(RegisterStatus::kInvalid, directory.ReplaceVerified(command).status);
+    EXPECT_FALSE(directory.Find("instance-a").has_value());
 
-    const auto enriched = directory.EnrichLegacyMetadata(command);
-    EXPECT_EQ(RegisterStatus::kRegistered, enriched.status);
-    ASSERT_TRUE(directory.Find("instance-a").has_value());
-    EXPECT_EQ("sha256:digest", directory.Find("instance-a")->descriptor.contractDigest);
+    command.identity.name = "Bellhop 声场模型";
+    command.identity.key.subtype.clear();
+    ASSERT_TRUE(directory.ReplaceVerified(command).IsSuccess());
 }
 
 TEST(PluginDirectoryTest, HeartbeatTimeoutRemovesRuntime)
@@ -102,50 +97,36 @@ TEST(PluginDirectoryTest, RoundRobinSelectsLiveInstances)
     EXPECT_NE(directory.Select("model/acoustic/12")->sessionId, directory.Select("model/acoustic/12")->sessionId);
 }
 
-TEST(PluginDirectoryTest, FeederCannotMutateIdentityOrRefreshHeartbeat)
+TEST(PluginDirectoryTest, IdempotentDuplicateKeepsIdentityAndRefreshesHeartbeat)
 {
     PluginDirectory directory;
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200")).IsSuccess());
     const auto before = directory.Find("instance-a");
     ASSERT_TRUE(before.has_value());
 
-    worker::RegisterPluginCommand legacy = MakeCommand("instance-a", "127.0.0.1:9200");
-    legacy.descriptor.identity.name.clear();
-    legacy.descriptor.identity.key.subtype.clear();
-    legacy.descriptor.contractDigest = "sha256:digest";
-    legacy.descriptor.modelInfoJson = "{}";
-    legacy.descriptor.capabilities = {"bellhop"};
-    legacy.processId = 42;
-    legacy.protocolVersion = 0;
-
-    const auto enriched = directory.EnrichLegacyMetadata(legacy);
-    EXPECT_EQ(RegisterStatus::kRegistered, enriched.status);
+    const auto result = directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200"));
+    EXPECT_EQ(RegisterStatus::kIdempotent, result.status);
     const auto after = directory.Find("instance-a");
     ASSERT_TRUE(after.has_value());
-    EXPECT_EQ(before->descriptor.identity.key.subtype, after->descriptor.identity.key.subtype);
-    EXPECT_EQ(before->descriptor.identity.name, after->descriptor.identity.name);
+    EXPECT_EQ(before->identity.key.subtype, after->identity.key.subtype);
+    EXPECT_EQ(before->identity.name, after->identity.name);
     EXPECT_EQ(before->sessionId, after->sessionId);
-    EXPECT_EQ(before->heartbeatDeadline, after->heartbeatDeadline);
-    EXPECT_EQ("sha256:digest", after->descriptor.contractDigest);
-    EXPECT_TRUE(after->descriptor.capabilities.empty() == false);
-    EXPECT_EQ(42, after->processId);
+    EXPECT_GT(after->heartbeatDeadline, before->heartbeatDeadline);
 }
 
-TEST(PluginDirectoryTest, FeederWithConflictingNameIsRejectedWithoutMutation)
+TEST(PluginDirectoryTest, SameKeyDifferentNameConflictIsRejectedWithoutMutation)
 {
     PluginDirectory directory;
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200")).IsSuccess());
 
-    worker::RegisterPluginCommand legacy = MakeCommand("instance-a", "127.0.0.1:9200");
-    legacy.descriptor.identity.name = "另一个名字";
-    legacy.descriptor.contractDigest = "sha256:digest";
+    auto conflicting = MakeCommand("instance-b", "127.0.0.1:9201");
+    conflicting.identity.name = "另一个名字";
+    EXPECT_EQ(RegisterStatus::kConflict, directory.ReplaceVerified(conflicting).status);
 
-    EXPECT_EQ(RegisterStatus::kConflict, directory.EnrichLegacyMetadata(legacy).status);
     const auto instance = directory.Find("instance-a");
     ASSERT_TRUE(instance.has_value());
-    EXPECT_EQ("Bellhop 声场模型", instance->descriptor.identity.name);
-    EXPECT_TRUE(instance->descriptor.contractDigest.empty());
-    EXPECT_TRUE(instance->descriptor.capabilities.empty());
+    EXPECT_EQ("Bellhop 声场模型", instance->identity.name);
+    EXPECT_FALSE(directory.Find("instance-b").has_value());
 }
 
 TEST(PluginDirectoryTest, TimeoutSweepRemovesOnlyExpiredSession)

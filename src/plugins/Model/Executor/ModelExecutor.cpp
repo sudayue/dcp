@@ -433,9 +433,6 @@ std::unique_ptr<ModelExecutor> ModelExecutor::Load(const fs::path& packageDir, P
     }
 
     impl->descriptor.identity = identity;
-    impl->descriptor.contractDigest = impl->packageData.metadataDigest;
-    impl->descriptor.modelInfoJson = impl->packageData.modelInfoJson;
-    impl->descriptor.capabilities = impl->packageData.algorithms;
 
     INFOLOG("模型加载完成: modelName=%s plugin_id=%lld algorithms=%zu ABI=%s", impl->packageData.modelName.c_str(),
             static_cast<long long>(identity.key.id), impl->packageData.algorithms.size(),

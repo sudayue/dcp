@@ -71,9 +71,6 @@ TEST_F(HostExecutorTest, LoadWithIdentityResolution)
     const auto& descriptor = executor->Descriptor();
     EXPECT_EQ(descriptor.identity.key, (PluginKey{PluginKind::kHost, "", 1001}));
     EXPECT_EQ(descriptor.identity.name, "demo_model");
-    EXPECT_FALSE(descriptor.contractDigest.empty());
-    EXPECT_EQ(descriptor.capabilities.size(), 1U);
-    EXPECT_EQ(descriptor.capabilities.front(), "demo_model-tl");
 }
 
 TEST_F(HostExecutorTest, LoadWithoutIdentityResolution)

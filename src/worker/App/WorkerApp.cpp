@@ -95,7 +95,6 @@ WorkerApp::WorkerApp(const Options& options)
       m_pluginDirectory(PluginDirectoryOptions{std::chrono::milliseconds(options.pluginHeartbeatTimeoutMs), {}}),
       m_pluginClient(MakePluginClientOptions(options)),
       m_pluginService(BuildPluginServiceOptions(options), m_pluginDirectory, m_pluginClient),
-      m_registrationRpc(std::make_unique<PluginRegistrationRpc>(m_pluginService)),
       m_registrationV2Rpc(std::make_unique<PluginRegistrationV2Rpc>(
           m_pluginService, [this](const std::string& endpoint) { return m_pluginClient.Probe(endpoint); })),
       m_taskService(std::make_unique<TaskService>(MakeTaskServiceOptions(options), m_pluginService)),
@@ -163,7 +162,6 @@ bool WorkerApp::StartImpl(StartProgress* progress)
         return false;
     }
 
-    m_registrationRpc->SetAllowedEndpointHosts(m_allowedPluginEndpointHosts);
     m_registrationV2Rpc->SetAllowedEndpointHosts(m_allowedPluginEndpointHosts);
 
     const int maxConcurrency = m_maxConcurrency > 0 ? m_maxConcurrency : 4;
@@ -174,11 +172,6 @@ bool WorkerApp::StartImpl(StartProgress* progress)
 
     if (m_rpcServer->AddService(m_taskV2Rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("WorkerExecutionV2Service 注册到 RPC Server 失败");
-        return false;
-    }
-
-    if (m_rpcServer->AddService(m_registrationRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        ERRLOG("PluginRegistryService 注册到 RPC Server 失败");
         return false;
     }
 

@@ -178,32 +178,6 @@ bool ParseHostPackage(const fs::path& packageDir, HostPackageData& data, std::st
     return true;
 }
 
-std::string ComputeContractDigest(const HostPackageData& data, const PluginKey& pluginKey)
-{
-    const std::string routeKey = IsValidPluginKey(pluginKey) ? MakeRouteKey(pluginKey) : "";
-    std::string canonical;
-    canonical.append(data.pluginVersion);
-    canonical.push_back('|');
-    canonical.append(std::to_string(data.protocolVersion));
-    canonical.push_back('|');
-    canonical.append(routeKey);
-    canonical.push_back('|');
-    for (const auto& algorithm : data.algorithms) {
-        canonical.append(algorithm);
-        canonical.push_back(';');
-    }
-    unsigned char hash[SHA256_DIGEST_LENGTH];
-    SHA256(reinterpret_cast<const unsigned char*>(canonical.data()), canonical.size(), hash);
-    char buf[3];
-    std::string hex;
-    hex.reserve(kContractDigestBytes * 2);
-    for (int i = 0; i < kContractDigestBytes; ++i) {
-        std::snprintf(buf, sizeof(buf), "%02x", hash[i]);
-        hex.append(buf, 2);
-    }
-    return hex;
-}
-
 }  // namespace
 
 // ===== Impl =====
@@ -340,11 +314,9 @@ std::unique_ptr<HostExecutor> HostExecutor::Load(const fs::path& packageDir, Plu
     impl->packageData = std::move(packageData);
 
     impl->descriptor.identity = identity;
-    impl->descriptor.contractDigest = ComputeContractDigest(impl->packageData, identity.key);
-    impl->descriptor.capabilities = impl->packageData.algorithms;
 
-    INFOLOG("Host 插件加载完成: name=%s plugin_id=%lld capabilities=%zu", impl->packageData.pluginName.c_str(),
-            static_cast<long long>(identity.key.id), impl->packageData.algorithms.size());
+    INFOLOG("Host 插件加载完成: name=%s plugin_id=%lld", impl->packageData.pluginName.c_str(),
+            static_cast<long long>(identity.key.id));
 
     return std::unique_ptr<HostExecutor>(new HostExecutor(std::move(impl)));
 }

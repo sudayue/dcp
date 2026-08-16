@@ -79,9 +79,6 @@ public:
     /** @brief 将 Worker 标记 OFFLINE，并显式删除其全部 Plugin 逻辑行 */
     bool ProjectOffline(const WorkerRuntimeRow& worker);
 
-    /** @brief legacy Snapshot 的 Worker-only 投影：不写 plugin_runtime，且不覆盖更高 sequence 的 v2 投影 */
-    bool ProjectLegacySnapshot(const WorkerRuntimeRow& worker);
-
     /** @brief 关闭连接；可重复调用 */
     void Close();
 

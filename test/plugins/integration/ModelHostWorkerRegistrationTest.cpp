@@ -23,7 +23,6 @@
 #include <unistd.h>
 
 #include "Identity/Uuid.h"
-#include "Plugin/PluginRegistrationRpc.h"
 #include "Plugin/PluginRegistrationV2Rpc.h"
 #include "Plugin/PluginDirectory.h"
 #include "Plugin/PluginClient.h"
@@ -123,7 +122,6 @@ public:
         : m_directory(directory),
           m_client(MakeClientOptions()),
           m_service(MakeServiceOptions(), *m_directory, m_client),
-          m_registrationRpc(m_service),
           m_registrationV2Rpc(m_service, [this](const std::string& endpoint) { return m_client.Probe(endpoint); })
     {
     }
@@ -140,10 +138,6 @@ public:
      */
     bool Start()
     {
-        if (m_server.AddService(&m_registrationRpc, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-            ADD_FAILURE() << "添加旧版注册服务失败";
-            return false;
-        }
         if (m_server.AddService(&m_registrationV2Rpc, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
             ADD_FAILURE() << "添加 v2 注册服务失败";
             return false;
@@ -213,7 +207,6 @@ private:
     PluginDirectory* m_directory;
     PluginClient m_client;
     PluginService m_service;
-    PluginRegistrationRpc m_registrationRpc;
     PluginRegistrationV2Rpc m_registrationV2Rpc;
     brpc::Server m_server;
     int m_port = -1;
@@ -335,8 +328,7 @@ TEST_F(ModelHostWorkerRegistrationTest, StartKnownModelRegistersThroughWorker)
     ASSERT_TRUE(WaitUntil(
         [&runtimeDirectory]() {
             const auto projection = runtimeDirectory.Capture();
-            return projection.plugins.size() == 1U &&
-                   projection.plugins.front().descriptor.identity.name == "known_model";
+            return projection.plugins.size() == 1U && projection.plugins.front().identity.name == "known_model";
         },
         std::chrono::seconds(5)));
     const std::optional<worker::PluginTarget> target = runtimeDirectory.Select("model/7");
@@ -345,16 +337,12 @@ TEST_F(ModelHostWorkerRegistrationTest, StartKnownModelRegistersThroughWorker)
 
     const std::optional<worker::PluginInstance> instance = runtimeDirectory.Find(target->sessionId);
     ASSERT_TRUE(instance.has_value());
-    EXPECT_EQ(PluginDirectory::BuildRouteKey(instance->descriptor), "model/7");
-    EXPECT_EQ(instance->descriptor.identity.key.id, 7);
+    EXPECT_EQ(PluginDirectory::BuildRouteKey(instance->identity), "model/7");
+    EXPECT_EQ(instance->identity.key.id, 7);
     EXPECT_TRUE(IsValidUuid(instance->sessionId));
     EXPECT_EQ(instance->rpcEndpoint, modelHostEndpoint);
-    EXPECT_EQ(instance->descriptor.identity.key.type, worker::PluginKind::kModel);
-    EXPECT_EQ(instance->descriptor.identity.name, "known_model");
-    EXPECT_FALSE(instance->descriptor.contractDigest.empty());
-    EXPECT_FALSE(instance->descriptor.modelInfoJson.empty());
-    ASSERT_EQ(instance->descriptor.capabilities.size(), 1U);
-    EXPECT_EQ(instance->descriptor.capabilities.front(), "PROPOGATION_TL");
+    EXPECT_EQ(instance->identity.key.type, worker::PluginKind::kModel);
+    EXPECT_EQ(instance->identity.name, "known_model");
 
     std::this_thread::sleep_for(std::chrono::milliseconds(250));
     EXPECT_EQ(runtimeDirectory.Count(), 1U);

@@ -95,20 +95,14 @@ TEST_F(WorkerServiceTest, StalePluginReportCannotOverwriteNewInstance)
     EXPECT_TRUE(service.ListPlugins().empty());
 }
 
-TEST_F(WorkerServiceTest, LegacySnapshotRequiresCurrentV2Session)
+TEST_F(WorkerServiceTest, ResolveModelUsesV2ReportedPlugins)
 {
     WorkerService service({}, *m_runtimeDb);
     ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
-    WorkerSnapshot snapshot;
-    snapshot.endpoint = "worker-a";
-    snapshot.workerInstanceId = "instance-a";
-    snapshot.revision = 1;
-    snapshot.plugins.push_back({"plugin-instance", "127.0.0.1:9200", 42, 7, "digest", PluginKind::kModel, "model/7"});
+    ASSERT_TRUE(service.ApplyPluginReport(MakeReport("worker-a", "instance-a", 7, "测试模型")).accepted);
 
-    EXPECT_TRUE(service.ApplySnapshot(snapshot).IsAccepted());
     EXPECT_EQ("model/7", service.ResolveModel(7).routeKey);
-    snapshot.workerInstanceId = "instance-old";
-    EXPECT_EQ(SnapshotApplyStatus::kInstanceMismatch, service.ApplySnapshot(snapshot).status);
+    EXPECT_EQ(ModelLookupStatus::kNotFound, service.ResolveModel(99).status);
 }
 
 TEST_F(WorkerServiceTest, ApplyPluginReport_NameConflictAcrossWorkersRejected)
@@ -142,7 +136,7 @@ TEST_F(WorkerServiceTest, ExpiryUsesHeartbeatOfCurrentInstance)
 {
     auto now = std::chrono::steady_clock::now();
     WorkerServiceOptions options;
-    options.snapshotTtl = std::chrono::milliseconds(10);
+    options.heartbeatTimeout = std::chrono::milliseconds(10);
     options.clockNow = [&now]() { return now; };
     WorkerService service(options, *m_runtimeDb);
     ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);

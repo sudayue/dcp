@@ -1,6 +1,6 @@
 /**
  * @file MasterSessionTest.cpp
- * @brief Worker 控制面会话测试
+ * @brief Worker 控制面会话测试（C09.1-04 v2-only）
  */
 
 #include <atomic>
@@ -34,7 +34,7 @@ bool WaitUntil(const std::function<bool()>& predicate, std::chrono::milliseconds
     return predicate();
 }
 
-class FakeMasterControl final : public dcp::master::v2::MasterControlService, public dcp::v1::MasterWorkerControlService
+class FakeMasterControl final : public dcp::master::v2::MasterControlService
 {
 public:
     void RegisterWorker(google::protobuf::RpcController*, const dcp::master::v2::RegisterWorkerRequest* request,
@@ -70,28 +70,15 @@ public:
         if (!request->plugins().empty()) {
             m_lastPluginName = request->plugins(0).name();
         }
-        response->set_success(true);
-        response->set_message("ok");
-    }
-
-    void ReportWorkerSnapshot(google::protobuf::RpcController*, const dcp::v1::ReportWorkerSnapshotRequest* request,
-                              dcp::v1::ReportWorkerSnapshotResponse* response, google::protobuf::Closure* done) override
-    {
-        brpc::ClosureGuard doneGuard(done);
-        std::lock_guard<std::mutex> lock(m_mutex);
-        ++m_snapshotCalls;
-        response->mutable_status()->set_code(m_snapshotCode);
-        response->mutable_status()->set_message("snapshot");
-        response->set_master_epoch("epoch-a");
-        response->set_accepted_revision(request->revision());
+        response->set_success(!m_rejectReports);
+        response->set_message(m_rejectReports ? "暂不可用" : "ok");
     }
 
     bool Start()
     {
         brpc::ServiceOptions options;
         options.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-        if (m_server.AddService(static_cast<dcp::master::v2::MasterControlService*>(this), options) != 0 ||
-            m_server.AddService(static_cast<dcp::v1::MasterWorkerControlService*>(this), options) != 0) {
+        if (m_server.AddService(static_cast<dcp::master::v2::MasterControlService*>(this), options) != 0) {
             return false;
         }
         return m_server.Start("127.0.0.1:0", nullptr) == 0;
@@ -117,16 +104,16 @@ public:
         return m_pluginReportCalls;
     }
 
-    int SnapshotCalls() const
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        return m_snapshotCalls;
-    }
-
     int LastPluginCount() const
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_lastPluginCount;
+    }
+
+    std::string LastPluginName() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_lastPluginName;
     }
 
     void LoseRegistration()
@@ -135,17 +122,22 @@ public:
         m_registered = false;
     }
 
+    void RejectReports(bool reject)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_rejectReports = reject;
+    }
+
     bool m_acceptRegister = true;
-    dcp::v1::OperationCode m_snapshotCode = dcp::v1::OPERATION_CODE_OK;
 
 private:
     mutable std::mutex m_mutex;
     brpc::Server m_server;
     bool m_registered = true;
+    bool m_rejectReports = false;
     int m_registerCalls = 0;
     int m_heartbeatCalls = 0;
     int m_pluginReportCalls = 0;
-    int m_snapshotCalls = 0;
     int m_lastPluginCount = 0;
     std::string m_lastEndpoint;
     std::string m_lastSessionId;
@@ -166,7 +158,7 @@ protected:
         options.workerEndpoint = "127.0.0.1:8720";
         options.workerSessionId = "worker-instance";
         options.maxConcurrency = 4;
-        options.snapshotInterval = std::chrono::milliseconds(20);
+        options.heartbeatInterval = std::chrono::milliseconds(20);
         options.rpcTimeoutMs = 200;
         return options;
     }
@@ -174,10 +166,9 @@ protected:
     void AddPlugin()
     {
         worker::RegisterPluginCommand command;
-        command.descriptor.identity = {{PluginType::kModel, "acoustic", 12}, "Bellhop 声场模型"};
+        command.identity = {{PluginType::kModel, "acoustic", 12}, "Bellhop 声场模型"};
         command.sessionId = "plugin-instance";
         command.rpcEndpoint = "127.0.0.1:9200";
-        command.descriptor.modelInfoJson = "{}";
         ASSERT_TRUE(m_directory.ReplaceVerified(command).IsSuccess());
     }
 
@@ -191,13 +182,12 @@ TEST_F(MasterSessionTest, RegistersAndReportsEmptyProjection)
 {
     MasterSession session(Options());
     ASSERT_TRUE(session.Start(m_plugins));
-    ASSERT_TRUE(WaitUntil([this]() { return m_master.SnapshotCalls() > 0; }));
+    ASSERT_TRUE(WaitUntil([this]() { return m_master.PluginReportCalls() > 0; }));
 
     EXPECT_EQ("worker-instance", session.SessionId());
     EXPECT_GE(m_master.RegisterCalls(), 1);
     EXPECT_GE(m_master.PluginReportCalls(), 1);
     EXPECT_EQ(0, m_master.LastPluginCount());
-    EXPECT_EQ("epoch-a", session.MasterEpoch());
     session.Stop();
 }
 
@@ -210,6 +200,7 @@ TEST_F(MasterSessionTest, PluginChangeTriggersFullReport)
     session.NotifyPluginsChanged();
 
     ASSERT_TRUE(WaitUntil([this]() { return m_master.LastPluginCount() == 1; }));
+    EXPECT_EQ("Bellhop 声场模型", m_master.LastPluginName());
     session.Stop();
 }
 
@@ -224,16 +215,18 @@ TEST_F(MasterSessionTest, LostHeartbeatRegistrationIsRecovered)
     session.Stop();
 }
 
-TEST_F(MasterSessionTest, PermanentLegacySnapshotRejectionCallsCallback)
+TEST_F(MasterSessionTest, ReportPluginsRejectionRetriesWithBackoff)
 {
-    m_master.m_snapshotCode = dcp::v1::OPERATION_CODE_INVALID_ARGUMENT;
-    std::atomic<bool> failed{false};
-    auto options = Options();
-    options.permanentFailureCallback = [&failed](const std::string&) { failed.store(true, std::memory_order_release); };
-    MasterSession session(options);
+    m_master.RejectReports(true);
+    MasterSession session(Options());
     ASSERT_TRUE(session.Start(m_plugins));
+    ASSERT_TRUE(WaitUntil([this]() { return m_master.PluginReportCalls() > 2; }));
 
-    EXPECT_TRUE(WaitUntil([&failed]() { return failed.load(std::memory_order_acquire); }));
+    m_master.RejectReports(false);
+    AddPlugin();
+    session.NotifyPluginsChanged();
+    ASSERT_TRUE(WaitUntil([this]() { return m_master.LastPluginCount() == 1; }));
+    EXPECT_EQ("Bellhop 声场模型", m_master.LastPluginName());
     session.Stop();
 }
 

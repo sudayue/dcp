@@ -41,8 +41,7 @@ using WorkerServiceClockNow = std::function<WorkerServiceTimePoint()>;
 /** @brief WorkerService 配置选项 */
 struct WorkerServiceOptions
 {
-    std::chrono::milliseconds snapshotTtl{45000};
-    std::chrono::milliseconds firstSnapshotGracePeriod{45000};
+    std::chrono::milliseconds heartbeatTimeout{15000};
     std::chrono::milliseconds expirySweepInterval{1000};
     WorkerServiceClockNow clockNow = []() { return std::chrono::steady_clock::now(); };
 };
@@ -81,14 +80,6 @@ public:
 
     /** @brief 精确匹配当前实例时原子替换其完整逻辑 Plugin 集合 */
     WorkerPluginReportResult ApplyPluginReport(const WorkerPluginReport& report);
-
-    // ==================== 快照管理 ====================
-
-    /** @brief 幂等应用 route_key 快照（含 PluginDescriptor 校验与模型冲突检测） */
-    SnapshotApplyResult ApplySnapshot(const WorkerSnapshot& snapshot);
-
-    /** @brief 返回 endpoint 当前已接受的快照 revision，尚无快照时返回 0 */
-    std::uint64_t GetAcceptedSnapshotRevision(const std::string& endpoint) const;
 
     // ==================== 路由选择 ====================
 
@@ -129,11 +120,7 @@ private:
     struct WorkerState
     {
         std::string sessionId;
-        std::uint64_t revision = 0;
-        std::vector<PluginView> plugins;
         WorkerServiceTimePoint registeredAt;
-        WorkerServiceTimePoint lastSnapshotAt;
-        bool hasAcceptedSnapshot = false;
         std::uint32_t reportedCapacity = 0;
         std::vector<PluginInfo> reportedPlugins;
         WorkerServiceTimePoint lastHeartbeatAt;
@@ -151,12 +138,8 @@ private:
     bool IsFresh(const WorkerState& state, WorkerServiceTimePoint now) const;
     bool IsExpired(const WorkerState& state, WorkerServiceTimePoint now) const;
     static bool HasElapsed(WorkerServiceTimePoint start, std::chrono::milliseconds timeout, WorkerServiceTimePoint now);
-    static bool SnapshotsEqual(const WorkerState& state, const WorkerSnapshot& snapshot);
-    static bool IsValidPlugin(const PluginView& plugin);
-    bool HasModelConflict(const WorkerSnapshot& snapshot) const;
     void ProjectWorker(const WorkerSession& session, std::uint64_t sequence);
     void ProjectPlugins(const WorkerSession& session, std::uint64_t sequence, const std::vector<PluginInfo>& plugins);
-    void ProjectLegacySnapshot(const WorkerRuntimeRow& worker);
     void ProjectOffline(const WorkerSession& session, std::uint64_t sequence);
     std::vector<RemovedWorker> RemoveExpiredWorkersLocked();
     static void* ExpiryRoutine(void* argument);

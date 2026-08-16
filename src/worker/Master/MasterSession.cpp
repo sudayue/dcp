@@ -1,6 +1,6 @@
 /**
  * @file MasterSession.cpp
- * @brief Worker 到 Master 的控制面会话实现
+ * @brief Worker 到 Master 的控制面会话实现（C09.1-04 v2-only）
  */
 
 #include "MasterSession.h"
@@ -32,7 +32,7 @@ MasterSession::MasterSession(MasterSessionOptions options)
       m_sessionId(m_options.workerSessionId.empty() ? GenerateUuidV4() : m_options.workerSessionId)
 {
     m_options.maxConcurrency = std::max(1, m_options.maxConcurrency);
-    m_options.snapshotInterval = std::max(std::chrono::milliseconds(1), m_options.snapshotInterval);
+    m_options.heartbeatInterval = std::max(std::chrono::milliseconds(1), m_options.heartbeatInterval);
     m_options.rpcTimeoutMs = std::max(1, m_options.rpcTimeoutMs);
 }
 
@@ -110,12 +110,6 @@ const std::string& MasterSession::SessionId() const noexcept
     return m_sessionId;
 }
 
-std::string MasterSession::MasterEpoch() const
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    return m_masterEpoch;
-}
-
 void MasterSession::NotifyPluginsChanged()
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
@@ -138,7 +132,6 @@ bool MasterSession::InitChannel()
         return false;
     }
     m_v2Stub = std::make_unique<dcp::master::v2::MasterControlService_Stub>(&m_channel);
-    m_legacyStub = std::make_unique<dcp::v1::MasterWorkerControlService_Stub>(&m_channel);
     return true;
 }
 
@@ -180,19 +173,6 @@ void MasterSession::CallReportPlugins(const dcp::master::v2::ReportPluginsReques
     }
 }
 
-void MasterSession::CallLegacySnapshot(const dcp::v1::ReportWorkerSnapshotRequest& request,
-                                       dcp::v1::ReportWorkerSnapshotResponse* response)
-{
-    brpc::Controller controller;
-    controller.set_timeout_ms(m_options.rpcTimeoutMs);
-    controller.set_max_retry(0);
-    m_legacyStub->ReportWorkerSnapshot(&controller, &request, response, nullptr);
-    if (controller.Failed()) {
-        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_UNAVAILABLE);
-        response->mutable_status()->set_message("兼容快照上报 RPC 失败：" + controller.ErrorText());
-    }
-}
-
 void* MasterSession::ReportRoutine(void* argument)
 {
     static_cast<MasterSession*>(argument)->RunReportLoop();
@@ -201,7 +181,7 @@ void* MasterSession::ReportRoutine(void* argument)
 
 void MasterSession::RunReportLoop()
 {
-    const auto maxBackoff = m_options.snapshotInterval * kBackoffMultiplier;
+    const auto maxBackoff = m_options.heartbeatInterval * kBackoffMultiplier;
     std::chrono::milliseconds waitDuration{0};
     while (true) {
         if (waitDuration > std::chrono::milliseconds(0) && WaitInterruptibly(waitDuration)) {
@@ -221,35 +201,16 @@ void MasterSession::RunReportLoop()
         CallHeartbeat(heartbeatRequest, &heartbeatResponse);
         if (!heartbeatResponse.registered() && !RecoverRegistration()) {
             waitDuration =
-                std::min(waitDuration.count() > 0 ? waitDuration * 2 : m_options.snapshotInterval, maxBackoff);
-            continue;
-        }
-        if (!ReportPluginsIfDirty()) {
-            waitDuration =
-                std::min(waitDuration.count() > 0 ? waitDuration * 2 : m_options.snapshotInterval, maxBackoff);
+                std::min(waitDuration.count() > 0 ? waitDuration * 2 : m_options.heartbeatInterval, maxBackoff);
             continue;
         }
 
-        const auto snapshot = CaptureLegacySnapshot();
-        dcp::v1::ReportWorkerSnapshotResponse response;
-        CallLegacySnapshot(snapshot, &response);
-        const auto code = response.status().code();
-        if (code == dcp::v1::OPERATION_CODE_OK) {
-            UpdateMasterEpoch(response.master_epoch());
-            waitDuration = m_options.snapshotInterval;
+        if (!ReportPluginsIfDirty()) {
+            waitDuration =
+                std::min(waitDuration.count() > 0 ? waitDuration * 2 : m_options.heartbeatInterval, maxBackoff);
             continue;
         }
-        if (code == dcp::v1::OPERATION_CODE_NOT_FOUND) {
-            if (RecoverRegistration()) {
-                std::lock_guard<bthread::Mutex> lock(m_mutex);
-                m_reportDirty = true;
-                ++m_reportGeneration;
-            }
-        } else if (code == dcp::v1::OPERATION_CODE_ALREADY_EXISTS || code == dcp::v1::OPERATION_CODE_INVALID_ARGUMENT) {
-            PublishPermanentFailure(response.status().message());
-            return;
-        }
-        waitDuration = std::min(waitDuration.count() > 0 ? waitDuration * 2 : m_options.snapshotInterval, maxBackoff);
+        waitDuration = m_options.heartbeatInterval;
     }
 }
 
@@ -286,7 +247,7 @@ dcp::master::v2::ReportPluginsRequest MasterSession::CapturePluginReport() const
     const worker::PluginProjection projection = m_plugins->CaptureProjection();
     std::map<PluginKey, std::string> namesByKey;
     for (const auto& instance : projection.plugins) {
-        const PluginInfo& identity = instance.descriptor.identity;
+        const PluginInfo& identity = instance.identity;
         if (IsValidPluginKey(identity.key) && !identity.name.empty()) {
             namesByKey.emplace(identity.key, identity.name);
         }
@@ -341,62 +302,6 @@ bool MasterSession::ReportPluginsIfDirty()
     return true;
 }
 
-dcp::v1::ReportWorkerSnapshotRequest MasterSession::CaptureLegacySnapshot()
-{
-    const worker::PluginProjection projection = m_plugins->CaptureProjection();
-    dcp::v1::ReportWorkerSnapshotRequest request;
-    request.set_endpoint(m_options.workerEndpoint);
-    request.set_worker_instance_id(m_sessionId);
-    for (const auto& instance : projection.plugins) {
-        const bool hasCapabilities = !instance.descriptor.capabilities.empty();
-        const bool hasModelMetadata =
-            instance.descriptor.identity.key.type != PluginType::kModel || !instance.descriptor.modelInfoJson.empty();
-        if (!hasCapabilities || !hasModelMetadata) {
-            // v2 注册与临时 legacy 元数据补全是两个串行 RPC。只把已经补全的实例投影到
-            // 旧发现快照，避免迁移窗口中的短暂中间态被 Master 当作永久合同错误。
-            continue;
-        }
-        auto* snapshot = request.add_plugins();
-        snapshot->set_instance_id(instance.sessionId);
-        snapshot->set_rpc_endpoint(instance.rpcEndpoint);
-        snapshot->set_process_id(instance.processId);
-        auto* descriptor = snapshot->mutable_plugin_descriptor();
-        descriptor->set_plugin_id(instance.descriptor.identity.key.id);
-        descriptor->set_contract_digest(instance.descriptor.contractDigest);
-        if (instance.descriptor.identity.key.type == PluginType::kHost) {
-            descriptor->set_type(dcp::v1::PLUGIN_TYPE_HOST);
-            for (const auto& capability : instance.descriptor.capabilities) {
-                descriptor->mutable_host()->add_capabilities(capability);
-            }
-        } else {
-            descriptor->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
-            if (!instance.descriptor.capabilities.empty()) {
-                descriptor->mutable_model()->set_algorithm(instance.descriptor.capabilities.front());
-            }
-            if (!instance.descriptor.modelInfoJson.empty()) {
-                descriptor->mutable_model()->set_model_info_json(instance.descriptor.modelInfoJson);
-            }
-        }
-    }
-    const std::string fingerprint = request.SerializeAsString();
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    if (fingerprint != m_lastSnapshotFingerprint) {
-        m_lastSnapshotFingerprint = fingerprint;
-        ++m_snapshotRevision;
-    }
-    request.set_revision(m_snapshotRevision);
-    return request;
-}
-
-void MasterSession::UpdateMasterEpoch(const std::string& masterEpoch)
-{
-    if (masterEpoch.empty()) {
-        return;
-    }
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    m_masterEpoch = masterEpoch;
-}
-
 void MasterSession::PublishPermanentFailure(const std::string& message)
 {
     if (m_options.permanentFailureCallback) {
@@ -409,7 +314,7 @@ void MasterSession::PublishPermanentFailure(const std::string& message)
         }
         return;
     }
-    ERRLOG("Worker 快照被永久拒绝：endpoint=%s message=%s", m_options.workerEndpoint.c_str(), message.c_str());
+    ERRLOG("Worker 控制面被永久拒绝：endpoint=%s message=%s", m_options.workerEndpoint.c_str(), message.c_str());
     brpc::AskToQuit();
 }
 

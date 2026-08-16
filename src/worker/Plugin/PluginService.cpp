@@ -76,16 +76,6 @@ void PluginService::Stop()
     m_state.store(PluginServiceState::kStopped);
 }
 
-RegisterResult PluginService::EnrichLegacyMetadata(const worker::RegisterPluginCommand& command)
-{
-    ExpireHeartbeats();
-    const RegisterResult result = m_directory.EnrichLegacyMetadata(command);
-    if (result.IsChanged()) {
-        NotifyAlgorithmsChanged();
-    }
-    return result;
-}
-
 RegisterResult PluginService::ReplaceVerified(const worker::RegisterPluginCommand& command)
 {
     ExpireHeartbeats();

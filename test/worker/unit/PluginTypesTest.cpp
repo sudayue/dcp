@@ -11,40 +11,25 @@ namespace {
 
 using namespace dcp::worker;
 
-TEST(WorkerPluginTypes, PluginDescriptorDefaults)
-{
-    PluginDescriptor descriptor;
-    EXPECT_EQ(descriptor.identity.key.id, 0);
-    EXPECT_EQ(descriptor.identity.key.type, PluginKind::kModel);
-    EXPECT_TRUE(descriptor.contractDigest.empty());
-    EXPECT_TRUE(descriptor.modelInfoJson.empty());
-    EXPECT_TRUE(descriptor.capabilities.empty());
-}
-
 TEST(WorkerPluginTypes, RegisterPluginCommandFields)
 {
     RegisterPluginCommand command;
-    command.descriptor.identity.key.id = 42;
-    command.descriptor.identity.key.type = PluginKind::kModel;
-    command.descriptor.contractDigest = "sha256:abc";
-    command.descriptor.modelInfoJson = R"({"freq":200})";
+    command.identity.key.id = 42;
+    command.identity.key.type = PluginKind::kModel;
     command.sessionId = "inst-1";
     command.rpcEndpoint = "127.0.0.1:9000";
-    command.processId = 1234;
-    command.protocolVersion = 1;
 
-    EXPECT_EQ(command.descriptor.identity.key.id, 42);
+    EXPECT_EQ(command.identity.key.id, 42);
+    EXPECT_EQ(command.identity.key.type, PluginKind::kModel);
     EXPECT_EQ(command.sessionId, "inst-1");
-    EXPECT_EQ(command.processId, 1234);
-    EXPECT_EQ(command.protocolVersion, 1U);
+    EXPECT_EQ(command.rpcEndpoint, "127.0.0.1:9000");
 }
 
 TEST(WorkerPluginTypes, PluginInstanceDefaults)
 {
     PluginInstance instance;
-    EXPECT_EQ(instance.processId, 0);
-    EXPECT_EQ(instance.protocolVersion, 0U);
     EXPECT_TRUE(instance.sessionId.empty());
+    EXPECT_TRUE(instance.identity.name.empty());
 }
 
 TEST(WorkerPluginTypes, PluginTargetFields)

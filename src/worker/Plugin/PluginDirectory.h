@@ -66,7 +66,6 @@ public:
     explicit PluginDirectory(PluginDirectoryOptions options = {});
 
     RegisterResult ReplaceVerified(const worker::RegisterPluginCommand& command);
-    RegisterResult EnrichLegacyMetadata(const worker::RegisterPluginCommand& command);
     bool Touch(const worker::RuntimeToken& expected);
 
     std::optional<worker::PluginRemoved> Remove(const worker::RuntimeToken& expected,
@@ -85,17 +84,16 @@ public:
 
     std::size_t Count() const;
 
-    static std::string BuildRouteKey(const worker::PluginDescriptor& descriptor);
+    static std::string BuildRouteKey(const worker::PluginInfo& identity);
 
 private:
     worker::TimePoint Now() const;
     void AddInstanceLocked(const worker::PluginInstance& instance);
     void RemoveInstanceLocked(const std::string& sessionId);
     bool MatchesToken(const worker::PluginInstance& instance, const worker::RuntimeToken& token) const;
-    bool HasDescriptorConflict(const worker::PluginDescriptor& descriptor) const;
+    bool HasIdentityConflict(const worker::PluginInfo& identity) const;
     bool IsSameCommand(const worker::PluginInstance& instance, const worker::RegisterPluginCommand& command) const;
     void MergeCommandLocked(worker::PluginInstance& instance, const worker::RegisterPluginCommand& command);
-    void MergeLegacyMetadataLocked(worker::PluginInstance& instance, const worker::RegisterPluginCommand& command);
 
     PluginDirectoryOptions m_options;
     mutable bthread::Mutex m_mutex;

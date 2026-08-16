@@ -15,7 +15,7 @@ if [[ "${mode}" == "--full" ]]; then
     ./scripts/run_tests.sh
 else
     ctest --test-dir build/debug --output-on-failure \
-        -R 'dcp_(master_(worker_client|worker_directory|job_registry|worker_router|job_manager|worker_control_gateway)|worker_(component|plugin_registry|task_coordinator|plugin_metadata_store)|model_loader|plugin_registration_session|plugin_host_service|plugin_execution_store)_test'
+        -R 'dcp_(master_worker_(directory|client|router)|worker_plugin_(directory|registration_v2_rpc)|plugin_registration_session|model_host_worker_registration|master_http_dependency)_test'
 fi
 
 if rg -n 'PluginWatcher|PluginRuntimeManager|SHA256 12 位|Worker (扫描|解压|启动|拉起)插件' \
@@ -29,7 +29,7 @@ if rg -n -i 'SHA-?256.*(前 ?12 位|\[:12\]|12 位.*hex|12 位.*十六进制)' \
     docs/README.md \
     docs/reference.md \
     src/standalone/README.md \
-    src/common/Protocol/WorkerPlugin/plugin_registration.proto; then
+    src/common/Protocol/WorkerPlugin/plugin_registration_v2.proto; then
     echo "检测到已废弃的 12 位 SHA256 plugin_id 描述，ZIP 模型应使用 32 个小写十六进制字符。" >&2
     exit 1
 fi

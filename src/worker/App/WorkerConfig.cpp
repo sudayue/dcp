@@ -31,7 +31,7 @@ WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
     reader.Fill("worker.allowed_plugin_endpoint_hosts", appOptions.allowedPluginEndpointHosts);
     reader.Fill("worker.plugin_heartbeat_timeout_ms", appOptions.pluginHeartbeatTimeoutMs);
     reader.Fill("worker.control_plane.rpc_timeout_ms", appOptions.masterSession.rpcTimeoutMs);
-    fillMilliseconds("worker.master_session.snapshot_interval_ms", &appOptions.masterSession.snapshotInterval);
+    fillMilliseconds("worker.master_session.heartbeat_interval_ms", &appOptions.masterSession.heartbeatInterval);
     reader.Fill("worker.plugin_rpc.connect_timeout_ms", appOptions.pluginChannel.connectTimeoutMs);
     reader.Fill("worker.plugin_rpc.timeout_ms", appOptions.pluginChannel.rpcTimeoutMs);
     fillMilliseconds("worker.plugin_rpc.probe_timeout_ms", &appOptions.pluginChannel.probeTimeout);
@@ -45,7 +45,7 @@ WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
     }
 
     if (appOptions.maxConcurrency <= 0 || appOptions.pluginHeartbeatTimeoutMs <= 0 ||
-        appOptions.masterSession.rpcTimeoutMs <= 0 || appOptions.masterSession.snapshotInterval.count() <= 0 ||
+        appOptions.masterSession.rpcTimeoutMs <= 0 || appOptions.masterSession.heartbeatInterval.count() <= 0 ||
         appOptions.pluginChannel.connectTimeoutMs <= 0 || appOptions.pluginChannel.rpcTimeoutMs <= 0 ||
         appOptions.pluginChannel.probeTimeout.count() <= 0) {
         throw std::runtime_error("Worker 配置值无效");

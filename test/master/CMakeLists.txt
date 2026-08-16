@@ -61,12 +61,6 @@ dcp_add_gtest(dcp_master_runtime_db_test
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
 
-dcp_add_gtest(dcp_master_worker_report_rpc_test
-    SOURCES unit/WorkerReportRpcTest.cpp
-    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS ${DCP_MASTER_TEST_LIBS}
-)
-
 dcp_add_gtest(dcp_master_control_v2_rpc_test
     SOURCES unit/MasterControlV2RpcTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}

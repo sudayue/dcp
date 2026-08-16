@@ -31,11 +31,6 @@ std::shared_ptr<WorkerSlot> MakeWorkerSlot(const std::string& endpoint, const st
 
 }  // namespace
 
-bool SnapshotApplyResult::IsAccepted() const
-{
-    return status == SnapshotApplyStatus::kApplied || status == SnapshotApplyStatus::kDuplicate;
-}
-
 WorkerService::WorkerService(WorkerServiceOptions options, RuntimeDb& runtimeDb)
     : m_options(std::move(options)), m_runtimeDb(runtimeDb)
 {
@@ -191,60 +186,6 @@ WorkerPluginReportResult WorkerService::ApplyPluginReport(const WorkerPluginRepo
     return {true, "Plugin 集合已应用"};
 }
 
-SnapshotApplyResult WorkerService::ApplySnapshot(const WorkerSnapshot& snapshot)
-{
-    if (snapshot.endpoint.empty() || snapshot.workerInstanceId.empty() || snapshot.revision == 0) {
-        return {SnapshotApplyStatus::kInvalid, "快照缺少 Worker 身份或 revision"};
-    }
-    if (!std::all_of(snapshot.plugins.begin(), snapshot.plugins.end(), &WorkerService::IsValidPlugin)) {
-        return {SnapshotApplyStatus::kInvalid, "快照包含无效插件描述"};
-    }
-
-    std::uint64_t projectionSequence = 0;
-    {
-        std::lock_guard<bthread::Mutex> lock(m_mutex);
-        auto workerIterator = m_workers.find(snapshot.endpoint);
-        if (workerIterator == m_workers.end()) {
-            return {SnapshotApplyStatus::kUnregistered, "Worker 会话未注册"};
-        }
-        if (workerIterator->second.sessionId != snapshot.workerInstanceId) {
-            return {SnapshotApplyStatus::kInstanceMismatch, "Worker 实例未注册或已被替换"};
-        }
-        if (HasModelConflict(snapshot)) {
-            return {SnapshotApplyStatus::kConflict, "plugin_id 映射冲突"};
-        }
-
-        WorkerState& state = workerIterator->second;
-        if (state.hasAcceptedSnapshot && snapshot.revision < state.revision) {
-            return {SnapshotApplyStatus::kStale, "忽略旧 revision 快照"};
-        }
-        if (state.hasAcceptedSnapshot && snapshot.revision == state.revision) {
-            if (SnapshotsEqual(state, snapshot)) {
-                state.lastSnapshotAt = m_options.clockNow();
-                return {SnapshotApplyStatus::kDuplicate, "重复快照"};
-            }
-            return {SnapshotApplyStatus::kConflict, "相同 revision 的快照内容不一致"};
-        }
-
-        state.revision = snapshot.revision;
-        state.plugins = snapshot.plugins;
-        state.lastSnapshotAt = m_options.clockNow();
-        state.hasAcceptedSnapshot = true;
-        projectionSequence = ++m_projectionSequence;
-    }
-
-    // SQLite I/O 不得占用 Worker 状态锁，也不得改变快照应用结果。
-    ProjectLegacySnapshot(WorkerRuntimeRow{snapshot.endpoint, projectionSequence});
-    return {SnapshotApplyStatus::kApplied, "快照已应用"};
-}
-
-std::uint64_t WorkerService::GetAcceptedSnapshotRevision(const std::string& endpoint) const
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto worker = m_workers.find(endpoint);
-    return worker == m_workers.end() || !worker->second.hasAcceptedSnapshot ? 0 : worker->second.revision;
-}
-
 WorkerReservationResult WorkerService::ReserveWorker(std::string_view routeKey)
 {
     struct Candidate
@@ -363,13 +304,14 @@ ModelLookupResult WorkerService::ResolveModel(std::int64_t pluginId) const
         if (!IsFresh(state, now)) {
             continue;
         }
-        for (const auto& plugin : state.plugins) {
-            if (plugin.kind != PluginKind::kModel || plugin.pluginId != pluginId) {
+        for (const auto& plugin : state.reportedPlugins) {
+            if (plugin.key.type != PluginType::kModel || plugin.key.id != pluginId) {
                 continue;
             }
+            const std::string key = MakeRouteKey(plugin.key);
             if (routeKey.empty()) {
-                routeKey = plugin.routeKey;
-            } else if (routeKey != plugin.routeKey) {
+                routeKey = key;
+            } else if (routeKey != key) {
                 return {ModelLookupStatus::kConflict, ""};
             }
         }
@@ -407,22 +349,15 @@ std::vector<PluginInfo> WorkerService::ListPlugins() const
 
 bool WorkerService::IsFresh(const WorkerState& state, WorkerServiceTimePoint now) const
 {
-    if (!state.hasAcceptedSnapshot) {
-        return false;
-    }
-    if (m_options.snapshotTtl == std::chrono::milliseconds::max()) {
+    if (m_options.heartbeatTimeout == std::chrono::milliseconds::max()) {
         return true;
     }
-    return !HasElapsed(state.lastSnapshotAt, m_options.snapshotTtl, now);
+    return !HasElapsed(state.lastHeartbeatAt, m_options.heartbeatTimeout, now);
 }
 
 bool WorkerService::IsExpired(const WorkerState& state, WorkerServiceTimePoint now) const
 {
-    if (state.usesV2Control) {
-        return HasElapsed(state.lastHeartbeatAt, m_options.snapshotTtl, now);
-    }
-    return state.hasAcceptedSnapshot ? HasElapsed(state.lastSnapshotAt, m_options.snapshotTtl, now)
-                                     : HasElapsed(state.registeredAt, m_options.firstSnapshotGracePeriod, now);
+    return HasElapsed(state.lastHeartbeatAt, m_options.heartbeatTimeout, now);
 }
 
 bool WorkerService::HasElapsed(WorkerServiceTimePoint start, std::chrono::milliseconds timeout,
@@ -437,49 +372,6 @@ bool WorkerService::HasElapsed(WorkerServiceTimePoint start, std::chrono::millis
         return false;
     }
     return now - start > std::chrono::duration_cast<std::chrono::steady_clock::duration>(timeout);
-}
-
-bool WorkerService::SnapshotsEqual(const WorkerState& state, const WorkerSnapshot& snapshot)
-{
-    return state.plugins.size() == snapshot.plugins.size() &&
-           std::equal(state.plugins.begin(), state.plugins.end(), snapshot.plugins.begin());
-}
-
-bool WorkerService::IsValidPlugin(const PluginView& plugin)
-{
-    // C09.1-01 起 PluginView 不再携带 model metadata，该校验由 WorkerReportRpc 边界完成
-    return IsValidRouteKey(plugin.routeKey);
-}
-
-bool WorkerService::HasModelConflict(const WorkerSnapshot& snapshot) const
-{
-    // 调用方已持有 m_mutex，直接内联新鲜度判断避免重复加锁
-    const auto now = m_options.clockNow();
-    std::unordered_map<std::int64_t, std::string> modelOwners;
-    for (const auto& workerEntry : m_workers) {
-        if (workerEntry.first == snapshot.endpoint) {
-            continue;
-        }
-        const WorkerState& state = workerEntry.second;
-        if (!IsFresh(state, now)) {
-            continue;
-        }
-        for (const auto& plugin : state.plugins) {
-            if (plugin.kind == PluginKind::kModel) {
-                modelOwners.emplace(plugin.pluginId, plugin.routeKey);
-            }
-        }
-    }
-    for (const auto& plugin : snapshot.plugins) {
-        if (plugin.kind != PluginKind::kModel) {
-            continue;
-        }
-        auto [ownerIterator, inserted] = modelOwners.emplace(plugin.pluginId, plugin.routeKey);
-        if (!inserted && ownerIterator->second != plugin.routeKey) {
-            return true;
-        }
-    }
-    return false;
 }
 
 void WorkerService::ProjectWorker(const WorkerSession& session, std::uint64_t sequence)
@@ -504,13 +396,6 @@ void WorkerService::ProjectPlugins(const WorkerSession& session, std::uint64_t s
     }
 }
 
-void WorkerService::ProjectLegacySnapshot(const WorkerRuntimeRow& worker)
-{
-    if (!m_runtimeDb.ProjectLegacySnapshot(worker)) {
-        WARNLOG("Worker legacy Snapshot 投影失败：%s", worker.endpoint.c_str());
-    }
-}
-
 void WorkerService::ProjectOffline(const WorkerSession& session, std::uint64_t sequence)
 {
     WorkerRuntimeRow worker{session.endpoint, sequence};
@@ -522,7 +407,7 @@ void WorkerService::ProjectOffline(const WorkerSession& session, std::uint64_t s
 std::vector<WorkerService::RemovedWorker> WorkerService::RemoveExpiredWorkersLocked()
 {
     std::vector<RemovedWorker> expiredWorkers;
-    if (m_options.snapshotTtl == std::chrono::milliseconds::max()) {
+    if (m_options.heartbeatTimeout == std::chrono::milliseconds::max()) {
         return expiredWorkers;
     }
 

@@ -9,10 +9,8 @@
 
 #include "common_v2.pb.h"
 #include "master_control_v2.pb.h"
-#include "plugin_registration.pb.h"
 #include "plugin_registration_v2.pb.h"
 #include "plugin_runtime_v2.pb.h"
-#include "worker_control.pb.h"
 #include "worker_execution_v2.pb.h"
 
 namespace {
@@ -109,27 +107,6 @@ TEST(ProtocolV2Contract, ServiceDescriptorsExposeOnlyFrozenMethods)
     ASSERT_EQ(pluginService->method_count(), 2);
     EXPECT_EQ(pluginService->method(0)->name(), "Probe");
     EXPECT_EQ(pluginService->method(1)->name(), "Calculate");
-}
-
-TEST(ProtocolV2Contract, V2ExecutionAndTemporaryRegistrationCompatibilityCoexist)
-{
-    dcp::master::v2::RegisterWorkerRequest v2Worker;
-    dcp::worker::v1::RegisterPluginRequest legacyPlugin;
-    dcp::worker::v2::RegisterPluginRequest v2Plugin;
-    dcp::plugin::v2::PluginCalculateRequest v2Calculate;
-    dcp::worker::v2::WorkerCalculateRequest v2WorkerCalculate;
-
-    v2Worker.set_endpoint("v2-worker");
-    legacyPlugin.set_rpc_endpoint("legacy-plugin");
-    v2Plugin.set_endpoint("v2-plugin");
-    v2Calculate.set_data("v2-data");
-    v2WorkerCalculate.set_data("v2-worker-data");
-
-    EXPECT_EQ(v2Worker.endpoint(), "v2-worker");
-    EXPECT_EQ(legacyPlugin.rpc_endpoint(), "legacy-plugin");
-    EXPECT_EQ(v2Plugin.endpoint(), "v2-plugin");
-    EXPECT_EQ(v2Calculate.data(), "v2-data");
-    EXPECT_EQ(v2WorkerCalculate.data(), "v2-worker-data");
 }
 
 }  // namespace

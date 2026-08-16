@@ -21,18 +21,9 @@
 namespace dcp {
 namespace {
 
-class FakeRegistry final : public dcp::worker::v1::PluginRegistryService,
-                           public dcp::worker::v2::PluginRegistrationService
+class FakeRegistry final : public dcp::worker::v2::PluginRegistrationService
 {
 public:
-    void RegisterPlugin(google::protobuf::RpcController*, const dcp::worker::v1::RegisterPluginRequest*,
-                        dcp::worker::v1::RegisterPluginResponse* response, google::protobuf::Closure* done) override
-    {
-        brpc::ClosureGuard doneGuard(done);
-        m_legacyRegisterCount.fetch_add(1, std::memory_order_relaxed);
-        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
-    }
-
     void RegisterPlugin(google::protobuf::RpcController*, const dcp::worker::v2::RegisterPluginRequest*,
                         dcp::worker::v2::RegisterPluginResponse* response, google::protobuf::Closure* done) override
     {
@@ -82,7 +73,6 @@ public:
     }
 
     std::atomic<int> m_v2RegisterCount{0};
-    std::atomic<int> m_legacyRegisterCount{0};
     std::atomic<int> m_heartbeatCount{0};
     std::atomic<int> m_failuresRemaining{0};
     bool m_blockRegister = false;
@@ -105,8 +95,7 @@ public:
     {
         brpc::ServiceOptions options;
         options.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-        return m_server.AddService(static_cast<dcp::worker::v1::PluginRegistryService*>(&m_service), options) == 0 &&
-               m_server.AddService(static_cast<dcp::worker::v2::PluginRegistrationService*>(&m_service), options) ==
+        return m_server.AddService(static_cast<dcp::worker::v2::PluginRegistrationService*>(&m_service), options) ==
                    0 &&
                m_server.Start("127.0.0.1:0", nullptr) == 0;
     }
@@ -132,13 +121,7 @@ RegistrationSessionOptions MakeOptions(const std::string& workerEndpoint)
     options.pluginEndpoint = "127.0.0.1:9001";
     options.heartbeatInterval = std::chrono::milliseconds(30);
     options.initialRetryBackoff = std::chrono::milliseconds(10);
-    options.registrationRequest.set_instance_id("123e4567-e89b-42d3-a456-426614174000");
-    options.registrationRequest.set_rpc_endpoint(options.pluginEndpoint);
-    options.registrationRequest.set_protocol_version(3);
-    auto* descriptor = options.registrationRequest.mutable_plugin_descriptor();
-    descriptor->set_plugin_id(12);
-    descriptor->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
-    descriptor->mutable_model()->set_algorithm("bellhop");
+    options.instanceId = "123e4567-e89b-42d3-a456-426614174000";
     return options;
 }
 
@@ -154,7 +137,7 @@ bool WaitUntil(const std::function<bool()>& predicate, std::chrono::milliseconds
     return predicate();
 }
 
-TEST(RegistrationSessionTest, RegistersBothLayersAndSendsV2Heartbeats)
+TEST(RegistrationSessionTest, RegistersAndSendsHeartbeats)
 {
     FakeRegistry registry;
     RegistryServer server(registry);
@@ -163,7 +146,6 @@ TEST(RegistrationSessionTest, RegistersBothLayersAndSendsV2Heartbeats)
     ASSERT_TRUE(session.Start());
     ASSERT_TRUE(WaitUntil([&registry]() { return registry.m_heartbeatCount.load() >= 2; }, std::chrono::seconds(2)));
     EXPECT_EQ(1, registry.m_v2RegisterCount.load());
-    EXPECT_EQ(1, registry.m_legacyRegisterCount.load());
     session.Stop();
     EXPECT_FALSE(session.IsRegistered());
 }
@@ -177,7 +159,6 @@ TEST(RegistrationSessionTest, LostHeartbeatTriggersFullReregistration)
     ASSERT_TRUE(session.Start());
     registry.LoseRegistration();
     ASSERT_TRUE(WaitUntil([&registry]() { return registry.m_v2RegisterCount.load() >= 2; }, std::chrono::seconds(2)));
-    EXPECT_GE(registry.m_legacyRegisterCount.load(), 2);
     session.Stop();
 }
 

@@ -46,7 +46,6 @@ void MasterApp::BuildLocked()
     m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, std::move(executionPort),
                                                 m_opts.masterConfig.jobService);
     m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_jobService);
-    m_workerReportRpc = std::make_unique<WorkerReportRpc>(*m_workerService);
     m_masterControlV2Rpc = std::make_unique<MasterControlV2Rpc>(
         *m_workerService, [this](const std::string& endpoint) { return m_probeClient->Probe(endpoint); });
 }
@@ -64,10 +63,6 @@ bool MasterApp::RegisterLocked()
 
     brpc::ServiceOptions controlOptions;
     controlOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-    if (m_workerControlServer->AddService(m_workerReportRpc.get(), controlOptions) != 0) {
-        ERRLOG("Worker 控制服务注册失败");
-        return false;
-    }
     if (m_workerControlServer->AddService(m_masterControlV2Rpc.get(), controlOptions) != 0) {
         ERRLOG("Worker v2 控制服务注册失败");
         return false;
@@ -194,7 +189,6 @@ void MasterApp::ResetLocked()
     }
     m_httpGateway.reset();
     m_masterControlV2Rpc.reset();
-    m_workerReportRpc.reset();
     m_jobService.reset();
     m_workerClient.reset();
     m_probeClient.reset();

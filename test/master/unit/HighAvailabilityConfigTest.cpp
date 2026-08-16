@@ -18,7 +18,7 @@
 #include <string>
 #include <brpc/channel.h>
 #include <brpc/server.h>
-#include "worker_control.pb.h"
+#include "master_control_v2.pb.h"
 
 namespace fs = std::filesystem;
 
@@ -161,8 +161,8 @@ TEST(HighAvailabilityConfigTest, SchedulerClient_MultipleInit)
     ASSERT_TRUE(InitMasterControlChannel(channel2, "127.0.0.1:19992"));
 
     // 初始化成功后即可创建 RPC Stub
-    dcp::v1::MasterWorkerControlService_Stub stub1(&channel1);
-    dcp::v1::MasterWorkerControlService_Stub stub2(&channel2);
+    dcp::master::v2::MasterControlService_Stub stub1(&channel1);
+    dcp::master::v2::MasterControlService_Stub stub2(&channel2);
 }
 
 // ==================== 配置参数验证测试 ====================

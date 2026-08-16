@@ -26,13 +26,9 @@ TEST(PluginCoreTypes, PluginDescriptorFields)
     PluginDescriptor descriptor;
     descriptor.identity.key = {PluginKind::kHost, "", 10};
     descriptor.identity.name = "test-host";
-    descriptor.contractDigest = "sha256:xyz";
-    descriptor.modelInfoJson = R"({"key":"value"})";
-    descriptor.capabilities = {"cap1", "cap2"};
 
     EXPECT_EQ(descriptor.identity.key, (PluginKey{PluginKind::kHost, "", 10}));
-    EXPECT_EQ(descriptor.contractDigest, "sha256:xyz");
-    EXPECT_EQ(descriptor.capabilities.size(), 2U);
+    EXPECT_EQ(descriptor.identity.name, "test-host");
 }
 
 TEST(PluginCoreTypes, PluginExecuteResultDefaults)

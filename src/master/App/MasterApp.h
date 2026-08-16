@@ -3,7 +3,7 @@
  * @brief Master 进程生命周期管理头文件
  *
  * 负责 Master 进程的启动、运行和停止，装配 WorkerService、WorkerClient、
- * WorkerReportRpc、HttpGateway、JobService 和两个 brpc::Server。
+ * HttpGateway、JobService、MasterControlV2Rpc 和两个 brpc::Server。
  * 是 Master 进程的顶层管理类。
  *
  * @section master_app_design 设计原理
@@ -44,7 +44,6 @@
 #include "Worker/MasterControlV2Rpc.h"
 #include "Worker/WorkerClient.h"
 #include "Worker/WorkerProbeClient.h"
-#include "Worker/WorkerReportRpc.h"
 #include "Worker/WorkerService.h"
 
 namespace dcp {
@@ -89,7 +88,7 @@ struct MasterAppOptions
  *
  * 管理 Master 进程的完整生命周期，包括：
  * - HttpGateway 与北向 Server
- * - WorkerReportRpc 与南向 Server
+ * - MasterControlV2Rpc 与南向 Server
  * - WorkerService + WorkerClient + JobService 路由作业模块
  * - RuntimeDb 运维投影
  *
@@ -191,7 +190,6 @@ private:
     std::unique_ptr<WorkerProbeClient> m_probeClient;
     std::unique_ptr<JobService> m_jobService;
     std::unique_ptr<HttpGateway> m_httpGateway;
-    std::unique_ptr<WorkerReportRpc> m_workerReportRpc;
     std::unique_ptr<MasterControlV2Rpc> m_masterControlV2Rpc;
     std::shared_ptr<brpc::Server> m_httpServer;
     std::shared_ptr<brpc::Server> m_workerControlServer;

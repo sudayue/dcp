@@ -313,30 +313,6 @@ bool RuntimeDb::ProjectOffline(const WorkerRuntimeRow& worker)
     return CommitLocked();
 }
 
-bool RuntimeDb::ProjectLegacySnapshot(const WorkerRuntimeRow& worker)
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    if (!m_available || m_db == nullptr || worker.endpoint.empty() || worker.sequence == 0) {
-        return false;
-    }
-    if (!BeginLocked()) {
-        return false;
-    }
-
-    // C09.1-03：legacy Snapshot 不再写 plugin_runtime；若仍要更新 worker 行，
-    // projection_sequence 守卫保证不会覆盖更高 sequence 的 v2 投影。
-    Statement workerStatement = Prepare(m_db, kWorkerUpsertSql);
-    if (!workerStatement || !BindWorkerStatement(workerStatement.get(), worker, "ONLINE") ||
-        sqlite3_step(workerStatement.get()) != SQLITE_DONE) {
-        WARNLOG("RuntimeDb 投影 legacy Snapshot Worker 失败：%s", sqlite3_errmsg(m_db));
-        RollbackLocked();
-        MarkUnavailableLocked();
-        return false;
-    }
-
-    return CommitLocked();
-}
-
 void RuntimeDb::Close()
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);

@@ -244,11 +244,18 @@ TEST_F(MasterControlV2RpcTest, LegacySnapshotCannotOverwriteV2PluginSet)
     m_rpc.ReportPlugins(report, &reportResponse);
     ASSERT_TRUE(reportResponse.success());
 
-    WorkerSnapshot legacySnapshot;
-    legacySnapshot.endpoint = "127.0.0.1:19001";
-    legacySnapshot.workerInstanceId = "worker-instance-a";
-    legacySnapshot.revision = 1;
-    ASSERT_TRUE(m_workerService.ApplySnapshot(legacySnapshot).IsAccepted());
+    // C09.1-04：v2 ReportPlugins 为唯一 Plugin 集合来源
+    dcp::master::v2::ReportPluginsRequest reportPlugins;
+    reportPlugins.set_endpoint("127.0.0.1:19001");
+    reportPlugins.set_session_id("worker-instance-a");
+    auto* reported = reportPlugins.add_plugins();
+    reported->set_type(dcp::common::v2::Plugin::MODEL);
+    reported->set_subtype("acoustic");
+    reported->set_id(12);
+    reported->set_name("Bellhop 声场模型");
+    dcp::master::v2::ReportPluginsResponse reportPluginsResponse;
+    m_rpc.ReportPlugins(reportPlugins, &reportPluginsResponse);
+    ASSERT_TRUE(reportPluginsResponse.success());
 
     const auto plugins = m_workerService.ListPlugins();
     ASSERT_EQ(1U, plugins.size());

@@ -46,8 +46,6 @@ struct PluginHostApp::Impl
         std::string sessionId;
         std::string routeKey;
         std::string pluginVersion;
-        std::string contractDigest;
-        std::vector<std::string> capabilities;
     };
 
     bool BuildRuntimeLocked(RuntimeInfo* info)
@@ -81,8 +79,6 @@ struct PluginHostApp::Impl
         info->sessionId = GenerateUuidV4();
         info->routeKey = MakeRouteKey(descriptor.identity.key);
         info->pluginVersion = executor->PluginVersion();
-        info->contractDigest = descriptor.contractDigest;
-        info->capabilities = descriptor.capabilities;
 
         plugin::PluginRuntimeOptions runtimeOptions;
         runtimeOptions.sessionId = info->sessionId;
@@ -138,23 +134,10 @@ struct PluginHostApp::Impl
             return;
         }
 
-        dcp::worker::v1::RegisterPluginRequest request;
-        request.set_instance_id(info.sessionId);
-        request.set_rpc_endpoint(config.advertiseEndpoint);
-        request.set_protocol_version(config.protocolVersion);
-        request.set_process_id(static_cast<std::int64_t>(getpid()));
-        auto* descriptor = request.mutable_plugin_descriptor();
-        descriptor->set_plugin_id(info.plugin.key.id);
-        descriptor->set_type(dcp::v1::PLUGIN_TYPE_HOST);
-        descriptor->set_contract_digest(info.contractDigest);
-        for (const auto& capability : info.capabilities) {
-            descriptor->mutable_host()->add_capabilities(capability);
-        }
-
         RegistrationSessionOptions sessionOptions;
-        sessionOptions.registrationRequest.CopyFrom(request);
         sessionOptions.workerEndpoint = config.workerEndpoint;
         sessionOptions.plugin = info.plugin;
+        sessionOptions.instanceId = info.sessionId;
         sessionOptions.pluginEndpoint = config.advertiseEndpoint;
         sessionOptions.heartbeatInterval = config.heartbeatInterval;
         registrationSession = std::make_unique<RegistrationSession>(std::move(sessionOptions));

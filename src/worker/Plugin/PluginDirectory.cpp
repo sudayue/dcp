@@ -1,6 +1,6 @@
 /**
  * @file PluginDirectory.cpp
- * @brief Worker Plugin 唯一状态权威实现
+ * @brief Worker Plugin 唯一状态权威实现（C09.1-04 identity-only）
  */
 
 #include "PluginDirectory.h"
@@ -8,10 +8,7 @@
 #include <algorithm>
 #include <utility>
 
-#include <nlohmann/json.hpp>
-
 #include "Log/Log.h"
-#include "Protocol/ProtocolValidation.h"
 
 namespace dcp {
 
@@ -31,21 +28,8 @@ std::optional<std::string> ValidateCommand(const worker::RegisterPluginCommand& 
     if (command.rpcEndpoint.empty()) {
         return "rpc_endpoint 为空";
     }
-    if (!IsValidPluginKey(command.descriptor.identity.key)) {
-        return "PluginKey 非法";
-    }
-    if (command.descriptor.identity.key.type == worker::PluginKind::kHost) {
-        if (!command.descriptor.modelInfoJson.empty()) {
-            return "Host 插件不能携带模型描述";
-        }
-        return std::nullopt;
-    }
-    if (command.descriptor.modelInfoJson.empty()) {
-        return std::nullopt;
-    }
-    const nlohmann::json modelInfo = nlohmann::json::parse(command.descriptor.modelInfoJson, nullptr, false);
-    if (modelInfo.is_discarded() || !modelInfo.is_object()) {
-        return "模型描述必须是 JSON object";
+    if (!IsValidPluginKey(command.identity.key) || command.identity.name.empty()) {
+        return "PluginKey 或名称非法";
     }
     return std::nullopt;
 }
@@ -69,9 +53,9 @@ PluginDirectory::PluginDirectory(PluginDirectoryOptions options) : m_options(std
     }
 }
 
-std::string PluginDirectory::BuildRouteKey(const worker::PluginDescriptor& descriptor)
+std::string PluginDirectory::BuildRouteKey(const worker::PluginInfo& identity)
 {
-    return MakeRouteKey(descriptor.identity.key);
+    return MakeRouteKey(identity.key);
 }
 
 worker::TimePoint PluginDirectory::Now() const
@@ -86,7 +70,7 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
         return {RegisterStatus::kInvalid, *validationError, {}};
     }
 
-    const std::string routeKey = BuildRouteKey(command.descriptor);
+    const std::string routeKey = BuildRouteKey(command.identity);
 
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = Now();
@@ -97,9 +81,9 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
             return {RegisterStatus::kConflict, "session_id 已被其他插件实例使用", existingIterator->second};
         }
         const worker::PluginInstance beforeMerge = existingIterator->second;
-        const std::string oldRouteKey = BuildRouteKey(beforeMerge.descriptor);
+        const std::string oldRouteKey = BuildRouteKey(beforeMerge.identity);
         MergeCommandLocked(existingIterator->second, command);
-        const std::string newRouteKey = BuildRouteKey(existingIterator->second.descriptor);
+        const std::string newRouteKey = BuildRouteKey(existingIterator->second.identity);
         if (oldRouteKey != newRouteKey) {
             auto& oldInstances = m_routeToInstances[oldRouteKey];
             oldInstances.erase(std::remove(oldInstances.begin(), oldInstances.end(), command.sessionId),
@@ -110,31 +94,26 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
             }
             m_routeToInstances[newRouteKey].push_back(command.sessionId);
         }
-        m_endpointOwners[command.rpcEndpoint] = existingIterator->second.descriptor.identity.key;
+        m_endpointOwners[command.rpcEndpoint] = existingIterator->second.identity.key;
         existingIterator->second.heartbeatDeadline = now + m_options.heartbeatTimeout;
         const auto& merged = existingIterator->second;
-        const bool enriched =
-            oldRouteKey != newRouteKey || beforeMerge.descriptor.identity.name != merged.descriptor.identity.name ||
-            beforeMerge.descriptor.contractDigest != merged.descriptor.contractDigest ||
-            beforeMerge.descriptor.modelInfoJson != merged.descriptor.modelInfoJson ||
-            beforeMerge.descriptor.capabilities != merged.descriptor.capabilities ||
-            beforeMerge.processId != merged.processId || beforeMerge.protocolVersion != merged.protocolVersion;
+        const bool enriched = oldRouteKey != newRouteKey || beforeMerge.identity.name != merged.identity.name;
         return {enriched ? RegisterStatus::kRegistered : RegisterStatus::kIdempotent,
                 enriched ? "注册信息已补全" : "幂等重复注册", merged};
     }
 
     auto ownerIterator = m_endpointOwners.find(command.rpcEndpoint);
     if (ownerIterator != m_endpointOwners.end() &&
-        !IsMigrationCompatibleKey(ownerIterator->second, command.descriptor.identity.key)) {
+        !IsMigrationCompatibleKey(ownerIterator->second, command.identity.key)) {
         return {RegisterStatus::kConflict, "rpc_endpoint 已由其他 PluginKey 占用", {}};
     }
     if (ownerIterator != m_endpointOwners.end() && ownerIterator->second.subtype.empty() &&
-        !command.descriptor.identity.key.subtype.empty()) {
-        ownerIterator->second = command.descriptor.identity.key;
+        !command.identity.key.subtype.empty()) {
+        ownerIterator->second = command.identity.key;
     }
 
-    if (HasDescriptorConflict(command.descriptor)) {
-        return {RegisterStatus::kConflict, "同一 PluginKey 的静态身份或合约不一致", {}};
+    if (HasIdentityConflict(command.identity)) {
+        return {RegisterStatus::kConflict, "同一 PluginKey 的静态身份不一致", {}};
     }
 
     std::optional<worker::PluginRemoved> replaced;
@@ -148,44 +127,16 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
     }
 
     worker::PluginInstance instance;
-    instance.descriptor = command.descriptor;
+    instance.identity = command.identity;
     instance.sessionId = command.sessionId;
     instance.rpcEndpoint = command.rpcEndpoint;
-    instance.processId = command.processId;
-    instance.protocolVersion = command.protocolVersion;
     instance.heartbeatDeadline = now + m_options.heartbeatTimeout;
 
-    m_endpointOwners.emplace(instance.rpcEndpoint, instance.descriptor.identity.key);
+    m_endpointOwners.emplace(instance.rpcEndpoint, instance.identity.key);
     AddInstanceLocked(instance);
     INFOLOG("Plugin 实例已注册: route_key=%s session_id=%s endpoint=%s", routeKey.c_str(), instance.sessionId.c_str(),
             instance.rpcEndpoint.c_str());
     return {RegisterStatus::kRegistered, "注册成功", std::move(instance), std::move(replaced)};
-}
-
-RegisterResult PluginDirectory::EnrichLegacyMetadata(const worker::RegisterPluginCommand& command)
-{
-    const std::optional<std::string> validationError = ValidateCommand(command);
-    if (validationError.has_value()) {
-        return {RegisterStatus::kInvalid, *validationError, {}};
-    }
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto existing = m_instances.find(command.sessionId);
-    if (existing == m_instances.end() || existing->second.rpcEndpoint != command.rpcEndpoint) {
-        return {RegisterStatus::kInvalid, "legacy metadata 只能补全已验证的 v2 runtime", {}};
-    }
-    if (!IsSameCommand(existing->second, command)) {
-        return {RegisterStatus::kConflict, "legacy metadata 与已验证 runtime 不一致", existing->second};
-    }
-    const worker::PluginInstance before = existing->second;
-    // C09.1-02：feeder 只能补 legacy metadata；不得修改 identity/session/heartbeatDeadline
-    MergeLegacyMetadataLocked(existing->second, command);
-    const bool enriched = before.descriptor.contractDigest != existing->second.descriptor.contractDigest ||
-                          before.descriptor.modelInfoJson != existing->second.descriptor.modelInfoJson ||
-                          before.descriptor.capabilities != existing->second.descriptor.capabilities ||
-                          before.processId != existing->second.processId ||
-                          before.protocolVersion != existing->second.protocolVersion;
-    return {enriched ? RegisterStatus::kRegistered : RegisterStatus::kIdempotent,
-            enriched ? "legacy metadata 已补全" : "legacy metadata 幂等", existing->second};
 }
 
 bool PluginDirectory::Touch(const worker::RuntimeToken& expected)
@@ -335,7 +286,7 @@ std::vector<worker::PluginRemoved> PluginDirectory::Expire(worker::TimePoint now
 
 void PluginDirectory::AddInstanceLocked(const worker::PluginInstance& instance)
 {
-    const std::string routeKey = BuildRouteKey(instance.descriptor);
+    const std::string routeKey = BuildRouteKey(instance.identity);
     m_instances.emplace(instance.sessionId, instance);
     m_endpointToInstance[instance.rpcEndpoint] = instance.sessionId;
     m_routeToInstances[routeKey].push_back(instance.sessionId);
@@ -348,7 +299,7 @@ void PluginDirectory::RemoveInstanceLocked(const std::string& sessionId)
         return;
     }
     const auto& instance = instanceIterator->second;
-    const std::string routeKey = BuildRouteKey(instance.descriptor);
+    const std::string routeKey = BuildRouteKey(instance.identity);
 
     const auto endpointIterator = m_endpointToInstance.find(instance.rpcEndpoint);
     if (endpointIterator != m_endpointToInstance.end() && endpointIterator->second == sessionId) {
@@ -373,26 +324,17 @@ bool PluginDirectory::MatchesToken(const worker::PluginInstance& instance, const
     return instance.sessionId == token.sessionId && instance.rpcEndpoint == token.rpcEndpoint;
 }
 
-bool PluginDirectory::HasDescriptorConflict(const worker::PluginDescriptor& descriptor) const
+bool PluginDirectory::HasIdentityConflict(const worker::PluginInfo& identity) const
 {
     const auto now = Now();
     for (const auto& [sessionId, instance] : m_instances) {
         (void)sessionId;
-        if (instance.heartbeatDeadline <= now || instance.descriptor.identity.key != descriptor.identity.key) {
+        if (instance.heartbeatDeadline <= now || instance.identity.key != identity.key) {
             continue;
         }
-        const auto& existingDescriptor = instance.descriptor;
-        const bool namesConflict = !existingDescriptor.identity.name.empty() && !descriptor.identity.name.empty() &&
-                                   existingDescriptor.identity.name != descriptor.identity.name;
-        const bool contractsConflict = !existingDescriptor.contractDigest.empty() &&
-                                       !descriptor.contractDigest.empty() &&
-                                       existingDescriptor.contractDigest != descriptor.contractDigest;
-        const bool modelInfoConflict = !existingDescriptor.modelInfoJson.empty() && !descriptor.modelInfoJson.empty() &&
-                                       existingDescriptor.modelInfoJson != descriptor.modelInfoJson;
-        const bool capabilitiesConflict = !existingDescriptor.capabilities.empty() &&
-                                          !descriptor.capabilities.empty() &&
-                                          existingDescriptor.capabilities != descriptor.capabilities;
-        return namesConflict || contractsConflict || modelInfoConflict || capabilitiesConflict;
+        if (!instance.identity.name.empty() && !identity.name.empty() && instance.identity.name != identity.name) {
+            return true;
+        }
     }
     return false;
 }
@@ -400,68 +342,20 @@ bool PluginDirectory::HasDescriptorConflict(const worker::PluginDescriptor& desc
 bool PluginDirectory::IsSameCommand(const worker::PluginInstance& instance,
                                     const worker::RegisterPluginCommand& command) const
 {
-    const auto& current = instance.descriptor;
-    const auto& incoming = command.descriptor;
-    const bool namesCompatible = current.identity.name.empty() || incoming.identity.name.empty() ||
-                                 current.identity.name == incoming.identity.name;
-    const bool contractsCompatible = current.contractDigest.empty() || incoming.contractDigest.empty() ||
-                                     current.contractDigest == incoming.contractDigest;
-    const bool modelInfoCompatible = current.modelInfoJson.empty() || incoming.modelInfoJson.empty() ||
-                                     current.modelInfoJson == incoming.modelInfoJson;
-    const bool capabilitiesCompatible =
-        current.capabilities.empty() || incoming.capabilities.empty() || current.capabilities == incoming.capabilities;
-    const bool processCompatible =
-        instance.processId == 0 || command.processId == 0 || instance.processId == command.processId;
-    const bool protocolCompatible = instance.protocolVersion == 0 || command.protocolVersion == 0 ||
-                                    instance.protocolVersion == command.protocolVersion;
-    return instance.rpcEndpoint == command.rpcEndpoint &&
-           IsMigrationCompatibleKey(current.identity.key, incoming.identity.key) && namesCompatible &&
-           contractsCompatible && modelInfoCompatible && capabilitiesCompatible && processCompatible &&
-           protocolCompatible;
-}
-
-void PluginDirectory::MergeLegacyMetadataLocked(worker::PluginInstance& instance,
-                                                const worker::RegisterPluginCommand& command)
-{
-    if (instance.descriptor.contractDigest.empty()) {
-        instance.descriptor.contractDigest = command.descriptor.contractDigest;
-    }
-    if (instance.descriptor.modelInfoJson.empty()) {
-        instance.descriptor.modelInfoJson = command.descriptor.modelInfoJson;
-    }
-    if (instance.descriptor.capabilities.empty()) {
-        instance.descriptor.capabilities = command.descriptor.capabilities;
-    }
-    if (instance.processId == 0) {
-        instance.processId = command.processId;
-    }
-    if (instance.protocolVersion == 0) {
-        instance.protocolVersion = command.protocolVersion;
-    }
+    const auto& current = instance.identity;
+    const auto& incoming = command.identity;
+    const bool namesCompatible = current.name.empty() || incoming.name.empty() || current.name == incoming.name;
+    return instance.rpcEndpoint == command.rpcEndpoint && IsMigrationCompatibleKey(current.key, incoming.key) &&
+           namesCompatible;
 }
 
 void PluginDirectory::MergeCommandLocked(worker::PluginInstance& instance, const worker::RegisterPluginCommand& command)
 {
-    if (instance.descriptor.identity.key.subtype.empty()) {
-        instance.descriptor.identity.key.subtype = command.descriptor.identity.key.subtype;
+    if (instance.identity.key.subtype.empty()) {
+        instance.identity.key.subtype = command.identity.key.subtype;
     }
-    if (instance.descriptor.identity.name.empty()) {
-        instance.descriptor.identity.name = command.descriptor.identity.name;
-    }
-    if (instance.descriptor.contractDigest.empty()) {
-        instance.descriptor.contractDigest = command.descriptor.contractDigest;
-    }
-    if (instance.descriptor.modelInfoJson.empty()) {
-        instance.descriptor.modelInfoJson = command.descriptor.modelInfoJson;
-    }
-    if (instance.descriptor.capabilities.empty()) {
-        instance.descriptor.capabilities = command.descriptor.capabilities;
-    }
-    if (instance.processId == 0) {
-        instance.processId = command.processId;
-    }
-    if (instance.protocolVersion == 0) {
-        instance.protocolVersion = command.protocolVersion;
+    if (instance.identity.name.empty()) {
+        instance.identity.name = command.identity.name;
     }
 }
 

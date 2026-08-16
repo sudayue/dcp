@@ -44,7 +44,6 @@
 #include "Plugin/PluginDirectory.h"
 #include "Plugin/PluginClient.h"
 #include "Plugin/PluginService.h"
-#include "Plugin/PluginRegistrationRpc.h"
 #include "Plugin/PluginRegistrationV2Rpc.h"
 #include "Master/MasterSession.h"
 #include "Task/TaskService.h"
@@ -225,7 +224,6 @@ private:
     PluginDirectory m_pluginDirectory;                             ///< Plugin 实例状态权威
     PluginClient m_pluginClient;                                   ///< Plugin RPC 客户端
     PluginService m_pluginService;                                 ///< Plugin 统一业务入口
-    std::unique_ptr<PluginRegistrationRpc> m_registrationRpc;      ///< Plugin 注册 RPC 适配器
     std::unique_ptr<PluginRegistrationV2Rpc> m_registrationV2Rpc;  ///< Plugin v2 注册 RPC 适配器
     std::unique_ptr<TaskService> m_taskService;                    ///< Task 统一业务服务（拥有）
     std::unique_ptr<MasterSession> m_masterSession;                ///< Worker 到 Master 的统一控制面会话（拥有）

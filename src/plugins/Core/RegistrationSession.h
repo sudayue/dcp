@@ -1,6 +1,6 @@
 /**
  * @file RegistrationSession.h
- * @brief Plugin 主动注册与心跳会话
+ * @brief Plugin 主动注册与心跳会话（C09.1-04 v2-only）
  */
 
 #ifndef DCP_PLUGINS_CORE_REGISTRATION_SESSION_H
@@ -12,20 +12,15 @@
 #include <string>
 #include <thread>
 
-namespace brpc {
-class Channel;
-}
-
 #include "common/Plugin/PluginIdentity.h"
-#include "plugin_registration.pb.h"
 
 namespace dcp {
 
 struct RegistrationSessionOptions
 {
     std::string workerEndpoint;
-    dcp::worker::v1::RegisterPluginRequest registrationRequest;
     PluginInfo plugin;
+    std::string instanceId;
     std::string pluginEndpoint;
     std::chrono::milliseconds heartbeatInterval{10000};
     std::chrono::milliseconds initialRetryBackoff{1000};
@@ -33,7 +28,7 @@ struct RegistrationSessionOptions
 
 /**
  * @class RegistrationSession
- * @brief 使用 endpoint + instance_id 发送心跳，Worker 重启后自动重新注册
+ * @brief 使用 endpoint + session_id 发送 v2 注册与心跳，Worker 重启后自动重新注册
  */
 class RegistrationSession
 {
@@ -50,9 +45,7 @@ public:
 
 private:
     void Run();
-    bool RegisterOnce();
     bool RegisterV2Once();
-    void TryLegacyMetadataFeed(brpc::Channel& channel);
     bool HeartbeatV2Once();
     bool WaitFor(std::chrono::milliseconds duration);
     void MarkRegistrationInvalid();

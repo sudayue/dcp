@@ -18,7 +18,6 @@
 #include <brpc/server.h>
 
 #include "master_control_v2.pb.h"
-#include "worker_control.pb.h"
 #include "worker_execution_v2.pb.h"
 
 namespace dcp {
@@ -73,22 +72,7 @@ public:
             return false;
         }
 
-        dcp::v1::MasterWorkerControlService_Stub legacyStub(&channel);
-        dcp::v1::ReportWorkerSnapshotRequest snapshotRequest;
-        snapshotRequest.set_endpoint(Endpoint());
-        snapshotRequest.set_worker_instance_id(m_workerSessionId);
-        snapshotRequest.set_revision(1);
-        auto* plugin = snapshotRequest.add_plugins();
-        plugin->set_instance_id("test-instance");
-        auto* descriptor = plugin->mutable_plugin_descriptor();
-        descriptor->set_plugin_id(pluginId);
-        descriptor->set_type(dcp::v1::PLUGIN_TYPE_MODEL);
-        descriptor->mutable_model()->set_algorithm("test");
-        descriptor->mutable_model()->set_model_info_json("{}");
-        dcp::v1::ReportWorkerSnapshotResponse snapshotResponse;
-        brpc::Controller snapshotController;
-        legacyStub.ReportWorkerSnapshot(&snapshotController, &snapshotRequest, &snapshotResponse, nullptr);
-        return !snapshotController.Failed() && snapshotResponse.status().code() == dcp::v1::OPERATION_CODE_OK;
+        return !registerController.Failed() && registerResponse.success();
     }
 
     void Stop()

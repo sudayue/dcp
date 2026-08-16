@@ -55,12 +55,6 @@ dcp_add_gtest(dcp_worker_plugin_service_test
     LIBS dcp::brpc dcp_worker_core
 )
 
-dcp_add_gtest(dcp_worker_plugin_registration_rpc_test
-    SOURCES unit/PluginRegistrationRpcTest.cpp
-    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp::brpc dcp_worker_core
-)
-
 dcp_add_gtest(dcp_worker_app_lifecycle_test
     SOURCES unit/WorkerAppLifecycleTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
@@ -82,6 +76,5 @@ message(STATUS "  - dcp_worker_plugin_directory_test (unit)")
 message(STATUS "  - dcp_worker_plugin_registration_v2_rpc_test (unit)")
 message(STATUS "  - dcp_worker_plugin_client_test (unit)")
 message(STATUS "  - dcp_worker_plugin_service_test (unit)")
-message(STATUS "  - dcp_worker_plugin_registration_rpc_test (unit)")
 message(STATUS "  - dcp_worker_app_lifecycle_test (unit)")
 message(STATUS "  - dcp_worker_plugin_types_test (unit)")

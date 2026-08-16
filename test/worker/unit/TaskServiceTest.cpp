@@ -109,7 +109,7 @@ protected:
     {
         ASSERT_TRUE(m_runtime.Start());
         worker::RegisterPluginCommand command;
-        command.descriptor.identity = {{PluginType::kModel, "acoustic", 12}, "Bellhop 声场模型"};
+        command.identity = {{PluginType::kModel, "acoustic", 12}, "Bellhop 声场模型"};
         command.sessionId = "plugin-instance";
         command.rpcEndpoint = m_runtime.Endpoint();
         ASSERT_TRUE(m_directory.ReplaceVerified(command).IsSuccess());

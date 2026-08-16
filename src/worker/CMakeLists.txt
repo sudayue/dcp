@@ -16,7 +16,6 @@ add_library(dcp_worker_core STATIC
     Plugin/PluginDirectory.cpp
     Plugin/PluginClient.cpp
     Plugin/PluginService.cpp
-    Plugin/PluginRegistrationRpc.cpp
     Plugin/PluginRegistrationV2Rpc.cpp
 )
 

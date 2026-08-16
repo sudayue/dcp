@@ -49,7 +49,6 @@ public:
 
     bool Start();
     void Stop();
-    RegisterResult EnrichLegacyMetadata(const worker::RegisterPluginCommand& command);
     RegisterResult ReplaceVerified(const worker::RegisterPluginCommand& command);
     bool Touch(const worker::RuntimeToken& token);
     PluginCalculationResult Calculate(const worker::PluginTarget& target, std::string_view payloadJson);

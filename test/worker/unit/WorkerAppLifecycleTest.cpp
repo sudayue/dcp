@@ -33,7 +33,7 @@ std::string FreeWorkerEndpoint()
     return endpoint;
 }
 
-class FakeMasterControl final : public dcp::master::v2::MasterControlService, public dcp::v1::MasterWorkerControlService
+class FakeMasterControl final : public dcp::master::v2::MasterControlService
 {
 public:
     void RegisterWorker(google::protobuf::RpcController*, const dcp::master::v2::RegisterWorkerRequest* request,
@@ -66,16 +66,6 @@ public:
         response->set_success(true);
     }
 
-    void ReportWorkerSnapshot(google::protobuf::RpcController*, const dcp::v1::ReportWorkerSnapshotRequest* request,
-                              dcp::v1::ReportWorkerSnapshotResponse* response, google::protobuf::Closure* done) override
-    {
-        brpc::ClosureGuard doneGuard(done);
-        m_snapshotCount.fetch_add(1, std::memory_order_relaxed);
-        response->mutable_status()->set_code(dcp::v1::OPERATION_CODE_OK);
-        response->set_master_epoch("master-test");
-        response->set_accepted_revision(request->revision());
-    }
-
     void WaitForRegister()
     {
         std::unique_lock<std::mutex> lock(m_mutex);
@@ -99,7 +89,6 @@ public:
 
     std::atomic<bool> m_acceptRegister{true};
     std::atomic<int> m_registerCount{0};
-    std::atomic<int> m_snapshotCount{0};
     bool m_blockRegister = false;
 
 private:
@@ -119,7 +108,6 @@ protected:
         options.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
         ASSERT_EQ(0,
                   m_masterServer.AddService(static_cast<dcp::master::v2::MasterControlService*>(&m_master), options));
-        ASSERT_EQ(0, m_masterServer.AddService(static_cast<dcp::v1::MasterWorkerControlService*>(&m_master), options));
         ASSERT_EQ(0, m_masterServer.Start("127.0.0.1:0", nullptr));
     }
 
@@ -135,7 +123,7 @@ protected:
         WorkerApp::Options options;
         options.masterControlAddress = "127.0.0.1:" + std::to_string(m_masterServer.listen_address().port);
         options.workerEndpoint = endpoint.empty() ? FreeWorkerEndpoint() : endpoint;
-        options.masterSession.snapshotInterval = std::chrono::milliseconds(20);
+        options.masterSession.heartbeatInterval = std::chrono::milliseconds(20);
         options.masterSession.rpcTimeoutMs = 200;
         return options;
     }

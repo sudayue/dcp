@@ -48,7 +48,6 @@ add_library(dcp_master_core STATIC
     Worker/WorkerTypes.cpp
     Worker/WorkerClient.cpp
     Worker/WorkerProbeClient.cpp
-    Worker/WorkerReportRpc.cpp
     Worker/MasterControlV2Rpc.cpp
 )
 
