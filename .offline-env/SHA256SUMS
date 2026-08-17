@@ -1,10 +1,13 @@
 4ee9ecf086fcb6f7e0050f693730012b9905ed24722b4884e91b433b58da3304  ./.gitignore
-7621c5ef43eba8e7f5e92dc654a7e2ac5fa7889a52d41951078dfdcced0a5e29  ./README.md
+d4c4f1027d3314aaac42de12a378c240a4a0f0a586d80f714b16cb6d1d60a818  ./README.md
 f5f63a279d1e35e56e40c9f89a121c1e558176edb39f69af1bdef3647975c12e  ./bin/conan
 ff91e37e64c00dd60ae1353a78f9417fca16f0b5002dfbfbc150ca267a4ba205  ./bootstrap.sh
 e64c1380c6fc104c08f009ba92333389969d3743c52ccd1183b2d9feb530093c  ./cache/recipes/brpc/1.17.0/conandata.yml
 bd2069cdbd28d84fe23e0e81dab3a8adbe4bc1e774162570b1198278efdf1846  ./cache/recipes/brpc/1.17.0/conanfile.py
 a98ea41798f1a0d8980b7ccbf9cf27657caacb619db7e4bdfd3ecfcc3328ed77  ./cache/recipes/brpc/1.17.0/conanmanifest.txt
+73d04483d774633fc752d1aaadfdae379197cfa366953e7186467419af653cb7  ./cache/recipes/cpp-httplib/0.47.0/conandata.yml
+9e6221e4636f403f8ca1d9b3b3a21338309d03279c93c1a933853fded6c064e8  ./cache/recipes/cpp-httplib/0.47.0/conanfile.py
+81e22909eed298d9152e121811ec90d20336ff4cc106296d98a1efab4de530ab  ./cache/recipes/cpp-httplib/0.47.0/conanmanifest.txt
 e931025e83b1aa09d27844f0b1da6fdc50e0ce013e2ab7489e7994917ceb1688  ./cache/recipes/fmt/10.2.1/conandata.yml
 a88c783c72d506e0c6b15c8a421caa7ca8ba38d19408ffc2005874f4cd403788  ./cache/recipes/fmt/10.2.1/conanfile.py
 288c3b8b244f7fcfab1aa3ad7645b07a71ceb744ca4fa61581694a8751098293  ./cache/recipes/fmt/10.2.1/conanmanifest.txt
@@ -46,6 +49,7 @@ ec189c42cb0fd0c04be99794bf5901c756c08e0bffb8a58d0317a1127ccd0493  ./cache/recipe
 daffb9d51c1a9dad0de08be84c87a5fe85bf2aa52047d8cbaeae4ed002f1d048  ./cache/recipes/zlib/1.3.2/conanmanifest.txt
 71c766b5213b1b313cffd7c6ab6920e691f9729f26555eaf49a249596d49869b  ./cache/recipes/zlib/1.3.2/patches/01-keep-previous-filenames.patch
 85407335a289c3f4304b9e2778ea606afefa16ecd119591d2b45140431aa97e7  ./cache/sources/brpc-1.17.0.tgz
+b55818fe0c751bcab10043609b36b52650f8a4164458fa417848b6e5e3da7791  ./cache/sources/cpp-httplib-0.47.0.tgz
 e03b7e44524150d22e5f6d826ac168d1053d8fc9b738ac6fa472afef583f8b19  ./cache/sources/fmt-10.2.1.tgz
 d0b17553ce32d45997efe0ee010bbe7cd5a15bd752454a2c8786674d3ed3b8ad  ./cache/sources/gflags-2.2.2.tgz
 15740ea96099dca7cd3a785308e92e84393cd1eebf5713cb1ba67bb9f2b3b424  ./cache/sources/gtest-1.14.0.tgz
@@ -88,4 +92,5 @@ c458b6d084f9b935061bc36216e8a69a7e293a2f1e68bf956dcd9e6cbcd143f5  ./conan/python
 9fb4c81ebbb1ce9531cce37674bbc6f1360472bc18ca9a553ede278ef7276897  ./conan/python-deps/urllib3-2.7.0-py3-none-any.whl
 747fa735a00c8c20ee814d4625b0d396feded62edb314a12bcca9bf71596c347  ./profiles/linux-gcc
 8701d3c664fc07142ad236e8a583335cbfc78dc62b456da4b59a728456091a40  ./profiles/linux-gcc-release
-cfa18d8517470d2d65e81ea3283563d155e3e1e5ad96688a72ee9179f2d49869  ./verify.sh
+bce27d07b83abd96f8b7b53df6c437f53447cd14beb7bc51c2e3ead37468c527  ./verify-closure.sh
+6716b20ca498ca6cb9da69eb46d5024b390274b740c61c3577a2369ec27f0f5f  ./verify.sh

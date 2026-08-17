@@ -92,6 +92,11 @@ if(DCP_PYTHON3_EXECUTABLE)
         MODULE scripts LAYER integration TIMEOUT 30
     )
     dcp_add_script_test(
+        NAME dcp_scripts_offline_verify_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_offline_verify.py
+        MODULE scripts LAYER unit TIMEOUT 60
+    )
+    dcp_add_script_test(
         NAME dcp_scripts_start_stop_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_start_stop.py
         MODULE scripts LAYER integration TIMEOUT 30

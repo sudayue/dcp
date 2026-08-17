@@ -23,10 +23,45 @@ if ! find "${ENV_DIR}/conan" -maxdepth 1 -type f -name 'conan-2.29.1-*.whl' | gr
 fi
 
 mapfile -t SOURCE_ARCHIVES < <(find "${ENV_DIR}/cache/sources" -maxdepth 1 -type f -name '*.tgz' | sort)
-if [[ ${#SOURCE_ARCHIVES[@]} -ne 14 ]]; then
-    echo "错误: 预期 14 个 Conan source cache，实际 ${#SOURCE_ARCHIVES[@]} 个。" >&2
+if [[ ${#SOURCE_ARCHIVES[@]} -eq 0 ]]; then
+    echo "错误: 未找到任何 Conan source cache 归档。" >&2
     exit 1
 fi
+
+# 静态入口检查：根 conanfile.py 的 requires + test_requires 是 direct dependency 权威清单。
+# 不做固定数量判断，逐个确认 recipe（归档内）、source 归档、SHA256SUMS 覆盖均存在。
+mapfile -t DIRECT_DEPENDENCIES < <(python3 - "${ROOT_DIR}/conanfile.py" <<'PY'
+import re
+import sys
+
+content = open(sys.argv[1], encoding="utf-8").read()
+for block in re.finditer(r'^\s*(?:test_)?requires\s*=\s*\((.*?)\)', content, re.S | re.M):
+    for match in re.finditer(r'"([A-Za-z0-9_.\-]+)/([A-Za-z0-9_.\-]+)"', block.group(1)):
+        print(f"{match.group(1)}/{match.group(2)}")
+PY
+)
+if [[ ${#DIRECT_DEPENDENCIES[@]} -eq 0 ]]; then
+    echo "错误: 未能从 conanfile.py 解析 requires/test_requires。" >&2
+    exit 1
+fi
+
+for dependency in "${DIRECT_DEPENDENCIES[@]}"; do
+    depName="${dependency%%/*}"
+    depVersion="${dependency#*/}"
+    depArchive="${ENV_DIR}/cache/sources/${depName}-${depVersion}.tgz"
+    if [[ ! -f "${depArchive}" ]]; then
+        echo "错误: conanfile.py 声明的 direct dependency ${dependency} 缺少 source 归档 cache/sources/${depName}-${depVersion}.tgz。" >&2
+        exit 1
+    fi
+    if ! grep -qF "cache/sources/${depName}-${depVersion}.tgz" "${ENV_DIR}/SHA256SUMS"; then
+        echo "错误: ${dependency} 的 source 归档未被 SHA256SUMS 覆盖。" >&2
+        exit 1
+    fi
+    if ! tar -tzf "${depArchive}" | grep -E '(^|/)e/conanfile\.py$' >/dev/null; then
+        echo "错误: ${dependency} 的 source 归档缺少 recipe（conanfile.py）。" >&2
+        exit 1
+    fi
+done
 
 for sourceArchive in "${SOURCE_ARCHIVES[@]}"; do
     ARCHIVE_MEMBERS="$(tar -tzf "${sourceArchive}")"

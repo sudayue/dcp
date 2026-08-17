@@ -43,7 +43,7 @@
 #include "App/MasterApp.h"
 #include "PortUtils.h"
 #include "RouteWorkerTestServer.h"
-#include "worker_control.pb.h"
+#include "master_control_v2.pb.h"
 #include "worker_execution_v2.pb.h"
 
 namespace fs = std::filesystem;

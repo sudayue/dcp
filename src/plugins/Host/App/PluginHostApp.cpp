@@ -19,7 +19,6 @@
 
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
-#include "plugin_registration.pb.h"
 #include "plugins/Core/PluginRuntime.h"
 #include "plugins/Core/PluginRuntimeV2Adapter.h"
 #include "plugins/Core/RegistrationSession.h"
