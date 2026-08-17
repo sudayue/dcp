@@ -53,10 +53,10 @@ TEST(WorkerTypes, WorkerDispatchTargetFields)
 {
     WorkerDispatchTarget target;
     target.endpoint = "10.0.0.1:9000";
-    target.workerSessionId = "inst-abc";
+    target.workerInstanceId = "inst-abc";
 
     EXPECT_EQ(target.endpoint, "10.0.0.1:9000");
-    EXPECT_EQ(target.workerSessionId, "inst-abc");
+    EXPECT_EQ(target.workerInstanceId, "inst-abc");
 }
 
 TEST(JobTypes, JobRecordDefaultState)

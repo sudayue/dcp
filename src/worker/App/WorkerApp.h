@@ -19,7 +19,7 @@
  * 1. 构造：初始化配置并创建本地 Plugin/Task 组件
  * 2. Start()：启动固定 RPC endpoint，构造 MasterSession 并向 Master 注册
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
- * 4. Stop()：停止入口和生产者、join 上报组件、注销 Worker
+ * 4. Stop()：停止入口和生产者，并 join 控制面上报组件
  *
  * @see dcp::PluginService
  * @see dcp::MasterSession
@@ -143,7 +143,7 @@ public:
     /**
      * @brief 析构函数
      *
-     * 兜底调用 Stop()，确保异常退出时也能向 Master 注销 Worker。
+     * 兜底调用 Stop()，确保异常退出时也能完整释放 Worker 资源。
      * Stop() 本身幂等，显式调用后析构函数再调为安全空操作。
      */
     ~WorkerApp();
@@ -158,8 +158,8 @@ public:
      * 4. 构造 MasterSession 并向 Master 注册 Worker
      * 5. 启动上报 bthread、健康探测与任务监控，最后开放 Task RPC
      *
-     * Plugin/Task 的事件与快照通知回调在服务构造期固定接线，转发目标为
-     * MasterSession 原子指针；会话构造前的通知被安全丢弃（首份快照自动补齐）。
+     * Plugin 集合变化回调在服务构造期固定接线，转发目标为 MasterSession 原子指针；
+     * 会话构造前的通知被安全丢弃，注册成功后会完整上报当前 Plugin 集合。
      *
      * @return true 启动成功或已在运行，false 启动失败、已停止或与停止并发
      */
@@ -178,7 +178,7 @@ public:
     /**
      * @brief 停止 Worker 并释放资源
      *
-     * 按顺序停止 RPC Server、任务/健康状态生产者、事件与快照上报器，最后向 Master 注销 Worker。
+     * 按顺序停止 RPC Server、任务/健康状态生产者和 MasterSession 上报线程。
      *
      * @note 可重复调用（幂等操作）
      * @see RunUntilAskedToQuit()
@@ -215,7 +215,7 @@ private:
     bool m_stopRequested = false;
     std::string m_masterControlAddress;                     ///< Master 地址
     std::string m_workerEndpoint;                           ///< Worker endpoint
-    std::string m_workerSessionId;                          ///< Worker 实例 ID（构造时生成，终生不变）
+    std::string m_workerInstanceId;                          ///< Worker 实例 ID（构造时生成，终生不变）
     int m_maxConcurrency = kDefaultWorkerMaxConcurrency;    ///< 最大并发作业数
     std::vector<std::string> m_allowedPluginEndpointHosts;  ///< 允许反连的插件主机
     MasterSessionOptions m_masterSessionOptions;

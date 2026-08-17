@@ -14,7 +14,7 @@ Standalone 在同一进程内组合正式 `MasterApp` 与 `WorkerApp`，仍通�
 | 进程 | 说明 |
 |---|---|
 | `dcp_master` | HTTP、Job 投影、Worker 路由与运行态投影 |
-| `dcp_worker` | Plugin 注册/租约、任务执行、快照和事件上报 |
+| `dcp_worker` | Plugin 注册/心跳、同步任务执行和完整 Plugin 集合上报 |
 | `dcp_model_host` | ZIP 模型宿主，使用纯 C ABI |
 | `dcp_plugin_host` | `IPlugin` 动态库宿主 |
 | `dcp_standalone` | 单进程组合正式 Master 与 Worker |
@@ -99,7 +99,7 @@ ModelHost/PluginHost 由实例 YAML 指定包、监听、发布地址、Worker �
 /opt/dcp/bin/dcpctl start plugin model bellhop
 ```
 
-部署目录、Schema v4、manual/systemd 和升级规则见 [部署合同](scripts/deploy/README.md)。
+部署目录、Schema v5、manual/systemd 和升级规则见 [部署合同](scripts/deploy/README.md)。
 
 ## 目录
 

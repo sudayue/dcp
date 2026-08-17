@@ -22,15 +22,15 @@
 
 namespace dcp {
 
-/** @brief 由 endpoint 和不可复用 sessionId 共同标识的 Worker 会话 */
+/** @brief 由 endpoint 和不可复用 instanceId 共同标识的 Worker 会话 */
 struct WorkerSession
 {
     std::string endpoint;
-    std::string sessionId;
+    std::string instanceId;
 
     bool operator==(const WorkerSession& other) const
     {
-        return endpoint == other.endpoint && sessionId == other.sessionId;
+        return endpoint == other.endpoint && instanceId == other.instanceId;
     }
 
     bool operator!=(const WorkerSession& other) const { return !(*this == other); }
@@ -42,8 +42,8 @@ struct WorkerSessionHash
     std::size_t operator()(const WorkerSession& session) const noexcept
     {
         const auto endpointHash = std::hash<std::string>{}(session.endpoint);
-        const auto sessionIdHash = std::hash<std::string>{}(session.sessionId);
-        return endpointHash ^ (sessionIdHash << 1U);
+        const auto instanceIdHash = std::hash<std::string>{}(session.instanceId);
+        return endpointHash ^ (instanceIdHash << 1U);
     }
 };
 
@@ -53,14 +53,14 @@ using WorkerSessionSet = std::unordered_set<WorkerSession, WorkerSessionHash>;
 struct WorkerDispatchTarget
 {
     std::string endpoint;
-    std::string workerSessionId;
+    std::string workerInstanceId;
 };
 
 /** @brief 单个 Worker 进程实例的调度容量槽 */
 struct WorkerSlot
 {
     std::string endpoint;
-    std::string sessionId;
+    std::string instanceId;
     std::uint32_t capacity = 0;
     std::atomic<std::uint32_t> active{0};
 };
@@ -102,17 +102,9 @@ enum class ReserveFailure
 /** @brief route_key 原子预留结果：选中即持有容量槽，析构自动释放 */
 using ReserveResult = std::variant<WorkerReservation, ReserveFailure>;
 
-/** @brief Worker 登记状态 */
-enum class WorkerRegisterStatus
-{
-    kAccepted,
-    kInvalid,
-};
-
 /** @brief Worker 登记结果，实例替换时返回旧会话 */
 struct WorkerRegisterResult
 {
-    WorkerRegisterStatus status = WorkerRegisterStatus::kInvalid;
     bool accepted = false;
     std::optional<WorkerSession> replacedSession;
 };

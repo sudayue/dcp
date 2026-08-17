@@ -28,7 +28,7 @@ public:
                      dcp::worker::v2::WorkerProbeResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        response->set_session_id("instance-a");
+        response->set_instance_id("instance-a");
         response->set_capacity(4);
     }
 

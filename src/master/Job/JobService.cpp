@@ -99,7 +99,7 @@ CalculateResult JobService::Run(const std::string& routeKey, const std::string& 
     const WorkerDispatchTarget target = std::get<WorkerReservation>(reservationResult).Target();
     CalculateResult result = CallCalculateNoThrow(target, CalculateCommand{routeKey, payloadJson});
     if (result.status == WorkerCallStatus::kTransportFailure) {
-        m_workerService.InvalidateSession(target, "Worker v2 Calculate 传输失败");
+        m_workerService.InvalidateSession(target);
     }
     return result;
 }

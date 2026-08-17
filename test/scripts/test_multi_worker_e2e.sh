@@ -190,12 +190,14 @@ worker:
   endpoint: "127.0.0.1:${WORKER1_PORT}"
   max_concurrency: 4
   allowed_plugin_endpoint_hosts: []
+  # 测试专用：500ms 心跳 + 2000ms 超时，满足 timeout >= 3 * interval。
   plugin_heartbeat_timeout_ms: 2000
 standalone:
   # PluginHost 通过该字段确定注册端点；分布式夹具将其指向 Worker1。
   port: ${WORKER1_PORT}
 plugin:
   worker_endpoint: "127.0.0.1:${WORKER1_PORT}"
+  heartbeat_interval_ms: 500
 logging:
   level: "INFO"
   console: false
@@ -207,7 +209,11 @@ worker:
   endpoint: "127.0.0.1:${WORKER2_PORT}"
   max_concurrency: 1
   allowed_plugin_endpoint_hosts: []
+  # 测试专用：与 Worker1 保持相同的 500ms / 2000ms 生命周期配置。
   plugin_heartbeat_timeout_ms: 2000
+plugin:
+  worker_endpoint: "127.0.0.1:${WORKER2_PORT}"
+  heartbeat_interval_ms: 500
 logging:
   level: "INFO"
   console: false
@@ -248,7 +254,8 @@ start_model() {
     local log_name="$3"
     (cd "${RUNTIME_ROOT}/worker2" && "${MODEL_HOST_BIN}" --model_dir="${RUNTIME_ROOT}/models/${model_name}" \
         --plugin_db="${RUNTIME_ROOT}/data/plugin.db" --rpc="127.0.0.1:${model_port}" \
-        --register_to="127.0.0.1:${WORKER2_PORT}") >"${RUNTIME_ROOT}/${log_name}.log" 2>&1 &
+        --register_to="127.0.0.1:${WORKER2_PORT}" --config="${RUNTIME_ROOT}/Config/dcp-worker2.yaml") \
+        >"${RUNTIME_ROOT}/${log_name}.log" 2>&1 &
     PLUGIN_PIDS+=("$!")
 }
 

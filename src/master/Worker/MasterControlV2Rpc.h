@@ -6,8 +6,10 @@
 #ifndef DCP_MASTER_WORKER_MASTER_CONTROL_V2_RPC_H
 #define DCP_MASTER_WORKER_MASTER_CONTROL_V2_RPC_H
 
+#include <cstdint>
 #include <functional>
 #include <string>
+#include <unordered_map>
 
 #include <bthread/mutex.h>
 
@@ -45,9 +47,13 @@ public:
                        dcp::master::v2::ReportPluginsResponse* response);
 
 private:
+    using RegistrationTicket = std::uint64_t;
+
     WorkerService& m_workerService;
     WorkerProbeFunction m_probeWorker;
     bthread::Mutex m_registrationMutex;
+    RegistrationTicket m_registrationSeq = 0;
+    std::unordered_map<std::string, RegistrationTicket> m_latestTicket;
 };
 
 }  // namespace dcp

@@ -1,6 +1,7 @@
 # DCP R09.1 整改与 R10～R12 设计执行方案（V3.5 修订版）
 
 > **正式设计合同**：V3.5 修订版（继承 V3.5 主体设计，仅补充 HTTP golden、RuntimeDb owner/type 映射与离线依赖闭包表述）  
+> **instance_id 命名修订**：最终 runtime fencing 字段保持 `instance_id/instanceId`；其语义是一次进程启动的不可复用实例标识。文中历史施工步骤里的 `session_id` 改名描述不再作为最终命名合同。
 > **当前代码基线**：`dcp.081601.tar.gz`  
 > **当前 HEAD**：`60f1f49`（R09：删除旧执行协议与状态机）  
 > **当前阶段判定**：R00～R08 主体完成；R09 核心执行链完成；当前执行 V3.5 的 R09.1 收口  
@@ -83,10 +84,10 @@ Plugin identity
     = type + subtype + id
 
 Plugin runtime
-    = endpoint + session_id
+    = endpoint + instance_id
 
 Worker runtime
-    = endpoint + session_id
+    = endpoint + instance_id
 
 Calculate
     = success + data + message
@@ -194,10 +195,10 @@ message Plugin
 
 ```text
 Plugin runtime address  = endpoint
-Plugin runtime fencing  = session_id
+Plugin runtime fencing  = instance_id
 ```
 
-`session_id`：
+`instance_id`：
 
 ```text
 Plugin 每次启动生成一次
@@ -215,16 +216,16 @@ Plugin 每次启动生成一次
 ## 2.3 Worker runtime
 
 ```text
-Worker runtime = endpoint + session_id
+Worker runtime = endpoint + instance_id
 ```
 
-`session_id` 只用于：
+`instance_id` 只用于：
 
 ```text
 RegisterWorker
 WorkerHeartbeat
 ReportPlugins
-旧 session fencing
+旧 instance fencing
 ```
 
 ---
@@ -937,7 +938,7 @@ v2 RegisterPlugin
 切为唯一注册成功判据，并完成：
 
 ```text
-Plugin session_id fencing
+Plugin instance_id fencing
 Plugin registration ticket
 ```
 
@@ -996,9 +997,21 @@ legacy feeder
 
 ---
 
-## 6.3 7 处 `instance_id → session_id`
+## 6.3 v2 runtime 标识命名：统一保留 `instance_id`
 
-精确分布：
+最终命名不再执行 `instance_id → session_id`。四个 v2 Proto 中的 7 个 runtime fencing 字段全部保持：
+
+```text
+instance_id
+```
+
+对应 C++ 统一使用：
+
+```text
+instanceId
+```
+
+真实分布仍为：
 
 ```text
 src/common/Protocol/MasterWorker/master_control_v2.proto
@@ -1021,20 +1034,27 @@ src/common/Protocol/WorkerPlugin/plugin_runtime_v2.proto
     = 1
 ```
 
-总计：
+合计：
 
 ```text
 3 + 1 + 2 + 1 = 7
 ```
 
-全部统一：
+语义严格限制为：
 
 ```text
-instance_id → session_id
-instanceId  → sessionId
+一次进程启动生成的 runtime fencing token
 ```
 
-仅针对 v2 Worker/Plugin runtime session。
+不进入：
+
+```text
+PluginKey
+route_key
+HTTP
+RuntimeDb
+plugin.db
+```
 
 ---
 
@@ -1096,7 +1116,7 @@ ticket：
 所有可能延迟返回的状态修改使用：
 
 ```text
-RuntimeToken = endpoint + session_id
+RuntimeToken = endpoint + instance_id
 ```
 
 旧：
@@ -1275,10 +1295,10 @@ S2 返回后 stale/no-op
 [ ] v2 RegisterPlugin 是唯一成功判据
 [ ] Plugin ticket 在 PluginRegistrationV2Rpc
 [ ] Probe 锁外
-[ ] endpoint + session_id fencing 生效
+[ ] endpoint + instance_id fencing 生效
 [ ] legacy feeder 只写 legacy metadata
 [ ] legacy feeder 不修改 identity/session/liveness/ticket
-[ ] 7 处 session_id 改名完成
+[ ] 7 处 instance_id 字段及对应 C++ instanceId 命名一致
 [ ] legacy storage 尚未提前删除
 [ ] Debug full PASS
 [ ] Release full PASS
@@ -1803,7 +1823,7 @@ WORKER
 ```text
 Plugin PID
 Plugin rpc_endpoint
-Plugin session_id
+Plugin instance_id
 ```
 
 `--format=json` 同样使用 logical 字段。
@@ -2243,7 +2263,7 @@ firstSnapshotGracePeriod
 Master 只接受：
 
 ```text
-current endpoint/session_id
+current endpoint/instance_id
 ```
 
 旧：
@@ -2258,7 +2278,7 @@ ReportPlugins
 Worker restart：
 
 ```text
-new session_id
+new instance_id
 → RegisterWorker
 → full ReportPlugins
 ```
@@ -2867,7 +2887,7 @@ Release full tests
 ## 协议/控制面
 
 ```text
-[ ] 7 处 v2 instance_id → session_id 完成
+[ ] 7 处 v2 runtime fencing 字段均保持 instance_id，C++ 对应 instanceId
 [ ] Plugin/Worker registration ticket 测试通过
 [ ] v1 Plugin Register 删除
 [ ] legacy Worker Snapshot 删除
@@ -3526,10 +3546,10 @@ Python sqlite3 dcpctl query
 Plugin
     type/subtype/id/name
 
-Plugin session_id
+Plugin instance_id
     Worker-local runtime fencing
 
-Worker session_id
+Worker instance_id
     Master-side session fencing
 
 WorkerReservation
@@ -3618,7 +3638,7 @@ R12        feat(plugin): 启用 subtype 与复合身份发布
 
 2. C09.1-02
    Plugin v2 Register 成为权威
-   session_id + Plugin ticket
+   instance_id + Plugin ticket
    legacy feeder 收窄为只写 legacy metadata
    禁止 feeder 修改 identity/session/heartbeat/ticket
 
@@ -3674,7 +3694,7 @@ name conflict 已有 invariant regression test 通过
 无 algorithms/models metadata 链
 
 Plugin/Worker registration ticket 并发测试通过
-7 处 v2 instance_id → session_id 精确改名完成
+7 处 v2 runtime fencing 字段保持 instance_id，C++ 使用 instanceId
 legacy feeder 已证明不能修改 identity/session/liveness/ticket
 
 MasterSession 无 snapshotInterval / snapshot_interval_ms
@@ -3739,10 +3759,10 @@ Plugin identity
     = type/subtype/id
 
 Plugin runtime
-    = endpoint + session_id
+    = endpoint + instance_id
 
 Worker runtime
-    = endpoint + session_id
+    = endpoint + instance_id
 
 Plugin query
     = GET /api/dcp/v1/plugins

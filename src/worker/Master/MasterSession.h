@@ -8,7 +8,6 @@
 
 #include <chrono>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <string>
 
@@ -28,11 +27,10 @@ struct MasterSessionOptions
 {
     std::string masterAddress;
     std::string workerEndpoint;
-    std::string workerSessionId;
+    std::string workerInstanceId;
     int maxConcurrency = 4;
     std::chrono::milliseconds heartbeatInterval{5000};
     int rpcTimeoutMs = 3000;
-    std::function<void(const std::string&)> permanentFailureCallback;
 };
 
 /**
@@ -51,7 +49,7 @@ public:
 
     bool Start(PluginService& plugins);
     void Stop();
-    const std::string& SessionId() const noexcept;
+    const std::string& InstanceId() const noexcept;
     void NotifyPluginsChanged();
 
 private:
@@ -77,10 +75,9 @@ private:
     bool RecoverRegistration();
     bool ReportPluginsIfDirty();
     dcp::master::v2::ReportPluginsRequest CapturePluginReport() const;
-    void PublishPermanentFailure(const std::string& message);
 
     MasterSessionOptions m_options;
-    std::string m_sessionId;
+    std::string m_instanceId;
     brpc::Channel m_channel;
     std::unique_ptr<dcp::master::v2::MasterControlService_Stub> m_v2Stub;
     PluginService* m_plugins = nullptr;

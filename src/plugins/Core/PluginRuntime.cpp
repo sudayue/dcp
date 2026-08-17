@@ -134,9 +134,9 @@ void PluginRuntime::Stop()
     m_impl->Shutdown();
 }
 
-const std::string& PluginRuntime::SessionId() const noexcept
+const std::string& PluginRuntime::InstanceId() const noexcept
 {
-    return m_impl->options.sessionId;
+    return m_impl->options.instanceId;
 }
 
 }  // namespace dcp::plugin

@@ -50,7 +50,7 @@ private:
 PluginRuntimeOptions MakeV2Options()
 {
     PluginRuntimeOptions options;
-    options.sessionId = "plugin-instance-v2";
+    options.instanceId = "plugin-instance-v2";
     options.maxRunning = 1;
     options.maxQueued = 1;
     options.maxPayloadBytes = 1024;
@@ -72,7 +72,7 @@ TEST(PluginRuntimeV2AdapterTest, ProbeReturnsLogicalIdentityAndRuntimeToken)
     EXPECT_EQ(response.plugin().type(), dcp::common::v2::Plugin::MODEL);
     EXPECT_EQ(response.plugin().subtype(), "acoustic");
     EXPECT_EQ(response.plugin().name(), "Bellhop 声场模型");
-    EXPECT_EQ(response.session_id(), "plugin-instance-v2");
+    EXPECT_EQ(response.instance_id(), "plugin-instance-v2");
     runtime.Stop();
 }
 

@@ -156,19 +156,20 @@ if [[ -n "${CACHE_RESTORE_FILE}" ]] || [[ "${DCP_OFFLINE:-0}" == "1" ]]; then
     CONAN_INSTALL_EXTRA="--no-remote"
     echo "  (离线模式: --no-remote)"
 fi
-# 静默安装依赖，成功时仅打印一行摘要，失败时打印完整输出以便定位
-if ! CONAN_OUTPUT=$(conan install "${ROOT_DIR}" \
+# Conan 首次离线构建可能需要长时间从源码编译依赖，必须实时输出并保留日志，避免看起来像“卡死”。
+mkdir -p "${BUILD_DIR}"
+CONAN_INSTALL_LOG="${BUILD_DIR}/conan-install.log"
+if ! conan install "${ROOT_DIR}" \
         -of="${BUILD_DIR}" \
         -s "build_type=${BUILD_TYPE}" \
         -pr=default \
         -pr="${DCP_CONAN_PROFILE}" \
         --build=missing \
-        ${CONAN_INSTALL_EXTRA} 2>&1); then
-    echo "错误: conan install 失败，完整输出如下:"
-    printf '%s\n' "${CONAN_OUTPUT}"
+        ${CONAN_INSTALL_EXTRA} 2>&1 | tee "${CONAN_INSTALL_LOG}"; then
+    echo "错误: conan install 失败，日志已保存: ${CONAN_INSTALL_LOG}"
     exit 1
 fi
-echo "  依赖就绪"
+echo "  依赖就绪（日志: ${CONAN_INSTALL_LOG}）"
 
 echo "=== CMake 配置（Conan 模式）==="
 cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" \

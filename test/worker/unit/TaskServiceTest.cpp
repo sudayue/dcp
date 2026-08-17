@@ -31,7 +31,7 @@ public:
                dcp::plugin::v2::ProbeResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        response->set_session_id("plugin-instance");
+        response->set_instance_id("plugin-instance");
         response->mutable_plugin()->set_type(dcp::common::v2::Plugin::MODEL);
         response->mutable_plugin()->set_subtype("acoustic");
         response->mutable_plugin()->set_id(12);
@@ -110,7 +110,7 @@ protected:
         ASSERT_TRUE(m_runtime.Start());
         worker::RegisterPluginCommand command;
         command.identity = {{PluginType::kModel, "acoustic", 12}, "Bellhop 声场模型"};
-        command.sessionId = "plugin-instance";
+        command.instanceId = "plugin-instance";
         command.rpcEndpoint = m_runtime.Endpoint();
         ASSERT_TRUE(m_directory.ReplaceVerified(command).IsSuccess());
         m_taskService = std::make_unique<TaskService>(TaskServiceOptions{1}, m_pluginService);
@@ -150,7 +150,6 @@ TEST_F(TaskServiceTest, MapsPluginBusinessRejection)
     m_runtime.m_success = false;
     const auto result = m_taskService->Calculate({"model/acoustic/12", "{}"});
     EXPECT_EQ(ResultCode::kInternalError, result.status.code);
-    EXPECT_EQ(WorkerExecutionFailureReason::kRejected, result.failureReason);
 }
 
 TEST_F(TaskServiceTest, CapacityGateRejectsConcurrentCalculate)
@@ -162,7 +161,7 @@ TEST_F(TaskServiceTest, CapacityGateRejectsConcurrentCalculate)
 
     const auto second = m_taskService->Calculate({"model/acoustic/12", "{}"});
     EXPECT_EQ(ResultCode::kUnavailable, second.status.code);
-    EXPECT_EQ(WorkerExecutionFailureReason::kCapacityExhausted, second.failureReason);
+    EXPECT_EQ("Worker 并发容量已满", second.status.message);
     m_runtime.Release();
     caller.join();
     EXPECT_EQ(ResultCode::kOk, first.status.code);

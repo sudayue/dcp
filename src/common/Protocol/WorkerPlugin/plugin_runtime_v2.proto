@@ -18,7 +18,7 @@ message ProbeRequest {
 
 message ProbeResponse {
     dcp.common.v2.Plugin plugin = 1;
-    string session_id = 2;
+    string instance_id = 2;
 }
 
 message PluginCalculateRequest {

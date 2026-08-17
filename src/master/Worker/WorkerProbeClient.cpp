@@ -43,7 +43,7 @@ WorkerProbeResult WorkerProbeClient::Probe(const std::string& endpoint) const
     if (controller.Failed()) {
         return {false, {}, 0, "Worker Probe RPC 失败：" + controller.ErrorText()};
     }
-    return {true, response.session_id(), response.capacity(), {}};
+    return {true, response.instance_id(), response.capacity(), {}};
 }
 
 }  // namespace dcp

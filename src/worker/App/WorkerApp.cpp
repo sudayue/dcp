@@ -7,7 +7,7 @@
  * 1. 构造 WorkerApp：创建本地业务组件，不触发网络请求
  * 2. Start()：启动 RPC Server、经 MasterSession 注册并启动后台上报
  * 3. RunUntilAskedToQuit()：阻塞运行直到退出信号
- * 4. Stop()：停止入口与状态生产者 → MasterSession 固定顺序停机（含注销）
+ * 4. Stop()：停止入口与状态生产者 → MasterSession 固定顺序停机
  *
  * @see dcp::WorkerApp
  */
@@ -44,7 +44,8 @@ bool ValidateEndpoints(const std::string& masterControlAddress, const std::strin
 TaskServiceOptions MakeTaskServiceOptions(const WorkerApp::Options& options)
 {
     TaskServiceOptions serviceOptions = options.taskService;
-    serviceOptions.maxTasks = static_cast<std::size_t>(options.maxConcurrency > 0 ? options.maxConcurrency : 4);
+    serviceOptions.maxTasks = static_cast<std::size_t>(
+        options.maxConcurrency > 0 ? options.maxConcurrency : kDefaultWorkerMaxConcurrency);
     return serviceOptions;
 }
 
@@ -61,7 +62,7 @@ MasterSessionOptions MakeMasterSessionOptions(const WorkerApp::Options& options)
 {
     MasterSessionOptions sessionOptions = options.masterSession;
     sessionOptions.masterAddress = options.masterControlAddress;
-    sessionOptions.maxConcurrency = options.maxConcurrency > 0 ? options.maxConcurrency : 4;
+    sessionOptions.maxConcurrency = options.maxConcurrency > 0 ? options.maxConcurrency : kDefaultWorkerMaxConcurrency;
     return sessionOptions;
 }
 
@@ -73,7 +74,7 @@ PluginServiceOptions WorkerApp::BuildPluginServiceOptions(const Options& options
     PluginServiceOptions serviceOptions;
     serviceOptions.expirySweepInterval = std::chrono::seconds(1);
     serviceOptions.removedCallback = [](const worker::PluginRemoved&) {};
-    serviceOptions.algorithmsChangedCallback = [this]() {
+    serviceOptions.pluginsChangedCallback = [this]() {
         if (MasterSession* session = m_sessionTarget.load(std::memory_order_acquire)) {
             session->NotifyPluginsChanged();
         }
@@ -87,7 +88,7 @@ PluginServiceOptions WorkerApp::BuildPluginServiceOptions(const Options& options
 WorkerApp::WorkerApp(const Options& options)
     : m_masterControlAddress(options.masterControlAddress),
       m_workerEndpoint(options.workerEndpoint),
-      m_workerSessionId(GenerateUuidV4()),
+      m_workerInstanceId(GenerateUuidV4()),
       m_maxConcurrency(options.maxConcurrency),
       m_allowedPluginEndpointHosts(options.allowedPluginEndpointHosts),
       m_masterSessionOptions(MakeMasterSessionOptions(options)),
@@ -104,7 +105,7 @@ WorkerApp::WorkerApp(const Options& options)
 
 WorkerApp::~WorkerApp()
 {
-    // 兜底：确保异常退出路径（栈展开 / 忘记显式调 Stop()）也能向 Master 注销
+    // 兜底：确保异常退出路径（栈展开 / 忘记显式调 Stop()）也能释放 Worker 资源
     // Stop() 内部通过生命周期状态机保证幂等
     Stop();
     // 成员逆序析构前切断回调转发目标，杜绝析构期间的悬空转发
@@ -164,11 +165,11 @@ bool WorkerApp::StartImpl(StartProgress* progress)
 
     m_registrationV2Rpc->SetAllowedEndpointHosts(m_allowedPluginEndpointHosts);
 
-    const int maxConcurrency = m_maxConcurrency > 0 ? m_maxConcurrency : 4;
+    const int maxConcurrency = m_maxConcurrency > 0 ? m_maxConcurrency : kDefaultWorkerMaxConcurrency;
 
     // 步骤 1：启动 RPC Server，同时暴露任务服务和插件注册服务。
     m_rpcServer = std::make_unique<brpc::Server>();
-    m_taskV2Rpc = std::make_unique<WorkerExecutionV2Rpc>(m_taskService.get(), m_workerSessionId);
+    m_taskV2Rpc = std::make_unique<WorkerExecutionV2Rpc>(m_taskService.get(), m_workerInstanceId);
 
     if (m_rpcServer->AddService(m_taskV2Rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("WorkerExecutionV2Service 注册到 RPC Server 失败");
@@ -195,9 +196,9 @@ bool WorkerApp::StartImpl(StartProgress* progress)
     }
 
     // 步骤 2：以配置中的固定 endpoint 与实例 ID 构造 MasterSession，注册并启动后台上报。
-    // 插件在 Worker 启动后自注册；能力变化通过快照上报，Master 按 route_key 调度。
+    // 插件在 Worker 启动后自注册；Plugin 集合变化通过 ReportPlugins 上报，Master 按 route_key 调度。
     m_masterSessionOptions.workerEndpoint = m_workerEndpoint;
-    m_masterSessionOptions.workerSessionId = m_workerSessionId;
+    m_masterSessionOptions.workerInstanceId = m_workerInstanceId;
     m_masterSession = std::make_unique<MasterSession>(m_masterSessionOptions);
     m_sessionTarget.store(m_masterSession.get(), std::memory_order_release);
     if (ShouldFailStartStage(StartStage::kMasterSession) || !m_masterSession->Start(m_pluginService)) {

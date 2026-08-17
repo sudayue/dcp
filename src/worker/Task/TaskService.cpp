@@ -32,7 +32,6 @@ struct TaskService::Impl
             {
                 std::lock_guard<std::mutex> lock(m_service->mutex);
                 --m_service->activeTasks;
-                ++m_service->generation;
             }
             m_service->condition.notify_all();
         }
@@ -58,7 +57,6 @@ struct TaskService::Impl
             return std::nullopt;
         }
         ++activeTasks;
-        ++generation;
         return std::optional<Permit>(std::in_place, this);
     }
 
@@ -66,28 +64,24 @@ struct TaskService::Impl
     {
         const nlohmann::json payload = nlohmann::json::parse(command.payloadJson, nullptr, false);
         if (!IsValidRouteKey(command.routeKey) || payload.is_discarded() || !payload.is_object()) {
-            return {{ResultCode::kInvalidArgument, "route_key 或 JSON payload 无效"},
-                    WorkerExecutionFailureReason::kRejected,
-                    {}};
+            return {{ResultCode::kInvalidArgument, "route_key 或 JSON payload 无效"}, {}};
         }
         auto permit = TryAcquire();
         if (!permit.has_value()) {
-            return {{ResultCode::kUnavailable, "worker capacity exceeded"},
-                    WorkerExecutionFailureReason::kCapacityExhausted,
-                    {}};
+            return {{ResultCode::kUnavailable, "Worker 并发容量已满"}, {}};
         }
         const auto target = plugins.Select(command.routeKey);
         if (!target.has_value()) {
-            return {{ResultCode::kNotFound, "route_key 没有可用 Plugin"}, WorkerExecutionFailureReason::kRejected, {}};
+            return {{ResultCode::kNotFound, "route_key 没有可用 Plugin"}, {}};
         }
         const PluginCalculationResult result = plugins.Calculate(*target, command.payloadJson);
         if (result.status == PluginRpcStatus::kSucceeded) {
-            return {{ResultCode::kOk, "计算成功"}, WorkerExecutionFailureReason::kNone, result.resultJson};
+            return {{ResultCode::kOk, "计算成功"}, result.resultJson};
         }
         if (result.status == PluginRpcStatus::kTransportFailure) {
-            return {{ResultCode::kUnavailable, result.errorMessage}, WorkerExecutionFailureReason::kInternal, {}};
+            return {{ResultCode::kUnavailable, result.errorMessage}, {}};
         }
-        return {{ResultCode::kInternalError, result.errorMessage}, WorkerExecutionFailureReason::kRejected, {}};
+        return {{ResultCode::kInternalError, result.errorMessage}, {}};
     }
 
     void Stop()
@@ -111,7 +105,6 @@ struct TaskService::Impl
     std::condition_variable condition;
     std::atomic<TaskServiceState> state{TaskServiceState::kCreated};
     std::size_t activeTasks = 0;
-    std::uint64_t generation = 0;
 };
 
 TaskService::TaskService(TaskServiceOptions options, PluginService& plugins)
@@ -146,15 +139,10 @@ TaskServiceState TaskService::GetState() const
     return m_impl->state.load();
 }
 
-LoadSnapshot TaskService::CaptureLoadSnapshot() const
-{
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
-    return {m_impl->activeTasks, m_impl->options.maxTasks, m_impl->generation};
-}
-
 std::size_t TaskService::ActiveTaskCount() const
 {
-    return CaptureLoadSnapshot().activeTasks;
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    return m_impl->activeTasks;
 }
 
 std::size_t TaskService::MaxTaskCount() const

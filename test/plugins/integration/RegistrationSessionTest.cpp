@@ -121,7 +121,7 @@ RegistrationSessionOptions MakeOptions(const std::string& workerEndpoint)
     options.pluginEndpoint = "127.0.0.1:9001";
     options.heartbeatInterval = std::chrono::milliseconds(30);
     options.initialRetryBackoff = std::chrono::milliseconds(10);
-    options.sessionId = "123e4567-e89b-42d3-a456-426614174000";
+    options.instanceId = "123e4567-e89b-42d3-a456-426614174000";
     return options;
 }
 

@@ -20,7 +20,7 @@ class TaskService;
 class WorkerExecutionV2Rpc final : public dcp::worker::v2::WorkerExecutionV2Service
 {
 public:
-    WorkerExecutionV2Rpc(TaskService* taskService, std::string workerSessionId);
+    WorkerExecutionV2Rpc(TaskService* taskService, std::string workerInstanceId);
 
     void WorkerProbe(google::protobuf::RpcController* controller, const dcp::worker::v2::WorkerProbeRequest* request,
                      dcp::worker::v2::WorkerProbeResponse* response, google::protobuf::Closure* done) override;
@@ -33,7 +33,7 @@ public:
 
 private:
     TaskService* m_taskService = nullptr;
-    std::string m_workerSessionId;
+    std::string m_workerInstanceId;
     std::uint32_t m_capacity = 0;
     std::atomic<bool> m_ready{false};
 };

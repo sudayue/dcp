@@ -75,7 +75,7 @@ public:
 
     std::optional<worker::PluginTarget> Select(std::string_view routeKey);
     std::optional<worker::PluginInstance> SelectInstance(std::string_view routeKey);
-    std::optional<worker::PluginInstance> Find(std::string_view sessionId) const;
+    std::optional<worker::PluginInstance> Find(std::string_view instanceId) const;
 
     std::vector<worker::PluginRemoved> Expire();
     std::vector<worker::PluginRemoved> Expire(worker::TimePoint now);
@@ -89,7 +89,7 @@ public:
 private:
     worker::TimePoint Now() const;
     void AddInstanceLocked(const worker::PluginInstance& instance);
-    void RemoveInstanceLocked(const std::string& sessionId);
+    void RemoveInstanceLocked(const std::string& instanceId);
     bool MatchesToken(const worker::PluginInstance& instance, const worker::RuntimeToken& token) const;
     bool HasIdentityConflict(const worker::PluginInfo& identity) const;
     bool IsSameCommand(const worker::PluginInstance& instance, const worker::RegisterPluginCommand& command) const;

@@ -44,7 +44,7 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         ++m_registerCalls;
         m_lastEndpoint = request->endpoint();
-        m_lastSessionId = request->session_id();
+        m_lastInstanceId = request->instance_id();
         m_lastCapacity = request->capacity();
         response->set_success(m_acceptRegister);
         response->set_message(m_acceptRegister ? "ok" : "拒绝注册");
@@ -140,7 +140,7 @@ private:
     int m_pluginReportCalls = 0;
     int m_lastPluginCount = 0;
     std::string m_lastEndpoint;
-    std::string m_lastSessionId;
+    std::string m_lastInstanceId;
     std::string m_lastPluginName;
     std::uint32_t m_lastCapacity = 0;
 };
@@ -156,7 +156,7 @@ protected:
         MasterSessionOptions options;
         options.masterAddress = m_master.Address();
         options.workerEndpoint = "127.0.0.1:8720";
-        options.workerSessionId = "worker-instance";
+        options.workerInstanceId = "worker-instance";
         options.maxConcurrency = 4;
         options.heartbeatInterval = std::chrono::milliseconds(20);
         options.rpcTimeoutMs = 200;
@@ -167,7 +167,7 @@ protected:
     {
         worker::RegisterPluginCommand command;
         command.identity = {{PluginType::kModel, "acoustic", 12}, "Bellhop 声场模型"};
-        command.sessionId = "plugin-instance";
+        command.instanceId = "plugin-instance";
         command.rpcEndpoint = "127.0.0.1:9200";
         ASSERT_TRUE(m_directory.ReplaceVerified(command).IsSuccess());
     }
@@ -184,7 +184,7 @@ TEST_F(MasterSessionTest, RegistersAndReportsEmptyProjection)
     ASSERT_TRUE(session.Start(m_plugins));
     ASSERT_TRUE(WaitUntil([this]() { return m_master.PluginReportCalls() > 0; }));
 
-    EXPECT_EQ("worker-instance", session.SessionId());
+    EXPECT_EQ("worker-instance", session.InstanceId());
     EXPECT_GE(m_master.RegisterCalls(), 1);
     EXPECT_GE(m_master.PluginReportCalls(), 1);
     EXPECT_EQ(0, m_master.LastPluginCount());

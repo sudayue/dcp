@@ -27,7 +27,6 @@ public:
     void Stop();
     TaskCalculateResult Calculate(const TaskCalculateCommand& command);
     TaskServiceState GetState() const;
-    LoadSnapshot CaptureLoadSnapshot() const;
     std::size_t ActiveTaskCount() const;
     std::size_t MaxTaskCount() const;
 

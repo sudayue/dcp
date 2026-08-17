@@ -16,29 +16,29 @@ TEST(WorkerPluginTypes, RegisterPluginCommandFields)
     RegisterPluginCommand command;
     command.identity.key.id = 42;
     command.identity.key.type = PluginKind::kModel;
-    command.sessionId = "inst-1";
+    command.instanceId = "inst-1";
     command.rpcEndpoint = "127.0.0.1:9000";
 
     EXPECT_EQ(command.identity.key.id, 42);
     EXPECT_EQ(command.identity.key.type, PluginKind::kModel);
-    EXPECT_EQ(command.sessionId, "inst-1");
+    EXPECT_EQ(command.instanceId, "inst-1");
     EXPECT_EQ(command.rpcEndpoint, "127.0.0.1:9000");
 }
 
 TEST(WorkerPluginTypes, PluginInstanceDefaults)
 {
     PluginInstance instance;
-    EXPECT_TRUE(instance.sessionId.empty());
+    EXPECT_TRUE(instance.instanceId.empty());
     EXPECT_TRUE(instance.identity.name.empty());
 }
 
 TEST(WorkerPluginTypes, PluginTargetFields)
 {
     PluginTarget target;
-    target.sessionId = "inst-2";
+    target.instanceId = "inst-2";
     target.rpcEndpoint = "127.0.0.1:9001";
 
-    EXPECT_EQ(target.sessionId, "inst-2");
+    EXPECT_EQ(target.instanceId, "inst-2");
     EXPECT_EQ(target.rpcEndpoint, "127.0.0.1:9001");
 }
 
@@ -46,19 +46,19 @@ TEST(WorkerPluginTypes, RuntimeTokenFields)
 {
     RuntimeToken token;
     token.rpcEndpoint = "127.0.0.1:9002";
-    token.sessionId = "inst-3";
+    token.instanceId = "inst-3";
 
-    EXPECT_EQ(token.sessionId, "inst-3");
+    EXPECT_EQ(token.instanceId, "inst-3");
     EXPECT_EQ(token.rpcEndpoint, "127.0.0.1:9002");
 }
 
 TEST(WorkerPluginTypes, PluginRemovedFields)
 {
     PluginRemoved removed;
-    removed.instance.sessionId = "inst-4";
+    removed.instance.instanceId = "inst-4";
     removed.reason = PluginRemovalReason::kHeartbeatTimeout;
 
-    EXPECT_EQ(removed.instance.sessionId, "inst-4");
+    EXPECT_EQ(removed.instance.instanceId, "inst-4");
     EXPECT_EQ(removed.reason, PluginRemovalReason::kHeartbeatTimeout);
 }
 

@@ -40,7 +40,7 @@ TEST_F(WorkerExecutionV2RpcTest, ProbeReturnsWorkerIdentityAndCapacityBeforeRead
 
     m_rpc.WorkerProbe(nullptr, &request, &response, nullptr);
 
-    EXPECT_EQ(response.session_id(), "worker-instance-a");
+    EXPECT_EQ(response.instance_id(), "worker-instance-a");
     EXPECT_EQ(response.capacity(), 4U);
 }
 

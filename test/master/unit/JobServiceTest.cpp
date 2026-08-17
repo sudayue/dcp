@@ -26,11 +26,11 @@ class JobServiceTest : public ::testing::Test
 {
 protected:
     void RegisterRoute(WorkerService& service, const std::string& endpoint = "worker-a",
-                       const std::string& sessionId = "worker-session-a", std::uint32_t capacity = 4)
+                       const std::string& instanceId = "worker-session-a", std::uint32_t capacity = 4)
     {
-        ASSERT_TRUE(service.RegisterWorkerV2(endpoint, sessionId, capacity).accepted);
+        ASSERT_TRUE(service.RegisterWorkerV2(endpoint, instanceId, capacity).accepted);
         WorkerPluginReport report;
-        report.session = {endpoint, sessionId};
+        report.session = {endpoint, instanceId};
         report.plugins.push_back({PluginKey{PluginType::kModel, "", 7}, "测试模型"});
         ASSERT_TRUE(service.ApplyPluginReport(report).accepted);
     }

@@ -7,12 +7,10 @@
 
 #include <algorithm>
 #include <cerrno>
-#include <exception>
 #include <map>
 #include <utility>
 
 #include <brpc/controller.h>
-#include <brpc/server.h>
 
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
@@ -29,7 +27,7 @@ constexpr int kBackoffMultiplier = 8;
 
 MasterSession::MasterSession(MasterSessionOptions options)
     : m_options(std::move(options)),
-      m_sessionId(m_options.workerSessionId.empty() ? GenerateUuidV4() : m_options.workerSessionId)
+      m_instanceId(m_options.workerInstanceId.empty() ? GenerateUuidV4() : m_options.workerInstanceId)
 {
     m_options.maxConcurrency = std::max(1, m_options.maxConcurrency);
     m_options.heartbeatInterval = std::max(std::chrono::milliseconds(1), m_options.heartbeatInterval);
@@ -55,7 +53,7 @@ bool MasterSession::Start(PluginService& plugins)
         return false;
     }
     if (!RecoverRegistration()) {
-        ERRLOG("Worker 注册失败：endpoint=%s instance=%s", m_options.workerEndpoint.c_str(), m_sessionId.c_str());
+        ERRLOG("Worker 注册失败：endpoint=%s instance=%s", m_options.workerEndpoint.c_str(), m_instanceId.c_str());
         return false;
     }
 
@@ -70,7 +68,7 @@ bool MasterSession::Start(PluginService& plugins)
         ERRLOG("MasterSession 上报线程启动失败");
         return false;
     }
-    INFOLOG("Worker 已注册：endpoint=%s instance=%s", m_options.workerEndpoint.c_str(), m_sessionId.c_str());
+    INFOLOG("Worker 已注册：endpoint=%s instance=%s", m_options.workerEndpoint.c_str(), m_instanceId.c_str());
     return true;
 }
 
@@ -105,9 +103,9 @@ void MasterSession::Stop()
     }
 }
 
-const std::string& MasterSession::SessionId() const noexcept
+const std::string& MasterSession::InstanceId() const noexcept
 {
-    return m_sessionId;
+    return m_instanceId;
 }
 
 void MasterSession::NotifyPluginsChanged()
@@ -196,7 +194,7 @@ void MasterSession::RunReportLoop()
 
         dcp::master::v2::WorkerHeartbeatRequest heartbeatRequest;
         heartbeatRequest.set_endpoint(m_options.workerEndpoint);
-        heartbeatRequest.set_session_id(m_sessionId);
+        heartbeatRequest.set_instance_id(m_instanceId);
         dcp::master::v2::WorkerHeartbeatResponse heartbeatResponse;
         CallHeartbeat(heartbeatRequest, &heartbeatResponse);
         if (!heartbeatResponse.registered() && !RecoverRegistration()) {
@@ -227,7 +225,7 @@ bool MasterSession::RecoverRegistration()
 {
     dcp::master::v2::RegisterWorkerRequest request;
     request.set_endpoint(m_options.workerEndpoint);
-    request.set_session_id(m_sessionId);
+    request.set_instance_id(m_instanceId);
     request.set_capacity(static_cast<std::uint32_t>(m_options.maxConcurrency));
     dcp::master::v2::RegisterWorkerResponse response;
     CallRegisterWorker(request, &response);
@@ -255,7 +253,7 @@ dcp::master::v2::ReportPluginsRequest MasterSession::CapturePluginReport() const
 
     dcp::master::v2::ReportPluginsRequest request;
     request.set_endpoint(m_options.workerEndpoint);
-    request.set_session_id(m_sessionId);
+    request.set_instance_id(m_instanceId);
     for (const auto& [key, name] : namesByKey) {
         auto* plugin = request.add_plugins();
         plugin->set_id(key.id);
@@ -302,20 +300,5 @@ bool MasterSession::ReportPluginsIfDirty()
     return true;
 }
 
-void MasterSession::PublishPermanentFailure(const std::string& message)
-{
-    if (m_options.permanentFailureCallback) {
-        try {
-            m_options.permanentFailureCallback(message);
-        } catch (const std::exception& error) {
-            ERRLOG("Worker 永久失败回调抛出异常：%s", error.what());
-        } catch (...) {
-            ERRLOG("Worker 永久失败回调抛出未知异常");
-        }
-        return;
-    }
-    ERRLOG("Worker 控制面被永久拒绝：endpoint=%s message=%s", m_options.workerEndpoint.c_str(), message.c_str());
-    brpc::AskToQuit();
-}
 
 }  // namespace dcp

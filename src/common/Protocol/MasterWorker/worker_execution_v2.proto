@@ -15,7 +15,7 @@ message WorkerProbeRequest {
 }
 
 message WorkerProbeResponse {
-    string session_id = 1;
+    string instance_id = 1;
     uint32 capacity = 2;
 }
 

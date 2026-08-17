@@ -22,28 +22,28 @@ using PluginInfo = dcp::PluginInfo;
 struct RegisterPluginCommand
 {
     PluginInfo identity;
-    std::string sessionId;
+    std::string instanceId;
     std::string rpcEndpoint;
 };
 
 struct PluginInstance
 {
     PluginInfo identity;
-    std::string sessionId;
+    std::string instanceId;
     std::string rpcEndpoint;
     TimePoint heartbeatDeadline;
 };
 
 struct PluginTarget
 {
-    std::string sessionId;
+    std::string instanceId;
     std::string rpcEndpoint;
 };
 
 struct RuntimeToken
 {
     std::string rpcEndpoint;
-    std::string sessionId;
+    std::string instanceId;
 };
 
 enum class PluginRemovalReason

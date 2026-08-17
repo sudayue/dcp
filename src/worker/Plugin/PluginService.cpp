@@ -84,7 +84,7 @@ RegisterResult PluginService::ReplaceVerified(const worker::RegisterPluginComman
         HandleRemoval(*result.replaced);
     }
     if (result.IsChanged()) {
-        NotifyAlgorithmsChanged();
+        NotifyPluginsChanged();
     }
     return result;
 }
@@ -99,12 +99,12 @@ PluginCalculationResult PluginService::Calculate(const worker::PluginTarget& tar
 {
     PluginCalculationResult result = m_client.Calculate(target, payloadJson);
     if (result.status == PluginRpcStatus::kTransportFailure) {
-        const auto removed = m_directory.Remove({target.rpcEndpoint, target.sessionId},
+        const auto removed = m_directory.Remove({target.rpcEndpoint, target.instanceId},
                                                 worker::PluginRemovalReason::kCalculateTransportFailed);
         if (removed.has_value()) {
             m_client.RemoveChannel(removed->instance.rpcEndpoint);
             HandleRemoval(*removed);
-            NotifyAlgorithmsChanged();
+            NotifyPluginsChanged();
         }
     }
     return result;
@@ -135,7 +135,7 @@ std::optional<worker::PluginRemoved> PluginService::Evict(const worker::RuntimeT
     if (removed.has_value()) {
         m_client.RemoveChannel(removed->instance.rpcEndpoint);
         HandleRemoval(*removed);
-        NotifyAlgorithmsChanged();
+        NotifyPluginsChanged();
     }
     return removed;
 }
@@ -188,12 +188,12 @@ void PluginService::HandleRemovals(const std::vector<worker::PluginRemoved>& rem
     for (const auto& instance : removed) {
         HandleRemoval(instance);
     }
-    NotifyAlgorithmsChanged();
+    NotifyPluginsChanged();
 }
 
-void PluginService::NotifyAlgorithmsChanged()
+void PluginService::NotifyPluginsChanged()
 {
-    InvokeNoThrow("PluginService.AlgorithmsChanged", m_options.algorithmsChangedCallback);
+    InvokeNoThrow("PluginService.PluginsChanged", m_options.pluginsChangedCallback);
 }
 
 }  // namespace dcp

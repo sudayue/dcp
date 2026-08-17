@@ -49,7 +49,7 @@ public:
         dcp::master::v2::MasterControlService_Stub v2Stub(&channel);
         dcp::master::v2::RegisterWorkerRequest registerRequest;
         registerRequest.set_endpoint(Endpoint());
-        registerRequest.set_session_id(m_workerSessionId);
+        registerRequest.set_instance_id(m_workerInstanceId);
         registerRequest.set_capacity(4);
         dcp::master::v2::RegisterWorkerResponse registerResponse;
         brpc::Controller registerController;
@@ -60,7 +60,7 @@ public:
 
         dcp::master::v2::ReportPluginsRequest reportRequest;
         reportRequest.set_endpoint(Endpoint());
-        reportRequest.set_session_id(m_workerSessionId);
+        reportRequest.set_instance_id(m_workerInstanceId);
         auto* reportedPlugin = reportRequest.add_plugins();
         reportedPlugin->set_id(pluginId);
         reportedPlugin->set_type(dcp::common::v2::Plugin::MODEL);
@@ -124,7 +124,7 @@ public:
                      dcp::worker::v2::WorkerProbeResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        response->set_session_id(m_workerSessionId);
+        response->set_instance_id(m_workerInstanceId);
         response->set_capacity(4);
     }
 
@@ -154,7 +154,7 @@ private:
 
     int m_workerPort;
     int m_masterControlPort;
-    const std::string m_workerSessionId = "test-worker-instance";
+    const std::string m_workerInstanceId = "test-worker-instance";
     mutable std::mutex m_mutex;
     std::condition_variable m_calculateCondition;
     bool m_blockCalculate = false;

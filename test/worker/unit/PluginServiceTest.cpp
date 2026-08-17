@@ -18,11 +18,11 @@
 namespace dcp {
 namespace {
 
-worker::RegisterPluginCommand MakeCommand(const std::string& sessionId, const std::string& endpoint)
+worker::RegisterPluginCommand MakeCommand(const std::string& instanceId, const std::string& endpoint)
 {
     worker::RegisterPluginCommand command;
     command.identity = {{PluginType::kHost, "", 1001}, "测试 Host"};
-    command.sessionId = sessionId;
+    command.instanceId = instanceId;
     command.rpcEndpoint = endpoint;
     return command;
 }
@@ -49,7 +49,7 @@ TEST(PluginServiceTest, VerifiedRuntimeIsSelectableAndReported)
 
     const auto target = service.Select("host/1001");
     ASSERT_TRUE(target.has_value());
-    EXPECT_EQ("instance-a", target->sessionId);
+    EXPECT_EQ("instance-a", target->instanceId);
     EXPECT_EQ(1U, service.CaptureProjection().plugins.size());
 }
 
@@ -61,7 +61,7 @@ TEST(PluginServiceTest, ReplaceAndEvictEmitChangeCallbacks)
     int changed = 0;
     PluginServiceOptions options;
     options.removedCallback = [&removed](const worker::PluginRemoved& event) { removed.push_back(event); };
-    options.algorithmsChangedCallback = [&changed]() { ++changed; };
+    options.pluginsChangedCallback = [&changed]() { ++changed; };
     PluginService service(options, directory, client);
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-old", "127.0.0.1:9001")).IsSuccess());
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-new", "127.0.0.1:9001")).IsSuccess());
@@ -69,7 +69,7 @@ TEST(PluginServiceTest, ReplaceAndEvictEmitChangeCallbacks)
         service.Evict({"127.0.0.1:9001", "instance-new"}, worker::PluginRemovalReason::kRuntimeReplaced).has_value());
 
     ASSERT_EQ(2U, removed.size());
-    EXPECT_EQ("instance-old", removed.front().instance.sessionId);
+    EXPECT_EQ("instance-old", removed.front().instance.instanceId);
     EXPECT_EQ(3, changed);
 }
 

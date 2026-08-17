@@ -42,7 +42,7 @@ struct PluginHostApp::Impl
     struct RuntimeInfo
     {
         PluginInfo plugin;
-        std::string sessionId;
+        std::string instanceId;
         std::string routeKey;
         std::string pluginVersion;
     };
@@ -75,12 +75,12 @@ struct PluginHostApp::Impl
             return false;
         }
         info->plugin = identity;
-        info->sessionId = GenerateUuidV4();
+        info->instanceId = GenerateUuidV4();
         info->routeKey = MakeRouteKey(identity.key);
         info->pluginVersion = executor->PluginVersion();
 
         plugin::PluginRuntimeOptions runtimeOptions;
-        runtimeOptions.sessionId = info->sessionId;
+        runtimeOptions.instanceId = info->instanceId;
         runtimeOptions.maxRunning =
             config.maxRunning == 0 ? static_cast<std::size_t>(executor->MaxConcurrency()) : config.maxRunning;
         runtimeOptions.maxQueued =
@@ -136,7 +136,7 @@ struct PluginHostApp::Impl
         RegistrationSessionOptions sessionOptions;
         sessionOptions.workerEndpoint = config.workerEndpoint;
         sessionOptions.plugin = info.plugin;
-        sessionOptions.sessionId = info.sessionId;
+        sessionOptions.instanceId = info.instanceId;
         sessionOptions.pluginEndpoint = config.advertiseEndpoint;
         sessionOptions.heartbeatInterval = config.heartbeatInterval;
         registrationSession = std::make_unique<RegistrationSession>(std::move(sessionOptions));

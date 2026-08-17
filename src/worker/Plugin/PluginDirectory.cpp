@@ -14,16 +14,10 @@ namespace dcp {
 
 namespace {
 
-bool IsMigrationCompatibleKey(const PluginKey& current, const PluginKey& incoming)
-{
-    return current.type == incoming.type && current.id == incoming.id &&
-           (current.subtype.empty() || incoming.subtype.empty() || current.subtype == incoming.subtype);
-}
-
 std::optional<std::string> ValidateCommand(const worker::RegisterPluginCommand& command)
 {
-    if (command.sessionId.empty()) {
-        return "session_id 为空";
+    if (command.instanceId.empty()) {
+        return "instance_id 为空";
     }
     if (command.rpcEndpoint.empty()) {
         return "rpc_endpoint 为空";
@@ -75,24 +69,19 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = Now();
 
-    auto existingIterator = m_instances.find(command.sessionId);
+    auto existingIterator = m_instances.find(command.instanceId);
     if (existingIterator != m_instances.end()) {
         if (!IsSameCommand(existingIterator->second, command)) {
-            return {RegisterStatus::kConflict, "session_id 已被其他插件实例使用", existingIterator->second};
+            return {RegisterStatus::kConflict, "instance_id 已被其他插件实例使用", existingIterator->second};
         }
-        // v2 权威注册：同 session_id 的重复注册仅刷新心跳，保持首次注册的静态身份
+        // v2 权威注册：同 instance_id 的重复注册仅刷新心跳，保持首次注册的静态身份
         existingIterator->second.heartbeatDeadline = now + m_options.heartbeatTimeout;
         return {RegisterStatus::kIdempotent, "幂等重复注册", existingIterator->second};
     }
 
-    auto ownerIterator = m_endpointOwners.find(command.rpcEndpoint);
-    if (ownerIterator != m_endpointOwners.end() &&
-        !IsMigrationCompatibleKey(ownerIterator->second, command.identity.key)) {
+    const auto ownerIterator = m_endpointOwners.find(command.rpcEndpoint);
+    if (ownerIterator != m_endpointOwners.end() && ownerIterator->second != command.identity.key) {
         return {RegisterStatus::kConflict, "rpc_endpoint 已由其他 PluginKey 占用", {}};
-    }
-    if (ownerIterator != m_endpointOwners.end() && ownerIterator->second.subtype.empty() &&
-        !command.identity.key.subtype.empty()) {
-        ownerIterator->second = command.identity.key;
     }
 
     if (HasIdentityConflict(command.identity)) {
@@ -111,13 +100,13 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
 
     worker::PluginInstance instance;
     instance.identity = command.identity;
-    instance.sessionId = command.sessionId;
+    instance.instanceId = command.instanceId;
     instance.rpcEndpoint = command.rpcEndpoint;
     instance.heartbeatDeadline = now + m_options.heartbeatTimeout;
 
     m_endpointOwners.emplace(instance.rpcEndpoint, instance.identity.key);
     AddInstanceLocked(instance);
-    INFOLOG("Plugin 实例已注册: route_key=%s session_id=%s endpoint=%s", routeKey.c_str(), instance.sessionId.c_str(),
+    INFOLOG("Plugin 实例已注册: route_key=%s instance_id=%s endpoint=%s", routeKey.c_str(), instance.instanceId.c_str(),
             instance.rpcEndpoint.c_str());
     return {RegisterStatus::kRegistered, "注册成功", std::move(instance), std::move(replaced)};
 }
@@ -126,7 +115,7 @@ bool PluginDirectory::Touch(const worker::RuntimeToken& expected)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = Now();
-    const auto instanceIterator = m_instances.find(expected.sessionId);
+    const auto instanceIterator = m_instances.find(expected.instanceId);
     if (instanceIterator == m_instances.end() || !MatchesToken(instanceIterator->second, expected) ||
         instanceIterator->second.heartbeatDeadline <= now) {
         return false;
@@ -139,7 +128,7 @@ std::optional<worker::PluginRemoved> PluginDirectory::Remove(const worker::Runti
                                                              worker::PluginRemovalReason reason)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto instanceIterator = m_instances.find(expected.sessionId);
+    const auto instanceIterator = m_instances.find(expected.instanceId);
     if (instanceIterator == m_instances.end() || !MatchesToken(instanceIterator->second, expected)) {
         return std::nullopt;
     }
@@ -162,7 +151,7 @@ std::optional<worker::PluginTarget> PluginDirectory::Select(std::string_view rou
     if (!instance.has_value()) {
         return std::nullopt;
     }
-    return worker::PluginTarget{instance->sessionId, instance->rpcEndpoint};
+    return worker::PluginTarget{instance->instanceId, instance->rpcEndpoint};
 }
 
 std::optional<worker::PluginInstance> PluginDirectory::SelectInstance(std::string_view routeKey)
@@ -177,10 +166,10 @@ std::optional<worker::PluginInstance> PluginDirectory::SelectInstance(std::strin
     }
 
     std::vector<std::string> candidates;
-    for (const auto& sessionId : routeIterator->second) {
-        const auto instanceIterator = m_instances.find(sessionId);
+    for (const auto& instanceId : routeIterator->second) {
+        const auto instanceIterator = m_instances.find(instanceId);
         if (instanceIterator != m_instances.end() && instanceIterator->second.heartbeatDeadline > now) {
-            candidates.push_back(sessionId);
+            candidates.push_back(instanceId);
         }
     }
     if (candidates.empty()) {
@@ -195,10 +184,10 @@ std::optional<worker::PluginInstance> PluginDirectory::SelectInstance(std::strin
     return selectedInstance;
 }
 
-std::optional<worker::PluginInstance> PluginDirectory::Find(std::string_view sessionId) const
+std::optional<worker::PluginInstance> PluginDirectory::Find(std::string_view instanceId) const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto instanceIterator = m_instances.find(std::string(sessionId));
+    const auto instanceIterator = m_instances.find(std::string(instanceId));
     if (instanceIterator == m_instances.end() || instanceIterator->second.heartbeatDeadline <= Now()) {
         return std::nullopt;
     }
@@ -260,9 +249,9 @@ std::vector<worker::PluginRemoved> PluginDirectory::Expire(worker::TimePoint now
             continue;
         }
         removed.push_back({iterator->second, worker::PluginRemovalReason::kHeartbeatTimeout});
-        const std::string sessionId = iterator->first;
+        const std::string instanceId = iterator->first;
         ++iterator;
-        RemoveInstanceLocked(sessionId);
+        RemoveInstanceLocked(instanceId);
     }
     return removed;
 }
@@ -270,14 +259,14 @@ std::vector<worker::PluginRemoved> PluginDirectory::Expire(worker::TimePoint now
 void PluginDirectory::AddInstanceLocked(const worker::PluginInstance& instance)
 {
     const std::string routeKey = BuildRouteKey(instance.identity);
-    m_instances.emplace(instance.sessionId, instance);
-    m_endpointToInstance[instance.rpcEndpoint] = instance.sessionId;
-    m_routeToInstances[routeKey].push_back(instance.sessionId);
+    m_instances.emplace(instance.instanceId, instance);
+    m_endpointToInstance[instance.rpcEndpoint] = instance.instanceId;
+    m_routeToInstances[routeKey].push_back(instance.instanceId);
 }
 
-void PluginDirectory::RemoveInstanceLocked(const std::string& sessionId)
+void PluginDirectory::RemoveInstanceLocked(const std::string& instanceId)
 {
-    const auto instanceIterator = m_instances.find(sessionId);
+    const auto instanceIterator = m_instances.find(instanceId);
     if (instanceIterator == m_instances.end()) {
         return;
     }
@@ -285,15 +274,15 @@ void PluginDirectory::RemoveInstanceLocked(const std::string& sessionId)
     const std::string routeKey = BuildRouteKey(instance.identity);
 
     const auto endpointIterator = m_endpointToInstance.find(instance.rpcEndpoint);
-    if (endpointIterator != m_endpointToInstance.end() && endpointIterator->second == sessionId) {
+    if (endpointIterator != m_endpointToInstance.end() && endpointIterator->second == instanceId) {
         m_endpointToInstance.erase(endpointIterator);
     }
 
     auto routeIterator = m_routeToInstances.find(routeKey);
     if (routeIterator != m_routeToInstances.end()) {
-        auto& sessionIds = routeIterator->second;
-        sessionIds.erase(std::remove(sessionIds.begin(), sessionIds.end(), sessionId), sessionIds.end());
-        if (sessionIds.empty()) {
+        auto& instanceIds = routeIterator->second;
+        instanceIds.erase(std::remove(instanceIds.begin(), instanceIds.end(), instanceId), instanceIds.end());
+        if (instanceIds.empty()) {
             m_routeToInstances.erase(routeIterator);
             m_routeCursor.erase(routeKey);
         }
@@ -304,14 +293,14 @@ void PluginDirectory::RemoveInstanceLocked(const std::string& sessionId)
 
 bool PluginDirectory::MatchesToken(const worker::PluginInstance& instance, const worker::RuntimeToken& token) const
 {
-    return instance.sessionId == token.sessionId && instance.rpcEndpoint == token.rpcEndpoint;
+    return instance.instanceId == token.instanceId && instance.rpcEndpoint == token.rpcEndpoint;
 }
 
 bool PluginDirectory::HasIdentityConflict(const worker::PluginInfo& identity) const
 {
     const auto now = Now();
-    for (const auto& [sessionId, instance] : m_instances) {
-        (void)sessionId;
+    for (const auto& [instanceId, instance] : m_instances) {
+        (void)instanceId;
         if (instance.heartbeatDeadline <= now || instance.identity.key != identity.key) {
             continue;
         }
@@ -325,11 +314,8 @@ bool PluginDirectory::HasIdentityConflict(const worker::PluginInfo& identity) co
 bool PluginDirectory::IsSameCommand(const worker::PluginInstance& instance,
                                     const worker::RegisterPluginCommand& command) const
 {
-    const auto& current = instance.identity;
-    const auto& incoming = command.identity;
-    const bool namesCompatible = current.name.empty() || incoming.name.empty() || current.name == incoming.name;
-    return instance.rpcEndpoint == command.rpcEndpoint && IsMigrationCompatibleKey(current.key, incoming.key) &&
-           namesCompatible;
+    return instance.rpcEndpoint == command.rpcEndpoint && instance.identity.key == command.identity.key &&
+           instance.identity.name == command.identity.name;
 }
 
 }  // namespace dcp

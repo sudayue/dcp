@@ -46,9 +46,9 @@ PluginRegistrationClientV2::PluginRegistrationClientV2(PluginRegistrationClientV
 }
 
 RegisterPluginAttempt PluginRegistrationClientV2::RegisterPlugin(const PluginInfo& plugin, const std::string& endpoint,
-                                                                 const std::string& sessionId) const
+                                                                 const std::string& instanceId) const
 {
-    if (!IsValidPluginKey(plugin.key) || plugin.name.empty() || endpoint.empty() || sessionId.empty()) {
+    if (!IsValidPluginKey(plugin.key) || plugin.name.empty() || endpoint.empty() || instanceId.empty()) {
         return {false, false, "Plugin 注册请求字段非法"};
     }
 
@@ -64,7 +64,7 @@ RegisterPluginAttempt PluginRegistrationClientV2::RegisterPlugin(const PluginInf
     protoPlugin->set_subtype(plugin.key.subtype);
     protoPlugin->set_name(plugin.name);
     request.set_endpoint(endpoint);
-    request.set_session_id(sessionId);
+    request.set_instance_id(instanceId);
 
     dcp::worker::v2::RegisterPluginResponse response;
     brpc::Controller controller;
@@ -78,9 +78,9 @@ RegisterPluginAttempt PluginRegistrationClientV2::RegisterPlugin(const PluginInf
 }
 
 PluginHeartbeatAttempt PluginRegistrationClientV2::PluginHeartbeat(const std::string& endpoint,
-                                                                   const std::string& sessionId) const
+                                                                   const std::string& instanceId) const
 {
-    if (endpoint.empty() || sessionId.empty()) {
+    if (endpoint.empty() || instanceId.empty()) {
         return {false, false, "Plugin Heartbeat 请求字段非法"};
     }
 
@@ -91,7 +91,7 @@ PluginHeartbeatAttempt PluginRegistrationClientV2::PluginHeartbeat(const std::st
 
     dcp::worker::v2::PluginHeartbeatRequest request;
     request.set_endpoint(endpoint);
-    request.set_session_id(sessionId);
+    request.set_instance_id(instanceId);
     dcp::worker::v2::PluginHeartbeatResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(m_options.timeoutMs);

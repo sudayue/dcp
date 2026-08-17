@@ -22,7 +22,7 @@
 namespace dcp {
 
 /**
- * @brief 串行执行 Probe 与目录替换，保证后完成的旧注册不能覆盖新 runtime
+ * @brief 使用 per-endpoint ticket 线性化注册，Probe 锁外执行，旧注册不得覆盖新 runtime
  */
 class PluginRegistrationV2Rpc : public dcp::worker::v2::PluginRegistrationService
 {

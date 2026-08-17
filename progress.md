@@ -250,3 +250,14 @@
 - 最终 heartbeat 合同 5s/15s：PluginProcessConfig/RegistrationSession 5000ms，kDefaultPluginHeartbeatTimeoutMs=15000，PluginDirectory heartbeatTimeout 15000，config/dcp.yaml 与 e2e yaml 同步。
 - 规范收口：同目录 include 去前缀、make_unique<brpc::Server>、kDefaultWorkerMaxConcurrency 复用、失实 Snapshot 注释修正。
 - 测试：并发预留不超 capacity、旧 reservation 只释放旧 slot、Master 同端口重启 Worker 自动重注册、默认 5s/15s 断言。
+
+
+### 2026-08-17：V3.5 Final Cleanup Patch（基于 8d86db1）
+- **状态：** patch_ready，未执行编译/测试，等待用户本地验证。
+- 修复 Master Worker 注册：由“持全局锁跨 Probe”改为 per-endpoint latest ticket；Probe 锁外执行，旧注册返回后 stale/no-op，不同 endpoint 可并发 Probe。
+- R12 收口：删除 `IsMigrationCompatibleKey` 和空 subtype 升级逻辑，endpoint owner 与同 instance 幂等均要求完整 PluginKey 精确匹配。
+- 按最新命名决策恢复 `instance_id/instanceId`：7 个 v2 Proto 字段及对应 C++/测试统一改回 instance 命名；语义仍是每次进程启动生成的 runtime fencing token。
+- 清理 Master WorkerState 的 `registeredAt/reportedCapacity/usesV2Control`、`WorkerRegisterStatus`；TaskService 删除 `LoadSnapshot/sourceGeneration/WorkerExecutionFailureReason`，错误 message 只作诊断。
+- 删除未调用 `MasterSession::permanentFailureCallback/PublishPermanentFailure`；`algorithmsChangedCallback` 改为 `pluginsChangedCallback`；修正 WorkerApp/README/architecture/reference 中 Snapshot/Lease/Unregister 等失实描述。
+- `scripts/build.sh` 的 Conan install 改为 `tee` 实时输出并保留 `${BUILD_DIR}/conan-install.log`。
+- 已做静态源码修改和测试用例更新；按用户要求本轮不执行编译与测试。

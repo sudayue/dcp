@@ -157,7 +157,7 @@ public:
                      dcp::worker::v2::WorkerProbeResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        response->set_session_id("runtime-worker-instance");
+        response->set_instance_id("runtime-worker-instance");
         response->set_capacity(4);
     }
 
@@ -187,7 +187,7 @@ bool ReportRuntimeProjection(int controlPort, int workerPort)
     dcp::master::v2::MasterControlService_Stub controlStub(&channel);
     dcp::master::v2::RegisterWorkerRequest registration;
     registration.set_endpoint(endpoint);
-    registration.set_session_id("runtime-worker-instance");
+    registration.set_instance_id("runtime-worker-instance");
     registration.set_capacity(4);
     dcp::master::v2::RegisterWorkerResponse registrationResponse;
     brpc::Controller registrationController;
@@ -198,7 +198,7 @@ bool ReportRuntimeProjection(int controlPort, int workerPort)
 
     dcp::master::v2::ReportPluginsRequest report;
     report.set_endpoint(endpoint);
-    report.set_session_id("runtime-worker-instance");
+    report.set_instance_id("runtime-worker-instance");
     auto* plugin = report.add_plugins();
     plugin->set_id(77);
     plugin->set_type(dcp::common::v2::Plugin::MODEL);

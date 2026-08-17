@@ -20,7 +20,7 @@ struct RegistrationSessionOptions
 {
     std::string workerEndpoint;
     PluginInfo plugin;
-    std::string sessionId;
+    std::string instanceId;
     std::string pluginEndpoint;
     std::chrono::milliseconds heartbeatInterval{5000};
     std::chrono::milliseconds initialRetryBackoff{1000};
@@ -28,7 +28,7 @@ struct RegistrationSessionOptions
 
 /**
  * @class RegistrationSession
- * @brief 使用 endpoint + session_id 发送 v2 注册与心跳，Worker 重启后自动重新注册
+ * @brief 使用 endpoint + instance_id 发送 v2 注册与心跳，Worker 重启后自动重新注册
  */
 class RegistrationSession
 {

@@ -106,32 +106,42 @@ R09.1 — C09.1-02（PluginRegistrationV2Authoritative），C09.1-01 已完成
 - **状态：** completed
 
 #### C09.1-06 — OfflineDependencyClosure
-- [ ] cpp-httplib 受控 bundle；verify.sh 删 source 数量硬编码，requires+test_requires 静态入口 + fresh --no-remote 全 graph 验收
-- **状态：** pending
+- [x] cpp-httplib 受控 bundle；verify.sh 删 source 数量硬编码，requires+test_requires 静态入口 + fresh --no-remote 全 graph 验收
+- **状态：** completed（`ebf785e`）
 
 ### R10：HTTP 切 cpp-httplib（V3.5 修订版）
-- [ ] cpp-httplib 接管北向 HTTP，外部合同保持（含 /plugins golden 空 subtype 省略）
-- [ ] 删除 brpc HTTP 壳与 master_http.proto；legacy /jobs/calculate、/jobs/status 保留
-- [ ] 全量验证并提交
-- **状态：** pending
+- [x] cpp-httplib 接管北向 HTTP，外部合同保持（含 /plugins golden 空 subtype 省略）
+- [x] 删除 brpc HTTP 壳与 master_http.proto；legacy /jobs/calculate、/jobs/status 保留
+- [x] 全量验证并提交
+- **状态：** completed（`0e7e5c1`）
 
 ### R11：RuntimeDb / dcpctl / sqlite3 CLI
-- [ ] 新逻辑能力投影与 CLI 测试
-- [ ] 删除 Python sqlite3 状态路径
-- [ ] 全量验证并提交
-- **状态：** pending
+- [x] 新逻辑能力投影与 CLI 测试
+- [x] 删除 Python sqlite3 状态路径
+- [x] 全量验证并提交
+- **状态：** completed（`fe23cdf`）
 
 ### R12：Feature Enable / Cleanup / 发布
-- [ ] 启用 subtype 与跨 PluginKey 重复 id
-- [ ] 完成部署、包、旧符号和双架构检查
-- [ ] Debug/Release/Standalone/Distributed 全量验证
-- [ ] 最终双轴审查并提交
-- **状态：** pending
+- [x] 启用 subtype 与跨 PluginKey 重复 id
+- [x] 完成部署、包、旧符号和双架构检查
+- [x] Debug/Release/Standalone/Distributed 全量验证
+- [x] 提交最终 feature enable
+- **状态：** completed（`8d86db1`）
 
-## 关键问题
-1. cpp-httplib 必须先经联网 Conan home 下载，再灌入默认离线缓存。
-2. R06～R09 必须维持 legacy Snapshot 双报，避免旧发现 HTTP 数据断档。
-3. 新 Calculate 两段 brpc 调用必须 `max_retry=0`，与单次执行语义一致。
+### V3.5 Final Cleanup（基于 `8d86db1`）
+- [x] 代码修改：Master Worker registration ticket，Probe 锁外并发
+- [x] 代码修改：删除 R12 后的 PluginKey 迁移兼容逻辑
+- [x] 命名修订：runtime fencing 字段统一保留 `instance_id/instanceId`
+- [x] 清理 Worker/Task 无消费者字段、重复结果状态、dead callback 和 algorithms 命名
+- [x] 同步当前架构 README/AGENTS/progress/task_plan；build.sh Conan 输出改为实时日志
+- [x] 补充/修订相关单元测试源码
+- [ ] 用户本地 Debug/Release 构建与全量测试验证
+- **状态：** patch_ready，等待本地验证
+
+## 当前验证重点
+1. Final Cleanup 后 Master 同 endpoint 旧注册不得覆盖新 `instance_id`，不同 endpoint Probe 应可并发。
+2. R12 后 `PluginKey(type, subtype, id)` 必须精确匹配，空 subtype 不再作为迁移通配符。
+3. runtime fencing 字段保留 `instance_id` 命名，只用于进程实例 ABA 防护，不进入 PluginKey、HTTP 或 RuntimeDb。
 
 ## 已做决策
 | 决策 | 理由 |

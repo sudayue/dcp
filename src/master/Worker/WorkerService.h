@@ -49,7 +49,7 @@ struct WorkerServiceOptions
 /**
  * @brief Master 侧 Worker 状态权威
  *
- * 收敛 Worker 目录（状态表、session_id fencing、心跳 TTL、路由索引）、路由选择策略和会话失效收敛。
+ * 收敛 Worker 目录（instance_id fencing、心跳 TTL、路由索引）、路由选择策略和实例失效。
  * 维护 route_key 维度的实时可用性与负载，并存储 PluginInfo 供模型/算法展示。
  */
 class WorkerService final
@@ -57,7 +57,7 @@ class WorkerService final
 public:
     /**
      * @brief 构造 WorkerService
-     * @param options TTL、宽限期、扫描间隔和单调时钟配置
+     * @param options 心跳超时、扫描间隔和单调时钟配置
      * @param runtimeDb 运行时运维投影数据库
      */
     WorkerService(WorkerServiceOptions options, RuntimeDb& runtimeDb);
@@ -72,7 +72,7 @@ public:
     void Stop();
 
     /** @brief 登记已由 WorkerProbe 验证的 v2 Worker 实例及固定 capacity */
-    WorkerRegisterResult RegisterWorkerV2(const std::string& endpoint, const std::string& workerSessionId,
+    WorkerRegisterResult RegisterWorkerV2(const std::string& endpoint, const std::string& workerInstanceId,
                                           std::uint32_t capacity);
 
     /** @brief 精确匹配当前实例时刷新 Worker 心跳 */
@@ -89,12 +89,11 @@ public:
     // ==================== 会话失效 ====================
 
     /**
-     * @brief compare-and-remove 会话，并结束仅绑定该旧会话的非终态 Job
-     * @param target 预期失效的精确 Worker Session
-     * @param errorMessage 写入关联非终态 Job 的失败原因
-     * @return 目录中精确匹配的 Session 被删除时返回 true
+     * @brief 仅当 endpoint + instance_id 精确匹配当前 Worker 时移除该实例
+     * @param target 预期失效的精确 Worker 调用目标
+     * @return 当前实例被移除时返回 true
      */
-    bool InvalidateSession(const WorkerDispatchTarget& target, const std::string& errorMessage);
+    bool InvalidateSession(const WorkerDispatchTarget& target);
 
     /**
      * @brief 批量移除过期会话，并在一次注册表扫描中收敛关联 Job
@@ -110,7 +109,7 @@ public:
     /** @brief 判断端点是否存在已登记的 Worker 会话 */
     bool HasWorker(const std::string& endpoint) const;
 
-    /** @brief 将有效 Worker 快照中的 plugin_id 解析为 route_key */
+    /** @brief 将有效 Worker Plugin 集合中的 plugin_id 解析为 route_key */
     ModelLookupResult ResolveModel(std::int64_t pluginId) const;
 
     /** @brief 聚合在线 Worker v2 报告的逻辑 Plugin，按 PluginKey 去重并稳定排序 */
@@ -119,12 +118,9 @@ public:
 private:
     struct WorkerState
     {
-        std::string sessionId;
-        WorkerServiceTimePoint registeredAt;
-        std::uint32_t reportedCapacity = 0;
+        std::string instanceId;
         std::vector<PluginInfo> reportedPlugins;
         WorkerServiceTimePoint lastHeartbeatAt;
-        bool usesV2Control = false;
         bool hasPluginReport = false;
         std::shared_ptr<WorkerSlot> slot;
     };

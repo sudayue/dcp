@@ -88,7 +88,7 @@ private:
 PluginRuntimeOptions MakeOptions(std::size_t maxRunning = 1, std::size_t maxQueued = 1)
 {
     PluginRuntimeOptions options;
-    options.sessionId = "plugin-instance";
+    options.instanceId = "plugin-instance";
     options.maxRunning = maxRunning;
     options.maxQueued = maxQueued;
     options.maxPayloadBytes = 64;
@@ -106,7 +106,7 @@ TEST(PluginRuntimeTest, ExecutesValidJsonObject)
     EXPECT_EQ(PluginCalculateStatus::kSuccess, result.status);
     EXPECT_EQ(R"({"echo":{"input":1}})", result.data);
     EXPECT_EQ(1, observer->m_calls.load());
-    EXPECT_EQ("plugin-instance", runtime.SessionId());
+    EXPECT_EQ("plugin-instance", runtime.InstanceId());
     EXPECT_EQ(12, runtime.Identity().key.id);
 }
 

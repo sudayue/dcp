@@ -73,7 +73,7 @@ C++ 改动应执行项目 `.clang-format`。核心业务层不得引入 protobuf
 Client -> dcp_master -> dcp_worker -> dcp_model_host / dcp_plugin_host
 ```
 
-Master 和 Worker 分别读取 `master`、`worker` 配置段。Worker 使用固定 endpoint 向 Master 注册，并周期上报完整快照。
+Master 和 Worker 分别读取 `master`、`worker` 配置段。Worker 使用固定 endpoint 向 Master 注册，周期发送心跳，并在 Plugin 集合变化时上报完整 `ReportPlugins`。
 
 ### 2.2 Standalone
 
@@ -233,11 +233,11 @@ IPlugin 包包含 `plugin.yaml` 和动态库，使用 `DCP_EXPORT_PLUGIN` 导出
 
 - `PluginKey(type, subtype, id)`：`plugin.db` 中的稳定逻辑身份，也是业务路由身份；
 - `route_key`：由 `MakeRouteKey(PluginKey)` 生成，为 `type/id` 或 `type/subtype/id`；
-- `session_id`：一次进程启动的不可复用会话身份；
+- `instance_id`：一次进程启动的不可复用实例标识，只用于 runtime fencing；
 - `PluginIdentityResolver`：按 type/name/version 只读解析静态身份；
-- `RegistrationSession`：注册、续租、Worker 重启后的重新注册和条件注销。
+- `RegistrationSession`：注册、心跳，以及 Worker 重启后的自动重新注册。
 
-Worker 反连 Plugin 执行 Probe，验证插件端点可达且运行时会话有效。心跳以 session_id fencing，过期会话由 Worker 驱逐。
+Worker 反连 Plugin 执行 Probe，验证插件端点可达且 `instance_id` 匹配。心跳以 `endpoint + instance_id` fencing，过期实例由 Worker 驱逐。
 
 部署视图存在两种身份，职责不得混淆：
 
@@ -396,7 +396,7 @@ Worker 的 `allowed_plugin_endpoint_hosts` 应配置最小范围，避免无边�
 日志关联键：
 
 ```text
-job_id route_key session_id worker_endpoint code
+job_id route_key instance_id worker_endpoint code
 ```
 
 不得记录完整业务 payload。brpc `/vars` 用于观察注册、心跳、驱逐、队列和执行指标。

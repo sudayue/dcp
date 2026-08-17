@@ -14,7 +14,7 @@ Standalone 不维护本地任务旁路，而是在同一进程内组合正式 `M
 | 进程 | 主要职责 |
 |---|---|
 | Master | 北向 HTTP、Job 投影、Worker 选择、南向控制面和运行态投影 |
-| Worker | Plugin 注册与租约、任务执行、完整快照和 Job 事件上报 |
+| Worker | Plugin 注册/心跳、同步任务执行和完整 Plugin 集合上报 |
 | ModelHost | 加载 ZIP 模型包，通过纯 C ABI 执行算法 |
 | PluginHost | 加载同工具链构建的 `IPlugin` 动态库 |
 | Standalone | 组合正式 Master 与 Worker，不复制业务实现 |
@@ -27,14 +27,15 @@ Worker 不扫描、解压或拉起 Plugin Process。插件由部署脚本、syst
 
 ```text
 MasterApp
-├── HttpGateway          北向 HTTP 适配
-├── JobService           Job 编排、固定 Worker、对账与刷新
-├── JobRegistry          Job 状态投影与修订保护
-├── WorkerService        Worker 会话、快照、TTL 和路由选择
-├── WorkerTaskClient     Master -> Worker RPC 适配
-├── WorkerReportRpc      Worker -> Master 控制面适配
+├── HttpServer           cpp-httplib 北向 HTTP Server
+├── HttpGateway          HTTP 路由、JSON 与业务适配
+├── JobService           同步/异步共用的单次执行编排
+├── JobExecutor          固定线程数、有界异步队列
+├── JobRegistry          Job 状态投影与终态保护
+├── WorkerService        Worker 实例、心跳、Plugin 集合、容量预留与路由
+├── WorkerClient         Master -> Worker v2 Calculate RPC
+├── MasterControlV2Rpc   Worker -> Master 注册、心跳与 Plugin 报告
 ├── RuntimeDb            单向运维投影
-├── HTTP brpc::Server
 └── Worker 控制 brpc::Server
 ```
 
@@ -50,7 +51,7 @@ MasterApp
 1. `JobService::StartJob` 创建 `JobRecord`（PENDING）并提交到有界执行器，队列满即拒绝。
 2. 执行线程经 `WorkerService::ReserveWorker` 固定 Worker 实例后发起 `Calculate`。
 3. `JobRegistry` 只接受合法状态迁移（PENDING → RUNNING → SUCCESS/FAILED）。
-4. Worker 失联或实例替换时，绑定到旧实例的未完成 Job 失败，不跨 Worker 重放。
+4. Worker 调用传输失败或实例失效时，本次 Job 失败，不跨 Worker 重放。
 
 ## 3. Worker
 
@@ -58,25 +59,21 @@ MasterApp
 
 ```text
 WorkerApp
-├── PluginDirectory         实时插件实例、租约与路由
-├── PluginClient            固定实例 RPC 调用
-├── PluginService           注册、续租、健康和快照视图
-├── PluginRegistrationRpc   Plugin -> Worker 协议适配
-├── TaskService             同步/异步任务状态、容量和轮询
-├── TaskRpc                 Master -> Worker 协议适配
-├── MasterSession           注册、快照、Job 事件与恢复
+├── PluginDirectory            实时 Plugin 实例、心跳 TTL 与路由
+├── PluginClient               固定实例 v2 Calculate/Probe 客户端
+├── PluginService              注册、心跳、超时清理和逻辑投影
+├── PluginRegistrationV2Rpc    Plugin -> Worker 注册/心跳适配
+├── TaskService                同步执行与本地容量门禁
+├── WorkerExecutionV2Rpc       Master -> Worker Probe/Calculate 适配
+├── MasterSession              Worker 注册、心跳、完整 Plugin 报告与恢复
 └── brpc::Server
 ```
 
-`PluginDirectory` 是 Worker 内实时插件状态的唯一事实源。`TaskService` 在接纳任务时固定 Plugin 实例；插件失效只驱逐匹配的租约令牌，不误伤同名重注册实例。
+`PluginDirectory` 是 Worker 内实时 Plugin 状态的唯一事实源。`TaskService` 在接纳任务时固定 Plugin 实例；旧 `instance_id` 的心跳或延迟失败只能驱逐对应旧实例，不能误伤同 endpoint 的新实例。
 
-`MasterSession` 使用阶段状态机完成：
+`MasterSession` 维护 Worker 注册、5 秒心跳和 dirty-coalescing 的完整 `ReportPlugins` 上报；Master 重启或返回 `registered=false` 时重新注册并重放当前 Plugin 集合。
 
-```text
-Created -> Running -> PreparingStop -> Draining -> Stopped
-```
-
-停机时先停止新的状态生产，再在有界预算内刷新终态事件，最后注销 Worker。
+停机时停止上报线程和 RPC 入口，不存在额外的 Worker Unregister 业务协议。
 
 ## 4. Plugin Process
 
@@ -86,19 +83,19 @@ ModelHost 与 PluginHost 共享以下框架能力：
 配置 YAML
   -> PluginIdentityResolver 读取 plugin.db Schema v5
   -> ModelExecutor / HostExecutor 加载包
-  -> PluginRuntime 提供统一 RPC、容量和执行状态
-  -> RegistrationSession 主动注册、续租、重注册和注销
+  -> PluginRuntime 提供 Probe/Calculate
+  -> RegistrationSession 主动注册、心跳并在 Worker 重启后重新注册
 ```
 
 - `PluginKey(type, subtype, id)`：`plugin.db` 中的稳定逻辑身份，复合身份已启用（id 仅在 `(type, subtype, id)` 整体内唯一）。
 - `route_key`：执行路由，格式为 `type/<id>` 或 `type/<subtype>/<id>`。
-- `session_id`：一次进程启动的不可复用会话身份（Plugin/Worker 两侧 fencing 均基于它）。
+- `instance_id`：一次进程启动生成的不可复用实例标识，只用于 Plugin/Worker runtime fencing，不进入 PluginKey、HTTP 或 RuntimeDb。
 - `plugin.db`：Schema v5 静态身份库。
 - `plugin_runtime.db`：Master/Standalone 写入的单向运维投影。
 
 部署侧职责分离：运维身份是 type + 实例名（`conf/plugins/{models,hosts}/<name>.yaml`、PID 文件、systemd 实例），路由身份是完整 PluginKey；逻辑插件包路径 `plugins/{type}/[<subtype>/]<id>/` 由 PluginKey 派生。
 
-`PluginRuntime` 对同步和异步执行共用并发与队列上限。RPC 超时不能强制终止已进入第三方本地代码的线程，因此永久阻塞必须由进程监督器处理。
+`PluginRuntime` 负责同步 Calculate 的本地并发门禁。RPC 超时不能强制终止已进入第三方本地代码的线程，因此永久阻塞必须由进程监督器处理。
 
 ## 5. Standalone
 

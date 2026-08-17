@@ -18,11 +18,11 @@
 namespace dcp {
 namespace {
 
-WorkerPluginReport MakeReport(const std::string& endpoint, const std::string& sessionId, std::int64_t pluginId = 7,
+WorkerPluginReport MakeReport(const std::string& endpoint, const std::string& instanceId, std::int64_t pluginId = 7,
                               const std::string& name = "测试模型")
 {
     WorkerPluginReport report;
-    report.session = {endpoint, sessionId};
+    report.session = {endpoint, instanceId};
     report.plugins.push_back({PluginKey{PluginType::kModel, "", pluginId}, name});
     return report;
 }
@@ -56,7 +56,7 @@ TEST_F(WorkerServiceTest, V2RegistrationReplacesEndpointOwner)
 
     ASSERT_TRUE(replacement.accepted);
     ASSERT_TRUE(replacement.replacedSession.has_value());
-    EXPECT_EQ("instance-a", replacement.replacedSession->sessionId);
+    EXPECT_EQ("instance-a", replacement.replacedSession->instanceId);
     EXPECT_FALSE(service.TouchWorker({"worker-a", "instance-a"}));
     EXPECT_TRUE(service.TouchWorker({"worker-a", "instance-b"}));
 }
@@ -176,9 +176,9 @@ TEST_F(WorkerServiceTest, ConditionalInvalidationPreservesReplacement)
     WorkerService service({}, *m_runtimeDb);
     ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-new", 1).accepted);
 
-    EXPECT_FALSE(service.InvalidateSession({"worker-a", "instance-old"}, "旧调用失败"));
+    EXPECT_FALSE(service.InvalidateSession({"worker-a", "instance-old"}));
     EXPECT_TRUE(service.HasWorker("worker-a"));
-    EXPECT_TRUE(service.InvalidateSession({"worker-a", "instance-new"}, "当前调用失败"));
+    EXPECT_TRUE(service.InvalidateSession({"worker-a", "instance-new"}));
     EXPECT_FALSE(service.HasWorker("worker-a"));
 }
 

@@ -42,19 +42,19 @@ public:
      * @brief 注册经 Probe 可验证的 Plugin runtime
      * @param plugin 逻辑 Plugin 信息
      * @param endpoint Plugin Runtime endpoint
-     * @param sessionId 本次进程启动生成的 fencing token
+     * @param instanceId 本次进程启动生成的 fencing token
      * @return 传输状态与对端注册结果
      */
     RegisterPluginAttempt RegisterPlugin(const PluginInfo& plugin, const std::string& endpoint,
-                                         const std::string& sessionId) const;
+                                         const std::string& instanceId) const;
 
     /**
      * @brief 刷新当前 endpoint + instance 的存活时间
      * @param endpoint Plugin Runtime endpoint
-     * @param sessionId 本次进程启动生成的 fencing token
+     * @param instanceId 本次进程启动生成的 fencing token
      * @return 传输状态与 Worker 登记状态
      */
-    PluginHeartbeatAttempt PluginHeartbeat(const std::string& endpoint, const std::string& sessionId) const;
+    PluginHeartbeatAttempt PluginHeartbeat(const std::string& endpoint, const std::string& instanceId) const;
 
 private:
     PluginRegistrationClientV2Options m_options;

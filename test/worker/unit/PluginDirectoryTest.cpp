@@ -13,12 +13,12 @@
 namespace dcp {
 namespace {
 
-worker::RegisterPluginCommand MakeCommand(const std::string& sessionId, const std::string& endpoint,
+worker::RegisterPluginCommand MakeCommand(const std::string& instanceId, const std::string& endpoint,
                                           const std::string& subtype = "acoustic", std::int64_t id = 12)
 {
     worker::RegisterPluginCommand command;
     command.identity = {{PluginType::kModel, subtype, id}, "Bellhop 声场模型"};
-    command.sessionId = sessionId;
+    command.instanceId = instanceId;
     command.rpcEndpoint = endpoint;
     return command;
 }
@@ -30,7 +30,7 @@ TEST(PluginDirectoryTest, VerifiedRuntimeCanBeSelectedAndTouched)
 
     const auto target = directory.Select("model/acoustic/12");
     ASSERT_TRUE(target.has_value());
-    EXPECT_EQ("instance-a", target->sessionId);
+    EXPECT_EQ("instance-a", target->instanceId);
     EXPECT_TRUE(directory.Touch({"127.0.0.1:9200", "instance-a"}));
 }
 
@@ -41,10 +41,34 @@ TEST(PluginDirectoryTest, ReusedEndpointReplacesOnlySamePluginKey)
     const auto replacement = directory.ReplaceVerified(MakeCommand("instance-new", "127.0.0.1:9200"));
     ASSERT_TRUE(replacement.IsSuccess());
     ASSERT_TRUE(replacement.replaced.has_value());
-    EXPECT_EQ("instance-old", replacement.replaced->instance.sessionId);
+    EXPECT_EQ("instance-old", replacement.replaced->instance.instanceId);
 
     const auto conflict = directory.ReplaceVerified(MakeCommand("other", "127.0.0.1:9200", "other"));
     EXPECT_EQ(RegisterStatus::kConflict, conflict.status);
+}
+
+TEST(PluginDirectoryTest, EmptySubtypeDoesNotAliasNamedSubtype)
+{
+    PluginDirectory directory;
+    ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-old", "127.0.0.1:9200", "")).IsSuccess());
+
+    const auto conflict = directory.ReplaceVerified(MakeCommand("instance-new", "127.0.0.1:9200", "acoustic"));
+    EXPECT_EQ(RegisterStatus::kConflict, conflict.status);
+    EXPECT_TRUE(directory.Find("instance-old").has_value());
+    EXPECT_FALSE(directory.Find("instance-new").has_value());
+}
+
+TEST(PluginDirectoryTest, SameInstanceIdCannotChangePluginKey)
+{
+    PluginDirectory directory;
+    ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200", "")).IsSuccess());
+
+    const auto conflict = directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200", "acoustic"));
+    EXPECT_EQ(RegisterStatus::kConflict, conflict.status);
+
+    const auto instance = directory.Find("instance-a");
+    ASSERT_TRUE(instance.has_value());
+    EXPECT_TRUE(instance->identity.key.subtype.empty());
 }
 
 TEST(PluginDirectoryTest, StaleTokenCannotTouchOrRemoveReplacement)
@@ -94,7 +118,7 @@ TEST(PluginDirectoryTest, RoundRobinSelectsLiveInstances)
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200")).IsSuccess());
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-b", "127.0.0.1:9201")).IsSuccess());
 
-    EXPECT_NE(directory.Select("model/acoustic/12")->sessionId, directory.Select("model/acoustic/12")->sessionId);
+    EXPECT_NE(directory.Select("model/acoustic/12")->instanceId, directory.Select("model/acoustic/12")->instanceId);
 }
 
 TEST(PluginDirectoryTest, IdempotentDuplicateKeepsIdentityAndRefreshesHeartbeat)
@@ -110,7 +134,7 @@ TEST(PluginDirectoryTest, IdempotentDuplicateKeepsIdentityAndRefreshesHeartbeat)
     ASSERT_TRUE(after.has_value());
     EXPECT_EQ(before->identity.key.subtype, after->identity.key.subtype);
     EXPECT_EQ(before->identity.name, after->identity.name);
-    EXPECT_EQ(before->sessionId, after->sessionId);
+    EXPECT_EQ(before->instanceId, after->instanceId);
     EXPECT_GT(after->heartbeatDeadline, before->heartbeatDeadline);
 }
 
@@ -143,7 +167,7 @@ TEST(PluginDirectoryTest, TimeoutSweepRemovesOnlyExpiredSession)
     now += std::chrono::milliseconds(6);
     const auto removed = directory.Expire();
     ASSERT_EQ(1U, removed.size());
-    EXPECT_EQ("instance-a", removed.front().instance.sessionId);
+    EXPECT_EQ("instance-a", removed.front().instance.instanceId);
     EXPECT_EQ(worker::PluginRemovalReason::kHeartbeatTimeout, removed.front().reason);
     EXPECT_TRUE(directory.Find("instance-b").has_value());
 }

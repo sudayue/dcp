@@ -26,7 +26,7 @@ struct PluginServiceOptions
 {
     std::chrono::milliseconds expirySweepInterval{1000};
     std::function<void(const worker::PluginRemoved&)> removedCallback;
-    std::function<void()> algorithmsChangedCallback;
+    std::function<void()> pluginsChangedCallback;
 };
 
 enum class PluginServiceState
@@ -66,7 +66,7 @@ private:
     void ExpireHeartbeats();
     void HandleRemoval(const worker::PluginRemoved& removed);
     void HandleRemovals(const std::vector<worker::PluginRemoved>& removed);
-    void NotifyAlgorithmsChanged();
+    void NotifyPluginsChanged();
 
     PluginServiceOptions m_options;
     PluginDirectory& m_directory;

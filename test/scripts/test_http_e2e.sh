@@ -233,8 +233,8 @@ worker:
   max_concurrency: 4
   plugin_runtime_database_path: "data/plugin_runtime.db"
   allowed_plugin_endpoint_hosts: []
-  # 测试专用：缩短心跳超时，使 kill -KILL 后失效插件在约 2s 内被驱逐，
-  # 避免 30s 默认值拖慢 wait_plugin_state absent 轮询。生产默认 30s。
+  # 测试专用：缩短 Plugin 生命周期检测，但仍保持 timeout >= 3 * interval。
+  # 500ms 心跳 + 2000ms 超时可在约 2s 内驱逐 kill -KILL 实例；生产默认 5000ms / 15000ms。
   plugin_heartbeat_timeout_ms: 2000
   # 测试专用：缩短 Worker→Master 心跳间隔，使 Master 重启后 Worker 在约 4s 内
   # （8 倍退避上限）完成重注册。生产默认 5000ms。
@@ -245,6 +245,7 @@ standalone:
   port: ${WORKER_PORT}
 plugin:
   worker_endpoint: "127.0.0.1:${WORKER_PORT}"
+  heartbeat_interval_ms: 500
 logging:
   level: "INFO"
   console: false
@@ -280,7 +281,8 @@ start_model() {
     local log_name="${3:-model}"
     (cd "${RUNTIME_ROOT}" && "${MODEL_HOST_BIN}" --model_dir="${RUNTIME_ROOT}/models/${model_name}" \
         --plugin_db="${RUNTIME_ROOT}/data/plugin.db" --rpc="127.0.0.1:${model_port}" \
-        --register_to="127.0.0.1:${WORKER_PORT}") >"${RUNTIME_ROOT}/${log_name}.log" 2>&1 &
+        --register_to="127.0.0.1:${WORKER_PORT}" --config=Config/dcp.yaml) \
+        >"${RUNTIME_ROOT}/${log_name}.log" 2>&1 &
     PLUGIN_PIDS+=("$!")
 }
 

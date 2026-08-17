@@ -72,8 +72,8 @@ PluginProbeResult PluginClient::Probe(const std::string& endpoint)
         result.message = "Probe 返回的 Plugin type 无效";
         return result;
     }
-    result.sessionId = response.session_id();
-    if (!IsValidPluginKey(result.plugin.key) || result.plugin.name.empty() || result.sessionId.empty()) {
+    result.instanceId = response.instance_id();
+    if (!IsValidPluginKey(result.plugin.key) || result.plugin.name.empty() || result.instanceId.empty()) {
         result.message = "Probe 返回的 Plugin 身份字段非法";
     }
     return result;
