@@ -20,11 +20,11 @@ class V2FakeExecutor final : public PluginExecutor
 public:
     V2FakeExecutor()
     {
-        m_descriptor.identity.key = {PluginType::kModel, "acoustic", 12};
-        m_descriptor.identity.name = "Bellhop 声场模型";
+        m_identity.key = {PluginType::kModel, "acoustic", 12};
+        m_identity.name = "Bellhop 声场模型";
     }
 
-    const PluginDescriptor& Descriptor() const noexcept override { return m_descriptor; }
+    const PluginIdentity& Identity() const noexcept override { return m_identity; }
 
     PluginExecuteResult Execute(std::string_view data) override
     {
@@ -42,7 +42,7 @@ public:
     int ExecuteCount() const noexcept { return m_executeCount; }
 
 private:
-    PluginDescriptor m_descriptor;
+    PluginIdentity m_identity;
     bool m_failNext = false;
     int m_executeCount = 0;
 };

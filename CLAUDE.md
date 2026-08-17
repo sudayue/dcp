@@ -21,7 +21,7 @@
 ./scripts/build/package.sh standalone release
 ```
 
-测试 suite 从当前 CTest 标签动态生成。模块集合包括 `smoke/common/master/worker/bellhop/plugin/standalone/scripts`，层级集合包括 `unit/integration/system`；多个 suite 取并集，`--regex` 再取交集。
+测试 suite 从当前 CTest 标签动态生成。模块集合包括 `common/master/worker/bellhop/plugin/standalone/scripts`，层级集合包括 `unit/integration/system`；多个 suite 取并集，`--regex` 再取交集。
 
 ## 当前架构
 

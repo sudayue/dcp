@@ -41,17 +41,16 @@ MasterApp
 ### 2.1 同步调用
 
 1. `HttpGateway` 解析 `route_key` 和 JSON。
-2. `JobService::Calculate` 向 `WorkerService` 请求固定 `WorkerDispatchTarget`。
-3. `WorkerTaskClient` 调用该 Worker 的 `CalculateTask`。
+2. `JobService::Calculate` 经 `WorkerService::ReserveWorker` 原子预留容量并固定 `WorkerDispatchTarget`。
+3. `WorkerClient` 调用该 Worker 的 `Calculate` RPC。
 4. 调用结果转换为统一 `WorkerCallStatus` 后返回 HTTP。
 
 ### 2.2 异步调用
 
-1. `JobService` 创建 `JobRecord` 并固定 Worker 实例。
-2. 首次 `StartTask` 返回不确定结果时进入有界对账队列。
-3. Worker 以单调 revision 上报 Job 事件。
-4. `JobRegistry` 只接受合法状态迁移和更新修订。
-5. Worker 失联或实例替换时，绑定到旧实例的未完成 Job 失败，不跨 Worker 重放。
+1. `JobService::StartJob` 创建 `JobRecord`（PENDING）并提交到有界执行器，队列满即拒绝。
+2. 执行线程经 `WorkerService::ReserveWorker` 固定 Worker 实例后发起 `Calculate`。
+3. `JobRegistry` 只接受合法状态迁移（PENDING → RUNNING → SUCCESS/FAILED）。
+4. Worker 失联或实例替换时，绑定到旧实例的未完成 Job 失败，不跨 Worker 重放。
 
 ## 3. Worker
 
@@ -85,17 +84,19 @@ ModelHost 与 PluginHost 共享以下框架能力：
 
 ```text
 配置 YAML
-  -> PluginIdentityResolver 读取 plugin.db Schema v4
+  -> PluginIdentityResolver 读取 plugin.db Schema v5
   -> ModelExecutor / HostExecutor 加载包
   -> PluginRuntime 提供统一 RPC、容量和执行状态
   -> RegistrationSession 主动注册、续租、重注册和注销
 ```
 
-- `plugin_id`：静态兼容身份。
-- `route_key`：执行路由，格式为 `model/<plugin_id>` 或 `host/<plugin_id>`。
-- `instance_id`：一次进程启动的不可复用身份。
-- `plugin.db`：Schema v4 静态身份库。
+- `PluginKey(type, subtype, id)`：`plugin.db` 中的稳定逻辑身份，复合身份已启用（id 仅在 `(type, subtype, id)` 整体内唯一）。
+- `route_key`：执行路由，格式为 `type/<id>` 或 `type/<subtype>/<id>`。
+- `session_id`：一次进程启动的不可复用会话身份（Plugin/Worker 两侧 fencing 均基于它）。
+- `plugin.db`：Schema v5 静态身份库。
 - `plugin_runtime.db`：Master/Standalone 写入的单向运维投影。
+
+部署侧职责分离：运维身份是 type + 实例名（`conf/plugins/{models,hosts}/<name>.yaml`、PID 文件、systemd 实例），路由身份是完整 PluginKey；逻辑插件包路径 `plugins/{type}/[<subtype>/]<id>/` 由 PluginKey 派生。
 
 `PluginRuntime` 对同步和异步执行共用并发与队列上限。RPC 超时不能强制终止已进入第三方本地代码的线程，因此永久阻塞必须由进程监督器处理。
 
@@ -115,7 +116,7 @@ StandaloneApp
 
 | 数据 | 权威来源 | 用途 |
 |---|---|---|
-| Plugin 静态身份 | `plugin.db` Schema v4 | `plugin_id/type/name/version/enabled` |
+| Plugin 静态身份 | `plugin.db` Schema v5 | `(type, subtype, id)/name/package_version/enabled` |
 | Worker/Plugin 实时路由 | Worker 内存 | 调度和执行 |
 | Master Job 状态 | `JobRegistry` | 北向查询与事件收敛 |
 | 运维状态 | `plugin_runtime.db` | `dcpctl status` 只读投影 |
@@ -146,7 +147,7 @@ plugins host executables -> plugins core
 
 | 目录 | 主要目标 |
 |---|---|
-| `src/common` | `dcp::protocol`、`dcp::config`、`dcp::log` 等基础目标 |
+| `src/common` | `dcp_protocol_*_v2`、`dcp::config`、`dcp::log` 等基础目标 |
 | `src/master` | `dcp_master_core`、`dcp_master` |
 | `src/worker` | `dcp_worker_core`、`dcp_worker` |
 | `src/standalone` | `dcp_standalone_core`、`dcp_standalone` |

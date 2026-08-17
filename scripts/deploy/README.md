@@ -24,6 +24,10 @@
 └── systemd/
 ```
 
+逻辑包路径由完整 `PluginKey(type, subtype, id)` 派生（subtype 为空时无该目录层级）。
+发布包只提供 runtime 容器目录；逻辑包随 `plugins/` 一并发布时，`install.sh`
+递归保留相对路径原样安装。所有脚本按 type + 实例名定位插件，不假定 id 全局唯一。
+
 `plugin.db` 只有静态身份；当前 Worker、Plugin、PID 和 ready 状态只来自
 `plugin_runtime.db`。部署脚本不得把运行状态写回 `plugin.db`。
 默认运行投影路径为 `<PREFIX>/data/plugin_runtime.db`；自定义路径时应在
@@ -33,13 +37,17 @@
 
 ```yaml
 plugin:
-  package_dir: plugins/models/installed/bellhop
+  package_dir: plugins/model/acoustic/12
   listen_endpoint: 0.0.0.0:8721
   advertise_endpoint: 127.0.0.1:8721
   worker_endpoint: 127.0.0.1:8720
   db_path: data/plugin.db
   protocol_version: 3
 ```
+
+`package_dir` 指向逻辑包的复合身份路径（subtype 为空时为 `plugins/model/<id>`）。
+运维身份是 type + 实例名（配置路径、PID 文件、systemd 实例名），业务路由身份是
+`PluginKey(type, subtype, id)`；二者职责分离，实例名不需要与 id 相关。
 
 Shell 只根据类型和实例名定位这份 YAML，并将 `--config=<path>` 原样交给
 ModelHost/PluginHost。进程字段、插件名称、版本、`PluginKey`、动态库和 ABI
@@ -142,6 +150,22 @@ python3 migrate-plugin-db.py \
 4. 实际迁移并保留源版本备份；
 5. 已有 `conf/dcp.yaml` 和实例配置不覆盖，新版本写为 `.new`。
 
-新安装直接获得 Schema v5。当前协议迁移窗口内生产数据仍保持 subtype 为空且 id 全局唯一。
+新安装直接获得 Schema v5。复合身份已启用：允许非空 subtype 与同一 id 由不同
+type/subtype 复用；当前生产基线数据仍保持 subtype 为空。
 `plugin_runtime.db` 不随安装包创建，由
 Master/Standalone 启动时生成。
+
+## 回滚
+
+回滚为文档化的手工步骤，无独立子命令：
+
+1. 停止全部 DCP 服务；
+2. 二进制回滚：用旧版本发布包的程序文件覆盖 `<PREFIX>/bin`、`<PREFIX>/lib`、
+   `plugins/{models,hosts}/bin` 等（或恢复升级前另行保存的副本），不执行旧包
+   `install.sh`（旧安装器不认识 v5 数据库）；
+3. 恢复升级前备份：`cp <PREFIX>/data/plugin.db.v<N>.bak <PREFIX>/data/plugin.db`；
+4. 重启旧栈并用 `dcpctl status` 验证可用。
+
+旧二进制不要求直接读取 v5 数据库；回滚必须先恢复备份再启动。备份文件与数据库
+同目录，卸载会一并删除，需要长期保留时应另行归档。回滚行为由
+`test/scripts/test_package_install.py` 的 rollback 用例固定。

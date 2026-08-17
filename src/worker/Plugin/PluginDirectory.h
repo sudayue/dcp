@@ -93,7 +93,6 @@ private:
     bool MatchesToken(const worker::PluginInstance& instance, const worker::RuntimeToken& token) const;
     bool HasIdentityConflict(const worker::PluginInfo& identity) const;
     bool IsSameCommand(const worker::PluginInstance& instance, const worker::RegisterPluginCommand& command) const;
-    void MergeCommandLocked(worker::PluginInstance& instance, const worker::RegisterPluginCommand& command);
 
     PluginDirectoryOptions m_options;
     mutable bthread::Mutex m_mutex;

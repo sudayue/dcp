@@ -36,7 +36,7 @@ build/<mode>/plugin_host/dcp_plugin_host
 模块 suite：
 
 ```text
-smoke common master worker bellhop plugin standalone scripts
+common master worker bellhop plugin standalone scripts
 ```
 
 层级 suite：
@@ -121,8 +121,7 @@ plugin:
   max_running: 0
   max_queued: 0
   worker_threads: 4
-  lease_ttl_ms: 30000
-  renew_interval_ms: 10000
+  heartbeat_interval_ms: 5000
 
 logging:
   level: "INFO"
@@ -133,13 +132,17 @@ Plugin 实例 YAML 在共享配置基础上提供进程字段：
 
 ```yaml
 plugin:
-  package_dir: plugins/models/installed/bellhop
+  package_dir: plugins/model/acoustic/12
   listen_endpoint: 0.0.0.0:8721
   advertise_endpoint: 127.0.0.1:8721
   worker_endpoint: 127.0.0.1:8720
   db_path: data/plugin.db
   protocol_version: 3
 ```
+
+`package_dir` 指向逻辑插件包的复合身份路径 `plugins/{type}/[{subtype}/]{id}/`（subtype 为空时为
+`plugins/{type}/{id}/`，如 `plugins/model/1`）。`plugins/models/installed/` 与
+`plugins/hosts/installed/` 只是发布包提供的运行时容器目录，不再作为逻辑包路径使用。
 
 `listen_endpoint` 可以绑定通配地址；`advertise_endpoint` 和 `worker_endpoint` 必须可反连，不能使用 `0.0.0.0`、`::` 或 `*`。
 
@@ -176,11 +179,10 @@ GET  /api/dcp/v1/jobs/status?job_id=<job_id>
 ### 4.3 查询
 
 ```text
-GET /api/dcp/v1/algorithms
-GET /api/dcp/v1/models
+GET /api/dcp/v1/plugins
 ```
 
-`algorithms` 来自当前 Worker 路由视图；`models` 来自启用模型的展示投影。二者都不从日志或 PID 推导。
+`/plugins` 来自 Master 内存中各 Worker v2 上报的逻辑 Plugin 集合（按 PluginKey 去重），不从日志或 PID 推导。
 
 ## 5. Plugin 开发
 
@@ -229,13 +231,23 @@ IPlugin 包包含 `plugin.yaml` 和动态库，使用 `DCP_EXPORT_PLUGIN` 导出
 
 ### 5.3 身份与路由
 
-- `PluginKey(type, subtype, id)`：`plugin.db` 中的稳定逻辑身份；
+- `PluginKey(type, subtype, id)`：`plugin.db` 中的稳定逻辑身份，也是业务路由身份；
 - `route_key`：由 `MakeRouteKey(PluginKey)` 生成，为 `type/id` 或 `type/subtype/id`；
-- `instance_id`：一次进程启动身份；
+- `session_id`：一次进程启动的不可复用会话身份；
 - `PluginIdentityResolver`：按 type/name/version 只读解析静态身份；
 - `RegistrationSession`：注册、续租、Worker 重启后的重新注册和条件注销。
 
-Worker 反连 Plugin 执行 Handshake，校验协议版本、路由、实例、版本和合约摘要。任一字段不一致都拒绝注册。
+Worker 反连 Plugin 执行 Probe，验证插件端点可达且运行时会话有效。心跳以 session_id fencing，过期会话由 Worker 驱逐。
+
+部署视图存在两种身份，职责不得混淆：
+
+- **实例名（type + name）**：运维操作身份。`dcpctl start/stop plugin [model|host] <name>`、
+  实例配置 `conf/plugins/{models,hosts}/<name>.yaml`、PID 文件 `run/plugins/{type}-<name>.pid`、
+  systemd 模板 `dcp-model@<name>` / `dcp-host@<name>` 都按它定位。实例名由部署方选择，
+  不进入路由，也不要求与 `plugin.db` 的 id 相关。
+- **PluginKey（type/subtype/id）**：业务路由身份。`route_key`、逻辑插件包路径
+  `plugins/{type}/[{subtype}/]{id}/` 都由完整 PluginKey 派生；id 只在
+  `(type, subtype, id)` 整体内唯一，部署脚本不得假定 id 全局唯一。
 
 ### 5.4 容量和故障
 
@@ -258,7 +270,7 @@ package_version
 enabled
 ```
 
-主键是 `(type, subtype, id)`。非空 subtype 必须满足 `[a-z0-9][a-z0-9_-]{0,63}`。当前协议迁移窗口内的生产基线仍保持 subtype 为空且 id 全局唯一；复合身份数据在全部运行协议切换后启用。
+主键是 `(type, subtype, id)`。非空 subtype 必须满足 `[a-z0-9][a-z0-9_-]{0,63}`。复合身份已启用：非空 subtype 合法，且同一 id 允许由不同 type/subtype 复用；当前生产基线数据仍保持 subtype 为空。
 
 支持迁移链：
 
@@ -270,7 +282,7 @@ v4 -> v5
 
 迁移工具先检查 `PRAGMA user_version`，在同目录副本上迁移并验证完整 identity 集合，成功后原子替换并保留源版本备份。
 
-逻辑 Plugin 包安装路径为 `plugins/{type}/{id}/` 或 `plugins/{type}/{subtype}/{id}/`；同一 id 可由不同 subtype 形成不同路径。
+逻辑 Plugin 包安装路径为 `plugins/{type}/{id}/` 或 `plugins/{type}/{subtype}/{id}/`；同一 id 可由不同 subtype 形成不同路径。发布包只提供运行时容器（`plugins/{models,hosts}/{bin,installed,logs,run}`），不预置逻辑包；逻辑包随包内 `plugins/` 目录一并发布时，`install.sh` 递归保留相对路径原样安装（合同由 `test/scripts/test_package_install.py` 的复合路径用例固定）。
 
 ### 6.2 plugin_runtime.db
 
@@ -316,7 +328,22 @@ build/dist/dcp-standalone-<version>-<mode>-<arch>.tar.gz
 4. 原子迁移正式数据库；
 5. 不覆盖现场配置，新版本写入 `.new`。
 
-### 7.3 dcpctl
+### 7.3 回滚
+
+回滚是文档化的手工步骤，无独立子命令：
+
+1. 停止全部 DCP 服务（`dcpctl stop` 或 systemctl）；
+2. 二进制回滚：用旧版本发布包解包后的程序文件覆盖 `<PREFIX>/bin`、`<PREFIX>/lib`、
+   `plugins/{models,hosts}/bin` 等（或恢复升级前另行保存的副本）。不要执行旧包的
+   `install.sh`：旧安装器不认识 v5 数据库，直接替换文件即可；
+3. 恢复升级前的数据库备份：`cp <PREFIX>/data/plugin.db.v<N>.bak <PREFIX>/data/plugin.db`
+   （`v<N>` 为升级前 Schema 版本，由迁移器在正式迁移前生成）；
+4. 重启旧栈并验证：`dcpctl status` 与业务链路可用。
+
+注意：`plugin.db.v<N>.bak` 与升级后的 `plugin.db` 位于同目录，卸载会一并删除；
+需要长期保留时应另行归档。旧二进制不要求直接读取 v5 数据库，回滚必须先恢复备份再启动。
+
+### 7.4 dcpctl
 
 ```bash
 dcpctl start master
@@ -334,6 +361,13 @@ dcpctl status --format=json
 ```
 
 Model 与 Host 可以同名；存在歧义时必须显式指定 `model|host`。
+
+`dcpctl status` 使用发布包内置的受控 sqlite3 CLI（`<PREFIX>/tools/sqlite3`）以
+`-readonly` 只读查询 `plugin_runtime.db`，不依赖 Python sqlite3，也不使用系统
+`/usr/bin/sqlite3`。CLI 查找顺序：`DCP_SQLITE3` 环境变量 → `<PREFIX>/tools/sqlite3`
+→ 源码树开发布局 `<repo>/build/<debug|release>/tools/sqlite3`（可用 `DCP_BUILD_TYPE`
+指定构建类型）；其动态链接的 `libsqlite3.so` 位于 `<PREFIX>/lib`（开发构建树内与 CLI
+同目录），由 dcpctl 通过 `LD_LIBRARY_PATH` 解析。
 
 进程后端由 `conf/dcp.env` 选择：
 
@@ -362,10 +396,10 @@ Worker 的 `allowed_plugin_endpoint_hosts` 应配置最小范围，避免无边�
 日志关联键：
 
 ```text
-job_id route_key plugin_id instance_id worker_instance_id revision error_code
+job_id route_key session_id worker_endpoint code
 ```
 
-不得记录完整业务 payload。brpc `/vars` 用于观察注册、续租、健康、驱逐、快照、队列和执行指标。
+不得记录完整业务 payload。brpc `/vars` 用于观察注册、心跳、驱逐、队列和执行指标。
 
 ## 9. 提交规范
 

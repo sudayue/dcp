@@ -41,7 +41,7 @@ public:
     static std::unique_ptr<HostExecutor> Load(const std::filesystem::path& packageDir,
                                               PluginIdentityResolver* identities, std::string& error);
 
-    const PluginDescriptor& Descriptor() const noexcept override;
+    const PluginIdentity& Identity() const noexcept override;
     PluginExecuteResult Execute(std::string_view payloadJson) override;
     bool Healthy(std::string& errorMessage) const override;
 

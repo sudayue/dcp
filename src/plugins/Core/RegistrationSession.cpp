@@ -135,21 +135,21 @@ void RegistrationSession::Run()
 bool RegistrationSession::RegisterV2Once()
 {
     PluginRegistrationClientV2 client({m_options.workerEndpoint, kPluginRegistrationRpcTimeoutMs});
-    const auto result = client.RegisterPlugin(m_options.plugin, m_options.pluginEndpoint, m_options.instanceId);
+    const auto result = client.RegisterPlugin(m_options.plugin, m_options.pluginEndpoint, m_options.sessionId);
     if (!result.transportSucceeded || !result.success) {
-        WARNLOG("Plugin v2 注册失败: instance_id=%s error=%s", m_options.instanceId.c_str(), result.message.c_str());
+        WARNLOG("Plugin v2 注册失败: session_id=%s error=%s", m_options.sessionId.c_str(), result.message.c_str());
         return false;
     }
     std::lock_guard<std::mutex> lock(m_mutex);
     m_registered = true;
-    INFOLOG("Plugin 注册会话已建立: session_id=%s", m_options.instanceId.c_str());
+    INFOLOG("Plugin 注册会话已建立: session_id=%s", m_options.sessionId.c_str());
     return true;
 }
 
 bool RegistrationSession::HeartbeatV2Once()
 {
     PluginRegistrationClientV2 client({m_options.workerEndpoint, kPluginRegistrationRpcTimeoutMs});
-    const auto result = client.PluginHeartbeat(m_options.pluginEndpoint, m_options.instanceId);
+    const auto result = client.PluginHeartbeat(m_options.pluginEndpoint, m_options.sessionId);
     return result.transportSucceeded && result.registered;
 }
 

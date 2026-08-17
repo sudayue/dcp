@@ -2,7 +2,7 @@
  * @file WorkerService.h
  * @brief Master 侧 Worker 状态权威模块
  *
- * 统一维护 Worker 会话、revision、TTL、路由索引和失效回调，
+ * 统一维护 Worker 会话（session fencing）、心跳 TTL、路由索引和失效回调，
  * 是 Master 侧 Worker 运行状态的单一权威。
  */
 
@@ -49,8 +49,8 @@ struct WorkerServiceOptions
 /**
  * @brief Master 侧 Worker 状态权威
  *
- * 收敛 Worker 目录（状态表、revision、TTL、路由索引）、路由选择策略和会话失效收敛。
- * 维护 route_key 维度的实时可用性与负载，并存储 PluginDescriptor 供模型/算法展示。
+ * 收敛 Worker 目录（状态表、session_id fencing、心跳 TTL、路由索引）、路由选择策略和会话失效收敛。
+ * 维护 route_key 维度的实时可用性与负载，并存储 PluginInfo 供模型/算法展示。
  */
 class WorkerService final
 {

@@ -5,13 +5,11 @@ link_libraries(dcp::warnings)
 
 find_program(DCP_PYTHON3_EXECUTABLE NAMES python3)
 
-set(DCP_TEST_MODULES smoke common master worker bellhop plugin standalone scripts)
+set(DCP_TEST_MODULES common master worker bellhop plugin standalone scripts)
 set(DCP_TEST_LAYERS unit integration system)
 
 function(dcp_infer_test_module test_name out_var)
-    if(test_name STREQUAL "dcp_smoke_test")
-        set(module smoke)
-    elseif(test_name MATCHES "^dcp_common_")
+    if(test_name MATCHES "^dcp_common_")
         set(module common)
     elseif(test_name MATCHES "^dcp_master_")
         set(module master)
@@ -30,26 +28,22 @@ function(dcp_infer_test_module test_name out_var)
 endfunction()
 
 function(dcp_infer_test_layer test_name sources out_var)
-    if(test_name STREQUAL "dcp_smoke_test")
-        set(layer unit)
-    else()
-        set(layer "")
-        foreach(source IN LISTS sources)
-            if(source MATCHES "(^|/)unit/")
-                set(candidate unit)
-            elseif(source MATCHES "(^|/)integration/")
-                set(candidate integration)
-            elseif(source MATCHES "(^|/)system/")
-                set(candidate system)
-            else()
-                continue()
-            endif()
-            if(layer AND NOT layer STREQUAL candidate)
-                message(FATAL_ERROR "Test ${test_name} mixes test layers: ${layer}, ${candidate}")
-            endif()
-            set(layer "${candidate}")
-        endforeach()
-    endif()
+    set(layer "")
+    foreach(source IN LISTS sources)
+        if(source MATCHES "(^|/)unit/")
+            set(candidate unit)
+        elseif(source MATCHES "(^|/)integration/")
+            set(candidate integration)
+        elseif(source MATCHES "(^|/)system/")
+            set(candidate system)
+        else()
+            continue()
+        endif()
+        if(layer AND NOT layer STREQUAL candidate)
+            message(FATAL_ERROR "Test ${test_name} mixes test layers: ${layer}, ${candidate}")
+        endif()
+        set(layer "${candidate}")
+    endforeach()
     if(NOT layer)
         message(FATAL_ERROR "Cannot infer test layer from sources of ${test_name}")
     endif()
@@ -134,15 +128,16 @@ if(GTest_FOUND)
     set_tests_properties(dcp_http_e2e_test PROPERTIES LABELS "module:master;layer:system;suite:http-e2e")
 
     dcp_add_script_test(
+        NAME dcp_multi_worker_e2e_test
+        COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_multi_worker_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
+        MODULE master LAYER system TIMEOUT 120
+    )
+    set_tests_properties(dcp_multi_worker_e2e_test PROPERTIES LABELS "module:master;layer:system;suite:http-e2e")
+
+    dcp_add_script_test(
         NAME dcp_standalone_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_standalone_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
         MODULE standalone LAYER system TIMEOUT 60
-    )
-
-    dcp_add_gtest(dcp_smoke_test
-        SOURCES smoke/SmokeTest.cpp
-        INCLUDES ${PROJECT_SOURCE_DIR}/src/common
-        LIBS dcp::protocol
     )
 
     add_subdirectory(algorithm/bellhop)

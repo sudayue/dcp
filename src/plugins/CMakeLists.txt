@@ -19,7 +19,6 @@ target_link_libraries(dcp_plugin_runtime
     PUBLIC
         dcp::log
         dcp::plugin_identity
-        dcp::protocol
         dcp_protocol_plugin_v2
         dcp_protocol_worker_v2
         protobuf::libprotobuf

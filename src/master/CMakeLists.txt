@@ -26,7 +26,6 @@ target_link_libraries(dcp_master_core
     PUBLIC
         dcp::brpc
         dcp::config
-        dcp::protocol
         dcp::protocol_validation
         dcp_protocol_master_v2
         dcp_protocol_worker_v2

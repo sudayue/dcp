@@ -28,7 +28,7 @@ dcp_add_gtest(dcp_worker_execution_v2_rpc_test
 dcp_add_gtest(dcp_worker_task_service_test
     SOURCES unit/TaskServiceTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp::brpc dcp::protocol dcp_worker_core dcp::identity
+    LIBS dcp::brpc dcp_worker_core dcp::identity
 )
 
 dcp_add_gtest(dcp_worker_plugin_directory_test

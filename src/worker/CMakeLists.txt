@@ -1,4 +1,4 @@
-# worker 使用 dcp_protocol 编译的 RPC 桩代码，并通过 brpc 发起/接收 RPC 调用。
+# worker 使用 v2 proto target 编译的 RPC 桩代码，并通过 brpc 发起/接收 RPC 调用。
 # 算法通过 brpc 插件进程执行，Worker 通过 RegisterPlugin RPC 接收插件自注册。
 # 北向 HTTP 已切换为 cpp-httplib（src/master/Http/），Worker 不依赖 dcp_master_core。
 
@@ -32,7 +32,6 @@ target_link_libraries(dcp_worker_core
         dcp::brpc
         dcp::config
         dcp::plugin_identity
-        dcp::protocol
         dcp_protocol_master_v2
         dcp_protocol_plugin_v2
         dcp_protocol_worker_v2

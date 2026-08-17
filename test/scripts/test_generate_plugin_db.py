@@ -290,7 +290,7 @@ class PluginDatabaseV5Test(unittest.TestCase):
                 ).fetchall(),
             )
 
-    def test_migrator_keeps_composite_identity_feature_disabled(self):
+    def test_migrator_accepts_composite_identity(self):
         database_path = self.root / "plugin.db"
         self.assertEqual(0, run_generator(database_path).returncode)
         with sqlite3.connect(database_path) as database:
@@ -301,8 +301,50 @@ class PluginDatabaseV5Test(unittest.TestCase):
 
         result = run_migrator(database_path, "--require-current")
 
-        self.assertNotEqual(0, result.returncode)
-        self.assertIn("R01 生产库", result.stderr)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("严格校验通过", result.stdout)
+
+    def test_migrator_accepts_same_id_with_different_subtype(self):
+        database_path = self.root / "plugin.db"
+        self.assertEqual(0, run_generator(database_path).returncode)
+        with sqlite3.connect(database_path) as database:
+            database.execute(
+                "INSERT INTO plugin(type,subtype,id,name,package_version,enabled) "
+                "VALUES('model','route',7,'route-7','2.0',1)"
+            )
+            database.execute(
+                "INSERT INTO plugin(type,subtype,id,name,package_version,enabled) "
+                "VALUES('model','acoustic',7,'acoustic-7','2.0',1)"
+            )
+
+        result = run_migrator(database_path, "--require-current")
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        with sqlite3.connect(database_path) as database:
+            self.assertEqual(
+                3,
+                database.execute(
+                    "SELECT COUNT(*) FROM plugin WHERE id=7"
+                ).fetchone()[0],
+            )
+
+    def test_migrator_accepts_same_id_with_different_type(self):
+        database_path = self.root / "plugin.db"
+        self.assertEqual(0, run_generator(database_path).returncode)
+        with sqlite3.connect(database_path) as database:
+            database.execute(
+                "INSERT INTO plugin(type,subtype,id,name,package_version,enabled) "
+                "VALUES('host','',7,'shared_id_host','1.0',1)"
+            )
+
+        result = run_migrator(database_path, "--require-current")
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        with sqlite3.connect(database_path) as database:
+            rows = database.execute(
+                "SELECT type,subtype,id FROM plugin WHERE id=7 ORDER BY type"
+            ).fetchall()
+            self.assertEqual([("host", "", 7), ("model", "", 7)], rows)
 
     def test_generator_rejects_extra_or_legacy_tables(self):
         broken_schema = self.root / "broken.sql"

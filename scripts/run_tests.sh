@@ -28,7 +28,7 @@ usage() {
   --help                  显示帮助
 
 内置 suites:
-  all smoke common master worker bellhop plugin standalone scripts http-e2e
+  all common master worker bellhop plugin standalone scripts http-e2e
   unit integration system
 
 suite 完全基于 CTest 的 module:/layer: 标签。
@@ -127,7 +127,7 @@ catalog_path = Path(sys.argv[1])
 name_pattern = sys.argv[2]
 suites = sys.argv[3:]
 
-modules = {"smoke", "common", "master", "worker", "bellhop", "plugin", "standalone", "scripts"}
+modules = {"common", "master", "worker", "bellhop", "plugin", "standalone", "scripts"}
 layers = {"unit", "integration", "system"}
 known_suites = {"all", "http-e2e", *modules, *layers}
 unknown = sorted(set(suites) - known_suites)

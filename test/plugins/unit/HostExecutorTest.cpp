@@ -68,9 +68,9 @@ TEST_F(HostExecutorTest, LoadWithIdentityResolution)
     auto executor = HostExecutor::Load(DCP_TEST_HOST_PLUGIN_DIR, &resolver, error);
     ASSERT_NE(executor, nullptr) << error;
 
-    const auto& descriptor = executor->Descriptor();
-    EXPECT_EQ(descriptor.identity.key, (PluginKey{PluginKind::kHost, "", 1001}));
-    EXPECT_EQ(descriptor.identity.name, "demo_model");
+    const auto& identity = executor->Identity();
+    EXPECT_EQ(identity.key, (PluginKey{PluginKind::kHost, "", 1001}));
+    EXPECT_EQ(identity.name, "demo_model");
 }
 
 TEST_F(HostExecutorTest, LoadWithoutIdentityResolution)
@@ -79,9 +79,9 @@ TEST_F(HostExecutorTest, LoadWithoutIdentityResolution)
     auto executor = HostExecutor::Load(DCP_TEST_HOST_PLUGIN_DIR, nullptr, error);
     ASSERT_NE(executor, nullptr) << error;
 
-    const auto& descriptor = executor->Descriptor();
-    EXPECT_EQ(descriptor.identity.key.id, 0);
-    EXPECT_EQ(descriptor.identity.name, "demo_model");
+    const auto& identity = executor->Identity();
+    EXPECT_EQ(identity.key.id, 0);
+    EXPECT_EQ(identity.name, "demo_model");
 }
 
 TEST_F(HostExecutorTest, LoadFailsForUnknownHost)

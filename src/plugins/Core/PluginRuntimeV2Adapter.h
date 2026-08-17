@@ -18,7 +18,7 @@ class PluginRuntimeV2Adapter final : public dcp::plugin::v2::PluginRuntimeV2Serv
 public:
     explicit PluginRuntimeV2Adapter(PluginRuntime& runtime) noexcept;
 
-    /** @brief 返回 Runtime 的 PluginKey、名称和 instance_id */
+    /** @brief 返回 Runtime 的 PluginKey、名称和 session_id */
     void Probe(google::protobuf::RpcController* controller, const dcp::plugin::v2::ProbeRequest* request,
                dcp::plugin::v2::ProbeResponse* response, google::protobuf::Closure* done) override;
 

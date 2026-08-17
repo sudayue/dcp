@@ -37,7 +37,7 @@ void PluginRuntimeV2Adapter::Probe(google::protobuf::RpcController* controller,
     (void)request;
     brpc::ClosureGuard doneGuard(done);
 
-    const auto& identity = m_runtime.Descriptor().identity;
+    const auto& identity = m_runtime.Identity();
     auto* plugin = response->mutable_plugin();
     plugin->set_id(identity.key.id);
     plugin->set_type(ToProtoType(identity.key.type));

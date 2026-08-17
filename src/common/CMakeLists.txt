@@ -1,5 +1,5 @@
 # common 负责沉淀跨模块共享能力，并按协议、配置、运行时支持与日志输出独立目标。
-# 共享 proto 暂时统一编译到 dcp_protocol，避免重复链接符号。
+# 共享 proto 按 v2 边界拆分独立 target，避免重复链接符号。
 
 link_libraries(dcp::warnings)
 
@@ -38,11 +38,7 @@ macro(dcp_compile_proto _name _proto_file)
     )
 endmacro()
 
-# ========== 编译所有 proto 文件 ==========
-
-dcp_compile_proto(operation_status "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/operation_status.proto")
-
-# ========== V2 Proto：迁移期间只新增独立 target，不切换生产流量 ==========
+# ========== V2 Proto ==========
 
 dcp_compile_proto(common_v2 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v2.proto")
 dcp_compile_proto(master_control_v2 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker/master_control_v2.proto"
@@ -96,26 +92,6 @@ target_link_libraries(dcp_log
     PRIVATE dcp_config
 )
 
-# ========== dcp::protocol — Master、Worker 与插件共享协议 ==========
-
-set(DCP_GENERATED_PROTO_SOURCES
-    ${DCP_operation_status_PROTO_SRCS}
-)
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    set_source_files_properties(${DCP_GENERATED_PROTO_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wno-error")
-endif()
-
-add_library(dcp_protocol STATIC
-    ${DCP_GENERATED_PROTO_SOURCES}
-)
-add_library(dcp::protocol ALIAS dcp_protocol)
-
-target_include_directories(dcp_protocol
-    PUBLIC
-        ${CMAKE_CURRENT_BINARY_DIR}
-)
-target_link_libraries(dcp_protocol PUBLIC protobuf::libprotobuf)
-
 # ========== dcp::protocol_validation — 跨边界协议字段校验 ==========
 
 add_library(dcp_protocol_validation STATIC
@@ -125,7 +101,7 @@ add_library(dcp_protocol_validation STATIC
 )
 add_library(dcp::protocol_validation ALIAS dcp_protocol_validation)
 target_include_directories(dcp_protocol_validation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(dcp_protocol_validation PUBLIC dcp::protocol)
+target_link_libraries(dcp_protocol_validation PUBLIC protobuf::libprotobuf)
 
 # ========== dcp::config — 类型安全配置与 YAML 加载 ==========
 

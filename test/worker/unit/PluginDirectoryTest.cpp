@@ -59,7 +59,7 @@ TEST(PluginDirectoryTest, StaleTokenCannotTouchOrRemoveReplacement)
     EXPECT_TRUE(directory.Find("instance-new").has_value());
 }
 
-TEST(PluginDirectoryTest, IncompleteIdentityIsRejectedBeforeEnrichment)
+TEST(PluginDirectoryTest, IncompleteIdentityIsRejected)
 {
     PluginDirectory directory;
     auto command = MakeCommand("instance-a", "127.0.0.1:9200");

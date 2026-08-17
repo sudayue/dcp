@@ -17,11 +17,6 @@ using PluginKind = PluginType;
 using PluginKey = dcp::PluginKey;
 using PluginIdentity = dcp::PluginInfo;
 
-struct PluginDescriptor
-{
-    PluginIdentity identity;
-};
-
 struct PluginExecuteResult
 {
     bool success = false;

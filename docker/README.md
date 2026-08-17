@@ -13,13 +13,12 @@ DCP 采用 **多容器部署** 架构，Master（含 Worker 组件）和每个�
               ┌─────────────────────┐
               │  dcp-master 容器     │
               │  (Standalone 模式)   │
-              │  - MasterHttpService │  ◄── HTTP API（提交/查询作业）
-              │  - PluginRegService  │  ◄── RegisterModel RPC（插件自注册）
-              │  - PluginRegistry     │  ◄── plugin_id → port 路由表
-              │  - PluginMetaStore   │  ◄── 模型元数据（ListModels 查询）
-              │  - WorkerComponent   │  ◄── 执行路由 + Channel 池
+              │  - HttpGateway       │  ◄── HTTP API（/plugins、提交/查询作业）
+              │  - JobService        │  ◄── 作业编排与有界执行
+              │  - WorkerService     │  ◄── Worker 目录 + 容量预留
+              │  - PluginDirectory   │  ◄── route_key → 插件会话目录
               └──────┬──────────────┘
-                     │ brpc Execute RPC
+                     │ brpc v2 RPC
           ┌──────────┼──────────┬──────────┐
           ▼          ▼          ▼          ▼
     ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐
@@ -30,10 +29,10 @@ DCP 采用 **多容器部署** 架构，Master（含 Worker 组件）和每个�
 ```
 
 关键特性：
-- **自注册**：插件容器启动后自动向 Worker 发送 `RegisterModel` RPC，无需静态配置
-- **package_digest**：由 `model_info.json` 的 SHA256 前 12 位 hex 生成，仅用于构建目录定位
+- **自注册**：插件容器启动后按 v2 协议向 Worker 发送 `RegisterPlugin` RPC 并周期心跳，无需静态配置
+- **复合身份**：插件逻辑身份为 `(type, subtype, id)`，route key 为 `type/[subtype/]id`
 - **网络**：所有容器使用 `network_mode: host`，通过 127.0.0.1 通信
-- **Master 透传**：Master 不感知具体插件，根据 `plugin_id`/`function` 路由到对应插件端口
+- **Master 透传**：Master 不感知具体算法，根据 `route_key` 路由到持有该插件的 Worker 与插件会话
 
 ---
 
@@ -58,7 +57,7 @@ cp /path/to/plugins/*.zip plugin_zips/   # 预置插件 ZIP
 sudo ./install.sh --start
 
 # 5. 验证
-curl http://127.0.0.1:8710/api/dcp/v1/algorithms
+curl http://127.0.0.1:8710/api/dcp/v1/plugins
 ```
 
 ### 多容器模式（Docker Compose）
@@ -81,8 +80,7 @@ cp /path/to/your/*.zip ./plugin_zips/
 docker-compose up -d
 
 # 6. 验证（插件自动注册后即可用）
-curl http://127.0.0.1:8710/api/dcp/v1/models
-curl http://127.0.0.1:8710/api/dcp/v1/algorithms
+curl http://127.0.0.1:8710/api/dcp/v1/plugins
 ```
 
 ---
@@ -180,27 +178,24 @@ bellhop.zip
 ## 插件自注册流程
 
 ```
-PluginHost 容器启动
+PluginHost/ModelHost 容器启动
   │
   ├─ 1. plugin-entrypoint.sh 读取 plugin.yaml（或 model_info.json）
-  ├─ 2. 读取 model_info.json，SHA256 → package_digest（12 位 hex）
-  ├─ 3. 启动 brpc Server，监听 DCP_PLUGIN_PORT（默认 8721）
-  ├─ 4. 读取 dcp.yaml 中 standalone.port → WORKER_ENDPOINT
-  ├─ 5. 向 Worker 发送 RegisterModel(plugin_id, port, functions) RPC（重试最多 5 次）
+  ├─ 2. PluginIdentityResolver 按 (type, name, version) 从 plugin.db 解析 (type, subtype, id)
+  ├─ 3. 启动 brpc PluginRuntimeService（Probe/Calculate），监听插件端口
+  ├─ 4. 读取 dcp.yaml 中 Worker 端点配置
+  ├─ 5. 向 Worker 发送 RegisterPlugin v2 RPC，成功后周期 PluginHeartbeat
   │
   ▼
-Worker (PluginRegService)
-  ├─ 6. Handshake — 反向 RPC 回调 PluginHost 验证可达性（重试最多 10 次）
-  ├─ 7. PluginRegistry::Register — 存储 plugin_id → port 映射
-  ├─ 8. PluginMetaStore::Register — 存储 plugin_id → modelInfoJson 映射
+Worker (PluginDirectory)
+  ├─ 6. Probe — 反向 RPC 回调插件验证可达性
+  ├─ 7. RegisterPlugin — 以 endpoint + session_id 建立插件会话，按 route_key 索引
   │
   ▼
 请求路由
-  HTTP POST /api/dcp/v1/jobs/calculate {"algorithm": "bellhop-tl", "input_payload": "{...}"}
-  → MasterServiceImpl → JobDispatcher → WorkerComponent（JobExecutor）
-  → WorkerComponent::FindPluginByFunction("bellhop-tl") → plugin_id
-  → WorkerComponent::Execute(plugin_id, "bellhop-tl", payload)
-  → brpc Channel → PluginHost:port
+  HTTP POST /api/dcp/v1/plugins/{type}/[{subtype}/]{id}/calculate
+  → HttpGateway → JobService::Calculate → WorkerService::ReserveWorker
+  → WorkerClient::Calculate → brpc Channel → 插件进程 Calculate
 ```
 
 ---

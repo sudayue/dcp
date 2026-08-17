@@ -5,14 +5,36 @@
  * 构建为 libtest_algo.so，供 ModelExecutor 与 ModelHost 测试加载。
  */
 
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 /// string_ref：int(const std::string&, std::string&)
 extern "C" int SolveTestStringRef(const std::string& input, std::string& output)
 {
+    output = "{\"echo\":" + input + "}";
+    return 0;
+}
+
+/// string_ref：按输入 JSON 中的 sleep_ms 字段休眠后回显，供容量打满等故障 E2E 占用 Worker 并发槽位。
+extern "C" int SolveSleepStringRef(const std::string& input, std::string& output)
+{
+    long long sleepMs = 500;
+    const std::string key = "\"sleep_ms\"";
+    const std::string::size_type keyPos = input.find(key);
+    if (keyPos != std::string::npos) {
+        const std::string::size_type colonPos = input.find(':', keyPos + key.size());
+        if (colonPos != std::string::npos) {
+            const long long parsed = std::strtoll(input.c_str() + colonPos + 1, nullptr, 10);
+            if (parsed > 0) {
+                sleepMs = parsed;
+            }
+        }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
     output = "{\"echo\":" + input + "}";
     return 0;
 }

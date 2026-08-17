@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 #include <sqlite3.h>
 
+#include "common/Plugin/PluginIdentity.h"
 #include "plugins/Identity/PluginIdentityResolver.h"
 
 namespace dcp::plugin {
@@ -162,7 +163,7 @@ TEST_F(PluginIdentityResolverTest, RejectsInvalidSubtypeReturnedByDatabase)
     EXPECT_NE(std::string::npos, result.message.find("subtype"));
 }
 
-TEST_F(PluginIdentityResolverTest, KeepsCompositeIdentityFeatureDisabledDuringProtocolMigration)
+TEST_F(PluginIdentityResolverTest, AcceptsCompositeIdentityAndBuildsThreePartRouteKey)
 {
     sqlite3* database = nullptr;
     ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
@@ -173,11 +174,33 @@ TEST_F(PluginIdentityResolverTest, KeepsCompositeIdentityFeatureDisabledDuringPr
     PluginIdentityResolver resolver(m_dbPath);
     const auto result = resolver.Resolve(PluginKind::kModel, "route_model", "1.0");
 
-    EXPECT_EQ(IdentityResolveStatus::kDatabaseError, result.status);
-    EXPECT_NE(std::string::npos, result.message.find("尚未启用"));
+    ASSERT_EQ(IdentityResolveStatus::kFound, result.status);
+    ASSERT_TRUE(result.identity.has_value());
+    EXPECT_EQ(result.identity->key, (PluginKey{PluginType::kModel, "route", 12}));
+    EXPECT_EQ(MakeRouteKey(result.identity->key), "model/route/12");
 }
 
-TEST_F(PluginIdentityResolverTest, RejectsDuplicateIdUntilAllProtocolsUsePluginKey)
+TEST_F(PluginIdentityResolverTest, AcceptsSharedIdAcrossSubtypes)
+{
+    sqlite3* database = nullptr;
+    ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
+    sqlite3_exec(database, "INSERT INTO plugin VALUES('model','route',7,'route_model','1.0',1);", nullptr, nullptr,
+                 nullptr);
+    sqlite3_close(database);
+
+    PluginIdentityResolver resolver(m_dbPath);
+    const auto compositeResult = resolver.Resolve(PluginKind::kModel, "route_model", "1.0");
+    ASSERT_EQ(IdentityResolveStatus::kFound, compositeResult.status);
+    EXPECT_EQ(compositeResult.identity->key, (PluginKey{PluginType::kModel, "route", 7}));
+    EXPECT_EQ(MakeRouteKey(compositeResult.identity->key), "model/route/7");
+
+    const auto plainResult = resolver.Resolve(PluginKind::kModel, "test_model", "1.5");
+    ASSERT_EQ(IdentityResolveStatus::kFound, plainResult.status);
+    EXPECT_EQ(plainResult.identity->key, (PluginKey{PluginType::kModel, "", 7}));
+    EXPECT_EQ(MakeRouteKey(plainResult.identity->key), "model/7");
+}
+
+TEST_F(PluginIdentityResolverTest, AcceptsSharedIdAcrossTypes)
 {
     sqlite3* database = nullptr;
     ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
@@ -186,10 +209,14 @@ TEST_F(PluginIdentityResolverTest, RejectsDuplicateIdUntilAllProtocolsUsePluginK
     sqlite3_close(database);
 
     PluginIdentityResolver resolver(m_dbPath);
-    const auto result = resolver.Resolve(PluginKind::kModel, "test_model", "1.5");
+    const auto hostResult = resolver.Resolve(PluginKind::kHost, "duplicate_id_host", "1.0");
+    ASSERT_EQ(IdentityResolveStatus::kFound, hostResult.status);
+    EXPECT_EQ(hostResult.identity->key, (PluginKey{PluginType::kHost, "", 7}));
+    EXPECT_EQ(MakeRouteKey(hostResult.identity->key), "host/7");
 
-    EXPECT_EQ(IdentityResolveStatus::kDatabaseError, result.status);
-    EXPECT_NE(std::string::npos, result.message.find("全局唯一"));
+    const auto modelResult = resolver.Resolve(PluginKind::kModel, "test_model", "1.5");
+    ASSERT_EQ(IdentityResolveStatus::kFound, modelResult.status);
+    EXPECT_EQ(modelResult.identity->key, (PluginKey{PluginType::kModel, "", 7}));
 }
 
 TEST_F(PluginIdentityResolverTest, ListsRegisteredVersionsForDiagnostics)

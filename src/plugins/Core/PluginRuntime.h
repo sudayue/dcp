@@ -35,7 +35,7 @@ public:
     PluginRuntime& operator=(const PluginRuntime&) = delete;
 
     PluginCalculateResult Calculate(std::string_view data);
-    const PluginDescriptor& Descriptor() const noexcept;
+    const PluginIdentity& Identity() const noexcept;
     void Stop();
     const std::string& SessionId() const noexcept;
 

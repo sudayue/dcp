@@ -24,11 +24,11 @@ class FakeExecutor final : public PluginExecutor
 public:
     FakeExecutor()
     {
-        m_descriptor.identity.key = {PluginType::kModel, "acoustic", 12};
-        m_descriptor.identity.name = "Bellhop 声场模型";
+        m_identity.key = {PluginType::kModel, "acoustic", 12};
+        m_identity.name = "Bellhop 声场模型";
     }
 
-    const PluginDescriptor& Descriptor() const noexcept override { return m_descriptor; }
+    const PluginIdentity& Identity() const noexcept override { return m_identity; }
 
     PluginExecuteResult Execute(std::string_view payloadJson) override
     {
@@ -78,7 +78,7 @@ public:
     std::atomic<int> m_calls{0};
 
 private:
-    PluginDescriptor m_descriptor;
+    PluginIdentity m_identity;
     std::mutex m_mutex;
     std::condition_variable m_condition;
     bool m_blocked = false;
@@ -107,7 +107,7 @@ TEST(PluginRuntimeTest, ExecutesValidJsonObject)
     EXPECT_EQ(R"({"echo":{"input":1}})", result.data);
     EXPECT_EQ(1, observer->m_calls.load());
     EXPECT_EQ("plugin-instance", runtime.SessionId());
-    EXPECT_EQ(12, runtime.Descriptor().identity.key.id);
+    EXPECT_EQ(12, runtime.Identity().key.id);
 }
 
 TEST(PluginRuntimeTest, RejectsInvalidOrOversizedInput)

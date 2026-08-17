@@ -45,7 +45,7 @@ struct ModelPackageData
     std::string modelName;
     std::string metadataDigest;
     std::string runtimeVersion;
-    std::string modelInfoJson;
+    std::string normalizedModelInfo;
     std::string name;
     std::string packageVersion;
     std::vector<std::string> algorithms;
@@ -226,7 +226,7 @@ bool ParseModelPackage(const fs::path& packageDir, ModelPackageData& data, std::
             return false;
         }
 
-        data.modelInfoJson = normalizedJson;
+        data.normalizedModelInfo = normalizedJson;
         data.metadataDigest = ComputeMetadataDigest(normalizedJson);
         return true;
     } catch (const nlohmann::json::parse_error& parseError) {
@@ -351,7 +351,7 @@ enum class CallType
 
 struct ModelExecutor::Impl
 {
-    PluginDescriptor descriptor;
+    PluginIdentity identity;
     ModelPackageData packageData;
 
     void* libraryHandle = nullptr;
@@ -432,7 +432,7 @@ std::unique_ptr<ModelExecutor> ModelExecutor::Load(const fs::path& packageDir, P
         impl->callType = CallType::kCstr;
     }
 
-    impl->descriptor.identity = identity;
+    impl->identity = identity;
 
     INFOLOG("模型加载完成: modelName=%s plugin_id=%lld algorithms=%zu ABI=%s", impl->packageData.modelName.c_str(),
             static_cast<long long>(identity.key.id), impl->packageData.algorithms.size(),
@@ -441,9 +441,9 @@ std::unique_ptr<ModelExecutor> ModelExecutor::Load(const fs::path& packageDir, P
     return std::unique_ptr<ModelExecutor>(new ModelExecutor(std::move(impl)));
 }
 
-const PluginDescriptor& ModelExecutor::Descriptor() const noexcept
+const PluginIdentity& ModelExecutor::Identity() const noexcept
 {
-    return m_impl->descriptor;
+    return m_impl->identity;
 }
 
 PluginExecuteResult ModelExecutor::Execute(std::string_view payloadJson)

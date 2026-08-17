@@ -63,16 +63,16 @@ struct ModelHostApp::Impl
             return false;
         }
 
-        const auto& descriptor = executor->Descriptor();
-        if (!IsValidPluginKey(descriptor.identity.key)) {
+        const auto& identity = executor->Identity();
+        if (!IsValidPluginKey(identity.key)) {
             ERRLOG("PluginKey 解析失败: model_dir=%s plugin_db=%s", config.packageDir.c_str(),
                    config.pluginDbPath.c_str());
             return false;
         }
 
-        info->plugin = descriptor.identity;
+        info->plugin = identity;
         info->sessionId = GenerateUuidV4();
-        info->routeKey = MakeRouteKey(descriptor.identity.key);
+        info->routeKey = MakeRouteKey(identity.key);
         info->runtimeVersion = executor->RuntimeVersion();
 
         plugin::PluginRuntimeOptions runtimeOptions;
@@ -114,7 +114,7 @@ struct ModelHostApp::Impl
         RegistrationSessionOptions sessionOptions;
         sessionOptions.workerEndpoint = config.workerEndpoint;
         sessionOptions.plugin = info.plugin;
-        sessionOptions.instanceId = info.sessionId;
+        sessionOptions.sessionId = info.sessionId;
         sessionOptions.pluginEndpoint = config.advertiseEndpoint;
         sessionOptions.heartbeatInterval = config.heartbeatInterval;
         registrationSession = std::make_unique<RegistrationSession>(std::move(sessionOptions));

@@ -88,7 +88,7 @@ dcp_add_gtest(dcp_master_http_dependency_test
 dcp_add_gtest(dcp_master_end_to_end_test
     SOURCES system/MasterEndToEndTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp::brpc dcp::protocol
+    LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp::brpc
          nlohmann_json::nlohmann_json
 )
 
@@ -101,7 +101,7 @@ add_custom_command(TARGET dcp_master_end_to_end_test POST_BUILD
 dcp_add_gtest(dcp_master_ha_config_test
     SOURCES unit/HighAvailabilityConfigTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp::brpc dcp::protocol
+    LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp::brpc
 )
 
 dcp_add_gtest(dcp_master_worker_types_test

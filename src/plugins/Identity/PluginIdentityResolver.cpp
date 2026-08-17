@@ -16,8 +16,7 @@ namespace {
 constexpr int kSupportedSchemaVersion = 5;
 
 constexpr const char* kResolveSql =
-    "SELECT subtype, id, enabled, "
-    "(SELECT COUNT(*) FROM plugin duplicate WHERE duplicate.id = plugin.id) "
+    "SELECT subtype, id, enabled "
     "FROM plugin "
     "WHERE type = ? AND name = ? AND package_version = ?;";
 
@@ -119,7 +118,6 @@ IdentityResolveResult PluginIdentityResolver::Resolve(PluginKind kind, std::stri
     const std::string subtype = subtypeText == nullptr ? "" : reinterpret_cast<const char*>(subtypeText);
     const std::int64_t pluginId = sqlite3_column_int64(statement, 1);
     const int enabled = sqlite3_column_int(statement, 2);
-    const int matchingIdCount = sqlite3_column_int(statement, 3);
 
     const int finalStep = sqlite3_step(statement);
     const std::string finalError = finalStep == SQLITE_DONE ? "" : sqlite3_errmsg(database);
@@ -142,11 +140,6 @@ IdentityResolveResult PluginIdentityResolver::Resolve(PluginKind kind, std::stri
         result.status = IdentityResolveStatus::kDatabaseError;
         result.message =
             "解析到的 PluginKey 非法: type=" + typeString + " subtype=" + subtype + " id=" + std::to_string(pluginId);
-        return result;
-    }
-    if (!subtype.empty() || matchingIdCount != 1) {
-        result.status = IdentityResolveStatus::kDatabaseError;
-        result.message = "复合 PluginKey 功能尚未启用，生产库必须保持 subtype 为空且 id 全局唯一";
         return result;
     }
 

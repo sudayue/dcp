@@ -94,9 +94,9 @@ TEST_F(ModelExecutorTest, LoadWithIdentityResolution)
     auto executor = ModelExecutor::Load(m_modelDir, &resolver, error);
 
     ASSERT_NE(executor, nullptr) << error;
-    const auto& descriptor = executor->Descriptor();
-    EXPECT_EQ(descriptor.identity.key, (PluginKey{PluginKind::kModel, "", 7}));
-    EXPECT_EQ(descriptor.identity.name, "test_model");
+    const auto& identity = executor->Identity();
+    EXPECT_EQ(identity.key, (PluginKey{PluginKind::kModel, "", 7}));
+    EXPECT_EQ(identity.name, "test_model");
 }
 
 TEST_F(ModelExecutorTest, LoadWithoutIdentityResolution)
@@ -106,7 +106,7 @@ TEST_F(ModelExecutorTest, LoadWithoutIdentityResolution)
     auto executor = ModelExecutor::Load(m_modelDir, nullptr, error);
 
     ASSERT_NE(executor, nullptr) << error;
-    EXPECT_EQ(executor->Descriptor().identity.key.id, 0);
+    EXPECT_EQ(executor->Identity().key.id, 0);
     EXPECT_EQ(executor->ModelName(), "test_model");
     EXPECT_EQ(executor->RuntimeVersion(), "1.1");
 }

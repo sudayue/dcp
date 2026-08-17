@@ -7,6 +7,7 @@
  * 进程内用例直接调用 HttpGateway::Handle 的传输无关接口。
  */
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <sstream>
@@ -802,6 +803,55 @@ TEST(MasterHttpServiceTest, ListPlugins_Get)
     EXPECT_EQ(3U, plugin.size());
 
     app.Stop();
+}
+
+TEST(MasterHttpServiceTest, ListPlugins_SubtypeAndHostTypeGolden)
+{
+    dcp::JobRegistry jobRegistry;
+    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_list_plugins.db", "master"});
+    runtimeDb.Initialize(getpid());
+    dcp::WorkerService workerService({}, runtimeDb);
+    ASSERT_TRUE(workerService.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
+    dcp::WorkerPluginReport report;
+    report.session = {"worker-a", "instance-a"};
+    report.plugins.push_back({dcp::PluginKey{dcp::PluginType::kModel, "acoustic", 7}, "测试声学模型"});
+    report.plugins.push_back({dcp::PluginKey{dcp::PluginType::kHost, "", 3}, "测试 Host 插件"});
+    ASSERT_TRUE(workerService.ApplyPluginReport(report).accepted);
+    dcp::JobExecutionPort port;
+    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::CalculateCommand&) {
+        return dcp::CalculateResult{dcp::WorkerCallStatus::kOk, "{}", ""};
+    };
+    dcp::JobService jobService(jobRegistry, workerService, std::move(port));
+    dcp::HttpGateway gateway(workerService, jobService);
+
+    dcp::GatewayHttpRequest request;
+    request.method = "GET";
+    request.path = "/api/dcp/v1/plugins";
+
+    const dcp::GatewayHttpResponse response = gateway.Handle(request);
+
+    EXPECT_EQ(200, response.status);
+    const auto responseJson = nlohmann::json::parse(response.body);
+    ASSERT_TRUE(responseJson.contains("plugins")) << response.body;
+    ASSERT_EQ(2U, responseJson["plugins"].size());
+
+    // subtype 非空时输出 "subtype":"<值>" 字符串字段，条目恰 4 键
+    const auto modelIt = std::find_if(responseJson["plugins"].begin(), responseJson["plugins"].end(),
+                                      [](const nlohmann::json& plugin) { return plugin.value("id", "") == "7"; });
+    ASSERT_NE(responseJson["plugins"].end(), modelIt) << response.body;
+    EXPECT_EQ("MODEL", modelIt->at("type").get<std::string>());
+    EXPECT_EQ("acoustic", modelIt->at("subtype").get<std::string>());
+    EXPECT_EQ("测试声学模型", modelIt->at("name").get<std::string>());
+    EXPECT_EQ(4U, modelIt->size());
+
+    // type=HOST 输出 "type":"HOST"，空 subtype 省略，条目恰 3 键
+    const auto hostIt = std::find_if(responseJson["plugins"].begin(), responseJson["plugins"].end(),
+                                     [](const nlohmann::json& plugin) { return plugin.value("id", "") == "3"; });
+    ASSERT_NE(responseJson["plugins"].end(), hostIt) << response.body;
+    EXPECT_EQ("HOST", hostIt->at("type").get<std::string>());
+    EXPECT_EQ("测试 Host 插件", hostIt->at("name").get<std::string>());
+    EXPECT_FALSE(hostIt->contains("subtype")) << hostIt->dump();
+    EXPECT_EQ(3U, hostIt->size());
 }
 
 TEST(MasterHttpServiceTest, ListPlugins_DeduplicateSamePluginKeyAcrossWorkers)

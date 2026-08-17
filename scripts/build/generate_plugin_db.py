@@ -201,15 +201,6 @@ def validate_baseline(connection):
             "Host 基线必须且只能为 (1001, demo_model, 1.0, enabled)"
         )
 
-    nonempty_subtypes = connection.execute(
-        "SELECT COUNT(*) FROM plugin WHERE subtype <> ''"
-    ).fetchone()[0]
-    duplicate_ids = connection.execute(
-        "SELECT COUNT(*) FROM (SELECT id FROM plugin GROUP BY id HAVING COUNT(*) > 1)"
-    ).fetchone()[0]
-    if nonempty_subtypes or duplicate_ids:
-        raise DatabaseError("R01 生产基线必须保持 subtype 为空且 id 全局唯一")
-
 
 def validate_database(path):
     with sqlite3.connect(path) as connection:

@@ -298,16 +298,6 @@ def validate_v5_schema(connection):
     ).fetchone()[0]
     if invalid_rows:
         raise MigrationError(f"Schema v5 存在 {invalid_rows} 条非法静态身份")
-    nonempty_subtypes = connection.execute(
-        "SELECT COUNT(*) FROM plugin WHERE subtype <> ''"
-    ).fetchone()[0]
-    duplicate_ids = connection.execute(
-        "SELECT COUNT(*) FROM (SELECT id FROM plugin GROUP BY id HAVING COUNT(*) > 1)"
-    ).fetchone()[0]
-    if nonempty_subtypes or duplicate_ids:
-        raise MigrationError(
-            "R01 生产库必须保持 subtype 为空且 id 全局唯一，复合身份将在 R12 启用"
-        )
     validate_v5_constraints(connection)
     validate_integrity(connection)
 

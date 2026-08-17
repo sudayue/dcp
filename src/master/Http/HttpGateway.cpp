@@ -98,7 +98,7 @@ int ErrorCodeToHttpStatus(ErrorCode code)
     }
 }
 
-/** @brief 将内部 Worker 调用状态映射为北向错误码（沿用原 OperationCode 两跳映射的结果） */
+/** @brief 将内部 Worker 调用状态映射为北向错误码 */
 ErrorCode MapWorkerCallStatusToErrorCode(WorkerCallStatus status)
 {
     switch (status) {

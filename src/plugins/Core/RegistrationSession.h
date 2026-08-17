@@ -20,7 +20,7 @@ struct RegistrationSessionOptions
 {
     std::string workerEndpoint;
     PluginInfo plugin;
-    std::string instanceId;
+    std::string sessionId;
     std::string pluginEndpoint;
     std::chrono::milliseconds heartbeatInterval{5000};
     std::chrono::milliseconds initialRetryBackoff{1000};

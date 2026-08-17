@@ -184,7 +184,7 @@ bool ParseHostPackage(const fs::path& packageDir, HostPackageData& data, std::st
 
 struct HostExecutor::Impl
 {
-    PluginDescriptor descriptor;
+    PluginIdentity identity;
     HostPackageData packageData;
 
     void* libraryHandle = nullptr;
@@ -313,7 +313,7 @@ std::unique_ptr<HostExecutor> HostExecutor::Load(const fs::path& packageDir, Plu
     impl->destroyFunction = destroyFunction;
     impl->packageData = std::move(packageData);
 
-    impl->descriptor.identity = identity;
+    impl->identity = identity;
 
     INFOLOG("Host 插件加载完成: name=%s plugin_id=%lld", impl->packageData.pluginName.c_str(),
             static_cast<long long>(identity.key.id));
@@ -321,9 +321,9 @@ std::unique_ptr<HostExecutor> HostExecutor::Load(const fs::path& packageDir, Plu
     return std::unique_ptr<HostExecutor>(new HostExecutor(std::move(impl)));
 }
 
-const PluginDescriptor& HostExecutor::Descriptor() const noexcept
+const PluginIdentity& HostExecutor::Identity() const noexcept
 {
-    return m_impl->descriptor;
+    return m_impl->identity;
 }
 
 PluginExecuteResult HostExecutor::Execute(std::string_view payloadJson)

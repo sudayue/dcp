@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
-MODULES = {"smoke", "common", "master", "worker", "bellhop", "plugin", "standalone", "scripts"}
+MODULES = {"common", "master", "worker", "bellhop", "plugin", "standalone", "scripts"}
 LAYERS = {"unit", "integration", "system"}
 SUITES = ["all", *sorted(MODULES), "http-e2e", *sorted(LAYERS)]
 FORBIDDEN_ACTIVE_NAMES = {
@@ -198,7 +198,7 @@ class SuiteContractTest(unittest.TestCase):
         self.assertNotIn(removed_install_path, plugin_cmake)
         self.assertNotIn("-Wno-error", worker_cmake)
         self.assertNotIn("-Wno-error", standalone_cmake)
-        self.assertIn("DCP_GENERATED_PROTO_SOURCES", common_cmake)
+        self.assertIn("DCP_GENERATED_V2_PROTO_SOURCES", common_cmake)
         self.assertIn("-Wno-error", common_cmake)
         master_cmake = (self.source_dir / "src/master/CMakeLists.txt").read_text(encoding="utf-8")
         # R10：北向 HTTP 切换为 cpp-httplib，master 不再有 protoc 生成目标与局部 -Wno-error 豁免

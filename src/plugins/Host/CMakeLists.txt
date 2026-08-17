@@ -22,7 +22,6 @@ target_link_libraries(dcp_plugin_host
         dcp::config
         dcp::log
         dcp::identity
-        dcp::protocol
         dcp::yaml_cpp
         dcp_plugin_runtime
         OpenSSL::Crypto

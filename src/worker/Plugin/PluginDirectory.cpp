@@ -80,26 +80,9 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
         if (!IsSameCommand(existingIterator->second, command)) {
             return {RegisterStatus::kConflict, "session_id 已被其他插件实例使用", existingIterator->second};
         }
-        const worker::PluginInstance beforeMerge = existingIterator->second;
-        const std::string oldRouteKey = BuildRouteKey(beforeMerge.identity);
-        MergeCommandLocked(existingIterator->second, command);
-        const std::string newRouteKey = BuildRouteKey(existingIterator->second.identity);
-        if (oldRouteKey != newRouteKey) {
-            auto& oldInstances = m_routeToInstances[oldRouteKey];
-            oldInstances.erase(std::remove(oldInstances.begin(), oldInstances.end(), command.sessionId),
-                               oldInstances.end());
-            if (oldInstances.empty()) {
-                m_routeToInstances.erase(oldRouteKey);
-                m_routeCursor.erase(oldRouteKey);
-            }
-            m_routeToInstances[newRouteKey].push_back(command.sessionId);
-        }
-        m_endpointOwners[command.rpcEndpoint] = existingIterator->second.identity.key;
+        // v2 权威注册：同 session_id 的重复注册仅刷新心跳，保持首次注册的静态身份
         existingIterator->second.heartbeatDeadline = now + m_options.heartbeatTimeout;
-        const auto& merged = existingIterator->second;
-        const bool enriched = oldRouteKey != newRouteKey || beforeMerge.identity.name != merged.identity.name;
-        return {enriched ? RegisterStatus::kRegistered : RegisterStatus::kIdempotent,
-                enriched ? "注册信息已补全" : "幂等重复注册", merged};
+        return {RegisterStatus::kIdempotent, "幂等重复注册", existingIterator->second};
     }
 
     auto ownerIterator = m_endpointOwners.find(command.rpcEndpoint);
@@ -347,16 +330,6 @@ bool PluginDirectory::IsSameCommand(const worker::PluginInstance& instance,
     const bool namesCompatible = current.name.empty() || incoming.name.empty() || current.name == incoming.name;
     return instance.rpcEndpoint == command.rpcEndpoint && IsMigrationCompatibleKey(current.key, incoming.key) &&
            namesCompatible;
-}
-
-void PluginDirectory::MergeCommandLocked(worker::PluginInstance& instance, const worker::RegisterPluginCommand& command)
-{
-    if (instance.identity.key.subtype.empty()) {
-        instance.identity.key.subtype = command.identity.key.subtype;
-    }
-    if (instance.identity.name.empty()) {
-        instance.identity.name = command.identity.name;
-    }
 }
 
 }  // namespace dcp

@@ -21,16 +21,6 @@ TEST(PluginCoreTypes, PluginIdentityDefaults)
     EXPECT_TRUE(identity.name.empty());
 }
 
-TEST(PluginCoreTypes, PluginDescriptorFields)
-{
-    PluginDescriptor descriptor;
-    descriptor.identity.key = {PluginKind::kHost, "", 10};
-    descriptor.identity.name = "test-host";
-
-    EXPECT_EQ(descriptor.identity.key, (PluginKey{PluginKind::kHost, "", 10}));
-    EXPECT_EQ(descriptor.identity.name, "test-host");
-}
-
 TEST(PluginCoreTypes, PluginExecuteResultDefaults)
 {
     PluginExecuteResult result;
@@ -42,7 +32,7 @@ TEST(PluginCoreTypes, PluginExecuteResultDefaults)
 class MockExecutor final : public PluginExecutor
 {
 public:
-    const PluginDescriptor& Descriptor() const noexcept override { return m_descriptor; }
+    const PluginIdentity& Identity() const noexcept override { return m_identity; }
 
     PluginExecuteResult Execute(std::string_view payloadJson) override
     {
@@ -59,15 +49,15 @@ public:
     }
 
 private:
-    PluginDescriptor m_descriptor;
+    PluginIdentity m_identity;
 };
 
 TEST(PluginExecutor, InterfaceContract)
 {
     MockExecutor executor;
 
-    const auto& descriptor = executor.Descriptor();
-    EXPECT_EQ(descriptor.identity.key.id, 0);
+    const auto& identity = executor.Identity();
+    EXPECT_EQ(identity.key.id, 0);
 
     auto result = executor.Execute(R"({"input":1})");
     EXPECT_TRUE(result.success);

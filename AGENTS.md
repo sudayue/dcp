@@ -57,12 +57,11 @@ dcp/
 
 | 文件 | Package | 用途 |
 |------|---------|------|
-| `src/common/Protocol/Common/operation_status.proto` | `dcp.v1` | 通用操作状态码 |
-| `src/common/Protocol/Common/plugin_descriptor.proto` | `dcp.v1` | 插件描述符（类型、合约、模型/Host 详情） |
-| `src/common/Protocol/MasterWorker/worker_control.proto` | `dcp.v1` | Master ↔ Worker 控制面（注册、快照上报） |
-| `src/common/Protocol/MasterWorker/worker_execution.proto` | `dcp.v1` | Master → Worker 任务执行 |
-| `src/common/Protocol/WorkerPlugin/plugin_registration.proto` | `dcp.worker.v1` | Plugin → Worker 注册与租约 |
-| `src/common/Protocol/WorkerPlugin/plugin_runtime.proto` | `dcp.plugin.v1` | Worker ↔ Plugin Process 执行协议 |
+| `src/common/Protocol/Common/common_v2.proto` | `dcp.common.v2` | 共享 v2 类型（Plugin 描述、endpoint 等） |
+| `src/common/Protocol/MasterWorker/master_control_v2.proto` | `dcp.master.v2` | Master ↔ Worker 控制面（注册、心跳、Plugin 报告） |
+| `src/common/Protocol/MasterWorker/worker_execution_v2.proto` | `dcp.worker.v2` | Master → Worker 任务执行 |
+| `src/common/Protocol/WorkerPlugin/plugin_registration_v2.proto` | `dcp.worker.v2` | Plugin → Worker 注册与心跳 |
+| `src/common/Protocol/WorkerPlugin/plugin_runtime_v2.proto` | `dcp.plugin.v2` | Worker ↔ Plugin Process 执行协议（Probe/Calculate） |
 
 北向 HTTP 无 Proto：Master 北向为 cpp-httplib + nlohmann/json（`src/master/Http/HttpServer` + `HttpGateway`），
 `master_http.proto` 已于 R10 删除。
@@ -319,7 +318,7 @@ chore(cmake): 配置CMake支持C++17
 
 ### 架构约束
 
-- **基础目标拆分**：公共能力按 `dcp::protocol`、`dcp::config`、`dcp::log` 和 runtime-support 等窄目标传播
+- **基础目标拆分**：公共能力按 `dcp_protocol_*_v2`、`dcp::config`、`dcp::log` 和 runtime-support 等窄目标传播
 - **Proto 统一编译**：所有 `.proto` 在 `src/common/Protocol/` 中统一生成，业务核心不得直接依赖 protobuf 类型
 - **插件进程隔离**：算法通过 `dcp_model_host` 或 `dcp_plugin_host` 接入，Worker 不直接加载第三方算法库
 - **依赖方向**：Master 与 Worker 不互相链接实现；Standalone 可以组合两者，但不得实现第三套任务语义

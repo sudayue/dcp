@@ -72,7 +72,7 @@ dcp_add_gtest(dcp_model_host_app_test
             ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/common
-    LIBS dcp::brpc dcp::log dcp::identity dcp::protocol dcp_plugin_runtime
+    LIBS dcp::brpc dcp::log dcp::identity dcp_plugin_runtime
          nlohmann_json::nlohmann_json OpenSSL::Crypto SQLite::SQLite3 dl pthread
 )
 add_dependencies(dcp_model_host_app_test dcp_test_algo)
@@ -87,7 +87,7 @@ dcp_add_gtest(dcp_plugin_host_app_test
             ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/common
-    LIBS dcp::brpc dcp::log dcp::identity dcp::protocol dcp::yaml_cpp
+    LIBS dcp::brpc dcp::log dcp::identity dcp::yaml_cpp
          dcp_plugin_runtime OpenSSL::Crypto SQLite::SQLite3 dl pthread
 )
 add_dependencies(dcp_plugin_host_app_test dcp_demo_model_plugin)

@@ -110,7 +110,7 @@ int RunVerify(const dcp::PluginProcessConfig& processConfig)
         return 1;
     }
 
-    const auto& pluginKey = executor->Descriptor().identity.key;
+    const auto& pluginKey = executor->Identity().key;
     const std::int64_t pluginId = pluginKey.id;
     fprintf(stdout, "plugin_dir=%s\n", processConfig.packageDir.c_str());
     fprintf(stdout, "plugin_id=%lld\n", static_cast<long long>(pluginId));

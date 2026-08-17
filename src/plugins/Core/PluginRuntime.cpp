@@ -124,9 +124,9 @@ PluginCalculateResult PluginRuntime::Calculate(std::string_view data)
     return m_impl->Execute(data);
 }
 
-const PluginDescriptor& PluginRuntime::Descriptor() const noexcept
+const PluginIdentity& PluginRuntime::Identity() const noexcept
 {
-    return m_impl->executor->Descriptor();
+    return m_impl->executor->Identity();
 }
 
 void PluginRuntime::Stop()

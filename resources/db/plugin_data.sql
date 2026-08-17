@@ -1,6 +1,6 @@
 -- DCP 插件权威数据库 Schema v5 基线数据
 -- Model 身份来源于 config/PROPOGATION.json 中已审核的 id 1..13；id=14 为测试占桩，不导入。
--- 版本号去除 V/v 前缀；R01 生产数据 subtype 保持空且 id 全局唯一。
+-- 版本号去除 V/v 前缀；当前基线数据 subtype 为空，复合身份（非空 subtype / 跨 type/subtype 复用 id）已由 Schema 与解析链路支持。
 -- function_type/theory/institution/operating_system 属模型包元数据，不再复制到权威身份库。
 
 BEGIN IMMEDIATE;

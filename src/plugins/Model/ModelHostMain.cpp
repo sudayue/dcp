@@ -210,7 +210,7 @@ int RunVerify(const std::string& modelDirectory, const std::string& databasePath
     std::string packageError;
     auto executor = dcp::plugin::ModelExecutor::Load(modelDirectory, &resolver, packageError);
     if (executor != nullptr) {
-        const auto& pluginKey = executor->Descriptor().identity.key;
+        const auto& pluginKey = executor->Identity().key;
         const std::int64_t pluginId = pluginKey.id;
         fprintf(stdout, "model_dir=%s\n", modelDirectory.c_str());
         fprintf(stdout, "plugin_id=%lld\n", static_cast<long long>(pluginId));
