@@ -331,6 +331,13 @@ install_from_build_tree() {
     make_dir "${PREFIX}/conf/plugins/models"
     make_dir "${PREFIX}/conf/plugins/hosts"
 
+    # --- 受控 sqlite3 CLI（dcpctl 只读查询 RuntimeDb） ---
+    info "--- tools ---"
+    make_dir "${PREFIX}/tools"
+    install_file "${BUILD_DIR}/tools/sqlite3" "${PREFIX}/tools/sqlite3" "755" ||
+        die "构建树缺少 tools/sqlite3，请先运行 ./scripts/build.sh ${BUILD_MODE}"
+    info "  tools/sqlite3"
+
     # --- 二进制 ---
     info "--- 二进制 ---"
     case "${INSTALL_MODE}" in
@@ -366,7 +373,7 @@ install_from_build_tree() {
 
     # --- 共享库依赖 ---
     info "--- 共享库依赖 ---"
-    local -a resolve_bins=()
+    local -a resolve_bins=("${BUILD_DIR}/tools/sqlite3")
     case "${INSTALL_MODE}" in
         distributed)
             resolve_bins+=("${BUILD_DIR}/src/master/dcp_master")
@@ -558,6 +565,13 @@ install_from_pkgdir() {
         done < <(find "${PKG_DIR}/lib" -maxdepth 1 \( -name '*.so' -o -name '*.so.*' \) 2>/dev/null || true)
     fi
     resolve_soname_symlinks "${PREFIX}/lib"
+
+    # --- 映射安装：tools/ -> tools/（受控 sqlite3 CLI） ---
+    info "--- tools ---"
+    [[ -f "${PKG_DIR}/tools/sqlite3" ]] || die "发布包缺少 tools/sqlite3"
+    make_dir "${PREFIX}/tools"
+    install_file "${PKG_DIR}/tools/sqlite3" "${PREFIX}/tools/sqlite3" "755"
+    info "  tools/sqlite3"
 
     # --- 映射安装：plugins/ -> plugins/ ---
     info "--- 插件 ---"

@@ -175,6 +175,15 @@ package_scripts() {
         echo "  migrations/${migration}"
     done
 
+    # --- 受控 sqlite3 CLI（dcpctl 只读查询 RuntimeDb） ---
+    # 由 Conan sqlite3 recipe（build_executable=True）产出，CMake 复制到构建树 tools/。
+    local SQLITE3_CLI_SRC="${BUILD_DIR}/tools/sqlite3"
+    require_file "${SQLITE3_CLI_SRC}" "sqlite3 CLI（构建树 tools/，需先执行 ./scripts/build.sh ${MODE}）"
+    mkdir -p "${STAGE_DIR}/tools"
+    cp "${SQLITE3_CLI_SRC}" "${STAGE_DIR}/tools/sqlite3"
+    chmod +x "${STAGE_DIR}/tools/sqlite3"
+    echo "  tools/sqlite3"
+
     # --- systemd 服务文件 ---
     mkdir -p "${STAGE_DIR}/systemd"
     local systemd_src_dir="${ROOT_DIR}/scripts/deploy/systemd"
@@ -354,6 +363,7 @@ package_distributed() {
         "${WORKER_BIN}"
         "${BUILD_DIR}/bin/dcp_model_host"
         "${BUILD_DIR}/plugin_host/dcp_plugin_host"
+        "${BUILD_DIR}/tools/sqlite3"
     )
     collect_and_copy_deps "${STAGE_DIR}/lib" "${all_bins[@]}"
 
@@ -410,6 +420,7 @@ package_standalone() {
         "${STANDALONE_BIN}"
         "${BUILD_DIR}/bin/dcp_model_host"
         "${BUILD_DIR}/plugin_host/dcp_plugin_host"
+        "${BUILD_DIR}/tools/sqlite3"
     )
     collect_and_copy_deps "${STAGE_DIR}/lib" "${all_bins[@]}"
 

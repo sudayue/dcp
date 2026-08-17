@@ -60,6 +60,9 @@ dcpctl — DCP 部署控制工具
   DCP_PROCESS_MANAGER=manual   使用精确 PID 文件（默认）
   DCP_PROCESS_MANAGER=systemd  使用 dcp-*.service / 模板 unit
 
+RuntimeDb 只读查询使用受控 sqlite3 CLI（默认 <PREFIX>/tools/sqlite3，
+可用 DCP_SQLITE3 显式指定），不使用系统 /usr/bin/sqlite3。
+
 systemd unit 内部使用 --foreground，直接 exec 正式二进制，不写 PID 文件。
 USAGE
     exit "${1:-0}"
@@ -361,11 +364,59 @@ runtime_owner_is_ready() {
     [[ "$(exe_basename "${RUNTIME_META_PID}")" == "${expected}" ]]
 }
 
-load_runtime_snapshot() {
-    command -v python3 >/dev/null 2>&1 || return 0
-    [[ -f "${RUNTIME_DB}" ]] || return 0
+# 受控 sqlite3 CLI 查找约定（不使用系统 /usr/bin/sqlite3，无 fallback）：
+#   1. DCP_SQLITE3 环境变量（测试/诊断显式指定）
+#   2. ${PREFIX}/tools/sqlite3（发布包/安装布局）
+#   3. <仓库根>/build/<debug|release>/tools/sqlite3（源码树开发布局；开发时
+#      PREFIX=<repo>/scripts，仓库根为其上一级；DCP_BUILD_TYPE 可指定构建类型）
+SQLITE3_CLI=""
 
-    while IFS=$'\t' read -r record first second third fourth fifth; do
+resolve_sqlite3_cli() {
+    SQLITE3_CLI=""
+    if [[ -n "${DCP_SQLITE3:-}" ]]; then
+        # 显式指定具有权威性：不可执行即视为无可用 CLI，不再回退其他候选
+        if [[ -x "${DCP_SQLITE3}" ]]; then
+            SQLITE3_CLI="${DCP_SQLITE3}"
+        fi
+        return 0
+    fi
+    local candidate
+    local -a candidates=("${PREFIX}/tools/sqlite3")
+    if [[ -n "${DCP_BUILD_TYPE:-}" ]]; then
+        candidates+=("${PREFIX}/../build/${DCP_BUILD_TYPE}/tools/sqlite3")
+    fi
+    candidates+=(
+        "${PREFIX}/../build/debug/tools/sqlite3"
+        "${PREFIX}/../build/release/tools/sqlite3"
+    )
+    for candidate in "${candidates[@]}"; do
+        if [[ -x "${candidate}" ]]; then
+            SQLITE3_CLI="${candidate}"
+            break
+        fi
+    done
+    return 0
+}
+
+# 以受控 sqlite3 CLI 只读查询 RuntimeDb（plugin_runtime.db），输出 \x1f 分隔记录。
+# 分隔符必须是非空白字符：tab 属于 IFS 空白符，IFS=tab 的 read 会把连续 tab
+# 塌缩为一个，导致 plugin_runtime.subtype 为 '' 时后续字段整体左移错位。
+# 脚本内所有状态行的拼接与解析统一使用 FIELD_SEP。
+# CLI 动态链接 libsqlite3.so：发布包内位于 ${PREFIX}/lib，开发构建树内与 CLI
+# 同目录（build/<mode>/tools/），两处都加入 LD_LIBRARY_PATH。
+FIELD_SEP=$'\x1f'
+
+load_runtime_snapshot() {
+    [[ -f "${RUNTIME_DB}" ]] || return 0
+    resolve_sqlite3_cli
+    if [[ -z "${SQLITE3_CLI}" ]]; then
+        echo "警告: 未找到受控 sqlite3 CLI（tools/sqlite3），RuntimeDb 状态不可用" >&2
+        return 0
+    fi
+
+    local cli_dir
+    cli_dir="$(dirname "${SQLITE3_CLI}")"
+    while IFS="${FIELD_SEP}" read -r record first second third fourth fifth; do
         case "${record}" in
             META)
                 RUNTIME_META_PID="${first}"
@@ -376,48 +427,24 @@ load_runtime_snapshot() {
                 RUNTIME_WORKER_STATUS["${first}"]="${second}"
                 ;;
             PLUGIN)
-			    RUNTIME_PLUGIN_ROWS+=("${first}"$'	'"${second}"$'	'"${third}"$'	'"${fourth}"$'	'"${fifth}")
+			    RUNTIME_PLUGIN_ROWS+=("${first}${FIELD_SEP}${second}${FIELD_SEP}${third}${FIELD_SEP}${fourth}${FIELD_SEP}${fifth}")
         esac
-    done < <(python3 - "${RUNTIME_DB}" 2>/dev/null <<'PY' || true
-import sqlite3
-import sys
-
-path = sys.argv[1]
-try:
-    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0.2)
-except sqlite3.Error:
-    raise SystemExit(0)
-
-try:
-    meta = connection.execute(
-        "SELECT owner_pid, mode, ready FROM runtime_meta WHERE singleton=1"
-    ).fetchone()
-    if meta is not None:
-        print("META", *meta, sep="\t")
-
-    for endpoint, status in connection.execute(
-        "SELECT worker_endpoint, status FROM worker_runtime"
-    ):
-        print("WORKER", endpoint, status, sep="\t")
-
-    for row in connection.execute(
-        "SELECT type, subtype, id, name, worker_endpoint "
-        "FROM plugin_runtime "
-        "ORDER BY type, subtype, id, worker_endpoint"
-    ):
-        print("PLUGIN", *row, sep="\t")
-except sqlite3.Error:
-    pass
-finally:
-    connection.close()
-PY
+    done < <(LD_LIBRARY_PATH="${cli_dir}:${PREFIX}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" \
+        "${SQLITE3_CLI}" -batch -noheader -readonly -separator "${FIELD_SEP}" -cmd ".timeout 200" \
+        "${RUNTIME_DB}" 2>/dev/null <<'SQL' || true
+SELECT 'META', owner_pid, mode, ready FROM runtime_meta WHERE singleton=1;
+SELECT 'WORKER', worker_endpoint, status FROM worker_runtime;
+SELECT 'PLUGIN', type, subtype, id, name, worker_endpoint
+FROM plugin_runtime
+ORDER BY type, subtype, id, worker_endpoint;
+SQL
     )
 }
 
 STATUS_ROWS=()
 
 append_status() {
-    STATUS_ROWS+=("$1"$'\t'"$2"$'\t'"$3"$'\t'"$4"$'\t'"$5"$'\t'"$6"$'\t'"$7")
+    STATUS_ROWS+=("$1${FIELD_SEP}$2${FIELD_SEP}$3${FIELD_SEP}$4${FIELD_SEP}$5${FIELD_SEP}$6${FIELD_SEP}$7")
 }
 
 collect_core_status() {
@@ -476,14 +503,14 @@ emit_plugin_rows() {
     local scope="$1" row
     for row in "${RUNTIME_PLUGIN_ROWS[@]}"; do
         local type subtype id name worker
-        IFS=$'\t' read -r type subtype id name worker <<<"${row}"
+        IFS="${FIELD_SEP}" read -r type subtype id name worker <<<"${row}"
         local status="AVAILABLE"
         if ! runtime_owner_is_ready ||
            [[ -z "${worker}" || "${RUNTIME_WORKER_STATUS[${worker}]:-}" != "ONLINE" ]]; then
             status="UNKNOWN"
         fi
         if [[ "${scope}" == "plugins" ]]; then
-            PLUGIN_VIEW_ROWS+=("${type}"$'\t'"${subtype}"$'\t'"${id}"$'\t'"${name}"$'\t'"${status}"$'\t'"${worker}")
+            PLUGIN_VIEW_ROWS+=("${type}${FIELD_SEP}${subtype}${FIELD_SEP}${id}${FIELD_SEP}${name}${FIELD_SEP}${status}${FIELD_SEP}${worker}")
         else
             append_status "${name}" "${type}" "${id}" "${status}" "-" "${worker}" "-"
         fi
@@ -498,9 +525,11 @@ render_table() {
             "TYPE" "SUBTYPE" "ID" "NAME" "STATUS" "WORKER"
         local row type subtype id name status worker
         for row in "${PLUGIN_VIEW_ROWS[@]}"; do
-            IFS=$'\t' read -r type subtype id name status worker <<<"${row}"
+            IFS="${FIELD_SEP}" read -r type subtype id name status worker <<<"${row}"
+            # subtype 允许为空（plugin_runtime.subtype 可为 ''），表格列沿用
+            # 现有空值占位风格以 "-" 呈现，避免空列破坏对齐
             printf "%-10s %-16s %-8s %-16s %-9s %-22s\n" \
-                "${type}" "${subtype}" "${id}" "${name}" "${status}" "${worker}"
+                "${type}" "${subtype:--}" "${id}" "${name}" "${status}" "${worker}"
         done
         return
     fi
@@ -510,7 +539,7 @@ render_table() {
     local row
     for row in "${STATUS_ROWS[@]}"; do
         local name type id status pid worker endpoint
-        IFS=$'\t' read -r name type id status pid worker endpoint <<<"${row}"
+        IFS="${FIELD_SEP}" read -r name type id status pid worker endpoint <<<"${row}"
         printf "%-14s %-10s %-8s %-9s %-8s %-22s %s\n" \
             "${name}" "${type}" "${id}" "${status}" "${pid}" "${worker}" "${endpoint}"
     done
@@ -528,7 +557,8 @@ import sys
 keys = ("type", "subtype", "id", "name", "status", "worker")
 rows = []
 for raw in sys.argv[1:]:
-    rows.append(dict(zip(keys, raw.split("\t"))))
+    # 行内字段分隔符与 dcpctl FIELD_SEP 一致（\x1f 非空白字符）
+    rows.append(dict(zip(keys, raw.split("\x1f"))))
 print(json.dumps(rows, ensure_ascii=False, indent=2))
 PY
         return
@@ -540,7 +570,7 @@ import sys
 keys = ("name", "type", "id", "status", "pid", "worker", "endpoint")
 rows = []
 for raw in sys.argv[1:]:
-    rows.append(dict(zip(keys, raw.split("\t"))))
+    rows.append(dict(zip(keys, raw.split("\x1f"))))
 print(json.dumps(rows, ensure_ascii=False, indent=2))
 PY
 }

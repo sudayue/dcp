@@ -5,6 +5,8 @@
 
 import os
 import pathlib
+import re
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -76,6 +78,15 @@ class PackageInstallTest(unittest.TestCase):
 
         for binary in core_binaries:
             self.assertIn(f"bin/{binary}", member_strings)
+        self.assertIn("tools/sqlite3", member_strings)
+        with tarfile.open(package_path, "r:gz") as archive:
+            sqlite3_member = next(
+                member for member in archive.getmembers()
+                if member.name.endswith("/tools/sqlite3")
+            )
+        self.assertTrue(
+            sqlite3_member.mode & 0o111, "tools/sqlite3 必须具备可执行权限"
+        )
         self.assertIn("data/plugin.db", member_strings)
         self.assertIn("plugins/models/bin/dcp_model_host", member_strings)
         self.assertIn("plugins/hosts/bin/dcp_plugin_host", member_strings)
@@ -257,6 +268,180 @@ class PackageInstallTest(unittest.TestCase):
             )
         )
 
+        # 卸载闭环：复合路径随安装前缀整体删除，不依赖逐文件清单。
+        subprocess.run(
+            [
+                str(install_root / "dcp" / "uninstall.sh"),
+                "--prefix",
+                str(install_root),
+                "--force",
+            ],
+            cwd=package_root,
+            check=True,
+        )
+        self.assertFalse((install_root / "dcp").exists())
+
+    def test_deploy_scripts_locate_plugins_by_type_and_name_not_global_id(self):
+        """静态防回归：部署脚本以 type+实例名定位，不按全局唯一 id 寻址包目录。"""
+        deploy_directory = ROOT_DIRECTORY / "scripts" / "deploy"
+        operational_scripts = [
+            deploy_directory / name for name in ("dcpctl", "start.sh", "stop.sh")
+        ]
+        systemd_units = sorted((deploy_directory / "systemd").glob("*.service"))
+
+        for script in operational_scripts:
+            content = script.read_text(encoding="utf-8")
+            self.assertIn(
+                'plugins/models/${name}.yaml',
+                content,
+                f"{script.name} 必须按 conf/plugins/models/<name>.yaml 定位实例配置",
+            )
+            self.assertIn(
+                'plugins/hosts/${name}.yaml',
+                content,
+                f"{script.name} 必须按 conf/plugins/hosts/<name>.yaml 定位实例配置",
+            )
+
+        start_sh = (deploy_directory / "start.sh").read_text(encoding="utf-8")
+        self.assertIn(
+            '"${PLUGIN_RUN_DIR}/${PLUGIN_TYPE}-${name}.pid"',
+            start_sh,
+            "PID 文件必须按 {type}-{name}.pid 命名",
+        )
+        uninstall_sh = (deploy_directory / "uninstall.sh").read_text(encoding="utf-8")
+        for pattern in ("model-*.pid", "host-*.pid"):
+            self.assertIn(pattern, uninstall_sh, "卸载必须按 typed PID 文件枚举插件实例")
+
+        for unit in systemd_units:
+            content = unit.read_text(encoding="utf-8")
+            if "@" in unit.name:
+                self.assertRegex(
+                    content,
+                    r"ConditionPathExists=@PREFIX@/conf/plugins/(models|hosts)/%i\.yaml",
+                    f"{unit.name} 必须按实例配置路径门控",
+                )
+
+        # 负向：任何部署脚本/systemd 模板不得把 plugins/*/installed/ 当作
+        # 按 id 寻址的包路径消费（容器目录只允许由 install.sh/package.sh 创建；
+        # 摘要输出 "installed/ logs/ run/" 中斜杠后是空格，不算寻址）。
+        scanned = operational_scripts + [
+            deploy_directory / "install.sh",
+            deploy_directory / "uninstall.sh",
+            ROOT_DIRECTORY / "scripts" / "build" / "package.sh",
+        ] + systemd_units
+        violations = []
+        for path in scanned:
+            content = path.read_text(encoding="utf-8")
+            for line_number, line in enumerate(content.splitlines(), start=1):
+                if re.search(r"installed/\S", line):
+                    violations.append(f"{path}:{line_number}: {line.strip()}")
+        self.assertEqual([], violations)
+
+    def _replace_with_v4_database(self, database_path):
+        """构造合法 Schema v4 数据库（列与约束对齐迁移器 validate_v4_schema 合同）。"""
+        database_path.unlink()
+        with sqlite3.connect(database_path) as database:
+            database.executescript(
+                """
+                CREATE TABLE plugin(
+                    plugin_id INTEGER PRIMARY KEY CHECK(plugin_id > 0),
+                    plugin_type TEXT NOT NULL CHECK(plugin_type IN ('model','host')),
+                    name TEXT NOT NULL CHECK(length(name) > 0 AND name = trim(name)),
+                    package_version TEXT NOT NULL
+                        CHECK(length(package_version) > 0 AND package_version = trim(package_version)),
+                    enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+                    UNIQUE(plugin_type,name,package_version)
+                );
+                PRAGMA user_version=4;
+                """
+            )
+            database.execute(
+                "INSERT INTO plugin VALUES(7, 'model', 'rollback_model', '1.5', 1)"
+            )
+            database.execute(
+                "INSERT INTO plugin VALUES(1001, 'host', 'demo_model', '1.0', 1)"
+            )
+
+    def test_rollback_restores_v4_backup_and_old_stack_after_upgrade(self):
+        """v4 安装 -> v5 升级（备份生成）-> 二进制回滚 + 恢复 v4 备份 -> 旧栈可用。"""
+        package_root = self._extract_package(
+            self._find_package(f"dcp-standalone-{DCP_VERSION}-debug-")
+        )
+        install_root = self.temp_path / "rollback root"
+        install_prefix = install_root / "dcp"
+        subprocess.run(
+            [str(package_root / "install.sh"), "--prefix", str(install_root)],
+            cwd=package_root,
+            check=True,
+        )
+
+        authority_database = install_prefix / "data" / "plugin.db"
+        self._replace_with_v4_database(authority_database)
+
+        # 用哨兵内容标记"旧栈二进制"，模拟 v4 时代的程序文件。
+        standalone_binary = install_prefix / "bin" / "dcp_standalone"
+        standalone_binary.write_bytes(b"v4-stack-binary")
+
+        # 升级到 v5：二进制被包内新版本覆盖，迁移器生成一致性备份。
+        subprocess.run(
+            [
+                str(package_root / "install.sh"),
+                "--prefix",
+                str(install_root),
+                "--force",
+            ],
+            cwd=package_root,
+            check=True,
+        )
+
+        backup_path = pathlib.Path(f"{authority_database}.v4.bak")
+        self.assertTrue(
+            backup_path.is_file(), "升级必须生成 plugin.db.v4.bak 一致性备份"
+        )
+        with sqlite3.connect(authority_database) as database:
+            self.assertEqual(
+                5, database.execute("PRAGMA user_version").fetchone()[0]
+            )
+            self.assertEqual(
+                ("model", "", 7, "rollback_model", "1.5", 1),
+                database.execute(
+                    "SELECT type,subtype,id,name,package_version,enabled "
+                    "FROM plugin WHERE id=7"
+                ).fetchone(),
+            )
+        self.assertNotEqual(b"v4-stack-binary", standalone_binary.read_bytes())
+
+        # 二进制回滚（文档化手工步骤）：恢复旧栈程序文件。
+        standalone_binary.write_bytes(b"v4-stack-binary")
+        self.assertEqual(b"v4-stack-binary", standalone_binary.read_bytes())
+
+        # 恢复升级前的 v4 备份，旧栈数据库原样可用。
+        shutil.copy2(backup_path, authority_database)
+        with sqlite3.connect(authority_database) as database:
+            self.assertEqual(
+                4, database.execute("PRAGMA user_version").fetchone()[0]
+            )
+            self.assertEqual(
+                (7, "model", "rollback_model", "1.5", 1),
+                database.execute(
+                    "SELECT plugin_id,plugin_type,name,package_version,enabled "
+                    "FROM plugin WHERE plugin_id=7"
+                ).fetchone(),
+            )
+
+        # 旧栈运维链路可用：dcpctl status 正常降级（无 RuntimeDb 投影）。
+        cli_env = os.environ.copy()
+        cli_env["LD_LIBRARY_PATH"] = str(install_prefix / "lib")
+        status = subprocess.run(
+            [str(install_prefix / "bin" / "dcpctl"), "status"],
+            cwd=install_prefix,
+            capture_output=True,
+            text=True,
+            env=cli_env,
+        )
+        self.assertEqual(0, status.returncode, status.stderr)
+        self.assertIn("standalone", status.stdout)
+
     def test_fresh_install_and_v2_to_v5_upgrade_preserve_data_and_config(self):
         package_root = self._extract_package(
             self._find_package(f"dcp-standalone-{DCP_VERSION}-debug-")
@@ -378,6 +563,31 @@ class PackageInstallTest(unittest.TestCase):
             pathlib.Path(f"{config_path}.new").is_file(),
             "发布配置应写入 .new 而不是覆盖用户配置",
         )
+
+        # 安装产物包含受控 sqlite3 CLI，且能借助 <PREFIX>/lib 的 libsqlite3.so 运行
+        bundled_sqlite3 = install_prefix / "tools" / "sqlite3"
+        self.assertTrue(bundled_sqlite3.is_file())
+        self.assertTrue(os.access(bundled_sqlite3, os.X_OK))
+        cli_env = os.environ.copy()
+        cli_env["LD_LIBRARY_PATH"] = str(install_prefix / "lib")
+        version = subprocess.run(
+            [str(bundled_sqlite3), "-version"],
+            capture_output=True,
+            text=True,
+            env=cli_env,
+        )
+        self.assertEqual(0, version.returncode, version.stderr)
+        self.assertIn("3.45.0", version.stdout)
+
+        # 安装后的 dcpctl status 直接可用（RuntimeDb 未创建时正常降级）
+        status = subprocess.run(
+            [str(install_prefix / "bin" / "dcpctl"), "status"],
+            cwd=install_prefix,
+            capture_output=True,
+            text=True,
+            env=cli_env,
+        )
+        self.assertEqual(0, status.returncode, status.stderr)
 
         subprocess.run(
             [

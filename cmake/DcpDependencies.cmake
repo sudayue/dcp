@@ -42,6 +42,31 @@ set(DCP_PROTOC_EXECUTABLE "$<TARGET_FILE:protobuf::protoc>")
 # protobuf 3.21.12 ≥ 3.15.0，无需 --experimental_allow_proto3_optional
 set(DCP_PROTOC_EXTRA_ARGS "")
 
+# ========== sqlite3 CLI（运维工具） ==========
+# ConanCenter sqlite3 recipe 默认 build_executable=True，包内含受控 sqlite3 CLI
+# （<pkg>/bin/sqlite3）。复制到构建树 tools/，作为开发环境 dcpctl 的约定位置；
+# scripts/build/package.sh 再将其收集进发布包 <PREFIX>/tools/sqlite3。
+# CLI 动态链接 libsqlite3.so，一并复制到 tools/ 同目录，dcpctl 调用时以
+# LD_LIBRARY_PATH 解析（根 conanfile.py 全图 shared=True，必有该库）。
+string(TOUPPER "${CMAKE_BUILD_TYPE}" DCP_BUILD_TYPE_UPPER)
+set(DCP_SQLITE3_PACKAGE_FOLDER "${sqlite3_PACKAGE_FOLDER_${DCP_BUILD_TYPE_UPPER}}")
+if(NOT DCP_SQLITE3_PACKAGE_FOLDER)
+    message(FATAL_ERROR "未从 CMakeDeps 获取 sqlite3 包目录（sqlite3_PACKAGE_FOLDER_${DCP_BUILD_TYPE_UPPER}）")
+endif()
+if(NOT EXISTS "${DCP_SQLITE3_PACKAGE_FOLDER}/bin/sqlite3")
+    message(FATAL_ERROR "Conan sqlite3 包未产出 CLI（需 recipe 默认 build_executable=True）: "
+                        "${DCP_SQLITE3_PACKAGE_FOLDER}/bin/sqlite3")
+endif()
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/tools")
+file(COPY "${DCP_SQLITE3_PACKAGE_FOLDER}/bin/sqlite3" DESTINATION "${CMAKE_BINARY_DIR}/tools")
+file(GLOB DCP_SQLITE3_RUNTIME_LIBS "${DCP_SQLITE3_PACKAGE_FOLDER}/lib/libsqlite3.so*")
+if(NOT DCP_SQLITE3_RUNTIME_LIBS)
+    message(FATAL_ERROR "Conan sqlite3 包缺少共享库 libsqlite3.so: ${DCP_SQLITE3_PACKAGE_FOLDER}/lib")
+endif()
+file(COPY ${DCP_SQLITE3_RUNTIME_LIBS} DESTINATION "${CMAKE_BINARY_DIR}/tools")
+set(DCP_SQLITE3_CLI "${CMAKE_BINARY_DIR}/tools/sqlite3")
+message(STATUS "DCP_SQLITE3_CLI=${DCP_SQLITE3_CLI}")
+
 # ========== dcp:: 别名 ==========
 # CMakeDeps 生成的 target 名称：
 #   protobuf::libprotobuf

@@ -16,6 +16,51 @@ DCPCTL = ROOT / "scripts" / "deploy" / "dcpctl"
 START = ROOT / "scripts" / "deploy" / "start.sh"
 STOP = ROOT / "scripts" / "deploy" / "stop.sh"
 
+
+def find_build_sqlite3():
+    """按 dcpctl 开发布局约定查找构建树内的受控 sqlite3 CLI。"""
+    candidates = []
+    build_type = os.environ.get("DCP_BUILD_TYPE")
+    if build_type:
+        candidates.append(ROOT / "build" / build_type / "tools" / "sqlite3")
+    candidates.extend(
+        ROOT / "build" / mode / "tools" / "sqlite3" for mode in ("debug", "release")
+    )
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+BUILD_SQLITE3 = find_build_sqlite3()
+
+
+class DcpctlStaticContractTest(unittest.TestCase):
+    """R11 静态合同：dcpctl 查询路径不依赖 Python sqlite3，使用受控 CLI。"""
+
+    def test_status_query_has_no_python_sqlite3_dependency(self):
+        script = DCPCTL.read_text(encoding="utf-8")
+        self.assertNotIn("import sqlite3", script)
+        self.assertNotIn("sqlite3.connect", script)
+
+    def test_status_query_uses_packaged_readonly_sqlite3_cli(self):
+        script = DCPCTL.read_text(encoding="utf-8")
+        self.assertIn("tools/sqlite3", script)
+        self.assertIn("-readonly", script)
+
+    def test_dcpctl_does_not_parse_plugin_package_fields(self):
+        script = DCPCTL.read_text(encoding="utf-8")
+        for forbidden in (
+            "read_flat_yaml",
+            "package_dir",
+            "listen_endpoint",
+            "advertise_endpoint",
+            "plugin.yaml",
+            "model_info.json",
+            "library",
+        ):
+            self.assertNotIn(forbidden, script)
+
 FAKE_SOURCE = r"""
 #include <signal.h>
 #include <unistd.h>
@@ -37,6 +82,8 @@ def find_compiler():
 class DcpctlStatusTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if BUILD_SQLITE3 is None:
+            raise unittest.SkipTest("缺少构建树 tools/sqlite3（需先 ./scripts/build.sh）")
         compiler = find_compiler()
         if compiler is None:
             raise unittest.SkipTest("缺少 C 编译器")
@@ -137,6 +184,9 @@ class DcpctlStatusTest(unittest.TestCase):
     def run_ctl(self, *arguments, env=None):
         process_env = os.environ.copy()
         process_env["DCP_PROCESS_MANAGER"] = "manual"
+        # 默认通过 DCP_SQLITE3 指向构建树受控 sqlite3 CLI（开发布局约定）；
+        # 调用方可用 env={"DCP_SQLITE3": ...} 覆盖，传空串表示不显式指定。
+        process_env["DCP_SQLITE3"] = str(BUILD_SQLITE3)
         if env:
             process_env.update(env)
         return subprocess.run(
@@ -233,19 +283,6 @@ class DcpctlStatusTest(unittest.TestCase):
 
     def cleanup_plugin(self, kind, name):
         self.run_ctl("stop", "plugin", kind, name)
-
-    def test_dcpctl_does_not_parse_plugin_package_fields(self):
-        script = DCPCTL.read_text(encoding="utf-8")
-        for forbidden in (
-            "read_flat_yaml",
-            "package_dir",
-            "listen_endpoint",
-            "advertise_endpoint",
-            "plugin.yaml",
-            "model_info.json",
-            "library",
-        ):
-            self.assertNotIn(forbidden, script)
 
     def test_header_and_json_contract(self):
         table = self.run_ctl("status")
@@ -348,6 +385,103 @@ class DcpctlStatusTest(unittest.TestCase):
         row = self.logical_row(status.stdout, "bellhop")
         self.assertIsNotNone(row)
         self.assertEqual(["model", "acoustic", "7", "bellhop", "AVAILABLE", "127.0.0.1:18720"], row)
+
+    def test_empty_subtype_fields_do_not_shift(self):
+        """空 subtype（plugin_runtime.subtype=''）在 table/JSON 输出中字段不错位。"""
+        self.assertEqual(0, self.run_ctl("start", "master").returncode)
+        self.addCleanup(self.cleanup_core, "master")
+        master_pid = int((self.run / "master.pid").read_text())
+
+        self.create_runtime(master_pid, "master", ready=1)
+        self.add_worker_projection()
+        self.add_logical_plugin(subtype="")
+
+        table = self.run_ctl("status", "plugins")
+        self.assertEqual(0, table.returncode, table.stderr)
+        row = self.logical_row(table.stdout, "bellhop")
+        self.assertIsNotNone(row)
+        # 空 subtype 在表格中沿用空值占位风格以 "-" 呈现，其余列不错位
+        self.assertEqual(["model", "-", "7", "bellhop", "AVAILABLE", "127.0.0.1:18720"], row)
+
+        json_result = self.run_ctl("status", "plugins", "--format=json")
+        parsed = json.loads(json_result.stdout)
+        entry = next((item for item in parsed if item["name"] == "bellhop"), None)
+        self.assertIsNotNone(entry)
+        self.assertEqual(
+            {
+                "type": "model",
+                "subtype": "",
+                "id": "7",
+                "name": "bellhop",
+                "status": "AVAILABLE",
+                "worker": "127.0.0.1:18720",
+            },
+            entry,
+        )
+
+    def test_packaged_tools_sqlite3_lookup(self):
+        """发布布局 <PREFIX>/tools/sqlite3 被直接使用（不显式指定 DCP_SQLITE3）。"""
+        tools_dir = self.prefix / "tools"
+        tools_dir.mkdir()
+        shutil.copy2(BUILD_SQLITE3, tools_dir / "sqlite3")
+        # 发布包中 CLI 动态链接的 libsqlite3.so 位于 <PREFIX>/lib
+        lib_dir = self.prefix / "lib"
+        lib_dir.mkdir()
+        for library in BUILD_SQLITE3.parent.glob("libsqlite3.so*"):
+            shutil.copy2(library, lib_dir / library.name)
+
+        self.assertEqual(0, self.run_ctl("start", "master").returncode)
+        self.addCleanup(self.cleanup_core, "master")
+        master_pid = int((self.run / "master.pid").read_text())
+        self.create_runtime(master_pid, "master", ready=1)
+        self.add_worker_projection()
+        self.add_logical_plugin()
+
+        status = self.run_ctl("status", "plugins", env={"DCP_SQLITE3": ""})
+        self.assertEqual(0, status.returncode, status.stderr)
+        row = self.logical_row(status.stdout, "bellhop")
+        self.assertIsNotNone(row)
+        self.assertEqual("AVAILABLE", row[4])
+
+    def test_readonly_query_reads_readonly_database(self):
+        """RuntimeDb 文件只读时查询仍成功（受控 CLI 以 -readonly 打开）。"""
+        self.assertEqual(0, self.run_ctl("start", "master").returncode)
+        self.addCleanup(self.cleanup_core, "master")
+        master_pid = int((self.run / "master.pid").read_text())
+        runtime_db = self.create_runtime(master_pid, "master", ready=1)
+        self.add_worker_projection()
+        self.add_logical_plugin()
+        runtime_db.chmod(0o444)
+
+        status = self.run_ctl("status", "plugins")
+        self.assertEqual(0, status.returncode, status.stderr)
+        row = self.logical_row(status.stdout, "bellhop")
+        self.assertIsNotNone(row)
+        self.assertEqual("AVAILABLE", row[4])
+
+    def test_sqlite3_cli_failure_degrades_runtime_unavailable(self):
+        """受控 sqlite3 CLI 查询失败时按 RuntimeDb 不可用降级，命令本身仍成功。"""
+        fake_sqlite3 = self.bin / "fake-sqlite3"
+        fake_sqlite3.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+        fake_sqlite3.chmod(0o755)
+        self.create_runtime(os.getpid(), "master", ready=1)
+        self.add_worker_projection()
+        self.add_logical_plugin()
+
+        status = self.run_ctl("status", "plugins", env={"DCP_SQLITE3": str(fake_sqlite3)})
+        self.assertEqual(0, status.returncode, status.stderr)
+        self.assertIsNone(self.logical_row(status.stdout, "bellhop"))
+
+    def test_missing_sqlite3_cli_degrades_runtime_unavailable(self):
+        """无可用受控 sqlite3 CLI 时降级为 RuntimeDb 不可用并给出警告。"""
+        self.create_runtime(os.getpid(), "master", ready=1)
+        self.add_worker_projection()
+        self.add_logical_plugin()
+
+        status = self.run_ctl("status", "plugins", env={"DCP_SQLITE3": "/nonexistent/sqlite3"})
+        self.assertEqual(0, status.returncode, status.stderr)
+        self.assertIn("sqlite3", status.stderr)
+        self.assertIsNone(self.logical_row(status.stdout, "bellhop"))
 
     def test_logical_row_from_stale_runtime_owner_is_unknown(self):
         self.create_runtime(999999, "master", ready=1)
