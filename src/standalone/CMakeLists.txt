@@ -19,7 +19,6 @@ target_link_libraries(dcp_standalone_core
     PUBLIC
         dcp::brpc
         dcp::config
-        dcp_master_http_protocol
     PRIVATE
         dcp::log
         dcp::net

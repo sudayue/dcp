@@ -3,7 +3,8 @@
  * @brief Master 进程生命周期管理头文件
  *
  * 负责 Master 进程的启动、运行和停止，装配 WorkerService、WorkerClient、
- * HttpGateway、JobService、MasterControlV2Rpc 和两个 brpc::Server。
+ * HttpGateway、JobService、MasterControlV2Rpc、北向 HttpServer（cpp-httplib）
+ * 和南向 brpc::Server（MasterControlV2Rpc）。
  * 是 Master 进程的顶层管理类。
  *
  * @section master_app_design 设计原理
@@ -17,13 +18,14 @@
  *
  * @section master_app_restful RESTful 路由映射
  *
- * HTTP 请求路径到服务方法的映射（Gateway 会校验各入口的 HTTP Method）：
+ * HTTP 请求路径到处理方法的映射（Gateway 会校验各入口的 HTTP Method）：
  * - POST /api/dcp/v1/plugins/{route_key}/calculate -> Calculate（同步原始载荷入口）
  * - POST /api/dcp/v1/jobs/calculate -> Calculate（兼容 id + input_payload 的旧同步入口）
  * - POST /api/dcp/v1/plugins/{route_key}/jobs -> SubmitJob（异步原始载荷入口）
  * - GET /api/dcp/v1/jobs/{job_id} -> QueryJob（查询任务状态）
  * - GET /api/dcp/v1/jobs/status -> QueryJob（兼容 query string 形式的 job_id）
  * - GET /api/dcp/v1/plugins -> ListPlugins（列出逻辑 Plugin，唯一 discovery 入口）
+ * - GET /status -> HttpServer 内建就绪探针
  *
  * @see dcp::JobService
  */
@@ -37,7 +39,6 @@
 
 #include <brpc/server.h>
 
-#include "Http/HttpGateway.h"
 #include "Job/JobRegistry.h"
 #include "Job/JobService.h"
 #include "Runtime/RuntimeDb.h"
@@ -47,6 +48,10 @@
 #include "Worker/WorkerService.h"
 
 namespace dcp {
+
+// 前向声明：北向网关与 httplib 封装的完整类型仅在 MasterApp.cpp 中使用
+class HttpGateway;
+class HttpServer;
 
 inline constexpr int kDefaultMasterHttpPort = 8710;
 inline constexpr int kDefaultMasterControlPort = 8711;
@@ -125,7 +130,7 @@ public:
     /**
      * @brief 启动 Master 服务
      *
-     * 分别注册北向服务和 Worker 控制服务，并启动两个 brpc 服务器。
+     * 注册南向 Worker 控制服务，并分别启动北向 HttpServer 与南向 brpc 服务器。
      *
      * @return true 表示成功，false 表示失败
      *
@@ -147,7 +152,7 @@ public:
     /**
      * @brief 停止 Master 服务
      *
-     * 优雅停止 brpc 服务器，等待所有进行中的请求处理完成。
+     * 优雅停止北向 HttpServer 与南向 brpc 服务器，等待所有进行中的请求处理完成。
      *
      * @note 多次调用是安全的
      * @see RunUntilAskedToQuit()
@@ -191,7 +196,7 @@ private:
     std::unique_ptr<JobService> m_jobService;
     std::unique_ptr<HttpGateway> m_httpGateway;
     std::unique_ptr<MasterControlV2Rpc> m_masterControlV2Rpc;
-    std::shared_ptr<brpc::Server> m_httpServer;
+    std::unique_ptr<HttpServer> m_httpServer;
     std::shared_ptr<brpc::Server> m_workerControlServer;
 };
 

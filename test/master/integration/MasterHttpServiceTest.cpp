@@ -2,8 +2,9 @@
  * @file MasterHttpServiceTest.cpp
  * @brief Master HTTP 服务集成测试
  *
- * Tests the HTTP API with Gateway-managed request parsing and Protobuf JSON responses.
- * Request/response JSON fields match protobuf message definitions.
+ * 北向 HTTP 已切换为 cpp-httplib + nlohmann/json（R10）；本文件保留全部
+ * characterization/golden 断言：HTTP 层用例通过 brpc HTTP Channel 发真实请求，
+ * 进程内用例直接调用 HttpGateway::Handle 的传输无关接口。
  */
 
 #include <chrono>
@@ -493,6 +494,58 @@ TEST(MasterHttpServiceTest, QueryJob_Get)
     app.Stop();
 }
 
+TEST(MasterHttpServiceTest, QueryJob_ByPath)
+{
+    const int port = dcp::test::AllocateAvailablePort();
+    const int workerControlPort = dcp::test::AllocateAvailablePort();
+    const int workerPort = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || workerControlPort <= 0 || workerPort <= 0)
+        GTEST_SKIP();
+
+    dcp::MasterAppOptions masterOpts;
+    masterOpts.port = port;
+    masterOpts.workerControlPort = workerControlPort;
+    dcp::MasterApp app(masterOpts);
+    ASSERT_TRUE(app.Start());
+    dcp::test::RouteWorkerTestServer worker(workerPort, workerControlPort);
+    ASSERT_TRUE(worker.Start());
+
+    brpc::Channel ch;
+    brpc::ChannelOptions opts;
+    opts.protocol = "http";
+    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
+
+    // 先提交作业
+    brpc::Controller submitCntl;
+    submitCntl.http_request().uri() = kSubmitUri;
+    submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
+    submitCntl.http_request().set_content_type("application/json");
+    submitCntl.request_attachment().append(kMinimalBhcPayload);
+
+    ch.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
+
+    std::string jobId;
+    const std::string submitBody = submitCntl.response_attachment().to_string();
+    ASSERT_TRUE(ExtractJsonStringValue(submitBody, "job_id", &jobId));
+
+    // 通过路径形式查询作业（/api/dcp/v1/jobs/{job_id}）
+    brpc::Controller queryCntl;
+    queryCntl.http_request().uri() = "/api/dcp/v1/jobs/" + jobId;
+    queryCntl.http_request().set_method(brpc::HTTP_METHOD_GET);
+    ch.CallMethod(nullptr, &queryCntl, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(queryCntl.Failed()) << queryCntl.ErrorText();
+    ASSERT_EQ(200, queryCntl.http_response().status_code());
+
+    const auto queryJson = nlohmann::json::parse(queryCntl.response_attachment().to_string());
+    EXPECT_EQ(jobId, queryJson.at("job_id").get<std::string>());
+    EXPECT_EQ("查询成功", queryJson.at("message").get<std::string>());
+    EXPECT_TRUE(queryJson.at("found").get<bool>());
+    EXPECT_TRUE(queryJson.contains("status"));
+
+    app.Stop();
+}
+
 TEST(MasterHttpServiceTest, QueryJob_NotFound)
 {
     const int port = dcp::test::AllocateAvailablePort();
@@ -532,20 +585,18 @@ TEST(MasterHttpServiceTest, QueryJob_InvalidJsonReturnsErrorBody)
     };
     dcp::JobService jobService(jobRegistry, workerService, port);
     dcp::HttpGateway gateway(workerService, jobService);
-    brpc::Controller cntl;
-    cntl.http_request().uri() = "/api/dcp/v1/jobs/status?job_id=job-a";
-    cntl.http_request().set_method(brpc::HTTP_METHOD_GET);
-    cntl.http_request().set_content_type("application/json");
-    cntl.request_attachment().append("{");
-    dcp::v1::QueryJobRequest request;
-    dcp::v1::QueryJobResponse response;
 
-    gateway.QueryJob(&cntl, &request, &response, nullptr);
+    dcp::GatewayHttpRequest request;
+    request.method = "GET";
+    request.path = "/api/dcp/v1/jobs/status";
+    request.query = "job_id=job-a";
+    request.body = "{";
 
-    ASSERT_EQ(brpc::HTTP_STATUS_BAD_REQUEST, cntl.http_response().status_code());
-    const std::string body = cntl.response_attachment().to_string();
-    ASSERT_FALSE(body.empty());
-    const auto responseJson = nlohmann::json::parse(body);
+    const dcp::GatewayHttpResponse response = gateway.Handle(request);
+
+    ASSERT_EQ(400, response.status);
+    ASSERT_FALSE(response.body.empty());
+    const auto responseJson = nlohmann::json::parse(response.body);
     EXPECT_EQ(1001, responseJson.at("code"));
     EXPECT_EQ("HTTP 请求体不是有效 JSON", responseJson.at("message"));
 }
@@ -567,15 +618,114 @@ TEST(MasterHttpServiceTest, CalculateTransportFailureMapsToUnavailableThroughJob
     };
     dcp::JobService jobService(jobRegistry, workerService, std::move(port));
     dcp::HttpGateway gateway(workerService, jobService);
-    brpc::Controller controller;
-    dcp::v1::JobRequest request;
-    request.set_route_key("model/7");
-    request.set_input_payload("{}");
-    dcp::v1::JobResponse response;
 
-    gateway.Calculate(&controller, &request, &response, nullptr);
+    dcp::GatewayHttpRequest request;
+    request.method = "POST";
+    request.path = "/api/dcp/v1/plugins/model/7/calculate";
+    request.body = "{}";
 
-    EXPECT_EQ(2002, response.code());
+    const dcp::GatewayHttpResponse response = gateway.Handle(request);
+
+    EXPECT_EQ(503, response.status);
+    const auto responseJson = nlohmann::json::parse(response.body);
+    EXPECT_EQ(2002, responseJson.at("code"));
+}
+
+TEST(MasterHttpServiceTest, Calculate_LegacyDuplicateIdReturnsConflict)
+{
+    dcp::JobRegistry jobRegistry;
+    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_conflict.db", "master"});
+    runtimeDb.Initialize(getpid());
+    dcp::WorkerService workerService({}, runtimeDb);
+    ASSERT_TRUE(workerService.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
+    ASSERT_TRUE(workerService.RegisterWorkerV2("worker-b", "instance-b", 1).accepted);
+    // 同一 plugin_id 出现在两个不同 route_key（model/7 与 model/acoustic/7）下，构成歧义
+    dcp::WorkerPluginReport reportA;
+    reportA.session = {"worker-a", "instance-a"};
+    reportA.plugins.push_back({dcp::PluginKey{dcp::PluginType::kModel, "", 7}, "测试模型"});
+    ASSERT_TRUE(workerService.ApplyPluginReport(reportA).accepted);
+    dcp::WorkerPluginReport reportB;
+    reportB.session = {"worker-b", "instance-b"};
+    reportB.plugins.push_back({dcp::PluginKey{dcp::PluginType::kModel, "acoustic", 7}, "测试声学模型"});
+    ASSERT_TRUE(workerService.ApplyPluginReport(reportB).accepted);
+    dcp::JobExecutionPort port;
+    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::CalculateCommand&) {
+        return dcp::CalculateResult{dcp::WorkerCallStatus::kOk, "{}", ""};
+    };
+    dcp::JobService jobService(jobRegistry, workerService, std::move(port));
+    dcp::HttpGateway gateway(workerService, jobService);
+
+    dcp::GatewayHttpRequest request;
+    request.method = "POST";
+    request.path = "/api/dcp/v1/jobs/calculate";
+    request.body = R"({"id":7,"input_payload":{"freq":[100,200]}})";
+
+    const dcp::GatewayHttpResponse response = gateway.Handle(request);
+
+    EXPECT_EQ(409, response.status);
+    const auto responseJson = nlohmann::json::parse(response.body);
+    EXPECT_EQ(1003, responseJson.at("code"));
+}
+
+TEST(MasterHttpServiceTest, Calculate_InvalidRouteKeyInPath)
+{
+    dcp::JobRegistry jobRegistry;
+    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_routekey.db", "master"});
+    runtimeDb.Initialize(getpid());
+    dcp::WorkerService workerService({}, runtimeDb);
+    dcp::JobExecutionPort port;
+    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::CalculateCommand&) {
+        return dcp::CalculateResult{dcp::WorkerCallStatus::kOk, "{}", ""};
+    };
+    dcp::JobService jobService(jobRegistry, workerService, port);
+    dcp::HttpGateway gateway(workerService, jobService);
+
+    dcp::GatewayHttpRequest request;
+    request.method = "POST";
+    request.path = "/api/dcp/v1/plugins/INVALID/calculate";
+    request.body = "{}";
+
+    const dcp::GatewayHttpResponse response = gateway.Handle(request);
+
+    EXPECT_EQ(400, response.status);
+    const auto responseJson = nlohmann::json::parse(response.body);
+    EXPECT_EQ(1001, responseJson.at("code"));
+    EXPECT_EQ("URL 中的 route_key 无效", responseJson.at("message"));
+}
+
+TEST(MasterHttpServiceTest, Calculate_InvalidSuccessDataReturnsEmptyResult)
+{
+    dcp::JobRegistry jobRegistry;
+    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_result.db", "master"});
+    runtimeDb.Initialize(getpid());
+    dcp::WorkerService workerService({}, runtimeDb);
+    ASSERT_TRUE(workerService.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
+    dcp::WorkerPluginReport report;
+    report.session = {"worker-a", "instance-a"};
+    report.plugins.push_back({dcp::PluginKey{dcp::PluginType::kModel, "", 7}, "测试模型"});
+    ASSERT_TRUE(workerService.ApplyPluginReport(report).accepted);
+    dcp::JobExecutionPort port;
+    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::CalculateCommand&) {
+        // Worker 返回了非 JSON 的成功数据
+        return dcp::CalculateResult{dcp::WorkerCallStatus::kOk, "not-a-json", "计算成功"};
+    };
+    dcp::JobService jobService(jobRegistry, workerService, std::move(port));
+    dcp::HttpGateway gateway(workerService, jobService);
+
+    dcp::GatewayHttpRequest request;
+    request.method = "POST";
+    request.path = "/api/dcp/v1/plugins/model/7/calculate";
+    request.body = "{}";
+
+    const dcp::GatewayHttpResponse response = gateway.Handle(request);
+
+    // 解析失败时静默输出空 result，HTTP 仍为 200
+    EXPECT_EQ(200, response.status);
+    const auto responseJson = nlohmann::json::parse(response.body);
+    EXPECT_EQ("SUCCESS", responseJson.at("status"));
+    ASSERT_TRUE(responseJson.contains("result"));
+    EXPECT_TRUE(responseJson.at("result").is_object());
+    EXPECT_TRUE(responseJson.at("result").empty());
 }
 
 // ==================== ListPlugins tests ====================

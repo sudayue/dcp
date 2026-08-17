@@ -200,10 +200,10 @@ class SuiteContractTest(unittest.TestCase):
         self.assertNotIn("-Wno-error", standalone_cmake)
         self.assertIn("DCP_GENERATED_PROTO_SOURCES", common_cmake)
         self.assertIn("-Wno-error", common_cmake)
-        self.assertIn(
-            "set_source_files_properties(\"${DCP_MASTER_HTTP_PROTO_SRC}\"",
-            (self.source_dir / "src/master/CMakeLists.txt").read_text(encoding="utf-8"),
-        )
+        master_cmake = (self.source_dir / "src/master/CMakeLists.txt").read_text(encoding="utf-8")
+        # R10：北向 HTTP 切换为 cpp-httplib，master 不再有 protoc 生成目标与局部 -Wno-error 豁免
+        self.assertNotIn("dcp_master_http_protocol", master_cmake)
+        self.assertNotIn("-Wno-error", master_cmake)
 
     def test_model_contract_has_no_public_sdk_or_function_table_abi(self) -> None:
         model_executor = (

@@ -1,0 +1,116 @@
+/**
+ * @file HttpServer.cpp
+ * @brief Master 北向 cpp-httplib 监听封装实现
+ */
+
+#include "HttpServer.h"
+
+#include <chrono>
+#include <ctime>
+#include <utility>
+
+#include "Log/Log.h"
+
+namespace dcp {
+namespace {
+
+/** @brief 与原 brpc ServerOptions.idle_timeout_sec=60 等价的连接空闲/读写超时（秒） */
+constexpr time_t kIdleTimeoutSec = 60;
+
+/** @brief 等待监听线程进入 accept 循环的最长时间 */
+constexpr auto kListenReadyTimeout = std::chrono::seconds(5);
+
+}  // namespace
+
+HttpServer::HttpServer()
+{
+    // httplib 默认开启 SO_REUSEPORT，会允许两个进程绑定同一端口；改回与原 brpc 一致的
+    // SO_REUSEADDR，保证端口被占用时 Start 立即失败
+    m_server.set_socket_options([](socket_t socket) { httplib::set_socket_opt(socket, SOL_SOCKET, SO_REUSEADDR, 1); });
+
+    // 等价于原 brpc ServerOptions.idle_timeout_sec=60 的 keep-alive 与读写超时
+    m_server.set_keep_alive_timeout(kIdleTimeoutSec);
+    m_server.set_read_timeout(kIdleTimeoutSec, 0);
+    m_server.set_write_timeout(kIdleTimeoutSec, 0);
+
+    // /status 就绪探针：替代原 brpc 内建页面，test/scripts 与 docker 部署脚本以 curl -f 轮询它
+    m_server.Get("/status", [](const httplib::Request&, httplib::Response& response) {
+        response.status = 200;
+        response.set_content("ok", "text/plain");
+    });
+}
+
+HttpServer::~HttpServer()
+{
+    Stop();
+    Join();
+}
+
+void HttpServer::HandleAllMethods(const std::string& pattern, Handler handler)
+{
+    m_server.Get(pattern, handler);
+    m_server.Post(pattern, handler);
+    m_server.Put(pattern, handler);
+    m_server.Delete(pattern, handler);
+    m_server.Patch(pattern, handler);
+    m_server.Options(pattern, handler);
+}
+
+bool HttpServer::Start(int port)
+{
+    std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+    if (m_state != State::kNew) {
+        ERRLOG("北向 HTTP server 禁止重复 Start（Start-Stop-Start 不被支持）");
+        return false;
+    }
+    if (!m_server.is_valid()) {
+        ERRLOG("北向 HTTP server 初始化无效");
+        return false;
+    }
+    // 先同步绑定端口，端口占用等错误可立即返回 false
+    if (!m_server.bind_to_port("0.0.0.0", port)) {
+        ERRLOG("北向 HTTP 端口绑定失败：%d", port);
+        return false;
+    }
+
+    m_listenThread = std::thread([this]() { m_server.listen_after_bind(); });
+    // 等待监听线程进入 accept 循环，保证之后 Stop 的 close 能唤醒 accept，Join 不会挂死
+    const auto deadline = std::chrono::steady_clock::now() + kListenReadyTimeout;
+    while (!m_server.is_running() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (!m_server.is_running()) {
+        ERRLOG("北向 HTTP 监听线程启动超时");
+        if (m_listenThread.joinable()) {
+            m_listenThread.join();
+        }
+        m_state = State::kClosed;
+        return false;
+    }
+
+    m_state = State::kRunning;
+    return true;
+}
+
+void HttpServer::Stop()
+{
+    std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+    if (m_state == State::kRunning) {
+        m_server.stop();
+    }
+    m_state = State::kClosed;
+}
+
+void HttpServer::Join()
+{
+    std::thread listenThread;
+    {
+        std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+        listenThread = std::move(m_listenThread);
+    }
+    if (listenThread.joinable()) {
+        listenThread.join();
+    }
+}
+
+}  // namespace dcp

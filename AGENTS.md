@@ -63,7 +63,9 @@ dcp/
 | `src/common/Protocol/MasterWorker/worker_execution.proto` | `dcp.v1` | Master → Worker 任务执行 |
 | `src/common/Protocol/WorkerPlugin/plugin_registration.proto` | `dcp.worker.v1` | Plugin → Worker 注册与租约 |
 | `src/common/Protocol/WorkerPlugin/plugin_runtime.proto` | `dcp.plugin.v1` | Worker ↔ Plugin Process 执行协议 |
-| `src/master/Protocol/master_http.proto` | `dcp.v1` | MasterHttpService（北向 HTTP + 南向 RPC） |
+
+北向 HTTP 无 Proto：Master 北向为 cpp-httplib + nlohmann/json（`src/master/Http/HttpServer` + `HttpGateway`），
+`master_http.proto` 已于 R10 删除。
 
 ## 编码风格规范
 

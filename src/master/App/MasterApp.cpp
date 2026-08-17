@@ -11,6 +11,8 @@
 
 #include <unistd.h>
 
+#include "Http/HttpGateway.h"
+#include "Http/HttpServer.h"
 #include "Job/JobService.h"
 #include "Log/Log.h"
 
@@ -25,7 +27,6 @@ MasterApp::~MasterApp()
 
 void MasterApp::BuildLocked()
 {
-    m_httpServer = std::make_shared<brpc::Server>();
     m_workerControlServer = std::make_shared<brpc::Server>();
     m_runtimeDb = std::make_unique<RuntimeDb>(m_opts.masterConfig.runtimeDb);
     if (!m_runtimeDb->Initialize(static_cast<int>(getpid()))) {
@@ -46,21 +47,14 @@ void MasterApp::BuildLocked()
     m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, std::move(executionPort),
                                                 m_opts.masterConfig.jobService);
     m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_jobService);
+    m_httpServer = std::make_unique<HttpServer>();
+    m_httpGateway->RegisterRoutes(*m_httpServer);
     m_masterControlV2Rpc = std::make_unique<MasterControlV2Rpc>(
         *m_workerService, [this](const std::string& endpoint) { return m_probeClient->Probe(endpoint); });
 }
 
 bool MasterApp::RegisterLocked()
 {
-    brpc::ServiceOptions httpOptions;
-    httpOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-    httpOptions.restful_mappings = kMasterRestfulMapping;
-    httpOptions.allow_http_body_to_pb = false;
-    if (m_httpServer->AddService(m_httpGateway.get(), httpOptions) != 0) {
-        ERRLOG("北向 HTTP 服务注册失败");
-        return false;
-    }
-
     brpc::ServiceOptions controlOptions;
     controlOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
     if (m_workerControlServer->AddService(m_masterControlV2Rpc.get(), controlOptions) != 0) {
@@ -88,7 +82,7 @@ bool MasterApp::StartServicesLocked()
         return false;
     }
     m_workerControlStarted = true;
-    if (m_httpServer->Start(m_opts.port, &serverOptions) != 0) {
+    if (!m_httpServer->Start(m_opts.port)) {
         ERRLOG("北向 HTTP 服务启动失败，端口可能被占用：%d", m_opts.port);
         return false;
     }
@@ -150,13 +144,15 @@ bool MasterApp::IsWorkerRegistered(const std::string& endpoint) const
 
 void MasterApp::RunUntilAskedToQuit()
 {
+    // 北向已切换为 cpp-httplib，退出信号（SIGINT/SIGTERM → brpc::AskToQuit）由南向
+    // brpc 服务器的 RunUntilAskedToQuit 承载，阻塞语义保持不变。
     std::shared_ptr<brpc::Server> server;
     {
         std::lock_guard<std::mutex> lock(m_lifecycleMutex);
         if (m_state != State::kRunning) {
             return;
         }
-        server = m_httpServer;
+        server = m_workerControlServer;
     }
     server->RunUntilAskedToQuit();
 }
@@ -167,7 +163,7 @@ void MasterApp::ResetLocked()
         WARNLOG("RuntimeDb ready=0 投影失败");
     }
     if (m_httpStarted && m_httpServer) {
-        m_httpServer->Stop(0);
+        m_httpServer->Stop();
     }
     if (m_workerControlStarted && m_workerControlServer) {
         m_workerControlServer->Stop(0);
