@@ -79,23 +79,23 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
         return {RegisterStatus::kIdempotent, "幂等重复注册", existingIterator->second};
     }
 
-    const auto ownerIterator = m_endpointOwners.find(command.rpcEndpoint);
-    if (ownerIterator != m_endpointOwners.end() && ownerIterator->second != command.identity.key) {
-        return {RegisterStatus::kConflict, "rpc_endpoint 已由其他 PluginKey 占用", {}};
-    }
-
     if (HasIdentityConflict(command.identity)) {
         return {RegisterStatus::kConflict, "同一 PluginKey 的静态身份不一致", {}};
     }
 
+    // 端口占用以活实例为准：同端口活实例同 Key 则顶替、异 Key 拒绝；
+    // 已移除或心跳过期的实例不占用端口，端口随实例消亡即释放
     std::optional<worker::PluginRemoved> replaced;
-    const auto endpointIterator = m_endpointToInstance.find(command.rpcEndpoint);
-    if (endpointIterator != m_endpointToInstance.end()) {
-        const auto occupantIterator = m_instances.find(endpointIterator->second);
-        if (occupantIterator != m_instances.end()) {
-            replaced = worker::PluginRemoved{occupantIterator->second, worker::PluginRemovalReason::kRuntimeReplaced};
-            RemoveInstanceLocked(occupantIterator->first);
+    for (const auto& [instanceId, instance] : m_instances) {
+        if (instance.rpcEndpoint != command.rpcEndpoint || instance.heartbeatDeadline <= now) {
+            continue;
         }
+        if (instance.identity.key != command.identity.key) {
+            return {RegisterStatus::kConflict, "rpc_endpoint 已由其他 PluginKey 占用", {}};
+        }
+        replaced = worker::PluginRemoved{instance, worker::PluginRemovalReason::kRuntimeReplaced};
+        RemoveInstanceLocked(instanceId);
+        break;
     }
 
     worker::PluginInstance instance;
@@ -104,8 +104,7 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
     instance.rpcEndpoint = command.rpcEndpoint;
     instance.heartbeatDeadline = now + m_options.heartbeatTimeout;
 
-    m_endpointOwners.emplace(instance.rpcEndpoint, instance.identity.key);
-    AddInstanceLocked(instance);
+    m_instances.emplace(instance.instanceId, instance);
     INFOLOG("Plugin 实例已注册: route_key=%s instance_id=%s endpoint=%s", routeKey.c_str(), instance.instanceId.c_str(),
             instance.rpcEndpoint.c_str());
     return {RegisterStatus::kRegistered, "注册成功", std::move(instance), std::move(replaced)};
@@ -139,12 +138,6 @@ std::optional<worker::PluginRemoved> PluginDirectory::Remove(const worker::Runti
     return removed;
 }
 
-std::optional<worker::PluginRemoved> PluginDirectory::Evict(const worker::RuntimeToken& expected,
-                                                            worker::PluginRemovalReason reason)
-{
-    return Remove(expected, reason);
-}
-
 std::optional<worker::PluginTarget> PluginDirectory::Select(std::string_view routeKey)
 {
     const auto instance = SelectInstance(routeKey);
@@ -160,28 +153,26 @@ std::optional<worker::PluginInstance> PluginDirectory::SelectInstance(std::strin
     const auto now = Now();
 
     const std::string routeKeyStr(routeKey);
-    const auto routeIterator = m_routeToInstances.find(routeKeyStr);
-    if (routeIterator == m_routeToInstances.end()) {
-        return std::nullopt;
-    }
-
     std::vector<std::string> candidates;
-    for (const auto& instanceId : routeIterator->second) {
-        const auto instanceIterator = m_instances.find(instanceId);
-        if (instanceIterator != m_instances.end() && instanceIterator->second.heartbeatDeadline > now) {
+    for (const auto& [instanceId, instance] : m_instances) {
+        if (BuildRouteKey(instance.identity) == routeKeyStr && instance.heartbeatDeadline > now) {
             candidates.push_back(instanceId);
         }
     }
     if (candidates.empty()) {
+        // 候选清空时同步丢弃轮询游标，避免废弃路由的游标条目累积
+        m_routeCursor.erase(routeKeyStr);
         return std::nullopt;
     }
+
+    // 字典序排序保证候选顺序确定：unordered_map 遍历序不稳定，会影响轮询分布与测试断言
+    std::sort(candidates.begin(), candidates.end());
 
     std::size_t& cursor = m_routeCursor[routeKeyStr];
     const std::string& selectedId = candidates[cursor % candidates.size()];
     ++cursor;
 
-    const auto& selectedInstance = m_instances.at(selectedId);
-    return selectedInstance;
+    return m_instances.at(selectedId);
 }
 
 std::optional<worker::PluginInstance> PluginDirectory::Find(std::string_view instanceId) const
@@ -201,11 +192,17 @@ worker::PluginProjection PluginDirectory::Capture() const
 
     worker::PluginProjection projection;
     projection.plugins.reserve(m_instances.size());
-    for (const auto& entry : m_instances) {
-        if (entry.second.heartbeatDeadline > now) {
-            projection.plugins.push_back(entry.second);
+    for (const auto& [instanceId, instance] : m_instances) {
+        (void)instanceId;
+        if (instance.heartbeatDeadline > now) {
+            projection.plugins.push_back(instance);
         }
     }
+    // 字典序排序保证投影稳定：实例增删会导致 unordered_map 遍历序变化，进而引发上报指纹抖动
+    std::sort(projection.plugins.begin(), projection.plugins.end(),
+              [](const worker::PluginInstance& left, const worker::PluginInstance& right) {
+                  return left.instanceId < right.instanceId;
+              });
     return projection;
 }
 
@@ -218,9 +215,6 @@ std::vector<worker::PluginRemoved> PluginDirectory::Clear(worker::PluginRemovalR
         removed.push_back({entry.second, reason});
     }
     m_instances.clear();
-    m_endpointToInstance.clear();
-    m_endpointOwners.clear();
-    m_routeToInstances.clear();
     m_routeCursor.clear();
     return removed;
 }
@@ -242,53 +236,27 @@ std::vector<worker::PluginRemoved> PluginDirectory::Expire()
 std::vector<worker::PluginRemoved> PluginDirectory::Expire(worker::TimePoint now)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    std::vector<worker::PluginRemoved> removed;
-    for (auto iterator = m_instances.begin(); iterator != m_instances.end();) {
-        if (iterator->second.heartbeatDeadline > now) {
-            ++iterator;
-            continue;
+    std::vector<std::string> expiredInstanceIds;
+    for (const auto& [instanceId, instance] : m_instances) {
+        if (instance.heartbeatDeadline <= now) {
+            expiredInstanceIds.push_back(instanceId);
         }
-        removed.push_back({iterator->second, worker::PluginRemovalReason::kHeartbeatTimeout});
-        const std::string instanceId = iterator->first;
-        ++iterator;
+    }
+    // 字典序排序保证移除通知顺序确定，便于测试断言与日志比对
+    std::sort(expiredInstanceIds.begin(), expiredInstanceIds.end());
+
+    std::vector<worker::PluginRemoved> removed;
+    removed.reserve(expiredInstanceIds.size());
+    for (const auto& instanceId : expiredInstanceIds) {
+        removed.push_back({m_instances.at(instanceId), worker::PluginRemovalReason::kHeartbeatTimeout});
         RemoveInstanceLocked(instanceId);
     }
     return removed;
 }
 
-void PluginDirectory::AddInstanceLocked(const worker::PluginInstance& instance)
-{
-    const std::string routeKey = BuildRouteKey(instance.identity);
-    m_instances.emplace(instance.instanceId, instance);
-    m_endpointToInstance[instance.rpcEndpoint] = instance.instanceId;
-    m_routeToInstances[routeKey].push_back(instance.instanceId);
-}
-
 void PluginDirectory::RemoveInstanceLocked(const std::string& instanceId)
 {
-    const auto instanceIterator = m_instances.find(instanceId);
-    if (instanceIterator == m_instances.end()) {
-        return;
-    }
-    const auto& instance = instanceIterator->second;
-    const std::string routeKey = BuildRouteKey(instance.identity);
-
-    const auto endpointIterator = m_endpointToInstance.find(instance.rpcEndpoint);
-    if (endpointIterator != m_endpointToInstance.end() && endpointIterator->second == instanceId) {
-        m_endpointToInstance.erase(endpointIterator);
-    }
-
-    auto routeIterator = m_routeToInstances.find(routeKey);
-    if (routeIterator != m_routeToInstances.end()) {
-        auto& instanceIds = routeIterator->second;
-        instanceIds.erase(std::remove(instanceIds.begin(), instanceIds.end(), instanceId), instanceIds.end());
-        if (instanceIds.empty()) {
-            m_routeToInstances.erase(routeIterator);
-            m_routeCursor.erase(routeKey);
-        }
-    }
-
-    m_instances.erase(instanceIterator);
+    m_instances.erase(instanceId);
 }
 
 bool PluginDirectory::MatchesToken(const worker::PluginInstance& instance, const worker::RuntimeToken& token) const

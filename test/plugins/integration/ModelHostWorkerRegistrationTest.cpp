@@ -185,7 +185,7 @@ public:
             return true;
         }
         return m_service
-            .Evict({instance->rpcEndpoint, instance->instanceId}, worker::PluginRemovalReason::kWorkerStopping)
+            .Remove({instance->rpcEndpoint, instance->instanceId}, worker::PluginRemovalReason::kWorkerStopping)
             .has_value();
     }
 

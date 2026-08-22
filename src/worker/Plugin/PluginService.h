@@ -55,8 +55,8 @@ public:
     std::optional<worker::PluginTarget> Select(std::string_view routeKey);
     std::optional<worker::PluginInstance> SelectInstance(std::string_view routeKey);
     worker::PluginProjection CaptureProjection();
-    std::optional<worker::PluginRemoved> Evict(const worker::RuntimeToken& expected,
-                                               worker::PluginRemovalReason reason);
+    std::optional<worker::PluginRemoved> Remove(const worker::RuntimeToken& expected,
+                                                worker::PluginRemovalReason reason);
     PluginServiceState GetState() const;
     std::size_t PluginCount();
 

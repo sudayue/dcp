@@ -172,5 +172,55 @@ TEST(PluginDirectoryTest, TimeoutSweepRemovesOnlyExpiredSession)
     EXPECT_TRUE(directory.Find("instance-b").has_value());
 }
 
+TEST(PluginDirectoryTest, RemovedEndpointCanBeReusedByDifferentPluginKey)
+{
+    PluginDirectory directory;
+    ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200")).IsSuccess());
+    ASSERT_TRUE(
+        directory.Remove({"127.0.0.1:9200", "instance-a"}, worker::PluginRemovalReason::kWorkerStopping).has_value());
+
+    // 旧实例移除后端口即释放，异 Key 插件可复用同端口注册，endpoint 归属不得残留
+    const auto result = directory.ReplaceVerified(MakeCommand("instance-b", "127.0.0.1:9200", "acoustic", 99));
+    EXPECT_EQ(RegisterStatus::kRegistered, result.status);
+    EXPECT_FALSE(result.replaced.has_value());
+}
+
+TEST(PluginDirectoryTest, ExpiredEndpointCanBeReusedByDifferentPluginKey)
+{
+    auto now = worker::TimePoint{};
+    PluginDirectoryOptions options;
+    options.heartbeatTimeout = std::chrono::milliseconds(10);
+    options.clockNow = [&now]() { return now; };
+    PluginDirectory directory(options);
+    ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200")).IsSuccess());
+
+    now += std::chrono::milliseconds(11);
+    ASSERT_EQ(1U, directory.Expire().size());
+
+    // 心跳超时被清扫后，端口随实例消亡即释放
+    const auto result = directory.ReplaceVerified(MakeCommand("instance-b", "127.0.0.1:9200", "acoustic", 99));
+    EXPECT_EQ(RegisterStatus::kRegistered, result.status);
+}
+
+TEST(PluginDirectoryTest, UnsweptExpiredInstanceDoesNotBlockEndpointReuse)
+{
+    auto now = worker::TimePoint{};
+    PluginDirectoryOptions options;
+    options.heartbeatTimeout = std::chrono::milliseconds(10);
+    options.clockNow = [&now]() { return now; };
+    PluginDirectory directory(options);
+    ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200")).IsSuccess());
+
+    // 心跳已过期但尚未被后台清扫：死实例不占用端口，异 Key 可直接注册
+    now += std::chrono::milliseconds(11);
+    const auto result = directory.ReplaceVerified(MakeCommand("instance-b", "127.0.0.1:9200", "acoustic", 99));
+    EXPECT_EQ(RegisterStatus::kRegistered, result.status);
+
+    // 随后的清扫只移除死实例，不触碰同端口新注册的活实例（死活共存安全）
+    ASSERT_EQ(1U, directory.Expire().size());
+    EXPECT_TRUE(directory.Find("instance-b").has_value());
+    EXPECT_EQ(1U, directory.Count());
+}
+
 }  // namespace
 }  // namespace dcp

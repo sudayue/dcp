@@ -53,7 +53,7 @@ TEST(PluginServiceTest, VerifiedRuntimeIsSelectableAndReported)
     EXPECT_EQ(1U, service.CaptureProjection().plugins.size());
 }
 
-TEST(PluginServiceTest, ReplaceAndEvictEmitChangeCallbacks)
+TEST(PluginServiceTest, ReplaceAndRemoveEmitChangeCallbacks)
 {
     PluginDirectory directory;
     PluginClient client;
@@ -66,14 +66,14 @@ TEST(PluginServiceTest, ReplaceAndEvictEmitChangeCallbacks)
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-old", "127.0.0.1:9001")).IsSuccess());
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-new", "127.0.0.1:9001")).IsSuccess());
     ASSERT_TRUE(
-        service.Evict({"127.0.0.1:9001", "instance-new"}, worker::PluginRemovalReason::kRuntimeReplaced).has_value());
+        service.Remove({"127.0.0.1:9001", "instance-new"}, worker::PluginRemovalReason::kRuntimeReplaced).has_value());
 
     ASSERT_EQ(2U, removed.size());
     EXPECT_EQ("instance-old", removed.front().instance.instanceId);
     EXPECT_EQ(3, changed);
 }
 
-TEST(PluginServiceTest, StaleTouchAndEvictionCannotAffectReplacement)
+TEST(PluginServiceTest, StaleTouchAndRemovalCannotAffectReplacement)
 {
     PluginDirectory directory;
     PluginClient client;
@@ -83,7 +83,7 @@ TEST(PluginServiceTest, StaleTouchAndEvictionCannotAffectReplacement)
 
     EXPECT_FALSE(service.Touch({"127.0.0.1:9001", "instance-old"}));
     EXPECT_FALSE(
-        service.Evict({"127.0.0.1:9001", "instance-old"}, worker::PluginRemovalReason::kCalculateTransportFailed)
+        service.Remove({"127.0.0.1:9001", "instance-old"}, worker::PluginRemovalReason::kCalculateTransportFailed)
             .has_value());
     EXPECT_TRUE(service.Select("host/1001").has_value());
 }

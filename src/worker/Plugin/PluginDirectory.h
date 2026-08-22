@@ -70,8 +70,6 @@ public:
 
     std::optional<worker::PluginRemoved> Remove(const worker::RuntimeToken& expected,
                                                 worker::PluginRemovalReason reason);
-    std::optional<worker::PluginRemoved> Evict(const worker::RuntimeToken& expected,
-                                               worker::PluginRemovalReason reason);
 
     std::optional<worker::PluginTarget> Select(std::string_view routeKey);
     std::optional<worker::PluginInstance> SelectInstance(std::string_view routeKey);
@@ -88,7 +86,6 @@ public:
 
 private:
     worker::TimePoint Now() const;
-    void AddInstanceLocked(const worker::PluginInstance& instance);
     void RemoveInstanceLocked(const std::string& instanceId);
     bool MatchesToken(const worker::PluginInstance& instance, const worker::RuntimeToken& token) const;
     bool HasIdentityConflict(const worker::PluginInfo& identity) const;
@@ -97,9 +94,6 @@ private:
     PluginDirectoryOptions m_options;
     mutable bthread::Mutex m_mutex;
     std::unordered_map<std::string, worker::PluginInstance> m_instances;
-    std::unordered_map<std::string, std::string> m_endpointToInstance;
-    std::unordered_map<std::string, PluginKey> m_endpointOwners;
-    std::unordered_map<std::string, std::vector<std::string>> m_routeToInstances;
     std::unordered_map<std::string, std::size_t> m_routeCursor;
 };
 

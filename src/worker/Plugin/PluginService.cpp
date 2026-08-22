@@ -128,10 +128,10 @@ worker::PluginProjection PluginService::CaptureProjection()
     return m_directory.Capture();
 }
 
-std::optional<worker::PluginRemoved> PluginService::Evict(const worker::RuntimeToken& expected,
-                                                          worker::PluginRemovalReason reason)
+std::optional<worker::PluginRemoved> PluginService::Remove(const worker::RuntimeToken& expected,
+                                                           worker::PluginRemovalReason reason)
 {
-    const auto removed = m_directory.Evict(expected, reason);
+    const auto removed = m_directory.Remove(expected, reason);
     if (removed.has_value()) {
         m_client.RemoveChannel(removed->instance.rpcEndpoint);
         HandleRemoval(*removed);
