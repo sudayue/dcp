@@ -1,6 +1,6 @@
 # DCP 参考手册
 
-本手册描述当前 V1.2.1 的开发、测试、配置、接口与部署合同。架构职责和依赖方向见 [architecture.md](architecture.md)。
+本手册描述当前 2.2.0 的开发、测试、配置、接口与部署合同。架构职责和依赖方向见 [architecture.md](architecture.md)。
 
 ## 1. 开发与构建
 

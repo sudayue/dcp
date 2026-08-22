@@ -50,7 +50,7 @@ dcp/
 ├── conan/             # Conan profile 与自建 recipe
 ├── scripts/           # 构建、测试和部署脚本
 ├── docs/              # 当前架构、参考、发布说明与整改归档
-└── VERSION            # 统一版本号（当前 2.1.1）
+└── VERSION            # 统一版本号（当前 2.2.0）
 ```
 
 ### Proto 定义

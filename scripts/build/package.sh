@@ -268,7 +268,7 @@ _package_docs() {
     mkdir -p "${STAGE_DIR}/docs"
     # 仅打包实际存在的文档，缺失的跳过（避免个别文档被清理后中断打包）。
     local doc
-    for doc in architecture.md reference.md release-notes-2.1.1.md; do
+    for doc in architecture.md reference.md release-notes-2.2.0.md; do
         if [[ -f "${ROOT_DIR}/docs/${doc}" ]]; then
             cp "${ROOT_DIR}/docs/${doc}" "${STAGE_DIR}/docs/"
             echo "  docs/${doc}"

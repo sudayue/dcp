@@ -60,7 +60,7 @@ Worker 产品代码不得依赖 `dcp_master_core`；Master 不依赖 Worker 或 
 
 ## Plugin 合同
 
-- `plugin.db` 使用 Schema v4，只保存静态身份：`plugin_id/plugin_type/name/package_version/enabled`。
+- `plugin.db` 使用 Schema v5，以 `(type, subtype, plugin_id)` 复合主键保存静态身份与启用状态。
 - `plugin_runtime.db` 是 Master/Standalone 的单向运维投影，不参与任务路由。
 - `PluginIdentityResolver` 是读取静态身份与版本诊断的唯一数据库边界。
 - `PluginRuntime` 统一同步/异步执行，所有请求共享 `maxRunning/maxQueued`，终态记录和结果字节有界。

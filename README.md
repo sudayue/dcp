@@ -119,7 +119,7 @@ test/         unit/integration/system 与脚本测试
 
 - [系统架构](docs/architecture.md)
 - [开发、配置与接口参考](docs/reference.md)
-- [DCP 2.1.1 发布说明](docs/release-notes-2.1.1.md)
+- [DCP 2.2.0 发布说明](docs/release-notes-2.2.0.md)
 - [整改归档摘要](docs/remediation/README.md)
 - [部署合同](scripts/deploy/README.md)
 - [Master](src/master/README.md)

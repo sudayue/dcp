@@ -13,7 +13,7 @@ _Avoid_: 进程 ID、实例 ID、模型目录编号
 _Avoid_: 运行状态、算法能力
 
 **路由键（Route Key）**：
-由类型和 Plugin ID 组成的执行路由，格式为 `model/<plugin_id>` 或 `host/<plugin_id>`。
+由类型和 Plugin ID 组成的执行路由，格式为 `model/<plugin_id>`、`host/<plugin_id>`，subtype 非空时为 `type/<subtype>/<plugin_id>`。
 _Avoid_: endpoint、实例名、包路径
 
 **插件实例标识（Instance ID）**：
@@ -33,7 +33,7 @@ _Avoid_: IPlugin、Catalog 模型
 _Avoid_: ZIP 模型、Model Plugin
 
 **静态身份库（plugin.db）**：
-Schema v4 只读数据库，保存 `plugin_id/type/name/version/enabled`，不保存运行状态。
+Schema v5 只读数据库，以 `(type, subtype, plugin_id)` 复合主键保存静态身份与启用状态，不保存运行状态。
 _Avoid_: RuntimeDb、插件注册表
 
 **运行投影库（plugin_runtime.db）**：
