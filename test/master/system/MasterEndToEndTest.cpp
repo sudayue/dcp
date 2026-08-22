@@ -2,23 +2,13 @@
  * @file MasterEndToEndTest.cpp
  * @brief Master 端到端系统测试
  *
- * 测试完整端到端流程，包括：
- * - HTTP 提交 + 作业调度
- * - Manual 策略系统测试
+ * 启动完整 MasterApp（北向 HTTP + 南向控制面），配合 RouteWorkerTestServer 桩 Worker，
+ * 经真实 HTTP 请求验证：
+ * - RuntimeDb 运维投影（ready / Worker / Plugin 状态与启停收敛）
+ * - 启动失败回滚不发布 ready
+ * - 异步作业提交 → 调度 → Worker 执行 → 终态查询的完整链路
  *
- * 【系统测试边界说明】
- * 本测试专注于 HTTP API 端到端验证：
- * - 启动完整的 Master 服务（包括 HTTP 服务）
- * - 通过 brpc HTTP Channel 发送真实 HTTP 请求
- * - 验证从 HTTP 请求到响应的完整链路
- *
- * 与集成测试的区别：
- * - 集成测试（SchedulerWorkflowTest）直接调用内部 API，不启动服务
- * - 系统测试启动完整服务，通过 HTTP API 测试，模拟真实用户行为
- *
- * @note 任务执行使用 Push 模式：Master 主动推送任务给 Worker
- * @note 通过 MasterApp::Start(executor) 注入 TestPluginRuntime + BlockingAlgorithm，
- *       消除分布式模式下的 RPC 超时等待。
+ * 与集成测试的区别：集成测试直接驱动内部组件，本文件启动完整进程级服务组合。
  */
 
 #include <chrono>
@@ -29,6 +19,7 @@
 #include <future>
 #include <memory>
 #include <string>
+#include <thread>
 
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -53,31 +44,6 @@ namespace {
 // 完整 bhc JSON
 const char* kMinimalBhcPayload =
     R"({"freq":[100,200],"NumThreads":2,"is_Velocity":false,"Box":{"r":5.0,"z":500.0},"deltas":0.0,"BeamType":"B","BeamWidth":"Fill","CurvatureType":"Zero","BeamShift":"None","GridType":"Rectangular","SourceType":"Point","RunType":"Coherent","Angles":{"Start":-15.0,"End":15.0,"NumRays":21},"RecvRange":{"Start":0.0,"End":1000.0,"NRr":11},"RecvDepth":{"Start":0.0,"End":200.0,"NRz":11},"SrcDepth":[50.0],"SSP":{"Dim1":{"Depth":[0.0,250.0,500.0],"C":[1500.0,1500.0,1500.0],"AlphaI":[0.0,0.0,0.0],"BetaR":[0.0,0.0,0.0],"BetaI":[0.0,0.0,0.0],"Density":[1.0,1.0,1.0]}},"Boundary":{"Surface":{"type":"vacuum","InputType":"None","Shape":{"Distance":[],"Depth":[]}},"Bottom":{"type":"halfspace","InputType":"None","halfspace":{"Depth":500.0,"AlphaR":1600.0,"AlphaI":0.2,"BetaR":0.0,"BetaI":0.0,"Density":1.8},"Shape":{"Distance":[],"Depth":[]}}},"ReflCoef":{"Surface":{"R":[],"theta":[],"phi":[]},"Bottom":{"R":[],"theta":[],"phi":[]}},"SBP":{"theta":[0.0],"pat":[1.0]}})";
-
-std::string BuildSubmitRequest(const std::string& payload)
-{
-    // 新 HTTP 入口以 JSON object 载荷为请求体，route_key 在 URL 路径中（/api/dcp/v1/plugins/{route_key}/jobs）
-    return payload;
-}
-
-// 从 JSON 字符串中提取 string 字段
-bool ExtractJsonStringValue(const std::string& json, const std::string& key, std::string* out)
-{
-    const std::string token = "\"" + key + "\":\"";
-    const std::size_t begin = json.find(token);
-    if (begin == std::string::npos) {
-        return false;
-    }
-
-    const std::size_t valueBegin = begin + token.size();
-    const std::size_t valueEnd = json.find('\"', valueBegin);
-    if (valueEnd == std::string::npos || valueEnd <= valueBegin) {
-        return false;
-    }
-
-    *out = json.substr(valueBegin, valueEnd - valueBegin);
-    return true;
-}
 
 // 校验 ID 是否符合 UUID 格式：xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (36 字符)
 bool IsValidUuid(const std::string& id)
@@ -324,141 +290,40 @@ TEST_F(MasterEndToEndTest, Http_SubmitAndQuery_Job)
     submitCntl.http_request().uri() = "/api/dcp/v1/plugins/model/1/jobs";
     submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
     submitCntl.http_request().set_content_type("application/json");
-    submitCntl.request_attachment().append(BuildSubmitRequest(kMinimalBhcPayload));
+    submitCntl.request_attachment().append(kMinimalBhcPayload);
     httpChannel.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
     ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
 
-    std::string jobId;
-    ASSERT_TRUE(ExtractJsonStringValue(submitCntl.response_attachment().to_string(), "job_id", &jobId));
-    ASSERT_FALSE(jobId.empty());
+    const auto submitBody = nlohmann::json::parse(submitCntl.response_attachment().to_string(), nullptr, false);
+    ASSERT_TRUE(submitBody.is_object());
+    ASSERT_TRUE(submitBody.contains("job_id"));
+    const std::string jobId = submitBody.at("job_id").get<std::string>();
     ASSERT_TRUE(IsValidUuid(jobId));
 
-    // HTTP 查询作业状态
-    brpc::Controller queryCntl;
-    queryCntl.http_request().uri() = "/api/dcp/v1/jobs/status?job_id=" + jobId;
-    queryCntl.http_request().set_method(brpc::HTTP_METHOD_GET);
-    httpChannel.CallMethod(nullptr, &queryCntl, nullptr, nullptr, nullptr);
-    ASSERT_FALSE(queryCntl.Failed()) << queryCntl.ErrorText();
+    // 轮询查询直到终态：验证作业真实走完状态机，而非响应仅包含字段
+    std::string terminalStatus;
+    for (int attempt = 0; attempt < 500 && terminalStatus.empty(); ++attempt) {
+        brpc::Controller queryCntl;
+        queryCntl.http_request().uri() = "/api/dcp/v1/jobs/status?job_id=" + jobId;
+        queryCntl.http_request().set_method(brpc::HTTP_METHOD_GET);
+        httpChannel.CallMethod(nullptr, &queryCntl, nullptr, nullptr, nullptr);
+        ASSERT_FALSE(queryCntl.Failed()) << queryCntl.ErrorText();
 
-    const std::string queryBody = queryCntl.response_attachment().to_string();
-    EXPECT_NE(queryBody.find("\"job_id\":\"" + jobId + "\""), std::string::npos);
-    EXPECT_NE(queryBody.find("\"status\":\""), std::string::npos);
-
-    app.Stop();
-}
-
-// ==================== 系统测试 ====================
-
-TEST_F(MasterEndToEndTest, MultiStrategy_EndToEnd)
-{
-    const int port = dcp::test::AllocateAvailablePort();
-    const int controlPort = dcp::test::AllocateAvailablePort();
-    const int workerPort = dcp::test::AllocateAvailablePort();
-    if (port <= 0 || controlPort <= 0 || workerPort <= 0) {
-        GTEST_SKIP() << "cannot allocate loopback port in current environment";
+        const auto queryBody = nlohmann::json::parse(queryCntl.response_attachment().to_string(), nullptr, false);
+        ASSERT_TRUE(queryBody.is_object());
+        ASSERT_EQ(jobId, queryBody.value("job_id", ""));
+        // 北向合同的状态为大写枚举（HttpGateway::InternalJobStateToString）
+        const std::string status = queryBody.value("status", "");
+        if (status == "SUCCESS" || status == "FAILED") {
+            terminalStatus = status;
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
     }
-
-    dcp::MasterAppOptions masterOpts;
-    masterOpts.port = port;
-    masterOpts.workerControlPort = controlPort;
-    dcp::MasterApp app(masterOpts);
-    ASSERT_TRUE(app.Start());
-    dcp::test::RouteWorkerTestServer worker(workerPort, controlPort);
-    ASSERT_TRUE(worker.Start());
-
-    brpc::Channel httpChannel;
-    brpc::ChannelOptions httpOptions;
-    httpOptions.protocol = "http";
-    ASSERT_EQ(httpChannel.Init("127.0.0.1", port, &httpOptions), 0);
-
-    // 创建临时输出目录
-    fs::path outputDir = fs::temp_directory_path() / "dcp_e2e_multi_strategy";
-    fs::create_directories(outputDir);
-    std::error_code ec;
-
-    // 提交作业
-    brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/dcp/v1/plugins/model/1/jobs";
-    submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
-    submitCntl.http_request().set_content_type("application/json");
-    submitCntl.request_attachment().append(BuildSubmitRequest(kMinimalBhcPayload));
-
-    httpChannel.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
-    ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
-
-    std::string jobId;
-    std::string submitBody = submitCntl.response_attachment().to_string();
-    ASSERT_TRUE(ExtractJsonStringValue(submitBody, "job_id", &jobId));
-    ASSERT_FALSE(jobId.empty());
-
-    // 验证作业已创建
-    brpc::Controller queryCntl;
-    queryCntl.http_request().uri() = "/api/dcp/v1/jobs/status?job_id=" + jobId;
-    queryCntl.http_request().set_method(brpc::HTTP_METHOD_GET);
-    httpChannel.CallMethod(nullptr, &queryCntl, nullptr, nullptr, nullptr);
-
-    ASSERT_FALSE(queryCntl.Failed());
-    std::string queryBody = queryCntl.response_attachment().to_string();
-    EXPECT_NE(queryBody.find("\"job_id\":\"" + jobId + "\""), std::string::npos);
+    // 桩 Worker 的 Calculate 固定返回成功，终态必须是 SUCCESS
+    EXPECT_EQ("SUCCESS", terminalStatus);
+    // 验证调度链路真实送达 Worker 且 route_key 正确
+    EXPECT_EQ("model/1", worker.LastRouteKey());
 
     app.Stop();
-    fs::remove_all(outputDir, ec);
-}
-
-// ==================== Manual 策略系统测试 ====================
-
-TEST_F(MasterEndToEndTest, ManualStrategy_EndToEnd)
-{
-    const int port = dcp::test::AllocateAvailablePort();
-    const int controlPort = dcp::test::AllocateAvailablePort();
-    const int workerPort = dcp::test::AllocateAvailablePort();
-    if (port <= 0 || controlPort <= 0 || workerPort <= 0) {
-        GTEST_SKIP() << "cannot allocate loopback port in current environment";
-    }
-
-    dcp::MasterAppOptions masterOpts;
-    masterOpts.port = port;
-    masterOpts.workerControlPort = controlPort;
-    dcp::MasterApp app(masterOpts);
-    ASSERT_TRUE(app.Start());
-    dcp::test::RouteWorkerTestServer worker(workerPort, controlPort);
-    ASSERT_TRUE(worker.Start());
-
-    brpc::Channel httpChannel;
-    brpc::ChannelOptions httpOptions;
-    httpOptions.protocol = "http";
-    ASSERT_EQ(httpChannel.Init("127.0.0.1", port, &httpOptions), 0);
-
-    // 创建临时输出目录
-    fs::path outputDir = fs::temp_directory_path() / "dcp_e2e_manual";
-    fs::create_directories(outputDir);
-    std::error_code ec;
-
-    // 提交手动策略作业
-    brpc::Controller submitCntl;
-    submitCntl.http_request().uri() = "/api/dcp/v1/plugins/model/1/jobs";
-    submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
-    submitCntl.http_request().set_content_type("application/json");
-    submitCntl.request_attachment().append(BuildSubmitRequest(kMinimalBhcPayload));
-
-    httpChannel.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
-    ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
-
-    std::string jobId;
-    std::string submitBody = submitCntl.response_attachment().to_string();
-    ASSERT_TRUE(ExtractJsonStringValue(submitBody, "job_id", &jobId));
-    ASSERT_FALSE(jobId.empty());
-
-    // 验证作业已创建
-    brpc::Controller queryCntl;
-    queryCntl.http_request().uri() = "/api/dcp/v1/jobs/status?job_id=" + jobId;
-    queryCntl.http_request().set_method(brpc::HTTP_METHOD_GET);
-    httpChannel.CallMethod(nullptr, &queryCntl, nullptr, nullptr, nullptr);
-
-    ASSERT_FALSE(queryCntl.Failed());
-    std::string queryBody = queryCntl.response_attachment().to_string();
-    EXPECT_NE(queryBody.find("\"job_id\":\"" + jobId + "\""), std::string::npos);
-
-    app.Stop();
-    fs::remove_all(outputDir, ec);
 }
