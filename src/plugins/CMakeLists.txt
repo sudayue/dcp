@@ -5,12 +5,27 @@
 
 link_libraries(dcp::warnings)
 
-# Plugin 进程共享核心：配置加载、统一 RPC Runtime 与注册会话。
+# 插件静态身份只读解析器：plugin.db（SQLite）边界收窄在本目标内。
+add_library(dcp_plugin_identity_resolver STATIC
+    Identity/PluginIdentityResolver.cpp
+)
+target_include_directories(dcp_plugin_identity_resolver PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_compile_features(dcp_plugin_identity_resolver PUBLIC cxx_std_17)
+target_link_libraries(dcp_plugin_identity_resolver
+    PUBLIC
+        dcp::plugin_identity
+    PRIVATE
+        SQLite::SQLite3
+)
+
+# Plugin 进程共享核心：配置加载、宿主生命周期骨架、统一 RPC Runtime、注册会话与 verify 输出合同。
 add_library(dcp_plugin_runtime STATIC
+    Core/PluginHostAppBase.cpp
     Core/PluginRegistrationClientV2.cpp
     Core/PluginProcessConfig.cpp
     Core/PluginRuntime.cpp
     Core/PluginRuntimeV2Adapter.cpp
+    Core/PluginVerify.cpp
     Core/RegistrationSession.cpp
 )
 target_include_directories(dcp_plugin_runtime PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -25,7 +40,9 @@ target_link_libraries(dcp_plugin_runtime
     PRIVATE
         dcp::brpc
         dcp::config
+        dcp::identity
         dcp::net
+        dcp_plugin_identity_resolver
         nlohmann_json::nlohmann_json
 )
 

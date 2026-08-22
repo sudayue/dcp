@@ -53,6 +53,14 @@ PluginProcessConfig LoadPluginProcessConfig(const std::filesystem::path& path);
  */
 void ValidatePluginProcessConfig(const PluginProcessConfig& config);
 
+/**
+ * @brief 宿主进程配置路径回退
+ *
+ * 默认相对路径 config/dcp.yaml 不存在且安装前缀下存在 /opt/dcp/conf/dcp.yaml 时，
+ * 返回安装前缀路径；否则原样返回。ModelHost 与 PluginHost 共用，消除两处手写回退。
+ */
+std::string ResolvePluginHostConfigPath(const std::string& configPath);
+
 }  // namespace dcp
 
 #endif  // DCP_PLUGINS_CORE_PLUGIN_PROCESS_CONFIG_H

@@ -9,18 +9,17 @@ target_compile_features(dcp_test_algo PRIVATE cxx_std_17)
 
 dcp_add_gtest(dcp_plugin_identity_resolver_test
     SOURCES unit/PluginIdentityResolverTest.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
-    LIBS dcp::plugin_identity SQLite::SQLite3
+    LIBS dcp_plugin_identity_resolver SQLite::SQLite3
 )
 
 dcp_add_gtest(dcp_model_executor_test
     SOURCES unit/ModelExecutorTest.cpp
             ${PROJECT_SOURCE_DIR}/src/plugins/Model/Executor/ModelExecutor.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/common
-    LIBS dcp::log dcp::plugin_identity nlohmann_json::nlohmann_json OpenSSL::Crypto SQLite::SQLite3 dl pthread
+    LIBS dcp::log dcp::plugin_identity dcp_plugin_identity_resolver
+         nlohmann_json::nlohmann_json OpenSSL::Crypto SQLite::SQLite3 dl pthread
 )
 add_dependencies(dcp_model_executor_test dcp_test_algo)
 target_compile_definitions(dcp_model_executor_test PRIVATE
@@ -30,10 +29,9 @@ target_compile_definitions(dcp_model_executor_test PRIVATE
 dcp_add_gtest(dcp_host_executor_test
     SOURCES unit/HostExecutorTest.cpp
             ${PROJECT_SOURCE_DIR}/src/plugins/Host/Executor/HostExecutor.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/common
-    LIBS dcp::log dcp::plugin_identity dcp::yaml_cpp OpenSSL::Crypto SQLite::SQLite3 dl pthread
+    LIBS dcp::log dcp::plugin_identity dcp_plugin_identity_resolver dcp::yaml_cpp OpenSSL::Crypto SQLite::SQLite3 dl pthread
 )
 add_dependencies(dcp_host_executor_test dcp_demo_model_plugin)
 target_compile_definitions(dcp_host_executor_test PRIVATE
@@ -69,7 +67,6 @@ dcp_add_gtest(dcp_model_host_app_test
     SOURCES unit/ModelHostAppTest.cpp
             ${PROJECT_SOURCE_DIR}/src/plugins/Model/App/ModelHostApp.cpp
             ${PROJECT_SOURCE_DIR}/src/plugins/Model/Executor/ModelExecutor.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/common
     LIBS dcp::brpc dcp::log dcp::identity dcp_plugin_runtime
@@ -84,7 +81,6 @@ dcp_add_gtest(dcp_plugin_host_app_test
     SOURCES unit/PluginHostAppTest.cpp
             ${PROJECT_SOURCE_DIR}/src/plugins/Host/App/PluginHostApp.cpp
             ${PROJECT_SOURCE_DIR}/src/plugins/Host/Executor/HostExecutor.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Identity/PluginIdentityResolver.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/common
     LIBS dcp::brpc dcp::log dcp::identity dcp::yaml_cpp

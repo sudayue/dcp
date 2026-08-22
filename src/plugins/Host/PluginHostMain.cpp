@@ -21,6 +21,7 @@
 #include "Config/YamlReader.h"
 #include "Log/Log.h"
 #include "plugins/Core/PluginProcessConfig.h"
+#include "plugins/Core/PluginVerify.h"
 #include "plugins/Host/App/PluginHostApp.h"
 #include "plugins/Host/Executor/HostExecutor.h"
 #include "plugins/Identity/PluginIdentityResolver.h"
@@ -93,29 +94,20 @@ bool ParseStartupNotifyFd(std::string_view argument, int& startupNotifyFd)
 int RunVerify(const dcp::PluginProcessConfig& processConfig)
 {
     if (processConfig.packageDir.empty() || processConfig.pluginDbPath.empty()) {
-        fprintf(stdout, "verify=FAILED\n");
-        fprintf(stdout, "error=Host 校验模式必须配置 plugin.package_dir 与 plugin.db_path\n");
-        fflush(stdout);
+        const dcp::plugin::PluginVerifyOutput output("plugin_dir", "");
+        output.PrintFailure("Host 校验模式必须配置 plugin.package_dir 与 plugin.db_path", {});
         return 1;
     }
 
     dcp::plugin::PluginIdentityResolver resolver(processConfig.pluginDbPath);
     std::string error;
     auto executor = dcp::plugin::HostExecutor::Load(processConfig.packageDir, &resolver, error);
+    const dcp::plugin::PluginVerifyOutput output("plugin_dir", processConfig.packageDir);
     if (executor == nullptr) {
-        fprintf(stdout, "plugin_dir=%s\n", processConfig.packageDir.c_str());
-        fprintf(stdout, "verify=FAILED\n");
-        fprintf(stdout, "error=%s\n", error.c_str());
-        fflush(stdout);
+        output.PrintFailure(error, {});
         return 1;
     }
-
-    const auto& pluginKey = executor->Identity().key;
-    const std::int64_t pluginId = pluginKey.id;
-    fprintf(stdout, "plugin_dir=%s\n", processConfig.packageDir.c_str());
-    fprintf(stdout, "plugin_id=%lld\n", static_cast<long long>(pluginId));
-    fprintf(stdout, "route_key=%s\n", dcp::MakeRouteKey(pluginKey).c_str());
-    fflush(stdout);
+    output.PrintSuccess(executor->Identity().key);
     return 0;
 }
 
@@ -142,10 +134,8 @@ int main(int argc, char* argv[])
     }
 
     dcp::PluginProcessConfig processConfig;
-    std::string configPath = dcp::ParseConfigPath(argc, argv, "config/dcp.yaml");
-    if (!fs::exists(configPath) && configPath == "config/dcp.yaml" && fs::exists("/opt/dcp/conf/dcp.yaml")) {
-        configPath = "/opt/dcp/conf/dcp.yaml";
-    }
+    const std::string configPath =
+        dcp::ResolvePluginHostConfigPath(dcp::ParseConfigPath(argc, argv, "config/dcp.yaml"));
 
     if (fs::exists(configPath)) {
         try {

@@ -35,6 +35,7 @@
 
 #include "Log/Log.h"
 #include "plugins/Core/PluginProcessConfig.h"
+#include "plugins/Core/PluginVerify.h"
 #include "plugins/Identity/PluginIdentityResolver.h"
 #include "plugins/Model/Executor/ModelExecutor.h"
 #include "plugins/Model/App/ModelHostApp.h"
@@ -74,19 +75,12 @@ bool ValidateCommandLine()
 
 // ===== --verify 离线校验私有实现 =====
 
-struct VerifyFieldDifference
-{
-    std::string fieldName;
-    std::string actualValue;
-    std::string baselineValue;
-};
-
 struct VerifyResult
 {
     bool resolved = false;
     std::int64_t pluginId = 0;
     std::string message;
-    std::vector<VerifyFieldDifference> differences;
+    std::vector<dcp::plugin::VerifyFieldDifference> differences;
 };
 
 std::string NormalizeVerifyField(const std::string& value)
@@ -196,7 +190,7 @@ VerifyResult RunVerifyDiagnostics(const std::string& modelDir, const std::string
     }
     const std::string& baselineVersion = versions.versions.front();
 
-    result.differences.push_back(VerifyFieldDifference{"model_version", modelVersion, baselineVersion});
+    result.differences.push_back(dcp::plugin::VerifyFieldDifference{"model_version", modelVersion, baselineVersion});
     result.message = "模型版本未登记: name=" + name + " model_version=" + modelVersion;
     return result;
 }
@@ -209,13 +203,9 @@ int RunVerify(const std::string& modelDirectory, const std::string& databasePath
     dcp::plugin::PluginIdentityResolver resolver(databasePath);
     std::string packageError;
     auto executor = dcp::plugin::ModelExecutor::Load(modelDirectory, &resolver, packageError);
+    const dcp::plugin::PluginVerifyOutput output("model_dir", modelDirectory);
     if (executor != nullptr) {
-        const auto& pluginKey = executor->Identity().key;
-        const std::int64_t pluginId = pluginKey.id;
-        fprintf(stdout, "model_dir=%s\n", modelDirectory.c_str());
-        fprintf(stdout, "plugin_id=%lld\n", static_cast<long long>(pluginId));
-        fprintf(stdout, "route_key=%s\n", dcp::MakeRouteKey(pluginKey).c_str());
-        fflush(stdout);
+        output.PrintSuccess(executor->Identity().key);
         return 0;
     }
 
@@ -224,17 +214,7 @@ int RunVerify(const std::string& modelDirectory, const std::string& databasePath
         verifyResult.resolved = false;
         verifyResult.message = "模型包校验失败: " + packageError;
     }
-
-    fprintf(stdout, "model_dir=%s\n", modelDirectory.c_str());
-    fprintf(stdout, "verify=FAILED\n");
-    if (!verifyResult.message.empty()) {
-        fprintf(stdout, "error=%s\n", verifyResult.message.c_str());
-    }
-    for (const auto& difference : verifyResult.differences) {
-        fprintf(stdout, "diff.%s: actual=%s baseline=%s\n", difference.fieldName.c_str(),
-                difference.actualValue.c_str(), difference.baselineValue.c_str());
-    }
-    fflush(stdout);
+    output.PrintFailure(verifyResult.message, verifyResult.differences);
     return 1;
 }
 
@@ -256,11 +236,7 @@ int main(int argc, char* argv[])
     }
 
     dcp::PluginProcessConfig processConfig;
-    std::string configPath = FLAGS_config;
-    if (!std::filesystem::exists(configPath) && configPath == "config/dcp.yaml" &&
-        std::filesystem::exists("/opt/dcp/conf/dcp.yaml")) {
-        configPath = "/opt/dcp/conf/dcp.yaml";
-    }
+    const std::string configPath = dcp::ResolvePluginHostConfigPath(FLAGS_config);
     if (std::filesystem::exists(configPath)) {
         try {
             processConfig = dcp::LoadPluginProcessConfig(configPath);

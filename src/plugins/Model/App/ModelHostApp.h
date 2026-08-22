@@ -1,13 +1,12 @@
 /**
  * @file ModelHostApp.h
- * @brief ModelHost 正式服务生命周期
+ * @brief ModelHost 正式服务生命周期（模型包宿主）
  */
 
 #ifndef DCP_PLUGINS_MODEL_APP_MODEL_HOST_APP_H
 #define DCP_PLUGINS_MODEL_APP_MODEL_HOST_APP_H
 
-#include <memory>
-
+#include "plugins/Core/PluginHostAppBase.h"
 #include "plugins/Core/PluginProcessConfig.h"
 
 namespace dcp {
@@ -17,7 +16,8 @@ struct ModelHostAppOptions
     PluginProcessConfig process;
 };
 
-class ModelHostApp
+/** @brief ZIP 模型包宿主：加载 model_info.json 与 lib 目录算法库，生命周期骨架见 PluginHostAppBase */
+class ModelHostApp : public plugin::PluginHostAppBase
 {
 public:
     explicit ModelHostApp(ModelHostAppOptions options);
@@ -26,13 +26,9 @@ public:
     ModelHostApp(const ModelHostApp&) = delete;
     ModelHostApp& operator=(const ModelHostApp&) = delete;
 
-    bool Start();
-    void RunUntilAskedToQuit();
-    void Stop();
-
-private:
-    struct Impl;
-    std::unique_ptr<Impl> m_impl;
+protected:
+    bool LoadExecutorLocked(const PluginProcessConfig& config, LoadedExecutor* loaded) override;
+    const char* HostDisplayName() const override;
 };
 
 }  // namespace dcp

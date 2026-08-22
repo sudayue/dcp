@@ -99,4 +99,15 @@ void ValidatePluginProcessConfig(const PluginProcessConfig& config)
     }
 }
 
+std::string ResolvePluginHostConfigPath(const std::string& configPath)
+{
+    namespace fs = std::filesystem;
+    constexpr const char* kDefaultConfigPath = "config/dcp.yaml";
+    constexpr const char* kInstalledConfigPath = "/opt/dcp/conf/dcp.yaml";
+    if (configPath == kDefaultConfigPath && !fs::exists(configPath) && fs::exists(kInstalledConfigPath)) {
+        return kInstalledConfigPath;
+    }
+    return configPath;
+}
+
 }  // namespace dcp
