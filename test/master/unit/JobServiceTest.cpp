@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <future>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -301,6 +302,50 @@ TEST_F(JobServiceTest, RunHoldsReservationUntilCalculateReturns)
     condition.notify_all();
     caller.join();
     EXPECT_EQ(WorkerCallStatus::kOk, first.status);
+}
+
+TEST_F(JobServiceTest, InflightCalculationLimitRejectsExcessAndReleasesSlot)
+{
+    JobRegistry registry;
+    WorkerService workers({}, m_runtimeDb);
+    RegisterRoute(workers);
+    std::mutex mutex;
+    std::condition_variable condition;
+    bool firstEntered = false;
+    bool releaseFirst = false;
+    JobServiceOptions options;
+    options.maxInflightCalculations = 1;
+    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const CalculateCommand&) {
+                           std::unique_lock<std::mutex> lock(mutex);
+                           firstEntered = true;
+                           condition.notify_all();
+                           condition.wait(lock, [&]() { return releaseFirst; });
+                           return CalculateResult{WorkerCallStatus::kOk, "{}", "ok"};
+                       }),
+                       options);
+
+    std::thread first([&]() {
+        const auto result = service.Calculate("model/7", "{}");
+        EXPECT_EQ(WorkerCallStatus::kOk, result.status);
+    });
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        ASSERT_TRUE(condition.wait_for(lock, std::chrono::seconds(1), [&]() { return firstEntered; }));
+    }
+    // 唯一在途槽位被占：超限同步请求立即拒绝，不进入排队
+    const auto rejected = service.Calculate("model/7", "{}");
+    EXPECT_EQ(WorkerCallStatus::kUnavailable, rejected.status);
+
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        releaseFirst = true;
+    }
+    condition.notify_all();
+    first.join();
+
+    // 槽位随首个请求返回而归还，后续同步请求恢复正常受理
+    const auto recovered = service.Calculate("model/7", "{}");
+    EXPECT_EQ(WorkerCallStatus::kOk, recovered.status);
 }
 
 }  // namespace

@@ -5,6 +5,12 @@
 master:
   port: 8710
   worker_control_port: 8711
+  # 北向 HTTP 工作线程数：同步 calculate 最长占用线程 channel.timeout_ms（默认 120s），
+  # 池过小会被少量慢请求占满，拖垮 /status 探针与作业提交/查询
+  http:
+    worker_threads: 32
+  # 同步计算在途上限：超出立即返回 503 kUnavailable，保护北向线程池余量
+  max_inflight_calculations: 16
 
 worker:
   master_control_address: "127.0.0.1:8711"

@@ -24,6 +24,21 @@ namespace {
 constexpr auto kMaximumSweepInterval = std::chrono::milliseconds(std::numeric_limits<std::int64_t>::max() / 1000);
 constexpr std::size_t kMaximumJobIdGenerationAttempts = 3;
 
+/** @brief 在途槽位 RAII 守卫：Calculate 返回（含异常路径之外的正常返回）后释放 */
+class InflightGuard
+{
+public:
+    explicit InflightGuard(std::atomic<std::size_t>& counter) : m_counter(counter) {}
+
+    InflightGuard(const InflightGuard&) = delete;
+    InflightGuard& operator=(const InflightGuard&) = delete;
+
+    ~InflightGuard() { m_counter.fetch_sub(1, std::memory_order_release); }
+
+private:
+    std::atomic<std::size_t>& m_counter;
+};
+
 }  // namespace
 
 JobService::JobService(JobRegistry& jobRegistry, WorkerService& workerService, JobExecutionPort executionPort,
@@ -40,6 +55,9 @@ JobService::JobService(JobRegistry& jobRegistry, WorkerService& workerService, J
     }
     if (m_options.executor.workerThreads == 0 || m_options.executor.queueCapacity == 0) {
         throw std::invalid_argument("JobExecutor 线程数和队列容量必须大于 0");
+    }
+    if (m_options.maxInflightCalculations == 0) {
+        throw std::invalid_argument("同步计算在途上限必须大于 0");
     }
     m_options.sweepInterval = std::clamp(m_options.sweepInterval, std::chrono::milliseconds(1), kMaximumSweepInterval);
 }
@@ -79,7 +97,16 @@ RouteJobStartResult JobService::StartJob(const std::string& routeKey, const std:
 
 CalculateResult JobService::Calculate(const std::string& routeKey, const std::string& payloadJson)
 {
-    return Run(routeKey, payloadJson);
+    // 在途闸门：非阻塞 CAS 获取，超限快速拒绝，避免慢 Worker 计算占满北向 HTTP 线程池
+    std::size_t current = m_inflightCalculations.load(std::memory_order_relaxed);
+    while (current < m_options.maxInflightCalculations) {
+        if (m_inflightCalculations.compare_exchange_weak(current, current + 1, std::memory_order_acquire,
+                                                         std::memory_order_relaxed)) {
+            const InflightGuard guard(m_inflightCalculations);
+            return Run(routeKey, payloadJson);
+        }
+    }
+    return {WorkerCallStatus::kUnavailable, "", "同步计算在途数量已达上限，请稍后重试"};
 }
 
 CalculateResult JobService::Run(const std::string& routeKey, const std::string& payloadJson)

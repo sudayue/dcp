@@ -39,6 +39,9 @@ struct JobServiceOptions
 {
     std::chrono::milliseconds sweepInterval{1000};
     JobExecutorOptions executor;
+    /// 同步 calculate 在途上限：北向 HTTP 线程直呼同步计算，慢 Worker 会长时间占用线程，
+    /// 超限立即拒绝以保护探针与短请求的线程余量；异步链路由有界 JobExecutor 自行背压
+    std::size_t maxInflightCalculations = 16;
 };
 
 /** @brief 编排同步 Run、异步有界执行、状态投影与终态清理 */
@@ -99,6 +102,7 @@ private:
 
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_accepting{false};
+    std::atomic<std::size_t> m_inflightCalculations{0};
     LifecycleState m_lifecycleState = LifecycleState::kStopped;
     bthread_t m_sweepBthread{};
     bthread::Mutex m_lifecycleMutex;

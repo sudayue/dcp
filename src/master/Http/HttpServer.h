@@ -33,7 +33,13 @@ public:
     /** @brief 请求处理器：读取请求、填写响应 */
     using Handler = std::function<void(const httplib::Request&, httplib::Response&)>;
 
-    HttpServer();
+    /**
+     * @brief 构造北向 HTTP 服务
+     * @param workerThreads 请求处理线程池大小；同步 calculate 的 handler 最长占用线程
+     *   channel.timeout_ms（默认 120s），池过小会被少量慢请求占满，拖垮 /status 探针与短请求
+     */
+    explicit HttpServer(int workerThreads);
+
     ~HttpServer();
 
     HttpServer(const HttpServer&) = delete;
@@ -70,6 +76,7 @@ private:
 
     mutable std::mutex m_lifecycleMutex;
     State m_state = State::kNew;
+    int m_workerThreads;
     httplib::Server m_server;
     std::thread m_listenThread;
 };

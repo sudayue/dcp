@@ -5,6 +5,8 @@
 
 #include "HttpServer.h"
 
+#include <cstddef>
+#include <stdexcept>
 #include <chrono>
 #include <ctime>
 #include <utility>
@@ -22,8 +24,14 @@ constexpr auto kListenReadyTimeout = std::chrono::seconds(5);
 
 }  // namespace
 
-HttpServer::HttpServer()
+HttpServer::HttpServer(int workerThreads)
+    : m_workerThreads(workerThreads > 0 ? workerThreads : throw std::invalid_argument("北向 HTTP 线程数必须大于 0"))
 {
+    // httplib 默认池为 max(8, 硬件核数-1)，且默认读写超时不约束 handler 执行时长：
+    // 慢 Worker 计算会让线程挂满 channel 超时，故线程池大小必须显式配置
+    const auto threadCount = static_cast<std::size_t>(m_workerThreads);
+    m_server.new_task_queue = [threadCount]() { return new httplib::ThreadPool(threadCount); };
+
     // httplib 默认开启 SO_REUSEPORT，会允许两个进程绑定同一端口；改回与原 brpc 一致的
     // SO_REUSEADDR，保证端口被占用时 Start 立即失败
     m_server.set_socket_options([](socket_t socket) { httplib::set_socket_opt(socket, SOL_SOCKET, SO_REUSEADDR, 1); });

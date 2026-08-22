@@ -17,6 +17,9 @@ TEST(MasterConfigTest, BuildsTypedOptionsAndRejectsInvalidPort)
         output << "master:\n"
                   "  port: 9000\n"
                   "  worker_control_port: 9001\n"
+                  "  http:\n"
+                  "    worker_threads: 33\n"
+                  "  max_inflight_calculations: 5\n"
                   "  worker_directory:\n"
                   "    heartbeat_timeout_ms: 12000\n"
                   "  job_registry:\n"
@@ -32,6 +35,8 @@ TEST(MasterConfigTest, BuildsTypedOptionsAndRejectsInvalidPort)
     const MasterProcessConfig config = LoadMasterProcessConfig(path);
     EXPECT_EQ(9000, config.appOptions.port);
     EXPECT_EQ(9001, config.appOptions.workerControlPort);
+    EXPECT_EQ(33, config.appOptions.httpWorkerThreads);
+    EXPECT_EQ(5U, config.appOptions.masterConfig.jobService.maxInflightCalculations);
     EXPECT_EQ(std::chrono::milliseconds(12000), config.appOptions.masterConfig.workerService.heartbeatTimeout);
     EXPECT_EQ(std::chrono::milliseconds(14000), config.appOptions.masterConfig.jobRegistry.terminalRetention);
     EXPECT_EQ(15U, config.appOptions.masterConfig.jobRegistry.maxTerminalJobs);
@@ -68,6 +73,12 @@ TEST(MasterConfigTest, RejectsInvalidRetentionAndResultBudgetBoundaries)
                   "    max_total_result_bytes: 32\n";
     }
     EXPECT_THROW(LoadMasterProcessConfig(path), std::runtime_error);
+
+    {
+        std::ofstream output(path);
+        output << "master:\n  max_inflight_calculations: 0\n";
+    }
+    EXPECT_THROW(LoadMasterProcessConfig(path), std::runtime_error);
     std::filesystem::remove(path);
 }
 
@@ -84,6 +95,9 @@ TEST(MasterConfigTest, UsesAppDefaultsWhenFieldsAreMissing)
 
     EXPECT_EQ(directOptions.port, config.appOptions.port);
     EXPECT_EQ(directOptions.workerControlPort, config.appOptions.workerControlPort);
+    EXPECT_EQ(directOptions.httpWorkerThreads, config.appOptions.httpWorkerThreads);
+    EXPECT_EQ(directOptions.masterConfig.jobService.maxInflightCalculations,
+              config.appOptions.masterConfig.jobService.maxInflightCalculations);
     std::filesystem::remove(path);
 }
 

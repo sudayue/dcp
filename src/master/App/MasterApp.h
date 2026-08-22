@@ -55,6 +55,8 @@ class HttpServer;
 
 inline constexpr int kDefaultMasterHttpPort = 8710;
 inline constexpr int kDefaultMasterControlPort = 8711;
+/// 北向 HTTP 工作线程数：须大于同步 calculate 在途上限，为探针与短请求保留线程余量
+inline constexpr int kDefaultMasterHttpWorkerThreads = 32;
 
 /** @brief Master 到 Worker 的 RPC Channel 超时配置 */
 struct MasterChannelOptions
@@ -83,6 +85,7 @@ struct MasterAppOptions
 {
     int port = kDefaultMasterHttpPort;
     int workerControlPort = kDefaultMasterControlPort;
+    int httpWorkerThreads = kDefaultMasterHttpWorkerThreads;
     MasterInitConfig masterConfig;
     bool readyOnStart = true;  ///< 分布式 Master 启动完成后自动发布 ready；Standalone 延迟到 Worker 就绪
 };

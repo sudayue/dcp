@@ -47,7 +47,7 @@ void MasterApp::BuildLocked()
     m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, std::move(executionPort),
                                                 m_opts.masterConfig.jobService);
     m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_jobService);
-    m_httpServer = std::make_unique<HttpServer>();
+    m_httpServer = std::make_unique<HttpServer>(m_opts.httpWorkerThreads);
     m_httpGateway->RegisterRoutes(*m_httpServer);
     m_masterControlV2Rpc = std::make_unique<MasterControlV2Rpc>(
         *m_workerService, [this](const std::string& endpoint) { return m_probeClient->Probe(endpoint); });
