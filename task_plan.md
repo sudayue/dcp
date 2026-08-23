@@ -52,7 +52,7 @@
 
 ## 阶段 P4：协议边界收敛（pending，影响面最大）
 
-- [ ] **M-7（暂缓，触发条件见下）** RPC 适配器与业务核心分离：master/worker 各拆出 `dcp_master_rpc`/`dcp_worker_rpc` 独立 STATIC 目标（4 个 *V2Rpc/*.pb.h 使用者迁入），protobuf 链接改 PRIVATE；适配器头文件的 `.pb.h` include 经 pimpl 或前置声明消除
+- [ ] **M-7（暂缓，触发条件见下）** RPC 适配器与业务核心分离。关联项 **I-7 common include 收紧同样暂缓**（P4 收缩时遗漏记录，2026-08-24 补记）：CMake 目录级 include 无法按子目录限定传播，有效收紧需与 M-7 拆库同期进行（届时 core 公开头去 pb 后 proto 转 PRIVATE，common 各目标的 src/common 整目录暴露一并按消费关系重排）。两项合并为"协议边界结构性收敛"，触发条件一致：master/worker 各拆出 `dcp_master_rpc`/`dcp_worker_rpc` 独立 STATIC 目标（4 个 *V2Rpc/*.pb.h 使用者迁入），protobuf 链接改 PRIVATE；适配器头文件的 `.pb.h` include 经 pimpl 或前置声明消除
 - [ ] **I-7** src/common 各目标（dcp_log/dcp_identity/dcp_net/dcp_config）的 `target_include_directories(PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})` 即暴露整个 src/common 的问题收紧：include 改为按目标的精确路径传播
 - **验收**：业务核心目标（JobService/WorkerService/PluginDirectory 等）编译单元 grep 无 pb 类型；全库构建无警告；全量回归绿
 - **注意**：本阶段触碰全部 CMake 目标图，单独成批提交，出问题可整体 revert
