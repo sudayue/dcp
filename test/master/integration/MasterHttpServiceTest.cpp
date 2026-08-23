@@ -577,7 +577,7 @@ TEST(MasterHttpServiceTest, QueryJob_NotFound)
 TEST(MasterHttpServiceTest, QueryJob_InvalidJsonReturnsErrorBody)
 {
     dcp::JobRegistry jobRegistry;
-    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway.db", "master"});
+    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_" + std::to_string(getpid()) + ".db", "master"});
     runtimeDb.Initialize(getpid());
     dcp::WorkerService workerService({}, runtimeDb);
     dcp::JobExecutionPort port;
@@ -605,7 +605,7 @@ TEST(MasterHttpServiceTest, QueryJob_InvalidJsonReturnsErrorBody)
 TEST(MasterHttpServiceTest, CalculateTransportFailureMapsToUnavailableThroughJobService)
 {
     dcp::JobRegistry jobRegistry;
-    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_transport.db", "master"});
+    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_transport_" + std::to_string(getpid()) + ".db", "master"});
     runtimeDb.Initialize(getpid());
     dcp::WorkerService workerService({}, runtimeDb);
     ASSERT_TRUE(workerService.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
@@ -635,7 +635,7 @@ TEST(MasterHttpServiceTest, CalculateTransportFailureMapsToUnavailableThroughJob
 TEST(MasterHttpServiceTest, Calculate_LegacyDuplicateIdReturnsConflict)
 {
     dcp::JobRegistry jobRegistry;
-    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_conflict.db", "master"});
+    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_conflict_" + std::to_string(getpid()) + ".db", "master"});
     runtimeDb.Initialize(getpid());
     dcp::WorkerService workerService({}, runtimeDb);
     ASSERT_TRUE(workerService.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
@@ -671,7 +671,7 @@ TEST(MasterHttpServiceTest, Calculate_LegacyDuplicateIdReturnsConflict)
 TEST(MasterHttpServiceTest, Calculate_InvalidRouteKeyInPath)
 {
     dcp::JobRegistry jobRegistry;
-    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_routekey.db", "master"});
+    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_routekey_" + std::to_string(getpid()) + ".db", "master"});
     runtimeDb.Initialize(getpid());
     dcp::WorkerService workerService({}, runtimeDb);
     dcp::JobExecutionPort port;
@@ -697,7 +697,7 @@ TEST(MasterHttpServiceTest, Calculate_InvalidRouteKeyInPath)
 TEST(MasterHttpServiceTest, Calculate_InvalidSuccessDataReturnsEmptyResult)
 {
     dcp::JobRegistry jobRegistry;
-    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_result.db", "master"});
+    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_result_" + std::to_string(getpid()) + ".db", "master"});
     runtimeDb.Initialize(getpid());
     dcp::WorkerService workerService({}, runtimeDb);
     ASSERT_TRUE(workerService.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
@@ -808,7 +808,7 @@ TEST(MasterHttpServiceTest, ListPlugins_Get)
 TEST(MasterHttpServiceTest, ListPlugins_SubtypeAndHostTypeGolden)
 {
     dcp::JobRegistry jobRegistry;
-    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_list_plugins.db", "master"});
+    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_list_plugins_" + std::to_string(getpid()) + ".db", "master"});
     runtimeDb.Initialize(getpid());
     dcp::WorkerService workerService({}, runtimeDb);
     ASSERT_TRUE(workerService.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);

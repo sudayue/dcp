@@ -14,6 +14,7 @@
 #include <thread>
 
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include "Job/JobRegistry.h"
 #include "Job/JobService.h"
@@ -56,7 +57,9 @@ protected:
         return service.GetJob(jobId);
     }
 
-    RuntimeDb m_runtimeDb{RuntimeDbOptions{"/tmp/dcp_test_job_service.db", "master"}};
+    // pid 后缀避免残留旧库跨进程污染断言（对齐 MasterControlV2RpcTest 做法）
+    const std::string m_databasePath = "/tmp/dcp_test_job_service_" + std::to_string(getpid()) + ".db";
+    RuntimeDb m_runtimeDb{RuntimeDbOptions{m_databasePath, "master"}};
 };
 
 TEST_F(JobServiceTest, RejectsInvalidOrNotStartedRequestWithoutCreatingJob)

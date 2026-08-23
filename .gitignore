@@ -19,6 +19,9 @@ outputs/
 # IDE and editor files
 .idea/
 .vscode/
+.zcode/
+.qoder/
+.kimi/
 *.swp
 *.swo
 *~
@@ -70,16 +73,17 @@ docker-compose.yml
 /plugins/*/lib/
 
 # Conan 产物
-/conan/
+# conan/ 目录仅 profiles 与 recipes 入库（显式重新包含），其余本地产物一律忽略；
+# 注意不能用 /conan/ 整目录忽略——那会让 profiles/recipes 下新增文件被静默跳过
+/conan/*
+!/conan/profiles/
+!/conan/recipes/
 /conan_imports_manifest.txt
 /conaninfo.txt
 /conanbuild.sh
 /conanrun.sh
 /graph_info.json
 /conan.lock
-
-# Conan 本地 recipe 产物（test_package 等）
-/conan/recipes/*/test_package/build/
 
 # Conan CMakeToolchain 自动生成
 /CMakeUserPresets.json

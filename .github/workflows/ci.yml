@@ -21,7 +21,7 @@ jobs:
       - name: Check clang-format
         run: |
           sudo apt-get install -y clang-format
-          find src/ test/ -name "*.cpp" -o -name "*.h" | xargs -r clang-format --dry-run -Werror -style=file
+          find src/ test/ \( -name "*.cpp" -o -name "*.h" \) | xargs -r clang-format --dry-run -Werror -style=file
 
   build-and-test:
     name: Build & Test (${{ matrix.build_type }})
