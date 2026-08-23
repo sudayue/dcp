@@ -14,5 +14,12 @@ dcp_add_gtest(dcp_standalone_config_test
     LIBS dcp_standalone_core dcp::config SQLite::SQLite3
 )
 
+dcp_add_gtest(dcp_standalone_app_lifecycle_test
+    SOURCES unit/StandaloneAppLifecycleTest.cpp
+    INCLUDES ${DCP_STANDALONE_TEST_INCLUDES}
+    LIBS dcp_standalone_core dcp::config SQLite::SQLite3 dcp::httplib
+)
+
 message(STATUS "Standalone module tests configured:")
 message(STATUS "  - dcp_standalone_config_test (unit)")
+message(STATUS "  - dcp_standalone_app_lifecycle_test (unit)")

@@ -25,7 +25,7 @@
 | P2 | 运行层正确性 | M-5、M-1、M-2 | 中 | complete（64aed2b） |
 | P3 | 锁与热路径 | M-3 完成（fc385bc）；M-4 经评估维持现状（低频管理操作×微秒级开销，移出的三段式复杂度与 TOCTOU 风险不成比例） | 中 | complete |
 | P4 | 协议边界收敛 | M-7、I-7 | 高 | pending |
-| P5 | 基础设施清理 | I-2、I-4、I-5、I-6、I-3、I-1、I-8 | 中低 | pending |
+| P5 | 基础设施清理 | I-2(8114878)、I-4(d3b538f)、I-5(3702f24)、I-6(72c48f1)、I-3(416d2c6)、I-1(664c865) 完成；I-8 评估后维持现状 | 中低 | complete |
 | P6 | 测试补盲 | T-1、T-2、T-4、T-3 | 低 | pending |
 
 ## 阶段 P1：CI 与工程卫生（pending）
@@ -64,7 +64,7 @@
 - [ ] **I-6** 死健康检查接口处置：删除 `IPlugin::IsHealthy`/`PluginExecutor::Healthy` 及 HostExecutor 实现（实际健康语义由心跳+Probe 承担），或接线到心跳周期——倾向删除（YAGNI，符合最小变更）
 - [ ] **I-3** 结果大小限制双轨传通：PluginHostApp.cpp 组装 runtimeOptions 时把 executor 的 `MaxResultSizeMb()` 折算传入 maxResultBytes（取两者较小值），消除 64MB/32MB 两道独立生效
 - [ ] **I-1** endpoint 校验双实现收敛：common Net/Endpoint 扩展支持 IPv6/DNS/CIDR（吸收 PluginRegistrationV2Rpc 匿名空间 150 行实现），Worker 侧改调公共实现
-- [ ] **I-8** CLI 解析风格统一（gflags vs 手写 vs ParseConfigPath）——涉及 PluginHost legacy 位置参数兼容，先出小设计再动手；standalone 配置段与 master/worker 段重复问题一并评估
+- [x] **I-8** 评估结论：维持现状。三套 CLI 各绑定行为合同（ModelHost gflags 支持 --input 一次性模式、PluginHost 手写解析承载 legacy 位置参数兼容期），统一需重写入口并同步 CLI 集成测试合同，风格收益不抵回归风险；待 legacy 兼容期结束后再评估
 - **验收**：每项独立提交附测试；CLI 集成测试（verify 输出合同）全程绿
 
 ## 阶段 P6：测试补盲（pending）
