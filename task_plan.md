@@ -91,7 +91,10 @@
 
 - 北向 HTTP bthread 化（见 docs/northbound-concurrency-evolution.md，触发条件未满足）
 - 发布订阅/拉模式改造（用户已决策维持推模式）
-- [x] git filter-repo 历史重写已完成（2026-08-24）：清除 docker 大包/third_party/.offline-env/cache/sources 三类历史路径（27 个 >1MiB blob 合计 1.24GiB，HEAD 均已不跟踪），.git 由 3.1GB 降至 152M；559→553 提交（6 个空提交剪除）；全新构建 + 55/55 测试验证。备份：/tmp/dcp-pre-filter-backup.bundle；filter-repo 已按安全惯例移除 origin，恢复远端后需 force push 方可同步
+- [x] git filter-repo 历史重写已完成（2026-08-24）：清除 docker 大包/third_party/.offline-env/cache/sources 三类历史路径（27 个 >1MiB blob 合计 1.24GiB，HEAD 均已不跟踪），.git 由 3.1GB 降至 152M；559→553 提交（6 个空提交剪除）；全新构建 + 55/55 测试验证。备份：~/dcp-pre-filter-backup-20260824.bundle（1021M，git bundle verify 校验完整）。
+用户决策（2026-08-24）：当前不与远端同步，origin 保持移除状态。远端 URL 备忘：
+https://github.com/sudayue/dcp.git；将来同步时 git remote add origin <URL> 后
+force push --all 与 --tags
 - 低优先级杂项（PROPOGATION 拼写、///\< 笔误等）：日常顺手清理，不占阶段
 
 ## 遇到的错误
