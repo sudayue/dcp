@@ -6,11 +6,14 @@
  * 文件 sink 用 spdlog 内置 rotating_file_sink_mt：open/write/flush/rotate 全由
  * spdlog 处理，归档为明文 filename.1/.2…（不压缩）。
  */
+#include "Log/Log.h"
 #include "LogConfig.h"
 
+#include <cerrno>
 #include <cctype>
 #include <chrono>
 #include <filesystem>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <system_error>
@@ -46,6 +49,7 @@ spdlog::level::level_enum ParseLevel(const std::string& levelStr)
     if (upperStr == "ERROR") {
         return spdlog::level::err;
     }
+    WARNLOG("无法识别的日志等级 %s，回退 INFO", levelStr.c_str());
     return spdlog::level::info;
 }
 
@@ -97,9 +101,12 @@ LogConfig LoadLogConfig(const YamlReader& reader)
 {
     LogConfig config;
     reader.Fill("logging.level", config.level);
-    const int maxSize = reader.GetOr<int>("logging.max_size", static_cast<int>(config.maxSize));
-    const int maxFiles = reader.GetOr<int>("logging.max_files", static_cast<int>(config.maxFiles));
-    if (maxSize <= 0 || maxFiles < 0) {
+    // int64 中转读取，避免 >2GB 的 max_size 无法表达
+    const std::int64_t maxSize =
+        reader.GetOr<std::int64_t>("logging.max_size", static_cast<std::int64_t>(config.maxSize));
+    const std::int64_t maxFiles =
+        reader.GetOr<std::int64_t>("logging.max_files", static_cast<std::int64_t>(config.maxFiles));
+    if (maxSize <= 0 || maxFiles < 0 || maxSize > std::numeric_limits<std::int64_t>::max() / 2) {
         throw std::runtime_error("logging.max_size 必须大于 0，max_files 不能小于 0");
     }
     config.maxSize = static_cast<std::size_t>(maxSize);

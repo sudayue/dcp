@@ -65,7 +65,10 @@ void PluginService::Stop()
     if (!m_state.compare_exchange_strong(expected, PluginServiceState::kStopping)) {
         return;
     }
-    m_waitCondition.notify_all();
+    {
+        std::lock_guard<bthread::Mutex> lock(m_waitMutex);
+        m_waitCondition.notify_all();
+    }
     if (m_expiryThread != 0) {
         bthread_join(m_expiryThread, nullptr);
         m_expiryThread = 0;

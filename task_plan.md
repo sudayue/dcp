@@ -30,28 +30,29 @@
 
 ## 阶段 P1：CI 与工程卫生（pending）
 
-- [ ] **E-1a** `.github/workflows/ci.yml` 触发分支扩展：push 分支加入 `2.2.*`（当前仅 main）
-- [ ] **E-1b** 修复 lint 步骤 `find src/ test/ -name "*.cpp" -o -name "*.h"` 缺括号问题（`-o` 优先级导致实际只检查 .h），应为 `\( -name "*.cpp" -o -name "*.h" \)`
-- [ ] **E-2** `.gitignore` 的 `/conan/` 整目录忽略改为精确排除（如 `/conan/build*/`、conan.lock 等 Conan 运行产物），避免 conan/profiles 与 recipes 下新增文件被静默忽略
-- [ ] **E-4** 固定 `/tmp/dcp_test_*.db` 的单测改用 pid 后缀临时路径（参照 MasterControlV2RpcTest.cpp:53 既有做法）：JobServiceTest.cpp:58、MasterHttpServiceTest.cpp 5 处
-- **验收**：push 到 2.2.0 触发 CI；lint 对 .cpp 生效（可故意引入 std::cout 验证拦截）；全量测试绿
+- [x] **E-1a** `.github/workflows/ci.yml` 触发分支扩展：push 分支加入 `2.2.*`（当前仅 main）
+- [x] **E-1b** 修复 lint 步骤 `find src/ test/ -name "*.cpp" -o -name "*.h"` 缺括号问题（`-o` 优先级导致实际只检查 .h），应为 `\( -name "*.cpp" -o -name "*.h" \)`
+- [x] **E-2** `.gitignore` 的 `/conan/` 整目录忽略改为精确排除（如 `/conan/build*/`、conan.lock 等 Conan 运行产物），避免 conan/profiles 与 recipes 下新增文件被静默忽略
+- [x] **E-4** 固定 `/tmp/dcp_test_*.db` 的单测改用 pid 后缀临时路径（参照 MasterControlV2RpcTest.cpp:53 既有做法）：JobServiceTest.cpp:58、MasterHttpServiceTest.cpp 5 处
+- [ ] **E-3（P1 编制时遗漏，待办）** test_http_e2e.sh:12-19 与 test_multi_worker_e2e.sh:16-22 硬编码固定端口 18710-18736 改为动态分配（对齐 test_standalone_e2e.sh:102-111 的 find_free_port 做法），消除并行 CI/端口残留 flaky
+- **验收**：push 到 2.2.0 触发 CI；lint 对 .cpp 生效；全量测试绿（E-1b 经实测为审查假阳性，括号保留为防御性明确化）
 
 ## 阶段 P2：运行层正确性（pending）
 
-- [ ] **M-5** `SetAllowedEndpointHosts`（src/worker/Plugin/PluginRegistrationV2Rpc.cpp:195-198）数据竞争 API：最小修复 = 头注释明确"必须在 Start 前一次性配置"合同 + 断言/日志防运行时误用；备选（若需运行时可变）：mutex 保护
-- [ ] **M-1** 超时不再一刀切逐出 Worker：`WorkerClient::Calculate` 区分 `ETIMEDOUT`（brpc Controller.ErrorCode）与连接失败，超时映射新状态 `kTimeout`；`JobService::Run` 仅对连接级传输失败执行 InvalidateSession，超时仅记 WARN 并返回 503（连续超时由心跳失效自然摘除）
-- [ ] **M-2** `WorkerClient` 增加 `RemoveChannel(endpoint)`，`InvalidateSession` 成功逐出时联动清理（对齐 PluginClient 既有模式）
+- [x] **M-5** `SetAllowedEndpointHosts`（src/worker/Plugin/PluginRegistrationV2Rpc.cpp:195-198）数据竞争 API：最小修复 = 头注释明确"必须在 Start 前一次性配置"合同 + 断言/日志防运行时误用；备选（若需运行时可变）：mutex 保护
+- [x] **M-1** 超时不再一刀切逐出 Worker：`WorkerClient::Calculate` 区分 `ETIMEDOUT`（brpc Controller.ErrorCode）与连接失败，超时映射新状态 `kTimeout`；`JobService::Run` 仅对连接级传输失败执行 InvalidateSession，超时仅记 WARN 并返回 503（连续超时由心跳失效自然摘除）
+- [x] **M-2** `WorkerClient` 增加 `RemoveChannel(endpoint)`，`InvalidateSession` 成功逐出时联动清理（对齐 PluginClient 既有模式）
 - **验收**：WorkerClientTest 新增超时/连接失败分支用例；JobServiceTest 新增"超时不逐出"用例；全量回归绿
 
 ## 阶段 P3：锁与热路径（pending）
 
-- [ ] **M-3** 移除 PluginService 六个公共入口的前置 `ExpireHeartbeats()` 全表扫描（PluginService.cpp:81-151），过期判定职责完全交给后台 1s 清扫例程；SelectInstance 内已有的心跳过滤保证不会选到死实例
-- [ ] **M-4** `ApplyPluginReport`（WorkerService.cpp:153-163）跨 Worker O(W×P) 同名冲突检查移出调度临界区：方案 A=复制快照锁外比对；实施前先用现有测试锁定行为
+- [x] **M-3** 移除 PluginService 六个公共入口的前置 `ExpireHeartbeats()` 全表扫描（PluginService.cpp:81-151），过期判定职责完全交给后台 1s 清扫例程；SelectInstance 内已有的心跳过滤保证不会选到死实例
+- [x] **M-4（评估后维持现状）** `ApplyPluginReport`（WorkerService.cpp:153-163）跨 Worker O(W×P) 同名冲突检查移出调度临界区：方案 A=复制快照锁外比对；实施前先用现有测试锁定行为
 - **验收**：plugin/master 套件全绿；如可行加一条吞吐微基准记录前后数据（findings.md 记录）
 
 ## 阶段 P4：协议边界收敛（pending，影响面最大）
 
-- [ ] **M-7** RPC 适配器与业务核心分离：master/worker 各拆出 `dcp_master_rpc`/`dcp_worker_rpc` 独立 STATIC 目标（4 个 *V2Rpc/*.pb.h 使用者迁入），protobuf 链接改 PRIVATE；适配器头文件的 `.pb.h` include 经 pimpl 或前置声明消除
+- [ ] **M-7（暂缓，触发条件见下）** RPC 适配器与业务核心分离：master/worker 各拆出 `dcp_master_rpc`/`dcp_worker_rpc` 独立 STATIC 目标（4 个 *V2Rpc/*.pb.h 使用者迁入），protobuf 链接改 PRIVATE；适配器头文件的 `.pb.h` include 经 pimpl 或前置声明消除
 - [ ] **I-7** src/common 各目标（dcp_log/dcp_identity/dcp_net/dcp_config）的 `target_include_directories(PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})` 即暴露整个 src/common 的问题收紧：include 改为按目标的精确路径传播
 - **验收**：业务核心目标（JobService/WorkerService/PluginDirectory 等）编译单元 grep 无 pb 类型；全库构建无警告；全量回归绿
 - **注意**：本阶段触碰全部 CMake 目标图，单独成批提交，出问题可整体 revert
@@ -74,6 +75,17 @@
 - [ ] **T-4** test/algorithm/bellhop/CMakeLists.txt 手工 add_test 改走 dcp_add_gtest 统一封装
 - [ ] **T-3** worker integration 层：将散落在 plugins/master 套件的 Worker 真实注册链场景收编最小集合（评估后再定规模，避免形式化测试）
 - **验收**：--suite worker 含 integration；元测试 test_run_tests_suites.py 通过
+
+## 低优先级杂项清理结果（2026-08-24）
+
+- 已修：E-3 端口动态分配（ecdc342）；文档注释七处（cbee3b7）；代码小修六处
+  （/jobs/ 判重、Master RR 游标回收、MasterSession 启动守卫、cv 唤醒纪律、
+  LogConfig int64、ParseLevel 告警）
+- 评估后维持现状：ModelHostMain 早期 set_pattern（有意为之使 Init 前日志带格式，
+  非冗余）；迁移链缺 001_to_002 首环（v1 schema 未存档不可复原）；proto 枚举映射
+  双份维护（收敛需 pb 类型下沉 common，位置不当）；failAfterMasterStart 生产暴露
+  （T-2 测试依赖）；StandaloneApp 轮询等待（AskToQuit 无句柄，开销可忽略）；
+  resolver SQLite 样板重复（重构收益低）
 
 ## 明确不做（留档待议）
 

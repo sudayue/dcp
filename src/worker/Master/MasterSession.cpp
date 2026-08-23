@@ -41,20 +41,31 @@ MasterSession::~MasterSession()
 
 bool MasterSession::Start(PluginService& plugins)
 {
+    // 原子守卫封堵"锁内检查与解锁后初始化非原子"的并发双 Start 窗口；
+    // 守卫在成功后保持占用（会话不支持 Stop 后重启，同原语义）
+    if (m_startGuard.exchange(true)) {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        return m_phase == SessionPhase::kRunning;
+    }
+    const auto abandonStart = [this]() {
+        m_startGuard.store(false, std::memory_order_release);
+        return false;
+    };
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         if (m_phase != SessionPhase::kCreated) {
-            return false;
+            m_startGuard.store(false, std::memory_order_release);
+            return m_phase == SessionPhase::kRunning;
         }
     }
     m_plugins = &plugins;
     if (!InitChannel()) {
         ERRLOG("MasterSession 无法连接 Master：%s", m_options.masterAddress.c_str());
-        return false;
+        return abandonStart();
     }
     if (!RecoverRegistration()) {
         ERRLOG("Worker 注册失败：endpoint=%s instance=%s", m_options.workerEndpoint.c_str(), m_instanceId.c_str());
-        return false;
+        return abandonStart();
     }
 
     {
@@ -299,6 +310,5 @@ bool MasterSession::ReportPluginsIfDirty()
     }
     return true;
 }
-
 
 }  // namespace dcp

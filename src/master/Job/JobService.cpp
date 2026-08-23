@@ -201,8 +201,12 @@ void JobService::Stop()
 
     m_accepting.store(false, std::memory_order_release);
     m_executor.Stop();
-    m_running.store(false, std::memory_order_release);
-    m_waitCondition.notify_all();
+    // 谓词修改与 notify 同持 m_waitMutex，遵循标准唤醒纪律（避免丢失唤醒窗口）
+    {
+        std::lock_guard<bthread::Mutex> lock(m_waitMutex);
+        m_running.store(false, std::memory_order_release);
+        m_waitCondition.notify_all();
+    }
     bthread_join(m_sweepBthread, nullptr);
 
     {

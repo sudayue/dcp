@@ -210,6 +210,10 @@ ReserveResult WorkerService::ReserveWorker(std::string_view routeKey)
         }
     }
     if (candidates.empty()) {
+        if (!routeExists) {
+            // route 已无任何 Worker 声明：轮询游标一并回收，避免条目只增不减
+            m_roundRobinCursorByRoute.erase(std::string(routeKey));
+        }
         return routeExists ? ReserveResult{ReserveFailure::kUnavailable} : ReserveResult{ReserveFailure::kNotFound};
     }
 

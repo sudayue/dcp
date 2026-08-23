@@ -6,6 +6,7 @@
 #ifndef DCP_WORKER_MASTER_MASTER_SESSION_H
 #define DCP_WORKER_MASTER_MASTER_SESSION_H
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -83,6 +84,7 @@ private:
     PluginService* m_plugins = nullptr;
 
     mutable bthread::Mutex m_mutex;
+    std::atomic<bool> m_startGuard{false};
     bthread::ConditionVariable m_condition;
     SessionPhase m_phase = SessionPhase::kCreated;
     bthread_t m_reportThread{};

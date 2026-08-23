@@ -66,10 +66,14 @@ bool IsNewSubmitPath(std::string_view path)
     return HasPrefixAndSuffix(path, kPluginPathPrefix, kNewJobSuffix);
 }
 
+bool HasJobsPrefix(std::string_view path)
+{
+    return path.substr(0, std::min(path.size(), kJobPathPrefix.size())) == kJobPathPrefix;
+}
+
 bool IsNewQueryPath(std::string_view path)
 {
-    if (path.substr(0, std::min(path.size(), kJobPathPrefix.size())) != kJobPathPrefix ||
-        path.size() <= kJobPathPrefix.size()) {
+    if (!HasJobsPrefix(path) || path.size() <= kJobPathPrefix.size()) {
         return false;
     }
     const std::string_view jobId = path.substr(kJobPathPrefix.size());
@@ -403,8 +407,7 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
     if (IsNewSubmitPath(request.path)) {
         return HandleSubmitJob(request);
     }
-    if (request.path == kLegacyJobStatusPath ||
-        request.path.substr(0, std::min(request.path.size(), kJobPathPrefix.size())) == kJobPathPrefix) {
+    if (request.path == kLegacyJobStatusPath || HasJobsPrefix(request.path)) {
         // /api/dcp/v1/jobs/* 整体兼容为 QueryJob（含 /jobs/{job_id} 与 /jobs/status）
         return HandleQueryJob(request);
     }
