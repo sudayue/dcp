@@ -69,7 +69,7 @@ dcp/
 ## 编码风格规范
 
 ### 测试规范
-- 测试文件命名：`<模块名>Test.cpp`（如 `ModelValidationTest.cpp`, `RpcJobExecutorTest.cpp`）
+- 测试文件命名：`<模块名>Test.cpp`（如 `JobServiceTest.cpp`, `PluginDirectoryTest.cpp`）
 - 测试目标命名：`dcp_<模块>_<名称>_test`（如 `dcp_common_endpoint_test`, `dcp_master_job_service_test`）
 - 测试目录结构：`test/<模块>/[unit|integration|system]/`
 - 测试用例应具有实际检测意义，验证边界条件、异常场景和核心逻辑

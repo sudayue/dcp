@@ -101,6 +101,7 @@ struct TaskService::Impl
 
     TaskServiceOptions options;
     PluginService& plugins;
+    // 容量门禁使用 std 同步原语家族（与下方 condition_variable 同族），不依赖 bthread 调度
     mutable std::mutex mutex;
     std::condition_variable condition;
     std::atomic<TaskServiceState> state{TaskServiceState::kCreated};

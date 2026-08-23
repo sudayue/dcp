@@ -45,6 +45,10 @@ curl "http://127.0.0.1:8710/api/dcp/v1/jobs/<job_id>"
 curl http://127.0.0.1:8710/api/dcp/v1/plugins
 ```
 
+> `model_info/` 目录为外部机构模型包的 `model_info.json` 元数据参考样例
+> （声明 name/version/dynamic_link_lib_name/calc_function_name 等），仅供打包参照，
+> 无代码消费者。
+
 ## 项目结构
 
 ```

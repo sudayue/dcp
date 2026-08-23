@@ -103,9 +103,10 @@ struct MasterAppOptions
  * @section master_app_usage 使用示例
  *
  * @code
- * dcp::MasterApp app(8710);
+ * dcp::MasterAppOptions options;
+ * options.port = 8710;
+ * dcp::MasterApp app(options);
  * if (!app.Start()) {
- *     std::cerr << "Failed to start" << std::endl;
  *     return 1;
  * }
  * app.RunUntilAskedToQuit();  // 阻塞直到收到 SIGINT/SIGTERM
