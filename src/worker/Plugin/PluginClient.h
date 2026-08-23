@@ -14,15 +14,16 @@
 
 #include <bthread/mutex.h>
 
+#include "plugins/PluginConstants.h"
 #include "PluginTypes.h"
 
 namespace dcp {
 
 struct PluginClientOptions
 {
-    int connectTimeoutMs = 3000;
-    int rpcTimeoutMs = 120000;
-    std::chrono::milliseconds probeTimeout{3000};
+    int connectTimeoutMs = dcp::kPluginConnectTimeoutMs;
+    int rpcTimeoutMs = static_cast<int>(dcp::kDefaultPluginCalculateTimeoutMs);
+    std::chrono::milliseconds probeTimeout{dcp::kPluginConnectTimeoutMs};
 };
 
 struct PluginProbeResult

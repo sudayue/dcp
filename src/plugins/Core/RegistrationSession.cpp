@@ -13,12 +13,13 @@
 
 #include "Log/Log.h"
 #include "PluginRegistrationClientV2.h"
+#include "plugins/PluginConstants.h"
 
 namespace dcp {
 
 namespace {
 
-constexpr int kPluginRegistrationRpcTimeoutMs = 3000;
+using dcp::kPluginRegistrationRpcTimeoutMs;
 constexpr int kRegistrationMaxBackoffMs = 30000;
 
 }  // namespace
@@ -137,8 +138,7 @@ bool RegistrationSession::RegisterV2Once()
     PluginRegistrationClientV2 client({m_options.workerEndpoint, kPluginRegistrationRpcTimeoutMs});
     const auto result = client.RegisterPlugin(m_options.plugin, m_options.pluginEndpoint, m_options.instanceId);
     if (!result.transportSucceeded || !result.success) {
-        WARNLOG("Plugin v2 注册失败: instance_id=%s error=%s", m_options.instanceId.c_str(),
-                result.message.c_str());
+        WARNLOG("Plugin v2 注册失败: instance_id=%s error=%s", m_options.instanceId.c_str(), result.message.c_str());
         return false;
     }
     std::lock_guard<std::mutex> lock(m_mutex);

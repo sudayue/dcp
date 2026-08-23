@@ -9,7 +9,6 @@
 #ifndef DCP_PLUGINS_PLUGIN_CONSTANTS_H
 #define DCP_PLUGINS_PLUGIN_CONSTANTS_H
 
-#include <cstddef>
 #include <cstdint>
 
 namespace dcp {
@@ -19,38 +18,19 @@ namespace dcp {
 constexpr std::uint32_t kPluginProtocolVersion = 3;
 
 // ===== IPlugin 共享结果码 =====
+// 仅保留实际使用者；其余历史结果码随 v1 元数据链删除
 
 constexpr int kPluginErrorOk = 0;
-constexpr int kPluginErrorBusinessError = 2001;
-constexpr int kPluginErrorAlgorithmInput = 2002;
 constexpr int kPluginErrorAlgorithmRuntime = 2003;
-constexpr int kPluginErrorAlgorithmOutput = 2004;
-constexpr int kPluginErrorProtocolMismatch = 4001;
-constexpr int kPluginErrorUnknownAlgorithm = 4004;
 constexpr int kPluginErrorMissingParam = 4005;
-constexpr int kPluginErrorTransportError = 7001;
-constexpr int kPluginErrorInternal = 500;
-constexpr int kPluginErrorRegistrationFailure = 409;
-
-// ===== 注册字段边界 =====
-
-constexpr std::size_t kMaxRouteKeyBytes = 128;
-constexpr std::size_t kMaxPluginEndpointBytes = 512;
-constexpr std::size_t kMaxPluginVersionBytes = 64;
-constexpr std::size_t kMaxPluginMetadataDigestBytes = 128;
-constexpr std::size_t kMaxPluginTypeBytes = 32;
-constexpr std::size_t kMaxPluginModelInfoBytes = 1024 * 1024;
-constexpr std::size_t kMaxPluginAlgorithms = 256;
-constexpr std::size_t kMaxPluginAlgorithmBytes = 128;
 
 // ===== 超时 =====
+// 默认值与 PluginClientOptions / RegistrationSession 的实际取值保持单点一致
 
-constexpr std::int64_t kDefaultPluginTimeoutMs = 120000;
+constexpr std::int64_t kDefaultPluginCalculateTimeoutMs = 120000;
 constexpr int kPluginConnectTimeoutMs = 3000;
 constexpr int kPluginRegistrationRpcTimeoutMs = 3000;
 constexpr std::int64_t kDefaultPluginHeartbeatTimeoutMs = 15000;
-/// Worker 健康探测周期默认值（层 3 主动探测存活插件），生产环境 30s
-constexpr std::int64_t kDefaultWorkerHealthProbeIntervalMs = 30000;
 
 }  // namespace dcp
 
