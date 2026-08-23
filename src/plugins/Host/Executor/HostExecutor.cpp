@@ -6,6 +6,7 @@
 #include "HostExecutor.h"
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cstdio>
 #include <filesystem>
@@ -211,6 +212,9 @@ struct HostExecutor::Impl
     IPlugin* pluginInstance = nullptr;
     DestroyPluginFunc destroyFunction = nullptr;
 
+    /// 宿主实例内的单调递增执行序号，填充 ExecutionContext.requestId
+    std::atomic<std::uint64_t> nextRequestSequence{1};
+
     ~Impl()
     {
         if (pluginInstance != nullptr && destroyFunction != nullptr) {
@@ -361,7 +365,8 @@ PluginExecuteResult HostExecutor::Execute(std::string_view payloadJson)
     }
 
     ExecutionContext context;
-    context.requestId = "exec-" + std::to_string(reinterpret_cast<std::uintptr_t>(this));
+    context.requestId = "exec-" + std::to_string(m_impl->nextRequestSequence.fetch_add(1, std::memory_order_relaxed));
+    // v2 协议未携带算法级路由参数，多算法插件当前固定取首个声明算法
     context.algorithm = m_impl->packageData.algorithms.front();
     context.payloadJson = std::string(payloadJson);
     context.timeoutMs = m_impl->packageData.defaultTimeoutMs;

@@ -77,7 +77,7 @@ struct PluginManifest
  */
 struct ExecutionContext
 {
-    /** 请求唯一标识，对应 JobRuntime 中的 jobId */
+    /** 宿主实例内的单调递增执行序号（形如 exec-1、exec-2），用于插件侧日志关联 */
     std::string requestId;
     /** 算法名，如 "bellhop-tl" */
     std::string algorithm;
