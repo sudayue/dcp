@@ -121,26 +121,46 @@ bool ParseHostPackage(const fs::path& packageDir, HostPackageData& data, std::st
     std::sort(data.algorithms.begin(), data.algorithms.end());
     data.algorithms.erase(std::unique(data.algorithms.begin(), data.algorithms.end()), data.algorithms.end());
 
+    // 资源限制字段统一显式报错：静默回退默认值或异常逃逸都会掩盖配置错误
     if (root["default_timeout_ms"]) {
         try {
             data.defaultTimeoutMs = root["default_timeout_ms"].as<int>();
-        } catch (const YAML::Exception&) {
+        } catch (const YAML::Exception& exceptionError) {
+            error = "default_timeout_ms 转换失败: " + std::string(exceptionError.what());
+            return false;
         }
     }
     if (root["max_result_size_mb"]) {
         try {
             data.maxResultSizeMb = root["max_result_size_mb"].as<int>();
-        } catch (const YAML::Exception&) {
+        } catch (const YAML::Exception& exceptionError) {
+            error = "max_result_size_mb 转换失败: " + std::string(exceptionError.what());
+            return false;
         }
     }
     if (root["max_concurrency"]) {
-        data.maxConcurrency = root["max_concurrency"].as<int>();
+        try {
+            data.maxConcurrency = root["max_concurrency"].as<int>();
+        } catch (const YAML::Exception& exceptionError) {
+            error = "max_concurrency 转换失败: " + std::string(exceptionError.what());
+            return false;
+        }
     }
     if (root["max_queue_depth"]) {
-        data.maxQueueDepth = root["max_queue_depth"].as<int>();
+        try {
+            data.maxQueueDepth = root["max_queue_depth"].as<int>();
+        } catch (const YAML::Exception& exceptionError) {
+            error = "max_queue_depth 转换失败: " + std::string(exceptionError.what());
+            return false;
+        }
     }
     if (root["max_payload_bytes"]) {
-        data.maxPayloadBytes = root["max_payload_bytes"].as<std::size_t>();
+        try {
+            data.maxPayloadBytes = root["max_payload_bytes"].as<std::size_t>();
+        } catch (const YAML::Exception& exceptionError) {
+            error = "max_payload_bytes 转换失败: " + std::string(exceptionError.what());
+            return false;
+        }
     }
     if (data.maxConcurrency <= 0 || data.maxQueueDepth <= 0 || data.maxPayloadBytes == 0 || data.maxResultSizeMb <= 0) {
         error = "插件执行资源限制必须大于 0";
