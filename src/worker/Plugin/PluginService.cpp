@@ -78,7 +78,6 @@ void PluginService::Stop()
 
 RegisterResult PluginService::ReplaceVerified(const worker::RegisterPluginCommand& command)
 {
-    ExpireHeartbeats();
     RegisterResult result = m_directory.ReplaceVerified(command);
     if (result.replaced.has_value()) {
         HandleRemoval(*result.replaced);
@@ -91,7 +90,6 @@ RegisterResult PluginService::ReplaceVerified(const worker::RegisterPluginComman
 
 bool PluginService::Touch(const worker::RuntimeToken& token)
 {
-    ExpireHeartbeats();
     return m_directory.Touch(token);
 }
 
@@ -112,19 +110,16 @@ PluginCalculationResult PluginService::Calculate(const worker::PluginTarget& tar
 
 std::optional<worker::PluginTarget> PluginService::Select(std::string_view routeKey)
 {
-    ExpireHeartbeats();
     return m_directory.Select(routeKey);
 }
 
 std::optional<worker::PluginInstance> PluginService::SelectInstance(std::string_view routeKey)
 {
-    ExpireHeartbeats();
     return m_directory.SelectInstance(routeKey);
 }
 
 worker::PluginProjection PluginService::CaptureProjection()
 {
-    ExpireHeartbeats();
     return m_directory.Capture();
 }
 
@@ -147,7 +142,6 @@ PluginServiceState PluginService::GetState() const
 
 std::size_t PluginService::PluginCount()
 {
-    ExpireHeartbeats();
     return m_directory.Count();
 }
 
@@ -159,6 +153,8 @@ void* PluginService::ExpiryRoutine(void* argument)
 
 void PluginService::RunExpiryLoop()
 {
+    // 过期收敛的唯一入口：公共 API（ReplaceVerified/Select/Touch 等）不做前置扫描，
+    // 死实例最迟一个清扫周期内被移除并触发 removedCallback；期间各查询按心跳截止时间过滤
     const auto interval = std::max(std::chrono::milliseconds(1), m_options.expirySweepInterval);
     while (m_state.load() == PluginServiceState::kRunning) {
         std::unique_lock<bthread::Mutex> lock(m_waitMutex);
