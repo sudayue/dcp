@@ -10,6 +10,7 @@
 #include <mutex>
 
 #include <brpc/controller.h>
+#include <brpc/errno.pb.h>
 
 #include "Log/Log.h"
 #include "worker_execution_v2.pb.h"
@@ -67,6 +68,14 @@ CalculateResult WorkerClient::Calculate(const WorkerDispatchTarget& target, cons
     controller.set_max_retry(0);
     stub.Calculate(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
+        // 超时与连接级失败分流：brpc 的 RPC 超时是内部码 ERPCTIMEDOUT（非 errno ETIMEDOUT），
+        // 超时可能是慢负载而非实例死亡，逐出决策交给调用方
+        if (controller.ErrorCode() == static_cast<int>(brpc::ERPCTIMEDOUT)) {
+            return {WorkerCallStatus::kTimeout,
+                    {},
+                    "Worker v2 Calculate 超时（" + std::to_string(m_options.timeoutMs) +
+                        "ms）: endpoint=" + target.endpoint};
+        }
         return {WorkerCallStatus::kTransportFailure, {}, "Worker v2 Calculate RPC 失败：" + controller.ErrorText()};
     }
     // C09.1-05：Controller OK + success=false = 计算失败；message 仅作诊断
@@ -74,6 +83,12 @@ CalculateResult WorkerClient::Calculate(const WorkerDispatchTarget& target, cons
         return {WorkerCallStatus::kRejected, {}, response.message()};
     }
     return {WorkerCallStatus::kOk, response.data(), response.message()};
+}
+
+void WorkerClient::RemoveChannel(const std::string& endpoint)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    m_channels.erase(endpoint);
 }
 
 }  // namespace dcp

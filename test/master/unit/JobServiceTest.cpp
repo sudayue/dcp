@@ -351,5 +351,24 @@ TEST_F(JobServiceTest, InflightCalculationLimitRejectsExcessAndReleasesSlot)
     EXPECT_EQ(WorkerCallStatus::kOk, recovered.status);
 }
 
+TEST_F(JobServiceTest, TimeoutDoesNotEvictWorkerSession)
+{
+    JobRegistry registry;
+    WorkerService workers({}, m_runtimeDb);
+    RegisterRoute(workers);
+    std::atomic<int> calls{0};
+    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const CalculateCommand&) {
+                           calls.fetch_add(1, std::memory_order_relaxed);
+                           return CalculateResult{WorkerCallStatus::kTimeout, "", "模拟超时"};
+                       }));
+
+    // 超时是慢而未必死：不得触发会话逐出
+    ASSERT_EQ(WorkerCallStatus::kTimeout, service.Calculate("model/7", "{}").status);
+
+    // 第二次调度仍命中同一 Worker，而非 kNotFound
+    ASSERT_EQ(WorkerCallStatus::kTimeout, service.Calculate("model/7", "{}").status);
+    EXPECT_EQ(2, calls.load(std::memory_order_relaxed));
+}
+
 }  // namespace
 }  // namespace dcp

@@ -9,6 +9,8 @@
 #define DCP_TEST_MASTER_SUPPORT_WORKER_TASK_TEST_SERVER_H
 
 #include <atomic>
+
+#include <bthread/bthread.h>
 #include <cstdint>
 #include <string>
 
@@ -42,6 +44,11 @@ public:
         response->set_success(calculateV2Success);
         response->set_data(calculateV2Data);
         response->set_message(calculateV2Message);
+        // 延迟回包制造真实超时；用 bthread 让出执行线程，避免拖垮服务器其余请求
+        const int delayMs = calculateDelayMs.load(std::memory_order_acquire);
+        if (delayMs > 0) {
+            bthread_usleep(static_cast<long long>(delayMs) * 1000);
+        }
         if (dropCalculateV2Response.load(std::memory_order_acquire)) {
             controller->SetFailed("模拟 v2 Calculate 响应丢失");
         }
@@ -72,6 +79,8 @@ public:
     std::string calculateV2Data = R"({"value":"calculated-v2"})";
     std::string calculateV2Message = "calculate-v2-result";
     std::atomic<bool> dropCalculateV2Response{false};
+    /// 大于 0 时回包前先延迟该毫秒数（配合客户端短超时制造 ETIMEDOUT）
+    std::atomic<int> calculateDelayMs{0};
     std::atomic<std::uint32_t> calculateV2CallCount{0};
 
     // 最后收到的请求字段

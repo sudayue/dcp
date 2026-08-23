@@ -127,6 +127,12 @@ CalculateResult JobService::Run(const std::string& routeKey, const std::string& 
     CalculateResult result = CallCalculateNoThrow(target, CalculateCommand{routeKey, payloadJson});
     if (result.status == WorkerCallStatus::kTransportFailure) {
         m_workerService.InvalidateSession(target);
+        if (m_executionPort.invalidateChannel) {
+            // 会话已逐出，复用 Channel 一并丢弃（幂等）；超时不走此路径——慢而未必死
+            m_executionPort.invalidateChannel(target.endpoint);
+        }
+    } else if (result.status == WorkerCallStatus::kTimeout) {
+        WARNLOG("Worker 计算超时但保留会话: route_key=%s endpoint=%s", routeKey.c_str(), target.endpoint.c_str());
     }
     return result;
 }

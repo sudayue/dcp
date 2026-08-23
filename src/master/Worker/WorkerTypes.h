@@ -148,6 +148,8 @@ enum class WorkerCallStatus
     kRejected,
     kUnavailable,
     kTransportFailure,
+    /// RPC 超时（ETIMEDOUT）：慢而未必死，不触发实例逐出
+    kTimeout,
     kInstanceMismatch,
     kIndeterminate,
     kInternal,

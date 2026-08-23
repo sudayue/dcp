@@ -59,12 +59,33 @@ TEST_F(WorkerClientTest, WorkerRejectionKeepsMessageAsDiagnosticOnly)
 
 TEST_F(WorkerClientTest, TransportFailureIsNotRetried)
 {
+    // 服务器端主动置失败：立即返回传输失败，且 max_retry=0 不产生第二次调用
     m_server.dropCalculateV2Response.store(true, std::memory_order_release);
 
     const CalculateResult result = m_client->Calculate(Target(), {"model/7", "{}"});
 
     EXPECT_EQ(WorkerCallStatus::kTransportFailure, result.status);
     EXPECT_EQ(1U, m_server.calculateV2CallCount.load(std::memory_order_acquire));
+}
+
+TEST_F(WorkerClientTest, TimeoutIsDistinguishedFromTransportFailure)
+{
+    // 服务器延迟 300ms 回包 > 客户端 100ms 超时：必须归类为 kTimeout 而非连接级失败
+    m_server.calculateDelayMs.store(300, std::memory_order_release);
+
+    const CalculateResult result = m_client->Calculate(Target(), {"model/7", "{}"});
+
+    EXPECT_EQ(WorkerCallStatus::kTimeout, result.status);
+    EXPECT_EQ("model/7", m_server.lastRouteKey);
+}
+
+TEST_F(WorkerClientTest, ConnectionRefusedMapsToTransportFailure)
+{
+    const WorkerDispatchTarget unreachable{"127.0.0.1:1", "instance-a"};
+
+    const CalculateResult result = m_client->Calculate(unreachable, {"model/7", "{}"});
+
+    EXPECT_EQ(WorkerCallStatus::kTransportFailure, result.status);
 }
 
 TEST_F(WorkerClientTest, EmptyEndpointIsTransportFailure)

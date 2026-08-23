@@ -112,6 +112,7 @@ ErrorCode MapWorkerCallStatusToErrorCode(WorkerCallStatus status)
         case WorkerCallStatus::kRejected:
         case WorkerCallStatus::kUnavailable:
         case WorkerCallStatus::kTransportFailure:
+        case WorkerCallStatus::kTimeout:
         case WorkerCallStatus::kInstanceMismatch:
         case WorkerCallStatus::kIndeterminate:
             return ErrorCode::kUnavailable;

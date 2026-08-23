@@ -36,6 +36,9 @@ public:
     /** @brief 执行一次同步计算；Controller 固定禁用自动重试 */
     CalculateResult Calculate(const WorkerDispatchTarget& target, const CalculateCommand& command);
 
+    /** @brief 丢弃 endpoint 的复用 Channel（Worker 会话被逐出时调用；幂等） */
+    void RemoveChannel(const std::string& endpoint);
+
 private:
     /** @brief 获取或创建 endpoint 对应的复用 Channel */
     brpc::Channel* GetChannel(const std::string& endpoint);

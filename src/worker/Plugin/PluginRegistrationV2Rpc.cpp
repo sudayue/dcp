@@ -194,7 +194,18 @@ PluginRegistrationV2Rpc::PluginRegistrationV2Rpc(PluginService& pluginService, P
 
 void PluginRegistrationV2Rpc::SetAllowedEndpointHosts(std::vector<std::string> allowedHosts)
 {
-    m_allowedEndpointHosts = std::move(allowedHosts);
+    auto snapshot = std::make_shared<const std::vector<std::string>>(std::move(allowedHosts));
+    std::lock_guard<bthread::Mutex> lock(m_hostsMutex);
+    m_allowedEndpointHosts = std::move(snapshot);
+}
+
+std::shared_ptr<const std::vector<std::string>> PluginRegistrationV2Rpc::AllowedEndpointHostsSnapshot() const
+{
+    // 未配置白名单时返回静态空表：IsPluginEndpointAllowed 对空表放行，与原默认语义一致
+    static const std::shared_ptr<const std::vector<std::string>> kEmptySnapshot =
+        std::make_shared<const std::vector<std::string>>();
+    std::lock_guard<bthread::Mutex> lock(m_hostsMutex);
+    return m_allowedEndpointHosts != nullptr ? m_allowedEndpointHosts : kEmptySnapshot;
 }
 
 void PluginRegistrationV2Rpc::RegisterPlugin(google::protobuf::RpcController* controller,
@@ -267,7 +278,7 @@ void PluginRegistrationV2Rpc::PluginHeartbeat(google::protobuf::RpcController* c
     brpc::ClosureGuard doneGuard(done);
     (void)controller;
     if (!IsValidUuid(request->instance_id()) || !endpoint_validation::IsValidPluginEndpoint(request->endpoint()) ||
-        !endpoint_validation::IsPluginEndpointAllowed(request->endpoint(), m_allowedEndpointHosts)) {
+        !endpoint_validation::IsPluginEndpointAllowed(request->endpoint(), *AllowedEndpointHostsSnapshot())) {
         response->set_registered(false);
         return;
     }
@@ -285,7 +296,7 @@ std::optional<worker::RegisterPluginCommand> PluginRegistrationV2Rpc::ValidateAn
         *error = "endpoint 格式无效";
         return std::nullopt;
     }
-    if (!endpoint_validation::IsPluginEndpointAllowed(request.endpoint(), m_allowedEndpointHosts)) {
+    if (!endpoint_validation::IsPluginEndpointAllowed(request.endpoint(), *AllowedEndpointHostsSnapshot())) {
         *error = "endpoint 不在允许范围内";
         return std::nullopt;
     }

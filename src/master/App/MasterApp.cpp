@@ -44,6 +44,9 @@ void MasterApp::BuildLocked()
     executionPort.calculate = [workerClient](const WorkerDispatchTarget& target, const CalculateCommand& command) {
         return workerClient->Calculate(target, command);
     };
+    executionPort.invalidateChannel = [workerClient](const std::string& endpoint) {
+        workerClient->RemoveChannel(endpoint);
+    };
     m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, std::move(executionPort),
                                                 m_opts.masterConfig.jobService);
     m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_jobService);
