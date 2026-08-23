@@ -48,8 +48,6 @@ public:
         return {true, m_invalidResult ? "[]" : R"({"echo":)" + std::string(payloadJson) + "}", {}};
     }
 
-    bool Healthy(std::string&) const override { return true; }
-
     void Block()
     {
         std::lock_guard<std::mutex> lock(m_mutex);

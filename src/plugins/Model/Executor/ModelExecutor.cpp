@@ -495,12 +495,6 @@ PluginExecuteResult ModelExecutor::Execute(std::string_view payloadJson)
     return result;
 }
 
-bool ModelExecutor::Healthy(std::string& errorMessage) const
-{
-    errorMessage.clear();
-    return true;
-}
-
 const std::string& ModelExecutor::RuntimeVersion() const noexcept
 {
     return m_impl->packageData.runtimeVersion;

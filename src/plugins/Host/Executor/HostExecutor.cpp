@@ -406,21 +406,6 @@ PluginExecuteResult HostExecutor::Execute(std::string_view payloadJson)
     return result;
 }
 
-bool HostExecutor::Healthy(std::string& errorMessage) const
-{
-    try {
-        if (m_impl->pluginInstance->IsHealthy()) {
-            return true;
-        }
-    } catch (const std::exception& exceptionError) {
-        ERRLOG("插件健康检查异常: %s", exceptionError.what());
-    } catch (...) {
-        ERRLOG("插件健康检查发生未知异常");
-    }
-    errorMessage = "插件健康检查失败";
-    return false;
-}
-
 int HostExecutor::ProtocolVersion() const noexcept
 {
     return m_impl->packageData.protocolVersion;

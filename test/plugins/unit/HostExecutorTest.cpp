@@ -132,15 +132,6 @@ TEST_F(HostExecutorTest, ExecuteRejectsOversizedPayload)
     EXPECT_NE(result.errorMessage.find("载荷"), std::string::npos);
 }
 
-TEST_F(HostExecutorTest, HealthyReturnsTrue)
-{
-    std::string error;
-    auto executor = HostExecutor::Load(DCP_TEST_HOST_PLUGIN_DIR, nullptr, error);
-    ASSERT_NE(executor, nullptr) << error;
-
-    std::string healthError;
-    EXPECT_TRUE(executor->Healthy(healthError));
-}
 
 TEST_F(HostExecutorTest, AccessorsReturnParsedValues)
 {

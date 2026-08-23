@@ -43,7 +43,6 @@ public:
 
     const PluginIdentity& Identity() const noexcept override;
     PluginExecuteResult Execute(std::string_view payloadJson) override;
-    bool Healthy(std::string& errorMessage) const override;
 
     /** @brief 获取协议版本 */
     int ProtocolVersion() const noexcept;

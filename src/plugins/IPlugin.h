@@ -142,7 +142,9 @@ public:
     virtual int Execute(const ExecutionContext& ctx, ExecutionResult* result) = 0;
 
     /**
-     * @brief 健康检查
+     * @brief 健康检查（预留接口，vtable 已随既有插件固化，不可移除）
+     *
+     * 当前框架的健康语义由 Worker 心跳超时与注册反探承担，本方法暂无运行时调用点。
      *
      * @return true 插件正常，false 插件异常需要重启
      */

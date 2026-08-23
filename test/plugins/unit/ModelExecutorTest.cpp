@@ -246,17 +246,6 @@ TEST_F(ModelExecutorTest, ExecuteContainsAlgorithmException)
     EXPECT_EQ(result.errorMessage, "模型执行异常");
 }
 
-TEST_F(ModelExecutorTest, HealthyReturnsTrueForLoadedModel)
-{
-    WriteModelInfo();
-    std::string error;
-    auto executor = ModelExecutor::Load(m_modelDir, nullptr, error);
-    ASSERT_NE(executor, nullptr) << error;
-
-    std::string healthError = "stale";
-    EXPECT_TRUE(executor->Healthy(healthError));
-    EXPECT_TRUE(healthError.empty());
-}
 
 TEST_F(ModelExecutorTest, AccessorsReturnParsedValues)
 {

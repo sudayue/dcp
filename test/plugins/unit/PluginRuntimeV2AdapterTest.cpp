@@ -36,7 +36,7 @@ public:
         return {true, R"({"echo":)" + std::string(data) + "}", {}};
     }
 
-    bool Healthy(std::string& /*errorMessage*/) const override { return true; }
+    
 
     void FailNext() { m_failNext = true; }
     int ExecuteCount() const noexcept { return m_executeCount; }

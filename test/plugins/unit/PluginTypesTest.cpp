@@ -42,12 +42,6 @@ public:
         return result;
     }
 
-    bool Healthy(std::string& errorMessage) const override
-    {
-        errorMessage.clear();
-        return true;
-    }
-
 private:
     PluginIdentity m_identity;
 };
@@ -67,7 +61,6 @@ TEST(PluginExecutor, InterfaceContract)
     EXPECT_FALSE(emptyResult.success);
 
     std::string error;
-    EXPECT_TRUE(executor.Healthy(error));
     EXPECT_TRUE(error.empty());
 }
 

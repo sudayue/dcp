@@ -19,7 +19,6 @@ public:
     virtual ~PluginExecutor() = default;
     virtual const PluginIdentity& Identity() const noexcept = 0;
     virtual PluginExecuteResult Execute(std::string_view payloadJson) = 0;
-    virtual bool Healthy(std::string& errorMessage) const = 0;
 };
 
 }  // namespace dcp::plugin
