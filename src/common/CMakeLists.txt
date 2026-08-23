@@ -93,6 +93,7 @@ target_link_libraries(dcp_log
 )
 
 # ========== dcp::protocol_validation — 跨边界协议字段校验 ==========
+# 纯 string_view 校验（R10 后 StructJson 已删除），不再依赖 protobuf。
 
 add_library(dcp_protocol_validation STATIC
     Protocol/ProtocolValidation.h
@@ -100,7 +101,6 @@ add_library(dcp_protocol_validation STATIC
 )
 add_library(dcp::protocol_validation ALIAS dcp_protocol_validation)
 target_include_directories(dcp_protocol_validation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(dcp_protocol_validation PUBLIC protobuf::libprotobuf)
 
 # ========== dcp::config — 类型安全配置与 YAML 加载 ==========
 
