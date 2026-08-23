@@ -13,14 +13,43 @@ export NO_PROXY="127.0.0.1,localhost"
 export no_proxy="127.0.0.1,localhost"
 
 BUILD_DIR=""
-MASTER_PORT=18730
-WORKER_CONTROL_PORT=18731
-WORKER1_PORT=18732
-PLUGIN1_PORT=18733
-WORKER2_PORT=18734
-MODEL2_PORT=18735
-SLOW_MODEL2_PORT=18736
+# 端口由 allocate_free_ports 动态分配，消除固定区间的并行冲突与残留占用 flaky
+MASTER_PORT=""
+WORKER_CONTROL_PORT=""
+WORKER1_PORT=""
+PLUGIN1_PORT=""
+WORKER2_PORT=""
+MODEL2_PORT=""
+SLOW_MODEL2_PORT=""
 TIMEOUT=60
+
+allocate_free_ports() {
+    local count="$1"
+    shift
+    python3 - "$count" "$@" <<'PY'
+import socket
+import sys
+
+count = int(sys.argv[1])
+excluded = {int(value) for value in sys.argv[2:] if value}
+listeners = []
+ports = []
+try:
+    while len(ports) < count:
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        if port in ports or port in excluded:
+            listener.close()
+            continue
+        listeners.append(listener)
+        ports.append(port)
+    print(*ports)
+finally:
+    for listener in listeners:
+        listener.close()
+PY
+}
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -46,6 +75,9 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+read -r MASTER_PORT WORKER_CONTROL_PORT WORKER1_PORT PLUGIN1_PORT WORKER2_PORT MODEL2_PORT SLOW_MODEL2_PORT \
+    <<< "$(allocate_free_ports 7)"
 
 BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build/debug}"
 MASTER_BIN="${BUILD_DIR}/src/master/dcp_master"

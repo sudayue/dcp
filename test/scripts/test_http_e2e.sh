@@ -9,16 +9,46 @@ export NO_PROXY="127.0.0.1,localhost"
 export no_proxy="127.0.0.1,localhost"
 
 BUILD_DIR=""
-MASTER_PORT=18710
-WORKER_CONTROL_PORT=18711
-WORKER_PORT=18720
-PLUGIN_PORT_A=18721
-PLUGIN_PORT_B=18722
-MODEL_PORT=18723
-PLUGIN_PORT_C=18724
-MODEL_PORT_B=18725
-MODEL_PORT_C=18726
+# 端口留空表示由 allocate_free_ports 动态分配；可用 --master-port 等显式覆盖
+MASTER_PORT=""
+WORKER_CONTROL_PORT=""
+WORKER_PORT=""
+PLUGIN_PORT_A=""
+PLUGIN_PORT_B=""
+MODEL_PORT=""
+PLUGIN_PORT_C=""
+MODEL_PORT_B=""
+MODEL_PORT_C=""
 TIMEOUT=60
+
+# 批量分配互不相同且不在 excluded 内的空闲回环端口（socket 保持绑定直至输出，避免竞态）
+allocate_free_ports() {
+    local count="$1"
+    shift
+    python3 - "$count" "$@" <<'PY'
+import socket
+import sys
+
+count = int(sys.argv[1])
+excluded = {int(value) for value in sys.argv[2:] if value}
+listeners = []
+ports = []
+try:
+    while len(ports) < count:
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        if port in ports or port in excluded:
+            listener.close()
+            continue
+        listeners.append(listener)
+        ports.append(port)
+    print(*ports)
+finally:
+    for listener in listeners:
+        listener.close()
+PY
+}
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -55,6 +85,15 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if [[ -z "$MASTER_PORT" || -z "$WORKER_CONTROL_PORT" || -z "$WORKER_PORT" || -z "$PLUGIN_PORT_A" \
+      || -z "$PLUGIN_PORT_B" || -z "$MODEL_PORT" || -z "$PLUGIN_PORT_C" || -z "$MODEL_PORT_B" \
+      || -z "$MODEL_PORT_C" ]]; then
+    read -r MASTER_PORT WORKER_CONTROL_PORT WORKER_PORT PLUGIN_PORT_A PLUGIN_PORT_B MODEL_PORT \
+        PLUGIN_PORT_C MODEL_PORT_B MODEL_PORT_C \
+        <<< "$(allocate_free_ports 9 "$MASTER_PORT" "$WORKER_CONTROL_PORT" "$WORKER_PORT" \
+              "$PLUGIN_PORT_A" "$PLUGIN_PORT_B" "$MODEL_PORT" "$PLUGIN_PORT_C" "$MODEL_PORT_B" "$MODEL_PORT_C")"
+fi
 
 BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build/debug}"
 MASTER_BIN="${BUILD_DIR}/src/master/dcp_master"
