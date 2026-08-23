@@ -84,6 +84,8 @@ protected:
         std::size_t maxRunning = 1;
         std::size_t maxQueued = 64;
         std::size_t maxPayloadBytes = 16 * 1024 * 1024;
+        /// 包内声明的结果字节上限；0 表示执行器无声明，沿用运行时默认（64MB）
+        std::size_t maxResultBytes = 0;
     };
 
     /** @brief 加载宿主执行器并填写能力声明（持锁调用，失败返回 false 且自行记日志） */
