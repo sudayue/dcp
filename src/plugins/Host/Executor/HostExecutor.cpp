@@ -20,6 +20,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include "Log/Log.h"
+#include "plugins/Core/PackagePath.h"
 #include "plugins/IPlugin.h"
 #include "plugins/PluginConstants.h"
 
@@ -190,11 +191,16 @@ bool ParseHostPackage(const fs::path& packageDir, HostPackageData& data, std::st
         }
     }
 
-    data.libraryPath = (packageDir / data.library).string();
-    if (!fs::exists(data.libraryPath)) {
-        error = "插件动态库不存在: " + data.libraryPath;
+    // 库路径包含性校验与 ModelExecutor 对齐：plugin.yaml 声明的 library 不得越出插件包
+    fs::path resolvedLibrary;
+    if (!ResolveContainedPath(packageDir, data.library, resolvedLibrary, error)) {
         return false;
     }
+    if (!fs::exists(resolvedLibrary)) {
+        error = "插件动态库不存在: " + resolvedLibrary.string();
+        return false;
+    }
+    data.libraryPath = resolvedLibrary.string();
 
     return true;
 }

@@ -109,6 +109,28 @@ TEST_F(HostExecutorTest, LoadFailsForMissingPluginYaml)
     EXPECT_NE(error.find("plugin.yaml"), std::string::npos);
 }
 
+TEST_F(HostExecutorTest, LoadFailsForLibraryPathEscape)
+{
+    // plugin.yaml 的 library 含 .. 组件：必须在 dlopen 前拒绝，与 ModelExecutor 防线对齐
+    const fs::path packageDir = m_tempDir / "escaped_pkg";
+    fs::create_directories(packageDir);
+    {
+        std::ofstream file(packageDir / "plugin.yaml");
+        file << "name: escaped_model\n"
+             << "plugin_version: \"1.0\"\n"
+             << "protocol_version: 3\n"
+             << "display_name: 越界测试插件\n"
+             << "library: ../libdcp_demo_model_plugin.so\n"
+             << "algorithms:\n"
+             << "  - escaped-tl\n";
+    }
+
+    std::string error;
+    auto executor = HostExecutor::Load(packageDir, nullptr, error);
+    EXPECT_EQ(executor, nullptr);
+    EXPECT_FALSE(error.empty());
+}
+
 TEST_F(HostExecutorTest, ExecuteReturnsJsonResult)
 {
     std::string error;
@@ -131,7 +153,6 @@ TEST_F(HostExecutorTest, ExecuteRejectsOversizedPayload)
     EXPECT_FALSE(result.success);
     EXPECT_NE(result.errorMessage.find("载荷"), std::string::npos);
 }
-
 
 TEST_F(HostExecutorTest, AccessorsReturnParsedValues)
 {

@@ -30,6 +30,7 @@
 #include <openssl/sha.h>
 
 #include "Log/Log.h"
+#include "plugins/Core/PackagePath.h"
 
 namespace dcp::plugin {
 namespace {
@@ -242,41 +243,7 @@ bool ParseModelPackage(const fs::path& packageDir, ModelPackageData& data, std::
 }
 
 // ===== 动态库路径校验与加载 =====
-
-bool ResolveContainedPath(const fs::path& packageRoot, const fs::path& relativePath, fs::path& resolvedPath,
-                          std::string& error)
-{
-    if (relativePath.empty() || relativePath.is_absolute()) {
-        error = "模型包路径必须是非空相对路径: " + relativePath.string();
-        return false;
-    }
-    for (const auto& pathComponent : relativePath) {
-        if (pathComponent == "..") {
-            error = "模型包路径禁止包含父目录组件: " + relativePath.string();
-            return false;
-        }
-    }
-    std::error_code filesystemError;
-    const fs::path canonicalRoot = fs::canonical(packageRoot, filesystemError);
-    if (filesystemError) {
-        error = "无法解析模型包目录: " + packageRoot.string() + ": " + filesystemError.message();
-        return false;
-    }
-    resolvedPath = fs::canonical(canonicalRoot / relativePath, filesystemError);
-    if (filesystemError) {
-        error = "无法解析模型包内路径: " + relativePath.string() + ": " + filesystemError.message();
-        return false;
-    }
-    auto rootComponent = canonicalRoot.begin();
-    auto candidateComponent = resolvedPath.begin();
-    for (; rootComponent != canonicalRoot.end(); ++rootComponent, ++candidateComponent) {
-        if (candidateComponent == resolvedPath.end() || *candidateComponent != *rootComponent) {
-            error = "模型包路径越界: " + relativePath.string();
-            return false;
-        }
-    }
-    return true;
-}
+// ResolveContainedPath 由 plugins/Core/PackagePath 提供（与 HostExecutor 共享）
 
 #ifdef __linux__
 #if defined(__x86_64__)

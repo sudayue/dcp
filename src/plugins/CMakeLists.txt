@@ -20,6 +20,7 @@ target_link_libraries(dcp_plugin_identity_resolver
 
 # Plugin 进程共享核心：配置加载、宿主生命周期骨架、统一 RPC Runtime、注册会话与 verify 输出合同。
 add_library(dcp_plugin_runtime STATIC
+    Core/PackagePath.cpp
     Core/PluginHostAppBase.cpp
     Core/PluginRegistrationClientV2.cpp
     Core/PluginProcessConfig.cpp

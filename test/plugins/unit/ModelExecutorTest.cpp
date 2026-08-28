@@ -111,6 +111,31 @@ TEST_F(ModelExecutorTest, LoadWithoutIdentityResolution)
     EXPECT_EQ(executor->RuntimeVersion(), "1.1");
 }
 
+TEST_F(ModelExecutorTest, LoadFailsForLibraryPathEscape)
+{
+    // dynamic_link_lib_name 含 .. 组件：必须在加载前拒绝，不允许 dlopen 包外任意 .so
+    WriteModelInfo();
+    {
+        std::ofstream file(m_modelDir / "model_info.json");
+        file << "{\n"
+             << "  \"name\": \"test_model\",\n"
+             << "  \"model_version\": \"V1.5\",\n"
+             << "  \"version\": \"V1.1\",\n"
+             << "  \"dynamic_link_lib_name\": \"../../libtest_algo.so\",\n"
+             << "  \"calc_function_name\": \"SolveTestStringRef\",\n"
+             << "  \"calc_func_signature\": \"string_ref\",\n"
+             << "  \"max_payload_bytes\": 16777216,\n"
+             << "  \"max_result_bytes\": 33554432,\n"
+             << "  \"function\": [\"PROPOGATION_TL\"]\n"
+             << "}\n";
+    }
+    std::string error;
+    auto executor = ModelExecutor::Load(m_modelDir, nullptr, error);
+
+    EXPECT_EQ(executor, nullptr);
+    EXPECT_FALSE(error.empty());
+}
+
 TEST_F(ModelExecutorTest, LoadFailsForUnknownModel)
 {
     WriteModelInfo("unknown_model");
@@ -245,7 +270,6 @@ TEST_F(ModelExecutorTest, ExecuteContainsAlgorithmException)
     EXPECT_FALSE(result.success);
     EXPECT_EQ(result.errorMessage, "模型执行异常");
 }
-
 
 TEST_F(ModelExecutorTest, AccessorsReturnParsedValues)
 {
