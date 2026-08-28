@@ -2,7 +2,8 @@ name: DCP CI
 
 on:
   push:
-    branches: [main]
+    # main 之外覆盖版本分支（1.2.0/2.2.0 等），版本分支推送同样受 CI 保护
+    branches: [main, "[0-9]*"]
   pull_request:
     branches: [main]
 
@@ -39,6 +40,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake
           pip install conan==2.9.3
+          # Conan 2 不会自动创建 default profile，新 runner 必须显式探测
+          conan profile detect --force
 
       - name: Build (Conan)
         run: ./scripts/build.sh ${{ matrix.build_type }}
@@ -60,6 +63,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake lcov
           pip install conan==2.9.3
+          conan profile detect --force
 
       - name: Configure CMake with coverage (Conan)
         run: |
