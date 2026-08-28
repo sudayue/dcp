@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <map>
 #include <utility>
 
@@ -193,7 +194,7 @@ void MasterSession::RunReportLoop()
     const auto maxBackoff = m_options.heartbeatInterval * kBackoffMultiplier;
     std::chrono::milliseconds waitDuration{0};
     while (true) {
-        if (waitDuration > std::chrono::milliseconds(0) && WaitInterruptibly(waitDuration)) {
+        if (waitDuration > std::chrono::milliseconds(0) && WaitForBackoff(waitDuration)) {
             return;
         }
         {
@@ -228,6 +229,24 @@ bool MasterSession::WaitInterruptibly(std::chrono::milliseconds duration)
     std::unique_lock<bthread::Mutex> lock(m_mutex);
     if (m_phase == SessionPhase::kRunning && !m_reportDirty) {
         m_condition.wait_for(lock, duration.count() * 1000);
+    }
+    return m_phase != SessionPhase::kRunning;
+}
+
+bool MasterSession::WaitForBackoff(std::chrono::milliseconds duration)
+{
+    std::unique_lock<bthread::Mutex> lock(m_mutex);
+    // 失败退避不被 dirty 通知打断：m_reportDirty 只有上报成功才清除，若因 dirty 跳过等待，
+    // Master 短暂不可用时会以 RPC 往返频率形成重试风暴；退避期间仅响应 Stop 停机唤醒。
+    // bthread ConditionVariable 无带谓词的 wait_for，手动循环到截止时间
+    const auto deadline = std::chrono::steady_clock::now() + duration;
+    while (m_phase == SessionPhase::kRunning) {
+        const auto remainingUs =
+            std::chrono::duration_cast<std::chrono::microseconds>(deadline - std::chrono::steady_clock::now()).count();
+        if (remainingUs <= 0) {
+            break;
+        }
+        m_condition.wait_for(lock, remainingUs);
     }
     return m_phase != SessionPhase::kRunning;
 }

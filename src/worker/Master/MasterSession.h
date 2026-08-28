@@ -73,6 +73,7 @@ private:
     static void* ReportRoutine(void* argument);
     void RunReportLoop();
     bool WaitInterruptibly(std::chrono::milliseconds duration);
+    bool WaitForBackoff(std::chrono::milliseconds duration);
     bool RecoverRegistration();
     bool ReportPluginsIfDirty();
     dcp::master::v2::ReportPluginsRequest CapturePluginReport() const;

@@ -230,6 +230,22 @@ TEST_F(MasterSessionTest, ReportPluginsRejectionRetriesWithBackoff)
     session.Stop();
 }
 
+TEST_F(MasterSessionTest, SustainedRejectionDoesNotStormMaster)
+{
+    // 退避失效时循环以 RPC 往返频率重试（数百次/窗口），退避生效时约 3~4 次
+    MasterSessionOptions options = Options();
+    options.heartbeatInterval = std::chrono::milliseconds(50);
+    m_master.RejectReports(true);
+    MasterSession session(options);
+    ASSERT_TRUE(session.Start(m_plugins));
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    const int reportCalls = m_master.PluginReportCalls();
+    session.Stop();
+
+    EXPECT_GE(reportCalls, 2);
+    EXPECT_LE(reportCalls, 10);
+}
+
 TEST_F(MasterSessionTest, RegistrationFailureAndStopAreDeterministic)
 {
     m_master.m_acceptRegister = false;
