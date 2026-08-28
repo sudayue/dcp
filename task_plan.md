@@ -87,6 +87,37 @@
   （T-2 测试依赖）；StandaloneApp 轮询等待（AskToQuit 无句柄，开销可忽略）；
   resolver SQLite 样板重复（重构收益低）
 
+## 第二轮全库审查：高优先级修复（2026-08-29 完成）
+
+> 四路并行审查（Master / Worker / common+plugins+standalone / 构建+测试+CI）发现 55 项未留档问题，
+> 编号 F-*（Master）/ W-*（Worker）/ N-*（基础设施）/ B-*（构建与 CI）。明细见 findings.md 同名小节。
+
+### 已修复（均独立提交、附回归测试，Debug/Release 全量 55/55 PASS）
+
+| 提交 | 内容 |
+|------|------|
+| 347aad7 | W-1 插件计算超时与传输失败分流，超时不再摘除健康实例（M-1 的 Worker→Plugin 方向同构漏网） |
+| bac177c | W-2 MasterSession 失败路径退避失效导致重试风暴（WaitInterruptibly 谓词要求 !m_reportDirty，失败路径跳过全部退避等待，实测 400ms 重试 602 次） |
+| 75404b4 | CI 补 conan profile detect（Conan 2 不自动建 default profile，新 runner 必失败）；E-1a 实际未落地（65b4b2f 仅改 find 括号），补 on.push.branches=[main,"[0-9]*"] |
+| 89b1e83→05ad94d 前一批 | N-2 IPlugin 库路径包含性校验：ResolveContainedPath 提升为 plugins/Core/PackagePath 共享工具，HostExecutor 加载 library 前设防（此前仅 fs::exists，plugin.yaml 写 .. 可 dlopen 包外任意 .so） |
+| 05ad94d | N-1 插件执行框架侧看门狗：PluginRuntimeOptions.executionTimeout（默认 120s），超时快速返回失败并放弃执行线程，abandonedCount 使 Stop 不被挂死插件永久阻塞；IPlugin 包声明的 default_timeout_ms 传通为框架看门狗 |
+| 8911eee | F-1 RuntimeDb WAL 化 + busy_timeout 100ms→5s + BUSY/LOCKED 瞬态错误不再永久降级（原"一次写失败永久禁用"合同重写为恢复测试） |
+
+### 遗留中优先级（待后续批次，均为评估/打包类）
+
+- **F-2 / W-4** 调度热路径双侧同款 O(N) 全表扫描+排序持全局锁（WorkerService.cpp:182 ReserveWorker / PluginDirectory.cpp:150 SelectInstance）——建议先加性能测量再决定索引化
+- **F-3** Job↔Worker 子模块类型层互相 include，执行端口契约拆中立头恢复单向依赖
+- **F-4** bthread 周期清扫样板三处重复且 notify 纪律分叉，提取 PeriodicSweeper
+- **F-5** 异步提交链路同一 payload JSON 解析 3 次（HttpGateway.cpp:254 / JobService.cpp:72,114）
+- **W-3 / W-5 / W-6** MasterSession 生命周期三问题：Stop/Start 竞态窗口（:76-93）、bthread 启动失败守卫不释放永久报废（:76-81）、注册锁内同步执行业务回调隐式锁序（PluginRegistrationV2Rpc.cpp:103）
+- **N-3** I-3 结果上限双轨在 ModelHost 侧残留（ModelExecutor 未暴露 MaxResultBytes）
+- **N-4** ModelHost `--http` flag 名不副实（实际起 baidu_std 非 HTTP）
+- **B 系列 CI**：依赖方向守卫脚本目标名失效且未接入 CI（check-target-dependencies.py:9）、CI 零缓存、测试无默认 TIMEOUT/job 无 timeout-minutes、brpc recipe 双轨、coverage job 与 build.sh 漂移、test_http_e2e.sh 端口覆盖语义破损等（见 findings.md）
+
+### 遗留低优先级（顺手清理类）
+
+F-8～F-14（JobExecutionPort 裸指针捕获顺序合同、SIGINT 文档失真、SQLite PUBLIC 链接、RuntimeDb 样板重复、未使用 include、HandleQueryJob 错误文案、RegisterWorker 不可达分支）；W-7～W-13（常量字面量重复、启动日志地址双拼端口、同目录 include 前缀、失真停机注释、PluginService 测试专用 API、注册身份校验双份、workerInstanceId 静默覆盖）；N-5～N-14（default_timeout_ms 校验遗漏、metadataDigest 死码、ToProtoType 双份、版本规范化三处重复、LogConfig include 顺序、IPlugin.h guard 位置、demo_interface.h pragma once、超限载荷先解析、Standalone SIGTERM 注册过晚、algorithms 空串漏检）；B-7～B-14（测试手抄源文件链接清单、可执行重复链接、PROTOBUF_IMPORT_DIRS 死变量、package.sh 死码、lint 版本不固定、e2e 脚本挂在 GTest_FOUND 下）。
+
 ## 明确不做（留档待议）
 
 - 北向 HTTP bthread 化（见 docs/northbound-concurrency-evolution.md，触发条件未满足）
