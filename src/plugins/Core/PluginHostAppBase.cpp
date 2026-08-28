@@ -6,6 +6,7 @@
 #include "PluginHostAppBase.h"
 
 #include <algorithm>
+#include <chrono>
 #include <stdexcept>
 #include <utility>
 
@@ -63,6 +64,10 @@ bool PluginHostAppBase::BuildRuntimeLocked(StartupInfo* info)
     // 结果上限传通：包声明与运行时默认取较小者，避免两道独立限制语义混乱
     if (loaded.maxResultBytes > 0) {
         runtimeOptions.maxResultBytes = std::min(runtimeOptions.maxResultBytes, loaded.maxResultBytes);
+    }
+    // 执行超时传通：包声明优先，未声明时沿用运行时默认看门狗
+    if (loaded.executionTimeoutMs > 0) {
+        runtimeOptions.executionTimeout = std::chrono::milliseconds(loaded.executionTimeoutMs);
     }
     m_components.runtime = std::make_unique<PluginRuntime>(std::move(loaded.executor), std::move(runtimeOptions));
     m_components.runtimeV2 = std::make_unique<PluginRuntimeV2Adapter>(*m_components.runtime);

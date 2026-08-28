@@ -45,6 +45,7 @@ bool PluginHostApp::LoadExecutorLocked(const PluginProcessConfig& config,
     loaded->maxQueued = static_cast<std::size_t>(executor->MaxQueueDepth());
     loaded->maxPayloadBytes = executor->MaxPayloadBytes();
     loaded->maxResultBytes = static_cast<std::size_t>(executor->MaxResultSizeMb()) * 1024 * 1024;
+    loaded->executionTimeoutMs = executor->DefaultTimeoutMs();
     loaded->executor = std::move(executor);
     return true;
 }

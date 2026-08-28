@@ -6,40 +6,22 @@
 #include "PluginRuntime.h"
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <exception>
+#include <memory>
 #include <mutex>
+#include <thread>
 #include <utility>
 
 #include <nlohmann/json.hpp>
 
+#include "Log/Log.h"
+
 namespace dcp::plugin {
 
-struct PluginRuntime::Impl
+struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
 {
-    class Permit
-    {
-    public:
-        explicit Permit(Impl* runtime) : m_runtime(runtime) {}
-        ~Permit()
-        {
-            if (m_runtime == nullptr) {
-                return;
-            }
-            {
-                std::lock_guard<std::mutex> lock(m_runtime->mutex);
-                --m_runtime->activeCount;
-            }
-            m_runtime->condition.notify_all();
-        }
-
-        Permit(const Permit&) = delete;
-        Permit& operator=(const Permit&) = delete;
-
-    private:
-        Impl* m_runtime;
-    };
-
     Impl(std::unique_ptr<PluginExecutor> runtimeExecutor, PluginRuntimeOptions runtimeOptions)
         : executor(std::move(runtimeExecutor)), options(std::move(runtimeOptions))
     {
@@ -48,8 +30,12 @@ struct PluginRuntime::Impl
 
     PluginCalculateResult Execute(std::string_view data)
     {
+        // 零成本边界检查先行：超限载荷不付出完整 JSON 解析开销
+        if (data.empty() || data.size() > options.maxPayloadBytes) {
+            return {PluginCalculateStatus::kInvalidArgument, {}, "输入必须是大小受限的 JSON object"};
+        }
         const nlohmann::json payload = nlohmann::json::parse(data, nullptr, false);
-        if (data.empty() || data.size() > options.maxPayloadBytes || payload.is_discarded() || !payload.is_object()) {
+        if (payload.is_discarded() || !payload.is_object()) {
             return {PluginCalculateStatus::kInvalidArgument, {}, "输入必须是大小受限的 JSON object"};
         }
 
@@ -67,16 +53,96 @@ struct PluginRuntime::Impl
             }
             ++activeCount;
         }
-        Permit permit(this);
 
-        PluginExecuteResult result;
-        try {
-            result = executor->Execute(data);
-        } catch (const std::exception& error) {
-            return {PluginCalculateStatus::kFailed, {}, "执行器异常: " + std::string(error.what())};
-        } catch (...) {
-            return {PluginCalculateStatus::kFailed, {}, "执行器发生未知异常"};
+        if (options.executionTimeout <= std::chrono::milliseconds::zero()) {
+            return ExecuteWithoutWatchdog(data);
         }
+        return ExecuteWithWatchdog(data);
+    }
+
+    PluginCalculateResult ExecuteWithoutWatchdog(std::string_view data)
+    {
+        PluginCalculateResult mapped;
+        try {
+            mapped = MapResult(executor->Execute(data));
+        } catch (const std::exception& error) {
+            mapped = {PluginCalculateStatus::kFailed, {}, "执行器异常: " + std::string(error.what())};
+        } catch (...) {
+            mapped = {PluginCalculateStatus::kFailed, {}, "执行器发生未知异常"};
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            --activeCount;
+        }
+        condition.notify_all();
+        return mapped;
+    }
+
+    PluginCalculateResult ExecuteWithWatchdog(std::string_view data)
+    {
+        struct ExecutionOutcome
+        {
+            PluginExecuteResult result;
+            std::exception_ptr exception;
+            bool done = false;
+            // 看门狗超时后由等待线程置位；执行线程据此把槽位归还到 abandonedCount
+            bool abandoned = false;
+        };
+        const auto outcome = std::make_shared<ExecutionOutcome>();
+        const auto payload = std::string(data);
+        // 执行线程持有 Impl 共享所有权：被放弃后 Impl 与执行器存活至执行真正结束
+        std::thread worker([self = shared_from_this(), payload, outcome]() {
+            try {
+                outcome->result = self->executor->Execute(payload);
+            } catch (...) {
+                outcome->exception = std::current_exception();
+            }
+            std::lock_guard<std::mutex> lock(self->mutex);
+            outcome->done = true;
+            if (outcome->abandoned) {
+                --self->abandonedCount;
+            } else {
+                --self->activeCount;
+            }
+            self->condition.notify_all();
+        });
+
+        bool timedOut = false;
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            const bool finished =
+                condition.wait_for(lock, options.executionTimeout, [&outcome]() { return outcome->done; });
+            if (!finished) {
+                outcome->abandoned = true;
+                ++abandonedCount;
+                --activeCount;
+                timedOut = true;
+            }
+        }
+        if (timedOut) {
+            worker.detach();
+            WARNLOG("执行超时，放弃执行线程（插件可能挂死）: instance=%s timeout_ms=%d", options.instanceId.c_str(),
+                    static_cast<int>(options.executionTimeout.count()));
+            return {PluginCalculateStatus::kFailed,
+                    {},
+                    "执行超时（框架看门狗 " + std::to_string(options.executionTimeout.count()) + "ms）"};
+        }
+        worker.join();
+
+        if (outcome->exception != nullptr) {
+            try {
+                std::rethrow_exception(outcome->exception);
+            } catch (const std::exception& error) {
+                return {PluginCalculateStatus::kFailed, {}, "执行器异常: " + std::string(error.what())};
+            } catch (...) {
+                return {PluginCalculateStatus::kFailed, {}, "执行器发生未知异常"};
+            }
+        }
+        return MapResult(std::move(outcome->result));
+    }
+
+    PluginCalculateResult MapResult(PluginExecuteResult result) const
+    {
         if (!result.success) {
             return {PluginCalculateStatus::kFailed, {}, result.errorMessage.empty() ? "执行失败" : result.errorMessage};
         }
@@ -95,8 +161,12 @@ struct PluginRuntime::Impl
         }
         stopping = true;
         condition.notify_all();
-        condition.wait(lock, [this]() { return activeCount == 0 && waitingCount == 0; });
+        condition.wait(lock, [this]() { return waitingCount == 0 && activeCount == 0; });
         stopped = true;
+        if (abandonedCount > 0) {
+            // 被放弃的执行线程持有 Impl 共享所有权，完成后自行回收，进程可安全退出
+            WARNLOG("Runtime 停止时仍有 %zu 个被超时放弃的执行线程未返回", abandonedCount);
+        }
     }
 
     std::unique_ptr<PluginExecutor> executor;
@@ -105,12 +175,14 @@ struct PluginRuntime::Impl
     std::condition_variable condition;
     std::size_t activeCount = 0;
     std::size_t waitingCount = 0;
+    // 已被看门狗放弃、仍在执行的线程数：不参与 Stop 等待，避免挂死插件阻塞停机
+    std::size_t abandonedCount = 0;
     bool stopping = false;
     bool stopped = false;
 };
 
 PluginRuntime::PluginRuntime(std::unique_ptr<PluginExecutor> executor, PluginRuntimeOptions options)
-    : m_impl(std::make_unique<Impl>(std::move(executor), std::move(options)))
+    : m_impl(std::make_shared<Impl>(std::move(executor), std::move(options)))
 {
 }
 

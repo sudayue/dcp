@@ -6,6 +6,7 @@
 #ifndef DCP_PLUGINS_CORE_PLUGIN_RUNTIME_H
 #define DCP_PLUGINS_CORE_PLUGIN_RUNTIME_H
 
+#include <chrono>
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -22,6 +23,9 @@ struct PluginRuntimeOptions
     std::size_t maxQueued = 64;
     std::size_t maxPayloadBytes = 16 * 1024 * 1024;
     std::size_t maxResultBytes = 64 * 1024 * 1024;
+    /// 框架侧执行看门狗：超时快速返回失败并放弃执行线程，避免挂死插件永久占满并发槽；
+    /// 0 表示禁用看门狗（同步直接执行）
+    std::chrono::milliseconds executionTimeout{120000};
 };
 
 /** @brief 统一封装同步准入、执行、结果校验与停止等待 */
@@ -41,7 +45,7 @@ public:
 
 private:
     struct Impl;
-    std::unique_ptr<Impl> m_impl;
+    std::shared_ptr<Impl> m_impl;
 };
 
 }  // namespace dcp::plugin

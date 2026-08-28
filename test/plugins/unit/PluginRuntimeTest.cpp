@@ -83,7 +83,8 @@ private:
     bool m_entered = false;
 };
 
-PluginRuntimeOptions MakeOptions(std::size_t maxRunning = 1, std::size_t maxQueued = 1)
+PluginRuntimeOptions MakeOptions(std::size_t maxRunning = 1, std::size_t maxQueued = 1,
+                                 std::chrono::milliseconds executionTimeout = std::chrono::milliseconds(120000))
 {
     PluginRuntimeOptions options;
     options.instanceId = "plugin-instance";
@@ -91,6 +92,7 @@ PluginRuntimeOptions MakeOptions(std::size_t maxRunning = 1, std::size_t maxQueu
     options.maxQueued = maxQueued;
     options.maxPayloadBytes = 64;
     options.maxResultBytes = 128;
+    options.executionTimeout = executionTimeout;
     return options;
 }
 
@@ -98,7 +100,7 @@ TEST(PluginRuntimeTest, ExecutesValidJsonObject)
 {
     auto executor = std::make_unique<FakeExecutor>();
     auto* observer = executor.get();
-    PluginRuntime runtime(std::move(executor), MakeOptions());
+    PluginRuntime runtime(std::move(executor), MakeOptions(1, 1, std::chrono::milliseconds::zero()));
 
     const auto result = runtime.Calculate(R"({"input":1})");
     EXPECT_EQ(PluginCalculateStatus::kSuccess, result.status);
@@ -167,6 +169,31 @@ TEST(PluginRuntimeTest, StopWaitsForActiveExecutionAndRejectsNewWork)
     caller.join();
     stopper.join();
     EXPECT_TRUE(stopped.load(std::memory_order_acquire));
+}
+
+TEST(PluginRuntimeTest, ExecutionTimeoutFailsFastAndReleasesSlot)
+{
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    PluginRuntime runtime(std::move(executor), MakeOptions(1, 0, std::chrono::milliseconds(100)));
+
+    // 首个请求进入执行器后被阻塞，看门狗 100ms 内快速返回失败并放弃执行线程
+    PluginCalculateResult first;
+    std::thread caller([&]() { first = runtime.Calculate("{}"); });
+    ASSERT_TRUE(observer->WaitEntered());
+    caller.join();
+    EXPECT_EQ(PluginCalculateStatus::kFailed, first.status);
+    EXPECT_NE(first.message.find("执行超时"), std::string::npos);
+
+    // 被放弃的执行线程仍挂在执行器内，但槽位已让出：新请求应能再次进入执行
+    const auto second = runtime.Calculate("{}");
+    EXPECT_EQ(PluginCalculateStatus::kFailed, second.status);
+    EXPECT_EQ(2, observer->m_calls.load());
+
+    observer->Release();
+    // Stop 不被被放弃的挂死执行阻塞
+    runtime.Stop();
 }
 
 }  // namespace
