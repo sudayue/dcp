@@ -9,11 +9,14 @@
 #include <thread>
 #include <vector>
 
+#include <brpc/closure_guard.h>
+#include <brpc/server.h>
 #include <gtest/gtest.h>
 
 #include "Plugin/PluginClient.h"
 #include "Plugin/PluginDirectory.h"
 #include "Plugin/PluginService.h"
+#include "plugin_runtime_v2.pb.h"
 
 namespace dcp {
 namespace {
@@ -26,6 +29,45 @@ worker::RegisterPluginCommand MakeCommand(const std::string& instanceId, const s
     command.rpcEndpoint = endpoint;
     return command;
 }
+
+/// Calculate 人为延迟的假插件运行时，用于验证超时路径不摘除实例
+class DelayedRuntime final : public dcp::plugin::v2::PluginRuntimeV2Service
+{
+public:
+    void Probe(google::protobuf::RpcController*, const dcp::plugin::v2::ProbeRequest*,
+               dcp::plugin::v2::ProbeResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        response->mutable_plugin()->set_type(dcp::common::v2::Plugin::HOST);
+        response->set_instance_id("delayed-instance");
+    }
+
+    void Calculate(google::protobuf::RpcController*, const dcp::plugin::v2::PluginCalculateRequest* request,
+                   dcp::plugin::v2::PluginCalculateResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        response->set_success(true);
+        response->set_data(request->data());
+    }
+
+    bool Start()
+    {
+        return m_server.AddService(this, brpc::SERVER_DOESNT_OWN_SERVICE) == 0 &&
+               m_server.Start("127.0.0.1:0", nullptr) == 0;
+    }
+
+    void Stop()
+    {
+        m_server.Stop(0);
+        m_server.Join();
+    }
+
+    std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
+
+private:
+    brpc::Server m_server;
+};
 
 TEST(PluginServiceTest, LifecycleIsIdempotent)
 {
@@ -86,6 +128,25 @@ TEST(PluginServiceTest, StaleTouchAndRemovalCannotAffectReplacement)
         service.Remove({"127.0.0.1:9001", "instance-old"}, worker::PluginRemovalReason::kCalculateTransportFailed)
             .has_value());
     EXPECT_TRUE(service.Select("host/1001").has_value());
+}
+
+TEST(PluginServiceTest, CalculateTimeoutKeepsInstanceSelectable)
+{
+    PluginDirectory directory;
+    PluginClientOptions clientOptions;
+    clientOptions.rpcTimeoutMs = 50;
+    PluginClient client(clientOptions);
+    PluginService service({}, directory, client);
+    DelayedRuntime runtime;
+    ASSERT_TRUE(runtime.Start());
+    ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-a", runtime.Endpoint())).IsSuccess());
+
+    const auto result = service.Calculate({"instance-a", runtime.Endpoint()}, "{}");
+    EXPECT_EQ(PluginRpcStatus::kTimeout, result.status);
+    // 超时不应摘除实例：慢负载场景下实例保持可选，故障收敛交给心跳过期
+    EXPECT_TRUE(service.Select("host/1001").has_value());
+    EXPECT_EQ(1U, service.PluginCount());
+    runtime.Stop();
 }
 
 TEST(PluginServiceTest, HeartbeatExpiryLoopRemovesAndNotifies)

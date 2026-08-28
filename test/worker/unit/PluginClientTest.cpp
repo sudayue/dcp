@@ -4,7 +4,9 @@
  */
 
 #include <atomic>
+#include <chrono>
 #include <string>
+#include <thread>
 
 #include <brpc/closure_guard.h>
 #include <brpc/server.h>
@@ -35,6 +37,9 @@ public:
     {
         brpc::ClosureGuard doneGuard(done);
         m_calculateCalls.fetch_add(1, std::memory_order_relaxed);
+        if (m_calculateDelayMs > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(m_calculateDelayMs));
+        }
         response->set_success(m_success);
         response->set_data(request->data());
         response->set_message(m_message);
@@ -62,6 +67,7 @@ public:
     std::string m_instanceId = "plugin-instance";
     bool m_success = true;
     bool m_dropResponse = false;
+    int m_calculateDelayMs = 0;
     std::string m_message = "ok";
     std::atomic<int> m_calculateCalls{0};
 
@@ -120,6 +126,17 @@ TEST_F(PluginClientTest, CalculateTransportFailureIsNotRetried)
     const auto result = client.Calculate({"plugin-instance", m_runtime.Endpoint()}, "{}");
     EXPECT_EQ(PluginRpcStatus::kTransportFailure, result.status);
     EXPECT_EQ(1, m_runtime.m_calculateCalls.load(std::memory_order_relaxed));
+}
+
+TEST_F(PluginClientTest, SlowCalculateMapsToTimeoutNotTransportFailure)
+{
+    m_runtime.m_calculateDelayMs = 300;
+    PluginClientOptions options;
+    options.rpcTimeoutMs = 50;
+    PluginClient client(options);
+    const auto result = client.Calculate({"plugin-instance", m_runtime.Endpoint()}, "{}");
+    EXPECT_EQ(PluginRpcStatus::kTimeout, result.status);
+    EXPECT_FALSE(result.errorMessage.empty());
 }
 
 TEST(PluginClientStandaloneTest, UnreachableEndpointReturnsTransportFailure)

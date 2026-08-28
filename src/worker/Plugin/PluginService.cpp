@@ -107,6 +107,11 @@ PluginCalculationResult PluginService::Calculate(const worker::PluginTarget& tar
             HandleRemoval(*removed);
             NotifyPluginsChanged();
         }
+    } else if (result.status == PluginRpcStatus::kTimeout) {
+        // 超时不摘除实例（与 Master 侧 M-1 合同对齐）：慢负载不应导致健康实例被逐出，
+        // 持续故障最终由心跳过期清扫收敛
+        WARNLOG("Plugin Calculate 超时: endpoint=%s instanceId=%s", target.rpcEndpoint.c_str(),
+                target.instanceId.c_str());
     }
     return result;
 }

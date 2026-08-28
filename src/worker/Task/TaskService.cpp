@@ -81,6 +81,10 @@ struct TaskService::Impl
         if (result.status == PluginRpcStatus::kTransportFailure) {
             return {{ResultCode::kUnavailable, result.errorMessage}, {}};
         }
+        if (result.status == PluginRpcStatus::kTimeout) {
+            // 超时实例未被摘除，对北向同样返回可重试的不可用语义
+            return {{ResultCode::kUnavailable, result.errorMessage}, {}};
+        }
         return {{ResultCode::kInternalError, result.errorMessage}, {}};
     }
 

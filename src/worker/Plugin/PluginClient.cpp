@@ -10,6 +10,7 @@
 
 #include <brpc/channel.h>
 #include <brpc/controller.h>
+#include <brpc/errno.pb.h>
 
 #include "Log/Log.h"
 #include "plugin_runtime_v2.pb.h"
@@ -93,6 +94,13 @@ PluginCalculationResult PluginClient::Calculate(const worker::PluginTarget& targ
     controller.set_max_retry(0);
     channel->stub->Calculate(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
+        // 超时与连接级失败分流：超时可能是插件慢负载而非实例死亡，摘除决策交给调用方
+        if (controller.ErrorCode() == static_cast<int>(brpc::ERPCTIMEDOUT)) {
+            return {PluginRpcStatus::kTimeout,
+                    {},
+                    "Plugin Calculate 超时（" + std::to_string(m_options.rpcTimeoutMs) +
+                        "ms）: endpoint=" + target.rpcEndpoint};
+        }
         return {PluginRpcStatus::kTransportFailure, {}, controller.ErrorText()};
     }
     if (!response.success()) {

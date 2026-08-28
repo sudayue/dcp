@@ -38,6 +38,8 @@ enum class PluginRpcStatus
 {
     kSucceeded,
     kTransportFailure,
+    // RPC 超时（brpc ERPCTIMEDOUT）：可能是慢负载而非实例死亡，不应触发摘除
+    kTimeout,
     kRejected,
 };
 
