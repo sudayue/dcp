@@ -20,6 +20,9 @@ namespace {
 constexpr const char* kSchemaSql = R"(
 PRAGMA user_version = 3;
 PRAGMA foreign_keys = ON;
+-- WAL 模式：本进程单写 + dcpctl 等外部工具只读，读写不再互斥，
+-- 避免外部慢查询阻塞写入触发 BUSY 永久降级
+PRAGMA journal_mode = WAL;
 
 CREATE TABLE IF NOT EXISTS runtime_meta (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -59,6 +62,13 @@ struct StatementDeleter
         }
     }
 };
+
+/// BUSY/LOCKED 属于瞬态锁争用：回滚后允许下次投影重试，不永久降级投影模块
+bool IsBusyCode(int resultCode)
+{
+    const int primary = resultCode & 0xFF;
+    return primary == SQLITE_BUSY || primary == SQLITE_LOCKED;
+}
 
 using Statement = std::unique_ptr<sqlite3_stmt, StatementDeleter>;
 
@@ -143,7 +153,8 @@ bool RuntimeDb::Initialize(int ownerPid)
         CloseLocked();
         return false;
     }
-    sqlite3_busy_timeout(m_db, 100);
+    // WAL 下写-写竞争仅可能来自本进程外；给外部操作留出合理等待窗口
+    sqlite3_busy_timeout(m_db, 5000);
 
     if (!CreateSchemaLocked()) {
         CloseLocked();
@@ -193,11 +204,14 @@ bool RuntimeDb::ProjectWorker(const WorkerRuntimeRow& worker)
     }
 
     Statement workerStatement = Prepare(m_db, kWorkerUpsertSql);
-    if (!workerStatement || !BindWorkerStatement(workerStatement.get(), worker, "OFFLINE") ||
-        sqlite3_step(workerStatement.get()) != SQLITE_DONE) {
+    if (!workerStatement || !BindWorkerStatement(workerStatement.get(), worker, "OFFLINE")) {
         WARNLOG("RuntimeDb 投影 Worker 注册失败：%s", sqlite3_errmsg(m_db));
         RollbackLocked();
         MarkUnavailableLocked();
+        return false;
+    }
+    if (!StepDoneLocked(workerStatement.get(), "投影 Worker 注册")) {
+        RollbackLocked();
         return false;
     }
 
@@ -207,10 +221,14 @@ bool RuntimeDb::ProjectWorker(const WorkerRuntimeRow& worker)
 
     // 新注册视为新会话：旧 Plugin 逻辑投影不再可信，显式删除。
     Statement plugins = Prepare(m_db, "DELETE FROM plugin_runtime WHERE worker_endpoint=?");
-    if (!plugins || !BindText(plugins.get(), 1, worker.endpoint) || sqlite3_step(plugins.get()) != SQLITE_DONE) {
+    if (!plugins || !BindText(plugins.get(), 1, worker.endpoint)) {
         WARNLOG("RuntimeDb 清理旧 Plugin 投影失败：%s", sqlite3_errmsg(m_db));
         RollbackLocked();
         MarkUnavailableLocked();
+        return false;
+    }
+    if (!StepDoneLocked(plugins.get(), "清理旧 Plugin 投影")) {
+        RollbackLocked();
         return false;
     }
 
@@ -228,11 +246,14 @@ bool RuntimeDb::ProjectPlugins(const WorkerRuntimeRow& worker, const std::vector
     }
 
     Statement workerStatement = Prepare(m_db, kWorkerUpsertSql);
-    if (!workerStatement || !BindWorkerStatement(workerStatement.get(), worker, "ONLINE") ||
-        sqlite3_step(workerStatement.get()) != SQLITE_DONE) {
+    if (!workerStatement || !BindWorkerStatement(workerStatement.get(), worker, "ONLINE")) {
         WARNLOG("RuntimeDb 投影 Worker ONLINE 失败：%s", sqlite3_errmsg(m_db));
         RollbackLocked();
         MarkUnavailableLocked();
+        return false;
+    }
+    if (!StepDoneLocked(workerStatement.get(), "投影 Worker ONLINE")) {
+        RollbackLocked();
         return false;
     }
 
@@ -242,10 +263,14 @@ bool RuntimeDb::ProjectPlugins(const WorkerRuntimeRow& worker, const std::vector
     }
 
     Statement removeOld = Prepare(m_db, "DELETE FROM plugin_runtime WHERE worker_endpoint=?");
-    if (!removeOld || !BindText(removeOld.get(), 1, worker.endpoint) || sqlite3_step(removeOld.get()) != SQLITE_DONE) {
+    if (!removeOld || !BindText(removeOld.get(), 1, worker.endpoint)) {
         WARNLOG("RuntimeDb 删除旧 Plugin 逻辑投影失败：%s", sqlite3_errmsg(m_db));
         RollbackLocked();
         MarkUnavailableLocked();
+        return false;
+    }
+    if (!StepDoneLocked(removeOld.get(), "删除旧 Plugin 逻辑投影")) {
+        RollbackLocked();
         return false;
     }
 
@@ -266,10 +291,14 @@ bool RuntimeDb::ProjectPlugins(const WorkerRuntimeRow& worker, const std::vector
             !BindText(pluginStatement.get(), 2, std::string(PluginTypeName(plugin.type))) ||
             !BindText(pluginStatement.get(), 3, plugin.subtype) ||
             sqlite3_bind_int64(pluginStatement.get(), 4, plugin.id) != SQLITE_OK ||
-            !BindText(pluginStatement.get(), 5, plugin.name) || sqlite3_step(pluginStatement.get()) != SQLITE_DONE) {
+            !BindText(pluginStatement.get(), 5, plugin.name)) {
             WARNLOG("RuntimeDb 插入 Plugin 逻辑投影失败：%s", sqlite3_errmsg(m_db));
             RollbackLocked();
             MarkUnavailableLocked();
+            return false;
+        }
+        if (!StepDoneLocked(pluginStatement.get(), "插入 Plugin 逻辑投影")) {
+            RollbackLocked();
             return false;
         }
     }
@@ -288,11 +317,14 @@ bool RuntimeDb::ProjectOffline(const WorkerRuntimeRow& worker)
     }
 
     Statement workerStatement = Prepare(m_db, kWorkerUpsertSql);
-    if (!workerStatement || !BindWorkerStatement(workerStatement.get(), worker, "OFFLINE") ||
-        sqlite3_step(workerStatement.get()) != SQLITE_DONE) {
+    if (!workerStatement || !BindWorkerStatement(workerStatement.get(), worker, "OFFLINE")) {
         WARNLOG("RuntimeDb 投影 Worker 离线失败：%s", sqlite3_errmsg(m_db));
         RollbackLocked();
         MarkUnavailableLocked();
+        return false;
+    }
+    if (!StepDoneLocked(workerStatement.get(), "投影 Worker 离线")) {
+        RollbackLocked();
         return false;
     }
 
@@ -303,10 +335,14 @@ bool RuntimeDb::ProjectOffline(const WorkerRuntimeRow& worker)
     // 离线必须显式删除 Plugin 行，而不是依赖 ON DELETE CASCADE：
     // OFFLINE worker 行需要继续保留给 dcpctl status workers。
     Statement plugins = Prepare(m_db, "DELETE FROM plugin_runtime WHERE worker_endpoint=?");
-    if (!plugins || !BindText(plugins.get(), 1, worker.endpoint) || sqlite3_step(plugins.get()) != SQLITE_DONE) {
+    if (!plugins || !BindText(plugins.get(), 1, worker.endpoint)) {
         WARNLOG("RuntimeDb 删除离线 Worker 的 Plugin 投影失败：%s", sqlite3_errmsg(m_db));
         RollbackLocked();
         MarkUnavailableLocked();
+        return false;
+    }
+    if (!StepDoneLocked(plugins.get(), "删除离线 Worker 的 Plugin 投影")) {
+        RollbackLocked();
         return false;
     }
 
@@ -348,20 +384,45 @@ bool RuntimeDb::ExecuteLocked(const char* sql)
 
 bool RuntimeDb::BeginLocked()
 {
-    if (ExecuteLocked("BEGIN IMMEDIATE")) {
+    char* errorMessage = nullptr;
+    const int result = sqlite3_exec(m_db, "BEGIN IMMEDIATE", nullptr, nullptr, &errorMessage);
+    if (result == SQLITE_OK) {
         return true;
     }
-    MarkUnavailableLocked();
+    WARNLOG("RuntimeDb 开启事务失败：%s", errorMessage != nullptr ? errorMessage : "未知错误");
+    sqlite3_free(errorMessage);
+    if (!IsBusyCode(result)) {
+        MarkUnavailableLocked();
+    }
     return false;
 }
 
 bool RuntimeDb::CommitLocked()
 {
-    if (ExecuteLocked("COMMIT")) {
+    char* errorMessage = nullptr;
+    const int result = sqlite3_exec(m_db, "COMMIT", nullptr, nullptr, &errorMessage);
+    if (result == SQLITE_OK) {
         return true;
     }
+    WARNLOG("RuntimeDb 提交事务失败：%s", errorMessage != nullptr ? errorMessage : "未知错误");
+    sqlite3_free(errorMessage);
     RollbackLocked();
-    MarkUnavailableLocked();
+    if (!IsBusyCode(result)) {
+        MarkUnavailableLocked();
+    }
+    return false;
+}
+
+bool RuntimeDb::StepDoneLocked(sqlite3_stmt* statement, const char* what)
+{
+    const int result = sqlite3_step(statement);
+    if (result == SQLITE_DONE) {
+        return true;
+    }
+    WARNLOG("RuntimeDb %s失败：%s", what, sqlite3_errmsg(m_db));
+    if (!IsBusyCode(result)) {
+        MarkUnavailableLocked();
+    }
     return false;
 }
 

@@ -313,21 +313,26 @@ TEST_F(RuntimeDbTest, ConcurrentProjectionsRemainWholeTransactions)
     EXPECT_EQ(9, reader.Int64("SELECT projection_sequence FROM worker_runtime WHERE worker_endpoint='worker-a'"));
 }
 
-TEST_F(RuntimeDbTest, WriteFailureDisablesProjectionWithoutThrowing)
+TEST_F(RuntimeDbTest, TransientWriteContentionDoesNotPermanentlyDegrade)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_TRUE(db.Initialize(getpid()));
 
+    // 外部连接持写锁超过 busy_timeout：本次投影返回失败，但 BUSY 属瞬态争用
+    // （WAL 下读写互不阻塞，仅外部写方可能造成），不得永久降级投影模块
     sqlite3* blocker = nullptr;
     ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.c_str(), &blocker));
     ASSERT_EQ(SQLITE_OK, sqlite3_exec(blocker, "BEGIN EXCLUSIVE", nullptr, nullptr, nullptr));
 
     EXPECT_FALSE(db.ProjectWorker(MakeWorker("worker-a", 1)));
-    EXPECT_FALSE(db.IsAvailable());
+    EXPECT_TRUE(db.IsAvailable());
 
     sqlite3_exec(blocker, "ROLLBACK", nullptr, nullptr, nullptr);
     sqlite3_close(blocker);
-    EXPECT_FALSE(db.ProjectOffline(MakeWorker("worker-a", 2)));
+
+    // 锁释放后同一实例恢复投影
+    EXPECT_TRUE(db.ProjectWorker(MakeWorker("worker-a", 1)));
+    EXPECT_TRUE(db.ProjectOffline(MakeWorker("worker-a", 2)));
 }
 
 TEST_F(RuntimeDbTest, OpenFailureAndOperationsAfterCloseAreSafe)

@@ -20,6 +20,7 @@
 #include "Plugin/PluginIdentity.h"
 
 struct sqlite3;
+struct sqlite3_stmt;
 
 namespace dcp {
 
@@ -90,6 +91,7 @@ private:
     bool ExecuteLocked(const char* sql);
     bool BeginLocked();
     bool CommitLocked();
+    bool StepDoneLocked(sqlite3_stmt* statement, const char* what);
     void RollbackLocked();
     void MarkUnavailableLocked();
     void CloseLocked();
