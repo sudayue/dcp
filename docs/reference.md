@@ -429,3 +429,10 @@ docs(architecture): 同步 V1.2.1 最终调用链
 `systemd` 的两类插件单元采用 `Restart=on-failure`；`dcpctl start plugin ... --foreground` 通过 exec 保留宿主退出码。
 manual 模式不自动重启：先检查实例日志与失败任务，确认旧进程已退出，再执行 `dcpctl start plugin model|host <实例名>`；
 验证新 instanceId 已注册、Probe 正常后恢复提交任务。失败任务不自动重放。
+
+### 执行协议整套升级与回滚
+
+包含 expected_instance_id 与 INSTANCE_MISMATCH 的两级执行协议必须整套升级。
+先停止接纳并处理在途请求，再同步升级 Master、Worker、ModelHost、PluginHost，验证后恢复服务；
+Standalone 与外部 Host 同步升级，不允许新旧执行协议混部。回滚同样整套执行，不重放失败任务。
+本轮不调整 VERSION，不执行实际部署。

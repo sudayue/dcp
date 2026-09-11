@@ -36,8 +36,6 @@ public:
         return {true, R"({"echo":)" + std::string(data) + "}", {}};
     }
 
-    
-
     void FailNext() { m_failNext = true; }
     int ExecuteCount() const noexcept { return m_executeCount; }
 
@@ -76,6 +74,24 @@ TEST(PluginRuntimeV2AdapterTest, ProbeReturnsLogicalIdentityAndRuntimeToken)
     runtime.Stop();
 }
 
+TEST(PluginRuntimeV2AdapterTest, MissingOrWrongIdentityNeverExecutesAlgorithm)
+{
+    auto executor = std::make_unique<V2FakeExecutor>();
+    auto* observer = executor.get();
+    PluginRuntime runtime(std::move(executor), MakeV2Options());
+    PluginRuntimeV2Adapter adapter(runtime);
+    for (const auto identity : {"", "old-plugin"}) {
+        dcp::plugin::v2::PluginCalculateRequest request;
+        request.set_expected_instance_id(identity);
+        request.set_data("{}");
+        dcp::plugin::v2::PluginCalculateResponse response;
+        adapter.Calculate(nullptr, &request, &response, nullptr);
+        EXPECT_FALSE(response.success());
+        EXPECT_EQ(dcp::plugin::v2::PluginCalculateResponse::INSTANCE_MISMATCH, response.error_code());
+    }
+    EXPECT_EQ(0, observer->ExecuteCount());
+}
+
 TEST(PluginRuntimeV2AdapterTest, CalculateDelegatesToSharedRuntimeExecution)
 {
     auto executor = std::make_unique<V2FakeExecutor>();
@@ -84,6 +100,7 @@ TEST(PluginRuntimeV2AdapterTest, CalculateDelegatesToSharedRuntimeExecution)
     PluginRuntimeV2Adapter adapter(runtime);
 
     dcp::plugin::v2::PluginCalculateRequest request;
+    request.set_expected_instance_id("plugin-instance-v2");
     request.set_data(R"({"frequency":100})");
     dcp::plugin::v2::PluginCalculateResponse response;
     adapter.Calculate(nullptr, &request, &response, nullptr);
@@ -103,6 +120,7 @@ TEST(PluginRuntimeV2AdapterTest, CalculatePreservesSharedFailureMapping)
     PluginRuntimeV2Adapter adapter(runtime);
 
     dcp::plugin::v2::PluginCalculateRequest request;
+    request.set_expected_instance_id("plugin-instance-v2");
     request.set_data(R"({"frequency":100})");
     dcp::plugin::v2::PluginCalculateResponse response;
     adapter.Calculate(nullptr, &request, &response, nullptr);

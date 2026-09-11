@@ -125,7 +125,7 @@ CalculateResult JobService::Run(const std::string& routeKey, const std::string& 
 
     const WorkerDispatchTarget target = std::get<WorkerReservation>(reservationResult).Target();
     CalculateResult result = CallCalculateNoThrow(target, CalculateCommand{routeKey, payloadJson});
-    if (result.status == WorkerCallStatus::kTransportFailure) {
+    if (result.status == WorkerCallStatus::kTransportFailure || result.status == WorkerCallStatus::kInstanceMismatch) {
         m_workerService.InvalidateSession(target);
     } else if (result.status == WorkerCallStatus::kTimeout) {
         WARNLOG("Worker 计算超时但保留会话: route_key=%s endpoint=%s", routeKey.c_str(), target.endpoint.c_str());

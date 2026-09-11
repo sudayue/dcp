@@ -251,9 +251,15 @@ TEST_F(WorkerAppLifecycleTest, FullComputeCapacityKeepsControlPlaneAliveBeyondPl
         EXPECT_TRUE(response.success());
     };
     registerPlugin();
+    brpc::Controller identityController;
+    dcp::worker::v2::WorkerProbeRequest identityRequest;
+    dcp::worker::v2::WorkerProbeResponse identityResponse;
+    execution.WorkerProbe(&identityController, &identityRequest, &identityResponse, nullptr);
+    ASSERT_FALSE(identityController.Failed());
     auto calculate = [&] {
         brpc::Controller controller;
         dcp::worker::v2::WorkerCalculateRequest request;
+        request.set_expected_instance_id(identityResponse.instance_id());
         request.set_route_key("model/7");
         request.set_data("{}");
         dcp::worker::v2::WorkerCalculateResponse response;

@@ -123,6 +123,23 @@ TEST_F(JobServiceTest, AcceptedTransportFailureBecomesQueryableFailedWithoutRetr
     EXPECT_EQ(1, calls.load(std::memory_order_relaxed));
 }
 
+TEST_F(JobServiceTest, OldInstanceMismatchCannotEvictReplacementWorker)
+{
+    JobRegistry registry;
+    WorkerService workers({}, m_runtimeDb);
+    RegisterRoute(workers, "worker-a", "old-instance");
+    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget& target, const CalculateCommand&) {
+                           EXPECT_EQ("old-instance", target.workerInstanceId);
+                           RegisterRoute(workers, "worker-a", "new-instance");
+                           return CalculateResult{WorkerCallStatus::kInstanceMismatch, {}, "实例失配"};
+                       }));
+    ASSERT_TRUE(service.Start());
+    EXPECT_EQ(WorkerCallStatus::kInstanceMismatch, service.Run("model/7", "{}").status);
+    auto reservation = workers.ReserveWorker("model/7");
+    ASSERT_TRUE(std::holds_alternative<WorkerReservation>(reservation));
+    EXPECT_EQ("new-instance", std::get<WorkerReservation>(reservation).Target().workerInstanceId);
+}
+
 TEST_F(JobServiceTest, NonConnectionFailuresPreserveWorkerSession)
 {
     JobRegistry registry;

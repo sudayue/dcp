@@ -54,6 +54,13 @@ void PluginRuntimeV2Adapter::Calculate(google::protobuf::RpcController* controll
     (void)controller;
     brpc::ClosureGuard doneGuard(done);
 
+    if (request == nullptr || request->expected_instance_id().empty() ||
+        request->expected_instance_id() != m_runtime.InstanceId()) {
+        response->set_success(false);
+        response->set_error_code(dcp::plugin::v2::PluginCalculateResponse::INSTANCE_MISMATCH);
+        response->set_message("Plugin 执行实例失配");
+        return;
+    }
     PluginCalculateResult result = m_runtime.Calculate(request->data());
     response->set_success(result.status == PluginCalculateStatus::kSuccess);
     response->set_data(std::move(result.data));

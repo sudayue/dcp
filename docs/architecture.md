@@ -158,3 +158,11 @@ plugins host executables -> plugins core
 | `src/plugins` | `dcp_plugin_runtime`、`dcp_model_host`、`dcp_plugin_host` |
 
 具体配置、HTTP、测试和部署命令见 [reference.md](reference.md)。
+
+### 执行实例隔离合同
+
+Master 固定 `WorkerDispatchTarget` 后，WorkerCalculateRequest 必须携带该目标的 `expected_instance_id`（字段 3）；
+Worker 固定 PluginTarget 后，PluginCalculateRequest 必须携带该目标的 `expected_instance_id`（字段 2）。
+两级适配器在业务门禁前拒绝空身份或失配身份，并返回响应字段 4 `error_code=INSTANCE_MISMATCH`，不调用算法。
+客户端不重新查询目录替换目标，不自动改投或重放；缓存以 endpoint 和实例身份区分，调用失败只清理本次条目。
+Plugin 失配仅按原 PluginTarget 清理目录；Worker 失配仅按原 WorkerDispatchTarget 清理 Worker 会话。

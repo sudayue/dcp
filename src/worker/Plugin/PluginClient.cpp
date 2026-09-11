@@ -83,12 +83,13 @@ PluginProbeResult PluginClient::Probe(const std::string& endpoint)
 
 PluginCalculationResult PluginClient::Calculate(const worker::PluginTarget& target, std::string_view payloadJson)
 {
-    const auto channel = GetOrCreateChannel(target.rpcEndpoint);
+    const auto channel = GetOrCreateChannel(target);
     if (!channel) {
         return {PluginRpcStatus::kTransportFailure, {}, "无法连接到插件端点: " + target.rpcEndpoint};
     }
     dcp::plugin::v2::PluginCalculateRequest request;
     request.set_data(std::string(payloadJson));
+    request.set_expected_instance_id(target.instanceId);
     dcp::plugin::v2::PluginCalculateResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(m_options.rpcTimeoutMs);
@@ -118,7 +119,12 @@ PluginCalculationResult PluginClient::Calculate(const worker::PluginTarget& targ
             default:
                 return {PluginRpcStatus::kRejected, {}, "RPC 请求失败：" + controller.ErrorText()};
         }
+        RemoveChannel(target, channel);
         return {PluginRpcStatus::kTransportFailure, {}, controller.ErrorText()};
+    }
+    if (response.error_code() == dcp::plugin::v2::PluginCalculateResponse::INSTANCE_MISMATCH) {
+        RemoveChannel(target, channel);
+        return {PluginRpcStatus::kInstanceMismatch, {}, "Plugin 执行实例失配"};
     }
     if (!response.success()) {
         return {PluginRpcStatus::kRejected, {}, response.message()};
@@ -126,10 +132,19 @@ PluginCalculationResult PluginClient::Calculate(const worker::PluginTarget& targ
     return {PluginRpcStatus::kSucceeded, response.data(), {}};
 }
 
-bool PluginClient::RemoveChannel(std::string_view endpoint)
+bool PluginClient::RemoveChannel(const worker::PluginTarget& target)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    return m_channels.erase(std::string(endpoint)) != 0;
+    return m_channels.erase({target.rpcEndpoint, target.instanceId}) != 0;
+}
+
+void PluginClient::RemoveChannel(const worker::PluginTarget& target, const std::shared_ptr<ChannelEntry>& entry)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto existing = m_channels.find({target.rpcEndpoint, target.instanceId});
+    if (existing != m_channels.end() && existing->second == entry) {
+        m_channels.erase(existing);
+    }
 }
 
 void PluginClient::ClearChannels()
@@ -138,11 +153,12 @@ void PluginClient::ClearChannels()
     m_channels.clear();
 }
 
-std::shared_ptr<PluginClient::ChannelEntry> PluginClient::GetOrCreateChannel(const std::string& endpoint)
+std::shared_ptr<PluginClient::ChannelEntry> PluginClient::GetOrCreateChannel(const worker::PluginTarget& target)
 {
+    const auto key = std::make_pair(target.rpcEndpoint, target.instanceId);
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
-        const auto existing = m_channels.find(endpoint);
+        const auto existing = m_channels.find(key);
         if (existing != m_channels.end()) {
             return existing->second;
         }
@@ -153,13 +169,13 @@ std::shared_ptr<PluginClient::ChannelEntry> PluginClient::GetOrCreateChannel(con
     options.connect_timeout_ms = m_options.connectTimeoutMs;
     options.timeout_ms = m_options.rpcTimeoutMs;
     options.max_retry = 0;
-    if (entry->channel.Init(endpoint.c_str(), &options) != 0) {
-        ERRLOG("PluginClient 无法初始化 Channel: endpoint=%s", endpoint.c_str());
+    if (entry->channel.Init(target.rpcEndpoint.c_str(), &options) != 0) {
+        ERRLOG("PluginClient 无法初始化 Channel: endpoint=%s", target.rpcEndpoint.c_str());
         return nullptr;
     }
     entry->stub = std::make_unique<dcp::plugin::v2::PluginRuntimeV2Service_Stub>(&entry->channel);
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    return m_channels.emplace(endpoint, entry).first->second;
+    return m_channels.emplace(key, entry).first->second;
 }
 
 }  // namespace dcp

@@ -38,7 +38,14 @@ void WorkerExecutionV2Rpc::Calculate(google::protobuf::RpcController* controller
 {
     brpc::ClosureGuard doneGuard(done);
     (void)controller;
-    if (m_taskService == nullptr || request == nullptr) {
+    if (request == nullptr || request->expected_instance_id().empty() ||
+        request->expected_instance_id() != m_workerInstanceId) {
+        response->set_success(false);
+        response->set_error_code(dcp::worker::v2::WorkerCalculateResponse::INSTANCE_MISMATCH);
+        response->set_message("Worker 执行实例失配");
+        return;
+    }
+    if (m_taskService == nullptr) {
         response->set_success(false);
         response->set_message("TaskService 未初始化");
         return;

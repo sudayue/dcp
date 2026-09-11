@@ -44,9 +44,26 @@ TEST_F(WorkerExecutionV2RpcTest, ProbeReturnsWorkerIdentityAndCapacityBeforeRead
     EXPECT_EQ(response.capacity(), 4U);
 }
 
+TEST_F(WorkerExecutionV2RpcTest, MissingOrWrongIdentityIsRejectedBeforeTaskService)
+{
+    ASSERT_TRUE(m_taskService.Start());
+    m_rpc.SetReady(true);
+    for (const auto identity : {"", "old-worker"}) {
+        dcp::worker::v2::WorkerCalculateRequest request;
+        request.set_expected_instance_id(identity);
+        request.set_data("无效 JSON，身份检查必须先执行");
+        dcp::worker::v2::WorkerCalculateResponse response;
+        m_rpc.Calculate(nullptr, &request, &response, nullptr);
+        EXPECT_FALSE(response.success());
+        EXPECT_EQ(dcp::worker::v2::WorkerCalculateResponse::INSTANCE_MISMATCH, response.error_code());
+        EXPECT_EQ(0U, m_taskService.ActiveTaskCount());
+    }
+}
+
 TEST_F(WorkerExecutionV2RpcTest, CalculateRejectsRequestsBeforeReady)
 {
     dcp::worker::v2::WorkerCalculateRequest request;
+    request.set_expected_instance_id("worker-instance-a");
     request.set_route_key("model/7");
     request.set_data("{}");
     dcp::worker::v2::WorkerCalculateResponse response;
@@ -62,6 +79,7 @@ TEST_F(WorkerExecutionV2RpcTest, CalculateMapsTaskServiceFailureWithoutNewBusine
     ASSERT_TRUE(m_taskService.Start());
     m_rpc.SetReady(true);
     dcp::worker::v2::WorkerCalculateRequest request;
+    request.set_expected_instance_id("worker-instance-a");
     request.set_route_key("model/7");
     request.set_data("{}");
     dcp::worker::v2::WorkerCalculateResponse response;

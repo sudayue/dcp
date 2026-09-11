@@ -99,11 +99,12 @@ bool PluginService::Touch(const worker::RuntimeToken& token)
 PluginCalculationResult PluginService::Calculate(const worker::PluginTarget& target, std::string_view payloadJson)
 {
     PluginCalculationResult result = m_client.Calculate(target, payloadJson);
-    if (result.status == PluginRpcStatus::kTransportFailure) {
+    if (result.status == PluginRpcStatus::kTransportFailure || result.status == PluginRpcStatus::kInstanceMismatch) {
         const auto removed = m_directory.Remove({target.rpcEndpoint, target.instanceId},
-                                                worker::PluginRemovalReason::kCalculateTransportFailed);
+                                                result.status == PluginRpcStatus::kInstanceMismatch
+                                                    ? worker::PluginRemovalReason::kCalculateInstanceMismatch
+                                                    : worker::PluginRemovalReason::kCalculateTransportFailed);
         if (removed.has_value()) {
-            m_client.RemoveChannel(removed->instance.rpcEndpoint);
             HandleRemoval(*removed);
             NotifyPluginsChanged();
         }
@@ -136,7 +137,7 @@ std::optional<worker::PluginRemoved> PluginService::Remove(const worker::Runtime
 {
     const auto removed = m_directory.Remove(expected, reason);
     if (removed.has_value()) {
-        m_client.RemoveChannel(removed->instance.rpcEndpoint);
+        m_client.RemoveChannel({removed->instance.instanceId, removed->instance.rpcEndpoint});
         HandleRemoval(*removed);
         NotifyPluginsChanged();
     }

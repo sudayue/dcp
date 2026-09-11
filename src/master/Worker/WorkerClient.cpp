@@ -62,6 +62,7 @@ CalculateResult WorkerClient::Calculate(const WorkerDispatchTarget& target, cons
 
     dcp::worker::v2::WorkerExecutionV2Service_Stub stub(&entry->channel);
     dcp::worker::v2::WorkerCalculateRequest request;
+    request.set_expected_instance_id(target.workerInstanceId);
     request.set_route_key(command.routeKey);
     request.set_data(command.payloadJson);
     dcp::worker::v2::WorkerCalculateResponse response;
@@ -73,7 +74,8 @@ CalculateResult WorkerClient::Calculate(const WorkerDispatchTarget& target, cons
         // 超时与连接级失败分流：brpc 的 RPC 超时是内部码 ERPCTIMEDOUT（非 errno ETIMEDOUT），
         // 超时可能是慢负载而非实例死亡，逐出决策交给调用方
         if (controller.ErrorCode() == static_cast<int>(brpc::ERPCTIMEDOUT)) {
-            std::string errMsg = "RPC 超时（" + std::to_string(m_options.timeoutMs) + "ms）: endpoint=" + target.endpoint;
+            std::string errMsg =
+                "RPC 超时（" + std::to_string(m_options.timeoutMs) + "ms）: endpoint=" + target.endpoint;
             return {WorkerCallStatus::kTimeout, {}, errMsg};
         }
         switch (controller.ErrorCode()) {
@@ -94,6 +96,10 @@ CalculateResult WorkerClient::Calculate(const WorkerDispatchTarget& target, cons
         }
         RemoveChannel(target, entry);
         return {WorkerCallStatus::kTransportFailure, {}, "Worker v2 Calculate RPC 失败：" + controller.ErrorText()};
+    }
+    if (response.error_code() == dcp::worker::v2::WorkerCalculateResponse::INSTANCE_MISMATCH) {
+        RemoveChannel(target, entry);
+        return {WorkerCallStatus::kInstanceMismatch, {}, "Worker 执行实例失配"};
     }
     // C09.1-05：Controller OK + success=false = 计算失败；message 仅作诊断
     if (!response.success()) {

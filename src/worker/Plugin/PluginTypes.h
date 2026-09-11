@@ -50,6 +50,7 @@ enum class PluginRemovalReason
 {
     kHeartbeatTimeout,
     kCalculateTransportFailed,
+    kCalculateInstanceMismatch,
     kRuntimeReplaced,
     kWorkerStopping,
 };

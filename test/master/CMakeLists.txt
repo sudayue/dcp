@@ -109,3 +109,10 @@ dcp_add_gtest(dcp_master_worker_types_test
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_TEST_LIBS}
 )
+
+# 正式客户端和适配器的跨模块实例隔离合同。
+dcp_add_gtest(dcp_master_execution_instance_test
+    SOURCES integration/ExecutionInstanceTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp_plugin_runtime dcp::brpc
+)

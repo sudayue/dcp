@@ -3,7 +3,7 @@
 - 编制日期：2026-09-11
 - 依据：[架构与代码审查报告](reviews/2026-09-11-architecture-code-review.md)
 - 审查基准：`c4f9fae9eed6bfa111a779e719319139d9732bf2`
-- 状态：整改实施中，Phase 1～3 已验收
+- 状态：整改实施中，Phase 1～4 已验收
 - 范围：本轮 A1～A3、B1～B5 共 8 项问题
 
 ## 1. 目标与边界
@@ -23,7 +23,7 @@
 | Phase 1 | B1 / P1 | 修复 WorkerClient 通道生命周期与精确淘汰 | 无 | 已验收 |
 | Phase 2 | A1 / P1 | 隔离业务接纳与控制面，修正限流分类 | Phase 1 完成后验收完整失败链 | 已验收 |
 | Phase 3 | B2 / P1、B4 / P2 | 统一插件故障隔离、队列唤醒与停机语义 | 无代码依赖；建议按表顺序执行 | 已验收 |
-| Phase 4 | B3 / P1 | 两级执行 RPC 校验预期实例 | 复用 Phase 1 精确淘汰机制 | 待实施 |
+| Phase 4 | B3 / P1 | 两级执行 RPC 校验预期实例 | 复用 Phase 1 精确淘汰机制 | 已验收 |
 | Phase 5 | A2 / P2、B5 / P2 | 恢复变化驱动上报，保护投影唯一所有权 | 无代码依赖，两项独立提交 | 待实施 |
 | Phase 6 | A3 / P3 | 补齐架构检查与 CI，完成发布验收 | 前述阶段完成 | 待实施 |
 
@@ -266,8 +266,8 @@ git diff --check
 |---|---|---|---|
 | Phase 1 | `950b7dd` | Debug 55/55；ASan 客户端 9/9；格式与差异检查通过 | 2026-09-11 |
 | Phase 2 | `8946db1` | Debug 55/55；满载与错误注入通过 | 2026-09-11 |
-| Phase 3 | `fix(plugins): 统一故障隔离与有界宿主停机`（本记录同提交） | Debug 55/55；Runtime ASan；两类宿主退出重启通过 | 2026-09-11 |
-| Phase 4 | 待填写 | 待执行 | — |
+| Phase 3 | `94ef97e` | Debug 55/55；Runtime ASan；两类宿主退出重启通过 | 2026-09-11 |
+| Phase 4 | `fix(protocol): 校验两级执行实例并条件失效`（本记录同提交） | Debug 56/56；两级真实端口复用通过 | 2026-09-11 |
 | Phase 5-A2 | 待填写 | 待执行 | — |
 | Phase 5-B5 | 待填写 | 待执行 | — |
 | Phase 6 | 待填写 | 待执行 | — |
@@ -329,3 +329,18 @@ ASan 插桩覆盖本项目客户端与测试；Conan brpc 依赖未重新插桩�
 - 日志：`/tmp/dcp-phase3-build.log`、`/tmp/dcp-phase3-tests-final.log`、`/tmp/dcp-phase3-asan-tests.log`。
 
 Phase 3 最终验收：`./scripts/build.sh debug` 无新增告警；`./scripts/run_tests.sh` 55/55（96.22 秒）；Runtime ASan 通过。所有修改的 C++ 均经 clang-format，`git diff --check` 通过。
+
+### Phase 4 实际实现与验证
+
+- 两级 expected_instance_id 分别使用字段 3/2，响应 error_code 使用字段 4；默认值保留普通成功/失败合同。
+- 适配器在业务入口前拒绝缺失或错误身份；客户端只发送已固定的目标身份，不重新选路或重放。
+- Plugin 缓存按 endpoint/instanceId 分键，失败按条目身份清理；删除 PluginService 计算失败后的 endpoint 清理路径。
+- 新增跨模块正式客户端/适配器集成目标 `dcp_master_execution_instance_test`，覆盖两级端口复用、相同与不同 PluginKey、
+  旧 Plugin 失配保留新目录、旧 Worker 失配不执行算法以及正确身份成功执行。
+- 端口切换测试以 Probe 确认新实例接管连接后检查执行错误码；不使用 Calculate 重试等待就绪。
+- 缺失/错误身份零执行、协议字段编号、旧 Worker 失配保留新会话均有回归。
+- `./scripts/build.sh debug` 通过，无新增告警；修改的 C++ 均经 clang-format，`git diff --check` 通过。
+- 定向测试与完整测试日志：`/tmp/dcp-phase4-reuse.log`、`/tmp/dcp-phase4-tests.log`。
+- 已在架构及参考文档记录整套升级/回滚，不混部、不调整版本、不部署。
+
+Phase 4 最终全量验收：`./scripts/run_tests.sh` 56/56（97.44 秒），包括分布式、Standalone 和两级真实端口复用。

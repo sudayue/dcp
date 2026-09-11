@@ -22,10 +22,16 @@ message WorkerProbeResponse {
 message WorkerCalculateRequest {
     string route_key = 1;
     string data = 2;
+    string expected_instance_id = 3;
 }
 
 message WorkerCalculateResponse {
     bool success = 1;
     string data = 2;
     string message = 3;
+    enum ErrorCode {
+        UNSPECIFIED = 0;
+        INSTANCE_MISMATCH = 1;
+    }
+    ErrorCode error_code = 4;
 }

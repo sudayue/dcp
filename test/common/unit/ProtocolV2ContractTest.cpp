@@ -62,6 +62,7 @@ TEST(ProtocolV2Contract, ControlPlaneMessagesPreserveRuntimeIdentity)
 TEST(ProtocolV2Contract, CalculateMessagesUseMinimalResultContract)
 {
     dcp::worker::v2::WorkerCalculateRequest workerRequest;
+    workerRequest.set_expected_instance_id("worker-instance");
     workerRequest.set_route_key("model/acoustic/12");
     workerRequest.set_data(R"({"frequency":100})");
 
@@ -75,6 +76,16 @@ TEST(ProtocolV2Contract, CalculateMessagesUseMinimalResultContract)
     EXPECT_TRUE(pluginResponse.success());
     EXPECT_EQ(pluginResponse.data(), R"({"pressure":1.0})");
     EXPECT_EQ(pluginResponse.message(), "计算成功");
+}
+
+TEST(ProtocolV2Contract, ExecutionIdentityFieldsUseFrozenWireNumbers)
+{
+    EXPECT_EQ(3,
+              dcp::worker::v2::WorkerCalculateRequest::descriptor()->FindFieldByName("expected_instance_id")->number());
+    EXPECT_EQ(2,
+              dcp::plugin::v2::PluginCalculateRequest::descriptor()->FindFieldByName("expected_instance_id")->number());
+    EXPECT_EQ(4, dcp::worker::v2::WorkerCalculateResponse::descriptor()->FindFieldByName("error_code")->number());
+    EXPECT_EQ(4, dcp::plugin::v2::PluginCalculateResponse::descriptor()->FindFieldByName("error_code")->number());
 }
 
 TEST(ProtocolV2Contract, ServiceDescriptorsExposeOnlyFrozenMethods)

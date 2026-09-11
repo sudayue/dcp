@@ -10,7 +10,8 @@
 #include <memory>
 #include <string>
 #include <string_view>
-#include <unordered_map>
+#include <map>
+#include <utility>
 
 #include <bthread/mutex.h>
 
@@ -41,6 +42,7 @@ enum class PluginRpcStatus
     // RPC 超时（brpc ERPCTIMEDOUT）：可能是慢负载而非实例死亡，不应触发摘除
     kTimeout,
     kUnavailable,
+    kInstanceMismatch,
     kRejected,
 };
 
@@ -63,16 +65,17 @@ public:
 
     PluginProbeResult Probe(const std::string& endpoint);
     PluginCalculationResult Calculate(const worker::PluginTarget& target, std::string_view payloadJson);
-    bool RemoveChannel(std::string_view endpoint);
+    bool RemoveChannel(const worker::PluginTarget& target);
     void ClearChannels();
 
 private:
     struct ChannelEntry;
-    std::shared_ptr<ChannelEntry> GetOrCreateChannel(const std::string& endpoint);
+    std::shared_ptr<ChannelEntry> GetOrCreateChannel(const worker::PluginTarget& target);
+    void RemoveChannel(const worker::PluginTarget& target, const std::shared_ptr<ChannelEntry>& entry);
 
     PluginClientOptions m_options;
     mutable bthread::Mutex m_mutex;
-    std::unordered_map<std::string, std::shared_ptr<ChannelEntry>> m_channels;
+    std::map<std::pair<std::string, std::string>, std::shared_ptr<ChannelEntry>> m_channels;
 };
 
 }  // namespace dcp

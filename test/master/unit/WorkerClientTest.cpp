@@ -62,6 +62,7 @@ TEST_F(WorkerClientTest, EvictionKeepsBorrowedChannelAliveUntilRpcReturns)
 
     dcp::worker::v2::WorkerExecutionV2Service_Stub stub(&entry->channel);
     dcp::worker::v2::WorkerCalculateRequest request;
+    request.set_expected_instance_id(Target().workerInstanceId);
     request.set_route_key("model/7");
     request.set_data("{}");
     dcp::worker::v2::WorkerCalculateResponse response;
