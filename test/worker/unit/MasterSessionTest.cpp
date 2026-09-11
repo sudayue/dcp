@@ -9,6 +9,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <brpc/closure_guard.h>
 #include <brpc/server.h>
@@ -64,14 +65,22 @@ public:
                        dcp::master::v2::ReportPluginsResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        std::lock_guard<std::mutex> lock(m_mutex);
-        ++m_pluginReportCalls;
-        m_lastPluginCount = request->plugins_size();
-        if (!request->plugins().empty()) {
-            m_lastPluginName = request->plugins(0).name();
+        std::function<void()> callback;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            ++m_pluginReportCalls;
+            m_reportTimes.push_back(std::chrono::steady_clock::now());
+            m_lastPluginCount = request->plugins_size();
+            if (!request->plugins().empty()) {
+                m_lastPluginName = request->plugins(0).name();
+            }
+            response->set_success(!m_rejectReports);
+            response->set_message(m_rejectReports ? "暂不可用" : "ok");
+            callback = std::move(m_onReport);
         }
-        response->set_success(!m_rejectReports);
-        response->set_message(m_rejectReports ? "暂不可用" : "ok");
+        if (callback) {
+            callback();
+        }
     }
 
     bool Start()
@@ -128,6 +137,24 @@ public:
         m_rejectReports = reject;
     }
 
+    int HeartbeatCalls() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_heartbeatCalls;
+    }
+
+    std::vector<std::chrono::steady_clock::time_point> ReportTimes() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_reportTimes;
+    }
+
+    void OnNextReport(std::function<void()> callback)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_onReport = std::move(callback);
+    }
+
     bool m_acceptRegister = true;
 
 private:
@@ -138,6 +165,8 @@ private:
     int m_registerCalls = 0;
     int m_heartbeatCalls = 0;
     int m_pluginReportCalls = 0;
+    std::vector<std::chrono::steady_clock::time_point> m_reportTimes;
+    std::function<void()> m_onReport;
     int m_lastPluginCount = 0;
     std::string m_lastEndpoint;
     std::string m_lastInstanceId;
@@ -202,6 +231,80 @@ TEST_F(MasterSessionTest, PluginChangeTriggersFullReport)
     ASSERT_TRUE(WaitUntil([this]() { return m_master.LastPluginCount() == 1; }));
     EXPECT_EQ("Bellhop 声场模型", m_master.LastPluginName());
     session.Stop();
+}
+
+TEST_F(MasterSessionTest, AddAndRemoveAreReportedWellBeforeLongHeartbeatDeadline)
+{
+    auto options = Options();
+    options.heartbeatInterval = std::chrono::seconds(3);
+    MasterSession session(options);
+    ASSERT_TRUE(session.Start(m_plugins));
+    ASSERT_TRUE(WaitUntil([&] { return m_master.PluginReportCalls() == 1; }));
+    AddPlugin();
+    session.NotifyPluginsChanged();
+    EXPECT_TRUE(WaitUntil([&] { return m_master.LastPluginCount() == 1; }, std::chrono::milliseconds(300)));
+    EXPECT_TRUE(m_directory.Remove({"127.0.0.1:9200", "plugin-instance"}, worker::PluginRemovalReason::kRuntimeReplaced)
+                    .has_value());
+    session.NotifyPluginsChanged();
+    EXPECT_TRUE(WaitUntil([&] { return m_master.LastPluginCount() == 0; }, std::chrono::milliseconds(300)));
+    const auto start = std::chrono::steady_clock::now();
+    session.Stop();
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(200));
+}
+
+TEST_F(MasterSessionTest, ChangeDuringReportIsNotLost)
+{
+    auto options = Options();
+    options.heartbeatInterval = std::chrono::seconds(3);
+    MasterSession session(options);
+    m_master.OnNextReport([&] {
+        AddPlugin();
+        session.NotifyPluginsChanged();
+    });
+    ASSERT_TRUE(session.Start(m_plugins));
+    EXPECT_TRUE(WaitUntil([&] { return m_master.LastPluginCount() == 1; }, std::chrono::milliseconds(300)));
+    EXPECT_EQ(2, m_master.PluginReportCalls());
+}
+
+TEST_F(MasterSessionTest, ContinuousChangesDoNotPostponeHeartbeats)
+{
+    auto options = Options();
+    options.heartbeatInterval = std::chrono::milliseconds(100);
+    MasterSession session(options);
+    ASSERT_TRUE(session.Start(m_plugins));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(350);
+    do {
+        AddPlugin();
+        session.NotifyPluginsChanged();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        m_directory.Remove({"127.0.0.1:9200", "plugin-instance"}, worker::PluginRemovalReason::kRuntimeReplaced);
+        session.NotifyPluginsChanged();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    } while (std::chrono::steady_clock::now() < deadline);
+    EXPECT_GE(m_master.HeartbeatCalls(), 3);
+    EXPECT_GT(m_master.PluginReportCalls(), 3);
+}
+
+TEST_F(MasterSessionTest, DirtyNotificationsCannotInterruptBackoffButStopCan)
+{
+    auto options = Options();
+    options.heartbeatInterval = std::chrono::milliseconds(50);
+    m_master.RejectReports(true);
+    MasterSession session(options);
+    ASSERT_TRUE(session.Start(m_plugins));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+    do {
+        session.NotifyPluginsChanged();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (std::chrono::steady_clock::now() < deadline);
+    const auto times = m_master.ReportTimes();
+    ASSERT_GE(times.size(), 3U);
+    EXPECT_LE(times.size(), 4U);
+    EXPECT_GE(times[1] - times[0], std::chrono::milliseconds(45));
+    EXPECT_GE(times[2] - times[1], std::chrono::milliseconds(95));
+    const auto start = std::chrono::steady_clock::now();
+    session.Stop();
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(100));
 }
 
 TEST_F(MasterSessionTest, LostHeartbeatRegistrationIsRecovered)

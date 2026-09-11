@@ -72,7 +72,7 @@ private:
 
     static void* ReportRoutine(void* argument);
     void RunReportLoop();
-    bool WaitInterruptibly(std::chrono::milliseconds duration);
+    bool WaitForChangeOrHeartbeat(std::chrono::steady_clock::time_point deadline);
     bool WaitForBackoff(std::chrono::milliseconds duration);
     bool RecoverRegistration();
     bool ReportPluginsIfDirty();

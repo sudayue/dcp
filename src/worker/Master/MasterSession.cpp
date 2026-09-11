@@ -192,43 +192,51 @@ void* MasterSession::ReportRoutine(void* argument)
 void MasterSession::RunReportLoop()
 {
     const auto maxBackoff = m_options.heartbeatInterval * kBackoffMultiplier;
-    std::chrono::milliseconds waitDuration{0};
+    auto backoff = m_options.heartbeatInterval;
+    auto heartbeatDeadline = std::chrono::steady_clock::now();
     while (true) {
-        if (waitDuration > std::chrono::milliseconds(0) && WaitForBackoff(waitDuration)) {
-            return;
-        }
         {
             std::lock_guard<bthread::Mutex> lock(m_mutex);
             if (m_phase != SessionPhase::kRunning) {
                 return;
             }
         }
-
-        dcp::master::v2::WorkerHeartbeatRequest heartbeatRequest;
-        heartbeatRequest.set_endpoint(m_options.workerEndpoint);
-        heartbeatRequest.set_instance_id(m_instanceId);
-        dcp::master::v2::WorkerHeartbeatResponse heartbeatResponse;
-        CallHeartbeat(heartbeatRequest, &heartbeatResponse);
-        if (!heartbeatResponse.registered() && !RecoverRegistration()) {
-            waitDuration =
-                std::min(waitDuration.count() > 0 ? waitDuration * 2 : m_options.heartbeatInterval, maxBackoff);
-            continue;
+        bool succeeded = true;
+        if (std::chrono::steady_clock::now() >= heartbeatDeadline) {
+            dcp::master::v2::WorkerHeartbeatRequest heartbeatRequest;
+            heartbeatRequest.set_endpoint(m_options.workerEndpoint);
+            heartbeatRequest.set_instance_id(m_instanceId);
+            dcp::master::v2::WorkerHeartbeatResponse heartbeatResponse;
+            CallHeartbeat(heartbeatRequest, &heartbeatResponse);
+            succeeded = heartbeatResponse.registered() || RecoverRegistration();
+            if (succeeded) {
+                heartbeatDeadline = std::chrono::steady_clock::now() + m_options.heartbeatInterval;
+            }
         }
-
-        if (!ReportPluginsIfDirty()) {
-            waitDuration =
-                std::min(waitDuration.count() > 0 ? waitDuration * 2 : m_options.heartbeatInterval, maxBackoff);
-            continue;
+        if (succeeded && ReportPluginsIfDirty()) {
+            backoff = m_options.heartbeatInterval;
+            if (WaitForChangeOrHeartbeat(heartbeatDeadline)) {
+                return;
+            }
+        } else {
+            if (WaitForBackoff(backoff)) {
+                return;
+            }
+            backoff = std::min(backoff * 2, maxBackoff);
         }
-        waitDuration = m_options.heartbeatInterval;
     }
 }
 
-bool MasterSession::WaitInterruptibly(std::chrono::milliseconds duration)
+bool MasterSession::WaitForChangeOrHeartbeat(std::chrono::steady_clock::time_point deadline)
 {
     std::unique_lock<bthread::Mutex> lock(m_mutex);
-    if (m_phase == SessionPhase::kRunning && !m_reportDirty) {
-        m_condition.wait_for(lock, duration.count() * 1000);
+    while (m_phase == SessionPhase::kRunning && !m_reportDirty) {
+        const auto remainingUs =
+            std::chrono::duration_cast<std::chrono::microseconds>(deadline - std::chrono::steady_clock::now()).count();
+        if (remainingUs <= 0) {
+            break;
+        }
+        m_condition.wait_for(lock, remainingUs);
     }
     return m_phase != SessionPhase::kRunning;
 }

@@ -267,8 +267,8 @@ git diff --check
 | Phase 1 | `950b7dd` | Debug 55/55；ASan 客户端 9/9；格式与差异检查通过 | 2026-09-11 |
 | Phase 2 | `8946db1` | Debug 55/55；满载与错误注入通过 | 2026-09-11 |
 | Phase 3 | `94ef97e` | Debug 55/55；Runtime ASan；两类宿主退出重启通过 | 2026-09-11 |
-| Phase 4 | `fix(protocol): 校验两级执行实例并条件失效`（本记录同提交） | Debug 56/56；两级真实端口复用通过 | 2026-09-11 |
-| Phase 5-A2 | 待填写 | 待执行 | — |
+| Phase 4 | `52ae06a` | Debug 56/56；两级真实端口复用通过 | 2026-09-11 |
+| Phase 5-A2 | `fix(worker): 恢复变化上报并分离心跳与失败退避`（本记录同提交） | Debug 56/56；时效与退避回归通过 | 2026-09-11 |
 | Phase 5-B5 | 待填写 | 待执行 | — |
 | Phase 6 | 待填写 | 待执行 | — |
 
@@ -344,3 +344,14 @@ Phase 3 最终验收：`./scripts/build.sh debug` 无新增告警；`./scripts/r
 - 已在架构及参考文档记录整套升级/回滚，不混部、不调整版本、不部署。
 
 Phase 4 最终全量验收：`./scripts/run_tests.sh` 56/56（97.44 秒），包括分布式、Standalone 和两级真实端口复用。
+
+### Phase 5-A2 实际实现与验证
+
+- 删除未使用的 WaitInterruptibly 与共用 waitDuration；正常等待响应 dirty、停止和独立心跳截止时间。
+- 失败退避仅响应停止，从心跳周期开始指数递增（上限维持 8 倍），成功后重置。
+- 保留 generation/fingerprint，上报过程中变化在下一轮立即捕获；dirty 成功不刷新心跳期限。
+- `./scripts/build.sh debug` 无新增告警；`./scripts/run_tests.sh --regex master_session` 通过。
+- 新增/删除在 3 秒心跳周期下 300ms 内上报；覆盖上报中再变化、连续变化不推迟心跳、dirty 下退避间隔、两类等待停止。
+- 修改 C++ 经 clang-format，`git diff --check` 通过；日志为 `/tmp/dcp-phase5-a2-build.log`、`/tmp/dcp-phase5-a2-tests.log`。
+
+Phase 5-A2 全量验收：`./scripts/run_tests.sh` 56/56（83.02 秒）。
