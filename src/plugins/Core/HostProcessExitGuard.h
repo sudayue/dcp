@@ -8,6 +8,9 @@
 #include <cstdlib>
 #include <memory>
 #include <thread>
+#include <utility>
+
+#include <fcntl.h>
 #include <unistd.h>
 
 #include "PluginShutdown.h"
@@ -21,13 +24,23 @@ public:
     explicit HostProcessExitGuard(std::shared_ptr<PluginShutdown> shutdown)
         : m_shutdown(std::move(shutdown)), m_thread([shutdown = m_shutdown] {
               if (shutdown->WaitForExpiry()) {
-                  constexpr char message[] = "插件清理超过停止期限，强制失败退出\n";
-                  // 避免日志组件锁阻止进程退出。
-                  (void)::write(STDERR_FILENO, message, sizeof(message) - 1);
-                  std::_Exit(2);
+                  Fail();
               }
           })
     {
+    }
+
+    /** @brief 两类入口与独立监视线程共用的超期故障记录和失败退出路径 */
+    [[noreturn]] static void Fail()
+    {
+        constexpr char message[] = "插件清理超过停止期限，强制失败退出\n";
+        // 尽力写入；不因日志组件锁、输出管道满或写入失败而延迟进程退出。
+        const int flags = fcntl(STDERR_FILENO, F_GETFL);
+        if (flags >= 0 && fcntl(STDERR_FILENO, F_SETFL, flags | O_NONBLOCK) == 0) {
+            const ssize_t bytesWritten = ::write(STDERR_FILENO, message, sizeof(message) - 1);
+            (void)bytesWritten;
+        }
+        std::_Exit(2);
     }
 
     ~HostProcessExitGuard()

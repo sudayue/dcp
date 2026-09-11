@@ -356,8 +356,11 @@ int main(int argc, char* argv[])
         return finish(1);
     }
     const bool healthy = app->RunUntilAskedToQuit();
+    if (!healthy) {
+        ERRLOG("插件运行时已故障，宿主将失败退出");
+    }
     if (!app->Stop()) {
-        std::_Exit(2);
+        dcp::plugin::HostProcessExitGuard::Fail();
     }
     app.reset();
     return finish(healthy ? 0 : 2);

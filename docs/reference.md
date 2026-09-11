@@ -443,3 +443,11 @@ Standalone 与外部 Host 同步升级，不允许新旧执行协议混部。回
 遇到 owner 冲突应检查现有进程及其配置，使用不同投影路径或停止原 owner 后再启动；不能通过删除 `.lock` 绕过冲突。
 相对、绝对和符号链接别名按同一投影处理。异常退出后可直接启动接管，保留稳定锁文件。
 重建投影必须确认没有 owner；静态 `plugin.db` 不属于 RuntimeDb 重建范围。
+
+### 架构依赖检查
+
+构建后执行 `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug`（Release 改为 `build/release`）。
+检查器从该配置的 CMake Graphviz 图遍历直接及传递依赖；缺少配置、图生成/读取失败或缺少必需生产目标均失败。
+Master/Worker 禁止互链，Runtime/两类 Host 禁止反向依赖 Master/Worker，Worker 禁止 SQLite。
+Standalone 的正式组合与跨模块集成测试按目标身份允许，不能经测试目标绕过生产禁链。
+Debug/Release CI 在构建后执行检查，失败阻断流水线。

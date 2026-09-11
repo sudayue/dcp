@@ -3,7 +3,7 @@
 - 编制日期：2026-09-11
 - 依据：[架构与代码审查报告](reviews/2026-09-11-architecture-code-review.md)
 - 审查基准：`c4f9fae9eed6bfa111a779e719319139d9732bf2`
-- 状态：整改实施中，Phase 1～5 已验收
+- 状态：8 项整改已完成，Phase 1～6 已验收（2026-09-11）
 - 范围：本轮 A1～A3、B1～B5 共 8 项问题
 
 ## 1. 目标与边界
@@ -25,7 +25,7 @@
 | Phase 3 | B2 / P1、B4 / P2 | 统一插件故障隔离、队列唤醒与停机语义 | 无代码依赖；建议按表顺序执行 | 已验收 |
 | Phase 4 | B3 / P1 | 两级执行 RPC 校验预期实例 | 复用 Phase 1 精确淘汰机制 | 已验收 |
 | Phase 5 | A2 / P2、B5 / P2 | 恢复变化驱动上报，保护投影唯一所有权 | 无代码依赖，两项独立提交 | 已验收 |
-| Phase 6 | A3 / P3 | 补齐架构检查与 CI，完成发布验收 | 前述阶段完成 | 待实施 |
+| Phase 6 | A3 / P3 | 补齐架构检查与 CI，完成发布验收 | 前述阶段完成 | 已验收 |
 
 B2 与 B4 必须作为同一运行时设计整体完成验收。不能先仅补 notify，让排队请求更快进入仍被旧线程占用的执行器。
 
@@ -269,8 +269,8 @@ git diff --check
 | Phase 3 | `94ef97e` | Debug 55/55；Runtime ASan；两类宿主退出重启通过 | 2026-09-11 |
 | Phase 4 | `52ae06a` | Debug 56/56；两级真实端口复用通过 | 2026-09-11 |
 | Phase 5-A2 | `61d111b` | Debug 56/56；时效与退避回归通过 | 2026-09-11 |
-| Phase 5-B5 | `fix(master): 锁定RuntimeDb唯一投影所有权`（本记录同提交） | Debug 56/56；所有权与降级回归通过 | 2026-09-11 |
-| Phase 6 | 待填写 | 待执行 | — |
+| Phase 5-B5 | `5e16b0f` | Debug 56/56；所有权与降级回归通过 | 2026-09-11 |
+| Phase 6 | 本记录所在提交：`chore(ci): 基于实际依赖图守护架构并完成整改验收` | Debug/Release 各 57/57；双配置守卫与 ASan 通过 | 2026-09-11 |
 
 ### Phase 1 实际验证
 
@@ -368,3 +368,61 @@ Phase 5-A2 全量验收：`./scripts/run_tests.sh` 56/56（83.02 秒）。
 - 修改 C++ 经 clang-format，`git diff --check` 通过；日志 `/tmp/dcp-phase5-b5-build.log`、`/tmp/dcp-phase5-b5-focused.log`、`/tmp/dcp-phase5-b5-tests.log`。
 
 Phase 5-B5 全量验收：`./scripts/run_tests.sh` 56/56（102.12 秒）。
+
+
+### Phase 6 实际实现与验证
+
+- 架构守卫使用配置后 CMake Graphviz 图遍历直接及传递依赖，新增 `--build-dir`，默认 `build/debug`。
+- 必需生产目标缺失、生成失败、读取失败、非法图均失败退出；不回退源码子串猜测。
+- 覆盖 Master/Worker 双向禁链、Runtime/两类宿主反向依赖，以及 Worker 对 SQLite 的禁链；
+  Standalone 和跨模块测试按目标身份允许组合，生产目标经过测试目标的禁链仍会被拒绝。
+- 新增 `dcp_scripts_target_dependencies_test`，8 组测试枚举直接/传递禁链、合法组合、每个目标缺失及工具失败。
+  Debug/Release CI 在构建后运行对应目录的检查器，失败阻断流水线。
+- 最终复核统一两类 main 和独立监视线程的超期日志/失败退出路径，日志尽力非阻塞写入，避免输出管道满阻止失败退出。
+  Release 首轮加固编译发现 `write()` 返回值未处理，已修正宿主日志和 RuntimeDb 子进程测试通知，保留 `-Werror`。
+- `./scripts/build.sh debug`、`./scripts/build.sh release` 最终均通过，构建日志无编译 warning/error。
+- 两个配置的 `python3 scripts/ci/check-target-dependencies.py --build-dir build/<debug|release>` 均通过。
+- 修改的 48 个 C++ 文件通过 `clang-format --dry-run -Werror`，`git diff --check` 通过。
+- 最终 ASan 构建及测试：
+
+```bash
+cmake --build build/asan --target dcp_master_worker_client_test dcp_plugin_runtime_test dcp_master_execution_instance_test -j4
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+  LSAN_OPTIONS=suppressions="$PWD/test/sanitizers/lsan.supp" \
+  ctest --test-dir build/asan -R '^(dcp_master_worker_client_test|dcp_plugin_runtime_test|dcp_master_execution_instance_test)$' --output-on-failure
+```
+
+3/3 测试目标通过（1.57 秒）；第三方 brpc 的定向 LSan 抑制与未插桩范围沿用 Phase 1 说明。
+
+### 最终行为证据索引
+
+| 问题 | 正式回归证据 |
+|---|---|
+| B1 通道保活 | WorkerClientTest 受控淘汰、迟到失败和实例缓存隔离；最终 ASan |
+| A1 控制面容量 | WorkerAppLifecycleTest 屏障满载超过 TTL，心跳/注册/Probe、快速拒绝；两级客户端错误注入 |
+| B2 故障与排队 | PluginRuntimeTest 多槽峰值、队列收敛、故障后拒绝、完成/超时竞争；最终 ASan |
+| B4 有界停机 | PluginRuntimeTest 重复 Stop；ModelHostWorkerRegistrationTest 两类真实挂死宿主、默认 5 秒、退出码、新 instanceId；dcpctl 前台退出码 |
+| B3 实例校验 | ExecutionInstanceTest 两级真实端口复用；适配器空/错/正确身份及条件失效；分布式和 Standalone e2e |
+| A2 变化上报 | MasterSessionTest 增删时效、上报中变化、独立心跳、持续 dirty 退避、两类停止 |
+| B5 投影所有权 | RuntimeDbTest 路径别名/锁/异常接管；MasterEndToEndTest 第二 owner 拒绝且首实例 HTTP 与数据不变 |
+| A3 架构约束 | test_target_dependencies.py 全部禁链及工具失败；Debug/Release 实际图检查 |
+
+### 范围外测试风险与验收限制
+
+最终首次 Debug 全量运行出现两项既有测试偶发失败，两文件相对审查基准均未改动：
+
+- **P2，测试时序**：`RegistrationSessionTest.StopDuringInitialRegisterLeavesNoThread` 启动 Stop 线程后立即释放注册屏障，
+  未确认 Stop 已进入停止状态，因此 Start 可以先成功返回。影响为全量测试偶发失败；建议后续用受控停止状态屏障消除竞争。
+- **P2，测试端口**：`StandaloneAppLifecycleTest` 用已分配控制端口加一作为 Worker 端口，未探测该端口，
+  此次确实遇到 listen 失败。影响为全量测试偶发失败；建议后续为 Worker 独立分配并协调端口。
+
+上述事项未扩大修改，供用户决定是否后续处理。失败记录不以重跑结果抹除。
+未实际部署或启动 systemd；已验证 `Restart=on-failure` 模板、真实宿主子进程及前台退出码。
+Release 主业务、分布式/Standalone e2e 使用 Release 构建目录；既有 package_install 脚本仍验证 Debug 打包产物。
+未推送、部署或修改版本；执行协议须整套升级/回滚，禁止新旧混部与失败任务重放。
+
+最终 Debug 全量：`./scripts/run_tests.sh debug` 57/57 通过（85.47 秒）。
+最终 Release 全量：`./scripts/run_tests.sh release` 57/57 通过（81.40 秒）。
+最终日志：`/tmp/dcp-final-{debug,release}-build.log`、`/tmp/dcp-final-{debug,release}-tests.log`、
+`/tmp/dcp-final-{debug,release}-guard.log`、`/tmp/dcp-final-asan-{build,tests}.log`。
+七个本地提交单元全部完成；原始审查报告内容保留，仅将 Markdown 换行尾空格改为反斜杠以通过空白检查；未将后续实施结果改写进原始证据。

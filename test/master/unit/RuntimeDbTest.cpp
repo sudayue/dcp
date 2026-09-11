@@ -5,10 +5,6 @@
 
 #include <atomic>
 #include <array>
-#include <fcntl.h>
-#include <poll.h>
-#include <signal.h>
-#include <sys/wait.h>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -18,6 +14,10 @@
 #include <utility>
 #include <vector>
 
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <gtest/gtest.h>
@@ -354,7 +354,9 @@ TEST_F(RuntimeDbTest, AbnormalOwnerExitAllowsTakeoverAcrossProcesses)
         close(descriptors[0]);
         RuntimeDb owner(MakeOptions());
         const char ready = owner.Initialize(getpid()) == RuntimeDbInitResult::kReady ? '1' : '0';
-        (void)write(descriptors[1], &ready, 1);
+        if (write(descriptors[1], &ready, 1) != 1) {
+            _exit(1);
+        }
         close(descriptors[1]);
         for (;;) {
             pause();
