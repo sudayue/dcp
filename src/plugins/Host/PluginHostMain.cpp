@@ -18,6 +18,8 @@
 
 #include <brpc/server.h>
 
+#include "plugins/Core/HostProcessExitGuard.h"
+
 #include "Config/YamlReader.h"
 #include "Log/Log.h"
 #include "plugins/Core/PluginProcessConfig.h"
@@ -193,15 +195,20 @@ int main(int argc, char* argv[])
     dcp::PluginHostAppOptions appOptions;
     appOptions.process = std::move(processConfig);
     appOptions.startupNotifyFd = startupNotifyFd;
-    dcp::PluginHostApp app(std::move(appOptions));
-    if (!app.Start()) {
+    auto app = std::make_unique<dcp::PluginHostApp>(std::move(appOptions));
+    dcp::plugin::HostProcessExitGuard exitGuard(app->ShutdownSignal());
+    if (!app->Start()) {
+        app.reset();
         ERRLOG("PluginHost 启动失败");
         dcp::log::Shutdown();
         return 1;
     }
 
-    app.RunUntilAskedToQuit();
-    app.Stop();
+    const bool healthy = app->RunUntilAskedToQuit();
+    if (!app->Stop()) {
+        std::_Exit(2);
+    }
+    app.reset();
     dcp::log::Shutdown();
-    return 0;
+    return healthy ? 0 : 2;
 }

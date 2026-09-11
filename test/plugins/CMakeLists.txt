@@ -5,6 +5,11 @@ add_library(dcp_test_algo SHARED unit/TestAlgo.cpp)
 set_target_properties(dcp_test_algo PROPERTIES OUTPUT_NAME test_algo)
 target_compile_features(dcp_test_algo PRIVATE cxx_std_17)
 
+add_library(dcp_test_blocking_plugin SHARED unit/BlockingPlugin.cpp)
+target_include_directories(dcp_test_blocking_plugin PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_features(dcp_test_blocking_plugin PRIVATE cxx_std_17)
+target_link_libraries(dcp_test_blocking_plugin PRIVATE nlohmann_json::nlohmann_json pthread dcp::warnings)
+
 # ===== 单元测试 =====
 
 dcp_add_gtest(dcp_plugin_identity_resolver_test
@@ -125,8 +130,10 @@ dcp_add_gtest(dcp_model_host_worker_registration_test
              ${PROJECT_SOURCE_DIR}/test/common/integration
     LIBS dcp::brpc dcp_worker_core SQLite::SQLite3 dcp::identity
 )
-add_dependencies(dcp_model_host_worker_registration_test dcp_model_host dcp_test_algo)
+add_dependencies(dcp_model_host_worker_registration_test dcp_model_host dcp_plugin_host dcp_test_algo dcp_test_blocking_plugin)
 target_compile_definitions(dcp_model_host_worker_registration_test PRIVATE
+    DCP_PLUGIN_HOST_PATH="$<TARGET_FILE:dcp_plugin_host>"
+    DCP_TEST_BLOCKING_SO="$<TARGET_FILE:dcp_test_blocking_plugin>"
     DCP_MODEL_HOST_PATH="$<TARGET_FILE:dcp_model_host>"
     DCP_TEST_ALGO_SO_PATH="$<TARGET_FILE:dcp_test_algo>"
 )

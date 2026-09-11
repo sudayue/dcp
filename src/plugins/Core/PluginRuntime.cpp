@@ -11,6 +11,7 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 
@@ -26,6 +27,9 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
         : executor(std::move(runtimeExecutor)), options(std::move(runtimeOptions))
     {
         options.maxRunning = std::max<std::size_t>(1, options.maxRunning);
+        if (options.shutdownTimeout.count() <= 0 || !options.shutdown) {
+            throw std::invalid_argument("Runtime 停止期限必须为正且需要停止通知对象");
+        }
     }
 
     PluginCalculateResult Execute(std::string_view data)
@@ -39,106 +43,81 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             return {PluginCalculateStatus::kInvalidArgument, {}, "输入必须是大小受限的 JSON object"};
         }
 
+        struct ExecutionOutcome
+        {
+            PluginCalculateResult result;
+            bool done = false;
+        };
+        const auto outcome = std::make_shared<ExecutionOutcome>();
+        const std::string payloadCopy(data);
         {
             std::unique_lock<std::mutex> lock(mutex);
-            if (stopping || activeCount + waitingCount >= options.maxRunning + options.maxQueued) {
-                return {PluginCalculateStatus::kUnavailable, {}, stopping ? "Runtime 正在停止" : "执行队列已满"};
+            if (state != PluginRuntimeState::kRunning ||
+                (activeCount >= options.maxRunning && waitingCount >= options.maxQueued)) {
+                return {PluginCalculateStatus::kUnavailable, {}, "Runtime 不可用或执行队列已满"};
             }
             ++waitingCount;
-            condition.wait(lock, [this]() { return stopping || activeCount < options.maxRunning; });
+            condition.wait(
+                lock, [this] { return state != PluginRuntimeState::kRunning || activeCount < options.maxRunning; });
             --waitingCount;
-            if (stopping) {
-                condition.notify_all();
-                return {PluginCalculateStatus::kUnavailable, {}, "Runtime 正在停止"};
+            condition.notify_all();
+            if (state != PluginRuntimeState::kRunning) {
+                return {PluginCalculateStatus::kUnavailable, {}, "Runtime 已故障或正在停止"};
             }
             ++activeCount;
         }
 
-        if (options.executionTimeout <= std::chrono::milliseconds::zero()) {
-            return ExecuteWithoutWatchdog(data);
-        }
-        return ExecuteWithWatchdog(data);
-    }
-
-    PluginCalculateResult ExecuteWithoutWatchdog(std::string_view data)
-    {
-        PluginCalculateResult mapped;
         try {
-            mapped = MapResult(executor->Execute(data));
+            // 算法结束才归还实际槽位；线程持有执行器及其动态库，RPC 返回不释放这些资源。
+            std::thread worker([self = shared_from_this(), payloadCopy, outcome] {
+                {
+                    std::lock_guard<std::mutex> lock(self->mutex);
+                    if (self->state != PluginRuntimeState::kRunning) {
+                        outcome->result = {PluginCalculateStatus::kUnavailable, {}, "执行启动前 Runtime 已停止接纳"};
+                        outcome->done = true;
+                        --self->activeCount;
+                        self->condition.notify_all();
+                        return;
+                    }
+                }
+                PluginCalculateResult result;
+                try {
+                    result = self->MapResult(self->executor->Execute(payloadCopy));
+                } catch (const std::exception& error) {
+                    result = {PluginCalculateStatus::kFailed, {}, "执行器异常: " + std::string(error.what())};
+                } catch (...) {
+                    result = {PluginCalculateStatus::kFailed, {}, "执行器发生未知异常"};
+                }
+                {
+                    std::lock_guard<std::mutex> lock(self->mutex);
+                    outcome->result = std::move(result);
+                    outcome->done = true;
+                    --self->activeCount;
+                }
+                self->condition.notify_all();
+            });
+            worker.detach();
         } catch (const std::exception& error) {
-            mapped = {PluginCalculateStatus::kFailed, {}, "执行器异常: " + std::string(error.what())};
-        } catch (...) {
-            mapped = {PluginCalculateStatus::kFailed, {}, "执行器发生未知异常"};
-        }
-        {
             std::lock_guard<std::mutex> lock(mutex);
             --activeCount;
+            condition.notify_all();
+            return {PluginCalculateStatus::kFailed, {}, "无法启动执行线程: " + std::string(error.what())};
         }
-        condition.notify_all();
-        return mapped;
-    }
 
-    PluginCalculateResult ExecuteWithWatchdog(std::string_view data)
-    {
-        struct ExecutionOutcome
-        {
-            PluginExecuteResult result;
-            std::exception_ptr exception;
-            bool done = false;
-            // 看门狗超时后由等待线程置位；执行线程据此把槽位归还到 abandonedCount
-            bool abandoned = false;
-        };
-        const auto outcome = std::make_shared<ExecutionOutcome>();
-        const auto payload = std::string(data);
-        // 执行线程持有 Impl 共享所有权：被放弃后 Impl 与执行器存活至执行真正结束
-        std::thread worker([self = shared_from_this(), payload, outcome]() {
-            try {
-                outcome->result = self->executor->Execute(payload);
-            } catch (...) {
-                outcome->exception = std::current_exception();
-            }
-            std::lock_guard<std::mutex> lock(self->mutex);
-            outcome->done = true;
-            if (outcome->abandoned) {
-                --self->abandonedCount;
-            } else {
-                --self->activeCount;
-            }
-            self->condition.notify_all();
-        });
-
-        bool timedOut = false;
-        {
-            std::unique_lock<std::mutex> lock(mutex);
-            const bool finished =
-                condition.wait_for(lock, options.executionTimeout, [&outcome]() { return outcome->done; });
-            if (!finished) {
-                outcome->abandoned = true;
-                ++abandonedCount;
-                --activeCount;
-                timedOut = true;
-            }
+        std::unique_lock<std::mutex> lock(mutex);
+        const auto finished = [this, &outcome] { return outcome->done || state != PluginRuntimeState::kRunning; };
+        if (options.executionTimeout.count() <= 0) {
+            condition.wait(lock, finished);
+        } else if (!condition.wait_for(lock, options.executionTimeout, finished)) {
+            state = PluginRuntimeState::kFaulted;
+            options.shutdown->Request(options.shutdownTimeout, true);
+            condition.notify_all();
+            return {PluginCalculateStatus::kFailed, {}, "执行超时，Runtime 已进入故障状态"};
         }
-        if (timedOut) {
-            worker.detach();
-            WARNLOG("执行超时，放弃执行线程（插件可能挂死）: instance=%s timeout_ms=%d", options.instanceId.c_str(),
-                    static_cast<int>(options.executionTimeout.count()));
-            return {PluginCalculateStatus::kFailed,
-                    {},
-                    "执行超时（框架看门狗 " + std::to_string(options.executionTimeout.count()) + "ms）"};
+        if (!outcome->done) {
+            return {PluginCalculateStatus::kUnavailable, {}, "Runtime 已故障或正在停止"};
         }
-        worker.join();
-
-        if (outcome->exception != nullptr) {
-            try {
-                std::rethrow_exception(outcome->exception);
-            } catch (const std::exception& error) {
-                return {PluginCalculateStatus::kFailed, {}, "执行器异常: " + std::string(error.what())};
-            } catch (...) {
-                return {PluginCalculateStatus::kFailed, {}, "执行器发生未知异常"};
-            }
-        }
-        return MapResult(std::move(outcome->result));
+        return std::move(outcome->result);
     }
 
     PluginCalculateResult MapResult(PluginExecuteResult result) const
@@ -153,32 +132,35 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
         return {PluginCalculateStatus::kSuccess, std::move(result.resultJson), "ok"};
     }
 
-    void Shutdown()
+    void RequestStop()
     {
-        std::unique_lock<std::mutex> lock(mutex);
-        if (stopped) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (state == PluginRuntimeState::kStopped) {
             return;
         }
-        stopping = true;
+        options.shutdown->Request(options.shutdownTimeout);
+        state = PluginRuntimeState::kStopping;
         condition.notify_all();
-        condition.wait(lock, [this]() { return waitingCount == 0 && activeCount == 0; });
-        stopped = true;
-        if (abandonedCount > 0) {
-            // 被放弃的执行线程持有 Impl 共享所有权，完成后自行回收，进程可安全退出
-            WARNLOG("Runtime 停止时仍有 %zu 个被超时放弃的执行线程未返回", abandonedCount);
+    }
+
+    bool WaitStopped()
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        if (!condition.wait_until(lock, options.shutdown->Deadline(),
+                                  [this] { return waitingCount == 0 && activeCount == 0; })) {
+            return false;
         }
+        state = PluginRuntimeState::kStopped;
+        return true;
     }
 
     std::unique_ptr<PluginExecutor> executor;
     PluginRuntimeOptions options;
-    std::mutex mutex;
+    mutable std::mutex mutex;
     std::condition_variable condition;
     std::size_t activeCount = 0;
     std::size_t waitingCount = 0;
-    // 已被看门狗放弃、仍在执行的线程数：不参与 Stop 等待，避免挂死插件阻塞停机
-    std::size_t abandonedCount = 0;
-    bool stopping = false;
-    bool stopped = false;
+    PluginRuntimeState state = PluginRuntimeState::kRunning;
 };
 
 PluginRuntime::PluginRuntime(std::unique_ptr<PluginExecutor> executor, PluginRuntimeOptions options)
@@ -193,7 +175,8 @@ PluginRuntime::~PluginRuntime()
 
 PluginCalculateResult PluginRuntime::Calculate(std::string_view data)
 {
-    return m_impl->Execute(data);
+    const auto impl = m_impl;
+    return impl->Execute(data);
 }
 
 const PluginIdentity& PluginRuntime::Identity() const noexcept
@@ -203,7 +186,24 @@ const PluginIdentity& PluginRuntime::Identity() const noexcept
 
 void PluginRuntime::Stop()
 {
-    m_impl->Shutdown();
+    RequestStop();
+    WaitStopped();
+}
+
+void PluginRuntime::RequestStop()
+{
+    m_impl->RequestStop();
+}
+
+bool PluginRuntime::WaitStopped()
+{
+    return m_impl->WaitStopped();
+}
+
+PluginRuntimeState PluginRuntime::State() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    return m_impl->state;
 }
 
 const std::string& PluginRuntime::InstanceId() const noexcept

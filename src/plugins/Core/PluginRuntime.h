@@ -13,6 +13,7 @@
 #include <string_view>
 
 #include "PluginExecutor.h"
+#include "PluginShutdown.h"
 
 namespace dcp::plugin {
 
@@ -23,9 +24,18 @@ struct PluginRuntimeOptions
     std::size_t maxQueued = 64;
     std::size_t maxPayloadBytes = 16 * 1024 * 1024;
     std::size_t maxResultBytes = 64 * 1024 * 1024;
-    /// 框架侧执行看门狗：超时快速返回失败并放弃执行线程，避免挂死插件永久占满并发槽；
-    /// 0 表示禁用看门狗（同步直接执行）
+    /// 0 表示禁用执行看门狗；执行仍由持有共享所有权的线程管理。
     std::chrono::milliseconds executionTimeout{120000};
+    std::chrono::milliseconds shutdownTimeout{5000};
+    std::shared_ptr<PluginShutdown> shutdown = std::make_shared<PluginShutdown>();
+};
+
+enum class PluginRuntimeState
+{
+    kRunning,
+    kFaulted,
+    kStopping,
+    kStopped,
 };
 
 /** @brief 统一封装同步准入、执行、结果校验与停止等待 */
@@ -40,7 +50,10 @@ public:
 
     PluginCalculateResult Calculate(std::string_view data);
     const PluginIdentity& Identity() const noexcept;
+    void RequestStop();
+    bool WaitStopped();
     void Stop();
+    PluginRuntimeState State() const;
     const std::string& InstanceId() const noexcept;
 
 private:

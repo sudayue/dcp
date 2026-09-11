@@ -14,6 +14,7 @@
 #include "common/Plugin/PluginIdentity.h"
 #include "plugins/Core/PluginExecutor.h"
 #include "plugins/Core/PluginProcessConfig.h"
+#include "PluginShutdown.h"
 
 namespace brpc {
 class Server;
@@ -45,8 +46,9 @@ class PluginHostAppBase
 {
 public:
     bool Start();
-    void Stop();
-    void RunUntilAskedToQuit();
+    bool Stop();
+    bool RunUntilAskedToQuit();
+    std::shared_ptr<PluginShutdown> ShutdownSignal() const { return m_shutdown; }
 
 protected:
     PluginHostAppBase(PluginProcessConfig processConfig);
@@ -118,10 +120,12 @@ private:
     bool BuildRuntimeLocked(StartupInfo* info);
     bool StartServerLocked();
     void StartRegistrationLocked(const StartupInfo& info);
-    void ResetLocked();
+    bool ResetLocked();
 
     State m_state = State::kStopped;
     bool m_serverStarted = false;
+    bool m_cleanupSucceeded = true;
+    std::shared_ptr<PluginShutdown> m_shutdown = std::make_shared<PluginShutdown>();
 };
 
 }  // namespace plugin

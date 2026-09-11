@@ -34,6 +34,7 @@
 #include <nlohmann/json.hpp>
 
 #include "Log/Log.h"
+#include "plugins/Core/HostProcessExitGuard.h"
 #include "plugins/Core/PluginProcessConfig.h"
 #include "plugins/Core/PluginVerify.h"
 #include "plugins/Identity/PluginIdentityResolver.h"
@@ -347,12 +348,17 @@ int main(int argc, char* argv[])
     }
 
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
-    dcp::ModelHostApp app(dcp::ModelHostAppOptions{std::move(processConfig)});
-    if (!app.Start()) {
+    auto app = std::make_unique<dcp::ModelHostApp>(dcp::ModelHostAppOptions{std::move(processConfig)});
+    dcp::plugin::HostProcessExitGuard exitGuard(app->ShutdownSignal());
+    if (!app->Start()) {
+        app.reset();
         ERRLOG("ModelHost 启动失败");
         return finish(1);
     }
-    app.RunUntilAskedToQuit();
-    app.Stop();
-    return finish(0);
+    const bool healthy = app->RunUntilAskedToQuit();
+    if (!app->Stop()) {
+        std::_Exit(2);
+    }
+    app.reset();
+    return finish(healthy ? 0 : 2);
 }

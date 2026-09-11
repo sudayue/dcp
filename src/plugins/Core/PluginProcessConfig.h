@@ -30,6 +30,7 @@ struct PluginProcessConfig
     std::size_t maxQueued = 0;   ///< 0 表示使用包内声明
     std::size_t workerThreads = 4;
     std::chrono::milliseconds heartbeatInterval{5000};
+    std::chrono::milliseconds shutdownTimeout{5000};
     log::LogConfig logging;
 };
 

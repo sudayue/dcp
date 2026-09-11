@@ -95,7 +95,14 @@ ModelHost 与 PluginHost 共享以下框架能力：
 
 部署侧职责分离：运维身份是 type + 实例名（`conf/plugins/{models,hosts}/<name>.yaml`、PID 文件、systemd 实例），路由身份是完整 PluginKey；逻辑插件包路径 `plugins/{type}/[<subtype>/]<id>/` 由 PluginKey 派生。
 
-`PluginRuntime` 负责同步 Calculate 的本地并发门禁。RPC 超时不能强制终止已进入第三方本地代码的线程，因此永久阻塞必须由进程监督器处理。
+`PluginRuntime` 负责同步 Calculate 的本地并发门禁，状态为 Running/Faulted/Stopping/Stopped。
+首次执行看门狗超时进入 Faulted，唤醒全部排队请求并永久拒绝新计算；实际运行槽仅在算法真正结束后归还。
+执行线程持有 Runtime 实现、执行器及动态库，RPC 返回不代表算法结束。禁用看门狗（运行时 executionTimeout 为 0）仍使用受管理的执行线程。
+
+两类 Host 停止顺序为：关闭 RPC 接纳、请求 Runtime 停止、停止注册会话、等待 RPC handler 收敛、等待实际执行、释放资源。
+首次故障或停止启动 `plugin.shutdown_timeout_ms` 截止时间（默认 5000ms，必须为正），重复 Stop 不延长。
+Runtime 库等待有界且不终止调用进程；两类可执行程序独立监视同一截止时间，超期失败退出（退出码 2），不依赖 Join 或析构返回。
+故障即使在期限内清理完成也返回非零；普通停止清理成功返回 0。
 
 ## 5. Standalone
 

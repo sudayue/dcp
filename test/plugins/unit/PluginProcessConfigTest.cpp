@@ -138,5 +138,16 @@ TEST_F(PluginProcessConfigTest, RejectsInvalidHeartbeatAndYamlType)
     EXPECT_THROW(LoadPluginProcessConfig(m_path), std::runtime_error);
 }
 
+TEST_F(PluginProcessConfigTest, ShutdownTimeoutDefaultsToFiveSecondsAndMustBePositive)
+{
+    EXPECT_EQ(std::chrono::milliseconds(5000), PluginProcessConfig{}.shutdownTimeout);
+    Write("plugin:\n  shutdown_timeout_ms: 120\n");
+    EXPECT_EQ(std::chrono::milliseconds(120), LoadPluginProcessConfig(m_path).shutdownTimeout);
+    for (const auto value : {"0", "-1"}) {
+        Write(std::string("plugin:\n  shutdown_timeout_ms: ") + value + "\n");
+        EXPECT_THROW(LoadPluginProcessConfig(m_path), std::runtime_error);
+    }
+}
+
 }  // namespace
 }  // namespace dcp

@@ -122,6 +122,7 @@ plugin:
   max_queued: 0
   worker_threads: 4
   heartbeat_interval_ms: 5000
+  shutdown_timeout_ms: 5000
 
 logging:
   level: "INFO"
@@ -420,3 +421,11 @@ docs(architecture): 同步 V1.2.1 最终调用链
 ```
 
 阶段实现、验收和下一阶段启动使用独立提交，不把多个阶段动作合并到同一个 commit message。
+
+### 插件故障与人工恢复
+
+`plugin.shutdown_timeout_ms` 默认 5000，必须为正。首次执行看门狗故障或停止后，该期限同时约束 RPC 收敛与资源清理，重复停止不刷新。
+故障实例不再接纳计算，算法结束也不恢复；两类 Host 返回非零退出码，挂死清理由进程入口强制失败退出。
+`systemd` 的两类插件单元采用 `Restart=on-failure`；`dcpctl start plugin ... --foreground` 通过 exec 保留宿主退出码。
+manual 模式不自动重启：先检查实例日志与失败任务，确认旧进程已退出，再执行 `dcpctl start plugin model|host <实例名>`；
+验证新 instanceId 已注册、Probe 正常后恢复提交任务。失败任务不自动重放。

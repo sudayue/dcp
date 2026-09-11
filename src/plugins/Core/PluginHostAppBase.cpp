@@ -58,6 +58,8 @@ bool PluginHostAppBase::BuildRuntimeLocked(StartupInfo* info)
 
     PluginRuntimeOptions runtimeOptions;
     runtimeOptions.instanceId = info->instanceId;
+    runtimeOptions.shutdownTimeout = config.shutdownTimeout;
+    runtimeOptions.shutdown = m_shutdown;
     runtimeOptions.maxRunning = config.maxRunning == 0 ? loaded.maxRunning : config.maxRunning;
     runtimeOptions.maxQueued = config.maxQueued == 0 ? loaded.maxQueued : config.maxQueued;
     runtimeOptions.maxPayloadBytes = loaded.maxPayloadBytes;
@@ -111,25 +113,31 @@ void PluginHostAppBase::StartRegistrationLocked(const StartupInfo& info)
     }
 }
 
-void PluginHostAppBase::ResetLocked()
+bool PluginHostAppBase::ResetLocked()
 {
+    if (m_serverStarted && m_components.server) {
+        m_components.server->Stop(0);
+    }
+    if (m_components.runtime) {
+        m_components.runtime->RequestStop();
+    }
     if (m_components.registrationSession) {
         m_components.registrationSession->Stop();
         m_components.registrationSession.reset();
     }
     if (m_serverStarted && m_components.server) {
-        m_components.server->Stop(0);
         m_components.server->Join();
     }
     m_serverStarted = false;
     m_components.server.reset();
     m_components.runtimeV2.reset();
     if (m_components.runtime) {
-        m_components.runtime->Stop();
+        m_cleanupSucceeded = m_components.runtime->WaitStopped();
         m_components.runtime.reset();
     }
     m_components.resolver.reset();
     OnResetExtrasLocked();
+    return m_cleanupSucceeded;
 }
 
 bool PluginHostAppBase::Start()
@@ -137,6 +145,12 @@ bool PluginHostAppBase::Start()
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_state == State::kRunning) {
         return true;
+    }
+    if (!m_cleanupSucceeded) {
+        return false;
+    }
+    if (m_shutdown->Deadline() != std::chrono::steady_clock::time_point::max()) {
+        m_shutdown = std::make_shared<PluginShutdown>();
     }
     m_state = State::kStarting;
 
@@ -164,28 +178,32 @@ bool PluginHostAppBase::Start()
     return rollback();
 }
 
-void PluginHostAppBase::RunUntilAskedToQuit()
+bool PluginHostAppBase::RunUntilAskedToQuit()
 {
-    std::shared_ptr<brpc::Server> server;
+    std::shared_ptr<PluginShutdown> shutdown;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_state != State::kRunning) {
-            return;
+            return false;
         }
-        server = m_components.server;
+        shutdown = m_shutdown;
     }
-    server->RunUntilAskedToQuit();
+    while (!brpc::IsAskedToQuit() && !shutdown->WaitForRequest(std::chrono::milliseconds(50))) {
+    }
+    return !shutdown->Faulted();
 }
 
-void PluginHostAppBase::Stop()
+bool PluginHostAppBase::Stop()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_state == State::kStopped) {
-        return;
+        return m_cleanupSucceeded;
     }
+    m_shutdown->Request(m_processConfig.shutdownTimeout);
     m_state = State::kStopping;
-    ResetLocked();
+    const bool result = ResetLocked();
     m_state = State::kStopped;
+    return result;
 }
 
 }  // namespace dcp::plugin

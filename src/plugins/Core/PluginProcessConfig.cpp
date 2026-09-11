@@ -24,6 +24,9 @@ void ValidateScalarValues(const PluginProcessConfig& config)
     if (config.workerThreads == 0 || config.workerThreads > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         throw std::runtime_error("plugin.worker_threads 超出 brpc 可用范围");
     }
+    if (config.shutdownTimeout.count() <= 0) {
+        throw std::runtime_error("plugin.shutdown_timeout_ms 必须为正数");
+    }
     if (config.heartbeatInterval.count() <= 0) {
         throw std::runtime_error("Plugin 心跳周期配置无效");
     }
@@ -63,6 +66,7 @@ PluginProcessConfig LoadPluginProcessConfig(const std::filesystem::path& path)
     FillSize(reader, "plugin.max_queued", &config.maxQueued);
     FillSize(reader, "plugin.worker_threads", &config.workerThreads);
     FillMilliseconds(reader, "plugin.heartbeat_interval_ms", &config.heartbeatInterval);
+    FillMilliseconds(reader, "plugin.shutdown_timeout_ms", &config.shutdownTimeout);
     config.logging = log::LoadLogConfig(reader);
 
     if (!config.listenEndpoint.empty()) {

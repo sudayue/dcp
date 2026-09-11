@@ -3,7 +3,7 @@
 - 编制日期：2026-09-11
 - 依据：[架构与代码审查报告](reviews/2026-09-11-architecture-code-review.md)
 - 审查基准：`c4f9fae9eed6bfa111a779e719319139d9732bf2`
-- 状态：整改实施中，Phase 1、2 已验收
+- 状态：整改实施中，Phase 1～3 已验收
 - 范围：本轮 A1～A3、B1～B5 共 8 项问题
 
 ## 1. 目标与边界
@@ -22,7 +22,7 @@
 |---|---|---|---|---|
 | Phase 1 | B1 / P1 | 修复 WorkerClient 通道生命周期与精确淘汰 | 无 | 已验收 |
 | Phase 2 | A1 / P1 | 隔离业务接纳与控制面，修正限流分类 | Phase 1 完成后验收完整失败链 | 已验收 |
-| Phase 3 | B2 / P1、B4 / P2 | 统一插件故障隔离、队列唤醒与停机语义 | 无代码依赖；建议按表顺序执行 | 待实施 |
+| Phase 3 | B2 / P1、B4 / P2 | 统一插件故障隔离、队列唤醒与停机语义 | 无代码依赖；建议按表顺序执行 | 已验收 |
 | Phase 4 | B3 / P1 | 两级执行 RPC 校验预期实例 | 复用 Phase 1 精确淘汰机制 | 待实施 |
 | Phase 5 | A2 / P2、B5 / P2 | 恢复变化驱动上报，保护投影唯一所有权 | 无代码依赖，两项独立提交 | 待实施 |
 | Phase 6 | A3 / P3 | 补齐架构检查与 CI，完成发布验收 | 前述阶段完成 | 待实施 |
@@ -264,9 +264,9 @@ git diff --check
 
 | 阶段 | 提交 | 验证结果 | 完成日期 |
 |---|---|---|---|
-| Phase 1 | `fix(master): 修复执行通道共享保活与精确淘汰`（本记录同提交） | Debug 55/55；ASan 客户端 9/9；格式与差异检查通过 | 2026-09-11 |
-| Phase 2 | `fix(worker): 隔离计算容量与控制面并精确分类RPC错误`（本记录同提交） | Debug 55/55；满载与错误注入通过 | 2026-09-11 |
-| Phase 3 | 待填写 | 待执行 | — |
+| Phase 1 | `950b7dd` | Debug 55/55；ASan 客户端 9/9；格式与差异检查通过 | 2026-09-11 |
+| Phase 2 | `8946db1` | Debug 55/55；满载与错误注入通过 | 2026-09-11 |
+| Phase 3 | `fix(plugins): 统一故障隔离与有界宿主停机`（本记录同提交） | Debug 55/55；Runtime ASan；两类宿主退出重启通过 | 2026-09-11 |
 | Phase 4 | 待填写 | 待执行 | — |
 | Phase 5-A2 | 待填写 | 待执行 | — |
 | Phase 5-B5 | 待填写 | 待执行 | — |
@@ -309,3 +309,23 @@ ASan 插桩覆盖本项目客户端与测试；Conan brpc 依赖未重新插桩�
 - 两级客户端注入 ELIMIT、EOVERCROWDED、EINTERNAL、EREQUEST、EEOF，验证不重试及分类；
   JobService 与 PluginService/TaskService 验证会话保留、目录保留、不可用状态及断链清理。
 - 日志：`/tmp/dcp-phase2-build.log`、`/tmp/dcp-phase2-focused.log`、`/tmp/dcp-phase2-tests.log`。
+
+### Phase 3 实际实现与验证
+
+- Runtime 统一 Running/Faulted/Stopping/Stopped；删除 abandonedCount 和禁用看门狗时直接执行的独立路径。
+- 实际执行与执行器/动态库寿命绑定；线程启动失败和实际完成归还槽位，故障不归还实际槽位。
+- PluginShutdown 共享首次故障/停止截止时间；Runtime 库不终止调用进程。
+  HostProcessExitGuard 仅由两类 main 引用，独立线程保障 Join、停止注册或析构卡住时失败退出。
+- 新增 `plugin.shutdown_timeout_ms` 默认 5000、正数校验，以及人工恢复说明。
+- 首轮 `./scripts/build.sh debug` 与 `./scripts/run_tests.sh`：55/55（96.97 秒）；最终线程启动检查后重新验收。
+- ASan：沿用 Phase 1 的构建配置，`cmake --build build/asan --target dcp_plugin_runtime_test -j4`，
+  `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 LSAN_OPTIONS=suppressions=$PWD/test/sanitizers/lsan.supp ctest --test-dir build/asan -R '^dcp_plugin_runtime_test$' --output-on-failure`，通过。
+- 回归覆盖多槽峰值、故障后拒绝、队列收敛、完成/超时竞争、禁用看门狗后的停止、重复停止期限。
+- 真实子进程覆盖两类 main：永久挂死模型默认 5 秒退出码 2；Host 看门狗故障后退出码 2；
+  排队 RPC 失败返回、同端口重启后新 instanceId、无负载停止退出码 0。
+- `dcpctl --foreground` 两类 Host 退出码 2 原样传递测试通过；打包测试检查 `Restart=on-failure`。
+  未实际部署或启动宿主机 systemd 单元，本轮仅验证交付模板、命令链和真实宿主进程。
+- 首次 Host 子进程夹具缺少必填 display_name，已修正测试包清单。
+- 日志：`/tmp/dcp-phase3-build.log`、`/tmp/dcp-phase3-tests-final.log`、`/tmp/dcp-phase3-asan-tests.log`。
+
+Phase 3 最终验收：`./scripts/build.sh debug` 无新增告警；`./scripts/run_tests.sh` 55/55（96.22 秒）；Runtime ASan 通过。所有修改的 C++ 均经 clang-format，`git diff --check` 通过。

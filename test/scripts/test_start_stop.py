@@ -43,6 +43,8 @@ int main(int argc, char** argv) {
             fclose(output);
         }
     }
+    const char* exit_code = getenv("DCP_TEST_EXIT_CODE");
+    if (exit_code != NULL) return atoi(exit_code);
     signal(SIGTERM, SIG_DFL);
     for (;;) {
         pause();
@@ -301,6 +303,19 @@ class StartStopTest(unittest.TestCase):
         second_pid = int((self.run_dir / "master.pid").read_text().strip())
         self.assertEqual(first_pid, second_pid, "重复启动改变了 PID")
         self.assertIn("已在运行", second.stdout)
+
+    def test_dcpctl_foreground_preserves_host_failure_exit_code(self):
+        """两类宿主非零退出码经 dcpctl 和 start.sh 原样传递给监督器。"""
+        control = self.bin_dir / "dcpctl"
+        shutil.copy2(ROOT_DIRECTORY / "scripts" / "deploy" / "dcpctl", control)
+        control.chmod(0o755)
+        environment = dict(os.environ, DCP_TEST_EXIT_CODE="2", DCP_PROCESS_MANAGER="manual")
+        for kind, name in (("model", "bellhop"), ("host", "host-demo")):
+            result = subprocess.run(
+                [str(control), "start", "plugin", kind, name, "--foreground"],
+                env=environment, capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual(2, result.returncode, result.stderr)
 
     def test_start_foreground_execs_without_pid_file(self):
         """--foreground 前台 exec 二进制，不写 PID 文件。"""

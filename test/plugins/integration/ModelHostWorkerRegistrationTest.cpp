@@ -9,6 +9,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <optional>
 #include <spawn.h>
 #include <string>
@@ -75,6 +76,22 @@ public:
         }
         rawArguments.push_back(nullptr);
         return posix_spawn(&m_processId, rawArguments.front(), nullptr, nullptr, rawArguments.data(), environ) == 0;
+    }
+
+    void SignalStop() { EXPECT_EQ(0, kill(m_processId, SIGTERM)); }
+
+    std::optional<int> WaitForExit(std::chrono::seconds timeout)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        while (std::chrono::steady_clock::now() < deadline) {
+            int status = 0;
+            if (waitpid(m_processId, &status, WNOHANG) == m_processId) {
+                m_processId = -1;
+                return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return std::nullopt;
     }
 
     /** @brief 请求子进程优雅退出，超时后强制终止。 */
@@ -302,11 +319,103 @@ protected:
         EXPECT_EQ(sqlite3_close(database), SQLITE_OK);
     }
 
+    void VerifyHungProcessExit(bool host)
+    {
+        std::filesystem::copy_file(DCP_TEST_BLOCKING_SO, m_modelDirectory / "lib" / "libblocking.so");
+        if (host) {
+            std::ofstream manifest(m_modelDirectory / "plugin.yaml");
+            manifest << "name: known_model\ndisplay_name: 测试挂死插件\nplugin_version: '1.5'\nprotocol_version: 3\n"
+                        "library: lib/libblocking.so\nalgorithms: [blocking]\ndefault_timeout_ms: 500\n";
+            sqlite3* database = nullptr;
+            ASSERT_EQ(SQLITE_OK, sqlite3_open(m_databasePath.c_str(), &database));
+            ASSERT_EQ(SQLITE_OK, sqlite3_exec(database, "UPDATE plugin SET type='host'", nullptr, nullptr, nullptr));
+            sqlite3_close(database);
+            std::ofstream config(m_configPath);
+            config << "plugin:\n  package_dir: " << m_modelDirectory.string()
+                   << "\n  db_path: " << m_databasePath.string() << "\n  shutdown_timeout_ms: 150\n";
+        } else {
+            std::ifstream source(m_modelDirectory / "model_info.json");
+            std::string manifest((std::istreambuf_iterator<char>(source)), {});
+            manifest.replace(manifest.find("libtest_algo.so"), std::string("libtest_algo.so").size(), "libblocking.so");
+            manifest.replace(manifest.find("SolveTestStringRef"), std::string("SolveTestStringRef").size(),
+                             "SolveBlocking");
+            std::ofstream(m_modelDirectory / "model_info.json") << manifest;
+        }
+        const std::string endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+        std::vector<std::string> arguments;
+        if (host) {
+            // 实例 YAML 驱动正式 PluginHost 入口。
+            std::ofstream config(m_configPath, std::ios::app);
+            config << "  listen_endpoint: " << endpoint << "\n  advertise_endpoint: " << endpoint << "\n";
+            config.close();
+            arguments = {DCP_PLUGIN_HOST_PATH, "--config=" + m_configPath.string()};
+        } else {
+            arguments = {DCP_MODEL_HOST_PATH,
+                         "--model_dir=" + m_modelDirectory.string(),
+                         "--plugin_db=" + m_databasePath.string(),
+                         "--rpc=" + endpoint,
+                         "--advertise=" + endpoint,
+                         "--config=" + m_configPath.string()};
+        }
+        ScopedChildProcess process;
+        ASSERT_TRUE(process.Start(arguments));
+        PluginClientOptions clientOptions;
+        clientOptions.probeTimeout = std::chrono::milliseconds(100);
+        clientOptions.rpcTimeoutMs = 8000;
+        PluginClient client(clientOptions);
+        PluginProbeResult probe;
+        ASSERT_TRUE(WaitUntil(
+            [&] {
+                probe = client.Probe(endpoint);
+                return probe.transportSucceeded && probe.message.empty();
+            },
+            std::chrono::seconds(3)));
+        const worker::PluginTarget target{probe.instanceId, endpoint};
+        const auto marker = m_temporaryDirectory / "entered";
+        const std::string payload = "{\"marker\":\"" + marker.string() + "\"}";
+        auto running = std::async(std::launch::async, [&] { return client.Calculate(target, payload); });
+        const bool entered = WaitUntil([&] { return std::filesystem::exists(marker); }, std::chrono::seconds(2));
+        EXPECT_TRUE(entered);
+        auto queued = std::async(std::launch::async, [&] { return client.Calculate(target, payload); });
+        const auto start = std::chrono::steady_clock::now();
+        if (!host) {
+            process.SignalStop();
+        }
+        const auto exitCode = process.WaitForExit(std::chrono::seconds(7));
+        EXPECT_EQ(std::optional<int>(2), exitCode);
+        if (!host && exitCode) {
+            EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(4800));
+        }
+        EXPECT_NE(PluginRpcStatus::kSucceeded, running.get().status);
+        EXPECT_NE(PluginRpcStatus::kSucceeded, queued.get().status);
+        ASSERT_TRUE(exitCode.has_value());
+        ASSERT_TRUE(process.Start(arguments));
+        ASSERT_TRUE(WaitUntil(
+            [&] {
+                const auto restarted = client.Probe(endpoint);
+                return restarted.transportSucceeded && restarted.message.empty() &&
+                       restarted.instanceId != target.instanceId;
+            },
+            std::chrono::seconds(3)));
+        process.SignalStop();
+        EXPECT_EQ(std::optional<int>(0), process.WaitForExit(std::chrono::seconds(2)));
+    }
+
     std::filesystem::path m_temporaryDirectory;
     std::filesystem::path m_modelDirectory;
     std::filesystem::path m_databasePath;
     std::filesystem::path m_configPath;
 };
+
+TEST_F(ModelHostWorkerRegistrationTest, HungModelExitsAtDefaultShutdownDeadlineAndRestartsWithNewIdentity)
+{
+    VerifyHungProcessExit(false);
+}
+
+TEST_F(ModelHostWorkerRegistrationTest, FaultedPluginHostExitsNonzeroAndRestartsWithNewIdentity)
+{
+    VerifyHungProcessExit(true);
+}
 
 TEST_F(ModelHostWorkerRegistrationTest, StartKnownModelRegistersThroughWorker)
 {
