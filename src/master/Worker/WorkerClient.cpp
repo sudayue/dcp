@@ -6,6 +6,7 @@
 #include "WorkerClient.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <memory>
 #include <mutex>
 
@@ -72,10 +73,24 @@ CalculateResult WorkerClient::Calculate(const WorkerDispatchTarget& target, cons
         // 超时与连接级失败分流：brpc 的 RPC 超时是内部码 ERPCTIMEDOUT（非 errno ETIMEDOUT），
         // 超时可能是慢负载而非实例死亡，逐出决策交给调用方
         if (controller.ErrorCode() == static_cast<int>(brpc::ERPCTIMEDOUT)) {
-            return {WorkerCallStatus::kTimeout,
-                    {},
-                    "Worker v2 Calculate 超时（" + std::to_string(m_options.timeoutMs) +
-                        "ms）: endpoint=" + target.endpoint};
+            std::string errMsg = "RPC 超时（" + std::to_string(m_options.timeoutMs) + "ms）: endpoint=" + target.endpoint;
+            return {WorkerCallStatus::kTimeout, {}, errMsg};
+        }
+        switch (controller.ErrorCode()) {
+            case brpc::ELIMIT:
+            case brpc::EOVERCROWDED:
+                return {WorkerCallStatus::kUnavailable, {}, "远端暂时不可用：" + controller.ErrorText()};
+            case ECONNREFUSED:
+            case ECONNRESET:
+            case ECONNABORTED:
+            case ENOTCONN:
+            case EPIPE:
+            case brpc::EFAILEDSOCKET:
+            case brpc::EEOF:
+            case brpc::ECLOSE:
+                break;
+            default:
+                return {WorkerCallStatus::kRejected, {}, "RPC 请求失败：" + controller.ErrorText()};
         }
         RemoveChannel(target, entry);
         return {WorkerCallStatus::kTransportFailure, {}, "Worker v2 Calculate RPC 失败：" + controller.ErrorText()};

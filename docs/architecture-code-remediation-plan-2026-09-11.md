@@ -3,7 +3,7 @@
 - 编制日期：2026-09-11
 - 依据：[架构与代码审查报告](reviews/2026-09-11-architecture-code-review.md)
 - 审查基准：`c4f9fae9eed6bfa111a779e719319139d9732bf2`
-- 状态：整改实施中，Phase 1 已验收
+- 状态：整改实施中，Phase 1、2 已验收
 - 范围：本轮 A1～A3、B1～B5 共 8 项问题
 
 ## 1. 目标与边界
@@ -21,7 +21,7 @@
 | 阶段 | 关联问题 | 目标 | 前置依赖 | 状态 |
 |---|---|---|---|---|
 | Phase 1 | B1 / P1 | 修复 WorkerClient 通道生命周期与精确淘汰 | 无 | 已验收 |
-| Phase 2 | A1 / P1 | 隔离业务接纳与控制面，修正限流分类 | Phase 1 完成后验收完整失败链 | 待实施 |
+| Phase 2 | A1 / P1 | 隔离业务接纳与控制面，修正限流分类 | Phase 1 完成后验收完整失败链 | 已验收 |
 | Phase 3 | B2 / P1、B4 / P2 | 统一插件故障隔离、队列唤醒与停机语义 | 无代码依赖；建议按表顺序执行 | 待实施 |
 | Phase 4 | B3 / P1 | 两级执行 RPC 校验预期实例 | 复用 Phase 1 精确淘汰机制 | 待实施 |
 | Phase 5 | A2 / P2、B5 / P2 | 恢复变化驱动上报，保护投影唯一所有权 | 无代码依赖，两项独立提交 | 待实施 |
@@ -265,7 +265,7 @@ git diff --check
 | 阶段 | 提交 | 验证结果 | 完成日期 |
 |---|---|---|---|
 | Phase 1 | `fix(master): 修复执行通道共享保活与精确淘汰`（本记录同提交） | Debug 55/55；ASan 客户端 9/9；格式与差异检查通过 | 2026-09-11 |
-| Phase 2 | 待填写 | 待执行 | — |
+| Phase 2 | `fix(worker): 隔离计算容量与控制面并精确分类RPC错误`（本记录同提交） | Debug 55/55；满载与错误注入通过 | 2026-09-11 |
 | Phase 3 | 待填写 | 待执行 | — |
 | Phase 4 | 待填写 | 待执行 | — |
 | Phase 5-A2 | 待填写 | 待执行 | — |
@@ -297,3 +297,15 @@ ASan 插桩覆盖本项目客户端与测试；Conan brpc 依赖未重新插桩�
 首次未抑制运行的 9 个断言全部通过，但 LSan 报告 brpc `Server::StartInternal` 的 keytable pool 保留分配。
 依赖源码 `server.cpp:919–925` 和 `Join()` 明确说明该设计；正式抑制仅匹配该第三方启动栈，不关闭其他泄漏检查。
 日志：`/tmp/dcp-phase1-build.log`、`/tmp/dcp-phase1-tests-unsandboxed.log`、`/tmp/dcp-phase1-asan-verified.log`。
+
+### Phase 2 实际验证
+
+- `./scripts/build.sh debug`：通过，无新增编译告警。
+- `./scripts/run_tests.sh --regex 'worker_client|plugin_client|worker_app_lifecycle'`：3/3 通过。
+- `./scripts/run_tests.sh`：沙箱外 55/55 通过（85.78 秒）。
+- 修改的 C++ 文件执行 `clang-format -i`；`git diff --check` 通过。
+- 真实 Worker 单槽执行由异步响应屏障占用，TTL 为 200ms，满载持续 1200ms，覆盖一次过期扫描；
+  心跳、注册、Probe 成功，超额计算在 500ms 内失败，插件实际调用次数保持 1。
+- 两级客户端注入 ELIMIT、EOVERCROWDED、EINTERNAL、EREQUEST、EEOF，验证不重试及分类；
+  JobService 与 PluginService/TaskService 验证会话保留、目录保留、不可用状态及断链清理。
+- 日志：`/tmp/dcp-phase2-build.log`、`/tmp/dcp-phase2-focused.log`、`/tmp/dcp-phase2-tests.log`。

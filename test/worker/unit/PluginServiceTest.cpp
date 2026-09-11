@@ -10,6 +10,8 @@
 #include <vector>
 
 #include <brpc/closure_guard.h>
+#include <brpc/controller.h>
+#include <brpc/errno.pb.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
@@ -17,6 +19,7 @@
 #include "Plugin/PluginDirectory.h"
 #include "Plugin/PluginService.h"
 #include "plugin_runtime_v2.pb.h"
+#include "Task/TaskService.h"
 
 namespace dcp {
 namespace {
@@ -42,10 +45,14 @@ public:
         response->set_instance_id("delayed-instance");
     }
 
-    void Calculate(google::protobuf::RpcController*, const dcp::plugin::v2::PluginCalculateRequest* request,
+    void Calculate(google::protobuf::RpcController* controller, const dcp::plugin::v2::PluginCalculateRequest* request,
                    dcp::plugin::v2::PluginCalculateResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
+        if (errorCode != 0) {
+            static_cast<brpc::Controller*>(controller)->SetFailed(errorCode, "注入 RPC 错误");
+            return;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         response->set_success(true);
         response->set_data(request->data());
@@ -64,6 +71,8 @@ public:
     }
 
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
+
+    int errorCode = 0;
 
 private:
     brpc::Server m_server;
@@ -146,6 +155,31 @@ TEST(PluginServiceTest, CalculateTimeoutKeepsInstanceSelectable)
     // 超时不应摘除实例：慢负载场景下实例保持可选，故障收敛交给心跳过期
     EXPECT_TRUE(service.Select("host/1001").has_value());
     EXPECT_EQ(1U, service.PluginCount());
+    runtime.Stop();
+}
+
+TEST(PluginServiceTest, RpcErrorClassificationPreservesHealthyDirectoryAndTaskStatus)
+{
+    DelayedRuntime runtime;
+    ASSERT_TRUE(runtime.Start());
+    PluginDirectory directory;
+    PluginClient client;
+    PluginService service({}, directory, client);
+    TaskService tasks({}, service);
+    ASSERT_TRUE(tasks.Start());
+    ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-a", runtime.Endpoint())).IsSuccess());
+    for (const int errorCode : {brpc::ELIMIT, brpc::EOVERCROWDED, brpc::EINTERNAL, brpc::EREQUEST}) {
+        runtime.errorCode = errorCode;
+        const auto result = tasks.Calculate({"host/1001", "{}"});
+        const auto expected = errorCode == brpc::ELIMIT || errorCode == brpc::EOVERCROWDED ? ResultCode::kUnavailable
+                                                                                           : ResultCode::kInternalError;
+        EXPECT_EQ(expected, result.status.code);
+        EXPECT_TRUE(service.Select("host/1001").has_value());
+    }
+    runtime.errorCode = brpc::EEOF;
+    EXPECT_EQ(ResultCode::kUnavailable, tasks.Calculate({"host/1001", "{}"}).status.code);
+    EXPECT_FALSE(service.Select("host/1001").has_value());
+    tasks.Stop();
     runtime.Stop();
 }
 

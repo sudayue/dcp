@@ -15,6 +15,8 @@
 #include <string>
 
 #include <brpc/closure_guard.h>
+#include <brpc/controller.h>
+#include <brpc/errno.pb.h>
 #include <brpc/server.h>
 
 #include "worker_execution_v2.pb.h"
@@ -49,8 +51,11 @@ public:
         if (delayMs > 0) {
             bthread_usleep(static_cast<long long>(delayMs) * 1000);
         }
+        if (errorCode != 0) {
+            static_cast<brpc::Controller*>(controller)->SetFailed(errorCode, "注入 RPC 错误");
+        }
         if (dropCalculateV2Response.load(std::memory_order_acquire)) {
-            controller->SetFailed("模拟 v2 Calculate 响应丢失");
+            static_cast<brpc::Controller*>(controller)->SetFailed(brpc::EEOF, "模拟连接断开");
         }
     }
 
@@ -75,6 +80,7 @@ public:
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
 
     // 可配置响应
+    int errorCode = 0;
     bool calculateV2Success = true;
     std::string calculateV2Data = R"({"value":"calculated-v2"})";
     std::string calculateV2Message = "calculate-v2-result";

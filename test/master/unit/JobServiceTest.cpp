@@ -123,6 +123,27 @@ TEST_F(JobServiceTest, AcceptedTransportFailureBecomesQueryableFailedWithoutRetr
     EXPECT_EQ(1, calls.load(std::memory_order_relaxed));
 }
 
+TEST_F(JobServiceTest, NonConnectionFailuresPreserveWorkerSession)
+{
+    JobRegistry registry;
+    WorkerService workers({}, m_runtimeDb);
+    RegisterRoute(workers);
+    WorkerCallStatus injected = WorkerCallStatus::kUnavailable;
+    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const CalculateCommand&) {
+                           return CalculateResult{injected, {}, "注入失败"};
+                       }));
+    ASSERT_TRUE(service.Start());
+    for (const auto status :
+         {WorkerCallStatus::kUnavailable, WorkerCallStatus::kTimeout, WorkerCallStatus::kRejected}) {
+        injected = status;
+        EXPECT_EQ(status, service.Run("model/7", "{}").status);
+        EXPECT_TRUE(std::holds_alternative<WorkerReservation>(workers.ReserveWorker("model/7")));
+    }
+    injected = WorkerCallStatus::kTransportFailure;
+    EXPECT_EQ(injected, service.Run("model/7", "{}").status);
+    EXPECT_TRUE(std::holds_alternative<ReserveFailure>(workers.ReserveWorker("model/7")));
+}
+
 TEST_F(JobServiceTest, MissingRouteIsAcceptedThenObservedAsFailed)
 {
     JobRegistry registry;

@@ -6,6 +6,7 @@
 #include "PluginClient.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <utility>
 
 #include <brpc/channel.h>
@@ -100,6 +101,22 @@ PluginCalculationResult PluginClient::Calculate(const worker::PluginTarget& targ
                     {},
                     "Plugin Calculate 超时（" + std::to_string(m_options.rpcTimeoutMs) +
                         "ms）: endpoint=" + target.rpcEndpoint};
+        }
+        switch (controller.ErrorCode()) {
+            case brpc::ELIMIT:
+            case brpc::EOVERCROWDED:
+                return {PluginRpcStatus::kUnavailable, {}, "远端暂时不可用：" + controller.ErrorText()};
+            case ECONNREFUSED:
+            case ECONNRESET:
+            case ECONNABORTED:
+            case ENOTCONN:
+            case EPIPE:
+            case brpc::EFAILEDSOCKET:
+            case brpc::EEOF:
+            case brpc::ECLOSE:
+                break;
+            default:
+                return {PluginRpcStatus::kRejected, {}, "RPC 请求失败：" + controller.ErrorText()};
         }
         return {PluginRpcStatus::kTransportFailure, {}, controller.ErrorText()};
     }

@@ -128,6 +128,21 @@ TEST_F(WorkerClientTest, TransportFailureIsNotRetried)
     EXPECT_EQ(1U, m_server.calculateV2CallCount.load(std::memory_order_acquire));
 }
 
+TEST_F(WorkerClientTest, LimitsAndServerErrorsKeepCachedChannel)
+{
+    const auto entry = WorkerClientTestPeer::Acquire(*m_client, Target());
+    for (const int errorCode : {brpc::ELIMIT, brpc::EOVERCROWDED, brpc::EINTERNAL, brpc::EREQUEST}) {
+        m_server.errorCode = errorCode;
+        const auto result = m_client->Calculate(Target(), {"model/7", "{}"});
+        const auto expected = errorCode == brpc::ELIMIT || errorCode == brpc::EOVERCROWDED
+                                  ? WorkerCallStatus::kUnavailable
+                                  : WorkerCallStatus::kRejected;
+        EXPECT_EQ(expected, result.status);
+        EXPECT_EQ(entry, WorkerClientTestPeer::Acquire(*m_client, Target()));
+    }
+    EXPECT_EQ(4U, m_server.calculateV2CallCount.load());
+}
+
 TEST_F(WorkerClientTest, TimeoutIsDistinguishedFromTransportFailure)
 {
     // 服务器延迟 300ms 回包 > 客户端 100ms 超时：必须归类为 kTimeout 而非连接级失败

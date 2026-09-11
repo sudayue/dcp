@@ -44,8 +44,8 @@ bool ValidateEndpoints(const std::string& masterControlAddress, const std::strin
 TaskServiceOptions MakeTaskServiceOptions(const WorkerApp::Options& options)
 {
     TaskServiceOptions serviceOptions = options.taskService;
-    serviceOptions.maxTasks = static_cast<std::size_t>(
-        options.maxConcurrency > 0 ? options.maxConcurrency : kDefaultWorkerMaxConcurrency);
+    serviceOptions.maxTasks =
+        static_cast<std::size_t>(options.maxConcurrency > 0 ? options.maxConcurrency : kDefaultWorkerMaxConcurrency);
     return serviceOptions;
 }
 
@@ -89,7 +89,6 @@ WorkerApp::WorkerApp(const Options& options)
     : m_masterControlAddress(options.masterControlAddress),
       m_workerEndpoint(options.workerEndpoint),
       m_workerInstanceId(GenerateUuidV4()),
-      m_maxConcurrency(options.maxConcurrency),
       m_allowedPluginEndpointHosts(options.allowedPluginEndpointHosts),
       m_masterSessionOptions(MakeMasterSessionOptions(options)),
       m_failStartStage(options.failStartStage),
@@ -165,8 +164,6 @@ bool WorkerApp::StartImpl(StartProgress* progress)
 
     m_registrationV2Rpc->SetAllowedEndpointHosts(m_allowedPluginEndpointHosts);
 
-    const int maxConcurrency = m_maxConcurrency > 0 ? m_maxConcurrency : kDefaultWorkerMaxConcurrency;
-
     // 步骤 1：启动 RPC Server，同时暴露任务服务和插件注册服务。
     m_rpcServer = std::make_unique<brpc::Server>();
     m_taskV2Rpc = std::make_unique<WorkerExecutionV2Rpc>(m_taskService.get(), m_workerInstanceId);
@@ -182,7 +179,7 @@ bool WorkerApp::StartImpl(StartProgress* progress)
     }
 
     brpc::ServerOptions serverOpts;
-    serverOpts.max_concurrency = maxConcurrency;
+    // 计算容量由 TaskService 管理，控制面不共享计算槽。
     // 只绑定启动前已确定的固定 endpoint；生产路径禁止端口 0。
     if (m_rpcServer->Start(m_workerEndpoint.c_str(), &serverOpts) != 0) {
         ERRLOG("Worker RPC Server 启动失败：%s", m_workerEndpoint.c_str());

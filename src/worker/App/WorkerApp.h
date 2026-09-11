@@ -215,8 +215,7 @@ private:
     bool m_stopRequested = false;
     std::string m_masterControlAddress;                     ///< Master 地址
     std::string m_workerEndpoint;                           ///< Worker endpoint
-    std::string m_workerInstanceId;                          ///< Worker 实例 ID（构造时生成，终生不变）
-    int m_maxConcurrency = kDefaultWorkerMaxConcurrency;    ///< 最大并发作业数
+    std::string m_workerInstanceId;                         ///< Worker 实例 ID（构造时生成，终生不变）
     std::vector<std::string> m_allowedPluginEndpointHosts;  ///< 允许反连的插件主机
     MasterSessionOptions m_masterSessionOptions;
     std::function<bool(StartStage)> m_failStartStage;

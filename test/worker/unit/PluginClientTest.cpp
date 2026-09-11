@@ -9,6 +9,8 @@
 #include <thread>
 
 #include <brpc/closure_guard.h>
+#include <brpc/controller.h>
+#include <brpc/errno.pb.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
@@ -43,8 +45,11 @@ public:
         response->set_success(m_success);
         response->set_data(request->data());
         response->set_message(m_message);
+        if (m_errorCode != 0) {
+            static_cast<brpc::Controller*>(controller)->SetFailed(m_errorCode, "注入 RPC 错误");
+        }
         if (m_dropResponse) {
-            controller->SetFailed("模拟响应丢失");
+            static_cast<brpc::Controller*>(controller)->SetFailed(brpc::EEOF, "模拟连接断开");
         }
     }
 
@@ -65,6 +70,7 @@ public:
     dcp::common::v2::Plugin::Type m_type = dcp::common::v2::Plugin::MODEL;
     std::string m_name = "Bellhop 声场模型";
     std::string m_instanceId = "plugin-instance";
+    int m_errorCode = 0;
     bool m_success = true;
     bool m_dropResponse = false;
     int m_calculateDelayMs = 0;
@@ -126,6 +132,20 @@ TEST_F(PluginClientTest, CalculateTransportFailureIsNotRetried)
     const auto result = client.Calculate({"plugin-instance", m_runtime.Endpoint()}, "{}");
     EXPECT_EQ(PluginRpcStatus::kTransportFailure, result.status);
     EXPECT_EQ(1, m_runtime.m_calculateCalls.load(std::memory_order_relaxed));
+}
+
+TEST_F(PluginClientTest, LimitsAndServerErrorsAreNotConnectionFailures)
+{
+    PluginClient client;
+    for (const int errorCode : {brpc::ELIMIT, brpc::EOVERCROWDED, brpc::EINTERNAL, brpc::EREQUEST}) {
+        m_runtime.m_errorCode = errorCode;
+        const auto result = client.Calculate({"plugin-instance", m_runtime.Endpoint()}, "{}");
+        const auto expected = errorCode == brpc::ELIMIT || errorCode == brpc::EOVERCROWDED
+                                  ? PluginRpcStatus::kUnavailable
+                                  : PluginRpcStatus::kRejected;
+        EXPECT_EQ(expected, result.status);
+    }
+    EXPECT_EQ(4, m_runtime.m_calculateCalls.load());
 }
 
 TEST_F(PluginClientTest, SlowCalculateMapsToTimeoutNotTransportFailure)

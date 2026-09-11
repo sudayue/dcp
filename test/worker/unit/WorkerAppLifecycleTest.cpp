@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -18,6 +19,7 @@
 #include <gtest/gtest.h>
 
 #include "App/WorkerApp.h"
+#include "plugin_runtime_v2.pb.h"
 
 namespace dcp {
 namespace {
@@ -160,6 +162,142 @@ protected:
     FakeMasterControl m_master;
     brpc::Server m_masterServer;
 };
+
+/** @brief 保留异步响应形成确定的满载屏障，释放后才完成计算 */
+class BlockingRuntime final : public dcp::plugin::v2::PluginRuntimeV2Service
+{
+public:
+    ~BlockingRuntime() override { Release(); }
+
+    void Probe(google::protobuf::RpcController*, const dcp::plugin::v2::ProbeRequest*,
+               dcp::plugin::v2::ProbeResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard guard(done);
+        response->mutable_plugin()->set_type(dcp::common::v2::Plugin::MODEL);
+        response->mutable_plugin()->set_id(7);
+        response->mutable_plugin()->set_name("满载测试插件");
+        response->set_instance_id(INSTANCE_ID);
+    }
+
+    void Calculate(google::protobuf::RpcController*, const dcp::plugin::v2::PluginCalculateRequest*,
+                   dcp::plugin::v2::PluginCalculateResponse* response, google::protobuf::Closure* done) override
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        ++calls;
+        response->set_success(true);
+        response->set_data("{}");
+        m_pending.push_back(done);
+        m_condition.notify_all();
+    }
+
+    bool WaitForExecution()
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        return m_condition.wait_for(lock, std::chrono::seconds(2), [&] { return !m_pending.empty(); });
+    }
+
+    void Release()
+    {
+        std::vector<google::protobuf::Closure*> pending;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            pending.swap(m_pending);
+        }
+        for (auto* completion : pending) {
+            completion->Run();
+        }
+    }
+
+    static constexpr const char* INSTANCE_ID = "12345678-1234-4234-8234-123456789abc";
+    std::atomic<int> calls{0};
+
+private:
+    std::mutex m_mutex;
+    std::condition_variable m_condition;
+    std::vector<google::protobuf::Closure*> m_pending;
+};
+
+TEST_F(WorkerAppLifecycleTest, FullComputeCapacityKeepsControlPlaneAliveBeyondPluginTtl)
+{
+    BlockingRuntime runtime;
+    brpc::Server pluginServer;
+    ASSERT_EQ(0, pluginServer.AddService(&runtime, brpc::SERVER_DOESNT_OWN_SERVICE));
+    ASSERT_EQ(0, pluginServer.Start("127.0.0.1:0", nullptr));
+    const std::string pluginEndpoint = "127.0.0.1:" + std::to_string(pluginServer.listen_address().port);
+    auto options = Options();
+    options.maxConcurrency = 1;
+    options.pluginHeartbeatTimeoutMs = 200;
+    options.pluginChannel.rpcTimeoutMs = 5000;
+    WorkerApp app(options);
+    ASSERT_TRUE(app.Start());
+    brpc::Channel channel;
+    brpc::ChannelOptions channelOptions;
+    channelOptions.timeout_ms = 3000;
+    channelOptions.max_retry = 0;
+    ASSERT_EQ(0, channel.Init(options.workerEndpoint.c_str(), &channelOptions));
+    dcp::worker::v2::PluginRegistrationService_Stub registration(&channel);
+    dcp::worker::v2::WorkerExecutionV2Service_Stub execution(&channel);
+    dcp::worker::v2::RegisterPluginRequest registrationRequest;
+    registrationRequest.mutable_plugin()->set_type(dcp::common::v2::Plugin::MODEL);
+    registrationRequest.mutable_plugin()->set_id(7);
+    registrationRequest.mutable_plugin()->set_name("满载测试插件");
+    registrationRequest.set_endpoint(pluginEndpoint);
+    registrationRequest.set_instance_id(BlockingRuntime::INSTANCE_ID);
+    const auto registerPlugin = [&] {
+        brpc::Controller controller;
+        dcp::worker::v2::RegisterPluginResponse response;
+        registration.RegisterPlugin(&controller, &registrationRequest, &response, nullptr);
+        EXPECT_FALSE(controller.Failed());
+        EXPECT_TRUE(response.success());
+    };
+    registerPlugin();
+    auto calculate = [&] {
+        brpc::Controller controller;
+        dcp::worker::v2::WorkerCalculateRequest request;
+        request.set_route_key("model/7");
+        request.set_data("{}");
+        dcp::worker::v2::WorkerCalculateResponse response;
+        execution.Calculate(&controller, &request, &response, nullptr);
+        EXPECT_FALSE(controller.Failed());
+        return response.success();
+    };
+    auto running = std::async(std::launch::async, calculate);
+    const bool entered = runtime.WaitForExecution();
+    EXPECT_TRUE(entered);
+    if (entered) {
+        // 超过 TTL 和一次过期扫描，始终以未释放的执行屏障确认满载。
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);
+        do {
+            brpc::Controller heartbeatController;
+            heartbeatController.set_timeout_ms(100);
+            dcp::worker::v2::PluginHeartbeatRequest heartbeatRequest;
+            heartbeatRequest.set_endpoint(pluginEndpoint);
+            heartbeatRequest.set_instance_id(BlockingRuntime::INSTANCE_ID);
+            dcp::worker::v2::PluginHeartbeatResponse heartbeatResponse;
+            registration.PluginHeartbeat(&heartbeatController, &heartbeatRequest, &heartbeatResponse, nullptr);
+            EXPECT_FALSE(heartbeatController.Failed());
+            EXPECT_TRUE(heartbeatResponse.registered());
+            brpc::Controller probeController;
+            probeController.set_timeout_ms(100);
+            dcp::worker::v2::WorkerProbeRequest probeRequest;
+            dcp::worker::v2::WorkerProbeResponse probeResponse;
+            execution.WorkerProbe(&probeController, &probeRequest, &probeResponse, nullptr);
+            EXPECT_FALSE(probeController.Failed());
+            EXPECT_EQ(1U, probeResponse.capacity());
+            EXPECT_EQ(std::future_status::timeout, running.wait_for(std::chrono::milliseconds(20)));
+        } while (std::chrono::steady_clock::now() < deadline);
+        registerPlugin();
+        const auto start = std::chrono::steady_clock::now();
+        EXPECT_FALSE(calculate());
+        EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(500));
+        EXPECT_EQ(1, runtime.calls.load());
+    }
+    runtime.Release();
+    EXPECT_TRUE(running.get());
+    app.Stop();
+    pluginServer.Stop(0);
+    pluginServer.Join();
+}
 
 TEST_F(WorkerAppLifecycleTest, WorkerReregistersAfterMasterRestartOnSameAddress)
 {

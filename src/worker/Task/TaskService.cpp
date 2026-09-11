@@ -78,7 +78,7 @@ struct TaskService::Impl
         if (result.status == PluginRpcStatus::kSucceeded) {
             return {{ResultCode::kOk, "计算成功"}, result.resultJson};
         }
-        if (result.status == PluginRpcStatus::kTransportFailure) {
+        if (result.status == PluginRpcStatus::kTransportFailure || result.status == PluginRpcStatus::kUnavailable) {
             return {{ResultCode::kUnavailable, result.errorMessage}, {}};
         }
         if (result.status == PluginRpcStatus::kTimeout) {
