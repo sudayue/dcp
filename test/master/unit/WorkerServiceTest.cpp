@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <gtest/gtest.h>
+#include <sqlite3.h>
 
 #include "Runtime/RuntimeDb.h"
 #include "Worker/WorkerService.h"
@@ -35,7 +36,7 @@ protected:
         m_dbPath = std::filesystem::temp_directory_path() / ("dcp_worker_service_" + std::to_string(getpid()) + ".db");
         std::filesystem::remove(m_dbPath);
         m_runtimeDb = std::make_unique<RuntimeDb>(RuntimeDbOptions{m_dbPath, "master"});
-        ASSERT_TRUE(m_runtimeDb->Initialize(getpid()));
+        ASSERT_EQ(RuntimeDbInitResult::kReady, m_runtimeDb->Initialize(getpid()));
     }
 
     void TearDown() override
@@ -47,6 +48,19 @@ protected:
     std::filesystem::path m_dbPath;
     std::unique_ptr<RuntimeDb> m_runtimeDb;
 };
+
+TEST_F(WorkerServiceTest, ProjectionWriteFailureDoesNotChangeBusinessRouting)
+{
+    sqlite3* external = nullptr;
+    ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.c_str(), &external));
+    ASSERT_EQ(SQLITE_OK, sqlite3_exec(external, "DROP TABLE worker_runtime", nullptr, nullptr, nullptr));
+    ASSERT_EQ(SQLITE_OK, sqlite3_close(external));
+    WorkerService service({}, *m_runtimeDb);
+    EXPECT_TRUE(service.RegisterWorkerV2("worker-a", "instance-a", 2).accepted);
+    EXPECT_FALSE(m_runtimeDb->IsAvailable());
+    EXPECT_TRUE(service.ApplyPluginReport(MakeReport("worker-a", "instance-a")).accepted);
+    EXPECT_TRUE(std::holds_alternative<WorkerReservation>(service.ReserveWorker("model/7")));
+}
 
 TEST_F(WorkerServiceTest, V2RegistrationReplacesEndpointOwner)
 {

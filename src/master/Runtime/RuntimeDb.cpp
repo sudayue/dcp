@@ -6,6 +6,10 @@
 #include "RuntimeDb.h"
 
 #include <filesystem>
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 #include <memory>
 #include <mutex>
 #include <utility>
@@ -114,6 +118,24 @@ bool BindWorkerStatement(sqlite3_stmt* statement, const WorkerRuntimeRow& worker
 
 }  // namespace
 
+/** @brief 排他锁描述符持有至 Close；不删除锁文件，避免产生不同锁 inode */
+struct RuntimeDb::OwnerLock
+{
+    explicit OwnerLock(const std::filesystem::path& path)
+        : descriptor(open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600))
+    {
+    }
+    ~OwnerLock()
+    {
+        if (descriptor >= 0) {
+            close(descriptor);
+        }
+    }
+    OwnerLock(const OwnerLock&) = delete;
+    OwnerLock& operator=(const OwnerLock&) = delete;
+    int descriptor;
+};
+
 RuntimeDb::RuntimeDb(RuntimeDbOptions options) : m_options(std::move(options)) {}
 
 RuntimeDb::~RuntimeDb()
@@ -121,29 +143,53 @@ RuntimeDb::~RuntimeDb()
     Close();
 }
 
-bool RuntimeDb::Initialize(int ownerPid)
+RuntimeDbInitResult RuntimeDb::Initialize(int ownerPid)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     CloseLocked();
 
     if (ownerPid <= 0 || m_options.dbPath.empty() || (m_options.mode != "master" && m_options.mode != "standalone")) {
         WARNLOG("RuntimeDb 初始化参数无效");
-        return false;
+        return RuntimeDbInitResult::kProjectionUnavailable;
     }
 
+    std::error_code pathError;
+    const auto absolutePath = std::filesystem::absolute(m_options.dbPath, pathError);
+    if (pathError) {
+        return RuntimeDbInitResult::kProjectionUnavailable;
+    }
+    const auto canonicalPath = std::filesystem::weakly_canonical(absolutePath, pathError);
+    if (pathError) {
+        return RuntimeDbInitResult::kProjectionUnavailable;
+    }
+    std::filesystem::create_directories(canonicalPath.parent_path(), pathError);
+    if (pathError) {
+        WARNLOG("RuntimeDb 创建目录失败：%s", pathError.message().c_str());
+        return RuntimeDbInitResult::kProjectionUnavailable;
+    }
+    m_options.dbPath = canonicalPath;
+    if (!m_ownerLock) {
+        auto ownerLock = std::make_unique<OwnerLock>(canonicalPath.string() + ".lock");
+        if (ownerLock->descriptor < 0) {
+            WARNLOG("RuntimeDb 无法打开所有权锁：%s", canonicalPath.c_str());
+            return RuntimeDbInitResult::kProjectionUnavailable;
+        }
+        if (flock(ownerLock->descriptor, LOCK_EX | LOCK_NB) != 0) {
+            const int lockError = errno;
+            if (lockError == EWOULDBLOCK || lockError == EAGAIN) {
+                WARNLOG("RuntimeDb 已由其他进程占用：%s", canonicalPath.c_str());
+                return RuntimeDbInitResult::kOwnerConflict;
+            }
+            WARNLOG("RuntimeDb 无法取得所有权锁：%s", canonicalPath.c_str());
+            return RuntimeDbInitResult::kProjectionUnavailable;
+        }
+        m_ownerLock = std::move(ownerLock);
+    }
+
+    // 取得锁后才允许删除旧投影；后续任何失败均保留锁直到显式 Close。
     if (!RemoveProjectionFile(m_options.dbPath) || !RemoveProjectionFile(m_options.dbPath.string() + "-wal") ||
         !RemoveProjectionFile(m_options.dbPath.string() + "-shm")) {
-        return false;
-    }
-
-    const auto parent = m_options.dbPath.parent_path();
-    if (!parent.empty()) {
-        std::error_code errorCode;
-        std::filesystem::create_directories(parent, errorCode);
-        if (errorCode) {
-            WARNLOG("RuntimeDb 创建目录失败：%s", errorCode.message().c_str());
-            return false;
-        }
+        return RuntimeDbInitResult::kProjectionUnavailable;
     }
 
     const int openResult = sqlite3_open_v2(m_options.dbPath.c_str(), &m_db,
@@ -151,14 +197,14 @@ bool RuntimeDb::Initialize(int ownerPid)
     if (openResult != SQLITE_OK) {
         WARNLOG("RuntimeDb 打开失败：%s", m_db != nullptr ? sqlite3_errmsg(m_db) : "未知错误");
         CloseLocked();
-        return false;
+        return RuntimeDbInitResult::kProjectionUnavailable;
     }
     // WAL 下写-写竞争仅可能来自本进程外；给外部操作留出合理等待窗口
     sqlite3_busy_timeout(m_db, 5000);
 
     if (!CreateSchemaLocked()) {
         CloseLocked();
-        return false;
+        return RuntimeDbInitResult::kProjectionUnavailable;
     }
 
     constexpr const char* kMetaSql =
@@ -167,13 +213,14 @@ bool RuntimeDb::Initialize(int ownerPid)
     if (!statement || sqlite3_bind_int(statement.get(), 1, ownerPid) != SQLITE_OK ||
         !BindText(statement.get(), 2, m_options.mode) || sqlite3_step(statement.get()) != SQLITE_DONE) {
         WARNLOG("RuntimeDb 写入进程元数据失败：%s", sqlite3_errmsg(m_db));
+        statement.reset();
         CloseLocked();
-        return false;
+        return RuntimeDbInitResult::kProjectionUnavailable;
     }
 
     m_available = true;
     INFOLOG("RuntimeDb 已初始化：%s", m_options.dbPath.c_str());
-    return true;
+    return RuntimeDbInitResult::kReady;
 }
 
 bool RuntimeDb::SetReady(bool ready)
@@ -353,6 +400,7 @@ void RuntimeDb::Close()
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     CloseLocked();
+    m_ownerLock.reset();
 }
 
 bool RuntimeDb::IsAvailable() const

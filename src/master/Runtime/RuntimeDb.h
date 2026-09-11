@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -49,6 +50,14 @@ struct RuntimeDbOptions
     std::string mode = "master";
 };
 
+/** @brief 启动时区分 owner 冲突与可降级的投影故障 */
+enum class RuntimeDbInitResult
+{
+    kReady,
+    kOwnerConflict,
+    kProjectionUnavailable,
+};
+
 /**
  * @brief 本机运行状态投影数据库
  *
@@ -66,7 +75,7 @@ public:
     RuntimeDb& operator=(const RuntimeDb&) = delete;
 
     /** @brief 删除旧投影并以 ready=0 初始化数据库 */
-    bool Initialize(int ownerPid);
+    RuntimeDbInitResult Initialize(int ownerPid);
 
     /** @brief 更新进程就绪状态 */
     bool SetReady(bool ready);
@@ -96,6 +105,8 @@ private:
     void MarkUnavailableLocked();
     void CloseLocked();
 
+    struct OwnerLock;
+    std::unique_ptr<OwnerLock> m_ownerLock;
     RuntimeDbOptions m_options;
     mutable bthread::Mutex m_mutex;
     sqlite3* m_db = nullptr;

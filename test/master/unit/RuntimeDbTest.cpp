@@ -4,6 +4,11 @@
  */
 
 #include <atomic>
+#include <array>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -144,7 +149,7 @@ protected:
 TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionThree)
 {
     RuntimeDb db(MakeOptions());
-    ASSERT_TRUE(db.Initialize(getpid()));
+    ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
     ASSERT_TRUE(db.IsAvailable());
 
     ReadOnlyDb reader(m_dbPath);
@@ -161,7 +166,7 @@ TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionThree)
 TEST_F(RuntimeDbTest, SchemaV3ColumnsAreFrozenAndLogical)
 {
     RuntimeDb db(MakeOptions());
-    ASSERT_TRUE(db.Initialize(getpid()));
+    ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
 
     ReadOnlyDb reader(m_dbPath);
     const auto workerColumns = reader.ColumnNames("worker_runtime");
@@ -175,7 +180,7 @@ TEST_F(RuntimeDbTest, SchemaV3ColumnsAreFrozenAndLogical)
 TEST_F(RuntimeDbTest, ReadyLifecycleIsExplicitAndIdempotent)
 {
     RuntimeDb db(MakeOptions("standalone"));
-    ASSERT_TRUE(db.Initialize(getpid()));
+    ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
 
     ASSERT_TRUE(db.SetReady(true));
     EXPECT_EQ(1, ReadOnlyDb(m_dbPath).Int64("SELECT ready FROM runtime_meta WHERE singleton=1"));
@@ -188,7 +193,7 @@ TEST_F(RuntimeDbTest, ReadyLifecycleIsExplicitAndIdempotent)
 TEST_F(RuntimeDbTest, RegistrationCreatesOfflineWorker)
 {
     RuntimeDb db(MakeOptions());
-    ASSERT_TRUE(db.Initialize(getpid()));
+    ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
     ASSERT_TRUE(db.ProjectWorker(MakeWorker("worker-a", 1)));
 
     ReadOnlyDb reader(m_dbPath);
@@ -199,7 +204,7 @@ TEST_F(RuntimeDbTest, RegistrationCreatesOfflineWorker)
 TEST_F(RuntimeDbTest, ProjectPluginsReplacesFullLogicalSet)
 {
     RuntimeDb db(MakeOptions());
-    ASSERT_TRUE(db.Initialize(getpid()));
+    ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
     ASSERT_TRUE(db.ProjectWorker(MakeWorker("worker-a", 1)));
     ASSERT_TRUE(db.ProjectPlugins(MakeWorker("worker-a", 2), {MakePlugin(1), MakePlugin(2)}));
 
@@ -222,7 +227,7 @@ TEST_F(RuntimeDbTest, ProjectPluginsReplacesFullLogicalSet)
 TEST_F(RuntimeDbTest, StaleSequenceProjectionIsNoOp)
 {
     RuntimeDb db(MakeOptions());
-    ASSERT_TRUE(db.Initialize(getpid()));
+    ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
     ASSERT_TRUE(db.ProjectPlugins(MakeWorker("worker-a", 2), {MakePlugin(1)}));
 
     ASSERT_TRUE(db.ProjectPlugins(MakeWorker("worker-a", 1), {MakePlugin(9)}));
@@ -237,7 +242,7 @@ TEST_F(RuntimeDbTest, StaleSequenceProjectionIsNoOp)
 TEST_F(RuntimeDbTest, ProjectOfflineKeepsWorkerRowAndDeletesPluginRows)
 {
     RuntimeDb db(MakeOptions());
-    ASSERT_TRUE(db.Initialize(getpid()));
+    ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
     ASSERT_TRUE(db.ProjectPlugins(MakeWorker("worker-a", 1), {MakePlugin(1)}));
     ASSERT_TRUE(db.ProjectOffline(MakeWorker("worker-a", 2)));
 
@@ -255,7 +260,7 @@ TEST_F(RuntimeDbTest, ProjectOfflineKeepsWorkerRowAndDeletesPluginRows)
 TEST_F(RuntimeDbTest, PluginTypeTextUsesUnifiedMapping)
 {
     RuntimeDb db(MakeOptions());
-    ASSERT_TRUE(db.Initialize(getpid()));
+    ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
 
     PluginRuntimeRow host = MakePlugin(7, "");
     host.type = PluginType::kHost;
@@ -270,17 +275,122 @@ TEST_F(RuntimeDbTest, PluginTypeTextUsesUnifiedMapping)
     EXPECT_EQ(reader.Text("SELECT type FROM plugin_runtime WHERE id=1"), PluginTypeName(PluginType::kModel));
 }
 
+TEST_F(RuntimeDbTest, PathAliasesRejectSecondOwnerWithoutChangingProjection)
+{
+    RuntimeDb first(MakeOptions());
+    ASSERT_EQ(RuntimeDbInitResult::kReady, first.Initialize(getpid()));
+    ASSERT_TRUE(first.ProjectPlugins(MakeWorker("worker-a", 1), {MakePlugin(7)}));
+    ASSERT_TRUE(first.SetReady(true));
+    const auto alias = m_dbPath.string() + ".alias";
+    std::filesystem::create_symlink(m_dbPath, alias);
+    for (const auto& path : {m_dbPath, std::filesystem::relative(m_dbPath), std::filesystem::path(alias)}) {
+        auto options = MakeOptions("standalone");
+        options.dbPath = path;
+        RuntimeDb contender(options);
+        EXPECT_EQ(RuntimeDbInitResult::kOwnerConflict, contender.Initialize(getpid()));
+        ReadOnlyDb reader(m_dbPath);
+        EXPECT_EQ(getpid(), reader.Int64("SELECT owner_pid FROM runtime_meta"));
+        EXPECT_EQ(1, reader.Int64("SELECT ready FROM runtime_meta"));
+        EXPECT_EQ(1, reader.Int64("SELECT COUNT(*) FROM worker_runtime"));
+        EXPECT_EQ(7, reader.Int64("SELECT id FROM plugin_runtime"));
+    }
+    std::filesystem::remove(alias);
+}
+
+TEST_F(RuntimeDbTest, UnavailableProjectionRetainsOwnershipUntilClose)
+{
+    RuntimeDb first(MakeOptions());
+    ASSERT_EQ(RuntimeDbInitResult::kReady, first.Initialize(getpid()));
+    sqlite3* external = nullptr;
+    ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.c_str(), &external));
+    ASSERT_EQ(SQLITE_OK, sqlite3_exec(external, "DROP TABLE runtime_meta", nullptr, nullptr, nullptr));
+    ASSERT_EQ(SQLITE_OK, sqlite3_close(external));
+    EXPECT_FALSE(first.SetReady(true));
+    EXPECT_FALSE(first.IsAvailable());
+    RuntimeDb contender(MakeOptions());
+    EXPECT_EQ(RuntimeDbInitResult::kOwnerConflict, contender.Initialize(getpid()));
+    first.Close();
+    EXPECT_TRUE(std::filesystem::exists(m_dbPath.string() + ".lock"));
+    EXPECT_EQ(RuntimeDbInitResult::kReady, contender.Initialize(getpid()));
+}
+
+TEST_F(RuntimeDbTest, InitializationFailureAfterLockKeepsOwnership)
+{
+    std::filesystem::create_directory(m_dbPath);
+    std::ofstream(m_dbPath / "occupied") << "非空目录";
+    RuntimeDb first(MakeOptions());
+    EXPECT_EQ(RuntimeDbInitResult::kProjectionUnavailable, first.Initialize(getpid()));
+    RuntimeDb contender(MakeOptions());
+    EXPECT_EQ(RuntimeDbInitResult::kOwnerConflict, contender.Initialize(getpid()));
+    first.Close();
+    std::filesystem::remove_all(m_dbPath);
+    EXPECT_EQ(RuntimeDbInitResult::kReady, contender.Initialize(getpid()));
+}
+
+TEST_F(RuntimeDbTest, OwnerLockIsCloseOnExec)
+{
+    RuntimeDb db(MakeOptions());
+    ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
+    bool found = false;
+    for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fd")) {
+        std::error_code error;
+        const auto target = std::filesystem::read_symlink(entry.path(), error);
+        if (!error && target == m_dbPath.string() + ".lock") {
+            const int descriptor = std::stoi(entry.path().filename().string());
+            EXPECT_NE(0, fcntl(descriptor, F_GETFD) & FD_CLOEXEC);
+            found = true;
+        }
+    }
+    EXPECT_TRUE(found);
+}
+
+TEST_F(RuntimeDbTest, AbnormalOwnerExitAllowsTakeoverAcrossProcesses)
+{
+    std::array<int, 2> descriptors{};
+    ASSERT_EQ(0, pipe(descriptors.data()));
+    const pid_t child = fork();
+    ASSERT_GE(child, 0);
+    if (child == 0) {
+        close(descriptors[0]);
+        RuntimeDb owner(MakeOptions());
+        const char ready = owner.Initialize(getpid()) == RuntimeDbInitResult::kReady ? '1' : '0';
+        (void)write(descriptors[1], &ready, 1);
+        close(descriptors[1]);
+        for (;;) {
+            pause();
+        }
+    }
+    close(descriptors[1]);
+    pollfd notification{descriptors[0], POLLIN, 0};
+    const int notified = poll(&notification, 1, 3000);
+    char ready = '0';
+    if (notified > 0) {
+        EXPECT_EQ(1, read(descriptors[0], &ready, 1));
+    }
+    close(descriptors[0]);
+    EXPECT_EQ('1', ready);
+    RuntimeDb contender(MakeOptions());
+    if (ready == '1') {
+        EXPECT_EQ(RuntimeDbInitResult::kOwnerConflict, contender.Initialize(getpid()));
+    }
+    EXPECT_EQ(0, kill(child, SIGKILL));
+    int status = 0;
+    EXPECT_EQ(child, waitpid(child, &status, 0));
+    EXPECT_TRUE(WIFSIGNALED(status));
+    EXPECT_EQ(RuntimeDbInitResult::kReady, contender.Initialize(getpid()));
+}
+
 TEST_F(RuntimeDbTest, RestartRemovesStaleProjection)
 {
     {
         RuntimeDb first(MakeOptions());
-        ASSERT_TRUE(first.Initialize(getpid()));
+        ASSERT_EQ(RuntimeDbInitResult::kReady, first.Initialize(getpid()));
         ASSERT_TRUE(first.ProjectPlugins(MakeWorker("worker-old", 1), {MakePlugin(1)}));
         ASSERT_TRUE(first.SetReady(true));
     }
 
     RuntimeDb second(MakeOptions());
-    ASSERT_TRUE(second.Initialize(getpid()));
+    ASSERT_EQ(RuntimeDbInitResult::kReady, second.Initialize(getpid()));
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ(0, reader.Int64("SELECT ready FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ(0, reader.Int64("SELECT COUNT(*) FROM worker_runtime"));
@@ -290,7 +400,7 @@ TEST_F(RuntimeDbTest, RestartRemovesStaleProjection)
 TEST_F(RuntimeDbTest, ConcurrentProjectionsRemainWholeTransactions)
 {
     RuntimeDb db(MakeOptions());
-    ASSERT_TRUE(db.Initialize(getpid()));
+    ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
     ASSERT_TRUE(db.ProjectWorker(MakeWorker("worker-a", 1)));
 
     std::atomic<bool> allSucceeded{true};
@@ -316,7 +426,7 @@ TEST_F(RuntimeDbTest, ConcurrentProjectionsRemainWholeTransactions)
 TEST_F(RuntimeDbTest, TransientWriteContentionDoesNotPermanentlyDegrade)
 {
     RuntimeDb db(MakeOptions());
-    ASSERT_TRUE(db.Initialize(getpid()));
+    ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
 
     // 外部连接持写锁超过 busy_timeout：本次投影返回失败，但 BUSY 属瞬态争用
     // （WAL 下读写互不阻塞，仅外部写方可能造成），不得永久降级投影模块
@@ -346,11 +456,11 @@ TEST_F(RuntimeDbTest, OpenFailureAndOperationsAfterCloseAreSafe)
     RuntimeDbOptions invalid;
     invalid.dbPath = parentFile / "runtime.db";
     RuntimeDb failed(std::move(invalid));
-    EXPECT_FALSE(failed.Initialize(getpid()));
+    EXPECT_EQ(RuntimeDbInitResult::kProjectionUnavailable, failed.Initialize(getpid()));
     EXPECT_FALSE(failed.IsAvailable());
 
     RuntimeDb db(MakeOptions());
-    ASSERT_TRUE(db.Initialize(getpid()));
+    ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
     db.Close();
     EXPECT_FALSE(db.SetReady(true));
     EXPECT_FALSE(db.ProjectWorker(MakeWorker("worker-a", 1)));

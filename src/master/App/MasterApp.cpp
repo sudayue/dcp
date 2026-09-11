@@ -7,6 +7,7 @@
 
 #include <exception>
 #include <memory>
+#include <stdexcept>
 #include <utility>
 
 #include <unistd.h>
@@ -29,7 +30,11 @@ void MasterApp::BuildLocked()
 {
     m_workerControlServer = std::make_shared<brpc::Server>();
     m_runtimeDb = std::make_unique<RuntimeDb>(m_opts.masterConfig.runtimeDb);
-    if (!m_runtimeDb->Initialize(static_cast<int>(getpid()))) {
+    const auto projectionResult = m_runtimeDb->Initialize(static_cast<int>(getpid()));
+    if (projectionResult == RuntimeDbInitResult::kOwnerConflict) {
+        throw std::runtime_error("RuntimeDb 已有 owner，拒绝启动第二个 Master");
+    }
+    if (projectionResult == RuntimeDbInitResult::kProjectionUnavailable) {
         WARNLOG("RuntimeDb 初始化失败，Master 将继续运行但无本机状态投影");
     }
     m_jobRegistry = std::make_unique<JobRegistry>(m_opts.masterConfig.jobRegistry);

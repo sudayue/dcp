@@ -3,7 +3,7 @@
 - 编制日期：2026-09-11
 - 依据：[架构与代码审查报告](reviews/2026-09-11-architecture-code-review.md)
 - 审查基准：`c4f9fae9eed6bfa111a779e719319139d9732bf2`
-- 状态：整改实施中，Phase 1～4 已验收
+- 状态：整改实施中，Phase 1～5 已验收
 - 范围：本轮 A1～A3、B1～B5 共 8 项问题
 
 ## 1. 目标与边界
@@ -24,7 +24,7 @@
 | Phase 2 | A1 / P1 | 隔离业务接纳与控制面，修正限流分类 | Phase 1 完成后验收完整失败链 | 已验收 |
 | Phase 3 | B2 / P1、B4 / P2 | 统一插件故障隔离、队列唤醒与停机语义 | 无代码依赖；建议按表顺序执行 | 已验收 |
 | Phase 4 | B3 / P1 | 两级执行 RPC 校验预期实例 | 复用 Phase 1 精确淘汰机制 | 已验收 |
-| Phase 5 | A2 / P2、B5 / P2 | 恢复变化驱动上报，保护投影唯一所有权 | 无代码依赖，两项独立提交 | 待实施 |
+| Phase 5 | A2 / P2、B5 / P2 | 恢复变化驱动上报，保护投影唯一所有权 | 无代码依赖，两项独立提交 | 已验收 |
 | Phase 6 | A3 / P3 | 补齐架构检查与 CI，完成发布验收 | 前述阶段完成 | 待实施 |
 
 B2 与 B4 必须作为同一运行时设计整体完成验收。不能先仅补 notify，让排队请求更快进入仍被旧线程占用的执行器。
@@ -268,8 +268,8 @@ git diff --check
 | Phase 2 | `8946db1` | Debug 55/55；满载与错误注入通过 | 2026-09-11 |
 | Phase 3 | `94ef97e` | Debug 55/55；Runtime ASan；两类宿主退出重启通过 | 2026-09-11 |
 | Phase 4 | `52ae06a` | Debug 56/56；两级真实端口复用通过 | 2026-09-11 |
-| Phase 5-A2 | `fix(worker): 恢复变化上报并分离心跳与失败退避`（本记录同提交） | Debug 56/56；时效与退避回归通过 | 2026-09-11 |
-| Phase 5-B5 | 待填写 | 待执行 | — |
+| Phase 5-A2 | `61d111b` | Debug 56/56；时效与退避回归通过 | 2026-09-11 |
+| Phase 5-B5 | `fix(master): 锁定RuntimeDb唯一投影所有权`（本记录同提交） | Debug 56/56；所有权与降级回归通过 | 2026-09-11 |
 | Phase 6 | 待填写 | 待执行 | — |
 
 ### Phase 1 实际验证
@@ -355,3 +355,16 @@ Phase 4 最终全量验收：`./scripts/run_tests.sh` 56/56（97.44 秒），包
 - 修改 C++ 经 clang-format，`git diff --check` 通过；日志为 `/tmp/dcp-phase5-a2-build.log`、`/tmp/dcp-phase5-a2-tests.log`。
 
 Phase 5-A2 全量验收：`./scripts/run_tests.sh` 56/56（83.02 秒）。
+
+### Phase 5-B5 实际实现与验证
+
+- RuntimeDb::Initialize 返回 kReady/kOwnerConflict/kProjectionUnavailable；MasterApp 仅在 owner 冲突时拒绝启动。
+- 路径绝对化、weakly_canonical 解析已有符号链接，稳定 `.lock` 文件以 `flock(LOCK_EX | LOCK_NB)` 锁定；
+  取得锁后才删除 DB/WAL/SHM。RAII 描述符使用 O_CLOEXEC，投影不可用时继续持锁，Close 先关 SQLite 再释放锁。
+- 元数据初始化失败路径先析构 statement 再关闭 SQLite，避免未结束语句阻止关闭。
+- `./scripts/build.sh debug` 无新增告警；`./scripts/run_tests.sh --regex 'runtime_db|worker_service|master_end_to_end'` 3/3 通过。
+- 回归：相同、相对/绝对及符号链接路径，持锁后初始化失败、写入失败、正常退出接管、SIGKILL 后跨进程接管、CLOEXEC；
+  相同配置和不同端口的第二个 Master 启动失败，首实例元数据、Worker/Plugin 行及 HTTP 保持正常；普通投影不可用仍启动，写入失败不改变路由。
+- 修改 C++ 经 clang-format，`git diff --check` 通过；日志 `/tmp/dcp-phase5-b5-build.log`、`/tmp/dcp-phase5-b5-focused.log`、`/tmp/dcp-phase5-b5-tests.log`。
+
+Phase 5-B5 全量验收：`./scripts/run_tests.sh` 56/56（102.12 秒）。

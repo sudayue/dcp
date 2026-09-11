@@ -221,9 +221,50 @@ TEST_F(MasterEndToEndTest, RuntimeProjectionTracksReadyWorkerPluginAndStop)
                                  "SELECT COUNT(*) FROM pragma_table_info('plugin_runtime') WHERE name IN "
                                  "('process_id', 'status', 'rpc_endpoint')"));
 
+    // 同配置和不同端口共享投影路径都必须在写入前拒绝第二个 owner。
+    {
+        dcp::MasterApp duplicate(options);
+        EXPECT_FALSE(duplicate.Start());
+    }
+    auto otherOptions = options;
+    otherOptions.port = dcp::test::AllocateAvailablePort();
+    otherOptions.workerControlPort = dcp::test::AllocateAvailablePort();
+    {
+        dcp::MasterApp contender(otherOptions);
+        EXPECT_FALSE(contender.Start());
+    }
+    EXPECT_EQ(1, QueryRuntimeInt(dbPath, "SELECT ready FROM runtime_meta"));
+    EXPECT_EQ(getpid(), QueryRuntimeInt(dbPath, "SELECT owner_pid FROM runtime_meta"));
+    EXPECT_EQ(1, QueryRuntimeInt(dbPath, "SELECT COUNT(*) FROM worker_runtime"));
+    EXPECT_EQ(1, QueryRuntimeInt(dbPath, "SELECT COUNT(*) FROM plugin_runtime"));
+    brpc::Channel http;
+    brpc::ChannelOptions httpOptions;
+    httpOptions.protocol = "http";
+    ASSERT_EQ(0, http.Init("127.0.0.1", port, &httpOptions));
+    brpc::Controller query;
+    query.http_request().uri() = "/api/dcp/v1/plugins";
+    query.http_request().set_method(brpc::HTTP_METHOD_GET);
+    http.CallMethod(nullptr, &query, nullptr, nullptr, nullptr);
+    EXPECT_FALSE(query.Failed());
+    EXPECT_EQ(200, query.http_response().status_code());
+
     app.Stop();
     EXPECT_EQ(0, QueryRuntimeInt(dbPath, "SELECT ready FROM runtime_meta WHERE singleton=1"));
     fs::remove(dbPath, error);
+}
+
+TEST_F(MasterEndToEndTest, UnavailableProjectionAllowsMasterStartup)
+{
+    const auto parentFile = fs::temp_directory_path() / ("dcp_unavailable_projection_" + std::to_string(getpid()));
+    std::ofstream(parentFile) << "非目录";
+    dcp::MasterAppOptions options;
+    options.port = dcp::test::AllocateAvailablePort();
+    options.workerControlPort = dcp::test::AllocateAvailablePort();
+    options.masterConfig.runtimeDb.dbPath = parentFile / "runtime.db";
+    dcp::MasterApp app(options);
+    EXPECT_TRUE(app.Start());
+    app.Stop();
+    fs::remove(parentFile);
 }
 
 TEST_F(MasterEndToEndTest, FailedStartLeavesRuntimeProjectionNotReady)

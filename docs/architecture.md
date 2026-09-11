@@ -166,3 +166,10 @@ Worker 固定 PluginTarget 后，PluginCalculateRequest 必须携带该目标的
 两级适配器在业务门禁前拒绝空身份或失配身份，并返回响应字段 4 `error_code=INSTANCE_MISMATCH`，不调用算法。
 客户端不重新查询目录替换目标，不自动改投或重放；缓存以 endpoint 和实例身份区分，调用失败只清理本次条目。
 Plugin 失配仅按原 PluginTarget 清理目录；Worker 失配仅按原 WorkerDispatchTarget 清理 Worker 会话。
+
+### RuntimeDb 本机所有权
+
+RuntimeDb 的路径先绝对化并解析已有符号链接，再通过稳定的 `<规范路径>.lock` 文件取得本机非阻塞 flock 排他锁。
+取得锁后才允许删除数据库、WAL、SHM 或写入元数据；owner 冲突令 Master/Standalone 启动失败。
+普通投影故障保持业务降级语义，已取得的锁一直持有到 Close：先关闭 SQLite，再关闭锁描述符，不删除锁文件。
+锁描述符 close-on-exec，进程异常退出后由内核释放；锁只约束本机 owner，不承担分布式协调。
