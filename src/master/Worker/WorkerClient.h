@@ -8,7 +8,8 @@
 
 #include <memory>
 #include <string>
-#include <unordered_map>
+#include <map>
+#include <utility>
 
 #include <brpc/channel.h>
 #include <bthread/mutex.h>
@@ -36,16 +37,25 @@ public:
     /** @brief 执行一次同步计算；Controller 固定禁用自动重试 */
     CalculateResult Calculate(const WorkerDispatchTarget& target, const CalculateCommand& command);
 
-    /** @brief 丢弃 endpoint 的复用 Channel（Worker 会话被逐出时调用；幂等） */
-    void RemoveChannel(const std::string& endpoint);
-
 private:
-    /** @brief 获取或创建 endpoint 对应的复用 Channel */
-    brpc::Channel* GetChannel(const std::string& endpoint);
+    friend class WorkerClientTestPeer;
+
+    /** @brief 调用持有条目直到 RPC 返回；缓存淘汰不影响在途调用 */
+    struct ChannelEntry
+    {
+        brpc::Channel channel;
+    };
+
+    using ChannelKey = std::pair<std::string, std::string>;
+
+    /** @brief 在锁外初始化，按 endpoint 与实例身份复用通道 */
+    std::shared_ptr<ChannelEntry> GetChannel(const WorkerDispatchTarget& target);
+    /** @brief 仅删除本次调用使用的条目，保留随后创建的通道 */
+    void RemoveChannel(const WorkerDispatchTarget& target, const std::shared_ptr<ChannelEntry>& entry);
 
     WorkerClientOptions m_options;
     bthread::Mutex m_mutex;
-    std::unordered_map<std::string, std::unique_ptr<brpc::Channel>> m_channels;
+    std::map<ChannelKey, std::shared_ptr<ChannelEntry>> m_channels;
 };
 
 }  // namespace dcp

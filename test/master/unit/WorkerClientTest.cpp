@@ -4,6 +4,9 @@
  */
 
 #include <memory>
+#include <thread>
+
+#include <brpc/controller.h>
 
 #include <gtest/gtest.h>
 
@@ -11,6 +14,20 @@
 #include "support/WorkerTaskTestServer.h"
 
 namespace dcp {
+
+/** @brief 在缓存边界控制交错，不向生产调用暴露淘汰接口 */
+class WorkerClientTestPeer
+{
+public:
+    static auto Acquire(WorkerClient& client, const WorkerDispatchTarget& target) { return client.GetChannel(target); }
+
+    static void Evict(WorkerClient& client, const WorkerDispatchTarget& target,
+                      const std::shared_ptr<WorkerClient::ChannelEntry>& entry)
+    {
+        client.RemoveChannel(target, entry);
+    }
+};
+
 namespace {
 
 class WorkerClientTest : public ::testing::Test
@@ -33,6 +50,49 @@ protected:
     test::WorkerTaskTestServer m_server;
     std::unique_ptr<WorkerClient> m_client;
 };
+
+TEST_F(WorkerClientTest, EvictionKeepsBorrowedChannelAliveUntilRpcReturns)
+{
+    auto entry = WorkerClientTestPeer::Acquire(*m_client, Target());
+    ASSERT_NE(nullptr, entry);
+    std::weak_ptr<void> lifetime = entry;
+    std::thread eviction([&] { WorkerClientTestPeer::Evict(*m_client, Target(), entry); });
+    eviction.join();
+    ASSERT_FALSE(lifetime.expired());
+
+    dcp::worker::v2::WorkerExecutionV2Service_Stub stub(&entry->channel);
+    dcp::worker::v2::WorkerCalculateRequest request;
+    request.set_route_key("model/7");
+    request.set_data("{}");
+    dcp::worker::v2::WorkerCalculateResponse response;
+    brpc::Controller controller;
+    controller.set_max_retry(0);
+    stub.Calculate(&controller, &request, &response, nullptr);
+    EXPECT_FALSE(controller.Failed());
+    EXPECT_TRUE(response.success());
+    entry.reset();
+    EXPECT_TRUE(lifetime.expired());
+}
+
+TEST_F(WorkerClientTest, DelayedFailureCannotEvictReplacementChannel)
+{
+    const auto oldEntry = WorkerClientTestPeer::Acquire(*m_client, Target());
+    WorkerClientTestPeer::Evict(*m_client, Target(), oldEntry);
+    const auto newEntry = WorkerClientTestPeer::Acquire(*m_client, Target());
+    ASSERT_NE(oldEntry, newEntry);
+    WorkerClientTestPeer::Evict(*m_client, Target(), oldEntry);
+    EXPECT_EQ(newEntry, WorkerClientTestPeer::Acquire(*m_client, Target()));
+}
+
+TEST_F(WorkerClientTest, ReusedEndpointHasIndependentInstanceChannels)
+{
+    const auto oldEntry = WorkerClientTestPeer::Acquire(*m_client, Target());
+    const WorkerDispatchTarget replacement{Target().endpoint, "instance-b"};
+    const auto newEntry = WorkerClientTestPeer::Acquire(*m_client, replacement);
+    ASSERT_NE(oldEntry, newEntry);
+    WorkerClientTestPeer::Evict(*m_client, Target(), oldEntry);
+    EXPECT_EQ(newEntry, WorkerClientTestPeer::Acquire(*m_client, replacement));
+}
 
 TEST_F(WorkerClientTest, MapsCalculateRequestAndResponse)
 {

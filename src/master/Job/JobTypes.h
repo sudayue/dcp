@@ -66,8 +66,6 @@ struct CalculateResult
 struct JobExecutionPort
 {
     std::function<CalculateResult(const WorkerDispatchTarget&, const CalculateCommand&)> calculate;
-    /// 传输失败逐出 Worker 会话后丢弃对应复用 Channel（可空；由装配层绑定客户端清理）
-    std::function<void(const std::string& endpoint)> invalidateChannel;
 };
 
 }  // namespace dcp
