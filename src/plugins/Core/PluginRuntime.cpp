@@ -15,8 +15,6 @@
 #include <thread>
 #include <utility>
 
-#include <nlohmann/json.hpp>
-
 #include "Log/Log.h"
 
 namespace dcp::plugin {
@@ -27,9 +25,8 @@ using execution_contract::ExecutionOutcome;
 struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
 {
     Impl(std::unique_ptr<PluginExecutor> runtimeExecutor, PluginRuntimeOptions runtimeOptions)
-        : executor(std::move(runtimeExecutor)), options(std::move(runtimeOptions))
+        : executor(std::move(runtimeExecutor)), options(std::move(runtimeOptions)), execution(options)
     {
-        options.maxRunning = std::max<std::size_t>(1, options.maxRunning);
         if (options.shutdownTimeout.count() <= 0 || !options.shutdown) {
             throw std::invalid_argument("Runtime 停止期限必须为正且需要停止通知对象");
         }
@@ -37,13 +34,8 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
 
     ExecutionOutcome Execute(std::string_view data)
     {
-        // 零成本边界检查先行：超限载荷不付出完整 JSON 解析开销
-        if (data.empty() || data.size() > options.maxPayloadBytes) {
-            return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "输入必须是大小受限的 JSON object");
-        }
-        const nlohmann::json payload = nlohmann::json::parse(data, nullptr, false);
-        if (payload.is_discarded() || !payload.is_object()) {
-            return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "输入必须是大小受限的 JSON object");
+        if (const auto error = execution.ValidateInput(data)) {
+            return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, *error);
         }
 
         struct AsyncExecutionState
@@ -55,19 +47,16 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
         const std::string payloadCopy(data);
         {
             std::unique_lock<std::mutex> lock(mutex);
-            if (state != PluginRuntimeState::kRunning ||
-                (activeCount >= options.maxRunning && waitingCount >= options.maxQueued)) {
+            if (!execution.Queue()) {
                 return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Runtime 不可用或执行队列已满");
             }
-            ++waitingCount;
-            condition.wait(
-                lock, [this] { return state != PluginRuntimeState::kRunning || activeCount < options.maxRunning; });
-            --waitingCount;
+            condition.wait(lock,
+                           [this] { return execution.State() != PluginRuntimeState::kRunning || execution.CanRun(); });
+            const bool started = execution.Start();
             condition.notify_all();
-            if (state != PluginRuntimeState::kRunning) {
+            if (!started) {
                 return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Runtime 已故障或正在停止");
             }
-            ++activeCount;
         }
 
         try {
@@ -75,18 +64,18 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             std::thread worker([self = shared_from_this(), payloadCopy, outcome] {
                 {
                     std::lock_guard<std::mutex> lock(self->mutex);
-                    if (self->state != PluginRuntimeState::kRunning) {
+                    if (self->execution.State() != PluginRuntimeState::kRunning) {
                         outcome->result =
                             ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "执行启动前 Runtime 已停止接纳");
                         outcome->done = true;
-                        --self->activeCount;
+                        self->execution.Finish();
                         self->condition.notify_all();
                         return;
                     }
                 }
                 ExecutionOutcome result = ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行尚未完成");
                 try {
-                    result = self->MapResult(self->executor->Execute(payloadCopy));
+                    result = self->execution.MapResult(self->executor->Execute(payloadCopy));
                 } catch (const std::exception& error) {
                     result = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed,
                                                       "执行器异常: " + std::string(error.what()));
@@ -97,24 +86,26 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
                     std::lock_guard<std::mutex> lock(self->mutex);
                     outcome->result = std::move(result);
                     outcome->done = true;
-                    --self->activeCount;
+                    self->execution.Finish();
                 }
                 self->condition.notify_all();
             });
             worker.detach();
         } catch (const std::exception& error) {
             std::lock_guard<std::mutex> lock(mutex);
-            --activeCount;
+            execution.Finish();
             condition.notify_all();
             return ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法启动执行线程: " + std::string(error.what()));
         }
 
         std::unique_lock<std::mutex> lock(mutex);
-        const auto finished = [this, &outcome] { return outcome->done || state != PluginRuntimeState::kRunning; };
+        const auto finished = [this, &outcome] {
+            return outcome->done || execution.State() != PluginRuntimeState::kRunning;
+        };
         if (options.executionTimeout.count() <= 0) {
             condition.wait(lock, finished);
         } else if (!condition.wait_for(lock, options.executionTimeout, finished)) {
-            state = PluginRuntimeState::kFaulted;
+            execution.Fault();
             options.shutdown->Request(options.shutdownTimeout, true);
             condition.notify_all();
             return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "执行超时，Runtime 已进入故障状态");
@@ -125,38 +116,24 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
         return std::move(outcome->result);
     }
 
-    ExecutionOutcome MapResult(PluginExecuteResult result) const
-    {
-        if (!result.success) {
-            return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed,
-                                            result.errorMessage.empty() ? "执行失败" : result.errorMessage);
-        }
-        const nlohmann::json output = nlohmann::json::parse(result.resultJson, nullptr, false);
-        if (result.resultJson.size() > options.maxResultBytes || output.is_discarded() || !output.is_object()) {
-            return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果必须是大小受限的 JSON object");
-        }
-        return ExecutionOutcome::Succeeded(std::move(result.resultJson), "ok");
-    }
-
     void RequestStop()
     {
         std::lock_guard<std::mutex> lock(mutex);
-        if (state == PluginRuntimeState::kStopped) {
+        if (execution.State() == PluginRuntimeState::kStopped) {
             return;
         }
         options.shutdown->Request(options.shutdownTimeout);
-        state = PluginRuntimeState::kStopping;
+        execution.Stop();
         condition.notify_all();
     }
 
     bool WaitStopped()
     {
         std::unique_lock<std::mutex> lock(mutex);
-        if (!condition.wait_until(lock, options.shutdown->Deadline(),
-                                  [this] { return waitingCount == 0 && activeCount == 0; })) {
+        if (!condition.wait_until(lock, options.shutdown->Deadline(), [this] { return execution.IsDrained(); })) {
             return false;
         }
-        state = PluginRuntimeState::kStopped;
+        execution.MarkStopped();
         return true;
     }
 
@@ -164,9 +141,7 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
     PluginRuntimeOptions options;
     mutable std::mutex mutex;
     std::condition_variable condition;
-    std::size_t activeCount = 0;
-    std::size_t waitingCount = 0;
-    PluginRuntimeState state = PluginRuntimeState::kRunning;
+    PluginExecutionState execution;
 };
 
 PluginRuntime::PluginRuntime(std::unique_ptr<PluginExecutor> executor, PluginRuntimeOptions options)
@@ -209,7 +184,7 @@ bool PluginRuntime::WaitStopped()
 PluginRuntimeState PluginRuntime::State() const
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
-    return m_impl->state;
+    return m_impl->execution.State();
 }
 
 const std::string& PluginRuntime::InstanceId() const noexcept

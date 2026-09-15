@@ -56,3 +56,10 @@ Master 的 WorkerService、JobRegistry，Worker 的 PluginDirectory、TaskServic
 - Master/Worker 拆出 runtime、rpc、app 目标。WorkerClient、PluginClient、MasterSession、RegistrationSession、HTTP Server 与 App 用不完整类型/PImpl 隐藏实现。
 - 配置抽出普通值头文件，测试显式补充 Proto、RPC、brpc 依赖。Standalone 链接正式 app 目标。
 - Debug 构建通过，注册竞态、客户端缓存、RPC、HTTP 及生命周期回归通过；一次 Standalone Worker 端口监听失败，单独复跑通过，最终全套会再次验证。
+
+### 阶段 4：Plugin 策略与装配
+
+- `PluginExecutionState` 是运行/等待容量、输入/结果约束和故障/停止状态的唯一业务实现。
+- Plugin 拆为 core/runtime/rpc/app；宿主链接 app，执行线程和看门狗仍由 PluginRuntime 管理。未修改插件 ABI、算法、Proto、数据库 Schema 或 Conan 版本。
+- Debug 构建及 Plugin 核心、运行时、看门狗、宿主、注册和端到端相关回归通过；最终完整 Debug/Release 结果在下方汇总。
+- 同步和异步仍沿用原执行机制，没有新增线程池、入口队列或全局线程配置。

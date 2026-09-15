@@ -48,20 +48,20 @@ target_compile_definitions(dcp_host_executor_test PRIVATE
 dcp_add_gtest(dcp_plugin_runtime_test
     SOURCES unit/PluginRuntimeTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
-    LIBS dcp::brpc dcp::log dcp_plugin_runtime protobuf::libprotobuf pthread
+    LIBS dcp_plugin_runtime pthread
 )
 
 dcp_add_gtest(dcp_plugin_runtime_v2_adapter_test
     SOURCES unit/PluginRuntimeV2AdapterTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
-    LIBS dcp::brpc dcp::log dcp_plugin_runtime protobuf::libprotobuf pthread
+    LIBS dcp_plugin_rpc dcp::brpc pthread
 )
 
 dcp_add_gtest(dcp_plugin_process_config_test
     SOURCES unit/PluginProcessConfigTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/plugins
-    LIBS dcp::log dcp_plugin_runtime
+    LIBS dcp_plugin_app
 )
 
 dcp_add_gtest(dcp_plugins_core_types_test
@@ -77,7 +77,7 @@ dcp_add_gtest(dcp_model_host_app_test
             ${PROJECT_SOURCE_DIR}/src/plugins/Core/PackagePath.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/common
-    LIBS dcp::brpc dcp::log dcp::identity dcp_plugin_runtime
+    LIBS dcp::brpc dcp::log dcp::identity dcp_plugin_runtime dcp_plugin_rpc dcp_plugin_app
          nlohmann_json::nlohmann_json OpenSSL::Crypto SQLite::SQLite3 dl pthread
 )
 add_dependencies(dcp_model_host_app_test dcp_test_algo)
@@ -93,7 +93,7 @@ dcp_add_gtest(dcp_plugin_host_app_test
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/common
     LIBS dcp::brpc dcp::log dcp::identity dcp::yaml_cpp
-         dcp_plugin_runtime OpenSSL::Crypto SQLite::SQLite3 dl pthread
+         dcp_plugin_runtime dcp_plugin_rpc dcp_plugin_app OpenSSL::Crypto SQLite::SQLite3 dl pthread
 )
 add_dependencies(dcp_plugin_host_app_test dcp_demo_model_plugin)
 target_compile_definitions(dcp_plugin_host_app_test PRIVATE
@@ -128,7 +128,7 @@ dcp_add_gtest(dcp_model_host_worker_registration_test
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/worker
              ${PROJECT_SOURCE_DIR}/test/common/integration
-    LIBS dcp::brpc dcp_worker_runtime dcp_worker_rpc dcp_worker_app SQLite::SQLite3 dcp::identity
+    LIBS dcp_worker_rpc dcp_worker_runtime dcp::brpc SQLite::SQLite3 dcp::identity
 )
 add_dependencies(dcp_model_host_worker_registration_test dcp_model_host dcp_plugin_host dcp_test_algo dcp_test_blocking_plugin)
 target_compile_definitions(dcp_model_host_worker_registration_test PRIVATE
@@ -142,13 +142,13 @@ set_tests_properties(dcp_model_host_worker_registration_test PROPERTIES TIMEOUT 
 dcp_add_gtest(dcp_plugin_registration_session_test
     SOURCES integration/RegistrationSessionTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
-    LIBS dcp::brpc dcp_plugin_runtime
+    LIBS dcp_plugin_rpc dcp_protocol_worker_v2 dcp::brpc
 )
 
 dcp_add_gtest(dcp_plugin_registration_client_v2_test
     SOURCES integration/PluginRegistrationClientV2Test.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
-    LIBS dcp::brpc dcp_plugin_runtime
+    LIBS dcp_plugin_rpc dcp_protocol_worker_v2 dcp::brpc
 )
 
 message(STATUS "Plugin module tests configured:")
@@ -166,3 +166,9 @@ message(STATUS "  - dcp_plugin_host_cli_test (integration)")
 message(STATUS "  - dcp_model_host_worker_registration_test (integration)")
 message(STATUS "  - dcp_plugin_registration_session_test (integration)")
 message(STATUS "  - dcp_plugin_registration_client_v2_test (integration)")
+
+dcp_add_gtest(dcp_plugin_core_test
+    SOURCES unit/PluginExecutionStateTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src
+    LIBS dcp_plugin_core
+)

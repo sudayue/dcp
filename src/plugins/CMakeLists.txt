@@ -18,34 +18,29 @@ target_link_libraries(dcp_plugin_identity_resolver
         SQLite::SQLite3
 )
 
-# Plugin 进程共享核心：配置加载、宿主生命周期骨架、统一 RPC Runtime、注册会话与 verify 输出合同。
-add_library(dcp_plugin_runtime STATIC
-    Core/PackagePath.cpp
-    Core/PluginHostAppBase.cpp
-    Core/PluginRegistrationClientV2.cpp
-    Core/PluginProcessConfig.cpp
-    Core/PluginRuntime.cpp
-    Core/PluginRuntimeV2Adapter.cpp
-    Core/PluginVerify.cpp
-    Core/RegistrationSession.cpp
-)
+# 插件业务策略不依赖运行时、网络或 Proto。
+add_library(dcp_plugin_core STATIC Core/PluginExecutionState.cpp)
+target_include_directories(dcp_plugin_core PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(dcp_plugin_core PUBLIC dcp::execution_contract PRIVATE nlohmann_json::nlohmann_json)
+
+add_library(dcp_plugin_runtime STATIC Core/PluginRuntime.cpp)
 target_include_directories(dcp_plugin_runtime PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_compile_features(dcp_plugin_runtime PUBLIC cxx_std_17)
-target_link_libraries(dcp_plugin_runtime
-    PUBLIC
-        dcp::log
-        dcp::plugin_identity
-        dcp_protocol_plugin_v2
-        dcp_protocol_worker_v2
-        protobuf::libprotobuf
-    PRIVATE
-        dcp::brpc
-        dcp::config
-        dcp::identity
-        dcp::net
-        dcp_plugin_identity_resolver
-        nlohmann_json::nlohmann_json
-)
+target_link_libraries(dcp_plugin_runtime PUBLIC dcp_plugin_core PRIVATE dcp::log)
+
+add_library(dcp_plugin_rpc STATIC
+    Core/PluginRegistrationClientV2.cpp Core/PluginRuntimeV2Adapter.cpp Core/RegistrationSession.cpp)
+target_include_directories(dcp_plugin_rpc PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(dcp_plugin_rpc
+    PUBLIC dcp_plugin_runtime dcp_protocol_plugin_v2
+    PRIVATE dcp_protocol_worker_v2 dcp::brpc dcp::log)
+
+add_library(dcp_plugin_app STATIC
+    Core/PackagePath.cpp Core/PluginHostAppBase.cpp Core/PluginProcessConfig.cpp Core/PluginVerify.cpp)
+target_include_directories(dcp_plugin_app PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(dcp_plugin_app
+    PUBLIC dcp_plugin_runtime
+    PRIVATE dcp_plugin_rpc dcp_plugin_identity_resolver dcp::brpc dcp::config dcp::identity dcp::net dcp::log
+            nlohmann_json::nlohmann_json)
 
 # ZIP Model 宿主。
 add_subdirectory(Model)

@@ -22,7 +22,7 @@ target_link_libraries(dcp_plugin_host
         dcp::log
         dcp::identity
         dcp::yaml_cpp
-        dcp_plugin_runtime
+        dcp_plugin_app
         OpenSSL::Crypto
         ${CMAKE_DL_LIBS}
 )

@@ -13,31 +13,18 @@
 #include <string_view>
 
 #include "common/Execution/ExecutionContract.h"
-
-#include "PluginExecutor.h"
+#include "PluginExecutionState.h"
 #include "PluginShutdown.h"
 
 namespace dcp::plugin {
 
-struct PluginRuntimeOptions
+struct PluginRuntimeOptions : PluginExecutionLimits
 {
     std::string instanceId;
-    std::size_t maxRunning = 1;
-    std::size_t maxQueued = 64;
-    std::size_t maxPayloadBytes = 16 * 1024 * 1024;
-    std::size_t maxResultBytes = 64 * 1024 * 1024;
     /// 0 表示禁用执行看门狗；执行仍由持有共享所有权的线程管理。
     std::chrono::milliseconds executionTimeout{120000};
     std::chrono::milliseconds shutdownTimeout{5000};
     std::shared_ptr<PluginShutdown> shutdown = std::make_shared<PluginShutdown>();
-};
-
-enum class PluginRuntimeState
-{
-    kRunning,
-    kFaulted,
-    kStopping,
-    kStopped,
 };
 
 /** @brief 统一封装同步准入、执行、结果校验与停止等待 */
