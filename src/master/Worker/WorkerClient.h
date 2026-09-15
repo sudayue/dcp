@@ -11,10 +11,11 @@
 #include <string>
 #include <utility>
 
-#include <bthread/mutex.h>
-#include <brpc/channel.h>
-
 #include "Job/JobTypes.h"
+
+namespace brpc {
+class Channel;
+}
 
 namespace dcp {
 
@@ -30,6 +31,7 @@ class WorkerClient
 {
 public:
     explicit WorkerClient(WorkerClientOptions options = {});
+    ~WorkerClient();
 
     WorkerClient(const WorkerClient&) = delete;
     WorkerClient& operator=(const WorkerClient&) = delete;
@@ -44,7 +46,9 @@ private:
     /** @brief 调用持有条目直到 RPC 返回；缓存淘汰不影响在途调用 */
     struct ChannelEntry
     {
-        brpc::Channel channel;
+        ChannelEntry();
+        ~ChannelEntry();
+        std::unique_ptr<brpc::Channel> channel;
     };
 
     using ChannelKey = std::pair<std::string, std::string>;
@@ -54,9 +58,8 @@ private:
     /** @brief 仅删除本次调用使用的条目，保留随后创建的通道 */
     void RemoveChannel(const WorkerDispatchTarget& target, const std::shared_ptr<ChannelEntry>& entry);
 
-    WorkerClientOptions m_options;
-    bthread::Mutex m_mutex;
-    std::map<ChannelKey, std::shared_ptr<ChannelEntry>> m_channels;
+    struct Impl;
+    std::unique_ptr<Impl> m_impl;
 };
 
 }  // namespace dcp

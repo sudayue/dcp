@@ -1,7 +1,7 @@
 # Standalone 模式：同一进程组合正式 MasterApp 与 WorkerApp。
 # Master 与 Worker 仍通过 localhost RPC 通信，Plugin 仍主动注册到 Worker。
 
-# standalone 核心逻辑（仅包含应用管理，业务逻辑复用 dcp_master_runtime + dcp_worker_runtime）
+# standalone 核心逻辑（仅包含应用管理，业务逻辑复用 dcp_master_app + dcp_worker_app）
 link_libraries(dcp::warnings)
 
 add_library(dcp_standalone_core STATIC
@@ -22,8 +22,8 @@ target_link_libraries(dcp_standalone_core
     PRIVATE
         dcp::log
         dcp::net
-        dcp_master_runtime
-        dcp_worker_runtime
+        dcp_master_app
+        dcp_worker_app
 )
 
 

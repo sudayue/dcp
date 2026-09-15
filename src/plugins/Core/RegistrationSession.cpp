@@ -15,7 +15,44 @@
 #include "PluginRegistrationClientV2.h"
 #include "plugins/PluginConstants.h"
 
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <string>
+#include <thread>
+#include "common/Plugin/PluginIdentity.h"
+
 namespace dcp {
+struct RegistrationSession::Impl
+{
+    Impl(RegistrationSessionOptions options);
+    ~Impl();
+    bool Start();
+    void Stop();
+    bool IsRegistered() const;
+
+    void Run();
+    bool RegisterV2Once();
+    bool HeartbeatV2Once();
+    bool WaitFor(std::chrono::milliseconds duration);
+    void MarkRegistrationInvalid();
+    bool IsStopping() const;
+
+    enum class State
+    {
+        kStopped,
+        kStarting,
+        kRunning,
+        kStopping,
+    };
+
+    RegistrationSessionOptions m_options;
+    mutable std::mutex m_mutex;
+    std::condition_variable m_condition;
+    std::thread m_thread;
+    State m_state = State::kStopped;
+    bool m_registered = false;
+};
 
 namespace {
 
@@ -24,14 +61,14 @@ constexpr int kRegistrationMaxBackoffMs = 30000;
 
 }  // namespace
 
-RegistrationSession::RegistrationSession(RegistrationSessionOptions options) : m_options(std::move(options)) {}
+RegistrationSession::Impl::Impl(RegistrationSessionOptions options) : m_options(std::move(options)) {}
 
-RegistrationSession::~RegistrationSession()
+RegistrationSession::Impl::~Impl()
 {
     Stop();
 }
 
-bool RegistrationSession::Start()
+bool RegistrationSession::Impl::Start()
 {
     {
         std::unique_lock<std::mutex> lock(m_mutex);
@@ -56,7 +93,7 @@ bool RegistrationSession::Start()
             return false;
         }
         try {
-            m_thread = std::thread(&RegistrationSession::Run, this);
+            m_thread = std::thread(&RegistrationSession::Impl::Run, this);
         } catch (...) {
             m_state = State::kStopped;
             m_condition.notify_all();
@@ -68,7 +105,7 @@ bool RegistrationSession::Start()
     return initiallyRegistered;
 }
 
-void RegistrationSession::Stop()
+void RegistrationSession::Impl::Stop()
 {
     std::thread thread;
     {
@@ -95,13 +132,13 @@ void RegistrationSession::Stop()
     }
 }
 
-bool RegistrationSession::IsRegistered() const
+bool RegistrationSession::Impl::IsRegistered() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_registered;
 }
 
-void RegistrationSession::Run()
+void RegistrationSession::Impl::Run()
 {
     int retryBackoffMs = static_cast<int>(m_options.initialRetryBackoff.count());
     while (!IsStopping()) {
@@ -133,7 +170,7 @@ void RegistrationSession::Run()
     m_condition.notify_all();
 }
 
-bool RegistrationSession::RegisterV2Once()
+bool RegistrationSession::Impl::RegisterV2Once()
 {
     PluginRegistrationClientV2 client({m_options.workerEndpoint, kPluginRegistrationRpcTimeoutMs});
     const auto result = client.RegisterPlugin(m_options.plugin, m_options.pluginEndpoint, m_options.instanceId);
@@ -147,29 +184,46 @@ bool RegistrationSession::RegisterV2Once()
     return true;
 }
 
-bool RegistrationSession::HeartbeatV2Once()
+bool RegistrationSession::Impl::HeartbeatV2Once()
 {
     PluginRegistrationClientV2 client({m_options.workerEndpoint, kPluginRegistrationRpcTimeoutMs});
     const auto result = client.PluginHeartbeat(m_options.pluginEndpoint, m_options.instanceId);
     return result.transportSucceeded && result.registered;
 }
 
-bool RegistrationSession::WaitFor(std::chrono::milliseconds duration)
+bool RegistrationSession::Impl::WaitFor(std::chrono::milliseconds duration)
 {
     std::unique_lock<std::mutex> lock(m_mutex);
     return m_condition.wait_for(lock, duration, [this]() { return m_state == State::kStopping; });
 }
 
-void RegistrationSession::MarkRegistrationInvalid()
+void RegistrationSession::Impl::MarkRegistrationInvalid()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_registered = false;
 }
 
-bool RegistrationSession::IsStopping() const
+bool RegistrationSession::Impl::IsStopping() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_state == State::kStopping;
 }
 
+RegistrationSession::RegistrationSession(RegistrationSessionOptions options)
+    : m_impl(std::make_unique<Impl>(std::move(options)))
+{
+}
+RegistrationSession::~RegistrationSession() = default;
+bool RegistrationSession::Start()
+{
+    return m_impl->Start();
+}
+void RegistrationSession::Stop()
+{
+    m_impl->Stop();
+}
+bool RegistrationSession::IsRegistered() const
+{
+    return m_impl->IsRegistered();
+}
 }  // namespace dcp

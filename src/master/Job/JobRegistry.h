@@ -18,15 +18,11 @@
 
 #include "JobTable.h"
 
+#include "JobOptions.h"
+
 namespace dcp {
 
-using JobRegistryClockNow = std::function<std::chrono::steady_clock::time_point()>;
-
 /** @brief 外围时钟与业务保留预算配置 */
-struct JobRegistryOptions : JobTableOptions
-{
-    JobRegistryClockNow clockNow = []() { return std::chrono::steady_clock::now(); };
-};
 
 /** @brief 线程安全维护 Master 本地异步 Job 生命周期 */
 class JobRegistry

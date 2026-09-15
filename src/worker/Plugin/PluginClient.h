@@ -13,8 +13,6 @@
 #include <string_view>
 #include <utility>
 
-#include <bthread/mutex.h>
-
 #include "common/Execution/ExecutionContract.h"
 #include "plugins/PluginConstants.h"
 
@@ -27,14 +25,6 @@ struct PluginClientOptions
     int connectTimeoutMs = dcp::kPluginConnectTimeoutMs;
     int rpcTimeoutMs = static_cast<int>(dcp::kDefaultPluginCalculateTimeoutMs);
     std::chrono::milliseconds probeTimeout{dcp::kPluginConnectTimeoutMs};
-};
-
-struct PluginProbeResult
-{
-    bool transportSucceeded = false;
-    PluginInfo plugin;
-    std::string instanceId;
-    std::string message;
 };
 
 /** @brief 管理到 Plugin v2 进程的 Channel、Probe 与单次 Calculate */
@@ -57,9 +47,8 @@ private:
     std::shared_ptr<ChannelEntry> GetOrCreateChannel(const worker::PluginTarget& target);
     void RemoveChannel(const worker::PluginTarget& target, const std::shared_ptr<ChannelEntry>& entry);
 
-    PluginClientOptions m_options;
-    mutable bthread::Mutex m_mutex;
-    std::map<std::pair<std::string, std::string>, std::shared_ptr<ChannelEntry>> m_channels;
+    struct Impl;
+    std::unique_ptr<Impl> m_impl;
 };
 
 }  // namespace dcp

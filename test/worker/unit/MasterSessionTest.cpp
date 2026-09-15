@@ -20,6 +20,9 @@
 #include "Plugin/PluginDirectory.h"
 #include "Plugin/PluginService.h"
 
+#include "master_control_v2.pb.h"
+#include <brpc/channel.h>
+
 namespace dcp {
 namespace {
 

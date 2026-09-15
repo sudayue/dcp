@@ -16,7 +16,18 @@
 #include "Log/Log.h"
 #include "plugin_runtime_v2.pb.h"
 
+#include <bthread/mutex.h>
+#include <brpc/channel.h>
+
 namespace dcp {
+struct PluginClient::Impl
+{
+    explicit Impl(PluginClientOptions options) : m_options(std::move(options)) {}
+    PluginClientOptions m_options;
+    mutable bthread::Mutex m_mutex;
+    std::map<std::pair<std::string, std::string>, std::shared_ptr<ChannelEntry>> m_channels;
+};
+
 namespace {
 
 constexpr char kBrpcProtocol[] = "baidu_std";
@@ -74,11 +85,11 @@ struct PluginClient::ChannelEntry
     std::unique_ptr<dcp::plugin::v2::PluginRuntimeV2Service_Stub> stub;
 };
 
-PluginClient::PluginClient(PluginClientOptions options) : m_options(std::move(options))
+PluginClient::PluginClient(PluginClientOptions options) : m_impl(std::make_unique<Impl>(std::move(options)))
 {
-    m_options.connectTimeoutMs = std::max(1, m_options.connectTimeoutMs);
-    m_options.rpcTimeoutMs = std::max(1, m_options.rpcTimeoutMs);
-    m_options.probeTimeout = std::max(std::chrono::milliseconds(1), m_options.probeTimeout);
+    m_impl->m_options.connectTimeoutMs = std::max(1, m_impl->m_options.connectTimeoutMs);
+    m_impl->m_options.rpcTimeoutMs = std::max(1, m_impl->m_options.rpcTimeoutMs);
+    m_impl->m_options.probeTimeout = std::max(std::chrono::milliseconds(1), m_impl->m_options.probeTimeout);
 }
 
 PluginClient::~PluginClient() = default;
@@ -88,8 +99,8 @@ PluginProbeResult PluginClient::Probe(const std::string& endpoint)
     brpc::Channel channel;
     brpc::ChannelOptions options;
     options.protocol = kBrpcProtocol;
-    options.connect_timeout_ms = static_cast<int>(m_options.probeTimeout.count());
-    options.timeout_ms = static_cast<int>(m_options.probeTimeout.count());
+    options.connect_timeout_ms = static_cast<int>(m_impl->m_options.probeTimeout.count());
+    options.timeout_ms = static_cast<int>(m_impl->m_options.probeTimeout.count());
     options.max_retry = 0;
     if (channel.Init(endpoint.c_str(), &options) != 0) {
         return {false, {}, {}, "无法连接到插件端点: " + endpoint};
@@ -100,7 +111,7 @@ PluginProbeResult PluginClient::Probe(const std::string& endpoint)
     dcp::plugin::v2::ProbeResponse response;
     brpc::Controller controller;
     controller.set_max_retry(0);
-    controller.set_timeout_ms(static_cast<int>(m_options.probeTimeout.count()));
+    controller.set_timeout_ms(static_cast<int>(m_impl->m_options.probeTimeout.count()));
     stub.Probe(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
         return {false, {}, {}, "Probe RPC 失败: " + controller.ErrorText()};
@@ -137,15 +148,15 @@ ExecutionOutcome PluginClient::Calculate(const worker::PluginTarget& target, std
     request.set_expected_instance_id(target.instanceId);
     dcp::plugin::v2::PluginCalculateResponse response;
     brpc::Controller controller;
-    controller.set_timeout_ms(m_options.rpcTimeoutMs);
+    controller.set_timeout_ms(m_impl->m_options.rpcTimeoutMs);
     controller.set_max_retry(0);
     channel->stub->Calculate(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
         // 超时与连接级失败分流：超时可能是插件慢负载而非实例死亡，摘除决策交给调用方
         if (controller.ErrorCode() == static_cast<int>(brpc::ERPCTIMEDOUT)) {
-            return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "Plugin Calculate 超时（" +
-                                                                         std::to_string(m_options.rpcTimeoutMs) +
-                                                                         "ms）: endpoint=" + target.rpcEndpoint);
+            return ExecutionOutcome::Failed(ExecutionCode::kTimeout,
+                                            "Plugin Calculate 超时（" + std::to_string(m_impl->m_options.rpcTimeoutMs) +
+                                                "ms）: endpoint=" + target.rpcEndpoint);
         }
         switch (controller.ErrorCode()) {
             case brpc::ELIMIT:
@@ -177,48 +188,48 @@ ExecutionOutcome PluginClient::Calculate(const worker::PluginTarget& target, std
 
 bool PluginClient::RemoveChannel(const worker::PluginTarget& target)
 {
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    return m_channels.erase({target.rpcEndpoint, target.instanceId}) != 0;
+    std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
+    return m_impl->m_channels.erase({target.rpcEndpoint, target.instanceId}) != 0;
 }
 
 void PluginClient::RemoveChannel(const worker::PluginTarget& target, const std::shared_ptr<ChannelEntry>& entry)
 {
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto existing = m_channels.find({target.rpcEndpoint, target.instanceId});
-    if (existing != m_channels.end() && existing->second == entry) {
-        m_channels.erase(existing);
+    std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
+    const auto existing = m_impl->m_channels.find({target.rpcEndpoint, target.instanceId});
+    if (existing != m_impl->m_channels.end() && existing->second == entry) {
+        m_impl->m_channels.erase(existing);
     }
 }
 
 void PluginClient::ClearChannels()
 {
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    m_channels.clear();
+    std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
+    m_impl->m_channels.clear();
 }
 
 std::shared_ptr<PluginClient::ChannelEntry> PluginClient::GetOrCreateChannel(const worker::PluginTarget& target)
 {
     const auto key = std::make_pair(target.rpcEndpoint, target.instanceId);
     {
-        std::lock_guard<bthread::Mutex> lock(m_mutex);
-        const auto existing = m_channels.find(key);
-        if (existing != m_channels.end()) {
+        std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
+        const auto existing = m_impl->m_channels.find(key);
+        if (existing != m_impl->m_channels.end()) {
             return existing->second;
         }
     }
     auto entry = std::make_shared<ChannelEntry>();
     brpc::ChannelOptions options;
     options.protocol = kBrpcProtocol;
-    options.connect_timeout_ms = m_options.connectTimeoutMs;
-    options.timeout_ms = m_options.rpcTimeoutMs;
+    options.connect_timeout_ms = m_impl->m_options.connectTimeoutMs;
+    options.timeout_ms = m_impl->m_options.rpcTimeoutMs;
     options.max_retry = 0;
     if (entry->channel.Init(target.rpcEndpoint.c_str(), &options) != 0) {
         ERRLOG("PluginClient 无法初始化 Channel: endpoint=%s", target.rpcEndpoint.c_str());
         return nullptr;
     }
     entry->stub = std::make_unique<dcp::plugin::v2::PluginRuntimeV2Service_Stub>(&entry->channel);
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    return m_channels.emplace(key, entry).first->second;
+    std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
+    return m_impl->m_channels.emplace(key, entry).first->second;
 }
 
 }  // namespace dcp

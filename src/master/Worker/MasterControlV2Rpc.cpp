@@ -13,7 +13,7 @@
 
 #include "Net/Endpoint.h"
 #include "Plugin/PluginIdentity.h"
-#include "Worker/WorkerService.h"
+#include "WorkerService.h"
 
 namespace dcp {
 namespace {
@@ -41,14 +41,14 @@ bool ConvertPlugin(const dcp::common::v2::Plugin& source, PluginInfo* destinatio
 }  // namespace
 
 MasterControlV2Rpc::MasterControlV2Rpc(WorkerService& workerService, WorkerProbeFunction probeWorker)
-    : m_workerService(workerService), m_probeWorker(std::move(probeWorker))
+    : m_workerService(workerService), m_registration(workerService, std::move(probeWorker))
 {
 }
 
 void MasterControlV2Rpc::RegisterWorker(const dcp::master::v2::RegisterWorkerRequest& request,
                                         dcp::master::v2::RegisterWorkerResponse* response)
 {
-    if (request.endpoint().empty() || request.instance_id().empty() || request.capacity() == 0 || !m_probeWorker) {
+    if (request.endpoint().empty() || request.instance_id().empty() || request.capacity() == 0) {
         response->set_success(false);
         response->set_message("Worker 注册参数无效");
         return;
@@ -61,61 +61,9 @@ void MasterControlV2Rpc::RegisterWorker(const dcp::master::v2::RegisterWorkerReq
         return;
     }
 
-    RegistrationTicket ticket = 0;
-    {
-        std::lock_guard<bthread::Mutex> registrationLock(m_registrationMutex);
-        ticket = ++m_registrationSeq;
-        m_latestTicket[request.endpoint()] = ticket;
-    }
-    const auto discardTicket = [this, &request, ticket]() {
-        std::lock_guard<bthread::Mutex> registrationLock(m_registrationMutex);
-        const auto ticketIterator = m_latestTicket.find(request.endpoint());
-        if (ticketIterator != m_latestTicket.end() && ticketIterator->second == ticket) {
-            m_latestTicket.erase(ticketIterator);
-        }
-    };
-
-    // Probe 必须在锁外执行，避免一个慢 Worker 阻塞其他 endpoint 的注册。
-    WorkerProbeResult probeResult;
-    try {
-        probeResult = m_probeWorker(request.endpoint());
-    } catch (const std::exception& error) {
-        response->set_success(false);
-        response->set_message("Worker Probe 异常：" + std::string(error.what()));
-        discardTicket();
-        return;
-    } catch (...) {
-        response->set_success(false);
-        response->set_message("Worker Probe 发生未知异常");
-        discardTicket();
-        return;
-    }
-    if (!probeResult.succeeded) {
-        response->set_success(false);
-        response->set_message(probeResult.message.empty() ? "Worker Probe 失败" : probeResult.message);
-        discardTicket();
-        return;
-    }
-    if (probeResult.instanceId != request.instance_id() || probeResult.capacity != request.capacity()) {
-        response->set_success(false);
-        response->set_message("Worker Probe 身份或 capacity 不匹配");
-        discardTicket();
-        return;
-    }
-
-    std::lock_guard<bthread::Mutex> registrationLock(m_registrationMutex);
-    const auto ticketIterator = m_latestTicket.find(request.endpoint());
-    if (ticketIterator == m_latestTicket.end() || ticketIterator->second != ticket) {
-        response->set_success(false);
-        response->set_message("Worker 注册已被更新实例取代");
-        return;
-    }
-
-    const WorkerRegisterResult result =
-        m_workerService.RegisterWorkerV2(request.endpoint(), request.instance_id(), request.capacity());
-    m_latestTicket.erase(ticketIterator);
+    const auto result = m_registration.Register({request.endpoint(), request.instance_id(), request.capacity()});
     response->set_success(result.accepted);
-    response->set_message(result.accepted ? "ok" : "Worker 实例登记失败");
+    response->set_message(result.message);
 }
 
 void MasterControlV2Rpc::WorkerHeartbeat(const dcp::master::v2::WorkerHeartbeatRequest& request,

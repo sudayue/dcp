@@ -7,11 +7,8 @@
 #define DCP_PLUGINS_CORE_REGISTRATION_SESSION_H
 
 #include <chrono>
-#include <condition_variable>
-#include <mutex>
+#include <memory>
 #include <string>
-#include <thread>
-
 #include "common/Plugin/PluginIdentity.h"
 
 namespace dcp {
@@ -44,27 +41,8 @@ public:
     bool IsRegistered() const;
 
 private:
-    void Run();
-    bool RegisterV2Once();
-    bool HeartbeatV2Once();
-    bool WaitFor(std::chrono::milliseconds duration);
-    void MarkRegistrationInvalid();
-    bool IsStopping() const;
-
-    enum class State
-    {
-        kStopped,
-        kStarting,
-        kRunning,
-        kStopping,
-    };
-
-    RegistrationSessionOptions m_options;
-    mutable std::mutex m_mutex;
-    std::condition_variable m_condition;
-    std::thread m_thread;
-    State m_state = State::kStopped;
-    bool m_registered = false;
+    struct Impl;
+    std::unique_ptr<Impl> m_impl;
 };
 
 }  // namespace dcp

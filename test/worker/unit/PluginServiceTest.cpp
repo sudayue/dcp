@@ -4,6 +4,7 @@
  */
 
 #include <atomic>
+#include <future>
 #include <chrono>
 #include <string>
 #include <thread>
@@ -84,6 +85,44 @@ public:
 private:
     brpc::Server m_server;
 };
+
+TEST(PluginServiceTest, ExecutionKeepsDirectoryAndCallbacksAccessible)
+{
+    PluginDirectory directory;
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    PluginServiceOptions options;
+    std::size_t callbackCount = 0;
+    options.removedCallback = [&](const worker::PluginRemoved&) {
+        EXPECT_EQ(0U, directory.Count());
+        ++callbackCount;
+    };
+    PluginService service(options, directory, [&](const worker::PluginTarget&, std::string_view) {
+        entered.set_value();
+        released.wait();
+        return execution_contract::ExecutionOutcome::Succeeded("{}");
+    });
+    ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9001")).IsSuccess());
+    auto calculation =
+        std::async(std::launch::async, [&] { return service.Calculate({"instance-a", "127.0.0.1:9001"}, "{}"); });
+    const auto enteredStatus = entered.get_future().wait_for(std::chrono::seconds(2));
+    if (enteredStatus != std::future_status::ready) {
+        release.set_value();
+        FAIL() << "计算未进入执行端口";
+    }
+    auto query = std::async(std::launch::async, [&] {
+        EXPECT_TRUE(service.Select(Route("host/1001")));
+        EXPECT_TRUE(service.Touch({"127.0.0.1:9001", "instance-a"}));
+        EXPECT_TRUE(service.Remove({"127.0.0.1:9001", "instance-a"}, worker::PluginRemovalReason::kRuntimeReplaced));
+    });
+    const auto queryStatus = query.wait_for(std::chrono::seconds(2));
+    release.set_value();
+    EXPECT_EQ(std::future_status::ready, queryStatus);
+    query.get();
+    EXPECT_TRUE(calculation.get().IsSucceeded());
+    EXPECT_EQ(1U, callbackCount);
+}
 
 TEST(PluginServiceTest, LifecycleIsIdempotent)
 {

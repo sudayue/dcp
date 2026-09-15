@@ -6,33 +6,15 @@
 #ifndef DCP_WORKER_MASTER_MASTER_SESSION_H
 #define DCP_WORKER_MASTER_MASTER_SESSION_H
 
-#include <atomic>
-#include <chrono>
-#include <cstdint>
 #include <memory>
 #include <string>
-
-#include <brpc/channel.h>
-#include <bthread/bthread.h>
-#include <bthread/condition_variable.h>
-#include <bthread/mutex.h>
-
-#include "master_control_v2.pb.h"
+#include "MasterSessionOptions.h"
 
 namespace dcp {
 
 class PluginService;
 
 /** @brief Worker 控制面会话配置 */
-struct MasterSessionOptions
-{
-    std::string masterAddress;
-    std::string workerEndpoint;
-    std::string workerInstanceId;
-    int maxConcurrency = 4;
-    std::chrono::milliseconds heartbeatInterval{5000};
-    int rpcTimeoutMs = 3000;
-};
 
 /**
  * @brief 维护 Worker 注册、心跳和 Plugin v2 逻辑投影上报
@@ -54,44 +36,8 @@ public:
     void NotifyPluginsChanged();
 
 private:
-    enum class SessionPhase
-    {
-        kCreated,
-        kRunning,
-        kStopping,
-        kStopped,
-    };
-
-    bool InitChannel();
-    void CallRegisterWorker(const dcp::master::v2::RegisterWorkerRequest& request,
-                            dcp::master::v2::RegisterWorkerResponse* response);
-    void CallHeartbeat(const dcp::master::v2::WorkerHeartbeatRequest& request,
-                       dcp::master::v2::WorkerHeartbeatResponse* response);
-    void CallReportPlugins(const dcp::master::v2::ReportPluginsRequest& request,
-                           dcp::master::v2::ReportPluginsResponse* response);
-
-    static void* ReportRoutine(void* argument);
-    void RunReportLoop();
-    bool WaitForChangeOrHeartbeat(std::chrono::steady_clock::time_point deadline);
-    bool WaitForBackoff(std::chrono::milliseconds duration);
-    bool RecoverRegistration();
-    bool ReportPluginsIfDirty();
-    dcp::master::v2::ReportPluginsRequest CapturePluginReport() const;
-
-    MasterSessionOptions m_options;
-    std::string m_instanceId;
-    brpc::Channel m_channel;
-    std::unique_ptr<dcp::master::v2::MasterControlService_Stub> m_v2Stub;
-    PluginService* m_plugins = nullptr;
-
-    mutable bthread::Mutex m_mutex;
-    std::atomic<bool> m_startGuard{false};
-    bthread::ConditionVariable m_condition;
-    SessionPhase m_phase = SessionPhase::kCreated;
-    bthread_t m_reportThread{};
-    bool m_reportDirty = true;
-    std::uint64_t m_reportGeneration = 1;
-    std::string m_lastPluginFingerprint;
+    struct Impl;
+    std::unique_ptr<Impl> m_impl;
 };
 
 }  // namespace dcp

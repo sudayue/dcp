@@ -7,6 +7,7 @@
 #include <memory>
 #include <thread>
 
+#include <brpc/channel.h>
 #include <brpc/controller.h>
 
 #include <gtest/gtest.h>
@@ -69,7 +70,7 @@ TEST_F(WorkerClientTest, EvictionKeepsBorrowedChannelAliveUntilRpcReturns)
     eviction.join();
     ASSERT_FALSE(lifetime.expired());
 
-    dcp::worker::v2::WorkerExecutionV2Service_Stub stub(&entry->channel);
+    dcp::worker::v2::WorkerExecutionV2Service_Stub stub(entry->channel.get());
     dcp::worker::v2::WorkerCalculateRequest request;
     request.set_expected_instance_id(Target().workerInstanceId);
     request.set_route_key("model/7");

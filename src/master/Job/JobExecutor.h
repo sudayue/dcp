@@ -14,14 +14,11 @@
 #include <thread>
 #include <vector>
 
+#include "JobOptions.h"
+
 namespace dcp {
 
 /** @brief JobExecutor 固定线程与队列容量配置 */
-struct JobExecutorOptions
-{
-    std::size_t workerThreads = 4;
-    std::size_t queueCapacity = 1024;
-};
 
 /** @brief 固定线程数、有界队列、停止时收敛排队任务的执行器 */
 class JobExecutor

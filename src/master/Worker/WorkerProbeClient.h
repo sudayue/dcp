@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <string>
 
+#include "WorkerTypes.h"
+
 namespace dcp {
 
 /** @brief Worker Probe 客户端超时配置 */
@@ -16,15 +18,6 @@ struct WorkerProbeClientOptions
 {
     int connectTimeoutMs = 1000;
     int timeoutMs = 1000;
-};
-
-/** @brief Worker Probe 归一化结果 */
-struct WorkerProbeResult
-{
-    bool succeeded = false;
-    std::string instanceId;
-    std::uint32_t capacity = 0;
-    std::string message;
 };
 
 /** @brief 对固定 Worker endpoint 发起一次无自动重试的 v2 Probe */

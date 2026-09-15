@@ -16,7 +16,21 @@
 #include "Log/Log.h"
 #include "worker_execution_v2.pb.h"
 
+#include <bthread/mutex.h>
+#include <brpc/channel.h>
+
 namespace dcp {
+struct WorkerClient::Impl
+{
+    explicit Impl(WorkerClientOptions options) : m_options(std::move(options)) {}
+    WorkerClientOptions m_options;
+    bthread::Mutex m_mutex;
+    std::map<ChannelKey, std::shared_ptr<ChannelEntry>> m_channels;
+};
+WorkerClient::ChannelEntry::ChannelEntry() : channel(std::make_unique<brpc::Channel>()) {}
+WorkerClient::ChannelEntry::~ChannelEntry() = default;
+WorkerClient::~WorkerClient() = default;
+
 namespace {
 
 using execution_contract::ExecutionCode;
@@ -64,10 +78,10 @@ ExecutionOutcome FromResponse(const dcp::worker::v2::WorkerCalculateResponse& re
 
 }  // namespace
 
-WorkerClient::WorkerClient(WorkerClientOptions options) : m_options(options)
+WorkerClient::WorkerClient(WorkerClientOptions options) : m_impl(std::make_unique<Impl>(options))
 {
-    m_options.connectTimeoutMs = std::max(1, m_options.connectTimeoutMs);
-    m_options.timeoutMs = std::max(1, m_options.timeoutMs);
+    m_impl->m_options.connectTimeoutMs = std::max(1, m_impl->m_options.connectTimeoutMs);
+    m_impl->m_options.timeoutMs = std::max(1, m_impl->m_options.timeoutMs);
 }
 
 std::shared_ptr<WorkerClient::ChannelEntry> WorkerClient::GetChannel(const WorkerDispatchTarget& target)
@@ -77,9 +91,9 @@ std::shared_ptr<WorkerClient::ChannelEntry> WorkerClient::GetChannel(const Worke
     }
     const ChannelKey key{target.endpoint, target.workerInstanceId};
     {
-        std::lock_guard<bthread::Mutex> lock(m_mutex);
-        const auto existingChannel = m_channels.find(key);
-        if (existingChannel != m_channels.end()) {
+        std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
+        const auto existingChannel = m_impl->m_channels.find(key);
+        if (existingChannel != m_impl->m_channels.end()) {
             return existingChannel->second;
         }
     }
@@ -87,16 +101,16 @@ std::shared_ptr<WorkerClient::ChannelEntry> WorkerClient::GetChannel(const Worke
     auto entry = std::make_shared<ChannelEntry>();
     brpc::ChannelOptions options;
     options.connection_type = brpc::CONNECTION_TYPE_POOLED;
-    options.connect_timeout_ms = m_options.connectTimeoutMs;
-    options.timeout_ms = m_options.timeoutMs;
+    options.connect_timeout_ms = m_impl->m_options.connectTimeoutMs;
+    options.timeout_ms = m_impl->m_options.timeoutMs;
     options.max_retry = 0;
-    if (entry->channel.Init(target.endpoint.c_str(), &options) != 0) {
+    if (entry->channel->Init(target.endpoint.c_str(), &options) != 0) {
         ERRLOG("无法初始化 Worker v2 Channel: endpoint=%s", target.endpoint.c_str());
         return nullptr;
     }
 
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    return m_channels.emplace(key, std::move(entry)).first->second;
+    std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
+    return m_impl->m_channels.emplace(key, std::move(entry)).first->second;
 }
 
 ExecutionOutcome WorkerClient::Calculate(const WorkerDispatchTarget& target,
@@ -107,14 +121,14 @@ ExecutionOutcome WorkerClient::Calculate(const WorkerDispatchTarget& target,
         return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, "无法连接选定的 Worker");
     }
 
-    dcp::worker::v2::WorkerExecutionV2Service_Stub stub(&entry->channel);
+    dcp::worker::v2::WorkerExecutionV2Service_Stub stub(entry->channel.get());
     dcp::worker::v2::WorkerCalculateRequest request;
     request.set_expected_instance_id(target.workerInstanceId);
     request.set_route_key(command.target.Value());
     request.set_data(command.payloadJson);
     dcp::worker::v2::WorkerCalculateResponse response;
     brpc::Controller controller;
-    controller.set_timeout_ms(m_options.timeoutMs);
+    controller.set_timeout_ms(m_impl->m_options.timeoutMs);
     controller.set_max_retry(0);
     stub.Calculate(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
@@ -122,7 +136,7 @@ ExecutionOutcome WorkerClient::Calculate(const WorkerDispatchTarget& target,
         // 超时可能是慢负载而非实例死亡，逐出决策交给调用方
         if (controller.ErrorCode() == static_cast<int>(brpc::ERPCTIMEDOUT)) {
             std::string errMsg =
-                "RPC 超时（" + std::to_string(m_options.timeoutMs) + "ms）: endpoint=" + target.endpoint;
+                "RPC 超时（" + std::to_string(m_impl->m_options.timeoutMs) + "ms）: endpoint=" + target.endpoint;
             return ExecutionOutcome::Failed(ExecutionCode::kTimeout, std::move(errMsg));
         }
         switch (controller.ErrorCode()) {
@@ -156,10 +170,10 @@ ExecutionOutcome WorkerClient::Calculate(const WorkerDispatchTarget& target,
 
 void WorkerClient::RemoveChannel(const WorkerDispatchTarget& target, const std::shared_ptr<ChannelEntry>& entry)
 {
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto existingChannel = m_channels.find({target.endpoint, target.workerInstanceId});
-    if (existingChannel != m_channels.end() && existingChannel->second == entry) {
-        m_channels.erase(existingChannel);
+    std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
+    const auto existingChannel = m_impl->m_channels.find({target.endpoint, target.workerInstanceId});
+    if (existingChannel != m_impl->m_channels.end() && existingChannel->second == entry) {
+        m_impl->m_channels.erase(existingChannel);
     }
 }
 

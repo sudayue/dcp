@@ -13,6 +13,17 @@
 
 #include "common/Plugin/PluginIdentity.h"
 
+namespace dcp {
+struct PluginProbeResult
+{
+    bool transportSucceeded = false;
+    PluginInfo plugin;
+    std::string instanceId;
+    std::string message;
+};
+
+}  // namespace dcp
+
 namespace dcp::worker {
 
 using TimePoint = std::chrono::steady_clock::time_point;

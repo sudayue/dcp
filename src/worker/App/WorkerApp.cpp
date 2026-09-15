@@ -25,7 +25,75 @@
 #include "Log/Log.h"
 #include "Net/Endpoint.h"
 
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+#include <bthread/condition_variable.h>
+#include <bthread/mutex.h>
+#include "Plugin/PluginDirectory.h"
+#include "Plugin/PluginClient.h"
+#include "Plugin/PluginService.h"
+#include "Plugin/PluginRegistrationV2Rpc.h"
+#include "Master/MasterSession.h"
+#include "Task/TaskService.h"
+#include "Task/WorkerExecutionV2Rpc.h"
+#include "plugins/PluginConstants.h"
+
 namespace dcp {
+struct WorkerApp::Impl
+{
+    Impl(const Options& options);
+    ~Impl();
+    bool Start();
+    void Stop();
+    void RunUntilAskedToQuit();
+    State GetState() const;
+
+    struct StartProgress
+    {
+        bool serverStarted = false;
+        bool masterSessionStarted = false;
+        bool healthProbeStarted = false;
+        bool taskMonitorStarted = false;
+    };
+
+    /** @brief 执行唯一启动 owner 的分阶段启动事务 */
+    bool StartImpl(StartProgress* progress);
+    /** @brief 按已完成阶段逆序回滚启动事务 */
+    void RollbackStart(const StartProgress& progress);
+    /** @brief 按固定停机顺序释放完整运行态 */
+    void StopImpl(const StartProgress& progress);
+    /** @brief 判断测试故障注入是否命中指定阶段 */
+    bool ShouldFailStartStage(StartStage stage) const;
+    /** @brief 在线程安全状态锁下读取停止请求 */
+    bool IsStopRequested() const;
+    /** @brief 组装构造期固定回调的 PluginService 配置 */
+    PluginServiceOptions BuildPluginServiceOptions(const Options& options);
+    mutable bthread::Mutex m_lifecycleMutex;
+    bthread::ConditionVariable m_lifecycleCondition;
+    State m_state = State::kCreated;
+    bool m_stopRequested = false;
+    std::string m_masterControlAddress;                     ///< Master 地址
+    std::string m_workerEndpoint;                           ///< Worker endpoint
+    std::string m_workerInstanceId;                         ///< Worker 实例 ID（构造时生成，终生不变）
+    std::vector<std::string> m_allowedPluginEndpointHosts;  ///< 允许反连的插件主机
+    MasterSessionOptions m_masterSessionOptions;
+    std::function<bool(StartStage)> m_failStartStage;
+
+    PluginDirectory m_pluginDirectory;                             ///< Plugin 实例状态权威
+    PluginClient m_pluginClient;                                   ///< Plugin RPC 客户端
+    PluginService m_pluginService;                                 ///< Plugin 统一业务入口
+    std::unique_ptr<PluginRegistrationV2Rpc> m_registrationV2Rpc;  ///< Plugin v2 注册 RPC 适配器
+    std::unique_ptr<TaskService> m_taskService;                    ///< Task 统一业务服务（拥有）
+    std::unique_ptr<MasterSession> m_masterSession;                ///< Worker 到 Master 的统一控制面会话（拥有）
+    std::atomic<MasterSession*> m_sessionTarget{nullptr};          ///< 业务回调转发目标（StartImpl 装配，Stop 后置空）
+    std::unique_ptr<brpc::Server> m_rpcServer;                     ///< RPC 服务器（拥有）
+    std::unique_ptr<WorkerExecutionV2Rpc> m_taskV2Rpc;             ///< v2 同步执行 RPC 适配层（拥有）
+};
 
 namespace {
 
@@ -68,7 +136,7 @@ MasterSessionOptions MakeMasterSessionOptions(const WorkerApp::Options& options)
 
 }  // namespace
 
-PluginServiceOptions WorkerApp::BuildPluginServiceOptions(const Options& options)
+PluginServiceOptions WorkerApp::Impl::BuildPluginServiceOptions(const Options& options)
 {
     (void)options;
     PluginServiceOptions serviceOptions;
@@ -88,7 +156,7 @@ PluginServiceOptions WorkerApp::BuildPluginServiceOptions(const Options& options
 /**
  * @brief 构造函数（使用 Options）
  */
-WorkerApp::WorkerApp(const Options& options)
+WorkerApp::Impl::Impl(const Options& options)
     : m_masterControlAddress(options.masterControlAddress),
       m_workerEndpoint(options.workerEndpoint),
       m_workerInstanceId(GenerateUuidV4()),
@@ -108,7 +176,7 @@ WorkerApp::WorkerApp(const Options& options)
 {
 }
 
-WorkerApp::~WorkerApp()
+WorkerApp::Impl::~Impl()
 {
     // 兜底：确保异常退出路径（栈展开 / 忘记显式调 Stop()）也能释放 Worker 资源
     // Stop() 内部通过生命周期状态机保证幂等
@@ -117,7 +185,7 @@ WorkerApp::~WorkerApp()
     m_sessionTarget.store(nullptr, std::memory_order_release);
 }
 
-bool WorkerApp::Start()
+bool WorkerApp::Impl::Start()
 {
     {
         std::unique_lock<bthread::Mutex> lock(m_lifecycleMutex);
@@ -162,7 +230,7 @@ bool WorkerApp::Start()
     return false;
 }
 
-bool WorkerApp::StartImpl(StartProgress* progress)
+bool WorkerApp::Impl::StartImpl(StartProgress* progress)
 {
     if (!ValidateEndpoints(m_masterControlAddress, m_workerEndpoint)) {
         return false;
@@ -228,7 +296,7 @@ bool WorkerApp::StartImpl(StartProgress* progress)
     return true;
 }
 
-void WorkerApp::RunUntilAskedToQuit()
+void WorkerApp::Impl::RunUntilAskedToQuit()
 {
     std::unique_lock<bthread::Mutex> lock(m_lifecycleMutex);
     while (m_state == State::kStarting) {
@@ -244,7 +312,7 @@ void WorkerApp::RunUntilAskedToQuit()
     }
 }
 
-void WorkerApp::Stop()
+void WorkerApp::Impl::Stop()
 {
     {
         std::unique_lock<bthread::Mutex> lock(m_lifecycleMutex);
@@ -281,7 +349,7 @@ void WorkerApp::Stop()
     }
 }
 
-void WorkerApp::StopImpl(const StartProgress& progress)
+void WorkerApp::Impl::StopImpl(const StartProgress& progress)
 {
     INFOLOG("Stopping...");
 
@@ -324,7 +392,7 @@ void WorkerApp::StopImpl(const StartProgress& progress)
     INFOLOG("Worker 已停止");
 }
 
-WorkerApp::State WorkerApp::GetState() const
+WorkerApp::State WorkerApp::Impl::GetState() const
 {
     std::lock_guard<bthread::Mutex> lock(m_lifecycleMutex);
     if (m_state == State::kStarting && m_stopRequested) {
@@ -333,7 +401,7 @@ WorkerApp::State WorkerApp::GetState() const
     return m_state;
 }
 
-void WorkerApp::RollbackStart(const StartProgress& progress)
+void WorkerApp::Impl::RollbackStart(const StartProgress& progress)
 {
     // 关闭 Task RPC 准入，避免回滚期间接受新任务
     if (m_taskV2Rpc) {
@@ -361,15 +429,33 @@ void WorkerApp::RollbackStart(const StartProgress& progress)
     m_taskService.reset();
 }
 
-bool WorkerApp::ShouldFailStartStage(StartStage stage) const
+bool WorkerApp::Impl::ShouldFailStartStage(StartStage stage) const
 {
     return m_failStartStage && m_failStartStage(stage);
 }
 
-bool WorkerApp::IsStopRequested() const
+bool WorkerApp::Impl::IsStopRequested() const
 {
     std::lock_guard<bthread::Mutex> lock(m_lifecycleMutex);
     return m_stopRequested;
 }
 
+WorkerApp::WorkerApp(const Options& options) : m_impl(std::make_unique<Impl>(options)) {}
+WorkerApp::~WorkerApp() = default;
+bool WorkerApp::Start()
+{
+    return m_impl->Start();
+}
+void WorkerApp::Stop()
+{
+    m_impl->Stop();
+}
+void WorkerApp::RunUntilAskedToQuit()
+{
+    m_impl->RunUntilAskedToQuit();
+}
+WorkerApp::State WorkerApp::GetState() const
+{
+    return m_impl->GetState();
+}
 }  // namespace dcp

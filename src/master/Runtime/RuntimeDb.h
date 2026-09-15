@@ -23,9 +23,9 @@
 struct sqlite3;
 struct sqlite3_stmt;
 
-namespace dcp {
+#include "RuntimeDbOptions.h"
 
-inline constexpr const char* kDefaultRuntimeDbPath = "data/plugin_runtime.db";
+namespace dcp {
 
 /** @brief Worker 逻辑投影行（C09.1-03 schema v3） */
 struct WorkerRuntimeRow
@@ -44,11 +44,6 @@ struct PluginRuntimeRow
 };
 
 /** @brief RuntimeDb 配置 */
-struct RuntimeDbOptions
-{
-    std::filesystem::path dbPath = kDefaultRuntimeDbPath;
-    std::string mode = "master";
-};
 
 /** @brief 启动时区分 owner 冲突与可降级的投影故障 */
 enum class RuntimeDbInitResult

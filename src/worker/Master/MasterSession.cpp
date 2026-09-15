@@ -17,7 +17,67 @@
 #include "Log/Log.h"
 #include "Plugin/PluginService.h"
 
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <brpc/channel.h>
+#include <bthread/bthread.h>
+#include <bthread/condition_variable.h>
+#include <bthread/mutex.h>
+#include "master_control_v2.pb.h"
+#include "MasterSessionOptions.h"
+
 namespace dcp {
+struct MasterSession::Impl
+{
+    Impl(MasterSessionOptions options);
+    ~Impl();
+    bool Start(PluginService& plugins);
+    void Stop();
+    const std::string& InstanceId() const noexcept;
+    void NotifyPluginsChanged();
+
+    enum class SessionPhase
+    {
+        kCreated,
+        kRunning,
+        kStopping,
+        kStopped,
+    };
+
+    bool InitChannel();
+    void CallRegisterWorker(const dcp::master::v2::RegisterWorkerRequest& request,
+                            dcp::master::v2::RegisterWorkerResponse* response);
+    void CallHeartbeat(const dcp::master::v2::WorkerHeartbeatRequest& request,
+                       dcp::master::v2::WorkerHeartbeatResponse* response);
+    void CallReportPlugins(const dcp::master::v2::ReportPluginsRequest& request,
+                           dcp::master::v2::ReportPluginsResponse* response);
+
+    static void* ReportRoutine(void* argument);
+    void RunReportLoop();
+    bool WaitForChangeOrHeartbeat(std::chrono::steady_clock::time_point deadline);
+    bool WaitForBackoff(std::chrono::milliseconds duration);
+    bool RecoverRegistration();
+    bool ReportPluginsIfDirty();
+    dcp::master::v2::ReportPluginsRequest CapturePluginReport() const;
+
+    MasterSessionOptions m_options;
+    std::string m_instanceId;
+    brpc::Channel m_channel;
+    std::unique_ptr<dcp::master::v2::MasterControlService_Stub> m_v2Stub;
+    PluginService* m_plugins = nullptr;
+
+    mutable bthread::Mutex m_mutex;
+    std::atomic<bool> m_startGuard{false};
+    bthread::ConditionVariable m_condition;
+    SessionPhase m_phase = SessionPhase::kCreated;
+    bthread_t m_reportThread{};
+    bool m_reportDirty = true;
+    std::uint64_t m_reportGeneration = 1;
+    std::string m_lastPluginFingerprint;
+};
+
 namespace {
 
 constexpr char kBrpcProtocol[] = "baidu_std";
@@ -26,7 +86,7 @@ constexpr int kBackoffMultiplier = 8;
 
 }  // namespace
 
-MasterSession::MasterSession(MasterSessionOptions options)
+MasterSession::Impl::Impl(MasterSessionOptions options)
     : m_options(std::move(options)),
       m_instanceId(m_options.workerInstanceId.empty() ? GenerateUuidV4() : m_options.workerInstanceId)
 {
@@ -35,12 +95,12 @@ MasterSession::MasterSession(MasterSessionOptions options)
     m_options.rpcTimeoutMs = std::max(1, m_options.rpcTimeoutMs);
 }
 
-MasterSession::~MasterSession()
+MasterSession::Impl::~Impl()
 {
     Stop();
 }
 
-bool MasterSession::Start(PluginService& plugins)
+bool MasterSession::Impl::Start(PluginService& plugins)
 {
     // 原子守卫封堵"锁内检查与解锁后初始化非原子"的并发双 Start 窗口；
     // 守卫在成功后保持占用（会话不支持 Stop 后重启，同原语义）
@@ -74,7 +134,7 @@ bool MasterSession::Start(PluginService& plugins)
         m_phase = SessionPhase::kRunning;
         m_reportDirty = true;
     }
-    if (bthread_start_background(&m_reportThread, nullptr, &MasterSession::ReportRoutine, this) != 0) {
+    if (bthread_start_background(&m_reportThread, nullptr, &MasterSession::Impl::ReportRoutine, this) != 0) {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         m_phase = SessionPhase::kCreated;
         ERRLOG("MasterSession 上报线程启动失败");
@@ -84,7 +144,7 @@ bool MasterSession::Start(PluginService& plugins)
     return true;
 }
 
-void MasterSession::Stop()
+void MasterSession::Impl::Stop()
 {
     bthread_t reportThread = 0;
     {
@@ -115,12 +175,12 @@ void MasterSession::Stop()
     }
 }
 
-const std::string& MasterSession::InstanceId() const noexcept
+const std::string& MasterSession::Impl::InstanceId() const noexcept
 {
     return m_instanceId;
 }
 
-void MasterSession::NotifyPluginsChanged()
+void MasterSession::Impl::NotifyPluginsChanged()
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     if (m_phase != SessionPhase::kRunning) {
@@ -131,7 +191,7 @@ void MasterSession::NotifyPluginsChanged()
     m_condition.notify_one();
 }
 
-bool MasterSession::InitChannel()
+bool MasterSession::Impl::InitChannel()
 {
     brpc::ChannelOptions options;
     options.protocol = kBrpcProtocol;
@@ -145,8 +205,8 @@ bool MasterSession::InitChannel()
     return true;
 }
 
-void MasterSession::CallRegisterWorker(const dcp::master::v2::RegisterWorkerRequest& request,
-                                       dcp::master::v2::RegisterWorkerResponse* response)
+void MasterSession::Impl::CallRegisterWorker(const dcp::master::v2::RegisterWorkerRequest& request,
+                                             dcp::master::v2::RegisterWorkerResponse* response)
 {
     brpc::Controller controller;
     controller.set_timeout_ms(m_options.rpcTimeoutMs);
@@ -158,8 +218,8 @@ void MasterSession::CallRegisterWorker(const dcp::master::v2::RegisterWorkerRequ
     }
 }
 
-void MasterSession::CallHeartbeat(const dcp::master::v2::WorkerHeartbeatRequest& request,
-                                  dcp::master::v2::WorkerHeartbeatResponse* response)
+void MasterSession::Impl::CallHeartbeat(const dcp::master::v2::WorkerHeartbeatRequest& request,
+                                        dcp::master::v2::WorkerHeartbeatResponse* response)
 {
     brpc::Controller controller;
     controller.set_timeout_ms(m_options.rpcTimeoutMs);
@@ -170,8 +230,8 @@ void MasterSession::CallHeartbeat(const dcp::master::v2::WorkerHeartbeatRequest&
     }
 }
 
-void MasterSession::CallReportPlugins(const dcp::master::v2::ReportPluginsRequest& request,
-                                      dcp::master::v2::ReportPluginsResponse* response)
+void MasterSession::Impl::CallReportPlugins(const dcp::master::v2::ReportPluginsRequest& request,
+                                            dcp::master::v2::ReportPluginsResponse* response)
 {
     brpc::Controller controller;
     controller.set_timeout_ms(m_options.rpcTimeoutMs);
@@ -183,13 +243,13 @@ void MasterSession::CallReportPlugins(const dcp::master::v2::ReportPluginsReques
     }
 }
 
-void* MasterSession::ReportRoutine(void* argument)
+void* MasterSession::Impl::ReportRoutine(void* argument)
 {
-    static_cast<MasterSession*>(argument)->RunReportLoop();
+    static_cast<MasterSession::Impl*>(argument)->RunReportLoop();
     return nullptr;
 }
 
-void MasterSession::RunReportLoop()
+void MasterSession::Impl::RunReportLoop()
 {
     const auto maxBackoff = m_options.heartbeatInterval * kBackoffMultiplier;
     auto backoff = m_options.heartbeatInterval;
@@ -227,7 +287,7 @@ void MasterSession::RunReportLoop()
     }
 }
 
-bool MasterSession::WaitForChangeOrHeartbeat(std::chrono::steady_clock::time_point deadline)
+bool MasterSession::Impl::WaitForChangeOrHeartbeat(std::chrono::steady_clock::time_point deadline)
 {
     std::unique_lock<bthread::Mutex> lock(m_mutex);
     while (m_phase == SessionPhase::kRunning && !m_reportDirty) {
@@ -241,7 +301,7 @@ bool MasterSession::WaitForChangeOrHeartbeat(std::chrono::steady_clock::time_poi
     return m_phase != SessionPhase::kRunning;
 }
 
-bool MasterSession::WaitForBackoff(std::chrono::milliseconds duration)
+bool MasterSession::Impl::WaitForBackoff(std::chrono::milliseconds duration)
 {
     std::unique_lock<bthread::Mutex> lock(m_mutex);
     // 失败退避不被 dirty 通知打断：m_reportDirty 只有上报成功才清除，若因 dirty 跳过等待，
@@ -259,7 +319,7 @@ bool MasterSession::WaitForBackoff(std::chrono::milliseconds duration)
     return m_phase != SessionPhase::kRunning;
 }
 
-bool MasterSession::RecoverRegistration()
+bool MasterSession::Impl::RecoverRegistration()
 {
     dcp::master::v2::RegisterWorkerRequest request;
     request.set_endpoint(m_options.workerEndpoint);
@@ -278,7 +338,7 @@ bool MasterSession::RecoverRegistration()
     return true;
 }
 
-dcp::master::v2::ReportPluginsRequest MasterSession::CapturePluginReport() const
+dcp::master::v2::ReportPluginsRequest MasterSession::Impl::CapturePluginReport() const
 {
     const worker::PluginProjection projection = m_plugins->CaptureProjection();
     std::map<PluginKey, std::string> namesByKey;
@@ -303,7 +363,7 @@ dcp::master::v2::ReportPluginsRequest MasterSession::CapturePluginReport() const
     return request;
 }
 
-bool MasterSession::ReportPluginsIfDirty()
+bool MasterSession::Impl::ReportPluginsIfDirty()
 {
     std::uint64_t generation = 0;
     {
@@ -338,4 +398,22 @@ bool MasterSession::ReportPluginsIfDirty()
     return true;
 }
 
+MasterSession::MasterSession(MasterSessionOptions options) : m_impl(std::make_unique<Impl>(std::move(options))) {}
+MasterSession::~MasterSession() = default;
+bool MasterSession::Start(PluginService& plugins)
+{
+    return m_impl->Start(plugins);
+}
+void MasterSession::Stop()
+{
+    m_impl->Stop();
+}
+const std::string& MasterSession::InstanceId() const noexcept
+{
+    return m_impl->InstanceId();
+}
+void MasterSession::NotifyPluginsChanged()
+{
+    m_impl->NotifyPluginsChanged();
+}
 }  // namespace dcp

@@ -17,16 +17,66 @@
 #include "Job/JobService.h"
 #include "Log/Log.h"
 
+#include <mutex>
+#include <string>
+#include <brpc/server.h>
+#include "Job/JobRegistry.h"
+#include "Runtime/RuntimeDb.h"
+#include "Worker/MasterControlV2Rpc.h"
+#include "Worker/WorkerClient.h"
+#include "Worker/WorkerProbeClient.h"
+#include "Worker/WorkerService.h"
+
 namespace dcp {
+struct MasterApp::Impl
+{
+    Impl(const MasterAppOptions& opts);
+    ~Impl();
+    bool Start();
+    void Stop();
+    void RunUntilAskedToQuit();
+    bool SetReady(bool ready);
+    bool IsWorkerRegistered(const std::string& endpoint) const;
 
-MasterApp::MasterApp(const MasterAppOptions& opts) : m_opts(opts) {}
+    enum class State
+    {
+        kStopped,
+        kStarting,
+        kRunning,
+        kStopping,
+    };
 
-MasterApp::~MasterApp()
+    void BuildLocked();
+    bool RegisterLocked();
+    bool StartServicesLocked();
+    bool SetReadyLocked(bool ready);
+    void ResetLocked();
+
+    MasterAppOptions m_opts;
+    mutable std::mutex m_lifecycleMutex;
+    State m_state = State::kStopped;
+    bool m_httpStarted = false;
+    bool m_workerControlStarted = false;
+    std::unique_ptr<RuntimeDb> m_runtimeDb;
+    std::unique_ptr<JobRegistry> m_jobRegistry;
+    std::unique_ptr<WorkerService> m_workerService;
+    std::unique_ptr<WorkerClient> m_workerClient;
+    std::unique_ptr<WorkerProbeClient> m_probeClient;
+    std::unique_ptr<JobService> m_jobService;
+    std::unique_ptr<HttpGateway> m_httpGateway;
+    std::unique_ptr<MasterControlV2Rpc> m_masterControlV2Rpc;
+    std::unique_ptr<HttpServer> m_httpServer;
+    std::shared_ptr<brpc::Server> m_workerControlServer;
+};
+
+MasterApp::Impl::Impl(const MasterAppOptions& opts) : m_opts(opts) {}
+
+MasterApp::Impl::~Impl()
 {
     Stop();
 }
 
-void MasterApp::BuildLocked()
+void MasterApp::Impl::BuildLocked()
 {
     m_workerControlServer = std::make_shared<brpc::Server>();
     m_runtimeDb = std::make_unique<RuntimeDb>(m_opts.masterConfig.runtimeDb);
@@ -59,7 +109,7 @@ void MasterApp::BuildLocked()
         *m_workerService, [this](const std::string& endpoint) { return m_probeClient->Probe(endpoint); });
 }
 
-bool MasterApp::RegisterLocked()
+bool MasterApp::Impl::RegisterLocked()
 {
     brpc::ServiceOptions controlOptions;
     controlOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
@@ -70,7 +120,7 @@ bool MasterApp::RegisterLocked()
     return true;
 }
 
-bool MasterApp::StartServicesLocked()
+bool MasterApp::Impl::StartServicesLocked()
 {
     if (!m_workerService->Start()) {
         ERRLOG("WorkerService 后台过期扫描启动失败");
@@ -96,7 +146,7 @@ bool MasterApp::StartServicesLocked()
     return true;
 }
 
-bool MasterApp::Start()
+bool MasterApp::Impl::Start()
 {
     std::lock_guard<std::mutex> lock(m_lifecycleMutex);
     if (m_state == State::kRunning) {
@@ -128,7 +178,7 @@ bool MasterApp::Start()
     return rollback();
 }
 
-bool MasterApp::SetReadyLocked(bool ready)
+bool MasterApp::Impl::SetReadyLocked(bool ready)
 {
     if (!m_runtimeDb || !m_runtimeDb->IsAvailable()) {
         return true;
@@ -136,19 +186,19 @@ bool MasterApp::SetReadyLocked(bool ready)
     return m_runtimeDb->SetReady(ready);
 }
 
-bool MasterApp::SetReady(bool ready)
+bool MasterApp::Impl::SetReady(bool ready)
 {
     std::lock_guard<std::mutex> lock(m_lifecycleMutex);
     return SetReadyLocked(ready);
 }
 
-bool MasterApp::IsWorkerRegistered(const std::string& endpoint) const
+bool MasterApp::Impl::IsWorkerRegistered(const std::string& endpoint) const
 {
     std::lock_guard<std::mutex> lock(m_lifecycleMutex);
     return m_workerService && m_workerService->HasWorker(endpoint);
 }
 
-void MasterApp::RunUntilAskedToQuit()
+void MasterApp::Impl::RunUntilAskedToQuit()
 {
     // 北向已切换为 cpp-httplib，退出信号（SIGINT/SIGTERM → brpc::AskToQuit）由南向
     // brpc 服务器的 RunUntilAskedToQuit 承载，阻塞语义保持不变。
@@ -163,7 +213,7 @@ void MasterApp::RunUntilAskedToQuit()
     server->RunUntilAskedToQuit();
 }
 
-void MasterApp::ResetLocked()
+void MasterApp::Impl::ResetLocked()
 {
     if (m_runtimeDb && m_runtimeDb->IsAvailable() && !SetReadyLocked(false)) {
         WARNLOG("RuntimeDb ready=0 投影失败");
@@ -204,7 +254,7 @@ void MasterApp::ResetLocked()
     m_workerControlServer.reset();
 }
 
-void MasterApp::Stop()
+void MasterApp::Impl::Stop()
 {
     std::lock_guard<std::mutex> lock(m_lifecycleMutex);
     if (m_state == State::kStopped) {
@@ -215,4 +265,26 @@ void MasterApp::Stop()
     m_state = State::kStopped;
 }
 
+MasterApp::MasterApp(const MasterAppOptions& opts) : m_impl(std::make_unique<Impl>(opts)) {}
+MasterApp::~MasterApp() = default;
+bool MasterApp::Start()
+{
+    return m_impl->Start();
+}
+void MasterApp::Stop()
+{
+    m_impl->Stop();
+}
+void MasterApp::RunUntilAskedToQuit()
+{
+    m_impl->RunUntilAskedToQuit();
+}
+bool MasterApp::SetReady(bool ready)
+{
+    return m_impl->SetReady(ready);
+}
+bool MasterApp::IsWorkerRegistered(const std::string& endpoint) const
+{
+    return m_impl->IsWorkerRegistered(endpoint);
+}
 }  // namespace dcp

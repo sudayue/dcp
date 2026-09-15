@@ -34,18 +34,10 @@
 #define DCP_MASTER_APP_MASTER_APP_H
 
 #include <memory>
-#include <mutex>
 #include <string>
-
-#include <brpc/server.h>
-
-#include "Job/JobRegistry.h"
-#include "Job/JobService.h"
-#include "Runtime/RuntimeDb.h"
-#include "Worker/MasterControlV2Rpc.h"
-#include "Worker/WorkerClient.h"
-#include "Worker/WorkerProbeClient.h"
-#include "Worker/WorkerService.h"
+#include "Job/JobOptions.h"
+#include "Worker/WorkerOptions.h"
+#include "Runtime/RuntimeDbOptions.h"
 
 namespace dcp {
 
@@ -130,6 +122,8 @@ public:
      * 自动调用 Stop() 确保服务已停止。
      */
     ~MasterApp();
+    MasterApp(const MasterApp&) = delete;
+    MasterApp& operator=(const MasterApp&) = delete;
 
     /**
      * @brief 启动 Master 服务
@@ -173,35 +167,8 @@ public:
     bool IsWorkerRegistered(const std::string& endpoint) const;
 
 private:
-    enum class State
-    {
-        kStopped,
-        kStarting,
-        kRunning,
-        kStopping,
-    };
-
-    void BuildLocked();
-    bool RegisterLocked();
-    bool StartServicesLocked();
-    bool SetReadyLocked(bool ready);
-    void ResetLocked();
-
-    MasterAppOptions m_opts;
-    mutable std::mutex m_lifecycleMutex;
-    State m_state = State::kStopped;
-    bool m_httpStarted = false;
-    bool m_workerControlStarted = false;
-    std::unique_ptr<RuntimeDb> m_runtimeDb;
-    std::unique_ptr<JobRegistry> m_jobRegistry;
-    std::unique_ptr<WorkerService> m_workerService;
-    std::unique_ptr<WorkerClient> m_workerClient;
-    std::unique_ptr<WorkerProbeClient> m_probeClient;
-    std::unique_ptr<JobService> m_jobService;
-    std::unique_ptr<HttpGateway> m_httpGateway;
-    std::unique_ptr<MasterControlV2Rpc> m_masterControlV2Rpc;
-    std::unique_ptr<HttpServer> m_httpServer;
-    std::shared_ptr<brpc::Server> m_workerControlServer;
+    struct Impl;
+    std::unique_ptr<Impl> m_impl;
 };
 
 }  // namespace dcp

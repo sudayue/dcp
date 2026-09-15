@@ -29,25 +29,14 @@
 #ifndef DCP_WORKER_APP_WORKER_APP_H
 #define DCP_WORKER_APP_WORKER_APP_H
 
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
 #include <vector>
-
-#include <bthread/condition_variable.h>
-#include <bthread/mutex.h>
-#include <bthread/bthread.h>
-
-#include "Plugin/PluginDirectory.h"
-#include "Plugin/PluginClient.h"
-#include "Plugin/PluginService.h"
-#include "Plugin/PluginRegistrationV2Rpc.h"
-#include "Master/MasterSession.h"
-#include "Task/TaskService.h"
-#include "Task/WorkerExecutionV2Rpc.h"
+#include "Master/MasterSessionOptions.h"
+#include "Task/TaskTypes.h"
 #include "plugins/PluginConstants.h"
 
 namespace dcp {
@@ -147,6 +136,8 @@ public:
      * Stop() 本身幂等，显式调用后析构函数再调为安全空操作。
      */
     ~WorkerApp();
+    WorkerApp(const WorkerApp&) = delete;
+    WorkerApp& operator=(const WorkerApp&) = delete;
 
     /**
      * @brief 启动 Worker 并完成注册
@@ -189,46 +180,8 @@ public:
     State GetState() const;
 
 private:
-    struct StartProgress
-    {
-        bool serverStarted = false;
-        bool masterSessionStarted = false;
-        bool healthProbeStarted = false;
-        bool taskMonitorStarted = false;
-    };
-
-    /** @brief 执行唯一启动 owner 的分阶段启动事务 */
-    bool StartImpl(StartProgress* progress);
-    /** @brief 按已完成阶段逆序回滚启动事务 */
-    void RollbackStart(const StartProgress& progress);
-    /** @brief 按固定停机顺序释放完整运行态 */
-    void StopImpl(const StartProgress& progress);
-    /** @brief 判断测试故障注入是否命中指定阶段 */
-    bool ShouldFailStartStage(StartStage stage) const;
-    /** @brief 在线程安全状态锁下读取停止请求 */
-    bool IsStopRequested() const;
-    /** @brief 组装构造期固定回调的 PluginService 配置 */
-    PluginServiceOptions BuildPluginServiceOptions(const Options& options);
-    mutable bthread::Mutex m_lifecycleMutex;
-    bthread::ConditionVariable m_lifecycleCondition;
-    State m_state = State::kCreated;
-    bool m_stopRequested = false;
-    std::string m_masterControlAddress;                     ///< Master 地址
-    std::string m_workerEndpoint;                           ///< Worker endpoint
-    std::string m_workerInstanceId;                         ///< Worker 实例 ID（构造时生成，终生不变）
-    std::vector<std::string> m_allowedPluginEndpointHosts;  ///< 允许反连的插件主机
-    MasterSessionOptions m_masterSessionOptions;
-    std::function<bool(StartStage)> m_failStartStage;
-
-    PluginDirectory m_pluginDirectory;                             ///< Plugin 实例状态权威
-    PluginClient m_pluginClient;                                   ///< Plugin RPC 客户端
-    PluginService m_pluginService;                                 ///< Plugin 统一业务入口
-    std::unique_ptr<PluginRegistrationV2Rpc> m_registrationV2Rpc;  ///< Plugin v2 注册 RPC 适配器
-    std::unique_ptr<TaskService> m_taskService;                    ///< Task 统一业务服务（拥有）
-    std::unique_ptr<MasterSession> m_masterSession;                ///< Worker 到 Master 的统一控制面会话（拥有）
-    std::atomic<MasterSession*> m_sessionTarget{nullptr};          ///< 业务回调转发目标（StartImpl 装配，Stop 后置空）
-    std::unique_ptr<brpc::Server> m_rpcServer;                     ///< RPC 服务器（拥有）
-    std::unique_ptr<WorkerExecutionV2Rpc> m_taskV2Rpc;             ///< v2 同步执行 RPC 适配层（拥有）
+    struct Impl;
+    std::unique_ptr<Impl> m_impl;
 };
 
 }  // namespace dcp

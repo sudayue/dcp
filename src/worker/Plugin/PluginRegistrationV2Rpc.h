@@ -16,7 +16,7 @@
 
 #include <bthread/mutex.h>
 
-#include "Plugin/PluginClient.h"
+#include "PluginRegistration.h"
 #include "Plugin/PluginService.h"
 #include "plugin_registration_v2.pb.h"
 
@@ -28,8 +28,7 @@ namespace dcp {
 class PluginRegistrationV2Rpc : public dcp::worker::v2::PluginRegistrationService
 {
 public:
-    using ProbeFunction = std::function<PluginProbeResult(const std::string&)>;
-    using RegistrationTicket = std::uint64_t;
+    using ProbeFunction = PluginProbeFunction;
 
     PluginRegistrationV2Rpc(PluginService& pluginService, ProbeFunction probe);
 
@@ -55,15 +54,10 @@ private:
     std::shared_ptr<const std::vector<std::string>> AllowedEndpointHostsSnapshot() const;
 
     PluginService& m_pluginService;
-    ProbeFunction m_probe;
+    PluginRegistration m_registration;
     /// 只读快照：写侧整体替换、读侧经 m_hostsMutex 获取后无锁使用
     std::shared_ptr<const std::vector<std::string>> m_allowedEndpointHosts;
     mutable bthread::Mutex m_hostsMutex;
-
-    // C09.1-02：每个注册请求在锁内颁发 ticket，Probe 放锁外执行，提交前校验 ticket 仍是最新
-    bthread::Mutex m_registrationMutex;
-    RegistrationTicket m_registrationSeq = 0;
-    std::unordered_map<std::string, RegistrationTicket> m_latestTicket;
 };
 
 }  // namespace dcp

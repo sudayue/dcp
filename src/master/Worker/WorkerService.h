@@ -32,6 +32,7 @@
 
 #include "Runtime/RuntimeDb.h"
 #include "WorkerTypes.h"
+#include "WorkerOptions.h"
 
 namespace dcp {
 
@@ -39,16 +40,7 @@ class RuntimeDb;
 
 // ==================== WorkerService 配置与实现 ====================
 
-using WorkerServiceTimePoint = std::chrono::steady_clock::time_point;
-using WorkerServiceClockNow = std::function<WorkerServiceTimePoint()>;
-
 /** @brief WorkerService 配置选项 */
-struct WorkerServiceOptions
-{
-    std::chrono::milliseconds heartbeatTimeout{15000};
-    std::chrono::milliseconds expirySweepInterval{1000};
-    WorkerServiceClockNow clockNow = []() { return std::chrono::steady_clock::now(); };
-};
 
 /**
  * @brief Master 侧 Worker 状态权威

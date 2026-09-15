@@ -10,11 +10,13 @@
 #define DCP_MASTER_HTTP_HTTP_SERVER_H
 
 #include <functional>
-#include <mutex>
+#include <memory>
 #include <string>
-#include <thread>
 
-#include <httplib.h>
+namespace httplib {
+struct Request;
+struct Response;
+}  // namespace httplib
 
 namespace dcp {
 
@@ -67,18 +69,8 @@ public:
     void Join();
 
 private:
-    enum class State
-    {
-        kNew,
-        kRunning,
-        kClosed,
-    };
-
-    mutable std::mutex m_lifecycleMutex;
-    State m_state = State::kNew;
-    int m_workerThreads;
-    httplib::Server m_server;
-    std::thread m_listenThread;
+    struct Impl;
+    std::unique_ptr<Impl> m_impl;
 };
 
 }  // namespace dcp

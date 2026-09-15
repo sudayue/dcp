@@ -5,6 +5,8 @@
 
 #include "HttpGateway.h"
 
+#include <httplib.h>
+
 #include <algorithm>
 #include <cstdint>
 #include <optional>

@@ -21,6 +21,15 @@
 
 namespace dcp {
 
+/** @brief Worker Probe 归一化结果 */
+struct WorkerProbeResult
+{
+    bool succeeded = false;
+    std::string instanceId;
+    std::uint32_t capacity = 0;
+    std::string message;
+};
+
 /** @brief 由 endpoint 和不可复用 instanceId 共同标识的 Worker 会话 */
 struct WorkerSession
 {

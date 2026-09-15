@@ -49,3 +49,10 @@ Master 的 WorkerService、JobRegistry，Worker 的 PluginDirectory、TaskServic
 - PluginService 接收执行函数；生产 App 接线显式移除与停止时的通道清理，保留原触发点。
 - 注册日志移到目录锁外；查询不新增清扫。TaskService 保留标准库互斥量、条件变量及 RAII permit。
 - Debug 构建通过，完整测试 61/61 通过。新增核心身份替换、精确 TTL、任务停止排空测试。
+
+### 阶段 3：注册与通信边界
+
+- Master/Worker 注册协调组件拥有票号和协调锁，RPC 只转换协议字段。锁顺序仍为注册协调锁→目录锁，Probe 在锁外。
+- Master/Worker 拆出 runtime、rpc、app 目标。WorkerClient、PluginClient、MasterSession、RegistrationSession、HTTP Server 与 App 用不完整类型/PImpl 隐藏实现。
+- 配置抽出普通值头文件，测试显式补充 Proto、RPC、brpc 依赖。Standalone 链接正式 app 目标。
+- Debug 构建通过，注册竞态、客户端缓存、RPC、HTTP 及生命周期回归通过；一次 Standalone Worker 端口监听失败，单独复跑通过，最终全套会再次验证。

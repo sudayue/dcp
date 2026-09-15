@@ -11,12 +11,12 @@ set(DCP_MASTER_TEST_INCLUDES
 )
 
 set(DCP_MASTER_TEST_LIBS
-    dcp_master_runtime
+    dcp_master_runtime dcp_master_rpc dcp_master_app dcp::brpc dcp::config SQLite::SQLite3
 )
 
 set(DCP_MASTER_WORKER_TEST_LIBS
     ${DCP_MASTER_TEST_LIBS}
-    dcp_worker_runtime
+    dcp_worker_runtime dcp_worker_rpc dcp_worker_app
 )
 
 dcp_add_gtest(dcp_master_config_test

@@ -11,16 +11,12 @@
 #include <string>
 #include <unordered_map>
 
-#include <bthread/mutex.h>
-
-#include "WorkerProbeClient.h"
+#include "WorkerRegistration.h"
 #include "master_control_v2.pb.h"
 
 namespace dcp {
 
 class WorkerService;
-
-using WorkerProbeFunction = std::function<WorkerProbeResult(const std::string&)>;
 
 /** @brief 将 v2 Worker 控制协议映射到 WorkerService */
 class MasterControlV2Rpc final : public dcp::master::v2::MasterControlService
@@ -47,13 +43,8 @@ public:
                        dcp::master::v2::ReportPluginsResponse* response);
 
 private:
-    using RegistrationTicket = std::uint64_t;
-
     WorkerService& m_workerService;
-    WorkerProbeFunction m_probeWorker;
-    bthread::Mutex m_registrationMutex;
-    RegistrationTicket m_registrationSeq = 0;
-    std::unordered_map<std::string, RegistrationTicket> m_latestTicket;
+    WorkerRegistration m_registration;
 };
 
 }  // namespace dcp
