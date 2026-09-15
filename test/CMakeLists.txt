@@ -116,6 +116,10 @@ if(GTest_FOUND)
     target_include_directories(dcp_route_index_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/src/worker)
     target_link_libraries(dcp_route_index_benchmark PRIVATE dcp_worker_core dcp::spdlog)
 
+    add_executable(dcp_master_route_index_benchmark performance/MasterRouteSelectionBenchmark.cpp)
+    target_include_directories(dcp_master_route_index_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/src/master)
+    target_link_libraries(dcp_master_route_index_benchmark PRIVATE dcp_master_core dcp::spdlog)
+
     function(dcp_add_gtest target_name)
         cmake_parse_arguments(DCP_TEST "" "" "SOURCES;INCLUDES;LIBS" ${ARGN})
         add_executable(${target_name} ${DCP_TEST_SOURCES})

@@ -299,5 +299,65 @@ TEST_F(WorkerServiceTest, ExpiryUsesHeartbeatOfCurrentInstance)
     EXPECT_FALSE(service.HasWorker("worker-a"));
 }
 
+TEST_F(WorkerServiceTest, SelectionReplacementReportsAndExpiryRemainAtomicUnderConcurrency)
+{
+    std::atomic<std::int64_t> nowMilliseconds{0};
+    WorkerServiceOptions options;
+    options.heartbeatTimeout = std::chrono::milliseconds(5);
+    options.clockNow = [&nowMilliseconds]() {
+        return WorkerServiceTimePoint{} + std::chrono::milliseconds(nowMilliseconds.load(std::memory_order_acquire));
+    };
+    WorkerService service(options, *m_runtimeDb);
+    std::atomic<bool> updateFinished{false};
+    std::atomic<bool> invalidSelection{false};
+
+    std::thread updater([&]() {
+        for (int iteration = 0; iteration < 300; ++iteration) {
+            nowMilliseconds.fetch_add(1, std::memory_order_acq_rel);
+            const std::string instanceId = "instance-" + std::to_string(iteration);
+            if (!service.RegisterWorkerV2("worker-a", instanceId, 2).accepted) {
+                invalidSelection.store(true, std::memory_order_release);
+                break;
+            }
+            const auto report = MakeReport("worker-a", instanceId, iteration % 2 == 0 ? 7 : 8);
+            service.ApplyPluginReport(report);
+        }
+        updateFinished.store(true, std::memory_order_release);
+    });
+    std::thread selector([&]() {
+        while (!updateFinished.load(std::memory_order_acquire)) {
+            for (const auto& routeKey : {Route("model/7"), Route("model/8")}) {
+                auto result = service.ReserveWorker(routeKey);
+                if (std::holds_alternative<WorkerReservation>(result) &&
+                    std::get<WorkerReservation>(result).Target().endpoint != "worker-a") {
+                    invalidSelection.store(true, std::memory_order_release);
+                }
+            }
+        }
+    });
+    std::thread sweeper([&]() {
+        while (!updateFinished.load(std::memory_order_acquire)) {
+            nowMilliseconds.fetch_add(1, std::memory_order_acq_rel);
+            service.ExpireSessions();
+        }
+    });
+
+    updater.join();
+    selector.join();
+    sweeper.join();
+    EXPECT_FALSE(invalidSelection.load(std::memory_order_acquire));
+
+    const std::string finalInstance = "instance-final";
+    ASSERT_TRUE(service.RegisterWorkerV2("worker-a", finalInstance, 1).accepted);
+    ASSERT_TRUE(service.ApplyPluginReport(MakeReport("worker-a", finalInstance, 7)).accepted);
+    EXPECT_TRUE(std::holds_alternative<WorkerReservation>(service.ReserveWorker(Route("model/7"))));
+
+    nowMilliseconds.fetch_add(6, std::memory_order_acq_rel);
+    service.ExpireSessions();
+    const auto expired = service.ReserveWorker(Route("model/7"));
+    ASSERT_TRUE(std::holds_alternative<ReserveFailure>(expired));
+    EXPECT_EQ(ReserveFailure::kNotFound, std::get<ReserveFailure>(expired));
+}
+
 }  // namespace
 }  // namespace dcp

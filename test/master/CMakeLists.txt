@@ -116,3 +116,9 @@ dcp_add_gtest(dcp_master_execution_instance_test
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp_plugin_runtime dcp::brpc
 )
+
+dcp_add_gtest(dcp_master_execution_outcome_flow_test
+    SOURCES integration/ExecutionOutcomeFlowTest.cpp
+    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
+    LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp_plugin_runtime dcp::brpc nlohmann_json::nlohmann_json
+)
