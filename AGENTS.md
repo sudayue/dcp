@@ -127,6 +127,14 @@ dcp/
 | CMake 目标 | lowercase + 下划线 | `dcp_protocol`, `dcp_master_core` |
 | 可执行文件/动态库产物 | snake_case（与 CMake 目标同名，禁止 PascalCase） | `dcp_master`, `dcp_model_host`, `dcp_plugin_host` |
 
+### 函数与方法命名语义规范
+
+- 使用简短、明确的名称表达动作与必要的业务对象，避免像句子一样堆叠条件、时序和实现细节。
+- 状态前提、适用条件、失败行为及副作用写在接口的 Doxygen 注释中，不全部编码进函数名。
+- 例如使用 `FailPendingJob`，并以注释说明“仅将 Pending 作业标记为派发失败，其他状态保持不变”；避免 `ApplyDispatchFailureIfPending`。
+- 简短不等于缩写：保留必要的业务含义，遵循现有 PascalCase 命名约定。
+- 修改接口名称时，同步更新对应外围入口、实现、调用处和测试，保持同一动作命名一致。
+
 ### 变量命名语义规范
 **所有变量名必须具有明确的语义含义**，禁止使用无意义的单字母或缩写（除非是数学公式中的标准符号或循环计数器）。
 
