@@ -13,6 +13,8 @@
 
 #include "Plugin/PluginRegistrationV2Rpc.h"
 
+#include "Plugin/PluginClient.h"
+
 namespace dcp {
 namespace {
 
@@ -45,7 +47,12 @@ dcp::worker::v2::RegisterPluginRequest MakeRequest(const std::string& instanceId
 class PluginRegistrationV2RpcTest : public ::testing::Test
 {
 protected:
-    PluginRegistrationV2RpcTest() : m_service({}, m_directory, m_client) {}
+    PluginRegistrationV2RpcTest()
+        : m_service({}, m_directory, [&](const worker::PluginTarget& target, std::string_view payload) {
+              return m_client.Calculate(target, payload);
+          })
+    {
+    }
 
     PluginDirectory m_directory;
     PluginClient m_client;

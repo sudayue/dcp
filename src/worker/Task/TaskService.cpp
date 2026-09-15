@@ -5,8 +5,9 @@
 
 #include "TaskService.h"
 
+#include "TaskAdmission.h"
+
 #include <algorithm>
-#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <optional>
@@ -33,7 +34,7 @@ struct TaskService::Impl
             }
             {
                 std::lock_guard<std::mutex> lock(m_service->mutex);
-                --m_service->activeTasks;
+                m_service->admission.Release();
             }
             m_service->condition.notify_all();
         }
@@ -46,19 +47,16 @@ struct TaskService::Impl
     };
 
     Impl(TaskServiceOptions serviceOptions, PluginService& pluginService)
-        : options(std::move(serviceOptions)), plugins(pluginService)
+        : plugins(pluginService), admission(serviceOptions.maxTasks)
     {
-        options.maxTasks = std::max<std::size_t>(1, options.maxTasks);
     }
 
     std::optional<Permit> TryAcquire()
     {
         std::lock_guard<std::mutex> lock(mutex);
-        const TaskServiceState current = state.load(std::memory_order_acquire);
-        if (current != TaskServiceState::kRunning || activeTasks >= options.maxTasks) {
+        if (!admission.TryAcquire()) {
             return std::nullopt;
         }
-        ++activeTasks;
         return std::optional<Permit>(std::in_place, this);
     }
 
@@ -81,26 +79,18 @@ struct TaskService::Impl
 
     void Stop()
     {
-        TaskServiceState current = state.load();
-        while (current != TaskServiceState::kStopping && current != TaskServiceState::kStopped &&
-               !state.compare_exchange_weak(current, TaskServiceState::kStopping)) {
-        }
-        if (current == TaskServiceState::kStopped) {
-            return;
-        }
         std::unique_lock<std::mutex> lock(mutex);
-        condition.wait(lock, [this]() { return activeTasks == 0; });
-        state.store(TaskServiceState::kStopped, std::memory_order_release);
+        admission.BeginStop();
+        condition.wait(lock, [this]() { return admission.IsDrained(); });
+        admission.FinishStop();
         condition.notify_all();
     }
 
-    TaskServiceOptions options;
     PluginService& plugins;
     // 容量门禁使用 std 同步原语家族（与下方 condition_variable 同族），不依赖 bthread 调度
     mutable std::mutex mutex;
     std::condition_variable condition;
-    std::atomic<TaskServiceState> state{TaskServiceState::kCreated};
-    std::size_t activeTasks = 0;
+    TaskAdmission admission;
 };
 
 TaskService::TaskService(TaskServiceOptions options, PluginService& plugins)
@@ -115,9 +105,8 @@ TaskService::~TaskService()
 
 bool TaskService::Start()
 {
-    TaskServiceState expected = TaskServiceState::kCreated;
-    return m_impl->state.compare_exchange_strong(expected, TaskServiceState::kRunning) ||
-           expected == TaskServiceState::kRunning;
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    return m_impl->admission.Start();
 }
 
 void TaskService::Stop()
@@ -132,18 +121,19 @@ ExecutionOutcome TaskService::Calculate(const ExecutionCommand& command)
 
 TaskServiceState TaskService::GetState() const
 {
-    return m_impl->state.load();
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    return m_impl->admission.State();
 }
 
 std::size_t TaskService::ActiveTaskCount() const
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
-    return m_impl->activeTasks;
+    return m_impl->admission.ActiveCount();
 }
 
 std::size_t TaskService::MaxTaskCount() const
 {
-    return m_impl->options.maxTasks;
+    return m_impl->admission.Capacity();
 }
 
 }  // namespace dcp

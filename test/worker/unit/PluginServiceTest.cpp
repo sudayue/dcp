@@ -89,7 +89,9 @@ TEST(PluginServiceTest, LifecycleIsIdempotent)
 {
     PluginDirectory directory;
     PluginClient client;
-    PluginService service({}, directory, client);
+    PluginService service({}, directory, [&](const worker::PluginTarget& target, std::string_view payload) {
+        return client.Calculate(target, payload);
+    });
     EXPECT_EQ(PluginServiceState::kCreated, service.GetState());
     EXPECT_TRUE(service.Start());
     EXPECT_TRUE(service.Start());
@@ -102,7 +104,9 @@ TEST(PluginServiceTest, VerifiedRuntimeIsSelectableAndReported)
 {
     PluginDirectory directory;
     PluginClient client;
-    PluginService service({}, directory, client);
+    PluginService service({}, directory, [&](const worker::PluginTarget& target, std::string_view payload) {
+        return client.Calculate(target, payload);
+    });
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9001")).IsSuccess());
 
     const auto target = service.Select(Route("host/1001"));
@@ -120,7 +124,9 @@ TEST(PluginServiceTest, ReplaceAndRemoveEmitChangeCallbacks)
     PluginServiceOptions options;
     options.removedCallback = [&removed](const worker::PluginRemoved& event) { removed.push_back(event); };
     options.pluginsChangedCallback = [&changed]() { ++changed; };
-    PluginService service(options, directory, client);
+    PluginService service(options, directory, [&](const worker::PluginTarget& target, std::string_view payload) {
+        return client.Calculate(target, payload);
+    });
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-old", "127.0.0.1:9001")).IsSuccess());
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-new", "127.0.0.1:9001")).IsSuccess());
     ASSERT_TRUE(
@@ -135,7 +141,9 @@ TEST(PluginServiceTest, StaleTouchAndRemovalCannotAffectReplacement)
 {
     PluginDirectory directory;
     PluginClient client;
-    PluginService service({}, directory, client);
+    PluginService service({}, directory, [&](const worker::PluginTarget& target, std::string_view payload) {
+        return client.Calculate(target, payload);
+    });
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-old", "127.0.0.1:9001")).IsSuccess());
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-new", "127.0.0.1:9001")).IsSuccess());
 
@@ -152,7 +160,9 @@ TEST(PluginServiceTest, CalculateTimeoutKeepsInstanceSelectable)
     PluginClientOptions clientOptions;
     clientOptions.rpcTimeoutMs = 50;
     PluginClient client(clientOptions);
-    PluginService service({}, directory, client);
+    PluginService service({}, directory, [&](const worker::PluginTarget& target, std::string_view payload) {
+        return client.Calculate(target, payload);
+    });
     DelayedRuntime runtime;
     ASSERT_TRUE(runtime.Start());
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-a", runtime.Endpoint())).IsSuccess());
@@ -171,7 +181,9 @@ TEST(PluginServiceTest, RpcErrorClassificationPreservesHealthyDirectoryAndTaskSt
     ASSERT_TRUE(runtime.Start());
     PluginDirectory directory;
     PluginClient client;
-    PluginService service({}, directory, client);
+    PluginService service({}, directory, [&](const worker::PluginTarget& target, std::string_view payload) {
+        return client.Calculate(target, payload);
+    });
     TaskService tasks({}, service);
     ASSERT_TRUE(tasks.Start());
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-a", runtime.Endpoint())).IsSuccess());
@@ -205,7 +217,9 @@ TEST(PluginServiceTest, HeartbeatExpiryLoopRemovesAndNotifies)
             removed.fetch_add(1, std::memory_order_relaxed);
         }
     };
-    PluginService service(options, directory, client);
+    PluginService service(options, directory, [&](const worker::PluginTarget& target, std::string_view payload) {
+        return client.Calculate(target, payload);
+    });
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9001")).IsSuccess());
     ASSERT_TRUE(service.Start());
     for (int attempt = 0; attempt < 100 && removed.load(std::memory_order_relaxed) == 0; ++attempt) {

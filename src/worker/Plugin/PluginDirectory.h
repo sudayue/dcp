@@ -21,38 +21,9 @@
 
 #include "common/Execution/ExecutionContract.h"
 
-#include "Plugin/PluginTypes.h"
+#include "PluginCatalog.h"
 
 namespace dcp {
-
-enum class RegisterStatus
-{
-    kRegistered,
-    kIdempotent,
-    kConflict,
-    kInvalid,
-};
-
-struct RegisterResult
-{
-    RegisterResult() = default;
-    RegisterResult(RegisterStatus resultStatus, std::string resultMessage, worker::PluginInstance resultInstance,
-                   std::optional<worker::PluginRemoved> replacedInstance = std::nullopt)
-        : status(resultStatus),
-          message(std::move(resultMessage)),
-          instance(std::move(resultInstance)),
-          replaced(std::move(replacedInstance))
-    {
-    }
-
-    RegisterStatus status = RegisterStatus::kInvalid;
-    std::string message;
-    worker::PluginInstance instance;
-    std::optional<worker::PluginRemoved> replaced;
-
-    bool IsSuccess() const;
-    bool IsChanged() const;
-};
 
 struct PluginDirectoryOptions
 {
@@ -88,24 +59,10 @@ public:
     static std::string BuildRouteKey(const worker::PluginInfo& identity);
 
 private:
-    struct PluginRouteBucket
-    {
-        std::vector<std::string> instanceIds;
-        std::size_t roundRobinCursor = 0;
-    };
-
     worker::TimePoint Now() const;
-    void AddRouteMemberLocked(const execution_contract::RouteKey& routeKey, const std::string& instanceId);
-    void RemoveRouteMemberLocked(const worker::PluginInstance& instance);
-    void RemoveInstanceLocked(const std::string& instanceId);
-    bool MatchesToken(const worker::PluginInstance& instance, const worker::RuntimeToken& token) const;
-    bool HasIdentityConflict(const worker::PluginInfo& identity) const;
-    bool IsSameCommand(const worker::PluginInstance& instance, const worker::RegisterPluginCommand& command) const;
-
     PluginDirectoryOptions m_options;
     mutable bthread::Mutex m_mutex;
-    std::unordered_map<std::string, worker::PluginInstance> m_instances;
-    std::map<execution_contract::RouteKey, PluginRouteBucket> m_pluginsByRoute;
+    PluginCatalog m_catalog;
 };
 
 }  // namespace dcp

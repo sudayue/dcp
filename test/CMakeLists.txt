@@ -114,7 +114,7 @@ if(GTest_FOUND)
     # 人工 Release 性能证据：不注册到 CTest，避免共享 CI 使用易抖动的绝对耗时断言。
     add_executable(dcp_route_index_benchmark performance/RouteSelectionBenchmark.cpp)
     target_include_directories(dcp_route_index_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/src/worker)
-    target_link_libraries(dcp_route_index_benchmark PRIVATE dcp_worker_core dcp::spdlog)
+    target_link_libraries(dcp_route_index_benchmark PRIVATE dcp_worker_runtime dcp::spdlog)
 
     add_executable(dcp_master_route_index_benchmark performance/MasterRouteSelectionBenchmark.cpp)
     target_include_directories(dcp_master_route_index_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/src/master)

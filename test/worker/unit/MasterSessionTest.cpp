@@ -204,7 +204,9 @@ protected:
     FakeMasterControl m_master;
     PluginDirectory m_directory;
     PluginClient m_client;
-    PluginService m_plugins{{}, m_directory, m_client};
+    PluginService m_plugins{{}, m_directory, [&](const worker::PluginTarget& target, std::string_view payload) {
+                                return m_client.Calculate(target, payload);
+                            }};
 };
 
 TEST_F(MasterSessionTest, RegistersAndReportsEmptyProjection)

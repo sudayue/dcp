@@ -20,7 +20,10 @@ class WorkerExecutionV2RpcTest : public ::testing::Test
 {
 protected:
     WorkerExecutionV2RpcTest()
-        : m_pluginService(PluginServiceOptions{}, m_directory, m_client),
+        : m_pluginService(PluginServiceOptions{}, m_directory,
+                          [&](const worker::PluginTarget& target, std::string_view payload) {
+                              return m_client.Calculate(target, payload);
+                          }),
           m_taskService(TaskServiceOptions{}, m_pluginService),
           m_rpc(&m_taskService, "worker-instance-a")
     {

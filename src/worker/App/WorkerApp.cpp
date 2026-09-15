@@ -73,7 +73,10 @@ PluginServiceOptions WorkerApp::BuildPluginServiceOptions(const Options& options
     (void)options;
     PluginServiceOptions serviceOptions;
     serviceOptions.expirySweepInterval = std::chrono::seconds(1);
-    serviceOptions.removedCallback = [](const worker::PluginRemoved&) {};
+    serviceOptions.explicitRemovalCallback = [this](const worker::PluginTarget& target) {
+        m_pluginClient.RemoveChannel(target);
+    };
+    serviceOptions.stoppingCallback = [this] { m_pluginClient.ClearChannels(); };
     serviceOptions.pluginsChangedCallback = [this]() {
         if (MasterSession* session = m_sessionTarget.load(std::memory_order_acquire)) {
             session->NotifyPluginsChanged();
@@ -94,7 +97,10 @@ WorkerApp::WorkerApp(const Options& options)
       m_failStartStage(options.failStartStage),
       m_pluginDirectory(PluginDirectoryOptions{std::chrono::milliseconds(options.pluginHeartbeatTimeoutMs), {}}),
       m_pluginClient(MakePluginClientOptions(options)),
-      m_pluginService(BuildPluginServiceOptions(options), m_pluginDirectory, m_pluginClient),
+      m_pluginService(BuildPluginServiceOptions(options), m_pluginDirectory,
+                      [&](const worker::PluginTarget& target, std::string_view payload) {
+                          return m_pluginClient.Calculate(target, payload);
+                      }),
       m_registrationV2Rpc(std::make_unique<PluginRegistrationV2Rpc>(
           m_pluginService, [this](const std::string& endpoint) { return m_pluginClient.Probe(endpoint); })),
       m_taskService(std::make_unique<TaskService>(MakeTaskServiceOptions(options), m_pluginService)),

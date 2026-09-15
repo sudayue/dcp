@@ -35,3 +35,17 @@ Master 的 WorkerService、JobRegistry，Worker 的 PluginDirectory、TaskServic
 ### 目录组织调整
 
 按用户反馈，提取类型继续放在现有 Job、Worker、Plugin、Task 等业务目录，不新增 Domain 目录。纯核心由显式 CMake 源文件归属与依赖门禁约束。
+
+### 阶段 1：Master 状态核心
+
+- JobTable 位于 Job 目录，WorkerDirectory 位于 Worker 目录。目录和 Job 表没有锁、线程或隐式时钟采样。
+- WorkerReservation 共享持有 WorkerDirectoryOwner；预留与归还容量均经该所有者的原 bthread 锁。旧令牌不接触替换后的槽位。
+- 删除 JobRegistry 和 WorkerService 原状态容器与原子容量计数；投影在目录锁外处理。
+- Debug 构建通过，完整测试 60/60 通过。新增预算/时间边界、纯目录、预留晚于服务销毁及 move assignment 验证。
+
+### 阶段 2：Worker 状态核心
+
+- PluginCatalog 与 TaskAdmission 放在现有 Plugin、Task 目录，分别由 PluginDirectory 与 TaskService 同步拥有。
+- PluginService 接收执行函数；生产 App 接线显式移除与停止时的通道清理，保留原触发点。
+- 注册日志移到目录锁外；查询不新增清扫。TaskService 保留标准库互斥量、条件变量及 RAII permit。
+- Debug 构建通过，完整测试 61/61 通过。新增核心身份替换、精确 TTL、任务停止排空测试。

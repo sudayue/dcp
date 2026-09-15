@@ -10,61 +10,61 @@ set(DCP_WORKER_TEST_INCLUDES
 dcp_add_gtest(dcp_worker_config_test
     SOURCES unit/WorkerConfigTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp_worker_core dcp::config
+    LIBS dcp_worker_runtime dcp::config
 )
 
 dcp_add_gtest(dcp_worker_master_session_test
     SOURCES unit/MasterSessionTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp::brpc dcp_worker_core
+    LIBS dcp::brpc dcp_worker_runtime
 )
 
 dcp_add_gtest(dcp_worker_execution_v2_rpc_test
     SOURCES unit/WorkerExecutionV2RpcTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp::brpc dcp_worker_core
+    LIBS dcp::brpc dcp_worker_runtime
 )
 
 dcp_add_gtest(dcp_worker_task_service_test
     SOURCES unit/TaskServiceTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp::brpc dcp_worker_core dcp::identity
+    LIBS dcp::brpc dcp_worker_runtime dcp::identity
 )
 
 dcp_add_gtest(dcp_worker_plugin_directory_test
     SOURCES unit/PluginDirectoryTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp_worker_core
+    LIBS dcp_worker_runtime
 )
 
 dcp_add_gtest(dcp_worker_plugin_registration_v2_rpc_test
     SOURCES unit/PluginRegistrationV2RpcTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp::brpc dcp_worker_core
+    LIBS dcp::brpc dcp_worker_runtime
 )
 
 dcp_add_gtest(dcp_worker_plugin_client_test
     SOURCES unit/PluginClientTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp::brpc dcp_worker_core
+    LIBS dcp::brpc dcp_worker_runtime
 )
 
 dcp_add_gtest(dcp_worker_plugin_service_test
     SOURCES unit/PluginServiceTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp::brpc dcp_worker_core
+    LIBS dcp::brpc dcp_worker_runtime
 )
 
 dcp_add_gtest(dcp_worker_app_lifecycle_test
     SOURCES unit/WorkerAppLifecycleTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp::brpc dcp_worker_core
+    LIBS dcp::brpc dcp_worker_runtime
 )
 
 dcp_add_gtest(dcp_worker_plugin_types_test
     SOURCES unit/PluginTypesTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp_worker_core
+    LIBS dcp_worker_runtime
 )
 
 message(STATUS "Worker module tests configured:")
@@ -78,3 +78,9 @@ message(STATUS "  - dcp_worker_plugin_client_test (unit)")
 message(STATUS "  - dcp_worker_plugin_service_test (unit)")
 message(STATUS "  - dcp_worker_app_lifecycle_test (unit)")
 message(STATUS "  - dcp_worker_plugin_types_test (unit)")
+
+dcp_add_gtest(dcp_worker_core_test
+    SOURCES unit/PluginCatalogTest.cpp unit/TaskAdmissionTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/worker
+    LIBS dcp_worker_core
+)

@@ -39,8 +39,8 @@ void InvokeNoThrow(const char* name, TCallback&& callback, TArgs&&... args)
 
 }  // namespace
 
-PluginService::PluginService(PluginServiceOptions options, PluginDirectory& directory, PluginClient& client)
-    : m_options(std::move(options)), m_directory(directory), m_client(client)
+PluginService::PluginService(PluginServiceOptions options, PluginDirectory& directory, PluginExecutionPort execute)
+    : m_options(std::move(options)), m_directory(directory), m_execute(std::move(execute))
 {
 }
 
@@ -77,7 +77,7 @@ void PluginService::Stop()
         m_expiryThread = 0;
     }
     const auto removed = m_directory.Clear(worker::PluginRemovalReason::kWorkerStopping);
-    m_client.ClearChannels();
+    InvokeNoThrow("PluginService.Stopping", m_options.stoppingCallback);
     HandleRemovals(removed);
     m_state.store(PluginServiceState::kStopped);
 }
@@ -101,7 +101,7 @@ bool PluginService::Touch(const worker::RuntimeToken& token)
 
 ExecutionOutcome PluginService::Calculate(const worker::PluginTarget& target, std::string_view payloadJson)
 {
-    ExecutionOutcome result = m_client.Calculate(target, payloadJson);
+    ExecutionOutcome result = m_execute(target, payloadJson);
     if (result.Code() == ExecutionCode::kTransportFailure || result.Code() == ExecutionCode::kInstanceMismatch) {
         const auto removed = m_directory.Remove({target.rpcEndpoint, target.instanceId},
                                                 result.Code() == ExecutionCode::kInstanceMismatch
@@ -142,7 +142,8 @@ std::optional<worker::PluginRemoved> PluginService::Remove(const worker::Runtime
 {
     const auto removed = m_directory.Remove(expected, reason);
     if (removed.has_value()) {
-        m_client.RemoveChannel({removed->instance.instanceId, removed->instance.rpcEndpoint});
+        InvokeNoThrow("PluginService.ExplicitRemoval", m_options.explicitRemovalCallback,
+                      worker::PluginTarget{removed->instance.instanceId, removed->instance.rpcEndpoint});
         HandleRemoval(*removed);
         NotifyPluginsChanged();
     }

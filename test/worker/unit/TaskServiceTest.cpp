@@ -129,7 +129,9 @@ protected:
     FakePluginRuntime m_runtime;
     PluginDirectory m_directory;
     PluginClient m_client;
-    PluginService m_pluginService{{}, m_directory, m_client};
+    PluginService m_pluginService{{}, m_directory, [&](const worker::PluginTarget& target, std::string_view payload) {
+                                      return m_client.Calculate(target, payload);
+                                  }};
     std::unique_ptr<TaskService> m_taskService;
 };
 

@@ -73,7 +73,10 @@ class ExecutionOutcomeFlowTest : public ::testing::TestWithParam<ExecutionFlowSc
 protected:
     ExecutionOutcomeFlowTest()
         : m_pluginClient(PluginClientOptions{100, 500, std::chrono::milliseconds(100)}),
-          m_pluginService({}, m_pluginDirectory, m_pluginClient),
+          m_pluginService({}, m_pluginDirectory,
+                          [&](const worker::PluginTarget& target, std::string_view payload) {
+                              return m_pluginClient.Calculate(target, payload);
+                          }),
           m_taskService({}, m_pluginService),
           m_workerRpc(&m_taskService, "worker-instance"),
           m_workerClient(WorkerClientOptions{100, 1000})

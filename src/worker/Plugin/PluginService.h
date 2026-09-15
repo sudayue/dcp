@@ -17,16 +17,20 @@
 #include <bthread/mutex.h>
 #include <bthread/types.h>
 
-#include "PluginClient.h"
 #include "PluginDirectory.h"
 
 namespace dcp {
+
+using PluginExecutionPort =
+    std::function<execution_contract::ExecutionOutcome(const worker::PluginTarget&, std::string_view)>;
 
 struct PluginServiceOptions
 {
     std::chrono::milliseconds expirySweepInterval{1000};
     std::function<void(const worker::PluginRemoved&)> removedCallback;
     std::function<void()> pluginsChangedCallback;
+    std::function<void(const worker::PluginTarget&)> explicitRemovalCallback;
+    std::function<void()> stoppingCallback;
 };
 
 enum class PluginServiceState
@@ -37,11 +41,11 @@ enum class PluginServiceState
     kStopped,
 };
 
-/** @brief 组合 Directory/Client 并周期清理过期 v2 runtime */
+/** @brief 组合目录与执行端口 并周期清理过期 v2 runtime */
 class PluginService
 {
 public:
-    PluginService(PluginServiceOptions options, PluginDirectory& directory, PluginClient& client);
+    PluginService(PluginServiceOptions options, PluginDirectory& directory, PluginExecutionPort execute);
     ~PluginService();
 
     PluginService(const PluginService&) = delete;
@@ -70,7 +74,7 @@ private:
 
     PluginServiceOptions m_options;
     PluginDirectory& m_directory;
-    PluginClient& m_client;
+    PluginExecutionPort m_execute;
     std::atomic<PluginServiceState> m_state{PluginServiceState::kCreated};
     bthread_t m_expiryThread = 0;
     bthread::Mutex m_waitMutex;

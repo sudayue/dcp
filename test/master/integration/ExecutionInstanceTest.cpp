@@ -64,7 +64,9 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
 
     PluginDirectory directory;
     PluginClient pluginClient;
-    PluginService plugins({}, directory, pluginClient);
+    PluginService plugins({}, directory, [&](const worker::PluginTarget& target, std::string_view payload) {
+        return pluginClient.Calculate(target, payload);
+    });
     worker::RegisterPluginCommand registration;
     registration.identity = oldRuntime.Identity();
     registration.instanceId = oldRuntime.InstanceId();

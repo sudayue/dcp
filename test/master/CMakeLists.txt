@@ -16,7 +16,7 @@ set(DCP_MASTER_TEST_LIBS
 
 set(DCP_MASTER_WORKER_TEST_LIBS
     ${DCP_MASTER_TEST_LIBS}
-    dcp_worker_core
+    dcp_worker_runtime
 )
 
 dcp_add_gtest(dcp_master_config_test

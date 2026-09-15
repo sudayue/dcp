@@ -128,7 +128,7 @@ dcp_add_gtest(dcp_model_host_worker_registration_test
     INCLUDES ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/src/worker
              ${PROJECT_SOURCE_DIR}/test/common/integration
-    LIBS dcp::brpc dcp_worker_core SQLite::SQLite3 dcp::identity
+    LIBS dcp::brpc dcp_worker_runtime SQLite::SQLite3 dcp::identity
 )
 add_dependencies(dcp_model_host_worker_registration_test dcp_model_host dcp_plugin_host dcp_test_algo dcp_test_blocking_plugin)
 target_compile_definitions(dcp_model_host_worker_registration_test PRIVATE

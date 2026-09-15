@@ -138,7 +138,10 @@ public:
     explicit WorkerRegistrationServer(PluginDirectory* directory)
         : m_directory(directory),
           m_client(MakeClientOptions()),
-          m_service(MakeServiceOptions(), *m_directory, m_client),
+          m_service(MakeServiceOptions(), *m_directory,
+                    [&](const worker::PluginTarget& target, std::string_view payload) {
+                        return m_client.Calculate(target, payload);
+                    }),
           m_registrationV2Rpc(m_service, [this](const std::string& endpoint) { return m_client.Probe(endpoint); })
     {
     }
