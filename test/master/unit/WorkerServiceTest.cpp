@@ -308,19 +308,43 @@ TEST_F(WorkerServiceTest, SelectionReplacementReportsAndExpiryRemainAtomicUnderC
         return WorkerServiceTimePoint{} + std::chrono::milliseconds(nowMilliseconds.load(std::memory_order_acquire));
     };
     WorkerService service(options, *m_runtimeDb);
+    ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-initial", 2).accepted);
+    ASSERT_TRUE(service.ApplyPluginReport(MakeReport("worker-a", "instance-initial", 7)).accepted);
+
     std::atomic<bool> updateFinished{false};
     std::atomic<bool> invalidSelection{false};
+    std::atomic<int> successfulReports{0};
+    std::atomic<int> successfulReservations{0};
+    std::atomic<int> expiredSessions{0};
+    std::atomic<int> sweepPasses{0};
 
     std::thread updater([&]() {
         for (int iteration = 0; iteration < 300; ++iteration) {
-            nowMilliseconds.fetch_add(1, std::memory_order_acq_rel);
+            if (iteration % 10 == 0) {
+                const int previousSweepPasses = sweepPasses.load(std::memory_order_acquire);
+                nowMilliseconds.fetch_add(6, std::memory_order_acq_rel);
+                while (sweepPasses.load(std::memory_order_acquire) <= previousSweepPasses) {
+                    std::this_thread::yield();
+                }
+            } else {
+                nowMilliseconds.fetch_add(1, std::memory_order_acq_rel);
+            }
             const std::string instanceId = "instance-" + std::to_string(iteration);
             if (!service.RegisterWorkerV2("worker-a", instanceId, 2).accepted) {
                 invalidSelection.store(true, std::memory_order_release);
                 break;
             }
             const auto report = MakeReport("worker-a", instanceId, iteration % 2 == 0 ? 7 : 8);
-            service.ApplyPluginReport(report);
+            if (!service.ApplyPluginReport(report).accepted) {
+                invalidSelection.store(true, std::memory_order_release);
+                break;
+            }
+            successfulReports.fetch_add(1, std::memory_order_relaxed);
+            if (iteration == 0) {
+                while (successfulReservations.load(std::memory_order_acquire) == 0) {
+                    std::this_thread::yield();
+                }
+            }
         }
         updateFinished.store(true, std::memory_order_release);
     });
@@ -332,13 +356,16 @@ TEST_F(WorkerServiceTest, SelectionReplacementReportsAndExpiryRemainAtomicUnderC
                     std::get<WorkerReservation>(result).Target().endpoint != "worker-a") {
                     invalidSelection.store(true, std::memory_order_release);
                 }
+                if (std::holds_alternative<WorkerReservation>(result)) {
+                    successfulReservations.fetch_add(1, std::memory_order_release);
+                }
             }
         }
     });
     std::thread sweeper([&]() {
         while (!updateFinished.load(std::memory_order_acquire)) {
-            nowMilliseconds.fetch_add(1, std::memory_order_acq_rel);
-            service.ExpireSessions();
+            expiredSessions.fetch_add(static_cast<int>(service.ExpireSessions()), std::memory_order_relaxed);
+            sweepPasses.fetch_add(1, std::memory_order_release);
         }
     });
 
@@ -346,6 +373,9 @@ TEST_F(WorkerServiceTest, SelectionReplacementReportsAndExpiryRemainAtomicUnderC
     selector.join();
     sweeper.join();
     EXPECT_FALSE(invalidSelection.load(std::memory_order_acquire));
+    EXPECT_EQ(300, successfulReports.load(std::memory_order_relaxed));
+    EXPECT_GT(successfulReservations.load(std::memory_order_relaxed), 0);
+    EXPECT_GT(expiredSessions.load(std::memory_order_relaxed), 0);
 
     const std::string finalInstance = "instance-final";
     ASSERT_TRUE(service.RegisterWorkerV2("worker-a", finalInstance, 1).accepted);
