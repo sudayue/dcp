@@ -7,7 +7,6 @@
 #define DCP_WORKER_TASK_TASK_TYPES_H
 
 #include <cstddef>
-#include <string>
 
 namespace dcp {
 
@@ -17,33 +16,6 @@ enum class TaskServiceState
     kRunning,
     kStopping,
     kStopped,
-};
-
-enum class ResultCode
-{
-    kOk,
-    kInvalidArgument,
-    kNotFound,
-    kUnavailable,
-    kInternalError,
-};
-
-struct ResultStatus
-{
-    ResultCode code = ResultCode::kInternalError;
-    std::string message;
-};
-
-struct TaskCalculateCommand
-{
-    std::string routeKey;
-    std::string payloadJson;
-};
-
-struct TaskCalculateResult
-{
-    ResultStatus status;
-    std::string resultJson;
 };
 
 struct TaskServiceOptions

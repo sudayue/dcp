@@ -577,12 +577,13 @@ TEST(MasterHttpServiceTest, QueryJob_NotFound)
 TEST(MasterHttpServiceTest, QueryJob_InvalidJsonReturnsErrorBody)
 {
     dcp::JobRegistry jobRegistry;
-    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_" + std::to_string(getpid()) + ".db", "master"});
+    dcp::RuntimeDb runtimeDb(
+        dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_" + std::to_string(getpid()) + ".db", "master"});
     runtimeDb.Initialize(getpid());
     dcp::WorkerService workerService({}, runtimeDb);
     dcp::JobExecutionPort port;
-    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::CalculateCommand&) {
-        return dcp::CalculateResult{dcp::WorkerCallStatus::kOk, "{}", ""};
+    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
+        return dcp::execution_contract::ExecutionOutcome::Succeeded("{}");
     };
     dcp::JobService jobService(jobRegistry, workerService, port);
     dcp::HttpGateway gateway(workerService, jobService);
@@ -605,7 +606,8 @@ TEST(MasterHttpServiceTest, QueryJob_InvalidJsonReturnsErrorBody)
 TEST(MasterHttpServiceTest, CalculateTransportFailureMapsToUnavailableThroughJobService)
 {
     dcp::JobRegistry jobRegistry;
-    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_transport_" + std::to_string(getpid()) + ".db", "master"});
+    dcp::RuntimeDb runtimeDb(
+        dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_transport_" + std::to_string(getpid()) + ".db", "master"});
     runtimeDb.Initialize(getpid());
     dcp::WorkerService workerService({}, runtimeDb);
     ASSERT_TRUE(workerService.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
@@ -614,8 +616,9 @@ TEST(MasterHttpServiceTest, CalculateTransportFailureMapsToUnavailableThroughJob
     report.plugins.push_back({dcp::PluginKey{dcp::PluginType::kModel, "", 7}, "测试模型"});
     ASSERT_TRUE(workerService.ApplyPluginReport(report).accepted);
     dcp::JobExecutionPort port;
-    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::CalculateCommand&) {
-        return dcp::CalculateResult{dcp::WorkerCallStatus::kTransportFailure, "", "传输失败"};
+    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
+        return dcp::execution_contract::ExecutionOutcome::Failed(
+            dcp::execution_contract::ExecutionCode::kTransportFailure, "传输失败");
     };
     dcp::JobService jobService(jobRegistry, workerService, std::move(port));
     dcp::HttpGateway gateway(workerService, jobService);
@@ -635,7 +638,8 @@ TEST(MasterHttpServiceTest, CalculateTransportFailureMapsToUnavailableThroughJob
 TEST(MasterHttpServiceTest, Calculate_LegacyDuplicateIdReturnsConflict)
 {
     dcp::JobRegistry jobRegistry;
-    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_conflict_" + std::to_string(getpid()) + ".db", "master"});
+    dcp::RuntimeDb runtimeDb(
+        dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_conflict_" + std::to_string(getpid()) + ".db", "master"});
     runtimeDb.Initialize(getpid());
     dcp::WorkerService workerService({}, runtimeDb);
     ASSERT_TRUE(workerService.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
@@ -650,8 +654,8 @@ TEST(MasterHttpServiceTest, Calculate_LegacyDuplicateIdReturnsConflict)
     reportB.plugins.push_back({dcp::PluginKey{dcp::PluginType::kModel, "acoustic", 7}, "测试声学模型"});
     ASSERT_TRUE(workerService.ApplyPluginReport(reportB).accepted);
     dcp::JobExecutionPort port;
-    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::CalculateCommand&) {
-        return dcp::CalculateResult{dcp::WorkerCallStatus::kOk, "{}", ""};
+    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
+        return dcp::execution_contract::ExecutionOutcome::Succeeded("{}");
     };
     dcp::JobService jobService(jobRegistry, workerService, std::move(port));
     dcp::HttpGateway gateway(workerService, jobService);
@@ -671,12 +675,13 @@ TEST(MasterHttpServiceTest, Calculate_LegacyDuplicateIdReturnsConflict)
 TEST(MasterHttpServiceTest, Calculate_InvalidRouteKeyInPath)
 {
     dcp::JobRegistry jobRegistry;
-    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_routekey_" + std::to_string(getpid()) + ".db", "master"});
+    dcp::RuntimeDb runtimeDb(
+        dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_routekey_" + std::to_string(getpid()) + ".db", "master"});
     runtimeDb.Initialize(getpid());
     dcp::WorkerService workerService({}, runtimeDb);
     dcp::JobExecutionPort port;
-    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::CalculateCommand&) {
-        return dcp::CalculateResult{dcp::WorkerCallStatus::kOk, "{}", ""};
+    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
+        return dcp::execution_contract::ExecutionOutcome::Succeeded("{}");
     };
     dcp::JobService jobService(jobRegistry, workerService, port);
     dcp::HttpGateway gateway(workerService, jobService);
@@ -697,7 +702,8 @@ TEST(MasterHttpServiceTest, Calculate_InvalidRouteKeyInPath)
 TEST(MasterHttpServiceTest, Calculate_InvalidSuccessDataReturnsEmptyResult)
 {
     dcp::JobRegistry jobRegistry;
-    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_result_" + std::to_string(getpid()) + ".db", "master"});
+    dcp::RuntimeDb runtimeDb(
+        dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_result_" + std::to_string(getpid()) + ".db", "master"});
     runtimeDb.Initialize(getpid());
     dcp::WorkerService workerService({}, runtimeDb);
     ASSERT_TRUE(workerService.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
@@ -706,9 +712,9 @@ TEST(MasterHttpServiceTest, Calculate_InvalidSuccessDataReturnsEmptyResult)
     report.plugins.push_back({dcp::PluginKey{dcp::PluginType::kModel, "", 7}, "测试模型"});
     ASSERT_TRUE(workerService.ApplyPluginReport(report).accepted);
     dcp::JobExecutionPort port;
-    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::CalculateCommand&) {
+    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
         // Worker 返回了非 JSON 的成功数据
-        return dcp::CalculateResult{dcp::WorkerCallStatus::kOk, "not-a-json", "计算成功"};
+        return dcp::execution_contract::ExecutionOutcome::Succeeded("not-a-json", "计算成功");
     };
     dcp::JobService jobService(jobRegistry, workerService, std::move(port));
     dcp::HttpGateway gateway(workerService, jobService);
@@ -808,7 +814,8 @@ TEST(MasterHttpServiceTest, ListPlugins_Get)
 TEST(MasterHttpServiceTest, ListPlugins_SubtypeAndHostTypeGolden)
 {
     dcp::JobRegistry jobRegistry;
-    dcp::RuntimeDb runtimeDb(dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_list_plugins_" + std::to_string(getpid()) + ".db", "master"});
+    dcp::RuntimeDb runtimeDb(
+        dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_list_plugins_" + std::to_string(getpid()) + ".db", "master"});
     runtimeDb.Initialize(getpid());
     dcp::WorkerService workerService({}, runtimeDb);
     ASSERT_TRUE(workerService.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
@@ -818,8 +825,8 @@ TEST(MasterHttpServiceTest, ListPlugins_SubtypeAndHostTypeGolden)
     report.plugins.push_back({dcp::PluginKey{dcp::PluginType::kHost, "", 3}, "测试 Host 插件"});
     ASSERT_TRUE(workerService.ApplyPluginReport(report).accepted);
     dcp::JobExecutionPort port;
-    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::CalculateCommand&) {
-        return dcp::CalculateResult{dcp::WorkerCallStatus::kOk, "{}", ""};
+    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
+        return dcp::execution_contract::ExecutionOutcome::Succeeded("{}");
     };
     dcp::JobService jobService(jobRegistry, workerService, std::move(port));
     dcp::HttpGateway gateway(workerService, jobService);

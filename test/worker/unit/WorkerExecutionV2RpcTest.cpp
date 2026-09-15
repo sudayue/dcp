@@ -72,6 +72,7 @@ TEST_F(WorkerExecutionV2RpcTest, CalculateRejectsRequestsBeforeReady)
 
     EXPECT_FALSE(response.success());
     EXPECT_EQ(response.message(), "Worker 尚未就绪");
+    EXPECT_EQ(response.error_code(), dcp::worker::v2::WorkerCalculateResponse::UNAVAILABLE);
 }
 
 TEST_F(WorkerExecutionV2RpcTest, CalculateMapsTaskServiceFailureWithoutNewBusinessPath)
@@ -88,6 +89,7 @@ TEST_F(WorkerExecutionV2RpcTest, CalculateMapsTaskServiceFailureWithoutNewBusine
 
     EXPECT_FALSE(response.success());
     EXPECT_EQ(response.message(), "route_key 没有可用 Plugin");
+    EXPECT_EQ(response.error_code(), dcp::worker::v2::WorkerCalculateResponse::NOT_FOUND);
     m_taskService.Stop();
 }
 

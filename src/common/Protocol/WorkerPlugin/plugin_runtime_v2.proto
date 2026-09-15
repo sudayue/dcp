@@ -33,6 +33,12 @@ message PluginCalculateResponse {
     enum ErrorCode {
         UNSPECIFIED = 0;
         INSTANCE_MISMATCH = 1;
+        INVALID_ARGUMENT = 2;
+        NOT_FOUND = 3;
+        UNAVAILABLE = 4;
+        EXECUTION_FAILED = 5;
+        TIMEOUT = 6;
+        INTERNAL_ERROR = 7;
     }
     ErrorCode error_code = 4;
 }

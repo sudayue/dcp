@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -25,6 +26,8 @@
 #include <bthread/bthread.h>
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
+
+#include "common/Execution/ExecutionContract.h"
 
 #include "Runtime/RuntimeDb.h"
 #include "Worker/WorkerTypes.h"
@@ -84,7 +87,7 @@ public:
     // ==================== 路由选择 ====================
 
     /** @brief 按 v2 Plugin 报告原子选择 Worker 并占用一个调度容量 */
-    ReserveResult ReserveWorker(std::string_view routeKey);
+    ReserveResult ReserveWorker(const execution_contract::RouteKey& routeKey);
 
     // ==================== 会话失效 ====================
 
@@ -131,6 +134,14 @@ private:
         std::uint64_t projectionSequence = 0;
     };
 
+    struct WorkerRouteBucket
+    {
+        std::vector<std::shared_ptr<WorkerSlot>> workers;
+        std::size_t roundRobinCursor = 0;
+    };
+
+    void AddWorkerRoutesLocked(const WorkerState& state);
+    void RemoveWorkerRoutesLocked(const WorkerState& state);
     bool IsFresh(const WorkerState& state, WorkerServiceTimePoint now) const;
     bool IsExpired(const WorkerState& state, WorkerServiceTimePoint now) const;
     static bool HasElapsed(WorkerServiceTimePoint start, std::chrono::milliseconds timeout, WorkerServiceTimePoint now);
@@ -144,7 +155,7 @@ private:
     RuntimeDb& m_runtimeDb;
     mutable bthread::Mutex m_mutex;
     std::unordered_map<std::string, WorkerState> m_workers;
-    std::unordered_map<std::string, std::size_t> m_roundRobinCursorByRoute;
+    std::map<execution_contract::RouteKey, WorkerRouteBucket> m_workersByRoute;
     std::uint64_t m_projectionSequence = 0;
 
     std::atomic<bool> m_running{false};

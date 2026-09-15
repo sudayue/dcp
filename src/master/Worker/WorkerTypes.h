@@ -138,23 +138,6 @@ struct ModelLookupResult
     std::string routeKey;
 };
 
-/** @brief Master→Worker 调用归一化状态（唯一内部失败分类） */
-enum class WorkerCallStatus
-{
-    kOk,
-    kAlreadyExists,
-    kNotFound,
-    kInvalidArgument,
-    kRejected,
-    kUnavailable,
-    kTransportFailure,
-    /// RPC 超时（ETIMEDOUT）：慢而未必死，不触发实例逐出
-    kTimeout,
-    kInstanceMismatch,
-    kIndeterminate,
-    kInternal,
-};
-
 }  // namespace dcp
 
 #endif  // DCP_MASTER_WORKER_WORKER_TYPES_H

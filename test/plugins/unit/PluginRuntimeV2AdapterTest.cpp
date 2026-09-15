@@ -106,6 +106,7 @@ TEST(PluginRuntimeV2AdapterTest, CalculateDelegatesToSharedRuntimeExecution)
     adapter.Calculate(nullptr, &request, &response, nullptr);
 
     EXPECT_TRUE(response.success());
+    EXPECT_EQ(response.error_code(), dcp::plugin::v2::PluginCalculateResponse::UNSPECIFIED);
     EXPECT_EQ(response.data(), R"({"echo":{"frequency":100}})");
     EXPECT_EQ(response.message(), "ok");
     EXPECT_EQ(executorObserver->ExecuteCount(), 1);
@@ -126,6 +127,7 @@ TEST(PluginRuntimeV2AdapterTest, CalculatePreservesSharedFailureMapping)
     adapter.Calculate(nullptr, &request, &response, nullptr);
 
     EXPECT_FALSE(response.success());
+    EXPECT_EQ(response.error_code(), dcp::plugin::v2::PluginCalculateResponse::EXECUTION_FAILED);
     EXPECT_TRUE(response.data().empty());
     EXPECT_EQ(response.message(), "模拟计算失败");
     runtime.Stop();

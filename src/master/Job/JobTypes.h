@@ -12,6 +12,8 @@
 #include <optional>
 #include <string>
 
+#include "common/Execution/ExecutionContract.h"
+
 #include "Worker/WorkerTypes.h"
 
 namespace dcp {
@@ -47,25 +49,12 @@ enum class JobStartCode
     kInternalError,
 };
 
-/** @brief 同步计算命令 */
-struct CalculateCommand
-{
-    std::string routeKey;
-    std::string payloadJson;
-};
-
-/** @brief 同步计算结果 */
-struct CalculateResult
-{
-    WorkerCallStatus status = WorkerCallStatus::kInternal;
-    std::string resultJson;
-    std::string message;
-};
-
 /** @brief JobService 唯一执行端口 */
 struct JobExecutionPort
 {
-    std::function<CalculateResult(const WorkerDispatchTarget&, const CalculateCommand&)> calculate;
+    std::function<execution_contract::ExecutionOutcome(const WorkerDispatchTarget&,
+                                                       const execution_contract::ExecutionCommand&)>
+        calculate;
 };
 
 }  // namespace dcp

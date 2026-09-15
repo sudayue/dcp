@@ -43,8 +43,7 @@ public:
     bool CreatePendingJob(const std::string& jobId, const std::string& routeKey);
     bool RemovePendingJob(const std::string& jobId);
     bool MarkRunning(const std::string& jobId);
-    bool CompleteJob(const std::string& jobId, bool succeeded, const std::string& resultJson,
-                     const std::string& message);
+    bool CompleteJob(const std::string& jobId, const execution_contract::ExecutionOutcome& outcome);
     bool ApplyDispatchFailureIfPending(const std::string& jobId, const std::string& errorMessage);
     std::optional<JobRecord> FindJob(const std::string& jobId) const;
     std::size_t JobCount() const;

@@ -8,6 +8,8 @@
 #include <stdexcept>
 #include <tuple>
 
+#include "common/Execution/ExecutionContract.h"
+
 namespace dcp {
 namespace {
 
@@ -80,18 +82,7 @@ std::optional<PluginType> ParsePluginType(std::string_view value) noexcept
 
 std::string MakeRouteKey(const PluginKey& key)
 {
-    if (!IsValidPluginKey(key)) {
-        throw std::invalid_argument("PluginKey 非法，无法生成 route_key");
-    }
-
-    std::string routeKey(PluginTypeName(key.type));
-    routeKey.push_back('/');
-    if (!key.subtype.empty()) {
-        routeKey.append(key.subtype);
-        routeKey.push_back('/');
-    }
-    routeKey.append(std::to_string(key.id));
-    return routeKey;
+    return execution_contract::RouteKey::FromPluginKey(key).Value();
 }
 
 std::filesystem::path MakePluginRelativePath(const PluginKey& key)

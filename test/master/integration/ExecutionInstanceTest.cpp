@@ -79,7 +79,9 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     ASSERT_EQ(0, oldWorkerServer->Start("127.0.0.1:0", nullptr));
     const std::string workerEndpoint = Endpoint(*oldWorkerServer);
     WorkerClient workerClient;
-    EXPECT_EQ(WorkerCallStatus::kOk, workerClient.Calculate({workerEndpoint, "old-worker"}, {"model/7", "{}"}).status);
+    const auto originalRoute = *execution_contract::RouteKey::Parse("model/7");
+    EXPECT_EQ(execution_contract::ExecutionCode::kSucceeded,
+              workerClient.Calculate({workerEndpoint, "old-worker"}, {originalRoute, "{}"}).Code());
 
     oldPluginServer->Stop(0);
     oldPluginServer->Join();
@@ -104,15 +106,18 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     } while (std::chrono::steady_clock::now() < probeDeadline);
     ASSERT_TRUE(newPluginReady);
     // 旧进程彻底退出后，同端口新进程拒绝旧身份；目录按原目标清理，允许异 Key 接管。
-    EXPECT_EQ(PluginRpcStatus::kInstanceMismatch, plugins.Calculate({"old-plugin", pluginEndpoint}, "{}").status);
+    EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable,
+              plugins.Calculate({"old-plugin", pluginEndpoint}, "{}").Code());
     registration.identity = newRuntime.Identity();
     registration.instanceId = newRuntime.InstanceId();
     ASSERT_TRUE(plugins.ReplaceVerified(registration).IsSuccess());
     const std::string route = "model/" + std::to_string(GetParam());
+    const auto parsedRoute = *execution_contract::RouteKey::Parse(route);
 
-    EXPECT_EQ(PluginRpcStatus::kInstanceMismatch, plugins.Calculate({"old-plugin", pluginEndpoint}, "{}").status);
-    ASSERT_TRUE(plugins.Select(route).has_value());
-    EXPECT_EQ("new-plugin", plugins.Select(route)->instanceId);
+    EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable,
+              plugins.Calculate({"old-plugin", pluginEndpoint}, "{}").Code());
+    ASSERT_TRUE(plugins.Select(parsedRoute).has_value());
+    EXPECT_EQ("new-plugin", plugins.Select(parsedRoute)->instanceId);
     EXPECT_EQ(0, observer->calls.load());
 
     oldWorkerServer->Stop(0);
@@ -123,10 +128,11 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     brpc::Server newWorkerServer;
     ASSERT_EQ(0, newWorkerServer.AddService(&newWorkerRpc, brpc::SERVER_DOESNT_OWN_SERVICE));
     ASSERT_EQ(0, newWorkerServer.Start(workerEndpoint.c_str(), nullptr));
-    EXPECT_EQ(WorkerCallStatus::kInstanceMismatch,
-              workerClient.Calculate({workerEndpoint, "old-worker"}, {route, "{}"}).status);
+    EXPECT_EQ(execution_contract::ExecutionCode::kInstanceMismatch,
+              workerClient.Calculate({workerEndpoint, "old-worker"}, {parsedRoute, "{}"}).Code());
     EXPECT_EQ(0, observer->calls.load());
-    EXPECT_EQ(WorkerCallStatus::kOk, workerClient.Calculate({workerEndpoint, "new-worker"}, {route, "{}"}).status);
+    EXPECT_EQ(execution_contract::ExecutionCode::kSucceeded,
+              workerClient.Calculate({workerEndpoint, "new-worker"}, {parsedRoute, "{}"}).Code());
     EXPECT_EQ(1, observer->calls.load());
     newWorkerServer.Stop(0);
     newWorkerServer.Join();

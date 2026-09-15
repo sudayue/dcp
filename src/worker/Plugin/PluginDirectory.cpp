@@ -49,7 +49,7 @@ PluginDirectory::PluginDirectory(PluginDirectoryOptions options) : m_options(std
 
 std::string PluginDirectory::BuildRouteKey(const worker::PluginInfo& identity)
 {
-    return MakeRouteKey(identity.key);
+    return execution_contract::RouteKey::FromPluginKey(identity.key).Value();
 }
 
 worker::TimePoint PluginDirectory::Now() const
@@ -64,7 +64,7 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
         return {RegisterStatus::kInvalid, *validationError, {}};
     }
 
-    const std::string routeKey = BuildRouteKey(command.identity);
+    const execution_contract::RouteKey routeKey = execution_contract::RouteKey::FromPluginKey(command.identity.key);
 
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = Now();
@@ -86,6 +86,7 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
     // 端口占用以活实例为准：同端口活实例同 Key 则顶替、异 Key 拒绝；
     // 已移除或心跳过期的实例不占用端口，端口随实例消亡即释放
     std::optional<worker::PluginRemoved> replaced;
+    std::optional<std::string> replacedInstanceId;
     for (const auto& [instanceId, instance] : m_instances) {
         if (instance.rpcEndpoint != command.rpcEndpoint || instance.heartbeatDeadline <= now) {
             continue;
@@ -94,8 +95,11 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
             return {RegisterStatus::kConflict, "rpc_endpoint 已由其他 PluginKey 占用", {}};
         }
         replaced = worker::PluginRemoved{instance, worker::PluginRemovalReason::kRuntimeReplaced};
-        RemoveInstanceLocked(instanceId);
+        replacedInstanceId = instanceId;
         break;
+    }
+    if (replacedInstanceId.has_value()) {
+        RemoveInstanceLocked(*replacedInstanceId);
     }
 
     worker::PluginInstance instance;
@@ -105,8 +109,9 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
     instance.heartbeatDeadline = now + m_options.heartbeatTimeout;
 
     m_instances.emplace(instance.instanceId, instance);
-    INFOLOG("Plugin 实例已注册: route_key=%s instance_id=%s endpoint=%s", routeKey.c_str(), instance.instanceId.c_str(),
-            instance.rpcEndpoint.c_str());
+    AddRouteMemberLocked(routeKey, instance.instanceId);
+    INFOLOG("Plugin 实例已注册: route_key=%s instance_id=%s endpoint=%s", routeKey.Value().c_str(),
+            instance.instanceId.c_str(), instance.rpcEndpoint.c_str());
     return {RegisterStatus::kRegistered, "注册成功", std::move(instance), std::move(replaced)};
 }
 
@@ -138,7 +143,7 @@ std::optional<worker::PluginRemoved> PluginDirectory::Remove(const worker::Runti
     return removed;
 }
 
-std::optional<worker::PluginTarget> PluginDirectory::Select(std::string_view routeKey)
+std::optional<worker::PluginTarget> PluginDirectory::Select(const execution_contract::RouteKey& routeKey)
 {
     const auto instance = SelectInstance(routeKey);
     if (!instance.has_value()) {
@@ -147,32 +152,39 @@ std::optional<worker::PluginTarget> PluginDirectory::Select(std::string_view rou
     return worker::PluginTarget{instance->instanceId, instance->rpcEndpoint};
 }
 
-std::optional<worker::PluginInstance> PluginDirectory::SelectInstance(std::string_view routeKey)
+std::optional<worker::PluginInstance> PluginDirectory::SelectInstance(const execution_contract::RouteKey& routeKey)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = Now();
 
-    const std::string routeKeyStr(routeKey);
-    std::vector<std::string> candidates;
-    for (const auto& [instanceId, instance] : m_instances) {
-        if (BuildRouteKey(instance.identity) == routeKeyStr && instance.heartbeatDeadline > now) {
-            candidates.push_back(instanceId);
-        }
+    const auto bucketIterator = m_pluginsByRoute.find(routeKey);
+    if (bucketIterator == m_pluginsByRoute.end()) {
+        return std::nullopt;
     }
-    if (candidates.empty()) {
-        // 候选清空时同步丢弃轮询游标，避免废弃路由的游标条目累积
-        m_routeCursor.erase(routeKeyStr);
+    PluginRouteBucket& bucket = bucketIterator->second;
+    const auto isOnline = [this, now](const std::string& instanceId) {
+        const auto instance = m_instances.find(instanceId);
+        return instance != m_instances.end() && instance->second.heartbeatDeadline > now;
+    };
+    const std::size_t onlineCount =
+        static_cast<std::size_t>(std::count_if(bucket.instanceIds.begin(), bucket.instanceIds.end(), isOnline));
+    if (onlineCount == 0) {
+        bucket.roundRobinCursor = 0;
         return std::nullopt;
     }
 
-    // 字典序排序保证候选顺序确定：unordered_map 遍历序不稳定，会影响轮询分布与测试断言
-    std::sort(candidates.begin(), candidates.end());
-
-    std::size_t& cursor = m_routeCursor[routeKeyStr];
-    const std::string& selectedId = candidates[cursor % candidates.size()];
-    ++cursor;
-
-    return m_instances.at(selectedId);
+    std::size_t selectedOnlineIndex = bucket.roundRobinCursor % onlineCount;
+    ++bucket.roundRobinCursor;
+    for (const auto& instanceId : bucket.instanceIds) {
+        if (!isOnline(instanceId)) {
+            continue;
+        }
+        if (selectedOnlineIndex == 0) {
+            return m_instances.at(instanceId);
+        }
+        --selectedOnlineIndex;
+    }
+    return std::nullopt;
 }
 
 std::optional<worker::PluginInstance> PluginDirectory::Find(std::string_view instanceId) const
@@ -215,7 +227,7 @@ std::vector<worker::PluginRemoved> PluginDirectory::Clear(worker::PluginRemovalR
         removed.push_back({entry.second, reason});
     }
     m_instances.clear();
-    m_routeCursor.clear();
+    m_pluginsByRoute.clear();
     return removed;
 }
 
@@ -256,7 +268,36 @@ std::vector<worker::PluginRemoved> PluginDirectory::Expire(worker::TimePoint now
 
 void PluginDirectory::RemoveInstanceLocked(const std::string& instanceId)
 {
-    m_instances.erase(instanceId);
+    const auto instance = m_instances.find(instanceId);
+    if (instance == m_instances.end()) {
+        return;
+    }
+    RemoveRouteMemberLocked(instance->second);
+    m_instances.erase(instance);
+}
+
+void PluginDirectory::AddRouteMemberLocked(const execution_contract::RouteKey& routeKey, const std::string& instanceId)
+{
+    auto& instanceIds = m_pluginsByRoute[routeKey].instanceIds;
+    const auto insertionPoint = std::lower_bound(instanceIds.begin(), instanceIds.end(), instanceId);
+    instanceIds.insert(insertionPoint, instanceId);
+}
+
+void PluginDirectory::RemoveRouteMemberLocked(const worker::PluginInstance& instance)
+{
+    const auto routeKey = execution_contract::RouteKey::FromPluginKey(instance.identity.key);
+    const auto bucket = m_pluginsByRoute.find(routeKey);
+    if (bucket == m_pluginsByRoute.end()) {
+        return;
+    }
+    auto& instanceIds = bucket->second.instanceIds;
+    const auto member = std::lower_bound(instanceIds.begin(), instanceIds.end(), instance.instanceId);
+    if (member != instanceIds.end() && *member == instance.instanceId) {
+        instanceIds.erase(member);
+    }
+    if (instanceIds.empty()) {
+        m_pluginsByRoute.erase(bucket);
+    }
 }
 
 bool PluginDirectory::MatchesToken(const worker::PluginInstance& instance, const worker::RuntimeToken& token) const

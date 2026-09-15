@@ -88,6 +88,41 @@ TEST(ProtocolV2Contract, ExecutionIdentityFieldsUseFrozenWireNumbers)
     EXPECT_EQ(4, dcp::plugin::v2::PluginCalculateResponse::descriptor()->FindFieldByName("error_code")->number());
 }
 
+TEST(ProtocolV2Contract, CalculateErrorCodesUseSharedFrozenNumbers)
+{
+    const auto verifyCodes = [](const google::protobuf::EnumDescriptor* descriptor) {
+        ASSERT_NE(descriptor, nullptr);
+        EXPECT_EQ(descriptor->FindValueByName("UNSPECIFIED")->number(), 0);
+        EXPECT_EQ(descriptor->FindValueByName("INSTANCE_MISMATCH")->number(), 1);
+        EXPECT_EQ(descriptor->FindValueByName("INVALID_ARGUMENT")->number(), 2);
+        EXPECT_EQ(descriptor->FindValueByName("NOT_FOUND")->number(), 3);
+        EXPECT_EQ(descriptor->FindValueByName("UNAVAILABLE")->number(), 4);
+        EXPECT_EQ(descriptor->FindValueByName("EXECUTION_FAILED")->number(), 5);
+        EXPECT_EQ(descriptor->FindValueByName("TIMEOUT")->number(), 6);
+        EXPECT_EQ(descriptor->FindValueByName("INTERNAL_ERROR")->number(), 7);
+    };
+
+    verifyCodes(dcp::worker::v2::WorkerCalculateResponse::ErrorCode_descriptor());
+    verifyCodes(dcp::plugin::v2::PluginCalculateResponse::ErrorCode_descriptor());
+}
+
+TEST(ProtocolV2Contract, CalculateErrorCodeRoundTripPreservesNewValue)
+{
+    dcp::worker::v2::WorkerCalculateResponse response;
+    response.set_success(false);
+    response.set_error_code(dcp::worker::v2::WorkerCalculateResponse::TIMEOUT);
+    response.set_message("执行超时");
+
+    std::string serialized;
+    ASSERT_TRUE(response.SerializeToString(&serialized));
+
+    dcp::worker::v2::WorkerCalculateResponse parsed;
+    ASSERT_TRUE(parsed.ParseFromString(serialized));
+    EXPECT_FALSE(parsed.success());
+    EXPECT_EQ(parsed.error_code(), dcp::worker::v2::WorkerCalculateResponse::TIMEOUT);
+    EXPECT_EQ(parsed.message(), "执行超时");
+}
+
 TEST(ProtocolV2Contract, ServiceDescriptorsExposeOnlyFrozenMethods)
 {
     const auto* masterService = dcp::master::v2::MasterControlService::descriptor();

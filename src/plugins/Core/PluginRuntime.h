@@ -12,6 +12,8 @@
 #include <string>
 #include <string_view>
 
+#include "common/Execution/ExecutionContract.h"
+
 #include "PluginExecutor.h"
 #include "PluginShutdown.h"
 
@@ -48,7 +50,7 @@ public:
     PluginRuntime(const PluginRuntime&) = delete;
     PluginRuntime& operator=(const PluginRuntime&) = delete;
 
-    PluginCalculateResult Calculate(std::string_view data);
+    execution_contract::ExecutionOutcome Calculate(std::string_view payloadJson);
     const PluginIdentity& Identity() const noexcept;
     void RequestStop();
     bool WaitStopped();

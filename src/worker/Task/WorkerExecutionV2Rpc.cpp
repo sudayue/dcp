@@ -12,6 +12,46 @@
 #include "TaskService.h"
 
 namespace dcp {
+namespace {
+
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionOutcome;
+using execution_contract::RouteKey;
+
+dcp::worker::v2::WorkerCalculateResponse::ErrorCode ToProtoErrorCode(ExecutionCode code) noexcept
+{
+    using ProtoResponse = dcp::worker::v2::WorkerCalculateResponse;
+    switch (code) {
+        case ExecutionCode::kSucceeded:
+            return ProtoResponse::UNSPECIFIED;
+        case ExecutionCode::kInstanceMismatch:
+            return ProtoResponse::INSTANCE_MISMATCH;
+        case ExecutionCode::kInvalidArgument:
+            return ProtoResponse::INVALID_ARGUMENT;
+        case ExecutionCode::kNotFound:
+            return ProtoResponse::NOT_FOUND;
+        case ExecutionCode::kUnavailable:
+            return ProtoResponse::UNAVAILABLE;
+        case ExecutionCode::kExecutionFailed:
+            return ProtoResponse::EXECUTION_FAILED;
+        case ExecutionCode::kTimeout:
+            return ProtoResponse::TIMEOUT;
+        case ExecutionCode::kTransportFailure:
+        case ExecutionCode::kInternal:
+            return ProtoResponse::INTERNAL_ERROR;
+    }
+    return ProtoResponse::INTERNAL_ERROR;
+}
+
+void WriteOutcome(const ExecutionOutcome& outcome, dcp::worker::v2::WorkerCalculateResponse* response)
+{
+    response->set_success(outcome.IsSucceeded());
+    response->set_error_code(ToProtoErrorCode(outcome.Code()));
+    response->set_data(outcome.ResultJson());
+    response->set_message(outcome.Message());
+}
+
+}  // namespace
 
 WorkerExecutionV2Rpc::WorkerExecutionV2Rpc(TaskService* taskService, std::string workerInstanceId)
     : m_taskService(taskService),
@@ -46,24 +86,20 @@ void WorkerExecutionV2Rpc::Calculate(google::protobuf::RpcController* controller
         return;
     }
     if (m_taskService == nullptr) {
-        response->set_success(false);
-        response->set_message("TaskService 未初始化");
+        WriteOutcome(ExecutionOutcome::Failed(ExecutionCode::kInternal, "TaskService 未初始化"), response);
         return;
     }
     if (!m_ready.load(std::memory_order_acquire)) {
-        response->set_success(false);
-        response->set_message("Worker 尚未就绪");
+        WriteOutcome(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Worker 尚未就绪"), response);
         return;
     }
 
-    const TaskCalculateResult result = m_taskService->Calculate({request->route_key(), request->data()});
-    if (result.status.code != ResultCode::kOk) {
-        response->set_success(false);
-        response->set_message(result.status.message);
+    const auto routeKey = RouteKey::Parse(request->route_key());
+    if (!routeKey.has_value()) {
+        WriteOutcome(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "route_key 无效"), response);
         return;
     }
-    response->set_success(true);
-    response->set_data(result.resultJson);
+    WriteOutcome(m_taskService->Calculate({*routeKey, request->data()}), response);
 }
 
 void WorkerExecutionV2Rpc::SetReady(bool ready)

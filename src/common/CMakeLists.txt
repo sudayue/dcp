@@ -3,11 +3,26 @@
 
 link_libraries(dcp::warnings)
 
-# ========== dcp::plugin_identity — 跨进程 Plugin 逻辑身份与派生键 ==========
+# ========== dcp::protocol_validation — 跨边界协议字段校验 ==========
+# 纯 string_view 校验（R10 后 StructJson 已删除），不再依赖 protobuf。
 
-add_library(dcp_plugin_identity STATIC Plugin/PluginIdentity.cpp)
+add_library(dcp_protocol_validation STATIC
+    Protocol/ProtocolValidation.h
+    Protocol/ProtocolValidation.cpp
+)
+add_library(dcp::protocol_validation ALIAS dcp_protocol_validation)
+target_include_directories(dcp_protocol_validation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+# ========== dcp::execution_contract — 统一内部执行合同与 Plugin 派生路由 ==========
+
+add_library(dcp_plugin_identity STATIC
+    Execution/ExecutionContract.cpp
+    Plugin/PluginIdentity.cpp
+)
+add_library(dcp::execution_contract ALIAS dcp_plugin_identity)
 add_library(dcp::plugin_identity ALIAS dcp_plugin_identity)
 target_include_directories(dcp_plugin_identity PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(dcp_plugin_identity PUBLIC dcp::protocol_validation)
 
 # ========== Proto 编译模板 ==========
 #
@@ -91,16 +106,6 @@ target_link_libraries(dcp_log
     PUBLIC dcp::spdlog
     PRIVATE dcp_config
 )
-
-# ========== dcp::protocol_validation — 跨边界协议字段校验 ==========
-# 纯 string_view 校验（R10 后 StructJson 已删除），不再依赖 protobuf。
-
-add_library(dcp_protocol_validation STATIC
-    Protocol/ProtocolValidation.h
-    Protocol/ProtocolValidation.cpp
-)
-add_library(dcp::protocol_validation ALIAS dcp_protocol_validation)
-target_include_directories(dcp_protocol_validation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 # ========== dcp::config — 类型安全配置与 YAML 加载 ==========
 

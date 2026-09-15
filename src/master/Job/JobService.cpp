@@ -21,6 +21,11 @@
 namespace dcp {
 namespace {
 
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionCommand;
+using execution_contract::ExecutionOutcome;
+using execution_contract::RouteKey;
+
 constexpr auto kMaximumSweepInterval = std::chrono::milliseconds(std::numeric_limits<std::int64_t>::max() / 1000);
 constexpr std::size_t kMaximumJobIdGenerationAttempts = 3;
 
@@ -95,7 +100,7 @@ RouteJobStartResult JobService::StartJob(const std::string& routeKey, const std:
     return {JobStartCode::kInternalError, "无法创建 Job 记录", ""};
 }
 
-CalculateResult JobService::Calculate(const std::string& routeKey, const std::string& payloadJson)
+ExecutionOutcome JobService::Calculate(const ExecutionCommand& command)
 {
     // 在途闸门：非阻塞 CAS 获取，超限快速拒绝，避免慢 Worker 计算占满北向 HTTP 线程池
     std::size_t current = m_inflightCalculations.load(std::memory_order_relaxed);
@@ -103,32 +108,33 @@ CalculateResult JobService::Calculate(const std::string& routeKey, const std::st
         if (m_inflightCalculations.compare_exchange_weak(current, current + 1, std::memory_order_acquire,
                                                          std::memory_order_relaxed)) {
             const InflightGuard guard(m_inflightCalculations);
-            return Run(routeKey, payloadJson);
+            return Run(command);
         }
     }
-    return {WorkerCallStatus::kUnavailable, "", "同步计算在途数量已达上限，请稍后重试"};
+    return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "同步计算在途数量已达上限，请稍后重试");
 }
 
-CalculateResult JobService::Run(const std::string& routeKey, const std::string& payloadJson)
+ExecutionOutcome JobService::Run(const ExecutionCommand& command)
 {
-    const nlohmann::json payload = nlohmann::json::parse(payloadJson, nullptr, false);
-    if (!IsValidRouteKey(routeKey) || payload.is_discarded() || !payload.is_object()) {
-        return {WorkerCallStatus::kInvalidArgument, "", "route_key 或 JSON payload 无效"};
+    const nlohmann::json payload = nlohmann::json::parse(command.payloadJson, nullptr, false);
+    if (payload.is_discarded() || !payload.is_object()) {
+        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "JSON payload 无效");
     }
 
-    const ReserveResult reservationResult = m_workerService.ReserveWorker(routeKey);
+    const ReserveResult reservationResult = m_workerService.ReserveWorker(command.target);
     if (std::holds_alternative<ReserveFailure>(reservationResult)) {
         const bool notFound = std::get<ReserveFailure>(reservationResult) == ReserveFailure::kNotFound;
-        return {notFound ? WorkerCallStatus::kNotFound : WorkerCallStatus::kUnavailable, "",
-                notFound ? "route_key 没有可用 Worker" : "支持 route_key 的 Worker 均已满载"};
+        return ExecutionOutcome::Failed(notFound ? ExecutionCode::kNotFound : ExecutionCode::kUnavailable,
+                                        notFound ? "route_key 没有可用 Worker" : "支持 route_key 的 Worker 均已满载");
     }
 
     const WorkerDispatchTarget target = std::get<WorkerReservation>(reservationResult).Target();
-    CalculateResult result = CallCalculateNoThrow(target, CalculateCommand{routeKey, payloadJson});
-    if (result.status == WorkerCallStatus::kTransportFailure || result.status == WorkerCallStatus::kInstanceMismatch) {
+    ExecutionOutcome result = CallCalculateNoThrow(target, command);
+    if (result.Code() == ExecutionCode::kTransportFailure || result.Code() == ExecutionCode::kInstanceMismatch) {
         m_workerService.InvalidateSession(target);
-    } else if (result.status == WorkerCallStatus::kTimeout) {
-        WARNLOG("Worker 计算超时但保留会话: route_key=%s endpoint=%s", routeKey.c_str(), target.endpoint.c_str());
+    } else if (result.Code() == ExecutionCode::kTimeout) {
+        WARNLOG("Worker 计算超时但保留会话: route_key=%s endpoint=%s", command.target.Value().c_str(),
+                target.endpoint.c_str());
     }
     return result;
 }
@@ -217,23 +223,26 @@ void JobService::ExecuteAsync(const std::string& jobId, const std::string& route
     if (!m_jobRegistry.MarkRunning(jobId)) {
         return;
     }
-    const CalculateResult result = Run(routeKey, payloadJson);
-    m_jobRegistry.CompleteJob(jobId, result.status == WorkerCallStatus::kOk, result.resultJson, result.message);
+    const auto parsedRouteKey = RouteKey::Parse(routeKey);
+    const ExecutionOutcome result = parsedRouteKey.has_value()
+                                        ? Run({*parsedRouteKey, payloadJson})
+                                        : ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "route_key 无效");
+    m_jobRegistry.CompleteJob(jobId, result);
 }
 
-CalculateResult JobService::CallCalculateNoThrow(const WorkerDispatchTarget& target,
-                                                 const CalculateCommand& command) const
+ExecutionOutcome JobService::CallCalculateNoThrow(const WorkerDispatchTarget& target,
+                                                  const ExecutionCommand& command) const
 {
     try {
         return m_executionPort.calculate(target, command);
     } catch (const std::exception& error) {
         const std::string message = std::string("调用 Worker Calculate 异常: ") + error.what();
         WARNLOG("%s", message.c_str());
-        return {WorkerCallStatus::kInternal, "", message};
+        return ExecutionOutcome::Failed(ExecutionCode::kInternal, message);
     } catch (...) {
         const std::string message = "调用 Worker Calculate 发生未知异常";
         WARNLOG("%s", message.c_str());
-        return {WorkerCallStatus::kInternal, "", message};
+        return ExecutionOutcome::Failed(ExecutionCode::kInternal, message);
     }
 }
 

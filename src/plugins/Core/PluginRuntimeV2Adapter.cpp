@@ -14,6 +14,9 @@
 namespace dcp::plugin {
 namespace {
 
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionOutcome;
+
 dcp::common::v2::Plugin::Type ToProtoType(PluginType type) noexcept
 {
     switch (type) {
@@ -23,6 +26,31 @@ dcp::common::v2::Plugin::Type ToProtoType(PluginType type) noexcept
             return dcp::common::v2::Plugin::HOST;
     }
     return dcp::common::v2::Plugin::UNSPECIFIED;
+}
+
+dcp::plugin::v2::PluginCalculateResponse::ErrorCode ToProtoErrorCode(ExecutionCode code) noexcept
+{
+    using ProtoResponse = dcp::plugin::v2::PluginCalculateResponse;
+    switch (code) {
+        case ExecutionCode::kSucceeded:
+            return ProtoResponse::UNSPECIFIED;
+        case ExecutionCode::kInstanceMismatch:
+            return ProtoResponse::INSTANCE_MISMATCH;
+        case ExecutionCode::kInvalidArgument:
+            return ProtoResponse::INVALID_ARGUMENT;
+        case ExecutionCode::kNotFound:
+            return ProtoResponse::NOT_FOUND;
+        case ExecutionCode::kUnavailable:
+            return ProtoResponse::UNAVAILABLE;
+        case ExecutionCode::kExecutionFailed:
+            return ProtoResponse::EXECUTION_FAILED;
+        case ExecutionCode::kTimeout:
+            return ProtoResponse::TIMEOUT;
+        case ExecutionCode::kTransportFailure:
+        case ExecutionCode::kInternal:
+            return ProtoResponse::INTERNAL_ERROR;
+    }
+    return ProtoResponse::INTERNAL_ERROR;
 }
 
 }  // namespace
@@ -61,10 +89,11 @@ void PluginRuntimeV2Adapter::Calculate(google::protobuf::RpcController* controll
         response->set_message("Plugin 执行实例失配");
         return;
     }
-    PluginCalculateResult result = m_runtime.Calculate(request->data());
-    response->set_success(result.status == PluginCalculateStatus::kSuccess);
-    response->set_data(std::move(result.data));
-    response->set_message(std::move(result.message));
+    const ExecutionOutcome result = m_runtime.Calculate(request->data());
+    response->set_success(result.IsSucceeded());
+    response->set_error_code(ToProtoErrorCode(result.Code()));
+    response->set_data(result.ResultJson());
+    response->set_message(result.Message());
 }
 
 }  // namespace dcp::plugin

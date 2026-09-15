@@ -3,6 +3,7 @@
  * @brief Worker 到 Plugin v2 客户端测试
  */
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <string>
@@ -45,6 +46,7 @@ public:
         response->set_success(m_success);
         response->set_data(request->data());
         response->set_message(m_message);
+        response->set_error_code(m_responseErrorCode);
         if (m_errorCode != 0) {
             static_cast<brpc::Controller*>(controller)->SetFailed(m_errorCode, "注入 RPC 错误");
         }
@@ -72,6 +74,8 @@ public:
     std::string m_instanceId = "plugin-instance";
     int m_errorCode = 0;
     bool m_success = true;
+    dcp::plugin::v2::PluginCalculateResponse::ErrorCode m_responseErrorCode =
+        dcp::plugin::v2::PluginCalculateResponse::UNSPECIFIED;
     bool m_dropResponse = false;
     int m_calculateDelayMs = 0;
     std::string m_message = "ok";
@@ -112,17 +116,53 @@ TEST_F(PluginClientTest, ProbeRejectsInvalidIdentity)
 
 TEST_F(PluginClientTest, CalculateMapsSuccessAndBusinessRejection)
 {
+    using execution_contract::ExecutionCode;
     PluginClient client;
     worker::PluginTarget target{"plugin-instance", m_runtime.Endpoint()};
     const auto success = client.Calculate(target, R"({"input":1})");
-    EXPECT_EQ(PluginRpcStatus::kSucceeded, success.status);
-    EXPECT_EQ(R"({"input":1})", success.resultJson);
+    EXPECT_EQ(ExecutionCode::kSucceeded, success.Code());
+    EXPECT_EQ(R"({"input":1})", success.ResultJson());
 
     m_runtime.m_success = false;
     m_runtime.m_message = "插件拒绝";
     const auto rejected = client.Calculate(target, "{}");
-    EXPECT_EQ(PluginRpcStatus::kRejected, rejected.status);
-    EXPECT_EQ("插件拒绝", rejected.errorMessage);
+    EXPECT_EQ(ExecutionCode::kExecutionFailed, rejected.Code());
+    EXPECT_EQ("插件拒绝", rejected.Message());
+}
+
+TEST_F(PluginClientTest, CalculatePrefersNewErrorCodeAndRejectsConflictingFields)
+{
+    using execution_contract::ExecutionCode;
+    PluginClient client;
+    worker::PluginTarget target{"plugin-instance", m_runtime.Endpoint()};
+
+    m_runtime.m_success = false;
+    m_runtime.m_responseErrorCode = dcp::plugin::v2::PluginCalculateResponse::TIMEOUT;
+    EXPECT_EQ(ExecutionCode::kTimeout, client.Calculate(target, "{}").Code());
+
+    m_runtime.m_success = true;
+    EXPECT_EQ(ExecutionCode::kInternal, client.Calculate(target, "{}").Code());
+}
+
+TEST_F(PluginClientTest, CalculateMapsEveryWireErrorCode)
+{
+    using ProtoResponse = dcp::plugin::v2::PluginCalculateResponse;
+    using execution_contract::ExecutionCode;
+    const std::array<std::pair<ProtoResponse::ErrorCode, ExecutionCode>, 7> cases{{
+        {ProtoResponse::INSTANCE_MISMATCH, ExecutionCode::kInstanceMismatch},
+        {ProtoResponse::INVALID_ARGUMENT, ExecutionCode::kInvalidArgument},
+        {ProtoResponse::NOT_FOUND, ExecutionCode::kNotFound},
+        {ProtoResponse::UNAVAILABLE, ExecutionCode::kUnavailable},
+        {ProtoResponse::EXECUTION_FAILED, ExecutionCode::kExecutionFailed},
+        {ProtoResponse::TIMEOUT, ExecutionCode::kTimeout},
+        {ProtoResponse::INTERNAL_ERROR, ExecutionCode::kInternal},
+    }};
+    PluginClient client;
+    m_runtime.m_success = false;
+    for (const auto& [wireCode, executionCode] : cases) {
+        m_runtime.m_responseErrorCode = wireCode;
+        EXPECT_EQ(executionCode, client.Calculate({"plugin-instance", m_runtime.Endpoint()}, "{}").Code());
+    }
 }
 
 TEST_F(PluginClientTest, CalculateTransportFailureIsNotRetried)
@@ -130,7 +170,7 @@ TEST_F(PluginClientTest, CalculateTransportFailureIsNotRetried)
     m_runtime.m_dropResponse = true;
     PluginClient client;
     const auto result = client.Calculate({"plugin-instance", m_runtime.Endpoint()}, "{}");
-    EXPECT_EQ(PluginRpcStatus::kTransportFailure, result.status);
+    EXPECT_EQ(execution_contract::ExecutionCode::kTransportFailure, result.Code());
     EXPECT_EQ(1, m_runtime.m_calculateCalls.load(std::memory_order_relaxed));
 }
 
@@ -141,9 +181,9 @@ TEST_F(PluginClientTest, LimitsAndServerErrorsAreNotConnectionFailures)
         m_runtime.m_errorCode = errorCode;
         const auto result = client.Calculate({"plugin-instance", m_runtime.Endpoint()}, "{}");
         const auto expected = errorCode == brpc::ELIMIT || errorCode == brpc::EOVERCROWDED
-                                  ? PluginRpcStatus::kUnavailable
-                                  : PluginRpcStatus::kRejected;
-        EXPECT_EQ(expected, result.status);
+                                  ? execution_contract::ExecutionCode::kUnavailable
+                                  : execution_contract::ExecutionCode::kExecutionFailed;
+        EXPECT_EQ(expected, result.Code());
     }
     EXPECT_EQ(4, m_runtime.m_calculateCalls.load());
 }
@@ -155,8 +195,8 @@ TEST_F(PluginClientTest, SlowCalculateMapsToTimeoutNotTransportFailure)
     options.rpcTimeoutMs = 50;
     PluginClient client(options);
     const auto result = client.Calculate({"plugin-instance", m_runtime.Endpoint()}, "{}");
-    EXPECT_EQ(PluginRpcStatus::kTimeout, result.status);
-    EXPECT_FALSE(result.errorMessage.empty());
+    EXPECT_EQ(execution_contract::ExecutionCode::kTimeout, result.Code());
+    EXPECT_FALSE(result.Message().empty());
 }
 
 TEST(PluginClientStandaloneTest, UnreachableEndpointReturnsTransportFailure)
@@ -167,7 +207,8 @@ TEST(PluginClientStandaloneTest, UnreachableEndpointReturnsTransportFailure)
     options.probeTimeout = std::chrono::milliseconds(20);
     PluginClient client(options);
     EXPECT_FALSE(client.Probe("127.0.0.1:1").transportSucceeded);
-    EXPECT_EQ(PluginRpcStatus::kTransportFailure, client.Calculate({"plugin-instance", "127.0.0.1:1"}, "{}").status);
+    EXPECT_EQ(execution_contract::ExecutionCode::kTransportFailure,
+              client.Calculate({"plugin-instance", "127.0.0.1:1"}, "{}").Code());
 }
 
 }  // namespace

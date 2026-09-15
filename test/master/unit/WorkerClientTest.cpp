@@ -3,6 +3,7 @@
  * @brief Master Worker v2 同步计算客户端测试
  */
 
+#include <array>
 #include <memory>
 #include <thread>
 
@@ -29,6 +30,14 @@ public:
 };
 
 namespace {
+
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionCommand;
+
+ExecutionCommand Command(std::string payloadJson = "{}")
+{
+    return {*execution_contract::RouteKey::Parse("model/7"), std::move(payloadJson)};
+}
 
 class WorkerClientTest : public ::testing::Test
 {
@@ -97,11 +106,11 @@ TEST_F(WorkerClientTest, ReusedEndpointHasIndependentInstanceChannels)
 
 TEST_F(WorkerClientTest, MapsCalculateRequestAndResponse)
 {
-    const CalculateResult result = m_client->Calculate(Target(), {"model/7", R"({"input":1})"});
+    const auto result = m_client->Calculate(Target(), Command(R"({"input":1})"));
 
-    EXPECT_EQ(WorkerCallStatus::kOk, result.status);
-    EXPECT_EQ(R"({"value":"calculated-v2"})", result.resultJson);
-    EXPECT_EQ("calculate-v2-result", result.message);
+    EXPECT_EQ(ExecutionCode::kSucceeded, result.Code());
+    EXPECT_EQ(R"({"value":"calculated-v2"})", result.ResultJson());
+    EXPECT_EQ("calculate-v2-result", result.Message());
     EXPECT_EQ("model/7", m_server.lastRouteKey);
     EXPECT_EQ(R"({"input":1})", m_server.lastPayloadJson);
 }
@@ -111,11 +120,40 @@ TEST_F(WorkerClientTest, WorkerRejectionKeepsMessageAsDiagnosticOnly)
     m_server.calculateV2Success = false;
     m_server.calculateV2Message = "worker capacity exceeded";
 
-    const CalculateResult result = m_client->Calculate(Target(), {"model/7", "{}"});
+    const auto result = m_client->Calculate(Target(), Command());
 
-    EXPECT_EQ(WorkerCallStatus::kRejected, result.status);
-    EXPECT_TRUE(result.resultJson.empty());
-    EXPECT_EQ("worker capacity exceeded", result.message);
+    EXPECT_EQ(ExecutionCode::kExecutionFailed, result.Code());
+    EXPECT_TRUE(result.ResultJson().empty());
+    EXPECT_EQ("worker capacity exceeded", result.Message());
+}
+
+TEST_F(WorkerClientTest, NewErrorCodeWinsAndConflictingSuccessIsInternal)
+{
+    m_server.calculateV2Success = false;
+    m_server.calculateV2ErrorCode = dcp::worker::v2::WorkerCalculateResponse::TIMEOUT;
+    EXPECT_EQ(ExecutionCode::kTimeout, m_client->Calculate(Target(), Command()).Code());
+
+    m_server.calculateV2Success = true;
+    EXPECT_EQ(ExecutionCode::kInternal, m_client->Calculate(Target(), Command()).Code());
+}
+
+TEST_F(WorkerClientTest, MapsEveryWireErrorCode)
+{
+    using ProtoResponse = dcp::worker::v2::WorkerCalculateResponse;
+    const std::array<std::pair<ProtoResponse::ErrorCode, ExecutionCode>, 7> cases{{
+        {ProtoResponse::INSTANCE_MISMATCH, ExecutionCode::kInstanceMismatch},
+        {ProtoResponse::INVALID_ARGUMENT, ExecutionCode::kInvalidArgument},
+        {ProtoResponse::NOT_FOUND, ExecutionCode::kNotFound},
+        {ProtoResponse::UNAVAILABLE, ExecutionCode::kUnavailable},
+        {ProtoResponse::EXECUTION_FAILED, ExecutionCode::kExecutionFailed},
+        {ProtoResponse::TIMEOUT, ExecutionCode::kTimeout},
+        {ProtoResponse::INTERNAL_ERROR, ExecutionCode::kInternal},
+    }};
+    m_server.calculateV2Success = false;
+    for (const auto& [wireCode, executionCode] : cases) {
+        m_server.calculateV2ErrorCode = wireCode;
+        EXPECT_EQ(executionCode, m_client->Calculate(Target(), Command()).Code());
+    }
 }
 
 TEST_F(WorkerClientTest, TransportFailureIsNotRetried)
@@ -123,9 +161,9 @@ TEST_F(WorkerClientTest, TransportFailureIsNotRetried)
     // 服务器端主动置失败：立即返回传输失败，且 max_retry=0 不产生第二次调用
     m_server.dropCalculateV2Response.store(true, std::memory_order_release);
 
-    const CalculateResult result = m_client->Calculate(Target(), {"model/7", "{}"});
+    const auto result = m_client->Calculate(Target(), Command());
 
-    EXPECT_EQ(WorkerCallStatus::kTransportFailure, result.status);
+    EXPECT_EQ(ExecutionCode::kTransportFailure, result.Code());
     EXPECT_EQ(1U, m_server.calculateV2CallCount.load(std::memory_order_acquire));
 }
 
@@ -134,11 +172,11 @@ TEST_F(WorkerClientTest, LimitsAndServerErrorsKeepCachedChannel)
     const auto entry = WorkerClientTestPeer::Acquire(*m_client, Target());
     for (const int errorCode : {brpc::ELIMIT, brpc::EOVERCROWDED, brpc::EINTERNAL, brpc::EREQUEST}) {
         m_server.errorCode = errorCode;
-        const auto result = m_client->Calculate(Target(), {"model/7", "{}"});
+        const auto result = m_client->Calculate(Target(), Command());
         const auto expected = errorCode == brpc::ELIMIT || errorCode == brpc::EOVERCROWDED
-                                  ? WorkerCallStatus::kUnavailable
-                                  : WorkerCallStatus::kRejected;
-        EXPECT_EQ(expected, result.status);
+                                  ? ExecutionCode::kUnavailable
+                                  : ExecutionCode::kExecutionFailed;
+        EXPECT_EQ(expected, result.Code());
         EXPECT_EQ(entry, WorkerClientTestPeer::Acquire(*m_client, Target()));
     }
     EXPECT_EQ(4U, m_server.calculateV2CallCount.load());
@@ -149,9 +187,9 @@ TEST_F(WorkerClientTest, TimeoutIsDistinguishedFromTransportFailure)
     // 服务器延迟 300ms 回包 > 客户端 100ms 超时：必须归类为 kTimeout 而非连接级失败
     m_server.calculateDelayMs.store(300, std::memory_order_release);
 
-    const CalculateResult result = m_client->Calculate(Target(), {"model/7", "{}"});
+    const auto result = m_client->Calculate(Target(), Command());
 
-    EXPECT_EQ(WorkerCallStatus::kTimeout, result.status);
+    EXPECT_EQ(ExecutionCode::kTimeout, result.Code());
     EXPECT_EQ("model/7", m_server.lastRouteKey);
 }
 
@@ -159,14 +197,14 @@ TEST_F(WorkerClientTest, ConnectionRefusedMapsToTransportFailure)
 {
     const WorkerDispatchTarget unreachable{"127.0.0.1:1", "instance-a"};
 
-    const CalculateResult result = m_client->Calculate(unreachable, {"model/7", "{}"});
+    const auto result = m_client->Calculate(unreachable, Command());
 
-    EXPECT_EQ(WorkerCallStatus::kTransportFailure, result.status);
+    EXPECT_EQ(ExecutionCode::kTransportFailure, result.Code());
 }
 
 TEST_F(WorkerClientTest, EmptyEndpointIsTransportFailure)
 {
-    EXPECT_EQ(WorkerCallStatus::kTransportFailure, m_client->Calculate({}, {"model/7", "{}"}).status);
+    EXPECT_EQ(ExecutionCode::kTransportFailure, m_client->Calculate({}, Command()).Code());
 }
 
 }  // namespace

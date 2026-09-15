@@ -24,6 +24,20 @@
 namespace dcp {
 namespace {
 
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionCommand;
+using execution_contract::ExecutionOutcome;
+
+ExecutionCommand Command(std::string payloadJson = "{}")
+{
+    return {*execution_contract::RouteKey::Parse("model/7"), std::move(payloadJson)};
+}
+
+execution_contract::RouteKey Route()
+{
+    return *execution_contract::RouteKey::Parse("model/7");
+}
+
 class JobServiceTest : public ::testing::Test
 {
 protected:
@@ -38,7 +52,7 @@ protected:
     }
 
     static JobExecutionPort MakePort(
-        std::function<CalculateResult(const WorkerDispatchTarget&, const CalculateCommand&)> calculate)
+        std::function<ExecutionOutcome(const WorkerDispatchTarget&, const ExecutionCommand&)> calculate)
     {
         JobExecutionPort port;
         port.calculate = std::move(calculate);
@@ -66,8 +80,8 @@ TEST_F(JobServiceTest, RejectsInvalidOrNotStartedRequestWithoutCreatingJob)
 {
     JobRegistry registry;
     WorkerService workers({}, m_runtimeDb);
-    JobService service(registry, workers, MakePort([](const WorkerDispatchTarget&, const CalculateCommand&) {
-                           return CalculateResult{};
+    JobService service(registry, workers, MakePort([](const WorkerDispatchTarget&, const ExecutionCommand&) {
+                           return ExecutionOutcome::Failed(ExecutionCode::kInternal, "未执行");
                        }));
 
     EXPECT_EQ(JobStartCode::kInvalidArgument, service.StartJob("bad route", "{}").code);
@@ -82,11 +96,11 @@ TEST_F(JobServiceTest, AcceptedAsyncJobCallsRunOnceAndStoresSuccess)
     WorkerService workers({}, m_runtimeDb);
     RegisterRoute(workers);
     std::atomic<int> calls{0};
-    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const CalculateCommand& command) {
+    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const ExecutionCommand& command) {
                            calls.fetch_add(1, std::memory_order_relaxed);
-                           EXPECT_EQ("model/7", command.routeKey);
+                           EXPECT_EQ("model/7", command.target.Value());
                            EXPECT_EQ(R"({"input":1})", command.payloadJson);
-                           return CalculateResult{WorkerCallStatus::kOk, R"({"result":2})", "ok"};
+                           return ExecutionOutcome::Succeeded(R"({"result":2})", "ok");
                        }));
     ASSERT_TRUE(service.Start());
 
@@ -107,9 +121,9 @@ TEST_F(JobServiceTest, AcceptedTransportFailureBecomesQueryableFailedWithoutRetr
     WorkerService workers({}, m_runtimeDb);
     RegisterRoute(workers);
     std::atomic<int> calls{0};
-    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const CalculateCommand&) {
+    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const ExecutionCommand&) {
                            calls.fetch_add(1, std::memory_order_relaxed);
-                           return CalculateResult{WorkerCallStatus::kTransportFailure, "", "模拟传输失败"};
+                           return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, "模拟传输失败");
                        }));
     ASSERT_TRUE(service.Start());
 
@@ -128,14 +142,14 @@ TEST_F(JobServiceTest, OldInstanceMismatchCannotEvictReplacementWorker)
     JobRegistry registry;
     WorkerService workers({}, m_runtimeDb);
     RegisterRoute(workers, "worker-a", "old-instance");
-    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget& target, const CalculateCommand&) {
+    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget& target, const ExecutionCommand&) {
                            EXPECT_EQ("old-instance", target.workerInstanceId);
                            RegisterRoute(workers, "worker-a", "new-instance");
-                           return CalculateResult{WorkerCallStatus::kInstanceMismatch, {}, "实例失配"};
+                           return ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "实例失配");
                        }));
     ASSERT_TRUE(service.Start());
-    EXPECT_EQ(WorkerCallStatus::kInstanceMismatch, service.Run("model/7", "{}").status);
-    auto reservation = workers.ReserveWorker("model/7");
+    EXPECT_EQ(ExecutionCode::kInstanceMismatch, service.Run(Command()).Code());
+    auto reservation = workers.ReserveWorker(Route());
     ASSERT_TRUE(std::holds_alternative<WorkerReservation>(reservation));
     EXPECT_EQ("new-instance", std::get<WorkerReservation>(reservation).Target().workerInstanceId);
 }
@@ -145,28 +159,27 @@ TEST_F(JobServiceTest, NonConnectionFailuresPreserveWorkerSession)
     JobRegistry registry;
     WorkerService workers({}, m_runtimeDb);
     RegisterRoute(workers);
-    WorkerCallStatus injected = WorkerCallStatus::kUnavailable;
-    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const CalculateCommand&) {
-                           return CalculateResult{injected, {}, "注入失败"};
+    ExecutionCode injected = ExecutionCode::kUnavailable;
+    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const ExecutionCommand&) {
+                           return ExecutionOutcome::Failed(injected, "注入失败");
                        }));
     ASSERT_TRUE(service.Start());
-    for (const auto status :
-         {WorkerCallStatus::kUnavailable, WorkerCallStatus::kTimeout, WorkerCallStatus::kRejected}) {
+    for (const auto status : {ExecutionCode::kUnavailable, ExecutionCode::kTimeout, ExecutionCode::kExecutionFailed}) {
         injected = status;
-        EXPECT_EQ(status, service.Run("model/7", "{}").status);
-        EXPECT_TRUE(std::holds_alternative<WorkerReservation>(workers.ReserveWorker("model/7")));
+        EXPECT_EQ(status, service.Run(Command()).Code());
+        EXPECT_TRUE(std::holds_alternative<WorkerReservation>(workers.ReserveWorker(Route())));
     }
-    injected = WorkerCallStatus::kTransportFailure;
-    EXPECT_EQ(injected, service.Run("model/7", "{}").status);
-    EXPECT_TRUE(std::holds_alternative<ReserveFailure>(workers.ReserveWorker("model/7")));
+    injected = ExecutionCode::kTransportFailure;
+    EXPECT_EQ(injected, service.Run(Command()).Code());
+    EXPECT_TRUE(std::holds_alternative<ReserveFailure>(workers.ReserveWorker(Route())));
 }
 
 TEST_F(JobServiceTest, MissingRouteIsAcceptedThenObservedAsFailed)
 {
     JobRegistry registry;
     WorkerService workers({}, m_runtimeDb);
-    JobService service(registry, workers, MakePort([](const WorkerDispatchTarget&, const CalculateCommand&) {
-                           return CalculateResult{};
+    JobService service(registry, workers, MakePort([](const WorkerDispatchTarget&, const ExecutionCommand&) {
+                           return ExecutionOutcome::Failed(ExecutionCode::kInternal, "未执行");
                        }));
     ASSERT_TRUE(service.Start());
 
@@ -190,12 +203,12 @@ TEST_F(JobServiceTest, QueueFullRejectsBeforeAcceptanceAndRemovesPendingRecord)
     bool releaseFirst = false;
     JobServiceOptions options;
     options.executor = {1, 1};
-    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const CalculateCommand&) {
+    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const ExecutionCommand&) {
                            std::unique_lock<std::mutex> lock(mutex);
                            firstEntered = true;
                            condition.notify_all();
                            condition.wait(lock, [&]() { return releaseFirst; });
-                           return CalculateResult{WorkerCallStatus::kOk, "{}", "ok"};
+                           return ExecutionOutcome::Succeeded("{}", "ok");
                        }),
                        options);
     ASSERT_TRUE(service.Start());
@@ -231,12 +244,12 @@ TEST_F(JobServiceTest, StopFailsQueuedJobAndWaitsForRunningJob)
     bool releaseFirst = false;
     JobServiceOptions options;
     options.executor = {1, 2};
-    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const CalculateCommand&) {
+    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const ExecutionCommand&) {
                            std::unique_lock<std::mutex> lock(mutex);
                            firstEntered = true;
                            condition.notify_all();
                            condition.wait(lock, [&]() { return releaseFirst; });
-                           return CalculateResult{WorkerCallStatus::kOk, "{}", "ok"};
+                           return ExecutionOutcome::Succeeded("{}", "ok");
                        }),
                        options);
     ASSERT_TRUE(service.Start());
@@ -274,12 +287,12 @@ TEST_F(JobServiceTest, CalculateExceptionIsContainedForSyncAndAsync)
     WorkerService workers({}, m_runtimeDb);
     RegisterRoute(workers);
     JobService service(registry, workers,
-                       MakePort([](const WorkerDispatchTarget&, const CalculateCommand&) -> CalculateResult {
+                       MakePort([](const WorkerDispatchTarget&, const ExecutionCommand&) -> ExecutionOutcome {
                            throw std::runtime_error("模拟 Calculate 异常");
                        }));
     ASSERT_TRUE(service.Start());
 
-    EXPECT_EQ(WorkerCallStatus::kInternal, service.Calculate("model/7", "{}").status);
+    EXPECT_EQ(ExecutionCode::kInternal, service.Calculate(Command()).Code());
     const RouteJobStartResult started = service.StartJob("model/7", "{}");
     ASSERT_EQ(JobStartCode::kOk, started.code);
     const auto completed = WaitForTerminal(service, started.jobId);
@@ -295,8 +308,8 @@ TEST_F(JobServiceTest, RetriesJobIdCollisionAndLifecycleIsIdempotent)
     WorkerService workers({}, m_runtimeDb);
     RegisterRoute(workers);
     std::atomic<int> ids{0};
-    JobService service(registry, workers, MakePort([](const WorkerDispatchTarget&, const CalculateCommand&) {
-                           return CalculateResult{WorkerCallStatus::kOk, "{}", "ok"};
+    JobService service(registry, workers, MakePort([](const WorkerDispatchTarget&, const ExecutionCommand&) {
+                           return ExecutionOutcome::Succeeded("{}", "ok");
                        }),
                        {},
                        [&]() { return ids.fetch_add(1, std::memory_order_relaxed) == 0 ? "collision" : "accepted"; });
@@ -321,28 +334,28 @@ TEST_F(JobServiceTest, RunHoldsReservationUntilCalculateReturns)
     std::condition_variable condition;
     bool entered = false;
     bool release = false;
-    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const CalculateCommand&) {
+    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const ExecutionCommand&) {
                            std::unique_lock<std::mutex> lock(mutex);
                            entered = true;
                            condition.notify_all();
                            condition.wait(lock, [&]() { return release; });
-                           return CalculateResult{WorkerCallStatus::kOk, "{}", "ok"};
+                           return ExecutionOutcome::Succeeded("{}", "ok");
                        }));
 
-    CalculateResult first;
-    std::thread caller([&]() { first = service.Run("model/7", "{}"); });
+    ExecutionOutcome first = ExecutionOutcome::Failed(ExecutionCode::kInternal, "未执行");
+    std::thread caller([&]() { first = service.Run(Command()); });
     {
         std::unique_lock<std::mutex> lock(mutex);
         ASSERT_TRUE(condition.wait_for(lock, std::chrono::seconds(1), [&]() { return entered; }));
     }
-    EXPECT_EQ(WorkerCallStatus::kUnavailable, service.Run("model/7", "{}").status);
+    EXPECT_EQ(ExecutionCode::kUnavailable, service.Run(Command()).Code());
     {
         std::lock_guard<std::mutex> lock(mutex);
         release = true;
     }
     condition.notify_all();
     caller.join();
-    EXPECT_EQ(WorkerCallStatus::kOk, first.status);
+    EXPECT_EQ(ExecutionCode::kSucceeded, first.Code());
 }
 
 TEST_F(JobServiceTest, InflightCalculationLimitRejectsExcessAndReleasesSlot)
@@ -356,26 +369,26 @@ TEST_F(JobServiceTest, InflightCalculationLimitRejectsExcessAndReleasesSlot)
     bool releaseFirst = false;
     JobServiceOptions options;
     options.maxInflightCalculations = 1;
-    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const CalculateCommand&) {
+    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const ExecutionCommand&) {
                            std::unique_lock<std::mutex> lock(mutex);
                            firstEntered = true;
                            condition.notify_all();
                            condition.wait(lock, [&]() { return releaseFirst; });
-                           return CalculateResult{WorkerCallStatus::kOk, "{}", "ok"};
+                           return ExecutionOutcome::Succeeded("{}", "ok");
                        }),
                        options);
 
     std::thread first([&]() {
-        const auto result = service.Calculate("model/7", "{}");
-        EXPECT_EQ(WorkerCallStatus::kOk, result.status);
+        const auto result = service.Calculate(Command());
+        EXPECT_EQ(ExecutionCode::kSucceeded, result.Code());
     });
     {
         std::unique_lock<std::mutex> lock(mutex);
         ASSERT_TRUE(condition.wait_for(lock, std::chrono::seconds(1), [&]() { return firstEntered; }));
     }
     // 唯一在途槽位被占：超限同步请求立即拒绝，不进入排队
-    const auto rejected = service.Calculate("model/7", "{}");
-    EXPECT_EQ(WorkerCallStatus::kUnavailable, rejected.status);
+    const auto rejected = service.Calculate(Command());
+    EXPECT_EQ(ExecutionCode::kUnavailable, rejected.Code());
 
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -385,8 +398,8 @@ TEST_F(JobServiceTest, InflightCalculationLimitRejectsExcessAndReleasesSlot)
     first.join();
 
     // 槽位随首个请求返回而归还，后续同步请求恢复正常受理
-    const auto recovered = service.Calculate("model/7", "{}");
-    EXPECT_EQ(WorkerCallStatus::kOk, recovered.status);
+    const auto recovered = service.Calculate(Command());
+    EXPECT_EQ(ExecutionCode::kSucceeded, recovered.Code());
 }
 
 TEST_F(JobServiceTest, TimeoutDoesNotEvictWorkerSession)
@@ -395,16 +408,16 @@ TEST_F(JobServiceTest, TimeoutDoesNotEvictWorkerSession)
     WorkerService workers({}, m_runtimeDb);
     RegisterRoute(workers);
     std::atomic<int> calls{0};
-    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const CalculateCommand&) {
+    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const ExecutionCommand&) {
                            calls.fetch_add(1, std::memory_order_relaxed);
-                           return CalculateResult{WorkerCallStatus::kTimeout, "", "模拟超时"};
+                           return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "模拟超时");
                        }));
 
     // 超时是慢而未必死：不得触发会话逐出
-    ASSERT_EQ(WorkerCallStatus::kTimeout, service.Calculate("model/7", "{}").status);
+    ASSERT_EQ(ExecutionCode::kTimeout, service.Calculate(Command()).Code());
 
     // 第二次调度仍命中同一 Worker，而非 kNotFound
-    ASSERT_EQ(WorkerCallStatus::kTimeout, service.Calculate("model/7", "{}").status);
+    ASSERT_EQ(ExecutionCode::kTimeout, service.Calculate(Command()).Code());
     EXPECT_EQ(2, calls.load(std::memory_order_relaxed));
 }
 

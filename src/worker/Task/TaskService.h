@@ -8,6 +8,8 @@
 
 #include <memory>
 
+#include "common/Execution/ExecutionContract.h"
+
 #include "Plugin/PluginService.h"
 #include "TaskTypes.h"
 
@@ -25,7 +27,7 @@ public:
 
     bool Start();
     void Stop();
-    TaskCalculateResult Calculate(const TaskCalculateCommand& command);
+    execution_contract::ExecutionOutcome Calculate(const execution_contract::ExecutionCommand& command);
     TaskServiceState GetState() const;
     std::size_t ActiveTaskCount() const;
     std::size_t MaxTaskCount() const;

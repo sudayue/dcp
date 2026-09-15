@@ -51,9 +51,9 @@ public:
     void Stop();
     RegisterResult ReplaceVerified(const worker::RegisterPluginCommand& command);
     bool Touch(const worker::RuntimeToken& token);
-    PluginCalculationResult Calculate(const worker::PluginTarget& target, std::string_view payloadJson);
-    std::optional<worker::PluginTarget> Select(std::string_view routeKey);
-    std::optional<worker::PluginInstance> SelectInstance(std::string_view routeKey);
+    execution_contract::ExecutionOutcome Calculate(const worker::PluginTarget& target, std::string_view payloadJson);
+    std::optional<worker::PluginTarget> Select(const execution_contract::RouteKey& routeKey);
+    std::optional<worker::PluginInstance> SelectInstance(const execution_contract::RouteKey& routeKey);
     worker::PluginProjection CaptureProjection();
     std::optional<worker::PluginRemoved> Remove(const worker::RuntimeToken& expected,
                                                 worker::PluginRemovalReason reason);

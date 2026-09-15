@@ -17,6 +17,9 @@
 namespace dcp {
 namespace {
 
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionOutcome;
+
 template <typename TCallback, typename... TArgs>
 void InvokeNoThrow(const char* name, TCallback&& callback, TArgs&&... args)
 {
@@ -96,19 +99,21 @@ bool PluginService::Touch(const worker::RuntimeToken& token)
     return m_directory.Touch(token);
 }
 
-PluginCalculationResult PluginService::Calculate(const worker::PluginTarget& target, std::string_view payloadJson)
+ExecutionOutcome PluginService::Calculate(const worker::PluginTarget& target, std::string_view payloadJson)
 {
-    PluginCalculationResult result = m_client.Calculate(target, payloadJson);
-    if (result.status == PluginRpcStatus::kTransportFailure || result.status == PluginRpcStatus::kInstanceMismatch) {
+    ExecutionOutcome result = m_client.Calculate(target, payloadJson);
+    if (result.Code() == ExecutionCode::kTransportFailure || result.Code() == ExecutionCode::kInstanceMismatch) {
         const auto removed = m_directory.Remove({target.rpcEndpoint, target.instanceId},
-                                                result.status == PluginRpcStatus::kInstanceMismatch
+                                                result.Code() == ExecutionCode::kInstanceMismatch
                                                     ? worker::PluginRemovalReason::kCalculateInstanceMismatch
                                                     : worker::PluginRemovalReason::kCalculateTransportFailed);
         if (removed.has_value()) {
             HandleRemoval(*removed);
             NotifyPluginsChanged();
         }
-    } else if (result.status == PluginRpcStatus::kTimeout) {
+        return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, result.Message());
+    }
+    if (result.Code() == ExecutionCode::kTimeout) {
         // 超时不摘除实例（与 Master 侧 M-1 合同对齐）：慢负载不应导致健康实例被逐出，
         // 持续故障最终由心跳过期清扫收敛
         WARNLOG("Plugin Calculate 超时: endpoint=%s instanceId=%s", target.rpcEndpoint.c_str(),
@@ -117,12 +122,12 @@ PluginCalculationResult PluginService::Calculate(const worker::PluginTarget& tar
     return result;
 }
 
-std::optional<worker::PluginTarget> PluginService::Select(std::string_view routeKey)
+std::optional<worker::PluginTarget> PluginService::Select(const execution_contract::RouteKey& routeKey)
 {
     return m_directory.Select(routeKey);
 }
 
-std::optional<worker::PluginInstance> PluginService::SelectInstance(std::string_view routeKey)
+std::optional<worker::PluginInstance> PluginService::SelectInstance(const execution_contract::RouteKey& routeKey)
 {
     return m_directory.SelectInstance(routeKey);
 }

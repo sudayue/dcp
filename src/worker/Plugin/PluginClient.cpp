@@ -21,6 +21,51 @@ namespace {
 
 constexpr char kBrpcProtocol[] = "baidu_std";
 
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionOutcome;
+
+ExecutionOutcome FromResponse(const dcp::plugin::v2::PluginCalculateResponse& response)
+{
+    using ProtoResponse = dcp::plugin::v2::PluginCalculateResponse;
+    if (response.success() && response.error_code() != ProtoResponse::UNSPECIFIED) {
+        return ExecutionOutcome::Failed(ExecutionCode::kInternal, "Plugin Calculate 响应字段冲突");
+    }
+    if (response.error_code() == ProtoResponse::UNSPECIFIED) {
+        return response.success() ? ExecutionOutcome::Succeeded(response.data(), response.message())
+                                  : ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, response.message());
+    }
+
+    ExecutionCode code = ExecutionCode::kInternal;
+    switch (response.error_code()) {
+        case ProtoResponse::INSTANCE_MISMATCH:
+            code = ExecutionCode::kInstanceMismatch;
+            break;
+        case ProtoResponse::INVALID_ARGUMENT:
+            code = ExecutionCode::kInvalidArgument;
+            break;
+        case ProtoResponse::NOT_FOUND:
+            code = ExecutionCode::kNotFound;
+            break;
+        case ProtoResponse::UNAVAILABLE:
+            code = ExecutionCode::kUnavailable;
+            break;
+        case ProtoResponse::EXECUTION_FAILED:
+            code = ExecutionCode::kExecutionFailed;
+            break;
+        case ProtoResponse::TIMEOUT:
+            code = ExecutionCode::kTimeout;
+            break;
+        case ProtoResponse::INTERNAL_ERROR:
+        case ProtoResponse::UNSPECIFIED:
+            code = ExecutionCode::kInternal;
+            break;
+        default:
+            code = ExecutionCode::kInternal;
+            break;
+    }
+    return ExecutionOutcome::Failed(code, response.message());
+}
+
 }  // namespace
 
 struct PluginClient::ChannelEntry
@@ -81,11 +126,11 @@ PluginProbeResult PluginClient::Probe(const std::string& endpoint)
     return result;
 }
 
-PluginCalculationResult PluginClient::Calculate(const worker::PluginTarget& target, std::string_view payloadJson)
+ExecutionOutcome PluginClient::Calculate(const worker::PluginTarget& target, std::string_view payloadJson)
 {
     const auto channel = GetOrCreateChannel(target);
     if (!channel) {
-        return {PluginRpcStatus::kTransportFailure, {}, "无法连接到插件端点: " + target.rpcEndpoint};
+        return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, "无法连接到插件端点: " + target.rpcEndpoint);
     }
     dcp::plugin::v2::PluginCalculateRequest request;
     request.set_data(std::string(payloadJson));
@@ -98,15 +143,15 @@ PluginCalculationResult PluginClient::Calculate(const worker::PluginTarget& targ
     if (controller.Failed()) {
         // 超时与连接级失败分流：超时可能是插件慢负载而非实例死亡，摘除决策交给调用方
         if (controller.ErrorCode() == static_cast<int>(brpc::ERPCTIMEDOUT)) {
-            return {PluginRpcStatus::kTimeout,
-                    {},
-                    "Plugin Calculate 超时（" + std::to_string(m_options.rpcTimeoutMs) +
-                        "ms）: endpoint=" + target.rpcEndpoint};
+            return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "Plugin Calculate 超时（" +
+                                                                         std::to_string(m_options.rpcTimeoutMs) +
+                                                                         "ms）: endpoint=" + target.rpcEndpoint);
         }
         switch (controller.ErrorCode()) {
             case brpc::ELIMIT:
             case brpc::EOVERCROWDED:
-                return {PluginRpcStatus::kUnavailable, {}, "远端暂时不可用：" + controller.ErrorText()};
+                return ExecutionOutcome::Failed(ExecutionCode::kUnavailable,
+                                                "远端暂时不可用：" + controller.ErrorText());
             case ECONNREFUSED:
             case ECONNRESET:
             case ECONNABORTED:
@@ -117,19 +162,17 @@ PluginCalculationResult PluginClient::Calculate(const worker::PluginTarget& targ
             case brpc::ECLOSE:
                 break;
             default:
-                return {PluginRpcStatus::kRejected, {}, "RPC 请求失败：" + controller.ErrorText()};
+                return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed,
+                                                "RPC 请求失败：" + controller.ErrorText());
         }
         RemoveChannel(target, channel);
-        return {PluginRpcStatus::kTransportFailure, {}, controller.ErrorText()};
+        return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, controller.ErrorText());
     }
-    if (response.error_code() == dcp::plugin::v2::PluginCalculateResponse::INSTANCE_MISMATCH) {
+    ExecutionOutcome outcome = FromResponse(response);
+    if (outcome.Code() == ExecutionCode::kInstanceMismatch) {
         RemoveChannel(target, channel);
-        return {PluginRpcStatus::kInstanceMismatch, {}, "Plugin 执行实例失配"};
     }
-    if (!response.success()) {
-        return {PluginRpcStatus::kRejected, {}, response.message()};
-    }
-    return {PluginRpcStatus::kSucceeded, response.data(), {}};
+    return outcome;
 }
 
 bool PluginClient::RemoveChannel(const worker::PluginTarget& target)

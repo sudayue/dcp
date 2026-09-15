@@ -35,6 +35,12 @@ dcp_add_gtest(dcp_common_plugin_identity_test
     LIBS dcp::plugin_identity
 )
 
+dcp_add_gtest(dcp_common_execution_contract_test
+    SOURCES unit/ExecutionContractTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src
+    LIBS dcp::execution_contract
+)
+
 dcp_add_gtest(dcp_common_protocol_v2_contract_test
     SOURCES unit/ProtocolV2ContractTest.cpp
     LIBS
@@ -50,4 +56,5 @@ message(STATUS "  - dcp_common_yaml_reader_test (unit)")
 message(STATUS "  - dcp_common_log_config_test (unit)")
 message(STATUS "  - dcp_common_endpoint_test (unit)")
 message(STATUS "  - dcp_common_plugin_identity_test (unit)")
+message(STATUS "  - dcp_common_execution_contract_test (unit)")
 message(STATUS "  - dcp_common_protocol_v2_contract_test (unit)")

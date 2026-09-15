@@ -21,6 +21,9 @@
 namespace dcp::plugin {
 namespace {
 
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionOutcome;
+
 class FakeExecutor final : public PluginExecutor
 {
 public:
@@ -105,8 +108,8 @@ TEST(PluginRuntimeTest, ExecutesValidJsonObject)
     PluginRuntime runtime(std::move(executor), MakeOptions(1, 1, std::chrono::milliseconds::zero()));
 
     const auto result = runtime.Calculate(R"({"input":1})");
-    EXPECT_EQ(PluginCalculateStatus::kSuccess, result.status);
-    EXPECT_EQ(R"({"echo":{"input":1}})", result.data);
+    EXPECT_EQ(ExecutionCode::kSucceeded, result.Code());
+    EXPECT_EQ(R"({"echo":{"input":1}})", result.ResultJson());
     EXPECT_EQ(1, observer->m_calls.load());
     EXPECT_EQ("plugin-instance", runtime.InstanceId());
     EXPECT_EQ(12, runtime.Identity().key.id);
@@ -115,9 +118,9 @@ TEST(PluginRuntimeTest, ExecutesValidJsonObject)
 TEST(PluginRuntimeTest, RejectsInvalidOrOversizedInput)
 {
     PluginRuntime runtime(std::make_unique<FakeExecutor>(), MakeOptions());
-    EXPECT_EQ(PluginCalculateStatus::kInvalidArgument, runtime.Calculate("[]").status);
-    EXPECT_EQ(PluginCalculateStatus::kInvalidArgument, runtime.Calculate("invalid").status);
-    EXPECT_EQ(PluginCalculateStatus::kInvalidArgument, runtime.Calculate(std::string(65, 'x')).status);
+    EXPECT_EQ(ExecutionCode::kInvalidArgument, runtime.Calculate("[]").Code());
+    EXPECT_EQ(ExecutionCode::kInvalidArgument, runtime.Calculate("invalid").Code());
+    EXPECT_EQ(ExecutionCode::kInvalidArgument, runtime.Calculate(std::string(65, 'x')).Code());
 }
 
 TEST(PluginRuntimeTest, MapsExecutorFailureExceptionAndInvalidResult)
@@ -126,13 +129,13 @@ TEST(PluginRuntimeTest, MapsExecutorFailureExceptionAndInvalidResult)
     auto* observer = executor.get();
     PluginRuntime runtime(std::move(executor), MakeOptions());
     observer->m_fail = true;
-    EXPECT_EQ(PluginCalculateStatus::kFailed, runtime.Calculate("{}").status);
+    EXPECT_EQ(ExecutionCode::kExecutionFailed, runtime.Calculate("{}").Code());
     observer->m_fail = false;
     observer->m_throw = true;
-    EXPECT_EQ(PluginCalculateStatus::kFailed, runtime.Calculate("{}").status);
+    EXPECT_EQ(ExecutionCode::kExecutionFailed, runtime.Calculate("{}").Code());
     observer->m_throw = false;
     observer->m_invalidResult = true;
-    EXPECT_EQ(PluginCalculateStatus::kFailed, runtime.Calculate("{}").status);
+    EXPECT_EQ(ExecutionCode::kExecutionFailed, runtime.Calculate("{}").Code());
 }
 
 TEST(PluginRuntimeTest, CapacityRejectsWhenNoQueueSlotRemains)
@@ -141,14 +144,14 @@ TEST(PluginRuntimeTest, CapacityRejectsWhenNoQueueSlotRemains)
     auto* observer = executor.get();
     observer->Block();
     PluginRuntime runtime(std::move(executor), MakeOptions(1, 0));
-    PluginCalculateResult first;
+    ExecutionOutcome first = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未执行");
     std::thread caller([&]() { first = runtime.Calculate("{}"); });
     ASSERT_TRUE(observer->WaitEntered());
 
-    EXPECT_EQ(PluginCalculateStatus::kUnavailable, runtime.Calculate("{}").status);
+    EXPECT_EQ(ExecutionCode::kUnavailable, runtime.Calculate("{}").Code());
     observer->Release();
     caller.join();
-    EXPECT_EQ(PluginCalculateStatus::kSuccess, first.status);
+    EXPECT_EQ(ExecutionCode::kSucceeded, first.Code());
 }
 
 TEST(PluginRuntimeTest, StopWaitsForActiveExecutionAndRejectsNewWork)
@@ -166,7 +169,7 @@ TEST(PluginRuntimeTest, StopWaitsForActiveExecutionAndRejectsNewWork)
     });
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
     EXPECT_FALSE(stopped.load(std::memory_order_acquire));
-    EXPECT_EQ(PluginCalculateStatus::kUnavailable, runtime.Calculate("{}").status);
+    EXPECT_EQ(ExecutionCode::kUnavailable, runtime.Calculate("{}").Code());
     observer->Release();
     caller.join();
     stopper.join();
@@ -181,22 +184,22 @@ TEST(PluginRuntimeTest, ExecutionTimeoutFaultsPermanentlyWithoutReleasingActualS
     PluginRuntime runtime(std::move(executor), MakeOptions(1, 0, std::chrono::milliseconds(100)));
 
     // 首个请求进入执行器后被阻塞，看门狗 100ms 内快速返回失败并放弃执行线程
-    PluginCalculateResult first;
+    ExecutionOutcome first = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未执行");
     std::thread caller([&]() { first = runtime.Calculate("{}"); });
     ASSERT_TRUE(observer->WaitEntered());
     caller.join();
-    EXPECT_EQ(PluginCalculateStatus::kFailed, first.status);
-    EXPECT_NE(first.message.find("执行超时"), std::string::npos);
+    EXPECT_EQ(ExecutionCode::kTimeout, first.Code());
+    EXPECT_NE(first.Message().find("执行超时"), std::string::npos);
 
     // 旧算法尚未结束时拒绝后续计算，实际槽位不得被复用。
     const auto second = runtime.Calculate("{}");
-    EXPECT_EQ(PluginCalculateStatus::kUnavailable, second.status);
+    EXPECT_EQ(ExecutionCode::kUnavailable, second.Code());
     EXPECT_EQ(1, observer->m_calls.load());
     EXPECT_EQ(PluginRuntimeState::kFaulted, runtime.State());
 
     observer->Release();
     // 算法结束后仍不恢复接纳。
-    EXPECT_EQ(PluginCalculateStatus::kUnavailable, runtime.Calculate("{}").status);
+    EXPECT_EQ(ExecutionCode::kUnavailable, runtime.Calculate("{}").Code());
     runtime.Stop();
 }
 
@@ -208,14 +211,14 @@ TEST(PluginRuntimeTest, FaultWakesAllQueuedRequestsAndKeepsMultiSlotPeakBounded)
     auto options = MakeOptions(2, 16, std::chrono::milliseconds(150));
     const auto shutdown = options.shutdown;
     PluginRuntime runtime(std::move(executor), options);
-    std::vector<std::future<PluginCalculateResult>> callers;
+    std::vector<std::future<ExecutionOutcome>> callers;
     for (int index = 0; index < 12; ++index) {
         callers.push_back(std::async(std::launch::async, [&] { return runtime.Calculate("{}"); }));
     }
     EXPECT_TRUE(observer->WaitEntered());
     for (auto& caller : callers) {
         EXPECT_EQ(std::future_status::ready, caller.wait_for(std::chrono::seconds(1)));
-        EXPECT_NE(PluginCalculateStatus::kSuccess, caller.get().status);
+        EXPECT_NE(ExecutionCode::kSucceeded, caller.get().Code());
     }
     EXPECT_LE(observer->m_calls.load(), 2);
     EXPECT_TRUE(shutdown->Faulted());
@@ -241,7 +244,7 @@ TEST(PluginRuntimeTest, DisabledWatchdogStillReleasesHandlersOnStopAndKeepsExecu
     runtime.RequestStop();
     EXPECT_EQ(deadline, shutdown->Deadline());
     EXPECT_EQ(std::future_status::ready, caller.wait_for(std::chrono::seconds(1)));
-    EXPECT_EQ(PluginCalculateStatus::kUnavailable, caller.get().status);
+    EXPECT_EQ(ExecutionCode::kUnavailable, caller.get().Code());
     EXPECT_FALSE(runtime.WaitStopped());
     EXPECT_EQ(1, observer->m_calls.load());
     observer->Release();
@@ -259,11 +262,11 @@ TEST(PluginRuntimeTest, CompletionAndTimeoutRaceNeverRestartsFaultedRuntime)
         auto* observer = executor.get();
         PluginRuntime runtime(std::move(executor), MakeOptions(1, 0, std::chrono::milliseconds(1)));
         const auto result = runtime.Calculate("{}");
-        if (result.status == PluginCalculateStatus::kSuccess) {
+        if (result.Code() == ExecutionCode::kSucceeded) {
             EXPECT_EQ(1, observer->m_calls.load());
         } else {
             EXPECT_EQ(PluginRuntimeState::kFaulted, runtime.State());
-            EXPECT_EQ(PluginCalculateStatus::kUnavailable, runtime.Calculate("{}").status);
+            EXPECT_EQ(ExecutionCode::kUnavailable, runtime.Calculate("{}").Code());
         }
         runtime.Stop();
         EXPECT_EQ(PluginRuntimeState::kStopped, runtime.State());

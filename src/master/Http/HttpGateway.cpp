@@ -102,25 +102,24 @@ int ErrorCodeToHttpStatus(ErrorCode code)
     }
 }
 
-/** @brief 将内部 Worker 调用状态映射为北向错误码 */
-ErrorCode MapWorkerCallStatusToErrorCode(WorkerCallStatus status)
+/** @brief 将内部执行状态映射为北向错误码 */
+ErrorCode MapExecutionCodeToErrorCode(execution_contract::ExecutionCode code)
 {
-    switch (status) {
-        case WorkerCallStatus::kOk:
+    using execution_contract::ExecutionCode;
+    switch (code) {
+        case ExecutionCode::kSucceeded:
             return ErrorCode::kOk;
-        case WorkerCallStatus::kNotFound:
+        case ExecutionCode::kNotFound:
             return ErrorCode::kNotFound;
-        case WorkerCallStatus::kInvalidArgument:
-        case WorkerCallStatus::kAlreadyExists:
+        case ExecutionCode::kInvalidArgument:
             return ErrorCode::kInvalidArgument;
-        case WorkerCallStatus::kRejected:
-        case WorkerCallStatus::kUnavailable:
-        case WorkerCallStatus::kTransportFailure:
-        case WorkerCallStatus::kTimeout:
-        case WorkerCallStatus::kInstanceMismatch:
-        case WorkerCallStatus::kIndeterminate:
+        case ExecutionCode::kExecutionFailed:
+        case ExecutionCode::kUnavailable:
+        case ExecutionCode::kTransportFailure:
+        case ExecutionCode::kTimeout:
+        case ExecutionCode::kInstanceMismatch:
             return ErrorCode::kUnavailable;
-        case WorkerCallStatus::kInternal:
+        case ExecutionCode::kInternal:
         default:
             return ErrorCode::kInternal;
     }
@@ -464,14 +463,19 @@ GatewayHttpResponse HttpGateway::HandleCalculate(const GatewayHttpRequest& reque
     }
 
     // D7: 同步计算经 JobService 统一路由
-    const CalculateResult result = m_jobService.Calculate(routeKey, payloadJson);
-    const ErrorCode code = MapWorkerCallStatusToErrorCode(result.status);
-    nlohmann::json body;
-    if (!result.message.empty()) {
-        body["message"] = result.message;
+    const auto parsedRouteKey = execution_contract::RouteKey::Parse(routeKey);
+    if (!parsedRouteKey.has_value()) {
+        return MakeErrorResponse(ErrorCode::kInvalidArgument, "route_key 无效");
     }
-    body["status"] = result.status == WorkerCallStatus::kOk ? "SUCCESS" : "FAILED";
-    WriteResultField(body, result.resultJson);
+    const execution_contract::ExecutionOutcome result =
+        m_jobService.Calculate({*parsedRouteKey, std::move(payloadJson)});
+    const ErrorCode code = MapExecutionCodeToErrorCode(result.Code());
+    nlohmann::json body;
+    if (!result.Message().empty()) {
+        body["message"] = result.Message();
+    }
+    body["status"] = result.IsSucceeded() ? "SUCCESS" : "FAILED";
+    WriteResultField(body, result.ResultJson());
     return MakeResponse(code, std::move(body));
 }
 

@@ -17,6 +17,52 @@
 #include "worker_execution_v2.pb.h"
 
 namespace dcp {
+namespace {
+
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionOutcome;
+
+ExecutionOutcome FromResponse(const dcp::worker::v2::WorkerCalculateResponse& response)
+{
+    using ProtoResponse = dcp::worker::v2::WorkerCalculateResponse;
+    if (response.success() && response.error_code() != ProtoResponse::UNSPECIFIED) {
+        return ExecutionOutcome::Failed(ExecutionCode::kInternal, "Worker Calculate 响应字段冲突");
+    }
+    if (response.error_code() == ProtoResponse::UNSPECIFIED) {
+        return response.success() ? ExecutionOutcome::Succeeded(response.data(), response.message())
+                                  : ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, response.message());
+    }
+
+    ExecutionCode code = ExecutionCode::kInternal;
+    switch (response.error_code()) {
+        case ProtoResponse::INSTANCE_MISMATCH:
+            code = ExecutionCode::kInstanceMismatch;
+            break;
+        case ProtoResponse::INVALID_ARGUMENT:
+            code = ExecutionCode::kInvalidArgument;
+            break;
+        case ProtoResponse::NOT_FOUND:
+            code = ExecutionCode::kNotFound;
+            break;
+        case ProtoResponse::UNAVAILABLE:
+            code = ExecutionCode::kUnavailable;
+            break;
+        case ProtoResponse::EXECUTION_FAILED:
+            code = ExecutionCode::kExecutionFailed;
+            break;
+        case ProtoResponse::TIMEOUT:
+            code = ExecutionCode::kTimeout;
+            break;
+        case ProtoResponse::INTERNAL_ERROR:
+        case ProtoResponse::UNSPECIFIED:
+        default:
+            code = ExecutionCode::kInternal;
+            break;
+    }
+    return ExecutionOutcome::Failed(code, response.message());
+}
+
+}  // namespace
 
 WorkerClient::WorkerClient(WorkerClientOptions options) : m_options(options)
 {
@@ -53,17 +99,18 @@ std::shared_ptr<WorkerClient::ChannelEntry> WorkerClient::GetChannel(const Worke
     return m_channels.emplace(key, std::move(entry)).first->second;
 }
 
-CalculateResult WorkerClient::Calculate(const WorkerDispatchTarget& target, const CalculateCommand& command)
+ExecutionOutcome WorkerClient::Calculate(const WorkerDispatchTarget& target,
+                                         const execution_contract::ExecutionCommand& command)
 {
     const auto entry = GetChannel(target);
     if (!entry) {
-        return {WorkerCallStatus::kTransportFailure, {}, "无法连接选定的 Worker"};
+        return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, "无法连接选定的 Worker");
     }
 
     dcp::worker::v2::WorkerExecutionV2Service_Stub stub(&entry->channel);
     dcp::worker::v2::WorkerCalculateRequest request;
     request.set_expected_instance_id(target.workerInstanceId);
-    request.set_route_key(command.routeKey);
+    request.set_route_key(command.target.Value());
     request.set_data(command.payloadJson);
     dcp::worker::v2::WorkerCalculateResponse response;
     brpc::Controller controller;
@@ -76,12 +123,13 @@ CalculateResult WorkerClient::Calculate(const WorkerDispatchTarget& target, cons
         if (controller.ErrorCode() == static_cast<int>(brpc::ERPCTIMEDOUT)) {
             std::string errMsg =
                 "RPC 超时（" + std::to_string(m_options.timeoutMs) + "ms）: endpoint=" + target.endpoint;
-            return {WorkerCallStatus::kTimeout, {}, errMsg};
+            return ExecutionOutcome::Failed(ExecutionCode::kTimeout, std::move(errMsg));
         }
         switch (controller.ErrorCode()) {
             case brpc::ELIMIT:
             case brpc::EOVERCROWDED:
-                return {WorkerCallStatus::kUnavailable, {}, "远端暂时不可用：" + controller.ErrorText()};
+                return ExecutionOutcome::Failed(ExecutionCode::kUnavailable,
+                                                "远端暂时不可用：" + controller.ErrorText());
             case ECONNREFUSED:
             case ECONNRESET:
             case ECONNABORTED:
@@ -92,20 +140,18 @@ CalculateResult WorkerClient::Calculate(const WorkerDispatchTarget& target, cons
             case brpc::ECLOSE:
                 break;
             default:
-                return {WorkerCallStatus::kRejected, {}, "RPC 请求失败：" + controller.ErrorText()};
+                return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed,
+                                                "RPC 请求失败：" + controller.ErrorText());
         }
         RemoveChannel(target, entry);
-        return {WorkerCallStatus::kTransportFailure, {}, "Worker v2 Calculate RPC 失败：" + controller.ErrorText()};
+        return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure,
+                                        "Worker v2 Calculate RPC 失败：" + controller.ErrorText());
     }
-    if (response.error_code() == dcp::worker::v2::WorkerCalculateResponse::INSTANCE_MISMATCH) {
+    ExecutionOutcome outcome = FromResponse(response);
+    if (outcome.Code() == ExecutionCode::kInstanceMismatch) {
         RemoveChannel(target, entry);
-        return {WorkerCallStatus::kInstanceMismatch, {}, "Worker 执行实例失配"};
     }
-    // C09.1-05：Controller OK + success=false = 计算失败；message 仅作诊断
-    if (!response.success()) {
-        return {WorkerCallStatus::kRejected, {}, response.message()};
-    }
-    return {WorkerCallStatus::kOk, response.data(), response.message()};
+    return outcome;
 }
 
 void WorkerClient::RemoveChannel(const WorkerDispatchTarget& target, const std::shared_ptr<ChannelEntry>& entry)

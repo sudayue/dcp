@@ -14,9 +14,11 @@
 
 #include <nlohmann/json.hpp>
 
-#include "Protocol/ProtocolValidation.h"
-
 namespace dcp {
+
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionCommand;
+using execution_contract::ExecutionOutcome;
 
 struct TaskService::Impl
 {
@@ -60,33 +62,21 @@ struct TaskService::Impl
         return std::optional<Permit>(std::in_place, this);
     }
 
-    TaskCalculateResult Calculate(const TaskCalculateCommand& command)
+    ExecutionOutcome Calculate(const ExecutionCommand& command)
     {
         const nlohmann::json payload = nlohmann::json::parse(command.payloadJson, nullptr, false);
-        if (!IsValidRouteKey(command.routeKey) || payload.is_discarded() || !payload.is_object()) {
-            return {{ResultCode::kInvalidArgument, "route_key 或 JSON payload 无效"}, {}};
+        if (payload.is_discarded() || !payload.is_object()) {
+            return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "JSON payload 无效");
         }
         auto permit = TryAcquire();
         if (!permit.has_value()) {
-            return {{ResultCode::kUnavailable, "Worker 并发容量已满"}, {}};
+            return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Worker 并发容量已满");
         }
-        const auto target = plugins.Select(command.routeKey);
+        const auto target = plugins.Select(command.target);
         if (!target.has_value()) {
-            return {{ResultCode::kNotFound, "route_key 没有可用 Plugin"}, {}};
+            return ExecutionOutcome::Failed(ExecutionCode::kNotFound, "route_key 没有可用 Plugin");
         }
-        const PluginCalculationResult result = plugins.Calculate(*target, command.payloadJson);
-        if (result.status == PluginRpcStatus::kSucceeded) {
-            return {{ResultCode::kOk, "计算成功"}, result.resultJson};
-        }
-        if (result.status == PluginRpcStatus::kTransportFailure || result.status == PluginRpcStatus::kUnavailable ||
-            result.status == PluginRpcStatus::kInstanceMismatch) {
-            return {{ResultCode::kUnavailable, result.errorMessage}, {}};
-        }
-        if (result.status == PluginRpcStatus::kTimeout) {
-            // 超时实例未被摘除，对北向同样返回可重试的不可用语义
-            return {{ResultCode::kUnavailable, result.errorMessage}, {}};
-        }
-        return {{ResultCode::kInternalError, result.errorMessage}, {}};
+        return plugins.Calculate(*target, command.payloadJson);
     }
 
     void Stop()
@@ -135,7 +125,7 @@ void TaskService::Stop()
     m_impl->Stop();
 }
 
-TaskCalculateResult TaskService::Calculate(const TaskCalculateCommand& command)
+ExecutionOutcome TaskService::Calculate(const ExecutionCommand& command)
 {
     return m_impl->Calculate(command);
 }

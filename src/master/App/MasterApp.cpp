@@ -46,7 +46,8 @@ void MasterApp::BuildLocked()
 
     auto* workerClient = m_workerClient.get();
     JobExecutionPort executionPort;
-    executionPort.calculate = [workerClient](const WorkerDispatchTarget& target, const CalculateCommand& command) {
+    executionPort.calculate = [workerClient](const WorkerDispatchTarget& target,
+                                             const execution_contract::ExecutionCommand& command) {
         return workerClient->Calculate(target, command);
     };
     m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, std::move(executionPort),

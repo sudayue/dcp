@@ -6,13 +6,13 @@
 #ifndef DCP_MASTER_WORKER_WORKER_CLIENT_H
 #define DCP_MASTER_WORKER_WORKER_CLIENT_H
 
+#include <map>
 #include <memory>
 #include <string>
-#include <map>
 #include <utility>
 
-#include <brpc/channel.h>
 #include <bthread/mutex.h>
+#include <brpc/channel.h>
 
 #include "Job/JobTypes.h"
 
@@ -35,7 +35,8 @@ public:
     WorkerClient& operator=(const WorkerClient&) = delete;
 
     /** @brief 执行一次同步计算；Controller 固定禁用自动重试 */
-    CalculateResult Calculate(const WorkerDispatchTarget& target, const CalculateCommand& command);
+    execution_contract::ExecutionOutcome Calculate(const WorkerDispatchTarget& target,
+                                                   const execution_contract::ExecutionCommand& command);
 
 private:
     friend class WorkerClientTestPeer;

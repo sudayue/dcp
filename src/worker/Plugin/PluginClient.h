@@ -7,15 +7,17 @@
 #define DCP_WORKER_PLUGIN_PLUGIN_CLIENT_H
 
 #include <chrono>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
-#include <map>
 #include <utility>
 
 #include <bthread/mutex.h>
 
+#include "common/Execution/ExecutionContract.h"
 #include "plugins/PluginConstants.h"
+
 #include "PluginTypes.h"
 
 namespace dcp {
@@ -35,24 +37,6 @@ struct PluginProbeResult
     std::string message;
 };
 
-enum class PluginRpcStatus
-{
-    kSucceeded,
-    kTransportFailure,
-    // RPC 超时（brpc ERPCTIMEDOUT）：可能是慢负载而非实例死亡，不应触发摘除
-    kTimeout,
-    kUnavailable,
-    kInstanceMismatch,
-    kRejected,
-};
-
-struct PluginCalculationResult
-{
-    PluginRpcStatus status = PluginRpcStatus::kTransportFailure;
-    std::string resultJson;
-    std::string errorMessage;
-};
-
 /** @brief 管理到 Plugin v2 进程的 Channel、Probe 与单次 Calculate */
 class PluginClient
 {
@@ -64,7 +48,7 @@ public:
     PluginClient& operator=(const PluginClient&) = delete;
 
     PluginProbeResult Probe(const std::string& endpoint);
-    PluginCalculationResult Calculate(const worker::PluginTarget& target, std::string_view payloadJson);
+    execution_contract::ExecutionOutcome Calculate(const worker::PluginTarget& target, std::string_view payloadJson);
     bool RemoveChannel(const worker::PluginTarget& target);
     void ClearChannels();
 

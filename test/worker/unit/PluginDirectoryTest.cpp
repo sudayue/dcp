@@ -3,8 +3,10 @@
  * @brief Plugin v2 runtime 目录测试
  */
 
+#include <atomic>
 #include <chrono>
 #include <string>
+#include <thread>
 
 #include <gtest/gtest.h>
 
@@ -12,6 +14,11 @@
 
 namespace dcp {
 namespace {
+
+execution_contract::RouteKey Route(std::string_view value)
+{
+    return *execution_contract::RouteKey::Parse(value);
+}
 
 worker::RegisterPluginCommand MakeCommand(const std::string& instanceId, const std::string& endpoint,
                                           const std::string& subtype = "acoustic", std::int64_t id = 12)
@@ -28,7 +35,7 @@ TEST(PluginDirectoryTest, VerifiedRuntimeCanBeSelectedAndTouched)
     PluginDirectory directory;
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200")).IsSuccess());
 
-    const auto target = directory.Select("model/acoustic/12");
+    const auto target = directory.Select(Route("model/acoustic/12"));
     ASSERT_TRUE(target.has_value());
     EXPECT_EQ("instance-a", target->instanceId);
     EXPECT_TRUE(directory.Touch({"127.0.0.1:9200", "instance-a"}));
@@ -118,7 +125,80 @@ TEST(PluginDirectoryTest, RoundRobinSelectsLiveInstances)
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200")).IsSuccess());
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-b", "127.0.0.1:9201")).IsSuccess());
 
-    EXPECT_NE(directory.Select("model/acoustic/12")->instanceId, directory.Select("model/acoustic/12")->instanceId);
+    EXPECT_NE(directory.Select(Route("model/acoustic/12"))->instanceId,
+              directory.Select(Route("model/acoustic/12"))->instanceId);
+}
+
+TEST(PluginDirectoryTest, RouteBucketsRemainIsolatedAcrossRemoveAndClear)
+{
+    PluginDirectory directory;
+    ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200")).IsSuccess());
+    ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-b", "127.0.0.1:9201")).IsSuccess());
+    ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-c", "127.0.0.1:9202", "acoustic", 99)).IsSuccess());
+
+    EXPECT_EQ("instance-a", directory.Select(Route("model/acoustic/12"))->instanceId);
+    EXPECT_EQ("instance-b", directory.Select(Route("model/acoustic/12"))->instanceId);
+    EXPECT_EQ("instance-c", directory.Select(Route("model/acoustic/99"))->instanceId);
+
+    ASSERT_TRUE(
+        directory.Remove({"127.0.0.1:9201", "instance-b"}, worker::PluginRemovalReason::kWorkerStopping).has_value());
+    EXPECT_EQ("instance-a", directory.Select(Route("model/acoustic/12"))->instanceId);
+    EXPECT_EQ(2U, directory.Clear(worker::PluginRemovalReason::kWorkerStopping).size());
+    EXPECT_FALSE(directory.Select(Route("model/acoustic/12")).has_value());
+    EXPECT_FALSE(directory.Select(Route("model/acoustic/99")).has_value());
+}
+
+TEST(PluginDirectoryTest, UnsweptExpiredMemberIsIgnoredDuringRoundRobin)
+{
+    auto now = worker::TimePoint{};
+    PluginDirectoryOptions options;
+    options.heartbeatTimeout = std::chrono::milliseconds(10);
+    options.clockNow = [&now]() { return now; };
+    PluginDirectory directory(options);
+    ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200")).IsSuccess());
+    now += std::chrono::milliseconds(5);
+    ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-b", "127.0.0.1:9201")).IsSuccess());
+
+    now += std::chrono::milliseconds(6);
+    EXPECT_EQ("instance-b", directory.Select(Route("model/acoustic/12"))->instanceId);
+    EXPECT_EQ("instance-b", directory.Select(Route("model/acoustic/12"))->instanceId);
+    ASSERT_EQ(1U, directory.Expire().size());
+    EXPECT_EQ("instance-b", directory.Select(Route("model/acoustic/12"))->instanceId);
+}
+
+TEST(PluginDirectoryTest, SelectionAndEndpointReplacementRemainAtomic)
+{
+    PluginDirectory directory;
+    const std::string endpoint = "127.0.0.1:9200";
+    ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-0", endpoint)).IsSuccess());
+    std::atomic<bool> finished{false};
+    std::atomic<bool> observedInvalidTarget{false};
+    std::thread selector([&]() {
+        while (!finished.load(std::memory_order_acquire)) {
+            const auto target = directory.Select(Route("model/acoustic/12"));
+            if (!target.has_value() || target->rpcEndpoint != endpoint || target->instanceId.empty()) {
+                observedInvalidTarget.store(true, std::memory_order_release);
+                return;
+            }
+        }
+    });
+
+    bool replacementsSucceeded = true;
+    for (int instanceNumber = 1; instanceNumber <= 200; ++instanceNumber) {
+        if (!directory.ReplaceVerified(MakeCommand("instance-" + std::to_string(instanceNumber), endpoint))
+                 .IsSuccess()) {
+            replacementsSucceeded = false;
+            break;
+        }
+    }
+    finished.store(true, std::memory_order_release);
+    selector.join();
+
+    EXPECT_TRUE(replacementsSucceeded);
+    EXPECT_FALSE(observedInvalidTarget.load(std::memory_order_acquire));
+    const auto finalTarget = directory.Select(Route("model/acoustic/12"));
+    ASSERT_TRUE(finalTarget.has_value());
+    EXPECT_EQ("instance-200", finalTarget->instanceId);
 }
 
 TEST(PluginDirectoryTest, IdempotentDuplicateKeepsIdentityAndRefreshesHeartbeat)

@@ -13,13 +13,16 @@
 namespace dcp {
 namespace {
 
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionOutcome;
+
 TEST(JobRegistryTest, CreatesTransitionsAndCompletesJob)
 {
     JobRegistry registry;
     ASSERT_TRUE(registry.CreatePendingJob("job-a", "model/7"));
     EXPECT_FALSE(registry.CreatePendingJob("job-a", "model/7"));
     ASSERT_TRUE(registry.MarkRunning("job-a"));
-    ASSERT_TRUE(registry.CompleteJob("job-a", true, R"({"ok":true})", ""));
+    ASSERT_TRUE(registry.CompleteJob("job-a", ExecutionOutcome::Succeeded(R"({"ok":true})")));
 
     const auto record = registry.FindJob("job-a");
     ASSERT_TRUE(record.has_value());
@@ -60,7 +63,7 @@ TEST(JobRegistryTest, OversizedResultBecomesFailure)
     JobRegistry registry(options);
     ASSERT_TRUE(registry.CreatePendingJob("job-a", "model/7"));
     ASSERT_TRUE(registry.MarkRunning("job-a"));
-    ASSERT_TRUE(registry.CompleteJob("job-a", true, "12345", ""));
+    ASSERT_TRUE(registry.CompleteJob("job-a", ExecutionOutcome::Succeeded("12345")));
 
     const auto record = registry.FindJob("job-a");
     ASSERT_TRUE(record.has_value());
@@ -78,10 +81,10 @@ TEST(JobRegistryTest, TotalResultBudgetReclaimsOldestTerminalJob)
     JobRegistry registry(options);
 
     ASSERT_TRUE(registry.CreatePendingJob("old", "model/7"));
-    ASSERT_TRUE(registry.CompleteJob("old", true, "123", ""));
+    ASSERT_TRUE(registry.CompleteJob("old", ExecutionOutcome::Succeeded("123")));
     now += std::chrono::milliseconds(1);
     ASSERT_TRUE(registry.CreatePendingJob("new", "model/7"));
-    ASSERT_TRUE(registry.CompleteJob("new", true, "456", ""));
+    ASSERT_TRUE(registry.CompleteJob("new", ExecutionOutcome::Succeeded("456")));
 
     EXPECT_FALSE(registry.FindJob("old").has_value());
     EXPECT_TRUE(registry.FindJob("new").has_value());
@@ -97,9 +100,9 @@ TEST(JobRegistryTest, CleanupUsesRetentionAndBatchLimit)
     options.clockNow = [&now]() { return now; };
     JobRegistry registry(options);
     ASSERT_TRUE(registry.CreatePendingJob("job-a", "model/7"));
-    ASSERT_TRUE(registry.CompleteJob("job-a", false, "", "失败"));
+    ASSERT_TRUE(registry.CompleteJob("job-a", ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "失败")));
     ASSERT_TRUE(registry.CreatePendingJob("job-b", "model/7"));
-    ASSERT_TRUE(registry.CompleteJob("job-b", false, "", "失败"));
+    ASSERT_TRUE(registry.CompleteJob("job-b", ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "失败")));
 
     now += std::chrono::milliseconds(11);
     EXPECT_EQ(1U, registry.CleanupTerminalJobs());

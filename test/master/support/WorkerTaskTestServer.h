@@ -46,6 +46,7 @@ public:
         response->set_success(calculateV2Success);
         response->set_data(calculateV2Data);
         response->set_message(calculateV2Message);
+        response->set_error_code(calculateV2ErrorCode);
         // 延迟回包制造真实超时；用 bthread 让出执行线程，避免拖垮服务器其余请求
         const int delayMs = calculateDelayMs.load(std::memory_order_acquire);
         if (delayMs > 0) {
@@ -82,6 +83,8 @@ public:
     // 可配置响应
     int errorCode = 0;
     bool calculateV2Success = true;
+    dcp::worker::v2::WorkerCalculateResponse::ErrorCode calculateV2ErrorCode =
+        dcp::worker::v2::WorkerCalculateResponse::UNSPECIFIED;
     std::string calculateV2Data = R"({"value":"calculated-v2"})";
     std::string calculateV2Message = "calculate-v2-result";
     std::atomic<bool> dropCalculateV2Response{false};

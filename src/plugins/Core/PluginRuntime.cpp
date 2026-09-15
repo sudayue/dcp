@@ -21,6 +21,9 @@
 
 namespace dcp::plugin {
 
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionOutcome;
+
 struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
 {
     Impl(std::unique_ptr<PluginExecutor> runtimeExecutor, PluginRuntimeOptions runtimeOptions)
@@ -32,29 +35,29 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
         }
     }
 
-    PluginCalculateResult Execute(std::string_view data)
+    ExecutionOutcome Execute(std::string_view data)
     {
         // 零成本边界检查先行：超限载荷不付出完整 JSON 解析开销
         if (data.empty() || data.size() > options.maxPayloadBytes) {
-            return {PluginCalculateStatus::kInvalidArgument, {}, "输入必须是大小受限的 JSON object"};
+            return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "输入必须是大小受限的 JSON object");
         }
         const nlohmann::json payload = nlohmann::json::parse(data, nullptr, false);
         if (payload.is_discarded() || !payload.is_object()) {
-            return {PluginCalculateStatus::kInvalidArgument, {}, "输入必须是大小受限的 JSON object"};
+            return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "输入必须是大小受限的 JSON object");
         }
 
-        struct ExecutionOutcome
+        struct AsyncExecutionState
         {
-            PluginCalculateResult result;
+            ExecutionOutcome result = ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行尚未完成");
             bool done = false;
         };
-        const auto outcome = std::make_shared<ExecutionOutcome>();
+        const auto outcome = std::make_shared<AsyncExecutionState>();
         const std::string payloadCopy(data);
         {
             std::unique_lock<std::mutex> lock(mutex);
             if (state != PluginRuntimeState::kRunning ||
                 (activeCount >= options.maxRunning && waitingCount >= options.maxQueued)) {
-                return {PluginCalculateStatus::kUnavailable, {}, "Runtime 不可用或执行队列已满"};
+                return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Runtime 不可用或执行队列已满");
             }
             ++waitingCount;
             condition.wait(
@@ -62,7 +65,7 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             --waitingCount;
             condition.notify_all();
             if (state != PluginRuntimeState::kRunning) {
-                return {PluginCalculateStatus::kUnavailable, {}, "Runtime 已故障或正在停止"};
+                return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Runtime 已故障或正在停止");
             }
             ++activeCount;
         }
@@ -73,20 +76,22 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
                 {
                     std::lock_guard<std::mutex> lock(self->mutex);
                     if (self->state != PluginRuntimeState::kRunning) {
-                        outcome->result = {PluginCalculateStatus::kUnavailable, {}, "执行启动前 Runtime 已停止接纳"};
+                        outcome->result =
+                            ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "执行启动前 Runtime 已停止接纳");
                         outcome->done = true;
                         --self->activeCount;
                         self->condition.notify_all();
                         return;
                     }
                 }
-                PluginCalculateResult result;
+                ExecutionOutcome result = ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行尚未完成");
                 try {
                     result = self->MapResult(self->executor->Execute(payloadCopy));
                 } catch (const std::exception& error) {
-                    result = {PluginCalculateStatus::kFailed, {}, "执行器异常: " + std::string(error.what())};
+                    result = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed,
+                                                      "执行器异常: " + std::string(error.what()));
                 } catch (...) {
-                    result = {PluginCalculateStatus::kFailed, {}, "执行器发生未知异常"};
+                    result = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行器发生未知异常");
                 }
                 {
                     std::lock_guard<std::mutex> lock(self->mutex);
@@ -101,7 +106,7 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             std::lock_guard<std::mutex> lock(mutex);
             --activeCount;
             condition.notify_all();
-            return {PluginCalculateStatus::kFailed, {}, "无法启动执行线程: " + std::string(error.what())};
+            return ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法启动执行线程: " + std::string(error.what()));
         }
 
         std::unique_lock<std::mutex> lock(mutex);
@@ -112,24 +117,25 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             state = PluginRuntimeState::kFaulted;
             options.shutdown->Request(options.shutdownTimeout, true);
             condition.notify_all();
-            return {PluginCalculateStatus::kFailed, {}, "执行超时，Runtime 已进入故障状态"};
+            return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "执行超时，Runtime 已进入故障状态");
         }
         if (!outcome->done) {
-            return {PluginCalculateStatus::kUnavailable, {}, "Runtime 已故障或正在停止"};
+            return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Runtime 已故障或正在停止");
         }
         return std::move(outcome->result);
     }
 
-    PluginCalculateResult MapResult(PluginExecuteResult result) const
+    ExecutionOutcome MapResult(PluginExecuteResult result) const
     {
         if (!result.success) {
-            return {PluginCalculateStatus::kFailed, {}, result.errorMessage.empty() ? "执行失败" : result.errorMessage};
+            return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed,
+                                            result.errorMessage.empty() ? "执行失败" : result.errorMessage);
         }
         const nlohmann::json output = nlohmann::json::parse(result.resultJson, nullptr, false);
         if (result.resultJson.size() > options.maxResultBytes || output.is_discarded() || !output.is_object()) {
-            return {PluginCalculateStatus::kFailed, {}, "执行结果必须是大小受限的 JSON object"};
+            return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果必须是大小受限的 JSON object");
         }
-        return {PluginCalculateStatus::kSuccess, std::move(result.resultJson), "ok"};
+        return ExecutionOutcome::Succeeded(std::move(result.resultJson), "ok");
     }
 
     void RequestStop()
@@ -173,7 +179,7 @@ PluginRuntime::~PluginRuntime()
     Stop();
 }
 
-PluginCalculateResult PluginRuntime::Calculate(std::string_view data)
+ExecutionOutcome PluginRuntime::Calculate(std::string_view data)
 {
     const auto impl = m_impl;
     return impl->Execute(data);

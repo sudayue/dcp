@@ -49,6 +49,8 @@ public:
             m_condition.wait(lock, [this]() { return !m_blocked; });
         }
         response->set_success(m_success);
+        response->set_error_code(m_success ? dcp::plugin::v2::PluginCalculateResponse::UNSPECIFIED
+                                           : dcp::plugin::v2::PluginCalculateResponse::EXECUTION_FAILED);
         response->set_data(request->data());
         response->set_message(m_success ? "计算成功" : "插件拒绝");
     }
@@ -131,46 +133,52 @@ protected:
     std::unique_ptr<TaskService> m_taskService;
 };
 
+execution_contract::ExecutionCommand Command(std::string_view routeKey, std::string payloadJson)
+{
+    return {*execution_contract::RouteKey::Parse(routeKey), std::move(payloadJson)};
+}
+
 TEST_F(TaskServiceTest, CalculatesThroughSelectedPlugin)
 {
-    const auto result = m_taskService->Calculate({"model/acoustic/12", R"({"input":1})"});
-    EXPECT_EQ(ResultCode::kOk, result.status.code);
-    EXPECT_EQ(R"({"input":1})", result.resultJson);
+    const auto result = m_taskService->Calculate(Command("model/acoustic/12", R"({"input":1})"));
+    EXPECT_EQ(execution_contract::ExecutionCode::kSucceeded, result.Code());
+    EXPECT_EQ(R"({"input":1})", result.ResultJson());
 }
 
 TEST_F(TaskServiceTest, RejectsInvalidInputAndMissingRoute)
 {
-    EXPECT_EQ(ResultCode::kInvalidArgument, m_taskService->Calculate({"bad route", "{}"}).status.code);
-    EXPECT_EQ(ResultCode::kInvalidArgument, m_taskService->Calculate({"model/acoustic/12", "[]"}).status.code);
-    EXPECT_EQ(ResultCode::kNotFound, m_taskService->Calculate({"model/acoustic/99", "{}"}).status.code);
+    EXPECT_EQ(execution_contract::ExecutionCode::kInvalidArgument,
+              m_taskService->Calculate(Command("model/acoustic/12", "[]")).Code());
+    EXPECT_EQ(execution_contract::ExecutionCode::kNotFound,
+              m_taskService->Calculate(Command("model/acoustic/99", "{}")).Code());
 }
 
 TEST_F(TaskServiceTest, MapsPluginBusinessRejection)
 {
     m_runtime.m_success = false;
-    const auto result = m_taskService->Calculate({"model/acoustic/12", "{}"});
-    EXPECT_EQ(ResultCode::kInternalError, result.status.code);
+    const auto result = m_taskService->Calculate(Command("model/acoustic/12", "{}"));
+    EXPECT_EQ(execution_contract::ExecutionCode::kExecutionFailed, result.Code());
 }
 
 TEST_F(TaskServiceTest, CapacityGateRejectsConcurrentCalculate)
 {
     m_runtime.Block();
-    TaskCalculateResult first;
-    std::thread caller([&]() { first = m_taskService->Calculate({"model/acoustic/12", "{}"}); });
+    auto first = execution_contract::ExecutionOutcome::Failed(execution_contract::ExecutionCode::kInternal, "未执行");
+    std::thread caller([&]() { first = m_taskService->Calculate(Command("model/acoustic/12", "{}")); });
     ASSERT_TRUE(m_runtime.WaitEntered());
 
-    const auto second = m_taskService->Calculate({"model/acoustic/12", "{}"});
-    EXPECT_EQ(ResultCode::kUnavailable, second.status.code);
-    EXPECT_EQ("Worker 并发容量已满", second.status.message);
+    const auto second = m_taskService->Calculate(Command("model/acoustic/12", "{}"));
+    EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable, second.Code());
+    EXPECT_EQ("Worker 并发容量已满", second.Message());
     m_runtime.Release();
     caller.join();
-    EXPECT_EQ(ResultCode::kOk, first.status.code);
+    EXPECT_EQ(execution_contract::ExecutionCode::kSucceeded, first.Code());
 }
 
 TEST_F(TaskServiceTest, StopWaitsForActiveCalculateAndRejectsLaterCalls)
 {
     m_runtime.Block();
-    std::thread caller([this]() { m_taskService->Calculate({"model/acoustic/12", "{}"}); });
+    std::thread caller([this]() { m_taskService->Calculate(Command("model/acoustic/12", "{}")); });
     ASSERT_TRUE(m_runtime.WaitEntered());
     std::atomic<bool> stopped{false};
     std::thread stopper([&]() {
@@ -182,7 +190,8 @@ TEST_F(TaskServiceTest, StopWaitsForActiveCalculateAndRejectsLaterCalls)
     m_runtime.Release();
     caller.join();
     stopper.join();
-    EXPECT_EQ(ResultCode::kUnavailable, m_taskService->Calculate({"model/acoustic/12", "{}"}).status.code);
+    EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable,
+              m_taskService->Calculate(Command("model/acoustic/12", "{}")).Code());
 }
 
 }  // namespace

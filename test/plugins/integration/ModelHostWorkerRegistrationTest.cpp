@@ -386,8 +386,8 @@ protected:
         if (!host && exitCode) {
             EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(4800));
         }
-        EXPECT_NE(PluginRpcStatus::kSucceeded, running.get().status);
-        EXPECT_NE(PluginRpcStatus::kSucceeded, queued.get().status);
+        EXPECT_NE(execution_contract::ExecutionCode::kSucceeded, running.get().Code());
+        EXPECT_NE(execution_contract::ExecutionCode::kSucceeded, queued.get().Code());
         ASSERT_TRUE(exitCode.has_value());
         ASSERT_TRUE(process.Start(arguments));
         ASSERT_TRUE(WaitUntil(
@@ -440,7 +440,8 @@ TEST_F(ModelHostWorkerRegistrationTest, StartKnownModelRegistersThroughWorker)
             return projection.plugins.size() == 1U && projection.plugins.front().identity.name == "known_model";
         },
         std::chrono::seconds(5)));
-    const std::optional<worker::PluginTarget> target = runtimeDirectory.Select("model/7");
+    const std::optional<worker::PluginTarget> target =
+        runtimeDirectory.Select(*execution_contract::RouteKey::Parse("model/7"));
     ASSERT_TRUE(target.has_value());
     EXPECT_EQ(target->rpcEndpoint, modelHostEndpoint);
 

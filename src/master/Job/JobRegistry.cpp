@@ -60,8 +60,7 @@ bool JobRegistry::MarkRunning(const std::string& jobId)
     return true;
 }
 
-bool JobRegistry::CompleteJob(const std::string& jobId, bool succeeded, const std::string& resultJson,
-                              const std::string& message)
+bool JobRegistry::CompleteJob(const std::string& jobId, const execution_contract::ExecutionOutcome& outcome)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto job = m_jobs.find(jobId);
@@ -69,11 +68,11 @@ bool JobRegistry::CompleteJob(const std::string& jobId, bool succeeded, const st
         return false;
     }
     JobRecord& record = job->second;
-    if (!succeeded) {
-        FailRecord(&record, message.empty() ? "异步计算失败" : message);
+    if (!outcome.IsSucceeded()) {
+        FailRecord(&record, outcome.Message().empty() ? "异步计算失败" : outcome.Message());
         return true;
     }
-    if (!StoreResultLocked(&record, resultJson)) {
+    if (!StoreResultLocked(&record, outcome.ResultJson())) {
         FailRecord(&record, kResultStorageLimitMessage);
         return true;
     }

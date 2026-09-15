@@ -96,6 +96,7 @@ WorkerRegisterResult WorkerService::RegisterWorkerV2(const std::string& endpoint
 
         if (workerIterator != m_workers.end()) {
             replacedSession = WorkerSession{endpoint, workerIterator->second.instanceId};
+            RemoveWorkerRoutesLocked(workerIterator->second);
         }
 
         WorkerState state;
@@ -163,12 +164,14 @@ WorkerPluginReportResult WorkerService::ApplyPluginReport(const WorkerPluginRepo
         }
 
         WorkerState& state = worker->second;
+        RemoveWorkerRoutesLocked(state);
         state.reportedPlugins.clear();
         state.reportedPlugins.reserve(namesByKey.size());
         for (const auto& [key, name] : namesByKey) {
             state.reportedPlugins.push_back({key, name});
         }
         state.hasPluginReport = true;
+        AddWorkerRoutesLocked(state);
         projectionSequence = ++m_projectionSequence;
         projectedSession = report.session;
         projectedPlugins = state.reportedPlugins;
@@ -179,7 +182,7 @@ WorkerPluginReportResult WorkerService::ApplyPluginReport(const WorkerPluginRepo
     return {true, "Plugin 集合已应用"};
 }
 
-ReserveResult WorkerService::ReserveWorker(std::string_view routeKey)
+ReserveResult WorkerService::ReserveWorker(const execution_contract::RouteKey& routeKey)
 {
     struct Candidate
     {
@@ -189,54 +192,49 @@ ReserveResult WorkerService::ReserveWorker(std::string_view routeKey)
 
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = m_options.clockNow();
-    std::vector<Candidate> candidates;
-    bool routeExists = false;
-    for (const auto& [endpoint, state] : m_workers) {
-        (void)endpoint;
-        if (!state.hasPluginReport || state.slot == nullptr || IsExpired(state, now)) {
+    const auto bucketIterator = m_workersByRoute.find(routeKey);
+    if (bucketIterator == m_workersByRoute.end()) {
+        return ReserveResult{ReserveFailure::kNotFound};
+    }
+
+    WorkerRouteBucket& bucket = bucketIterator->second;
+    std::vector<Candidate> minimumLoadCandidates;
+    minimumLoadCandidates.reserve(bucket.workers.size());
+    bool hasOnlineWorker = false;
+    for (const auto& slot : bucket.workers) {
+        const auto state = m_workers.find(slot->endpoint);
+        if (state == m_workers.end() || state->second.slot != slot || IsExpired(state->second, now)) {
             continue;
         }
-
-        const bool declaresRoute =
-            std::any_of(state.reportedPlugins.begin(), state.reportedPlugins.end(),
-                        [routeKey](const PluginInfo& plugin) { return MakeRouteKey(plugin.key) == routeKey; });
-        if (!declaresRoute) {
+        hasOnlineWorker = true;
+        const std::uint32_t active = slot->active.load(std::memory_order_acquire);
+        if (active >= slot->capacity) {
             continue;
         }
-        routeExists = true;
-        const std::uint32_t active = state.slot->active.load(std::memory_order_acquire);
-        if (active < state.slot->capacity) {
-            candidates.push_back({state.slot, active});
+        if (minimumLoadCandidates.empty()) {
+            minimumLoadCandidates.push_back({slot, active});
+            continue;
+        }
+        const Candidate& minimum = minimumLoadCandidates.front();
+        const std::uint64_t candidateLoad = static_cast<std::uint64_t>(active) * minimum.slot->capacity;
+        const std::uint64_t minimumLoad = static_cast<std::uint64_t>(minimum.active) * slot->capacity;
+        if (candidateLoad < minimumLoad) {
+            minimumLoadCandidates.clear();
+            minimumLoadCandidates.push_back({slot, active});
+        } else if (candidateLoad == minimumLoad) {
+            minimumLoadCandidates.push_back({slot, active});
         }
     }
-    if (candidates.empty()) {
-        if (!routeExists) {
-            // route 已无任何 Worker 声明：轮询游标一并回收，避免条目只增不减
-            m_roundRobinCursorByRoute.erase(std::string(routeKey));
+    if (minimumLoadCandidates.empty()) {
+        if (!hasOnlineWorker) {
+            bucket.roundRobinCursor = 0;
         }
-        return routeExists ? ReserveResult{ReserveFailure::kUnavailable} : ReserveResult{ReserveFailure::kNotFound};
-    }
-
-    std::sort(candidates.begin(), candidates.end(), [](const Candidate& left, const Candidate& right) {
-        const std::uint64_t leftLoad = static_cast<std::uint64_t>(left.active) * right.slot->capacity;
-        const std::uint64_t rightLoad = static_cast<std::uint64_t>(right.active) * left.slot->capacity;
-        return leftLoad == rightLoad ? left.slot->endpoint < right.slot->endpoint : leftLoad < rightLoad;
-    });
-    const Candidate& minimumLoad = candidates.front();
-    std::size_t equalLoadCount = 1;
-    while (equalLoadCount < candidates.size()) {
-        const Candidate& candidate = candidates[equalLoadCount];
-        const std::uint64_t candidateLoad = static_cast<std::uint64_t>(candidate.active) * minimumLoad.slot->capacity;
-        const std::uint64_t firstLoad = static_cast<std::uint64_t>(minimumLoad.active) * candidate.slot->capacity;
-        if (candidateLoad != firstLoad) {
-            break;
-        }
-        ++equalLoadCount;
+        return hasOnlineWorker ? ReserveResult{ReserveFailure::kUnavailable} : ReserveResult{ReserveFailure::kNotFound};
     }
 
-    std::size_t& cursor = m_roundRobinCursorByRoute[std::string(routeKey)];
-    std::shared_ptr<WorkerSlot> selectedSlot = candidates[cursor % equalLoadCount].slot;
-    ++cursor;
+    const std::size_t selectedIndex = bucket.roundRobinCursor % minimumLoadCandidates.size();
+    ++bucket.roundRobinCursor;
+    std::shared_ptr<WorkerSlot> selectedSlot = minimumLoadCandidates[selectedIndex].slot;
     selectedSlot->active.fetch_add(1, std::memory_order_acq_rel);
 
     return ReserveResult{WorkerReservation(std::move(selectedSlot))};
@@ -251,6 +249,7 @@ bool WorkerService::InvalidateSession(const WorkerDispatchTarget& target)
         if (workerIterator != m_workers.end() && !target.workerInstanceId.empty() &&
             workerIterator->second.instanceId == target.workerInstanceId) {
             removedWorker = RemovedWorker{{target.endpoint, target.workerInstanceId}, ++m_projectionSequence};
+            RemoveWorkerRoutesLocked(workerIterator->second);
             m_workers.erase(workerIterator);
         }
     }
@@ -411,9 +410,46 @@ std::vector<WorkerService::RemovedWorker> WorkerService::RemoveExpiredWorkersLoc
         }
         expiredWorkers.push_back(
             RemovedWorker{{workerIterator->first, workerIterator->second.instanceId}, ++m_projectionSequence});
+        RemoveWorkerRoutesLocked(workerIterator->second);
         workerIterator = m_workers.erase(workerIterator);
     }
     return expiredWorkers;
+}
+
+void WorkerService::AddWorkerRoutesLocked(const WorkerState& state)
+{
+    if (!state.hasPluginReport || state.slot == nullptr) {
+        return;
+    }
+    for (const auto& plugin : state.reportedPlugins) {
+        const auto routeKey = execution_contract::RouteKey::FromPluginKey(plugin.key);
+        auto& workers = m_workersByRoute[routeKey].workers;
+        const auto insertionPoint =
+            std::lower_bound(workers.begin(), workers.end(), state.slot,
+                             [](const std::shared_ptr<WorkerSlot>& left, const std::shared_ptr<WorkerSlot>& right) {
+                                 return left->endpoint < right->endpoint;
+                             });
+        workers.insert(insertionPoint, state.slot);
+    }
+}
+
+void WorkerService::RemoveWorkerRoutesLocked(const WorkerState& state)
+{
+    if (!state.hasPluginReport || state.slot == nullptr) {
+        return;
+    }
+    for (const auto& plugin : state.reportedPlugins) {
+        const auto routeKey = execution_contract::RouteKey::FromPluginKey(plugin.key);
+        const auto bucket = m_workersByRoute.find(routeKey);
+        if (bucket == m_workersByRoute.end()) {
+            continue;
+        }
+        auto& workers = bucket->second.workers;
+        workers.erase(std::remove(workers.begin(), workers.end(), state.slot), workers.end());
+        if (workers.empty()) {
+            m_workersByRoute.erase(bucket);
+        }
+    }
 }
 
 void* WorkerService::ExpiryRoutine(void* argument)

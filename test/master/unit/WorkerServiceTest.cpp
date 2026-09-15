@@ -3,10 +3,13 @@
  * @brief Master v2 Worker 状态权威测试
  */
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include <unistd.h>
 
@@ -18,6 +21,11 @@
 
 namespace dcp {
 namespace {
+
+execution_contract::RouteKey Route(std::string_view value)
+{
+    return *execution_contract::RouteKey::Parse(value);
+}
 
 WorkerPluginReport MakeReport(const std::string& endpoint, const std::string& instanceId, std::int64_t pluginId = 7,
                               const std::string& name = "测试模型")
@@ -59,7 +67,7 @@ TEST_F(WorkerServiceTest, ProjectionWriteFailureDoesNotChangeBusinessRouting)
     EXPECT_TRUE(service.RegisterWorkerV2("worker-a", "instance-a", 2).accepted);
     EXPECT_FALSE(m_runtimeDb->IsAvailable());
     EXPECT_TRUE(service.ApplyPluginReport(MakeReport("worker-a", "instance-a")).accepted);
-    EXPECT_TRUE(std::holds_alternative<WorkerReservation>(service.ReserveWorker("model/7")));
+    EXPECT_TRUE(std::holds_alternative<WorkerReservation>(service.ReserveWorker(Route("model/7"))));
 }
 
 TEST_F(WorkerServiceTest, V2RegistrationReplacesEndpointOwner)
@@ -81,14 +89,14 @@ TEST_F(WorkerServiceTest, PluginReportDrivesReservationAndCapacity)
     ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
     ASSERT_TRUE(service.ApplyPluginReport(MakeReport("worker-a", "instance-a")).accepted);
 
-    auto first = service.ReserveWorker("model/7");
+    auto first = service.ReserveWorker(Route("model/7"));
     ASSERT_TRUE(std::holds_alternative<WorkerReservation>(first));
     EXPECT_EQ("worker-a", std::get<WorkerReservation>(first).Target().endpoint);
-    const auto full = service.ReserveWorker("model/7");
+    const auto full = service.ReserveWorker(Route("model/7"));
     ASSERT_TRUE(std::holds_alternative<ReserveFailure>(full));
     EXPECT_EQ(ReserveFailure::kUnavailable, std::get<ReserveFailure>(full));
     first = ReserveFailure::kUnavailable;
-    EXPECT_TRUE(std::holds_alternative<WorkerReservation>(service.ReserveWorker("model/7")));
+    EXPECT_TRUE(std::holds_alternative<WorkerReservation>(service.ReserveWorker(Route("model/7"))));
 }
 
 TEST_F(WorkerServiceTest, ConcurrentReservationsNeverExceedCapacity)
@@ -97,19 +105,32 @@ TEST_F(WorkerServiceTest, ConcurrentReservationsNeverExceedCapacity)
     ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-a", 4).accepted);
     ASSERT_TRUE(service.ApplyPluginReport(MakeReport("worker-a", "instance-a")).accepted);
 
-    std::vector<WorkerReservation> held;
-    held.reserve(4);
-    for (int i = 0; i < 4; ++i) {
-        auto result = service.ReserveWorker("model/7");
-        ASSERT_TRUE(std::holds_alternative<WorkerReservation>(result));
-        held.push_back(std::move(std::get<WorkerReservation>(result)));
+    std::atomic<bool> start{false};
+    std::atomic<int> attempted{0};
+    std::atomic<int> reserved{0};
+    std::vector<std::thread> callers;
+    for (int i = 0; i < 16; ++i) {
+        callers.emplace_back([&]() {
+            while (!start.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            auto result = service.ReserveWorker(Route("model/7"));
+            attempted.fetch_add(1, std::memory_order_release);
+            if (std::holds_alternative<WorkerReservation>(result)) {
+                reserved.fetch_add(1, std::memory_order_relaxed);
+                while (attempted.load(std::memory_order_acquire) != 16) {
+                    std::this_thread::yield();
+                }
+            }
+        });
     }
-    const auto overflow = service.ReserveWorker("model/7");
-    ASSERT_TRUE(std::holds_alternative<ReserveFailure>(overflow));
-    EXPECT_EQ(ReserveFailure::kUnavailable, std::get<ReserveFailure>(overflow));
+    start.store(true, std::memory_order_release);
+    for (auto& caller : callers) {
+        caller.join();
+    }
 
-    held.clear();
-    ASSERT_TRUE(std::holds_alternative<WorkerReservation>(service.ReserveWorker("model/7")));
+    EXPECT_EQ(4, reserved.load(std::memory_order_relaxed));
+    ASSERT_TRUE(std::holds_alternative<WorkerReservation>(service.ReserveWorker(Route("model/7"))));
 }
 
 TEST_F(WorkerServiceTest, OldReservationReleasesOnlyItsOwnSlot)
@@ -117,7 +138,7 @@ TEST_F(WorkerServiceTest, OldReservationReleasesOnlyItsOwnSlot)
     WorkerService service({}, *m_runtimeDb);
     ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-old", 1).accepted);
     ASSERT_TRUE(service.ApplyPluginReport(MakeReport("worker-a", "instance-old")).accepted);
-    auto oldReservation = service.ReserveWorker("model/7");
+    auto oldReservation = service.ReserveWorker(Route("model/7"));
     ASSERT_TRUE(std::holds_alternative<WorkerReservation>(oldReservation));
 
     // 同一 endpoint 由新实例替换后，旧实例 slot 不再参与调度。
@@ -126,14 +147,14 @@ TEST_F(WorkerServiceTest, OldReservationReleasesOnlyItsOwnSlot)
     ASSERT_TRUE(service.RegisterWorkerV2("worker-b", "instance-b", 1).accepted);
     ASSERT_TRUE(service.ApplyPluginReport(MakeReport("worker-b", "instance-b")).accepted);
 
-    auto first = service.ReserveWorker("model/7");
-    auto second = service.ReserveWorker("model/7");
+    auto first = service.ReserveWorker(Route("model/7"));
+    auto second = service.ReserveWorker(Route("model/7"));
     ASSERT_TRUE(std::holds_alternative<WorkerReservation>(first));
     ASSERT_TRUE(std::holds_alternative<WorkerReservation>(second));
 
     // 释放旧 reservation 不得误减新实例 slot：两个新 slot 均满载，再次预留应失败。
     oldReservation = ReserveFailure::kUnavailable;
-    const auto overflow = service.ReserveWorker("model/7");
+    const auto overflow = service.ReserveWorker(Route("model/7"));
     ASSERT_TRUE(std::holds_alternative<ReserveFailure>(overflow));
     EXPECT_EQ(ReserveFailure::kUnavailable, std::get<ReserveFailure>(overflow));
 }
@@ -144,9 +165,77 @@ TEST_F(WorkerServiceTest, ReservationDistinguishesMissingRoute)
     ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
     ASSERT_TRUE(service.ApplyPluginReport(MakeReport("worker-a", "instance-a")).accepted);
 
-    const auto missing = service.ReserveWorker("model/99");
+    const auto missing = service.ReserveWorker(Route("model/99"));
     ASSERT_TRUE(std::holds_alternative<ReserveFailure>(missing));
     EXPECT_EQ(ReserveFailure::kNotFound, std::get<ReserveFailure>(missing));
+}
+
+TEST_F(WorkerServiceTest, PluginReportReplacementAndClearUpdateRouteIndex)
+{
+    WorkerService service({}, *m_runtimeDb);
+    ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
+    ASSERT_TRUE(service.ApplyPluginReport(MakeReport("worker-a", "instance-a", 7)).accepted);
+    ASSERT_TRUE(std::holds_alternative<WorkerReservation>(service.ReserveWorker(Route("model/7"))));
+
+    ASSERT_TRUE(service.ApplyPluginReport(MakeReport("worker-a", "instance-a", 8)).accepted);
+    EXPECT_EQ(ReserveFailure::kNotFound, std::get<ReserveFailure>(service.ReserveWorker(Route("model/7"))));
+    ASSERT_TRUE(std::holds_alternative<WorkerReservation>(service.ReserveWorker(Route("model/8"))));
+
+    WorkerPluginReport emptyReport;
+    emptyReport.session = {"worker-a", "instance-a"};
+    ASSERT_TRUE(service.ApplyPluginReport(emptyReport).accepted);
+    EXPECT_EQ(ReserveFailure::kNotFound, std::get<ReserveFailure>(service.ReserveWorker(Route("model/8"))));
+}
+
+TEST_F(WorkerServiceTest, EqualLoadUsesEndpointRoundRobinAndCapacityUsesNormalizedLoad)
+{
+    WorkerService equalService({}, *m_runtimeDb);
+    for (const auto& endpoint : {"worker-a", "worker-b"}) {
+        ASSERT_TRUE(equalService.RegisterWorkerV2(endpoint, endpoint, 2).accepted);
+        ASSERT_TRUE(equalService.ApplyPluginReport(MakeReport(endpoint, endpoint)).accepted);
+    }
+    std::string firstEndpoint;
+    {
+        auto first = equalService.ReserveWorker(Route("model/7"));
+        ASSERT_TRUE(std::holds_alternative<WorkerReservation>(first));
+        firstEndpoint = std::get<WorkerReservation>(first).Target().endpoint;
+    }
+    auto second = equalService.ReserveWorker(Route("model/7"));
+    ASSERT_TRUE(std::holds_alternative<WorkerReservation>(second));
+    EXPECT_EQ("worker-a", firstEndpoint);
+    EXPECT_EQ("worker-b", std::get<WorkerReservation>(second).Target().endpoint);
+
+    WorkerService normalizedService({}, *m_runtimeDb);
+    ASSERT_TRUE(normalizedService.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
+    ASSERT_TRUE(normalizedService.ApplyPluginReport(MakeReport("worker-a", "instance-a")).accepted);
+    ASSERT_TRUE(normalizedService.RegisterWorkerV2("worker-b", "instance-b", 2).accepted);
+    ASSERT_TRUE(normalizedService.ApplyPluginReport(MakeReport("worker-b", "instance-b")).accepted);
+    auto first = normalizedService.ReserveWorker(Route("model/7"));
+    auto secondNormalized = normalizedService.ReserveWorker(Route("model/7"));
+    auto third = normalizedService.ReserveWorker(Route("model/7"));
+    ASSERT_TRUE(std::holds_alternative<WorkerReservation>(first));
+    ASSERT_TRUE(std::holds_alternative<WorkerReservation>(secondNormalized));
+    ASSERT_TRUE(std::holds_alternative<WorkerReservation>(third));
+    EXPECT_EQ("worker-a", std::get<WorkerReservation>(first).Target().endpoint);
+    EXPECT_EQ("worker-b", std::get<WorkerReservation>(secondNormalized).Target().endpoint);
+    EXPECT_EQ("worker-b", std::get<WorkerReservation>(third).Target().endpoint);
+}
+
+TEST_F(WorkerServiceTest, UnsweptExpiredWorkerIsIgnoredByRouteIndex)
+{
+    auto now = std::chrono::steady_clock::now();
+    WorkerServiceOptions options;
+    options.heartbeatTimeout = std::chrono::milliseconds(10);
+    options.clockNow = [&now]() { return now; };
+    WorkerService service(options, *m_runtimeDb);
+    ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
+    ASSERT_TRUE(service.ApplyPluginReport(MakeReport("worker-a", "instance-a")).accepted);
+
+    now += std::chrono::milliseconds(11);
+    const auto result = service.ReserveWorker(Route("model/7"));
+    ASSERT_TRUE(std::holds_alternative<ReserveFailure>(result));
+    EXPECT_EQ(ReserveFailure::kNotFound, std::get<ReserveFailure>(result));
+    EXPECT_EQ(1U, service.ExpireSessions());
 }
 
 TEST_F(WorkerServiceTest, StalePluginReportCannotOverwriteNewInstance)

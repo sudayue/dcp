@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -17,6 +18,8 @@
 #include <vector>
 
 #include <bthread/mutex.h>
+
+#include "common/Execution/ExecutionContract.h"
 
 #include "Plugin/PluginTypes.h"
 
@@ -71,8 +74,8 @@ public:
     std::optional<worker::PluginRemoved> Remove(const worker::RuntimeToken& expected,
                                                 worker::PluginRemovalReason reason);
 
-    std::optional<worker::PluginTarget> Select(std::string_view routeKey);
-    std::optional<worker::PluginInstance> SelectInstance(std::string_view routeKey);
+    std::optional<worker::PluginTarget> Select(const execution_contract::RouteKey& routeKey);
+    std::optional<worker::PluginInstance> SelectInstance(const execution_contract::RouteKey& routeKey);
     std::optional<worker::PluginInstance> Find(std::string_view instanceId) const;
 
     std::vector<worker::PluginRemoved> Expire();
@@ -85,7 +88,15 @@ public:
     static std::string BuildRouteKey(const worker::PluginInfo& identity);
 
 private:
+    struct PluginRouteBucket
+    {
+        std::vector<std::string> instanceIds;
+        std::size_t roundRobinCursor = 0;
+    };
+
     worker::TimePoint Now() const;
+    void AddRouteMemberLocked(const execution_contract::RouteKey& routeKey, const std::string& instanceId);
+    void RemoveRouteMemberLocked(const worker::PluginInstance& instance);
     void RemoveInstanceLocked(const std::string& instanceId);
     bool MatchesToken(const worker::PluginInstance& instance, const worker::RuntimeToken& token) const;
     bool HasIdentityConflict(const worker::PluginInfo& identity) const;
@@ -94,7 +105,7 @@ private:
     PluginDirectoryOptions m_options;
     mutable bthread::Mutex m_mutex;
     std::unordered_map<std::string, worker::PluginInstance> m_instances;
-    std::unordered_map<std::string, std::size_t> m_routeCursor;
+    std::map<execution_contract::RouteKey, PluginRouteBucket> m_pluginsByRoute;
 };
 
 }  // namespace dcp

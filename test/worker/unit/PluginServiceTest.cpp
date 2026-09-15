@@ -24,6 +24,13 @@
 namespace dcp {
 namespace {
 
+using execution_contract::ExecutionCode;
+
+execution_contract::RouteKey Route(std::string_view value)
+{
+    return *execution_contract::RouteKey::Parse(value);
+}
+
 worker::RegisterPluginCommand MakeCommand(const std::string& instanceId, const std::string& endpoint)
 {
     worker::RegisterPluginCommand command;
@@ -98,7 +105,7 @@ TEST(PluginServiceTest, VerifiedRuntimeIsSelectableAndReported)
     PluginService service({}, directory, client);
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9001")).IsSuccess());
 
-    const auto target = service.Select("host/1001");
+    const auto target = service.Select(Route("host/1001"));
     ASSERT_TRUE(target.has_value());
     EXPECT_EQ("instance-a", target->instanceId);
     EXPECT_EQ(1U, service.CaptureProjection().plugins.size());
@@ -136,7 +143,7 @@ TEST(PluginServiceTest, StaleTouchAndRemovalCannotAffectReplacement)
     EXPECT_FALSE(
         service.Remove({"127.0.0.1:9001", "instance-old"}, worker::PluginRemovalReason::kCalculateTransportFailed)
             .has_value());
-    EXPECT_TRUE(service.Select("host/1001").has_value());
+    EXPECT_TRUE(service.Select(Route("host/1001")).has_value());
 }
 
 TEST(PluginServiceTest, CalculateTimeoutKeepsInstanceSelectable)
@@ -151,9 +158,9 @@ TEST(PluginServiceTest, CalculateTimeoutKeepsInstanceSelectable)
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-a", runtime.Endpoint())).IsSuccess());
 
     const auto result = service.Calculate({"instance-a", runtime.Endpoint()}, "{}");
-    EXPECT_EQ(PluginRpcStatus::kTimeout, result.status);
+    EXPECT_EQ(ExecutionCode::kTimeout, result.Code());
     // 超时不应摘除实例：慢负载场景下实例保持可选，故障收敛交给心跳过期
-    EXPECT_TRUE(service.Select("host/1001").has_value());
+    EXPECT_TRUE(service.Select(Route("host/1001")).has_value());
     EXPECT_EQ(1U, service.PluginCount());
     runtime.Stop();
 }
@@ -170,15 +177,16 @@ TEST(PluginServiceTest, RpcErrorClassificationPreservesHealthyDirectoryAndTaskSt
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-a", runtime.Endpoint())).IsSuccess());
     for (const int errorCode : {brpc::ELIMIT, brpc::EOVERCROWDED, brpc::EINTERNAL, brpc::EREQUEST}) {
         runtime.errorCode = errorCode;
-        const auto result = tasks.Calculate({"host/1001", "{}"});
-        const auto expected = errorCode == brpc::ELIMIT || errorCode == brpc::EOVERCROWDED ? ResultCode::kUnavailable
-                                                                                           : ResultCode::kInternalError;
-        EXPECT_EQ(expected, result.status.code);
-        EXPECT_TRUE(service.Select("host/1001").has_value());
+        const auto result = tasks.Calculate({Route("host/1001"), "{}"});
+        const auto expected = errorCode == brpc::ELIMIT || errorCode == brpc::EOVERCROWDED
+                                  ? ExecutionCode::kUnavailable
+                                  : ExecutionCode::kExecutionFailed;
+        EXPECT_EQ(expected, result.Code());
+        EXPECT_TRUE(service.Select(Route("host/1001")).has_value());
     }
     runtime.errorCode = brpc::EEOF;
-    EXPECT_EQ(ResultCode::kUnavailable, tasks.Calculate({"host/1001", "{}"}).status.code);
-    EXPECT_FALSE(service.Select("host/1001").has_value());
+    EXPECT_EQ(ExecutionCode::kUnavailable, tasks.Calculate({Route("host/1001"), "{}"}).Code());
+    EXPECT_FALSE(service.Select(Route("host/1001")).has_value());
     tasks.Stop();
     runtime.Stop();
 }

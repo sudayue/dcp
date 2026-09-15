@@ -59,10 +59,10 @@ public:
     RouteJobStartResult StartJob(const std::string& routeKey, const std::string& payloadJson);
 
     /** @brief 同步计算入口，委托唯一执行实现 Run */
-    CalculateResult Calculate(const std::string& routeKey, const std::string& payloadJson);
+    execution_contract::ExecutionOutcome Calculate(const execution_contract::ExecutionCommand& command);
 
     /** @brief 唯一计算实现：校验→原子预留 Worker→单次执行→条件失效收敛 */
-    CalculateResult Run(const std::string& routeKey, const std::string& payloadJson);
+    execution_contract::ExecutionOutcome Run(const execution_contract::ExecutionCommand& command);
 
     /** @brief 查询 Master 本地 Job 投影 */
     std::optional<MasterJobRecord> GetJob(const std::string& jobId);
@@ -88,7 +88,8 @@ private:
     /** @brief 执行已受理异步 Job，并将 Run 结果写入终态 */
     void ExecuteAsync(const std::string& jobId, const std::string& routeKey, const std::string& payloadJson);
     /** @brief 调用 Calculate port 并隔离所有异常 */
-    CalculateResult CallCalculateNoThrow(const WorkerDispatchTarget& target, const CalculateCommand& command) const;
+    execution_contract::ExecutionOutcome CallCalculateNoThrow(
+        const WorkerDispatchTarget& target, const execution_contract::ExecutionCommand& command) const;
     /** @brief 清理达到保留期限或预算的终态 Job */
     void SweepJobs();
     static void* SweepRoutine(void* argument);
