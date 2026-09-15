@@ -3,6 +3,7 @@
 #define DCP_WORKER_MASTER_MASTER_SESSION_OPTIONS_H
 #include <chrono>
 #include <string>
+
 namespace dcp {
 struct MasterSessionOptions
 {

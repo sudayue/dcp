@@ -10,21 +10,20 @@
 #include <chrono>
 #include <map>
 #include <utility>
-
-#include <brpc/controller.h>
-
-#include "Identity/Uuid.h"
-#include "Log/Log.h"
-#include "Plugin/PluginService.h"
-
 #include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
+
+#include <brpc/controller.h>
 #include <brpc/channel.h>
 #include <bthread/bthread.h>
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
+
+#include "Identity/Uuid.h"
+#include "Log/Log.h"
+#include "Plugin/PluginService.h"
 #include "master_control_v2.pb.h"
 #include "MasterSessionOptions.h"
 
@@ -404,14 +403,17 @@ bool MasterSession::Start(PluginService& plugins)
 {
     return m_impl->Start(plugins);
 }
+
 void MasterSession::Stop()
 {
     m_impl->Stop();
 }
+
 const std::string& MasterSession::InstanceId() const noexcept
 {
     return m_impl->InstanceId();
 }
+
 void MasterSession::NotifyPluginsChanged()
 {
     m_impl->NotifyPluginsChanged();

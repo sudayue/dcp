@@ -1,0 +1,237 @@
+{
+  "production_direct": {
+    "dcp_master": [
+      "brpc::brpc",
+      "dcp_config",
+      "dcp_log",
+      "dcp_master_app",
+      "dcp_warnings"
+    ],
+    "dcp_master_app": [
+      "brpc::brpc",
+      "dcp_config",
+      "dcp_log",
+      "dcp_master_core",
+      "dcp_master_rpc",
+      "dcp_master_runtime",
+      "dcp_net",
+      "dcp_warnings"
+    ],
+    "dcp_master_core": [
+      "dcp_plugin_identity",
+      "dcp_warnings"
+    ],
+    "dcp_master_rpc": [
+      "brpc::brpc",
+      "dcp_log",
+      "dcp_master_core",
+      "dcp_master_runtime",
+      "dcp_net",
+      "dcp_protocol_master_v2",
+      "dcp_protocol_worker_v2",
+      "dcp_warnings",
+      "httplib::httplib",
+      "nlohmann_json::nlohmann_json"
+    ],
+    "dcp_master_runtime": [
+      "SQLite::SQLite3",
+      "brpc::brpc",
+      "dcp_identity",
+      "dcp_log",
+      "dcp_master_core",
+      "dcp_warnings",
+      "nlohmann_json::nlohmann_json"
+    ],
+    "dcp_model_host": [
+      "OpenSSL::Crypto",
+      "brpc::brpc",
+      "dcp_identity",
+      "dcp_log",
+      "dcp_plugin_app",
+      "dcp_warnings",
+      "dl",
+      "gflags::gflags",
+      "nlohmann_json::nlohmann_json"
+    ],
+    "dcp_plugin_app": [
+      "brpc::brpc",
+      "dcp_config",
+      "dcp_identity",
+      "dcp_log",
+      "dcp_net",
+      "dcp_plugin_identity_resolver",
+      "dcp_plugin_rpc",
+      "dcp_plugin_runtime",
+      "dcp_warnings",
+      "nlohmann_json::nlohmann_json"
+    ],
+    "dcp_plugin_core": [
+      "dcp_plugin_identity",
+      "dcp_warnings",
+      "nlohmann_json::nlohmann_json"
+    ],
+    "dcp_plugin_host": [
+      "OpenSSL::Crypto",
+      "brpc::brpc",
+      "dcp_config",
+      "dcp_identity",
+      "dcp_log",
+      "dcp_plugin_app",
+      "dcp_warnings",
+      "dl",
+      "yaml-cpp::yaml-cpp"
+    ],
+    "dcp_plugin_rpc": [
+      "brpc::brpc",
+      "dcp_log",
+      "dcp_plugin_runtime",
+      "dcp_protocol_plugin_v2",
+      "dcp_protocol_worker_v2",
+      "dcp_warnings"
+    ],
+    "dcp_plugin_runtime": [
+      "dcp_log",
+      "dcp_plugin_core",
+      "dcp_warnings"
+    ],
+    "dcp_standalone_core": [
+      "brpc::brpc",
+      "dcp_config",
+      "dcp_log",
+      "dcp_master_app",
+      "dcp_net",
+      "dcp_warnings",
+      "dcp_worker_app"
+    ],
+    "dcp_worker": [
+      "brpc::brpc",
+      "dcp_config",
+      "dcp_log",
+      "dcp_warnings",
+      "dcp_worker_app"
+    ],
+    "dcp_worker_app": [
+      "brpc::brpc",
+      "dcp_config",
+      "dcp_identity",
+      "dcp_log",
+      "dcp_net",
+      "dcp_warnings",
+      "dcp_worker_core",
+      "dcp_worker_rpc",
+      "dcp_worker_runtime"
+    ],
+    "dcp_worker_core": [
+      "dcp_plugin_identity",
+      "dcp_warnings"
+    ],
+    "dcp_worker_rpc": [
+      "brpc::brpc",
+      "dcp_identity",
+      "dcp_log",
+      "dcp_net",
+      "dcp_protocol_master_v2",
+      "dcp_protocol_plugin_v2",
+      "dcp_protocol_worker_v2",
+      "dcp_warnings",
+      "dcp_worker_core",
+      "dcp_worker_runtime"
+    ],
+    "dcp_worker_runtime": [
+      "brpc::brpc",
+      "dcp_log",
+      "dcp_warnings",
+      "dcp_worker_core",
+      "nlohmann_json::nlohmann_json"
+    ]
+  },
+  "core_transitive": {
+    "dcp_master_core": [
+      "dcp::execution_contract",
+      "dcp::plugin_identity",
+      "dcp::protocol_validation",
+      "dcp::warnings",
+      "dcp_plugin_identity",
+      "dcp_protocol_validation",
+      "dcp_warnings"
+    ],
+    "dcp_plugin_core": [
+      "dcp::execution_contract",
+      "dcp::plugin_identity",
+      "dcp::protocol_validation",
+      "dcp::warnings",
+      "dcp_plugin_identity",
+      "dcp_protocol_validation",
+      "dcp_warnings",
+      "nlohmann_json::nlohmann_json",
+      "nlohmann_json_DEPS_TARGET"
+    ],
+    "dcp_worker_core": [
+      "dcp::execution_contract",
+      "dcp::plugin_identity",
+      "dcp::protocol_validation",
+      "dcp::warnings",
+      "dcp_plugin_identity",
+      "dcp_protocol_validation",
+      "dcp_warnings"
+    ]
+  },
+  "core_tests_transitive": {
+    "dcp_master_core_test": [
+      "CONAN_LIB::gtest_GTest_gtest_gtest_DEBUG",
+      "CONAN_LIB::gtest_GTest_gtest_main_gtest_main_DEBUG",
+      "GTest::gtest",
+      "GTest::gtest_main",
+      "dcp::execution_contract",
+      "dcp::plugin_identity",
+      "dcp::protocol_validation",
+      "dcp::warnings",
+      "dcp_master_core",
+      "dcp_plugin_identity",
+      "dcp_protocol_validation",
+      "dcp_warnings",
+      "gtest_GTest_gtest_DEPS_TARGET",
+      "gtest_GTest_gtest_main_DEPS_TARGET",
+      "m",
+      "pthread"
+    ],
+    "dcp_plugin_core_test": [
+      "CONAN_LIB::gtest_GTest_gtest_gtest_DEBUG",
+      "CONAN_LIB::gtest_GTest_gtest_main_gtest_main_DEBUG",
+      "GTest::gtest",
+      "GTest::gtest_main",
+      "dcp::execution_contract",
+      "dcp::plugin_identity",
+      "dcp::protocol_validation",
+      "dcp::warnings",
+      "dcp_plugin_core",
+      "dcp_plugin_identity",
+      "dcp_protocol_validation",
+      "dcp_warnings",
+      "gtest_GTest_gtest_DEPS_TARGET",
+      "gtest_GTest_gtest_main_DEPS_TARGET",
+      "m",
+      "nlohmann_json::nlohmann_json",
+      "nlohmann_json_DEPS_TARGET",
+      "pthread"
+    ],
+    "dcp_worker_core_test": [
+      "CONAN_LIB::gtest_GTest_gtest_gtest_DEBUG",
+      "CONAN_LIB::gtest_GTest_gtest_main_gtest_main_DEBUG",
+      "GTest::gtest",
+      "GTest::gtest_main",
+      "dcp::execution_contract",
+      "dcp::plugin_identity",
+      "dcp::protocol_validation",
+      "dcp::warnings",
+      "dcp_plugin_identity",
+      "dcp_protocol_validation",
+      "dcp_warnings",
+      "dcp_worker_core",
+      "gtest_GTest_gtest_DEPS_TARGET",
+      "gtest_GTest_gtest_main_DEPS_TARGET",
+      "m",
+      "pthread"
+    ]
+  }
+}

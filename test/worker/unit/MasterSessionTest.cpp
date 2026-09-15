@@ -14,14 +14,13 @@
 #include <brpc/closure_guard.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>
+#include <brpc/channel.h>
 
 #include "Master/MasterSession.h"
 #include "Plugin/PluginClient.h"
 #include "Plugin/PluginDirectory.h"
 #include "Plugin/PluginService.h"
-
 #include "master_control_v2.pb.h"
-#include <brpc/channel.h>
 
 namespace dcp {
 namespace {

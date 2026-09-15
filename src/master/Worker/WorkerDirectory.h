@@ -5,23 +5,18 @@
 #include <map>
 #include <memory>
 #include <unordered_map>
+
 #include "common/Execution/ExecutionContract.h"
 #include "WorkerTypes.h"
+
 namespace dcp {
 using WorkerServiceTimePoint = std::chrono::steady_clock::time_point;
-/** @brief 不透明容量令牌；计数只能经目录操作修改 */
-class WorkerSlot
-{
-    friend class WorkerDirectory;
-    std::string endpoint;
-    std::string instanceId;
-    std::uint32_t capacity = 0;
-    std::uint32_t active = 0;
-};
+class WorkerSlot;
 struct WorkerLease
 {
-    WorkerDispatchTarget target;
     std::shared_ptr<WorkerSlot> slot;
+    /** @brief 按需复制固定实例目标；目标字段在槽位创建后不再改变 */
+    WorkerDispatchTarget Target() const;
 };
 struct WorkerProjection
 {

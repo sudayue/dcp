@@ -17,14 +17,6 @@
 #include <algorithm>
 #include <exception>
 #include <utility>
-
-#include <brpc/server.h>
-#include <bthread/bthread.h>
-
-#include "Identity/Uuid.h"
-#include "Log/Log.h"
-#include "Net/Endpoint.h"
-
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -32,8 +24,15 @@
 #include <memory>
 #include <string>
 #include <vector>
+
+#include <brpc/server.h>
+#include <bthread/bthread.h>
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
+
+#include "Identity/Uuid.h"
+#include "Log/Log.h"
+#include "Net/Endpoint.h"
 #include "Plugin/PluginDirectory.h"
 #include "Plugin/PluginClient.h"
 #include "Plugin/PluginService.h"
@@ -446,14 +445,17 @@ bool WorkerApp::Start()
 {
     return m_impl->Start();
 }
+
 void WorkerApp::Stop()
 {
     m_impl->Stop();
 }
+
 void WorkerApp::RunUntilAskedToQuit()
 {
     m_impl->RunUntilAskedToQuit();
 }
+
 WorkerApp::State WorkerApp::GetState() const
 {
     return m_impl->GetState();

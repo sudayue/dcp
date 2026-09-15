@@ -2,6 +2,7 @@
 #ifndef DCP_WORKER_TASK_TASK_ADMISSION_H
 #define DCP_WORKER_TASK_TASK_ADMISSION_H
 #include "TaskTypes.h"
+
 namespace dcp {
 class TaskAdmission
 {

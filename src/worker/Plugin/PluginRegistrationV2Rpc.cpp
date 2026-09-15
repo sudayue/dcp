@@ -11,10 +11,17 @@
 #include <bthread/mutex.h>
 
 #include "Identity/Uuid.h"
-
 #include "Net/Endpoint.h"
 
 namespace dcp {
+/** @brief endpoint 白名单以不可变快照发布，锁仅保护快照指针 */
+struct PluginRegistrationV2Rpc::EndpointPolicy
+{
+    std::shared_ptr<const std::vector<std::string>> allowedHosts;
+    bthread::Mutex mutex;
+};
+PluginRegistrationV2Rpc::~PluginRegistrationV2Rpc() = default;
+
 namespace {
 
 std::optional<PluginType> ParsePluginType(dcp::common::v2::Plugin::Type type)
@@ -33,15 +40,17 @@ std::optional<PluginType> ParsePluginType(dcp::common::v2::Plugin::Type type)
 }  // namespace
 
 PluginRegistrationV2Rpc::PluginRegistrationV2Rpc(PluginService& pluginService, ProbeFunction probe)
-    : m_pluginService(pluginService), m_registration(pluginService, std::move(probe))
+    : m_pluginService(pluginService),
+      m_registration(pluginService, std::move(probe)),
+      m_endpointPolicy(std::make_unique<EndpointPolicy>())
 {
 }
 
 void PluginRegistrationV2Rpc::SetAllowedEndpointHosts(std::vector<std::string> allowedHosts)
 {
     auto snapshot = std::make_shared<const std::vector<std::string>>(std::move(allowedHosts));
-    std::lock_guard<bthread::Mutex> lock(m_hostsMutex);
-    m_allowedEndpointHosts = std::move(snapshot);
+    std::lock_guard<bthread::Mutex> lock(m_endpointPolicy->mutex);
+    m_endpointPolicy->allowedHosts = std::move(snapshot);
 }
 
 std::shared_ptr<const std::vector<std::string>> PluginRegistrationV2Rpc::AllowedEndpointHostsSnapshot() const
@@ -49,8 +58,8 @@ std::shared_ptr<const std::vector<std::string>> PluginRegistrationV2Rpc::Allowed
     // 未配置白名单时返回静态空表：IsPluginEndpointAllowed 对空表放行，与原默认语义一致
     static const std::shared_ptr<const std::vector<std::string>> kEmptySnapshot =
         std::make_shared<const std::vector<std::string>>();
-    std::lock_guard<bthread::Mutex> lock(m_hostsMutex);
-    return m_allowedEndpointHosts != nullptr ? m_allowedEndpointHosts : kEmptySnapshot;
+    std::lock_guard<bthread::Mutex> lock(m_endpointPolicy->mutex);
+    return m_endpointPolicy->allowedHosts != nullptr ? m_endpointPolicy->allowedHosts : kEmptySnapshot;
 }
 
 void PluginRegistrationV2Rpc::RegisterPlugin(google::protobuf::RpcController* controller,

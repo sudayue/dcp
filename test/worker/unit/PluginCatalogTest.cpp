@@ -7,6 +7,22 @@
 
 namespace dcp {
 namespace {
+TEST(PluginCatalogTest, DifferentKeyCannotClaimLiveEndpoint)
+{
+    const auto now = worker::TimePoint{};
+    PluginCatalog catalog({std::chrono::milliseconds(10)});
+    worker::RegisterPluginCommand original{{{PluginType::kModel, "", 7}, "模型"}, "one", "localhost:9000"};
+    ASSERT_TRUE(catalog.ReplaceVerified(original, now).IsSuccess());
+    auto conflicting = original;
+    conflicting.instanceId = "two";
+    conflicting.identity.key.id = 8;
+    EXPECT_EQ(RegisterStatus::kConflict, catalog.ReplaceVerified(conflicting, now).status);
+    EXPECT_TRUE(catalog.ReplaceVerified(conflicting, now + std::chrono::milliseconds(10)).IsSuccess());
+    EXPECT_EQ(1U, catalog.Count(now + std::chrono::milliseconds(10)));
+    EXPECT_EQ(1U, catalog.Expire(now + std::chrono::milliseconds(10)).size());
+    EXPECT_TRUE(catalog.Find("two", now + std::chrono::milliseconds(10)));
+}
+
 TEST(PluginCatalogTest, IdentityReplacementAndExpiry)
 {
     const auto now = worker::TimePoint{};

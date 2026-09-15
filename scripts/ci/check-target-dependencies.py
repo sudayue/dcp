@@ -2,6 +2,9 @@
 """从配置后的 CMake 依赖图检查生产目标的直接及传递禁链。"""
 
 import argparse
+import json
+import os
+import shlex
 from collections import deque
 from pathlib import Path
 import re
@@ -10,10 +13,12 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-MASTER = {"dcp_master", "dcp_master_core"}
-WORKER = {"dcp_worker", "dcp_worker_core"}
-PLUGIN = {"dcp_plugin_runtime", "dcp_model_host", "dcp_plugin_host"}
-REQUIRED = MASTER | WORKER | PLUGIN | {"dcp_standalone", "dcp_standalone_core"}
+MASTER = {"dcp_master", *(f"dcp_master_{layer}" for layer in ("core", "runtime", "rpc", "app"))}
+WORKER = {"dcp_worker", *(f"dcp_worker_{layer}" for layer in ("core", "runtime", "rpc", "app"))}
+PLUGIN = {"dcp_model_host", "dcp_plugin_host", *(f"dcp_plugin_{layer}" for layer in ("core", "runtime", "rpc", "app"))}
+CORES = {"dcp_master_core", "dcp_worker_core", "dcp_plugin_core"}
+CORE_TESTS = {target + "_test" for target in CORES}
+REQUIRED = MASTER | WORKER | PLUGIN | CORE_TESTS | {"dcp_standalone", "dcp_standalone_core"}
 NODE = re.compile(r'"([^"\n]+)"\s*\[\s*label\s*=\s*"((?:\\.|[^"\\])*)"')
 EDGE = re.compile(r'"([^"\n]+)"\s*->\s*"([^"\n]+)"')
 
@@ -23,11 +28,14 @@ def parse_graph(content):
     if not content.lstrip().startswith("digraph "):
         raise ValueError("不是有效的 CMake 有向依赖图")
     labels = {}
+    aliases = {}
     for node_id, label in NODE.findall(content):
         name = label.split(r"\n", 1)[0]
         if node_id in labels:
             raise ValueError(f"依赖图重复节点：{node_id}")
         labels[node_id] = name
+        suffix = label.split(r"\n", 1)[1] if r"\n" in label else ""
+        aliases[name] = set(re.findall(r"[\w:+.-]+", suffix.replace(r"\n", " ")))
     if not labels:
         raise ValueError("依赖图未包含目标")
     graph = {name: set() for name in labels.values()}
@@ -35,6 +43,10 @@ def parse_graph(content):
         if source not in labels or target not in labels:
             raise ValueError(f"依赖边引用未知节点：{source} -> {target}")
         graph[labels[source]].add(labels[target])
+    for name, names in aliases.items():
+        for alias in names - {name}:
+            graph.setdefault(alias, set()).add(name)
+            graph[name].add(alias)
     return graph
 
 
@@ -47,7 +59,24 @@ def is_sqlite(target):
     )
 
 
+def is_rpc(target):
+    """识别别名、Conan 目标、协议目标及直接库路径。"""
+    lowered = target.lower()
+    return (
+        re.search(r"(^|[^a-z0-9])(brpc|bthread|butil|protobuf|protoc)([^a-z0-9]|$)", lowered) is not None
+        or re.fullmatch(r"-l(?:brpc|bthread|butil|protobuf|protobuf-lite)", lowered) is not None
+        or re.search(r"(^|/)lib(brpc|bthread|butil|protobuf|protobuf-lite)\.(a|so|dylib)(\.|$)", lowered) is not None
+        or lowered.startswith("dcp_protocol_") and lowered.endswith("_v2")
+    )
+
+
 def forbidden(source, target):
+    if source in CORES | CORE_TESTS:
+        if is_rpc(target) or target.endswith(("_runtime", "_rpc", "_app")):
+            return True
+        if source in CORES and target.endswith("_test"):
+            return True
+
     if source in MASTER:
         return target in WORKER
     if source in WORKER:
@@ -60,7 +89,7 @@ def forbidden(source, target):
 def check_graph(graph):
     """按生产目标身份检查；Standalone 和跨模块测试组合本身不受禁链约束。"""
     errors = [f"缺少必需生产目标：{name}" for name in sorted(REQUIRED - graph.keys())]
-    for source in sorted((MASTER | WORKER | PLUGIN) & graph.keys()):
+    for source in sorted((MASTER | WORKER | PLUGIN | CORE_TESTS) & graph.keys()):
         pending = deque([(source, [source])])
         visited = {source}
         while pending:
@@ -95,19 +124,108 @@ def load_configured_graph(build_dir):
         return parse_graph(graph_path.read_text(encoding="utf-8"))
 
 
+
+def source_errors(path, source):
+    """检查手写核心显式使用，不检查标准库或第三方内部实现。"""
+    without_comments = re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.S)
+    includes = re.findall(r'^\s*#\s*include\s*[<"]([^>"\n]+)', without_comments, re.M)
+    errors = []
+    for include in includes:
+        if (is_rpc(include) or include.endswith(".pb.h") or include.startswith("google/protobuf/")
+                or include in {"mutex", "shared_mutex", "condition_variable", "thread", "atomic", "pthread.h"}):
+            errors.append(f"核心禁止包含：{path}: {include}")
+    code = re.sub(r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'", '""', without_comments)
+    pattern = (r"\b(?:brpc|bthread|butil)\s*::|\bgoogle\s*::\s*protobuf\s*::|"
+               r"\bstd\s*::\s*(?:mutex|recursive_mutex|timed_mutex|shared_mutex|condition_variable(?:_any)?|"
+               r"thread|jthread|atomic(?:_flag)?|async|packaged_task|lock_guard|unique_lock|scoped_lock)\b|"
+               r"\b(?:pthread_|bthread_)[a-zA-Z_]+\b")
+    if re.search(pattern, code):
+        errors.append(f"核心禁止自行同步、调度或引用 RPC 类型：{path}")
+    return errors
+
+
+def run_tool(command, directory):
+    result = subprocess.run(command, cwd=directory, capture_output=True, text=True, timeout=120)
+    if result.returncode:
+        raise ValueError("验证命令失败：" + " ".join(map(str, command)) + "\n" + result.stdout + result.stderr)
+    return result.stdout
+
+
+def check_build(build_dir):
+    """验证实际编译头依赖、独立测试链接命令和动态加载库；任何缺失均失败。"""
+    build_dir = build_dir.resolve()
+    entries = json.loads((build_dir / "compile_commands.json").read_text(encoding="utf-8"))
+    errors = []
+    scanned = set()
+    owners = {}
+    production = MASTER | WORKER | PLUGIN | {"dcp_standalone", "dcp_standalone_core"}
+    for entry in entries:
+        match = re.search(r"CMakeFiles/([^/]+)\.dir/", entry.get("output", entry.get("command", "")))
+        if match and match[1] in production:
+            owners.setdefault(entry["file"], set()).add(match[1])
+    for source, targets in owners.items():
+        if len(targets) > 1:
+            errors.append(f"生产实现重复归属：{source} -> {', '.join(sorted(targets))}")
+    for target in sorted(CORES | CORE_TESTS):
+        commands = [entry for entry in entries if f"CMakeFiles/{target}.dir/" in entry.get("output", entry.get("command", ""))]
+        if not commands:
+            errors.append(f"缺少核心实际编译记录：{target}")
+            continue
+        for entry in commands:
+            arguments = shlex.split(entry["command"])
+            if any(is_rpc(argument) for argument in arguments):
+                errors.append(f"核心编译命令含 RPC/Proto 依赖：{target}")
+            output = Path(entry.get("output") or arguments[arguments.index("-o") + 1])
+            if not output.is_absolute():
+                output = Path(entry["directory"]) / output
+            if not output.is_file():
+                errors.append(f"缺少已编译对象：{output}")
+                continue
+            dependencies = run_tool(["ninja", "-t", "deps", str(output.relative_to(build_dir))], build_dir)
+            if "(VALID)" not in dependencies or "#deps 0," in dependencies:
+                errors.append(f"缺少有效的实际编译依赖：{output}")
+                continue
+            headers = [Path(line.strip()) for line in dependencies.splitlines() if line.startswith("    ")]
+            if Path(entry["file"]) not in headers:
+                errors.append(f"实际编译依赖未包含源文件：{entry['file']}")
+            for header in headers:
+                if is_rpc(str(header)) or header.name.endswith(".pb.h"):
+                    errors.append(f"核心编译依赖含 RPC/Proto：{target} -> {header}")
+                if target in CORES and header.is_relative_to(ROOT / "src") and header not in scanned:
+                    scanned.add(header)
+                    errors.extend(source_errors(header, header.read_text(encoding="utf-8")))
+        if target not in CORE_TESTS:
+            continue
+        binaries = [path for path in build_dir.rglob(target) if path.is_file() and os.access(path, os.X_OK)]
+        if len(binaries) != 1:
+            errors.append(f"独立核心测试产物缺失或不唯一：{target}")
+            continue
+        binary = binaries[0]
+        commands_text = run_tool(["ninja", "-t", "commands", str(binary.relative_to(build_dir))], build_dir)
+        link_lines = [line for line in commands_text.splitlines() if " -o " + str(binary.relative_to(build_dir)) + " " in line]
+        if len(link_lines) != 1:
+            errors.append(f"缺少唯一的核心测试链接命令：{target}")
+        elif any(is_rpc(argument) for argument in shlex.split(link_lines[0])):
+            errors.append(f"核心测试实际链接含 RPC/Proto：{target}")
+        loaded = run_tool(["ldd", str(binary)], build_dir)
+        if "not found" in loaded or any(is_rpc(word) for word in loaded.split()):
+            errors.append(f"核心测试动态加载依赖无效：{target}\n{loaded}")
+    return errors
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build" / "debug", help="已配置的 CMake 构建目录")
     arguments = parser.parse_args(argv)
     try:
         errors = check_graph(load_configured_graph(arguments.build_dir))
-    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        errors.extend(check_build(arguments.build_dir))
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         errors = [str(error)]
     if errors:
         for error in errors:
             print(f"[失败] {error}", file=sys.stderr)
         return 1
-    print(f"[通过] 生产目标直接及传递依赖检查：{arguments.build_dir}")
+    print(f"[通过] 生产禁链、核心源码、实际头依赖、独立测试链接及动态库检查：{arguments.build_dir}")
     return 0
 
 

@@ -1,9 +1,9 @@
 /**
- * @file WorkerTypes.cpp
+ * @file WorkerReservation.cpp
  * @brief Master 进程内 Worker 调度值类型实现
  */
 
-#include "WorkerTypes.h"
+#include "WorkerReservation.h"
 
 #include <utility>
 
@@ -11,14 +11,13 @@
 
 namespace dcp {
 
-WorkerReservation::WorkerReservation(std::shared_ptr<WorkerDirectoryOwner> owner, std::shared_ptr<WorkerSlot> slot,
-                                     WorkerDispatchTarget target)
-    : m_owner(std::move(owner)), m_slot(std::move(slot)), m_target(std::move(target))
+WorkerReservation::WorkerReservation(std::shared_ptr<WorkerDirectoryOwner> owner, WorkerLease lease) noexcept
+    : m_owner(std::move(owner)), m_lease(std::move(lease))
 {
 }
 
 WorkerReservation::WorkerReservation(WorkerReservation&& other) noexcept
-    : m_owner(std::move(other.m_owner)), m_slot(std::move(other.m_slot)), m_target(std::move(other.m_target))
+    : m_owner(std::move(other.m_owner)), m_lease(std::move(other.m_lease))
 {
 }
 
@@ -27,8 +26,7 @@ WorkerReservation& WorkerReservation::operator=(WorkerReservation&& other) noexc
     if (this != &other) {
         Release();
         m_owner = std::move(other.m_owner);
-        m_slot = std::move(other.m_slot);
-        m_target = std::move(other.m_target);
+        m_lease = std::move(other.m_lease);
     }
     return *this;
 }
@@ -40,15 +38,15 @@ WorkerReservation::~WorkerReservation() noexcept
 
 WorkerDispatchTarget WorkerReservation::Target() const
 {
-    return m_slot == nullptr ? WorkerDispatchTarget{} : m_target;
+    return m_lease.Target();
 }
 
 void WorkerReservation::Release() noexcept
 {
-    if (m_slot != nullptr) {
+    if (m_lease.slot != nullptr) {
         std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-        m_owner->directory.Release(m_slot);
-        m_slot.reset();
+        m_owner->directory.Release(m_lease.slot);
+        m_lease.slot.reset();
     }
 }
 

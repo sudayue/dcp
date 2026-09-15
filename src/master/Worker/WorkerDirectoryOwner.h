@@ -2,7 +2,9 @@
 #ifndef DCP_MASTER_WORKER_WORKER_DIRECTORY_OWNER_H
 #define DCP_MASTER_WORKER_WORKER_DIRECTORY_OWNER_H
 #include <bthread/mutex.h>
+
 #include "WorkerDirectory.h"
+
 namespace dcp {
 struct WorkerDirectoryOwner
 {

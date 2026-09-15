@@ -64,48 +64,12 @@ struct WorkerDispatchTarget
     std::string workerInstanceId;
 };
 
-class WorkerSlot;
-struct WorkerDirectoryOwner;
-
-/**
- * @brief 一次 Worker 调度容量预留
- *
- * move-only 对象析构时精确释放其持有的旧实例 slot；Worker 替换不会改变释放目标。
- */
-class WorkerReservation
-{
-public:
-    WorkerReservation(WorkerReservation&& other) noexcept;
-    WorkerReservation& operator=(WorkerReservation&& other) noexcept;
-    ~WorkerReservation() noexcept;
-
-    WorkerReservation(const WorkerReservation&) = delete;
-    WorkerReservation& operator=(const WorkerReservation&) = delete;
-
-    /** @brief 返回本次预留固定的 Worker 调用目标 */
-    WorkerDispatchTarget Target() const;
-
-private:
-    friend class WorkerService;
-
-    WorkerReservation(std::shared_ptr<WorkerDirectoryOwner> owner, std::shared_ptr<WorkerSlot> slot,
-                      WorkerDispatchTarget target);
-    void Release() noexcept;
-
-    std::shared_ptr<WorkerDirectoryOwner> m_owner;
-    std::shared_ptr<WorkerSlot> m_slot;
-    WorkerDispatchTarget m_target;
-};
-
 /** @brief route_key 调度预留失败原因 */
 enum class ReserveFailure
 {
     kNotFound,
     kUnavailable,
 };
-
-/** @brief route_key 原子预留结果：选中即持有容量槽，析构自动释放 */
-using ReserveResult = std::variant<WorkerReservation, ReserveFailure>;
 
 /** @brief Worker 登记结果，实例替换时返回旧会话 */
 struct WorkerRegisterResult

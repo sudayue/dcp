@@ -16,6 +16,22 @@ namespace {
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
 
+TEST(JobTableTest, RejectsInvalidTransitionsAndDuplicateCompletion)
+{
+    const auto now = JobTimePoint{};
+    JobTable table;
+    EXPECT_FALSE(table.MarkRunning("missing", now));
+    EXPECT_FALSE(table.CreatePendingJob("", "model/7", now));
+    ASSERT_TRUE(table.CreatePendingJob("job", "model/7", now));
+    ASSERT_TRUE(table.MarkRunning("job", now));
+    EXPECT_FALSE(table.MarkRunning("job", now));
+    EXPECT_FALSE(table.FailPendingJob("job", "拒绝覆盖运行态", now));
+    ASSERT_TRUE(table.CompleteJob("job", ExecutionOutcome::Succeeded("{}"), now));
+    EXPECT_FALSE(table.CompleteJob("job", ExecutionOutcome::Failed(ExecutionCode::kInternal, "重复完成"), now));
+    EXPECT_EQ(JobState::kSucceeded, table.FindJob("job")->state);
+    EXPECT_EQ(2U, table.TotalResultBytes());
+}
+
 TEST(JobTableTest, CreatesTransitionsAndCompletesJob)
 {
     auto now = JobTimePoint{};
@@ -106,7 +122,9 @@ TEST(JobTableTest, CleanupUsesRetentionAndBatchLimit)
     ASSERT_TRUE(registry.CreatePendingJob("job-b", "model/7", now));
     ASSERT_TRUE(registry.CompleteJob("job-b", ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "失败"), now));
 
-    now += std::chrono::milliseconds(11);
+    now += std::chrono::milliseconds(10);
+    EXPECT_EQ(0U, registry.CleanupTerminalJobs(now));
+    now += std::chrono::milliseconds(1);
     EXPECT_EQ(1U, registry.CleanupTerminalJobs(now));
     EXPECT_EQ(1U, registry.JobCount());
     EXPECT_EQ(1U, registry.CleanupTerminalJobs(now));

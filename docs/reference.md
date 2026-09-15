@@ -22,6 +22,30 @@ build/<mode>/bin/dcp_model_host
 build/<mode>/plugin_host/dcp_plugin_host
 ```
 
+### 核心依赖边界
+
+业务单元测试只链接对应 `dcp_master_core`、`dcp_worker_core` 或 `dcp_plugin_core`。使用 RPC 的测试显式声明对应协议和 brpc 依赖，不能把依赖重新加回 core 来修复编译错误。静态库的 PRIVATE 实现依赖仍可进入最终链接，因此核心源码和源文件归属也必须保持纯业务。
+
+Debug/Release 构建后执行：
+
+```bash
+python3 scripts/ci/check-target-dependencies.py --build-dir build/debug
+python3 scripts/ci/check-target-dependencies.py --build-dir build/release
+```
+
+门禁检查 CMake 直接/传递链接图（含别名、Conan 导入目标和库路径）、核心手写源及实际头依赖、三个独立核心测试的最终链接命令与动态加载库。依赖 Ninja 编译记录、`compile_commands.json` 和已生成的测试程序；缺失证据即失败。完整项目仍由 Conan 管理 brpc，此拆分不提供独立的无 brpc 发行包。
+
+核心接口使用普通业务值，时间操作显式接收时间点；锁、时钟采样、线程、通知和停机属于外围。函数名简短表达动作，状态前提与失败语义写在 Doxygen 注释中，例如 `FailPendingJob`。源文件沿用业务目录组织，不新增 Domain 层目录。
+
+两个 Release 路由基准仍经过正式同步入口：
+
+```bash
+build/release/test/dcp_master_route_index_benchmark 10000 16 100000
+build/release/test/dcp_route_index_benchmark 10000 16 100000
+```
+
+每个基准运行五轮，记录 median_ns 和 p99_ns。单线程基准不能替代并发测试；迁移证据和未验证项见 [边界迁移记录](refactoring/brpc-boundaries/implementation.md)。构建、测试、打包脚本使用现有目标发现逻辑，无需维护第二份目标清单。
+
 ### 1.2 测试入口
 
 ```bash

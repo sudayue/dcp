@@ -35,6 +35,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+
 #include "Master/MasterSessionOptions.h"
 #include "Task/TaskTypes.h"
 #include "plugins/PluginConstants.h"

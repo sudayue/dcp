@@ -9,18 +9,15 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include <bthread/mutex.h>
 
 #include "common/Execution/ExecutionContract.h"
-
 #include "PluginCatalog.h"
 
 namespace dcp {

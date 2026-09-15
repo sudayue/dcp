@@ -7,7 +7,6 @@
 #define DCP_WORKER_PLUGIN_PLUGIN_CLIENT_H
 
 #include <chrono>
-#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -15,7 +14,6 @@
 
 #include "common/Execution/ExecutionContract.h"
 #include "plugins/PluginConstants.h"
-
 #include "PluginTypes.h"
 
 namespace dcp {

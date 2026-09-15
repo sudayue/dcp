@@ -2,6 +2,7 @@
 """架构守卫回归：每条生产禁链、传递禁链、合法组合和失败关闭。"""
 
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -74,7 +75,8 @@ class TargetDependenciesTest(unittest.TestCase):
             "node0" -> "node1" [ style = dotted ] // 私有依赖
             "node1" -> "node2" // 传递依赖
         }''')
-        self.assertEqual({"helper"}, graph["dcp_worker_core"])
+        self.assertEqual({"helper", "dcp::worker"}, graph["dcp_worker_core"])
+        self.assertEqual({"dcp_worker_core"}, graph["dcp::worker"])
         self.assertEqual({"SQLite::SQLite3"}, graph["helper"])
 
     def test_invalid_or_incomplete_graph_is_rejected(self):
@@ -82,6 +84,63 @@ class TargetDependenciesTest(unittest.TestCase):
                         'digraph "dcp" { "a" [ label = "target" ]; "a" -> "missing"; }'):
             with self.subTest(content=content), self.assertRaises(ValueError):
                 CHECKER.parse_graph(content)
+
+    def test_multiple_alias_lines_do_not_create_phantom_nodes(self):
+        graph = CHECKER.parse_graph(r'''digraph "dcp" {
+            "a" [ label = "identity\n(dcp::identity,\ndcp::contract)" ];
+        }''')
+        self.assertEqual({"identity", "dcp::identity", "dcp::contract"}, set(graph))
+        self.assertEqual({"dcp::identity", "dcp::contract"}, graph["identity"])
+
+    def test_core_rpc_aliases_paths_and_runtime_bridges(self):
+        for core in CHECKER.CORES | CHECKER.CORE_TESTS:
+            for dependency in ("dcp::brpc", "brpc::brpc", "CONAN_LIB::brpc_brpc_brpc_RELEASE",
+                               "/opt/lib/libbrpc.a", "/opt/lib/libprotobuf.so.32", "protobuf::libprotobuf",
+                               "bthread", "butil", "-lbrpc", "-lprotobuf", "dcp_protocol_worker_v2", "dcp_master_runtime",
+                               "dcp_worker_rpc", "dcp_plugin_app"):
+                with self.subTest(core=core, dependency=dependency):
+                    graph = graph_with_edges([(core, "helper"), ("helper", dependency)])
+                    self.assertTrue(CHECKER.check_graph(graph))
+        graph = CHECKER.parse_graph(r'''digraph "dcp" {
+            "a" [ label = "custom_library\n(dcp::brpc)" ];
+            "b" [ label = "dcp_master_core" ];
+            "b" -> "a";
+        }''')
+        graph.update({target: set() for target in CHECKER.REQUIRED - graph.keys()})
+        self.assertTrue(any("dcp::brpc" in error for error in CHECKER.check_graph(graph)))
+
+    def test_source_boundary_checks_explicit_code(self):
+        for source in ('#include <brpc/channel.h>', '#include "worker_execution_v2.pb.h"',
+                       '#include <mutex>', 'std::atomic<int> active;', 'std::thread worker;',
+                       'using Lock = bthread::Mutex;', 'google::protobuf::Message* message;',
+                       'pthread_mutex_t mutex;'):
+            with self.subTest(source=source):
+                self.assertTrue(CHECKER.source_errors(Path("Core.cpp"), source))
+        valid = '''// std::mutex 仅为文档
+        /** std::thread 不是这里的实现 */
+        const char* description = "brpc::Channel";
+        #include <chrono>
+        std::chrono::steady_clock::time_point deadline;
+        '''
+        self.assertEqual([], CHECKER.source_errors(Path("Core.cpp"), valid))
+
+    def test_missing_actual_build_evidence_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(OSError):
+                CHECKER.check_build(Path(directory))
+            (Path(directory) / "compile_commands.json").write_text("[]")
+            errors = CHECKER.check_build(Path(directory))
+            self.assertEqual(len(CHECKER.CORES | CHECKER.CORE_TESTS), len(errors))
+
+    def test_duplicate_production_source_ownership_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            entries = [{"file": str(Path(directory) / "State.cpp"),
+                        "command": "c++ -o State.o -c State.cpp",
+                        "directory": directory,
+                        "output": str(Path(directory) / f"CMakeFiles/{target}.dir/State.o")}
+                       for target in ("dcp_master_core", "dcp_master_runtime")]
+            (Path(directory) / "compile_commands.json").write_text(json.dumps(entries))
+            self.assertTrue(any("生产实现重复归属" in error for error in CHECKER.check_build(Path(directory))))
 
     def test_unconfigured_build_directory_fails(self):
         with tempfile.TemporaryDirectory() as directory:

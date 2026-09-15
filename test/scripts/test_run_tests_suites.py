@@ -15,7 +15,6 @@ MODULES = {"common", "master", "worker", "bellhop", "plugin", "standalone", "scr
 LAYERS = {"unit", "integration", "system"}
 SUITES = ["all", *sorted(MODULES), "http-e2e", *sorted(LAYERS)]
 FORBIDDEN_ACTIVE_NAMES = {
-    "WorkerDirectory",
     "WorkerRouter",
     "WorkerChannelPool",
     "PluginManager",

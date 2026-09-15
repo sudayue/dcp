@@ -1,9 +1,13 @@
 #include "PluginRegistration.h"
+
 #include <mutex>
 #include <unordered_map>
 #include <utility>
+
 #include <bthread/mutex.h>
+
 #include "PluginService.h"
+
 namespace dcp {
 struct PluginRegistration::Impl
 {
@@ -64,10 +68,12 @@ PluginRegistrationResult PluginRegistration::Impl::Register(const worker::Regist
     }
     return result;
 }
+
 PluginRegistration::PluginRegistration(PluginService& service, PluginProbeFunction probe)
     : m_impl(std::make_unique<Impl>(service, std::move(probe)))
 {
 }
+
 PluginRegistration::~PluginRegistration() = default;
 PluginRegistrationResult PluginRegistration::Register(const worker::RegisterPluginCommand& command)
 {

@@ -6,7 +6,6 @@
 #ifndef DCP_MASTER_WORKER_WORKER_CLIENT_H
 #define DCP_MASTER_WORKER_WORKER_CLIENT_H
 
-#include <map>
 #include <memory>
 #include <string>
 #include <utility>

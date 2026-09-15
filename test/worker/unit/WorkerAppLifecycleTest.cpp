@@ -17,14 +17,13 @@
 #include <brpc/closure_guard.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>
+#include <brpc/channel.h>
 
 #include "App/WorkerApp.h"
 #include "plugin_runtime_v2.pb.h"
-
 #include "master_control_v2.pb.h"
 #include "plugin_registration_v2.pb.h"
 #include "worker_execution_v2.pb.h"
-#include <brpc/channel.h>
 
 namespace dcp {
 namespace {

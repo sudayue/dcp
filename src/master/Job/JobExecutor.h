@@ -18,8 +18,6 @@
 
 namespace dcp {
 
-/** @brief JobExecutor 固定线程与队列容量配置 */
-
 /** @brief 固定线程数、有界队列、停止时收敛排队任务的执行器 */
 class JobExecutor
 {

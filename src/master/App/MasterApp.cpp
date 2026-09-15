@@ -9,17 +9,16 @@
 #include <memory>
 #include <stdexcept>
 #include <utility>
+#include <mutex>
+#include <string>
 
 #include <unistd.h>
+#include <brpc/server.h>
 
 #include "Http/HttpGateway.h"
 #include "Http/HttpServer.h"
 #include "Job/JobService.h"
 #include "Log/Log.h"
-
-#include <mutex>
-#include <string>
-#include <brpc/server.h>
 #include "Job/JobRegistry.h"
 #include "Runtime/RuntimeDb.h"
 #include "Worker/MasterControlV2Rpc.h"
@@ -271,18 +270,22 @@ bool MasterApp::Start()
 {
     return m_impl->Start();
 }
+
 void MasterApp::Stop()
 {
     m_impl->Stop();
 }
+
 void MasterApp::RunUntilAskedToQuit()
 {
     m_impl->RunUntilAskedToQuit();
 }
+
 bool MasterApp::SetReady(bool ready)
 {
     return m_impl->SetReady(ready);
 }
+
 bool MasterApp::IsWorkerRegistered(const std::string& endpoint) const
 {
     return m_impl->IsWorkerRegistered(endpoint);

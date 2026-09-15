@@ -5,8 +5,6 @@
 
 #include "HttpGateway.h"
 
-#include <httplib.h>
-
 #include <algorithm>
 #include <cstdint>
 #include <optional>
@@ -17,7 +15,7 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
-#include "Http/HttpServer.h"
+#include "HttpServer.h"
 #include "Job/JobService.h"
 #include "Log/Log.h"
 #include "Plugin/PluginIdentity.h"

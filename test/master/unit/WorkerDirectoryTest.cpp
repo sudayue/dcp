@@ -7,6 +7,27 @@
 
 namespace dcp {
 namespace {
+TEST(WorkerDirectoryTest, BalancesNormalizedLoadAndRotatesTies)
+{
+    const auto now = WorkerServiceTimePoint{};
+    WorkerDirectory directory(std::chrono::milliseconds(10));
+    const auto route = *execution_contract::RouteKey::Parse("model/7");
+    for (const auto& endpoint : {"worker-a", "worker-b"}) {
+        ASSERT_TRUE(directory.RegisterWorkerV2(endpoint, endpoint, 2, now).result.accepted);
+        ASSERT_TRUE(directory.ApplyPluginReport({{endpoint, endpoint}, {{{PluginType::kModel, "", 7}, "模型"}}}, now)
+                        .result.accepted);
+    }
+    auto first = std::get<WorkerLease>(directory.ReserveWorker(route, now));
+    EXPECT_EQ("worker-a", first.Target().endpoint);
+    directory.Release(first.slot);
+    auto rotated = std::get<WorkerLease>(directory.ReserveWorker(route, now));
+    EXPECT_EQ("worker-b", rotated.Target().endpoint);
+    auto balanced = std::get<WorkerLease>(directory.ReserveWorker(route, now));
+    EXPECT_EQ("worker-a", balanced.Target().endpoint);
+    directory.Release(rotated.slot);
+    directory.Release(balanced.slot);
+}
+
 TEST(WorkerDirectoryTest, CapacityReplacementAndExactTtl)
 {
     const auto now = WorkerServiceTimePoint{};
@@ -28,6 +49,7 @@ TEST(WorkerDirectoryTest, CapacityReplacementAndExactTtl)
     EXPECT_EQ(1U, directory.ExpireSessions(now + std::chrono::milliseconds(11)).size());
     EXPECT_EQ(ReserveFailure::kNotFound, std::get<ReserveFailure>(directory.ReserveWorker(route, now)));
 }
+
 TEST(WorkerDirectoryTest, ConflictingReportDoesNotReplaceRoutes)
 {
     const auto now = WorkerServiceTimePoint{};

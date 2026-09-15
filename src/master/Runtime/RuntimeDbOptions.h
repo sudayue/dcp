@@ -3,6 +3,7 @@
 #define DCP_MASTER_RUNTIME_RUNTIME_DB_OPTIONS_H
 #include <filesystem>
 #include <string>
+
 namespace dcp {
 inline constexpr const char* kDefaultRuntimeDbPath = "data/plugin_runtime.db";
 struct RuntimeDbOptions

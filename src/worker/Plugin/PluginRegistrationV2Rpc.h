@@ -14,10 +14,8 @@
 #include <unordered_map>
 #include <vector>
 
-#include <bthread/mutex.h>
-
 #include "PluginRegistration.h"
-#include "Plugin/PluginService.h"
+#include "PluginService.h"
 #include "plugin_registration_v2.pb.h"
 
 namespace dcp {
@@ -31,6 +29,7 @@ public:
     using ProbeFunction = PluginProbeFunction;
 
     PluginRegistrationV2Rpc(PluginService& pluginService, ProbeFunction probe);
+    ~PluginRegistrationV2Rpc() override;
 
     /**
      * @brief 设置允许的插件发布 endpoint 主机白名单
@@ -55,9 +54,8 @@ private:
 
     PluginService& m_pluginService;
     PluginRegistration m_registration;
-    /// 只读快照：写侧整体替换、读侧经 m_hostsMutex 获取后无锁使用
-    std::shared_ptr<const std::vector<std::string>> m_allowedEndpointHosts;
-    mutable bthread::Mutex m_hostsMutex;
+    struct EndpointPolicy;
+    std::unique_ptr<EndpointPolicy> m_endpointPolicy;
 };
 
 }  // namespace dcp

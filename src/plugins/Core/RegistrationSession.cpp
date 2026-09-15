@@ -7,6 +7,11 @@
 
 #include <algorithm>
 #include <utility>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <string>
+#include <thread>
 
 #include <brpc/channel.h>
 #include <brpc/controller.h>
@@ -14,12 +19,6 @@
 #include "Log/Log.h"
 #include "PluginRegistrationClientV2.h"
 #include "plugins/PluginConstants.h"
-
-#include <chrono>
-#include <condition_variable>
-#include <mutex>
-#include <string>
-#include <thread>
 #include "common/Plugin/PluginIdentity.h"
 
 namespace dcp {
@@ -213,15 +212,18 @@ RegistrationSession::RegistrationSession(RegistrationSessionOptions options)
     : m_impl(std::make_unique<Impl>(std::move(options)))
 {
 }
+
 RegistrationSession::~RegistrationSession() = default;
 bool RegistrationSession::Start()
 {
     return m_impl->Start();
 }
+
 void RegistrationSession::Stop()
 {
     m_impl->Stop();
 }
+
 bool RegistrationSession::IsRegistered() const
 {
     return m_impl->IsRegistered();

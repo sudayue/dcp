@@ -9,7 +9,6 @@
 
 #include <brpc/channel.h>
 #include <brpc/controller.h>
-
 #include <gtest/gtest.h>
 
 #include "Worker/WorkerClient.h"

@@ -14,13 +14,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -29,9 +26,9 @@
 #include <bthread/mutex.h>
 
 #include "common/Execution/ExecutionContract.h"
-
 #include "Runtime/RuntimeDb.h"
 #include "WorkerTypes.h"
+#include "WorkerReservation.h"
 #include "WorkerOptions.h"
 
 namespace dcp {
@@ -39,8 +36,6 @@ namespace dcp {
 class RuntimeDb;
 
 // ==================== WorkerService 配置与实现 ====================
-
-/** @brief WorkerService 配置选项 */
 
 /**
  * @brief Master 侧 Worker 状态权威

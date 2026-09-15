@@ -1,7 +1,25 @@
 #include "WorkerDirectory.h"
+
 #include <algorithm>
 #include <utility>
+
 namespace dcp {
+/** @brief 不透明容量令牌；计数只能经目录操作修改 */
+class WorkerSlot
+{
+    friend class WorkerDirectory;
+    friend struct WorkerLease;
+    std::string endpoint;
+    std::string instanceId;
+    std::uint32_t capacity = 0;
+    std::uint32_t active = 0;
+};
+
+WorkerDispatchTarget WorkerLease::Target() const
+{
+    return slot ? WorkerDispatchTarget{slot->endpoint, slot->instanceId} : WorkerDispatchTarget{};
+}
+
 WorkerDirectory::WorkerDirectory(std::chrono::milliseconds heartbeatTimeout) : m_heartbeatTimeout(heartbeatTimeout) {}
 std::shared_ptr<WorkerSlot> WorkerDirectory::MakeWorkerSlot(const std::string& endpoint, const std::string& instanceId,
                                                             std::uint32_t capacity)
@@ -24,32 +42,30 @@ WorkerRegistrationChange WorkerDirectory::RegisterWorkerV2(const std::string& en
     std::optional<WorkerSession> replacedSession;
     WorkerSession projectedSession;
     std::uint64_t projectionSequence = 0;
-    {
-        auto workerIterator = m_workers.find(endpoint);
-        if (workerIterator != m_workers.end() && workerIterator->second.instanceId == workerInstanceId) {
-            WorkerState& state = workerIterator->second;
-            state.lastHeartbeatAt = now;
-            if (state.slot == nullptr) {
-                state.slot = MakeWorkerSlot(endpoint, workerInstanceId, capacity);
-            } else {
-                state.slot->capacity = capacity;
-            }
-            return {{true, std::nullopt}, std::nullopt};
-        }
-
-        if (workerIterator != m_workers.end()) {
-            replacedSession = WorkerSession{endpoint, workerIterator->second.instanceId};
-            RemoveWorkerRoutes(workerIterator->second);
-        }
-
-        WorkerState state;
-        state.instanceId = workerInstanceId;
+    auto workerIterator = m_workers.find(endpoint);
+    if (workerIterator != m_workers.end() && workerIterator->second.instanceId == workerInstanceId) {
+        WorkerState& state = workerIterator->second;
         state.lastHeartbeatAt = now;
-        state.slot = MakeWorkerSlot(endpoint, workerInstanceId, capacity);
-        projectionSequence = ++m_projectionSequence;
-        projectedSession = {endpoint, workerInstanceId};
-        m_workers[endpoint] = std::move(state);
+        if (state.slot == nullptr) {
+            state.slot = MakeWorkerSlot(endpoint, workerInstanceId, capacity);
+        } else {
+            state.slot->capacity = capacity;
+        }
+        return {{true, std::nullopt}, std::nullopt};
     }
+
+    if (workerIterator != m_workers.end()) {
+        replacedSession = WorkerSession{endpoint, workerIterator->second.instanceId};
+        RemoveWorkerRoutes(workerIterator->second);
+    }
+
+    WorkerState state;
+    state.instanceId = workerInstanceId;
+    state.lastHeartbeatAt = now;
+    state.slot = MakeWorkerSlot(endpoint, workerInstanceId, capacity);
+    projectionSequence = ++m_projectionSequence;
+    projectedSession = {endpoint, workerInstanceId};
+    m_workers[endpoint] = std::move(state);
 
     return {{true, replacedSession}, WorkerProjection{projectedSession, projectionSequence, {}}};
 }
@@ -84,37 +100,35 @@ WorkerReportChange WorkerDirectory::ApplyPluginReport(const WorkerPluginReport& 
     std::uint64_t projectionSequence = 0;
     WorkerSession projectedSession;
     std::vector<PluginInfo> projectedPlugins;
-    {
-        const auto worker = m_workers.find(report.session.endpoint);
-        if (worker == m_workers.end() || worker->second.instanceId != report.session.instanceId) {
-            return {{false, "Worker 实例未注册或已被替换"}, std::nullopt};
-        }
-
-        for (const auto& [endpoint, state] : m_workers) {
-            if (endpoint == report.session.endpoint || !state.hasPluginReport || IsExpired(state, now)) {
-                continue;
-            }
-            for (const auto& existingPlugin : state.reportedPlugins) {
-                const auto reportedName = namesByKey.find(existingPlugin.key);
-                if (reportedName != namesByKey.end() && reportedName->second != existingPlugin.name) {
-                    return {{false, "同一 PluginKey 的名称不一致"}, std::nullopt};
-                }
-            }
-        }
-
-        WorkerState& state = worker->second;
-        RemoveWorkerRoutes(state);
-        state.reportedPlugins.clear();
-        state.reportedPlugins.reserve(namesByKey.size());
-        for (const auto& [key, name] : namesByKey) {
-            state.reportedPlugins.push_back({key, name});
-        }
-        state.hasPluginReport = true;
-        AddWorkerRoutes(state);
-        projectionSequence = ++m_projectionSequence;
-        projectedSession = report.session;
-        projectedPlugins = state.reportedPlugins;
+    const auto worker = m_workers.find(report.session.endpoint);
+    if (worker == m_workers.end() || worker->second.instanceId != report.session.instanceId) {
+        return {{false, "Worker 实例未注册或已被替换"}, std::nullopt};
     }
+
+    for (const auto& [endpoint, state] : m_workers) {
+        if (endpoint == report.session.endpoint || !state.hasPluginReport || IsExpired(state, now)) {
+            continue;
+        }
+        for (const auto& existingPlugin : state.reportedPlugins) {
+            const auto reportedName = namesByKey.find(existingPlugin.key);
+            if (reportedName != namesByKey.end() && reportedName->second != existingPlugin.name) {
+                return {{false, "同一 PluginKey 的名称不一致"}, std::nullopt};
+            }
+        }
+    }
+
+    WorkerState& state = worker->second;
+    RemoveWorkerRoutes(state);
+    state.reportedPlugins.clear();
+    state.reportedPlugins.reserve(namesByKey.size());
+    for (const auto& [key, name] : namesByKey) {
+        state.reportedPlugins.push_back({key, name});
+    }
+    state.hasPluginReport = true;
+    AddWorkerRoutes(state);
+    projectionSequence = ++m_projectionSequence;
+    projectedSession = report.session;
+    projectedPlugins = state.reportedPlugins;
 
     return {{true, "Plugin 集合已应用"},
             WorkerProjection{projectedSession, projectionSequence, std::move(projectedPlugins)}};
@@ -173,22 +187,20 @@ std::variant<WorkerLease, ReserveFailure> WorkerDirectory::ReserveWorker(const e
     const std::size_t selectedIndex = bucket.roundRobinCursor % minimumLoadCandidates.size();
     ++bucket.roundRobinCursor;
     std::shared_ptr<WorkerSlot> selectedSlot = minimumLoadCandidates[selectedIndex].slot;
-    WorkerLease lease{{selectedSlot->endpoint, selectedSlot->instanceId}, selectedSlot};
-    ++selectedSlot->active;
+    WorkerLease lease{std::move(selectedSlot)};
+    ++lease.slot->active;
     return lease;
 }
 
 std::optional<WorkerProjection> WorkerDirectory::InvalidateSession(const WorkerDispatchTarget& target)
 {
     std::optional<WorkerProjection> removedWorker;
-    {
-        auto workerIterator = m_workers.find(target.endpoint);
-        if (workerIterator != m_workers.end() && !target.workerInstanceId.empty() &&
-            workerIterator->second.instanceId == target.workerInstanceId) {
-            removedWorker = WorkerProjection{{target.endpoint, target.workerInstanceId}, ++m_projectionSequence, {}};
-            RemoveWorkerRoutes(workerIterator->second);
-            m_workers.erase(workerIterator);
-        }
+    auto workerIterator = m_workers.find(target.endpoint);
+    if (workerIterator != m_workers.end() && !target.workerInstanceId.empty() &&
+        workerIterator->second.instanceId == target.workerInstanceId) {
+        removedWorker = WorkerProjection{{target.endpoint, target.workerInstanceId}, ++m_projectionSequence, {}};
+        RemoveWorkerRoutes(workerIterator->second);
+        m_workers.erase(workerIterator);
     }
     return removedWorker;
 }

@@ -3,7 +3,9 @@
 #define DCP_WORKER_PLUGIN_PLUGIN_REGISTRATION_H
 #include <functional>
 #include <memory>
+
 #include "PluginTypes.h"
+
 namespace dcp {
 class PluginService;
 using PluginProbeFunction = std::function<PluginProbeResult(const std::string&)>;

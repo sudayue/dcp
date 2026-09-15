@@ -5,7 +5,9 @@
 #include <functional>
 #include <memory>
 #include <string>
+
 #include "WorkerTypes.h"
+
 namespace dcp {
 class WorkerService;
 using WorkerProbeFunction = std::function<WorkerProbeResult(const std::string&)>;

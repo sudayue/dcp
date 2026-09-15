@@ -43,8 +43,6 @@ struct PluginRuntimeRow
     std::string name;
 };
 
-/** @brief RuntimeDb 配置 */
-
 /** @brief 启动时区分 owner 冲突与可降级的投影故障 */
 enum class RuntimeDbInitResult
 {

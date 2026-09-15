@@ -12,7 +12,6 @@
 #include <gtest/gtest.h>
 
 #include "Plugin/PluginRegistrationV2Rpc.h"
-
 #include "Plugin/PluginClient.h"
 
 namespace dcp {

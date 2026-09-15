@@ -10,7 +10,6 @@
 #include <utility>
 
 #include <unistd.h>
-
 #include <brpc/closure_guard.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>

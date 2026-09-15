@@ -1,10 +1,14 @@
 #include "WorkerRegistration.h"
+
 #include <exception>
 #include <mutex>
 #include <unordered_map>
 #include <utility>
+
 #include <bthread/mutex.h>
+
 #include "WorkerService.h"
+
 namespace dcp {
 struct WorkerRegistration::Impl
 {
@@ -82,10 +86,12 @@ WorkerRegistrationResult WorkerRegistration::Impl::Register(const WorkerRegistra
     result.message = registration.accepted ? "ok" : "Worker 实例登记失败";
     return result;
 }
+
 WorkerRegistration::WorkerRegistration(WorkerService& service, WorkerProbeFunction probe)
     : m_impl(std::make_unique<Impl>(service, std::move(probe)))
 {
 }
+
 WorkerRegistration::~WorkerRegistration() = default;
 WorkerRegistrationResult WorkerRegistration::Register(const WorkerRegistrationRequest& request)
 {

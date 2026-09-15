@@ -7,7 +7,7 @@ target_link_libraries(dcp_master_core PUBLIC dcp::execution_contract)
 
 add_library(dcp_master_runtime STATIC
     Job/JobService.cpp Job/JobExecutor.cpp Job/JobRegistry.cpp
-    Runtime/RuntimeDb.cpp Worker/WorkerService.cpp Worker/WorkerTypes.cpp Worker/WorkerRegistration.cpp)
+    Runtime/RuntimeDb.cpp Worker/WorkerService.cpp Worker/WorkerReservation.cpp Worker/WorkerRegistration.cpp)
 target_include_directories(dcp_master_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(dcp_master_runtime
     PUBLIC dcp_master_core

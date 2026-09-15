@@ -11,11 +11,11 @@
 #include <fstream>
 #include <future>
 #include <optional>
-#include <spawn.h>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include <spawn.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 #include <signal.h>

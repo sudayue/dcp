@@ -3,6 +3,7 @@
 #define DCP_MASTER_WORKER_WORKER_OPTIONS_H
 #include <chrono>
 #include <functional>
+
 namespace dcp {
 using WorkerServiceTimePoint = std::chrono::steady_clock::time_point;
 using WorkerServiceClockNow = std::function<WorkerServiceTimePoint()>;

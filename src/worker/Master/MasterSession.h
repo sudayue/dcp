@@ -8,13 +8,12 @@
 
 #include <memory>
 #include <string>
+
 #include "MasterSessionOptions.h"
 
 namespace dcp {
 
 class PluginService;
-
-/** @brief Worker 控制面会话配置 */
 
 /**
  * @brief 维护 Worker 注册、心跳和 Plugin v2 逻辑投影上报

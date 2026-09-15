@@ -31,8 +31,8 @@ MasterApp
 ├── HttpGateway          HTTP 路由、JSON 与业务适配
 ├── JobService           同步/异步共用的单次执行编排
 ├── JobExecutor          固定线程数、有界异步队列
-├── JobRegistry          Job 状态投影与终态保护
-├── WorkerService        Worker 实例、心跳、Plugin 集合、容量预留与路由
+├── JobRegistry          同步拥有 JobTable（状态、终态保留与结果预算）
+├── WorkerService        同步拥有 WorkerDirectory（实例、心跳、容量与路由）
 ├── WorkerClient         Master -> Worker v2 Calculate RPC
 ├── MasterControlV2Rpc   Worker -> Master 注册、心跳与 Plugin 报告
 ├── RuntimeDb            单向运维投影
@@ -44,13 +44,13 @@ MasterApp
 1. `HttpGateway` 解析 `route_key` 和 JSON。
 2. `JobService::Calculate` 经 `WorkerService::ReserveWorker` 原子预留容量并固定 `WorkerDispatchTarget`。
 3. `WorkerClient` 调用该 Worker 的 `Calculate` RPC。
-4. 调用结果转换为统一 `WorkerCallStatus` 后返回 HTTP。
+4. 调用结果转换为统一 `ExecutionOutcome` 后返回 HTTP。
 
 ### 2.2 异步调用
 
 1. `JobService::StartJob` 创建 `JobRecord`（PENDING）并提交到有界执行器，队列满即拒绝。
 2. 执行线程经 `WorkerService::ReserveWorker` 固定 Worker 实例后发起 `Calculate`。
-3. `JobRegistry` 只接受合法状态迁移（PENDING → RUNNING → SUCCESS/FAILED）。
+3. `JobRegistry` 在原 bthread 锁内委托 `JobTable` 执行状态迁移、预算回收及清理；终态不可重复完成。
 4. Worker 调用传输失败或实例失效时，本次 Job 失败，不跨 Worker 重放。
 
 ## 3. Worker
@@ -59,11 +59,11 @@ MasterApp
 
 ```text
 WorkerApp
-├── PluginDirectory            实时 Plugin 实例、心跳 TTL 与路由
+├── PluginDirectory            同步拥有 PluginCatalog（实例、心跳 TTL 与路由）
 ├── PluginClient               固定实例 v2 Calculate/Probe 客户端
 ├── PluginService              注册、心跳、超时清理和逻辑投影
 ├── PluginRegistrationV2Rpc    Plugin -> Worker 注册/心跳适配
-├── TaskService                同步执行与本地容量门禁
+├── TaskService                同步拥有 TaskAdmission，并管理 permit 与停止等待
 ├── WorkerExecutionV2Rpc       Master -> Worker Probe/Calculate 适配
 ├── MasterSession              Worker 注册、心跳、完整 Plugin 报告与恢复
 └── brpc::Server
@@ -95,7 +95,8 @@ ModelHost 与 PluginHost 共享以下框架能力：
 
 部署侧职责分离：运维身份是 type + 实例名（`conf/plugins/{models,hosts}/<name>.yaml`、PID 文件、systemd 实例），路由身份是完整 PluginKey；逻辑插件包路径 `plugins/{type}/[<subtype>/]<id>/` 由 PluginKey 派生。
 
-`PluginRuntime` 负责同步 Calculate 的本地并发门禁，状态为 Running/Faulted/Stopping/Stopped。
+`PluginExecutionState` 维护输入/结果限制、运行/等待容量及 Running/Faulted/Stopping/Stopped 状态。
+`PluginRuntime` 是其唯一同步所有者，保留原 mutex、condition_variable、算法线程和看门狗。
 首次执行看门狗超时进入 Faulted，唤醒全部排队请求并永久拒绝新计算；实际运行槽仅在算法真正结束后归还。
 执行线程持有 Runtime 实现、执行器及动态库，RPC 返回不代表算法结束。禁用看门狗（运行时 executionTimeout 为 0）仍使用受管理的执行线程。
 
@@ -128,34 +129,69 @@ StandaloneApp
 
 `dcpctl` 只有在进程身份、owner PID、ready 和对应 Worker/Plugin 投影一致时才显示 `RUNNING`；否则显示 `STOPPED` 或 `UNKNOWN`。
 
-## 7. 依赖方向
+## 7. 职责与依赖方向
 
-```text
-common <- plugins core
-common <- worker
-common <- master
-worker <- standalone
-master <- standalone
-plugins host executables -> plugins core
+| 层次 | 业务职责 | 依赖规则 |
+|---|---|---|
+| core | 状态转换、路由、容量、TTL、结果预算和校验 | 不依赖 brpc/bthread/butil、Proto、runtime、rpc 或 app；不拥有同步与后台任务 |
+| runtime | 业务表的同步所有者、执行器、清理与在途生命周期 | 依赖 core，bthread 等实现依赖为 PRIVATE |
+| rpc | 客户端、服务桩、Proto/HTTP 转换、通信会话 | 调用 runtime，依赖对应协议目标 |
+| app | 配置、组件创建、启动回滚与停机 | 装配正式 runtime 和 rpc |
+
+以下箭头表示构建目标依赖，三个模块各自遵循同一方向：
+
+```mermaid
+flowchart TD
+    executable[进程入口] --> app[对应模块 app]
+    app --> rpc[对应模块 rpc]
+    app --> runtime[对应模块 runtime]
+    rpc --> runtime
+    runtime --> core[对应模块 core]
+    rpc --> protocol[v2 协议 / HTTP]
+    core --> contract[执行与身份合同 / 字段校验]
+    standalone[dcp_standalone_core] --> master[dcp_master_app]
+    standalone --> worker[dcp_worker_app]
 ```
 
-硬约束：
+Master 与 Worker 的 core/runtime/rpc/app 均禁止互链；Plugin 各层禁止反向依赖两者。Worker 全部生产目标禁止 SQLite。Standalone 与跨模块集成测试可以组合正式目标。
 
-- Master 不链接 `dcp_worker_core`，正式调用只通过 RPC。
-- Worker 不链接 `dcp_master_core`。
-- Standalone 可以同时链接 Master 与 Worker，但不得实现第三套任务语义。
-- 核心业务类型不依赖 protobuf；Proto 转换停留在 RPC/HTTP 适配层。
-- Plugin Process 不反向依赖 Master 或 Worker 实现。
+业务类型继续放在现有 `Job`、`Worker`、`Plugin`、`Task`、插件 `Core` 目录；不另建 Domain 目录。每个实现文件只属于一个生产目标，依赖门禁检查实际编译和链接证据。
+
+### 7.1 状态所有者与锁范围
+
+| 业务状态 | 外围所有者 | 同步与外围工作 |
+|---|---|---|
+| `JobTable` | `JobRegistry` | 原 bthread 锁内迁移、查询和预算操作；时间由外围采样 |
+| `WorkerDirectory` | `WorkerDirectoryOwner`，由 `WorkerService` 与在途预留共享持有 | 选择和占用在同一原 bthread 临界区；释放也经该锁；SQLite 投影在锁外 |
+| `PluginCatalog` | `PluginDirectory` | 原 bthread 锁内登记、选择、心跳及移除；注册日志、通知回调在锁外 |
+| `TaskAdmission` | `TaskService::Impl` | 原 std::mutex 内准入/释放，condition_variable 等待排空；完整计算不持锁 |
+| `PluginExecutionState` | `PluginRuntime::Impl` | 原 std::mutex 内运行/等待计数与故障/停止转换；算法和结果校验在锁外 |
+
+目录查询返回值或快照，不暴露内部容器引用。核心时间操作显式接收 steady_clock 时间点；查询过滤过期实例，定时清理才实际移除，不新增每次查询前的全表清扫。
+
+`WorkerReservation` 属于 runtime，move-only 且精确释放一次。它共享持有同步所有者和不透明旧槽位；服务销毁或 endpoint 替换后，旧预留仍可安全归还旧实例容量。核心不使用原子计数。
+
+`WorkerRegistration`、`PluginRegistration` 负责票号与并发提交。固定锁顺序为注册协调锁→目录锁；Probe 在锁外，回到锁内验证最新票号后提交。慢 Probe 不覆盖更新注册。
+
+`PluginService` 通过执行函数调用客户端。通道复用与条件淘汰属于 RPC Client；App 接线显式移除及停止清理，保留原触发点，缓存淘汰不销毁在途调用持有的通道。
+
+### 7.2 生命周期
+
+- Master：先撤销 ready，停止 HTTP 与控制面 Server 接纳并等待 handler，再停止 JobService 和目录清理，最后释放组件及数据库。
+- Worker：关闭 Task RPC 准入，停止/等待 RPC handler，排空 TaskService，停止 MasterSession 并切断回调目标，停止 Plugin 清理并清空目录/通道，最后释放任务组件。启动失败按已完成阶段回滚。
+- Plugin：保持第 4 节的截止时间和退出策略；RPC 超时不提前归还真实槽位，执行线程持有执行器及动态库直到实际退出。
+- Standalone：组合正式 App，保持 Master→Worker 启动和逆序回滚，业务通信仍经过 localhost RPC。
 
 ## 8. 构建目标
 
-| 目录 | 主要目标 |
-|---|---|
-| `src/common` | `dcp_protocol_*_v2`、`dcp::config`、`dcp::log` 等基础目标 |
-| `src/master` | `dcp_master_core`、`dcp_master` |
-| `src/worker` | `dcp_worker_core`、`dcp_worker` |
-| `src/standalone` | `dcp_standalone_core`、`dcp_standalone` |
-| `src/plugins` | `dcp_plugin_runtime`、`dcp_model_host`、`dcp_plugin_host` |
+| 模块 | 业务核心 | 运行时 | 通信 | 装配 / 入口 |
+|---|---|---|---|---|
+| Master | `dcp_master_core` | `dcp_master_runtime` | `dcp_master_rpc` | `dcp_master_app` / `dcp_master` |
+| Worker | `dcp_worker_core` | `dcp_worker_runtime` | `dcp_worker_rpc` | `dcp_worker_app` / `dcp_worker` |
+| Plugin | `dcp_plugin_core` | `dcp_plugin_runtime` | `dcp_plugin_rpc` | `dcp_plugin_app` / `dcp_model_host`、`dcp_plugin_host` |
+| Standalone | 复用正式核心 | 复用正式运行时 | 复用正式通信 | `dcp_standalone_core` / `dcp_standalone` |
+
+基础能力仍使用 `dcp_protocol_*_v2`、`dcp::execution_contract`、`dcp::config`、`dcp::log` 等窄目标。
 
 具体配置、HTTP、测试和部署命令见 [reference.md](reference.md)。
 

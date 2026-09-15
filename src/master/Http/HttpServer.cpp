@@ -10,9 +10,9 @@
 #include <chrono>
 #include <ctime>
 #include <utility>
-
 #include <mutex>
 #include <thread>
+
 #include <httplib.h>
 
 #include "Log/Log.h"

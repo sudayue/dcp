@@ -20,7 +20,6 @@
 #include "JobExecutor.h"
 #include "JobRegistry.h"
 #include "Worker/WorkerService.h"
-
 #include "JobOptions.h"
 
 namespace dcp {
@@ -35,8 +34,6 @@ struct RouteJobStartResult
 
 using MasterJobRecord = JobRecord;
 using JobIdGenerator = std::function<std::string()>;
-
-/** @brief JobService 配置选项 */
 
 /** @brief 编排同步 Run、异步有界执行、状态投影与终态清理 */
 class JobService

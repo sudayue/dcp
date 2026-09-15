@@ -1,8 +1,11 @@
 #include "WorkerService.h"
+
 #include <mutex>
 #include <utility>
+
 #include "Log/Log.h"
 #include "WorkerDirectoryOwner.h"
+
 namespace dcp {
 WorkerService::WorkerService(WorkerServiceOptions options, RuntimeDb& runtimeDb)
     : m_options(std::move(options)),
@@ -13,6 +16,7 @@ WorkerService::WorkerService(WorkerServiceOptions options, RuntimeDb& runtimeDb)
         m_options.clockNow = []() { return std::chrono::steady_clock::now(); };
     }
 }
+
 bool WorkerService::Start()
 {
     std::lock_guard<bthread::Mutex> lifecycleLock(m_lifecycleMutex);
@@ -27,6 +31,7 @@ bool WorkerService::Start()
     m_sweepStarted = true;
     return true;
 }
+
 void WorkerService::Stop()
 {
     std::lock_guard<bthread::Mutex> lifecycleLock(m_lifecycleMutex);
@@ -42,6 +47,7 @@ void WorkerService::Stop()
     bthread_join(m_sweepBthread, nullptr);
     m_sweepStarted = false;
 }
+
 void WorkerService::ProjectWorker(const WorkerSession& session, std::uint64_t sequence)
 {
     WorkerRuntimeRow worker{session.endpoint, sequence};
@@ -49,6 +55,7 @@ void WorkerService::ProjectWorker(const WorkerSession& session, std::uint64_t se
         WARNLOG("Worker 注册投影失败：%s", session.endpoint.c_str());
     }
 }
+
 void WorkerService::ProjectPlugins(const WorkerSession& session, std::uint64_t sequence,
                                    const std::vector<PluginInfo>& plugins)
 {
@@ -62,6 +69,7 @@ void WorkerService::ProjectPlugins(const WorkerSession& session, std::uint64_t s
         WARNLOG("Worker Plugin 逻辑投影失败：%s", session.endpoint.c_str());
     }
 }
+
 void WorkerService::ProjectOffline(const WorkerSession& session, std::uint64_t sequence)
 {
     WorkerRuntimeRow worker{session.endpoint, sequence};
@@ -69,6 +77,7 @@ void WorkerService::ProjectOffline(const WorkerSession& session, std::uint64_t s
         WARNLOG("Worker 离线投影失败：%s", session.endpoint.c_str());
     }
 }
+
 void* WorkerService::ExpiryRoutine(void* argument)
 {
     auto* service = static_cast<WorkerService*>(argument);
@@ -83,6 +92,7 @@ void* WorkerService::ExpiryRoutine(void* argument)
     }
     return nullptr;
 }
+
 WorkerRegisterResult WorkerService::RegisterWorkerV2(const std::string& endpoint, const std::string& instanceId,
                                                      std::uint32_t capacity)
 {
@@ -96,6 +106,7 @@ WorkerRegisterResult WorkerService::RegisterWorkerV2(const std::string& endpoint
     }
     return change.result;
 }
+
 WorkerPluginReportResult WorkerService::ApplyPluginReport(const WorkerPluginReport& report)
 {
     WorkerReportChange change;
@@ -108,6 +119,7 @@ WorkerPluginReportResult WorkerService::ApplyPluginReport(const WorkerPluginRepo
     }
     return change.result;
 }
+
 ReserveResult WorkerService::ReserveWorker(const execution_contract::RouteKey& routeKey)
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
@@ -116,8 +128,9 @@ ReserveResult WorkerService::ReserveWorker(const execution_contract::RouteKey& r
         return *failure;
     }
     auto lease = std::get<WorkerLease>(std::move(result));
-    return WorkerReservation(m_owner, std::move(lease.slot), std::move(lease.target));
+    return WorkerReservation(m_owner, std::move(lease));
 }
+
 bool WorkerService::InvalidateSession(const WorkerDispatchTarget& target)
 {
     std::optional<WorkerProjection> removed;
@@ -130,6 +143,7 @@ bool WorkerService::InvalidateSession(const WorkerDispatchTarget& target)
     }
     return removed.has_value();
 }
+
 std::size_t WorkerService::ExpireSessions()
 {
     std::vector<WorkerProjection> removed;
@@ -142,26 +156,31 @@ std::size_t WorkerService::ExpireSessions()
     }
     return removed.size();
 }
+
 bool WorkerService::TouchWorker(const WorkerSession& session)
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
     return m_owner->directory.TouchWorker(session, m_options.clockNow());
 }
+
 std::size_t WorkerService::WorkerCount() const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
     return m_owner->directory.WorkerCount();
 }
+
 bool WorkerService::HasWorker(const std::string& endpoint) const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
     return m_owner->directory.HasWorker(endpoint);
 }
+
 ModelLookupResult WorkerService::ResolveModel(std::int64_t pluginId) const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
     return m_owner->directory.ResolveModel(pluginId, m_options.clockNow());
 }
+
 std::vector<PluginInfo> WorkerService::ListPlugins() const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);

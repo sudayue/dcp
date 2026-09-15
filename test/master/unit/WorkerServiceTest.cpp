@@ -12,7 +12,6 @@
 #include <vector>
 
 #include <unistd.h>
-
 #include <gtest/gtest.h>
 #include <sqlite3.h>
 

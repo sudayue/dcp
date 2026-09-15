@@ -46,7 +46,7 @@ jobs:
       - name: Build (Conan)
         run: ./scripts/build.sh ${{ matrix.build_type }}
 
-      - name: Check target dependencies
+      - name: Check core source, compile and link isolation
         run: python3 scripts/ci/check-target-dependencies.py --build-dir build/${{ matrix.build_type }}
 
       - name: Run tests
