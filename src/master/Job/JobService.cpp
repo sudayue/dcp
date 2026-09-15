@@ -90,7 +90,7 @@ RouteJobStartResult JobService::StartJob(const std::string& routeKey, const std:
 
         const bool submitted = m_executor.TrySubmit(
             [this, jobId, routeKey, payloadJson]() { ExecuteAsync(jobId, routeKey, payloadJson); },
-            [this, jobId]() { m_jobRegistry.ApplyDispatchFailureIfPending(jobId, "Master 正在停止，任务未开始执行"); });
+            [this, jobId]() { m_jobRegistry.FailPendingJob(jobId, "Master 正在停止，任务未开始执行"); });
         if (!submitted) {
             m_jobRegistry.RemovePendingJob(jobId);
             return {JobStartCode::kUnavailable, "异步任务队列已满或正在停止，请稍后重试", ""};

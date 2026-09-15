@@ -6,7 +6,6 @@
 #ifndef DCP_MASTER_WORKER_WORKER_TYPES_H
 #define DCP_MASTER_WORKER_WORKER_TYPES_H
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -56,14 +55,8 @@ struct WorkerDispatchTarget
     std::string workerInstanceId;
 };
 
-/** @brief 单个 Worker 进程实例的调度容量槽 */
-struct WorkerSlot
-{
-    std::string endpoint;
-    std::string instanceId;
-    std::uint32_t capacity = 0;
-    std::atomic<std::uint32_t> active{0};
-};
+class WorkerSlot;
+struct WorkerDirectoryOwner;
 
 /**
  * @brief 一次 Worker 调度容量预留
@@ -86,10 +79,13 @@ public:
 private:
     friend class WorkerService;
 
-    explicit WorkerReservation(std::shared_ptr<WorkerSlot> slot);
+    WorkerReservation(std::shared_ptr<WorkerDirectoryOwner> owner, std::shared_ptr<WorkerSlot> slot,
+                      WorkerDispatchTarget target);
     void Release() noexcept;
 
+    std::shared_ptr<WorkerDirectoryOwner> m_owner;
     std::shared_ptr<WorkerSlot> m_slot;
+    WorkerDispatchTarget m_target;
 };
 
 /** @brief route_key 调度预留失败原因 */

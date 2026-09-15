@@ -9,6 +9,7 @@
 #ifndef DCP_MASTER_WORKER_WORKER_SERVICE_H
 #define DCP_MASTER_WORKER_WORKER_SERVICE_H
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -30,7 +31,7 @@
 #include "common/Execution/ExecutionContract.h"
 
 #include "Runtime/RuntimeDb.h"
-#include "Worker/WorkerTypes.h"
+#include "WorkerTypes.h"
 
 namespace dcp {
 
@@ -119,44 +120,14 @@ public:
     std::vector<PluginInfo> ListPlugins() const;
 
 private:
-    struct WorkerState
-    {
-        std::string instanceId;
-        std::vector<PluginInfo> reportedPlugins;
-        WorkerServiceTimePoint lastHeartbeatAt;
-        bool hasPluginReport = false;
-        std::shared_ptr<WorkerSlot> slot;
-    };
-
-    struct RemovedWorker
-    {
-        WorkerSession session;
-        std::uint64_t projectionSequence = 0;
-    };
-
-    struct WorkerRouteBucket
-    {
-        std::vector<std::shared_ptr<WorkerSlot>> workers;
-        std::size_t roundRobinCursor = 0;
-    };
-
-    void AddWorkerRoutesLocked(const WorkerState& state);
-    void RemoveWorkerRoutesLocked(const WorkerState& state);
-    bool IsFresh(const WorkerState& state, WorkerServiceTimePoint now) const;
-    bool IsExpired(const WorkerState& state, WorkerServiceTimePoint now) const;
-    static bool HasElapsed(WorkerServiceTimePoint start, std::chrono::milliseconds timeout, WorkerServiceTimePoint now);
     void ProjectWorker(const WorkerSession& session, std::uint64_t sequence);
     void ProjectPlugins(const WorkerSession& session, std::uint64_t sequence, const std::vector<PluginInfo>& plugins);
     void ProjectOffline(const WorkerSession& session, std::uint64_t sequence);
-    std::vector<RemovedWorker> RemoveExpiredWorkersLocked();
     static void* ExpiryRoutine(void* argument);
 
     WorkerServiceOptions m_options;
     RuntimeDb& m_runtimeDb;
-    mutable bthread::Mutex m_mutex;
-    std::unordered_map<std::string, WorkerState> m_workers;
-    std::map<execution_contract::RouteKey, WorkerRouteBucket> m_workersByRoute;
-    std::uint64_t m_projectionSequence = 0;
+    std::shared_ptr<WorkerDirectoryOwner> m_owner;
 
     std::atomic<bool> m_running{false};
     bool m_sweepStarted = false;

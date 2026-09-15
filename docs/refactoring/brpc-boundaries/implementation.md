@@ -31,3 +31,7 @@ Master 的 WorkerService、JobRegistry，Worker 的 PluginDirectory、TaskServic
 - Debug 完整测试：允许 localhost socket 后，59/59 通过。受限沙箱内的 socket 创建失败是环境限制。
 - 原依赖门禁通过；它尚未禁止 core 依赖 brpc。
 - 两个 Release 路由基准各运行五轮，原始数据见 `baseline-benchmarks.json`。使用原生产同步入口、10000/16/100000 参数。
+
+### 目录组织调整
+
+按用户反馈，提取类型继续放在现有 Job、Worker、Plugin、Task 等业务目录，不新增 Domain 目录。纯核心由显式 CMake 源文件归属与依赖门禁约束。

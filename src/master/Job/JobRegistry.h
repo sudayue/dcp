@@ -16,20 +16,15 @@
 
 #include <bthread/mutex.h>
 
-#include "JobTypes.h"
+#include "JobTable.h"
 
 namespace dcp {
 
 using JobRegistryClockNow = std::function<std::chrono::steady_clock::time_point()>;
 
-/** @brief Job 终态保留与结果存储预算 */
-struct JobRegistryOptions
+/** @brief 外围时钟与业务保留预算配置 */
+struct JobRegistryOptions : JobTableOptions
 {
-    std::chrono::milliseconds terminalRetention{3600000};
-    std::size_t maxTerminalJobs = 10000;
-    std::size_t maxResultBytesPerJob = 8 * 1024 * 1024;
-    std::size_t maxTotalResultBytes = 256 * 1024 * 1024;
-    std::size_t cleanupBatchSize = 256;
     JobRegistryClockNow clockNow = []() { return std::chrono::steady_clock::now(); };
 };
 
@@ -44,28 +39,17 @@ public:
     bool RemovePendingJob(const std::string& jobId);
     bool MarkRunning(const std::string& jobId);
     bool CompleteJob(const std::string& jobId, const execution_contract::ExecutionOutcome& outcome);
-    bool ApplyDispatchFailureIfPending(const std::string& jobId, const std::string& errorMessage);
+    /** @brief 将 Pending 作业标记为派发失败；其他状态保持不变 */
+    bool FailPendingJob(const std::string& jobId, const std::string& errorMessage);
     std::optional<JobRecord> FindJob(const std::string& jobId) const;
     std::size_t JobCount() const;
     std::size_t CleanupTerminalJobs();
     std::size_t TotalResultBytes() const;
 
 private:
-    using TerminalIndexKey = std::pair<std::chrono::steady_clock::time_point, std::string>;
-
-    static bool IsTerminal(JobState state);
-    void FailRecord(JobRecord* record, const std::string& errorMessage);
-    void MarkTerminalLocked(JobRecord* record);
-    bool StoreResultLocked(JobRecord* record, const std::string& resultJson);
-    bool ReclaimResultBudgetLocked(std::size_t requiredAdditionalBytes, const std::string& excludedJobId);
-    void ClearResultLocked(JobRecord* record);
-    void RemoveJobLocked(const std::string& jobId);
-
     mutable bthread::Mutex m_mutex;
-    JobRegistryOptions m_options;
-    std::unordered_map<std::string, JobRecord> m_jobs;
-    std::set<TerminalIndexKey> m_terminalJobs;
-    std::size_t m_totalResultBytes = 0;
+    JobRegistryClockNow m_clockNow;
+    JobTable m_table;
 };
 
 }  // namespace dcp

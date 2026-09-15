@@ -11,7 +11,7 @@ set(DCP_MASTER_TEST_INCLUDES
 )
 
 set(DCP_MASTER_TEST_LIBS
-    dcp_master_core
+    dcp_master_runtime
 )
 
 set(DCP_MASTER_WORKER_TEST_LIBS
@@ -121,4 +121,10 @@ dcp_add_gtest(dcp_master_execution_outcome_flow_test
     SOURCES integration/ExecutionOutcomeFlowTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
     LIBS ${DCP_MASTER_WORKER_TEST_LIBS} dcp_plugin_runtime dcp::brpc nlohmann_json::nlohmann_json
+)
+
+dcp_add_gtest(dcp_master_core_test
+    SOURCES unit/JobTableTest.cpp unit/WorkerDirectoryTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/master
+    LIBS dcp_master_core
 )

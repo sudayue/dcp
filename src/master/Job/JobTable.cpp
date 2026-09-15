@@ -1,0 +1,206 @@
+/**
+ * @file JobTable.cpp
+ * @brief Master 异步 Job 状态与结果预算注册表实现
+ */
+
+#include "JobTable.h"
+
+#include <algorithm>
+#include <utility>
+
+namespace dcp {
+namespace {
+
+constexpr const char* kResultStorageLimitMessage = "任务结果超过 Master 存储限制";
+
+}  // namespace
+
+JobTable::JobTable() : JobTable(JobTableOptions{}) {}
+
+JobTable::JobTable(JobTableOptions options) : m_options(std::move(options)) {}
+
+bool JobTable::CreatePendingJob(const std::string& jobId, const std::string& routeKey, JobTimePoint now)
+{
+    if (jobId.empty() || routeKey.empty()) {
+        return false;
+    }
+    JobRecord record;
+    record.jobId = jobId;
+    record.routeKey = routeKey;
+    record.updatedAt = now;
+    return m_jobs.emplace(jobId, std::move(record)).second;
+}
+
+bool JobTable::RemovePendingJob(const std::string& jobId)
+{
+    const auto job = m_jobs.find(jobId);
+    if (job == m_jobs.end() || job->second.state != JobState::kPending) {
+        return false;
+    }
+    m_jobs.erase(job);
+    return true;
+}
+
+bool JobTable::MarkRunning(const std::string& jobId, JobTimePoint now)
+{
+    const auto job = m_jobs.find(jobId);
+    if (job == m_jobs.end() || job->second.state != JobState::kPending) {
+        return false;
+    }
+    job->second.state = JobState::kRunning;
+    job->second.updatedAt = now;
+    return true;
+}
+
+bool JobTable::CompleteJob(const std::string& jobId, const execution_contract::ExecutionOutcome& outcome,
+                           JobTimePoint now)
+{
+    const auto job = m_jobs.find(jobId);
+    if (job == m_jobs.end() || IsTerminal(job->second.state)) {
+        return false;
+    }
+    JobRecord& record = job->second;
+    if (!outcome.IsSucceeded()) {
+        FailRecord(&record, outcome.Message().empty() ? "异步计算失败" : outcome.Message(), now);
+        return true;
+    }
+    if (!StoreResult(&record, outcome.ResultJson())) {
+        FailRecord(&record, kResultStorageLimitMessage, now);
+        return true;
+    }
+    record.state = JobState::kSucceeded;
+    record.progressPercent = 100;
+    record.errorMessage.clear();
+    record.updatedAt = now;
+    MarkTerminal(&record, now);
+    return true;
+}
+
+bool JobTable::FailPendingJob(const std::string& jobId, const std::string& errorMessage, JobTimePoint now)
+{
+    const auto job = m_jobs.find(jobId);
+    if (job == m_jobs.end() || job->second.state != JobState::kPending) {
+        return false;
+    }
+    FailRecord(&job->second, errorMessage, now);
+    return true;
+}
+
+std::optional<JobRecord> JobTable::FindJob(const std::string& jobId) const
+{
+    const auto job = m_jobs.find(jobId);
+    return job == m_jobs.end() ? std::nullopt : std::optional<JobRecord>(job->second);
+}
+
+std::size_t JobTable::JobCount() const
+{
+    return m_jobs.size();
+}
+
+std::size_t JobTable::CleanupTerminalJobs(JobTimePoint now)
+{
+    std::size_t removedCount = 0;
+    while (removedCount < m_options.cleanupBatchSize && !m_terminalJobs.empty()) {
+        const auto oldest = m_terminalJobs.begin();
+        const bool retentionExpired = m_options.terminalRetention != std::chrono::milliseconds::max() &&
+                                      now - oldest->first > m_options.terminalRetention;
+        const bool tooManyTerminalJobs = m_terminalJobs.size() > m_options.maxTerminalJobs;
+        const bool overResultBudget = m_totalResultBytes > m_options.maxTotalResultBytes;
+        if (!retentionExpired && !tooManyTerminalJobs && !overResultBudget) {
+            break;
+        }
+        RemoveJob(oldest->second);
+        ++removedCount;
+    }
+    return removedCount;
+}
+
+std::size_t JobTable::TotalResultBytes() const
+{
+    return m_totalResultBytes;
+}
+
+bool JobTable::IsTerminal(JobState state)
+{
+    return state == JobState::kSucceeded || state == JobState::kFailed;
+}
+
+void JobTable::FailRecord(JobRecord* record, const std::string& errorMessage, JobTimePoint now)
+{
+    record->state = JobState::kFailed;
+    record->progressPercent = 100;
+    record->errorMessage = errorMessage.empty() ? "任务执行失败" : errorMessage;
+    record->updatedAt = now;
+    MarkTerminal(record, now);
+}
+
+void JobTable::MarkTerminal(JobRecord* record, JobTimePoint now)
+{
+    if (!IsTerminal(record->state) || record->finishedAt.has_value()) {
+        return;
+    }
+    record->finishedAt = now;
+    m_terminalJobs.emplace(*record->finishedAt, record->jobId);
+}
+
+bool JobTable::StoreResult(JobRecord* record, const std::string& resultJson)
+{
+    const std::size_t newResultBytes = resultJson.size();
+    const std::size_t oldResultBytes = record->resultJson.size();
+    if (newResultBytes > m_options.maxResultBytesPerJob) {
+        ClearResult(record);
+        return false;
+    }
+    const std::size_t additionalBytes = newResultBytes > oldResultBytes ? newResultBytes - oldResultBytes : 0;
+    if (!ReclaimResultBudget(additionalBytes, record->jobId)) {
+        ClearResult(record);
+        return false;
+    }
+    record->resultJson = resultJson;
+    if (newResultBytes >= oldResultBytes) {
+        m_totalResultBytes += newResultBytes - oldResultBytes;
+    } else {
+        m_totalResultBytes -= oldResultBytes - newResultBytes;
+    }
+    return true;
+}
+
+bool JobTable::ReclaimResultBudget(std::size_t requiredAdditionalBytes, const std::string& excludedJobId)
+{
+    const auto hasBudget = [this, requiredAdditionalBytes]() {
+        return requiredAdditionalBytes <= m_options.maxTotalResultBytes &&
+               m_totalResultBytes <= m_options.maxTotalResultBytes - requiredAdditionalBytes;
+    };
+    while (!hasBudget()) {
+        auto candidate = m_terminalJobs.begin();
+        while (candidate != m_terminalJobs.end() && candidate->second == excludedJobId) {
+            ++candidate;
+        }
+        if (candidate == m_terminalJobs.end()) {
+            return false;
+        }
+        RemoveJob(candidate->second);
+    }
+    return true;
+}
+
+void JobTable::ClearResult(JobRecord* record)
+{
+    m_totalResultBytes -= std::min(m_totalResultBytes, record->resultJson.size());
+    record->resultJson.clear();
+}
+
+void JobTable::RemoveJob(const std::string& jobId)
+{
+    const auto job = m_jobs.find(jobId);
+    if (job == m_jobs.end()) {
+        return;
+    }
+    if (job->second.finishedAt.has_value()) {
+        m_terminalJobs.erase({*job->second.finishedAt, jobId});
+    }
+    ClearResult(&job->second);
+    m_jobs.erase(job);
+}
+
+}  // namespace dcp

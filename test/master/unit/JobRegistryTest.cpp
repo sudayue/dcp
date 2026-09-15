@@ -48,12 +48,12 @@ TEST(JobRegistryTest, DispatchFailureOnlyChangesPendingJob)
 {
     JobRegistry registry;
     ASSERT_TRUE(registry.CreatePendingJob("job-a", "model/7"));
-    ASSERT_TRUE(registry.ApplyDispatchFailureIfPending("job-a", "队列停止"));
+    ASSERT_TRUE(registry.FailPendingJob("job-a", "队列停止"));
     const auto record = registry.FindJob("job-a");
     ASSERT_TRUE(record.has_value());
     EXPECT_EQ(JobState::kFailed, record->state);
     EXPECT_EQ("队列停止", record->errorMessage);
-    EXPECT_FALSE(registry.ApplyDispatchFailureIfPending("job-a", "重复失败"));
+    EXPECT_FALSE(registry.FailPendingJob("job-a", "重复失败"));
 }
 
 TEST(JobRegistryTest, OversizedResultBecomesFailure)

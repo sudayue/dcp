@@ -57,6 +57,23 @@ protected:
     std::unique_ptr<RuntimeDb> m_runtimeDb;
 };
 
+TEST_F(WorkerServiceTest, ReservationSurvivesOwnerAndMoveAssignment)
+{
+    std::optional<WorkerReservation> reservation;
+    {
+        WorkerService service({}, *m_runtimeDb);
+        ASSERT_TRUE(service.RegisterWorkerV2("localhost:9000", "old", 2).accepted);
+        ASSERT_TRUE(service.ApplyPluginReport(MakeReport("localhost:9000", "old")).accepted);
+        auto first = service.ReserveWorker(Route("model/7"));
+        auto second = service.ReserveWorker(Route("model/7"));
+        reservation.emplace(std::get<WorkerReservation>(std::move(first)));
+        *reservation = std::get<WorkerReservation>(std::move(second));
+        EXPECT_TRUE(std::holds_alternative<WorkerReservation>(service.ReserveWorker(Route("model/7"))));
+    }
+    EXPECT_EQ("old", reservation->Target().workerInstanceId);
+    reservation.reset();
+}
+
 TEST_F(WorkerServiceTest, ProjectionWriteFailureDoesNotChangeBusinessRouting)
 {
     sqlite3* external = nullptr;

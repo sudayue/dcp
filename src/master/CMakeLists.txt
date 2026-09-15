@@ -1,7 +1,11 @@
+add_library(dcp_master_core STATIC Job/JobTable.cpp Worker/WorkerDirectory.cpp)
+target_include_directories(dcp_master_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(dcp_master_core PUBLIC dcp::execution_contract PRIVATE dcp::warnings)
+
 # 北向 HTTP 已切换为 cpp-httplib + nlohmann/json（R10），不再有 protoc 生成的北向协议目标。
 link_libraries(dcp::warnings)
 
-add_library(dcp_master_core STATIC
+add_library(dcp_master_runtime STATIC
     App/MasterApp.cpp
     App/MasterConfig.cpp
     Http/HttpGateway.cpp
@@ -17,13 +21,14 @@ add_library(dcp_master_core STATIC
     Worker/MasterControlV2Rpc.cpp
 )
 
-target_include_directories(dcp_master_core
+target_include_directories(dcp_master_runtime
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-target_link_libraries(dcp_master_core
+target_link_libraries(dcp_master_runtime
     PUBLIC
+        dcp_master_core
         dcp::brpc
         dcp::config
         dcp::execution_contract
@@ -53,5 +58,5 @@ target_link_libraries(dcp_master
         dcp::brpc
         dcp::config
         dcp::log
-        dcp_master_core
+        dcp_master_runtime
 )
