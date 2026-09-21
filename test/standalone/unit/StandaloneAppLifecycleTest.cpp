@@ -20,22 +20,36 @@ namespace {
 class StandaloneAppLifecycleTest : public ::testing::Test
 {
 protected:
-    StandaloneApp::Options MakeOptions() const
+    StandaloneApp::Options MakeOptions()
     {
+        m_httpPort = dcp::test::AllocateAvailablePort();
+        m_controlPort = dcp::test::AllocateAvailablePort();
+        m_workerPort = dcp::test::AllocateAvailablePort();
+
         StandaloneApp::Options options;
-        options.port = dcp::test::AllocateAvailablePort();
-        options.workerControlPort = dcp::test::AllocateAvailablePort();
-        // Worker endpoint 必须是 Master 可反连的固定地址，端口取自分配结果避免冲突
-        options.workerEndpoint = "127.0.0.1:" + std::to_string(options.workerControlPort + 1);
+        options.port = m_httpPort;
+        options.workerControlPort = m_controlPort;
+        // Worker endpoint 必须是 Master 可反连的固定地址；端口同样经独立分配取得，
+        // 不得由 workerControlPort + 1 推导：那个端口未经占用校验，并行测试下会被其他
+        // 测试进程持有，导致 Worker 绑定失败
+        options.workerEndpoint = "127.0.0.1:" + std::to_string(m_workerPort);
         options.pluginRuntimeDatabasePath = "/tmp/dcp_standalone_lifecycle_" + std::to_string(::getpid()) + ".db";
         return options;
     }
+
+    /** @brief 三个监听端口是否均分配成功 */
+    bool PortsAllocated() const { return m_httpPort > 0 && m_controlPort > 0 && m_workerPort > 0; }
+
+private:
+    int m_httpPort = 0;
+    int m_controlPort = 0;
+    int m_workerPort = 0;
 };
 
 TEST_F(StandaloneAppLifecycleTest, FailAfterMasterStartRollsBackAndFailsIdempotently)
 {
     StandaloneApp::Options options = MakeOptions();
-    if (options.port <= 0 || options.workerControlPort <= 0) {
+    if (!PortsAllocated()) {
         GTEST_SKIP() << "cannot allocate loopback port";
     }
     options.failAfterMasterStart = [] { return true; };
@@ -50,7 +64,7 @@ TEST_F(StandaloneAppLifecycleTest, FailAfterMasterStartRollsBackAndFailsIdempote
 TEST_F(StandaloneAppLifecycleTest, SuccessfulStartServesStatusAndStopIsIdempotent)
 {
     StandaloneApp::Options options = MakeOptions();
-    if (options.port <= 0 || options.workerControlPort <= 0) {
+    if (!PortsAllocated()) {
         GTEST_SKIP() << "cannot allocate loopback port";
     }
 
