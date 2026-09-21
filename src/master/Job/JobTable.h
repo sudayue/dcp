@@ -76,7 +76,13 @@ private:
      *   待完成的作业尚未终态，不在终态索引中，不会被误删
      */
     void EnforceTerminalCapacity();
-    void FailRecord(JobRecord* record, const std::string& errorMessage, JobTimePoint now);
+    /**
+     * @brief 将记录置为失败终态并保留机器可读执行码
+     * @param code 执行结果码，写入 `record->executionCode`；与 errorMessage 分开保留，
+     *   使文案调整不影响客户端逻辑
+     */
+    void FailRecord(JobRecord* record, execution_contract::ExecutionCode code, const std::string& errorMessage,
+                    JobTimePoint now);
     void MarkTerminal(JobRecord* record, JobTimePoint now);
     bool StoreResult(JobRecord* record, const std::string& resultJson);
     bool ReclaimResultBudget(std::size_t requiredAdditionalBytes, const std::string& excludedJobId);

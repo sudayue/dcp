@@ -39,6 +39,10 @@ struct ExecutionFlowScenario
     PluginResponse::ErrorCode pluginErrorCode;
     bool stopPluginBeforeCalculate = false;
     bool pluginMustBeRemoved = false;
+    /// 北向 HTTP 状态码：超时单独映射 504，其余可重试失败映射 503
+    int expectedHttpStatus = 503;
+    /// 北向统一错误码（HttpGateway 的 ErrorCode 数值）：kUnavailable = 2002、kTimeout = 2003
+    int expectedErrorCode = 2002;
 };
 
 class FailingPluginRpc final : public dcp::plugin::v2::PluginRuntimeV2Service
@@ -191,9 +195,9 @@ TEST_P(ExecutionOutcomeFlowTest, PluginFailureMapsToExistingHttpContractAndAppli
     request.body = "{}";
     const GatewayHttpResponse response = m_gateway->Handle(request);
 
-    EXPECT_EQ(503, response.status);
+    EXPECT_EQ(GetParam().expectedHttpStatus, response.status);
     const auto responseJson = nlohmann::json::parse(response.body);
-    EXPECT_EQ(2002, responseJson.at("code"));
+    EXPECT_EQ(GetParam().expectedErrorCode, responseJson.at("code"));
     EXPECT_EQ(GetParam().pluginMustBeRemoved ? 0U : 1U, m_pluginDirectory.Count());
     EXPECT_TRUE(m_workerService->HasWorker(m_workerEndpoint));
 }
@@ -201,7 +205,9 @@ TEST_P(ExecutionOutcomeFlowTest, PluginFailureMapsToExistingHttpContractAndAppli
 INSTANTIATE_TEST_SUITE_P(
     ErrorPropagation, ExecutionOutcomeFlowTest,
     ::testing::Values(ExecutionFlowScenario{"ExecutionFailed", PluginResponse::EXECUTION_FAILED, false, false},
-                      ExecutionFlowScenario{"Timeout", PluginResponse::TIMEOUT, false, false},
+                      // 超时与“容量满/不可用”语义不同：前者执行是否完成未知且不得透明重试，
+                      // 故单独映射 504 / kTimeout(2003)，不再压到 503 / kUnavailable(2002)
+                      ExecutionFlowScenario{"Timeout", PluginResponse::TIMEOUT, false, false, 504, 2003},
                       ExecutionFlowScenario{"TransportFailure", PluginResponse::EXECUTION_FAILED, true, true},
                       ExecutionFlowScenario{"InstanceMismatch", PluginResponse::INSTANCE_MISMATCH, false, true}),
     [](const ::testing::TestParamInfo<ExecutionFlowScenario>& info) { return info.param.name; });

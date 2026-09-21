@@ -181,6 +181,26 @@ POST /api/dcp/v1/plugins/{route_key}/calculate
 
 请求体是插件 JSON 原文。响应由 `HttpGateway` 将内部调用状态映射为 HTTP 状态和统一 JSON。
 
+请求体字节上限由 `master.http.payload_max_bytes` 控制（默认 16 MiB），超限在读取阶段即返回 **413**，
+不进入 handler 与 JSON 解析。北向待处理请求数由 `master.http.max_queued_requests`（默认 256）约束，
+超出后新连接被丢弃而不是无限期排队——cpp-httplib 停机时会先排空已排队请求再退出且未提供丢弃接口，
+因此该上限同时决定了 `SIGTERM` 后的停机时延上界（≈ `max_queued_requests / worker_threads × 单请求最坏时延`）。
+
+内部执行码到北向错误码与 HTTP 状态的映射：
+
+| 内部执行码 | 北向 `code` | HTTP | 语义 |
+|---|---|---|---|
+| 成功 | `0` | 200 | — |
+| `kInvalidArgument` | `1001` | 400 | 输入非法，重试无意义 |
+| `kNotFound` | `1002` | 404 | `route_key` 无可用 Worker |
+| `kTimeout` | `2003` | **504** | 执行是否完成**未知**，不得透明重试 |
+| `kExecutionFailed` / `kUnavailable` / `kTransportFailure` / `kInstanceMismatch` | `2002` | 503 | 可重试 |
+| `kInternal` | `2001` | 500 | Master 内部错误 |
+
+> **兼容性说明**：超时早期版本与「容量满」一同压到 503，现单独映射 504。两者语义不同：
+> 503 可重试，504 意味着下游可能仍在执行（brpc 客户端取消不保证服务端操作取消），
+> 对有副作用的计算重试可能造成重复执行。依赖 503 判定超时的客户端需相应调整。
+
 兼容入口：
 
 ```text
@@ -199,7 +219,29 @@ GET  /api/dcp/v1/jobs/status?job_id=<job_id>
 
 异步任务由固定线程数、有界队列的 `JobExecutor` 执行，并与同步请求共用一次性 `Worker.Calculate` 执行链。
 队列满时受理请求返回 HTTP 503 且不创建 Job；受理后的传输失败写入 Job 的 `Failed` 终态，不透明换 Worker、
-不自动重试。
+不自动重试。队列除条数上限（`master.job_executor.queue_capacity`）外还受**字节预算**
+（`master.job_executor.queue_max_payload_bytes`，默认 256 MiB）约束——每个排队闭包各持一份完整输入，
+只限条数无法约束内存；单份输入上限由 `master.max_payload_bytes`（默认 16 MiB）控制，同步与异步入口
+均先做长度廉价拒绝再解析。
+
+查询响应字段：
+
+| 字段 | 出现时机 | 说明 |
+|---|---|---|
+| `found` / `job_id` / `message` | 恒有 | 查询本身的结果，**与 Job 是否执行成功无关** |
+| `status` | 恒有 | `PENDING` / `RUNNING` / `SUCCEEDED` / `FAILED` |
+| `job_error_code` | **仅终态** | 稳定机器可读执行码：`SUCCEEDED`、`INVALID_ARGUMENT`、`NOT_FOUND`、`UNAVAILABLE`、`EXECUTION_FAILED`、`TIMEOUT`、`TRANSPORT_FAILURE`、`INSTANCE_MISMATCH`、`INTERNAL`。一旦发布即为契约，不随文案调整而改变 |
+| `error_message` | 失败终态 | 人类可读文案，**可能已被截断**（上限 `master.job_registry.max_error_message_bytes`，默认 4096，截断时以 `...[truncated]` 结尾）；不得作为客户端分支依据 |
+| `result` | 成功终态 | 算法结果 JSON object |
+| `progress` | 非零时 | **只有 0 与 1.0 两个取值**（Pending/Running 为 0，终态为 1.0）。当前无端到端进度上报链，该字段不表示连续真实进度 |
+
+查询失败 Job 仍返回 **HTTP 200 + `code: 0`**：这表达「查询成功」，Job 自身的执行结果由 `status` 与
+`job_error_code` 表达。客户端应据此分支，不要以 HTTP 状态码判断 Job 成败。
+
+终态记录的保留受三重容量约束：数量硬上限 `max_terminal_jobs`（在**准入点**强制，不只是后台清扫目标）、
+结果字节预算 `max_total_result_bytes`、保留期 `terminal_retention_ms`。因此 **TTL 不是保留承诺**：
+容量淘汰会先于 TTL 删除记录，查询方不得假定终态结果一定保留到 TTL 到期，`404` 可能意味着「已淘汰」
+而非「从未存在」。
 
 ### 4.3 查询
 

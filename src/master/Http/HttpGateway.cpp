@@ -113,15 +113,51 @@ ErrorCode MapExecutionCodeToErrorCode(execution_contract::ExecutionCode code)
             return ErrorCode::kNotFound;
         case ExecutionCode::kInvalidArgument:
             return ErrorCode::kInvalidArgument;
+        // 超时单独分支（504）：它与“容量满/不可用”（503）语义不同——前者执行是否
+        // 完成未知且不得透明重试，后者可重试。归到 503 会使 ErrorCodeToHttpStatus
+        // 中既有的 504 分支成为死码，也使客户端无法区分两者
+        case ExecutionCode::kTimeout:
+            return ErrorCode::kTimeout;
         case ExecutionCode::kExecutionFailed:
         case ExecutionCode::kUnavailable:
         case ExecutionCode::kTransportFailure:
-        case ExecutionCode::kTimeout:
         case ExecutionCode::kInstanceMismatch:
             return ErrorCode::kUnavailable;
         case ExecutionCode::kInternal:
         default:
             return ErrorCode::kInternal;
+    }
+}
+
+/**
+ * @brief 执行码到稳定字符串的映射
+ *
+ * 作为 Job 查询响应的 `job_error_code`，供客户端按机器可读值分支。
+ * 字符串一旦发布即为契约，**不得随文案调整而改变**；新增执行码时在末尾追加。
+ */
+const char* ExecutionCodeToStableString(execution_contract::ExecutionCode code)
+{
+    using execution_contract::ExecutionCode;
+    switch (code) {
+        case ExecutionCode::kSucceeded:
+            return "SUCCEEDED";
+        case ExecutionCode::kInvalidArgument:
+            return "INVALID_ARGUMENT";
+        case ExecutionCode::kNotFound:
+            return "NOT_FOUND";
+        case ExecutionCode::kUnavailable:
+            return "UNAVAILABLE";
+        case ExecutionCode::kExecutionFailed:
+            return "EXECUTION_FAILED";
+        case ExecutionCode::kTimeout:
+            return "TIMEOUT";
+        case ExecutionCode::kTransportFailure:
+            return "TRANSPORT_FAILURE";
+        case ExecutionCode::kInstanceMismatch:
+            return "INSTANCE_MISMATCH";
+        case ExecutionCode::kInternal:
+        default:
+            return "INTERNAL";
     }
 }
 
@@ -519,6 +555,11 @@ GatewayHttpResponse HttpGateway::HandleQueryJob(const GatewayHttpRequest& reques
     body["found"] = true;
     body["job_id"] = record->jobId;
     body["status"] = InternalJobStateToString(record->state);
+    // 稳定 job error code：仅终态携带。不改 HTTP 状态码（查询成功 != Job 执行成功，
+    // 且现有兼容接口不宜直接改状态码），使客户端能按机器可读码分支而不必解析文案
+    if (record->executionCode.has_value()) {
+        body["job_error_code"] = ExecutionCodeToStableString(*record->executionCode);
+    }
     const double progress = static_cast<double>(record->progressPercent) / 100.0;
     if (progress != 0.0) {
         body["progress"] = progress;

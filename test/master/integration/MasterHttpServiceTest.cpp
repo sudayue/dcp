@@ -547,6 +547,63 @@ TEST(MasterHttpServiceTest, QueryJob_ByPath)
     app.Stop();
 }
 
+TEST(MasterHttpServiceTest, QueryJob_ExposesStableJobErrorCode)
+{
+    const int port = dcp::test::AllocateAvailablePort();
+    const int workerControlPort = dcp::test::AllocateAvailablePort();
+    if (port <= 0 || workerControlPort <= 0)
+        GTEST_SKIP();
+
+    dcp::MasterAppOptions masterOpts;
+    masterOpts.port = port;
+    masterOpts.workerControlPort = workerControlPort;
+    dcp::MasterApp app(masterOpts);
+    ASSERT_TRUE(app.Start());
+    // 故意不注册任何 Worker：异步作业必然以 kNotFound 终态结束
+
+    brpc::Channel ch;
+    brpc::ChannelOptions opts;
+    opts.protocol = "http";
+    ASSERT_EQ(ch.Init("127.0.0.1", port, &opts), 0);
+
+    brpc::Controller submitCntl;
+    submitCntl.http_request().uri() = kSubmitUri;
+    submitCntl.http_request().set_method(brpc::HTTP_METHOD_POST);
+    submitCntl.http_request().set_content_type("application/json");
+    submitCntl.request_attachment().append(kMinimalBhcPayload);
+    ch.CallMethod(nullptr, &submitCntl, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(submitCntl.Failed()) << submitCntl.ErrorText();
+
+    std::string jobId;
+    ASSERT_TRUE(ExtractJsonStringValue(submitCntl.response_attachment().to_string(), "job_id", &jobId));
+
+    // 轮询至终态：job_error_code 仅终态携带（Pending/Running 为缺席，
+    // 该不变量由 JobTableTest.PendingAndRunningCarryNoTerminalCode 在单元层覆盖）
+    nlohmann::json queryJson;
+    for (int attempt = 0; attempt < 500; ++attempt) {
+        brpc::Controller queryCntl;
+        queryCntl.http_request().uri() = "/api/dcp/v1/jobs/" + jobId;
+        queryCntl.http_request().set_method(brpc::HTTP_METHOD_GET);
+        ch.CallMethod(nullptr, &queryCntl, nullptr, nullptr, nullptr);
+        ASSERT_FALSE(queryCntl.Failed()) << queryCntl.ErrorText();
+        ASSERT_EQ(200, queryCntl.http_response().status_code());
+        queryJson = nlohmann::json::parse(queryCntl.response_attachment().to_string());
+        if (queryJson.contains("job_error_code")) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+
+    // 查询本身成功（HTTP 200）与 Job 执行失败必须分开表达；
+    // 客户端按稳定机器可读码分支，不靠解析自然语言文案
+    ASSERT_TRUE(queryJson.contains("job_error_code"));
+    EXPECT_EQ("NOT_FOUND", queryJson.at("job_error_code").get<std::string>());
+    EXPECT_EQ("FAILED", queryJson.at("status").get<std::string>());
+    EXPECT_FALSE(queryJson.at("error_message").get<std::string>().empty());
+
+    app.Stop();
+}
+
 TEST(MasterHttpServiceTest, QueryJob_NotFound)
 {
     const int port = dcp::test::AllocateAvailablePort();

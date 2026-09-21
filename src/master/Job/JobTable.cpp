@@ -12,6 +12,8 @@
 namespace dcp {
 namespace {
 
+using execution_contract::ExecutionCode;
+
 constexpr const char* kResultStorageLimitMessage = "任务结果超过 Master 存储限制";
 
 /// 错误文本被截断时追加的固定后缀，使调用方能识别文案不完整
@@ -68,15 +70,18 @@ bool JobTable::CompleteJob(const std::string& jobId, const execution_contract::E
     EnforceTerminalCapacity();
     JobRecord& record = job->second;
     if (!outcome.IsSucceeded()) {
-        FailRecord(&record, outcome.Message().empty() ? "异步计算失败" : outcome.Message(), now);
+        FailRecord(&record, outcome.Code(), outcome.Message().empty() ? "异步计算失败" : outcome.Message(), now);
         return true;
     }
     if (!StoreResult(&record, outcome.ResultJson())) {
-        FailRecord(&record, kResultStorageLimitMessage, now);
+        // 算法已成功但 Master 无法保留结果，属本机存储限制，不是算法或容量问题，
+        // 因此归为 kInternal 而不是 kExecutionFailed / kUnavailable
+        FailRecord(&record, ExecutionCode::kInternal, kResultStorageLimitMessage, now);
         return true;
     }
     record.state = JobState::kSucceeded;
     record.progressPercent = 100;
+    record.executionCode = ExecutionCode::kSucceeded;
     ReleaseErrorBytes(&record);
     record.updatedAt = now;
     MarkTerminal(&record, now);
@@ -90,7 +95,8 @@ bool JobTable::FailPendingJob(const std::string& jobId, const std::string& error
         return false;
     }
     EnforceTerminalCapacity();
-    FailRecord(&job->second, errorMessage, now);
+    // 派发失败（队列满或正在停止）：任务从未开始执行，归为 kUnavailable
+    FailRecord(&job->second, ExecutionCode::kUnavailable, errorMessage, now);
     return true;
 }
 
@@ -151,10 +157,11 @@ bool JobTable::IsTerminal(JobState state)
     return state == JobState::kSucceeded || state == JobState::kFailed;
 }
 
-void JobTable::FailRecord(JobRecord* record, const std::string& errorMessage, JobTimePoint now)
+void JobTable::FailRecord(JobRecord* record, ExecutionCode code, const std::string& errorMessage, JobTimePoint now)
 {
     record->state = JobState::kFailed;
     record->progressPercent = 100;
+    record->executionCode = code;
     SetErrorMessage(record, errorMessage.empty() ? "任务执行失败" : errorMessage);
     record->updatedAt = now;
     MarkTerminal(record, now);

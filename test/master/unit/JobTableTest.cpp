@@ -277,5 +277,88 @@ TEST(JobTableTest, CleanupAndEvictionKeepErrorBudgetBalanced)
     EXPECT_EQ(0U, registry.TotalResultBytes());
 }
 
+TEST(JobTableTest, PendingAndRunningCarryNoTerminalCode)
+{
+    auto now = JobTimePoint{};
+    JobTable table;
+    ASSERT_TRUE(table.CreatePendingJob("job-a", "model/7", now));
+    EXPECT_FALSE(table.FindJob("job-a")->executionCode.has_value());
+
+    ASSERT_TRUE(table.MarkRunning("job-a", now));
+    const auto running = table.FindJob("job-a");
+    ASSERT_TRUE(running.has_value());
+    EXPECT_EQ(JobState::kRunning, running->state);
+    // Running 不得携带伪终态结果
+    EXPECT_FALSE(running->executionCode.has_value());
+}
+
+TEST(JobTableTest, TerminalRecordRetainsExecutionCode)
+{
+    auto now = JobTimePoint{};
+    JobTable table;
+    ASSERT_TRUE(table.CreatePendingJob("ok", "model/7", now));
+    ASSERT_TRUE(table.CompleteJob("ok", ExecutionOutcome::Succeeded("{}"), now));
+    const auto succeeded = table.FindJob("ok");
+    ASSERT_TRUE(succeeded.has_value());
+    ASSERT_TRUE(succeeded->executionCode.has_value());
+    EXPECT_EQ(ExecutionCode::kSucceeded, *succeeded->executionCode);
+
+    ASSERT_TRUE(table.CreatePendingJob("bad", "model/7", now));
+    ASSERT_TRUE(table.CompleteJob("bad", ExecutionOutcome::Failed(ExecutionCode::kNotFound, "无可用 Worker"), now));
+    const auto failed = table.FindJob("bad");
+    ASSERT_TRUE(failed.has_value());
+    ASSERT_TRUE(failed->executionCode.has_value());
+    EXPECT_EQ(ExecutionCode::kNotFound, *failed->executionCode);
+}
+
+TEST(JobTableTest, TimeoutAndInternalAreDistinguishable)
+{
+    // 审查报告附录 A 的 outcome_loss 观察转正式回归：两个作业以不同执行码完成、
+    // 错误字符串完全相同，保留下来的字段必须能区分它们
+    auto now = JobTimePoint{};
+    JobTable table;
+    const std::string sameMessage = "计算失败";
+    ASSERT_TRUE(table.CreatePendingJob("timeout", "model/7", now));
+    ASSERT_TRUE(table.CompleteJob("timeout", ExecutionOutcome::Failed(ExecutionCode::kTimeout, sameMessage), now));
+    ASSERT_TRUE(table.CreatePendingJob("internal", "model/7", now));
+    ASSERT_TRUE(table.CompleteJob("internal", ExecutionOutcome::Failed(ExecutionCode::kInternal, sameMessage), now));
+
+    const auto timeoutRecord = table.FindJob("timeout");
+    const auto internalRecord = table.FindJob("internal");
+    ASSERT_TRUE(timeoutRecord.has_value());
+    ASSERT_TRUE(internalRecord.has_value());
+    // 文案完全相同，仅凭 errorMessage 无法区分；机器可读码必须不同
+    EXPECT_EQ(timeoutRecord->errorMessage, internalRecord->errorMessage);
+    ASSERT_TRUE(timeoutRecord->executionCode.has_value());
+    ASSERT_TRUE(internalRecord->executionCode.has_value());
+    EXPECT_EQ(ExecutionCode::kTimeout, *timeoutRecord->executionCode);
+    EXPECT_EQ(ExecutionCode::kInternal, *internalRecord->executionCode);
+}
+
+TEST(JobTableTest, DispatchFailureAndStorageLimitCarryDistinctCodes)
+{
+    auto now = JobTimePoint{};
+    JobTable table;
+    // 派发失败：任务从未开始执行，归为 kUnavailable（可重试）
+    ASSERT_TRUE(table.CreatePendingJob("dispatch", "model/7", now));
+    ASSERT_TRUE(table.FailPendingJob("dispatch", "Master 正在停止", now));
+    const auto dispatchRecord = table.FindJob("dispatch");
+    ASSERT_TRUE(dispatchRecord.has_value());
+    ASSERT_TRUE(dispatchRecord->executionCode.has_value());
+    EXPECT_EQ(ExecutionCode::kUnavailable, *dispatchRecord->executionCode);
+
+    // 结果超存储限制：算法已成功但 Master 无法保留，归为 kInternal 而不是算法失败
+    JobTableOptions options;
+    options.maxResultBytesPerJob = 4;
+    JobTable limited(options);
+    ASSERT_TRUE(limited.CreatePendingJob("oversized", "model/7", now));
+    ASSERT_TRUE(limited.CompleteJob("oversized", ExecutionOutcome::Succeeded("12345"), now));
+    const auto oversizedRecord = limited.FindJob("oversized");
+    ASSERT_TRUE(oversizedRecord.has_value());
+    EXPECT_EQ(JobState::kFailed, oversizedRecord->state);
+    ASSERT_TRUE(oversizedRecord->executionCode.has_value());
+    EXPECT_EQ(ExecutionCode::kInternal, *oversizedRecord->executionCode);
+}
+
 }  // namespace
 }  // namespace dcp

@@ -145,6 +145,33 @@ TEST_F(JobServiceTest, RejectsZeroPayloadLimitAtConstruction)
                  std::invalid_argument);
 }
 
+TEST_F(JobServiceTest, SyncAndAsyncRetainSameCodeForSameFailure)
+{
+    JobRegistry registry;
+    WorkerService workers({}, m_runtimeDb);
+    RegisterRoute(workers);
+    JobService service(registry, workers, MakePort([](const WorkerDispatchTarget&, const ExecutionCommand&) {
+                           return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "同一失败");
+                       }));
+    ASSERT_TRUE(service.Start());
+
+    // 同步入口：执行码直接体现在返回的 outcome 上
+    const auto syncOutcome = service.Calculate(Command());
+    EXPECT_EQ(ExecutionCode::kTimeout, syncOutcome.Code());
+
+    // 异步入口：同一失败必须在终态记录中保留同一执行码，而不是退化为仅剩文案
+    const RouteJobStartResult started = service.StartJob("model/7", "{}");
+    ASSERT_EQ(JobStartCode::kOk, started.code);
+    const auto completed = WaitForTerminal(service, started.jobId);
+    ASSERT_TRUE(completed.has_value());
+    EXPECT_EQ(JobState::kFailed, completed->state);
+    ASSERT_TRUE(completed->executionCode.has_value());
+    EXPECT_EQ(ExecutionCode::kTimeout, *completed->executionCode);
+    EXPECT_EQ(syncOutcome.Message(), completed->errorMessage);
+
+    service.Stop();
+}
+
 TEST_F(JobServiceTest, AcceptedAsyncJobCallsRunOnceAndStoresSuccess)
 {
     JobRegistry registry;
