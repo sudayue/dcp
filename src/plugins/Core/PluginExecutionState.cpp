@@ -1,6 +1,6 @@
 #include "PluginExecutionState.h"
 
-#include <algorithm>
+#include <stdexcept>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -10,7 +10,12 @@ using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
 PluginExecutionState::PluginExecutionState(PluginExecutionLimits limits) : m_limits(limits)
 {
-    m_limits.maxRunning = std::max<std::size_t>(1, m_limits.maxRunning);
+    // 归一化边界显式拒绝：静默改成 1 会掩盖“配置与插件包都未声明正值”的错误。
+    // “0 = 继承包内声明”只在 PluginProcessConfig 层成立，由 PluginHostAppBase 负责解析；
+    // 抛出后由 PluginHostAppBase::Start 的 catch 转为 ERRLOG + 启动失败回滚
+    if (m_limits.maxRunning == 0) {
+        throw std::invalid_argument("Plugin maxRunning 必须大于 0；0 的继承语义只在进程配置层解析");
+    }
 }
 
 std::optional<std::string> PluginExecutionState::ValidateInput(std::string_view payloadJson) const

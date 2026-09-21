@@ -26,8 +26,22 @@ struct PluginProcessConfig
     std::string workerEndpoint;
     std::string pluginDbPath;
     std::uint32_t protocolVersion = kPluginProtocolVersion;
-    std::size_t maxRunning = 0;  ///< 0 表示使用包内声明
-    std::size_t maxQueued = 0;   ///< 0 表示使用包内声明
+    /**
+     * @brief 并发执行槽位数；**0 表示未配置，继承插件包声明**
+     *
+     * 该继承语义只在本配置层成立：`PluginHostAppBase::BuildRuntimeLocked` 负责解析为
+     * 包声明值，归一化后的 `PluginExecutionLimits` 层上 0 是非法值。插件包侧已拒绝
+     * 非正的 `max_concurrency`，因此本字段为 0 时总能解析出正值。
+     */
+    std::size_t maxRunning = 0;
+    /**
+     * @brief 等待队列深度；**0 表示未配置，继承插件包声明**
+     *
+     * 注意与归一化后的语义区别：在 `PluginExecutionLimits` 层上 `maxQueued == 0`
+     * 表示“不允许排队”（合法值）。因此“不允许排队”无法在本层用 0 表达，
+     * 必须由插件包声明 `max_queue_depth` 的正值上限来控制。
+     */
+    std::size_t maxQueued = 0;
     std::size_t workerThreads = 4;
     std::chrono::milliseconds heartbeatInterval{5000};
     std::chrono::milliseconds shutdownTimeout{5000};

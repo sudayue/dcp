@@ -1,6 +1,8 @@
 /** @brief 插件执行容量与输入结果约束的独立核心测试 */
 #include <gtest/gtest.h>
 
+#include <stdexcept>
+
 #include "plugins/Core/PluginExecutionState.h"
 
 namespace dcp::plugin {
@@ -52,6 +54,19 @@ TEST(PluginExecutionStateTest, InputAndResultLimits)
     result.success = false;
     result.errorMessage = "执行失败";
     EXPECT_EQ("执行失败", state.MapResult(result).Message());
+}
+
+TEST(PluginExecutionStateTest, ZeroMaxRunningIsRejectedAtNormalization)
+{
+    // “0 = 继承插件包声明”只在进程配置层成立；归一化层必须显式拒绝，
+    // 不得静默改成 1 而掩盖“配置与插件包都未声明正值”的错误
+    PluginExecutionLimits limits;
+    limits.maxRunning = 0;
+    EXPECT_THROW(PluginExecutionState state(limits), std::invalid_argument);
+
+    // 正值正常构造；1 是最小合法值（串行）
+    limits.maxRunning = 1;
+    EXPECT_NO_THROW(PluginExecutionState state(limits));
 }
 
 TEST(PluginExecutionStateTest, ZeroQueueAllowsImmediateExecution)

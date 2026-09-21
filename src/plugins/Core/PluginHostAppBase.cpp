@@ -60,6 +60,10 @@ bool PluginHostAppBase::BuildRuntimeLocked(StartupInfo* info)
     runtimeOptions.instanceId = info->instanceId;
     runtimeOptions.shutdownTimeout = config.shutdownTimeout;
     runtimeOptions.shutdown = m_shutdown;
+    // “0 = 继承插件包声明”只在本装配点解析；解析后的值进入归一化层，
+    // PluginExecutionState 会拒绝 maxRunning == 0。两类宿主的清单解析已各自拒绝
+    // 非正 max_concurrency（HostExecutor 显式校验、ModelExecutor 经 readPositiveSize），
+    // 因此此处无需重复检查；maxQueued == 0 在归一化层表示“不允许排队”，属合法值
     runtimeOptions.maxRunning = config.maxRunning == 0 ? loaded.maxRunning : config.maxRunning;
     runtimeOptions.maxQueued = config.maxQueued == 0 ? loaded.maxQueued : config.maxQueued;
     runtimeOptions.maxPayloadBytes = loaded.maxPayloadBytes;

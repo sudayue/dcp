@@ -149,5 +149,25 @@ TEST_F(PluginProcessConfigTest, ShutdownTimeoutDefaultsToFiveSecondsAndMustBePos
     }
 }
 
+TEST_F(PluginProcessConfigTest, ZeroMaxRunningAndQueuedMeanInheritAtConfigLayerOnly)
+{
+    // 配置层：0 是合法的“未配置 → 继承插件包声明”，必须原样保留，
+    // 既不得被拒（区别于 -1），也不得在本层被解析成 1
+    Write("plugin:\n  max_running: 0\n  max_queued: 0\n");
+    const PluginProcessConfig config = LoadPluginProcessConfig(m_path);
+    EXPECT_EQ(0U, config.maxRunning);
+    EXPECT_EQ(0U, config.maxQueued);
+
+    // 未声明时默认值同样是 0（继承），而不是某个隐式正数
+    Write("plugin:\n  worker_threads: 4\n");
+    const PluginProcessConfig defaults = LoadPluginProcessConfig(m_path);
+    EXPECT_EQ(0U, defaults.maxRunning);
+    EXPECT_EQ(0U, defaults.maxQueued);
+
+    // 负值仍属非法：只有 0 承载继承语义
+    Write("plugin:\n  max_queued: -1\n");
+    EXPECT_THROW(LoadPluginProcessConfig(m_path), std::runtime_error);
+}
+
 }  // namespace
 }  // namespace dcp
