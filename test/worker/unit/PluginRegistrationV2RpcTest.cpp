@@ -4,6 +4,7 @@
  */
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <string>
@@ -118,6 +119,7 @@ TEST_F(PluginRegistrationV2RpcTest, TicketContractOlderProbeCompletingAfterNewer
     std::mutex probeMutex;
     std::condition_variable probeCondition;
     bool oldProbeEntered = false;
+    bool newProbeEntered = false;
     bool releaseOldProbe = false;
     std::atomic<int> probeCount{0};
     PluginRegistrationV2Rpc rpc(m_service, [&](const std::string&) {
@@ -129,6 +131,14 @@ TEST_F(PluginRegistrationV2RpcTest, TicketContractOlderProbeCompletingAfterNewer
             probeCondition.wait(lock, [&releaseOldProbe]() { return releaseOldProbe; });
             return SuccessfulProbe(kOldInstanceId);
         }
+        // 新请求已进入 probe，即证明它已在 m_registrationMutex 内取得更新的 ticket
+        // 并覆盖 m_latestTicket[endpoint]（ticket 颁发先于 probe，见 PluginRegistration.cpp）。
+        // 只有在此信号之后才能放行旧 probe，否则旧请求可能抢先提交而使断言不成立
+        {
+            std::unique_lock<std::mutex> lock(probeMutex);
+            newProbeEntered = true;
+            probeCondition.notify_all();
+        }
         return SuccessfulProbe(kNewInstanceId);
     });
 
@@ -136,18 +146,19 @@ TEST_F(PluginRegistrationV2RpcTest, TicketContractOlderProbeCompletingAfterNewer
     auto newRequest = MakeRequest(kNewInstanceId);
     dcp::worker::v2::RegisterPluginResponse oldResponse;
     dcp::worker::v2::RegisterPluginResponse newResponse;
-    std::atomic<bool> newCallStarted{false};
     std::thread oldThread([&]() { rpc.RegisterPlugin(nullptr, &oldRequest, &oldResponse, nullptr); });
     {
         std::unique_lock<std::mutex> lock(probeMutex);
-        probeCondition.wait(lock, [&oldProbeEntered]() { return oldProbeEntered; });
+        ASSERT_TRUE(
+            probeCondition.wait_for(lock, std::chrono::seconds(5), [&oldProbeEntered]() { return oldProbeEntered; }));
     }
-    std::thread newThread([&]() {
-        newCallStarted.store(true);
-        rpc.RegisterPlugin(nullptr, &newRequest, &newResponse, nullptr);
-    });
-    while (!newCallStarted.load()) {
-        std::this_thread::yield();
+    std::thread newThread([&]() { rpc.RegisterPlugin(nullptr, &newRequest, &newResponse, nullptr); });
+    {
+        // 等新请求真正进入 probe（即已颁发更新的 ticket），而不是仅“线程已启动”：
+        // 后者不保证 ticket 已覆盖，旧请求可能抢先提交而使 stale 断言假阳性通过
+        std::unique_lock<std::mutex> lock(probeMutex);
+        ASSERT_TRUE(
+            probeCondition.wait_for(lock, std::chrono::seconds(5), [&newProbeEntered]() { return newProbeEntered; }));
     }
     {
         std::lock_guard<std::mutex> lock(probeMutex);
