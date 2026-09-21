@@ -239,20 +239,23 @@ GatewayHttpResponse MakeNotFoundResponse()
 }
 
 /**
- * @brief 复刻 protobuf JSON 的 result 字段写入：空字符串省略；解析失败或非 object 输出空 object
+ * @brief 写入 result 字段（复刻 protobuf JSON 语义：空字符串省略字段）
+ * @return 成功结果无法作为 JSON object 表达时返回 false
+ * @note 返回 false 时调用方必须产出明确错误，**不得静默写成空 object**：
+ *   正常 Plugin 已在 Runtime 侧校验结果必为 object，走到这里说明远端协议异常或
+ *   执行端口被替换，伪造一个成功空结果会隐藏数据损坏
  */
-void WriteResultField(nlohmann::json& body, const std::string& resultJson)
+bool WriteResultField(nlohmann::json& body, const std::string& resultJson)
 {
     if (resultJson.empty()) {
-        return;
+        return true;
     }
     const nlohmann::json result = nlohmann::json::parse(resultJson, nullptr, false);
-    if (result.is_object()) {
-        body["result"] = result;
-    } else {
-        // protobuf Struct 只能承载 object；解析失败时字段已置位，JSON 输出空 object
-        body["result"] = nlohmann::json::object();
+    if (!result.is_object()) {
+        return false;
     }
+    body["result"] = result;
+    return true;
 }
 
 /**
@@ -511,7 +514,9 @@ GatewayHttpResponse HttpGateway::HandleCalculate(const GatewayHttpRequest& reque
         body["message"] = result.Message();
     }
     body["status"] = result.IsSucceeded() ? "SUCCESS" : "FAILED";
-    WriteResultField(body, result.ResultJson());
+    if (!WriteResultField(body, result.ResultJson())) {
+        return MakeErrorResponse(ErrorCode::kInternal, "执行结果不是合法 JSON object");
+    }
     return MakeResponse(code, std::move(body));
 }
 
@@ -564,7 +569,9 @@ GatewayHttpResponse HttpGateway::HandleQueryJob(const GatewayHttpRequest& reques
     if (progress != 0.0) {
         body["progress"] = progress;
     }
-    WriteResultField(body, record->resultJson);
+    if (!WriteResultField(body, record->resultJson)) {
+        return MakeErrorResponse(ErrorCode::kInternal, "已保留的 Job 结果不是合法 JSON object");
+    }
     if (!record->errorMessage.empty()) {
         body["error_message"] = record->errorMessage;
     }

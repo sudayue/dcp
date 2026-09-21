@@ -31,8 +31,13 @@ ExecutionOutcome PluginExecutionState::MapResult(PluginExecuteResult result) con
         return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed,
                                         result.errorMessage.empty() ? "执行失败" : result.errorMessage);
     }
+    // 先判尺寸再解析：超大结果不应付出 DOM 解析成本。执行器限制与 Runtime 限制可能不同，
+    // Runtime 仍须自行把关
+    if (result.resultJson.size() > m_limits.maxResultBytes) {
+        return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果必须是大小受限的 JSON object");
+    }
     const nlohmann::json output = nlohmann::json::parse(result.resultJson, nullptr, false);
-    if (result.resultJson.size() > m_limits.maxResultBytes || output.is_discarded() || !output.is_object()) {
+    if (output.is_discarded() || !output.is_object()) {
         return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果必须是大小受限的 JSON object");
     }
     return ExecutionOutcome::Succeeded(std::move(result.resultJson), "ok");

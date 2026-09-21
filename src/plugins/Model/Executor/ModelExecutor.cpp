@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -416,12 +417,14 @@ const PluginIdentity& ModelExecutor::Identity() const noexcept
 PluginExecuteResult ModelExecutor::Execute(std::string_view payloadJson)
 {
     PluginExecuteResult result;
-    const std::string inputJson(payloadJson);
-
-    if (inputJson.size() > m_impl->packageData.maxPayloadBytes) {
+    // 先用 string_view 长度判尺寸，再构造 std::string：超大载荷不应先付出一次全量复制
+    if (payloadJson.size() > m_impl->packageData.maxPayloadBytes) {
         result.errorMessage = "请求载荷超过插件限制";
         return result;
     }
+    // C ABI（kCstr）需 NUL 结尾的 const char*，而 string_view 不保证，因此仍需一份 std::string；
+    // kStringRef 的 ABI 本身就要求 const std::string&。区别在于复制发生在尺寸检查之后
+    const std::string inputJson(payloadJson);
 
     std::string outputJson;
     int returnCode = 0;
@@ -432,7 +435,16 @@ PluginExecuteResult ModelExecutor::Execute(std::string_view payloadJson)
                 reinterpret_cast<int (*)(const char*, char**)>(m_impl->functionSymbol)(inputJson.c_str(), &rawOutput);
             const std::unique_ptr<char, decltype(&std::free)> outputGuard(rawOutput, &std::free);
             if (rawOutput != nullptr && returnCode == 0) {
-                outputJson.assign(rawOutput);
+                // 先用**有界**长度扫描判尺寸，避免为超限输出付出一次无界 NUL 扫描 + 全量复制。
+                // 扫描上限取 maxResultBytes + 1：足以区分“恰好等于上限”与“超限”。
+                // strnlen 是 POSIX 接口（非 ISO C++），仅在全局命名空间；读取不超 maxlen 字节，
+                // 而缓冲区要么在该范围内含 NUL、要么确实至少有 maxlen 个非 NUL 字节，因此安全
+                const std::size_t outputLength = ::strnlen(rawOutput, m_impl->packageData.maxResultBytes + 1);
+                if (outputLength > m_impl->packageData.maxResultBytes) {
+                    result.errorMessage = "模型结果超过大小限制";
+                    return result;
+                }
+                outputJson.assign(rawOutput, outputLength);
             }
         } else {
             returnCode = reinterpret_cast<int (*)(const std::string&, std::string&)>(m_impl->functionSymbol)(

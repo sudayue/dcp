@@ -756,7 +756,7 @@ TEST(MasterHttpServiceTest, Calculate_InvalidRouteKeyInPath)
     EXPECT_EQ("URL 中的 route_key 无效", responseJson.at("message"));
 }
 
-TEST(MasterHttpServiceTest, Calculate_InvalidSuccessDataReturnsEmptyResult)
+TEST(MasterHttpServiceTest, Calculate_InvalidSuccessDataIsNotSilentlyEmptied)
 {
     dcp::JobRegistry jobRegistry;
     dcp::RuntimeDb runtimeDb(
@@ -783,13 +783,51 @@ TEST(MasterHttpServiceTest, Calculate_InvalidSuccessDataReturnsEmptyResult)
 
     const dcp::GatewayHttpResponse response = gateway.Handle(request);
 
-    // 解析失败时静默输出空 result，HTTP 仍为 200
+    // DCP-14：正常 Plugin 已在 Runtime 侧校验结果必为 object，走到这里说明远端协议异常
+    // 或执行端口被替换。不得静默输出空 result 伪造一个成功空结果（那会隐藏数据损坏），
+    // 必须产出明确错误
+    EXPECT_EQ(500, response.status);
+    const auto responseJson = nlohmann::json::parse(response.body);
+    EXPECT_EQ(2001, responseJson.at("code"));
+    EXPECT_EQ("执行结果不是合法 JSON object", responseJson.at("message"));
+    EXPECT_FALSE(responseJson.contains("result"));
+    EXPECT_FALSE(responseJson.contains("status"));
+}
+
+TEST(MasterHttpServiceTest, Calculate_ValidObjectResultKeepsLegacyShape)
+{
+    dcp::JobRegistry jobRegistry;
+    dcp::RuntimeDb runtimeDb(
+        dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_result_ok_" + std::to_string(getpid()) + ".db", "master"});
+    runtimeDb.Initialize(getpid());
+    dcp::WorkerService workerService({}, runtimeDb);
+    ASSERT_TRUE(workerService.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
+    dcp::WorkerPluginReport report;
+    report.session = {"worker-a", "instance-a"};
+    report.plugins.push_back({dcp::PluginKey{dcp::PluginType::kModel, "", 7}, "测试模型"});
+    ASSERT_TRUE(workerService.ApplyPluginReport(report).accepted);
+    dcp::JobExecutionPort port;
+    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
+        return dcp::execution_contract::ExecutionOutcome::Succeeded(R"({"value":42})", "计算成功");
+    };
+    dcp::JobService jobService(jobRegistry, workerService, std::move(port));
+    dcp::HttpGateway gateway(workerService, jobService);
+
+    dcp::GatewayHttpRequest request;
+    request.method = "POST";
+    request.path = "/api/dcp/v1/plugins/model/7/calculate";
+    request.body = "{}";
+
+    const dcp::GatewayHttpResponse response = gateway.Handle(request);
+
+    // 兼容要求：合法 object 结果的输出格式必须与改动前完全一致
     EXPECT_EQ(200, response.status);
     const auto responseJson = nlohmann::json::parse(response.body);
     EXPECT_EQ("SUCCESS", responseJson.at("status"));
+    EXPECT_FALSE(responseJson.contains("code"));
     ASSERT_TRUE(responseJson.contains("result"));
     EXPECT_TRUE(responseJson.at("result").is_object());
-    EXPECT_TRUE(responseJson.at("result").empty());
+    EXPECT_EQ(42, responseJson.at("result").at("value").get<int>());
 }
 
 // ==================== ListPlugins tests ====================

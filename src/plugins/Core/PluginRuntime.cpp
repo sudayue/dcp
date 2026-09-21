@@ -44,7 +44,6 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             bool done = false;
         };
         const auto outcome = std::make_shared<AsyncExecutionState>();
-        const std::string payloadCopy(data);
         {
             std::unique_lock<std::mutex> lock(mutex);
             if (!execution.Queue()) {
@@ -58,6 +57,9 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
                 return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Runtime 已故障或正在停止");
             }
         }
+        // 准入通过后才复制输入：队列满或 Runtime 已停止时不应付出这份全量复制。
+        // data 由调用方（同步 RPC 处理栈）持有，本函数全程同步，此处仍有效
+        const std::string payloadCopy(data);
 
         try {
             // 算法结束才归还实际槽位；线程持有执行器及其动态库，RPC 返回不释放这些资源。
